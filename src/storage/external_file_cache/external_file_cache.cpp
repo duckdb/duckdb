@@ -190,6 +190,10 @@ vector<shared_ptr<CacheBlock>> ExternalFileCache::AcquireBlocks(CachedFile &cach
 		if (!map_guard.try_lock()) {
 			return {};
 		}
+		if (expected_content_generation.IsValid() &&
+		    file.content_generation != expected_content_generation.GetIndex()) {
+			return {};
+		}
 		auto it = file.blocks.upper_bound(location);
 		if (it != file.blocks.begin()) {
 			--it;
@@ -211,6 +215,10 @@ vector<shared_ptr<CacheBlock>> ExternalFileCache::AcquireBlocks(CachedFile &cach
 	}
 
 	const annotated_lock_guard<annotated_shared_mutex> map_guard(cached_file.map_lock);
+	if (expected_content_generation.IsValid() &&
+	    cached_file.content_generation != expected_content_generation.GetIndex()) {
+		return {};
+	}
 	auto &blocks = cached_file.blocks;
 	// smaller cached blocks between two gaps are re-fetched with them when that saves a request; within the ranges a
 	// read asks for (a column chunk read whole after point lookups left pages of it in the cache) that holds for
