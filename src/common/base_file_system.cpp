@@ -503,6 +503,10 @@ int64_t BaseFileSystem::Read(FileHandle &handle, void *buffer, int64_t nr_bytes)
 	throw NotImplementedException("%s: Read is not implemented!", GetName());
 }
 
+bool BaseFileSystem::TryReadSuffix(FileHandle &handle, data_ptr_t buffer, idx_t buffer_len, SuffixReadResult &result) {
+	return false;
+}
+
 int64_t BaseFileSystem::Write(FileHandle &handle, void *buffer, int64_t nr_bytes) {
 	throw NotImplementedException("%s: Write is not implemented!", GetName());
 }
@@ -783,6 +787,10 @@ FileHandle::~FileHandle() {
 
 int64_t FileHandle::Read(void *buffer, idx_t nr_bytes) {
 	return file_system.Read(*this, buffer, UnsafeNumericCast<int64_t>(nr_bytes));
+}
+
+bool FileHandle::TryReadSuffix(data_ptr_t buffer, idx_t buffer_len, SuffixReadResult &result) {
+	return file_system.TryReadSuffix(*this, buffer, buffer_len, result);
 }
 
 static optional_ptr<QueryProfiler> GetTrackingProfiler(bool track_io, Context &context) {

@@ -91,6 +91,9 @@ public:
 	int64_t Read(FileHandle &handle, void *buffer, int64_t nr_bytes) {
 		return handle.file_system.Read(handle, buffer, nr_bytes);
 	}
+	bool TryReadSuffix(FileHandle &handle, data_ptr_t buffer, idx_t buffer_len, SuffixReadResult &result) {
+		return handle.file_system.TryReadSuffix(handle, buffer, buffer_len, result);
+	}
 	void Write(FileHandle &handle, void *buffer, int64_t nr_bytes, idx_t location) {
 		handle.file_system.Write(handle, buffer, nr_bytes, location);
 	}
