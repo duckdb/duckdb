@@ -1,0 +1,216 @@
+# name: test/sql/copy/parquet/parquet_prefetch_struct_filter.test
+# description: A filter on a struct field only counts the fields it reads towards the initial filter cost
+# group: [parquet]
+
+require parquet
+
+require vector_size 2048
+
+statement ok
+SET threads=1
+
+statement ok
+SET read_ahead_depth=1
+
+# s.login is cheap to read, s.url makes the whole struct expensive
+# the only match is in the second row group, and the min/max of s.login does not prune the first one
+statement ok
+COPY (
+    SELECT {'login': CASE WHEN i = 3000 THEN 'gharlan' WHEN i % 2 = 0 THEN 'aaa' ELSE 'zzz' END,
+            'url': md5(i::VARCHAR) || md5((i + 1)::VARCHAR)} AS s,
+        {'body': md5((i + 2)::VARCHAR) || md5((i + 3)::VARCHAR)} AS p,
+        md5((i + 4)::VARCHAR) || md5((i + 5)::VARCHAR) || md5((i + 6)::VARCHAR) || md5((i + 7)::VARCHAR) AS payload
+    FROM range(4096) t(i)
+) TO '{TEST_DIR}/struct_filter.parquet'
+    (ROW_GROUP_SIZE 2048, COMPRESSION 'uncompressed', WRITE_BLOOM_FILTER FALSE)
+
+# the same data with login as a top-level column
+statement ok
+COPY (
+    SELECT s.login AS login, {'url': s.url} AS s, p, payload FROM read_parquet('{TEST_DIR}/struct_filter.parquet')
+) TO '{TEST_DIR}/flat_filter.parquet'
+    (ROW_GROUP_SIZE 2048, COMPRESSION 'uncompressed', WRITE_BLOOM_FILTER FALSE)
+
+# the same data with an integer field and the struct fields in another order
+statement ok
+COPY (
+    SELECT {'url': s.url, 'login': s.login, 'id': CASE s.login WHEN 'gharlan' THEN 1 WHEN 'aaa' THEN 0 ELSE 2 END} AS s,
+        p, payload
+    FROM read_parquet('{TEST_DIR}/struct_filter.parquet')
+) TO '{TEST_DIR}/reordered_filter.parquet'
+    (ROW_GROUP_SIZE 2048, COMPRESSION 'uncompressed', WRITE_BLOOM_FILTER FALSE)
+
+# the min/max of s.id prune every row group of this file
+statement ok
+COPY (
+    SELECT {'id': 99, 'login': s.login, 'url': s.url} AS s, p, payload FROM read_parquet('{TEST_DIR}/struct_filter.parquet')
+) TO '{TEST_DIR}/pruned_filter.parquet'
+    (ROW_GROUP_SIZE 2048, COMPRESSION 'uncompressed', WRITE_BLOOM_FILTER FALSE)
+
+# the same data with login one level deeper
+statement ok
+COPY (
+    SELECT {'inner': {'login': s.login, 'tag': 'x'}, 'url': s.url} AS s, p, payload
+    FROM read_parquet('{TEST_DIR}/struct_filter.parquet')
+) TO '{TEST_DIR}/deep_filter.parquet'
+    (ROW_GROUP_SIZE 2048, COMPRESSION 'uncompressed', WRITE_BLOOM_FILTER FALSE)
+
+statement ok
+CALL enable_logging('ParquetPrefetch')
+
+# the queries read whole columns, so they read more than 95% of each row group
+
+query TTTI
+SELECT login, s, p, length(payload) FROM read_parquet('{TEST_DIR}/flat_filter.parquet') WHERE login = 'gharlan'
+----
+gharlan	{'url': e93028bdc1aacdfb3687181f2031765d908c9a564a86426585b29f5335b619bc}	{'body': d806ca13ca3449af72a1ea5aedbed26aa4380923dd651c195b1631af7c829187}	128
+
+query ITT
+SELECT row_group_id, fully_filtered, strategy FROM duckdb_logs_parsed('ParquetPrefetch')
+WHERE file_path LIKE '%flat_filter.parquet' ORDER BY row_group_id
+----
+0	true	prefetch_filters
+1	false	prefetch_filters
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# only s.login counts towards the filter cost, so the first row group is read filter first, like the flat column
+query TTI
+SELECT s, p, length(payload) FROM read_parquet('{TEST_DIR}/struct_filter.parquet') WHERE s.login = 'gharlan'
+----
+{'login': gharlan, 'url': e93028bdc1aacdfb3687181f2031765d908c9a564a86426585b29f5335b619bc}	{'body': d806ca13ca3449af72a1ea5aedbed26aa4380923dd651c195b1631af7c829187}	128
+
+query ITT
+SELECT row_group_id, fully_filtered, strategy FROM duckdb_logs_parsed('ParquetPrefetch')
+WHERE file_path LIKE '%struct_filter.parquet' ORDER BY row_group_id
+----
+0	true	prefetch_filters
+1	false	prefetch_filters
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the first row group has matches, so the second one is read whole
+query IIII
+SELECT count(*), count(DISTINCT s), count(DISTINCT p), count(DISTINCT payload)
+FROM read_parquet('{TEST_DIR}/struct_filter.parquet') WHERE s.login = 'aaa'
+----
+2047	2047	2047	2047
+
+query ITT
+SELECT row_group_id, fully_filtered, strategy FROM duckdb_logs_parsed('ParquetPrefetch')
+WHERE file_path LIKE '%struct_filter.parquet' ORDER BY row_group_id
+----
+0	false	prefetch_filters
+1	false	whole_group
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# a field one level deeper, and a field taken by position, also count only that field
+query TTI
+SELECT s, p, length(payload) FROM read_parquet('{TEST_DIR}/deep_filter.parquet') WHERE s.inner.login = 'gharlan'
+----
+{'inner': {'login': gharlan, 'tag': x}, 'url': e93028bdc1aacdfb3687181f2031765d908c9a564a86426585b29f5335b619bc}	{'body': d806ca13ca3449af72a1ea5aedbed26aa4380923dd651c195b1631af7c829187}	128
+
+query TTI
+SELECT s, p, length(payload) FROM read_parquet('{TEST_DIR}/struct_filter.parquet') WHERE struct_extract_at(s, 1) = 'gharlan'
+----
+{'login': gharlan, 'url': e93028bdc1aacdfb3687181f2031765d908c9a564a86426585b29f5335b619bc}	{'body': d806ca13ca3449af72a1ea5aedbed26aa4380923dd651c195b1631af7c829187}	128
+
+query TITT
+SELECT regexp_extract(file_path, '[a-z_]+\.parquet'), row_group_id, fully_filtered, strategy
+FROM duckdb_logs_parsed('ParquetPrefetch') ORDER BY ALL
+----
+deep_filter.parquet	0	true	prefetch_filters
+deep_filter.parquet	1	false	prefetch_filters
+struct_filter.parquet	0	true	prefetch_filters
+struct_filter.parquet	1	false	prefetch_filters
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# fields are matched by name, so a file with the fields in another order counts the same field
+# no row group of the first file runs the filter so the estimate decides for the reordered file
+query TTI
+SELECT s, p, length(payload)
+FROM read_parquet(['{TEST_DIR}/pruned_filter.parquet', '{TEST_DIR}/reordered_filter.parquet'])
+WHERE s.id = 1
+----
+{'id': 1, 'login': gharlan, 'url': e93028bdc1aacdfb3687181f2031765d908c9a564a86426585b29f5335b619bc}	{'body': d806ca13ca3449af72a1ea5aedbed26aa4380923dd651c195b1631af7c829187}	128
+
+query ITT
+SELECT row_group_id, fully_filtered, strategy FROM duckdb_logs_parsed('ParquetPrefetch')
+WHERE file_path LIKE '%reordered_filter.parquet' ORDER BY row_group_id
+----
+0	true	prefetch_filters
+1	false	prefetch_filters
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# s.url is expensive, so the first row group is still read whole, also in the file with the other order
+query IIII
+SELECT count(*), count(DISTINCT s), count(DISTINCT p), count(DISTINCT payload)
+FROM read_parquet(['{TEST_DIR}/struct_filter.parquet', '{TEST_DIR}/reordered_filter.parquet'])
+WHERE s.url NOT LIKE '%not-in-hex%'
+----
+8192	4096	4096	4096
+
+query TITT
+SELECT regexp_extract(file_path, '[a-z_]+\.parquet'), row_group_id, fully_filtered, strategy
+FROM duckdb_logs_parsed('ParquetPrefetch') ORDER BY ALL
+----
+reordered_filter.parquet	0	false	whole_group
+reordered_filter.parquet	1	false	whole_group
+struct_filter.parquet	0	false	whole_group
+struct_filter.parquet	1	false	whole_group
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# a filter on a cheap and an expensive field counts both
+query TTI
+SELECT s, p, length(payload) FROM read_parquet('{TEST_DIR}/struct_filter.parquet') WHERE s.login = 'gharlan' AND s.url <> '8'
+----
+{'login': gharlan, 'url': e93028bdc1aacdfb3687181f2031765d908c9a564a86426585b29f5335b619bc}	{'body': d806ca13ca3449af72a1ea5aedbed26aa4380923dd651c195b1631af7c829187}	128
+
+query ITT
+SELECT row_group_id, fully_filtered, strategy FROM duckdb_logs_parsed('ParquetPrefetch')
+WHERE file_path LIKE '%struct_filter.parquet' ORDER BY row_group_id
+----
+0	true	whole_group
+1	false	prefetch_filters
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# a filter on the whole struct counts the whole struct
+query IIII
+SELECT count(*), count(DISTINCT s), count(DISTINCT p), count(DISTINCT payload)
+FROM read_parquet('{TEST_DIR}/struct_filter.parquet') WHERE s IS NOT NULL
+----
+4096	4096	4096	4096
+
+query ITT
+SELECT row_group_id, fully_filtered, strategy FROM duckdb_logs_parsed('ParquetPrefetch')
+WHERE file_path LIKE '%struct_filter.parquet' ORDER BY row_group_id
+----
+0	false	whole_group
+1	false	whole_group
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query TTI
+SELECT s, p, length(payload) FROM read_parquet('{TEST_DIR}/struct_filter.parquet') WHERE CAST(s AS VARCHAR) LIKE '%gharlan%'
+----
+{'login': gharlan, 'url': e93028bdc1aacdfb3687181f2031765d908c9a564a86426585b29f5335b619bc}	{'body': d806ca13ca3449af72a1ea5aedbed26aa4380923dd651c195b1631af7c829187}	128
+
+query ITT
+SELECT row_group_id, fully_filtered, strategy FROM duckdb_logs_parsed('ParquetPrefetch')
+WHERE file_path LIKE '%struct_filter.parquet' ORDER BY row_group_id
+----
+0	true	whole_group
+1	false	prefetch_filters
