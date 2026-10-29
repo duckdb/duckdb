@@ -921,6 +921,9 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 		}
 		auto captured = source_stats ? source_stats->FindScanStats(get) : nullptr;
 		auto stats = captured ? *captured : RelationStatisticsHelper::ExtractGetStats(get, context);
+		if (get.has_pushed_some_complex_filters) {
+			stats.cardinality = stats.cardinality * CardinalityValue(RelationStatisticsHelper::DEFAULT_SELECTIVITY);
+		}
 		// if there is another logical filter that could not be pushed down into the
 		// table scan, apply another selectivity.
 		get.SetEstimatedCardinality(stats.GetCardinalityForPlan());
