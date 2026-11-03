@@ -611,7 +611,7 @@ RelationStats RelationStatisticsHelper::ExtractGetStats(LogicalGet &get, ClientC
 	}
 	auto base_table_cardinality = source_stats.estimated_cardinality;
 	RelationStats result;
-	result.cardinality = base_table_cardinality;
+	result.cardinality = MinValue(base_table_cardinality, get.EstimateSourceCardinalityPostFilter(context));
 	if (source_stats.has_max_cardinality) {
 		result.max_cardinality = optional_idx(source_stats.max_cardinality);
 	}
