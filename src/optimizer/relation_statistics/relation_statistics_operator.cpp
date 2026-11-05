@@ -357,6 +357,18 @@ static optional<RelationStats> ExtractCrossProductStats(LogicalOperator &op,
 	return ProjectChildStats(op, child_stats, bindings, cardinality, maximum);
 }
 
+static optional<RelationStats> ExtractNearestJoinStats(LogicalNearestJoin &join,
+                                                       const vector<reference<const RelationStats>> &child_stats,
+                                                       const vector<ColumnBinding> &bindings) {
+	auto &left = child_stats[0].get();
+	auto &right = child_stats[1].get();
+	auto cardinality = join.GetCardinality(left.cardinality.GetIndex(), right.cardinality.GetIndex());
+	// every left row has at most nearest_count matches
+	auto maximum =
+	    RelationStatisticsHelper::MultiplyCardinalityBounds(left.max_cardinality, optional_idx(join.nearest_count));
+	return ProjectChildStats(join, child_stats, bindings, cardinality, maximum, {false, join.join_type == JoinType::LEFT});
+}
+
 static optional<RelationColumnStats>
 EstimateUnionColumn(const vector<reference<const RelationStats>> &children,
                     const vector<vector<optional<TableColumnOrigin>>> &child_origins, idx_t column_index,
@@ -580,6 +592,11 @@ RelationStatisticsHelper::ExtractValidatedOperatorStats(LogicalOperator &op, Cli
 			return {};
 		}
 		return ExtractCrossProductStats(op, child_stats, get_bindings());
+	case LogicalOperatorType::LOGICAL_NEAREST_JOIN:
+		if (child_stats.size() != 2) {
+			return {};
+		}
+		return ExtractNearestJoinStats(op.Cast<LogicalNearestJoin>(), child_stats, get_bindings());
 	case LogicalOperatorType::LOGICAL_UNION:
 	case LogicalOperatorType::LOGICAL_INTERSECT:
 	case LogicalOperatorType::LOGICAL_EXCEPT:
