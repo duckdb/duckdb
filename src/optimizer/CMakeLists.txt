@@ -54,6 +54,7 @@ add_library_unity(
   late_materialization.cpp
   late_materialization_helper.cpp
   mark_join_simplifier.cpp
+  nearest_join_ranking.cpp
   optimizer.cpp
   join_simplification.cpp
   partial_aggregate_pushdown.cpp
