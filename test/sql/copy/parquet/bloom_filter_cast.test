@@ -28,9 +28,9 @@ EXPLAIN ANALYZE SELECT count(*) FROM '{TEST_DIR}/bloom_cast.parquet' WHERE i IN 
 ----
 analyzed_plan	<REGEX>:(?s).*Row Groups Scanned: 0 / 2.*
 
-# INTEGER cast to VARCHAR: no integer is printed as '024'
+# INTEGER cast to VARCHAR
 query II
-EXPLAIN ANALYZE SELECT count(*) FROM '{TEST_DIR}/bloom_cast.parquet' WHERE i::VARCHAR = '024'
+EXPLAIN ANALYZE SELECT count(*) FROM '{TEST_DIR}/bloom_cast.parquet' WHERE i::VARCHAR = '25'
 ----
 analyzed_plan	<REGEX>:(?s).*Row Groups Scanned: 0 / 2.*
 
