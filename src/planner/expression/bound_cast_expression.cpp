@@ -318,8 +318,10 @@ bool BoundCastExpression::CastIsInvertibleForEquality(const CastFunctionSet &cas
 	if (IsRegisteredCast(casts, cast_expr)) {
 		return false;
 	}
-	auto source_type = SourceType(cast_expr);
-	auto &target_type = TargetType(cast_expr);
+	return CastIsInvertibleForEquality(SourceType(cast_expr), TargetType(cast_expr));
+}
+
+bool BoundCastExpression::CastIsInvertibleForEquality(const LogicalType &source_type, const LogicalType &target_type) {
 	if (source_type.IsIntegral()) {
 		if (target_type.id() == LogicalTypeId::VARCHAR) {
 			// a collation can make distinct strings equal
@@ -328,7 +330,11 @@ bool BoundCastExpression::CastIsInvertibleForEquality(const CastFunctionSet &cas
 		if (IsLosslessIntegralToFloatingCast(source_type, target_type)) {
 			return true;
 		}
-		return target_type.IsIntegral() && CastIsInvertible(source_type, target_type);
+		return (target_type.IsIntegral() || target_type.id() == LogicalTypeId::DECIMAL) &&
+		       CastIsInvertible(source_type, target_type);
+	}
+	if (source_type.id() == LogicalTypeId::DECIMAL && target_type.id() == LogicalTypeId::DECIMAL) {
+		return CastIsInvertible(source_type, target_type);
 	}
 	return source_type.id() == LogicalTypeId::FLOAT && target_type.id() == LogicalTypeId::DOUBLE;
 }

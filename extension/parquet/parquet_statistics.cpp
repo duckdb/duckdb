@@ -736,39 +736,6 @@ static bool UsesNormalizedIntervalHash(ParquetBloomFilterHashStrategy hash_strat
 	return hash_strategy == ParquetBloomFilterHashStrategy::NORMALIZED_INTERVAL_V1;
 }
 
-static bool IsLosslessIntegralToFloatingCast(const LogicalType &source_type, const LogicalType &target_type) {
-	switch (source_type.id()) {
-	case LogicalTypeId::TINYINT:
-	case LogicalTypeId::SMALLINT:
-	case LogicalTypeId::UTINYINT:
-	case LogicalTypeId::USMALLINT:
-		return target_type.id() == LogicalTypeId::FLOAT || target_type.id() == LogicalTypeId::DOUBLE;
-	case LogicalTypeId::INTEGER:
-	case LogicalTypeId::UINTEGER:
-		return target_type.id() == LogicalTypeId::DOUBLE;
-	default:
-		return false;
-	}
-}
-
-//! Whether casting the result of a cast back to its source type recovers every source value, so that a constant on the
-//! cast side can be compared with the stored value it was cast from instead
-static bool CastIsLeftInvertible(const LogicalType &source_type, const LogicalType &target_type) {
-	if (source_type.IsIntegral()) {
-		if (target_type.id() == LogicalTypeId::VARCHAR) {
-			return StringType::GetCollation(target_type).empty();
-		}
-		if (target_type.IsIntegral() || target_type.id() == LogicalTypeId::DECIMAL) {
-			return BoundCastExpression::CastIsInvertible(source_type, target_type);
-		}
-		return IsLosslessIntegralToFloatingCast(source_type, target_type);
-	}
-	if (source_type.id() == LogicalTypeId::DECIMAL && target_type.id() == LogicalTypeId::DECIMAL) {
-		return BoundCastExpression::CastIsInvertible(source_type, target_type);
-	}
-	return source_type.id() == LogicalTypeId::FLOAT && target_type.id() == LogicalTypeId::DOUBLE;
-}
-
 bool ParquetStatisticsUtils::IsBloomFilterCast(const Expression &expr) {
 	if (!BoundCastExpression::IsCast(expr)) {
 		return false;
@@ -777,7 +744,7 @@ bool ParquetStatisticsUtils::IsBloomFilterCast(const Expression &expr) {
 	auto &child = BoundCastExpression::Child(cast);
 	return !BoundCastExpression::IsTryCast(cast) && child.GetExpressionClass() == ExpressionClass::BOUND_REF &&
 	       child.Cast<BoundReferenceExpression>().Index() == 0 &&
-	       CastIsLeftInvertible(child.GetReturnType(), cast.GetReturnType());
+	       BoundCastExpression::CastIsInvertibleForEquality(child.GetReturnType(), cast.GetReturnType());
 }
 
 static bool IsBloomFilterColumn(const Expression &expr, ParquetBloomFilterHashStrategy hash_strategy) {
