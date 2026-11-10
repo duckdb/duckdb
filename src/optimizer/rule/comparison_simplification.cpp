@@ -4,6 +4,7 @@
 #include "duckdb/common/helper.hpp"
 #include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/optimizer/expression_rewriter.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
@@ -136,7 +137,7 @@ static unique_ptr<Expression> SimplifyEqualityCastComparison(ClientContext &cont
                                                              const Value &constant_value, bool column_ref_left,
                                                              bool &changes_made) {
 	D_ASSERT(!constant_value.IsNull());
-	auto source_constant = BoundCastExpression::TryInvertConstant(context, cast_expression, constant_value);
+	auto source_constant = BoundCastExpression::TryInvertConstant(cast_expression, constant_value);
 	if (!source_constant) {
 		auto &child = BoundCastExpression::ChildMutable(cast_expression);
 		auto comparison_type = expr.GetExpressionType();
@@ -268,7 +269,7 @@ unique_ptr<Expression> ComparisonSimplificationRule::Apply(LogicalOperator &op, 
 		auto &cast_expression = column_ref_expr.Cast<BoundFunctionExpression>();
 		auto target_type = BoundCastExpression::SourceType(cast_expression);
 		if (!constant_value.IsNull() && IsEqualityComparisonType(expr.GetExpressionType()) &&
-		    BoundCastExpression::CastIsInvertibleForEquality(target_type, cast_expression.GetReturnType())) {
+		    BoundCastExpression::CastIsInvertibleForEquality(CastFunctionSet::Get(GetContext()), cast_expression)) {
 			return SimplifyEqualityCastComparison(GetContext(), expr, cast_expression, constant_value, column_ref_left,
 			                                      changes_made);
 		}

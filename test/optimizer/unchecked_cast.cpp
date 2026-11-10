@@ -2,6 +2,8 @@
 #include "test_helpers.hpp"
 
 #include "duckdb/common/smaller_binary.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/function/cast/vector_cast_helpers.hpp"
 #include "duckdb/main/config.hpp"
@@ -130,6 +132,34 @@ static unique_ptr<BaseStatistics> BigintToTinyintOffsetStatistics(CastStatistics
 	NumericStats::SetMin(result, Value::TINYINT(static_cast<int8_t>(min + 1)));
 	NumericStats::SetMax(result, Value::TINYINT(static_cast<int8_t>(max + 1)));
 	return result.ToUnique();
+}
+
+static bool IntegerToAbsVarcharCast(Vector &source, Vector &result, idx_t count, CastParameters &parameters) {
+	auto values = source.Values<int32_t>();
+	auto writer = FlatVector::Writer<string_t>(result, count);
+	for (auto entry : values) {
+		if (!entry.IsValid()) {
+			writer.WriteNull();
+			continue;
+		}
+		auto text = std::to_string(std::abs(static_cast<int64_t>(entry.GetValue())));
+		writer.WriteValue(string_t(text));
+	}
+	return true;
+}
+
+static bool BigintToPrefixedVarcharCast(Vector &source, Vector &result, idx_t count, CastParameters &parameters) {
+	auto values = source.Values<int64_t>();
+	auto writer = FlatVector::Writer<string_t>(result, count);
+	for (auto entry : values) {
+		if (!entry.IsValid()) {
+			writer.WriteNull();
+			continue;
+		}
+		auto text = "num_" + std::to_string(entry.GetValue());
+		writer.WriteValue(string_t(text));
+	}
+	return true;
 }
 
 #if DUCKDB_SMALLER_BINARY(unchecked_numeric_casts)
@@ -383,4 +413,30 @@ TEST_CASE("Compressed materialization uses value-preserving default casts", "[op
 	auto legacy_materialized = connection.Query("SELECT sum(i) FROM (SELECT i FROM custom_values ORDER BY i)");
 	REQUIRE_NO_FAIL(*legacy_materialized);
 	REQUIRE(CHECK_COLUMN(legacy_materialized, 0, {5050}));
+}
+
+TEST_CASE("Equality comparisons keep registered casts to VARCHAR", "[optimizer][cast]") {
+	DuckDB db;
+	Connection connection(db);
+	auto &casts = CastFunctionSet::Get(*connection.context);
+	casts.RegisterCastFunction(LogicalType::INTEGER, LogicalType::VARCHAR, BoundCastInfo(IntegerToAbsVarcharCast));
+	casts.RegisterCastFunction(LogicalType::BIGINT, LogicalType::VARCHAR, BoundCastInfo(BigintToPrefixedVarcharCast));
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE ints AS SELECT * FROM (VALUES (-7), (7), (3), (NULL)) t(i)"));
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE bigints AS SELECT i::BIGINT i FROM ints"));
+
+	auto check_count = [&](const string &query, int64_t expected) {
+		auto result = connection.Query(query);
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(CHECK_COLUMN(result, 0, {expected}));
+	};
+	// the registered cast maps both -7 and 7 to '7'
+	check_count("SELECT count(*) FROM ints WHERE i::VARCHAR = '7'", 2);
+	check_count("SELECT count(*) FROM ints WHERE i::VARCHAR <> '7'", 1);
+	check_count("SELECT count(*) FROM ints WHERE i::VARCHAR IS NOT DISTINCT FROM '7'", 2);
+	check_count("SELECT count(*) FROM ints WHERE i::VARCHAR IN ('7', '3')", 3);
+	// 'num_7' does not cast to BIGINT, but the registered cast produces it
+	check_count("SELECT count(*) FROM bigints WHERE i::VARCHAR = 'num_7'", 1);
+	check_count("SELECT count(*) FROM bigints WHERE i::VARCHAR <> 'num_7'", 2);
+	check_count("SELECT count(*) FROM bigints WHERE i::VARCHAR IS DISTINCT FROM 'num_7'", 3);
+	check_count("SELECT count(*) FROM bigints WHERE i::VARCHAR IN ('num_7', 'num_-7')", 2);
 }

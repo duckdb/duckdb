@@ -309,7 +309,13 @@ bool BoundCastExpression::IsLosslessIntegralToFloatingCast(const LogicalType &so
 	return false;
 }
 
-bool BoundCastExpression::CastIsInvertibleForEquality(const LogicalType &source_type, const LogicalType &target_type) {
+bool BoundCastExpression::CastIsInvertibleForEquality(const CastFunctionSet &casts,
+                                                      const BoundFunctionExpression &cast_expr) {
+	auto source_type = SourceType(cast_expr);
+	auto &target_type = TargetType(cast_expr);
+	if (!IsDefaultCast(cast_expr) && casts.CanOverrideDefaultCast(source_type, target_type)) {
+		return false;
+	}
 	if (source_type.IsIntegral()) {
 		if (target_type.id() == LogicalTypeId::VARCHAR) {
 			// a collation can make distinct strings equal
@@ -323,13 +329,13 @@ bool BoundCastExpression::CastIsInvertibleForEquality(const LogicalType &source_
 	return source_type.id() == LogicalTypeId::FLOAT && target_type.id() == LogicalTypeId::DOUBLE;
 }
 
-optional<Value> BoundCastExpression::TryInvertConstant(ClientContext &context, const BoundFunctionExpression &cast_expr,
+optional<Value> BoundCastExpression::TryInvertConstant(const BoundFunctionExpression &cast_expr,
                                                        const Value &constant) {
-	auto source_constant = constant.TryCastAs(context, SourceType(cast_expr), nullptr, true);
+	auto source_constant = constant.DefaultTryCastAs(SourceType(cast_expr), nullptr, true);
 	if (!source_constant) {
 		return nullopt;
 	}
-	auto roundtrip = source_constant->TryCastAs(context, TargetType(cast_expr), nullptr, true);
+	auto roundtrip = source_constant->DefaultTryCastAs(TargetType(cast_expr), nullptr, true);
 	if (!roundtrip || !Value::NotDistinctFrom(*roundtrip, constant)) {
 		return nullopt;
 	}

@@ -1,5 +1,6 @@
 
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/optimizer/expression_rewriter.hpp"
 #include "duckdb/optimizer/rule/in_clause_simplification.hpp"
 #include "duckdb/optimizer/matcher/type_matcher_id.hpp"
@@ -34,7 +35,7 @@ static unique_ptr<Expression> SimplifyEqualityCast(ClientContext &context, Bound
 			new_children.push_back(make_uniq<BoundConstantExpression>(Value(source_type)));
 			continue;
 		}
-		auto source_constant = BoundCastExpression::TryInvertConstant(context, cast_expression, constant_value);
+		auto source_constant = BoundCastExpression::TryInvertConstant(cast_expression, constant_value);
 		if (source_constant) {
 			new_children.push_back(make_uniq<BoundConstantExpression>(std::move(*source_constant)));
 		}
@@ -62,7 +63,7 @@ unique_ptr<Expression> InClauseSimplificationRule::Apply(LogicalOperator &op, ve
 		return nullptr;
 	}
 	auto target_type = BoundCastExpression::SourceType(cast_expression);
-	if (BoundCastExpression::CastIsInvertibleForEquality(target_type, cast_expression.GetReturnType())) {
+	if (BoundCastExpression::CastIsInvertibleForEquality(CastFunctionSet::Get(GetContext()), cast_expression)) {
 		return SimplifyEqualityCast(GetContext(), expr, cast_expression, changes_made);
 	}
 	if (BoundCastExpression::Child(cast_expression).GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
