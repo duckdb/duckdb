@@ -9,6 +9,8 @@
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/function/partition_stats.hpp"
+#include "duckdb/function/cast/cast_function_set.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 #include "parquet_types.h"
 #include "column_reader.hpp"
 #include "reader/byte_array_length_column_reader.hpp"
@@ -1811,6 +1813,21 @@ static unique_ptr<TableFilter> CreateCastBloomFilter(const TableFilter &filter, 
 	return make_uniq<ExpressionFilter>(expr_filter.ToExpression(cast));
 }
 
+//! Bloom filter probes map constants through casts with built-in semantics, which a registered cast need not have
+static bool HasRegisteredCast(const CastFunctionSet &casts, const Expression &expr) {
+	if (BoundCastExpression::IsCast(expr)) {
+		auto &cast = expr.Cast<BoundFunctionExpression>();
+		if (!BoundCastExpression::IsDefaultCast(cast) &&
+		    casts.CanOverrideDefaultCast(BoundCastExpression::SourceType(cast), cast.GetReturnType())) {
+			return true;
+		}
+	}
+	bool result = false;
+	ExpressionIterator::EnumerateChildren(
+	    expr, [&](const Expression &child) { result = result || HasRegisteredCast(casts, child); });
+	return result;
+}
+
 static bool TryGetComparisonBloomFilterLeaf(ColumnReader &column_reader, const Expression &expr,
                                             optional_ptr<ColumnReader> &leaf_reader,
                                             unique_ptr<TableFilter> &leaf_filter) {
@@ -2025,13 +2042,18 @@ void ParquetReader::PrepareRowGroupBuffer(ClientContext &context, ParquetReaderS
 							cast_filter = CreateCastBloomFilter(filter, *bloom_cast);
 							bloom_filter = cast_filter.get();
 						}
-						if (ParquetStatisticsUtils::HasBloomFilterConstants(*bloom_filter, *hash_strategy)) {
+						auto &bloom_expr = *ExpressionFilter::GetExpressionFilter(
+						                        *bloom_filter, "ParquetReader::PrepareRowGroupBuffer")
+						                        .expr;
+						auto use_bloom_filter = !HasRegisteredCast(CastFunctionSet::Get(context), bloom_expr);
+						if (use_bloom_filter &&
+						    ParquetStatisticsUtils::HasBloomFilterConstants(*bloom_filter, *hash_strategy)) {
 							TryAttachBloomFilterReadHead(context, state, column_reader, filter,
 							                             bloom_source->Type().IsNested(), bloom_reader->ColumnIndex());
 						}
-						if (ParquetStatisticsUtils::BloomFilterExcludes(*bloom_filter, bloom_meta_data,
-						                                                *state.thrift_file_proto, allocator,
-						                                                bloom_reader->Schema(), *hash_strategy)) {
+						if (use_bloom_filter && ParquetStatisticsUtils::BloomFilterExcludes(
+						                            *bloom_filter, bloom_meta_data, *state.thrift_file_proto, allocator,
+						                            bloom_reader->Schema(), *hash_strategy)) {
 							prune_result = FilterPropagateResult::FILTER_ALWAYS_FALSE;
 						}
 					}

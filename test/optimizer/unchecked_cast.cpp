@@ -440,3 +440,36 @@ TEST_CASE("Equality comparisons keep registered casts to VARCHAR", "[optimizer][
 	check_count("SELECT count(*) FROM bigints WHERE i::VARCHAR IS DISTINCT FROM 'num_7'", 3);
 	check_count("SELECT count(*) FROM bigints WHERE i::VARCHAR IN ('num_7', 'num_-7')", 2);
 }
+
+TEST_CASE("Parquet Bloom filters keep registered casts to VARCHAR", "[optimizer][cast][parquet]") {
+	DuckDB db;
+	Connection connection(db);
+	auto int_path = TestCreatePath("bloom_registered_cast_int.parquet");
+	auto bigint_path = TestCreatePath("bloom_registered_cast_bigint.parquet");
+	auto varchar_path = TestCreatePath("bloom_registered_cast_varchar.parquet");
+	// only negative values are stored, so a Bloom filter probe for the positive value finds nothing
+	REQUIRE_NO_FAIL(connection.Query("COPY (SELECT (-1 - i % 32)::INTEGER AS i FROM range(4096) t(i)) TO '" + int_path +
+	                                 "' (FORMAT parquet, ROW_GROUP_SIZE 2048)"));
+	REQUIRE_NO_FAIL(connection.Query("COPY (SELECT (-1 - i % 32)::BIGINT AS i FROM range(4096) t(i)) TO '" +
+	                                 bigint_path + "' (FORMAT parquet, ROW_GROUP_SIZE 2048)"));
+	REQUIRE_NO_FAIL(connection.Query("COPY (SELECT 'x' || (i % 32) AS i FROM range(4096) t(i)) TO '" + varchar_path +
+	                                 "' (FORMAT parquet, ROW_GROUP_SIZE 2048)"));
+
+	auto &casts = CastFunctionSet::Get(*connection.context);
+	casts.RegisterCastFunction(LogicalType::INTEGER, LogicalType::VARCHAR, BoundCastInfo(IntegerToAbsVarcharCast));
+	casts.RegisterCastFunction(LogicalType::BIGINT, LogicalType::VARCHAR, BoundCastInfo(BigintToPrefixedVarcharCast));
+
+	auto check_count = [&](const string &query, int64_t expected) {
+		auto result = connection.Query(query);
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(CHECK_COLUMN(result, 0, {expected}));
+	};
+	check_count("SELECT count(*) FROM '" + int_path + "' WHERE i::VARCHAR = '7'", 128);
+	check_count("SELECT count(*) FROM '" + int_path + "' WHERE i::VARCHAR IN ('7', '8')", 256);
+	check_count("SELECT count(*) FROM '" + bigint_path + "' WHERE i::VARCHAR = 'num_-7'", 128);
+	check_count("SELECT count(*) FROM '" + bigint_path + "' WHERE i::VARCHAR IN ('num_-7', 'num_-8')", 256);
+	// the INTEGER file is read through the registered cast to the VARCHAR column type
+	check_count("SELECT count(*) FROM read_parquet(['" + int_path + "', '" + varchar_path +
+	                "'], union_by_name = true) WHERE i = '7'",
+	            128);
+}
