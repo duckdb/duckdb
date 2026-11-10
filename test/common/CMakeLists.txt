@@ -54,6 +54,7 @@ add_library_unity(
   test_scan_affinity.cpp
   test_scalar_executor.cpp
   test_shared_ptr.cpp
+  test_sorted_keys.cpp
   test_string_stats.cpp
   test_string_comparison.cpp
   test_logical_type_is_complete.cpp
@@ -88,6 +89,15 @@ add_library_unity(
 
 # Keep platform semaphore headers separate from DuckDB using-directives.
 target_sources(test_common PRIVATE test_concurrentqueue.cpp)
+
+# Host-bound tests use binder symbols that a static shell with no SQL callers
+# can omit.
+if(TARGET duckdb_sorted_storage)
+  list(APPEND UNITTEST_OBJECT_FILES $<TARGET_OBJECTS:duckdb_sorted_storage>)
+else()
+  target_sources(
+    test_common PRIVATE "${PROJECT_SOURCE_DIR}/src/storage/sorted/sort_key.cpp")
+endif()
 
 set(UNITTEST_OBJECT_FILES
     ${UNITTEST_OBJECT_FILES} $<TARGET_OBJECTS:test_common>
