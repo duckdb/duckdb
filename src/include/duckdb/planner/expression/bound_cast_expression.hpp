@@ -39,6 +39,8 @@ struct BoundCastExpression {
 	static bool HasValidBindData(const BoundFunctionExpression &cast_expr);
 	//! Whether or not this cast is bound using only the built-in SQL casts
 	static bool IsDefaultCast(const BoundFunctionExpression &cast_expr);
+	//! Whether this cast may run a registered cast function instead of the built-in cast
+	static bool IsRegisteredCast(const CastFunctionSet &casts, const BoundFunctionExpression &cast_expr);
 	static const BoundCastInfo &GetBoundCast(const BoundFunctionExpression &cast_expr);
 	static BoundCastInfo &GetBoundCastMutable(BoundFunctionExpression &cast_expr);
 	static unique_ptr<BaseStatistics> PropagateStatistics(BoundFunctionExpression &cast_expr,

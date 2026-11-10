@@ -1815,12 +1815,9 @@ static unique_ptr<TableFilter> CreateCastBloomFilter(const TableFilter &filter, 
 
 //! Bloom filter probes map constants through casts with built-in semantics, which a registered cast need not have
 static bool HasRegisteredCast(const CastFunctionSet &casts, const Expression &expr) {
-	if (BoundCastExpression::IsCast(expr)) {
-		auto &cast = expr.Cast<BoundFunctionExpression>();
-		if (!BoundCastExpression::IsDefaultCast(cast) &&
-		    casts.CanOverrideDefaultCast(BoundCastExpression::SourceType(cast), cast.GetReturnType())) {
-			return true;
-		}
+	if (BoundCastExpression::IsCast(expr) &&
+	    BoundCastExpression::IsRegisteredCast(casts, expr.Cast<BoundFunctionExpression>())) {
+		return true;
 	}
 	bool result = false;
 	ExpressionIterator::EnumerateChildren(

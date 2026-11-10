@@ -309,13 +309,17 @@ bool BoundCastExpression::IsLosslessIntegralToFloatingCast(const LogicalType &so
 	return false;
 }
 
+bool BoundCastExpression::IsRegisteredCast(const CastFunctionSet &casts, const BoundFunctionExpression &cast_expr) {
+	return !IsDefaultCast(cast_expr) && casts.CanOverrideDefaultCast(SourceType(cast_expr), TargetType(cast_expr));
+}
+
 bool BoundCastExpression::CastIsInvertibleForEquality(const CastFunctionSet &casts,
                                                       const BoundFunctionExpression &cast_expr) {
-	auto source_type = SourceType(cast_expr);
-	auto &target_type = TargetType(cast_expr);
-	if (!IsDefaultCast(cast_expr) && casts.CanOverrideDefaultCast(source_type, target_type)) {
+	if (IsRegisteredCast(casts, cast_expr)) {
 		return false;
 	}
+	auto source_type = SourceType(cast_expr);
+	auto &target_type = TargetType(cast_expr);
 	if (source_type.IsIntegral()) {
 		if (target_type.id() == LogicalTypeId::VARCHAR) {
 			// a collation can make distinct strings equal
