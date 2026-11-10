@@ -4,6 +4,7 @@ add_subdirectory(compression)
 add_subdirectory(external_file_cache)
 add_subdirectory(metadata)
 add_subdirectory(serialization)
+add_subdirectory(sorted)
 add_subdirectory(statistics)
 add_subdirectory(table)
 
