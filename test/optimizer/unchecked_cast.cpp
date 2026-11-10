@@ -7,6 +7,7 @@
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/function/cast/vector_cast_helpers.hpp"
 #include "duckdb/main/config.hpp"
+#include "duckdb/main/extension_helper.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
@@ -443,6 +444,9 @@ TEST_CASE("Equality comparisons keep registered casts to VARCHAR", "[optimizer][
 
 TEST_CASE("Parquet Bloom filters keep registered casts to VARCHAR", "[optimizer][cast][parquet]") {
 	DuckDB db;
+	if (ExtensionHelper::LoadExtension(db, "parquet") != ExtensionLoadResult::LOADED_EXTENSION) {
+		SKIP_TEST("require parquet");
+	}
 	Connection connection(db);
 	auto int_path = TestCreatePath("bloom_registered_cast_int.parquet");
 	auto bigint_path = TestCreatePath("bloom_registered_cast_bigint.parquet");
