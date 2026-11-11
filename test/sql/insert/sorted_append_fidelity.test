@@ -1,0 +1,61 @@
+# name: test/sql/insert/sorted_append_fidelity.test
+# description: Native Sort retains original floating and nested sort-key values
+# group: [insert]
+
+statement ok
+ATTACH '{TEST_DIR}/sorted_append_fidelity.db' AS s (ROW_GROUP_SIZE 2048)
+
+statement ok
+USE s; SET threads=4; SET memory_limit='128MB'; SET checkpoint_threshold='1TB'
+
+statement ok
+SET force_compression='uncompressed'
+
+foreach ty FLOAT DOUBLE
+
+statement ok
+CREATE TABLE direct_{ty}(k {ty} CHECK(signbit(k))) SORTED BY(k)
+
+statement ok
+INSERT INTO direct_{ty} SELECT CASE WHEN i=0 THEN '-0'::{ty} ELSE -i::{ty} END FROM range(8192) t(i)
+
+query II
+SELECT count(*), count_if(signbit(k)) FROM direct_{ty}
+----
+8192	8192
+
+endloop
+
+statement ok
+CREATE TABLE nested(k STRUCT(x DOUBLE), a FLOAT[], b DOUBLE[2]) SORTED BY(k,a,b)
+
+statement ok
+INSERT INTO nested SELECT {'x':'-0'::DOUBLE}, ['-0'::FLOAT], ['-0'::DOUBLE,1::DOUBLE] FROM range(8192)
+
+query III
+SELECT count_if(signbit(k.x)), count_if(signbit(a[1])), count_if(signbit(b[1])) FROM nested
+----
+8192	8192	8192
+
+foreach collation binary C POSIX
+
+statement ok
+CREATE TABLE text_keys(s VARCHAR COLLATE "{collation}", id BIGINT) SORTED BY(s,id)
+
+statement ok
+INSERT INTO text_keys SELECT CASE WHEN i%7=0 THEN NULL ELSE (8191-i)::VARCHAR END, i FROM range(8192) t(i)
+
+query I
+SELECT count(*) FROM (SELECT key,lag(key) OVER (ORDER BY rowid) p FROM (SELECT rowid,create_sort_key(s,'ASC NULLS LAST',id,'ASC NULLS LAST') key FROM text_keys)) WHERE key<p
+----
+0
+
+query II
+SELECT count(*),count(*)-count(s) FROM text_keys
+----
+8192	1171
+
+statement ok
+DROP TABLE text_keys
+
+endloop

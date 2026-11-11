@@ -1657,6 +1657,19 @@ struct EnableProgressBarPrintSetting {
 	static void OnSet(SettingCallbackInfo &info, Value &input);
 };
 
+struct EnableSortedWriteSetting {
+	using RETURN_TYPE = bool;
+	static constexpr const char *Name = "enable_sorted_write";
+	static constexpr const char *Description =
+	    "Sort sufficiently large INSERT batches by the table's SORTED BY keys before appending.";
+	static constexpr const char *InputType = "BOOLEAN";
+	static constexpr bool IsDebug = false;
+	static constexpr bool IsDeprecated = false;
+	static constexpr const char *DefaultValue = "true";
+	static constexpr SettingScopeTarget Scope = SettingScopeTarget::GLOBAL_DEFAULT;
+	static constexpr idx_t SettingIndex = NEXT_SETTING_INDEX();
+};
+
 struct EnableViewDependenciesSetting {
 	using RETURN_TYPE = bool;
 	static constexpr const char *Name = "enable_view_dependencies";

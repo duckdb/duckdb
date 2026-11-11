@@ -21,6 +21,7 @@
 #include "duckdb/execution/row_id_deduplicator.hpp"
 
 namespace duckdb {
+class AdaptiveSortedWrite;
 class SchemaCatalogEntry;
 class TableCatalogEntry;
 
@@ -30,6 +31,7 @@ class TableCatalogEntry;
 class InsertGlobalState : public GlobalSinkState {
 public:
 	explicit InsertGlobalState(ClientContext &context, const vector<LogicalType> &return_types, DuckTableEntry &table);
+	~InsertGlobalState() override;
 
 public:
 	mutex lock;
@@ -38,6 +40,7 @@ public:
 	ColumnDataCollection return_collection;
 	//! Leftover thread-local collections (smaller than a row group) that are compacted and merged in Finalize.
 	vector<PhysicalIndex> unmerged_collections;
+	unique_ptr<AdaptiveSortedWrite> adaptive_sort;
 };
 
 class InsertLocalState : public LocalSinkState {
@@ -66,6 +69,7 @@ public:
 	unique_ptr<TableDeleteState> delete_state;
 	//! The append chunk for ON CONFLICT handling that is rewriting into DELETE + INSERT.
 	DataChunk append_chunk;
+	unique_ptr<LocalSinkState> adaptive_sort_state;
 };
 
 //! Physically insert a set of data into a table
@@ -81,7 +85,7 @@ public:
 	               vector<LogicalType> set_types, idx_t estimated_cardinality, bool return_chunk, bool parallel,
 	               OnConflictAction action_type, unique_ptr<Expression> on_conflict_condition,
 	               unique_ptr<Expression> do_update_condition, unordered_set<column_t> on_conflict_filter,
-	               vector<column_t> columns_to_fetch, bool update_is_del_and_insert);
+	               vector<column_t> columns_to_fetch, bool update_is_del_and_insert, bool allow_direct_sort = false);
 	//! CREATE TABLE AS
 	PhysicalInsert(PhysicalPlan &physical_plan, LogicalOperator &op, SchemaCatalogEntry &schema,
 	               unique_ptr<BoundCreateTableInfo> info, idx_t estimated_cardinality, bool parallel);
@@ -119,6 +123,8 @@ public:
 	unordered_set<column_t> conflict_target;
 	//! True, if the INSERT OR REPLACE requires delete + insert.
 	bool update_is_del_and_insert;
+	//! The planner opts in only for append-only inputs whose writes can be buffered.
+	bool allow_direct_sort;
 
 	// Column ids from the original table to fetch
 	vector<StorageIndex> columns_to_fetch;

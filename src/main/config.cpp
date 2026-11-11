@@ -186,6 +186,7 @@ static const ConfigurationOption internal_options[] = {
     DUCKDB_LOCAL(EnableProfilingSetting),
     DUCKDB_SETTING_CALLBACK(EnableProgressBarSetting),
     DUCKDB_SETTING_CALLBACK(EnableProgressBarPrintSetting),
+    DUCKDB_SETTING(EnableSortedWriteSetting),
     DUCKDB_SETTING(EnableViewDependenciesSetting),
     DUCKDB_GLOBAL(EnabledLogTypes),
     DUCKDB_SETTING(ErrorOnDivisionByZeroSetting),

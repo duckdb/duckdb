@@ -1,0 +1,106 @@
+# name: test/sql/insert/sorted_append_memory.test
+# description: Wide small batches enter spillable Sort before the row-count threshold
+# group: [insert]
+
+load {TEST_DIR}/sorted_append_memory.db
+
+statement ok
+SET threads=1; SET memory_limit='64MB'; SET checkpoint_threshold='1TB'
+
+statement ok
+SET temp_directory='{TEST_DIR}/sorted_append_memory.tmp'; SET debug_force_external=true
+
+statement ok
+CREATE TABLE wide(k BIGINT, payload VARCHAR[]) SORTED BY(k)
+
+statement ok
+INSERT INTO wide SELECT 8191-i, [repeat(md5(i::VARCHAR),128), NULL] FROM range(8192) t(i)
+
+statement ok
+RESET debug_force_external
+
+query IIII
+SELECT count(*), sum(k), sum(length(payload[1])), count_if(k!=rowid OR payload[1]!=repeat(md5((8191-k)::VARCHAR),128) OR payload[2] IS NOT NULL) FROM wide
+----
+8192	33550336	33554432	0
+
+statement ok
+CREATE TABLE constants(k BIGINT, s VARCHAR) SORTED BY(k)
+
+statement ok
+INSERT INTO constants SELECT 4095-i, repeat('x',4096) FROM range(4096) t(i)
+
+query III
+SELECT count(*), sum(length(s)), count_if(k!=rowid OR s!=repeat('x',4096)) FROM constants
+----
+4096	16777216	0
+
+load {TEST_DIR}/sorted_append_memory_failure.db
+
+statement ok
+SET threads=1; SET memory_limit='32MB'; SET checkpoint_threshold='1TB'; SET temp_directory='{TEST_DIR}/sorted_append_memory_failure.tmp'; SET max_temp_directory_size='0B'
+
+statement ok
+CREATE TABLE failed(k BIGINT, s VARCHAR) SORTED BY(k)
+
+statement ok
+INSERT INTO failed VALUES(-1,'keep'); BEGIN
+
+statement error
+INSERT INTO failed SELECT 65535-i, repeat(md5(i::VARCHAR),128) FROM range(65536) t(i)
+----
+Out of Memory
+
+statement ok
+ROLLBACK
+
+query IT
+SELECT k,s FROM failed
+----
+-1	keep
+
+statement ok
+SET max_temp_directory_size='1GB'; SET memory_limit='64MB'
+
+statement ok
+CREATE TABLE arithmetic(k BIGINT) SORTED BY(abs(k))
+
+statement ok
+INSERT INTO arithmetic VALUES(1)
+
+statement error
+INSERT INTO arithmetic SELECT CASE WHEN i=200000 THEN '-9223372036854775808'::BIGINT ELSE i END FROM range(262144) t(i)
+----
+Out of Range
+
+query I
+SELECT k FROM arithmetic
+----
+1
+
+load {TEST_DIR}/sorted_append_writer_memory.db
+
+statement ok
+SET threads=4; SET preserve_insertion_order=true; SET debug_force_external=false; SET checkpoint_threshold='1TB'; SET temp_directory='{TEST_DIR}/sorted_append_writer.tmp'; SET max_temp_directory_size='0B'
+
+statement ok
+ATTACH '{TEST_DIR}/sorted_append_writer_source.db' AS src (ROW_GROUP_SIZE 8192); CREATE TABLE src.input AS SELECT i FROM range(1000000) r(i); CHECKPOINT src
+
+# Parallel output writers compress row groups while the sort still owns its input.
+foreach budget 64 128
+
+statement ok
+SET memory_limit='{budget}MiB'; SET VARIABLE rows_to_sort=CASE WHEN {budget}=64 THEN 245760 ELSE 500000 END; ATTACH '{TEST_DIR}/sorted_append_writer_{budget}.db' AS dst (ROW_GROUP_SIZE 122880)
+
+statement ok
+CREATE TABLE dst.t(k BIGINT,a BIGINT,b BIGINT,c BIGINT,d BIGINT,e BIGINT,f BIGINT,p VARCHAR) SORTED BY(k); INSERT INTO dst.t SELECT getvariable('rows_to_sort')-1-i,i,i,i,i,i,i,md5(i::VARCHAR) FROM src.input WHERE i<getvariable('rows_to_sort')
+
+query II
+SELECT count(*)=getvariable('rows_to_sort'), count_if(rowid!=k OR p!=md5(a::VARCHAR)) FROM dst.t
+----
+true	0
+
+statement ok
+DETACH dst
+
+endloop

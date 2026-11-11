@@ -1,0 +1,50 @@
+# name: test/sql/insert/sorted_append_conflicts.test
+# description: Conflict handling and MERGE retain native writes on tables with sorting rules
+# group: [insert]
+
+statement ok
+ATTACH '{TEST_DIR}/sorted_append_conflicts.db' AS s (ROW_GROUP_SIZE 2048)
+
+statement ok
+USE s; SET checkpoint_threshold='1TB'; SET enable_sorted_write=true
+
+foreach threads 1 4
+
+statement ok
+SET threads={threads}
+
+statement ok
+CREATE TABLE t(id BIGINT PRIMARY KEY,k VARCHAR) SORTED BY(CAST(k AS BIGINT))
+
+# The input exceeds the sorting threshold; evaluating its sort key would fail.
+statement ok
+INSERT INTO t SELECT i,'initial' FROM range(4096) r(i) ON CONFLICT DO NOTHING
+
+statement ok
+INSERT INTO t SELECT i,'ignored' FROM range(4096) r(i) ON CONFLICT DO NOTHING
+
+query II
+SELECT count(*),count_if(k='initial') FROM t
+----
+4096	4096
+
+statement ok
+INSERT INTO t SELECT i,'updated' FROM range(8192) r(i) ON CONFLICT(id) DO UPDATE SET k=excluded.k
+
+query III
+SELECT count(*),sum(id),count_if(k='updated') FROM t
+----
+8192	33550336	8192
+
+statement ok
+MERGE INTO t USING (SELECT i AS id,'merged' AS k FROM range(4096,12288) r(i)) AS source ON t.id=source.id WHEN MATCHED THEN UPDATE SET k=source.k WHEN NOT MATCHED THEN INSERT(id,k) VALUES(source.id,source.k)
+
+query IIII
+SELECT count(*),sum(id),count_if(k='updated'),count_if(k='merged') FROM t
+----
+12288	75491328	4096	8192
+
+statement ok
+DROP TABLE t
+
+endloop

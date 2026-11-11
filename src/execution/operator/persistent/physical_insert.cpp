@@ -1,4 +1,5 @@
 #include "duckdb/execution/operator/persistent/physical_insert.hpp"
+#include "duckdb/execution/operator/persistent/adaptive_sorted_write.hpp"
 #include "duckdb/catalog/catalog.hpp"
 
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
@@ -11,6 +12,7 @@
 #include "duckdb/execution/row_id_deduplicator.hpp"
 #include "duckdb/function/create_sort_key.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/main/settings.hpp"
 #include "duckdb/parallel/base_pipeline_event.hpp"
 #include "duckdb/parallel/executor_task.hpp"
 #include "duckdb/parallel/thread_context.hpp"
@@ -36,13 +38,15 @@ PhysicalInsert::PhysicalInsert(PhysicalPlan &physical_plan, vector<LogicalType> 
                                bool parallel, OnConflictAction action_type,
                                unique_ptr<Expression> on_conflict_condition_p,
                                unique_ptr<Expression> do_update_condition_p, unordered_set<column_t> conflict_target_p,
-                               vector<column_t> columns_to_fetch_p, bool update_is_del_and_insert)
+                               vector<column_t> columns_to_fetch_p, bool update_is_del_and_insert,
+                               bool allow_direct_sort_p)
     : PhysicalOperator(physical_plan, PhysicalOperatorType::INSERT, std::move(types_p), estimated_cardinality),
       insert_table(&table), insert_types(table.GetTypes()), bound_constraints(std::move(bound_constraints_p)),
       return_chunk(return_chunk), parallel(parallel), action_type(action_type),
       set_expressions(std::move(set_expressions)), set_columns(std::move(set_columns)), set_types(std::move(set_types)),
       on_conflict_condition(std::move(on_conflict_condition_p)), do_update_condition(std::move(do_update_condition_p)),
-      conflict_target(std::move(conflict_target_p)), update_is_del_and_insert(update_is_del_and_insert) {
+      conflict_target(std::move(conflict_target_p)), update_is_del_and_insert(update_is_del_and_insert),
+      allow_direct_sort(allow_direct_sort_p) {
 	if (action_type == OnConflictAction::THROW) {
 		return;
 	}
@@ -64,7 +68,8 @@ PhysicalInsert::PhysicalInsert(PhysicalPlan &physical_plan, LogicalOperator &op,
                                unique_ptr<BoundCreateTableInfo> info_p, idx_t estimated_cardinality, bool parallel)
     : PhysicalOperator(physical_plan, PhysicalOperatorType::CREATE_TABLE_AS, op.types, estimated_cardinality),
       insert_table(nullptr), return_chunk(false), schema(&schema), info(std::move(info_p)), parallel(parallel),
-      action_type(OnConflictAction::THROW), update_is_del_and_insert(false) {
+      action_type(OnConflictAction::THROW), update_is_del_and_insert(false),
+      allow_direct_sort(!info->Base().sort_keys.empty()) {
 	GetInsertInfo(*info, insert_types);
 }
 
@@ -84,6 +89,8 @@ InsertGlobalState::InsertGlobalState(ClientContext &context, const vector<Logica
     : table(table), insert_count(0), return_collection(context, return_types) {
 	table.GetStorage().BindIndexes(context);
 }
+
+InsertGlobalState::~InsertGlobalState() = default;
 
 InsertLocalState::InsertLocalState(ClientContext &context, const vector<LogicalType> &types,
                                    const vector<unique_ptr<BoundConstraint>> &bound_constraints,
@@ -130,6 +137,9 @@ unique_ptr<GlobalSinkState> PhysicalInsert::GetGlobalSinkState(ClientContext &co
 		table = insert_table;
 	}
 	auto result = make_uniq<InsertGlobalState>(context, GetTypes(), *table);
+	if (allow_direct_sort && Settings::Get<EnableSortedWriteSetting>(context)) {
+		result->adaptive_sort = AdaptiveSortedWrite::TryCreate(context, *table, bound_constraints);
+	}
 	return std::move(result);
 }
 
@@ -609,6 +619,13 @@ SinkResultType PhysicalInsert::Sink(ExecutionContext &context, DataChunk &insert
 	auto &table = gstate.table;
 	auto &storage = table.GetStorage();
 	insert_chunk.Flatten();
+	if (gstate.adaptive_sort) {
+		OnConflictHandling(table, context, gstate, lstate, insert_chunk);
+		if (return_chunk) {
+			gstate.return_collection.Append(insert_chunk);
+		}
+		return gstate.adaptive_sort->Sink(context, insert_chunk, lstate.adaptive_sort_state, input.interrupt_state);
+	}
 
 	if (!parallel) {
 		idx_t updated_tuples = OnConflictHandling(table, context, gstate, lstate, insert_chunk);
@@ -666,6 +683,9 @@ SinkCombineResultType PhysicalInsert::Combine(ExecutionContext &context, Operato
 	auto &client_profiler = QueryProfiler::Get(context.client);
 	context.thread.profiler.Flush(*this);
 	client_profiler.Flush(context.thread.profiler);
+	if (gstate.adaptive_sort) {
+		return gstate.adaptive_sort->Combine(context, lstate.adaptive_sort_state, input.interrupt_state);
+	}
 
 	if (!parallel || !lstate.collection_index.IsValid()) {
 		return SinkCombineResultType::FINISHED;
@@ -774,6 +794,10 @@ private:
 SinkFinalizeType PhysicalInsert::Finalize(Pipeline &pipeline, Event &event, ClientContext &context,
                                           OperatorSinkFinalizeInput &input) const {
 	auto &gstate = input.global_state.Cast<InsertGlobalState>();
+	if (gstate.adaptive_sort) {
+		gstate.insert_count = gstate.adaptive_sort->TotalCount();
+		return gstate.adaptive_sort->Finalize(pipeline, event, *this, context, input.interrupt_state);
+	}
 	if (gstate.unmerged_collections.empty()) {
 		return SinkFinalizeType::READY;
 	}

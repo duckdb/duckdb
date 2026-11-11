@@ -1,0 +1,86 @@
+# name: test/sql/insert/sorted_append_settings.test
+# description: Sorted-write settings are checked on every execution
+# group: [insert]
+
+statement ok
+ATTACH '{TEST_DIR}/sorted_append_settings.db' AS s (ROW_GROUP_SIZE 2048)
+
+statement ok
+USE s; SET checkpoint_threshold='1TB'; SET threads=1; SET memory_limit='128MB'
+
+statement ok
+CREATE TABLE t(k BIGINT) SORTED BY(k)
+
+statement ok
+PREPARE ins AS INSERT INTO t SELECT 8191-i FROM range(8192) t(i)
+
+statement ok
+SET GLOBAL enable_sorted_write=false; EXECUTE ins
+
+query I
+SELECT count_if(k!=8191-rowid) FROM t
+----
+0
+
+statement ok
+SET GLOBAL enable_sorted_write=true; EXECUTE ins
+
+query I
+SELECT count_if(k!=rowid-8192) FROM t WHERE rowid>=8192
+----
+0
+
+statement ok
+SET enable_sorted_write=false
+
+query I
+SELECT current_setting('enable_sorted_write')::INTEGER
+----
+0
+
+statement ok
+EXECUTE ins
+
+query I
+SELECT count_if(k!=24575-rowid) FROM t WHERE rowid>=16384
+----
+0
+
+statement ok
+RESET enable_sorted_write
+
+query I
+SELECT current_setting('enable_sorted_write')::INTEGER
+----
+1
+
+statement ok
+CREATE TABLE explicit_order(k BIGINT) SORTED BY(k)
+
+statement ok
+SET enable_sorted_write=false; INSERT INTO explicit_order SELECT i FROM range(8192) t(i) ORDER BY i DESC
+
+query I
+SELECT count_if(k!=8191-rowid) FROM explicit_order
+----
+0
+
+statement ok
+DELETE FROM explicit_order; SET enable_sorted_write=true
+
+statement ok
+INSERT INTO explicit_order SELECT i FROM range(8192) t(i) ORDER BY i DESC
+
+query I
+SELECT count(*) FROM (SELECT k, lag(k) OVER (ORDER BY rowid) p FROM explicit_order) WHERE k<p
+----
+0
+
+# RESET is observed by an already prepared statement as well.
+statement ok
+ALTER TABLE t RESET SORTED BY; EXECUTE ins
+
+query I
+SELECT count_if(k!=32767-rowid) FROM t WHERE rowid>=24576
+----
+0

@@ -1,0 +1,82 @@
+# name: test/sql/insert/sorted_append_parallel.test
+# description: Sorted output partitions remain ordered across default-size row groups
+# group: [insert]
+
+load {TEST_DIR}/sorted_append_parallel.db
+
+statement ok
+SET threads=4; SET memory_limit='256MB'; SET checkpoint_threshold='1TB'
+
+# Eight source row groups, each with multiple chunks, all fit below the target's sorting threshold.
+statement ok
+ATTACH '{TEST_DIR}/sorted_append_batch_source.db' AS batch_source (ROW_GROUP_SIZE 8192)
+
+statement ok
+SET preserve_insertion_order=true; CREATE TABLE batch_source.input AS SELECT i FROM range(65536) r(i)
+
+statement ok
+CREATE TABLE buffered(k BIGINT) SORTED BY(k); INSERT INTO buffered SELECT 65535-i FROM batch_source.input
+
+query II
+SELECT count(*), count_if(k!=65535-rowid) FROM buffered
+----
+65536	0
+
+statement ok
+DROP TABLE buffered; DETACH batch_source
+
+statement ok
+PRAGMA verify_parallelism
+
+statement ok
+CREATE TABLE source AS SELECT 524287-i AS k FROM range(524288) t(i)
+
+foreach preserve true false
+
+statement ok
+SET preserve_insertion_order={preserve}
+
+statement ok
+CREATE TABLE t(k BIGINT, payload VARCHAR[]) SORTED BY(k)
+
+statement ok
+INSERT INTO t SELECT k, [k::VARCHAR, NULL] FROM source
+
+query III
+SELECT count(*), count_if(k!=rowid), count_if(payload[1]!=k::VARCHAR OR payload[2] IS NOT NULL) FROM t
+----
+524288	0	0
+
+statement ok
+DROP TABLE t
+
+endloop
+
+statement ok
+DROP TABLE source
+
+statement ok
+CREATE TABLE events(event_time TIMESTAMP, tenant_id BIGINT, event_id BIGINT, payload VARCHAR) SORTED BY(day(event_time), tenant_id, event_id)
+
+statement ok
+INSERT INTO events SELECT TIMESTAMP '2026-01-01' + (i%7)*INTERVAL '1 day' + (i%86400)*INTERVAL '1 second', i%97, i, i::VARCHAR FROM range(262144) t(i)
+
+query III
+SELECT count(*), sum(event_id), count_if(payload!=event_id::VARCHAR) FROM events
+----
+262144	34359607296	0
+
+query I
+SELECT count(*) FROM (SELECT key, lag(key) OVER (ORDER BY rowid) previous FROM (SELECT rowid, create_sort_key(day(event_time),'ASC NULLS LAST',tenant_id,'ASC NULLS LAST',event_id,'ASC NULLS LAST') AS key FROM events)) WHERE key<previous
+----
+0
+
+statement ok
+CHECKPOINT
+
+restart
+
+query I
+SELECT count(*) FROM (SELECT key, lag(key) OVER (ORDER BY rowid) previous FROM (SELECT rowid, create_sort_key(day(event_time),'ASC NULLS LAST',tenant_id,'ASC NULLS LAST',event_id,'ASC NULLS LAST') AS key FROM events)) WHERE key<previous
+----
+0

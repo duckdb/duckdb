@@ -1,0 +1,102 @@
+# name: test/sql/insert/sorted_append.test
+# description: Sorted appends share native batch and streaming INSERT paths
+# group: [insert]
+
+load {TEST_DIR}/sorted_append_main.db
+
+statement ok
+ATTACH '{TEST_DIR}/sorted_append.db' AS s (ROW_GROUP_SIZE 2048)
+
+statement ok
+USE s; SET checkpoint_threshold='1TB'; SET memory_limit='256MB'
+
+statement ok
+CREATE TABLE source AS SELECT 8191-i AS k FROM range(8192) t(i)
+
+# Exercise serial INSERT, ordered BATCH_INSERT, and parallel streaming INSERT.
+foreach threads,preserve 1,true 4,true 4,false
+
+statement ok
+SET threads={threads}; SET preserve_insertion_order={preserve};
+CREATE TABLE target(k BIGINT CHECK(k>=0)) SORTED BY(k)
+
+query I
+INSERT INTO target SELECT k FROM source
+----
+8192
+
+query II
+SELECT count(*), count_if(k!=rowid) FROM target
+----
+8192	0
+
+statement ok
+BEGIN; INSERT INTO target SELECT k FROM source; DELETE FROM target WHERE rowid>=8192 AND k%2=0; ROLLBACK
+
+statement error
+INSERT INTO target SELECT CASE WHEN k=1 THEN -1 ELSE k END FROM source
+----
+CHECK constraint failed
+
+query II
+SELECT count(*), count_if(k!=rowid) FROM target
+----
+8192	0
+
+statement ok
+DROP TABLE target
+
+endloop
+
+statement ok
+SET threads=1; SET preserve_insertion_order=true; CREATE TABLE small(k BIGINT) SORTED BY(k);
+INSERT INTO small SELECT 1023-i FROM range(1024) t(i); COPY source TO '{TEST_DIR}/sorted_append.csv' (FORMAT CSV, HEADER)
+
+query I
+SELECT count_if(k!=1023-rowid) FROM small
+----
+0
+
+foreach threads 1 4
+
+statement ok
+SET threads={threads}; CREATE TABLE ctas SORTED BY(k) AS SELECT k FROM source;
+CREATE TABLE copied(k BIGINT) SORTED BY(k); COPY copied FROM '{TEST_DIR}/sorted_append.csv' (FORMAT CSV, HEADER)
+
+query II
+SELECT count(*),count_if(k!=rowid) FROM ctas UNION ALL SELECT count(*),count_if(k!=rowid) FROM copied
+----
+8192	0
+8192	0
+
+statement ok
+DROP TABLE ctas; DROP TABLE copied
+
+endloop
+
+statement ok
+DROP TABLE small; CREATE TABLE changed(k BIGINT, payload VARCHAR) SORTED BY(k)
+
+statement ok
+BEGIN; INSERT INTO changed SELECT k, 'a' FROM source; DELETE FROM changed WHERE k%2=0; UPDATE changed SET payload='b' WHERE k%3=0; COMMIT
+
+query III
+SELECT count(*), sum(k), count_if(payload='b') FROM changed
+----
+4096	16777216	1365
+
+statement ok
+CHECKPOINT
+
+statement ok
+USE sorted_append_main; DETACH s
+
+restart
+
+statement ok
+ATTACH '{TEST_DIR}/sorted_append.db' AS s (ROW_GROUP_SIZE 2048); USE s
+
+query III
+SELECT count(*), sum(k), count_if(payload='b') FROM changed
+----
+4096	16777216	1365

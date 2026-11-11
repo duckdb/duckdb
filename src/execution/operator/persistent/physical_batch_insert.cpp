@@ -1,10 +1,13 @@
 #include "duckdb/execution/operator/persistent/physical_batch_insert.hpp"
+#include "duckdb/execution/operator/persistent/adaptive_sorted_write.hpp"
 #include "duckdb/catalog/catalog.hpp"
 
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
+#include "duckdb/common/optional.hpp"
 #include "duckdb/execution/operator/persistent/batch_memory_manager.hpp"
 #include "duckdb/execution/operator/persistent/batch_task_manager.hpp"
 #include "duckdb/execution/operator/persistent/collection_merger.hpp"
+#include "duckdb/main/settings.hpp"
 #include "duckdb/parallel/thread_context.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/storage/table/append_state.hpp"
@@ -69,13 +72,13 @@ public:
 class BatchInsertGlobalState : public GlobalSinkState {
 public:
 	BatchInsertGlobalState(ClientContext &context, DuckTableEntry &table, const idx_t minimum_memory_per_thread)
-	    : memory_manager(context, minimum_memory_per_thread), table(table), insert_count(0),
-	      optimistically_written(false), minimum_memory_per_thread(minimum_memory_per_thread) {
+	    : table(table), insert_count(0), optimistically_written(false),
+	      minimum_memory_per_thread(minimum_memory_per_thread) {
 		row_group_size = table.GetStorage().GetRowGroupSize();
 		table.GetStorage().BindIndexes(context);
 	}
 
-	BatchMemoryManager memory_manager;
+	optional<BatchMemoryManager> memory_manager;
 	BatchTaskManager<BatchInsertTask> task_manager;
 	annotated_mutex lock;
 	DuckTableEntry &table;
@@ -85,6 +88,7 @@ public:
 	idx_t next_start = 0;
 	atomic<bool> optimistically_written;
 	idx_t minimum_memory_per_thread;
+	unique_ptr<AdaptiveSortedWrite> adaptive_sort;
 
 	bool ReadyToMerge(const idx_t count) const;
 	void ScheduleMergeTasks(ClientContext &context, const idx_t min_batch_index);
@@ -94,10 +98,10 @@ public:
 	                   const PhysicalIndex collection_index, optional_ptr<OptimisticDataWriter> writer = nullptr);
 
 	idx_t MaxThreads(const idx_t source_max_threads) override {
-		// try to request 4MB per column per thread
-		memory_manager.SetMemorySize(source_max_threads * minimum_memory_per_thread);
-		// cap the concurrent threads working on this task based on the amount of available memory
-		return MinValue<idx_t>(source_max_threads, memory_manager.AvailableMemory() / minimum_memory_per_thread + 1);
+		if (adaptive_sort) {
+			return source_max_threads;
+		}
+		return memory_manager->MaxThreads(source_max_threads, minimum_memory_per_thread);
 	}
 };
 
@@ -112,6 +116,7 @@ public:
 	PhysicalIndex collection_index;
 	unique_ptr<OptimisticDataWriter> optimistic_writer;
 	unique_ptr<ConstraintState> constraint_state;
+	unique_ptr<LocalSinkState> adaptive_sort_state;
 
 	void CreateNewCollection(ClientContext &context, DuckTableEntry &table_entry,
 	                         const vector<LogicalType> &insert_types) {
@@ -286,7 +291,7 @@ PhysicalIndex BatchInsertGlobalState::MergeCollections(ClientContext &context,
 		written_data += entry.unflushed_memory;
 	}
 	optimistically_written = true;
-	memory_manager.ReduceUnflushedMemory(written_data);
+	memory_manager->ReduceUnflushedMemory(written_data);
 	return merger.Flush(writer);
 }
 
@@ -309,7 +314,7 @@ void BatchInsertGlobalState::AddCollection(ClientContext &context, const idx_t b
 	// add the collection to the batch index
 	RowGroupBatchEntry new_entry(optimistic_collection, batch_index, collection_index, batch_type);
 	if (batch_type == RowGroupBatchType::NOT_FLUSHED) {
-		memory_manager.IncreaseUnflushedMemory(new_entry.unflushed_memory);
+		memory_manager->IncreaseUnflushedMemory(new_entry.unflushed_memory);
 	}
 
 	auto it = std::lower_bound(
@@ -331,6 +336,7 @@ void BatchInsertGlobalState::AddCollection(ClientContext &context, const idx_t b
 // States
 //===--------------------------------------------------------------------===//
 unique_ptr<GlobalSinkState> PhysicalBatchInsert::GetGlobalSinkState(ClientContext &context) const {
+	const bool allow_direct_sort = !info || !info->Base().sort_keys.empty();
 	optional_ptr<DuckTableEntry> table;
 	if (info) {
 		// CREATE TABLE AS
@@ -347,10 +353,16 @@ unique_ptr<GlobalSinkState> PhysicalBatchInsert::GetGlobalSinkState(ClientContex
 		D_ASSERT(insert_table->IsDuckTable());
 		table = insert_table;
 	}
-	// heuristic - we start off by allocating 4MB of cache space per column
-	static constexpr const idx_t MINIMUM_MEMORY_PER_COLUMN = 4ULL * 1024ULL * 1024ULL;
-	auto minimum_memory_per_thread = table->GetColumns().PhysicalColumnCount() * MINIMUM_MEMORY_PER_COLUMN;
+	auto minimum_memory_per_thread =
+	    BatchMemoryManager::MinimumMemoryPerThread(table->GetColumns().PhysicalColumnCount());
 	auto result = make_uniq<BatchInsertGlobalState>(context, *table, minimum_memory_per_thread);
+	// The planner uses this operator only for plain INSERT and CTAS, without conflict actions.
+	if (allow_direct_sort && Settings::Get<EnableSortedWriteSetting>(context)) {
+		result->adaptive_sort = AdaptiveSortedWrite::TryCreate(context, *table, bound_constraints);
+	}
+	if (!result->adaptive_sort) {
+		result->memory_manager.emplace(context, minimum_memory_per_thread);
+	}
 	return std::move(result);
 }
 
@@ -384,8 +396,11 @@ void PhysicalBatchInsert::ExecuteTasks(ClientContext &context, GlobalSinkState &
 SinkNextBatchType PhysicalBatchInsert::NextBatch(ExecutionContext &context, OperatorSinkNextBatchInput &input) const {
 	auto &gstate = input.global_state.Cast<BatchInsertGlobalState>();
 	auto &lstate = input.local_state.Cast<BatchInsertLocalState>();
-	auto &memory_manager = gstate.memory_manager;
 
+	if (gstate.adaptive_sort) {
+		return SinkNextBatchType::READY;
+	}
+	auto &memory_manager = *gstate.memory_manager;
 	auto batch_index = lstate.partition_info.batch_index.GetIndex();
 	if (lstate.collection_index.IsValid()) {
 		if (lstate.current_index == batch_index) {
@@ -423,7 +438,10 @@ SinkNextBatchType PhysicalBatchInsert::NextBatch(ExecutionContext &context, Oper
 SinkNextBatchType PhysicalBatchInsert::UpdateMinBatchIndex(ExecutionContext &,
                                                            OperatorSinkNextBatchInput &input) const {
 	auto &gstate = input.global_state.Cast<BatchInsertGlobalState>();
-	gstate.memory_manager.UpdateMinBatchIndex(input.local_state.partition_info.min_batch_index.GetIndex());
+	if (gstate.adaptive_sort) {
+		return SinkNextBatchType::READY;
+	}
+	gstate.memory_manager->UpdateMinBatchIndex(input.local_state.partition_info.min_batch_index.GetIndex());
 	return SinkNextBatchType::READY;
 }
 
@@ -434,11 +452,25 @@ SinkResultType PhysicalBatchInsert::Sink(ExecutionContext &context, DataChunk &i
                                          OperatorSinkInput &input) const {
 	auto &gstate = input.global_state.Cast<BatchInsertGlobalState>();
 	auto &lstate = input.local_state.Cast<BatchInsertLocalState>();
-	auto &memory_manager = gstate.memory_manager;
 
 	auto &table = gstate.table;
 	insert_chunk.Flatten();
+	auto verify_constraints = [&]() {
+		auto &storage = table.GetStorage();
+		if (!lstate.constraint_state) {
+			lstate.constraint_state = storage.InitializeConstraintState(table, bound_constraints);
+		}
+		auto &local_storage = LocalStorage::Get(context.client, storage.db);
+		storage.VerifyAppendConstraints(*lstate.constraint_state, context.client, insert_chunk,
+		                                local_storage.GetStorage(storage), nullptr);
+	};
+	if (gstate.adaptive_sort) {
+		verify_constraints();
+		return gstate.adaptive_sort->Sink(context, insert_chunk, lstate.adaptive_sort_state, input.interrupt_state,
+		                                  lstate.partition_info.batch_index.GetIndex());
+	}
 
+	auto &memory_manager = *gstate.memory_manager;
 	auto batch_index = lstate.partition_info.batch_index.GetIndex();
 	// check if we should process this batch
 	if (!memory_manager.IsMinimumBatchIndex(batch_index)) {
@@ -472,15 +504,7 @@ SinkResultType PhysicalBatchInsert::Sink(ExecutionContext &context, DataChunk &i
 		throw InternalException("Current batch differs from batch - but NextBatch was not called!?");
 	}
 
-	if (!lstate.constraint_state) {
-		lstate.constraint_state = table.GetStorage().InitializeConstraintState(table, bound_constraints);
-	}
-
-	auto &storage = table.GetStorage();
-	auto &local_storage = LocalStorage::Get(context.client, storage.db);
-	auto local_table_storage = local_storage.GetStorage(table.GetStorage());
-	storage.VerifyAppendConstraints(*lstate.constraint_state, context.client, insert_chunk, local_table_storage,
-	                                nullptr);
+	verify_constraints();
 
 	auto &optimistic_collection = table.GetStorage().GetOptimisticCollection(context.client, lstate.collection_index);
 	auto &collection = *optimistic_collection.collection;
@@ -499,11 +523,14 @@ SinkResultType PhysicalBatchInsert::Sink(ExecutionContext &context, DataChunk &i
 SinkCombineResultType PhysicalBatchInsert::Combine(ExecutionContext &context, OperatorSinkCombineInput &input) const {
 	auto &gstate = input.global_state.Cast<BatchInsertGlobalState>();
 	auto &lstate = input.local_state.Cast<BatchInsertLocalState>();
-	auto &memory_manager = gstate.memory_manager;
 	auto &client_profiler = QueryProfiler::Get(context.client);
 	context.thread.profiler.Flush(*this);
 	client_profiler.Flush(context.thread.profiler);
+	if (gstate.adaptive_sort) {
+		return gstate.adaptive_sort->Combine(context, lstate.adaptive_sort_state, input.interrupt_state);
+	}
 
+	auto &memory_manager = *gstate.memory_manager;
 	memory_manager.UpdateMinBatchIndex(lstate.partition_info.min_batch_index.GetIndex());
 
 	if (lstate.collection_index.IsValid()) {
@@ -537,9 +564,13 @@ SinkCombineResultType PhysicalBatchInsert::Combine(ExecutionContext &context, Op
 SinkFinalizeType PhysicalBatchInsert::Finalize(Pipeline &pipeline, Event &event, ClientContext &context,
                                                OperatorSinkFinalizeInput &input) const {
 	auto &g_state = input.global_state.Cast<BatchInsertGlobalState>();
+	if (g_state.adaptive_sort) {
+		g_state.insert_count = g_state.adaptive_sort->TotalCount();
+		return g_state.adaptive_sort->Finalize(pipeline, event, *this, context, input.interrupt_state);
+	}
 	auto &table = g_state.table;
 	auto &data_table = g_state.table.GetStorage();
-	auto &memory_manager = g_state.memory_manager;
+	auto &memory_manager = *g_state.memory_manager;
 
 	if (g_state.optimistically_written || g_state.insert_count >= g_state.row_group_size) {
 		// we have written data to disk optimistically or are inserting a large amount of data

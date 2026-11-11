@@ -152,6 +152,7 @@ OptionValueSet GetValueForOption(const string &name, const LogicalType &type) {
 	    {"debug_verify_statement", {"copy_statement"}},
 	    {"enable_caching_operators", {false}},
 	    {"enable_optimistic_write", {false}},
+	    {"enable_sorted_write", {false}},
 	    {"enable_optimizer", {false}},
 	    {"initial_column_segment_size", {4096}},
 	    {"delim_join_as_cte", {false}}};

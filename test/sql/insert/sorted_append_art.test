@@ -1,0 +1,121 @@
+# name: test/sql/insert/sorted_append_art.test
+# description: Sorted inserts retain native ART constraints and rollback ownership
+# group: [insert]
+
+load {TEST_DIR}/sorted_append_art.db
+
+statement ok
+SET threads=4; SET memory_limit='256MB'; SET checkpoint_threshold='1TB'; SET debug_verify_blocks=true
+
+statement ok
+CREATE TABLE t(id BIGINT PRIMARY KEY,k BIGINT,s VARCHAR) SORTED BY(k,id); INSERT INTO t VALUES(-1,-1,'keep')
+
+# Duplicate keys in different sorted output partitions must leave just the committed row.
+statement error
+INSERT INTO t SELECT CASE WHEN i=250000 THEN 1 ELSE i END,262143-i,'v-'||i FROM range(262144) r(i)
+----
+<REGEX>:.*[Dd]uplicate key.*
+
+query IIT
+SELECT * FROM t
+----
+-1	-1	keep
+
+statement ok
+CHECKPOINT
+
+statement ok
+INSERT INTO t SELECT i,262143-i,'v-'||i FROM range(262144) r(i)
+
+query III
+SELECT count(*),sum(id),count_if(id>=0 AND (k!=rowid-1 OR k!=262143-id OR s!='v-'||id)) FROM t
+----
+262145	34359607295	0
+
+query IT
+SELECT k,s FROM t WHERE id=262143
+----
+0	v-262143
+
+statement ok
+BEGIN; INSERT INTO t VALUES(300000,300000,'rollback'); ROLLBACK
+
+query I
+SELECT count(*) FROM t WHERE id=300000
+----
+0
+
+statement ok
+CREATE TABLE nullable(k INTEGER UNIQUE,v INTEGER) SORTED BY(k,v)
+
+statement ok
+INSERT INTO nullable SELECT CASE WHEN i%2=0 THEN NULL ELSE i END,i FROM range(131072) t(i)
+
+query III
+SELECT count(*),count(k),sum(v) FROM nullable
+----
+131072	65536	8589869056
+
+statement error
+INSERT INTO nullable VALUES(1,42)
+----
+<REGEX>:.*[Dd]uplicate key.*
+
+statement ok
+CREATE TABLE parent(id BIGINT PRIMARY KEY) SORTED BY(id); INSERT INTO parent SELECT 131071-i FROM range(131072) t(i)
+
+statement ok
+CREATE TABLE child(id BIGINT PRIMARY KEY,p BIGINT REFERENCES parent(id)) SORTED BY(p,id)
+
+statement ok
+INSERT INTO child SELECT i,131071-i FROM range(131072) t(i)
+
+query I
+SELECT count_if(p!=rowid) FROM child
+----
+0
+
+statement error
+INSERT INTO child VALUES(200000,200000)
+----
+foreign key
+
+statement error
+DELETE FROM parent WHERE id=42
+----
+foreign key
+
+statement ok
+CHECKPOINT
+
+restart
+
+query II
+SELECT count(*),sum(id) FROM t
+----
+262145	34359607295
+
+query I
+SELECT p FROM child WHERE id=131071
+----
+0
+
+statement ok
+CREATE TABLE self_ref(id BIGINT PRIMARY KEY,p BIGINT REFERENCES self_ref(id)) SORTED BY(id)
+
+statement ok
+INSERT INTO self_ref SELECT 131071-i,NULL FROM range(131072) t(i)
+
+# Self-referencing constraints retain the native per-batch append path.
+query I
+SELECT count_if(id!=131071-rowid) FROM self_ref
+----
+0
+
+statement ok
+INSERT INTO self_ref VALUES(200000,0)
+
+query I
+SELECT p FROM self_ref WHERE id=200000
+----
+0

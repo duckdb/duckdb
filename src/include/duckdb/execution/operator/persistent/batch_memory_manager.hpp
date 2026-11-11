@@ -39,6 +39,16 @@ private:
 	bool can_increase_memory;
 
 public:
+	//! Budget 4 MiB per physical column for each batch writer.
+	static idx_t MinimumMemoryPerThread(idx_t column_count) {
+		return column_count * (4ULL << 20);
+	}
+
+	idx_t MaxThreads(idx_t thread_count, idx_t minimum_memory_per_thread) {
+		SetMemorySize(thread_count * minimum_memory_per_thread);
+		return MinValue(thread_count, AvailableMemory() / minimum_memory_per_thread + 1);
+	}
+
 	void SetMemorySize(idx_t size) {
 		// request at most 1/4th of all available memory
 		idx_t total_max_memory = BufferManager::GetBufferManager(context).GetOperatorMemoryLimit();
