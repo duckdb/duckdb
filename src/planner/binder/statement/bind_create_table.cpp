@@ -23,6 +23,7 @@
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/storage/storage_manager.hpp"
+#include "duckdb/storage/sorted/sort_key.hpp"
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/main/config.hpp"
 
@@ -769,6 +770,12 @@ unique_ptr<BoundCreateTableInfo> Binder::BindCreateTableInfo(unique_ptr<CreateIn
 
 	if (base.columns.PhysicalColumnCount() == 0) {
 		throw BinderException("Creating a table without physical (non-generated) columns is not supported");
+	}
+	if (catalog.IsDuckCatalog() && !base.sort_keys.empty() && base.partition_keys.empty() && base.options.empty()) {
+		if (base.temporary || catalog.InMemory() || catalog.IsSystemCatalog()) {
+			throw BinderException("SORTED BY only supports persistent native user tables");
+		}
+		BindSortKeys(context, base.columns, base.sort_keys);
 	}
 
 	base.dependencies.VerifyDependencies(schema.catalog, base.GetTableName());

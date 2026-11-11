@@ -3,7 +3,7 @@
 # group: [alter]
 
 statement ok
-CREATE TABLE tbl(i INTEGER);
+CREATE TEMP TABLE tbl(i INTEGER);
 
 statement error
 ALTER TABLE tbl SET SORTED BY (i DESC NULLS FIRST)

@@ -4,6 +4,7 @@
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/storage/data_table.hpp"
+#include "duckdb/storage/sorted/sort_metadata.hpp"
 #include "duckdb/transaction/local_storage.hpp"
 #include "duckdb/catalog/catalog_entry/type_catalog_entry.hpp"
 #include "duckdb/catalog/dependency_manager.hpp"
@@ -296,7 +297,8 @@ bool CatalogSet::RenameEntryInternal(CatalogTransaction transaction, CatalogEntr
 	                         /*should_be_empty = */ false)) {
 		return false;
 	}
-	if (!DropEntryInternal(transaction, original_name, false)) {
+	optional_ptr<CatalogEntry> dropped_entry;
+	if (!DropEntryInternal(transaction, original_name, dropped_entry, false)) {
 		return false;
 	}
 
@@ -429,9 +431,11 @@ bool CatalogSet::DropDependencies(CatalogTransaction transaction, const Identifi
 	return true;
 }
 
-bool CatalogSet::DropEntryInternal(CatalogTransaction transaction, const Identifier &name, bool allow_drop_internal) {
+bool CatalogSet::DropEntryInternal(CatalogTransaction transaction, const Identifier &name,
+                                   optional_ptr<CatalogEntry> &dropped_entry, bool allow_drop_internal) {
 	// lock the catalog for writing
 	// we can only delete an entry that exists
+	dropped_entry = nullptr;
 	auto entry = GetEntryInternal(transaction, name);
 	if (!entry) {
 		return false;
@@ -455,6 +459,7 @@ bool CatalogSet::DropEntryInternal(CatalogTransaction transaction, const Identif
 		DuckTransactionManager::Get(GetCatalog().GetAttached())
 		    .PushCatalogEntry(*transaction.transaction, value_ptr->Child());
 	}
+	dropped_entry = entry;
 	return true;
 }
 
@@ -463,9 +468,18 @@ bool CatalogSet::DropEntry(CatalogTransaction transaction, const Identifier &nam
 	if (!DropDependencies(transaction, name, cascade, allow_drop_internal)) {
 		return false;
 	}
-	lock_guard<mutex> write_lock(catalog.GetWriteLock());
-	lock_guard<mutex> read_lock(catalog_lock);
-	return DropEntryInternal(transaction, name, allow_drop_internal);
+	optional_ptr<CatalogEntry> dropped_entry;
+	{
+		lock_guard<mutex> write_lock(catalog.GetWriteLock());
+		lock_guard<mutex> read_lock(catalog_lock);
+		if (!DropEntryInternal(transaction, name, dropped_entry, allow_drop_internal)) {
+			return false;
+		}
+	}
+	if (dropped_entry->type == CatalogType::TABLE_ENTRY && transaction.context) {
+		SortMetadata::DropRule(transaction.GetContext(), dropped_entry->Cast<TableCatalogEntry>());
+	}
+	return true;
 }
 
 bool CatalogSet::DropEntry(ClientContext &context, const Identifier &name, bool cascade, bool allow_drop_internal) {

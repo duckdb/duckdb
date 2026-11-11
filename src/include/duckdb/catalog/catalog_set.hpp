@@ -161,7 +161,9 @@ private:
 	optional_ptr<CatalogEntry> CreateDefaultEntry(CatalogTransaction transaction, const Identifier &name,
 	                                              unique_lock<mutex> &lock);
 
-	bool DropEntryInternal(CatalogTransaction transaction, const Identifier &name, bool allow_drop_internal = false);
+	//! On success, dropped_entry borrows the old entry retained by the catalog version chain.
+	bool DropEntryInternal(CatalogTransaction transaction, const Identifier &name,
+	                       optional_ptr<CatalogEntry> &dropped_entry, bool allow_drop_internal = false);
 
 	bool CreateEntryInternal(CatalogTransaction transaction, const Identifier &name, unique_ptr<CatalogEntry> value,
 	                         unique_lock<mutex> &read_lock, bool should_be_empty = true);

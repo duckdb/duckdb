@@ -793,6 +793,12 @@ bool ART::HasLegacyGeometryKeys() const {
 //===--------------------------------------------------------------------===//
 // Point and range lookups
 //===--------------------------------------------------------------------===//
+bool ART::Lookup(const ARTKey &key, RowIdVectorOutput &row_ids, optional_ptr<const ARTKey> upper_bound) const {
+	IndexLock guard(*this);
+	auto result = upper_bound ? SearchCloseRange(key, *upper_bound, true, true, row_ids) : SearchEqual(key, row_ids);
+	return result == ARTSearchResult::COMPLETED;
+}
+
 ARTSearchResult ART::SearchEqual(const ARTKey &key, RowIdVectorOutput &row_ids) const {
 	auto leaf_ptr = ARTOperator::Lookup(*this, root_ptr, key, 0);
 	if (!leaf_ptr) {

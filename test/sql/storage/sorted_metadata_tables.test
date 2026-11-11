@@ -1,0 +1,215 @@
+# name: test/sql/storage/sorted_metadata_tables.test
+# description: SORTED BY rules use ordinary auxiliary tables and native transactional DDL
+# group: [storage]
+
+load {TEST_DIR}/sorted_metadata_tables.db
+
+statement ok
+SET threads=2;
+SET checkpoint_threshold='1TB';
+
+statement ok
+CREATE TABLE ordinary(i INTEGER);
+ALTER TABLE ordinary ADD COLUMN j INTEGER;
+
+query I
+SELECT count(*) FROM duckdb_schemas() WHERE schema_name='__duckdb_sort';
+----
+0
+
+statement ok
+CREATE TABLE events(id BIGINT, ts TIMESTAMP, label VARCHAR) SORTED BY(CAST(ts AS DATE), id);
+
+query TTIII
+SELECT schema_path, table_name, rule_version, len(sort_keys), format_version FROM __duckdb_sort.rules;
+----
+main	events	1	2	1
+
+query I
+SELECT count(*) FROM __duckdb_sort.groups;
+----
+0
+
+statement ok
+CREATE TABLE sorted_ctas SORTED BY(i) AS SELECT i FROM range(8) t(i);
+
+query III
+SELECT count(*),sum(i),(SELECT count(*) FROM __duckdb_sort.rules WHERE table_name='sorted_ctas') FROM sorted_ctas
+----
+8	28	1
+
+statement ok
+DROP TABLE sorted_ctas;
+
+statement error
+ALTER TABLE events SET SORTED BY(id DESC);
+----
+omit ordering modifiers
+
+query I
+SELECT contains(sql, 'SORTED BY') FROM duckdb_tables() WHERE table_name='events';
+----
+false
+
+statement ok
+COMMENT ON TABLE events IS 'retained comment';
+
+statement ok
+INSERT INTO events VALUES (2, TIMESTAMP '2024-01-02', 'b'), (1, TIMESTAMP '2024-01-01', 'a');
+
+statement ok
+ALTER TABLE events SET SORTED BY(label, id);
+
+query IT
+SELECT rule_version, array_to_string(sort_keys, ',') FROM __duckdb_sort.rules;
+----
+2	"label",id
+
+query T
+SELECT comment FROM duckdb_tables() WHERE table_name='events';
+----
+retained comment
+
+statement ok
+ALTER TABLE events SET SORTED BY(label, id);
+
+query I
+SELECT rule_version FROM __duckdb_sort.rules;
+----
+2
+
+statement ok
+BEGIN;
+ALTER TABLE events RENAME COLUMN id TO event_id;
+ALTER TABLE events RENAME TO renamed;
+
+query TT
+SELECT table_name, array_to_string(sort_keys, ',') FROM __duckdb_sort.rules;
+----
+renamed	"label",event_id
+
+statement ok
+ROLLBACK;
+
+query TT
+SELECT table_name, array_to_string(sort_keys, ',') FROM __duckdb_sort.rules;
+----
+events	"label",id
+
+statement error
+ALTER TABLE events DROP COLUMN id;
+----
+RESET SORTED BY
+
+statement error
+ALTER TABLE events ALTER COLUMN label TYPE INTEGER;
+----
+RESET SORTED BY
+
+statement ok
+ALTER TABLE events ADD COLUMN extra INTEGER;
+ALTER TABLE events DROP COLUMN extra;
+
+statement ok
+CREATE TEMP TABLE saved_rule AS SELECT rule_id FROM __duckdb_sort.rules;
+
+statement ok
+BEGIN;
+ALTER TABLE events RESET SORTED BY;
+
+query I
+SELECT count(*) FROM __duckdb_sort.rules;
+----
+0
+
+statement ok
+ROLLBACK;
+
+query I
+SELECT count(*) FROM __duckdb_sort.rules;
+----
+1
+
+statement ok
+ALTER TABLE events RESET SORTED BY;
+ALTER TABLE events SET SORTED BY(id);
+
+query I
+SELECT r.rule_id<>s.rule_id FROM __duckdb_sort.rules r, saved_rule s;
+----
+true
+
+statement ok
+CREATE TABLE IF NOT EXISTS events(id BIGINT) SORTED BY(id + 1);
+
+query T
+SELECT array_to_string(sort_keys, ',') FROM __duckdb_sort.rules;
+----
+id
+
+statement ok
+BEGIN;
+CREATE TABLE rolled_back(i INTEGER) SORTED BY(i);
+ROLLBACK;
+
+query I
+SELECT count(*) FROM __duckdb_sort.rules;
+----
+1
+
+statement error
+CREATE TABLE invalid(i INTEGER) SORTED BY(random() + i);
+----
+Unsupported SORTED BY expression
+
+statement ok
+CHECKPOINT;
+
+restart
+
+query II
+SELECT count(*), sum(id) FROM events;
+----
+2	3
+
+query T
+SELECT array_to_string(sort_keys, ',') FROM __duckdb_sort.rules;
+----
+id
+
+query T
+SELECT comment FROM duckdb_tables() WHERE table_name='events';
+----
+retained comment
+
+statement ok
+CREATE TABLE guarded(k INTEGER PRIMARY KEY) SORTED BY(k);
+
+statement ok
+CREATE TABLE dependency(k INTEGER REFERENCES guarded(k));
+
+statement ok
+BEGIN;
+
+statement error
+DROP TABLE guarded;
+----
+main key
+
+statement ok
+ROLLBACK;
+
+query I
+SELECT count(*) FROM __duckdb_sort.rules WHERE table_name='guarded';
+----
+1
+
+statement ok
+DROP TABLE dependency;
+DROP TABLE guarded;
+DROP TABLE events;
+
+query I
+SELECT count(*) FROM __duckdb_sort.rules;
+----
+0

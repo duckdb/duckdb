@@ -4,6 +4,7 @@
 #include "duckdb/catalog/catalog_search_path.hpp"
 #include "duckdb/catalog/catalog_entry/list.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/catalog/catalog_entry/duck_schema_entry.hpp"
 #include "duckdb/catalog/catalog_set.hpp"
 #include "duckdb/catalog/default/default_schemas.hpp"
@@ -47,10 +48,18 @@
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/storage/database_size.hpp"
+#include "duckdb/storage/storage_manager.hpp"
+#include "duckdb/storage/sorted/sort_key.hpp"
+#include "duckdb/storage/sorted/sort_metadata.hpp"
 #include "duckdb/main/settings.hpp"
 #include <algorithm>
 
 namespace duckdb {
+
+static bool UseSortMetadata(CatalogTransaction transaction, Catalog &catalog) {
+	return transaction.HasContext() && !catalog.IsSystemCatalog() && !catalog.IsTemporaryCatalog() &&
+	       !catalog.InMemory() && catalog.GetAttached().GetStorageManager().IsLoaded();
+}
 
 Catalog::Catalog(AttachedDatabase &db) : db(db) {
 }
@@ -212,7 +221,19 @@ optional_ptr<CatalogEntry> Catalog::CreateTable(CatalogTransaction transaction, 
 	if (supports_create_table.HasError()) {
 		supports_create_table.Throw();
 	}
-	return schema.CreateTable(transaction, info);
+	optional<BoundSortKeys> sort_keys;
+	if (IsDuckCatalog() && !info.Base().sort_keys.empty()) {
+		if (!UseSortMetadata(transaction, *this) || info.Base().temporary || info.Base().internal) {
+			throw BinderException("SORTED BY only supports persistent native user tables");
+		}
+		sort_keys = BindSortKeys(transaction.GetContext(), info.Base().columns, info.Base().sort_keys);
+	}
+	auto entry = schema.CreateTable(transaction, info);
+	if (entry && sort_keys) {
+		auto &table = entry->Cast<DuckTableEntry>();
+		SortMetadata::CreateRule(transaction.GetContext(), table, *sort_keys);
+	}
+	return entry;
 }
 
 optional_ptr<CatalogEntry> Catalog::CreateTable(CatalogTransaction transaction, BoundCreateTableInfo &info) {
@@ -1679,6 +1700,27 @@ void Catalog::Alter(CatalogTransaction transaction, AlterInfo &info) {
 		if (!lookup.Found()) {
 			return;
 		}
+		if (IsDuckCatalog() && UseSortMetadata(transaction, *this) && lookup.entry->type == CatalogType::TABLE_ENTRY &&
+		    info.type == AlterType::ALTER_TABLE) {
+			auto &table = lookup.entry->Cast<DuckTableEntry>();
+			auto &alter = info.Cast<AlterTableInfo>();
+			auto &context = transaction.GetContext();
+			if (alter.alter_table_type == AlterTableType::SET_SORTED_BY) {
+				auto &orders = alter.Cast<SetSortedByInfo>().orders;
+				if (orders.empty()) {
+					SortMetadata::ResetRule(context, table);
+				} else {
+					auto keys = BindSortKeys(context, table.GetColumns(), orders);
+					SortMetadata::SetRule(context, table, keys);
+				}
+				return;
+			}
+			SortMetadata::VerifyAlter(context, table, info);
+			auto old_name = table.schema.GetQualifiedName(table.name);
+			lookup.schema->Alter(transaction, info);
+			SortMetadata::UpdateRuleForRename(context, *this, old_name, info);
+			return;
+		}
 		return lookup.schema->Alter(transaction, info);
 	}
 	D_ASSERT(info.if_not_found == OnEntryNotFound::THROW_EXCEPTION);
@@ -1705,7 +1747,7 @@ ErrorData Catalog::SupportsCreateTable(BoundCreateTableInfo &info) {
 		    ExceptionType::CATALOG,
 		    StringUtil::Format("PARTITIONED BY is not supported for tables in a %s catalog", GetCatalogType()));
 	}
-	if (!base.sort_keys.empty()) {
+	if (!base.sort_keys.empty() && !IsDuckCatalog()) {
 		return ErrorData(ExceptionType::CATALOG,
 		                 StringUtil::Format("SORTED BY is not supported for tables in a %s catalog", GetCatalogType()));
 	}

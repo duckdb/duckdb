@@ -1,0 +1,54 @@
+# name: test/sql/storage/sorted_metadata_namespace.test
+# description: Untagged objects in the auxiliary namespace do not affect ordinary tables
+# group: [storage]
+
+load {TEST_DIR}/sorted_metadata_namespace.db
+
+statement ok
+CREATE SCHEMA __duckdb_sort
+
+statement ok
+CREATE TABLE __duckdb_sort.rules(i INTEGER)
+
+statement ok
+CREATE TABLE ordinary(i INTEGER); INSERT INTO ordinary VALUES(42)
+
+statement ok
+ALTER TABLE ordinary RENAME COLUMN i TO v
+
+query I
+SELECT v FROM ordinary
+----
+42
+
+statement error
+CREATE TABLE wanted(k INTEGER) SORTED BY(k)
+----
+already exists
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE table_name='wanted'
+----
+0
+
+statement ok
+DROP TABLE __duckdb_sort.rules; CREATE VIEW __duckdb_sort.rules AS SELECT 1 AS i
+
+statement ok
+INSERT INTO ordinary VALUES(43)
+
+query II
+SELECT count(*),sum(v) FROM ordinary
+----
+2	85
+
+statement ok
+DROP SCHEMA __duckdb_sort CASCADE
+
+statement ok
+CREATE TABLE wanted(k INTEGER) SORTED BY(k)
+
+query T
+SELECT table_name FROM __duckdb_sort.rules
+----
+wanted

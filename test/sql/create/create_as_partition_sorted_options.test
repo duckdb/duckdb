@@ -8,9 +8,9 @@ CREATE TABLE integers PARTITIONED BY (i) as select range i from range(10);
 <REGEX>:.*PARTITIONED BY is not supported for tables in a duckdb catalog.*
 
 statement error
-CREATE TABLE integers SORTED BY (i) as select range i from range(10);
+CREATE TEMP TABLE integers SORTED BY (i) as select range i from range(10);
 ----
-<REGEX>:.*SORTED BY is not supported for tables in a duckdb catalog.*
+<REGEX>:.*SORTED BY only supports persistent native user tables.*
 
 statement error
 CREATE TABLE integers PARTITIONED BY (i) SORTED BY (i) as select range i from range(10);
@@ -50,7 +50,7 @@ WITH (
 )
 as select range i, range::DATE date from range(10);
 ----
-<REGEX>:.*SORTED BY is not supported for tables in a duckdb catalog.*
+<REGEX>:.*WITH clause is not supported for tables in a duckdb catalog.*
 
 statement error
 CREATE TABLE iceberg_table

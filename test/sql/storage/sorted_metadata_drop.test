@@ -1,0 +1,199 @@
+# name: test/sql/storage/sorted_metadata_drop.test
+# description: Actual native table deletion removes its sorting rule and progress in the same transaction
+# group: [storage]
+
+require skip_reload
+
+load {TEST_DIR}/sorted_metadata_drop.db
+
+statement ok
+SET threads=2; SET checkpoint_threshold='1TB';
+
+statement ok
+CREATE TABLE t(k INTEGER) SORTED BY(k);
+
+statement ok
+INSERT INTO t VALUES (1);
+
+statement ok
+CHECKPOINT;
+
+# Seed advisory progress independently of vacuum scheduling.
+statement ok
+INSERT INTO __duckdb_sort.groups SELECT rule_id, rule_version, uuid(), 0, 1, 'drop-test', 1 FROM __duckdb_sort.rules;
+
+statement ok
+CREATE TEMP TABLE expected AS SELECT rule_id, rule_version FROM __duckdb_sort.rules;
+
+# Rename also uses CatalogSet::DropEntryInternal, but must preserve the rule.
+statement ok
+ALTER TABLE t RENAME TO renamed;
+
+query III
+SELECT count(*), bool_and(r.rule_id=e.rule_id AND r.rule_version=e.rule_version), (SELECT count(*) FROM __duckdb_sort.groups) FROM __duckdb_sort.rules r, expected e WHERE r.table_name='renamed';
+----
+1	true	1
+
+statement ok
+ALTER TABLE renamed RENAME TO t;
+
+statement ok
+BEGIN; DROP TABLE t;
+
+query II
+SELECT (SELECT count(*) FROM __duckdb_sort.rules), (SELECT count(*) FROM __duckdb_sort.groups);
+----
+0	0
+
+statement ok
+ROLLBACK;
+
+query III
+SELECT (SELECT sum(k) FROM t), (SELECT count(*) FROM __duckdb_sort.rules r JOIN expected USING(rule_id, rule_version)), (SELECT count(*) FROM __duckdb_sort.groups);
+----
+1	1	1
+
+# A failure while deleting metadata must undo the already-installed catalog tombstone.
+statement ok locker
+BEGIN;
+
+statement ok locker
+DELETE FROM __duckdb_sort.rules WHERE table_name='t';
+
+statement error
+DROP TABLE t;
+----
+Conflict
+
+statement ok locker
+ROLLBACK;
+
+query III
+SELECT (SELECT sum(k) FROM t), (SELECT count(*) FROM __duckdb_sort.rules r JOIN expected USING(rule_id, rule_version)), (SELECT count(*) FROM __duckdb_sort.groups);
+----
+1	1	1
+
+# Nested schema cascades delete each table through CatalogSet.
+statement ok
+CREATE SCHEMA parent; CREATE SCHEMA parent.child;
+
+statement ok
+CREATE TABLE parent.t(k INTEGER) SORTED BY(k); CREATE TABLE parent.child.t(k INTEGER) SORTED BY(k);
+
+statement ok
+INSERT INTO __duckdb_sort.groups SELECT rule_id, rule_version, uuid(), 0, 1, 'drop-test', 1 FROM __duckdb_sort.rules WHERE schema_path LIKE 'parent%';
+
+statement error
+DROP SCHEMA parent;
+----
+depend
+
+query II
+SELECT (SELECT count(*) FROM __duckdb_sort.rules), (SELECT count(*) FROM __duckdb_sort.groups);
+----
+3	3
+
+statement ok
+BEGIN; DROP SCHEMA parent CASCADE;
+
+query II
+SELECT (SELECT count(*) FROM __duckdb_sort.rules), (SELECT count(*) FROM __duckdb_sort.groups);
+----
+1	1
+
+statement ok
+ROLLBACK;
+
+query III
+SELECT (SELECT count(*) FROM __duckdb_sort.rules), (SELECT count(*) FROM __duckdb_sort.groups), (SELECT count(*) FROM parent.child.t);
+----
+3	3	0
+
+statement ok
+DROP SCHEMA parent CASCADE;
+
+query II
+SELECT (SELECT count(*) FROM __duckdb_sort.rules), (SELECT count(*) FROM __duckdb_sort.groups);
+----
+1	1
+
+# A cascade can start from an object other than a table or schema.
+statement ok
+CREATE SEQUENCE seq;
+
+statement ok
+CREATE TABLE dependent(k BIGINT DEFAULT nextval('seq')) SORTED BY(k);
+
+statement ok
+INSERT INTO __duckdb_sort.groups SELECT rule_id, rule_version, uuid(), 0, 1, 'drop-test', 1 FROM __duckdb_sort.rules WHERE table_name='dependent';
+
+statement error
+DROP SEQUENCE seq;
+----
+depend
+
+statement ok
+BEGIN; DROP SEQUENCE seq CASCADE;
+
+query II
+SELECT (SELECT count(*) FROM __duckdb_sort.rules), (SELECT count(*) FROM __duckdb_sort.groups);
+----
+1	1
+
+statement ok
+ROLLBACK;
+
+query III
+SELECT (SELECT count(*) FROM __duckdb_sort.rules), (SELECT count(*) FROM __duckdb_sort.groups), (SELECT count(*) FROM dependent);
+----
+2	2	0
+
+statement ok
+DROP SEQUENCE seq CASCADE;
+
+statement ok
+CREATE TABLE dependent(k INTEGER); INSERT INTO dependent VALUES (7);
+
+query III
+SELECT (SELECT count(*) FROM __duckdb_sort.rules WHERE table_name='dependent'), (SELECT count(*) FROM __duckdb_sort.groups), (SELECT sum(k) FROM dependent);
+----
+0	1	7
+
+# Replacing a table must not leave the old rule attached to its reused name.
+statement ok
+BEGIN; CREATE OR REPLACE TABLE t(k INTEGER);
+
+query II
+SELECT (SELECT count(*) FROM __duckdb_sort.rules), (SELECT count(*) FROM __duckdb_sort.groups);
+----
+0	0
+
+statement ok
+ROLLBACK;
+
+query III
+SELECT (SELECT sum(k) FROM t), (SELECT count(*) FROM __duckdb_sort.rules r JOIN expected USING(rule_id, rule_version)), (SELECT count(*) FROM __duckdb_sort.groups);
+----
+1	1	1
+
+statement ok
+CREATE OR REPLACE TABLE t(k INTEGER) SORTED BY(k);
+
+query III
+SELECT r.rule_id<>e.rule_id, r.rule_version, (SELECT count(*) FROM __duckdb_sort.groups) FROM __duckdb_sort.rules r, expected e;
+----
+true	1	0
+
+statement ok
+INSERT INTO __duckdb_sort.groups SELECT rule_id, rule_version, uuid(), 0, 1, 'drop-test', 1 FROM __duckdb_sort.rules;
+
+statement ok
+DROP TABLE t;
+
+query II
+SELECT (SELECT count(*) FROM __duckdb_sort.rules), (SELECT count(*) FROM __duckdb_sort.groups);
+----
+0	0
+
+statement ok
+DROP TABLE dependent;

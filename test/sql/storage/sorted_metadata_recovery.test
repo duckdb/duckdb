@@ -1,0 +1,82 @@
+# name: test/sql/storage/sorted_metadata_recovery.test
+# description: Rule DDL, progress cleanup and rollback survive native WAL replay
+# group: [storage]
+
+load {TEST_DIR}/sorted_metadata_recovery.db
+
+statement ok
+SET checkpoint_threshold='1TB'; PRAGMA disable_checkpoint_on_shutdown
+
+statement ok
+CREATE SCHEMA "a.b"; CREATE SCHEMA nested; CREATE SCHEMA nested.child
+
+statement ok
+CREATE TABLE "a.b".events("a.b" INTEGER, ts TIMESTAMP) SORTED BY("a.b",year(ts));
+CREATE TABLE nested.child.events(i INTEGER) SORTED BY(i);
+INSERT INTO "a.b".events VALUES (1,'2024-01-01')
+
+statement ok
+ALTER TABLE "a.b".events RENAME COLUMN "a.b" TO "new name"; ALTER TABLE nested.child.events RENAME TO renamed
+
+restart
+
+query TT rowsort
+SELECT schema_path,table_name FROM __duckdb_sort.rules
+----
+"a.b"	events
+nested.child	renamed
+
+query II
+SELECT "new name",contains(array_to_string(sort_keys, ','),'new name')
+FROM "a.b".events,__duckdb_sort.rules WHERE table_name='events'
+----
+1	true
+
+statement ok
+SET checkpoint_threshold='1TB'; PRAGMA disable_checkpoint_on_shutdown
+
+statement ok
+ALTER TABLE "a.b".events SET SORTED BY("new name");
+CREATE SEQUENCE seq; CREATE TABLE dependent(k BIGINT DEFAULT nextval('seq')) SORTED BY(k);
+CHECKPOINT
+
+# Seed one progress record per rule so replay must keep or remove it with its owner.
+statement ok
+DELETE FROM __duckdb_sort.groups;
+INSERT INTO __duckdb_sort.groups SELECT rule_id,rule_version,uuid(),0,1,'wal-progress',1 FROM __duckdb_sort.rules
+
+statement ok
+DROP SCHEMA nested CASCADE; DROP SEQUENCE seq CASCADE;
+CREATE TABLE dependent(k INTEGER); INSERT INTO dependent VALUES (42)
+
+statement ok
+BEGIN; DROP TABLE "a.b".events; ROLLBACK
+
+restart
+
+# The cascades replay, the reused name has no rule, and the rolled-back table retains its own progress.
+query TTTI
+SELECT schema_path,table_name,array_to_string(sort_keys,','),rule_version FROM __duckdb_sort.rules
+----
+"a.b"	events	"new name"	2
+
+query TIT
+SELECT table_name,row_count,layout_fingerprint
+FROM __duckdb_sort.groups LEFT JOIN __duckdb_sort.rules USING (rule_id,rule_version)
+----
+events	1	wal-progress
+
+query II
+SELECT (SELECT "new name" FROM "a.b".events), (SELECT k FROM dependent)
+----
+1	42
+
+statement ok
+SET checkpoint_threshold='1TB'; PRAGMA disable_checkpoint_on_shutdown; DROP TABLE "a.b".events
+
+restart
+
+query III
+SELECT (SELECT count(*) FROM __duckdb_sort.rules), (SELECT count(*) FROM __duckdb_sort.groups), (SELECT count(*) FROM duckdb_tables() WHERE table_name='events')
+----
+0	0	0

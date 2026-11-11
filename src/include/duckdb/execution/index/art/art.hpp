@@ -88,6 +88,10 @@ public:
 	//! Returns true on completion, or false and clears the entire collection if its capacity is exceeded.
 	bool Scan(IndexScanState &state, RowIdVectorOutput &row_ids) const DUCKDB_EXCLUDES(lock);
 
+	//! Probe an encoded key or inclusive range, returning false if the output exceeds its capacity.
+	bool Lookup(const ARTKey &key, RowIdVectorOutput &row_ids,
+	            optional_ptr<const ARTKey> upper_bound = nullptr) const DUCKDB_EXCLUDES(lock);
+
 	//! Simple merge: scan source ART and delete each (key, rowid) from this ART.
 	// FIXME: replace with structural tree delete merge.
 	void RemovalMerge(IndexLock &state, BoundIndex &source_index) DUCKDB_REQUIRES(state);
