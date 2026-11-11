@@ -19,6 +19,7 @@ namespace duckdb {
 class DataTable;
 class DuckTransactionManager;
 class DuckTransaction;
+class VacuumSortRequest;
 struct UndoBufferProperties;
 
 //! CleanupInfo collects transactions awaiting cleanup.
@@ -50,6 +51,9 @@ public:
 	void RollbackTransaction(ClientContext &context, Transaction &transaction) override;
 
 	void Checkpoint(ClientContext &context, bool force = false) override;
+	void Checkpoint(ClientContext &context, VacuumSortRequest &request);
+	unique_lock<mutex> TryLockForSort(DuckTransaction &transaction,
+	                                  optional_ptr<DuckTransaction> checkpoint_transaction = nullptr);
 
 	VisibilityBound LowestVisibilityBound() const {
 		return lowest_visibility_bound;
@@ -81,6 +85,7 @@ public:
 
 	//! Obtains a shared lock to the checkpoint lock
 	unique_ptr<StorageLockKey> SharedCheckpointLock();
+	unique_ptr<StorageLockKey> TrySharedCheckpointLock();
 	//! Try to obtain an exclusive checkpoint lock
 	unique_ptr<StorageLockKey> TryGetCheckpointLock();
 	unique_ptr<StorageLockKey> TryUpgradeCheckpointLock(StorageLockKey &lock);
@@ -106,6 +111,7 @@ protected:
 	};
 
 private:
+	void CheckpointInternal(ClientContext &context, bool force, optional_ptr<VacuumSortRequest> request);
 	//! Generates a new commit timestamp
 	transaction_t GetCommitTimestamp();
 	//! Allocates the cleanup info, and reserves the space RemoveTransaction needs to re-home a transaction.

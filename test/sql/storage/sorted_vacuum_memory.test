@@ -1,0 +1,85 @@
+# name: test/sql/storage/sorted_vacuum_memory.test
+# description: Full native-vacuum sorting spills under a fixed memory limit
+# group: [storage]
+
+load {TEST_DIR}/sorted_vacuum_memory.db
+
+statement ok
+SET threads=1; SET memory_limit='128MB'; SET checkpoint_threshold='1TB'; SET enable_sorted_write=false; SET enable_vacuum_sort=false
+
+statement ok
+CREATE TABLE t(k BIGINT,payload VARCHAR) SORTED BY(k); ALTER TABLE t SET SORTED BY(k)
+
+statement ok
+INSERT INTO t SELECT 262143-i,repeat(md5(i::VARCHAR),8) FROM range(262144) t(i); CHECKPOINT
+
+statement ok
+SET memory_limit='32MB'; SET temp_directory=''
+
+statement error
+ALTER TABLE t SET SORTED BY(k)
+----
+Out of Memory
+
+statement ok
+SET memory_limit='64MB'; SET temp_directory='{TEST_DIR}/sorted_vacuum_memory.tmp'
+
+query TIII
+SELECT status,explicit_sorts,rows_rewritten,last_error IS NOT NULL FROM __duckdb_sort.rules JOIN duckdb_sort_status() USING (rule_id,rule_version) WHERE database_name=current_database() AND table_name='t'
+----
+ERROR	1	0	true
+
+query II
+SELECT count(*),sum(k) FROM t
+----
+262144	34359607296
+
+statement ok
+ALTER TABLE t SET SORTED BY(k)
+
+query TIII
+SELECT status,explicit_sorts,rows_rewritten,last_error IS NULL FROM __duckdb_sort.rules JOIN duckdb_sort_status() USING (rule_id,rule_version) WHERE database_name=current_database() AND table_name='t'
+----
+COMPLETED	2	262144	true
+
+query IIII
+SELECT count(*),sum(k),sum(length(payload)),count_if(k!=rowid OR payload!=repeat(md5((262143-k)::VARCHAR),8)) FROM t
+----
+262144	34359607296	67108864	0
+
+load {TEST_DIR}/sorted_vacuum_no_temp.db
+
+statement ok
+SET threads=1; SET memory_limit='128MB'; SET checkpoint_threshold='1TB'; SET enable_sorted_write=false
+
+statement ok
+CREATE TABLE t AS SELECT 262143-i k,repeat(md5(i::VARCHAR),8) payload FROM range(262144) t(i)
+
+statement ok
+CHECKPOINT
+
+statement ok
+SET memory_limit='32MB'; SET temp_directory=''
+
+statement error
+ALTER TABLE t SET SORTED BY(k)
+----
+Out of Memory
+
+query II
+SELECT count(*),sum(k) FROM t
+----
+262144	34359607296
+
+query I
+SELECT count(*) FROM duckdb_schemas() WHERE schema_name='__duckdb_sort'
+----
+0
+
+statement ok
+INSERT INTO t VALUES(-1,'still writable')
+
+query I
+SELECT count(*) FROM t WHERE k=-1
+----
+1

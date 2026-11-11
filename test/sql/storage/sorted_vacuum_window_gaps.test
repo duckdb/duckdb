@@ -1,0 +1,39 @@
+# name: test/sql/storage/sorted_vacuum_window_gaps.test
+# description: A bounded sort scans its segment interval across rowid gaps and fully deleted groups
+# group: [storage]
+
+statement ok
+ATTACH '{TEST_DIR}/sorted_window_gaps.db' AS s (ROW_GROUP_SIZE 2048, STORAGE_VERSION 'v2.0.0'); USE s
+
+statement ok
+SET threads=2; SET checkpoint_threshold='1TB'; SET enable_sorted_write=false; SET enable_vacuum_sort=false
+
+statement ok
+CREATE TABLE t(id BIGINT PRIMARY KEY, k BIGINT) SORTED BY(k); INSERT INTO t SELECT i,14335-i FROM range(14336) r(i)
+
+# Persist a leading rowid gap. The first sort window will also contain a newly deleted group.
+statement ok
+DELETE FROM t WHERE id<2048; CHECKPOINT
+
+query I
+SELECT min(rowid) FROM t
+----
+2048
+
+statement ok
+DELETE FROM t WHERE id BETWEEN 4096 AND 6143; SET vacuum_sort_max_tasks=1; SET vacuum_sort_max_row_groups=2; SET enable_vacuum_sort=true; CHECKPOINT
+
+query IIII
+SELECT count(*),count_if(k!=14335-id),count_if(id>=8192 AND rowid!=id),count_if(id<2048 OR id BETWEEN 4096 AND 6143) FROM t
+----
+10240	0	0	0
+
+query I
+SELECT count(*) FROM (SELECT k,lag(k) OVER (ORDER BY rowid) p FROM t WHERE id<8192) sorted WHERE k<p
+----
+0
+
+query II
+SELECT count(*),sum(row_count) FROM __duckdb_sort.groups
+----
+2	4096

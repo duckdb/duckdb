@@ -6,14 +6,20 @@ if [[ $# -ne 3 ]]; then
     exit 2
 fi
 
-feature_cli=$1
-native_cli=$2
+feature_cli=$(realpath -- "$1")
+native_cli=$(realpath -- "$2")
 artifact_parent=$3
 script_dir=$(dirname -- "$(realpath -- "$0")")
 artifact_dir=$(mktemp -d "${artifact_parent%/}/sort-compat-XXXXXX")
+artifact_dir=$(realpath -- "$artifact_dir")
 database_path="$artifact_dir/metadata.db"
 
-"$feature_cli" -no-agent -bail "$database_path" < "$script_dir/sorted_metadata_writer.sql"
+(
+    cd -- "$artifact_dir"
+    "$feature_cli" -no-agent -bail \
+        -cmd "ATTACH 'metadata.db' AS sort_compat (STORAGE_VERSION 'v2.0.0'); USE sort_compat" \
+        < "$script_dir/sorted_metadata_writer.sql"
+)
 test -s "$database_path.wal"
 "$native_cli" -no-agent -bail -readonly "$database_path" < "$script_dir/sorted_metadata_reader.sql"
 test -s "$database_path.wal"

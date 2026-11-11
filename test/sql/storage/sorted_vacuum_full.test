@@ -1,0 +1,145 @@
+# name: test/sql/storage/sorted_vacuum_full.test
+# description: SET SORTED BY rewrites existing rows through a full native checkpoint
+# group: [storage]
+
+load {TEST_DIR}/sorted_vacuum_full_main.db
+
+statement ok
+ATTACH '{TEST_DIR}/sorted_vacuum_full.db' AS s (ROW_GROUP_SIZE 2048, STORAGE_VERSION 'v2.0.0')
+
+statement ok
+USE s; SET threads=4; SET memory_limit='128MB'; SET checkpoint_threshold='1TB'; SET enable_sorted_write=false
+
+statement ok
+CREATE TABLE t(k BIGINT,v VARCHAR)
+
+statement ok
+INSERT INTO t SELECT 8191-i,'v-'||i FROM range(8192) t(i)
+
+query I
+SELECT count(*) FROM (SELECT k,lag(k) OVER (ORDER BY rowid) p FROM t) WHERE k<p
+----
+8191
+
+statement ok
+SET max_vacuum_tasks=0
+
+statement ok
+ALTER TABLE t SET SORTED BY(k)
+
+query II
+SELECT count(*),count_if(k!=rowid OR v!='v-'||(8191-k)) FROM t
+----
+8192	0
+
+query III
+SELECT count(*),count(DISTINCT run_id),sum(row_count) FROM __duckdb_sort.groups
+----
+4	1	8192
+
+statement ok
+INSERT INTO t SELECT -i,'n-'||i FROM range(4096) t(i)
+
+statement ok
+CREATE TABLE expected AS SELECT * FROM t
+
+statement ok
+DELETE FROM t WHERE k%7=0; DELETE FROM expected WHERE k%7=0
+
+# Repeating the same rule still explicitly sorts all current data.
+statement ok
+ALTER TABLE t SET SORTED BY(k)
+
+query I
+SELECT count(*) FROM (SELECT k,lag(k) OVER (ORDER BY rowid) p FROM t) WHERE k<p
+----
+0
+
+query I
+SELECT count(*) FROM ((SELECT * FROM t EXCEPT ALL SELECT * FROM expected) UNION ALL (SELECT * FROM expected EXCEPT ALL SELECT * FROM t)) d
+----
+0
+
+query I
+SELECT sum(row_count)=(SELECT count(*) FROM t) FROM __duckdb_sort.groups g JOIN __duckdb_sort.rules r USING(rule_id) WHERE r.table_name='t'
+----
+true
+
+statement ok
+ALTER TABLE t SET SORTED BY(abs(k),v)
+
+query I
+SELECT count(*) FROM (SELECT key,lag(key) OVER (ORDER BY rowid) p FROM (SELECT rowid,create_sort_key(abs(k),'ASC NULLS LAST',v,'ASC NULLS LAST') key FROM t)) WHERE key<p
+----
+0
+
+statement ok
+CREATE TABLE empty_table(k INTEGER); ALTER TABLE empty_table SET SORTED BY(k)
+
+query I
+SELECT count(*) FROM empty_table
+----
+0
+
+statement ok
+CREATE TABLE single_row(k INTEGER); INSERT INTO single_row VALUES(42); ALTER TABLE single_row SET SORTED BY(k)
+
+query I
+SELECT k FROM single_row
+----
+42
+
+statement ok
+CREATE TABLE holes(k BIGINT); INSERT INTO holes SELECT 8191-i FROM range(8192) t(i); DELETE FROM holes WHERE rowid<2048 OR rowid>=4096 AND rowid<6144; CHECKPOINT
+
+statement ok
+ALTER TABLE holes SET SORTED BY(k)
+
+query II
+SELECT count(*),sum(k) FROM holes
+----
+4096	12580864
+
+query I
+SELECT count(*) FROM (SELECT k,lag(k) OVER (ORDER BY rowid) p FROM holes) WHERE k<p
+----
+0
+
+statement ok
+BEGIN
+
+statement error
+ALTER TABLE t SET SORTED BY(k)
+----
+requires autocommit
+
+statement ok
+ROLLBACK
+
+query I
+SELECT rule_version FROM __duckdb_sort.rules WHERE table_name='t'
+----
+2
+
+statement ok
+CHECKPOINT; USE sorted_vacuum_full_main; DETACH s
+
+restart
+
+statement ok
+ATTACH '{TEST_DIR}/sorted_vacuum_full.db' AS s (ROW_GROUP_SIZE 2048, STORAGE_VERSION 'v2.0.0'); USE s
+
+query I
+SELECT count(*) FROM ((SELECT * FROM t EXCEPT ALL SELECT * FROM expected) UNION ALL (SELECT * FROM expected EXCEPT ALL SELECT * FROM t)) d
+----
+0
+
+query I
+SELECT count(*) FROM (SELECT key,lag(key) OVER (ORDER BY rowid) p FROM (SELECT rowid,create_sort_key(abs(k),'ASC NULLS LAST',v,'ASC NULLS LAST') key FROM t)) WHERE key<p
+----
+0
+
+query I
+SELECT sum(row_count)=(SELECT count(*) FROM t) FROM __duckdb_sort.groups g JOIN __duckdb_sort.rules r USING(rule_id) WHERE r.table_name='t'
+----
+true

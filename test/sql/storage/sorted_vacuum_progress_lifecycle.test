@@ -1,0 +1,93 @@
+# name: test/sql/storage/sorted_vacuum_progress_lifecycle.test
+# description: Queued vacuum progress cannot survive rule reset or be attached to a replacement table
+# group: [storage]
+
+load {TEST_DIR}/sorted_vacuum_progress_lifecycle_main.db
+
+statement ok
+ATTACH '{TEST_DIR}/sorted_vacuum_progress_lifecycle.db' AS s (ROW_GROUP_SIZE 2048, STORAGE_VERSION 'v2.0.0'); USE s
+
+statement ok
+SET threads=2; SET checkpoint_threshold='1TB'; SET enable_sorted_write=false
+
+statement ok
+CREATE TABLE t(k BIGINT) SORTED BY(k); INSERT INTO t SELECT 8191-i FROM range(8192) r(i)
+
+statement ok
+BEGIN; CHECKPOINT; ALTER TABLE t RENAME TO renamed; COMMIT
+
+query II
+SELECT count(*),count_if(k!=rowid) FROM renamed
+----
+8192	0
+
+query I
+SELECT count(*) FROM __duckdb_sort.groups
+----
+0
+
+statement ok
+CHECKPOINT
+
+query II
+SELECT count(*),sum(row_count) FROM __duckdb_sort.groups
+----
+4	8192
+
+statement ok
+INSERT INTO renamed SELECT 16383-i FROM range(8192) r(i)
+
+statement ok
+BEGIN; CHECKPOINT; ALTER TABLE renamed RESET SORTED BY; COMMIT
+
+query II
+SELECT (SELECT count(*) FROM __duckdb_sort.rules),(SELECT count(*) FROM __duckdb_sort.groups)
+----
+0	0
+
+query II
+SELECT count(*),count_if(k!=rowid) FROM renamed
+----
+16384	0
+
+statement ok
+CREATE TABLE t(k BIGINT) SORTED BY(k); INSERT INTO t SELECT 4095-i FROM range(4096) r(i)
+
+statement ok
+BEGIN; CHECKPOINT; DROP TABLE t; CREATE TABLE t(k BIGINT) SORTED BY(k); INSERT INTO t VALUES(42); COMMIT
+
+query I
+SELECT k FROM t
+----
+42
+
+query II
+SELECT (SELECT count(*) FROM __duckdb_sort.rules),(SELECT count(*) FROM __duckdb_sort.groups)
+----
+1	0
+
+# Failure in the progress callback preserves the row committed by the same transaction.
+statement ok
+CREATE TABLE pending(k BIGINT) SORTED BY(k); INSERT INTO pending SELECT 8191-i FROM range(8192) r(i)
+
+statement ok
+BEGIN; CHECKPOINT; ALTER TABLE __duckdb_sort.groups RENAME TO saved_groups;
+CREATE VIEW __duckdb_sort.groups AS SELECT 1 i; INSERT INTO pending VALUES(8192); COMMIT
+
+query TII
+SELECT status,last_error IS NOT NULL,rows_rewritten FROM __duckdb_sort.rules JOIN duckdb_sort_status() USING(rule_id,rule_version) WHERE table_name='pending'
+----
+PROGRESS_ERROR	true	8192
+
+query II
+SELECT count(*),count_if(k!=rowid) FROM pending
+----
+8193	0
+
+statement ok
+DROP VIEW __duckdb_sort.groups; ALTER TABLE __duckdb_sort.saved_groups RENAME TO groups; CHECKPOINT
+
+query TII
+SELECT status,last_error IS NULL,ordered_rows FROM duckdb_sort_layout('pending') JOIN duckdb_sort_status() USING(database_name,rule_id,rule_version)
+----
+COMPLETED	true	8193

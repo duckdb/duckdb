@@ -196,7 +196,12 @@ BoundStatement Binder::Bind(AlterStatement &stmt) {
 	if (catalog.IsSystemCatalog()) {
 		throw BinderException("Can not comment on System Catalog entries");
 	}
-	properties.RegisterDBModify(catalog, context, stmt.info->GetModifications());
+	bool full_sort = catalog.IsDuckCatalog() && stmt.info->type == AlterType::ALTER_TABLE &&
+	                 stmt.info->Cast<AlterTableInfo>().alter_table_type == AlterTableType::SET_SORTED_BY &&
+	                 !stmt.info->Cast<SetSortedByInfo>().orders.empty();
+	// Full sorting obtains checkpoint locks before recording the actual rule change.
+	properties.RegisterDBModify(catalog, context,
+	                            full_sort ? DatabaseModificationType() : stmt.info->GetModifications());
 	stmt.info->SetQualifiedName(entry->ParentSchema().GetQualifiedName(stmt.info->GetQualifiedName().Name()));
 
 	if (!stmt.info->IsAddUniqueConstraint()) {

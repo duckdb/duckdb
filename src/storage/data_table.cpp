@@ -1750,6 +1750,10 @@ void DataTable::PublishCheckpoint(CollectionCheckpointResult result, TableStatis
 	row_groups->SetRowGroupAppendMode(RowGroupAppendMode::SUGGEST_NEW);
 }
 
+unique_lock<mutex> DataTable::TryLockSortLayout() {
+	return unique_lock<mutex>(append_lock, std::try_to_lock);
+}
+
 void DataTable::Checkpoint(TableDataWriter &writer, Serializer &serializer) {
 	TableStatistics global_stats;
 	CollectionCheckpointSnapshot snapshot;

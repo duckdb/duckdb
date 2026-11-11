@@ -23,6 +23,7 @@
 #include "duckdb/main/settings.hpp"
 #include "duckdb/storage/checkpoint/checkpoint_options.hpp"
 #include "duckdb/storage/write_ahead_log.hpp"
+#include "duckdb/storage/sorted/sort_observation.hpp"
 #include "duckdb/common/string_util.hpp"
 
 namespace duckdb {
@@ -279,6 +280,26 @@ DuckTransactionManager::GetCheckpointType(DuckTransaction &transaction, const Un
 }
 
 void DuckTransactionManager::Checkpoint(ClientContext &context, bool force) {
+	CheckpointInternal(context, force, nullptr);
+}
+
+void DuckTransactionManager::Checkpoint(ClientContext &context, VacuumSortRequest &request) {
+	CheckpointInternal(context, false, request);
+}
+
+unique_lock<mutex> DuckTransactionManager::TryLockForSort(DuckTransaction &transaction,
+                                                          optional_ptr<DuckTransaction> checkpoint_transaction) {
+	unique_lock<mutex> guard(transaction_lock);
+	for (auto &active : active_transactions) {
+		if (!RefersToSameObject(*active, transaction) && active.get() != checkpoint_transaction.get()) {
+			return unique_lock<mutex>();
+		}
+	}
+	return guard;
+}
+
+void DuckTransactionManager::CheckpointInternal(ClientContext &context, bool force,
+                                                optional_ptr<VacuumSortRequest> request) {
 	if (ValidChecker::IsInvalidated(db)) {
 		throw IOException("%s", ValidChecker::InvalidatedMessage(db));
 	}
@@ -296,6 +317,7 @@ void DuckTransactionManager::Checkpoint(ClientContext &context, bool force) {
 		}
 	}
 
+	auto wait_start = SortMaintenanceNow();
 	unique_ptr<StorageLockKey> lock;
 	if (!force) {
 		// not a force checkpoint
@@ -318,12 +340,24 @@ void DuckTransactionManager::Checkpoint(ClientContext &context, bool force) {
 		}
 	}
 	CheckpointOptions options;
+	options.wait_us = SortMaintenanceNow() - wait_start;
 	if (GetLastCommit() >= LowestVisibilityBound()) {
 		// we cannot do a full checkpoint if any transaction needs to read old data
 		options.type = CheckpointType::CONCURRENT_CHECKPOINT;
 	}
+	if (request) {
+		if (options.type != CheckpointType::FULL_CHECKPOINT) {
+			throw TransactionException("Full table sorting requires a full checkpoint");
+		}
+		options.action = CheckpointAction::ALWAYS_CHECKPOINT;
+		options.sort_request = request;
+	}
 
 	storage_manager.CreateCheckpoint(context, options, &context);
+}
+
+unique_ptr<StorageLockKey> DuckTransactionManager::TrySharedCheckpointLock() {
+	return checkpoint_lock.TryGetSharedLock();
 }
 
 unique_ptr<StorageLockKey> DuckTransactionManager::SharedCheckpointLock() {

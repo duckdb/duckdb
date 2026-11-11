@@ -118,6 +118,9 @@ public:
 	void SetIsCheckpointTransaction() {
 		is_checkpoint_transaction = true;
 	}
+	void DisableAutomaticCheckpoint() {
+		automatic_checkpoint_disabled = true;
+	}
 	bool IsCheckpointTransaction() const {
 		return is_checkpoint_transaction;
 	}
@@ -140,6 +143,8 @@ private:
 	reference_map_t<SequenceCatalogEntry, reference<SequenceValue>> sequence_usage;
 	//! Flag to prevent auto-checkpointing inside a checkpoint transaction.
 	atomic<bool> is_checkpoint_transaction {false};
+	//! Progress registration runs in an ordinary transaction and must not start another checkpoint.
+	atomic<bool> automatic_checkpoint_disabled {false};
 };
 
 } // namespace duckdb

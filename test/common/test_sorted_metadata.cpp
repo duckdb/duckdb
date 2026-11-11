@@ -259,6 +259,8 @@ TEST_CASE("Sorted rule changes retain native table DDL conflict checks", "[stora
 	auto original = ReadSortedMetadataRule(first);
 	auto changed = SetSortedMetadataRule(second, {"k + 1"});
 	REQUIRE(changed.id == original.id);
+	REQUIRE(ReadSortedMetadataRule(first).version == original.version);
+	REQUIRE(ReadSortedMetadataRule(first).keys == original.keys);
 	REQUIRE_FAIL(first.Query("DROP TABLE t"));
 	first.Rollback();
 	REQUIRE(ReadSortedMetadataRule(second).version == changed.version);
@@ -276,6 +278,138 @@ TEST_CASE("Sorted rule changes retain native table DDL conflict checks", "[stora
 	REQUIRE_NO_FAIL(second.Query("DROP TABLE t"));
 	auto result = second.Query("SELECT count(*) FROM __duckdb_sort.rules");
 	REQUIRE(CHECK_COLUMN(result, 0, {0}));
+}
+
+TEST_CASE("Sorted progress reads ignore stale and malformed advisory records", "[storage][sorted_metadata]") {
+	auto path = TestCreatePath("sorted_aux_progress_filter.db");
+	DeleteDatabase(path);
+	DuckDB db(path);
+	Connection con(db), reader(db);
+	InitializeSortedMetadataTest(con);
+	REQUIRE_NO_FAIL(con.Query("SET enable_vacuum_sort=false; CREATE TABLE u(k INTEGER) SORTED BY(k)"));
+	auto rule = ReadSortedMetadataRule(con);
+	auto run = UUIDv4::GenerateRandomUUID();
+	REQUIRE(WriteSortedProgress(con, rule, {{run, 0, 32, "valid"}}));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO __duckdb_sort.groups "
+	                          "SELECT rule_id,v,uuid(),s,n,f,fmt FROM __duckdb_sort.rules, "
+	                          "(VALUES (0,32,32,'old-version',1),(1,64,32,'old-format',2),(1,-1,1,'negative',1),"
+	                          "(1,96,0,'empty-range',1),(1,128,1,'',1),(1," +
+	                          to_string(MAX_ROW_ID) + ",1,'local-id',1),(1," + to_string(MAX_ROW_ID - 1) +
+	                          ",2,'overflow',1)) p(v,s,n,f,fmt) WHERE table_name='t'; "
+	                          "INSERT INTO __duckdb_sort.groups SELECT rule_id,rule_version,uuid(),0,64,'other',1 "
+	                          "FROM __duckdb_sort.rules WHERE table_name='u'; "
+	                          "INSERT INTO __duckdb_sort.groups VALUES(uuid(),1,uuid(),0,64,'orphan',1)"));
+	auto progress = ReadSortedProgress(con, rule);
+	REQUIRE(progress.size() == 1);
+	REQUIRE(progress[0].fingerprint == "valid");
+	con.BeginTransaction();
+	REQUIRE(WriteSortedProgress(con, rule, {}));
+	REQUIRE(ReadSortedProgress(con, rule).empty());
+	auto result = con.Query("SELECT count(*),count_if(layout_fingerprint='other'),"
+	                        "count_if(layout_fingerprint='orphan') FROM __duckdb_sort.groups");
+	REQUIRE(CHECK_COLUMN(result, 0, {2}));
+	REQUIRE(CHECK_COLUMN(result, 1, {1}));
+	REQUIRE(CHECK_COLUMN(result, 2, {1}));
+	con.Rollback();
+	REQUIRE(ReadSortedProgress(con, rule).size() == 1);
+	REQUIRE(WriteSortedProgress(con, rule, {{run, 0, 32, "replacement"}}));
+	result = con.Query("SELECT count(*) FROM __duckdb_sort.groups");
+	REQUIRE(CHECK_COLUMN(result, 0, {3}));
+	reader.BeginTransaction();
+	REQUIRE(ReadSortedProgress(reader, rule)[0].fingerprint == "replacement");
+	auto updated = SetSortedMetadataRule(con, {"k + 1"});
+	REQUIRE(updated.version == rule.version + 1);
+	REQUIRE(ReadSortedProgress(con, updated).empty());
+	REQUIRE(WriteSortedProgress(con, updated, {{run, 0, 16, "new-version"}}));
+	REQUIRE(ReadSortedProgress(reader, rule)[0].fingerprint == "replacement");
+	reader.Rollback();
+	REQUIRE(ReadSortedProgress(reader, updated)[0].fingerprint == "new-version");
+}
+
+TEST_CASE("Sorted rule deletes use visible rowids with retained index history", "[storage][sorted_metadata]") {
+	auto path = TestCreatePath("sorted_rule_delete_history.db");
+	DeleteDatabase(path);
+	DuckDB db(path);
+	Connection writer(db), reader(db);
+	InitializeSortedMetadataTest(writer);
+	REQUIRE_NO_FAIL(
+	    writer.Query("SET enable_vacuum_sort=false; CREATE TABLE untouched(k INTEGER) SORTED BY(k); CHECKPOINT"));
+	reader.BeginTransaction();
+	auto original = ReadSortedMetadataRule(reader);
+	for (idx_t i = 0; i < 32; i++) {
+		auto current = SetSortedMetadataRule(writer, {"k + " + to_string(i + 1)});
+		REQUIRE(current.id == original.id);
+		REQUIRE(current.version == original.version + i + 1);
+		REQUIRE(ReadSortedMetadataRule(reader).version == original.version);
+		REQUIRE(ReadSortedMetadataRule(writer).version == current.version);
+	}
+	writer.BeginTransaction();
+	REQUIRE_NO_FAIL(writer.Query("ALTER TABLE t RENAME TO renamed; ALTER TABLE renamed RESET SORTED BY; "
+	                             "CREATE TABLE local_table(k INTEGER) SORTED BY(k); DROP TABLE local_table"));
+	writer.Rollback();
+	REQUIRE(ReadSortedMetadataRule(writer).version == original.version + 32);
+	REQUIRE(ReadSortedMetadataRule(reader).version == original.version);
+	reader.Rollback();
+	REQUIRE_NO_FAIL(writer.Query("DROP TABLE t; CHECKPOINT"));
+	auto result = writer.Query("SELECT table_name,rule_version FROM __duckdb_sort.rules");
+	REQUIRE(CHECK_COLUMN(result, 0, {"untouched"}));
+	REQUIRE(CHECK_COLUMN(result, 1, {1}));
+}
+
+TEST_CASE("Sorted rule deletes fall back when the name index is absent", "[storage][sorted_metadata]") {
+	auto path = TestCreatePath("sorted_rule_delete_fallback.db");
+	DeleteDatabase(path);
+	DuckDB db(path);
+	Connection con(db);
+	InitializeSortedMetadataTest(con);
+	REQUIRE_NO_FAIL(con.Query("SET enable_vacuum_sort=false; CREATE TABLE untouched(k INTEGER) SORTED BY(k); "
+	                          "ALTER TABLE __duckdb_sort.rules RENAME TO saved_rules"));
+	con.context->RunFunctionInTransaction([&]() {
+		auto &saved = Catalog::GetEntry<DuckTableEntry>(
+		    *con.context, QualifiedName::FromPath({Identifier("__duckdb_sort"), Identifier("saved_rules")}));
+		auto info = unique_ptr_cast<CreateInfo, CreateTableInfo>(saved.GetInfo());
+		info->SetQualifiedName(saved.schema.GetQualifiedName(Identifier("rules")));
+		auto previous = info->constraints.size();
+		info->constraints.erase(std::remove_if(info->constraints.begin(), info->constraints.end(),
+		                                       [](const unique_ptr<Constraint> &constraint) {
+			                                       return constraint->type == ConstraintType::UNIQUE &&
+			                                              !constraint->Cast<UniqueConstraint>().IsPrimaryKey();
+		                                       }),
+		                        info->constraints.end());
+		REQUIRE(info->constraints.size() + 1 == previous);
+		MetaTransaction::Get(*con.context)
+		    .ModifyDatabase(*con.context, saved.catalog.GetAttached(), DatabaseModificationType::CREATE_CATALOG_ENTRY);
+		saved.catalog.CreateTable(*con.context, std::move(info));
+	});
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO __duckdb_sort.rules SELECT * FROM __duckdb_sort.saved_rules; CHECKPOINT"));
+	SECTION("duplicate visible rules are rejected") {
+		REQUIRE_NO_FAIL(
+		    con.Query("INSERT INTO __duckdb_sort.rules SELECT uuid(),schema_path,table_name,"
+		              "rule_version,sort_keys,format_version FROM __duckdb_sort.rules WHERE table_name='t'"));
+		con.BeginTransaction();
+		auto result = con.Query("ALTER TABLE t RESET SORTED BY");
+		REQUIRE_FAIL(result);
+		REQUIRE(result->GetError().find("Duplicate SORTED BY rule") != string::npos);
+		con.Rollback();
+		result = con.Query("SELECT count(*) FROM __duckdb_sort.rules WHERE table_name='t'");
+		REQUIRE(CHECK_COLUMN(result, 0, {2}));
+		return;
+	}
+	SECTION("one visible rule") {
+	}
+	auto original = ReadSortedMetadataRule(con);
+	con.BeginTransaction();
+	SetSortedMetadataRule(con, {"k + 1"});
+	REQUIRE_NO_FAIL(con.Query("ALTER TABLE t RENAME TO renamed; ALTER TABLE renamed RESET SORTED BY"));
+	con.Rollback();
+	REQUIRE(ReadSortedMetadataRule(con).id == original.id);
+	REQUIRE(ReadSortedMetadataRule(con).version == original.version);
+	auto updated = SetSortedMetadataRule(con, {"k + 2"});
+	REQUIRE(updated.id == original.id);
+	REQUIRE(updated.version == original.version + 1);
+	REQUIRE_NO_FAIL(con.Query("DROP TABLE t; CHECKPOINT"));
+	auto result = con.Query("SELECT table_name FROM __duckdb_sort.rules");
+	REQUIRE(CHECK_COLUMN(result, 0, {"untouched"}));
 }
 
 TEST_CASE("Sorted DDL validates execution-time settings and macro shadowing", "[storage][sorted_metadata]") {

@@ -960,6 +960,13 @@
         "default_value": "true"
     },
     {
+        "name": "enable_vacuum_sort",
+        "description": "Sort bounded ranges of SORTED BY tables during full checkpoints.",
+        "type": "BOOLEAN",
+        "scope": "global",
+        "default_value": "true"
+    },
+    {
         "name": "enable_view_dependencies",
         "description": "Enable created VIEWs to create dependencies on the referenced objects, such as tables.",
         "type": "BOOLEAN",
@@ -1799,6 +1806,20 @@
         "on_callbacks": [
             "set"
         ]
+    },
+    {
+        "name": "vacuum_sort_max_row_groups",
+        "description": "Maximum input row groups per table and checkpoint for SORTED BY maintenance; zero disables it.",
+        "type": "UBIGINT",
+        "scope": "global",
+        "default_value": "32"
+    },
+    {
+        "name": "vacuum_sort_max_tasks",
+        "description": "Maximum sort tasks per table and checkpoint, also limited by max_vacuum_tasks.",
+        "type": "UBIGINT",
+        "scope": "global",
+        "default_value": "4"
     },
     {
         "name": "validate_external_file_cache",

@@ -1,0 +1,118 @@
+# name: test/sql/storage/sorted_vacuum_incremental.test
+# description: Bounded checkpoint sorting persists progress and stops rewriting mature runs
+# group: [storage]
+
+load {TEST_DIR}/sorted_vacuum_incremental_main.db
+
+statement ok
+ATTACH '{TEST_DIR}/sorted_vacuum_incremental.db' AS s (ROW_GROUP_SIZE 2048, STORAGE_VERSION 'v2.0.0'); USE s
+
+statement ok
+SET threads=4; SET memory_limit='128MB'; SET checkpoint_threshold='1TB'; SET enable_sorted_write=false; SET max_vacuum_tasks=1
+
+statement ok
+CREATE TABLE t(id BIGINT PRIMARY KEY,k BIGINT,v VARCHAR) SORTED BY(k)
+
+statement ok
+INSERT INTO t SELECT i,143359-i,'v-'||i FROM range(143360) t(i)
+
+statement ok
+CHECKPOINT
+
+query III
+SELECT count(*),count(DISTINCT run_id),sum(row_count) FROM __duckdb_sort.groups
+----
+32	1	65536
+
+statement ok
+CHECKPOINT
+
+query III
+SELECT count(*),count(DISTINCT run_id),sum(row_count) FROM __duckdb_sort.groups
+----
+64	2	131072
+
+statement ok
+CHECKPOINT
+
+query III
+SELECT count(*),count(DISTINCT run_id),sum(row_count) FROM __duckdb_sort.groups
+----
+70	3	143360
+
+query I
+SELECT count(*) FROM (SELECT k,lag(k) OVER (PARTITION BY run_id ORDER BY rowid) p FROM t JOIN (SELECT run_id,min(row_start) lo,max(row_start+row_count) hi FROM __duckdb_sort.groups GROUP BY run_id) g ON rowid>=lo AND rowid<hi) WHERE k<p
+----
+0
+
+query II
+SELECT count(*),count_if(k!=143359-id OR v!='v-'||id) FROM t
+----
+143360	0
+
+query II
+SELECT id,k FROM t WHERE id=12345
+----
+12345	131014
+
+statement ok
+CREATE TABLE saved_progress AS SELECT * FROM __duckdb_sort.groups
+
+# Rewrite a row group's metadata by changing a payload column outside the sort key.
+statement ok
+UPDATE t SET v='updated' WHERE id=12345; CHECKPOINT
+
+query I
+SELECT count(*) FROM ((SELECT * FROM saved_progress EXCEPT ALL SELECT * FROM __duckdb_sort.groups) UNION ALL (SELECT * FROM __duckdb_sort.groups EXCEPT ALL SELECT * FROM saved_progress)) d
+----
+0
+
+statement ok
+UPDATE t SET v='v-'||id WHERE id=12345
+
+statement ok
+USE sorted_vacuum_incremental_main; DETACH s
+
+restart
+
+statement ok
+ATTACH '{TEST_DIR}/sorted_vacuum_incremental.db' AS s (ROW_GROUP_SIZE 2048, STORAGE_VERSION 'v2.0.0'); USE s
+
+statement ok
+SET threads=4; SET enable_sorted_write=false; SET checkpoint_threshold='1TB'; SET debug_verify_blocks=true
+
+statement ok
+CREATE TABLE touch(i INTEGER); INSERT INTO touch VALUES(1); CHECKPOINT
+
+query I
+SELECT count(*) FROM ((SELECT * FROM saved_progress EXCEPT ALL SELECT * FROM __duckdb_sort.groups) UNION ALL (SELECT * FROM __duckdb_sort.groups EXCEPT ALL SELECT * FROM saved_progress)) d
+----
+0
+
+# Small appends wait for enough input instead of repeatedly rewriting the existing tail run.
+statement ok
+INSERT INTO t VALUES(143360,-1,'v-143360'); CHECKPOINT
+
+query I
+SELECT count(DISTINCT run_id) FROM __duckdb_sort.groups
+----
+3
+
+query II
+SELECT count(*),count_if(k!=143359-id OR v!='v-'||id) FROM t
+----
+143361	0
+
+# A sort-key update invalidates the affected run's progress.
+statement ok
+UPDATE t SET k=-k WHERE id<2048; CHECKPOINT
+
+query I
+SELECT count(*) FROM t WHERE id<2048 AND k!=id-143359
+----
+0
+
+query II
+SELECT id,k FROM t WHERE id=17
+----
+17	-143342

@@ -21,6 +21,7 @@ class TableStatistics;
 class SingleFileCheckpointWriter;
 class RowGroupCollection;
 class PendingPublication;
+class VacuumSortMaintenance;
 struct RowGroupPointer;
 
 //! The table data writer is responsible for writing the data of a table to storage.
@@ -85,6 +86,12 @@ public:
 	bool RowIdsChanged() const {
 		return row_ids_changed;
 	}
+	void SetSortMaintenance(VacuumSortMaintenance &maintenance) {
+		sort_maintenance = maintenance;
+	}
+	optional_ptr<VacuumSortMaintenance> GetSortMaintenance() const {
+		return sort_maintenance;
+	}
 
 	AttachedDatabase &GetAttached();
 	DatabaseInstance &GetDatabase();
@@ -102,6 +109,7 @@ protected:
 	bool require_legacy_start_row = false;
 	bool can_persist_rowid_gaps = false;
 	atomic<bool> row_ids_changed {false};
+	optional_ptr<VacuumSortMaintenance> sort_maintenance;
 };
 
 class SingleFileTableDataWriter : public TableDataWriter {

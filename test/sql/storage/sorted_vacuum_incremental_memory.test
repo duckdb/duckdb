@@ -1,0 +1,46 @@
+# name: test/sql/storage/sorted_vacuum_incremental_memory.test
+# description: Incremental sort preparation spills or skips safely when memory is unavailable
+# group: [storage]
+
+load {TEST_DIR}/sorted_vacuum_incremental_memory.db
+
+statement ok
+SET threads=1; SET memory_limit='128MB'; SET checkpoint_threshold='1TB'; SET enable_sorted_write=false; SET max_vacuum_tasks=0
+
+statement ok
+CREATE TABLE t(k BIGINT,payload VARCHAR) SORTED BY(k)
+
+statement ok
+INSERT INTO t SELECT 262143-i,repeat(md5(i::VARCHAR),8) FROM range(262144) t(i)
+
+statement ok
+CHECKPOINT
+
+statement ok
+SET memory_limit='32MB'; SET temp_directory=''; SET max_vacuum_tasks=1
+
+statement ok
+CREATE TABLE touch(i INTEGER); CHECKPOINT
+
+query II
+SELECT count(*),sum(k) FROM t
+----
+262144	34359607296
+
+query I
+SELECT count(*) FROM __duckdb_sort.groups
+----
+0
+
+statement ok
+SET memory_limit='64MB'; SET temp_directory='{TEST_DIR}/sorted_vacuum_incremental_memory.tmp'; INSERT INTO touch VALUES(1); CHECKPOINT
+
+query III
+SELECT count(*),count_if(k!=rowid),count_if(payload!=repeat(md5((262143-k)::VARCHAR),8)) FROM t
+----
+262144	0	0
+
+query II
+SELECT count(DISTINCT run_id),sum(row_count) FROM __duckdb_sort.groups
+----
+1	262144

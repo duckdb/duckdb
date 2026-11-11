@@ -1,0 +1,119 @@
+# name: test/sql/storage/sorted_vacuum_art.test
+# description: Full sorting reuses native ART remapping for every index
+# group: [storage]
+
+load {TEST_DIR}/sorted_vacuum_art_main.db
+
+statement ok
+ATTACH '{TEST_DIR}/sorted_vacuum_art.db' AS s (ROW_GROUP_SIZE 2048, STORAGE_VERSION 'v2.0.0'); USE s
+
+statement ok
+SET threads=4; SET memory_limit='128MB'; SET checkpoint_threshold='1TB'; SET enable_sorted_write=false; SET debug_verify_blocks=true
+
+statement ok
+CREATE TABLE t(id BIGINT PRIMARY KEY,k BIGINT,s VARCHAR) SORTED BY(k,id)
+
+statement ok
+INSERT INTO t SELECT i,8191-i,'v-'||i FROM range(8192) t(i)
+
+statement ok
+CREATE INDEX key_idx ON t(k); CREATE INDEX text_idx ON t(s); CREATE INDEX expr_idx ON t((id%97))
+
+statement ok
+ALTER TABLE t SET SORTED BY(k,id)
+
+query II
+SELECT count(*),count_if(k!=rowid OR k!=8191-id OR s!='v-'||id) FROM t
+----
+8192	0
+
+statement ok
+SET index_scan_percentage=1; SET index_scan_max_count=1000000
+
+query IT
+SELECT k,s FROM t WHERE id=8191
+----
+0	v-8191
+
+query IT
+SELECT id,s FROM t WHERE k=0
+----
+8191	v-8191
+
+query II
+SELECT id,k FROM t WHERE s='v-8191'
+----
+8191	0
+
+query I
+SELECT (SELECT list(id ORDER BY id) FROM t WHERE id%97=43)=(SELECT list(i ORDER BY i) FROM range(8192) t(i) WHERE i%97=43)
+----
+true
+
+statement error
+INSERT INTO t VALUES(8191,0,'duplicate')
+----
+Duplicate key
+
+statement ok
+DELETE FROM t WHERE id%7=0
+
+statement ok
+ALTER TABLE t SET SORTED BY(abs(k),id)
+
+query II
+SELECT count(*),count_if(k!=8191-id OR s!='v-'||id) FROM t
+----
+7021	0
+
+query IT
+SELECT k,s FROM t WHERE id=8191
+----
+0	v-8191
+
+query I
+SELECT count(*) FROM t WHERE id=0
+----
+0
+
+statement ok
+CHECKPOINT; USE sorted_vacuum_art_main; DETACH s
+
+restart
+
+statement ok
+ATTACH '{TEST_DIR}/sorted_vacuum_art.db' AS s (ROW_GROUP_SIZE 2048, STORAGE_VERSION 'v2.0.0'); USE s
+
+query IT
+SELECT k,s FROM t WHERE id=8191
+----
+0	v-8191
+
+statement ok
+ALTER TABLE t SET SORTED BY(id)
+
+query I
+SELECT count(*) FROM (SELECT id,lag(id) OVER (ORDER BY rowid) p FROM t) WHERE id<p
+----
+0
+
+query IT
+SELECT k,s FROM t WHERE id=8191
+----
+0	v-8191
+
+statement ok
+SET index_scan_percentage=0; SET index_scan_max_count=0
+
+query IT
+SELECT k,s FROM t WHERE id=8191
+----
+0	v-8191
+
+statement ok
+ALTER TABLE t RESET SORTED BY; UPDATE t SET k=-1 WHERE id=8191
+
+query I
+SELECT id FROM t WHERE k=-1
+----
+8191

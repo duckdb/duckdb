@@ -169,7 +169,7 @@ UndoBufferProperties DuckTransaction::GetUndoProperties() {
 }
 
 bool DuckTransaction::AutomaticCheckpoint(AttachedDatabase &db, const UndoBufferProperties &properties) {
-	if (is_checkpoint_transaction) {
+	if (IsCheckpointTransaction() || automatic_checkpoint_disabled) {
 		return false;
 	}
 	if (!ChangesMade()) {

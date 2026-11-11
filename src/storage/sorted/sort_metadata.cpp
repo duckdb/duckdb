@@ -475,6 +475,9 @@ SortRuleMap SortMetadata::ReadRules(ClientContext &context, Catalog &catalog) {
 }
 
 optional_ptr<const TableSortRule> SortMetadata::GetRule(const SortRuleMap &rules, const TableCatalogEntry &table) {
+	if (rules.empty()) {
+		return nullptr;
+	}
 	auto name = table.schema.GetQualifiedName(table.name);
 	name.StripCatalog();
 	auto rule = rules.find(name.ToString());

@@ -40,6 +40,9 @@
 #include "duckdb/transaction/duck_transaction_manager.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/storage/table/data_table_info.hpp"
+#include "duckdb/storage/sorted/vacuum_sort.hpp"
+#include "duckdb/storage/sorted/sort_observation.hpp"
+#include "duckdb/common/exception/transaction_exception.hpp"
 #include "mbedtls_wrapper.hpp"
 #include "duckdb/common/path.hpp"
 
@@ -1185,6 +1188,9 @@ void SingleFileStorageManager::CreateCheckpoint(Context &context, CheckpointOpti
 		auto &transaction_manager = GetAttached().GetTransactionManager().Cast<DuckTransactionManager>();
 		vacuum_lock = transaction_manager.TryGetVacuumLock();
 		if (!vacuum_lock) {
+			if (options.sort_request) {
+				throw TransactionException("Cannot sort table while write transactions are active");
+			}
 			if (options.type == CheckpointType::FULL_CHECKPOINT) {
 				options.type = CheckpointType::CONCURRENT_CHECKPOINT;
 			} else {
@@ -1192,6 +1198,11 @@ void SingleFileStorageManager::CreateCheckpoint(Context &context, CheckpointOpti
 				return;
 			}
 		}
+	}
+
+	if (options.sort_request) {
+		D_ASSERT(client_context && vacuum_lock);
+		options.sort_request->Prepare(*client_context);
 	}
 
 	if (db.GetStorageExtension()) {
@@ -1216,6 +1227,8 @@ void SingleFileStorageManager::CreateCheckpoint(Context &context, CheckpointOpti
 	}
 
 	if (should_checkpoint) {
+		auto observation_start = SortMaintenanceNow();
+		unique_ptr<CheckpointWriter> checkpointer;
 		try {
 			// Start timing the checkpoint.
 			auto profiler = context.TryGetQueryProfiler();
@@ -1225,12 +1238,25 @@ void SingleFileStorageManager::CreateCheckpoint(Context &context, CheckpointOpti
 			}
 
 			// Write the checkpoint.
-			auto checkpointer = CreateCheckpointWriter(context, options, checkpoint_context);
+			checkpointer = CreateCheckpointWriter(context, options, checkpoint_context);
 			checkpointer->CreateCheckpoint();
+			if (options.sort_request) {
+				// Keep the sorted output stable until SET captures its row-group fingerprints.
+				options.sort_request->RetainVacuumLock(std::move(vacuum_lock));
+			}
 			timer.EndTimer();
+			if (context.IsClient()) {
+				SortObservation::RecordCheckpoint(db, checkpointer->GetCheckpointOptions().type,
+				                                  SortMaintenanceNow() - observation_start, options.wait_us);
+			}
 
 		} catch (std::exception &ex) {
 			ErrorData error(ex);
+			if (context.IsClient()) {
+				auto type = checkpointer ? checkpointer->GetCheckpointOptions().type : options.type;
+				SortObservation::RecordCheckpoint(db, type, SortMaintenanceNow() - observation_start, options.wait_us,
+				                                  error.RawMessage());
+			}
 			if (!db.SupportsScopedInvalidation()) {
 				ValidChecker::Invalidate(db.GetDatabase(), error.RawMessage());
 				throw FatalException("Failed to create checkpoint because of error: %s", error.RawMessage());

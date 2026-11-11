@@ -1,0 +1,73 @@
+# name: test/sql/storage/sorted_vacuum_fingerprint_reuse.test
+# description: Recycled data blocks cannot restore obsolete sorted progress
+# group: [storage]
+
+load {TEST_DIR}/fingerprint_reuse_main.db
+
+statement ok
+SET threads=1; SET memory_limit='128MB'; SET checkpoint_threshold='1TB'; SET force_compression='uncompressed'; SET enable_sorted_write=false; SET enable_vacuum_sort=false; SET max_vacuum_tasks=0
+
+statement ok
+ATTACH '{TEST_DIR}/fingerprint_reuse.db' AS s (ROW_GROUP_SIZE 2048, STORAGE_VERSION 'v2.0.0'); USE s
+
+statement ok
+CREATE TABLE t(k BIGINT); INSERT INTO t SELECT 8191-i FROM range(8192) r(i); ALTER TABLE t SET SORTED BY(k); CREATE TABLE touch(i INT); CHECKPOINT
+
+query III
+SELECT valid_row_groups,ordered_rows,(SELECT count(*) FROM (SELECT k,lag(k) OVER(ORDER BY rowid) p FROM t) WHERE k<p) FROM duckdb_sort_layout('t')
+----
+4	8192	0
+
+query II
+SELECT count(DISTINCT block_id),min(block_id) FROM pragma_storage_info('t') WHERE segment_type='BIGINT'
+----
+1	2
+
+statement ok
+DELETE FROM t; CHECKPOINT; INSERT INTO t SELECT (i//2048)*2048+(i+1)%2048 FROM range(8192) r(i); CHECKPOINT
+
+statement ok
+CREATE TABLE holder_a AS SELECT i::BIGINT k FROM range(32767) r(i); CHECKPOINT; DELETE FROM t; CHECKPOINT; CREATE TABLE holder_b AS SELECT i::BIGINT k FROM range(32767) r(i); CHECKPOINT; DROP TABLE holder_a; CHECKPOINT
+
+statement ok
+INSERT INTO t SELECT (i//2048)*2048+(i+2)%2048 FROM range(8192) r(i); CHECKPOINT
+
+# The four groups occupy their original block and offsets, with unchanged min/max.
+query III rowsort
+SELECT row_group_id,block_id,block_offset FROM pragma_storage_info('t') WHERE segment_type='BIGINT'
+----
+0	2	0
+1	2	16384
+2	2	32768
+3	2	49152
+
+query IIII
+SELECT valid_row_groups,ordered_rows,progress_records,(SELECT count(*) FROM (SELECT k,lag(k) OVER(ORDER BY rowid) p FROM t) WHERE k<p) FROM duckdb_sort_layout('t')
+----
+0	0	4	4
+
+statement ok
+USE fingerprint_reuse_main; DETACH s
+
+restart
+
+statement ok
+SET threads=1; SET checkpoint_threshold='1TB'; SET enable_sorted_write=false; SET enable_vacuum_sort=false; SET max_vacuum_tasks=0; ATTACH '{TEST_DIR}/fingerprint_reuse.db' AS s (ROW_GROUP_SIZE 2048); USE s
+
+query III
+SELECT valid_row_groups,ordered_rows,(SELECT count(*) FROM (SELECT k,lag(k) OVER(ORDER BY rowid) p FROM t) WHERE k<p) FROM duckdb_sort_layout('t')
+----
+0	0	4
+
+statement ok
+SET max_vacuum_tasks=4; SET enable_vacuum_sort=true; INSERT INTO touch VALUES(1); CHECKPOINT
+
+query IIII
+SELECT valid_row_groups,ordered_rows,vacuum_tasks,(SELECT count(*) FROM (SELECT k,lag(k) OVER(ORDER BY rowid) p FROM t) WHERE k<p) FROM duckdb_sort_layout('t') JOIN duckdb_sort_status() USING (database_name,rule_id,rule_version)
+----
+4	8192	1	0
+
+query IIIII
+SELECT count(*),count(DISTINCT k),min(k),max(k),sum(k) FROM t
+----
+8192	8192	0	8191	33550336

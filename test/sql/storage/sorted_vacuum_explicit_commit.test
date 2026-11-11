@@ -1,0 +1,135 @@
+# name: test/sql/storage/sorted_vacuum_explicit_commit.test
+# description: Explicit sort observations follow committed rules and preserve history on commit failure
+# group: [storage]
+
+load {TEST_DIR}/sorted_vacuum_explicit_commit.db
+
+statement ok
+SET threads=2; SET checkpoint_threshold='1TB'; SET enable_sorted_write=false; SET enable_vacuum_sort=false
+
+statement ok
+CREATE TABLE t(k INTEGER,v INTEGER) SORTED BY(v); INSERT INTO t VALUES(2,1),(1,2); ALTER TABLE t SET SORTED BY(k)
+
+query TIII
+SELECT status,explicit_sorts,rows_rewritten,rule_version FROM __duckdb_sort.rules JOIN duckdb_sort_status() USING (rule_id,rule_version) WHERE database_name=current_database() AND table_name='t'
+----
+COMPLETED	1	2	2
+
+statement ok
+SET debug_force_commit_failure=true
+
+statement error
+ALTER TABLE t SET SORTED BY(k)
+----
+Forced commit failure
+
+statement ok
+SET debug_force_commit_failure=false
+
+query TIIII observer
+SELECT status,explicit_sorts,rows_rewritten,rule_version,contains(last_error,'Forced commit failure') FROM __duckdb_sort.rules JOIN duckdb_sort_status() USING (rule_id,rule_version) WHERE database_name=current_database() AND table_name='t'
+----
+ERROR	1	2	2	true
+
+statement ok
+SET debug_force_commit_failure=true
+
+statement error
+ALTER TABLE t SET SORTED BY(v)
+----
+Forced commit failure
+
+statement ok
+SET debug_force_commit_failure=false
+
+query TIIIII observer
+SELECT status,explicit_sorts,rows_rewritten,rule_version,sort_keys=['k'],contains(last_error,'Forced commit failure') FROM __duckdb_sort.rules JOIN duckdb_sort_status() USING (rule_id,rule_version) WHERE database_name=current_database() AND table_name='t'
+----
+ERROR	1	2	2	true	true
+
+query II rowsort
+SELECT * FROM t
+----
+1	2
+2	1
+
+statement ok
+ALTER TABLE t SET SORTED BY(k)
+
+query TIII
+SELECT status,explicit_sorts,rows_rewritten,last_error IS NULL FROM __duckdb_sort.rules JOIN duckdb_sort_status() USING (rule_id,rule_version) WHERE database_name=current_database() AND table_name='t'
+----
+COMPLETED	2	4	true
+
+statement ok
+ALTER TABLE t SET SORTED BY(v)
+
+query TIIII
+SELECT status,explicit_sorts,rows_rewritten,rule_version,sort_keys=['v'] FROM __duckdb_sort.rules JOIN duckdb_sort_status() USING (rule_id,rule_version) WHERE database_name=current_database() AND table_name='t'
+----
+COMPLETED	1	2	3	true
+
+# A first SET that rolls back must not create a rule or visible observation.
+load {TEST_DIR}/sorted_vacuum_first_commit_failure.db
+
+statement ok
+SET threads=2; SET checkpoint_threshold='1TB'; SET enable_sorted_write=false; SET enable_vacuum_sort=false
+
+statement ok
+CREATE TABLE t(k INTEGER); INSERT INTO t VALUES(2),(1); SET debug_force_commit_failure=true
+
+statement error
+ALTER TABLE t SET SORTED BY(k)
+----
+Forced commit failure
+
+statement ok
+SET debug_force_commit_failure=false
+
+query I
+SELECT count(*) FROM duckdb_sort_status()
+----
+0
+
+query I
+SELECT count(*) FROM duckdb_schemas() WHERE schema_name='__duckdb_sort'
+----
+0
+
+query I rowsort
+SELECT * FROM t
+----
+1
+2
+
+statement ok
+ALTER TABLE t SET SORTED BY(k)
+
+query TIII
+SELECT status,explicit_sorts,rows_rewritten,rule_version FROM duckdb_sort_status()
+----
+COMPLETED	1	2	1
+
+statement ok
+ALTER TABLE t RESET SORTED BY; SET debug_force_commit_failure=true
+
+statement error
+ALTER TABLE t SET SORTED BY(k)
+----
+Forced commit failure
+
+statement ok
+SET debug_force_commit_failure=false
+
+query I
+SELECT count(*) FROM __duckdb_sort.rules JOIN duckdb_sort_status() USING (rule_id,rule_version)
+----
+0
+
+statement ok
+ALTER TABLE t SET SORTED BY(k)
+
+query TIII
+SELECT status,explicit_sorts,rows_rewritten,rule_version FROM duckdb_sort_status()
+----
+COMPLETED	1	2	1

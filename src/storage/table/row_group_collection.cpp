@@ -33,6 +33,8 @@
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/main/database.hpp"
+#include "duckdb/storage/sorted/vacuum_sort.hpp"
+#include "duckdb/storage/sorted/sort_maintenance.hpp"
 
 namespace duckdb {
 
@@ -1215,6 +1217,7 @@ struct VacuumState {
 	idx_t row_start = 0;
 	idx_t next_vacuum_idx = 0;
 	vector<optional_idx> row_group_counts;
+	optional_ptr<VacuumSortRequest> sort_request;
 };
 
 struct CollectionCheckpointState {
@@ -1246,6 +1249,20 @@ struct CollectionCheckpointState {
 
 	idx_t SegmentCount() const {
 		return writers.size();
+	}
+	void ReserveOutputSlots(idx_t count) {
+		auto previous_count = SegmentCount();
+		if (count <= previous_count) {
+			return;
+		}
+		auto dropped = make_uniq_array<bool>(count);
+		for (idx_t i = 0; i < count; i++) {
+			dropped[i] = i < previous_count ? dropped_segments[i] : true;
+		}
+		writers.resize(count);
+		write_data.resize(count);
+		overridden_segments.resize(count);
+		dropped_segments = std::move(dropped);
 	}
 	optional_ptr<SegmentNode<RowGroup>> GetSegment(idx_t index) {
 		if (overridden_segments[index]) {
@@ -1429,9 +1446,10 @@ private:
 class VacuumTask : public BaseCheckpointTask {
 public:
 	VacuumTask(CollectionCheckpointState &checkpoint_state, VacuumState &vacuum_state, idx_t segment_idx,
-	           idx_t merge_count, idx_t target_count, idx_t merge_rows)
+	           idx_t merge_count, idx_t target_count, idx_t merge_rows,
+	           optional_ptr<VacuumSortInput> sort_input = nullptr)
 	    : BaseCheckpointTask(checkpoint_state), vacuum_state(vacuum_state), segment_idx(segment_idx),
-	      merge_count(merge_count), target_count(target_count), merge_rows(merge_rows) {
+	      merge_count(merge_count), target_count(target_count), merge_rows(merge_rows), sort_input(sort_input) {
 	}
 
 	void ExecuteTask() override {
@@ -1488,6 +1506,29 @@ public:
 		idx_t total_row_groups = vacuum_state.row_group_counts.size();
 		optional_idx row_start;
 		idx_t live_row_offset = 0;
+		auto append_chunk = [&](DataChunk &chunk) {
+			chunk.Flatten();
+			const auto chunk_count = chunk.size();
+			auto &data = remapper ? remapper->ProcessScanChunk(chunk, row_start.GetIndex() + live_row_offset) : chunk;
+			idx_t remaining = data.size();
+			while (remaining > 0) {
+				auto &current = new_row_groups[current_append_idx]->GetNode();
+				auto append_count = MinValue<idx_t>(remaining, row_group_size - append_counts[current_append_idx]);
+				current.Append(append_state.row_group_append_state, data, append_count);
+				append_counts[current_append_idx] += append_count;
+				remaining -= append_count;
+				const bool row_group_full = append_counts[current_append_idx] == row_group_size;
+				const bool last_row_group = current_append_idx + 1 >= new_row_groups.size();
+				if (remaining > 0 || (row_group_full && !last_row_group)) {
+					current.FinalizeAppend(append_state.row_group_append_state);
+					current_append_idx++;
+					RowGroup::InitializeNextAppend(*new_row_groups[current_append_idx],
+					                               append_state.row_group_append_state);
+					data.Slice(append_count, remaining);
+				}
+			}
+			live_row_offset += chunk_count;
+		};
 		for (idx_t c_idx = segment_idx; merged_groups < merge_count && c_idx < total_row_groups; c_idx++) {
 			if (vacuum_state.row_group_counts[c_idx] == 0) {
 				continue;
@@ -1500,47 +1541,26 @@ public:
 			}
 			auto &current_row_group = current_segment->GetNode();
 
-			current_row_group.InitializeScan(scan_state.table_state, *current_segment);
-			while (true) {
-				scan_chunk.Reset();
-
-				current_row_group.Scan(scan_state.table_state, scan_chunk, TableScanType::TABLE_SCAN_COMMITTED_ROWS);
-				if (scan_chunk.size() == 0) {
-					break;
-				}
-				scan_chunk.Flatten();
-				const auto chunk_count = scan_chunk.size();
-				// Buffer shifted rows and strip the scanned rowid column before appending to the new row groups.
-				auto &append_chunk =
-				    remapper ? remapper->ProcessScanChunk(scan_chunk, row_start.GetIndex() + live_row_offset)
-				             : scan_chunk;
-				idx_t remaining = append_chunk.size();
-				while (remaining > 0) {
-					auto &current_append_row_group = new_row_groups[current_append_idx]->GetNode();
-					idx_t append_count = MinValue<idx_t>(remaining, row_group_size - append_counts[current_append_idx]);
-					current_append_row_group.Append(append_state.row_group_append_state, append_chunk, append_count);
-					append_counts[current_append_idx] += append_count;
-					remaining -= append_count;
-					const bool row_group_full = append_counts[current_append_idx] == row_group_size;
-					const bool last_row_group = current_append_idx + 1 >= new_row_groups.size();
-					if (remaining > 0 || (row_group_full && !last_row_group)) {
-						// finalize the last append
-						new_row_groups[current_append_idx]->GetNode().FinalizeAppend(
-						    append_state.row_group_append_state);
-
-						// move to the next row group
-						current_append_idx++;
-						RowGroup::InitializeNextAppend(*new_row_groups[current_append_idx],
-						                               append_state.row_group_append_state);
-						// slice chunk for the next append
-						append_chunk.Slice(append_count, remaining);
+			if (!sort_input) {
+				current_row_group.InitializeScan(scan_state.table_state, *current_segment);
+				while (true) {
+					scan_chunk.Reset();
+					current_row_group.Scan(scan_state.table_state, scan_chunk,
+					                       TableScanType::TABLE_SCAN_COMMITTED_ROWS);
+					if (scan_chunk.size() == 0) {
+						break;
 					}
+					append_chunk(scan_chunk);
 				}
-				live_row_offset += chunk_count;
 			}
 			// drop the row group after merging
 			current_row_group.CommitDrop();
 			checkpoint_state.DropSegment(c_idx);
+		}
+		if (sort_input) {
+			while (sort_input->Scan(scan_chunk)) {
+				append_chunk(scan_chunk);
+			}
 		}
 		// finalize the final append
 		new_row_groups[current_append_idx]->GetNode().FinalizeAppend(append_state.row_group_append_state);
@@ -1561,7 +1581,16 @@ public:
 			    total_append_count);
 		}
 		if (remapper) {
+			auto start_time = sort_input ? SortMaintenanceNow() : 0;
 			remapper->Apply();
+			if (sort_input) {
+				auto elapsed = SortMaintenanceNow() - start_time;
+				if (auto maintenance = checkpoint_state.writer.GetSortMaintenance()) {
+					maintenance->AddARTTime(elapsed);
+				} else if (vacuum_state.sort_request) {
+					vacuum_state.sort_request->AddARTTime(elapsed);
+				}
+			}
 		}
 
 		// Explicitly end the timer for the vacuum tasks here.
@@ -1575,6 +1604,9 @@ public:
 			}
 			checkpoint_task->ExecuteTask();
 		}
+		if (sort_input && vacuum_state.sort_request) {
+			vacuum_state.sort_request->MarkCompleted();
+		}
 	}
 
 	string TaskType() const override {
@@ -1587,6 +1619,7 @@ private:
 	idx_t merge_count;
 	idx_t target_count;
 	idx_t merge_rows;
+	optional_ptr<VacuumSortInput> sort_input;
 };
 
 void RowGroupCollection::InitializeVacuumState(CollectionCheckpointState &checkpoint_state, VacuumState &state,
@@ -1596,6 +1629,13 @@ void RowGroupCollection::InitializeVacuumState(CollectionCheckpointState &checkp
 	state.can_vacuum_deletes = options.type != CheckpointType::CONCURRENT_CHECKPOINT;
 	if (!state.can_vacuum_deletes) {
 		return;
+	}
+	if (options.sort_request && options.sort_request->Matches(*this)) {
+		if (!options.sort_request->CanRewrite()) {
+			state.can_vacuum_deletes = false;
+			return;
+		}
+		state.sort_request = options.sort_request;
 	}
 
 	// Index state decides whether vacuum may change surviving rowids.
@@ -1708,6 +1748,44 @@ bool RowGroupCollection::ScheduleVacuumTasks(CollectionCheckpointState &checkpoi
 		// segment was already dropped - skip
 		D_ASSERT(checkpoint_state.SegmentIsDropped(segment_idx));
 		return false;
+	}
+	if (state.sort_request) {
+		idx_t input_groups = 0;
+		idx_t input_rows = 0;
+		for (idx_t i = segment_idx; i < state.row_group_counts.size(); i++) {
+			if (!state.row_group_counts[i].IsValid()) {
+				throw InternalException("Full table sorting encountered an ineligible row group");
+			}
+			auto rows = state.row_group_counts[i].GetIndex();
+			input_groups += rows != 0;
+			input_rows += rows;
+		}
+		if (input_rows != state.sort_request->Input().Count()) {
+			throw InternalException("Full table sorting input changed before checkpointing");
+		}
+		auto output_groups = (input_rows + GetRowGroupSize() - 1) / GetRowGroupSize();
+		checkpoint_state.writer.SetRowIdsChanged();
+		DUCKDB_LOG(checkpoint_state.writer.GetDatabase(), CheckpointLogType, GetAttached(), *info, segment_idx,
+		           input_groups, output_groups, input_rows, state.row_start);
+		checkpoint_state.executor->ScheduleTask(make_uniq<VacuumTask>(checkpoint_state, state, segment_idx,
+		                                                              input_groups, output_groups, input_rows,
+		                                                              state.sort_request->Input()));
+		state.next_vacuum_idx = checkpoint_state.SegmentCount();
+		state.row_start += input_rows;
+		return true;
+	}
+	if (auto maintenance = checkpoint_state.writer.GetSortMaintenance()) {
+		auto window = maintenance->FindWindow(segment_idx);
+		if (!window || window->first_segment != segment_idx) {
+			return false;
+		}
+		checkpoint_state.writer.SetRowIdsChanged();
+		checkpoint_state.executor->ScheduleTask(make_uniq<VacuumTask>(checkpoint_state, state, segment_idx,
+		                                                              window->input_groups, window->output_groups,
+		                                                              window->input->Count(), *window->input));
+		state.next_vacuum_idx = window->end_segment;
+		state.row_start += window->input->Count();
+		return true;
 	}
 	if (!schedule_vacuum) {
 		return false;
@@ -1864,6 +1942,16 @@ CollectionCheckpointResult RowGroupCollection::Checkpoint(TableDataWriter &write
 
 	auto &vacuum_state = checkpoint_state.vacuum_state;
 	InitializeVacuumState(checkpoint_state, vacuum_state, writer.GetRowGroupCount());
+	if (vacuum_state.sort_request && vacuum_state.sort_request->Input().Count() > 0) {
+		auto rows = vacuum_state.sort_request->Input().Count();
+		auto output_count = (rows + GetRowGroupSize() - 1) / GetRowGroupSize();
+		for (idx_t i = 0; i < vacuum_state.row_group_counts.size(); i++) {
+			if (vacuum_state.row_group_counts[i].IsValid() && vacuum_state.row_group_counts[i].GetIndex() > 0) {
+				checkpoint_state.ReserveOutputSlots(i + output_count);
+				break;
+			}
+		}
+	}
 
 	auto &transaction_manager = DuckTransactionManager::Get(GetAttached());
 	auto lowest_visibility_bound = transaction_manager.LowestVisibilityBound();
@@ -1970,7 +2058,8 @@ CollectionCheckpointResult RowGroupCollection::Checkpoint(TableDataWriter &write
 	auto base_row_id = row_groups->GetBaseRowId();
 	auto can_persist_rowid_gaps = writer.CanPersistRowIdGaps();
 	unordered_set<idx_t> columns_with_incomplete_stats;
-	for (idx_t segment_idx = 0; segment_idx < checkpointed_row_group_count; segment_idx++) {
+	// A sorted rewrite can split the input into more output groups when the row group size changes.
+	for (idx_t segment_idx = 0; segment_idx < checkpoint_state.SegmentCount(); segment_idx++) {
 		auto entry = checkpoint_state.GetSegment(segment_idx);
 		if (!entry) {
 			// row group was vacuumed/dropped - skip
@@ -2040,6 +2129,9 @@ CollectionCheckpointResult RowGroupCollection::Checkpoint(TableDataWriter &write
 		}
 
 		writer.AddRowGroup(std::move(pointer), std::move(row_group_writer));
+		if (auto maintenance = writer.GetSortMaintenance()) {
+			maintenance->RecordGroup(segment_idx, NumericCast<row_t>(row_start), row_group);
+		}
 		new_total_rows += row_group.count;
 		new_next_row_id = MaxValue<idx_t>(new_next_row_id, row_start + row_group.count - base_row_id);
 		new_row_groups->AppendSegment(l, std::move(new_row_group), row_start);

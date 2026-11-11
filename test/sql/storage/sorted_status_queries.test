@@ -1,0 +1,244 @@
+# name: test/sql/storage/sorted_status_queries.test
+# description: Native SQL exposes sort metadata and joins runtime observations; layout inspection is explicit
+# group: [storage]
+
+load {TEST_DIR}/sorted_status_queries_main.db
+
+statement ok
+SET threads=2; SET checkpoint_threshold='1TB'; SET enable_sorted_write=false; SET enable_vacuum_sort=false
+
+statement ok
+ATTACH '{TEST_DIR}/sorted_status_queries_a.db' AS a; ATTACH '{TEST_DIR}/sorted_status_queries_b.db' AS b
+
+statement ok
+CREATE TABLE a.t(k INTEGER); INSERT INTO a.t VALUES(2),(1); ALTER TABLE a.t SET SORTED BY(k)
+
+statement ok
+CREATE SCHEMA a."x.y"; CREATE TABLE a."x.y".t(k INTEGER); INSERT INTO a."x.y".t VALUES(3),(2),(1); ALTER TABLE a."x.y".t SET SORTED BY(k)
+
+statement ok
+CREATE SCHEMA a.x; CREATE SCHEMA a.x.y; CREATE TABLE a.x.y.t(k INTEGER); INSERT INTO a.x.y.t VALUES(4),(3),(2),(1); ALTER TABLE a.x.y.t SET SORTED BY(k)
+
+statement ok
+CREATE TABLE a."MiXeD"(k VARCHAR); INSERT INTO a."MiXeD" VALUES('b'),('a'); ALTER TABLE a."MiXeD" SET SORTED BY(k)
+
+statement ok
+CREATE TABLE b.t(k INTEGER); INSERT INTO b.t VALUES(1); ALTER TABLE b.t SET SORTED BY(k)
+
+statement ok
+CREATE VIEW sort_rules AS SELECT 'a' database_name,* FROM a.__duckdb_sort.rules UNION ALL SELECT 'b' database_name,* FROM b.__duckdb_sort.rules
+
+query II
+SELECT count(*),sum(rows_rewritten) FROM sort_rules JOIN duckdb_sort_status() USING (database_name,rule_id,rule_version)
+----
+5	12
+
+query TI
+SELECT schema_path,ordered_rows FROM duckdb_sort_layout('a."x.y".t')
+----
+"x.y"	3
+
+query TI
+SELECT schema_path,ordered_rows FROM duckdb_sort_layout('a.x.y.t')
+----
+x.y	4
+
+statement ok
+ALTER TABLE a."MiXeD" SET SORTED BY(lower(k)); SET default_collation='nocase'
+
+statement error
+SELECT * FROM duckdb_sort_layout('a."MiXeD"')
+----
+binary default_collation
+
+statement ok
+SET default_collation=''
+
+# Even SELECT * on runtime observations never consults rules, progress or business contents.
+statement ok
+ALTER TABLE b.__duckdb_sort.groups RENAME COLUMN layout_fingerprint TO broken
+
+query I
+SELECT count(*) FROM (SELECT * FROM duckdb_sort_status())
+----
+5
+
+statement error
+SELECT * FROM duckdb_sort_layout('b.t')
+----
+SORTED BY auxiliary table
+
+statement ok
+UPDATE b.__duckdb_sort.rules SET format_version=2
+
+query I
+SELECT count(*) FROM duckdb_sort_status()
+----
+5
+
+query I
+SELECT ordered_rows FROM duckdb_sort_layout('a.t')
+----
+2
+
+statement error
+SELECT * FROM duckdb_sort_layout('b.t')
+----
+Invalid or unsupported SORTED BY rule
+
+statement ok
+UPDATE b.__duckdb_sort.rules SET format_version=1; ALTER TABLE b.__duckdb_sort.groups RENAME COLUMN broken TO layout_fingerprint
+
+# A layout query sees local advisory writes and keeps an older reader's snapshot across commit.
+statement ok reader
+BEGIN
+
+query I reader
+SELECT ordered_rows FROM duckdb_sort_layout('b.t')
+----
+1
+
+statement ok
+BEGIN; DELETE FROM b.__duckdb_sort.groups
+
+query II
+SELECT (SELECT ordered_rows FROM duckdb_sort_layout('b.t')), (SELECT ordered_rows FROM duckdb_sort_layout('a.t'))
+----
+0	2
+
+statement ok
+ROLLBACK
+
+query I
+SELECT ordered_rows FROM duckdb_sort_layout('b.t')
+----
+1
+
+statement ok
+DELETE FROM b.__duckdb_sort.groups
+
+query I reader
+SELECT ordered_rows FROM duckdb_sort_layout('b.t')
+----
+1
+
+statement ok reader
+ROLLBACK
+
+query I reader
+SELECT ordered_rows FROM duckdb_sort_layout('b.t')
+----
+0
+
+statement ok
+ALTER TABLE b.t SET SORTED BY(k)
+
+statement ok
+PREPARE inspect AS SELECT ordered_rows FROM duckdb_sort_layout('b.t')
+
+query I
+EXECUTE inspect
+----
+1
+
+# The diagnostic rebinds after DDL, and rules are read in the execution transaction.
+statement ok
+ALTER TABLE b.t RENAME COLUMN k TO key
+
+query I
+EXECUTE inspect
+----
+1
+
+statement ok
+ALTER TABLE b.t RESET SORTED BY
+
+statement error
+EXECUTE inspect
+----
+no SORTED BY rule
+
+query I
+SELECT count(*) FROM sort_rules JOIN duckdb_sort_status() USING (database_name,rule_id,rule_version) WHERE database_name='b'
+----
+0
+
+statement ok
+ALTER TABLE b.t SET SORTED BY(key)
+
+query I
+EXECUTE inspect
+----
+1
+
+statement ok
+DROP TABLE b.t; CREATE TABLE b.t(k INTEGER); INSERT INTO b.t VALUES(2),(1); ALTER TABLE b.t SET SORTED BY(k)
+
+query I
+EXECUTE inspect
+----
+2
+
+statement error
+SELECT * FROM duckdb_sort_layout('b.absent')
+----
+does not exist
+
+statement ok
+CREATE VIEW b.v AS SELECT * FROM b.t
+
+statement error
+SELECT * FROM duckdb_sort_layout('b.v')
+----
+is not an table
+
+statement error
+SELECT * FROM duckdb_sort_layout(NULL)
+----
+table name cannot be NULL
+
+statement error
+SELECT * FROM duckdb_sort_layout('"')
+----
+Parser Error
+
+# A declared rule has no runtime observation until maintenance runs.
+statement ok
+CREATE TABLE a."x.y".new_table(k INTEGER) SORTED BY(k)
+
+query TTTII
+SELECT l.schema_path,r.table_name,coalesce(status,'NOT_RUN'),l.total_rows,l.progress_records
+FROM sort_rules r LEFT JOIN duckdb_sort_status() USING (database_name,rule_id,rule_version)
+JOIN duckdb_sort_layout('a."x.y".new_table') l USING (database_name,rule_id,rule_version)
+----
+"x.y"	new_table	NOT_RUN	0	0
+
+# Observations stream across vector boundaries and attached databases without dropping rows.
+load {TEST_DIR}/sorted_status_batches.db
+
+statement ok
+SET threads=2; SET checkpoint_threshold='1TB'; SET enable_vacuum_sort=false; ATTACH '{TEST_DIR}/sorted_status_empty.db' AS empty_db; BEGIN
+
+loop i 0 2050
+
+statement ok
+CREATE TABLE t_{i}(k INTEGER) SORTED BY(k)
+
+endloop
+
+statement ok
+COMMIT; CHECKPOINT
+
+query III
+SELECT count(*),count(DISTINCT rule_id),count_if(status='SKIPPED') FROM duckdb_sort_status()
+----
+2050	2050	2050
+
+statement ok
+CREATE TABLE empty_db.t(k INTEGER) SORTED BY(k); CHECKPOINT empty_db
+
+query TI rowsort
+SELECT database_name,count(*) FROM duckdb_sort_status() GROUP BY database_name
+----
+empty_db	1
+sorted_status_batches	2050

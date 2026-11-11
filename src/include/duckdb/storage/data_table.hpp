@@ -241,6 +241,8 @@ public:
 	//! Sets statistics of a physical column within the table
 	void SetDistinct(column_t column_id, unique_ptr<DistinctStatistics> distinct_stats);
 
+	//! Pin the live row-group layout against commit and checkpoint publication while inspecting sort progress.
+	unique_lock<mutex> TryLockSortLayout();
 	//! Checkpoint the table to the specified table data writer
 	void Checkpoint(TableDataWriter &writer, Serializer &serializer);
 	//! Install checkpointed row groups.

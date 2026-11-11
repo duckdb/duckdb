@@ -82,6 +82,10 @@ struct DuckDBDatabasesFun {
 	static void RegisterFunction(BuiltinFunctions &set);
 };
 
+struct DuckDBSortStatusFun {
+	static void RegisterFunction(BuiltinFunctions &set);
+};
+
 struct DuckDBDependenciesFun {
 	static void RegisterFunction(BuiltinFunctions &set);
 };

@@ -1670,6 +1670,18 @@ struct EnableSortedWriteSetting {
 	static constexpr idx_t SettingIndex = NEXT_SETTING_INDEX();
 };
 
+struct EnableVacuumSortSetting {
+	using RETURN_TYPE = bool;
+	static constexpr const char *Name = "enable_vacuum_sort";
+	static constexpr const char *Description = "Sort bounded ranges of SORTED BY tables during full checkpoints.";
+	static constexpr const char *InputType = "BOOLEAN";
+	static constexpr bool IsDebug = false;
+	static constexpr bool IsDeprecated = false;
+	static constexpr const char *DefaultValue = "true";
+	static constexpr SettingScopeTarget Scope = SettingScopeTarget::GLOBAL_ONLY;
+	static constexpr idx_t SettingIndex = NEXT_SETTING_INDEX();
+};
+
 struct EnableViewDependenciesSetting {
 	using RETURN_TYPE = bool;
 	static constexpr const char *Name = "enable_view_dependencies";
@@ -2959,6 +2971,32 @@ struct VacuumRebuildIndexesSetting {
 	static constexpr SettingScopeTarget Scope = SettingScopeTarget::GLOBAL_DEFAULT;
 	static constexpr idx_t SettingIndex = NEXT_SETTING_INDEX();
 	static void OnSet(SettingCallbackInfo &info, Value &input);
+};
+
+struct VacuumSortMaxRowGroupsSetting {
+	using RETURN_TYPE = idx_t;
+	static constexpr const char *Name = "vacuum_sort_max_row_groups";
+	static constexpr const char *Description =
+	    "Maximum input row groups per table and checkpoint for SORTED BY maintenance; zero disables it.";
+	static constexpr const char *InputType = "UBIGINT";
+	static constexpr bool IsDebug = false;
+	static constexpr bool IsDeprecated = false;
+	static constexpr const char *DefaultValue = "32";
+	static constexpr SettingScopeTarget Scope = SettingScopeTarget::GLOBAL_ONLY;
+	static constexpr idx_t SettingIndex = NEXT_SETTING_INDEX();
+};
+
+struct VacuumSortMaxTasksSetting {
+	using RETURN_TYPE = idx_t;
+	static constexpr const char *Name = "vacuum_sort_max_tasks";
+	static constexpr const char *Description =
+	    "Maximum sort tasks per table and checkpoint, also limited by max_vacuum_tasks.";
+	static constexpr const char *InputType = "UBIGINT";
+	static constexpr bool IsDebug = false;
+	static constexpr bool IsDeprecated = false;
+	static constexpr const char *DefaultValue = "4";
+	static constexpr SettingScopeTarget Scope = SettingScopeTarget::GLOBAL_ONLY;
+	static constexpr idx_t SettingIndex = NEXT_SETTING_INDEX();
 };
 
 struct ValidateExternalFileCacheSetting {

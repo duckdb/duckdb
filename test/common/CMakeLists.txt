@@ -56,6 +56,7 @@ add_library_unity(
   test_shared_ptr.cpp
   test_sorted_keys.cpp
   test_sorted_metadata.cpp
+  test_sorted_vacuum.cpp
   test_string_stats.cpp
   test_string_comparison.cpp
   test_logical_type_is_complete.cpp

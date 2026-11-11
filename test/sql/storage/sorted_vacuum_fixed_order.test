@@ -1,0 +1,42 @@
+# name: test/sql/storage/sorted_vacuum_fixed_order.test
+# description: Sorted writes and explicit vacuum use ASC NULLS LAST independently of session defaults
+# group: [storage]
+
+statement ok
+ATTACH '{TEST_DIR}/sorted_vacuum_fixed_order.db' AS s (ROW_GROUP_SIZE 2048)
+
+statement ok
+USE s; SET threads=1; SET checkpoint_threshold='1TB'; SET enable_vacuum_sort=false
+
+statement ok
+SET default_order='DESC'; SET default_null_order='NULLS_FIRST'
+
+statement ok
+CREATE TABLE t(k BIGINT) SORTED BY(k)
+
+statement ok
+INSERT INTO t SELECT CASE WHEN i=0 THEN NULL ELSE 8192-i END FROM range(8192) r(i)
+
+query II
+SELECT count(*), count_if(k IS DISTINCT FROM CASE WHEN rowid=8191 THEN NULL ELSE rowid+1 END) FROM t
+----
+8192	0
+
+statement ok
+CREATE TABLE c SORTED BY(abs(k)) AS SELECT k FROM t ORDER BY rowid DESC
+
+query II
+SELECT count(*), count_if(k IS DISTINCT FROM CASE WHEN rowid=8191 THEN NULL ELSE rowid+1 END) FROM c
+----
+8192	0
+
+statement ok
+CREATE TABLE u AS SELECT k FROM t ORDER BY rowid DESC
+
+statement ok
+ALTER TABLE u SET SORTED BY(abs(k))
+
+query II
+SELECT count(*), count_if(k IS DISTINCT FROM CASE WHEN rowid=8191 THEN NULL ELSE rowid+1 END) FROM u
+----
+8192	0

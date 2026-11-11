@@ -1,0 +1,147 @@
+# name: test/sql/storage/sorted_vacuum_failures.test
+# description: Explicit sort failures preserve data, rule history and database usability
+# group: [storage]
+
+load {TEST_DIR}/sorted_vacuum_failures.db
+
+statement ok
+SET threads=2; SET memory_limit='128MB'; SET checkpoint_threshold='1TB'; SET enable_sorted_write=false; SET enable_vacuum_sort=false
+
+statement ok
+CREATE TABLE invalid(k BIGINT); INSERT INTO invalid VALUES('-9223372036854775808'); CHECKPOINT
+
+statement error
+ALTER TABLE invalid SET SORTED BY(abs(k))
+----
+Out of Range
+
+query I
+SELECT k FROM invalid
+----
+-9223372036854775808
+
+statement ok
+INSERT INTO invalid VALUES(42); CHECKPOINT
+
+query I
+SELECT count(*) FROM invalid
+----
+2
+
+statement ok
+ATTACH '{TEST_DIR}/sorted_vacuum_legacy.db' AS legacy (STORAGE_VERSION 'v1.5.0'); CREATE TABLE legacy.indexed(k INTEGER PRIMARY KEY); INSERT INTO legacy.indexed VALUES(42)
+
+statement error
+ALTER TABLE legacy.indexed SET SORTED BY(k)
+----
+requires native ART row-id remapping
+
+query I
+SELECT k FROM legacy.indexed WHERE k=42
+----
+42
+
+statement ok
+CREATE TABLE t(k VARCHAR) SORTED BY(CAST(k AS BIGINT)); INSERT INTO t VALUES('2'),('1'); ALTER TABLE t SET SORTED BY(CAST(k AS BIGINT))
+
+statement ok
+CREATE TEMP VIEW t_status AS
+SELECT s.* FROM __duckdb_sort.rules r JOIN duckdb_sort_status() s USING (rule_id,rule_version)
+WHERE s.database_name=current_database() AND r.table_name='t'
+
+statement ok
+CREATE TEMP TABLE before_failure AS SELECT last_attempt FROM t_status
+
+statement ok
+INSERT INTO t VALUES('invalid')
+
+statement error
+ALTER TABLE t SET SORTED BY(CAST(k AS BIGINT))
+----
+Conversion Error
+
+query TIIII
+SELECT status,explicit_sorts,rows_rewritten,contains(last_error,'invalid'),last_attempt>=(SELECT last_attempt FROM before_failure) FROM t_status
+----
+ERROR	1	2	true	true
+
+statement ok
+DELETE FROM t WHERE k='invalid'; ALTER TABLE t SET SORTED BY(CAST(k AS BIGINT))
+
+query TIII
+SELECT status,explicit_sorts,rows_rewritten,last_error IS NULL FROM t_status
+----
+COMPLETED	2	4	true
+
+statement ok
+INSERT INTO t VALUES('0')
+
+statement ok reader
+BEGIN
+
+query T reader
+SELECT k FROM t WHERE rowid=0
+----
+1
+
+statement error
+ALTER TABLE t SET SORTED BY(CAST(k AS BIGINT))
+----
+<REGEX>:.*(other active transactions|full checkpoint).*
+
+query TIII
+SELECT status,explicit_sorts,rows_rewritten,last_error IS NOT NULL FROM t_status
+----
+ERROR	2	4	true
+
+query T reader
+SELECT k FROM t WHERE rowid=0
+----
+1
+
+statement ok reader
+ROLLBACK
+
+statement ok
+ALTER TABLE t SET SORTED BY(CAST(k AS BIGINT))
+
+query TII
+SELECT status,explicit_sorts,last_error IS NULL FROM t_status
+----
+COMPLETED	3	true
+
+query T
+SELECT k FROM t WHERE rowid=0
+----
+0
+
+# A failed rule change must remain visible under the rule that survives rollback.
+statement ok
+INSERT INTO t VALUES('-9223372036854775808')
+
+statement error
+ALTER TABLE t SET SORTED BY(abs(CAST(k AS BIGINT)))
+----
+Out of Range
+
+query TIII
+SELECT status,explicit_sorts,rule_version,contains(last_error,'Overflow') FROM t_status
+----
+ERROR	3	1	true
+
+statement ok
+DELETE FROM t WHERE k='-9223372036854775808'; ALTER TABLE t SET SORTED BY(CAST(k AS BIGINT))
+
+query TII
+SELECT status,explicit_sorts,last_error IS NULL FROM t_status
+----
+COMPLETED	4	true
+
+statement ok
+ALTER TABLE t RESET SORTED BY; ALTER TABLE t ADD COLUMN payload VARCHAR; UPDATE t SET payload='kept'; DELETE FROM t WHERE k='2'
+
+query TT rowsort
+SELECT k,payload FROM t
+----
+0	kept
+1	kept

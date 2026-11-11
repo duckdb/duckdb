@@ -1,0 +1,75 @@
+# name: test/sql/storage/sorted_vacuum_incremental_errors.test
+# description: Failed automatic sort preparation leaves checkpoint and business data usable
+# group: [storage]
+
+load {TEST_DIR}/sorted_vacuum_incremental_errors_main.db
+
+statement ok
+ATTACH '{TEST_DIR}/sorted_vacuum_incremental_errors.db' AS s (ROW_GROUP_SIZE 2048, STORAGE_VERSION 'v2.0.0'); USE s
+
+statement ok
+SET threads=2; SET memory_limit='128MB'; SET checkpoint_threshold='1TB'; SET enable_sorted_write=false
+
+statement ok
+CREATE TABLE t(k VARCHAR,p STRUCT(a INTEGER,b VARCHAR[])) SORTED BY(CAST(k AS BIGINT))
+
+statement ok
+INSERT INTO t SELECT CASE WHEN i=1 THEN 'invalid' ELSE (8191-i)::VARCHAR END,{'a':i::INTEGER,'b':['x-'||i,NULL]} FROM range(8192) t(i)
+
+statement ok
+CHECKPOINT
+
+query II
+SELECT count(*),count_if(k='invalid') FROM t
+----
+8192	1
+
+query TTIIIII
+SELECT status,last_skip_reason,last_error IS NOT NULL,vacuum_tasks,progress_records,unknown_ranges,max_overlap_depth FROM duckdb_sort_layout('t') JOIN duckdb_sort_status() USING (database_name,rule_id,rule_version)
+----
+ERROR	SORT_PREPARATION_FAILED	true	0	0	4	4
+
+statement ok
+UPDATE t SET k='8190' WHERE k='invalid'; CHECKPOINT
+
+query I
+SELECT count(*) FROM (SELECT k::BIGINT k,lag(k::BIGINT) OVER (ORDER BY rowid) p FROM t) WHERE k<p
+----
+0
+
+query TIIIII
+SELECT status,last_error IS NULL,vacuum_tasks,run_count,ordered_rows,max_overlap_depth FROM duckdb_sort_layout('t') JOIN duckdb_sort_status() USING (database_name,rule_id,rule_version)
+----
+COMPLETED	true	1	1	8192	1
+
+query I
+SELECT count(*) FROM t WHERE k::BIGINT!=8191-p.a OR p.b[1]!='x-'||p.a OR p.b[2] IS NOT NULL
+----
+0
+
+# Compaction with deletes sorts the live input and preserves nested payloads.
+statement ok
+DELETE FROM t WHERE k::BIGINT%2=0; CHECKPOINT
+
+query II
+SELECT count(*),count_if(k::BIGINT%2!=1) FROM t
+----
+4096	0
+
+query III
+SELECT count(*),count(DISTINCT run_id),sum(row_count) FROM __duckdb_sort.groups
+----
+2	1	4096
+
+statement ok
+USE sorted_vacuum_incremental_errors_main; DETACH s
+
+restart
+
+statement ok
+ATTACH '{TEST_DIR}/sorted_vacuum_incremental_errors.db' AS s (ROW_GROUP_SIZE 2048, STORAGE_VERSION 'v2.0.0'); USE s
+
+query II
+SELECT count(*),count_if(k::BIGINT!=8191-p.a OR p.b[1]!='x-'||p.a OR p.b[2] IS NOT NULL) FROM t
+----
+4096	0

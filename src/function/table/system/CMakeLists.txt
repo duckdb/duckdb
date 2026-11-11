@@ -37,6 +37,7 @@ add_library_unity(
   duckdb_sequences.cpp
   duckdb_triggers.cpp
   duckdb_settings.cpp
+  duckdb_sort_status.cpp
   system_catalog_scanner.cpp
   duckdb_tables.cpp
   duckdb_temporary_files.cpp

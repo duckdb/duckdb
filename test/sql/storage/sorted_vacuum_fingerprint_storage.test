@@ -1,0 +1,57 @@
+# name: test/sql/storage/sorted_vacuum_fingerprint_storage.test
+# description: Content fingerprints survive legacy and current storage reopen
+# group: [storage]
+
+foreach version v1.4.0 v1.5.0 v2.0.0
+
+load {TEST_DIR}/fingerprint_storage_main.db
+
+statement ok
+SET threads=2; SET checkpoint_threshold='1TB'; SET enable_sorted_write=false; SET enable_vacuum_sort=false; SET force_compression='uncompressed'
+
+statement ok
+ATTACH '{TEST_DIR}/fingerprint_{version}.db' AS s (ROW_GROUP_SIZE 2048, STORAGE_VERSION '{version}'); USE s
+
+statement ok
+CREATE TABLE t(k VARCHAR,c BIGINT,n BIGINT,v BIGINT); INSERT INTO t SELECT CASE WHEN i%17=0 THEN NULL ELSE 'a-long-common-prefix-for-legacy-statistics-'||lpad((4095-i)::VARCHAR,5,'0') END,7,NULL,i FROM range(4096) r(i); ALTER TABLE t SET SORTED BY(k,c,n)
+
+query II
+SELECT valid_row_groups,ordered_rows FROM duckdb_sort_layout('t')
+----
+2	4096
+
+statement ok
+UPDATE t SET v=v+1; CHECKPOINT
+
+query II
+SELECT valid_row_groups,ordered_rows FROM duckdb_sort_layout('t')
+----
+2	4096
+
+statement ok
+USE fingerprint_storage_main; DETACH s
+
+restart
+
+statement ok
+SET enable_vacuum_sort=false; SET checkpoint_threshold='1TB'; ATTACH '{TEST_DIR}/fingerprint_{version}.db' AS s; USE s
+
+query II
+SELECT valid_row_groups,ordered_rows FROM duckdb_sort_layout('t')
+----
+2	4096
+
+query III
+SELECT count(*),count_if(c!=7 OR n IS NOT NULL),sum(v) FROM t
+----
+4096	0	8390656
+
+query I
+SELECT count(*) FROM (SELECT create_sort_key(k,'ASC NULLS LAST') key,lag(create_sort_key(k,'ASC NULLS LAST')) OVER(ORDER BY rowid) previous FROM t) WHERE key<previous
+----
+0
+
+statement ok
+CHECKPOINT; USE fingerprint_storage_main; DETACH s
+
+endloop

@@ -39,6 +39,8 @@
 #include "duckdb/transaction/duck_transaction.hpp"
 #include "duckdb/transaction/transaction_manager.hpp"
 #include "duckdb/storage/data_table.hpp"
+#include "duckdb/storage/sorted/vacuum_sort.hpp"
+#include "duckdb/storage/sorted/sort_maintenance.hpp"
 #include "duckdb/parser/parsed_data/create_view_info.hpp"
 #include "duckdb/main/database.hpp"
 
@@ -307,6 +309,7 @@ void SingleFileCheckpointWriter::CreateCheckpoint() {
 	});
 	serializer.End();
 
+	sort_fingerprints.reset();
 	partial_block_manager.FlushPartialBlocks(GetContext());
 	for (auto &pending : pending_publications) {
 		pending->Publish();
@@ -413,6 +416,19 @@ void SingleFileCheckpointWriter::CreateCheckpoint() {
 		auto &index_list = table_info->GetIndexes();
 		index_list.MergeCheckpointDeltas(options.checkpoint_id);
 	}
+	// Partial blocks and column checkpoints must be finalized before taking layout fingerprints.
+	if (!completed_sorts.empty()) {
+		SortFingerprintState output_fingerprints(db);
+		for (auto &maintenance : completed_sorts) {
+			try {
+				maintenance->QueueProgress(*GetContext().TryGetClientContext(), output_fingerprints);
+			} catch (std::exception &ex) {
+				maintenance->ReportError(ex.what());
+				LogSortMaintenanceError(*GetContext().TryGetClientContext(), ex.what());
+			}
+		}
+	}
+	completed_sorts.clear();
 	active_checkpoint.Commit();
 }
 
@@ -742,9 +758,76 @@ void SingleFileCheckpointWriter::WriteTable(TableCatalogEntry &table, Serializer
 	serializer.WriteProperty(100, "table", &table);
 
 	// Write the table data
+	auto context = GetContext().TryGetClientContext();
+	unique_ptr<VacuumSortMaintenance> sort_maintenance;
+	if (!options.sort_request && context && checkpoint_context) {
+		try {
+			if (!sort_rules) {
+				sort_rules = SortMetadata::ReadRules(*checkpoint_context, db.GetCatalog());
+			}
+			auto rule = SortMetadata::GetRule(*sort_rules, table);
+			if (rule) {
+				sort_maintenance =
+				    VacuumSortMaintenance::TryCreate(*checkpoint_context, table.Cast<DuckTableEntry>(), *rule,
+				                                     options.type == CheckpointType::FULL_CHECKPOINT);
+			}
+		} catch (std::exception &ex) {
+			ErrorData error(ex);
+			if (Exception::InvalidatesDatabase(error.Type()) || error.Type() == ExceptionType::INTERNAL) {
+				throw;
+			}
+			LogSortMaintenanceError(*context, error.Message());
+		}
+	}
+	auto wait_start = sort_maintenance ? SortMaintenanceNow() : 0;
+	unique_lock<mutex> sort_publication_lock;
+	if (options.type == CheckpointType::FULL_CHECKPOINT && options.sort_request &&
+	    options.sort_request->Matches(table.GetStorage())) {
+		D_ASSERT(context && checkpoint_context);
+		sort_publication_lock = options.sort_request->TryAdmitRewrite(*context, *checkpoint_context);
+	}
+	if (sort_maintenance) {
+		auto &checkpoint_transaction = DuckTransaction::Get(*checkpoint_context, db);
+		optional_ptr<DuckTransaction> caller;
+		if (context->transaction.HasActiveTransaction()) {
+			auto transaction = Transaction::TryGet(*context, db);
+			if (transaction) {
+				caller = transaction->Cast<DuckTransaction>();
+			}
+		}
+		sort_publication_lock =
+		    checkpoint_transaction.GetTransactionManager().TryLockForSort(checkpoint_transaction, caller);
+		sort_maintenance->AddWaitTime(SortMaintenanceNow() - wait_start);
+		if (!sort_publication_lock.owns_lock()) {
+			sort_maintenance->ReportSkipped("ACTIVE_TRANSACTIONS");
+			sort_maintenance.reset();
+		} else {
+			try {
+				if (!sort_fingerprints) {
+					sort_fingerprints = make_uniq<SortFingerprintState>(db);
+				}
+				sort_maintenance->Prepare(*table.GetStorage().GetRowGroupCollection(), *sort_fingerprints);
+			} catch (std::exception &ex) {
+				ErrorData error(ex);
+				if (Exception::InvalidatesDatabase(error.Type()) || error.Type() == ExceptionType::INTERNAL) {
+					throw;
+				}
+				LogSortMaintenanceError(*context, error.Message());
+				sort_maintenance->ReportError(error.RawMessage());
+				sort_maintenance.reset();
+			}
+		}
+	}
 	auto writer = GetTableDataWriter(table);
 	if (writer) {
+		if (sort_maintenance) {
+			writer->SetSortMaintenance(*sort_maintenance);
+		}
 		writer->WriteTableData(serializer);
+		if (sort_maintenance) {
+			sort_maintenance->ReleaseInputs();
+			completed_sorts.push_back(std::move(sort_maintenance));
+		}
 	}
 }
 

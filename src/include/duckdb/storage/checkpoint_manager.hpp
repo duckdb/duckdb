@@ -13,6 +13,7 @@
 #include "duckdb/storage/partial_block_manager.hpp"
 #include "duckdb/storage/storage_manager.hpp"
 #include "duckdb/storage/checkpoint/table_index_writer.hpp"
+#include "duckdb/storage/sorted/sort_metadata.hpp"
 
 namespace duckdb {
 
@@ -42,6 +43,8 @@ class ViewCatalogEntry;
 class TableDataWriter;
 class TypeCatalogEntry;
 class PendingPublication;
+class VacuumSortMaintenance;
+class SortFingerprintState;
 struct BoundCreateTableInfo;
 struct CheckpointOptions;
 
@@ -81,6 +84,7 @@ public:
 	}
 
 	virtual void CreateCheckpoint() = 0;
+	virtual CheckpointOptions GetCheckpointOptions() const = 0;
 	virtual MetadataManager &GetMetadataManager() = 0;
 	virtual MetadataWriter &GetMetadataWriter() = 0;
 	virtual unique_ptr<TableDataWriter> GetTableDataWriter(TableCatalogEntry &table) = 0;
@@ -163,7 +167,7 @@ public:
 	BlockManager &GetBlockManager();
 	//! Make a partial block scope for an index that persists immediately.
 	PartialBlockManager CreatePerIndexPartialBlockManager();
-	CheckpointOptions GetCheckpointOptions() const {
+	CheckpointOptions GetCheckpointOptions() const override {
 		return options;
 	}
 
@@ -188,6 +192,9 @@ private:
 	unordered_map<block_id_t, idx_t> verify_block_usage_count;
 	//! Owns prepared state in publication order.
 	vector<unique_ptr<PendingPublication>> pending_publications;
+	optional<SortRuleMap> sort_rules;
+	unique_ptr<SortFingerprintState> sort_fingerprints;
+	vector<unique_ptr<VacuumSortMaintenance>> completed_sorts;
 };
 
 } // namespace duckdb

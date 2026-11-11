@@ -1,4 +1,5 @@
 #include "duckdb/storage/checkpoint/table_data_writer.hpp"
+#include "duckdb/storage/sorted/vacuum_sort.hpp"
 #include "duckdb/common/shared_ptr_ipp.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/storage/checkpoint/pending_publication.hpp"
@@ -100,6 +101,11 @@ unique_ptr<TableIndexWriter> SingleFileTableDataWriter::GetTableIndexWriter(Stor
 }
 
 bool SingleFileTableDataWriter::CanDeferPublication() const {
+	auto request = GetCheckpointOptions().sort_request;
+	if (RowIdsChanged() && (GetSortMaintenance() || (request && request->Matches(table.GetStorage())))) {
+		// Install the new row groups while the sort still excludes readers from the remapped indexes.
+		return false;
+	}
 	return !GetRebuildIndexes();
 }
 

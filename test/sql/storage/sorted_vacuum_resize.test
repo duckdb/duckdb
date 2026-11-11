@@ -1,0 +1,52 @@
+# name: test/sql/storage/sorted_vacuum_resize.test
+# description: Full sorting supports a smaller or larger row-group size on reopen
+# group: [storage]
+
+load {TEST_DIR}/sorted_vacuum_resize_main.db
+
+statement ok
+ATTACH '{TEST_DIR}/sorted_vacuum_resize.db' AS s (ROW_GROUP_SIZE 8192, STORAGE_VERSION 'v2.0.0'); USE s
+
+statement ok
+SET threads=2; SET memory_limit='128MB'; SET checkpoint_threshold='1TB'; SET enable_sorted_write=false
+
+statement ok
+CREATE TABLE t AS SELECT 32767-i k FROM range(32768) t(i); CHECKPOINT
+
+statement ok
+USE sorted_vacuum_resize_main; DETACH s
+
+statement ok
+ATTACH '{TEST_DIR}/sorted_vacuum_resize.db' AS s (ROW_GROUP_SIZE 2048, STORAGE_VERSION 'v2.0.0'); USE s
+
+statement ok
+ALTER TABLE t SET SORTED BY(k)
+
+query II
+SELECT count(*),count_if(k!=rowid) FROM t
+----
+32768	0
+
+query II
+SELECT count(*),sum(row_count) FROM __duckdb_sort.groups
+----
+16	32768
+
+statement ok
+USE sorted_vacuum_resize_main; DETACH s
+
+statement ok
+ATTACH '{TEST_DIR}/sorted_vacuum_resize.db' AS s (ROW_GROUP_SIZE 16384, STORAGE_VERSION 'v2.0.0'); USE s
+
+statement ok
+ALTER TABLE t SET SORTED BY(k)
+
+query II
+SELECT count(*),count_if(k!=rowid) FROM t
+----
+32768	0
+
+query II
+SELECT count(*),sum(row_count) FROM __duckdb_sort.groups
+----
+2	32768

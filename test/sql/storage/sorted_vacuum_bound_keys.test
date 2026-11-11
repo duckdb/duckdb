@@ -1,0 +1,89 @@
+# name: test/sql/storage/sorted_vacuum_bound_keys.test
+# description: Reused execution bindings preserve generated-column slots, expressions and persisted rules
+# group: [storage]
+
+load {TEST_DIR}/sorted_vacuum_bound_keys.db
+
+statement ok
+SET threads=2; SET checkpoint_threshold='1TB'; SET enable_vacuum_sort=false; SET enable_sorted_write=false
+
+statement ok
+CREATE TABLE t(id INTEGER, derived INTEGER GENERATED ALWAYS AS(id+100), k INTEGER, s VARCHAR, ts TIMESTAMP) SORTED BY(CAST(ts AS DATE),lower(s),abs(k),id)
+
+statement ok
+INSERT INTO t(id,k,s,ts) VALUES (1,-2,'b','2025-01-02 01:00:00'),(2,1,'A','2025-01-02 02:00:00'),(3,-1,'a','2025-01-01 23:00:00'),(4,0,NULL,'2025-01-02 03:00:00'),(5,NULL,'a','2025-01-02 04:00:00'),(6,-5,'B',NULL)
+
+statement ok
+CREATE TEMP TABLE original_rule AS SELECT rule_id,rule_version,sort_keys FROM __duckdb_sort.rules WHERE table_name='t'
+
+statement ok
+ALTER TABLE t SET SORTED BY(CAST(ts AS DATE),lower(s),abs(k),id)
+
+query II
+SELECT id,derived FROM t ORDER BY rowid
+----
+3	103
+2	102
+5	105
+1	101
+4	104
+6	106
+
+query III
+SELECT r.rule_id=o.rule_id,r.rule_version=o.rule_version,r.sort_keys=o.sort_keys FROM __duckdb_sort.rules r,original_rule o WHERE r.table_name='t'
+----
+true	true	true
+
+statement ok
+CREATE TABLE copied SORTED BY(CAST(ts AS DATE),lower(s),abs(k),id) AS SELECT id,k,s,ts FROM t ORDER BY id DESC
+
+statement ok
+ALTER TABLE copied SET SORTED BY(CAST(ts AS DATE),lower(s),abs(k),id)
+
+query I
+SELECT id FROM copied ORDER BY rowid
+----
+3
+2
+5
+1
+4
+6
+
+query I
+SELECT a.sort_keys=b.sort_keys FROM __duckdb_sort.rules a,__duckdb_sort.rules b WHERE a.table_name='t' AND b.table_name='copied'
+----
+true
+
+statement ok
+CHECKPOINT
+
+restart
+
+query II
+SELECT id,derived FROM t ORDER BY rowid
+----
+3	103
+2	102
+5	105
+1	101
+4	104
+6	106
+
+statement ok
+ALTER TABLE t SET SORTED BY(CAST(id AS BIGINT)+coalesce(k,0),id)
+
+query I
+SELECT id FROM t ORDER BY rowid
+----
+1
+6
+3
+2
+4
+5
+
+query I
+SELECT rule_version FROM __duckdb_sort.rules WHERE table_name='t'
+----
+2

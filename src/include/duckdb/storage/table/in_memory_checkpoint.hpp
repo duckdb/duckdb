@@ -26,7 +26,7 @@ public:
 	MetadataWriter &GetMetadataWriter() override;
 	MetadataManager &GetMetadataManager() override;
 	unique_ptr<TableDataWriter> GetTableDataWriter(TableCatalogEntry &table) override;
-	CheckpointOptions GetCheckpointOptions() const {
+	CheckpointOptions GetCheckpointOptions() const override {
 		return options;
 	}
 	PartialBlockManager &GetPartialBlockManager() {

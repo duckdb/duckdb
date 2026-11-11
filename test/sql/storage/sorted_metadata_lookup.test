@@ -1,0 +1,128 @@
+# name: test/sql/storage/sorted_metadata_lookup.test
+# description: Filtered metadata lookups and per-call rule snapshots preserve transactional visibility
+# group: [storage]
+
+load {TEST_DIR}/sorted_metadata_lookup_main.db
+
+statement ok
+ATTACH '{TEST_DIR}/sorted_metadata_lookup.db' AS s (ROW_GROUP_SIZE 2048, STORAGE_VERSION 'v2.0.0'); USE s
+
+statement ok
+SET threads=1; SET checkpoint_threshold='1TB'; SET enable_vacuum_sort=false
+
+statement ok
+BEGIN
+
+loop i 0 3
+
+statement ok
+CREATE TABLE sorted_{i}(k INTEGER) SORTED BY(k)
+
+endloop
+
+statement ok
+CREATE TABLE sorted_0_plain(k INTEGER); INSERT INTO sorted_0_plain SELECT 4095-i FROM range(4096) t(i)
+
+query I
+SELECT k FROM sorted_0_plain ORDER BY rowid LIMIT 1
+----
+4095
+
+statement ok
+INSERT INTO sorted_0 SELECT 4095-i FROM range(4096) t(i)
+
+query II
+SELECT count(*),count_if(k!=ordinal) FROM (SELECT k,row_number() OVER(ORDER BY rowid)-1 ordinal FROM sorted_0)
+----
+4096	0
+
+query I
+SELECT count(*) FROM __duckdb_sort.rules
+----
+3
+
+statement ok
+ALTER TABLE sorted_0 RENAME TO renamed; ALTER TABLE sorted_1 RESET SORTED BY
+
+query II
+SELECT count(*),count_if(table_name='renamed') FROM __duckdb_sort.rules
+----
+2	1
+
+statement ok
+COMMIT; CHECKPOINT
+
+query II
+SELECT count(*),count_if(status='SKIPPED' AND last_skip_reason='DISABLED') FROM __duckdb_sort.rules JOIN duckdb_sort_status() USING (rule_id,rule_version) WHERE database_name='s'
+----
+2	2
+
+statement ok
+BEGIN; ALTER TABLE renamed RESET SORTED BY; CREATE SCHEMA "a.b"; CREATE TABLE "a.b".renamed(k VARCHAR) SORTED BY(k)
+
+query TI
+SELECT schema_path,count(*) FROM __duckdb_sort.rules WHERE table_name='renamed' GROUP BY schema_path
+----
+"a.b"	1
+
+statement ok
+ROLLBACK
+
+query TI
+SELECT schema_path,count(*) FROM __duckdb_sort.rules WHERE table_name='renamed' GROUP BY schema_path
+----
+main	1
+
+statement ok
+CREATE SCHEMA "a.b"; CREATE TABLE "a.b".renamed(k VARCHAR) SORTED BY(k); CHECKPOINT
+
+query TI rowsort
+SELECT schema_path,count(*) FROM __duckdb_sort.rules WHERE table_name='renamed' GROUP BY schema_path
+----
+"a.b"	1
+main	1
+
+statement ok
+ALTER TABLE renamed RESET SORTED BY; INSERT INTO sorted_0_plain VALUES(-1); CHECKPOINT
+
+query II
+SELECT count(*),count_if(last_skip_reason='DISABLED') FROM __duckdb_sort.rules JOIN duckdb_sort_status() USING (rule_id,rule_version) WHERE database_name='s'
+----
+2	2
+
+statement ok
+BEGIN; INSERT INTO "a.b".renamed SELECT (4095-i)::VARCHAR FROM range(4096) t(i); ROLLBACK
+
+query I
+SELECT count(*) FROM "a.b".renamed
+----
+0
+
+statement ok reader
+USE s; BEGIN
+
+query I reader
+SELECT count(*) FROM __duckdb_sort.rules WHERE table_name='renamed'
+----
+1
+
+statement ok
+ALTER TABLE "a.b".renamed RESET SORTED BY
+
+query I
+SELECT count(*) FROM __duckdb_sort.rules WHERE table_name='renamed'
+----
+0
+
+query I reader
+SELECT count(*) FROM __duckdb_sort.rules WHERE table_name='renamed'
+----
+1
+
+statement ok reader
+ROLLBACK
+
+query I reader
+SELECT count(*) FROM __duckdb_sort.rules WHERE table_name='renamed'
+----
+0

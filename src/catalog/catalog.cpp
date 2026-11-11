@@ -51,6 +51,7 @@
 #include "duckdb/storage/storage_manager.hpp"
 #include "duckdb/storage/sorted/sort_key.hpp"
 #include "duckdb/storage/sorted/sort_metadata.hpp"
+#include "duckdb/storage/sorted/vacuum_sort.hpp"
 #include "duckdb/main/settings.hpp"
 #include <algorithm>
 
@@ -1711,7 +1712,7 @@ void Catalog::Alter(CatalogTransaction transaction, AlterInfo &info) {
 					SortMetadata::ResetRule(context, table);
 				} else {
 					auto keys = BindSortKeys(context, table.GetColumns(), orders);
-					SortMetadata::SetRule(context, table, keys);
+					ExecuteFullTableSort(context, table, std::move(keys));
 				}
 				return;
 			}

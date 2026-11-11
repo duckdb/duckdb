@@ -1,0 +1,123 @@
+# name: test/sql/storage/sorted_vacuum_status.test
+# description: Independent sort controls, bounded maintenance, current layout and runtime observations
+# group: [storage]
+
+load {TEST_DIR}/sorted_vacuum_status_main.db
+
+statement ok
+ATTACH '{TEST_DIR}/sorted_vacuum_status.db' AS s (ROW_GROUP_SIZE 2048, STORAGE_VERSION 'v2.0.0'); USE s
+
+statement ok
+SET threads=2; SET checkpoint_threshold='1TB'; SET enable_sorted_write=false; SET enable_vacuum_sort=false
+
+statement ok
+CREATE TABLE t(id BIGINT PRIMARY KEY,k BIGINT) SORTED BY(k); INSERT INTO t SELECT i,(8191-i)%4096 FROM range(8192) r(i); CHECKPOINT
+
+query TTII
+SELECT status,last_skip_reason,valid_row_groups,current_setting('enable_vacuum_sort') FROM duckdb_sort_layout('t') JOIN duckdb_sort_status() USING (database_name,rule_id,rule_version)
+----
+SKIPPED	DISABLED	0	false
+
+query II
+SELECT total_rows,max_overlap_depth FROM duckdb_sort_layout('t')
+----
+8192	2
+
+# Foreground sorting works with vacuum sorting disabled.
+statement ok
+SET enable_sorted_write=true; CREATE TABLE f(k BIGINT) SORTED BY(k); INSERT INTO f SELECT 4095-i FROM range(4096) r(i); CHECKPOINT
+
+query I
+SELECT count_if(k!=rowid) FROM f
+----
+0
+
+statement ok
+SET enable_sorted_write=false; SET enable_vacuum_sort=true; SET vacuum_sort_max_row_groups=2; SET vacuum_sort_max_tasks=1; CREATE TABLE touch(i INTEGER); CHECKPOINT
+
+query IIII
+SELECT vacuum_tasks,rows_rewritten,valid_row_groups,ordered_rows FROM duckdb_sort_layout('t') JOIN duckdb_sort_status() USING (database_name,rule_id,rule_version)
+----
+1	4096	2	4096
+
+statement ok
+CHECKPOINT
+
+query IIIII
+SELECT vacuum_tasks,rows_rewritten,valid_row_groups,run_count,max_overlap_depth FROM duckdb_sort_layout('t') JOIN duckdb_sort_status() USING (database_name,rule_id,rule_version)
+----
+2	8192	4	2	2
+
+statement ok
+CHECKPOINT
+
+query TTI
+SELECT status,last_skip_reason,vacuum_tasks FROM __duckdb_sort.rules JOIN duckdb_sort_status() USING (rule_id,rule_version) WHERE database_name=current_database() AND table_name='t'
+----
+SKIPPED	BUDGET_EXHAUSTED	2
+
+statement ok
+SET vacuum_sort_max_row_groups=32; INSERT INTO touch VALUES(1); CHECKPOINT
+
+query IIIIII
+SELECT vacuum_tasks,rows_rewritten,run_count,max_overlap_depth,art_ms>0,maintenance_ms>=art_ms AND wait_ms>=0 FROM duckdb_sort_layout('t') JOIN duckdb_sort_status() USING (database_name,rule_id,rule_version)
+----
+3	16384	1	1	true	true
+
+query I
+SELECT count(*) FROM (SELECT k,lag(k) OVER (ORDER BY rowid) p FROM t) WHERE k<p
+----
+0
+
+query III
+SELECT full_checkpoints>=4,concurrent_checkpoints,failed_checkpoints FROM duckdb_sort_checkpoint_stats() WHERE database_name='s'
+----
+true	0	0
+
+# Explicit full sorting remains independent of all automatic maintenance controls.
+statement ok
+SET enable_vacuum_sort=false; SET max_vacuum_tasks=0; SET vacuum_sort_max_row_groups=0; SET vacuum_sort_max_tasks=0; ALTER TABLE t SET SORTED BY(k,id)
+
+query IIIII
+SELECT explicit_sorts,rows_rewritten,rule_version,valid_row_groups,current_setting('enable_vacuum_sort') FROM duckdb_sort_layout('t') JOIN duckdb_sort_status() USING (database_name,rule_id,rule_version)
+----
+1	8192	2	4	false
+
+statement error
+SET vacuum_sort_max_row_groups=-1
+----
+range
+
+statement ok
+RESET enable_vacuum_sort; RESET vacuum_sort_max_row_groups; RESET vacuum_sort_max_tasks; RESET max_vacuum_tasks
+
+query III
+SELECT current_setting('enable_vacuum_sort'),current_setting('vacuum_sort_max_row_groups'),current_setting('vacuum_sort_max_tasks')
+----
+true	32	4
+
+statement ok
+SET vacuum_sort_max_row_groups=18446744073709551615; UPDATE t SET k=-k WHERE id=0
+
+query II
+SELECT valid_row_groups<progress_records,stale_progress_records>0 FROM duckdb_sort_layout('t')
+----
+true	true
+
+statement ok
+CHECKPOINT; USE sorted_vacuum_status_main; DETACH s
+
+restart
+
+statement ok
+ATTACH '{TEST_DIR}/sorted_vacuum_status.db' AS s (READ_ONLY); USE s
+
+query IIIIT
+SELECT coalesce(vacuum_tasks,0),coalesce(explicit_sorts,0),valid_row_groups,ordered_rows,coalesce(status,'NOT_RUN') FROM duckdb_sort_layout('t') LEFT JOIN duckdb_sort_status() USING (database_name,rule_id,rule_version)
+----
+0	0	4	8192	NOT_RUN
+
+query II
+SELECT full_checkpoints,concurrent_checkpoints FROM duckdb_sort_checkpoint_stats() WHERE database_name='s'
+----
+0	0
