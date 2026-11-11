@@ -277,6 +277,9 @@ unique_ptr<LogicalOperator> TopNWindowElimination::OptimizeInternal(unique_ptr<L
 		}
 	}
 	const bool used_late_materialization = late_mat_lhs != nullptr;
+	if (!used_late_materialization && params.keep_window_without_late_materialization) {
+		return op;
+	}
 	if (!AggregateKeepsZeroSign(window, aggregate_payload, params)) {
 		return op;
 	}
@@ -1045,6 +1048,7 @@ bool TopNWindowElimination::CanUseLateMaterialization(const LogicalWindow &windo
 			// If there is a join, we only allow late materialization if the projected output stems from a single table.
 			// However, we allow replacing references to join columns as they are equal to the other side by condition.
 			column_binding_map_t<ColumnBinding> replaceable_bindings;
+			column_binding_set_t non_identical_join_bindings;
 			for (auto &condition : join.conditions) {
 				// A condition that is not a left/right comparison has no bindings to replace
 				if (!condition.IsComparison()) {
@@ -1060,6 +1064,12 @@ bool TopNWindowElimination::CanUseLateMaterialization(const LogicalWindow &windo
 				ColumnBinding right_binding;
 				if (!ExtractSingleBinding(&condition.RightReference(), right_binding, true)) {
 					return false;
+				}
+				if (!condition.GetLHS().GetReturnType().EqualValuesAreIdentical() ||
+				    !condition.GetRHS().GetReturnType().EqualValuesAreIdentical()) {
+					non_identical_join_bindings.insert(left_binding);
+					non_identical_join_bindings.insert(right_binding);
+					continue;
 				}
 
 				replaceable_bindings[left_binding] = right_binding;
@@ -1078,6 +1088,8 @@ bool TopNWindowElimination::CanUseLateMaterialization(const LogicalWindow &windo
 
 			bool all_left_replaceable = true;
 			bool all_right_replaceable = true;
+			bool all_left_replaceable_ignoring_identity = true;
+			bool all_right_replaceable_ignoring_identity = true;
 			for (const auto &projection : projections) {
 				const bool is_left = left_bindings.find(projection) != left_bindings.end();
 				if (!is_left && right_bindings.find(projection) == right_bindings.end()) {
@@ -1088,13 +1100,23 @@ bool TopNWindowElimination::CanUseLateMaterialization(const LogicalWindow &windo
 				}
 				if (is_left) {
 					all_left_replaceable = false;
+					if (non_identical_join_bindings.find(projection) == non_identical_join_bindings.end()) {
+						all_left_replaceable_ignoring_identity = false;
+					}
 				} else {
 					all_right_replaceable = false;
+					if (non_identical_join_bindings.find(projection) == non_identical_join_bindings.end()) {
+						all_right_replaceable_ignoring_identity = false;
+					}
 				}
 			}
 
 			if (!all_left_replaceable && !all_right_replaceable) {
 				// We cannot use late materialization by scanning a single table.
+				if (all_left_replaceable_ignoring_identity || all_right_replaceable_ignoring_identity) {
+					// Falling back to struct-packed arg_min/arg_max loses signed zeros via sort-key encoding.
+					params.keep_window_without_late_materialization = true;
+				}
 				return false;
 			}
 

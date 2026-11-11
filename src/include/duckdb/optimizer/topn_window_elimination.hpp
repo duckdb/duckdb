@@ -32,6 +32,8 @@ struct TopNWindowEliminationParameters {
 	idx_t partition_count = 0;
 	//! Whether operators below the window can produce the same base-table row ID more than once
 	bool row_ids_may_have_duplicates = false;
+	//! Whether late materialization was blocked only by refusing a non-identical join key substitution
+	bool keep_window_without_late_materialization = false;
 };
 
 class TopNWindowElimination : public LogicalOperatorVisitor {
