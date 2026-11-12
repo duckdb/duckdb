@@ -75,6 +75,11 @@ public:
 		return chain_child_index.GetIndex();
 	}
 
+	//! Whether a frame of this list can descend into a chain child or a prepared chain
+	bool HasChainLink() const {
+		return chain_child_index.IsValid() || prepared_chain;
+	}
+
 	optional_ptr<const ChoiceMatcher> GetFirstChoice() const {
 		return first_choice;
 	}

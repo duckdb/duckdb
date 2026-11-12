@@ -122,6 +122,13 @@ public:
 
 public:
 	void InitializeListChain(bool allow_empty_prefix) {
+		// most lists start no chain
+		if (matcher.get().HasChainLink()) {
+			DescendListChain(allow_empty_prefix);
+		}
+	}
+
+	void DescendListChain(bool allow_empty_prefix) {
 		auto current = list_state.token_iterator.Current();
 		if (state.BuildParseResult() && (!current || current->type != TokenType::END_OF_INPUT_AUTOCOMPLETE)) {
 			while (true) {
