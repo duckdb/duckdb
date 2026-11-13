@@ -634,6 +634,54 @@ void BaseStatistics::Verify(const Vector &vector, idx_t count) const {
 	Verify(vector, *sel, count, false);
 }
 
+template <class T>
+static bool TryMergeIntegralConstants(BaseStatistics &stats, const vector<Value> &values) {
+	for (auto &value : values) {
+		if (value.IsNull()) {
+			return false;
+		}
+	}
+	for (auto &value : values) {
+		stats.UpdateNumericStats<T>(value.GetValueUnsafe<T>());
+	}
+	if (!values.empty()) {
+		stats.SetHasNoNullFast();
+	}
+	return true;
+}
+
+//! Merge the statistics of the elements of a constant list or array into stats. Integral elements without NULLs are
+//! compared directly instead of building statistics for every element, since constants can be large.
+static bool TryMergeConstants(BaseStatistics &stats, const vector<Value> &values) {
+	if (BaseStatistics::GetStatsType(stats.GetType()) != StatisticsType::NUMERIC_STATS) {
+		return false;
+	}
+	switch (stats.GetType().InternalType()) {
+	case PhysicalType::INT8:
+		return TryMergeIntegralConstants<int8_t>(stats, values);
+	case PhysicalType::INT16:
+		return TryMergeIntegralConstants<int16_t>(stats, values);
+	case PhysicalType::INT32:
+		return TryMergeIntegralConstants<int32_t>(stats, values);
+	case PhysicalType::INT64:
+		return TryMergeIntegralConstants<int64_t>(stats, values);
+	case PhysicalType::INT128:
+		return TryMergeIntegralConstants<hugeint_t>(stats, values);
+	case PhysicalType::UINT8:
+		return TryMergeIntegralConstants<uint8_t>(stats, values);
+	case PhysicalType::UINT16:
+		return TryMergeIntegralConstants<uint16_t>(stats, values);
+	case PhysicalType::UINT32:
+		return TryMergeIntegralConstants<uint32_t>(stats, values);
+	case PhysicalType::UINT64:
+		return TryMergeIntegralConstants<uint64_t>(stats, values);
+	case PhysicalType::UINT128:
+		return TryMergeIntegralConstants<uhugeint_t>(stats, values);
+	default:
+		return false;
+	}
+}
+
 BaseStatistics BaseStatistics::FromConstantType(const Value &input) {
 	switch (GetStatsType(input.type())) {
 	case StatisticsType::NUMERIC_STATS: {
@@ -656,6 +704,9 @@ BaseStatistics BaseStatistics::FromConstantType(const Value &input) {
 		if (!input.IsNull()) {
 			auto &list_children = ListValue::GetChildren(input);
 			ListStats::SetLengthBounds(result, list_children.size(), list_children.size());
+			if (TryMergeConstants(child_stats, list_children)) {
+				return result;
+			}
 			for (auto &child_element : list_children) {
 				child_stats.Merge(FromConstant(child_element));
 			}
@@ -682,6 +733,9 @@ BaseStatistics BaseStatistics::FromConstantType(const Value &input) {
 		auto &child_stats = ArrayStats::GetChildStats(result);
 		if (!input.IsNull()) {
 			auto &list_children = ArrayValue::GetChildren(input);
+			if (TryMergeConstants(child_stats, list_children)) {
+				return result;
+			}
 			for (auto &child_element : list_children) {
 				child_stats.Merge(FromConstant(child_element));
 			}
