@@ -314,6 +314,9 @@ void PhysicalOperator::Verify() {
 #ifdef DEBUG
 	auto sources = GetSources();
 	D_ASSERT(!sources.empty());
+	// A chunk without any columns always has size() 0, because the count is derived from its vectors, so an operator
+	// that produces such chunks silently drops all its rows.
+	D_ASSERT(!types.empty());
 	for (auto &child : children) {
 		child.get().Verify();
 	}
