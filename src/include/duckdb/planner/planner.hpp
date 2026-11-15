@@ -53,6 +53,8 @@ public:
 	shared_ptr<PreparedStatementData> reused_statement;
 	//! Replaces the prepared statement an EXECUTE found bound under an older search path
 	unique_ptr<PreparedStatementReplacement> replacement;
+	//! The type of the prepared statement that a top-level EXECUTE runs
+	StatementType executed_statement_type = StatementType::INVALID_STATEMENT;
 
 public:
 	void CreatePlan(unique_ptr<SQLStatement> statement);

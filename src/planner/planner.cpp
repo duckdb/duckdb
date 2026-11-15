@@ -456,6 +456,7 @@ void Planner::CreateExecutePlan(ExecuteStatement &statement) {
 	RunPreBindExtensions(context, *binder, statement);
 	auto execution = binder->ResolveExecute(statement);
 	auto &prepared = *execution.prepared;
+	executed_statement_type = prepared.statement_type;
 	if (!execution.rebind && prepared.physical_plan) {
 		prepared.Bind(context, execution.bind_values);
 		names = prepared.names;

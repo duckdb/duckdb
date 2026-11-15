@@ -399,6 +399,10 @@ ClientContext::PlannedStatement ClientContext::CreatePreparedStatementInternal(C
 		D_ASSERT(logical_planner.plan || logical_planner.reused_statement || logical_planner.replacement ||
 		         !logical_planner.properties.bound_all_parameters);
 	}
+	if (logical_planner.executed_statement_type != StatementType::INVALID_STATEMENT) {
+		// an EXECUTE reports the type of the statement it runs
+		result->statement_type = logical_planner.executed_statement_type;
+	}
 	auto &replacement = logical_planner.replacement;
 	if (replacement && replacement->plan_source != ReplacementPlan::NONE) {
 		PlanReplacement(*this, *replacement);
