@@ -1969,11 +1969,21 @@ typedef struct {
 	DUCKDB_V2_ERROR(*duckdb_v2_table_function_to_string_set)
 	(duckdb_v2_table_function_to_string_info_handle info, const char *key, idx_t key_length, const char *value,
 	 idx_t value_length, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_alloc)
+	(duckdb_v2_allocator_handle allocator, idx_t size, idx_t align, void **out_ptr, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_alloc_zeroed)
+	(duckdb_v2_allocator_handle allocator, idx_t size, idx_t align, void **out_ptr, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_dealloc)(duckdb_v2_allocator_handle allocator, void *ptr, idx_t size, idx_t align);
+	DUCKDB_V2_ERROR(*duckdb_v2_extension_get_allocator)
+	(duckdb_v2_extension_handle extension, duckdb_v2_allocator_handle *out_allocator, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_instance_open_shared)
 	(duckdb_v2_environment_handle env, const char *path, idx_t path_length, const char *const *option_names,
 	 const idx_t *option_names_lengths, const char *const *option_values, const idx_t *option_values_lengths,
 	 idx_t option_count, duckdb_v2_instance_init_callback_fn init, void *init_user_data,
 	 duckdb_v2_instance_handle *out_instance, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_realloc)
+	(duckdb_v2_allocator_handle allocator, void *ptr, idx_t old_size, idx_t align, idx_t new_size, void **out_ptr,
+	 duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_connection_get_profiling_information)
 	(duckdb_v2_connection_handle conn, const char *format, idx_t format_length, duckdb_v2_text_sink_fn sink,
 	 void *user_data, duckdb_v2_error_info_handle *err);
@@ -3149,7 +3159,12 @@ inline duckdb_ext_api_v2 CreateAPIv2(void) {
 	result.duckdb_v2_table_function_to_string_get_bind_data = duckdb_v2_table_function_to_string_get_bind_data;
 	result.duckdb_v2_table_function_to_string_get_user_data = duckdb_v2_table_function_to_string_get_user_data;
 	result.duckdb_v2_table_function_to_string_set = duckdb_v2_table_function_to_string_set;
+	result.duckdb_v2_alloc = duckdb_v2_alloc;
+	result.duckdb_v2_alloc_zeroed = duckdb_v2_alloc_zeroed;
+	result.duckdb_v2_dealloc = duckdb_v2_dealloc;
+	result.duckdb_v2_extension_get_allocator = duckdb_v2_extension_get_allocator;
 	result.duckdb_v2_instance_open_shared = duckdb_v2_instance_open_shared;
+	result.duckdb_v2_realloc = duckdb_v2_realloc;
 	result.duckdb_v2_connection_get_profiling_information = duckdb_v2_connection_get_profiling_information;
 	result.duckdb_v2_data_source_create = duckdb_v2_data_source_create;
 	result.duckdb_v2_data_source_destroy = duckdb_v2_data_source_destroy;
