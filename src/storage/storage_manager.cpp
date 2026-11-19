@@ -756,6 +756,10 @@ static void EnumerateStoredQueryNodes(const CreateInfo &info, const std::functio
 	}
 	case CatalogType::MACRO_ENTRY:
 		for (auto &macro : info.Cast<CreateMacroInfo>().macros) {
+			// the source of a language member is stored as text
+			if (macro->type == MacroType::LANGUAGE_MACRO) {
+				continue;
+			}
 			ParsedExpressionIterator::EnumerateQueryNodes(*macro->Cast<ScalarMacroFunction>().expression, callback);
 		}
 		break;
