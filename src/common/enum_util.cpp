@@ -4373,12 +4373,13 @@ namespace {
 template <>
 struct EnumStringInfo<MacroType> {
 	static constexpr const char *NAME = "MacroType";
-	static constexpr uint32_t COUNT = 3;
+	static constexpr uint32_t COUNT = 4;
 	static const StringUtil::EnumStringLiteral *Values() {
 	static constexpr StringUtil::EnumStringLiteral values[] {
 		{ static_cast<uint32_t>(MacroType::VOID_MACRO), "VOID_MACRO" },
 		{ static_cast<uint32_t>(MacroType::TABLE_MACRO), "TABLE_MACRO" },
-		{ static_cast<uint32_t>(MacroType::SCALAR_MACRO), "SCALAR_MACRO" }
+		{ static_cast<uint32_t>(MacroType::SCALAR_MACRO), "SCALAR_MACRO" },
+		{ static_cast<uint32_t>(MacroType::LANGUAGE_MACRO), "LANGUAGE_MACRO" }
 	};
 	return values;
 	}
