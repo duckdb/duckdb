@@ -1,0 +1,165 @@
+# name: test/sql/copy/partitioned/partitioned_write_single_producer_memory.test_slow
+# description: a partitioned COPY fed by one thread spills under a memory limit instead of running out of memory
+# group: [partitioned]
+
+require parquet
+
+# the row sizes below assume default-sized vectors
+require vector_size 2048
+
+statement ok
+SET threads=8;
+
+# Under debug_force_external no memory is reserved for helpers, so none run
+statement ok
+CREATE MACRO flush_helpers() AS TABLE
+SELECT info FROM duckdb_logs_parsed('PhysicalOperator') WHERE class = 'PartitionedCopy' AND event = 'FlushHelpers';
+
+statement ok
+SET VARIABLE helpers_reserved = NOT current_setting('debug_force_external');
+
+# 2 GB of rows under a 1 GB limit. Preparing a batch of 122,880 rows (about 130 MB here) holds page buffers and their
+# compressed copies that cannot be spilled, so a helper needs more than the quarter of the limit it may reserve and
+# the flush runs on its producer
+statement ok
+SET memory_limit='1GB';
+
+statement ok
+CALL enable_logging('PhysicalOperator');
+
+statement ok
+COPY (SELECT i % 2 AS p, i AS v, repeat(md5(i::VARCHAR), 32) AS payload FROM range(0, 2000000) t(i))
+TO '{TEST_DIR}/single_memory' (FORMAT PARQUET, PARTITION_BY (p));
+
+statement ok
+CALL disable_logging();
+
+query I
+SELECT list(info['wanted'] || '/' || info['helpers']) = ['7/0']
+FROM flush_helpers()
+----
+true
+
+statement ok
+CALL truncate_duckdb_logs();
+
+statement ok
+RESET memory_limit;
+
+query III
+SELECT p, count(*), sum(v) FROM read_parquet('{TEST_DIR}/single_memory/**/*.parquet', hive_partitioning = true)
+GROUP BY p ORDER BY p
+----
+0	1000000	999999000000
+1	1000000	1000000000000
+
+# narrower rows in 8 partitions under a 384 MB limit: the quarter of the limit covers 1 of the 7 helpers
+statement ok
+SET memory_limit='384MB';
+
+statement ok
+CALL enable_logging('PhysicalOperator');
+
+statement ok
+COPY (SELECT i % 8 AS p, i AS v, repeat(md5(i::VARCHAR), 2) AS payload FROM range(0, 4000000) t(i))
+TO '{TEST_DIR}/single_memory_narrow' (FORMAT PARQUET, PARTITION_BY (p));
+
+statement ok
+CALL disable_logging();
+
+query I
+SELECT list_distinct(list(info['wanted'] || '/' || info['helpers'])) = CASE WHEN getvariable('helpers_reserved') THEN ['7/1'] ELSE ['7/0'] END
+FROM flush_helpers()
+----
+true
+
+statement ok
+CALL truncate_duckdb_logs();
+
+statement ok
+RESET memory_limit;
+
+query III
+SELECT count(DISTINCT p), count(*), sum(v)
+FROM read_parquet('{TEST_DIR}/single_memory_narrow/**/*.parquet', hive_partitioning = true)
+----
+8	4000000	7999998000000
+
+# Skewed rows: a group keeps its prepared batches until its last batch is ready, so a helper reserves the largest
+# group too. Wide rows in the first eighth only, under 300 MB. Each is a slice of a 2 MB random text, too far apart
+# to compress
+statement ok
+SET VARIABLE text = (SELECT string_agg(md5(i::VARCHAR), '') FROM range(65536) t(i));
+
+statement ok
+SET threads=4;
+
+statement ok
+SET memory_limit='300MB';
+
+statement ok
+CALL enable_logging('PhysicalOperator');
+
+statement ok
+COPY (SELECT i % 2 AS p, i AS v,
+             CASE WHEN i < 250000 THEN i::VARCHAR || substr(getvariable('text'), (i * 1024) % 2097152 + 1, 1024) END AS payload
+      FROM range(2000000) t(i))
+TO '{TEST_DIR}/single_memory_wide_head' (FORMAT PARQUET, PARTITION_BY (p));
+
+statement ok
+CALL disable_logging();
+
+query I
+SELECT list(info['wanted'] || '/' || info['helpers']) = ['3/0']
+FROM flush_helpers()
+----
+true
+
+statement ok
+CALL truncate_duckdb_logs();
+
+statement ok
+RESET memory_limit;
+
+query III
+SELECT count(*), sum(v), count(payload) FROM read_parquet('{TEST_DIR}/single_memory_wide_head/**/*.parquet')
+----
+2000000	1999999000000	250000
+
+# two of four partitions hold 96% of the rows, under 140 MB
+statement ok
+SET threads=8;
+
+statement ok
+SET memory_limit='140MB';
+
+statement ok
+CALL enable_logging('PhysicalOperator');
+
+statement ok
+COPY (SELECT CASE WHEN i % 100 < 96 THEN i % 2 ELSE 2 + i % 2 END AS p, i AS v,
+             hash(i, 0) AS h0, hash(i, 1) AS h1, hash(i, 2) AS h2, hash(i, 3) AS h3,
+             hash(i, 4) AS h4, hash(i, 5) AS h5, hash(i, 6) AS h6, hash(i, 7) AS h7
+      FROM range(4000000) t(i))
+TO '{TEST_DIR}/single_memory_skewed' (FORMAT PARQUET, PARTITION_BY (p));
+
+statement ok
+CALL disable_logging();
+
+query I
+SELECT list(info['wanted'] || '/' || info['helpers']) = ['7/0']
+FROM flush_helpers()
+----
+true
+
+statement ok
+CALL truncate_duckdb_logs();
+
+statement ok
+RESET memory_limit;
+
+query III
+SELECT count(DISTINCT p), count(*), sum(v)
+FROM read_parquet('{TEST_DIR}/single_memory_skewed/**/*.parquet', hive_partitioning = true)
+----
+4	4000000	7999998000000

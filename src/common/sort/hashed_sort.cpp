@@ -789,6 +789,19 @@ unique_ptr<TupleDataCollection> HashedSort::TryTakeSinglePartition(idx_t hash_bi
 	return result;
 }
 
+idx_t HashedSort::GetHashGroupSize(idx_t hash_bin, GlobalSourceState &source) const {
+	auto &gsink = source.Cast<HashedSortGlobalSourceState>().gsink;
+	if (!gsink.grouping_data) {
+		return 0;
+	}
+	lock_guard<mutex> guard(gsink.lock);
+	auto &partitions = gsink.grouping_data->GetPartitions();
+	if (hash_bin >= partitions.size() || !partitions[hash_bin]) {
+		return 0;
+	}
+	return partitions[hash_bin]->SizeInBytes();
+}
+
 static SourceResultType MaterializeHashGroupData(ExecutionContext &context, idx_t hash_bin, bool build_runs,
                                                  OperatorSourceInput &source) {
 	auto &gsource = source.global_state.Cast<HashedSortGlobalSourceState>();
