@@ -79,6 +79,8 @@ public:
 	//! the caller can read them directly instead of sorting or materializing the bin (which must not happen
 	//! afterwards). Call after Finalize and GetGlobalSourceState. The default knows no such bins.
 	virtual unique_ptr<TupleDataCollection> TryTakeSinglePartition(idx_t hash_bin, GlobalSourceState &source) const;
+	//! The bytes the buffered rows of a hash bin take, or 0 if unknown. Call after GetGlobalSourceState.
+	virtual idx_t GetHashGroupSize(idx_t hash_bin, GlobalSourceState &source) const;
 
 	virtual void RegisterHyperLogLog(LocalSinkState &local_state, ParallelHyperLogLogLocalState &hll_state) const;
 
