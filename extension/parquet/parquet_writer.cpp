@@ -708,6 +708,8 @@ void ParquetWriter::InitializePreprocessing(unique_ptr<ParquetWriteTransformData
 void ParquetWriter::PrepareRowGroup(ColumnDataCollection &raw_buffer, PreparedRowGroup &result,
                                     unique_ptr<ParquetWriteTransformData> &transform_data,
                                     const ParquetCdcBoundaries *cdc_boundaries) {
+	// a content-defined file is always prepared from cuts taken in file order, never from a chunker rolled here
+	D_ASSERT(cdc_boundaries || !ContentDefinedChunking());
 	AnalyzeSchema(raw_buffer, column_writers);
 
 	bool requires_transform = false;
@@ -755,13 +757,16 @@ void ParquetWriter::PrepareRowGroup(ColumnDataCollection &raw_buffer, PreparedRo
 		for (idx_t i = 0; i < next; i++) {
 			column_ids.emplace_back(col_idx + i);
 			col_writers.emplace_back(*column_writers[column_ids.back()]);
-			write_states.emplace_back(col_writers.back().get().InitializeWriteState(row_group));
+			auto &col_writer = col_writers.back().get();
+			write_states.emplace_back(col_writer.InitializeWriteState(row_group));
 			if (cdc_boundaries) {
-				// ComputeCdcBoundaries rolled these cuts in file order, so Prepare page-cuts from them
-				// without touching the chunker
 				auto *cuts = cdc_boundaries->FindColumn(column_ids.back());
-				col_writers.back().get().SetContentDefinedCuts(*write_states.back(),
-				                                               cuts ? &cuts->cuts_per_chunk : nullptr);
+				if (col_writer.CutsByContent() && !cuts) {
+					throw InternalException("No content-defined page cuts taken for column %llu", column_ids.back());
+				}
+				// ParquetCdcScan rolled these cuts in file order, so Prepare page-cuts from them without
+				// touching the chunker
+				col_writer.SetContentDefinedCuts(*write_states.back(), cuts ? &cuts->cuts_per_chunk : nullptr);
 			}
 		}
 
@@ -790,6 +795,13 @@ void ParquetWriter::PrepareRowGroup(ColumnDataCollection &raw_buffer, PreparedRo
 			}
 		}
 
+		if (cdc_boundaries) {
+			// the cuts are the caller's, borrowed for preparation alone: a prepared batch carries no CDC state
+			for (idx_t i = 0; i < next; i++) {
+				col_writers[i].get().SetContentDefinedCuts(*write_states[i], nullptr);
+			}
+		}
+
 		for (idx_t i = 0; i < next; i++) {
 			col_writers[i].get().BeginWrite(*write_states[i]);
 		}
@@ -812,31 +824,20 @@ void ParquetWriter::PrepareRowGroup(ColumnDataCollection &raw_buffer, PreparedRo
 
 unique_ptr<ParquetCdcBoundaries> ParquetWriter::ScanRowGroup(ColumnDataCollection &buffer, optional_idx batch_index) {
 	D_ASSERT(ContentDefinedChunking());
+	D_ASSERT(batch_index.IsValid());
 	// one batch at a time, in the order the file sees them in: the chunkers carry state across row groups
-	auto scan_turn = cdc_scan_order.Acquire(batch_index);
-	return ComputeCdcBoundaries(buffer);
-}
-
-unique_ptr<ParquetCdcBoundaries> ParquetWriter::ComputeCdcBoundaries(ColumnDataCollection &buffer) {
-	D_ASSERT(ContentDefinedChunking());
-	auto result = make_uniq<ParquetCdcBoundaries>();
-	for (idx_t col_idx = 0; col_idx < buffer.ColumnCount(); col_idx++) {
-		auto &col_writer = *column_writers[col_idx];
-		if (!col_writer.CutsByContent()) {
-			continue;
-		}
-		// a transform rewrites the values Prepare sees, and these cuts are taken from the values before it
-		D_ASSERT(!col_writer.HasTransform());
-		ParquetCdcBoundaries::ColumnCuts cuts;
-		cuts.column_index = col_idx;
-		vector<column_t> column_ids = {NumericCast<column_t>(col_idx)};
-		for (auto &chunk : buffer.Chunks(column_ids)) {
-			context.InterruptCheck();
-			cuts.cuts_per_chunk.push_back(col_writer.RollCdcChunk(chunk.data[0], chunk.size()));
-		}
-		result->columns.push_back(std::move(cuts));
+	auto scan_ticket = cdc_scan_order.Acquire(batch_index.GetIndex());
+	scan_ticket.WaitForTurn(context);
+	unique_ptr<ParquetCdcBoundaries> boundaries;
+	try {
+		boundaries = ParquetCdcScan::Scan(column_writers, buffer, context);
+	} catch (...) {
+		scan_ticket.Abandon();
+		throw;
 	}
-	return result;
+	// the turn covers the scan alone - what a prepare does with the cuts runs alongside the other batches'
+	scan_ticket.EndScan();
+	return boundaries;
 }
 
 // Validation code adapted from Impala
@@ -928,8 +929,9 @@ void ParquetWriter::Flush(ColumnDataCollection &buffer, unique_ptr<ParquetWriteT
 	PreparedRowGroup prepared_row_group;
 	if (ContentDefinedChunking()) {
 		// this thread is the only one writing row groups, so rolling the chunkers here sees the values in the
-		// order the file sees them in - the batched path does the same in ParquetWritePrepareBatch
-		auto boundaries = ComputeCdcBoundaries(buffer);
+		// order the file sees them in, and no batch is waiting on a scan turn
+		D_ASSERT(!cdc_scan_order.Scanning());
+		auto boundaries = ParquetCdcScan::Scan(column_writers, buffer, context);
 		PrepareRowGroup(buffer, prepared_row_group, transform_data, boundaries.get());
 	} else {
 		PrepareRowGroup(buffer, prepared_row_group, transform_data);

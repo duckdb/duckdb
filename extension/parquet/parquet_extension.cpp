@@ -1018,9 +1018,6 @@ static void ParquetWriteInitializeOperator(GlobalFunctionData &gstate, const Phy
 //===--------------------------------------------------------------------===//
 struct ParquetWriteBatchData : public PreparedBatchData {
 	PreparedRowGroup prepared_row_group;
-	//! The page cuts this row group was prepared from. Nothing reads them once PrepareRowGroup is through,
-	//! but the column write states hold pointers into them, so they live as long as the batch does
-	unique_ptr<ParquetCdcBoundaries> cdc_boundaries;
 	//! A copy that hands out no batch indices (partitioned or non-batched output) has no file order to scan
 	//! in, so its row group is prepared at flush time instead - see ParquetWriteFlushBatch
 	unique_ptr<ColumnDataCollection> deferred_collection;
@@ -1044,10 +1041,11 @@ static unique_ptr<PreparedBatchData> ParquetWritePrepareBatch(ClientContext &con
 		return std::move(result);
 	}
 	// the scan holds the page cuts to one batch at a time, in file order; the heavy prepare below just reads
-	// what it produced, so it runs concurrently with the other batches'
-	result->cdc_boundaries = global_state.writer->ScanRowGroup(*collection, batch_index);
+	// what it produced, so it runs concurrently with the other batches'. The cuts reach no further than that
+	// prepare: a prepared batch carries none of them
+	auto cdc_boundaries = global_state.writer->ScanRowGroup(*collection, batch_index);
 	global_state.writer->PrepareRowGroup(*collection, result->prepared_row_group, transform_data,
-	                                     result->cdc_boundaries.get());
+	                                     cdc_boundaries.get());
 	return std::move(result);
 }
 

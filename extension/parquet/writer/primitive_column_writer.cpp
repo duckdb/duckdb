@@ -144,12 +144,16 @@ void PrimitiveColumnWriter::Prepare(ColumnWriterState &state_p, ColumnWriterStat
 	} else {
 		// A nullable column's definition levels are part of what the chunker sees, exactly as they are in Arrow -
 		// which means a null moves the hash, so null density shifts boundaries - and a non-nullable column has no
-		// levels to feed, in Arrow either. The chunker is never rolled here: ComputeCdcBoundaries rolled it through
-		// this chunk in file order and the cut positions below are its answers.
+		// levels to feed, in Arrow either. The chunker is never rolled here: ParquetCdcScan rolled it through this
+		// chunk in file order and the cut positions below are its answers.
 		const duckdb::vector<idx_t> *cuts = nullptr;
 		idx_t cut_pos = 0;
 		if (cut_by_content) {
-			D_ASSERT(state.cdc_cuts_per_chunk && state.cdc_cut_chunk_idx < state.cdc_cuts_per_chunk->size());
+			if (!state.cdc_cuts_per_chunk || state.cdc_cut_chunk_idx >= state.cdc_cuts_per_chunk->size()) {
+				// preparation only ever happens from the cuts taken for this row group, so this is a bug rather
+				// than a case to fall back on - falling back would write pages the chunker never asked for
+				throw InternalException("Preparing a content-defined column without its page cuts");
+			}
 			cuts = &(*state.cdc_cuts_per_chunk)[state.cdc_cut_chunk_idx];
 		}
 		for (idx_t i = 0; i < vcount; i++) {

@@ -32,7 +32,7 @@
 #include "parquet_types.h"
 #include "parquet_geometry.hpp"
 #include "writer/parquet_cdc_chunker.hpp"
-#include "writer/parquet_cdc_scan_order.hpp"
+#include "writer/parquet_cdc_scan.hpp"
 #include "writer/parquet_write_stats.hpp"
 #include "thrift/protocol/TCompactProtocol.h"
 #include "duckdb/execution/expression_executor.hpp"
@@ -82,28 +82,6 @@ struct PreparedRowGroup {
 	duckdb_parquet::RowGroup row_group;
 	vector<unique_ptr<ColumnWriterState>> states;
 	PreparedParquetLayout layout;
-};
-
-//! Content-defined page boundaries, computed up front for one row group by rolling the chunker over the
-//! values in file order without writing anything. Cut positions are the value indices opening a new page,
-//! per CDC-cut top-level column, per input chunk of that column.
-class ParquetCdcBoundaries {
-public:
-	struct ColumnCuts {
-		idx_t column_index = 0;
-		vector<vector<idx_t>> cuts_per_chunk;
-	};
-
-	const ColumnCuts *FindColumn(idx_t column_index) const {
-		for (auto &column : columns) {
-			if (column.column_index == column_index) {
-				return &column;
-			}
-		}
-		return nullptr;
-	}
-
-	vector<ColumnCuts> columns;
 };
 
 struct ParquetBloomFilterEntry {
@@ -232,9 +210,9 @@ public:
 	~ParquetWriter();
 
 public:
-	//! Prepares a row group for writing. With content-defined chunking, 'cdc_boundaries' holds the page cuts
-	//! taken by ScanRowGroup; without them the column writers roll their own chunkers here, which is only right
-	//! when no other batch is being prepared at the same time - see ParquetWritePrepareBatch.
+	//! Prepares a row group for writing. A file with content-defined chunking has to be given the page cuts this
+	//! writer's ScanRowGroup produced - the column writers read them and never roll their own chunkers here, so
+	//! several batches can be prepared at once. They are only borrowed for the duration of the call.
 	void PrepareRowGroup(ColumnDataCollection &buffer, PreparedRowGroup &result,
 	                     unique_ptr<ParquetWriteTransformData> &transform_data,
 	                     const ParquetCdcBoundaries *cdc_boundaries = nullptr);
@@ -350,9 +328,6 @@ public:
 
 private:
 	void GatherWrittenStatistics();
-	//! The work ScanRowGroup does once it holds the scan turn: the chunkers roll over every value, nothing is
-	//! written, and the cut positions come back per column per chunk
-	unique_ptr<ParquetCdcBoundaries> ComputeCdcBoundaries(ColumnDataCollection &buffer);
 	void InitializeColumnOrders(idx_t unique_columns);
 	void InitializeStatsUnifiers();
 	void InitializeSchemaFromPreparedRowGroup(const PreparedRowGroup &prepared);

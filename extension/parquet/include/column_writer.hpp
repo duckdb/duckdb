@@ -208,15 +208,16 @@ public:
 
 	//! Content-defined chunking: whether this writer's values get cut by content, and rolling the chunker
 	//! over one chunk exactly as Prepare would, returning the value indices opening a new page, writing
-	//! nothing. Only primitive top-level columns of chunker-readable types cut, so only they implement these.
+	//! nothing. ParquetCdcScan::Scan is the only caller of the second, and the only thing that rolls a chunker.
 	virtual bool CutsByContent() const {
 		return false;
 	}
 	virtual vector<idx_t> RollCdcChunk(Vector &vector, idx_t count) {
 		return {};
 	}
-	//! Hand this column's write state the cuts rolled for it, one list of value indices per input chunk.
-	//! Nothing outside a writer that cuts by content looks at them, so the base does nothing with them.
+	//! Hand this column's write state the cuts rolled for it, one list of value indices per input chunk, borrowed
+	//! for the duration of preparing one row group. Nothing outside a writer that cuts by content looks at them,
+	//! so the base does nothing with them.
 	virtual void SetContentDefinedCuts(ColumnWriterState &state,
 	                                   const vector<vector<idx_t>> *cuts_per_chunk) const {
 	}

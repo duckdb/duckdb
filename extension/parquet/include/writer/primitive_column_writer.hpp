@@ -70,8 +70,10 @@ public:
 	vector<PageWriteInformation> write_info;
 	unique_ptr<ColumnWriterStatistics> stats_state;
 	idx_t current_page = 0;
-	//! This column's content-defined page cuts, computed up front in file order: the value indices opening a
-	//! new page, per input chunk, consumed in the order Prepare is called (see SetContentDefinedCuts)
+	//! This column's content-defined page cuts, borrowed from the row group being prepared: the value indices
+	//! opening a new page, per input chunk, consumed in the order Prepare is called. ParquetWriter::PrepareRowGroup
+	//! hands them over and takes them back again, so nothing past preparation can read them (see
+	//! SetContentDefinedCuts)
 	const vector<vector<idx_t>> *cdc_cuts_per_chunk = nullptr;
 	idx_t cdc_cut_chunk_idx = 0;
 

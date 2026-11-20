@@ -7,6 +7,7 @@ add_library_unity(
   enum_column_writer.cpp
   list_column_writer.cpp
   parquet_cdc_gear_tables.cpp
+  parquet_cdc_scan.cpp
   primitive_column_writer.cpp
   struct_column_writer.cpp
   variant_column_writer.cpp)
