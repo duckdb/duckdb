@@ -36,6 +36,10 @@ static void SchemaLangIntegerCallReplace(ScalarFunctionCallReplaceInput &input) 
 	input.SetReplacement(ConstantExpression::FromValue(Value("schemalang integer: " + input.source)));
 }
 
+static void SchemaLangDoubleCallReplace(ScalarFunctionCallReplaceInput &input) {
+	input.SetReplacement(ConstantExpression::FromValue(Value("schemalang double: " + input.source)));
+}
+
 static void UnrelatedPlang(DataChunk &args, ExpressionState &state, Vector &result) {
 	result.Reference(Value("explicit_schema plang"), count_t(args.size()));
 }
@@ -65,6 +69,13 @@ static void LoadableExtensionExplicitSchemaFunInit(ExtensionLoader &loader) {
 	ScalarFunctionSet schemalang_integer_set("schemalang");
 	schemalang_integer_set.AddFunction(std::move(schemalang_integer));
 	loader.RegisterFunction(std::move(schemalang_integer_set));
+	// ... and so does a third one: joining the language keeps it owned by this extension
+	ScalarFunction schemalang_double("schemalang", vector<LogicalType> {LogicalType::VARCHAR, LogicalType::DOUBLE},
+	                                 LogicalType::VARCHAR, SchemaLangDirect);
+	schemalang_double.SetCallReplaceCallback(SchemaLangDoubleCallReplace);
+	ScalarFunctionSet schemalang_double_set("schemalang");
+	schemalang_double_set.AddFunction(std::move(schemalang_double));
+	loader.RegisterFunction(std::move(schemalang_double_set));
 
 	// a function that shares its name with another extension's language stays in this extension's schema
 	loader.RegisterFunction(ScalarFunction("plang", vector<LogicalType> {LogicalType::VARCHAR, LogicalType::INTEGER},
