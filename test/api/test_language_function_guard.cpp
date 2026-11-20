@@ -16,6 +16,9 @@
 #include "duckdb/common/logical_type_info.hpp"
 #include "duckdb/parser/statement/create_statement.hpp"
 #include "duckdb/catalog/catalog_entry/scalar_macro_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
+#include "duckdb/main/extension/extension_loader.hpp"
+#include "duckdb/parser/parsed_data/alter_scalar_function_info.hpp"
 #include "test_helpers.hpp"
 
 using namespace duckdb;
@@ -420,8 +423,7 @@ TEST_CASE("Registering overloads through the client context keeps the language d
 	REQUIRE(CHECK_COLUMN(result, 0, {"before"}));
 	REQUIRE_FAIL(con.Query("CREATE FUNCTION ctx_rejected() LANGUAGE ctxlang AS 'invalid'"));
 
-	// a declared language registers in the main schema, where member calls look it up. The whole qualification
-	// counts: a schema named main nested in another schema is not the system catalog's main schema
+	// a declared language registered for another schema is rejected: member calls only look in the main schema
 	ScalarFunction schema_function("ctx_schema_lang", vector<LogicalType> {LogicalType::VARCHAR}, LogicalType::VARCHAR,
 	                               NoDirectCall, nullptr, nullptr, nullptr, LogicalType::ANY);
 	ScalarFunctionSet schema_set {Identifier("ctx_schema_lang")};
@@ -430,12 +432,12 @@ TEST_CASE("Registering overloads through the client context keeps the language d
 	CreateScalarFunctionInfo schema_info(std::move(schema_set));
 	schema_info.SetQualifiedName(QualifiedName(Identifier(), Identifier("pg_catalog"), Identifier("ctx_schema_lang")));
 	REQUIRE_THROWS_WITH(con.context->RegisterFunction(schema_info),
-	                    Catch::Matchers::Contains("function language must be registered in the main schema"));
-
-	schema_info.SetQualifiedName(QualifiedName::FromPath(
-	    {Identifier("system"), Identifier("s"), Identifier("main"), Identifier("ctx_schema_lang")}));
-	REQUIRE_THROWS_WITH(con.context->RegisterFunction(schema_info),
-	                    Catch::Matchers::Contains("function language must be registered in the main schema"));
+	                    Catch::Matchers::Contains("must be registered in the main schema of the system catalog"));
+	// ... and accepted in the main schema
+	schema_info.SetQualifiedName(
+	    QualifiedName(Identifier("system"), Identifier::DefaultSchema(), Identifier("ctx_schema_lang")));
+	con.context->RegisterFunction(schema_info);
+	REQUIRE_NO_FAIL(con.Query("CREATE FUNCTION ctx_schema_fun() LANGUAGE ctx_schema_lang AS 'body'"));
 
 	// an undeclared set added to a language inherits its declaration: the check runs on the merged set, and the
 	// existing function is looked up under the whole path, so the nested schema does not find system.main's language
@@ -465,10 +467,309 @@ TEST_CASE("Registering overloads through the client context keeps the language d
 	REQUIRE(inherit_main_info.functions.IsLanguage());
 	result = con.Query("SELECT ctx_fun()");
 	REQUIRE(CHECK_COLUMN(result, 0, {"before"}));
+}
 
-	// the top-level main schema of the system catalog is where it belongs
-	schema_info.SetQualifiedName(
-	    QualifiedName(Identifier("system"), Identifier::DefaultSchema(), Identifier("ctx_schema_lang")));
-	con.context->RegisterFunction(schema_info);
-	REQUIRE_NO_FAIL(con.Query("CREATE FUNCTION ctx_schema_fun() LANGUAGE ctx_schema_lang AS 'body'"));
+//! The scalar function entry of that name in a schema of the system catalog
+static optional_ptr<ScalarFunctionCatalogEntry>
+TryGetSystemFunction(DatabaseInstance &db, const vector<Identifier> &schema_path, const string &name) {
+	auto data = CatalogTransaction::GetSystemTransaction(db);
+	auto schema = Catalog::GetSystemCatalog(db).GetSchema(data, schema_path, OnEntryNotFound::RETURN_NULL);
+	if (!schema) {
+		return nullptr;
+	}
+	auto entry = schema->GetEntry(data, CatalogType::SCALAR_FUNCTION_ENTRY, Identifier(name));
+	if (!entry) {
+		return nullptr;
+	}
+	return &entry->Cast<ScalarFunctionCatalogEntry>();
+}
+
+static ScalarFunctionCatalogEntry &GetSystemFunction(DatabaseInstance &db, const vector<Identifier> &schema_path,
+                                                     const string &name) {
+	auto entry = TryGetSystemFunction(db, schema_path, name);
+	REQUIRE(entry);
+	return *entry;
+}
+
+TEST_CASE("The catalog keeps a function language in the main schema on every registration path", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	// Catalog::CreateFunction directly, as the C API V2 registration does, applies the rules the client context used
+	// to apply on its own: a declared language for a schema named main nested in another schema is rejected, and one
+	// for system.main is created there
+	auto &system_catalog = Catalog::GetSystemCatalog(*db.instance);
+	auto data = CatalogTransaction::GetSystemTransaction(*db.instance);
+	CreateSchemaInfo outer_schema;
+	outer_schema.SetQualifiedName(QualifiedName::FromPath({Identifier("system"), Identifier("x"), Identifier()}));
+	outer_schema.internal = true;
+	system_catalog.CreateSchema(data, outer_schema);
+	CreateSchemaInfo nested_schema;
+	nested_schema.SetQualifiedName(
+	    QualifiedName::FromPath({Identifier("system"), Identifier("x"), Identifier::DefaultSchema(), Identifier()}));
+	nested_schema.internal = true;
+	system_catalog.CreateSchema(data, nested_schema);
+
+	ScalarFunction function("nestedlang", vector<LogicalType> {LogicalType::VARCHAR}, LogicalType::VARCHAR,
+	                        DirectCallUnsupported, nullptr, nullptr, nullptr, LogicalType::ANY);
+	function.SetCallReplaceCallback(ConstantCallReplace);
+	ScalarFunctionSet set {Identifier("nestedlang")};
+	set.AddFunction(std::move(function));
+	set.DeclareLanguage();
+	CreateScalarFunctionInfo info(std::move(set));
+	info.SetQualifiedName(
+	    QualifiedName::FromPath({Identifier("system"), Identifier("x"), Identifier("main"), Identifier("nestedlang")}));
+	REQUIRE_THROWS_WITH(system_catalog.CreateFunction(data, info),
+	                    Catch::Matchers::Contains("must be registered in the main schema of the system catalog"));
+	info.SetQualifiedName(QualifiedName(Identifier("system"), Identifier::DefaultSchema(), Identifier("nestedlang")));
+	system_catalog.CreateFunction(data, info);
+	auto schemas = con.Query("SELECT schema_name FROM duckdb_functions() WHERE function_name = 'nestedlang'");
+	REQUIRE(CHECK_COLUMN(schemas, 0, {"main"}));
+	REQUIRE_NO_FAIL(con.Query("CREATE FUNCTION nested_member() LANGUAGE nestedlang AS 'body'"));
+	auto result = con.Query("SELECT nested_member()");
+	REQUIRE(CHECK_COLUMN(result, 0, {"body"}));
+
+	// an overload registered for the main schema without the declaration joins the language and keeps it
+	CreateScalarFunctionInfo overload(ScalarFunction("nestedlang", vector<LogicalType> {LogicalType::INTEGER},
+	                                                 LogicalType::VARCHAR, DirectCallUnsupported));
+	overload.on_conflict = OnCreateConflict::ALTER_ON_CONFLICT;
+	system_catalog.CreateFunction(data, overload);
+	auto &language = GetSystemFunction(*db.instance, {Identifier::DefaultSchema()}, "nestedlang");
+	REQUIRE(language.functions.IsLanguage());
+	REQUIRE(language.functions.Size() == 2);
+	REQUIRE_NO_FAIL(con.Query("CREATE FUNCTION nested_member_two() LANGUAGE nestedlang AS 'two'"));
+}
+
+static CreateScalarFunctionInfo PlacementLanguage(const string &name, bool declare,
+                                                  vector<LogicalType> arguments = {LogicalType::VARCHAR}) {
+	ScalarFunction function(Identifier(name), std::move(arguments), LogicalType::VARCHAR, DirectCallUnsupported,
+	                        nullptr, nullptr, nullptr, LogicalType::ANY);
+	function.SetCallReplaceCallback(ConstantCallReplace);
+	ScalarFunctionSet set {Identifier(name)};
+	set.AddFunction(std::move(function));
+	if (declare) {
+		set.DeclareLanguage();
+	}
+	return CreateScalarFunctionInfo(std::move(set));
+}
+
+TEST_CASE("The catalog entry enforces the placement of a function language on every creation API", "[api]") {
+	// SQL cannot create a scalar function: the creation APIs, the overload alter and catalogs other than the system
+	// catalog are C++ entry points
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &system_catalog = Catalog::GetSystemCatalog(*db.instance);
+	auto data = CatalogTransaction::GetSystemTransaction(*db.instance);
+	CreateSchemaInfo outer_schema;
+	outer_schema.SetQualifiedName(QualifiedName::FromPath({Identifier("system"), Identifier("x"), Identifier()}));
+	outer_schema.internal = true;
+	system_catalog.CreateSchema(data, outer_schema);
+	CreateSchemaInfo nested_schema;
+	nested_schema.SetQualifiedName(
+	    QualifiedName::FromPath({Identifier("system"), Identifier("x"), Identifier::DefaultSchema(), Identifier()}));
+	nested_schema.internal = true;
+	system_catalog.CreateSchema(data, nested_schema);
+	auto nested_path = vector<Identifier> {Identifier("x"), Identifier::DefaultSchema()};
+	auto nested_name = [&](const string &name) {
+		return QualifiedName::FromPath({Identifier("system"), Identifier("x"), Identifier("main"), Identifier(name)});
+	};
+	auto nested = system_catalog.GetSchema(data, nested_path, OnEntryNotFound::RETURN_NULL);
+	REQUIRE(nested);
+	REQUIRE(nested->GetSchemaPath() == nested_path);
+	auto rejected = Catch::Matchers::Contains("must be registered in the main schema of the system catalog");
+
+	// Catalog::CreateFunction with the schema given, and SchemaCatalogEntry::CreateFunction, reject the declared
+	// language in system.x.main: only the final name of that schema is main
+	auto with_schema = PlacementLanguage("schema_api_lang", true);
+	with_schema.SetQualifiedName(nested_name("schema_api_lang"));
+	REQUIRE_THROWS_WITH(system_catalog.CreateFunction(data, *nested, with_schema), rejected);
+	auto on_schema = PlacementLanguage("schema_entry_lang", true);
+	on_schema.SetQualifiedName(nested_name("schema_entry_lang"));
+	REQUIRE_THROWS_WITH(nested->CreateFunction(data, on_schema), rejected);
+
+	// an undeclared ordinary function of that name is accepted there
+	auto ordinary = PlacementLanguage("schema_api_lang", false);
+	ordinary.SetQualifiedName(nested_name("schema_api_lang"));
+	REQUIRE(system_catalog.CreateFunction(data, *nested, ordinary));
+
+	// an overload alter that would turn it into a language in that schema is rejected, the function stays as it was
+	auto declaring = PlacementLanguage("schema_api_lang", true, {LogicalType::VARCHAR, LogicalType::INTEGER});
+	declaring.SetQualifiedName(nested_name("schema_api_lang"));
+	AddScalarFunctionOverloadInfo alter(
+	    AlterEntryData(nested_name("schema_api_lang"), OnEntryNotFound::THROW_EXCEPTION),
+	    unique_ptr_cast<CreateInfo, CreateScalarFunctionInfo>(declaring.Copy()));
+	REQUIRE_THROWS_WITH(system_catalog.Alter(data, alter), rejected);
+	auto &unchanged = GetSystemFunction(*db.instance, nested_path, "schema_api_lang");
+	REQUIRE_FALSE(unchanged.functions.IsLanguage());
+	REQUIRE(unchanged.functions.Size() == 1);
+
+	// a declared language outside the system catalog is rejected, an ordinary function there is accepted
+	REQUIRE_NO_FAIL(con.Query("BEGIN"));
+	// the creation below writes to the database without a statement marking it as modified
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE placement_marker(i INTEGER)"));
+	auto &memory_catalog = Catalog::GetCatalog(*con.context, "memory");
+	auto in_memory = PlacementLanguage("memory_lang", true);
+	in_memory.internal = false;
+	in_memory.SetQualifiedName(
+	    QualifiedName(Identifier("memory"), Identifier::DefaultSchema(), Identifier("memory_lang")));
+	REQUIRE_THROWS_WITH(memory_catalog.CreateFunction(*con.context, in_memory), rejected);
+	auto memory_ordinary = PlacementLanguage("memory_lang", false);
+	memory_ordinary.internal = false;
+	memory_ordinary.SetQualifiedName(
+	    QualifiedName(Identifier("memory"), Identifier::DefaultSchema(), Identifier("memory_lang")));
+	REQUIRE(memory_catalog.CreateFunction(*con.context, memory_ordinary));
+	REQUIRE_NO_FAIL(con.Query("ROLLBACK"));
+
+	// every creation API accepts the declared language in system.main, where its members bind
+	auto &main_schema = system_catalog.GetSchema(data, Identifier::DefaultSchema());
+	auto main_language = PlacementLanguage("main_placed_lang", true);
+	main_language.SetQualifiedName(
+	    QualifiedName(Identifier("system"), Identifier::DefaultSchema(), Identifier("main_placed_lang")));
+	REQUIRE(main_schema.CreateFunction(data, main_language));
+	REQUIRE_NO_FAIL(con.Query("CREATE FUNCTION main_placed() LANGUAGE main_placed_lang AS 'placed'"));
+	auto result = con.Query("SELECT main_placed()");
+	REQUIRE(CHECK_COLUMN(result, 0, {"placed"}));
+
+	// the extension loader keeps an explicit nested schema path instead of flattening it to its default schema, so
+	// the entry rejects a declared language for system.x.main and creates no main.loader_nested_lang
+	ExtensionLoader loader(*db.instance, "nestext");
+	auto loader_nested = PlacementLanguage("loader_nested_lang", true);
+	loader_nested.SetQualifiedName(nested_name("loader_nested_lang"));
+	REQUIRE_THROWS_WITH(loader.RegisterFunction(std::move(loader_nested)), rejected);
+	REQUIRE_FALSE(TryGetSystemFunction(*db.instance, {Identifier::DefaultSchema()}, "loader_nested_lang"));
+	// ... and an undeclared function for system.x.main keeps that qualification
+	auto loader_ordinary = PlacementLanguage("loader_nested_fun", false);
+	loader_ordinary.SetQualifiedName(nested_name("loader_nested_fun"));
+	loader.RegisterFunction(std::move(loader_ordinary));
+	REQUIRE(TryGetSystemFunction(*db.instance, nested_path, "loader_nested_fun"));
+	REQUIRE_FALSE(TryGetSystemFunction(*db.instance, {Identifier::DefaultSchema()}, "loader_nested_fun"));
+
+	// the same for a nested schema whose final name is an extension's dedicated schema
+	ExtensionLoader schema_loader(*db.instance, "nestschemaext");
+	schema_loader.UseDedicatedSchemaForExtension("nest_ext_schema");
+	CreateSchemaInfo nested_ext_schema;
+	nested_ext_schema.SetQualifiedName(
+	    QualifiedName::FromPath({Identifier("system"), Identifier("x"), Identifier("nest_ext_schema"), Identifier()}));
+	nested_ext_schema.internal = true;
+	system_catalog.CreateSchema(data, nested_ext_schema);
+	auto nested_ext_path = vector<Identifier> {Identifier("x"), Identifier("nest_ext_schema")};
+	auto ext_nested = PlacementLanguage("ext_nested_lang", true);
+	ext_nested.SetQualifiedName(QualifiedName::FromPath(
+	    {Identifier("system"), Identifier("x"), Identifier("nest_ext_schema"), Identifier("ext_nested_lang")}));
+	REQUIRE_THROWS_WITH(schema_loader.RegisterFunction(std::move(ext_nested)), rejected);
+	REQUIRE_FALSE(TryGetSystemFunction(*db.instance, {Identifier::DefaultSchema()}, "ext_nested_lang"));
+	auto ext_nested_ordinary = PlacementLanguage("ext_nested_fun", false);
+	ext_nested_ordinary.SetQualifiedName(QualifiedName::FromPath(
+	    {Identifier("system"), Identifier("x"), Identifier("nest_ext_schema"), Identifier("ext_nested_fun")}));
+	schema_loader.RegisterFunction(std::move(ext_nested_ordinary));
+	REQUIRE(TryGetSystemFunction(*db.instance, nested_ext_path, "ext_nested_fun"));
+
+	// a default-schema registration is still placed: an ordinary function in the extension's top-level schema, a
+	// declared language in main
+	schema_loader.RegisterFunction(PlacementLanguage("ext_default_fun", false));
+	REQUIRE(TryGetSystemFunction(*db.instance, {Identifier("nest_ext_schema")}, "ext_default_fun"));
+	schema_loader.RegisterFunction(PlacementLanguage("ext_default_lang", true));
+	REQUIRE(TryGetSystemFunction(*db.instance, {Identifier::DefaultSchema()}, "ext_default_lang"));
+	REQUIRE_FALSE(TryGetSystemFunction(*db.instance, {Identifier("nest_ext_schema")}, "ext_default_lang"));
+}
+
+static void OverloadIntegerCallReplace(ScalarFunctionCallReplaceInput &input) {
+	input.SetReplacement(ConstantExpression::FromValue(Value("integer: " + input.source)));
+}
+
+static void OverloadDoubleCallReplace(ScalarFunctionCallReplaceInput &input) {
+	input.SetReplacement(ConstantExpression::FromValue(Value("double: " + input.source)));
+}
+
+static ScalarFunctionSet OverloadSet(vector<LogicalType> arguments, scalar_function_call_replace_t callback,
+                                     bool declare) {
+	ScalarFunction function(Identifier("ovlang"), std::move(arguments), LogicalType::VARCHAR, DirectCallUnsupported);
+	function.SetCallReplaceCallback(callback);
+	ScalarFunctionSet set {Identifier("ovlang")};
+	set.AddFunction(std::move(function));
+	if (declare) {
+		set.DeclareLanguage();
+	}
+	return set;
+}
+
+TEST_CASE("AddFunctionOverload hands a function to the extension whose overloads declare it a language", "[api]") {
+	// the extension loader is a C++ registration API. All registrations stay on its system transaction path
+	DuckDB db(nullptr);
+	Connection con(db);
+	ExtensionLoader loader_a(*db.instance, "ext_a");
+	loader_a.RegisterFunction(OverloadSet({LogicalType::VARCHAR, LogicalType::VARCHAR}, nullptr, false));
+
+	// extension B turns A's plain function into a language: it owns the language from then on, so its later
+	// undeclared overload joins the language in main instead of staying in B's schema
+	ExtensionLoader loader_b(*db.instance, "ext_b");
+	loader_b.UseDedicatedSchemaForExtension("ext_b_schema");
+	loader_b.AddFunctionOverload(
+	    OverloadSet({LogicalType::VARCHAR, LogicalType::INTEGER}, OverloadIntegerCallReplace, true));
+	loader_b.RegisterFunction(
+	    OverloadSet({LogicalType::VARCHAR, LogicalType::DOUBLE}, OverloadDoubleCallReplace, false));
+	auto &language = GetSystemFunction(*db.instance, {Identifier::DefaultSchema()}, "ovlang");
+	REQUIRE(language.functions.IsLanguage());
+	REQUIRE(language.extension_name == "ext_b");
+	REQUIRE(language.functions.Size() == 3);
+	REQUIRE_FALSE(TryGetSystemFunction(*db.instance, {Identifier("ext_b_schema")}, "ovlang"));
+	REQUIRE_NO_FAIL(con.Query("CREATE FUNCTION ov_int(x INTEGER) LANGUAGE ovlang AS 'i'"));
+	REQUIRE_NO_FAIL(con.Query("CREATE FUNCTION ov_double(x DOUBLE) LANGUAGE ovlang AS 'd'"));
+	auto result = con.Query("SELECT ov_int(1), ov_double(1.5)");
+	REQUIRE(CHECK_COLUMN(result, 0, {"integer: i"}));
+	REQUIRE(CHECK_COLUMN(result, 1, {"double: d"}));
+
+	// declared overloads added to a function that already is a language do not take it over
+	ExtensionLoader loader_c(*db.instance, "ext_c");
+	loader_c.AddFunctionOverload(
+	    OverloadSet({LogicalType::VARCHAR, LogicalType::BIGINT}, OverloadIntegerCallReplace, true));
+	REQUIRE(GetSystemFunction(*db.instance, {Identifier::DefaultSchema()}, "ovlang").extension_name == "ext_b");
+}
+
+static void OwnerDeclaredCallReplace(ScalarFunctionCallReplaceInput &input) {
+	input.SetReplacement(ConstantExpression::FromValue(Value("declared: " + input.source)));
+}
+
+static void OwnerContextCallReplace(ScalarFunctionCallReplaceInput &input) {
+	input.SetReplacement(ConstantExpression::FromValue(Value("context: " + input.source)));
+}
+
+static ScalarFunctionSet OwnerLanguageOverload(vector<LogicalType> arguments, scalar_function_call_replace_t callback,
+                                               bool declare) {
+	ScalarFunction function(Identifier("ownerlang"), std::move(arguments), LogicalType::VARCHAR, DirectCallUnsupported);
+	function.SetCallReplaceCallback(callback);
+	ScalarFunctionSet set {Identifier("ownerlang")};
+	set.AddFunction(std::move(function));
+	if (declare) {
+		set.DeclareLanguage();
+	}
+	return set;
+}
+
+TEST_CASE("A function language keeps its owner when the client context adds an overload", "[api]") {
+	// the extension loader and ClientContext::RegisterFunction are C++ registration APIs, SQL cannot interleave them
+	DuckDB db(nullptr);
+	Connection con(db);
+	ExtensionLoader loader(*db.instance, "ownerext");
+	loader.UseDedicatedSchemaForExtension("owner_schema");
+	loader.RegisterFunction(OwnerLanguageOverload({LogicalType::VARCHAR}, OwnerDeclaredCallReplace, true));
+
+	// an overload added through the client context rewrites the entry with REPLACE, which keeps the language's owner
+	// and declaration instead of taking the incoming overload's empty owner
+	CreateScalarFunctionInfo context_overload(
+	    OwnerLanguageOverload({LogicalType::VARCHAR, LogicalType::INTEGER}, OwnerContextCallReplace, false));
+	con.context->RegisterFunction(context_overload);
+	con.BeginTransaction();
+	auto language = Catalog::GetEntry<ScalarFunctionCatalogEntry>(
+	    *con.context, QualifiedName(Identifier("system"), Identifier::DefaultSchema(), Identifier("ownerlang")),
+	    OnEntryNotFound::RETURN_NULL);
+	REQUIRE(language);
+	REQUIRE(language->functions.Size() == 2);
+	REQUIRE(language->functions.IsLanguage());
+	REQUIRE(language->extension_name == "ownerext");
+	con.Rollback();
+	REQUIRE_NO_FAIL(con.Query("CREATE FUNCTION owner_text() LANGUAGE ownerlang AS 'a'"));
+	REQUIRE_NO_FAIL(con.Query("CREATE FUNCTION owner_int(x INTEGER) LANGUAGE ownerlang AS 'b'"));
+	auto result = con.Query("SELECT owner_text(), owner_int(1)");
+	REQUIRE(CHECK_COLUMN(result, 0, {"declared: a"}));
+	REQUIRE(CHECK_COLUMN(result, 1, {"context: b"}));
 }

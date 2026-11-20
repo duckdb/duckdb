@@ -47,15 +47,15 @@ CREATE FUNCTION late_rejected() LANGUAGE testlate AS 'invalid';
 ----
 <REGEX>:.*testlang: the source of "late_rejected" may not contain.*
 
-# an extension with a dedicated schema registers its language where member calls look it up, and an overload it
-# registers later without the declaration joins that language instead of creating explicit_schema.schemalang
+# an extension with a dedicated schema registers its language where member calls look it up, and the overloads it
+# registers later without the declaration join that language instead of creating explicit_schema.schemalang
 statement ok
 LOAD '{BUILD_DIRECTORY}/test/extension/explicit_extension_schema.duckdb_extension';
 
 query TI
 SELECT schema_name, count(*) FROM duckdb_functions() WHERE function_name = 'schemalang' GROUP BY ALL;
 ----
-main	2
+main	3
 
 statement ok
 CREATE FUNCTION in_schema_integer(x INTEGER) LANGUAGE schemalang AS 'body';
@@ -64,6 +64,16 @@ query T
 SELECT in_schema_integer(1);
 ----
 schemalang integer: body
+
+# the third overload: the second one joining the language kept the language's owner, so the loader routes this one
+# to main too
+statement ok
+CREATE FUNCTION in_schema_double(x DOUBLE) LANGUAGE schemalang AS 'body';
+
+query T
+SELECT in_schema_double(1.5);
+----
+schemalang double: body
 
 # AddFunctionOverload carries the validator of the set it adds
 statement ok
