@@ -528,6 +528,42 @@ TEST_CASE("Stable C++API: table function metrics", "[cpp_api]") {
 	REQUIRE(metrics_rejected_unknown.load());
 }
 
+TEST_CASE("Stable C++API: table function that reports bytes scanned", "[cpp_api]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	auto &factory = conn.GetFactory();
+
+	for (auto reports : {true, false}) {
+		auto function = TableFunction::Create(factory);
+		function.SetName(reports ? "cpp_reports_bytes" : "cpp_no_bytes");
+		function.GetSignature().AddParameter("n", factory.ParseType("BIGINT"));
+		function.SetBindCallback(MetricsBind)
+		    .SetInitGlobalCallback(MetricsInitGlobal)
+		    .SetExecCallback(MetricsExec)
+		    .SetReportsBytesScanned(reports);
+		conn.Register(function);
+	}
+
+	conn.Execute("SET enable_profiling = 'no_output'").Drain();
+	conn.Execute("SET tracked_metrics = ['operator.bytes_scanned', 'query.total_bytes_scanned']").Drain();
+	conn.EnableProfiling();
+	for (auto reports : {true, false}) {
+		auto sql = std::string("SELECT i FROM ") + (reports ? "cpp_reports_bytes" : "cpp_no_bytes") + "(12)";
+		REQUIRE(CollectSortedBigints(conn.Execute(sql)) == std::vector<int64_t> {0, 1, 2});
+		auto query_metrics = conn.GetQueryMetrics();
+		auto scan = FindOperator(query_metrics.GetRoot(), "TABLE_SCAN");
+		REQUIRE(scan.has_value());
+		auto scanned = scan->GetMetric("operator.bytes_scanned");
+		auto total = query_metrics.GetRoot().GetMetric("query.total_bytes_scanned");
+		REQUIRE(scanned.has_value() == reports);
+		REQUIRE(total.has_value() == reports);
+		if (reports) {
+			REQUIRE(scanned->Get<uint64_t>() == 0);
+			REQUIRE(total->Get<uint64_t>() == 0);
+		}
+	}
+}
+
 TEST_CASE("Stable C++API: filter pushdown sees the index of a virtual column", "[cpp_api]") {
 	auto db = Instance(":memory:");
 	auto conn = db.Connect();

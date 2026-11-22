@@ -18314,6 +18314,28 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_table_function_set_projection_pushdown(du
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 /*!
+ * Sets whether every scan of the table function reports `operator.bytes_scanned`. Defaults to false.
+ *
+ * A scan that reports it adds 0 bytes scanned, plus what its metrics callback reports via
+ * `duckdb_v2_data_source_metrics_set()`, also when the scan never starts. Set it for a function that reads no storage,
+ * such as one that generates rows, so that a query using it still reports `query.total_bytes_scanned`, which is left
+ * out when any scan of the query does not report `operator.bytes_scanned`.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param function The function to configure.
+ * @param enable Whether every scan of the function reports `operator.bytes_scanned`.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_table_function_set_reports_bytes_scanned(
+    duckdb_v2_table_function_handle function, bool enable, duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
  * Declares that the table function can produce the given virtual column.
  *
  * A virtual column is not one of the columns declared in bind: the query asks for it by name, and the function only

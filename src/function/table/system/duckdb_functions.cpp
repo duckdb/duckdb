@@ -859,6 +859,7 @@ void DuckDBFunctionsFun::RegisterFunction(BuiltinFunctions &set) {
 	TableFunction functions("duckdb_functions", {}, DuckDBFunctionsFunction, DuckDBFunctionsBind, DuckDBFunctionsInit);
 	SystemCatalogScanner::RegisterPushdown(functions);
 	functions.get_metrics = DuckDBFunctionsGetMetrics;
+	functions.reports_bytes_scanned = true;
 	functions.table_scan_progress = DuckDBFunctionsProgress;
 	set.AddFunction(functions);
 }

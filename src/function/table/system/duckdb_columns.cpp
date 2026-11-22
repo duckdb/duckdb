@@ -438,6 +438,7 @@ void DuckDBColumnsFun::RegisterFunction(BuiltinFunctions &set) {
 	TableFunction columns("duckdb_columns", {}, DuckDBColumnsFunction, DuckDBColumnsBind, DuckDBColumnsInit);
 	SystemCatalogScanner::RegisterPushdown(columns);
 	columns.get_metrics = DuckDBColumnsGetMetrics;
+	columns.reports_bytes_scanned = true;
 	columns.table_scan_progress = DuckDBColumnsProgress;
 	set.AddFunction(columns);
 }

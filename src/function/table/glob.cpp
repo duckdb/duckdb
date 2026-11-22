@@ -281,6 +281,7 @@ void GlobTableFunction::RegisterFunction(BuiltinFunctions &set) {
 	glob_function.table_scan_progress = GlobFunctionProgress;
 	// lists the filesystem at execution time
 	glob_function.stability = FunctionStability::VOLATILE;
+	glob_function.reports_bytes_scanned = true;
 	set.AddFunction(MultiFileReader::CreateFunctionSet(glob_function));
 }
 

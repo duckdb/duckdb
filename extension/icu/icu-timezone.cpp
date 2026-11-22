@@ -649,7 +649,8 @@ void RegisterICUTimeZoneFunctions(const ICURegistration &reg) {
 	tz_names.SetName("pg_timezone_names")
 	    .SetBindCallback(ICUTimeZoneBind)
 	    .SetInitGlobalCallback(ICUTimeZoneInit)
-	    .SetExecCallback(ICUTimeZoneFunction);
+	    .SetExecCallback(ICUTimeZoneFunction)
+	    .SetReportsBytesScanned(true);
 	reg.extension.Register(tz_names);
 
 	//	Scalar functions

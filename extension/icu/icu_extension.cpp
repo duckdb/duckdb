@@ -295,7 +295,8 @@ static void LoadInternal(cxx::Extension &extension, cxx::Context &context) {
 	cal_names.SetName("icu_calendar_names")
 	    .SetBindCallback(ICUCalendarBind)
 	    .SetInitGlobalCallback(ICUCalendarInit)
-	    .SetExecCallback(ICUCalendarFunction);
+	    .SetExecCallback(ICUCalendarFunction)
+	    .SetReportsBytesScanned(true);
 	extension.Register(cal_names);
 }
 

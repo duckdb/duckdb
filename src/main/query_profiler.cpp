@@ -1125,6 +1125,11 @@ unique_ptr<ProfilingNode> QueryProfiler::CreateTree(const PhysicalOperator &root
 
 	info.name = root_p.GetName();
 	info.operator_type = root_p.type;
+	if (root_p.type == PhysicalOperatorType::TABLE_SCAN &&
+	    root_p.Cast<PhysicalTableScan>().function.reports_bytes_scanned) {
+		// also when the scan never starts, e.g. when the query fails first
+		info.bytes_scanned_reported = true;
+	}
 	auto params = root_p.ParamsToString();
 	info.SetExtraInfo(std::move(params));
 
@@ -1243,7 +1248,7 @@ void QueryProfiler::FinalizeMetricsInternal() {
 		metrics->SetMetric<MetricQueryTotalIntermediateSizeBytes>(cumulative_metrics.intermediate_size_bytes);
 		metrics->SetMetric<MetricQueryTotalRowGroupsScanned>(cumulative_metrics.row_groups_scanned);
 		metrics->SetMetric<MetricQueryTotalRowGroupsToScan>(cumulative_metrics.total_row_groups_to_scan);
-		// left out if a scan doesn't count the bytes it scans, as the total would leave that scan out
+		// left out if a scan doesn't report its bytes scanned, as the total would leave that scan out
 		if (!HasScanWithoutBytesScanned(*root)) {
 			metrics->SetMetric<MetricQueryTotalBytesScanned>(cumulative_metrics.bytes_scanned);
 		}

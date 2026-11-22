@@ -443,6 +443,30 @@ functions:
           `[[error_info_destroy]]`.
     return_type: ERROR
 
+  table_function_set_reports_bytes_scanned:
+    lifecycle:
+      - ["unstable", "v2.1.0", "2026-12-10"]
+    description: |
+      Sets whether every scan of the table function reports `operator.bytes_scanned`. Defaults to false.
+
+      A scan that reports it adds 0 bytes scanned, plus what its metrics callback reports via
+      `[[data_source_metrics_set]]`, also when the scan never starts. Set it for a function that reads no storage, such
+      as one that generates rows, so that a query using it still reports `query.total_bytes_scanned`, which is left out
+      when any scan of the query does not report `operator.bytes_scanned`.
+    parameters:
+      function:
+        type: table_function
+        description: The function to configure.
+      enable:
+        type: bool
+        description: Whether every scan of the function reports `operator.bytes_scanned`.
+      err:
+        type: error_info
+        indirection: 1
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
+    return_type: ERROR
+
   table_function_add_virtual_column:
     lifecycle:
       - ["unstable", "v2.1.0", "2026-10-27"]

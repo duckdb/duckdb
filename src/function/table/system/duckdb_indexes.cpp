@@ -167,6 +167,7 @@ void DuckDBIndexesFun::RegisterFunction(BuiltinFunctions &set) {
 	TableFunction indexes("duckdb_indexes", {}, DuckDBIndexesFunction, DuckDBIndexesBind, DuckDBIndexesInit);
 	SystemCatalogScanner::RegisterPushdown(indexes);
 	indexes.get_metrics = DuckDBIndexesGetMetrics;
+	indexes.reports_bytes_scanned = true;
 	set.AddFunction(indexes);
 }
 
