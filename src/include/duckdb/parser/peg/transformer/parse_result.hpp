@@ -287,6 +287,8 @@ struct KeywordParseResult : ParseResult {
 	explicit KeywordParseResult(const string &keyword_p, optional_idx offset, optional_idx length = optional_idx())
 	    : ParseResult(TYPE, offset, length), keyword(keyword_p) {
 	}
+	//! The result only references the text, so a temporary cannot be passed
+	KeywordParseResult(string &&keyword_p, optional_idx offset, optional_idx length = optional_idx()) = delete;
 
 	void ToStringInternal(std::stringstream &ss, std::unordered_set<const ParseResult *> &visited,
 	                      const std::string &indent, bool is_last) const override {
@@ -495,6 +497,8 @@ public:
 	explicit NumberParseResult(const string &number_p, optional_idx offset, optional_idx length = optional_idx())
 	    : ParseResult(TYPE, offset, length), number(number_p) {
 	}
+	//! The result only references the text, so a temporary cannot be passed
+	NumberParseResult(string &&number_p, optional_idx offset, optional_idx length = optional_idx()) = delete;
 	const string &number;
 
 	void ToStringInternal(std::stringstream &ss, std::unordered_set<const ParseResult *> &visited,
@@ -649,6 +653,8 @@ public:
 	explicit OperatorParseResult(const string &operator_p, optional_idx offset, optional_idx length = optional_idx())
 	    : ParseResult(TYPE, offset, length), operator_token(operator_p) {
 	}
+	//! The result only references the text, so a temporary cannot be passed
+	OperatorParseResult(string &&operator_p, optional_idx offset, optional_idx length = optional_idx()) = delete;
 	const string &operator_token;
 
 	void ToStringInternal(std::stringstream &ss, std::unordered_set<const ParseResult *> &visited,
