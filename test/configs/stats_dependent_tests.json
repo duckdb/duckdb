@@ -22,6 +22,7 @@
         "test/parquet/issue_22144.test",
         "test/sql/types/struct/struct_stats.test",
         "test/sql/types/list/list_stats.test",
+        "test/sql/optimizer/statistics/timestamp_to_time_ns_stats.test",
         "test/sql/types/nested/array/array_statistics.test",
         "test/sql/vacuum/test_analyze.test",
         "test/sql/function/date/date_part_stats.test",
