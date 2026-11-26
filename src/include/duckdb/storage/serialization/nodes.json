@@ -263,11 +263,25 @@
         "id": 101,
         "name": "expression",
         "type": "unique_ptr<ParsedExpression>"
+      },
+      {
+        "id": 102,
+        "name": "has_empty_name",
+        "type": "bool",
+        "serialize_property": "HasEmptyName()",
+        "default": "false",
+        "version": "v2.1.0",
+        "deserialize_skip_assign": true,
+        "equals_skip": true,
+        "hash_skip": true
       }
     ],
     "constructor": [
       "name",
       "expression"
+    ],
+    "finalize_deserialization": [
+      "result.FinalizeDeserializedName(has_empty_name);"
     ],
     "pointer_type": "none"
   },

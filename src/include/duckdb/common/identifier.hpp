@@ -61,12 +61,20 @@ public:
 	//! Conversion back to a string is explicit: it discards the case-insensitive semantics, so callers must opt in
 	//! (use GetIdentifierName() for the raw value). Keeping this explicit is what makes the Identifier type safe.
 	explicit operator const string &() const {
+		return GetIdentifierName();
+	}
+
+	//! The raw underlying string (preserving original casing). Throws an InternalException if the identifier is unset.
+	const string &GetIdentifierName() const {
+		if (!is_set) {
+			ThrowUnsetIdentifier();
+		}
 		return value;
 	}
 
-	//! The raw underlying string (preserving original casing)
-	const string &GetIdentifierName() const {
-		return value;
+	//! Whether the identifier is set - an unset identifier is absent, which is different from the empty identifier
+	bool IsSet() const {
+		return is_set;
 	}
 
 	//! Serialized form of a set, empty identifier: a single NUL byte, which cannot occur in a parsed name (and is valid
@@ -114,6 +122,17 @@ public:
 
 	//! Case-insensitive hash of the identifier
 	DUCKDB_API hash_t Hash() const;
+
+private:
+	[[noreturn]] DUCKDB_API static void ThrowUnsetIdentifier();
+
+	friend bool operator==(const Identifier &a, const Identifier &b);
+	friend bool operator==(const Identifier &a, const string &b);
+	friend bool operator==(const string &a, const Identifier &b);
+	friend bool operator==(const Identifier &a, const char *b);
+	friend bool operator==(const char *a, const Identifier &b);
+	friend bool operator<(const Identifier &a, const Identifier &b);
+	friend std::ostream &operator<<(std::ostream &os, const Identifier &id);
 
 private:
 	string value;

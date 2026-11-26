@@ -391,12 +391,17 @@ ExtraOperatorInfo ExtraOperatorInfo::Deserialize(Deserializer &deserializer) {
 void FunctionArgument::Serialize(Serializer &serializer) const {
 	serializer.WritePropertyWithDefault<string>(100, "name", GetSerializedName());
 	serializer.WritePropertyWithDefault<unique_ptr<ParsedExpression>>(101, "expression", expression);
+	if (serializer.ShouldSerialize(StorageVersion::V2_1_0)) {
+		serializer.WritePropertyWithDefault<bool>(102, "has_empty_name", HasEmptyName(), false);
+	}
 }
 
 FunctionArgument FunctionArgument::Deserialize(Deserializer &deserializer) {
 	auto name = deserializer.ReadPropertyWithDefault<string>(100, "name");
 	auto expression = deserializer.ReadPropertyWithDefault<unique_ptr<ParsedExpression>>(101, "expression");
 	FunctionArgument result(std::move(name), std::move(expression));
+	auto has_empty_name = deserializer.ReadPropertyWithExplicitDefault<bool>(102, "has_empty_name", false);
+	result.FinalizeDeserializedName(has_empty_name);
 	return result;
 }
 
