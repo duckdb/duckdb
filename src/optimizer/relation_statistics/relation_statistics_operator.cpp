@@ -287,7 +287,6 @@ static optional<RelationColumnStats> EstimateUnionColumn(LogicalSetOperation &se
                                                          idx_t column_index, ColumnBinding binding) {
 	DistinctCount total(0, DistinctCountSource::DERIVED);
 	DistinctCount current(0, DistinctCountSource::CARDINALITY);
-	reference_map_t<TableCatalogEntry, unordered_set<idx_t>> populations;
 	for (idx_t child_index = 0; child_index < children.size(); child_index++) {
 		auto &column = children[child_index].get().columns[column_index];
 		if (column.total_domain.source != DistinctCountSource::HLL &&
@@ -300,12 +299,9 @@ static optional<RelationColumnStats> EstimateUnionColumn(LogicalSetOperation &se
 		    origin->column.HasChildren() || origin->column.IsPushdownExtract()) {
 			return {};
 		}
-		if (!populations[origin->table].insert(origin->column.GetPrimaryIndex()).second) {
-			continue;
-		}
-		// Unknown overlap retains the additive estimate; a complete native population contributes once.
-		total.distinct_count += column.total_domain.distinct_count;
-		current.distinct_count += column.current_domain.distinct_count;
+		// The arms may share values. Use the largest input domain for unknown overlap.
+		total.distinct_count = MaxValue(total.distinct_count, column.total_domain.distinct_count);
+		current.distinct_count = MaxValue(current.distinct_count, column.current_domain.distinct_count);
 	}
 	return RelationColumnStats(binding, total, current, children[0].get().columns[column_index].name);
 }
