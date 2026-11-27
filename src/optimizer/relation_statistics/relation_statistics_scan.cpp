@@ -243,7 +243,7 @@ static FilterEstimate EstimateEqualityRows(CardinalityValue cardinality, Express
 	if (cardinality == 0) {
 		return {0, true};
 	}
-	if (column.total_domain.source == DistinctCountSource::CARDINALITY) {
+	if (column.total_domain.IsFallback()) {
 		return {FilterFraction(cardinality, equal ? selectivity : 1 - selectivity), true};
 	}
 	auto domain = MinValue(cardinality, column.current_domain.distinct_count);

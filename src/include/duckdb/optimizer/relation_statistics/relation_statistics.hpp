@@ -18,11 +18,16 @@
 
 namespace duckdb {
 
-enum class DistinctCountSource : uint8_t { CARDINALITY, MIN_MAX, HLL, EXACT };
+enum class DistinctCountSource : uint8_t { CARDINALITY, MIN_MAX, HLL, EXACT, DERIVED };
 
 struct DistinctCount {
 public:
 	DistinctCount(CardinalityValue distinct_count, DistinctCountSource source);
+
+public:
+	bool IsFallback() const {
+		return source == DistinctCountSource::CARDINALITY || source == DistinctCountSource::DERIVED;
+	}
 
 public:
 	CardinalityValue distinct_count;

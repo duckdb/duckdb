@@ -99,11 +99,11 @@ optional<TableColumnOrigin> GetTableColumnOrigin(LogicalOperator &op, idx_t outp
 	auto &get = op.Cast<LogicalGet>();
 	auto table = get.GetTable();
 	if (!table || !get.children.empty() || !get.scan_partition_indices.empty() ||
-	    (!allow_filtered &&
-	     (get.table_filters.HasFilters() || (get.dynamic_filters && get.dynamic_filters->HasFilters())))) {
+	    (!allow_filtered && (get.extra_info.sample_options || get.table_filters.HasFilters() ||
+	                         (get.dynamic_filters && get.dynamic_filters->HasFilters())))) {
 		return nullopt;
 	}
-	return TableColumnOrigin {*table, get.GetColumnIndex(ProjectionIndex(output_idx))};
+	return TableColumnOrigin {*table, get.GetColumnIndex(get.GetColumnBindings()[output_idx])};
 }
 
 optional<TableColumnOrigin> GetTableColumnOrigin(LogicalOperator &op, const Expression &expression,

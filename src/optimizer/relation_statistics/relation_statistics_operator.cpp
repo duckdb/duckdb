@@ -2,6 +2,8 @@
 
 #include "duckdb/common/operator/add.hpp"
 #include "duckdb/common/operator/multiply.hpp"
+#include "duckdb/common/reference_map.hpp"
+#include "duckdb/optimizer/aggregate_reuse_internal.hpp"
 #include "duckdb/optimizer/join_order/join_predicate.hpp"
 #include "duckdb/planner/operator/list.hpp"
 
@@ -95,7 +97,7 @@ static vector<SemiAntiJoinDomain> ExtractSemiAntiJoinDomains(LogicalComparisonJo
 			continue;
 		}
 		// Row-count fallbacks bound domains but do not estimate membership coverage.
-		if (total_domain->source == DistinctCountSource::CARDINALITY) {
+		if (total_domain->IsFallback()) {
 			has_residual = true;
 		}
 		domains.push_back(
@@ -280,6 +282,34 @@ static optional<RelationStats> ExtractCrossProductStats(LogicalOperator &op,
 	return ProjectChildStats(op, child_stats, cardinality, maximum);
 }
 
+static optional<RelationColumnStats> EstimateUnionColumn(LogicalSetOperation &setop,
+                                                         const vector<reference<const RelationStats>> &children,
+                                                         idx_t column_index, ColumnBinding binding) {
+	for (auto &child : children) {
+		auto source = child.get().columns[column_index].total_domain.source;
+		if (source != DistinctCountSource::HLL && source != DistinctCountSource::EXACT &&
+		    source != DistinctCountSource::DERIVED) {
+			return {};
+		}
+	}
+	DistinctCount total(0, DistinctCountSource::DERIVED);
+	DistinctCount current(0, DistinctCountSource::CARDINALITY);
+	reference_map_t<TableCatalogEntry, unordered_set<idx_t>> populations;
+	for (idx_t child_index = 0; child_index < children.size(); child_index++) {
+		auto origin = GetTableColumnOrigin(*setop.children[child_index], column_index);
+		if (origin && origin->table.get().TryGetDuckTableEntry() && origin->column.HasPrimaryIndex() &&
+		    !origin->column.HasChildren() && !origin->column.IsPushdownExtract() &&
+		    !populations[origin->table].insert(origin->column.GetPrimaryIndex()).second) {
+			continue;
+		}
+		auto &column = children[child_index].get().columns[column_index];
+		// Unknown overlap retains the additive estimate; a complete native population contributes once.
+		total.distinct_count += column.total_domain.distinct_count;
+		current.distinct_count += column.current_domain.distinct_count;
+	}
+	return RelationColumnStats(binding, total, current, children[0].get().columns[column_index].name);
+}
+
 static optional<RelationStats> ExtractSetOperationStats(LogicalSetOperation &setop,
                                                         const vector<reference<const RelationStats>> &child_stats) {
 	if (child_stats.empty()) {
@@ -321,16 +351,22 @@ static optional<RelationStats> ExtractSetOperationStats(LogicalSetOperation &set
 
 	auto bindings = setop.GetColumnBindings();
 	for (idx_t column_idx = 0; column_idx < bindings.size(); column_idx++) {
-		if (column_idx >= child_stats[0].get().columns.size()) {
-			return {};
+		for (auto &child : child_stats) {
+			if (column_idx >= child.get().columns.size()) {
+				return {};
+			}
+		}
+		if (setop.type == LogicalOperatorType::LOGICAL_UNION && child_stats.size() > 1) {
+			auto column = EstimateUnionColumn(setop, child_stats, column_idx, bindings[column_idx]);
+			if (column) {
+				result.columns.push_back(std::move(*column));
+				continue;
+			}
 		}
 		auto &first_column = child_stats[0].get().columns[column_idx];
 		auto total_domain = first_column.total_domain;
 		auto current_domain = first_column.current_domain;
 		for (idx_t child_idx = 1; child_idx < child_stats.size(); child_idx++) {
-			if (column_idx >= child_stats[child_idx].get().columns.size()) {
-				return {};
-			}
 			auto &child_column = child_stats[child_idx].get().columns[column_idx];
 			switch (setop.type) {
 			case LogicalOperatorType::LOGICAL_UNION:
