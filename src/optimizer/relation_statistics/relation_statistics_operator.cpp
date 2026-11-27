@@ -285,24 +285,24 @@ static optional<RelationStats> ExtractCrossProductStats(LogicalOperator &op,
 static optional<RelationColumnStats> EstimateUnionColumn(LogicalSetOperation &setop,
                                                          const vector<reference<const RelationStats>> &children,
                                                          idx_t column_index, ColumnBinding binding) {
-	for (auto &child : children) {
-		auto source = child.get().columns[column_index].total_domain.source;
-		if (source != DistinctCountSource::HLL && source != DistinctCountSource::EXACT &&
-		    source != DistinctCountSource::DERIVED) {
-			return {};
-		}
-	}
 	DistinctCount total(0, DistinctCountSource::DERIVED);
 	DistinctCount current(0, DistinctCountSource::CARDINALITY);
 	reference_map_t<TableCatalogEntry, unordered_set<idx_t>> populations;
 	for (idx_t child_index = 0; child_index < children.size(); child_index++) {
+		auto &column = children[child_index].get().columns[column_index];
+		if (column.total_domain.source != DistinctCountSource::HLL &&
+		    column.total_domain.source != DistinctCountSource::EXACT) {
+			return {};
+		}
 		auto origin = GetTableColumnOrigin(*setop.children[child_index], column_index);
-		if (origin && origin->table.get().TryGetDuckTableEntry() && origin->column.HasPrimaryIndex() &&
-		    !origin->column.HasChildren() && !origin->column.IsPushdownExtract() &&
-		    !populations[origin->table].insert(origin->column.GetPrimaryIndex()).second) {
+		// Filtered inputs do not describe complete populations, even when their NDV came from a native scan.
+		if (!origin || !origin->table.get().TryGetDuckTableEntry() || !origin->column.HasPrimaryIndex() ||
+		    origin->column.HasChildren() || origin->column.IsPushdownExtract()) {
+			return {};
+		}
+		if (!populations[origin->table].insert(origin->column.GetPrimaryIndex()).second) {
 			continue;
 		}
-		auto &column = children[child_index].get().columns[column_index];
 		// Unknown overlap retains the additive estimate; a complete native population contributes once.
 		total.distinct_count += column.total_domain.distinct_count;
 		current.distinct_count += column.current_domain.distinct_count;
