@@ -1,0 +1,121 @@
+# name: test/sql/index/art/scan/test_art_multi_filter_row_group_pruning.test
+# description: Rowid bounds on ART candidates preserve residual filters and transaction-local rows.
+# group: [scan]
+
+require vector_size 2048
+
+statement ok
+ATTACH '{TEST_DIR}/art_row_group_pruning.db' AS pruning (ROW_GROUP_SIZE 2048)
+
+statement ok
+SET force_compression = 'uncompressed'
+
+statement ok
+CREATE TABLE pruning.events AS
+SELECT i AS id, CASE WHEN i % 2 = 0 THEN 42 WHEN i < 2048 THEN 43 ELSE i % 41 END AS lookup_key,
+       i AS event_time, 'row-' || i AS payload, {'value': i} AS details
+FROM range(8192) r(i)
+
+statement ok
+CREATE INDEX events_lookup ON pruning.events(lookup_key)
+
+statement ok
+CHECKPOINT pruning
+
+query I
+SELECT count(DISTINCT row_group_id) FROM pragma_storage_info('pruning.events')
+----
+4
+
+# The 4096 candidates for key 42 span two fetch batches.
+statement ok
+SET index_scan_max_count = 5000
+
+statement ok
+PRAGMA verify_parallelism
+
+statement ok
+BEGIN
+
+# Skip the first local row group before scanning the matching local rows.
+statement ok
+INSERT INTO pruning.events
+SELECT 20000 + i, 42, 0, 'local-pruned', {'value': i} FROM range(2048) r(i)
+
+statement ok
+INSERT INTO pruning.events VALUES (10000, 42, 7001, 'local-match', {'value': 10000}),
+                                 (10001, 42, 0, 'local-reject', {'value': 10001}),
+                                 (10002, 43, 7002, 'local-only', {'value': 10002})
+
+foreach mode,threads SYNCHRONOUS,1 SYNCHRONOUS,4 TASK_EXECUTOR,1 TASK_EXECUTOR,4
+
+statement ok
+SET threads = {threads}
+
+statement ok
+SET debug_physical_table_scan_execution_strategy = '{mode}'
+
+# All persistent candidates satisfy this rowid bound, but no local row does.
+query II
+SELECT count(*), max(id) FROM pruning.events WHERE lookup_key = 42 AND rowid <= 8190
+----
+4096	8190
+
+# The rowid bound discards every persistent candidate.
+query I
+SELECT id FROM pruning.events WHERE lookup_key = 43 AND rowid >= 8192
+----
+10002
+
+endloop
+
+statement ok
+ROLLBACK
+
+statement ok
+PRAGMA disable_verify_parallelism
+
+statement ok
+SET debug_physical_table_scan_execution_strategy = 'SYNCHRONOUS'
+
+# Index only id so predicates on lookup_key remain residuals.
+statement ok
+CREATE TABLE pruning.sparse AS
+SELECT *, event_time::UHUGEINT AS unsigned_time, event_time * 1000 AS wide_time,
+       {'value': wide_time} AS wide_details,
+       CASE WHEN id IN (2, 6144) THEN 'a' WHEN id = 4096 THEN 'd500007' ELSE 'b' END AS code
+FROM pruning.events ORDER BY id
+
+statement ok
+CREATE INDEX sparse_id ON pruning.sparse(id)
+
+statement ok
+CHECKPOINT pruning
+
+# Recheck the index predicate (4098) and apply the reversed rowid bound (4094) and residual (4097, 4099).
+query I rowsort
+SELECT id FROM pruning.sparse
+WHERE id BETWEEN 4094 AND 4100 AND id <> 4098 AND 4096 <= rowid AND lookup_key = 42
+----
+4096
+4100
+
+# A rowid exclusion can remove a candidate inside a row group.
+query I rowsort
+SELECT id FROM pruning.sparse WHERE id BETWEEN 4095 AND 4098 AND rowid <> 4096
+----
+4095
+4097
+4098
+
+query I rowsort
+SELECT id FROM pruning.sparse WHERE id BETWEEN 4095 AND 4098 AND rowid < 4097
+----
+4095
+4096
+
+query I rowsort
+SELECT id FROM pruning.sparse WHERE id BETWEEN 4095 AND 4098 AND rowid > 4096
+----
+4097
+4098

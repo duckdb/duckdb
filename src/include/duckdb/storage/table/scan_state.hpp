@@ -242,6 +242,7 @@ private:
 class ScanFilterInfo {
 public:
 	~ScanFilterInfo();
+	void Initialize(optional_ptr<ClientContext> context, const TableScanInput &input);
 
 	const vector<ScanFilter> &GetFilterList() const {
 		return filter_list;
@@ -282,7 +283,6 @@ private:
 	bool CheckPruningFilters(optional_ptr<ClientContext> context, const RowGroup &row_group, idx_t row_start);
 	idx_t RowFilterPosition(const vector<idx_t> &column_order) const;
 	idx_t SelectFromColumns(DataChunk &result, idx_t input_count, SelectionVector &rows, idx_t count);
-	void Initialize(optional_ptr<ClientContext> context, TableScanInput &input);
 	//! Drop retained input vectors and function state before a reader returns to the pool.
 	void ReleaseInputs();
 

@@ -190,12 +190,12 @@ TableScanInput::TableScanInput(vector<StorageIndex> column_ids_p, optional_ptr<T
 	prepared_filters = std::move(result);
 }
 
-void ScanFilterInfo::Initialize(optional_ptr<ClientContext> context, TableScanInput &input) {
+void ScanFilterInfo::Initialize(optional_ptr<ClientContext> context, const TableScanInput &input) {
 	auto filters = input.filters;
 	const auto &column_ids = input.column_ids;
 	ReleaseInputs();
 	row_context = nullptr;
-	prepared_filters = std::move(input.prepared_filters);
+	prepared_filters = input.prepared_filters;
 	adaptive_filter.reset();
 	filter_list.clear();
 	column_has_filter.clear();
