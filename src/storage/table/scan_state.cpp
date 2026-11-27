@@ -2,6 +2,7 @@
 
 #include "duckdb/execution/adaptive_filter.hpp"
 #include "duckdb/execution/scan_filter_executor.hpp"
+#include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/optimizer/expression_heuristics.hpp"
@@ -9,8 +10,10 @@
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
+#include "duckdb/planner/filter/constant_filter_combiner.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/expression/expression_barrier.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/storage/table/column_data.hpp"
@@ -96,10 +99,17 @@ idx_t TableScanState::RowsScanned() const {
 	return table_state.rows_scanned + local_state.rows_scanned;
 }
 
-static void PrepareFetchFilter(ScanFilter &filter, const Expression &expr) {
+static void PrepareFetchFilter(ScanFilter &filter, const Expression &expr,
+                               vector<reference<const Expression>> &bounds) {
 	if (expr.GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
 		for (const auto &child : expr.Cast<BoundConjunctionExpression>().GetChildren()) {
-			PrepareFetchFilter(filter, *child);
+			// Only a required conjunct can reject the group on its own.
+			auto type = child->GetExpressionType();
+			if ((ConstantFilterCombiner::IsLowerBound(type) || ConstantFilterCombiner::IsUpperBound(type)) &&
+			    ExpressionFilter::TryGetColumnConstantComparison(child->Cast<BoundFunctionExpression>(), type)) {
+				bounds.emplace_back(*child);
+			}
+			PrepareFetchFilter(filter, *child, bounds);
 		}
 		return;
 	}
@@ -134,6 +144,32 @@ static void PrepareFetchFilter(ScanFilter &filter, const Expression &expr) {
 	filter.sorted_in = in;
 }
 
+static bool IsExpensiveFetchFilter(const Expression &expr) {
+	if (auto child = ExpressionFilter::GetOptionalFilterChild(expr)) {
+		return IsExpensiveFetchFilter(*child);
+	}
+	// Ten IN values or one unpriced function reach this cost. Count the whole conjunction
+	// even if one of its children is a cheap dynamic filter.
+	constexpr idx_t FETCH_SAMPLING_COST = 1000;
+	const bool comparison =
+	    BoundComparisonExpression::IsComparison(expr) || expr.GetExpressionType() == ExpressionType::COMPARE_BETWEEN;
+	const bool conjunction = expr.GetExpressionClass() == ExpressionClass::BOUND_CONJUNCTION;
+	if (!comparison && ExpressionHeuristics::Cost(expr) >= FETCH_SAMPLING_COST &&
+	    (conjunction || !ExpressionFilter::ContainsInternalFunction(expr, DynamicFilterScalarFun::NAME))) {
+		return true;
+	}
+	const bool logical = conjunction || expr.GetExpressionType() == ExpressionType::OPERATOR_NOT;
+	bool expensive = !comparison && expr.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION &&
+	                 !expr.Cast<BoundFunctionExpression>().Function().HasFilterPruneCallback();
+	ExpressionIterator::EnumerateChildren(expr, [&](const Expression &child) {
+		if (!expensive && !ExpressionFilter::IsSimpleFilterColumnRef(child) &&
+		    child.GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
+			expensive = !logical || IsExpensiveFetchFilter(child);
+		}
+	});
+	return expensive;
+}
+
 static bool CanMatchSortedIn(const BoundOperatorExpression &in, const BaseStatistics &stats) {
 	if (!stats.CanHaveNoNull()) {
 		return false;
@@ -163,7 +199,14 @@ FilterPropagateResult ScanFilter::CheckStatistics(optional_ptr<ClientContext> co
 	    !CanMatchSortedIn(*sorted_in, stats)) {
 		return FilterPropagateResult::FILTER_ALWAYS_FALSE;
 	}
-	if (!UseFetchInFilter(candidate_count)) {
+	if (fetch_filter && !fetch_filter->stats.IsActive()) {
+		for (const auto &bound : fetch_filter->bounds) {
+			const auto result = ExpressionFilter::CheckExpressionStatistics(context, bound.get(), stats);
+			if (CanPrune(result)) {
+				return result;
+			}
+		}
+	} else if (!UseFetchInFilter(candidate_count)) {
 		const auto &expr_filter = ExpressionFilter::GetExpressionFilter(filter, "ScanFilter::CheckStatistics");
 		return ExpressionFilter::CheckExpressionStatistics(context, *expr_filter.expr,
 		                                                   array_ptr<const BaseStatistics>(stats), candidate_count);
@@ -277,6 +320,7 @@ TableScanInput::TableScanInput(vector<StorageIndex> column_ids_p, optional_ptr<T
 void ScanFilterInfo::Initialize(optional_ptr<ClientContext> context, const TableScanInput &input,
                                 optional_ptr<const TableFilter> index_filter_p) {
 	index_filter = index_filter_p;
+	has_expensive_fetch_filters = false;
 	auto filters = input.filters;
 	const auto &column_ids = input.column_ids;
 	ReleaseInputs();
@@ -284,6 +328,7 @@ void ScanFilterInfo::Initialize(optional_ptr<ClientContext> context, const Table
 	prepared_filters = input.prepared_filters;
 	adaptive_filter.reset();
 	filter_list.clear();
+	pruning_filter_states.clear();
 	column_has_filter.clear();
 	base_column_has_filter.clear();
 	always_true_filters = 0;
@@ -307,7 +352,28 @@ void ScanFilterInfo::Initialize(optional_ptr<ClientContext> context, const Table
 			continue;
 		}
 		const auto &expr = *ExpressionFilter::GetExpressionFilter(entry.Filter(), "ScanFilterInfo").expr;
-		PrepareFetchFilter(filter, expr);
+		vector<reference<const Expression>> bounds;
+		PrepareFetchFilter(filter, expr, bounds);
+		// With a sorted IN lookup only the required conjuncts can be expensive.
+		if (filter.sorted_in && !filter.row_filter) {
+			continue;
+		}
+		const auto &predicate = filter.sorted_in ? *filter.row_filter : expr;
+		if ((!filter.row_filter && filter.optional_in_count > 0) || IsExpensiveFetchFilter(predicate)) {
+			filter.fetch_filter = make_uniq<FetchFilterState>();
+			has_expensive_fetch_filters |= predicate.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION;
+			filter.fetch_filter->bounds = std::move(bounds);
+		}
+	}
+	if (index_filter && prepared_filters) {
+		const auto &pruning_filters = prepared_filters->pruning_filters;
+		for (idx_t i = 0; i < pruning_filters.size(); i++) {
+			if (IsExpensiveFetchFilter(*pruning_filters[i].expression)) {
+				pruning_filter_states.resize(pruning_filters.size());
+				pruning_filter_states[i] = make_uniq<FetchFilterState>();
+				has_expensive_fetch_filters = true;
+			}
+		}
 	}
 	column_has_filter.reserve(column_ids.size());
 	for (auto col_idx : ProjectionIndex::GetIndexes(column_ids.size())) {

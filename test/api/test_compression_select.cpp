@@ -78,8 +78,8 @@ TEST_CASE("ART fetch uses the candidate row ID range for pruning", "[storage][in
 	scan.Initialize({StorageIndex(COLUMN_IDENTIFIER_ROW_ID), StorageIndex(0)}, *con.context, &filters);
 	auto &filter_info = scan.GetFilterInfo();
 	idx_t offsets[] = {42, 106, 1024};
-	REQUIRE(filter_info.PruneFetchOffsets(con.context.get(), *group, 0, {offsets, 2}) == 0);
-	REQUIRE(filter_info.PruneFetchOffsets(con.context.get(), *group, 0, {offsets, 3}) == 3);
+	REQUIRE(filter_info.PruneFetchOffsets(con.context.get(), *group, 0, {offsets, 2}, scan.GetColumnIds()) == 0);
+	REQUIRE(filter_info.PruneFetchOffsets(con.context.get(), *group, 0, {offsets, 3}, scan.GetColumnIds()) == 3);
 	con.Commit();
 }
 

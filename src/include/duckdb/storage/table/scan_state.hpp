@@ -23,6 +23,7 @@
 #include "duckdb/common/enums/scan_options.hpp"
 #include "duckdb/storage/storage_index.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
+#include "duckdb/planner/filter/table_filter_functions.hpp"
 #include "duckdb/planner/table_filter_state.hpp"
 
 namespace duckdb {
@@ -188,6 +189,21 @@ struct ColumnFetchState {
 	optional_ptr<SegmentNode<RowGroup>> row_group;
 };
 
+//! Worker-local sampling for one expensive ART pruning predicate.
+struct FetchFilterState {
+	SelectivityOptionalFilterState::SelectivityStats stats {2, 1.0f};
+	//! Direct range conjuncts can still prune while the full predicate is paused.
+	vector<reference<const Expression>> bounds;
+
+	bool TrySkip() {
+		if (stats.IsActive() || !bounds.empty()) {
+			return false;
+		}
+		stats.Update(0, 0);
+		return true;
+	}
+};
+
 struct ScanFilter {
 	ScanFilter(ClientContext &context, ProjectionIndex index, const vector<StorageIndex> &column_ids,
 	           TableFilter &filter);
@@ -201,6 +217,7 @@ struct ScanFilter {
 	idx_t optional_in_count = 0;
 	optional_ptr<const BoundOperatorExpression> sorted_in;
 	optional_ptr<const Expression> row_filter;
+	unique_ptr<FetchFilterState> fetch_filter;
 
 	FilterPropagateResult CheckStatistics(optional_ptr<ClientContext> context, const BaseStatistics &stats,
 	                                      idx_t candidate_count = 0) const;
@@ -219,6 +236,10 @@ struct ScanFilter {
 		if (sorted_in) {
 			return false;
 		}
+		if (fetch_filter && fetch_filter->TrySkip()) {
+			return true;
+		}
+		// A skipped IN list alone tells us nothing about selectivity.
 		return !row_filter && UseFetchInFilter(candidate_count);
 	}
 
@@ -281,7 +302,7 @@ public:
 	}
 	//! Compact the sorted, visible offsets in place before fetching the remaining rows.
 	idx_t PruneFetchOffsets(optional_ptr<ClientContext> context, const RowGroup &row_group, idx_t row_start,
-	                        array_ptr<idx_t> offsets);
+	                        array_ptr<idx_t> offsets, const vector<StorageIndex> &column_ids);
 
 	const vector<ScanFilter> &GetFilterList() const {
 		return filter_list;
@@ -330,8 +351,11 @@ private:
 	shared_ptr<const PreparedScanFilters> prepared_filters;
 	//! The ART lookup predicate is only rechecked after fetching.
 	optional_ptr<const TableFilter> index_filter;
+	bool has_expensive_fetch_filters = false;
 	//! Reuse storage for the statistics of one multi-column predicate at a time.
 	vector<BaseStatistics> pruning_stats;
+	//! ART workers sample each expensive multi-column predicate independently.
+	vector<unique_ptr<FetchFilterState>> pruning_filter_states;
 	//! The scan context used to create or resume the reader-local row evaluator.
 	optional_ptr<Context> row_context;
 	//! Readers own their mutable executor and selection scratch; the prepared bundle outlives both.

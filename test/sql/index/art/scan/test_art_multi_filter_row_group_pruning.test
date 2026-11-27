@@ -208,6 +208,70 @@ ORDER BY id
 
 endloop
 
+# The groups have the same lookup_key bounds, but only one candidate in the second group matches.
+query IT
+SELECT id, payload FROM pruning.sparse
+WHERE id IN (2049, 4096, 4097, 6145) AND round(lookup_key / 2, 1) = 21
+----
+4096	row-4096
+
+# With pruning paused, the expression returns NULL for 4138 and false for 6186.
+query IT
+SELECT id, payload FROM pruning.sparse
+WHERE id IN (42, 2090, 4138, 6186) AND NULLIF(round(details.value / 2, 1), 2069) < 3000
+ORDER BY id
+----
+42	row-42
+2090	row-2090
+
+# While NOT IN pruning is paused, the range must keep the third group. Only 4999 survives both filters there.
+foreach col event_time rowid
+
+query I
+SELECT id FROM pruning.sparse
+WHERE id IN (42, 2090, 4138, 4999, 5000, 6186) AND {col} < 5000
+  AND {col} NOT IN (1, 3, 5, 7, 9, 11, 13, 15, 17, 4138)
+ORDER BY id
+----
+42
+2090
+4999
+
+endloop
+
+# With the function check paused, the sorted IN list must keep the third group and can rule out the fourth.
+query I
+SELECT id FROM pruning.sparse
+WHERE id IN (42, 2090, 4138, 6186) AND round(event_time / 2, 1) <> 0.5
+  AND event_time IN (0, 42, 2090, 4138, 9000)
+ORDER BY id
+----
+42
+2090
+4138
+
+# A range inside OR cannot independently rule out the last group.
+query I
+SELECT id FROM pruning.sparse
+WHERE id IN (42, 2090, 4138, 6186)
+  AND ((event_time < 4096 AND event_time NOT IN (1, 3, 5, 7, 9, 11, 13, 15, 17, 19)) OR event_time = 6186)
+ORDER BY id
+----
+42
+2090
+6186
+
+# A computed multi-column filter still rejects the last candidate after its statistics checks pause.
+query IT
+SELECT id, payload FROM pruning.sparse
+WHERE id IN (42, 2090, 4138, 6186)
+  AND round(event_time / 100, 1) < lookup_key AND lookup_key <= event_time
+ORDER BY id
+----
+42	row-42
+2090	row-2090
+4138	row-4138
+
 # The updates widen the time bounds of group 0 and the string bounds of group 1 independently.
 statement ok
 CREATE VIEW pruning.matches AS

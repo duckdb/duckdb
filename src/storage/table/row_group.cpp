@@ -20,6 +20,7 @@
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/table_filter.hpp"
+#include "duckdb/storage/buffer/block_handle.hpp"
 #include "duckdb/storage/checkpoint/table_data_writer.hpp"
 #include "duckdb/storage/metadata/metadata_reader.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
@@ -27,6 +28,7 @@
 #include "duckdb/storage/table/append_state.hpp"
 #include "duckdb/storage/table/column_checkpoint_state.hpp"
 #include "duckdb/storage/table/column_data.hpp"
+#include "duckdb/storage/table/column_segment.hpp"
 #include "duckdb/storage/table/row_version_manager.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
 #include "duckdb/storage/table_storage_info.hpp"
@@ -762,7 +764,12 @@ bool ScanFilterInfo::CheckPruningFilters(optional_ptr<ClientContext> context, co
                                          idx_t row_start, optional<array_ptr<const idx_t>> offsets) {
 	const auto &filters = GetPruningFilters();
 	const auto candidate_count = offsets ? offsets->size() : 0;
-	for (const auto &filter : filters) {
+	for (idx_t i = 0; i < filters.size(); i++) {
+		optional_ptr<FetchFilterState> state = pruning_filter_states.empty() ? nullptr : pruning_filter_states[i].get();
+		if (state && (!context || state->TrySkip())) {
+			continue;
+		}
+		const auto &filter = filters[i];
 		pruning_stats.clear();
 		pruning_stats.reserve(filter.column_ids.size());
 		for (const auto &storage_index : filter.column_ids) {
@@ -789,7 +796,34 @@ bool ScanFilterInfo::CheckPruningFilters(optional_ptr<ClientContext> context, co
 		}
 		const auto result = ExpressionFilter::CheckExpressionStatistics(
 		    context, *filter.expression, {pruning_stats.data(), pruning_stats.size()}, candidate_count);
-		if (ScanFilter::CanPrune(result)) {
+		const bool prune = ScanFilter::CanPrune(result);
+		if (state) {
+			state->stats.Update(prune ? 0 : candidate_count, candidate_count);
+		}
+		if (prune) {
+			return false;
+		}
+	}
+	return true;
+}
+
+bool RowGroup::FetchBlocksLoaded(const vector<StorageIndex> &column_ids, idx_t first, idx_t last) const {
+	for (const auto &index : column_ids) {
+		if (index.IsRowIdColumn()) {
+			continue;
+		}
+		if (index.IsRowNumberColumn() || !ColumnIsLoaded(index.GetPrimaryIndex())) {
+			return false;
+		}
+		auto &segments = GetColumn(index).GetSegmentTree();
+		auto lock = segments.Lock();
+		idx_t segment_index;
+		if (!segments.TryGetSegmentIndex(lock, first, segment_index)) {
+			return false;
+		}
+		auto segment = segments.GetSegmentByIndex(lock, UnsafeNumericCast<int64_t>(segment_index));
+		auto &block = segment->GetNode().GetBlockHandle();
+		if (last >= segment->GetRowEnd() || (block && block->GetMemory().IsUnloaded())) {
 			return false;
 		}
 	}
@@ -797,8 +831,14 @@ bool ScanFilterInfo::CheckPruningFilters(optional_ptr<ClientContext> context, co
 }
 
 idx_t ScanFilterInfo::PruneFetchOffsets(optional_ptr<ClientContext> context, const RowGroup &row_group, idx_t row_start,
-                                        array_ptr<idx_t> offsets) {
+                                        array_ptr<idx_t> offsets, const vector<StorageIndex> &column_ids) {
 	D_ASSERT(!offsets.empty());
+	// For a few cached rows, use context-free zonemaps instead of evaluating functions at their bounds.
+	constexpr idx_t MAX_CACHED_FETCH_ROWS = 32;
+	if (has_expensive_fetch_filters && offsets.size() <= MAX_CACHED_FETCH_ROWS &&
+	    row_group.FetchBlocksLoaded(column_ids, offsets[0], offsets[offsets.size() - 1])) {
+		context = nullptr;
+	}
 	for (const auto &filter : filter_list) {
 		const auto before = offsets.size();
 		if (&filter.filter == index_filter.get() || filter.IsAlwaysTrue() || filter.TrySkipFetchCheck(before)) {
@@ -812,6 +852,10 @@ idx_t ScanFilterInfo::PruneFetchOffsets(optional_ptr<ClientContext> context, con
 			}
 		} else {
 			offsets = row_group.GetRawColumnData(index).PruneFetchOffsets(context, filter, offsets);
+		}
+		// A context-free check cannot measure the selectivity of the full predicate.
+		if (filter.fetch_filter && context) {
+			filter.fetch_filter->stats.Update(offsets.size(), before);
 		}
 		if (offsets.empty()) {
 			return 0;

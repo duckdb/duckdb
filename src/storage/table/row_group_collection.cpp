@@ -670,8 +670,9 @@ void RowGroupCollection::Fetch(TransactionData transaction, DataChunk &result, c
 						offsets[i] = offsets[filter_sel.get_index(i)];
 					}
 				}
-				visible_count = state.pruning_filters->PruneFetchOffsets(
-				    state.context.get().TryGetClientContext(), current_row_group, row_start, {offsets, visible_count});
+				visible_count = state.pruning_filters->PruneFetchOffsets(state.context.get().TryGetClientContext(),
+				                                                         current_row_group, row_start,
+				                                                         {offsets, visible_count}, column_ids);
 			} else if (visible_count != run_count) {
 				sel_for_fetch = filter_sel;
 			}
