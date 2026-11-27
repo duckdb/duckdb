@@ -1315,6 +1315,17 @@ optional<RelationColumnStats> CardinalityEstimator::ColumnProjection::ProjectCol
 	return result;
 }
 
+bool CardinalityEstimator::IsNullExtended(JoinRelationSet &set, ColumnBinding binding) const {
+	for (auto &boundary : state->boundaries) {
+		auto &op = boundary.op.get();
+		if (op.type == JoinOrderOperatorType::LEFT && ContainsBinding(op.right_relations, binding) &&
+		    JoinRelationSet::IsSubset(set, boundary.scope)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 optional<RelationStats> CardinalityEstimator::ColumnProjection::ProjectStats(const vector<ColumnBinding> &bindings) {
 	RelationStats result;
 	result.cardinality = estimator.EstimateCardinality(set);
@@ -1329,6 +1340,16 @@ optional<RelationStats> CardinalityEstimator::ColumnProjection::ProjectStats(con
 			return {};
 		}
 		result.columns.push_back(*column);
+		// list totals scale with the duplication of their leaf rows, the MARK slot carries none
+		auto &leaf = estimator.state->leaves[binding.table_index.index];
+		auto column_index = binding.column_index.GetIndex();
+		if (column_index >= leaf.columns.size() || !leaf.columns[column_index].list_stats ||
+		    estimator.IsNullExtended(set, binding)) {
+			// null extension grows the output through rows that hold no lists: keep the leaf totals
+			continue;
+		}
+		result.columns.back().list_stats = RelationStatisticsHelper::ScaleListStats(
+		    leaf.columns[column_index].list_stats, leaf.cardinality, result.cardinality);
 	}
 	result.stats_initialized = true;
 	result.Verify(bindings);

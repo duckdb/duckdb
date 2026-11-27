@@ -580,6 +580,10 @@ bool RelationManager::AddRelationWithChildren(JoinOrderOptimizer &optimizer, Log
 		stats_complete = false;
 		return false;
 	}
+	if (op.type == LogicalOperatorType::LOGICAL_UNNEST) {
+		// a LogicalGet keeps its own source estimate, which can be better than the child cardinality
+		op.SetEstimatedCardinality(operator_stats->GetCardinalityForPlan());
+	}
 	return AddRelation(input_op, parent, *operator_stats);
 }
 
@@ -817,7 +821,7 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 		OptimizeChild(child_optimizer, *op, 0, &child_stats);
 		auto &proj = op->Cast<LogicalProjection>();
 		// Projection can create columns so we need to add them here
-		auto proj_stats = RelationStatisticsHelper::ExtractProjectionStats(proj, child_stats);
+		auto proj_stats = RelationStatisticsHelper::ExtractProjectionStats(proj, child_stats, context);
 		if (!proj_stats) {
 			stats_complete = false;
 			return false;
