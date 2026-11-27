@@ -1,0 +1,257 @@
+# name: test/sql/index/art/scan/test_art_multi_filter_row_group_pruning.test
+# description: Row-group pruning before ART Fetch preserves residuals, local rows and snapshots.
+# group: [scan]
+
+require vector_size 2048
+
+statement ok
+ATTACH '{TEST_DIR}/art_row_group_pruning.db' AS pruning (ROW_GROUP_SIZE 2048)
+
+statement ok
+SET force_compression = 'uncompressed'
+
+statement ok
+CREATE TABLE pruning.events AS
+SELECT i AS id, CASE WHEN i % 2 = 0 THEN 42 WHEN i < 2048 THEN 43 ELSE i % 41 END AS lookup_key,
+       i AS event_time, 'row-' || i AS payload, {'value': i} AS details
+FROM range(8192) r(i)
+
+statement ok
+CREATE INDEX events_lookup ON pruning.events(lookup_key)
+
+statement ok
+CHECKPOINT pruning
+
+query I
+SELECT count(DISTINCT row_group_id) FROM pragma_storage_info('pruning.events')
+----
+4
+
+# Raise only the candidate cap to exercise multiple fetched batches with ordinary codecs.
+statement ok
+SET index_scan_percentage = 0
+
+statement ok
+SET index_scan_max_count = 5000
+
+statement ok
+PRAGMA verify_parallelism
+
+foreach mode SYNCHRONOUS TASK_EXECUTOR
+
+statement ok
+SET debug_physical_table_scan_execution_strategy = '{mode}'
+
+foreach threads 1 4
+
+statement ok
+SET threads = {threads}
+
+query II
+EXPLAIN ANALYZE SELECT payload FROM pruning.events WHERE lookup_key = 42 AND event_time >= 6144 AND event_time < 8192
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+# Candidates in the early row groups are pruned, but later candidates must still produce output.
+query III
+SELECT count(*), min(id), max(id) FROM pruning.events
+WHERE lookup_key = 42 AND event_time >= 6144 AND event_time < 8192
+----
+1024	6144	8190
+
+# No candidate row group overlaps the range, although the range overlaps the table's statistics.
+query I
+SELECT count(*) FROM pruning.events WHERE lookup_key = 43 AND event_time >= 6144 AND event_time < 8192
+----
+0
+
+# Rowid and a nested projection survive the boundary and final residual filtering.
+query IITI rowsort
+SELECT rowid, id, payload, details.value FROM pruning.events
+WHERE lookup_key = 42 AND event_time >= 6144 AND event_time < 6148
+----
+6144	6144	row-6144	6144
+6146	6146	row-6146	6146
+
+query T rowsort
+SELECT payload FROM pruning.events WHERE lookup_key = 42 AND rowid >= 6144 AND rowid < 6148
+----
+row-6144
+row-6146
+
+query T rowsort
+SELECT payload FROM pruning.events WHERE lookup_key = 42 AND details.value >= 6144 AND details.value < 6148
+----
+row-6144
+row-6146
+
+query I
+SELECT count(*) FROM pruning.events WHERE lookup_key = 42 AND event_time >= 0
+----
+4096
+
+endloop
+
+endloop
+
+statement ok
+PRAGMA disable_verify_parallelism
+
+statement ok
+SET debug_physical_table_scan_execution_strategy = 'SYNCHRONOUS'
+
+# Keep a prefix and suffix around a rejected row group in a single candidate batch.
+statement ok
+CREATE TABLE pruning.sparse AS SELECT * FROM pruning.events ORDER BY id
+
+statement ok
+CREATE INDEX sparse_id ON pruning.sparse(id)
+
+statement ok
+CHECKPOINT pruning
+
+foreach mode SYNCHRONOUS TASK_EXECUTOR
+
+statement ok
+SET debug_physical_table_scan_execution_strategy = '{mode}'
+
+query I rowsort
+SELECT id FROM pruning.sparse
+WHERE id IN (0, 2, 4096, 4098, 6144, 6146) AND (event_time < 2048 OR event_time >= 6144)
+----
+0
+2
+6144
+6146
+
+endloop
+
+statement ok
+SET debug_physical_table_scan_execution_strategy = 'SYNCHRONOUS'
+
+statement ok
+BEGIN
+
+# Skip the first local row group before scanning the matching local rows.
+statement ok
+INSERT INTO pruning.events
+SELECT 20000 + i, 42, 0, 'local-pruned', {'value': i} FROM range(2048) r(i)
+
+statement ok
+INSERT INTO pruning.events VALUES (10000, 42, 7001, 'local-match', {'value': 10000}),
+                                 (10001, 42, 0, 'local-reject', {'value': 10001}),
+                                 (10002, 43, 7002, 'local-only', {'value': 10002})
+
+# Make the worker that checked the last persistent row group scan the local rows.
+statement ok
+SET threads = 1
+
+foreach mode SYNCHRONOUS TASK_EXECUTOR
+
+statement ok
+SET debug_physical_table_scan_execution_strategy = '{mode}'
+
+# The last persistent row group makes the time range always true, but local rows still need it.
+query II
+EXPLAIN ANALYZE SELECT id FROM pruning.events WHERE lookup_key = 42 AND event_time >= 6144 AND event_time < 8192
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query III
+SELECT count(*), count(*) FILTER (WHERE id >= 8192), max(id) FROM pruning.events
+WHERE lookup_key = 42 AND event_time >= 6144 AND event_time < 8192
+----
+1025	1	10000
+
+# Pruning every persistent candidate must not suppress a matching transaction-local row.
+query I
+SELECT id FROM pruning.events WHERE lookup_key = 43 AND event_time >= 6144 AND event_time < 8192
+----
+10002
+
+endloop
+
+statement ok
+ROLLBACK
+
+statement ok
+SET debug_physical_table_scan_execution_strategy = 'SYNCHRONOUS'
+
+statement ok reader
+SET index_scan_percentage = 0
+
+statement ok reader
+SET index_scan_max_count = 5000
+
+statement ok reader
+BEGIN
+
+query II reader
+EXPLAIN ANALYZE SELECT id FROM pruning.events WHERE lookup_key = 42 AND event_time >= 6144 AND event_time < 8192
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query I reader
+SELECT count(*) FROM pruning.events WHERE lookup_key = 42 AND event_time >= 6144 AND event_time < 8192
+----
+1024
+
+statement ok
+BEGIN
+
+# Widening the first row group's statistics must make the newly matching row reachable.
+statement ok
+UPDATE pruning.events SET event_time = 7003 WHERE id = 0
+
+statement ok
+DELETE FROM pruning.events WHERE id = 6144
+
+statement ok
+COMMIT
+
+# The old snapshot still sees the old residual value and the deleted row.
+query III reader
+SELECT count(*), min(id), max(id) FROM pruning.events
+WHERE lookup_key = 42 AND event_time >= 6144 AND event_time < 8192
+----
+1024	6144	8190
+
+query III
+SELECT count(*), min(id), max(id) FROM pruning.events
+WHERE lookup_key = 42 AND event_time >= 6144 AND event_time < 8192
+----
+1024	0	8190
+
+statement ok reader
+ROLLBACK
+
+statement ok
+CHECKPOINT pruning
+
+query III
+SELECT count(*), min(id), max(id) FROM pruning.events
+WHERE lookup_key = 42 AND event_time >= 6144 AND event_time < 8192
+----
+1024	0	8190
+
+restart
+
+statement ok
+ATTACH '{TEST_DIR}/art_row_group_pruning.db' AS pruning (ROW_GROUP_SIZE 2048)
+
+statement ok
+SET index_scan_percentage = 0
+
+statement ok
+SET index_scan_max_count = 5000
+
+query II
+EXPLAIN ANALYZE SELECT id FROM pruning.events WHERE lookup_key = 42 AND event_time >= 6144 AND event_time < 8192
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query III
+SELECT count(*), min(id), max(id) FROM pruning.events
+WHERE lookup_key = 42 AND event_time >= 6144 AND event_time < 8192
+----
+1024	0	8190

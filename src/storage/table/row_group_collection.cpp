@@ -2,6 +2,7 @@
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/transaction/commit_state.hpp"
 
+#include "duckdb/common/array_ptr.hpp"
 #include "duckdb/common/serializer/binary_deserializer.hpp"
 #include "duckdb/common/thread.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
@@ -18,6 +19,7 @@
 #include "duckdb/storage/metadata/metadata_reader.hpp"
 #include "duckdb/storage/table/append_state.hpp"
 #include "duckdb/storage/table/column_checkpoint_state.hpp"
+#include "duckdb/storage/table/column_data.hpp"
 #include "duckdb/storage/table/data_table_info.hpp"
 #include "duckdb/storage/table/persistent_table_data.hpp"
 #include "duckdb/storage/table/row_group_segment_tree.hpp"
@@ -326,11 +328,25 @@ void RowGroupCollection::Verify() {
 void RowGroupCollection::InitializeScan(Context &context, CollectionScanState &state,
                                         const vector<StorageIndex> &column_ids,
                                         optional_ptr<TableFilterSet> table_filters) {
+	InitializeScanState(context, state);
+	InitializeFirstRowGroup(state);
+}
+
+void RowGroupCollection::InitializeScanState(Context &context, CollectionScanState &state) {
 	state.row_groups = GetRowGroups();
-	auto row_group = state.GetRootSegment();
 	state.max_row = state.row_groups->GetBaseRowId() + next_row_id.load();
 	state.Initialize(context, GetTypes());
-	while (row_group && !row_group->GetNode().InitializeScan(state, *row_group)) {
+}
+
+void RowGroupCollection::InitializeFirstRowGroup(CollectionScanState &state) {
+	if (!state.row_groups) {
+		return;
+	}
+	auto row_group = state.GetRootSegment();
+	while (row_group && row_group->GetRowStart() < state.max_row) {
+		if (row_group->GetNode().InitializeScan(state, *row_group)) {
+			return;
+		}
 		row_group = state.GetNextRowGroup(*row_group);
 	}
 }
@@ -600,8 +616,28 @@ RowGroupIterationHelper RowGroupCollection::Chunks(DuckTransaction &transaction,
 //===--------------------------------------------------------------------===//
 // Fetch
 //===--------------------------------------------------------------------===//
+static idx_t PruneRowGroupFetchOffsets(RowGroup &row_group, idx_t row_start, optional_ptr<ClientContext> context,
+                                       ScanFilterInfo &filters, array_ptr<idx_t> offsets) {
+	if (!row_group.CheckZonemap(context, filters, row_start)) {
+		return 0;
+	}
+	for (const auto &filter : filters.GetFilterList()) {
+		const auto &index = filter.table_column_index;
+		if (IsVirtualColumn(index.GetPrimaryIndex())) {
+			continue;
+		}
+		auto &column = row_group.GetRawColumnData(index);
+		offsets = column.PruneFetchOffsets(context, filter, offsets);
+		if (offsets.empty()) {
+			break;
+		}
+	}
+	return offsets.size();
+}
+
 void RowGroupCollection::Fetch(TransactionData transaction, DataChunk &result, const vector<StorageIndex> &column_ids,
-                               const Vector &row_identifiers, idx_t fetch_count, ColumnFetchState &state) {
+                               const Vector &row_identifiers, idx_t fetch_count, ColumnFetchState &state,
+                               optional_ptr<ScanFilterInfo> pruning_filters) {
 	if (fetch_count == 0) {
 		result.SetChildCardinality(0);
 		return;
@@ -651,7 +687,13 @@ void RowGroupCollection::Fetch(TransactionData transaction, DataChunk &result, c
 			offsets[pos - run_start] = rid - row_start;
 			pos++;
 		}
-		const idx_t run_count = pos - run_start;
+		idx_t run_count = pos - run_start;
+
+		if (pruning_filters) {
+			const auto context = state.context.get().TryGetClientContext();
+			run_count = PruneRowGroupFetchOffsets(current_row_group, row_start, context, *pruning_filters,
+			                                      array_ptr<idx_t>(offsets, run_count));
+		}
 
 		// 3. bulk visibility check for the whole run.
 		idx_t visible_count = 0;

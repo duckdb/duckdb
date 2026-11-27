@@ -98,15 +98,6 @@ LocalTableStorage::LocalTableStorage(ClientContext &context, DataTable &new_dt, 
 LocalTableStorage::~LocalTableStorage() {
 }
 
-void LocalTableStorage::InitializeScan(Context &scan_context, CollectionScanState &state,
-                                       optional_ptr<TableFilterSet> table_filters) {
-	auto &collection = *row_groups->collection;
-	if (collection.GetTotalRows() == 0) {
-		throw InternalException("No rows in LocalTableStorage row group for scan");
-	}
-	collection.InitializeScan(scan_context, state, state.GetColumnIds(), table_filters.get());
-}
-
 idx_t LocalTableStorage::EstimatedSize() const {
 	// count the appended rows
 	auto &collection = *row_groups->collection;
@@ -467,18 +458,24 @@ LocalStorage &LocalStorage::Get(ClientContext &context, Catalog &catalog) {
 }
 
 void LocalStorage::InitializeScan(Context &context, DataTable &table, CollectionScanState &state,
-                                  optional_ptr<TableFilterSet> table_filters) {
+                                  optional_ptr<TableFilterSet>) {
+	InitializeScanState(context, table, state);
+	RowGroupCollection::InitializeFirstRowGroup(state);
+}
+
+void LocalStorage::InitializeScanState(Context &context, DataTable &table, CollectionScanState &state) {
 	auto storage = table_manager.GetStorage(table);
 	if (storage == nullptr) {
 		return;
 	}
 	state.local_storage = storage;
 	auto row_groups_lock = storage->LockShared();
-	if (storage->GetCollection().GetTotalRows() == 0) {
+	auto &collection = storage->GetCollection();
+	if (collection.GetTotalRows() == 0) {
 		return;
 	}
 	state.local_row_groups_lock = std::move(row_groups_lock);
-	storage->InitializeScan(context, state, table_filters);
+	collection.InitializeScanState(context, state);
 }
 
 void LocalStorage::Scan(CollectionScanState &state, const vector<StorageIndex> &, DataChunk &result) {

@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/array_ptr.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
 #include "duckdb/storage/data_pointer.hpp"
 #include "duckdb/storage/table/persistent_table_data.hpp"
@@ -93,6 +94,9 @@ public:
 	//! does, so that the prefetch of a scan can leave out the vectors the filter rejects
 	virtual FilterPropagateResult CheckZonemapAt(ColumnScanState &state, const ScanFilter &filter, idx_t row,
 	                                             optional_idx &checked_end);
+	//! Compacts the fetch offsets in place, retaining those whose segments can match the filter.
+	array_ptr<idx_t> PruneFetchOffsets(optional_ptr<ClientContext> context, const ScanFilter &filter,
+	                                   array_ptr<idx_t> offsets);
 
 	BlockManager &GetBlockManager() const {
 		return block_manager;
@@ -278,11 +282,13 @@ protected:
 	static bool IsDirectNullCheckFilter(const TableFilter &filter);
 	//! Checks the filter against the statistics of one segment and of the updates of the column
 	FilterPropagateResult CheckSegmentStatistics(optional_ptr<ClientContext> context,
-	                                             SegmentNode<ColumnSegment> &segment, ExpressionFilter &expr_filter);
+	                                             SegmentNode<ColumnSegment> &segment,
+	                                             const ExpressionFilter &expr_filter);
 	FilterPropagateResult CheckValidityZonemap(ColumnScanState &state, const ScanFilter &filter,
 	                                           optional_idx &checked_end, ColumnData &validity_column);
 
 private:
+	optional_ptr<const ExpressionFilter> GetSegmentZonemapFilter(const ScanFilter &filter) const;
 	void UpdateCompressionFunction(SegmentLock &l, const CompressionFunction &function);
 
 protected:

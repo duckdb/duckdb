@@ -1,0 +1,87 @@
+# name: test/sql/index/art/scan/test_art_multi_filter_segment_pruning.test
+# description: Prune ART candidates by column-segment zonemaps
+# group: [scan]
+
+require vector_size 2048
+
+statement ok
+ATTACH '{TEST_DIR}/art_segment_pruning.db' AS segment (ROW_GROUP_SIZE 32768, BLOCK_SIZE 16384)
+
+statement ok
+SET force_compression = 'uncompressed'
+
+statement ok
+CREATE TABLE segment.events AS
+SELECT i AS id, i % 64 AS lookup_key, i AS ts, md5(i::VARCHAR) AS payload
+FROM range(32768) t(i)
+
+statement ok
+CREATE INDEX events_lookup ON segment.events(lookup_key)
+
+statement ok
+CHECKPOINT segment
+
+query III
+SELECT count(DISTINCT row_group_id), count(*) > 1,
+       count(*) FILTER (WHERE stats.max::BIGINT < 30720) > 0
+FROM pragma_storage_info('segment.events')
+WHERE column_name = 'ts' AND segment_type = 'BIGINT'
+----
+1	true	true
+
+query II
+EXPLAIN ANALYZE SELECT payload FROM segment.events WHERE lookup_key = 42 AND ts >= 30720
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query III
+SELECT count(*), min(id), max(id) FROM segment.events WHERE lookup_key = 42 AND ts >= 30720
+----
+32	30762	32746
+
+# Keep candidates on both sides of rejected segments in one fetch batch.
+query III
+SELECT count(*), min(id), max(id) FROM segment.events
+WHERE lookup_key = 42 AND (ts < 2048 OR ts >= 30720)
+----
+64	42	32746
+
+# Intersect the offsets retained by two segment filters.
+query III
+SELECT count(*), min(id), max(id) FROM segment.events
+WHERE lookup_key = 42 AND id >= 4096 AND ts < 8192
+----
+64	4138	8170
+
+statement ok reader
+BEGIN
+
+query I reader
+SELECT count(*) FROM segment.events WHERE lookup_key = 42 AND ts >= 30720
+----
+32
+
+# An update can make an otherwise rejected segment contain a match.
+statement ok
+UPDATE segment.events SET ts = 30720 WHERE id = 42
+
+query III reader
+SELECT count(*), min(id), max(id) FROM segment.events WHERE lookup_key = 42 AND ts >= 30720
+----
+32	30762	32746
+
+query III
+SELECT count(*), min(id), max(id) FROM segment.events WHERE lookup_key = 42 AND ts >= 30720
+----
+33	42	32746
+
+statement ok reader
+ROLLBACK
+
+statement ok
+CHECKPOINT segment
+
+query III
+SELECT count(*), min(id), max(id) FROM segment.events WHERE lookup_key = 42 AND ts >= 30720
+----
+33	42	32746
