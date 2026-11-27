@@ -37,6 +37,9 @@ PRAGMA force_checkpoint;
 statement ok
 CHECKPOINT;
 
+statement ok
+SET GLOBAL debug_force_checkpoint = false;
+
 query I
 SELECT total_blocks <= 2 FROM pragma_database_size();
 ----
