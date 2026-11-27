@@ -82,11 +82,12 @@ public:
 	                                                       array_ptr<const BaseStatistics> input_stats);
 	static FilterPropagateResult CheckExpressionStatistics(optional_ptr<ClientContext> context_p,
 	                                                       const Expression &expr,
-	                                                       array_ptr<const BaseStatistics> input_stats);
+	                                                       array_ptr<const BaseStatistics> input_stats,
+	                                                       idx_t candidate_count = 0);
 	//! Borrow statistics derived for function arguments; null entries denote unknown statistics.
 	static FilterPropagateResult
 	CheckExpressionStatistics(optional_ptr<ClientContext> context_p, const Expression &expr,
-	                          const vector<optional_ptr<const BaseStatistics>> &input_stats);
+	                          const vector<optional_ptr<const BaseStatistics>> &input_stats, idx_t candidate_count = 0);
 	//! Prove row truth without treating optional pruning hints as required predicates.
 	static FilterPropagateResult CheckRowStatistics(optional_ptr<ClientContext> context, const Expression &expression,
 	                                                const BaseStatistics &stats);

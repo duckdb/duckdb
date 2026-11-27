@@ -82,7 +82,8 @@ FilterPropagateResult OptionalFilterScalarFun::FilterPrune(const FunctionStatist
 	if (!data.child_filter_expr) {
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 	}
-	return ExpressionFilter::CheckExpressionStatistics(input.context, *data.child_filter_expr, input.child_stats);
+	return ExpressionFilter::CheckExpressionStatistics(input.context, *data.child_filter_expr, input.child_stats,
+	                                                   input.candidate_count);
 }
 
 string OptionalFilterScalarFun::ToString(const string &child_filter_string) {

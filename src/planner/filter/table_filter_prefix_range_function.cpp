@@ -386,11 +386,15 @@ public:
 		return found_count;
 	}
 
-	FilterPropagateResult LookupRange(U lower_bound, U upper_bound) const {
+	FilterPropagateResult LookupRange(U lower_bound, U upper_bound, idx_t max_words) const {
 		const U lb_y = lower_bound - min;
 		const U ub_y = upper_bound - min;
 		const auto lb_bit_idx = UnsafeNumericCast<idx_t>(lb_y >> shift);
 		const auto ub_bit_idx = UnsafeNumericCast<idx_t>(ub_y >> shift);
+		// Only a bitmap without a summary needs to scan the full range of words.
+		if (!summary_word_count && (ub_bit_idx >> WORD_SHIFT) - (lb_bit_idx >> WORD_SHIFT) >= max_words) {
+			return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+		}
 		// TODO: Use the number of set bits in the range to decide whether to filter individual rows.
 		return AnyKeyInRange(lb_bit_idx, ub_bit_idx) ? FilterPropagateResult::NO_PRUNING_POSSIBLE
 		                                             : FilterPropagateResult::FILTER_ALWAYS_FALSE;
@@ -583,7 +587,8 @@ public:
 		return bitmap.template LookupKeys<T, NumericConverter<T>>(keys, sel, result_sel, count);
 	}
 
-	FilterPropagateResult LookupRange(const Value &lower_bound, const Value &upper_bound) const override {
+	FilterPropagateResult LookupRange(const Value &lower_bound, const Value &upper_bound,
+	                                  idx_t max_words) const override {
 		const auto lb = lower_bound.GetValueUnsafe<T>();
 		const auto ub = upper_bound.GetValueUnsafe<T>();
 
@@ -598,7 +603,7 @@ public:
 
 		const auto adjusted_lb = NumericConverter<T>::Convert(MaxValue<T>(lb, bitmap_min));
 		const auto adjusted_ub = NumericConverter<T>::Convert(MinValue<T>(ub, bitmap_max));
-		return bitmap.LookupRange(adjusted_lb, adjusted_ub);
+		return bitmap.LookupRange(adjusted_lb, adjusted_ub, max_words);
 	}
 
 	bool IsInitialized() const override {
@@ -663,7 +668,8 @@ public:
 		return bitmap.template LookupKeys<string_t, StringPrefixConverter>(keys, sel, result_sel, count);
 	}
 
-	FilterPropagateResult LookupRange(const Value &lower_bound, const Value &upper_bound) const override {
+	FilterPropagateResult LookupRange(const Value &lower_bound, const Value &upper_bound,
+	                                  idx_t max_words) const override {
 		auto lower_bound_comparable = StringMinComparable(lower_bound);
 		auto upper_bound_comparable = StringMaxComparable(upper_bound);
 		if (lower_bound_comparable > upper_bound_comparable) {
@@ -678,7 +684,7 @@ public:
 
 		lower_bound_comparable = MaxValue<uint32_t>(lower_bound_comparable, bitmap_min);
 		upper_bound_comparable = MinValue<uint32_t>(upper_bound_comparable, bitmap_max);
-		return bitmap.LookupRange(lower_bound_comparable, upper_bound_comparable);
+		return bitmap.LookupRange(lower_bound_comparable, upper_bound_comparable, max_words);
 	}
 
 	bool IsInitialized() const override {
@@ -951,6 +957,12 @@ FilterPropagateResult PrefixRangeScalarFun::FilterPrune(const FunctionStatistics
 	if (!stats.CanHaveNoNull()) {
 		return null_result;
 	}
+	// Fetching a few candidates can be cheaper than scanning a wide, sparse bitmap.
+	constexpr idx_t MIN_FETCH_PRF_WORDS = 4096;
+	constexpr idx_t PRF_WORDS_PER_CANDIDATE = 128;
+	const auto max_words = input.candidate_count
+	                           ? MaxValue(MIN_FETCH_PRF_WORDS, PRF_WORDS_PER_CANDIDATE * input.candidate_count)
+	                           : NumericLimits<idx_t>::Maximum();
 	FilterPropagateResult range_result;
 	switch (stats.GetStatsType()) {
 	case StatisticsType::NUMERIC_STATS: {
@@ -962,7 +974,7 @@ FilterPropagateResult PrefixRangeScalarFun::FilterPrune(const FunctionStatistics
 		if (min > max) {
 			return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 		}
-		range_result = data.filter->LookupRange(min, max);
+		range_result = data.filter->LookupRange(min, max, max_words);
 		break;
 	}
 	case StatisticsType::STRING_STATS: {
@@ -972,7 +984,7 @@ FilterPropagateResult PrefixRangeScalarFun::FilterPrune(const FunctionStatistics
 		// String stats may contain raw parquet bytes that are not valid UTF-8. Reconstruct them as BLOBs so the
 		// prefix-range comparable logic can inspect the raw bytes without value-construction validation.
 		range_result = data.filter->LookupRange(Value::BLOB_RAW(StringStats::Min(stats)),
-		                                        Value::BLOB_RAW(StringStats::Max(stats)));
+		                                        Value::BLOB_RAW(StringStats::Max(stats)), max_words);
 		break;
 	}
 	default:
