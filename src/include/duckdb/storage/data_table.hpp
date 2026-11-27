@@ -34,6 +34,7 @@ class IndexEntry;
 class OptimisticDataWriter;
 class RowGroup;
 class RowGroupCollection;
+class ScanFilterInfo;
 class Serializer;
 class StorageManager;
 class TableCatalogEntry;
@@ -121,7 +122,8 @@ public:
 
 	//! Fetch data from the specific row identifiers from the base table
 	void Fetch(DuckTransaction &transaction, DataChunk &result, const vector<StorageIndex> &column_ids,
-	           const Vector &row_ids, idx_t fetch_count, ColumnFetchState &state);
+	           const Vector &row_ids, idx_t fetch_count, ColumnFetchState &state,
+	           optional_ptr<ScanFilterInfo> pruning_filters = nullptr);
 	void FetchCommitted(DataChunk &result, const vector<StorageIndex> &column_ids, const Vector &row_identifiers,
 	                    idx_t fetch_count, ColumnFetchState &state);
 	//! Returns true, if the transaction can fetch the row ID.

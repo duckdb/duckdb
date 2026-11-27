@@ -35,6 +35,8 @@
 #include "duckdb/storage/table/scan_state.hpp"
 #include "duckdb/main/database.hpp"
 
+#include <algorithm>
+
 namespace duckdb {
 
 bool ColumnData::IsDirectNullCheckFilter(const TableFilter &filter) {
@@ -498,22 +500,56 @@ FilterPropagateResult ColumnData::CheckZonemap(ColumnScanState &state, const Sca
 	return CheckSegmentStatistics(state.context.get().TryGetClientContext(), checked_segment, expr_filter);
 }
 
+optional_ptr<const ExpressionFilter> ColumnData::GetSegmentZonemapFilter(const ScanFilter &filter) const {
+	// Direct null checks use the validity child, which can have different segment boundaries.
+	if (filter.IsAlwaysTrue() || IsDirectNullCheckFilter(filter.filter) || !data.GetRootSegment()) {
+		return nullptr;
+	}
+	return ExpressionFilter::GetExpressionFilter(filter.filter, "ColumnData::GetSegmentZonemapFilter");
+}
+
 FilterPropagateResult ColumnData::CheckZonemapAt(ColumnScanState &state, const ScanFilter &filter, idx_t row,
                                                  optional_idx &checked_end) {
-	if (filter.IsAlwaysTrue() || !data.GetRootSegment() || IsDirectNullCheckFilter(filter.filter)) {
-		// the filter needs no check in this row group, the column has no segments, or the scan judges the null check
-		// on the validity child
+	auto expr_filter = GetSegmentZonemapFilter(filter);
+	if (!expr_filter) {
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 	}
-	auto &expr_filter = ExpressionFilter::GetExpressionFilter(filter.filter, "ColumnData::CheckZonemapAt");
 	auto segment = data.GetSegment(row);
-	checked_end = segment->GetRowStart() + segment->GetNode().count;
-	return CheckSegmentStatistics(state.context.get().TryGetClientContext(), *segment, expr_filter);
+	checked_end = segment->GetRowEnd();
+	return CheckSegmentStatistics(state.context.get().TryGetClientContext(), *segment, *expr_filter);
+}
+
+array_ptr<idx_t> ColumnData::PruneFetchOffsets(optional_ptr<ClientContext> context, const ScanFilter &filter,
+                                               array_ptr<idx_t> offsets) {
+	const auto &index = filter.table_column_index;
+	if (!TypeIsNumeric(type.InternalType()) || (index.HasType() && index.GetScanType() != type)) {
+		return offsets;
+	}
+	auto expr_filter = GetSegmentZonemapFilter(filter);
+	if (!expr_filter) {
+		return offsets;
+	}
+	idx_t segment_start = 0;
+	idx_t segment_end = 0;
+	bool skip_segment = false;
+	const auto begin = offsets.data();
+	const auto kept_end = std::remove_if(begin, begin + offsets.size(), [&](idx_t offset) {
+		if (offset < segment_start || offset >= segment_end) {
+			auto segment = data.GetSegment(offset);
+			segment_start = segment->GetRowStart();
+			segment_end = segment->GetRowEnd();
+			auto result = CheckSegmentStatistics(context, *segment, *expr_filter);
+			skip_segment = result == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
+			               result == FilterPropagateResult::FILTER_FALSE_OR_NULL;
+		}
+		return skip_segment;
+	});
+	return offsets.SubArray(0, NumericCast<idx_t>(kept_end - begin));
 }
 
 FilterPropagateResult ColumnData::CheckSegmentStatistics(optional_ptr<ClientContext> context,
                                                          SegmentNode<ColumnSegment> &segment,
-                                                         ExpressionFilter &expr_filter) {
+                                                         const ExpressionFilter &expr_filter) {
 	FilterPropagateResult prune_result;
 	{
 		lock_guard<mutex> l(stats_lock);
