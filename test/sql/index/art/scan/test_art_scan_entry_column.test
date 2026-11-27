@@ -1,0 +1,52 @@
+# name: test/sql/index/art/scan/test_art_scan_entry_column.test
+# description: Match a later ART after reopen and fall back when it is dropped
+# group: [scan]
+
+load {TEST_DIR}/art_scan_entry_column.db
+
+statement ok
+CREATE TABLE t(id INTEGER, generated_id INTEGER GENERATED ALWAYS AS (id + 1), tag INTEGER);
+
+statement ok
+INSERT INTO t SELECT i, i % 1024 FROM range(8192) r(i);
+
+statement ok
+CREATE INDEX id_idx ON t(id);
+
+statement ok
+CREATE INDEX expression_idx ON t((tag + 1));
+
+statement ok
+CREATE INDEX tag_idx ON t(tag);
+
+statement ok
+CHECKPOINT;
+
+restart
+
+# The id index exceeds the scan threshold and the expression index does not match tag.
+statement ok
+PREPARE lookup AS SELECT count(*), sum(generated_id) FROM t WHERE id > 2047 AND tag = $1;
+
+query II
+EXPLAIN ANALYZE EXECUTE lookup(17);
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query II
+EXECUTE lookup(17);
+----
+6	27756
+
+statement ok
+DROP INDEX tag_idx;
+
+query II
+EXECUTE lookup(17);
+----
+6	27756
+
+query II
+EXPLAIN ANALYZE EXECUTE lookup(17);
+----
+analyzed_plan	<REGEX>:.*Type: Sequential Scan.*

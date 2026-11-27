@@ -1071,12 +1071,12 @@ static unique_ptr<IndexScanState> TryInitializeIndexScan(const IndexReadHandle<A
 	return art->InitializeBatchScan(std::move(key_columns));
 }
 
-bool TryScanIndex(const IndexReadHandle<ART> &art, const ColumnList &column_list, TableFunctionInitInput &input,
-                  TableFilterSet &filter_set, RowIdVectorOutput &row_ids) {
+bool TryScanIndex(const IndexReadHandle<ART> &art, const ColumnDefinition &col, const TableFilter &filter,
+                  ProjectionIndex storage_index, RowIdVectorOutput &row_ids) {
 	row_ids.Reset();
 	// FIXME: No support for index scans on compound ARTs.
 	// See note above on multi-filter support.
-	if (art->UnboundExpressionCount() > 1) {
+	if (art->UnboundExpressionCount() != 1) {
 		return false;
 	}
 
@@ -1087,24 +1087,7 @@ bool TryScanIndex(const IndexReadHandle<ART> &art, const ColumnList &column_list
 	if (indexed_columns.size() != 1) {
 		return false;
 	}
-
-	// Get ART column. GetColumnIds returns physical column IDs, which skip generated columns.
-	auto &col = column_list.GetColumn(PhysicalIndex(indexed_columns[0]));
-
-	// The indexes of the filters match input.column_indexes, which are: i -> column_index.
-	// Try to find a filter on the ART column.
-	ProjectionIndex storage_index;
-	for (idx_t i = 0; i < input.column_indexes.size(); i++) {
-		if (input.column_indexes[i].ToLogical() == col.Logical()) {
-			storage_index = ProjectionIndex(i);
-			break;
-		}
-	}
-
-	// No filter matches the ART column.
-	if (!storage_index.IsValid()) {
-		return false;
-	}
+	D_ASSERT(indexed_columns[0] == col.Physical().index);
 
 	// A bound column reference in an unbound index expression is an ordinal into indexed_columns, which is not the
 	// column's position in this scan. Rebind the references to the ART column's position in the scan input.
@@ -1113,13 +1096,7 @@ bool TryScanIndex(const IndexReadHandle<ART> &art, const ColumnList &column_list
 		    return colref.WithBinding(ColumnBinding(colref.Binding().table_index, storage_index));
 	    });
 
-	// Try to find a matching filter for the column.
-	auto filter = filter_set.TryGetFilterByColumnIndex(storage_index);
-	if (!filter) {
-		return false;
-	}
-
-	auto scan_state = TryInitializeIndexScan(art, *index_expr, col, *filter, storage_index);
+	auto scan_state = TryInitializeIndexScan(art, *index_expr, col, filter, storage_index);
 	if (!scan_state) {
 		return false;
 	}
@@ -1200,17 +1177,43 @@ unique_ptr<GlobalTableFunctionState> TableScanInitGlobal(ClientContext &context,
 	}
 
 	auto &transaction = DuckTransaction::Get(context, storage.GetAttached());
+	// The list iterator holds the list lock only while collecting entries.
+	vector<shared_ptr<IndexEntry>> index_entries;
 	for (auto entry : indexes.BuiltIndexEntries()) {
-		if (entry->GetBindState() != IndexBindState::BOUND || entry->GetIndexType() != ART::TYPE_NAME) {
-			continue;
-		}
 		if (!entry->AddedBefore(transaction.view.visibility_bound)) {
 			continue;
 		}
-		{
-			auto index = entry->GetReadHandle<ART>();
-			index_scan = TryScanIndex(index, column_list, input, filter_set, row_ids);
+		index_entries.push_back(std::move(entry));
+	}
+
+	for (const auto &entry : index_entries) {
+		const auto physical = entry->GetScanColumn();
+		if (physical.index >= column_list.PhysicalColumnCount()) {
+			continue;
 		}
+		// Get ART column. GetColumnIds returns physical column IDs, which skip generated columns.
+		auto &col = column_list.GetColumn(physical);
+
+		// The indexes of the filters match input.column_indexes, which are: i -> column_index.
+		// Try to find a filter on the ART column.
+		ProjectionIndex storage_index;
+		for (idx_t i = 0; i < input.column_indexes.size(); i++) {
+			if (input.column_indexes[i].ToLogical() == col.Logical()) {
+				storage_index = ProjectionIndex(i);
+				break;
+			}
+		}
+
+		// No filter matches the ART column.
+		if (!storage_index.IsValid()) {
+			continue;
+		}
+
+		// Try to find a matching filter for the column.
+		auto filter = filter_set.TryGetFilterByColumnIndex(storage_index);
+		index_scan = filter && entry->TryScan<ART>([&](const IndexReadHandle<ART> &art) {
+			return TryScanIndex(art, col, *filter, storage_index, row_ids);
+		});
 		if (index_scan) {
 			// found an index - break
 			break;

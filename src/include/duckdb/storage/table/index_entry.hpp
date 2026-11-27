@@ -10,6 +10,7 @@
 
 #include "duckdb/common/enums/constraint_check_mode.hpp"
 #include "duckdb/common/enums/index_removal_type.hpp"
+#include "duckdb/common/mutex.hpp"
 #include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/execution/index/bound_index.hpp"
 #include "duckdb/storage/checkpoint/table_index_writer.hpp"
@@ -206,6 +207,22 @@ public:
 	IndexReadHandle<TARGET> GetReadHandle() {
 		return IndexReadHandle<TARGET>(shared_from_this(), lock.GetSharedLock());
 	}
+	//! Returns the physical column of a single-column index, or INVALID_INDEX.
+	PhysicalIndex GetScanColumn() const {
+		return scan_column;
+	}
+	//! Acquire the probe mutex before the shared entry lock so waiting probes leave room for writers.
+	//! The callback runs under both locks and must not re-enter this entry.
+	template <class TARGET, class FUNC>
+	bool TryScan(const FUNC &scan) {
+		lock_guard<mutex> guard(scan_lock);
+		auto entry_lock = lock.GetSharedLock();
+		if (GetBindState() != IndexBindState::BOUND || owned_index->GetIndexType() != TARGET::TYPE_NAME) {
+			return false;
+		}
+		const IndexReadHandle<TARGET> handle(shared_from_this(), std::move(entry_lock));
+		return scan(handle);
+	}
 	//! Acquire exclusive access to the physical index and checkpoint state.
 	template <class TARGET>
 	IndexWriteHandle<TARGET> GetWriteHandle() {
@@ -265,6 +282,10 @@ private:
 	unique_ptr<Index> owned_index;
 	//! Whether the enforced constraint is deferred. Derived from the catalog constraint, not serialized.
 	atomic<ConstraintCheckMode> check_mode;
+	//! Cached for probe selection before acquiring the entry lock.
+	const PhysicalIndex scan_column {owned_index->GetColumnIds().size() == 1 ? owned_index->GetColumnIds().front()
+	                                                                         : DConstants::INVALID_INDEX};
+	mutex scan_lock;
 	IndexDeltas deltas;
 	//! Whether the index is being built: commits write to its deltas and readers skip it
 	atomic<bool> building;
