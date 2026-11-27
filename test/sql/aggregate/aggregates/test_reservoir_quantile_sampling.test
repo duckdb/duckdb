@@ -42,3 +42,15 @@ FROM (SELECT x, reservoir_quantile(x, 0.5, 20) OVER w r, reservoir_quantile(x, [
 WHERE x = 1999;
 ----
 true	true
+
+# a running window weights each merged sample by the rows it stands for
+statement ok
+SET threads=1;
+
+query I
+SELECT q FROM (
+	SELECT i, reservoir_quantile(x, 0.1, 50) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) q
+	FROM (SELECT i, (i < 65536)::INT x FROM range(65792) r(i))
+) WHERE i = 65791;
+----
+1
