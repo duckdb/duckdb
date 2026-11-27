@@ -786,6 +786,30 @@ static bool CheckPruningFilters(const RowGroup &row_group, optional_ptr<ClientCo
 	return true;
 }
 
+idx_t RowGroup::PruneFetchOffsets(const ColumnFetchState &state, idx_t row_start, array_ptr<idx_t> offsets) {
+	const auto context = state.context.get().TryGetClientContext();
+	const auto &filters = *state.pruning_filters;
+	for (const auto &filter : filters.GetFilterList()) {
+		if (&filter.filter == state.index_filter.get()) {
+			continue;
+		}
+		const auto &index = filter.table_column_index;
+		if (index.IsRowIdColumn()) {
+			auto result = CheckRowIdFilter(filter.filter, row_start, row_start + count);
+			if (result == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
+			    result == FilterPropagateResult::FILTER_FALSE_OR_NULL) {
+				return 0;
+			}
+			continue;
+		}
+		offsets = GetColumn(index).PruneFetchOffsets(context, filter, offsets);
+		if (offsets.empty()) {
+			return 0;
+		}
+	}
+	return CheckPruningFilters(*this, context, filters.GetPruningFilters(), row_start) ? offsets.size() : 0;
+}
+
 bool RowGroup::CheckZonemap(optional_ptr<ClientContext> context, ScanFilterInfo &filters, idx_t row_start) {
 	auto &filter_list = filters.GetFilterList();
 	// new row group - label all filters as up for grabs again

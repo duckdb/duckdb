@@ -221,6 +221,8 @@ private:
 //! A conjunct of the filters of the table scan
 struct IndexScanPredicate {
 	unique_ptr<Expression> expression;
+	//! Single-column table filter this conjunct came from, if any.
+	optional_ptr<const TableFilter> filter;
 	//! Whether the predicate is a hint the table scan may skip
 	bool optional = false;
 };
@@ -322,6 +324,9 @@ vector<IndexScanPredicate> GetKeyPredicates(const IndexScanTableInput &input, co
 				rejects_null[i] = rejects_null[i] || uses_key[i];
 			}
 			conjunct.expression = std::move(predicate);
+			if (columns.size() == 1) {
+				conjunct.filter = table_filter;
+			}
 			result.push_back(std::move(conjunct));
 		}
 	});
@@ -532,11 +537,15 @@ void MatchPredicate(const IndexType &index_type, const Expression &predicate, bo
 }
 
 //! The filters of the table scan the index type has a filter strategy for
-vector<IndexScanKey> GetScanKeys(const IndexScanTableInput &input, const IndexType &index_type,
-                                 const BoundIndex &index) {
+vector<IndexScanKey> GetScanKeys(const IndexScanTableInput &input, const IndexType &index_type, const BoundIndex &index,
+                                 optional_ptr<const TableFilter> &index_filter) {
 	vector<IndexScanKey> result;
 	for (auto &predicate : GetKeyPredicates(input, index)) {
+		const auto count = result.size();
 		MatchPredicate(index_type, *predicate.expression, predicate.optional, result);
+		if (result.size() > count) {
+			index_filter = predicate.filter;
+		}
 	}
 	return result;
 }
@@ -594,7 +603,7 @@ bool IndexScan::HasScanCallbacks(const IndexType &index_type) {
 }
 
 bool IndexScan::TryScan(const IndexScanTableInput &input, const IndexType &index_type, IndexEntry &entry,
-                        unsafe_vector<row_t> &row_ids) {
+                        unsafe_vector<row_t> &row_ids, optional_ptr<const TableFilter> &index_filter) {
 	row_ids.clear();
 
 	// writers are excluded while the handle is held; other scans are not
@@ -605,7 +614,8 @@ bool IndexScan::TryScan(const IndexScanTableInput &input, const IndexType &index
 		return false;
 	}
 
-	const auto scan_keys = GetScanKeys(input, index_type, index);
+	optional_ptr<const TableFilter> matched_filter;
+	const auto scan_keys = GetScanKeys(input, index_type, index, matched_filter);
 	if (scan_keys.empty()) {
 		return false;
 	}
@@ -632,6 +642,7 @@ bool IndexScan::TryScan(const IndexScanTableInput &input, const IndexType &index
 		}
 	}
 	SortAndDeduplicate(row_ids);
+	index_filter = index_type.internal ? matched_filter : nullptr;
 	return true;
 }
 

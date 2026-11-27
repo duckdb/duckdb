@@ -33,6 +33,7 @@ class CollectionScanState;
 class Index;
 class RowGroup;
 class RowGroupCollection;
+class ScanFilterInfo;
 class UpdateSegment;
 class TableScanState;
 class ColumnSegment;
@@ -171,6 +172,9 @@ struct ColumnFetchState {
 	}
 
 	FetchType fetch_type = FetchType::TRANSACTIONAL_FETCH;
+	//! Only ART fetches prune persistent row IDs, skipping the index lookup predicate.
+	optional_ptr<ScanFilterInfo> pruning_filters;
+	optional_ptr<const TableFilter> index_filter;
 	//! The context for this fetch
 	reference<Context> context;
 	//! Any child states of the fetch
@@ -239,6 +243,7 @@ private:
 class ScanFilterInfo {
 public:
 	~ScanFilterInfo();
+	void Initialize(optional_ptr<ClientContext> context, const TableScanInput &input);
 
 	const vector<ScanFilter> &GetFilterList() const {
 		return filter_list;
@@ -278,7 +283,6 @@ private:
 	friend class RowGroup;
 	idx_t RowFilterPosition(const vector<idx_t> &column_order) const;
 	idx_t SelectFromColumns(DataChunk &result, idx_t input_count, SelectionVector &rows, idx_t count);
-	void Initialize(optional_ptr<ClientContext> context, TableScanInput &input);
 	//! Drop retained input vectors and function state before a reader returns to the pool.
 	void ReleaseInputs();
 

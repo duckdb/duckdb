@@ -35,6 +35,8 @@
 #include "duckdb/storage/table/scan_state.hpp"
 #include "duckdb/main/database.hpp"
 
+#include <algorithm>
+
 namespace duckdb {
 
 bool ColumnData::IsDirectNullCheckFilter(const TableFilter &filter) {
@@ -514,22 +516,75 @@ FilterPropagateResult ColumnData::CheckZonemap(ColumnScanState &state, const Sca
 	return CheckSegmentStatistics(state.context.get().TryGetClientContext(), checked_segment, expr_filter);
 }
 
+optional_ptr<const ExpressionFilter> ColumnData::GetSegmentZonemapFilter(const ScanFilter &filter) const {
+	// Direct null checks use the validity child, which can have different segment boundaries.
+	if (filter.IsAlwaysTrue() || IsDirectNullCheckFilter(filter.filter)) {
+		return nullptr;
+	}
+	return ExpressionFilter::GetExpressionFilter(filter.filter, "ColumnData::GetSegmentZonemapFilter");
+}
+
 FilterPropagateResult ColumnData::CheckZonemapAt(ColumnScanState &state, const ScanFilter &filter, idx_t row,
                                                  optional_idx &checked_end) {
-	if (filter.IsAlwaysTrue() || !data.GetRootSegment() || IsDirectNullCheckFilter(filter.filter)) {
-		// the filter needs no check in this row group, the column has no segments, or the scan judges the null check
-		// on the validity child
+	auto expr_filter = GetSegmentZonemapFilter(filter);
+	if (!expr_filter || !data.GetRootSegment()) {
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 	}
-	auto &expr_filter = ExpressionFilter::GetExpressionFilter(filter.filter, "ColumnData::CheckZonemapAt");
 	auto segment = data.GetSegment(row);
-	checked_end = segment->GetRowStart() + segment->GetNode().count;
-	return CheckSegmentStatistics(state.context.get().TryGetClientContext(), *segment, expr_filter);
+	checked_end = segment->GetRowEnd();
+	return CheckSegmentStatistics(state.context.get().TryGetClientContext(), *segment, *expr_filter);
+}
+
+array_ptr<idx_t> ColumnData::PruneFetchOffsets(optional_ptr<ClientContext> context, const ScanFilter &filter,
+                                               array_ptr<idx_t> offsets) {
+	const auto &index = filter.table_column_index;
+	if (offsets.empty() || (index.HasType() && !index.IsPushdownExtract() && index.GetScanType() != type)) {
+		return offsets;
+	}
+	D_ASSERT(std::is_sorted(offsets.data(), offsets.data() + offsets.size()));
+	auto expr_filter = TypeIsNumeric(type.InternalType()) ? GetSegmentZonemapFilter(filter) : nullptr;
+	optional_ptr<SegmentNode<ColumnSegment>> segment;
+	if (expr_filter) {
+		auto lock = data.Lock();
+		if (!data.IsEmpty(lock)) {
+			segment = data.GetSegment(lock, offsets[0]);
+		}
+	}
+
+	auto rejects = [](FilterPropagateResult result) {
+		return result == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
+		       result == FilterPropagateResult::FILTER_FALSE_OR_NULL;
+	};
+	// The segment and its updates cover all candidates when the first and last offsets share a segment.
+	if (segment && offsets[offsets.size() - 1] < segment->GetRowEnd()) {
+		auto result = CheckSegmentStatistics(context, *segment, *expr_filter);
+		return rejects(result) ? offsets.SubArray(0, 0) : offsets;
+	}
+	auto result = CheckZonemap(context, index, filter.filter);
+	if (rejects(result)) {
+		return offsets.SubArray(0, 0);
+	}
+	if (!segment || result == FilterPropagateResult::FILTER_ALWAYS_TRUE) {
+		return offsets;
+	}
+
+	idx_t segment_end = segment->GetRowEnd();
+	bool skip_segment = rejects(CheckSegmentStatistics(context, *segment, *expr_filter));
+	const auto begin = offsets.data();
+	const auto kept_end = std::remove_if(begin, begin + offsets.size(), [&](idx_t offset) {
+		if (offset >= segment_end) {
+			segment = data.GetSegment(offset);
+			segment_end = segment->GetRowEnd();
+			skip_segment = rejects(CheckSegmentStatistics(context, *segment, *expr_filter));
+		}
+		return skip_segment;
+	});
+	return offsets.SubArray(0, NumericCast<idx_t>(kept_end - begin));
 }
 
 FilterPropagateResult ColumnData::CheckSegmentStatistics(optional_ptr<ClientContext> context,
                                                          SegmentNode<ColumnSegment> &segment,
-                                                         ExpressionFilter &expr_filter) {
+                                                         const ExpressionFilter &expr_filter) {
 	FilterPropagateResult prune_result;
 	{
 		lock_guard<mutex> l(stats_lock);
