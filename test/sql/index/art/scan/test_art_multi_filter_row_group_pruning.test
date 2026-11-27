@@ -1,5 +1,5 @@
 # name: test/sql/index/art/scan/test_art_multi_filter_row_group_pruning.test
-# description: Rowid bounds on ART candidates preserve residual filters and transaction-local rows.
+# description: Row-group pruning before ART Fetch preserves residuals, local rows and snapshots.
 # group: [scan]
 
 require vector_size 2048
@@ -31,6 +31,25 @@ SELECT count(DISTINCT row_group_id) FROM pragma_storage_info('pruning.events')
 statement ok
 SET index_scan_max_count = 5000
 
+# The filter stays in the plan because row 8191 exists, but every candidate passes.
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM pruning.events WHERE lookup_key = 42 AND event_time <= 8190
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*event_time.*8190.*
+
+query I
+SELECT count(*) FROM pruning.events WHERE lookup_key = 42 AND event_time <= 8190
+----
+4096
+
+# A nested residual rejects the first batch and keeps only two rows from the second.
+query IIT rowsort
+SELECT rowid, details.value, payload FROM pruning.events
+WHERE lookup_key = 42 AND details.value >= 6144 AND details.value < 6148
+----
+6144	6144	row-6144
+6146	6146	row-6146
+
 statement ok
 PRAGMA verify_parallelism
 
@@ -47,6 +66,7 @@ INSERT INTO pruning.events VALUES (10000, 42, 7001, 'local-match', {'value': 100
                                  (10001, 42, 0, 'local-reject', {'value': 10001}),
                                  (10002, 43, 7002, 'local-only', {'value': 10002})
 
+# The last persistent group passes the range. Local rows must still check it, even on another worker.
 foreach mode,threads SYNCHRONOUS,1 SYNCHRONOUS,4 TASK_EXECUTOR,1 TASK_EXECUTOR,4
 
 statement ok
@@ -55,15 +75,31 @@ SET threads = {threads}
 statement ok
 SET debug_physical_table_scan_execution_strategy = '{mode}'
 
+query II
+EXPLAIN ANALYZE SELECT id FROM pruning.events WHERE lookup_key = 42 AND event_time >= 6144
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query IIII
+SELECT count(*), min(id), max(id), count(*) FILTER (WHERE id >= 8192)
+FROM pruning.events WHERE lookup_key = 42 AND event_time >= 6144
+----
+1025	6144	10000	1
+
 # All persistent candidates satisfy this rowid bound, but no local row does.
 query II
 SELECT count(*), max(id) FROM pruning.events WHERE lookup_key = 42 AND rowid <= 8190
 ----
 4096	8190
 
-# The rowid bound discards every persistent candidate.
+# Both rowid trimming and row-group pruning can discard every persistent candidate.
 query I
 SELECT id FROM pruning.events WHERE lookup_key = 43 AND rowid >= 8192
+----
+10002
+
+query I
+SELECT id FROM pruning.events WHERE lookup_key = 43 AND event_time >= 6144
 ----
 10002
 
@@ -119,3 +155,85 @@ SELECT id FROM pruning.sparse WHERE id BETWEEN 4095 AND 4098 AND rowid > 4096
 ----
 4097
 4098
+
+# The only remaining filter compares two columns, including the index key.
+query I
+SELECT id FROM pruning.sparse WHERE id IN (2, 10, 100, 4096, 6144) AND id < lookup_key ORDER BY id
+----
+2
+10
+
+# The join filter must not replace the exclusion on the same column.
+foreach field wide_time wide_details.value
+
+query I
+SELECT id FROM pruning.sparse
+WHERE id IN (2, 42, 43, 2048, 4096) AND {field} <> 42000
+  AND {field} IN (SELECT unnest(range(0, 60000, 1000) || range(4096000, 4156000, 1000)))
+ORDER BY id
+----
+2
+43
+4096
+
+endloop
+
+# The updates widen the time bounds of group 0 and the string bounds of group 1 independently.
+statement ok
+CREATE VIEW pruning.matches AS
+SELECT id FROM pruning.sparse JOIN (VALUES ('a'), ('d500007')) keys(code) USING (code)
+WHERE id IN (2, 2048, 4096, 6144) AND event_time >= 2048
+
+statement ok reader
+BEGIN
+
+query II reader
+EXPLAIN ANALYZE SELECT id FROM pruning.matches
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE pruning.sparse SET event_time = 7003 WHERE id = 2
+
+statement ok
+UPDATE pruning.sparse SET code = 'd500007' WHERE id = 2048
+
+statement ok
+DELETE FROM pruning.sparse WHERE id = 6144
+
+statement ok
+COMMIT
+
+query I reader
+SELECT id FROM pruning.matches ORDER BY id
+----
+4096
+6144
+
+query I rowsort
+SELECT id FROM pruning.matches
+----
+2
+2048
+4096
+
+statement ok reader
+ROLLBACK
+
+statement ok
+CHECKPOINT pruning
+
+restart
+
+statement ok
+ATTACH '{TEST_DIR}/art_row_group_pruning.db' AS pruning (ROW_GROUP_SIZE 2048)
+
+query I rowsort
+SELECT id FROM pruning.matches
+----
+2
+2048
+4096

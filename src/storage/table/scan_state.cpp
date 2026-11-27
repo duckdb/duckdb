@@ -93,6 +93,13 @@ idx_t TableScanState::RowsScanned() const {
 	return table_state.rows_scanned + local_state.rows_scanned;
 }
 
+FilterPropagateResult ScanFilter::CheckStatistics(optional_ptr<ClientContext> context, const BaseStatistics &stats,
+                                                  idx_t candidate_count) const {
+	const auto &expr_filter = ExpressionFilter::GetExpressionFilter(filter, "ScanFilter::CheckStatistics");
+	return ExpressionFilter::CheckExpressionStatistics(context, *expr_filter.expr,
+	                                                   array_ptr<const BaseStatistics>(stats), candidate_count);
+}
+
 ScanFilter::ScanFilter(ClientContext &context, ProjectionIndex index, const vector<StorageIndex> &column_ids,
                        TableFilter &filter)
     : scan_column_index(index), table_column_index(column_ids[index]), filter(filter), always_true(false) {
@@ -190,7 +197,9 @@ TableScanInput::TableScanInput(vector<StorageIndex> column_ids_p, optional_ptr<T
 	prepared_filters = std::move(result);
 }
 
-void ScanFilterInfo::Initialize(optional_ptr<ClientContext> context, const TableScanInput &input) {
+void ScanFilterInfo::Initialize(optional_ptr<ClientContext> context, const TableScanInput &input,
+                                optional_ptr<const TableFilter> index_filter_p) {
+	index_filter = index_filter_p;
 	auto filters = input.filters;
 	const auto &column_ids = input.column_ids;
 	ReleaseInputs();

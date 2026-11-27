@@ -210,6 +210,8 @@ public:
 	atomic<idx_t> next_batch_index;
 	//! Finalized before construction and only read by Fetch tasks.
 	unsafe_vector<row_t> row_ids;
+	//! The single-column filter used by an ART lookup, if any.
+	optional_ptr<const TableFilter> index_filter;
 	//! A rowid filter satisfied by every persistent candidate.
 	optional_idx covered_rowid_filter;
 	//! One prepared filter bundle shared by fetched-row and transaction-local readers.
@@ -237,9 +239,13 @@ public:
 		}
 		if (!row_ids.empty()) {
 			auto &filters = l_state->fetch_filters;
-			filters.Initialize(context.client, scan_input);
+			filters.Initialize(context.client, scan_input, index_filter);
 			if (covered_rowid_filter.IsValid()) {
 				filters.SetFilterAlwaysTrue(covered_rowid_filter.GetIndex());
+			}
+			if (filters.HasFetchPruning()) {
+				D_ASSERT(row_ids.back() < MAX_ROW_ID);
+				l_state->fetch_state.pruning_filters = filters;
 			}
 		}
 
@@ -970,6 +976,7 @@ unique_ptr<GlobalTableFunctionState> DuckIndexScanInitGlobal(ClientContext &cont
 	auto covered_rowid_filter = index_filter && !row_ids.empty() ? PruneIndexRowIds(input, row_ids) : optional_idx();
 	auto g_state = make_uniq<DuckIndexScanState>(context, input.bind_data.get(), std::move(row_ids));
 	g_state->covered_rowid_filter = covered_rowid_filter;
+	g_state->index_filter = index_filter;
 	g_state->vacuum_lock = std::move(vacuum_lock);
 
 	auto &duck_table = bind_data.table.Cast<DuckTableEntry>();

@@ -1,0 +1,112 @@
+# name: test/sql/index/art/scan/test_art_multi_filter_segment_pruning.test
+# description: Prune ART candidates by column-segment zonemaps
+# group: [scan]
+
+require vector_size 2048
+
+statement ok
+ATTACH '{TEST_DIR}/art_segment_pruning.db' AS segment (ROW_GROUP_SIZE 32768, BLOCK_SIZE 16384)
+
+foreach tbl,codec,type plain,Uncompressed,BIGINT packed,BitPacking,SMALLINT
+
+statement ok
+SET force_compression = '{codec}'
+
+# Half of the 512 candidates have a NULL timestamp.
+statement ok
+CREATE TABLE segment.{tbl} AS
+SELECT i AS id, i % 64 AS lookup_key, CASE WHEN i % 128 = 42 THEN NULL ELSE i END::{type} AS ts
+FROM range(32768) t(i)
+
+statement ok
+CREATE INDEX {tbl}_lookup ON segment.{tbl}(lookup_key)
+
+statement ok
+CHECKPOINT segment
+
+# One row group, with at least one segment that the range can reject.
+query IIII
+SELECT count(DISTINCT row_group_id), count(*) > 1, bool_and(compression = '{codec}'), bool_or(stats.max::BIGINT < 30720)
+FROM pragma_storage_info('segment.{tbl}')
+WHERE column_name = 'ts' AND segment_type = '{type}'
+----
+1	true	true	true
+
+query II
+EXPLAIN ANALYZE SELECT id FROM segment.{tbl} WHERE lookup_key = 42 AND ts >= 30720
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query III
+SELECT count(*), min(id), max(id) FROM segment.{tbl} WHERE lookup_key = 42 AND ts >= 30720
+----
+16	30826	32746
+
+query III
+SELECT count(*), min(id), max(id) FROM segment.{tbl} WHERE lookup_key = 42 AND (ts IS NULL OR ts >= 30720)
+----
+272	42	32746
+
+query III
+SELECT count(*), min(id), max(id) FROM segment.{tbl} WHERE lookup_key = 42 AND ts IS NULL
+----
+256	42	32682
+
+query III
+SELECT count(*), min(id), max(id) FROM segment.{tbl} WHERE lookup_key = 42 AND ts IS NOT NULL
+----
+256	106	32746
+
+# Retain both ends of a batch, then intersect two columns' segment ranges.
+query III
+SELECT count(*), min(id), max(id) FROM segment.{tbl} WHERE lookup_key = 42 AND (ts < 2048 OR ts >= 30720)
+----
+32	106	32746
+
+query III
+SELECT count(*), min(id), max(id) FROM segment.{tbl} WHERE lookup_key = 42 AND id >= 4096 AND ts < 8192
+----
+32	4202	8170
+
+# Invisible candidates in both a rejected and a retained segment.
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM segment.{tbl} WHERE id IN (106, 30826)
+
+query III
+SELECT count(*), min(id), max(id) FROM segment.{tbl} WHERE lookup_key = 42 AND ts >= 30720
+----
+15	30954	32746
+
+statement ok
+ROLLBACK
+
+statement ok reader
+BEGIN
+
+query I reader
+SELECT count(*) FROM segment.{tbl} WHERE lookup_key = 42 AND ts >= 30720
+----
+16
+
+# Only the new snapshot sees the match outside the original segment's range.
+statement ok
+UPDATE segment.{tbl} SET ts = 30720 WHERE id = 106
+
+query II reader
+SELECT id, ts FROM segment.{tbl} WHERE lookup_key = 42 AND ts IN (30720, 30826, 30828, 30830, 30832)
+----
+30826	30826
+
+query II rowsort
+SELECT id, ts FROM segment.{tbl} WHERE lookup_key = 42 AND ts IN (30720, 30826, 30828, 30830, 30832)
+----
+106	30720
+30826	30826
+
+statement ok reader
+ROLLBACK
+
+endloop

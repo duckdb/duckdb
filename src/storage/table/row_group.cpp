@@ -752,14 +752,23 @@ FilterPropagateResult RowGroup::CheckRowIdFilter(const TableFilter &filter, idx_
 	return expr_filter.CheckStatistics(rowid_stats);
 }
 
+static BaseStatistics CreateRowIdStats(idx_t row_start, array_ptr<const idx_t> offsets) {
+	D_ASSERT(!offsets.empty());
+	// The remaining offsets are sorted, and the upper bound is exclusive.
+	return CreateRowIdStats(row_start + offsets[0], row_start + offsets[offsets.size() - 1] + 1);
+}
+
 bool ScanFilterInfo::CheckPruningFilters(optional_ptr<ClientContext> context, const RowGroup &row_group,
-                                         idx_t row_start) {
-	for (const auto &filter : GetPruningFilters()) {
+                                         idx_t row_start, optional<array_ptr<const idx_t>> offsets) {
+	const auto &filters = GetPruningFilters();
+	const auto candidate_count = offsets ? offsets->size() : 0;
+	for (const auto &filter : filters) {
 		pruning_stats.clear();
 		pruning_stats.reserve(filter.column_ids.size());
 		for (const auto &storage_index : filter.column_ids) {
 			if (storage_index.IsRowIdColumn()) {
-				pruning_stats.push_back(CreateRowIdStats(row_start, row_start + row_group.count));
+				pruning_stats.push_back(offsets ? CreateRowIdStats(row_start, *offsets)
+				                                : CreateRowIdStats(row_start, row_start + row_group.count));
 				continue;
 			}
 			if (storage_index.IsRowNumberColumn()) {
@@ -778,14 +787,37 @@ bool ScanFilterInfo::CheckPruningFilters(optional_ptr<ClientContext> context, co
 		if (pruning_stats.size() != filter.column_ids.size()) {
 			continue;
 		}
-		const auto prune_result = ExpressionFilter::CheckExpressionStatistics(
-		    context, *filter.expression, array_ptr<const BaseStatistics>(pruning_stats.data(), pruning_stats.size()));
-		if (prune_result == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
-		    prune_result == FilterPropagateResult::FILTER_FALSE_OR_NULL) {
+		const auto result = ExpressionFilter::CheckExpressionStatistics(
+		    context, *filter.expression, {pruning_stats.data(), pruning_stats.size()}, candidate_count);
+		if (ScanFilter::CanPrune(result)) {
 			return false;
 		}
 	}
 	return true;
+}
+
+idx_t ScanFilterInfo::PruneFetchOffsets(optional_ptr<ClientContext> context, const RowGroup &row_group, idx_t row_start,
+                                        array_ptr<idx_t> offsets) {
+	D_ASSERT(!offsets.empty());
+	for (const auto &filter : filter_list) {
+		const auto before = offsets.size();
+		if (&filter.filter == index_filter.get() || filter.IsAlwaysTrue()) {
+			continue;
+		}
+		const auto &index = filter.table_column_index;
+		if (index.IsRowIdColumn()) {
+			auto result = filter.CheckStatistics(nullptr, CreateRowIdStats(row_start, offsets), before);
+			if (ScanFilter::CanPrune(result)) {
+				offsets = offsets.SubArray(0, 0);
+			}
+		} else {
+			offsets = row_group.GetRawColumnData(index).PruneFetchOffsets(context, filter, offsets);
+		}
+		if (offsets.empty()) {
+			return 0;
+		}
+	}
+	return CheckPruningFilters(context, row_group, row_start, offsets) ? offsets.size() : 0;
 }
 
 bool RowGroup::CheckZonemap(optional_ptr<ClientContext> context, ScanFilterInfo &filters, idx_t row_start) {
@@ -802,7 +834,7 @@ bool RowGroup::CheckZonemap(optional_ptr<ClientContext> context, ScanFilterInfo 
 			// the row ids in this row group span exactly [row_start, row_start + count)
 			prune_result = CheckRowIdFilter(filter, row_start, row_start + count);
 		} else {
-			prune_result = GetColumn(base_column_index).CheckZonemap(context, base_column_index, filter);
+			prune_result = GetColumn(base_column_index).CheckZonemap(context, entry);
 		}
 		if (prune_result == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
 		    prune_result == FilterPropagateResult::FILTER_FALSE_OR_NULL) {
