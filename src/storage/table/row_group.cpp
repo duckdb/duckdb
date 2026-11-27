@@ -801,7 +801,7 @@ idx_t ScanFilterInfo::PruneFetchOffsets(optional_ptr<ClientContext> context, con
 	D_ASSERT(!offsets.empty());
 	for (const auto &filter : filter_list) {
 		const auto before = offsets.size();
-		if (&filter.filter == index_filter.get() || filter.IsAlwaysTrue()) {
+		if (&filter.filter == index_filter.get() || filter.IsAlwaysTrue() || filter.TrySkipFetchCheck(before)) {
 			continue;
 		}
 		const auto &index = filter.table_column_index;

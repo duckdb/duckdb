@@ -29,6 +29,7 @@ namespace duckdb {
 class Context;
 class AdaptiveFilter;
 class BlockAllocator;
+class BoundOperatorExpression;
 struct PrefetchState;
 class AsyncTask;
 class ColumnSegment;
@@ -196,6 +197,10 @@ struct ScanFilter {
 	TableFilter &filter;
 	bool always_true;
 	unique_ptr<TableFilterState> filter_state;
+	//! For ART fetches, borrow an ordered IN list from the scan predicate.
+	idx_t optional_in_count = 0;
+	optional_ptr<const BoundOperatorExpression> sorted_in;
+	optional_ptr<const Expression> row_filter;
 
 	FilterPropagateResult CheckStatistics(optional_ptr<ClientContext> context, const BaseStatistics &stats,
 	                                      idx_t candidate_count = 0) const;
@@ -203,6 +208,18 @@ struct ScanFilter {
 	static bool CanPrune(FilterPropagateResult result) {
 		return result == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
 		       result == FilterPropagateResult::FILTER_FALSE_OR_NULL;
+	}
+
+	bool UseFetchInFilter(idx_t candidate_count) const {
+		constexpr idx_t MAX_IN_VALUES_PER_CANDIDATE = 32;
+		return sorted_in || optional_in_count > MAX_IN_VALUES_PER_CANDIDATE * candidate_count;
+	}
+
+	bool TrySkipFetchCheck(idx_t candidate_count) const {
+		if (sorted_in) {
+			return false;
+		}
+		return !row_filter && UseFetchInFilter(candidate_count);
 	}
 
 	bool IsAlwaysTrue() const {

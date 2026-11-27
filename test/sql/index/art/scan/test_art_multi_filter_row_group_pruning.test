@@ -128,6 +128,29 @@ CREATE INDEX sparse_id ON pruning.sparse(id)
 statement ok
 CHECKPOINT pruning
 
+# ART selects both ends of three row groups. Only the UHUGEINT lists reach the scan unsorted.
+foreach col event_time unsigned_time
+
+# The sorted list ends at the minimum of the third group.
+query I rowsort
+SELECT id FROM pruning.sparse
+WHERE id IN (0, 2047, 2048, 4095, 4096, 6143) AND {col} IN (4096, 2048, 0, 1, 2)
+----
+0
+2048
+4096
+
+# The first and subsequent values found in the sorted list can equal a group maximum.
+query I rowsort
+SELECT id FROM pruning.sparse
+WHERE id IN (0, 2047, 2048, 4095, 4096, 6143) AND {col} IN (4095, 2047, 6143, 8000, 9000)
+----
+2047
+4095
+6143
+
+endloop
+
 # Recheck the index predicate (4098) and apply the reversed rowid bound (4094) and residual (4097, 4099).
 query I rowsort
 SELECT id FROM pruning.sparse
@@ -162,6 +185,13 @@ SELECT id FROM pruning.sparse WHERE id IN (2, 10, 100, 4096, 6144) AND id < look
 ----
 2
 10
+
+# The range excludes 2, the IN list skips the second group and the join rejects 6144.
+query IT
+SELECT id, payload FROM pruning.sparse
+WHERE id IN (2, 2048, 4096, 6144) AND event_time >= 2048 AND event_time IN (4096, 2, 4, 6, 6146)
+----
+4096	row-4096
 
 # The join filter must not replace the exclusion on the same column.
 foreach field wide_time wide_details.value
