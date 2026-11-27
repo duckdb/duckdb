@@ -2004,7 +2004,8 @@ void ParquetReader::PrepareRowGroupBuffer(ClientContext &context, ParquetReaderS
 				    bloom_reader->ColumnIndex() < group.columns.size() && hash_strategy &&
 				    ParquetStatisticsUtils::BloomFilterExcludes(
 				        *bloom_filter, group.columns[bloom_reader->ColumnIndex()].meta_data, *state.thrift_file_proto,
-				        allocator, bloom_reader->Schema(), *hash_strategy)) {
+				        allocator, bloom_reader->Schema(), *hash_strategy, *this, group.ordinal,
+				        bloom_reader->ColumnIndex())) {
 					prune_result = FilterPropagateResult::FILTER_ALWAYS_FALSE;
 				}
 			}
