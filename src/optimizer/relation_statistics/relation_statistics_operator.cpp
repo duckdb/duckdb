@@ -2,7 +2,6 @@
 
 #include "duckdb/common/operator/add.hpp"
 #include "duckdb/common/operator/multiply.hpp"
-#include "duckdb/common/reference_map.hpp"
 #include "duckdb/optimizer/aggregate_reuse_internal.hpp"
 #include "duckdb/optimizer/join_order/join_predicate.hpp"
 #include "duckdb/planner/operator/list.hpp"
