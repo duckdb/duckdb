@@ -1315,15 +1315,34 @@ optional<RelationColumnStats> CardinalityEstimator::ColumnProjection::ProjectCol
 	return result;
 }
 
-bool CardinalityEstimator::IsNullExtended(JoinRelationSet &set, ColumnBinding binding) const {
-	for (auto &boundary : state->boundaries) {
-		auto &op = boundary.op.get();
-		if (op.type == JoinOrderOperatorType::LEFT && ContainsBinding(op.right_relations, binding) &&
-		    JoinRelationSet::IsSubset(set, boundary.scope)) {
-			return true;
+CardinalityValue CardinalityEstimator::EstimateValueRows(JoinRelationSet &set, ColumnBinding binding) {
+	auto rows = EstimateCardinality(set);
+	optional_ptr<JoinRelationSet> region;
+	auto boundary = FindBoundary(set, region);
+	if (!boundary) {
+		return rows;
+	}
+	// rows holding the binding's values, and the input whose rows they duplicate
+	CardinalityValue holder_rows = rows;
+	optional_ptr<JoinRelationSet> input;
+	if (region->count < set.count) {
+		input = ContainsBinding(*region, binding) ? *region : set_manager.Difference(set, *region);
+	} else {
+		auto &op = boundary->op.get();
+		auto &left = set_manager.Intersection(set, op.left_relations);
+		auto &right = set_manager.Intersection(set, op.right_relations);
+		input = ContainsBinding(left, binding) ? left : right;
+		if (op.type == JoinOrderOperatorType::LEFT && input.get() == &right) {
+			// only matched rows hold right-side values, the NULL-extended rows hold none
+			holder_rows = MinValue(rows, EstimateCardinality(left) * EstimateCardinality(right) *
+			                                 boundary->selectivity * GetJoinSelectivity(set, left, right));
 		}
 	}
-	return false;
+	auto input_rows = EstimateCardinality(*input);
+	if (input_rows.IsZero()) {
+		return CardinalityValue(0);
+	}
+	return EstimateValueRows(*input, binding) * (holder_rows / input_rows);
 }
 
 optional<RelationStats> CardinalityEstimator::ColumnProjection::ProjectStats(const vector<ColumnBinding> &bindings) {
@@ -1343,13 +1362,12 @@ optional<RelationStats> CardinalityEstimator::ColumnProjection::ProjectStats(con
 		// list totals scale with the duplication of their leaf rows, the MARK slot carries none
 		auto &leaf = estimator.state->leaves[binding.table_index.index];
 		auto column_index = binding.column_index.GetIndex();
-		if (column_index >= leaf.columns.size() || !leaf.columns[column_index].list_stats ||
-		    estimator.IsNullExtended(set, binding)) {
-			// null extension grows the output through rows that hold no lists: keep the leaf totals
+		if (column_index >= leaf.columns.size() || !leaf.columns[column_index].list_stats) {
 			continue;
 		}
+		// NULL-extended rows hold no lists: scale by the rows that hold the leaf's values
 		result.columns.back().list_stats = RelationStatisticsHelper::ScaleListStats(
-		    leaf.columns[column_index].list_stats, leaf.cardinality, result.cardinality);
+		    leaf.columns[column_index].list_stats, leaf.cardinality, estimator.EstimateValueRows(set, binding));
 	}
 	result.stats_initialized = true;
 	result.Verify(bindings);

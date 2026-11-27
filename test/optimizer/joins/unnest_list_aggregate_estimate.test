@@ -192,6 +192,58 @@ SELECT unnest(g.xs) FROM vertices l FULL JOIN g ON l.v = g.k;
 ----
 logical_opt	<REGEX>:.*"Expressions":\s*"UNNEST\(xs\)",\s*"Estimated Cardinality":\s*"1000".*
 
+# null extension does not hide the duplication of matched rows: ten probe rows, one match,
+# then a cross product repeats the one non-NULL list 100 times
+query II
+EXPLAIN (FORMAT JSON) WITH g AS MATERIALIZED (SELECT max(v) % 10 AS k, list(v) AS xs FROM vertices)
+SELECT unnest(g.xs) FROM probe p LEFT JOIN g ON p.v = g.k CROSS JOIN range(100) r;
+----
+logical_opt	<REGEX>:.*"Expressions":\s*"UNNEST\(xs\)",\s*"Estimated Cardinality":\s*"100000".*
+
+query I
+SELECT count(*) FROM (WITH g AS MATERIALIZED (SELECT max(v) % 10 AS k, list(v) AS xs FROM vertices)
+SELECT unnest(g.xs) FROM probe p LEFT JOIN g ON p.v = g.k CROSS JOIN range(100) r);
+----
+100000
+
+# the same estimate when the LEFT join result crosses a materialization boundary first
+query II
+EXPLAIN (FORMAT JSON) WITH g AS MATERIALIZED (SELECT max(v) % 10 AS k, list(v) AS xs FROM vertices),
+q AS MATERIALIZED (SELECT g.xs FROM probe p LEFT JOIN g ON p.v = g.k)
+SELECT unnest(q.xs) FROM q CROSS JOIN range(100) r;
+----
+logical_opt	<REGEX>:.*"Expressions":\s*"UNNEST\(xs\)",\s*"Estimated Cardinality":\s*"100000".*
+
+query I
+SELECT count(*) FROM (WITH g AS MATERIALIZED (SELECT max(v) % 10 AS k, list(v) AS xs FROM vertices),
+q AS MATERIALIZED (SELECT g.xs FROM probe p LEFT JOIN g ON p.v = g.k)
+SELECT unnest(q.xs) FROM q CROSS JOIN range(100) r);
+----
+100000
+
+# repeated matches duplicate the list: the LEFT estimate follows the matched rows of the INNER join
+# rows are shuffled so the per-vector HLL sample cannot alias with the period of v at small vector sizes
+statement ok
+CREATE TABLE probe_duplicates AS SELECT (i % 10)::INT AS v FROM range(1000) t(i) ORDER BY hash(i);
+
+query II
+EXPLAIN (FORMAT JSON) WITH g AS MATERIALIZED (SELECT max(v) % 10 AS k, list(v) AS xs FROM vertices)
+SELECT unnest(g.xs) FROM probe_duplicates p LEFT JOIN g ON p.v = g.k;
+----
+logical_opt	<REGEX>:.*"Expressions":\s*"UNNEST\(xs\)",\s*"Estimated Cardinality":\s*"90909".*
+
+query II
+EXPLAIN (FORMAT JSON) WITH g AS MATERIALIZED (SELECT max(v) % 10 AS k, list(v) AS xs FROM vertices)
+SELECT unnest(g.xs) FROM probe_duplicates p JOIN g ON p.v = g.k;
+----
+logical_opt	<REGEX>:.*"Expressions":\s*"UNNEST\(xs\)",\s*"Estimated Cardinality":\s*"90909".*
+
+query I
+SELECT count(*) FROM (WITH g AS MATERIALIZED (SELECT max(v) % 10 AS k, list(v) AS xs FROM vertices)
+SELECT unnest(g.xs) FROM probe_duplicates p LEFT JOIN g ON p.v = g.k);
+----
+100000
+
 # interaction with the inequality join floor: two unnest-seeded sides joined only on <>
 # estimate near the 1000 x 1000 cross product instead of a single-row pairing
 query II
