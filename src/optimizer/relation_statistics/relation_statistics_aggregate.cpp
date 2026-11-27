@@ -452,10 +452,14 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
 		auto element_count = ListStats::TotalListLength(*callback_stats);
 		if (aggr_function.HasSingleValueIdentity()) {
 			// identity aggregates forward one input value: the input total only describes
-			// the output when a single row reaches a single group. The callback resets
-			// additive statistics, so restore the total from the carried input statistics.
+			// the output when a single row reaches a single group. A point estimate below one
+			// does not establish that, so require the structural bound. An aggregate FILTER can
+			// reject the row. The callback resets additive statistics, so restore the total
+			// from the carried input statistics.
 			element_count = optional_idx();
-			if (input_cardinality <= 1 && aggregate.grouping_sets.size() <= 1 && !callback_child_stats.empty() &&
+			auto &input_bound = child_stats.max_cardinality;
+			if (input_bound.IsValid() && input_bound.GetIndex() <= 1 && !bound_aggr.GetFilter() &&
+			    aggregate.grouping_sets.size() <= 1 && !callback_child_stats.empty() &&
 			    callback_child_stats[0].GetStatsType() == StatisticsType::LIST_STATS) {
 				element_count = ListStats::TotalListLength(callback_child_stats[0]);
 			}

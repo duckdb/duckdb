@@ -132,6 +132,42 @@ SELECT unnest(first(xs)) FROM g;
 ----
 logical_opt	<REGEX>:.*"Expressions":\s*"UNNEST\(\\"first\\"\(xs\)\)",\s*"Estimated Cardinality":\s*"1".*
 
+# a filter estimated below one row is no single-row guarantee: first(...) still picks one of two lists
+statement ok
+CREATE TABLE two_groups AS SELECT (i % 2)::INT AS k, i::INT AS v FROM range(2000) t(i);
+
+query II
+EXPLAIN (FORMAT JSON) WITH g AS MATERIALIZED (SELECT k, list(v) AS xs FROM two_groups GROUP BY k)
+SELECT unnest(first(xs)) FROM g WHERE len(xs) = 1000;
+----
+logical_opt	<REGEX>:.*"Expressions":\s*"UNNEST\(\\"first\\"\(xs\)\)",\s*"Estimated Cardinality":\s*"1".*
+
+query I
+SELECT count(*) FROM (WITH g AS MATERIALIZED (SELECT k, list(v) AS xs FROM two_groups GROUP BY k)
+SELECT unnest(first(xs)) FROM g WHERE len(xs) = 1000);
+----
+1000
+
+# an ungrouped list aggregate is bounded to one row: first(...) forwards its total
+query II
+EXPLAIN (FORMAT JSON) WITH g AS MATERIALIZED (SELECT list(v) AS xs FROM vertices)
+SELECT unnest(first(xs)) FROM g;
+----
+logical_opt	<REGEX>:.*"Expressions":\s*"UNNEST\(\\"first\\"\(xs\)\)",\s*"Estimated Cardinality":\s*"1000".*
+
+# an aggregate FILTER can reject the single row: the total does not carry
+query II
+EXPLAIN (FORMAT JSON) WITH g AS MATERIALIZED (SELECT list(i) AS xs FROM range(1000) t(i))
+SELECT unnest(first(xs) FILTER (WHERE len(xs) = 0)) FROM g;
+----
+logical_opt	<REGEX>:.*"Expressions":\s*"UNNEST\(\\"first\\"\(xs\) FILTER \(WHERE \(len\(xs\) = CAST\(0 AS BIGINT\)\)\)\)",\s*"Estimated Cardinality":\s*"1".*
+
+query I
+SELECT count(*) FROM (WITH g AS MATERIALIZED (SELECT list(i) AS xs FROM range(1000) t(i))
+SELECT unnest(first(xs) FILTER (WHERE len(xs) = 0)) FROM g);
+----
+0
+
 # null extension is not duplication: the nullable side keeps its source total
 query II
 EXPLAIN (FORMAT JSON) WITH g AS MATERIALIZED (SELECT max(v) AS k, list(v) AS xs FROM vertices)
