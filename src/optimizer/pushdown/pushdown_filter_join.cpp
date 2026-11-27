@@ -9,7 +9,7 @@ namespace duckdb {
 
 using Filter = FilterPushdown::Filter;
 
-unique_ptr<LogicalOperator> FilterPushdown::PushdownSemiAntiJoin(unique_ptr<LogicalOperator> op) {
+unique_ptr<LogicalOperator> FilterPushdown::PushdownFilterJoin(unique_ptr<LogicalOperator> op) {
 	auto &join = op->Cast<LogicalJoin>();
 
 	FilterPushdown right_pushdown(optimizer, projection_mode);
@@ -19,14 +19,19 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownSemiAntiJoin(unique_ptr<Logi
 		for (auto &filter : filters) {
 			left_filters.push_back(*filter->filter);
 		}
+		vector<unique_ptr<Expression>> right_filters;
 		FilterCombiner::GenerateJoinFilters(
 		    op->Cast<LogicalComparisonJoin>().conditions, left_filters, JoinSide::RIGHT,
-		    [&](unique_ptr<Expression> right_filter) { right_pushdown.AddFilter(std::move(right_filter)); });
-		right_pushdown.GenerateFilters();
+		    [&](unique_ptr<Expression> right_filter) { right_filters.push_back(std::move(right_filter)); });
+		op->children[1] = AddLogicalFilter(std::move(op->children[1]), std::move(right_filters));
 	}
-	// push all current filters down the left side
-	RewriteChild(*op, 0);
 	right_pushdown.RewriteChild(*op, 1);
+	// A SEMI join or a required TRUE marker keeps only left rows with a match.
+	if (op->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN && join.join_type != JoinType::ANTI) {
+		auto left_filters = GenerateJoinFilters(op->Cast<LogicalComparisonJoin>());
+		op->children[0] = AddLogicalFilter(std::move(op->children[0]), std::move(left_filters));
+	}
+	RewriteChild(*op, 0);
 
 	bool left_empty = op->children[0]->type == LogicalOperatorType::LOGICAL_EMPTY_RESULT;
 	bool right_empty = op->children[1]->type == LogicalOperatorType::LOGICAL_EMPTY_RESULT;

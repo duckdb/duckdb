@@ -17,6 +17,12 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownMarkJoin(unique_ptr<LogicalO
 			filters.erase_at(i--);
 		}
 	}
+	for (auto &filter : filters) {
+		if (IsMarkFilter(join, *filter->filter)) {
+			// Use the SEMI filtering semantics, retaining the MARK operator and its output layout.
+			return PushFinalFilters(left_pushdown.PushdownFilterJoin(std::move(op)));
+		}
+	}
 	left_pushdown.RewriteChild(*op, 0);
 	right_pushdown.RewriteChild(*op, 1);
 	return PushFinalFilters(std::move(op));
