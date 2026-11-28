@@ -293,6 +293,12 @@ void DatabaseInstance::LoadExtensionSettings() {
 			if (extension_name.empty()) {
 				continue;
 			}
+			if (!ExtensionHelper::CanAutoloadExtension(*this, extension_name)) {
+				throw InvalidInputException("To set the %s setting, the %s extension needs to be loaded, and it is "
+				                            "not eligible for auto-loading. Load it first with \"LOAD %s\", then set "
+				                            "the setting with SET GLOBAL.",
+				                            name, extension_name, extension_name);
+			}
 			if (!ExtensionHelper::TryAutoLoadExtension(*this, extension_name)) {
 				throw InvalidInputException(
 				    "To set the %s setting, the %s extension needs to be loaded. But it could not be autoloaded.", name,
@@ -410,7 +416,19 @@ void DatabaseInstance::InitializeInstance(const char *database_path, DBConfig *u
 		// if we are opening an extension database - load the extension
 		auto storage_extension = StorageExtension::Find(config, config.options.database_type);
 		if (!storage_extension) {
-			ExtensionHelper::LoadExternalExtension(*this, fs, {config.options.database_type});
+			auto extension_name = ExtensionHelper::ApplyExtensionAlias(config.options.database_type);
+			// a copy of the extension linked into this binary can be loaded regardless: it is not external code
+			DuckDB db_wrapper(*this);
+			if (ExtensionHelper::LoadExtension(db_wrapper, extension_name) != ExtensionLoadResult::LOADED_EXTENSION) {
+				if (!Settings::Get<AutoloadKnownExtensionsSetting>(*this)) {
+					auto error_message =
+					    StringUtil::Format("Opening database '%s' of type %s requires the %s extension to be loaded",
+					                       config.options.database_path, config.options.database_type, extension_name);
+					throw MissingExtensionException(
+					    ExtensionHelper::AddExtensionInstallHintToErrorMsg(*this, error_message, extension_name));
+				}
+				ExtensionHelper::LoadExternalExtension(*this, fs, {config.options.database_type});
+			}
 		}
 	}
 

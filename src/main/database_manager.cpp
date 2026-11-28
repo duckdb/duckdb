@@ -9,6 +9,7 @@
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/database_path_and_type.hpp"
 #include "duckdb/main/extension_helper.hpp"
+#include "duckdb/main/settings.hpp"
 #include "duckdb/parser/parsed_data/alter_database_info.hpp"
 #include "duckdb/storage/storage_extension.hpp"
 #include "duckdb/storage/storage_manager.hpp"
@@ -200,8 +201,10 @@ shared_ptr<AttachedDatabase> DatabaseManager::AttachDatabase(ClientContext &cont
 	}
 	if (!extension.empty()) {
 		if (!ExtensionHelper::TryAutoLoadExtension(context, extension)) {
-			throw MissingExtensionException("Attaching path '%s' requires extension '%s' to be loaded", info.path,
-			                                extension);
+			auto error_message =
+			    StringUtil::Format("Attaching path '%s' requires extension '%s' to be loaded", info.path, extension);
+			throw MissingExtensionException(
+			    ExtensionHelper::AddExtensionInstallHintToErrorMsg(context, error_message, extension));
 		}
 	}
 
@@ -499,12 +502,29 @@ void DatabaseManager::GetDatabaseType(ClientContext &context, AttachInfo &info, 
 	}
 
 	// If we are loading a database type from an extension, then we need to check if that extension is loaded.
-	if (!Catalog::TryAutoLoad(context, extension_name)) {
-		// FIXME: Here it might be preferable to use an AutoLoadOrThrow kind of function
-		// so that either there will be success or a message to throw, and load will be
-		// attempted only once respecting the auto-loading options
-		ExtensionHelper::LoadExternalExtension(context, {extension_name});
+	if (Catalog::TryAutoLoad(context, extension_name)) {
+		return;
 	}
+	// a copy of the extension linked into this binary can be loaded regardless: it is not external code
+	auto &db = DatabaseInstance::GetDatabase(context);
+	DuckDB db_wrapper(db);
+	if (ExtensionHelper::LoadExtension(db_wrapper, extension_name) == ExtensionLoadResult::LOADED_EXTENSION) {
+		return;
+	}
+	if (!Settings::Get<EnableExternalAccessSetting>(db)) {
+		throw PermissionException("Attaching database '%s' requires the %s extension, and loading external "
+		                          "extensions is disabled through configuration (enable_external_access)",
+		                          info.path, extension_name);
+	}
+	if (!Settings::Get<AutoloadKnownExtensionsSetting>(db)) {
+		auto error_message = StringUtil::Format("Attaching database '%s' requires the %s extension to be loaded",
+		                                        info.path, extension_name);
+		throw MissingExtensionException(
+		    ExtensionHelper::AddExtensionInstallHintToErrorMsg(db, error_message, extension_name));
+	}
+	// auto-loading is enabled but did not resolve the extension (e.g. the database type does not map to an
+	// autoloadable extension): fall back to an explicit load, which throws the actual failure
+	ExtensionHelper::LoadExternalExtension(context, {extension_name});
 }
 
 Identifier DatabaseManager::GetDefaultDatabase(ClientContext &context) {

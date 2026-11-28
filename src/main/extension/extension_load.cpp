@@ -517,7 +517,8 @@ bool ExtensionHelper::TryInitialLoad(DatabaseInstance &db, FileSystem &fs, const
 		                          "loadable_extensions library");
 	}
 	if (!Settings::Get<EnableExternalAccessSetting>(db)) {
-		throw PermissionException("Loading external extensions is disabled through configuration");
+		throw PermissionException(
+		    "Loading external extensions is disabled through configuration (enable_external_access)");
 	}
 	auto filename = fs.ConvertSeparators(extension);
 
