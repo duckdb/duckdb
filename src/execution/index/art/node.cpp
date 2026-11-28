@@ -286,29 +286,6 @@ OptionalNodePtr NodePtr::GetNextChildNode(const ART &art, uint8_t &byte) const {
 	}
 }
 
-template <class NODE>
-unsafe_optional_ptr<NodePtr> GetNextChildInternal(ART &art, NODE &node_ptr, uint8_t &byte) {
-	D_ASSERT(node_ptr.HasMetadata());
-
-	auto type = node_ptr.GetType();
-	switch (type) {
-	case NType::NODE_4:
-		return Node4::GetNextChild(NodePtr::Ref<Node4>(art, node_ptr, type), byte);
-	case NType::NODE_16:
-		return Node16::GetNextChild(NodePtr::Ref<Node16>(art, node_ptr, type), byte);
-	case NType::NODE_48:
-		return Node48::GetNextChild(NodePtr::Ref<Node48>(art, node_ptr, type), byte);
-	case NType::NODE_256:
-		return Node256::GetNextChild(NodePtr::Ref<Node256>(art, node_ptr, type), byte);
-	default:
-		throw InternalException("Invalid node type for GetNextChildInternal: %d.", type);
-	}
-}
-
-const unsafe_optional_ptr<NodePtr> NodePtr::GetNextChild(ART &art, uint8_t &byte) const {
-	return GetNextChildInternal(art, *this, byte);
-}
-
 bool NodePtr::HasByte(const ART &art, const uint8_t byte) const {
 	D_ASSERT(HasMetadata());
 
@@ -581,16 +558,16 @@ string NodePtr::ToStringChildren(ART &art, const ToStringOptions &options) const
 		str += "\n";
 	} else if (IsInternalNode()) {
 		// Collect all children first to know which is last
-		vector<pair<uint8_t, const NodePtr *>> children;
+		vector<pair<uint8_t, NodePtr>> children;
 		uint8_t byte = 0;
-		auto child_ptr = GetNextChild(art, byte);
+		auto child_ptr = GetNextChildNode(art, byte);
 		while (child_ptr) {
-			children.emplace_back(byte, child_ptr.get());
+			children.emplace_back(byte, child_ptr.Get());
 			if (byte == NumericLimits<uint8_t>::Maximum()) {
 				break;
 			}
 			byte++;
-			child_ptr = GetNextChild(art, byte);
+			child_ptr = GetNextChildNode(art, byte);
 		}
 
 		uint8_t expected_byte = 0;
@@ -603,7 +580,7 @@ string NodePtr::ToStringChildren(ART &art, const ToStringOptions &options) const
 		for (idx_t child_idx = 0; child_idx < children.size(); child_idx++) {
 			auto &child_entry = children[child_idx];
 			auto child_byte = child_entry.first;
-			auto &child_slot = child_entry.second;
+			auto child_node_ptr = child_entry.second;
 			auto is_last = (child_idx == children.size() - 1);
 			auto on_path = !has_expected_byte || (has_expected_byte && child_byte == expected_byte);
 
@@ -623,17 +600,17 @@ string NodePtr::ToStringChildren(ART &art, const ToStringOptions &options) const
 				child_options.expand_after_n_levels =
 				    (options.expand_after_n_levels > 0) ? options.expand_after_n_levels - 1 : 0;
 
-				auto child_type = child_slot->GetType();
+				auto child_type = child_node_ptr.GetType();
 				auto is_internal = (child_type == NType::NODE_4 || child_type == NType::NODE_16 ||
 				                    child_type == NType::NODE_48 || child_type == NType::NODE_256);
 				if (is_internal) {
 					str += StringUtil::Format("%s%sNode%s\n", child_prefix, NODE_BRANCH_END,
 					                          to_string(GetCapacity(child_type)));
 					child_options.tree_prefix = StringUtil::Format("%s%s", child_prefix, NODE_SPACE);
-					str += child_slot->ToStringChildren(art, child_options);
+					str += child_node_ptr.ToStringChildren(art, child_options);
 				} else {
 					child_options.tree_prefix = child_prefix;
-					str += child_slot->ToString(art, child_options);
+					str += child_node_ptr.ToString(art, child_options);
 				}
 			} else {
 				if (!options.structure_only) {

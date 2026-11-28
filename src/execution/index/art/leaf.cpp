@@ -205,16 +205,16 @@ string Leaf::DeprecatedToString(ART &art, const NodePtr &node_ptr, const ToStrin
 		return str;
 	}
 
-	reference<const NodePtr> leaf_ptr_ref(node_ptr);
-
-	while (leaf_ptr_ref.get().HasMetadata()) {
-		auto &leaf = NodePtr::Ref<const Leaf>(art, leaf_ptr_ref, LEAF);
+	NodePtr current_ptr = node_ptr;
+	while (current_ptr.HasMetadata()) {
+		ConstNodeHandle handle(art, current_ptr);
+		auto &leaf = handle.Get<Leaf>();
 		str += options.tree_prefix + "Leaf [count: " + to_string(leaf.count) + ", row IDs: ";
 		for (uint8_t i = 0; i < leaf.count; i++) {
 			str += to_string(leaf.row_ids[i]) + "-";
 		}
 		str += "]\n";
-		leaf_ptr_ref = leaf.next_leaf_ptr;
+		current_ptr = leaf.next_leaf_ptr;
 	}
 
 	return str;
