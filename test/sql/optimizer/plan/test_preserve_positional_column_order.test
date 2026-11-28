@@ -1,0 +1,140 @@
+# name: test/sql/optimizer/plan/test_preserve_positional_column_order.test
+# description: Preserve positional column order in BuildProbeSideOptimizer and JoinOrderOptimizer when projection_pullup is disabled
+# group: [plan]
+
+statement ok
+CREATE TABLE t(a INT, b DOUBLE);
+
+statement ok
+INSERT INTO t VALUES (1, 2);
+
+statement ok
+CREATE TABLE t_same(a INT, b INT);
+
+statement ok
+INSERT INTO t_same VALUES (1, 999);
+
+statement ok
+CREATE TABLE t1(a INT, b DOUBLE);
+
+statement ok
+CREATE TABLE t2(a INT, b DOUBLE);
+
+statement ok
+CREATE TABLE t3(a INT, b DOUBLE);
+
+statement ok
+CREATE TABLE t4(a INT, b DOUBLE);
+
+statement ok
+INSERT INTO t1 SELECT i, i::DOUBLE FROM range(1000) tbl(i);
+
+statement ok
+INSERT INTO t2 SELECT i, i::DOUBLE FROM range(500) tbl(i);
+
+statement ok
+INSERT INTO t3 VALUES (1, 1.0);
+
+statement ok
+INSERT INTO t4 VALUES (1, 1.0);
+
+# 1. BuildProbeSideOptimizer: FULL JOIN with correlated subquery in ON over CROSS JOIN (#27726)
+statement ok
+SET disabled_optimizers='projection_pullup';
+
+query I
+SELECT y.a FROM t x CROSS JOIN t y FULL JOIN t z ON (SELECT x.b + y.b + z.b) > 0;
+----
+1
+
+# 2. Same-type columns must not silently return the swapped column (x.b = 999 instead of y.a = 1)
+query I
+SELECT y.a FROM t_same x CROSS JOIN t_same y FULL JOIN t_same z ON (SELECT x.b + y.b + z.b) > 0;
+----
+1
+
+# 3. Asymmetric INNER JOIN directly under a materialized CTE
+query I
+SELECT y.a FROM t x JOIN t y ON x.b = y.b FULL JOIN t z ON (SELECT x.b + y.b + z.b) > 0;
+----
+1
+
+# 4. DisjunctiveJoinRewriter materialized CTE under BuildProbeSideOptimizer
+query I
+SELECT y.a FROM (t x CROSS JOIN t y) JOIN t z ON (x.b = z.b OR y.b = z.b);
+----
+1
+
+# 5. Transparent LogicalFilter between materialized CTE and CrossProduct
+statement ok
+SET disabled_optimizers='projection_pullup,filter_pushdown';
+
+query I
+SELECT y.a FROM (t x CROSS JOIN t y) FULL JOIN t z ON (SELECT x.b + y.b + z.b) > 0 WHERE x.b + y.b > 0;
+----
+1
+
+# 6. JoinOrderOptimizer: 3-way join directly under a materialized CTE
+statement ok
+SET disabled_optimizers='projection_pullup,build_side_probe_side';
+
+query I
+SELECT y.a
+FROM (t1 x CROSS JOIN t2 y)
+JOIN t3 w ON x.b = w.b
+FULL JOIN t3 z ON (SELECT x.b + y.b + w.b + z.b) > 0
+ORDER BY 1
+LIMIT 5;
+----
+0
+1
+2
+3
+4
+
+# 7. JoinOrderOptimizer: nested non-reorderable LEFT JOIN under a materialized CTE
+query I
+SELECT y.a
+FROM ((t1 x CROSS JOIN t2 y) JOIN t3 w ON x.b = w.b LEFT JOIN t4 u ON w.b = u.b)
+FULL JOIN t3 z ON (SELECT x.b + y.b + w.b + z.b + coalesce(u.b, 0)) > 0
+ORDER BY 1
+LIMIT 5;
+----
+0
+1
+2
+3
+4
+
+# 8. JoinOrderOptimizer: DisjunctiveJoinRewriter materialized CTE
+query I
+SELECT y.a
+FROM ((t1 x CROSS JOIN t2 y) JOIN t3 w ON x.b = w.b)
+JOIN t3 z ON (x.b = z.b OR y.b = z.b)
+ORDER BY 1
+LIMIT 5;
+----
+0
+1
+2
+3
+4
+
+# 9. JoinOrderOptimizer: LogicalFilter over 3-way join under a materialized CTE
+statement ok
+SET disabled_optimizers='projection_pullup,build_side_probe_side,filter_pushdown';
+
+query I
+SELECT y.a
+FROM (t1 x CROSS JOIN t2 y)
+JOIN t3 w ON x.b = w.b
+FULL JOIN t3 z ON (SELECT x.b + y.b + w.b + z.b) > 0
+WHERE x.b + y.b >= 0
+ORDER BY 1
+LIMIT 5;
+----
+0
+1
+2
+3
+4

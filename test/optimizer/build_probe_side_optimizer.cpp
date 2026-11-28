@@ -5,6 +5,7 @@
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/planner/planner.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_cross_product.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_recursive_cte.hpp"
@@ -120,6 +121,73 @@ TEST_CASE("Build/probe optimization preserves correlated recursive domain build 
 	BuildProbeSideOptimizer ordinary_optimizer(*connection.context, *ordinary_plan);
 	ordinary_optimizer.VisitOperator(*ordinary_plan);
 	REQUIRE(ordinary_cross->children[1].get() == ordinary_left);
+
+	connection.Rollback();
+}
+
+TEST_CASE("Build/probe optimization preserves positional column order under unprojected materialized CTEs",
+          "[optimizer][build_probe_side]") {
+	DuckDB db;
+	Connection connection(db);
+	connection.BeginTransaction();
+
+	const string cte_cross_query = R"(
+		WITH cte AS MATERIALIZED (
+			SELECT a.i, b.j FROM (VALUES (1)) a(i), range(1000) b(j)
+		)
+		SELECT * FROM cte
+	)";
+
+	// With a LogicalProjection barrier, BuildProbeSideOptimizer can still flip the cross product below it.
+	auto projected_plan = PlanBuildProbeQuery(connection, cte_cross_query);
+	auto projected_cte = FindBuildProbeOperator(*projected_plan, LogicalOperatorType::LOGICAL_MATERIALIZED_CTE);
+	REQUIRE(projected_cte);
+	REQUIRE(projected_cte->children[0]->type == LogicalOperatorType::LOGICAL_PROJECTION);
+	auto projected_cross =
+	    FindBuildProbeOperator(*projected_cte->children[0], LogicalOperatorType::LOGICAL_CROSS_PRODUCT);
+	REQUIRE(projected_cross);
+	SetAsymmetricCrossProductEstimates(*projected_cross);
+	auto projected_left = projected_cross->children[0].get();
+	BuildProbeSideOptimizer projected_optimizer(*connection.context, *projected_plan);
+	projected_optimizer.VisitOperator(*projected_plan);
+	REQUIRE(projected_cross->children[1].get() == projected_left);
+
+	// Without a LogicalProjection barrier, flipping would reorder the materialized CTE's positional columns.
+	auto unprojected_plan = PlanBuildProbeQuery(connection, cte_cross_query);
+	auto unprojected_cte = FindBuildProbeOperator(*unprojected_plan, LogicalOperatorType::LOGICAL_MATERIALIZED_CTE);
+	REQUIRE(unprojected_cte);
+	REQUIRE(unprojected_cte->children[0]->type == LogicalOperatorType::LOGICAL_PROJECTION);
+	auto unwrapped = std::move(unprojected_cte->children[0]->children[0]);
+	REQUIRE(unwrapped->type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT);
+	unprojected_cte->children[0] = std::move(unwrapped);
+	auto unprojected_cross = unprojected_cte->children[0].get();
+	SetAsymmetricCrossProductEstimates(*unprojected_cross);
+	auto unprojected_left = unprojected_cross->children[0].get();
+	BuildProbeSideOptimizer unprojected_optimizer(*connection.context, *unprojected_plan);
+	unprojected_optimizer.VisitOperator(*unprojected_plan);
+	REQUIRE(unprojected_cross->children[0].get() == unprojected_left);
+
+	// Flipping SEMI -> RIGHT_SEMI preserves output column order, so it remains allowed directly under a CTE.
+	const string cte_semi_query = R"(
+		WITH cte AS MATERIALIZED (
+			SELECT a.i FROM (VALUES (1)) a(i) SEMI JOIN range(1000) b(j) ON a.i = b.j
+		)
+		SELECT * FROM cte
+	)";
+	auto semi_plan = PlanBuildProbeQuery(connection, cte_semi_query);
+	auto semi_cte = FindBuildProbeOperator(*semi_plan, LogicalOperatorType::LOGICAL_MATERIALIZED_CTE);
+	REQUIRE(semi_cte);
+	REQUIRE(semi_cte->children[0]->type == LogicalOperatorType::LOGICAL_PROJECTION);
+	auto semi_join_ptr = std::move(semi_cte->children[0]->children[0]);
+	REQUIRE(semi_join_ptr->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN);
+	semi_cte->children[0] = std::move(semi_join_ptr);
+	auto &semi_join = semi_cte->children[0]->Cast<LogicalComparisonJoin>();
+	REQUIRE(semi_join.join_type == JoinType::SEMI);
+	semi_join.children[0]->SetEstimatedCardinality(1);
+	semi_join.children[1]->SetEstimatedCardinality(1000);
+	BuildProbeSideOptimizer semi_optimizer(*connection.context, *semi_plan);
+	semi_optimizer.VisitOperator(*semi_plan);
+	REQUIRE(semi_join.join_type == JoinType::RIGHT_SEMI);
 
 	connection.Rollback();
 }
