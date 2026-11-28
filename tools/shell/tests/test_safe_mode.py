@@ -63,6 +63,28 @@ def test_safe_mode_query(shell, random_filepath, sql, persistent):
     result.check_stderr('disabled')
 
 
+@pytest.mark.parametrize("persistent", [False, True])
+def test_safe_mode_no_extension_autoload(shell, random_filepath, persistent):
+    # attaching a database of an extension type must not install or load the extension in -safe mode
+    arguments = ['-safe'] if not persistent else [random_filepath, '-safe']
+    test = (
+        ShellTest(shell, arguments)
+        .statement("ATTACH 'sqlite:unused.db' AS s1")
+    )
+    result = test.run()
+    result.check_stderr('enable_external_access')
+
+
+def test_safe_mode_extension_database(shell, random_filepath):
+    # opening a database of an extension type must not install or load the extension in -safe mode
+    test = (
+        ShellTest(shell, [f"sqlite:{random_filepath}", '-safe'])
+        .statement('SELECT 42')
+    )
+    result = test.run()
+    result.check_stderr('enable_external_access')
+
+
 def test_lock_config(shell, random_filepath):
     arguments = ['-safe']
     test = (

@@ -1,0 +1,38 @@
+# name: test/extension/autoloading_attach_type_installed.test
+# description: With autoload disabled, ATTACH by type prefix may not load an already installed extension
+# group: [extension]
+
+# This test assumes sqlite_scanner to be available in the LOCAL_EXTENSION_REPO and NOT linked into duckdb statically
+require-env LOCAL_EXTENSION_REPO
+
+require sqlite_scanner
+
+# Ensure we have a clean extension directory without any preinstalled extensions
+statement ok
+SET extension_directories=['{TEST_DIR}/autoloading_attach_installed'];
+
+# installing explicitly is allowed
+statement ok
+INSTALL sqlite_scanner FROM '{LOCAL_EXTENSION_REPO}';
+
+statement ok
+SET autoload_known_extensions=false;
+
+statement ok
+SET autoinstall_known_extensions=false;
+
+# the extension is installed, but with autoload disabled ATTACH may not load it
+statement error
+ATTACH 'sqlite:{TEST_DIR}/attach_installed1.db' AS s1;
+----
+<REGEX>:.*requires the sqlite_scanner extension.*autoload_known_extensions.*
+
+# with autoload enabled and autoinstall disabled, loading the already installed extension is fine
+statement ok
+SET autoload_known_extensions=true;
+
+statement ok
+ATTACH 'sqlite:{TEST_DIR}/attach_installed2.db' AS s2;
+
+statement ok
+DETACH s2;

@@ -1,0 +1,22 @@
+# name: test/sql/extensions/attach_external_access.test
+# description: With enable_external_access disabled, ATTACH by database type must neither install nor load an extension
+# group: [extensions]
+
+require no_extension_autoloading "EXPECTED: this test asserts the errors raised when autoloading is refused"
+
+statement ok
+SET extension_directories=['{TEST_DIR}/attach_external_access'];
+
+statement ok
+SET enable_external_access=false;
+
+# autoloading is on by default, but external access is disabled: no install, no load, an error naming the setting
+statement error
+ATTACH 'sqlite:{TEST_DIR}/attach_ea1.db' AS s1;
+----
+<REGEX>:.*Permission Error.*enable_external_access.*
+
+statement error
+ATTACH '{TEST_DIR}/attach_ea2.db' AS s2 (TYPE sqlite);
+----
+<REGEX>:.*Permission Error.*enable_external_access.*
