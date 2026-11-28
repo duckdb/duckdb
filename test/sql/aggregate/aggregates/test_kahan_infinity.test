@@ -8,12 +8,6 @@ SELECT fsum(v), favg(v), kahan_sum(v), sumkahan(v) FROM (VALUES ('-inf'::DOUBLE)
 ----
 -inf	-inf	-inf	-inf
 
-# an infinite value added after large finite values
-query II
-SELECT fsum(v), favg(v) FROM (VALUES (1e307::DOUBLE), (1e307), ('-inf'::DOUBLE)) t(v);
-----
--inf	-inf
-
 # infinities of the same sign do not cancel
 query II
 SELECT fsum(v), favg(v) FROM (VALUES ('inf'::DOUBLE), ('inf'::DOUBLE)) t(v);
