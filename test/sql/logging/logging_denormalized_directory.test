@@ -1,0 +1,24 @@
+# name: test/sql/logging/logging_denormalized_directory.test
+# description: Denormalized file logging accepts a directory path
+# group: [logging]
+
+require noforcestorage
+
+# Match the existing CSV logging tests' file-locking restriction.
+require notwindows
+
+statement ok
+CALL enable_logging('QueryLog', storage='file', storage_path='{TEMP_DIR}/denormalized_directory/', storage_normalize=false);
+
+statement ok
+SELECT 42;
+
+statement ok
+CALL disable_logging();
+
+query I
+SELECT count(*)
+FROM read_csv('{TEMP_DIR}/denormalized_directory/duckdb_log_entries.csv', header=true)
+WHERE type = 'QueryLog' AND contains(message, 'SELECT 42');
+----
+1
