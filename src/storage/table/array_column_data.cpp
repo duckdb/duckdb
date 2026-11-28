@@ -372,6 +372,10 @@ bool ArrayColumnData::HasAnyChanges() const {
 	return child_column->HasAnyChanges() || validity->HasAnyChanges();
 }
 
+bool ArrayColumnData::HasAnyUpdates() const {
+	return child_column->HasAnyUpdates() || validity->HasAnyUpdates();
+}
+
 PersistentColumnData ArrayColumnData::Serialize() {
 	PersistentColumnData persistent_data(type);
 	persistent_data.child_columns.push_back(validity->Serialize());
