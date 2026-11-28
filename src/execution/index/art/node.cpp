@@ -330,13 +330,14 @@ bool NodePtr::GetNextByte(const ART &art, uint8_t &byte) const {
 	D_ASSERT(HasMetadata());
 
 	auto type = GetType();
+	ConstNodeHandle handle(art, *this);
 	switch (type) {
 	case NType::NODE_7_LEAF:
-		return Ref<const Node7Leaf>(art, *this, NType::NODE_7_LEAF).GetNextByte(byte);
+		return handle.Get<Node7Leaf>().GetNextByte(byte);
 	case NType::NODE_15_LEAF:
-		return Ref<const Node15Leaf>(art, *this, NType::NODE_15_LEAF).GetNextByte(byte);
+		return handle.Get<Node15Leaf>().GetNextByte(byte);
 	case NType::NODE_256_LEAF:
-		return Ref<const Node256Leaf>(art, *this, NType::NODE_256_LEAF).GetNextByte(byte);
+		return handle.Get<Node256Leaf>().GetNextByte(byte);
 	default:
 		throw InternalException("Invalid node type for GetNextByte: %d.", type);
 	}
