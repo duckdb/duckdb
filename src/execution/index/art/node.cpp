@@ -486,14 +486,14 @@ void NodePtr::Verify(ART &art) const {
 
 	if (!IsNestedLeaf()) {
 		uint8_t byte = 0;
-		auto child_ptr = GetNextChild(art, byte);
+		auto child_ptr = GetNextChildNode(art, byte);
 		while (child_ptr) {
-			child_ptr->Verify(art);
+			child_ptr.Get().Verify(art);
 			if (byte == NumericLimits<uint8_t>::Maximum()) {
 				break;
 			}
 			byte++;
-			child_ptr = GetNextChild(art, byte);
+			child_ptr = GetNextChildNode(art, byte);
 		}
 	}
 }
