@@ -213,6 +213,40 @@ TEST_CASE("Test attaching the same database path from different databases in rea
 	}
 }
 
+TEST_CASE("Test renaming a read-only database attached from different databases", "[api]") {
+	DBInstanceCache instance_cache;
+	auto test_path = TestCreatePath("instance_cache_rename_readonly.db");
+	{
+		DuckDB db(test_path);
+		Connection con(db);
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE integers AS FROM (VALUES (1), (2), (3)) t(i)"));
+	}
+
+	DBConfig config;
+	auto db1 = instance_cache.GetOrCreateInstance(":memory:", config, false);
+	auto db2 = instance_cache.GetOrCreateInstance(":memory:", config, false);
+	Connection con1(*db1);
+	Connection con2(*db2);
+
+	auto read_only_attach = StringUtil::Format("ATTACH IF NOT EXISTS '%s' AS db_ref (READ_ONLY)", test_path);
+	REQUIRE_NO_FAIL(con1.Query(read_only_attach));
+	REQUIRE_NO_FAIL(con2.Query(read_only_attach));
+
+	// rename only in db1, then reattach under the old alias
+	REQUIRE_NO_FAIL(con1.Query("ALTER DATABASE db_ref SET ALIAS TO db_renamed"));
+	REQUIRE_NO_FAIL(con1.Query(read_only_attach));
+	auto result = con1.Query("SELECT count(*) FROM db_ref.integers");
+	REQUIRE(CHECK_COLUMN(result, 0, {3}));
+	result = con1.Query("SELECT count(*) FROM db_renamed.integers");
+	REQUIRE(CHECK_COLUMN(result, 0, {3}));
+
+	// db2 keeps its alias
+	REQUIRE_NO_FAIL(con2.Query(read_only_attach));
+	result = con2.Query("SELECT count(*) FROM db_ref.integers");
+	REQUIRE(CHECK_COLUMN(result, 0, {3}));
+	REQUIRE_FAIL(con2.Query("SELECT count(*) FROM db_renamed.integers"));
+}
+
 TEST_CASE("Test instance cache canonicalization", "[api][.]") {
 	LocalFileSystem fs;
 
