@@ -16,14 +16,19 @@ JoinOrderOptimizer::JoinOrderOptimizer(ClientContext &context)
     : context(context), query_graph_manager(context), depth(1) {
 }
 
-JoinOrderOptimizer JoinOrderOptimizer::CreateChildOptimizer() {
+JoinOrderOptimizer JoinOrderOptimizer::CreateChildOptimizer(bool preserve_column_order_p) {
 	JoinOrderOptimizer child_optimizer(context);
 	child_optimizer.materialized_cte_stats = materialized_cte_stats;
 	child_optimizer.delim_scan_stats = delim_scan_stats;
 	child_optimizer.depth = depth + 1;
 	child_optimizer.recursive_cte_indexes = recursive_cte_indexes;
 	child_optimizer.source_stats = source_stats;
+	child_optimizer.preserve_column_order = preserve_column_order_p;
 	return child_optimizer;
+}
+
+bool JoinOrderOptimizer::PreservesColumnOrder() const {
+	return preserve_column_order;
 }
 
 const shared_ptr<const JoinOrderSourceStats> &JoinOrderOptimizer::GetSourceStats() const {

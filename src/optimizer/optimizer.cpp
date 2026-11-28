@@ -63,6 +63,8 @@
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/logical_plan_verifier.hpp"
 #include "duckdb/planner/planner.hpp"
+#include "duckdb/planner/operator/logical_join.hpp"
+#include "duckdb/planner/operator/logical_prepare.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/planner/operator/logical_secure_view.hpp"
 #include "duckdb/optimizer/remote_pushdown_optimizer.hpp"
@@ -90,6 +92,53 @@ bool Optimizer::OptimizerDisabled(ClientContext &context_p, OptimizerType type) 
 	}
 	auto &config = DBConfig::GetConfig(context_p);
 	return config.IsOptimizerDisabled(type);
+}
+
+bool Optimizer::ChildPreservesColumnOrder(const LogicalOperator &op, idx_t child_index,
+                                          bool parent_preserve_column_order) {
+	switch (op.type) {
+	case LogicalOperatorType::LOGICAL_PROJECTION:
+	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
+		return false;
+	case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE:
+		return child_index == 0 ? true : parent_preserve_column_order;
+	case LogicalOperatorType::LOGICAL_RECURSIVE_CTE:
+	case LogicalOperatorType::LOGICAL_UNION:
+	case LogicalOperatorType::LOGICAL_EXCEPT:
+	case LogicalOperatorType::LOGICAL_INTERSECT:
+	case LogicalOperatorType::LOGICAL_COPY_TO_FILE:
+	case LogicalOperatorType::LOGICAL_PIVOT:
+	case LogicalOperatorType::LOGICAL_INSERT:
+	case LogicalOperatorType::LOGICAL_DELETE:
+	case LogicalOperatorType::LOGICAL_UPDATE:
+	case LogicalOperatorType::LOGICAL_MERGE_INTO:
+	case LogicalOperatorType::LOGICAL_CREATE_TABLE:
+	case LogicalOperatorType::LOGICAL_EXTENSION_OPERATOR:
+		return true;
+	case LogicalOperatorType::LOGICAL_GET:
+		// Table-in-out functions reference child columns by position via projected_input.
+		return true;
+	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
+	case LogicalOperatorType::LOGICAL_DELIM_JOIN:
+	case LogicalOperatorType::LOGICAL_ANY_JOIN:
+	case LogicalOperatorType::LOGICAL_ASOF_JOIN:
+	case LogicalOperatorType::LOGICAL_DEPENDENT_JOIN: {
+		auto &join = op.Cast<LogicalJoin>();
+		switch (join.join_type) {
+		case JoinType::SEMI:
+		case JoinType::ANTI:
+		case JoinType::MARK:
+			return child_index == 0 ? parent_preserve_column_order : false;
+		case JoinType::RIGHT_SEMI:
+		case JoinType::RIGHT_ANTI:
+			return child_index == 1 ? parent_preserve_column_order : false;
+		default:
+			return parent_preserve_column_order;
+		}
+	}
+	default:
+		return parent_preserve_column_order;
+	}
 }
 
 MetricsTimer Optimizer::StartProfiler(OptimizerType type) {

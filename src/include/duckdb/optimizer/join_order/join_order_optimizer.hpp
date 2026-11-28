@@ -30,7 +30,8 @@ public:
 	//! hit; subplans below this depth keep their original join order, which is always a valid plan.
 	static constexpr idx_t MAX_RECURSION_DEPTH = 128;
 
-	JoinOrderOptimizer CreateChildOptimizer();
+	JoinOrderOptimizer CreateChildOptimizer(bool preserve_column_order = false);
+	bool PreservesColumnOrder() const;
 	//! Perform join reordering inside a plan
 	unique_ptr<LogicalOperator> Optimize(unique_ptr<LogicalOperator> plan, optional_ptr<RelationStats> stats = nullptr);
 	//! Materialized CTE statistics and borrowed definitions visible to this join-order scope.
@@ -83,6 +84,7 @@ private:
 	optional_ptr<RelationStats> delim_scan_stats;
 	idx_t depth;
 	shared_ptr<const JoinOrderSourceStats> source_stats;
+	bool preserve_column_order = false;
 
 public:
 	unordered_set<TableIndex> recursive_cte_indexes;

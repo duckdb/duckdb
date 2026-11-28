@@ -199,7 +199,7 @@ bool QueryGraphManager::Build(JoinOrderOptimizer &optimizer, LogicalOperator &op
 		return false;
 	}
 	PreparePredicateModel(op);
-	if (!can_reorder) {
+	if (!can_reorder || optimizer.PreservesColumnOrder()) {
 		// Keep the complete model available for statistics without enumerating a different join order.
 		return false;
 	}
