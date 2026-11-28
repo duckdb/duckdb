@@ -835,8 +835,7 @@ void ExtensionHelper::LoadExternalExtension(DatabaseInstance &db, FileSystem &fs
 	bool allow_static_shortcut = options.repository.empty() || StringUtil::CIEquals(options.repository, "core");
 	if (allow_static_shortcut && !ExtensionHelper::IsFullPath(options.extension_name)) {
 		auto logical_name = ExtensionHelper::GetExtensionName(options.extension_name);
-		DuckDB db_wrapper(db);
-		if (ExtensionHelper::LoadExtension(db_wrapper, logical_name) == ExtensionLoadResult::LOADED_EXTENSION) {
+		if (ExtensionHelper::TryLoadLinkedExtension(db, logical_name)) {
 			return;
 		}
 	}

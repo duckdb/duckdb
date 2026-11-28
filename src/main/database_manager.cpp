@@ -505,10 +505,8 @@ void DatabaseManager::GetDatabaseType(ClientContext &context, AttachInfo &info, 
 	if (Catalog::TryAutoLoad(context, extension_name)) {
 		return;
 	}
-	// a copy of the extension linked into this binary can be loaded regardless: it is not external code
 	auto &db = DatabaseInstance::GetDatabase(context);
-	DuckDB db_wrapper(db);
-	if (ExtensionHelper::LoadExtension(db_wrapper, extension_name) == ExtensionLoadResult::LOADED_EXTENSION) {
+	if (ExtensionHelper::TryLoadLinkedExtension(db, extension_name)) {
 		return;
 	}
 	if (!Settings::Get<EnableExternalAccessSetting>(db)) {

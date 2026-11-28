@@ -49,6 +49,11 @@ ExtensionLoadResult ExtensionHelper::LoadExtension(DuckDB &db, const std::string
 	return ExtensionLoadResult::NOT_LOADED;
 }
 
+bool ExtensionHelper::TryLoadLinkedExtension(DatabaseInstance &db, const string &extension_name) {
+	DuckDB db_wrapper(db);
+	return LoadExtension(db_wrapper, extension_name) == ExtensionLoadResult::LOADED_EXTENSION;
+}
+
 void ExtensionHelper::LoadAllExtensions(DuckDB &db) {
 	// registration order, so a binary loads its extensions the same way on every run
 	auto &config = DBConfig::GetConfig(*db.instance);
@@ -197,6 +202,9 @@ bool ExtensionHelper::TryAutoLoadExtension(ClientContext &context, const string 
 		return true;
 	}
 	try {
+		if (TryLoadLinkedExtension(db, extension_name)) {
+			return true;
+		}
 		if (!Settings::Get<AutoloadKnownExtensionsSetting>(context)) {
 			return false;
 		}
@@ -233,6 +241,9 @@ bool ExtensionHelper::TryAutoLoadExtension(DatabaseInstance &instance, const str
 		return true;
 	}
 	try {
+		if (TryLoadLinkedExtension(instance, extension_name)) {
+			return true;
+		}
 		if (!Settings::Get<AutoloadKnownExtensionsSetting>(instance)) {
 			return false;
 		}
@@ -258,6 +269,9 @@ bool ExtensionHelper::TryAutoLoadAvailableExtension(DatabaseInstance &instance, 
 		return true;
 	}
 	try {
+		if (TryLoadLinkedExtension(instance, extension_name)) {
+			return true;
+		}
 		if (!Settings::Get<AutoloadKnownExtensionsSetting>(instance)) {
 			return false;
 		}
@@ -484,11 +498,13 @@ void ExtensionHelper::AutoLoadExtension(DatabaseInstance &db, const string &exte
 		// Avoid downloading again
 		return;
 	}
+	if (!Settings::Get<AutoloadKnownExtensionsSetting>(db)) {
+		throw PermissionException(
+		    "The %s extension is required, and auto-loading extensions is disabled through configuration "
+		    "(autoload_known_extensions)",
+		    extension_name);
+	}
 	try {
-		if (!Settings::Get<AutoloadKnownExtensionsSetting>(db)) {
-			throw PermissionException(
-			    "Auto-loading extensions is disabled through configuration (autoload_known_extensions)");
-		}
 		auto &fs = FileSystem::GetLocal(db);
 #ifndef DUCKDB_WASM
 		if (AutoInstallAllowed(db)) {
