@@ -108,8 +108,8 @@ TEST_CASE("A failed close of a temporary directory marker is reported", "[api]")
 
 	// the marker whose close failed is removed
 	vector<string> files;
-	marker_fs.ListFiles(
-	    temp_directory, [&](const string &name, bool) { files.push_back(name); }, nullptr);
+	marker_fs.ListFiles(TestServicesContext(), temp_directory,
+	                    [&](const string &name, bool) { files.push_back(name); });
 	REQUIRE(files.empty());
 }
 #endif
