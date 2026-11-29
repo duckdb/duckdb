@@ -57,7 +57,8 @@ struct TableFunctionFileBindInput {
 	//! that also holds the options to open the file with (e.g. its size or encryption key) - see
 	//! OpenFileInfo::FromValue. A multi-file scan passes every file it reads this way
 	static OpenFileInfo GetFile(const TableFunctionBindInput &input) {
-		if (input.multi_file_input && input.multi_file_input->open_file) {
+		if (input.multi_file_input && input.multi_file_input->open_file &&
+		    input.multi_file_input->open_file->from_local_glob) {
 			return *input.multi_file_input->open_file;
 		}
 		auto &file = input.inputs[0];

@@ -245,9 +245,17 @@ static void GlobFunction(ClientContext &context, TableFunctionInput &data_p, Dat
 	if (count == 0) {
 		return;
 	}
-	WriteFiles(state, output.data[0], count);
-	if (bind_data.full_file_info) {
-		WriteFileOptions(context, state, output.data[1], count);
+	if (data_p.file_list_output && bind_data.full_file_info &&
+	    state.pending_files[state.pending_offset].from_local_glob) {
+		// Preserve native open information across the internal glob-to-scan handoff.
+		for (idx_t i = 0; i < count; i++) {
+			data_p.file_list_output->push_back(std::move(state.pending_files[state.pending_offset + i]));
+		}
+	} else {
+		WriteFiles(state, output.data[0], count);
+		if (bind_data.full_file_info) {
+			WriteFileOptions(context, state, output.data[1], count);
+		}
 	}
 	state.pending_offset += count;
 	state.files_returned.fetch_add(count, std::memory_order_relaxed);
