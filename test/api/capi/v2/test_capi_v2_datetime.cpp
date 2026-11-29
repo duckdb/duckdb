@@ -54,27 +54,6 @@ int64_t QueryBigint(duckdb_v2_connection_handle conn, std::string_view sql) {
 	return out;
 }
 
-// Runs a statement to completion: execution is lazy, so a result that is not stepped may not have run
-void RunStatement(duckdb_v2_connection_handle conn, std::string_view sql) {
-	duckdb_v2_result_handle result = nullptr;
-	REQUIRE(Query(conn, sql, &result) == DUCKDB_V2_ERROR_NONE);
-	auto status = DUCKDB_V2_RESULT_STEP_STATUS_WAITING;
-	while (true) {
-		duckdb_v2_data_chunk_handle chunk = nullptr;
-		REQUIRE(duckdb_v2_result_step(result, &chunk, &status, nullptr) == DUCKDB_V2_ERROR_NONE);
-		if (chunk) {
-			duckdb_v2_data_chunk_destroy(&chunk);
-		}
-		if (status == DUCKDB_V2_RESULT_STEP_STATUS_FINISHED) {
-			break;
-		}
-		if (status == DUCKDB_V2_RESULT_STEP_STATUS_WAITING) {
-			REQUIRE(duckdb_v2_result_wait(result, nullptr) == DUCKDB_V2_ERROR_NONE);
-		}
-	}
-	duckdb_v2_result_destroy(&result);
-}
-
 } // namespace
 
 TEST_CASE("V2 datetime: strptime formats", "[capi_v2][datetime]") {
