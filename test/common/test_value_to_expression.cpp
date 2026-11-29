@@ -1,8 +1,10 @@
 #include "catch.hpp"
+#include "duckdb/catalog/catalog.hpp"
 #include "duckdb/common/value_operations/value_operations.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
+#include "duckdb/parser/parsed_data/create_type_info.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression_binder/constant_binder.hpp"
 #include "test_helpers.hpp"
@@ -45,6 +47,32 @@ static void RequireExpressionRoundTrip(Connection &con, const string &expr) {
 	INFO("expr=" << expr << " FromValue=" << sql);
 	RequireSameExpressionValue(BindAndEvaluate(con, parsed->Copy()), original);
 	RequireSameExpressionValue(EvalConstantExpression(con, sql), original);
+}
+
+// Registers a named type the way an extension does: binding its name yields the type with its alias.
+static void RegisterNamedType(Connection &con, const LogicalType &type) {
+	con.BeginTransaction();
+	CreateTypeInfo info(type.GetAlias(), type);
+	info.temporary = true;
+	info.internal = true;
+	Catalog::GetSystemCatalog(*con.context).CreateType(*con.context, info);
+	con.Commit();
+}
+
+static LogicalType BoxType() {
+	return LogicalType::STRUCT({{"min_x", LogicalType::DOUBLE},
+	                            {"min_y", LogicalType::DOUBLE},
+	                            {"max_x", LogicalType::DOUBLE},
+	                            {"max_y", LogicalType::DOUBLE}})
+	    .WithAlias("box");
+}
+
+// FromValue on a value of a named type binds back to the named type, not to its anonymous physical form.
+static void RequireNamedTypeRoundTrip(Connection &con, const Value &original) {
+	auto parsed = ConstantExpression::FromValue(original);
+	INFO("FromValue=" << parsed->ToString());
+	RequireSameExpressionValue(BindAndEvaluate(con, parsed->Copy()), original);
+	RequireSameExpressionValue(EvalConstantExpression(con, parsed->ToString()), original);
 }
 
 static string Render(const Value &value) {
@@ -178,6 +206,15 @@ TEST_CASE("ConstantExpression::FromValue round-trips nested values", "[api]") {
 	RequireExpressionRoundTrip(con, "get_type(['A' COLLATE nocase])");
 	RequireExpressionRoundTrip(con, "[get_type(42), NULL]");
 	RequireExpressionRoundTrip(con, "(SELECT sum(i) EXPORT_STATE FROM range(3) t(i))");
+
+	// a named struct keeps its name, so that functions taking the named type still match
+	auto box_type = BoxType();
+	RegisterNamedType(con, box_type);
+	RequireNamedTypeRoundTrip(
+	    con, Value::STRUCT(box_type, {Value::DOUBLE(-180), Value::DOUBLE(-90), Value::DOUBLE(180), Value::DOUBLE(90)}));
+	RequireNamedTypeRoundTrip(con,
+	                          Value::STRUCT({{"b", Value::STRUCT(box_type, {Value::DOUBLE(0), Value::DOUBLE(0),
+	                                                                        Value::DOUBLE(1), Value::DOUBLE(1)})}}));
 
 	// Parent metadata need not be repeated in the stored child Values.
 	auto collated = Value::ARRAY(LogicalType::VARCHAR, {Value("A")})

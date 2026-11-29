@@ -3,6 +3,7 @@
 #include "duckdb/catalog/duck_catalog.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/parser/parsed_data/attach_info.hpp"
+#include "duckdb/parser/parsed_data/create_type_info.hpp"
 #include "duckdb/storage/storage_extension.hpp"
 #include "duckdb/transaction/duck_transaction_manager.hpp"
 
@@ -35,6 +36,24 @@ struct TestRemoteStorageExtension : StorageExtension {
 		};
 	}
 };
+
+// Registers a named type the way an extension does: binding its name yields the type with its alias.
+static void RegisterNamedType(Connection &con, const LogicalType &type) {
+	con.BeginTransaction();
+	CreateTypeInfo info(type.GetAlias(), type);
+	info.temporary = true;
+	info.internal = true;
+	Catalog::GetSystemCatalog(*con.context).CreateType(*con.context, info);
+	con.Commit();
+}
+
+static LogicalType BoxType() {
+	return LogicalType::STRUCT({{"min_x", LogicalType::DOUBLE},
+	                            {"min_y", LogicalType::DOUBLE},
+	                            {"max_x", LogicalType::DOUBLE},
+	                            {"max_y", LogicalType::DOUBLE}})
+	    .WithAlias("box");
+}
 
 } // namespace
 
@@ -85,4 +104,19 @@ TEST_CASE("Constant-folded macro arguments stay positional with a remote catalog
 	REQUIRE(CHECK_COLUMN(result, 0, {"list_value(1, 2)"}));
 
 	REQUIRE_NO_FAIL(con.Query("DROP TABLE s.macro_args_tbl"));
+}
+
+TEST_CASE("Constant-folded values keep their named type with a remote catalog attached", "[api]") {
+	DBConfig config;
+	StorageExtension::Register(config, "test_remote_test", make_shared_ptr<TestRemoteStorageExtension>());
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+
+	REQUIRE_NO_FAIL(con.Query("ATTACH 'test' AS s (TYPE test_remote_test)"));
+	RegisterNamedType(con, BoxType());
+
+	// the expression depends on a column, so only its constant children are folded
+	auto result = con.Query("SELECT typeof(CASE WHEN x > 0 THEN {'min_x': -180.0, 'min_y': -90.0, 'max_x': 180.0, "
+	                        "'max_y': 90.0}::box END) FROM (SELECT 1 AS x)");
+	REQUIRE(CHECK_COLUMN(result, 0, {"box"}));
 }
