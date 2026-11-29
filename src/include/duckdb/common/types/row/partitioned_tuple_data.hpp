@@ -138,6 +138,10 @@ public:
 	idx_t Count() const;
 	//! Get the size (in bytes) of this PartitionedTupleData
 	idx_t SizeInBytes() const;
+	//! Materialized row and heap bytes, excluding allocation overhead
+	idx_t GetDataSize() const {
+		return data_size;
+	}
 	//! Buffer-manager memory charged for row and heap blocks, plus allocator metadata
 	idx_t GetAllocatedSizeInBytes() const;
 	//! Get the number of partitions of this PartitionedTupleData
@@ -183,7 +187,7 @@ protected:
 protected:
 	//! PartitionedTupleData can only be instantiated by derived classes
 	PartitionedTupleData(PartitionedTupleDataType type, BufferManager &buffer_manager,
-	                     shared_ptr<TupleDataLayout> &layout_ptr, MemoryTag tag, QueryContext context = QueryContext());
+	                     shared_ptr<TupleDataLayout> &layout_ptr, MemoryTag tag, Context &context);
 	PartitionedTupleData(PartitionedTupleData &other);
 
 	//! Whether to use fixed size map or regular map
@@ -210,8 +214,8 @@ protected:
 	PartitionedTupleDataType type;
 
 	BufferManager &buffer_manager;
-	//! The query context, used to attribute eviction/spill I/O of the partitions to the query
-	QueryContext context;
+	//! The context, used to attribute eviction/spill I/O of the partitions to the query
+	Context &context;
 	shared_ptr<ArenaAllocator> stl_allocator;
 
 	shared_ptr<TupleDataLayout> layout_ptr;
