@@ -153,3 +153,171 @@ TEST_CASE("Stable C++API: the stability and monotonicity of a call", "[cpp_api]"
 	// a call that is consistent only within a query cannot be part of an index expression
 	REQUIRE_THROWS(conn.Execute("CREATE INDEX idx ON t (stable_ten(i))").Drain());
 }
+
+namespace {
+
+void SelfReplaceBind(ScalarFunction::BindInput &input) {
+	input.ReplaceCall("self_rep", {0});
+}
+
+void PingBind(ScalarFunction::BindInput &input) {
+	input.ReplaceCall("pong", {0});
+}
+
+void PongBind(ScalarFunction::BindInput &input) {
+	input.ReplaceCall("ping", {0});
+}
+
+void ToTypeofBind(ScalarFunction::BindInput &input) {
+	input.ReplaceCall("typeof", {0});
+}
+
+void BadIndexBind(ScalarFunction::BindInput &input) {
+	input.ReplaceCall("times_ten", {5});
+}
+
+void UnknownNameBind(ScalarFunction::BindInput &input) {
+	input.ReplaceCall("no_such_function", {0});
+}
+
+void BadMonotonicityBind(ScalarFunction::BindInput &input) {
+	input.SetArgumentMonotonicity(3, FunctionMonotonicity::UNKNOWN);
+}
+
+void WithdrawBind(ScalarFunction::BindInput &input) {
+	input.SetArgumentMonotonicity(0, FunctionMonotonicity::UNKNOWN);
+}
+
+bool monotone_bounds_propagated = false;
+
+void MonotoneStats(ScalarFunction::StatsInput &input) {
+	monotone_bounds_propagated = input.PropagateMonotoneBounds();
+}
+
+bool ran_without_context = false;
+bool get_context_threw = false;
+
+void ContextProbeExec(ScalarFunction::ExecInput &input) {
+	if (!input.HasContext()) {
+		ran_without_context = true;
+		try {
+			input.GetContext();
+		} catch (std::exception &) {
+			get_context_threw = true;
+		}
+	}
+	TimesTenExec(input);
+}
+
+ScalarFunction MakeBigintFunction(Connection &conn, const std::string &name, ScalarFunction::BindCallback bind,
+                                  ScalarFunction::ExecCallback exec = TimesTenExec) {
+	auto bigint = conn.GetFactory().ParseType("BIGINT");
+	auto function = ScalarFunction::Create(conn.GetFactory());
+	function.SetName(name).SetExecCallback(exec);
+	if (bind) {
+		function.SetBindCallback(bind);
+	}
+	function.GetSignature().AddParameter("a", bigint).SetReturnType(bigint);
+	return function;
+}
+
+void RegisterBigintFunction(Connection &conn, const std::string &name, ScalarFunction::BindCallback bind,
+                            ScalarFunction::ExecCallback exec = TimesTenExec) {
+	auto function = MakeBigintFunction(conn, name, bind, exec);
+	conn.Register(function);
+}
+
+} // namespace
+
+TEST_CASE("Stable C++API: replacement calls that nest too deep fail to bind", "[cpp_api]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	RegisterBigintFunction(conn, "self_rep", SelfReplaceBind);
+	RegisterBigintFunction(conn, "ping", PingBind);
+	RegisterBigintFunction(conn, "pong", PongBind);
+
+	REQUIRE_THROWS_WITH(conn.Execute("SELECT self_rep(1::BIGINT)").Drain(), Catch::Contains("nest more than"));
+	REQUIRE_THROWS_WITH(conn.Execute("SELECT ping(1::BIGINT)").Drain(), Catch::Contains("nest more than"));
+	// the connection stays usable
+	REQUIRE(CollectBigints(conn.Execute("SELECT 42::BIGINT")) == std::vector<int64_t> {42});
+}
+
+TEST_CASE("Stable C++API: a call is replaced by any expression the replacement binds to", "[cpp_api]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	// typeof binds to a constant, not to a function call
+	RegisterBigintFunction(conn, "to_typeof", ToTypeofBind);
+	REQUIRE(CollectStrings(conn.Execute("SELECT to_typeof(1::BIGINT)")) == std::vector<std::string> {"BIGINT"});
+	REQUIRE(CollectStrings(conn.Execute("SELECT to_typeof(i) FROM (VALUES (1::BIGINT), (2)) t(i)")) ==
+	        std::vector<std::string> {"BIGINT", "BIGINT"});
+}
+
+TEST_CASE("Stable C++API: replacement calls with a bad argument index or name", "[cpp_api]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	RegisterBigintFunction(conn, "times_ten", nullptr);
+	RegisterBigintFunction(conn, "bad_index", BadIndexBind);
+	RegisterBigintFunction(conn, "unknown_name", UnknownNameBind);
+
+	REQUIRE_THROWS_WITH(conn.Execute("SELECT bad_index(1::BIGINT)").Drain(), Catch::Contains("out of range"));
+	REQUIRE_THROWS_WITH(conn.Execute("SELECT unknown_name(1::BIGINT)").Drain(), Catch::Contains("no_such_function"));
+}
+
+TEST_CASE("Stable C++API: argument monotonicity rejects indexes the function has no argument for", "[cpp_api]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+
+	auto wrapping = MakeBigintFunction(conn, "wrapping_mono", nullptr);
+	REQUIRE_THROWS_WITH(wrapping.SetArgumentMonotonicity(static_cast<idx_t>(-1), FunctionMonotonicity::UNKNOWN),
+	                    Catch::Contains("out of range"));
+
+	// the function has one parameter: index 3 names none
+	auto past_end = MakeBigintFunction(conn, "past_end_mono", nullptr);
+	past_end.SetArgumentMonotonicity(3, FunctionMonotonicity::STRICTLY_INCREASING);
+	REQUIRE_THROWS_WITH(conn.Register(past_end), Catch::Contains("monotonicity"));
+
+	// at bind time the index is checked against the arguments of the call
+	RegisterBigintFunction(conn, "bind_mono", BadMonotonicityBind);
+	REQUIRE_THROWS_WITH(conn.Execute("SELECT bind_mono(1::BIGINT)").Drain(), Catch::Contains("out of range"));
+}
+
+TEST_CASE("Stable C++API: monotone bounds narrow the result statistics unless a call withdraws them", "[cpp_api]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	auto mono = MakeBigintFunction(conn, "mono_ten", nullptr);
+	mono.SetArgumentMonotonicity(0, FunctionMonotonicity::STRICTLY_INCREASING).SetStatsCallback(MonotoneStats);
+	conn.Register(mono);
+	auto withdrawn = MakeBigintFunction(conn, "withdrawn_ten", WithdrawBind);
+	withdrawn.SetArgumentMonotonicity(0, FunctionMonotonicity::STRICTLY_INCREASING).SetStatsCallback(MonotoneStats);
+	conn.Register(withdrawn);
+	conn.Execute("CREATE TABLE t AS SELECT range::BIGINT i FROM range(1, 11)").Drain();
+
+	monotone_bounds_propagated = false;
+	auto stats = CollectStrings(conn.Execute("SELECT stats(mono_ten(i))::VARCHAR FROM t LIMIT 1"));
+	REQUIRE(monotone_bounds_propagated);
+	REQUIRE(stats.size() == 1);
+	REQUIRE(stats[0].find("'min': 10") != std::string::npos);
+	REQUIRE(stats[0].find("'max': 100") != std::string::npos);
+
+	// the call withdrew the monotonicity, so there is nothing to propagate
+	monotone_bounds_propagated = true;
+	stats = CollectStrings(conn.Execute("SELECT stats(withdrawn_ten(i))::VARCHAR FROM t LIMIT 1"));
+	REQUIRE(!monotone_bounds_propagated);
+	REQUIRE(stats.size() == 1);
+	REQUIRE(stats[0].find("'max': 100") == std::string::npos);
+}
+
+TEST_CASE("Stable C++API: a scalar function maintains index keys without a context", "[cpp_api]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	RegisterBigintFunction(conn, "ctx_ten", nullptr, ContextProbeExec);
+	conn.Execute("CREATE TABLE t (i BIGINT)").Drain();
+	conn.Execute("CREATE INDEX idx ON t (ctx_ten(i))").Drain();
+
+	ran_without_context = false;
+	get_context_threw = false;
+	conn.Execute("INSERT INTO t VALUES (1), (2), (3)").Drain();
+	REQUIRE(ran_without_context);
+	REQUIRE(get_context_threw);
+	REQUIRE(CollectBigints(conn.Execute("SELECT ctx_ten(i) FROM t ORDER BY i")) == std::vector<int64_t> {10, 20, 30});
+}
