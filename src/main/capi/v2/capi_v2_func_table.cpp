@@ -239,8 +239,10 @@ static auto CV2TableBind(ClientContext &context, TableFunctionBindInput &input, 
 	result->cardinality = args.out_cardinality;
 	result->cardinality_is_exact = args.out_cardinality_is_exact;
 	result->cardinality_set = args.out_cardinality_set;
-	// Without a child plan, the scan hands the operator the constant arguments as its only input
-	result->streaming_input = input.input_plan && *input.input_plan;
+	// Without a child plan, the scan hands the operator the constant arguments as its only input. A child plan's
+	// columns arrive as input columns without parameters, also when a deserialized plan binds without the child plan.
+	result->streaming_input =
+	    input.input_plan ? bool(*input.input_plan) : input.inputs.empty() && !input.input_table_types.empty();
 
 	if (err.HasError()) {
 		err.ThrowAsException();
@@ -288,6 +290,12 @@ public:
 static auto CV2OperatorOf(const CV2TableFunctionData &bind_data) -> const CV2OperatorInfo & {
 	D_ASSERT(bind_data.info && bind_data.info->op);
 	return *bind_data.info->op;
+}
+
+static auto CV2OperatorProgress(ClientContext &context, const FunctionData *bind_data,
+                                const GlobalTableFunctionState *global_state) -> double {
+	void *state = global_state ? global_state->Cast<CV2OperatorGlobalState>().handle.GetData() : nullptr;
+	return CV2DataSourceReportProgress(context, bind_data->Cast<CV2DataSourceBindData>(), state);
 }
 
 static auto CV2OperatorInitGlobal(ClientContext &context, TableFunctionInitInput &input)
@@ -686,6 +694,9 @@ public:
 			if (info.op->finalize_cb) {
 				function.in_out_function_final = CV2OperatorFinalize;
 			}
+			if (info.source.progress_cb) {
+				function.table_scan_progress = CV2OperatorProgress;
+			}
 		}
 		function.GetSignature() = std::move(function_signature);
 
@@ -757,7 +768,6 @@ private:
 		reject(info.source.exec_cb, "an exec callback");
 		reject(info.source.init_global_cb, "an init global callback");
 		reject(info.source.init_local_cb, "an init local callback");
-		reject(info.source.progress_cb, "a progress callback");
 		reject(info.source.metrics_cb, "a metrics callback");
 		reject(info.scan.filter_pushdown_cb, "a filter pushdown callback");
 		reject(info.source.partition_data_cb, "a partition data callback");

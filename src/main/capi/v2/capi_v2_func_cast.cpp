@@ -82,7 +82,7 @@ static auto CV2CastExec(Vector &input, Vector &output, idx_t count, CastParamete
 	DataChunk chunk;
 	chunk.InitializeEmpty(vector<LogicalType> {input.GetType()});
 	chunk.data[0].Reference(input);
-	chunk.SetCardinality(count);
+	chunk.SetCardinalityUnsafe(count);
 	{
 		CV2ActiveCastScope scope(*executor);
 		executor->ExecuteExpression(chunk, output);

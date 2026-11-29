@@ -5193,8 +5193,9 @@ public:
 
 	/// Makes this a table in-out function, whose rows `op` produces from its input, see `TableOperatorInput`. The bind
 	/// callback still declares the result columns; the operator replaces the exec callback and the callbacks of a scan
-	/// (init global and local, progress, partitioning, filter pushdown, ...). The operator is copied: `op` may be
-	/// destroyed or handed to other functions, but its user data moves to this function.
+	/// (init global and local, partitioning, filter pushdown, ...). A progress callback still applies and reads the
+	/// operator's global state. The operator is copied: `op` may be destroyed or handed to other functions, but its
+	/// user data moves to this function.
 	auto SetOperator(Operator &op, TableOperatorInput input) & -> TableFunction &;
 
 private:

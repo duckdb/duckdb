@@ -15959,13 +15959,13 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_table_function_to_string_set(duckdb_v2_ta
  * `duckdb_v2_operator_destroy()`; it may be handed to several functions. Calling this again replaces the operator.
  *
  * Registration rejects a function with an operator that also has a data source, or a callback that is part of scanning:
- * init global, init local, progress, metrics, filter pushdown, partition data, partitioning and claim batch callbacks,
- * projection pushdown and virtual columns. The operator itself carries the init and finalize callbacks. For
- * `TABLE_OPERATOR_INPUT_TABLE`, the signature must not declare positional parameters, since the table is the only
- * positional argument; registration adds it. It may declare named parameters, which are constant arguments of the call
- * as usual. Such a function cannot be overloaded, and its operator cannot have a finalize callback when it is called
- * with a table that is correlated with an outer query. For `TABLE_OPERATOR_INPUT_ARGUMENTS`, the operator cannot have a
- * finalize callback.
+ * init global, init local, metrics, filter pushdown, partition data, partitioning and claim batch callbacks, projection
+ * pushdown and virtual columns. The operator itself carries the init and finalize callbacks. A progress callback is
+ * allowed: it receives the operator's global state. For `TABLE_OPERATOR_INPUT_TABLE`, the signature must not declare
+ * positional parameters, since the table is the only positional argument; registration adds it. It may declare named
+ * parameters, which are constant arguments of the call as usual. Such a function cannot be overloaded, and its operator
+ * cannot have a finalize callback when it is called with a table that is correlated with an outer query. For
+ * `TABLE_OPERATOR_INPUT_ARGUMENTS`, the operator cannot have a finalize callback.
  *
  * history:
  * - unstable: v2.0.0
