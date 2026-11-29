@@ -1228,7 +1228,7 @@ void ClaimPushdownCb(duckdb_v2_table_function_filter_pushdown_info_handle info, 
 }
 
 // How often a claim scan initialized its global state.
-idx_t claim_init_global_count = 0;
+std::atomic<idx_t> claim_init_global_count {0};
 
 void ClaimInitGlobalCb(duckdb_v2_data_source_init_global_info_handle info, duckdb_v2_context_handle,
                        duckdb_v2_error_info_handle *err) {
