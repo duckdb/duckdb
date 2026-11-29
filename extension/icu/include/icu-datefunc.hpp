@@ -120,6 +120,15 @@ struct ICUDateFunc {
 	//! Initializes a CalendarCacheState from the function's BindData
 	static void InitCalendarCache(cxx::ScalarFunction::InitInput &input);
 
+	//! The init data of `InitTransactionStart`
+	struct TransactionStart {
+		timestamp_tz_t value;
+	};
+	//! The start of the context's transaction, which `current_timestamp` returns
+	static timestamp_tz_t TransactionStartTime(cxx::Context &context);
+	//! Initializes a TransactionStart, once per execution of the query
+	static void InitTransactionStart(cxx::ScalarFunction::InitInput &input);
+
 	//! Gets the timestamp from the calendar, returning false if it is not in range.
 	static bool TryGetTime(Calendar *calendar, uint64_t micros, timestamp_tz_t &result);
 	//! Gets the timestamp from the calendar, throwing if it is not in range.
@@ -159,8 +168,8 @@ struct ICUDateFunc {
 	//! Truncates the calendar time to the given part precision
 	typedef void (*part_trunc_t)(Calendar *calendar, uint64_t &micros);
 	static part_trunc_t TruncationFactory(DatePartSpecifier part);
-	//! Midnight of the start of the context's transaction, in the calendar
-	static timestamp_tz_t CurrentMidnight(Calendar *calendar, cxx::Context &context);
+	//! Midnight of the start of the transaction, in the calendar
+	static timestamp_tz_t CurrentMidnight(Calendar *calendar, timestamp_tz_t transaction_start);
 
 	//! Subtracts the two times at the given part precision
 	typedef int64_t (*part_sub_t)(Calendar *calendar, timestamp_tz_t start_date, timestamp_tz_t end_date);

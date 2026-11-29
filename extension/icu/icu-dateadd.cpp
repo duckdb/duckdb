@@ -225,7 +225,7 @@ struct ICUDateAdd : public ICUDateFunc {
 		TZCalendar calendar(*info.calendar, info.cal_setting);
 
 		//	Subtract argument from current_date (at midnight)
-		const auto end_date = CurrentMidnight(calendar.GetCalendar(), input.GetContext());
+		const auto end_date = CurrentMidnight(calendar.GetCalendar(), input.GetInitData<TransactionStart>().value);
 
 		ExecuteRows<TR, TA>(input, [&](TA start_date) -> std::optional<TR> {
 			return OP::template Operation<timestamp_tz_t, TA, TR>(end_date, start_date, calendar);
@@ -288,6 +288,7 @@ struct ICUDateAdd : public ICUDateFunc {
 
 		// age(temporal): the age is taken at the start of the transaction
 		auto unary = reg.Scalar(name, {{"timestamp", "TIMESTAMPTZ"}}, "INTERVAL");
+		unary.SetInitCallback(InitTransactionStart);
 		unary.SetExecCallback(ExecuteUnary<timestamp_tz_t, interval_t, ICUCalendarAge>);
 		Register(reg, unary);
 	}

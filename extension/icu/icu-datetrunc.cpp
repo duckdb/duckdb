@@ -229,9 +229,8 @@ ICUDateFunc::part_trunc_t ICUDateFunc::TruncationFactory(DatePartSpecifier type)
 	}
 }
 
-timestamp_tz_t ICUDateFunc::CurrentMidnight(Calendar *calendar, cxx::Context &context) {
-	const auto current_timestamp = context.GetTransactionStartTime();
-	auto current_micros = SetTime(calendar, current_timestamp);
+timestamp_tz_t ICUDateFunc::CurrentMidnight(Calendar *calendar, timestamp_tz_t transaction_start) {
+	auto current_micros = SetTime(calendar, transaction_start);
 	ICUDateTrunc::TruncDay(calendar, current_micros);
 	return GetTime(calendar);
 }

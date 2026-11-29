@@ -216,10 +216,6 @@ struct HandleTraits<StrpTimeResult> {
 	using handle = duckdb_v2_strptime_result_handle;
 };
 template <>
-struct HandleTraits<StrfTimeFormat> {
-	using handle = duckdb_v2_strftime_format_handle;
-};
-template <>
 struct HandleTraits<TableDescription> {
 	using handle = duckdb_v2_table_description_handle;
 };
@@ -1328,12 +1324,6 @@ Context::Context(void *impl)
 
 Context::~Context() {
 	// Context lifetime is managed by DuckDB, so we don't destroy the handle here
-}
-
-auto Context::GetTransactionStartTime() const -> timestamp_tz_t {
-	int64_t micros = 0;
-	CheckedAPICall(duckdb_v2_context_get_transaction_start_time, handle(), &micros);
-	return timestamp_tz_t {micros};
 }
 
 auto Context::InterruptCheck() const -> void {
@@ -7968,40 +7958,6 @@ auto StrpTimeResult::GetError(std::string_view text, std::string_view format_str
 	CheckedAPICall(duckdb_v2_strptime_result_get_error, handle(), text.data(), text.size(), format_string.data(),
 	               format_string.size(), &result[0], length, &length);
 	return result;
-}
-
-StrfTimeFormat::StrfTimeFormat(void *impl) : detail::Handle<StrfTimeFormat>(impl) {
-}
-
-StrfTimeFormat::~StrfTimeFormat() {
-	auto _h = handle();
-	duckdb_v2_strftime_format_destroy(&_h);
-}
-
-auto StrfTimeFormat::Create(std::string_view format) -> StrfTimeFormat {
-	duckdb_v2_strftime_format_handle _h = nullptr;
-	CheckedAPICall(duckdb_v2_strftime_format_create, format.data(), format.size(), &_h);
-	return detail::HandleFactory::Make<StrfTimeFormat>(_h);
-}
-
-auto StrfTimeFormat::Write(const TimeParts &parts, bool nanoseconds, std::string_view tz_name, std::string &out) const
-    -> void {
-	duckdb_v2_time_parts c_parts {parts.year,   parts.month,  parts.day,      parts.hour,
-	                              parts.minute, parts.second, parts.fraction, parts.utc_offset};
-	// a format is mostly short: try the capacity the string already has first
-	if (out.capacity() < 64) {
-		out.reserve(64);
-	}
-	out.resize(out.capacity());
-	idx_t length = 0;
-	CheckedAPICall(duckdb_v2_strftime_format_write, handle(), &c_parts, nanoseconds, tz_name.data(), tz_name.size(),
-	               &out[0], out.size(), &length);
-	if (length > out.size()) {
-		out.resize(length);
-		CheckedAPICall(duckdb_v2_strftime_format_write, handle(), &c_parts, nanoseconds, tz_name.data(), tz_name.size(),
-		               &out[0], out.size(), &length);
-	}
-	out.resize(length);
 }
 
 auto ParseTimestampTzText(std::string_view text, TimestampText &result, bool nanoseconds) -> TimestampTextResult {

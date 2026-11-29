@@ -96,7 +96,6 @@ class ArrowImporter;
 class ArrowExporter;
 
 struct TypeParam;
-struct timestamp_tz_t;
 struct NamedParam;
 struct ArrowFormat;
 
@@ -115,7 +114,6 @@ class QualifiedName;
 class Operator;
 class StrpTimeFormat;
 class StrpTimeResult;
-class StrfTimeFormat;
 class TableDescription;
 class ColumnDescription;
 class QueryMetrics;
@@ -606,11 +604,6 @@ public:
 	/// callback returns: a commit while it is still open rolls the transaction back.
 	/// @throws Exception When the context has no active transaction or the transaction was aborted.
 	auto ConnectInTransaction() const -> Connection;
-
-	/// The time the transaction of this context started, which SQL's `current_timestamp` returns: the same for every
-	/// statement of the transaction.
-	/// @throws Exception When the context has no active transaction.
-	auto GetTransactionStartTime() const -> timestamp_tz_t;
 
 	/// Throws `InterruptException` when the query of this context was interrupted, e.g. canceled or past the
 	/// `max_execution_time` setting. A callback that runs long without returning calls it now and then. Cheap.
@@ -7586,7 +7579,7 @@ private:
 // Date and Time Text
 //----------------------------------------------------------------------------------------------------------------------
 
-/// The parts of a date and time of day, as a `StrpTimeFormat` parses them and a `StrfTimeFormat` writes them. The month
+/// The parts of a date and time of day, as a `StrpTimeFormat` parses them. The month
 /// and day count from 1; the year is the proleptic Gregorian year, in which 1 BC is 0.
 struct TimeParts {
 	int32_t year = 0;
@@ -7595,7 +7588,7 @@ struct TimeParts {
 	int32_t hour = 0;
 	int32_t minute = 0;
 	int32_t second = 0;
-	/// The fraction of the second: nanoseconds when parsed, and in the unit `StrfTimeFormat::Write` is told otherwise.
+	/// The fraction of the second, in nanoseconds.
 	int32_t fraction = 0;
 	/// The offset from UTC in seconds, east positive.
 	int32_t utc_offset = 0;
@@ -7674,29 +7667,6 @@ private:
 	bool is_special = false;
 	int32_t special_days = 0;
 	std::string_view tz_name;
-};
-
-/// A parsed strftime format string, e.g. `%A, %-d %B %Y`, writing dates and times exactly as the SQL function
-/// `strftime` does. Immutable: several threads may write with one format at once.
-class StrfTimeFormat final : public detail::Handle<StrfTimeFormat> {
-	friend detail::HandleFactory;
-
-public:
-	StrfTimeFormat(StrfTimeFormat &&) noexcept = default;
-	StrfTimeFormat &operator=(StrfTimeFormat &&) noexcept = default;
-	~StrfTimeFormat() override;
-
-	/// Parses a format string.
-	/// @throws InvalidInputException When it is not a valid format, with the message of `strftime`.
-	static auto Create(std::string_view format) -> StrfTimeFormat;
-
-	/// Writes a valid date and time into `out`, replacing its content. `%z` writes `parts.utc_offset`, `%Z` writes
-	/// `tz_name`.
-	/// @param nanoseconds Whether `parts.fraction` is in nanoseconds, rather than microseconds.
-	auto Write(const TimeParts &parts, bool nanoseconds, std::string_view tz_name, std::string &out) const -> void;
-
-private:
-	explicit StrfTimeFormat(void *impl);
 };
 
 /// A TIMESTAMP WITH TIME ZONE as `ParseTimestampTzText` parsed it.

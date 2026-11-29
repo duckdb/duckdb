@@ -2323,28 +2323,6 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_connection_create_in_transaction(duckdb_v
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 /*!
- * Retrieves the time the transaction of a context started, as microseconds since 1970-01-01 00:00:00 UTC.
- *
- * This is the instant SQL's `current_timestamp` and `now()` return: it is the same for every statement of the
- * transaction, so a function that reads it is `FUNCTION_PROPERTY_STABILITY_CONSISTENT_WITHIN_QUERY`. Fails when the
- * context has no active transaction.
- *
- * history:
- * - unstable: v2.0.0
- *
- * @param context The context whose transaction to read.
- * @param micros Receives the start time of the transaction, in microseconds since the epoch.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_context_get_transaction_start_time(duckdb_v2_context_handle context,
-                                                                          int64_t *micros,
-                                                                          duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
  * Checks whether the query of a context was interrupted, e.g. by `duckdb_v2_connection_interrupt()` or because it ran
  * past the `max_execution_time` setting.
  *
@@ -3823,15 +3801,6 @@ typedef struct _duckdb_v2_strptime_result {
 	void *internal_ptr;
 } * duckdb_v2_strptime_result_handle;
 
-/*!
- * An owned opaque handle to a parsed strftime format string, e.g. `%A, %-d %B %Y`. Created with
- * `duckdb_v2_strftime_format_create()`, used to write dates and times with `duckdb_v2_strftime_format_write()`, and
- * destroyed with `duckdb_v2_strftime_format_destroy()`. Immutable: several threads may write with it at once.
- */
-typedef struct _duckdb_v2_strftime_format {
-	void *internal_ptr;
-} * duckdb_v2_strftime_format_handle;
-
 /* --- Constants for datetime --- */
 
 /* --- Function pointer typedefs for datetime --- */
@@ -4003,74 +3972,6 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_strptime_result_destroy(duckdb_v2_strptim
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 /*!
- * Parses a strftime format string, as the SQL function `strftime` takes it.
- *
- * Fails with `ERROR_INPUT_INVALID` when the format string is not valid, with the message of `strftime`. The caller owns
- * the returned handle and must destroy it with `duckdb_v2_strftime_format_destroy()`.
- *
- * history:
- * - unstable: v2.0.0
- *
- * @param format The format string. Not necessarily null-terminated.
- * @param format_length The length of `format` in bytes.
- * @param out_format On success, receives the parsed format. Owned by the caller.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_strftime_format_create(const char *format, idx_t format_length,
-                                                              duckdb_v2_strftime_format_handle *out_format,
-                                                              duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Writes a date and time with the format, as `strftime` does.
- *
- * The parts are those of a valid date and time of day. The day of the week, the day of the year and the week numbers
- * are computed from the date. `%z` writes `parts.utc_offset`, and `%Z` writes `tz_name`. Writes at most `buffer_size`
- * bytes into `buffer`, without a terminating null, and sets `*length` to the length of the whole text: when it exceeds
- * `buffer_size`, the caller calls again with a buffer of that size.
- *
- * history:
- * - unstable: v2.0.0
- *
- * @param format The format to write with.
- * @param parts The parts of the date and time to write.
- * @param nanoseconds Whether `parts.fraction` is in nanoseconds, rather than microseconds.
- * @param tz_name The time zone name `%Z` writes. Not necessarily null-terminated. May be null when `tz_name_length` is
- * 0.
- * @param tz_name_length The length of `tz_name` in bytes.
- * @param buffer A caller-owned buffer of at least `buffer_size` bytes, receiving the text. May be null when
- * `buffer_size` is 0.
- * @param buffer_size The size of `buffer` in bytes.
- * @param length Receives the length of the whole text in bytes.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_strftime_format_write(duckdb_v2_strftime_format_handle format,
-                                                             const duckdb_v2_time_parts *parts, bool nanoseconds,
-                                                             const char *tz_name, idx_t tz_name_length, char *buffer,
-                                                             idx_t buffer_size, idx_t *length,
-                                                             duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Destroys a strftime format and sets the handle to null. Does nothing for a null handle.
- *
- * history:
- * - unstable: v2.0.0
- *
- * @param format The format to destroy.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_strftime_format_destroy(duckdb_v2_strftime_format_handle *format);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
  * Parses a text in the grammar of the `VARCHAR` to `TIMESTAMP WITH TIME ZONE` cast, e.g. `2026-11-27
  * 10:30:00.123456789+01:00` or `2026-11-27 10:30 Europe/Amsterdam`.
  *
@@ -4127,9 +4028,8 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_time_tz_parse_text(const char *text, idx_
 /* --- Struct definitions for datetime --- */
 
 /*!
- * The parts of a date and time of day, as a strptime format parses them from text and a strftime format writes them.
- * The month and day count from 1. A year is the proleptic Gregorian year, which counts 1 BC as 0, -1 BC as -1, and so
- * on.
+ * The parts of a date and time of day, as a strptime format parses them from text. The month and day count from 1. A
+ * year is the proleptic Gregorian year, which counts 1 BC as 0, -1 BC as -1, and so on.
  */
 struct duckdb_v2_time_parts {
 	int32_t year;

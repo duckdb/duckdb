@@ -98,6 +98,27 @@ void ICUDateFunc::InitCalendarCache(cxx::ScalarFunction::InitInput &input) {
 	input.SetInitData<CalendarCacheState>(*info.calendar);
 }
 
+timestamp_tz_t ICUDateFunc::TransactionStartTime(cxx::Context &context) {
+	// a connection in the transaction shares its start
+	auto connection = context.ConnectInTransaction();
+	auto result = connection.Execute("SELECT system.main.get_current_timestamp()");
+	std::optional<timestamp_tz_t> start;
+	while (auto chunk = result.FetchChunk()) {
+		if (!start && chunk.GetRowCount() > 0) {
+			auto view = chunk.GetVector(0).GetView();
+			start = view.Data<timestamp_tz_t>()[view.SelAt(0)];
+		}
+	}
+	if (!start) {
+		throw InternalException("get_current_timestamp() returned no rows");
+	}
+	return *start;
+}
+
+void ICUDateFunc::InitTransactionStart(cxx::ScalarFunction::InitInput &input) {
+	input.SetInitData<TransactionStart>(TransactionStart {TransactionStartTime(input.GetContext())});
+}
+
 //===--------------------------------------------------------------------===//
 // Time zones
 //===--------------------------------------------------------------------===//

@@ -178,7 +178,7 @@ void RegisterICUMakeDateFunctions(const ICURegistration &reg) {
 //===--------------------------------------------------------------------===//
 static void CurrentTimeFunction(cxx::ScalarFunction::ExecInput &input) {
 	auto &context = input.GetContext();
-	const auto instant = context.GetTransactionStartTime();
+	const auto instant = input.GetInitData<ICUDateFunc::TransactionStart>().value;
 	ICUDateFunc::BindData data(context);
 	dtime_tz_t result_time(0, 0);
 	ICUToTimeTZ::ToTimeTZ(data.calendar.get(), instant, result_time);
@@ -188,19 +188,19 @@ static void CurrentTimeFunction(cxx::ScalarFunction::ExecInput &input) {
 
 static void CurrentDateFunction(cxx::ScalarFunction::ExecInput &input) {
 	auto &context = input.GetContext();
-	const auto date = ICUMakeDate::ToDate(context, context.GetTransactionStartTime());
+	const auto date = ICUMakeDate::ToDate(context, input.GetInitData<ICUDateFunc::TransactionStart>().value);
 	ExecuteRows<date_t>(input, [&]() -> std::optional<date_t> { return date; });
 }
 
 void RegisterICUCurrentFunctions(const ICURegistration &reg) {
 	auto current_time = reg.Scalar("get_current_time", {}, "TIMETZ");
-	current_time.SetExecCallback(CurrentTimeFunction);
+	current_time.SetInitCallback(ICUDateFunc::InitTransactionStart).SetExecCallback(CurrentTimeFunction);
 	current_time.SetStability(cxx::FunctionStability::CONSISTENT_WITHIN_QUERY);
 	reg.extension.Register(current_time);
 
 	for (auto name : {"current_date", "today"}) {
 		auto current_date = reg.Scalar(name, {}, "DATE");
-		current_date.SetExecCallback(CurrentDateFunction);
+		current_date.SetInitCallback(ICUDateFunc::InitTransactionStart).SetExecCallback(CurrentDateFunction);
 		current_date.SetStability(cxx::FunctionStability::CONSISTENT_WITHIN_QUERY);
 		reg.extension.Register(current_date);
 	}

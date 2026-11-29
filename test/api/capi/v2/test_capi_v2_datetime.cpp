@@ -4,9 +4,8 @@
 #include <string>
 
 // ---------------------------------------------------------------------------
-// V2 datetime tests: strptime and strftime formats, the text of the TIMESTAMPTZ
-// and TIMETZ casts, and the transaction start time and interrupt check of a
-// context.
+// V2 datetime tests: strptime formats, the text of the TIMESTAMPTZ and TIMETZ
+// casts, and the interrupt check of a context.
 // ---------------------------------------------------------------------------
 
 namespace test_capi_v2 {
@@ -23,26 +22,24 @@ std::string StrptimeError(duckdb_v2_strptime_result_handle result, std::string_v
 	return message;
 }
 
-// Writes the transaction start time, and whether the interrupt check passed
-void TransactionTimeExec(duckdb_v2_scalar_function_exec_info_handle info, duckdb_v2_context_handle context,
-                         duckdb_v2_error_info_handle *err) {
+// Writes 42 when the interrupt check passed
+void InterruptCheckExec(duckdb_v2_scalar_function_exec_info_handle info, duckdb_v2_context_handle context,
+                        duckdb_v2_error_info_handle *err) {
 	duckdb_v2_vector_handle out = nullptr;
 	idx_t count = 0;
 	void *raw = nullptr;
-	int64_t micros = 0;
 	if (duckdb_v2_scalar_function_exec_get_result(info, &out, err) != DUCKDB_V2_ERROR_NONE ||
 	    duckdb_v2_scalar_function_exec_get_row_count(info, &count, err) != DUCKDB_V2_ERROR_NONE ||
 	    duckdb_v2_vector_get_data_mutable(out, &raw, err) != DUCKDB_V2_ERROR_NONE ||
-	    duckdb_v2_context_interrupt_check(context, err) != DUCKDB_V2_ERROR_NONE ||
-	    duckdb_v2_context_get_transaction_start_time(context, &micros, err) != DUCKDB_V2_ERROR_NONE) {
+	    duckdb_v2_context_interrupt_check(context, err) != DUCKDB_V2_ERROR_NONE) {
 		return;
 	}
 	for (idx_t i = 0; i < count; i++) {
-		static_cast<int64_t *>(raw)[i] = micros;
+		static_cast<int64_t *>(raw)[i] = 42;
 	}
 }
 
-int64_t QueryTransactionTime(duckdb_v2_connection_handle conn, std::string_view sql) {
+int64_t QueryBigint(duckdb_v2_connection_handle conn, std::string_view sql) {
 	duckdb_v2_result_handle result = nullptr;
 	REQUIRE(Query(conn, sql, &result) == DUCKDB_V2_ERROR_NONE);
 	auto chunk = StepChunk(result);
@@ -132,32 +129,6 @@ TEST_CASE("V2 datetime: strptime formats", "[capi_v2][datetime]") {
 	duckdb_v2_error_info_destroy(&err);
 }
 
-TEST_CASE("V2 datetime: strftime formats", "[capi_v2][datetime]") {
-	duckdb_v2_strftime_format_handle format = nullptr;
-	const std::string spec = "%Y-%m-%d %H:%M:%S %Z";
-	REQUIRE(duckdb_v2_strftime_format_create(spec.data(), spec.size(), &format, nullptr) == DUCKDB_V2_ERROR_NONE);
-	duckdb_v2_time_parts parts {2026, 11, 27, 10, 30, 15, 0, 3600};
-	const std::string zone = "Europe/Amsterdam";
-	idx_t length = 0;
-	// a buffer too small reports the length it needs, and writes what fits
-	char small[4];
-	REQUIRE(duckdb_v2_strftime_format_write(format, &parts, false, zone.data(), zone.size(), small, sizeof(small),
-	                                        &length, nullptr) == DUCKDB_V2_ERROR_NONE);
-	const std::string expected = "2026-11-27 10:30:15 Europe/Amsterdam";
-	REQUIRE(length == expected.size());
-	REQUIRE(std::string(small, 4) == "2026");
-	std::string text(length, '\0');
-	REQUIRE(duckdb_v2_strftime_format_write(format, &parts, false, zone.data(), zone.size(), &text[0], text.size(),
-	                                        &length, nullptr) == DUCKDB_V2_ERROR_NONE);
-	REQUIRE(text == expected);
-
-	// an invalid date is refused
-	duckdb_v2_time_parts invalid {2026, 2, 30, 0, 0, 0, 0, 0};
-	REQUIRE(duckdb_v2_strftime_format_write(format, &invalid, false, nullptr, 0, &text[0], text.size(), &length,
-	                                        nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
-	REQUIRE(duckdb_v2_strftime_format_destroy(&format) == DUCKDB_V2_ERROR_NONE);
-}
-
 TEST_CASE("V2 datetime: the text of the time zone casts", "[capi_v2][datetime]") {
 	duckdb_v2_timestamp_text parsed {};
 	auto result = DUCKDB_V2_TIMESTAMP_TEXT_ERROR_FORMAT;
@@ -197,17 +168,16 @@ TEST_CASE("V2 datetime: the text of the time zone casts", "[capi_v2][datetime]")
 	REQUIRE(!success);
 }
 
-TEST_CASE("V2 datetime: the transaction start time of a context", "[capi_v2][datetime]") {
+TEST_CASE("V2 datetime: the interrupt check of a context", "[capi_v2][datetime]") {
 	EnvFixture fx;
 	auto bigint = MakeType(fx.factory, DUCKDB_V2_LOGICAL_TYPE_ID_BIGINT);
 	duckdb_v2_scalar_function_handle function = nullptr;
 	REQUIRE(duckdb_v2_scalar_function_create(fx.factory, &function, nullptr) == DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_scalar_function_set_name(function, "txn_start", 9, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_scalar_function_set_name(function, "not_interrupted", 15, nullptr) == DUCKDB_V2_ERROR_NONE);
 	duckdb_v2_function_signature_handle sig = nullptr;
 	REQUIRE(duckdb_v2_scalar_function_get_signature(function, &sig, nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_function_signature_set_return_type(sig, bigint, nullptr) == DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_scalar_function_set_exec_callback(function, TransactionTimeExec, nullptr) ==
-	        DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_scalar_function_set_exec_callback(function, InterruptCheckExec, nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_scalar_function_set_property(function, DUCKDB_V2_FUNCTION_PROPERTY_STABILITY,
 	                                               DUCKDB_V2_FUNCTION_PROPERTY_STABILITY_VOLATILE,
 	                                               nullptr) == DUCKDB_V2_ERROR_NONE);
@@ -215,11 +185,7 @@ TEST_CASE("V2 datetime: the transaction start time of a context", "[capi_v2][dat
 	duckdb_v2_scalar_function_destroy(&function);
 	duckdb_v2_logical_type_destroy(&bigint);
 
-	RunStatement(fx.conn, "BEGIN");
-	const auto first = QueryTransactionTime(fx.conn, "SELECT txn_start()");
-	REQUIRE(first == QueryTransactionTime(fx.conn, "SELECT txn_start()"));
-	REQUIRE(first == QueryTransactionTime(fx.conn, "SELECT epoch_us(get_current_timestamp())"));
-	RunStatement(fx.conn, "COMMIT");
+	REQUIRE(QueryBigint(fx.conn, "SELECT not_interrupted()") == 42);
 }
 
 } // namespace test_capi_v2

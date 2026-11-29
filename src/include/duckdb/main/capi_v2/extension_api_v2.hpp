@@ -1820,8 +1820,6 @@ typedef struct {
 	DUCKDB_V2_ERROR(*duckdb_v2_cast_get_implicit_cast_cost)
 	(duckdb_v2_factory_handle factory, duckdb_v2_logical_type_handle source_type,
 	 duckdb_v2_logical_type_handle target_type, int64_t *cost, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_context_get_transaction_start_time)
-	(duckdb_v2_context_handle context, int64_t *micros, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_context_interrupt_check)
 	(duckdb_v2_context_handle context, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_data_source_exec_add_task)
@@ -1846,13 +1844,6 @@ typedef struct {
 	 duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_scalar_function_stats_propagate_monotone_bounds)
 	(duckdb_v2_scalar_function_stats_info_handle info, bool *propagated, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_strftime_format_create)
-	(const char *format, idx_t format_length, duckdb_v2_strftime_format_handle *out_format,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR (*duckdb_v2_strftime_format_destroy)(duckdb_v2_strftime_format_handle *format);
-	DUCKDB_V2_ERROR(*duckdb_v2_strftime_format_write)
-	(duckdb_v2_strftime_format_handle format, const duckdb_v2_time_parts *parts, bool nanoseconds, const char *tz_name,
-	 idx_t tz_name_length, char *buffer, idx_t buffer_size, idx_t *length, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_strptime_format_create)
 	(const char *format, idx_t format_length, duckdb_v2_strptime_format_handle *out_format,
 	 duckdb_v2_error_info_handle *err);
@@ -2688,7 +2679,6 @@ inline duckdb_ext_api_v2 CreateAPIv2(void) {
 	result.duckdb_v2_cast_function_set_init_callback = duckdb_v2_cast_function_set_init_callback;
 	result.duckdb_v2_cast_function_set_property = duckdb_v2_cast_function_set_property;
 	result.duckdb_v2_cast_get_implicit_cast_cost = duckdb_v2_cast_get_implicit_cast_cost;
-	result.duckdb_v2_context_get_transaction_start_time = duckdb_v2_context_get_transaction_start_time;
 	result.duckdb_v2_context_interrupt_check = duckdb_v2_context_interrupt_check;
 	result.duckdb_v2_data_source_exec_add_task = duckdb_v2_data_source_exec_add_task;
 	result.duckdb_v2_data_source_exec_set_result = duckdb_v2_data_source_exec_set_result;
@@ -2700,9 +2690,6 @@ inline duckdb_ext_api_v2 CreateAPIv2(void) {
 	result.duckdb_v2_scalar_function_set_argument_monotonicity = duckdb_v2_scalar_function_set_argument_monotonicity;
 	result.duckdb_v2_scalar_function_stats_propagate_monotone_bounds =
 	    duckdb_v2_scalar_function_stats_propagate_monotone_bounds;
-	result.duckdb_v2_strftime_format_create = duckdb_v2_strftime_format_create;
-	result.duckdb_v2_strftime_format_destroy = duckdb_v2_strftime_format_destroy;
-	result.duckdb_v2_strftime_format_write = duckdb_v2_strftime_format_write;
 	result.duckdb_v2_strptime_format_create = duckdb_v2_strptime_format_create;
 	result.duckdb_v2_strptime_format_destroy = duckdb_v2_strptime_format_destroy;
 	result.duckdb_v2_strptime_format_get_flags = duckdb_v2_strptime_format_get_flags;

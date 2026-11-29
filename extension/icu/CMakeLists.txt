@@ -52,6 +52,7 @@ add_library(
   icu-list-range.cpp
   icu-table-range.cpp
   icu-strptime.cpp
+  icu-strftime.cpp
   icu-timebucket.cpp
   icu-timezone.cpp)
 target_include_directories(icu_sources PRIVATE ${ICU_INCLUDE_DIRS})

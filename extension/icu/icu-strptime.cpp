@@ -1,6 +1,7 @@
 #include "icu-casts.hpp"
 #include "icu-datefunc.hpp"
 #include "icu-vector.hpp"
+#include "icu-strftime.hpp"
 
 namespace duckdb_icu {
 
@@ -433,12 +434,12 @@ struct ICUStrftime : public ICUDateFunc {
 		constexpr bool NANOS = std::is_same<T, timestamp_tz_ns_t>::value;
 
 		auto format_arg = input.GetArg(1);
-		std::optional<cxx::StrfTimeFormat> constant_format;
+		std::optional<StrfTimeFormat> constant_format;
 		if (IsConstant(format_arg)) {
 			// Common case of constant part.
 			StringArgReader format(format_arg);
 			if (format.IsValid(0)) {
-				constant_format.emplace(cxx::StrfTimeFormat::Create(format.Get(0)));
+				constant_format.emplace(StrfTimeFormat::Create(format.Get(0)));
 			}
 		}
 		ExecuteStringRows<T, std::string_view>(input, [&](string &out, T value, std::string_view format_specifier) {
@@ -446,9 +447,9 @@ struct ICUStrftime : public ICUDateFunc {
 				out = ToInfinity(value);
 				return true;
 			}
-			std::optional<cxx::StrfTimeFormat> row_format;
+			std::optional<StrfTimeFormat> row_format;
 			if (!constant_format) {
-				row_format.emplace(cxx::StrfTimeFormat::Create(format_specifier));
+				row_format.emplace(StrfTimeFormat::Create(format_specifier));
 			}
 			auto &format = constant_format ? *constant_format : *row_format;
 			const auto parts = GetParts(calendar.get(), value);

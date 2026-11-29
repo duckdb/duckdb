@@ -153,9 +153,11 @@ void LowerBind(ScalarFunction::BindInput &input) {
 	}
 }
 
+// The transaction start time, read through SQL on a connection in the caller's transaction
 void NowishExec(ScalarFunction::ExecInput &input) {
-	const auto now = input.GetContext().GetTransactionStartTime();
-	ScalarExecutor::Execute<int64_t>(input, [&]() { return now.micros; });
+	auto connection = input.GetContext().ConnectInTransaction();
+	const auto now = CollectBigints(connection.Execute("SELECT epoch_us(get_current_timestamp())"));
+	ScalarExecutor::Execute<int64_t>(input, [&]() { return now[0]; });
 }
 
 void StableBind(ScalarFunction::BindInput &input) {

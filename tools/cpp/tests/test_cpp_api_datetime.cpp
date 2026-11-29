@@ -6,8 +6,8 @@
 #include <string>
 
 // ---------------------------------------------------------------------------
-// Stable C++ API tests: the engine's date and time text formats -- strptime and
-// strftime formats, and the text of the TIMESTAMPTZ and TIMETZ casts.
+// Stable C++ API tests: the engine's date and time text formats -- strptime
+// formats, and the text of the TIMESTAMPTZ and TIMETZ casts.
 // ---------------------------------------------------------------------------
 
 namespace {
@@ -60,33 +60,6 @@ TEST_CASE("Stable C++API: invalid time formats", "[cpp_api]") {
 		                       return std::string(ex.what()).find("Failed to parse format specifier %Q") !=
 		                              std::string::npos;
 	                       }));
-	REQUIRE_THROWS_AS(StrfTimeFormat::Create("%Q"), InvalidInputException);
-}
-
-TEST_CASE("Stable C++API: strftime formats write parts", "[cpp_api]") {
-	TimeParts parts;
-	parts.year = 2026;
-	parts.month = 11;
-	parts.day = 27;
-	parts.hour = 10;
-	parts.minute = 30;
-	parts.second = 15;
-	parts.fraction = 123456;
-	parts.utc_offset = 3600;
-
-	std::string out;
-	StrfTimeFormat::Create("%A, %-d %B %Y %H:%M:%S.%f %z %Z").Write(parts, false, "Europe/Amsterdam", out);
-	REQUIRE(out == "Friday, 27 November 2026 10:30:15.123456 +01 Europe/Amsterdam");
-
-	// nanoseconds
-	parts.fraction = 123456789;
-	StrfTimeFormat::Create("%n").Write(parts, true, "", out);
-	REQUIRE(out == "123456789");
-
-	// A text longer than the buffer the first attempt uses
-	std::string long_format(200, 'x');
-	StrfTimeFormat::Create(long_format + "%Y").Write(parts, true, "", out);
-	REQUIRE(out == long_format + "2026");
 }
 
 TEST_CASE("Stable C++API: the text of the time zone casts", "[cpp_api]") {

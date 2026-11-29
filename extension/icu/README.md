@@ -9,8 +9,9 @@ The extension is written against DuckDB's stable C++ API (`tools/cpp/duckdb_cpp.
 includes nothing of the engine. It is built twice from the same sources: as a static archive linked
 into DuckDB, and as a loadable `icu.duckdb_extension` that reaches the engine through the extension
 vtable. The calendar and collation engines (`datetime/`, `collation/`) and the date arithmetic of
-the functions (`icu-datetime.hpp`) use the standard library alone; the text formats of strptime,
-strftime and the time zone casts come from the engine through the `datetime` module of the V2 C API.
+the functions (`icu-datetime.hpp`) and the strftime formats (`icu-strftime.hpp`) use the standard
+library alone; the text formats of strptime and the time zone casts come from the engine through the
+`datetime` module of the V2 C API. The transaction start time is read with SQL.
 
 ## Updating the Time Zone Data
 
