@@ -530,6 +530,10 @@ auto WithExceptionGuard(duckdb_v2_error_info_handle *err, T callback) -> DUCKDB_
 		// An error raised by the engine carries its error-type prefix in what(); the engine adds that prefix again when
 		// it reports the error, so pass on the message without it.
 		text = ex.GetRawMessage().empty() ? ex.what() : ex.GetRawMessage();
+	} catch (const std::bad_alloc &) {
+		// as the engine reports it: an allocation failure is an out-of-memory error, not a misuse of the API
+		code = DUCKDB_V2_ERROR_RESOURCE_OUT_OF_MEMORY;
+		text = "Out of memory.";
 	} catch (const std::exception &ex) {
 		code = DUCKDB_V2_ERROR_API;
 		text = ex.what();
