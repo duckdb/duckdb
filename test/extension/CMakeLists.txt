@@ -112,7 +112,8 @@ target_include_directories(cpp_api_demo_fail_loadable_extension
 target_link_libraries(cpp_api_demo_fail_loadable_extension
                       duckdb_cpp_api_loadable)
 
-# Same, but its entrypoint runs out of memory: covers the error type of an allocation failure.
+# Same, but its entrypoint runs out of memory: covers the error type of an
+# allocation failure.
 build_loadable_extension_directory(
   cpp_api_demo_oom
   "C_STRUCT_UNSTABLE"
