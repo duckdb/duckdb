@@ -116,8 +116,8 @@ std::string RenderPath(const std::string &catalog, const std::vector<std::string
 	return result;
 }
 
-//! Whether the catalog has a schema at the (possibly nested) path. Fails for no reason other than a missing catalog.
-bool SchemaExists(Connection &conn, const std::string &catalog, const std::vector<std::string> &schema_path) {
+//! The oid of the schema at the (possibly nested) path of the catalog, or empty if there is none
+std::string SchemaOid(Connection &conn, const std::string &catalog, const std::vector<std::string> &schema_path) {
 	std::string path_list;
 	for (auto &part : schema_path) {
 		path_list += (path_list.empty() ? "" : ", ") + SQLString(Lower(part));
@@ -127,14 +127,18 @@ bool SchemaExists(Connection &conn, const std::string &catalog, const std::vecto
 	           SQLString(Lower(catalog)) +
 	           " AND parent_schema_oid IS NULL UNION ALL SELECT s.oid, list_append(p.path, lower(s.schema_name)) "
 	           "FROM duckdb_schemas() s JOIN paths p ON s.parent_schema_oid = p.oid) "
-	           "SELECT count(*) FROM paths WHERE path = [" +
+	           "SELECT coalesce(any_value(oid)::VARCHAR, '') FROM paths WHERE path = [" +
 	           path_list + "]";
-	return QueryText(conn, sql) != "0";
+	return QueryText(conn, sql);
+}
+
+bool SchemaExists(Connection &conn, const std::string &catalog, const std::vector<std::string> &schema_path) {
+	return !SchemaOid(conn, catalog, schema_path).empty();
 }
 
 //! Resolves a schema argument the way the engine's functions do: an unquoted dotted name prefers a nested schema
-//! path and falls back to a schema named literally like the argument. Returns the schema as a qualified SQL name.
-std::string ResolveSchema(Connection &conn, const std::string &catalog, const std::string &schema_arg) {
+//! path and falls back to a schema named literally like the argument. Returns the schema path.
+std::vector<std::string> ResolveSchema(Connection &conn, const std::string &catalog, const std::string &schema_arg) {
 	std::vector<std::vector<std::string>> candidates;
 	std::string parse_error;
 	std::vector<std::string> nested_path;
@@ -155,18 +159,19 @@ std::string ResolveSchema(Connection &conn, const std::string &catalog, const st
 	if (candidates.size() > 1 || !parse_error.empty()) {
 		for (auto &candidate : candidates) {
 			if (SchemaExists(conn, catalog, candidate)) {
-				return RenderPath(catalog, candidate);
+				return candidate;
 			}
 		}
 		if (!parse_error.empty()) {
 			throw InvalidInputException(parse_error);
 		}
 	}
-	return RenderPath(catalog, candidates[0]);
+	return candidates[0];
 }
 
 //! The catalog and schema path of the current schema. The search path quotes the components of its entries, unlike
-//! current_schema(), so a schema named "a.b" is told from the schema b nested in a.
+//! current_schema(), so a schema named "a.b" is told from the schema b nested in a. As in the engine, the first
+//! component of an entry is its catalog only if a database of that name exists.
 void GetCurrentSchemaPath(Connection &conn, std::string &catalog, std::vector<std::string> &schema_path) {
 	auto search_path = QueryText(conn, "SELECT current_setting('search_path')");
 	std::string first_entry;
@@ -180,14 +185,18 @@ void GetCurrentSchemaPath(Connection &conn, std::string &catalog, std::vector<st
 		first_entry += c;
 	}
 	std::vector<std::string> components;
-	if (TryParseSchemaPath(first_entry, components) && components.size() >= 2 &&
-	    std::none_of(components.begin(), components.end(), [](const std::string &c) { return c.empty(); })) {
-		catalog = components[0];
-		schema_path.assign(components.begin() + 1, components.end());
+	catalog = QueryText(conn, "SELECT current_database()");
+	if (!TryParseSchemaPath(first_entry, components) || first_entry.empty() ||
+	    std::any_of(components.begin(), components.end(), [](const std::string &c) { return c.empty(); })) {
+		schema_path = {QueryText(conn, "SELECT current_schema()")};
 		return;
 	}
-	catalog = QueryText(conn, "SELECT current_database()");
-	schema_path = {QueryText(conn, "SELECT current_schema()")};
+	if (components.size() >= 2 && QueryText(conn, "SELECT count(*) FROM duckdb_databases() WHERE database_name = " +
+	                                                  SQLString(components[0])) != "0") {
+		catalog = components[0];
+		components.erase(components.begin());
+	}
+	schema_path = std::move(components);
 }
 
 void SetNoResult(TableFunction::ExecInput &input) {
@@ -355,6 +364,30 @@ void CreateTPCHTable(Connection &conn, const tpch::TPCHTableSchema &schema, cons
 	}
 }
 
+//! Orders the tables to load so that a table comes after the tables it references, in TPC-H order otherwise. A cycle
+//! of references is broken in TPC-H order.
+std::vector<idx_t> ReferencedTablesFirst(const std::vector<std::pair<idx_t, idx_t>> &table_rows,
+                                         const std::vector<std::vector<idx_t>> &references) {
+	std::vector<idx_t> pending;
+	for (auto &entry : table_rows) {
+		pending.push_back(entry.second);
+	}
+	std::vector<idx_t> result;
+	while (!pending.empty()) {
+		auto ready = std::find_if(pending.begin(), pending.end(), [&](idx_t table) {
+			return std::none_of(references[table].begin(), references[table].end(), [&](idx_t referenced) {
+				return std::find(pending.begin(), pending.end(), referenced) != pending.end();
+			});
+		});
+		if (ready == pending.end()) {
+			ready = pending.begin();
+		}
+		result.push_back(*ready);
+		pending.erase(ready);
+	}
+	return result;
+}
+
 void DbgenInitGlobal(TableFunction::InitGlobalInput &input) {
 	auto &data = input.GetBindData<DBGenBindData>();
 	auto &context = input.GetContext();
@@ -367,8 +400,8 @@ void DbgenInitGlobal(TableFunction::InitGlobalInput &input) {
 	std::vector<std::string> default_schema_path;
 	GetCurrentSchemaPath(conn, default_catalog, default_schema_path);
 	auto catalog = data.catalog ? *data.catalog : default_catalog;
-	auto target = data.schema ? ResolveSchema(conn, catalog, *data.schema) : RenderPath(catalog, default_schema_path);
-	target += ".";
+	auto schema_path = data.schema ? ResolveSchema(conn, catalog, *data.schema) : default_schema_path;
+	auto target = RenderPath(catalog, schema_path) + ".";
 	// several connections may write to DuckDB tables of one transaction at once; other catalogs load one at a time
 	auto catalog_type = QueryText(conn, "SELECT coalesce(any_value(type), '') FROM duckdb_databases() WHERE "
 	                                    "lower(database_name) = " +
@@ -390,15 +423,36 @@ void DbgenInitGlobal(TableFunction::InitGlobalInput &input) {
 		}
 	}
 	// tables with foreign keys load one at a time, referenced tables first
+	std::vector<std::string> lower_names;
 	std::string table_list;
 	for (idx_t i = 0; i < tpch::TPCH_TABLE_COUNT; i++) {
-		auto name = std::string(tpch::GetTPCHTableSchema(i).name) + data.suffix;
-		table_list += (table_list.empty() ? "" : ", ") + SQLString(Lower(name));
+		lower_names.push_back(Lower(std::string(tpch::GetTPCHTableSchema(i).name) + data.suffix));
+		table_list += (table_list.empty() ? "" : ", ") + SQLString(lower_names.back());
 	}
-	auto has_foreign_keys =
-	    QueryText(conn, "SELECT count(*) FROM duckdb_constraints() WHERE constraint_type = 'FOREIGN KEY' AND "
-	                    "lower(database_name) = " +
-	                        SQLString(Lower(catalog)) + " AND lower(table_name) IN (" + table_list + ")") != "0";
+	// per table, the tables it references
+	std::vector<std::vector<idx_t>> references(tpch::TPCH_TABLE_COUNT);
+	bool has_foreign_keys = false;
+	auto schema_oid = SchemaOid(conn, catalog, schema_path);
+	if (!schema_oid.empty()) {
+		auto result = conn.Execute("SELECT lower(table_name), lower(referenced_table) FROM duckdb_constraints() WHERE "
+		                           "constraint_type = 'FOREIGN KEY' AND schema_oid = " +
+		                           schema_oid + " AND lower(table_name) IN (" + table_list + ")");
+		while (auto chunk = result.FetchChunk()) {
+			for (idx_t row = 0; row < chunk.GetRowCount(); row++) {
+				has_foreign_keys = true;
+				auto referenced = chunk.GetVector(1).GetValue(row);
+				if (referenced.IsNull()) {
+					continue;
+				}
+				auto from =
+				    std::find(lower_names.begin(), lower_names.end(), chunk.GetVector(0).GetValue(row).ToText());
+				auto to = std::find(lower_names.begin(), lower_names.end(), referenced.ToText());
+				if (from != lower_names.end() && to != lower_names.end() && from != to) {
+					references[from - lower_names.begin()].push_back(to - lower_names.begin());
+				}
+			}
+		}
+	}
 	if (has_foreign_keys) {
 		load_concurrently = false;
 	}
@@ -418,9 +472,11 @@ void DbgenInitGlobal(TableFunction::InitGlobalInput &input) {
 		std::stable_sort(
 		    table_rows.begin(), table_rows.end(),
 		    [](const std::pair<idx_t, idx_t> &a, const std::pair<idx_t, idx_t> &b) { return a.first > b.first; });
-	}
-	for (auto &entry : table_rows) {
-		state->load_order.push_back(entry.second);
+		for (auto &entry : table_rows) {
+			state->load_order.push_back(entry.second);
+		}
+	} else {
+		state->load_order = ReferencedTablesFirst(table_rows, references);
 	}
 	state->run = run;
 	state->run_id = DBGenRunRegistry::Get().Register(std::move(run));

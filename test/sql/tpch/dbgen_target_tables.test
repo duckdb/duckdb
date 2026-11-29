@@ -55,6 +55,21 @@ SELECT (SELECT count(*) FROM orders_fk), (SELECT count(*) FROM customer_fk)
 ----
 1500	150
 
+# a key in the other direction loads the referenced table first too
+statement ok
+CREATE TABLE nation_rev (n_nationkey INTEGER PRIMARY KEY, n_name VARCHAR, n_regionkey INTEGER, n_comment VARCHAR)
+
+statement ok
+CREATE TABLE region_rev (r_regionkey INTEGER REFERENCES nation_rev(n_nationkey), r_name VARCHAR, r_comment VARCHAR)
+
+statement ok
+CALL dbgen(sf=0.001, suffix='_rev')
+
+query II
+SELECT (SELECT count(*) FROM region_rev), (SELECT count(*) FROM nation_rev)
+----
+5	25
+
 statement ok
 RESET threads
 
@@ -102,3 +117,72 @@ statement error
 SELECT count(*) FROM dbgen_target."a.b".region_nested
 ----
 <REGEX>:.*Catalog Error.*region_nested.*does not exist.*
+
+# an unqualified search path entry names a schema of the current database, nested or not
+statement ok
+ATTACH ':memory:' AS dbgen_search_path
+
+statement ok
+USE dbgen_search_path
+
+statement ok
+CREATE SCHEMA a
+
+statement ok
+CREATE SCHEMA a.b
+
+statement ok
+CREATE SCHEMA b
+
+statement ok
+SET search_path='a.b'
+
+statement ok
+CALL dbgen(sf=0.001, catalog='dbgen_search_path')
+
+query I
+SELECT count(*) FROM dbgen_search_path.a.b.region
+----
+5
+
+statement error
+SELECT count(*) FROM dbgen_search_path.b.region
+----
+<REGEX>:.*Catalog Error.*region.*does not exist.*
+
+# foreign keys are found in the resolved schema
+statement ok
+SET threads=4
+
+statement ok
+CALL dbgen(sf=0, suffix='_fk')
+
+statement ok
+ALTER TABLE dbgen_search_path.a.b.customer_fk ADD PRIMARY KEY (c_custkey)
+
+statement ok
+DROP TABLE dbgen_search_path.a.b.orders_fk
+
+statement ok
+CREATE TABLE dbgen_search_path.a.b.orders_fk (
+	o_orderkey BIGINT NOT NULL,
+	o_custkey BIGINT NOT NULL REFERENCES customer_fk(c_custkey),
+	o_orderstatus VARCHAR NOT NULL,
+	o_totalprice DECIMAL(15,2) NOT NULL,
+	o_orderdate DATE NOT NULL,
+	o_orderpriority VARCHAR NOT NULL,
+	o_clerk VARCHAR NOT NULL,
+	o_shippriority INTEGER NOT NULL,
+	o_comment VARCHAR NOT NULL
+)
+
+statement ok
+CALL dbgen(sf=0.001, suffix='_fk')
+
+query I
+SELECT count(*) FROM dbgen_search_path.a.b.orders_fk
+----
+1500
+
+statement ok
+RESET threads
