@@ -349,6 +349,10 @@ void LogicalGet::Serialize(Serializer &serializer) const {
 	if (bind_info) {
 		throw NotImplementedException("Cannot serialize a table function with process-local bind input");
 	}
+	if (has_pushed_complex_filter && !function.HasSerializationCallbacks()) {
+		throw NotImplementedException("Cannot serialize table function %s with filters kept only in its bind data",
+		                              function.GetName());
+	}
 	LogicalOperator::Serialize(serializer);
 	serializer.WriteProperty(200, "table_index", table_index);
 	serializer.WriteProperty(201, "returned_types", returned_types);
@@ -375,6 +379,7 @@ void LogicalGet::Serialize(Serializer &serializer) const {
 	serializer.WriteProperty(217, "table_filters_by_projection", true);
 	serializer.WritePropertyWithDefault(218, "has_pushed_projection", has_pushed_projection, false);
 	serializer.WritePropertyWithDefault(219, "at_clause", at_clause);
+	serializer.WritePropertyWithDefault(220, "has_pushed_complex_filter", has_pushed_complex_filter, false);
 }
 
 unique_ptr<LogicalOperator> LogicalGet::Deserialize(Deserializer &deserializer) {
@@ -416,6 +421,8 @@ unique_ptr<LogicalOperator> LogicalGet::Deserialize(Deserializer &deserializer) 
 	result->has_pushed_projection =
 	    deserializer.ReadPropertyWithExplicitDefault<bool>(218, "has_pushed_projection", false);
 	result->at_clause = deserializer.ReadPropertyWithDefault<unique_ptr<BoundAtClause>>(219, "at_clause");
+	result->has_pushed_complex_filter =
+	    deserializer.ReadPropertyWithExplicitDefault<bool>(220, "has_pushed_complex_filter", false);
 	if (!legacy_column_ids.empty()) {
 		if (!result->column_ids.empty()) {
 			throw SerializationException(
