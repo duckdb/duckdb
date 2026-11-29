@@ -17,14 +17,13 @@ class FailingSecretCloseFileSystem : public LocalFileSystem {
 public:
 	bool fail_close = true;
 
-	unique_ptr<FileHandle> OpenFile(const string &path, FileOpenFlags flags,
-	                                optional_ptr<FileOpener> opener = nullptr) override {
+	unique_ptr<FileHandle> OpenFile(Context &context, const string &path, FileOpenFlags flags) override {
 		if (!fail_close || !IsSecretFile(path) || !flags.OpenForWriting()) {
-			return LocalFileSystem::OpenFile(path, flags, opener);
+			return LocalFileSystem::OpenFile(context, path, flags);
 		}
 		unique_ptr<FileHandle> handle;
 		auto open_file = [&]() {
-			handle = LocalFileSystem::OpenFile(path, flags, opener);
+			handle = LocalFileSystem::OpenFile(context, path, flags);
 		};
 		secret_fd = TestOpenDescriptor(path, open_file);
 		if (secret_fd == -1) {

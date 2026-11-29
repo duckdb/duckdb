@@ -55,14 +55,13 @@ class FailingMarkerCloseFileSystem : public LocalFileSystem {
 public:
 	atomic<idx_t> marker_opens {0};
 
-	unique_ptr<FileHandle> OpenFile(const string &path, FileOpenFlags flags,
-	                                optional_ptr<FileOpener> opener = nullptr) override {
+	unique_ptr<FileHandle> OpenFile(Context &context, const string &path, FileOpenFlags flags) override {
 		if (!IsMarker(path) || marker_opens++ >= 3) {
-			return LocalFileSystem::OpenFile(path, flags, opener);
+			return LocalFileSystem::OpenFile(context, path, flags);
 		}
 		unique_ptr<FileHandle> handle;
 		auto open_file = [&]() {
-			handle = LocalFileSystem::OpenFile(path, flags, opener);
+			handle = LocalFileSystem::OpenFile(context, path, flags);
 		};
 		marker_fd = TestOpenDescriptor(path, open_file);
 		if (marker_fd == -1) {
