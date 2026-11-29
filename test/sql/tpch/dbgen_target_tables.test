@@ -73,6 +73,77 @@ SELECT (SELECT count(*) FROM region_rev), (SELECT count(*) FROM nation_rev)
 statement ok
 RESET threads
 
+# an unqualified search path entry names a schema of the default database, nested or not
+statement ok
+CREATE SCHEMA a
+
+statement ok
+CREATE SCHEMA a.b
+
+statement ok
+CREATE SCHEMA b
+
+statement ok
+SET search_path='a.b'
+
+query I
+SELECT current_setting('search_path')
+----
+a.b
+
+statement ok
+CALL dbgen(sf=0.001, suffix='_sp')
+
+query I
+SELECT count(*) FROM query_table(current_database() || '.a.b.region_sp')
+----
+5
+
+statement error
+SELECT count(*) FROM query_table(current_database() || '.b.region_sp')
+----
+<REGEX>:.*Catalog Error.*region_sp.*does not exist.*
+
+# foreign keys are found in the schema the tables go to
+statement ok
+SET threads=4
+
+statement ok
+CALL dbgen(sf=0, suffix='_spfk')
+
+statement ok
+ALTER TABLE customer_spfk ADD PRIMARY KEY (c_custkey)
+
+statement ok
+DROP TABLE orders_spfk
+
+statement ok
+CREATE TABLE orders_spfk (
+	o_orderkey BIGINT NOT NULL,
+	o_custkey BIGINT NOT NULL REFERENCES customer_spfk(c_custkey),
+	o_orderstatus VARCHAR NOT NULL,
+	o_totalprice DECIMAL(15,2) NOT NULL,
+	o_orderdate DATE NOT NULL,
+	o_orderpriority VARCHAR NOT NULL,
+	o_clerk VARCHAR NOT NULL,
+	o_shippriority INTEGER NOT NULL,
+	o_comment VARCHAR NOT NULL
+)
+
+statement ok
+CALL dbgen(sf=0.001, suffix='_spfk')
+
+query I
+SELECT count(*) FROM query_table(current_database() || '.a.b.orders_spfk')
+----
+1500
+
+statement ok
+RESET threads
+
+statement ok
+RESET search_path
+
 # the default is the current schema itself, not a schema its name parses to
 statement ok
 ATTACH ':memory:' AS dbgen_target
@@ -118,71 +189,20 @@ SELECT count(*) FROM dbgen_target."a.b".region_nested
 ----
 <REGEX>:.*Catalog Error.*region_nested.*does not exist.*
 
-# an unqualified search path entry names a schema of the current database, nested or not
+# the default database is the one the engine resolved, whatever the case of its name
 statement ok
-ATTACH ':memory:' AS dbgen_search_path
+ATTACH ':memory:' AS "Db1"
 
 statement ok
-USE dbgen_search_path
+CREATE SCHEMA "Db1".s
 
 statement ok
-CREATE SCHEMA a
+USE db1.s
 
 statement ok
-CREATE SCHEMA a.b
-
-statement ok
-CREATE SCHEMA b
-
-statement ok
-SET search_path='a.b'
-
-statement ok
-CALL dbgen(sf=0.001, catalog='dbgen_search_path')
+CALL dbgen(sf=0)
 
 query I
-SELECT count(*) FROM dbgen_search_path.a.b.region
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'Db1' AND schema_name = 's' AND table_name = 'region'
 ----
-5
-
-statement error
-SELECT count(*) FROM dbgen_search_path.b.region
-----
-<REGEX>:.*Catalog Error.*region.*does not exist.*
-
-# foreign keys are found in the resolved schema
-statement ok
-SET threads=4
-
-statement ok
-CALL dbgen(sf=0, suffix='_fk')
-
-statement ok
-ALTER TABLE dbgen_search_path.a.b.customer_fk ADD PRIMARY KEY (c_custkey)
-
-statement ok
-DROP TABLE dbgen_search_path.a.b.orders_fk
-
-statement ok
-CREATE TABLE dbgen_search_path.a.b.orders_fk (
-	o_orderkey BIGINT NOT NULL,
-	o_custkey BIGINT NOT NULL REFERENCES customer_fk(c_custkey),
-	o_orderstatus VARCHAR NOT NULL,
-	o_totalprice DECIMAL(15,2) NOT NULL,
-	o_orderdate DATE NOT NULL,
-	o_orderpriority VARCHAR NOT NULL,
-	o_clerk VARCHAR NOT NULL,
-	o_shippriority INTEGER NOT NULL,
-	o_comment VARCHAR NOT NULL
-)
-
-statement ok
-CALL dbgen(sf=0.001, suffix='_fk')
-
-query I
-SELECT count(*) FROM dbgen_search_path.a.b.orders_fk
-----
-1500
-
-statement ok
-RESET threads
+1

@@ -169,10 +169,12 @@ std::vector<std::string> ResolveSchema(Connection &conn, const std::string &cata
 	return candidates[0];
 }
 
-//! The catalog and schema path of the current schema. The search path quotes the components of its entries, unlike
-//! current_schema(), so a schema named "a.b" is told from the schema b nested in a. As in the engine, the first
-//! component of an entry is its catalog only if a database of that name exists.
+//! The catalog and schema path of the current schema: the default database, as the engine resolves it, and the schema
+//! path of the first search path entry. The search path quotes the components of its entries, unlike
+//! current_schema(), so a schema named "a.b" is told from the schema b nested in a. An entry is either a schema path of
+//! the default database, or a catalog followed by one.
 void GetCurrentSchemaPath(Connection &conn, std::string &catalog, std::vector<std::string> &schema_path) {
+	catalog = QueryText(conn, "SELECT current_database()");
 	auto search_path = QueryText(conn, "SELECT current_setting('search_path')");
 	std::string first_entry;
 	bool quoted = false;
@@ -185,18 +187,21 @@ void GetCurrentSchemaPath(Connection &conn, std::string &catalog, std::vector<st
 		first_entry += c;
 	}
 	std::vector<std::string> components;
-	catalog = QueryText(conn, "SELECT current_database()");
-	if (!TryParseSchemaPath(first_entry, components) || first_entry.empty() ||
-	    std::any_of(components.begin(), components.end(), [](const std::string &c) { return c.empty(); })) {
-		schema_path = {QueryText(conn, "SELECT current_schema()")};
-		return;
+	if (!first_entry.empty() && TryParseSchemaPath(first_entry, components) &&
+	    std::none_of(components.begin(), components.end(), [](const std::string &c) { return c.empty(); })) {
+		if (SchemaExists(conn, catalog, components)) {
+			schema_path = std::move(components);
+			return;
+		}
+		if (components.size() >= 2) {
+			std::vector<std::string> without_catalog(components.begin() + 1, components.end());
+			if (SchemaExists(conn, catalog, without_catalog)) {
+				schema_path = std::move(without_catalog);
+				return;
+			}
+		}
 	}
-	if (components.size() >= 2 && QueryText(conn, "SELECT count(*) FROM duckdb_databases() WHERE database_name = " +
-	                                                  SQLString(components[0])) != "0") {
-		catalog = components[0];
-		components.erase(components.begin());
-	}
-	schema_path = std::move(components);
+	schema_path = {QueryText(conn, "SELECT current_schema()")};
 }
 
 void SetNoResult(TableFunction::ExecInput &input) {
