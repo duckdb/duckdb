@@ -1,0 +1,92 @@
+# name: test/sql/copy/parquet/parquet_scan_handles.test
+# description: Parquet binding, row groups and concurrent consumers share file opens
+# group: [parquet]
+
+require parquet
+
+require noforcestorage
+
+require skip_reload
+
+statement ok
+SET enable_external_file_cache=false
+
+statement ok
+SET threads=4
+
+foreach suffix a b c
+
+statement ok
+COPY (SELECT i AS v FROM range(8192) t(i)) TO '{TEST_DIR}/scan_handles_{suffix}.parquet' (ROW_GROUP_SIZE 2048)
+
+endloop
+
+statement ok
+CALL enable_logging('FileSystem')
+
+query I
+SELECT sum(v) FROM read_parquet('{TEST_DIR}/scan_handles_*.parquet', union_by_name=true)
+----
+100651008
+
+statement ok
+CALL disable_logging()
+
+query III
+SELECT count(DISTINCT path), count(*) FILTER (WHERE op='OPEN'), count(*) FILTER (WHERE op='CLOSE')
+FROM duckdb_logs_parsed('FileSystem') WHERE path LIKE '%scan_handles_%.parquet'
+----
+3	3	3
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('FileSystem')
+
+# Both operators bind the same file. Each projects, filters and scans independently.
+query II
+SELECT (SELECT sum(v) FROM read_parquet('{TEST_DIR}/scan_handles_a.parquet') WHERE v < 4),
+       (SELECT sum(v) FROM read_parquet('{TEST_DIR}/scan_handles_a.parquet') WHERE v >= 8190)
+----
+6	16381
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT count(*) FILTER (WHERE op='OPEN'), count(*) FILTER (WHERE op='CLOSE')
+FROM duckdb_logs_parsed('FileSystem') WHERE path LIKE '%scan_handles_a.parquet'
+----
+1	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+SET threads=1
+
+statement ok
+SET read_ahead_depth=0
+
+statement ok
+CALL enable_logging('FileSystem')
+
+query I
+SELECT sum(v) FROM read_parquet('{TEST_DIR}/scan_handles_*.parquet')
+----
+100651008
+
+statement ok
+CALL disable_logging()
+
+# With one consumer and no read-ahead, each completed file closes before its successor opens.
+query I
+WITH events AS (
+    SELECT CASE op WHEN 'OPEN' THEN 1 ELSE -1 END AS delta, timestamp
+    FROM duckdb_logs_parsed('FileSystem')
+    WHERE path LIKE '%scan_handles_%.parquet' AND op IN ('OPEN', 'CLOSE')
+)
+SELECT max(n) FROM (SELECT sum(delta) OVER (ORDER BY timestamp, delta ROWS UNBOUNDED PRECEDING) n FROM events)
+----
+1

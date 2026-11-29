@@ -51,6 +51,8 @@ struct OpenFileInfo {
 
 	string path;
 	shared_ptr<ExtendedOpenFileInfo> extended_info;
+	//! Process-local hint for paths produced by the POSIX local globber.
+	bool from_local_glob = false;
 
 	//! The field of a file struct that holds the path of the file
 	static constexpr const char *PATH_FIELD = "filename";

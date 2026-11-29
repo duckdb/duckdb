@@ -21,6 +21,8 @@ namespace duckdb {
 //! What the multi-file scan tells the bind of the single-file function that reads one of its files - see
 //! TableFunctionBindInput::multi_file_input. The file itself is the input of the bind: see GetFile
 struct TableFunctionFileBindInput {
+	//! The native file input when the wrapped function accepts a file struct.
+	optional_ptr<const OpenFileInfo> open_file;
 	//! (Optional) The schema this bind is expected to produce, when the schema of the scan was already determined -
 	//! the bind should read the file using this schema instead of determining a schema of its own
 	optional_ptr<const vector<Identifier>> expected_names;
@@ -55,6 +57,9 @@ struct TableFunctionFileBindInput {
 	//! that also holds the options to open the file with (e.g. its size or encryption key) - see
 	//! OpenFileInfo::FromValue. A multi-file scan passes every file it reads this way
 	static OpenFileInfo GetFile(const TableFunctionBindInput &input) {
+		if (input.multi_file_input && input.multi_file_input->open_file) {
+			return *input.multi_file_input->open_file;
+		}
 		auto &file = input.inputs[0];
 		auto type = file.type().id();
 		if (type != LogicalTypeId::VARCHAR && type != LogicalTypeId::STRUCT && type != LogicalTypeId::VARIANT) {
