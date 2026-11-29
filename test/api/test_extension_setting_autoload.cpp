@@ -1,7 +1,7 @@
 #include "catch.hpp"
-#include "duckdb/common/local_file_system.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/main/extension/linked_extension_registry.hpp"
+#include "duckdb/main/extension_helper.hpp"
 #include "test_helpers.hpp"
 
 #include <iostream>
@@ -68,12 +68,11 @@ TEST_CASE("Test startup option of a non-autoloadable extension does not trigger 
 	REQUIRE(StringUtil::Contains(error_message, "not eligible for auto-loading"));
 
 	// nothing was installed by the failed open
-	LocalFileSystem test_fs;
+	auto &test_fs = TestLocalFileSystem();
 	bool installed_anything = false;
-	if (test_fs.DirectoryExists(TestDirectoryPath() + "/non_autoloadable_setting", nullptr)) {
-		test_fs.ListFiles(
-		    TestDirectoryPath() + "/non_autoloadable_setting", [&](const string &, bool) { installed_anything = true; },
-		    nullptr);
+	if (test_fs.DirectoryExists(TestDirectoryPath() + "/non_autoloadable_setting")) {
+		test_fs.ListFiles(TestDirectoryPath() + "/non_autoloadable_setting",
+		                  [&](const string &, bool) { installed_anything = true; });
 	}
 	REQUIRE(!installed_anything);
 }
@@ -130,4 +129,28 @@ TEST_CASE("Test startup option of a linked extension works with autoload disable
 	Connection con(*db);
 	auto res = con.Query("select current_setting('binary_as_string')");
 	REQUIRE(CHECK_COLUMN(res, 0, {Value::BOOLEAN(true)}));
+}
+
+TEST_CASE("Test implicit autoload respects autoload_known_extensions for a linked extension", "[api]") {
+	if (!ExtensionIsLinked("parquet")) {
+		return;
+	}
+	DBConfig config;
+	// do not load the linked extensions at startup
+	config.options.load_extensions = false;
+	config.SetOptionByName("autoload_known_extensions", false);
+	config.SetOptionByName("autoinstall_known_extensions", false);
+	DuckDB db(nullptr, &config);
+	REQUIRE(!db.instance->ExtensionIsLoaded("parquet"));
+
+	// with auto-loading disabled, the implicit load paths may not load even a linked copy
+	REQUIRE(!ExtensionHelper::TryAutoLoadExtension(*db.instance, "parquet"));
+	REQUIRE(!ExtensionHelper::TryAutoLoadAvailableExtension(*db.instance, "parquet"));
+	REQUIRE(!db.instance->ExtensionIsLoaded("parquet"));
+
+	// with auto-loading enabled, the linked copy loads without installing anything
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET autoload_known_extensions=true"));
+	REQUIRE(ExtensionHelper::TryAutoLoadExtension(*db.instance, "parquet"));
+	REQUIRE(db.instance->ExtensionIsLoaded("parquet"));
 }

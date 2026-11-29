@@ -36,3 +36,13 @@ ATTACH 'sqlite:{TEST_DIR}/attach_installed2.db' AS s2;
 
 statement ok
 DETACH s2;
+
+# once the extension is loaded, attaching works with autoload disabled: no load happens anymore
+statement ok
+SET autoload_known_extensions=false;
+
+statement ok
+ATTACH 'sqlite:{TEST_DIR}/attach_installed3.db' AS s3;
+
+statement ok
+DETACH s3;

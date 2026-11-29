@@ -202,11 +202,12 @@ bool ExtensionHelper::TryAutoLoadExtension(ClientContext &context, const string 
 		return true;
 	}
 	try {
-		if (TryLoadLinkedExtension(db, extension_name)) {
-			return true;
-		}
 		if (!Settings::Get<AutoloadKnownExtensionsSetting>(context)) {
 			return false;
+		}
+		// a linked copy auto-loads even when it is not on the autoloadable list: it is part of this binary
+		if (TryLoadLinkedExtension(db, extension_name)) {
+			return true;
 		}
 		if (!CanAutoloadExtension(db, extension_name)) {
 			return false;
@@ -241,11 +242,11 @@ bool ExtensionHelper::TryAutoLoadExtension(DatabaseInstance &instance, const str
 		return true;
 	}
 	try {
-		if (TryLoadLinkedExtension(instance, extension_name)) {
-			return true;
-		}
 		if (!Settings::Get<AutoloadKnownExtensionsSetting>(instance)) {
 			return false;
+		}
+		if (TryLoadLinkedExtension(instance, extension_name)) {
+			return true;
 		}
 		if (!CanAutoloadExtension(instance, extension_name)) {
 			return false;
@@ -269,11 +270,11 @@ bool ExtensionHelper::TryAutoLoadAvailableExtension(DatabaseInstance &instance, 
 		return true;
 	}
 	try {
-		if (TryLoadLinkedExtension(instance, extension_name)) {
-			return true;
-		}
 		if (!Settings::Get<AutoloadKnownExtensionsSetting>(instance)) {
 			return false;
+		}
+		if (TryLoadLinkedExtension(instance, extension_name)) {
+			return true;
 		}
 		if (!CanAutoloadExtension(instance, extension_name)) {
 			return false;
