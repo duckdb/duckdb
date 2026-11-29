@@ -146,3 +146,26 @@ ORDER BY id
 7	60	NULL
 8	60	NULL
 9	80	NULL
+
+# Count only preceding values inside the moving frame, including when the current value is NULL.
+query III
+WITH t(id, k, v) AS (
+	VALUES (1, 10, 10), (2, 5, 20), (3, 5, NULL), (4, 5, 40), (5, 3, 50),
+	       (6, 7, NULL), (7, 1, 70), (8, 7, 80), (9, 0, 90)
+)
+SELECT id,
+	lag(v, 1, -1 ORDER BY k IGNORE NULLS) OVER w,
+	lead(v, 1, -1 ORDER BY k IGNORE NULLS) OVER w
+FROM t
+WINDOW w AS (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING)
+ORDER BY id
+----
+1	20	-1
+2	-1	10
+3	20	40
+4	50	-1
+5	-1	40
+6	50	-1
+7	-1	80
+8	70	-1
+9	-1	80

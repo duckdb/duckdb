@@ -16,6 +16,8 @@
 #include "duckdb/planner/expression/bound_window_expression.hpp"
 #include "duckdb/main/settings.hpp"
 
+#include <algorithm>
+
 namespace duckdb {
 
 //===--------------------------------------------------------------------===//
@@ -256,15 +258,9 @@ unique_ptr<LocalSinkState> WindowValueExecutor::GetLocal(ExecutionContext &conte
 // of the own row in the value tree, (2) adjust the position by adding or
 // subtracting an offset, (3) find the value at that position, and
 // (4) evaluate the expression provided to LEAD/LAG on this row.
-// The position is the number of values before the own row. This is the
-// ROW_NUMBER of the own row only when NULLs are not ignored, as otherwise
-// the value tree does not index the NULL rows. It is found by bisecting
-// the tokens of the values (Section 4.4) for the token of the own row,
-// and the value is found with Section 4.5. Both steps are in O(𝑛 log²𝑛),
-// so the overall algorithm for LEAD/LAG is also in O(𝑛 log²𝑛).
-//
-// 4.4: unique WindowTokenTree
-// 4.5: WindowIndexTree
+// The position is the number of frame values before the own row in the secondary order.
+// For IGNORE NULLS, the value tree omits NULL rows. The row tree still gives the
+// current row a token, so we can find its insertion point even when its value is NULL.
 
 class WindowLeadLagGlobalState : public WindowValueGlobalState {
 public:
@@ -640,25 +636,41 @@ unique_ptr<LocalSinkState> WindowLeadLagExecutor::GetLocal(ExecutionContext &con
 	return make_uniq<WindowLeadLagLocalState>(context, glstate);
 }
 
-//! The number of values in the frame that sort before the row
-//! The values are sorted by the same keys as the tokens, so bisect for the insertion point
-static idx_t CountValuesBefore(const WindowTokenTree &row_tree, const WindowIndexTree &value_tree,
-                               const SubFrames &frames, const idx_t row_idx) {
-	D_ASSERT(frames.size() == 1);
-	const auto width = frames[0].end - frames[0].start;
-	const auto token = row_tree.Token(row_idx);
-	idx_t begin = 0;
-	idx_t end = width;
-	while (begin < end) {
-		const auto mid = (begin + end) / 2;
-		const auto nth = value_tree.SelectNth(frames, mid);
-		if (nth.second || row_tree.Token(nth.first) >= token) {
-			end = mid;
-		} else {
-			begin = mid + 1;
-		}
+template <class TREE>
+static idx_t CountValuesBefore(const TREE &values, const WindowTokenTree &tokens, const FrameBounds &frame,
+                               idx_t row_idx, idx_t payload_count) {
+	using Element = typename TREE::ElementType;
+	const auto &rows = values.LowestLevel();
+	if (rows.empty() || frame.start == frame.end) {
+		return 0;
 	}
-	return begin;
+
+	// The leaves hold non-NULL row indices in the same secondary order as the tokens.
+	const auto token = tokens.Token(row_idx);
+	const auto pos = std::lower_bound(rows.begin(), rows.end(), token,
+	                                  [&](Element row, idx_t needle) { return tokens.Token(row) < needle; });
+	const auto prefix = NumericCast<idx_t>(pos - rows.begin());
+	if (!prefix || (frame.start == 0 && frame.end == payload_count)) {
+		return prefix;
+	}
+
+	// Count row indices in [frame.start, frame.end) within that prefix.
+	auto count_before = [&](idx_t bound) {
+		idx_t count = 0;
+		values.AggregateLowerBound(0, prefix, NumericCast<Element>(bound),
+		                           [&](idx_t, idx_t begin, idx_t end) { count += end - begin; });
+		return count;
+	};
+	const auto upper = count_before(frame.end);
+	return frame.start ? upper - count_before(frame.start) : upper;
+}
+
+static idx_t CountValuesBefore(const WindowLeadLagGlobalState &state, const FrameBounds &frame, idx_t row_idx) {
+	const auto &values = *state.value_tree;
+	if (values.mst32) {
+		return CountValuesBefore(*values.mst32, *state.row_tree, frame, row_idx, state.payload_count);
+	}
+	return CountValuesBefore(*values.mst64, *state.row_tree, frame, row_idx, state.payload_count);
 }
 
 //! The index of the row at the offset - saturated if it does not fit, as it is outside the partition anyway
@@ -696,7 +708,7 @@ void WindowLeadLagExecutor::GetData(ExecutionContext &context, DataChunk &eval_c
 	auto frame_end = FlatVector::GetData<const idx_t>(bounds.data[FRAME_END]);
 
 	if (glstate.row_tree) {
-		// TODO: Handle subframes (SelectNth can handle it but CountValuesBefore can't)
+		// TODO: Handle excluded rows when ranking within the frame.
 		auto &frames = llstate.frames;
 		frames.resize(1);
 		auto &frame = frames[0];
@@ -721,9 +733,8 @@ void WindowLeadLagExecutor::GetData(ExecutionContext &context, DataChunk &eval_c
 			}
 			// (1) count the values in the frame that sort before the own row
 			// (the own row may be NULL, so it is not counted in the value tree)
-			const auto val_count = all_valid
-			                           ? glstate.row_tree->Rank(frame.start, frame.end, row_idx) - 1
-			                           : CountValuesBefore(*glstate.row_tree, *glstate.value_tree, frames, row_idx);
+			const auto val_count = all_valid ? glstate.row_tree->Rank(frame.start, frame.end, row_idx) - 1
+			                                 : CountValuesBefore(glstate, frame, row_idx);
 			// (2) an own row without a value ranks just before val_count instead of at it,
 			// so a forward shift lands one value earlier.
 			const auto has_value =
