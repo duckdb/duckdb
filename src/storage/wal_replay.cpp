@@ -383,7 +383,7 @@ unique_ptr<WriteAheadLog> WriteAheadLog::Replay(Context &context, StorageManager
 WriteAheadLogReplayer::WriteAheadLogReplayer(Context &context, StorageManager &storage_manager,
                                              const string &main_wal_path)
     : context(context), storage_manager(storage_manager), database(storage_manager.GetAttached()),
-      main_wal_path(main_wal_path), fs(FileSystem::Get(context, storage_manager.GetAttached())) {
+      main_wal_path(main_wal_path), fs(context.GetFileSystem()) {
 }
 
 unique_ptr<WriteAheadLog> WriteAheadLogReplayer::Replay() {
