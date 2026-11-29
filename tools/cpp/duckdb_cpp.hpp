@@ -3659,6 +3659,24 @@ enum class FunctionCollationHandling : uint8_t {
 	IGNORE = 2,
 };
 
+/// How the result of a scalar function changes with one of its arguments while the others stay the same. The optimizer
+/// relies on it, e.g. to filter row groups by the statistics of the argument: declaring a monotonicity the function
+/// does not have produces wrong query results.
+enum class FunctionMonotonicity : uint8_t {
+	/// Nothing is known (default).
+	UNKNOWN = 0,
+	/// The result does not change with the argument.
+	CONSTANT = 1,
+	/// A greater argument never gives a smaller result.
+	NON_DECREASING = 2,
+	/// A greater argument always gives a greater result.
+	STRICTLY_INCREASING = 3,
+	/// A greater argument never gives a greater result.
+	NON_INCREASING = 4,
+	/// A greater argument always gives a smaller result.
+	STRICTLY_DECREASING = 5,
+};
+
 /// The order guarantee a producer of rows makes about its output.
 enum class OrderPreservation : uint8_t {
 	/// The rows have no meaningful order and may be reordered freely.
@@ -3846,6 +3864,9 @@ public:
 	auto SetFallibility(FunctionFallibility value) & -> ScalarFunction &;
 	/// How the function interacts with collations on its arguments. Defaults to `PROPAGATE`.
 	auto SetCollationHandling(FunctionCollationHandling value) & -> ScalarFunction &;
+	/// How the result changes with the argument at `index`. Defaults to `UNKNOWN`; a call can change it from the bind
+	/// callback with `BindInput::SetArgumentMonotonicity`.
+	auto SetArgumentMonotonicity(idx_t index, FunctionMonotonicity value) & -> ScalarFunction &;
 
 private:
 	explicit ScalarFunction(void *impl);
@@ -3913,6 +3934,22 @@ public:
 			return *static_cast<T *>(GetUserDataInternal());
 		}
 
+		/// Overrides the stability the function was registered with, for this call: e.g. a call whose constant
+		/// arguments make it read a setting is `CONSISTENT_WITHIN_QUERY`.
+		auto SetStability(FunctionStability value) -> void;
+		/// Overrides the monotonicity the function was registered with in the argument at `index`, for this call.
+		auto SetArgumentMonotonicity(idx_t index, FunctionMonotonicity value) -> void;
+
+		/// Replaces this call, once the callback returns, with a call of the function `name` of the function's schema
+		/// on the arguments at `arg_indices`, in that order. The replacement's overload is chosen by the argument
+		/// types, and its return type, bind data and properties replace this call's. The bind data set here is
+		/// discarded.
+		auto ReplaceCall(const std::string &name, const std::vector<idx_t> &arg_indices) -> void;
+		/// Replaces this call, once the callback returns, with a call of the overload this function replaced when it
+		/// was registered under the name and parameter types of an existing overload, on the same arguments. Lets a
+		/// function that extends a built-in hand back the calls it does not handle.
+		auto CallOverridden() -> void;
+
 	private:
 		BindInput(void *args, void *result, void *context) : FunctionBindInput(args, context), result(result) {
 		}
@@ -3950,15 +3987,19 @@ public:
 			return *static_cast<T *>(GetUserDataInternal());
 		}
 
+		/// Whether the function runs with a context. It runs without one e.g. to maintain the keys of an index.
+		auto HasContext() const -> bool {
+			return context.has_value();
+		}
 		/// The context the function is initialized in. Borrowed, valid only for the callback duration.
+		/// @throws InvalidInputException When the function runs without a context, see `HasContext`.
 		auto GetContext() -> Context &;
 
 	private:
-		InitInput(void *args, void *context) : args(args), context(detail::HandleFactory::Make<Context>(context)) {
-		}
+		InitInput(void *args, void *context);
 
 		void *args;
-		Context context;
+		std::optional<Context> context;
 
 		void SetInitDataInternal(void *data, void (*destructor)(void *));
 		void *GetBindDataInternal() const;
@@ -4010,15 +4051,19 @@ public:
 		/// The result vector to fill.
 		auto GetResult() const -> Vector;
 
+		/// Whether the function runs with a context. It runs without one e.g. to maintain the keys of an index.
+		auto HasContext() const -> bool {
+			return context.has_value();
+		}
 		/// The execution context. Borrowed, valid only for the callback duration.
+		/// @throws InvalidInputException When the function runs without a context, see `HasContext`.
 		auto GetContext() -> Context &;
 
 	private:
-		ExecInput(void *args, void *context) : args(args), context(detail::HandleFactory::Make<Context>(context)) {
-		}
+		ExecInput(void *args, void *context);
 
 		void *args;
-		Context context;
+		std::optional<Context> context;
 
 		void *GetBindDataInternal() const;
 		void *GetInitDataInternal() const;
@@ -4060,6 +4105,13 @@ public:
 
 		/// The statistics of the result, for the callback to narrow.
 		auto GetResultStats() const -> Stats;
+
+		/// Narrows the statistics of the result as the engine does for a function without a stats callback: from
+		/// the bounds of the arguments, through the monotonicity declared with `SetArgumentMonotonicity`. For a
+		/// callback that rules out the cases where that is wrong, then calls this.
+		/// @return Whether the statistics were narrowed: not when an argument has no bounds, its monotonicity is
+		/// unknown, or a corner of the bounds evaluates to NULL.
+		auto PropagateMonotoneBounds() -> bool;
 
 		/// The query's context. Borrowed, valid only for the callback duration.
 		auto GetContext() -> Context &;
