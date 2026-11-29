@@ -2403,8 +2403,8 @@ static_assert(offsetof(blob_t, value.pointer.length) == offsetof(duckdb_v2_bytes
                   offsetof(blob_t, value.pointer.ptr) == offsetof(duckdb_v2_bytes, value.pointer.ptr) &&
                   offsetof(blob_t, value.inlined.inlined) == offsetof(duckdb_v2_bytes, value.inlined.inlined),
               "blob_t field offsets must match duckdb_v2_bytes");
-static_assert(blob_t::INLINE_LENGTH == DUCKDB_V2_BYTES_INLINE_LENGTH,
-              "blob_t::INLINE_LENGTH must match DUCKDB_V2_BYTES_INLINE_LENGTH");
+static_assert(blob_t::INLINE_CAPACITY == DUCKDB_V2_BYTES_INLINE_LENGTH,
+              "blob_t::INLINE_CAPACITY must match DUCKDB_V2_BYTES_INLINE_LENGTH");
 
 Arena::Arena(void *impl) : detail::Handle<Arena>(impl) {
 }
