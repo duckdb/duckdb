@@ -13,6 +13,7 @@
 #include "duckdb/common/windows.hpp"
 #include "duckdb/function/scalar/string_common.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/main/client_context_state.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/logging/file_system_logger.hpp"
@@ -396,6 +397,96 @@ bool LocalFileSystem::IsPrivateFile(const string &path_p) {
 	return true;
 }
 
+#if defined(AT_FDCWD) && defined(F_DUPFD_CLOEXEC)
+struct LocalGlobDirectory {
+	explicit LocalGlobDirectory(string path_p) : path(std::move(path_p)) {
+	}
+	~LocalGlobDirectory() {
+		if (fd >= 0) {
+			close(fd);
+		}
+	}
+
+	//! Offset of a descendant's relative path, or npos for an unrelated path.
+	idx_t RelativeOffset(const string &child) const {
+		if (path == "." && !child.empty() && child[0] != '/') {
+			return 0;
+		}
+		if (child.size() <= path.size() || child.compare(0, path.size(), path) != 0) {
+			return string::npos;
+		}
+		if (path.back() == '/') {
+			return path.size();
+		}
+		return child[path.size()] == '/' ? path.size() + 1 : string::npos;
+	}
+
+	string path;
+	int fd = -1;
+};
+
+class LocalGlobDirectories : public ClientContextState {
+public:
+	static constexpr const char *KEY = "local_fs.glob_directories";
+
+	void Expect(const string &directory) {
+		if (directory.empty()) {
+			return;
+		}
+		lock_guard<mutex> guard(lock);
+		for (auto &root : roots) {
+			if (root->path == directory || (root->fd >= 0 && root->RelativeOffset(directory) != string::npos)) {
+				return;
+			}
+		}
+		// A recursive glob shares its first directory with all descendants. Bound unrelated glob roots per statement.
+		if (roots.size() < 32) {
+			roots.push_back(make_shared_ptr<LocalGlobDirectory>(directory));
+		}
+	}
+
+	void Remember(const string &directory, DIR *stream) {
+		lock_guard<mutex> guard(lock);
+		for (auto &root : roots) {
+			if (root->path == directory && root->fd < 0) {
+				// The listing can now close its DIR and release libc's readdir buffer.
+				root->fd = fcntl(dirfd(stream), F_DUPFD_CLOEXEC, 0);
+				return;
+			}
+		}
+	}
+
+	shared_ptr<LocalGlobDirectory> Find(const string &path, idx_t &offset) {
+		lock_guard<mutex> guard(lock);
+		for (auto &root : roots) {
+			if (root->fd >= 0) {
+				offset = root->RelativeOffset(path);
+				if (offset != string::npos) {
+					return root;
+				}
+			}
+		}
+		return nullptr;
+	}
+
+	void StatementEnd(ClientContext &) override {
+		Clear();
+	}
+	void QueryEnd() override {
+		Clear();
+	}
+
+private:
+	void Clear() {
+		lock_guard<mutex> guard(lock);
+		roots.clear();
+	}
+
+	mutex lock;
+	vector<shared_ptr<LocalGlobDirectory>> roots;
+};
+#endif
+
 unique_ptr<FileHandle> LocalFileSystem::OpenFile(Context &context, const string &path_p, FileOpenFlags flags) {
 	auto path = FileSystem::ExpandPath(context, path_p);
 	if (flags.Compression() != FileCompressionType::UNCOMPRESSED) {
@@ -453,7 +544,24 @@ unique_ptr<FileHandle> LocalFileSystem::OpenFile(Context &context, const string 
 
 	// Open the file
 	ApplyLocalFileSystemDelay(context);
-	int fd = open(path.c_str(), open_flags, filesec);
+	int fd;
+#if defined(AT_FDCWD) && defined(F_DUPFD_CLOEXEC)
+	shared_ptr<LocalGlobDirectory> root;
+	idx_t offset = 0;
+	if (flags.FromLocalGlob() && open_read && !open_write && context.IsClient() &&
+	    Settings::Get<EnableExternalAccessSetting>(context.GetDatabase())) {
+		auto roots = context.GetRegisteredState().Get<LocalGlobDirectories>(LocalGlobDirectories::KEY);
+		if (roots) {
+			root = roots->Find(path, offset);
+		}
+	}
+	if (root) {
+		fd = openat(root->fd, path.c_str() + offset, open_flags, filesec);
+	} else
+#endif
+	{
+		fd = open(path.c_str(), open_flags, filesec);
+	}
 
 	if (fd == -1) {
 		if (flags.ReturnNullIfNotExists() && errno == ENOENT) {
@@ -806,6 +914,15 @@ bool LocalFileSystem::ListFilesExtended(Context &context, const string &director
 	// RAII wrapper around DIR to automatically free on exceptions in callback
 	duckdb::unique_ptr<DIR, std::function<void(DIR *)>> dir_unique_ptr(dir, [](DIR *d) { closedir(d); });
 
+#if defined(AT_FDCWD) && defined(F_DUPFD_CLOEXEC)
+	if (context.IsClient()) {
+		auto roots = context.GetRegisteredState().Get<LocalGlobDirectories>(LocalGlobDirectories::KEY);
+		if (roots) {
+			roots->Remember(normalized_dir, dir);
+		}
+	}
+#endif
+
 	struct dirent *ent;
 	// loop over all files in the directory
 	while ((ent = readdir(dir)) != nullptr) {
@@ -816,9 +933,12 @@ bool LocalFileSystem::ListFilesExtended(Context &context, const string &director
 			continue;
 		}
 		// now stat the file to figure out if it is a regular file or directory
-		string full_path = JoinPath(normalized_dir, name);
 		struct stat status;
-		auto res = stat(full_path.c_str(), &status);
+#ifdef AT_FDCWD
+		auto res = fstatat(dirfd(dir), name.c_str(), &status, 0);
+#else
+		auto res = stat(JoinPath(normalized_dir, name).c_str(), &status);
+#endif
 		if (res != 0) {
 			continue;
 		}
@@ -1623,7 +1743,7 @@ bool LocalFileSystem::ListFilesExtended(Context &context, const string &director
 	// (equivalent to inode number) without requiring a separate handle per file.
 	HANDLE hDir =
 	    CreateFileW(unicode_path.c_str(), FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-	                NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+		            NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
 	if (hDir == INVALID_HANDLE_VALUE) {
 		return false;
 	}
@@ -1717,7 +1837,7 @@ void LocalFileSystem::MoveFile(Context &context, const string &source, const str
 	constexpr DWORD delete_access = 0x00010000L; // DELETE
 	auto raw_source_handle =
 	    CreateFileW(source_unicode.c_str(), delete_access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-	                nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+		            nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
 	if (raw_source_handle == INVALID_HANDLE_VALUE) {
 		auto error = GetLastErrorAsString();
 		throw IOException("Could not move file \"%s\" to \"%s\": failed to open source file: %s", source, target,
@@ -2253,13 +2373,18 @@ struct ExpandDirectory {
 
 static void CrawlDirectoryLevel(Context &context, LocalFileSystem &fs, const string &path,
                                 optional_ptr<vector<OpenFileInfo>> files,
-                                std::priority_queue<ExpandDirectory> &directories, idx_t split_index) {
+                                std::priority_queue<ExpandDirectory> &directories, idx_t split_index,
+                                optional_ptr<const string> file_glob = nullptr) {
 	fs.ListFiles(context, path, [&](OpenFileInfo &info) {
-		info.path = fs.JoinPath(path, info.path);
-		if (IsSymbolicLink(info.path)) {
+		bool is_directory = FileSystem::IsDirectory(info);
+		if (!is_directory && file_glob &&
+		    !Glob(info.path.c_str(), info.path.size(), file_glob->c_str(), file_glob->size())) {
 			return;
 		}
-		bool is_directory = FileSystem::IsDirectory(info);
+		info.path = fs.JoinPath(path, info.path);
+		if ((is_directory || !file_glob) && IsSymbolicLink(info.path)) {
+			return;
+		}
 		if (is_directory) {
 			directories.emplace(std::move(info.path), split_index);
 		} else if (files) {
@@ -2382,6 +2507,7 @@ bool LocalGlobResult::ExpandNextPath() const {
 		return false;
 	}
 
+	auto first_new_file = expanded_files.size();
 	auto next_dir = expand_directories.top();
 	auto is_empty = next_dir.is_empty;
 	auto split_index = next_dir.split_index;
@@ -2415,12 +2541,22 @@ bool LocalGlobResult::ExpandNextPath() const {
 			}
 		}
 	} else {
+#if !defined(_WIN32) && defined(AT_FDCWD) && defined(F_DUPFD_CLOEXEC)
+		if (context.IsClient() && Settings::Get<EnableExternalAccessSetting>(context.GetDatabase())) {
+			auto roots = context.GetRegisteredState().GetOrCreate<LocalGlobDirectories>(LocalGlobDirectories::KEY);
+			roots->Expect(FileSystem::ExpandPath(context, current_path));
+		}
+#endif
 		// glob - need to resolve the glob
 		if (IsCrawl(next_component)) {
 			if (is_last_component) {
 				// the crawl is the last component - we are looking for files in this directory
 				// any directories we encounter are added to the expand directories
 				CrawlDirectoryLevel(context, fs, current_path, expanded_files, expand_directories, split_index);
+			} else if (split_index + 2 == splits.size() && splits.back().has_glob) {
+				// Match the leaf pattern while finding descendants, in one listing of this directory.
+				CrawlDirectoryLevel(context, fs, current_path, expanded_files, expand_directories, split_index,
+				                    splits.back().path);
 			} else {
 				// not the last crawl
 				// ** also matches the current directory (i.e. dir/**/file.parquet also matches dir/file.parquet)
@@ -2442,6 +2578,9 @@ bool LocalGlobResult::ExpandNextPath() const {
 				}
 			}
 		}
+	}
+	for (idx_t i = first_new_file; i < expanded_files.size(); i++) {
+		expanded_files[i].from_local_glob = true;
 	}
 	return true;
 }

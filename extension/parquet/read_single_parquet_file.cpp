@@ -4,12 +4,138 @@
 #include "duckdb/common/enum_util.hpp"
 #include "parquet_reader.hpp"
 #include "duckdb/common/mutex.hpp"
+#include "duckdb/common/types/value_map.hpp"
+#include "duckdb/main/client_context.hpp"
+#include "duckdb/main/client_context_state.hpp"
+#include "duckdb/main/context.hpp"
+#include "duckdb/main/settings.hpp"
 #include "duckdb/common/once_flag.hpp"
 #include "duckdb/common/operator/add.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 
+#include <algorithm>
+
 namespace duckdb {
+
+struct ParquetBindReader {
+	mutex lock;
+	shared_ptr<ParquetReader> reader;
+
+	shared_ptr<ParquetReader> Take() {
+		lock_guard<mutex> guard(lock);
+		return std::move(reader);
+	}
+};
+
+//! Only the physical handle is shared between scans. Each operator configures its own reader and Thrift transports.
+class ParquetStatementFiles : public ClientContextState {
+	struct Entry {
+		mutex lock;
+		weak_ptr<CachingFileHandle> handle;
+	};
+
+public:
+	explicit ParquetStatementFiles(ClientContext &context) {
+		auto limit = Settings::Get<DebugFileDescriptorLimitSetting>(context);
+		if (limit == 0) {
+			auto system_limit = FileSystem::GetFileDescriptorLimit();
+			if (!system_limit.IsValid()) {
+				return;
+			}
+			limit = system_limit.GetIndex();
+		}
+		max_pending = MinValue(max_pending, FileSystem::GetFileDescriptorShare(limit));
+	}
+
+	static shared_ptr<ParquetStatementFiles> Get(ClientContext &context) {
+		return context.GetContext().GetRegisteredState().GetOrCreate<ParquetStatementFiles>("parquet.statement_files",
+		                                                                                    context);
+	}
+
+	shared_ptr<ParquetReader> Open(ClientContext &context, const OpenFileInfo &file, const ParquetOptions &options,
+	                               shared_ptr<ParquetFileMetadataCache> metadata) {
+		// Include open options in the key: the same path can have different credentials or versions.
+		auto key = file.ToValue();
+		shared_ptr<Entry> entry;
+		{
+			lock_guard<mutex> guard(lock);
+			if (files.size() >= next_cleanup) {
+				for (auto it = files.begin(); it != files.end();) {
+					bool expired = false;
+					if (it->second.use_count() == 1) {
+						lock_guard<mutex> entry_guard(it->second->lock);
+						expired = it->second->handle.expired();
+					}
+					if (expired) {
+						it = files.erase(it);
+					} else {
+						++it;
+					}
+				}
+				next_cleanup = MaxValue<idx_t>(256, files.size() * 2);
+			}
+			auto &slot = files[key];
+			if (!slot) {
+				slot = make_shared_ptr<Entry>();
+			}
+			entry = slot;
+		}
+		lock_guard<mutex> guard(entry->lock);
+		auto handle = entry->handle.lock();
+		if (handle) {
+			FileSystem::GetFileSystem(context).VerifyCanAccessFile(file.path);
+		}
+		auto reader = make_shared_ptr<ParquetReader>(context, file, options, std::move(metadata),
+		                                             unordered_map<idx_t, ParquetReaderProjectionExpression>(),
+		                                             std::move(handle));
+		entry->handle = reader->GetSharedHandle();
+		return reader;
+	}
+
+	shared_ptr<ParquetBindReader> Reserve(shared_ptr<ParquetReader> reader) {
+		lock_guard<mutex> guard(lock);
+		// Large schema unions can bind every input before the first row group is scheduled.
+		if (pending.size() == max_pending) {
+			pending.erase(std::remove_if(pending.begin(), pending.end(),
+			                             [](const weak_ptr<ParquetBindReader> &p) { return p.expired(); }),
+			              pending.end());
+			if (pending.size() == max_pending) {
+				return nullptr;
+			}
+		}
+		auto reservation = make_shared_ptr<ParquetBindReader>();
+		reservation->reader = std::move(reader);
+		pending.emplace_back(reservation);
+		return reservation;
+	}
+
+	void StatementEnd(ClientContext &) override {
+		Clear();
+	}
+	void QueryEnd() override {
+		Clear();
+	}
+
+private:
+	void Clear() {
+		lock_guard<mutex> guard(lock);
+		for (auto &reservation : pending) {
+			if (auto live = reservation.lock()) {
+				live->Take();
+			}
+		}
+		pending.clear();
+		files.clear();
+		next_cleanup = 256;
+	}
+
+	idx_t max_pending = 32;
+	idx_t next_cleanup = 256;
+	mutex lock;
+	value_map_t<shared_ptr<Entry>> files;
+	vector<weak_ptr<ParquetBindReader>> pending;
+};
 
 //! Bind data of read_single_parquet_file - the single file that is read, and how it is read
 struct ReadSingleParquetFileData : public TableFunctionData {
@@ -39,7 +165,7 @@ struct ReadSingleParquetFileData : public TableFunctionData {
 	}
 
 	unique_ptr<FunctionData> Copy() const override {
-		// the copy does not take over the reader the bind opened - its scans open the file themselves
+		// A plan copy can claim the bind reader once. Each additional scan gets an independent reader.
 		auto result = make_uniq<ReadSingleParquetFileData>();
 		result->file = file;
 		result->options = options;
@@ -49,19 +175,15 @@ struct ReadSingleParquetFileData : public TableFunctionData {
 		result->metadata = metadata;
 		result->cardinality = cardinality;
 		result->projection_expressions = projection_expressions;
+		result->reservation = reservation;
 		return std::move(result);
 	}
 
-	//! The reader the bind opened for this file, handed to the first scan of this bind data so that the file does
-	//! not have to be opened again. Only set when the bind data is used to read the file
+	//! Claim the reader once across copies of the plan.
 	shared_ptr<ParquetReader> TakeBindReader() const {
-		lock_guard<mutex> guard(bind_reader_lock);
-		return std::move(bind_reader);
+		return reservation ? reservation->Take() : nullptr;
 	}
-	void SetBindReader(shared_ptr<ParquetReader> reader) {
-		lock_guard<mutex> guard(bind_reader_lock);
-		bind_reader = std::move(reader);
-	}
+	shared_ptr<ParquetBindReader> reservation;
 	//! A reader over the metadata of the file, created on first use. The row groups it describes refer to the schema
 	//! it holds, so it is kept for as long as this bind data is
 	ParquetReader &GetMetadataReader(ClientContext &context) const {
@@ -71,9 +193,6 @@ struct ReadSingleParquetFileData : public TableFunctionData {
 	}
 
 private:
-	//! Guards the transfer of the bind reader
-	mutable mutex bind_reader_lock;
-	mutable shared_ptr<ParquetReader> bind_reader;
 	mutable OnceFlag metadata_reader_initialized;
 	mutable shared_ptr<ParquetReader> metadata_reader;
 };
@@ -94,6 +213,8 @@ public:
 	//! Handing out the next row group is done single-threadedly
 	mutex lock;
 	idx_t max_threads = 1;
+	//! Includes unclaimed and in-flight row groups. The last completion releases the reader's handle.
+	atomic<idx_t> remaining_groups {0};
 };
 
 struct ReadSingleParquetFileLocalState : public LocalTableFunctionState {
@@ -128,14 +249,18 @@ static unique_ptr<FunctionData> ReadSingleParquetFileBind(ClientContext &context
 
 	// read the metadata of the file to determine its schema - when this file was bound before, to determine the
 	// schema of the scan it is part of, its metadata is taken from that bind instead of being read again
+	auto files = ParquetStatementFiles::Get(context);
 	shared_ptr<ParquetFileMetadataCache> known_metadata;
+	// Keep the old handle live until the new reader has adopted it with this bind's options.
+	shared_ptr<ParquetReader> previous_reader;
 	if (file_input.file_bind_data) {
 		auto &previous = file_input.file_bind_data->Cast<ReadSingleParquetFileData>();
 		if (previous.file.path == result->file.path) {
 			known_metadata = previous.metadata;
+			previous_reader = previous.TakeBindReader();
 		}
 	}
-	auto reader = make_shared_ptr<ParquetReader>(context, result->file, result->options, std::move(known_metadata));
+	auto reader = files->Open(context, result->file, result->options, std::move(known_metadata));
 	for (auto &column : reader->GetColumns()) {
 		names.push_back(column.name);
 		return_types.push_back(column.type);
@@ -157,9 +282,12 @@ static unique_ptr<FunctionData> ReadSingleParquetFileBind(ClientContext &context
 			}
 		}
 	}
-	if (!file_input.schema_only) {
-		// this file is read with this bind data - keep the reader so the scan does not open the file a second time
-		result->SetBindReader(std::move(reader));
+	if (file_input.schema_only || !input.multi_file_input) {
+		result->reservation = files->Reserve(std::move(reader));
+	} else {
+		// The executor is opening this file for immediate use, within its existing file-open budget.
+		result->reservation = make_shared_ptr<ParquetBindReader>();
+		result->reservation->reader = std::move(reader);
 	}
 	return std::move(result);
 }
@@ -182,8 +310,8 @@ static unique_ptr<GlobalTableFunctionState> ReadSingleParquetFileInitGlobal(Clie
 
 	result->reader = parquet_data.TakeBindReader();
 	if (!result->reader) {
-		result->reader =
-		    make_shared_ptr<ParquetReader>(context, parquet_data.file, parquet_data.options, parquet_data.metadata);
+		result->reader = ParquetStatementFiles::Get(context)->Open(context, parquet_data.file, parquet_data.options,
+		                                                           parquet_data.metadata);
 	}
 	auto &reader = *result->reader;
 	for (auto &entry : parquet_data.projection_expressions) {
@@ -251,7 +379,12 @@ static unique_ptr<GlobalTableFunctionState> ReadSingleParquetFileInitGlobal(Clie
 		// by the caller, which outlives this scan
 		reader.deletion_filter = make_uniq<BorrowedDeleteFilter>(*file_input.deletion_filter);
 	}
-	result->max_threads = MaxValue<idx_t>(reader.NumRowGroups(), 1);
+	auto groups = reader.NumRowGroups();
+	result->remaining_groups = groups;
+	result->max_threads = MaxValue<idx_t>(groups, 1);
+	if (!groups) {
+		reader.ReleaseFileHandle();
+	}
 	return std::move(result);
 }
 
@@ -301,12 +434,6 @@ static void ReadSingleParquetFilePrepareBatch(ClientContext &context, TableFunct
 	auto &lstate = input.local_state->Cast<ReadSingleParquetFileLocalState>();
 	gstate.reader->PrepareScan(context, gstate.state, lstate.state);
 	lstate.has_row_group = true;
-}
-
-//! Pre-open the handle the scan reads the file through, so that claiming a row group does not have to open the file
-static void ReadSingleParquetFilePrepareReadAhead(ClientContext &context, TableFunctionInput &input) {
-	auto &gstate = input.global_state->Cast<ReadSingleParquetFileGlobalState>();
-	gstate.reader->PrepareReadAhead(context, gstate.state);
 }
 
 //! The parquet reader can always be read ahead - the row group a thread claimed is loaded before it is scanned
@@ -367,6 +494,9 @@ static void ReadSingleParquetFileFunction(ClientContext &context, TableFunctionI
 			}
 			return;
 		case AsyncResultType::FINISHED:
+			if (gstate.remaining_groups.fetch_sub(1) == 1) {
+				gstate.reader->ReleaseFileHandle();
+			}
 			// this row group is done - the next one is claimed above
 			lstate.has_row_group = false;
 			if (output.size() != 0) {
@@ -592,7 +722,6 @@ TableFunctionMultiFileSettings ParquetScanFunction::GetMultiFileSettings() {
 	settings.finish_batch = ReadSingleParquetFileFinishBatch;
 	settings.supports_read_ahead = ReadSingleParquetFileSupportsReadAhead;
 	settings.schedule_io = ReadSingleParquetFileScheduleIO;
-	settings.prepare_read_ahead = ReadSingleParquetFilePrepareReadAhead;
 	settings.get_file_columns = ReadSingleParquetFileColumns;
 	// the order the filters are best applied in is learned while reading, and carries over to the next file
 	settings.reuses_local_state = true;

@@ -89,8 +89,10 @@ void TableFunctionFileReader::BindFunction(ClientContext &context, const TableFu
 	}
 	// a function that takes the file as ANY gets it together with the options to open it with - one that takes a
 	// VARCHAR only gets its path
+	TableFunctionFileBindInput file_input;
 	vector<Value> inputs;
 	if (function.GetSignature().GetParameter(0).GetType().id() == LogicalTypeId::ANY) {
+		file_input.open_file = file;
 		inputs.emplace_back(file.ToValue());
 	} else {
 		inputs.emplace_back(file.path);
@@ -103,7 +105,6 @@ void TableFunctionFileReader::BindFunction(ClientContext &context, const TableFu
 	BoundTableFunction bound_function(function);
 	TableFunctionBindInput bind_input(inputs, parameters, input_table_types, input_table_names,
 	                                  function.function_info.get(), nullptr, bound_function, empty_ref);
-	TableFunctionFileBindInput file_input;
 	file_input.multi_file_options = file_options;
 	file_input.multi_file_scan = options.multi_file_scan;
 	file_input.schema_only = schema_only;
