@@ -10,6 +10,7 @@
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/function/scalar/generic_functions.hpp"
 #include "duckdb/main/context.hpp"
+#include "duckdb/main/database.hpp"
 #include "duckdb/planner/filter/dynamic_filter.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
@@ -243,7 +244,7 @@ FilterPropagateResult NumericColumnData::CheckZonemap(ColumnScanState &state, co
 	auto &expr_filter = ExpressionFilter::GetExpressionFilter(filter.filter, "NumericColumnData::CheckZonemap");
 	bool is_dynamic = ExpressionFilter::ContainsInternalFunction(*expr_filter.expr, DynamicFilterScalarFun::NAME);
 	state.segment_checked = !is_dynamic;
-	auto context = state.context.GetClientContext();
+	auto context = state.context.get().TryGetClientContext();
 	if (IsDirectNullCheckFilter(filter.filter) && !state.child_states.empty() && state.child_states[0].current) {
 		// NULL checks are judged on the validity segment, whose statistics do not depend on the representation
 		auto &checked_segment = *state.child_states[0].current;
@@ -272,7 +273,7 @@ FilterPropagateResult NumericColumnData::CheckZonemapAt(ColumnScanState &state, 
 	auto segment = segments.GetSegment(row);
 	auto &expr_filter = ExpressionFilter::GetExpressionFilter(filter.filter, "NumericColumnData::CheckZonemapAt");
 	checked_end = segment->GetRowStart() + segment->GetNode().count;
-	return CheckCanonicalStatistics(column, state.context.GetClientContext(), *segment, expr_filter);
+	return CheckCanonicalStatistics(column, state.context.get().TryGetClientContext(), *segment, expr_filter);
 }
 
 //----------------------------------------------------------------------------------------------------------------------
@@ -296,8 +297,9 @@ shared_ptr<ColumnData> NumericColumnData::Rebuild(ColumnData &source, const Logi
 	if (total_count == 0) {
 		return new_column;
 	}
-	ColumnScanState scan_state(nullptr);
-	scan_state.Initialize(QueryContext(), source.type, nullptr);
+	auto &context = GetDatabase().GetContext();
+	ColumnScanState scan_state(nullptr, context);
+	scan_state.Initialize(context, source.type, nullptr);
 	// committed updates are folded into the copy; uncommitted ones would be lost, so they abort the rebuild
 	scan_state.update_scan_type = UpdateScanType::DISALLOW_UPDATES;
 	source.InitializeScan(scan_state);
@@ -631,7 +633,7 @@ void NumericColumnData::InitializeColumn(PersistentColumnData &column_data, Base
 //----------------------------------------------------------------------------------------------------------------------
 // Misc
 //----------------------------------------------------------------------------------------------------------------------
-void NumericColumnData::GetColumnSegmentInfo(const QueryContext &context, idx_t row_group_index, vector<idx_t> col_path,
+void NumericColumnData::GetColumnSegmentInfo(Context &context, idx_t row_group_index, vector<idx_t> col_path,
                                              vector<ColumnSegmentInfo> &result,
                                              const ColumnSegmentInfoScanOptions &options) {
 	GetInner()->GetColumnSegmentInfo(context, row_group_index, std::move(col_path), result, options);
