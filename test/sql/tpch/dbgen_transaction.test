@@ -65,7 +65,7 @@ statement ok
 CALL dbgen(sf=0.01, suffix='_temp')
 
 query I
-SELECT count(*) FROM memory.main.region_temp
+SELECT count(*) FROM query_table(current_database() || '.main.region_temp')
 ----
 5
 

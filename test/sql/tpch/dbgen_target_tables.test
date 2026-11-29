@@ -1,0 +1,104 @@
+# name: test/sql/tpch/dbgen_target_tables.test
+# description: Where dbgen creates its tables, the order it loads them in, and the steps it generates
+# group: [tpch]
+
+require tpch
+
+# a step past the last child generates nothing
+statement ok
+CALL dbgen(sf=0.001, children=1, step=1, suffix='_past_step')
+
+query I
+SELECT count(*) FROM orders_past_step
+----
+0
+
+statement ok
+CALL dbgen(sf=0.001, children=2, step=2, suffix='_past_step2')
+
+query I
+SELECT count(*) FROM orders_past_step2
+----
+0
+
+# existing tables with foreign keys load referenced tables first
+statement ok
+SET threads=4
+
+statement ok
+CALL dbgen(sf=0, suffix='_fk')
+
+statement ok
+ALTER TABLE customer_fk ADD PRIMARY KEY (c_custkey)
+
+statement ok
+DROP TABLE orders_fk
+
+statement ok
+CREATE TABLE orders_fk (
+	o_orderkey BIGINT NOT NULL,
+	o_custkey BIGINT NOT NULL REFERENCES customer_fk(c_custkey),
+	o_orderstatus VARCHAR NOT NULL,
+	o_totalprice DECIMAL(15,2) NOT NULL,
+	o_orderdate DATE NOT NULL,
+	o_orderpriority VARCHAR NOT NULL,
+	o_clerk VARCHAR NOT NULL,
+	o_shippriority INTEGER NOT NULL,
+	o_comment VARCHAR NOT NULL
+)
+
+statement ok
+CALL dbgen(sf=0.001, suffix='_fk')
+
+query II
+SELECT (SELECT count(*) FROM orders_fk), (SELECT count(*) FROM customer_fk)
+----
+1500	150
+
+statement ok
+RESET threads
+
+# the default is the current schema itself, not a schema its name parses to
+statement ok
+ATTACH ':memory:' AS dbgen_target
+
+statement ok
+CREATE SCHEMA dbgen_target.a
+
+statement ok
+CREATE SCHEMA dbgen_target.a.b
+
+statement ok
+CREATE SCHEMA dbgen_target."a.b"
+
+statement ok
+USE dbgen_target."a.b"
+
+statement ok
+CALL dbgen(sf=0.001)
+
+query I
+SELECT count(*) FROM dbgen_target."a.b".region
+----
+5
+
+statement error
+SELECT count(*) FROM dbgen_target.a.b.region
+----
+<REGEX>:.*Catalog Error.*region.*does not exist.*
+
+statement ok
+USE dbgen_target.a.b
+
+statement ok
+CALL dbgen(sf=0.001, suffix='_nested')
+
+query I
+SELECT count(*) FROM dbgen_target.a.b.region_nested
+----
+5
+
+statement error
+SELECT count(*) FROM dbgen_target."a.b".region_nested
+----
+<REGEX>:.*Catalog Error.*region_nested.*does not exist.*

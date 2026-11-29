@@ -82,8 +82,9 @@ public:
 	//! chunk empty once the work item is done.
 	idx_t Fill(duckdb::cxx::DataChunk &chunk);
 
-private:
 	struct State;
+
+private:
 	std::unique_ptr<State> state;
 };
 

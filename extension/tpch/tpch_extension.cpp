@@ -165,6 +165,31 @@ std::string ResolveSchema(Connection &conn, const std::string &catalog, const st
 	return RenderPath(catalog, candidates[0]);
 }
 
+//! The catalog and schema path of the current schema. The search path quotes the components of its entries, unlike
+//! current_schema(), so a schema named "a.b" is told from the schema b nested in a.
+void GetCurrentSchemaPath(Connection &conn, std::string &catalog, std::vector<std::string> &schema_path) {
+	auto search_path = QueryText(conn, "SELECT current_setting('search_path')");
+	std::string first_entry;
+	bool quoted = false;
+	for (auto c : search_path) {
+		if (c == '"') {
+			quoted = !quoted;
+		} else if (c == ',' && !quoted) {
+			break;
+		}
+		first_entry += c;
+	}
+	std::vector<std::string> components;
+	if (TryParseSchemaPath(first_entry, components) && components.size() >= 2 &&
+	    std::none_of(components.begin(), components.end(), [](const std::string &c) { return c.empty(); })) {
+		catalog = components[0];
+		schema_path.assign(components.begin() + 1, components.end());
+		return;
+	}
+	catalog = QueryText(conn, "SELECT current_database()");
+	schema_path = {QueryText(conn, "SELECT current_schema()")};
+}
+
 void SetNoResult(TableFunction::ExecInput &input) {
 	auto chunk = input.GetOutputChunk();
 	for (idx_t col = 0; col < chunk.GetVectorCount(); col++) {
@@ -338,9 +363,12 @@ void DbgenInitGlobal(TableFunction::InitGlobalInput &input) {
 	auto conn = context.ConnectInTransaction();
 
 	// By default, the tables go to the current schema
-	auto catalog = data.catalog ? *data.catalog : QueryText(conn, "SELECT current_database()");
-	auto schema = data.schema ? *data.schema : QueryText(conn, "SELECT current_schema()");
-	auto target = ResolveSchema(conn, catalog, schema);
+	std::string default_catalog;
+	std::vector<std::string> default_schema_path;
+	GetCurrentSchemaPath(conn, default_catalog, default_schema_path);
+	auto catalog = data.catalog ? *data.catalog : default_catalog;
+	auto target = data.schema ? ResolveSchema(conn, catalog, *data.schema) : RenderPath(catalog, default_schema_path);
+	target += ".";
 	// several connections may write to DuckDB tables of one transaction at once; other catalogs load one at a time
 	auto catalog_type = QueryText(conn, "SELECT coalesce(any_value(type), '') FROM duckdb_databases() WHERE "
 	                                    "lower(database_name) = " +
@@ -349,7 +377,7 @@ void DbgenInitGlobal(TableFunction::InitGlobalInput &input) {
 	for (idx_t i = 0; i < tpch::TPCH_TABLE_COUNT; i++) {
 		auto &table = tpch::GetTPCHTableSchema(i);
 		auto table_name = std::string(table.name) + data.suffix;
-		state->table_names.push_back(target + "." + RenderQuotedIdentifier(table_name));
+		state->table_names.push_back(target + RenderQuotedIdentifier(table_name));
 		CreateTPCHTable(conn, table, table_name, state->table_names.back());
 	}
 
@@ -361,7 +389,20 @@ void DbgenInitGlobal(TableFunction::InitGlobalInput &input) {
 			run->total_rows += item.count;
 		}
 	}
-	// the biggest tables first, so that the small ones fill in at the end
+	// tables with foreign keys load one at a time, referenced tables first
+	std::string table_list;
+	for (idx_t i = 0; i < tpch::TPCH_TABLE_COUNT; i++) {
+		auto name = std::string(tpch::GetTPCHTableSchema(i).name) + data.suffix;
+		table_list += (table_list.empty() ? "" : ", ") + SQLString(Lower(name));
+	}
+	auto has_foreign_keys =
+	    QueryText(conn, "SELECT count(*) FROM duckdb_constraints() WHERE constraint_type = 'FOREIGN KEY' AND "
+	                    "lower(database_name) = " +
+	                        SQLString(Lower(catalog)) + " AND lower(table_name) IN (" + table_list + ")") != "0";
+	if (has_foreign_keys) {
+		load_concurrently = false;
+	}
+	// otherwise, the biggest tables first, so that the small ones fill in at the end
 	std::vector<std::pair<idx_t, idx_t>> table_rows;
 	for (idx_t table = 0; table < tpch::TPCH_TABLE_COUNT; table++) {
 		idx_t rows = 0;
@@ -373,9 +414,11 @@ void DbgenInitGlobal(TableFunction::InitGlobalInput &input) {
 			                        table);
 		}
 	}
-	std::stable_sort(
-	    table_rows.begin(), table_rows.end(),
-	    [](const std::pair<idx_t, idx_t> &a, const std::pair<idx_t, idx_t> &b) { return a.first > b.first; });
+	if (!has_foreign_keys) {
+		std::stable_sort(
+		    table_rows.begin(), table_rows.end(),
+		    [](const std::pair<idx_t, idx_t> &a, const std::pair<idx_t, idx_t> &b) { return a.first > b.first; });
+	}
 	for (auto &entry : table_rows) {
 		state->load_order.push_back(entry.second);
 	}
@@ -443,7 +486,12 @@ struct DBGenTableBindData {
 };
 
 struct DBGenTableGlobalState {
+	explicit DBGenTableGlobalState(idx_t total_rows) : total_rows(total_rows) {
+	}
 	std::atomic<idx_t> next_work_item {0};
+	//! Rows of the driving table generated so far, and in total
+	std::atomic<idx_t> generated_rows {0};
+	idx_t total_rows;
 };
 
 struct DBGenTableLocalState {
@@ -468,8 +516,13 @@ void DBGenTableBind(TableFunction::BindInput &input) {
 
 void DBGenTableInitGlobal(TableFunction::InitGlobalInput &input) {
 	auto &data = input.GetBindData<DBGenTableBindData>();
-	input.SetGlobalState<DBGenTableGlobalState>();
-	input.SetMaxThreads(std::max<idx_t>(data.run->generator->WorkItems(data.table).size(), 1));
+	auto &work_items = data.run->generator->WorkItems(data.table);
+	idx_t total_rows = 0;
+	for (auto &item : work_items) {
+		total_rows += item.count;
+	}
+	input.SetGlobalState<DBGenTableGlobalState>(total_rows);
+	input.SetMaxThreads(std::max<idx_t>(work_items.size(), 1));
 }
 
 void DBGenTableInitLocal(TableFunction::InitLocalInput &input) {
@@ -493,12 +546,24 @@ void DBGenTableExec(TableFunction::ExecInput &input) {
 			    new tpch::DBGenScanner(*data.run->generator, data.table, work_items[work_item]));
 			local.batch_index = work_item;
 		}
-		data.run->generated_rows += local.scanner->Fill(chunk);
+		auto generated = local.scanner->Fill(chunk);
+		data.run->generated_rows += generated;
+		global.generated_rows += generated;
 		if (chunk.GetRowCount() > 0) {
 			return;
 		}
 		local.scanner.reset();
 	}
+}
+
+void DBGenTableProgress(TableFunction::ProgressInput &input) {
+	auto state = input.TryGetGlobalState<DBGenTableGlobalState>();
+	if (!state || state->total_rows == 0) {
+		input.SetProgress(0);
+		return;
+	}
+	auto generated = std::min<idx_t>(state->generated_rows, state->total_rows);
+	input.SetProgress(static_cast<double>(generated) / static_cast<double>(state->total_rows));
 }
 
 void DBGenTablePartitionData(TableFunction::PartitionDataInput &input) {
@@ -678,6 +743,7 @@ DUCKDB_CPP_EXTENSION_ENTRYPOINT(Extension &extension, Context &context) {
 	    .SetInitGlobalCallback(DBGenTableInitGlobal)
 	    .SetInitLocalCallback(DBGenTableInitLocal)
 	    .SetExecCallback(DBGenTableExec)
+	    .SetProgressCallback(DBGenTableProgress)
 	    .SetPartitionDataCallback(DBGenTablePartitionData);
 	dbgen_table.GetSignature().AddParameter("run_id", type("BIGINT")).AddParameter("table_index", type("BIGINT"));
 	dbgen_table.GetDocs().SetDescription("Generates the rows of a TPC-H table for dbgen; internal to dbgen");

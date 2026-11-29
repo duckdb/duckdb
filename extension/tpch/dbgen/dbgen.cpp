@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <limits>
 #include <mutex>
 
@@ -58,10 +59,13 @@ struct tpch_append_information {
 	void *column_data[MAX_COLUMNS];
 	//! the string heaps of the columns, looked up on first use
 	std::unique_ptr<Arena> heaps[MAX_COLUMNS];
+	//! Set when rows go to a staging buffer instead of a chunk, and the bytes of its strings
+	bool staging = false;
+	std::deque<std::string> staging_strings;
 
 	//! Whether the scan generates this table
 	bool IsEnabled() const {
-		return chunk != nullptr;
+		return chunk != nullptr || staging;
 	}
 
 	void Bind(DataChunk &target) {
@@ -86,7 +90,24 @@ struct tpch_append_information {
 		chunk = nullptr;
 	}
 
+	//! Binds to the staging buffers: one array of `capacity` elements per column
+	void BindStaging(void *const *columns, idx_t columns_count, idx_t staging_capacity) {
+		chunk = nullptr;
+		staging = true;
+		column_count = columns_count;
+		capacity = staging_capacity;
+		row = 0;
+		staging_strings.clear();
+		for (idx_t col = 0; col < column_count; col++) {
+			column_data[col] = columns[col];
+		}
+	}
+
 	char *AllocateString(idx_t col, idx_t length) {
+		if (staging) {
+			staging_strings.emplace_back(length, '\0');
+			return &staging_strings.back()[0];
+		}
 		if (!heaps[col]) {
 			heaps[col] = std::unique_ptr<Arena>(new Arena(chunk->GetVector(col).GetHeap()));
 		}
@@ -135,8 +156,14 @@ static void append_decimal(tpch_append_information &info, int64_t value) {
 }
 
 static void append_char(tpch_append_information &info, char value) {
-	// a single character is stored inline
-	append_next_column_data<varchar_t>(info)[info.active_row] = varchar_t(&value, 1);
+	if (varchar_t::INLINE_LENGTH > 0) {
+		append_next_column_data<varchar_t>(info)[info.active_row] = varchar_t(&value, 1);
+		return;
+	}
+	auto col = info.active_col;
+	auto data = info.AllocateString(col, 1);
+	*data = value;
+	append_next_column_data<varchar_t>(info)[info.active_row] = varchar_t(data, 1);
 }
 
 static date_t raw_tpch_date(DSS_HUGE value) {
@@ -157,7 +184,7 @@ struct PendingString {
 	uint32_t length;
 	//! the bytes of a string too long to be inlined, in the heap of its vector
 	char *heap_data;
-	char inline_data[varchar_t::INLINE_LENGTH];
+	char inline_data[varchar_t::INLINE_CAPACITY];
 
 	char *GetDataWriteable() {
 		return heap_data ? heap_data : inline_data;
@@ -851,10 +878,11 @@ DBGenGenerator::DBGenGenerator(double flt_scale, int children, int current_step)
 		throw duckdb::cxx::InvalidInputException("DBGen does not support a scale factor exceeding " +
 		                                         std::to_string(static_cast<int>(MAX_SCALE)) + ".");
 	}
-	bool explicit_partial_generation = children > 1 && current_step != -1;
-	if (explicit_partial_generation && current_step >= children) {
+	// a step past the last child generates nothing
+	if (current_step != -1 && current_step >= children) {
 		return;
 	}
+	bool explicit_partial_generation = children > 1 && current_step != -1;
 
 	auto &base_context = state->base_context;
 	// all tables
@@ -943,6 +971,7 @@ const std::vector<DBGenWorkItem> &DBGenGenerator::WorkItems(idx_t table) const {
 //===--------------------------------------------------------------------===//
 struct DBGenScanner::State {
 	DBGenContext dbgen_ctx;
+	idx_t schema_index;
 	int table_index;
 	int dbgen_table;
 	idx_t max_rows_per_index;
@@ -950,11 +979,75 @@ struct DBGenScanner::State {
 	idx_t offset;
 	idx_t remaining;
 	tpch_append_information append_info[REGION + 1];
+	//! The rows of one dbgen row, when a chunk is too small to hold them all
+	tpch_append_information staging_info;
+	std::vector<std::vector<uint8_t>> staging_columns;
+	std::vector<idx_t> column_widths;
+	idx_t staged_count = 0;
+	idx_t staged_offset = 0;
 };
+
+//! The width of a vector element of a TPC-H column type
+static idx_t ColumnWidth(const char *type) {
+	if (strcmp(type, "INTEGER") == 0 || strcmp(type, "DATE") == 0) {
+		return sizeof(int32_t);
+	}
+	if (strcmp(type, "BIGINT") == 0 || strcmp(type, "DECIMAL(15,2)") == 0) {
+		return sizeof(int64_t);
+	}
+	assert(strcmp(type, "VARCHAR") == 0);
+	return 0;
+}
+
+//! Generates the rows of the next dbgen row into the staging buffers
+static void StageRow(DBGenScanner::State &state) {
+	auto &schema = GetTPCHTableSchema(state.schema_index);
+	if (state.staging_columns.empty()) {
+		for (idx_t col = 0; col < schema.column_count; col++) {
+			auto width = ColumnWidth(schema.types[col]);
+			state.column_widths.push_back(width);
+			state.staging_columns.emplace_back(state.max_rows_per_index * (width ? width : sizeof(varchar_t)));
+		}
+	}
+	void *columns[tpch_append_information::MAX_COLUMNS];
+	for (idx_t col = 0; col < schema.column_count; col++) {
+		columns[col] = state.staging_columns[col].data();
+	}
+	state.staging_info.BindStaging(columns, schema.column_count, state.max_rows_per_index);
+	std::swap(state.append_info[state.table_index], state.staging_info);
+	gen_tbl(state.dbgen_table, 1, state.append_info, &state.dbgen_ctx, state.offset);
+	std::swap(state.append_info[state.table_index], state.staging_info);
+	state.staged_count = state.staging_info.row;
+	state.staged_offset = 0;
+	state.offset++;
+	state.remaining--;
+}
+
+//! Moves as many staged rows to the chunk as fit
+static void CopyStagedRows(DBGenScanner::State &state, tpch_append_information &info) {
+	auto count = MinValue<idx_t>(info.capacity - info.row, state.staged_count - state.staged_offset);
+	for (idx_t col = 0; col < info.column_count; col++) {
+		auto width = state.column_widths[col];
+		auto source = state.staging_columns[col].data();
+		if (width == 0) {
+			auto strings = reinterpret_cast<const varchar_t *>(source);
+			auto vector = info.chunk->GetVector(col);
+			for (idx_t i = 0; i < count; i++) {
+				vector.AssignStringUnsafe(info.row + i, strings[state.staged_offset + i].view());
+			}
+			continue;
+		}
+		memcpy(static_cast<uint8_t *>(info.column_data[col]) + info.row * width, source + state.staged_offset * width,
+		       count * width);
+	}
+	info.row += count;
+	state.staged_offset += count;
+}
 
 DBGenScanner::DBGenScanner(const DBGenGenerator &generator, idx_t table, const DBGenWorkItem &item)
     : state(new State()) {
 	state->dbgen_ctx = generator.state->base_context;
+	state->schema_index = table;
 	state->table_index = GetTableIndex(table);
 	state->dbgen_table = GetDBGenTable(state->table_index);
 	state->max_rows_per_index = GetMaxRowsPerIndex(state->table_index);
@@ -974,16 +1067,33 @@ idx_t DBGenScanner::Fill(DataChunk &chunk) {
 	auto &info = state->append_info[state->table_index];
 	info.Bind(chunk);
 	idx_t generated = 0;
-	while (state->remaining > 0) {
-		auto fits = (info.capacity - info.row) / state->max_rows_per_index;
-		auto count = MinValue<idx_t>(fits, state->remaining);
-		if (count == 0) {
+	while (true) {
+		if (state->staged_offset < state->staged_count) {
+			CopyStagedRows(*state, info);
+			if (info.row == info.capacity) {
+				break;
+			}
+			continue;
+		}
+		if (state->remaining == 0) {
 			break;
 		}
-		gen_tbl(state->dbgen_table, static_cast<DSS_HUGE>(count), state->append_info, &state->dbgen_ctx, state->offset);
-		state->offset += count;
-		state->remaining -= count;
-		generated += count;
+		auto fits = (info.capacity - info.row) / state->max_rows_per_index;
+		if (fits > 0) {
+			auto count = MinValue<idx_t>(fits, state->remaining);
+			gen_tbl(state->dbgen_table, static_cast<DSS_HUGE>(count), state->append_info, &state->dbgen_ctx,
+			        state->offset);
+			state->offset += count;
+			state->remaining -= count;
+			generated += count;
+			continue;
+		}
+		if (info.capacity >= state->max_rows_per_index) {
+			// the next chunk has room for the rows of a dbgen row
+			break;
+		}
+		StageRow(*state);
+		generated++;
 	}
 	info.Finish();
 	return generated;
