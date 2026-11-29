@@ -25,12 +25,13 @@ class WindowValueGlobalState : public WindowExecutorGlobalState {
 public:
 	using WindowCollectionPtr = unique_ptr<WindowCollection>;
 	WindowValueGlobalState(ClientContext &client, const WindowExecutor &executor, const idx_t payload_count,
-	                       const ValidityMask &partition_mask, const ValidityMask &order_mask)
+	                       const ValidityMask &partition_mask, const ValidityMask &order_mask,
+	                       const bool unique_value_tree = false)
 	    : WindowExecutorGlobalState(client, executor, payload_count, partition_mask, order_mask),
 	      value_idx(executor.child_idx[0]) {
 		if (!executor.arg_order_idx.empty()) {
-			value_tree =
-			    make_uniq<WindowIndexTree>(client, executor.wexpr.ArgOrders(), executor.arg_order_idx, payload_count);
+			value_tree = make_uniq<WindowIndexTree>(client, executor.wexpr.ArgOrders(), executor.arg_order_idx,
+			                                        payload_count, unique_value_tree);
 		}
 	}
 
@@ -251,14 +252,16 @@ unique_ptr<LocalSinkState> WindowValueExecutor::GetLocal(ExecutionContext &conte
 // The functions LEAD and LAG can be extended to a windowed version with
 // two independent ORDER BY clauses just like first_value and other value
 // functions.
-// To evaluate a windowed LEAD/LAG, one has to (1) compute the ROW_NUMBER
-// of the own row, (2) adjust the row number by adding or subtracting an
-// offset, (3) find the row at that offset, and (4) evaluate the expression
-// provided to LEAD/LAG on this row. One can use the algorithm from Section
-// 4.4 to determine the row number of the own row (step 1) and the
-// algorithm from Section 4.5 to find the row with the adjusted position
-// (step 3). Both algorithms are in O(𝑛 log𝑛), so the overall algorithm
-// for LEAD/LAG is also O(𝑛 log𝑛).
+// To evaluate a windowed LEAD/LAG, one has to (1) compute the position
+// of the own row in the value tree, (2) adjust the position by adding or
+// subtracting an offset, (3) find the value at that position, and
+// (4) evaluate the expression provided to LEAD/LAG on this row.
+// The position is the number of values before the own row. This is the
+// ROW_NUMBER of the own row only when NULLs are not ignored, as otherwise
+// the value tree does not index the NULL rows. It is found by bisecting
+// the tokens of the values (Section 4.4) for the token of the own row,
+// and the value is found with Section 4.5. Both steps are in O(𝑛 log²𝑛),
+// so the overall algorithm for LEAD/LAG is also in O(𝑛 log²𝑛).
 //
 // 4.4: unique WindowTokenTree
 // 4.5: WindowIndexTree
@@ -267,7 +270,8 @@ class WindowLeadLagGlobalState : public WindowValueGlobalState {
 public:
 	WindowLeadLagGlobalState(ClientContext &client, const WindowExecutor &executor, const idx_t payload_count,
 	                         const ValidityMask &partition_mask, const ValidityMask &order_mask)
-	    : WindowValueGlobalState(client, executor, payload_count, partition_mask, order_mask) {
+	    // The value tree must share the row tree's total ordering
+	    : WindowValueGlobalState(client, executor, payload_count, partition_mask, order_mask, true) {
 		if (value_tree) {
 			use_framing = true;
 
@@ -636,6 +640,27 @@ unique_ptr<LocalSinkState> WindowLeadLagExecutor::GetLocal(ExecutionContext &con
 	return make_uniq<WindowLeadLagLocalState>(context, glstate);
 }
 
+//! The number of values in the frame that sort before the row
+//! The values are sorted by the same keys as the tokens, so bisect for the insertion point
+static idx_t CountValuesBefore(const WindowTokenTree &row_tree, const WindowIndexTree &value_tree,
+                               const SubFrames &frames, const idx_t row_idx) {
+	D_ASSERT(frames.size() == 1);
+	const auto width = frames[0].end - frames[0].start;
+	const auto token = row_tree.Token(row_idx);
+	idx_t begin = 0;
+	idx_t end = width;
+	while (begin < end) {
+		const auto mid = (begin + end) / 2;
+		const auto nth = value_tree.SelectNth(frames, mid);
+		if (nth.second || row_tree.Token(nth.first) >= token) {
+			end = mid;
+		} else {
+			begin = mid + 1;
+		}
+	}
+	return begin;
+}
+
 //! The index of the row at the offset - saturated if it does not fit, as it is outside the partition anyway
 static int64_t LeadLagIndex(ExpressionType type, int64_t row_idx, int64_t offset) {
 	int64_t result;
@@ -671,10 +696,11 @@ void WindowLeadLagExecutor::GetData(ExecutionContext &context, DataChunk &eval_c
 	auto frame_end = FlatVector::GetData<const idx_t>(bounds.data[FRAME_END]);
 
 	if (glstate.row_tree) {
-		// TODO: Handle subframes (SelectNth can handle it but Rank can't)
+		// TODO: Handle subframes (SelectNth can handle it but CountValuesBefore can't)
 		auto &frames = llstate.frames;
 		frames.resize(1);
 		auto &frame = frames[0];
+		const auto is_lead = (wexpr.GetExpressionType() == ExpressionType::WINDOW_LEAD);
 		for (idx_t i = 0; i < count; ++i, ++row_idx) {
 			int64_t offset = 1;
 			if (has_offset) {
@@ -685,39 +711,36 @@ void WindowLeadLagExecutor::GetData(ExecutionContext &context, DataChunk &eval_c
 				offset = leadlag_offset.GetCell<int64_t>(i);
 			}
 
-			// (1) compute the ROW_NUMBER of the own row
 			frame = FrameBounds(frame_begin[i], MaxValue(frame_end[i], frame_begin[i]));
-			const auto own_row = glstate.row_tree->Rank(frame.start, frame.end, row_idx) - 1;
-			// (2) adjust the row number by adding or subtracting an offset
-			auto val_idx = LeadLagIndex(wexpr.GetExpressionType(), NumericCast<int64_t>(own_row), offset);
-			const auto is_lead = (wexpr.GetExpressionType() == ExpressionType::WINDOW_LEAD);
-			if (row_idx < frame.start || frame.end <= row_idx) {
-				//	An own row outside the frame ranks just before own_row instead of at it,
-				//	so a zero shift is the own row itself and a forward shift lands one row earlier.
-				if (!offset) {
-					cursor.CopyCell(0, row_idx, result, i);
-					continue;
-				}
-				if (is_lead == (offset > 0)) {
-					--val_idx;
-				}
+			if (!offset) {
+				//	A zero shift is always the own row
+				cursor.CopyCell(0, row_idx, result, i);
+				continue;
 			}
-			const auto frame_width = NumericCast<int64_t>(frame.end - frame.start);
-			if (val_idx >= 0 && val_idx < frame_width) {
-				// (3) find the row at that offset
-				const auto n = NumericCast<idx_t>(val_idx);
-				const auto nth_index = glstate.value_tree->SelectNth(frames, n);
-				// (4) evaluate the expression provided to LEAD/LAG on this row.
-				if (nth_index.second) {
-					//	Overflow
-					FlatVector::SetNull(result, i, true);
+			// (1) count the values in the frame that sort before the own row
+			// (the own row may be NULL, so it is not counted in the value tree)
+			const auto val_count = CountValuesBefore(*glstate.row_tree, *glstate.value_tree, frames, row_idx);
+			// (2) an own row without a value ranks just before val_count instead of at it,
+			// so a forward shift lands one value earlier.
+			const auto has_value =
+			    ((frame.start <= row_idx && row_idx < frame.end) && llstate.ignore_nulls->RowIsValid(row_idx));
+			const auto val_idx = (is_lead == (offset > 0)) && !has_value ? int64_t(val_count) - 1 : int64_t(val_count);
+			// (3) adjust the value index by adding or subtracting an offset
+			const auto val_offset = LeadLagIndex(wexpr.GetExpressionType(), val_idx, offset);
+			// (4) find the value at that index
+			pair<idx_t, idx_t> nth_index(0, 1);
+			if (val_offset >= 0) {
+				nth_index = glstate.value_tree->SelectNth(frames, NumericCast<idx_t>(val_offset));
+			}
+			if (nth_index.second) {
+				//	Overflow
+				if (has_default) {
+					leadlag_default.CopyCell(result, i);
 				} else {
-					cursor.CopyCell(0, nth_index.first, result, i);
+					FlatVector::SetNull(result, i, true);
 				}
-			} else if (has_default) {
-				leadlag_default.CopyCell(result, i);
 			} else {
-				FlatVector::SetNull(result, i, true);
+				cursor.CopyCell(0, nth_index.first, result, i);
 			}
 		}
 		return;
