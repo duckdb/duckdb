@@ -13,6 +13,7 @@
 #include "tz_calendar.hpp"
 
 #include <functional>
+#include <unordered_map>
 
 namespace duckdb_icu {
 
@@ -22,12 +23,15 @@ namespace cxx = duckdb::cxx;
 struct ICURegistration {
 	cxx::Extension &extension;
 	cxx::Factory &factory;
+	//! Types by name, created once: registration names a type thousands of times
+	mutable std::unordered_map<string, cxx::LogicalType> types = {};
 
 	cxx::LogicalType Type(std::string_view name) const {
-		if (name == "ANY") {
-			return factory.CreateType(cxx::LogicalTypeId::ANY);
+		auto entry = types.find(string(name));
+		if (entry == types.end()) {
+			entry = types.emplace(string(name), CreateType(name)).first;
 		}
-		return factory.ParseType(name);
+		return entry->second.Copy();
 	}
 
 	//! A scalar function with a name and a signature, for the caller to give its callbacks and register
@@ -41,6 +45,38 @@ struct ICURegistration {
 		}
 		signature.SetReturnType(Type(return_type));
 		return function;
+	}
+
+private:
+	//! Builds the types ICU names directly, without running the SQL parser on their name
+	cxx::LogicalType CreateType(std::string_view name) const {
+		static const std::unordered_map<string, cxx::LogicalTypeId> IDS = {
+		    {"ANY", cxx::LogicalTypeId::ANY},
+		    {"BOOLEAN", cxx::LogicalTypeId::BOOLEAN},
+		    {"INTEGER", cxx::LogicalTypeId::INTEGER},
+		    {"BIGINT", cxx::LogicalTypeId::BIGINT},
+		    {"DOUBLE", cxx::LogicalTypeId::DOUBLE},
+		    {"VARCHAR", cxx::LogicalTypeId::VARCHAR},
+		    {"INTERVAL", cxx::LogicalTypeId::INTERVAL},
+		    {"DATE", cxx::LogicalTypeId::DATE},
+		    {"TIME", cxx::LogicalTypeId::TIME},
+		    {"TIMETZ", cxx::LogicalTypeId::TIME_TZ},
+		    {"TIMESTAMP", cxx::LogicalTypeId::TIMESTAMP},
+		    {"TIMESTAMP_NS", cxx::LogicalTypeId::TIMESTAMP_NS},
+		    {"TIMESTAMPTZ", cxx::LogicalTypeId::TIMESTAMP_TZ},
+		    {"TIMESTAMPTZ_NS", cxx::LogicalTypeId::TIMESTAMP_TZ_NS},
+		    {"TIMESTAMP_MS", cxx::LogicalTypeId::TIMESTAMP_MS},
+		    {"TIMESTAMP_S", cxx::LogicalTypeId::TIMESTAMP_SEC},
+		    {"BLOB", cxx::LogicalTypeId::BLOB},
+		};
+		if (name.size() > 2 && name.substr(name.size() - 2) == "[]") {
+			auto child = CreateType(name.substr(0, name.size() - 2));
+			std::vector<cxx::TypeParam> params;
+			params.emplace_back(cxx::Value::Create(factory, child));
+			return factory.CreateType(cxx::LogicalTypeId::LIST, params);
+		}
+		auto id = IDS.find(string(name));
+		return id != IDS.end() ? factory.CreateType(id->second) : factory.ParseType(name);
 	}
 };
 
