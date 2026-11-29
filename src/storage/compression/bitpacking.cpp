@@ -28,11 +28,8 @@ namespace duckdb {
 constexpr const idx_t BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE;
 static constexpr const idx_t BITPACKING_METADATA_GROUP_SIZE = STANDARD_VECTOR_SIZE > 512 ? STANDARD_VECTOR_SIZE : 2048;
 //! Scan tuning limit in values, independent of the on-disk algorithm group size.
-static constexpr idx_t BITPACKING_SCAN_BATCH_SIZE = 128;
 static constexpr idx_t BITPACKING_PREFETCH_GROUPS = 8;
 static constexpr idx_t BITPACKING_MAX_SCALAR_VALUES = 4;
-static_assert(BITPACKING_SCAN_BATCH_SIZE % BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE == 0,
-              "Bitpacking scan batches must contain complete algorithm groups");
 
 typedef struct {
 	BitpackingMode mode;
@@ -827,20 +824,9 @@ public:
 			}
 			auto algorithm_group_offset = algorithm_group_index * algorithm_group_size;
 			auto packed_groups = payload->SubArray(algorithm_group_offset, groups * algorithm_group_size);
-			const auto group_payload = *payload;
-			const auto group_size = algorithm_group_size;
-			const auto bit_width = width;
-			auto prefetch = [&](idx_t input_offset) {
-				Prefetch(algorithm_group_offset + input_offset, group_payload.size(),
-				         BITPACKING_PREFETCH_GROUPS * group_size,
-				         [&](idx_t next_offset) { return group_payload.data() + next_offset; });
-			};
-			for (idx_t i = 0; i < groups; i++) {
-				prefetch(i * group_size);
-			}
 			// FOR residuals are non-negative, so they never need sign extension.
 			BitpackingPrimitives::UnPackBufferWithFrame<T>(data_ptr_cast(target.data()), packed_groups.data(),
-			                                               target.size(), bit_width,
+			                                               target.size(), width,
 			                                               APPLY_FRAME ? frame_of_reference : T(0));
 		}
 	};
@@ -1192,7 +1178,6 @@ void BitpackingScanData(BitpackingScanState<T> &scan_state, idx_t scan_count, T 
 		if (offset_in_compression_group == 0 && to_scan >= BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE) {
 			// Decode complete algorithm groups directly into the result.
 			to_scan -= to_scan % BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE;
-			to_scan = MinValue<idx_t>(to_scan, BITPACKING_SCAN_BATCH_SIZE);
 			current_group.DecodeAlgorithmGroups(unsafe_array_ptr<T>(current_result_ptr, to_scan));
 		} else {
 			to_scan = MinValue<idx_t>(to_scan, BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE -
