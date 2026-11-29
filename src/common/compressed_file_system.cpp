@@ -159,7 +159,7 @@ int64_t CompressedFile::ReadData(void *buffer, int64_t remaining) {
 
 int64_t CompressedFile::WriteData(data_ptr_t buffer, int64_t nr_bytes) {
 	if (!stream_wrapper) {
-		Initialize(context, true);
+		Initialize(*context, true);
 	}
 	stream_wrapper->Write(*this, stream_data, buffer, nr_bytes);
 	return nr_bytes;
