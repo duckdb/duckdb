@@ -723,7 +723,8 @@ void WindowLeadLagExecutor::GetData(ExecutionContext &context, DataChunk &eval_c
 			// (2) an own row without a value ranks just before val_count instead of at it,
 			// so a forward shift lands one value earlier.
 			const auto has_value =
-			    ((frame.start <= row_idx && row_idx < frame.end) && llstate.ignore_nulls->RowIsValid(row_idx));
+			    frame.start <= row_idx && row_idx < frame.end &&
+			    (llstate.ignore_nulls->CannotHaveNull() || llstate.ignore_nulls->RowIsValid(row_idx));
 			const auto val_idx = (is_lead == (offset > 0)) && !has_value ? int64_t(val_count) - 1 : int64_t(val_count);
 			// (3) adjust the value index by adding or subtracting an offset
 			const auto val_offset = LeadLagIndex(wexpr.GetExpressionType(), val_idx, offset);
