@@ -1364,6 +1364,7 @@ def test_thousand_sep(shell):
         .statement("SELECT 10000")
         .statement(".thousand_sep ,")
         .statement("SELECT 10000")
+        .statement("SELECT -100000 AS negative_integer, -1234567.89 AS negative_decimal")
         .statement(".thousand_sep none")
         .statement("SELECT 10000")
         .statement(".thousand_sep")
@@ -1372,6 +1373,8 @@ def test_thousand_sep(shell):
     result = test.run()
     result.check_stdout("10 000")
     result.check_stdout("10,000")
+    result.check_stdout("-100,000")
+    result.check_stdout("-1,234,567.89")
     result.check_stdout("10000")
     result.check_stdout("current thousand separator")
 
