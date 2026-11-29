@@ -31,8 +31,8 @@ SELECT count(*) FROM stamps
 foreach fmt %a %A %w %u %d %-d %b %h %B %m %-m %y %-y %Y %G %H %-H %I %-I %p %M %-M %S %-S %n %f %g %j %-j %U %W %V %c %x %X %T %% 100%%
 
 query II
-SELECT ts, strftime(ts::TIMESTAMPTZ, '${fmt}') FROM stamps
-WHERE strftime(ts::TIMESTAMPTZ, '${fmt}') IS DISTINCT FROM strftime(ts, '${fmt}')
+SELECT ts, strftime(ts::TIMESTAMPTZ, '{fmt}') FROM stamps
+WHERE strftime(ts::TIMESTAMPTZ, '{fmt}') IS DISTINCT FROM strftime(ts, '{fmt}')
 ORDER BY ALL
 LIMIT 10
 ----
