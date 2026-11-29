@@ -93,7 +93,7 @@ void DateToStringCast::Format(char *data, int32_t year, int32_t month, int32_t d
 	FormatComponent(ptr, month);
 	FormatComponent(ptr, day);
 	if (add_bc) {
-		memcpy(ptr, " (BC)", 5);
+		memcpy(ptr, " (BC)", 5); // NOLINT
 	}
 }
 
@@ -199,7 +199,7 @@ string Interval::ToString(const interval_t &interval) {
 			length += idx_t(6 - trailing_zeros);
 		}
 	} else if (length == 0) {
-		memcpy(buffer, "00:00:00", 8);
+		memcpy(buffer, "00:00:00", 8); // NOLINT
 		return string(buffer, 8);
 	}
 	return string(buffer, length);

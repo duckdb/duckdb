@@ -990,6 +990,7 @@ bool Collator::HasCollation(const string &collation) {
 
 vector<string> Collator::GetCollations() {
 	vector<string> result;
+	result.reserve(collation_count);
 	for (uint32_t i = 0; i < collation_count; i++) {
 		result.emplace_back(collation_infos[i].name);
 	}

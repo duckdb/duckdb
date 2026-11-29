@@ -260,7 +260,7 @@ struct ICUTimeBucket : public ICUDateFunc {
 
 	template <typename TB>
 	static void AddFunctions(const ICURegistration &reg, const string &type) {
-		auto add = [&](vector<pair<string, string>> parameters, cxx::ScalarFunction::ExecCallback exec) {
+		auto add = [&](const vector<pair<string, string>> &parameters, cxx::ScalarFunction::ExecCallback exec) {
 			auto function = reg.Scalar("time_bucket", parameters, "TIMESTAMPTZ");
 			function.SetBindCallback(Bind).SetInitCallback(InitCalendarCache).SetExecCallback(exec);
 			function.SetStability(cxx::FunctionStability::CONSISTENT_WITHIN_QUERY);

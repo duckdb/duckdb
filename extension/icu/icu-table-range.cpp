@@ -1,3 +1,5 @@
+#include <atomic>
+
 #include "icu-datefunc.hpp"
 #include "icu-vector.hpp"
 
@@ -5,7 +7,7 @@ namespace duckdb_icu {
 
 struct ICUTableRange {
 	struct ICURangeBindData {
-		ICURangeBindData(cxx::Context &context) {
+		explicit ICURangeBindData(cxx::Context &context) {
 			ICUDateFunc::ReadSettings(context, tz_setting, cal_setting);
 			auto tz = TimeZone::TryCreate(tz_setting);
 			calendar = Calendar::TryCreate(cal_setting, tz ? std::move(tz) : TimeZone::TryCreate("UTC"));
@@ -17,6 +19,20 @@ struct ICUTableRange {
 		string tz_setting;
 		string cal_setting;
 		CalendarPtr calendar;
+	};
+
+	//! Progress of a range used as a source (i.e. with a single input row)
+	struct ICURangeGlobalState {
+		//! The bounds of the range, and the timestamp that is generated next
+		std::atomic<int64_t> start {0};
+		std::atomic<int64_t> end {0};
+		std::atomic<int64_t> current {0};
+
+		void Initialize(timestamp_tz_t start_p, timestamp_tz_t end_p) {
+			start.store(start_p.micros, std::memory_order_relaxed);
+			end.store(end_p.micros, std::memory_order_relaxed);
+			current.store(start_p.micros, std::memory_order_relaxed);
+		}
 	};
 
 	//! Where the range of the current input row is
@@ -102,18 +118,11 @@ struct ICUTableRange {
 		input.SetBindData<ICURangeBindData>(context);
 
 		// Estimate the cardinality using micros, when the arguments are constants
-		std::optional<cxx::Value> bounds[2];
-		std::optional<cxx::Value> step;
-		for (idx_t i = 0; i < 3; i++) {
-			auto value = input.TryGetConstantArgument(i);
-			if (!value || value->IsNull()) {
-				return;
-			}
-			if (i >= 2) {
-				step = std::move(value);
-			} else {
-				bounds[i] = std::move(value);
-			}
+		auto start = input.TryGetConstantArgument(0);
+		auto end = input.TryGetConstantArgument(1);
+		auto step = input.TryGetConstantArgument(2);
+		if (!start || start->IsNull() || !end || end->IsNull() || !step || step->IsNull()) {
+			return;
 		}
 		const auto increment_value = step->Get<interval_t>();
 		int64_t increment = 0;
@@ -121,20 +130,39 @@ struct ICUTableRange {
 			return;
 		}
 		int64_t delta = 0;
-		if (!TrySubtract(bounds[1]->Get<timestamp_tz_t>().micros, bounds[0]->Get<timestamp_tz_t>().micros, delta)) {
+		if (!TrySubtract(end->Get<timestamp_tz_t>().micros, start->Get<timestamp_tz_t>().micros, delta)) {
 			return;
 		}
 		input.SetCardinality(idx_t(delta / increment), false);
+	}
+
+	static void InitGlobal(cxx::Operator::InitGlobalInput &input) {
+		input.SetGlobalState<ICURangeGlobalState>();
 	}
 
 	static void InitLocal(cxx::Operator::InitLocalInput &input) {
 		input.SetLocalState<ICURangeLocalState>();
 	}
 
+	static void Progress(cxx::TableFunction::ProgressInput &input) {
+		auto state = input.TryGetGlobalState<ICURangeGlobalState>();
+		if (!state) {
+			return;
+		}
+		auto start = static_cast<double>(state->start.load(std::memory_order_relaxed));
+		auto range = static_cast<double>(state->end.load(std::memory_order_relaxed)) - start;
+		if (range == 0) {
+			input.SetProgress(0);
+			return;
+		}
+		input.SetProgress((static_cast<double>(state->current.load(std::memory_order_relaxed)) - start) / range);
+	}
+
 	template <bool GENERATE_SERIES>
 	static void Execute(cxx::Operator::ExecuteInput &input) {
 		auto &bind_data = input.GetBindData<ICURangeBindData>();
 		auto &state = input.GetLocalState<ICURangeLocalState>();
+		auto &global_state = input.GetGlobalState<ICURangeGlobalState>();
 		auto chunk = input.GetInput();
 		auto output = input.GetOutput();
 		TZCalendar calendar(*bind_data.calendar, bind_data.cal_setting);
@@ -157,6 +185,7 @@ struct ICUTableRange {
 				GenerateRangeDateTimeParameters<GENERATE_SERIES>(chunk, state.current_input_row, state);
 				state.initialized_row = true;
 				state.current_state = state.start;
+				global_state.Initialize(state.start, state.end);
 			}
 			if (state.empty_range) {
 				// empty range
@@ -180,6 +209,7 @@ struct ICUTableRange {
 				continue;
 			}
 			vector.SetSize(size);
+			global_state.current.store(state.current_state.micros, std::memory_order_relaxed);
 			input.SetResult(cxx::OperatorResult::HAVE_MORE_OUTPUT);
 			return;
 		}
@@ -188,10 +218,12 @@ struct ICUTableRange {
 	template <bool GENERATE_SERIES>
 	static void AddFunction(const ICURegistration &reg, const string &name) {
 		auto op = cxx::Operator::Create(reg.factory);
-		op.SetInitLocalCallback(InitLocal).SetExecuteCallback(Execute<GENERATE_SERIES>);
+		op.SetInitGlobalCallback(InitGlobal)
+		    .SetInitLocalCallback(InitLocal)
+		    .SetExecuteCallback(Execute<GENERATE_SERIES>);
 
 		auto function = cxx::TableFunction::Create(reg.factory);
-		function.SetName(name).SetBindCallback(Bind<GENERATE_SERIES>);
+		function.SetName(name).SetBindCallback(Bind<GENERATE_SERIES>).SetProgressCallback(Progress);
 		function.SetStability(cxx::FunctionStability::CONSISTENT_WITHIN_QUERY);
 		function.GetSignature()
 		    .AddParameter("start", reg.Type("TIMESTAMPTZ"), cxx::FunctionParameterKind::POSITIONAL_ONLY)

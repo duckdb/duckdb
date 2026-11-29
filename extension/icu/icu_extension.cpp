@@ -298,6 +298,6 @@ static void LoadInternal(cxx::Extension &extension, cxx::Context &context) {
 
 } // namespace duckdb_icu
 
-DUCKDB_CPP_EXTENSION_ENTRYPOINT(duckdb::cxx::Extension &extension, duckdb::cxx::Context &context) {
+DUCKDB_CPP_EXTENSION_ENTRYPOINT(duckdb::cxx::Extension &extension, duckdb::cxx::Context &context) { // NOLINT
 	duckdb_icu::LoadInternal(extension, context);
 }
