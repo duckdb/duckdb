@@ -162,8 +162,9 @@ public:
 	const unsafe_optional_ptr<NodePtr> GetChild(ART &art, const uint8_t byte) const;
 	//! Returns true, if the byte exists, else false.
 	bool HasByte(const ART &art, const uint8_t byte) const;
-	//! Get the first byte greater than or equal to the byte.
-	bool GetNextByte(const ART &art, uint8_t &byte) const;
+	//! Copies the bytes of the nested leaf into bytes in ascending order, and returns their count.
+	//! bytes must hold at least Node256Leaf::CAPACITY bytes.
+	idx_t GetBytes(const ART &art, array_ptr<uint8_t> bytes) const;
 
 	//! Traverses and verifies the node.
 	void Verify(ART &art) const;

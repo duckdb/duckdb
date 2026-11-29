@@ -1,5 +1,6 @@
 #include "duckdb/execution/index/art/node.hpp"
 
+#include "duckdb/common/array.hpp"
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/swap.hpp"
@@ -303,20 +304,21 @@ bool NodePtr::HasByte(const ART &art, const uint8_t byte) const {
 	}
 }
 
-bool NodePtr::GetNextByte(const ART &art, uint8_t &byte) const {
+idx_t NodePtr::GetBytes(const ART &art, array_ptr<uint8_t> bytes) const {
 	D_ASSERT(HasMetadata());
+	D_ASSERT(bytes.size() >= Node256Leaf::CAPACITY);
 
 	auto type = GetType();
 	ConstNodeHandle handle(art, *this);
 	switch (type) {
 	case NType::NODE_7_LEAF:
-		return handle.Get<Node7Leaf>().GetNextByte(byte);
+		return handle.Get<Node7Leaf>().GetBytes(bytes);
 	case NType::NODE_15_LEAF:
-		return handle.Get<Node15Leaf>().GetNextByte(byte);
+		return handle.Get<Node15Leaf>().GetBytes(bytes);
 	case NType::NODE_256_LEAF:
-		return handle.Get<Node256Leaf>().GetNextByte(byte);
+		return handle.Get<Node256Leaf>().GetBytes(bytes);
 	default:
-		throw InternalException("Invalid node type for GetNextByte: %d.", type);
+		throw InternalException("Invalid node type for GetBytes: %d.", type);
 	}
 }
 
@@ -545,15 +547,10 @@ string NodePtr::ToStringChildren(ART &art, const ToStringOptions &options) const
 
 	if (IsNestedLeaf()) {
 		str += StringUtil::Format("%s%sLeaf |", options.tree_prefix, NODE_BRANCH_END);
-		uint8_t byte = 0;
-		auto has_byte = GetNextByte(art, byte);
-		while (has_byte) {
-			str += StringUtil::Format("%s|", format_byte(byte));
-			if (byte == NumericLimits<uint8_t>::Maximum()) {
-				break;
-			}
-			byte++;
-			has_byte = GetNextByte(art, byte);
+		array<uint8_t, Node256Leaf::CAPACITY> bytes;
+		auto byte_count = GetBytes(art, array_ptr<uint8_t>(bytes.data(), bytes.size()));
+		for (idx_t i = 0; i < byte_count; i++) {
+			str += StringUtil::Format("%s|", format_byte(bytes[i]));
 		}
 		str += "\n";
 	} else if (IsInternalNode()) {
