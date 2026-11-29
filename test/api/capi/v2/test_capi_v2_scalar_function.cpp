@@ -1607,4 +1607,40 @@ TEST_CASE("V2 scalar: argument monotonicity and bind-time properties", "[capi_v2
 	REQUIRE(RunToCompletion(fx.conn, "CREATE INDEX idx ON t (c_double(i))") != DUCKDB_V2_ERROR_NONE);
 }
 
+namespace {
+
+DUCKDB_V2_ERROR bind_past_end_monotonicity_rc = DUCKDB_V2_ERROR_NONE;
+void PastEndMonotonicityBind(duckdb_v2_function_bind_info_handle, duckdb_v2_scalar_function_bind_info_handle result,
+                             duckdb_v2_context_handle, duckdb_v2_error_info_handle *) {
+	bind_past_end_monotonicity_rc = duckdb_v2_scalar_function_bind_set_argument_monotonicity(
+	    result, 1, DUCKDB_V2_FUNCTION_MONOTONICITY_UNKNOWN, nullptr);
+}
+
+} // namespace
+
+TEST_CASE("V2 scalar: argument monotonicity of an argument the function lacks", "[capi_v2][scalar_function]") {
+	EnvFixture fx;
+	// the index past the last one is rejected up front
+	auto wrapping = MakeIntFunction(fx, "c_wrapping", 1, DoubleExec);
+	REQUIRE(duckdb_v2_scalar_function_set_argument_monotonicity(wrapping, static_cast<idx_t>(-1),
+	                                                            DUCKDB_V2_FUNCTION_MONOTONICITY_UNKNOWN,
+	                                                            nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_connection_register_scalar_function(fx.conn, wrapping, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_scalar_function_destroy(&wrapping);
+
+	// a function of one parameter has no argument 3
+	auto past_end = MakeIntFunction(fx, "c_past_end", 1, DoubleExec);
+	REQUIRE(duckdb_v2_scalar_function_set_argument_monotonicity(
+	            past_end, 3, DUCKDB_V2_FUNCTION_MONOTONICITY_STRICTLY_INCREASING, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_connection_register_scalar_function(fx.conn, past_end, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	duckdb_v2_scalar_function_destroy(&past_end);
+
+	// nor does a call with one argument
+	auto bind_past_end = MakeIntFunction(fx, "c_bind_past_end", 1, DoubleExec, PastEndMonotonicityBind);
+	REQUIRE(duckdb_v2_connection_register_scalar_function(fx.conn, bind_past_end, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_scalar_function_destroy(&bind_past_end);
+	REQUIRE(QueryI32(fx.conn, "SELECT c_bind_past_end(21)") == 42);
+	REQUIRE(bind_past_end_monotonicity_rc == DUCKDB_V2_ERROR_INPUT_INVALID);
+}
+
 } // namespace test_capi_v2

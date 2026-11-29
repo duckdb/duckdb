@@ -2,6 +2,9 @@
 #include "duckdb/main/capi_v2/capi_v2_function_internal.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_transaction.hpp"
+#include "duckdb/common/limits.hpp"
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/optimizer/statistics_propagator.hpp"
 #include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
@@ -26,9 +29,49 @@ public:
 	}
 };
 
+//! The bind data of a call replaced by another call: the bound replacement, which bind_expression emits instead
+class CV2ReplacementData final : public FunctionData {
+public:
+	explicit CV2ReplacementData(unique_ptr<Expression> expression_p) : expression(std::move(expression_p)) {
+	}
+
+	unique_ptr<Expression> expression;
+
+	auto Copy() const -> unique_ptr<FunctionData> override {
+		return make_uniq<CV2ReplacementData>(expression->Copy());
+	}
+
+	auto Equals(const FunctionData &other) const -> bool override {
+		return expression->Equals(*other.Cast<CV2ReplacementData>().expression);
+	}
+};
+
 class CV2FunctionLocalState final : public FunctionLocalState {
 public:
 	CV2UserData handle;
+};
+
+//! How deep replacement calls may nest, so that a function replacing its call with itself fails to bind
+static constexpr idx_t MAX_REPLACEMENT_DEPTH = 32;
+//! The replacement calls being bound on this thread
+static thread_local idx_t replacement_depth = 0;
+
+class CV2ReplacementDepthGuard {
+public:
+	CV2ReplacementDepthGuard() {
+		if (replacement_depth >= MAX_REPLACEMENT_DEPTH) {
+			throw BinderException(
+			    "Scalar function replacements nest more than %llu calls deep: a function replaces its "
+			    "call with itself, directly or through other functions",
+			    MAX_REPLACEMENT_DEPTH);
+		}
+		replacement_depth++;
+	}
+	~CV2ReplacementDepthGuard() {
+		replacement_depth--;
+	}
+	CV2ReplacementDepthGuard(const CV2ReplacementDepthGuard &) = delete;
+	CV2ReplacementDepthGuard &operator=(const CV2ReplacementDepthGuard &) = delete;
 };
 
 static constexpr const char *SCALAR_BIND_DATA_ERROR =
@@ -57,6 +100,11 @@ private:
 
 class CV2BindInfo {
 public:
+	explicit CV2BindInfo(idx_t arg_count) : arg_count(arg_count) {
+	}
+
+	//! The number of arguments of the call
+	idx_t arg_count;
 	//! The bind data the callback set, or nullptr
 	shared_ptr<CV2UserData> out_bind_data;
 	//! The stability the callback set for this call, if any
@@ -204,11 +252,17 @@ static auto CV2ScalarCallOverridden(BindScalarFunctionInput &input, const shared
 	for (auto &argument : input.GetArguments()) {
 		children.push_back(argument->Copy());
 	}
+	CV2ReplacementDepthGuard depth_guard;
 	auto binder = input.NestedFunctionBinder();
 	return CV2ScalarTakeReplacement(input, binder.BindScalarFunction(overridden, std::move(children)));
 }
 
-//! Binds the replacement call and moves it into the call being bound
+//! Emits the bound replacement of a replaced call
+static auto CV2ScalarEmitReplacement(FunctionBindExpressionInput &input) -> unique_ptr<Expression> {
+	return input.bind_data->Cast<CV2ReplacementData>().expression->Copy();
+}
+
+//! Binds the replacement call, which bind_expression then emits in place of the call being bound
 static auto CV2ScalarReplaceCall(BindScalarFunctionInput &input, const Identifier &schema, const string &name,
                                  const vector<idx_t> &arg_indices) -> unique_ptr<FunctionData> {
 	auto &context = input.GetClientContext();
@@ -220,6 +274,7 @@ static auto CV2ScalarReplaceCall(BindScalarFunctionInput &input, const Identifie
 		}
 		children.push_back(arguments[index]->Copy());
 	}
+	CV2ReplacementDepthGuard depth_guard;
 	auto &catalog = Catalog::GetSystemCatalog(context);
 	QualifiedName qualified_name(catalog.GetName(), schema, Identifier(name));
 	auto &entry = catalog.GetEntry<ScalarFunctionCatalogEntry>(context, qualified_name);
@@ -229,7 +284,8 @@ static auto CV2ScalarReplaceCall(BindScalarFunctionInput &input, const Identifie
 	if (!expression) {
 		error.Throw();
 	}
-	return CV2ScalarTakeReplacement(input, std::move(expression));
+	input.GetBoundFunction().SetBindExpressionCallback(CV2ScalarEmitReplacement);
+	return make_uniq<CV2ReplacementData>(std::move(expression));
 }
 
 static auto CV2ScalarBind(BindScalarFunctionInput &input) -> unique_ptr<FunctionData> {
@@ -238,7 +294,7 @@ static auto CV2ScalarBind(BindScalarFunctionInput &input) -> unique_ptr<Function
 	auto &bound_function = input.GetBoundFunction();
 	CV2ExpressionBindInfo bind_info(bound_function, info.user_data ? info.user_data->GetData() : nullptr, input);
 	bind_info.bind_data_error = SCALAR_BIND_DATA_ERROR;
-	CV2BindInfo result_info;
+	CV2BindInfo result_info(input.GetArguments().size());
 
 	CV2ErrorInfo err = {};
 	auto err_ptr = Convert(&err);
@@ -287,11 +343,11 @@ static auto CV2ScalarInit(ExpressionState &state, const BoundFunctionExpression 
 	CV2ErrorInfo err = {};
 	auto err_ptr = Convert(&err);
 	// an index maintains its keys without a client context
-	unique_ptr<CV2CallbackContext> callback_context;
+	optional<CV2CallbackContext> callback_context;
 	if (state.HasClientContext()) {
-		callback_context = make_uniq<CV2CallbackContext>(state.GetClientContext());
+		callback_context.emplace(state.GetClientContext());
 	}
-	info.init_cb(Convert(&args), Convert(callback_context.get()), &err_ptr);
+	info.init_cb(Convert(&args), callback_context ? Convert(&*callback_context) : nullptr, &err_ptr);
 
 	unique_ptr<FunctionLocalState> result = nullptr;
 	if (args.out_init_data.ptr) {
@@ -341,11 +397,11 @@ static auto CV2ScalarExec(DataChunk &input, ExpressionState &state, Vector &resu
 	auto err_ptr = Convert(&err);
 
 	// an index maintains its keys without a client context
-	unique_ptr<CV2CallbackContext> callback_context;
+	optional<CV2CallbackContext> callback_context;
 	if (state.HasClientContext()) {
-		callback_context = make_uniq<CV2CallbackContext>(state.GetClientContext());
+		callback_context.emplace(state.GetClientContext());
 	}
-	info.exec_cb(Convert(&args), Convert(callback_context.get()), &err_ptr);
+	info.exec_cb(Convert(&args), callback_context ? Convert(&*callback_context) : nullptr, &err_ptr);
 
 	if (err.HasError()) {
 		if (cast_executor && cast_executor->is_try) {
@@ -425,6 +481,11 @@ public:
 		}
 
 		signature.Verify();
+		if (!signature.IsVariadic() && arg_properties.size() > signature.GetParameterCount()) {
+			throw InvalidInputException("Argument monotonicity was set for argument %llu, but the function has %llu "
+			                            "parameters",
+			                            arg_properties.size() - 1, signature.GetParameterCount());
+		}
 
 		ScalarFunction function(name, {}, return_type, CV2ScalarExec);
 		function.SetProperties(properties);
@@ -686,6 +747,9 @@ DUCKDB_V2_ERROR duckdb_v2_scalar_function_set_argument_monotonicity(duckdb_v2_sc
                                                                     duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(function);
 	return WithErrorHandler(err, [&]() {
+		if (index == duckdb::NumericLimits<idx_t>::Maximum()) {
+			throw duckdb::InvalidInputException("Argument index %llu of the monotonicity is out of range", index);
+		}
 		auto value = ConvertMonotonicity(monotonicity);
 		auto &props = Convert(function)->arg_properties;
 		if (props.size() <= index) {
@@ -715,8 +779,15 @@ duckdb_v2_scalar_function_bind_set_argument_monotonicity(duckdb_v2_scalar_functi
                                                          DUCKDB_V2_FUNCTION_MONOTONICITY monotonicity,
                                                          duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(info);
-	return WithErrorHandler(
-	    err, [&]() { Convert(info)->monotonicity.emplace_back(index, ConvertMonotonicity(monotonicity)); });
+	return WithErrorHandler(err, [&]() {
+		auto &bind_info = *Convert(info);
+		if (index >= bind_info.arg_count) {
+			throw duckdb::InvalidInputException("Argument index %llu of the monotonicity is out of range for a call "
+			                                    "with %llu arguments",
+			                                    index, bind_info.arg_count);
+		}
+		bind_info.monotonicity.emplace_back(index, ConvertMonotonicity(monotonicity));
+	});
 }
 
 DUCKDB_V2_ERROR duckdb_v2_scalar_function_bind_call_overridden(duckdb_v2_scalar_function_bind_info_handle info,
@@ -952,12 +1023,15 @@ DUCKDB_V2_ERROR duckdb_v2_extension_register_scalar_function(duckdb_v2_extension
 	return WithErrorHandler(err, [&]() {
 		auto &self = *Convert(function);
 		auto &loader = GetExtensionLoader(extension);
+		auto &db = loader.GetDatabaseInstance();
+		auto transaction = duckdb::CatalogTransaction::GetSystemTransaction(db);
+		auto schema = duckdb::Catalog::GetSystemCatalog(db).GetSchema(transaction, self.schema,
+		                                                              duckdb::OnEntryNotFound::RETURN_NULL);
 		duckdb::optional_ptr<duckdb::CatalogEntry> existing;
-		if (self.schema == duckdb::Identifier::DefaultSchema()) {
-			existing = loader.TryGetFunction(self.name);
+		if (schema) {
+			existing = schema->GetEntry(transaction, duckdb::CatalogType::SCALAR_FUNCTION_ENTRY, self.name);
 		}
-		duckdb::CreateScalarFunctionInfo info(
-		    self.Build(loader.GetDatabaseInstance(), FindOverridden(existing, self.signature)));
+		duckdb::CreateScalarFunctionInfo info(self.Build(db, FindOverridden(existing, self.signature)));
 		info.SetQualifiedName(
 		    duckdb::QualifiedName(info.GetQualifiedName().Catalog(), self.schema, info.GetFunctionName()));
 		self.docs.AddTo(self.signature, info);
