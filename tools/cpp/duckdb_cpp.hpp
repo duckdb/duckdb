@@ -551,6 +551,15 @@ public:
 		return factory;
 	}
 
+	/// Opens a connection that runs in the transaction of this context, to run SQL from inside a callback, e.g. to read
+	/// a table in a bind callback. It sees the transaction's uncommitted changes and this context's temporary objects;
+	/// a failing statement invalidates the transaction as one of this context would. It starts with the search path of
+	/// this context, so unqualified names resolve as they do here. It cannot start, commit or roll
+	/// back a transaction, and destroying it does neither. Destroy it before the transaction ends, usually before the
+	/// callback returns: a commit while it is still open rolls the transaction back.
+	/// @throws Exception When the context has no active transaction or the transaction was aborted.
+	auto ConnectInTransaction() const -> Connection;
+
 	/// Writes a message to DuckDB's log, readable through `SELECT * FROM duckdb_logs`.
 	/// Whether the entry is recorded is up to the database's log configuration; a message it filters out is dropped
 	/// without error.
@@ -1095,10 +1104,23 @@ public:
 	/// metrics. Unstable API.
 	auto EnableProfiling(bool enabled = true) -> void;
 
-	/// Takes a snapshot of the metrics of the last query this connection finished. What it holds is decided by the
-	/// profiling configuration, e.g. `SET enable_profiling = 'no_output'`. Unstable API.
-	/// @throws Exception While a result on this connection is still live.
+	/// Takes a snapshot of the metrics of the last query this connection profiled, which is not necessarily the last
+	/// query it ran: see GetProfilingInformation. What it holds is decided by the profiling configuration, e.g.
+	/// `SET enable_profiling = 'no_output'`. Unstable API.
+	/// @throws Exception While a result on this connection has not been drained or destroyed.
 	auto GetQueryMetrics() const -> QueryMetrics;
+
+	/// Renders the profile of the last query this connection profiled, as the text the profiler prints for it. The
+	/// profiler keeps that profile while profiling is disabled, so after profiling is enabled again it describes the
+	/// last query run while profiling was enabled until the next query finishes. What it holds is decided by the
+	/// profiling configuration, e.g. `SET enable_profiling = 'json'`; without profiling it is the profiler's note that
+	/// profiling is disabled. Unstable API.
+	/// @param format The profiler format name: "json", "text", "query_tree", "query_tree_optimizer", "html",
+	/// "graphviz", "yaml", "mermaid" or "no_output", which renders nothing. Empty selects the configured format, or a
+	/// query tree when that is "no_output".
+	/// @throws Exception For an unknown format, or while a result on this connection has not been drained or
+	/// destroyed.
+	auto GetProfilingInformation(std::string_view format = {}) const -> std::string;
 
 	/// Prepares a statement into a handle that can be executed repeatedly, borrowing it rather than consuming it.
 	/// @param statement The statement to prepare.
@@ -2085,13 +2107,14 @@ public:
 	struct RuntimeDecimal {
 		/// The unscaled value: the DECIMAL is `value / 10^scale`, e.g. 12345 for 123.45 at scale 2.
 		int128_t value;
-		uint8_t width;
-		uint8_t scale;
+		uint32_t width;
+		uint32_t scale;
 	};
 
 	/// Reads a DECIMAL of any width and scale, for when they are not known at compile time; `Get<WIDTH, SCALE>` is the
 	/// typed alternative.
-	/// @throws Exception When the value is NULL or not a DECIMAL.
+	/// @throws Exception When the value is NULL or not a DECIMAL, or when the backing integer of a DECIMAL wider than
+	/// 38 digits does not fit in 128 bits; `Get<bignum_t>()` reads the backing integer of any wide DECIMAL exactly.
 	auto GetDecimal() const -> RuntimeDecimal;
 
 	/// A NULL of the given type.
@@ -2143,10 +2166,11 @@ public:
 	/// typed alternative.
 	/// @param factory The factory to create the value with.
 	/// @param value The unscaled value, e.g. 12345 for 123.45 at scale 2.
-	/// @param width The number of digits, in [1, 255]; widths above 38 are stored as BIGNUM.
+	/// @param width The number of digits, at least 1 and at most the `max_decimal_width` setting of the factory's
+	/// connection (its default, 1000000, for the factory of an instance); widths above 38 are stored as BIGNUM.
 	/// @param scale The number of digits after the decimal point, at most `width`.
 	/// @throws Exception When the width or scale is out of range, or the value does not fit in `width` digits.
-	static auto CreateDecimal(Factory &factory, int128_t value, uint8_t width, uint8_t scale) -> Value;
+	static auto CreateDecimal(Factory &factory, int128_t value, uint32_t width, uint32_t scale) -> Value;
 
 	static auto Create(Factory &factory, bit_t value) -> Value;
 	static auto Create(Factory &factory, bignum_t value) -> Value;
@@ -2215,6 +2239,13 @@ public:
 	/// @param index Child index in [0, GetChildCount()).
 	auto GetChild(idx_t index) const -> Value;
 
+	/// The value that a VARIANT value holds, with the type that it was stored with: a TINYINT, a VARCHAR, a LIST of
+	/// STRUCTs, ... A stored list gives a LIST of its elements, a stored object a STRUCT of its fields; elements that
+	/// were stored with different types stay VARIANT values (a LIST of VARIANT), convert those in turn. A NULL VARIANT
+	/// gives a NULL value. The inverse is `Cast` to the VARIANT type, `factory.ParseType("VARIANT")`.
+	/// @throws InvalidInputException When the value is not a VARIANT.
+	auto VariantToValue() const -> Value;
+
 	/// Shorthand for `GetChild`.
 	auto operator[](idx_t index) const -> Value {
 		return GetChild(index);
@@ -2222,7 +2253,7 @@ public:
 
 private:
 	/// @internal Reads the backing integer, throwing unless the value's own width and scale are the ones asked for.
-	void GetDecimal(int128_t &out, uint8_t width, uint8_t scale) const;
+	void GetDecimal(int128_t &out, uint32_t width, uint32_t scale) const;
 
 	/// @internal Sign-extends a DECIMAL's backing integer to the widest storage tier, so one entry point can carry
 	/// every tier.
@@ -3639,6 +3670,27 @@ enum class OrderPreservation : uint8_t {
 	FIXED_ORDER = 2,
 };
 
+/// What an invocation of a scan's exec callback leaves the scan in. Mirrors the result of a table function in the
+/// engine: by default the size of the batch decides.
+enum class ScanResult : uint8_t {
+	/// The default. A batch with rows means the scan goes on, an empty batch that it is finished.
+	IMPLICIT = 0,
+	/// The scan goes on. The batch must have rows.
+	HAVE_MORE_OUTPUT = 1,
+	/// The scan is finished on this thread. The batch must be empty. For a scan that claims its batches this also ends
+	/// the claiming, where an empty batch only ends the claimed batch, except when a multi-file scan claims them.
+	FINISHED = 2,
+	/// The scan cannot go on until the tasks added with `AddTask` have run, after which the exec callback is invoked
+	/// again. The batch must be empty, and at least one task must have been added.
+	BLOCKED = 3,
+};
+
+namespace detail {
+//! Backs `SetResult`, `AddTask` and `Yield` of the exec inputs of the scans: the handle is the exec info
+auto SetScanResult(void *exec_info, ScanResult result) -> void;
+auto AddScanTask(void *exec_info, std::function<void()> task) -> void;
+} // namespace detail
+
 //----------------------------------------------------------------------------------------------------------------------
 // Statistics
 //----------------------------------------------------------------------------------------------------------------------
@@ -4721,6 +4773,9 @@ public:
 
 	/// Sets the function's name, as SQL will call it.
 	auto SetName(const std::string &name) & -> TableFunction &;
+	/// How stable the function's results are within and across queries. Defaults to `VOLATILE`; declare
+	/// `CONSISTENT_WITHIN_QUERY` to let the optimizer share identical scans.
+	auto SetStability(FunctionStability value) & -> TableFunction &;
 	/// The documentation of this overload, borrowed for in-place mutation.
 	auto GetDocs() -> FunctionDocs;
 
@@ -4793,6 +4848,7 @@ private:
 	explicit TableFunction(void *impl);
 	//! Moves what the callbacks need into the C handle, right before it is registered.
 	auto PrepareRegistration() -> void;
+	auto DataSourceHandle() -> void *;
 
 	auto SetUserDataInternal(void *data, void (*destructor)(void *)) -> void;
 
@@ -4810,6 +4866,8 @@ private:
 	MetricsCallback metrics_callback = nullptr;
 	ToStringCallback to_string_callback = nullptr;
 	detail::UserData user_data;
+	//! The data source the function scans with, which holds the callbacks of the scan
+	std::shared_ptr<void> data_source;
 
 public:
 	/// What the bind callback works with. Borrowed, valid only for the callback duration.
@@ -5002,9 +5060,32 @@ public:
 
 		/// The chunk to write the next batch of rows into, with one vector per column declared in bind. It starts out
 		/// empty on every invocation: write the rows, then give the batch its row count with `Vector::SetSize` on the
-		/// chunk's first vector, which the engine propagates to the others. Leaving it empty ends the scan.
+		/// chunk's first vector, which the engine propagates to the others. Leaving it empty ends the scan, unless
+		/// the invocation declares otherwise with `SetResult` or `AddTask`.
 		/// @return A borrowed chunk, valid only for the callback duration.
 		auto GetOutputChunk() const -> DataChunk;
+
+		/// Declares what this invocation leaves the scan in, see `ScanResult`. Checked when the callback returns:
+		/// a result that does not fit the batch fails the query. Unstable API.
+		auto SetResult(ScanResult result) -> void {
+			detail::SetScanResult(args, result);
+		}
+
+		/// Adds a task to run before the scan goes on, and makes the result of this invocation `ScanResult::BLOCKED`.
+		/// The engine runs the tasks on its scheduler, or one after the other on the calling thread when the scan runs
+		/// synchronously, then invokes the exec callback again, possibly on another thread. A task runs once, cannot
+		/// reach this input, and must not touch the state of the scan that other threads write unsynchronized. An
+		/// exception it throws fails the query. Unstable API.
+		auto AddTask(std::function<void()> task) -> void {
+			detail::AddScanTask(args, std::move(task));
+		}
+
+		/// Ends this invocation without ending the scan, by blocking it on a task that does nothing: for a callback
+		/// that works long without producing rows, e.g. one generating data into tables, which hands the thread back
+		/// to the engine between steps and so keeps the progress observable. Unstable API.
+		auto Yield() -> void {
+			AddTask([] {});
+		}
 
 		/// How many vectors the output chunk holds; see `InitGlobalInput::GetColumnCount`.
 		auto GetColumnCount() const -> idx_t;
@@ -5460,7 +5541,7 @@ public:
 		}
 
 		/// Reports an operator metric of the scan by its profiler name, e.g. "operator.row_groups_scanned" or
-		/// "operator.total_row_groups_to_scan". See `duckdb_v2_table_function_metrics_set` for the accepted names.
+		/// "operator.total_row_groups_to_scan". See `duckdb_v2_data_source_metrics_set` for the accepted names.
 		/// @param name The name of the metric.
 		/// @param value The value since the metrics were last collected ("operator.total_row_groups_to_scan": in all).
 		/// @throws InvalidInputException When the name is not a metric a table function can report.
@@ -5725,6 +5806,8 @@ private:
 	//! Moves what the callbacks need into the C handle, right before it is registered.
 	auto PrepareRegistration() -> void;
 
+	auto DataSourceHandle() -> void *;
+
 	auto SetUserDataInternal(void *data, void (*destructor)(void *)) -> void;
 
 	CopyToBindCallback copy_to_bind_callback = nullptr;
@@ -5740,6 +5823,8 @@ private:
 	CopyFromExecCallback copy_from_exec_callback = nullptr;
 	CopyFromProgressCallback copy_from_progress_callback = nullptr;
 	detail::UserData user_data;
+	//! The data source the COPY FROM side scans with, which holds the callbacks of the scan
+	std::shared_ptr<void> data_source;
 
 public:
 	/// What the `COPY ... TO` bind callback works with. Borrowed, valid only for the callback duration.
@@ -6311,9 +6396,32 @@ public:
 		/// The chunk to write the next batch of rows into, with one vector per column reported by
 		/// `CopyFromBindInput::GetColumnCount`. It starts out empty on every invocation: write the rows, then give the
 		/// batch its row count with `Vector::SetSize` on the chunk's first vector, which the engine propagates to the
-		/// others. Leaving it empty ends the read.
+		/// others. Leaving it empty ends the read, unless the invocation declares otherwise with `SetResult` or
+		/// `AddTask`.
 		/// @return A borrowed chunk, valid only for the callback duration.
 		auto GetOutputChunk() const -> DataChunk;
+
+		/// Declares what this invocation leaves the scan in, see `ScanResult`. Checked when the callback returns:
+		/// a result that does not fit the batch fails the query. Unstable API.
+		auto SetResult(ScanResult result) -> void {
+			detail::SetScanResult(args, result);
+		}
+
+		/// Adds a task to run before the scan goes on, and makes the result of this invocation `ScanResult::BLOCKED`.
+		/// The engine runs the tasks on its scheduler, or one after the other on the calling thread when the scan runs
+		/// synchronously, then invokes the exec callback again, possibly on another thread. A task runs once, cannot
+		/// reach this input, and must not touch the state of the scan that other threads write unsynchronized. An
+		/// exception it throws fails the query. Unstable API.
+		auto AddTask(std::function<void()> task) -> void {
+			detail::AddScanTask(args, std::move(task));
+		}
+
+		/// Ends this invocation without ending the scan, by blocking it on a task that does nothing: for a callback
+		/// that works long without producing rows, e.g. one generating data into tables, which hands the thread back
+		/// to the engine between steps and so keeps the progress observable. Unstable API.
+		auto Yield() -> void {
+			AddTask([] {});
+		}
 
 		/// The execution context. Borrowed, valid only for the callback duration.
 		auto GetContext() -> Context &;
