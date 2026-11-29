@@ -38,13 +38,13 @@ public:
 		return false;
 	}
 
-	bool FileExists(const string &path, optional_ptr<FileOpener> opener) override {
-		return LocalFileSystem::FileExists(MapPath(path), opener);
+	bool FileExists(Context &context, const string &path) override {
+		return LocalFileSystem::FileExists(context, MapPath(path));
 	}
 
 	//! List a file without its stats, so that the reads ask this file system for them
-	vector<OpenFileInfo> Glob(const string &path, FileOpener *opener) override {
-		if (!FileExists(path, opener)) {
+	vector<OpenFileInfo> Glob(Context &context, const string &path) override {
+		if (!FileExists(context, path)) {
 			return {};
 		}
 		return {OpenFileInfo(path)};
@@ -56,12 +56,12 @@ public:
 	}
 
 	//! Without the direct IO of remote reads, which needs aligned buffers on a local file
-	unique_ptr<FileHandle> OpenFile(const string &path, FileOpenFlags flags, optional_ptr<FileOpener> opener) override {
+	unique_ptr<FileHandle> OpenFile(Context &context, const string &path, FileOpenFlags flags) override {
 		FileOpenFlags read_flags = FileFlags::FILE_FLAGS_READ;
 		if (flags.ReturnNullIfNotExists()) {
 			read_flags |= FileFlags::FILE_FLAGS_NULL_IF_NOT_EXISTS;
 		}
-		return LocalFileSystem::OpenFile(MapPath(path), read_flags, opener);
+		return LocalFileSystem::OpenFile(context, MapPath(path), read_flags);
 	}
 
 	//! A file system without modification times reports the unknown time of the base class
@@ -90,8 +90,8 @@ public:
 		return BaseFileSystem::GetVersionTag(handle);
 	}
 
-	optional<FileMetadata> GetStatsIfExists(const OpenFileInfo &file, optional_ptr<FileOpener> opener) override {
-		return BaseFileSystem::GetStatsIfExists(file, opener);
+	optional<FileMetadata> GetStatsIfExists(Context &context, const OpenFileInfo &file) override {
+		return BaseFileSystem::GetStatsIfExists(context, file);
 	}
 
 private:
