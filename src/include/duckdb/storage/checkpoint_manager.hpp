@@ -69,8 +69,7 @@ private:
 
 class CheckpointWriter {
 public:
-	CheckpointWriter(AttachedDatabase &db, QueryContext context,
-	                 optional_ptr<ClientContext> checkpoint_context = nullptr);
+	CheckpointWriter(AttachedDatabase &db, Context &context, optional_ptr<ClientContext> checkpoint_context = nullptr);
 	virtual ~CheckpointWriter();
 
 	//! The database
@@ -80,10 +79,6 @@ public:
 	Context &GetContext() const {
 		return context;
 	}
-	//! The context the checkpoint transaction runs in (null on shutdown and DETACH)
-	optional_ptr<ClientContext> GetCheckpointContext() const {
-		return checkpoint_context;
-	}
 
 	virtual void CreateCheckpoint() = 0;
 	virtual MetadataManager &GetMetadataManager() = 0;
@@ -92,9 +87,11 @@ public:
 
 private:
 	Context &context;
-	optional_ptr<ClientContext> checkpoint_context;
 
 protected:
+	//! The context the checkpoint transaction runs in (null on shutdown and DETACH)
+	optional_ptr<ClientContext> checkpoint_context;
+
 	virtual void WriteEntry(CatalogEntry &entry, Serializer &serializer);
 	virtual void WriteSchema(SchemaCatalogEntry &schema, Serializer &serializer);
 	virtual void WriteTable(TableCatalogEntry &table, Serializer &serializer) = 0;
@@ -153,7 +150,7 @@ class SingleFileCheckpointWriter final : public CheckpointWriter {
 	friend class SingleFileTableDataWriter;
 
 public:
-	SingleFileCheckpointWriter(QueryContext context, AttachedDatabase &db, BlockManager &block_manager,
+	SingleFileCheckpointWriter(Context &context, AttachedDatabase &db, BlockManager &block_manager,
 	                           CheckpointOptions options, optional_ptr<ClientContext> checkpoint_context = nullptr);
 	~SingleFileCheckpointWriter() override;
 
