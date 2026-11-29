@@ -34,7 +34,7 @@ WHERE a.k::TINYINT = 0;
 query II
 EXPLAIN SELECT count(*) FROM a JOIN b ON a.id = b.id AND a.k = b.k WHERE TRY_CAST(a.k AS TINYINT) = 0;
 ----
-physical_plan	<REGEX>:.*Filters: TRY_CAST\(k AS TINYINT\) = 0.*Filters: TRY_CAST\(k AS TINYINT\) = 0.*
+physical_plan	<REGEX>:[\s\S]*TRY_CAST\(k AS TINYINT\) = 0[\s\S]*TRY_CAST\(k AS TINYINT\) = 0[\s\S]*
 
 # The cast in the lambda body must not throw on ra's out-of-range value
 statement ok

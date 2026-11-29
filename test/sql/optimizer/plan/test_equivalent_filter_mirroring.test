@@ -14,7 +14,7 @@ FROM tmp AS t1
 NATURAL JOIN tmp AS t2
 WHERE t1.range * t1.range = 0
 ----
-physical_plan	<!REGEX>:.*\(range \* range\) = 0.*\(range \* range\) = 0.*
+physical_plan	<!REGEX>:[\s\S]*\(range \* range\) = 0[\s\S]*\(range \* range\) = 0[\s\S]*
 
 statement ok
 CREATE TABLE t (f VARCHAR);
@@ -29,7 +29,7 @@ FROM t AS t1
 JOIN t AS t2 on t1.f = t2.f
 WHERE upper(t1.f) = '42'
 ----
-physical_plan	<REGEX>:.*upper\(f\) = '42'.*upper\(f\) = '42'.*
+physical_plan	<REGEX>:[\s\S]*upper\(f\) = '42'[\s\S]*upper\(f\) = '42'[\s\S]*
 
 
 # a predicate that can throw is not pushed to the other scan either
