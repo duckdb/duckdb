@@ -701,6 +701,8 @@ void WindowLeadLagExecutor::GetData(ExecutionContext &context, DataChunk &eval_c
 		frames.resize(1);
 		auto &frame = frames[0];
 		const auto is_lead = (wexpr.GetExpressionType() == ExpressionType::WINDOW_LEAD);
+		const auto &ignore_nulls = *llstate.ignore_nulls;
+		const auto all_valid = ignore_nulls.CannotHaveNull();
 		for (idx_t i = 0; i < count; ++i, ++row_idx) {
 			int64_t offset = 1;
 			if (has_offset) {
@@ -719,12 +721,13 @@ void WindowLeadLagExecutor::GetData(ExecutionContext &context, DataChunk &eval_c
 			}
 			// (1) count the values in the frame that sort before the own row
 			// (the own row may be NULL, so it is not counted in the value tree)
-			const auto val_count = CountValuesBefore(*glstate.row_tree, *glstate.value_tree, frames, row_idx);
+			const auto val_count = all_valid
+			                           ? glstate.row_tree->Rank(frame.start, frame.end, row_idx) - 1
+			                           : CountValuesBefore(*glstate.row_tree, *glstate.value_tree, frames, row_idx);
 			// (2) an own row without a value ranks just before val_count instead of at it,
 			// so a forward shift lands one value earlier.
 			const auto has_value =
-			    frame.start <= row_idx && row_idx < frame.end &&
-			    (llstate.ignore_nulls->CannotHaveNull() || llstate.ignore_nulls->RowIsValid(row_idx));
+			    frame.start <= row_idx && row_idx < frame.end && (all_valid || ignore_nulls.RowIsValid(row_idx));
 			const auto val_idx = (is_lead == (offset > 0)) && !has_value ? int64_t(val_count) - 1 : int64_t(val_count);
 			// (3) adjust the value index by adding or subtracting an offset
 			const auto val_offset = LeadLagIndex(wexpr.GetExpressionType(), val_idx, offset);
