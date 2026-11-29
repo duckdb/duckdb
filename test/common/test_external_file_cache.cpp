@@ -134,10 +134,9 @@ private:
 //! Tracking file system whose handles report a fixed request latency and bandwidth.
 class ThroughputReportingFileSystem : public SimpleTrackingFileSystem {
 public:
-	unique_ptr<FileHandle> OpenFile(const string &path, FileOpenFlags flags,
-	                                optional_ptr<FileOpener> opener = nullptr) override {
+	unique_ptr<FileHandle> OpenFile(Context &context, const string &path, FileOpenFlags flags) override {
 		open_count++;
-		auto handle = SimpleTrackingFileSystem::OpenFile(path, flags, opener);
+		auto handle = SimpleTrackingFileSystem::OpenFile(context, path, flags);
 		const annotated_lock_guard<annotated_mutex> guard(measured_lock);
 		measured_handles.erase(*handle);
 		return handle;
@@ -438,12 +437,12 @@ TEST_CASE("Large reads of remote files are split into blocks sized from the netw
 	EFCTestFileGuard test_file("test_efc_adaptive_split.bin", content);
 	const auto remote_path = CACHING_TEST_REMOTE_PREFIX + test_file.GetPath();
 
-	BoundFileSystem cfs_bound(*remote_fs, nullptr);
+	BoundFileSystem cfs_bound(*remote_fs, db.instance->GetContext());
 
 	CachingFileSystem cfs(cfs_bound, db_instance);
 
 	SECTION("cached reads") {
-		auto handle = cfs.OpenFile(MakeTestOpenFileInfo(remote_path), ReaderSizedFlags());
+		auto handle = cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(remote_path), ReaderSizedFlags());
 		REQUIRE(ReadFull(*handle, FILE_SIZE) == content);
 		REQUIRE(remote_fs->TakeReads() == SplitReads(0, FILE_SIZE, SPLIT_SIZE));
 		REQUIRE(CountCachedBlocks(cache) == 9);
@@ -451,13 +450,13 @@ TEST_CASE("Large reads of remote files are split into blocks sized from the netw
 	}
 	SECTION("uncached reads") {
 		cache.SetEnabled(false);
-		auto handle = cfs.OpenFile(MakeTestOpenFileInfo(remote_path), ReaderSizedFlags());
+		auto handle = cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(remote_path), ReaderSizedFlags());
 		REQUIRE(ReadFull(*handle, FILE_SIZE) == content);
 		REQUIRE(remote_fs->TakeReads() == SplitReads(0, FILE_SIZE, SPLIT_SIZE));
 		REQUIRE(CountCachedBlocks(cache) == 0);
 	}
 	SECTION("reads shorter than a block sized from the network are not split") {
-		auto handle = cfs.OpenFile(MakeTestOpenFileInfo(remote_path), ReaderSizedFlags());
+		auto handle = cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(remote_path), ReaderSizedFlags());
 		const idx_t SHORT_READ = 8 * BLOCK_SIZE;
 		REQUIRE(ReadFull(*handle, SHORT_READ) == content.substr(0, SHORT_READ));
 		REQUIRE(remote_fs->TakeReads() == vector<pair<idx_t, idx_t>> {{0, SHORT_READ}});
@@ -465,32 +464,35 @@ TEST_CASE("Large reads of remote files are split into blocks sized from the netw
 	SECTION("reads of readers that do not size their own reads keep 8 requests") {
 		const idx_t SHORT_READ = 8 * BLOCK_SIZE;
 		SECTION("cached") {
-			auto handle = cfs.OpenFile(MakeTestOpenFileInfo(remote_path), FileFlags::FILE_FLAGS_READ);
+			auto handle =
+			    cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(remote_path), FileFlags::FILE_FLAGS_READ);
 			REQUIRE(ReadFull(*handle, SHORT_READ) == content.substr(0, SHORT_READ));
 			REQUIRE(remote_fs->TakeReads() == SplitReads(0, SHORT_READ, BLOCK_SIZE));
 		}
 		SECTION("uncached") {
 			cache.SetEnabled(false);
-			auto handle = cfs.OpenFile(MakeTestOpenFileInfo(remote_path), FileFlags::FILE_FLAGS_READ);
+			auto handle =
+			    cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(remote_path), FileFlags::FILE_FLAGS_READ);
 			REQUIRE(ReadFull(*handle, SHORT_READ) == content.substr(0, SHORT_READ));
 			REQUIRE(remote_fs->TakeReads() == SplitReads(0, SHORT_READ, BLOCK_SIZE));
 		}
 		SECTION("long reads") {
 			// at most an eighth of the file, rounded down to 10 blocks of 4 KiB
-			auto handle = cfs.OpenFile(MakeTestOpenFileInfo(remote_path), FileFlags::FILE_FLAGS_READ);
+			auto handle =
+			    cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(remote_path), FileFlags::FILE_FLAGS_READ);
 			REQUIRE(ReadFull(*handle, FILE_SIZE) == content);
 			REQUIRE(remote_fs->TakeReads() == SplitReads(0, FILE_SIZE, SPLIT_SIZE));
 		}
 	}
 	SECTION("without an estimate") {
 		remote_fs->report_throughput = false;
-		auto handle = cfs.OpenFile(MakeTestOpenFileInfo(remote_path), ReaderSizedFlags());
+		auto handle = cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(remote_path), ReaderSizedFlags());
 		REQUIRE(ReadFull(*handle, FILE_SIZE) == content);
 		REQUIRE(remote_fs->TakeReads() == SplitReads(0, FILE_SIZE, BLOCK_SIZE));
 	}
 	SECTION("disabled") {
 		REQUIRE(!con.Query("SET external_file_cache_remote_adaptive_block_size=false")->HasError());
-		auto handle = cfs.OpenFile(MakeTestOpenFileInfo(remote_path), ReaderSizedFlags());
+		auto handle = cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(remote_path), ReaderSizedFlags());
 		REQUIRE(ReadFull(*handle, FILE_SIZE) == content);
 		REQUIRE(remote_fs->TakeReads() == SplitReads(0, FILE_SIZE, BLOCK_SIZE));
 	}
@@ -498,7 +500,8 @@ TEST_CASE("Large reads of remote files are split into blocks sized from the netw
 		REQUIRE(!con.Query("SET cache_local_files=true")->HasError());
 		REQUIRE(!con.Query(StringUtil::Format("SET external_file_cache_local_max_block_size=%llu", BLOCK_SIZE))
 		             ->HasError());
-		auto handle = cfs.OpenFile(MakeTestOpenFileInfo(test_file.GetPath()), ReaderSizedFlags());
+		auto handle =
+		    cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(test_file.GetPath()), ReaderSizedFlags());
 		REQUIRE(ReadFull(*handle, FILE_SIZE) == content);
 		REQUIRE(remote_fs->TakeReads() == SplitReads(0, FILE_SIZE, BLOCK_SIZE));
 	}
@@ -557,24 +560,27 @@ TEST_CASE("The lowest latency seen at a host sizes its reads", "[external_file_c
 	EFCTestFileGuard second_file("test_efc_min_latency_second.bin", content);
 	EFCTestFileGuard third_file("test_efc_min_latency_third.bin", content);
 
-	BoundFileSystem cfs_bound(*remote_fs, nullptr);
+	BoundFileSystem cfs_bound(*remote_fs, db.instance->GetContext());
 
 	CachingFileSystem cfs(cfs_bound, db_instance);
 	auto first =
-	    cfs.OpenFile(MakeTestOpenFileInfo(CACHING_TEST_REMOTE_PREFIX + first_file.GetPath()), ReaderSizedFlags());
+	    cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(CACHING_TEST_REMOTE_PREFIX + first_file.GetPath()),
+	                 ReaderSizedFlags());
 	REQUIRE(ReadFull(*first, FILE_SIZE) == content);
 	REQUIRE(remote_fs->TakeReads() == SplitReads(0, FILE_SIZE, SPLIT_SIZE));
 
 	// the reads of another file publish a larger measured latency
 	remote_fs->estimate.latency_seconds = 0.05;
 	auto second =
-	    cfs.OpenFile(MakeTestOpenFileInfo(CACHING_TEST_REMOTE_PREFIX + second_file.GetPath()), ReaderSizedFlags());
+	    cfs.OpenFile(db.instance->GetContext(),
+	                 MakeTestOpenFileInfo(CACHING_TEST_REMOTE_PREFIX + second_file.GetPath()), ReaderSizedFlags());
 	REQUIRE(ReadFull(*second, FILE_SIZE) == content);
 	REQUIRE(remote_fs->TakeReads() == SplitReads(0, FILE_SIZE, SPLIT_SIZE));
 
 	// the lower latency stays the one that sizes the blocks while it is fresh
 	auto third =
-	    cfs.OpenFile(MakeTestOpenFileInfo(CACHING_TEST_REMOTE_PREFIX + third_file.GetPath()), ReaderSizedFlags());
+	    cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(CACHING_TEST_REMOTE_PREFIX + third_file.GetPath()),
+	                 ReaderSizedFlags());
 	REQUIRE(ReadFull(*third, FILE_SIZE) == content);
 	REQUIRE(remote_fs->TakeReads() == SplitReads(0, FILE_SIZE, SPLIT_SIZE));
 }
@@ -597,25 +603,28 @@ TEST_CASE("The first reads of a remote file are sized from other files of its ho
 	EFCTestFileGuard first_file("test_efc_adaptive_host_first.bin", content);
 	EFCTestFileGuard second_file("test_efc_adaptive_host_second.bin", content);
 
-	BoundFileSystem cfs_bound(*remote_fs, nullptr);
+	BoundFileSystem cfs_bound(*remote_fs, db.instance->GetContext());
 
 	CachingFileSystem cfs(cfs_bound, db_instance);
 	auto first =
-	    cfs.OpenFile(MakeTestOpenFileInfo(CACHING_TEST_REMOTE_PREFIX + first_file.GetPath()), ReaderSizedFlags());
+	    cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(CACHING_TEST_REMOTE_PREFIX + first_file.GetPath()),
+	                 ReaderSizedFlags());
 	REQUIRE(ReadFull(*first, FILE_SIZE) == content);
 	REQUIRE(remote_fs->TakeReads() == SplitReads(0, FILE_SIZE, SPLIT_SIZE));
 
 	// A file whose own requests have not been measured yet uses the estimate of its host
 	remote_fs->report_throughput = false;
 	auto second =
-	    cfs.OpenFile(MakeTestOpenFileInfo(CACHING_TEST_REMOTE_PREFIX + second_file.GetPath()), ReaderSizedFlags());
+	    cfs.OpenFile(db.instance->GetContext(),
+	                 MakeTestOpenFileInfo(CACHING_TEST_REMOTE_PREFIX + second_file.GetPath()), ReaderSizedFlags());
 	REQUIRE(ReadFull(*second, FILE_SIZE) == content);
 	REQUIRE(remote_fs->TakeReads() == SplitReads(0, FILE_SIZE, SPLIT_SIZE));
 
 	// Reads served from the cache do not open the file to ask for an estimate
 	const idx_t opens = remote_fs->open_count.load();
 	auto cached =
-	    cfs.OpenFile(MakeTestOpenFileInfo(CACHING_TEST_REMOTE_PREFIX + first_file.GetPath()), ReaderSizedFlags());
+	    cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(CACHING_TEST_REMOTE_PREFIX + first_file.GetPath()),
+	                 ReaderSizedFlags());
 	REQUIRE(ReadFull(*cached, FILE_SIZE) == content);
 	REQUIRE(remote_fs->TakeReads().empty());
 	REQUIRE(remote_fs->open_count.load() == opens);
@@ -646,20 +655,22 @@ TEST_CASE("An estimate measured during a file's only read sizes the reads of the
 	EFCTestFileGuard first_file("test_efc_adaptive_publish_first.bin", content);
 	EFCTestFileGuard second_file("test_efc_adaptive_publish_second.bin", content);
 
-	BoundFileSystem cfs_bound(*remote_fs, nullptr);
+	BoundFileSystem cfs_bound(*remote_fs, db.instance->GetContext());
 
 	CachingFileSystem cfs(cfs_bound, db_instance);
 
 	SECTION("a split read") {
 		// There is no estimate yet when the only read of the first file is split
 		auto first =
-		    cfs.OpenFile(MakeTestOpenFileInfo(CACHING_TEST_REMOTE_PREFIX + first_file.GetPath()), ReaderSizedFlags());
+		    cfs.OpenFile(db.instance->GetContext(),
+		                 MakeTestOpenFileInfo(CACHING_TEST_REMOTE_PREFIX + first_file.GetPath()), ReaderSizedFlags());
 		REQUIRE(ReadFull(*first, FILE_SIZE) == content);
 		REQUIRE(remote_fs->TakeReads() == SplitReads(0, FILE_SIZE, BLOCK_SIZE));
 	}
 	SECTION("a sequential read of a file that cannot seek") {
 		remote_fs->seekable = false;
-		auto first = cfs.OpenFile(MakeTestOpenFileInfo(CACHING_TEST_REMOTE_PREFIX + first_file.GetPath()),
+		auto first = cfs.OpenFile(db.instance->GetContext(),
+		                          MakeTestOpenFileInfo(CACHING_TEST_REMOTE_PREFIX + first_file.GetPath()),
 		                          FileFlags::FILE_FLAGS_READ);
 		REQUIRE(ReadSequential(*first, FILE_SIZE) == content);
 		remote_fs->TakeReads();
@@ -668,7 +679,8 @@ TEST_CASE("An estimate measured during a file's only read sizes the reads of the
 	SECTION("a positional read with the cache disabled") {
 		auto &cache = db_instance.GetExternalFileCache();
 		cache.SetEnabled(false);
-		auto first = cfs.OpenFile(MakeTestOpenFileInfo(CACHING_TEST_REMOTE_PREFIX + first_file.GetPath()),
+		auto first = cfs.OpenFile(db.instance->GetContext(),
+		                          MakeTestOpenFileInfo(CACHING_TEST_REMOTE_PREFIX + first_file.GetPath()),
 		                          FileFlags::FILE_FLAGS_READ);
 		REQUIRE(ReadSequential(*first, FILE_SIZE) == content);
 		REQUIRE(remote_fs->TakeReads() == vector<pair<idx_t, idx_t>> {{0, FILE_SIZE}});
@@ -677,7 +689,8 @@ TEST_CASE("An estimate measured during a file's only read sizes the reads of the
 
 	// The estimate measured during that read sizes the reads of the next file
 	auto second =
-	    cfs.OpenFile(MakeTestOpenFileInfo(CACHING_TEST_REMOTE_PREFIX + second_file.GetPath()), ReaderSizedFlags());
+	    cfs.OpenFile(db.instance->GetContext(),
+	                 MakeTestOpenFileInfo(CACHING_TEST_REMOTE_PREFIX + second_file.GetPath()), ReaderSizedFlags());
 	REQUIRE(ReadFull(*second, FILE_SIZE) == content);
 	REQUIRE(remote_fs->TakeReads() == SplitReads(0, FILE_SIZE, SPLIT_SIZE));
 }
@@ -699,11 +712,12 @@ TEST_CASE("A read split into larger blocks keeps the full blocks cached by earli
 	auto content = MakeTestContent(FILE_SIZE);
 	EFCTestFileGuard test_file("test_efc_adaptive_partially_cached.bin", content);
 
-	BoundFileSystem cfs_bound(*recording_fs, nullptr);
+	BoundFileSystem cfs_bound(*recording_fs, db.instance->GetContext());
 
 	CachingFileSystem cfs(cfs_bound, db_instance);
 	auto handle =
-	    cfs.OpenFile(MakeTestOpenFileInfo(CACHING_TEST_REMOTE_PREFIX + test_file.GetPath()), ReaderSizedFlags());
+	    cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(CACHING_TEST_REMOTE_PREFIX + test_file.GetPath()),
+	                 ReaderSizedFlags());
 
 	// reads split at the configured block size cache two full blocks and a small range
 	REQUIRE(ReadFull(*handle, BLOCK_SIZE, 5 * BLOCK_SIZE) == content.substr(5 * BLOCK_SIZE, BLOCK_SIZE));
