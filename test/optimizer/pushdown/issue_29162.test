@@ -1,5 +1,5 @@
 # name: test/optimizer/pushdown/issue_29162.test
-# description: A narrowing cast in a filter must not be copied to the other side of a join
+# description: A filter that can throw must not be copied to the other side of a join
 # group: [pushdown]
 
 statement ok
@@ -22,11 +22,19 @@ WHERE a.k::TINYINT = 0;
 ----
 0
 
+# The copy must not be pushed into the right side of a LEFT join either
+query I
+SELECT count(*)
+FROM a LEFT JOIN b ON a.id = b.id AND a.k = b.k
+WHERE a.k::TINYINT = 0;
+----
+1
+
 # A cast that cannot throw is still copied to both sides
 query II
-EXPLAIN SELECT count(*) FROM a JOIN b ON a.id = b.id AND a.k = b.k WHERE (a.k::BIGINT) % 2 = 1;
+EXPLAIN SELECT count(*) FROM a JOIN b ON a.id = b.id AND a.k = b.k WHERE TRY_CAST(a.k AS TINYINT) = 0;
 ----
-physical_plan	<REGEX>:.*Filters: \(CAST\(k AS BIGINT\) % 2\) = 1.*Filters: \(CAST\(k AS BIGINT\) % 2\) = 1.*
+physical_plan	<REGEX>:.*Filters: TRY_CAST\(k AS TINYINT\) = 0.*Filters: TRY_CAST\(k AS TINYINT\) = 0.*
 
 # The cast in the lambda body must not throw on ra's out-of-range value
 statement ok
