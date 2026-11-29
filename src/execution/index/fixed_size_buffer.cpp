@@ -5,6 +5,7 @@
 #include "duckdb/common/types/validity_mask.hpp"
 #include "duckdb/storage/block_manager.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
+#include "duckdb/storage/index_storage_info.hpp"
 #include "duckdb/storage/partial_block_manager.hpp"
 
 namespace duckdb {
@@ -240,6 +241,10 @@ idx_t FixedSizeBuffer::GetNewAllocationSize(const idx_t available_segments, cons
 		}
 	}
 	return max_offset * segment_size + bitmask_offset;
+}
+
+SegmentHandle IndexBufferInfo::Pin() const {
+	return SegmentHandle(*buffer, 0);
 }
 
 SegmentHandle::SegmentHandle(FixedSizeBuffer &buffer_p, const idx_t offset) : buffer_ptr(buffer_p) {
