@@ -156,6 +156,10 @@ static bool PushdownProjectionExpression(ClientContext &context, const TableFunc
 	}
 	const auto &cast = input.expr.Cast<BoundFunctionExpression>();
 	const auto &target_type = cast.GetReturnType();
+	// The CSV scanner parses JSON text. Casting a typed value to JSON serializes the value instead.
+	if (target_type.IsJSONType() && BoundCastExpression::Child(cast).GetReturnType() != LogicalType::VARCHAR) {
+		return false;
+	}
 	auto &bind_data = input.get.bind_data.write().Cast<MultiFileBindData>();
 	// With a custom schema (the 'schema' option, or a MultiFileReader that binds its own schema) the files are mapped
 	// onto that schema, not onto bind_data.columns, so retyping the columns would not reach the column mapping.
