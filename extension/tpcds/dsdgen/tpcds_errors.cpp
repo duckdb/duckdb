@@ -17,4 +17,8 @@ void ThrowInvalidInputError(const std::string &message) {
 	throw duckdb::cxx::InvalidInputException(message);
 }
 
+void ThrowCatalogError(const std::string &message) {
+	throw duckdb::cxx::Exception(DUCKDB_V2_ERROR_DATABASE_CATALOG, message);
+}
+
 } // namespace tpcds

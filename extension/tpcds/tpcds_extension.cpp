@@ -28,7 +28,9 @@ Value CastArgument(Factory &factory, const Value &value, const char *type) {
 }
 
 std::string StringArgument(Factory &factory, const Value &value) {
-	auto text = CastArgument(factory, value, "VARCHAR").Get<varchar_t>();
+	// the cast value owns the bytes the text points into
+	auto cast = CastArgument(factory, value, "VARCHAR");
+	auto text = cast.Get<varchar_t>();
 	return std::string(text.data(), text.size());
 }
 
