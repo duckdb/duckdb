@@ -117,10 +117,10 @@ TEST_CASE("read_blob leaves last_modified NULL when the file system has no modif
 	for (auto prefix : {NoModificationTimeFileSystem::REMOTE_PREFIX, NoModificationTimeFileSystem::LOCAL_PREFIX}) {
 		string file = string(prefix) + "a.txt";
 		// the file system reports the unknown time, directly and in its stats
-		auto file_handle = no_time_fs.OpenFile(file, FileFlags::FILE_FLAGS_READ, nullptr);
+		auto file_handle = no_time_fs.OpenFile(*con.context, file, FileFlags::FILE_FLAGS_READ);
 		REQUIRE(!no_time_fs.GetLastModifiedTime(*file_handle).IsFinite());
 		REQUIRE(!no_time_fs.Stats(*file_handle).last_modification_time.IsFinite());
-		auto stats = no_time_fs.GetStatsIfExists(file, nullptr);
+		auto stats = no_time_fs.GetStatsIfExists(*con.context, file);
 		REQUIRE(stats.has_value());
 		REQUIRE(stats->file_size == 3);
 		REQUIRE(!stats->last_modification_time.IsFinite());
