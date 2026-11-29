@@ -18,10 +18,10 @@ static void RepeatWALEntries(FileSystem &fs, const string &path, idx_t start, id
 	auto entries = make_unsafe_uniq_array_uninitialized<data_t>(size);
 	{
 		auto handle = fs.OpenFile(path, FileFlags::FILE_FLAGS_READ);
-		handle->Read(QueryContext(), entries.get(), size, start);
+		handle->Read(entries.get(), size, start);
 	}
 	auto handle = fs.OpenFile(path, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_APPEND);
-	handle->Write(QueryContext(), entries.get(), size);
+	handle->Write(entries.get(), size);
 }
 
 //! Replay a WAL in which the transaction that deletes the first delete_count of row_count rows is repeated
@@ -30,7 +30,7 @@ static void TestReplayRepeatedDelete(const string &name, idx_t row_count, idx_t 
 	auto storage_database = TestCreatePath(name);
 	auto storage_wal = storage_database + ".wal";
 
-	LocalFileSystem lfs;
+	auto &lfs = TestLocalFileSystem();
 	config->options.checkpoint_wal_size = idx_t(-1);
 	config->SetOption(CheckpointOnShutdownSetting::SettingIndex, Value::BOOLEAN(false));
 	DeleteDatabase(storage_database);
