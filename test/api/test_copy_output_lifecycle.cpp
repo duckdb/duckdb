@@ -945,3 +945,47 @@ TEST_CASE("COPY with FSYNC syncs the handle of a file that cannot be reopened fo
 	fs.RemoveFile(output);
 }
 #endif
+
+TEST_CASE("A compressed file takes writes after a sync", "[api][copy]") {
+	DuckDB db(nullptr);
+	Connection connection(db);
+	auto &fs = FileSystem::GetFileSystem(*connection.context);
+	REQUIRE_NO_FAIL(connection.Query("CALL enable_logging('FileSystem')"));
+
+	FileCompressionType compression;
+	string extension;
+	SECTION("gzip") {
+		compression = FileCompressionType::GZIP;
+		extension = "gz";
+	}
+	SECTION("zstd") {
+		compression = FileCompressionType::ZSTD;
+		extension = "zst";
+	}
+	auto output = TestCreatePath("copy_fsync_write_after_sync.csv." + extension);
+	fs.TryRemoveFile(output);
+	FileOpenFlags flags = FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW;
+	flags.SetCompression(compression);
+	auto handle = fs.OpenFile(output, flags);
+
+	// a sync completes the compressed member, so the write after it starts a new one
+	string first = "1\n";
+	string second = "2\n";
+	string third = "3\n";
+	handle->Write(&first[0], first.size());
+	handle->Sync();
+	handle->Write(&second[0], second.size());
+	handle->Sync();
+	// a sync without a write since the last one has no member to complete
+	handle->Sync();
+	handle->Write(&third[0], third.size());
+	handle->Close();
+
+	auto result =
+	    connection.Query(StringUtil::Format("SELECT column0 FROM read_csv('%s', header = false) ORDER BY 1", output));
+	REQUIRE(CHECK_COLUMN(result, 0, {1, 2, 3}));
+	result = connection.Query(StringUtil::Format(
+	    "SELECT count(*) FROM duckdb_logs_parsed('FileSystem') WHERE op = 'SYNC' AND path = '%s'", output));
+	REQUIRE(CHECK_COLUMN(result, 0, {3}));
+	fs.RemoveFile(output);
+}
