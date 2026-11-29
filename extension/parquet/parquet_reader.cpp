@@ -1,4 +1,5 @@
 #include "parquet_reader.hpp"
+#include "parquet_statement_files.hpp"
 #include "duckdb/common/types/decimal.hpp"
 
 #include <string.h>
@@ -1530,24 +1531,20 @@ MultiFileColumnDefinition ParquetColumnDefinition::ToMultiFileColumnDefinition()
 
 ParquetReader::ParquetReader(ClientContext &context_p, OpenFileInfo file_p, ParquetOptions parquet_options_p,
                              shared_ptr<ParquetFileMetadataCache> metadata_p,
-                             unordered_map<idx_t, ParquetReaderProjectionExpression> projection_expressions_p,
-                             shared_ptr<CachingFileHandle> open_handle)
+                             unordered_map<idx_t, ParquetReaderProjectionExpression> projection_expressions_p)
     : BaseFileReader(std::move(file_p)), fs(CachingFileSystem::Get(context_p)),
       allocator(BufferAllocator::Get(context_p)), buffer_manager(BufferManager::GetBufferManager(context_p)),
       parquet_options(std::move(parquet_options_p)), projection_expressions(std::move(projection_expressions_p)) {
-	file_handle = std::move(open_handle);
-	if (!file_handle) {
-		auto flags = FileFlags::FILE_FLAGS_READ;
-		flags.SetRequestSizing(RequestSizing::BY_READER);
-		if (FileSystem::IsRemoteFile(file.path)) {
-			bool disable_prefetch = false;
-			context_p.TryGetCurrentSetting("disable_parquet_prefetching", disable_prefetch);
-			if (!disable_prefetch) {
-				flags |= FileFlags::FILE_FLAGS_DIRECT_IO;
-			}
+	auto flags = FileFlags::FILE_FLAGS_READ;
+	flags.SetRequestSizing(RequestSizing::BY_READER);
+	if (FileSystem::IsRemoteFile(file.path)) {
+		bool disable_prefetch = false;
+		context_p.TryGetCurrentSetting("disable_parquet_prefetching", disable_prefetch);
+		if (!disable_prefetch) {
+			flags |= FileFlags::FILE_FLAGS_DIRECT_IO;
 		}
-		file_handle = fs.OpenFile(context_p, file, flags);
 	}
+	file_handle = ParquetStatementFiles::Get(context_p)->Open(context_p, fs, file, flags);
 	if (!file_handle->CanSeek()) {
 		throw NotImplementedException(
 		    "Reading parquet files from a FIFO stream is not supported and cannot be efficiently supported since "

@@ -388,8 +388,7 @@ public:
 public:
 	ParquetReader(ClientContext &context, OpenFileInfo file, ParquetOptions parquet_options,
 	              shared_ptr<ParquetFileMetadataCache> metadata = nullptr,
-	              unordered_map<idx_t, ParquetReaderProjectionExpression> projection_expressions = {},
-	              shared_ptr<CachingFileHandle> open_handle = nullptr);
+	              unordered_map<idx_t, ParquetReaderProjectionExpression> projection_expressions = {});
 	~ParquetReader() override;
 
 	mutable CachingFileSystem fs;
@@ -452,10 +451,6 @@ public:
 	                           const uint32_t buffer_size, CryptoMetaData &aad_crypto_metadata) const;
 
 	unique_ptr<BaseStatistics> ReadStatistics(const Identifier &name);
-
-	const shared_ptr<CachingFileHandle> &GetSharedHandle() const {
-		return file_handle;
-	}
 
 	void ReleaseFileHandle() {
 		file_handle.reset();
