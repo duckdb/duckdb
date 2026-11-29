@@ -51,7 +51,7 @@ unique_ptr<FileHandle> FileSystem::OpenCachedFile(const OpenFileInfo &file, cons
 
 unique_ptr<FileHandle> FileSystem::OpenDirectory(const string &directory) {
 	VerifyCanAccessDirectory(directory);
-	return FindFileSystem(directory).OpenFile(directory, FileFlags::FILE_FLAGS_READ, GetOpener());
+	return FindFileSystem(directory).OpenFile(GetContext(), directory, FileFlags::FILE_FLAGS_READ);
 }
 
 unique_ptr<MemoryMappedFile> FileSystem::MemoryMapFile(const OpenFileInfo &path, const FileOpenFlags &flags,
