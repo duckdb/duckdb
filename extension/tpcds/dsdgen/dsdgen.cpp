@@ -244,17 +244,6 @@ static bool DSDGenPhysicalTableMatches(int table_id, int physical_table_id) {
 //===--------------------------------------------------------------------===//
 // SQL helpers
 //===--------------------------------------------------------------------===//
-static std::string QuoteLiteral(const std::string &value) {
-	std::string result = "'";
-	for (auto c : value) {
-		if (c == '\'') {
-			result += '\'';
-		}
-		result += c;
-	}
-	return result + "'";
-}
-
 static SqlStatement ParseStatement(Connection &con, const std::string &sql) {
 	auto statements = con.ParseSQL(sql);
 	auto statement = statements.Next();
@@ -319,11 +308,34 @@ static bool TryParseSchemaPath(const std::string &input, std::vector<std::string
 	return true;
 }
 
+//! Compares names as DuckDB compares identifiers, folding ASCII letters only
+static bool EqualsIgnoreCase(const std::string &left, const std::string &right) {
+	return left.size() == right.size() && std::equal(left.begin(), left.end(), right.begin(), [](char l, char r) {
+		       return std::tolower(static_cast<unsigned char>(l)) == std::tolower(static_cast<unsigned char>(r));
+	       });
+}
+
+//! Whether an attached database has the name
+static bool CatalogExists(Connection &con, const std::string &catalog) {
+	auto result = con.Execute("SELECT database_name FROM duckdb_databases()");
+	while (auto chunk = result.FetchChunk()) {
+		if (chunk.GetRowCount() == 0) {
+			break;
+		}
+		auto names = chunk.GetVector(0);
+		for (idx_t i = 0; i < chunk.GetRowCount(); i++) {
+			if (EqualsIgnoreCase(names.GetValue(i).ToText(), catalog)) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
 //! The schemas of a catalog by their path
 static std::vector<std::vector<std::string>> GetSchemaPaths(Connection &con, const std::string &catalog) {
-	auto result = con.Execute("SELECT oid::BIGINT, schema_name, parent_schema_oid::BIGINT FROM duckdb_schemas() "
-	                          "WHERE lower(database_name) = lower(" +
-	                          QuoteLiteral(catalog) + ")");
+	auto result =
+	    con.Execute("SELECT oid::BIGINT, schema_name, parent_schema_oid::BIGINT, database_name FROM duckdb_schemas()");
 	struct SchemaEntry {
 		std::string name;
 		int64_t parent;
@@ -337,7 +349,11 @@ static std::vector<std::vector<std::string>> GetSchemaPaths(Connection &con, con
 		auto oids = chunk.GetVector(0);
 		auto names = chunk.GetVector(1);
 		auto parents = chunk.GetVector(2);
+		auto databases = chunk.GetVector(3);
 		for (idx_t i = 0; i < chunk.GetRowCount(); i++) {
+			if (!EqualsIgnoreCase(databases.GetValue(i).ToText(), catalog)) {
+				continue;
+			}
 			auto parent = parents.GetValue(i);
 			SchemaEntry entry {names.GetValue(i).ToText(), 0, !parent.IsNull()};
 			if (entry.has_parent) {
@@ -358,12 +374,6 @@ static std::vector<std::vector<std::string>> GetSchemaPaths(Connection &con, con
 		paths.push_back(std::move(path));
 	}
 	return paths;
-}
-
-static bool EqualsIgnoreCase(const std::string &left, const std::string &right) {
-	return left.size() == right.size() && std::equal(left.begin(), left.end(), right.begin(), [](char l, char r) {
-		       return std::tolower(static_cast<unsigned char>(l)) == std::tolower(static_cast<unsigned char>(r));
-	       });
 }
 
 static bool SchemaPathExists(const std::vector<std::vector<std::string>> &paths, const std::vector<std::string> &path) {
@@ -414,8 +424,10 @@ static std::string FirstSearchPathEntry(const std::string &search_path) {
 }
 
 //! The path of the current schema. current_schema() quotes the components of a nested path where needed, but not a
-//! single schema name, so "a.b" and the nested a.b both read as a.b; the search path tells them apart.
-static std::vector<std::string> DefaultSchemaPath(Connection &con, const std::string &catalog) {
+//! single schema name, so "a.b" and the nested a.b both read as a.b; the search path tells them apart. Resolved in
+//! the current schema's catalog, the path then applies to whichever catalog the tables go to.
+static std::vector<std::string> DefaultSchemaPath(Connection &con) {
+	auto catalog = QueryString(con, "SELECT current_database()");
 	auto schema = QueryString(con, "SELECT current_schema()");
 	std::vector<std::string> literal {schema};
 	std::vector<std::string> nested;
@@ -537,13 +549,11 @@ public:
 private:
 	void ResolveTables(const DSDGenOptions &options) {
 		auto catalog = options.catalog ? *options.catalog : QueryString(*connection, "SELECT current_database()");
-		if (options.catalog && QueryString(*connection, "SELECT count(*) FROM duckdb_databases() WHERE "
-		                                                "lower(database_name) = lower(" +
-		                                                    QuoteLiteral(catalog) + ")") == "0") {
+		if (options.catalog && !CatalogExists(*connection, catalog)) {
 			ThrowCatalogError("Catalog \"" + catalog + "\" does not exist!");
 		}
-		auto schema_path = options.schema ? ResolveSchemaPath(*connection, catalog, *options.schema)
-		                                  : DefaultSchemaPath(*connection, catalog);
+		auto schema_path =
+		    options.schema ? ResolveSchemaPath(*connection, catalog, *options.schema) : DefaultSchemaPath(*connection);
 		std::string prefix = RenderQuotedIdentifier(catalog) + ".";
 		for (auto &part : schema_path) {
 			prefix += RenderQuotedIdentifier(part) + ".";
