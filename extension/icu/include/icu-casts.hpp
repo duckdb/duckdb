@@ -13,33 +13,40 @@
 
 namespace duckdb_icu {
 
+//! The user data of the two functions a cast is registered from: tells the TRY_CAST function from the CAST function
+struct CastInfo {
+	bool is_try;
+	//! The text of the type the cast converts to
+	string target;
+};
+
 struct ICUCasts {
 	//! Whether the `disable_timestamptz_casts` setting is on in the context
 	static bool TimestampTZCastsDisabled(cxx::Context &context);
 
-	//! The bind of a cast that depends on the time zone settings: needs a context, and reads the settings into the bind
-	//! data. `disabled_message` refuses the cast when the casts without an explicit time zone are disabled.
-	static void BindCastData(cxx::CastFunction::BindInput &input, const char *what,
+	//! The bind of a cast that depends on the time zone settings: reads the settings into the bind data.
+	//! `disabled_message` refuses the cast when the casts without an explicit time zone are disabled.
+	static void BindCastData(cxx::ScalarFunction::BindInput &input, const char *what,
 	                         const string &disabled_message = string());
 
-	//! Registers a cast that depends on the time zone settings. With `implicit`, the cast keeps the cost the binder
-	//! gave the built-in conversion between the types.
+	//! Registers a cast that depends on the time zone settings, as a CAST and a TRY_CAST function sharing the
+	//! callbacks. With `implicit`, the cast keeps the cost the binder gave the built-in conversion between the types.
 	static void Register(const ICURegistration &reg, const string &source, const string &target, bool implicit,
-	                     cxx::CastFunction::BindCallback bind, cxx::CastFunction::ExecCallback exec,
-	                     cxx::CastFunction::InitCallback init = nullptr);
+	                     cxx::ScalarFunction::BindCallback bind, cxx::ScalarFunction::ExecCallback exec,
+	                     cxx::ScalarFunction::InitCallback init = nullptr);
 
 	//! The init of a cast that resolves the time zones of its rows: a calendar cache per thread
-	static void InitCalendarCache(cxx::CastFunction::InitInput &input);
+	static void InitCalendarCache(cxx::ScalarFunction::InitInput &input);
 };
 
-//! Writes the rows of a cast's output, NULLs and failures included. A failure in a TRY_CAST leaves the row NULL and is
-//! reported once all rows are written, which makes the engine see that not every row converted.
+//! Writes the rows of a cast's output, NULLs and failures included. A failure in the TRY_CAST function leaves the row
+//! NULL and is reported once all rows are written, which makes the engine see that not every row converted.
 template <class WRITER>
 class CastRows {
 public:
-	explicit CastRows(cxx::CastFunction::ExecInput &input)
-	    : output(input.GetOutput()), count(input.GetRowCount()), writer(output, count),
-	      is_try(input.GetMode() == cxx::CastMode::TRY) {
+	explicit CastRows(cxx::ScalarFunction::ExecInput &input)
+	    : output(input.GetResult()), count(input.GetRowCount()), writer(output, count),
+	      is_try(input.GetUserData<CastInfo>().is_try) {
 	}
 
 	WRITER &Writer() {
@@ -71,15 +78,17 @@ private:
 	idx_t count;
 	WRITER writer;
 	bool is_try;
+	//! The text of the type the cast converts to
+	string target;
 	string first_error;
 };
 
 //! Converts every row of a cast: `fun(value, result, error)` returns true for a converted row, false with an error
 //! for a failure, and false without one for a NULL
 template <class SRC, class DST, class FUN>
-void ExecuteCast(cxx::CastFunction::ExecInput &input, FUN &&fun) {
+void ExecuteCast(cxx::ScalarFunction::ExecInput &input, FUN &&fun) {
 	CastRows<ResultWriter<DST>> rows(input);
-	typename ArgReaderOf<SRC>::type values(input.GetInput());
+	typename ArgReaderOf<SRC>::type values(input.GetArg(0));
 	string error;
 	for (idx_t row = 0; row < rows.Count(); row++) {
 		if (!values.IsValid(row)) {

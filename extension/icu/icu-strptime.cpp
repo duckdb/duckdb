@@ -323,7 +323,7 @@ struct ICUStrptime : public ICUDateFunc {
 		return TryFromNaive(calendar, timestamp_t {parsed.micros}, result, error);
 	}
 
-	static void VarcharToTimestampTZ(cxx::CastFunction::ExecInput &input) {
+	static void VarcharToTimestampTZ(cxx::ScalarFunction::ExecInput &input) {
 		auto &info = input.GetBindData<BindData>();
 		auto &cache = input.GetInitData<CalendarCacheState>();
 		CalendarPtr cal(info.calendar->Copy());
@@ -333,7 +333,7 @@ struct ICUStrptime : public ICUDateFunc {
 		    });
 	}
 
-	static void VarcharToTimestampTZNS(cxx::CastFunction::ExecInput &input) {
+	static void VarcharToTimestampTZNS(cxx::ScalarFunction::ExecInput &input) {
 		auto &info = input.GetBindData<BindData>();
 		auto &cache = input.GetInitData<CalendarCacheState>();
 		CalendarPtr cal(info.calendar->Copy());
@@ -354,7 +354,7 @@ struct ICUStrptime : public ICUDateFunc {
 		    });
 	}
 
-	static void VarcharToTimeTZ(cxx::CastFunction::ExecInput &input) {
+	static void VarcharToTimeTZ(cxx::ScalarFunction::ExecInput &input) {
 		auto &info = input.GetBindData<BindData>();
 		CalendarPtr cal(info.calendar->Copy());
 		ExecuteCast<std::string_view, dtime_tz_t>(input, [&](std::string_view text, dtime_tz_t &result, string &error) {
@@ -378,7 +378,7 @@ struct ICUStrptime : public ICUDateFunc {
 		});
 	}
 
-	static void BindCastFromVarchar(cxx::CastFunction::BindInput &input) {
+	static void BindCastFromVarchar(cxx::ScalarFunction::BindInput &input) {
 		ICUCasts::BindCastData(input, "VARCHAR to TIME/TIMESTAMPTZ");
 	}
 
@@ -516,12 +516,12 @@ struct ICUStrftime : public ICUDateFunc {
 	}
 
 	template <typename T>
-	static void CastToVarchar(cxx::CastFunction::ExecInput &input) {
+	static void CastToVarchar(cxx::ScalarFunction::ExecInput &input) {
 		auto &info = input.GetBindData<BindData>();
 		CalendarPtr calendar(info.calendar->Copy());
 
 		CastRows<StringResultWriter> rows(input);
-		ArgReader<T> values(input.GetInput());
+		ArgReader<T> values(input.GetArg(0));
 		string text;
 		for (idx_t row = 0; row < rows.Count(); row++) {
 			if (!values.IsValid(row)) {
@@ -534,7 +534,7 @@ struct ICUStrftime : public ICUDateFunc {
 		rows.Finish();
 	}
 
-	static void BindCastToVarchar(cxx::CastFunction::BindInput &input) {
+	static void BindCastToVarchar(cxx::ScalarFunction::BindInput &input) {
 		ICUCasts::BindCastData(input, "TIMESTAMPTZ to VARCHAR");
 	}
 

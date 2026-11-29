@@ -631,36 +631,8 @@ typedef struct {
 	(duckdb_v2_table_function_handle function, const char *name, idx_t name_length, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_table_function_set_user_data)
 	(duckdb_v2_table_function_handle function, duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_cast_function_create)
-	(duckdb_v2_factory_handle factory, duckdb_v2_cast_function_handle *function, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR (*duckdb_v2_cast_function_destroy)(duckdb_v2_cast_function_handle *function);
-	DUCKDB_V2_ERROR(*duckdb_v2_cast_function_exec_get_input)
-	(duckdb_v2_cast_function_exec_info_handle info, duckdb_v2_vector_handle *vector, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_cast_function_exec_get_mode)
-	(duckdb_v2_cast_function_exec_info_handle info, DUCKDB_V2_CAST_MODE *mode, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_cast_function_exec_get_output)
-	(duckdb_v2_cast_function_exec_info_handle info, duckdb_v2_vector_handle *vector, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_cast_function_exec_get_row_count)
-	(duckdb_v2_cast_function_exec_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_cast_function_exec_get_user_data)
-	(duckdb_v2_cast_function_exec_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_cast_function_set_exec_callback)
-	(duckdb_v2_cast_function_handle function, duckdb_v2_cast_function_exec_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_cast_function_set_implicit_cast_cost)
-	(duckdb_v2_cast_function_handle function, int64_t cost, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_cast_function_set_source_type)
-	(duckdb_v2_cast_function_handle function, duckdb_v2_logical_type_handle source_type,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_cast_function_set_target_type)
-	(duckdb_v2_cast_function_handle function, duckdb_v2_logical_type_handle target_type,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_cast_function_set_user_data)
-	(duckdb_v2_cast_function_handle function, duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_column_data_collection_clear)
 	(duckdb_v2_column_data_collection_handle collection, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_connection_register_cast_function)
-	(duckdb_v2_connection_handle conn, duckdb_v2_cast_function_handle function, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_connection_register_custom_type)
 	(duckdb_v2_connection_handle conn, duckdb_v2_custom_type_handle type, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_connection_register_replacement_scan)
@@ -674,8 +646,6 @@ typedef struct {
 	(duckdb_v2_custom_type_handle type, duckdb_v2_logical_type_handle base_type, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_custom_type_set_name)
 	(duckdb_v2_custom_type_handle type, const char *name, idx_t name_length, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_extension_register_cast_function)
-	(duckdb_v2_extension_handle extension, duckdb_v2_cast_function_handle function, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_extension_register_custom_type)
 	(duckdb_v2_extension_handle extension, duckdb_v2_custom_type_handle type, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_extension_register_replacement_scan)
@@ -1788,35 +1758,6 @@ typedef struct {
 	DUCKDB_V2_ERROR(*duckdb_v2_copy_from_set_data_source)
 	(duckdb_v2_copy_function_handle function, duckdb_v2_data_source_handle data_source,
 	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_cast_function_bind_get_source_type)
-	(duckdb_v2_cast_function_bind_info_handle info, duckdb_v2_logical_type_handle *type,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_cast_function_bind_get_target_type)
-	(duckdb_v2_cast_function_bind_info_handle info, duckdb_v2_logical_type_handle *type,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_cast_function_bind_get_user_data)
-	(duckdb_v2_cast_function_bind_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_cast_function_bind_set_bind_data)
-	(duckdb_v2_cast_function_bind_info_handle info, duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_cast_function_exec_get_bind_data)
-	(duckdb_v2_cast_function_exec_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_cast_function_exec_get_init_data)
-	(duckdb_v2_cast_function_exec_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_cast_function_init_get_bind_data)
-	(duckdb_v2_cast_function_init_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_cast_function_init_get_user_data)
-	(duckdb_v2_cast_function_init_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_cast_function_init_set_init_data)
-	(duckdb_v2_cast_function_init_info_handle info, duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_cast_function_set_bind_callback)
-	(duckdb_v2_cast_function_handle function, duckdb_v2_cast_function_bind_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_cast_function_set_init_callback)
-	(duckdb_v2_cast_function_handle function, duckdb_v2_cast_function_init_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_cast_function_set_property)
-	(duckdb_v2_cast_function_handle function, DUCKDB_V2_FUNCTION_PROPERTY_KEY key,
-	 DUCKDB_V2_FUNCTION_PROPERTY_VALUE value, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_cast_get_implicit_cast_cost)
 	(duckdb_v2_factory_handle factory, duckdb_v2_logical_type_handle source_type,
 	 duckdb_v2_logical_type_handle target_type, int64_t *cost, duckdb_v2_error_info_handle *err);
@@ -1870,6 +1811,12 @@ typedef struct {
 	DUCKDB_V2_ERROR(*duckdb_v2_timestamp_tz_parse_text)
 	(const char *text, idx_t text_length, bool nanoseconds, duckdb_v2_timestamp_text *parsed,
 	 DUCKDB_V2_TIMESTAMP_TEXT_RESULT *result, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_connection_register_cast)
+	(duckdb_v2_connection_handle conn, duckdb_v2_scalar_function_handle function,
+	 duckdb_v2_scalar_function_handle try_function, int64_t implicit_cast_cost, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_extension_register_cast)
+	(duckdb_v2_extension_handle extension, duckdb_v2_scalar_function_handle function,
+	 duckdb_v2_scalar_function_handle try_function, int64_t implicit_cast_cost, duckdb_v2_error_info_handle *err);
 } duckdb_ext_api_v2;
 
 //===--------------------------------------------------------------------===//
@@ -2150,20 +2097,7 @@ inline duckdb_ext_api_v2 CreateAPIv2(void) {
 	result.duckdb_v2_table_function_set_bind_callback = duckdb_v2_table_function_set_bind_callback;
 	result.duckdb_v2_table_function_set_name = duckdb_v2_table_function_set_name;
 	result.duckdb_v2_table_function_set_user_data = duckdb_v2_table_function_set_user_data;
-	result.duckdb_v2_cast_function_create = duckdb_v2_cast_function_create;
-	result.duckdb_v2_cast_function_destroy = duckdb_v2_cast_function_destroy;
-	result.duckdb_v2_cast_function_exec_get_input = duckdb_v2_cast_function_exec_get_input;
-	result.duckdb_v2_cast_function_exec_get_mode = duckdb_v2_cast_function_exec_get_mode;
-	result.duckdb_v2_cast_function_exec_get_output = duckdb_v2_cast_function_exec_get_output;
-	result.duckdb_v2_cast_function_exec_get_row_count = duckdb_v2_cast_function_exec_get_row_count;
-	result.duckdb_v2_cast_function_exec_get_user_data = duckdb_v2_cast_function_exec_get_user_data;
-	result.duckdb_v2_cast_function_set_exec_callback = duckdb_v2_cast_function_set_exec_callback;
-	result.duckdb_v2_cast_function_set_implicit_cast_cost = duckdb_v2_cast_function_set_implicit_cast_cost;
-	result.duckdb_v2_cast_function_set_source_type = duckdb_v2_cast_function_set_source_type;
-	result.duckdb_v2_cast_function_set_target_type = duckdb_v2_cast_function_set_target_type;
-	result.duckdb_v2_cast_function_set_user_data = duckdb_v2_cast_function_set_user_data;
 	result.duckdb_v2_column_data_collection_clear = duckdb_v2_column_data_collection_clear;
-	result.duckdb_v2_connection_register_cast_function = duckdb_v2_connection_register_cast_function;
 	result.duckdb_v2_connection_register_custom_type = duckdb_v2_connection_register_custom_type;
 	result.duckdb_v2_connection_register_replacement_scan = duckdb_v2_connection_register_replacement_scan;
 	result.duckdb_v2_context_get_file_system = duckdb_v2_context_get_file_system;
@@ -2171,7 +2105,6 @@ inline duckdb_ext_api_v2 CreateAPIv2(void) {
 	result.duckdb_v2_custom_type_destroy = duckdb_v2_custom_type_destroy;
 	result.duckdb_v2_custom_type_set_base_type = duckdb_v2_custom_type_set_base_type;
 	result.duckdb_v2_custom_type_set_name = duckdb_v2_custom_type_set_name;
-	result.duckdb_v2_extension_register_cast_function = duckdb_v2_extension_register_cast_function;
 	result.duckdb_v2_extension_register_custom_type = duckdb_v2_extension_register_custom_type;
 	result.duckdb_v2_extension_register_replacement_scan = duckdb_v2_extension_register_replacement_scan;
 	result.duckdb_v2_file_close = duckdb_v2_file_close;
@@ -2666,18 +2599,6 @@ inline duckdb_ext_api_v2 CreateAPIv2(void) {
 	result.duckdb_v2_value_variant_to_value = duckdb_v2_value_variant_to_value;
 	result.duckdb_v2_connection_create_in_transaction = duckdb_v2_connection_create_in_transaction;
 	result.duckdb_v2_copy_from_set_data_source = duckdb_v2_copy_from_set_data_source;
-	result.duckdb_v2_cast_function_bind_get_source_type = duckdb_v2_cast_function_bind_get_source_type;
-	result.duckdb_v2_cast_function_bind_get_target_type = duckdb_v2_cast_function_bind_get_target_type;
-	result.duckdb_v2_cast_function_bind_get_user_data = duckdb_v2_cast_function_bind_get_user_data;
-	result.duckdb_v2_cast_function_bind_set_bind_data = duckdb_v2_cast_function_bind_set_bind_data;
-	result.duckdb_v2_cast_function_exec_get_bind_data = duckdb_v2_cast_function_exec_get_bind_data;
-	result.duckdb_v2_cast_function_exec_get_init_data = duckdb_v2_cast_function_exec_get_init_data;
-	result.duckdb_v2_cast_function_init_get_bind_data = duckdb_v2_cast_function_init_get_bind_data;
-	result.duckdb_v2_cast_function_init_get_user_data = duckdb_v2_cast_function_init_get_user_data;
-	result.duckdb_v2_cast_function_init_set_init_data = duckdb_v2_cast_function_init_set_init_data;
-	result.duckdb_v2_cast_function_set_bind_callback = duckdb_v2_cast_function_set_bind_callback;
-	result.duckdb_v2_cast_function_set_init_callback = duckdb_v2_cast_function_set_init_callback;
-	result.duckdb_v2_cast_function_set_property = duckdb_v2_cast_function_set_property;
 	result.duckdb_v2_cast_get_implicit_cast_cost = duckdb_v2_cast_get_implicit_cast_cost;
 	result.duckdb_v2_context_interrupt_check = duckdb_v2_context_interrupt_check;
 	result.duckdb_v2_data_source_exec_add_task = duckdb_v2_data_source_exec_add_task;
@@ -2701,6 +2622,8 @@ inline duckdb_ext_api_v2 CreateAPIv2(void) {
 	result.duckdb_v2_table_function_set_property = duckdb_v2_table_function_set_property;
 	result.duckdb_v2_time_tz_parse_text = duckdb_v2_time_tz_parse_text;
 	result.duckdb_v2_timestamp_tz_parse_text = duckdb_v2_timestamp_tz_parse_text;
+	result.duckdb_v2_connection_register_cast = duckdb_v2_connection_register_cast;
+	result.duckdb_v2_extension_register_cast = duckdb_v2_extension_register_cast;
 	return result;
 }
 

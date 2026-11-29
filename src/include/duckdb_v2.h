@@ -838,8 +838,9 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_arena_allocate(duckdb_v2_arena_handle are
 /*!
  * The mode a cast is being executed in. A normal cast must either succeed for every row or report an error, which
  * aborts the query. A "try" cast (SQL TRY_CAST, and implicit casts the engine probes speculatively) tolerates per-row
- * failures: the callback writes NULL for the rows it could not convert instead of aborting. Read with
- * `duckdb_v2_cast_function_exec_get_mode()`, and passed to `duckdb_v2_vector_cast()`.
+ * failures: the callback writes NULL for the rows it could not convert instead of aborting. Passed to
+ * `duckdb_v2_vector_cast()`; see `duckdb_v2_connection_register_cast()` for the functions that implement the two modes
+ * of a registered cast.
  */
 typedef enum DUCKDB_V2_CAST_MODE {
 	//! A regular cast. A conversion failure reported through the error slot aborts the query.
@@ -857,161 +858,21 @@ typedef enum DUCKDB_V2_CAST_MODE {
 
 /* --- Types for cast --- */
 
-/*!
- * An owned opaque handle to a cast function being built. Created with `duckdb_v2_cast_function_create()`, configured
- * with the setter functions (e.g. `duckdb_v2_cast_function_set_source_type()`,
- * `duckdb_v2_cast_function_set_exec_callback()`, etc.), made available with
- * `duckdb_v2_connection_register_cast_function()` or `duckdb_v2_extension_register_cast_function()`, and destroyed with
- * `duckdb_v2_cast_function_destroy()`.
- */
-typedef struct _duckdb_v2_cast_function {
-	void *internal_ptr;
-} * duckdb_v2_cast_function_handle;
-
-/*!
- * A borrowed opaque handle to the arguments supplied to a cast function during the execution "exec" phase. The "exec"
- * callback receives this handle and can use it to access the input vector, the output vector to write into, the number
- * of rows to convert, and the mode the cast is running in.
- */
-typedef struct _duckdb_v2_cast_function_exec_info {
-	void *internal_ptr;
-} * duckdb_v2_cast_function_exec_info_handle;
-
-/*!
- * A borrowed opaque handle to the cast being bound, given to the "bind" callback. It gives access to the user data and
- * the source and target type of the cast, and is used to set the bind data of the bound cast.
- */
-typedef struct _duckdb_v2_cast_function_bind_info {
-	void *internal_ptr;
-} * duckdb_v2_cast_function_bind_info_handle;
-
-/*!
- * A borrowed opaque handle to the arguments supplied to a cast function during the local state initialization "init"
- * phase. The "init" callback receives this handle once per execution thread, and uses it to set "init data" for that
- * thread, retrievable from the exec callbacks of the thread.
- */
-typedef struct _duckdb_v2_cast_function_init_info {
-	void *internal_ptr;
-} * duckdb_v2_cast_function_init_info_handle;
-
 /* --- Constants for cast --- */
 
 /* --- Function pointer typedefs for cast --- */
 
-typedef void (*duckdb_v2_cast_function_exec_callback_fn)(duckdb_v2_cast_function_exec_info_handle info,
-                                                         duckdb_v2_context_handle context,
-                                                         duckdb_v2_error_info_handle *err);
-
-typedef void (*duckdb_v2_cast_function_bind_callback_fn)(duckdb_v2_cast_function_bind_info_handle info,
-                                                         duckdb_v2_context_handle context,
-                                                         duckdb_v2_error_info_handle *err);
-
-typedef void (*duckdb_v2_cast_function_init_callback_fn)(duckdb_v2_cast_function_init_info_handle info,
-                                                         duckdb_v2_context_handle context,
-                                                         duckdb_v2_error_info_handle *err);
-
 /* --- Functions for cast --- */
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Creates a new cast function through a factory.
- *
- * The function starts out empty: configure it with the setter functions (e.g.
- * `duckdb_v2_cast_function_set_source_type()`, `duckdb_v2_cast_function_set_exec_callback()`, etc.), then make it
- * available with `duckdb_v2_connection_register_cast_function()` or `duckdb_v2_extension_register_cast_function()`. The
- * caller owns the returned handle and must destroy it with `duckdb_v2_cast_function_destroy()`, also after
- * registration.
- *
- * The cast function can only be registered on the database the factory belongs to.
- *
- * history:
- * - unstable: v2.0.0
- *
- * @param factory The factory to create the cast function through.
- * @param function On success, receives the newly created cast function. Owned by the caller.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_cast_function_create(duckdb_v2_factory_handle factory,
-                                                            duckdb_v2_cast_function_handle *function,
-                                                            duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Sets the type the cast converts from.
- *
- * The type is borrowed and copied. Calling this again replaces the previous source type. A source type must be set
- * before registration, and it must be a fully defined concrete type.
- *
- * history:
- * - unstable: v2.0.0
- *
- * @param function The function to set the source type of.
- * @param source_type The type to cast from. Borrowed for the call only.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_cast_function_set_source_type(duckdb_v2_cast_function_handle function,
-                                                                     duckdb_v2_logical_type_handle source_type,
-                                                                     duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Sets the type the cast converts to.
- *
- * The type is borrowed and copied. Calling this again replaces the previous target type. A target type must be set
- * before registration, and it must be a fully defined concrete type.
- *
- * history:
- * - unstable: v2.0.0
- *
- * @param function The function to set the target type of.
- * @param target_type The type to cast to. Borrowed for the call only.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_cast_function_set_target_type(duckdb_v2_cast_function_handle function,
-                                                                     duckdb_v2_logical_type_handle target_type,
-                                                                     duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Sets what it costs to apply this cast implicitly.
- *
- * The binder uses the cost to choose between candidate implicit casts: a lower non-negative cost makes the cast more
- * likely to be picked, a higher one less likely. Built-in widening casts sit in the [0, 20] range, so a cost above 100
- * effectively puts this cast last. A negative cost -- the default -- means the cast is never applied implicitly and is
- * reached only through an explicit CAST or TRY_CAST.
- *
- * history:
- * - unstable: v2.0.0
- *
- * @param function The function to set the implicit cast cost of.
- * @param cost The cost. Negative disables implicit casting.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_cast_function_set_implicit_cast_cost(duckdb_v2_cast_function_handle function,
-                                                                            int64_t cost,
-                                                                            duckdb_v2_error_info_handle *err);
-#endif
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 /*!
  * Retrieves the cost the binder assigns to converting `source_type` to `target_type` on its own, or -1 when it does not
  * convert them implicitly.
  *
- * A cast that implements a conversion the engine already knows, e.g. one that applies a time zone, passes this to
- * `duckdb_v2_cast_function_set_implicit_cast_cost()` to keep the binder's choices between implicit casts as they are.
- * The rules of the engine are not part of the API: they change between versions, which is why they are read rather than
- * copied. The cost includes the casts registered on the factory's database so far.
+ * A cast that implements a conversion the engine already knows, e.g. one that applies a time zone, passes this to the
+ * `implicit_cast_cost` of `duckdb_v2_connection_register_cast()` to keep the binder's choices between implicit casts as
+ * they are. The rules of the engine are not part of the API: they change between versions, which is why they are read
+ * rather than copied. The cost includes the casts registered on the factory's database so far.
  *
  * history:
  * - unstable: v2.0.0
@@ -1028,455 +889,6 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_cast_get_implicit_cast_cost(duckdb_v2_fac
                                                                    duckdb_v2_logical_type_handle source_type,
                                                                    duckdb_v2_logical_type_handle target_type,
                                                                    int64_t *cost, duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Sets arbitrary user data on the cast function.
- *
- * Associates an opaque pointer with the function, retrievable from the exec callback via
- * `duckdb_v2_cast_function_exec_get_user_data()`. The opaque handle bundles the pointer with an optional destructor,
- * invoked when the data is no longer needed. The data is read-only during execution: the same pointer is shared by
- * every thread running the cast.
- *
- * history:
- * - unstable: v2.0.0
- *
- * @param function The function to set the user data of.
- * @param data Opaque handle bundling the user data pointer plus an optional destructor.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_cast_function_set_user_data(duckdb_v2_cast_function_handle function,
-                                                                   duckdb_v2_opaque *data,
-                                                                   duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Sets a property of the cast function.
- *
- * Only `FUNCTION_PROPERTY_STABILITY` can be set. A cast whose result depends on a setting, such as the time zone,
- * declares `FUNCTION_PROPERTY_STABILITY_CONSISTENT_WITHIN_QUERY`, so that the engine does not fold it into a constant
- * of a prepared statement or accept it in an index expression. A cast cannot be `FUNCTION_PROPERTY_STABILITY_VOLATILE`.
- * Any other key, or a value that does not belong to the key, results in an error. Defaults to
- * `FUNCTION_PROPERTY_STABILITY_CONSISTENT`.
- *
- * history:
- * - unstable: v2.0.0
- *
- * @param function The function to set the property of.
- * @param key The property to set. Must be `FUNCTION_PROPERTY_STABILITY`.
- * @param value The value to set for the property. Must belong to `key`.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_cast_function_set_property(duckdb_v2_cast_function_handle function,
-                                                                  DUCKDB_V2_FUNCTION_PROPERTY_KEY key,
-                                                                  DUCKDB_V2_FUNCTION_PROPERTY_VALUE value,
-                                                                  duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Sets the optional bind callback of the cast function.
- *
- * The bind callback is called every time the cast is bound for a query, before it runs. It can read the source and
- * target type, set "bind data" the init and exec callbacks read, and refuse the cast by reporting an error, which then
- * is the error of the statement being bound. It may be called without a context, see
- * `duckdb_v2_cast_function_bind_callback_fn`.
- *
- * history:
- * - unstable: v2.0.0
- *
- * @param function The function to set the bind callback of.
- * @param callback The bind callback to set.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_cast_function_set_bind_callback(
-    duckdb_v2_cast_function_handle function, duckdb_v2_cast_function_bind_callback_fn callback,
-    duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Sets the optional init callback of the cast function.
- *
- * The init callback is called once per execution thread before the thread first runs the exec callback. It sets "init
- * data" for the thread, e.g. a cache the exec callback fills, which the exec callback reads with
- * `duckdb_v2_cast_function_exec_get_init_data()`.
- *
- * history:
- * - unstable: v2.0.0
- *
- * @param function The function to set the init callback of.
- * @param callback The init callback to set.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_cast_function_set_init_callback(
-    duckdb_v2_cast_function_handle function, duckdb_v2_cast_function_init_callback_fn callback,
-    duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Sets the exec callback of the cast function.
- *
- * The exec callback implements the conversion: it is invoked during query execution with a batch of input values and
- * must fill the output vector. An exec callback must be set before registration.
- *
- * history:
- * - unstable: v2.0.0
- *
- * @param function The function to set the exec callback of.
- * @param callback The exec callback to set.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_cast_function_set_exec_callback(
-    duckdb_v2_cast_function_handle function, duckdb_v2_cast_function_exec_callback_fn callback,
-    duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Retrieves the user data set via `duckdb_v2_cast_function_set_user_data()`.
- *
- * history:
- * - unstable: v2.0.0
- *
- * @param info The bind info handle.
- * @param data Receives the user data pointer, or null if none was set.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_cast_function_bind_get_user_data(duckdb_v2_cast_function_bind_info_handle info,
-                                                                        void **data, duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Retrieves the type the cast is bound to convert from.
- *
- * The returned type is owned by the caller and must be destroyed via `duckdb_v2_logical_type_destroy()`.
- *
- * history:
- * - unstable: v2.0.0
- *
- * @param info The bind info handle.
- * @param type Receives the source type. Owned by the caller; destroy via `duckdb_v2_logical_type_destroy()`.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_cast_function_bind_get_source_type(duckdb_v2_cast_function_bind_info_handle info,
-                                                                          duckdb_v2_logical_type_handle *type,
-                                                                          duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Retrieves the type the cast is bound to convert to.
- *
- * The returned type is owned by the caller and must be destroyed via `duckdb_v2_logical_type_destroy()`.
- *
- * history:
- * - unstable: v2.0.0
- *
- * @param info The bind info handle.
- * @param type Receives the target type. Owned by the caller; destroy via `duckdb_v2_logical_type_destroy()`.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_cast_function_bind_get_target_type(duckdb_v2_cast_function_bind_info_handle info,
-                                                                          duckdb_v2_logical_type_handle *type,
-                                                                          duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Sets the "bind data" of the bound cast from the bind callback.
- *
- * The bind data is stored with the bound cast and read by the init and exec callbacks. The opaque handle bundles the
- * pointer with an optional destructor, called when the bound cast is destroyed, and an optional equality callback;
- * without one, pointer equality is used. Calling this again replaces the bind data.
- *
- * history:
- * - unstable: v2.0.0
- *
- * @param info The bind info handle.
- * @param data Opaque handle bundling the bind data pointer plus optional destructor and equality callbacks.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_cast_function_bind_set_bind_data(duckdb_v2_cast_function_bind_info_handle info,
-                                                                        duckdb_v2_opaque *data,
-                                                                        duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Retrieves the user data set via `duckdb_v2_cast_function_set_user_data()`.
- *
- * history:
- * - unstable: v2.0.0
- *
- * @param info The init info handle.
- * @param data Receives the user data pointer, or null if none was set.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_cast_function_init_get_user_data(duckdb_v2_cast_function_init_info_handle info,
-                                                                        void **data, duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Retrieves the bind data set by the bind callback.
- *
- * history:
- * - unstable: v2.0.0
- *
- * @param info The init info handle.
- * @param data Receives the bind data pointer, or null if none was set.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_cast_function_init_get_bind_data(duckdb_v2_cast_function_init_info_handle info,
-                                                                        void **data, duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Sets the "init data" of the execution thread from the init callback.
- *
- * The init data is read by the exec callbacks of the thread with `duckdb_v2_cast_function_exec_get_init_data()`. The
- * opaque handle bundles the pointer with an optional destructor, called when the thread is done with the cast.
- *
- * history:
- * - unstable: v2.0.0
- *
- * @param info The init info handle.
- * @param data Opaque handle bundling the init data pointer plus an optional destructor.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_cast_function_init_set_init_data(duckdb_v2_cast_function_init_info_handle info,
-                                                                        duckdb_v2_opaque *data,
-                                                                        duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Retrieves the user data set via `duckdb_v2_cast_function_set_user_data()`.
- *
- * history:
- * - unstable: v2.0.0
- *
- * @param info The exec info handle.
- * @param data Receives the user data pointer, or null if none was set.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_cast_function_exec_get_user_data(duckdb_v2_cast_function_exec_info_handle info,
-                                                                        void **data, duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Retrieves the bind data set by the bind callback.
- *
- * history:
- * - unstable: v2.0.0
- *
- * @param info The exec info handle.
- * @param data Receives the bind data pointer, or null if none was set.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_cast_function_exec_get_bind_data(duckdb_v2_cast_function_exec_info_handle info,
-                                                                        void **data, duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Retrieves the init data set by the init callback of the thread running the cast.
- *
- * history:
- * - unstable: v2.0.0
- *
- * @param info The exec info handle.
- * @param data Receives the init data pointer, or null if none was set.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_cast_function_exec_get_init_data(duckdb_v2_cast_function_exec_info_handle info,
-                                                                        void **data, duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Returns how many rows this execution must convert.
- *
- * The number of rows held by the input vector, and the number of entries the callback must write to the output vector.
- * Note that this may be less than a full vector: a constant input is converted as a single row and the result is
- * expanded by the engine.
- *
- * history:
- * - unstable: v2.0.0
- *
- * @param info The exec info handle.
- * @param count Receives the number of rows.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_cast_function_exec_get_row_count(duckdb_v2_cast_function_exec_info_handle info,
-                                                                        idx_t *count, duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Retrieves the input vector holding the values to convert.
- *
- * The vector holds the source type's values for the current batch; use `duckdb_v2_cast_function_exec_get_row_count()`
- * for the number of rows. Borrowed; valid only for the duration of the callback.
- *
- * history:
- * - unstable: v2.0.0
- *
- * @param info The exec info handle.
- * @param vector Receives the borrowed input vector.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_cast_function_exec_get_input(duckdb_v2_cast_function_exec_info_handle info,
-                                                                    duckdb_v2_vector_handle *vector,
-                                                                    duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Retrieves the output vector the exec callback must write into.
- *
- * The callback must write one entry per input row; use `duckdb_v2_cast_function_exec_get_row_count()` for the number of
- * rows. Borrowed; valid only for the duration of the callback.
- *
- * history:
- * - unstable: v2.0.0
- *
- * @param info The exec info handle.
- * @param vector Receives the borrowed output vector to write into.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_cast_function_exec_get_output(duckdb_v2_cast_function_exec_info_handle info,
-                                                                     duckdb_v2_vector_handle *vector,
-                                                                     duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Returns the mode the cast is being executed in.
- *
- * In `CAST_MODE_TRY` a conversion failure should be written as a NULL into the output vector rather than reported
- * through the error slot, since the engine discards the error and keeps whatever the callback left in the output.
- *
- * history:
- * - unstable: v2.0.0
- *
- * @param info The exec info handle.
- * @param mode Receives the cast mode.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_cast_function_exec_get_mode(duckdb_v2_cast_function_exec_info_handle info,
-                                                                   DUCKDB_V2_CAST_MODE *mode,
-                                                                   duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Registers the cast function, making it available to CAST and TRY_CAST.
- *
- * The cast is registered on the connection's database and takes effect immediately for every connection; it is not part
- * of the connection's transaction, so a rollback does not undo it. Registration requires a source type, a target type
- * and an exec callback; both types must be fully defined concrete types. Registering a cast for a pair that already has
- * one replaces it. The cast function must have been created through a factory of the same database. The caller still
- * owns the handle after registration and must destroy it with `duckdb_v2_cast_function_destroy()`, which does not
- * affect the registered function.
- *
- * history:
- * - unstable: v2.0.0
- *
- * @param conn The connection to register on.
- * @param function The cast function to register.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_connection_register_cast_function(duckdb_v2_connection_handle conn,
-                                                                         duckdb_v2_cast_function_handle function,
-                                                                         duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Registers the cast function, making it available to CAST and TRY_CAST.
- *
- * The cast is registered on the loading extension's database. Use this from the extension's load callback. Registration
- * requires a source type, a target type and an exec callback; both types must be fully defined concrete types.
- * Registering a cast for a pair that already has one replaces it. The cast function must have been created through a
- * factory of the same database. The caller still owns the handle after registration and must destroy it with
- * `duckdb_v2_cast_function_destroy()`, which does not affect the registered function.
- *
- * history:
- * - unstable: v2.0.0
- *
- * @param extension The loading extension.
- * @param function The cast function to register.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_extension_register_cast_function(duckdb_v2_extension_handle extension,
-                                                                        duckdb_v2_cast_function_handle function,
-                                                                        duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Destroys the cast function, releasing its resources.
- *
- * Null-safe: passing a null pointer or null handle is a no-op. The handle is set to null on return to prevent
- * double-destruction. Destroying the handle after registration does not affect the registered function.
- *
- * history:
- * - unstable: v2.0.0
- *
- * @param function The function to destroy.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_cast_function_destroy(duckdb_v2_cast_function_handle *function);
 #endif
 
 /* --- Struct definitions for cast --- */
@@ -13674,6 +13086,83 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_scalar_function_stats_get_result_stats(
  */
 DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_scalar_function_stats_propagate_monotone_bounds(
     duckdb_v2_scalar_function_stats_info_handle info, bool *propagated, duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Registers a pair of scalar functions as a cast, making it available to CAST and TRY_CAST.
+ *
+ * `function` implements CAST and `try_function` implements TRY_CAST. Each must take exactly one parameter, the value to
+ * convert, and both must declare the same parameter type and the same return type, which must be fully defined concrete
+ * types: the cast converts from the former to the latter. Neither can have a resolve types callback. Their names are
+ * only used in messages.
+ *
+ * `function` reports a row it cannot convert as an error, which aborts the query. `try_function` writes a NULL into the
+ * result vector for each such row and reports the error through the error slot once the batch is written: the engine
+ * swallows the error, keeps the rows the callback wrote, and reports that not every row converted, which callers that
+ * probe a cast, such as the CSV sniffer, rely on. A callback that leaves a row NULL without reporting an error tells
+ * the engine the row converted. The two functions can share their exec callback and differ only in how they treat a
+ * failure. Setting the stability of the function (or of the call, in its bind callback) to
+ * `FUNCTION_PROPERTY_STABILITY_CONSISTENT_WITHIN_QUERY` keeps a cast that reads a setting out of prepared statements
+ * and index expressions.
+ *
+ * The bind callback of the function runs each time the cast is bound for a call site. It is not run when the engine
+ * binds the cast without a client context, and the exec callback then finds no bind data; the exec callback is handed a
+ * NULL context when the cast runs without a client context, for example while an index is built.
+ *
+ * The cast is registered on the connection's database and takes effect immediately for every connection; it is not part
+ * of the connection's transaction, so a rollback does not undo it. Registering a cast for a pair that already has one
+ * replaces it. The functions must have been created through a factory of the same database. The caller still owns the
+ * handles after registration and must destroy them with `duckdb_v2_scalar_function_destroy()`, which does not affect
+ * the registered cast.
+ *
+ * history:
+ * - unstable: v2.0.0
+ *
+ * @param conn The connection to register on.
+ * @param function The scalar function implementing CAST.
+ * @param try_function The scalar function implementing TRY_CAST.
+ * @param implicit_cast_cost What it costs to apply this cast implicitly. The binder uses the cost to choose between
+ * candidate implicit casts: a lower non-negative cost makes the cast more likely to be picked, a higher one less
+ * likely. Built-in widening casts sit in the [0, 20] range, so a cost above 100 effectively puts this cast last. A
+ * negative cost means the cast is never applied implicitly and is reached only through an explicit CAST or TRY_CAST.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_connection_register_cast(duckdb_v2_connection_handle conn,
+                                                                duckdb_v2_scalar_function_handle function,
+                                                                duckdb_v2_scalar_function_handle try_function,
+                                                                int64_t implicit_cast_cost,
+                                                                duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Registers a pair of scalar functions as a cast, making it available to CAST and TRY_CAST.
+ *
+ * The cast is registered on the loading extension's database. Use this from the extension's load callback. See
+ * `duckdb_v2_connection_register_cast()` for what the functions must look like and how the cast behaves. The caller
+ * still owns the handles after registration and must destroy them with `duckdb_v2_scalar_function_destroy()`, which
+ * does not affect the registered cast.
+ *
+ * history:
+ * - unstable: v2.0.0
+ *
+ * @param extension The loading extension.
+ * @param function The scalar function implementing CAST.
+ * @param try_function The scalar function implementing TRY_CAST.
+ * @param implicit_cast_cost What it costs to apply this cast implicitly, see `duckdb_v2_connection_register_cast()`.
+ * Negative disables implicit casting.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_extension_register_cast(duckdb_v2_extension_handle extension,
+                                                               duckdb_v2_scalar_function_handle function,
+                                                               duckdb_v2_scalar_function_handle try_function,
+                                                               int64_t implicit_cast_cost,
+                                                               duckdb_v2_error_info_handle *err);
 #endif
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE

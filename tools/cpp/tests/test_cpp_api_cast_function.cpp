@@ -7,7 +7,7 @@
 #include <vector>
 
 // ---------------------------------------------------------------------------
-// Stable C++ API tests: CustomType and CastFunction. A custom type TEMPERATURE
+// Stable C++ API tests: CustomType and casts. A custom type TEMPERATURE
 // (an alias of INTEGER) plus the two casts between it and VARCHAR, reached
 // through CAST, TRY_CAST and implicit argument conversion.
 // ---------------------------------------------------------------------------
@@ -55,14 +55,14 @@ struct CastTag {
 	std::string value;
 };
 
-// The mode the last cast ran in, latched for the tests to assert on.
-CastMode last_mode = CastMode::NORMAL;
+// Which of the two functions of a cast ran last, latched for the tests to assert on.
+enum class Kind { NONE, CAST, TRY_CAST };
+Kind last_kind = Kind::NONE;
 
 // TEMPERATURE -> VARCHAR. Infallible: every value renders.
-void TempToText(CastFunction::ExecInput &input) {
-	last_mode = input.GetMode();
-	auto in = input.GetInput();
-	auto out = input.GetOutput();
+void TempToText(ScalarFunction::ExecInput &input) {
+	auto in = input.GetArg(0);
+	auto out = input.GetResult();
 	auto view = in.GetView();
 	auto validity = out.GetValidityMutable();
 	for (idx_t i = 0; i < input.GetRowCount(); i++) {
@@ -74,14 +74,13 @@ void TempToText(CastFunction::ExecInput &input) {
 	}
 }
 
-// VARCHAR -> TEMPERATURE. A row that does not parse is left NULL and reported by throwing: a normal cast aborts on
-// the exception, a try cast swallows it and keeps the NULL.
-void TextToTemp(CastFunction::ExecInput &input) {
-	last_mode = input.GetMode();
+// VARCHAR -> TEMPERATURE. A row that does not parse is left NULL and reported by throwing once the batch is written:
+// the CAST function aborts on the exception, the TRY_CAST function has it swallowed and keeps the NULL.
+void TextToTempImpl(ScalarFunction::ExecInput &input) {
 	REQUIRE(input.GetUserData<CastTag>().value == "secret");
 
-	auto in = input.GetInput();
-	auto out = input.GetOutput();
+	auto in = input.GetArg(0);
+	auto out = input.GetResult();
 	auto view = in.GetView();
 	auto validity = out.GetValidityMutable();
 	auto *values = out.GetDataMutable<int32_t>();
@@ -112,7 +111,29 @@ void TextToTemp(CastFunction::ExecInput &input) {
 	}
 }
 
-void NoopCast(CastFunction::ExecInput &) {
+void TextToTemp(ScalarFunction::ExecInput &input) {
+	last_kind = Kind::CAST;
+	TextToTempImpl(input);
+}
+
+void TextToTempTry(ScalarFunction::ExecInput &input) {
+	last_kind = Kind::TRY_CAST;
+	TextToTempImpl(input);
+}
+
+void NoopCast(ScalarFunction::ExecInput &) {
+}
+
+// A scalar function of one parameter, to register as half of a cast
+auto MakeCastFunction(Connection &conn, const std::string &name, const LogicalType &source, const LogicalType &target,
+                      ScalarFunction::ExecCallback exec) -> ScalarFunction {
+	auto function = ScalarFunction::Create(conn.GetFactory());
+	function.SetName(name);
+	function.GetSignature().AddParameter("value", source).SetReturnType(target);
+	if (exec) {
+		function.SetExecCallback(exec);
+	}
+	return function;
 }
 
 // Registers the TEMPERATURE type and hands back a logical type handle for it.
@@ -129,14 +150,15 @@ void RegisterTemperatureCasts(Connection &conn, const LogicalType &temperature, 
 	auto &factory = conn.GetFactory();
 	const auto varchar = factory.ParseType("VARCHAR");
 
-	auto to_text = CastFunction::Create(conn.GetFactory());
-	to_text.SetSourceType(temperature).SetTargetType(varchar).SetExecCallback(TempToText);
-	conn.Register(to_text);
+	auto to_text = MakeCastFunction(conn, "temperature_to_text", temperature, varchar, TempToText);
+	auto try_to_text = MakeCastFunction(conn, "try_temperature_to_text", temperature, varchar, TempToText);
+	conn.RegisterCast(to_text, try_to_text);
 
-	auto from_text = CastFunction::Create(conn.GetFactory());
-	from_text.SetSourceType(varchar).SetTargetType(temperature).SetImplicitCastCost(cost).SetExecCallback(TextToTemp);
+	auto from_text = MakeCastFunction(conn, "text_to_temperature", varchar, temperature, TextToTemp);
+	auto try_from_text = MakeCastFunction(conn, "try_text_to_temperature", varchar, temperature, TextToTempTry);
 	from_text.SetUserData<CastTag>(CastTag {"secret"});
-	conn.Register(from_text);
+	try_from_text.SetUserData<CastTag>(CastTag {"secret"});
+	conn.RegisterCast(from_text, try_from_text, cost);
 }
 
 // reading(t TEMPERATURE_CELSIUS) -> INTEGER: an identity scalar function, to observe implicit argument conversion.
@@ -198,23 +220,23 @@ TEST_CASE("Stable C++API: custom type registration errors", "[cpp_api]") {
 	}
 }
 
-TEST_CASE("Stable C++API: cast function round-trips a custom type", "[cpp_api]") {
+TEST_CASE("Stable C++API: cast round-trips a custom type", "[cpp_api]") {
 	auto db = Instance(":memory:");
 	auto conn = db.Connect();
 
 	auto temperature = RegisterTemperature(conn);
 	RegisterTemperatureCasts(conn, temperature, -1);
 
-	last_mode = CastMode::TRY;
 	REQUIRE(CollectCastStrings(conn.Execute("SELECT CAST(CAST(42 AS TEMPERATURE_CELSIUS) AS VARCHAR)")) ==
 	        std::vector<std::string> {"42 degrees celsius"});
-	// An explicit CAST runs in normal mode.
-	REQUIRE(last_mode == CastMode::NORMAL);
 
-	// And back the other way, through the base type so the result reads as an integer.
+	// And back the other way, through the base type so the result reads as an integer. An explicit CAST runs the CAST
+	// function.
+	last_kind = Kind::NONE;
 	REQUIRE(
 	    CollectMaybeInts(conn.Execute("SELECT CAST(CAST('100 degrees celsius' AS TEMPERATURE_CELSIUS) AS INTEGER)")) ==
 	    std::vector<std::optional<int32_t>> {100});
+	REQUIRE(last_kind == Kind::CAST);
 
 	// NULLs reach the callback, which propagates them.
 	REQUIRE(CollectMaybeInts(conn.Execute("SELECT CAST(CAST(NULL AS TEMPERATURE_CELSIUS) AS VARCHAR)::INTEGER")) ==
@@ -226,30 +248,36 @@ TEST_CASE("Stable C++API: cast function round-trips a custom type", "[cpp_api]")
 	        std::vector<std::string> {"1 degrees celsius", "2 degrees celsius"});
 }
 
-TEST_CASE("Stable C++API: cast function normal and try modes", "[cpp_api]") {
+TEST_CASE("Stable C++API: CAST function aborts, TRY_CAST function yields NULL", "[cpp_api]") {
 	auto db = Instance(":memory:");
 	auto conn = db.Connect();
 
 	auto temperature = RegisterTemperature(conn);
 	RegisterTemperatureCasts(conn, temperature, -1);
 
-	// A normal cast: the callback's exception aborts the query.
-	last_mode = CastMode::TRY;
+	// CAST: the callback's exception aborts the query.
+	last_kind = Kind::NONE;
 	REQUIRE_THROWS_AS(conn.Execute("SELECT CAST('not-a-temp' AS TEMPERATURE_CELSIUS)").Drain(), Exception);
-	REQUIRE(last_mode == CastMode::NORMAL);
+	REQUIRE(last_kind == Kind::CAST);
 
-	// A try cast: the exception is swallowed and the row the callback left NULL is kept.
-	last_mode = CastMode::NORMAL;
+	// TRY_CAST: the exception is swallowed and the row the callback left NULL is kept.
+	last_kind = Kind::NONE;
 	REQUIRE(CollectMaybeInts(conn.Execute("SELECT TRY_CAST('not-a-temp' AS TEMPERATURE_CELSIUS)::INTEGER")) ==
 	        std::vector<std::optional<int32_t>> {std::nullopt});
-	REQUIRE(last_mode == CastMode::TRY);
+	REQUIRE(last_kind == Kind::TRY_CAST);
+
+	// The rows that convert survive next to the ones that do not.
+	REQUIRE(
+	    CollectMaybeInts(conn.Execute("SELECT TRY_CAST(v AS TEMPERATURE_CELSIUS)::INTEGER FROM "
+	                                  "(VALUES (0, '1 degrees celsius'), (1, 'x'), (2, '3 degrees celsius')) t(i, v) "
+	                                  "ORDER BY i")) == std::vector<std::optional<int32_t>> {1, std::nullopt, 3});
 
 	// A try cast over valid input still converts.
 	REQUIRE(CollectMaybeInts(conn.Execute("SELECT TRY_CAST('12 degrees celsius' AS TEMPERATURE_CELSIUS)::INTEGER")) ==
 	        std::vector<std::optional<int32_t>> {12});
 }
 
-TEST_CASE("Stable C++API: cast function implicit cast cost", "[cpp_api]") {
+TEST_CASE("Stable C++API: cast implicit cast cost", "[cpp_api]") {
 	// The probe is a scalar function whose only parameter is the custom type: reaching it from a VARCHAR column is
 	// exactly the implicit conversion the cost governs. The argument has to come from a column, since a string
 	// literal is bound loosely and reaches any parameter type regardless of the cast's cost.
@@ -280,25 +308,48 @@ TEST_CASE("Stable C++API: cast function implicit cast cost", "[cpp_api]") {
 	}
 }
 
-TEST_CASE("Stable C++API: cast function registration errors", "[cpp_api]") {
+TEST_CASE("Stable C++API: cast registration errors", "[cpp_api]") {
 	auto db = Instance(":memory:");
 	auto conn = db.Connect();
 	auto &factory = conn.GetFactory();
 	const auto integer = factory.ParseType("INTEGER");
 	const auto varchar = factory.ParseType("VARCHAR");
+	const auto any = factory.CreateType(LogicalTypeId::ANY);
 
-	// Nothing configured, then each missing piece in turn.
-	auto function = CastFunction::Create(conn.GetFactory());
-	REQUIRE_THROWS_MATCHES(conn.Register(function), Exception, HasErrorCode(DUCKDB_V2_ERROR_INPUT_INVALID));
-	function.SetSourceType(integer);
-	REQUIRE_THROWS_MATCHES(conn.Register(function), Exception, HasErrorCode(DUCKDB_V2_ERROR_INPUT_INVALID));
-	function.SetTargetType(varchar);
-	REQUIRE_THROWS_MATCHES(conn.Register(function), Exception, HasErrorCode(DUCKDB_V2_ERROR_INPUT_INVALID));
-	function.SetExecCallback(NoopCast);
-	conn.Register(function);
-
-	// A cast whose exec callback never asks for user data still needs none.
-	auto other = CastFunction::Create(conn.GetFactory());
-	other.SetSourceType(varchar).SetTargetType(integer).SetExecCallback(NoopCast);
-	conn.Register(other);
+	// A function without an exec callback
+	{
+		auto function = MakeCastFunction(conn, "no_exec", integer, varchar, nullptr);
+		auto try_function = MakeCastFunction(conn, "no_exec", integer, varchar, NoopCast);
+		REQUIRE_THROWS_MATCHES(conn.RegisterCast(function, try_function), Exception,
+		                       HasErrorCode(DUCKDB_V2_ERROR_INPUT_INVALID));
+	}
+	// A function that does not take exactly one parameter
+	{
+		auto function = ScalarFunction::Create(factory);
+		function.SetName("two_parameters").SetExecCallback(NoopCast);
+		function.GetSignature().AddParameter("a", integer).AddParameter("b", integer).SetReturnType(varchar);
+		auto try_function = MakeCastFunction(conn, "two_parameters", integer, varchar, NoopCast);
+		REQUIRE_THROWS_MATCHES(conn.RegisterCast(function, try_function), Exception,
+		                       HasErrorCode(DUCKDB_V2_ERROR_INPUT_INVALID));
+	}
+	// ANY is a signature wildcard, not a cast endpoint
+	{
+		auto function = MakeCastFunction(conn, "any_source", any, varchar, NoopCast);
+		auto try_function = MakeCastFunction(conn, "any_source", any, varchar, NoopCast);
+		REQUIRE_THROWS_MATCHES(conn.RegisterCast(function, try_function), Exception,
+		                       HasErrorCode(DUCKDB_V2_ERROR_INPUT_INVALID));
+	}
+	// The try function converts between other types
+	{
+		auto function = MakeCastFunction(conn, "mismatch", integer, varchar, NoopCast);
+		auto try_function = MakeCastFunction(conn, "mismatch", varchar, integer, NoopCast);
+		REQUIRE_THROWS_MATCHES(conn.RegisterCast(function, try_function), Exception,
+		                       HasErrorCode(DUCKDB_V2_ERROR_INPUT_INVALID));
+	}
+	// A well-formed pair registers, and may be registered again
+	{
+		auto function = MakeCastFunction(conn, "ok", varchar, integer, NoopCast);
+		auto try_function = MakeCastFunction(conn, "ok", varchar, integer, NoopCast);
+		conn.RegisterCast(function, try_function);
+	}
 }

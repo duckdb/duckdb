@@ -105,7 +105,6 @@ enum class CastMode : uint8_t;
 template <class CTX>
 class TypeBuilder;
 class CustomType;
-class CastFunction;
 class PragmaFunction;
 class LogSink;
 class MacroFunction;
@@ -525,6 +524,12 @@ public:
 	/// @return The parsed type.
 	/// @throws Exception When the text does not name a type.
 	auto ParseType(std::string_view text) const -> LogicalType;
+
+	/// The cost the binder assigns to converting `source` to `target` on its own, or -1 when it does not convert them
+	/// implicitly. A cast that implements a conversion the engine already knows, e.g. one that applies a time zone,
+	/// passes this to `RegisterCast` to keep the binder's choices between implicit casts as they are. Includes the
+	/// casts registered on the factory's database so far.
+	auto GetImplicitCastCost(const LogicalType &source, const LogicalType &target) const -> int64_t;
 
 	/// Builds a type from a type name plus parameters. Like a structured version of `ParseType`
 	/// @param name The type's unqualified name, e.g. "LIST" or "DECIMAL".
@@ -1019,12 +1024,25 @@ public:
 	/// `COPY ... TO` side lacks its batch or flush callback, or a configured `COPY ... FROM` side lacks its bind or
 	/// exec callback.
 	auto Register(CopyFunction &copy_function) -> void;
-	/// Registers the cast, replacing whatever cast was registered for the same type pair. The function object remains
-	/// valid and may be adjusted and registered again; user data set via `SetUserData` is consumed by the first
-	/// registration.
-	/// @throws InvalidInputException When the source type, target type, or exec callback is missing, or either type is
-	/// not concrete.
-	auto Register(CastFunction &cast_function) -> void;
+	/// Registers a pair of scalar functions as a cast, replacing whatever cast was registered for the same type pair.
+	/// A cast function has exactly one parameter, the value to convert, and its return type is the type converted to;
+	/// both must be fully defined concrete types and the function cannot have a resolve types callback. `cast_function`
+	/// implements CAST, `try_cast_function` implements TRY_CAST, and the two must have the same parameter and return
+	/// type. The cast is reached from SQL through CAST and TRY_CAST, and through the binder converting argument types
+	/// on its own when `implicit_cast_cost` is not negative. Everything else is the scalar functions' own: the bind
+	/// callback runs each time the cast is bound for a call site, and a cast that reads a setting sets its stability to
+	/// `CONSISTENT_WITHIN_QUERY`. The function objects remain valid and may be adjusted and registered again; user
+	/// data set via `SetUserData` is consumed by the first registration.
+	/// @param cast_function Converts the values; throwing for a row that does not convert aborts the query.
+	/// @param try_cast_function Writes NULL for each row that does not convert and throws once the batch is written:
+	/// the exception is swallowed, the rows written stay, and the cast reports that not every row converted. It may
+	/// share its exec callback with `cast_function`.
+	/// @param implicit_cast_cost What it costs to apply the cast implicitly: a lower non-negative cost makes the
+	/// binder more likely to pick it. Built-in widening casts sit in the [0, 20] range. A negative cost keeps the cast
+	/// out of implicit conversion entirely.
+	/// @throws InvalidInputException When the functions do not have the shape of a cast.
+	auto RegisterCast(ScalarFunction &cast_function, ScalarFunction &try_cast_function, int64_t implicit_cast_cost = -1)
+	    -> void;
 	/// Registers the pragma. The function object remains valid; user data set via `SetUserData` is consumed by the
 	/// first registration.
 	/// @throws InvalidInputException When the name is missing, not exactly one of the query and exec callbacks is set,
@@ -1486,12 +1504,10 @@ public:
 	/// `COPY ... TO` side lacks its batch or flush callback, or a configured `COPY ... FROM` side lacks its bind or
 	/// exec callback.
 	auto Register(CopyFunction &copy_function) -> void;
-	/// Registers the cast, replacing whatever cast was registered for the same type pair. The function object remains
-	/// valid and may be adjusted and registered again; user data set via `SetUserData` is consumed by the first
-	/// registration.
-	/// @throws InvalidInputException When the source type, target type, or exec callback is missing, or either type is
-	/// not concrete.
-	auto Register(CastFunction &cast_function) -> void;
+	/// Registers a pair of scalar functions as a cast on the loading extension's database, see
+	/// `Connection::RegisterCast`.
+	auto RegisterCast(ScalarFunction &cast_function, ScalarFunction &try_cast_function, int64_t implicit_cast_cost = -1)
+	    -> void;
 	/// Registers the pragma. The function object remains valid; user data set via `SetUserData` is consumed by the
 	/// first registration.
 	/// @throws InvalidInputException When the name is missing, not exactly one of the query and exec callbacks is set,
@@ -6818,7 +6834,7 @@ public:
 };
 
 //----------------------------------------------------------------------------------------------------------------------
-// Cast Function
+// Cast Mode
 //----------------------------------------------------------------------------------------------------------------------
 
 /// The mode a cast runs in, which decides what a conversion failure means.
@@ -6828,235 +6844,6 @@ enum class CastMode : uint8_t {
 	/// A "try" cast (SQL TRY_CAST). The rows the callback could not convert should be left NULL in the output; an
 	/// exception thrown anyway is swallowed and those rows stay NULL.
 	TRY = 1,
-};
-
-/// A user-defined cast between two types, built up with the setters and made live with `Connection::Register` or
-/// `Extension::Register`. Create one through a `Factory` of the database it will be registered in, describe it (source
-/// type, target type, exec callback), then register it with `Connection::Register` or `Extension::Register`. The
-/// function object may be destroyed after registration; the registered cast lives on.
-///
-/// A cast is keyed by its (source, target) type pair rather than by a name, and is reached from SQL through CAST and
-/// TRY_CAST -- and, when it declares a non-negative implicit cast cost, through the binder converting argument types
-/// on its own. The exec callback converts a whole batch at a time; whether a per-row failure aborts the query or
-/// becomes a NULL follows from `ExecInput::GetMode`.
-class CastFunction final : public detail::Handle<CastFunction> {
-	friend detail::HandleFactory;
-	friend class Connection;
-	friend class Extension;
-
-public:
-	class BindInput;
-	class InitInput;
-	class ExecInput;
-
-	/// Called every time the cast is bound for a query, before it runs. Optional. It may set bind data, and refuse
-	/// the cast by throwing, which fails the statement.
-	using BindCallback = void (*)(BindInput &input);
-	/// Called once per execution thread before the first `ExecCallback` on it. Optional.
-	using InitCallback = void (*)(InitInput &input);
-	/// Called for every batch of values; must fill the output vector. Required.
-	using ExecCallback = void (*)(ExecInput &input);
-
-	CastFunction(CastFunction &&) noexcept = default;
-	CastFunction &operator=(CastFunction &&) noexcept = default;
-
-	~CastFunction() override;
-
-	/// Creates an empty CastFunction through `factory`. Register it through a `Connection` or an `Extension` of the
-	/// factory's database.
-	static auto Create(Factory &factory) -> CastFunction;
-
-	/// Sets the type the cast converts from. Must be a fully defined concrete type.
-	auto SetSourceType(const LogicalType &type) & -> CastFunction &;
-
-	/// Sets the type the cast converts to. Must be a fully defined concrete type.
-	auto SetTargetType(const LogicalType &type) & -> CastFunction &;
-
-	/// Sets what it costs to apply this cast implicitly. The binder uses the cost to choose between candidate
-	/// implicit casts: a lower non-negative cost makes this cast more likely to be picked. Built-in widening casts
-	/// sit in the [0, 20] range. A negative cost -- the default -- keeps the cast out of implicit conversion
-	/// entirely, so it is reached only through an explicit CAST or TRY_CAST.
-	/// @param cost The cost, or a negative value to disable implicit casting.
-	auto SetImplicitCastCost(int64_t cost) & -> CastFunction &;
-
-	/// The cost the binder assigns to converting `source` to `target` on its own, or -1 when it does not convert them
-	/// implicitly. A cast that implements a conversion the engine already knows passes it to `SetImplicitCastCost`, to
-	/// keep the binder's choices between implicit casts as they are.
-	static auto GetImplicitCastCost(Factory &factory, const LogicalType &source, const LogicalType &target) -> int64_t;
-
-	/// Constructs user data of type `T`, carried by the registered cast and freed at engine teardown; read it from the
-	/// exec callback via `ExecInput::GetUserData<T>`. Consumed by registration: set it again before
-	/// re-registering.
-	template <class T, class... ARGS>
-	auto SetUserData(ARGS &&...args) & -> CastFunction & {
-		auto ptr = new T(std::forward<ARGS>(args)...);
-		SetUserDataInternal(ptr, detail::TypedDelete<T>);
-		return *this;
-	}
-
-	auto SetBindCallback(BindCallback callback) & -> CastFunction &;
-	auto SetInitCallback(InitCallback callback) & -> CastFunction &;
-	auto SetExecCallback(ExecCallback callback) & -> CastFunction &;
-
-	/// How stable the cast's result is across queries. Defaults to `CONSISTENT`. A cast whose result depends on a
-	/// setting, e.g. the time zone, is `CONSISTENT_WITHIN_QUERY`: the engine then does not fold it into a constant of a
-	/// prepared statement, nor accept it in an index expression. `VOLATILE` is not supported.
-	auto SetStability(FunctionStability value) & -> CastFunction &;
-
-private:
-	explicit CastFunction(void *impl);
-	//! Moves what the callbacks need into the C handle, right before it is registered.
-	auto PrepareRegistration() -> void;
-
-	auto SetUserDataInternal(void *data, void (*destructor)(void *)) -> void;
-
-	BindCallback bind_callback = nullptr;
-	InitCallback init_callback = nullptr;
-	ExecCallback exec_callback = nullptr;
-	detail::UserData user_data;
-
-public:
-	/// What the bind callback works with. Borrowed, valid only for the callback duration.
-	class BindInput {
-		friend detail::HandleFactory;
-
-	public:
-		/// Constructs bind data of type `T`, owned by the bound cast and readable from the init and exec callbacks
-		/// via `GetBindData<T>`. The engine compares bound casts by `operator==` of `T` when it has one.
-		template <class T, class... ARGS>
-		void SetBindData(ARGS &&...args) {
-			auto ptr = new T(std::forward<ARGS>(args)...);
-			SetBindDataInternal(ptr, detail::SelectEquals<T>(), detail::TypedDelete<T>);
-		}
-
-		/// The user data set via `CastFunction::SetUserData`.
-		/// @throws InvalidInputException When none was set.
-		template <class T>
-		auto GetUserData() const -> T & {
-			return *static_cast<T *>(GetUserDataInternal());
-		}
-
-		/// The type the cast is bound to convert from.
-		auto GetSourceType() const -> LogicalType;
-		/// The type the cast is bound to convert to.
-		auto GetTargetType() const -> LogicalType;
-
-		/// Whether the cast is bound for a query, with a context. The engine also binds casts without one, e.g. to
-		/// cast a constant while it loads a database.
-		auto HasContext() const -> bool {
-			return context.has_value();
-		}
-		/// The context of the query binding the cast. Borrowed, valid only for the callback duration.
-		/// @throws InvalidInputException When the cast is bound without a context, see `HasContext`.
-		auto GetContext() -> Context &;
-
-	private:
-		BindInput(void *args, void *context);
-
-		void *args;
-		std::optional<Context> context;
-
-		void SetBindDataInternal(void *data, bool (*equals)(void *a, void *b), void (*destructor)(void *));
-		void *GetUserDataInternal() const;
-	};
-
-	/// What the init callback works with. Borrowed, valid only for the callback duration.
-	class InitInput {
-		friend detail::HandleFactory;
-
-	public:
-		/// Constructs init data of type `T`, owned by this execution thread and readable from its exec callbacks via
-		/// `GetInitData<T>`.
-		template <class T, class... ARGS>
-		void SetInitData(ARGS &&...args) {
-			auto ptr = new T(std::forward<ARGS>(args)...);
-			SetInitDataInternal(ptr, detail::TypedDelete<T>);
-		}
-
-		/// The bind data set via `BindInput::SetBindData`.
-		/// @throws InvalidInputException When none was set.
-		template <class T>
-		auto GetBindData() const -> const T & {
-			return *static_cast<const T *>(GetBindDataInternal());
-		}
-
-		/// The user data set via `CastFunction::SetUserData`.
-		/// @throws InvalidInputException When none was set.
-		template <class T>
-		auto GetUserData() const -> T & {
-			return *static_cast<T *>(GetUserDataInternal());
-		}
-
-		/// The context the cast runs in. Borrowed, valid only for the callback duration.
-		auto GetContext() -> Context &;
-
-	private:
-		InitInput(void *args, void *context) : args(args), context(detail::HandleFactory::Make<Context>(context)) {
-		}
-
-		void *args;
-		Context context;
-
-		void SetInitDataInternal(void *data, void (*destructor)(void *));
-		void *GetBindDataInternal() const;
-		void *GetUserDataInternal() const;
-	};
-
-	/// What the exec callback works with. Borrowed, valid only for the callback duration.
-	class ExecInput {
-		friend detail::HandleFactory;
-
-	public:
-		/// The user data set via `CastFunction::SetUserData`.
-		/// @throws InvalidInputException When none was set.
-		template <class T>
-		auto GetUserData() const -> T & {
-			return *static_cast<T *>(GetUserDataInternal());
-		}
-
-		/// The bind data set via `BindInput::SetBindData`.
-		/// @throws InvalidInputException When none was set.
-		template <class T>
-		auto GetBindData() const -> const T & {
-			return *static_cast<const T *>(GetBindDataInternal());
-		}
-
-		/// The init data set via `InitInput::SetInitData` on this thread.
-		/// @throws InvalidInputException When none was set.
-		template <class T>
-		auto GetInitData() const -> T & {
-			return *static_cast<T *>(GetInitDataInternal());
-		}
-
-		/// How many rows this execution must convert: the callback writes exactly this many entries to the output
-		/// vector. May be less than a full vector; a constant input is converted as a single row and the engine
-		/// expands the result.
-		auto GetRowCount() const -> idx_t;
-
-		/// The input vector holding the values to convert.
-		auto GetInput() const -> Vector;
-
-		/// The output vector to fill.
-		auto GetOutput() const -> Vector;
-
-		/// The mode this cast runs in. In `CastMode::TRY` a failed row should be left NULL rather than reported by
-		/// throwing.
-		auto GetMode() const -> CastMode;
-
-		/// The execution context. Borrowed, valid only for the callback duration.
-		auto GetContext() -> Context &;
-
-	private:
-		ExecInput(void *args, void *context) : args(args), context(detail::HandleFactory::Make<Context>(context)) {
-		}
-
-		void *args;
-		Context context;
-
-		void *GetUserDataInternal() const;
-		void *GetBindDataInternal() const;
-		void *GetInitDataInternal() const;
-	};
 };
 
 //----------------------------------------------------------------------------------------------------------------------

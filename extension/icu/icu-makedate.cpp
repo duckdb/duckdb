@@ -31,7 +31,7 @@ date_t ICUMakeDate::ToDate(cxx::Context &context, timestamp_tz_t instant) {
 	return Operation(data.calendar.get(), instant);
 }
 
-static void CastToDate(cxx::CastFunction::ExecInput &input) {
+static void CastToDate(cxx::ScalarFunction::ExecInput &input) {
 	auto &info = input.GetBindData<ICUDateFunc::BindData>();
 	CalendarPtr calendar(info.calendar->Copy());
 	ExecuteCast<timestamp_tz_t, date_t>(input, [&](timestamp_tz_t value, date_t &result, string &error) {
@@ -40,7 +40,7 @@ static void CastToDate(cxx::CastFunction::ExecInput &input) {
 	});
 }
 
-static void CastNsToDate(cxx::CastFunction::ExecInput &input) {
+static void CastNsToDate(cxx::ScalarFunction::ExecInput &input) {
 	auto &info = input.GetBindData<ICUDateFunc::BindData>();
 	CalendarPtr calendar(info.calendar->Copy());
 	ExecuteCast<timestamp_tz_ns_t, date_t>(input, [&](timestamp_tz_ns_t value, date_t &result, string &error) {
@@ -59,7 +59,7 @@ static void CastNsToDate(cxx::CastFunction::ExecInput &input) {
 	});
 }
 
-static void BindCastToDate(cxx::CastFunction::BindInput &input) {
+static void BindCastToDate(cxx::ScalarFunction::BindInput &input) {
 	ICUCasts::BindCastData(input, "TIMESTAMPTZ to DATE",
 	                       "Casting from TIMESTAMP WITH TIME ZONE to DATE without an explicit time zone "
 	                       "has been disabled  - use \"AT TIME ZONE ...\"");

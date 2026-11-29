@@ -12,10 +12,7 @@ bool ICUCasts::TimestampTZCastsDisabled(cxx::Context &context) {
 	return option && !option->value.IsNull() && option->value.Get<bool>();
 }
 
-void ICUCasts::BindCastData(cxx::CastFunction::BindInput &input, const char *what, const string &disabled_message) {
-	if (!input.HasContext()) {
-		throw InternalException("Missing context for %s cast.", what);
-	}
+void ICUCasts::BindCastData(cxx::ScalarFunction::BindInput &input, const char *what, const string &disabled_message) {
 	auto &context = input.GetContext();
 	if (!disabled_message.empty() && TimestampTZCastsDisabled(context)) {
 		throw BinderException(disabled_message);
@@ -23,28 +20,33 @@ void ICUCasts::BindCastData(cxx::CastFunction::BindInput &input, const char *wha
 	input.SetBindData<ICUDateFunc::BindData>(context);
 }
 
-void ICUCasts::InitCalendarCache(cxx::CastFunction::InitInput &input) {
+void ICUCasts::InitCalendarCache(cxx::ScalarFunction::InitInput &input) {
 	auto &info = input.GetBindData<ICUDateFunc::BindData>();
 	input.SetInitData<ICUDateFunc::CalendarCacheState>(*info.calendar);
 }
 
 void ICUCasts::Register(const ICURegistration &reg, const string &source, const string &target, bool implicit,
-                        cxx::CastFunction::BindCallback bind, cxx::CastFunction::ExecCallback exec,
-                        cxx::CastFunction::InitCallback init) {
+                        cxx::ScalarFunction::BindCallback bind, cxx::ScalarFunction::ExecCallback exec,
+                        cxx::ScalarFunction::InitCallback init) {
 	auto source_type = reg.Type(source);
 	auto target_type = reg.Type(target);
-	auto cast = cxx::CastFunction::Create(reg.factory);
-	cast.SetSourceType(source_type).SetTargetType(target_type);
-	if (implicit) {
-		cast.SetImplicitCastCost(cxx::CastFunction::GetImplicitCastCost(reg.factory, source_type, target_type));
-	}
-	// the result depends on the TimeZone and Calendar settings
-	cast.SetStability(cxx::FunctionStability::CONSISTENT_WITHIN_QUERY);
-	cast.SetBindCallback(bind).SetExecCallback(exec);
-	if (init) {
-		cast.SetInitCallback(init);
-	}
-	reg.extension.Register(cast);
+	auto make = [&](const string &name, bool is_try) {
+		auto function = cxx::ScalarFunction::Create(reg.factory);
+		function.SetName(name);
+		function.GetSignature().AddParameter("value", source_type).SetReturnType(target_type);
+		function.SetUserData<CastInfo>(CastInfo {is_try, target_type.ToText()});
+		// the result depends on the TimeZone and Calendar settings
+		function.SetStability(cxx::FunctionStability::CONSISTENT_WITHIN_QUERY);
+		function.SetBindCallback(bind).SetExecCallback(exec);
+		if (init) {
+			function.SetInitCallback(init);
+		}
+		return function;
+	};
+	auto cast = make("icu_cast", false);
+	auto try_cast = make("icu_try_cast", true);
+	const auto cost = implicit ? reg.factory.GetImplicitCastCost(source_type, target_type) : -1;
+	reg.extension.RegisterCast(cast, try_cast, cost);
 }
 
 //! The message of a failed conversion between two timestamp precisions, as the engine's casts write it
@@ -243,7 +245,7 @@ struct ICUFromNaiveTimestamp : public ICUDateFunc {
 	}
 
 	template <class SRC, class DST>
-	static void CastFromNaive(cxx::CastFunction::ExecInput &input) {
+	static void CastFromNaive(cxx::ScalarFunction::ExecInput &input) {
 		auto &info = input.GetBindData<BindData>();
 		CalendarPtr calendar(info.calendar->Copy());
 
@@ -259,14 +261,14 @@ struct ICUFromNaiveTimestamp : public ICUDateFunc {
 		});
 	}
 
-	static void BindCastFromNaive(cxx::CastFunction::BindInput &input) {
+	static void BindCastFromNaive(cxx::ScalarFunction::BindInput &input) {
 		ICUCasts::BindCastData(input, "TIMESTAMP to TIMESTAMPTZ",
 		                       "Casting from TIMESTAMP to TIMESTAMP WITH TIME ZONE without an explicit time zone "
 		                       "has been disabled  - use \"AT TIME ZONE ...\"");
 	}
 
 	static void AddCasts(const ICURegistration &reg) {
-		auto add = [&](const string &source, const string &target, cxx::CastFunction::ExecCallback exec) {
+		auto add = [&](const string &source, const string &target, cxx::ScalarFunction::ExecCallback exec) {
 			ICUCasts::Register(reg, source, target, true, BindCastFromNaive, exec);
 		};
 		add("TIMESTAMP", "TIMESTAMPTZ", CastFromNaive<timestamp_t, timestamp_tz_t>);
@@ -373,7 +375,7 @@ struct ICUToNaiveTimestamp : public ICUDateFunc {
 	}
 
 	template <class SRC, class DST>
-	static void CastToNaive(cxx::CastFunction::ExecInput &input) {
+	static void CastToNaive(cxx::ScalarFunction::ExecInput &input) {
 		auto &info = input.GetBindData<BindData>();
 		CalendarPtr calendar(info.calendar->Copy());
 
@@ -406,15 +408,15 @@ struct ICUToNaiveTimestamp : public ICUDateFunc {
 		});
 	}
 
-	static void BindCastToNaive(cxx::CastFunction::BindInput &input) {
-		auto target = input.GetTargetType().ToText();
+	static void BindCastToNaive(cxx::ScalarFunction::BindInput &input) {
+		auto target = input.GetUserData<CastInfo>().target;
 		ICUCasts::BindCastData(input, ("TIMESTAMPTZ to " + target).c_str(),
 		                       "Casting from TIMESTAMP WITH TIME ZONE to " + target +
 		                           " without an explicit time zone has been disabled  - use \"AT TIME ZONE ...\"");
 	}
 
 	static void AddCasts(const ICURegistration &reg) {
-		auto add = [&](const string &source, const string &target, cxx::CastFunction::ExecCallback exec) {
+		auto add = [&](const string &source, const string &target, cxx::ScalarFunction::ExecCallback exec) {
 			ICUCasts::Register(reg, source, target, true, BindCastToNaive, exec);
 		};
 		add("TIMESTAMPTZ", "TIMESTAMP", CastToNaive<timestamp_tz_t, timestamp_t>);
@@ -519,7 +521,7 @@ bool ICUToTimeTZ::ToTimeTZ(Calendar *calendar, timestamp_tz_t instant, dtime_tz_
 	return true;
 }
 
-static void CastToTimeTZ(cxx::CastFunction::ExecInput &input) {
+static void CastToTimeTZ(cxx::ScalarFunction::ExecInput &input) {
 	auto &info = input.GetBindData<ICUDateFunc::BindData>();
 	CalendarPtr calendar(info.calendar->Copy());
 	ExecuteCast<timestamp_tz_t, dtime_tz_t>(input, [&](timestamp_tz_t value, dtime_tz_t &result, string &error) {
@@ -527,7 +529,7 @@ static void CastToTimeTZ(cxx::CastFunction::ExecInput &input) {
 	});
 }
 
-static void CastFromTime(cxx::CastFunction::ExecInput &input) {
+static void CastFromTime(cxx::ScalarFunction::ExecInput &input) {
 	auto &info = input.GetBindData<ICUDateFunc::BindData>();
 	CalendarPtr calendar(info.calendar->Copy());
 
@@ -549,11 +551,11 @@ static void CastFromTime(cxx::CastFunction::ExecInput &input) {
 	});
 }
 
-static void BindCastToTimeTZ(cxx::CastFunction::BindInput &input) {
+static void BindCastToTimeTZ(cxx::ScalarFunction::BindInput &input) {
 	ICUCasts::BindCastData(input, "TIMESTAMPTZ to TIMETZ");
 }
 
-static void BindCastFromTime(cxx::CastFunction::BindInput &input) {
+static void BindCastFromTime(cxx::ScalarFunction::BindInput &input) {
 	ICUCasts::BindCastData(input, "TIME to TIMETZ");
 }
 

@@ -66,16 +66,10 @@ struct CallCounter {
 
 std::atomic<int64_t> init_calls {0};
 std::atomic<int64_t> bind_calls {0};
-std::atomic<bool> bound_without_context {false};
 
-void PrefixCastBind(CastFunction::BindInput &input) {
+void PrefixCastBind(ScalarFunction::BindInput &input) {
 	bind_calls++;
-	if (!input.HasContext()) {
-		bound_without_context = true;
-		input.SetBindData<PrefixBind>(PrefixBind {"?"});
-		return;
-	}
-	REQUIRE_NOTHROW(input.GetSourceType());
+	REQUIRE_NOTHROW(input.GetArgType(0));
 	auto prefix = input.GetContext().GetConfig().GetOption("cast_prefix").value;
 	if (prefix.IsNull()) {
 		throw InvalidInputException("cast_prefix is not set");
@@ -83,16 +77,16 @@ void PrefixCastBind(CastFunction::BindInput &input) {
 	input.SetBindData<PrefixBind>(PrefixBind {std::string(prefix.Get<varchar_t>().view())});
 }
 
-void PrefixCastInit(CastFunction::InitInput &input) {
+void PrefixCastInit(ScalarFunction::InitInput &input) {
 	init_calls++;
 	input.SetInitData<CallCounter>();
 }
 
-void PrefixCastExec(CastFunction::ExecInput &input) {
+void PrefixCastExec(ScalarFunction::ExecInput &input) {
 	auto &bind = input.GetBindData<PrefixBind>();
 	auto &counter = input.GetInitData<CallCounter>();
-	auto in = input.GetInput().GetView();
-	auto out = input.GetOutput();
+	auto in = input.GetArg(0).GetView();
+	auto out = input.GetResult();
 	for (idx_t i = 0; i < input.GetRowCount(); i++) {
 		counter.rows++;
 		out.AssignString(i, bind.prefix + std::to_string(in.Data<int32_t>()[in.SelAt(i)]));
@@ -109,14 +103,21 @@ void RegisterPrefixCast(Connection &conn) {
 	option.SetName("cast_prefix").SetType(factory.ParseType("VARCHAR"));
 	conn.Register(option);
 
-	auto cast = CastFunction::Create(factory);
-	cast.SetSourceType(factory.ParseType("PREFIXED"))
-	    .SetTargetType(factory.ParseType("VARCHAR"))
-	    .SetBindCallback(PrefixCastBind)
-	    .SetInitCallback(PrefixCastInit)
-	    .SetExecCallback(PrefixCastExec)
-	    .SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY);
-	conn.Register(cast);
+	auto make = [&](const char *name) {
+		auto function = ScalarFunction::Create(factory);
+		function.SetName(name)
+		    .SetBindCallback(PrefixCastBind)
+		    .SetInitCallback(PrefixCastInit)
+		    .SetExecCallback(PrefixCastExec)
+		    .SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY);
+		function.GetSignature()
+		    .AddParameter("value", factory.ParseType("PREFIXED"))
+		    .SetReturnType(factory.ParseType("VARCHAR"));
+		return function;
+	};
+	auto cast = make("prefixed_to_varchar");
+	auto try_cast = make("try_prefixed_to_varchar");
+	conn.RegisterCast(cast, try_cast);
 }
 
 //----------------------------------------------------------------------------------------------------------------------
@@ -242,18 +243,14 @@ TEST_CASE("Stable C++API: cast bind, init and stability", "[cpp_api]") {
 	REQUIRE_THROWS(conn.Execute("CREATE INDEX idx ON t ((i::VARCHAR))").Drain());
 }
 
-TEST_CASE("Stable C++API: cast property and implicit cast cost", "[cpp_api]") {
+TEST_CASE("Stable C++API: implicit cast cost", "[cpp_api]") {
 	auto db = Instance(":memory:");
 	auto conn = db.Connect();
 	auto &factory = conn.GetFactory();
 
-	auto cost = CastFunction::GetImplicitCastCost(factory, factory.ParseType("INTEGER"), factory.ParseType("BIGINT"));
+	auto cost = factory.GetImplicitCastCost(factory.ParseType("INTEGER"), factory.ParseType("BIGINT"));
 	REQUIRE(cost >= 0);
-	REQUIRE(CastFunction::GetImplicitCastCost(factory, factory.ParseType("VARCHAR"), factory.ParseType("INTEGER")) ==
-	        -1);
-
-	auto cast = CastFunction::Create(factory);
-	REQUIRE_THROWS_AS(cast.SetStability(FunctionStability::VOLATILE), Exception);
+	REQUIRE(factory.GetImplicitCastCost(factory.ParseType("VARCHAR"), factory.ParseType("INTEGER")) == -1);
 }
 
 TEST_CASE("Stable C++API: a scalar call replaces itself with another function", "[cpp_api]") {
