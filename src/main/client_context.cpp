@@ -1299,9 +1299,9 @@ void ClientContext::RunTransactionStatementInternal(const TransactionInfo &info)
 		if (transaction.IsAutoCommit()) {
 			throw TransactionException("cannot commit - no transaction is active");
 		}
-		transaction.Commit();
-		// The commit is irreversible, so ignore interrupts until the next query.
+		// Keep deferred cancellation suppressed until the committed statement has finished.
 		SuppressInterrupts();
+		transaction.Commit();
 		break;
 	case TransactionType::ROLLBACK: {
 		if (transaction.IsAutoCommit()) {
