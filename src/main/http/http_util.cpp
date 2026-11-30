@@ -237,7 +237,7 @@ void BaseRequest::InterruptCheck() const {
 		throw InterruptException("HTTP request deadline exceeded");
 	}
 	if (interrupt_context) {
-		interrupt_context->BlockingInterruptCheck();
+		interrupt_context->InterruptCheck();
 	}
 }
 GetRequestInfo::~GetRequestInfo() = default;

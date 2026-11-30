@@ -17,7 +17,7 @@ void ThreadUtil::SleepMs(idx_t sleep_ms, optional_ptr<Context> context) {
 
 	while (true) {
 		if (client_context) {
-			client_context->BlockingInterruptCheck();
+			client_context->InterruptCheck();
 		}
 		auto elapsed_ms = static_cast<idx_t>(start_time.ElapsedMillis());
 		if (elapsed_ms >= sleep_ms) {
