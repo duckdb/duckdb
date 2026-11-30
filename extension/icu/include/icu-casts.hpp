@@ -55,8 +55,8 @@ public:
 	idx_t Count() const {
 		return count;
 	}
-	//! Converts one row with `convert`, which writes it. An exception fails the row in the TRY_CAST function, which
-	//! must write every row of the batch, and aborts the batch otherwise.
+	//! Converts one row with `convert`, which writes it. A value that does not convert fails the row in the TRY_CAST
+	//! function, which must write every row of the batch; any other error, such as running out of memory, aborts it.
 	template <class CONVERT>
 	void Convert(idx_t row, CONVERT &&convert) {
 		if (!is_try) {
@@ -65,7 +65,11 @@ public:
 		}
 		try {
 			convert();
-		} catch (std::exception &ex) {
+		} catch (cxx::ConversionException &ex) {
+			Fail(row, ex.what());
+		} catch (cxx::OutOfRangeException &ex) {
+			Fail(row, ex.what());
+		} catch (cxx::InvalidInputException &ex) {
 			Fail(row, ex.what());
 		}
 	}
