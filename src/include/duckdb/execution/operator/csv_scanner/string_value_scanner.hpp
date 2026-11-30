@@ -297,6 +297,8 @@ public:
 	//! Moves the start of the current line behind an empty line
 	void StartLineAfterEmptyLine();
 	inline bool AddRowInternal();
+	//! Finishes the row that ends at line_end: handles its errors, pads missing columns and stores its position
+	bool AddRowInternal(LinePosition line_end);
 	//! The bookkeeping of a value that is not projected
 	inline void SkipValueInternal();
 	//! Moves last_position past the newline that ends the row at buffer_pos

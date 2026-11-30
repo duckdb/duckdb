@@ -858,9 +858,13 @@ void StringValueResult::StoreLinePosition() {
 
 bool StringValueResult::AddRowInternal() {
 	LinePosition current_line_start = {iterator.pos.buffer_idx, iterator.pos.buffer_pos, buffer_size};
-	idx_t current_line_size = current_line_start - current_line_position.end;
+	return AddRowInternal(current_line_start);
+}
+
+bool StringValueResult::AddRowInternal(LinePosition line_end) {
+	idx_t current_line_size = line_end - current_line_position.end;
 	current_line_position.begin = current_line_position.end;
-	current_line_position.end = current_line_start;
+	current_line_position.end = line_end;
 	if (current_line_size > state_machine.options.maximum_line_size.GetValue()) {
 		current_errors.Insert(MAXIMUM_LINE_SIZE, 1, chunk_col_id, last_position, current_line_size);
 	}
@@ -1732,18 +1736,15 @@ StringValueScanner::MoveBufferResult StringValueScanner::TryMoveToNextBuffer() {
 	// This means we reached the end of the file, we must add a last line if there is any to be added
 	if (states.EmptyLine() || states.NewRow() || result.added_last_line || states.IsCurrentNewRow() ||
 	    states.IsNotSet()) {
-		if (result.cur_col_id == result.number_of_columns && !result.IsStateCurrent(CSVState::INVALID)) {
-			// the last value was already added: this row ends at the end of the file
-			LinePosition line_end = {iterator.pos.buffer_idx, previous_buffer_handle->actual_size, result.buffer_size};
-			result.current_line_position.begin = result.current_line_position.end;
-			result.current_line_position.end = line_end;
-			// handle the errors recorded for the row before counting it, as AddRowInternal does
-			const auto chunk_col_id_before = result.chunk_col_id;
-			if (result.current_errors.HandleErrors(result)) {
-				result.InvalidateUnwrittenColumns(chunk_col_id_before);
-			}
-			result.line_positions_per_row[static_cast<idx_t>(result.number_of_rows)] = result.current_line_position;
-			result.number_of_rows++;
+		if (result.cur_col_id > 0 && !states.IsCurrentNewRow() && !result.IsStateCurrent(CSVState::INVALID)) {
+			// the last value was already added: finish the row that ends at the end of the file, padding or
+			// erroring its missing columns and handling the errors recorded for it, as a newline would.
+			// a newline state means the row was already finished: trailing empty lines leave a value that
+			// does not start a row and must not be finished
+			const LinePosition line_end = {iterator.pos.buffer_idx, previous_buffer_handle->actual_size,
+			                               result.buffer_size};
+			result.AddRowInternal(line_end);
+			lines_read++;
 		}
 		result.cur_col_id = 0;
 		result.chunk_col_id = 0;
