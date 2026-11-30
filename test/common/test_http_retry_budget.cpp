@@ -47,8 +47,43 @@ TEST_CASE("HTTP request deadlines do not need a client context", "[http][intraqu
 		                     std::exception, ExceptionMatches(ExceptionType::INTERRUPT, Catch::Matchers::Contains("")));
 		CHECK(attempts == 1);
 		CHECK(TimePoint::GetTickMs() - start < 1500);
+		CHECK(http.GetRetryQuota(request.proto_host_port)->Available() == HTTPRetryQuota::INITIAL_CAPACITY);
 	}
 #endif
+}
+
+TEST_CASE("HTTP POST transport errors preserve caller cancellation", "[http]") {
+	bool deadline = false;
+	SECTION("interrupt") {
+	}
+	SECTION("independent deadline") {
+		deadline = true;
+	}
+	for (const bool try_request : {false, true}) {
+		DuckDB db(nullptr);
+		Connection con(db);
+		HTTPUtil http;
+		HTTPParams params(http);
+		PostRequestInfo request("http://example.com/", HTTPHeaders(), params, nullptr, 0);
+		request.interrupt_context = con.context.get();
+		request.try_request = try_request;
+		idx_t attempts = 0;
+		CHECK_THROWS_MATCHES(HTTPUtil::RunRequestWithRetry(
+		                         [&]() {
+			                         attempts++;
+			                         if (deadline) {
+				                         request.deadline = 0;
+			                         } else {
+				                         con.Interrupt();
+			                         }
+			                         auto response = make_uniq<HTTPResponse>(HTTPStatusCode::INVALID);
+			                         response->request_error = "Timeout";
+			                         return response;
+		                         },
+		                         request, {}),
+		                     std::exception, ExceptionMatches(ExceptionType::INTERRUPT, Catch::Matchers::Contains("")));
+		CHECK(attempts == 1);
+	}
 }
 
 TEST_CASE("HTTP requests check their caller before sending", "[http]") {

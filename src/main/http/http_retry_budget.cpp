@@ -353,6 +353,25 @@ bool HTTPRetryBudget::ConsumeAndWait(const HTTPRetryDecision &decision, optional
 		ForgetLastRetry();
 		return false;
 	}
+#ifndef DUCKDB_NO_THREADS
+	uint64_t floor_ms = 0;
+	if (throttled && !decision.retry_after.empty()) {
+		TryParseRetryAfterMs(decision.retry_after, floor_ms);
+	}
+	// Throttled retries back off from at least http_retry_throttled_wait_ms.
+	const auto wait_ms = throttled ? MaxValue<uint64_t>(retry_wait_ms, retry_throttled_wait_ms) : retry_wait_ms;
+	RandomEngine random;
+	const auto sleep_ms =
+	    BackoffMs(wait_ms, retry_backoff, retries_used + 1, floor_ms, random.NextRandomInteger64(), throttled);
+	if (request && request->deadline.IsValid()) {
+		const auto now = NumericCast<idx_t>(TimePoint::GetTickMs());
+		const auto deadline = request->deadline.GetIndex();
+		if (deadline <= now || sleep_ms >= deadline - now) {
+			// This retry cannot be sent before the deadline, so do not consume shared host quota for it.
+			throw InterruptException("HTTP request deadline exceeded");
+		}
+	}
+#endif
 	const auto cost = decision.type == HTTPRetryDecision::Type::TRANSIENT ? HTTPRetryQuota::TRANSIENT_RETRY_COST
 	                                                                      : HTTPRetryQuota::RETRY_COST;
 	auto charged = cost;
@@ -378,19 +397,6 @@ bool HTTPRetryBudget::ConsumeAndWait(const HTTPRetryDecision &decision, optional
 		throttled_retries++;
 	}
 #ifndef DUCKDB_NO_THREADS
-	uint64_t floor_ms = 0;
-	if (throttled && !decision.retry_after.empty()) {
-		TryParseRetryAfterMs(decision.retry_after, floor_ms);
-	}
-	// Throttled retries back off from at least http_retry_throttled_wait_ms.
-	const auto wait_ms = throttled ? MaxValue<uint64_t>(retry_wait_ms, retry_throttled_wait_ms) : retry_wait_ms;
-	RandomEngine random;
-	auto sleep_ms = BackoffMs(wait_ms, retry_backoff, retries_used, floor_ms, random.NextRandomInteger64(), throttled);
-	if (request && request->deadline.IsValid()) {
-		const auto now = NumericCast<idx_t>(TimePoint::GetTickMs());
-		const auto deadline = request->deadline.GetIndex();
-		sleep_ms = MinValue<uint64_t>(sleep_ms, deadline > now ? deadline - now : 0);
-	}
 	if (sleep_ms > 0) {
 		auto context = request ? request->interrupt_context : nullptr;
 		if (!context) {

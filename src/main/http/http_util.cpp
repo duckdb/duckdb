@@ -513,6 +513,11 @@ HTTPUtil::RunRequestWithRetry(const std::function<unique_ptr<HTTPResponse>(void)
 			    }
 		    }
 
+		    auto transport_response = response ? response.get() : caught_response.get();
+		    if (!transport_response || transport_response->HasRequestError()) {
+			    // Preserve caller cancellation even when a failed request cannot be replayed.
+			    request.InterruptCheck();
+		    }
 		    if (response) {
 			    should_retry = params.http_util.ShouldRetry(request, *response);
 		    } else if (caught_response) {
