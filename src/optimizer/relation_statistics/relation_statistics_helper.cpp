@@ -456,7 +456,13 @@ RelationStatisticsHelper::EstimateTupleDomainRestriction(LogicalComparisonJoin &
 
 static bool TryMapProjectionGroups(LogicalOperator &op, vector<idx_t> &groups) {
 	auto child_bindings = op.children[0]->GetColumnBindings();
+	column_binding_map_t<idx_t> child_indexes;
+	child_indexes.reserve(child_bindings.size());
+	for (idx_t i = 0; i < child_bindings.size(); i++) {
+		child_indexes.emplace(child_bindings[i], i);
+	}
 	vector<idx_t> mapped;
+	mapped.reserve(groups.size());
 	for (auto index : groups) {
 		if (index >= op.expressions.size()) {
 			return false;
@@ -465,12 +471,12 @@ static bool TryMapProjectionGroups(LogicalOperator &op, vector<idx_t> &groups) {
 		if (expr.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
 			return false;
 		}
-		auto binding = expr.Cast<BoundColumnRefExpression>().Binding();
-		auto match = std::find(child_bindings.begin(), child_bindings.end(), binding);
-		if (match == child_bindings.end()) {
+		auto &column = expr.Cast<BoundColumnRefExpression>();
+		auto match = child_indexes.find(column.Binding());
+		if (column.Depth() != 0 || match == child_indexes.end()) {
 			return false;
 		}
-		mapped.push_back(idx_t(match - child_bindings.begin()));
+		mapped.push_back(match->second);
 	}
 	groups = std::move(mapped);
 	return true;
@@ -572,6 +578,71 @@ CardinalityValue RelationStatisticsHelper::EstimateGroupCardinality(LogicalOpera
 	return estimate;
 }
 
+static void DeduplicateGroupingAliases(LogicalOperator &input, const RelationStats &input_stats, vector<idx_t> &groups,
+                                       RelationStatsExtractor &extractor) {
+	if (groups.size() < 2) {
+		return;
+	}
+	// Follow all grouping columns together, retaining their domains from the filtered input.
+	auto mapped = groups;
+	optional_ptr<LogicalOperator> current = input;
+	unordered_map<TableIndex, reference<LogicalOperator>> local_definitions;
+	static constexpr idx_t MAX_VISITED_OPERATORS = 1024;
+	for (idx_t visited = 0; visited < MAX_VISITED_OPERATORS; visited++) {
+		auto &op = *current;
+		if (op.type == LogicalOperatorType::LOGICAL_PROJECTION && op.children.size() == 1 &&
+		    TryMapProjectionGroups(op, mapped)) {
+			current = *op.children[0];
+			continue;
+		}
+		if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
+			auto &ref = op.Cast<LogicalCTERef>();
+			auto local = local_definitions.find(ref.cte_index);
+			auto definition = local == local_definitions.end() ? extractor.GetCTEDefinition(ref) : local->second.get();
+			if (definition && definition->GetColumnBindings().size() == ref.chunk_types.size()) {
+				current = definition;
+				continue;
+			}
+		}
+		if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE && op.children.size() == 2) {
+			local_definitions.emplace(op.Cast<LogicalMaterializedCTE>().table_index, *op.children[0]);
+			current = *op.children[1];
+			continue;
+		}
+		if (op.type == LogicalOperatorType::LOGICAL_FILTER && op.children.size() == 1) {
+			auto &filter = op.Cast<LogicalFilter>();
+			if (!filter.projection_map.empty()) {
+				for (auto &index : mapped) {
+					index = filter.projection_map[index];
+				}
+			}
+			current = *op.children[0];
+			continue;
+		}
+		break;
+	}
+	vector<idx_t> distinct_groups;
+	distinct_groups.reserve(groups.size());
+	unordered_map<idx_t, idx_t> factors;
+	factors.reserve(groups.size());
+	auto domain = [&](idx_t index) {
+		auto count = input_stats.columns[index].current_domain.distinct_count;
+		return count.IsZero() ? CardinalityValue(1) : count;
+	};
+	for (idx_t i = 0; i < mapped.size(); i++) {
+		auto entry = factors.emplace(mapped[i], distinct_groups.size());
+		if (entry.second) {
+			distinct_groups.push_back(groups[i]);
+		} else {
+			auto &existing = distinct_groups[entry.first->second];
+			if (domain(existing) > domain(groups[i])) {
+				existing = groups[i];
+			}
+		}
+	}
+	groups = std::move(distinct_groups);
+}
+
 static optional_ptr<const RelationColumnStats> GetSelectedValueStats(const Expression &expression,
                                                                      const RelationColumnStatsLookup &child_columns) {
 	if (expression.GetExpressionClass() != ExpressionClass::BOUND_AGGREGATE) {
@@ -653,6 +724,7 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
 		for (auto &group : aggregate.groups) {
 			groups.push_back(child_stats.FindColumn(group->Cast<BoundColumnRefExpression>().Binding()).GetIndex());
 		}
+		DeduplicateGroupingAliases(*aggregate.children[0], child_stats, groups, extractor);
 		result.cardinality = RelationStatisticsHelper::EstimateGroupCardinality(*aggregate.children[0], child_stats,
 		                                                                        std::move(groups), extractor);
 	} else {
