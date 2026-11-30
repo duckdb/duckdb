@@ -87,7 +87,8 @@ ANALYZE current_domain_union_left;
 statement ok
 ANALYZE current_domain_union_right;
 
-# Set-operation domains combine by ordinal instead of depending on the first child.
+# Set-operation domains combine by ordinal. Unknown arm overlap uses the largest
+# arm domain, without establishing that the inputs are disjoint.
 query II
 EXPLAIN SELECT k, count(*)
 FROM (
@@ -97,7 +98,7 @@ FROM (
 ) unioned
 GROUP BY k;
 ----
-physical_plan	<REGEX>:(?s).*PERFECT_HASH_GROUP_BY[^~]*~20 rows.*
+physical_plan	<REGEX>:(?s).*PERFECT_HASH_GROUP_BY[^~]*~10 rows.*
 
 # Volatile zero-argument expressions are not constant singleton domains.
 statement ok
