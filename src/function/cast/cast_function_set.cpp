@@ -183,6 +183,10 @@ struct MapCastNode {
 	//! Per-cast info, visible as input.info while bind_function runs
 	shared_ptr<BindCastInfo> bind_info;
 	int64_t implicit_cast_cost;
+	//! Extension that registered the cast through its loader, else empty
+	string extension_name;
+	//! True for casts DuckDB itself registers
+	bool internal = false;
 };
 
 template <class MAP>
@@ -295,9 +299,33 @@ public:
 		casts[source.id()][source][target.id()].insert(make_pair(target, std::move(node)));
 	}
 
+	vector<RegisteredCastInfo> ListEntries() const {
+		vector<RegisteredCastInfo> result;
+		for (auto &source_id : casts) {
+			for (auto &source_type : source_id.second) {
+				for (auto &target_id : source_type.second) {
+					for (auto &target_type : target_id.second) {
+						auto &node = target_type.second;
+						result.push_back(RegisteredCastInfo {source_type.first, target_type.first,
+						                                     node.implicit_cast_cost, node.bind_function != nullptr,
+						                                     node.extension_name, node.internal});
+					}
+				}
+			}
+		}
+		return result;
+	}
+
 private:
 	type_id_map_t<type_map_t<type_id_map_t<type_map_t<MapCastNode>>>> casts;
 };
+
+vector<RegisteredCastInfo> CastFunctionSet::GetRegisteredCasts() const {
+	if (!map_info) {
+		return vector<RegisteredCastInfo>();
+	}
+	return map_info->ListEntries();
+}
 
 bool CastFunctionSet::HasRegisteredCast(const LogicalType &source, const LogicalType &target) const {
 	return map_info && map_info->GetEntry(source, target);
@@ -387,28 +415,34 @@ static BoundCastInfo MapCastFunction(BindCastInput &input, const LogicalType &so
 }
 
 void CastFunctionSet::RegisterCastFunction(const LogicalType &source, const LogicalType &target, BoundCastInfo function,
-                                           int64_t implicit_cast_cost) {
-	RegisterCastFunction(source, target, MapCastNode(std::move(function), implicit_cast_cost));
+                                           int64_t implicit_cast_cost, const string &extension_name, bool internal) {
+	RegisterCastFunction(source, target, MapCastNode(std::move(function), implicit_cast_cost), extension_name,
+	                     internal);
 }
 
 void CastFunctionSet::RegisterCastFunction(const LogicalType &source, const LogicalType &target,
-                                           bind_cast_function_t bind_function, int64_t implicit_cast_cost) {
-	RegisterCastFunction(source, target, MapCastNode(bind_function, implicit_cast_cost));
+                                           bind_cast_function_t bind_function, int64_t implicit_cast_cost,
+                                           const string &extension_name, bool internal) {
+	RegisterCastFunction(source, target, MapCastNode(bind_function, implicit_cast_cost), extension_name, internal);
 }
 
 void CastFunctionSet::RegisterCastFunction(const LogicalType &source, const LogicalType &target,
                                            bind_cast_function_t bind_function, shared_ptr<BindCastInfo> bind_info,
-                                           int64_t implicit_cast_cost) {
-	RegisterCastFunction(source, target, MapCastNode(bind_function, std::move(bind_info), implicit_cast_cost));
+                                           int64_t implicit_cast_cost, const string &extension_name, bool internal) {
+	RegisterCastFunction(source, target, MapCastNode(bind_function, std::move(bind_info), implicit_cast_cost),
+	                     extension_name, internal);
 }
 
-void CastFunctionSet::RegisterCastFunction(const LogicalType &source, const LogicalType &target, MapCastNode node) {
+void CastFunctionSet::RegisterCastFunction(const LogicalType &source, const LogicalType &target, MapCastNode node,
+                                           const string &extension_name, bool internal) {
 	if (!map_info) {
 		// create the cast map and the cast map function
 		auto info = make_uniq<MapCastInfo>();
 		map_info = info.get();
 		registered_bind_functions.emplace_back(MapCastFunction, std::move(info));
 	}
+	node.extension_name = extension_name;
+	node.internal = internal;
 	map_info->AddEntry(source, target, std::move(node));
 }
 

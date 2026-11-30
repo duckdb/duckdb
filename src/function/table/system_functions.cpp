@@ -20,6 +20,7 @@ void BuiltinFunctions::RegisterSQLiteFunctions() {
 
 	DuckDBConnectionCountFun::RegisterFunction(*this);
 	DuckDBApproxDatabaseCountFun::RegisterFunction(*this);
+	DuckDBCastsFun::RegisterFunction(*this);
 	DuckDBColumnsFun::RegisterFunction(*this);
 	DuckDBConstraintsFun::RegisterFunction(*this);
 	DuckDBCoordinateSystemsFun::RegisterFunction(*this);

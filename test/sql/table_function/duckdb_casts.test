@@ -1,0 +1,34 @@
+# name: test/sql/table_function/duckdb_casts.test
+# description: duckdb_casts() lists the registered cast functions and the extension that registered each one
+# group: [table_function]
+
+# the built-in default casts are not listed; only registered casts are, and each one carries its extension
+query I
+SELECT count(*) FROM duckdb_casts() WHERE extension_name IS NULL OR internal
+----
+0
+
+# the LOAD below is by path, which a forced database reload does not replay
+require skip_reload
+
+require allow_unsigned_extensions
+
+require notmingw
+
+statement ok
+LOAD '{BUILD_DIRECTORY}/test/extension/loadable_extension_demo.duckdb_extension';
+
+# the demo extension registers three casts into its BOUNDED / MINMAX types through its loader
+query IIIIII
+SELECT source_type, target_type, implicit_cost, has_bind_function, internal, extension_name
+FROM duckdb_casts()
+WHERE extension_name = 'loadable_extension_demo'
+ORDER BY source_type, target_type
+----
+BOUNDED	BOUNDED(255)	0	false	false	loadable_extension_demo
+INTEGER	BOUNDED	0	false	false	loadable_extension_demo
+INTEGER	MINMAX	0	false	false	loadable_extension_demo
+
+# the listed cast is the one the binder resolves
+statement ok
+SELECT 42::INTEGER::BOUNDED(100);
