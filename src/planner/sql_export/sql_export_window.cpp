@@ -78,7 +78,10 @@ static optional_ptr<const Expression> RangeOffset(const BoundWindowExpression &e
 	// the function binder folded the cast of a constant
 	auto &fitted = offset.Cast<BoundConstantExpression>().GetValue();
 	auto value = fitted.DefaultTryCastAs(offset_type);
-	auto refitted = value ? value->DefaultTryCastAs(origin->offset_type) : optional<Value>();
+	if (!value) {
+		return nullptr;
+	}
+	auto refitted = value->DefaultTryCastAs(origin->offset_type);
 	if (!refitted || !Value::NotDistinctFrom(*refitted, fitted)) {
 		// the type the call was bound with does not hold the constant the call has now
 		return nullptr;
