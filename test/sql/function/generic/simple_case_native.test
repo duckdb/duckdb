@@ -53,3 +53,23 @@ FROM (VALUES ('bad'), ('2')) t(i)
 ----
 NULL
 20
+
+statement ok
+CREATE SEQUENCE a START 1
+
+statement ok
+CREATE SEQUENCE b START 2
+
+# Identical predicates must read the operand of their own CASE.
+query II
+SELECT CASE nextval('a') WHEN 1 THEN 10 WHEN 2 THEN 20 ELSE 30 END,
+       CASE nextval('b') WHEN 1 THEN 10 WHEN 2 THEN 20 ELSE 30 END
+FROM range(2)
+----
+10	20
+20	30
+
+query II
+SELECT currval('a'), currval('b')
+----
+2	3

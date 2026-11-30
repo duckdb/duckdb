@@ -1,7 +1,24 @@
+#include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/expression/bound_case_expression.hpp"
 #include "duckdb/parser/expression/case_expression.hpp"
 
 namespace duckdb {
+
+bool BoundCaseOperandExpression::HasFreeReference(const Expression &expr) {
+	if (expr.GetExpressionClass() == TYPE) {
+		return true;
+	}
+	if (expr.GetExpressionClass() == ExpressionClass::BOUND_CASE) {
+		auto &operand = expr.Cast<BoundCaseExpression>().Operand();
+		if (operand) {
+			return HasFreeReference(*operand);
+		}
+	}
+	bool found = false;
+	ExpressionIterator::EnumerateChildren(expr,
+	                                      [&](const Expression &child) { found = found || HasFreeReference(child); });
+	return found;
+}
 
 BoundCaseExpression::BoundCaseExpression(LogicalType type)
     : Expression(ExpressionType::CASE_EXPR, ExpressionClass::BOUND_CASE, std::move(type)) {

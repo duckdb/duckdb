@@ -12,10 +12,14 @@
 
 namespace duckdb {
 
-//! A reference to the operand of the enclosing simple CASE, used inside its WHEN comparisons.
+//! Reads the innermost active CASE operand. Its value is scoped to that CASE's body:
+//! optimizers moving a subtree out of the body must keep any free operand references in scope.
+//! A nested CASE evaluates its own operand in the enclosing scope before entering its body.
 class BoundCaseOperandExpression : public Expression {
 public:
 	static constexpr const ExpressionClass TYPE = ExpressionClass::BOUND_CASE_OPERAND;
+
+	static bool HasFreeReference(const Expression &expr);
 
 	explicit BoundCaseOperandExpression(LogicalType type)
 	    : Expression(ExpressionType::CASE_OPERAND, TYPE, std::move(type)) {

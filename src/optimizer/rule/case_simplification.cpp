@@ -13,6 +13,7 @@ static void SubstituteOperand(unique_ptr<Expression> &expr, const Expression &va
 		return;
 	}
 	if (expr->GetExpressionClass() == ExpressionClass::BOUND_CASE && expr->Cast<BoundCaseExpression>().Operand()) {
+		SubstituteOperand(expr->Cast<BoundCaseExpression>().OperandMutable(), value);
 		return;
 	}
 	ExpressionIterator::EnumerateChildren(*expr,
