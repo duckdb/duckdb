@@ -22,12 +22,6 @@ namespace {
 // Constants used in buffer pool memory limit setting.
 constexpr const char *EXCEPTION_POSTSCRIPT = "exception postscript";
 
-idx_t PageMemoryUsage(BufferManager &manager, idx_t size) {
-	const auto before = manager.GetUsedMemory();
-	auto pin = manager.Allocate(MemoryTag::EXTENSION, size, true);
-	return manager.GetUsedMemory() - before;
-}
-
 struct NonEvictableObject : public ObjectCacheEntry {
 	int value;
 	explicit NonEvictableObject(int value_p) : value(value_p) {
@@ -71,11 +65,11 @@ TEST_CASE("Test buffer pool eviction: pages before object cache", "[storage][buf
 	const idx_t initial_memory = buffer_pool.GetUsedMemory();
 
 	// Set a memory limit that will force eviction
-	constexpr idx_t page_size = 1024 * 1024; // 1MiB per page
-	constexpr idx_t obj_size = 1024 * 1024;  // 1MiB per object cache entry
+	constexpr idx_t page_size = 1024 * 1024 - Storage::DEFAULT_BLOCK_HEADER_SIZE; // 1 MiB including the header
+	constexpr idx_t obj_size = 1024 * 1024;                                       // 1MiB per object cache entry
 	constexpr idx_t num_pages = 5;
 	constexpr idx_t num_objects = 3;
-	const idx_t actual_page_alloc_size = PageMemoryUsage(buffer_manager, page_size);
+	const idx_t actual_page_alloc_size = BufferManager::GetAllocSize(page_size + Storage::DEFAULT_BLOCK_HEADER_SIZE);
 
 	// Set limit to hold all objects and some pages, but not all pages with extra allocation
 	const idx_t memory_limit = (num_pages - 2) * actual_page_alloc_size + num_objects * obj_size;
@@ -120,11 +114,11 @@ TEST_CASE("Test buffer pool eviction: pinned pages can evict object cache", "[st
 	const idx_t initial_memory = buffer_pool.GetUsedMemory();
 
 	// Set a memory limit that will force eviction
-	constexpr idx_t page_size = 1024 * 1024; // 1MiB per page
-	constexpr idx_t obj_size = 1024 * 1024;  // 1MiB per object cache entry
+	constexpr idx_t page_size = 1024 * 1024 - Storage::DEFAULT_BLOCK_HEADER_SIZE; // 1 MiB including the header
+	constexpr idx_t obj_size = 1024 * 1024;                                       // 1MiB per object cache entry
 	constexpr idx_t num_objects = 5;
 	constexpr idx_t num_pages = 6;
-	const idx_t actual_page_alloc_size = PageMemoryUsage(buffer_manager, page_size);
+	const idx_t actual_page_alloc_size = BufferManager::GetAllocSize(page_size + Storage::DEFAULT_BLOCK_HEADER_SIZE);
 
 	// Set limit to hold all pages, some objects, and initial overhead
 	const idx_t after_eviction_memory = (num_objects - 2) * obj_size + num_pages * actual_page_alloc_size;
@@ -174,13 +168,13 @@ TEST_CASE("Test buffer pool eviction: non-evictable objects are kept", "[storage
 	const idx_t initial_memory = buffer_pool.GetUsedMemory();
 
 	// Set a memory limit that will force eviction
-	constexpr idx_t page_size = 1024 * 1024; // 1MiB per page
-	constexpr idx_t obj_size = 1024 * 1024;  // 1MiB per object cache entry
+	constexpr idx_t page_size = 1024 * 1024 - Storage::DEFAULT_BLOCK_HEADER_SIZE; // 1 MiB including the header
+	constexpr idx_t obj_size = 1024 * 1024;                                       // 1MiB per object cache entry
 	constexpr idx_t num_non_evictable_objects = 1;
 	constexpr idx_t num_evictable_objects = 4;
 	constexpr idx_t num_objects = num_non_evictable_objects + num_evictable_objects;
 	constexpr idx_t num_pages = 6;
-	const idx_t actual_page_alloc_size = PageMemoryUsage(buffer_manager, page_size);
+	const idx_t actual_page_alloc_size = BufferManager::GetAllocSize(page_size + Storage::DEFAULT_BLOCK_HEADER_SIZE);
 
 	// Set limit to hold all pages, some objects, and initial overhead
 	const idx_t after_eviction_memory = (num_evictable_objects - 2) * obj_size + num_pages * actual_page_alloc_size;
@@ -238,10 +232,10 @@ TEST_CASE("Test buffer pool eviction: failed to allocate space if every page and
 	const idx_t initial_memory = buffer_pool.GetUsedMemory();
 
 	// Set a memory limit that will force eviction
-	constexpr idx_t page_size = 1024 * 1024; // 1MiB per page
+	constexpr idx_t page_size = 1024 * 1024 - Storage::DEFAULT_BLOCK_HEADER_SIZE; // 1 MiB including the header
 	constexpr idx_t num_non_evictable_objects = 5;
 	constexpr idx_t num_pages = 6;
-	const idx_t actual_page_alloc_size = PageMemoryUsage(buffer_manager, page_size);
+	const idx_t actual_page_alloc_size = BufferManager::GetAllocSize(page_size + Storage::DEFAULT_BLOCK_HEADER_SIZE);
 
 	// Set limit to hold all pages
 	const idx_t total_memory_limit = initial_memory + num_pages * actual_page_alloc_size;
@@ -420,10 +414,10 @@ TEST_CASE("Test eviction queue: dead_nodes is incremented only for blocks with l
 	auto &buffer_pool = DatabaseInstance::GetDatabase(context).GetBufferPool();
 	const idx_t initial_memory = buffer_pool.GetUsedMemory();
 
-	constexpr idx_t buffer_size = 1024 * 1024; // 1 MiB
+	constexpr idx_t buffer_size = 1024 * 1024 - Storage::DEFAULT_BLOCK_HEADER_SIZE; // 1 MiB including the header
 	constexpr idx_t total_buffers = 6;
 	constexpr idx_t held_buffers = 2;
-	const idx_t actual_alloc_size = PageMemoryUsage(buffer_manager, buffer_size);
+	const idx_t actual_alloc_size = BufferManager::GetAllocSize(buffer_size + Storage::DEFAULT_BLOCK_HEADER_SIZE);
 
 	// Memory limit only large enough to hold `held_buffers` blocks at once, so subsequent
 	// allocations evict older destroyable blocks (their buffer becomes nullptr).
