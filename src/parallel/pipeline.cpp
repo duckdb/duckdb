@@ -406,6 +406,7 @@ void Pipeline::Reset() {
 
 void Pipeline::ResetForReschedule(bool reset_sink) {
 	NotifyProgressReset();
+	finished_operator = nullptr;
 	if (reset_sink) {
 		ResetSinkForReschedule();
 	}
