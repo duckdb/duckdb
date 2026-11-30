@@ -230,16 +230,29 @@ static auto CV2ScalarResolveTypes(ResolveScalarFunctionTypesInput &input) -> voi
 	}
 }
 
-//! Moves a bound replacement call into the call being bound
-static auto CV2ScalarTakeReplacement(BindScalarFunctionInput &input, unique_ptr<Expression> expression)
+//! Emits the bound replacement of a replaced call
+static auto CV2ScalarEmitReplacement(FunctionBindExpressionInput &input) -> unique_ptr<Expression> {
+	return input.bind_data->Cast<CV2ReplacementData>().expression->Copy();
+}
+
+//! Makes bind_expression emit the bound replacement in place of the call being bound
+static auto CV2ScalarUseReplacement(BindScalarFunctionInput &input, unique_ptr<Expression> expression)
     -> unique_ptr<FunctionData> {
-	if (expression->GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
-		throw InternalException("The replacement call of a scalar function did not bind to a function call");
+	// the call is as stable as the expression it is replaced with, which binding it already accounted for
+	auto stability = FunctionStability::CONSISTENT;
+	if (expression->IsVolatile()) {
+		stability = FunctionStability::VOLATILE;
+	} else if (expression->RequiresRebind()) {
+		stability = FunctionStability::CONSISTENT_WITHIN_QUERY;
 	}
-	auto &replacement = expression->Cast<BoundFunctionExpression>();
-	input.GetBoundFunction() = std::move(replacement.FunctionMutable());
-	input.GetArguments() = std::move(replacement.GetChildrenMutable());
-	return replacement.BindInfo() ? replacement.BindInfo()->Copy() : nullptr;
+	input.GetBoundFunction().SetStability(stability);
+	input.GetBoundFunction().SetBindExpressionCallback(CV2ScalarEmitReplacement);
+	return make_uniq<CV2ReplacementData>(std::move(expression));
+}
+
+//! The binder of the query the call is bound in, if any: a replacement that depends on the query rebinds it
+static auto QueryBinder(BindScalarFunctionInput &input) -> optional_ptr<Binder> {
+	return input.HasBinder() ? &input.GetBinder() : nullptr;
 }
 
 //! Binds the overload the function overrode to the arguments of the call
@@ -254,12 +267,8 @@ static auto CV2ScalarCallOverridden(BindScalarFunctionInput &input, const shared
 	}
 	CV2ReplacementDepthGuard depth_guard;
 	auto binder = input.NestedFunctionBinder();
-	return CV2ScalarTakeReplacement(input, binder.BindScalarFunction(overridden, std::move(children)));
-}
-
-//! Emits the bound replacement of a replaced call
-static auto CV2ScalarEmitReplacement(FunctionBindExpressionInput &input) -> unique_ptr<Expression> {
-	return input.bind_data->Cast<CV2ReplacementData>().expression->Copy();
+	auto expression = binder.BindScalarFunction(overridden, std::move(children), false, QueryBinder(input));
+	return CV2ScalarUseReplacement(input, std::move(expression));
 }
 
 //! Binds the replacement call, which bind_expression then emits in place of the call being bound
@@ -280,20 +289,11 @@ static auto CV2ScalarReplaceCall(BindScalarFunctionInput &input, const Identifie
 	auto &entry = catalog.GetEntry<ScalarFunctionCatalogEntry>(context, qualified_name);
 	auto binder = input.NestedFunctionBinder();
 	ErrorData error;
-	auto expression = binder.BindScalarFunction(entry, std::move(children), error);
+	auto expression = binder.BindScalarFunction(entry, std::move(children), error, false, QueryBinder(input));
 	if (!expression) {
 		error.Throw();
 	}
-	// the call is as stable as the expression it is replaced with, which binding it already accounted for
-	auto stability = FunctionStability::CONSISTENT;
-	if (expression->IsVolatile()) {
-		stability = FunctionStability::VOLATILE;
-	} else if (expression->RequiresRebind()) {
-		stability = FunctionStability::CONSISTENT_WITHIN_QUERY;
-	}
-	input.GetBoundFunction().SetStability(stability);
-	input.GetBoundFunction().SetBindExpressionCallback(CV2ScalarEmitReplacement);
-	return make_uniq<CV2ReplacementData>(std::move(expression));
+	return CV2ScalarUseReplacement(input, std::move(expression));
 }
 
 static auto CV2ScalarBind(BindScalarFunctionInput &input) -> unique_ptr<FunctionData> {
