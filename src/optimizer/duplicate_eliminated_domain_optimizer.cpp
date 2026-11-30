@@ -41,22 +41,26 @@ DuplicateEliminatedDomainOptimizer::DuplicateEliminatedDomainOptimizer(Optimizer
 }
 
 static bool HasImplicitBitstringAggregate(const LogicalOperator &op) {
-	bool found = false;
-	LogicalOperatorVisitor::EnumerateExpressions(op, [&](const unique_ptr<Expression> *expression) {
-		ExpressionIterator::VisitExpression<BoundAggregateExpression>(**expression, [&](const auto &aggregate) {
-			found |= aggregate.Function().GetName() == "bitstring_agg" && aggregate.Function().HasStatisticsCallback();
+	vector<reference<const LogicalOperator>> pending {op};
+	while (!pending.empty()) {
+		auto &current = pending.back().get();
+		pending.pop_back();
+		bool found = false;
+		LogicalOperatorVisitor::EnumerateExpressions(current, [&](const unique_ptr<Expression> *expression) {
+			ExpressionIterator::VisitExpression<BoundAggregateExpression>(**expression, [&](const auto &aggregate) {
+				found |=
+				    aggregate.Function().GetName() == "bitstring_agg" && aggregate.Function().HasStatisticsCallback();
+			});
+			ExpressionIterator::VisitExpression<BoundWindowExpression>(**expression, [&](const auto &window) {
+				auto &function = window.AggregateFunction();
+				found |= function && function->GetName() == "bitstring_agg" && function->HasStatisticsCallback();
+			});
 		});
-		ExpressionIterator::VisitExpression<BoundWindowExpression>(**expression, [&](const auto &window) {
-			auto &function = window.AggregateFunction();
-			found |= function && function->GetName() == "bitstring_agg" && function->HasStatisticsCallback();
-		});
-	});
-	if (found) {
-		return true;
-	}
-	for (auto &child : op.children) {
-		if (HasImplicitBitstringAggregate(*child)) {
+		if (found) {
 			return true;
+		}
+		for (auto child = current.children.rbegin(); child != current.children.rend(); ++child) {
+			pending.push_back(**child);
 		}
 	}
 	return false;
@@ -2030,29 +2034,67 @@ bool DuplicateEliminatedDomainOptimizer::TryOptimizeDomain(unique_ptr<LogicalOpe
 	return true;
 }
 
-void DuplicateEliminatedDomainOptimizer::VisitOperator(unique_ptr<LogicalOperator> &op) {
-	replacements = BindingReplacementGraph();
-	if (op->type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE) {
-		return;
+struct DomainTraversalFrame {
+	explicit DomainTraversalFrame(unique_ptr<LogicalOperator> &op_p) : op(op_p) {
 	}
+
+	reference<unique_ptr<LogicalOperator>> op;
+	idx_t child_index = 0;
+	vector<ColumnBinding> child_bindings;
 	BindingReplacementGraph child_replacements;
-	// Visit only original children; generated domain operators are never reconsidered.
-	for (idx_t child_index = 0; child_index < op->children.size(); child_index++) {
-		auto publish_owner = op->type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE && child_index == 1;
-		if (publish_owner) {
-			cte_scopes.push_back(op->Cast<LogicalMaterializedCTE>());
+};
+
+void DuplicateEliminatedDomainOptimizer::VisitOperator(unique_ptr<LogicalOperator> &op) {
+	vector<DomainTraversalFrame> pending;
+	pending.emplace_back(op);
+	while (!pending.empty()) {
+		auto &frame = pending.back();
+		auto &current = frame.op.get();
+		auto recursive = current->type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE;
+		if (!recursive && frame.child_index < current->children.size()) {
+			auto child_index = frame.child_index;
+			auto &child = current->children[child_index];
+			frame.child_bindings = child->GetColumnBindings();
+			auto projection_map = LogicalOperatorVisitor::GetProjectionMap(*current, child_index);
+			if (projection_map && projection_map->empty()) {
+				// Freeze implicit selections before a child rewrite can change its output layout.
+				for (idx_t index = 0; index < frame.child_bindings.size(); index++) {
+					projection_map->emplace_back(index);
+				}
+			}
+			if (current->type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE && child_index == 1) {
+				cte_scopes.push_back(current->Cast<LogicalMaterializedCTE>());
+			}
+			pending.emplace_back(child);
+			continue;
 		}
-		ColumnBindingRewrite::RewriteChild(op, child_index,
-		                                   [&](unique_ptr<LogicalOperator> &child, BindingReplacementGraph &bindings) {
-			                                   VisitOperator(child);
-			                                   bindings = std::move(replacements);
-			                                   child_replacements.Merge(bindings);
-		                                   });
-		if (publish_owner) {
+
+		replacements = std::move(frame.child_replacements);
+		if (!recursive) {
+			// Rewrite only after the original children; never revisit newly generated operators.
+			OptimizeOperator(current);
+		}
+		pending.pop_back();
+		if (pending.empty()) {
+			break;
+		}
+		auto &parent_frame = pending.back();
+		auto &parent = parent_frame.op.get();
+		auto child_index = parent_frame.child_index;
+		if (LogicalOperatorVisitor::GetProjectionMap(*parent, child_index) && parent_frame.child_bindings.empty() &&
+		    !parent->children[child_index]->GetColumnBindings().empty()) {
+			throw InternalException("Child rewrite cannot preserve an empty implicit projection");
+		}
+		parent_frame.child_replacements.Merge(replacements);
+		ColumnBindingRewrite::ApplyToChild(parent, child_index, std::move(parent_frame.child_bindings), replacements);
+		if (parent->type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE && child_index == 1) {
 			cte_scopes.pop_back();
 		}
+		parent_frame.child_index++;
 	}
-	replacements = std::move(child_replacements);
+}
+
+void DuplicateEliminatedDomainOptimizer::OptimizeOperator(unique_ptr<LogicalOperator> &op) {
 	if (op->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN && !TryPullUpOuterDomainJoin(op)) {
 		auto &join = op->Cast<LogicalComparisonJoin>();
 		bool safe_conditions = true;
