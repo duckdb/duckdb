@@ -40,7 +40,7 @@ TEST_CASE("HTTP request deadlines do not need a client context", "[http][intraqu
 		                         [&]() {
 			                         attempts++;
 			                         auto response = make_uniq<HTTPResponse>(HTTPStatusCode::ServiceUnavailable_503);
-			                         response->headers.Insert("Retry-After", "5");
+			                         response->headers.InsertIfAbsent("Retry-After", "5");
 			                         return response;
 		                         },
 		                         request, {}),
@@ -158,7 +158,7 @@ TEST_CASE("HTTP retry backoff observes cancellation and deadlines", "[http][intr
 				    }
 				    attempted.set_value();
 				    auto response = make_uniq<HTTPResponse>(HTTPStatusCode::ServiceUnavailable_503);
-				    response->headers.Insert("Retry-After", "5");
+				    response->headers.InsertIfAbsent("Retry-After", "5");
 				    return response;
 			    }
 			    return make_uniq<HTTPResponse>(HTTPStatusCode::OK_200);
