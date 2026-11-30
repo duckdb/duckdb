@@ -21,3 +21,15 @@ SELECT DISTINCT json_group_array(v) OVER (PARTITION BY g) FROM t ORDER BY 1;
 ----
 [10,20]
 [30]
+
+# The FILTER belongs to the outer table macro.
+statement ok
+CREATE MACRO with_json(p) AS TABLE
+    SELECT i, json_group_array(i) FILTER (WHERE i <> p) OVER () AS r FROM range(3) t(i);
+
+query IT
+SELECT i, to_json(list_sort(r::INTEGER[])) FROM with_json(1) ORDER BY i;
+----
+0	[0,2]
+1	[0,2]
+2	[0,2]

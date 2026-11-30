@@ -25,3 +25,32 @@ query II
 SELECT DISTINCT tinyint_min(x) OVER (), max_plus_one(x) OVER () FROM test;
 ----
 0	1000
+
+# Only aggregates in the macro definition are candidates for OVER.
+statement ok
+CREATE MACRO identity_macro(x) AS x;
+
+statement error
+SELECT identity_macro(max(i)) OVER () FROM range(4) t(i);
+----
+Window function macro bodies must contain exactly one aggregate function
+
+statement ok
+CREATE MACRO sum_plus(x, y) AS sum(x) + y;
+
+query I
+SELECT sum_plus(i, max(i)) OVER () FROM range(4) t(i) GROUP BY i ORDER BY i;
+----
+6
+7
+8
+9
+
+# A scalar dot call can wrap the windowed aggregate.
+statement ok
+CREATE MACRO greatest_max(x, y) AS y.greatest(max(x));
+
+query I
+SELECT DISTINCT greatest_max(i, 2) OVER () FROM range(4) t(i);
+----
+3
