@@ -452,6 +452,15 @@ void ColumnBindingRewrite::ApplyToChild(unique_ptr<LogicalOperator> &op, idx_t c
 	if (child_index >= op->children.size()) {
 		throw InternalException("Binding rewrite child index %llu out of range", child_index);
 	}
+	if (replacements.Empty()) {
+		if (op->HasProjectionMap()) {
+			auto projection_map = LogicalOperatorVisitor::GetProjectionMap(*op, child_index);
+			D_ASSERT(projection_map);
+			RemapProjectionMapStrict(*projection_map, old_child_bindings,
+			                         op->children[child_index]->GetColumnBindings());
+		}
+		return;
+	}
 	auto new_child_bindings = op->children[child_index]->GetColumnBindings();
 	auto boundary_replacements = ScopeToOutput(new_child_bindings, replacements);
 	column_binding_set_t new_bindings(new_child_bindings.begin(), new_child_bindings.end());
