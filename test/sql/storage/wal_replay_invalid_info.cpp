@@ -16,9 +16,9 @@ static void AppendWALEntry(FileSystem &fs, const string &path, MemoryStream &pay
 	auto handle = fs.OpenFile(path, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_APPEND);
 	uint64_t size = payload.GetPosition();
 	uint64_t checksum = Checksum(payload.GetData(), size);
-	handle->Write(QueryContext(), &size, sizeof(uint64_t));
-	handle->Write(QueryContext(), &checksum, sizeof(uint64_t));
-	handle->Write(QueryContext(), payload.GetData(), size);
+	handle->Write(TestServicesContext(), &size, sizeof(uint64_t));
+	handle->Write(TestServicesContext(), &checksum, sizeof(uint64_t));
+	handle->Write(TestServicesContext(), payload.GetData(), size);
 }
 
 //! Replay a WAL whose only new entry is written by the callback and followed by a flush, expecting the given error
@@ -28,7 +28,7 @@ static void TestReplayInvalidEntry(const string &name, const std::function<void(
 	auto storage_database = TestCreatePath(name);
 	auto storage_wal = storage_database + ".wal";
 
-	LocalFileSystem lfs;
+	auto &lfs = TestLocalFileSystem();
 	config->options.checkpoint_wal_size = idx_t(-1);
 	config->SetOption(CheckpointOnShutdownSetting::SettingIndex, Value::BOOLEAN(false));
 	// a deserialization error in an entry is otherwise taken for the torn end of the WAL
