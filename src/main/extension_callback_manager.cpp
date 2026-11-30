@@ -176,6 +176,11 @@ case_insensitive_map_t<shared_ptr<GrammarExtension>> ExtensionCallbackManager::G
 	return registry->grammar_extensions;
 }
 
+case_insensitive_map_t<shared_ptr<StorageExtension>> ExtensionCallbackManager::StorageExtensions() const {
+	auto registry = callback_registry.load();
+	return registry->storage_extensions;
+}
+
 ExtensionCallbackIteratorHelper<OptimizerExtension> ExtensionCallbackManager::OptimizerExtensions() const {
 	auto registry = callback_registry.load();
 	auto &optimizer_extensions = registry->optimizer_extensions;
