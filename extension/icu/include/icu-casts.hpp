@@ -109,6 +109,8 @@ void ExecuteCast(cxx::ScalarFunction::ExecInput &input, FUN &&fun) {
 }
 
 struct ICUMakeDate : public ICUDateFunc {
+	//! Returns false if the date of the instant in the calendar is not a valid DATE
+	static bool TryOperation(Calendar *calendar, timestamp_tz_t instant, date_t &result);
 	static date_t Operation(Calendar *calendar, timestamp_tz_t instant);
 	static date_t ToDate(cxx::Context &context, timestamp_tz_t instant);
 	static void AddCasts(const ICURegistration &reg);

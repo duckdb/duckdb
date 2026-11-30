@@ -73,7 +73,8 @@ struct ICUStrptime : public ICUDateFunc {
 		}
 		for (idx_t i = 0; i < count; i++) {
 			auto child = format_value->GetChild(i);
-			const string format_string = child.IsNull() ? string() : string(child.Get<cxx::varchar_t>().view());
+			// a NULL member is the format text NULL, as Value::ToString() renders it
+			const string format_string = child.IsNull() ? string("NULL") : string(child.Get<cxx::varchar_t>().view());
 			auto format = cxx::StrpTimeFormat::Create(format_string);
 			// If any format has UTC offsets or names, then we have to produce TSTZ
 			result.has_tz = result.has_tz || format.HasTimeZoneName() || format.HasUtcOffset();

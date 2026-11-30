@@ -83,9 +83,17 @@ static auto CV2CastExec(Vector &input, Vector &output, idx_t count, CastParamete
 	chunk.InitializeEmpty(vector<LogicalType> {input.GetType()});
 	chunk.data[0].Reference(input);
 	chunk.SetCardinalityUnsafe(count);
-	{
+	try {
 		CV2ActiveCastScope scope(*executor);
 		executor->ExecuteExpression(chunk, output);
+	} catch (std::exception &ex) {
+		ErrorData error(ex);
+		if (is_try_cast || error.Type() != ExceptionType::CONVERSION) {
+			throw;
+		}
+		// report the failure as the engine's casts do: with the source column and the location of the cast
+		HandleCastError::AssignError(error.RawMessage(), parameters);
+		throw;
 	}
 
 	if (!executor->error.empty()) {
@@ -152,6 +160,10 @@ struct CV2CastRegistration {
 
 	CV2CastRegistration(duckdb_v2_scalar_function_handle function, duckdb_v2_scalar_function_handle try_function,
 	                    DatabaseInstance &target) {
+		// building a function takes over its configuration, so one handle cannot be built as both
+		if (function == try_function) {
+			throw InvalidInputException("The cast function and the try function of a cast must be different handles");
+		}
 		auto scalar_function = BuildScalarFunctionForCast(function, target);
 		auto try_scalar_function = BuildScalarFunctionForCast(try_function, target);
 		auto &signature = scalar_function.GetSignature();

@@ -147,6 +147,8 @@ static void RegisterCollation(const ICURegistration &reg, const string &collatio
 	auto function = reg.Scalar(collation, {{"str", "VARCHAR"}}, "BLOB");
 	function.SetSchema("collations");
 	function.SetBindCallback(ICUCollateBind).SetInitCallback(CollatorInit).SetExecCallback(ICUCollateFunction<false>);
+	// writing a sort key cannot fail
+	function.SetFallibility(cxx::FunctionFallibility::INFALLIBLE);
 	function.SetUserData<CollationInfo>(info);
 	reg.extension.Register(function);
 }
@@ -156,6 +158,8 @@ static void RegisterCollation(const ICURegistration &reg, const string &collatio
 static void RegisterHexCollation(const ICURegistration &reg, const string &collation, const CollationInfo &info) {
 	auto function = reg.Scalar(IcuBindData::HEX_FUNCTION_PREFIX + collation, {{"str", "VARCHAR"}}, "VARCHAR");
 	function.SetBindCallback(ICUCollateBind).SetInitCallback(CollatorInit).SetExecCallback(ICUCollateFunction<true>);
+	// writing a sort key cannot fail
+	function.SetFallibility(cxx::FunctionFallibility::INFALLIBLE);
 	function.SetUserData<CollationInfo>(info);
 	reg.extension.Register(function);
 }

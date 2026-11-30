@@ -461,6 +461,14 @@ TEST_CASE("V2 cast: registration refusals", "[capi_v2][cast_function]") {
 		REQUIRE(RegisterAndDestroy(fx.conn, function, try_function, -1) == DUCKDB_V2_ERROR_INPUT_INVALID);
 	}
 
+	// The cast and the try cast cannot be one handle.
+	{
+		auto function = MakeCastFunction(fx.conn, "shared_handle", integer, varchar, NoopCast);
+		REQUIRE(duckdb_v2_connection_register_cast(fx.conn, function, function, -1, nullptr) ==
+		        DUCKDB_V2_ERROR_INPUT_INVALID);
+		duckdb_v2_scalar_function_destroy(&function);
+	}
+
 	// The try function has to convert between the same types.
 	{
 		auto function = MakeCastFunction(fx.conn, "mismatch", integer, varchar, NoopCast);

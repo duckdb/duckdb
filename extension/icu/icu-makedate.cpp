@@ -6,9 +6,10 @@
 
 namespace duckdb_icu {
 
-date_t ICUMakeDate::Operation(Calendar *calendar, timestamp_tz_t instant) {
+bool ICUMakeDate::TryOperation(Calendar *calendar, timestamp_tz_t instant, date_t &result) {
 	if (!IsFinite(instant)) {
-		return Timestamp::GetDate(timestamp_t {instant.micros});
+		result = Timestamp::GetDate(timestamp_t {instant.micros});
+		return true;
 	}
 
 	// Extract the time zone parts
@@ -19,9 +20,15 @@ date_t ICUMakeDate::Operation(Calendar *calendar, timestamp_tz_t instant) {
 	const auto dd = ExtractField(calendar, CAL_DATE);
 
 	const auto yyyy = era ? year : (-year + 1);
+	return Date::TryFromDate(yyyy, mm, dd, result);
+}
+
+static constexpr const char *MAKE_DATE_ERROR = "Unable to convert TIMESTAMPTZ to DATE";
+
+date_t ICUMakeDate::Operation(Calendar *calendar, timestamp_tz_t instant) {
 	date_t result;
-	if (!Date::TryFromDate(yyyy, mm, dd, result)) {
-		throw ConversionException("Unable to convert TIMESTAMPTZ to DATE");
+	if (!TryOperation(calendar, instant, result)) {
+		throw ConversionException(MAKE_DATE_ERROR);
 	}
 	return result;
 }
@@ -35,7 +42,10 @@ static void CastToDate(cxx::ScalarFunction::ExecInput &input) {
 	auto &info = input.GetBindData<ICUDateFunc::BindData>();
 	CalendarPtr calendar(info.calendar->Copy());
 	ExecuteCast<timestamp_tz_t, date_t>(input, [&](timestamp_tz_t value, date_t &result, string &error) {
-		result = ICUMakeDate::Operation(calendar.get(), value);
+		if (!ICUMakeDate::TryOperation(calendar.get(), value, result)) {
+			error = MAKE_DATE_ERROR;
+			return false;
+		}
 		return true;
 	});
 }
@@ -54,7 +64,10 @@ static void CastNsToDate(cxx::ScalarFunction::ExecInput &input) {
 		if (nanos % Interval::NANOS_PER_MICRO < 0) {
 			micros--;
 		}
-		result = ICUMakeDate::Operation(calendar.get(), timestamp_tz_t {micros});
+		if (!ICUMakeDate::TryOperation(calendar.get(), timestamp_tz_t {micros}, result)) {
+			error = MAKE_DATE_ERROR;
+			return false;
+		}
 		return true;
 	});
 }

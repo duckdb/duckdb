@@ -1,0 +1,50 @@
+# name: test/sql/timezone/icu_cast_failures.test
+# description: How the ICU casts report rows they cannot convert, and strptime format lists with a NULL member
+# group: [timezone]
+
+require icu
+
+statement ok
+SET TimeZone = 'UTC';
+
+statement ok
+SET Calendar = 'coptic';
+
+# rows 1 and 2 are in the 13th coptic month, which a DATE cannot hold
+statement ok
+CREATE TABLE cop AS SELECT * FROM (VALUES (1, TIMESTAMPTZ '2024-09-09 12:00:00+00'), (2, TIMESTAMPTZ '2024-09-10 12:00:00+00'), (3, TIMESTAMPTZ '2024-09-12 12:00:00+00')) v(i, t);
+
+query II
+SELECT i, TRY_CAST(t AS DATE) FROM cop ORDER BY i;
+----
+1	NULL
+2	NULL
+3	1741-01-02
+
+statement error
+SELECT CAST(t AS DATE) FROM cop WHERE i = 1;
+----
+<REGEX>:Conversion Error: Unable to convert TIMESTAMPTZ to DATE when casting from source column t.*
+
+statement ok
+SET Calendar = 'gregorian';
+
+# a failing cast names its source column
+statement ok
+CREATE TABLE txt AS SELECT 'garbage' AS s;
+
+statement error
+SELECT s::TIMESTAMPTZ FROM txt;
+----
+<REGEX>:Conversion Error:.*when casting from source column s.*
+
+# a NULL member of a format list is the format text NULL, which the other formats outlive
+query I
+SELECT strptime('2024-01-01 UTC', ['%Y-%m-%d %Z', NULL]);
+----
+2024-01-01 00:00:00+00
+
+query I
+SELECT try_strptime('2024-01-01 UTC', ['%Y-%m-%d %Z', NULL]);
+----
+2024-01-01 00:00:00+00
