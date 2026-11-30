@@ -22,6 +22,7 @@ struct CreateCoordinateSystemInfo;
 class TableFunctionCatalogEntry;
 
 class DatabaseInstance;
+class IndexType;
 class LogType;
 struct CreateMacroInfo;
 struct CreateAggregateFunctionInfo;
@@ -128,6 +129,9 @@ public:
 
 	//! Registers a log type (CALL enable_logging(name)), attributed to this extension
 	DUCKDB_API void RegisterLogType(unique_ptr<LogType> type);
+
+	//! Registers an index type (CREATE INDEX ... USING name), attributed to this extension
+	DUCKDB_API void RegisterIndexType(const IndexType &index_type);
 
 	//! Registers a cast between two types
 	DUCKDB_API void RegisterCastFunction(const LogicalType &source, const LogicalType &target,
