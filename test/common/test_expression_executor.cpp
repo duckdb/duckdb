@@ -3,11 +3,60 @@
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/function/function_binder.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
+#include "vector_buffer_lifetime.hpp"
 
 using namespace duckdb; // NOLINT
+
+TEST_CASE("replace retains borrowed strings from a slice across a chunk reset",
+          "[expression_executor][vector_buffer]") {
+	DuckDB db(nullptr);
+	if (!db.ExtensionIsLoaded("core_functions")) {
+		return;
+	}
+	Connection con(db);
+	con.BeginTransaction();
+	vector<unique_ptr<Expression>> children;
+	children.push_back(make_uniq<BoundReferenceExpression>(LogicalType::VARCHAR, 0));
+	children.push_back(make_uniq<BoundConstantExpression>(Value("!")));
+	children.push_back(make_uniq<BoundConstantExpression>(Value("?")));
+	FunctionBinder binder(*con.context);
+	auto replace = binder.BindScalarFunction(Identifier::DefaultSchema(), Identifier("replace"), std::move(children));
+
+	DataChunk source;
+	source.Initialize(*con.context, {LogicalType::VARCHAR});
+	auto &strings = source.data[0];
+	const Value expected("a long string without a match");
+	SECTION("flat range slice") {
+		strings.Append(Value("skipped"));
+		strings.Append(expected);
+	}
+	SECTION("constant range slice") {
+		strings.Append(expected);
+		strings.SetVectorType(VectorType::CONSTANT_VECTOR);
+		FlatVector::SetSize(strings, 2);
+	}
+
+	auto heap_destroyed = ObserveVectorBufferDestruction(strings);
+	{
+		Vector result(LogicalType::VARCHAR);
+		{
+			DataChunk slice;
+			slice.InitializeEmpty(source.GetTypes());
+			slice.Slice(source, 1, 2);
+			ExpressionExecutor executor(*con.context, *replace);
+			executor.ExecuteExpression(slice, result);
+		}
+		source.Reset();
+		REQUIRE_FALSE(*heap_destroyed);
+		REQUIRE(result.GetValue(0) == expected);
+	}
+	REQUIRE(*heap_destroyed);
+}
 
 static void VerifyBooleanSelection(ExpressionExecutor &executor, DataChunk &input) {
 	auto values = input.data[0].Values<bool>();
