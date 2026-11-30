@@ -53,21 +53,30 @@ static optional_ptr<const Expression> RangeOffset(const BoundWindowExpression &e
 		return nullptr;
 	}
 	auto &offset = *input;
-	if (offset.GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
-		return &offset;
-	}
-	auto &fitted = offset.Cast<BoundConstantExpression>().GetValue();
-	if (fitted.IsNull()) {
+	const bool offset_is_constant = offset.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT;
+	if (offset_is_constant && offset.Cast<BoundConstantExpression>().GetValue().IsNull()) {
 		return nullptr;
 	}
 	if (offset_type == origin->offset_type) {
 		return &offset;
 	}
-	// a constant the call fitted: exported in the fitted type it is an operand of another call, which over a decimal
+	// an offset the call fitted: exported in the fitted type it is an operand of another call, which over a decimal
 	// key binds a result one digit wider than the plan's, or none at all once that passes max_decimal_width
 	if (!frame.order->GetReturnType().EqualsIncludingCollation(origin->arguments[0])) {
 		return nullptr;
 	}
+	if (!offset_is_constant) {
+		// the call wrapped the offset in a cast from the type it was bound with
+		if (!BoundCastExpression::IsCast(offset)) {
+			return nullptr;
+		}
+		auto &cast = offset.Cast<BoundFunctionExpression>();
+		const bool is_fit = BoundCastExpression::HasValidBindData(cast) && !BoundCastExpression::IsTryCast(cast) &&
+		                    BoundCastExpression::SourceType(cast).EqualsIncludingCollation(offset_type);
+		return is_fit ? &BoundCastExpression::Child(cast) : nullptr;
+	}
+	// the function binder folded the cast of a constant
+	auto &fitted = offset.Cast<BoundConstantExpression>().GetValue();
 	auto value = fitted.DefaultTryCastAs(offset_type);
 	auto refitted = value ? value->DefaultTryCastAs(origin->offset_type) : optional<Value>();
 	if (!refitted || !Value::NotDistinctFrom(*refitted, fitted)) {

@@ -517,13 +517,13 @@ endloop
 # DECIMAL arithmetic casts the offset to its result type, and the offset is exported in the type the statement passed
 # it in. In the result type it would be the operand of another call, whose result is one digit wider. For a key one
 # digit below max_decimal_width that call does not bind. range_decimal_39 holds fixed-size keys, range_decimal_51
-# wide ones, and s has a scale
+# wide ones, and s has a scale. i is an INTEGER offset column, d one in the type of k
 
 statement ok
-CREATE TABLE range_decimal_39 AS SELECT id, k::DECIMAL(38,0) AS k, k::DECIMAL(38,2) AS s FROM (VALUES (1, 1), (2, 2), (3, 2), (4, 4), (5, 7), (6, NULL)) t(id, k);
+CREATE TABLE range_decimal_39 AS SELECT id, k::DECIMAL(38,0) AS k, k::DECIMAL(38,2) AS s, 1::INTEGER AS i, 1::DECIMAL(38,0) AS d FROM (VALUES (1, 1), (2, 2), (3, 2), (4, 4), (5, 7), (6, NULL)) t(id, k);
 
 statement ok
-CREATE TABLE range_decimal_51 AS SELECT id, k::DECIMAL(50,0) AS k, k::DECIMAL(50,2) AS s FROM (VALUES (1, 1), (2, 2), (3, 2), (4, 4), (5, 7), (6, NULL)) t(id, k);
+CREATE TABLE range_decimal_51 AS SELECT id, k::DECIMAL(50,0) AS k, k::DECIMAL(50,2) AS s, 1::INTEGER AS i, 1::DECIMAL(50,0) AS d FROM (VALUES (1, 1), (2, 2), (3, 2), (4, 4), (5, 7), (6, NULL)) t(id, k);
 
 foreach width 39 51
 
@@ -624,7 +624,65 @@ SELECT id, sum(id) OVER (ORDER BY {key} DESC RANGE BETWEEN 1::DECIMAL(18,0) PREC
 5	5
 6	6
 
+# a column offset is cast to the result type by the call, and exported without that cast
+
+query II
+SELECT id, sum(id) OVER (ORDER BY {key} RANGE BETWEEN i PRECEDING AND i + i FOLLOWING) FROM range_decimal_{width} ORDER BY id
+----
+1	6
+2	10
+3	10
+4	4
+5	5
+6	6
+
+query II
+SELECT id, sum(id) OVER (ORDER BY {key} DESC RANGE BETWEEN i + i PRECEDING AND i::BIGINT FOLLOWING) FROM range_decimal_{width} ORDER BY id
+----
+1	6
+2	10
+3	10
+4	4
+5	5
+6	6
+
 endloop
+
+endloop
+
+endloop
+
+# an offset column in the type of the key
+
+foreach serializer false true
+
+statement ok
+SET debug_verify_serializer={serializer};
+
+foreach mode none explain_sql_strict
+
+statement ok
+SET debug_verify_statement='{mode}';
+
+query II
+SELECT id, sum(id) OVER (ORDER BY k RANGE BETWEEN d PRECEDING AND CURRENT ROW) FROM range_decimal_{width} ORDER BY id
+----
+1	1
+2	6
+3	6
+4	4
+5	5
+6	6
+
+query II
+SELECT id, sum(id) OVER (ORDER BY k DESC RANGE BETWEEN CURRENT ROW AND d FOLLOWING) FROM range_decimal_{width} ORDER BY id
+----
+1	1
+2	6
+3	6
+4	4
+5	5
+6	6
 
 endloop
 
@@ -637,6 +695,11 @@ SET debug_verify_statement='none';
 
 statement ok
 SET debug_verify_serializer=false;
+
+query TT
+EXPLAIN (SQL) SELECT sum(id) OVER (ORDER BY k RANGE BETWEEN d PRECEDING AND i FOLLOWING) FROM range_decimal_51
+----
+sql	<REGEX>:.*RANGE BETWEEN r0\.column[0-9]+ PRECEDING AND r0\.column[0-9]+ FOLLOWING.*
 
 query TT
 EXPLAIN (SQL) SELECT sum(id) OVER (ORDER BY k RANGE BETWEEN 1 PRECEDING AND 0 FOLLOWING) FROM range_decimal_51

@@ -363,6 +363,22 @@ TEST_CASE("Window SQL export rejects a fitted RANGE offset its logical argument 
 	REQUIRE(exported.HasError());
 	REQUIRE(exported.GetIssues()[0].code == LogicalPlanVerificationIssueCode::UNSUPPORTED_EXPORT_FEATURE);
 	REQUIRE(exported.GetIssues()[0].construct->identifier == "window_range_offset");
+
+	// a column offset is held under the cast of the call. The cast of the key is a cast to the same type, from another
+	// type than the call was bound with for its offset
+	plan = OptimizeLogicalPlanExportQuery(connection,
+	                                      "SELECT sum(x) OVER (ORDER BY x RANGE BETWEEN y PRECEDING AND CURRENT ROW) "
+	                                      "FROM (VALUES (1.0, 1),(2.0, 1),(4.0, 1)) t(x, y)");
+	op = FindLogicalPlanExportOperator(*plan, LogicalOperatorType::LOGICAL_WINDOW);
+	REQUIRE(op);
+	auto &column_window = op->expressions[0]->Cast<BoundWindowExpression>();
+	REQUIRE(column_window.SQLRangeStartBoundary()->LogicalOffsetType() == LogicalType::INTEGER);
+	REQUIRE(LogicalPlanSQLExporter::Export(*connection.context, *plan).IsSuccess());
+	auto &call = column_window.StartExprMutable()->Cast<BoundFunctionExpression>();
+	call.GetChildrenMutable()[1] = call.GetChildren()[0]->Copy();
+	exported = LogicalPlanSQLExporter::Export(*connection.context, *plan);
+	REQUIRE(exported.HasError());
+	REQUIRE(exported.GetIssues()[0].construct->identifier == "window_range_offset");
 	connection.Rollback();
 }
 
