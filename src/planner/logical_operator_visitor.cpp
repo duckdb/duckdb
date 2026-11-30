@@ -233,6 +233,12 @@ void LogicalOperatorVisitor::VisitOperatorExpressions(LogicalOperator &op) {
 }
 
 void LogicalOperatorVisitor::VisitExpression(unique_ptr<Expression> *expression) {
+	if (!VisitExpressionReplacement(expression)) {
+		VisitExpressionChildren(**expression);
+	}
+}
+
+bool LogicalOperatorVisitor::VisitExpressionReplacement(unique_ptr<Expression> *expression) {
 	auto &expr = **expression;
 	unique_ptr<Expression> result;
 	switch (expr.GetExpressionClass()) {
@@ -283,10 +289,9 @@ void LogicalOperatorVisitor::VisitExpression(unique_ptr<Expression> *expression)
 	}
 	if (result) {
 		*expression = std::move(result);
-	} else {
-		// visit the children of this node
-		VisitExpressionChildren(expr);
+		return true;
 	}
+	return false;
 }
 
 void LogicalOperatorVisitor::VisitExpressionChildren(Expression &expr) {
