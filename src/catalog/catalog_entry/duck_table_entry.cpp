@@ -1576,6 +1576,7 @@ TableStorageInfo DuckTableEntry::GetStorageInfo(ClientContext &context) {
 }
 
 optional_ptr<CatalogEntry> DuckTableEntry::CreateTrigger(CatalogTransaction transaction, CreateTriggerInfo &info) {
+	NormalizeLegacyCase(catalog, info);
 	auto trigger = make_uniq<TriggerCatalogEntry>(catalog, schema, info);
 	auto entry_name = trigger->name;
 	LogicalDependencyList dependencies = trigger->dependencies;

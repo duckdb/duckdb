@@ -375,7 +375,8 @@ void Binder::BindView(ClientContext &context, const SelectStatement &stmt, const
 	result_names = query_node.names;
 }
 
-void Binder::BindCreateViewInfo(CreateViewInfo &base) {
+void Binder::BindCreateViewInfo(Catalog &catalog, CreateViewInfo &base) {
+	NormalizeLegacyCase(catalog, base);
 	// references to the view's own catalog are resolved through the view's search path anyway - drop the qualifier so
 	// the view keeps working when the database is attached under a different alias
 	auto &view_catalog = base.GetQualifiedName().Catalog();
@@ -987,8 +988,7 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 				attached.GetStorageManager().CheckQueryEmptyMemberNamesAreSupported(*base.query->node);
 			}
 		}
-		NormalizeLegacyCase(schema.ParentCatalog(), base);
-		BindCreateViewInfo(base);
+		BindCreateViewInfo(schema.ParentCatalog(), base);
 		result.plan = make_uniq<LogicalCreate>(LogicalOperatorType::LOGICAL_CREATE_VIEW, std::move(stmt.info), &schema);
 		break;
 	}

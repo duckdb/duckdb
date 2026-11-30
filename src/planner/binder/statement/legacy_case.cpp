@@ -64,9 +64,13 @@ void NormalizeLegacyCase(Catalog &catalog, CreateInfo &info) {
 	}
 
 	switch (info.type) {
-	case CatalogType::VIEW_ENTRY:
-		RewriteSimpleCases(*info.Cast<CreateViewInfo>().query->node);
+	case CatalogType::VIEW_ENTRY: {
+		auto &view = info.Cast<CreateViewInfo>();
+		if (view.query) {
+			RewriteSimpleCases(*view.query->node);
+		}
 		break;
+	}
 	case CatalogType::MACRO_ENTRY:
 	case CatalogType::TABLE_MACRO_ENTRY:
 		for (auto &macro : info.Cast<CreateMacroInfo>().macros) {

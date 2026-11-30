@@ -89,7 +89,7 @@ CREATE MACRO legacy.classify(x) AS CASE x WHEN < 0, > 2 THEN 0 WHEN 1 THEN 10 EL
 statement ok
 CREATE TABLE legacy.defaults(i INTEGER DEFAULT CASE 1 WHEN 0, 1 THEN 42 END)
 
-# Bind the legacy form at CREATE time, including a branch subquery that the native volatile form rejects.
+# A stored legacy CASE can contain a scalar subquery in a result arm.
 statement ok
 CREATE VIEW legacy.branch_subquery AS SELECT CASE random() WHEN -1 THEN 0 WHEN -2 THEN 1 ELSE (SELECT 42) END AS x
 
