@@ -11,7 +11,7 @@
 #include "duckdb/common/common.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_reader_options.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
-#include "duckdb/common/query_context.hpp"
+#include "duckdb/main/context.hpp"
 
 namespace duckdb {
 class AsyncFileWriter;
@@ -63,11 +63,12 @@ public:
 	//! Create a CSVWriter that writes to a (non-owned) WriteStream
 	CSVWriter(WriteStream &stream, vector<Identifier> name_list, bool shared = true);
 	//! Create a CSVWriter with the full set of options that writes to a (non-owned) AsyncFileWriter
-	CSVWriter(CSVReaderOptions &options, AsyncFileWriter &file_writer, bool shared = true);
+	CSVWriter(const CSVReaderOptions &options, AsyncFileWriter &file_writer, bool shared = true);
 
 	//! Create a CSVWriter that writes to a file
-	CSVWriter(CSVReaderOptions &options, FileSystem &fs, const string &file_path, FileCompressionType compression,
-	          QueryContext context = QueryContext(), bool shared = true);
+	CSVWriter(const CSVReaderOptions &options, FileSystem &fs, const string &file_path, FileCompressionType compression,
+	          Context &context, bool shared = true);
+
 	~CSVWriter();
 
 	//! Writes header and prefix if necessary
