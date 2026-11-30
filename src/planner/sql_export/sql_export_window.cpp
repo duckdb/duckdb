@@ -38,10 +38,14 @@ static optional_ptr<const Expression> RangeOffset(const BoundWindowExpression &e
 	if (!origin_matches_endpoint) {
 		return nullptr;
 	}
-	if (origin->offset_type.IsNumeric() && Expression::Equals(*endpoint, *order.expression)) {
+	// the type the call was bound with for its offset. The function binder resolves the call from this type and the
+	// type of the key, so an offset exported in it binds the recorded call again. It is the type of the call's offset
+	// operand unless the call fitted the operand itself: decimal arithmetic casts it to its result type
+	auto &offset_type = origin->LogicalOffsetType();
+	if (offset_type.IsNumeric() && Expression::Equals(*endpoint, *order.expression)) {
 		// the endpoint is the ordering key: the optimizer removed the arithmetic of a zero offset, or folded it over a
-		// constant key. Zero in the type the call took its offset in binds that call again and yields the key
-		constant = make_uniq<BoundConstantExpression>(Value::Numeric(origin->offset_type, 0));
+		// constant key. Zero binds the call again and yields the key
+		constant = make_uniq<BoundConstantExpression>(Value::Numeric(offset_type, 0));
 		return constant.get();
 	}
 	auto input = origin->Match(*endpoint, *frame.order);
@@ -49,11 +53,29 @@ static optional_ptr<const Expression> RangeOffset(const BoundWindowExpression &e
 		return nullptr;
 	}
 	auto &offset = *input;
-	const bool offset_is_constant = offset.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT;
-	if (offset_is_constant && offset.Cast<BoundConstantExpression>().GetValue().IsNull()) {
+	if (offset.GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
+		return &offset;
+	}
+	auto &fitted = offset.Cast<BoundConstantExpression>().GetValue();
+	if (fitted.IsNull()) {
 		return nullptr;
 	}
-	return &offset;
+	if (offset_type == origin->offset_type) {
+		return &offset;
+	}
+	// a constant the call fitted: exported in the fitted type it is an operand of another call, which over a decimal
+	// key binds a result one digit wider than the plan's, or none at all once that passes max_decimal_width
+	if (!frame.order->GetReturnType().EqualsIncludingCollation(origin->arguments[0])) {
+		return nullptr;
+	}
+	auto value = fitted.DefaultTryCastAs(offset_type);
+	auto refitted = value ? value->DefaultTryCastAs(origin->offset_type) : optional<Value>();
+	if (!refitted || !Value::NotDistinctFrom(*refitted, fitted)) {
+		// the type the call was bound with does not hold the constant the call has now
+		return nullptr;
+	}
+	constant = make_uniq<BoundConstantExpression>(std::move(*value));
+	return constant.get();
 }
 
 static bool IsOrderDependentBoundary(WindowBoundary boundary) {

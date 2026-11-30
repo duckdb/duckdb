@@ -251,6 +251,18 @@ SELECT id, sum(id) OVER (ORDER BY k DESC RANGE BETWEEN 1::BIGINT PRECEDING AND 2
 5	5
 6	6
 
+# a DECIMAL offset moves the arithmetic of an integer key to DECIMAL
+
+query II
+SELECT id, sum(id) OVER (ORDER BY k RANGE BETWEEN 1.5 PRECEDING AND 0.5 FOLLOWING) FROM range_keys ORDER BY id
+----
+1	1
+2	6
+3	6
+4	4
+5	5
+6	6
+
 endloop
 
 endloop
@@ -501,6 +513,232 @@ Out of Range Error: Overflow in addition of INT64 (9223372036854775807 + 1)!
 endloop
 
 endloop
+
+# DECIMAL arithmetic casts the offset to its result type, and the offset is exported in the type the statement passed
+# it in. In the result type it would be the operand of another call, whose result is one digit wider. For a key one
+# digit below max_decimal_width that call does not bind. range_decimal_39 holds fixed-size keys, range_decimal_51
+# wide ones, and s has a scale
+
+statement ok
+CREATE TABLE range_decimal_39 AS SELECT id, k::DECIMAL(38,0) AS k, k::DECIMAL(38,2) AS s FROM (VALUES (1, 1), (2, 2), (3, 2), (4, 4), (5, 7), (6, NULL)) t(id, k);
+
+statement ok
+CREATE TABLE range_decimal_51 AS SELECT id, k::DECIMAL(50,0) AS k, k::DECIMAL(50,2) AS s FROM (VALUES (1, 1), (2, 2), (3, 2), (4, 4), (5, 7), (6, NULL)) t(id, k);
+
+foreach width 39 51
+
+statement ok
+SET max_decimal_width={width};
+
+foreach key k s
+
+foreach serializer false true
+
+statement ok
+SET debug_verify_serializer={serializer};
+
+foreach mode none explain_sql_strict
+
+statement ok
+SET debug_verify_statement='{mode}';
+
+query II
+SELECT id, sum(id) OVER (ORDER BY {key} RANGE BETWEEN 1 PRECEDING AND 2 FOLLOWING) FROM range_decimal_{width} ORDER BY id
+----
+1	6
+2	10
+3	10
+4	4
+5	5
+6	6
+
+query II
+SELECT id, sum(id) OVER (ORDER BY {key} DESC RANGE BETWEEN 2 PRECEDING AND 1 FOLLOWING) FROM range_decimal_{width} ORDER BY id
+----
+1	6
+2	10
+3	10
+4	4
+5	5
+6	6
+
+query II
+SELECT id, sum(id) OVER (ORDER BY {key} ASC NULLS FIRST RANGE BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) FROM range_decimal_{width} ORDER BY id
+----
+1	6
+2	7
+3	7
+4	12
+5	16
+6	6
+
+query II
+SELECT id, sum(id) OVER (ORDER BY {key} DESC NULLS LAST RANGE BETWEEN 1 FOLLOWING AND 3 FOLLOWING) FROM range_decimal_{width} ORDER BY id
+----
+1	NULL
+2	1
+3	1
+4	6
+5	4
+6	6
+
+query II
+SELECT id, sum(id) OVER (ORDER BY {key} RANGE BETWEEN 0 PRECEDING AND 0 FOLLOWING) FROM range_decimal_{width} ORDER BY id
+----
+1	1
+2	5
+3	5
+4	4
+5	5
+6	6
+
+query II
+SELECT id, sum(id) OVER (ORDER BY {key} DESC RANGE BETWEEN 0 PRECEDING AND CURRENT ROW) FROM range_decimal_{width} ORDER BY id
+----
+1	1
+2	5
+3	5
+4	4
+5	5
+6	6
+
+# a folded constant expression and typed constants, which the plan holds in the result type as well
+
+query II
+SELECT id, sum(id) OVER (ORDER BY {key} RANGE BETWEEN 2 - 1 PRECEDING AND 2::BIGINT FOLLOWING) FROM range_decimal_{width} ORDER BY id
+----
+1	6
+2	10
+3	10
+4	4
+5	5
+6	6
+
+query II
+SELECT id, sum(id) OVER (ORDER BY {key} DESC RANGE BETWEEN 1::DECIMAL(18,0) PRECEDING AND 1::TINYINT FOLLOWING) FROM range_decimal_{width} ORDER BY id
+----
+1	6
+2	6
+3	6
+4	4
+5	5
+6	6
+
+endloop
+
+endloop
+
+endloop
+
+endloop
+
+statement ok
+SET debug_verify_statement='none';
+
+statement ok
+SET debug_verify_serializer=false;
+
+query TT
+EXPLAIN (SQL) SELECT sum(id) OVER (ORDER BY k RANGE BETWEEN 1 PRECEDING AND 0 FOLLOWING) FROM range_decimal_51
+----
+sql	<REGEX>:.*RANGE BETWEEN CAST\(1 AS INTEGER\) PRECEDING AND CAST\(0 AS INTEGER\) FOLLOWING.*
+
+query TT
+EXPLAIN (SQL) SELECT sum(id) OVER (ORDER BY s DESC RANGE BETWEEN 2 - 1 PRECEDING AND 1.5 FOLLOWING) FROM range_decimal_51
+----
+sql	<REGEX>:.*RANGE BETWEEN CAST\(1 AS INTEGER\) PRECEDING AND CAST\(1\.5 AS DECIMAL\(2, 1\)\) FOLLOWING.*
+
+statement ok
+SET max_decimal_width=39;
+
+query TT
+EXPLAIN (SQL) SELECT sum(id) OVER (ORDER BY k RANGE BETWEEN 1 PRECEDING AND 2::BIGINT FOLLOWING) FROM range_decimal_39
+----
+sql	<REGEX>:.*RANGE BETWEEN CAST\(1 AS INTEGER\) PRECEDING AND CAST\(2 AS BIGINT\) FOLLOWING.*
+
+# at a width of 38 the result is clamped to the type of a 38 digit key, and the endpoint of a zero offset over a
+# constant key folds to the key. The exported zero has the type the statement passed it in
+
+statement ok
+SET max_decimal_width=38;
+
+foreach serializer false true
+
+statement ok
+SET debug_verify_serializer={serializer};
+
+foreach mode none explain_sql_strict
+
+statement ok
+SET debug_verify_statement='{mode}';
+
+query II
+SELECT id, sum(id) OVER (ORDER BY k RANGE BETWEEN 1 PRECEDING AND 2 FOLLOWING) FROM range_decimal_39 ORDER BY id
+----
+1	6
+2	10
+3	10
+4	4
+5	5
+6	6
+
+query II
+SELECT id, count(*) OVER (ORDER BY 5::DECIMAL(38,0) RANGE BETWEEN 0 PRECEDING AND 0::BIGINT FOLLOWING) FROM range_decimal_39 ORDER BY id
+----
+1	6
+2	6
+3	6
+4	6
+5	6
+6	6
+
+query II
+SELECT id, count(*) OVER (ORDER BY 5::DECIMAL(38,2) DESC RANGE BETWEEN 0.0 PRECEDING AND CURRENT ROW) FROM range_decimal_39 ORDER BY id
+----
+1	6
+2	6
+3	6
+4	6
+5	6
+6	6
+
+endloop
+
+endloop
+
+statement ok
+SET debug_verify_statement='none';
+
+statement ok
+SET debug_verify_serializer=false;
+
+query TT
+EXPLAIN (SQL) SELECT count(*) OVER (ORDER BY 5::DECIMAL(38,0) RANGE BETWEEN 0 PRECEDING AND 0::BIGINT FOLLOWING) FROM range_decimal_39
+----
+sql	<REGEX>:.*RANGE BETWEEN CAST\(0 AS INTEGER\) PRECEDING AND CAST\(0 AS BIGINT\) FOLLOWING.*
+
+query TT
+EXPLAIN (SQL) SELECT count(*) OVER (ORDER BY 5::DECIMAL(38,2) DESC RANGE BETWEEN 0.0 PRECEDING AND CURRENT ROW) FROM range_decimal_39
+----
+sql	<REGEX>:.*RANGE BETWEEN CAST\(0\.0 AS DECIMAL\(2, 1\)\) PRECEDING AND CURRENT ROW.*
+
+statement ok
+RESET max_decimal_width;
+
+# away from the width limit the exported frame binds the result type of the plan, not one a digit wider
+
+statement ok
+CREATE TABLE range_narrow AS SELECT id, k::DECIMAL(4,1) AS k FROM (VALUES (1, 1), (2, 2), (3, 2), (4, 4), (5, 7), (6, NULL)) t(id, k);
+
+query TT
+EXPLAIN (SQL) SELECT sum(id) OVER (ORDER BY k RANGE BETWEEN 1 PRECEDING AND 1.5 FOLLOWING) FROM range_narrow
+----
+sql	<REGEX>:.*RANGE BETWEEN CAST\(1 AS INTEGER\) PRECEDING AND CAST\(1\.5 AS DECIMAL\(2, 1\)\) FOLLOWING.*
+
+query TT
+EXPLAIN (SQL) SELECT sum(id) OVER (ORDER BY k RANGE BETWEEN CAST(1 AS INTEGER) PRECEDING AND CAST(1.5 AS DECIMAL(2, 1)) FOLLOWING) FROM range_narrow
+----
+sql	<REGEX>:.*RANGE BETWEEN CAST\(1 AS INTEGER\) PRECEDING AND CAST\(1\.5 AS DECIMAL\(2, 1\)\) FOLLOWING.*
 
 # INTERVAL offsets over temporal keys
 
