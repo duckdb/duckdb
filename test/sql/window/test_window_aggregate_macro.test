@@ -54,3 +54,21 @@ query I
 SELECT DISTINCT greatest_max(i, 2) OVER () FROM range(4) t(i);
 ----
 3
+
+# A method-style aggregate can be the window target.
+statement ok
+CREATE MACRO dot_sum(x) AS x.sum();
+
+query I
+SELECT DISTINCT dot_sum(i) OVER () FROM range(4) t(i);
+----
+6
+
+# Ordinary and method-style aggregate calls both count toward the one-aggregate limit.
+statement ok
+CREATE MACRO sum_and_dot_max(x) AS sum(x) + x.max();
+
+statement error
+SELECT sum_and_dot_max(i) OVER () FROM range(4) t(i) GROUP BY i ORDER BY i;
+----
+Window function macro bodies must contain exactly one aggregate function

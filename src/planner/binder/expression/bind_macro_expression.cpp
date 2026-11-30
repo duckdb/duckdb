@@ -180,7 +180,7 @@ MacroFunction &ExpressionBinder::UnfoldMacroExpression(FunctionExpression &funct
 	dummy_binder->macro_binding = new_macro_binding.get();
 	ExpressionBinder::QualifyColumnNames(*dummy_binder, macro_body);
 
-	// Only aggregates in the definition are eligible to receive the caller's window.
+	// Count aggregates after resolving dot calls and before substituting the caller's arguments.
 	vector<reference<unique_ptr<ParsedExpression>>> aggregate_exprs;
 	if (expr->GetExpressionClass() == ExpressionClass::WINDOW) {
 		FindAggregateExprs(macro_body, aggregate_exprs);
