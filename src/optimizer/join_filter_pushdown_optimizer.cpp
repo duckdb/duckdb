@@ -277,6 +277,7 @@ private:
 	static void CollectJoinFilterEqualities(const LogicalComparisonJoin &join, filter_equality_graph_t &equalities);
 	static bool OperatorHasVolatileExpressions(const LogicalOperator &op);
 	static bool FilterTargetPreservesLeftInput(JoinType type);
+	static bool FilterTargetPreservesRightInput(JoinType type);
 
 	const filter_equality_graph_t &GetEqualities(const LogicalOperator &op);
 	void CollectEqualities(const LogicalOperator &op, const shared_ptr<filter_equality_graph_t> &graph);
@@ -440,6 +441,17 @@ bool FilterTargetFinder::FilterTargetPreservesLeftInput(JoinType type) {
 	}
 }
 
+bool FilterTargetFinder::FilterTargetPreservesRightInput(JoinType type) {
+	switch (type) {
+	case JoinType::RIGHT:
+	case JoinType::RIGHT_SEMI:
+	case JoinType::RIGHT_ANTI:
+		return true;
+	default:
+		return false;
+	}
+}
+
 const filter_equality_graph_t &FilterTargetFinder::GetEqualities(const LogicalOperator &op) {
 	auto entry = equality_graphs.find(op);
 	if (entry != equality_graphs.end()) {
@@ -581,8 +593,22 @@ void FilterTargetFinder::FindJoinFilterTargets(LogicalOperator &op, const Filter
 	}
 	const auto inner = op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT ||
 	                   op.Cast<LogicalComparisonJoin>().join_type == JoinType::INNER;
-	if (!inner && !FilterTargetPreservesLeftInput(op.Cast<LogicalComparisonJoin>().join_type)) {
-		return;
+	if (!inner) {
+		const auto join_type = op.Cast<LogicalComparisonJoin>().join_type;
+		if (FilterTargetPreservesRightInput(join_type)) {
+			vector<FilterTarget> right_targets;
+			FindTargets(*op.children[1], state, right_targets);
+			// An empty build can skip the probe input, including expressions outside the filtered branch.
+			if (!right_targets.empty() && CanSkipSubtree(*op.children[0])) {
+				for (auto &target : right_targets) {
+					targets.push_back(std::move(target));
+				}
+			}
+			return;
+		}
+		if (!FilterTargetPreservesLeftInput(join_type)) {
+			return;
+		}
 	}
 	optional_ptr<const filter_equality_graph_t> equalities;
 	if (inner && equality_propagation == EqualityPropagation::ENABLED) {
