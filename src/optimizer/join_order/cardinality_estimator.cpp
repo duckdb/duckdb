@@ -1041,6 +1041,9 @@ CardinalityValue CardinalityEstimator::EstimateLeftJoinCardinality(const Logical
                                                                    JoinRelationSet &left, JoinRelationSet &right) {
 	auto left_rows = state->cardinalities.at(left).cardinality;
 	auto inner_rows = left_rows * state->cardinalities.at(right).cardinality * boundary.selectivity;
+	if (boundary.has_residual || boundary.equality_keys.empty()) {
+		return MaxValue(left_rows, inner_rows);
+	}
 	vector<SemiAntiJoinDomain> domains;
 	auto unmatched = EstimateMembership(boundary, left, right, JoinType::ANTI, domains);
 	// Matching pairs and unmatched preserved rows both contribute to a LEFT join.
