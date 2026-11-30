@@ -34,7 +34,7 @@ SELECT count(*) FROM (
 foreach disabled cte_filter_pusher filter_pushdown cte_filter_pusher,filter_pushdown
 
 statement ok
-SET disabled_optimizers='${disabled}';
+SET disabled_optimizers='{disabled}';
 
 query II
 EXPLAIN WITH cte AS MATERIALIZED (SELECT * FROM cte_settings_source)
