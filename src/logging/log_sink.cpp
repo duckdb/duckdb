@@ -16,6 +16,8 @@
 #include "duckdb/common/operator/string_cast.hpp"
 #include "duckdb/execution/operator/csv_scanner/sniffer/csv_sniffer.hpp"
 #include "duckdb/common/printer.hpp"
+#include "duckdb/common/path.hpp"
+#include "duckdb/common/vector/flat_vector.hpp"
 
 #include <complex>
 
@@ -92,7 +94,10 @@ void LogSink::UpdateConfig(DatabaseInstance &db, case_insensitive_map_t<Value> &
 	}
 }
 
-void VerifyLogSinkOptionValue(const string &sink_name, const string &option, const Value &value) {
+//! The largest buffer_size whose buffers a vector can hold, a log buffer has VARCHAR columns
+static constexpr idx_t MAX_LOG_BUFFER_SIZE = DConstants::MAX_VECTOR_SIZE / sizeof(string_t);
+
+Value CastLogSinkOption(const string &sink_name, const string &option, const Value &value) {
 	if (value.IsNull()) {
 		throw InvalidInputException("Log sink '%s': option '%s' cannot be NULL", sink_name, option);
 	}
@@ -108,9 +113,32 @@ void VerifyLogSinkOptionValue(const string &sink_name, const string &option, con
 		throw InvalidInputException("Log sink '%s': option '%s' must be a %s, not '%s'", sink_name, option,
 		                            option_type.ToString(), value.ToString());
 	}
-	if (option_type == LogicalType::VARCHAR && (*cast_value).ToString().empty()) {
+	auto result = std::move(*cast_value);
+	if (option_type == LogicalType::VARCHAR && result.ToString().empty()) {
 		throw InvalidInputException("Log sink '%s': option '%s' cannot be empty", sink_name, option);
 	}
+	if (option_name == "buffer_size" && result.GetValue<uint64_t>() > MAX_LOG_BUFFER_SIZE) {
+		throw InvalidInputException("Log sink '%s': option 'buffer_size' cannot be larger than %llu", sink_name,
+		                            MAX_LOG_BUFFER_SIZE);
+	}
+	return result;
+}
+
+case_insensitive_map_t<Value> CastLogSinkConfig(const string &sink_name, const case_insensitive_map_t<Value> &config) {
+	case_insensitive_map_t<Value> result;
+	for (auto &entry : config) {
+		auto option = StringUtil::Lower(entry.first);
+		if (option == "buffer_size" || option == "only_flush_on_full_buffer" || option == "normalize" ||
+		    option == "path" || option == "delim") {
+			result[entry.first] = CastLogSinkOption(sink_name, entry.first, entry.second);
+		} else {
+			result[entry.first] = entry.second;
+		}
+	}
+	return result;
+}
+
+void LogSink::VerifyConfig(const case_insensitive_map_t<Value> &config) {
 }
 
 case_insensitive_map_t<Value> LogSink::GetConfig() {
@@ -137,58 +165,93 @@ CSVLogSink::CSVLogSink(DatabaseInstance &db, bool normalize, idx_t buffer_size)
 	ResetCastChunk();
 }
 
+void BufferingLogSink::VerifyConfig(const case_insensitive_map_t<Value> &config) {
+	lock_guard<mutex> lck(lock);
+	VerifyUnknownOptions(VerifyConfigInternal(CastLogSinkConfig(GetSinkName(), config)));
+}
+
 void BufferingLogSink::UpdateConfig(DatabaseInstance &db, case_insensitive_map_t<Value> &config) {
 	lock_guard<mutex> lck(lock);
-	VerifyConfigInternal(config);
+	// the values are applied as they were verified
+	auto cast_config = CastLogSinkConfig(GetSinkName(), config);
+	VerifyUnknownOptions(VerifyConfigInternal(cast_config));
+	if (cast_config.empty()) {
+		return;
+	}
 	// the buffered log entries are written before anything changes, so that a failing write changes nothing
 	bool has_entries = false;
 	for (auto &buffer : buffers) {
 		has_entries |= IsEnabledInternal(buffer.first) && buffer.second->size() > 0;
 	}
-	if (!config.empty() && has_entries) {
+	if (has_entries) {
 		FlushAllInternal();
 	}
-	return UpdateConfigInternal(db, config);
+	// a change that fails halfway, e.g. when the buffers of the new size cannot be allocated, is undone
+	case_insensitive_map_t<Value> previous_config;
+	GetConfigInternal(previous_config);
+	try {
+		UpdateConfigInternal(db, cast_config);
+	} catch (...) {
+		try {
+			UpdateConfigInternal(db, previous_config);
+		} catch (...) { // NOLINT: the error of the change is the one to report
+		}
+		throw;
+	}
 }
 
 case_insensitive_map_t<Value> BufferingLogSink::GetConfig() {
 	lock_guard<mutex> lck(lock);
 	case_insensitive_map_t<Value> config;
 	GetConfigInternal(config);
+	// a debug option, only shown when it is used
+	auto only_flush = config.find("only_flush_on_full_buffer");
+	if (only_flush != config.end() && !only_flush->second.GetValue<bool>()) {
+		config.erase(only_flush);
+	}
 	return config;
 }
 
-void BufferingLogSink::VerifyConfigInternal(const case_insensitive_map_t<Value> &config) {
-	for (const auto &it : config) {
-		if (StringUtil::CIEquals(it.first, "buffer_size") ||
-		    StringUtil::CIEquals(it.first, "only_flush_on_full_buffer")) {
-			VerifyLogSinkOptionValue(GetSinkName(), it.first, it.second);
-		} else if (StringUtil::CIEquals(it.first, "normalize")) {
-			// the sinks that can normalize the logs handle this option themselves
-			throw InvalidInputException("Log sink '%s' has no option 'normalize'", GetSinkName());
-		} else {
-			throw InvalidInputException("Unrecognized log sink config option for sink: '%s': '%s'", GetSinkName(),
-			                            it.first);
-		}
-	}
-}
-
-void CSVLogSink::VerifyConfigInternal(const case_insensitive_map_t<Value> &config) {
+case_insensitive_map_t<Value> BufferingLogSink::VerifyConfigInternal(const case_insensitive_map_t<Value> &config) {
+	// buffer_size and only_flush_on_full_buffer only need a value of their type, CastLogSinkConfig verified it
 	auto remaining = config;
-	auto delim = remaining.find("delim");
-	if (delim != remaining.end()) {
-		VerifyLogSinkOptionValue(GetSinkName(), delim->first, delim->second);
-		remaining.erase(delim);
-	}
-	BufferingLogSink::VerifyConfigInternal(remaining);
+	remaining.erase("buffer_size");
+	remaining.erase("only_flush_on_full_buffer");
+	return remaining;
 }
 
-void FileLogSink::VerifyConfigInternal(const case_insensitive_map_t<Value> &config) {
-	for (const auto &it : config) {
-		if (StringUtil::CIEquals(it.first, "path") || StringUtil::CIEquals(it.first, "normalize")) {
-			VerifyLogSinkOptionValue(GetSinkName(), it.first, it.second);
+void BufferingLogSink::VerifyUnknownOptions(const case_insensitive_map_t<Value> &options) {
+}
+
+//! The built-in sinks have no options but the ones their classes handle
+static void VerifyNoUnknownOptions(const string &sink_name, const case_insensitive_map_t<Value> &options) {
+	for (auto &entry : options) {
+		if (StringUtil::CIEquals(entry.first, "normalize")) {
+			throw InvalidInputException("Log sink '%s' has no option 'normalize'", sink_name);
 		}
+		throw InvalidInputException("Unrecognized log sink config option for sink: '%s': '%s'", sink_name, entry.first);
 	}
+}
+
+void InMemoryLogSink::VerifyUnknownOptions(const case_insensitive_map_t<Value> &options) {
+	VerifyNoUnknownOptions(GetSinkName(), options);
+}
+
+void StdOutLogSink::VerifyUnknownOptions(const case_insensitive_map_t<Value> &options) {
+	VerifyNoUnknownOptions(GetSinkName(), options);
+}
+
+void FileLogSink::VerifyUnknownOptions(const case_insensitive_map_t<Value> &options) {
+	VerifyNoUnknownOptions(GetSinkName(), options);
+}
+
+case_insensitive_map_t<Value> CSVLogSink::VerifyConfigInternal(const case_insensitive_map_t<Value> &config) {
+	auto remaining = config;
+	remaining.erase("delim");
+	return BufferingLogSink::VerifyConfigInternal(remaining);
+}
+
+case_insensitive_map_t<Value> FileLogSink::VerifyConfigInternal(const case_insensitive_map_t<Value> &config) {
 	auto new_path = base_path;
 	auto new_normalize = normalize_contexts;
 	ApplyPathOptions(config, new_path, new_normalize);
@@ -202,15 +265,12 @@ void FileLogSink::VerifyConfigInternal(const case_insensitive_map_t<Value> &conf
 	auto remaining = config;
 	remaining.erase("path");
 	remaining.erase("normalize");
-	CSVLogSink::VerifyConfigInternal(remaining);
+	return CSVLogSink::VerifyConfigInternal(remaining);
 }
 
 void BufferingLogSink::GetConfigInternal(case_insensitive_map_t<Value> &config) {
 	config["buffer_size"] = Value::UBIGINT(buffer_limit);
-	// a debug option, only shown when it is used
-	if (only_flush_on_full_buffer) {
-		config["only_flush_on_full_buffer"] = Value::BOOLEAN(true);
-	}
+	config["only_flush_on_full_buffer"] = Value::BOOLEAN(only_flush_on_full_buffer);
 }
 
 void CSVLogSink::GetConfigInternal(case_insensitive_map_t<Value> &config) {
@@ -220,7 +280,10 @@ void CSVLogSink::GetConfigInternal(case_insensitive_map_t<Value> &config) {
 
 void FileLogSink::GetConfigInternal(case_insensitive_map_t<Value> &config) {
 	CSVLogSink::GetConfigInternal(config);
-	config["path"] = Value(base_path);
+	// a new file sink has no path yet
+	if (!base_path.empty()) {
+		config["path"] = Value(base_path);
+	}
 	config["normalize"] = Value::BOOLEAN(normalize_contexts);
 }
 
@@ -362,6 +425,8 @@ void BufferingLogSink::UpdateConfigInternal(DatabaseInstance &db, case_insensiti
 			}
 			buffer_limit = it.second.GetValue<uint64_t>();
 			ResizeBuffers();
+			// the buffers are allocated now, so that a size that cannot be allocated fails this change, not a write
+			AllocateBuffers();
 		} else if (StringUtil::CIEquals(it.first, "only_flush_on_full_buffer")) {
 			// This is a debug option used during testing. It disables the manual
 			only_flush_on_full_buffer = it.second.GetValue<bool>();
@@ -563,6 +628,52 @@ void FileLogSink::SetPaths(const string &base_path) {
 	}
 }
 
+//! The local file system, with the canonicalization of a path as the OS resolves it
+class LogFileSystem : public LocalFileSystem {
+public:
+	using LocalFileSystem::TryCanonicalizeExistingPath;
+};
+
+string GetLogFilePathIdentity(const string &path) {
+	if (FileSystem::IsRemoteFile(path) || !Path::FromString(path).IsLocal()) {
+		// compared as written: resolving them would call into another file system, which may need to be autoloaded
+		return path;
+	}
+	LogFileSystem local_fs;
+	auto absolute_path = local_fs.ExpandPath(path);
+	if (!local_fs.IsPathAbsolute(absolute_path)) {
+		absolute_path = FileSystem::GetWorkingDirectory() + local_fs.PathSeparator(absolute_path) + absolute_path;
+	}
+	// the longest prefix that exists is resolved by the OS as written: the symlinks before the '..' that follow them,
+	// and the case an existing file has
+	string prefix = absolute_path;
+	string remainder;
+	while (true) {
+		auto resolved = prefix;
+		if (local_fs.TryCanonicalizeExistingPath(resolved)) {
+			return remainder.empty() ? resolved : local_fs.CanonicalizePath(resolved + "/" + remainder, nullptr);
+		}
+		auto separator = prefix.find_last_of("/\\");
+		if (separator == string::npos || separator == 0) {
+			break;
+		}
+		auto component = prefix.substr(separator + 1);
+		remainder = remainder.empty() ? component : component + "/" + remainder;
+		prefix = prefix.substr(0, separator);
+	}
+	return local_fs.CanonicalizePath(absolute_path, nullptr);
+}
+
+set<string> FileLogSink::GetTableFiles(const map<LoggingTargetTable, TableWriter> &tables) {
+	set<string> result;
+	for (auto &table : tables) {
+		if (!table.second.path.empty()) {
+			result.insert(GetLogFilePathIdentity(table.second.path));
+		}
+	}
+	return result;
+}
+
 void FileLogSink::ApplyPathOptions(const case_insensitive_map_t<Value> &config, string &path, bool &normalize) {
 	bool normalize_set_explicitly = false;
 	for (const auto &it : config) {
@@ -660,14 +771,17 @@ void FileLogSink::UpdateConfigInternal(DatabaseInstance &db, case_insensitive_ma
 
 	// Apply any path change, the paths of the tables also depend on normalize
 	if (new_path != base_path || (normalize_changed && !new_path.empty())) {
+		// a path that names the same files, e.g. 'logs' and './logs', keeps them
+		auto previous_files = GetTableFiles(tables);
 		base_path = new_path;
 		SetPaths(new_path);
-		// the open files are the ones of the previous path
-		for (auto &table : tables) {
-			CloseFile(table.second);
-		}
-		// the new files need the contexts as well, the ones written so far went to the previous files
-		if (initialized) {
+		if (normalize_changed || GetTableFiles(tables) != previous_files) {
+			// the open files are the ones of the previous path
+			for (auto &table : tables) {
+				CloseFile(table.second);
+			}
+			// the new files need the contexts as well, the ones written so far went to the previous files. The buffers
+			// were flushed before the change, so no context waits in them
 			ForgetLoggingContextsInternal();
 		}
 	}
@@ -704,7 +818,8 @@ unique_ptr<TableRef> FileLogSink::BindReplace(ClientContext &context, TableFunct
 		return nullptr;
 	}
 
-	string select = "SELECT *";
+	// a normalized sink that returns to a directory it wrote to before writes the contexts again
+	string select = table == LoggingTargetTable::LOG_CONTEXTS && normalize_contexts ? "SELECT DISTINCT *" : "SELECT *";
 	string path = tables[source_table].path;
 
 	// We start by flushing the table to ensure we scan the latest version. A closed file is read as it is: there is
@@ -786,6 +901,26 @@ void BufferingLogSink::ResetAllBuffers() {
 
 void BufferingLogSink::ResizeBuffers() {
 	InitializeLogBuffers();
+}
+
+//! Allocates the data of the vectors of the chunk, which are otherwise allocated when they are first written to
+static void AllocateChunk(DataChunk &chunk) {
+	for (auto &vector : chunk.data) {
+		FlatVector::GetDataMutable(vector);
+	}
+}
+
+void BufferingLogSink::AllocateBuffers() {
+	for (auto &buffer : buffers) {
+		AllocateChunk(*buffer.second);
+	}
+}
+
+void CSVLogSink::AllocateBuffers() {
+	BufferingLogSink::AllocateBuffers();
+	for (auto &buffer : cast_buffers) {
+		AllocateChunk(*buffer.second);
+	}
 }
 
 InMemoryLogSinkScanState::InMemoryLogSinkScanState(LoggingTargetTable table) : LogSinkScanState(table) {

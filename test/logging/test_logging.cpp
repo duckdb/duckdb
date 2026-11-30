@@ -12,6 +12,10 @@
 #include "duckdb/logging/log_type.hpp"
 #include "duckdb/common/file_system.hpp"
 
+#ifndef _WIN32
+#include <unistd.h>
+#endif
+
 using namespace duckdb;
 
 template <class SOURCE, typename FUN>
@@ -475,6 +479,85 @@ TEST_CASE("Test SetConfig and RestoreConfig verify the files of the log sinks", 
 	                    Catch::Matchers::Contains("Cannot restore the log sinks"));
 	REQUIRE(log_manager.IsLogSinkEnabled("first"));
 }
+
+// A buffering sink as the 2.0.0 API allows it: it applies an option of its own and passes the others on
+class EndpointLogSink : public BufferingLogSink {
+public:
+	explicit EndpointLogSink(DatabaseInstance &db) : BufferingLogSink(db, STANDARD_VECTOR_SIZE, true) {
+	}
+
+	string endpoint;
+
+protected:
+	void FlushChunk(LoggingTargetTable table, DataChunk &chunk) override {
+	}
+	void UpdateConfigInternal(DatabaseInstance &db, case_insensitive_map_t<Value> &config) override {
+		auto remaining = config;
+		auto entry = remaining.find("endpoint");
+		if (entry != remaining.end()) {
+			endpoint = entry->second.ToString();
+			remaining.erase(entry);
+		}
+		BufferingLogSink::UpdateConfigInternal(db, remaining);
+	}
+};
+
+TEST_CASE("Test a buffering log sink takes options of its own", "[logging]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+
+	auto sink = make_shared_ptr<EndpointLogSink>(*db.instance);
+	duckdb::shared_ptr<LogSink> sink_ptr = sink;
+	REQUIRE(db.instance->GetLogManager().RegisterLogSink("endpoint_sink", sink_ptr));
+	REQUIRE_NO_FAIL(
+	    con.Query("CALL enable_logging(type := 'endpoint_sink', config := {endpoint: 'first', buffer_size: 10})"));
+	REQUIRE(sink->endpoint == "first");
+	REQUIRE(sink->GetConfig()["buffer_size"].GetValue<uint64_t>() == 10);
+	REQUIRE_NO_FAIL(con.Query("CALL enable_logging(config := {endpoint: 'second'})"));
+	REQUIRE(sink->endpoint == "second");
+	// the options of the buffering sink are still verified
+	REQUIRE_FAIL(con.Query("CALL enable_logging(config := {buffer_size: -1})"));
+	REQUIRE(sink->GetConfig()["buffer_size"].GetValue<uint64_t>() == 10);
+}
+
+TEST_CASE("Test UpdateDefaultLogSinkConfig verifies the values before it reads them", "[logging]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &log_manager = db.instance->GetLogManager();
+
+	auto path = TestCreatePath("update_default_config");
+	REQUIRE_NO_FAIL(con.Query("CALL enable_logging(type := 'file', config := {path: '" + path + "'})"));
+	case_insensitive_map_t<Value> null_normalize {{"normalize", Value(LogicalType::BOOLEAN)}};
+	REQUIRE_THROWS_WITH(log_manager.UpdateDefaultLogSinkConfig(*db.instance, null_normalize),
+	                    Catch::Matchers::Contains("option 'normalize' cannot be NULL"));
+	// a value that converts is applied as it converts
+	case_insensitive_map_t<Value> string_normalize {{"normalize", Value("false")}};
+	log_manager.UpdateDefaultLogSinkConfig(*db.instance, string_normalize);
+	REQUIRE(log_manager.GetDefaultLogSink()->GetConfig()["normalize"] == Value::BOOLEAN(false));
+	REQUIRE_NO_FAIL(con.Query("SELECT 42"));
+}
+
+#ifndef _WIN32
+TEST_CASE("Test two file sinks cannot write to one file through a symlink", "[logging]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+
+	// a/link -> ../b/sub, so a/link/.. is b, not a
+	auto dir = TestCreatePath("symlinked_logs");
+	fs.CreateDirectoriesRecursive(fs.JoinPath(dir, "a"));
+	fs.CreateDirectoriesRecursive(fs.JoinPath(fs.JoinPath(dir, "b"), "sub"));
+	auto link = fs.JoinPath(fs.JoinPath(dir, "a"), "link");
+	unlink(link.c_str());
+	REQUIRE(symlink("../b/sub", link.c_str()) == 0);
+
+	REQUIRE_NO_FAIL(con.Query("CALL enable_log_sink('normalized', type := 'file', config := {path: '" + dir + "/b'})"));
+	auto result = con.Query("CALL enable_log_sink('flat', type := 'file', config := {path: '" + dir +
+	                        "/a/link/../duckdb_log_entries.csv'})");
+	REQUIRE(result->HasError());
+	REQUIRE(StringUtil::Contains(result->GetError(), "Log sink 'normalized' already writes to"));
+}
+#endif
 
 static bool ContainsMessage(const unordered_set<string> &messages, const string &needle) {
 	for (auto &message : messages) {

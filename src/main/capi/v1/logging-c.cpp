@@ -42,6 +42,13 @@ public:
 		return name;
 	}
 
+	//! A log storage of the C API has no options
+	void VerifyConfig(const case_insensitive_map_t<Value> &config) override {
+		if (!config.empty()) {
+			throw InvalidInputException("Log sink '%s' has no config options", GetSinkName());
+		}
+	}
+
 	//! Hands the extra data back to the caller, who deletes it
 	void ReleaseExtraData() {
 		extra_data = nullptr;

@@ -103,12 +103,15 @@ public:
 	DUCKDB_API void SetEnableLogging(bool enable);
 	//! The mode, level and log types of the default log sink
 	DUCKDB_API void SetLogMode(LogMode mode);
-	DUCKDB_API void SetLogLevel(LogLevel level);
+	//! A level that is set, as the logging_level setting does, stays when the log types of the sink change
+	DUCKDB_API void SetLogLevel(LogLevel level, bool level_is_set = false);
 	DUCKDB_API void SetEnabledLogTypes(optional_ptr<unordered_set<string>> enabled_log_types);
 	DUCKDB_API void SetDisabledLogTypes(optional_ptr<unordered_set<string>> disabled_log_types);
 	//! Replaces the default log sink by a sink of this type, unless it already is of this type. The default log sink
 	//! keeps its filter
 	DUCKDB_API void SetDefaultLogSink(DatabaseInstance &db, const string &sink_type);
+	//! Throws if SetDefaultLogSink would fail for this type, without changing anything
+	DUCKDB_API void VerifyDefaultLogSinkType(DatabaseInstance &db, const string &sink_type);
 	//! Warns when the sink with this name becomes a sink of this type that prints log entries to the console that an
 	//! enabled CLI sink already prints. Without a type, the sink keeps its type. The filter update is the one given to
 	//! EnableLogSink, without one the sink keeps its filter. Call it without holding the lock, before enabling the sink

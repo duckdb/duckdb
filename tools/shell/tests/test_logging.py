@@ -170,6 +170,52 @@ def test_stdout_sink_in_the_cli_warns_about_printing_twice(shell):
     result.check_stderr("has no option 'path'")
     assert "log entries to the console" not in result.stdout
 
+    # nor when the sink itself refuses the config
+    test = (
+        ShellTest(shell)
+        .statement("CALL enable_logging(type := 'stdout')")
+        .statement("CALL enable_log_sink('shell_log_sink', config := {a: 1})")
+    )
+    result = test.run()
+    result.check_stderr("Log sink 'shell_log_sink' has no config options")
+    assert "log entries to the console" not in result.stdout
+
+    # the CLI's sink that moves from its own name to the default log sink is one sink, it does not print twice
+    test = (
+        ShellTest(shell)
+        .statement("CALL enable_logging(type := 'memory')")
+        .statement("CALL enable_log_sink('shell_log_sink', level := 'warning')")
+        .statement("CALL enable_logging(type := 'shell_log_sink', level := 'warning')")
+    )
+    result = test.run()
+    result.check_not_exist("log entries to the console")
+
+
+def test_failing_calls_do_not_warn(shell):
+    # the file sink refuses a csv path with normalize, before the warning about the CLI's sink
+    test = ShellTest(shell).statement("CALL enable_logging(type := 'file', config := {path: 'bad.csv', normalize: true})")
+    result = test.run()
+    result.check_stderr("Can not set path to 'bad.csv' while normalize is true")
+    assert "The logging settings have been changed" not in result.stdout
+
+    # a type that is not registered is refused before the warning about the deprecated setting
+    test = ShellTest(shell).statement("SET logging_storage = 'does_not_exist'")
+    result = test.run()
+    result.check_stderr("Log sink 'does_not_exist' is not yet registered")
+    assert "deprecated" not in result.stdout
+
+
+def test_log_types_of_the_default_sink_in_the_cli(shell):
+    # the CLI's level is not a level the user gave: the log types decide it, and the warning says the CLI loses warnings
+    test = (
+        ShellTest(shell)
+        .statement("CALL enable_log_sink('default', log_types := ['QueryLog'])")
+        .statement("SELECT 'level-' || level AS level FROM duckdb_log_sinks() WHERE name = 'default'")
+    )
+    result = test.run()
+    result.check_stdout("The logging settings have been changed")
+    result.check_stdout("level-INFO")
+
     # a shell sink of its own next to a stdout default log sink prints them twice as well
     test = (
         ShellTest(shell)

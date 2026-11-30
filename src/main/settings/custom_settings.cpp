@@ -941,7 +941,8 @@ Value LoggingLevel::GetSetting(const ClientContext &context) {
 }
 void LoggingLevel::SetGlobal(DatabaseInstance *db_p, DBConfig &config, const Value &parameter) {
 	auto &db = GetDB<LoggingLevel>(db_p);
-	db.GetLogManager().SetLogLevel(EnumUtil::FromString<LogLevel>(parameter.GetValue<string>()));
+	// the level is set, so it stays when the log types of the default log sink change
+	db.GetLogManager().SetLogLevel(EnumUtil::FromString<LogLevel>(parameter.GetValue<string>()), true);
 }
 
 void LoggingLevel::ResetGlobal(DatabaseInstance *db_p, DBConfig &config) {
@@ -963,8 +964,11 @@ Value LoggingStorage::GetSetting(const ClientContext &context) {
 
 void LoggingStorage::SetGlobal(DatabaseInstance *db_p, DBConfig &config, const Value &parameter) {
 	auto &db = GetDB<LoggingStorage>(db_p);
+	auto sink_type = parameter.GetValue<string>();
+	// the switch is verified before warning about the setting
+	db.GetLogManager().VerifyDefaultLogSinkType(db, sink_type);
 	DUCKDB_LOG_WARNING(db, "the logging_storage setting is deprecated: use CALL enable_logging(type := '...') instead");
-	db.GetLogManager().SetDefaultLogSink(db, parameter.GetValue<string>());
+	db.GetLogManager().SetDefaultLogSink(db, sink_type);
 }
 
 void LoggingStorage::ResetGlobal(DatabaseInstance *db_p, DBConfig &config) {

@@ -155,15 +155,16 @@ static bool IsShellLogSink(const string &sink_type) {
 }
 
 //! In the CLI the default log sink prints the warnings to the console, so changing it can stop printing them
-static void WarnIfWarningsAreNoLongerPrinted(ClientContext &context, const EnableLoggingBindData &bind_data) {
+//! The sink type is the new type of the default log sink, or empty to keep its type
+static void WarnIfWarningsAreNoLongerPrinted(ClientContext &context, const string &sink_type,
+                                             const LogSinkFilterUpdate &filter_update) {
 	auto default_log_sink = context.db->GetLogManager().GetConfigAndSinks().default_log_sink;
 	if (!IsShellLogSink(default_log_sink.type)) {
 		return;
 	}
-	auto &filter_update = bind_data.filter_update;
 	// a stdout sink prints the warnings to the console as well, unless it drops them
-	const bool to_stdout = StringUtil::CIEquals(bind_data.sink_type, LogConfig::STDOUT_STORAGE_NAME);
-	const bool leaves_shell_sink = !bind_data.sink_type.empty() && !IsShellLogSink(bind_data.sink_type) && !to_stdout;
+	const bool to_stdout = StringUtil::CIEquals(sink_type, LogConfig::STDOUT_STORAGE_NAME);
+	const bool leaves_shell_sink = !sink_type.empty() && !IsShellLogSink(sink_type) && !to_stdout;
 	const bool drops_warnings = (filter_update.set_level && filter_update.level > LogLevel::LOG_WARNING) ||
 	                            (filter_update.set_log_types && !filter_update.log_types.empty());
 	if (!leaves_shell_sink && !drops_warnings) {
@@ -204,6 +205,7 @@ static void CheckEnableLoggingLock(ClientContext &context) {
 	auto &config = DBConfig::GetConfig(context);
 	config.CheckLock(EnableLogging::Name);
 	config.CheckLock(EnabledLogTypes::Name);
+	config.CheckLock(DisabledLogTypes::Name);
 	config.CheckLock(LoggingLevel::Name);
 	config.CheckLock(LoggingMode::Name);
 	config.CheckLock(LoggingStorage::Name);
@@ -224,7 +226,7 @@ static void EnableLogging(ClientContext &context, TableFunctionInput &data, Data
 		DUCKDB_LOG_WARNING(*context.db, "the %s parameter of enable_logging is deprecated: use %s instead", parameter,
 		                   GetSinkParameterName(parameter));
 	}
-	WarnIfWarningsAreNoLongerPrinted(context, bind_data);
+	WarnIfWarningsAreNoLongerPrinted(context, bind_data.sink_type, bind_data.filter_update);
 	log_manager.WarnIfPrintedTwice(*context.db, LogConfig::DEFAULT_LOG_SINK_NAME, bind_data.sink_type,
 	                               bind_data.filter_update);
 
@@ -387,9 +389,9 @@ static void CheckDisableLogSinkLock(ClientContext &context) {
 
 //! Enabling a sink sets the settings that enable_logging sets
 static void CheckEnableLogSinkLock(ClientContext &context) {
-	CheckLogSinkLock(
-	    context, "enable_log_sink",
-	    {EnableLogging::Name, EnabledLogTypes::Name, LoggingLevel::Name, LoggingMode::Name, LoggingStorage::Name});
+	CheckLogSinkLock(context, "enable_log_sink",
+	                 {EnableLogging::Name, EnabledLogTypes::Name, DisabledLogTypes::Name, LoggingLevel::Name,
+	                  LoggingMode::Name, LoggingStorage::Name});
 }
 
 static unique_ptr<FunctionData> BindLogSinkName(ClientContext &context, TableFunctionBindInput &input,
@@ -448,6 +450,9 @@ static void EnableLogSink(ClientContext &context, TableFunctionInput &data, Data
 	auto &log_manager = context.db->GetLogManager();
 	// the change is verified before warning about it
 	log_manager.VerifyEnableLogSink(*context.db, bind_data.name, bind_data.type, bind_data.sink_config);
+	if (StringUtil::CIEquals(bind_data.name, LogConfig::DEFAULT_LOG_SINK_NAME)) {
+		WarnIfWarningsAreNoLongerPrinted(context, bind_data.type, bind_data.filter_update);
+	}
 	log_manager.WarnIfPrintedTwice(*context.db, bind_data.name, bind_data.type, bind_data.filter_update);
 	log_manager.EnableLogSink(*context.db, bind_data.name, bind_data.type, bind_data.sink_config,
 	                          bind_data.filter_update);

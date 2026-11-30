@@ -38,6 +38,36 @@ SELECT count(*) FROM read_csv('{TEST_DIR}/sink_config_values_b.csv') WHERE messa
 ----
 1
 
+# a value that converts to the type of the option is applied as it converts
+statement ok
+CALL enable_log_sink('a', config := {buffer_size: 100::DECIMAL(20,0), only_flush_on_full_buffer: 'false'})
+
+query I
+SELECT config['buffer_size'] FROM duckdb_log_sinks() WHERE name = 'a'
+----
+100
+
+# a buffer_size that is too large to allocate is refused, the sink keeps its path and the database stays usable
+statement error
+CALL enable_log_sink('a', config := {path: '{TEST_DIR}/sink_config_values_c.csv', buffer_size: 18446744073709551615::DECIMAL(20,0)})
+----
+Log sink 'a': option 'buffer_size' cannot be larger than
+
+statement error
+CALL enable_log_sink('a', config := {path: '{TEST_DIR}/sink_config_values_c.csv', buffer_size: 100000000000000})
+----
+Log sink 'a': option 'buffer_size' cannot be larger than
+
+query II
+SELECT config['path'] LIKE '%sink_config_values_a.csv', config['buffer_size'] FROM duckdb_log_sinks() WHERE name = 'a'
+----
+true	100
+
+query I
+SELECT 42
+----
+42
+
 # a NULL, empty or mistyped value is refused
 statement error
 CALL enable_log_sink('a', config := {normalize: NULL})

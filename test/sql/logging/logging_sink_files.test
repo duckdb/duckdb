@@ -128,3 +128,63 @@ query I
 SELECT message FROM duckdb_logs('moving', denormalized_table := true) WHERE message IN ('before the move', 'after the move')
 ----
 after the move
+
+# a paused sink that moves writes the contexts to its new directory as well
+statement ok
+CALL enable_log_sink('paused', type := 'file', config := {path: '{TEST_DIR}/sink_files_paused_old'})
+
+statement ok
+SELECT write_log('before the pause', scope := 'database')
+
+statement ok
+CALL disable_log_sink('paused')
+
+statement ok
+CALL enable_log_sink('paused', config := {path: '{TEST_DIR}/sink_files_paused_new'})
+
+statement ok
+SELECT write_log('after the pause', scope := 'database')
+
+query I
+SELECT count(*) FROM duckdb_logs('paused', denormalized_table := true) WHERE message = 'after the pause'
+----
+1
+
+# another spelling of the same directory keeps its files, and the contexts are not written twice
+statement ok
+CALL enable_log_sink('spelled', type := 'file', config := {path: '{TEST_DIR}/sink_files_spelled'})
+
+statement ok
+SELECT write_log('first spelling', scope := 'database')
+
+statement ok
+CALL enable_log_sink('spelled', config := {path: '{TEST_DIR}/./sink_files_spelled'})
+
+statement ok
+SELECT write_log('second spelling', scope := 'database')
+
+query II
+SELECT message, count(*) FROM duckdb_logs('spelled', denormalized_table := true) WHERE message IN ('first spelling', 'second spelling') GROUP BY message ORDER BY message
+----
+first spelling	1
+second spelling	1
+
+# a sink that returns to a directory it wrote to before writes the contexts there again, they are read once
+statement ok
+CALL enable_log_sink('spelled', config := {path: '{TEST_DIR}/sink_files_spelled_elsewhere'})
+
+statement ok
+SELECT write_log('elsewhere', scope := 'database')
+
+statement ok
+CALL enable_log_sink('spelled', config := {path: '{TEST_DIR}/sink_files_spelled'})
+
+statement ok
+SELECT write_log('back again', scope := 'database')
+
+query II
+SELECT message, count(*) FROM duckdb_logs('spelled', denormalized_table := true) WHERE message IN ('first spelling', 'second spelling', 'back again') GROUP BY message ORDER BY message
+----
+back again	1
+first spelling	1
+second spelling	1

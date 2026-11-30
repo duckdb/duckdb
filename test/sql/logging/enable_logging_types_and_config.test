@@ -161,7 +161,8 @@ EnableLogging: config must be a struct
 statement ok
 CALL enable_logging(type := 'memory')
 
+# the default buffer_size is the vector size, which depends on the build
 query III
-SELECT type, map_keys(config), config['buffer_size'] FROM duckdb_log_sinks() WHERE name = 'default'
+SELECT type, map_keys(config), config['buffer_size']::UBIGINT > 0 FROM duckdb_log_sinks() WHERE name = 'default'
 ----
-memory	[buffer_size]	2048
+memory	[buffer_size]	true

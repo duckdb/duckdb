@@ -14,6 +14,7 @@
 #include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/types.hpp"
 #include "duckdb/common/unordered_set.hpp"
+#include "duckdb/common/set.hpp"
 #include "duckdb/common/serializer/write_stream.hpp"
 #include "duckdb/common/serializer/buffered_file_writer.hpp"
 
@@ -61,8 +62,17 @@ public:
 	LoggingTargetTable table;
 };
 
-//! Throws if the value of an option of the built-in sinks is NULL, empty, or not of the type of the option
-DUCKDB_API void VerifyLogSinkOptionValue(const string &sink_name, const string &option, const Value &value);
+//! The value of an option of the built-in sinks cast to the type of the option. Throws if it is NULL, empty, not of
+//! that type, or a buffer_size that is too large
+DUCKDB_API Value CastLogSinkOption(const string &sink_name, const string &option, const Value &value);
+//! The config with the options of the built-in sinks cast to their types, see CastLogSinkOption. Other options are
+//! kept as they are
+DUCKDB_API case_insensitive_map_t<Value> CastLogSinkConfig(const string &sink_name,
+                                                           const case_insensitive_map_t<Value> &config);
+
+//! The file a path names, as the OS resolves it, to tell whether two paths name the same file. Paths of other file
+//! systems than the local one are compared as written
+DUCKDB_API string GetLogFilePathIdentity(const string &path);
 
 // Interface for Log Sink
 class LogSink {
@@ -116,6 +126,9 @@ public:
 	//! CONFIGURATION
 	//! Applies the options of the config. Throws without changing the sink if it cannot apply one of them
 	DUCKDB_API virtual void UpdateConfig(DatabaseInstance &db, case_insensitive_map_t<Value> &config);
+	//! Throws if UpdateConfig would refuse the config, without changing the sink. A sink that refuses options
+	//! overrides it, the default takes any config
+	DUCKDB_API virtual void VerifyConfig(const case_insensitive_map_t<Value> &config);
 	//! The options the sink applies, by name, e.g. the path of a file sink
 	DUCKDB_API virtual case_insensitive_map_t<Value> GetConfig();
 };
@@ -142,6 +155,8 @@ public:
 	void Truncate() override;
 	//! Apply a new log sink configuration
 	void UpdateConfig(DatabaseInstance &db, case_insensitive_map_t<Value> &config) override;
+	//! Verify a log sink configuration
+	void VerifyConfig(const case_insensitive_map_t<Value> &config) override;
 	//! The options of the sink
 	case_insensitive_map_t<Value> GetConfig() override;
 	//! Returns whether the table is enabled for this sink
@@ -156,8 +171,12 @@ protected:
 	//! part of the config. Unhandled config values that are left over will result in an error
 	virtual void UpdateConfigInternal(DatabaseInstance &db, case_insensitive_map_t<Value> &config);
 	//! Called down the class hierarchy like UpdateConfigInternal, each class verifies the options it handles and
-	//! passes on the others. Throws if the sink cannot apply the config, before anything changes
-	virtual void VerifyConfigInternal(const case_insensitive_map_t<Value> &config);
+	//! passes on the others. Throws if the sink cannot apply the config, before anything changes. Returns the options
+	//! that none of the classes handle
+	virtual case_insensitive_map_t<Value> VerifyConfigInternal(const case_insensitive_map_t<Value> &config);
+	//! The options that VerifyConfigInternal does not handle. A subclass that applies options of its own in
+	//! UpdateConfigInternal takes them, the built-in sinks refuse them
+	virtual void VerifyUnknownOptions(const case_insensitive_map_t<Value> &options);
 	//! Called down the class hierarchy like UpdateConfigInternal, each class adds the options it handles
 	virtual void GetConfigInternal(case_insensitive_map_t<Value> &config);
 	//! ResetAllBuffers will clear all buffered data. To be overridden by child classes to ensure their buffers are
@@ -166,6 +185,9 @@ protected:
 	//! Gives the empty buffers the buffer limit as their size. To be overridden by child classes with buffers of that
 	//! size
 	virtual void ResizeBuffers();
+	//! Allocates the buffers, which are otherwise allocated when they are first written to. To be overridden by child
+	//! classes with buffers of their own
+	virtual void AllocateBuffers();
 
 	/// Helper methods
 
@@ -231,9 +253,11 @@ protected:
 	void ResetAllBuffers() override;
 	//! Resizes the cast buffers as well
 	void ResizeBuffers() override;
+	//! Allocates the cast buffers as well
+	void AllocateBuffers() override;
 	//! Implements CSVLogSink specific config handling
 	void UpdateConfigInternal(DatabaseInstance &db, case_insensitive_map_t<Value> &config) override;
-	void VerifyConfigInternal(const case_insensitive_map_t<Value> &config) override;
+	case_insensitive_map_t<Value> VerifyConfigInternal(const case_insensitive_map_t<Value> &config) override;
 	void GetConfigInternal(case_insensitive_map_t<Value> &config) override;
 
 	/// Interface to child classes
@@ -285,6 +309,9 @@ public:
 		return "StdOutLogSink";
 	}
 
+protected:
+	void VerifyUnknownOptions(const case_insensitive_map_t<Value> &options) override;
+
 private:
 	class StdOutWriteStream : public WriteStream {
 		void WriteData(const_data_ptr_t buffer, idx_t write_size) override;
@@ -325,7 +352,8 @@ protected:
 
 	//! Handles the config related to the FileLogSink
 	void UpdateConfigInternal(DatabaseInstance &db, case_insensitive_map_t<Value> &config) override;
-	void VerifyConfigInternal(const case_insensitive_map_t<Value> &config) override;
+	case_insensitive_map_t<Value> VerifyConfigInternal(const case_insensitive_map_t<Value> &config) override;
+	void VerifyUnknownOptions(const case_insensitive_map_t<Value> &options) override;
 	void GetConfigInternal(case_insensitive_map_t<Value> &config) override;
 	//! Lazily initializes the CSV files before first flush
 	void BeforeFlush(LoggingTargetTable table, DataChunk &chunk) override;
@@ -370,6 +398,8 @@ private:
 	void SetPaths(const string &base_path);
 	//! Closes the file of a table, it is opened again before its next flush
 	static void CloseFile(TableWriter &table_writer);
+	//! The files of the tables, see GetLogFilePathIdentity
+	static set<string> GetTableFiles(const map<LoggingTargetTable, TableWriter> &tables);
 };
 
 //! State for scanning the in memory buffers
@@ -406,6 +436,7 @@ protected:
 	void FlushChunk(LoggingTargetTable table, DataChunk &chunk) override;
 	//! Resets the all ColumnDataCollection's
 	void ResetAllBuffers() override;
+	void VerifyUnknownOptions(const case_insensitive_map_t<Value> &options) override;
 
 private:
 	//! Helper function to get the buffer

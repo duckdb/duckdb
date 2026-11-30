@@ -180,6 +180,12 @@ public:
 	const string GetSinkName() override {
 		return "shell_log_sink";
 	}
+	//! The shell's sink has no options, it refuses them before the change is warned about
+	void VerifyConfig(const duckdb::case_insensitive_map_t<duckdb::Value> &config) override {
+		if (!config.empty()) {
+			throw duckdb::InvalidInputException("Log sink '%s' has no config options", GetSinkName());
+		}
+	}
 
 protected:
 	void WriteLogEntry(duckdb::timestamp_t timestamp, duckdb::LogLevel level, const string &log_type,

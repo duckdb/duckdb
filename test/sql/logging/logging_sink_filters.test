@@ -246,3 +246,30 @@ SELECT name, level, log_types FROM duckdb_log_sinks() WHERE name IN ('level_give
 ----
 level_given	ERROR	[QueryLog]
 level_of_types	INFO	NULL
+
+# a level that is reset is not a given level, the log types decide it again
+statement ok
+SET logging_level = 'error'
+
+statement ok
+RESET logging_level
+
+statement ok
+CALL enable_log_sink('default', log_types := ['FileSystem'])
+
+query I
+SELECT level FROM duckdb_log_sinks() WHERE name = 'default'
+----
+TRACE
+
+# a level that is set stays
+statement ok
+SET logging_level = 'error'
+
+statement ok
+CALL enable_log_sink('default', log_types := ['QueryLog'])
+
+query I
+SELECT level FROM duckdb_log_sinks() WHERE name = 'default'
+----
+ERROR
