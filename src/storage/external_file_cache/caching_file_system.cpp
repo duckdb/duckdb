@@ -54,21 +54,12 @@ BufferHandle AllocateUncachedReadBuffer(BufferManager &buffer_manager, idx_t siz
 	return buffer;
 }
 
-CacheValidationInfo CreateValidationInfo(FileMetadata stats) {
+CacheValidationInfo CreateValidationInfo(const FileMetadata &stats) {
 	CacheValidationInfo result;
 	result.file_size = NumericCast<idx_t>(stats.file_size);
 	result.last_modified = stats.last_modification_time;
 	result.cache_valid_until = stats.cache_valid_until;
-	result.version_tag = std::move(stats.version_tag);
-	return result;
-}
-
-FileMetadata GetFileMetadata(const CacheValidationInfo &validation_info) {
-	FileMetadata result;
-	result.file_size = NumericCast<int64_t>(validation_info.file_size);
-	result.last_modification_time = validation_info.last_modified;
-	result.cache_valid_until = validation_info.cache_valid_until;
-	result.version_tag = validation_info.version_tag;
+	result.version_tag = stats.version_tag;
 	return result;
 }
 
@@ -78,6 +69,64 @@ bool ShouldDeferFileInfo(const OpenFileInfo &path) {
 	}
 	bool defer_file_info = false;
 	return path.extended_info->TryGetOption("defer_file_info", defer_file_info) && defer_file_info;
+}
+
+bool MatchesSuppliedFileMetadata(const OpenFileInfo &path, const FileMetadata &metadata) {
+	if (!path.extended_info) {
+		return true;
+	}
+	auto &info = *path.extended_info;
+	for (auto &option : info.options) {
+		auto &key = option.first;
+		if (key == "defer_file_info" || key == "validate_external_file_cache" || key == "force_full_download" ||
+		    key == ExtendedOpenFileInfo::SECRET_OPTION) {
+			continue;
+		}
+		if (key == "file_size") {
+			idx_t file_size;
+			info.TryGetOption(key, file_size);
+			if (metadata.file_size < 0 || file_size != NumericCast<idx_t>(metadata.file_size)) {
+				return false;
+			}
+		} else if (key == "last_modified") {
+			timestamp_t last_modified;
+			info.TryGetOption(key, last_modified);
+			if (last_modified != metadata.last_modification_time) {
+				return false;
+			}
+		} else if (key == "version_tag") {
+			string version_tag;
+			info.TryGetOption(key, version_tag);
+			if (version_tag != metadata.version_tag) {
+				return false;
+			}
+		} else if (key == "type") {
+			string type;
+			info.TryGetOption(key, type);
+			if ((type == "file" && metadata.file_type != FileType::FILE_TYPE_REGULAR) ||
+			    (type == "directory" && metadata.file_type != FileType::FILE_TYPE_DIR) ||
+			    (type != "file" && type != "directory")) {
+				return false;
+			}
+		} else {
+			auto entry = metadata.extended_file_info.find(key);
+			// Options not described by the cached snapshot require a backend read.
+			if (entry == metadata.extended_file_info.end()) {
+				return false;
+			}
+			auto &requested = option.second;
+			auto &cached = entry->second;
+			if (!requested.IsNull() && !cached.IsNull() && requested.type().InternalType() == PhysicalType::VARCHAR &&
+			    cached.type().InternalType() == PhysicalType::VARCHAR) {
+				if (StringValue::Get(requested) != StringValue::Get(cached)) {
+					return false;
+				}
+			} else if (requested != cached) {
+				return false;
+			}
+		}
+	}
+	return true;
 }
 
 void SetFileMetadataOptions(OpenFileInfo &path, const FileMetadata &metadata) {
@@ -90,7 +139,6 @@ void SetFileMetadataOptions(OpenFileInfo &path, const FileMetadata &metadata) {
 		options["file_size"] = Value::UBIGINT(NumericCast<idx_t>(metadata.file_size));
 	}
 	options["last_modified"] = Value::TIMESTAMP(metadata.last_modification_time);
-	options["etag"] = Value::BLOB_RAW(metadata.version_tag);
 	for (auto &entry : metadata.extended_file_info) {
 		options[entry.first] = entry.second;
 	}
@@ -321,17 +369,16 @@ shared_ptr<CachingFileHandle::CachedFile> CachingFileHandle::EnsureCachedFileCur
 
 bool CachingFileHandle::CanUseCache() {
 	auto current_cached_file = EnsureCachedFileCurrent();
+	const annotated_lock_guard<annotated_mutex> file_guard(file_handle_mutex);
+	const annotated_lock_guard<annotated_mutex> meta_guard(current_cached_file->meta_lock);
+	if (defer_file_info && current_cached_file->file_metadata &&
+	    !MatchesSuppliedFileMetadata(path, *current_cached_file->file_metadata)) {
+		return false;
+	}
 	if (!Validate()) {
-		annotated_lock_guard<annotated_mutex> guard(current_cached_file->meta_lock);
 		return !current_cached_file->validation_info.IsExpired();
 	}
-	bool has_validation_metadata;
-	{
-		const annotated_lock_guard<annotated_mutex> guard(file_handle_mutex);
-		has_validation_metadata = validation_info && ExternalFileCache::HasValidationMetadata(*validation_info);
-	}
-
-	annotated_lock_guard<annotated_mutex> guard(current_cached_file->meta_lock);
+	const auto has_validation_metadata = validation_info && ExternalFileCache::HasValidationMetadata(*validation_info);
 	if (!current_cached_file->validation_info.cache_valid_until) {
 		return has_validation_metadata;
 	}
@@ -356,6 +403,7 @@ void CachingFileHandle::ReconcileCacheAfterRead(CachedFile &cached_file) {
 	}
 
 	cached = current;
+	cached_file.file_metadata.reset();
 	// Existing readers retain their pinned blocks while future reads fetch replacements.
 	external_file_cache.DropBlocks(cached_file);
 }
@@ -423,6 +471,7 @@ bool CachingFileHandle::TryAdoptCachedFile(shared_ptr<CachedFile> target) {
 	// validation_info records backend observations, not cached deadlines that another handle may renew.
 	if (cached_file != target) {
 		validation_info.reset();
+		source_metadata.reset();
 	}
 	cached_file = std::move(target);
 	return true;
@@ -438,49 +487,56 @@ shared_ptr<FileHandle> CachingFileHandle::TryOpenFileHandle(shared_ptr<CachedFil
 		return nullptr;
 	}
 	if (!defer_file_info) {
-		InitializeFileMetadata(handle, file_system.Stats(*handle), target);
+		InitializeFileMetadata(handle, file_system.Stats(*handle), false, target);
 	} else if (cached_file != target) {
 		validation_info.reset();
+		source_metadata.reset();
 	}
 	file_handle = std::move(handle);
 	cached_file = std::move(target);
 	return file_handle;
 }
 
-void CachingFileHandle::InitializeFileMetadata(const shared_ptr<FileHandle> &handle, FileMetadata metadata,
-                                              shared_ptr<CachedFile> target) {
+CachingFileHandle::CachePublication CachingFileHandle::InitializeFileMetadata(const shared_ptr<FileHandle> &handle,
+                                                                              FileMetadata metadata, bool from_suffix,
+                                                                              shared_ptr<CachedFile> target) {
 	if (!target) {
 		target = cached_file;
 	}
-	auto current_validation_info = CreateValidationInfo(std::move(metadata));
+	auto current_validation_info = CreateValidationInfo(metadata);
+	auto current_metadata = metadata;
 	const auto can_seek = handle->CanSeek();
 	const auto on_disk_file = handle->OnDiskFile();
-	{
-		annotated_lock_guard<annotated_mutex> meta_guard(target->meta_lock);
-		const bool first_access = !target->metadata_initialized;
-		const bool refresh_expired_cache = !Validate() && target->validation_info.IsExpired();
-		if (first_access || Validate() || refresh_expired_cache) {
-			const bool cache_is_valid =
-			    !refresh_expired_cache &&
-			    ExternalFileCache::IsValid(Validate(), target->validation_info, current_validation_info);
-			if (!cache_is_valid) {
-				external_file_cache.DropBlocks(*target);
-			}
-			// A successful validator check refreshes freshness. Without validators, preserve the original deadline.
-			const bool revalidated =
-			    cache_is_valid && ExternalFileCache::HasValidationMetadata(current_validation_info);
-			const auto preserved_valid_until = target->validation_info.cache_valid_until;
-			target->validation_info = current_validation_info;
-			if (cache_is_valid && !revalidated) {
-				target->validation_info.cache_valid_until = preserved_valid_until;
-			}
-			target->can_seek = can_seek;
-			target->on_disk_file = on_disk_file;
+	annotated_lock_guard<annotated_mutex> meta_guard(target->meta_lock);
+	const bool first_access = !target->metadata_initialized;
+	const bool refresh_expired_cache = !Validate() && target->validation_info.IsExpired();
+	const bool supplied_snapshot_change =
+	    defer_file_info &&
+	    !MatchesSuppliedFileMetadata(path, target->file_metadata ? *target->file_metadata : FileMetadata());
+	if (first_access || Validate() || refresh_expired_cache || from_suffix || supplied_snapshot_change) {
+		const bool cache_is_valid =
+		    !refresh_expired_cache && !supplied_snapshot_change &&
+		    (!from_suffix || target->validation_info.file_size == current_validation_info.file_size) &&
+		    ExternalFileCache::IsValid(Validate() || from_suffix, target->validation_info, current_validation_info);
+		if (!cache_is_valid) {
+			external_file_cache.DropBlocks(*target);
 		}
-		target->metadata_initialized = true;
+		// A successful validator check refreshes freshness. Without validators, preserve the original deadline.
+		const bool revalidated = cache_is_valid && ExternalFileCache::HasValidationMetadata(current_validation_info);
+		const auto preserved_valid_until = target->validation_info.cache_valid_until;
+		target->validation_info = current_validation_info;
+		if (cache_is_valid && !revalidated) {
+			target->validation_info.cache_valid_until = preserved_valid_until;
+		}
+		target->file_metadata = std::move(metadata);
+		target->can_seek = can_seek;
+		target->on_disk_file = on_disk_file;
 	}
+	target->metadata_initialized = true;
 	validation_info = std::move(current_validation_info);
-	cached_file = std::move(target);
+	source_metadata = std::move(current_metadata);
+	cached_file = target;
+	return {target, external_file_cache.GetContentGeneration(*target)};
 }
 
 void CachingFileHandle::EnsureFileMetadata() {
@@ -502,8 +558,10 @@ CacheValidationInfo CachingFileHandle::GetValidationInfo() {
 
 	auto current_cached_file = EnsureCachedFileCurrent();
 	{
+		annotated_lock_guard<annotated_mutex> file_guard(file_handle_mutex);
 		annotated_lock_guard<annotated_mutex> guard(current_cached_file->meta_lock);
-		if (current_cached_file->metadata_initialized) {
+		if (current_cached_file->file_metadata &&
+		    (!defer_file_info || MatchesSuppliedFileMetadata(path, *current_cached_file->file_metadata))) {
 			return current_cached_file->validation_info;
 		}
 	}
@@ -512,6 +570,26 @@ CacheValidationInfo CachingFileHandle::GetValidationInfo() {
 	current_cached_file = EnsureCachedFileCurrent();
 	annotated_lock_guard<annotated_mutex> guard(current_cached_file->meta_lock);
 	return current_cached_file->validation_info;
+}
+
+FileMetadata CachingFileHandle::GetFileMetadata() {
+	if (!Validate()) {
+		auto current_cached_file = EnsureCachedFileCurrent();
+		annotated_lock_guard<annotated_mutex> file_guard(file_handle_mutex);
+		annotated_lock_guard<annotated_mutex> guard(current_cached_file->meta_lock);
+		if (current_cached_file->file_metadata &&
+		    (!defer_file_info || MatchesSuppliedFileMetadata(path, *current_cached_file->file_metadata))) {
+			auto metadata = *current_cached_file->file_metadata;
+			metadata.cache_valid_until = current_cached_file->validation_info.cache_valid_until;
+			return metadata;
+		}
+	}
+	EnsureFileMetadata();
+	annotated_lock_guard<annotated_mutex> guard(file_handle_mutex);
+	D_ASSERT(source_metadata);
+	auto metadata = *source_metadata;
+	metadata.cache_valid_until = validation_info->cache_valid_until;
+	return metadata;
 }
 
 Allocator &CachingFileHandle::GetBufferAllocator() const {
@@ -532,16 +610,22 @@ idx_t CachingFileHandle::GetCacheMaxBlockSize() const {
 bool CachingFileHandle::TryReadCachedSuffix(idx_t request_size, const shared_ptr<CachedFile> &current_cached_file,
                                             FileBufferHandleGroup &data, SuffixReadResult &result) {
 	CacheValidationInfo cached_validation_info;
+	FileMetadata cached_metadata;
 	idx_t content_generation;
 	vector<FileBufferHandleGroup::MemoryHandle> cached_handles;
 	idx_t bytes_read;
 	{
+		annotated_lock_guard<annotated_mutex> file_guard(file_handle_mutex);
 		annotated_lock_guard<annotated_mutex> meta_guard(current_cached_file->meta_lock);
-		if (!current_cached_file->metadata_initialized) {
+		if (!current_cached_file->file_metadata) {
 			return false;
 		}
 		cached_validation_info = current_cached_file->validation_info;
-		if (cached_validation_info.IsExpired()) {
+		cached_metadata = *current_cached_file->file_metadata;
+		cached_metadata.cache_valid_until = cached_validation_info.cache_valid_until;
+		if (cached_validation_info.IsExpired() || !MatchesSuppliedFileMetadata(path, cached_metadata) ||
+		    (Validate() && validation_info &&
+		     !ExternalFileCache::IsValid(true, cached_validation_info, *validation_info))) {
 			return false;
 		}
 		bytes_read = MinValue(request_size, cached_validation_info.file_size);
@@ -595,12 +679,19 @@ bool CachingFileHandle::TryReadCachedSuffix(idx_t request_size, const shared_ptr
 
 	{
 		annotated_lock_guard<annotated_mutex> guard(file_handle_mutex);
-		if (!validation_info) {
-			validation_info = cached_validation_info;
+		if (!MatchesSuppliedFileMetadata(path, cached_metadata) ||
+		    (Validate() && validation_info &&
+		     !ExternalFileCache::IsValid(true, cached_validation_info, *validation_info))) {
+			return false;
 		}
+		// Pin subsequent range reads to the snapshot that supplied these bytes.
+		SetFileMetadataOptions(path, cached_metadata);
+		file_handle.reset();
+		validation_info = cached_validation_info;
+		source_metadata = cached_metadata;
 	}
 	result.bytes_read = bytes_read;
-	result.metadata = GetFileMetadata(cached_validation_info);
+	result.metadata = std::move(cached_metadata);
 	vector<FileBufferHandleGroup::MemoryHandle> result_handles;
 	result_handles.push_back({std::move(suffix_buffer), 0, bytes_read});
 	data = FileBufferHandleGroup(std::move(result_handles));
@@ -608,7 +699,8 @@ bool CachingFileHandle::TryReadCachedSuffix(idx_t request_size, const shared_ptr
 }
 
 bool CachingFileHandle::TryCacheSuffix(const_data_ptr_t data, const SuffixReadResult &result,
-                                       const shared_ptr<CachedFile> &current_cached_file, idx_t content_generation) {
+                                       const CachePublication &publication) {
+	auto &current_cached_file = publication.cached_file;
 	if (!external_file_cache.IsEnabled() || current_cached_file->generation != external_file_cache.GetGeneration()) {
 		return false;
 	}
@@ -619,10 +711,18 @@ bool CachingFileHandle::TryCacheSuffix(const_data_ptr_t data, const SuffixReadRe
 	const auto file_size = NumericCast<idx_t>(result.metadata.file_size);
 	const auto suffix_start = file_size - result.bytes_read;
 	auto blocks = external_file_cache.AcquireBlocks(*current_cached_file, suffix_start, result.bytes_read,
-	                                                GetCacheMaxBlockSize(), nullptr, content_generation);
+	                                                GetCacheMaxBlockSize(), nullptr, publication.content_generation);
 	if (blocks.empty()) {
 		return false;
 	}
+	return CacheSuffixBlocks(data, result, publication, blocks);
+}
+
+bool CachingFileHandle::CacheSuffixBlocks(const_data_ptr_t data, const SuffixReadResult &result,
+                                          const CachePublication &publication,
+                                          const vector<shared_ptr<CacheBlock>> &blocks) {
+	const auto file_size = NumericCast<idx_t>(result.metadata.file_size);
+	const auto suffix_start = file_size - result.bytes_read;
 	for (auto &block : blocks) {
 		if (block->location < suffix_start || block->location + block->size > file_size) {
 			continue;
@@ -657,7 +757,9 @@ bool CachingFileHandle::TryCacheSuffix(const_data_ptr_t data, const SuffixReadRe
 			throw;
 		}
 	}
-	return external_file_cache.GetContentGeneration(*current_cached_file) == content_generation;
+	return external_file_cache.IsEnabled() &&
+	       publication.cached_file->generation == external_file_cache.GetGeneration() &&
+	       external_file_cache.GetContentGeneration(*publication.cached_file) == publication.content_generation;
 }
 
 bool CachingFileHandle::TryReadSuffix(idx_t min_bytes, FileBufferHandleGroup &data, SuffixReadResult &result) {
@@ -673,15 +775,24 @@ bool CachingFileHandle::TryReadSuffix(idx_t min_bytes, FileBufferHandleGroup &da
 	shared_ptr<CachedFile> current_cached_file;
 	if (should_cache && CanUseCache()) {
 		current_cached_file = EnsureCachedFileCurrent();
-		if (TryReadCachedSuffix(request_size, current_cached_file, data, result)) {
-			return true;
+		try {
+			if (TryReadCachedSuffix(request_size, current_cached_file, data, result)) {
+				return true;
+			}
+		} catch (const OutOfMemoryException &) {
+			return false;
 		}
 	} else if (should_cache) {
 		current_cached_file = EnsureCachedFileCurrent();
 	}
 
 	auto handle = GetFileHandle();
-	auto suffix_buffer = AllocateUncachedReadBuffer(external_file_cache.GetBufferManager(), request_size);
+	BufferHandle suffix_buffer;
+	try {
+		suffix_buffer = AllocateUncachedReadBuffer(external_file_cache.GetBufferManager(), request_size);
+	} catch (const OutOfMemoryException &) {
+		return false;
+	}
 	SuffixReadResult suffix_result;
 	if (!handle->TryReadSuffix(suffix_buffer.GetDataMutable(), request_size, suffix_result)) {
 		return false;
@@ -695,12 +806,13 @@ bool CachingFileHandle::TryReadSuffix(idx_t min_bytes, FileBufferHandleGroup &da
 		throw IOException("Filesystem returned an invalid suffix range for file '%s'", path.path);
 	}
 
+	CachePublication publication;
 	{
 		annotated_lock_guard<annotated_mutex> guard(file_handle_mutex);
 		if (file_handle != handle) {
 			return false;
 		}
-		InitializeFileMetadata(handle, suffix_result.metadata);
+		publication = InitializeFileMetadata(handle, suffix_result.metadata, true);
 	}
 
 	if (cacheable && external_file_cache.GetGeneration() != cache_generation) {
@@ -708,8 +820,11 @@ bool CachingFileHandle::TryReadSuffix(idx_t min_bytes, FileBufferHandleGroup &da
 		return false;
 	}
 	if (should_cache) {
-		const auto content_generation = external_file_cache.GetContentGeneration(*current_cached_file);
-		if (!TryCacheSuffix(suffix_buffer.Ptr(), suffix_result, current_cached_file, content_generation)) {
+		try {
+			if (!TryCacheSuffix(suffix_buffer.Ptr(), suffix_result, publication)) {
+				return false;
+			}
+		} catch (const OutOfMemoryException &) {
 			return false;
 		}
 	}

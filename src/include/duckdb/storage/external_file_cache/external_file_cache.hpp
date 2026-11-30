@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/atomic.hpp"
+#include "duckdb/common/base_file_system.hpp"
 #include "duckdb/common/map.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/optional.hpp"
@@ -91,6 +92,8 @@ public:
 		mutable annotated_mutex meta_lock;
 		//! Metadata for validating the cached blocks against the current file.
 		CacheValidationInfo validation_info DUCKDB_GUARDED_BY(meta_lock);
+		//! Full metadata for reopening the snapshot that supplied the cached bytes.
+		optional<FileMetadata> file_metadata DUCKDB_GUARDED_BY(meta_lock);
 		bool metadata_initialized DUCKDB_GUARDED_BY(meta_lock) = false;
 		bool can_seek DUCKDB_GUARDED_BY(meta_lock) = false;
 		bool on_disk_file DUCKDB_GUARDED_BY(meta_lock) = false;

@@ -475,9 +475,7 @@ LoadMetadata(ClientContext &context, Allocator &allocator, CachingFileHandle &fi
 	if (suffix_metadata) {
 		source_metadata = std::move(*suffix_metadata);
 	} else {
-		source_metadata.file_size = NumericCast<int64_t>(file_handle.GetFileSize());
-		source_metadata.last_modification_time = file_handle.GetLastModifiedTime();
-		source_metadata.version_tag = file_handle.GetVersionTag();
+		source_metadata = file_handle.GetFileMetadata();
 	}
 	return make_shared_ptr<ParquetFileMetadataCache>(std::move(metadata), std::move(source_metadata),
 	                                                 std::move(geo_metadata), std::move(crypto_metadata),
