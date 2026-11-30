@@ -2856,7 +2856,6 @@ unique_ptr<ParsedExpression> PEGTransformerFactory::TransformSimpleCaseExpressio
 		check.when_expr = ApplyComparisonTail(std::move(expression), std::move(arm.when[0]));
 		check.then_expr = std::move(arm.then_expr);
 		result->CaseChecksMutable().push_back(std::move(check));
-		result->SetSingleComparison();
 	} else {
 		result->CaseOperandMutable() = std::move(expression);
 		result->SimpleChecksMutable() = std::move(simple_case_when_then);

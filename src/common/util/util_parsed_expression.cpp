@@ -464,7 +464,6 @@ unique_ptr<ParsedExpression> CaseExpression::Copy() const {
 	for (auto &arg : simple_checks) {
 		copy->simple_checks.emplace_back(arg.Copy());
 	}
-	copy->single_comparison = single_comparison;
 	copy->CopyBase(*this);
 	return std::move(copy);
 }

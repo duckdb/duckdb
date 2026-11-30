@@ -70,9 +70,6 @@ public:
 	vector<SimpleCaseCheck> &SimpleChecksMutable() {
 		return simple_checks;
 	}
-	void SetSingleComparison() {
-		single_comparison = true;
-	}
 	void VerifyShape() const;
 	const ParsedExpression &Else() const {
 		return *else_expr;
@@ -109,8 +106,6 @@ public:
 	}
 
 private:
-	//! A single simple comparison shares the searched tree for grouping and old storage formats.
-	bool single_comparison = false;
 	unique_ptr<ParsedExpression> case_operand;
 	vector<SimpleCaseCheck> simple_checks;
 	vector<CaseCheck> case_checks;

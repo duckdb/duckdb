@@ -634,7 +634,6 @@ BoundExpressionSQLExportResult BoundExpressionSQLExportState::ExportCase(const B
 				    "A single remaining WHEN cannot preserve required CASE operand evaluation on rebind")});
 			}
 			result->ConvertToSearched();
-			result->SetSingleComparison();
 		}
 		auto otherwise = ExportChild(expression.Else(), path, child);
 		if (otherwise.HasError()) {

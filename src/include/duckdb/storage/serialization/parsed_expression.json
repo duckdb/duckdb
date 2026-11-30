@@ -118,15 +118,6 @@
         "version": "v2.1.0",
         "accessor": "SimpleChecks()",
         "accessor_mut": "SimpleChecksMutable()"
-      },
-      {
-        "id": 204,
-        "name": "single_comparison",
-        "type": "bool",
-        "version": "v2.1.0",
-        "default": "false",
-        "equals_skip": true,
-        "hash_skip": true
       }
     ]
   },

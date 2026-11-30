@@ -128,9 +128,6 @@ void CaseExpression::Serialize(Serializer &serializer) const {
 	if (serializer.ShouldSerialize(StorageVersion::V2_1_0)) {
 		serializer.WritePropertyWithDefault<vector<SimpleCaseCheck>>(203, "simple_checks", simple_checks);
 	}
-	if (serializer.ShouldSerialize(StorageVersion::V2_1_0)) {
-		serializer.WritePropertyWithDefault<bool>(204, "single_comparison", single_comparison, false);
-	}
 }
 
 unique_ptr<ParsedExpression> CaseExpression::Deserialize(Deserializer &deserializer) {
@@ -139,7 +136,6 @@ unique_ptr<ParsedExpression> CaseExpression::Deserialize(Deserializer &deseriali
 	deserializer.ReadPropertyWithDefault<unique_ptr<ParsedExpression>>(201, "else_expr", result->else_expr);
 	deserializer.ReadPropertyWithDefault<unique_ptr<ParsedExpression>>(202, "case_operand", result->case_operand);
 	deserializer.ReadPropertyWithDefault<vector<SimpleCaseCheck>>(203, "simple_checks", result->simple_checks);
-	deserializer.ReadPropertyWithExplicitDefault<bool>(204, "single_comparison", result->single_comparison, false);
 	return std::move(result);
 }
 

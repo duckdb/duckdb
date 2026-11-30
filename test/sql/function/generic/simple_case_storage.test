@@ -62,7 +62,7 @@ SELECT result FROM dependent
 2
 
 query I
-SELECT sql LIKE '%CASE (i) WHEN (1)%' FROM duckdb_views() WHERE view_name='named'
+SELECT sql LIKE '%CASE  WHEN ((i = 1)) THEN (2) ELSE 0 END%' FROM duckdb_views() WHERE view_name='named'
 ----
 true
 

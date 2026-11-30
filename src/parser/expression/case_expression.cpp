@@ -70,14 +70,7 @@ Identifier ParsedExpression::GetName() const {
 
 string CaseExpression::ToString() const {
 	string result;
-	const bool rendering_column_name = ColumnNameRenderingScope::IsActive();
-	if (single_comparison && !rendering_column_name) {
-		auto &check = case_checks[0];
-		auto &test = check.when_expr->Cast<ComparisonExpression>();
-		result =
-		    "CASE (" + test.Left().ToString() + ") WHEN " + FormatAlternative(test.GetExpressionType(), test.Right());
-		result += " THEN (" + check.then_expr->ToString() + ")";
-	} else if (case_operand && rendering_column_name) {
+	if (case_operand && ColumnNameRenderingScope::IsActive()) {
 		result = "CASE ";
 		for (auto &arm : simple_checks) {
 			auto condition =
@@ -122,7 +115,6 @@ void CaseExpression::ConvertToSearched() {
 	}
 	simple_checks.clear();
 	case_operand.reset();
-	single_comparison = false;
 }
 
 void CaseExpression::LegacySerialize(Serializer &serializer) const {
@@ -133,14 +125,12 @@ void CaseExpression::LegacySerialize(Serializer &serializer) const {
 
 void CaseExpression::VerifyShape() const {
 	if (!case_operand) {
-		if (case_checks.empty() || !simple_checks.empty() ||
-		    (single_comparison && (case_checks.size() != 1 ||
-		                           case_checks[0].when_expr->GetExpressionClass() != ExpressionClass::COMPARISON))) {
+		if (case_checks.empty() || !simple_checks.empty()) {
 			throw SerializationException("Invalid CASE checks");
 		}
 		return;
 	}
-	if (single_comparison || !case_checks.empty() || simple_checks.empty() ||
+	if (!case_checks.empty() || simple_checks.empty() ||
 	    (simple_checks.size() == 1 && simple_checks[0].when.size() == 1)) {
 		throw SerializationException("Invalid simple CASE checks");
 	}
