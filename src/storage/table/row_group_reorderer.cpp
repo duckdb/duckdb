@@ -7,6 +7,8 @@ namespace {
 struct RowGroupSegmentNodeEntry {
 	reference<SegmentNode<RowGroup>> row_group;
 	unique_ptr<BaseStatistics> stats;
+	//! Whether the statistics describe exactly the rows visible to the transaction (no deletes/updates/invisible rows)
+	bool stats_reflect_visible_rows;
 };
 
 struct RowGroupOffsetEntry {
@@ -22,13 +24,35 @@ bool CompareValues(const Value &v1, const Value &v2, const OrderByStatistics ord
 	return (order == OrderByStatistics::MAX && v1 < v2) || (order == OrderByStatistics::MIN && v1 > v2);
 }
 
-idx_t GetMinimumQualifyingTupleCount(RowGroup &row_group, BaseStatistics &stats, const OrderByColumnType type,
+idx_t GetMinimumQualifyingTupleCount(const RowGroupSegmentNodeEntry &entry, const OrderByColumnType type,
                                      TransactionData transaction) {
+	auto &stats = *entry.stats;
 	if (!stats.CanHaveNull()) {
-		return row_group.GetVisibleRowCount(transaction);
+		// every visible row is non-NULL and within the statistics bounds, so every visible row qualifies
+		return entry.row_group.get().GetNode().GetVisibleRowCount(transaction);
+	}
+
+	if (!entry.stats_reflect_visible_rows) {
+		// the bounds may stem from deleted, updated, or invisible rows, so they cannot prove that any
+		// visible non-NULL row exists
+		return 0;
 	}
 
 	if (type == OrderByColumnType::NUMERIC) {
+		if (stats.GetStatsType() == StatisticsType::BIGNUM_STATS) {
+			// the bignum_t tier of decimals
+			if (!BignumStats::HasMinMax(stats)) {
+				return 0;
+			}
+			// a cut bound is not attained by a value, so it only guarantees one qualifying tuple
+			if (!BignumStats::MinIsExact(stats) || !BignumStats::MaxIsExact(stats)) {
+				return 1;
+			}
+			if (BignumStats::Min(stats) == BignumStats::Max(stats)) {
+				return 1;
+			}
+			return 2;
+		}
 		if (!NumericStats::HasMinMax(stats)) {
 			return 0;
 		}
@@ -40,6 +64,19 @@ idx_t GetMinimumQualifyingTupleCount(RowGroup &row_group, BaseStatistics &stats,
 	// We cannot check if the min/max for StringStats have actually been set. As the strings may be truncated, we
 	// also cannot assume that min and max are the same
 	return 0;
+}
+
+//! Whether the ordering bound of the row group is attained by a row visible to the transaction
+bool KeyBoundAttained(const RowGroupSegmentNodeEntry &entry, const OrderByStatistics stat_type) {
+	if (!entry.stats_reflect_visible_rows) {
+		return false;
+	}
+	if (entry.stats->GetStatsType() == StatisticsType::BIGNUM_STATS) {
+		// a cut bound is not attained by any row
+		return stat_type == OrderByStatistics::MIN ? BignumStats::MinIsExact(*entry.stats)
+		                                           : BignumStats::MaxIsExact(*entry.stats);
+	}
+	return true;
 }
 
 template <typename It, typename End>
@@ -57,20 +94,22 @@ bool AddRowGroups(multimap<Value, RowGroupSegmentNodeEntry> &row_group_map, It i
 	idx_t qualifying_tuples = 0;
 	idx_t qualify_later = 0;
 
-	idx_t last_unresolved_row_group_sum =
-	    GetMinimumQualifyingTupleCount(it->second.row_group.get().GetNode(), *last_stats, column_type, transaction);
+	idx_t last_unresolved_row_group_sum = GetMinimumQualifyingTupleCount(it->second, column_type, transaction);
 	for (; it != end; ++it) {
 		auto &current_key = it->first;
 		auto &row_group = it->second.row_group;
 
 		while (last_unresolved_entry != it) {
 			if (!CompareValues(current_key, last_unresolved_boundary, stat_type)) {
+				// The guaranteed tuple is the one attaining the previous row group's ordering bound
 				if (current_key != std::prev(it)->first) {
 					// Row groups overlap: we can only guarantee one additional qualifying tuple
 					qualifying_tuples += qualify_later;
 					qualify_later = 0;
-					qualifying_tuples++;
-				} else {
+					if (KeyBoundAttained(std::prev(it)->second, stat_type)) {
+						qualifying_tuples++;
+					}
+				} else if (KeyBoundAttained(std::prev(it)->second, stat_type)) {
 					// Row groups have the same order value, we can only guarantee a qualifying tuple later
 					qualify_later++;
 				}
@@ -82,11 +121,10 @@ bool AddRowGroups(multimap<Value, RowGroupSegmentNodeEntry> &row_group_map, It i
 			// The sum may already count the row groups that wait for a later tuple
 			qualify_later = 0;
 			++last_unresolved_entry;
-			auto &upcoming_row_group = last_unresolved_entry->second.row_group.get().GetNode();
 			auto &upcoming_stats = *last_unresolved_entry->second.stats;
 
 			last_unresolved_row_group_sum +=
-			    GetMinimumQualifyingTupleCount(upcoming_row_group, upcoming_stats, column_type, transaction);
+			    GetMinimumQualifyingTupleCount(last_unresolved_entry->second, column_type, transaction);
 			last_unresolved_boundary = RowGroupReorderer::RetrieveStat(upcoming_stats, opposite_stat_type, column_type);
 		}
 		if (qualifying_tuples >= row_limit) {
@@ -380,6 +418,8 @@ optional_ptr<SegmentNode<RowGroup>> RowGroupReorderer::GetRootSegment(RowGroupSe
 	vector<reference<SegmentNode<RowGroup>>> null_only_groups;
 	vector<reference<SegmentNode<RowGroup>>> ambiguous_groups;
 	multimap<Value, RowGroupSegmentNodeEntry> row_group_map;
+	// the proof that statistics bounds are attained by visible rows is only needed for limit pruning
+	const bool needs_qualifying_proof = options.row_limit.IsValid();
 	for (auto &row_group : row_groups.SegmentNodes()) {
 		auto stats = row_group.GetNode().GetStatistics(options.column_idx);
 		if (!stats) {
@@ -397,7 +437,10 @@ optional_ptr<SegmentNode<RowGroup>> RowGroupReorderer::GetRootSegment(RowGroupSe
 			ambiguous_groups.push_back(row_group);
 			continue;
 		}
-		auto entry = RowGroupSegmentNodeEntry {row_group, std::move(stats)};
+		const bool stats_reflect_visible_rows =
+		    needs_qualifying_proof &&
+		    row_group.GetNode().ColumnStatsReflectVisibleRows(options.column_idx, transaction);
+		auto entry = RowGroupSegmentNodeEntry {row_group, std::move(stats), stats_reflect_visible_rows};
 		row_group_map.emplace(comparison_value, std::move(entry));
 	}
 

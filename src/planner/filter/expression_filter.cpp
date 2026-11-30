@@ -857,6 +857,19 @@ static FilterPropagateResult CheckNotOperatorStatistics(optional_ptr<ClientConte
 		    children[1]->Cast<BoundConstantExpression>().GetValue().IsNull()) {
 			return FilterPropagateResult::FILTER_FALSE_OR_NULL;
 		}
+		if (children.size() > 2 && ExpressionFilter::IsSimpleFilterColumnRef(*children[0])) {
+			bool has_null = false;
+			for (idx_t i = 1; i < children.size(); i++) {
+				if (children[i]->GetExpressionType() != ExpressionType::VALUE_CONSTANT) {
+					return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+				}
+				has_null |= children[i]->Cast<BoundConstantExpression>().GetValue().IsNull();
+			}
+			if (has_null) {
+				// A match is false and a non-match is NULL after NOT; neither passes a filter.
+				return FilterPropagateResult::FILTER_FALSE_OR_NULL;
+			}
+		}
 	}
 	auto bool_ref = CheckBoolRefStatistics(child, input_stats, true);
 	if (bool_ref != FilterPropagateResult::NO_PRUNING_POSSIBLE) {
@@ -961,6 +974,17 @@ FilterPropagateResult ExpressionFilter::CheckExpressionStatistics(optional_ptr<C
 		return CheckConjunctionStatistics(context_p, expr.Cast<BoundConjunctionExpression>(), input_stats);
 	case ExpressionClass::BOUND_REF:
 		return CheckBoolRefStatistics(expr, input_stats, false);
+	case ExpressionClass::BOUND_CONSTANT: {
+		auto &value = expr.Cast<BoundConstantExpression>().GetValue();
+		if (value.type().id() != LogicalTypeId::BOOLEAN) {
+			return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+		}
+		if (value.IsNull()) {
+			return FilterPropagateResult::FILTER_FALSE_OR_NULL;
+		}
+		return BooleanValue::Get(value) ? FilterPropagateResult::FILTER_ALWAYS_TRUE
+		                                : FilterPropagateResult::FILTER_ALWAYS_FALSE;
+	}
 	default:
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 	}

@@ -42,7 +42,7 @@ static optional<TableColumnOrigin> FindBindingOrigin(LogicalOperator &op, const 
 	auto bindings = op.GetColumnBindings();
 	auto entry = std::find(bindings.begin(), bindings.end(), binding);
 	if (entry != bindings.end()) {
-		auto result = GetTableColumnOrigin(op, NumericCast<idx_t>(entry - bindings.begin()), true);
+		auto result = ColumnOriginHelper::GetTableColumnOrigin(op, NumericCast<idx_t>(entry - bindings.begin()), true);
 		if (result) {
 			return result;
 		}
@@ -60,8 +60,10 @@ static bool SameEdge(const RelationEdge &left, const RelationEdge &right) {
 	if (left.comparison != right.comparison) {
 		return false;
 	}
-	return (SameOrigin(left.left, right.left) && SameOrigin(left.right, right.right)) ||
-	       (SameOrigin(left.left, right.right) && SameOrigin(left.right, right.left));
+	return (ColumnOriginHelper::SameOrigin(left.left, right.left) &&
+	        ColumnOriginHelper::SameOrigin(left.right, right.right)) ||
+	       (ColumnOriginHelper::SameOrigin(left.left, right.right) &&
+	        ColumnOriginHelper::SameOrigin(left.right, right.left));
 }
 
 static bool CollectInnerGraph(LogicalOperator &op, optional_ptr<LogicalComparisonJoin> domain_semi,
@@ -106,8 +108,8 @@ static bool CollectInnerGraph(LogicalOperator &op, optional_ptr<LogicalCompariso
 			if (!condition.IsComparison() || condition.GetComparisonType() != ExpressionType::COMPARE_EQUAL) {
 				return false;
 			}
-			auto left = GetTableColumnOrigin(*join.children[0], condition.GetLHS(), true);
-			auto right = GetTableColumnOrigin(*join.children[1], condition.GetRHS(), true);
+			auto left = ColumnOriginHelper::GetTableColumnOrigin(*join.children[0], condition.GetLHS(), true);
+			auto right = ColumnOriginHelper::GetTableColumnOrigin(*join.children[1], condition.GetRHS(), true);
 			if (!left || !right) {
 				return false;
 			}
@@ -156,7 +158,8 @@ static optional_idx TraceDomainOutput(LogicalOperator &op, idx_t output_idx, Tab
 		if (output_idx >= projection.expressions.size()) {
 			return optional_idx();
 		}
-		auto child_idx = GetInvertibleReferenceIndex(*projection.expressions[output_idx], *op.children[0]);
+		auto child_idx =
+		    ColumnOriginHelper::GetInvertibleReferenceIndex(*projection.expressions[output_idx], *op.children[0]);
 		return child_idx.IsValid() ? TraceDomainOutput(*op.children[0], child_idx.GetIndex(), cte_index)
 		                           : optional_idx();
 	}
@@ -165,7 +168,8 @@ static optional_idx TraceDomainOutput(LogicalOperator &op, idx_t output_idx, Tab
 		if (output_idx >= aggregate.groups.size()) {
 			return optional_idx();
 		}
-		auto child_idx = GetInvertibleReferenceIndex(*aggregate.groups[output_idx], *op.children[0]);
+		auto child_idx =
+		    ColumnOriginHelper::GetInvertibleReferenceIndex(*aggregate.groups[output_idx], *op.children[0]);
 		return child_idx.IsValid() ? TraceDomainOutput(*op.children[0], child_idx.GetIndex(), cte_index)
 		                           : optional_idx();
 	}
@@ -221,8 +225,8 @@ static optional<DomainSemiInfo> FindDomainSemi(LogicalOperator &op) {
 		}
 		auto &core_expression = core_child == 0 ? condition.GetLHS() : condition.GetRHS();
 		auto &domain_expression = domain_child == 0 ? condition.GetLHS() : condition.GetRHS();
-		auto core_key = GetTableColumnOrigin(*join.children[core_child], core_expression, true);
-		auto domain_idx = GetDirectReferenceIndex(domain_expression, *join.children[domain_child]);
+		auto core_key = ColumnOriginHelper::GetTableColumnOrigin(*join.children[core_child], core_expression, true);
+		auto domain_idx = ColumnOriginHelper::GetDirectReferenceIndex(domain_expression, *join.children[domain_child]);
 		if (!core_key || !domain_idx.IsValid()) {
 			return nullopt;
 		}
@@ -305,7 +309,8 @@ static bool IsDomainCorrelationFilter(const TableFilter &filter, const TableColu
 		return false;
 	}
 	for (idx_t idx = 0; idx < domain_keys.size(); idx++) {
-		if (SameOrigin(subject, core_keys[idx]) && SameOrigin(*external, domain_keys[idx])) {
+		if (ColumnOriginHelper::SameOrigin(subject, core_keys[idx]) &&
+		    ColumnOriginHelper::SameOrigin(*external, domain_keys[idx])) {
 			return true;
 		}
 	}
@@ -337,7 +342,7 @@ static bool SourceFiltersMatch(const RelationGraph &core, const RelationGraph &p
 			}
 			TableColumnOrigin subject {*table, column};
 			bool is_core_key = std::find_if(core_keys.begin(), core_keys.end(), [&](const TableColumnOrigin &key) {
-				                   return SameOrigin(subject, key);
+				                   return ColumnOriginHelper::SameOrigin(subject, key);
 			                   }) != core_keys.end();
 			if (!is_core_key ||
 			    !IsDomainCorrelationFilter(entry.Filter(), subject, producer_op, core_keys, domain_keys)) {
@@ -351,8 +356,8 @@ static bool SourceFiltersMatch(const RelationGraph &core, const RelationGraph &p
 static optional_idx FindProducerOutput(LogicalOperator &producer, const TableColumnOrigin &origin) {
 	auto bindings = producer.GetColumnBindings();
 	for (idx_t idx = 0; idx < bindings.size(); idx++) {
-		auto candidate = GetTableColumnOrigin(producer, idx, true);
-		if (candidate && SameOrigin(*candidate, origin)) {
+		auto candidate = ColumnOriginHelper::GetTableColumnOrigin(producer, idx, true);
+		if (candidate && ColumnOriginHelper::SameOrigin(*candidate, origin)) {
 			return optional_idx(idx);
 		}
 	}
@@ -365,7 +370,7 @@ static unique_ptr<Expression> RewriteToCTE(const Expression &expression, Logical
                                            bool &success) {
 	if (expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF ||
 	    expression.GetExpressionClass() == ExpressionClass::BOUND_REF) {
-		auto output_idx = GetDirectReferenceIndex(expression, scope);
+		auto output_idx = ColumnOriginHelper::GetDirectReferenceIndex(expression, scope);
 		if (!output_idx.IsValid()) {
 			success = false;
 			return nullptr;
@@ -379,13 +384,13 @@ static unique_ptr<Expression> RewriteToCTE(const Expression &expression, Logical
 			return RewriteToCTE(*projection.expressions[output_idx.GetIndex()], *projection.children[0], producer,
 			                    cte_ref, key_map, success);
 		}
-		auto origin = GetTableColumnOrigin(scope, output_idx.GetIndex(), true);
+		auto origin = ColumnOriginHelper::GetTableColumnOrigin(scope, output_idx.GetIndex(), true);
 		if (!origin) {
 			success = false;
 			return nullptr;
 		}
 		for (auto &entry : key_map) {
-			if (SameOrigin(*origin, entry.first)) {
+			if (ColumnOriginHelper::SameOrigin(*origin, entry.first)) {
 				origin = entry.second;
 				break;
 			}
@@ -506,9 +511,10 @@ bool AggregateReuseOptimizer::TryReuseMaterializedAggregate(unique_ptr<LogicalOp
 		if (domain->cte_columns[key_idx] >= producer_op.GetColumnBindings().size()) {
 			return false;
 		}
-		auto domain_key = GetTableColumnOrigin(producer_op, domain->cte_columns[key_idx], true);
-		auto group_key = GetTableColumnOrigin(*aggregate.children[0], *aggregate.groups[key_idx], true);
-		if (!domain_key || !group_key || !SameOrigin(*group_key, domain->core_keys[key_idx]) ||
+		auto domain_key = ColumnOriginHelper::GetTableColumnOrigin(producer_op, domain->cte_columns[key_idx], true);
+		auto group_key =
+		    ColumnOriginHelper::GetTableColumnOrigin(*aggregate.children[0], *aggregate.groups[key_idx], true);
+		if (!domain_key || !group_key || !ColumnOriginHelper::SameOrigin(*group_key, domain->core_keys[key_idx]) ||
 		    &domain_key->table.get() != extra_source->GetTable().get()) {
 			return false;
 		}
@@ -518,8 +524,10 @@ bool AggregateReuseOptimizer::TryReuseMaterializedAggregate(unique_ptr<LogicalOp
 				continue;
 			}
 			auto &edge = cross_edges[edge_idx];
-			if ((SameOrigin(edge.left, domain->core_keys[key_idx]) && SameOrigin(edge.right, *domain_key)) ||
-			    (SameOrigin(edge.right, domain->core_keys[key_idx]) && SameOrigin(edge.left, *domain_key))) {
+			if ((ColumnOriginHelper::SameOrigin(edge.left, domain->core_keys[key_idx]) &&
+			     ColumnOriginHelper::SameOrigin(edge.right, *domain_key)) ||
+			    (ColumnOriginHelper::SameOrigin(edge.right, domain->core_keys[key_idx]) &&
+			     ColumnOriginHelper::SameOrigin(edge.left, *domain_key))) {
 				matched_cross = true;
 				matched_cross_edges[edge_idx] = true;
 				break;
