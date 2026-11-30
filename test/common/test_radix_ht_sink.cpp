@@ -14,6 +14,13 @@
 
 namespace duckdb {
 
+struct ObservableSignal : public InterruptDoneSignalState {
+	bool Signaled() {
+		const annotated_lock_guard<annotated_mutex> guard {lock};
+		return done;
+	}
+};
+
 class RadixSinkFixture {
 public:
 	RadixSinkFixture(const string &memory_limit, bool aggregate = false,
@@ -789,8 +796,8 @@ TEST_CASE("Aggregate scan widens once concurrent queries release memory", "[radi
 	auto source = radix.GetGlobalSourceState(client);
 	auto first_local = radix.GetLocalSourceState(fixture.context);
 	auto second_local = radix.GetLocalSourceState(fixture.context);
-	auto first_signal = make_shared_ptr<InterruptDoneSignalState>();
-	auto second_signal = make_shared_ptr<InterruptDoneSignalState>();
+	auto first_signal = make_shared_ptr<ObservableSignal>();
+	auto second_signal = make_shared_ptr<ObservableSignal>();
 	InterruptState first_interrupt(first_signal);
 	InterruptState second_interrupt(second_signal);
 	OperatorSourceInput first {*source, *first_local, first_interrupt};
@@ -805,21 +812,31 @@ TEST_CASE("Aggregate scan widens once concurrent queries release memory", "[radi
 	REQUIRE(radix.GetData(fixture.context, output, sink, second) == SourceResultType::BLOCKED);
 
 	other_query->SetZero();
+	// Like the scheduler, only resume a blocked source once its callback has fired
+	auto step = [&](OperatorSourceInput &input, ObservableSignal &signal, SourceResultType &result) -> optional_idx {
+		if (result == SourceResultType::FINISHED) {
+			return optional_idx();
+		}
+		if (result == SourceResultType::BLOCKED) {
+			if (!signal.Signaled()) {
+				return optional_idx();
+			}
+			signal.Await();
+		}
+		output.Reset();
+		result = radix.GetData(fixture.context, output, sink, input);
+		scanned += output.size();
+		return output.size();
+	};
 	bool second_scanned = false;
 	auto first_result = SourceResultType::HAVE_MORE_OUTPUT;
 	auto second_result = SourceResultType::BLOCKED;
 	while (first_result != SourceResultType::FINISHED || second_result != SourceResultType::FINISHED) {
-		if (first_result != SourceResultType::FINISHED) {
-			output.Reset();
-			first_result = radix.GetData(fixture.context, output, sink, first);
-			scanned += output.size();
-		}
-		if (second_result != SourceResultType::FINISHED) {
-			output.Reset();
-			second_result = radix.GetData(fixture.context, output, sink, second);
-			scanned += output.size();
-			second_scanned |= output.size() != 0;
-		}
+		const auto first_step = step(first, *first_signal, first_result);
+		const auto second_step = step(second, *second_signal, second_result);
+		// Neither source can run: a blocked source was never woken
+		REQUIRE((first_step.IsValid() || second_step.IsValid()));
+		second_scanned |= second_step.IsValid() && second_step.GetIndex() != 0;
 	}
 	REQUIRE(second_scanned);
 	REQUIRE(scanned == group_count);

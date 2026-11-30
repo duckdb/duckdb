@@ -1354,7 +1354,11 @@ void RadixHTLocalSourceState::Scan(RadixHTGlobalSinkState &sink, RadixHTGlobalSo
 			gstate.finished = true;
 		}
 		gstate.partitions_in_flight--;
-		gstate.UnblockTasks();
+		if (gstate.UnblockTasks()) {
+			// A woken thread allocates its own hash table for the freed slot once it gets the source lock we hold,
+			// so release ours now to stay within the reservation. Without waiters, keep it for the next partition.
+			ht.reset();
+		}
 		return;
 	}
 

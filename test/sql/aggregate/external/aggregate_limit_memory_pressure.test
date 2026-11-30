@@ -11,7 +11,15 @@ SET memory_limit='32MB'
 statement ok
 SET temp_directory='{TEST_DIR}/aggregate_limit_memory_pressure'
 
+statement ok
+SET explain_output='physical_only'
+
+query II
+EXPLAIN SELECT sum(c) FROM (SELECT i, count(*) AS c FROM range(2000000) t(i) GROUP BY i LIMIT 5)
+----
+physical_plan	<REGEX>:.*Hash Group By.*
+
 query I
-SELECT count(*) FROM (SELECT i, count(*) FROM range(2000000) t(i) GROUP BY i LIMIT 5)
+SELECT sum(c) FROM (SELECT i, count(*) AS c FROM range(2000000) t(i) GROUP BY i LIMIT 5)
 ----
 5
