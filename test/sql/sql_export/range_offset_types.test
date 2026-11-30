@@ -517,13 +517,15 @@ endloop
 # DECIMAL arithmetic casts the offset to its result type, and the offset is exported in the type the statement passed
 # it in. In the result type it would be the operand of another call, whose result is one digit wider. For a key one
 # digit below max_decimal_width that call does not bind. range_decimal_39 holds fixed-size keys, range_decimal_51
-# wide ones, and s has a scale. i is an INTEGER offset column, d one in the type of k
+# wide ones, and s has a scale. i is an INTEGER offset column, d one in the type of k. A wide column needs the latest
+# storage version, so range_decimal_51 is a temporary table: the configs that force the default version on disk
+# cannot hold it in the database file
 
 statement ok
 CREATE TABLE range_decimal_39 AS SELECT id, k::DECIMAL(38,0) AS k, k::DECIMAL(38,2) AS s, 1::INTEGER AS i, 1::DECIMAL(38,0) AS d FROM (VALUES (1, 1), (2, 2), (3, 2), (4, 4), (5, 7), (6, NULL)) t(id, k);
 
 statement ok
-CREATE TABLE range_decimal_51 AS SELECT id, k::DECIMAL(50,0) AS k, k::DECIMAL(50,2) AS s, 1::INTEGER AS i, 1::DECIMAL(50,0) AS d FROM (VALUES (1, 1), (2, 2), (3, 2), (4, 4), (5, 7), (6, NULL)) t(id, k);
+CREATE TEMPORARY TABLE range_decimal_51 AS SELECT id, k::DECIMAL(50,0) AS k, k::DECIMAL(50,2) AS s, 1::INTEGER AS i, 1::DECIMAL(50,0) AS d FROM (VALUES (1, 1), (2, 2), (3, 2), (4, 4), (5, 7), (6, NULL)) t(id, k);
 
 foreach width 39 51
 
