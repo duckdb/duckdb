@@ -1,0 +1,65 @@
+# name: test/sql/storage/metadata/metadata_free_space_reuse.test_slow
+# description: Checkpoints refill the lowest metadata blocks with free space, which keeps metadata dense under churn
+# group: [metadata]
+
+statement ok
+SET debug_verify_blocks = true
+
+statement ok
+ATTACH '{TEST_DIR}/metadata_free_space_reuse.db' AS db (BLOCK_SIZE 16384, ROW_GROUP_SIZE 2048)
+
+statement ok
+ATTACH ':memory:' AS mem
+
+loop t 0 40
+
+statement ok
+CREATE TABLE db.t{t} AS SELECT range AS i, range % 7 AS a, hash(range) AS b, md5(range::VARCHAR) AS s
+FROM range({t} * 10, {t} * 10 + 8192)
+
+statement ok
+CREATE TABLE mem.t{t} AS FROM db.t{t}
+
+endloop
+
+statement ok
+CHECKPOINT db
+
+# every round changes a few columns of every table, so each checkpoint frees and rewrites scattered metadata
+loop r 0 20
+
+loop t 0 40
+
+foreach target db mem
+
+statement ok
+UPDATE {target}.t{t} SET a = a + 1 WHERE i % 17 = {r}
+
+statement ok
+INSERT INTO {target}.t{t} SELECT range AS i, range % 7 AS a, hash(range) AS b, md5(range::VARCHAR) AS s
+FROM range(100000 + {r} * 10, 100000 + {r} * 10 + 10)
+
+endloop
+
+endloop
+
+statement ok
+CHECKPOINT db
+
+endloop
+
+# refilling in any order leaves the metadata blocks about half full here
+query I
+SELECT 100 * (1 - sum(free_blocks) / sum(total_blocks)) >= 65 FROM pragma_metadata_info('db')
+----
+true
+
+loop t 0 40
+
+query II
+SELECT (SELECT count(*) FROM (FROM db.t{t} EXCEPT ALL FROM mem.t{t})),
+       (SELECT count(*) FROM (FROM mem.t{t} EXCEPT ALL FROM db.t{t}))
+----
+0	0
+
+endloop
