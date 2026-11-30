@@ -8,8 +8,8 @@
 
 // ---------------------------------------------------------------------------
 // Stable C++ API tests: what a scalar function can decide when it is bound -- the
-// replacement of a call by another function or by the overload it overrode, the
-// stability and monotonicity of a call.
+// replacement of a call by another function, the stability and monotonicity of a
+// call.
 // ---------------------------------------------------------------------------
 
 namespace {
@@ -66,21 +66,6 @@ void PickBind(ScalarFunction::BindInput &input) {
 	}
 }
 
-// A replacement of the built-in lower(VARCHAR) that only handles the text "magic"
-void LowerExec(ScalarFunction::ExecInput &input) {
-	auto result = input.GetResult();
-	for (idx_t i = 0; i < input.GetRowCount(); i++) {
-		result.AssignString(i, "replaced");
-	}
-}
-
-void LowerBind(ScalarFunction::BindInput &input) {
-	auto text = input.TryGetConstantArgument(0);
-	if (!text || text->IsNull() || text->Get<varchar_t>().view() != "magic") {
-		input.CallOverridden();
-	}
-}
-
 void StableBind(ScalarFunction::BindInput &input) {
 	input.SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY);
 	input.SetArgumentMonotonicity(0, FunctionMonotonicity::UNKNOWN);
@@ -111,29 +96,6 @@ TEST_CASE("Stable C++API: a scalar call replaces itself with another function", 
 	// a selector that is not constant keeps the call
 	REQUIRE(CollectBigints(conn.Execute("SELECT pick(i, i) FROM (VALUES (0::BIGINT), (1), (2)) t(i)")) ==
 	        std::vector<int64_t> {0, 1, 2});
-}
-
-TEST_CASE("Stable C++API: a scalar function hands calls back to the overload it overrode", "[cpp_api]") {
-	auto db = Instance(":memory:");
-	auto conn = db.Connect();
-	auto &factory = conn.GetFactory();
-	auto varchar = factory.ParseType("VARCHAR");
-
-	auto lower = ScalarFunction::Create(factory);
-	lower.SetName("lower").SetBindCallback(LowerBind).SetExecCallback(LowerExec);
-	lower.GetSignature().AddParameter("string", varchar).SetReturnType(varchar);
-	conn.Register(lower);
-
-	REQUIRE(CollectStrings(conn.Execute("SELECT lower('magic')")) == std::vector<std::string> {"replaced"});
-	REQUIRE(CollectStrings(conn.Execute("SELECT lower('HeLLo')")) == std::vector<std::string> {"hello"});
-
-	// A function that overrode nothing cannot hand a call back
-	auto fresh = ScalarFunction::Create(factory);
-	fresh.SetName("fresh_lower").SetBindCallback(LowerBind).SetExecCallback(LowerExec);
-	fresh.GetSignature().AddParameter("string", varchar).SetReturnType(varchar);
-	conn.Register(fresh);
-	REQUIRE_THROWS_WITH(conn.Execute("SELECT fresh_lower('x')").Drain(),
-	                    Catch::Contains("did not override an overload"));
 }
 
 TEST_CASE("Stable C++API: the stability and monotonicity of a call", "[cpp_api]") {
@@ -196,17 +158,6 @@ void VolatileAbsBind(ScalarFunction::BindInput &input) {
 
 void ReadVarBind(ScalarFunction::BindInput &input) {
 	input.ReplaceCall("getvariable", {0});
-}
-
-void TypeofExec(ScalarFunction::ExecInput &input) {
-	auto result = input.GetResult();
-	for (idx_t i = 0; i < input.GetRowCount(); i++) {
-		result.AssignString(i, "replaced");
-	}
-}
-
-void OverriddenBind(ScalarFunction::BindInput &input) {
-	input.CallOverridden();
 }
 
 void BadIndexBind(ScalarFunction::BindInput &input) {
@@ -366,20 +317,6 @@ TEST_CASE("Stable C++API: a query-stable bind with a volatile replacement rebind
 	REQUIRE(CollectBigints(conn.Execute("EXECUTE p")) == std::vector<int64_t> {-30});
 	route_to_abs = true;
 	REQUIRE(CollectBigints(conn.Execute("EXECUTE p")) == std::vector<int64_t> {3});
-}
-
-TEST_CASE("Stable C++API: a call handed back to an overload that folds to a constant", "[cpp_api]") {
-	auto db = Instance(":memory:");
-	auto conn = db.Connect();
-	auto &factory = conn.GetFactory();
-	// typeof(ANY) binds to a constant, not to a function call
-	auto type_of = ScalarFunction::Create(factory);
-	type_of.SetName("typeof").SetBindCallback(OverriddenBind).SetExecCallback(TypeofExec);
-	type_of.GetSignature()
-	    .AddParameter("expression", factory.CreateType(LogicalTypeId::ANY))
-	    .SetReturnType(factory.ParseType("VARCHAR"));
-	conn.Register(type_of);
-	REQUIRE(CollectStrings(conn.Execute("SELECT typeof(1::BIGINT)")) == std::vector<std::string> {"BIGINT"});
 }
 
 TEST_CASE("Stable C++API: replacement calls with a bad argument index or name", "[cpp_api]") {

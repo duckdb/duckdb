@@ -35,10 +35,6 @@ TEST_CASE("Test loading a statically linked V2 C API extension", "[capi_v2]") {
 	auto vectorized = con.Query("SELECT sum(cpp_demo_madd(r::INTEGER, 1)) FROM range(100) t(r)");
 	REQUIRE(CHECK_COLUMN(vectorized, 0, {3 * 4950 + 100 * 11}));
 
-	// It overrode collations.nocase, and hands every call back to the built-in overload
-	auto nocase = con.Query("SELECT system.collations.nocase('HeLLo')");
-	REQUIRE(CHECK_COLUMN(nocase, 0, {"hello"}));
-
 	// Loading it a second time is a no-op rather than an error
 	db.LoadStaticCAPIExtensionV2("cpp_api_static_demo", cpp_api_static_demo_init_c_api_v2);
 }
