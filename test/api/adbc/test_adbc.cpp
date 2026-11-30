@@ -2650,6 +2650,34 @@ TEST_CASE("Test AdbcConnectionGetObjects", "[adbc]") {
 			REQUIRE((StringUtil::Replace(res->Collection().GetValue(0, 0).ToString(), " ", "") == expected_clean));
 			db.Query("Drop table result;");
 		}
+
+		{
+			// table_type: LOCAL TEMPORARY returns all temporary tables
+			db.Query("Create temporary table my_temp_table as from my_table;");
+			std::vector<const char *> table_type = {"LOCAL TEMPORARY", nullptr};
+			REQUIRE(SUCCESS(AdbcConnectionGetObjects(&db.adbc_connection, ADBC_OBJECT_DEPTH_TABLES, nullptr, nullptr,
+			                                         nullptr, table_type.data(), nullptr, &arrow_stream, &adbc_error)));
+			db.CreateTable("result", arrow_stream);
+			res = db.Query(StringUtil::Replace(select_catalog_db_schemas, "test_table_depth", "temp"));
+			REQUIRE((res->ColumnCount() == 1));
+			REQUIRE((res->RowCount() == 1));
+			string expected_result = R"([{
+                'db_schema_name': main,
+                'db_schema_tables': [
+                    {
+                        'table_name': my_temp_table,
+                        'table_type': LOCAL TEMPORARY,
+                        'table_columns': [],
+                        'table_constraints': []
+                    }
+                ]
+            }])";
+			string expected_clean = StringUtil::Replace(
+			    StringUtil::Replace(StringUtil::Replace(expected_result, "\n", ""), "\t", ""), " ", "");
+			REQUIRE((StringUtil::Replace(res->Collection().GetValue(0, 0).ToString(), " ", "") == expected_clean));
+			db.Query("Drop table result;");
+			db.Query("Drop table my_temp_table;");
+		}
 	}
 	// 4. Test ADBC_OBJECT_DEPTH_COLUMNS
 	{
@@ -3609,7 +3637,8 @@ TEST_CASE("Test AdbcConnectionGetObjects", "[adbc]") {
 		REQUIRE(!SUCCESS(AdbcConnectionGetObjects(&db.adbc_connection, ADBC_OBJECT_DEPTH_ALL, nullptr, nullptr, nullptr,
 		                                          table_type.data(), nullptr, &arrow_stream, &adbc_error)));
 		REQUIRE((strcmp(adbc_error.message,
-		                "Table type must be \"LOCAL TABLE\", \"BASE TABLE\" or \"VIEW\": \"INVALID\"") == 0));
+		                "Table type must be \"LOCAL TEMPORARY\", \"LOCAL TABLE\", \"BASE TABLE\" or \"VIEW\": "
+		                "\"INVALID\"") == 0));
 		adbc_error.release(&adbc_error);
 		if (arrow_stream.release) {
 			arrow_stream.release(&arrow_stream);
