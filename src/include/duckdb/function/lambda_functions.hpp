@@ -35,22 +35,22 @@ public:
 
 	//! Return type of the scalar function
 	LogicalType return_type;
-	//! Lambda expression that the expression executor executes
-	unique_ptr<Expression> lambda_expr;
+	//! Read-only execution body, shared by copies of the bind data
+	shared_ptr<const Expression> lambda_expr;
 	//! True, if the last parameter in a lambda parameter list represents the index of the current list element
 	bool has_index;
 	bool has_initial;
 
 public:
 	unique_ptr<FunctionData> Copy() const override {
-		auto lambda_expr_copy = lambda_expr ? lambda_expr->Copy() : nullptr;
-		return make_uniq<ListLambdaBindData>(return_type, std::move(lambda_expr_copy), has_index, has_initial);
+		return make_uniq<ListLambdaBindData>(*this);
 	}
 
 	bool Equals(const FunctionData &other_p) const override {
 		auto &other = other_p.Cast<ListLambdaBindData>();
-		return Expression::Equals(lambda_expr, other.lambda_expr) && return_type == other.return_type &&
-		       has_index == other.has_index && has_initial == other.has_initial;
+		return (lambda_expr == other.lambda_expr ||
+		        (lambda_expr && other.lambda_expr && lambda_expr->Equals(*other.lambda_expr))) &&
+		       return_type == other.return_type && has_index == other.has_index && has_initial == other.has_initial;
 	}
 
 	//! Serializes a lambda function's bind data
@@ -153,7 +153,7 @@ public:
 		Vector &result;
 		optional_ptr<ValidityMask> result_validity;
 		vector<ColumnInfo> column_infos;
-		optional_ptr<Expression> lambda_expr;
+		optional_ptr<const Expression> lambda_expr;
 
 		const idx_t row_count;
 		bool has_index;
