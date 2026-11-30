@@ -1,7 +1,7 @@
 if(NOT MINGW AND NOT ${WASM_ENABLED})
   duckdb_extension_load(delta
             GIT_URL https://github.com/duckdb/duckdb-delta
-            GIT_TAG f41762b37b0e14f742a46f58ba59c2e656e08812
+            GIT_TAG 59af49c03c0f4a24ec31b7f1240e821dab2a7208
             SUBMODULES extension-ci-tools
   )
 endif()
