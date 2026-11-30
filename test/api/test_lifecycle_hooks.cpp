@@ -53,10 +53,10 @@ struct FinalizationInterruptState : ClientContextState {
 		armed = false;
 		context.Interrupt();
 		context.query_deadline = 0;
-		context.BlockingInterruptCheck();
+		context.InterruptCheck();
 		auto internal = Connection::CreateInternal(context);
 		internal.context->query_deadline = 0;
-		internal.context->BlockingInterruptCheck();
+		internal.context->InterruptCheck();
 		checked = true;
 	}
 
