@@ -4,6 +4,7 @@
 #include "duckdb/planner/operator/logical_cross_product.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
+#include "duckdb/planner/subquery/has_volatile_expressions.hpp"
 
 namespace duckdb {
 
@@ -13,21 +14,29 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownFilterJoin(unique_ptr<Logica
 	auto &join = op->Cast<LogicalJoin>();
 
 	FilterPushdown right_pushdown(optimizer, projection_mode);
+	bool has_volatile_filter = false;
 	if (op->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN && !filters.empty()) {
 		// a right row that matches a left row passes what the filters imply for the right side
 		vector<reference<const Expression>> left_filters;
 		for (auto &filter : filters) {
 			left_filters.push_back(*filter->filter);
+			has_volatile_filter = has_volatile_filter || filter->filter->IsVolatile();
 		}
 		vector<unique_ptr<Expression>> right_filters;
 		FilterCombiner::GenerateJoinFilters(
 		    op->Cast<LogicalComparisonJoin>().conditions, left_filters, JoinSide::RIGHT,
 		    [&](unique_ptr<Expression> right_filter) { right_filters.push_back(std::move(right_filter)); });
-		op->children[1] = AddLogicalFilter(std::move(op->children[1]), std::move(right_filters));
+		// The filtering MARK path must not prune the input to volatile right-side expressions.
+		if (!right_filters.empty() &&
+		    (join.join_type != JoinType::MARK || !HasVolatileExpressionsIgnoringError(*op->children[1]))) {
+			op->children[1] = AddLogicalFilter(std::move(op->children[1]), std::move(right_filters));
+		}
 	}
 	right_pushdown.RewriteChild(*op, 1);
 	// A SEMI join or a required TRUE marker keeps only left rows with a match.
-	if (op->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN && join.join_type != JoinType::ANTI) {
+	// Pending left filters are not yet part of the child inspected by GenerateJoinFilters.
+	if (op->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN && join.join_type != JoinType::ANTI &&
+	    !has_volatile_filter) {
 		auto left_filters = GenerateJoinFilters(op->Cast<LogicalComparisonJoin>());
 		op->children[0] = AddLogicalFilter(std::move(op->children[0]), std::move(left_filters));
 	}

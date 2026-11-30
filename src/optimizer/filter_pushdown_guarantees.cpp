@@ -9,6 +9,7 @@
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
+#include "duckdb/planner/subquery/has_volatile_expressions.hpp"
 
 namespace duckdb {
 
@@ -232,7 +233,7 @@ void GuaranteedFilterSearch::CollectJoinFilters(LogicalComparisonJoin &join, con
 bool FilterPushdown::IsMarkFilter(const LogicalComparisonJoin &join, const Expression &filter) {
 	auto column = PlainColumn(filter);
 	return join.join_type == JoinType::MARK && join.children.size() == 2 && column &&
-	       column->Binding().table_index == join.mark_index;
+	       column->Binding() == ColumnBinding(join.mark_index, ProjectionIndex(0));
 }
 
 vector<unique_ptr<Expression>> FilterPushdown::GenerateJoinFilters(LogicalComparisonJoin &join) {
@@ -248,6 +249,11 @@ vector<unique_ptr<Expression>> FilterPushdown::GenerateJoinFilters(LogicalCompar
 			GuaranteedFilterSearch search;
 			search.Collect(*join.children[1], *right_key, right_filters);
 		}
+	}
+
+	// Inferred pruning must not change which left rows reach volatile expressions.
+	if (right_filters.empty() || HasVolatileExpressionsIgnoringError(*join.children[0])) {
+		return {};
 	}
 
 	// a left row with a match passes what they imply for the left side

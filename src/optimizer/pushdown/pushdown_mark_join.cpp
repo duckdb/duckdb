@@ -11,14 +11,17 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownMarkJoin(unique_ptr<LogicalO
 	right_bindings.insert(join.mark_index);
 	FilterPushdown left_pushdown(optimizer, projection_mode);
 	FilterPushdown right_pushdown(optimizer, projection_mode);
+	bool has_volatile_filter = false;
 	for (idx_t i = 0; i < filters.size(); i++) {
 		if (JoinSide::GetJoinSide(filters[i]->bindings, left_bindings, right_bindings) == JoinSide::LEFT) {
 			left_pushdown.filters.push_back(std::move(filters[i]));
 			filters.erase_at(i--);
+		} else {
+			has_volatile_filter = has_volatile_filter || filters[i]->filter->IsVolatile();
 		}
 	}
 	for (auto &filter : filters) {
-		if (IsMarkFilter(join, *filter->filter)) {
+		if (!has_volatile_filter && IsMarkFilter(join, *filter->filter)) {
 			// Use the SEMI filtering semantics, retaining the MARK operator and its output layout.
 			return PushFinalFilters(left_pushdown.PushdownFilterJoin(std::move(op)));
 		}
