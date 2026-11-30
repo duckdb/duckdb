@@ -181,8 +181,8 @@ public:
 			});
 			return true;
 		}
-		if (function.GetName() == "date_part" && signature.GetParameterCount() == 2 &&
-		    signature.GetParameter(0).GetType().id() == LogicalTypeId::LIST) {
+		if ((function.GetName() == "date_part" || function.GetName() == "datepart") &&
+		    signature.GetParameterCount() == 2 && signature.GetParameter(0).GetType().id() == LogicalTypeId::LIST) {
 			deserializer.ReadObject(504, "function_data", [](Deserializer &obj) {
 				obj.ReadProperty<string>(100, "tz_setting");
 				obj.ReadProperty<string>(101, "cal_setting");
