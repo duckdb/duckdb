@@ -26,7 +26,12 @@ public:
 	void Restrict(idx_t bound);
 
 private:
+	CardinalityValue GetSourceDistinctCount(const JoinPredicate &predicate) const;
+
+private:
 	optional<DistinctCount> estimate;
+	//! Combined domains affect the whole equality class without becoming observed evidence.
+	optional<CardinalityValue> combined_distinct_count;
 	//! Row-count fallbacks apply only to predicates involving their relation.
 	column_binding_map_t<DistinctCount> local_fallbacks;
 	column_binding_set_t sources;
@@ -39,6 +44,16 @@ DomainEstimate::DomainEstimate() {
 }
 
 CardinalityValue DomainEstimate::GetDistinctCount(const JoinPredicate &predicate) const {
+	auto result = GetSourceDistinctCount(predicate);
+	auto comparison = predicate.GetComparisonType();
+	if (combined_distinct_count &&
+	    (comparison == ExpressionType::COMPARE_EQUAL || comparison == ExpressionType::COMPARE_NOT_DISTINCT_FROM)) {
+		return MaxValue(result, *combined_distinct_count);
+	}
+	return result;
+}
+
+CardinalityValue DomainEstimate::GetSourceDistinctCount(const JoinPredicate &predicate) const {
 	auto domain = estimate;
 	for (bool left : {true, false}) {
 		auto entry = local_fallbacks.find(predicate.GetStatsBinding(left));
@@ -71,7 +86,7 @@ CardinalityValue DomainEstimate::GetDistinctCount(const JoinPredicate &predicate
 }
 
 bool DomainEstimate::HasReliableDistinctCount() const {
-	return estimate && (estimate->source == DistinctCountSource::HLL || estimate->source == DistinctCountSource::EXACT);
+	return estimate && estimate->IsObserved();
 }
 
 CardinalityValue DomainEstimate::GetReliableDistinctCount() const {
@@ -82,6 +97,8 @@ CardinalityValue DomainEstimate::GetReliableDistinctCount() const {
 }
 
 void DomainEstimate::Restrict(idx_t bound) {
+	// RestrictFilterDomains excludes classes containing combined domains.
+	D_ASSERT(!combined_distinct_count);
 	D_ASSERT(estimate);
 	if (!estimate) {
 		return;
@@ -95,7 +112,7 @@ void DomainEstimate::AddSource(const JoinColumnSource &source) {
 	if (!sources.insert(source.binding).second) {
 		return;
 	}
-	if (source.domain.source == DistinctCountSource::HLL || source.domain.source == DistinctCountSource::EXACT) {
+	if (source.domain.IsObserved()) {
 		reliable_source_cardinality = MinValue(reliable_source_cardinality, source.source_cardinality);
 		reliable_source_count++;
 	}
@@ -103,6 +120,14 @@ void DomainEstimate::AddSource(const JoinColumnSource &source) {
 
 void DomainEstimate::Update(ColumnBinding binding, const DistinctCount &distinct_count,
                             optional_ptr<const JoinColumnSources> column_sources) {
+	if (distinct_count.source == DistinctCountSource::COMBINED) {
+		combined_distinct_count = combined_distinct_count
+		                              ? MaxValue(*combined_distinct_count, distinct_count.distinct_count)
+		                              : distinct_count.distinct_count;
+		local_fallbacks.emplace(binding,
+		                        DistinctCount(distinct_count.distinct_count, DistinctCountSource::CARDINALITY));
+		return;
+	}
 	if (column_sources) {
 		AddSource(column_sources->direct);
 		for (auto &source : column_sources->equivalents) {
@@ -111,9 +136,8 @@ void DomainEstimate::Update(ColumnBinding binding, const DistinctCount &distinct
 	} else if (distinct_count.source == DistinctCountSource::CARDINALITY) {
 		local_fallbacks.emplace(binding, distinct_count);
 		return;
-	} else if (distinct_count.source == DistinctCountSource::HLL ||
-	           distinct_count.source == DistinctCountSource::EXACT) {
-		// A reliable derived domain has no known source population for the uplift guard.
+	} else if (distinct_count.IsObserved()) {
+		// Observed counts without scan origins have no population for the uplift guard.
 		reliable_source_cardinality = 0;
 	}
 	if (column_sources && distinct_count.source == DistinctCountSource::MIN_MAX) {
@@ -985,32 +1009,55 @@ static bool ContainsBinding(const JoinRelationSet &set, ColumnBinding binding) {
 
 SemiAntiJoinCardinalityEstimate CardinalityEstimator::EstimateMembership(const LogicalJoinStats &boundary,
                                                                          JoinRelationSet &left, JoinRelationSet &right,
+                                                                         JoinType join_type,
                                                                          vector<SemiAntiJoinDomain> &domains) {
 	auto has_residual = boundary.has_residual;
 	for (auto &key : boundary.equality_keys) {
-		auto lhs = ProjectColumn(left, key.first);
 		auto rhs = ProjectColumn(right, key.second);
-		if (!lhs || !rhs) {
+		if (!rhs) {
 			has_residual = true;
 			continue;
 		}
 		auto supported = rhs->GetSupportedSemiAntiDomainSize();
-		auto total = RelationStatisticsHelper::SelectTotalDomain({lhs->total_domain, rhs->total_domain});
-		if (!supported || !total || total->distinct_count.IsZero()) {
+		if (!supported) {
 			has_residual = true;
 			continue;
 		}
-		// Row-count fallbacks bound domains but do not estimate membership coverage.
-		if (total->source == DistinctCountSource::CARDINALITY) {
+		// Avoid projecting the preserved input when the build side cannot estimate membership.
+		auto lhs = ProjectColumn(left, key.first);
+		if (!lhs) {
+			has_residual = true;
+			continue;
+		}
+		auto total = RelationStatisticsHelper::SelectTotalDomain({lhs->total_domain, rhs->total_domain});
+		if (!total || total->distinct_count.IsZero()) {
+			has_residual = true;
+			continue;
+		}
+		// Domain bounds alone do not estimate membership coverage.
+		if (!total->CanEstimateCoverage()) {
 			has_residual = true;
 		}
 		domains.push_back({total->distinct_count, *supported, key.first, key.second});
 	}
-	auto type = boundary.op.get().type == JoinOrderOperatorType::SEMI ? JoinType::SEMI : JoinType::ANTI;
 	auto &left_stats = state->cardinalities.at(left);
 	auto &right_stats = state->cardinalities.at(right);
 	return RelationStatisticsHelper::EstimateSemiAntiJoinCardinality(
-	    left_stats.cardinality, right_stats.cardinality, right_stats.row_retention, type, domains, has_residual);
+	    left_stats.cardinality, right_stats.cardinality, right_stats.row_retention, join_type, domains, has_residual);
+}
+
+CardinalityValue CardinalityEstimator::EstimateLeftJoinCardinality(const LogicalJoinStats &boundary,
+                                                                   JoinRelationSet &left, JoinRelationSet &right) {
+	auto left_rows = state->cardinalities.at(left).cardinality;
+	auto inner_rows = left_rows * state->cardinalities.at(right).cardinality * boundary.selectivity;
+	if (boundary.has_residual || boundary.equality_keys.empty()) {
+		return MaxValue(left_rows, inner_rows);
+	}
+	vector<SemiAntiJoinDomain> domains;
+	auto unmatched = EstimateMembership(boundary, left, right, JoinType::ANTI, domains);
+	// Matching pairs and unmatched preserved rows both contribute to a LEFT join.
+	auto result = unmatched.used_domain_evidence ? inner_rows + unmatched.cardinality : inner_rows;
+	return MaxValue(left_rows, result);
 }
 
 CardinalityValue CardinalityEstimator::EstimateCardinality(JoinRelationSet &set) {
@@ -1043,9 +1090,9 @@ CardinalityValue CardinalityEstimator::EstimateCardinality(JoinRelationSet &set)
 		auto &right = set_manager.Intersection(set, op.right_relations);
 		D_ASSERT(!left.Empty() && !right.Empty() && left.count < set.count && right.count < set.count);
 		auto left_rows = EstimateCardinality(left);
-		auto right_rows = EstimateCardinality(right);
+		EstimateCardinality(right);
 		if (op.type == JoinOrderOperatorType::LEFT) {
-			result = MaxValue(left_rows, left_rows * right_rows * boundary->selectivity);
+			result = EstimateLeftJoinCardinality(*boundary, left, right);
 			maximum = RelationStatisticsHelper::JoinCardinalityBound(
 			    JoinType::LEFT, state->cardinalities.at(left).maximum, state->cardinalities.at(right).maximum);
 		} else if (op.type == JoinOrderOperatorType::MARK) {
@@ -1055,7 +1102,7 @@ CardinalityValue CardinalityEstimator::EstimateCardinality(JoinRelationSet &set)
 		} else {
 			auto type = op.type == JoinOrderOperatorType::SEMI ? JoinType::SEMI : JoinType::ANTI;
 			vector<SemiAntiJoinDomain> domains;
-			result = EstimateMembership(*boundary, left, right, domains).cardinality;
+			result = EstimateMembership(*boundary, left, right, type, domains).cardinality;
 			maximum = RelationStatisticsHelper::JoinCardinalityBound(type, state->cardinalities.at(left).maximum,
 			                                                         state->cardinalities.at(right).maximum);
 			retention = left_rows.IsZero() ? CardinalityValue(0)
@@ -1164,14 +1211,14 @@ optional<RelationColumnStats> CardinalityEstimator::ColumnProjection::ProjectInp
 	auto left_rows = estimator.state->cardinalities.at(left).cardinality;
 	CardinalityValue join_rows;
 	if (op.type == JoinOrderOperatorType::LEFT) {
-		join_rows = MaxValue(left_rows,
-		                     left_rows * estimator.state->cardinalities.at(right).cardinality * boundary->selectivity);
+		join_rows = estimator.EstimateLeftJoinCardinality(*boundary, left, right);
 		result->semi_anti_join_domain_evidence.Invalidate();
 	} else if (op.type == JoinOrderOperatorType::MARK) {
 		join_rows = left_rows;
 	} else {
 		vector<SemiAntiJoinDomain> domains;
-		auto estimate = estimator.EstimateMembership(*boundary, left, right, domains);
+		auto type = op.type == JoinOrderOperatorType::SEMI ? JoinType::SEMI : JoinType::ANTI;
+		auto estimate = estimator.EstimateMembership(*boundary, left, right, type, domains);
 		join_rows = estimate.cardinality;
 		result->current_domain =
 		    RelationStatisticsHelper::EstimateCurrentDomain(result->current_domain, left_rows, join_rows);
@@ -1517,7 +1564,7 @@ void CardinalityEstimator::RestrictFilterDomains(const vector<RelationStats> &re
 			auto &column = relation_stats[binding.table_index.index].columns[binding.column_index.GetIndex()];
 			auto bound = column.semi_anti_join_domain_evidence.GetDomainBound();
 			// Unknown-NDV filters need their scan selectivities refined before shrinking the join domain.
-			if (!bound.IsValid() || column.total_domain.source == DistinctCountSource::CARDINALITY) {
+			if (!bound.IsValid() || !column.total_domain.CanEstimateCoverage()) {
 				all_filtered = false;
 				break;
 			}
