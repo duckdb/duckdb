@@ -106,7 +106,7 @@ public:
 	}
 
 public:
-	//! Appends data to the locked index.
+	//! Appends data to the locked index. Returns an error if nothing was inserted; throws if part may have been.
 	virtual ErrorData Append(IndexLock &l, DataChunk &chunk, Vector &row_ids) DUCKDB_REQUIRES(l) = 0;
 	//! Obtains a lock and calls Append while holding that lock.
 	ErrorData Append(DataChunk &chunk, Vector &row_ids) DUCKDB_EXCLUDES(lock);
