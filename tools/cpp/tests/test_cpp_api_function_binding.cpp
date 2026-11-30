@@ -400,6 +400,14 @@ void StableToTimesTenBind(ScalarFunction::BindInput &input) {
 	input.ReplaceCall("times_ten", {0});
 }
 
+// Picks its replacement from state outside the query, so it declares the call consistent only within a query
+bool route_to_abs = true;
+
+void RouteBind(ScalarFunction::BindInput &input) {
+	input.SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY);
+	input.ReplaceCall(route_to_abs ? "abs" : "times_ten", {0});
+}
+
 void ReadVarBind(ScalarFunction::BindInput &input) {
 	input.ReplaceCall("getvariable", {0});
 }
@@ -527,6 +535,24 @@ TEST_CASE("Stable C++API: a call replaced with a stable function is stable", "[c
 	conn.Execute("CREATE INDEX idx ON t (replaced_ten(i))").Drain();
 	conn.Execute("INSERT INTO t VALUES (1), (2)").Drain();
 	REQUIRE(CollectBigints(conn.Execute("SELECT replaced_ten(i) FROM t ORDER BY i")) == std::vector<int64_t> {10, 20});
+}
+
+TEST_CASE("Stable C++API: a bind that declares its call query-stable keeps it so when replaced", "[cpp_api]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	RegisterBigintFunction(conn, "times_ten", nullptr);
+	RegisterBigintFunction(conn, "route", RouteBind);
+
+	// both replacements are stable, but which one applies depends on state outside the query
+	route_to_abs = true;
+	conn.Execute("PREPARE p AS SELECT route(-3::BIGINT)").Drain();
+	REQUIRE(CollectBigints(conn.Execute("EXECUTE p")) == std::vector<int64_t> {3});
+	route_to_abs = false;
+	REQUIRE(CollectBigints(conn.Execute("EXECUTE p")) == std::vector<int64_t> {-30});
+
+	conn.Execute("CREATE TABLE t (i BIGINT)").Drain();
+	REQUIRE_THROWS(conn.Execute("CREATE INDEX idx ON t (route(i))").Drain());
+	route_to_abs = true;
 }
 
 TEST_CASE("Stable C++API: a call handed back to an overload that folds to a constant", "[cpp_api]") {

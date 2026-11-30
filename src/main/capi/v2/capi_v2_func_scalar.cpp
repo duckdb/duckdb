@@ -235,15 +235,34 @@ static auto CV2ScalarEmitReplacement(FunctionBindExpressionInput &input) -> uniq
 	return input.bind_data->Cast<CV2ReplacementData>().expression->Copy();
 }
 
+//! How much a stability restricts reuse of the result: VOLATILE restricts most
+static auto StabilityRank(FunctionStability stability) -> idx_t {
+	switch (stability) {
+	case FunctionStability::CONSISTENT:
+		return 0;
+	case FunctionStability::CONSISTENT_WITHIN_QUERY:
+		return 1;
+	case FunctionStability::VOLATILE:
+		return 2;
+	default:
+		throw InternalException("Unknown function stability");
+	}
+}
+
 //! Makes bind_expression emit the bound replacement in place of the call being bound
-static auto CV2ScalarUseReplacement(BindScalarFunctionInput &input, unique_ptr<Expression> expression)
-    -> unique_ptr<FunctionData> {
+static auto CV2ScalarUseReplacement(BindScalarFunctionInput &input, unique_ptr<Expression> expression,
+                                    const optional<FunctionStability> &bind_stability) -> unique_ptr<FunctionData> {
 	// the call is as stable as the expression it is replaced with, which binding it already accounted for
 	auto stability = FunctionStability::CONSISTENT;
 	if (expression->IsVolatile()) {
 		stability = FunctionStability::VOLATILE;
 	} else if (expression->RequiresRebind()) {
 		stability = FunctionStability::CONSISTENT_WITHIN_QUERY;
+	}
+	// unless the bind callback set a stricter one for the call, e.g. because it picked the replacement from state
+	// outside the query - the stability the function was registered with does not count
+	if (bind_stability && StabilityRank(*bind_stability) > StabilityRank(stability)) {
+		stability = *bind_stability;
 	}
 	input.GetBoundFunction().SetStability(stability);
 	input.GetBoundFunction().SetBindExpressionCallback(CV2ScalarEmitReplacement);
@@ -256,8 +275,8 @@ static auto QueryBinder(BindScalarFunctionInput &input) -> optional_ptr<Binder> 
 }
 
 //! Binds the overload the function overrode to the arguments of the call
-static auto CV2ScalarCallOverridden(BindScalarFunctionInput &input, const shared_ptr<const ScalarFunction> &overridden)
-    -> unique_ptr<FunctionData> {
+static auto CV2ScalarCallOverridden(BindScalarFunctionInput &input, const shared_ptr<const ScalarFunction> &overridden,
+                                    const optional<FunctionStability> &bind_stability) -> unique_ptr<FunctionData> {
 	if (!overridden) {
 		throw InvalidInputException("The scalar function did not override an overload when it was registered");
 	}
@@ -268,12 +287,13 @@ static auto CV2ScalarCallOverridden(BindScalarFunctionInput &input, const shared
 	CV2ReplacementDepthGuard depth_guard;
 	auto binder = input.NestedFunctionBinder();
 	auto expression = binder.BindScalarFunction(overridden, std::move(children), false, QueryBinder(input));
-	return CV2ScalarUseReplacement(input, std::move(expression));
+	return CV2ScalarUseReplacement(input, std::move(expression), bind_stability);
 }
 
 //! Binds the replacement call, which bind_expression then emits in place of the call being bound
 static auto CV2ScalarReplaceCall(BindScalarFunctionInput &input, const Identifier &schema, const string &name,
-                                 const vector<idx_t> &arg_indices) -> unique_ptr<FunctionData> {
+                                 const vector<idx_t> &arg_indices, const optional<FunctionStability> &bind_stability)
+    -> unique_ptr<FunctionData> {
 	auto &context = input.GetClientContext();
 	auto &arguments = input.GetArguments();
 	vector<unique_ptr<Expression>> children;
@@ -293,7 +313,7 @@ static auto CV2ScalarReplaceCall(BindScalarFunctionInput &input, const Identifie
 	if (!expression) {
 		error.Throw();
 	}
-	return CV2ScalarUseReplacement(input, std::move(expression));
+	return CV2ScalarUseReplacement(input, std::move(expression), bind_stability);
 }
 
 static auto CV2ScalarBind(BindScalarFunctionInput &input) -> unique_ptr<FunctionData> {
@@ -329,10 +349,11 @@ static auto CV2ScalarBind(BindScalarFunctionInput &input) -> unique_ptr<Function
 		bound_function.SetArgProperties(entry.first, props);
 	}
 	if (result_info.call_overridden) {
-		return CV2ScalarCallOverridden(input, info.overridden);
+		return CV2ScalarCallOverridden(input, info.overridden, result_info.stability);
 	}
 	if (result_info.replacement_name) {
-		return CV2ScalarReplaceCall(input, info.schema, *result_info.replacement_name, result_info.replacement_args);
+		return CV2ScalarReplaceCall(input, info.schema, *result_info.replacement_name, result_info.replacement_args,
+		                            result_info.stability);
 	}
 
 	return result;
