@@ -1189,7 +1189,7 @@ bool WindowHashGroup::ShouldCoEvaluate(idx_t size) const {
 	const auto prob_i_active = active_rows / dcount;
 	const auto prob_i_inactive = 1 - prob_i_active;
 	const auto dsize = LossyNumericCast<double, idx_t>(size);
-	const auto avg_inactive = MinValue(dsize, (partition_avg - k) / 2);
+	const auto avg_inactive = MinValue(dsize, partition_avg - k) / 2;
 
 	double expected = 0;
 	//	Case 1: begin is active
