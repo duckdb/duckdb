@@ -135,3 +135,53 @@ query I
 SELECT count(*) FROM duckdb_tables() WHERE database_name = 'Db1' AND schema_name = 's' AND table_name = 'region'
 ----
 1
+
+# a first component naming the default database is its catalog, even if a schema of that name exists
+statement ok
+ATTACH ':memory:' AS dbm
+
+statement ok
+CREATE SCHEMA dbm.s
+
+statement ok
+CREATE SCHEMA dbm.dbm
+
+statement ok
+CREATE SCHEMA dbm.dbm.s
+
+statement ok
+USE dbm.s
+
+statement ok
+CALL dbgen(sf=0)
+
+query I
+SELECT count(*) FROM dbm.s.region
+----
+0
+
+statement error
+SELECT count(*) FROM dbm.dbm.s.region
+----
+<REGEX>:.*Catalog Error.*region.*does not exist.*
+
+# a nested schema of a hidden catalog
+statement ok
+ATTACH ':memory:' AS hidden_db (HIDDEN true)
+
+statement ok
+CREATE SCHEMA hidden_db.a
+
+statement ok
+CREATE SCHEMA hidden_db.a.b
+
+statement ok
+USE hidden_db.a.b
+
+statement ok
+CALL dbgen(sf=0)
+
+query I
+SELECT count(*) FROM hidden_db.a.b.region
+----
+0
