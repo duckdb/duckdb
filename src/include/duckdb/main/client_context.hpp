@@ -334,6 +334,9 @@ public:
 	DUCKDB_API LogicalType ParseLogicalType(const string &type);
 
 private:
+	//! End statement-scoped suppression while preserving deferred cancellation.
+	void RestoreInterrupts();
+
 	//! Rolls back the active transaction (if any) without throwing, while the context is still fully alive
 	void RollbackActiveTransaction();
 

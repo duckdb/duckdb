@@ -1174,6 +1174,19 @@ void ClientContext::SuppressInterrupts() {
 	}
 }
 
+void ClientContext::RestoreInterrupts() {
+	auto state = interrupt_state.load();
+	while (state == ClientInterruptState::INTERRUPTS_SUPPRESSED ||
+	       state == ClientInterruptState::INTERRUPTED_WHILE_SUPPRESSED) {
+		auto restored = state == ClientInterruptState::INTERRUPTED_WHILE_SUPPRESSED
+		                    ? ClientInterruptState::INTERRUPTED
+		                    : ClientInterruptState::NOT_INTERRUPTED;
+		if (interrupt_state.compare_exchange_weak(state, restored)) {
+			break;
+		}
+	}
+}
+
 void ClientContext::FastInterruptCheck() const {
 	// Counter for throttling timeout checks - only check every N iterations
 	static constexpr uint32_t TIMEOUT_CHECK_INTERVAL = 256;
@@ -1359,7 +1372,7 @@ void ClientContext::RunFunctionInTransactionInternal(ClientContextLock &lock, co
 	if (require_new_transaction) {
 		D_ASSERT(!active_query);
 		transaction.BeginTransaction();
-		interrupt_state = ClientInterruptState::NOT_INTERRUPTED;
+		RestoreInterrupts();
 	}
 	try {
 		fun();
