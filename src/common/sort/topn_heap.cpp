@@ -577,7 +577,7 @@ void TopNHeap::Reduce() {
 
 	sort_key_heap.Destroy();
 	sort_key_heap.Move(new_sort_heap);
-	heap_data.Reference(new_heap_data);
+	heap_data.Move(new_heap_data);
 }
 
 void TopNHeap::InitializeScan(TopNScanState &state, bool exclude_offset) {
