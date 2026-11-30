@@ -198,6 +198,33 @@ EXPLAIN SELECT repeated FROM current_domain_values WHERE k <= 0;
 ----
 physical_plan	<REGEX>:(?s).*SEQ_SCAN.*Filters: k <= 0.*~200 rows.*
 
+# IS [NOT] DISTINCT FROM also compares the NULL rows, estimated as for IS NULL.
+statement ok
+CREATE TABLE current_domain_nulls AS
+SELECT i // 25 AS k, CASE WHEN i % 1000 = 0 THEN true END AS nullable, i % 2 = 0 AS non_null
+FROM range(10000) t(i);
+
+statement ok
+CREATE TABLE current_domain_keys AS SELECT range * 10 AS k FROM range(40);
+
+# The filtered scan keeps the NULL rows and stays on the probe side.
+query II
+EXPLAIN SELECT * FROM current_domain_nulls SEMI JOIN current_domain_keys USING (k)
+WHERE nullable IS DISTINCT FROM true;
+----
+physical_plan	<REGEX>:(?s).*Join Type: SEMI.*nullable IS DISTINCT FROM true.*~2,000 rows.*
+
+query II
+EXPLAIN SELECT * FROM current_domain_nulls WHERE nullable IS NOT DISTINCT FROM true;
+----
+physical_plan	<REGEX>:(?s).*Filters:[^~]*nullable IS NOT DISTINCT FROM true[^~]*~8,000 rows.*
+
+# A column without NULLs has no NULL rows to add.
+query II
+EXPLAIN SELECT * FROM current_domain_nulls WHERE non_null IS DISTINCT FROM true;
+----
+physical_plan	<REGEX>:(?s).*Filters:[^~]*non_null != true[^~]*~5,000 rows.*
+
 # A filter above a materialized CTE uses the CTE's domain for equality selectivity.
 statement ok
 SET disabled_optimizers='cte_filter_pusher';
@@ -213,6 +240,13 @@ WITH c AS MATERIALIZED (SELECT k FROM current_domain_values)
 SELECT * FROM c WHERE k = 10;
 ----
 10
+
+# The same holds for a filter above the scan.
+query II
+EXPLAIN WITH c AS MATERIALIZED (SELECT nullable FROM current_domain_nulls)
+SELECT * FROM c WHERE nullable IS DISTINCT FROM true;
+----
+physical_plan	<REGEX>:(?s).*FILTER[^~]*~2,000 rows.*CTE_SCAN.*
 
 statement ok
 RESET disabled_optimizers;
