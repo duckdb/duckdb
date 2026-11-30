@@ -28,6 +28,27 @@ SELECT uuid_extract_version(gen_random_uuid());
 ----
 4
 
+# Version digits above 9 are hex letters.
+query II
+SELECT v, uuid_extract_version(v::UUID)
+FROM (VALUES ('00000000-0000-0000-8000-000000000000'),
+             ('00000000-0000-1000-8000-000000000000'),
+             ('00000000-0000-8000-8000-000000000000'),
+             ('00000000-0000-9000-8000-000000000000'),
+             ('00000000-0000-a000-8000-000000000000'),
+             ('00000000-0000-F000-8000-000000000000'),
+             ('ffffffff-ffff-ffff-ffff-ffffffffffff'),
+             (NULL)) t(v);
+----
+00000000-0000-0000-8000-000000000000	0
+00000000-0000-1000-8000-000000000000	1
+00000000-0000-8000-8000-000000000000	8
+00000000-0000-9000-8000-000000000000	9
+00000000-0000-a000-8000-000000000000	10
+00000000-0000-F000-8000-000000000000	15
+ffffffff-ffff-ffff-ffff-ffffffffffff	15
+NULL	NULL
+
 # Test timestamp extraction with UUID v4.
 statement error
 SELECT uuid_extract_timestamp(uuidv4());
