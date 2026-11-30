@@ -633,7 +633,7 @@ public:
 				pools.push_back(
 				    make_uniq<BlockAllocatorPool>(size, blocks_per_shard * shard_count * size, shard_count));
 				// Shared size classes spread counter updates by ownership shard instead of by TLS cache.
-				pools.back()->next_cache_slot.store(MinValue(shard_count, pools.back()->cached_blocks.size()),
+				pools.back()->next_cache_slot.store(MinValue<idx_t>(shard_count, pools.back()->cached_blocks.size()),
 				                                    std::memory_order_relaxed);
 			}
 		} catch (const std::bad_alloc &) {

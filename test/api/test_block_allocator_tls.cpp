@@ -325,7 +325,9 @@ TEST_CASE("BlockAllocator derives size-class ownership through resize, cross-thr
 		}
 		pointer = grown;
 		control.fail_allocate = true;
-		CHECK_THROWS(allocator.ReallocateData(pointer, SIZE + 1, NumericLimits<idx_t>::Maximum()));
+		// A valid request beyond the mapped classes reaches the failing fallback allocator.
+		CHECK_THROWS_MATCHES(allocator.ReallocateData(pointer, SIZE + 1, 8ULL * 1024 * 1024 * 1024), std::exception,
+		                     ExceptionMatches(ExceptionType::OUT_OF_MEMORY, Catch::Contains("allocate")));
 		CHECK(pointer[SIZE - 1] == 42);
 		CHECK(allocator.GetAllocationShard(pointer, SIZE + 1) == grown_home);
 		control.fail_allocate = false;
