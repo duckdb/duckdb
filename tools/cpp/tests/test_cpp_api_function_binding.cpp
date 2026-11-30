@@ -184,6 +184,16 @@ void RouteBind(ScalarFunction::BindInput &input) {
 	input.ReplaceCall(route_to_abs ? "abs" : "times_ten", {0});
 }
 
+void VolatileRouteBind(ScalarFunction::BindInput &input) {
+	input.SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY);
+	input.ReplaceCall(route_to_abs ? "abs" : "volatile_ten", {0});
+}
+
+void VolatileAbsBind(ScalarFunction::BindInput &input) {
+	input.SetStability(FunctionStability::VOLATILE);
+	input.ReplaceCall("abs", {0});
+}
+
 void ReadVarBind(ScalarFunction::BindInput &input) {
 	input.ReplaceCall("getvariable", {0});
 }
@@ -329,6 +339,33 @@ TEST_CASE("Stable C++API: a bind that declares its call query-stable keeps it so
 	conn.Execute("CREATE TABLE t (i BIGINT)").Drain();
 	REQUIRE_THROWS(conn.Execute("CREATE INDEX idx ON t (route(i))").Drain());
 	route_to_abs = true;
+}
+
+TEST_CASE("Stable C++API: a bind that declares its call volatile keeps it so when replaced", "[cpp_api]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	RegisterBigintFunction(conn, "vol_abs", VolatileAbsBind);
+
+	REQUIRE(CollectBigints(conn.Execute("SELECT vol_abs(-3::BIGINT)")) == std::vector<int64_t> {3});
+	// the replacement abs is stable, but the call is volatile: it is neither folded nor an index key
+	REQUIRE(Plan(conn, "SELECT vol_abs(-3::BIGINT)").find("abs") != std::string::npos);
+	conn.Execute("CREATE TABLE t (i BIGINT)").Drain();
+	REQUIRE_THROWS(conn.Execute("CREATE INDEX idx ON t (vol_abs(i))").Drain());
+}
+
+TEST_CASE("Stable C++API: a query-stable bind with a volatile replacement rebinds prepared statements", "[cpp_api]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	auto volatile_ten = MakeBigintFunction(conn, "volatile_ten", nullptr);
+	volatile_ten.SetStability(FunctionStability::VOLATILE);
+	conn.Register(volatile_ten);
+	RegisterBigintFunction(conn, "volatile_route", VolatileRouteBind);
+
+	route_to_abs = false;
+	conn.Execute("PREPARE p AS SELECT volatile_route(-3::BIGINT)").Drain();
+	REQUIRE(CollectBigints(conn.Execute("EXECUTE p")) == std::vector<int64_t> {-30});
+	route_to_abs = true;
+	REQUIRE(CollectBigints(conn.Execute("EXECUTE p")) == std::vector<int64_t> {3});
 }
 
 TEST_CASE("Stable C++API: a call handed back to an overload that folds to a constant", "[cpp_api]") {

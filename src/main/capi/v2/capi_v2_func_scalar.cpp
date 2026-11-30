@@ -8,6 +8,7 @@
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/optimizer/statistics_propagator.hpp"
 #include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
+#include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 
 namespace duckdb::capiv2 {
@@ -263,6 +264,17 @@ static auto CV2ScalarUseReplacement(BindScalarFunctionInput &input, unique_ptr<E
 	// outside the query - the stability the function was registered with does not count
 	if (bind_stability && StabilityRank(*bind_stability) > StabilityRank(stability)) {
 		stability = *bind_stability;
+		// the emitted replacement carries the declaration, as folding and index validation read it from there
+		if (expression->GetExpressionClass() == ExpressionClass::BOUND_FUNCTION) {
+			expression->Cast<BoundFunctionExpression>().FunctionMutable().SetStability(stability);
+		} else if (stability == FunctionStability::VOLATILE) {
+			throw BinderException("A scalar function call declared volatile at bind time cannot be replaced with an "
+			                      "expression that is not a function call");
+		}
+	}
+	// a choice that depends on state outside the query is made again for every execution
+	if (bind_stability && *bind_stability != FunctionStability::CONSISTENT && input.HasBinder()) {
+		input.GetBinder().SetAlwaysRequireRebind();
 	}
 	input.GetBoundFunction().SetStability(stability);
 	input.GetBoundFunction().SetBindExpressionCallback(CV2ScalarEmitReplacement);
