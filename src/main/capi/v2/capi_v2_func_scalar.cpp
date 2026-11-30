@@ -299,8 +299,42 @@ public:
 		properties.SetFallible();
 	}
 
-	//! Validates the configuration and builds the scalar function to register on `target`.
+	//! Validates the configuration and builds the scalar function to register on `target`. The function takes over
+	//! the callbacks and user data.
 	ScalarFunction Build(DatabaseInstance &target) {
+		Validate(target);
+		return Assemble(std::move(info));
+	}
+
+	//! Builds the function a cast is registered from: one concrete parameter, converting to the concrete return type.
+	//! The handle keeps its configuration: the function gets a copy, sharing the user data.
+	ScalarFunction BuildForCast(DatabaseInstance &target) {
+		ValidateForCast(target);
+		return Assemble(info);
+	}
+
+	//! Throws unless the function can be registered as a cast on `target`
+	void ValidateForCast(DatabaseInstance &target) {
+		if (signature.GetParameterCount() != 1 || signature.IsVariadic() ||
+		    !signature.GetParameter(0).AcceptsPosition()) {
+			throw InvalidInputException("A cast function must take exactly one standard parameter: the value to cast.");
+		}
+		if (!signature.GetParameter(0).GetType().IsComplete()) {
+			throw InvalidInputException("The parameter of a cast function must be a fully defined concrete type");
+		}
+		if (info.resolve_types_cb) {
+			throw InvalidInputException("A cast function cannot have a resolve types callback: its types are fixed.");
+		}
+		// a cast converts its input as it is: there is no call whose arguments a collation could be pushed into
+		if (properties.GetCollationHandling() != FunctionCollationHandling::PROPAGATE_COLLATIONS) {
+			throw InvalidInputException("A cast function cannot declare a collation handling other than the default.");
+		}
+		Validate(target);
+	}
+
+private:
+	//! Throws unless the configuration can be registered on `target`
+	void Validate(DatabaseInstance &target) {
 		CheckRegistrationTarget(db, target, "scalar function");
 		if (name.empty()) {
 			throw InvalidInputException("Function name cannot be empty.");
@@ -328,41 +362,30 @@ public:
 		}
 
 		signature.Verify();
+	}
 
+	//! The scalar function made of the validated configuration and `function_info`
+	ScalarFunction Assemble(CV2ScalarFunctionInfo function_info) {
+		const auto &return_type = signature.GetReturnType();
 		ScalarFunction function(name, {}, return_type, CV2ScalarExec);
 		function.SetProperties(properties);
 		function.GetSignature() = signature;
 
-		if (info.resolve_types_cb) {
+		if (function_info.resolve_types_cb) {
 			function.SetResolveTypesCallback(CV2ScalarResolveTypes);
 		}
-		if (info.bind_cb) {
+		if (function_info.bind_cb) {
 			function.SetBindCallback(CV2ScalarBind);
 		}
-		if (info.init_cb) {
+		if (function_info.init_cb) {
 			function.SetInitStateCallback(CV2ScalarInit);
 		}
-		if (info.stats_cb) {
+		if (function_info.stats_cb) {
 			function.SetStatisticsCallback(CV2ScalarStats);
 		}
-		function.SetExtraFunctionInfo<CV2ScalarFunctionInfo>(info);
+		function.SetExtraFunctionInfo<CV2ScalarFunctionInfo>(std::move(function_info));
 
 		return function;
-	}
-
-	//! Builds the function a cast is registered from: one concrete parameter, converting to the concrete return type
-	ScalarFunction BuildForCast(DatabaseInstance &target) {
-		if (signature.GetParameterCount() != 1 || signature.IsVariadic() ||
-		    !signature.GetParameter(0).AcceptsPosition()) {
-			throw InvalidInputException("A cast function must take exactly one standard parameter: the value to cast.");
-		}
-		if (!signature.GetParameter(0).GetType().IsComplete()) {
-			throw InvalidInputException("The parameter of a cast function must be a fully defined concrete type");
-		}
-		if (info.resolve_types_cb) {
-			throw InvalidInputException("A cast function cannot have a resolve types callback: its types are fixed.");
-		}
-		return Build(target);
 	}
 
 public:

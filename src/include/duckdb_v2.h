@@ -15269,11 +15269,13 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_cast_function_set_implicit_cast_cost(duck
  * The cast executes by calling this scalar function, so the bind, init and exec callbacks, the bind and init data, the
  * user data and the stability of the scalar function all apply to the cast. The scalar function must take exactly one
  * standard parameter whose type is the source type of the cast, and return the target type of the cast; it must have no
- * resolve types callback. The function reports a row it cannot convert as an error, which aborts the query. It is
- * copied: the caller still owns the handle and later changes to it do not affect the cast. The scalar function must
- * have been created through a factory of the same database as the cast function. Its name is only used in messages. A
- * cast needs a client context to be bound and run: converting without one, for example while an index key is evaluated,
- * fails. A scalar function is required before registration.
+ * resolve types callback, and it cannot declare a collation handling other than the default
+ * `FUNCTION_PROPERTY_COLLATION_HANDLING_PROPAGATE`, as a cast converts its input as it is. The function reports a row
+ * it cannot convert as an error, which aborts the query. It is copied: the caller still owns the handle and later
+ * changes to it do not affect the cast. The scalar function must have been created through a factory of the same
+ * database as the cast function. Its name is only used in messages. A cast needs a client context to be bound and run:
+ * converting without one, for example while an index key is evaluated, fails. A scalar function is required before
+ * registration.
  *
  * history:
  * - unstable: v2.0.0
@@ -15297,9 +15299,11 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_cast_function_set_function(duckdb_v2_cast
  * It must have the same shape as the function of `duckdb_v2_cast_function_set_function()`. For each row that does not
  * convert it writes a NULL into the result vector, and it reports the error through the error slot once the batch is
  * written: the engine swallows the error, keeps the rows the callback wrote, and reports that not every row converted,
- * which callers that probe a cast, such as the CSV sniffer, rely on. A callback that leaves a row NULL without
- * reporting an error tells the engine the row converted. The function can share its exec callback with the function of
- * CAST. A try scalar function is required before registration.
+ * which callers that probe a cast, such as the CSV sniffer, rely on. The function runs once per batch, also when it
+ * reports an error. A row it has not written when it reports the error holds the zero value of the result type (zero,
+ * an empty string, an empty list), not NULL: write NULL into each row that does not convert. A callback that leaves a
+ * row NULL without reporting an error tells the engine the row converted. The function can share its exec callback with
+ * the function of CAST. A try scalar function is required before registration.
  *
  * history:
  * - unstable: v2.0.0
@@ -15323,10 +15327,10 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_cast_function_set_try_function(duckdb_v2_
  * The cast is registered on the connection's database and takes effect immediately for every connection; it is not part
  * of the connection's transaction, so a rollback does not undo it. Registration requires a source type, a target type,
  * and the scalar functions of CAST and TRY_CAST; both types must be fully defined concrete types and the scalar
- * functions must convert between them. Registering a cast for a pair that already has one replaces it. The cast
- * function must have been created through a factory of the same database. The caller still owns the handle after
- * registration and must destroy it with `duckdb_v2_cast_function_destroy()`, which does not affect the registered
- * function.
+ * functions must convert between them. When a pair already has a cast, the first registration wins and registering
+ * again changes nothing. The cast function must have been created through a factory of the same database. The caller
+ * still owns the handle after registration and must destroy it with `duckdb_v2_cast_function_destroy()`, which does not
+ * affect the registered function.
  *
  * history:
  * - unstable: v2.0.0
@@ -15348,10 +15352,10 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_connection_register_cast_function(duckdb_
  *
  * The cast is registered on the loading extension's database. Use this from the extension's load callback. Registration
  * requires a source type, a target type, and the scalar functions of CAST and TRY_CAST; both types must be fully
- * defined concrete types and the scalar functions must convert between them. Registering a cast for a pair that already
- * has one replaces it. The cast function must have been created through a factory of the same database. The caller
- * still owns the handle after registration and must destroy it with `duckdb_v2_cast_function_destroy()`, which does not
- * affect the registered function.
+ * defined concrete types and the scalar functions must convert between them. When a pair already has a cast, the first
+ * registration wins and registering again changes nothing. The cast function must have been created through a factory
+ * of the same database. The caller still owns the handle after registration and must destroy it with
+ * `duckdb_v2_cast_function_destroy()`, which does not affect the registered function.
  *
  * history:
  * - unstable: v2.0.0

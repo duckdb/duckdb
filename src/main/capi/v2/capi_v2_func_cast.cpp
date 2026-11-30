@@ -1,6 +1,8 @@
 #include "duckdb/main/capi_v2/capi_v2_internal.hpp"
 #include "duckdb/main/capi_v2/capi_v2_function_internal.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
+#include "duckdb/common/vector/array_vector.hpp"
+#include "duckdb/common/vector/struct_vector.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
@@ -35,7 +37,7 @@ public:
 	ScalarFunction try_function;
 };
 
-//! The init state of both functions, which lives as long as the cast does
+//! The init state of the two functions, made the first time the cast runs each of them
 class CV2CastLocalState final : public FunctionLocalState {
 public:
 	explicit CV2CastLocalState(ClientContext &context) : context(context) {
@@ -44,6 +46,8 @@ public:
 	reference<ClientContext> context;
 	unique_ptr<FunctionLocalState> state;
 	unique_ptr<FunctionLocalState> try_state;
+	bool state_initialized = false;
+	bool try_state_initialized = false;
 };
 
 static auto InitCallState(const BoundFunctionExpression &call, ClientContext &context)
@@ -55,15 +59,34 @@ static auto CV2CastInitLocalState(CastLocalStateParameters &parameters) -> uniqu
 	if (!parameters.context) {
 		throw InvalidInputException("Cannot initialize local state for extension cast function without a context");
 	}
-	auto &context = *parameters.context;
-	auto &bound_data = parameters.cast_data->Cast<CV2CastBoundData>();
-	auto result = make_uniq<CV2CastLocalState>(context);
-	result->state = InitCallState(*bound_data.call, context);
-	result->try_state = InitCallState(*bound_data.try_call, context);
-	return std::move(result);
+	return make_uniq<CV2CastLocalState>(*parameters.context);
+}
+
+//! Zeroes `count` rows of a new vector: zero numbers, empty strings and empty lists, recursively
+static void ZeroInitialize(Vector &vector, idx_t count) {
+	const auto &type = vector.GetType();
+	switch (type.InternalType()) {
+	case PhysicalType::STRUCT:
+		for (auto &child : StructVector::GetEntries(vector)) {
+			ZeroInitialize(child, count);
+		}
+		break;
+	case PhysicalType::ARRAY:
+		ZeroInitialize(ArrayVector::GetChildMutable(vector), count * ArrayType::GetSize(type));
+		break;
+	case PhysicalType::LIST:
+		memset(FlatVector::GetDataMutable(vector), 0, count * sizeof(list_entry_t));
+		break;
+	default:
+		memset(FlatVector::GetDataMutable(vector), 0, count * GetTypeIdSize(type.InternalType()));
+		break;
+	}
 }
 
 static auto CV2CastExec(Vector &input, Vector &output, idx_t count, CastParameters &parameters) -> bool {
+	if (count == 0) {
+		return true;
+	}
 	const auto &bound_data = parameters.cast_data->Cast<CV2CastBoundData>();
 
 	// A try cast is exactly the case where the engine handed us a slot to write a message into instead of aborting.
@@ -74,13 +97,26 @@ static auto CV2CastExec(Vector &input, Vector &output, idx_t count, CastParamete
 		throw InvalidInputException("Cannot run an extension cast function without a context");
 	}
 	auto &local_state = parameters.local_state->Cast<CV2CastLocalState>();
-	optional_ptr<FunctionLocalState> state = is_try_cast ? local_state.try_state.get() : local_state.state.get();
 	auto &context = local_state.context.get();
+	// a cast only runs the init callback of the function it executes
+	auto &initialized = is_try_cast ? local_state.try_state_initialized : local_state.state_initialized;
+	auto &state_slot = is_try_cast ? local_state.try_state : local_state.state;
+	if (!initialized) {
+		state_slot = InitCallState(call, context);
+		initialized = true;
+	}
+	optional_ptr<FunctionLocalState> state = state_slot.get();
 
+	if (is_try_cast) {
+		// a try function can report an error before writing every row: the rows it does not write hold zero values
+		Vector result(output.GetType(), count);
+		ZeroInitialize(result, count);
+		output.Reference(result);
+	}
 	DataChunk chunk;
 	chunk.InitializeEmpty(vector<LogicalType> {input.GetType()});
 	chunk.data[0].Reference(input);
-	chunk.SetCardinality(count);
+	chunk.SetCardinalityUnsafe(count);
 
 	CV2ErrorInfo err = {};
 	CV2ScalarInvoke(call.Function(), call.BindInfo().get(), state, context, chunk, output, err);
@@ -90,7 +126,7 @@ static auto CV2CastExec(Vector &input, Vector &output, idx_t count, CastParamete
 	if (!is_try_cast) {
 		err.ThrowAsException();
 	}
-	// The engine discards the message and keeps whatever the function left in the output vector.
+	// The engine discards the message and keeps the rows the function wrote; the others hold zero values.
 	HandleCastError::AssignError(err.message, parameters);
 	return false;
 }
@@ -136,6 +172,8 @@ static auto CV2CastBind(BindCastInput &input, const LogicalType &source, const L
 	BoundCastInfo cast_info(CV2CastExec, make_uniq<CV2CastBoundData>(std::move(call), std::move(try_call)),
 	                        CV2CastInitLocalState);
 	cast_info.SetStability(stability);
+	// the callbacks of the functions can report an error for any types
+	cast_info.SetFallible();
 	return cast_info;
 }
 

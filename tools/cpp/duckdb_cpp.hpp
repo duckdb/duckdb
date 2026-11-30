@@ -970,8 +970,8 @@ public:
 	/// `COPY ... TO` side lacks its batch or flush callback, or a configured `COPY ... FROM` side lacks its bind or
 	/// exec callback.
 	auto Register(CopyFunction &copy_function) -> void;
-	/// Registers the cast, replacing whatever cast was registered for the same type pair. The function object remains
-	/// valid and may be adjusted and registered again.
+	/// Registers the cast. A type pair keeps the first cast registered for it. The function object remains valid and
+	/// may be adjusted and registered again.
 	/// @throws InvalidInputException When the source type, target type, or one of the scalar functions is missing,
 	/// either type is not concrete, or a scalar function does not convert from the source to the target type.
 	auto Register(CastFunction &cast_function) -> void;
@@ -1436,8 +1436,8 @@ public:
 	/// `COPY ... TO` side lacks its batch or flush callback, or a configured `COPY ... FROM` side lacks its bind or
 	/// exec callback.
 	auto Register(CopyFunction &copy_function) -> void;
-	/// Registers the cast, replacing whatever cast was registered for the same type pair. The function object remains
-	/// valid and may be adjusted and registered again.
+	/// Registers the cast. A type pair keeps the first cast registered for it. The function object remains valid and
+	/// may be adjusted and registered again.
 	/// @throws InvalidInputException When the source type, target type, or one of the scalar functions is missing,
 	/// either type is not concrete, or a scalar function does not convert from the source to the target type.
 	auto Register(CastFunction &cast_function) -> void;
@@ -3850,6 +3850,8 @@ private:
 	explicit ScalarFunction(void *impl);
 	//! Moves what the callbacks need into the C handle, right before it is registered.
 	auto PrepareRegistration() -> void;
+	//! Takes the user data back from the C handle after a refused registration, which leaves the handle as it was.
+	auto RestoreUserData() -> void;
 
 	auto SetUserDataInternal(void *data, void (*destructor)(void *)) -> void;
 
@@ -3859,6 +3861,8 @@ private:
 	ExecCallback exec_callback = nullptr;
 	StatsCallback stats_callback = nullptr;
 	detail::UserData user_data;
+	//! The callback table the last registration attempt handed the C handle, which owns it
+	void *prepared_info = nullptr;
 
 public:
 	/// What the resolve types callback works with. The argument types are the types the caller passed, before they
@@ -6540,14 +6544,16 @@ public:
 	/// Sets the scalar function that implements CAST. It must take exactly one parameter, of the source type, return
 	/// the target type, and have no resolve types callback. Throwing for a row that does not convert aborts the query.
 	/// The scalar function is copied: it may be adjusted or destroyed afterwards without affecting the cast, but user
-	/// data set via its `SetUserData` is consumed.
+	/// data set via its `SetUserData` is consumed by an accepted function, so give CAST and TRY_CAST an object each.
+	/// Neither can declare a collation handling other than the default. A refused function is left as it was.
 	/// @throws InvalidInputException When the scalar function does not have the shape of a cast.
 	auto SetFunction(ScalarFunction &function) & -> CastFunction &;
 
 	/// Sets the scalar function that implements TRY_CAST, with the same shape as the one of `SetFunction`, which it
 	/// may share its exec callback with. It writes NULL for each row that does not convert and throws once the batch
 	/// is written: the exception is swallowed, the rows written stay, and the cast reports that not every row
-	/// converted.
+	/// converted. It runs once per batch, also when it throws: a row not yet written when it throws holds the zero
+	/// value of the result type (zero, an empty string, an empty list), not NULL.
 	/// @throws InvalidInputException When the scalar function does not have the shape of a cast.
 	auto SetTryFunction(ScalarFunction &function) & -> CastFunction &;
 

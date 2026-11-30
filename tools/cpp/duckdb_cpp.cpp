@@ -3594,7 +3594,13 @@ auto ScalarFunction::PrepareRegistration() -> void {
 	                         detail::TypedEquals<ScalarFunctionInfo>};
 	CheckedAPICall(duckdb_v2_scalar_function_set_user_data, handle(), &opaque);
 	// The function owns the table now.
-	info.release(); // NOLINT(bugprone-unused-return-value)
+	prepared_info = info.release();
+}
+
+auto ScalarFunction::RestoreUserData() -> void {
+	if (prepared_info) {
+		user_data = std::move(static_cast<ScalarFunctionInfo *>(prepared_info)->user_data);
+	}
 }
 
 void *ScalarFunction::ResolveTypesInput::GetUserDataInternal() const {
@@ -6603,13 +6609,25 @@ auto CastFunction::SetImplicitCastCost(int64_t cost) & -> CastFunction & {
 
 auto CastFunction::SetFunction(ScalarFunction &function) & -> CastFunction & {
 	function.PrepareRegistration();
-	CheckedAPICall(duckdb_v2_cast_function_set_function, handle(), function.handle());
+	try {
+		CheckedAPICall(duckdb_v2_cast_function_set_function, handle(), function.handle());
+	} catch (...) {
+		// a refused function is left as it was, user data included
+		function.RestoreUserData();
+		throw;
+	}
 	return *this;
 }
 
 auto CastFunction::SetTryFunction(ScalarFunction &function) & -> CastFunction & {
 	function.PrepareRegistration();
-	CheckedAPICall(duckdb_v2_cast_function_set_try_function, handle(), function.handle());
+	try {
+		CheckedAPICall(duckdb_v2_cast_function_set_try_function, handle(), function.handle());
+	} catch (...) {
+		// a refused function is left as it was, user data included
+		function.RestoreUserData();
+		throw;
+	}
 	return *this;
 }
 
