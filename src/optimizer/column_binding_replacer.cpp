@@ -389,9 +389,8 @@ BindingReplacementGraph BindingReplacementGraph::ScopedToBoundary(const vector<C
 	return result;
 }
 
-static vector<ReplacementBinding> ScopeToOutput(const vector<ColumnBinding> &new_output,
+static vector<ReplacementBinding> ScopeToOutput(const column_binding_set_t &new_bindings,
                                                 const BindingReplacementGraph &replacements) {
-	column_binding_set_t new_bindings(new_output.begin(), new_output.end());
 	vector<ReplacementBinding> result;
 	for (auto &replacement : replacements) {
 		if (new_bindings.find(replacement.old_binding) != new_bindings.end()) {
@@ -462,8 +461,8 @@ void ColumnBindingRewrite::ApplyToChild(unique_ptr<LogicalOperator> &op, idx_t c
 		return;
 	}
 	auto new_child_bindings = op->children[child_index]->GetColumnBindings();
-	auto boundary_replacements = ScopeToOutput(new_child_bindings, replacements);
 	column_binding_set_t new_bindings(new_child_bindings.begin(), new_child_bindings.end());
+	auto boundary_replacements = ScopeToOutput(new_bindings, replacements);
 	CorrelatedColumnBindingReplacer replacer;
 	replacer.replacement_bindings = std::move(boundary_replacements);
 	replacer.BuildIndex();
