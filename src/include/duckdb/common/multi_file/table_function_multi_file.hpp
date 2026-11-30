@@ -241,6 +241,8 @@ struct TableFunctionMultiFileSettings {
 	//! Whether the cardinality the function reports for a file is that file's row count, whatever schema the file is
 	//! bound with. A scan of files of very different sizes then opens the largest one for its row count
 	bool file_cardinality_is_row_count = false;
+	//! Whether the function only produces the rows that TableFunctionFileInitInput::deletion_filter selects
+	bool supports_deletion_filter = false;
 };
 
 //! The function info of a multi-file wrapper - holds the single-file function that is wrapped
@@ -283,6 +285,7 @@ public:
 public:
 	string GetReaderType() const override;
 	bool UseCastMap() const override;
+	bool SupportsDeletionFilter() const override;
 	shared_ptr<BaseUnionData> GetUnionData(idx_t file_idx) override;
 	unique_ptr<BaseStatistics> GetStatistics(ClientContext &context, const Identifier &name) override;
 	unique_ptr<BaseStatistics> GetVirtualColumnStatistics(ClientContext &context, column_t virtual_column_id) override;

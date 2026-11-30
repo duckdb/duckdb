@@ -22,6 +22,7 @@
 #include "duckdb/common/enums/order_type.hpp"
 #include "duckdb/common/enums/set_scope.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/common/virtual_file_system.hpp"
 #include "duckdb/common/set.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/common/vector.hpp"
@@ -90,6 +91,8 @@ struct DBConfigOptions {
 	idx_t checkpoint_wal_size = 1 << 24;
 	//! Whether extensions should be loaded on start-up
 	bool load_extensions = true;
+	//! Whether to register autoloading placeholders for extension function overloads
+	bool register_extension_overloads = true;
 	//! Where automatic installs go when neither autoinstall_extension_repository nor custom_extension_repository is
 	//! set; empty means the core repository. The local_extension_repository capability sets it to its build's
 	//! repository
@@ -197,9 +200,9 @@ public:
 	//! Replacement table scans are automatically attempted when a table name cannot be found in the schema
 	ReplacementScanList replacement_scans;
 
-	//! The FileSystem to use, can be overwritten to allow for injecting custom file systems for testing purposes (e.g.
-	//! RamFS or something similar). Never null: defaults to a VirtualFileSystem.
-	unique_ptr<FileSystem> file_system;
+	//! The root of the file systems. Never null. Custom file systems are registered on it as sub-systems, or passed as
+	//! its default file system.
+	unique_ptr<VirtualFileSystem> file_system;
 	//! Secret manager
 	unique_ptr<SecretManager> secret_manager;
 	//! The allocator used by the system
@@ -316,9 +319,9 @@ public:
 	DUCKDB_API TypeManager &GetTypeManager();
 	DUCKDB_API CollationBinding &GetCollationBinding();
 	DUCKDB_API IndexTypeSet &GetIndexTypes();
-	static idx_t GetSystemMaxThreads(FileSystem &fs);
-	static idx_t GetSystemMaxAsyncThreads(FileSystem &fs);
-	static idx_t GetSystemAvailableMemory(FileSystem &fs);
+	static idx_t GetSystemMaxThreads();
+	static idx_t GetSystemMaxAsyncThreads();
+	static idx_t GetSystemAvailableMemory();
 	static optional_idx ParseMemoryLimitSlurm(const string &arg);
 	idx_t GetDefaultMaxMemory() const;
 	//! The number of threads used when the threads setting is not set
@@ -341,14 +344,14 @@ public:
 	SettingLookupResult TryGetDefaultValue(const Identifier &key, optional_ptr<const ConfigurationOption> option,
 	                                       Value &result) const;
 
-	//! The opener (if any) is used to expand "~" using the connection-specific home_directory
-	bool CanAccessFile(const string &path, FileType type, optional_ptr<FileOpener> opener = nullptr);
+	//! The context is used to expand "~" using the connection-specific home_directory
+	bool CanAccessFile(Context &context, const string &path, FileType type);
 	void AddAllowedConfig(const Identifier &config_name);
-	void AddAllowedDirectory(const string &path);
-	void AddAllowedPath(const string &path);
+	void AddAllowedDirectory(Context &context, const string &path);
+	void AddAllowedPath(Context &context, const string &path);
 	//! Replace / reset the allowed directories and paths as a whole (under the lock that guards them)
-	void SetAllowedDirectories(const vector<string> &paths);
-	void SetAllowedPaths(const vector<string> &paths);
+	void SetAllowedDirectories(Context &context, const vector<string> &paths);
+	void SetAllowedPaths(Context &context, const vector<string> &paths);
 	void ResetAllowedDirectories();
 	void ResetAllowedPaths();
 	//! Whether the given optimizer is disabled (disabled_optimizers)
@@ -357,10 +360,10 @@ public:
 	DUCKDB_API void SetDisabledOptimizers(set<OptimizerType> disabled_optimizers);
 	//! Allows a database file and its WAL files, so a database can be opened while external access is disabled.
 	//! Only possible through API calls, not SQL calls.
-	void AddAllowedDatabasePath(const string &database_path);
+	void AddAllowedDatabasePath(Context &context, const string &database_path);
 	vector<string> GetAllowedDirectories() const;
 	vector<string> GetAllowedPaths() const;
-	string SanitizeAllowedPath(const string &path, optional_ptr<FileOpener> opener = nullptr) const;
+	string SanitizeAllowedPath(Context &context, const string &path) const;
 	ExtensionCallbackManager &GetCallbackManager();
 	const ExtensionCallbackManager &GetCallbackManager() const;
 
@@ -386,7 +389,7 @@ private:
 	atomic<bool> has_disabled_optimizers {false};
 	//! Cache of GetDefaultThreads, which reads the cgroup CPU limit
 	mutable atomic<idx_t> default_threads {0};
-	//! Cache of GetDefaultMaxMemory, which reads the cgroup memory limit through the file system
+	//! Cache of GetDefaultMaxMemory, which reads the cgroup memory limit
 	mutable atomic<idx_t> default_max_memory {0};
 	unique_ptr<CompressionFunctionSet> compression_functions;
 	unique_ptr<ArrowTypeExtensionSet> arrow_extensions;

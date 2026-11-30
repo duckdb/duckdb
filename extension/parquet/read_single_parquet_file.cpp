@@ -599,6 +599,7 @@ TableFunctionMultiFileSettings ParquetScanFunction::GetMultiFileSettings() {
 	settings.reports_bytes_scanned = true;
 	// a file's row count comes from its footer
 	settings.file_cardinality_is_row_count = true;
+	settings.supports_deletion_filter = true;
 	return settings;
 }
 

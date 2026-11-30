@@ -6,11 +6,11 @@
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/main/client_context.hpp"
-#include "duckdb/main/client_context_file_opener.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/database.hpp"
-#include "duckdb/main/database_file_opener.hpp"
+#include "duckdb/main/database_file_system.hpp"
 #include "duckdb/main/http/http_util.hpp"
+#include "duckdb/common/file_lookup_info.hpp"
 #include "duckdb/main/http/http_retry_budget.hpp"
 #include "duckdb/main/settings.hpp"
 
@@ -39,27 +39,32 @@ void HTTPParams::RequireServerCertificateVerification() {
 }
 
 HTTPHeaders::HTTPHeaders(DatabaseInstance &db) {
-	headers.insert({"User-Agent", StringUtil::Format("%s %s", db.config.UserAgent(), DuckDB::SourceID())});
+	Append("User-Agent", StringUtil::Format("%s %s", db.config.UserAgent(), DuckDB::SourceID()));
 }
 
 HTTPHeaders::~HTTPHeaders() = default;
 
 void HTTPHeaders::Insert(string key, string value) {
-	headers.insert(make_pair(std::move(key), std::move(value)));
+	InsertIfAbsent(std::move(key), std::move(value));
+}
+
+void HTTPHeaders::InsertIfAbsent(string key, string value) {
+	if (!HasHeader(key)) {
+		Append(std::move(key), std::move(value));
+	}
 }
 
 void HTTPHeaders::Append(string key, string value) {
-	auto entry = headers.find(key);
-	if (entry == headers.end()) {
-		headers.insert(make_pair(std::move(key), std::move(value)));
-		return;
-	}
-	auto repeated_entry = repeated_headers.find(key);
-	if (repeated_entry == repeated_headers.end()) {
-		repeated_headers.insert(make_pair(std::move(key), header_values_t {entry->second, std::move(value)}));
-	} else {
-		repeated_entry->second.push_back(std::move(value));
-	}
+	headers.emplace(std::move(key), std::move(value));
+}
+
+void HTTPHeaders::Set(string key, string value) {
+	RemoveAll(key);
+	Append(std::move(key), std::move(value));
+}
+
+void HTTPHeaders::RemoveAll(const string &key) {
+	headers.erase(key);
 }
 
 bool HTTPHeaders::HasHeader(const string &key) const {
@@ -67,19 +72,23 @@ bool HTTPHeaders::HasHeader(const string &key) const {
 }
 
 string HTTPHeaders::GetHeaderValue(const string &key) const {
-	auto entry = headers.find(key);
-	if (entry == headers.end()) {
+	auto range = headers.equal_range(key);
+	if (range.first == range.second) {
 		throw InternalException("Header value not found");
 	}
-	return entry->second;
+	return range.first->second;
 }
 
 HTTPHeaders::header_values_t HTTPHeaders::GetHeaderValues(const string &key) const {
-	auto repeated_entry = repeated_headers.find(key);
-	if (repeated_entry != repeated_headers.end()) {
-		return repeated_entry->second;
+	auto range = headers.equal_range(key);
+	if (range.first == range.second) {
+		throw InternalException("Header value not found");
 	}
-	return {GetHeaderValue(key)};
+	header_values_t values;
+	for (auto it = range.first; it != range.second; ++it) {
+		values.push_back(it->second);
+	}
+	return values;
 }
 
 HTTPResponse::HTTPResponse(HTTPStatusCode code) : status(code) {
@@ -199,7 +208,8 @@ unique_ptr<HTTPResponse> HTTPUtil::Request(BaseRequest &request, unique_ptr<HTTP
 		// central check for requests that do not go through the file system (e.g. the REST catalog calls of iceberg).
 		auto &config = request.params.db->config;
 		auto &access_path = request.params.access_path.empty() ? request.url : request.params.access_path;
-		if (!config.CanAccessFile(access_path, FileType::FILE_TYPE_REGULAR)) {
+		auto &services = request.params.db->GetContext();
+		if (!config.CanAccessFile(services, access_path, FileType::FILE_TYPE_REGULAR)) {
 			throw PermissionException("Cannot access \"%s\" - file system operations are disabled by configuration",
 			                          access_path);
 		}
@@ -437,7 +447,7 @@ static unique_ptr<HTTPResponse> ResponseFromError(const ErrorData &error) {
 		} else if (entry.first == "reason") {
 			response->reason = entry.second;
 		} else if (StringUtil::StartsWith(entry.first, "header_")) {
-			response->headers.Insert(entry.first.substr(7), entry.second);
+			response->headers.InsertIfAbsent(entry.first.substr(7), entry.second);
 		}
 	}
 	return response;
@@ -578,50 +588,40 @@ HTTPUtil::RunRequestWithRetry(const std::function<unique_ptr<HTTPResponse>(void)
 	throw IOException("%s error for HTTP %s to '%s'%s", error, method, request.url, quota_note);
 }
 
-void HTTPParams::Initialize(optional_ptr<FileOpener> opener) {
-	db = FileOpener::TryGetDatabase(opener);
-	if (db) {
-		auto http_proxy_setting = Settings::Get<HTTPProxySetting>(db->config);
-		if (!http_proxy_setting.empty()) {
-			idx_t port;
-			string host;
-			HTTPUtil::ParseHTTPProxyHost(http_proxy_setting, host, port);
-			http_proxy = host;
-			http_proxy_port = port;
-		}
-		http_proxy_username = Settings::Get<HTTPProxyUsernameSetting>(*db);
-		http_proxy_password = Settings::Get<HTTPProxyPasswordSetting>(*db);
-		retry_quota_throttled = Settings::Get<HTTPRetryQuotaThrottledSetting>(*db);
-		retry_throttled_wait_ms = Settings::Get<HTTPRetryThrottledWaitMsSetting>(*db);
+void HTTPParams::Initialize(Context &context) {
+	db = &context.GetDatabase();
+	auto http_proxy_setting = Settings::Get<HTTPProxySetting>(db->config);
+	if (!http_proxy_setting.empty()) {
+		idx_t port;
+		string host;
+		HTTPUtil::ParseHTTPProxyHost(http_proxy_setting, host, port);
+		http_proxy = host;
+		http_proxy_port = port;
 	}
+	http_proxy_username = Settings::Get<HTTPProxyUsernameSetting>(*db);
+	http_proxy_password = Settings::Get<HTTPProxyPasswordSetting>(*db);
 
-	auto context = FileOpener::TryGetContext(opener);
-	if (context && context->IsClient()) {
-		logger = context->GetLoggerPtr();
+	if (context.IsClient()) {
+		logger = context.GetLoggerPtr();
 	}
-	if (context) {
-		// A session's own value wins over the database's
-		retry_quota_throttled = Settings::Get<HTTPRetryQuotaThrottledSetting>(*context);
-		retry_throttled_wait_ms = Settings::Get<HTTPRetryThrottledWaitMsSetting>(*context);
-	}
+	// a session's own value wins over the database's
+	retry_quota_throttled = Settings::Get<HTTPRetryQuotaThrottledSetting>(context);
+	retry_throttled_wait_ms = Settings::Get<HTTPRetryThrottledWaitMsSetting>(context);
 }
 
 unique_ptr<HTTPParams> HTTPUtil::InitializeParameters(DatabaseInstance &db, const string &url) {
-	DatabaseFileOpener opener(db);
-	FileOpenerInfo info(url);
-	return InitializeParameters(&opener, &info);
+	FileLookupInfo info(url);
+	return InitializeParameters(db.GetContext(), &info);
 }
 
 unique_ptr<HTTPParams> HTTPUtil::InitializeParameters(ClientContext &context, const string &url) {
-	ClientContextFileOpener opener(context.GetContext());
-	FileOpenerInfo info(url);
-	return InitializeParameters(&opener, &info);
+	FileLookupInfo info(url);
+	return InitializeParameters(context.GetContext(), &info);
 }
 
-unique_ptr<HTTPParams> HTTPUtil::InitializeParameters(optional_ptr<FileOpener> opener,
-                                                      optional_ptr<FileOpenerInfo> info) {
+unique_ptr<HTTPParams> HTTPUtil::InitializeParameters(Context &context, optional_ptr<FileLookupInfo> info) {
 	auto result = make_uniq<HTTPParams>(*this);
-	result->Initialize(opener);
+	result->Initialize(context);
 	return result;
 }
 
