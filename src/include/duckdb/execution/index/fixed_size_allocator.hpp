@@ -81,26 +81,6 @@ public:
 		return buffer_it->second->InMemory();
 	}
 
-	//! Returns a pointer of type T to a segment, or nullptr, if the buffer is not in memory.
-	//! DEPRECATED. Use segment handles.
-	template <class T>
-	inline unsafe_optional_ptr<T> GetIfLoaded(const IndexPointer ptr) {
-		return (T *)GetIfLoaded(ptr);
-	}
-
-	//! Returns the data_ptr_t to a segment, or nullptr, if the buffer is not in memory.
-	//! DEPRECATED. Use segment handles.
-	inline data_ptr_t GetIfLoaded(const IndexPointer ptr) {
-		auto &buffer = GetBuffer(ptr);
-		if (!buffer.InMemory()) {
-			return nullptr;
-		}
-
-		auto buffer_ptr = buffer.GetDeprecated();
-		auto raw_ptr = buffer_ptr + ptr.GetOffset() * segment_size + bitmask_offset;
-		return raw_ptr;
-	}
-
 	//! Resets the allocator, e.g., during 'DELETE FROM table'
 	void Reset();
 	//! Resets the allocator without freeing the on-disk blocks of its buffers.
