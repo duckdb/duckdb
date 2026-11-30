@@ -9,6 +9,7 @@
 #include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
+#include "duckdb/planner/subquery/has_volatile_expressions.hpp"
 
 namespace duckdb {
 
@@ -27,10 +28,6 @@ unique_ptr<LogicalOperator> CTEFilterPusher::Optimize(unique_ptr<LogicalOperator
 	if (cte_info_map.empty()) {
 		return op;
 	}
-	// Scalar producer pushdown must preserve markers referenced by CTE consumers.
-	FilterPushdown pushdown(optimizer);
-	unordered_set<TableIndex> referenced_bindings;
-	pushdown.CheckMarkToSemi(*op, referenced_bindings);
 	auto ctes = std::move(cte_info_map);
 
 	// Iterate once over all materialized CTEs
@@ -119,6 +116,10 @@ void CTEFilterPusher::PushFilterIntoCTE(MaterializedCTEInfo &info) {
 	if (info.filters.empty()) {
 		return;
 	}
+	// Consumer restrictions must not change which rows reach volatile expressions in the producer.
+	if (HasVolatileExpressionsIgnoringError(*info.materialized_cte.children[0])) {
+		return;
+	}
 
 	// Create an OR expression with all the filters on all references of the CTE
 	unique_ptr<Expression> outer_expr;
@@ -180,7 +181,7 @@ void CTEFilterPusher::PushFilterIntoCTE(MaterializedCTEInfo &info) {
 	new_cte->children.push_back(std::move(info.materialized_cte.children[0]));
 
 	// Push down the filter
-	FilterPushdown pushdown(optimizer, true, FilterPushdown::ProjectionMode::PRESERVE_COMPUTED_EXPRESSIONS);
+	FilterPushdown pushdown(optimizer, FilterPushdown::ProjectionMode::PRESERVE_COMPUTED_EXPRESSIONS);
 	new_cte = pushdown.Rewrite(std::move(new_cte));
 
 	info.materialized_cte.children[0] = std::move(new_cte);

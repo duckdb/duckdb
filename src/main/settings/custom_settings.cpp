@@ -93,16 +93,6 @@ static idx_t ParseMemoryLimitOrPercentage(const string &input, BASE &&get_base) 
 	return LossyNumericCast<idx_t>(result);
 }
 
-//! The available system memory. The config's filesystem is not set until the database starts, but
-//! options can be configured before that, so fall back to a temporary local filesystem.
-static idx_t GetAvailableSystemMemory(DBConfig &config) {
-	if (config.file_system) {
-		return DBConfig::GetSystemAvailableMemory(*config.file_system);
-	}
-	auto local_fs = FileSystem::CreateLocal();
-	return DBConfig::GetSystemAvailableMemory(*local_fs);
-}
-
 } // namespace
 
 //===----------------------------------------------------------------------===//
@@ -310,14 +300,14 @@ void AllowedDirectoriesSetting::SetGlobal(DatabaseInstance *db, DBConfig &config
 	if (!Settings::Get<EnableExternalAccessSetting>(config)) {
 		throw InvalidInputException("Cannot change allowed_directories when enable_external_access is disabled");
 	}
-	if (!config.file_system) {
+	if (!db) {
 		throw InvalidInputException("Cannot change/set allowed_directories before the database is started");
 	}
 	vector<string> directories;
 	for (auto &val : ListValue::GetChildren(input)) {
 		directories.push_back(val.GetValue<string>());
 	}
-	config.SetAllowedDirectories(directories);
+	config.SetAllowedDirectories(db->GetContext(), directories);
 }
 
 void AllowedDirectoriesSetting::ResetGlobal(DatabaseInstance *db, DBConfig &config) {
@@ -346,7 +336,7 @@ void AllowedPathsSetting::SetGlobal(DatabaseInstance *db, DBConfig &config, cons
 	if (!Settings::Get<EnableExternalAccessSetting>(config)) {
 		throw InvalidInputException("Cannot change allowed_paths when enable_external_access is disabled");
 	}
-	if (!config.file_system) {
+	if (!db) {
 		throw InvalidInputException("Cannot change/set allowed_paths before the database is started");
 	}
 
@@ -354,7 +344,7 @@ void AllowedPathsSetting::SetGlobal(DatabaseInstance *db, DBConfig &config, cons
 	for (auto &val : ListValue::GetChildren(input)) {
 		paths.push_back(val.GetValue<string>());
 	}
-	config.SetAllowedPaths(paths);
+	config.SetAllowedPaths(db->GetContext(), paths);
 }
 
 void AllowedPathsSetting::ResetGlobal(DatabaseInstance *db, DBConfig &config) {
@@ -645,7 +635,7 @@ void DisabledCompressionMethodsSetting::OnSet(SettingCallbackInfo &info, Value &
 //===----------------------------------------------------------------------===//
 void DisabledFilesystemsSetting::SetGlobal(DatabaseInstance *db_p, DBConfig &config, const Value &input) {
 	auto &db = GetDB<DisabledFilesystemsSetting>(db_p);
-	auto &fs = FileSystem::GetFileSystem(db);
+	auto &fs = VirtualFileSystem::Get(db);
 	auto list = StringUtil::Split(input.ToString(), ",");
 	for (auto &entry : list) {
 		StringUtil::Trim(entry);
@@ -655,13 +645,11 @@ void DisabledFilesystemsSetting::SetGlobal(DatabaseInstance *db_p, DBConfig &con
 
 void DisabledFilesystemsSetting::ResetGlobal(DatabaseInstance *db_p, DBConfig &config) {
 	auto &db = GetDB<DisabledFilesystemsSetting>(db_p);
-	auto &fs = FileSystem::GetFileSystem(db);
-	fs.SetDisabledFileSystems(vector<string>());
+	VirtualFileSystem::Get(db).SetDisabledFileSystems(vector<string>());
 }
 
 Value DisabledFilesystemsSetting::GetSetting(const ClientContext &context) {
-	auto &fs = FileSystem::GetFileSystem(*context.db);
-	return Value(StringUtil::Join(fs.GetDisabledFileSystems(), ","));
+	return Value(StringUtil::Join(VirtualFileSystem::Get(*context.db).GetDisabledFileSystems(), ","));
 }
 
 //===----------------------------------------------------------------------===//
@@ -746,20 +734,21 @@ void EnableExternalAccessSetting::OnSet(SettingCallbackInfo &info, Value &input)
 		throw InvalidInputException("Cannot enable external access while database is running");
 	}
 	auto &config = info.config;
+	auto &services = info.db->GetContext();
 	if (info.db && Settings::Get<EnableExternalAccessSetting>(*info.db)) {
 		// we are turning off external access - add any already attached databases to the list of accepted paths
 		auto &db_manager = DatabaseManager::Get(*info.db);
 		auto attached_paths = db_manager.GetAttachedDatabasePaths();
 		for (auto &path : attached_paths) {
-			config.AddAllowedPath(path);
-			config.AddAllowedPath(path + ".wal");
-			config.AddAllowedPath(path + ".wal.checkpoint");
-			config.AddAllowedPath(path + ".wal.recovery");
+			config.AddAllowedPath(services, path);
+			config.AddAllowedPath(services, path + ".wal");
+			config.AddAllowedPath(services, path + ".wal.checkpoint");
+			config.AddAllowedPath(services, path + ".wal.recovery");
 		}
 	}
 	if (config.options.use_temporary_directory && !config.options.temporary_directory.empty()) {
 		// if temp directory is enabled we can also write there
-		config.AddAllowedDirectory(config.options.temporary_directory);
+		config.AddAllowedDirectory(services, config.options.temporary_directory);
 	}
 }
 
@@ -1164,17 +1153,9 @@ void ForceCompressionSetting::OnSet(SettingCallbackInfo &info, Value &input) {
 // Home Directory
 //===----------------------------------------------------------------------===//
 void HomeDirectorySetting::OnSet(SettingCallbackInfo &info, Value &input) {
-	optional_ptr<FileSystem> fs;
-	if (info.context) {
-		fs = FileSystem::GetFileSystem(*info.context);
-	} else if (info.db) {
-		fs = FileSystem::GetFileSystem(*info.db);
-	} else {
-		fs = info.config.file_system.get();
-	}
-	if (fs && !input.IsNull()) {
+	if (!input.IsNull()) {
 		auto new_home_directory = input.ToString();
-		if (fs->IsRemoteFile(new_home_directory)) {
+		if (FileSystem::IsRemoteFile(new_home_directory)) {
 			throw InvalidInputException("Cannot set the home directory to a remote path");
 		}
 	}
@@ -1266,8 +1247,9 @@ void LogQueryPathSetting::OnSet(SettingCallbackInfo &info, Value &input) {
 		// empty path: clean up query writer
 		client_data.log_query_writer = nullptr;
 	} else {
-		client_data.log_query_writer = make_uniq<BufferedFileWriter>(FileSystem::GetFileSystem(*info.context), path,
-		                                                             BufferedFileWriter::DEFAULT_OPEN_FLAGS);
+		client_data.log_query_writer =
+		    make_uniq<BufferedFileWriter>(FileSystem::GetFileSystem(*info.context), info.context->GetContext(), path,
+		                                  BufferedFileWriter::DEFAULT_OPEN_FLAGS);
 	}
 }
 
@@ -1288,7 +1270,7 @@ void MaxMemorySetting::OnSet(SettingCallbackInfo &info, Value &input) {
 		}
 		// a percentage is relative to the system memory, since resolving it against maximum_memory would be circular
 		maximum_memory =
-		    ParseMemoryLimitOrPercentage(input.ToString(), [&]() { return GetAvailableSystemMemory(info.config); });
+		    ParseMemoryLimitOrPercentage(input.ToString(), [&]() { return DBConfig::GetSystemAvailableMemory(); });
 	}
 	if (info.db) {
 		BufferManager::GetBufferManager(*info.db).SetMemoryLimit(maximum_memory);
@@ -1571,7 +1553,7 @@ void SchemaSetting::ResetLocal(ClientContext &context) {
 
 Value SchemaSetting::GetSetting(const ClientContext &context) {
 	auto &client_data = ClientData::Get(context);
-	return Value(client_data.catalog_search_path->GetDefault().GetSchemaName());
+	return Value(client_data.catalog_search_path->GetDefault().SchemaToString());
 }
 
 //===----------------------------------------------------------------------===//
@@ -1842,6 +1824,19 @@ void CurrentTransactionInvalidationPolicySetting::OnSet(SettingCallbackInfo &inf
 	    EnumUtil::FromString<TransactionInvalidationPolicy>(input.GetValue<string>()));
 }
 
+//! Undo the dialect_compatibility_mode that selecting the current dialect has set
+static void ClearDialectCompatibilityMode(ClientContext &context) {
+	auto &client_config = ClientConfig::GetConfig(context);
+	if (!client_config.current_dialect) {
+		return;
+	}
+	auto &config = DatabaseInstance::GetDatabase(context).config;
+	auto dialect_extension = config.GetCallbackManager().GetDialectExtension(*client_config.current_dialect);
+	if (dialect_extension && dialect_extension->GetCompatibilityMode()) {
+		client_config.user_settings.ClearSetting(DialectCompatibilityModeSetting::SettingIndex);
+	}
+}
+
 void CurrentDialectSetting::SetLocal(ClientContext &context, const Value &input) {
 	if (!OnLocalSet(context, input)) {
 		return;
@@ -1850,6 +1845,7 @@ void CurrentDialectSetting::SetLocal(ClientContext &context, const Value &input)
 	auto &config = DatabaseInstance::GetDatabase(context).config;
 
 	if (input.IsNull()) {
+		ClearDialectCompatibilityMode(context);
 		client_config.current_dialect = std::nullopt;
 		return;
 	}
@@ -1862,6 +1858,7 @@ void CurrentDialectSetting::SetLocal(ClientContext &context, const Value &input)
 	auto &dialect_extension = *dialect_extension_p;
 	//! The grammar gets lazily compiled, load it if it wasn't compiled yet
 	(void)dialect_extension.GetCompiledGrammar(context);
+	ClearDialectCompatibilityMode(context);
 	client_config.current_dialect = dialect_name;
 	auto &compatibility_mode = dialect_extension.GetCompatibilityMode();
 	if (compatibility_mode) {
@@ -1874,6 +1871,7 @@ void CurrentDialectSetting::ResetLocal(ClientContext &context) {
 	if (!OnLocalReset(context)) {
 		return;
 	}
+	ClearDialectCompatibilityMode(context);
 	ClientConfig::GetConfig(context).current_dialect = std::nullopt;
 }
 

@@ -917,6 +917,71 @@ bool LogicalType::IsTemplated() const {
 	return TypeVisitor::Contains(*this, LogicalTypeId::TEMPLATE);
 }
 
+bool LogicalType::EqualValuesAreIdentical() const {
+	switch (id()) {
+	case LogicalTypeId::BOOLEAN:
+	case LogicalTypeId::TINYINT:
+	case LogicalTypeId::SMALLINT:
+	case LogicalTypeId::INTEGER:
+	case LogicalTypeId::BIGINT:
+	case LogicalTypeId::HUGEINT:
+	case LogicalTypeId::UTINYINT:
+	case LogicalTypeId::USMALLINT:
+	case LogicalTypeId::UINTEGER:
+	case LogicalTypeId::UBIGINT:
+	case LogicalTypeId::UHUGEINT:
+	case LogicalTypeId::DECIMAL:
+	case LogicalTypeId::DATE:
+	case LogicalTypeId::TIME:
+	case LogicalTypeId::TIME_NS:
+	case LogicalTypeId::TIMESTAMP_SEC:
+	case LogicalTypeId::TIMESTAMP_MS:
+	case LogicalTypeId::TIMESTAMP:
+	case LogicalTypeId::TIMESTAMP_NS:
+	case LogicalTypeId::TIMESTAMP_TZ:
+	case LogicalTypeId::TIMESTAMP_TZ_NS:
+	case LogicalTypeId::BLOB:
+	case LogicalTypeId::UUID:
+	case LogicalTypeId::ENUM:
+		return true;
+	case LogicalTypeId::VARCHAR:
+		return StringType::GetCollation(*this).empty();
+	case LogicalTypeId::STRUCT:
+		for (auto &child : StructType::GetChildTypes(*this)) {
+			if (!child.second.EqualValuesAreIdentical()) {
+				return false;
+			}
+		}
+		return true;
+	case LogicalTypeId::LIST:
+		return ListType::GetChildType(*this).EqualValuesAreIdentical();
+	case LogicalTypeId::ARRAY:
+		return ArrayType::GetChildType(*this).EqualValuesAreIdentical();
+	default:
+		return false;
+	}
+}
+
+bool LogicalType::HasPhysicalType() const {
+	return !TypeVisitor::Contains(*this, [](const LogicalType &type) {
+		switch (type.InternalType()) {
+		case PhysicalType::INVALID:
+			return true;
+		case PhysicalType::LIST:
+		case PhysicalType::STRUCT:
+		case PhysicalType::ARRAY:
+			if (!type.HasParameters()) {
+				return true;
+			}
+			// the visitor does not look at the child types of a VARIANT, which are those of its storage layout
+			return type.id() == LogicalTypeId::VARIANT &&
+			       StructType::GetChildTypes(type) != StructType::GetChildTypes(LogicalType::VARIANT());
+		default:
+			return false;
+		}
+	});
+}
+
 bool LogicalType::SupportsRegularUpdate() const {
 	switch (id()) {
 	case LogicalTypeId::LIST:
@@ -1660,17 +1725,18 @@ static constexpr idx_t DecimalTypeInfoIndex(idx_t width, idx_t scale) {
 }
 
 LogicalType LogicalType::DECIMAL(uint32_t width, uint32_t scale) {
+	static constexpr uint32_t MAX_CACHED_WIDTH = 64;
 	// width 0 and scale > width stay constructible and are reported by IsComplete
 	D_ASSERT(width >= scale);
-	// the shared infos cover the fixed-size tiers: wide decimals have too many widths to share, and are rare
-	if (!Decimal::IsValidWidthScale(width, scale) || Decimal::IsWide(width)) {
+	// Include common widened intermediates, while bounding the number of immortal infos.
+	if (!Decimal::IsValidWidthScale(width, scale) || width > MAX_CACHED_WIDTH) {
 		return LogicalType(LogicalTypeId::DECIMAL, make_uniq<DecimalTypeInfo>(width, scale));
 	}
-	static constexpr idx_t TYPE_COUNT = DecimalTypeInfoIndex(Decimal::MAX_WIDTH_INT128, Decimal::MAX_WIDTH_INT128) + 1;
+	static constexpr idx_t TYPE_COUNT = DecimalTypeInfoIndex(MAX_CACHED_WIDTH, MAX_CACHED_WIDTH) + 1;
 	static const auto decimal_types = []() {
 		// Finish allocation before immortalizing any info so failed initialization releases partial allocations.
 		array<unique_ptr<LogicalTypeInfo>, TYPE_COUNT> infos;
-		for (uint32_t width = 1; width <= Decimal::MAX_WIDTH_INT128; width++) {
+		for (uint32_t width = 1; width <= MAX_CACHED_WIDTH; width++) {
 			for (uint32_t scale = 0; scale <= width; scale++) {
 				infos[DecimalTypeInfoIndex(width, scale)] = make_uniq<DecimalTypeInfo>(width, scale);
 			}

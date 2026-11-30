@@ -62,7 +62,7 @@ private:
 	}
 	//! The default of a setting with a constant default
 	template <class OP, class SOURCE>
-	static typename OP::RETURN_TYPE GetDefault(const SOURCE &, long) {
+	static typename OP::RETURN_TYPE GetDefault(const SOURCE &, int64_t) {
 		return FromDefault<typename OP::RETURN_TYPE>(OP::DefaultValue);
 	}
 
@@ -870,6 +870,19 @@ struct ForceBitpackingModeSetting {
 	static constexpr SettingScopeTarget Scope = SettingScopeTarget::GLOBAL_ONLY;
 	static constexpr idx_t SettingIndex = NEXT_SETTING_INDEX();
 	static void OnSet(SettingCallbackInfo &info, Value &input);
+};
+
+struct DebugForceBloomFilterReplicationSetting {
+	using RETURN_TYPE = bool;
+	static constexpr const char *Name = "debug_force_bloom_filter_replication";
+	static constexpr const char *Description =
+	    "Force join Bloom filter copies regardless of machine size or allocation locality.";
+	static constexpr const char *InputType = "BOOLEAN";
+	static constexpr bool IsDebug = true;
+	static constexpr bool IsDeprecated = false;
+	static constexpr const char *DefaultValue = "false";
+	static constexpr SettingScopeTarget Scope = SettingScopeTarget::LOCAL_DEFAULT;
+	static constexpr idx_t SettingIndex = NEXT_SETTING_INDEX();
 };
 
 struct DebugForceCheckpointSetting {
@@ -1806,9 +1819,9 @@ struct ExternalFileCacheRequestSizingSetting {
 	using RETURN_TYPE = ExternalFileCacheRequestSizing;
 	static constexpr const char *Name = "external_file_cache_request_sizing";
 	static constexpr const char *Description =
-	    "How reads of cached files are sized: AUTO lets each reader choose, GRID reads the aligned blocks of the cache "
-	    "block size around each read, EXACT reads exactly the requested bytes. Reads of files that are not cached are "
-	    "always exact.";
+	    "How external file reads are sized: AUTO lets each reader choose, GRID aligns cached reads to cache block "
+	    "boundaries, and EXACT uses reader-sized ranges. When the external file cache is disabled, EXACT also skips "
+	    "splitting reads at the cache block size.";
 	static constexpr const char *InputType = "VARCHAR";
 	static constexpr bool IsDebug = false;
 	static constexpr bool IsDeprecated = false;

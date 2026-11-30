@@ -15,6 +15,7 @@
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/planner/expression/bound_unnest_expression.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/operator/logical_column_data_get.hpp"
@@ -25,6 +26,7 @@
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_recursive_cte.hpp"
 #include "duckdb/planner/operator/logical_set_operation.hpp"
+#include "duckdb/planner/operator/logical_unnest.hpp"
 #include "duckdb/planner/operator/logical_secure_view.hpp"
 #include "duckdb/planner/operator/logical_cte.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
@@ -492,6 +494,83 @@ void RemoveUnusedColumns::VisitSecureView(LogicalSecureView &view) {
 	view.output_expressions = std::move(new_expressions);
 }
 
+//! Whether the function builds a list with exactly one entry per argument, and never returns NULL
+static bool IsListValue(const BoundScalarFunction &function) {
+	if (function.GetCatalogName() != SYSTEM_CATALOG) {
+		return false;
+	}
+	auto &name = function.GetName();
+	return name == "list_value" || name == "list_pack";
+}
+
+//! Returns the number of entries of the list an UNNEST expression expands if that number is the same for every input
+//! row, or an invalid index if it is not known. A NULL list expands to zero entries.
+static optional_idx GetConstantUnnestLength(const Expression &unnest_expr) {
+	if (unnest_expr.GetExpressionClass() != ExpressionClass::BOUND_UNNEST) {
+		return optional_idx();
+	}
+	auto &list = *unnest_expr.Cast<BoundUnnestExpression>().Child();
+	if (list.GetReturnType().id() != LogicalTypeId::LIST) {
+		return optional_idx();
+	}
+	if (list.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
+		auto &value = list.Cast<BoundConstantExpression>().GetValue();
+		return value.IsNull() ? 0 : ListValue::GetChildren(value).size();
+	}
+	if (list.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION) {
+		// list_value never returns NULL and has one entry per argument
+		auto &function = list.Cast<BoundFunctionExpression>();
+		if (IsListValue(function.Function())) {
+			return function.GetChildren().size();
+		}
+	}
+	return optional_idx();
+}
+
+void RemoveUnusedColumns::MarkRequiredUnnestExpressions(LogicalUnnest &unnest) {
+	// An UNNEST emits as many rows per input row as its longest list has entries, shorter lists are padded with NULL.
+	// An expression that is not referenced can therefore only be removed if a remaining expression is known to
+	// expand to at least as many rows for every input row. We only know this for lists with a constant length.
+	// Expressions that have to stay are marked as referenced.
+	auto mark_required = [&](idx_t expr_idx) {
+		column_references.emplace(ColumnBinding(unnest.unnest_index, ProjectionIndex(expr_idx)), ReferencedColumn());
+	};
+	bool has_required = false;
+	idx_t required_length = 0;
+	// the longest expression that is a candidate for removal
+	optional_idx longest_candidate;
+	idx_t longest_candidate_length = 0;
+	for (idx_t i = 0; i < unnest.expressions.size(); i++) {
+		auto &expr = *unnest.expressions[i];
+		auto length = GetConstantUnnestLength(expr);
+		bool referenced =
+		    column_references.find(ColumnBinding(unnest.unnest_index, ProjectionIndex(i))) != column_references.end();
+		if (!referenced && length.IsValid() && !expr.IsVolatile()) {
+			if (!longest_candidate.IsValid() || length.GetIndex() > longest_candidate_length) {
+				longest_candidate = i;
+				longest_candidate_length = length.GetIndex();
+			}
+			continue;
+		}
+		// referenced, of unknown length, or volatile: this expression stays
+		if (!referenced) {
+			mark_required(i);
+		}
+		has_required = true;
+		if (length.IsValid()) {
+			required_length = MaxValue<idx_t>(required_length, length.GetIndex());
+		}
+	}
+	if (!longest_candidate.IsValid()) {
+		return;
+	}
+	// The longest candidate stays if the expressions that stay are not known to be at least as long.
+	// It also stays if it would otherwise leave the UNNEST without any expression.
+	if (!has_required || longest_candidate_length > required_length) {
+		mark_required(longest_candidate.GetIndex());
+	}
+}
+
 static bool IsDuplicateCondition(const vector<JoinCondition> &conditions, const JoinCondition &cond) {
 	// two equal volatile conditions are two evaluations, so neither is a duplicate of the other
 	if (cond.IsComparison() ? (cond.GetLHS().IsVolatile() || cond.GetRHS().IsVolatile())
@@ -516,6 +595,7 @@ static bool IsDuplicateCondition(const vector<JoinCondition> &conditions, const 
 void RemoveUnusedColumns::VisitOperator(unique_ptr<LogicalOperator> &op_ref) {
 	const bool analyze = mode == RemoveUnusedColumnsMode::ANALYZE;
 	auto &op = *op_ref;
+	vector<pair<ColumnBinding, idx_t>> join_key_replacements;
 	switch (op.type) {
 	case LogicalOperatorType::LOGICAL_WINDOW: {
 		auto &window = op.Cast<LogicalWindow>();
@@ -554,6 +634,27 @@ void RemoveUnusedColumns::VisitOperator(unique_ptr<LogicalOperator> &op_ref) {
 		VisitOperatorExpressions(window);
 		VisitPrunableChildren(window);
 		return;
+	}
+	case LogicalOperatorType::LOGICAL_UNNEST: {
+		auto &unnest = op.Cast<LogicalUnnest>();
+		if (everything_referenced) {
+			break;
+		}
+		MarkRequiredUnnestExpressions(unnest);
+		if (analyze) {
+			// The UNNEST also passes through child columns, so retain the existing references.
+			for (idx_t i = 0; i < unnest.expressions.size(); i++) {
+				auto binding = ColumnBinding(unnest.unnest_index, ProjectionIndex(i));
+				if (column_references.find(binding) != column_references.end()) {
+					VisitExpression(&unnest.expressions[i]);
+				}
+			}
+			VisitOperator(unnest.children[0]);
+			return;
+		}
+		ClearUnusedExpressions(unnest.expressions, unnest.unnest_index);
+		ApplySecureViewReplacements();
+		break;
 	}
 	case LogicalOperatorType::LOGICAL_SECURE_VIEW: {
 		auto &view = op.Cast<LogicalSecureView>();
@@ -618,7 +719,8 @@ void RemoveUnusedColumns::VisitOperator(unique_ptr<LogicalOperator> &op_ref) {
 		// we can replace any references to the RHS (Y) to references to the LHS (X)
 		// this reduces the amount of columns we need to extract from the join hash table
 		// (except in the case of floating point numbers which have +0 and -0, equal but different).
-		for (auto &cond : comp_join.conditions) {
+		for (idx_t condition_idx = 0; condition_idx < comp_join.conditions.size(); condition_idx++) {
+			auto &cond = comp_join.conditions[condition_idx];
 			if (!cond.IsComparison() || cond.GetComparisonType() != ExpressionType::COMPARE_EQUAL) {
 				continue;
 			}
@@ -648,6 +750,15 @@ void RemoveUnusedColumns::VisitOperator(unique_ptr<LogicalOperator> &op_ref) {
 				auto &colref_slot = entry.get();
 				colref_slot = colref_slot->Cast<BoundColumnRefExpression>().WithBinding(lhs_binding);
 				AddBinding(colref_slot);
+			}
+			join_key_replacements.emplace_back(rhs_col.Binding(), condition_idx);
+			if (!comp_join.left_projection_map.empty()) {
+				auto index =
+				    ColumnBindingLayout(comp_join.children[0]->GetColumnBindings()).GetProjectionIndex(lhs_binding);
+				auto &projection_map = comp_join.left_projection_map;
+				if (std::find(projection_map.begin(), projection_map.end(), index) == projection_map.end()) {
+					projection_map.push_back(index);
+				}
 			}
 			column_references.erase(rhs_col.Binding());
 		}
@@ -1009,6 +1120,13 @@ void RemoveUnusedColumns::VisitOperator(unique_ptr<LogicalOperator> &op_ref) {
 	}
 	LogicalOperatorVisitor::VisitOperatorExpressions(op);
 	VisitPrunableChildren(op);
+
+	// Join conditions track child rewrites, including further key substitution and column renumbering.
+	for (auto &replacement : join_key_replacements) {
+		auto &join = op.Cast<LogicalComparisonJoin>();
+		auto &lhs = join.conditions[replacement.second].GetLHS().Cast<BoundColumnRefExpression>();
+		root.projection_map_replacements[replacement.first] = {lhs.Binding()};
+	}
 
 	if (!analyze &&
 	    (op.type == LogicalOperatorType::LOGICAL_ASOF_JOIN || op.type == LogicalOperatorType::LOGICAL_DELIM_JOIN ||
