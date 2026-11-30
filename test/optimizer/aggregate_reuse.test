@@ -78,7 +78,7 @@ GROUP BY o.k
 # A sampled scan cannot reuse a payload aggregated from the complete table.
 query II
 EXPLAIN SELECT o.k, sum(f.v)
-FROM reuse_owner o JOIN (SELECT k, v FROM reuse_fact USING SAMPLE 50 PERCENT (bernoulli, 42)) f USING (k)
+FROM reuse_owner o JOIN (SELECT k, v FROM reuse_fact USING SAMPLE 50 PERCENT (system, 42)) f USING (k)
 WHERE o.k IN (SELECT k FROM reuse_fact GROUP BY k HAVING sum(v) > 25)
 GROUP BY o.k
 ----
