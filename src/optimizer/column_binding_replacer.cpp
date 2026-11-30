@@ -4,6 +4,7 @@
 #include "duckdb/planner/expression/bound_subquery_expression.hpp"
 #include "duckdb/planner/operator/logical_cte.hpp"
 #include "duckdb/planner/operator/logical_dependent_join.hpp"
+#include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_secure_view.hpp"
 #include "duckdb/planner/column_binding_map.hpp"
 
@@ -376,6 +377,67 @@ void ColumnBindingRewrite::ApplyToOperatorBindings(LogicalOperator &op, const Bi
 	}
 	CorrelatedColumnBindingReplacer replacer(replacements);
 	replacer.VisitOperatorBindings(op);
+}
+
+void ColumnBindingRewrite::ReplaceOutputBindings(unique_ptr<LogicalOperator> &op,
+                                                 const vector<ColumnBinding> &old_bindings,
+                                                 BindingReplacementGraph &replacements) {
+	auto new_bindings = op->GetColumnBindings();
+	if (old_bindings.size() != new_bindings.size()) {
+		throw InternalException("Binding replacement must preserve output arity");
+	}
+	column_binding_map_t<ProjectionIndex> first_occurrence;
+	vector<ProjectionIndex> selection;
+	bool needs_selection = false;
+	for (idx_t index = 0; index < old_bindings.size(); index++) {
+		auto entry = first_occurrence.emplace(old_bindings[index], ProjectionIndex(index));
+		selection.push_back(entry.first->second);
+		if (entry.second) {
+			replacements.Add(old_bindings[index], new_bindings[index]);
+		} else {
+			needs_selection |= new_bindings[index] != new_bindings[entry.first->second];
+		}
+	}
+	if (needs_selection) {
+		auto filter = make_uniq<LogicalFilter>();
+		filter->projection_map = std::move(selection);
+		filter->children.push_back(std::move(op));
+		filter->ResolveOperatorTypesFromChildren();
+		op = std::move(filter);
+	}
+}
+
+void LayoutPreservingRewriter::RewritePlan(unique_ptr<LogicalOperator> &op) {
+	struct Frame {
+		explicit Frame(unique_ptr<LogicalOperator> &op_p) : op(op_p) {
+		}
+
+		reference<unique_ptr<LogicalOperator>> op;
+		idx_t child_index = 0;
+	};
+	if (!EnterOperator(*op)) {
+		return;
+	}
+	vector<Frame> pending;
+	BindingReplacementGraph replacements;
+	pending.emplace_back(op);
+	while (!pending.empty()) {
+		auto &frame = pending.back();
+		auto &current = frame.op.get();
+		if (frame.child_index < current->children.size()) {
+			auto child_index = frame.child_index++;
+			EnterChild(*current, child_index);
+			auto &child = current->children[child_index];
+			if (EnterOperator(*child)) {
+				pending.emplace_back(child);
+			}
+			continue;
+		}
+		ColumnBindingRewrite::ApplyToOperatorBindings(*current, replacements);
+		current->ResolveOperatorTypesFromChildren();
+		RewriteOperator(current, replacements);
+		pending.pop_back();
+	}
 }
 
 static bool TryResolveToOutput(ColumnBinding binding, const column_binding_set_t &new_bindings,

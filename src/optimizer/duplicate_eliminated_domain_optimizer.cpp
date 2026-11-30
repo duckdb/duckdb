@@ -85,7 +85,7 @@ static void ResolveDomainTypes(LogicalOperator &op) {
 void DuplicateEliminatedDomainOptimizer::Optimize(unique_ptr<LogicalOperator> &op) {
 	// Implicit bitstring bounds depend on statistics, including those propagated through CTE references.
 	if (!HasImplicitBitstringAggregate(*op)) {
-		VisitOperator(op);
+		RewritePlan(op);
 	}
 }
 
@@ -1720,32 +1720,6 @@ static bool FindOuterDomainJoin(LogicalOperator &op, const vector<reference<Logi
 	return true;
 }
 
-//! Preserve both positions and repeated binding identities at the replacement boundary.
-static void ReplaceDomainBindings(unique_ptr<LogicalOperator> &op, const vector<ColumnBinding> &old_bindings,
-                                  BindingReplacementGraph &replacements) {
-	auto new_bindings = op->GetColumnBindings();
-	D_ASSERT(old_bindings.size() == new_bindings.size());
-	column_binding_map_t<ProjectionIndex> first_occurrence;
-	vector<ProjectionIndex> selection;
-	bool duplicates = false;
-	for (idx_t index = 0; index < old_bindings.size(); index++) {
-		auto entry = first_occurrence.emplace(old_bindings[index], ProjectionIndex(index));
-		selection.push_back(entry.first->second);
-		if (!entry.second) {
-			duplicates = true;
-		} else {
-			replacements.Add(old_bindings[index], new_bindings[index]);
-		}
-	}
-	if (duplicates) {
-		auto filter = make_uniq<LogicalFilter>();
-		filter->projection_map = std::move(selection);
-		filter->children.push_back(std::move(op));
-		filter->ResolveOperatorTypesFromChildren();
-		op = std::move(filter);
-	}
-}
-
 static BindingReplacementGraph MaterializeRuntimeDomain(Optimizer &optimizer, unique_ptr<LogicalOperator> &op,
                                                         idx_t demand_side, const LogicalCTERef &domain) {
 	BindingReplacementGraph replacements;
@@ -1754,7 +1728,7 @@ static BindingReplacementGraph MaterializeRuntimeDomain(Optimizer &optimizer, un
 	reference = make_uniq<LogicalCTERef>(optimizer.binder.GenerateTableIndex(), domain.cte_index, domain.chunk_types,
 	                                     domain.bound_columns);
 	reference->ResolveOperatorTypesFromChildren();
-	ReplaceDomainBindings(reference, definition->GetColumnBindings(), replacements);
+	ColumnBindingRewrite::ReplaceOutputBindings(reference, definition->GetColumnBindings(), replacements);
 	ColumnBindingRewrite::ApplyToOperatorBindings(*op, replacements);
 	op =
 	    make_uniq<LogicalMaterializedCTE>("domain_source", domain.cte_index, domain.chunk_types.size(),
@@ -1765,7 +1739,8 @@ static BindingReplacementGraph MaterializeRuntimeDomain(Optimizer &optimizer, un
 
 bool DuplicateEliminatedDomainOptimizer::TryOptimizeRuntimeDomain(unique_ptr<LogicalOperator> &op,
                                                                   LogicalAggregate &aggregate, idx_t aggregate_side,
-                                                                  idx_t demand_index, ExpressionType comparison) {
+                                                                  idx_t demand_index, ExpressionType comparison,
+                                                                  BindingReplacementGraph &replacements) {
 	auto &join = op->Cast<LogicalComparisonJoin>();
 	auto &demand = *join.children[1 - aggregate_side];
 	if (!ReferencesVisibleOwners(demand, cte_scopes) || !ReferencesVisibleOwners(aggregate, cte_scopes)) {
@@ -1931,7 +1906,8 @@ static bool RecoveryIsProfitable(LogicalComparisonJoin &join, const OuterDomainJ
 }
 
 //! Replace the recovery domain by the outer rows when the saved join pays for additional evaluation.
-bool DuplicateEliminatedDomainOptimizer::TryPullUpOuterDomainJoin(unique_ptr<LogicalOperator> &op) {
+bool DuplicateEliminatedDomainOptimizer::TryPullUpOuterDomainJoin(unique_ptr<LogicalOperator> &op,
+                                                                  BindingReplacementGraph &replacements) {
 	OuterDomainJoin matched;
 	if (!FindOuterDomainJoin(*op, cte_scopes, matched)) {
 		return false;
@@ -2045,12 +2021,13 @@ bool DuplicateEliminatedDomainOptimizer::TryPullUpOuterDomainJoin(unique_ptr<Log
 	}
 	projection->ResolveOperatorTypesFromChildren();
 	op = std::move(projection);
-	ReplaceDomainBindings(op, old_bindings, replacements);
+	ColumnBindingRewrite::ReplaceOutputBindings(op, old_bindings, replacements);
 	return true;
 }
 
 bool DuplicateEliminatedDomainOptimizer::TryOptimizeDomain(unique_ptr<LogicalOperator> &op, idx_t aggregate_side,
-                                                           idx_t condition_index) {
+                                                           idx_t condition_index,
+                                                           BindingReplacementGraph &replacements) {
 	auto &join = op->Cast<LogicalComparisonJoin>();
 	auto &condition = join.conditions[condition_index];
 	auto &aggregate_key = aggregate_side == 0 ? condition.GetLHS() : condition.GetRHS();
@@ -2068,7 +2045,7 @@ bool DuplicateEliminatedDomainOptimizer::TryOptimizeDomain(unique_ptr<LogicalOpe
 	vector<vector<unique_ptr<Expression>>> rows;
 	if (!CopyFixedKeys(*join.children[1 - aggregate_side], demand_index.GetIndex(), demand_key.GetReturnType(), rows)) {
 		return TryOptimizeRuntimeDomain(op, *aggregate, aggregate_side, demand_index.GetIndex(),
-		                                condition.GetComparisonType());
+		                                condition.GetComparisonType(), replacements);
 	}
 	auto key_index = optimizer.binder.GenerateTableIndex();
 	auto fixed =
@@ -2101,49 +2078,26 @@ bool DuplicateEliminatedDomainOptimizer::TryOptimizeDomain(unique_ptr<LogicalOpe
 	return true;
 }
 
-struct DomainTraversalFrame {
-	explicit DomainTraversalFrame(unique_ptr<LogicalOperator> &op_p) : op(op_p) {
+bool DuplicateEliminatedDomainOptimizer::EnterOperator(LogicalOperator &op) {
+	if (op.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE) {
+		ResolveDomainTypes(op);
+		return false;
 	}
+	return true;
+}
 
-	reference<unique_ptr<LogicalOperator>> op;
-	idx_t child_index = 0;
-};
-
-void DuplicateEliminatedDomainOptimizer::VisitOperator(unique_ptr<LogicalOperator> &op) {
-	vector<DomainTraversalFrame> pending;
-	BindingReplacementGraph bindings;
-	pending.emplace_back(op);
-	while (!pending.empty()) {
-		auto &frame = pending.back();
-		auto &current = frame.op.get();
-		if (current->type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE) {
-			ResolveDomainTypes(*current);
-			pending.pop_back();
-			continue;
-		}
-		if (frame.child_index < current->children.size()) {
-			auto child_index = frame.child_index++;
-			if (current->type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE && child_index == 1) {
-				cte_scopes.push_back(current->Cast<LogicalMaterializedCTE>());
-			}
-			pending.emplace_back(current->children[child_index]);
-			continue;
-		}
-		if (current->type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
-			cte_scopes.pop_back();
-		}
-		// Rewrite only original ancestors; generated subtrees keep their internal identities.
-		ColumnBindingRewrite::ApplyToOperatorBindings(*current, bindings);
-		current->ResolveOperatorTypesFromChildren();
-		replacements = BindingReplacementGraph();
-		OptimizeOperator(current);
-		bindings.Merge(replacements);
-		pending.pop_back();
+void DuplicateEliminatedDomainOptimizer::EnterChild(LogicalOperator &op, idx_t child_index) {
+	if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE && child_index == 1) {
+		cte_scopes.push_back(op.Cast<LogicalMaterializedCTE>());
 	}
 }
 
-void DuplicateEliminatedDomainOptimizer::OptimizeOperator(unique_ptr<LogicalOperator> &op) {
-	if (op->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN && !TryPullUpOuterDomainJoin(op)) {
+void DuplicateEliminatedDomainOptimizer::RewriteOperator(unique_ptr<LogicalOperator> &op,
+                                                         BindingReplacementGraph &replacements) {
+	if (op->type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
+		cte_scopes.pop_back();
+	}
+	if (op->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN && !TryPullUpOuterDomainJoin(op, replacements)) {
 		auto &join = op->Cast<LogicalComparisonJoin>();
 		bool safe_conditions = true;
 		LogicalOperatorVisitor::EnumerateExpressions(join, [&](const unique_ptr<Expression> *expression) {
@@ -2156,10 +2110,11 @@ void DuplicateEliminatedDomainOptimizer::OptimizeOperator(unique_ptr<LogicalOper
 				    (condition.GetComparisonType() == ExpressionType::COMPARE_EQUAL ||
 				     condition.GetComparisonType() == ExpressionType::COMPARE_NOT_DISTINCT_FROM)) {
 					auto join_type = join.join_type;
-					auto rewritten = join_type == JoinType::INNER && TryOptimizeDomain(op, 0, condition_index);
+					auto rewritten =
+					    join_type == JoinType::INNER && TryOptimizeDomain(op, 0, condition_index, replacements);
 					if (!rewritten && (join_type == JoinType::INNER || join_type == JoinType::LEFT ||
 					                   join_type == JoinType::SINGLE)) {
-						rewritten = TryOptimizeDomain(op, 1, condition_index);
+						rewritten = TryOptimizeDomain(op, 1, condition_index, replacements);
 					}
 					if (rewritten) {
 						break;
