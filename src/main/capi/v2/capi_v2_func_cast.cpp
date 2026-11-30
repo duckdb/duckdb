@@ -140,6 +140,8 @@ static auto CV2CastBind(BindCastInput &input, const LogicalType &source, const L
 	BoundCastInfo cast_info(CV2CastExec, make_uniq<CV2CastBoundData>(std::move(call), std::move(try_call)),
 	                        CV2CastInitLocalState);
 	cast_info.SetStability(stability);
+	// the callbacks of the functions can report an error for any types
+	cast_info.SetFallible();
 	return cast_info;
 }
 

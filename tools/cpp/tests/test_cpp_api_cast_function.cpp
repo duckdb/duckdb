@@ -604,3 +604,43 @@ TEST_CASE("Stable C++API: cast bind callback errors surface at bind time", "[cpp
 	conn.Execute("PREPARE p AS " + sql).Drain();
 	REQUIRE(CollectCastStrings(conn.Execute("EXECUTE p")) == std::vector<std::string> {"5 degrees celsius"});
 }
+
+TEST_CASE("Stable C++API: a cast whose init callback fails reports an ordinary error", "[cpp_api]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	auto &factory = conn.GetFactory();
+	const auto integer = factory.ParseType("INTEGER");
+	const auto varchar = factory.ParseType("VARCHAR");
+
+	// the built-in cast between these types cannot fail; the registered one can, whatever its types
+	auto pair = MakeCastPair(conn, "probe_cast", integer, varchar, NoopCast, NoopCast);
+	ForBoth(pair, [](ScalarFunction &function) {
+		function.SetInitCallback([](ScalarFunction::InitInput &) { throw InvalidInputException("init failed"); });
+	});
+	RegisterPair(conn, pair);
+	conn.Execute("CREATE TABLE input(value INTEGER)").Drain();
+	conn.Execute("INSERT INTO input VALUES (1), (2)").Drain();
+	REQUIRE_THROWS_AS(conn.Execute("SELECT CAST(value AS VARCHAR) FROM input").Drain(), InvalidInputException);
+	// the database is still usable
+	REQUIRE(CollectMaybeInts(conn.Execute("SELECT count(*)::INTEGER FROM input")) ==
+	        std::vector<std::optional<int32_t>> {2});
+}
+
+TEST_CASE("Stable C++API: a refused cast registration keeps the user data", "[cpp_api]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	auto &factory = conn.GetFactory();
+	auto temperature = RegisterTemperature(conn);
+	const auto varchar = factory.ParseType("VARCHAR");
+	const auto integer = factory.ParseType("INTEGER");
+
+	auto pair = MakeCastPair(conn, "text_to_temperature", varchar, temperature, TextToTemp, TryTextToTemp);
+	ForBoth(pair, [](ScalarFunction &function) { function.SetUserData<CastTag>(CastTag {"secret"}); });
+	auto mismatch = MakeCast(conn, "mismatch", integer, varchar, NoopCast);
+	REQUIRE_THROWS(conn.RegisterCast(pair.cast, mismatch));
+	// one object cannot be both functions
+	REQUIRE_THROWS(conn.RegisterCast(pair.cast, pair.cast));
+	conn.RegisterCast(pair.cast, pair.try_cast);
+	REQUIRE(CollectMaybeInts(conn.Execute("SELECT CAST('12 degrees celsius' AS TEMPERATURE_CELSIUS)::INTEGER")) ==
+	        std::vector<std::optional<int32_t>> {12});
+}

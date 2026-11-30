@@ -156,6 +156,13 @@ public:
 	void SetStability(FunctionStability stability_p) {
 		stability = stability_p;
 	}
+	//! Whether the cast can throw whatever its types are, e.g. because an extension implements it
+	bool IsFallible() const {
+		return fallible;
+	}
+	void SetFallible() {
+		fallible = true;
+	}
 	bool HasInitLocalState() const {
 		return init_local_state;
 	}
@@ -200,6 +207,7 @@ private:
 	unique_ptr<BoundCastData> cast_data;
 	cast_statistics_t statistics = nullptr;
 	FunctionStability stability = FunctionStability::CONSISTENT;
+	bool fallible = false;
 };
 
 struct BindCastInput {

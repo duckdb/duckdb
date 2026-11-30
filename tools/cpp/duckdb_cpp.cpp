@@ -1337,18 +1337,38 @@ auto Extension::Register(CopyFunction &copy_function) -> void {
 
 auto Connection::RegisterCast(ScalarFunction &cast_function, ScalarFunction &try_cast_function,
                               int64_t implicit_cast_cost) -> void {
+	if (&cast_function == &try_cast_function) {
+		throw InvalidInputException("The cast function and the try function of a cast must be different objects");
+	}
 	cast_function.PrepareRegistration();
 	try_cast_function.PrepareRegistration();
-	CheckedAPICall(duckdb_v2_connection_register_cast, handle(), cast_function.handle(), try_cast_function.handle(),
-	               implicit_cast_cost);
+	try {
+		CheckedAPICall(duckdb_v2_connection_register_cast, handle(), cast_function.handle(), try_cast_function.handle(),
+		               implicit_cast_cost);
+	} catch (...) {
+		// a refused registration leaves the functions as they were, user data included
+		cast_function.RestoreUserData();
+		try_cast_function.RestoreUserData();
+		throw;
+	}
 }
 
 auto Extension::RegisterCast(ScalarFunction &cast_function, ScalarFunction &try_cast_function,
                              int64_t implicit_cast_cost) -> void {
+	if (&cast_function == &try_cast_function) {
+		throw InvalidInputException("The cast function and the try function of a cast must be different objects");
+	}
 	cast_function.PrepareRegistration();
 	try_cast_function.PrepareRegistration();
-	CheckedAPICall(duckdb_v2_extension_register_cast, handle(), cast_function.handle(), try_cast_function.handle(),
-	               implicit_cast_cost);
+	try {
+		CheckedAPICall(duckdb_v2_extension_register_cast, handle(), cast_function.handle(), try_cast_function.handle(),
+		               implicit_cast_cost);
+	} catch (...) {
+		// a refused registration leaves the functions as they were, user data included
+		cast_function.RestoreUserData();
+		try_cast_function.RestoreUserData();
+		throw;
+	}
 }
 
 auto Connection::Register(PragmaFunction &pragma_function) -> void {
@@ -3598,7 +3618,13 @@ auto ScalarFunction::PrepareRegistration() -> void {
 	                         detail::TypedEquals<ScalarFunctionInfo>};
 	CheckedAPICall(duckdb_v2_scalar_function_set_user_data, handle(), &opaque);
 	// The function owns the table now.
-	info.release(); // NOLINT(bugprone-unused-return-value)
+	prepared_info = info.release();
+}
+
+auto ScalarFunction::RestoreUserData() -> void {
+	if (prepared_info) {
+		user_data = std::move(static_cast<ScalarFunctionInfo *>(prepared_info)->user_data);
+	}
 }
 
 void *ScalarFunction::ResolveTypesInput::GetUserDataInternal() const {

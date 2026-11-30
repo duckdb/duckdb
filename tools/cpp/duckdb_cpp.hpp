@@ -3862,6 +3862,8 @@ private:
 	explicit ScalarFunction(void *impl);
 	//! Moves what the callbacks need into the C handle, right before it is registered.
 	auto PrepareRegistration() -> void;
+	//! Takes the user data back from the C handle after a refused registration, which leaves the handle as it was.
+	auto RestoreUserData() -> void;
 
 	auto SetUserDataInternal(void *data, void (*destructor)(void *)) -> void;
 
@@ -3871,6 +3873,8 @@ private:
 	ExecCallback exec_callback = nullptr;
 	StatsCallback stats_callback = nullptr;
 	detail::UserData user_data;
+	//! The callback table the last registration attempt handed the C handle, which owns it
+	void *prepared_info = nullptr;
 
 public:
 	/// What the resolve types callback works with. The argument types are the types the caller passed, before they
