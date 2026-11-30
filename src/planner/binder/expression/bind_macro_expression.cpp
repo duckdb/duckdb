@@ -105,31 +105,37 @@ void ExpressionBinder::ReplaceMacroParameters(unique_ptr<ParsedExpression> &expr
 }
 
 // Find aggregate expression children
-void ExpressionBinder::FindAggregateExprs(unique_ptr<ParsedExpression> &expr,
-                                          vector<reference<unique_ptr<ParsedExpression>>> &exprs) {
-	if (expr->GetExpressionType() == ExpressionType::FUNCTION) {
-		auto &fn_expr = expr->Cast<FunctionExpression>();
+void ExpressionBinder::FindAggregateExprs(ParsedExpression &expr, vector<reference<FunctionExpression>> &exprs) {
+	if (expr.GetExpressionType() == ExpressionType::FUNCTION) {
+		auto &fn_expr = expr.Cast<FunctionExpression>();
 
 		// Look up the function in the catalog, check to see if it is actually an aggregate function
 		EntryLookupInfo fn_entry(CatalogType::AGGREGATE_FUNCTION_ENTRY, fn_expr.GetQualifiedName());
 		auto entry = GetCatalogEntry(fn_entry, OnEntryNotFound::RETURN_NULL);
 
 		if (entry && entry->type == CatalogType::AGGREGATE_FUNCTION_ENTRY) {
-			exprs.push_back(expr);
+			exprs.push_back(fn_expr);
 			return;
 		}
 	}
 
-	ParsedExpressionIterator::EnumerateChildren(
-	    *expr, [&](unique_ptr<ParsedExpression> &child_expr) { FindAggregateExprs(child_expr, exprs); });
+	ParsedExpressionIterator::EnumerateChildren(expr,
+	                                            [&](ParsedExpression &child) { FindAggregateExprs(child, exprs); });
 }
 
-static void ApplyWindowToMacroAggregate(unique_ptr<ParsedExpression> &expr,
-                                        unique_ptr<ParsedExpression> &agg_expr_ref) {
-	auto &agg_fn_expr = agg_expr_ref->Cast<FunctionExpression>();
+static bool ApplyWindowToMacroAggregate(unique_ptr<ParsedExpression> &expr, FunctionExpression &agg_fn_expr,
+                                        unique_ptr<ParsedExpression> &window) {
+	if (expr.get() != &agg_fn_expr) {
+		for (auto &child : expr->ChildrenMutable()) {
+			if (ApplyWindowToMacroAggregate(child, agg_fn_expr, window)) {
+				return true;
+			}
+		}
+		return false;
+	}
 
 	// Transfer the macro function attributes
-	auto &window_expr = expr->Cast<WindowExpression>();
+	auto &window_expr = window->Cast<WindowExpression>();
 	window_expr.SetQualifiedName(agg_fn_expr.GetQualifiedName());
 	window_expr.GetArgumentsMutable().clear();
 	for (auto &arg : agg_fn_expr.GetArgumentsMutable()) {
@@ -147,13 +153,14 @@ static void ApplyWindowToMacroAggregate(unique_ptr<ParsedExpression> &expr,
 		//	One FILTER from the MACRO
 		window_expr.FilterMutable() = std::move(agg_fn_expr.FilterMutable());
 	}
-	// An explicit argument ordering in the macro body takes precedence.
-	if (agg_fn_expr.OrderBy() && !agg_fn_expr.OrderBy()->orders.empty()) {
+	// Transfer argument ORDER BYs
+	if (agg_fn_expr.OrderBy()) {
 		window_expr.ArgOrdersMutable() = std::move(agg_fn_expr.OrderByMutable()->orders);
 	}
 
 	// Replace the aggregate expression with the new window expression
-	agg_expr_ref = std::move(expr);
+	expr = std::move(window);
+	return true;
 }
 
 MacroFunction &ExpressionBinder::UnfoldMacroExpression(FunctionExpression &function,
@@ -175,25 +182,23 @@ MacroFunction &ExpressionBinder::UnfoldMacroExpression(FunctionExpression &funct
 	macro_binding = new_macro_binding.get();
 
 	auto macro_body = macro_def.expression->Copy();
-	// Qualify the body in a binder that only knows the macro parameters.
-	auto dummy_binder = Binder::CreateBinder(context);
-	dummy_binder->macro_binding = new_macro_binding.get();
-	ExpressionBinder::QualifyColumnNames(*dummy_binder, macro_body);
-
-	// Count aggregates after resolving dot calls and before substituting the caller's arguments.
-	vector<reference<unique_ptr<ParsedExpression>>> aggregate_exprs;
+	// Select the aggregate from the original body. Qualification can move its owning slot.
+	vector<reference<FunctionExpression>> aggregate_exprs;
 	if (expr->GetExpressionClass() == ExpressionClass::WINDOW) {
-		FindAggregateExprs(macro_body, aggregate_exprs);
+		FindAggregateExprs(*macro_body, aggregate_exprs);
 		if (aggregate_exprs.size() != 1) {
 			throw BinderException("Window function macro bodies must contain exactly one aggregate function");
 		}
 	}
 
 	// Substitute before attaching the window so its clauses retain the caller's scope.
+	auto dummy_binder = Binder::CreateBinder(context);
+	dummy_binder->macro_binding = new_macro_binding.get();
+	ExpressionBinder::QualifyColumnNames(*dummy_binder, macro_body);
 	vector<identifier_set_t> lambda_params;
 	ReplaceMacroParameters(macro_body, lambda_params);
-	if (!aggregate_exprs.empty()) {
-		ApplyWindowToMacroAggregate(expr, aggregate_exprs[0]);
+	if (!aggregate_exprs.empty() && !ApplyWindowToMacroAggregate(macro_body, aggregate_exprs[0], expr)) {
+		throw InternalException("Window macro aggregate missing after parameter substitution");
 	}
 	expr = std::move(macro_body);
 	return macro_def;
