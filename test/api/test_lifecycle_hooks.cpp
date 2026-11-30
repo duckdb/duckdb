@@ -179,6 +179,8 @@ TEST_CASE("Standalone binding discards cancellation from an earlier query", "[ap
 		con.Interrupt();
 		auto statements = con.ExtractStatements("SELECT * FROM item_view");
 		REQUIRE_NOTHROW(con.context->BindStatement(std::move(statements[0])));
+		con.Interrupt();
+		REQUIRE_NOTHROW(con.GetTableNames("PRAGMA table_info('item_view')"));
 	}
 	REQUIRE_NO_FAIL(con.Query("SELECT * FROM item_view"));
 }

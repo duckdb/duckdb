@@ -719,7 +719,8 @@ unique_ptr<QueryResult> ClientContext::SubmitStatementInternal(ClientContextLock
 unique_ptr<SQLStatement> ClientContext::ExpandSingleStatementInternal(ClientContextLock &lock,
                                                                       unique_ptr<SQLStatement> statement,
                                                                       const char *refusal) {
-	auto expanded = PreprocessStatementInternal(lock, std::move(statement));
+	StatementPreprocessor preprocessor(*this);
+	auto expanded = preprocessor.PreprocessStatement(lock, std::move(statement));
 	if (expanded.statements.size() != 1) {
 		throw InvalidInputException(refusal);
 	}
@@ -729,7 +730,7 @@ unique_ptr<SQLStatement> ClientContext::ExpandSingleStatementInternal(ClientCont
 PreprocessedStatement ClientContext::PreprocessStatementInternal(ClientContextLock &lock,
                                                                  unique_ptr<SQLStatement> statement) {
 	StatementPreprocessor preprocessor(*this);
-	return preprocessor.PreprocessStatement(lock, std::move(statement));
+	return preprocessor.PreprocessStatement(lock, std::move(statement), true);
 }
 
 unique_ptr<QueryResult> ClientContext::RunStatementInternal(ClientContextLock &lock, unique_ptr<SQLStatement> statement,
