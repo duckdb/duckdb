@@ -112,10 +112,14 @@ void QueryGraphEdges::EnumerateNeighbors(JoinRelationSet &node,
 		reference<const QueryEdge> edge;
 		idx_t next_relation;
 	};
-	vector<NeighborTraversal> pending {{root, 0}};
-	while (!pending.empty()) {
-		auto &frame = pending.back();
+	vector<NeighborTraversal> pending;
+	NeighborTraversal frame {root, 0};
+	while (true) {
 		if (frame.next_relation == node.count) {
+			if (pending.empty()) {
+				break;
+			}
+			frame = pending.back();
 			pending.pop_back();
 			continue;
 		}
@@ -134,7 +138,8 @@ void QueryGraphEdges::EnumerateNeighbors(JoinRelationSet &node,
 			}
 		}
 		if (descend && !edge.children.empty()) {
-			pending.push_back({edge, index + 1});
+			pending.push_back(frame);
+			frame = {edge, index + 1};
 		}
 	}
 }
