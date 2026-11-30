@@ -51,6 +51,8 @@ public:
 	void Register(PlannerExtension extension);
 	void Register(OptimizerExtension extension);
 	void Register(shared_ptr<OperatorExtension> extension);
+	//! Registers a storage extension (ATTACH ... (TYPE name)). ExtensionLoader::RegisterStorageExtension sets its
+	//! registered_by before calling this, attributing it to that extension.
 	void Register(const string &name, shared_ptr<StorageExtension> extension);
 	void Register(shared_ptr<ExtensionCallback> extension);
 	void Register(const string &name, shared_ptr<ProfilerExtension> extension);
@@ -62,6 +64,8 @@ public:
 	ExtensionCallbackIteratorHelper<PlannerExtension> PlannerExtensions() const;
 	ExtensionCallbackIteratorHelper<shared_ptr<ExtensionCallback>> ExtensionCallbacks() const;
 	optional_ptr<StorageExtension> FindStorageExtension(const string &name) const;
+	//! Snapshot of the registered storage extensions (ATTACH ... (TYPE name)), keyed by name
+	case_insensitive_map_t<shared_ptr<StorageExtension>> StorageExtensions() const;
 	optional_ptr<GrammarExtension> FindGrammarExtension(const string &name) const;
 	case_insensitive_map_t<shared_ptr<GrammarExtension>> GrammarExtensions() const;
 	//! Monotonic version bumped on every grammar extension registration, so sessions can detect
