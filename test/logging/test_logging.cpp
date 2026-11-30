@@ -679,3 +679,130 @@ TEST_CASE("Add LogType with VARCHAR type", "[logging][.]") {
 
 	REQUIRE_NOTHROW(log_manager.RegisterLogType(make_uniq<CorrectLogType>()));
 }
+
+TEST_CASE("Test a level set through the C++ API stays when the log types change", "[logging]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &log_manager = db.instance->GetLogManager();
+
+	log_manager.SetLogLevel(LogLevel::LOG_ERROR);
+	LogSinkFilterUpdate filter_update;
+	filter_update.set_log_types = true;
+	filter_update.log_types = {"QueryLog"};
+	log_manager.EnableLogSink(*db.instance, "default", string(), case_insensitive_map_t<Value>(), filter_update);
+	REQUIRE(log_manager.GetConfig().level == LogLevel::LOG_ERROR);
+
+	// a reset level follows the log types again
+	log_manager.ResetLogLevel();
+	REQUIRE(log_manager.GetConfig().level == LogLevel::LOG_INFO);
+}
+
+// A memory sink as the 2.0.0 API allows it: it applies an option of its own, which the memory sink does not know
+class EndpointMemoryLogSink : public InMemoryLogSink {
+public:
+	explicit EndpointMemoryLogSink(DatabaseInstance &db) : InMemoryLogSink(db) {
+	}
+
+	string endpoint;
+	string normalize;
+
+protected:
+	void UpdateConfigInternal(DatabaseInstance &db, case_insensitive_map_t<Value> &config) override {
+		auto remaining = config;
+		for (auto option : {"endpoint", "normalize"}) {
+			auto entry = remaining.find(option);
+			if (entry != remaining.end()) {
+				(string(option) == "endpoint" ? endpoint : normalize) = entry->second.ToString();
+				remaining.erase(entry);
+			}
+		}
+		InMemoryLogSink::UpdateConfigInternal(db, remaining);
+	}
+};
+
+TEST_CASE("Test a subclass of a built-in log sink takes options of its own", "[logging]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+
+	auto sink = make_shared_ptr<EndpointMemoryLogSink>(*db.instance);
+	duckdb::shared_ptr<LogSink> sink_ptr = sink;
+	REQUIRE(db.instance->GetLogManager().RegisterLogSink("endpoint_memory", sink_ptr));
+	// its normalize option is not the one of the file sink, it has another type
+	REQUIRE_NO_FAIL(con.Query("CALL enable_log_sink('endpoint_memory', config := {endpoint: 'first', normalize: "
+	                          "'by host', buffer_size: 10})"));
+	REQUIRE(sink->endpoint == "first");
+	REQUIRE(sink->normalize == "by host");
+	REQUIRE(sink->GetConfig()["buffer_size"].GetValue<uint64_t>() == 10);
+	// the options of the memory sink are still verified, an option nobody takes is still refused
+	REQUIRE_FAIL(con.Query("CALL enable_log_sink('endpoint_memory', config := {buffer_size: -1})"));
+	REQUIRE_FAIL(con.Query("CALL enable_log_sink('endpoint_memory', config := {unknown: 1})"));
+	REQUIRE(sink->GetConfig()["buffer_size"].GetValue<uint64_t>() == 10);
+}
+
+TEST_CASE("Test a file sink refuses an unknown option before it changes", "[logging]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &log_manager = db.instance->GetLogManager();
+
+	auto path = TestCreatePath("unknown_option.csv");
+	REQUIRE_NO_FAIL(con.Query("CALL enable_logging(type := 'file', config := {path: '" + path + "'})"));
+	auto sink = log_manager.GetDefaultLogSink();
+	case_insensitive_map_t<Value> config {{"path", Value(TestCreatePath("other_path.csv"))}, {"unknown", Value(1)}};
+	REQUIRE_THROWS_WITH(sink->UpdateConfig(*db.instance, config), Catch::Matchers::Contains("unknown"));
+	REQUIRE(sink->GetConfig()["path"] == Value(path));
+}
+
+TEST_CASE("Test a replaced default log sink lets go of its files", "[logging]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &log_manager = db.instance->GetLogManager();
+
+	auto path = TestCreatePath("replaced_default.csv");
+	REQUIRE_NO_FAIL(con.Query("CALL enable_logging(type := 'file', config := {path: '" + path + "'})"));
+	REQUIRE_NO_FAIL(con.Query("SELECT write_log('by the default log sink')"));
+	// a caller keeps the sink that is replaced
+	auto replaced = log_manager.GetDefaultLogSink();
+	log_manager.SetDefaultLogSink(*db.instance, "memory");
+	REQUIRE_NO_FAIL(con.Query("CALL enable_log_sink('named', type := 'file', config := {path: '" + path + "'})"));
+	REQUIRE_NO_FAIL(con.Query("SELECT write_log('by the named sink')"));
+	REQUIRE_NO_FAIL(con.Query("CALL disable_log_sink('named')"));
+	auto result = con.Query("SELECT count(*) FROM read_csv('" + path +
+	                        "') WHERE message IN ('by the default log sink', 'by the named sink')");
+	REQUIRE(CHECK_COLUMN(result, 0, {2}));
+}
+
+#ifndef _WIN32
+TEST_CASE("Test a file sink compares the files it has open as they were opened", "[logging]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+
+	// alias -> a, then alias -> b while the sink writes to a
+	auto dir = TestCreatePath("retargeted_logs");
+	auto a = fs.JoinPath(dir, "a");
+	auto b = fs.JoinPath(dir, "b");
+	fs.CreateDirectoriesRecursive(a);
+	fs.CreateDirectoriesRecursive(b);
+	auto alias = fs.JoinPath(dir, "alias");
+	unlink(alias.c_str());
+	REQUIRE(symlink("a", alias.c_str()) == 0);
+	REQUIRE_NO_FAIL(con.Query("CALL enable_log_sink('audit', type := 'file', config := {path: '" + alias + "'})"));
+	REQUIRE_NO_FAIL(con.Query("SELECT write_log('to a')"));
+	unlink(alias.c_str());
+	REQUIRE(symlink("b", alias.c_str()) == 0);
+
+	// the sink still writes to a, which another sink cannot take
+	auto result =
+	    con.Query("CALL enable_log_sink('flat', type := 'file', config := {path: '" + a + "/duckdb_log_entries.csv'})");
+	REQUIRE(result->HasError());
+	REQUIRE(StringUtil::Contains(result->GetError(), "Log sink 'audit' already writes to"));
+
+	// b is another file, the sink moves to it
+	REQUIRE_NO_FAIL(con.Query("CALL enable_log_sink('audit', config := {path: '" + b + "'})"));
+	REQUIRE_NO_FAIL(con.Query("SELECT write_log('to b')"));
+	result = con.Query("SELECT message FROM duckdb_logs('audit') WHERE message IN ('to a', 'to b')");
+	REQUIRE(CHECK_COLUMN(result, 0, {"to b"}));
+	result = con.Query("SELECT count(*) FROM read_csv('" + a + "/duckdb_log_entries.csv') WHERE message = 'to a'");
+	REQUIRE(CHECK_COLUMN(result, 0, {1}));
+}
+#endif

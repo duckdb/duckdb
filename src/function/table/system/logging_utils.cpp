@@ -158,15 +158,18 @@ static bool IsShellLogSink(const string &sink_type) {
 //! The sink type is the new type of the default log sink, or empty to keep its type
 static void WarnIfWarningsAreNoLongerPrinted(ClientContext &context, const string &sink_type,
                                              const LogSinkFilterUpdate &filter_update) {
-	auto default_log_sink = context.db->GetLogManager().GetConfigAndSinks().default_log_sink;
+	auto &log_manager = context.db->GetLogManager();
+	auto default_log_sink = log_manager.GetConfigAndSinks().default_log_sink;
 	if (!IsShellLogSink(default_log_sink.type)) {
 		return;
 	}
 	// a stdout sink prints the warnings to the console as well, unless it drops them
 	const bool to_stdout = StringUtil::CIEquals(sink_type, LogConfig::STDOUT_STORAGE_NAME);
 	const bool leaves_shell_sink = !sink_type.empty() && !IsShellLogSink(sink_type) && !to_stdout;
-	const bool drops_warnings = (filter_update.set_level && filter_update.level > LogLevel::LOG_WARNING) ||
-	                            (filter_update.set_log_types && !filter_update.log_types.empty());
+	// the warnings are logged under the default log type, e.g. log_types := [''] keeps them
+	const bool drops_warnings =
+	    log_manager.AcceptsWarnings(LogConfig::DEFAULT_LOG_SINK_NAME, string(), LogSinkFilterUpdate()) &&
+	    !log_manager.AcceptsWarnings(LogConfig::DEFAULT_LOG_SINK_NAME, sink_type, filter_update);
 	if (!leaves_shell_sink && !drops_warnings) {
 		return;
 	}
@@ -205,10 +208,14 @@ static void CheckEnableLoggingLock(ClientContext &context) {
 	auto &config = DBConfig::GetConfig(context);
 	config.CheckLock(EnableLogging::Name);
 	config.CheckLock(EnabledLogTypes::Name);
-	config.CheckLock(DisabledLogTypes::Name);
 	config.CheckLock(LoggingLevel::Name);
 	config.CheckLock(LoggingMode::Name);
 	config.CheckLock(LoggingStorage::Name);
+	// enable_logging clears the disabled log types: only when there are any, the lock has to allow it, so that the
+	// settings that 2.0.0 checked are still enough
+	if (!context.db->GetLogManager().GetConfig().disabled_log_types.empty()) {
+		config.CheckLock(DisabledLogTypes::Name);
+	}
 }
 
 static void EnableLogging(ClientContext &context, TableFunctionInput &data, DataChunk &output) {

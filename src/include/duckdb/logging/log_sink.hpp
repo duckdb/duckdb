@@ -70,9 +70,15 @@ DUCKDB_API Value CastLogSinkOption(const string &sink_name, const string &option
 DUCKDB_API case_insensitive_map_t<Value> CastLogSinkConfig(const string &sink_name,
                                                            const case_insensitive_map_t<Value> &config);
 
-//! The file a path names, as the OS resolves it, to tell whether two paths name the same file. Paths of other file
-//! systems than the local one are compared as written
-DUCKDB_API string GetLogFilePathIdentity(const string &path);
+//! The file a path names, as the OS resolves it, to tell whether two paths name the same file. '~' is the home
+//! directory of the database. Paths of other file systems than the local one are compared as written
+DUCKDB_API string GetLogFilePathIdentity(DatabaseInstance &db, const string &path);
+
+//! A file that a file sink writes to: its path, and the file it is, see GetLogFilePathIdentity
+struct LogSinkFile {
+	string path;
+	string identity;
+};
 
 // Interface for Log Sink
 class LogSink {
@@ -131,6 +137,10 @@ public:
 	DUCKDB_API virtual void VerifyConfig(const case_insensitive_map_t<Value> &config);
 	//! The options the sink applies, by name, e.g. the path of a file sink
 	DUCKDB_API virtual case_insensitive_map_t<Value> GetConfig();
+	//! The level the sink logs at when it is given neither a level nor log types
+	DUCKDB_API virtual LogLevel GetDefaultLogLevel() {
+		return LogConfig::DEFAULT_LOG_LEVEL;
+	}
 };
 
 //! The buffering Log sink implements a buffering mechanism around the Base LogSink class. It implements some
@@ -170,24 +180,20 @@ protected:
 	//! This method is called in a chained way down the class hierarchy. This allows each class to interpret its own
 	//! part of the config. Unhandled config values that are left over will result in an error
 	virtual void UpdateConfigInternal(DatabaseInstance &db, case_insensitive_map_t<Value> &config);
-	//! Called down the class hierarchy like UpdateConfigInternal, each class verifies the options it handles and
-	//! passes on the others. Throws if the sink cannot apply the config, before anything changes. Returns the options
-	//! that none of the classes handle
-	virtual case_insensitive_map_t<Value> VerifyConfigInternal(const case_insensitive_map_t<Value> &config);
-	//! The options that VerifyConfigInternal does not handle. A subclass that applies options of its own in
-	//! UpdateConfigInternal takes them, the built-in sinks refuse them
-	virtual void VerifyUnknownOptions(const case_insensitive_map_t<Value> &options);
+	//! Called down the class hierarchy like UpdateConfigInternal, each class casts the options it handles to their
+	//! types and verifies them. Throws if the sink cannot apply them, before anything changes
+	virtual void VerifyConfigInternal(case_insensitive_map_t<Value> &config);
 	//! Called down the class hierarchy like UpdateConfigInternal, each class adds the options it handles
 	virtual void GetConfigInternal(case_insensitive_map_t<Value> &config);
 	//! ResetAllBuffers will clear all buffered data. To be overridden by child classes to ensure their buffers are
 	//! flushed too
 	virtual void ResetAllBuffers();
-	//! Gives the empty buffers the buffer limit as their size. To be overridden by child classes with buffers of that
-	//! size
-	virtual void ResizeBuffers();
-	//! Allocates the buffers, which are otherwise allocated when they are first written to. To be overridden by child
-	//! classes with buffers of their own
-	virtual void AllocateBuffers();
+	//! Replaces the empty buffers by buffers of this size. They are allocated first, so a size that cannot be
+	//! allocated throws without changing the sink. To be overridden by child classes with buffers of that size
+	virtual void ResizeBuffers(idx_t buffer_size);
+	//! The contexts that the storage of the sink has already, so that they are not written again. Asked for after the
+	//! sink forgot which contexts it wrote, before it writes the next log entry
+	virtual unordered_set<idx_t> GetWrittenLoggingContextsInternal();
 
 	/// Helper methods
 
@@ -212,18 +218,26 @@ private:
 	void ResetLogBuffers();
 	//! Creates empty log buffers of the buffer limit as their size
 	void InitializeLogBuffers();
+	//! Empty log buffers of this size, for the tables of the sink
+	map<LoggingTargetTable, unique_ptr<DataChunk>> CreateLogBuffers(idx_t buffer_size);
 	//! Write out a logging context
 	void WriteLoggingContext(const RegisteredLoggingContext &context);
 
 protected:
 	//! Whether log entries or contexts of the table wait in the buffer
 	bool HasBufferedEntriesInternal(LoggingTargetTable table);
-	//! Forgets which contexts were written, so that they are written again, e.g. to a new file
+	//! Forgets which contexts were written, e.g. for a new file: the next log entry asks which ones it has
 	void ForgetLoggingContextsInternal();
+	//! Throws unless the sink handles each of the options, before any of them is applied
+	void VerifyHandledOptions(const case_insensitive_map_t<Value> &config, bool (*handles_option)(const string &));
+	//! Whether BufferingLogSink::UpdateConfigInternal handles the option
+	static bool HandlesOption(const string &option);
 
 private:
 	//! The currently registered RegisteredLoggingContext's
 	unordered_set<idx_t> registered_contexts;
+	//! Whether the contexts were forgotten, and the storage is asked which ones it has before the next log entry
+	bool contexts_forgotten = false;
 	//! Configuration for buffering
 	idx_t buffer_limit = 0;
 	//! Debug option for testing buffering behaviour
@@ -252,13 +266,13 @@ protected:
 	//! Resets all buffers and state
 	void ResetAllBuffers() override;
 	//! Resizes the cast buffers as well
-	void ResizeBuffers() override;
-	//! Allocates the cast buffers as well
-	void AllocateBuffers() override;
+	void ResizeBuffers(idx_t buffer_size) override;
 	//! Implements CSVLogSink specific config handling
 	void UpdateConfigInternal(DatabaseInstance &db, case_insensitive_map_t<Value> &config) override;
-	case_insensitive_map_t<Value> VerifyConfigInternal(const case_insensitive_map_t<Value> &config) override;
+	void VerifyConfigInternal(case_insensitive_map_t<Value> &config) override;
 	void GetConfigInternal(case_insensitive_map_t<Value> &config) override;
+	//! Whether CSVLogSink::UpdateConfigInternal handles the option
+	static bool HandlesOption(const string &option);
 
 	/// Interface to child classes
 
@@ -284,8 +298,8 @@ private:
 	void ExecuteCast(LoggingTargetTable table, DataChunk &chunk);
 	//! Reset the Cast chunks
 	void ResetCastChunk();
-	//! Initialize the cast chunks
-	void InitializeCastChunk(LoggingTargetTable table);
+	//! Empty cast chunks of this size
+	static map<LoggingTargetTable, unique_ptr<DataChunk>> CreateCastChunks(idx_t buffer_size);
 
 	//! The cast buffers used to cast from the original types to the VARCHAR types ready to write to CSV format
 	map<LoggingTargetTable, unique_ptr<DataChunk>> cast_buffers;
@@ -308,9 +322,6 @@ public:
 	const string GetSinkName() override {
 		return "StdOutLogSink";
 	}
-
-protected:
-	void VerifyUnknownOptions(const case_insensitive_map_t<Value> &options) override;
 
 private:
 	class StdOutWriteStream : public WriteStream {
@@ -340,10 +351,11 @@ public:
 	unique_ptr<TableRef> BindReplace(ClientContext &context, TableFunctionBindInput &input,
 	                                 LoggingTargetTable table) override;
 
-	//! The files the sink writes to once this config is applied, none without a path
-	vector<string> GetFilePaths(const case_insensitive_map_t<Value> &config);
+	//! The files the sink writes to once this config is applied, none without a path. An open file is the file it
+	//! was opened as, its path may name another file by now
+	vector<LogSinkFile> GetFiles(const case_insensitive_map_t<Value> &config);
 	//! The files a new file sink writes to with this config
-	static vector<string> GetNewSinkFilePaths(DatabaseInstance &db, const case_insensitive_map_t<Value> &config);
+	static vector<LogSinkFile> GetNewSinkFiles(DatabaseInstance &db, const case_insensitive_map_t<Value> &config);
 	//! Flushes and closes the files, they are opened again for the next log entries
 	void CloseFiles();
 
@@ -352,9 +364,10 @@ protected:
 
 	//! Handles the config related to the FileLogSink
 	void UpdateConfigInternal(DatabaseInstance &db, case_insensitive_map_t<Value> &config) override;
-	case_insensitive_map_t<Value> VerifyConfigInternal(const case_insensitive_map_t<Value> &config) override;
-	void VerifyUnknownOptions(const case_insensitive_map_t<Value> &options) override;
+	void VerifyConfigInternal(case_insensitive_map_t<Value> &config) override;
 	void GetConfigInternal(case_insensitive_map_t<Value> &config) override;
+	//! Reads the ids of the contexts in the contexts file
+	unordered_set<idx_t> GetWrittenLoggingContextsInternal() override;
 	//! Lazily initializes the CSV files before first flush
 	void BeforeFlush(LoggingTargetTable table, DataChunk &chunk) override;
 	//! Calls `Sync` on the FileWriters to ensure a LogSink Flush is flushed to disk immediately
@@ -384,6 +397,8 @@ private:
 		unique_ptr<BufferedFileWriter> file_writer;
 		//! Path to initialize the file_writer from
 		string path;
+		//! The file the file_writer has open, see GetLogFilePathIdentity
+		string file_identity;
 		//! Whether the file_writer has been (lazily) initialized
 		bool initialized = false;
 	};
@@ -398,8 +413,10 @@ private:
 	void SetPaths(const string &base_path);
 	//! Closes the file of a table, it is opened again before its next flush
 	static void CloseFile(TableWriter &table_writer);
-	//! The files of the tables, see GetLogFilePathIdentity
-	static set<string> GetTableFiles(const map<LoggingTargetTable, TableWriter> &tables);
+	//! The files of the tables: the file a table has open if as_opened, otherwise the file its path names now
+	set<string> GetTableFiles(bool as_opened);
+	//! Whether FileLogSink::UpdateConfigInternal handles the option
+	static bool HandlesOption(const string &option);
 };
 
 //! State for scanning the in memory buffers
@@ -436,7 +453,6 @@ protected:
 	void FlushChunk(LoggingTargetTable table, DataChunk &chunk) override;
 	//! Resets the all ColumnDataCollection's
 	void ResetAllBuffers() override;
-	void VerifyUnknownOptions(const case_insensitive_map_t<Value> &options) override;
 
 private:
 	//! Helper function to get the buffer

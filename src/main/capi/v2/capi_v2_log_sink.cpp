@@ -72,6 +72,13 @@ public:
 		return true;
 	}
 
+	//! A log sink of the C API has no options
+	void VerifyConfig(const case_insensitive_map_t<Value> &config) override {
+		if (!config.empty()) {
+			throw InvalidInputException("Log sink '%s' has no config options", GetSinkName());
+		}
+	}
+
 private:
 	void *GetUserData() const {
 		return user_data ? user_data->GetData() : nullptr;

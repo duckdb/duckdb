@@ -186,6 +186,10 @@ public:
 			throw duckdb::InvalidInputException("Log sink '%s' has no config options", GetSinkName());
 		}
 	}
+	//! Without a level or log types, the shell's sink prints the warnings and the errors
+	duckdb::LogLevel GetDefaultLogLevel() override {
+		return duckdb::LogLevel::LOG_WARNING;
+	}
 
 protected:
 	void WriteLogEntry(duckdb::timestamp_t timestamp, duckdb::LogLevel level, const string &log_type,

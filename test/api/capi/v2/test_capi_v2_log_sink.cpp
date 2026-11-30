@@ -159,6 +159,21 @@ TEST_CASE("V2 log sink: entries reach the write callback", "[capi_v2][log_sink]"
 	REQUIRE(TestEntries(*store).size() == 3);
 }
 
+TEST_CASE("V2 log sink: a config is refused before the change is warned about", "[capi_v2][log_sink]") {
+	EnvFixture fx;
+	auto watcher = new Store();
+	REQUIRE(RegisterSink(fx.instance, MakeSink(fx.factory, "watcher", watcher)) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(RegisterSink(fx.instance, MakeSink(fx.factory, "configless", new Store())) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(RunSql(fx.conn, "CALL enable_log_sink('watcher')") == DUCKDB_V2_ERROR_NONE);
+	// a sink of the C API has no options, the deprecated parameters are not warned about
+	REQUIRE(RunSql(fx.conn, "CALL enable_logging(storage := 'configless', storage_config := {a: 1})") !=
+	        DUCKDB_V2_ERROR_NONE);
+	for (auto &entry : watcher->entries) {
+		REQUIRE(entry.message.find("deprecated") == std::string::npos);
+	}
+	REQUIRE(RunSql(fx.conn, "CALL disable_log_sink('watcher')") == DUCKDB_V2_ERROR_NONE);
+}
+
 TEST_CASE("V2 log sink: names match case-insensitively", "[capi_v2][log_sink]") {
 	EnvFixture fx;
 	auto store = new Store();

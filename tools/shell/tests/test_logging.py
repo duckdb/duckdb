@@ -190,32 +190,6 @@ def test_stdout_sink_in_the_cli_warns_about_printing_twice(shell):
     result = test.run()
     result.check_not_exist("log entries to the console")
 
-
-def test_failing_calls_do_not_warn(shell):
-    # the file sink refuses a csv path with normalize, before the warning about the CLI's sink
-    test = ShellTest(shell).statement("CALL enable_logging(type := 'file', config := {path: 'bad.csv', normalize: true})")
-    result = test.run()
-    result.check_stderr("Can not set path to 'bad.csv' while normalize is true")
-    assert "The logging settings have been changed" not in result.stdout
-
-    # a type that is not registered is refused before the warning about the deprecated setting
-    test = ShellTest(shell).statement("SET logging_storage = 'does_not_exist'")
-    result = test.run()
-    result.check_stderr("Log sink 'does_not_exist' is not yet registered")
-    assert "deprecated" not in result.stdout
-
-
-def test_log_types_of_the_default_sink_in_the_cli(shell):
-    # the CLI's level is not a level the user gave: the log types decide it, and the warning says the CLI loses warnings
-    test = (
-        ShellTest(shell)
-        .statement("CALL enable_log_sink('default', log_types := ['QueryLog'])")
-        .statement("SELECT 'level-' || level AS level FROM duckdb_log_sinks() WHERE name = 'default'")
-    )
-    result = test.run()
-    result.check_stdout("The logging settings have been changed")
-    result.check_stdout("level-INFO")
-
     # a shell sink of its own next to a stdout default log sink prints them twice as well
     test = (
         ShellTest(shell)
@@ -254,5 +228,63 @@ def test_log_types_of_the_default_sink_in_the_cli(shell):
     result = test.run()
     result.check_stdout("both print some of the log entries to the console")
     result.check_stdout("To print them once, give the 'stdout' log sink log types that the default log sink does not print.")
+
+
+def test_failing_calls_do_not_warn(shell):
+    # the file sink refuses a csv path with normalize, before the warning about the CLI's sink
+    test = ShellTest(shell).statement("CALL enable_logging(type := 'file', config := {path: 'bad.csv', normalize: true})")
+    result = test.run()
+    result.check_stderr("Can not set path to 'bad.csv' while normalize is true")
+    assert "The logging settings have been changed" not in result.stdout
+
+    # a type that is not registered is refused before the warning about the deprecated setting
+    test = ShellTest(shell).statement("SET logging_storage = 'does_not_exist'")
+    result = test.run()
+    result.check_stderr("Log sink 'does_not_exist' is not yet registered")
+    assert "deprecated" not in result.stdout
+
+
+def test_log_types_of_the_default_sink_in_the_cli(shell):
+    # the CLI's level is not a level the user gave: the log types decide it, and the warning says the CLI loses warnings
+    test = (
+        ShellTest(shell)
+        .statement("CALL enable_log_sink('default', log_types := ['QueryLog'])")
+        .statement("SELECT 'level-' || level AS level FROM duckdb_log_sinks() WHERE name = 'default'")
+    )
+    result = test.run()
+    result.check_stdout("The logging settings have been changed")
+    result.check_stdout("level-INFO")
+
+    # without log types the CLI's sink keeps its own level, which prints the warnings only
+    test = (
+        ShellTest(shell)
+        .statement("CALL enable_log_sink('default', log_types := [])")
+        .statement("SELECT 'level-' || level AS level FROM duckdb_log_sinks() WHERE name = 'default'")
+    )
+    result = test.run()
+    result.check_stdout("level-WARNING")
+    assert "QueryLog" not in result.stdout
+    assert "The logging settings have been changed" not in result.stdout
+
+    # and so is a reset level
+    test = (
+        ShellTest(shell)
+        .statement("SET logging_level = 'error'")
+        .statement("RESET logging_level")
+        .statement("SELECT 'level-' || level AS level FROM duckdb_log_sinks() WHERE name = 'default'")
+    )
+    result = test.run()
+    result.check_stdout("level-WARNING")
+
+    # the warnings are logged under the default log type, a sink for it keeps printing them
+    test = (
+        ShellTest(shell)
+        .statement("SET warnings_as_errors = true")
+        .statement("CALL enable_log_sink('default', log_types := [''])")
+        .statement("SELECT 'level-' || level AS level FROM duckdb_log_sinks() WHERE name = 'default'")
+    )
+    result = test.run()
+    result.check_stdout("level-INFO")
+    assert "lose warnings" not in result.stderr
 
 # fmt: on

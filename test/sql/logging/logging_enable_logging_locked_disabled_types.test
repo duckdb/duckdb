@@ -1,0 +1,25 @@
+# name: test/sql/logging/logging_enable_logging_locked_disabled_types.test
+# description: With the configuration locked, enable_logging needs disabled_log_types once it would clear some
+# group: [logging]
+
+require noforcestorage
+
+statement ok
+SET allowed_configs = ['enable_logging', 'enabled_log_types', 'logging_level', 'logging_mode', 'logging_storage']
+
+statement ok
+SET disabled_log_types = 'QueryLog'
+
+statement ok
+SET lock_configuration = true
+
+# enable_logging would clear the disabled log types, which the lock does not allow
+statement error
+CALL enable_logging()
+----
+the configuration has been locked
+
+query I
+SELECT current_setting('disabled_log_types')
+----
+QueryLog

@@ -104,6 +104,12 @@ CALL enable_log_sink('m', type := 'memory', config := {buffer_size: 'big'})
 ----
 Log sink 'm': option 'buffer_size' must be a UBIGINT, not 'big'
 
+# a remote path is not looked up for a sink that has no path
+statement error
+CALL enable_log_sink('m', type := 'memory', config := {path: 's3://bucket/logs'})
+----
+Log sink 'm' is a 'memory' log sink, which has no option 'path'
+
 # the default log sink, through enable_logging and its shorthand parameters
 statement error
 CALL enable_logging(sink_buffer_size := NULL)

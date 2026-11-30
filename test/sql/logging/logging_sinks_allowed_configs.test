@@ -35,9 +35,3 @@ query II
 SELECT name, active FROM duckdb_log_sinks() WHERE name = 'audit'
 ----
 audit	false
-
-# enable_logging resets disabled_log_types, which is not allowed either
-statement error
-CALL enable_logging()
-----
-the configuration has been locked
