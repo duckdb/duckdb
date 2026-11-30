@@ -1605,7 +1605,7 @@ TEST_CASE("BlockAllocator padding follows the selected shared BufferPool lifetim
 			blocks.FreeData(pointer, SIZE);
 			CHECK(shared_pool->GetUsedMemory() == initial_memory - (CAPACITY - SIZE));
 			CHECK(blocks.GetCachedMemory() == 0);
-			shared_pool->SetLimit(shared_pool->GetUsedMemory(), "test");
+			shared_pool->SetLimit(db.instance->GetContext(), shared_pool->GetUsedMemory(), "test");
 			CHECK(blocks.GetCachedMemory() == 0);
 		}
 		SECTION("Unmapping a remaining slot releases its padding") {
@@ -1613,7 +1613,7 @@ TEST_CASE("BlockAllocator padding follows the selected shared BufferPool lifetim
 			pointer[0] = 42;
 		}
 		SECTION("A new slot uses the selected shared pool's memory limit") {
-			shared_pool->SetLimit(initial_memory + SIZE, "test");
+			shared_pool->SetLimit(db.instance->GetContext(), initial_memory + SIZE, "test");
 			auto owned = manager.GetBufferAllocator().Allocate(SIZE);
 			CHECK_FALSE(blocks.GetAllocationShard(owned.get(), SIZE).IsValid());
 			CHECK(shared_pool->GetUsedMemory() == initial_memory + SIZE);
