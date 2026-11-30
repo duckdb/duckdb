@@ -884,15 +884,25 @@ void RadixPartitionedHashTable::Combine(ExecutionContext &context, GlobalSinkSta
 		ht.GetAggregateAllocator()->FreeAll();
 	}
 
+	while (lstate.abandoned_data) {
+		unique_ptr<PartitionedTupleData> previous;
+		{
+			const annotated_lock_guard<annotated_mutex> guard {gstate.lock};
+			if (!gstate.uncombined_data) {
+				gstate.uncombined_data = std::move(lstate.abandoned_data);
+				break;
+			}
+			previous = std::move(gstate.uncombined_data);
+		}
+		// Append the smaller input while both collections are exclusively owned.
+		if (previous->Count() > lstate.abandoned_data->Count()) {
+			previous.swap(lstate.abandoned_data);
+		}
+		lstate.abandoned_data->Combine(*previous);
+	}
 	auto aggregate_allocator = ht.GetAggregateAllocator();
-
 	const annotated_lock_guard<annotated_mutex> guard {gstate.lock};
 	D_ASSERT(!gstate.finalized);
-	if (gstate.uncombined_data) {
-		gstate.uncombined_data->Combine(*lstate.abandoned_data);
-	} else {
-		gstate.uncombined_data = std::move(lstate.abandoned_data);
-	}
 	if (!lstate.abandoned_exported_data.empty()) {
 		if (gstate.uncombined_exported_data.empty()) {
 			gstate.uncombined_exported_data = std::move(lstate.abandoned_exported_data);
