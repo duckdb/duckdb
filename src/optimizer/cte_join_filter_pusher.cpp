@@ -43,13 +43,13 @@ bool CTEJoinFilterPusher::HasValidDependency(const MaterializedCTEInfo &info) {
 void CTEJoinFilterPusher::FindCandidates(LogicalOperator &op) {
 	if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
 		auto &cte = op.Cast<LogicalMaterializedCTE>();
-		auto info = make_uniq<MaterializedCTEInfo>(op);
-		info->ancestors = available_ctes;
+		auto info = make_uniq<MaterializedCTEInfo>(op, cte_info_map.size());
+		auto &cte_info = *info;
 		cte_info_map.insert(to_string(cte.table_index.index), std::move(info));
 		FindCandidates(*op.children[0]);
-		available_ctes.push_back(cte.table_index);
+		cte_info.consumer_begin = cte_info_map.size();
 		FindCandidates(*op.children[1]);
-		available_ctes.pop_back();
+		cte_info.consumer_end = cte_info_map.size();
 		return;
 	}
 	if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
@@ -130,11 +130,8 @@ void CTEJoinFilterPusher::Optimize(LogicalOperator &op) {
 				}
 				source_stats = extractor.Extract(source);
 			} else {
-				if (std::find(info.ancestors.begin(), info.ancestors.end(), filter.source) == info.ancestors.end()) {
-					continue;
-				}
 				auto source_entry = cte_info_map.find(to_string(filter.source.index));
-				if (source_entry == cte_info_map.end()) {
+				if (source_entry == cte_info_map.end() || !source_entry->second->IsVisibleTo(info)) {
 					continue;
 				}
 				auto &source_cte = source_entry->second->materialized_cte;
