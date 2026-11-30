@@ -35,7 +35,7 @@ public:
 	ScalarFunction try_function;
 };
 
-//! The init state of both functions, which lives as long as the cast does
+//! The init state of the two functions, made the first time the cast runs each of them
 class CV2CastLocalState final : public FunctionLocalState {
 public:
 	explicit CV2CastLocalState(ClientContext &context) : context(context) {
@@ -44,6 +44,8 @@ public:
 	reference<ClientContext> context;
 	unique_ptr<FunctionLocalState> state;
 	unique_ptr<FunctionLocalState> try_state;
+	bool state_initialized = false;
+	bool try_state_initialized = false;
 };
 
 static auto InitCallState(const BoundFunctionExpression &call, ClientContext &context)
@@ -55,12 +57,7 @@ static auto CV2CastInitLocalState(CastLocalStateParameters &parameters) -> uniqu
 	if (!parameters.context) {
 		throw InvalidInputException("Cannot initialize local state for extension cast function without a context");
 	}
-	auto &context = *parameters.context;
-	auto &bound_data = parameters.cast_data->Cast<CV2CastBoundData>();
-	auto result = make_uniq<CV2CastLocalState>(context);
-	result->state = InitCallState(*bound_data.call, context);
-	result->try_state = InitCallState(*bound_data.try_call, context);
-	return std::move(result);
+	return make_uniq<CV2CastLocalState>(*parameters.context);
 }
 
 static auto CV2CastExec(Vector &input, Vector &output, idx_t count, CastParameters &parameters) -> bool {
@@ -74,8 +71,15 @@ static auto CV2CastExec(Vector &input, Vector &output, idx_t count, CastParamete
 		throw InvalidInputException("Cannot run an extension cast function without a context");
 	}
 	auto &local_state = parameters.local_state->Cast<CV2CastLocalState>();
-	optional_ptr<FunctionLocalState> state = is_try_cast ? local_state.try_state.get() : local_state.state.get();
 	auto &context = local_state.context.get();
+	// a cast only runs the init callback of the function it executes
+	auto &initialized = is_try_cast ? local_state.try_state_initialized : local_state.state_initialized;
+	auto &state_slot = is_try_cast ? local_state.try_state : local_state.state;
+	if (!initialized) {
+		state_slot = InitCallState(call, context);
+		initialized = true;
+	}
+	optional_ptr<FunctionLocalState> state = state_slot.get();
 
 	DataChunk chunk;
 	chunk.InitializeEmpty(vector<LogicalType> {input.GetType()});
@@ -147,6 +151,9 @@ struct CV2CastRegistration {
 
 	CV2CastRegistration(duckdb_v2_scalar_function_handle function, duckdb_v2_scalar_function_handle try_function,
 	                    DatabaseInstance &target) {
+		if (function == try_function) {
+			throw InvalidInputException("The cast function and the try function of a cast must be different handles");
+		}
 		auto scalar_function = BuildScalarFunctionForCast(function, target);
 		auto try_scalar_function = BuildScalarFunctionForCast(try_function, target);
 		auto &signature = scalar_function.GetSignature();

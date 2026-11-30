@@ -487,6 +487,61 @@ TEST_CASE("V2 cast: registration refusals", "[capi_v2][cast_function]") {
 	duckdb_v2_logical_type_destroy(&any);
 }
 
+void SetSecret(duckdb_v2_scalar_function_handle function) {
+	duckdb_v2_opaque user_data = {new std::string("secret"), DestroySecret, nullptr};
+	REQUIRE(duckdb_v2_scalar_function_set_user_data(function, &user_data, nullptr) == DUCKDB_V2_ERROR_NONE);
+}
+
+TEST_CASE("V2 cast: registration keeps the configuration of the handles", "[capi_v2][cast_function]") {
+	EnvFixture fx;
+	auto integer = MakeType(fx.factory, DUCKDB_V2_LOGICAL_TYPE_ID_INTEGER);
+	auto varchar = MakeType(fx.factory, DUCKDB_V2_LOGICAL_TYPE_ID_VARCHAR);
+	auto temperature = RegisterTemperatureType(fx, integer);
+
+	// One handle cannot be both the cast and the try cast.
+	auto shared = MakeCast(fx.conn, varchar, temperature, VarcharToTemp);
+	SetSecret(shared);
+	REQUIRE(duckdb_v2_connection_register_cast(fx.conn, shared, shared, -1, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	duckdb_v2_scalar_function_destroy(&shared);
+
+	// A refused registration leaves the user data with the handle, for a later registration to use.
+	auto function = MakeCast(fx.conn, varchar, temperature, VarcharToTemp);
+	SetSecret(function);
+	auto mismatch = MakeCast(fx.conn, integer, varchar, NoopCast);
+	REQUIRE(duckdb_v2_connection_register_cast(fx.conn, function, mismatch, -1, nullptr) ==
+	        DUCKDB_V2_ERROR_INPUT_INVALID);
+	duckdb_v2_scalar_function_destroy(&mismatch);
+	auto try_function = MakeCast(fx.conn, varchar, temperature, TryVarcharToTemp);
+	SetSecret(try_function);
+	REQUIRE(duckdb_v2_connection_register_cast(fx.conn, function, try_function, -1, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_scalar_function_destroy(&function);
+	duckdb_v2_scalar_function_destroy(&try_function);
+
+	REQUIRE(CastQueryText(fx.conn, "SELECT CAST(CAST('12C' AS TEMPERATURE) AS INTEGER)::VARCHAR") == "12");
+	REQUIRE(CastQueryText(fx.conn, "SELECT CAST(TRY_CAST('12C' AS TEMPERATURE) AS INTEGER)::VARCHAR") == "12");
+
+	duckdb_v2_logical_type_destroy(&temperature);
+	duckdb_v2_logical_type_destroy(&varchar);
+	duckdb_v2_logical_type_destroy(&integer);
+}
+
+TEST_CASE("V2 cast: a cast function cannot push collations", "[capi_v2][cast_function]") {
+	EnvFixture fx;
+	auto integer = MakeType(fx.factory, DUCKDB_V2_LOGICAL_TYPE_ID_INTEGER);
+	auto varchar = MakeType(fx.factory, DUCKDB_V2_LOGICAL_TYPE_ID_VARCHAR);
+	auto function = MakeCast(fx.conn, varchar, integer, NoopCast);
+	auto try_function = MakeCast(fx.conn, varchar, integer, NoopCast);
+	REQUIRE(duckdb_v2_scalar_function_set_property(function, DUCKDB_V2_FUNCTION_PROPERTY_COLLATION_HANDLING,
+	                                               DUCKDB_V2_FUNCTION_PROPERTY_COLLATION_HANDLING_PUSH_COMBINABLE,
+	                                               nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_connection_register_cast(fx.conn, function, try_function, -1, nullptr) ==
+	        DUCKDB_V2_ERROR_INPUT_INVALID);
+	duckdb_v2_scalar_function_destroy(&function);
+	duckdb_v2_scalar_function_destroy(&try_function);
+	duckdb_v2_logical_type_destroy(&varchar);
+	duckdb_v2_logical_type_destroy(&integer);
+}
+
 TEST_CASE("V2 cast: null arguments", "[capi_v2][cast_function]") {
 	EnvFixture fx;
 	auto integer = MakeType(fx.factory, DUCKDB_V2_LOGICAL_TYPE_ID_INTEGER);

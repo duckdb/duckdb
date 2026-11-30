@@ -969,14 +969,15 @@ public:
 	/// `COPY ... TO` side lacks its batch or flush callback, or a configured `COPY ... FROM` side lacks its bind or
 	/// exec callback.
 	auto Register(CopyFunction &copy_function) -> void;
-	/// Registers a pair of scalar functions as a cast, replacing whatever cast was registered for the same type pair.
+	/// Registers a pair of scalar functions as a cast. A type pair keeps the first cast registered for it.
 	/// A cast function has exactly one parameter, the value to convert, and its return type is the type converted to;
 	/// both must be fully defined concrete types and the function cannot have a resolve types callback. `cast_function`
 	/// implements CAST, `try_cast_function` implements TRY_CAST, and the two must have the same parameter and return
 	/// type. The cast is reached from SQL through CAST and TRY_CAST, and through the binder converting argument types
 	/// on its own when `implicit_cast_cost` is not negative. Everything else is the scalar functions' own: the bind
 	/// callback runs each time the cast is bound for a call site, and a cast that reads a setting sets its stability to
-	/// `CONSISTENT_WITHIN_QUERY`. The two must be distinct objects. The function objects remain valid and may be
+	/// `CONSISTENT_WITHIN_QUERY`. The two must be distinct objects: passing one object twice is rejected. Neither can
+	/// declare a collation handling other than the default. The function objects remain valid and may be
 	/// adjusted and registered again; user data set via `SetUserData` is consumed by the first registration.
 	/// @param cast_function Converts the values; throwing for a row that does not convert aborts the query.
 	/// @param try_cast_function Writes NULL for each row that does not convert and throws once the batch is written:
