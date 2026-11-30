@@ -16,9 +16,10 @@ namespace duckdb {
 class RadixSinkFixture {
 public:
 	RadixSinkFixture(const string &memory_limit, bool aggregate = false,
-	                 const LogicalType &group_type = LogicalType::VARCHAR)
+	                 const LogicalType &group_type = LogicalType::VARCHAR, idx_t workers = 4)
 	    : db(nullptr), con(db), thread(*con.context), context(*con.context, thread, nullptr) {
-		REQUIRE_NO_FAIL(con.Query("SET threads=4; SET memory_limit='" + memory_limit + "';"));
+		REQUIRE_NO_FAIL(
+		    con.Query("SET threads=" + std::to_string(workers) + "; SET memory_limit='" + memory_limit + "';"));
 		REQUIRE_NO_FAIL(
 		    con.Query("SET temp_directory = " + Value(TestCreatePath("radix_ht_sink_spill")).ToSQLString()));
 		vector<unique_ptr<Expression>> groups;
@@ -40,7 +41,7 @@ public:
 		grouping_set.insert(ProjectionIndex(0));
 		radix = make_uniq<RadixPartitionedHashTable>(grouping_set, op, TupleDataValidityType::CAN_HAVE_NULL_VALUES);
 		global = radix->GetGlobalSinkState(*con.context);
-		for (idx_t i = 0; i < 4; i++) {
+		for (idx_t i = 0; i < workers; i++) {
 			locals.push_back(radix->GetLocalSinkState(context));
 		}
 		chunk.Initialize(Allocator::Get(*con.context), {group_type});
@@ -762,6 +763,92 @@ TEST_CASE("Abandoned aggregate blocks can be evicted before the next sink call",
 		fixture.Combine(0);
 		REQUIRE(fixture.ScanGroupCount() == group_count);
 	}
+}
+
+TEST_CASE("Aggregate partition growth uses shared work without counting it twice", "[radix_ht_sink]") {
+	const idx_t workers = 64;
+	RadixSinkFixture fixture("8GB", false, LogicalType::BIGINT, workers);
+	auto &global = fixture.Global();
+	auto &config = global.config;
+	const auto initial_bits = config.GetRadixBits();
+	const auto append = [&](idx_t begin, idx_t end) {
+		for (idx_t offset = begin; offset < end; offset += STANDARD_VECTOR_SIZE) {
+			fixture.chunk.Reset();
+			{
+				auto writer = FlatVector::Writer<int64_t>(fixture.chunk.data[0], STANDARD_VECTOR_SIZE);
+				for (idx_t i = 0; i < STANDARD_VECTOR_SIZE; i++) {
+					writer.WriteValue(offset + i);
+				}
+			}
+			fixture.chunk.CheckCardinality(STANDARD_VECTOR_SIZE);
+			for (idx_t worker = 0; worker < workers; worker++) {
+				fixture.Sink(worker);
+			}
+		}
+	};
+	const auto observe = [&]() {
+		for (idx_t worker = 0; worker < workers; worker++) {
+			auto &local = fixture.Local(worker);
+			config.ObserveMaterializedRows(local.partitioning, *local.ht);
+		}
+		config.AdaptToData(*fixture.Local().ht);
+	};
+	append(0, 16384);
+	for (idx_t repeat = 0; repeat < 8; repeat++) {
+		observe();
+		REQUIRE(config.GetRadixBits() == initial_bits);
+	}
+	append(16384, 49152);
+	observe();
+	REQUIRE_FALSE(global.external);
+	// Each local input is below the size trigger; their combined work justifies more partitions.
+	REQUIRE(fixture.Local().ht->GetMaterializedSize() < (idx_t(1) << initial_bits) * global.block_alloc_size / 2);
+	REQUIRE(config.GetRadixBits() > initial_bits);
+	fixture.Combine(0);
+	const auto frozen_bits = config.GetRadixBits();
+	config.SetRadixBits(frozen_bits + 1);
+	REQUIRE(config.GetRadixBits() == frozen_bits);
+	for (idx_t worker = 1; worker < workers; worker++) {
+		fixture.Combine(worker);
+	}
+	REQUIRE(fixture.ScanGroupCount() == 49152);
+
+	fixture.radix->ResetGlobalSinkState(*fixture.con.context, *fixture.global, workers);
+	for (idx_t worker = 0; worker < workers; worker++) {
+		fixture.radix->ResetLocalSinkState(fixture.context, *fixture.global, *fixture.locals[worker]);
+		REQUIRE(fixture.Local(worker).partitioning.reported_materialized_rows == 0);
+	}
+	append(0, 16384);
+	observe();
+	REQUIRE(config.GetRadixBits() == initial_bits);
+	for (idx_t worker = 0; worker < workers; worker++) {
+		fixture.Combine(worker);
+	}
+	REQUIRE(fixture.ScanGroupCount() == 16384);
+}
+
+TEST_CASE("Intermediate partition growth preserves the size-driven minimum", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("2GB");
+	auto &config = fixture.Global().config;
+	const auto initial_bits = config.GetRadixBits();
+	fixture.Keys(0, 32768);
+	fixture.Sink();
+	auto &ht = *fixture.Local().ht;
+	ht.Resize(65536);
+	for (idx_t offset = STANDARD_VECTOR_SIZE; offset < 32768; offset += STANDARD_VECTOR_SIZE) {
+		fixture.Keys(offset, 32768);
+		ht.AddChunk(fixture.chunk, fixture.payload, fixture.filter);
+	}
+	// A one-bit increase must not postpone the existing two-bit size-driven step.
+	config.SetRadixBits(initial_bits + 1);
+	ht.Abandon();
+	ht.SetRadixBits(config.GetRadixBits());
+	ht.Repartition();
+	REQUIRE(ht.GetPartitionedData().PartitionCount() == (idx_t(1) << (initial_bits + 1)));
+	config.AdaptToData(ht);
+	REQUIRE(config.GetRadixBits() == initial_bits + config.REPARTITION_RADIX_BITS);
+	fixture.Combine(0);
+	REQUIRE(fixture.ScanGroupCount() == 32768);
 }
 
 } // namespace duckdb
