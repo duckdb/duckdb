@@ -246,7 +246,7 @@ void LogicalOperatorVisitor::VisitExpressionIteratively(unique_ptr<Expression> *
 		if (VisitExpressionReplacement(&current)) {
 			continue;
 		}
-		auto child_start = pending.size();
+		auto child_start = NumericCast<vector<reference<unique_ptr<Expression>>>::difference_type>(pending.size());
 		ExpressionIterator::EnumerateChildren(*current,
 		                                      [&](unique_ptr<Expression> &child) { pending.push_back(child); });
 		std::reverse(pending.begin() + child_start, pending.end());
