@@ -18,10 +18,13 @@
 namespace duckdb {
 
 struct FileSystemHandle {
-	explicit FileSystemHandle(unique_ptr<BaseFileSystem> fs) : file_system(std::move(fs)) {
+	explicit FileSystemHandle(unique_ptr<BaseFileSystem> fs, string registered_by_p = string())
+	    : file_system(std::move(fs)), registered_by(std::move(registered_by_p)) {
 	}
 
 	unique_ptr<BaseFileSystem> file_system;
+	//! Extension that registered the file system while loading, else empty
+	string registered_by;
 };
 
 //! The FileSystemRegistry holds the set of file systems that are registered.
@@ -39,13 +42,14 @@ struct FileSystemRegistry {
 	map<string, shared_ptr<FileSystemHandle>> compressed_fs;
 
 public:
-	shared_ptr<FileSystemRegistry> RegisterSubSystem(unique_ptr<BaseFileSystem> fs) const;
+	shared_ptr<FileSystemRegistry> RegisterSubSystem(unique_ptr<BaseFileSystem> fs, string registered_by) const;
 	shared_ptr<FileSystemRegistry> RegisterCompressionFilesystem(unique_ptr<CompressedFileSystem> fs) const;
 	shared_ptr<FileSystemRegistry> SetDisabledFileSystems(const vector<string> &names) const;
 	shared_ptr<FileSystemRegistry> ExtractSubSystem(const string &name, unique_ptr<BaseFileSystem> &result) const;
 };
 
-shared_ptr<FileSystemRegistry> FileSystemRegistry::RegisterSubSystem(unique_ptr<BaseFileSystem> fs) const {
+shared_ptr<FileSystemRegistry> FileSystemRegistry::RegisterSubSystem(unique_ptr<BaseFileSystem> fs,
+                                                                     string registered_by) const {
 	auto new_registry = make_shared_ptr<FileSystemRegistry>(*this);
 	const auto &name = fs->GetName();
 	for (auto &sub_system : new_registry->sub_systems) {
@@ -54,7 +58,7 @@ shared_ptr<FileSystemRegistry> FileSystemRegistry::RegisterSubSystem(unique_ptr<
 			                            name);
 		}
 	}
-	new_registry->sub_systems.push_back(make_shared_ptr<FileSystemHandle>(std::move(fs)));
+	new_registry->sub_systems.push_back(make_shared_ptr<FileSystemHandle>(std::move(fs), std::move(registered_by)));
 	return new_registry;
 }
 
@@ -271,9 +275,9 @@ unique_ptr<FileHandle> VirtualFileSystem::WrapOpenedFile(Context &context, uniqu
 	return file_handle;
 }
 
-void VirtualFileSystem::RegisterSubSystem(unique_ptr<BaseFileSystem> fs) {
+void VirtualFileSystem::RegisterSubSystem(unique_ptr<BaseFileSystem> fs, string registered_by) {
 	lock_guard<mutex> guard(registry_lock);
-	auto new_registry = file_system_registry->RegisterSubSystem(std::move(fs));
+	auto new_registry = file_system_registry->RegisterSubSystem(std::move(fs), std::move(registered_by));
 	file_system_registry.atomic_store(new_registry);
 }
 
@@ -325,6 +329,16 @@ vector<string> VirtualFileSystem::ListSubSystems() {
 		names.push_back(sub_system->file_system->GetName());
 	}
 	return names;
+}
+
+vector<RegisteredFileSystem> VirtualFileSystem::ListRegisteredSubSystems() {
+	auto registry = file_system_registry.atomic_load();
+	vector<RegisteredFileSystem> result;
+	result.push_back(RegisteredFileSystem {registry->default_fs->file_system->GetName(), string(), true});
+	for (auto &sub_system : registry->sub_systems) {
+		result.push_back(RegisteredFileSystem {sub_system->file_system->GetName(), sub_system->registered_by, false});
+	}
+	return result;
 }
 
 std::string VirtualFileSystem::GetName() const {
