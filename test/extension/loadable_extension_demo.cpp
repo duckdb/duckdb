@@ -28,6 +28,7 @@
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/logging/log_manager.hpp"
 #include "duckdb/logging/log_sink.hpp"
+#include "duckdb/logging/log_type.hpp"
 #include "duckdb/common/exception/conversion_exception.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/common/extension_type_info.hpp"
@@ -1552,5 +1553,8 @@ DUCKDB_CPP_EXTENSION_ENTRY(loadable_extension_demo, loader) {
 	// Register a log sink, so system table functions can attribute it to this extension
 	shared_ptr<LogSink> demo_log_sink = make_shared_ptr<DemoLogSink>();
 	loader.RegisterLogSink("demo_log_sink", demo_log_sink);
+
+	// Register a log type, so system table functions can attribute it to this extension
+	loader.RegisterLogType(make_uniq<LogType>("DemoLog", LogLevel::LOG_DEBUG));
 }
 }

@@ -369,6 +369,10 @@ bool ExtensionLoader::RegisterLogSink(const string &name, shared_ptr<LogSink> &s
 	return db.GetLogManager().RegisterLogSink(name, sink, *this);
 }
 
+void ExtensionLoader::RegisterLogType(unique_ptr<LogType> type) {
+	db.GetLogManager().RegisterLogType(std::move(type), *this);
+}
+
 void ExtensionLoader::RegisterCastFunction(const LogicalType &source, const LogicalType &target,
                                            bind_cast_function_t bind_function, int64_t implicit_cast_cost) {
 	auto &config = DBConfig::GetConfig(db);

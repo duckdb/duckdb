@@ -339,7 +339,7 @@ void LogManager::SetConfigInternal(LogConfig new_config) {
 	global_logger->UpdateConfig(*config);
 }
 
-void LogManager::RegisterLogType(unique_ptr<LogType> type) {
+void LogManager::RegisterLogType(unique_ptr<LogType> type, optional_ptr<ExtensionLoader> loader) {
 	annotated_unique_lock<annotated_mutex> lck(lock);
 
 	auto lookup = registered_log_types.find(type->name);
@@ -347,7 +347,22 @@ void LogManager::RegisterLogType(unique_ptr<LogType> type) {
 		throw InvalidInputException("Registered log writer '%s' already exists", type->name);
 	}
 
+	// copy the extension name: the loader only lives for the duration of the load
+	log_type_registered_by[type->name] = loader ? loader->GetExtensionName().GetIdentifierName() : string();
 	registered_log_types[type->name] = std::move(type);
+}
+
+vector<RegisteredLogType> LogManager::GetLogTypes() {
+	annotated_unique_lock<annotated_mutex> lck(lock);
+	vector<RegisteredLogType> result;
+	for (auto &entry : registered_log_types) {
+		auto by = log_type_registered_by.find(entry.first);
+		result.push_back(RegisteredLogType {entry.second->name, entry.second->level, entry.second->is_structured,
+		                                    by == log_type_registered_by.end() ? string() : by->second});
+	}
+	std::sort(result.begin(), result.end(),
+	          [](const RegisteredLogType &a, const RegisteredLogType &b) { return a.name < b.name; });
+	return result;
 }
 
 void LogManager::RegisterDefaultLogTypes() {
