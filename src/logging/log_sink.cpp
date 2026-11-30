@@ -92,6 +92,31 @@ void LogSink::UpdateConfig(DatabaseInstance &db, case_insensitive_map_t<Value> &
 	}
 }
 
+void VerifyLogSinkOptionValue(const string &sink_name, const string &option, const Value &value) {
+	if (value.IsNull()) {
+		throw InvalidInputException("Log sink '%s': option '%s' cannot be NULL", sink_name, option);
+	}
+	auto option_name = StringUtil::Lower(option);
+	LogicalType option_type = LogicalType::VARCHAR;
+	if (option_name == "buffer_size") {
+		option_type = LogicalType::UBIGINT;
+	} else if (option_name == "normalize" || option_name == "only_flush_on_full_buffer") {
+		option_type = LogicalType::BOOLEAN;
+	}
+	auto cast_value = value.DefaultTryCastAs(option_type);
+	if (!cast_value) {
+		throw InvalidInputException("Log sink '%s': option '%s' must be a %s, not '%s'", sink_name, option,
+		                            option_type.ToString(), value.ToString());
+	}
+	if (option_type == LogicalType::VARCHAR && (*cast_value).ToString().empty()) {
+		throw InvalidInputException("Log sink '%s': option '%s' cannot be empty", sink_name, option);
+	}
+}
+
+case_insensitive_map_t<Value> LogSink::GetConfig() {
+	return case_insensitive_map_t<Value>();
+}
+
 unique_ptr<TableRef> LogSink::BindReplace(ClientContext &context, TableFunctionBindInput &input,
                                           LoggingTargetTable table) {
 	return nullptr;
@@ -114,7 +139,87 @@ CSVLogSink::CSVLogSink(DatabaseInstance &db, bool normalize, idx_t buffer_size)
 
 void BufferingLogSink::UpdateConfig(DatabaseInstance &db, case_insensitive_map_t<Value> &config) {
 	lock_guard<mutex> lck(lock);
+	VerifyConfigInternal(config);
+	// the buffered log entries are written before anything changes, so that a failing write changes nothing
+	bool has_entries = false;
+	for (auto &buffer : buffers) {
+		has_entries |= IsEnabledInternal(buffer.first) && buffer.second->size() > 0;
+	}
+	if (!config.empty() && has_entries) {
+		FlushAllInternal();
+	}
 	return UpdateConfigInternal(db, config);
+}
+
+case_insensitive_map_t<Value> BufferingLogSink::GetConfig() {
+	lock_guard<mutex> lck(lock);
+	case_insensitive_map_t<Value> config;
+	GetConfigInternal(config);
+	return config;
+}
+
+void BufferingLogSink::VerifyConfigInternal(case_insensitive_map_t<Value> config) {
+	for (const auto &it : config) {
+		if (StringUtil::CIEquals(it.first, "buffer_size") ||
+		    StringUtil::CIEquals(it.first, "only_flush_on_full_buffer")) {
+			VerifyLogSinkOptionValue(GetSinkName(), it.first, it.second);
+		} else if (StringUtil::CIEquals(it.first, "normalize")) {
+			// the sinks that can normalize the logs handle this option themselves
+			throw InvalidInputException("Log sink '%s' has no option 'normalize'", GetSinkName());
+		} else {
+			throw InvalidInputException("Unrecognized log sink config option for sink: '%s': '%s'", GetSinkName(),
+			                            it.first);
+		}
+	}
+}
+
+void CSVLogSink::VerifyConfigInternal(case_insensitive_map_t<Value> config) {
+	auto delim = config.find("delim");
+	if (delim != config.end()) {
+		VerifyLogSinkOptionValue(GetSinkName(), delim->first, delim->second);
+		config.erase(delim);
+	}
+	BufferingLogSink::VerifyConfigInternal(std::move(config));
+}
+
+void FileLogSink::VerifyConfigInternal(case_insensitive_map_t<Value> config) {
+	for (const auto &it : config) {
+		if (StringUtil::CIEquals(it.first, "path") || StringUtil::CIEquals(it.first, "normalize")) {
+			VerifyLogSinkOptionValue(GetSinkName(), it.first, it.second);
+		}
+	}
+	auto new_path = base_path;
+	auto new_normalize = normalize_contexts;
+	ApplyPathOptions(config, new_path, new_normalize);
+	if (StringUtil::EndsWith(new_path, ".csv") && new_normalize) {
+		throw InvalidConfigurationException(
+		    "Can not set path to '%s' while normalize is true. Normalize will make DuckDB write multiple log files to "
+		    "more efficiently store log entries. Please specify a directory path instead of a csv file path, or set "
+		    "normalize to false.",
+		    new_path);
+	}
+	config.erase("path");
+	config.erase("normalize");
+	CSVLogSink::VerifyConfigInternal(std::move(config));
+}
+
+void BufferingLogSink::GetConfigInternal(case_insensitive_map_t<Value> &config) {
+	config["buffer_size"] = Value::UBIGINT(buffer_limit);
+	// a debug option, only shown when it is used
+	if (only_flush_on_full_buffer) {
+		config["only_flush_on_full_buffer"] = Value::BOOLEAN(true);
+	}
+}
+
+void CSVLogSink::GetConfigInternal(case_insensitive_map_t<Value> &config) {
+	BufferingLogSink::GetConfigInternal(config);
+	config["delim"] = Value(reader_options->dialect_options.state_machine_options.delimiter.GetValue());
+}
+
+void FileLogSink::GetConfigInternal(case_insensitive_map_t<Value> &config) {
+	CSVLogSink::GetConfigInternal(config);
+	config["path"] = Value(base_path);
+	config["normalize"] = Value::BOOLEAN(normalize_contexts);
 }
 
 bool BufferingLogSink::IsEnabled(LoggingTargetTable table) {
@@ -366,18 +471,48 @@ void FileLogSink::Truncate() {
 	// Reset buffers
 	ResetAllBuffers();
 
-	for (const auto &it : tables) {
-		auto &file_writer = it.second.file_writer;
-		if (!file_writer) {
-			continue;
+	auto &fs = db.GetFileSystem();
+	for (auto &it : tables) {
+		auto &table_writer = it.second;
+		// a closed file is truncated as well, and closed again
+		bool reopened = false;
+		if (!table_writer.file_writer) {
+			if (table_writer.path.empty() || !IsEnabledInternal(it.first) || !fs.FileExists(table_writer.path)) {
+				continue;
+			}
+			InitializeFile(db, it.first);
+			reopened = true;
 		}
 		// Truncate the file writer
-		file_writer->Truncate(0);
+		table_writer.file_writer->Truncate(0);
 		auto &writer = GetWriter(it.first);
 		// Reset writer and header option, then re-initialize
 		writer.Reset(nullptr);
 		writer.options.dialect_options.header = CSVOption<bool>(true);
 		writer.Initialize(true);
+		if (reopened) {
+			table_writer.file_writer->Sync();
+			CloseFile(table_writer);
+		}
+	}
+}
+
+void FileLogSink::CloseFile(TableWriter &table_writer) {
+	table_writer.file_writer.reset();
+	table_writer.initialized = false;
+}
+
+void FileLogSink::CloseFiles() {
+	lock_guard<mutex> lck(lock);
+	bool initialized = false;
+	for (auto &it : tables) {
+		initialized |= it.second.initialized;
+	}
+	if (initialized) {
+		FlushAllInternal();
+	}
+	for (auto &it : tables) {
+		CloseFile(it.second);
 	}
 }
 
@@ -401,23 +536,77 @@ void FileLogSink::Initialize(LoggingTargetTable table) {
 	}
 }
 
+map<LoggingTargetTable, string> FileLogSink::GetTablePaths(DatabaseInstance &db, const string &base_path,
+                                                           bool normalize) {
+	map<LoggingTargetTable, string> result;
+	auto &fs = FileSystem::GetFileSystem(db);
+	if (normalize) {
+		result[LoggingTargetTable::LOG_CONTEXTS] = fs.JoinPath(base_path, "duckdb_log_contexts.csv");
+		result[LoggingTargetTable::LOG_ENTRIES] = fs.JoinPath(base_path, "duckdb_log_entries.csv");
+	} else if (StringUtil::EndsWith(base_path, ".csv")) {
+		// the denormalized logs go into a single file: the csv path itself, or a file in the directory
+		result[LoggingTargetTable::ALL_LOGS] = base_path;
+	} else {
+		result[LoggingTargetTable::ALL_LOGS] = fs.JoinPath(base_path, "duckdb_logs.csv");
+	}
+	return result;
+}
+
 void FileLogSink::SetPaths(const string &base_path) {
 	for (auto &it : tables) {
 		it.second.path.clear();
 	}
+	for (auto &it : GetTablePaths(db, base_path, normalize_contexts)) {
+		tables[it.first].path = it.second;
+	}
+}
 
-	auto &fs = FileSystem::GetFileSystem(db);
-	if (normalize_contexts) {
-		tables[LoggingTargetTable::LOG_CONTEXTS].path = fs.JoinPath(base_path, "duckdb_log_contexts.csv");
-		tables[LoggingTargetTable::LOG_ENTRIES].path = fs.JoinPath(base_path, "duckdb_log_entries.csv");
-	} else {
-		// the denormalized logs go into a single file: the csv path itself, or a file in the directory
-		if (StringUtil::EndsWith(base_path, ".csv")) {
-			tables[LoggingTargetTable::ALL_LOGS].path = base_path;
-		} else {
-			tables[LoggingTargetTable::ALL_LOGS].path = fs.JoinPath(base_path, "duckdb_logs.csv");
+void FileLogSink::ApplyPathOptions(const case_insensitive_map_t<Value> &config, string &path, bool &normalize) {
+	bool normalize_set_explicitly = false;
+	for (const auto &it : config) {
+		auto key = StringUtil::Lower(it.first);
+		if (key == "path") {
+			auto path_value = it.second.ToString();
+			//! We implicitly set normalize to false when a path ending in .csv is specified
+			if (!normalize_set_explicitly && StringUtil::EndsWith(path_value, ".csv")) {
+				normalize = false;
+			}
+			path = path_value;
+		} else if (key == "normalize") {
+			normalize_set_explicitly = true;
+			normalize = it.second.GetValue<bool>();
 		}
 	}
+}
+
+static vector<string> GetFilePathsOf(const map<LoggingTargetTable, string> &table_paths) {
+	vector<string> result;
+	for (auto &it : table_paths) {
+		result.push_back(it.second);
+	}
+	return result;
+}
+
+vector<string> FileLogSink::GetFilePaths(const case_insensitive_map_t<Value> &config) {
+	lock_guard<mutex> lck(lock);
+	auto path = base_path;
+	auto normalize = normalize_contexts;
+	ApplyPathOptions(config, path, normalize);
+	if (path.empty()) {
+		return vector<string>();
+	}
+	return GetFilePathsOf(GetTablePaths(db, path, normalize));
+}
+
+vector<string> FileLogSink::GetNewSinkFilePaths(DatabaseInstance &db, const case_insensitive_map_t<Value> &config) {
+	// a new file sink has no path, and normalizes the log entries
+	string path;
+	bool normalize = true;
+	ApplyPathOptions(config, path, normalize);
+	if (path.empty()) {
+		return vector<string>();
+	}
+	return GetFilePathsOf(GetTablePaths(db, path, normalize));
 }
 
 void FileLogSink::UpdateConfigInternal(DatabaseInstance &db, case_insensitive_map_t<Value> &config) {
@@ -426,36 +615,20 @@ void FileLogSink::UpdateConfigInternal(DatabaseInstance &db, case_insensitive_ma
 	// a config without a path keeps the current one
 	string new_path = base_path;
 	bool normalize_contexts_new_value = normalize_contexts;
-	bool normalize_set_explicitly = false;
+	ApplyPathOptions(config_copy, new_path, normalize_contexts_new_value);
 	bool require_reinitializing_files = false;
 
 	vector<string> to_remove;
 	for (const auto &it : config_copy) {
 		auto key = StringUtil::Lower(it.first);
-		if (key == "path") {
-			auto path_value = it.second.ToString();
-			//! We implicitly set normalize to false when a path ending in .csv is specified
-			if (!normalize_set_explicitly && StringUtil::EndsWith(path_value, ".csv")) {
-				normalize_contexts_new_value = false;
-			}
-			new_path = path_value;
-			to_remove.push_back(it.first);
-		} else if (key == "normalize") {
-			normalize_set_explicitly = true;
-			normalize_contexts_new_value = it.second.GetValue<bool>();
+		if (key == "path" || key == "normalize") {
 			to_remove.push_back(it.first);
 		} else if (key == "delim") {
 			require_reinitializing_files = true;
 		}
 	}
 
-	if (StringUtil::EndsWith(new_path, ".csv") && normalize_contexts_new_value) {
-		throw InvalidConfigurationException(
-		    "Can not set path to '%s' while normalize is true. Normalize will make DuckDB write multiple log files to "
-		    "more efficiently store log entries. Please specify a directory path instead of a csv file path, or set "
-		    "normalize to false.",
-		    new_path);
-	}
+	// VerifyConfigInternal verified the path and normalize options
 
 	// If any writer is initialized, we flush first:
 	// - when switching between normalized and denormalized, this is necessary since we are changing the buffer schema
@@ -489,7 +662,11 @@ void FileLogSink::UpdateConfigInternal(DatabaseInstance &db, case_insensitive_ma
 		SetPaths(new_path);
 		// the open files are the ones of the previous path
 		for (auto &table : tables) {
-			table.second.initialized = false;
+			CloseFile(table.second);
+		}
+		// the new files need the contexts as well, the ones written so far went to the previous files
+		if (initialized) {
+			ForgetLoggingContextsInternal();
 		}
 	}
 
@@ -525,11 +702,15 @@ unique_ptr<TableRef> FileLogSink::BindReplace(ClientContext &context, TableFunct
 		return nullptr;
 	}
 
-	// We start by flushing the table to ensure we scan the latest version
-	FlushInternal(source_table);
-
 	string select = "SELECT *";
 	string path = tables[source_table].path;
+
+	// We start by flushing the table to ensure we scan the latest version. A closed file is read as it is: there is
+	// nothing to flush, and opening it would lock it against the read on some systems
+	if (tables[source_table].initialized || HasBufferedEntriesInternal(source_table) ||
+	    !db.GetFileSystem().FileExists(path)) {
+		FlushInternal(source_table);
+	}
 
 	string columns;
 	if (source_table == LoggingTargetTable::ALL_LOGS) {
@@ -566,6 +747,15 @@ BufferingLogSink::BufferingLogSink(DatabaseInstance &db_p, idx_t buffer_size, bo
 
 void BufferingLogSink::ResetLogBuffers() {
 	InitializeLogBuffers();
+	registered_contexts.clear();
+}
+
+bool BufferingLogSink::HasBufferedEntriesInternal(LoggingTargetTable table) {
+	auto entry = buffers.find(table);
+	return entry != buffers.end() && entry->second->size() > 0;
+}
+
+void BufferingLogSink::ForgetLoggingContextsInternal() {
 	registered_contexts.clear();
 }
 

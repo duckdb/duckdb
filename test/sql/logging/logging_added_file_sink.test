@@ -54,11 +54,11 @@ SELECT count(*) FROM duckdb_logs('file', denormalized_table=true) WHERE message 
 ----
 2
 
-# duckdb_log_sinks shows the options the user set
-query III
-SELECT map_keys(config), config['path'] LIKE '%logging_added_file_sink.csv', config['buffer_size'] FROM duckdb_log_sinks() WHERE name = 'file'
+# duckdb_log_sinks shows the options of the sink
+query IIII
+SELECT map_keys(config), config['path'] LIKE '%logging_added_file_sink.csv', config['buffer_size'], config['delim'] FROM duckdb_log_sinks() WHERE name = 'file'
 ----
-[buffer_size, path]	true	100
+[buffer_size, delim, normalize, path]	true	100	,
 
 # truncate_duckdb_logs only clears the default log sink
 statement ok

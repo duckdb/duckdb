@@ -15,9 +15,11 @@ struct DuckDBLogSinksEntry {
 	//! Whether the sink receives log entries
 	bool active;
 	string level;
-	//! The log types the sink receives, NULL for every log type
+	//! The log types the sink receives, NULL for every log type but the disabled log types
 	Value log_types;
-	//! The options the user set on the sink, sorted by name
+	//! The log types the sink leaves out, NULL for none
+	Value disabled_log_types;
+	//! The options of the sink, sorted by name
 	InsertionOrderPreservingMap<string> config;
 };
 
@@ -44,10 +46,23 @@ static unique_ptr<FunctionData> DuckDBLogSinksBind(ClientContext &context, Table
 	names.emplace_back("log_types");
 	return_types.emplace_back(LogicalType::LIST(LogicalType::VARCHAR));
 
+	names.emplace_back("disabled_log_types");
+	return_types.emplace_back(LogicalType::LIST(LogicalType::VARCHAR));
+
 	names.emplace_back("config");
 	return_types.emplace_back(LogicalType::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR));
 
 	return nullptr;
+}
+
+static Value SortedLogTypes(const unordered_set<string> &log_types_p) {
+	vector<string> log_types(log_types_p.begin(), log_types_p.end());
+	std::sort(log_types.begin(), log_types.end());
+	vector<Value> values;
+	for (auto &log_type : log_types) {
+		values.emplace_back(log_type);
+	}
+	return Value::LIST(LogicalType::VARCHAR, std::move(values));
 }
 
 static DuckDBLogSinksEntry CreateLogSinksEntry(const string &name, const LogSinkEntry &sink) {
@@ -57,22 +72,20 @@ static DuckDBLogSinksEntry CreateLogSinksEntry(const string &name, const LogSink
 	result.active = sink.filter.enabled;
 	result.level = EnumUtil::ToString(sink.filter.level);
 	result.log_types = Value(LogicalType::LIST(LogicalType::VARCHAR));
+	result.disabled_log_types = Value(LogicalType::LIST(LogicalType::VARCHAR));
 	if (sink.filter.mode == LogMode::ENABLE_SELECTED) {
-		vector<string> log_types(sink.filter.enabled_log_types.begin(), sink.filter.enabled_log_types.end());
-		std::sort(log_types.begin(), log_types.end());
-		vector<Value> values;
-		for (auto &log_type : log_types) {
-			values.emplace_back(log_type);
-		}
-		result.log_types = Value::LIST(LogicalType::VARCHAR, std::move(values));
+		result.log_types = SortedLogTypes(sink.filter.enabled_log_types);
+	} else if (sink.filter.mode == LogMode::DISABLE_SELECTED) {
+		result.disabled_log_types = SortedLogTypes(sink.filter.disabled_log_types);
 	}
+	auto config = sink.sink->GetConfig();
 	vector<string> keys;
-	for (auto &entry : sink.config) {
-		keys.push_back(entry.first);
+	for (auto &entry : config) {
+		keys.push_back(StringUtil::Lower(entry.first));
 	}
 	std::sort(keys.begin(), keys.end());
 	for (auto &key : keys) {
-		result.config[key] = sink.config.at(key).ToString();
+		result.config[key] = config.at(key).ToString();
 	}
 	return result;
 }
@@ -103,7 +116,8 @@ static void DuckDBLogSinksFunction(ClientContext &context, TableFunctionInput &d
 		output.data[2].Append(Value::BOOLEAN(entry.active));
 		output.data[3].Append(Value(entry.level));
 		output.data[4].Append(entry.log_types);
-		output.data[5].Append(Value::MAP(entry.config));
+		output.data[5].Append(entry.disabled_log_types);
+		output.data[6].Append(Value::MAP(entry.config));
 		count++;
 	}
 }

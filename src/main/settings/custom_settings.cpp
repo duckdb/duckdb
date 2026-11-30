@@ -1775,7 +1775,7 @@ void WarningsAsErrorsSetting::OnSet(SettingCallbackInfo &info, Value &input) {
 		    "solve, run: 'SET enable_logging=true;' and 'SET warnings_as_errors=true;' after startup");
 	}
 	auto &log_manager = LogManager::Get(*info.context);
-	if (!log_manager.GetConfig().enabled) {
+	if (!log_manager.IsLoggingEnabled()) {
 		throw InvalidInputException(
 		    "Cannot set 'warnings_as_errors=true'; no logger is available. To solve, run: 'SET enable_logging=true;'");
 	}

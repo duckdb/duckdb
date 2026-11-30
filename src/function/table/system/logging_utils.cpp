@@ -161,7 +161,9 @@ static void WarnIfWarningsAreNoLongerPrinted(ClientContext &context, const Enabl
 		return;
 	}
 	auto &filter_update = bind_data.filter_update;
-	const bool leaves_shell_sink = !bind_data.sink_type.empty() && !IsShellLogSink(bind_data.sink_type);
+	// a stdout sink prints the warnings to the console as well, unless it drops them
+	const bool to_stdout = StringUtil::CIEquals(bind_data.sink_type, LogConfig::STDOUT_STORAGE_NAME);
+	const bool leaves_shell_sink = !bind_data.sink_type.empty() && !IsShellLogSink(bind_data.sink_type) && !to_stdout;
 	const bool drops_warnings = (filter_update.set_level && filter_update.level > LogLevel::LOG_WARNING) ||
 	                            (filter_update.set_log_types && !filter_update.log_types.empty());
 	if (!leaves_shell_sink && !drops_warnings) {
@@ -187,7 +189,8 @@ static void WarnIfWarningsAreNoLongerPrinted(ClientContext &context, const Enabl
 		}
 		hint = StringUtil::Format("The default log sink prints the warnings to the console. To log other entries "
 		                          "instead, enable a log sink for them, e.g. CALL enable_log_sink('my_logs', type := "
-		                          "'memory'%s).",
+		                          "'%s'%s).",
+		                          to_stdout ? LogConfig::STDOUT_STORAGE_NAME : LogConfig::IN_MEMORY_STORAGE_NAME,
 		                          parameters);
 	}
 	DUCKDB_LOG_WARNING(context,
@@ -196,21 +199,34 @@ static void WarnIfWarningsAreNoLongerPrinted(ClientContext &context, const Enabl
 	                   hint)
 }
 
+//! The settings that enable_logging changes, it is refused when the configuration lock covers them
+static void CheckEnableLoggingLock(ClientContext &context) {
+	auto &config = DBConfig::GetConfig(context);
+	config.CheckLock(EnableLogging::Name);
+	config.CheckLock(EnabledLogTypes::Name);
+	config.CheckLock(LoggingLevel::Name);
+	config.CheckLock(LoggingMode::Name);
+	config.CheckLock(LoggingStorage::Name);
+}
+
 static void EnableLogging(ClientContext &context, TableFunctionInput &data, DataChunk &output) {
 	auto bind_data = data.bind_data->Cast<EnableLoggingBindData>();
+	// a prepared call can run after the configuration was locked
+	CheckEnableLoggingLock(context);
 
+	auto &log_manager = context.db->GetLogManager();
+	// a prepared call can run after the sink it was bound against changed
+	VerifyFileSinkPath(log_manager, bind_data.sink_type, bind_data.sink_config);
+	// the change is verified before warning about it
+	log_manager.VerifyEnableLogSink(*context.db, LogConfig::DEFAULT_LOG_SINK_NAME, bind_data.sink_type,
+	                                bind_data.sink_config);
 	for (auto &parameter : bind_data.deprecated_parameters) {
 		DUCKDB_LOG_WARNING(*context.db, "the %s parameter of enable_logging is deprecated: use %s instead", parameter,
 		                   GetSinkParameterName(parameter));
 	}
-
-	auto &log_manager = context.db->GetLogManager();
 	WarnIfWarningsAreNoLongerPrinted(context, bind_data);
 	log_manager.WarnIfPrintedTwice(*context.db, LogConfig::DEFAULT_LOG_SINK_NAME, bind_data.sink_type,
 	                               bind_data.filter_update);
-
-	// a prepared call can run after the sink it was bound against changed
-	VerifyFileSinkPath(log_manager, bind_data.sink_type, bind_data.sink_config);
 
 	// enable_logging configures the default log sink, a failed change leaves the sinks as they were
 	log_manager.EnableLogSink(*context.db, LogConfig::DEFAULT_LOG_SINK_NAME, bind_data.sink_type, bind_data.sink_config,
@@ -223,12 +239,7 @@ static unique_ptr<FunctionData> BindEnableLogging(ClientContext &context, TableF
 		throw InvalidInputException("EnableLogging: expected 0 or 1 parameter");
 	}
 
-	auto &config = DBConfig::GetConfig(context);
-	config.CheckLock(EnableLogging::Name);
-	config.CheckLock(EnabledLogTypes::Name);
-	config.CheckLock(LoggingLevel::Name);
-	config.CheckLock(LoggingMode::Name);
-	config.CheckLock(LoggingStorage::Name);
+	CheckEnableLoggingLock(context);
 
 	auto result = make_uniq<EnableLoggingBindData>();
 
@@ -265,6 +276,9 @@ static unique_ptr<FunctionData> BindEnableLogging(ClientContext &context, TableF
 		} else if (key == "level") {
 			SetLevel("EnableLogging", param.second, result->filter_update);
 		} else if (key == "sink") {
+			if (param.second.IsNull() || param.second.ToString().empty()) {
+				throw InvalidInputException("EnableLogging: %s cannot be NULL or empty", name);
+			}
 			sink_isset = true;
 			result->sink_type = param.second.ToString();
 		} else if (!SetSinkParameter("EnableLogging", key, name, param.second, result->sink_config)) {
@@ -305,6 +319,8 @@ static unique_ptr<FunctionData> BindEnableLogging(ClientContext &context, TableF
 
 //! Turns the default log sink off
 static void DisableLogging(ClientContext &context, TableFunctionInput &data, DataChunk &output) {
+	// a prepared call can run after the configuration was locked
+	DBConfig::GetConfig(context).CheckLock(EnableLogging::Name);
 	context.db->GetLogManager().SetEnableLogging(false);
 }
 
@@ -364,6 +380,18 @@ static void CheckLogSinkLock(ClientContext &context, const char *function_name, 
 	}
 }
 
+//! Turning a sink off is turning logging off for it
+static void CheckDisableLogSinkLock(ClientContext &context) {
+	CheckLogSinkLock(context, "disable_log_sink", {EnableLogging::Name});
+}
+
+//! Enabling a sink sets the settings that enable_logging sets
+static void CheckEnableLogSinkLock(ClientContext &context) {
+	CheckLogSinkLock(
+	    context, "enable_log_sink",
+	    {EnableLogging::Name, EnabledLogTypes::Name, LoggingLevel::Name, LoggingMode::Name, LoggingStorage::Name});
+}
+
 static unique_ptr<FunctionData> BindLogSinkName(ClientContext &context, TableFunctionBindInput &input,
                                                 vector<LogicalType> &return_types, vector<Identifier> &names) {
 	if (input.inputs[0].IsNull()) {
@@ -382,15 +410,13 @@ static unique_ptr<FunctionData> BindLogSinkName(ClientContext &context, TableFun
 
 static unique_ptr<FunctionData> BindDisableLogSink(ClientContext &context, TableFunctionBindInput &input,
                                                    vector<LogicalType> &return_types, vector<Identifier> &names) {
-	// turning a sink off is turning logging off for it
-	CheckLogSinkLock(context, "disable_log_sink", {EnableLogging::Name});
+	CheckDisableLogSinkLock(context);
 	return BindLogSinkName(context, input, return_types, names);
 }
 
 static unique_ptr<FunctionData> BindEnableLogSink(ClientContext &context, TableFunctionBindInput &input,
                                                   vector<LogicalType> &return_types, vector<Identifier> &names) {
-	CheckLogSinkLock(context, "enable_log_sink",
-	                 {EnableLogging::Name, EnabledLogTypes::Name, LoggingLevel::Name, LoggingStorage::Name});
+	CheckEnableLogSinkLock(context);
 	auto result = BindLogSinkName(context, input, return_types, names);
 	auto &bind_data = result->Cast<LogSinkNameBindData>();
 	for (const auto &param : input.named_parameters) {
@@ -417,7 +443,11 @@ static unique_ptr<FunctionData> BindEnableLogSink(ClientContext &context, TableF
 //! Sends the log entries to this sink
 static void EnableLogSink(ClientContext &context, TableFunctionInput &data, DataChunk &output) {
 	auto &bind_data = data.bind_data->Cast<LogSinkNameBindData>();
+	// a prepared call can run after the configuration was locked
+	CheckEnableLogSinkLock(context);
 	auto &log_manager = context.db->GetLogManager();
+	// the change is verified before warning about it
+	log_manager.VerifyEnableLogSink(*context.db, bind_data.name, bind_data.type, bind_data.sink_config);
 	log_manager.WarnIfPrintedTwice(*context.db, bind_data.name, bind_data.type, bind_data.filter_update);
 	log_manager.EnableLogSink(*context.db, bind_data.name, bind_data.type, bind_data.sink_config,
 	                          bind_data.filter_update);
@@ -426,6 +456,8 @@ static void EnableLogSink(ClientContext &context, TableFunctionInput &data, Data
 //! Stops sending the log entries to this sink, which keeps its log entries
 static void DisableLogSink(ClientContext &context, TableFunctionInput &data, DataChunk &output) {
 	auto &bind_data = data.bind_data->Cast<LogSinkNameBindData>();
+	// a prepared call can run after the configuration was locked
+	CheckDisableLogSinkLock(context);
 	context.db->GetLogManager().DisableLogSink(*context.db, bind_data.name);
 }
 

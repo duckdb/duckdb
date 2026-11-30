@@ -95,7 +95,8 @@ def test_logging_buffering(shell):
         .statement('SELECT 2 as b')
     )
     result = test.run()
-    result.check_not_exist("QueryLog")
+    # no log entry is printed, the hint of the warning about the CLI's sink names the log type
+    result.check_not_exist("QueryLog\tINFO")
 
 
 def test_logs_are_queryable_in_a_memory_sink_in_the_cli(shell):
@@ -131,11 +132,43 @@ def test_stdout_sink_in_the_cli_warns_about_printing_twice(shell):
     result.check_stdout("both print the log entries to the console")
     result.check_stdout("To print them once, run CALL disable_logging().")
 
-    # a stdout default log sink replaces the CLI's sink, which stops printing the warnings
+    # a stdout default log sink replaces the CLI's sink, and prints the warnings to the console instead
     test = ShellTest(shell).statement("CALL enable_logging(sink='stdout')")
     result = test.run()
     result.check_not_exist("both print the log entries to the console")
-    result.check_stdout("CALL enable_log_sink('shell_log_sink', level := 'warning')")
+    result.check_not_exist("The logging settings have been changed")
+
+    # unless it leaves them out: the hint keeps the CLI's sink, and logs the errors to a stdout sink of its own
+    test = ShellTest(shell).statement("CALL enable_logging(sink='stdout', level := 'error')")
+    result = test.run()
+    result.check_stdout("The logging settings have been changed")
+    result.check_stdout("CALL enable_log_sink('my_logs', type := 'stdout', level := 'error')")
+
+    # the CLI's sink next to a stdout default log sink prints the warnings twice
+    test = (
+        ShellTest(shell)
+        .statement("CALL enable_logging(sink='stdout')")
+        .statement("CALL enable_log_sink('shell_log_sink', level := 'warning')")
+    )
+    result = test.run()
+    result.check_stdout("The 'shell_log_sink' log sink and the default log sink, which is 'stdout', both print some of the log entries to the console")
+
+    # two stdout sinks print the log entries twice as well
+    test = (
+        ShellTest(shell)
+        .statement("CALL disable_logging()")
+        .statement("CALL enable_log_sink('stdout')")
+        .statement("CALL enable_log_sink('console', type := 'stdout')")
+    )
+    result = test.run()
+    result.check_stdout("The 'console' log sink and the 'stdout' log sink both print the log entries to the console")
+    result.check_stdout("To print them once, run CALL disable_log_sink('stdout').")
+
+    # a call that fails does not warn
+    test = ShellTest(shell).statement("CALL enable_log_sink('stdout', config := {path: 'x'})")
+    result = test.run()
+    result.check_stderr("has no option 'path'")
+    assert "log entries to the console" not in result.stdout
 
     # a shell sink of its own next to a stdout default log sink prints them twice as well
     test = (

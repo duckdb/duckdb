@@ -16,13 +16,11 @@
 namespace duckdb {
 class LogType;
 
-//! A log sink with its type, the options the user set on it and the log entries it receives
+//! A log sink with its type and the log entries it receives. The sink has its options, see LogSink::GetConfig
 struct LogSinkEntry {
 	//! 'memory', 'stdout', 'file', or the name the sink is registered under
 	string type;
 	shared_ptr<LogSink> sink;
-	//! The options the user set on the sink, with lowercased names
-	case_insensitive_map_t<Value> config;
 	//! Whether the sink receives log entries, and which ones by level and log type. Its storage is the type
 	LogConfig filter;
 };
@@ -91,11 +89,13 @@ public:
 	DUCKDB_API shared_ptr<LogSink> GetRegisteredLogSink(const string &name);
 	//! Whether a log sink with this name exists and is enabled, the default log sink is named 'default'
 	DUCKDB_API bool IsLogSinkEnabled(const string &name);
+	//! Whether a log sink is enabled, the default log sink or a named one
+	DUCKDB_API bool IsLoggingEnabled();
 	DUCKDB_API bool CanScan(LoggingTargetTable table);
 
 	//! Replaces the type and the filter of the default log sink
 	DUCKDB_API void SetConfig(DatabaseInstance &db, const LogConfig &config);
-	//! The sinks with their config and filter, to put back with RestoreConfig when a change fails
+	//! The sinks with their filter, to put back with RestoreConfig when a change fails
 	DUCKDB_API LogConfigAndSinks GetConfigAndSinks();
 	//! Puts back the sinks as GetConfigAndSinks returned them
 	DUCKDB_API void RestoreConfig(LogConfigAndSinks previous);
@@ -114,6 +114,10 @@ public:
 	//! EnableLogSink, without one the sink keeps its filter. Call it without holding the lock, before enabling the sink
 	DUCKDB_API void WarnIfPrintedTwice(DatabaseInstance &db, const string &sink_name, const string &sink_type,
 	                                   optional_ptr<const LogSinkFilterUpdate> filter_update = nullptr);
+	//! Throws if EnableLogSink would fail for these arguments, without changing anything. Call it without holding the
+	//! lock, e.g. to warn about the change only when it can be made
+	DUCKDB_API void VerifyEnableLogSink(DatabaseInstance &db, const string &sink_name, const string &sink_type,
+	                                    const case_insensitive_map_t<Value> &sink_config);
 	//! Enables the log sink with this name, of this type. Without a type, an existing sink keeps its type and a new
 	//! sink is named after its type. The config and the filter update the ones of an existing sink, a sink that gets
 	//! another type is a new sink. The default log sink is named 'default'
@@ -157,18 +161,43 @@ protected:
 	//! Replaces the default log sink by a sink of this type, which gets this filter
 	void SetDefaultLogSinkInternal(DatabaseInstance &db, const string &sink_type, LogConfig filter)
 	    DUCKDB_REQUIRES(lock);
+	//! Throws unless the sink with this name can be enabled as a sink of this type with this config. Without a type,
+	//! sets the type the sink gets
+	void VerifyEnableLogSinkInternal(DatabaseInstance &db, const string &sink_name, string &sink_type,
+	                                 const case_insensitive_map_t<Value> &sink_config) DUCKDB_REQUIRES(lock);
+	//! Throws unless CreateLogSinkInternal can create a sink of this type for the sink with this name
+	void VerifyCanCreateLogSinkInternal(DatabaseInstance &db, const string &sink_name, const string &sink_type)
+	    DUCKDB_REQUIRES(lock);
+	//! Throws unless SetConfig can give the default log sink this type, and enable it if asked to
+	void VerifySetConfigInternal(DatabaseInstance &db, const string &sink_type, bool enable) DUCKDB_REQUIRES(lock);
+	//! Throws unless the default log sink can switch to this type, as the logging_storage setting does
+	void VerifySetDefaultLogSinkInternal(DatabaseInstance &db, const string &sink_type) DUCKDB_REQUIRES(lock);
 	//! A new built-in sink of this type, or the sink registered under this name. Throws if there is none
 	shared_ptr<LogSink> CreateLogSinkInternal(DatabaseInstance &db, const string &sink_type) DUCKDB_REQUIRES(lock);
 	//! The sink with this name, the default log sink for 'default', or nullptr if there is none
 	optional_ptr<LogSinkEntry> GetLogSinkEntryInternal(const string &sink_name) DUCKDB_REQUIRES(lock);
+	//! The default log sink and the named log sinks, with their names
+	vector<pair<string, reference<LogSinkEntry>>> GetLogSinkEntriesInternal() DUCKDB_REQUIRES(lock);
 	//! The name of the entry holding this sink, or an empty string if there is none
 	string GetLogSinkEntryNameInternal(const LogSink &sink) DUCKDB_REQUIRES(lock);
-	//! Throws if an enabled file sink other than the one with this name already writes to this path
-	void VerifyLogFileUnusedInternal(const string &sink_name, const string &path) DUCKDB_REQUIRES(lock);
+	//! The files the sink of this entry writes to once this config is applied, none unless it is a file sink
+	vector<string> GetLogFilePathsInternal(const LogSinkEntry &entry, const case_insensitive_map_t<Value> &sink_config)
+	    DUCKDB_REQUIRES(lock);
+	//! Finds an enabled file sink of these entries, other than the one with this name, that writes to one of these
+	//! files
+	bool FindLogFileWriterInternal(const string &sink_name, const vector<string> &paths,
+	                               const vector<pair<string, reference<LogSinkEntry>>> &entries, string &writer_name,
+	                               string &writer_path) DUCKDB_REQUIRES(lock);
+	//! Throws if an enabled file sink other than the one with this name already writes to one of these files
+	void VerifyLogFilesUnusedInternal(const string &sink_name, const vector<string> &paths) DUCKDB_REQUIRES(lock);
+	//! Throws if the sink of this entry cannot be enabled as it is, because another sink took over its files
+	void VerifyCanEnableInternal(const string &sink_name, const LogSinkEntry &entry) DUCKDB_REQUIRES(lock);
+	//! Flushes the sink of this entry, and closes its files
+	void ReleaseLogSinkInternal(LogSinkEntry &entry) DUCKDB_REQUIRES(lock);
 	//! Throws if a built-in sink of this type has no option of the config. A registered sink checks its own config
 	void VerifyLogSinkConfigInternal(const string &sink_name, const string &sink_type,
 	                                 const case_insensitive_map_t<Value> &sink_config) DUCKDB_REQUIRES(lock);
-	//! Applies the config to the sink and remembers the options the user set
+	//! Applies the config to the sink
 	void UpdateLogSinkConfigInternal(DatabaseInstance &db, const string &sink_name, LogSinkEntry &entry,
 	                                 const case_insensitive_map_t<Value> &sink_config) DUCKDB_REQUIRES(lock);
 	//! Applies the level and the log types to the filter of a sink

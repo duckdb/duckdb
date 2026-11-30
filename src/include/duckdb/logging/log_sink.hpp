@@ -61,6 +61,9 @@ public:
 	LoggingTargetTable table;
 };
 
+//! Throws if the value of an option of the built-in sinks is NULL, empty, or not of the type of the option
+DUCKDB_API void VerifyLogSinkOptionValue(const string &sink_name, const string &option, const Value &value);
+
 // Interface for Log Sink
 class LogSink {
 public:
@@ -79,6 +82,12 @@ public:
 
 	static vector<LogicalType> GetSchema(LoggingTargetTable table);
 	static vector<Identifier> GetColumnNames(LoggingTargetTable table);
+
+	template <class TARGET>
+	TARGET &Cast() {
+		DynamicCastCheck<TARGET>(this);
+		return reinterpret_cast<TARGET &>(*this);
+	}
 
 	//! WRITING
 	DUCKDB_API virtual void WriteLogEntry(timestamp_t timestamp, LogLevel level, const string &log_type,
@@ -105,7 +114,10 @@ public:
 	                                                    LoggingTargetTable table);
 
 	//! CONFIGURATION
+	//! Applies the options of the config. Throws without changing the sink if it cannot apply one of them
 	DUCKDB_API virtual void UpdateConfig(DatabaseInstance &db, case_insensitive_map_t<Value> &config);
+	//! The options the sink applies, by name, e.g. the path of a file sink
+	DUCKDB_API virtual case_insensitive_map_t<Value> GetConfig();
 };
 
 //! The buffering Log sink implements a buffering mechanism around the Base LogSink class. It implements some
@@ -130,6 +142,8 @@ public:
 	void Truncate() override;
 	//! Apply a new log sink configuration
 	void UpdateConfig(DatabaseInstance &db, case_insensitive_map_t<Value> &config) override;
+	//! The options of the sink
+	case_insensitive_map_t<Value> GetConfig() override;
 	//! Returns whether the table is enabled for this sink
 	bool IsEnabled(LoggingTargetTable table) override;
 
@@ -141,6 +155,11 @@ protected:
 	//! This method is called in a chained way down the class hierarchy. This allows each class to interpret its own
 	//! part of the config. Unhandled config values that are left over will result in an error
 	virtual void UpdateConfigInternal(DatabaseInstance &db, case_insensitive_map_t<Value> &config);
+	//! Called down the class hierarchy like UpdateConfigInternal, each class verifies the options it handles and
+	//! passes on the others. Throws if the sink cannot apply the config, before anything changes
+	virtual void VerifyConfigInternal(case_insensitive_map_t<Value> config);
+	//! Called down the class hierarchy like UpdateConfigInternal, each class adds the options it handles
+	virtual void GetConfigInternal(case_insensitive_map_t<Value> &config);
 	//! ResetAllBuffers will clear all buffered data. To be overridden by child classes to ensure their buffers are
 	//! flushed too
 	virtual void ResetAllBuffers();
@@ -174,6 +193,13 @@ private:
 	//! Write out a logging context
 	void WriteLoggingContext(const RegisteredLoggingContext &context);
 
+protected:
+	//! Whether log entries or contexts of the table wait in the buffer
+	bool HasBufferedEntriesInternal(LoggingTargetTable table);
+	//! Forgets which contexts were written, so that they are written again, e.g. to a new file
+	void ForgetLoggingContextsInternal();
+
+private:
 	//! The currently registered RegisteredLoggingContext's
 	unordered_set<idx_t> registered_contexts;
 	//! Configuration for buffering
@@ -207,6 +233,8 @@ protected:
 	void ResizeBuffers() override;
 	//! Implements CSVLogSink specific config handling
 	void UpdateConfigInternal(DatabaseInstance &db, case_insensitive_map_t<Value> &config) override;
+	void VerifyConfigInternal(case_insensitive_map_t<Value> config) override;
+	void GetConfigInternal(case_insensitive_map_t<Value> &config) override;
 
 	/// Interface to child classes
 
@@ -285,11 +313,20 @@ public:
 	unique_ptr<TableRef> BindReplace(ClientContext &context, TableFunctionBindInput &input,
 	                                 LoggingTargetTable table) override;
 
+	//! The files the sink writes to once this config is applied, none without a path
+	vector<string> GetFilePaths(const case_insensitive_map_t<Value> &config);
+	//! The files a new file sink writes to with this config
+	static vector<string> GetNewSinkFilePaths(DatabaseInstance &db, const case_insensitive_map_t<Value> &config);
+	//! Flushes and closes the files, they are opened again for the next log entries
+	void CloseFiles();
+
 protected:
 	/// Implement CSVLogSink interface
 
 	//! Handles the config related to the FileLogSink
 	void UpdateConfigInternal(DatabaseInstance &db, case_insensitive_map_t<Value> &config) override;
+	void VerifyConfigInternal(case_insensitive_map_t<Value> config) override;
+	void GetConfigInternal(case_insensitive_map_t<Value> &config) override;
 	//! Lazily initializes the CSV files before first flush
 	void BeforeFlush(LoggingTargetTable table, DataChunk &chunk) override;
 	//! Calls `Sync` on the FileWriters to ensure a LogSink Flush is flushed to disk immediately
@@ -305,6 +342,10 @@ private:
 	//! Internal helper function to handle the BindReplace generation
 	unique_ptr<TableRef> BindReplaceInternal(ClientContext &context, TableFunctionBindInput &input, const string &path,
 	                                         const string &select_clause, const string &csv_columns);
+	//! Applies the path and the normalize options of the config to this path and normalize setting
+	static void ApplyPathOptions(const case_insensitive_map_t<Value> &config, string &path, bool &normalize);
+	//! The file of each table for this path, the files of the normalized tables are in it as a directory
+	static map<LoggingTargetTable, string> GetTablePaths(DatabaseInstance &db, const string &base_path, bool normalize);
 
 	//! DB reference to get the DB filesystem
 	DatabaseInstance &db;
@@ -327,6 +368,8 @@ private:
 
 private:
 	void SetPaths(const string &base_path);
+	//! Closes the file of a table, it is opened again before its next flush
+	static void CloseFile(TableWriter &table_writer);
 };
 
 //! State for scanning the in memory buffers

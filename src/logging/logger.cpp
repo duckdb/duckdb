@@ -65,13 +65,15 @@ bool ThreadSafeLogger::ShouldLog(const char *log_type, LogLevel log_level) {
 
 	// TODO: improve these: they are currently fairly expensive due to requiring allocations when looking up const char*
 	//       also, we would ideally do prefix matching, not string matching here
-	if (config->mode == LogMode::ENABLE_SELECTED) {
-		return config->enabled_log_types.find(log_type) != config->enabled_log_types.end();
+	if (config->mode == LogMode::ENABLE_SELECTED &&
+	    config->enabled_log_types.find(log_type) == config->enabled_log_types.end()) {
+		return false;
 	}
-	if (config->mode == LogMode::DISABLE_SELECTED) {
-		return config->disabled_log_types.find(log_type) == config->disabled_log_types.end();
+	if (config->mode == LogMode::DISABLE_SELECTED &&
+	    config->disabled_log_types.find(log_type) != config->disabled_log_types.end()) {
+		return false;
 	}
-	return true;
+	return config->AcceptsLevelOf(log_type, log_level);
 }
 
 void ThreadSafeLogger::WriteLogInternal(const char *log_type, LogLevel log_level, const char *log_message) {
@@ -114,6 +116,7 @@ MutableLogger::MutableLogger(const LogConfig &config_p, RegisteredLoggingContext
 	enabled = config.enabled;
 	level = config.level;
 	mode = config.mode;
+	has_log_type_levels = !config.log_type_levels.empty();
 }
 
 void MutableLogger::UpdateConfig(const LogConfig &new_config) {
@@ -124,6 +127,7 @@ void MutableLogger::UpdateConfig(const LogConfig &new_config) {
 	enabled = config.enabled;
 	level = config.level;
 	mode = config.mode;
+	has_log_type_levels = !config.log_type_levels.empty();
 }
 
 void MutableLogger::WriteLogInternal(const char *log_type, LogLevel log_level, const char *log_message) {
@@ -140,21 +144,13 @@ bool MutableLogger::ShouldLog(const char *log_type, LogLevel log_level) {
 		return false;
 	}
 
-	if (mode == LogMode::LEVEL_ONLY) {
+	if (mode == LogMode::LEVEL_ONLY && !has_log_type_levels) {
 		return true;
 	}
 
-	// FIXME: ENABLE_SELECTED and DISABLE_SELECTED are expensive and need full global lock
-	{
-		unique_lock<mutex> lck(lock);
-		if (config.mode == LogMode::ENABLE_SELECTED) {
-			return config.enabled_log_types.find(log_type) != config.enabled_log_types.end();
-		}
-		if (config.mode == LogMode::DISABLE_SELECTED) {
-			return config.disabled_log_types.find(log_type) == config.disabled_log_types.end();
-		}
-	}
-	throw InternalException("Should be unreachable (MutableLogger::ShouldLog)");
+	// FIXME: ENABLE_SELECTED, DISABLE_SELECTED and the levels of the log types are expensive and need full global lock
+	unique_lock<mutex> lck(lock);
+	return config.Accepts(log_type, log_level);
 }
 
 void MutableLogger::Flush() {

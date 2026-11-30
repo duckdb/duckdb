@@ -221,3 +221,28 @@ query I
 SELECT DISTINCT message FROM duckdb_logs('selected') WHERE message IN ('SELECT ''counted''', 'not a query')
 ----
 SELECT 'counted'
+
+# a level that is given stays when the log types change
+statement ok
+CALL enable_log_sink('level_given', type := 'memory', level := 'error')
+
+statement ok
+CALL enable_log_sink('level_given', log_types := ['QueryLog'])
+
+# a level that the log types gave follows them, back to the default level for every log type
+statement ok
+CALL enable_log_sink('level_of_types', type := 'memory', log_types := ['FileSystem'])
+
+query I
+SELECT level FROM duckdb_log_sinks() WHERE name = 'level_of_types'
+----
+TRACE
+
+statement ok
+CALL enable_log_sink('level_of_types', log_types := [])
+
+query III
+SELECT name, level, log_types FROM duckdb_log_sinks() WHERE name IN ('level_given', 'level_of_types') ORDER BY name
+----
+level_given	ERROR	[QueryLog]
+level_of_types	INFO	NULL

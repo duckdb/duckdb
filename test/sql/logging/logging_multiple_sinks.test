@@ -40,13 +40,12 @@ SELECT count(*) FROM duckdb_logs('default') WHERE message = 'once'
 ----
 0
 
-# duckdb_log_sinks lists the default log sink first, then the other sinks by name, with their filter and the options
-# the user set
+# duckdb_log_sinks lists the default log sink first, then the other sinks by name, with their filter and options
 query IIIIII
 SELECT name, type, active, level, log_types, map_keys(config) FROM duckdb_log_sinks()
 ----
-default	memory	false	INFO	NULL	[]
-memory	memory	true	INFO	NULL	[]
+default	memory	false	INFO	NULL	[buffer_size]
+memory	memory	true	INFO	NULL	[buffer_size]
 
 statement ok
 SET enable_logging = true
@@ -251,3 +250,15 @@ query II
 SELECT name, active FROM duckdb_log_sinks() WHERE name = 'stdout'
 ----
 stdout	false
+
+# a sink that leaves out log types lists them
+statement ok
+SET disabled_log_types = 'QueryLog'
+
+statement ok
+SET logging_mode = 'disable_selected'
+
+query III
+SELECT name, log_types, disabled_log_types FROM duckdb_log_sinks() WHERE name = 'default'
+----
+default	NULL	[QueryLog]

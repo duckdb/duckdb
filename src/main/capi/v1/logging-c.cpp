@@ -42,6 +42,12 @@ public:
 		return name;
 	}
 
+	//! Hands the extra data back to the caller, who deletes it
+	void ReleaseExtraData() {
+		extra_data = nullptr;
+		delete_callback = nullptr;
+	}
+
 private:
 	const string name;
 	duckdb_logger_write_log_entry_t write_log_entry_fun;
@@ -124,11 +130,12 @@ duckdb_state duckdb_register_log_storage(duckdb_database database, duckdb_log_st
 
 	const auto success = db.instance->GetLogManager().RegisterLogSink(log_storage_wrapper->name, storage_ptr);
 	if (!success) {
+		// the extra data stays with the log storage, duckdb_destroy_log_storage deletes it
+		shared_storage_ptr->ReleaseExtraData();
 		return DuckDBError;
 	}
 
-	// Avoid leaking memory in case of registration failure because
-	// we transfer ownership when creating the shared pointer.
+	// the log sink owns the extra data now
 	log_storage_wrapper->extra_data = nullptr;
 	log_storage_wrapper->delete_callback = nullptr;
 	return DuckDBSuccess;

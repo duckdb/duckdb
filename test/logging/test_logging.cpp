@@ -9,6 +9,8 @@
 #include "duckdb/logging/log_sink.hpp"
 #include "duckdb/logging/log_manager.hpp"
 #include "duckdb/logging/log_storage.hpp"
+#include "duckdb/logging/log_type.hpp"
+#include "duckdb/common/file_system.hpp"
 
 using namespace duckdb;
 
@@ -324,6 +326,154 @@ TEST_CASE("Test a registered log sink is enabled under one name", "[logging]") {
 	REQUIRE_NO_FAIL(con.Query("call enable_log_sink('counting_sink');"));
 	REQUIRE_NO_FAIL(con.Query("select write_log('ONCE BY NAME');"));
 	REQUIRE(counting_sink->message_counts["ONCE BY NAME"] == 1);
+}
+
+// Whether both the global logger and a newly created logger pass a log entry of this type and level
+static bool LoggersPass(LogManager &log_manager, const char *log_type, LogLevel log_level) {
+	auto logger = log_manager.CreateLogger(LoggingContext(LogContextScope::CONNECTION));
+	auto global_passes = log_manager.GlobalLogger().ShouldLog(log_type, log_level);
+	REQUIRE(global_passes == logger->ShouldLog(log_type, log_level));
+	return global_passes;
+}
+
+TEST_CASE("Test the loggers pass the log entries that some log sink accepts", "[logging]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &log_manager = db.instance->GetLogManager();
+
+	// the default log sink takes the warnings, another sink the file system entries at their trace level
+	REQUIRE_NO_FAIL(con.Query("CALL enable_logging(level := 'warning')"));
+	REQUIRE_NO_FAIL(con.Query("CALL enable_log_sink('files', type := 'memory', log_types := ['FileSystem'])"));
+	REQUIRE(LoggersPass(log_manager, FileSystemLogType::NAME, LogLevel::LOG_TRACE));
+	REQUIRE(LoggersPass(log_manager, QueryLogType::NAME, LogLevel::LOG_WARNING));
+	REQUIRE(!LoggersPass(log_manager, QueryLogType::NAME, LogLevel::LOG_INFO));
+	REQUIRE(!LoggersPass(log_manager, HTTPLogType::NAME, LogLevel::LOG_DEBUG));
+	REQUIRE(!LoggersPass(log_manager, DefaultLogType::NAME, LogLevel::LOG_TRACE));
+
+	// only selected log types, at levels of their own
+	REQUIRE_NO_FAIL(con.Query("CALL enable_logging(log_types := ['QueryLog'])"));
+	REQUIRE(LoggersPass(log_manager, FileSystemLogType::NAME, LogLevel::LOG_TRACE));
+	REQUIRE(LoggersPass(log_manager, QueryLogType::NAME, LogLevel::LOG_INFO));
+	REQUIRE(!LoggersPass(log_manager, QueryLogType::NAME, LogLevel::LOG_TRACE));
+	REQUIRE(!LoggersPass(log_manager, DefaultLogType::NAME, LogLevel::LOG_ERROR));
+
+	// a sink that leaves out a log type, next to one that takes it at a higher level
+	REQUIRE_NO_FAIL(con.Query("CALL disable_log_sink('files')"));
+	REQUIRE_NO_FAIL(con.Query("CALL enable_logging(level := 'info')"));
+	REQUIRE_NO_FAIL(con.Query("SET disabled_log_types = 'QueryLog'"));
+	REQUIRE_NO_FAIL(con.Query("SET logging_mode = 'disable_selected'"));
+	REQUIRE_NO_FAIL(con.Query("CALL enable_log_sink('query_errors', type := 'memory', log_types := ['QueryLog'], "
+	                          "level := 'error')"));
+	REQUIRE(LoggersPass(log_manager, DefaultLogType::NAME, LogLevel::LOG_INFO));
+	REQUIRE(!LoggersPass(log_manager, DefaultLogType::NAME, LogLevel::LOG_DEBUG));
+	REQUIRE(LoggersPass(log_manager, QueryLogType::NAME, LogLevel::LOG_ERROR));
+	REQUIRE(!LoggersPass(log_manager, QueryLogType::NAME, LogLevel::LOG_WARNING));
+
+	// a single sink is its own filter
+	REQUIRE_NO_FAIL(con.Query("CALL disable_log_sink('query_errors')"));
+	REQUIRE(!LoggersPass(log_manager, QueryLogType::NAME, LogLevel::LOG_ERROR));
+	REQUIRE(LoggersPass(log_manager, DefaultLogType::NAME, LogLevel::LOG_INFO));
+}
+
+TEST_CASE("Test a log sink cannot be registered under the name of a log sink", "[logging]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &log_manager = db.instance->GetLogManager();
+
+	REQUIRE_NO_FAIL(con.Query("CALL enable_log_sink('audit', type := 'memory')"));
+	duckdb::shared_ptr<LogSink> sink = make_shared_ptr<MyLogSink>();
+	REQUIRE(!log_manager.RegisterLogSink("Audit", sink));
+	// the name still belongs to the memory sink
+	REQUIRE_NO_FAIL(con.Query("CALL disable_log_sink('audit')"));
+	REQUIRE_NO_FAIL(con.Query("CALL enable_log_sink('audit')"));
+	REQUIRE_NO_FAIL(con.Query("CALL enable_log_sink('audit', type := 'memory')"));
+}
+
+TEST_CASE("Test two file sinks cannot write to one file by a relative and an absolute path", "[logging]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto relative_path = TestCreatePath("relative_and_absolute_logs.csv");
+	auto absolute_path = relative_path;
+	if (!fs.IsPathAbsolute(absolute_path)) {
+		absolute_path = fs.JoinPath(FileSystem::GetWorkingDirectory(), relative_path);
+	}
+	REQUIRE(absolute_path != relative_path);
+	REQUIRE_NO_FAIL(
+	    con.Query("CALL enable_log_sink('relative', type := 'file', config := {path: '" + relative_path + "'})"));
+	auto result =
+	    con.Query("CALL enable_log_sink('absolute', type := 'file', config := {path: '" + absolute_path + "'})");
+	REQUIRE(result->HasError());
+	REQUIRE(StringUtil::Contains(result->GetError(), "Log sink 'relative' already writes to"));
+}
+
+TEST_CASE("Test a file sink applies a config whole or not at all", "[logging]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &log_manager = db.instance->GetLogManager();
+
+	auto a_path = TestCreatePath("whole_config_a.csv");
+	auto b_path = TestCreatePath("whole_config_b.csv");
+	REQUIRE_NO_FAIL(con.Query("CALL enable_log_sink('a', type := 'file', config := {path: '" + a_path + "'})"));
+	auto sink = log_manager.GetLogSink("a");
+
+	// the sink itself refuses the config before it changes anything, also without the LogManager
+	case_insensitive_map_t<Value> bad_value {{"path", Value(b_path)}, {"buffer_size", Value::INTEGER(-1)}};
+	REQUIRE_THROWS(sink->UpdateConfig(*db.instance, bad_value));
+	case_insensitive_map_t<Value> unknown_option {{"path", Value(b_path)}, {"bogus", Value::INTEGER(1)}};
+	REQUIRE_THROWS(sink->UpdateConfig(*db.instance, unknown_option));
+	case_insensitive_map_t<Value> null_value {{"path", Value(b_path)}, {"normalize", Value(LogicalType::BOOLEAN)}};
+	REQUIRE_THROWS(sink->UpdateConfig(*db.instance, null_value));
+	auto config = sink->GetConfig();
+	REQUIRE(config["path"].ToString() == a_path);
+	REQUIRE(config["buffer_size"].GetValue<uint64_t>() == STANDARD_VECTOR_SIZE);
+
+	// a config it can apply changes the sink
+	case_insensitive_map_t<Value> good {{"path", Value(b_path)}, {"buffer_size", Value::INTEGER(10)}};
+	sink->UpdateConfig(*db.instance, good);
+	config = sink->GetConfig();
+	REQUIRE(config["path"].ToString() == b_path);
+	REQUIRE(config["buffer_size"].GetValue<uint64_t>() == 10);
+}
+
+TEST_CASE("Test SetConfig and RestoreConfig verify the files of the log sinks", "[logging]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &log_manager = db.instance->GetLogManager();
+
+	auto path = TestCreatePath("set_and_restore_config.csv");
+	REQUIRE_NO_FAIL(con.Query("CALL enable_logging(type := 'file', config := {path: '" + path + "'})"));
+	auto enabled_config = log_manager.GetConfig();
+
+	// SetConfig disables the default log sink, which closes its file, and another sink takes it over
+	auto disabled_config = enabled_config;
+	disabled_config.enabled = false;
+	log_manager.SetConfig(*db.instance, disabled_config);
+	REQUIRE(!log_manager.IsLogSinkEnabled("default"));
+	auto snapshot = log_manager.GetConfigAndSinks();
+	REQUIRE_NO_FAIL(con.Query("CALL enable_log_sink('other', type := 'file', config := {path: '" + path + "'})"));
+
+	// so SetConfig cannot enable the default log sink again
+	REQUIRE_THROWS_WITH(log_manager.SetConfig(*db.instance, enabled_config),
+	                    Catch::Matchers::Contains("Log sink 'other' already writes to"));
+	REQUIRE(!log_manager.IsLogSinkEnabled("default"));
+
+	// restoring the snapshot drops 'other', which is flushed first
+	REQUIRE_NO_FAIL(con.Query("SELECT write_log('written by other')"));
+	log_manager.RestoreConfig(snapshot);
+	REQUIRE(!log_manager.IsLogSinkEnabled("other"));
+	auto result = con.Query("SELECT count(*) FROM read_csv('" + path + "') WHERE message = 'written by other'");
+	REQUIRE(CHECK_COLUMN(result, 0, {1}));
+
+	// a snapshot with two enabled sinks that write to one file by now is not restored
+	REQUIRE_NO_FAIL(con.Query("CALL enable_log_sink('first', type := 'file', config := {path: '" + path + "'})"));
+	REQUIRE_NO_FAIL(con.Query("CALL enable_log_sink('second', type := 'memory')"));
+	auto both_enabled = log_manager.GetConfigAndSinks();
+	both_enabled.named_log_sinks["second"] = both_enabled.named_log_sinks["first"];
+	REQUIRE_THROWS_WITH(log_manager.RestoreConfig(both_enabled),
+	                    Catch::Matchers::Contains("Cannot restore the log sinks"));
+	REQUIRE(log_manager.IsLogSinkEnabled("first"));
 }
 
 static bool ContainsMessage(const unordered_set<string> &messages, const string &needle) {

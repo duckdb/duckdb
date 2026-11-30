@@ -111,10 +111,11 @@ SELECT count(*) FROM duckdb_logs WHERE message = 'kept'
 statement ok
 CALL enable_logging(config := {path: '{TEST_DIR}/enable_logging_types_and_config.csv'})
 
-query III
-SELECT type, map_keys(config), config['path'] LIKE '%enable_logging_types_and_config.csv' FROM duckdb_log_sinks() WHERE name = 'default'
+# the config shows the options of the sink: a csv path is a single file, which is not normalized
+query IIII
+SELECT type, map_keys(config), config['path'] LIKE '%enable_logging_types_and_config.csv', config['normalize'] FROM duckdb_log_sinks() WHERE name = 'default'
 ----
-file	[path]	true
+file	[buffer_size, delim, normalize, path]	true	false
 
 statement ok
 SELECT write_log('in the file')
@@ -160,7 +161,7 @@ EnableLogging: config must be a struct
 statement ok
 CALL enable_logging(type := 'memory')
 
-query II
-SELECT type, map_keys(config) FROM duckdb_log_sinks() WHERE name = 'default'
+query III
+SELECT type, map_keys(config), config['buffer_size'] FROM duckdb_log_sinks() WHERE name = 'default'
 ----
-memory	[]
+memory	[buffer_size]	2048

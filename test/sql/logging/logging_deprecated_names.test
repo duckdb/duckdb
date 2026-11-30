@@ -131,14 +131,26 @@ CALL enable_logging(storage_path='{TEST_DIR}/logging_deprecated_names.csv')
 the storage_path parameter of enable_logging is deprecated: use sink_path instead
 
 statement error
-CALL enable_logging(storage_normalize=false)
+CALL enable_logging(storage_normalize=false, sink_path='{TEST_DIR}/logging_deprecated_names_normalize')
 ----
 the storage_normalize parameter of enable_logging is deprecated: use sink_normalize instead
+
+# a call that fails does not warn first, it fails with its own error
+statement error
+CALL enable_logging(storage_normalize=false)
+----
+Log sink 'default' is a 'memory' log sink, which has no option 'normalize'. Its only option is buffer_size
 
 statement error
 CALL enable_logging(storage_buffer_size=10)
 ----
 the storage_buffer_size parameter of enable_logging is deprecated: use sink_buffer_size instead
+
+# a sink that does not exist is not warned about first
+statement error
+CALL disable_log_sink('shell_log_storage')
+----
+Log sink 'shell_log_storage' does not exist
 
 statement ok
 SET warnings_as_errors = false;
