@@ -1,6 +1,7 @@
 #include "catch.hpp"
 #include "test_helpers.hpp"
 
+#include "duckdb/common/string_util.hpp"
 #include "duckdb/optimizer/filter_pushdown.hpp"
 #include "duckdb/optimizer/join_order/join_order_optimizer.hpp"
 #include "duckdb/optimizer/join_order/plan_enumerator.hpp"
@@ -8,7 +9,77 @@
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/planner/planner.hpp"
 
+#include <algorithm>
+
 using namespace duckdb;
+
+TEST_CASE("Query graph neighbor traversal preserves prefix order and pruning", "[optimizer][join_order]") {
+	JoinRelationSetManager sets;
+	QueryGraphEdges graph;
+	auto &a = sets.GetJoinRelation(RelationIndex(0));
+	auto &b = sets.GetJoinRelation(RelationIndex(1));
+	auto &ab = sets.GetJoinRelation({RelationIndex(0), RelationIndex(1)});
+	auto &ac = sets.GetJoinRelation({RelationIndex(0), RelationIndex(2)});
+	auto &abc = sets.GetJoinRelation({RelationIndex(0), RelationIndex(1), RelationIndex(2)});
+	auto &x = sets.GetJoinRelation(RelationIndex(10));
+	auto &y = sets.GetJoinRelation(RelationIndex(11));
+	auto &z = sets.GetJoinRelation(RelationIndex(12));
+	auto &w = sets.GetJoinRelation(RelationIndex(13));
+	graph.CreateEdge(a, x, nullptr);
+	graph.CreateEdge(a, x, nullptr);
+	graph.CreateEdge(a, y, nullptr);
+	graph.CreateEdge(ab, z, nullptr);
+	graph.CreateEdge(ac, x, nullptr);
+	graph.CreateEdge(b, w, nullptr);
+
+	vector<idx_t> visited;
+	graph.EnumerateNeighbors(abc, [&](NeighborInfo &neighbor) {
+		visited.push_back(neighbor.neighbor->relations[0].index);
+		return false;
+	});
+	REQUIRE(visited == vector<idx_t> {10, 11, 12, 10, 13});
+	visited.clear();
+	graph.EnumerateNeighbors(abc, [&](NeighborInfo &neighbor) {
+		visited.push_back(neighbor.neighbor->relations[0].index);
+		return neighbor.neighbor == &x;
+	});
+	REQUIRE(visited == vector<idx_t> {10, 13});
+	visited.clear();
+	graph.EnumerateNeighbors(ac, [&](NeighborInfo &neighbor) {
+		visited.push_back(neighbor.neighbor->relations[0].index);
+		return false;
+	});
+	REQUIRE(visited == vector<idx_t> {10, 11, 10});
+
+	auto connections = graph.GetConnections(abc, x);
+	REQUIRE(connections.size() == 2);
+	REQUIRE(&connections[0].get() != &connections[1].get());
+	unordered_set<RelationIndex> excluded {RelationIndex(10), RelationIndex(12)};
+	auto neighbors = graph.GetNeighbors(abc, excluded);
+	std::sort(neighbors.begin(), neighbors.end());
+	REQUIRE(neighbors == vector<RelationIndex> {RelationIndex(11), RelationIndex(13)});
+
+	auto lines = StringUtil::Split(graph.ToString(), '\n');
+	std::sort(lines.begin(), lines.end());
+	REQUIRE(lines == vector<string> {"[0, 1] -> [12]", "[0, 2] -> [10]", "[0] -> [10]", "[0] -> [11]", "[1] -> [13]"});
+}
+
+TEST_CASE("Deep query graph prefixes can be visited, rendered and destroyed", "[optimizer][join_order]") {
+	JoinRelationSetManager sets;
+	const idx_t depth = 4096;
+	auto relations = make_unsafe_uniq_array<RelationIndex>(depth);
+	for (idx_t i = 0; i < depth; i++) {
+		relations[i] = RelationIndex(i);
+	}
+	auto &left = sets.GetJoinRelation(std::move(relations), depth);
+	auto &right = sets.GetJoinRelation(RelationIndex(depth));
+	QueryGraphEdges graph;
+	graph.CreateEdge(left, right, nullptr);
+	auto connections = graph.GetConnections(left, right);
+	REQUIRE(connections.size() == 1);
+	REQUIRE(connections[0].get().neighbor == &right);
+	REQUIRE(graph.ToString() == left.ToString() + " -> " + right.ToString() + "\n");
+}
 
 TEST_CASE("Connected hypergraphs can require original cross products", "[optimizer][join_order]") {
 	DuckDB db;
