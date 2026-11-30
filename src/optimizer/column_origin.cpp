@@ -35,7 +35,8 @@ optional_idx ColumnOriginHelper::GetInvertibleReferenceIndex(const Expression &e
 		return result;
 	}
 	auto &cast = expression.Cast<BoundFunctionExpression>();
-	if (!BoundCastExpression::CastIsInvertible(BoundCastExpression::SourceType(cast),
+	if (BoundCastExpression::IsTryCast(cast) || cast.CanThrow() ||
+	    !BoundCastExpression::CastIsInvertible(BoundCastExpression::SourceType(cast),
 	                                           BoundCastExpression::TargetType(cast))) {
 		return optional_idx();
 	}
