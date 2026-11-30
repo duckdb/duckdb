@@ -59,7 +59,11 @@ TEST_CASE("Query graph neighbor traversal preserves prefix order and pruning", "
 	std::sort(neighbors.begin(), neighbors.end());
 	REQUIRE(neighbors == vector<RelationIndex> {RelationIndex(11), RelationIndex(13)});
 
-	auto lines = StringUtil::Split(graph.ToString(), '\n');
+	auto description = graph.ToString();
+	REQUIRE(description.find("[0] -> [10]") < description.find("[0] -> [11]"));
+	REQUIRE(description.find("[0] -> [11]") < description.find("[0, 1] -> [12]"));
+	REQUIRE(description.find("[0] -> [11]") < description.find("[0, 2] -> [10]"));
+	auto lines = StringUtil::Split(description, '\n');
 	std::sort(lines.begin(), lines.end());
 	REQUIRE(lines == vector<string> {"[0, 1] -> [12]", "[0, 2] -> [10]", "[0] -> [10]", "[0] -> [11]", "[1] -> [13]"});
 }
