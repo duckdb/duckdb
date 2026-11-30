@@ -1,4 +1,5 @@
 #include "catch.hpp"
+#include "test_exception_matcher.hpp"
 
 #include "test_config.hpp"
 #include "test_helpers.hpp"
@@ -583,8 +584,8 @@ TEST_CASE("HTTP request deadlines expire while waiting for transport capacity", 
 	}
 	auto provider = make_shared_ptr<MockHTTPUtil>(HTTPTransportReusePolicy::SHARED);
 	auto manager = HTTPTransportManagerTestHelper::Create(provider, 1);
-	auto holder_session = manager->CreateSession(nullptr, nullptr);
-	auto waiting_session = manager->CreateSession(nullptr, nullptr);
+	auto holder_session = HTTPTransportManagerTestHelper::CreateSession(*manager);
+	auto waiting_session = HTTPTransportManagerTestHelper::CreateSession(*manager);
 	BlockMockRequests(*provider->state);
 	auto holder = std::async(std::launch::async, [&]() {
 		return RunManagedRequest(holder_session, holder_session.Parameters(), "https://example.com/");
@@ -603,7 +604,8 @@ TEST_CASE("HTTP request deadlines expire while waiting for transport capacity", 
 	auto remaining_waiters = HTTPTransportManagerTestHelper::AdmissionWaiters(*manager);
 	AllowMockRequests(*provider->state, NumericLimits<idx_t>::Maximum());
 	CHECK(holder.get());
-	CHECK_THROWS_AS(waiter.get(), InterruptException);
+	CHECK_THROWS_MATCHES(waiter.get(), std::exception,
+	                     ExceptionMatches(ExceptionType::INTERRUPT, Catch::Matchers::Contains("")));
 	CHECK(holder_started);
 	CHECK(queued);
 	CHECK(completed == std::future_status::ready);
@@ -619,9 +621,9 @@ TEST_CASE("HTTP transport manager synchronous session API", "[http_transport_man
 		Connection con(db);
 		auto provider = make_shared_ptr<MockHTTPUtil>(HTTPTransportReusePolicy::SHARED);
 		auto manager = HTTPTransportManagerTestHelper::Create(provider, 1);
-		auto holder_session = manager->CreateSession(nullptr, nullptr);
-		auto waiting_session = manager->CreateSession(nullptr, nullptr);
-		auto next_session = manager->CreateSession(nullptr, nullptr);
+		auto holder_session = HTTPTransportManagerTestHelper::CreateSession(*manager);
+		auto waiting_session = HTTPTransportManagerTestHelper::CreateSession(*manager);
+		auto next_session = HTTPTransportManagerTestHelper::CreateSession(*manager);
 		BlockMockRequests(*provider->state);
 		auto holder = std::async(std::launch::async, [&]() {
 			return RunManagedRequest(holder_session, holder_session.Parameters(), "https://example.com/");
@@ -647,7 +649,8 @@ TEST_CASE("HTTP transport manager synchronous session API", "[http_transport_man
 			HTTPTransportManagerTestHelper::Close(*manager);
 		}
 		CHECK(holder.get());
-		CHECK_THROWS_AS(waiter.get(), InterruptException);
+		CHECK_THROWS_MATCHES(waiter.get(), std::exception,
+		                     ExceptionMatches(ExceptionType::INTERRUPT, Catch::Matchers::Contains("")));
 		CHECK(next.get());
 		CHECK(holder_started);
 		CHECK(queued);

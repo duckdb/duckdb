@@ -1,4 +1,5 @@
 #include "catch.hpp"
+#include "test_exception_matcher.hpp"
 
 #include "duckdb/main/http/http_retry_budget.hpp"
 #include "duckdb/main/http/http_util.hpp"
@@ -22,28 +23,28 @@ TEST_CASE("HTTP request deadlines do not need a client context", "[http][intraqu
 	idx_t attempts = 0;
 	SECTION("expired before sending") {
 		request.deadline = 0;
-		CHECK_THROWS_AS(HTTPUtil::RunRequestWithRetry(
-		                    [&]() {
-			                    attempts++;
-			                    return make_uniq<HTTPResponse>(HTTPStatusCode::OK_200);
-		                    },
-		                    request, {}),
-		                InterruptException);
+		CHECK_THROWS_MATCHES(HTTPUtil::RunRequestWithRetry(
+		                         [&]() {
+			                         attempts++;
+			                         return make_uniq<HTTPResponse>(HTTPStatusCode::OK_200);
+		                         },
+		                         request, {}),
+		                     std::exception, ExceptionMatches(ExceptionType::INTERRUPT, Catch::Matchers::Contains("")));
 		CHECK(attempts == 0);
 	}
 #ifndef DUCKDB_NO_THREADS
 	SECTION("retry backoff") {
 		const auto start = TimePoint::GetTickMs();
 		request.deadline = NumericCast<idx_t>(start + 200);
-		CHECK_THROWS_AS(HTTPUtil::RunRequestWithRetry(
-		                    [&]() {
-			                    attempts++;
-			                    auto response = make_uniq<HTTPResponse>(HTTPStatusCode::ServiceUnavailable_503);
-			                    response->headers.Insert("Retry-After", "5");
-			                    return response;
-		                    },
-		                    request, {}),
-		                InterruptException);
+		CHECK_THROWS_MATCHES(HTTPUtil::RunRequestWithRetry(
+		                         [&]() {
+			                         attempts++;
+			                         auto response = make_uniq<HTTPResponse>(HTTPStatusCode::ServiceUnavailable_503);
+			                         response->headers.Insert("Retry-After", "5");
+			                         return response;
+		                         },
+		                         request, {}),
+		                     std::exception, ExceptionMatches(ExceptionType::INTERRUPT, Catch::Matchers::Contains("")));
 		CHECK(attempts == 1);
 		CHECK(TimePoint::GetTickMs() - start < 1500);
 	}
@@ -65,13 +66,13 @@ TEST_CASE("HTTP requests check their caller before sending", "[http]") {
 		con.context->query_deadline = 0;
 	}
 	idx_t attempts = 0;
-	CHECK_THROWS_AS(HTTPUtil::RunRequestWithRetry(
-	                    [&]() {
-		                    attempts++;
-		                    return make_uniq<HTTPResponse>(HTTPStatusCode::OK_200);
-	                    },
-	                    request, {}),
-	                InterruptException);
+	CHECK_THROWS_MATCHES(HTTPUtil::RunRequestWithRetry(
+	                         [&]() {
+		                         attempts++;
+		                         return make_uniq<HTTPResponse>(HTTPStatusCode::OK_200);
+	                         },
+	                         request, {}),
+	                     std::exception, ExceptionMatches(ExceptionType::INTERRUPT, Catch::Matchers::Contains("")));
 	CHECK(attempts == 0);
 }
 
@@ -84,14 +85,14 @@ TEST_CASE("HTTP cancellation during an attempt prevents retries", "[http]") {
 	HeadRequestInfo request("http://example.com/", HTTPHeaders(), params);
 	request.interrupt_context = con.context.get();
 	idx_t attempts = 0;
-	CHECK_THROWS_AS(HTTPUtil::RunRequestWithRetry(
-	                    [&]() {
-		                    attempts++;
-		                    con.Interrupt();
-		                    return make_uniq<HTTPResponse>(HTTPStatusCode::ServiceUnavailable_503);
-	                    },
-	                    request, {}),
-	                InterruptException);
+	CHECK_THROWS_MATCHES(HTTPUtil::RunRequestWithRetry(
+	                         [&]() {
+		                         attempts++;
+		                         con.Interrupt();
+		                         return make_uniq<HTTPResponse>(HTTPStatusCode::ServiceUnavailable_503);
+	                         },
+	                         request, {}),
+	                     std::exception, ExceptionMatches(ExceptionType::INTERRUPT, Catch::Matchers::Contains("")));
 	CHECK(attempts == 1);
 }
 
@@ -136,7 +137,8 @@ TEST_CASE("HTTP retry backoff observes cancellation and deadlines", "[http][intr
 		con.Interrupt();
 	}
 	auto completed = result.wait_for(std::chrono::seconds(2));
-	CHECK_THROWS_AS(result.get(), InterruptException);
+	CHECK_THROWS_MATCHES(result.get(), std::exception,
+	                     ExceptionMatches(ExceptionType::INTERRUPT, Catch::Matchers::Contains("")));
 	CHECK(started == std::future_status::ready);
 	CHECK(completed == std::future_status::ready);
 	CHECK(attempts == 1);
