@@ -158,7 +158,7 @@ case_insensitive_map_t<Value> BufferingLogSink::GetConfig() {
 	return config;
 }
 
-void BufferingLogSink::VerifyConfigInternal(case_insensitive_map_t<Value> config) {
+void BufferingLogSink::VerifyConfigInternal(const case_insensitive_map_t<Value> &config) {
 	for (const auto &it : config) {
 		if (StringUtil::CIEquals(it.first, "buffer_size") ||
 		    StringUtil::CIEquals(it.first, "only_flush_on_full_buffer")) {
@@ -173,16 +173,17 @@ void BufferingLogSink::VerifyConfigInternal(case_insensitive_map_t<Value> config
 	}
 }
 
-void CSVLogSink::VerifyConfigInternal(case_insensitive_map_t<Value> config) {
-	auto delim = config.find("delim");
-	if (delim != config.end()) {
+void CSVLogSink::VerifyConfigInternal(const case_insensitive_map_t<Value> &config) {
+	auto remaining = config;
+	auto delim = remaining.find("delim");
+	if (delim != remaining.end()) {
 		VerifyLogSinkOptionValue(GetSinkName(), delim->first, delim->second);
-		config.erase(delim);
+		remaining.erase(delim);
 	}
-	BufferingLogSink::VerifyConfigInternal(std::move(config));
+	BufferingLogSink::VerifyConfigInternal(remaining);
 }
 
-void FileLogSink::VerifyConfigInternal(case_insensitive_map_t<Value> config) {
+void FileLogSink::VerifyConfigInternal(const case_insensitive_map_t<Value> &config) {
 	for (const auto &it : config) {
 		if (StringUtil::CIEquals(it.first, "path") || StringUtil::CIEquals(it.first, "normalize")) {
 			VerifyLogSinkOptionValue(GetSinkName(), it.first, it.second);
@@ -198,9 +199,10 @@ void FileLogSink::VerifyConfigInternal(case_insensitive_map_t<Value> config) {
 		    "normalize to false.",
 		    new_path);
 	}
-	config.erase("path");
-	config.erase("normalize");
-	CSVLogSink::VerifyConfigInternal(std::move(config));
+	auto remaining = config;
+	remaining.erase("path");
+	remaining.erase("normalize");
+	CSVLogSink::VerifyConfigInternal(remaining);
 }
 
 void BufferingLogSink::GetConfigInternal(case_insensitive_map_t<Value> &config) {

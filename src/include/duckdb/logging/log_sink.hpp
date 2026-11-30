@@ -157,7 +157,7 @@ protected:
 	virtual void UpdateConfigInternal(DatabaseInstance &db, case_insensitive_map_t<Value> &config);
 	//! Called down the class hierarchy like UpdateConfigInternal, each class verifies the options it handles and
 	//! passes on the others. Throws if the sink cannot apply the config, before anything changes
-	virtual void VerifyConfigInternal(case_insensitive_map_t<Value> config);
+	virtual void VerifyConfigInternal(const case_insensitive_map_t<Value> &config);
 	//! Called down the class hierarchy like UpdateConfigInternal, each class adds the options it handles
 	virtual void GetConfigInternal(case_insensitive_map_t<Value> &config);
 	//! ResetAllBuffers will clear all buffered data. To be overridden by child classes to ensure their buffers are
@@ -233,7 +233,7 @@ protected:
 	void ResizeBuffers() override;
 	//! Implements CSVLogSink specific config handling
 	void UpdateConfigInternal(DatabaseInstance &db, case_insensitive_map_t<Value> &config) override;
-	void VerifyConfigInternal(case_insensitive_map_t<Value> config) override;
+	void VerifyConfigInternal(const case_insensitive_map_t<Value> &config) override;
 	void GetConfigInternal(case_insensitive_map_t<Value> &config) override;
 
 	/// Interface to child classes
@@ -325,7 +325,7 @@ protected:
 
 	//! Handles the config related to the FileLogSink
 	void UpdateConfigInternal(DatabaseInstance &db, case_insensitive_map_t<Value> &config) override;
-	void VerifyConfigInternal(case_insensitive_map_t<Value> config) override;
+	void VerifyConfigInternal(const case_insensitive_map_t<Value> &config) override;
 	void GetConfigInternal(case_insensitive_map_t<Value> &config) override;
 	//! Lazily initializes the CSV files before first flush
 	void BeforeFlush(LoggingTargetTable table, DataChunk &chunk) override;
