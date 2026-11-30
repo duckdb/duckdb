@@ -2,7 +2,7 @@
 # description: A transaction commits after a cascading drop removes a table it appended to
 # group: [transactions]
 
-load __TEST_DIR__/drop_cascade_with_local_appends.db
+load {TEST_DIR}/drop_cascade_with_local_appends.db
 
 # a table created and filled in the transaction, dropped with its schema
 statement ok
