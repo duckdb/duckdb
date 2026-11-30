@@ -1,5 +1,6 @@
 #include "duckdb/optimizer/column_origin.hpp"
 
+#include "duckdb/planner/column_binding_map.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
@@ -43,6 +44,21 @@ optional_idx ColumnOriginHelper::GetInvertibleReferenceIndex(const Expression &e
 
 optional<TableColumnOrigin> ColumnOriginHelper::GetTableColumnOrigin(LogicalOperator &op, idx_t output_idx,
                                                                      bool allow_filtered) {
+	if (op.type == LogicalOperatorType::LOGICAL_GET) {
+		auto &get = op.Cast<LogicalGet>();
+		auto table = get.GetTable();
+		if (!table || !get.children.empty() || !get.scan_partition_indices.empty() ||
+		    (!allow_filtered && (get.extra_info.sample_options || get.table_filters.HasFilters() ||
+		                         (get.dynamic_filters && get.dynamic_filters->HasFilters())))) {
+			return nullopt;
+		}
+		auto column_count = get.projection_ids.empty() ? get.GetColumnIds().size() : get.projection_ids.size();
+		if (output_idx >= column_count) {
+			return nullopt;
+		}
+		auto index = get.projection_ids.empty() ? ProjectionIndex(output_idx) : get.projection_ids[output_idx];
+		return TableColumnOrigin {*table, get.GetColumnIndex(index)};
+	}
 	if (output_idx >= op.GetColumnBindings().size()) {
 		return nullopt;
 	}
@@ -87,17 +103,59 @@ optional<TableColumnOrigin> ColumnOriginHelper::GetTableColumnOrigin(LogicalOper
 		}
 		return nullopt;
 	}
-	if (op.type != LogicalOperatorType::LOGICAL_GET) {
-		return nullopt;
+	return nullopt;
+}
+
+vector<optional<TableColumnOrigin>> ColumnOriginHelper::GetTableColumnOrigins(LogicalOperator &op) {
+	if (op.type != LogicalOperatorType::LOGICAL_GET && op.type != LogicalOperatorType::LOGICAL_PROJECTION) {
+		return {};
 	}
-	auto &get = op.Cast<LogicalGet>();
-	auto table = get.GetTable();
-	if (!table || !get.children.empty() || !get.scan_partition_indices.empty() ||
-	    (!allow_filtered && (get.extra_info.sample_options || get.table_filters.HasFilters() ||
-	                         (get.dynamic_filters && get.dynamic_filters->HasFilters())))) {
-		return nullopt;
+	vector<optional_idx> indices;
+	auto column_count = op.GetColumnBindings().size();
+	indices.reserve(column_count);
+	for (idx_t index = 0; index < column_count; index++) {
+		indices.emplace_back(index);
 	}
-	return TableColumnOrigin {*table, get.GetColumnIndex(get.GetColumnBindings()[output_idx])};
+
+	optional_ptr<LogicalOperator> input = op;
+	while (input->type == LogicalOperatorType::LOGICAL_PROJECTION) {
+		auto &projection = input->Cast<LogicalProjection>();
+		if (projection.children.size() != 1) {
+			return {};
+		}
+		auto child_bindings = projection.children[0]->GetColumnBindings();
+		column_binding_map_t<idx_t> child_indices;
+		child_indices.reserve(child_bindings.size());
+		for (idx_t index = 0; index < child_bindings.size(); index++) {
+			child_indices.emplace(child_bindings[index], index);
+		}
+		for (auto &index : indices) {
+			if (!index.IsValid()) {
+				continue;
+			}
+			auto &expression = *projection.expressions[index.GetIndex()];
+			if (expression.GetExpressionClass() == ExpressionClass::BOUND_REF) {
+				auto child_index = expression.Cast<BoundReferenceExpression>().Index();
+				index = child_index < child_bindings.size() ? optional_idx(child_index) : optional_idx();
+			} else if (expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+				auto entry = child_indices.find(expression.Cast<BoundColumnRefExpression>().Binding());
+				index = entry != child_indices.end() ? optional_idx(entry->second) : optional_idx();
+			} else {
+				index = optional_idx();
+			}
+		}
+		input = projection.children[0].get();
+	}
+	if (input->type != LogicalOperatorType::LOGICAL_GET) {
+		return {};
+	}
+
+	vector<optional<TableColumnOrigin>> result;
+	result.reserve(indices.size());
+	for (auto &index : indices) {
+		result.push_back(index.IsValid() ? GetTableColumnOrigin(*input, index.GetIndex()) : nullopt);
+	}
+	return result;
 }
 
 optional<TableColumnOrigin> ColumnOriginHelper::GetTableColumnOrigin(LogicalOperator &op, const Expression &expression,

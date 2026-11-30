@@ -281,9 +281,10 @@ static optional<RelationStats> ExtractCrossProductStats(LogicalOperator &op,
 	return ProjectChildStats(op, child_stats, cardinality, maximum);
 }
 
-static optional<RelationColumnStats> EstimateUnionColumn(LogicalSetOperation &setop,
-                                                         const vector<reference<const RelationStats>> &children,
-                                                         idx_t column_index, ColumnBinding binding) {
+static optional<RelationColumnStats>
+EstimateUnionColumn(const vector<reference<const RelationStats>> &children,
+                    const vector<vector<optional<TableColumnOrigin>>> &child_origins, idx_t column_index,
+                    ColumnBinding binding) {
 	DistinctCount total(0, DistinctCountSource::COMBINED);
 	DistinctCount current(0, DistinctCountSource::CARDINALITY);
 	for (idx_t child_index = 0; child_index < children.size(); child_index++) {
@@ -291,7 +292,10 @@ static optional<RelationColumnStats> EstimateUnionColumn(LogicalSetOperation &se
 		if (!column.total_domain.IsObserved()) {
 			return {};
 		}
-		auto origin = ColumnOriginHelper::GetTableColumnOrigin(*setop.children[child_index], column_index);
+		if (column_index >= child_origins[child_index].size()) {
+			return {};
+		}
+		auto &origin = child_origins[child_index][column_index];
 		// Filtered inputs do not describe complete populations, even when their NDV came from a native scan.
 		if (!origin || !origin->table.get().TryGetDuckTableEntry() || !origin->column.HasPrimaryIndex() ||
 		    origin->column.HasChildren() || origin->column.IsPushdownExtract()) {
@@ -343,6 +347,14 @@ static optional<RelationStats> ExtractSetOperationStats(LogicalSetOperation &set
 		return {};
 	}
 
+	vector<vector<optional<TableColumnOrigin>>> child_origins;
+	if (setop.type == LogicalOperatorType::LOGICAL_UNION && child_stats.size() > 1) {
+		child_origins.reserve(child_stats.size());
+		for (idx_t child_index = 0; child_index < child_stats.size(); child_index++) {
+			child_origins.push_back(ColumnOriginHelper::GetTableColumnOrigins(*setop.children[child_index]));
+		}
+	}
+
 	auto bindings = setop.GetColumnBindings();
 	for (idx_t column_idx = 0; column_idx < bindings.size(); column_idx++) {
 		for (auto &child : child_stats) {
@@ -351,7 +363,7 @@ static optional<RelationStats> ExtractSetOperationStats(LogicalSetOperation &set
 			}
 		}
 		if (setop.type == LogicalOperatorType::LOGICAL_UNION && child_stats.size() > 1) {
-			auto column = EstimateUnionColumn(setop, child_stats, column_idx, bindings[column_idx]);
+			auto column = EstimateUnionColumn(child_stats, child_origins, column_idx, bindings[column_idx]);
 			if (column) {
 				result.columns.push_back(std::move(*column));
 				continue;

@@ -22,6 +22,8 @@ struct ColumnOriginHelper {
 	                                                        bool allow_filtered = false);
 	static optional<TableColumnOrigin> GetTableColumnOrigin(LogicalOperator &op, const Expression &expression,
 	                                                        bool allow_filtered = false);
+	//! Resolve complete-population origins together, sharing binding lookup across columns.
+	static vector<optional<TableColumnOrigin>> GetTableColumnOrigins(LogicalOperator &op);
 	static bool SameOrigin(const TableColumnOrigin &left, const TableColumnOrigin &right);
 };
 

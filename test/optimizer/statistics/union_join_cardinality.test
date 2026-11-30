@@ -76,6 +76,26 @@ JOIN facts ON u.x=facts.k;
 ----
 physical_plan	<REGEX>:(?s).*HASH_JOIN[^~]*~20,000 rows.*
 
+# Resolving a computed column must not discard the origins of neighboring references.
+# Keep reordered and duplicated columns in the plan while estimating the join on x.
+query I
+SELECT count(*) FROM (
+    SELECT other, k x, k duplicate, k + 1 computed FROM remapped
+    UNION ALL
+    SELECT other, k x, k duplicate, k + 1 computed FROM remapped
+) u JOIN facts ON u.x=facts.k;
+----
+20000
+
+query II
+EXPLAIN SELECT * FROM (
+    SELECT other, k x, k duplicate, k + 1 computed FROM remapped
+    UNION ALL
+    SELECT other, k x, k duplicate, k + 1 computed FROM remapped
+) u JOIN facts ON u.x=facts.k;
+----
+physical_plan	<REGEX>:(?s).*HASH_JOIN[^~]*~20,000 rows.*
+
 query II
 EXPLAIN SELECT * FROM (FROM low_keys UNION ALL FROM high_keys) u
 JOIN facts ON u.k IS NOT DISTINCT FROM facts.k;
