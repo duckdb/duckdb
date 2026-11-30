@@ -16,7 +16,7 @@ class LogicalAggregate;
 class LogicalMaterializedCTE;
 
 //! Restrict local grouped aggregates to their consumer's demand keys.
-class DuplicateEliminatedDomainOptimizer : public LogicalOperatorVisitor {
+class DuplicateEliminatedDomainOptimizer {
 public:
 	explicit DuplicateEliminatedDomainOptimizer(Optimizer &optimizer);
 
@@ -24,7 +24,7 @@ public:
 	void Optimize(unique_ptr<LogicalOperator> &op);
 
 private:
-	void VisitOperator(unique_ptr<LogicalOperator> &op) override;
+	void VisitOperator(unique_ptr<LogicalOperator> &op);
 	void OptimizeOperator(unique_ptr<LogicalOperator> &op);
 	bool TryOptimizeDomain(unique_ptr<LogicalOperator> &op, idx_t aggregate_side, idx_t condition_index);
 	bool TryOptimizeRuntimeDomain(unique_ptr<LogicalOperator> &op, LogicalAggregate &aggregate, idx_t aggregate_side,
