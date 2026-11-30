@@ -15,7 +15,7 @@
 namespace duckdb {
 
 optional_idx AggregateRewriteHelper::GetDirectReferenceIndex(const Expression &expression, LogicalOperator &input) {
-	return duckdb::GetDirectReferenceIndex(expression, input);
+	return ColumnOriginHelper::GetDirectReferenceIndex(expression, input);
 }
 
 vector<Identifier> AggregateRewriteHelper::GenerateColumnNames(const string &prefix, idx_t column_count) {

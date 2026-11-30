@@ -10,7 +10,7 @@
 
 namespace duckdb {
 
-optional_idx GetDirectReferenceIndex(const Expression &expression, LogicalOperator &input) {
+optional_idx ColumnOriginHelper::GetDirectReferenceIndex(const Expression &expression, LogicalOperator &input) {
 	auto bindings = input.GetColumnBindings();
 	if (expression.GetExpressionClass() == ExpressionClass::BOUND_REF) {
 		auto index = expression.Cast<BoundReferenceExpression>().Index();
@@ -28,7 +28,7 @@ optional_idx GetDirectReferenceIndex(const Expression &expression, LogicalOperat
 	return optional_idx();
 }
 
-optional_idx GetInvertibleReferenceIndex(const Expression &expression, LogicalOperator &input) {
+optional_idx ColumnOriginHelper::GetInvertibleReferenceIndex(const Expression &expression, LogicalOperator &input) {
 	auto result = GetDirectReferenceIndex(expression, input);
 	if (result.IsValid() || !BoundCastExpression::IsCast(expression)) {
 		return result;
@@ -41,7 +41,8 @@ optional_idx GetInvertibleReferenceIndex(const Expression &expression, LogicalOp
 	return GetInvertibleReferenceIndex(BoundCastExpression::Child(cast), input);
 }
 
-optional<TableColumnOrigin> GetTableColumnOrigin(LogicalOperator &op, idx_t output_idx, bool allow_filtered) {
+optional<TableColumnOrigin> ColumnOriginHelper::GetTableColumnOrigin(LogicalOperator &op, idx_t output_idx,
+                                                                     bool allow_filtered) {
 	if (output_idx >= op.GetColumnBindings().size()) {
 		return nullopt;
 	}
@@ -99,13 +100,13 @@ optional<TableColumnOrigin> GetTableColumnOrigin(LogicalOperator &op, idx_t outp
 	return TableColumnOrigin {*table, get.GetColumnIndex(get.GetColumnBindings()[output_idx])};
 }
 
-optional<TableColumnOrigin> GetTableColumnOrigin(LogicalOperator &op, const Expression &expression,
-                                                 bool allow_filtered) {
+optional<TableColumnOrigin> ColumnOriginHelper::GetTableColumnOrigin(LogicalOperator &op, const Expression &expression,
+                                                                     bool allow_filtered) {
 	auto output_idx = GetDirectReferenceIndex(expression, op);
 	return output_idx.IsValid() ? GetTableColumnOrigin(op, output_idx.GetIndex(), allow_filtered) : nullopt;
 }
 
-bool SameOrigin(const TableColumnOrigin &left, const TableColumnOrigin &right) {
+bool ColumnOriginHelper::SameOrigin(const TableColumnOrigin &left, const TableColumnOrigin &right) {
 	return &left.table.get() == &right.table.get() && left.column == right.column;
 }
 

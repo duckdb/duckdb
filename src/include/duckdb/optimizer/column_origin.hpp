@@ -14,11 +14,15 @@ struct TableColumnOrigin {
 	ColumnIndex column;
 };
 
-optional_idx GetDirectReferenceIndex(const Expression &expression, LogicalOperator &input);
-optional_idx GetInvertibleReferenceIndex(const Expression &expression, LogicalOperator &input);
-optional<TableColumnOrigin> GetTableColumnOrigin(LogicalOperator &op, idx_t output_idx, bool allow_filtered = false);
-optional<TableColumnOrigin> GetTableColumnOrigin(LogicalOperator &op, const Expression &expression,
-                                                 bool allow_filtered = false);
-bool SameOrigin(const TableColumnOrigin &left, const TableColumnOrigin &right);
+struct ColumnOriginHelper {
+	static optional_idx GetDirectReferenceIndex(const Expression &expression, LogicalOperator &input);
+	static optional_idx GetInvertibleReferenceIndex(const Expression &expression, LogicalOperator &input);
+
+	static optional<TableColumnOrigin> GetTableColumnOrigin(LogicalOperator &op, idx_t output_idx,
+	                                                        bool allow_filtered = false);
+	static optional<TableColumnOrigin> GetTableColumnOrigin(LogicalOperator &op, const Expression &expression,
+	                                                        bool allow_filtered = false);
+	static bool SameOrigin(const TableColumnOrigin &left, const TableColumnOrigin &right);
+};
 
 } // namespace duckdb

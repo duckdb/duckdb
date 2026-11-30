@@ -291,7 +291,7 @@ static optional<RelationColumnStats> EstimateUnionColumn(LogicalSetOperation &se
 		if (!column.total_domain.IsObserved()) {
 			return {};
 		}
-		auto origin = GetTableColumnOrigin(*setop.children[child_index], column_index);
+		auto origin = ColumnOriginHelper::GetTableColumnOrigin(*setop.children[child_index], column_index);
 		// Filtered inputs do not describe complete populations, even when their NDV came from a native scan.
 		if (!origin || !origin->table.get().TryGetDuckTableEntry() || !origin->column.HasPrimaryIndex() ||
 		    origin->column.HasChildren() || origin->column.IsPushdownExtract()) {
