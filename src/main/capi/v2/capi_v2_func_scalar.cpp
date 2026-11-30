@@ -199,8 +199,7 @@ static auto CV2BindDataPointer(optional_ptr<const FunctionData> bind_data) -> vo
 }
 
 unique_ptr<FunctionLocalState> CV2ScalarInitState(const BoundScalarFunction &function,
-                                                  optional_ptr<const FunctionData> bind_data,
-                                                  ClientContext &context) {
+                                                  optional_ptr<const FunctionData> bind_data, ClientContext &context) {
 	const auto &info = function.GetExtraFunctionInfo().Cast<CV2ScalarFunctionInfo>();
 	if (!info.init_cb) {
 		return nullptr;
@@ -230,8 +229,8 @@ unique_ptr<FunctionLocalState> CV2ScalarInitState(const BoundScalarFunction &fun
 }
 
 void CV2ScalarInvoke(const BoundScalarFunction &function, optional_ptr<const FunctionData> bind_data,
-                     optional_ptr<FunctionLocalState> local_state, ClientContext &context,
-                     DataChunk &input, Vector &result, CV2ErrorInfo &err) {
+                     optional_ptr<FunctionLocalState> local_state, ClientContext &context, DataChunk &input,
+                     Vector &result, CV2ErrorInfo &err) {
 	const auto &info = function.GetExtraFunctionInfo().Cast<CV2ScalarFunctionInfo>();
 
 	CV2ExecInfo args;
@@ -250,8 +249,7 @@ void CV2ScalarInvoke(const BoundScalarFunction &function, optional_ptr<const Fun
 }
 
 static auto CV2ScalarInit(ExpressionState &state, const BoundFunctionExpression &expr,
-                          optional_ptr<const FunctionData> bind_data)
-    -> unique_ptr<FunctionLocalState> {
+                          optional_ptr<const FunctionData> bind_data) -> unique_ptr<FunctionLocalState> {
 	return CV2ScalarInitState(expr.Function(), bind_data, state.GetClientContext());
 }
 
@@ -347,7 +345,7 @@ public:
 		if (info.stats_cb) {
 			function.SetStatisticsCallback(CV2ScalarStats);
 		}
-		function.SetExtraFunctionInfo<CV2ScalarFunctionInfo>(std::move(info));
+		function.SetExtraFunctionInfo<CV2ScalarFunctionInfo>(info);
 
 		return function;
 	}

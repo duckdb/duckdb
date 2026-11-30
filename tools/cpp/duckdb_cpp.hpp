@@ -105,6 +105,7 @@ enum class CastMode : uint8_t;
 template <class CTX>
 class TypeBuilder;
 class CustomType;
+class CastFunction;
 class PragmaFunction;
 class LogSink;
 class MacroFunction;
@@ -969,25 +970,11 @@ public:
 	/// `COPY ... TO` side lacks its batch or flush callback, or a configured `COPY ... FROM` side lacks its bind or
 	/// exec callback.
 	auto Register(CopyFunction &copy_function) -> void;
-	/// Registers a pair of scalar functions as a cast, replacing whatever cast was registered for the same type pair.
-	/// A cast function has exactly one parameter, the value to convert, and its return type is the type converted to;
-	/// both must be fully defined concrete types and the function cannot have a resolve types callback. `cast_function`
-	/// implements CAST, `try_cast_function` implements TRY_CAST, and the two must have the same parameter and return
-	/// type. The cast is reached from SQL through CAST and TRY_CAST, and through the binder converting argument types
-	/// on its own when `implicit_cast_cost` is not negative. Everything else is the scalar functions' own: the bind
-	/// callback runs each time the cast is bound for a call site, and a cast that reads a setting sets its stability to
-	/// `CONSISTENT_WITHIN_QUERY`. The two must be distinct objects. The function objects remain valid and may be
-	/// adjusted and registered again; user data set via `SetUserData` is consumed by the first registration.
-	/// @param cast_function Converts the values; throwing for a row that does not convert aborts the query.
-	/// @param try_cast_function Writes NULL for each row that does not convert and throws once the batch is written:
-	/// the exception is swallowed, the rows written stay, and the cast reports that not every row converted. It may
-	/// share its exec callback with `cast_function`.
-	/// @param implicit_cast_cost What it costs to apply the cast implicitly: a lower non-negative cost makes the
-	/// binder more likely to pick it. Built-in widening casts sit in the [0, 20] range. A negative cost keeps the cast
-	/// out of implicit conversion entirely.
-	/// @throws InvalidInputException When the functions do not have the shape of a cast.
-	auto RegisterCast(ScalarFunction &cast_function, ScalarFunction &try_cast_function, int64_t implicit_cast_cost = -1)
-	    -> void;
+	/// Registers the cast, replacing whatever cast was registered for the same type pair. The function object remains
+	/// valid and may be adjusted and registered again.
+	/// @throws InvalidInputException When the source type, target type, or one of the scalar functions is missing,
+	/// either type is not concrete, or a scalar function does not convert from the source to the target type.
+	auto Register(CastFunction &cast_function) -> void;
 	/// Registers the pragma. The function object remains valid; user data set via `SetUserData` is consumed by the
 	/// first registration.
 	/// @throws InvalidInputException When the name is missing, not exactly one of the query and exec callbacks is set,
@@ -1449,10 +1436,11 @@ public:
 	/// `COPY ... TO` side lacks its batch or flush callback, or a configured `COPY ... FROM` side lacks its bind or
 	/// exec callback.
 	auto Register(CopyFunction &copy_function) -> void;
-	/// Registers a pair of scalar functions as a cast on the loading extension's database, see
-	/// `Connection::RegisterCast`.
-	auto RegisterCast(ScalarFunction &cast_function, ScalarFunction &try_cast_function, int64_t implicit_cast_cost = -1)
-	    -> void;
+	/// Registers the cast, replacing whatever cast was registered for the same type pair. The function object remains
+	/// valid and may be adjusted and registered again.
+	/// @throws InvalidInputException When the source type, target type, or one of the scalar functions is missing,
+	/// either type is not concrete, or a scalar function does not convert from the source to the target type.
+	auto Register(CastFunction &cast_function) -> void;
 	/// Registers the pragma. The function object remains valid; user data set via `SetUserData` is consumed by the
 	/// first registration.
 	/// @throws InvalidInputException When the name is missing, not exactly one of the query and exec callbacks is set,
@@ -3769,6 +3757,7 @@ private:
 class ScalarFunction final : public detail::Handle<ScalarFunction> {
 	friend detail::HandleFactory;
 	friend class Connection;
+	friend class CastFunction;
 	friend class Extension;
 
 public:
@@ -6510,6 +6499,60 @@ enum class CastMode : uint8_t {
 	/// A "try" cast (SQL TRY_CAST). The rows the callback could not convert should be left NULL in the output; an
 	/// exception thrown anyway is swallowed and those rows stay NULL.
 	TRY = 1,
+};
+
+/// A user-defined cast between two types, built up with the setters and made live with `Connection::Register` or
+/// `Extension::Register`. Create one through a `Factory` of the database it will be registered in, describe it (source
+/// type, target type, the scalar functions), then register it. The function object may be destroyed after
+/// registration; the registered cast lives on.
+///
+/// A cast is keyed by its (source, target) type pair rather than by a name, and is reached from SQL through CAST and
+/// TRY_CAST -- and, when it declares a non-negative implicit cast cost, through the binder converting argument types
+/// on its own. A cast has no callbacks of its own: it is executed by two scalar functions of one parameter, one for
+/// CAST and one for TRY_CAST, so their bind, init and exec callbacks, bind and init data, user data and stability all
+/// apply to the cast.
+class CastFunction final : public detail::Handle<CastFunction> {
+	friend detail::HandleFactory;
+
+public:
+	CastFunction(CastFunction &&) noexcept = default;
+	CastFunction &operator=(CastFunction &&) noexcept = default;
+
+	~CastFunction() override;
+
+	/// Creates an empty CastFunction through `factory`. Register it through a `Connection` or an `Extension` of the
+	/// factory's database.
+	static auto Create(Factory &factory) -> CastFunction;
+
+	/// Sets the type the cast converts from. Must be a fully defined concrete type.
+	auto SetSourceType(const LogicalType &type) & -> CastFunction &;
+
+	/// Sets the type the cast converts to. Must be a fully defined concrete type.
+	auto SetTargetType(const LogicalType &type) & -> CastFunction &;
+
+	/// Sets what it costs to apply this cast implicitly. The binder uses the cost to choose between candidate
+	/// implicit casts: a lower non-negative cost makes this cast more likely to be picked. Built-in widening casts
+	/// sit in the [0, 20] range. A negative cost -- the default -- keeps the cast out of implicit conversion
+	/// entirely, so it is reached only through an explicit CAST or TRY_CAST.
+	/// @param cost The cost, or a negative value to disable implicit casting.
+	auto SetImplicitCastCost(int64_t cost) & -> CastFunction &;
+
+	/// Sets the scalar function that implements CAST. It must take exactly one parameter, of the source type, return
+	/// the target type, and have no resolve types callback. Throwing for a row that does not convert aborts the query.
+	/// The scalar function is copied: it may be adjusted or destroyed afterwards without affecting the cast, but user
+	/// data set via its `SetUserData` is consumed.
+	/// @throws InvalidInputException When the scalar function does not have the shape of a cast.
+	auto SetFunction(ScalarFunction &function) & -> CastFunction &;
+
+	/// Sets the scalar function that implements TRY_CAST, with the same shape as the one of `SetFunction`, which it
+	/// may share its exec callback with. It writes NULL for each row that does not convert and throws once the batch
+	/// is written: the exception is swallowed, the rows written stay, and the cast reports that not every row
+	/// converted.
+	/// @throws InvalidInputException When the scalar function does not have the shape of a cast.
+	auto SetTryFunction(ScalarFunction &function) & -> CastFunction &;
+
+private:
+	explicit CastFunction(void *impl);
 };
 
 //----------------------------------------------------------------------------------------------------------------------

@@ -192,6 +192,10 @@ struct HandleTraits<PragmaFunction> {
 	using handle = duckdb_v2_pragma_function_handle;
 };
 template <>
+struct HandleTraits<CastFunction> {
+	using handle = duckdb_v2_cast_function_handle;
+};
+template <>
 struct HandleTraits<ReplacementScan> {
 	using handle = duckdb_v2_replacement_scan_handle;
 };
@@ -1335,20 +1339,12 @@ auto Extension::Register(CopyFunction &copy_function) -> void {
 	CheckedAPICall(duckdb_v2_extension_register_copy_function, handle(), copy_function.handle());
 }
 
-auto Connection::RegisterCast(ScalarFunction &cast_function, ScalarFunction &try_cast_function,
-                              int64_t implicit_cast_cost) -> void {
-	cast_function.PrepareRegistration();
-	try_cast_function.PrepareRegistration();
-	CheckedAPICall(duckdb_v2_connection_register_cast, handle(), cast_function.handle(), try_cast_function.handle(),
-	               implicit_cast_cost);
+auto Connection::Register(CastFunction &cast_function) -> void {
+	CheckedAPICall(duckdb_v2_connection_register_cast_function, handle(), cast_function.handle());
 }
 
-auto Extension::RegisterCast(ScalarFunction &cast_function, ScalarFunction &try_cast_function,
-                             int64_t implicit_cast_cost) -> void {
-	cast_function.PrepareRegistration();
-	try_cast_function.PrepareRegistration();
-	CheckedAPICall(duckdb_v2_extension_register_cast, handle(), cast_function.handle(), try_cast_function.handle(),
-	               implicit_cast_cost);
+auto Extension::Register(CastFunction &cast_function) -> void {
+	CheckedAPICall(duckdb_v2_extension_register_cast_function, handle(), cast_function.handle());
 }
 
 auto Connection::Register(PragmaFunction &pragma_function) -> void {
@@ -6570,6 +6566,51 @@ auto CopyFunction::CopyFromProgressInput::SetProgress(double progress) -> void {
 
 auto CopyFunction::CopyFromProgressInput::GetContext() -> Context & {
 	return context;
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+// Cast Function
+//----------------------------------------------------------------------------------------------------------------------
+
+CastFunction::CastFunction(void *impl) : detail::Handle<CastFunction>(impl) {
+}
+
+CastFunction::~CastFunction() {
+	auto _h = handle();
+	duckdb_v2_cast_function_destroy(&_h);
+}
+
+auto CastFunction::Create(Factory &factory) -> CastFunction {
+	duckdb_v2_cast_function_handle _h = nullptr;
+	CheckedAPICall(duckdb_v2_cast_function_create, factory.handle(), &_h);
+	return detail::HandleFactory::Make<CastFunction>(_h);
+}
+
+auto CastFunction::SetSourceType(const LogicalType &type) & -> CastFunction & {
+	CheckedAPICall(duckdb_v2_cast_function_set_source_type, handle(), type.handle());
+	return *this;
+}
+
+auto CastFunction::SetTargetType(const LogicalType &type) & -> CastFunction & {
+	CheckedAPICall(duckdb_v2_cast_function_set_target_type, handle(), type.handle());
+	return *this;
+}
+
+auto CastFunction::SetImplicitCastCost(int64_t cost) & -> CastFunction & {
+	CheckedAPICall(duckdb_v2_cast_function_set_implicit_cast_cost, handle(), cost);
+	return *this;
+}
+
+auto CastFunction::SetFunction(ScalarFunction &function) & -> CastFunction & {
+	function.PrepareRegistration();
+	CheckedAPICall(duckdb_v2_cast_function_set_function, handle(), function.handle());
+	return *this;
+}
+
+auto CastFunction::SetTryFunction(ScalarFunction &function) & -> CastFunction & {
+	function.PrepareRegistration();
+	CheckedAPICall(duckdb_v2_cast_function_set_try_function, handle(), function.handle());
+	return *this;
 }
 
 //----------------------------------------------------------------------------------------------------------------------

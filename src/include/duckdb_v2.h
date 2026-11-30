@@ -7801,7 +7801,8 @@ typedef enum DUCKDB_V2_VECTOR_TYPE {
  * failures: the callback writes NULL for the rows it could not convert instead of aborting, and still reports the
  * failure through the error slot once the batch is written: that makes the cast return "not every row converted", which
  * callers that probe a cast, such as the CSV sniffer, rely on. Passed to `duckdb_v2_vector_cast()`; see
- * `duckdb_v2_connection_register_cast()` for the functions that implement the two modes of a registered cast.
+ * `duckdb_v2_cast_function_set_function()` and `duckdb_v2_cast_function_set_try_function()` for the functions that
+ * implement the two modes of a cast.
  */
 typedef enum DUCKDB_V2_CAST_MODE {
 	//! A regular cast. A conversion failure reported through the error slot aborts the query.
@@ -13117,81 +13118,6 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_scalar_function_stats_get_result_stats(
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 /*!
- * Registers a pair of scalar functions as a cast, making it available to CAST and TRY_CAST.
- *
- * `function` implements CAST and `try_function` implements TRY_CAST. Each must take exactly one parameter, the value to
- * convert, and both must declare the same parameter type and the same return type, which must be fully defined concrete
- * types: the cast converts from the former to the latter. Neither can have a resolve types callback. Their names are
- * only used in messages.
- *
- * `function` reports a row it cannot convert as an error, which aborts the query. `try_function` writes a NULL into the
- * result vector for each such row and reports the error through the error slot once the batch is written: the engine
- * swallows the error, keeps the rows the callback wrote, and reports that not every row converted, which callers that
- * probe a cast, such as the CSV sniffer, rely on. A callback that leaves a row NULL without reporting an error tells
- * the engine the row converted. The two functions can share their exec callback and differ only in how they treat a
- * failure. Setting the stability of the function to `FUNCTION_PROPERTY_STABILITY_CONSISTENT_WITHIN_QUERY` keeps a cast
- * that reads a setting out of prepared statements and index expressions.
- *
- * The bind callback of the function runs each time the cast is bound for a call site. A cast needs a client context to
- * be bound and run: converting without one, for example while an index key is evaluated, fails.
- *
- * The cast is registered on the connection's database and takes effect immediately for every connection; it is not part
- * of the connection's transaction, so a rollback does not undo it. Registering a cast for a pair that already has one
- * replaces it. The functions must have been created through a factory of the same database. The caller still owns the
- * handles after registration and must destroy them with `duckdb_v2_scalar_function_destroy()`, which does not affect
- * the registered cast.
- *
- * history:
- * - unstable: v2.0.0
- *
- * @param conn The connection to register on.
- * @param function The scalar function implementing CAST.
- * @param try_function The scalar function implementing TRY_CAST.
- * @param implicit_cast_cost What it costs to apply this cast implicitly. The binder uses the cost to choose between
- * candidate implicit casts: a lower non-negative cost makes the cast more likely to be picked, a higher one less
- * likely. Built-in widening casts sit in the [0, 20] range, so a cost above 100 effectively puts this cast last. A
- * negative cost means the cast is never applied implicitly and is reached only through an explicit CAST or TRY_CAST.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_connection_register_cast(duckdb_v2_connection_handle conn,
-                                                                duckdb_v2_scalar_function_handle function,
-                                                                duckdb_v2_scalar_function_handle try_function,
-                                                                int64_t implicit_cast_cost,
-                                                                duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Registers a pair of scalar functions as a cast, making it available to CAST and TRY_CAST.
- *
- * The cast is registered on the loading extension's database. Use this from the extension's load callback. See
- * `duckdb_v2_connection_register_cast()` for what the functions must look like and how the cast behaves. The caller
- * still owns the handles after registration and must destroy them with `duckdb_v2_scalar_function_destroy()`, which
- * does not affect the registered cast.
- *
- * history:
- * - unstable: v2.0.0
- *
- * @param extension The loading extension.
- * @param function The scalar function implementing CAST.
- * @param try_function The scalar function implementing TRY_CAST.
- * @param implicit_cast_cost What it costs to apply this cast implicitly, see `duckdb_v2_connection_register_cast()`.
- * Negative disables implicit casting.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_extension_register_cast(duckdb_v2_extension_handle extension,
-                                                               duckdb_v2_scalar_function_handle function,
-                                                               duckdb_v2_scalar_function_handle try_function,
-                                                               int64_t implicit_cast_cost,
-                                                               duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
  * Registers the scalar function, making it available for use in SQL queries.
  *
  * The function is registered on the connection's database, visible to every connection, in the connection's
@@ -15219,6 +15145,245 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_value_to_string(duckdb_v2_value_handle va
 #endif
 
 /* --- Struct definitions for value --- */
+
+/* ============================================================================
+ * MODULE: cast
+ * ============================================================================ */
+
+/* --- Enums for cast --- */
+
+/* --- Struct forward declarations for cast --- */
+
+/* --- Types for cast --- */
+
+/*!
+ * An owned opaque handle to a cast function being built. Created with `duckdb_v2_cast_function_create()`, configured
+ * with the setter functions (e.g. `duckdb_v2_cast_function_set_source_type()`,
+ * `duckdb_v2_cast_function_set_function()`, etc.), made available with `duckdb_v2_connection_register_cast_function()`
+ * or `duckdb_v2_extension_register_cast_function()`, and destroyed with `duckdb_v2_cast_function_destroy()`.
+ */
+typedef struct _duckdb_v2_cast_function {
+	void *internal_ptr;
+} * duckdb_v2_cast_function_handle;
+
+/* --- Constants for cast --- */
+
+/* --- Function pointer typedefs for cast --- */
+
+/* --- Functions for cast --- */
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Creates a new cast function through a factory.
+ *
+ * The function starts out empty: configure it with the setter functions (e.g.
+ * `duckdb_v2_cast_function_set_source_type()`, `duckdb_v2_cast_function_set_function()`, etc.), then make it available
+ * with `duckdb_v2_connection_register_cast_function()` or `duckdb_v2_extension_register_cast_function()`. The caller
+ * owns the returned handle and must destroy it with `duckdb_v2_cast_function_destroy()`, also after registration.
+ *
+ * The cast function can only be registered on the database the factory belongs to.
+ *
+ * history:
+ * - unstable: v2.0.0
+ *
+ * @param factory The factory to create the cast function through.
+ * @param function On success, receives the newly created cast function. Owned by the caller.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_cast_function_create(duckdb_v2_factory_handle factory,
+                                                            duckdb_v2_cast_function_handle *function,
+                                                            duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Sets the type the cast converts from.
+ *
+ * The type is borrowed and copied. Calling this again replaces the previous source type. A source type must be set
+ * before registration, and it must be a fully defined concrete type.
+ *
+ * history:
+ * - unstable: v2.0.0
+ *
+ * @param function The function to set the source type of.
+ * @param source_type The type to cast from. Borrowed for the call only.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_cast_function_set_source_type(duckdb_v2_cast_function_handle function,
+                                                                     duckdb_v2_logical_type_handle source_type,
+                                                                     duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Sets the type the cast converts to.
+ *
+ * The type is borrowed and copied. Calling this again replaces the previous target type. A target type must be set
+ * before registration, and it must be a fully defined concrete type.
+ *
+ * history:
+ * - unstable: v2.0.0
+ *
+ * @param function The function to set the target type of.
+ * @param target_type The type to cast to. Borrowed for the call only.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_cast_function_set_target_type(duckdb_v2_cast_function_handle function,
+                                                                     duckdb_v2_logical_type_handle target_type,
+                                                                     duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Sets what it costs to apply this cast implicitly.
+ *
+ * The binder uses the cost to choose between candidate implicit casts: a lower non-negative cost makes the cast more
+ * likely to be picked, a higher one less likely. Built-in widening casts sit in the [0, 20] range, so a cost above 100
+ * effectively puts this cast last. A negative cost -- the default -- means the cast is never applied implicitly and is
+ * reached only through an explicit CAST or TRY_CAST.
+ *
+ * history:
+ * - unstable: v2.0.0
+ *
+ * @param function The function to set the implicit cast cost of.
+ * @param cost The cost. Negative disables implicit casting.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_cast_function_set_implicit_cast_cost(duckdb_v2_cast_function_handle function,
+                                                                            int64_t cost,
+                                                                            duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Sets the scalar function that implements CAST.
+ *
+ * The cast executes by calling this scalar function, so the bind, init and exec callbacks, the bind and init data, the
+ * user data and the stability of the scalar function all apply to the cast. The scalar function must take exactly one
+ * standard parameter whose type is the source type of the cast, and return the target type of the cast; it must have no
+ * resolve types callback. The function reports a row it cannot convert as an error, which aborts the query. It is
+ * copied: the caller still owns the handle and later changes to it do not affect the cast. The scalar function must
+ * have been created through a factory of the same database as the cast function. Its name is only used in messages. A
+ * cast needs a client context to be bound and run: converting without one, for example while an index key is evaluated,
+ * fails. A scalar function is required before registration.
+ *
+ * history:
+ * - unstable: v2.0.0
+ *
+ * @param function The cast function to set the CAST function of.
+ * @param scalar_function The scalar function to use. Borrowed for the call only; it is copied, so later changes to it
+ * do not affect the cast.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_cast_function_set_function(duckdb_v2_cast_function_handle function,
+                                                                  duckdb_v2_scalar_function_handle scalar_function,
+                                                                  duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Sets the scalar function that implements TRY_CAST.
+ *
+ * It must have the same shape as the function of `duckdb_v2_cast_function_set_function()`. For each row that does not
+ * convert it writes a NULL into the result vector, and it reports the error through the error slot once the batch is
+ * written: the engine swallows the error, keeps the rows the callback wrote, and reports that not every row converted,
+ * which callers that probe a cast, such as the CSV sniffer, rely on. A callback that leaves a row NULL without
+ * reporting an error tells the engine the row converted. The function can share its exec callback with the function of
+ * CAST. A try scalar function is required before registration.
+ *
+ * history:
+ * - unstable: v2.0.0
+ *
+ * @param function The cast function to set the TRY_CAST function of.
+ * @param scalar_function The scalar function to use. Borrowed for the call only; it is copied, so later changes to it
+ * do not affect the cast.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_cast_function_set_try_function(duckdb_v2_cast_function_handle function,
+                                                                      duckdb_v2_scalar_function_handle scalar_function,
+                                                                      duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Registers the cast function, making it available to CAST and TRY_CAST.
+ *
+ * The cast is registered on the connection's database and takes effect immediately for every connection; it is not part
+ * of the connection's transaction, so a rollback does not undo it. Registration requires a source type, a target type,
+ * and the scalar functions of CAST and TRY_CAST; both types must be fully defined concrete types and the scalar
+ * functions must convert between them. Registering a cast for a pair that already has one replaces it. The cast
+ * function must have been created through a factory of the same database. The caller still owns the handle after
+ * registration and must destroy it with `duckdb_v2_cast_function_destroy()`, which does not affect the registered
+ * function.
+ *
+ * history:
+ * - unstable: v2.0.0
+ *
+ * @param conn The connection to register on.
+ * @param function The cast function to register.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_connection_register_cast_function(duckdb_v2_connection_handle conn,
+                                                                         duckdb_v2_cast_function_handle function,
+                                                                         duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Registers the cast function, making it available to CAST and TRY_CAST.
+ *
+ * The cast is registered on the loading extension's database. Use this from the extension's load callback. Registration
+ * requires a source type, a target type, and the scalar functions of CAST and TRY_CAST; both types must be fully
+ * defined concrete types and the scalar functions must convert between them. Registering a cast for a pair that already
+ * has one replaces it. The cast function must have been created through a factory of the same database. The caller
+ * still owns the handle after registration and must destroy it with `duckdb_v2_cast_function_destroy()`, which does not
+ * affect the registered function.
+ *
+ * history:
+ * - unstable: v2.0.0
+ *
+ * @param extension The loading extension.
+ * @param function The cast function to register.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_extension_register_cast_function(duckdb_v2_extension_handle extension,
+                                                                        duckdb_v2_cast_function_handle function,
+                                                                        duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Destroys the cast function, releasing its resources.
+ *
+ * Null-safe: passing a null pointer or null handle is a no-op. The handle is set to null on return to prevent
+ * double-destruction. Destroying the handle after registration does not affect the registered function.
+ *
+ * history:
+ * - unstable: v2.0.0
+ *
+ * @param function The function to destroy.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_cast_function_destroy(duckdb_v2_cast_function_handle *function);
+#endif
+
+/* --- Struct definitions for cast --- */
 
 /* ============================================================================
  * MODULE: prepared_statement

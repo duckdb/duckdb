@@ -139,30 +139,52 @@ static auto CV2CastBind(BindCastInput &input, const LogicalType &source, const L
 	return cast_info;
 }
 
-//! The registration of a cast made from a scalar function
-struct CV2CastRegistration {
+//! A cast function being built: the types it converts between and the scalar functions that execute it
+class CV2CastFunction {
+public:
+	explicit CV2CastFunction(DatabaseInstance &db) : db(db) {
+	}
+
+	//! Validates the configuration and builds the info the cast is registered with
+	unique_ptr<BindCastInfo> Build(DatabaseInstance &target) const {
+		CheckRegistrationTarget(db, target, "cast function");
+		if (!source_type.IsComplete()) {
+			throw InvalidInputException("Source type must be set to a fully defined concrete type");
+		}
+		if (!target_type.IsComplete()) {
+			throw InvalidInputException("Target type must be set to a fully defined concrete type");
+		}
+		if (!function || !try_function) {
+			throw InvalidInputException("The scalar functions of CAST and TRY_CAST must be set for the function.");
+		}
+		for (auto &entry : {function.get(), try_function.get()}) {
+			auto &signature = entry->GetSignature();
+			if (signature.GetParameter(0).GetType() != source_type || signature.GetReturnType() != target_type) {
+				throw InvalidInputException("The scalar function %s of a cast must convert %s to %s, not %s to %s",
+				                            entry->GetName(), source_type.ToString(), target_type.ToString(),
+				                            signature.GetParameter(0).GetType().ToString(),
+				                            signature.GetReturnType().ToString());
+			}
+		}
+		return make_uniq<CV2CastBindFunctionInfo>(*function, *try_function);
+	}
+
+public:
+	//! The database it was created for: the only one it can be registered on.
+	DatabaseInstance &db;
 	LogicalType source_type;
 	LogicalType target_type;
-	shared_ptr<BindCastInfo> info;
-
-	CV2CastRegistration(duckdb_v2_scalar_function_handle function, duckdb_v2_scalar_function_handle try_function,
-	                    DatabaseInstance &target) {
-		auto scalar_function = BuildScalarFunctionForCast(function, target);
-		auto try_scalar_function = BuildScalarFunctionForCast(try_function, target);
-		auto &signature = scalar_function.GetSignature();
-		auto &try_signature = try_scalar_function.GetSignature();
-		source_type = signature.GetParameter(0).GetType();
-		target_type = signature.GetReturnType();
-		if (try_signature.GetParameter(0).GetType() != source_type || try_signature.GetReturnType() != target_type) {
-			throw InvalidInputException("The try function of a cast must have the same parameter and return type as "
-			                            "the cast function: %s -> %s, not %s -> %s",
-			                            source_type.ToString(), target_type.ToString(),
-			                            try_signature.GetParameter(0).GetType().ToString(),
-			                            try_signature.GetReturnType().ToString());
-		}
-		info = make_shared_ptr<CV2CastBindFunctionInfo>(std::move(scalar_function), std::move(try_scalar_function));
-	}
+	int64_t implicit_cast_cost = -1;
+	unique_ptr<ScalarFunction> function;
+	unique_ptr<ScalarFunction> try_function;
 };
+
+static auto Convert(duckdb_v2_cast_function_handle func) -> CV2CastFunction * {
+	return reinterpret_cast<CV2CastFunction *>(func);
+}
+static auto Convert(CV2CastFunction *func) -> duckdb_v2_cast_function_handle {
+	return reinterpret_cast<duckdb_v2_cast_function_handle>(func);
+}
 
 } // namespace duckdb::capiv2
 
@@ -172,33 +194,104 @@ struct CV2CastRegistration {
 
 using namespace duckdb::capiv2;
 
-DUCKDB_V2_ERROR duckdb_v2_connection_register_cast(duckdb_v2_connection_handle conn,
-                                                   duckdb_v2_scalar_function_handle function,
-                                                   duckdb_v2_scalar_function_handle try_function,
-                                                   int64_t implicit_cast_cost, duckdb_v2_error_info_handle *err) {
-	DUCKDB_CHECK_ARG(conn);
+DUCKDB_V2_ERROR duckdb_v2_cast_function_create(duckdb_v2_factory_handle factory,
+                                               duckdb_v2_cast_function_handle *function,
+                                               duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(factory);
 	DUCKDB_CHECK_ARG(function);
-	DUCKDB_CHECK_ARG(try_function);
+	*function = nullptr;
 	return WithErrorHandler(err, [&]() {
-		auto &db = *Convert(conn)->context->db;
-		CV2CastRegistration registration(function, try_function, db);
-		auto &casts = duckdb::DBConfig::GetConfig(db).GetCastFunctions();
-		casts.RegisterCastFunction(registration.source_type, registration.target_type, CV2CastBind, registration.info,
-		                           implicit_cast_cost);
+		auto result = duckdb::make_uniq<CV2CastFunction>(Convert(factory)->GetDatabase());
+		*function = Convert(result.release());
 	});
 }
 
-DUCKDB_V2_ERROR duckdb_v2_extension_register_cast(duckdb_v2_extension_handle extension,
-                                                  duckdb_v2_scalar_function_handle function,
-                                                  duckdb_v2_scalar_function_handle try_function,
-                                                  int64_t implicit_cast_cost, duckdb_v2_error_info_handle *err) {
+DUCKDB_V2_ERROR duckdb_v2_cast_function_set_source_type(duckdb_v2_cast_function_handle function,
+                                                        duckdb_v2_logical_type_handle source_type,
+                                                        duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(function);
+	DUCKDB_CHECK_ARG(source_type);
+	return WithErrorHandler(err, [&]() {
+		auto type = Convert(source_type);
+		Convert(function)->source_type = *type;
+	});
+}
+
+DUCKDB_V2_ERROR duckdb_v2_cast_function_set_target_type(duckdb_v2_cast_function_handle function,
+                                                        duckdb_v2_logical_type_handle target_type,
+                                                        duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(function);
+	DUCKDB_CHECK_ARG(target_type);
+	return WithErrorHandler(err, [&]() {
+		auto type = Convert(target_type);
+		Convert(function)->target_type = *type;
+	});
+}
+
+DUCKDB_V2_ERROR duckdb_v2_cast_function_set_implicit_cast_cost(duckdb_v2_cast_function_handle function, int64_t cost,
+                                                               duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(function);
+	return WithErrorHandler(err, [&]() { Convert(function)->implicit_cast_cost = cost; });
+}
+
+DUCKDB_V2_ERROR duckdb_v2_cast_function_set_function(duckdb_v2_cast_function_handle function,
+                                                     duckdb_v2_scalar_function_handle scalar_function,
+                                                     duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(function);
+	DUCKDB_CHECK_ARG(scalar_function);
+	return WithErrorHandler(err, [&]() {
+		auto &self = *Convert(function);
+		self.function = duckdb::make_uniq<duckdb::ScalarFunction>(BuildScalarFunctionForCast(scalar_function, self.db));
+	});
+}
+
+DUCKDB_V2_ERROR duckdb_v2_cast_function_set_try_function(duckdb_v2_cast_function_handle function,
+                                                         duckdb_v2_scalar_function_handle scalar_function,
+                                                         duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(function);
+	DUCKDB_CHECK_ARG(scalar_function);
+	return WithErrorHandler(err, [&]() {
+		auto &self = *Convert(function);
+		self.try_function =
+		    duckdb::make_uniq<duckdb::ScalarFunction>(BuildScalarFunctionForCast(scalar_function, self.db));
+	});
+}
+
+DUCKDB_V2_ERROR duckdb_v2_connection_register_cast_function(duckdb_v2_connection_handle conn,
+                                                            duckdb_v2_cast_function_handle function,
+                                                            duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(conn);
+	DUCKDB_CHECK_ARG(function);
+	return WithErrorHandler(err, [&]() {
+		auto &self = *Convert(function);
+		auto &db = *Convert(conn)->context->db;
+		duckdb::shared_ptr<duckdb::BindCastInfo> info = self.Build(db);
+		auto &casts = duckdb::DBConfig::GetConfig(db).GetCastFunctions();
+		casts.RegisterCastFunction(self.source_type, self.target_type, CV2CastBind, info, self.implicit_cast_cost);
+	});
+}
+
+DUCKDB_V2_ERROR duckdb_v2_extension_register_cast_function(duckdb_v2_extension_handle extension,
+                                                           duckdb_v2_cast_function_handle function,
+                                                           duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(extension);
 	DUCKDB_CHECK_ARG(function);
-	DUCKDB_CHECK_ARG(try_function);
 	return WithErrorHandler(err, [&]() {
+		auto &self = *Convert(function);
 		auto &loader = GetExtensionLoader(extension);
-		CV2CastRegistration registration(function, try_function, loader.GetDatabaseInstance());
-		loader.RegisterCastFunction(registration.source_type, registration.target_type, CV2CastBind, registration.info,
-		                            implicit_cast_cost);
+		duckdb::shared_ptr<duckdb::BindCastInfo> info = self.Build(loader.GetDatabaseInstance());
+		loader.RegisterCastFunction(self.source_type, self.target_type, CV2CastBind, info, self.implicit_cast_cost);
+	});
+}
+
+DUCKDB_V2_ERROR duckdb_v2_cast_function_destroy(duckdb_v2_cast_function_handle *function) {
+	return WithErrorHandler(nullptr, [&]() {
+		if (!function) {
+			return;
+		}
+		if (*function) {
+			delete Convert(*function);
+			*function = nullptr;
+		}
 	});
 }

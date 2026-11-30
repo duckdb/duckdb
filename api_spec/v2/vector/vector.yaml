@@ -164,7 +164,7 @@ enums:
       through the error slot once the batch is written: that makes the cast
       return "not every row converted", which callers that probe a cast, such
       as the CSV sniffer, rely on. Passed to `[[vector_cast]]`; see
-      `[[connection_register_cast]]` for the functions that implement the two modes of a registered cast.
+      `[[cast_function_set_function]]` and `[[cast_function_set_try_function]]` for the functions that implement the two modes of a cast.
     values:
       CAST_MODE_NORMAL:
         value: 0

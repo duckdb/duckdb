@@ -8,7 +8,7 @@
 
 // ---------------------------------------------------------------------------
 // Stable C++ API tests: CustomType and casts, which are scalar functions of one
-// parameter, one for CAST and one for TRY_CAST, registered with RegisterCast. A custom type TEMPERATURE (an alias of
+// parameter, one for CAST and one for TRY_CAST, assigned to a CastFunction. A custom type TEMPERATURE (an alias of
 // INTEGER) plus the two casts between it and VARCHAR, reached through CAST,
 // TRY_CAST and implicit argument conversion.
 // ---------------------------------------------------------------------------
@@ -90,8 +90,12 @@ void ForBoth(CastPair &pair, F &&configure) {
 	configure(pair.try_cast);
 }
 
-void RegisterPair(Connection &conn, CastPair &pair, int64_t cost = -1) {
-	conn.RegisterCast(pair.cast, pair.try_cast, cost);
+void RegisterPair(Connection &conn, CastPair &pair, const LogicalType &source, const LogicalType &target,
+                  int64_t cost = -1) {
+	auto cast = CastFunction::Create(conn.GetFactory());
+	cast.SetSourceType(source).SetTargetType(target).SetImplicitCastCost(cost);
+	cast.SetFunction(pair.cast).SetTryFunction(pair.try_cast);
+	conn.Register(cast);
 }
 
 // TEMPERATURE -> VARCHAR. Infallible: every value renders.
@@ -184,11 +188,11 @@ void RegisterTemperatureCasts(Connection &conn, const LogicalType &temperature, 
 	const auto varchar = factory.ParseType("VARCHAR");
 
 	auto to_text = MakeCastPair(conn, "temperature_to_text", temperature, varchar, TempToText, TryTempToText);
-	RegisterPair(conn, to_text);
+	RegisterPair(conn, to_text, temperature, varchar);
 
 	auto from_text = MakeCastPair(conn, "text_to_temperature", varchar, temperature, TextToTemp, TryTextToTemp);
 	ForBoth(from_text, [](ScalarFunction &function) { function.SetUserData<CastTag>(CastTag {"secret"}); });
-	RegisterPair(conn, from_text, cost);
+	RegisterPair(conn, from_text, varchar, temperature, cost);
 }
 
 // reading(t TEMPERATURE_CELSIUS) -> INTEGER: an identity scalar function, to observe implicit argument conversion.
@@ -341,44 +345,58 @@ TEST_CASE("Stable C++API: cast registration errors", "[cpp_api]") {
 	const auto any = factory.CreateType(LogicalTypeId::ANY);
 	const auto invalid = HasErrorCode(DUCKDB_V2_ERROR_INPUT_INVALID);
 
-	// Nothing configured, then each missing piece in turn: a parameter, the return type, the exec callback.
-	auto function = ScalarFunction::Create(factory);
+	// Nothing configured, then each missing piece in turn
+	auto function = CastFunction::Create(factory);
+	REQUIRE_THROWS_MATCHES(conn.Register(function), Exception, invalid);
+	function.SetSourceType(integer);
+	REQUIRE_THROWS_MATCHES(conn.Register(function), Exception, invalid);
+	function.SetTargetType(varchar);
+	REQUIRE_THROWS_MATCHES(conn.Register(function), Exception, invalid);
+	auto cast_function = MakeCast(conn, "cast_function", integer, varchar, NoopCast);
+	function.SetFunction(cast_function);
+	REQUIRE_THROWS_MATCHES(conn.Register(function), Exception, invalid);
 	auto try_function = MakeCast(conn, "try_cast_function", integer, varchar, NoopCast);
-	function.SetName("cast_function");
-	REQUIRE_THROWS_MATCHES(conn.RegisterCast(function, try_function), Exception, invalid);
-	function.WithSignature([&](FunctionSignature &sig) { sig.AddParameter("value", integer); });
-	REQUIRE_THROWS_MATCHES(conn.RegisterCast(function, try_function), Exception, invalid);
-	function.WithSignature([&](FunctionSignature &sig) { sig.SetReturnType(varchar); });
-	REQUIRE_THROWS_MATCHES(conn.RegisterCast(function, try_function), Exception, invalid);
-	function.SetExecCallback(NoopCast);
-	conn.RegisterCast(function, try_function);
+	function.SetTryFunction(try_function);
+	conn.Register(function);
 
 	// A cast whose exec callbacks never ask for user data still needs none.
 	auto other = MakeCastPair(conn, "other_cast", varchar, integer, NoopCast, NoopCast);
-	RegisterPair(conn, other);
+	RegisterPair(conn, other, varchar, integer);
 
-	// The try function must convert between the same types
+	// The scalar functions must convert between the types of the cast, on either side
 	auto cast = MakeCast(conn, "cast", integer, varchar, NoopCast);
 	auto mismatch = MakeCast(conn, "mismatch", integer, integer, NoopCast);
-	REQUIRE_THROWS_MATCHES(conn.RegisterCast(cast, mismatch), Exception, invalid);
 	auto mismatch_parameter = MakeCast(conn, "mismatch_parameter", varchar, varchar, NoopCast);
-	REQUIRE_THROWS_MATCHES(conn.RegisterCast(cast, mismatch_parameter), Exception, invalid);
+	for (auto *wrong : {&mismatch, &mismatch_parameter}) {
+		auto typed = CastFunction::Create(factory);
+		typed.SetSourceType(integer).SetTargetType(varchar);
+		typed.SetFunction(*wrong).SetTryFunction(cast);
+		REQUIRE_THROWS_MATCHES(conn.Register(typed), Exception, invalid);
+		typed.SetFunction(cast).SetTryFunction(*wrong);
+		REQUIRE_THROWS_MATCHES(conn.Register(typed), Exception, invalid);
+	}
 
 	// More than one parameter
 	auto two = MakeCast(conn, "two_parameters", integer, varchar, NoopCast);
 	two.WithSignature([&](FunctionSignature &sig) { sig.AddParameter("second", integer); });
-	auto two_try = MakeCast(conn, "two_parameters_try", integer, varchar, NoopCast);
-	REQUIRE_THROWS_MATCHES(conn.RegisterCast(two, two_try), Exception, invalid);
-	REQUIRE_THROWS_MATCHES(conn.RegisterCast(two_try, two), Exception, invalid);
+	auto typed = CastFunction::Create(factory);
+	REQUIRE_THROWS_MATCHES(typed.SetFunction(two), Exception, invalid);
+	REQUIRE_THROWS_MATCHES(typed.SetTryFunction(two), Exception, invalid);
+
+	// No exec callback
+	auto no_exec = ScalarFunction::Create(factory);
+	no_exec.SetName("no_exec");
+	no_exec.GetSignature().AddParameter("value", integer).SetReturnType(varchar);
+	REQUIRE_THROWS_MATCHES(typed.SetFunction(no_exec), Exception, invalid);
 
 	// A parameter or return type that is not a concrete type
 	auto any_parameter = MakeCastPair(conn, "any_parameter", any, varchar, NoopCast, NoopCast);
-	REQUIRE_THROWS_MATCHES(RegisterPair(conn, any_parameter), Exception, invalid);
+	REQUIRE_THROWS_MATCHES(RegisterPair(conn, any_parameter, any, varchar), Exception, invalid);
 	auto any_return = MakeCastPair(conn, "any_return", integer, any, NoopCast, NoopCast);
 	ForBoth(any_return, [](ScalarFunction &function) {
 		function.SetResolveTypesCallback([](ScalarFunction::ResolveTypesInput &) {});
 	});
-	REQUIRE_THROWS_MATCHES(RegisterPair(conn, any_return), Exception, invalid);
+	REQUIRE_THROWS_MATCHES(RegisterPair(conn, any_return, integer, any), Exception, invalid);
 }
 
 TEST_CASE("Stable C++API: try cast reports a failed row through the error slot", "[cpp_api]") {
@@ -498,7 +516,7 @@ void RegisterOffsetCast(Connection &conn, const LogicalType &temperature, Functi
 	auto cast = MakeCastPair(conn, "offset_temperature_to_text", temperature, conn.GetFactory().ParseType("VARCHAR"),
 	                         OffsetTempToText, OffsetTempToText);
 	ForBoth(cast, [&](ScalarFunction &function) { function.SetStability(stability); });
-	RegisterPair(conn, cast);
+	RegisterPair(conn, cast, temperature, conn.GetFactory().ParseType("VARCHAR"));
 }
 
 } // namespace
@@ -556,7 +574,7 @@ TEST_CASE("Stable C++API: cast bind callback sets bind data for the exec callbac
 		function.SetUserData<CastTag>(CastTag {"tag"});
 		function.SetBindCallback(RecordingBind);
 	});
-	RegisterPair(conn, cast);
+	RegisterPair(conn, cast, temperature, conn.GetFactory().ParseType("VARCHAR"));
 
 	bind_calls = 0;
 	conn.Execute("SET cast_offset = 3").Drain();
@@ -588,7 +606,7 @@ TEST_CASE("Stable C++API: cast bind callback errors surface at bind time", "[cpp
 	auto cast = MakeCastPair(conn, "forbidding_temperature_to_text", temperature,
 	                         conn.GetFactory().ParseType("VARCHAR"), OffsetTempToText, OffsetTempToText);
 	ForBoth(cast, [](ScalarFunction &function) { function.SetBindCallback(ForbiddingBind); });
-	RegisterPair(conn, cast);
+	RegisterPair(conn, cast, temperature, conn.GetFactory().ParseType("VARCHAR"));
 
 	const std::string sql = "SELECT CAST(CAST(5 AS TEMPERATURE_CELSIUS) AS VARCHAR)";
 	REQUIRE(CollectCastStrings(conn.Execute(sql)) == std::vector<std::string> {"5 degrees celsius"});
