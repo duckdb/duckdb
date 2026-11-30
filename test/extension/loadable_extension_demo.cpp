@@ -29,6 +29,7 @@
 #include "duckdb/execution/index/art/art.hpp"
 #include "duckdb/common/virtual_file_system.hpp"
 #include "duckdb/storage/storage_extension.hpp"
+#include "duckdb/function/replacement_scan.hpp"
 #include "duckdb/logging/log_manager.hpp"
 #include "duckdb/logging/log_sink.hpp"
 #include "duckdb/logging/log_type.hpp"
@@ -1418,6 +1419,15 @@ public:
 };
 
 //===--------------------------------------------------------------------===//
+// Replacement scan
+//===--------------------------------------------------------------------===//
+static unique_ptr<TableRef> DemoReplacementScan(ClientContext &context, ReplacementScanInput &input,
+                                                optional_ptr<ReplacementScanData> data) {
+	// never replaces anything; registered so that introspection can list a named replacement scan
+	return nullptr;
+}
+
+//===--------------------------------------------------------------------===//
 // Extension load + setup
 //===--------------------------------------------------------------------===//
 extern "C" {
@@ -1604,5 +1614,7 @@ DUCKDB_CPP_EXTENSION_ENTRY(loadable_extension_demo, loader) {
 	loader.RegisterFileSystem(make_uniq<DemoFileSystem>());
 	// Register a storage extension, so system table functions can attribute it to this extension
 	loader.RegisterStorageExtension("demo_storage", make_shared_ptr<DemoStorageExtension>());
+	// Register a named replacement scan, so system table functions can attribute it to this extension
+	loader.RegisterReplacementScan(ReplacementScan("demo_replacement_scan", DemoReplacementScan));
 }
 }
