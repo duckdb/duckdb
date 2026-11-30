@@ -811,6 +811,14 @@ optional<RelationStats> RelationStatisticsHelper::ExtractLimitStats(LogicalLimit
 	default:
 		break;
 	}
+	// LIMIT also bounds existing membership support; it does not establish coverage for other columns.
+	if (result->max_cardinality.IsValid()) {
+		for (auto &column : result->columns) {
+			if (column.semi_anti_join_domain_evidence.GetDomainBound().IsValid()) {
+				column.semi_anti_join_domain_evidence.TightenDomainBound(result->max_cardinality.GetIndex());
+			}
+		}
+	}
 	ApplyCardinality(*result, cardinality);
 	return result;
 }
