@@ -3706,6 +3706,15 @@ enum class FunctionStability : uint8_t {
 	CONSISTENT_WITHIN_QUERY = 2,
 };
 
+/// How the rows of a table function are named in a query.
+enum class TableFunctionReturnType : uint8_t {
+	/// The function returns a table: an alias names the table, as in `FROM f() t`.
+	TABLE = 0,
+	/// The function returns a set of values, as PostgreSQL's set-returning functions: an alias of a function with a
+	/// single column names that column, so `FROM f() t` lets `t` refer to the value.
+	SET = 1,
+};
+
 /// Whether a function handles NULL inputs itself.
 enum class FunctionNullHandling : uint8_t {
 	/// If any argument is NULL the result is NULL and the function is not invoked for that row.
@@ -5123,6 +5132,8 @@ public:
 	/// How stable the function's results are within and across queries. Defaults to `VOLATILE`; declare
 	/// `CONSISTENT_WITHIN_QUERY` to let the optimizer share identical scans.
 	auto SetStability(FunctionStability value) & -> TableFunction &;
+	/// How the function's rows are named in a query. Defaults to `TABLE`.
+	auto SetReturnType(TableFunctionReturnType value) & -> TableFunction &;
 	/// The documentation of this overload, borrowed for in-place mutation.
 	auto GetDocs() -> FunctionDocs;
 

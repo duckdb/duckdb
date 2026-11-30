@@ -4622,6 +4622,13 @@ auto TableFunction::SetStability(FunctionStability value) & -> TableFunction & {
 	return *this;
 }
 
+auto TableFunction::SetReturnType(TableFunctionReturnType value) & -> TableFunction & {
+	CheckedAPICall(duckdb_v2_table_function_set_property, handle(), DUCKDB_V2_FUNCTION_PROPERTY_TABLE_RETURN_TYPE,
+	               value == TableFunctionReturnType::SET ? DUCKDB_V2_FUNCTION_PROPERTY_TABLE_RETURN_TYPE_SET
+	                                                     : DUCKDB_V2_FUNCTION_PROPERTY_TABLE_RETURN_TYPE_TABLE);
+	return *this;
+}
+
 auto TableFunction::GetDocs() -> FunctionDocs {
 	duckdb_v2_function_docs_handle docs = nullptr;
 	CheckedAPICall(duckdb_v2_table_function_get_docs, handle(), &docs);

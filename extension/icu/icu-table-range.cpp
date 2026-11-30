@@ -225,6 +225,7 @@ struct ICUTableRange {
 		auto function = cxx::TableFunction::Create(reg.factory);
 		function.SetName(name).SetBindCallback(Bind<GENERATE_SERIES>).SetProgressCallback(Progress);
 		function.SetStability(cxx::FunctionStability::CONSISTENT_WITHIN_QUERY);
+		function.SetReturnType(cxx::TableFunctionReturnType::SET);
 		function.GetSignature()
 		    .AddParameter("start", reg.Type("TIMESTAMPTZ"), cxx::FunctionParameterKind::POSITIONAL_ONLY)
 		    .AddParameter("stop", reg.Type("TIMESTAMPTZ"), cxx::FunctionParameterKind::POSITIONAL_ONLY)

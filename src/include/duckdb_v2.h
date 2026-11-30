@@ -691,6 +691,12 @@ typedef enum DUCKDB_V2_FUNCTION_PROPERTY_KEY {
 	 * `FUNCTION_PROPERTY_AGG_DISTINCT_DEPENDENT_*` values. Defaults to `YES`.
 	 */
 	DUCKDB_V2_FUNCTION_PROPERTY_AGG_DISTINCT_DEPENDENT = 196864,
+
+	/*!
+	 * Table only. How the rows of the function are named in a query. Accepts the
+	 * `FUNCTION_PROPERTY_TABLE_RETURN_TYPE_*` values. Defaults to `TABLE`.
+	 */
+	DUCKDB_V2_FUNCTION_PROPERTY_TABLE_RETURN_TYPE = 327680,
 	DUCKDB_V2_FUNCTION_PROPERTY_KEY_MAX_ENUM = 0x7FFFFFFF,
 } DUCKDB_V2_FUNCTION_PROPERTY_KEY;
 
@@ -745,6 +751,15 @@ typedef enum DUCKDB_V2_FUNCTION_PROPERTY_VALUE {
 
 	//! The aggregate's result is not affected by a DISTINCT modifier.
 	DUCKDB_V2_FUNCTION_PROPERTY_AGG_DISTINCT_DEPENDENT_NO = 196865,
+
+	//! The function returns a table: an alias names the table, as in `FROM f() t` (default).
+	DUCKDB_V2_FUNCTION_PROPERTY_TABLE_RETURN_TYPE_TABLE = 327680,
+
+	/*!
+	 * The function returns a set of values, as PostgreSQL's set-returning functions: an alias of a function with a
+	 * single column names that column, so `FROM f() t` lets `t` refer to the value.
+	 */
+	DUCKDB_V2_FUNCTION_PROPERTY_TABLE_RETURN_TYPE_SET = 327681,
 	DUCKDB_V2_FUNCTION_PROPERTY_VALUE_MAX_ENUM = 0x7FFFFFFF,
 } DUCKDB_V2_FUNCTION_PROPERTY_VALUE;
 
@@ -13101,8 +13116,9 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_scalar_function_stats_propagate_monotone_
  * result vector for each such row and reports the error through the error slot once the batch is written: the engine
  * swallows the error, keeps the rows the callback wrote, and reports that not every row converted, which callers that
  * probe a cast, such as the CSV sniffer, rely on. A callback that leaves a row NULL without reporting an error tells
- * the engine the row converted. The two functions can share their exec callback and differ only in how they treat a
- * failure. Setting the stability of the function (or of the call, in its bind callback) to
+ * the engine the row converted. Every row must be written before the error is reported, as the engine keeps them all.
+ * The two functions can share their exec callback and differ only in how they treat a failure, but they must be
+ * different handles. Setting the stability of the function (or of the call, in its bind callback) to
  * `FUNCTION_PROPERTY_STABILITY_CONSISTENT_WITHIN_QUERY` keeps a cast that reads a setting out of prepared statements
  * and index expressions.
  *
@@ -14992,11 +15008,13 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_table_function_get_signature(duckdb_v2_ta
 /*!
  * Sets a property on the table function.
  *
- * Only `FUNCTION_PROPERTY_STABILITY` is supported for table functions; any other key, a key that is not valid for table
- * functions, or a value that does not belong to `key` results in an error. A table function defaults to
- * `FUNCTION_PROPERTY_STABILITY_VOLATILE`. Declaring `FUNCTION_PROPERTY_STABILITY_CONSISTENT_WITHIN_QUERY` promises that
- * repeated executions with the same bound data and input rows return equivalent rows within one query and have no
- * observable side effects, which allows the optimizer to share identical scans.
+ * Table functions support `FUNCTION_PROPERTY_STABILITY` and `FUNCTION_PROPERTY_TABLE_RETURN_TYPE`; any other key, a key
+ * that is not valid for table functions, or a value that does not belong to `key` results in an error. A table function
+ * defaults to `FUNCTION_PROPERTY_STABILITY_VOLATILE`. Declaring `FUNCTION_PROPERTY_STABILITY_CONSISTENT_WITHIN_QUERY`
+ * promises that repeated executions with the same bound data and input rows return equivalent rows within one query and
+ * have no observable side effects, which allows the optimizer to share identical scans.
+ * `FUNCTION_PROPERTY_TABLE_RETURN_TYPE_SET` makes an alias of a single-column call name its column, as for PostgreSQL's
+ * set-returning functions such as `generate_series`.
  *
  * history:
  * - unstable: v2.0.0

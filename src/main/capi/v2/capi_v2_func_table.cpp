@@ -739,6 +739,7 @@ public:
 
 		// a function registered through the C API makes no stability promise unless one was declared
 		function.stability = stability;
+		function.return_type = return_type;
 
 		// Only once nothing can refuse the registration: a refused one leaves the configuration as it was.
 		// The data source gets the name for its error messages, and the user data of the function unless it has some.
@@ -807,6 +808,7 @@ public:
 	CV2TableFunctionInfo info;
 	Identifier name;
 	FunctionStability stability = FunctionStability::VOLATILE;
+	TableFunctionReturnType return_type = TableFunctionReturnType::TABLE_RETURNING_FUNCTION;
 };
 
 static auto Convert(duckdb_v2_table_function_handle func) -> CV2TableFunction * {
@@ -934,7 +936,9 @@ DUCKDB_V2_ERROR duckdb_v2_table_function_set_property(duckdb_v2_table_function_h
                                                       DUCKDB_V2_FUNCTION_PROPERTY_VALUE value,
                                                       duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(function);
-	return WithErrorHandler(err, [&]() { SetTableFunctionProperty(Convert(function)->stability, key, value); });
+	return WithErrorHandler(err, [&]() {
+		SetTableFunctionProperty(Convert(function)->stability, Convert(function)->return_type, key, value);
+	});
 }
 
 DUCKDB_V2_ERROR duckdb_v2_table_function_get_docs(duckdb_v2_table_function_handle function,

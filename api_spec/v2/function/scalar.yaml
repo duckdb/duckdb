@@ -1110,8 +1110,9 @@ functions:
       into the result vector for each such row and reports the error through the error slot once the batch is
       written: the engine swallows the error, keeps the rows the callback wrote, and reports that not every row
       converted, which callers that probe a cast, such as the CSV sniffer, rely on. A callback that leaves a row NULL
-      without reporting an error tells the engine the row converted. The two functions can share their exec callback
-      and differ only in how they treat a failure. Setting the stability of the function (or of the call, in
+      without reporting an error tells the engine the row converted. Every row must be written before the error is
+      reported, as the engine keeps them all. The two functions can share their exec callback
+      and differ only in how they treat a failure, but they must be different handles. Setting the stability of the function (or of the call, in
       its bind callback) to `FUNCTION_PROPERTY_STABILITY_CONSISTENT_WITHIN_QUERY` keeps a cast that reads a setting
       out of prepared statements and index expressions.
 
