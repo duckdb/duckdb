@@ -671,10 +671,6 @@ public:
 		auto pool = GetPool(size);
 		return pool && pool->IsInPool(pointer);
 	}
-	bool CanUsePool(idx_t size) const {
-		auto pool = cache_mapped_blocks ? GetPool(size) : nullptr;
-		return pool && pool->TryInitialize();
-	}
 	bool TryResizeInPlace(const_data_ptr_t pointer, idx_t old_size, idx_t size) {
 		auto pool = GetPool(old_size);
 		if (!pool || pool.get() != GetPool(size).get() || !pool->IsInPool(pointer)) {
@@ -688,8 +684,8 @@ public:
 		UpdatePadding(int64_t(old_size) - int64_t(size));
 		return true;
 	}
-	data_ptr_t Allocate(idx_t size, bool use_pools) {
-		auto pool = use_pools && cache_mapped_blocks ? GetPool(size) : nullptr;
+	data_ptr_t TryAllocatePool(idx_t size) {
+		auto pool = cache_mapped_blocks ? GetPool(size) : nullptr;
 		if (pool && ReservePadding(pool->block_size - size)) {
 			try {
 				if (auto pointer = pool->TryAllocate()) {
@@ -700,6 +696,14 @@ public:
 				throw;
 			}
 			UpdatePadding(-int64_t(pool->block_size - size));
+		}
+		return nullptr;
+	}
+	data_ptr_t Allocate(idx_t size, bool use_pools) {
+		if (use_pools) {
+			if (auto pointer = TryAllocatePool(size)) {
+				return pointer;
+			}
 		}
 		if (SupportsSize(size)) {
 			if (auto pointer = TryAllocate(size)) {
@@ -1262,17 +1266,24 @@ data_ptr_t BlockAllocator::ReallocateData(const data_ptr_t pointer, const idx_t 
 	}
 
 	const bool old_in_pool = pool->IsInPool(pointer) || allocation_cache->IsInPool(pointer, old_size);
-	const bool new_can_use_pool =
-	    IsEnabled() && ((new_size == block_size && pool->TryInitialize()) || allocation_cache->CanUsePool(new_size));
 	if (allocation_cache->TryResizeInPlace(pointer, old_size, new_size)) {
 		return pointer;
 	}
-	if (!old_in_pool && !new_can_use_pool) {
-		return RetryAfterReclaiming(*this, [&] { return allocation_cache->Reallocate(pointer, old_size, new_size); });
+	data_ptr_t new_pointer = nullptr;
+	const bool new_fixed_pool = IsEnabled() && new_size == block_size && pool->TryInitialize();
+	if (!old_in_pool && !new_fixed_pool) {
+		if (IsEnabled()) {
+			new_pointer = RetryAfterReclaiming(*this, [&] { return allocation_cache->TryAllocatePool(new_size); });
+		}
+		if (!new_pointer) {
+			return RetryAfterReclaiming(*this,
+			                            [&] { return allocation_cache->Reallocate(pointer, old_size, new_size); });
+		}
+	} else {
+		new_pointer = AllocateData(new_size);
 	}
 
 	// Pool allocations must retain their matching allocation/release paths.
-	const auto new_pointer = AllocateData(new_size);
 	memcpy(new_pointer, pointer, MinValue(old_size, new_size));
 	FreeData(pointer, old_size);
 	return new_pointer;

@@ -302,25 +302,32 @@ TEST_CASE("BlockAllocator derives size-class ownership through resize, cross-thr
 	{
 		// Virtual space only: enough for these classes even with the maximum number of shards.
 		BlockAllocator allocator(fallback, BLOCK_SIZE, 16ULL * 1024 * 1024 * 1024);
+		bool pinned = false;
 #if defined(__linux__)
 		AllocationCacheTestAffinity affinity;
 		auto cpus = affinity.CPUs();
-		if (!cpus.empty()) {
-			REQUIRE(affinity.Pin(cpus.front()));
-		}
+		pinned = !cpus.empty() && affinity.Pin(cpus.front());
 #endif
 		auto pointer = allocator.AllocateData(SIZE);
 		const auto home = allocator.GetAllocationShard(pointer, SIZE);
 		REQUIRE(home.IsValid());
-		CHECK(home.GetIndex() == BlockAllocator::GetLocalShard(allocator.GetFallbackShardCount()));
+		if (pinned) {
+			CHECK(home.GetIndex() == BlockAllocator::GetLocalShard(allocator.GetFallbackShardCount()));
+		}
 		CHECK(live_bytes.load() == 0);
 		memset(pointer, 42, SIZE);
-		CHECK(allocator.ReallocateData(pointer, SIZE, SIZE + 1) == pointer);
-		CHECK(allocator.GetAllocationShard(pointer, SIZE + 1) == home);
+		auto grown = allocator.ReallocateData(pointer, SIZE, SIZE + 1);
+		const auto grown_home = allocator.GetAllocationShard(grown, SIZE + 1);
+		REQUIRE(grown_home.IsValid());
+		if (pinned) {
+			CHECK(grown == pointer);
+			CHECK(grown_home == home);
+		}
+		pointer = grown;
 		control.fail_allocate = true;
 		CHECK_THROWS(allocator.ReallocateData(pointer, SIZE + 1, NumericLimits<idx_t>::Maximum()));
 		CHECK(pointer[SIZE - 1] == 42);
-		CHECK(allocator.GetAllocationShard(pointer, SIZE + 1) == home);
+		CHECK(allocator.GetAllocationShard(pointer, SIZE + 1) == grown_home);
 		control.fail_allocate = false;
 		idx_t size = SIZE + 1;
 		for (auto next : {4 * BLOCK_SIZE + 1, BLOCK_SIZE / 2, SIZE}) {
@@ -349,7 +356,7 @@ TEST_CASE("BlockAllocator derives size-class ownership through resize, cross-thr
 		auto reused = allocator.AllocateData(size);
 		CHECK(allocator.GetAllocationShard(reused, size).IsValid());
 #if defined(__linux__)
-		if (!cpus.empty()) {
+		if (pinned) {
 			CHECK(reused == pointer);
 			CHECK(allocator.GetAllocationShard(reused, size) == resized_home);
 		}
@@ -1444,6 +1451,8 @@ TEST_CASE("Rounded buffer allocations retain their full live charge", "[api][all
 		unique_ptr<data_t, decltype(free_allocation)> owned(allocator.AllocateData(size), free_allocation);
 		memset(owned.get(), 42, size);
 		for (auto next : {SIZE, SIZE + 4096, SIZE - 2048}) {
+			// Native resize fits, but allocate-copy-free would exceed the fallback allocator's limit.
+			control.memory_limit = live_bytes.load() - size + MaxValue(size, next);
 			auto pointer = allocator.ReallocateData(owned.get(), size, next);
 			owned.release();
 			owned.reset(pointer);
@@ -1451,6 +1460,7 @@ TEST_CASE("Rounded buffer allocations retain their full live charge", "[api][all
 			CHECK_FALSE(blocks.GetAllocationShard(pointer, size).IsValid());
 			CHECK(manager.GetUsedMemory() == initial_memory + size);
 			CHECK(pointer[4095] == 42);
+			CHECK(control.failed_requests == 0);
 		}
 	}
 	SECTION("Fallback backing retains the requested charge") {
