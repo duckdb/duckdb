@@ -1,0 +1,27 @@
+# name: test/parquet/corrupt/dictionary_offset_out_of_range.test
+# description: Reject nullable Parquet dictionary pages with out-of-range dictionary offsets
+# group: [corrupt]
+
+require parquet
+
+# valid_col has 3 dictionary entries and 1 NULL; all 4 valid offsets are in range
+query I
+SELECT valid_col FROM read_parquet('{DATA_DIR}/parquet-testing/corrupt/dictionary_offset_out_of_range.parquet');
+----
+a
+NULL
+b
+c
+a
+
+# first_oob has offset 3 (>= dictionary_size 3) on its first valid row followed by valid offsets
+statement error
+SELECT first_oob FROM read_parquet('{DATA_DIR}/parquet-testing/corrupt/dictionary_offset_out_of_range.parquet');
+----
+dictionary offset out of range
+
+# last_oob has valid offsets followed by offset 3 (>= dictionary_size 3) on its last valid row
+statement error
+SELECT last_oob FROM read_parquet('{DATA_DIR}/parquet-testing/corrupt/dictionary_offset_out_of_range.parquet');
+----
+dictionary offset out of range

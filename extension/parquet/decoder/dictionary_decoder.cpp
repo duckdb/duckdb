@@ -73,14 +73,20 @@ void DictionaryDecoder::Rebase() {
 }
 
 void DictionaryDecoder::ConvertDictToSelVec(uint32_t *offsets, const SelectionVector &rows, idx_t count) {
-	D_ASSERT(count <= STANDARD_VECTOR_SIZE);
+	D_ASSERT(count > 0 && count <= STANDARD_VECTOR_SIZE);
+	D_ASSERT(rows.IsSet());
+	D_ASSERT(count <= rows.Capacity());
+	const auto row_data = rows.data();
+	auto result_data = dictionary_selection_vector.data();
+	const auto dict_size = dictionary_size;
 	for (idx_t idx = 0; idx < count; idx++) {
-		auto row_idx = rows.get_index(idx);
-		auto offset = offsets[idx];
-		if (offset >= dictionary_size) {
+		const auto row_idx = row_data[idx];
+		const auto offset = offsets[idx];
+		if (offset >= dict_size) {
 			throw std::runtime_error("Parquet file is likely corrupted, dictionary offset out of range");
 		}
-		dictionary_selection_vector.set_index(row_idx, offset);
+		D_ASSERT(row_idx < dictionary_selection_vector.Capacity());
+		result_data[row_idx] = offset;
 	}
 }
 
