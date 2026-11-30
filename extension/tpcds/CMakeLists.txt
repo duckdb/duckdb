@@ -26,13 +26,19 @@ build_static_extension_capi_unstable(tpcds "" tpcds_extension.cpp
 target_link_libraries(tpcds_extension duckdb_cpp_api)
 
 # Loadable flavor
-if(NOT EMSCRIPTEN AND NOT WASM_LOADABLE_EXTENSIONS)
+if(EMSCRIPTEN OR WASM_LOADABLE_EXTENSIONS)
+  # The wasm side module is linked from the loadable target's own objects, so it
+  # compiles the C++ API itself instead of linking its archive
+  build_loadable_extension_capi_unstable(
+    tpcds "" tpcds_extension.cpp ${DSDGEN_OBJECT_FILES}
+    ${DUCKDB_MODULE_BASE_DIR}/tools/cpp/duckdb_cpp.cpp)
+else()
   build_loadable_extension_capi_unstable(tpcds "" tpcds_extension.cpp
                                          ${DSDGEN_OBJECT_FILES})
-  target_compile_definitions(tpcds_loadable_extension
-                             PRIVATE DUCKDB_CPP_API_LOADABLE)
   target_link_libraries(tpcds_loadable_extension duckdb_cpp_api_loadable)
 endif()
+target_compile_definitions(tpcds_loadable_extension
+                           PRIVATE DUCKDB_CPP_API_LOADABLE)
 
 install(
   TARGETS tpcds_extension
