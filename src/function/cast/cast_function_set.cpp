@@ -125,7 +125,8 @@ BoundCastInfo CastFunctionSet::GetCastFunction(const LogicalType &source, const 
 		input.query_location = get_input.query_location;
 		auto result = bind_function.function(input, source, target);
 		result.SetStability(LeastStable(result.GetStability(), input.stability));
-		if (input.fallible) {
+		// a cast from VARIANT selects the cast of each value when it runs, which can be a registered one
+		if (input.fallible || (source.id() == LogicalTypeId::VARIANT && !registered_bind_functions.empty())) {
 			result.SetFallible();
 		}
 		return result;

@@ -13127,9 +13127,11 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_scalar_function_stats_get_result_stats(
  * `function` reports a row it cannot convert as an error, which aborts the query. `try_function` writes a NULL into the
  * result vector for each such row and reports the error through the error slot once the batch is written: the engine
  * swallows the error, keeps the rows the callback wrote, and reports that not every row converted, which callers that
- * probe a cast, such as the CSV sniffer, rely on. A callback that leaves a row NULL without reporting an error tells
- * the engine the row converted. The two functions can share their exec callback and differ only in how they treat a
- * failure. Neither can declare a collation handling other than the default
+ * probe a cast, such as the CSV sniffer, rely on. `try_function` runs once per batch, also when it reports an error. A
+ * row it has not written when it reports the error holds the zero value of the result type (zero, an empty string, an
+ * empty list), not NULL: write NULL into each row that does not convert. A callback that leaves a row NULL without
+ * reporting an error tells the engine the row converted. The two functions can share their exec callback and differ
+ * only in how they treat a failure. Neither can declare a collation handling other than the default
  * `FUNCTION_PROPERTY_COLLATION_HANDLING_PROPAGATE`, as a cast converts its input as it is. Setting the stability of the
  * function to `FUNCTION_PROPERTY_STABILITY_CONSISTENT_WITHIN_QUERY` keeps a cast that reads a setting out of prepared
  * statements and index expressions.

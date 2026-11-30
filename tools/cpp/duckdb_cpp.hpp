@@ -981,8 +981,9 @@ public:
 	/// adjusted and registered again; user data set via `SetUserData` is consumed by the first registration.
 	/// @param cast_function Converts the values; throwing for a row that does not convert aborts the query.
 	/// @param try_cast_function Writes NULL for each row that does not convert and throws once the batch is written:
-	/// the exception is swallowed, the rows written stay, and the cast reports that not every row converted. It may
-	/// share its exec callback with `cast_function`.
+	/// the exception is swallowed, the rows written stay, and the cast reports that not every row converted. It runs
+	/// once per batch, also when it throws: a row not yet written when it throws holds the zero value of the result
+	/// type (zero, an empty string, an empty list), not NULL. It may share its exec callback with `cast_function`.
 	/// @param implicit_cast_cost What it costs to apply the cast implicitly: a lower non-negative cost makes the
 	/// binder more likely to pick it. Built-in widening casts sit in the [0, 20] range. A negative cost keeps the cast
 	/// out of implicit conversion entirely.

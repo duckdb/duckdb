@@ -1,7 +1,8 @@
 #include "duckdb/main/capi_v2/capi_v2_internal.hpp"
 #include "duckdb/main/capi_v2/capi_v2_function_internal.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
-#include "duckdb/common/vector_operations/vector_operations.hpp"
+#include "duckdb/common/vector/array_vector.hpp"
+#include "duckdb/common/vector/struct_vector.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
@@ -61,7 +62,31 @@ static auto CV2CastInitLocalState(CastLocalStateParameters &parameters) -> uniqu
 	return make_uniq<CV2CastLocalState>(*parameters.context);
 }
 
+//! Zeroes `count` rows of a new vector: zero numbers, empty strings and empty lists, recursively
+static void ZeroInitialize(Vector &vector, idx_t count) {
+	const auto &type = vector.GetType();
+	switch (type.InternalType()) {
+	case PhysicalType::STRUCT:
+		for (auto &child : StructVector::GetEntries(vector)) {
+			ZeroInitialize(child, count);
+		}
+		break;
+	case PhysicalType::ARRAY:
+		ZeroInitialize(ArrayVector::GetChildMutable(vector), count * ArrayType::GetSize(type));
+		break;
+	case PhysicalType::LIST:
+		memset(FlatVector::GetDataMutable(vector), 0, count * sizeof(list_entry_t));
+		break;
+	default:
+		memset(FlatVector::GetDataMutable(vector), 0, count * GetTypeIdSize(type.InternalType()));
+		break;
+	}
+}
+
 static auto CV2CastExec(Vector &input, Vector &output, idx_t count, CastParameters &parameters) -> bool {
+	if (count == 0) {
+		return true;
+	}
 	const auto &bound_data = parameters.cast_data->Cast<CV2CastBoundData>();
 
 	// A try cast is exactly the case where the engine handed us a slot to write a message into instead of aborting.
@@ -82,6 +107,12 @@ static auto CV2CastExec(Vector &input, Vector &output, idx_t count, CastParamete
 	}
 	optional_ptr<FunctionLocalState> state = state_slot.get();
 
+	if (is_try_cast) {
+		// a try function can report an error before writing every row: the rows it does not write hold zero values
+		Vector result(output.GetType(), count);
+		ZeroInitialize(result, count);
+		output.Reference(result);
+	}
 	DataChunk chunk;
 	chunk.InitializeEmpty(vector<LogicalType> {input.GetType()});
 	chunk.data[0].Reference(input);
@@ -95,33 +126,7 @@ static auto CV2CastExec(Vector &input, Vector &output, idx_t count, CastParamete
 	if (!is_try_cast) {
 		err.ThrowAsException();
 	}
-	if (count > 1) {
-		// The rows the function wrote before the error cannot be told apart from the ones it did not write: convert
-		// the batch again one row at a time, so that each row is either converted or NULL.
-		Vector rows(output.GetType(), count);
-		for (idx_t row = 0; row < count; row++) {
-			SelectionVector sel(row, 1);
-			DataChunk row_chunk;
-			row_chunk.InitializeEmpty(vector<LogicalType> {input.GetType()});
-			row_chunk.data[0].Slice(input, sel, 1);
-			row_chunk.SetCardinalityUnsafe(1);
-			Vector row_output(output.GetType(), 1);
-			CV2ErrorInfo row_err = {};
-			CV2ScalarInvoke(call.Function(), call.BindInfo().get(), state, context, row_chunk, row_output, row_err);
-			if (row_err.HasError()) {
-				FlatVector::SetNull(rows, row, true);
-				continue;
-			}
-			VectorOperations::Copy(row_output, rows, 1, 0, row);
-		}
-		output.Reference(rows);
-	} else {
-		// the only row failed
-		Vector rows(output.GetType(), count);
-		FlatVector::SetNull(rows, 0, true);
-		output.Reference(rows);
-	}
-	// The engine discards the message and keeps the rows of the output vector, the failed ones being NULL.
+	// The engine discards the message and keeps the rows the function wrote; the others hold zero values.
 	HandleCastError::AssignError(err.message, parameters);
 	return false;
 }
