@@ -1,5 +1,6 @@
 #include "catch.hpp"
 #include "test_helpers.hpp"
+#include "test_exception_matcher.hpp"
 #include "duckdb/storage/block_allocator.hpp"
 #include "duckdb/storage/buffer/buffer_pool.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
@@ -47,32 +48,32 @@ public:
 	}
 
 	static idx_t UsableBlocks(const BlockAllocator &allocator) {
-		return allocator.GetUsableBlockCount();
+		return allocator.pool->GetUsableBlockCount();
 	}
 	static idx_t GuardBlocks(const BlockAllocator &allocator) {
-		return allocator.GetGuardBlockCount();
+		return allocator.pool->GetGuardBlockCount();
 	}
 	static data_ptr_t Slot(const BlockAllocator &allocator, idx_t block_id) {
-		return allocator.pool_base + block_id * allocator.block_size;
+		return allocator.pool->pool_base + block_id * allocator.block_size;
 	}
 	static idx_t LocalShard(const BlockAllocator &allocator) {
 		return allocator.GetLocalPoolShard();
 	}
 
 	explicit BlockAllocatorTestHelper(const BlockAllocator &allocator, idx_t now_ms = 0) : allocator(allocator) {
-		allocator.retention.Reset(now_ms);
+		allocator.pool->retention.Reset(now_ms);
 	}
 	void Add(idx_t count, idx_t now_ms) {
-		allocator.retention.Return(count, allocator.GetUsableBlockCount(), now_ms);
+		allocator.pool->retention.Return(count, allocator.pool->GetUsableBlockCount(), now_ms);
 	}
 	void Reuse(idx_t count, idx_t now_ms) {
-		allocator.retention.Reuse(count, now_ms);
+		allocator.pool->retention.Reuse(count, now_ms);
 	}
 	idx_t Target(idx_t now_ms) {
-		return allocator.retention.Target(now_ms);
+		return allocator.pool->retention.Target(now_ms);
 	}
 	bool IsLockFree() const {
-		for (auto &bucket : allocator.retention.buckets) {
+		for (auto &bucket : allocator.pool->retention.buckets) {
 			if (!bucket.is_lock_free()) {
 				return false;
 			}
@@ -80,43 +81,43 @@ public:
 		return true;
 	}
 	annotated_mutex &MaintenanceLock() {
-		return allocator.flush_lock;
+		return allocator.pool->flush_lock;
 	}
 	static void Expire(const BlockAllocator &allocator) {
 		allocator.ThreadFlush(false, 0, 1);
-		annotated_lock_guard<annotated_mutex> guard(allocator.flush_lock);
-		allocator.retention.Reset(Now());
+		annotated_lock_guard<annotated_mutex> guard(allocator.pool->flush_lock);
+		allocator.pool->retention.Reset(Now());
 	}
 	static idx_t FreeBlocks(const BlockAllocator &allocator) {
-		annotated_lock_guard<annotated_mutex> guard(allocator.flush_lock);
-		return allocator.GetFreeBlockCount();
+		annotated_lock_guard<annotated_mutex> guard(allocator.pool->flush_lock);
+		return allocator.pool->GetFreeBlockCount();
 	}
 	static idx_t RetainedBlocks(const BlockAllocator &allocator) {
-		annotated_lock_guard<annotated_mutex> guard(allocator.flush_lock);
-		return allocator.retention.Target(Now());
+		annotated_lock_guard<annotated_mutex> guard(allocator.pool->flush_lock);
+		return allocator.pool->retention.Target(Now());
 	}
 	static bool Drained(const BlockAllocator &allocator) {
 		annotated_lock_guard<annotated_mutex> guard(allocator.flush_lock);
-		return allocator.GetFreeBlockCount() == 0 && allocator.flush_state == BlockAllocator::FlushState::IDLE;
+		annotated_lock_guard<annotated_mutex> pool_guard(allocator.pool->flush_lock);
+		return allocator.pool->GetFreeBlockCount() == 0 && allocator.flush_state == BlockAllocator::FlushState::IDLE;
 	}
 	static void FlushBytes(const BlockAllocator &allocator, idx_t bytes) {
-		allocator.FlushPool(allocator.DivBlockSize(bytes));
+		allocator.FlushPool(allocator.pool->DivBlockSize(bytes));
 	}
 	static idx_t Deallocated(const BlockAllocator &allocator) {
 		return allocator.estimated_unflushed_memory.load(std::memory_order_relaxed);
 	}
 	static bool IsInPool(const BlockAllocator &allocator, data_ptr_t pointer) {
-		return allocator.IsInPool(pointer);
+		return allocator.pool->IsInPool(pointer);
 	}
 	static bool IsInitialized(const BlockAllocator &allocator) {
-		return allocator.IsInitialized();
+		return allocator.pool->IsInitialized();
 	}
 	static data_ptr_t AllocateHuge(const BlockAllocator &allocator, idx_t size) {
-		optional_idx home;
-		return allocator.AllocateHugeData(size, home);
+		return allocator.AllocateHugeData(size);
 	}
 	static void FreeHuge(const BlockAllocator &allocator, data_ptr_t pointer, idx_t size) {
-		allocator.FreeHugeData(pointer, size, optional_idx());
+		allocator.FreeData(pointer, size);
 	}
 
 private:
@@ -175,6 +176,12 @@ TEST_CASE("BlockAllocator initializes only for eligible allocations and falls ba
 	if (available) {
 		CHECK(home.GetIndex() < allocator.GetPoolShardCount());
 		CHECK(allocator.GetAllocationShard(block + BLOCK_SIZE - 1) == home);
+	}
+	const auto fallback_home = allocator.GetAllocationShard(block, BLOCK_SIZE);
+	if (allocator.GetPoolShardCount() == allocator.GetFallbackShardCount()) {
+		CHECK(fallback_home == home);
+	} else {
+		CHECK_FALSE(fallback_home.IsValid());
 	}
 	auto second = allocator.AllocateData(BLOCK_SIZE);
 	auto third = allocator.AllocateData(BLOCK_SIZE);
@@ -282,6 +289,89 @@ data_ptr_t CacheTestReallocate(PrivateAllocatorData *data, data_ptr_t pointer, i
 	return result;
 }
 } // namespace
+
+#if INTPTR_MAX == INT64_MAX
+TEST_CASE("BlockAllocator derives size-class ownership through resize, cross-thread free and reclamation",
+          "[api][allocation_cache]") {
+	constexpr idx_t BLOCK_SIZE = 65536;
+	constexpr idx_t SIZE = 2 * BLOCK_SIZE + 4096;
+	atomic<idx_t> live_bytes {0};
+	Allocator fallback(CacheTestAllocate, CacheTestFree, CacheTestReallocate,
+	                   make_uniq<AllocationCacheTestData>(live_bytes));
+	auto &control = fallback.GetPrivateData()->Cast<AllocationCacheTestData>();
+	{
+		// Virtual space only: enough for these classes even with the maximum number of shards.
+		BlockAllocator allocator(fallback, BLOCK_SIZE, 16ULL * 1024 * 1024 * 1024);
+#if defined(__linux__)
+		AllocationCacheTestAffinity affinity;
+		auto cpus = affinity.CPUs();
+		if (!cpus.empty()) {
+			REQUIRE(affinity.Pin(cpus.front()));
+		}
+#endif
+		auto pointer = allocator.AllocateData(SIZE);
+		const auto home = allocator.GetAllocationShard(pointer, SIZE);
+		REQUIRE(home.IsValid());
+		CHECK(home.GetIndex() == BlockAllocator::GetLocalShard(allocator.GetFallbackShardCount()));
+		CHECK(live_bytes.load() == 0);
+		memset(pointer, 42, SIZE);
+		CHECK(allocator.ReallocateData(pointer, SIZE, SIZE + 1) == pointer);
+		CHECK(allocator.GetAllocationShard(pointer, SIZE + 1) == home);
+		control.fail_allocate = true;
+		CHECK_THROWS(allocator.ReallocateData(pointer, SIZE + 1, NumericLimits<idx_t>::Maximum()));
+		CHECK(pointer[SIZE - 1] == 42);
+		CHECK(allocator.GetAllocationShard(pointer, SIZE + 1) == home);
+		control.fail_allocate = false;
+		idx_t size = SIZE + 1;
+		for (auto next : {4 * BLOCK_SIZE + 1, BLOCK_SIZE / 2, SIZE}) {
+			pointer = allocator.ReallocateData(pointer, size, next);
+			size = next;
+			CHECK(pointer[0] == 42);
+			CHECK(allocator.GetAllocationShard(pointer, size).IsValid() == (size > BLOCK_SIZE));
+		}
+#if defined(__linux__)
+		const auto resized_home = allocator.GetAllocationShard(pointer, size);
+#endif
+#ifndef DUCKDB_NO_THREADS
+		std::thread release([&] {
+#if defined(__linux__)
+			AllocationCacheTestAffinity receiver_affinity;
+			if (!cpus.empty()) {
+				receiver_affinity.Pin(cpus.back());
+			}
+#endif
+			allocator.FreeData(pointer, size);
+		});
+		release.join();
+#else
+		allocator.FreeData(pointer, size);
+#endif
+		auto reused = allocator.AllocateData(size);
+		CHECK(allocator.GetAllocationShard(reused, size).IsValid());
+#if defined(__linux__)
+		if (!cpus.empty()) {
+			CHECK(reused == pointer);
+			CHECK(allocator.GetAllocationShard(reused, size) == resized_home);
+		}
+#endif
+		reused[0] = 84;
+		allocator.FlushForAllocation(NumericLimits<idx_t>::Maximum(), 0);
+		CHECK(allocator.GetCachedMemory() == 0);
+		CHECK(reused[0] == 84);
+		allocator.SetEnabled(false);
+		auto unpooled = allocator.AllocateData(size);
+		CHECK_FALSE(allocator.GetAllocationShard(unpooled, size).IsValid());
+		CHECK(live_bytes.load() == size);
+		allocator.FreeData(unpooled, size);
+		CHECK(allocator.GetAllocationShard(reused, size).IsValid());
+		allocator.FreeData(reused, size);
+		CHECK(allocator.GetCachedMemory() == 4 * BLOCK_SIZE);
+		allocator.ThreadIdle();
+		CHECK(allocator.GetCachedMemory() == 0);
+	}
+	CHECK(live_bytes.load() == 0);
+}
+#endif
 
 TEST_CASE("BlockAllocator reclaims cached backing before retrying native allocation failures",
           "[api][block_allocator][allocation_cache]") {
@@ -1077,8 +1167,6 @@ TEST_CASE("HugeAllocation moves retain the originating buffer manager", "[api][h
 		auto second = second_manager.GetBufferAllocator().AllocateHuge(2 * SIZE);
 		const auto first_home = first.GetAllocationShard();
 		const auto second_home = second.GetAllocationShard();
-		REQUIRE(first_home.IsValid());
-		REQUIRE(second_home.IsValid());
 		CHECK(first_manager.GetUsedMemory() == first_memory + SIZE);
 		CHECK(second_manager.GetUsedMemory() == second_memory + 2 * SIZE);
 		first.get()[0] = 42;
@@ -1092,7 +1180,7 @@ TEST_CASE("HugeAllocation moves retain the originating buffer manager", "[api][h
 		CHECK(second.GetSize() == SIZE);
 		CHECK(second.GetAllocationShard() == first_home);
 		CHECK(moved.GetAllocationShard() == second_home);
-		// Swap distinct valid/invalid descriptors as well as two live allocations.
+		// Swap an empty descriptor with a live allocation.
 		empty = std::move(second);
 		CHECK(empty.GetAllocationShard() == first_home);
 		CHECK_FALSE(second.GetAllocationShard().IsValid());
@@ -1229,7 +1317,7 @@ TEST_CASE("BufferAllocator accounts for ordinary and huge backing operations", "
 		auto owned = allocator.AllocateHuge(SIZE);
 		auto pointer = owned.get();
 		const auto home = owned.GetAllocationShard();
-		REQUIRE(home.IsValid());
+		REQUIRE_FALSE(home.IsValid());
 		pointer[0] = 42;
 		pointer[SIZE - 1] = 84;
 		control.fail_allocate = true;
@@ -1263,6 +1351,269 @@ TEST_CASE("BufferAllocator accounts for ordinary and huge backing operations", "
 		REQUIRE(live_bytes.load() == 0);
 	}
 }
+
+#if INTPTR_MAX == INT64_MAX
+TEST_CASE("Rounded buffer allocations retain their full live charge", "[api][allocation_cache][huge_route]") {
+	constexpr idx_t CAPACITY = 1024 * 1024;
+	constexpr idx_t SIZE = CAPACITY / 2 + 4096;
+	atomic<idx_t> live_bytes {0};
+	Allocator fallback(CacheTestAllocate, CacheTestFree, CacheTestReallocate,
+	                   make_uniq<AllocationCacheTestData>(live_bytes));
+	auto &control = fallback.GetPrivateData()->Cast<AllocationCacheTestData>();
+	DBConfig config;
+	Settings::Set<ThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(1));
+	Settings::Set<AsyncThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(0));
+	config.options.enable_block_allocator = true;
+	config.block_allocator = make_uniq<BlockAllocator>(fallback, DEFAULT_BLOCK_ALLOC_SIZE, 16ULL * 1024 * 1024 * 1024);
+	DuckDB db(nullptr, &config);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &allocator = manager.GetBufferAllocator();
+	auto &blocks = BlockAllocator::Get(*db.instance);
+	const auto initial_memory = manager.GetUsedMemory();
+
+	SECTION("Ordinary resize preserves resident padding and rolls back failures") {
+		idx_t size = CAPACITY;
+		auto free_allocation = [&](data_ptr_t pointer) {
+			allocator.FreeData(pointer, size);
+		};
+		unique_ptr<data_t, decltype(free_allocation)> owned(allocator.AllocateData(size), free_allocation);
+		REQUIRE(blocks.GetAllocationShard(owned.get(), size).IsValid());
+		memset(owned.get(), 42, size);
+		auto pointer = allocator.ReallocateData(owned.get(), size, SIZE);
+		REQUIRE(pointer == owned.get());
+		size = SIZE;
+		CHECK(manager.GetUsedMemory() == initial_memory + CAPACITY);
+		// The untouched logical tail was previously written and still belongs to this live slot.
+		CHECK(pointer[CAPACITY - 1] == 42);
+		control.fail_allocate = true;
+		// Legal allocator input beyond every mapped class, so both native allocation attempts must fail.
+		CHECK_THROWS(allocator.ReallocateData(pointer, size, 4ULL * 1024 * 1024 * 1024 + 4096));
+		CHECK(manager.GetUsedMemory() == initial_memory + CAPACITY);
+		CHECK(pointer[SIZE - 1] == 42);
+		control.fail_allocate = false;
+		for (auto next : {CAPACITY / 2, idx_t(4096), SIZE}) {
+			pointer = allocator.ReallocateData(owned.get(), size, next);
+			owned.release();
+			owned.reset(pointer);
+			size = next;
+			CHECK(pointer[0] == 42);
+			CHECK(manager.GetUsedMemory() == initial_memory + (next == SIZE ? CAPACITY : next));
+		}
+		owned.reset();
+		CHECK(manager.GetUsedMemory() == initial_memory);
+	}
+	SECTION("Capacity controls admission for ordinary and huge allocations") {
+		manager.SetMemoryLimit(initial_memory + CAPACITY + SIZE);
+		auto owned = allocator.Allocate(SIZE);
+		REQUIRE(blocks.GetAllocationShard(owned.get(), SIZE).IsValid());
+		CHECK(owned.GetSize() == SIZE);
+		CHECK(manager.GetUsedMemory() == initial_memory + CAPACITY);
+		// Two requested lengths fit, but two live slots do not.
+		auto second = allocator.Allocate(SIZE);
+		CHECK_FALSE(blocks.GetAllocationShard(second.get(), SIZE).IsValid());
+		CHECK(manager.GetUsedMemory() == initial_memory + CAPACITY + SIZE);
+		CHECK_THROWS_MATCHES(allocator.Allocate(SIZE), std::exception,
+		                     ExceptionMatches(ExceptionType::OUT_OF_MEMORY, Catch::Contains("allocate")));
+		CHECK_THROWS_MATCHES(allocator.AllocateHuge(SIZE), std::exception,
+		                     ExceptionMatches(ExceptionType::OUT_OF_MEMORY, Catch::Contains("allocate")));
+		second.Reset();
+		auto fallback_huge = allocator.AllocateHuge(SIZE);
+		CHECK_FALSE(fallback_huge.GetAllocationShard().IsValid());
+		CHECK(manager.GetUsedMemory() == initial_memory + CAPACITY + SIZE);
+		fallback_huge.Reset();
+		CHECK(manager.GetUsedMemory() == initial_memory + CAPACITY);
+		owned.Reset();
+		auto huge = allocator.AllocateHuge(SIZE);
+		REQUIRE(huge.GetAllocationShard().IsValid());
+		CHECK(huge.GetSize() == SIZE);
+		CHECK(manager.GetUsedMemory() == initial_memory + CAPACITY);
+#ifndef DUCKDB_NO_THREADS
+		std::thread freer([owned = std::move(huge)]() mutable { owned.Reset(); });
+		freer.join();
+#else
+		huge.Reset();
+#endif
+		CHECK(manager.GetUsedMemory() == initial_memory);
+	}
+	SECTION("Replacement reallocation does not require optional padding") {
+		manager.SetMemoryLimit(initial_memory + SIZE);
+		idx_t size = 4096;
+		auto free_allocation = [&](data_ptr_t pointer) {
+			allocator.FreeData(pointer, size);
+		};
+		unique_ptr<data_t, decltype(free_allocation)> owned(allocator.AllocateData(size), free_allocation);
+		memset(owned.get(), 42, size);
+		for (auto next : {SIZE, SIZE + 4096, SIZE - 2048}) {
+			auto pointer = allocator.ReallocateData(owned.get(), size, next);
+			owned.release();
+			owned.reset(pointer);
+			size = next;
+			CHECK_FALSE(blocks.GetAllocationShard(pointer, size).IsValid());
+			CHECK(manager.GetUsedMemory() == initial_memory + size);
+			CHECK(pointer[4095] == 42);
+		}
+	}
+	SECTION("Fallback backing retains the requested charge") {
+		blocks.SetEnabled(false);
+		manager.SetMemoryLimit(initial_memory + SIZE);
+		auto owned = allocator.Allocate(SIZE);
+		CHECK_FALSE(blocks.GetAllocationShard(owned.get(), SIZE).IsValid());
+		CHECK(live_bytes.load() == SIZE);
+		CHECK(manager.GetUsedMemory() == initial_memory + SIZE);
+		owned.Reset();
+		CHECK(manager.GetUsedMemory() == initial_memory);
+		CHECK(live_bytes.load() == 0);
+	}
+	SECTION("Small padding charges respect the memory limit") {
+		constexpr idx_t near_boundary = CAPACITY - 4096;
+		manager.SetMemoryLimit(initial_memory + near_boundary);
+		auto owned = allocator.Allocate(near_boundary);
+		CHECK_FALSE(blocks.GetAllocationShard(owned.get(), near_boundary).IsValid());
+		CHECK(manager.GetUsedMemory() == initial_memory + near_boundary);
+	}
+	SECTION("Disabling pooling preserves existing padding charges") {
+		auto owned = allocator.Allocate(SIZE);
+		REQUIRE(blocks.GetAllocationShard(owned.get(), SIZE).IsValid());
+		blocks.SetEnabled(false);
+		CHECK(manager.GetUsedMemory() == initial_memory + CAPACITY);
+		auto second = allocator.Allocate(SIZE);
+		CHECK_FALSE(blocks.GetAllocationShard(second.get(), SIZE).IsValid());
+		CHECK(manager.GetUsedMemory() == initial_memory + CAPACITY + SIZE);
+		owned.Reset();
+		CHECK(manager.GetUsedMemory() == initial_memory + SIZE);
+		blocks.SetEnabled(true);
+		second.Reset();
+		CHECK(manager.GetUsedMemory() == initial_memory);
+	}
+	blocks.FlushAll();
+	CHECK(blocks.GetCachedMemory() == 0);
+	CHECK(manager.GetUsedMemory() == initial_memory);
+}
+
+TEST_CASE("Rounded FileBuffer capacity does not change spill lengths", "[api][allocation_cache][buffer_pool]") {
+	constexpr idx_t CAPACITY = 1024 * 1024;
+	constexpr idx_t IO_SIZE = CAPACITY / 2 + 4096;
+	constexpr idx_t SIZE = IO_SIZE - Storage::DEFAULT_BLOCK_HEADER_SIZE;
+	DBConfig config;
+	Settings::Set<ThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(1));
+	Settings::Set<AsyncThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(0));
+	config.options.enable_block_allocator = true;
+	config.block_allocator =
+	    make_uniq<BlockAllocator>(Allocator::DefaultAllocator(), DEFAULT_BLOCK_ALLOC_SIZE, 16ULL * 1024 * 1024 * 1024);
+	DuckDB db(nullptr, &config);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &allocator = BlockAllocator::Get(*db.instance);
+	manager.SetTemporaryDirectory(TestCreatePath("rounded_capacity_spill"));
+	const auto initial_memory = manager.GetUsedMemory();
+	auto pin = manager.Allocate(MemoryTag::EXTENSION, SIZE, false);
+	auto block = pin.GetBlockHandle();
+	REQUIRE(allocator.GetAllocationShard(pin.GetFileBuffer().InternalBuffer(), IO_SIZE).IsValid());
+	REQUIRE(pin.GetFileBuffer().AllocSize() == IO_SIZE);
+	REQUIRE(block->GetMemory().GetMemoryUsage() == IO_SIZE);
+	REQUIRE(manager.GetUsedMemory() == initial_memory + CAPACITY);
+	memset(pin.GetDataMutable(), 42, SIZE);
+	pin.Destroy();
+	SECTION("Optional rounding does not spill another buffer") {
+		manager.SetMemoryLimit(initial_memory + CAPACITY + IO_SIZE);
+		manager.SetSwapLimit(optional_idx(0));
+		auto second = manager.Allocate(MemoryTag::EXTENSION, SIZE, false);
+		CHECK_FALSE(block->GetMemory().IsUnloaded());
+		CHECK_FALSE(allocator.GetAllocationShard(second.GetFileBuffer().InternalBuffer(), IO_SIZE).IsValid());
+		CHECK(manager.GetUsedMemory() == initial_memory + CAPACITY + IO_SIZE);
+		CHECK(manager.GetUsedSwap() == 0);
+		return;
+	}
+	SECTION("Spill and reload preserve lengths across backing transitions") {
+		// Requested bytes would fit; the live capacity requires eviction.
+		manager.SetMemoryLimit(initial_memory + IO_SIZE);
+		REQUIRE(block->GetMemory().IsUnloaded());
+		REQUIRE(manager.GetUsedMemory() == initial_memory);
+		REQUIRE(manager.GetUsedSwap() == IO_SIZE + 2 * sizeof(idx_t));
+		for (const auto &info : manager.GetMemoryUsageInfo()) {
+			if (info.tag == MemoryTag::EXTENSION) {
+				CHECK(info.evicted_data == IO_SIZE);
+			}
+		}
+		// Both directions can change backing capacity while reloading the same file.
+		for (idx_t round = 0; round < 3; round++) {
+			const bool enabled = round != 0;
+			// First reload disabled, then with pooling enabled but no room to round, then with room for a slot.
+			manager.SetMemoryLimit(initial_memory + (round == 2 ? 2 * CAPACITY : IO_SIZE));
+			allocator.SetEnabled(enabled);
+			pin = manager.Pin(block);
+			CHECK(pin.GetFileBuffer().AllocSize() == IO_SIZE);
+			CHECK(block->GetMemory().GetMemoryUsage() == IO_SIZE);
+			CHECK(manager.GetUsedMemory() == initial_memory + (round == 2 ? CAPACITY : IO_SIZE));
+			CHECK(manager.GetUsedSwap() == 0);
+			for (const auto &info : manager.GetMemoryUsageInfo()) {
+				CHECK(info.evicted_data == 0);
+			}
+			idx_t mismatches = 0;
+			for (idx_t i = 0; i < SIZE; i++) {
+				mismatches += pin.GetDataMutable()[i] != 42;
+			}
+			CHECK(mismatches == 0);
+			pin.Destroy();
+			auto lock = block->GetMemory().GetLock();
+			block->GetMemory().Unload(lock);
+		}
+		block.reset();
+		CHECK(manager.GetUsedSwap() == 0);
+		CHECK(manager.GetTemporaryFiles().empty());
+		CHECK(manager.GetUsedMemory() == initial_memory);
+		for (const auto &info : manager.GetMemoryUsageInfo()) {
+			CHECK(info.evicted_data == 0);
+		}
+	}
+}
+
+TEST_CASE("BlockAllocator padding follows the selected shared BufferPool lifetime",
+          "[api][allocation_cache][buffer_pool]") {
+	constexpr idx_t CAPACITY = 1024 * 1024;
+	constexpr idx_t SIZE = CAPACITY / 2 + 4096;
+	Allocator fallback;
+	BlockAllocator pool_allocator(fallback, DEFAULT_BLOCK_ALLOC_SIZE, 0);
+	auto shared_pool = make_shared_ptr<BufferPool>(pool_allocator, 64 * CAPACITY, false, 0);
+	{
+		DBConfig config;
+		Settings::Set<ThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(1));
+		Settings::Set<AsyncThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(0));
+		config.options.enable_block_allocator = true;
+		config.block_allocator =
+		    make_uniq<BlockAllocator>(fallback, DEFAULT_BLOCK_ALLOC_SIZE, 16ULL * 1024 * 1024 * 1024);
+		auto pointer = config.block_allocator->AllocateData(SIZE);
+		REQUIRE(config.block_allocator->GetAllocationShard(pointer, SIZE).IsValid());
+		CHECK(shared_pool->GetUsedMemory() == 0);
+		config.buffer_pool = shared_pool;
+		DuckDB db(nullptr, &config);
+		auto &blocks = BlockAllocator::Get(*db.instance);
+		auto &manager = BufferManager::GetBufferManager(*db.instance);
+		REQUIRE(&manager.GetBufferPool() == shared_pool.get());
+		const auto initial_memory = shared_pool->GetUsedMemory();
+		REQUIRE(initial_memory >= CAPACITY - SIZE);
+		SECTION("Freeing a pre-existing slot balances its adopted padding") {
+			blocks.FreeData(pointer, SIZE);
+			CHECK(shared_pool->GetUsedMemory() == initial_memory - (CAPACITY - SIZE));
+			CHECK(blocks.GetCachedMemory() == 0);
+			shared_pool->SetLimit(shared_pool->GetUsedMemory(), "test");
+			CHECK(blocks.GetCachedMemory() == 0);
+		}
+		SECTION("Unmapping a remaining slot releases its padding") {
+			// Raw allocator backing is reclaimed when the database destroys the supplied allocator.
+			pointer[0] = 42;
+		}
+		SECTION("A new slot uses the selected shared pool's memory limit") {
+			shared_pool->SetLimit(initial_memory + SIZE, "test");
+			auto owned = manager.GetBufferAllocator().Allocate(SIZE);
+			CHECK_FALSE(blocks.GetAllocationShard(owned.get(), SIZE).IsValid());
+			CHECK(shared_pool->GetUsedMemory() == initial_memory + SIZE);
+			owned.Reset();
+			blocks.FreeData(pointer, SIZE);
+		}
+	}
+	CHECK(shared_pool->GetUsedMemory() == 0);
+}
+#endif
 
 TEST_CASE("BufferAllocator routes allocation transitions through BlockAllocator",
           "[api][block_allocator][huge_route]") {
@@ -1312,24 +1663,25 @@ TEST_CASE("BufferAllocator routes allocation transitions through BlockAllocator"
 	CHECK(BlockAllocatorTestHelper::Deallocated(allocator) == 2 * BLOCK_SIZE);
 	constexpr idx_t CACHE_SIZE = 512 * 1024;
 	auto cached = buffer_allocator.AllocateData(CACHE_SIZE);
+	const auto cached_home = allocator.GetAllocationShard(cached, CACHE_SIZE);
 	cached[0] = 42;
 	buffer_allocator.FreeData(cached, CACHE_SIZE);
 	CHECK(allocator.GetCachedMemory() == BLOCK_SIZE + CACHE_SIZE);
 	auto huge = buffer_allocator.AllocateHuge(CACHE_SIZE);
 	if (pinned) {
 		CHECK(huge.get() == cached);
-		CHECK_FALSE(huge.GetAllocationShard().IsValid());
+		CHECK(huge.GetAllocationShard() == cached_home);
 		CHECK(huge.get()[0] == 42);
 	}
 	const auto retained = huge.get() == cached ? BLOCK_SIZE : BLOCK_SIZE + CACHE_SIZE;
 	CHECK(allocator.GetCachedMemory() == retained);
 	CHECK(manager.GetUsedMemory() == initial_memory + CACHE_SIZE);
-	HugeAllocation moved_unknown(std::move(huge));
+	HugeAllocation moved(std::move(huge));
 	CHECK_FALSE(huge.GetAllocationShard().IsValid());
-	if (moved_unknown.get() == cached) {
-		CHECK_FALSE(moved_unknown.GetAllocationShard().IsValid());
+	if (moved.get() == cached) {
+		CHECK(moved.GetAllocationShard() == cached_home);
 	}
-	moved_unknown.Reset();
+	moved.Reset();
 	CHECK(allocator.GetCachedMemory() == retained + CACHE_SIZE);
 	CHECK(BlockAllocatorTestHelper::Deallocated(allocator) == 2 * BLOCK_SIZE);
 	auto ordinary = buffer_allocator.AllocateData(CACHE_SIZE);

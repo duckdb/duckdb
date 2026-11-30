@@ -378,6 +378,23 @@ void BufferPool::UpdateUsedMemory(MemoryTag tag, int64_t size) {
 	memory_usage.UpdateUsedMemory(tag, size);
 }
 
+bool BufferPool::TryReserveMemory(MemoryTag tag, idx_t size) {
+	TempBufferPoolReservation reservation(tag, *this, size);
+	const auto limit = GetMaxMemory();
+	auto used = GetUsedMemory(false);
+	constexpr auto cache_bound = MemoryUsage::MEMORY_USAGE_CACHE_COUNT * MemoryUsage::MEMORY_USAGE_CACHE_THRESHOLD;
+	if (used >= limit || limit - used <= cache_bound) {
+		// Include small charges that are still in per-CPU counter caches near the limit.
+		used = GetUsedMemory();
+	}
+	if (used > limit) {
+		return false;
+	}
+	FlushForAllocation(size, limit);
+	reservation.size = 0;
+	return true;
+}
+
 idx_t BufferPool::GetUsedMemory(bool flush) const {
 	return memory_usage.GetUsedMemory(flush ? MemoryUsageCaches::FLUSH : MemoryUsageCaches::NO_FLUSH);
 }
