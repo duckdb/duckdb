@@ -27,7 +27,8 @@ class RelationStatsExtractor {
 public:
 	explicit RelationStatsExtractor(ClientContext &context);
 	RelationStatsExtractor(ClientContext &context, relation_stats_cte_callback_t cte_callback);
-	RelationStatsExtractor(ClientContext &context, shared_ptr<const JoinOrderSourceStats> source_stats);
+	RelationStatsExtractor(ClientContext &context, shared_ptr<const JoinOrderSourceStats> source_stats,
+	                       relation_stats_cte_callback_t cte_callback = {});
 
 public:
 	ClientContext &GetContext() const {
