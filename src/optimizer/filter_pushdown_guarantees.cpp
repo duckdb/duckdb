@@ -237,6 +237,11 @@ bool FilterPushdown::IsMarkFilter(const LogicalComparisonJoin &join, const Expre
 }
 
 vector<unique_ptr<Expression>> FilterPushdown::GenerateJoinFilters(LogicalComparisonJoin &join) {
+	return GenerateJoinFilters(join, false);
+}
+
+vector<unique_ptr<Expression>> FilterPushdown::GenerateJoinFilters(LogicalComparisonJoin &join,
+                                                                   bool input_is_nonvolatile) {
 	D_ASSERT(join.children.size() == 2);
 	// the filters on the join keys that every right row passes
 	vector<unique_ptr<Expression>> right_filters;
@@ -252,7 +257,7 @@ vector<unique_ptr<Expression>> FilterPushdown::GenerateJoinFilters(LogicalCompar
 	}
 
 	// Inferred pruning must not change which left rows reach volatile expressions.
-	if (right_filters.empty() || HasVolatileExpressionsIgnoringError(*join.children[0])) {
+	if (right_filters.empty() || (!input_is_nonvolatile && HasVolatileExpressionsIgnoringError(*join.children[0]))) {
 		return {};
 	}
 

@@ -36,6 +36,12 @@ static optional_ptr<LogicalComparisonJoin> FilteringJoin(LogicalOperator &op) {
 		return nullptr;
 	}
 	auto &join = op.children[0]->Cast<LogicalComparisonJoin>();
+	// Inferred CTE pruning must not change which rows reach another volatile conjunct.
+	for (auto &expr : op.expressions) {
+		if (expr->IsVolatile()) {
+			return nullptr;
+		}
+	}
 	for (auto &expr : op.expressions) {
 		if (FilterPushdown::IsMarkFilter(join, *expr)) {
 			return &join;

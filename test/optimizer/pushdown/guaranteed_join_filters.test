@@ -63,6 +63,23 @@ INSERT INTO lhs VALUES (NULL);
 statement ok
 INSERT INTO rhs VALUES (NULL);
 
+# A NULL on the right prevents NOT IN from accepting any row and preserves UNKNOWN output markers.
+query I
+SELECT count(*) FROM lhs WHERE i NOT IN (
+    SELECT i FROM rhs WHERE i <> 7 OR i IS NULL ORDER BY i NULLS FIRST LIMIT 10
+);
+----
+0
+
+query III
+SELECT count(*), count(*) FILTER (WHERE m), count(*) FILTER (WHERE m IS NULL) FROM (
+    SELECT i IN (
+        SELECT i FROM rhs WHERE i <> 7 OR i IS NULL ORDER BY i NULLS FIRST LIMIT 10
+    ) AS m FROM lhs
+);
+----
+21	9	12
+
 # NULL-safe equality transfers a NULL test; ordinary equality does not make NULLs match.
 query I
 SELECT count(*) FROM lhs SEMI JOIN (SELECT i FROM rhs WHERE i IS NULL LIMIT 1) r ON lhs.i IS NOT DISTINCT FROM r.i;

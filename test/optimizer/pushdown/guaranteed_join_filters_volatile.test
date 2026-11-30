@@ -23,6 +23,44 @@ SELECT currval('join_filter_sequence');
 ----
 3
 
+# An outer join without inferred predicates does not certify a nested join's volatile input.
+statement ok
+CREATE OR REPLACE SEQUENCE join_filter_sequence;
+
+query I
+SELECT count(*) FROM (SELECT i FROM volatile_lhs WHERE nextval('join_filter_sequence') > 1) l
+SEMI JOIN (SELECT i FROM volatile_rhs WHERE i <> 1 LIMIT 10) r USING (i)
+SEMI JOIN volatile_rhs s USING (i);
+----
+2
+
+query I
+SELECT currval('join_filter_sequence');
+----
+3
+
+# The late CTE pass must also retain rows evaluated by another conjunct above a filtering MARK.
+statement ok
+CREATE TABLE volatile_nullable_lhs AS SELECT * FROM (VALUES (NULL), (1), (2)) t(i);
+
+statement ok
+CREATE TABLE volatile_nullable_rhs AS SELECT * FROM volatile_nullable_lhs;
+
+statement ok
+CREATE OR REPLACE SEQUENCE join_filter_sequence;
+
+query I
+WITH c AS MATERIALIZED (SELECT i FROM volatile_nullable_lhs ORDER BY i NULLS FIRST)
+SELECT count(*) FROM c WHERE nextval('join_filter_sequence') > 1
+AND i IN (SELECT i FROM volatile_nullable_rhs WHERE i IS NOT NULL LIMIT 10);
+----
+2
+
+query I
+SELECT currval('join_filter_sequence');
+----
+3
+
 # A binding-free volatile conjunct stays above MARK instead of entering left filter pushdown.
 statement ok
 CREATE OR REPLACE SEQUENCE join_filter_sequence;

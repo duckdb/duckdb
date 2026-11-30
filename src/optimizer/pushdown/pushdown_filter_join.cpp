@@ -33,14 +33,23 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownFilterJoin(unique_ptr<Logica
 		}
 	}
 	right_pushdown.RewriteChild(*op, 1);
+	// Keep the proof local to this left input and all of its pending filters.
+	bool left_is_nonvolatile =
+	    op->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN && input_is_nonvolatile && !has_volatile_filter;
 	// A SEMI join or a required TRUE marker keeps only left rows with a match.
 	// Pending left filters are not yet part of the child inspected by GenerateJoinFilters.
 	if (op->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN && join.join_type != JoinType::ANTI &&
 	    !has_volatile_filter) {
-		auto left_filters = GenerateJoinFilters(op->Cast<LogicalComparisonJoin>());
+		auto left_filters = GenerateJoinFilters(op->Cast<LogicalComparisonJoin>(), input_is_nonvolatile);
+		// Only a nonempty result certifies that inference checked the entire left input.
+		left_is_nonvolatile = left_is_nonvolatile || !left_filters.empty();
 		op->children[0] = AddLogicalFilter(std::move(op->children[0]), std::move(left_filters));
 	}
-	RewriteChild(*op, 0);
+	D_ASSERT(!combiner.HasFilters());
+	FilterPushdown left_pushdown(optimizer, projection_mode);
+	left_pushdown.filters = std::move(filters);
+	left_pushdown.input_is_nonvolatile = left_is_nonvolatile;
+	left_pushdown.RewriteChild(*op, 0);
 
 	bool left_empty = op->children[0]->type == LogicalOperatorType::LOGICAL_EMPTY_RESULT;
 	bool right_empty = op->children[1]->type == LogicalOperatorType::LOGICAL_EMPTY_RESULT;

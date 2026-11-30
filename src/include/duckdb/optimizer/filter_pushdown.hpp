@@ -68,6 +68,10 @@ private:
 	ProjectionMode projection_mode;
 
 	vector<unique_ptr<Filter>> filters;
+	//! A child worker may retain proof that its complete input is nonvolatile. Other workers start uncertified.
+	bool input_is_nonvolatile = false;
+	//! The public entrypoint always checks volatility; only the child worker may reuse its input's proof.
+	static vector<unique_ptr<Expression>> GenerateJoinFilters(LogicalComparisonJoin &join, bool input_is_nonvolatile);
 	//! Push down a LogicalAggregate op
 	unique_ptr<LogicalOperator> PushdownAggregate(unique_ptr<LogicalOperator> op);
 	//! Push down a LogicalFilter op
