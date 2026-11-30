@@ -96,6 +96,9 @@ private:
 	GenerateJoinRelation GenerateJoins(vector<unique_ptr<LogicalOperator>> &extracted_relations, JoinRelationSet &set,
 	                                   CardinalityEstimator &estimator,
 	                                   const vector<reference<FilterInfo>> &pending_filters);
+	GenerateJoinRelation ReconstructJoinNode(DPJoinNode &node, vector<unique_ptr<LogicalOperator>> &extracted_relations,
+	                                         vector<GenerateJoinRelation> &children, CardinalityEstimator &estimator,
+	                                         const vector<reference<FilterInfo>> &pending_filters);
 
 public:
 	ClientContext &context;
