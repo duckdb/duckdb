@@ -19,18 +19,44 @@ ReplacementBinding::ReplacementBinding(ColumnBinding old_binding, ColumnBinding 
 
 ReplacementBinding BindingReplacementGraph::ResolveReplacement(ColumnBinding binding) const {
 	ReplacementBinding result(binding, binding);
+	auto last_type_binding = binding;
 	idx_t traversed_edges = 0;
-	while (auto replacement = Find(result.new_binding)) {
+	while (auto replacement = FindCached(result.new_binding)) {
 		if (++traversed_edges > replacement_bindings.size()) {
 			throw InternalException("Cyclic column binding replacements");
 		}
 		result.new_binding = replacement->new_binding;
 		if (replacement->replace_type) {
+			last_type_binding = replacement->old_binding;
 			result.replace_type = true;
 			result.new_type = replacement->new_type;
 		}
 	}
+	auto replace_type = result.replace_type;
+	while (auto replacement = FindCached(binding)) {
+		auto next = replacement->new_binding;
+		replacement->new_binding = result.new_binding;
+		replacement->replace_type = replace_type;
+		replacement->new_type = replace_type ? result.new_type : LogicalType();
+		if (binding == last_type_binding) {
+			replace_type = false;
+		}
+		binding = next;
+	}
 	return result;
+}
+
+optional_ptr<ReplacementBinding> BindingReplacementGraph::FindCached(ColumnBinding binding) const {
+	auto entry = binding_slots.find(binding);
+	if (entry == binding_slots.end()) {
+		return nullptr;
+	}
+	auto &cached = cached_replacements[entry->second];
+	if (cached.type_version != type_version) {
+		cached.replacement = replacement_bindings[entry->second];
+		cached.type_version = type_version;
+	}
+	return cached.replacement;
 }
 
 optional_ptr<const ReplacementBinding> BindingReplacementGraph::Find(ColumnBinding old_binding) const {
@@ -67,6 +93,7 @@ bool BindingReplacementGraph::TryAdd(const ReplacementBinding &replacement) {
 		if (!existing.replace_type && replacement.replace_type) {
 			existing.replace_type = true;
 			existing.new_type = replacement.new_type;
+			type_version++;
 		}
 		return true;
 	}
@@ -76,6 +103,7 @@ bool BindingReplacementGraph::TryAdd(const ReplacementBinding &replacement) {
 	} else {
 		replacement_bindings.emplace_back(replacement.old_binding, replacement.new_binding);
 	}
+	cached_replacements.emplace_back(replacement_bindings.back(), type_version);
 	return true;
 }
 

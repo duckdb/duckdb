@@ -61,9 +61,25 @@ public:
 	}
 
 private:
+	struct CachedReplacement {
+		CachedReplacement(const ReplacementBinding &replacement_p, idx_t type_version_p)
+		    : replacement(replacement_p), type_version(type_version_p) {
+		}
+
+		ReplacementBinding replacement;
+		idx_t type_version;
+	};
+
+	optional_ptr<ReplacementBinding> FindCached(ColumnBinding binding) const;
+
+private:
 	vector<ReplacementBinding> replacement_bindings;
 	//! Index into replacement_bindings by old_binding (unique by construction)
 	column_binding_map_t<idx_t> binding_slots;
+	//! Compressed links remain separate from the direct edges used at output boundaries.
+	mutable vector<CachedReplacement> cached_replacements;
+	//! Enriching an existing edge's type invalidates shortcuts lazily.
+	idx_t type_version = 0;
 };
 
 //! The ColumnBindingReplacer updates column bindings (e.g., after changing the operator plan), utility for optimizers
