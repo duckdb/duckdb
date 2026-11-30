@@ -284,6 +284,14 @@ static auto CV2ScalarReplaceCall(BindScalarFunctionInput &input, const Identifie
 	if (!expression) {
 		error.Throw();
 	}
+	// the call is as stable as the expression it is replaced with, which binding it already accounted for
+	auto stability = FunctionStability::CONSISTENT;
+	if (expression->IsVolatile()) {
+		stability = FunctionStability::VOLATILE;
+	} else if (expression->RequiresRebind()) {
+		stability = FunctionStability::CONSISTENT_WITHIN_QUERY;
+	}
+	input.GetBoundFunction().SetStability(stability);
 	input.GetBoundFunction().SetBindExpressionCallback(CV2ScalarEmitReplacement);
 	return make_uniq<CV2ReplacementData>(std::move(expression));
 }
