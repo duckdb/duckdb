@@ -73,7 +73,8 @@ PreprocessedStatement StatementPreprocessor::PreprocessStatement(ClientContextLo
 	}
 	// Only PRAGMA and multi-statements touch the catalog and need a transaction
 	PreprocessedStatement result;
-	context.RunFunctionInTransactionInternal(lock, [&] { result = ExpandStatement(std::move(statement)); });
+	context.RunFunctionInTransactionInternal(
+	    lock, [&] { result = ExpandStatement(std::move(statement)); }, true, true);
 	return result;
 }
 

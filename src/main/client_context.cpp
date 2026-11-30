@@ -1362,6 +1362,11 @@ void ClientContext::RunTransactionStatement(const TransactionInfo &info) {
 
 void ClientContext::RunFunctionInTransactionInternal(ClientContextLock &lock, const std::function<void(void)> &fun,
                                                      bool requires_valid_transaction) {
+	RunFunctionInTransactionInternal(lock, fun, requires_valid_transaction, false);
+}
+
+void ClientContext::RunFunctionInTransactionInternal(ClientContextLock &lock, const std::function<void(void)> &fun,
+                                                     bool requires_valid_transaction, bool preserve_interrupts) {
 	if (requires_valid_transaction && transaction.HasActiveTransaction() &&
 	    ValidChecker::IsInvalidated(ActiveTransaction())) {
 		throw TransactionException(ErrorManager::FormatException(*this, ErrorType::INVALIDATED_TRANSACTION));
@@ -1372,7 +1377,11 @@ void ClientContext::RunFunctionInTransactionInternal(ClientContextLock &lock, co
 	if (require_new_transaction) {
 		D_ASSERT(!active_query);
 		transaction.BeginTransaction();
-		RestoreInterrupts();
+		if (preserve_interrupts) {
+			RestoreInterrupts();
+		} else {
+			ClearInterrupt();
+		}
 	}
 	try {
 		fun();
