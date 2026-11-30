@@ -1339,41 +1339,32 @@ void RemoveUnusedColumns::RemoveColumnsFromLogicalGet(LogicalGet &get, unique_pt
 	// Clear unused ids, exclude filter columns that are projected out immediately
 	ClearUnusedExpressions(proj_sel, get.table_index, false);
 
-	//! for each filter that was pushed down - convert them into an expression
+	// Keep these expressions alive while column_references refers to them.
 	vector<unique_ptr<Expression>> filter_expressions;
-	for (auto &entry : get.table_filters) {
-		auto filter_idx = entry.GetIndex();
-		auto &filter = entry.Filter();
-		auto &col_id = get.GetColumnIndex(filter_idx);
-		auto column_type = get.GetColumnType(col_id);
-
-		ColumnBinding filter_binding(get.table_index, filter_idx);
-		auto column_ref = make_uniq<BoundColumnRefExpression>(std::move(column_type), filter_binding);
-		//! Convert the filter to an expression, so we can visit it
-		auto &expr_filter = ExpressionFilter::GetExpressionFilter(filter, "RemoveUnusedColumns::VisitGet");
-		auto filter_expr = expr_filter.ToExpression(*column_ref);
-		if (filter_expr->IsScalar()) {
-			filter_expr = std::move(column_ref);
-		}
-		filter_expressions.push_back(std::move(filter_expr));
-	}
+	vector<unique_ptr<Expression>> statistics_columns;
+	get.table_filters.VisitFilters(
+	    [&](const TableFilter &filter, array_ptr<const ProjectionIndex> columns, TableFilterEvaluation evaluation) {
+		    for (const auto &filter_idx : columns) {
+			    auto column_type = get.GetColumnType(get.GetColumnIndex(filter_idx));
+			    ColumnBinding filter_binding(get.table_index, filter_idx);
+			    auto column_ref = make_uniq<BoundColumnRefExpression>(std::move(column_type), filter_binding);
+			    if (evaluation == TableFilterEvaluation::STATISTICS_ONLY) {
+				    // Statistics predicates retain the full input column.
+				    statistics_columns.push_back(std::move(column_ref));
+				    continue;
+			    }
+			    D_ASSERT(columns.size() == 1);
+			    auto &expr_filter = ExpressionFilter::GetExpressionFilter(filter, "RemoveUnusedColumns::VisitGet");
+			    auto filter_expr = expr_filter.ToExpression(*column_ref);
+			    filter_expressions.push_back(filter_expr->IsScalar() ? std::move(column_ref) : std::move(filter_expr));
+		    }
+	    });
 	for (auto &filter_expression : filter_expressions) {
 		//! Now visit the filter to add to the 'column_references'
 		VisitExpression(&filter_expression);
 	}
-	//! The 'column_references' hold references to these expressions, so they have to stay alive
-	vector<unique_ptr<Expression>> multi_filter_columns;
-	for (const auto &filter : get.table_filters.GetMultiColumnFilters()) {
-		const auto &expression_filter = ExpressionFilter::GetExpressionFilter(*filter, "RemoveUnusedColumns::VisitGet");
-		for (const auto &filter_idx : expression_filter.column_indexes) {
-			const auto &col_id = get.GetColumnIndex(filter_idx);
-			auto column_type = get.GetColumnType(col_id);
-			ColumnBinding filter_binding(get.table_index, filter_idx);
-			multi_filter_columns.push_back(make_uniq<BoundColumnRefExpression>(std::move(column_type), filter_binding));
-		}
-	}
-	for (auto &column_ref : multi_filter_columns) {
-		VisitExpression(&column_ref);
+	for (auto &column : statistics_columns) {
+		VisitExpression(&column);
 	}
 
 	//! Check with the LogicalGet whether pushdown-extract is supported
@@ -1441,35 +1432,20 @@ void RemoveUnusedColumns::RemoveColumnsFromLogicalGet(LogicalGet &get, unique_pt
 	get.SetColumnIds(std::move(new_column_ids));
 
 	// remap table filters so they point towards the new set of ids
-	if (get.table_filters.HasFilters() || get.table_filters.HasMultiColumnFilters()) {
+	if (get.table_filters.HasAnyFilters()) {
 		// Build a mapping from old ProjectionIndex -> new ProjectionIndex using original_ids
 		unordered_map<ProjectionIndex, ProjectionIndex> old_to_new_pos;
 		old_to_new_pos.reserve(original_ids.size());
 		for (idx_t new_pos = 0; new_pos < original_ids.size(); new_pos++) {
 			old_to_new_pos[original_ids[new_pos]] = ProjectionIndex(new_pos);
 		}
-		TableFilterSet remapped_filters;
-		for (auto &entry : get.table_filters) {
-			auto it = old_to_new_pos.find(entry.GetIndex());
+		get.table_filters.RemapColumns([&](ProjectionIndex column) {
+			auto it = old_to_new_pos.find(column);
 			if (it == old_to_new_pos.end()) {
 				throw InternalException("RemoveUnusedColumns: removed a filter column");
 			}
-			remapped_filters.PushFilter(it->second, entry.TakeFilter());
-		}
-		for (const auto &filter : get.table_filters.GetMultiColumnFilters()) {
-			auto remapped_filter =
-			    ExpressionFilter::GetExpressionFilter(*filter, "RemoveUnusedColumns::RemoveColumnsFromLogicalGet")
-			        .Copy();
-			for (auto &column_index : remapped_filter->column_indexes) {
-				auto it = old_to_new_pos.find(column_index);
-				if (it == old_to_new_pos.end()) {
-					throw InternalException("RemoveUnusedColumns: removed a multi-column filter column");
-				}
-				column_index = it->second;
-			}
-			remapped_filters.PushMultiColumnFilter(std::move(remapped_filter));
-		}
-		get.table_filters = std::move(remapped_filters);
+			return it->second;
+		});
 	}
 
 	if (get.function.filter_prune) {
