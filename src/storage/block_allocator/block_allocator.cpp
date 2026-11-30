@@ -684,9 +684,9 @@ public:
 		UpdatePadding(int64_t(old_size) - int64_t(size));
 		return true;
 	}
-	data_ptr_t TryAllocatePool(idx_t size) {
+	data_ptr_t TryAllocatePool(idx_t size, optional_ptr<TaskScheduler> scheduler) {
 		auto pool = cache_mapped_blocks ? GetPool(size) : nullptr;
-		if (pool && ReservePadding(pool->block_size - size)) {
+		if (pool && ReservePadding(pool->block_size - size, pool->block_size, scheduler)) {
 			try {
 				if (auto pointer = pool->TryAllocate()) {
 					return pointer;
@@ -699,9 +699,9 @@ public:
 		}
 		return nullptr;
 	}
-	data_ptr_t Allocate(idx_t size, bool use_pools) {
+	data_ptr_t Allocate(idx_t size, bool use_pools, optional_ptr<TaskScheduler> scheduler) {
 		if (use_pools) {
-			if (auto pointer = TryAllocatePool(size)) {
+			if (auto pointer = TryAllocatePool(size, scheduler)) {
 				return pointer;
 			}
 		}
@@ -851,12 +851,17 @@ public:
 	}
 
 private:
-	bool ReservePadding(idx_t size) {
+	bool ReservePadding(idx_t size, idx_t capacity, optional_ptr<TaskScheduler> scheduler) {
 		if (size == 0) {
 			return true;
 		}
 		if (buffer_pool) {
-			if (!buffer_pool->TryReserveMemory(MemoryTag::ALLOCATOR, size)) {
+			const auto workers =
+			    scheduler ? MaxValue<idx_t>(1, scheduler->NumberOfThreads() + scheduler->NumberOfAsyncThreads()) : 1;
+			// Like uncached read buffers, optional backing must leave room for two more buffers per worker.
+			// Check before multiplying so an oversized class cannot overflow the headroom calculation.
+			if (capacity > buffer_pool->GetMaxMemory() / workers / 2 ||
+			    !buffer_pool->TryReserveMemory(MemoryTag::ALLOCATOR, size, capacity * workers * 2)) {
 				return false;
 			}
 			live_padding.fetch_add(int64_t(size), std::memory_order_relaxed);
@@ -1179,7 +1184,7 @@ data_ptr_t BlockAllocator::AllocateData(const idx_t size) const {
 }
 
 data_ptr_t BlockAllocator::AllocateFallbackData(const idx_t size) const {
-	return RetryAfterReclaiming(*this, [&] { return allocation_cache->Allocate(size, IsEnabled()); });
+	return RetryAfterReclaiming(*this, [&] { return allocation_cache->Allocate(size, IsEnabled(), scheduler); });
 }
 
 idx_t BlockAllocator::GetCachedMemory() const {
@@ -1273,7 +1278,8 @@ data_ptr_t BlockAllocator::ReallocateData(const data_ptr_t pointer, const idx_t 
 	const bool new_fixed_pool = IsEnabled() && new_size == block_size && pool->TryInitialize();
 	if (!old_in_pool && !new_fixed_pool) {
 		if (IsEnabled()) {
-			new_pointer = RetryAfterReclaiming(*this, [&] { return allocation_cache->TryAllocatePool(new_size); });
+			new_pointer =
+			    RetryAfterReclaiming(*this, [&] { return allocation_cache->TryAllocatePool(new_size, scheduler); });
 		}
 		if (!new_pointer) {
 			return RetryAfterReclaiming(*this,

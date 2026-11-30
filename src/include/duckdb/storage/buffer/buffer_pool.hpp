@@ -59,8 +59,8 @@ public:
 	idx_t GetAllocatorBulkDeallocationFlushThreshold();
 
 	void UpdateUsedMemory(MemoryTag tag, int64_t size);
-	//! Charge optional memory only if it fits without eviction; release it through UpdateUsedMemory.
-	bool TryReserveMemory(MemoryTag tag, idx_t size);
+	//! Charge optional memory only if it leaves headroom without eviction; release it through UpdateUsedMemory.
+	bool TryReserveMemory(MemoryTag tag, idx_t size, idx_t headroom);
 
 	idx_t GetUsedMemory(bool flush = true) const;
 

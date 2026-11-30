@@ -1410,11 +1410,12 @@ TEST_CASE("Rounded buffer allocations retain their full live charge", "[api][all
 		CHECK(manager.GetUsedMemory() == initial_memory);
 	}
 	SECTION("Capacity controls admission for ordinary and huge allocations") {
-		manager.SetMemoryLimit(initial_memory + CAPACITY + SIZE);
+		manager.SetMemoryLimit(initial_memory + 3 * CAPACITY);
 		auto owned = allocator.Allocate(SIZE);
 		REQUIRE(blocks.GetAllocationShard(owned.get(), SIZE).IsValid());
 		CHECK(owned.GetSize() == SIZE);
 		CHECK(manager.GetUsedMemory() == initial_memory + CAPACITY);
+		manager.SetMemoryLimit(initial_memory + CAPACITY + SIZE);
 		// Two requested lengths fit, but two live slots do not.
 		auto second = allocator.Allocate(SIZE);
 		CHECK_FALSE(blocks.GetAllocationShard(second.get(), SIZE).IsValid());
@@ -1430,6 +1431,7 @@ TEST_CASE("Rounded buffer allocations retain their full live charge", "[api][all
 		fallback_huge.Reset();
 		CHECK(manager.GetUsedMemory() == initial_memory + CAPACITY);
 		owned.Reset();
+		manager.SetMemoryLimit(initial_memory + 3 * CAPACITY);
 		auto huge = allocator.AllocateHuge(SIZE);
 		REQUIRE(huge.GetAllocationShard().IsValid());
 		CHECK(huge.GetSize() == SIZE);
@@ -1476,10 +1478,12 @@ TEST_CASE("Rounded buffer allocations retain their full live charge", "[api][all
 	}
 	SECTION("Small padding charges respect the memory limit") {
 		constexpr idx_t near_boundary = CAPACITY - 4096;
-		manager.SetMemoryLimit(initial_memory + near_boundary);
+		manager.SetMemoryLimit(initial_memory + 3 * CAPACITY);
+		// Leave the small charge cached: flushing it must decide whether optional padding preserves headroom.
+		auto small = allocator.Allocate(4096);
 		auto owned = allocator.Allocate(near_boundary);
 		CHECK_FALSE(blocks.GetAllocationShard(owned.get(), near_boundary).IsValid());
-		CHECK(manager.GetUsedMemory() == initial_memory + near_boundary);
+		CHECK(manager.GetUsedMemory() == initial_memory + CAPACITY);
 	}
 	SECTION("Disabling pooling preserves existing padding charges") {
 		auto owned = allocator.Allocate(SIZE);
@@ -1548,7 +1552,7 @@ TEST_CASE("Rounded FileBuffer capacity does not change spill lengths", "[api][al
 		for (idx_t round = 0; round < 3; round++) {
 			const bool enabled = round != 0;
 			// First reload disabled, then with pooling enabled but no room to round, then with room for a slot.
-			manager.SetMemoryLimit(initial_memory + (round == 2 ? 2 * CAPACITY : IO_SIZE));
+			manager.SetMemoryLimit(initial_memory + (round == 2 ? 3 * CAPACITY : IO_SIZE));
 			allocator.SetEnabled(enabled);
 			pin = manager.Pin(block);
 			CHECK(pin.GetFileBuffer().AllocSize() == IO_SIZE);

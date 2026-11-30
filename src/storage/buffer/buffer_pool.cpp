@@ -378,16 +378,24 @@ void BufferPool::UpdateUsedMemory(MemoryTag tag, int64_t size) {
 	memory_usage.UpdateUsedMemory(tag, size);
 }
 
-bool BufferPool::TryReserveMemory(MemoryTag tag, idx_t size) {
-	TempBufferPoolReservation reservation(tag, *this, size);
+bool BufferPool::TryReserveMemory(MemoryTag tag, idx_t size, idx_t headroom) {
 	const auto limit = GetMaxMemory();
+	if (headroom > limit || size > limit - headroom) {
+		return false;
+	}
+	const auto admission_limit = limit - headroom;
 	auto used = GetUsedMemory(false);
+	if (used > admission_limit - size && GetUsedMemory() > admission_limit - size) {
+		return false;
+	}
+	TempBufferPoolReservation reservation(tag, *this, size);
+	used = GetUsedMemory(false);
 	constexpr auto cache_bound = MemoryUsage::MEMORY_USAGE_CACHE_COUNT * MemoryUsage::MEMORY_USAGE_CACHE_THRESHOLD;
-	if (used >= limit || limit - used <= cache_bound) {
-		// Include small charges that are still in per-CPU counter caches near the limit.
+	if (used >= admission_limit || admission_limit - used <= cache_bound) {
+		// Include small charges that are still in per-CPU counter caches near the admission threshold.
 		used = GetUsedMemory();
 	}
-	if (used > limit) {
+	if (used > admission_limit) {
 		return false;
 	}
 	FlushForAllocation(size, limit);
