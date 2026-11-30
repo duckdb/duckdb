@@ -158,7 +158,7 @@ TEST_CASE("DropAllValidMasks drops only masks that mark every row valid", "[vect
 		FlatVector::ValidityMutable(structs).EnsureWritable();
 		auto &children = StructVector::GetEntries(structs);
 		FlatVector::ValidityMutable(children[0]).EnsureWritable();
-		FlatVector::ValidityMutable(children[1]).SetInvalid(3);
+		FlatVector::ValidityMutable(children[1]).SetInvalid(0);
 		FlatVector::DropAllValidMasks(structs);
 		REQUIRE_FALSE(has_mask(structs));
 		REQUIRE_FALSE(has_mask(children[0]));
