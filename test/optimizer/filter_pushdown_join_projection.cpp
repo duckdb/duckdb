@@ -24,7 +24,7 @@ TEST_CASE("Inner join pushdown preserves projected columns when the join disappe
 	con.BeginTransaction();
 	Parser parser(*con.context);
 	parser.ParseQuery("SELECT l.i, l.s, r.i, " + predicate +
-	                  " FROM (VALUES (1, 'left')) l(i,s) CROSS JOIN (VALUES (3)) r(i)");
+	                  " FROM (VALUES (1, 'left'), (0, 'rejected')) l(i,s) CROSS JOIN (VALUES (3)) r(i)");
 	Planner planner(*con.context);
 	planner.CreatePlan(std::move(parser.statements[0]));
 	auto &project = *planner.plan;
