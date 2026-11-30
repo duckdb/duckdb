@@ -280,6 +280,8 @@ void ExpressionExecutor::Execute(const BoundFunctionExpression &expr, Expression
 		RestoreConstantArgumentCardinality(arguments, execute_function_state.constant_argument_buffers, count);
 		// ensure the result type is constant
 		result.FlattenAndSetConstant();
+	} else {
+		FlatVector::DropAllValidMasks(result);
 	}
 	FlatVector::SetSize(result, count_t(count));
 

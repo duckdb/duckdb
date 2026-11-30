@@ -184,6 +184,9 @@ SourceResultType PhysicalTableScan::GetDataInternal(ExecutionContext &context, D
 
 		// Actually call the function
 		function.function(context.client, data, chunk);
+		for (auto &column : chunk.data) {
+			FlatVector::DropAllValidMasks(column);
+		}
 
 		const auto output_async_result = data.async_result.GetResultType();
 
