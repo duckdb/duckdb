@@ -7,6 +7,8 @@
 #include "duckdb/common/enums/memory_tag.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/logging/log_type.hpp"
+#include "duckdb/logging/logger.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/parallel/task_executor.hpp"
@@ -69,13 +71,17 @@ void TightenCacheDeadline(optional<timestamp_t> &cached, const optional<timestam
 	}
 }
 
+void LogCacheEvent(Context &context, const CachingFileHandle &handle, const char *event, idx_t bytes, idx_t location) {
+	DUCKDB_LOG(context, ExternalFileCacheLogType, handle.GetPath(), event, bytes, location);
+}
+
 //===----------------------------------------------------------------------===//
 // FetchBlockTask
 //===----------------------------------------------------------------------===//
 
 class FetchBlockTask : public BaseExecutorTask {
 public:
-	FetchBlockTask(CachingFileHandle &caching_file_handle_p, TaskExecutor &executor, QueryContext context_p,
+	FetchBlockTask(CachingFileHandle &caching_file_handle_p, TaskExecutor &executor, Context &context_p,
 	               BufferManager &buffer_manager_p, shared_ptr<CacheBlock> block_p, BufferHandle &result_pin_p)
 	    : BaseExecutorTask(executor), caching_file_handle(caching_file_handle_p), context(context_p),
 	      buffer_manager(buffer_manager_p), block(std::move(block_p)), result_pin(result_pin_p) {
@@ -92,7 +98,11 @@ public:
 #ifdef DEBUG
 					D_ASSERT(Checksum(pin.Ptr(), block->nr_bytes) == block->checksum);
 #endif
+					const idx_t nr_bytes = block->nr_bytes;
 					result_pin = std::move(pin);
+					lk.unlock();
+					LogCacheEvent(context, caching_file_handle, ExternalFileCacheLogType::HIT_EVENT, nr_bytes,
+					              block->location);
 					return;
 				}
 				// Evicted by buffer manager, need to re-fetch
@@ -118,6 +128,7 @@ public:
 					auto buf =
 					    ExternalFileCache::AllocateCacheBuffer(buffer_manager, caching_file_handle.GetPath(), to_read);
 					caching_file_handle.ReadAndRecord(context, buf.GetDataMutable(), to_read, offset);
+					LogCacheEvent(context, caching_file_handle, ExternalFileCacheLogType::MISS_EVENT, to_read, offset);
 					const bool share_block = !caching_file_handle.IsCacheReuseProhibited();
 
 					lk.lock();
@@ -164,7 +175,7 @@ public:
 
 private:
 	CachingFileHandle &caching_file_handle;
-	QueryContext context;
+	Context &context;
 	BufferManager &buffer_manager;
 	shared_ptr<CacheBlock> block;
 	BufferHandle &result_pin;
@@ -176,7 +187,7 @@ private:
 
 class ReadRangeTask : public BaseExecutorTask {
 public:
-	ReadRangeTask(CachingFileHandle &caching_file_handle_p, TaskExecutor &executor, QueryContext context_p,
+	ReadRangeTask(CachingFileHandle &caching_file_handle_p, TaskExecutor &executor, Context &context_p,
 	              data_ptr_t buffer_p, idx_t nr_bytes_p, idx_t location_p)
 	    : BaseExecutorTask(executor), caching_file_handle(caching_file_handle_p), context(context_p), buffer(buffer_p),
 	      nr_bytes(nr_bytes_p), location(location_p) {
@@ -192,7 +203,7 @@ public:
 
 private:
 	CachingFileHandle &caching_file_handle;
-	QueryContext context;
+	Context &context;
 	data_ptr_t buffer;
 	idx_t nr_bytes;
 	idx_t location;
@@ -215,14 +226,9 @@ CachingFileSystem CachingFileSystem::Get(ClientContext &context) {
 	return CachingFileSystem(FileSystem::GetFileSystem(context), *context.db);
 }
 
-unique_ptr<CachingFileHandle> CachingFileSystem::OpenFile(const OpenFileInfo &path, const FileOpenFlags &flags,
-                                                          optional_ptr<FileOpener> opener) {
-	return OpenFile(QueryContext(), path, flags, opener);
-}
-
-unique_ptr<CachingFileHandle> CachingFileSystem::OpenFile(QueryContext context, const OpenFileInfo &path,
-                                                          const FileOpenFlags &flags, optional_ptr<FileOpener> opener) {
-	auto handle = unique_ptr<CachingFileHandle>(new CachingFileHandle(context, *this, path, flags, opener));
+unique_ptr<CachingFileHandle> CachingFileSystem::OpenFile(Context &context, const OpenFileInfo &path,
+                                                          const FileOpenFlags &flags) {
+	auto handle = unique_ptr<CachingFileHandle>(new CachingFileHandle(context, *this, path, flags));
 	if (!handle->Initialize()) {
 		return nullptr;
 	}
@@ -316,13 +322,11 @@ void CachingFileHandle::ReconcileCacheAfterRead(CachedFile &cached_file) {
 	external_file_cache.DropBlocks(cached_file);
 }
 
-CachingFileHandle::CachingFileHandle(QueryContext context, CachingFileSystem &caching_file_system_p,
-                                     const OpenFileInfo &path_p, FileOpenFlags flags_p,
-                                     optional_ptr<FileOpener> opener_p)
+CachingFileHandle::CachingFileHandle(Context &context, CachingFileSystem &caching_file_system_p,
+                                     const OpenFileInfo &path_p, FileOpenFlags flags_p)
     : context(context), file_system(caching_file_system_p.file_system), db(caching_file_system_p.db),
       external_file_cache(caching_file_system_p.external_file_cache), path(path_p), flags(std::move(flags_p)),
-      opener(opener_p),
-      validate(ExternalFileCacheUtil::GetCacheValidationMode(path_p, context.GetContext(), caching_file_system_p.db)),
+      validate(ExternalFileCacheUtil::GetCacheValidationMode(path_p, context, caching_file_system_p.db)),
       cached_file(external_file_cache.GetOrCreateCachedFile(path_p.path)), position(0) {
 }
 
@@ -368,7 +372,7 @@ shared_ptr<FileHandle> CachingFileHandle::TryGetFileHandle() {
 	// Request parallel access on the underlying filesystem handle to avoid races in implementations that
 	// require explicit opt-in for concurrent pread-style access (e.g., HTTPFS).
 	auto internal_flags = flags | FileFlags::FILE_FLAGS_PARALLEL_ACCESS;
-	file_handle = file_system.OpenFile(path, internal_flags, opener);
+	file_handle = file_system.OpenFile(path, internal_flags);
 	if (!file_handle) {
 		return nullptr;
 	}
@@ -432,6 +436,8 @@ FileBufferHandleGroup CachingFileHandle::Read(const idx_t nr_bytes, const idx_t 
 	if (location >= file_size) {
 		return FileBufferHandleGroup();
 	}
+	LogCacheEvent(context, *this, ExternalFileCacheLogType::READ_EVENT, MinValue(nr_bytes, file_size - location),
+	              location);
 	const idx_t max_block_size = external_file_cache.GetCacheMaxBlockSize(current_cached_file->path);
 	const idx_t min_block_size =
 	    MinValue(external_file_cache.GetCacheMinBlockSize(current_cached_file->path), max_block_size);
@@ -508,12 +514,15 @@ void CachingFileHandle::ReadUncached(data_ptr_t buffer, idx_t nr_bytes, idx_t lo
 	auto &scheduler = TaskScheduler::GetScheduler(db);
 	// idle worker threads also run async tasks, so the pieces are only sure to run serially without any other thread
 	const bool single_threaded = scheduler.NumberOfThreads() <= 1 && scheduler.NumberOfAsyncThreads() == 0;
+	const bool exact_uncached =
+	    !external_file_cache.IsEnabled() &&
+	    Settings::Get<ExternalFileCacheRequestSizingSetting>(db) == ExternalFileCacheRequestSizing::EXACT;
 	if (nr_bytes <= max_block_size || !external_file_cache.ShouldCacheFile(path.path) || !CanSeek() ||
-	    single_threaded) {
+	    single_threaded || exact_uncached) {
 		ReadAndRecord(context, buffer, nr_bytes, location);
 		return;
 	}
-	// split like cached reads, so the requests are the same whether or not the cache is enabled
+	// Split at the same block size as cached reads.
 	TaskExecutor executor(scheduler, TaskSchedulerType::ASYNC);
 	for (idx_t offset = 0; offset < nr_bytes; offset += max_block_size) {
 		executor.ScheduleTask(make_uniq<ReadRangeTask>(*this, executor, context, buffer + offset,
@@ -696,7 +705,7 @@ idx_t CachingFileHandle::GetMaxMemory() const {
 	return external_file_cache.GetBufferManager().GetMaxMemory();
 }
 
-void CachingFileHandle::ReadAndRecord(QueryContext context, data_ptr_t buffer, idx_t nr_bytes, idx_t location) {
+void CachingFileHandle::ReadAndRecord(Context &context, data_ptr_t buffer, idx_t nr_bytes, idx_t location) {
 	auto handle = GetFileHandle();
 	if (handle->file_system.IsLocalFileSystem()) {
 		// Pre-fault local read buffers before the kernel fills them.

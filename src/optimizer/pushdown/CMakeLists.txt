@@ -4,6 +4,7 @@ add_library_unity(
   pushdown_aggregate.cpp
   pushdown_cross_product.cpp
   pushdown_filter.cpp
+  pushdown_filter_join.cpp
   pushdown_get.cpp
   pushdown_inner_join.cpp
   pushdown_limit.cpp
@@ -12,7 +13,6 @@ add_library_unity(
   pushdown_outer_join.cpp
   pushdown_projection.cpp
   pushdown_secure_view.cpp
-  pushdown_semi_anti_join.cpp
   pushdown_set_operation.cpp
   pushdown_single_join.cpp
   pushdown_window.cpp

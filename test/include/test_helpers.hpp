@@ -32,6 +32,10 @@
 namespace duckdb {
 
 class TableRef;
+struct TestHelperState;
+shared_ptr<TestHelperState> CaptureTestHelperState();
+void RestoreTestHelperState(const TestHelperState &state);
+void ResetTestHelperState();
 
 void RegisterSqllogictests();
 void RegisterSqllogictests(const vector<string> &test_paths);
@@ -140,6 +144,9 @@ bool SetDatabaseDestroy(const string &mode);
 bool DatabaseDestroyFires(bool success);
 //! Materializes $ROOT + $RUN_ID once, at startup (main). Fills error + returns false on failure.
 bool PrepareTempDir(string &error);
+//! The database-wide Context of a static database, for tests that work on a file system without a database
+Context &TestServicesContext();
+
 //! Reclaim the owned leaf and any empty ancestors created by the same lifecycle step.
 void ReclaimTestDirectoryLevels(FileSystem &fs, const string &leaf, const vector<string> &created);
 //! Executes the run-id-level destroy disposition (recursive, bottom-up "destroy only what I created").
@@ -182,16 +189,11 @@ duckdb::unique_ptr<duckdb::QueryResultStream<>> OpenStream(duckdb::Connection &c
 //! Drain a stream into a retained result, so it can be checked with CHECK_COLUMN
 duckdb::unique_ptr<duckdb::QueryResult> DrainStream(duckdb::QueryResultStream<> &stream);
 void CreateViewOver(Connection &con, unique_ptr<TableRef> table_ref, const string &name, bool replace, bool temporary);
+//! Plan and optimize a single statement, returning the logical plan for inspection
+unique_ptr<LogicalOperator> TestExtractPlan(Connection &con, const string &query);
 
 #define REQUIRE_NO_FAIL(result) REQUIRE(NO_FAIL((result)))
 #define REQUIRE_FAIL(result)    REQUIRE((result)->HasError())
-
-#define COMPARE_CSV(result, csv, header)                                                                               \
-	{                                                                                                                  \
-		auto res = compare_csv(*result, csv, header);                                                                  \
-		if (!res.empty())                                                                                              \
-			FAIL(res);                                                                                                 \
-	}
 
 #define COMPARE_CSV_COLLECTION(collection, csv, header)                                                                \
 	{                                                                                                                  \
