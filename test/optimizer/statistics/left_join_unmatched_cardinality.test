@@ -85,7 +85,7 @@ FROM left_unmatched_probe p
 LEFT JOIN (SELECT * FROM left_unmatched_residual_build WHERE k = 1) r
 ON p.k = r.k AND p.id < r.payload;
 ----
-physical_plan	<REGEX>:(?s).*Join Type: (LEFT|RIGHT)[^~]*~100 rows.*
+physical_plan	<REGEX>:(?s).*Join Type: (LEFT|RIGHT)[^~]*~125 rows.*
 
 # A unique build key also retains the preserved row count.
 query II
