@@ -1028,6 +1028,7 @@ static idx_t SourceThreads(const RadixHTGlobalSinkState &sink) {
 
 // How many partitions can be combined and scanned at the same time with the memory we can reserve right now
 static idx_t PartitionsFit(RadixHTGlobalSinkState &sink) {
+	const annotated_lock_guard<annotated_mutex> guard {sink.lock};
 	sink.temporary_memory_state->SetRemainingSizeAndUpdateReservation(
 	    sink.context.GetContext(), sink.stored_allocators_size + SourceThreads(sink) * sink.max_partition_size);
 
@@ -1294,6 +1295,9 @@ void RadixHTLocalSourceState::Finalize(RadixHTGlobalSinkState &sink, RadixHTGlob
 	                                   MemoryTag::HASH_TABLE, nullptr, gstate.context);
 	partition.data->Combine(*ht->AcquirePartitionedData()->GetPartitions()[0]);
 
+	// Lock order is source lock, partition lock, sink lock: AssignTask calls PartitionsFit with the first two held
+	const annotated_lock_guard<annotated_mutex> partition_guard {partition.lock};
+
 	// Update thread-global state
 	const annotated_lock_guard<annotated_mutex> guard {sink.lock};
 	if (imports_states) {
@@ -1314,7 +1318,6 @@ void RadixHTLocalSourceState::Finalize(RadixHTGlobalSinkState &sink, RadixHTGlob
 	}
 
 	// Update partition state
-	const annotated_lock_guard<annotated_mutex> partition_guard {partition.lock};
 	partition.state = AggregatePartitionState::READY_TO_SCAN;
 	partition.UnblockTasks();
 
@@ -1345,11 +1348,11 @@ void RadixHTLocalSourceState::Scan(RadixHTGlobalSinkState &sink, RadixHTGlobalSo
 			partition.import_allocator.reset();
 		}
 		scan_status = RadixHTScanStatus::DONE;
+		const annotated_lock_guard<annotated_mutex> source_guard {gstate.lock};
 		const annotated_lock_guard<annotated_mutex> guard {sink.lock};
 		if (++gstate.task_done == sink.partitions.size()) {
 			gstate.finished = true;
 		}
-		const annotated_lock_guard<annotated_mutex> source_guard {gstate.lock};
 		gstate.partitions_in_flight--;
 		gstate.UnblockTasks();
 		return;
