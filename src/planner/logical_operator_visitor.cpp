@@ -238,6 +238,21 @@ void LogicalOperatorVisitor::VisitExpression(unique_ptr<Expression> *expression)
 	}
 }
 
+void LogicalOperatorVisitor::VisitExpressionIteratively(unique_ptr<Expression> *expression) {
+	vector<reference<unique_ptr<Expression>>> pending {*expression};
+	while (!pending.empty()) {
+		auto &current = pending.back().get();
+		pending.pop_back();
+		if (VisitExpressionReplacement(&current)) {
+			continue;
+		}
+		auto child_start = pending.size();
+		ExpressionIterator::EnumerateChildren(*current,
+		                                      [&](unique_ptr<Expression> &child) { pending.push_back(child); });
+		std::reverse(pending.begin() + child_start, pending.end());
+	}
+}
+
 bool LogicalOperatorVisitor::VisitExpressionReplacement(unique_ptr<Expression> *expression) {
 	auto &expr = **expression;
 	unique_ptr<Expression> result;

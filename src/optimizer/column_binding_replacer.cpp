@@ -2,7 +2,6 @@
 
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_subquery_expression.hpp"
-#include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/operator/logical_cte.hpp"
 #include "duckdb/planner/operator/logical_dependent_join.hpp"
 #include "duckdb/planner/operator/logical_secure_view.hpp"
@@ -234,18 +233,7 @@ void ColumnBindingReplacer::VisitOperatorBindings(LogicalOperator &op) {
 }
 
 void ColumnBindingReplacer::VisitExpression(unique_ptr<Expression> *expression) {
-	vector<reference<unique_ptr<Expression>>> pending {*expression};
-	while (!pending.empty()) {
-		auto &current = pending.back().get();
-		pending.pop_back();
-		if (VisitExpressionReplacement(&current)) {
-			continue;
-		}
-		auto child_start = pending.size();
-		ExpressionIterator::EnumerateChildren(*current,
-		                                      [&](unique_ptr<Expression> &child) { pending.push_back(child); });
-		std::reverse(pending.begin() + child_start, pending.end());
-	}
+	VisitExpressionIteratively(expression);
 }
 
 unique_ptr<Expression> ColumnBindingReplacer::VisitReplace(BoundColumnRefExpression &expr,
