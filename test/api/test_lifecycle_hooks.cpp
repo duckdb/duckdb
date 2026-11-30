@@ -159,6 +159,30 @@ TEST_CASE("Cancellation during commit stops later statements in the same query",
 	CHECK_COLUMN(result, 0, {1});
 }
 
+TEST_CASE("Standalone binding discards cancellation from an earlier query", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE items(i INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE VIEW item_view AS SELECT * FROM items"));
+	SECTION("idle connection") {
+	}
+	SECTION("after direct commit") {
+		con.BeginTransaction();
+		con.Commit();
+	}
+	SECTION("after SQL commit") {
+		REQUIRE_NO_FAIL(con.Query("BEGIN; COMMIT"));
+	}
+	for (idx_t attempt = 0; attempt < 2; attempt++) {
+		con.Interrupt();
+		REQUIRE_NOTHROW(con.GetTableNames("SELECT * FROM item_view"));
+		con.Interrupt();
+		auto statements = con.ExtractStatements("SELECT * FROM item_view");
+		REQUIRE_NOTHROW(con.context->BindStatement(std::move(statements[0])));
+	}
+	REQUIRE_NO_FAIL(con.Query("SELECT * FROM item_view"));
+}
+
 TEST_CASE("Test ClientContextState", "[api]") {
 	DuckDB db(nullptr);
 	Connection conn(db);
