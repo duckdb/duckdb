@@ -12,20 +12,33 @@ concurrentloop threadid 0 2
 loop j 0 4
 
 onlyif threadid=0
-statement ok
+statement maybe
 ALTER TABLE t ADD UNIQUE (c{j});
+----
+<REGEX>:.*underlying table state was reverted by a concurrent transaction.*
 
 endloop
 
 loop i 0 20
 
+# A commit-time catalog conflict can report the shared storage as having "no changes".
 onlyif threadid=1
 statement maybe
 INSERT INTO t SELECT r, r, r, r FROM (SELECT 10000000 + {i} * 100000 + range AS r FROM range(100000));
 ----
-<REGEX>:.*(attempting to insert into table "t" but it has been altered|another transaction has altered this table).*
+<REGEX>:.*(attempting to insert into table "t" but it has been altered|another transaction has (altered|no changes) this table).*
 
 endloop
+
+endloop
+
+# Complete any conflicted ALTERs after the inserts drain, keeping constraints already published.
+loop j 0 4
+
+statement maybe
+ALTER TABLE t ADD UNIQUE (c{j});
+----
+<REGEX>:.*already has the constraint UNIQUE\(c[0-3]\).*
 
 endloop
 
