@@ -167,6 +167,28 @@ bool LocalTableStorage::HasFlushedRowGroups() const {
 	return !row_groups->flushed_row_groups.empty();
 }
 
+bool LocalTableStorage::IsDropped(transaction_t transaction_id) const {
+	if (is_dropped) {
+		return true;
+	}
+	// a drop that did not mark the storage is a deleted newer version of the entry written by this transaction
+	optional_ptr<const CatalogEntry> entry = table_entry.load().get();
+	if (!entry) {
+		return false;
+	}
+	while (entry->HasParent()) {
+		auto &parent = entry->Parent();
+		if (parent.timestamp != transaction_id || parent.type == CatalogType::RENAMED_ENTRY) {
+			return false;
+		}
+		if (parent.deleted) {
+			return true;
+		}
+		entry = &parent;
+	}
+	return false;
+}
+
 bool LocalTableStorage::IsBulkAppend() const {
 	if (is_dropped || deleted_rows != 0) {
 		return false;
@@ -709,7 +731,7 @@ void LocalStorage::Update(DataTable &table, DuckTableEntry &table_entry, Vector 
 
 void LocalStorage::Flush(Context &context, DataTable &table, LocalTableStorage &storage,
                          optional_ptr<StorageCommitState> commit_state) {
-	if (storage.is_dropped) {
+	if (storage.IsDropped(transaction.GetTransactionId())) {
 		storage.Rollback();
 		return;
 	}
@@ -785,7 +807,7 @@ void LocalStorage::Flush(Context &context, DataTable &table, LocalTableStorage &
 void LocalStorage::FlushBulkAppendBlocksAndSync(Context &context, AttachedDatabase &db) {
 	bool requires_sync = false;
 	for (auto &storage : table_manager.GetEntries()) {
-		if (storage->IsBulkAppend()) {
+		if (!storage->IsDropped(transaction.GetTransactionId()) && storage->IsBulkAppend()) {
 			// Flush() is guaranteed to take the bulk path - the blocks will be used as written
 			storage->FlushBlocks(context);
 			requires_sync |= storage->HasFlushedRowGroups();

@@ -1,0 +1,180 @@
+# name: test/sql/transactions/drop_cascade_with_local_appends.test
+# description: A transaction commits after a cascading drop removes a table it appended to
+# group: [transactions]
+
+load __TEST_DIR__/drop_cascade_with_local_appends.db
+
+# a table created and filled in the transaction, dropped with its schema
+statement ok
+CREATE SCHEMA s1
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE s1.t AS SELECT 1 AS i
+
+statement ok
+DROP SCHEMA s1 CASCADE
+
+statement ok
+COMMIT
+
+statement error
+SELECT * FROM s1.t
+----
+<REGEX>:Catalog Error:.*does not exist.*
+
+# an existing table appended to in the transaction, dropped with its schema
+statement ok
+CREATE SCHEMA s2
+
+statement ok
+CREATE TABLE s2.t (i INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO s2.t VALUES (1), (2)
+
+statement ok
+DROP SCHEMA s2 CASCADE
+
+statement ok
+COMMIT
+
+statement error
+SELECT * FROM s2.t
+----
+<REGEX>:Catalog Error:.*does not exist.*
+
+# a table appended to in the transaction, dropped with the type of one of its columns
+statement ok
+CREATE TYPE e AS ENUM ('a', 'b')
+
+statement ok
+CREATE TABLE t (x e)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO t VALUES ('a')
+
+statement ok
+DROP TYPE e CASCADE
+
+statement ok
+COMMIT
+
+statement error
+SELECT * FROM t
+----
+<REGEX>:Catalog Error:.*does not exist.*
+
+# the tables that were not dropped keep their rows
+statement ok
+CREATE SCHEMA s3
+
+statement ok
+CREATE TABLE kept (i INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO kept VALUES (1), (2), (3)
+
+statement ok
+CREATE TABLE s3.t AS SELECT 1 AS i
+
+statement ok
+DROP SCHEMA s3 CASCADE
+
+statement ok
+COMMIT
+
+query I
+SELECT count(*) FROM kept
+----
+3
+
+restart
+
+query I
+SELECT count(*) FROM kept
+----
+3
+
+statement error
+SELECT * FROM s3.t
+----
+<REGEX>:Catalog Error:.*does not exist.*
+
+# enough rows that the appends are written to disk before the commit
+statement ok
+CREATE SCHEMA s4
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE s4.t AS SELECT i FROM range(300000) t(i)
+
+statement ok
+DROP SCHEMA s4 CASCADE
+
+statement ok
+COMMIT
+
+statement ok
+CHECKPOINT
+
+statement error
+SELECT * FROM s4.t
+----
+<REGEX>:Catalog Error:.*does not exist.*
+
+# a table with a primary key and an index, dropped and then created again with the same keys
+statement ok
+CREATE SCHEMA s5
+
+statement ok
+CREATE TABLE s5.t (i INTEGER PRIMARY KEY, j INTEGER)
+
+statement ok
+CREATE INDEX t_j ON s5.t (j)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO s5.t SELECT i, i FROM range(1000) t(i)
+
+statement ok
+DROP SCHEMA s5 CASCADE
+
+statement ok
+CREATE SCHEMA s5
+
+statement ok
+CREATE TABLE s5.t (i INTEGER PRIMARY KEY, j INTEGER)
+
+statement ok
+INSERT INTO s5.t SELECT i, i FROM range(1000) t(i)
+
+statement ok
+COMMIT
+
+query II
+SELECT count(*), sum(i) FROM s5.t
+----
+1000	499500
+
+restart
+
+query II
+SELECT count(*), sum(i) FROM s5.t
+----
+1000	499500
