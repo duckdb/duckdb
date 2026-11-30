@@ -36,11 +36,18 @@ PhysicalBatchCopyToFile::PhysicalBatchCopyToFile(PhysicalPlan &physical_plan, ve
                                                  CopyFunction function_p, unique_ptr<FunctionData> bind_data_p,
                                                  idx_t estimated_cardinality)
     : PhysicalOperator(physical_plan, PhysicalOperatorType::BATCH_COPY_TO_FILE, std::move(types),
-                       estimated_cardinality),
+	                   estimated_cardinality),
       function(std::move(function_p)), bind_data(std::move(bind_data_p)) {
 	if (!function.flush_batch || !function.prepare_batch) {
 		throw InternalException("PhysicalFixedBatchCopy created for copy function that does not have "
 		                        "prepare_batch/flush_batch defined");
+	}
+	if (function.scan_batch != nullptr) {
+		if (!function.prepare_batch_scanned) {
+			throw InternalException("Copy function has scan_batch but no prepare_batch_scanned");
+		}
+	} else if (function.prepare_batch_scanned) {
+		throw InternalException("Copy function has prepare_batch_scanned but no scan_batch");
 	}
 }
 
@@ -72,6 +79,8 @@ struct FixedRawBatchData {
 
 	idx_t memory_usage;
 	unique_ptr<ColumnDataCollection> collection;
+	//! Opaque result of the optional ordered scan, consumed by the prepare task
+	unique_ptr<PreparedBatchData> scan_data;
 };
 
 struct FixedPreparedBatchData {
@@ -396,8 +405,16 @@ public:
 		auto &gstate = gstate_p.Cast<FixedBatchCopyGlobalState>();
 		auto memory_usage = batch_data->memory_usage;
 		const CopyFunctionBatchAnalyzer batch_analyzer(*batch_data->collection, op.batch_size, op.batch_size_bytes);
-		auto prepared_batch = op.function.prepare_batch(context, *op.bind_data, *gstate.global_state,
-		                                                std::move(batch_data->collection), batch_index);
+		auto scan_data = std::move(batch_data->scan_data);
+		auto collection = std::move(batch_data->collection);
+		unique_ptr<PreparedBatchData> prepared_batch;
+		if (scan_data) {
+			prepared_batch = op.function.prepare_batch_scanned(context, *op.bind_data, *gstate.global_state,
+			                                                   std::move(collection), std::move(scan_data));
+		} else {
+			prepared_batch =
+			    op.function.prepare_batch(context, *op.bind_data, *gstate.global_state, std::move(collection));
+		}
 		gstate.AddBatchData(batch_index, std::move(prepared_batch), memory_usage, batch_analyzer);
 		if (batch_index == gstate.flushed_batch_index) {
 			gstate.task_manager.AddTask(make_uniq<RepartitionedFlushTask>());
@@ -451,10 +468,21 @@ static bool CorrectSizeForBatch(const ColumnDataCollection &batch, const optiona
 	return false;
 }
 
+void PhysicalBatchCopyToFile::SchedulePrepareBatchTask(ClientContext &context, GlobalSinkState &gstate_p,
+                                                       unique_ptr<FixedRawBatchData> batch) const {
+	auto &gstate = gstate_p.Cast<FixedBatchCopyGlobalState>();
+	auto batch_index = gstate.scheduled_batch_index++;
+	if (function.scan_batch) {
+		D_ASSERT(gstate.global_state);
+		batch->scan_data =
+		    function.scan_batch(context, *bind_data, *gstate.global_state, *batch->collection, batch_index);
+	}
+	gstate.task_manager.AddTask(make_uniq<PrepareBatchTask>(batch_index, std::move(batch)));
+}
+
 void PhysicalBatchCopyToFile::RepartitionBatches(ClientContext &context, GlobalSinkState &gstate_p, idx_t min_index,
                                                  bool final) const {
 	auto &gstate = gstate_p.Cast<FixedBatchCopyGlobalState>();
-	auto &task_manager = gstate.task_manager;
 
 	// repartition batches until the min index is reached
 	lock_guard<mutex> l(gstate.lock);
@@ -507,8 +535,7 @@ void PhysicalBatchCopyToFile::RepartitionBatches(ClientContext &context, GlobalS
 			if (batch_analyzer.IsAcceptable()) {
 				// the collection is ~approximately equal to the batch size (off by at most one vector)
 				// use it directly
-				task_manager.AddTask(
-				    make_uniq<PrepareBatchTask>(gstate.scheduled_batch_index++, std::move(current_batch)));
+				SchedulePrepareBatchTask(context, gstate_p, std::move(current_batch));
 				current_batch.reset();
 			} else if (!batch_analyzer.MeetsFlushCriteria()) {
 				// the collection is smaller than the batch size - use it as a starting point
@@ -542,8 +569,7 @@ void PhysicalBatchCopyToFile::RepartitionBatches(ClientContext &context, GlobalS
 					continue; // the collection is still under the desired batch size
 				}
 				// the collection is full - move it to the result and create a new one
-				task_manager.AddTask(
-				    make_uniq<PrepareBatchTask>(gstate.scheduled_batch_index++, std::move(append_batch)));
+				SchedulePrepareBatchTask(context, gstate_p, std::move(append_batch));
 
 				auto new_collection = make_uniq<ColumnDataCollection>(context, children[0].get().GetTypes());
 				new_collection->SetPartitionIndex(0); // Makes the buffer manager less likely to spill this data
@@ -557,7 +583,7 @@ void PhysicalBatchCopyToFile::RepartitionBatches(ClientContext &context, GlobalS
 		// AND this is not the final collection
 		// re-add it to the set of raw (to-be-merged) batches
 		if (final || CorrectSizeForBatch(*append_batch->collection, batch_size, batch_size_bytes)) {
-			task_manager.AddTask(make_uniq<PrepareBatchTask>(gstate.scheduled_batch_index++, std::move(append_batch)));
+			SchedulePrepareBatchTask(context, gstate_p, std::move(append_batch));
 		} else {
 			gstate.raw_batches[max_batch_index] = std::move(append_batch);
 		}

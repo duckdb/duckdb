@@ -14,6 +14,7 @@
 #include "duckdb/parallel/thread_context.hpp"
 #include "test_helpers.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <future>
@@ -28,6 +29,8 @@ struct LifecycleCopyInfo : CopyFunctionInfo {
 	mutex lock;
 	vector<string> initialized_paths;
 	vector<string> finalized_paths;
+	vector<idx_t> scan_batches;
+	vector<idx_t> prepared_batches;
 };
 
 struct LifecycleCopyBindData : FunctionData {
@@ -52,6 +55,13 @@ struct LifecycleCopyBindData : FunctionData {
 struct LifecycleCopyLocalData : LocalFunctionData {};
 
 struct LifecycleCopyPreparedData : PreparedBatchData {};
+
+struct LifecycleScanData : PreparedBatchData {
+	explicit LifecycleScanData(idx_t batch_index_p) : batch_index(batch_index_p) {
+	}
+
+	idx_t batch_index;
+};
 
 // A remote output sink for the lifecycle COPY function, which does not write payloads.
 // No network service or local backing files are needed to exercise partition path construction.
@@ -170,7 +180,25 @@ CopyFunctionExecutionMode LifecycleBatchExecutionMode(bool, bool) {
 }
 
 unique_ptr<PreparedBatchData> LifecycleCopyPrepareBatch(ClientContext &, FunctionData &, GlobalFunctionData &,
-                                                        unique_ptr<ColumnDataCollection>, optional_idx) {
+                                                        unique_ptr<ColumnDataCollection>) {
+	return make_uniq<LifecycleCopyPreparedData>();
+}
+
+unique_ptr<PreparedBatchData> LifecycleCopyScanBatch(ClientContext &, FunctionData &bind_data, GlobalFunctionData &,
+                                                     ColumnDataCollection &, idx_t batch_index) {
+	auto &info = bind_data.Cast<LifecycleCopyBindData>().GetInfo();
+	lock_guard<mutex> guard(info.lock);
+	info.scan_batches.push_back(batch_index);
+	return make_uniq<LifecycleScanData>(batch_index);
+}
+
+unique_ptr<PreparedBatchData> LifecycleCopyPrepareBatchScanned(ClientContext &, FunctionData &bind_data,
+                                                               GlobalFunctionData &, unique_ptr<ColumnDataCollection>,
+                                                               unique_ptr<PreparedBatchData> scan_data) {
+	auto &scan = scan_data->Cast<LifecycleScanData>();
+	auto &info = bind_data.Cast<LifecycleCopyBindData>().GetInfo();
+	lock_guard<mutex> guard(info.lock);
+	info.prepared_batches.push_back(scan.batch_index);
 	return make_uniq<LifecycleCopyPreparedData>();
 }
 
@@ -183,7 +211,7 @@ idx_t LifecycleCopyFileSize(GlobalFunctionData &global_data) {
 }
 
 CopyFunction CreateLifecycleCopyFunction(const string &name, const shared_ptr<LifecycleCopyInfo> &info,
-                                         bool batch_mode = false) {
+                                         bool batch_mode = false, bool scan_mode = false) {
 	CopyFunction function {Identifier(name)};
 	function.copy_to_bind = LifecycleCopyBind;
 	function.copy_to_initialize_local = LifecycleCopyInitializeLocal;
@@ -194,6 +222,10 @@ CopyFunction CreateLifecycleCopyFunction(const string &name, const shared_ptr<Li
 	function.copy_to_finalize = LifecycleCopyFinalize;
 	function.execution_mode = batch_mode ? LifecycleBatchExecutionMode : LifecycleRegularExecutionMode;
 	function.prepare_batch = LifecycleCopyPrepareBatch;
+	if (scan_mode) {
+		function.scan_batch = LifecycleCopyScanBatch;
+		function.prepare_batch_scanned = LifecycleCopyPrepareBatchScanned;
+	}
 	function.flush_batch = LifecycleCopyFlushBatch;
 	function.file_size_bytes = LifecycleCopyFileSize;
 	function.extension = "test";
@@ -202,11 +234,11 @@ CopyFunction CreateLifecycleCopyFunction(const string &name, const shared_ptr<Li
 }
 
 void RegisterLifecycleCopyFunction(DuckDB &db, const string &name, const shared_ptr<LifecycleCopyInfo> &info,
-                                   bool batch_mode = false) {
+                                   bool batch_mode = false, bool scan_mode = false) {
 	ExtensionInfo extension_info {};
 	ExtensionActiveLoad load_info {*db.instance, extension_info, "copy_output_lifecycle_test", ""};
 	ExtensionLoader loader {load_info};
-	loader.RegisterFunction(CreateLifecycleCopyFunction(name, info, batch_mode));
+	loader.RegisterFunction(CreateLifecycleCopyFunction(name, info, batch_mode, scan_mode));
 }
 
 void RemoveDirectoryIfPresent(FileSystem &fs, const string &path) {
@@ -243,7 +275,7 @@ struct BackpressurePreparedData : PreparedBatchData {
 };
 
 unique_ptr<PreparedBatchData> BackpressurePrepare(ClientContext &, FunctionData &bind_data, GlobalFunctionData &,
-                                                  unique_ptr<ColumnDataCollection> collection, optional_idx) {
+                                                  unique_ptr<ColumnDataCollection> collection) {
 	auto &info = bind_data.Cast<LifecycleCopyBindData>().info->Cast<BackpressureCopyInfo>();
 	{
 		unique_lock<mutex> guard(info.lock);
@@ -307,6 +339,29 @@ struct BackpressureFlushGuard {
 };
 
 } // namespace
+
+TEST_CASE("Batch COPY scans batches in order and prepares their scan results", "[api][copy]") {
+	DuckDB db(nullptr);
+	Connection connection(db);
+	auto info = make_shared_ptr<LifecycleCopyInfo>();
+	RegisterLifecycleCopyFunction(db, "copy_scan_order", info, true, true);
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE copy_scan_order_input AS FROM range(20000)"));
+	auto output = TestCreatePath("copy_scan_order");
+	REQUIRE_NO_FAIL(
+	    connection.Query(StringUtil::Format("COPY copy_scan_order_input TO '%s' (FORMAT copy_scan_order)", output)));
+
+	lock_guard<mutex> guard(info->lock);
+	REQUIRE(!info->scan_batches.empty());
+	for (idx_t i = 0; i < info->scan_batches.size(); i++) {
+		REQUIRE(info->scan_batches[i] == i);
+	}
+	REQUIRE(info->prepared_batches.size() == info->scan_batches.size());
+	auto prepared = info->prepared_batches;
+	std::sort(prepared.begin(), prepared.end());
+	for (idx_t i = 0; i < prepared.size(); i++) {
+		REQUIRE(prepared[i] == i);
+	}
+}
 
 TEST_CASE("Partitioned COPY bounds overlapping input and wakes combined producers", "[api][copy]") {
 	DuckDB db(nullptr);

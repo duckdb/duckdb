@@ -14,7 +14,6 @@
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/common/types.hpp"
 #include "duckdb/common/types/vector.hpp"
-#include "duckdb/common/vector/flat_vector.hpp"
 #include "writer/parquet_cdc_gear_tables.hpp"
 
 namespace duckdb {
@@ -209,72 +208,12 @@ inline bool ParquetCdcSupportedType(const LogicalType &type) {
 	case LogicalTypeId::TIMESTAMP_MS:
 	case LogicalTypeId::TIMESTAMP_NS:
 	case LogicalTypeId::TIMESTAMP_TZ:
+	case LogicalTypeId::TIMESTAMP_TZ_NS:
 	case LogicalTypeId::VARCHAR:
 	case LogicalTypeId::BLOB:
 		return true;
 	default:
 		return false;
-	}
-}
-
-//! Feed one value to the chunker: the value's bytes, nothing else. Nulls are handled by the caller,
-//! which feeds the definition level the way Arrow does and no value bytes for them.
-inline void ParquetCdcHashValue(ParquetContentDefinedChunker &chunker, Vector &vector, idx_t index) {
-	switch (vector.GetType().id()) {
-	case LogicalTypeId::BOOLEAN:
-		chunker.RollFixedWidth(FlatVector::GetValue<bool>(vector, index));
-		return;
-	case LogicalTypeId::TINYINT:
-		chunker.RollFixedWidth(FlatVector::GetValue<int8_t>(vector, index));
-		return;
-	case LogicalTypeId::SMALLINT:
-		chunker.RollFixedWidth(FlatVector::GetValue<int16_t>(vector, index));
-		return;
-	case LogicalTypeId::INTEGER:
-		chunker.RollFixedWidth(FlatVector::GetValue<int32_t>(vector, index));
-		return;
-	case LogicalTypeId::BIGINT:
-		chunker.RollFixedWidth(FlatVector::GetValue<int64_t>(vector, index));
-		return;
-	case LogicalTypeId::UTINYINT:
-		chunker.RollFixedWidth(FlatVector::GetValue<uint8_t>(vector, index));
-		return;
-	case LogicalTypeId::USMALLINT:
-		chunker.RollFixedWidth(FlatVector::GetValue<uint16_t>(vector, index));
-		return;
-	case LogicalTypeId::UINTEGER:
-		chunker.RollFixedWidth(FlatVector::GetValue<uint32_t>(vector, index));
-		return;
-	case LogicalTypeId::UBIGINT:
-		chunker.RollFixedWidth(FlatVector::GetValue<uint64_t>(vector, index));
-		return;
-	case LogicalTypeId::FLOAT:
-		chunker.RollFixedWidth(FlatVector::GetValue<float>(vector, index));
-		return;
-	case LogicalTypeId::DOUBLE:
-		chunker.RollFixedWidth(FlatVector::GetValue<double>(vector, index));
-		return;
-	case LogicalTypeId::DATE:
-		chunker.RollFixedWidth(FlatVector::GetValue<date_t>(vector, index));
-		return;
-	case LogicalTypeId::TIMESTAMP:
-		chunker.RollFixedWidth(FlatVector::GetValue<timestamp_t>(vector, index));
-		return;
-	case LogicalTypeId::TIMESTAMP_SEC:
-	case LogicalTypeId::TIMESTAMP_MS:
-	case LogicalTypeId::TIMESTAMP_NS:
-	case LogicalTypeId::TIMESTAMP_TZ:
-		// all of these are a single int64 under the hood, in their own unit, like Arrow's
-		chunker.RollFixedWidth(FlatVector::GetValue<int64_t>(vector, index));
-		return;
-	case LogicalTypeId::VARCHAR:
-	case LogicalTypeId::BLOB: {
-		const auto &str = FlatVector::GetData<string_t>(vector)[index];
-		chunker.RollBytes(const_data_ptr_cast(str.GetData()), str.GetSize());
-		return;
-	}
-	default:
-		throw InternalException("ParquetCdcHashValue called for unsupported type %s", vector.GetType().ToString());
 	}
 }
 

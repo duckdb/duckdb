@@ -250,6 +250,53 @@ select count(*) from read_parquet('{TEST_DIR}/by_content.parquet', content_defin
 ----
 Invalid named parameter
 
+
+# all supported physical types are hashed without error and round-trip
+statement ok
+copy (
+	select
+		(i % 2 = 0) b,
+		(i % 100)::tinyint t8,
+		(i % 1000)::smallint t16,
+		i::integer t32,
+		(i * 1000)::bigint t64,
+		(i % 200)::utinyint u8,
+		(i % 1000)::usmallint u16,
+		i::uinteger u32,
+		(i * 1000)::ubigint u64,
+		(i * 0.5)::float f,
+		(i * 0.5)::double d,
+		date '2020-01-01' + i::integer dt,
+		epoch_ms(i::bigint * 1000) ts,
+		'val' || i v,
+		('blob' || i)::blob bl
+	from range(20_000) t(i)
+) to '{TEST_DIR}/all_types.parquet' (format parquet, compression uncompressed, row_group_size 100000, content_defined_chunking {min_chunk_size: 65536, max_chunk_size: 131072});
+
+query I
+select count(*) from read_parquet('{TEST_DIR}/all_types.parquet');
+----
+20000
+
+# struct field names are identifiers, so their casing does not matter
+statement ok
+copy (select range i from range(10_000)) to '{TEST_DIR}/upper_fields.parquet' (format parquet, content_defined_chunking {MIN_CHUNK_SIZE: 1024, MAX_CHUNK_SIZE: 4096});
+
+query I
+select count(*) from '{TEST_DIR}/upper_fields.parquet';
+----
+10000
+
+statement error
+copy (select 42 i) to '{TEST_DIR}/null_cdc.parquet' (format parquet, content_defined_chunking NULL);
+----
+cannot be NULL
+
+statement error
+copy (select 42 i) to '{TEST_DIR}/bad_norm.parquet' (format parquet, content_defined_chunking {norm_level: 'abc'});
+----
+invalid 'norm_level'
+
 statement error
 copy (select 42 i) to '{TEST_DIR}/bad_field.parquet' (format parquet, content_defined_chunking {bogus: 1});
 ----

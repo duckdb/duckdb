@@ -212,23 +212,101 @@ void PrimitiveColumnWriter::Prepare(ColumnWriterState &state_p, ColumnWriterStat
 	}
 }
 
-vector<idx_t> PrimitiveColumnWriter::RollCdcChunk(Vector &vector, idx_t count) {
-	duckdb::vector<idx_t> cuts;
-	// only called where CutsByContent said yes, which is this type predicate plus the file asking for it
-	D_ASSERT(ParquetCdcSupportedType(vector.GetType()));
-	auto &validity = FlatVector::ValidityMutable(vector);
-	const bool feed_levels = MaxDefine() > 0;
+template <typename T>
+static void RollCdcFixedWidthValues(ParquetContentDefinedChunker &chunker, Vector &input, idx_t count,
+                                    uint16_t max_define, vector<idx_t> &cuts) {
+	auto values = input.Values<T>();
+	const bool feed_levels = max_define > 0;
 	for (idx_t i = 0; i < count; i++) {
-		const bool is_valid = validity.RowIsValid(i);
+		auto entry = values[i];
+		const bool is_valid = entry.IsValid();
 		if (feed_levels) {
-			cdc_chunker.RollLevel(is_valid ? MaxDefine() : MaxDefine() - 1);
+			chunker.RollLevel(is_valid ? max_define : static_cast<uint16_t>(max_define - 1));
 		}
 		if (is_valid) {
-			ParquetCdcHashValue(cdc_chunker, vector, i);
+			chunker.RollFixedWidth(entry.GetValue());
 		}
-		if (cdc_chunker.NeedNewChunk()) {
+		if (chunker.NeedNewChunk()) {
 			cuts.push_back(i);
 		}
+	}
+}
+
+static void RollCdcStringValues(ParquetContentDefinedChunker &chunker, Vector &input, idx_t count, uint16_t max_define,
+                                vector<idx_t> &cuts) {
+	auto values = input.Values<string_t>();
+	const bool feed_levels = max_define > 0;
+	for (idx_t i = 0; i < count; i++) {
+		auto entry = values[i];
+		const bool is_valid = entry.IsValid();
+		if (feed_levels) {
+			chunker.RollLevel(is_valid ? max_define : static_cast<uint16_t>(max_define - 1));
+		}
+		if (is_valid) {
+			auto &value = entry.GetValue();
+			chunker.RollBytes(const_data_ptr_cast(value.GetData()), value.GetSize());
+		}
+		if (chunker.NeedNewChunk()) {
+			cuts.push_back(i);
+		}
+	}
+}
+
+vector<idx_t> PrimitiveColumnWriter::RollCdcChunk(Vector &vector, idx_t count) {
+	duckdb::vector<idx_t> cuts;
+	D_ASSERT(ParquetCdcSupportedType(vector.GetType()));
+	const auto max_define = static_cast<uint16_t>(MaxDefine());
+	switch (vector.GetType().id()) {
+	case LogicalTypeId::BOOLEAN:
+		RollCdcFixedWidthValues<bool>(cdc_chunker, vector, count, max_define, cuts);
+		break;
+	case LogicalTypeId::TINYINT:
+		RollCdcFixedWidthValues<int8_t>(cdc_chunker, vector, count, max_define, cuts);
+		break;
+	case LogicalTypeId::SMALLINT:
+		RollCdcFixedWidthValues<int16_t>(cdc_chunker, vector, count, max_define, cuts);
+		break;
+	case LogicalTypeId::INTEGER:
+		RollCdcFixedWidthValues<int32_t>(cdc_chunker, vector, count, max_define, cuts);
+		break;
+	case LogicalTypeId::BIGINT:
+		RollCdcFixedWidthValues<int64_t>(cdc_chunker, vector, count, max_define, cuts);
+		break;
+	case LogicalTypeId::UTINYINT:
+		RollCdcFixedWidthValues<uint8_t>(cdc_chunker, vector, count, max_define, cuts);
+		break;
+	case LogicalTypeId::USMALLINT:
+		RollCdcFixedWidthValues<uint16_t>(cdc_chunker, vector, count, max_define, cuts);
+		break;
+	case LogicalTypeId::UINTEGER:
+		RollCdcFixedWidthValues<uint32_t>(cdc_chunker, vector, count, max_define, cuts);
+		break;
+	case LogicalTypeId::UBIGINT:
+		RollCdcFixedWidthValues<uint64_t>(cdc_chunker, vector, count, max_define, cuts);
+		break;
+	case LogicalTypeId::FLOAT:
+		RollCdcFixedWidthValues<float>(cdc_chunker, vector, count, max_define, cuts);
+		break;
+	case LogicalTypeId::DOUBLE:
+		RollCdcFixedWidthValues<double>(cdc_chunker, vector, count, max_define, cuts);
+		break;
+	case LogicalTypeId::DATE:
+		RollCdcFixedWidthValues<int32_t>(cdc_chunker, vector, count, max_define, cuts);
+		break;
+	case LogicalTypeId::TIMESTAMP:
+	case LogicalTypeId::TIMESTAMP_SEC:
+	case LogicalTypeId::TIMESTAMP_MS:
+	case LogicalTypeId::TIMESTAMP_NS:
+	case LogicalTypeId::TIMESTAMP_TZ:
+	case LogicalTypeId::TIMESTAMP_TZ_NS:
+		RollCdcFixedWidthValues<int64_t>(cdc_chunker, vector, count, max_define, cuts);
+		break;
+	case LogicalTypeId::VARCHAR:
+	case LogicalTypeId::BLOB:
+		RollCdcStringValues(cdc_chunker, vector, count, max_define, cuts);
+		break;
+	default:
+		throw InternalException("RollCdcChunk called for unsupported type %s", vector.GetType().ToString());
 	}
 	return cuts;
 }

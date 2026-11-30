@@ -77,6 +77,10 @@ public:
 	void AddLocalBatch(ClientContext &context, GlobalSinkState &gstate, LocalSinkState &state) const;
 	void AddRawBatchData(ClientContext &context, GlobalSinkState &gstate_p, idx_t batch_index,
 	                     unique_ptr<FixedRawBatchData> collection) const;
+	//! Scans and schedules a batch for preparation. Must be called while holding the global lock, so scans run
+	//! in batch order.
+	void SchedulePrepareBatchTask(ClientContext &context, GlobalSinkState &gstate_p,
+	                              unique_ptr<FixedRawBatchData> batch) const;
 	void RepartitionBatches(ClientContext &context, GlobalSinkState &gstate_p, idx_t min_index,
 	                        bool final = false) const;
 	void FlushBatchData(ClientContext &context, GlobalSinkState &gstate_p) const;

@@ -708,7 +708,7 @@ void ParquetWriter::InitializePreprocessing(unique_ptr<ParquetWriteTransformData
 void ParquetWriter::PrepareRowGroup(ColumnDataCollection &raw_buffer, PreparedRowGroup &result,
                                     unique_ptr<ParquetWriteTransformData> &transform_data,
                                     const ParquetCdcBoundaries *cdc_boundaries) {
-	// a content-defined file is always prepared from cuts taken in file order, never from a chunker rolled here
+	// content-defined files are always prepared from cuts taken in file order
 	D_ASSERT(cdc_boundaries || !ContentDefinedChunking());
 	AnalyzeSchema(raw_buffer, column_writers);
 
@@ -822,22 +822,9 @@ void ParquetWriter::PrepareRowGroup(ColumnDataCollection &raw_buffer, PreparedRo
 	}
 }
 
-unique_ptr<ParquetCdcBoundaries> ParquetWriter::ScanRowGroup(ColumnDataCollection &buffer, optional_idx batch_index) {
+unique_ptr<ParquetCdcBoundaries> ParquetWriter::ScanRowGroup(ColumnDataCollection &buffer) {
 	D_ASSERT(ContentDefinedChunking());
-	D_ASSERT(batch_index.IsValid());
-	// one batch at a time, in the order the file sees them in: the chunkers carry state across row groups
-	auto scan_ticket = cdc_scan_order.Acquire(batch_index.GetIndex());
-	scan_ticket.WaitForTurn(context);
-	unique_ptr<ParquetCdcBoundaries> boundaries;
-	try {
-		boundaries = ParquetCdcScan::Scan(column_writers, buffer, context);
-	} catch (...) {
-		scan_ticket.Abandon();
-		throw;
-	}
-	// the turn covers the scan alone - what a prepare does with the cuts runs alongside the other batches'
-	scan_ticket.EndScan();
-	return boundaries;
+	return ParquetCdcScan::Scan(column_writers, buffer, context);
 }
 
 // Validation code adapted from Impala
@@ -928,9 +915,7 @@ void ParquetWriter::Flush(ColumnDataCollection &buffer, unique_ptr<ParquetWriteT
 
 	PreparedRowGroup prepared_row_group;
 	if (ContentDefinedChunking()) {
-		// this thread is the only one writing row groups, so rolling the chunkers here sees the values in the
-		// order the file sees them in, and no batch is waiting on a scan turn
-		D_ASSERT(!cdc_scan_order.Scanning());
+		// this is the only thread writing row groups, so the chunkers see values in file order
 		auto boundaries = ParquetCdcScan::Scan(column_writers, buffer, context);
 		PrepareRowGroup(buffer, prepared_row_group, transform_data, boundaries.get());
 	} else {

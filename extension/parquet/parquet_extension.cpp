@@ -388,28 +388,33 @@ static unique_ptr<FunctionData> ParquetWriteBind(ClientContext &context, CopyFun
 			bind_data->data_page_size_limit = val;
 		} else if (option_name == "content_defined_chunking") {
 			const auto &value = option_values[0];
+			if (value.IsNull()) {
+				throw BinderException("content_defined_chunking cannot be NULL");
+			}
 			if (value.type().id() == LogicalTypeId::STRUCT) {
-				// sizes are given in bytes or as a size string, and a field left out takes its default. Whether the
-				// three of them make a usable boundary mask is decided by the chunker's own arithmetic, so that the
-				// message - and the acceptance - is the same one Arrow gives for the same numbers.
+				// fields are optional; whether the sizes make a usable mask is left to the chunker
 				auto &children = StructValue::GetChildren(value);
 				optional_idx min_chunk_size, max_chunk_size;
 				int32_t norm_level = PARQUET_CDC_DEFAULT_NORM_LEVEL;
 				for (idx_t i = 0; i < children.size(); i++) {
-					const auto &name = StructType::GetChildName(value.type(), i).GetIdentifierName();
+					const auto &name = StructType::GetChildName(value.type(), i);
 					if (name == "min_chunk_size") {
-						min_chunk_size = ParseParquetCdcChunkSize(children[i], name, true);
+						min_chunk_size = ParseParquetCdcChunkSize(children[i], name.GetIdentifierName(), true);
 					} else if (name == "max_chunk_size") {
-						max_chunk_size = ParseParquetCdcChunkSize(children[i], name, false);
+						max_chunk_size = ParseParquetCdcChunkSize(children[i], name.GetIdentifierName(), false);
 					} else if (name == "norm_level") {
 						if (children[i].IsNull()) {
 							throw BinderException("content_defined_chunking: 'norm_level' cannot be NULL");
 						}
-						norm_level = children[i].DefaultCastAs(LogicalType::INTEGER).GetValue<int32_t>();
+						try {
+							norm_level = children[i].DefaultCastAs(LogicalType::INTEGER).GetValue<int32_t>();
+						} catch (std::exception &ex) {
+							throw BinderException("content_defined_chunking: invalid 'norm_level': %s", ex.what());
+						}
 					} else {
 						throw BinderException("content_defined_chunking: unknown field '%s', the fields are "
 						                      "'min_chunk_size', 'max_chunk_size' and 'norm_level'",
-						                      name);
+						                      name.GetIdentifierName());
 					}
 				}
 				bind_data->cdc_min_chunk_size =
@@ -423,9 +428,6 @@ static unique_ptr<FunctionData> ParquetWriteBind(ClientContext &context, CopyFun
 				                                            bind_data->cdc_max_chunk_size, bind_data->cdc_norm_level);
 				bind_data->content_defined_chunking = true;
 			} else {
-				if (value.IsNull()) {
-					throw BinderException("content_defined_chunking cannot be NULL");
-				}
 				bind_data->content_defined_chunking = BooleanValue::Get(value.DefaultCastAs(LogicalType::BOOLEAN));
 				if (!bind_data->content_defined_chunking) {
 					// switching it off is the same as not asking for it, sizes included
@@ -1018,15 +1020,29 @@ static void ParquetWriteInitializeOperator(GlobalFunctionData &gstate, const Phy
 //===--------------------------------------------------------------------===//
 struct ParquetWriteBatchData : public PreparedBatchData {
 	PreparedRowGroup prepared_row_group;
-	//! A copy that hands out no batch indices (partitioned or non-batched output) has no file order to scan
-	//! in, so its row group is prepared at flush time instead - see ParquetWriteFlushBatch
+	//! A copy without an ordered scan (partitioned or non-batched output) prepares at flush time
 	unique_ptr<ColumnDataCollection> deferred_collection;
 };
 
+struct ParquetCdcScanData : public PreparedBatchData {
+	explicit ParquetCdcScanData(unique_ptr<ParquetCdcBoundaries> boundaries_p) : boundaries(std::move(boundaries_p)) {
+	}
+
+	unique_ptr<ParquetCdcBoundaries> boundaries;
+};
+
+static unique_ptr<PreparedBatchData> ParquetWriteScanBatch(ClientContext &, FunctionData &, GlobalFunctionData &gstate,
+                                                           ColumnDataCollection &collection, idx_t) {
+	auto &global_state = gstate.Cast<ParquetWriteGlobalState>();
+	if (!global_state.writer->ContentDefinedChunking()) {
+		return nullptr;
+	}
+	return make_uniq<ParquetCdcScanData>(global_state.writer->ScanRowGroup(collection));
+}
+
 static unique_ptr<PreparedBatchData> ParquetWritePrepareBatch(ClientContext &context, FunctionData &bind_data,
                                                               GlobalFunctionData &gstate,
-                                                              unique_ptr<ColumnDataCollection> collection,
-                                                              optional_idx batch_index) {
+                                                              unique_ptr<ColumnDataCollection> collection) {
 	auto &global_state = gstate.Cast<ParquetWriteGlobalState>();
 	auto result = make_uniq<ParquetWriteBatchData>();
 	unique_ptr<ParquetWriteTransformData> transform_data;
@@ -1034,18 +1050,21 @@ static unique_ptr<PreparedBatchData> ParquetWritePrepareBatch(ClientContext &con
 		global_state.writer->PrepareRowGroup(*collection, result->prepared_row_group, transform_data);
 		return std::move(result);
 	}
-	if (!batch_index.IsValid()) {
-		// the chunkers can only roll in the order the file is written in, so hold the batch and prepare it on
-		// the flushing thread, where that order is the one being written
-		result->deferred_collection = std::move(collection);
-		return std::move(result);
-	}
-	// the scan holds the page cuts to one batch at a time, in file order; the heavy prepare below just reads
-	// what it produced, so it runs concurrently with the other batches'. The cuts reach no further than that
-	// prepare: a prepared batch carries none of them
-	auto cdc_boundaries = global_state.writer->ScanRowGroup(*collection, batch_index);
+	// the chunkers need file order, which this path does not track - prepare on the flushing thread instead
+	result->deferred_collection = std::move(collection);
+	return std::move(result);
+}
+
+static unique_ptr<PreparedBatchData> ParquetWritePrepareBatchScanned(ClientContext &, FunctionData &,
+                                                                     GlobalFunctionData &gstate,
+                                                                     unique_ptr<ColumnDataCollection> collection,
+                                                                     unique_ptr<PreparedBatchData> scan_data) {
+	auto &global_state = gstate.Cast<ParquetWriteGlobalState>();
+	auto &scan = scan_data->Cast<ParquetCdcScanData>();
+	auto result = make_uniq<ParquetWriteBatchData>();
+	unique_ptr<ParquetWriteTransformData> transform_data;
 	global_state.writer->PrepareRowGroup(*collection, result->prepared_row_group, transform_data,
-	                                     cdc_boundaries.get());
+	                                     scan.boundaries.get());
 	return std::move(result);
 }
 
@@ -1269,6 +1288,8 @@ static void LoadInternal(ExtensionLoader &loader) {
 	function.copy_from_function = *scan_fun.functions[0];
 
 	function.prepare_batch = ParquetWritePrepareBatch;
+	function.scan_batch = ParquetWriteScanBatch;
+	function.prepare_batch_scanned = ParquetWritePrepareBatchScanned;
 	function.flush_batch = ParquetWriteFlushBatch;
 	function.file_size_bytes = ParquetWriteFileSizeBytes;
 

@@ -210,23 +210,18 @@ public:
 	~ParquetWriter();
 
 public:
-	//! Prepares a row group for writing. A file with content-defined chunking has to be given the page cuts this
-	//! writer's ScanRowGroup produced - the column writers read them and never roll their own chunkers here, so
-	//! several batches can be prepared at once. They are only borrowed for the duration of the call.
+	//! Prepares a row group for writing. A content-defined file must be given the cuts ScanRowGroup produced;
+	//! they are only borrowed for the duration of the call.
 	void PrepareRowGroup(ColumnDataCollection &buffer, PreparedRowGroup &result,
 	                     unique_ptr<ParquetWriteTransformData> &transform_data,
 	                     const ParquetCdcBoundaries *cdc_boundaries = nullptr);
 	void FlushRowGroup(PreparedRowGroup &row_group);
-	//! Prepares and writes a row group. The copy operators flush one batch at a time per file, which
-	//! content-defined chunking relies on: its chunkers carry state from one row group to the next
+	//! Prepares and writes a row group. COPY flushes one batch at a time per file, which content-defined
+	//! chunking relies on because its chunkers carry state across row groups.
 	void Flush(ColumnDataCollection &buffer, unique_ptr<ParquetWriteTransformData> &transform_data);
-	//! Rolls the content-defined chunkers over a row group's values in file order, writing nothing, and returns
-	//! the page boundaries that PrepareRowGroup will then cut at. This is what lets several batches be prepared
-	//! at once: the chunkers are the only state that needs file order, so the scan takes them one batch at a
-	//! time (see ParquetCdcScanOrder) while the prepares that read the result run concurrently. 'batch_index' is
-	//! the batch's position in the file, from the copy operator; the caller must not ask for a batch out of
-	//! order, and must not skip one.
-	unique_ptr<ParquetCdcBoundaries> ScanRowGroup(ColumnDataCollection &buffer, optional_idx batch_index);
+	//! Rolls the content-defined chunkers over a row group in file order, writing nothing. COPY guarantees the
+	//! order by calling this while it schedules batches.
+	unique_ptr<ParquetCdcBoundaries> ScanRowGroup(ColumnDataCollection &buffer);
 	void Finalize();
 
 	static duckdb_parquet::Type::type DuckDBTypeToParquetType(const LogicalType &duckdb_type,
@@ -351,8 +346,6 @@ private:
 	std::mutex lock;
 
 	vector<unique_ptr<ColumnWriter>> column_writers;
-	//! Which batch may take content-defined page cuts next, so the chunkers see values in file order
-	ParquetCdcScanOrder cdc_scan_order;
 
 	unique_ptr<GeoParquetFileMetadata> geoparquet_data;
 	vector<ParquetBloomFilterEntry> bloom_filters;

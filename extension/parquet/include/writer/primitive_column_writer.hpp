@@ -111,7 +111,9 @@ public:
 		return cdc_cut_pages && ParquetCdcSupportedType(Type());
 	}
 	void SetContentDefinedCuts(ColumnWriterState &state_p, const vector<vector<idx_t>> *cuts_per_chunk) const override {
-		state_p.Cast<PrimitiveColumnWriterState>().cdc_cuts_per_chunk = cuts_per_chunk;
+		auto &state = state_p.Cast<PrimitiveColumnWriterState>();
+		state.cdc_cuts_per_chunk = cuts_per_chunk;
+		state.cdc_cut_chunk_idx = 0;
 	}
 
 protected:

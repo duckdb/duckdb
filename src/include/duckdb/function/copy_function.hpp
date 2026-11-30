@@ -159,14 +159,21 @@ typedef unique_ptr<FunctionData> (*copy_from_bind_t)(ClientContext &context, Cop
                                                      vector<LogicalType> &expected_types);
 typedef CopyFunctionExecutionMode (*copy_to_execution_mode_t)(bool preserve_insertion_order, bool supports_batch_index);
 
-//! Prepares one batch for flushing. 'batch_index' is the position of the batch in the order the file must see
-//! its rows in, and is invalid when the copy operator does not track that order (partitioned or non-batched
-//! output). A writer that needs to see values in file order can serialize the ordered part of its work on it
-//! and keep the rest of the prepare concurrent - see ParquetWritePrepareBatch.
+//! Prepares one batch for flushing.
 typedef unique_ptr<PreparedBatchData> (*copy_prepare_batch_t)(ClientContext &context, FunctionData &bind_data,
                                                               GlobalFunctionData &gstate,
-                                                              unique_ptr<ColumnDataCollection> collection,
-                                                              optional_idx batch_index);
+                                                              unique_ptr<ColumnDataCollection> collection);
+//! Scans one batch in file order before it is prepared. The batch copy operator calls this when it schedules
+//! the batch, so the copy function can do order-dependent work without blocking a prepare worker. The result
+//! is opaque to COPY and is passed to prepare_batch_scanned for that same batch.
+typedef unique_ptr<PreparedBatchData> (*copy_scan_batch_t)(ClientContext &context, FunctionData &bind_data,
+                                                           GlobalFunctionData &gstate, ColumnDataCollection &collection,
+                                                           idx_t batch_index);
+//! Prepares a batch whose scan_batch result is available.
+typedef unique_ptr<PreparedBatchData> (*copy_prepare_batch_scanned_t)(ClientContext &context, FunctionData &bind_data,
+                                                                      GlobalFunctionData &gstate,
+                                                                      unique_ptr<ColumnDataCollection> collection,
+                                                                      unique_ptr<PreparedBatchData> scan_data);
 typedef void (*copy_flush_batch_t)(ClientContext &context, FunctionData &bind_data, GlobalFunctionData &gstate,
                                    PreparedBatchData &batch);
 
@@ -260,6 +267,8 @@ public:
 	copy_to_propagate_statistics_t copy_to_propagate_statistics = nullptr;
 
 	copy_prepare_batch_t prepare_batch;
+	copy_scan_batch_t scan_batch;
+	copy_prepare_batch_scanned_t prepare_batch_scanned;
 	copy_flush_batch_t flush_batch;
 	copy_file_size_bytes_t file_size_bytes;
 	copy_desired_batch_size_t desired_batch_size;

@@ -1,7 +1,7 @@
 # name: test/sql/copy/parquet/writer/parquet_write_content_defined_pages_paths.test
 # description: The paths a content-defined copy can take - batched, partitioned (deferred), several row groups
 #              per file - and that an interrupted copy does not strand the batches waiting behind it
-# group: [sql, test]
+# group: [writer]
 
 require parquet
 
@@ -19,7 +19,7 @@ create macro file_digest(file) as
 	(select md5(hex(content)) from read_blob(file));
 
 # Writing the same rows twice gives the same bytes. Batches are prepared in parallel and only their page-cut
-# scan is held in file order, so this is where a lost or reordered scan turn would show up.
+# scan is ordered, so a lost or reordered scan shows up here.
 statement ok
 copy (select range i, repeat(md5(range::varchar), 4) s from range(400_000)) to '{TEST_DIR}/repeat_a.parquet' (format parquet, compression uncompressed, row_group_size 25_000, content_defined_chunking {min_chunk_size: 65536, max_chunk_size: 131072});
 
@@ -114,8 +114,8 @@ where s.page_type = 'DATA_PAGE';
 ----
 true
 
-# An unordered copy - here, one file per thread - has no batch index to hand out, so its row groups are
-# prepared at flush time
+# An unordered copy - here, one file per thread - has no ordered scan, so its row groups are prepared at
+# flush time
 statement ok
 set threads=4;
 
@@ -147,8 +147,7 @@ reset threads;
 statement ok
 copy (select i from range(200_000) tbl(i)) to '{TEST_DIR}/stats.parquet' (format parquet, compression uncompressed, row_group_size 25_000, content_defined_chunking {min_chunk_size: 65536, max_chunk_size: 131072}, return_stats true);
 
-# An interrupted copy has to report the interrupt rather than leave the batches behind it waiting for a scan
-# turn that never comes
+# An interrupted copy has to report the interrupt cleanly rather than strand a scan or prepare
 statement ok
 set max_execution_time=50;
 
