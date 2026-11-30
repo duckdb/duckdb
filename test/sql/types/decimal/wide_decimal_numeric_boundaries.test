@@ -35,7 +35,7 @@ SELECT 65535::USMALLINT::DECIMAL(45,2)::VARCHAR,
 foreach type TINYINT SMALLINT
 
 statement ok
-CREATE TABLE numeric_input AS
+CREATE TEMP TABLE numeric_input AS
 SELECT v::DECIMAL(45,2) AS v FROM (VALUES ('-1.50'), ('0.49'), ('1.50'), (NULL)) t(v)
 
 query I
@@ -54,7 +54,7 @@ endloop
 foreach type UTINYINT USMALLINT UINTEGER UBIGINT
 
 statement ok
-CREATE TABLE numeric_input AS
+CREATE TEMP TABLE numeric_input AS
 SELECT v::DECIMAL(45,2) AS v FROM (VALUES ('-0.50'), ('-0.49'), ('0.49'), ('1.50'), (NULL)) t(v)
 
 query I
