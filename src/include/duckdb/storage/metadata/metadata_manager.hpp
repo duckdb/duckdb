@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/common.hpp"
+#include "duckdb/common/set.hpp"
 #include "duckdb/storage/block.hpp"
 #include "duckdb/storage/block_manager.hpp"
 #include "duckdb/common/atomic.hpp"
@@ -111,12 +112,18 @@ protected:
 	mutable mutex block_lock;
 	unordered_map<block_id_t, MetadataBlock> blocks;
 	unordered_map<block_id_t, idx_t> modified_blocks;
+	//! The blocks that have free sub-blocks, so that allocation can take the lowest one
+	set<block_id_t> blocks_with_free_space;
 	//! Readers before v1.4.2 resolve the next pointer of a block when they enter it, so for files they can open the
 	//! block a kept block points to must stay a metadata block
 	bool keep_next_blocks = false;
 
 protected:
 	block_id_t AllocateNewBlock(unique_lock<mutex> &block_lock);
+	//! Updates blocks_with_free_space after the free sub-blocks of a block changed
+	void UpdateFreeSpace(const MetadataBlock &block);
+	//! Whether blocks_with_free_space matches the blocks, for assertions
+	bool FreeSpaceIsConsistent() const;
 	block_id_t PeekNextBlockId() const;
 	block_id_t GetNextBlockId() const;
 
