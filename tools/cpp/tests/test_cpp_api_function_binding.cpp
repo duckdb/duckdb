@@ -172,6 +172,25 @@ void ToTypeofBind(ScalarFunction::BindInput &input) {
 	input.ReplaceCall("typeof", {0});
 }
 
+void StableToTimesTenBind(ScalarFunction::BindInput &input) {
+	input.ReplaceCall("times_ten", {0});
+}
+
+void ReadVarBind(ScalarFunction::BindInput &input) {
+	input.ReplaceCall("getvariable", {0});
+}
+
+void TypeofExec(ScalarFunction::ExecInput &input) {
+	auto result = input.GetResult();
+	for (idx_t i = 0; i < input.GetRowCount(); i++) {
+		result.AssignString(i, "replaced");
+	}
+}
+
+void OverriddenBind(ScalarFunction::BindInput &input) {
+	input.CallOverridden();
+}
+
 void BadIndexBind(ScalarFunction::BindInput &input) {
 	input.ReplaceCall("times_ten", {5});
 }
@@ -250,6 +269,54 @@ TEST_CASE("Stable C++API: a call is replaced by any expression the replacement b
 	REQUIRE(CollectStrings(conn.Execute("SELECT to_typeof(1::BIGINT)")) == std::vector<std::string> {"BIGINT"});
 	REQUIRE(CollectStrings(conn.Execute("SELECT to_typeof(i) FROM (VALUES (1::BIGINT), (2)) t(i)")) ==
 	        std::vector<std::string> {"BIGINT", "BIGINT"});
+}
+
+TEST_CASE("Stable C++API: a replacement that depends on the query rebinds prepared statements", "[cpp_api]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	auto &factory = conn.GetFactory();
+	auto read_var = ScalarFunction::Create(factory);
+	read_var.SetName("read_var").SetBindCallback(ReadVarBind).SetExecCallback(TimesTenExec);
+	read_var.GetSignature()
+	    .AddParameter("name", factory.ParseType("VARCHAR"))
+	    .SetReturnType(factory.ParseType("BIGINT"));
+	conn.Register(read_var);
+
+	// getvariable folds to a constant, which a prepared statement must not keep once the variable changes
+	conn.Execute("SET VARIABLE replacement_probe = 1::BIGINT").Drain();
+	conn.Execute("PREPARE p AS SELECT read_var('replacement_probe')").Drain();
+	REQUIRE(CollectBigints(conn.Execute("EXECUTE p")) == std::vector<int64_t> {1});
+	conn.Execute("SET VARIABLE replacement_probe = 2::BIGINT").Drain();
+	REQUIRE(CollectBigints(conn.Execute("EXECUTE p")) == std::vector<int64_t> {2});
+}
+
+TEST_CASE("Stable C++API: a call replaced with a stable function is stable", "[cpp_api]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	RegisterBigintFunction(conn, "times_ten", nullptr);
+	// declared consistent only within a query, but every call is replaced with the stable times_ten
+	auto replaced = MakeBigintFunction(conn, "replaced_ten", StableToTimesTenBind);
+	replaced.SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY);
+	conn.Register(replaced);
+
+	conn.Execute("CREATE TABLE t (i BIGINT)").Drain();
+	conn.Execute("CREATE INDEX idx ON t (replaced_ten(i))").Drain();
+	conn.Execute("INSERT INTO t VALUES (1), (2)").Drain();
+	REQUIRE(CollectBigints(conn.Execute("SELECT replaced_ten(i) FROM t ORDER BY i")) == std::vector<int64_t> {10, 20});
+}
+
+TEST_CASE("Stable C++API: a call handed back to an overload that folds to a constant", "[cpp_api]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	auto &factory = conn.GetFactory();
+	// typeof(ANY) binds to a constant, not to a function call
+	auto type_of = ScalarFunction::Create(factory);
+	type_of.SetName("typeof").SetBindCallback(OverriddenBind).SetExecCallback(TypeofExec);
+	type_of.GetSignature()
+	    .AddParameter("expression", factory.CreateType(LogicalTypeId::ANY))
+	    .SetReturnType(factory.ParseType("VARCHAR"));
+	conn.Register(type_of);
+	REQUIRE(CollectStrings(conn.Execute("SELECT typeof(1::BIGINT)")) == std::vector<std::string> {"BIGINT"});
 }
 
 TEST_CASE("Stable C++API: replacement calls with a bad argument index or name", "[cpp_api]") {
