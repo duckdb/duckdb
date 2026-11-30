@@ -170,11 +170,70 @@ void JoinElimination::OptimizeJoinChild(LogicalOperator &join, idx_t child_idx, 
 	child.removed_joins += nested->removed_joins;
 }
 
+//! Whether `op` returns exactly one row and does nothing else: a dummy scan, under projections without volatile
+//! expressions and cross products of such
+static bool IsSingleConstantRow(const LogicalOperator &op) {
+	switch (op.type) {
+	case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
+		return true;
+	case LogicalOperatorType::LOGICAL_PROJECTION:
+		return !AnyVolatile(op) && IsSingleConstantRow(*op.children[0]);
+	case LogicalOperatorType::LOGICAL_CROSS_PRODUCT:
+		return IsSingleConstantRow(*op.children[0]) && IsSingleConstantRow(*op.children[1]);
+	default:
+		return false;
+	}
+}
+
+void JoinElimination::OptimizeCrossProduct(unique_ptr<LogicalOperator> &op) {
+	auto &cross_product = *op;
+	// a cross product repeats the rows of each side once per row of the other: both sides inherit the references and
+	// the duplicate-insensitivity of the operators above, like the sides of an INNER join. The side that takes the
+	// place of a removed cross product was already tried with the same references there
+	for (idx_t child_idx = 0; child_idx < 2; child_idx++) {
+		auto child = CreateChildren();
+		child->pipe_info.ignores_duplicates = pipe_info.ignores_duplicates;
+		OptimizeJoinChild(cross_product, child_idx, *child);
+		removed_joins += child->removed_joins;
+	}
+	if (TryEliminateCrossProduct(op)) {
+		removed_joins++;
+	}
+}
+
+bool JoinElimination::TryEliminateCrossProduct(unique_ptr<LogicalOperator> &op) {
+	// a cross product with a side of exactly one row returns the rows of its other side once each: when nothing
+	// above reads that side, the other side takes its place, whatever the operators above are
+	for (idx_t single_idx = 0; single_idx < 2; single_idx++) {
+		auto &single = *op->children[single_idx];
+		if (!IsSingleConstantRow(single)) {
+			continue;
+		}
+		bool referenced = false;
+		for (auto &binding : single.GetColumnBindings()) {
+			if (pipe_info.ref_table_ids.find(binding.table_index) != pipe_info.ref_table_ids.end()) {
+				referenced = true;
+				break;
+			}
+		}
+		if (referenced) {
+			continue;
+		}
+		op = std::move(op->children[1 - single_idx]);
+		return true;
+	}
+	return false;
+}
+
 void JoinElimination::OptimizeOperator(unique_ptr<LogicalOperator> &op_ptr, bool replaceable) {
 	if (op_ptr->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
 		if (replaceable) {
 			OptimizeJoin(op_ptr);
 		}
+		return;
+	}
+	if (op_ptr->type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT && replaceable) {
+		OptimizeCrossProduct(op_ptr);
 		return;
 	}
 	// only the children of `op` are replaced from here on

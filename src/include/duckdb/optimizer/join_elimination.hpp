@@ -108,6 +108,9 @@ private:
 	void OptimizeJoinChild(LogicalOperator &join, idx_t child_idx, JoinElimination &child);
 	//! Replaces the join `op` by its outer side when it can; returns whether it did
 	bool TryEliminateJoin(unique_ptr<LogicalOperator> &op);
+	//! Optimizes both sides of a cross product, then removes it when one side is an unread single constant row
+	void OptimizeCrossProduct(unique_ptr<LogicalOperator> &op);
+	bool TryEliminateCrossProduct(unique_ptr<LogicalOperator> &op);
 
 	PipelineInfo pipe_info;
 	//! Shared by the optimizers of all pipelines of one plan
