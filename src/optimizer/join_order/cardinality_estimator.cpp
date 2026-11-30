@@ -1013,15 +1013,24 @@ SemiAntiJoinCardinalityEstimate CardinalityEstimator::EstimateMembership(const L
                                                                          vector<SemiAntiJoinDomain> &domains) {
 	auto has_residual = boundary.has_residual;
 	for (auto &key : boundary.equality_keys) {
-		auto lhs = ProjectColumn(left, key.first);
 		auto rhs = ProjectColumn(right, key.second);
-		if (!lhs || !rhs) {
+		if (!rhs) {
 			has_residual = true;
 			continue;
 		}
 		auto supported = rhs->GetSupportedSemiAntiDomainSize();
+		if (!supported) {
+			has_residual = true;
+			continue;
+		}
+		// Avoid projecting the preserved input when the build side cannot estimate membership.
+		auto lhs = ProjectColumn(left, key.first);
+		if (!lhs) {
+			has_residual = true;
+			continue;
+		}
 		auto total = RelationStatisticsHelper::SelectTotalDomain({lhs->total_domain, rhs->total_domain});
-		if (!supported || !total || total->distinct_count.IsZero()) {
+		if (!total || total->distinct_count.IsZero()) {
 			has_residual = true;
 			continue;
 		}
