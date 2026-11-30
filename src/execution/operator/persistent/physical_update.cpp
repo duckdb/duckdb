@@ -291,7 +291,7 @@ SinkResultType PhysicalUpdate::Sink(ExecutionContext &context, DataChunk &chunk,
 		// Fetch needs a flat vector, but deduplication may have sliced del_row_ids into a dictionary.
 		del_row_ids.Flatten();
 		fetch_chunk.Reset();
-		auto fetch_state = ColumnFetchState();
+		auto fetch_state = ColumnFetchState(context.client);
 		auto &transaction = DuckTransaction::Get(context.client, table.db);
 		table.Fetch(transaction, fetch_chunk, column_ids, del_row_ids, update_count, fetch_state);
 
@@ -504,6 +504,14 @@ SourceResultType PhysicalUpdate::GetDataInternal(ExecutionContext &context, Data
 	state.rows_scanned.fetch_add(chunk.size(), std::memory_order_relaxed);
 
 	return chunk.size() == 0 ? SourceResultType::FINISHED : SourceResultType::HAVE_MORE_OUTPUT;
+}
+
+InsertionOrderPreservingMap<string> PhysicalUpdate::ParamsToString() const {
+	InsertionOrderPreservingMap<string> result;
+	result["Table"] =
+	    tableref.schema.GetQualifiedName(tableref.name).ToString(QualifiedNameToStringMode::HIDE_DEFAULT_SCHEMA);
+	result["Update Mode"] = update_is_del_and_insert ? "Delete + Insert" : "In Place";
+	return result;
 }
 
 } // namespace duckdb

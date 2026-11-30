@@ -758,8 +758,6 @@ struct DecimalCastOperation {
 			auto mod = state.result % 10;
 			state.round_up = NEGATIVE ? mod <= -5 : mod >= 5;
 			state.result /= static_cast<typename T::StoreType>(10.0);
-			if (state.result == 0)
-				break;
 		}
 		// if the first digit past our width cutoff was >= 5, we need
 		// to round up our least digit.
@@ -770,8 +768,9 @@ struct DecimalCastOperation {
 			// if our current scale is too small, add zeros to pad
 			// the scale out by adding zeros.  Note that either the
 			// previous loop or this loop run, never both.
-			if (!AppendDigit<T, NEGATIVE>(state, 0))
+			if (!AppendDigit<T, NEGATIVE>(state, 0)) {
 				return false;
+			}
 		}
 		return WithinLimit<T, NEGATIVE>(state);
 	}
