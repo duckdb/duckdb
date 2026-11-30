@@ -35,6 +35,7 @@ optional<DistinctCount> RelationStatisticsHelper::SelectTotalDomain(const vector
 			}
 			break;
 		case DistinctCountSource::CARDINALITY:
+		case DistinctCountSource::COMBINED:
 			if (!fallback || domain.distinct_count < fallback->distinct_count) {
 				fallback = domain;
 			}
@@ -427,7 +428,7 @@ RelationStatisticsHelper::EstimateTupleDomainRestriction(LogicalComparisonJoin &
 		auto &input_column = input.columns[input_index.GetIndex()];
 		auto &key_column = keys.columns[key_index.GetIndex()];
 		auto total = SelectTotalDomain({input_column.total_domain, key_column.total_domain});
-		if (!total || total->source == DistinctCountSource::CARDINALITY || total->distinct_count == 0) {
+		if (!total || !total->CanEstimateCoverage() || total->distinct_count == 0) {
 			return {};
 		}
 		auto supported = key_column.GetSupportedSemiAntiDomainSize();
@@ -809,6 +810,14 @@ optional<RelationStats> RelationStatisticsHelper::ExtractLimitStats(LogicalLimit
 	}
 	default:
 		break;
+	}
+	// LIMIT also bounds existing membership support; it does not establish coverage for other columns.
+	if (result->max_cardinality.IsValid()) {
+		for (auto &column : result->columns) {
+			if (column.semi_anti_join_domain_evidence.GetDomainBound().IsValid()) {
+				column.semi_anti_join_domain_evidence.TightenDomainBound(result->max_cardinality.GetIndex());
+			}
+		}
 	}
 	ApplyCardinality(*result, cardinality);
 	return result;
