@@ -140,6 +140,17 @@ TEST_CASE("Cancellation during commit stops later statements in the same query",
 		state->armed = true;
 		result = con.Query("COMMIT; SELECT sum(sin(i)) FROM range(1000000) t(i)");
 	}
+	SECTION("autocommit before a pragma") {
+		state->armed = true;
+		result =
+		    con.Query("INSERT INTO items VALUES (42); PRAGMA version; SELECT sum(sin(i)) FROM range(1000000) t(i)");
+	}
+	SECTION("explicit commit before a pragma") {
+		con.BeginTransaction();
+		REQUIRE_NO_FAIL(con.Query("INSERT INTO items VALUES (42)"));
+		state->armed = true;
+		result = con.Query("COMMIT; PRAGMA version; SELECT sum(sin(i)) FROM range(1000000) t(i)");
+	}
 	REQUIRE(state->interrupted);
 	REQUIRE(result->HasError());
 	CHECK_THAT(result->GetError(), Contains("Interrupt"));
