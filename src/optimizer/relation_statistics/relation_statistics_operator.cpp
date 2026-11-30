@@ -2,7 +2,7 @@
 
 #include "duckdb/common/operator/add.hpp"
 #include "duckdb/common/operator/multiply.hpp"
-#include "duckdb/optimizer/aggregate_reuse_internal.hpp"
+#include "duckdb/optimizer/column_origin.hpp"
 #include "duckdb/optimizer/join_order/join_predicate.hpp"
 #include "duckdb/planner/operator/list.hpp"
 
@@ -95,8 +95,8 @@ static vector<SemiAntiJoinDomain> ExtractSemiAntiJoinDomains(LogicalComparisonJo
 			has_residual = true;
 			continue;
 		}
-		// Row-count fallbacks bound domains but do not estimate membership coverage.
-		if (total_domain->IsFallback()) {
+		// Domain bounds alone do not estimate membership coverage.
+		if (!total_domain->CanEstimateCoverage()) {
 			has_residual = true;
 		}
 		domains.push_back(
@@ -284,12 +284,11 @@ static optional<RelationStats> ExtractCrossProductStats(LogicalOperator &op,
 static optional<RelationColumnStats> EstimateUnionColumn(LogicalSetOperation &setop,
                                                          const vector<reference<const RelationStats>> &children,
                                                          idx_t column_index, ColumnBinding binding) {
-	DistinctCount total(0, DistinctCountSource::DERIVED);
+	DistinctCount total(0, DistinctCountSource::COMBINED);
 	DistinctCount current(0, DistinctCountSource::CARDINALITY);
 	for (idx_t child_index = 0; child_index < children.size(); child_index++) {
 		auto &column = children[child_index].get().columns[column_index];
-		if (column.total_domain.source != DistinctCountSource::HLL &&
-		    column.total_domain.source != DistinctCountSource::EXACT) {
+		if (!column.total_domain.IsObserved()) {
 			return {};
 		}
 		auto origin = GetTableColumnOrigin(*setop.children[child_index], column_index);

@@ -2161,7 +2161,7 @@ const StringUtil::EnumStringLiteral *GetDistinctCountSourceValues() {
 		{ static_cast<uint32_t>(DistinctCountSource::MIN_MAX), "MIN_MAX" },
 		{ static_cast<uint32_t>(DistinctCountSource::HLL), "HLL" },
 		{ static_cast<uint32_t>(DistinctCountSource::EXACT), "EXACT" },
-		{ static_cast<uint32_t>(DistinctCountSource::DERIVED), "DERIVED" }
+		{ static_cast<uint32_t>(DistinctCountSource::COMBINED), "COMBINED" }
 	};
 	return values;
 }

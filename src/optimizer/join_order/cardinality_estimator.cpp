@@ -30,8 +30,8 @@ private:
 
 private:
 	optional<DistinctCount> estimate;
-	//! Combined domains affect the denominator without becoming observed HLL/EXACT evidence.
-	optional<CardinalityValue> derived_distinct_count;
+	//! Combined domains affect the whole equality class without becoming observed evidence.
+	optional<CardinalityValue> combined_distinct_count;
 	//! Row-count fallbacks apply only to predicates involving their relation.
 	column_binding_map_t<DistinctCount> local_fallbacks;
 	column_binding_set_t sources;
@@ -46,9 +46,9 @@ DomainEstimate::DomainEstimate() {
 CardinalityValue DomainEstimate::GetDistinctCount(const JoinPredicate &predicate) const {
 	auto result = GetSourceDistinctCount(predicate);
 	auto comparison = predicate.GetComparisonType();
-	if (derived_distinct_count &&
+	if (combined_distinct_count &&
 	    (comparison == ExpressionType::COMPARE_EQUAL || comparison == ExpressionType::COMPARE_NOT_DISTINCT_FROM)) {
-		return MaxValue(result, *derived_distinct_count);
+		return MaxValue(result, *combined_distinct_count);
 	}
 	return result;
 }
@@ -86,7 +86,7 @@ CardinalityValue DomainEstimate::GetSourceDistinctCount(const JoinPredicate &pre
 }
 
 bool DomainEstimate::HasReliableDistinctCount() const {
-	return estimate && (estimate->source == DistinctCountSource::HLL || estimate->source == DistinctCountSource::EXACT);
+	return estimate && estimate->IsObserved();
 }
 
 CardinalityValue DomainEstimate::GetReliableDistinctCount() const {
@@ -97,6 +97,8 @@ CardinalityValue DomainEstimate::GetReliableDistinctCount() const {
 }
 
 void DomainEstimate::Restrict(idx_t bound) {
+	// RestrictFilterDomains excludes classes containing combined domains.
+	D_ASSERT(!combined_distinct_count);
 	D_ASSERT(estimate);
 	if (!estimate) {
 		return;
@@ -110,7 +112,7 @@ void DomainEstimate::AddSource(const JoinColumnSource &source) {
 	if (!sources.insert(source.binding).second) {
 		return;
 	}
-	if (source.domain.source == DistinctCountSource::HLL || source.domain.source == DistinctCountSource::EXACT) {
+	if (source.domain.IsObserved()) {
 		reliable_source_cardinality = MinValue(reliable_source_cardinality, source.source_cardinality);
 		reliable_source_count++;
 	}
@@ -118,10 +120,10 @@ void DomainEstimate::AddSource(const JoinColumnSource &source) {
 
 void DomainEstimate::Update(ColumnBinding binding, const DistinctCount &distinct_count,
                             optional_ptr<const JoinColumnSources> column_sources) {
-	if (distinct_count.source == DistinctCountSource::DERIVED) {
-		derived_distinct_count = derived_distinct_count
-		                             ? MaxValue(*derived_distinct_count, distinct_count.distinct_count)
-		                             : distinct_count.distinct_count;
+	if (distinct_count.source == DistinctCountSource::COMBINED) {
+		combined_distinct_count = combined_distinct_count
+		                              ? MaxValue(*combined_distinct_count, distinct_count.distinct_count)
+		                              : distinct_count.distinct_count;
 		local_fallbacks.emplace(binding,
 		                        DistinctCount(distinct_count.distinct_count, DistinctCountSource::CARDINALITY));
 		return;
@@ -134,9 +136,8 @@ void DomainEstimate::Update(ColumnBinding binding, const DistinctCount &distinct
 	} else if (distinct_count.source == DistinctCountSource::CARDINALITY) {
 		local_fallbacks.emplace(binding, distinct_count);
 		return;
-	} else if (distinct_count.source == DistinctCountSource::HLL ||
-	           distinct_count.source == DistinctCountSource::EXACT) {
-		// A reliable derived domain has no known source population for the uplift guard.
+	} else if (distinct_count.IsObserved()) {
+		// Observed counts without scan origins have no population for the uplift guard.
 		reliable_source_cardinality = 0;
 	}
 	if (column_sources && distinct_count.source == DistinctCountSource::MIN_MAX) {
@@ -1023,8 +1024,8 @@ SemiAntiJoinCardinalityEstimate CardinalityEstimator::EstimateMembership(const L
 			has_residual = true;
 			continue;
 		}
-		// Row-count fallbacks bound domains but do not estimate membership coverage.
-		if (total->IsFallback()) {
+		// Domain bounds alone do not estimate membership coverage.
+		if (!total->CanEstimateCoverage()) {
 			has_residual = true;
 		}
 		domains.push_back({total->distinct_count, *supported, key.first, key.second});
@@ -1540,7 +1541,7 @@ void CardinalityEstimator::RestrictFilterDomains(const vector<RelationStats> &re
 			auto &column = relation_stats[binding.table_index.index].columns[binding.column_index.GetIndex()];
 			auto bound = column.semi_anti_join_domain_evidence.GetDomainBound();
 			// Unknown-NDV filters need their scan selectivities refined before shrinking the join domain.
-			if (!bound.IsValid() || column.total_domain.IsFallback()) {
+			if (!bound.IsValid() || !column.total_domain.CanEstimateCoverage()) {
 				all_filtered = false;
 				break;
 			}

@@ -35,7 +35,7 @@ optional<DistinctCount> RelationStatisticsHelper::SelectTotalDomain(const vector
 			}
 			break;
 		case DistinctCountSource::CARDINALITY:
-		case DistinctCountSource::DERIVED:
+		case DistinctCountSource::COMBINED:
 			if (!fallback || domain.distinct_count < fallback->distinct_count) {
 				fallback = domain;
 			}
@@ -428,7 +428,7 @@ RelationStatisticsHelper::EstimateTupleDomainRestriction(LogicalComparisonJoin &
 		auto &input_column = input.columns[input_index.GetIndex()];
 		auto &key_column = keys.columns[key_index.GetIndex()];
 		auto total = SelectTotalDomain({input_column.total_domain, key_column.total_domain});
-		if (!total || total->IsFallback() || total->distinct_count == 0) {
+		if (!total || !total->CanEstimateCoverage() || total->distinct_count == 0) {
 			return {};
 		}
 		auto supported = key_column.GetSupportedSemiAntiDomainSize();
