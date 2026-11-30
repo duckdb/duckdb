@@ -19,6 +19,8 @@
 namespace duckdb {
 struct AttachOptions;
 class ActiveCheckpointWrapper;
+class ParsedExpression;
+class QueryNode;
 class BlockManager;
 class Catalog;
 class CheckpointWriter;
@@ -40,7 +42,7 @@ public:
 	//! Write the commit's WAL flush marker. With sync_now the WAL is synced up to it before returning;
 	//! otherwise the marker is only pushed to the OS and the WAL offset to sync up to is returned (0 if
 	//! nothing was written, or it was synced here)
-	virtual idx_t FlushCommit(bool sync_now) = 0;
+	virtual idx_t FlushCommit(transaction_t commit_id, bool sync_now) = 0;
 
 	virtual void AddRowGroupData(DataTable &table, idx_t start_index, idx_t count,
 	                             unique_ptr<PersistentCollectionData> row_group_data) = 0;
@@ -64,7 +66,7 @@ public:
 	//! Initialize a database or load an existing database from the database file path. The block_alloc_size is
 	//! either set, or invalid. If invalid, then DuckDB defaults to the default_block_alloc_size (DBConfig),
 	//! or the file's block allocation size, if it is an existing database.
-	void Initialize(QueryContext context);
+	void Initialize(Context &context);
 
 	static bool TargetAtLeastVersion(StorageVersion version, idx_t target_version);
 	static bool TargetAtLeastVersion(StorageVersion version, StorageVersion target_version);
@@ -115,7 +117,7 @@ public:
 	virtual unique_ptr<StorageCommitState> GenStorageCommitState(WriteAheadLog &wal) = 0;
 	virtual bool IsCheckpointClean(MetaBlockPointer checkpoint_id) = 0;
 	//! The client context is only passed for explicit checkpoints
-	virtual void CreateCheckpoint(QueryContext context, CheckpointOptions options = CheckpointOptions(),
+	virtual void CreateCheckpoint(Context &context, CheckpointOptions options = CheckpointOptions(),
 	                              optional_ptr<ClientContext> client_context = nullptr) = 0;
 	virtual DatabaseSize GetDatabaseSize() = 0;
 	virtual vector<MetadataBlockInfo> GetMetadataInfo() = 0;
@@ -140,6 +142,24 @@ public:
 		D_ASSERT(HasStorageVersion());
 		return StorageVersionInfo::GetStorageVersionString(storage_version);
 	}
+	//! Why a column type cannot be stored at the storage version of this database, empty when it can
+	string GetUnsupportedTypeReason(const LogicalType &type) const;
+	//! Why something that needs the required storage version is not supported by this database, which is prior to it
+	string GetUnsupportedPriorToVersionReason(const string &what, StorageVersion required) const;
+	//! Throws when a column type cannot be stored at the storage version of this database
+	void CheckTypeIsSupported(const LogicalType &type) const;
+	//! Whether a type holds a DECIMAL stored as a BIGNUM blob, the argument types of aggregate states included
+	static bool ContainsWideDecimal(const LogicalType &type);
+	//! Why a type written to the catalog holds a DECIMAL wider than this storage version stores, empty when it does
+	//! not; the subject names what is stored (columns, index keys)
+	string GetUnsupportedDecimalWidthReason(const LogicalType &type, const string &subject = "columns") const;
+	//! Throws when a type written to the catalog holds a DECIMAL wider than this storage version stores
+	void CheckDecimalWidthIsSupported(const LogicalType &type) const;
+	//! Throws when a stored expression casts to a DECIMAL wider than this storage version stores: below v2.0.0 a CAST
+	//! serializes its target as a LogicalType, which the engines of that version read as a fixed-size decimal
+	void CheckExpressionDecimalsAreSupported(const ParsedExpression &expression) const;
+	//! The same check over every expression of a stored query (a view or a table macro)
+	void CheckQueryDecimalsAreSupported(QueryNode &node) const;
 	bool CompressionIsEnabled() const {
 		return storage_options.compress_in_memory == CompressInMemory::COMPRESS;
 	}
@@ -167,7 +187,7 @@ public:
 	}
 
 protected:
-	virtual void LoadDatabase(QueryContext context) = 0;
+	virtual void LoadDatabase(Context &context) = 0;
 
 protected:
 	//! The attached database managed by this storage manager.
@@ -226,7 +246,7 @@ public:
 	bool AutomaticCheckpoint(idx_t estimated_wal_bytes) override;
 	unique_ptr<StorageCommitState> GenStorageCommitState(WriteAheadLog &wal) override;
 	bool IsCheckpointClean(MetaBlockPointer checkpoint_id) override;
-	void CreateCheckpoint(QueryContext context, CheckpointOptions options,
+	void CreateCheckpoint(Context &context, CheckpointOptions options,
 	                      optional_ptr<ClientContext> client_context) override;
 	DatabaseSize GetDatabaseSize() override;
 	vector<MetadataBlockInfo> GetMetadataInfo() override;
@@ -235,9 +255,9 @@ public:
 	void Destroy() override;
 
 protected:
-	void LoadDatabase(QueryContext context) override;
+	void LoadDatabase(Context &context) override;
 
-	unique_ptr<CheckpointWriter> CreateCheckpointWriter(QueryContext context, CheckpointOptions options,
+	unique_ptr<CheckpointWriter> CreateCheckpointWriter(Context &context, CheckpointOptions options,
 	                                                    optional_ptr<ClientContext> checkpoint_context);
 
 private:

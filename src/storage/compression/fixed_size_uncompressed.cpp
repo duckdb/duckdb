@@ -71,9 +71,11 @@ void UncompressedCompressState::CreateEmptySegment() {
 		auto &state = compressed_segment->GetSegmentState()->Cast<UncompressedStringSegmentState>();
 		auto &storage_manager = checkpoint_data.GetStorageManager();
 		if (!storage_manager.InMemory()) {
-			auto &partial_block_manager = checkpoint_data.GetCheckpointState().GetPartialBlockManager();
+			auto &checkpoint_state = checkpoint_data.GetCheckpointState();
+			auto &partial_block_manager = checkpoint_state.GetPartialBlockManager();
 			state.block_manager = partial_block_manager.GetBlockManager();
-			state.overflow_writer = make_uniq<WriteOverflowStringsToDisk>(partial_block_manager);
+			state.overflow_writer =
+			    make_uniq<WriteOverflowStringsToDisk>(checkpoint_state.GetContext(), partial_block_manager);
 		}
 	}
 	current_segment = std::move(compressed_segment);
@@ -152,7 +154,7 @@ struct FixedSizeScanState : public SegmentScanState {
 	CompressionSegmentReader reader;
 };
 
-unique_ptr<SegmentScanState> FixedSizeInitScan(const QueryContext &context, ColumnSegment &segment) {
+unique_ptr<SegmentScanState> FixedSizeInitScan(Context &context, ColumnSegment &segment) {
 	auto &buffer_manager = BufferManager::GetBufferManager(segment.GetDatabase());
 	auto handle = buffer_manager.Pin(context, segment.GetBlockHandle());
 	return make_uniq<FixedSizeScanState>(std::move(handle), segment);
