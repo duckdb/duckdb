@@ -1,6 +1,7 @@
 #include "duckdb/main/capi_v2/capi_v2_internal.hpp"
 #include "duckdb/main/capi_v2/capi_v2_function_internal.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
+#include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
@@ -94,7 +95,33 @@ static auto CV2CastExec(Vector &input, Vector &output, idx_t count, CastParamete
 	if (!is_try_cast) {
 		err.ThrowAsException();
 	}
-	// The engine discards the message and keeps whatever the function left in the output vector.
+	if (count > 1) {
+		// The rows the function wrote before the error cannot be told apart from the ones it did not write: convert
+		// the batch again one row at a time, so that each row is either converted or NULL.
+		Vector rows(output.GetType(), count);
+		for (idx_t row = 0; row < count; row++) {
+			SelectionVector sel(row, 1);
+			DataChunk row_chunk;
+			row_chunk.InitializeEmpty(vector<LogicalType> {input.GetType()});
+			row_chunk.data[0].Slice(input, sel, 1);
+			row_chunk.SetCardinalityUnsafe(1);
+			Vector row_output(output.GetType(), 1);
+			CV2ErrorInfo row_err = {};
+			CV2ScalarInvoke(call.Function(), call.BindInfo().get(), state, context, row_chunk, row_output, row_err);
+			if (row_err.HasError()) {
+				FlatVector::SetNull(rows, row, true);
+				continue;
+			}
+			VectorOperations::Copy(row_output, rows, 1, 0, row);
+		}
+		output.Reference(rows);
+	} else {
+		// the only row failed
+		Vector rows(output.GetType(), count);
+		FlatVector::SetNull(rows, 0, true);
+		output.Reference(rows);
+	}
+	// The engine discards the message and keeps the rows of the output vector, the failed ones being NULL.
 	HandleCastError::AssignError(err.message, parameters);
 	return false;
 }

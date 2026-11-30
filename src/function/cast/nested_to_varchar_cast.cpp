@@ -144,9 +144,13 @@ void NestedToVarcharCast::WrapChildCast(BoundCastInfo &child_cast, const Logical
 		return;
 	}
 	auto stability = child_cast.GetStability();
+	auto fallible = child_cast.IsFallible();
 	child_cast = BoundCastInfo(QuotedChildCast, make_uniq<QuotedChildCastData>(std::move(child_cast), child_type),
 	                           InitQuotedChildLocalState);
 	child_cast.SetStability(stability);
+	if (fallible) {
+		child_cast.SetFallible();
+	}
 }
 
 } // namespace duckdb

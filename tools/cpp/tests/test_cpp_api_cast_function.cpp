@@ -605,6 +605,11 @@ TEST_CASE("Stable C++API: cast bind callback errors surface at bind time", "[cpp
 	REQUIRE(CollectCastStrings(conn.Execute("EXECUTE p")) == std::vector<std::string> {"5 degrees celsius"});
 }
 
+// A cast that fails before it writes any row.
+void ThrowingCast(ScalarFunction::ExecInput &) {
+	throw InvalidInputException("exec failed");
+}
+
 TEST_CASE("Stable C++API: a cast whose init callback fails reports an ordinary error", "[cpp_api]") {
 	auto db = Instance(":memory:");
 	auto conn = db.Connect();
@@ -643,4 +648,48 @@ TEST_CASE("Stable C++API: a refused cast registration keeps the user data", "[cp
 	conn.RegisterCast(pair.cast, pair.try_cast);
 	REQUIRE(CollectMaybeInts(conn.Execute("SELECT CAST('12 degrees celsius' AS TEMPERATURE_CELSIUS)::INTEGER")) ==
 	        std::vector<std::optional<int32_t>> {12});
+}
+
+TEST_CASE("Stable C++API: a cast containing a failing registered cast reports an ordinary error", "[cpp_api]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	auto &factory = conn.GetFactory();
+	const auto integer = factory.ParseType("INTEGER");
+	const auto varchar = factory.ParseType("VARCHAR");
+
+	auto pair = MakeCastPair(conn, "probe_cast", integer, varchar, ThrowingCast, ThrowingCast);
+	RegisterPair(conn, pair);
+	conn.Execute("CREATE TABLE input(value INTEGER)").Drain();
+	conn.Execute("INSERT INTO input VALUES (1), (2)").Drain();
+	// the LIST and STRUCT casts apply the registered cast to their children, so they can fail too
+	for (auto query : {"SELECT CAST([value] AS VARCHAR[]) FROM input",
+	                   "SELECT CAST({'a': value} AS STRUCT(a VARCHAR)) FROM input"}) {
+		REQUIRE_THROWS_AS(conn.Execute(query).Drain(), InvalidInputException);
+		REQUIRE(CollectMaybeInts(conn.Execute("SELECT count(*)::INTEGER FROM input")) ==
+		        std::vector<std::optional<int32_t>> {2});
+	}
+	// as the cast can fail, TRY turns its error into NULL
+	REQUIRE(
+	    CollectMaybeInts(conn.Execute("SELECT count(*)::INTEGER FROM input WHERE TRY(CAST([value] AS VARCHAR[])) IS "
+	                                  "NULL")) == std::vector<std::optional<int32_t>> {2});
+}
+
+TEST_CASE("Stable C++API: a try cast that fails before writing leaves no row unwritten", "[cpp_api]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	auto &factory = conn.GetFactory();
+	const auto integer = factory.ParseType("INTEGER");
+	const auto varchar = factory.ParseType("VARCHAR");
+
+	auto pair = MakeCastPair(conn, "probe_cast", integer, varchar, ThrowingCast, ThrowingCast);
+	RegisterPair(conn, pair);
+	conn.Execute("CREATE TABLE input(value INTEGER)").Drain();
+	conn.Execute("INSERT INTO input VALUES (1), (2)").Drain();
+	REQUIRE(CollectMaybeInts(
+	            conn.Execute("SELECT count(*)::INTEGER FROM input WHERE TRY_CAST(value AS VARCHAR) IS NULL")) ==
+	        std::vector<std::optional<int32_t>> {2});
+	REQUIRE(
+	    CollectMaybeInts(conn.Execute(
+	        "SELECT count(*)::INTEGER FROM input WHERE TRY_CAST([value] AS VARCHAR[]) IS NOT DISTINCT FROM [NULL]")) ==
+	    std::vector<std::optional<int32_t>> {2});
 }

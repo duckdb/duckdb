@@ -67,6 +67,7 @@ BoundCastInfo BindCastInput::GetCastFunction(const LogicalType &source, const Lo
 	input.query_location = query_location;
 	auto result = function_set.GetCastFunction(source, target, input);
 	stability = LeastStable(stability, result.GetStability());
+	fallible = fallible || result.IsFallible();
 	return result;
 }
 
@@ -124,6 +125,9 @@ BoundCastInfo CastFunctionSet::GetCastFunction(const LogicalType &source, const 
 		input.query_location = get_input.query_location;
 		auto result = bind_function.function(input, source, target);
 		result.SetStability(LeastStable(result.GetStability(), input.stability));
+		if (input.fallible) {
+			result.SetFallible();
+		}
 		return result;
 	};
 
