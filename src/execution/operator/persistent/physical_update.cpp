@@ -206,6 +206,9 @@ SinkResultType PhysicalUpdate::Sink(ExecutionContext &context, DataChunk &chunk,
 	// The update chunk now contains exactly those rows that we are deleting.
 	Vector del_row_ids(Vector::Ref(row_ids));
 	if (update_count != update_chunk.size()) {
+		// like an in-place update, check every match, also those that are not written
+		ConstraintState constraint_state(tableref, bound_constraints);
+		table.VerifyUpdateConstraints(constraint_state, context.client, update_chunk, columns);
 		update_chunk.Slice(sel, update_count);
 		del_row_ids.Slice(row_ids, sel, update_count);
 	}
