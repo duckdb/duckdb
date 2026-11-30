@@ -55,6 +55,20 @@ public:
 	idx_t Count() const {
 		return count;
 	}
+	//! Converts one row with `convert`, which writes it. An exception fails the row in the TRY_CAST function, which
+	//! must write every row of the batch, and aborts the batch otherwise.
+	template <class CONVERT>
+	void Convert(idx_t row, CONVERT &&convert) {
+		if (!is_try) {
+			convert();
+			return;
+		}
+		try {
+			convert();
+		} catch (std::exception &ex) {
+			Fail(row, ex.what());
+		}
+	}
 	void SetNull(idx_t row) {
 		writer.SetNull(row);
 	}
@@ -95,15 +109,17 @@ void ExecuteCast(cxx::ScalarFunction::ExecInput &input, FUN &&fun) {
 			rows.SetNull(row);
 			continue;
 		}
-		DST result;
-		error.clear();
-		if (fun(values.Get(row), result, error)) {
-			rows.Writer().Set(row, result);
-		} else if (!error.empty()) {
-			rows.Fail(row, error);
-		} else {
-			rows.SetNull(row);
-		}
+		rows.Convert(row, [&]() {
+			DST result;
+			error.clear();
+			if (fun(values.Get(row), result, error)) {
+				rows.Writer().Set(row, result);
+			} else if (!error.empty()) {
+				rows.Fail(row, error);
+			} else {
+				rows.SetNull(row);
+			}
+		});
 	}
 	rows.Finish();
 }

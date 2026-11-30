@@ -529,8 +529,10 @@ struct ICUStrftime : public ICUDateFunc {
 				rows.SetNull(row);
 				continue;
 			}
-			CastOperation<T>(calendar.get(), values.Get(row), text);
-			rows.Writer().Set(row, text);
+			rows.Convert(row, [&]() {
+				CastOperation<T>(calendar.get(), values.Get(row), text);
+				rows.Writer().Set(row, text);
+			});
 		}
 		rows.Finish();
 	}
