@@ -18,11 +18,28 @@
 
 namespace duckdb {
 
-enum class DistinctCountSource : uint8_t { CARDINALITY, MIN_MAX, HLL, EXACT };
+enum class DistinctCountSource : uint8_t {
+	CARDINALITY,
+	MIN_MAX,
+	HLL,
+	EXACT,
+	//! Combined domains estimate equality denominators without establishing value coverage.
+	COMBINED
+};
 
 struct DistinctCount {
 public:
 	DistinctCount(CardinalityValue distinct_count, DistinctCountSource source);
+
+public:
+	//! Counts obtained from observations or exact expressions, excluding range estimates.
+	bool IsObserved() const {
+		return source == DistinctCountSource::HLL || source == DistinctCountSource::EXACT;
+	}
+
+	bool CanEstimateCoverage() const {
+		return IsObserved() || source == DistinctCountSource::MIN_MAX;
+	}
 
 public:
 	CardinalityValue distinct_count;
@@ -87,9 +104,8 @@ public:
 	//! Cumulative estimated fraction of rows retained from the most recent statistics source.
 	//! Aggregation and DISTINCT establish a new source.
 	CardinalityValue row_retention = 1;
-	//! Indexes of the columns that together identify a row of a join-order relation, e.g. the groups of an
-	//! aggregate. Empty when no such key is known.
-	vector<idx_t> unique_key;
+	//! Alternative unique keys from Distinctness, expressed as column indexes in this relation.
+	vector<vector<idx_t>> unique_keys;
 	bool stats_initialized = false;
 	Identifier table_name;
 };
