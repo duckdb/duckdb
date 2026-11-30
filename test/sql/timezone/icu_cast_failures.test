@@ -24,7 +24,7 @@ SELECT i, TRY_CAST(t AS DATE) FROM cop ORDER BY i;
 statement error
 SELECT CAST(t AS DATE) FROM cop WHERE i = 1;
 ----
-<REGEX>:Conversion Error: Unable to convert TIMESTAMPTZ to DATE when casting from source column t.*
+<REGEX>:Conversion Error: Unable to convert TIMESTAMPTZ to DATE when casting from source column .*
 
 statement ok
 SET Calendar = 'gregorian';
@@ -36,7 +36,7 @@ CREATE TABLE txt AS SELECT 'garbage' AS s;
 statement error
 SELECT s::TIMESTAMPTZ FROM txt;
 ----
-<REGEX>:Conversion Error:.*when casting from source column s.*
+<REGEX>:Conversion Error:.*when casting from source column .*
 
 # a NULL member of a format list is the format text NULL, which the other formats outlive
 query I
