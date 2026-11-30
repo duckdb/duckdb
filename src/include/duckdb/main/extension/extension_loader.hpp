@@ -22,6 +22,7 @@ struct CreateCoordinateSystemInfo;
 class TableFunctionCatalogEntry;
 
 class DatabaseInstance;
+class LogSink;
 struct CreateMacroInfo;
 struct CreateAggregateFunctionInfo;
 struct CreateScalarFunctionInfo;
@@ -43,9 +44,17 @@ class ExtensionLoader {
 public:
 	explicit ExtensionLoader(const ExtensionActiveLoad &load_info);
 	ExtensionLoader(DatabaseInstance &db, const string &extension_name);
+	//! The loader is the scope of one extension load; registries borrow it, nothing copies it
+	ExtensionLoader(const ExtensionLoader &) = delete;
+	ExtensionLoader &operator=(const ExtensionLoader &) = delete;
 
 	//! Returns the DatabaseInstance associated with this extension loader
 	DUCKDB_API DatabaseInstance &GetDatabaseInstance() const;
+
+	//! The name of the extension this loader is loading (GetRegisteredExtensionName returns the alias, if any)
+	DUCKDB_API const Identifier &GetExtensionName() const {
+		return loader_info.extension_name;
+	}
 
 public:
 	//! Set the description of the extension
@@ -124,6 +133,10 @@ public:
 
 	//! Registers a new secret type
 	DUCKDB_API void RegisterSecretType(SecretType secret_type);
+
+	//! Registers a log sink (SET logging_sink = name), attributed to this extension.
+	//! Returns false when a sink with that name is already registered.
+	DUCKDB_API bool RegisterLogSink(const string &name, shared_ptr<LogSink> &sink);
 
 	//! Registers a cast between two types
 	DUCKDB_API void RegisterCastFunction(const LogicalType &source, const LogicalType &target,

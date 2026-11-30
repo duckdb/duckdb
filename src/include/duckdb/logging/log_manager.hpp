@@ -15,6 +15,13 @@
 
 namespace duckdb {
 class LogType;
+class ExtensionLoader;
+
+struct RegisteredLogSink {
+	string name;
+	//! Extension that registered the sink through its loader, else empty
+	string registered_by;
+};
 
 // Holds global logging state
 // - Handles configuration changes
@@ -42,7 +49,12 @@ public:
 
 	RegisteredLoggingContext RegisterLoggingContext(const LoggingContext &context);
 
-	DUCKDB_API bool RegisterLogSink(const string &name, shared_ptr<LogSink> &sink);
+	//! Registers a log sink (SET logging_sink = name). The loader of the registering extension, when it goes through
+	//! ExtensionLoader::RegisterLogSink, attributes the sink to that extension.
+	DUCKDB_API bool RegisterLogSink(const string &name, shared_ptr<LogSink> &sink,
+	                                optional_ptr<ExtensionLoader> loader = nullptr);
+	//! Every log sink SET logging_sink accepts (the built-in ones and the registered ones), sorted by name
+	DUCKDB_API vector<RegisteredLogSink> GetLogSinks();
 
 	//! The global logger can be used when
 	DUCKDB_API Logger &GlobalLogger();
@@ -114,6 +126,8 @@ protected:
 	// Any additional LogSinks registered (by extensions for example)
 	case_insensitive_map_t<shared_ptr<LogSink>> registered_log_sinks DUCKDB_GUARDED_BY(lock);
 	case_insensitive_map_t<unique_ptr<LogType>> registered_log_types DUCKDB_GUARDED_BY(lock);
+	//! Extension that registered each log sink while loading, else empty
+	case_insensitive_map_t<string> log_sink_registered_by DUCKDB_GUARDED_BY(lock);
 };
 
 } // namespace duckdb
