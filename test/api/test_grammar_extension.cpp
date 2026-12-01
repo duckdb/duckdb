@@ -1260,7 +1260,8 @@ TEST_CASE("Recovery rules name themselves and stay silent on statements that onl
 	// # as an operator, as part of a name in typographic quotes, a doubled closing parenthesis
 	vector<string> not_covered {"SELECT a #> 'x' FROM t WHERE",
 	                            "SELECT a #>> '{b,c}' AS x, FROM",
-	                            "SELECT a FROM t WHERE b = \xE2\x80\x98Brand#12\xE2\x80\x99",
+	                            "SELECT a FROM t WHERE b = \xE2\x80\x98"
+	                            "Brand#12\xE2\x80\x99",
 	                            "SELECT a FROM t WHERE a IN (1, 2))",
 	                            "COMMENT ON TABLE t IS 1337",
 	                            "JOIN TRANSACTION",
