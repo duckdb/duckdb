@@ -75,11 +75,9 @@ LogicalType ExpressionBinder::ResolveCoalesceType(OperatorExpression &op, vector
 	// cast all children to the same type
 	bool warned_about_scale_reduction = false;
 	for (auto &child : children) {
-		if (!is_in_operator) {
-			if (!warned_about_scale_reduction) {
-				warned_about_scale_reduction = WarnCoalesceDecimalScaleReduction(
-				    context, ExpressionBinder::GetExpressionReturnType(*child), max_type);
-			}
+		if (!is_in_operator && !warned_about_scale_reduction) {
+			warned_about_scale_reduction =
+			    WarnCoalesceDecimalScaleReduction(context, ExpressionBinder::GetExpressionReturnType(*child), max_type);
 		}
 		child = BoundCastExpression::AddCastToType(context, std::move(child), max_type);
 		if (is_in_operator) {
