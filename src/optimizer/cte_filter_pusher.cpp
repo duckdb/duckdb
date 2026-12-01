@@ -10,6 +10,7 @@
 #include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
+#include "duckdb/planner/subquery/has_volatile_expressions.hpp"
 
 namespace duckdb {
 
@@ -116,6 +117,11 @@ void CTEFilterPusher::PushFilterIntoCTE(MaterializedCTEInfo &info) {
 	if (info.filters.empty()) {
 		return;
 	}
+	// Consumer restrictions must not change which rows reach volatile expressions in the producer.
+	if (HasVolatileExpressionsIgnoringError(*info.materialized_cte.children[0])) {
+		return;
+	}
+
 	// Create an OR expression with all the filters on all references of the CTE
 	unique_ptr<Expression> outer_expr;
 	for (auto &filter : info.filters) {

@@ -11,6 +11,12 @@
       ]
     },
     {
+      "reason": "Checks scan filter placement after repeated optimizer pushdown.",
+      "paths": [
+        "test/optimizer/filter_pushdown/existing_scan_filters.test"
+      ]
+    },
+    {
       "reason": "Checks MARK conversion plan shapes and its optimizer gate.",
       "paths": [
         "test/optimizer/mark_join_simplifier.test",
@@ -51,7 +57,8 @@
       "reason": "Counts the evaluations of volatile filters that only the optimizer pushes down or keeps above.",
       "paths": [
         "test/optimizer/join_to_semi_join_volatile.test",
-        "test/optimizer/pushdown/volatile_filter_aggregate_distinct.test"
+        "test/optimizer/pushdown/volatile_filter_aggregate_distinct.test",
+        "test/optimizer/pushdown/guaranteed_join_filters_volatile.test"
       ]
     },
     {

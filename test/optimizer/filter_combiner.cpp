@@ -35,8 +35,9 @@ TEST_CASE("Filter deduplication preserves scan pushdown accounting", "[optimizer
 		REQUIRE(combiner.AddFilter(filter.expressions[0]->Copy()) == FilterResult::SUCCESS);
 		REQUIRE(combiner.AddFilter(filter.expressions[1]->Copy()) == FilterResult::SUCCESS);
 
+		TableFilterSet table_filters;
 		vector<FilterPushdownResult> pushdown_results;
-		auto table_filters = combiner.GenerateTableScanFilters(get.GetColumnIds(), pushdown_results);
+		combiner.GenerateTableScanFilters(table_filters, get.GetColumnIds(), pushdown_results);
 		REQUIRE(table_filters.HasFilters());
 		vector<unique_ptr<Expression>> remaining;
 		combiner.GenerateFilters([&](unique_ptr<Expression> expr) { remaining.push_back(std::move(expr)); });

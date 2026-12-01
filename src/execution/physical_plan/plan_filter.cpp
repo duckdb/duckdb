@@ -13,7 +13,7 @@ namespace duckdb {
 
 PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalFilter &op) {
 	D_ASSERT(op.children.size() == 1);
-	reference<PhysicalOperator> plan = CreatePlan(*op.children[0]);
+	reference<PhysicalOperator> plan = CreatePlanRecursive(*op.children[0]);
 	for (idx_t i = 0; i < op.expressions.size(); i++) {
 		if (ExpressionFilter::IsOptionalExpression(*op.expressions[i])) {
 			op.expressions.erase_at(i--);
