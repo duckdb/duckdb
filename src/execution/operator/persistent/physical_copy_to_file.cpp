@@ -5,6 +5,7 @@
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/path.hpp"
 #include "duckdb/common/optional.hpp"
+#include "duckdb/common/set.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/sorting/sort_strategy.hpp"
 #include "duckdb/common/types/row/integer_partitioned_tuple_data.hpp"
@@ -1055,6 +1056,11 @@ struct DelayedPartitionState {
 		return in_flight > 0;
 	}
 
+	//! Holds data that no flush has taken yet
+	bool Drainable() const {
+		return HasBufferedData() && !InFlight();
+	}
+
 	void Buffer(PartitionedCopyCollection data) {
 		if (!HasBufferedData()) {
 			buffer = std::move(data);
@@ -1065,7 +1071,7 @@ struct DelayedPartitionState {
 	}
 
 	bool Ready(idx_t flush_threshold, bool force) const {
-		return HasBufferedData() && !InFlight() && (force || buffer.Count() >= flush_threshold);
+		return Drainable() && (force || buffer.Count() >= flush_threshold);
 	}
 
 	DelayedPartitionFlush Take(const vector<Value> &values) {
@@ -1115,11 +1121,13 @@ public:
 		{
 			annotated_lock_guard<annotated_mutex> guard(lock);
 			auto &state = partitions[values];
+			const bool was_drainable = state.Drainable();
 			state.Buffer(std::move(data));
 			if (state.Ready(flush_threshold, force)) {
 				result = state.Take(values);
 				has_result = true;
 			}
+			UpdateDrainable(values, state, was_drainable);
 			EraseIfInactive(values, state);
 		}
 
@@ -1130,25 +1138,15 @@ public:
 	}
 
 	optional<DelayedPartitionFlush> TakeNext() DUCKDB_EXCLUDES(lock) {
-		DelayedPartitionFlush result;
-		{
-			annotated_lock_guard<annotated_mutex> guard(lock);
-			auto next = partitions.end();
-			for (auto entry = partitions.begin(); entry != partitions.end(); entry++) {
-				auto &state = entry->second;
-				if (!state.HasBufferedData() || state.InFlight()) {
-					continue;
-				}
-				if (next == partitions.end() || VectorOfValuesLess()(entry->first, next->first)) {
-					next = entry;
-				}
-			}
-			if (next != partitions.end()) {
-				result = next->second.Take(next->first);
-				return std::move(result);
-			}
+		annotated_lock_guard<annotated_mutex> guard(lock);
+		if (drainable.empty()) {
+			return nullopt;
 		}
-		return nullopt;
+		// The smallest key, so partitions are drained in a fixed order
+		auto next = partitions.find(*drainable.begin());
+		D_ASSERT(next != partitions.end());
+		drainable.erase(drainable.begin());
+		return next->second.Take(next->first);
 	}
 
 	optional<DelayedPartitionFlush> Complete(const vector<Value> &values, const idx_t flush_threshold,
@@ -1161,13 +1159,16 @@ public:
 		if (entry == partitions.end()) {
 			return nullopt;
 		}
+		const bool was_drainable = entry->second.Drainable();
 		entry->second.Complete();
 		if (take_ready && entry->second.Ready(flush_threshold, false)) {
 			// Data for the same partition reached the threshold while an earlier flush was in-flight.
 			// Hand it back to the caller immediately so the partition does not wait for a global drain.
 			result = entry->second.Take(values);
 			has_result = true;
-		} else if (!entry->second.Active()) {
+		}
+		UpdateDrainable(values, entry->second, was_drainable);
+		if (!entry->second.Active()) {
 			partitions.erase(entry);
 		}
 		if (!has_result) {
@@ -1177,6 +1178,21 @@ public:
 	}
 
 private:
+	//! Keeps 'drainable' in step with the state of a partition. Comparing keys costs, so a partition whose
+	//! drainability did not change is left alone.
+	void UpdateDrainable(const vector<Value> &values, const DelayedPartitionState &state, bool was_drainable)
+	    DUCKDB_REQUIRES(lock) {
+		const bool is_drainable = state.Drainable();
+		if (is_drainable == was_drainable) {
+			return;
+		}
+		if (is_drainable) {
+			drainable.insert(values);
+		} else {
+			drainable.erase(values);
+		}
+	}
+
 	void EraseIfInactive(const vector<Value> &values, const DelayedPartitionState &state) DUCKDB_REQUIRES(lock) {
 		if (!state.Active()) {
 			partitions.erase(values);
@@ -1185,6 +1201,8 @@ private:
 
 	mutable annotated_mutex lock;
 	vector_of_value_map_t<DelayedPartitionState> partitions DUCKDB_GUARDED_BY(lock);
+	//! The partitions with buffered data that is not in flight, so TakeNext does not scan all partitions
+	set<vector<Value>, VectorOfValuesLess> drainable DUCKDB_GUARDED_BY(lock);
 };
 
 //===--------------------------------------------------------------------===//
