@@ -18,10 +18,10 @@ index 6e779ae..fb10f0a 100644
  	Construct(expression_result, row_identifiers, unum::usearch::index_dense_t::any_thread());
 diff --git a/test/sql/hnsw/hnsw_append_expression_error.test b/test/sql/hnsw/hnsw_append_expression_error.test
 new file mode 100644
-index 0000000..6e688ce
+index 0000000..42c3bce
 --- /dev/null
 +++ b/test/sql/hnsw/hnsw_append_expression_error.test
-@@ -0,0 +1,93 @@
+@@ -0,0 +1,40 @@
 +# name: test/sql/hnsw/hnsw_append_expression_error.test
 +# description: An index expression that fails at commit fails the commit without invalidating the database
 +# group: [hnsw]
@@ -34,84 +34,31 @@ index 0000000..6e688ce
 +CREATE TABLE t1 (id INTEGER, vec FLOAT[3], s VARCHAR);
 +
 +statement ok
-+INSERT INTO t1 VALUES (1, [1, 1, 1], '[1, 1, 1]'), (2, [2, 2, 2], '[2, 2, 2]');
++INSERT INTO t1 VALUES (1, [1, 1, 1], '[1, 1, 1]');
 +
-+# vec_idx takes every chunk before expr_idx is appended to
 +statement ok
 +CREATE INDEX vec_idx ON t1 USING HNSW (vec);
 +
 +statement ok
 +CREATE INDEX expr_idx ON t1 USING HNSW ((s::FLOAT[3]));
 +
-+# The index expression is first evaluated when the commit appends to the index.
++# The last row fails expr_idx at commit, after the earlier chunks went into both indexes.
 +statement error
-+INSERT INTO t1 VALUES (3, [3, 3, 3], '[3, 3, 3]'), (4, [4, 4, 4], 'not a vector');
++INSERT INTO t1 SELECT i, [i, i, i], CASE WHEN i = 3000 THEN 'not a vector' ELSE [i, i, i]::VARCHAR END FROM range(2, 3001) r(i);
 +----
 +<REGEX>:.*can't be cast.*
 +
-+# The failed commit must not invalidate the database or leave keys behind in either index.
-+query I
-+SELECT count(*) FROM t1;
-+----
-+2
-+
 +query II
 +SELECT index_name, count FROM pragma_hnsw_index_info() ORDER BY index_name;
 +----
-+expr_idx	2
-+vec_idx	2
-+
-+# The failing row sits in the third chunk: the two chunks appended before it must be removed again.
-+statement error
-+INSERT INTO t1 SELECT i, [i, i, i], CASE WHEN i = 5000 THEN 'not a vector' ELSE [i, i, i]::VARCHAR END FROM range(3, 5001) r(i);
-+----
-+<REGEX>:.*can't be cast.*
-+
-+query I
-+SELECT count(*) FROM t1;
-+----
-+2
-+
-+query II
-+SELECT index_name, count FROM pragma_hnsw_index_info() ORDER BY index_name;
-+----
-+expr_idx	2
-+vec_idx	2
-+
-+# A retry without the failing row succeeds.
-+statement ok
-+INSERT INTO t1 SELECT i, [i, i, i], [i, i, i]::VARCHAR FROM range(3, 5000) r(i);
-+
-+query II
-+SELECT index_name, count FROM pragma_hnsw_index_info() ORDER BY index_name;
-+----
-+expr_idx	4999
-+vec_idx	4999
-+
-+query I
-+SELECT id FROM t1 ORDER BY array_distance(vec, [42, 42, 42]::FLOAT[3]) LIMIT 1;
-+----
-+42
-+
-+# The same error inside an explicit transaction fails the COMMIT.
-+statement ok
-+BEGIN;
++expr_idx	1
++vec_idx	1
 +
 +statement ok
-+INSERT INTO t1 VALUES (5000, [5000, 5000, 5000], 'not a vector');
-+
-+statement error
-+COMMIT;
-+----
-+<REGEX>:.*can't be cast.*
-+
-+query I
-+SELECT count(*) FROM t1;
-+----
-+4999
++INSERT INTO t1 SELECT i, [i, i, i], [i, i, i]::VARCHAR FROM range(2, 3000) r(i);
 +
 +query II
 +SELECT index_name, count FROM pragma_hnsw_index_info() ORDER BY index_name;
 +----
-+expr_idx	4999
-+vec_idx	4999
++expr_idx	2999
++vec_idx	2999

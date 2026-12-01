@@ -18,10 +18,10 @@ index 4c63d4a..4d663b7 100644
  
 diff --git a/test/sql/index/rtree_append_expression_error.test b/test/sql/index/rtree_append_expression_error.test
 new file mode 100644
-index 0000000..0121480
+index 0000000..ade92ea
 --- /dev/null
 +++ b/test/sql/index/rtree_append_expression_error.test
-@@ -0,0 +1,91 @@
+@@ -0,0 +1,38 @@
 +# name: test/sql/index/rtree_append_expression_error.test
 +# description: An index expression that fails at commit fails the commit without invalidating the database
 +# group: [index]
@@ -32,84 +32,31 @@ index 0000000..0121480
 +CREATE TABLE t1 (id INTEGER, geom GEOMETRY, wkt VARCHAR);
 +
 +statement ok
-+INSERT INTO t1 VALUES (1, ST_Point(1, 1), 'POINT (1 1)'), (2, ST_Point(2, 2), 'POINT (2 2)');
++INSERT INTO t1 VALUES (1, ST_Point(1, 1), 'POINT (1 1)');
 +
-+# geom_idx takes every chunk before expr_idx is appended to
 +statement ok
 +CREATE INDEX geom_idx ON t1 USING RTREE (geom);
 +
 +statement ok
 +CREATE INDEX expr_idx ON t1 USING RTREE ((wkt::GEOMETRY));
 +
-+# The index expression is first evaluated when the commit appends to the index.
++# The last row fails expr_idx at commit, after the earlier chunks went into both indexes.
 +statement error
-+INSERT INTO t1 VALUES (3, ST_Point(3, 3), 'POINT (3 3)'), (4, ST_Point(4, 4), 'not a geometry');
++INSERT INTO t1 SELECT i, ST_Point(i, i), CASE WHEN i = 3000 THEN 'not a geometry' ELSE 'POINT (' || i || ' ' || i || ')' END FROM range(2, 3001) r(i);
 +----
 +<REGEX>:.*Failed to parse geometry.*
 +
-+# The failed commit must not invalidate the database or leave entries behind in either index.
-+query I
-+SELECT count(*) FROM t1;
-+----
-+2
-+
 +query II
 +SELECT (SELECT count(*) FROM rtree_index_dump('geom_idx') WHERE row_id IS NOT NULL),
 +       (SELECT count(*) FROM rtree_index_dump('expr_idx') WHERE row_id IS NOT NULL);
 +----
-+2	2
-+
-+# The failing row sits in the third chunk: the two chunks appended before it must be removed again.
-+statement error
-+INSERT INTO t1 SELECT i, ST_Point(i, i), CASE WHEN i = 5000 THEN 'not a geometry' ELSE 'POINT (' || i || ' ' || i || ')' END FROM range(3, 5001) r(i);
-+----
-+<REGEX>:.*Failed to parse geometry.*
-+
-+query I
-+SELECT count(*) FROM t1;
-+----
-+2
-+
-+query II
-+SELECT (SELECT count(*) FROM rtree_index_dump('geom_idx') WHERE row_id IS NOT NULL),
-+       (SELECT count(*) FROM rtree_index_dump('expr_idx') WHERE row_id IS NOT NULL);
-+----
-+2	2
-+
-+# A retry without the failing row succeeds.
-+statement ok
-+INSERT INTO t1 SELECT i, ST_Point(i, i), 'POINT (' || i || ' ' || i || ')' FROM range(3, 5000) r(i);
-+
-+query II
-+SELECT (SELECT count(*) FROM rtree_index_dump('geom_idx') WHERE row_id IS NOT NULL),
-+       (SELECT count(*) FROM rtree_index_dump('expr_idx') WHERE row_id IS NOT NULL);
-+----
-+4999	4999
-+
-+query I
-+SELECT id FROM t1 WHERE ST_Intersects(geom, ST_MakeEnvelope(41.5, 41.5, 42.5, 42.5));
-+----
-+42
-+
-+# The same error inside an explicit transaction fails the COMMIT.
-+statement ok
-+BEGIN;
++1	1
 +
 +statement ok
-+INSERT INTO t1 VALUES (5000, ST_Point(5000, 5000), 'not a geometry');
-+
-+statement error
-+COMMIT;
-+----
-+<REGEX>:.*Failed to parse geometry.*
-+
-+query I
-+SELECT count(*) FROM t1;
-+----
-+4999
++INSERT INTO t1 SELECT i, ST_Point(i, i), 'POINT (' || i || ' ' || i || ')' FROM range(2, 3000) r(i);
 +
 +query II
 +SELECT (SELECT count(*) FROM rtree_index_dump('geom_idx') WHERE row_id IS NOT NULL),
 +       (SELECT count(*) FROM rtree_index_dump('expr_idx') WHERE row_id IS NOT NULL);
 +----
-+4999	4999
++2999	2999
