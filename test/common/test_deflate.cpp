@@ -225,6 +225,57 @@ TEST_CASE("Inflate zlib-produced streams", "[gzip]") {
 	}
 }
 
+TEST_CASE("Non-streaming inflate across several calls", "[gzip]") {
+	// stored "a", then a fixed block with a match that refers back to the output of the first call
+	const uint8_t compressed[] = {0x00, 0x01, 0x00, 0xfe, 0xff, 0x61, 0x03, 0x02, 0x00};
+	uint8_t output[4];
+	DeflateDecompressor decoder(false);
+	const uint8_t *in = compressed;
+	uint8_t *out = output;
+	REQUIRE(decoder.Inflate(in, compressed + 6, out, output + 4) == InflateStatus::NEED_INPUT);
+	REQUIRE(decoder.Inflate(in, compressed + sizeof(compressed), out, output + 4) == InflateStatus::STREAM_END);
+	REQUIRE(out == output + 4);
+	REQUIRE(std::string(reinterpret_cast<const char *>(output), 4) == "aaaa");
+
+	// output that does not continue the previous call is rejected
+	decoder.Reset();
+	in = compressed;
+	out = output;
+	REQUIRE(decoder.Inflate(in, compressed + 6, out, output + 4) == InflateStatus::NEED_INPUT);
+	uint8_t other[4];
+	out = other;
+	REQUIRE(decoder.Inflate(in, compressed + sizeof(compressed), out, other + 4) == InflateStatus::DATA_ERROR);
+	REQUIRE(std::string(decoder.ErrorMessage()).find("continue") != std::string::npos);
+
+	// every zlib vector, split into small input and output pieces of one contiguous buffer
+	for (auto &vector : TEST_VECTORS) {
+		CAPTURE(vector.name);
+		auto data = FromHex(vector.hex);
+		auto reference = VectorReference(vector.name);
+		for (idx_t in_chunk : {1, 3}) {
+			for (idx_t out_chunk : {1, 5, 1000}) {
+				DeflateDecompressor decompressor(false);
+				Bytes result(reference.size());
+				const uint8_t *src = data.data();
+				uint8_t *dst = result.data();
+				auto status = InflateStatus::NEED_INPUT;
+				while (status == InflateStatus::NEED_INPUT || status == InflateStatus::NEED_OUTPUT) {
+					auto src_end = src + std::min<idx_t>(in_chunk, static_cast<idx_t>(data.data() + data.size() - src));
+					auto dst_end =
+					    dst + std::min<idx_t>(out_chunk, static_cast<idx_t>(result.data() + result.size() - dst));
+					status = decompressor.Inflate(src, src_end, dst, dst_end);
+					if (status == InflateStatus::NEED_INPUT && src == data.data() + data.size()) {
+						break;
+					}
+				}
+				REQUIRE(status == InflateStatus::STREAM_END);
+				REQUIRE(dst == result.data() + result.size());
+				REQUIRE(result == reference);
+			}
+		}
+	}
+}
+
 TEST_CASE("Inflate reports output exhaustion and truncation", "[gzip]") {
 	auto compressed = FromHex(TEST_VECTORS[3].hex);
 	auto reference = VectorReference("dynamic");

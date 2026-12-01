@@ -202,6 +202,8 @@ void DeflateDecompressor::Reset() {
 	match_dist = 0;
 	error = nullptr;
 	window_size = 0;
+	stream_origin = nullptr;
+	stream_next = nullptr;
 }
 
 InflateStatus DeflateDecompressor::Fail(const char *message) {
@@ -232,9 +234,6 @@ bool DeflateDecompressor::BuildDynamicTables() {
 }
 
 void DeflateDecompressor::SaveWindow(const uint8_t *out_base, const uint8_t *out_end) {
-	if (!streaming) {
-		return;
-	}
 	if (!window) {
 		window = make_unsafe_uniq_array_uninitialized<uint8_t>(WINDOW_SIZE);
 	}
@@ -256,10 +255,21 @@ void DeflateDecompressor::SaveWindow(const uint8_t *out_base, const uint8_t *out
 
 InflateStatus DeflateDecompressor::Inflate(const uint8_t *&in_ref, const uint8_t *in_end, uint8_t *&out_ref,
                                            uint8_t *out_end) {
+	if (state == State::FAILED) {
+		return InflateStatus::DATA_ERROR;
+	}
+	if (!streaming) {
+		if (!stream_origin) {
+			stream_origin = out_ref;
+		} else if (out_ref != stream_next) {
+			return Fail("non-streaming output must continue where the previous call stopped");
+		}
+	}
 	const uint8_t *in = in_ref;
 	const uint8_t *const in_base = in;
 	uint8_t *out = out_ref;
-	uint8_t *const out_base = out;
+	// matches may reference all earlier output of the stream in non-streaming mode
+	uint8_t *const out_base = streaming ? out : stream_origin;
 	uint64_t bb = bitbuf;
 	uint32_t bc = bitcount;
 	InflateStatus result = InflateStatus::NEED_INPUT;
@@ -296,10 +306,6 @@ InflateStatus DeflateDecompressor::Inflate(const uint8_t *&in_ref, const uint8_t
 		fail_message = (message);                                                                                      \
 		goto failed;                                                                                                   \
 	} while (0)
-
-	if (state == State::FAILED) {
-		return InflateStatus::DATA_ERROR;
-	}
 
 	for (;;) {
 		switch (state) {
@@ -702,7 +708,11 @@ done:
 	}
 	bitbuf = bb;
 	bitcount = bc;
-	SaveWindow(out_base, out);
+	if (streaming) {
+		SaveWindow(out_ref, out);
+	} else {
+		stream_next = out;
+	}
 	in_ref = in;
 	out_ref = out;
 	return result;

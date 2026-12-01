@@ -35,7 +35,8 @@ class DeflateDecompressor {
 public:
 	//! If streaming is true the decoder keeps the last 32KB of output as history, so that a stream can be
 	//! decoded through output buffers that do not retain earlier output. Otherwise all output of a stream must
-	//! be written to one contiguous buffer (e.g. one-shot decompression).
+	//! be written to one contiguous buffer: each Inflate call has to continue at the output pointer the previous
+	//! call returned, as earlier output is referenced in place.
 	DUCKDB_API explicit DeflateDecompressor(bool streaming = false);
 	DUCKDB_API ~DeflateDecompressor();
 
@@ -97,6 +98,9 @@ private:
 
 	idx_t window_size = 0;
 	unsafe_unique_array<uint8_t> window;
+	//! Non-streaming mode: start of the stream's output, and where the next call has to continue writing
+	uint8_t *stream_origin = nullptr;
+	uint8_t *stream_next = nullptr;
 
 	uint8_t lens[288 + 32 + 16];
 	uint32_t dynamic_litlen_table[LITLEN_TABLE_CAPACITY];
