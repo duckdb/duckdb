@@ -1,5 +1,6 @@
 #include "catch.hpp"
 #include "duckdb/common/gzip/deflate.hpp"
+#include "duckdb/common/gzip/deflate_internal.hpp"
 #include "duckdb/common/gzip/gzip_stream.hpp"
 
 #include <algorithm>
@@ -408,5 +409,68 @@ TEST_CASE("GZipStream compression and decompression", "[gzip]") {
 			REQUIRE_THROWS(stream.Decompress(reinterpret_cast<const char *>(compressed.data()), compressed.size() - cut,
 			                                 reinterpret_cast<char *>(result.data()), result.size()));
 		}
+	}
+}
+
+namespace {
+
+//! Checks that the code lengths describe a complete prefix code that respects the limit
+void VerifyCodeLengths(const std::vector<uint32_t> &freq, const std::vector<uint8_t> &lens, uint32_t max_bits) {
+	uint64_t kraft = 0;
+	idx_t used = 0;
+	for (idx_t i = 0; i < freq.size(); i++) {
+		REQUIRE(lens[i] <= max_bits);
+		if (freq[i] > 0) {
+			REQUIRE(lens[i] > 0);
+		}
+		if (lens[i] > 0) {
+			kraft += uint64_t(1) << (max_bits - lens[i]);
+			used++;
+		}
+	}
+	REQUIRE(used >= 2);
+	REQUIRE(kraft == (uint64_t(1) << max_bits));
+}
+
+} // namespace
+
+TEST_CASE("Huffman code lengths are complete and length limited", "[gzip]") {
+	// a distribution that needs nodes below the maximum depth to be moved up (found in Parquet data)
+	std::vector<uint32_t> freq = {1, 2, 0, 0, 0, 0, 7, 35, 88, 61, 16, 1, 1, 2, 0, 0, 12, 0, 1};
+	std::vector<uint8_t> lens(freq.size());
+	deflate_internal::BuildCodeLengths(freq.data(), freq.size(), 7, lens.data());
+	VerifyCodeLengths(freq, lens, 7);
+
+	// degenerate distributions still produce a complete code
+	for (idx_t used : {0, 1, 2}) {
+		std::vector<uint32_t> few(30, 0);
+		for (idx_t i = 0; i < used; i++) {
+			few[3 + i * 5] = 10;
+		}
+		std::vector<uint8_t> few_lens(few.size());
+		deflate_internal::BuildCodeLengths(few.data(), few.size(), 15, few_lens.data());
+		VerifyCodeLengths(few, few_lens, 15);
+	}
+
+	// random distributions with geometric weights
+	TestRandom r(5);
+	for (idx_t trial = 0; trial < 3000; trial++) {
+		uint32_t max_bits = trial % 3 == 0 ? 7 : 15;
+		idx_t symbols = 2 + r.Next() % (max_bits == 7 ? 18 : 285);
+		double ratio = 1.05 + (r.Next() % 1000) / 400.0;
+		std::vector<uint32_t> weights(symbols, 0);
+		for (idx_t i = 0; i < symbols; i++) {
+			if (r.Next() % 4 != 0) {
+				double w = 1;
+				for (idx_t k = r.Next() % 40; k > 0; k--) {
+					w *= ratio;
+				}
+				weights[i] = static_cast<uint32_t>(std::min(w, 1e9));
+				weights[i] = std::max<uint32_t>(weights[i], 1);
+			}
+		}
+		std::vector<uint8_t> code_lens(symbols);
+		deflate_internal::BuildCodeLengths(weights.data(), symbols, max_bits, code_lens.data());
+		VerifyCodeLengths(weights, code_lens, max_bits);
 	}
 }

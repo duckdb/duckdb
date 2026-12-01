@@ -98,7 +98,7 @@ bool BuildDecodeTable(uint32_t *table, uint32_t capacity, uint32_t root_bits, co
 		for (; count[len] > 0; count[len]--) {
 			auto symbol = sorted[sorted_idx++];
 			auto symbol_entry = symbol_entries[symbol];
-			auto reversed = ReverseBits(code++, len);
+			auto reversed = ReverseCodeBits(code++, len);
 			if (len <= root_bits) {
 				auto entry = MakeEntry(symbol_entry, len);
 				for (uint32_t i = reversed; i < root_size; i += 1U << len) {

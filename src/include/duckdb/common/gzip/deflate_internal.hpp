@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/winapi.hpp"
 #include "duckdb/common/typedefs.hpp"
 
 #include <cstring>
@@ -19,6 +20,10 @@ namespace duckdb {
 namespace deflate_internal {
 
 static constexpr uint32_t MAX_CODEWORD_LENGTH = 15;
+
+//! Computes length-limited Huffman code lengths. At least two symbols always receive a code, so that the
+//! resulting code is complete.
+DUCKDB_API void BuildCodeLengths(const uint32_t *freq, uint32_t num_symbols, uint32_t max_bits, uint8_t *lens);
 
 static constexpr uint8_t PRECODE_ORDER[19] = {16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15};
 
@@ -92,7 +97,7 @@ static inline uint32_t HighestBit32(uint32_t value) {
 }
 
 //! Reverses the lowest `bits` (<= 16) bits of value
-static inline uint32_t ReverseBits(uint32_t value, uint32_t bits) {
+static inline uint32_t ReverseCodeBits(uint32_t value, uint32_t bits) {
 	value = ((value >> 1) & 0x5555U) | ((value & 0x5555U) << 1);
 	value = ((value >> 2) & 0x3333U) | ((value & 0x3333U) << 2);
 	value = ((value >> 4) & 0x0F0FU) | ((value & 0x0F0FU) << 4);

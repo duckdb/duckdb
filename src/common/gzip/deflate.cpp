@@ -41,10 +41,10 @@ constexpr uint32_t NUM_LITLEN_SYMBOLS = 286;
 constexpr uint32_t NUM_DIST_SYMBOLS = 30;
 
 //! Same trade-offs as zlib's configuration table
-constexpr LevelParams LEVELS[10] = {{0, 0, 0, 0, true},         {4, 4, 8, 4, true},       {4, 5, 16, 8, true},
-                                    {4, 6, 32, 32, true},       {4, 4, 16, 16, false},    {8, 16, 32, 32, false},
-                                    {8, 16, 128, 128, false},   {8, 32, 128, 256, false}, {32, 128, 258, 1024, false},
-                                    {32, 258, 258, 4096, false}};
+constexpr LevelParams DEFLATE_LEVELS[10] = {
+    {0, 0, 0, 0, true},          {4, 4, 8, 4, true},         {4, 5, 16, 8, true},      {4, 6, 32, 32, true},
+    {4, 4, 16, 16, false},       {8, 16, 32, 32, false},     {8, 16, 128, 128, false}, {8, 32, 128, 256, false},
+    {32, 128, 258, 1024, false}, {32, 258, 258, 4096, false}};
 
 struct CodeTables {
 	uint8_t len_slot[256];
@@ -74,10 +74,10 @@ struct CodeTables {
 		}
 		for (uint32_t i = 0; i < 288; i++) {
 			fixed_litlen_code[i] =
-			    static_cast<uint16_t>(ReverseBits(next_code[fixed_litlen_len[i]]++, fixed_litlen_len[i]));
+			    static_cast<uint16_t>(ReverseCodeBits(next_code[fixed_litlen_len[i]]++, fixed_litlen_len[i]));
 		}
 		for (uint32_t i = 0; i < 32; i++) {
-			fixed_dist_code[i] = static_cast<uint16_t>(ReverseBits(i, 5));
+			fixed_dist_code[i] = static_cast<uint16_t>(ReverseCodeBits(i, 5));
 		}
 	}
 };
@@ -99,12 +99,16 @@ void AssignCodes(const uint8_t *lens, uint32_t num_symbols, uint16_t *codes) {
 	}
 	for (uint32_t i = 0; i < num_symbols; i++) {
 		if (lens[i]) {
-			codes[i] = static_cast<uint16_t>(ReverseBits(next_code[lens[i]]++, lens[i]));
+			codes[i] = static_cast<uint16_t>(ReverseCodeBits(next_code[lens[i]]++, lens[i]));
 		} else {
 			codes[i] = 0;
 		}
 	}
 }
+
+} // namespace
+
+namespace deflate_internal {
 
 //! Computes length-limited Huffman code lengths. At least two symbols always receive a code, so that the
 //! resulting code is complete.
@@ -155,14 +159,16 @@ void BuildCodeLengths(const uint32_t *freq, uint32_t num_symbols, uint32_t max_b
 	}
 
 	uint32_t length_count[MAX_CODEWORD_LENGTH + 1] = {0};
+	// every node below the maximum depth (leaf or not) adds to the overflow, as limiting the depth of a node also
+	// limits the depth of its descendants
 	int32_t overflow = 0;
-	for (uint32_t i = 0; i < count; i++) {
-		uint32_t d = depth[i];
-		if (d > max_bits) {
-			d = max_bits;
+	for (uint32_t i = 0; i <= root; i++) {
+		if (depth[i] > max_bits) {
 			overflow++;
 		}
-		length_count[d]++;
+	}
+	for (uint32_t i = 0; i < count; i++) {
+		length_count[std::min<uint32_t>(depth[i], max_bits)]++;
 	}
 	// reduce the length of the over-long codes while keeping the Kraft sum at exactly one
 	while (overflow > 0) {
@@ -184,7 +190,7 @@ void BuildCodeLengths(const uint32_t *freq, uint32_t num_symbols, uint32_t max_b
 	}
 }
 
-} // namespace
+} // namespace deflate_internal
 
 struct DeflateCompressor::Impl {
 	explicit Impl(int level);
@@ -313,7 +319,7 @@ DeflateCompressor::Impl::Impl(int level) {
 	if (level > 9) {
 		level = 9;
 	}
-	params = LEVELS[level];
+	params = DEFLATE_LEVELS[level];
 	head = std::unique_ptr<uint32_t[]>(new uint32_t[1U << HASH_BITS]);
 	prev = std::unique_ptr<uint32_t[]>(new uint32_t[WINDOW_SIZE]);
 	tokens = std::unique_ptr<uint32_t[]>(new uint32_t[MAX_TOKENS]);
