@@ -265,12 +265,12 @@ string DecimalHelper<bignum_t>::PowerOfTen(idx_t exponent, optional_ptr<ClientCo
 	}
 	// wider powers are kept in a cache bounded by its total size
 	static constexpr idx_t MAX_CACHED_POWER_BYTES = 16ULL * 1024 * 1024;
-	static mutex wide_lock;
+	static NoDestructor<mutex> wide_lock;
 	static NoDestructor<unordered_map<idx_t, string>> wide_powers_storage;
 	auto &wide_powers = *wide_powers_storage;
 	static idx_t wide_power_bytes = 0;
 	{
-		lock_guard<mutex> guard(wide_lock);
+		lock_guard<mutex> guard(*wide_lock);
 		auto entry = wide_powers.find(exponent);
 		if (entry != wide_powers.end()) {
 			return entry->second;
@@ -278,7 +278,7 @@ string DecimalHelper<bignum_t>::PowerOfTen(idx_t exponent, optional_ptr<ClientCo
 	}
 	// computed outside the lock, so that a long computation does not block the other threads
 	auto power = ComputePowerOfTen(exponent, context);
-	lock_guard<mutex> guard(wide_lock);
+	lock_guard<mutex> guard(*wide_lock);
 	if (wide_power_bytes + power.size() > MAX_CACHED_POWER_BYTES) {
 		wide_powers.clear();
 		wide_power_bytes = 0;

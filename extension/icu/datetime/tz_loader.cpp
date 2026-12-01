@@ -4,6 +4,7 @@
 #include "duckdb/common/helper.hpp"
 #include "duckdb/common/unique_ptr.hpp"
 #include "duckdb/common/vector.hpp"
+#include "duckdb/common/no_destructor.hpp"
 #include "zstd.h"
 #include "zstd_errors.h"
 
@@ -184,8 +185,8 @@ static unique_ptr<TZBlock> Decompress() {
 
 const TZData &GetTZData() {
 	// the initialization of a local static is thread safe, and the block is kept afterwards
-	static const unique_ptr<TZBlock> block = Decompress();
-	return block->data;
+	static const NoDestructor<unique_ptr<TZBlock>> block(Decompress());
+	return (*block)->data;
 }
 
 } // namespace datetime
