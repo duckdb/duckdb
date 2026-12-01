@@ -129,3 +129,63 @@ SELECT count(*) FROM duckdb_external_file_cache();
 
 statement ok
 SET enable_external_file_cache=true;
+
+# Limit remote reads to small cache blocks.
+statement ok
+SET external_file_cache_remote_max_block_size=32768;
+
+foreach spill false true
+
+statement ok
+SET external_file_cache_spill=${spill};
+
+query IRR
+SELECT count(*), min(temp), max(temp)
+FROM read_parquet('https://github.com/duckdb/duckdb-data/releases/download/v1.0/city_temperature.parquet') t(temp);
+----
+2905886	-99.0	110.0
+
+statement ok
+SET memory_limit='1MB';
+
+query III
+SELECT count(*) FILTER (WHERE NOT loaded) > 0, max(nr_bytes) <= 32768, bool_or(spilled) = ${spill}
+FROM duckdb_external_file_cache() WHERE path LIKE '%city_temperature%';
+----
+true	true	true
+
+query I
+SELECT (temporary_storage_bytes > 0) = ${spill}
+FROM duckdb_memory() WHERE tag = 'EXTERNAL_FILE_CACHE';
+----
+true
+
+query II
+SELECT (count(*) > 0) = ${spill}, count(*) FILTER (WHERE NOT suffix(path, '.tmp'))
+FROM duckdb_temporary_files();
+----
+true	0
+
+statement ok
+SET memory_limit='200MB';
+
+query IRR
+SELECT count(*), min(temp), max(temp)
+FROM read_parquet('https://github.com/duckdb/duckdb-data/releases/download/v1.0/city_temperature.parquet') t(temp);
+----
+2905886	-99.0	110.0
+
+# Clear any remaining spills before the next run.
+statement ok
+SET enable_external_file_cache=false;
+
+query II
+SELECT temporary_storage_bytes, (SELECT count(*) FROM duckdb_temporary_files())
+FROM duckdb_memory() WHERE tag = 'EXTERNAL_FILE_CACHE';
+----
+0	0
+
+statement ok
+SET enable_external_file_cache=true;
+
+endloop
