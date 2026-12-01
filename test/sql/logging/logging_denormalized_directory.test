@@ -46,6 +46,12 @@ SELECT count(*) FROM duckdb_logs(denormalized_table=true) WHERE message = 'denor
 ----
 1
 
+query I
+SELECT count(*) FROM read_csv('{TEMP_DIR}/switch_off/duckdb_log_entries.csv', header=true)
+WHERE message = 'normalized';
+----
+1
+
 # The reverse switch must initialize the normalized paths.
 statement ok
 CALL enable_logging(storage='file', storage_path='{TEMP_DIR}/switch_on', storage_normalize=false);
@@ -95,3 +101,31 @@ SELECT count(*) FROM duckdb_logs WHERE message = 'mode_only_normalized';
 
 statement ok
 CALL disable_logging();
+
+# Changing directories must move the writer without modifying the old log file.
+statement ok
+CALL enable_logging(storage='file', storage_path='{TEMP_DIR}/directory_from', storage_normalize=false);
+
+statement ok
+SELECT write_log('before_directory_change');
+
+statement ok
+CALL enable_logging(storage='file', storage_path='{TEMP_DIR}/directory_to', storage_normalize=false);
+
+statement ok
+SELECT write_log('after_directory_change');
+
+statement ok
+CALL disable_logging();
+
+query T
+SELECT message FROM read_csv('{TEMP_DIR}/directory_from/duckdb_logs.csv', header=true)
+WHERE message IN ('before_directory_change', 'after_directory_change');
+----
+before_directory_change
+
+query T
+SELECT message FROM read_csv('{TEMP_DIR}/directory_to/duckdb_logs.csv', header=true)
+WHERE message IN ('before_directory_change', 'after_directory_change');
+----
+after_directory_change
