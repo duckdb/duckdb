@@ -60,8 +60,8 @@ FunctionExpression::FunctionExpression(const Identifier &function_name, vector<F
 
 bool FunctionExpression::RendersAsStructLiteral() const {
 	auto qualification = qualified_name.QualificationToString();
-	if (qualified_name.Name() != Identifier("struct_pack") || (!qualification.empty() && qualification != "system.main.") ||
-	    distinct || filter ||
+	if (qualified_name.Name() != Identifier("struct_pack") ||
+	    (!qualification.empty() && qualification != "system.main.") || distinct || filter ||
 	    (order_bys && !order_bys->orders.empty()) || export_state) {
 		return false;
 	}
