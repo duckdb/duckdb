@@ -512,6 +512,7 @@ TEST_CASE("Truncate cuts at the requested size under concurrent reads", "[file_s
 	// positional reads on a shared handle must not perturb concurrent truncation
 	atomic<bool> done {false};
 	atomic<idx_t> reader_errors {0};
+	atomic<idx_t> reads_done {0};
 	vector<std::thread> readers;
 	for (idx_t t = 0; t < 2; t++) {
 		readers.emplace_back([&, t]() {
@@ -525,6 +526,7 @@ TEST_CASE("Truncate cuts at the requested size under concurrent reads", "[file_s
 						reader_errors++;
 						break;
 					}
+					reads_done++;
 				} catch (...) {
 					reader_errors++;
 					break;
@@ -532,6 +534,11 @@ TEST_CASE("Truncate cuts at the requested size under concurrent reads", "[file_s
 				offset = (offset + 4096) % READ_REGION;
 			}
 		});
+	}
+
+	// start truncating only once the readers are actively moving the file pointer
+	while (reads_done == 0 && reader_errors == 0) {
+		std::this_thread::yield();
 	}
 
 	idx_t size_errors = 0;
