@@ -10,9 +10,9 @@
 
 #include "duckdb/common/winapi.hpp"
 #include "duckdb/common/typedefs.hpp"
+#include "duckdb/common/unique_ptr.hpp"
 
 #include <cstddef>
-#include <memory>
 
 namespace duckdb {
 
@@ -96,7 +96,7 @@ private:
 	const uint32_t *dist_table = nullptr;
 
 	idx_t window_size = 0;
-	std::unique_ptr<uint8_t[]> window;
+	unsafe_unique_array<uint8_t> window;
 
 	uint8_t lens[288 + 32 + 16];
 	uint32_t dynamic_litlen_table[LITLEN_TABLE_CAPACITY];
@@ -134,7 +134,7 @@ public:
 
 private:
 	struct Impl;
-	std::unique_ptr<Impl> impl;
+	unique_ptr<Impl> impl;
 };
 
 } // namespace duckdb

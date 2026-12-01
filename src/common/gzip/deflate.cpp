@@ -1,5 +1,6 @@
 #include "duckdb/common/gzip/deflate.hpp"
 #include "duckdb/common/gzip/deflate_internal.hpp"
+#include "duckdb/common/helper.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -207,17 +208,17 @@ struct DeflateCompressor::Impl {
 	uint64_t bit_acc = 0;
 	uint32_t bit_count = 0;
 	//! Internal growable output (streaming mode)
-	std::unique_ptr<uint8_t[]> out_buf;
+	unsafe_unique_array<uint8_t> out_buf;
 	idx_t out_cap = 0;
 	bool external_out = false;
 
 	LevelParams params;
-	std::unique_ptr<uint32_t[]> head;
-	std::unique_ptr<uint32_t[]> prev;
+	unsafe_unique_array<uint32_t> head;
+	unsafe_unique_array<uint32_t> prev;
 	//! Position of data[0] in the hash chain numbering
 	uint32_t bias = 1;
 
-	std::unique_ptr<uint32_t[]> tokens;
+	unsafe_unique_array<uint32_t> tokens;
 	uint32_t num_tokens = 0;
 	uint32_t litlen_freq[NUM_LITLEN_SYMBOLS];
 	uint32_t dist_freq[NUM_DIST_SYMBOLS];
@@ -232,7 +233,7 @@ struct DeflateCompressor::Impl {
 	uint8_t length_bits[MAX_MATCH + 1];
 
 	// streaming input
-	std::unique_ptr<uint8_t[]> input_buf;
+	unsafe_unique_array<uint8_t> input_buf;
 	idx_t input_fill = 0;
 	idx_t input_history = 0;
 	bool finished = false;
@@ -327,9 +328,9 @@ DeflateCompressor::Impl::Impl(int level) {
 		level = 9;
 	}
 	params = DEFLATE_LEVELS[level];
-	head = std::unique_ptr<uint32_t[]>(new uint32_t[1U << HASH_BITS]);
-	prev = std::unique_ptr<uint32_t[]>(new uint32_t[WINDOW_SIZE]);
-	tokens = std::unique_ptr<uint32_t[]>(new uint32_t[MAX_TOKENS]);
+	head = make_unsafe_uniq_array_uninitialized<uint32_t>(1U << HASH_BITS);
+	prev = make_unsafe_uniq_array_uninitialized<uint32_t>(WINDOW_SIZE);
+	tokens = make_unsafe_uniq_array_uninitialized<uint32_t>(MAX_TOKENS);
 	ResetMatchFinder();
 	memset(litlen_freq, 0, sizeof(litlen_freq));
 	memset(dist_freq, 0, sizeof(dist_freq));
@@ -350,7 +351,7 @@ void DeflateCompressor::Impl::Reserve(idx_t bytes) {
 		return;
 	}
 	idx_t new_cap = std::max<idx_t>(out_cap * 2, used + bytes + 16);
-	std::unique_ptr<uint8_t[]> new_buf(new uint8_t[new_cap]);
+	auto new_buf = make_unsafe_uniq_array_uninitialized<uint8_t>(new_cap);
 	if (used > 0) {
 		memcpy(new_buf.get(), out_buf.get(), used);
 	}
@@ -691,7 +692,7 @@ void DeflateCompressor::Impl::EndOfStream() {
 
 void DeflateCompressor::Impl::StreamWrite(const uint8_t *input, idx_t size) {
 	if (!input_buf) {
-		input_buf = std::unique_ptr<uint8_t[]>(new uint8_t[WINDOW_SIZE + SEGMENT_SIZE]);
+		input_buf = make_unsafe_uniq_array_uninitialized<uint8_t>(WINDOW_SIZE + SEGMENT_SIZE);
 	}
 	while (size > 0) {
 		idx_t chunk = std::min<idx_t>(size, WINDOW_SIZE + SEGMENT_SIZE - input_fill);
@@ -722,7 +723,7 @@ void DeflateCompressor::Impl::StreamProcess(bool final) {
 	}
 }
 
-DeflateCompressor::DeflateCompressor(int level) : impl(new Impl(level)) {
+DeflateCompressor::DeflateCompressor(int level) : impl(make_uniq<Impl>(level)) {
 }
 
 DeflateCompressor::~DeflateCompressor() {
@@ -769,7 +770,7 @@ void DeflateCompressor::Finish() {
 		s.out_ptr = s.out_buf.get();
 	}
 	if (!s.input_buf) {
-		s.input_buf = std::unique_ptr<uint8_t[]>(new uint8_t[WINDOW_SIZE + SEGMENT_SIZE]);
+		s.input_buf = make_unsafe_uniq_array_uninitialized<uint8_t>(WINDOW_SIZE + SEGMENT_SIZE);
 	}
 	s.StreamProcess(true);
 	s.EndOfStream();

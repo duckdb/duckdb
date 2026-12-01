@@ -1,5 +1,6 @@
 #include "duckdb/common/gzip/deflate.hpp"
 #include "duckdb/common/gzip/deflate_internal.hpp"
+#include "duckdb/common/helper.hpp"
 
 #include <cstring>
 
@@ -235,7 +236,7 @@ void DeflateDecompressor::SaveWindow(const uint8_t *out_base, const uint8_t *out
 		return;
 	}
 	if (!window) {
-		window = std::unique_ptr<uint8_t[]>(new uint8_t[WINDOW_SIZE]);
+		window = make_unsafe_uniq_array_uninitialized<uint8_t>(WINDOW_SIZE);
 	}
 	idx_t written = static_cast<idx_t>(out_end - out_base);
 	if (written >= WINDOW_SIZE) {
