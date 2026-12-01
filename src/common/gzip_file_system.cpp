@@ -329,8 +329,16 @@ void GZipStreamWrapper::Write(CompressedFile &file, StreamData &sd, data_ptr_t u
 	crc = GZipCRC32(crc, uncompressed_data, UnsafeNumericCast<idx_t>(uncompressed_size));
 	total_size += UnsafeNumericCast<idx_t>(uncompressed_size);
 
-	deflater->Write(uncompressed_data, UnsafeNumericCast<idx_t>(uncompressed_size));
-	WriteCompressedOutput(false);
+	// feed large writes in pieces, so that the compressed output buffer stays bounded
+	static constexpr idx_t WRITE_PIECE_SIZE = 1U << 18;
+	auto remaining = UnsafeNumericCast<idx_t>(uncompressed_size);
+	while (remaining > 0) {
+		auto piece = MinValue<idx_t>(remaining, WRITE_PIECE_SIZE);
+		deflater->Write(uncompressed_data, piece);
+		WriteCompressedOutput(false);
+		uncompressed_data += piece;
+		remaining -= piece;
+	}
 }
 
 void GZipStreamWrapper::FlushStream() {
