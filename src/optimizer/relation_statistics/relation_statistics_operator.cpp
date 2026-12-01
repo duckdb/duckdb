@@ -2,6 +2,7 @@
 
 #include "duckdb/common/operator/add.hpp"
 #include "duckdb/common/operator/multiply.hpp"
+#include "duckdb/optimizer/column_origin.hpp"
 #include "duckdb/optimizer/join_order/join_predicate.hpp"
 #include "duckdb/planner/operator/list.hpp"
 
@@ -94,8 +95,8 @@ static vector<SemiAntiJoinDomain> ExtractSemiAntiJoinDomains(LogicalComparisonJo
 			has_residual = true;
 			continue;
 		}
-		// Row-count fallbacks bound domains but do not estimate membership coverage.
-		if (total_domain->source == DistinctCountSource::CARDINALITY) {
+		// Domain bounds alone do not estimate membership coverage.
+		if (!total_domain->CanEstimateCoverage()) {
 			has_residual = true;
 		}
 		domains.push_back(
@@ -280,6 +281,33 @@ static optional<RelationStats> ExtractCrossProductStats(LogicalOperator &op,
 	return ProjectChildStats(op, child_stats, cardinality, maximum);
 }
 
+static optional<RelationColumnStats>
+EstimateUnionColumn(const vector<reference<const RelationStats>> &children,
+                    const vector<vector<optional<TableColumnOrigin>>> &child_origins, idx_t column_index,
+                    ColumnBinding binding) {
+	DistinctCount total(0, DistinctCountSource::COMBINED);
+	DistinctCount current(0, DistinctCountSource::CARDINALITY);
+	for (idx_t child_index = 0; child_index < children.size(); child_index++) {
+		auto &column = children[child_index].get().columns[column_index];
+		if (!column.total_domain.IsObserved()) {
+			return {};
+		}
+		if (column_index >= child_origins[child_index].size()) {
+			return {};
+		}
+		auto &origin = child_origins[child_index][column_index];
+		// Filtered inputs do not describe complete populations, even when their NDV came from a native scan.
+		if (!origin || !origin->table.get().TryGetDuckTableEntry() || !origin->column.HasPrimaryIndex() ||
+		    origin->column.HasChildren() || origin->column.IsPushdownExtract()) {
+			return {};
+		}
+		// The arms may share values. Use the largest input domain for unknown overlap.
+		total.distinct_count = MaxValue(total.distinct_count, column.total_domain.distinct_count);
+		current.distinct_count = MaxValue(current.distinct_count, column.current_domain.distinct_count);
+	}
+	return RelationColumnStats(binding, total, current, children[0].get().columns[column_index].name);
+}
+
 static optional<RelationStats> ExtractSetOperationStats(LogicalSetOperation &setop,
                                                         const vector<reference<const RelationStats>> &child_stats) {
 	if (child_stats.empty()) {
@@ -319,18 +347,32 @@ static optional<RelationStats> ExtractSetOperationStats(LogicalSetOperation &set
 		return {};
 	}
 
+	vector<vector<optional<TableColumnOrigin>>> child_origins;
+	if (setop.type == LogicalOperatorType::LOGICAL_UNION && child_stats.size() > 1) {
+		child_origins.reserve(child_stats.size());
+		for (idx_t child_index = 0; child_index < child_stats.size(); child_index++) {
+			child_origins.push_back(ColumnOriginHelper::GetTableColumnOrigins(*setop.children[child_index]));
+		}
+	}
+
 	auto bindings = setop.GetColumnBindings();
 	for (idx_t column_idx = 0; column_idx < bindings.size(); column_idx++) {
-		if (column_idx >= child_stats[0].get().columns.size()) {
-			return {};
+		for (auto &child : child_stats) {
+			if (column_idx >= child.get().columns.size()) {
+				return {};
+			}
+		}
+		if (setop.type == LogicalOperatorType::LOGICAL_UNION && child_stats.size() > 1) {
+			auto column = EstimateUnionColumn(child_stats, child_origins, column_idx, bindings[column_idx]);
+			if (column) {
+				result.columns.push_back(std::move(*column));
+				continue;
+			}
 		}
 		auto &first_column = child_stats[0].get().columns[column_idx];
 		auto total_domain = first_column.total_domain;
 		auto current_domain = first_column.current_domain;
 		for (idx_t child_idx = 1; child_idx < child_stats.size(); child_idx++) {
-			if (column_idx >= child_stats[child_idx].get().columns.size()) {
-				return {};
-			}
 			auto &child_column = child_stats[child_idx].get().columns[column_idx];
 			switch (setop.type) {
 			case LogicalOperatorType::LOGICAL_UNION:

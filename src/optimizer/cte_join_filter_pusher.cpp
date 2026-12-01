@@ -157,7 +157,7 @@ void CTEJoinFilterPusher::Optimize(LogicalOperator &op) {
 				}
 				auto &source_distinct = source_stats->columns[source_col].total_domain;
 				auto &target_distinct = target_stats->columns[target_col].total_domain;
-				if (target_distinct.source == DistinctCountSource::CARDINALITY || target_distinct.distinct_count == 0) {
+				if (!target_distinct.CanEstimateCoverage() || target_distinct.distinct_count == 0) {
 					continue;
 				}
 				auto source_count = MinValue(source_distinct.distinct_count, source_stats->cardinality);

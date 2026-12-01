@@ -20,6 +20,7 @@ add_library_unity(
   build_probe_side_optimizer.cpp
   column_binding_replacer.cpp
   column_lifetime_analyzer.cpp
+  column_origin.cpp
   constant_or_null_simplification.cpp
   empty_result_pullup.cpp
   common_aggregate_optimizer.cpp
@@ -42,6 +43,7 @@ add_library_unity(
   filter_combiner.cpp
   filter_pullup.cpp
   filter_pushdown.cpp
+  filter_pushdown_guarantees.cpp
   grouping_sets_optimizer.cpp
   in_clause_rewriter.cpp
   join_filter_pushdown_optimizer.cpp

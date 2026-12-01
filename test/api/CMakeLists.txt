@@ -63,6 +63,7 @@ set(TEST_API_OBJECTS
     test_appender_api.cpp
     test_lifecycle_hooks.cpp
     test_extension_schema_api.cpp
+    test_simple_table_function.cpp
     test_pending_query.cpp
     test_query_result.cpp
     test_query_result_arrow.cpp
@@ -112,20 +113,19 @@ set(TEST_API_OBJECTS
     test_constant_vector_reference.cpp
     test_group_commit_bound.cpp
     test_deferred_checkpoint_publication.cpp
-    test_data_table_scan_without_row_groups.cpp)
+    test_data_table_scan_without_row_groups.cpp
+    test_no_destructor.cpp)
 
 if(NOT WIN32)
   set(TEST_API_OBJECTS ${TEST_API_OBJECTS} test_read_only.cpp)
 endif()
 
 if(DUCKDB_EXTENSION_TPCH_SHOULD_LINK)
-  include_directories(../../extension/tpch/include)
   set(TEST_API_OBJECTS ${TEST_API_OBJECTS} test_tpch_with_streaming.cpp
                        serialized_plans/test_plan_serialization_bwc.cpp)
 endif()
 
 if(DUCKDB_EXTENSION_TPCDS_SHOULD_LINK)
-  include_directories(../../extension/tpcds/include)
   set(TEST_API_OBJECTS ${TEST_API_OBJECTS} test_tpcds_with_streaming.cpp)
 endif()
 
