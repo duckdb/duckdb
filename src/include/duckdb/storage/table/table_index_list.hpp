@@ -13,6 +13,7 @@
 #include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/common/shared_ptr_ipp.hpp"
 #include "duckdb/common/vector.hpp"
+#include "duckdb/storage/storage_lock.hpp"
 #include "duckdb/storage/table/index_entry.hpp"
 #include "duckdb/execution/index/bound_index.hpp"
 #include "duckdb/storage/index.hpp"
@@ -160,7 +161,8 @@ private:
 	friend class TableIndexIterationHelper;
 
 	//! A shared lock to prevent concurrent changes to the index entries.
-	mutable annotated_shared_mutex index_entries_lock;
+	//! Fair, so that a steady stream of index scans cannot starve writers.
+	mutable StorageLock index_entries_lock;
 	//! The index entries of the table.
 	vector<shared_ptr<IndexEntry>> index_entries DUCKDB_GUARDED_BY(index_entries_lock);
 	//! Contains the number of unbound indexes.
@@ -173,7 +175,7 @@ public:
 	TableIndexIterationHelper(const TableIndexList &index_list, bool skip_building_p);
 
 private:
-	annotated_shared_lock<annotated_shared_mutex> lock;
+	annotated_shared_lock<StorageLock> lock;
 	const vector<shared_ptr<IndexEntry>> &index_entries;
 	bool skip_building;
 
