@@ -220,6 +220,8 @@ ScanReadAhead::ScanReadAhead(ClientContext &context, ScanReadAheadPolicy policy,
                              idx_t shard_count, idx_t scan_concurrency, optional_idx auto_row_limit)
     : context(context), prefetch_enabled(prefetch_enabled_p),
       job_window(JobWindow(policy, read_ahead_depth, scan_concurrency)), memory_governor(std::move(memory_governor_p)),
+      reservation_window(
+          memory_governor && policy == ScanReadAheadPolicy::ORDERED && !auto_row_limit.IsValid() ? 1 : job_window),
       open_window(MaxValue<idx_t>(TaskScheduler::GetScheduler(context).NumberOfAsyncThreads() * 2,
                                   memory_governor ? 0 : read_ahead_depth)),
       open_file_budget(GetOpenFileBudget(context)), track_row_limit(auto_row_limit.IsValid()),
@@ -537,6 +539,10 @@ unique_ptr<ScanReadAheadJob> ScanReadAhead::ClaimJob() {
 	}
 	auto job = std::move(ready_queue.front());
 	ready_queue.pop_front();
+	const auto window = reservation_window.load(std::memory_order_relaxed);
+	if (window < job_window) {
+		reservation_window.store(window + 1, std::memory_order_relaxed);
+	}
 	ReleaseSlot();
 	NotifyProgress(false);
 	return job;
@@ -616,7 +622,7 @@ void ScanReadAhead::SetDone() {
 idx_t ScanReadAhead::ReservationDepth(idx_t pending_bytes) const {
 	// Keep one job in flight while over budget so a consumer can still make progress.
 	const bool over_budget = pending_bytes >= backlog_budget.load() || ReadAheadOpenFile::Count() >= open_file_budget;
-	return over_budget ? 1 : job_window;
+	return over_budget ? 1 : reservation_window.load(std::memory_order_relaxed);
 }
 
 void ScanReadAhead::UpdateBudget() {
@@ -680,6 +686,9 @@ void ScanReadAhead::PushJob(unique_ptr<ScanReadAheadJob> job, vector<unique_ptr<
 				remaining_rows = remaining - MinValue(remaining, rows.GetIndex());
 			} else {
 				remaining_rows.SetInvalid();
+				if (memory_governor) {
+					reservation_window.store(1, std::memory_order_relaxed);
+				}
 			}
 		}
 		ready_queue.push_back(std::move(pending_jobs.begin()->second));

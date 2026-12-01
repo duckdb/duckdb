@@ -175,8 +175,8 @@ public:
 	~ScanReadAhead();
 
 	//! Create a driver with a fixed scheduling policy; prefetch also requires async threads and read_ahead_depth.
-	//! -1 means automatic mode, unlimited depth with the backlog bounded by a temp-memory reservation.
-	//! An optional row limit bounds automatic ordered read-ahead.
+	//! -1 uses a temp-memory reservation to bound the backlog.
+	//! Automatic ordered read-ahead uses a row budget or grows its admission window on claims.
 	//! Without prefetch, ordered scans need no driver; affinity scans retain their fixed assignment window.
 	static unique_ptr<ScanReadAhead> Create(ClientContext &context, ScanReadAheadPolicy policy, bool prefetch = true,
 	                                        idx_t shard_count = 1, idx_t scan_concurrency = 0,
@@ -315,10 +315,12 @@ private:
 private:
 	ClientContext &context;
 	const bool prefetch_enabled;
-	//! Admission window, fixed together with the scheduling policy at construction.
+	//! Maximum admission window for the selected scheduling policy.
 	const idx_t job_window;
 	//! Async memory governor
 	unique_ptr<ManagedAsyncMemoryGovernor> memory_governor;
+	//! Automatic ordered admission grows on claims when a reliable row budget is unavailable.
+	atomic<idx_t> reservation_window;
 	//! Maximum files opening or open ahead of decoding
 	const idx_t open_window;
 	//! Maximum files held open by all scans, a share of the file descriptor limit
