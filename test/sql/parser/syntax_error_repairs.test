@@ -1,12 +1,15 @@
 # name: test/sql/parser/syntax_error_repairs.test
-# description: Syntax error hints from token-level repairs: misplaced clauses
+# description: Syntax error hints from token-level repairs: misplaced clauses, keywords used as names
 # group: [parser]
 
 statement ok
-CREATE TABLE t(a INTEGER, b INTEGER);
+CREATE TABLE t(a INTEGER, b INTEGER, "order" INTEGER, "group" INTEGER);
 
 statement ok
 CREATE TABLE t2(a INTEGER, b INTEGER);
+
+statement ok
+CREATE TABLE "order"(a INTEGER);
 
 # a clause that is valid in the statement, but not at this position
 statement error
@@ -61,3 +64,105 @@ statement error
 SELECT count(*) OVER FROM t
 ----
 Expected one of: "(", an identifier
+
+# a keyword used as a column name that a table of the query has
+statement error
+SELECT order, "group" FROM t
+----
+ORDER is a keyword. To use it as a name, quote it: "order" ("order" is a column of "t")
+
+statement error
+SELECT order, group FROM t
+----
+ORDER, GROUP are keywords. To use them as names, quote them: "order", "group" ("order" is a column of "t", "group" is a column of "t")
+
+statement error
+SELECT max(order) FROM t WHERE a = 1
+----
+"order" is a column of "t"
+
+statement error
+SELECT a FROM t WHERE order = 1
+----
+"order" is a column of "t"
+
+statement error
+SELECT a FROM t ORDER BY order
+----
+"order" is a column of "t"
+
+statement error
+SELECT * FROM (SELECT order FROM t) x
+----
+"order" is a column of "t"
+
+# a keyword used as the name of an existing table
+statement error
+SELECT a FROM order
+----
+ORDER is a keyword. To use it as a name, quote it: "order" ("order" is a table)
+
+# no table of the query has such a column: quoting is not what is missing
+statement error
+SELECT a, order FROM t2
+----
+Expected "BY"
+
+statement error
+SELECT a FROM t2 ORDER BY DESC
+----
+Expected one of: "ALL", an expression
+
+statement error
+SELECT a FROM table
+----
+Expected one of
+
+# the quoted word would be a type or a window name, not a column or a table
+statement error
+SELECT a:: FROM t
+----
+Expected a type
+
+# names that the statement defines need no lookup
+statement error
+CREATE TABLE t3(order INTEGER, group VARCHAR)
+----
+ORDER, GROUP are keywords. To use them as names, quote them: "order", "group"
+
+statement error
+CREATE TABLE table(a INTEGER)
+----
+TABLE is a keyword. To use it as a name, quote it: "table"
+
+statement error
+INSERT INTO t (order, a) VALUES (1, 2)
+----
+ORDER is a keyword. To use it as a name, quote it: "order"
+
+statement error
+ALTER TABLE t ADD COLUMN default INTEGER
+----
+DEFAULT is a keyword. To use it as a name, quote it: "default"
+
+statement error
+SELECT a AS b FROM t2 AS order
+----
+ORDER is a keyword. To use it as a name, quote it: "order"
+
+statement error
+WITH order AS (SELECT 1) SELECT * FROM order
+----
+ORDER is a keyword. To use it as a name, quote it: "order"
+
+# the keyword would only be an alias: the clause it starts is incomplete instead
+statement error
+SELECT * FROM t WHERE
+----
+Expected an expression
+
+# a keyword of another word class does not turn into a keyword by spelling alone
+statement error
+SELECT a end FROM t
+----
+syntax error at or near "end"

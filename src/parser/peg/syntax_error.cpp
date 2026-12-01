@@ -5,6 +5,7 @@
 #include "duckdb/parser/peg/compiled_grammar.hpp"
 #include "duckdb/parser/peg/matcher.hpp"
 #include "duckdb/parser/token_iterator.hpp"
+#include "duckdb/main/context.hpp"
 
 #include <algorithm>
 #include <utility>
@@ -243,6 +244,10 @@ bool SubstitutionAdvances(const TokenIterator &tokens, idx_t statement_start, id
 	if (Recognize(repaired, grammar, options, furthest)) {
 		return true;
 	}
+	if (grammar.GetKeywordHelper().IsKeyword(tokens.GetToken(index).text)) {
+		// one keyword turned into another is a weak guess (SELECT a end FROM t -> AND): it has to parse
+		return false;
+	}
 	// the parser must get past the token that originally failed
 	return statement_start + furthest > error_index;
 }
@@ -451,6 +456,86 @@ bool IsKeywordToken(const MatcherToken &token, const PEGKeywordHelper &keyword_h
 	return IsWordToken(token) && keyword_helper.IsKeyword(token.text);
 }
 
+//! Keywords that make the statement parse once they are written as quoted identifiers.
+//! `error_index` and the returned indexes are relative to `statement`.
+//! The candidates are the failing token and the one before it (a keyword that starts a clause is consumed first and
+//! the parser fails one token later: SELECT order, x). A candidate that makes the statement parse wins; one that only
+//! moves the failure further is followed up (SELECT order, group FROM t needs two), up to MAX_QUOTED_KEYWORDS deep.
+//! The hint is only given if the result parses fully.
+bool FindKeywordsToQuote(const vector<MatcherToken> &statement, idx_t error_index, const CompiledGrammar &grammar,
+                         const ParserOptions &options, vector<idx_t> &quoted) {
+	static constexpr idx_t MAX_QUOTED_KEYWORDS = 4;
+	auto &keyword_helper = grammar.GetKeywordHelper();
+	struct Advance {
+		idx_t candidate;
+		idx_t furthest;
+		vector<MatcherToken> tokens;
+	};
+	vector<Advance> advances;
+	for (idx_t back = 0; back < 2 && back <= error_index; back++) {
+		idx_t candidate = error_index - back;
+		if (candidate >= statement.size() || !IsKeywordToken(statement[candidate], keyword_helper)) {
+			continue;
+		}
+		if (back > 0 && error_index < statement.size() &&
+		    (statement[error_index].type == TokenType::TERMINATOR || IsEndOfInput(statement[error_index]))) {
+			// the keyword was consumed as a keyword and the statement ends right after it: it is incomplete
+			continue;
+		}
+		auto attempt = statement;
+		attempt[candidate] =
+		    MatcherToken("\"" + statement[candidate].text + "\"", statement[candidate].offset, TokenType::IDENTIFIER);
+		idx_t furthest;
+		bool parses = Recognize(attempt, grammar, options, furthest);
+		if (!parses && furthest <= error_index) {
+			continue;
+		}
+		// If the quoted name would only be an alias (it still parses with AS in front of it), the clause the
+		// keyword starts is more likely incomplete or misplaced: FROM t WHERE; / FROM t WITH (NOLOCK)
+		auto alias_attempt = attempt;
+		alias_attempt.insert(alias_attempt.begin() + NumericCast<int64_t>(candidate),
+		                     MatcherToken("AS", statement[candidate].offset, TokenType::KEYWORD));
+		idx_t alias_furthest;
+		if (Recognize(alias_attempt, grammar, options, alias_furthest) || alias_furthest > furthest) {
+			continue;
+		}
+		if (parses) {
+			quoted.push_back(candidate);
+			return true;
+		}
+		advances.push_back({candidate, furthest, std::move(attempt)});
+	}
+	if (quoted.size() + 1 >= MAX_QUOTED_KEYWORDS) {
+		return false;
+	}
+	for (auto &advance : advances) {
+		quoted.push_back(advance.candidate);
+		if (FindKeywordsToQuote(advance.tokens, advance.furthest, grammar, options, quoted)) {
+			return true;
+		}
+		quoted.pop_back();
+	}
+	return false;
+}
+
+string QuoteKeywordsHint(const vector<MatcherToken> &statement, const vector<idx_t> &quoted) {
+	vector<string> names;
+	vector<string> quoted_names;
+	for (auto index : quoted) {
+		auto name = StringUtil::Upper(statement[index].text);
+		if (std::find(names.begin(), names.end(), name) != names.end()) {
+			continue;
+		}
+		names.push_back(name);
+		quoted_names.push_back("\"" + statement[index].text + "\"");
+	}
+	if (names.size() == 1) {
+		return names[0] + " is a keyword. To use it as a name, quote it: " + quoted_names[0];
+	}
+	return StringUtil::Join(names, ", ") +
+	       " are keywords. To use them as names, quote them: " + StringUtil::Join(quoted_names, ", ");
+}
+
 //! The innermost bracket group around `index`: [first token inside, closing bracket or end of the statement)
 void EnclosingGroup(const vector<MatcherToken> &statement, idx_t index, idx_t &group_start, idx_t &group_end) {
 	vector<idx_t> openers;
@@ -588,10 +673,17 @@ string MisplacedClauseHint(const vector<MatcherToken> &statement, idx_t error_in
 	return string();
 }
 
-//! A hint for the syntax error and the token it is about.
+//! A hint for the syntax error and the tokens it is about.
 struct SyntaxHint {
+	SyntaxHint(string text_p, idx_t index_p) : text(std::move(text_p)), index(index_p), last_index(index_p) {
+	}
+
 	string text;
+	//! The token the error is reported at, and the last token of the reported range
 	idx_t index;
+	idx_t last_index;
+	//! For the keyword quoting hint: the keywords to quote
+	vector<idx_t> quoted;
 };
 
 SyntaxHint UnexpectedHint(const TokenIterator &tokens, idx_t index) {
@@ -600,10 +692,25 @@ SyntaxHint UnexpectedHint(const TokenIterator &tokens, idx_t index) {
 
 //! The most specific hint for the failure at `error_index`, tried from the most to the least confident kind.
 SyntaxHint FindHint(const TokenIterator &tokens, idx_t statement_start, idx_t error_index,
-                    const CompiledGrammar &grammar, const ParserOptions &options) {
-	auto expected = ComputeExpectedTokens(tokens, statement_start, error_index, grammar, options);
+                    const CompiledGrammar &grammar, const ParserOptions &options, bool allow_quoting = true) {
+	// Without the quoting hint only the most certain repairs are tried: the statement has a keyword where a name
+	// would fit, so moving or replacing keywords around it is guesswork.
+	const bool conservative = !allow_quoting;
+	// token-level repairs work on a copy of the statement's tokens, indexed from its start
+	auto statement = StatementTokens(tokens, statement_start);
+	const idx_t relative_error = error_index - statement_start;
 	auto &error_token = tokens.GetToken(error_index);
 	const bool at_end = IsEndOfInput(error_token);
+	auto expected = ComputeExpectedTokens(tokens, statement_start, error_index, grammar, options);
+	vector<idx_t> quoted;
+	if (allow_quoting && FindKeywordsToQuote(statement, relative_error, grammar, options, quoted)) {
+		auto first = *std::min_element(quoted.begin(), quoted.end());
+		SyntaxHint hint(QuoteKeywordsHint(statement, quoted), statement_start + first);
+		for (auto index : quoted) {
+			hint.quoted.push_back(statement_start + index);
+		}
+		return hint;
+	}
 	if (!at_end && IsWordToken(error_token)) {
 		auto correction =
 		    KeywordCorrectionHint(tokens, statement_start, error_index, error_index, expected, grammar, options);
@@ -642,16 +749,82 @@ SyntaxHint FindHint(const TokenIterator &tokens, idx_t statement_start, idx_t er
 		return UnexpectedHint(tokens, error_index);
 	}
 
-	if (!at_end) {
+	if (!at_end && !conservative) {
 		// a clause in the wrong position
-		auto statement = StatementTokens(tokens, statement_start);
-		auto misplaced = MisplacedClauseHint(statement, error_index - statement_start, grammar, options);
+		auto misplaced = MisplacedClauseHint(statement, relative_error, grammar, options);
 		if (!misplaced.empty()) {
 			return {misplaced, error_index};
 		}
 	}
 
 	return {DescribeExpected(expected, grammar.GetKeywordHelper()), error_index};
+}
+
+struct SyntaxErrorMessage {
+	string message;
+	QueryLocation location;
+};
+
+SyntaxErrorMessage BuildMessage(const TokenIterator &tokens, idx_t statement_start, idx_t error_index,
+                                const SyntaxHint &hint) {
+	bool at_end = IsEndOfInput(tokens.GetToken(error_index));
+	idx_t report_index = error_index;
+	if (hint.index != error_index) {
+		// the hint is about another token, so the error is reported there and not at the end of the input
+		report_index = hint.index;
+		at_end = false;
+	}
+	SyntaxErrorMessage result;
+	if (at_end) {
+		result.message = "syntax error at end of input";
+		// the end-of-input sentinel has no text to underline
+		if (report_index > statement_start) {
+			report_index--;
+		}
+	} else {
+		result.message = "syntax error at or near \"" + tokens.GetToken(report_index).text + "\"";
+	}
+	if (!hint.text.empty()) {
+		result.message += "\n" + hint.text;
+	}
+	auto &location_token = tokens.GetToken(report_index);
+	idx_t length = location_token.length;
+	if (hint.last_index > report_index && hint.last_index < tokens.Size()) {
+		auto &last_token = tokens.GetToken(hint.last_index);
+		length = last_token.offset + last_token.length - location_token.offset;
+	}
+	result.location = QueryLocation(location_token.offset, length);
+	return result;
+}
+
+//! The text of the statement with the given tokens written as quoted identifiers
+string QuotedStatementText(const TokenIterator &tokens, idx_t statement_start, const vector<idx_t> &quoted) {
+	auto source = tokens.Source();
+	if (!source) {
+		return string();
+	}
+	idx_t statement_end = statement_start;
+	while (statement_end < tokens.Size() && tokens.GetToken(statement_end).type != TokenType::TERMINATOR &&
+	       !IsEndOfInput(tokens.GetToken(statement_end))) {
+		statement_end++;
+	}
+	string result;
+	idx_t offset = tokens.GetToken(statement_start).offset;
+	for (idx_t i = statement_start; i < statement_end; i++) {
+		auto &token = tokens.GetToken(i);
+		if (std::find(quoted.begin(), quoted.end(), i) == quoted.end()) {
+			continue;
+		}
+		result += source->substr(offset, token.offset - offset);
+		result += "\"" + token.text + "\"";
+		offset = token.offset + token.length;
+	}
+	idx_t end_offset = statement_end < tokens.Size() ? tokens.GetToken(statement_end).offset : source->size();
+	end_offset = MinValue<idx_t>(end_offset, source->size());
+	if (end_offset > offset) {
+		result += source->substr(offset, end_offset - offset);
+	}
+	return result;
 }
 
 } // namespace
@@ -663,36 +836,40 @@ ParserException PEGSyntaxError::Create(const TokenIterator &tokens, idx_t statem
 	D_ASSERT(tokens.Size() > 0);
 	idx_t error_index = MinValue<idx_t>(failure_index, tokens.Size() - 1);
 	error_index = MaxValue(error_index, statement_start);
-	auto &error_token = tokens.GetToken(error_index);
-	bool at_end = IsEndOfInput(error_token);
 	const bool compute_hints = tokens.Size() - statement_start <= MAX_HINT_TOKENS;
 
-	SyntaxHint hint {string(), error_index};
+	SyntaxHint hint(string(), error_index);
 	if (compute_hints) {
 		hint = FindHint(tokens, statement_start, error_index, grammar, options);
 	}
-	idx_t report_index = error_index;
-	if (hint.index != error_index) {
-		// the hint is about an earlier token, so the error is reported there and not at the end of the input
-		report_index = hint.index;
-		at_end = false;
+	auto error = BuildMessage(tokens, statement_start, error_index, hint);
+	if (!hint.quoted.empty() && !options.confirm_syntax_repairs) {
+		// nobody confirms the repair: quoting is not suggested, since it may not be what the statement means
+		hint = FindHint(tokens, statement_start, error_index, grammar, options, false);
+		error = BuildMessage(tokens, statement_start, error_index, hint);
 	}
-
-	string message;
-	if (at_end) {
-		message = "syntax error at end of input";
-		// the end-of-input sentinel has no text to underline
-		if (report_index > statement_start) {
-			report_index--;
+	auto extra_info = Exception::InitializeExtraInfo("SYNTAX_ERROR", error.location);
+	if (!hint.quoted.empty()) {
+		// Whether quoting is what the statement needs depends on what the names refer to, which only the catalog
+		// knows. The repair is attached to the error for the client context to confirm (see ConfirmSyntaxRepair),
+		// together with the error to report if it does not hold up.
+		auto repaired = QuotedStatementText(tokens, statement_start, hint.quoted);
+		if (!repaired.empty()) {
+			auto fallback_hint = FindHint(tokens, statement_start, error_index, grammar, options, false);
+			auto fallback = BuildMessage(tokens, statement_start, error_index, fallback_hint);
+			vector<string> names;
+			for (auto index : hint.quoted) {
+				names.push_back(tokens.GetToken(index).text);
+			}
+			extra_info[SyntaxRepair::KIND] = SyntaxRepair::QUOTE_IDENTIFIER;
+			extra_info[SyntaxRepair::NAMES] = StringUtil::Join(names, ",");
+			extra_info[SyntaxRepair::STATEMENT] = repaired;
+			extra_info[SyntaxRepair::FALLBACK_MESSAGE] = fallback.message;
+			extra_info[SyntaxRepair::FALLBACK_OFFSET] = to_string(fallback.location.offset);
+			extra_info[SyntaxRepair::FALLBACK_LENGTH] = to_string(fallback.location.length);
 		}
-	} else {
-		message = "syntax error at or near \"" + tokens.GetToken(report_index).text + "\"";
 	}
-	if (!hint.text.empty()) {
-		message += "\n" + hint.text;
-	}
-	auto &location_token = tokens.GetToken(report_index);
-	return ParserException::SyntaxError(string(), message, QueryLocation(location_token.offset, location_token.length));
+	return ParserException(extra_info, error.message);
 }
 
 } // namespace duckdb

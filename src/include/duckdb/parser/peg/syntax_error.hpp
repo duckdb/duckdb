@@ -16,6 +16,22 @@ namespace duckdb {
 class TokenIterator;
 struct CompiledGrammar;
 
+//! A repair of a syntax error that the parser cannot judge on its own, attached to the ParserException as extra info.
+//! The client context confirms it against the catalog and settles the final message (see ConfirmSyntaxRepair in
+//! parse_iterator.cpp); the keys never reach the user.
+struct SyntaxRepair {
+	static constexpr const char *KIND = "syntax_repair";
+	static constexpr const char *QUOTE_IDENTIFIER = "quote_identifier";
+	//! The names that were quoted, comma separated
+	static constexpr const char *NAMES = "syntax_repair_names";
+	//! The text of the repaired statement
+	static constexpr const char *STATEMENT = "syntax_repair_statement";
+	//! The error to report when the repair is not confirmed
+	static constexpr const char *FALLBACK_MESSAGE = "syntax_repair_fallback_message";
+	static constexpr const char *FALLBACK_OFFSET = "syntax_repair_fallback_offset";
+	static constexpr const char *FALLBACK_LENGTH = "syntax_repair_fallback_length";
+};
+
 //! Builds the ParserException for a statement the PEG matcher rejected.
 class PEGSyntaxError {
 public:

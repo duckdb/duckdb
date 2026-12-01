@@ -42,6 +42,9 @@ public:
 	//! Only check that the statements match the grammar: each yields a PassthroughStatement holding its text, and
 	//! nothing is transformed. For a client that sends the text on to an engine that knows the grammar's rules.
 	bool match_only = false;
+	//! Whether the caller settles the repairs that a syntax error can carry for confirmation against the catalog
+	//! (see SyntaxRepair). Without it the parser only gives hints that it can stand behind on its own.
+	bool confirm_syntax_repairs = false;
 	//! The services the statement is parsed for (not set when parsing without a context)
 	optional_ptr<Context> context;
 };
