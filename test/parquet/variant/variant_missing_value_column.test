@@ -1,0 +1,46 @@
+# name: test/parquet/variant/variant_missing_value_column.test
+# description: Shredded variant groups that omit the optional 'value' column (apache/parquet-testing, issue #29626)
+# group: [variant]
+
+require parquet
+
+# case-088: a shredded array whose element group only contains 'typed_value' - this is valid,
+# the 'value' column may be omitted when shredding elements as a specific type
+
+query II
+FROM 'data/parquet-testing/shredded_variant/case-088.parquet';
+----
+1	[comedy, drama]
+
+# case-038: a shredded object with a field group that only contains 'typed_value'
+
+query II
+FROM 'data/parquet-testing/shredded_variant/case-038.parquet';
+----
+1	{'b': iceberg}
+
+# case-132: INVALID per the spec (object field groups omit the required 'value' column) - the spec
+# allows implementations to error or to read the shredded value, we read the shredded value
+
+query II
+FROM 'data/parquet-testing/shredded_variant/case-132-INVALID.parquet';
+----
+1	{'b': iceberg}
+
+# case-041 / case-131 / case-138: INVALID per the spec (the variant group itself omits the required
+# top-level 'value' column) - these must give a clean error, not an internal error
+
+statement error
+FROM 'data/parquet-testing/shredded_variant/case-041-INVALID.parquet';
+----
+<REGEX>:Data Corruption Error:.*the Variant column must have 'metadata' and 'value' as the first two columns.*
+
+statement error
+FROM 'data/parquet-testing/shredded_variant/case-131-INVALID.parquet';
+----
+<REGEX>:Data Corruption Error:.*the Variant column must have 'metadata' and 'value' as the first two columns.*
+
+statement error
+FROM 'data/parquet-testing/shredded_variant/case-138-INVALID.parquet';
+----
+<REGEX>:Data Corruption Error:.*the Variant column must have 'metadata' and 'value' as the first two columns.*
