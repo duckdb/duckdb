@@ -80,8 +80,9 @@ static void FillString(Vector &vector, idx_t count, const string &value) {
 }
 
 //! Sets `count` rows of a new vector to the zero value of its type, recursively: zero, an empty string or list, the
-//! first member of an ENUM or UNION, an empty point. An ENUM without members has no value: its rows are NULL.
-static void ZeroInitialize(Vector &vector, idx_t count) {
+//! first member of an ENUM or UNION, an empty point, a VARIANT holding 0. An ENUM without members has no value: its
+//! rows are NULL.
+static void ZeroInitialize(ClientContext &context, Vector &vector, idx_t count) {
 	const auto &type = vector.GetType();
 	switch (type.id()) {
 	case LogicalTypeId::BIT:
@@ -96,6 +97,23 @@ static void ZeroInitialize(Vector &vector, idx_t count) {
 		FillString(vector, count, empty_point);
 		return;
 	}
+	case LogicalTypeId::VARIANT: {
+		// the engine's own conversion of a zero INTEGER, which writes every child of the variant
+		Vector zero(LogicalType::INTEGER, count);
+		memset(FlatVector::GetDataMutable(zero), 0, count * sizeof(int32_t));
+		auto get_input = GetCastFunctionInput(context);
+		BindCastInput bind_input(CastFunctionSet::Get(context), nullptr, get_input);
+		auto cast = DefaultCasts::GetDefaultCastFunction(bind_input, LogicalType::INTEGER, type);
+		unique_ptr<FunctionLocalState> cast_state;
+		if (cast.HasInitLocalState()) {
+			CastLocalStateParameters state_parameters(context, cast.GetCastData());
+			cast_state = cast.InitLocalState(state_parameters);
+		}
+		CastParameters cast_parameters(cast.GetCastData(), false, nullptr, cast_state.get());
+		cast.Cast(zero, vector, count, cast_parameters);
+		vector.Flatten();
+		return;
+	}
 	case LogicalTypeId::ENUM:
 		if (EnumType::GetSize(type) == 0) {
 			FlatVector::ValidityMutable(vector).SetAllInvalid(count);
@@ -107,7 +125,7 @@ static void ZeroInitialize(Vector &vector, idx_t count) {
 		auto &entries = StructVector::GetEntries(vector);
 		for (idx_t member = 0; member < entries.size(); member++) {
 			if (member < 2) {
-				ZeroInitialize(entries[member], count);
+				ZeroInitialize(context, entries[member], count);
 			} else {
 				FlatVector::ValidityMutable(entries[member]).SetAllInvalid(count);
 			}
@@ -120,11 +138,11 @@ static void ZeroInitialize(Vector &vector, idx_t count) {
 	switch (type.InternalType()) {
 	case PhysicalType::STRUCT:
 		for (auto &child : StructVector::GetEntries(vector)) {
-			ZeroInitialize(child, count);
+			ZeroInitialize(context, child, count);
 		}
 		break;
 	case PhysicalType::ARRAY:
-		ZeroInitialize(ArrayVector::GetChildMutable(vector), count * ArrayType::GetSize(type));
+		ZeroInitialize(context, ArrayVector::GetChildMutable(vector), count * ArrayType::GetSize(type));
 		break;
 	case PhysicalType::LIST:
 		memset(FlatVector::GetDataMutable(vector), 0, count * sizeof(list_entry_t));
@@ -162,7 +180,7 @@ static auto CV2CastExec(Vector &input, Vector &output, idx_t count, CastParamete
 	if (is_try_cast) {
 		// a try function can report an error before writing every row: the rows it does not write hold zero values
 		Vector result(output.GetType(), count);
-		ZeroInitialize(result, count);
+		ZeroInitialize(context, result, count);
 		output.Reference(result);
 	}
 	DataChunk chunk;

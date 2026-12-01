@@ -822,9 +822,8 @@ TEST_CASE("Stable C++API: a try cast that fails before writing leaves valid valu
 	REQUIRE(strings("SELECT CAST(TRY_CAST(value AS STRUCT(u UNION(a VARCHAR, b BIT), n BIGNUM)[2]) AS VARCHAR) FROM "
 	                "input") == std::vector<std::string> {"[{'u': '', 'n': 0}, {'u': '', 'n': 0}]",
 	                                                      "[{'u': '', 'n': 0}, {'u': '', 'n': 0}]"});
-	// a VARIANT holds the variant NULL, which is a value
-	REQUIRE(strings("SELECT variant_typeof(TRY_CAST(value AS VARIANT)) FROM input") ==
-	        std::vector<std::string> {"VARIANT_NULL", "VARIANT_NULL"});
+	REQUIRE(strings("SELECT variant_typeof(TRY_CAST(value AS VARIANT)) || ' ' || TRY_CAST(value AS VARIANT)::VARCHAR "
+	                "FROM input") == std::vector<std::string> {"INT32 0", "INT32 0"});
 	REQUIRE(strings("SELECT ST_AsText(TRY_CAST(value AS GEOMETRY)) FROM input") ==
 	        std::vector<std::string> {"POINT EMPTY", "POINT EMPTY"});
 }

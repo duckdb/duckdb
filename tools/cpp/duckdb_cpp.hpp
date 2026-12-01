@@ -6554,7 +6554,7 @@ public:
 	/// is written: the exception is swallowed, the rows written stay, and the cast reports that not every row
 	/// converted. It runs once per batch, also when it throws: a row not yet written when it throws holds the zero
 	/// value of the result type, not NULL: zero, an empty string or list, a BIT or BIGNUM of 0, the first member of an
-	/// ENUM, an empty point, the variant NULL, or a UNION holding the zero value of its first member. Only an ENUM
+	/// ENUM, an empty point, a VARIANT holding 0, or a UNION holding the zero value of its first member. Only an ENUM
 	/// without members leaves the row NULL.
 	/// @throws InvalidInputException When the scalar function does not have the shape of a cast.
 	auto SetTryFunction(ScalarFunction &function) & -> CastFunction &;
