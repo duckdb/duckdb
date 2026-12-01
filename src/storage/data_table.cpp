@@ -312,13 +312,13 @@ vector<PartitionStatistics> DataTable::GetPartitionStats(ClientContext &context)
 	return result;
 }
 
-static bool AddVisibleRows(SegmentNode<RowGroup> &entry, TransactionData transaction, ClientContext &context,
-                           ScanFilterInfo &filters, idx_t &matching_rows) {
+static bool AddVisibleRows(SegmentNode<RowGroup> &entry, ClientContext &context, ScanFilterInfo &filters,
+                           idx_t &matching_rows) {
 	auto &row_group = entry.GetNode();
 	if (!row_group.CheckZonemap(&context, filters, entry.GetRowStart())) {
 		return true;
 	}
-	return TryAddOperator::Operation(matching_rows, row_group.GetVisibleRowCountUpperBound(transaction), matching_rows);
+	return TryAddOperator::Operation(matching_rows, row_group.GetVisibleRowCountUpperBound(), matching_rows);
 }
 
 optional_idx DataTable::GetZonemapCardinality(ClientContext &context, TableFilterSet &filters,
@@ -333,7 +333,6 @@ optional_idx DataTable::GetZonemapCardinality(ClientContext &context, TableFilte
 
 	ScanFilterInfo filter_info;
 	filter_info.Initialize(context, filters, column_ids);
-	auto &transaction = DuckTransaction::Get(context, db);
 	idx_t matching_rows = 0;
 	auto sum_reached_limit = [&]() {
 		// The partial sum is not an upper bound, so the caller keeps its current estimate.
@@ -341,7 +340,7 @@ optional_idx DataTable::GetZonemapCardinality(ClientContext &context, TableFilte
 	};
 	auto segments = row_groups->GetRowGroups();
 	for (auto &entry : segments->SegmentNodes()) {
-		if (!AddVisibleRows(entry, transaction, context, filter_info, matching_rows) || sum_reached_limit()) {
+		if (!AddVisibleRows(entry, context, filter_info, matching_rows) || sum_reached_limit()) {
 			return optional_idx();
 		}
 	}
@@ -351,7 +350,7 @@ optional_idx DataTable::GetZonemapCardinality(ClientContext &context, TableFilte
 		auto flush_key = local->LockShared();
 		auto local_segments = local->GetCollection().GetRowGroups();
 		for (auto &entry : local_segments->SegmentNodes()) {
-			if (!AddVisibleRows(entry, transaction, context, filter_info, matching_rows) || sum_reached_limit()) {
+			if (!AddVisibleRows(entry, context, filter_info, matching_rows) || sum_reached_limit()) {
 				return optional_idx();
 			}
 		}

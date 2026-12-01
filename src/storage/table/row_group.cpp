@@ -1579,11 +1579,8 @@ idx_t RowGroup::GetVisibleRowCount(TransactionData transaction) {
 	return GetVisibleRowCount(transaction, 0, count);
 }
 
-idx_t RowGroup::GetVisibleRowCountUpperBound(TransactionData transaction) {
-	if (HasUnloadedDeletes() || !GetVersionInfoIfLoaded()) {
-		return count.load();
-	}
-	return GetVisibleRowCount(transaction);
+idx_t RowGroup::GetVisibleRowCountUpperBound() const {
+	return count.load();
 }
 
 idx_t RowGroup::GetVisibleRowCount(TransactionData transaction, idx_t start_vector, idx_t scan_count) {
