@@ -369,8 +369,10 @@ void ExtensionLoader::RegisterSecretType(SecretType secret_type) {
 	config.secret_manager->RegisterSecretType(secret_type);
 }
 
-bool ExtensionLoader::RegisterLogSink(const string &name, shared_ptr<LogSink> &sink) {
-	return db.GetLogManager().RegisterLogSink(name, sink, *this);
+void ExtensionLoader::RegisterLogSink(const string &name, shared_ptr<LogSink> &sink) {
+	if (!db.GetLogManager().RegisterLogSink(name, sink, *this)) {
+		throw InvalidInputException("Registered log sink '%s' already exists", name);
+	}
 }
 
 void ExtensionLoader::RegisterLogType(unique_ptr<LogType> type) {

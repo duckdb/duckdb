@@ -6,11 +6,11 @@
 
 namespace duckdb {
 
-void DuckDBLogStoragesFun::RegisterFunction(BuiltinFunctions &set) {
+void DuckDBLogSinkTypesFun::RegisterFunction(BuiltinFunctions &set) {
 	set.AddFunction(SimpleTableFunction::Create(
-	    "duckdb_log_storages", {{"name", LogicalType::VARCHAR}, {"extension_name", LogicalType::VARCHAR}},
+	    "duckdb_log_sink_types", {{"name", LogicalType::VARCHAR}, {"extension_name", LogicalType::VARCHAR}},
 	    [](ClientContext &context, RowAppender &rows) {
-		    for (auto &sink : LogManager::Get(context).GetLogSinks()) {
+		    for (auto &sink : LogManager::Get(context).GetLogSinkTypes()) {
 			    rows.Append(sink.name, sink.extension_name.empty() ? Value() : Value(sink.extension_name));
 		    }
 	    }));
