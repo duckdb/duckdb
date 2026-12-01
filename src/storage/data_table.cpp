@@ -318,6 +318,7 @@ static bool AddRowGroupCount(SegmentNode<RowGroup> &entry, ClientContext &contex
 	if (!row_group.CheckZonemap(&context, filters, entry.GetRowStart())) {
 		return true;
 	}
+	// TODO: exclude rows this transaction deleted. That count walks version info, so the bound keeps row_group.count.
 	return TryAddOperator::Operation(matching_rows, row_group.count.load(), matching_rows);
 }
 
