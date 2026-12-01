@@ -1,0 +1,4 @@
+# Subqueries without parentheses
+
+SubqueryWithoutParentheses <- ('IN' / 'EXISTS' / 'ANY' / 'ALL' / 'FROM' / 'JOIN' / ',' / '=' / '<>' / '!=' / '<' / '>' / '<=' / '>=') @ 'SELECT' => "a subquery goes in parentheses: {1} (SELECT ...)"
+CopyQueryWithoutParentheses <- 'COPY' @ 'SELECT' => "the query goes in parentheses: COPY (SELECT ...) TO 'file'"

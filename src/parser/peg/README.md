@@ -178,6 +178,7 @@ regenerating. Without `--write` it prints what would be generated instead of mod
 |------|--------------|-------------|
 | `src/include/duckdb/parser/peg/inlined_grammar.gram` | `inline_grammar.py` | Complete merged grammar (all `.gram` files + keywords) |
 | `src/include/duckdb/parser/peg/inlined_grammar.hpp` | `inline_grammar.py` | C++ header: `const unsigned char INLINED_PEG_GRAMMAR[]` |
+| `src/include/duckdb/parser/peg/inlined_recovery_grammar.hpp` | `inline_grammar.py` | C++ header: the recovery rules, `INLINED_PEG_RECOVERY_GRAMMAR[]` |
 | `src/parser/peg/keyword_map.cpp` | `inline_grammar.py` | C++ keyword category lookup maps |
 | `src/parser/peg/transformer/transform_generated_trampoline.cpp` | `generate_transformer_trampoline.py` | `Initialize*`/`Finalize*` transform processes and the frame-ops registration table |
 | `src/include/duckdb/parser/peg/transformer/peg_transformer.hpp` | `generate_transformer_trampoline.py` | Declarations between the `GENERATED TRANSFORM RESULT TYPES` and `GENERATED TRAMPOLINE RULES` markers |
@@ -306,6 +307,85 @@ Rules whose process cannot be generated (`PivotStatement`, `TableRef`, `WithClau
 Those functions live in the matching `transform_*.cpp` file and appear in the same table, so there is no separate
 registration step for them.
 
+## Recovery Rules
+
+A recovery rule describes a mistake the grammar knows about and the message to give for it. Recovery rules live in
+`src/parser/peg/grammar/recovery/*.gram`, one per line, grouped by theme (`clause_order.gram`, `joins.gram`,
+`dml.gram`, `ddl.gram`, `statements.gram`, ...):
+
+```
+Name <- context @ offending span => "message"
+```
+
+```
+MisplacedWhereAfterGroupBy <- GroupByClause HavingClause? @ WhereClause => "WHERE filters rows and must come before GROUP BY; to filter groups after aggregation, use HAVING"
+LimitOffsetComma <- 'LIMIT' @ LimitValue ',' LimitValue => "LIMIT offset, count is not supported, write LIMIT {4} OFFSET {2}"
+RenameTableStatement <- ^ @ 'RENAME' 'TABLE' BaseTableName 'TO' Identifier => "RENAME TABLE is not supported, write ALTER TABLE {3} RENAME TO {5}"
+```
+
+- The pattern is an ordinary PEG expression and can reference any rule of the grammar.
+- The part after `@` is the span the error points at. The part before it is context that has to precede the span.
+  Without `@` the whole pattern is the span.
+- `^` at the start of the pattern anchors it to the start of the statement. Such a rule recognises a statement by
+  how it begins and applies wherever the parser failed later; use it for statements that are never valid
+  (`^ @ 'GRANT'`).
+- `{n}` in the message is replaced by the text that the n-th element of the pattern matched. Elements are the parts
+  of the pattern separated by spaces at the top level, counted over context and span (`^` and `@` do not count).
+  A pattern with a choice at the top level is one element: put the choice in parentheses.
+- A line without `=> "message"` is a helper rule: recovery rules can reference it, and it is never part of the
+  grammar that statements are parsed with (see `helpers.gram`).
+- A rule prefixed with `fallback` only applies when neither a regular recovery rule nor a generic repair does (see
+  `fallback.gram`). Use it for general patterns that would otherwise hide a more specific hint.
+
+### When a rule applies
+
+After a statement failed to parse, a rule applies if its pattern matches somewhere at or before the token the parser
+failed on and its span contains that token (a rule anchored with `^` only has to start at or before it). Of the rules that apply, the rule that matched the most tokens (context
+and span) wins, since it knows the most about the mistake; of two that matched equally many, the one declared first
+wins (files in alphabetical order, lines from top to bottom).
+
+Hints are tried in this order:
+
+1. a token that is written twice (`WHERE WHERE`), the one repair that cannot change what a statement means,
+2. the regular recovery rules,
+3. the generic repairs of `syntax_error.cpp` (quoting a keyword, correcting a misspelled keyword, a missing or stray
+   token, a misplaced clause, ...),
+4. the `fallback` recovery rules,
+5. the list of what the grammar expected.
+
+A recovery rule provides the hint line of the syntax error and its location, and its name is added to the extra info
+of the error as `recovery_rule`.
+
+### What recovery rules cannot do
+
+Recovery rules are not part of the grammar that statements are parsed with:
+
+- They are compiled into a second grammar the first time a statement fails to parse
+  (`CompiledGrammar::GetRecoveryGrammar`), once per compiled grammar. A session that never makes a syntax error
+  never compiles them, and the matcher of a successful parse does not contain them.
+- A recovery rule never makes a statement valid: it only changes the text of the error.
+- The words of a recovery rule (`'TOP'`, `'MINUS'`) do not become keywords: they are literals of the second grammar
+  only, and stay usable as names.
+
+### Writing a rule
+
+- Say what is wrong and what to write instead. Only suggest a replacement that parses, and only present it as
+  equivalent if it is: where the replacement means something different (`WITH OFFSET` counts from 0,
+  `WITH ORDINALITY` from 1) or the user has to choose (`VALUES 1, 2`: one row or two?), the message says so.
+- Anchor the rule with enough context that it does not fire on unrelated failures. A rule only applies when its span
+  contains the failing token, so a span that starts with a word no valid statement uses there is already tight.
+- Start the pattern with a literal where possible. Rules are indexed by the literals their pattern can start with,
+  so only the rules that can start at a token are tried there; a pattern that starts with a rule reference is tried
+  at every token.
+- `make parser-grammar` embeds the rules in `inlined_recovery_grammar.hpp` and fails if a rule references a rule
+  that does not exist, uses `@`, `^` or `{n}` wrongly, or defines a name twice. A rule that fails to compile at run
+  time throws in debug builds and is reported by `CompiledGrammar::RecoveryGrammarError()`;
+  `test/api/test_grammar_extension.cpp` compiles all built-in rules.
+- Add a case to `test/sql/parser/recovery_rules/` for each rule.
+
+Extensions add recovery rules for their own syntax with `GrammarChange::AddRecoveryRule(definition)`; the rule can
+reference the rules the extension adds. Grammars built by a `DialectExtension` do not get recovery rules yet.
+
 ## Extending the Grammar from Extensions
 
 Extensions can modify the grammar at runtime without touching the `.gram` files. The relevant headers live in
@@ -325,6 +405,7 @@ A `GrammarExtension` (`grammar_extension.hpp`) is a named, composable set of `Gr
 | `RemoveChoice(rule, find_cursor)` / `ReplaceChoice(rule, choice, find_cursor)` | Remove or replace an alternative |
 | `SetTransformProcess(rule, transform_process)` | Attach a transform process to an existing rule |
 | `AddTerminalRuleOverride(rule, matcher_factory)` | Replace a rule with a custom `Matcher` |
+| `AddRecoveryRule(definition)` | Add a recovery rule for syntax errors (see Recovery Rules) |
 
 Choices can reference built-in rules, so `GrammarChange::AddChoice("UnreservedKeyword", "'ANSWER'")` adds a keyword and
 `GrammarChange::PrependChoice("SelectAtom", "PipeSelectAtom")` hooks a new statement form into `SELECT`.

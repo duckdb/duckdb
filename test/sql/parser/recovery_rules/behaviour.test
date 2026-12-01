@@ -1,0 +1,85 @@
+# name: test/sql/parser/recovery_rules/behaviour.test
+# description: How recovery rules are chosen, what they may print, and where they must stay silent
+# group: [recovery_rules]
+
+statement ok
+CREATE TABLE t(a INTEGER, b INTEGER);
+
+statement ok
+CREATE TABLE t2(a INTEGER, b INTEGER);
+
+# a recovery rule never makes a statement valid
+statement error
+SELECT a, count(*) FROM t GROUP BY a WHERE b > 1
+----
+syntax error at or near "WHERE"
+
+# {n} in a message is the text that the n-th element of the pattern matched
+statement error
+SELECT a, b + 1 DISTINCT FROM t
+----
+DISTINCT comes right after SELECT: SELECT DISTINCT a, b + 1
+
+statement error
+WITH c RECURSIVE AS (SELECT 1) SELECT * FROM c
+----
+RECURSIVE comes right after WITH: WITH RECURSIVE c AS (...)
+
+# of the rules that apply, the one that matched the most tokens wins
+statement error
+SELECT CASE WHEN a > 1 THEN 1 ELSE IF a > 0 THEN 2 END FROM t
+----
+CASE has no ELSE IF
+
+statement error
+SELECT IF a > 1 THEN 1 ELSE 2 END FROM t
+----
+IF ... THEN is not an expression
+
+# a rule only applies when its span contains the token the parser failed on
+statement error
+SELECT a FROM t GROUP BY a HAVING count(*) > 1 ORDER BY
+----
+syntax error at end of input
+
+# a word that is written twice is reported before any recovery rule
+statement error
+SELECT a FROM t JOIN JOIN t2 ON t.a = t2.a
+----
+Unexpected "JOIN"
+
+# fallback rules come after the generic repairs
+statement error
+SELECT a FROM t WHERE b > 1 ODRER BY a
+----
+Did you mean "ORDER"?
+
+statement error
+SELECT 1 SELECT 2
+----
+two statements must be separated by a semicolon (;)
+
+# where a replacement is not equivalent, the message says so instead of naming a single fix
+statement error
+SELECT a, count(*) FROM t GROUP BY a WHERE b > 1
+----
+WHERE filters rows and must come before GROUP BY; to filter groups after aggregation, use HAVING
+
+statement error
+SELECT * FROM t LEFT INNER JOIN t2 ON t.a = t2.a
+----
+LEFT and INNER contradict each other: write LEFT JOIN or INNER JOIN
+
+# Places where a rule looks close but must not fire are checked in test/api/test_grammar_extension.cpp, which can
+# see that an error carries no recovery rule. Here: the hints that such statements get instead.
+# a comma followed by ON outside of FROM is not a comma join
+statement error
+SELECT a FROM t ORDER BY a, b ON
+----
+Unexpected "ON"
+
+# a misspelled keyword is corrected, not split into a keyword and a name
+statement error
+SELECT * FROM t WHERE a = 1 ORDR
+----
+Did you mean "ORDER"?

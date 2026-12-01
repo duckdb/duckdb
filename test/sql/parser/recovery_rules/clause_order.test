@@ -1,0 +1,120 @@
+# name: test/sql/parser/recovery_rules/clause_order.test
+# description: Syntax errors that match the recovery rules of grammar/recovery/clause_order.gram
+# group: [recovery_rules]
+
+# MisplacedWhereAfterGroupBy
+statement error
+SELECT a, count(*) FROM t GROUP BY a WHERE b > 1
+----
+WHERE filters rows and must come before GROUP BY; to filter groups after aggregation, use HAVING
+
+
+# OrderByInsideSetOperation
+statement error
+SELECT a FROM t ORDER BY a UNION SELECT a FROM t2
+----
+ORDER BY and LIMIT apply to the whole set operation and come after its last query; to apply them to one branch, put that branch in parentheses
+
+
+# LimitInsideSetOperation
+statement error
+SELECT a FROM t LIMIT 1 UNION ALL SELECT a FROM t2
+----
+ORDER BY and LIMIT apply to the whole set operation and come after its last query; to apply them to one branch, put that branch in parentheses
+
+
+# DistinctAfterSelectList
+statement error
+SELECT a DISTINCT FROM t
+----
+DISTINCT comes right after SELECT: SELECT DISTINCT a
+
+
+# GroupByWithRollup
+statement error
+SELECT a FROM t GROUP BY a WITH ROLLUP
+----
+WITH ROLLUP is not supported, write GROUP BY ROLLUP (a)
+
+
+# GroupByWithAlias
+statement error
+SELECT a FROM t GROUP BY a AS x
+----
+expressions in GROUP BY cannot be given an alias; give the alias in the select list
+
+
+# GroupByAllWithExpressions
+statement error
+SELECT a FROM t GROUP BY ALL a
+----
+GROUP BY ALL groups by every non-aggregated expression of the select list and takes no further expressions
+
+
+# ReturningBeforeWhere
+statement error
+DELETE FROM t RETURNING a WHERE a = 1
+----
+RETURNING comes last: ... WHERE ... RETURNING a
+
+
+# FilterAfterOver
+statement error
+SELECT sum(a) OVER () FILTER (WHERE a > 1) FROM t
+----
+FILTER comes before OVER: aggregate(...) FILTER (WHERE ...) OVER (...)
+
+
+# OverWithoutParentheses
+statement error
+SELECT count(*) OVER PARTITION BY a FROM t
+----
+a window definition goes in parentheses: OVER (PARTITION BY ...)
+
+statement error
+SELECT row_number() OVER ORDER BY a FROM t
+----
+a window definition goes in parentheses: OVER (ORDER BY ...)
+
+
+# FrameCurrentWithoutRow
+statement error
+SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN 1 PRECEDING AND CURRENT) FROM t
+----
+write CURRENT ROW
+
+
+# FrameUnboundedWithoutDirection
+statement error
+SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN UNBOUNDED AND CURRENT ROW) FROM t
+----
+write UNBOUNDED PRECEDING
+
+
+# FrameUnboundedWithoutDirectionAtEnd
+statement error
+SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN CURRENT ROW AND UNBOUNDED) FROM t
+----
+write UNBOUNDED FOLLOWING
+
+
+# FrameWithoutUnit
+statement error
+SELECT sum(a) OVER (ORDER BY a BETWEEN 1 PRECEDING AND CURRENT ROW) FROM t
+----
+a window frame starts with ROWS, RANGE or GROUPS, e.g. ROWS BETWEEN 1 PRECEDING AND CURRENT ROW
+
+
+# NullsWithoutFirstOrLast
+statement error
+SELECT a FROM t ORDER BY a NULLS
+----
+write NULLS FIRST or NULLS LAST
+
+
+# WithTies
+statement error
+SELECT a FROM t ORDER BY a FETCH FIRST 5 ROWS WITH TIES
+----
+WITH TIES is not supported; to keep ties, filter on a window function instead, e.g. QUALIFY rank() OVER (ORDER BY ...) <= n
+

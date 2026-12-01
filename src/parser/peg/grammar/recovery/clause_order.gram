@@ -1,0 +1,18 @@
+# Clauses in the wrong place, where a more helpful message than the generic "X must come before Y" exists.
+
+MisplacedWhereAfterGroupBy <- GroupByClause HavingClause? @ WhereClause => "WHERE filters rows and must come before GROUP BY; to filter groups after aggregation, use HAVING"
+OrderByInsideSetOperation <- 'ORDER' 'BY' OrderByExpressions LimitOffset? @ ('UNION' / 'EXCEPT' / 'INTERSECT') => "ORDER BY and LIMIT apply to the whole set operation and come after its last query; to apply them to one branch, put that branch in parentheses"
+LimitInsideSetOperation <- 'LIMIT' LimitValue OffsetClause? @ ('UNION' / 'EXCEPT' / 'INTERSECT') => "ORDER BY and LIMIT apply to the whole set operation and come after its last query; to apply them to one branch, put that branch in parentheses"
+DistinctAfterSelectList <- 'SELECT' TargetList @ 'DISTINCT' ('FROM' / RecoveryEnd) => "DISTINCT comes right after SELECT: SELECT DISTINCT {2}"
+GroupByWithRollup <- 'GROUP' 'BY' GroupByExpressions @ 'WITH' ('ROLLUP' / 'CUBE') => "WITH {5} is not supported, write GROUP BY {5} ({3})"
+GroupByWithAlias <- 'GROUP' 'BY' GroupByExpressions @ 'AS' => "expressions in GROUP BY cannot be given an alias; give the alias in the select list"
+GroupByAllWithExpressions <- 'GROUP' 'BY' 'ALL' @ (Identifier / ',') => "GROUP BY ALL groups by every non-aggregated expression of the select list and takes no further expressions"
+ReturningBeforeWhere <- 'RETURNING' TargetList @ 'WHERE' => "RETURNING comes last: ... WHERE ... RETURNING {2}"
+FilterAfterOver <- 'OVER' WindowFrame @ 'FILTER' '(' => "FILTER comes before OVER: aggregate(...) FILTER (WHERE ...) OVER (...)"
+OverWithoutParentheses <- 'OVER' @ ('PARTITION' / 'ORDER') 'BY' => "a window definition goes in parentheses: OVER ({2} BY ...)"
+FrameCurrentWithoutRow <- @ 'CURRENT' (')' / 'AND' / 'EXCLUDE') => "write CURRENT ROW"
+FrameUnboundedWithoutDirection <- 'BETWEEN' @ 'UNBOUNDED' 'AND' 'CURRENT' 'ROW' => "write UNBOUNDED PRECEDING"
+FrameUnboundedWithoutDirectionAtEnd <- 'AND' @ 'UNBOUNDED' ')' => "write UNBOUNDED FOLLOWING"
+FrameWithoutUnit <- 'BETWEEN' OtherOperatorExpression @ ('PRECEDING' / 'FOLLOWING') => "a window frame starts with ROWS, RANGE or GROUPS, e.g. ROWS BETWEEN {2} {3} AND CURRENT ROW"
+NullsWithoutFirstOrLast <- 'NULLS' @ (',' / ')' / 'LIMIT' / RecoveryEnd) => "write NULLS FIRST or NULLS LAST"
+WithTies <- @ 'WITH' 'TIES' => "WITH TIES is not supported; to keep ties, filter on a window function instead, e.g. QUALIFY rank() OVER (ORDER BY ...) <= n"

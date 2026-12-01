@@ -1,0 +1,95 @@
+# name: test/sql/parser/recovery_rules/joins.test
+# description: Syntax errors that match the recovery rules of grammar/recovery/joins.gram
+# group: [recovery_rules]
+
+# JoinWithoutCondition
+statement error
+SELECT * FROM t1 INNER JOIN t2 WHERE t1.a = t2.a
+----
+a join needs a condition after the table: ON condition or USING (columns); for every combination of rows, write CROSS JOIN
+
+statement error
+SELECT * FROM t1 JOIN t2
+----
+a join needs a condition after the table: ON condition or USING (columns); for every combination of rows, write CROSS JOIN
+
+statement error
+SELECT t1.a FROM t1 LEFT JOIN t2 GROUP BY t1.a
+----
+a join needs a condition after the table: ON condition or USING (columns); for every combination of rows, write CROSS JOIN
+
+
+# CommaJoinWithOn
+statement error
+SELECT * FROM t1, t2 ON t1.a = t2.a
+----
+a comma join takes no ON clause: write JOIN ... ON condition, or keep the comma and put the condition in WHERE
+
+
+# OuterJoinWithoutSide
+statement error
+SELECT * FROM t1 OUTER JOIN t2 ON t1.a = t2.a
+----
+OUTER JOIN needs a side: LEFT JOIN, RIGHT JOIN or FULL JOIN
+
+
+# OuterAndInnerJoin
+statement error
+SELECT * FROM t1 LEFT INNER JOIN t2 ON t1.a = t2.a
+----
+LEFT and INNER contradict each other: write LEFT JOIN or INNER JOIN
+
+
+# UsingWithoutParentheses
+statement error
+SELECT * FROM t1 JOIN t2 USING a
+----
+USING takes its columns in parentheses: USING (a)
+
+
+# CrossJoinWithCondition
+statement error
+SELECT * FROM t1 CROSS JOIN t2 ON t1.a = t2.a
+----
+CROSS JOIN takes no condition; for a join with a condition write JOIN ... ON ...
+
+
+# PositionalJoinWithCondition
+statement error
+SELECT * FROM t POSITIONAL JOIN t2 ON t.a = t2.a
+----
+POSITIONAL JOIN pairs rows by their position and takes no condition
+
+
+# CrossApply
+statement error
+SELECT * FROM t CROSS APPLY (SELECT 1) x
+----
+CROSS APPLY is not supported, use CROSS JOIN LATERAL
+
+
+# OuterApply
+statement error
+SELECT * FROM t OUTER APPLY (SELECT 1) x
+----
+OUTER APPLY is not supported, use LEFT JOIN LATERAL (...) ON true
+
+
+# StraightJoin
+statement error
+SELECT * FROM t1 STRAIGHT_JOIN t2 ON t1.a = t2.a
+----
+STRAIGHT_JOIN is not supported, use JOIN (the join order is chosen by the optimizer)
+
+
+# OracleOuterJoin
+statement error
+SELECT * FROM t1, t2 WHERE t1.a = t2.a(+)
+----
+the (+) outer join marker is not supported: write LEFT JOIN ... ON (or RIGHT JOIN), with the (+) side as the optional table
+
+statement error
+SELECT * FROM t1, t2 WHERE t1.a(+) = t2.a
+----
+the (+) outer join marker is not supported: write LEFT JOIN ... ON (or RIGHT JOIN), with the (+) side as the optional table
+

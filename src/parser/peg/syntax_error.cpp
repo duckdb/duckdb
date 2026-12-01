@@ -784,10 +784,164 @@ struct SyntaxHint {
 	idx_t last_index;
 	//! For the keyword quoting hint: the keywords to quote
 	vector<idx_t> quoted;
+	//! The recovery rule that provided the hint, if one did
+	string recovery_rule;
 };
 
 SyntaxHint UnexpectedHint(const TokenIterator &tokens, idx_t index) {
 	return {"Unexpected \"" + tokens.GetToken(index).text + "\"", index};
+}
+
+//! Match `matcher` at `position` of `tokens`; on success `position` is advanced past the match
+bool MatchAt(const Matcher &matcher, const TokenIterator &tokens, idx_t &position, MatchContext &match_context) {
+	TokenIterator token_iterator(tokens);
+	token_iterator.SetPosition(position);
+	MatchState state(token_iterator, match_context);
+	// most positions are ruled out by the first tokens the matcher accepts
+	if (!matcher.first_set.MightMatch(state) || !matcher.MatchParseResult(state).IsSuccess()) {
+		return false;
+	}
+	position = state.token_iterator.Position();
+	return true;
+}
+
+//! The text of the tokens [first, last) as it was written
+string TokenRangeText(const vector<MatcherToken> &statement, idx_t first, idx_t last,
+                      optional_ptr<const string> source) {
+	if (first >= last) {
+		return string();
+	}
+	auto &first_token = statement[first];
+	auto &last_token = statement[last - 1];
+	idx_t end = last_token.offset + last_token.length;
+	if (source && end <= source->size() && first_token.offset <= end) {
+		return source->substr(first_token.offset, end - first_token.offset);
+	}
+	vector<string> texts;
+	for (idx_t i = first; i < last; i++) {
+		texts.push_back(statement[i].text);
+	}
+	return StringUtil::Join(texts, " ");
+}
+
+//! A recovery rule that applies to the failure, and what its elements matched
+struct RecoveryMatch {
+	optional_idx rule;
+	idx_t start = 0;
+	idx_t span_start = 0;
+	idx_t span_end = 0;
+	//! Token range per element of the rule
+	vector<std::pair<idx_t, idx_t>> elements;
+};
+
+//! The recovery rules of the grammar (see ParsedGrammar::AddRecoveryRule). A rule applies if its offending span
+//! contains the token the parser failed on. Of the rules that apply, the one that matches the most tokens wins (it
+//! knows the most about the mistake), then the one declared first. Regular rules are consulted before the generic
+//! repairs, fallback rules (`fallback_rules`) after them.
+bool FindRecoveryRule(vector<MatcherToken> statement, idx_t error_index, const CompiledGrammar &grammar,
+                      const ParserOptions &options, SyntaxHint &result, idx_t statement_start,
+                      optional_ptr<const string> source, bool fallback_rules) {
+	auto recovery = grammar.GetRecoveryGrammar();
+	if (!recovery) {
+		return false;
+	}
+	// a new root iterator: the literal info cached on the tokens belongs to the grammar the statement was parsed with
+	TokenIterator tokens(statement);
+	vector<MatcherSuggestion> suggestions;
+	ParseResultAllocator parse_result_allocator;
+	ArenaAllocator process_allocator(Allocator::DefaultAllocator());
+	ArenaAllocator packrat_allocator(Allocator::DefaultAllocator());
+	ParserPackratCache packrat_cache(packrat_allocator);
+	idx_t furthest = 0;
+	MatchContext match_context(suggestions, parse_result_allocator, process_allocator, furthest,
+	                           MatchMode::BUILD_PARSE_RESULT, options.identifier_case_mode, &packrat_cache);
+	RecoveryMatch best;
+	auto try_rule = [&](idx_t rule_index, idx_t start) {
+		auto &rule = recovery->rules[rule_index];
+		if (rule.fallback != fallback_rules) {
+			return;
+		}
+		RecoveryMatch match;
+		match.start = start;
+		idx_t position = start;
+		for (idx_t i = 0; i < rule.elements.size(); i++) {
+			if (i == rule.span_begin) {
+				if (position > error_index) {
+					return;
+				}
+				match.span_start = position;
+			}
+			idx_t element_start = position;
+			if (position >= statement.size() || !MatchAt(rule.elements[i].get(), tokens, position, match_context)) {
+				return;
+			}
+			match.elements.emplace_back(element_start, position);
+		}
+		match.span_end = position;
+		// The span has to contain the token the parser failed on. A rule that is anchored to the start of the
+		// statement is exempt: it recognises the statement by how it begins, wherever the parser gave up later.
+		if (match.span_end <= error_index && !rule.at_statement_start) {
+			return;
+		}
+		if (best.rule.IsValid()) {
+			idx_t length = match.span_end - match.start;
+			idx_t best_length = best.span_end - best.start;
+			if (length < best_length || (length == best_length && best.rule.GetIndex() < rule_index)) {
+				return;
+			}
+		}
+		match.rule = rule_index;
+		best = std::move(match);
+	};
+	for (idx_t start = error_index + 1; start-- > 0;) {
+		// the candidates at this token, in declaration order
+		vector<idx_t> candidates = recovery->unindexed_rules;
+		auto entry = recovery->rules_by_first_literal.find(statement[start].text);
+		if (entry != recovery->rules_by_first_literal.end()) {
+			candidates.insert(candidates.end(), entry->second.begin(), entry->second.end());
+		}
+		if (start == 0) {
+			candidates.insert(candidates.end(), recovery->statement_start_rules.begin(),
+			                  recovery->statement_start_rules.end());
+		}
+		std::sort(candidates.begin(), candidates.end());
+		for (auto rule_index : candidates) {
+			try_rule(rule_index, start);
+		}
+	}
+	if (!best.rule.IsValid()) {
+		return false;
+	}
+	auto &rule = recovery->rules[best.rule.GetIndex()];
+	// {n} in the message is what the n-th element of the pattern matched
+	string message;
+	for (idx_t i = 0; i < rule.message.size(); i++) {
+		auto close = rule.message[i] == '{' ? rule.message.find('}', i) : string::npos;
+		if (close == string::npos) {
+			message += rule.message[i];
+			continue;
+		}
+		auto number = rule.message.substr(i + 1, close - i - 1);
+		idx_t element = 0;
+		bool is_number = !number.empty() && number.size() <= 3;
+		for (idx_t k = 0; is_number && k < number.size(); k++) {
+			is_number = StringUtil::CharacterIsDigit(number[k]);
+			if (is_number) {
+				element = element * 10 + NumericCast<idx_t>(number[k] - '0');
+			}
+		}
+		if (!is_number || element == 0 || element > best.elements.size()) {
+			message += rule.message[i];
+			continue;
+		}
+		auto &range = best.elements[element - 1];
+		message += TokenRangeText(statement, range.first, range.second, source);
+		i = close;
+	}
+	result = SyntaxHint(message, statement_start + best.span_start);
+	result.last_index = statement_start + best.span_end - 1;
+	result.recovery_rule = rule.name;
+	return true;
 }
 
 //! The most specific hint for the failure at `error_index`, tried from the most to the least confident kind.
@@ -801,6 +955,21 @@ SyntaxHint FindHint(const TokenIterator &tokens, idx_t statement_start, idx_t er
 	const idx_t relative_error = error_index - statement_start;
 	auto &error_token = tokens.GetToken(error_index);
 	const bool at_end = IsEndOfInput(error_token);
+	// a word written twice is the one repair that cannot change what the statement means: it comes first
+	// (repeated punctuation waits, since two operator tokens can also be one operator written apart)
+	if (!at_end) {
+		auto repeated = FindRepeatedToken(tokens, statement_start, error_index, grammar, options);
+		if (repeated.IsValid() && IsWordToken(tokens.GetToken(repeated.GetIndex()))) {
+			return UnexpectedHint(tokens, repeated.GetIndex());
+		}
+	}
+	// a recovery rule of the grammar knows this mistake: its message beats any other repair
+	// (without the quoting hint this is the second pass over the statement, and no rule applied in the first)
+	SyntaxHint recovery_hint(string(), error_index);
+	if (allow_quoting && FindRecoveryRule(statement, relative_error, grammar, options, recovery_hint, statement_start,
+	                                      tokens.Source(), false)) {
+		return recovery_hint;
+	}
 	auto expected = ComputeExpectedTokens(tokens, statement_start, error_index, grammar, options);
 	vector<idx_t> quoted;
 	if (allow_quoting && FindKeywordsToQuote(statement, relative_error, grammar, options, quoted)) {
@@ -875,6 +1044,12 @@ SyntaxHint FindHint(const TokenIterator &tokens, idx_t statement_start, idx_t er
 		if (!substitution.empty()) {
 			return {substitution, error_index};
 		}
+	}
+
+	// the general recovery rules, for failures that no repair explains
+	if (allow_quoting && FindRecoveryRule(statement, relative_error, grammar, options, recovery_hint, statement_start,
+	                                      tokens.Source(), true)) {
+		return recovery_hint;
 	}
 
 	return {DescribeExpected(expected, grammar.GetKeywordHelper()), error_index};
@@ -969,6 +1144,9 @@ ParserException PEGSyntaxError::Create(const TokenIterator &tokens, idx_t statem
 		error = BuildMessage(tokens, statement_start, error_index, hint);
 	}
 	auto extra_info = Exception::InitializeExtraInfo("SYNTAX_ERROR", error.location);
+	if (!hint.recovery_rule.empty()) {
+		extra_info["recovery_rule"] = hint.recovery_rule;
+	}
 	if (!hint.quoted.empty()) {
 		// Whether quoting is what the statement needs depends on what the names refer to, which only the catalog
 		// knows. The repair is attached to the error for the client context to confirm (see ConfirmSyntaxRepair),

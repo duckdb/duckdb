@@ -1,6 +1,8 @@
 #pragma once
 
 #include "duckdb/common/pair.hpp"
+#include "duckdb/common/mutex.hpp"
+#include "duckdb/parser/grammar_change.hpp"
 #include "duckdb/parser/peg/matcher.hpp"
 #include "duckdb/parser/peg/parsed_grammar.hpp"
 
@@ -12,6 +14,37 @@ class GrammarExtension;
 class PassthroughDialect;
 
 using compiled_rules_map_t = case_insensitive_map_t<unique_ptr<CompiledGrammarRule>>;
+
+//! A compiled recovery rule (see ParsedGrammar::AddRecoveryRule)
+struct RecoveryRule {
+	string name;
+	//! The message, with {n} standing for the text matched by the n-th element of the pattern
+	string message;
+	//! The elements of the pattern, matched one after the other. A rule without placeholders in its message has at
+	//! most two: the context and the span.
+	vector<reference<const Matcher>> elements;
+	//! The first element of the offending span
+	idx_t span_begin = 0;
+	//! The pattern starts with ^: it only matches at the start of the statement
+	bool at_statement_start = false;
+	//! Only applies when no rule that is not a fallback does
+	bool fallback = false;
+};
+
+struct CompiledGrammar;
+
+//! The grammar that holds the matchers of the recovery rules. It is never used to parse statements.
+struct RecoveryGrammar {
+	shared_ptr<CompiledGrammar> grammar;
+	//! In order of declaration
+	vector<RecoveryRule> rules;
+	//! Rules whose pattern starts with a literal, by that literal: only these are tried at a token
+	case_insensitive_map_t<vector<idx_t>> rules_by_first_literal;
+	//! Rules that only match at the start of the statement
+	vector<idx_t> statement_start_rules;
+	//! The remaining rules, tried at every token
+	vector<idx_t> unindexed_rules;
+};
 
 struct CompiledGrammar {
 public:
@@ -35,6 +68,13 @@ public:
 	}
 	optional_ptr<const CompiledGrammarRule> GetRule(const string &rule_name) const;
 	optional_ptr<const CompiledGrammarRule> GetRule(PEGRuleId rule_id) const;
+	//! The recovery rules of this grammar, compiled on first use: only a statement that failed to parse gets here.
+	//! Returns nullptr if the grammar has no recovery rules.
+	optional_ptr<const RecoveryGrammar> GetRecoveryGrammar() const;
+	//! Why the recovery rules could not be compiled, if they could not (empty otherwise)
+	const string &RecoveryGrammarError() const {
+		return recovery_error;
+	}
 
 public:
 	static shared_ptr<CompiledGrammar> Get(ClientContext &context);
@@ -50,6 +90,11 @@ public:
 	                                                         const vector<string> &extension_names);
 
 private:
+	//! Compiles the grammar. `matcher_names` are rules whose matchers are returned in `named_matchers`.
+	static shared_ptr<CompiledGrammar> Compile(ParsedGrammar &grammar, const vector<string> &matcher_names,
+	                                           vector<reference<const Matcher>> &named_matchers);
+
+private:
 	MatcherAllocator allocator;
 	unique_ptr<PEGKeywordHelper> keyword_helper;
 	unique_ptr<Tokenizer> tokenizer;
@@ -58,6 +103,13 @@ private:
 	vector<optional_ptr<const CompiledGrammarRule>> rules_by_id;
 	const Matcher &program_matcher;
 	const Matcher &top_level_statement_matcher;
+	//! The changes this grammar was created with on top of the built-in grammar, to rebuild it with recovery rules
+	vector<GrammarChange> grammar_changes;
+	bool has_recovery_rules = false;
+	mutable mutex recovery_lock;
+	mutable bool recovery_initialized = false;
+	mutable unique_ptr<RecoveryGrammar> recovery_grammar;
+	mutable string recovery_error;
 };
 
 //! Per-database holder for the compiled base grammar and the grammars compiled for active grammar extensions.

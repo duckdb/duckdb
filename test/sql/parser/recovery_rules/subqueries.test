@@ -1,0 +1,47 @@
+# name: test/sql/parser/recovery_rules/subqueries.test
+# description: Syntax errors that match the recovery rules of grammar/recovery/subqueries.gram
+# group: [recovery_rules]
+
+# SubqueryWithoutParentheses
+statement error
+SELECT a FROM t WHERE a IN SELECT a FROM t2
+----
+a subquery goes in parentheses: IN (SELECT ...)
+
+statement error
+SELECT a FROM t WHERE EXISTS SELECT 1 FROM t2
+----
+a subquery goes in parentheses: EXISTS (SELECT ...)
+
+statement error
+SELECT a FROM t WHERE a = SELECT max(a) FROM t2
+----
+a subquery goes in parentheses: = (SELECT ...)
+
+statement error
+SELECT * FROM SELECT a FROM t
+----
+a subquery goes in parentheses: FROM (SELECT ...)
+
+statement error
+SELECT * FROM t JOIN SELECT a FROM t2 ON true
+----
+a subquery goes in parentheses: JOIN (SELECT ...)
+
+statement error
+SELECT a FROM t WHERE a NOT IN SELECT a FROM t2
+----
+a subquery goes in parentheses: IN (SELECT ...)
+
+statement error
+SELECT a, SELECT max(a) FROM t2 FROM t
+----
+a subquery goes in parentheses: , (SELECT ...)
+
+
+# CopyQueryWithoutParentheses
+statement error
+COPY SELECT * FROM t TO 'x.csv'
+----
+the query goes in parentheses: COPY (SELECT ...) TO 'file'
+

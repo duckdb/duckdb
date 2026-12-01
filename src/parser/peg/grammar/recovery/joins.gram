@@ -1,0 +1,13 @@
+# Join mistakes
+
+JoinWithoutCondition <- 'FROM' InnerTableRef JoinClause* JoinType? 'JOIN' InnerTableRef @ RecoveryClauseEnd => "a join needs a condition after the table: ON condition or USING (columns); for every combination of rows, write CROSS JOIN"
+CommaJoinWithOn <- 'FROM' TableRef ',' List(TableRef) @ 'ON' => "a comma join takes no ON clause: write JOIN ... ON condition, or keep the comma and put the condition in WHERE"
+OuterJoinWithoutSide <- @ 'OUTER' 'JOIN' => "OUTER JOIN needs a side: LEFT JOIN, RIGHT JOIN or FULL JOIN"
+OuterAndInnerJoin <- ('LEFT' / 'RIGHT' / 'FULL') 'OUTER'? @ 'INNER' => "{1} and INNER contradict each other: write {1} JOIN or INNER JOIN"
+UsingWithoutParentheses <- 'JOIN' InnerTableRef 'USING' @ Identifier => "USING takes its columns in parentheses: USING ({4})"
+CrossJoinWithCondition <- 'CROSS' 'JOIN' InnerTableRef @ ('ON' / 'USING') => "CROSS JOIN takes no condition; for a join with a condition write JOIN ... {4} ..."
+PositionalJoinWithCondition <- 'POSITIONAL' 'JOIN' InnerTableRef @ ('ON' / 'USING') => "POSITIONAL JOIN pairs rows by their position and takes no condition"
+CrossApply <- @ 'CROSS' 'APPLY' => "CROSS APPLY is not supported, use CROSS JOIN LATERAL"
+OuterApply <- @ 'OUTER' 'APPLY' => "OUTER APPLY is not supported, use LEFT JOIN LATERAL (...) ON true"
+StraightJoin <- @ 'STRAIGHT_JOIN' Identifier => "STRAIGHT_JOIN is not supported, use JOIN (the join order is chosen by the optimizer)"
+OracleOuterJoin <- @ '(' '+' ')' => "the (+) outer join marker is not supported: write LEFT JOIN ... ON (or RIGHT JOIN), with the (+) side as the optional table"

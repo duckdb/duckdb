@@ -57,6 +57,10 @@ GrammarChange GrammarChange::AddTerminalRuleOverride(const string &rule_name,
 	              std::move(matcher_factory));
 }
 
+GrammarChange GrammarChange::AddRecoveryRule(const string &rule_definition) {
+	return Create(GrammarChangeType::ADD_RECOVERY_RULE, string(), rule_definition);
+}
+
 string GrammarChange::TypeName() const {
 	switch (type) {
 	case GrammarChangeType::ADD_RULE:
@@ -75,6 +79,8 @@ string GrammarChange::TypeName() const {
 		return "SET_TRANSFORM";
 	case GrammarChangeType::ADD_TERMINAL_RULE_OVERRIDE:
 		return "ADD_TERMINAL_RULE_OVERRIDE";
+	case GrammarChangeType::ADD_RECOVERY_RULE:
+		return "ADD_RECOVERY_RULE";
 	default:
 		throw InternalException("Unsupported grammar change type");
 	}
@@ -105,6 +111,9 @@ void GrammarChange::Apply(ParsedGrammar &grammar) const {
 		break;
 	case GrammarChangeType::ADD_TERMINAL_RULE_OVERRIDE:
 		grammar.AddTerminalRuleOverride(rule_name, matcher_factory);
+		break;
+	case GrammarChangeType::ADD_RECOVERY_RULE:
+		grammar.AddRecoveryRule(definition);
 		break;
 	default:
 		throw InternalException("Unsupported grammar change type");

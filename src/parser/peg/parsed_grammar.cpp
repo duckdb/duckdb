@@ -7,12 +7,14 @@
 #else
 #include "duckdb/parser/peg/inlined_grammar.hpp"
 #endif
+#include "duckdb/parser/peg/inlined_recovery_grammar.hpp"
 
 namespace duckdb {
 
 ParsedGrammar::ParsedGrammar(ParsedGrammar &&other) noexcept
     : rules(std::move(other.rules)),
-      terminal_rule_override_callbacks(std::move(other.terminal_rule_override_callbacks)) {
+      terminal_rule_override_callbacks(std::move(other.terminal_rule_override_callbacks)),
+      recovery_rules(std::move(other.recovery_rules)) {
 	string_heap.Move(other.string_heap);
 }
 
@@ -24,6 +26,7 @@ ParsedGrammar &ParsedGrammar::operator=(ParsedGrammar &&other) noexcept {
 		string_heap.Move(other.string_heap);
 		rules = std::move(other.rules);
 		terminal_rule_override_callbacks = std::move(other.terminal_rule_override_callbacks);
+		recovery_rules = std::move(other.recovery_rules);
 	}
 	return *this;
 }
@@ -51,7 +54,21 @@ ParsedGrammar ParsedGrammar::CreateDefault() {
 #endif
 	auto result = Parse(grammar);
 	PEGTransformerFactory::RegisterDefaultTransforms(result);
+	// the built-in recovery rules, one per line (see grammar/recovery/*.gram)
+	for (auto &rule : StringUtil::Split(string(const_char_ptr_cast(INLINED_PEG_RECOVERY_GRAMMAR)), '\n')) {
+		if (!rule.empty()) {
+			result.AddRecoveryRule(rule);
+		}
+	}
 	return result;
+}
+
+void ParsedGrammar::AddRecoveryRule(const string &rule_definition) {
+	if (rule_definition.find("<-") == string::npos) {
+		throw InvalidInputException("Recovery rule \"%s\" must have the form Name <- pattern => \"message\"",
+		                            rule_definition);
+	}
+	recovery_rules.push_back(rule_definition);
 }
 
 optional_ptr<const ParsedGrammarRule> ParsedGrammar::GetRule(const string &rule_name) const {

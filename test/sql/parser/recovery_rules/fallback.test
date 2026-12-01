@@ -1,0 +1,55 @@
+# name: test/sql/parser/recovery_rules/fallback.test
+# description: Syntax errors that match the recovery rules of grammar/recovery/fallback.gram
+# group: [recovery_rules]
+
+# MissingSemicolon
+statement error
+SELECT 1 SELECT 2
+----
+two statements must be separated by a semicolon (;)
+
+statement error
+CREATE TABLE y (a INT) INSERT INTO y VALUES (1)
+----
+two statements must be separated by a semicolon (;)
+
+
+# StatementStartsWithClause
+statement error
+WHERE a = 1
+----
+a statement cannot start with WHERE; if it continues the statement before it, remove the semicolon between them
+
+
+# HashComment
+statement error
+SELECT a FROM t # comment
+----
+# does not start a comment: write -- for a comment to the end of the line, or /* ... */
+
+
+# CreateTableWithoutParentheses
+statement error
+CREATE TABLE x a INTEGER
+----
+column definitions go in parentheses: CREATE TABLE x (a INTEGER)
+
+
+# IsWithValue
+statement error
+SELECT a FROM t WHERE a IS c
+----
+IS only tests for NULL, TRUE, FALSE and UNKNOWN; to compare two values use = or <>, or IS [NOT] DISTINCT FROM to treat NULL as a value
+
+statement error
+SELECT a FROM t WHERE a IS 5
+----
+IS only tests for NULL, TRUE, FALSE and UNKNOWN; to compare two values use = or <>, or IS [NOT] DISTINCT FROM to treat NULL as a value
+
+
+# AttachWithoutAs
+statement error
+ATTACH 'x.db' y
+----
+the name of an attached database follows AS: ATTACH 'x.db' AS y
+

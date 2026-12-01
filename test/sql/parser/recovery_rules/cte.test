@@ -1,0 +1,74 @@
+# name: test/sql/parser/recovery_rules/cte.test
+# description: Syntax errors that match the recovery rules of grammar/recovery/cte.gram
+# group: [recovery_rules]
+
+# CteWithoutAs
+statement error
+WITH c (SELECT 1) SELECT * FROM c
+----
+a CTE is written name AS (query): c AS (...)
+
+
+# CteWithoutParentheses
+statement error
+WITH c AS SELECT 1 SELECT * FROM c
+----
+the query of a CTE goes in parentheses: c AS (SELECT ...)
+
+
+# CteWithEquals
+statement error
+WITH c = (SELECT 1) SELECT * FROM c
+----
+a CTE is written name AS (query): c AS (...)
+
+
+# CteRecursiveAfterName
+statement error
+WITH c RECURSIVE AS (SELECT 1) SELECT * FROM c
+----
+RECURSIVE comes right after WITH: WITH RECURSIVE c AS (...)
+
+
+# CteRecursiveBeforeWith
+statement error
+RECURSIVE WITH c AS (SELECT 1) SELECT * FROM c
+----
+write WITH RECURSIVE
+
+
+# CteRepeatedWith
+statement error
+WITH c AS (SELECT 1), WITH d AS (SELECT 2) SELECT * FROM c
+----
+WITH is written once; further CTEs follow after a comma: WITH a AS (...), b AS (...)
+
+
+# CteWithoutStatement
+statement error
+WITH c AS (SELECT 1)
+----
+a WITH clause must be followed by the statement that uses it, e.g. SELECT ... FROM cte_name
+
+statement error
+WITH a AS (SELECT 1), b AS (SELECT 2);
+----
+a WITH clause must be followed by the statement that uses it, e.g. SELECT ... FROM cte_name
+
+
+# CteBeforeOtherStatement
+statement error
+WITH c AS (SELECT 1) COPY (SELECT * FROM c) TO 'x.csv'
+----
+a WITH clause belongs to a query and cannot come before COPY: put it inside, e.g. COPY (WITH ... SELECT ...) TO 'file', CREATE TABLE name AS WITH ... SELECT ..., EXPLAIN WITH ... SELECT ...
+
+statement error
+WITH c AS (SELECT 1) CREATE TABLE x AS SELECT * FROM c
+----
+a WITH clause belongs to a query and cannot come before CREATE: put it inside, e.g. COPY (WITH ... SELECT ...) TO 'file', CREATE TABLE name AS WITH ... SELECT ..., EXPLAIN WITH ... SELECT ...
+
+statement error
+WITH c AS (SELECT 1) EXPLAIN SELECT * FROM c
+----
+a WITH clause belongs to a query and cannot come before EXPLAIN: put it inside, e.g. COPY (WITH ... SELECT ...) TO 'file', CREATE TABLE name AS WITH ... SELECT ..., EXPLAIN WITH ... SELECT ...
+

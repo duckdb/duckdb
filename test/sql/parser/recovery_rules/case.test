@@ -1,0 +1,83 @@
+# name: test/sql/parser/recovery_rules/case.test
+# description: Syntax errors that match the recovery rules of grammar/recovery/case.gram
+# group: [recovery_rules]
+
+# CaseElseIf
+statement error
+SELECT CASE WHEN a > 1 THEN 1 ELSE IF a > 0 THEN 2 END FROM t
+----
+CASE has no ELSE IF: add another WHEN condition THEN result branch before ELSE
+
+
+# CaseElsif
+statement error
+SELECT CASE WHEN a > 1 THEN 1 ELSIF a > 0 THEN 2 END FROM t
+----
+CASE has no ELSIF: add another WHEN condition THEN result branch
+
+statement error
+SELECT CASE WHEN a > 1 THEN 1 ELSEIF a > 0 THEN 2 END FROM t
+----
+CASE has no ELSEIF: add another WHEN condition THEN result branch
+
+
+# CaseEndCase
+statement error
+SELECT CASE WHEN a > 1 THEN 1 ELSE 2 END CASE FROM t
+----
+a CASE expression ends with END, not END CASE
+
+
+# CaseWhenWithoutThen
+statement error
+SELECT CASE WHEN a > 1 ELSE 2 END FROM t
+----
+WHEN condition must be followed by THEN result
+
+statement error
+SELECT CASE WHEN a > 1 DO 1 ELSE 2 END FROM t
+----
+WHEN condition must be followed by THEN result
+
+
+# CaseCommaBetweenBranches
+statement error
+SELECT CASE WHEN a > 1 THEN 1, WHEN a > 0 THEN 2 END FROM t
+----
+the branches of a CASE expression are not separated by commas
+
+
+# CaseWithoutWhen
+statement error
+SELECT CASE a > 1 THEN 1 ELSE 2 END FROM t
+----
+a condition in CASE needs WHEN: CASE WHEN a > 1 THEN ...
+
+
+# CaseIf
+statement error
+SELECT CASE IF a > 1 THEN 1 ELSE 2 END FROM t
+----
+write CASE WHEN condition THEN result
+
+
+# CaseTwoElse
+statement error
+SELECT CASE WHEN a > 1 THEN 1 ELSE 2 ELSE 3 END FROM t
+----
+a CASE expression has one ELSE; use WHEN condition THEN result for further branches
+
+
+# IfThenExpression
+statement error
+SELECT IF a > 1 THEN 1 ELSE 2 END FROM t
+----
+IF ... THEN is not an expression: write CASE WHEN condition THEN a ELSE b END, or if(condition, a, b)
+
+
+# TernaryOperator
+statement error
+SELECT a > 1 ? 1 : 2 FROM t
+----
+there is no ?: operator: write CASE WHEN condition THEN a ELSE b END, or if(condition, a, b)
+

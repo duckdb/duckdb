@@ -1,0 +1,12 @@
+# Helper rules for recovery rules. See "Recovery Rules" in src/parser/peg/README.md.
+# A line without => "message" is a helper: it is only visible to recovery rules and never part of the grammar that
+# statements are parsed with.
+
+RecoveryEnd <- ';' / EndOfInput
+RecoveryQueryStart <- 'SELECT' / 'FROM' / 'VALUES'
+RecoveryStatementStart <- 'SELECT' / 'INSERT' / 'UPDATE' / 'DELETE' / 'CREATE' / 'DROP' / 'ALTER' / 'COPY' / 'SET' / 'PRAGMA' / 'ATTACH' / 'USE' / 'BEGIN' / 'COMMIT' / 'EXPLAIN'
+RecoveryClauseEnd <- 'WHERE' / 'GROUP' / 'HAVING' / 'QUALIFY' / 'ORDER' / 'LIMIT' / 'UNION' / 'EXCEPT' / 'INTERSECT' / ')' / RecoveryEnd
+RecoveryStatementBeginning <- 'SELECT' DistinctClause? TargetList / 'INSERT' 'INTO' / 'UPDATE' BaseTableName 'SET' / 'DELETE' 'FROM' / 'CREATE' / 'DROP' / 'ALTER' / 'COPY' / 'SET' / 'PRAGMA' / 'ATTACH' / 'USE' / 'BEGIN' / 'COMMIT' / 'EXPLAIN'
+RecoveryComparison <- '=' / '<>' / '!=' / '<' / '>' / '<=' / '>='
+RecoveryLiteral <- NumberLiteral / StringLiteral
+RecoveryValue <- NumberLiteral / StringLiteral / Identifier
