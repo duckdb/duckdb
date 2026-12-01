@@ -521,7 +521,6 @@ struct ICUDatePart : public ICUDateFunc {
 	static duckdb::unique_ptr<FunctionData> BindStruct(BindScalarFunctionInput &input) {
 		auto &bound_function = input.GetBoundFunction();
 		auto &context = input.GetClientContext();
-		auto &arguments = input.GetArguments();
 
 		// collect names and deconflict, construct return type
 		auto parts_list = input.GetConstant(0);

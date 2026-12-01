@@ -172,7 +172,7 @@ struct ICUTableRange {
 		} else {
 			names.emplace_back("range");
 		}
-		return std::move(result);
+		return result;
 	}
 
 	static unique_ptr<LocalTableFunctionState> RangeDateTimeLocalInit(ExecutionContext &context,
