@@ -187,3 +187,18 @@ statement error
 UPDATE checked SET v = checked_src.v FROM checked_src WHERE checked.id = checked_src.id
 ----
 CHECK constraint failed on table "checked" with expression CHECK((v > 0))
+
+# an update of an indexed column runs as delete + insert. Also, it checks the matches it does not write
+statement ok
+CREATE TABLE checked_indexed (id INTEGER, v INTEGER CHECK (v > 0));
+
+statement ok
+CREATE INDEX checked_indexed_v ON checked_indexed(v);
+
+statement ok
+INSERT INTO checked_indexed VALUES (1, 1);
+
+statement error
+UPDATE checked_indexed SET v = s.v FROM (VALUES (1, 5), (1, -1), (1, 5)) s(id, v) WHERE checked_indexed.id = s.id
+----
+CHECK constraint failed on table "checked_indexed" with expression CHECK((v > 0))
