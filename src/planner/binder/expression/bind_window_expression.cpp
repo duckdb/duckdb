@@ -178,15 +178,16 @@ BindResult BaseSelectBinder::BindWindowExpression(WindowExpression &window, idx_
 	transport_try_errors = false;
 	ErrorData error;
 	vector<unique_ptr<Expression>> bound_args;
-	for (auto &child : window.GetArgumentsMutable()) {
-		// arguments are aliased by their name, if any (see BindFunction for the rationale)
-		if (!presence) {
-			bound_args.push_back(BindChild(child.GetExpressionMutable(), depth, error, child.GetName()));
-			continue;
-		}
-		auto &star = child.GetExpressionMutable()->Cast<StarExpression>();
+	if (presence) {
+		D_ASSERT(window.GetArguments().size() == 1);
+		const auto &star = window.GetArguments()[0].GetExpression().Cast<StarExpression>();
 		bound_columns.push_back({Identifier(star.ToString()), star.GetQueryLocation()});
 		bound_args.push_back(std::move(presence));
+	} else {
+		for (auto &child : window.GetArgumentsMutable()) {
+			// arguments are aliased by their name, if any (see BindFunction for the rationale)
+			bound_args.push_back(BindChild(child.GetExpressionMutable(), depth, error, child.GetName()));
+		}
 	}
 	vector<unique_ptr<Expression>> bound_partitions;
 	for (auto &child : window.PartitionsMutable()) {
