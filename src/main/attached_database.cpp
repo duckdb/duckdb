@@ -1,4 +1,5 @@
 #include "duckdb/main/attached_database.hpp"
+#include "duckdb/main/context.hpp"
 #include "duckdb/logging/log_manager.hpp"
 
 #include "duckdb/catalog/duck_catalog.hpp"
@@ -119,6 +120,10 @@ ValidChecker &ValidChecker::Get(AttachedDatabase &db) {
 	return db.GetValidChecker();
 }
 
+Context &AttachedDatabase::GetContext() {
+	return db.GetContext();
+}
+
 AttachedDatabase::AttachedDatabase(DatabaseInstance &db, AttachedDatabaseType type)
     : CatalogEntry(CatalogType::DATABASE_ENTRY,
                    Identifier(type == AttachedDatabaseType::SYSTEM_DATABASE ? SYSTEM_CATALOG : TEMP_CATALOG), 0),
@@ -207,9 +212,11 @@ AttachedDatabase::AttachedDatabase(DatabaseInstance &db, Catalog &catalog_p, Sto
 }
 
 AttachedDatabase::~AttachedDatabase() {
-	if (!is_closed && is_detached) {
-		// a reference held outside of a transaction outlived the detach
-		auto action = Exception::UncaughtException() ? DatabaseCloseAction::SKIP_CHECKPOINT : detach_close_action;
+	if (!is_closed && (is_detached || IsTemporary())) {
+		// a reference held outside of a transaction outlived the detach, or a shared transaction outlived its
+		// connection
+		auto action = Exception::UncaughtException() || IsTemporary() ? DatabaseCloseAction::SKIP_CHECKPOINT
+		                                                              : detach_close_action;
 		try {
 			Close(action);
 		} catch (std::exception &ex) {
@@ -346,7 +353,7 @@ void AttachedDatabase::Initialize(optional_ptr<ClientContext> context) {
 		catalog->Initialize(context, false);
 	}
 	if (storage) {
-		storage->Initialize(context);
+		storage->Initialize(Context::GetOrDatabase(context, db));
 	}
 }
 
@@ -485,7 +492,7 @@ void AttachedDatabase::Close(const DatabaseCloseAction action) {
 			if (should_checkpoint) {
 				CheckpointOptions options;
 				options.wal_action = CheckpointWALAction::DELETE_WAL;
-				storage->CreateCheckpoint(QueryContext(), options);
+				storage->CreateCheckpoint(GetDatabase().GetContext(), options);
 			}
 		}
 	} catch (std::exception &ex) {
