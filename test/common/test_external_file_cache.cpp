@@ -1700,14 +1700,14 @@ TEST_CASE("A small file the cache handles but cannot validate is kept whole, and
 	const idx_t FILE_SIZE = 20000;
 	auto content = MakeTestContent(FILE_SIZE);
 	EFCTestFileGuard test_file("test_efc_whole_no_validators.bin", content);
-	BoundFileSystem no_validators_bound(*no_validators_fs, nullptr);
-	BoundFileSystem validators_bound(*validators_fs, nullptr);
+	BoundFileSystem no_validators_bound(*no_validators_fs, db.instance->GetContext());
+	BoundFileSystem validators_bound(*validators_fs, db.instance->GetContext());
 	CachingFileSystem no_validators_cfs(no_validators_bound, db_instance);
 	CachingFileSystem validators_cfs(validators_bound, db_instance);
 
 	SECTION("a validated open without validators is not served by the cache, and keeps the whole file it reads") {
-		auto handle =
-		    no_validators_cfs.OpenFile(MakeValidatingOpenFileInfo(test_file.GetPath()), FileFlags::FILE_FLAGS_READ);
+		auto handle = no_validators_cfs.OpenFile(
+		    db.instance->GetContext(), MakeValidatingOpenFileInfo(test_file.GetPath()), FileFlags::FILE_FLAGS_READ);
 		REQUIRE(!handle->ReadsAreCached());
 		REQUIRE(handle->RequestWholeFileRead() == CachingFileHandle::WHOLE_FILE_READ_MAXIMUM_SIZE);
 		REQUIRE(ReadFull(*handle, FILE_SIZE) == content);
@@ -1715,15 +1715,15 @@ TEST_CASE("A small file the cache handles but cannot validate is kept whole, and
 		REQUIRE(ReadFull(*handle, 100, 5000) == content.substr(5000, 100));
 		REQUIRE(no_validators_fs->TakeReads() == vector<pair<idx_t, idx_t>> {{0, FILE_SIZE}});
 		// nothing went into the cache: another open reads the file again
-		auto other =
-		    no_validators_cfs.OpenFile(MakeValidatingOpenFileInfo(test_file.GetPath()), FileFlags::FILE_FLAGS_READ);
+		auto other = no_validators_cfs.OpenFile(
+		    db.instance->GetContext(), MakeValidatingOpenFileInfo(test_file.GetPath()), FileFlags::FILE_FLAGS_READ);
 		REQUIRE(!other->HoldsWholeFile());
 		REQUIRE(ReadFull(*other, 100, 5000) == content.substr(5000, 100));
 		REQUIRE(no_validators_fs->TakeReads() == vector<pair<idx_t, idx_t>> {{5000, 100}});
 	}
 	SECTION("a file the cache serves is not kept by the handle") {
-		auto handle =
-		    validators_cfs.OpenFile(MakeValidatingOpenFileInfo(test_file.GetPath()), FileFlags::FILE_FLAGS_READ);
+		auto handle = validators_cfs.OpenFile(
+		    db.instance->GetContext(), MakeValidatingOpenFileInfo(test_file.GetPath()), FileFlags::FILE_FLAGS_READ);
 		REQUIRE(handle->ReadsAreCached());
 		REQUIRE(handle->RequestWholeFileRead() == 0);
 		REQUIRE(ReadFull(*handle, FILE_SIZE) == content);
@@ -1738,9 +1738,10 @@ TEST_CASE("A file of exactly the whole-file bound is kept whole", "[external_fil
 	const idx_t FILE_SIZE = CachingFileHandle::WHOLE_FILE_READ_MAXIMUM_SIZE;
 	auto content = MakeTestContent(FILE_SIZE);
 	EFCTestFileGuard test_file("test_efc_whole_bound_file.bin", content);
-	BoundFileSystem off_disk_bound(*off_disk_fs, nullptr);
+	BoundFileSystem off_disk_bound(*off_disk_fs, db.instance->GetContext());
 	CachingFileSystem cfs(off_disk_bound, db_instance);
-	auto handle = cfs.OpenFile(MakeTestOpenFileInfo(test_file.GetPath()), FileFlags::FILE_FLAGS_READ);
+	auto handle =
+	    cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(test_file.GetPath()), FileFlags::FILE_FLAGS_READ);
 	REQUIRE(handle->RequestWholeFileRead() == CachingFileHandle::WHOLE_FILE_READ_MAXIMUM_SIZE);
 	REQUIRE(ReadFull(*handle, FILE_SIZE) == content);
 	REQUIRE(handle->HoldsWholeFile());
@@ -1759,12 +1760,12 @@ TEST_CASE("A handle keeps a whole small file it reads off disk when asked to", "
 	EFCTestFileGuard test_file("test_efc_whole_small_file.bin", content);
 	const auto large_content = MakeTestContent(CachingFileHandle::WHOLE_FILE_READ_MAXIMUM_SIZE + 1);
 	EFCTestFileGuard large_file("test_efc_whole_large_file.bin", large_content);
-	BoundFileSystem off_disk_bound(*off_disk_fs, nullptr);
-	BoundFileSystem on_disk_bound(*on_disk_fs, nullptr);
+	BoundFileSystem off_disk_bound(*off_disk_fs, db.instance->GetContext());
+	BoundFileSystem on_disk_bound(*on_disk_fs, db.instance->GetContext());
 	CachingFileSystem off_disk_cfs(off_disk_bound, db_instance);
 	CachingFileSystem on_disk_cfs(on_disk_bound, db_instance);
 	auto open = [&](CachingFileSystem &cfs, const string &path) {
-		return cfs.OpenFile(MakeTestOpenFileInfo(path), FileFlags::FILE_FLAGS_READ);
+		return cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(path), FileFlags::FILE_FLAGS_READ);
 	};
 	const auto read_and_part = vector<pair<idx_t, idx_t>> {{0, FILE_SIZE}, {5000, 100}};
 
