@@ -85,9 +85,9 @@ true
 statement error
 SELECT 1 IS NULL = FALSE = TRUE;
 ----
-Parser Error: Chained comparisons are not supported, use AND to combine comparisons
+Parser Error: Chained comparisons are not supported: combine the comparisons with AND or OR, or add parentheses
 
 statement error
 SELECT 1 IS NULL IS DISTINCT FROM FALSE IS DISTINCT FROM TRUE;
 ----
-Parser Error: Chained comparisons are not supported, use AND to combine comparisons
+Parser Error: Chained comparisons are not supported: combine the comparisons with AND or OR, or add parentheses

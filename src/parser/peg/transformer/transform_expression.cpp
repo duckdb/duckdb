@@ -772,7 +772,8 @@ PEGTransformerFactory::TransformIsExpression(PEGTransformer &transformer,
 	for (auto &tail : *is_expression_continuation) {
 		if (tail.type == previous_type &&
 		    (tail.type == ExpressionTailType::DISTINCT || tail.type == ExpressionTailType::COMPARISON)) {
-			throw ParserException("Chained comparisons are not supported, use AND to combine comparisons");
+			throw ParserException(
+			    "Chained comparisons are not supported: combine the comparisons with AND or OR, or add parentheses");
 		}
 		switch (tail.type) {
 		case ExpressionTailType::IS_TEST:
@@ -893,7 +894,8 @@ PEGTransformerFactory::TransformIsDistinctFromExpression(PEGTransformer &transfo
 		return expr;
 	}
 	if (is_distinct_from_tail->size() > 1) {
-		throw ParserException("Chained comparisons are not supported, use AND to combine comparisons");
+		throw ParserException(
+		    "Chained comparisons are not supported: combine the comparisons with AND or OR, or add parentheses");
 	}
 	for (auto &is_distinct : *is_distinct_from_tail) {
 		expr = ApplyIsDistinctFromTail(std::move(expr), std::move(is_distinct));
@@ -909,7 +911,8 @@ unique_ptr<ParsedExpression> PEGTransformerFactory::TransformComparisonExpressio
 		return expr;
 	}
 	if (comparison_expression_tail->size() > 1) {
-		throw ParserException("Chained comparisons are not supported, use AND to combine comparisons");
+		throw ParserException(
+		    "Chained comparisons are not supported: combine the comparisons with AND or OR, or add parentheses");
 	}
 	auto cmp_depth_guard = transformer.StackCheck(comparison_expression_tail->size());
 	for (auto &comparison_expr : *comparison_expression_tail) {
