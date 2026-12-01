@@ -3,6 +3,7 @@
 #include "duckdb/optimizer/column_binding_replacer.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 
@@ -229,4 +230,47 @@ TEST_CASE("Indexed column binding replacer matches sequential application", "[op
 	binding = binding_a;
 	chaining.Replace(binding);
 	REQUIRE(binding == binding_c);
+}
+
+class RecordingColumnBindingReplacer : public ColumnBindingReplacer {
+public:
+	vector<ColumnBinding> visited;
+
+protected:
+	unique_ptr<Expression> VisitReplace(BoundColumnRefExpression &expr, unique_ptr<Expression> *expr_ptr) override {
+		visited.push_back(expr.Binding());
+		return ColumnBindingReplacer::VisitReplace(expr, expr_ptr);
+	}
+};
+
+TEST_CASE("Column binding replacement traverses deep expressions in order", "[optimizer][bindings]") {
+	auto old_binding = ColumnBinding(TableIndex(0), ProjectionIndex(0));
+	auto new_binding = ColumnBinding(TableIndex(1), ProjectionIndex(0));
+	auto later_binding = ColumnBinding(TableIndex(2), ProjectionIndex(0));
+	vector<ColumnBinding> expected;
+	vector<unique_ptr<Expression>> children;
+	for (idx_t i = 0; i < 3; i++) {
+		expected.emplace_back(TableIndex(0), ProjectionIndex(i));
+		children.push_back(make_uniq<BoundColumnRefExpression>(LogicalType::BOOLEAN, expected.back()));
+	}
+	for (idx_t depth = 0; depth < 65536; depth++) {
+		children[0] = make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_IS_NOT_NULL, LogicalType::BOOLEAN,
+		                                                 std::move(children[0]));
+	}
+	unique_ptr<Expression> expression = make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_COALESCE,
+	                                                                       LogicalType::BOOLEAN, std::move(children));
+	RecordingColumnBindingReplacer replacer;
+	// A replacement expression must not be visited again.
+	replacer.replacement_bindings.emplace_back(new_binding, later_binding);
+	replacer.replacement_bindings.emplace_back(old_binding, new_binding);
+	replacer.VisitExpression(&expression);
+
+	// Tear down the chain iteratively too, before assertions can unwind it.
+	auto &first = expression->Cast<BoundOperatorExpression>().GetChildrenMutable()[0];
+	while (first->GetExpressionClass() == ExpressionClass::BOUND_OPERATOR) {
+		auto parent = std::move(first);
+		first = std::move(parent->Cast<BoundOperatorExpression>().GetChildrenMutable()[0]);
+	}
+	REQUIRE(replacer.visited == expected);
+	REQUIRE(first->Cast<BoundColumnRefExpression>().Binding() == new_binding);
 }

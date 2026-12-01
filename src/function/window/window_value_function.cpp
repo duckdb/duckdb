@@ -710,7 +710,11 @@ void WindowLeadLagExecutor::GetData(ExecutionContext &context, DataChunk &eval_c
 				// (4) evaluate the expression provided to LEAD/LAG on this row.
 				if (nth_index.second) {
 					//	Overflow
-					FlatVector::SetNull(result, i, true);
+					if (has_default) {
+						leadlag_default.CopyCell(result, i);
+					} else {
+						FlatVector::SetNull(result, i, true);
+					}
 				} else {
 					cursor.CopyCell(0, nth_index.first, result, i);
 				}
@@ -1838,6 +1842,8 @@ WindowFunction FillFun::GetFunction() {
 
 	//! Never ignore nulls (that's the point!)
 	fun.SetCanIgnoreNulls(false);
+	//! The ORDER BY values are the X axis of the interpolation
+	fun.SetRequiresOrdering(true);
 
 	return fun;
 }
