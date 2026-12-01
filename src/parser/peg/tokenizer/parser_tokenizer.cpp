@@ -1,5 +1,6 @@
 #include "duckdb/parser/peg/tokenizer/parser_tokenizer.hpp"
 #include "duckdb/common/exception/parser_exception.hpp"
+#include "duckdb/common/to_string.hpp"
 
 namespace duckdb {
 

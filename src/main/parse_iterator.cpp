@@ -343,9 +343,8 @@ bool ParseIterator::Peek() {
 		unordered_map<string, string> extra_info;
 		string message;
 		if (error.Type() == ExceptionType::PARSER && ConfirmSyntaxRepair(error, extra_info, message)) {
-			ParserException settled(extra_info, message);
-			ApplyInvalidationPolicy(ErrorData(settled));
-			throw settled;
+			ApplyInvalidationPolicy(ErrorData(ParserException(extra_info, message)));
+			throw ParserException(extra_info, message);
 		}
 		// Rendering the error for display is left to the caller, since some render errors themselves
 		ApplyInvalidationPolicy(error);
