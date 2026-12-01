@@ -81,18 +81,6 @@ public:
 		return is_set;
 	}
 
-	//! Serialized form of a set, empty identifier: a single NUL byte, which cannot occur in a parsed name (and is valid
-	//! UTF-8, so it survives JSON). An unset identifier is serialized as the empty string.
-	string GetSerializedName() const {
-		return is_set && value.empty() ? string(1, '\0') : value;
-	}
-	static Identifier FromSerializedName(string serialized) {
-		if (serialized.size() == 1 && serialized[0] == '\0') {
-			return Identifier(string());
-		}
-		return serialized.empty() ? Identifier() : Identifier(std::move(serialized));
-	}
-
 	//! The same identifier, but set (an unset identifier becomes the empty identifier)
 	Identifier AsSet() const {
 		return Identifier(value);

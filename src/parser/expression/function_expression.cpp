@@ -58,23 +58,6 @@ FunctionExpression::FunctionExpression(const Identifier &function_name, vector<F
                          distinct, is_operator, export_state) {
 }
 
-bool FunctionExpression::RendersAsStructLiteral() const {
-	auto qualification = qualified_name.QualificationToString();
-	if (qualified_name.Name() != Identifier("struct_pack") || (!qualification.empty() && qualification != "system.main.") ||
-	    distinct || filter ||
-	    (order_bys && !order_bys->orders.empty()) || export_state) {
-		return false;
-	}
-	bool has_empty_name = false;
-	for (auto &argument : arguments) {
-		if (!argument.HasName()) {
-			return false;
-		}
-		has_empty_name = has_empty_name || argument.GetName().empty();
-	}
-	return has_empty_name;
-}
-
 string FunctionExpression::ToString() const {
 	if (is_operator) {
 		// built-in operator
@@ -90,16 +73,6 @@ string FunctionExpression::ToString() const {
 			return StringUtil::Format("(%s %s %s)", arguments[0].ToString(), qualified_name.Name().GetIdentifierName(),
 			                          arguments[1].ToString());
 		}
-	}
-	if (RendersAsStructLiteral()) {
-		// HACK: `"" := x` does not parse (empty identifiers are rejected), so use a struct literal; remove once allowed
-		return "{" +
-		       StringUtil::Join(arguments, arguments.size(), ", ",
-		                        [&](const FunctionArgument &child) {
-			                        return KeywordHelper::WriteQuoted(child.GetName().GetIdentifierName(), '\'') +
-			                               ": " + child.GetExpression().ToString();
-		                        }) +
-		       "}";
 	}
 	// standard function call - render the full qualification, the schema path can be nested (e.g. s1.s2.s3.my_macro)
 	string result = qualified_name.QualificationToString();
@@ -165,7 +138,7 @@ void FunctionExpression::Serialize(Serializer &serializer) const {
 		vector<unique_ptr<ParsedExpression>> children;
 		for (auto &arg : arguments) {
 			auto copy = arg.GetExpression().Copy();
-			copy->SetAlias(Identifier(arg.GetName().GetSerializedName()));
+			copy->SetAlias(arg.GetName());
 			children.push_back(std::move(copy));
 		}
 		serializer.WritePropertyWithDefault<vector<unique_ptr<ParsedExpression>>>(202, "children", children);
@@ -203,7 +176,7 @@ unique_ptr<ParsedExpression> FunctionExpression::Deserialize(Deserializer &deser
 	if (!children.empty()) {
 		result->arguments.reserve(children.size());
 		for (auto &child : children) {
-			auto name = Identifier::FromSerializedName(child->GetAlias().GetIdentifierName());
+			auto name = child->GetAlias();
 			result->arguments.emplace_back(std::move(name), std::move(child));
 		}
 
