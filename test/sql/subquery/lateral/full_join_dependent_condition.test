@@ -1,0 +1,35 @@
+# name: test/sql/subquery/lateral/full_join_dependent_condition.test
+# description: FULL JOIN whose ON subquery references an outer lateral relation (issues #27716, #27726)
+# group: [lateral]
+
+statement ok
+CREATE TABLE t(x INT);
+
+# the ON subquery references a.x (outside the FULL JOIN), b.y and c.x; the dependent join must be flattened
+query I
+SELECT 1 FROM t a, (SELECT (SELECT x) y FROM t) b FULL JOIN t c ON (SELECT a.x + b.y + c.x) = 1;
+----
+
+statement ok
+INSERT INTO t VALUES (1), (2);
+
+query III
+SELECT a.x, b.y, c.x FROM t a, (SELECT (SELECT x) y FROM t) b FULL JOIN t c ON (SELECT a.x + b.y + c.x) = 4 ORDER BY ALL;
+----
+1	1	2
+1	2	1
+2	1	1
+2	2	NULL
+2	NULL	2
+
+# same plan shape without the outer lateral reference
+statement ok
+CREATE TABLE t2(a INTEGER, b INTEGER);
+
+statement ok
+INSERT INTO t2 VALUES (1, 2);
+
+query I
+SELECT y.a FROM t2 x CROSS JOIN t2 y FULL JOIN t2 z ON (SELECT x.b + y.b + z.b) > 0;
+----
+1

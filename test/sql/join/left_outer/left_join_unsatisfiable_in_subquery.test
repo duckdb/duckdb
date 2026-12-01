@@ -1,0 +1,25 @@
+# name: test/sql/join/left_outer/left_join_unsatisfiable_in_subquery.test
+# description: LEFT JOIN with an unsatisfiable ON condition containing an IN subquery (issue #27719)
+# group: [left_outer]
+
+# replacing the RHS with a dummy scan must keep the bindings the aggregate above references
+
+query II
+SELECT count(*), count(DISTINCT r.a) FROM range(1) t LEFT JOIN range(1) r(a) ON false AND r.a IN (SELECT 3) WHERE true;
+----
+1	0
+
+query II
+SELECT count(*), count(DISTINCT r.a) FROM range(1) t LEFT JOIN range(1) r(a) ON false AND EXISTS (SELECT r.a) WHERE true;
+----
+1	0
+
+query II
+SELECT count(*), count(DISTINCT t.a) FROM range(1) t(a) RIGHT JOIN range(1) r ON false AND t.a IN (SELECT 3) WHERE true;
+----
+1	0
+
+query II
+SELECT count(*), count(DISTINCT r.a) FROM range(3) t LEFT JOIN range(3) r(a) ON false AND r.a NOT IN (SELECT 3);
+----
+3	0
