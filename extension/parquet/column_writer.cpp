@@ -212,8 +212,10 @@ void ColumnWriter::CompressPage(MemoryStream &temp_writer, size_t &compressed_si
 		GZipStream s;
 		compressed_size = s.MaxCompressedLength(temp_writer.GetPosition());
 		compressed_buf = BufferAllocator::Get(writer.GetContext()).Allocate(compressed_size);
+		idx_t gzip_size = compressed_size;
 		s.Compress(const_char_ptr_cast(temp_writer.GetData()), temp_writer.GetPosition(),
-		           char_ptr_cast(compressed_buf.get()), &compressed_size);
+		           char_ptr_cast(compressed_buf.get()), &gzip_size);
+		compressed_size = gzip_size;
 		compressed_data = compressed_buf.get();
 		break;
 	}
