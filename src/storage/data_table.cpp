@@ -332,7 +332,7 @@ optional_idx DataTable::GetZonemapCardinality(ClientContext &context, TableFilte
 	}
 
 	ScanFilterInfo filter_info;
-	filter_info.Initialize(context, filters, column_ids);
+	filter_info.InitializeZonemap(filters, column_ids);
 	idx_t matching_rows = 0;
 	auto sum_reached_limit = [&]() {
 		// The partial sum is not an upper bound, so the caller keeps its current estimate.
