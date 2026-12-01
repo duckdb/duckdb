@@ -102,6 +102,8 @@ enum class AsyncResultType : uint8_t;
 
 enum class AsyncResultsExecutionMode : uint8_t;
 
+enum class AuxiliaryDataType : uint8_t;
+
 enum class BaseColumnPrunerMode : uint8_t;
 
 enum class BinderType : uint8_t;
@@ -837,6 +839,9 @@ const char* EnumUtil::ToChars<AsyncResultType>(AsyncResultType value);
 
 template<>
 const char* EnumUtil::ToChars<AsyncResultsExecutionMode>(AsyncResultsExecutionMode value);
+
+template<>
+const char* EnumUtil::ToChars<AuxiliaryDataType>(AuxiliaryDataType value);
 
 template<>
 const char* EnumUtil::ToChars<BaseColumnPrunerMode>(BaseColumnPrunerMode value);
@@ -1888,6 +1893,9 @@ AsyncResultType EnumUtil::FromString<AsyncResultType>(const char *value);
 
 template<>
 AsyncResultsExecutionMode EnumUtil::FromString<AsyncResultsExecutionMode>(const char *value);
+
+template<>
+AuxiliaryDataType EnumUtil::FromString<AuxiliaryDataType>(const char *value);
 
 template<>
 BaseColumnPrunerMode EnumUtil::FromString<BaseColumnPrunerMode>(const char *value);

@@ -325,7 +325,7 @@ void CachingFileHandle::ReconcileCacheAfterRead(CachedFile &cached_file) {
 CachingFileHandle::CachingFileHandle(Context &context, CachingFileSystem &caching_file_system_p,
                                      const OpenFileInfo &path_p, FileOpenFlags flags_p)
     : context(context), file_system(caching_file_system_p.file_system), db(caching_file_system_p.db),
-      external_file_cache(caching_file_system_p.external_file_cache), path(path_p), flags(std::move(flags_p)),
+      external_file_cache(caching_file_system_p.external_file_cache), path(path_p), flags(flags_p),
       validate(ExternalFileCacheUtil::GetCacheValidationMode(path_p, context, caching_file_system_p.db)),
       cached_file(external_file_cache.GetOrCreateCachedFile(path_p.path)), position(0) {
 }
@@ -413,8 +413,7 @@ bool CachingFileHandle::ReadsAreCached() {
 }
 
 FileBufferHandleGroup CachingFileHandle::Read(const idx_t nr_bytes, const idx_t location) {
-	static const vector<pair<idx_t, idx_t>> no_absorb_ranges;
-	return Read(nr_bytes, location, no_absorb_ranges);
+	return Read(nr_bytes, location, vector<pair<idx_t, idx_t>>());
 }
 
 FileBufferHandleGroup CachingFileHandle::Read(const idx_t nr_bytes, const idx_t location,
@@ -514,12 +513,15 @@ void CachingFileHandle::ReadUncached(data_ptr_t buffer, idx_t nr_bytes, idx_t lo
 	auto &scheduler = TaskScheduler::GetScheduler(db);
 	// idle worker threads also run async tasks, so the pieces are only sure to run serially without any other thread
 	const bool single_threaded = scheduler.NumberOfThreads() <= 1 && scheduler.NumberOfAsyncThreads() == 0;
+	const bool exact_uncached =
+	    !external_file_cache.IsEnabled() &&
+	    Settings::Get<ExternalFileCacheRequestSizingSetting>(db) == ExternalFileCacheRequestSizing::EXACT;
 	if (nr_bytes <= max_block_size || !external_file_cache.ShouldCacheFile(path.path) || !CanSeek() ||
-	    single_threaded) {
+	    single_threaded || exact_uncached) {
 		ReadAndRecord(context, buffer, nr_bytes, location);
 		return;
 	}
-	// split like cached reads, so the requests are the same whether or not the cache is enabled
+	// Split at the same block size as cached reads.
 	TaskExecutor executor(scheduler, TaskSchedulerType::ASYNC);
 	for (idx_t offset = 0; offset < nr_bytes; offset += max_block_size) {
 		executor.ScheduleTask(make_uniq<ReadRangeTask>(*this, executor, context, buffer + offset,

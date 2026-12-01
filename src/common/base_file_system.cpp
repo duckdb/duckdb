@@ -465,7 +465,7 @@ bool BaseFileSystem::ListFilesExtended(Context &context, const string &directory
 
 unique_ptr<FileHandle> BaseFileSystem::OpenFile(Context &context, const string &path, FileOpenFlags flags) {
 	if (SupportsOpenFileExtended()) {
-		return OpenFileExtended(context, OpenFileInfo(path), std::move(flags));
+		return OpenFileExtended(context, OpenFileInfo(path), flags);
 	}
 	throw NotImplementedException("%s: OpenFile is not implemented!", GetName());
 }
@@ -775,7 +775,7 @@ bool BaseFileSystem::TryGetNetworkThroughput(FileHandle &handle, NetworkThroughp
 }
 
 FileHandle::FileHandle(BaseFileSystem &file_system, string path_p, FileOpenFlags flags_p)
-    : file_system(file_system), path(std::move(path_p)), flags(std::move(flags_p)) {
+    : file_system(file_system), path(std::move(path_p)), flags(flags_p) {
 }
 
 FileHandle::~FileHandle() {

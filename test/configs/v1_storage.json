@@ -32,6 +32,12 @@
       ]
     },
     {
+      "reason": "Nested schemas need storage v2.0.0 or newer in the default database.",
+      "paths": [
+        "test/sql/tpch/dbgen_search_path_shorthand.test"
+      ]
+    },
+    {
       "reason": "Explicit constraint check mode requires storage version v2.0.0 or higher.",
       "paths": [
         "test/optimizer/remove_redundant_order_keys_deferred.test"

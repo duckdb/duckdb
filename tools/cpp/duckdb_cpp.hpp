@@ -1863,8 +1863,15 @@ struct decimal_t {
 /// so a long blob is only valid while whatever holds the bytes is: use `Arena::AddBlob` / `Vector::AssignString` to
 /// put bytes somewhere that lives as long as the vector.
 struct blob_t {
+	/// The bytes a vector element has room for next to the length.
+	static constexpr uint32_t INLINE_CAPACITY = 12;
+#ifdef DUCKDB_DEBUG_NO_INLINE
+	/// The engine this is built with stores every non-empty string elsewhere.
+	static constexpr uint32_t INLINE_LENGTH = 0;
+#else
 	/// The longest byte string that fits in a vector element without being stored elsewhere.
-	static constexpr uint32_t INLINE_LENGTH = 12;
+	static constexpr uint32_t INLINE_LENGTH = INLINE_CAPACITY;
+#endif
 	/// How many leading bytes a non-inlined blob keeps alongside the pointer, for comparisons.
 	static constexpr uint32_t PREFIX_LENGTH = 4;
 
@@ -1876,7 +1883,7 @@ struct blob_t {
 		} pointer;
 		struct {
 			uint32_t length;
-			char inlined[INLINE_LENGTH];
+			char inlined[INLINE_CAPACITY];
 		} inlined;
 	} value;
 
@@ -1905,7 +1912,9 @@ struct blob_t {
 			std::memset(&value, 0, sizeof(value));
 			value.pointer.length = size;
 			value.pointer.ptr = const_cast<char *>(data); // NOLINT
+#ifndef DUCKDB_DEBUG_NO_INLINE
 			std::memcpy(value.pointer.prefix, data, PREFIX_LENGTH);
+#endif
 		}
 	}
 

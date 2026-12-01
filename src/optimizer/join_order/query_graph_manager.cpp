@@ -818,22 +818,56 @@ static void OrientInnerConditions(RelationManager &relation_manager, JoinRelatio
 GenerateJoinRelation QueryGraphManager::GenerateJoins(vector<unique_ptr<LogicalOperator>> &extracted_relations,
                                                       JoinRelationSet &set, CardinalityEstimator &estimator,
                                                       const vector<reference<FilterInfo>> &pending_filters) {
+	enum class TraversalStage { CHILDREN, NODE };
+	struct JoinTraversal {
+		reference<DPJoinNode> node;
+		TraversalStage stage;
+	};
+	auto find_plan = [&](JoinRelationSet &relation) -> DPJoinNode & {
+		auto entry = plans->find(relation);
+		if (entry == plans->end()) {
+			throw InternalException("Join Order Optimizer Error: No full plan was created");
+		}
+		return *entry->second;
+	};
+	vector<JoinTraversal> pending {{find_plan(set), TraversalStage::CHILDREN}};
+	vector<GenerateJoinRelation> children;
+	while (!pending.empty()) {
+		auto &frame = pending.back();
+		auto &node = frame.node.get();
+		if (!node.is_leaf && frame.stage == TraversalStage::CHILDREN) {
+			frame.stage = TraversalStage::NODE;
+			// Complete the left subtree before the right subtree: both consume pending filters.
+			pending.push_back({find_plan(node.right_set), TraversalStage::CHILDREN});
+			pending.push_back({find_plan(node.left_set), TraversalStage::CHILDREN});
+			continue;
+		}
+		pending.pop_back();
+		auto result = ReconstructJoinNode(node, extracted_relations, children, estimator, pending_filters);
+		children.push_back(std::move(result));
+	}
+	D_ASSERT(children.size() == 1);
+	return std::move(children.back());
+}
+
+GenerateJoinRelation QueryGraphManager::ReconstructJoinNode(DPJoinNode &node,
+                                                            vector<unique_ptr<LogicalOperator>> &extracted_relations,
+                                                            vector<GenerateJoinRelation> &children,
+                                                            CardinalityEstimator &estimator,
+                                                            const vector<reference<FilterInfo>> &pending_filters) {
 	optional_ptr<JoinRelationSet> left_node;
 	optional_ptr<JoinRelationSet> right_node;
 	optional_ptr<JoinRelationSet> result_relation;
 	unique_ptr<LogicalOperator> result_operator;
 	optional<RelationStats> result_stats;
 
-	auto dp_entry = plans->find(set);
-	if (dp_entry == plans->end()) {
-		throw InternalException("Join Order Optimizer Error: No full plan was created");
-	}
-	auto &node = dp_entry->second;
-	if (!dp_entry->second->is_leaf) {
-		// generate the left and right children
-		auto left = GenerateJoins(extracted_relations, node->left_set, estimator, pending_filters);
-		auto right = GenerateJoins(extracted_relations, node->right_set, estimator, pending_filters);
-		auto descriptor = node->join_operator;
+	if (!node.is_leaf) {
+		D_ASSERT(children.size() >= 2);
+		auto right = std::move(children.back());
+		children.pop_back();
+		auto left = std::move(children.back());
+		children.pop_back();
+		auto descriptor = node.join_operator;
 		if (descriptor) {
 			D_ASSERT(descriptor->type == JoinOrderOperatorType::CROSS_PRODUCT ||
 			         JoinOrderConflictDetector::MustApplyAsOperator(*descriptor));
@@ -884,7 +918,7 @@ GenerateJoinRelation QueryGraphManager::GenerateJoins(vector<unique_ptr<LogicalO
 				}
 				result_operator = std::move(join);
 			}
-		} else if (node->predicates.empty()) {
+		} else if (node.predicates.empty()) {
 			// no filters, create a cross product
 			result_operator = LogicalCrossProduct::Create(std::move(left.op), std::move(right.op));
 		} else {
@@ -896,7 +930,7 @@ GenerateJoinRelation QueryGraphManager::GenerateJoins(vector<unique_ptr<LogicalO
 			join->children.push_back(std::move(right.op));
 
 			// set the join conditions from the join node
-			for (auto predicate_ref : node->predicates) {
+			for (auto predicate_ref : node.predicates) {
 				auto f = &predicate_ref.get().GetFilter();
 				// extract the filter from the operator it originally belonged to
 				auto &filter_and_binding = filters_and_bindings.at(f->filter_index);
@@ -939,9 +973,9 @@ GenerateJoinRelation QueryGraphManager::GenerateJoins(vector<unique_ptr<LogicalO
 		result_relation = &set_manager.Union(*left.set, *right.set);
 	} else {
 		// base node, get the entry from the list of extracted relations
-		D_ASSERT(node->set.count == 1);
-		D_ASSERT(extracted_relations[node->set.relations[0].index]);
-		result_relation = &node->set;
+		D_ASSERT(node.set.count == 1);
+		D_ASSERT(extracted_relations[node.set.relations[0].index]);
+		result_relation = &node.set;
 		result_operator = std::move(extracted_relations[result_relation->relations[0].index]);
 	}
 
@@ -1073,15 +1107,15 @@ GenerateJoinRelation QueryGraphManager::GenerateJoins(vector<unique_ptr<LogicalO
 			}
 		}
 	}
-	result_stats = ProjectStats(estimator, set, result_operator->GetColumnBindings());
+	result_stats = ProjectStats(estimator, node.set, result_operator->GetColumnBindings());
 	RelationStats output_stats;
 	if (result_stats) {
 		output_stats = std::move(*result_stats);
 		output_stats.Verify(result_operator->GetColumnBindings());
 	} else {
-		output_stats.cardinality = node->cardinality;
+		output_stats.cardinality = node.cardinality;
 	}
-	D_ASSERT(output_stats.GetCardinality() == node->cardinality);
+	D_ASSERT(output_stats.GetCardinality() == node.cardinality);
 	result_operator->SetEstimatedCardinality(output_stats.GetCardinalityForPlan());
 	return GenerateJoinRelation(result_relation, std::move(result_operator), std::move(output_stats));
 }

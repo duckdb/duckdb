@@ -131,6 +131,10 @@ bool ColumnData::HasAnyChanges() const {
 	return HasChanges();
 }
 
+bool ColumnData::HasAnyUpdates() const {
+	return HasUpdates();
+}
+
 idx_t ColumnData::GetMaxEntry() {
 	return count;
 }
