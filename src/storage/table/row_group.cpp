@@ -205,21 +205,97 @@ void RowGroup::LoadColumn(storage_t c) const {
 		D_ASSERT(is_loaded[c]);
 		return;
 	}
-	// load the column
-	if (column_pointers.size() != columns.size()) {
-		throw InternalException("Lazy loading a column but the pointer was not set");
-	}
-	auto &metadata_manager = GetCollection().GetMetadataManager();
 	auto &types = GetCollection().GetTypes();
-	auto &block_pointer = column_pointers[c];
-	MetadataReader column_data_reader(metadata_manager, block_pointer);
-	this->columns[c] = ColumnData::Deserialize(GetBlockManager(), GetTableInfo(), c, column_data_reader, types[c]);
+	unique_ptr<PersistentColumnData> persistent_column;
+	if (prepared_columns.size() == columns.size() && prepared_columns[c]) {
+		persistent_column = std::move(prepared_columns[c]);
+	} else {
+		persistent_column = ReadPersistentColumn(c);
+	}
+	this->columns[c] = ColumnData::CreateColumn(GetBlockManager(), GetTableInfo(), c, types[c]);
+	this->columns[c]->InitializeColumn(*persistent_column);
 	is_loaded[c] = true;
 	if (this->columns[c]->count != this->count) {
 		throw DataCorruptionException("Corrupted database - loaded column with index %llu, count %llu did "
 		                              "not match count of row group %llu",
 		                              c, this->columns[c]->count.load(), this->count.load());
 	}
+}
+
+unique_ptr<PersistentColumnData> RowGroup::ReadPersistentColumn(storage_t c) const {
+	if (column_pointers.size() != columns.size()) {
+		throw InternalException("Lazy loading a column but the pointer was not set");
+	}
+	auto &metadata_manager = GetCollection().GetMetadataManager();
+	auto &types = GetCollection().GetTypes();
+	MetadataReader column_data_reader(metadata_manager, column_pointers[c]);
+	auto persistent_column =
+	    ColumnData::ReadPersistentColumn(GetBlockManager(), GetTableInfo(), column_data_reader, types[c]);
+	return make_uniq<PersistentColumnData>(std::move(persistent_column));
+}
+
+optional_ptr<const BaseStatistics> RowGroup::GetZonemapStatistics(storage_t c) const {
+	D_ASSERT(c < columns.size());
+	if (ColumnIsLoaded(c)) {
+		return nullptr;
+	}
+	lock_guard<mutex> guard(row_group_lock);
+	if (columns[c]) {
+		return nullptr;
+	}
+	if (zonemap_stats.size() != columns.size()) {
+		zonemap_stats.resize(columns.size());
+		prepared_columns.resize(columns.size());
+	}
+	if (!zonemap_stats[c]) {
+		if (prepared_columns[c]) {
+			return nullptr;
+		}
+		auto persistent_column = ReadPersistentColumn(c);
+		auto stats = ColumnData::StatisticsFromPersistent(*persistent_column, GetCollection().GetTypes()[c]);
+		prepared_columns[c] = std::move(persistent_column);
+		if (!stats) {
+			return nullptr;
+		}
+		zonemap_stats[c] = std::move(stats);
+	}
+	return zonemap_stats[c].get();
+}
+
+unique_ptr<BaseStatistics> RowGroup::CopyZonemapStatistics(const StorageIndex &index) const {
+	if (!index.IsRowIdColumn() && !index.IsRowNumberColumn() && !ColumnIsLoaded(index.GetPrimaryIndex())) {
+		auto stats = GetZonemapStatistics(index.GetPrimaryIndex());
+		if (stats) {
+			auto copy = stats->ToUnique();
+			if (!index.IsPushdownExtract()) {
+				return copy;
+			}
+			return copy->PushdownExtract(index.GetChildIndex(0));
+		}
+	}
+	return GetStatistics(index);
+}
+
+void RowGroup::DiscardPreparedColumns() const {
+	lock_guard<mutex> guard(row_group_lock);
+	for (auto &prepared : prepared_columns) {
+		prepared.reset();
+	}
+}
+
+FilterPropagateResult RowGroup::CheckFilterZonemap(optional_ptr<ClientContext> context, const StorageIndex &index,
+                                                   TableFilter &filter, const BaseStatistics &stats) const {
+	if (index.IsPushdownExtract()) {
+		auto child_stats = stats.PushdownExtract(index.GetChildIndex(0));
+		if (!child_stats) {
+			return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+		}
+		auto &expr_filter = ExpressionFilter::GetExpressionFilter(filter, "RowGroup::CheckZonemap");
+		return context ? expr_filter.CheckStatistics(*context, *child_stats)
+		               : expr_filter.CheckStatistics(*child_stats);
+	}
+	auto &expr_filter = ExpressionFilter::GetExpressionFilter(filter, "RowGroup::CheckZonemap");
+	return context ? expr_filter.CheckStatistics(*context, stats) : expr_filter.CheckStatistics(stats);
 }
 
 void RowGroup::UnloadColumn(storage_t c) {
@@ -739,7 +815,7 @@ bool RowGroup::CheckZonemap(optional_ptr<ClientContext> context, ScanFilterInfo 
 					supported = false;
 					break;
 				}
-				auto column_stats = GetStatistics(storage_index);
+				auto column_stats = CopyZonemapStatistics(storage_index);
 				if (!column_stats) {
 					supported = false;
 					break;
@@ -754,6 +830,7 @@ bool RowGroup::CheckZonemap(optional_ptr<ClientContext> context, ScanFilterInfo 
 			    array_ptr<const BaseStatistics>(input_stats.data(), input_stats.size()));
 			if (prune_result == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
 			    prune_result == FilterPropagateResult::FILTER_FALSE_OR_NULL) {
+				DiscardPreparedColumns();
 				return false;
 			}
 		}
@@ -770,11 +847,16 @@ bool RowGroup::CheckZonemap(optional_ptr<ClientContext> context, ScanFilterInfo 
 		if (base_column_index.IsRowIdColumn()) {
 			// the row ids in this row group span exactly [row_start, row_start + count)
 			prune_result = CheckRowIdFilter(filter, row_start, row_start + count);
+		} else if (base_column_index.IsRowNumberColumn() || ColumnIsLoaded(base_column_index.GetPrimaryIndex())) {
+			prune_result = GetColumn(base_column_index).CheckZonemap(context, base_column_index, filter);
+		} else if (auto zonemap_stats = GetZonemapStatistics(base_column_index.GetPrimaryIndex())) {
+			prune_result = CheckFilterZonemap(context, base_column_index, filter, *zonemap_stats);
 		} else {
 			prune_result = GetColumn(base_column_index).CheckZonemap(context, base_column_index, filter);
 		}
 		if (prune_result == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
 		    prune_result == FilterPropagateResult::FILTER_FALSE_OR_NULL) {
+			DiscardPreparedColumns();
 			return false;
 		}
 		if (ExpressionFilter::IsRootNonSelectivityOptionalFilter(filter)) {

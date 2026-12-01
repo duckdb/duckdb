@@ -95,6 +95,12 @@ EXPLAIN SELECT * FROM d.checkpointed WHERE id < 2048
 ----
 physical_plan	<REGEX>:(?s).*Filters: id < 2048[^~]*~2,048 rows.*
 
+# The estimate reads zonemap stats without constructing column segments.
+query I
+SELECT count(*) FROM pragma_storage_info('d.checkpointed', loaded_segments_only=true) WHERE column_name = 'id'
+----
+0
+
 query I
 SELECT count(*) FROM d.checkpointed WHERE id < 2048
 ----

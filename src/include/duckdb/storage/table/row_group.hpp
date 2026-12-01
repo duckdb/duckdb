@@ -333,6 +333,13 @@ private:
 
 	ColumnData &GetColumn(storage_t c) const;
 	void LoadColumn(storage_t c) const;
+	//! Persisted zonemap stats when the column is flat and not loaded. Null means the caller loads the column.
+	optional_ptr<const BaseStatistics> GetZonemapStatistics(storage_t c) const;
+	unique_ptr<BaseStatistics> CopyZonemapStatistics(const StorageIndex &index) const;
+	unique_ptr<PersistentColumnData> ReadPersistentColumn(storage_t c) const;
+	void DiscardPreparedColumns() const;
+	FilterPropagateResult CheckFilterZonemap(optional_ptr<ClientContext> context, const StorageIndex &index,
+	                                         TableFilter &filter, const BaseStatistics &stats) const;
 	ColumnData &GetColumn(const StorageIndex &c) const;
 	vector<shared_ptr<ColumnData>> &GetColumns();
 	void LoadRowIdColumnData() const;
@@ -352,6 +359,10 @@ private:
 	//! Held while an update writes its columns, so concurrent updates of a row never mix their columns
 	mutex update_lock;
 	vector<MetaBlockPointer> column_pointers;
+	//! Per-column zonemap stats for columns whose segments have not been constructed
+	mutable vector<unique_ptr<BaseStatistics>> zonemap_stats;
+	//! Column metadata kept for LoadColumn after a zonemap check. Dropped when the row group is skipped.
+	mutable vector<unique_ptr<PersistentColumnData>> prepared_columns;
 	//! Whether or not each column is loaded (mutable because `const` can lazy load)
 	mutable unique_ptr<atomic<bool>[]> is_loaded;
 	bool has_metadata_blocks = false;
