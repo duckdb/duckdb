@@ -434,6 +434,160 @@ string DescribeExpected(const ExpectedTokens &expected, const PEGKeywordHelper &
 	return "Expected one of: " + StringUtil::Join(items, ", ");
 }
 
+//===--------------------------------------------------------------------===//
+// Token-level repairs: the statement is edited as a sequence of tokens and parsed again
+//===--------------------------------------------------------------------===//
+//! The tokens of the statement that starts at `statement_start` (and whatever follows it)
+vector<MatcherToken> StatementTokens(const TokenIterator &tokens, idx_t statement_start) {
+	vector<MatcherToken> result;
+	result.reserve(tokens.Size() - statement_start);
+	for (idx_t i = statement_start; i < tokens.Size(); i++) {
+		result.push_back(tokens.GetToken(i));
+	}
+	return result;
+}
+
+bool IsKeywordToken(const MatcherToken &token, const PEGKeywordHelper &keyword_helper) {
+	return IsWordToken(token) && keyword_helper.IsKeyword(token.text);
+}
+
+//! The innermost bracket group around `index`: [first token inside, closing bracket or end of the statement)
+void EnclosingGroup(const vector<MatcherToken> &statement, idx_t index, idx_t &group_start, idx_t &group_end) {
+	vector<idx_t> openers;
+	for (idx_t i = 0; i < index; i++) {
+		auto &token = statement[i];
+		if (token.type != TokenType::OPERATOR) {
+			continue;
+		}
+		if (token.text == "(" || token.text == "[" || token.text == "{") {
+			openers.push_back(i);
+		} else if ((token.text == ")" || token.text == "]" || token.text == "}") && !openers.empty()) {
+			openers.pop_back();
+		}
+	}
+	group_start = openers.empty() ? 0 : openers.back() + 1;
+	idx_t depth = 0;
+	for (group_end = index; group_end < statement.size(); group_end++) {
+		auto &token = statement[group_end];
+		if (token.type == TokenType::TERMINATOR || IsEndOfInput(token)) {
+			break;
+		}
+		if (token.type != TokenType::OPERATOR) {
+			continue;
+		}
+		if (token.text == "(" || token.text == "[" || token.text == "{") {
+			depth++;
+		} else if (token.text == ")" || token.text == "]" || token.text == "}") {
+			if (depth == 0) {
+				break;
+			}
+			depth--;
+		}
+	}
+}
+
+//! Keyword tokens in [from, to) that are not nested in brackets opened inside that range: where clauses can start
+vector<idx_t> ClauseBoundaries(const vector<MatcherToken> &statement, idx_t from, idx_t to,
+                               const PEGKeywordHelper &keyword_helper) {
+	vector<idx_t> result;
+	idx_t depth = 0;
+	for (idx_t i = from; i < to; i++) {
+		auto &token = statement[i];
+		if (token.type == TokenType::OPERATOR) {
+			if (token.text == "(" || token.text == "[" || token.text == "{") {
+				depth++;
+			} else if ((token.text == ")" || token.text == "]" || token.text == "}") && depth > 0) {
+				depth--;
+			}
+			continue;
+		}
+		if (depth == 0 && IsKeywordToken(token, keyword_helper)) {
+			result.push_back(i);
+		}
+	}
+	return result;
+}
+
+//! The statement with the tokens [span_start, span_end) moved in front of the token at `target`
+vector<MatcherToken> MoveSpan(const vector<MatcherToken> &statement, idx_t span_start, idx_t span_end, idx_t target) {
+	vector<MatcherToken> result;
+	result.reserve(statement.size());
+	for (idx_t i = 0; i < statement.size(); i++) {
+		if (i == target) {
+			for (idx_t k = span_start; k < span_end; k++) {
+				result.push_back(statement[k]);
+			}
+		}
+		if (i >= span_start && i < span_end) {
+			continue;
+		}
+		result.push_back(statement[i]);
+	}
+	return result;
+}
+
+//! The clause keyword(s) at `index`, for display: GROUP BY, ORDER BY, WHERE, ...
+string ClauseName(const vector<MatcherToken> &statement, idx_t index) {
+	auto result = StringUtil::Upper(statement[index].text);
+	if (index + 1 < statement.size() && StringUtil::CIEquals(statement[index + 1].text, "BY")) {
+		result += " BY";
+	}
+	return result;
+}
+
+//! A clause that is valid in this statement, just not at this position: the failing keyword and the tokens after it
+//! are moved to an earlier clause boundary (or to the end of the statement), and the move is reported when the
+//! result parses. Nothing here knows about SQL clauses - the grammar decides which order is valid.
+string MisplacedClauseHint(const vector<MatcherToken> &statement, idx_t error_index, const CompiledGrammar &grammar,
+                           const ParserOptions &options) {
+	static constexpr idx_t MAX_TARGETS = 8;
+	static constexpr idx_t MAX_SPAN_ENDS = 3;
+	auto &keyword_helper = grammar.GetKeywordHelper();
+	if (error_index >= statement.size() || !IsKeywordToken(statement[error_index], keyword_helper)) {
+		return string();
+	}
+	idx_t group_start, group_end;
+	EnclosingGroup(statement, error_index, group_start, group_end);
+	auto targets = ClauseBoundaries(statement, group_start, error_index, keyword_helper);
+	std::reverse(targets.begin(), targets.end());
+	if (targets.size() > MAX_TARGETS) {
+		targets.resize(MAX_TARGETS);
+	}
+	// the misplaced clause runs to the end of the group, or to one of the next keywords
+	vector<idx_t> span_ends {group_end};
+	auto later = ClauseBoundaries(statement, error_index + 1, group_end, keyword_helper);
+	for (idx_t i = 0; i < later.size() && i < MAX_SPAN_ENDS; i++) {
+		span_ends.push_back(later[i]);
+	}
+	idx_t furthest;
+	// move the clause earlier
+	for (auto span_end : span_ends) {
+		for (auto target : targets) {
+			auto repaired = MoveSpan(statement, error_index, span_end, target);
+			if (!Recognize(repaired, grammar, options, furthest)) {
+				continue;
+			}
+			// the keyword the clause was moved in front of must still be a keyword there, not a name that happens
+			// to fit after the moved clause (SELECT count(*) OVER FROM t -> FROM t OVER, with OVER as an alias)
+			idx_t moved_target = target + (span_end - error_index);
+			repaired[moved_target] =
+			    MatcherToken("\"" + statement[target].text + "\"", statement[target].offset, TokenType::IDENTIFIER);
+			if (Recognize(repaired, grammar, options, furthest)) {
+				continue;
+			}
+			return ClauseName(statement, error_index) + " must come before " + ClauseName(statement, target);
+		}
+	}
+	// move the clause to the end of the group
+	for (idx_t i = 1; i < span_ends.size(); i++) {
+		auto repaired = MoveSpan(statement, error_index, span_ends[i], group_end);
+		if (Recognize(repaired, grammar, options, furthest)) {
+			return ClauseName(statement, error_index) + " must come after " + ClauseName(statement, span_ends[i]);
+		}
+	}
+	return string();
+}
+
 //! A hint for the syntax error and the token it is about.
 struct SyntaxHint {
 	string text;
@@ -486,6 +640,15 @@ SyntaxHint FindHint(const TokenIterator &tokens, idx_t statement_start, idx_t er
 
 	if (!at_end && IsStrayToken(tokens, statement_start, error_index, expected, grammar, options)) {
 		return UnexpectedHint(tokens, error_index);
+	}
+
+	if (!at_end) {
+		// a clause in the wrong position
+		auto statement = StatementTokens(tokens, statement_start);
+		auto misplaced = MisplacedClauseHint(statement, error_index - statement_start, grammar, options);
+		if (!misplaced.empty()) {
+			return {misplaced, error_index};
+		}
 	}
 
 	return {DescribeExpected(expected, grammar.GetKeywordHelper()), error_index};

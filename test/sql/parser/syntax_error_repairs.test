@@ -1,0 +1,63 @@
+# name: test/sql/parser/syntax_error_repairs.test
+# description: Syntax error hints from token-level repairs: misplaced clauses
+# group: [parser]
+
+statement ok
+CREATE TABLE t(a INTEGER, b INTEGER);
+
+statement ok
+CREATE TABLE t2(a INTEGER, b INTEGER);
+
+# a clause that is valid in the statement, but not at this position
+statement error
+SELECT a FROM t ORDER BY a WHERE b > 1
+----
+WHERE must come before ORDER BY
+
+statement error
+SELECT a FROM t LIMIT 10 ORDER BY a
+----
+ORDER BY must come before LIMIT
+
+statement error
+SELECT a, count(*) FROM t HAVING count(*) > 1 GROUP BY a
+----
+GROUP BY must come before HAVING
+
+statement error
+SELECT a FROM t WHERE b > 1 JOIN t2 ON t.a = t2.a
+----
+JOIN must come before WHERE
+
+statement error
+SELECT a WHERE b > 1 FROM t
+----
+FROM must come before WHERE
+
+statement error
+SELECT * FROM c WITH c AS (SELECT 1)
+----
+WITH must come before SELECT
+
+statement error
+UPDATE t WHERE a = 1 SET b = 2
+----
+WHERE must come after SET
+
+# the clause is moved within its own subquery
+statement error
+SELECT * FROM (SELECT a FROM t ORDER BY a WHERE b > 1) x
+----
+WHERE must come before ORDER BY
+
+# no move makes these parse, so none is suggested
+statement error
+SELECT 1 SELECT 2
+----
+syntax error at or near "SELECT"
+
+# the keyword a clause would be moved in front of has to stay a keyword: here OVER would become an alias
+statement error
+SELECT count(*) OVER FROM t
+----
+Expected one of: "(", an identifier
