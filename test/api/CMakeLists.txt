@@ -62,6 +62,7 @@ set(TEST_API_OBJECTS
     test_appender_api.cpp
     test_lifecycle_hooks.cpp
     test_extension_schema_api.cpp
+    test_simple_table_function.cpp
     test_pending_query.cpp
     test_query_result.cpp
     test_query_result_arrow.cpp
