@@ -62,6 +62,7 @@ set(TEST_API_OBJECTS
     test_appender_api.cpp
     test_lifecycle_hooks.cpp
     test_extension_schema_api.cpp
+    test_simple_table_function.cpp
     test_pending_query.cpp
     test_query_result.cpp
     test_query_result_arrow.cpp
@@ -124,7 +125,6 @@ if(DUCKDB_EXTENSION_TPCH_SHOULD_LINK)
 endif()
 
 if(DUCKDB_EXTENSION_TPCDS_SHOULD_LINK)
-  include_directories(../../extension/tpcds/include)
   set(TEST_API_OBJECTS ${TEST_API_OBJECTS} test_tpcds_with_streaming.cpp)
 endif()
 

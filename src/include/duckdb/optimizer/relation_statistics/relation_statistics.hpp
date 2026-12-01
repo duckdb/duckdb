@@ -18,11 +18,28 @@
 
 namespace duckdb {
 
-enum class DistinctCountSource : uint8_t { CARDINALITY, MIN_MAX, HLL, EXACT };
+enum class DistinctCountSource : uint8_t {
+	CARDINALITY,
+	MIN_MAX,
+	HLL,
+	EXACT,
+	//! Combined domains estimate equality denominators without establishing value coverage.
+	COMBINED
+};
 
 struct DistinctCount {
 public:
 	DistinctCount(CardinalityValue distinct_count, DistinctCountSource source);
+
+public:
+	//! Counts obtained from observations or exact expressions, excluding range estimates.
+	bool IsObserved() const {
+		return source == DistinctCountSource::HLL || source == DistinctCountSource::EXACT;
+	}
+
+	bool CanEstimateCoverage() const {
+		return IsObserved() || source == DistinctCountSource::MIN_MAX;
+	}
 
 public:
 	CardinalityValue distinct_count;

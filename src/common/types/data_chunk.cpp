@@ -34,6 +34,7 @@ DataChunk::~DataChunk() {
 
 void DataChunk::InitializeEmpty(const vector<LogicalType> &types) {
 	D_ASSERT(data.empty());
+	data.reserve(types.size());
 	for (idx_t i = 0; i < types.size(); i++) {
 		data.emplace_back(types[i], nullptr);
 	}
@@ -57,6 +58,8 @@ void DataChunk::Initialize(Allocator &allocator, const vector<LogicalType> &type
                            idx_t capacity) {
 	D_ASSERT(types.size() == initialize.size());
 	D_ASSERT(data.empty());
+	data.reserve(types.size());
+	vector_caches.reserve(types.size());
 
 	for (idx_t i = 0; i < types.size(); i++) {
 		// We copy the type here so we don't create another reference to the same LogicalTypeInfo

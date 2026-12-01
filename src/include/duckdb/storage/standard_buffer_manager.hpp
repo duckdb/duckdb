@@ -202,7 +202,7 @@ protected:
 	//! The variables related to temporary file management
 	TemporaryFileData temporary_directory;
 	//! The temporary id used for managed buffers
-	atomic<block_id_t> temporary_id;
+	PaddedAtomic<block_id_t> temporary_id;
 	//! Allocator associated with the buffer manager, that passes all allocations through this buffer manager
 	BufferAllocator buffer_allocator;
 	//! Block manager for temp data
