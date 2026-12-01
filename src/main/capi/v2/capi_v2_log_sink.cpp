@@ -40,6 +40,9 @@ public:
 	const string GetSinkName() override {
 		return name;
 	}
+	const string GetStorageName() override {
+		return name;
+	}
 
 	void WriteLogEntry(timestamp_t timestamp, LogLevel level, const string &log_type, const string &log_message,
 	                   const RegisteredLoggingContext &context) override {

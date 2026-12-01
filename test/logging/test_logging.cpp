@@ -11,6 +11,7 @@
 #include "duckdb/logging/log_storage.hpp"
 #include "duckdb/logging/log_type.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/common/base_file_system.hpp"
 
 #ifndef _WIN32
 #include <unistd.h>
@@ -737,6 +738,19 @@ TEST_CASE("Test a subclass of a built-in log sink takes options of its own", "[l
 	REQUIRE_FAIL(con.Query("CALL enable_log_sink('endpoint_memory', config := {buffer_size: -1})"));
 	REQUIRE_FAIL(con.Query("CALL enable_log_sink('endpoint_memory', config := {unknown: 1})"));
 	REQUIRE(sink->GetConfig()["buffer_size"].GetValue<uint64_t>() == 10);
+	// as in 2.0.0, the subclass applies its own option before the memory sink refuses the unknown one
+	REQUIRE_FAIL(con.Query("CALL enable_log_sink('endpoint_memory', config := {endpoint: 'second', unknown: 1})"));
+	REQUIRE(sink->endpoint == "second");
+}
+
+TEST_CASE("Test the built-in log sinks keep their names from before log storages were renamed", "[logging]") {
+	DuckDB db(nullptr);
+	auto &log_manager = db.instance->GetLogManager();
+
+	REQUIRE(log_manager.GetLogStorage()->GetStorageName() == "InMemoryLogStorage");
+	log_manager.SetLogStorage(*db.instance, "stdout");
+	REQUIRE(log_manager.GetLogStorage()->GetStorageName() == "StdOutLogStorage");
+	REQUIRE(FileLogSink(*db.instance).GetStorageName() == "FileLogStorage");
 }
 
 TEST_CASE("Test a file sink refuses an unknown option before it changes", "[logging]") {
@@ -752,23 +766,132 @@ TEST_CASE("Test a file sink refuses an unknown option before it changes", "[logg
 	REQUIRE(sink->GetConfig()["path"] == Value(path));
 }
 
+// A remote file system that keeps nothing, and counts the files that are open
+class OpenFileCountingFileSystem : public BaseFileSystem {
+public:
+	struct Handle : FileHandle {
+		Handle(OpenFileCountingFileSystem &fs, const string &path, FileOpenFlags flags)
+		    : FileHandle(fs, path, flags), counting_fs(fs) {
+			counting_fs.open_files++;
+		}
+		~Handle() override {
+			counting_fs.open_files--;
+		}
+		void Close() override {
+		}
+		OpenFileCountingFileSystem &counting_fs;
+		idx_t size = 0;
+	};
+
+	string GetName() const override {
+		return "OpenFileCountingFileSystem";
+	}
+	bool CanHandleFile(const string &path) override {
+		return StringUtil::StartsWith(path, "s3://log-sink-handles");
+	}
+	bool IsManuallySet() override {
+		return true;
+	}
+	string PathSeparator(const string &) override {
+		return "/";
+	}
+	unique_ptr<FileHandle> OpenFile(Context &, const string &path, FileOpenFlags flags) override {
+		return make_uniq<Handle>(*this, path, flags);
+	}
+	int64_t Write(FileHandle &handle, void *, int64_t nr_bytes) override {
+		handle.Cast<Handle>().size += NumericCast<idx_t>(nr_bytes);
+		return nr_bytes;
+	}
+	int64_t GetFileSize(FileHandle &handle) override {
+		return NumericCast<int64_t>(handle.Cast<Handle>().size);
+	}
+	void FileSync(FileHandle &) override {
+	}
+	bool FileExists(Context &, const string &) override {
+		return false;
+	}
+	optional<FileMetadata> GetStatsIfExists(Context &, const OpenFileInfo &) override {
+		return nullopt;
+	}
+	bool IsPipe(Context &, const string &) override {
+		return false;
+	}
+	bool DirectoryExists(Context &, const string &) override {
+		return true;
+	}
+	bool CreateDirectoryExtended(Context &, const string &, const CreateDirectoryOptions &) override {
+		return false;
+	}
+	bool ListFiles(Context &, const string &, const std::function<void(const string &, bool)> &) override {
+		return true;
+	}
+
+	atomic<idx_t> open_files {0};
+};
+
 TEST_CASE("Test a replaced default log sink lets go of its files", "[logging]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	auto &log_manager = db.instance->GetLogManager();
+	auto counting_fs = make_uniq<OpenFileCountingFileSystem>();
+	auto &counting = *counting_fs;
+	VirtualFileSystem::Get(*con.context).RegisterSubSystem(std::move(counting_fs));
 
-	auto path = TestCreatePath("replaced_default.csv");
-	REQUIRE_NO_FAIL(con.Query("CALL enable_logging(type := 'file', config := {path: '" + path + "'})"));
+	REQUIRE_NO_FAIL(
+	    con.Query("CALL enable_logging(type := 'file', config := {path: 's3://log-sink-handles/replaced.csv'})"));
 	REQUIRE_NO_FAIL(con.Query("SELECT write_log('by the default log sink')"));
-	// a caller keeps the sink that is replaced
+	log_manager.Flush();
+	REQUIRE(counting.open_files == 1);
+	// a caller keeps the sink that is replaced, its file is closed all the same
 	auto replaced = log_manager.GetDefaultLogSink();
 	log_manager.SetDefaultLogSink(*db.instance, "memory");
-	REQUIRE_NO_FAIL(con.Query("CALL enable_log_sink('named', type := 'file', config := {path: '" + path + "'})"));
-	REQUIRE_NO_FAIL(con.Query("SELECT write_log('by the named sink')"));
-	REQUIRE_NO_FAIL(con.Query("CALL disable_log_sink('named')"));
-	auto result = con.Query("SELECT count(*) FROM read_csv('" + path +
-	                        "') WHERE message IN ('by the default log sink', 'by the named sink')");
-	REQUIRE(CHECK_COLUMN(result, 0, {2}));
+	REQUIRE(counting.open_files == 0);
+}
+
+TEST_CASE("Test a file sink registered under a name of its own is handled as a file sink", "[logging]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &log_manager = db.instance->GetLogManager();
+	auto counting_fs = make_uniq<OpenFileCountingFileSystem>();
+	auto &counting = *counting_fs;
+	VirtualFileSystem::Get(*con.context).RegisterSubSystem(std::move(counting_fs));
+
+	duckdb::shared_ptr<LogSink> sink = make_shared_ptr<FileLogSink>(*db.instance);
+	REQUIRE(log_manager.RegisterLogSink("audit_backend", sink));
+	REQUIRE_NO_FAIL(
+	    con.Query("CALL enable_log_sink('audit_backend', config := {path: 's3://log-sink-handles/audit'})"));
+	REQUIRE_NO_FAIL(con.Query("SELECT write_log('audited')"));
+	log_manager.Flush();
+	REQUIRE(counting.open_files == 2);
+
+	// another sink cannot write to its files
+	auto result = con.Query("CALL enable_log_sink('flat', type := 'file', config := {path: "
+	                        "'s3://log-sink-handles/audit/duckdb_log_entries.csv'})");
+	REQUIRE(result->HasError());
+	REQUIRE(StringUtil::Contains(result->GetError(), "Log sink 'audit_backend' already writes to"));
+
+	// and it closes them once it is disabled
+	REQUIRE_NO_FAIL(con.Query("CALL disable_log_sink('audit_backend')"));
+	REQUIRE(counting.open_files == 0);
+}
+
+TEST_CASE("Test a file sink writes its contexts again when its contexts file changed while it was paused",
+          "[logging]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+
+	auto dir = TestCreatePath("changed_contexts");
+	REQUIRE_NO_FAIL(con.Query("CALL enable_log_sink('paused', type := 'file', config := {path: '" + dir + "'})"));
+	REQUIRE_NO_FAIL(con.Query("SELECT write_log('before', scope := 'database')"));
+	REQUIRE_NO_FAIL(con.Query("CALL disable_log_sink('paused')"));
+	fs.RemoveFile(fs.JoinPath(dir, "duckdb_log_contexts.csv"));
+
+	REQUIRE_NO_FAIL(con.Query("CALL enable_log_sink('paused')"));
+	REQUIRE_NO_FAIL(con.Query("SELECT write_log('after', scope := 'database')"));
+	auto result =
+	    con.Query("SELECT count(*) FROM duckdb_logs('paused', denormalized_table := true) WHERE message = 'after'");
+	REQUIRE(CHECK_COLUMN(result, 0, {1}));
 }
 
 #ifndef _WIN32
@@ -804,5 +927,32 @@ TEST_CASE("Test a file sink compares the files it has open as they were opened",
 	REQUIRE(CHECK_COLUMN(result, 0, {"to b"}));
 	result = con.Query("SELECT count(*) FROM read_csv('" + a + "/duckdb_log_entries.csv') WHERE message = 'to a'");
 	REQUIRE(CHECK_COLUMN(result, 0, {1}));
+}
+
+TEST_CASE("Test a file sink that opens its files again for a delimiter checks the files its path names", "[logging]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+
+	// alias -> a, then alias -> b while the sink writes to a
+	auto dir = TestCreatePath("retargeted_delim_logs");
+	auto a = fs.JoinPath(dir, "a");
+	auto b = fs.JoinPath(dir, "b");
+	fs.CreateDirectoriesRecursive(a);
+	fs.CreateDirectoriesRecursive(b);
+	auto alias = fs.JoinPath(dir, "alias");
+	unlink(alias.c_str());
+	REQUIRE(symlink("a", alias.c_str()) == 0);
+	REQUIRE_NO_FAIL(con.Query("CALL enable_log_sink('audit', type := 'file', config := {path: '" + alias + "'})"));
+	REQUIRE_NO_FAIL(con.Query("SELECT write_log('to a')"));
+	unlink(alias.c_str());
+	REQUIRE(symlink("b", alias.c_str()) == 0);
+	REQUIRE_NO_FAIL(con.Query("CALL enable_log_sink('flat', type := 'file', config := {path: '" + b +
+	                          "/duckdb_log_entries.csv'})"));
+
+	// the delimiter opens the files again, which are the files in b by then
+	auto result = con.Query("CALL enable_log_sink('audit', config := {delim: ','})");
+	REQUIRE(result->HasError());
+	REQUIRE(StringUtil::Contains(result->GetError(), "Log sink 'flat' already writes to"));
 }
 #endif

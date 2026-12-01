@@ -141,6 +141,13 @@ public:
 	DUCKDB_API virtual LogLevel GetDefaultLogLevel() {
 		return LogConfig::DEFAULT_LOG_LEVEL;
 	}
+
+	//! FILES (OPTIONAL)
+	//! The files the sink writes to once this config is applied, so that two sinks do not write to one file. A sink
+	//! that writes to files overrides it, the default has none
+	DUCKDB_API virtual vector<LogSinkFile> GetFiles(const case_insensitive_map_t<Value> &config);
+	//! Closes the files of the sink when it stops receiving log entries, it opens them again for the next ones
+	DUCKDB_API virtual void CloseFiles();
 };
 
 //! The buffering Log sink implements a buffering mechanism around the Base LogSink class. It implements some
@@ -191,9 +198,9 @@ protected:
 	//! Replaces the empty buffers by buffers of this size. They are allocated first, so a size that cannot be
 	//! allocated throws without changing the sink. To be overridden by child classes with buffers of that size
 	virtual void ResizeBuffers(idx_t buffer_size);
-	//! The contexts that the storage of the sink has already, so that they are not written again. Asked for after the
-	//! sink forgot which contexts it wrote, before it writes the next log entry
-	virtual unordered_set<idx_t> GetWrittenLoggingContextsInternal();
+	//! The contexts that the storage of the sink has already, so that they are not written again, as a set that the
+	//! sink adds the contexts it writes to. Asked for after the sink forgot which contexts it wrote
+	virtual shared_ptr<unordered_set<idx_t>> GetWrittenLoggingContextsInternal();
 
 	/// Helper methods
 
@@ -228,14 +235,19 @@ protected:
 	bool HasBufferedEntriesInternal(LoggingTargetTable table);
 	//! Forgets which contexts were written, e.g. for a new file: the next log entry asks which ones it has
 	void ForgetLoggingContextsInternal();
+	//! Asks the storage which contexts it has, if the sink forgot them. Before the next log entry, and before a file
+	//! sink opens its contexts file, which may change it
+	void RestoreLoggingContextsInternal();
+	//! Whether the sink forgot the contexts it wrote, and asks the storage before it writes the next one
+	bool LoggingContextsForgottenInternal() const;
 	//! Throws unless the sink handles each of the options, before any of them is applied
 	void VerifyHandledOptions(const case_insensitive_map_t<Value> &config, bool (*handles_option)(const string &));
 	//! Whether BufferingLogSink::UpdateConfigInternal handles the option
 	static bool HandlesOption(const string &option);
 
 private:
-	//! The currently registered RegisteredLoggingContext's
-	unordered_set<idx_t> registered_contexts;
+	//! The contexts that were written, see GetWrittenLoggingContextsInternal
+	shared_ptr<unordered_set<idx_t>> registered_contexts;
 	//! Whether the contexts were forgotten, and the storage is asked which ones it has before the next log entry
 	bool contexts_forgotten = false;
 	//! Configuration for buffering
@@ -322,6 +334,9 @@ public:
 	const string GetSinkName() override {
 		return "StdOutLogSink";
 	}
+	const string GetStorageName() override {
+		return "StdOutLogStorage";
+	}
 
 private:
 	class StdOutWriteStream : public WriteStream {
@@ -342,6 +357,9 @@ public:
 	const string GetSinkName() override {
 		return "FileLogSink";
 	}
+	const string GetStorageName() override {
+		return "FileLogStorage";
+	}
 
 	/// Implement LogSink interface
 
@@ -351,13 +369,11 @@ public:
 	unique_ptr<TableRef> BindReplace(ClientContext &context, TableFunctionBindInput &input,
 	                                 LoggingTargetTable table) override;
 
-	//! The files the sink writes to once this config is applied, none without a path. An open file is the file it
-	//! was opened as, its path may name another file by now
-	vector<LogSinkFile> GetFiles(const case_insensitive_map_t<Value> &config);
-	//! The files a new file sink writes to with this config
-	static vector<LogSinkFile> GetNewSinkFiles(DatabaseInstance &db, const case_insensitive_map_t<Value> &config);
+	//! The files the sink writes to once this config is applied, none without a path. A file that stays open is the
+	//! file it was opened as, its path may name another file by now
+	vector<LogSinkFile> GetFiles(const case_insensitive_map_t<Value> &config) override;
 	//! Flushes and closes the files, they are opened again for the next log entries
-	void CloseFiles();
+	void CloseFiles() override;
 
 protected:
 	/// Implement CSVLogSink interface
@@ -366,8 +382,9 @@ protected:
 	void UpdateConfigInternal(DatabaseInstance &db, case_insensitive_map_t<Value> &config) override;
 	void VerifyConfigInternal(case_insensitive_map_t<Value> &config) override;
 	void GetConfigInternal(case_insensitive_map_t<Value> &config) override;
-	//! Reads the ids of the contexts in the contexts file
-	unordered_set<idx_t> GetWrittenLoggingContextsInternal() override;
+	//! The contexts that the file sinks of the database wrote to the contexts file, see
+	//! LogManager::GetWrittenLoggingContexts
+	shared_ptr<unordered_set<idx_t>> GetWrittenLoggingContextsInternal() override;
 	//! Lazily initializes the CSV files before first flush
 	void BeforeFlush(LoggingTargetTable table, DataChunk &chunk) override;
 	//! Calls `Sync` on the FileWriters to ensure a LogSink Flush is flushed to disk immediately
@@ -413,8 +430,13 @@ private:
 	void SetPaths(const string &base_path);
 	//! Closes the file of a table, it is opened again before its next flush
 	static void CloseFile(TableWriter &table_writer);
+	//! Closes the files of the tables, they are opened again before their next flush. The contexts file keeps the
+	//! contexts that were written to it, for the next sink of the database that opens it
+	void CloseFilesInternal();
 	//! The files of the tables: the file a table has open if as_opened, otherwise the file its path names now
 	set<string> GetTableFiles(bool as_opened);
+	//! The options that make the sink open its files again, see UpdateConfigInternal
+	static bool ReopensFiles(const case_insensitive_map_t<Value> &config);
 	//! Whether FileLogSink::UpdateConfigInternal handles the option
 	static bool HandlesOption(const string &option);
 };
@@ -437,6 +459,9 @@ public:
 
 	const string GetSinkName() override {
 		return "InMemoryLogSink";
+	}
+	const string GetStorageName() override {
+		return "InMemoryLogStorage";
 	}
 
 	//! Implement LogSink Single-threaded scan interface

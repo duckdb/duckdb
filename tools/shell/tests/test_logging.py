@@ -266,15 +266,6 @@ def test_log_types_of_the_default_sink_in_the_cli(shell):
     assert "QueryLog" not in result.stdout
     assert "The logging settings have been changed" not in result.stdout
 
-    # and so is a reset level
-    test = (
-        ShellTest(shell)
-        .statement("SET logging_level = 'error'")
-        .statement("RESET logging_level")
-        .statement("SELECT 'level-' || level AS level FROM duckdb_log_sinks() WHERE name = 'default'")
-    )
-    result = test.run()
-    result.check_stdout("level-WARNING")
 
     # the warnings are logged under the default log type, a sink for it keeps printing them
     test = (
@@ -286,5 +277,58 @@ def test_log_types_of_the_default_sink_in_the_cli(shell):
     result = test.run()
     result.check_stdout("level-INFO")
     assert "lose warnings" not in result.stderr
+
+def test_levels_of_the_default_sink_in_the_cli_are_the_ones_of_2_0_0(shell):
+    # enable_logging goes back to the default level, which prints the log entries at INFO as well
+    test = (
+        ShellTest(shell)
+        .statement(".highlight off")
+        .statement("CALL enable_logging()")
+        .statement("SELECT 'level-' || current_setting('logging_level') AS level")
+        .statement("SELECT write_log('visible at info') IS NULL AS logged")
+    )
+    result = test.run()
+    result.check_stdout("level-INFO")
+    lines = [ln.strip() for ln in result.stdout.splitlines()]
+    assert any(ln.startswith("INFO:") and ln.endswith("visible at info") for ln in lines)
+
+    # and so does its empty list of log types
+    test = (
+        ShellTest(shell)
+        .statement("CALL enable_logging([])")
+        .statement("SELECT 'level-' || current_setting('logging_level') AS level")
+    )
+    result = test.run()
+    result.check_stdout("level-INFO")
+
+    # a reset level is the default level
+    test = (
+        ShellTest(shell)
+        .statement("SET logging_level = 'error'")
+        .statement("RESET logging_level")
+        .statement("SELECT 'level-' || current_setting('logging_level') AS level")
+    )
+    result = test.run()
+    result.check_stdout("level-INFO")
+
+    # another type of default log sink keeps the level of the CLI's sink
+    test = (
+        ShellTest(shell)
+        .statement("SET logging_storage = 'memory'")
+        .statement("SELECT 'level-' || current_setting('logging_level') AS level")
+    )
+    result = test.run()
+    result.check_stdout("level-WARNING")
+
+    # so a stdout default log sink does not print the queries that a stdout sink of its own prints
+    test = (
+        ShellTest(shell)
+        .statement("CALL enable_log_sink('stdout', log_types := ['QueryLog'])")
+        .statement("SET logging_storage = 'stdout'")
+        .statement("SELECT 1 AS one")
+    )
+    result = test.run()
+    assert result.stdout.count("SELECT 1 AS one;") == 1
+    assert "both print" not in result.stdout
 
 # fmt: on

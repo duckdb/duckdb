@@ -41,6 +41,9 @@ public:
 	const string GetSinkName() override {
 		return name;
 	}
+	const string GetStorageName() override {
+		return name;
+	}
 
 	//! A log storage of the C API has no options
 	void VerifyConfig(const case_insensitive_map_t<Value> &config) override {

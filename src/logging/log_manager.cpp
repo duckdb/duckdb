@@ -479,15 +479,23 @@ void LogManager::ResetLogLevel() {
 	annotated_unique_lock<annotated_mutex> lck(lock);
 	auto &filter = default_log_sink.filter;
 	filter.level_is_set = false;
-	LogSinkFilterUpdate filter_update;
+	// the default level, as in 2.0.0, unless the selected log types decide it. Mode and log types stay as they are
+	filter.level = LogConfig::DEFAULT_LOG_LEVEL;
 	if (filter.mode == LogMode::ENABLE_SELECTED) {
-		// the level of the log types
-		filter_update.set_log_types = true;
-		filter_update.log_types.assign(filter.enabled_log_types.begin(), filter.enabled_log_types.end());
-	} else {
-		filter.level = GetDefaultLogLevelInternal(default_log_sink.type);
+		bool has_registered_log_type = false;
+		auto min_log_level = LogLevel::LOG_FATAL;
+		for (auto &log_type : filter.enabled_log_types) {
+			// a log type that is not registered has no level
+			auto lookup = LookupLogTypeInternal(log_type);
+			if (lookup) {
+				has_registered_log_type = true;
+				min_log_level = MinValue(min_log_level, lookup->level);
+			}
+		}
+		if (has_registered_log_type) {
+			filter.level = min_log_level;
+		}
 	}
-	UpdateLogSinkFilterInternal(filter, filter_update, GetDefaultLogLevelInternal(default_log_sink.type));
 	UpdateLoggerConfigInternal();
 }
 
@@ -548,14 +556,7 @@ void LogManager::WarnIfPrintedTwice(DatabaseInstance &db, const string &requeste
 		}
 		LogConfig filter;
 		if (filter_update) {
-			auto default_level = GetDefaultLogLevelInternal(sink_type);
-			if (same_sink && !filter_update->reset) {
-				filter = entry->filter;
-			} else {
-				filter.level = default_level;
-			}
-			UpdateLogSinkFilterInternal(filter, *filter_update, default_level);
-			filter.enabled = true;
+			filter = GetEnabledLogSinkFilterInternal(entry, sink_type, *filter_update);
 		} else if (entry) {
 			// the logging_storage setting changes the type of the default log sink, which keeps its filter
 			filter = entry->filter;
@@ -621,15 +622,7 @@ bool LogManager::AcceptsWarnings(const string &requested_sink_name, const string
 	if (sink_type.empty()) {
 		sink_type = entry ? entry->type : sink_name;
 	}
-	auto default_level = GetDefaultLogLevelInternal(sink_type);
-	LogConfig filter;
-	if (entry && entry->type == sink_type && !filter_update.reset) {
-		filter = entry->filter;
-	} else {
-		filter.level = default_level;
-	}
-	UpdateLogSinkFilterInternal(filter, filter_update, default_level);
-	filter.enabled = true;
+	auto filter = GetEnabledLogSinkFilterInternal(entry, sink_type, filter_update);
 	return filter.Accepts(DefaultLogType::NAME, LogLevel::LOG_WARNING);
 }
 
@@ -645,13 +638,8 @@ void LogManager::SetDefaultLogSink(DatabaseInstance &db, const string &requested
 
 	annotated_unique_lock<annotated_mutex> lck(lock);
 	VerifySetDefaultLogSinkInternal(db, sink_type);
-	const bool same_type = default_log_sink.type == sink_type;
+	// as in 2.0.0, the new sink keeps the filter, its level as well
 	SetDefaultLogSinkInternal(db, sink_type, default_log_sink.filter);
-	auto &filter = default_log_sink.filter;
-	// a level that was not set is the one of the new sink, unless the log types decide it
-	if (!same_type && !filter.level_is_set && filter.mode != LogMode::ENABLE_SELECTED) {
-		filter.level = GetDefaultLogLevelInternal(sink_type);
-	}
 	UpdateLoggerConfigInternal();
 }
 
@@ -727,10 +715,7 @@ static string GetSinkConfigPath(const case_insensitive_map_t<Value> &sink_config
 
 vector<LogSinkFile> LogManager::GetLogFilesInternal(const LogSinkEntry &entry,
                                                     const case_insensitive_map_t<Value> &sink_config) {
-	if (entry.type != LogConfig::FILE_STORAGE_NAME) {
-		return vector<LogSinkFile>();
-	}
-	return entry.sink->Cast<FileLogSink>().GetFiles(sink_config);
+	return entry.sink->GetFiles(sink_config);
 }
 
 bool LogManager::FindLogFileWriterInternal(const string &sink_name, const vector<LogSinkFile> &files,
@@ -778,9 +763,7 @@ void LogManager::VerifyCanEnableInternal(const string &sink_name, const LogSinkE
 
 void LogManager::ReleaseLogSinkInternal(LogSinkEntry &entry) {
 	entry.sink->FlushAll();
-	if (entry.type == LogConfig::FILE_STORAGE_NAME) {
-		entry.sink->Cast<FileLogSink>().CloseFiles();
-	}
+	entry.sink->CloseFiles();
 }
 
 //! The options of the built-in sinks of this type. They also take only_flush_on_full_buffer, which is for testing
@@ -857,15 +840,32 @@ LogLevel LogManager::GetDefaultLogLevelInternal(const string &sink_type) {
 	return entry->second->GetDefaultLogLevel();
 }
 
+LogConfig LogManager::GetEnabledLogSinkFilterInternal(optional_ptr<LogSinkEntry> entry, const string &sink_type,
+                                                      const LogSinkFilterUpdate &filter_update) {
+	auto default_level = GetDefaultLogLevelInternal(sink_type);
+	LogConfig filter;
+	if (entry && entry->type == sink_type && !filter_update.reset) {
+		filter = entry->filter;
+	} else {
+		// as in 2.0.0, enable_logging starts over from the default level. A new sink starts from its own level
+		filter.level = filter_update.reset ? LogConfig::DEFAULT_LOG_LEVEL : default_level;
+	}
+	filter.storage = sink_type;
+	UpdateLogSinkFilterInternal(filter, filter_update, default_level);
+	filter.enabled = true;
+	return filter;
+}
+
 void LogManager::UpdateLogSinkFilterInternal(LogConfig &filter, const LogSinkFilterUpdate &filter_update,
                                              LogLevel default_level) {
 	if (filter_update.set_log_types) {
 		filter.enabled_log_types.clear();
 		if (filter_update.log_types.empty()) {
-			filter.mode = LogMode::LEVEL_ONLY;
-			if (!filter.level_is_set) {
+			// the level that the log types decided goes back to the level of the sink, a level of its own stays
+			if (!filter.level_is_set && filter.mode == LogMode::ENABLE_SELECTED) {
 				filter.level = default_level;
 			}
+			filter.mode = LogMode::LEVEL_ONLY;
 		} else {
 			auto min_log_level = LogLevel::LOG_FATAL;
 			for (auto &log_type : filter_update.log_types) {
@@ -911,7 +911,7 @@ static void VerifyLogSinkName(const string &sink_name, const string &sink_type,
 	}
 }
 
-void LogManager::VerifyEnableLogSinkInternal(DatabaseInstance &db, const string &sink_name, string &sink_type,
+bool LogManager::VerifyEnableLogSinkInternal(DatabaseInstance &db, const string &sink_name, string &sink_type,
                                              const case_insensitive_map_t<Value> &sink_config) {
 	const bool is_default = sink_name == LogConfig::DEFAULT_LOG_SINK_NAME;
 	auto entry = GetLogSinkEntryInternal(sink_name);
@@ -950,9 +950,11 @@ void LogManager::VerifyEnableLogSinkInternal(DatabaseInstance &db, const string 
 			    "The 'file' log sink requires a path, e.g. CALL enable_log_sink('%s'%s, config={path: 'log.csv'})",
 			    sink_name, type_parameter);
 		}
-		VerifyLogFilesUnusedInternal(sink_name, is_new ? FileLogSink::GetNewSinkFiles(db, cast_config)
-		                                               : GetLogFilesInternal(*entry, cast_config));
 	}
+	// any sink that writes to files, e.g. a file sink registered under a name of its own
+	auto files = sink->GetFiles(sink_config);
+	VerifyLogFilesUnusedInternal(sink_name, files);
+	return !files.empty();
 }
 
 //! Resolves the file system of a path that the local file system does not handle. That can autoload an extension,
@@ -993,12 +995,13 @@ void LogManager::VerifyEnableLogSink(DatabaseInstance &db, const string &request
                                      const case_insensitive_map_t<Value> &sink_config) {
 	auto sink_name = StringUtil::Lower(GetCurrentLogSinkName(requested_sink_name));
 	auto sink_type = StringUtil::Lower(GetCurrentLogSinkName(requested_sink_type));
+	bool writes_files;
 	{
 		annotated_unique_lock<annotated_mutex> lck(lock);
-		VerifyEnableLogSinkInternal(db, sink_name, sink_type, sink_config);
+		writes_files = VerifyEnableLogSinkInternal(db, sink_name, sink_type, sink_config);
 	}
-	// only a valid change of a file sink resolves the file system of its path
-	if (sink_type == LogConfig::FILE_STORAGE_NAME) {
+	// only a valid change of a sink that writes to files resolves the file system of its path
+	if (writes_files) {
 		ResolveLogFileSystem(db, sink_config);
 	}
 }
@@ -1026,25 +1029,13 @@ void LogManager::EnableLogSink(DatabaseInstance &db, const string &requested_sin
 	// a failed change puts the sinks back as they were
 	auto previous_default_log_sink = default_log_sink;
 	auto previous_named_log_sinks = named_log_sinks;
-	auto default_level = GetDefaultLogLevelInternal(sink_type);
 	try {
+		// a new sink logs every log type at its default level, unless told otherwise
+		auto filter = GetEnabledLogSinkFilterInternal(entry, sink_type, filter_update);
 		if (!is_new) {
-			auto filter = entry->filter;
-			if (filter_update.reset) {
-				filter = LogConfig();
-				filter.storage = entry->type;
-				filter.level = default_level;
-			}
-			UpdateLogSinkFilterInternal(filter, filter_update, default_level);
 			UpdateLogSinkConfigInternal(db, sink_name, *entry, sink_config);
-			filter.enabled = true;
 			entry->filter = std::move(filter);
 		} else {
-			// a new sink logs every log type at its default level, unless told otherwise
-			LogConfig filter;
-			filter.enabled = true;
-			filter.level = default_level;
-			UpdateLogSinkFilterInternal(filter, filter_update, default_level);
 			if (is_default) {
 				SetDefaultLogSinkInternal(db, sink_type, std::move(filter));
 				UpdateLogSinkConfigInternal(db, sink_name, default_log_sink, sink_config);
@@ -1057,7 +1048,6 @@ void LogManager::EnableLogSink(DatabaseInstance &db, const string &requested_sin
 					                            "only have one name",
 					                            sink_type, entry_name);
 				}
-				filter.storage = sink_type;
 				LogSinkEntry new_entry {sink_type, std::move(sink), std::move(filter)};
 				// a sink that is replaced is disabled, so it was flushed already
 				UpdateLogSinkConfigInternal(db, sink_name, new_entry, sink_config);
@@ -1096,26 +1086,25 @@ void LogManager::DisableLogSink(DatabaseInstance &db, const string &requested_si
 	UpdateLoggerConfigInternal();
 }
 
-void LogManager::VerifyDefaultLogSinkConfigInternal(const case_insensitive_map_t<Value> &config_value) {
+bool LogManager::VerifyDefaultLogSinkConfigInternal(const case_insensitive_map_t<Value> &config_value) {
 	// the values are verified before the paths are read from them
 	VerifyLogSinkConfigInternal(LogConfig::DEFAULT_LOG_SINK_NAME, default_log_sink.type, config_value);
 	default_log_sink.sink->VerifyConfig(config_value);
-	if (default_log_sink.filter.enabled && default_log_sink.type == LogConfig::FILE_STORAGE_NAME) {
-		VerifyLogFilesUnusedInternal(
-		    LogConfig::DEFAULT_LOG_SINK_NAME,
-		    GetLogFilesInternal(default_log_sink, CastLogSinkConfig(LogConfig::DEFAULT_LOG_SINK_NAME, config_value)));
+	auto files = GetLogFilesInternal(default_log_sink, config_value);
+	if (default_log_sink.filter.enabled) {
+		VerifyLogFilesUnusedInternal(LogConfig::DEFAULT_LOG_SINK_NAME, files);
 	}
+	return !files.empty();
 }
 
 void LogManager::UpdateDefaultLogSinkConfig(DatabaseInstance &db, case_insensitive_map_t<Value> &config_value) {
-	bool is_file_sink;
+	bool writes_files;
 	{
 		annotated_unique_lock<annotated_mutex> lck(lock);
-		VerifyDefaultLogSinkConfigInternal(config_value);
-		is_file_sink = default_log_sink.type == LogConfig::FILE_STORAGE_NAME;
+		writes_files = VerifyDefaultLogSinkConfigInternal(config_value);
 	}
-	// only a valid change of a file sink resolves the file system of its path
-	if (is_file_sink) {
+	// only a valid change of a sink that writes to files resolves the file system of its path
+	if (writes_files) {
 		ResolveLogFileSystem(db, config_value);
 	}
 	annotated_unique_lock<annotated_mutex> lck(lock);
@@ -1201,19 +1190,26 @@ void LogManager::UpdateLoggerConfigInternal() {
 	global_logger->UpdateConfig(*config);
 }
 
-void LogManager::AddWrittenLoggingContexts(const string &file_identity, const vector<idx_t> &context_ids) {
+shared_ptr<unordered_set<idx_t>> LogManager::GetWrittenLoggingContexts(const string &file_identity,
+                                                                       const string &version_tag) {
 	annotated_unique_lock<annotated_mutex> lck(written_logging_contexts_lock);
 	auto &written = written_logging_contexts[file_identity];
-	written.insert(context_ids.begin(), context_ids.end());
+	if (!written.context_ids || written.version_tag != version_tag) {
+		// the file changed since a sink of this database closed it, from outside or by another database
+		written.context_ids = make_shared_ptr<unordered_set<idx_t>>();
+		written.version_tag = version_tag;
+	}
+	return written.context_ids;
 }
 
-unordered_set<idx_t> LogManager::GetWrittenLoggingContexts(const string &file_identity) {
+void LogManager::SetWrittenLoggingContextsVersion(const string &file_identity, const string &version_tag) {
 	annotated_unique_lock<annotated_mutex> lck(written_logging_contexts_lock);
-	auto entry = written_logging_contexts.find(file_identity);
-	if (entry == written_logging_contexts.end()) {
-		return unordered_set<idx_t>();
-	}
-	return entry->second;
+	written_logging_contexts[file_identity].version_tag = version_tag;
+}
+
+void LogManager::ForgetWrittenLoggingContexts(const string &file_identity) {
+	annotated_unique_lock<annotated_mutex> lck(written_logging_contexts_lock);
+	written_logging_contexts.erase(file_identity);
 }
 
 void LogManager::RegisterLogType(unique_ptr<LogType> type) {

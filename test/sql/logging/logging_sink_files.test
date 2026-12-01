@@ -174,7 +174,7 @@ SELECT count(*) = count(DISTINCT context_id) FROM read_csv('{TEST_DIR}/sink_file
 ----
 true
 
-# a sink that returns to a directory it wrote to before writes the contexts there again, they are read once
+# a sink that returns to a directory it wrote to before does not write the contexts there again
 statement ok
 CALL enable_log_sink('spelled', config := {path: '{TEST_DIR}/sink_files_spelled_elsewhere'})
 
@@ -254,6 +254,30 @@ query I
 SELECT count(*) = count(DISTINCT context_id) FROM read_csv('{TEST_DIR}/sink_files_handed/duckdb_log_contexts.csv')
 ----
 true
+
+# the delimiter can be a digit, the contexts are written once all the same
+statement ok
+CALL enable_log_sink('digit_delim', type := 'file', log_types := [''], config := {path: '{TEST_DIR}/sink_files_digit_delim', delim: '1'})
+
+statement ok
+SELECT write_log('first', scope := 'database')
+
+statement ok
+CALL disable_log_sink('digit_delim')
+
+statement ok
+CALL enable_log_sink('digit_delim')
+
+statement ok
+SELECT write_log('second', scope := 'database')
+
+statement ok
+CALL disable_log_sink('digit_delim')
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/sink_files_digit_delim/duckdb_log_contexts.csv', delim := '1', header := true)
+----
+1
 
 # '~' is the home directory of the database, as when the file is opened
 statement ok

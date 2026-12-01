@@ -273,3 +273,61 @@ query I
 SELECT level FROM duckdb_log_sinks() WHERE name = 'default'
 ----
 ERROR
+
+# a reset level is the default level, under enable_selected the level of the selected log types. Mode and log types stay
+statement ok
+CALL enable_logging(type := 'memory')
+
+statement ok
+SET logging_mode = 'enable_selected'
+
+statement ok
+RESET logging_level
+
+query II
+SELECT current_setting('logging_mode'), current_setting('logging_level')
+----
+ENABLE_SELECTED	INFO
+
+statement ok
+SET enabled_log_types = 'FileSystem'
+
+statement ok
+SET logging_level = 'error'
+
+statement ok
+RESET logging_level
+
+query III
+SELECT current_setting('logging_mode'), current_setting('enabled_log_types'), current_setting('logging_level')
+----
+ENABLE_SELECTED	FileSystem	TRACE
+
+# a log type that is not registered has no level, the setting takes it all the same
+statement ok
+SET enabled_log_types = 'application'
+
+statement ok
+SET logging_level = 'error'
+
+statement ok
+RESET logging_level
+
+query III
+SELECT current_setting('logging_mode'), current_setting('enabled_log_types'), current_setting('logging_level')
+----
+ENABLE_SELECTED	application	INFO
+
+statement ok
+SET logging_mode = 'level_only'
+
+statement ok
+SET logging_level = 'error'
+
+statement ok
+RESET logging_level
+
+query I
+SELECT current_setting('logging_level')
+----
+INFO

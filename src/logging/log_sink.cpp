@@ -143,6 +143,13 @@ case_insensitive_map_t<Value> CastLogSinkConfig(const string &sink_name, const c
 void LogSink::VerifyConfig(const case_insensitive_map_t<Value> &config) {
 }
 
+vector<LogSinkFile> LogSink::GetFiles(const case_insensitive_map_t<Value> &config) {
+	return vector<LogSinkFile>();
+}
+
+void LogSink::CloseFiles() {
+}
+
 //! Allocates the data of the vectors of the chunk, which are otherwise allocated when they are first written to
 static void AllocateChunk(DataChunk &chunk) {
 	for (auto &vector : chunk.data) {
@@ -572,6 +579,10 @@ void FileLogSink::Truncate() {
 		writer.Reset(nullptr);
 		writer.options.dialect_options.header = CSVOption<bool>(true);
 		writer.Initialize(true);
+		if (it.first == LoggingTargetTable::LOG_CONTEXTS) {
+			// the contexts that the sinks of the database wrote to the file are gone
+			db.GetLogManager().ForgetWrittenLoggingContexts(table_writer.file_identity);
+		}
 		if (reopened) {
 			table_writer.file_writer->Sync();
 			CloseFile(table_writer);
@@ -587,12 +598,28 @@ void FileLogSink::CloseFile(TableWriter &table_writer) {
 
 void FileLogSink::CloseFiles() {
 	lock_guard<mutex> lck(lock);
-	bool initialized = false;
+	// the buffered contexts are written before the file is closed, it then has every context the sink registered
+	bool has_entries = false;
 	for (auto &it : tables) {
-		initialized |= it.second.initialized;
+		has_entries |= it.second.initialized || HasBufferedEntriesInternal(it.first);
 	}
-	if (initialized) {
+	if (has_entries) {
 		FlushAllInternal();
+	}
+	CloseFilesInternal();
+}
+
+void FileLogSink::CloseFilesInternal() {
+	auto &contexts = tables[LoggingTargetTable::LOG_CONTEXTS];
+	if (contexts.file_writer && !LoggingContextsForgottenInternal()) {
+		// the contexts in the file are the ones the sink registered, as long as the file stays this version
+		try {
+			contexts.file_writer->Flush();
+			db.GetLogManager().SetWrittenLoggingContextsVersion(contexts.file_identity,
+			                                                    contexts.file_writer->handle->Stats().version_tag);
+		} catch (std::exception &) {
+			// the file is taken to have changed, its contexts are written again
+		}
 	}
 	for (auto &it : tables) {
 		CloseFile(it.second);
@@ -607,88 +634,24 @@ void FileLogSink::BeforeFlush(LoggingTargetTable table, DataChunk &) {
 }
 
 void FileLogSink::AfterFlush(LoggingTargetTable table, DataChunk &chunk) {
-	auto &table_writer = tables[table];
-	table_writer.file_writer->Sync();
-	if (table == LoggingTargetTable::LOG_CONTEXTS && chunk.size() > 0) {
-		// another sink of the database that takes over the file does not write these contexts again
-		vector<idx_t> context_ids;
-		for (auto entry : chunk.data[0].Values<idx_t>()) {
-			if (entry.IsValid()) {
-				context_ids.push_back(entry.GetValue());
-			}
-		}
-		db.GetLogManager().AddWrittenLoggingContexts(table_writer.file_identity, context_ids);
-	}
+	tables[table].file_writer->Sync();
 }
 
-//! The ids of the contexts in a contexts file: the first column of each line, the header has none
-static unordered_set<idx_t> ReadLoggingContextIds(DatabaseInstance &db, const string &path) {
-	unordered_set<idx_t> result;
-	auto &fs = db.GetFileSystem();
-	if (!fs.FileExists(path)) {
-		return result;
-	}
-	auto handle = fs.OpenFile(path, FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_DISABLE_LOGGING);
-	static constexpr idx_t READ_SIZE = 1 << 16;
-	// a longer number is not an id
-	static constexpr idx_t MAX_DIGITS = 19;
-	auto buffer = make_unsafe_uniq_array<char>(READ_SIZE);
-	bool at_line_start = true;
-	idx_t digits = 0;
-	idx_t id = 0;
-	while (true) {
-		auto read = handle->Read(buffer.get(), READ_SIZE);
-		if (read <= 0) {
-			break;
-		}
-		for (idx_t i = 0; i < idx_t(read); i++) {
-			auto c = buffer[i];
-			if (at_line_start && c >= '0' && c <= '9') {
-				if (digits < MAX_DIGITS) {
-					id = id * 10 + idx_t(c - '0');
-				}
-				digits++;
-				continue;
-			}
-			if (at_line_start && digits > 0 && digits <= MAX_DIGITS) {
-				result.insert(id);
-			}
-			at_line_start = c == '\n';
-			digits = 0;
-			id = 0;
-		}
-	}
-	if (at_line_start && digits > 0 && digits <= MAX_DIGITS) {
-		result.insert(id);
-	}
-	return result;
-}
-
-unordered_set<idx_t> FileLogSink::GetWrittenLoggingContextsInternal() {
-	unordered_set<idx_t> result;
+shared_ptr<unordered_set<idx_t>> FileLogSink::GetWrittenLoggingContextsInternal() {
 	auto &path = tables[LoggingTargetTable::LOG_CONTEXTS].path;
 	if (!normalize_contexts || path.empty()) {
-		return result;
+		return make_shared_ptr<unordered_set<idx_t>>();
 	}
 	// the context ids start over with each database, so only the contexts that the sinks of this database wrote to the
-	// file count. The file may no longer have them, e.g. when another sink truncated it
-	auto written = db.GetLogManager().GetWrittenLoggingContexts(GetLogFilePathIdentity(db, path));
-	if (written.empty()) {
-		return result;
-	}
-	unordered_set<idx_t> in_file;
+	// file count, unless the file changed since: it may no longer have them, e.g. it was truncated or deleted
 	try {
-		in_file = ReadLoggingContextIds(db, path);
+		auto stats = db.GetFileSystem().GetStatsIfExists(path);
+		auto version_tag = stats ? stats->version_tag : string();
+		return db.GetLogManager().GetWrittenLoggingContexts(GetLogFilePathIdentity(db, path), version_tag);
 	} catch (std::exception &) {
 		// the contexts are written again
-		return result;
+		return make_shared_ptr<unordered_set<idx_t>>();
 	}
-	for (auto id : in_file) {
-		if (written.find(id) != written.end()) {
-			result.insert(id);
-		}
-	}
-	return result;
 }
 
 void FileLogSink::Initialize(LoggingTargetTable table) {
@@ -696,6 +659,10 @@ void FileLogSink::Initialize(LoggingTargetTable table) {
 	if (!table_writer.initialized) {
 		if (table_writer.path.empty()) {
 			throw InvalidConfigurationException("Failed to initialize file log sink table, path wasn't set");
+		}
+		if (table == LoggingTargetTable::LOG_CONTEXTS) {
+			// the version of the file is compared before the file is opened, which may write the header
+			RestoreLoggingContextsInternal();
 		}
 
 		InitializeFile(db, table);
@@ -771,16 +738,23 @@ void FileLogSink::ApplyPathOptions(const case_insensitive_map_t<Value> &config, 
 	}
 }
 
+bool FileLogSink::ReopensFiles(const case_insensitive_map_t<Value> &config) {
+	return config.find("delim") != config.end();
+}
+
 vector<LogSinkFile> FileLogSink::GetFiles(const case_insensitive_map_t<Value> &config) {
 	lock_guard<mutex> lck(lock);
+	auto cast_config = config;
+	CastHandledOptions(GetSinkName(), cast_config, {"path", "normalize"});
 	auto path = base_path;
 	auto normalize = normalize_contexts;
-	ApplyPathOptions(config, path, normalize);
+	ApplyPathOptions(cast_config, path, normalize);
 	vector<LogSinkFile> result;
 	if (path.empty()) {
 		return result;
 	}
-	const bool current_files = path == base_path && normalize == normalize_contexts;
+	// the files are opened again for another path, normalize setting or delimiter: they are the files the path names
+	const bool current_files = path == base_path && normalize == normalize_contexts && !ReopensFiles(config);
 	for (auto &it : GetTablePaths(db, path, normalize)) {
 		auto &table_writer = tables[it.first];
 		// an open file stays the file it was opened as, the path may name another file by now
@@ -789,21 +763,6 @@ vector<LogSinkFile> FileLogSink::GetFiles(const case_insensitive_map_t<Value> &c
 		} else {
 			result.push_back(LogSinkFile {it.second, GetLogFilePathIdentity(db, it.second)});
 		}
-	}
-	return result;
-}
-
-vector<LogSinkFile> FileLogSink::GetNewSinkFiles(DatabaseInstance &db, const case_insensitive_map_t<Value> &config) {
-	// a new file sink has no path, and normalizes the log entries
-	string path;
-	bool normalize = true;
-	ApplyPathOptions(config, path, normalize);
-	vector<LogSinkFile> result;
-	if (path.empty()) {
-		return result;
-	}
-	for (auto &it : GetTablePaths(db, path, normalize)) {
-		result.push_back(LogSinkFile {it.second, GetLogFilePathIdentity(db, it.second)});
 	}
 	return result;
 }
@@ -853,14 +812,10 @@ void FileLogSink::UpdateConfigInternal(DatabaseInstance &db, case_insensitive_ma
 	require_reinitializing_files |= normalize_changed;
 	normalize_contexts = normalize_contexts_new_value;
 
-	// Reset the buffers to ensure they have the correct schema
+	// the files are opened again with the new settings, and the buffers get the schema of the new normalize setting
 	if (require_reinitializing_files) {
+		CloseFilesInternal();
 		ResetAllBuffers();
-
-		// Mark tables as uninitialized
-		for (auto &table : tables) {
-			table.second.initialized = false;
-		}
 	}
 
 	// Apply any path change, the paths of the tables also depend on normalize
@@ -870,13 +825,10 @@ void FileLogSink::UpdateConfigInternal(DatabaseInstance &db, case_insensitive_ma
 		base_path = new_path;
 		SetPaths(new_path);
 		if (normalize_changed || GetTableFiles(false) != previous_files) {
-			// the open files are the ones of the previous path
-			for (auto &table : tables) {
-				CloseFile(table.second);
-			}
-			// the new files need the contexts as well, the ones written so far went to the previous files. The buffers
-			// were flushed before the change, so no context waits in them
-			ForgetLoggingContextsInternal();
+			// the open files are the ones of the previous path. The new files need the contexts as well, the ones
+			// written so far went to the previous files. The buffers were flushed before the change, so no context
+			// waits in them
+			CloseFilesInternal();
 		}
 	}
 }
@@ -960,12 +912,24 @@ bool BufferingLogSink::HasBufferedEntriesInternal(LoggingTargetTable table) {
 }
 
 void BufferingLogSink::ForgetLoggingContextsInternal() {
-	registered_contexts.clear();
+	registered_contexts.reset();
 	contexts_forgotten = true;
 }
 
-unordered_set<idx_t> BufferingLogSink::GetWrittenLoggingContextsInternal() {
-	return unordered_set<idx_t>();
+void BufferingLogSink::RestoreLoggingContextsInternal() {
+	if (!contexts_forgotten) {
+		return;
+	}
+	registered_contexts = GetWrittenLoggingContextsInternal();
+	contexts_forgotten = false;
+}
+
+bool BufferingLogSink::LoggingContextsForgottenInternal() const {
+	return contexts_forgotten;
+}
+
+shared_ptr<unordered_set<idx_t>> BufferingLogSink::GetWrittenLoggingContextsInternal() {
+	return make_shared_ptr<unordered_set<idx_t>>();
 }
 
 map<LoggingTargetTable, unique_ptr<DataChunk>> BufferingLogSink::CreateLogBuffers(idx_t buffer_size) {
@@ -1093,12 +1057,9 @@ void BufferingLogSink::WriteLogEntry(timestamp_t timestamp, LogLevel level, cons
 		throw InternalException("Log buffer limit exceeded: code should have flushed before");
 	}
 
-	if (contexts_forgotten) {
-		// the storage may have some of the contexts already, e.g. a file the sink wrote to before
-		registered_contexts = GetWrittenLoggingContextsInternal();
-		contexts_forgotten = false;
-	}
-	if (registered_contexts.find(context.context_id) == registered_contexts.end()) {
+	// the storage may have some of the contexts already, e.g. a file the sink wrote to before
+	RestoreLoggingContextsInternal();
+	if (registered_contexts->find(context.context_id) == registered_contexts->end()) {
 		WriteLoggingContext(context);
 		// New context_id: we should flush both contexts and entries next time LOG_ENTRIES gets flushed
 		flush_contexts_on_next_entry_flush = true;
@@ -1189,7 +1150,7 @@ void BufferingLogSink::FlushInternal(LoggingTargetTable table) {
 }
 
 void BufferingLogSink::WriteLoggingContext(const RegisteredLoggingContext &context) {
-	registered_contexts.insert(context.context_id);
+	registered_contexts->insert(context.context_id);
 
 	// If we don't normalize the contexts they are written out on every log entry
 	if (!normalize_contexts) {

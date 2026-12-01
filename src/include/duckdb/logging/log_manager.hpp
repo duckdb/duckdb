@@ -105,12 +105,13 @@ public:
 	DUCKDB_API void SetLogMode(LogMode mode);
 	//! The level stays when the log types of the default log sink change
 	DUCKDB_API void SetLogLevel(LogLevel level);
-	//! The level of the default log sink follows its log types again, or is the default level of the sink without
+	//! The level of the default log sink goes back to the default level, as in 2.0.0, or to the lowest level of the
+	//! log types it selects. Its mode and log types stay
 	DUCKDB_API void ResetLogLevel();
 	DUCKDB_API void SetEnabledLogTypes(optional_ptr<unordered_set<string>> enabled_log_types);
 	DUCKDB_API void SetDisabledLogTypes(optional_ptr<unordered_set<string>> disabled_log_types);
 	//! Replaces the default log sink by a sink of this type, unless it already is of this type. The default log sink
-	//! keeps its filter, a level that was not set is the default level of the new sink
+	//! keeps its filter, its level as well
 	DUCKDB_API void SetDefaultLogSink(DatabaseInstance &db, const string &sink_type);
 	//! Throws if SetDefaultLogSink would fail for this type, without changing anything
 	DUCKDB_API void VerifyDefaultLogSinkType(DatabaseInstance &db, const string &sink_type);
@@ -154,11 +155,15 @@ public:
 	//! The config of the default log sink, its storage is the type of the sink
 	DUCKDB_API LogConfig GetConfig();
 
-	//! Records that a file sink of this database wrote these contexts to the contexts file with this identity, see
-	//! GetLogFilePathIdentity
-	DUCKDB_API void AddWrittenLoggingContexts(const string &file_identity, const vector<idx_t> &context_ids);
-	//! The contexts that the file sinks of this database wrote to the contexts file with this identity
-	DUCKDB_API unordered_set<idx_t> GetWrittenLoggingContexts(const string &file_identity);
+	//! The contexts that the file sinks of this database wrote to the contexts file with this identity, see
+	//! GetLogFilePathIdentity, as a set that the sink that opens the file adds the contexts it writes to. None if the
+	//! file is not the version a sink last closed, see FileMetadata::version_tag: it may no longer have them
+	DUCKDB_API shared_ptr<unordered_set<idx_t>> GetWrittenLoggingContexts(const string &file_identity,
+	                                                                      const string &version_tag);
+	//! Records the version of the contexts file with this identity when a sink closes it
+	DUCKDB_API void SetWrittenLoggingContextsVersion(const string &file_identity, const string &version_tag);
+	//! The contexts file with this identity has no contexts, e.g. once it is truncated
+	DUCKDB_API void ForgetWrittenLoggingContexts(const string &file_identity);
 
 	DUCKDB_API void RegisterLogType(unique_ptr<LogType> type);
 	DUCKDB_API optional_ptr<const LogType> LookupLogType(const string &type);
@@ -177,8 +182,8 @@ protected:
 	void SetDefaultLogSinkInternal(DatabaseInstance &db, const string &sink_type, LogConfig filter)
 	    DUCKDB_REQUIRES(lock);
 	//! Throws unless the sink with this name can be enabled as a sink of this type with this config. Without a type,
-	//! sets the type the sink gets
-	void VerifyEnableLogSinkInternal(DatabaseInstance &db, const string &sink_name, string &sink_type,
+	//! sets the type the sink gets. Returns whether the sink writes to files
+	bool VerifyEnableLogSinkInternal(DatabaseInstance &db, const string &sink_name, string &sink_type,
 	                                 const case_insensitive_map_t<Value> &sink_config) DUCKDB_REQUIRES(lock);
 	//! Throws unless CreateLogSinkInternal can create a sink of this type for the sink with this name
 	void VerifyCanCreateLogSinkInternal(DatabaseInstance &db, const string &sink_name, const string &sink_type)
@@ -195,7 +200,7 @@ protected:
 	vector<pair<string, reference<LogSinkEntry>>> GetLogSinkEntriesInternal() DUCKDB_REQUIRES(lock);
 	//! The name of the entry holding this sink, or an empty string if there is none
 	string GetLogSinkEntryNameInternal(const LogSink &sink) DUCKDB_REQUIRES(lock);
-	//! The files the sink of this entry writes to once this config is applied, none unless it is a file sink
+	//! The files the sink of this entry writes to once this config is applied, see LogSink::GetFiles
 	vector<LogSinkFile> GetLogFilesInternal(const LogSinkEntry &entry, const case_insensitive_map_t<Value> &sink_config)
 	    DUCKDB_REQUIRES(lock);
 	//! Finds an enabled file sink of these entries, other than the one with this name, that writes to one of these
@@ -205,8 +210,8 @@ protected:
 	                               string &writer_path) DUCKDB_REQUIRES(lock);
 	//! Throws if an enabled file sink other than the one with this name already writes to one of these files
 	void VerifyLogFilesUnusedInternal(const string &sink_name, const vector<LogSinkFile> &files) DUCKDB_REQUIRES(lock);
-	//! Throws unless UpdateDefaultLogSinkConfig can apply this config
-	void VerifyDefaultLogSinkConfigInternal(const case_insensitive_map_t<Value> &config_value) DUCKDB_REQUIRES(lock);
+	//! Throws unless UpdateDefaultLogSinkConfig can apply this config. Returns whether the sink writes to files
+	bool VerifyDefaultLogSinkConfigInternal(const case_insensitive_map_t<Value> &config_value) DUCKDB_REQUIRES(lock);
 	//! Throws if the sink of this entry cannot be enabled as it is, because another sink took over its files
 	void VerifyCanEnableInternal(const string &sink_name, const LogSinkEntry &entry) DUCKDB_REQUIRES(lock);
 	//! Flushes the sink of this entry, and closes its files
@@ -217,7 +222,12 @@ protected:
 	//! Applies the config to the sink
 	void UpdateLogSinkConfigInternal(DatabaseInstance &db, const string &sink_name, LogSinkEntry &entry,
 	                                 const case_insensitive_map_t<Value> &sink_config) DUCKDB_REQUIRES(lock);
-	//! Applies the level and the log types to the filter of a sink, which logs at its default level without either
+	//! The filter that EnableLogSink gives the sink of this entry, or a new sink, once it is of this type. A reset or a
+	//! new sink starts from a filter of its own
+	LogConfig GetEnabledLogSinkFilterInternal(optional_ptr<LogSinkEntry> entry, const string &sink_type,
+	                                          const LogSinkFilterUpdate &filter_update) DUCKDB_REQUIRES(lock);
+	//! Applies the level and the log types to the filter of a sink. Without a level, an empty list of log types gives
+	//! the level that the log types decided back to the default level of the sink
 	void UpdateLogSinkFilterInternal(LogConfig &filter, const LogSinkFilterUpdate &filter_update,
 	                                 LogLevel default_level) DUCKDB_REQUIRES(lock);
 	//! The level a sink of this type logs at when it is given neither a level nor log types, see
@@ -263,9 +273,15 @@ protected:
 	//! Guards written_logging_contexts only. The file sinks take it while they hold their own lock, so no other lock is
 	//! taken while it is held
 	annotated_mutex written_logging_contexts_lock;
+	struct WrittenLoggingContexts {
+		//! Held by the sink that has the file open, only one sink of the database can
+		shared_ptr<unordered_set<idx_t>> context_ids;
+		//! The version of the file when a sink last closed it
+		string version_tag;
+	};
 	//! The contexts written to each contexts file by the file sinks of this database, by file identity. The context ids
 	//! start over with each database, the contexts of other databases in a file are not these
-	map<string, unordered_set<idx_t>> written_logging_contexts DUCKDB_GUARDED_BY(written_logging_contexts_lock);
+	map<string, WrittenLoggingContexts> written_logging_contexts DUCKDB_GUARDED_BY(written_logging_contexts_lock);
 };
 
 } // namespace duckdb

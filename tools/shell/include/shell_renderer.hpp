@@ -180,6 +180,9 @@ public:
 	const string GetSinkName() override {
 		return "shell_log_sink";
 	}
+	const string GetStorageName() override {
+		return "ShellLogStorage";
+	}
 	//! The shell's sink has no options, it refuses them before the change is warned about
 	void VerifyConfig(const duckdb::case_insensitive_map_t<duckdb::Value> &config) override {
 		if (!config.empty()) {

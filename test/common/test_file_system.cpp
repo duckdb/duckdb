@@ -809,6 +809,24 @@ TEST_CASE("Test path canonicalization with symlinks", "[file_system]") {
 #endif
 
 	CanonicalizationTest::Test(test_cases);
+
+#ifndef _WIN32
+	// a relative path is made absolute with its '..', which follow the symlink as well
+	auto relative_path = test_dir + "/nested/to_real/../real_dir/real_file";
+	if (!fs.IsPathAbsolute(relative_path)) {
+		REQUIRE(fs.CanonicalizePath(relative_path) == fs.CanonicalizePath(absolute_test_dir + "/real_dir/real_file"));
+	}
+#endif
+}
+
+TEST_CASE("Test path canonicalization keeps a URI as an absolute path", "[file_system]") {
+	auto &fs = TestLocalFileSystem();
+	// the local file system canonicalizes the paths of a file system that is not loaded yet
+	for (auto &path : {string("s3://bucket/dir/"), string("https://blobs.duckdb.org/databases/stations.duckdb")}) {
+		auto canonical = fs.CanonicalizePath(path);
+		REQUIRE(StringUtil::StartsWith(canonical, StringUtil::Split(path, "://")[0] + "://"));
+		REQUIRE(!StringUtil::Contains(canonical, FileSystem::GetWorkingDirectory()));
+	}
 }
 
 TEST_CASE("filesystem concurrent access and deletion", "[file_system]") {
