@@ -938,6 +938,20 @@ static void ReplaceOperatorBindings(LogicalOperator &op, const vector<ColumnBind
 
 enum class GeneratedDomainAction { REMOVE, PRESERVE };
 
+//! Whether bindings produced inside this child subtree are invisible to the rest of the plan.
+//! Binding replacements for a join rewritten inside such a subtree must not be applied outside it:
+//! references outside can only be pending renames owned by an enclosing scoped rewrite.
+static bool IsBindingBoundaryEdge(const LogicalOperator &op, idx_t child_idx) {
+	switch (op.type) {
+	case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE:
+		return child_idx == 0;
+	case LogicalOperatorType::LOGICAL_RECURSIVE_CTE:
+		return true;
+	default:
+		return false;
+	}
+}
+
 static optional_idx FindDomainOutput(const Expression &expression, const GeneratedDomainRef &domain) {
 	ColumnBinding binding;
 	return GetBoundColumnRefBinding(expression, binding) ? FindBindingIndex(domain.output_bindings, binding)
@@ -1303,12 +1317,12 @@ private:
 	                                                    bool allow_projection = false) const;
 	bool RewriteSubtree(unique_ptr<LogicalOperator> &op, bool preserve_selected_domain,
 	                    BindingReplacementGraph &replacements, bool under_aggregate = false,
-	                    bool under_evidence_side = false);
+	                    bool under_evidence_side = false, optional_ptr<LogicalOperator> boundary = nullptr);
 	idx_t CountGeneratedDedupRefs(LogicalOperator &op) const;
 	bool RemoveInequalityJoinConditions(LogicalOperator &target_op, const vector<JoinCondition> &join_conditions,
 	                                    idx_t dedup_idx);
 	bool RewriteJoin(unique_ptr<LogicalOperator> &join, BindingReplacementGraph &replacements,
-	                 GeneratedDomainAction action);
+	                 GeneratedDomainAction action, optional_ptr<LogicalOperator> boundary);
 
 private:
 	Binder &binder;
@@ -1412,12 +1426,12 @@ unique_ptr<GeneratedDomainRef> GeneratedDedupRefEliminator::GetGeneratedDedupRef
 
 bool GeneratedDedupRefEliminator::RewriteSubtree(unique_ptr<LogicalOperator> &op, bool preserve_selected_domain,
                                                  BindingReplacementGraph &replacements, bool under_aggregate,
-                                                 bool under_evidence_side) {
+                                                 bool under_evidence_side, optional_ptr<LogicalOperator> boundary) {
 	if (op->type == LogicalOperatorType::LOGICAL_DELIM_JOIN) {
 		if (!op->children.empty()) {
 			consumer_path.emplace_back(*op, 0);
 			auto rewritten = RewriteSubtree(op->children[0], preserve_selected_domain, replacements, under_aggregate,
-			                                under_evidence_side);
+			                                under_evidence_side, boundary);
 			consumer_path.pop_back();
 			return rewritten;
 		}
@@ -1430,8 +1444,10 @@ bool GeneratedDedupRefEliminator::RewriteSubtree(unique_ptr<LogicalOperator> &op
 		auto old_child_bindings = op->children[child_idx]->GetColumnBindings();
 		BindingReplacementGraph child_replacements;
 		consumer_path.emplace_back(*op, child_idx);
+		auto child_boundary =
+		    IsBindingBoundaryEdge(*op, child_idx) ? optional_ptr<LogicalOperator>(*op->children[child_idx]) : boundary;
 		auto child_rewritten = RewriteSubtree(op->children[child_idx], preserve_selected_domain, child_replacements,
-		                                      child_under_aggregate, under_evidence_side);
+		                                      child_under_aggregate, under_evidence_side, child_boundary);
 		consumer_path.pop_back();
 		if (child_rewritten) {
 			ColumnBindingRewrite::ApplyToChild(op, child_idx, std::move(old_child_bindings), child_replacements);
@@ -1445,7 +1461,7 @@ bool GeneratedDedupRefEliminator::RewriteSubtree(unique_ptr<LogicalOperator> &op
 		action = GeneratedDomainAction::PRESERVE;
 	}
 	BindingReplacementGraph local_replacements;
-	auto local_rewrite = RewriteJoin(op, local_replacements, action);
+	auto local_rewrite = RewriteJoin(op, local_replacements, action, boundary);
 	if (local_rewrite) {
 		replacements.Merge(local_replacements);
 	}
@@ -1602,7 +1618,7 @@ bool GeneratedDedupRefEliminator::RemoveInequalityJoinConditions(LogicalOperator
 }
 
 bool GeneratedDedupRefEliminator::RewriteJoin(unique_ptr<LogicalOperator> &op, BindingReplacementGraph &replacements,
-                                              GeneratedDomainAction action) {
+                                              GeneratedDomainAction action, optional_ptr<LogicalOperator> boundary) {
 	optional_ptr<LogicalFilter> filter;
 	optional_ptr<LogicalOperator> join_op = op.get();
 	if (op->type == LogicalOperatorType::LOGICAL_FILTER && !op->HasProjectionMap() && op->children.size() == 1 &&
@@ -1685,6 +1701,8 @@ bool GeneratedDedupRefEliminator::RewriteJoin(unique_ptr<LogicalOperator> &op, B
 	    (action != GeneratedDomainAction::REMOVE || !RemoveInequalityJoinConditions(*op, conditions, domain_side))) {
 		return false;
 	}
+	// Binding replacements may not escape the subtree whose bindings are invisible to the rest of the plan.
+	const auto op_is_boundary = boundary.get() == op.get();
 	if (filter) {
 		auto join = make_uniq<LogicalComparisonJoin>(JoinType::INNER);
 		join->conditions = std::move(conditions);
@@ -1702,12 +1720,14 @@ bool GeneratedDedupRefEliminator::RewriteJoin(unique_ptr<LogicalOperator> &op, B
 		}
 		// Restore the complete tree before applying binding replacements to its ancestors.
 		op = std::move(join);
-		replacement.Apply(binder, op, 1 - domain_side, *domain, action, rewrite_root, replacements);
+		auto &replacement_root = op_is_boundary ? *op : (boundary ? *boundary : rewrite_root);
+		replacement.Apply(binder, op, 1 - domain_side, *domain, action, replacement_root, replacements);
 		for (auto &expression : remaining) {
 			AddFilterToOperator(op, std::move(expression));
 		}
 	} else {
-		replacement.Apply(binder, op, 1 - domain_side, *domain, action, rewrite_root, replacements);
+		auto &replacement_root = op_is_boundary ? *op : (boundary ? *boundary : rewrite_root);
+		replacement.Apply(binder, op, 1 - domain_side, *domain, action, replacement_root, replacements);
 	}
 	return true;
 }
@@ -1743,7 +1763,7 @@ private:
 	optional_ptr<LogicalCTE> FindCTE(TableIndex cte_index) const;
 	bool TryRewriteOnce(unique_ptr<LogicalOperator> &op, BindingReplacementGraph &replacements,
 	                    bool under_aggregate = false, bool under_evidence_side = false,
-	                    bool negated_marker_filter_above = false);
+	                    bool negated_marker_filter_above = false, optional_ptr<LogicalOperator> boundary = nullptr);
 
 	unique_ptr<GeneratedDomainRef> GetGeneratedDedupRef(LogicalOperator &op, bool collect_filters = false,
 	                                                    bool allow_projection = false) const;
@@ -1755,9 +1775,11 @@ private:
 	bool ContainsRecursiveCTERef(LogicalOperator &op) const;
 
 	bool RemoveGeneratedDedupJoin(unique_ptr<LogicalOperator> &join, BindingReplacementGraph &replacements,
-	                              bool under_aggregate, bool under_evidence_side);
+	                              bool under_aggregate, bool under_evidence_side,
+	                              optional_ptr<LogicalOperator> boundary);
 	bool RemoveGeneratedDomainJoin(unique_ptr<LogicalOperator> &join, BindingReplacementGraph &replacements,
-	                               bool under_aggregate, bool under_evidence_side);
+	                               bool under_aggregate, bool under_evidence_side,
+	                               optional_ptr<LogicalOperator> boundary);
 
 private:
 	Binder &binder;
@@ -1881,7 +1903,8 @@ bool GeneratedDomainJoinEliminator::ContainsRecursiveCTERef(LogicalOperator &op)
 
 bool GeneratedDomainJoinEliminator::RemoveGeneratedDedupJoin(unique_ptr<LogicalOperator> &join,
                                                              BindingReplacementGraph &replacements,
-                                                             bool under_aggregate, bool under_evidence_side) {
+                                                             bool under_aggregate, bool under_evidence_side,
+                                                             optional_ptr<LogicalOperator> boundary) {
 	auto &comparison_join = join->Cast<LogicalComparisonJoin>();
 	if (comparison_join.join_type != JoinType::INNER && comparison_join.join_type != JoinType::SEMI) {
 		return false;
@@ -1909,14 +1932,16 @@ bool GeneratedDomainJoinEliminator::RemoveGeneratedDedupJoin(unique_ptr<LogicalO
 	    !replacement.all_equality) {
 		return false;
 	}
-	replacement.Apply(binder, join, 1 - dedup_idx, *dedup_ref, GeneratedDomainAction::REMOVE, *rewrite_root,
+	auto &replacement_root = boundary.get() == join.get() ? *join : (boundary ? *boundary : *rewrite_root);
+	replacement.Apply(binder, join, 1 - dedup_idx, *dedup_ref, GeneratedDomainAction::REMOVE, replacement_root,
 	                  replacements);
 	return true;
 }
 
 bool GeneratedDomainJoinEliminator::RemoveGeneratedDomainJoin(unique_ptr<LogicalOperator> &join,
                                                               BindingReplacementGraph &replacements,
-                                                              bool under_aggregate, bool under_evidence_side) {
+                                                              bool under_aggregate, bool under_evidence_side,
+                                                              optional_ptr<LogicalOperator> boundary) {
 	auto &comparison_join = join->Cast<LogicalComparisonJoin>();
 	if (comparison_join.join_type != JoinType::INNER) {
 		return false;
@@ -1954,14 +1979,16 @@ bool GeneratedDomainJoinEliminator::RemoveGeneratedDomainJoin(unique_ptr<Logical
 	    !replacement.all_equality) {
 		return false;
 	}
-	replacement.Apply(binder, join, generated_idx, *domain_ref, GeneratedDomainAction::REMOVE, *rewrite_root,
+	auto &replacement_root = boundary.get() == join.get() ? *join : (boundary ? *boundary : *rewrite_root);
+	replacement.Apply(binder, join, generated_idx, *domain_ref, GeneratedDomainAction::REMOVE, replacement_root,
 	                  replacements);
 	return true;
 }
 
 bool GeneratedDomainJoinEliminator::TryRewriteOnce(unique_ptr<LogicalOperator> &op,
                                                    BindingReplacementGraph &replacements, bool under_aggregate,
-                                                   bool under_evidence_side, bool negated_marker_filter_above) {
+                                                   bool under_evidence_side, bool negated_marker_filter_above,
+                                                   optional_ptr<LogicalOperator> boundary) {
 	auto child_under_aggregate = under_aggregate || op->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY;
 	for (idx_t child_idx = 0; child_idx < op->children.size(); child_idx++) {
 		auto &child = op->children[child_idx];
@@ -1990,8 +2017,9 @@ bool GeneratedDomainJoinEliminator::TryRewriteOnce(unique_ptr<LogicalOperator> &
 		}
 
 		BindingReplacementGraph child_replacements;
+		auto child_boundary = IsBindingBoundaryEdge(*op, child_idx) ? optional_ptr<LogicalOperator>(*child) : boundary;
 		if (TryRewriteOnce(child, child_replacements, child_under_aggregate, child_under_evidence_side,
-		                   child_negated_marker_filter_above)) {
+		                   child_negated_marker_filter_above, child_boundary)) {
 			ColumnBindingRewrite::ApplyToChild(op, child_idx, std::move(old_child_bindings), child_replacements);
 			replacements.Merge(child_replacements.ScopedToBoundary(op->children[child_idx]->GetColumnBindings()));
 			return true;
@@ -2000,8 +2028,8 @@ bool GeneratedDomainJoinEliminator::TryRewriteOnce(unique_ptr<LogicalOperator> &
 	if (op->type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
 		return false;
 	}
-	return RemoveGeneratedDomainJoin(op, replacements, under_aggregate, under_evidence_side) ||
-	       RemoveGeneratedDedupJoin(op, replacements, under_aggregate, under_evidence_side);
+	return RemoveGeneratedDomainJoin(op, replacements, under_aggregate, under_evidence_side, boundary) ||
+	       RemoveGeneratedDedupJoin(op, replacements, under_aggregate, under_evidence_side, boundary);
 }
 
 bool GeneratedDomainJoinEliminator::Rewrite() {
