@@ -36,6 +36,10 @@ public:
 	StorageLock();
 	~StorageLock();
 
+	// Disable copy construction and assignment
+	StorageLock(const StorageLock &) = delete;
+	StorageLock &operator=(const StorageLock &) = delete;
+
 	//! SharedMutex interface, so the lock works with the (annotated) standard lock guards
 	void lock() DUCKDB_ACQUIRE() DUCKDB_NO_THREAD_SAFETY_ANALYSIS;
 	bool try_lock() DUCKDB_TRY_ACQUIRE(true) DUCKDB_NO_THREAD_SAFETY_ANALYSIS;
