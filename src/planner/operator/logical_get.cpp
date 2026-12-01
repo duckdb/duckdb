@@ -344,7 +344,7 @@ static unique_ptr<TableFilterSet> ZonemapFilters(const LogicalGet &get, vector<S
 	return filters;
 }
 
-optional_idx LogicalGet::EstimateZonemapCardinality(ClientContext &context) {
+optional_idx LogicalGet::EstimateZonemapCardinality(ClientContext &context, idx_t cardinality_limit) {
 	if (!function.cardinality || !bind_data) {
 		return optional_idx();
 	}
@@ -356,6 +356,7 @@ optional_idx LogicalGet::EstimateZonemapCardinality(ClientContext &context) {
 	TableFunctionCardinalityInput cardinality_input(context, bind_data.get());
 	cardinality_input.filters = zonemap_filters.get();
 	cardinality_input.column_ids = &column_ids;
+	cardinality_input.zonemap_limit = cardinality_limit;
 	auto node_stats = function.cardinality(cardinality_input);
 	if (!node_stats || !node_stats->has_max_cardinality) {
 		return optional_idx();

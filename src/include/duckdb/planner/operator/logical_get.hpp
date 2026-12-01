@@ -108,8 +108,8 @@ public:
 	idx_t EstimateSourceCardinality(ClientContext &context);
 	//! Source cardinality from the callback, without walking row-group zonemaps.
 	NodeStatistics EstimateSourceStatistics(ClientContext &context);
-	//! Rows in the row groups whose zonemaps can satisfy the scan filters.
-	optional_idx EstimateZonemapCardinality(ClientContext &context);
+	//! Zonemap row count for the scan filters. Stops once the sum reaches cardinality_limit.
+	optional_idx EstimateZonemapCardinality(ClientContext &context, idx_t cardinality_limit);
 	bool TryGetStorageIndex(const ColumnIndex &column_index, StorageIndex &out_index) const;
 	void SetScanOrder(unique_ptr<RowGroupOrderOptions> options);
 	void SetPartitionsToScan(vector<idx_t> partition_indices);

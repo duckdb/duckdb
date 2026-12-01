@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/enums/operator_result_type.hpp"
+#include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/execution/execution_context.hpp"
 #include "duckdb/execution/physical_operator_states.hpp"
@@ -398,6 +399,8 @@ struct TableFunctionCardinalityInput {
 	optional_ptr<TableFilterSet> filters;
 	//! Storage indexes parallel to the scan column ids. Set together with filters.
 	optional_ptr<const vector<StorageIndex>> column_ids;
+	//! Stop the zonemap sum once it reaches this value. A larger sum cannot tighten the estimate.
+	optional_idx zonemap_limit;
 };
 
 typedef unique_ptr<NodeStatistics> (*table_function_cardinality_t)(TableFunctionCardinalityInput &input);

@@ -405,6 +405,18 @@ static void ApplyDirectFilterDomain(RelationColumnStats &column, const Expressio
 	                expression, binding, bound.IsValid() ? bound.GetIndex() : NumericLimits<idx_t>::Maximum()));
 }
 
+static idx_t ZonemapBoundLimit(const CardinalityValue &estimate) {
+	auto truncated = estimate.GetIndex();
+	if (truncated == NumericLimits<idx_t>::Maximum()) {
+		return truncated;
+	}
+	// A fractional estimate is still above its truncated integer, so that integer can tighten it.
+	if (CardinalityValue(truncated) < estimate) {
+		return truncated + 1;
+	}
+	return truncated;
+}
+
 unique_ptr<BaseStatistics> RelationStatisticsHelper::GetColumnStatistics(LogicalGet &get, ClientContext &context,
                                                                          const ColumnIndex &column_id) {
 	if (!get.bind_data || (!get.function.statistics && !get.function.statistics_extended)) {
@@ -486,7 +498,7 @@ RelationStats RelationStatisticsHelper::ExtractGetStats(LogicalGet &get, ClientC
 		// an estimate of at most one row cannot be improved
 		auto table = get.GetTable();
 		if (current_estimate > 1 && table && table->IsDuckTable()) {
-			auto zonemap_bound = get.EstimateZonemapCardinality(context);
+			auto zonemap_bound = get.EstimateZonemapCardinality(context, ZonemapBoundLimit(current_estimate));
 			if (zonemap_bound.IsValid()) {
 				result.max_cardinality = zonemap_bound;
 				auto bound = zonemap_bound.GetIndex();

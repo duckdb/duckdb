@@ -322,7 +322,7 @@ static bool AddVisibleRows(SegmentNode<RowGroup> &entry, TransactionData transac
 }
 
 optional_idx DataTable::GetZonemapCardinality(ClientContext &context, TableFilterSet &filters,
-                                              const vector<StorageIndex> &column_ids) {
+                                              const vector<StorageIndex> &column_ids, optional_idx cardinality_limit) {
 	// Checking only some row groups of a larger table cannot bound the scan: an unchecked row group can hold every
 	// matching row. 16384 row groups is 2 billion rows at the default row group size.
 	static constexpr idx_t ZONEMAP_MAX_ROW_GROUPS = 16384;
@@ -335,9 +335,13 @@ optional_idx DataTable::GetZonemapCardinality(ClientContext &context, TableFilte
 	filter_info.Initialize(context, filters, column_ids);
 	auto &transaction = DuckTransaction::Get(context, db);
 	idx_t matching_rows = 0;
+	auto sum_reached_limit = [&]() {
+		// The partial sum is not an upper bound, so the caller keeps its current estimate.
+		return cardinality_limit.IsValid() && matching_rows >= cardinality_limit.GetIndex();
+	};
 	auto segments = row_groups->GetRowGroups();
 	for (auto &entry : segments->SegmentNodes()) {
-		if (!AddVisibleRows(entry, transaction, context, filter_info, matching_rows)) {
+		if (!AddVisibleRows(entry, transaction, context, filter_info, matching_rows) || sum_reached_limit()) {
 			return optional_idx();
 		}
 	}
@@ -347,7 +351,7 @@ optional_idx DataTable::GetZonemapCardinality(ClientContext &context, TableFilte
 		auto flush_key = local->LockShared();
 		auto local_segments = local->GetCollection().GetRowGroups();
 		for (auto &entry : local_segments->SegmentNodes()) {
-			if (!AddVisibleRows(entry, transaction, context, filter_info, matching_rows)) {
+			if (!AddVisibleRows(entry, transaction, context, filter_info, matching_rows) || sum_reached_limit()) {
 				return optional_idx();
 			}
 		}
