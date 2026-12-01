@@ -1527,7 +1527,6 @@ DUCKDB_CPP_EXTENSION_ENTRY(loadable_extension_demo, loader) {
 	// Register the RowId optimizer extension (extensible table filter demo)
 	config.GetCallbackManager().Register(RowIdOptimizerExtension());
 
-
 	// Register a log type, so system table functions can attribute it to this extension
 	loader.RegisterLogType(make_uniq<LogType>("DemoLog", LogLevel::LOG_DEBUG));
 }

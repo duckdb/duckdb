@@ -134,7 +134,6 @@ public:
 	//! Registers a new secret type
 	DUCKDB_API void RegisterSecretType(SecretType secret_type);
 
-
 	//! Registers a log type (CALL enable_logging(name)), attributed to this extension
 	DUCKDB_API void RegisterLogType(unique_ptr<LogType> type);
 
