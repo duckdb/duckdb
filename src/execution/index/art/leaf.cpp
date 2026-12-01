@@ -115,6 +115,11 @@ void Leaf::TransformToDeprecated(ART &art, NodePtr &node_ptr) {
 	if (node_ptr.GetGateStatus() == GateStatus::GATE_NOT_SET) {
 		return;
 	}
+	// An inlined leaf with a v1.1 gate: clear the gate.
+	if (!node_ptr.IsGate(art)) {
+		node_ptr.SetGateStatus(GateStatus::GATE_NOT_SET);
+		return;
+	}
 
 	// Collect all row IDs and free the nested leaf.
 	set<row_t> row_ids;
