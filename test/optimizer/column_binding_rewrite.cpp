@@ -3,6 +3,7 @@
 #include "duckdb/optimizer/column_binding_replacer.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 
@@ -151,4 +152,125 @@ TEST_CASE("Binding rewrites stop at child output boundaries", "[optimizer][bindi
 	auto &rewritten_expression = plan->Cast<LogicalFilter>().expressions[0]->Cast<BoundColumnRefExpression>();
 	REQUIRE(rewritten_expression.Binding() == binding_b1);
 	REQUIRE(rewritten_expression.GetReturnType() == LogicalType::INTEGER);
+}
+
+TEST_CASE("Binding replacement graph finds direct edges by old binding", "[optimizer][bindings]") {
+	auto binding_a = ColumnBinding(TableIndex(0), ProjectionIndex(0));
+	auto binding_b = ColumnBinding(TableIndex(1), ProjectionIndex(0));
+	auto binding_c = ColumnBinding(TableIndex(2), ProjectionIndex(0));
+
+	BindingReplacementGraph graph;
+	graph.Add(binding_a, binding_b);
+	graph.Add(ReplacementBinding(binding_b, binding_c, LogicalType::BIGINT));
+
+	REQUIRE(graph.Find(binding_a));
+	REQUIRE(graph.Find(binding_a)->new_binding == binding_b);
+	REQUIRE(graph.Find(binding_b)->new_binding == binding_c);
+	REQUIRE(graph.Find(binding_b)->replace_type);
+	REQUIRE_FALSE(graph.Find(binding_c));
+}
+
+TEST_CASE("Binding replacement graph scopes to an output boundary", "[optimizer][bindings]") {
+	auto binding_a = ColumnBinding(TableIndex(0), ProjectionIndex(0));
+	auto binding_b = ColumnBinding(TableIndex(1), ProjectionIndex(0));
+	auto binding_c = ColumnBinding(TableIndex(2), ProjectionIndex(0));
+	auto binding_d = ColumnBinding(TableIndex(3), ProjectionIndex(0));
+	auto binding_e = ColumnBinding(TableIndex(4), ProjectionIndex(0));
+
+	BindingReplacementGraph graph;
+	graph.Add(ReplacementBinding(binding_a, binding_b, LogicalType::BIGINT));
+	graph.Add(binding_b, binding_c);
+	graph.Add(binding_d, binding_e);
+
+	// Chains collapse to their first boundary hit, edges that cannot reach the boundary are dropped
+	auto scoped = graph.ScopedToBoundary({binding_c});
+	REQUIRE(scoped.Find(binding_a));
+	REQUIRE(scoped.Find(binding_a)->new_binding == binding_c);
+	REQUIRE(scoped.Find(binding_a)->replace_type);
+	REQUIRE(scoped.Find(binding_a)->new_type == LogicalType::BIGINT);
+	REQUIRE(scoped.Find(binding_b)->new_binding == binding_c);
+	REQUIRE_FALSE(scoped.Find(binding_d));
+
+	// Resolution stops at the first boundary binding on the chain
+	auto scoped_mid = graph.ScopedToBoundary({binding_b, binding_c});
+	REQUIRE(scoped_mid.Find(binding_a)->new_binding == binding_b);
+	// Edges departing from a boundary binding keep their continuation for enclosing boundaries
+	REQUIRE(scoped_mid.Find(binding_b));
+	REQUIRE(scoped_mid.Find(binding_b)->new_binding == binding_c);
+}
+
+TEST_CASE("Indexed column binding replacer matches sequential application", "[optimizer][bindings]") {
+	auto binding_a = ColumnBinding(TableIndex(0), ProjectionIndex(0));
+	auto binding_b = ColumnBinding(TableIndex(1), ProjectionIndex(0));
+	auto binding_c = ColumnBinding(TableIndex(2), ProjectionIndex(0));
+	auto binding_d = ColumnBinding(TableIndex(3), ProjectionIndex(0));
+
+	// Chain-free list: the index takes effect and single lookups match sequential application
+	ColumnBindingReplacer replacer;
+	replacer.replacement_bindings.emplace_back(binding_a, binding_c);
+	replacer.replacement_bindings.emplace_back(binding_b, binding_d, LogicalType::BIGINT);
+	replacer.BuildIndex();
+	auto binding = binding_a;
+	replacer.Replace(binding);
+	REQUIRE(binding == binding_c);
+	binding = binding_b;
+	auto type = LogicalType(LogicalType::INTEGER);
+	replacer.Replace(binding, type);
+	REQUIRE(binding == binding_d);
+	REQUIRE(type == LogicalType::BIGINT);
+	binding = binding_c;
+	replacer.Replace(binding);
+	REQUIRE(binding == binding_c);
+
+	// Chainable list: the index must not take effect, sequential application still chains a -> b -> c
+	ColumnBindingReplacer chaining;
+	chaining.replacement_bindings.emplace_back(binding_a, binding_b);
+	chaining.replacement_bindings.emplace_back(binding_b, binding_c);
+	chaining.BuildIndex();
+	binding = binding_a;
+	chaining.Replace(binding);
+	REQUIRE(binding == binding_c);
+}
+
+class RecordingColumnBindingReplacer : public ColumnBindingReplacer {
+public:
+	vector<ColumnBinding> visited;
+
+protected:
+	unique_ptr<Expression> VisitReplace(BoundColumnRefExpression &expr, unique_ptr<Expression> *expr_ptr) override {
+		visited.push_back(expr.Binding());
+		return ColumnBindingReplacer::VisitReplace(expr, expr_ptr);
+	}
+};
+
+TEST_CASE("Column binding replacement traverses deep expressions in order", "[optimizer][bindings]") {
+	auto old_binding = ColumnBinding(TableIndex(0), ProjectionIndex(0));
+	auto new_binding = ColumnBinding(TableIndex(1), ProjectionIndex(0));
+	auto later_binding = ColumnBinding(TableIndex(2), ProjectionIndex(0));
+	vector<ColumnBinding> expected;
+	vector<unique_ptr<Expression>> children;
+	for (idx_t i = 0; i < 3; i++) {
+		expected.emplace_back(TableIndex(0), ProjectionIndex(i));
+		children.push_back(make_uniq<BoundColumnRefExpression>(LogicalType::BOOLEAN, expected.back()));
+	}
+	for (idx_t depth = 0; depth < 65536; depth++) {
+		children[0] = make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_IS_NOT_NULL, LogicalType::BOOLEAN,
+		                                                 std::move(children[0]));
+	}
+	unique_ptr<Expression> expression = make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_COALESCE,
+	                                                                       LogicalType::BOOLEAN, std::move(children));
+	RecordingColumnBindingReplacer replacer;
+	// A replacement expression must not be visited again.
+	replacer.replacement_bindings.emplace_back(new_binding, later_binding);
+	replacer.replacement_bindings.emplace_back(old_binding, new_binding);
+	replacer.VisitExpression(&expression);
+
+	// Tear down the chain iteratively too, before assertions can unwind it.
+	auto &first = expression->Cast<BoundOperatorExpression>().GetChildrenMutable()[0];
+	while (first->GetExpressionClass() == ExpressionClass::BOUND_OPERATOR) {
+		auto parent = std::move(first);
+		first = std::move(parent->Cast<BoundOperatorExpression>().GetChildrenMutable()[0]);
+	}
+	REQUIRE(replacer.visited == expected);
+	REQUIRE(first->Cast<BoundColumnRefExpression>().Binding() == new_binding);
 }

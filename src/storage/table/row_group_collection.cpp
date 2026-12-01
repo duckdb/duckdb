@@ -32,6 +32,7 @@
 #include "duckdb/logging/log_type.hpp"
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
+#include "duckdb/main/database.hpp"
 
 namespace duckdb {
 
@@ -112,6 +113,16 @@ void RowGroupSegmentTree::Initialize(PersistentTableData &data, optional_ptr<vec
 	root_pointer = data.block_pointer;
 }
 
+idx_t RowGroupSegmentTree::GetRowGroupCountWithoutLoading() const {
+	auto l = Lock();
+	const auto loaded = GetLoadedSegmentCount(l);
+	if (finished_loading) {
+		return loaded;
+	}
+	// the row groups that are still to be read from the table data
+	return loaded + (max_row_group - current_row_group);
+}
+
 optional<LoadedSegment<RowGroup>> RowGroupSegmentTree::LoadSegment() const {
 	if (current_row_group >= max_row_group) {
 		reader.reset();
@@ -146,7 +157,8 @@ RowGroupCollection::RowGroupCollection(shared_ptr<DataTableInfo> info_p, BlockMa
 	// If the table contains shredded types (variant / geometry) then we can't append to an existing row group
 	for (auto &type : types) {
 		if (TypeVisitor::Contains(type, LogicalTypeId::VARIANT) ||
-		    TypeVisitor::Contains(type, LogicalTypeId::GEOMETRY)) {
+		    TypeVisitor::Contains(type, LogicalTypeId::GEOMETRY) ||
+		    TypeVisitor::Contains(type, LogicalTypeId::GEOGRAPHY)) {
 			row_group_append_mode = RowGroupAppendMode::REQUIRE_NEW;
 			can_append_to_checkpointed_row_group = false;
 			break;
@@ -165,6 +177,11 @@ idx_t RowGroupCollection::GetNextRowId() const {
 idx_t RowGroupCollection::GetRowGroupCount() const {
 	auto row_groups = GetRowGroups();
 	return row_groups->GetSegmentCount();
+}
+
+idx_t RowGroupCollection::GetRowGroupCountWithoutLoading() const {
+	auto row_groups = GetRowGroups();
+	return row_groups->GetRowGroupCountWithoutLoading();
 }
 
 const vector<LogicalType> &RowGroupCollection::GetTypes() const {
@@ -306,12 +323,11 @@ void RowGroupCollection::Verify() {
 //===--------------------------------------------------------------------===//
 // Scan
 //===--------------------------------------------------------------------===//
-void RowGroupCollection::InitializeScan(const QueryContext &context, CollectionScanState &state,
+void RowGroupCollection::InitializeScan(Context &context, CollectionScanState &state,
                                         const vector<StorageIndex> &column_ids,
                                         optional_ptr<TableFilterSet> table_filters) {
 	state.row_groups = GetRowGroups();
 	auto row_group = state.GetRootSegment();
-	D_ASSERT(row_group);
 	state.max_row = state.row_groups->GetBaseRowId() + next_row_id.load();
 	state.Initialize(context, GetTypes());
 	while (row_group && !row_group->GetNode().InitializeScan(state, *row_group)) {
@@ -324,7 +340,7 @@ void RowGroupCollection::InitializeCreateIndexScan(CreateIndexScanState &state) 
 	state.segment_lock = state.row_groups->Lock();
 }
 
-void RowGroupCollection::InitializeScanWithOffset(const QueryContext &context, CollectionScanState &state,
+void RowGroupCollection::InitializeScanWithOffset(Context &context, CollectionScanState &state,
                                                   const vector<StorageIndex> &column_ids, idx_t start_row,
                                                   idx_t end_row) {
 	state.row_groups = GetRowGroups();
@@ -342,7 +358,6 @@ bool RowGroupCollection::InitializeScanInRowGroup(ClientContext &context, Collec
                                                   RowGroupCollection &collection, SegmentNode<RowGroup> &row_group,
                                                   idx_t vector_index, idx_t max_row, bool initialize_columns) {
 	state.max_row = max_row;
-	state.row_groups = collection.GetRowGroups();
 	if (state.column_scans.empty()) {
 		// initialize the scan state
 		state.Initialize(context, collection.GetTypes());
@@ -357,12 +372,78 @@ void RowGroupCollection::InitializeParallelScan(ParallelCollectionScanState &sta
 	state.vector_index = 0;
 	state.max_row = state.row_groups->GetBaseRowId() + next_row_id.load();
 	state.batch_index = 0;
-	state.processed_rows = 0;
+	state.skipped_rows = 0;
+	state.claim_index.store(0, std::memory_order_relaxed);
+	state.claim_nodes.clear();
+	if (state.claim_mode == ParallelScanClaimMode::ATOMIC) {
+		auto l = state.row_groups->Lock();
+		state.claim_nodes.reserve(state.row_groups->GetSegmentCount(l));
+		for (auto &node : state.row_groups->ReferenceLoadedSegmentsMutable(l)) {
+			state.claim_nodes.emplace_back(*node);
+		}
+	}
+	if (state.reorderer) {
+		// row groups pruned by the reorderer are never scanned
+		idx_t total_rows = 0;
+		for (auto &row_group : state.row_groups->SegmentNodes()) {
+			total_rows += row_group.GetNode().count;
+		}
+		auto scan_rows = state.reorderer->ScanRowCount();
+		state.skipped_rows = total_rows > scan_rows ? total_rows - scan_rows : 0;
+	}
 }
 
 optional_idx RowGroupCollection::NextParallelScan(ClientContext &context, ParallelCollectionScanState &state,
                                                   CollectionScanState &scan_state, bool initialize_columns) {
 	AssignSharedPointer(scan_state.row_groups, state.row_groups);
+	switch (state.claim_mode) {
+	case ParallelScanClaimMode::ATOMIC:
+		return NextParallelScanAtomic(context, state, scan_state, initialize_columns);
+	case ParallelScanClaimMode::LOCKED:
+		return NextParallelScanLocked(context, state, scan_state, initialize_columns);
+	default:
+		throw InternalException("Unknown parallel scan claim mode");
+	}
+}
+
+optional_idx RowGroupCollection::NextParallelScanAtomic(ClientContext &context, ParallelCollectionScanState &state,
+                                                        CollectionScanState &scan_state, bool initialize_columns) {
+	D_ASSERT(!state.reorderer && !state.partitions_to_scan);
+	D_ASSERT(!state.row_number_base.IsValid() && !scan_state.row_number_base.IsValid());
+	D_ASSERT(!ClientConfig::GetConfig(context).verify_parallelism);
+	idx_t skipped_rows = 0;
+	while (true) {
+		const auto index = state.claim_index.fetch_add(1, std::memory_order_relaxed);
+		if (index >= state.claim_nodes.size()) {
+			break;
+		}
+		auto &node = state.claim_nodes[index].get();
+		auto &row_group = node.GetNode();
+		const auto start = node.GetRowStart();
+		const auto end = MinValue<idx_t>(start + row_group.count, state.max_row);
+		const auto count = end > start ? end - start : 0;
+		scan_state.batch_index = node.GetIndex() + 1;
+		if (count &&
+		    InitializeScanInRowGroup(context, scan_state, *state.collection, node, 0, end, initialize_columns)) {
+			if (skipped_rows) {
+				state.skipped_rows.fetch_add(skipped_rows, std::memory_order_relaxed);
+			}
+			return count;
+		}
+		skipped_rows += count;
+		if ((index + 1) % 2048 == 0) {
+			context.InterruptCheck();
+		}
+	}
+	if (skipped_rows) {
+		state.skipped_rows.fetch_add(skipped_rows, std::memory_order_relaxed);
+	}
+	scan_state.batch_index = state.claim_nodes.size();
+	return optional_idx();
+}
+
+optional_idx RowGroupCollection::NextParallelScanLocked(ClientContext &context, ParallelCollectionScanState &state,
+                                                        CollectionScanState &scan_state, bool initialize_columns) {
 	while (true) {
 		idx_t vector_index;
 		idx_t max_row;
@@ -378,7 +459,10 @@ optional_idx RowGroupCollection::NextParallelScan(ClientContext &context, Parall
 			}
 			auto &current_row_group = state.current_row_group->GetNode();
 			if (current_row_group.count == 0) {
-				break;
+				// InitializeAppend creates a row group before any rows are written. A later merge in the
+				// same transaction can append real groups after that empty one, so it is not the end of the table.
+				state.AssignRowGroup(state.GetNextRowGroup(*state.row_groups, *state.current_row_group).get());
+				continue;
 			}
 			auto row_start = state.current_row_group->GetRowStart();
 			collection = state.collection;
@@ -401,7 +485,6 @@ optional_idx RowGroupCollection::NextParallelScan(ClientContext &context, Parall
 			max_row = MinValue<idx_t>(max_row, state.max_row);
 			const idx_t assignment_start = row_start + vector_index * STANDARD_VECTOR_SIZE;
 			assignment_rows = max_row > assignment_start ? max_row - assignment_start : 0;
-			state.processed_rows += assignment_rows;
 			scan_state.batch_index = ++state.batch_index;
 			if (!state.row_number_base.IsValid() && scan_state.row_number_base.IsValid()) {
 				state.row_number_base = scan_state.row_number_base.GetIndex();
@@ -422,6 +505,7 @@ optional_idx RowGroupCollection::NextParallelScan(ClientContext &context, Parall
 		                                             max_row, initialize_columns);
 		if (!need_to_scan) {
 			// skip this row group
+			state.skipped_rows.fetch_add(assignment_rows, std::memory_order_relaxed);
 			continue;
 		}
 		return assignment_rows;
@@ -462,7 +546,7 @@ RowGroupIterationHelper::RowGroupIterator::RowGroupIterator(optional_ptr<RowGrou
 		// initialize the scan
 		state = make_uniq<TableScanState>();
 		state->Initialize(column_ids, nullptr);
-		collection->InitializeScan(QueryContext(), state->local_state, column_ids, nullptr);
+		collection->InitializeScan(collection->GetDatabase().GetContext(), state->local_state, column_ids, nullptr);
 		// scan the first chunk
 		this->operator++();
 	}
@@ -683,6 +767,8 @@ optional_idx RowGroupCollection::Append(DataChunk &chunk, TableAppendState &stat
 	idx_t total_append_count = chunk.size();
 	idx_t remaining = chunk.size();
 	state.total_append_count += total_append_count;
+	DataChunk remaining_chunk;
+	reference<DataChunk> append_chunk(chunk);
 	while (true) {
 		auto &current_row_group = state.row_group_append_state.row_group->GetNode();
 		// check how much we can fit into the current row_group
@@ -690,7 +776,7 @@ optional_idx RowGroupCollection::Append(DataChunk &chunk, TableAppendState &stat
 		    MinValue<idx_t>(remaining, row_group_size - state.row_group_append_state.offset_in_row_group);
 		if (append_count > 0) {
 			auto previous_allocation_size = current_row_group.GetAllocationSize();
-			current_row_group.Append(state.row_group_append_state, chunk, append_count);
+			current_row_group.Append(state.row_group_append_state, append_chunk, append_count);
 			allocation_size += current_row_group.GetAllocationSize() - previous_allocation_size;
 		}
 		remaining -= append_count;
@@ -701,10 +787,15 @@ optional_idx RowGroupCollection::Append(DataChunk &chunk, TableAppendState &stat
 		current_row_group.FinalizeAppend(state.row_group_append_state);
 		// we expect max 1 iteration of this loop (i.e. a single chunk should never overflow more than one
 		// row_group)
-		D_ASSERT(chunk.size() == remaining + append_count);
-		// slice the input chunk
-		if (remaining < chunk.size()) {
-			chunk.Slice(append_count, remaining);
+		D_ASSERT(append_chunk.get().size() == remaining + append_count);
+		// slice the remaining rows into a separate chunk, so the input chunk is left untouched
+		if (remaining < append_chunk.get().size()) {
+			if (remaining_chunk.ColumnCount() == 0) {
+				remaining_chunk.InitializeEmpty(chunk.GetTypes());
+			}
+			remaining_chunk.Reference(chunk);
+			remaining_chunk.Slice(total_append_count - remaining, remaining);
+			append_chunk = remaining_chunk;
 		}
 		// append a new row_group
 		flushed_row_group_idx = state.row_group_append_state.row_group->GetIndex();
@@ -714,7 +805,7 @@ optional_idx RowGroupCollection::Append(DataChunk &chunk, TableAppendState &stat
 		AppendRowGroup(l, next_start);
 		// set up the append state for this row_group
 		auto last_row_group = state.row_groups->GetLastSegment(l);
-		RowGroup::InitializeAppend(*last_row_group, state.row_group_append_state);
+		RowGroup::InitializeNextAppend(*last_row_group, state.row_group_append_state);
 		state.row_group_start = next_start;
 	}
 	state.current_row += row_t(total_append_count);
@@ -794,7 +885,8 @@ void RowGroupCollection::RevertAppendInternal(idx_t new_end_idx) {
 		return;
 	}
 	auto last_segment = row_groups->GetLastSegment(l);
-	if (last_segment->GetRowEnd() <= new_end_idx) {
+	if (last_segment->GetRowEnd() <= new_end_idx && last_segment->GetRowStart() < new_end_idx) {
+		// nothing to revert, unless a row group starts at the row (a failed append can leave it empty)
 		return;
 	}
 	D_ASSERT(new_end_idx >= row_groups->GetBaseRowId());
@@ -816,10 +908,25 @@ void RowGroupCollection::RevertAppendInternal(idx_t new_end_idx) {
 		new_total_rows += entry.GetNode().count;
 		reverted_row_groups->AppendSegment(rlock, entry.ReferenceNode(), row_start);
 	}
+	if (reverted_row_groups->GetSegmentCount(rlock) < segment_count) {
+		// the reverted append created a row group, so the row group that is last again might not take appends
+		SetRowGroupAppendMode(RowGroupAppendMode::SUGGEST_NEW);
+	}
 	SetRowGroups(std::move(reverted_row_groups));
 	total_rows = new_total_rows;
 	next_row_id = new_end_idx - row_groups->GetBaseRowId();
 	D_ASSERT(next_row_id.load() >= total_rows.load());
+}
+
+void RowGroupCollection::RevertFailedAppend(TableAppendState &state) {
+	auto start_row = NumericCast<idx_t>(state.row_start);
+	auto start_row_group = state.start_row_group;
+	if (start_row_group && start_row_group->GetRowStart() < start_row) {
+		// the columns of the row group that the append started in hold rows past its count
+		auto &row_group = start_row_group->GetNode();
+		row_group.RevertAppend(row_group.count);
+	}
+	RevertAppendInternal(start_row);
 }
 
 void RowGroupCollection::CleanupAppend(VisibilityBound lowest_visibility_bound, idx_t start, idx_t count) {
@@ -930,7 +1037,8 @@ void RowGroupCollection::MergeStorage(RowGroupCollection &data, optional_ptr<Dat
 //===--------------------------------------------------------------------===//
 // Delete
 //===--------------------------------------------------------------------===//
-idx_t RowGroupCollection::Delete(TransactionData transaction, DuckTableEntry &table_entry, row_t *ids, idx_t count) {
+idx_t RowGroupCollection::Delete(TransactionData transaction, DuckTableEntry &table_entry, row_t *ids, idx_t count,
+                                 optional_ptr<DeletedRowIds> deleted_ids) {
 	idx_t delete_count = 0;
 	// delete is in the row groups
 	// we need to figure out for each id to which row group it belongs
@@ -957,7 +1065,8 @@ idx_t RowGroupCollection::Delete(TransactionData transaction, DuckTableEntry &ta
 				break;
 			}
 		}
-		delete_count += current_row_group.Delete(transaction, table_entry, ids + start, pos - start, row_start);
+		delete_count +=
+		    current_row_group.Delete(transaction, table_entry, ids + start, pos - start, row_start, deleted_ids, start);
 	} while (pos < count);
 
 	return delete_count;
@@ -996,6 +1105,7 @@ void RowGroupCollection::Update(TransactionData transaction, DuckTableEntry &tab
 	D_ASSERT(updates.size() >= 1);
 	idx_t pos = 0;
 	auto row_groups = GetRowGroups();
+	vector<reference<RowGroup>> updated_row_groups;
 	do {
 		idx_t start = pos;
 		auto row_group = NextUpdateRowGroup(*row_groups, ids, pos, updates.size());
@@ -1003,24 +1113,32 @@ void RowGroupCollection::Update(TransactionData transaction, DuckTableEntry &tab
 		auto &current_row_group = row_group->GetNode();
 		current_row_group.Update(transaction, table_entry, updates, ids, start, pos - start, column_ids,
 		                         row_group->GetRowStart());
+		if (updated_row_groups.empty() || &updated_row_groups.back().get() != &current_row_group) {
+			updated_row_groups.push_back(current_row_group);
+		}
+	} while (pos < updates.size());
 
-		auto l = stats.GetLock();
-		for (idx_t i = 0; i < column_ids.size(); i++) {
-			auto column_id = column_ids[i];
+	auto l = stats.GetLock();
+	for (auto &row_group : updated_row_groups) {
+		for (auto &column_id : column_ids) {
 			// Use EXPAND_BOUNDS here: the row group stats include original data already counted in collection stats,
 			// so additive stats (like total_string_length) cannot be maintained correctly here. EXPAND_BOUNDS
 			// correctly expands min/max bounds while invalidating total_string_length until the next checkpoint.
-			stats.MergeStats(*l, column_id.index, *current_row_group.GetStatistics(column_id.index),
+			stats.MergeStats(*l, column_id.index, *row_group.get().GetStatistics(column_id.index),
 			                 StatsMergeType::EXPAND_BOUNDS);
 		}
-	} while (pos < updates.size());
+	}
 }
 
-void RowGroupCollection::RemoveFromIndexes(const QueryContext &context, TableIndexList &indexes,
-                                           Vector &row_identifiers, idx_t count, IndexRemovalType removal_type,
-                                           optional_idx active_checkpoint) {
-	// Collect all Indexed columns on the table.
-	auto indexed_column_id_set = indexes.GetIndexedColumns();
+void RowGroupCollection::RemoveFromIndexes(Context &context, TableIndexList &indexes, Vector &row_identifiers,
+                                           idx_t count, IndexRemovalType removal_type, optional_idx active_checkpoint,
+                                           VisibilityBound bound) {
+	// Collect the indexed columns of the indexes we remove from.
+	auto indexed_column_id_set = indexes.GetIndexedColumns(bound);
+	if (indexed_column_id_set.empty()) {
+		// no index was added before this commit
+		return;
+	}
 
 	// Sorted so that the fetched columns align with the ascending physical order used when
 	// referencing them into result_chunk below.
@@ -1036,7 +1154,7 @@ void RowGroupCollection::RemoveFromIndexes(const QueryContext &context, TableInd
 	DataChunk fetch_chunk;
 	fetch_chunk.Initialize(GetAllocator(), column_types);
 
-	ColumnFetchState state;
+	ColumnFetchState state(context);
 	state.fetch_type = FetchType::FORCE_FETCH;
 	TransactionData commit_transaction(MAX_TRANSACTION_ID, VisibilityBound::Before(MAX_COMMIT_ID));
 	Fetch(commit_transaction, fetch_chunk, column_ids, row_identifiers, count, state);
@@ -1061,7 +1179,7 @@ void RowGroupCollection::RemoveFromIndexes(const QueryContext &context, TableInd
 		result_chunk.data[j].Reference(Value(types[j]), count_t(fetch_chunk.size()));
 	}
 
-	indexes.RemoveFromIndexes(result_chunk, row_identifiers, removal_type, active_checkpoint);
+	indexes.RemoveFromIndexes(result_chunk, row_identifiers, removal_type, active_checkpoint, bound);
 }
 
 void RowGroupCollection::UpdateColumn(TransactionData transaction, DuckTableEntry &table_entry, Vector &row_ids,
@@ -1087,6 +1205,18 @@ void RowGroupCollection::UpdateColumn(TransactionData transaction, DuckTableEntr
 //===--------------------------------------------------------------------===//
 // Checkpoint State
 //===--------------------------------------------------------------------===//
+struct VacuumState {
+	bool can_vacuum_deletes = true;
+	bool can_change_row_ids = false;
+	//! How vacuum handles the table's indexes when it changes rowids.
+	VacuumIndexStrategy index_strategy = VacuumIndexStrategy::KEEP_ROW_IDS;
+	//! The indexes to remap, populated only when index_strategy == REMAP.
+	vector<shared_ptr<IndexEntry>> remap_indexes;
+	idx_t row_start = 0;
+	idx_t next_vacuum_idx = 0;
+	vector<optional_idx> row_group_counts;
+};
+
 struct CollectionCheckpointState {
 	CollectionCheckpointState(RowGroupCollection &collection, TableDataWriter &writer, TableStatistics &global_stats,
 	                          RowGroupSegmentTree &row_groups, idx_t segment_count)
@@ -1098,11 +1228,19 @@ struct CollectionCheckpointState {
 		overridden_segments.resize(segment_count);
 	}
 
+	~CollectionCheckpointState() {
+		// the tasks reference this state, so join here rather than relying on the executor's own destructor
+		// doing it after the members declared below it are already gone
+		executor->CancelAndDrain();
+	}
+
 	RowGroupCollection &collection;
 	TableDataWriter &writer;
 	unique_ptr<TaskExecutor> executor;
 	vector<unique_ptr<RowGroupWriter>> writers;
 	vector<RowGroupWriteData> write_data;
+	//! Owned here so that no task can outlive it, the destructor above joins before anything is torn down
+	VacuumState vacuum_state;
 	TableStatistics &global_stats;
 	RowGroupSegmentTree &row_groups;
 
@@ -1156,7 +1294,7 @@ public:
 	void ExecuteTask() override {
 		auto entry = checkpoint_state.GetSegment(index);
 		auto &row_group = entry->GetNode();
-		checkpoint_state.writers[index] = checkpoint_state.writer.GetRowGroupWriter(row_group);
+		checkpoint_state.writers[index] = checkpoint_state.writer.GetRowGroupWriter();
 		checkpoint_state.write_data[index] = row_group.WriteToDisk(*checkpoint_state.writers[index]);
 	}
 
@@ -1288,18 +1426,6 @@ private:
 	DataChunk append_chunk;
 };
 
-struct VacuumState {
-	bool can_vacuum_deletes = true;
-	bool can_change_row_ids = false;
-	//! How vacuum handles the table's indexes when it changes rowids.
-	VacuumIndexStrategy index_strategy = VacuumIndexStrategy::KEEP_ROW_IDS;
-	//! The indexes to remap, populated only when index_strategy == REMAP.
-	vector<shared_ptr<IndexEntry>> remap_indexes;
-	idx_t row_start = 0;
-	idx_t next_vacuum_idx = 0;
-	vector<optional_idx> row_group_counts;
-};
-
 class VacuumTask : public BaseCheckpointTask {
 public:
 	VacuumTask(CollectionCheckpointState &checkpoint_state, VacuumState &vacuum_state, idx_t segment_idx,
@@ -1310,9 +1436,9 @@ public:
 
 	void ExecuteTask() override {
 		MetricsTimer timer;
-		auto context = checkpoint_state.writer.TryGetClientContext();
-		if (context) {
-			timer = QueryProfiler::Get(*context).StartTimer<MetricStorageTotalVacuumTime>();
+		auto profiler = checkpoint_state.writer.GetContext().TryGetQueryProfiler();
+		if (profiler) {
+			timer = profiler->StartTimer<MetricStorageTotalVacuumTime>();
 		}
 
 		auto &collection = checkpoint_state.collection;
@@ -1356,7 +1482,7 @@ public:
 
 		TableScanState scan_state;
 		scan_state.Initialize(column_ids);
-		scan_state.table_state.Initialize(QueryContext(), types);
+		scan_state.table_state.Initialize(checkpoint_state.writer.GetContext(), types);
 		scan_state.table_state.max_row = idx_t(-1);
 		idx_t merged_groups = 0;
 		idx_t total_row_groups = vacuum_state.row_group_counts.size();
@@ -1404,8 +1530,8 @@ public:
 
 						// move to the next row group
 						current_append_idx++;
-						RowGroup::InitializeAppend(*new_row_groups[current_append_idx],
-						                           append_state.row_group_append_state);
+						RowGroup::InitializeNextAppend(*new_row_groups[current_append_idx],
+						                               append_state.row_group_append_state);
 						// slice chunk for the next append
 						append_chunk.Slice(append_count, remaining);
 					}
@@ -1736,12 +1862,12 @@ CollectionCheckpointResult RowGroupCollection::Checkpoint(TableDataWriter &write
 	}
 	CollectionCheckpointState checkpoint_state(*this, writer, global_stats, *row_groups, checkpointed_row_group_count);
 
-	VacuumState vacuum_state;
+	auto &vacuum_state = checkpoint_state.vacuum_state;
 	InitializeVacuumState(checkpoint_state, vacuum_state, writer.GetRowGroupCount());
 
 	auto &transaction_manager = DuckTransactionManager::Get(GetAttached());
 	auto lowest_visibility_bound = transaction_manager.LowestVisibilityBound();
-	try {
+	{
 		// schedule tasks
 		idx_t total_vacuum_tasks = 0;
 		auto max_vacuum_tasks = Settings::Get<MaxVacuumTasksSetting>(writer.GetDatabase());
@@ -1775,11 +1901,6 @@ CollectionCheckpointResult RowGroupCollection::Checkpoint(TableDataWriter &write
 			}
 			vacuum_state.row_start += row_group.count;
 		}
-	} catch (const std::exception &e) {
-		ErrorData error(e);
-		checkpoint_state.executor->PushError(std::move(error));
-		checkpoint_state.executor->WorkOnTasks(); // ensure all tasks have completed first before rethrowing
-		throw;
 	}
 	// all tasks have been successfully scheduled - execute tasks until we are done
 	checkpoint_state.executor->WorkOnTasks();
@@ -1817,7 +1938,7 @@ CollectionCheckpointResult RowGroupCollection::Checkpoint(TableDataWriter &write
 				         RowGroupWriteAction::REUSE_EXISTING_ROW_GROUP_METADATA);
 				vector<MetaBlockPointer> extra_metadata_block_pointers = row_group.GetExtraMetadataBlockPointers();
 				metadata_manager.ClearModifiedBlocks(extra_metadata_block_pointers);
-				auto row_group_writer = checkpoint_state.writer.GetRowGroupWriter(row_group);
+				auto row_group_writer = checkpoint_state.writer.GetRowGroupWriter();
 				row_group.CheckpointDeletes(*row_group_writer);
 			}
 			// the totals as of the snapshot: rows appended since stay in the WAL
@@ -1833,18 +1954,15 @@ CollectionCheckpointResult RowGroupCollection::Checkpoint(TableDataWriter &write
 			}
 			writer.WriteUnchangedTable(metadata_pointer, metadata_pointers, checkpoint_total_rows,
 			                           checkpoint_next_row_id);
-			// copy over existing stats into the global stats
-			CopyStats(global_stats);
 			return CollectionCheckpointResult();
 		}
 	}
 
 	// not all segments have stayed the same - we need to make a new segment tree with the new set of segments
-	auto new_row_groups = make_shared_ptr<RowGroupSegmentTree>(*this, row_groups->GetBaseRowId());
-
-	// initialize new empty stats (before locking the new tree: ALTER takes the statistics lock before a tree lock)
+	// initialize new empty stats - before locking the new segment tree, as this takes the stats lock
 	global_stats.InitializeEmpty(stats);
 
+	auto new_row_groups = make_shared_ptr<RowGroupSegmentTree>(*this, row_groups->GetBaseRowId());
 	auto l = new_row_groups->Lock();
 
 	idx_t new_total_rows = 0;
@@ -2097,14 +2215,13 @@ CollectionCheckpointResult RowGroupCollection::Checkpoint(TableDataWriter &write
 		}
 	}
 
-	// flush any partial blocks BEFORE updating the row group pointer
-	// flushing partial blocks updates where data lives
-	// this cannot be done after other threads start scanning the row groups
-	// so this HAS to happen before we call "SetRowGroups" to update the row groups
-	writer.FlushPartialBlocks();
-	// Rebuild indexes if the REBUILD strategy was chosen (legacy vacuum_rebuild_indexes path) and rowids changed.
+	// Index rebuilds need the checkpointed row groups to be installed first.
 	if (vacuum_state.index_strategy == VacuumIndexStrategy::REBUILD && writer.RowIdsChanged()) {
 		writer.SetRebuildIndexes();
+	}
+	// Flush before installing row groups, since flushing changes their segment locations.
+	if (!writer.CanDeferPublication()) {
+		writer.FlushPartialBlocks();
 	}
 
 	CollectionCheckpointResult result;
@@ -2244,7 +2361,7 @@ vector<PartitionStatistics> RowGroupCollection::GetPartitionStats(TransactionDat
 //===--------------------------------------------------------------------===//
 // GetColumnSegmentInfo
 //===--------------------------------------------------------------------===//
-vector<ColumnSegmentInfo> RowGroupCollection::GetColumnSegmentInfo(const QueryContext &context,
+vector<ColumnSegmentInfo> RowGroupCollection::GetColumnSegmentInfo(Context &context,
                                                                    const ColumnSegmentInfoScanOptions &options) const {
 	vector<ColumnSegmentInfo> result;
 	ColumnSegmentInfoScanState state;
@@ -2264,7 +2381,7 @@ void RowGroupCollection::InitializeColumnSegmentInfoScan(ColumnSegmentInfoScanSt
 	state.current_row_group = state.row_groups->GetRootSegment();
 }
 
-bool RowGroupCollection::ScanColumnSegmentInfo(const QueryContext &context, ColumnSegmentInfoScanState &state,
+bool RowGroupCollection::ScanColumnSegmentInfo(Context &context, ColumnSegmentInfoScanState &state,
                                                vector<ColumnSegmentInfo> &result) const {
 	if (!state.current_row_group) {
 		return false;
@@ -2392,8 +2509,8 @@ shared_ptr<RowGroupCollection> RowGroupCollection::AlterType(ClientContext &cont
 	return result;
 }
 
-void RowGroupCollection::VerifyNewConstraint(const QueryContext &context, DuckTransaction &transaction,
-                                             DataTable &parent, const BoundConstraint &constraint) {
+void RowGroupCollection::VerifyNewConstraint(Context &context, DuckTransaction &transaction, DataTable &parent,
+                                             const BoundConstraint &constraint) {
 	if (total_rows == 0) {
 		return;
 	}

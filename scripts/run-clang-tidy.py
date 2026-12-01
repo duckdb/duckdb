@@ -37,6 +37,7 @@ from __future__ import print_function
 
 import argparse
 import glob
+import hashlib
 import json
 import multiprocessing
 import os
@@ -81,6 +82,28 @@ def make_absolute(f, directory):
 def is_ignored_file(path, third_party_path):
     normalized = os.path.normpath(path)
     return normalized == third_party_path or normalized.startswith(third_party_path + os.sep)
+
+
+def validate_shard(shard_index, shard_count):
+    if shard_count < 1:
+        raise ValueError('shard count must be at least 1')
+    if shard_index < 0 or shard_index >= shard_count:
+        raise ValueError('shard index must be between 0 and shard count - 1')
+
+
+def shard_for_file(path, source_root, shard_count):
+    relative_path = os.path.relpath(os.path.realpath(path), os.path.realpath(source_root))
+    normalized_path = relative_path.replace(os.sep, '/')
+    digest = hashlib.sha256(normalized_path.encode('utf-8')).digest()
+    return int.from_bytes(digest[:8], byteorder='big') % shard_count
+
+
+def select_files_for_shard(files, source_root, third_party_path, file_name_re, shard_index, shard_count):
+    eligible_files = [
+        name for name in files if not is_ignored_file(name, third_party_path) and file_name_re.search(name)
+    ]
+    selected_files = [name for name in eligible_files if shard_for_file(name, source_root, shard_count) == shard_index]
+    return selected_files, len(eligible_files)
 
 
 def get_tidy_invocation(
@@ -161,7 +184,7 @@ def apply_fixes(args, tmpdir):
     subprocess.call(invocation)
 
 
-def run_tidy(args, tmpdir, build_path, queue, lock, failed_files):
+def run_tidy(args, tmpdir, build_path, queue, lock, failed_files, progress):
     """Takes filenames out of queue and runs clang-tidy on them."""
     while True:
         name = queue.get()
@@ -180,13 +203,19 @@ def run_tidy(args, tmpdir, build_path, queue, lock, failed_files):
 
         proc = subprocess.Popen(invocation, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         output, err = proc.communicate()
-        if proc.returncode != 0:
-            failed_files.append(name)
-            with lock:
+        with lock:
+            if proc.returncode != 0:
+                failed_files.append(name)
                 sys.stdout.write(' '.join(invocation) + '\n' + output.decode('utf-8'))
                 if len(err) > 0:
                     sys.stdout.flush()
                     sys.stderr.write(err.decode('utf-8'))
+            progress['completed'] += 1
+            if progress['completed'] % 200 == 0 or progress['completed'] == progress['total']:
+                print(
+                    'Clang-tidy progress: {completed}/{total} files processed'.format(**progress),
+                    flush=True,
+                )
         queue.task_done()
 
 
@@ -253,7 +282,14 @@ def main():
         help='Additional argument to prepend to the compiler ' 'command line.',
     )
     parser.add_argument('-quiet', action='store_true', help='Run clang-tidy in quiet mode')
+    parser.add_argument('--shard-count', type=int, default=1, help='number of shards used to partition the input files')
+    parser.add_argument('--shard-index', type=int, default=0, help='zero-based shard to run')
     args = parser.parse_args()
+
+    try:
+        validate_shard(args.shard_index, args.shard_count)
+    except ValueError as error:
+        parser.error(str(error))
 
     db_path = 'compile_commands.json'
 
@@ -296,6 +332,15 @@ def main():
 
     # Build up a big regexy filter from all command line arguments.
     file_name_re = re.compile('|'.join(args.files))
+    selected_files, eligible_file_count = select_files_for_shard(
+        files, source_root, third_party_path, file_name_re, args.shard_index, args.shard_count
+    )
+    print(
+        'Running clang-tidy shard {}/{} on {} of {} files with {} parallel workers'.format(
+            args.shard_index + 1, args.shard_count, len(selected_files), eligible_file_count, max_task
+        ),
+        flush=True,
+    )
 
     return_code = 0
     try:
@@ -303,18 +348,18 @@ def main():
         task_queue = queue.Queue(max_task)
         # List of files with a non-zero return code.
         failed_files = []
+        progress = {'completed': 0, 'total': len(selected_files)}
         lock = threading.Lock()
         for _ in range(max_task):
-            t = threading.Thread(target=run_tidy, args=(args, tmpdir, build_path, task_queue, lock, failed_files))
+            t = threading.Thread(
+                target=run_tidy, args=(args, tmpdir, build_path, task_queue, lock, failed_files, progress)
+            )
             t.daemon = True
             t.start()
 
         # Fill the queue with files.
-        for name in files:
-            if is_ignored_file(name, third_party_path):
-                continue
-            if file_name_re.search(name):
-                task_queue.put(name)
+        for name in selected_files:
+            task_queue.put(name)
 
         # Wait for all threads to be done.
         task_queue.join()

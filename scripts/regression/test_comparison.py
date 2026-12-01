@@ -1,3 +1,6 @@
+import contextlib
+import io
+import itertools
 import math
 import os
 import re
@@ -7,8 +10,10 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 
+from scripts import plan_cost_runner
+from scripts.plan_cost_runner import PlanCost, op_inspect
 from scripts.regression.benchmark import (
     BENCHMARK_DATA_DIRECTORY,
     BenchmarkRunner,
@@ -18,6 +23,157 @@ from scripts.regression.benchmark import (
     find_extension_directory,
 )
 from scripts.regression.comparison import benchmark_measurement, confirmation_run_count, sampling_batch_sizes
+
+
+class TestPlanCostComparison(unittest.TestCase):
+    def test_membership_rewrite_preserves_input_work(self):
+        def cost(join_type, rows):
+            return op_inspect(
+                {
+                    'type': 'HASH_JOIN',
+                    'intermediate_rows': rows,
+                    'extra_info': {'Join Type': join_type},
+                    'children': [
+                        {'type': 'TABLE_SCAN', 'intermediate_rows': 100, 'children': []},
+                        {'type': 'TABLE_SCAN', 'intermediate_rows': 10, 'children': []},
+                    ],
+                }
+            )
+
+        old = cost('MARK', 100)
+        self.assertEqual((old.total, old.build_side, old.probe_side), (100, 10, 100))
+        for join_type in ('SEMI', 'ANTI', 'RIGHT_SEMI', 'RIGHT_ANTI'):
+            new = cost(join_type, 5)
+            self.assertEqual((new.total, new.build_side, new.probe_side), (5, 10, 100))
+            self.assertFalse(new > old)
+
+    def test_mixed_work_uses_timing_and_comparisons_agree(self):
+        old = PlanCost()
+        old.total, old.build_side, old.probe_side, old.time = 20, 10, 20, 1.0
+        for total, build, probe, time, needs_timing, regressed in (
+            (20, 10, 20, 2.0, False, False),
+            (30, 40, 100, 0.9, False, True),
+            (5, 10, 20, 2.0, True, False),
+            (5, 40, 20, 1.1, True, True),
+            (5, 10, 100, 1.1, True, True),
+            (5, 40, 100, 1.02, True, False),
+            (5, 40, 100, 0.9, True, False),
+        ):
+            with self.subTest(total=total, build=build, probe=probe, time=time):
+                new = PlanCost()
+                new.total, new.build_side, new.probe_side, new.time = total, build, probe, time
+                self.assertEqual(old.needs_timing(new), needs_timing)
+                self.assertEqual(new.needs_timing(old), needs_timing)
+                self.assertEqual(new > old, regressed)
+                self.assertEqual(old < new, regressed)
+                self.assertFalse(new > old and old > new)
+
+    def test_run_to_run_variation_is_not_a_difference(self):
+        def cost(total, build, probe):
+            result = PlanCost()
+            result.total, result.build_side, result.probe_side = total, build, probe
+            return result
+
+        def profile(old_probes, new_probes):
+            samples = {
+                'old': itertools.cycle(cost(20, 10, probe) for probe in old_probes),
+                'new': itertools.cycle(cost(20, 10, probe) for probe in new_probes),
+            }
+            with patch.object(
+                plan_cost_runner, 'query_plan_cost', side_effect=lambda cli, db, query: next(samples[cli])
+            ):
+                return plan_cost_runner.query_plan_costs('old', 'new', 'db', 'SELECT 1;')
+
+        old, new = profile([100], [100])
+        self.assertEqual(old, new)
+        old, new = profile([100, 104, 98, 101, 103], [102, 97, 100, 99, 105])
+        self.assertEqual(old, new)
+        old, new = profile([100, 104, 98, 101, 103], [150, 151, 149, 150, 152])
+        self.assertEqual((old.probe_side, new.probe_side), (101, 150))
+        varying = [1652908, 1626111, 1629118, 1679707, 1626186]
+        old, new = profile(varying, [int(probe * 1.03) for probe in varying])
+        self.assertEqual(old, new)
+
+    def test_small_work_increases_require_timing(self):
+        old = PlanCost()
+        old.total, old.build_side, old.probe_side, old.time = 1000, 1000, 1000, 1.0
+        for component in ("total", "build_side", "probe_side"):
+            for increased_work, needs_timing in ((1030, True), (1031, False)):
+                for time, regressed in ((1.02, not needs_timing), (1.03, not needs_timing), (1.04, True)):
+                    with self.subTest(component=component, increased_work=increased_work, time=time):
+                        new = PlanCost()
+                        new.total, new.build_side, new.probe_side, new.time = 1001, 1001, 1000, time
+                        setattr(new, component, increased_work)
+                        self.assertEqual(old.needs_timing(new), needs_timing)
+                        self.assertEqual(new.needs_timing(old), needs_timing)
+                        self.assertEqual(new > old, regressed)
+                        self.assertEqual(old < new, regressed)
+                        self.assertFalse(old > new)
+
+    def test_work_increase_from_zero_is_not_within_tolerance(self):
+        old, new = PlanCost(), PlanCost()
+        new.total, new.build_side, new.probe_side = 1, 1, 1
+        self.assertFalse(old.needs_timing(new))
+        self.assertTrue(new > old)
+
+    def test_variation_tolerance_applies_to_every_cost_component(self):
+        def costs(component, values):
+            result = []
+            for value in values:
+                cost = PlanCost()
+                setattr(cost, component, value)
+                result.append(cost)
+            return result
+
+        for component in ("total", "build_side", "probe_side"):
+            for old_values, new_values, expected in (
+                ([180, 189, 190, 191, 210], [180, 199, 200, 201, 220], True),
+                ([180, 188, 189, 190, 210], [180, 199, 200, 201, 220], False),
+                ([100] * 5, [103] * 5, False),
+            ):
+                with self.subTest(component=component, old_values=old_values, new_values=new_values):
+                    old, new = costs(component, old_values), costs(component, new_values)
+                    self.assertEqual(plan_cost_runner.within_run_variation(old, new), expected)
+                    self.assertEqual(plan_cost_runner.within_run_variation(new, old), expected)
+
+    def test_runner_confirms_hot_regression_for_small_work_increase(self):
+        old, new = PlanCost(), PlanCost()
+        old.total, old.build_side, old.probe_side, old.time = 1000, 1000, 1000, 1.0
+        new.total, new.build_side, new.probe_side, new.time = 1010, 1020, 1005, 0.9
+        with tempfile.TemporaryDirectory() as directory, contextlib.ExitStack() as stack:
+            root = Path(directory)
+            (root / 'queries').mkdir()
+            (root / 'queries/q.sql').write_text('SELECT 1;')
+            database = str(root / 'plan_cost.duckdb')
+            stack.enter_context(patch.object(plan_cost_runner, 'DB_NAME', database))
+            initialize = stack.enter_context(patch.object(plan_cost_runner, 'init_db'))
+            profiles = stack.enter_context(
+                patch.object(
+                    plan_cost_runner, 'query_plan_cost', side_effect=lambda cli, db, query: old if cli == 'old' else new
+                )
+            )
+            timings = stack.enter_context(
+                patch.object(
+                    plan_cost_runner,
+                    'query_timings',
+                    side_effect=lambda cli, db, query, runs: [1.0 if cli == 'old' else 1.1] * runs,
+                )
+            )
+            stack.enter_context(patch.object(plan_cost_runner.os, 'remove'))
+            stack.enter_context(patch('sys.argv', ['runner', '--old', 'old', '--new', 'new', '--dir', directory]))
+            stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            with self.assertRaises(SystemExit) as result:
+                plan_cost_runner.main()
+            self.assertEqual(result.exception.code, 1)
+            initialize.assert_called_once_with('old', database, directory, [])
+            self.assertEqual(
+                profiles.call_args_list,
+                [call(cli, database, 'SELECT 1;') for cli in ('old', 'new') * plan_cost_runner.PROFILE_RUNS],
+            )
+            self.assertEqual(
+                timings.call_args_list,
+                [call(cli, database, 'SELECT 1;', 5) for cli in ('old', 'new', 'new', 'old') * 4],
+            )
 
 
 class TestBenchmarkRunner(unittest.TestCase):
@@ -278,7 +434,7 @@ with open(os.environ["BENCHMARK_ORDER_LOG"], "a", encoding="utf-8") as order_log
 values = {
     "q26.benchmark": {
         "old": [0.0805, 0.084, 0.0882, 0.095, 0.103],
-        "new": [0.0757, 0.082, 0.0859, 0.095, 0.104],
+        "new": [0.0757, 0.082, 0.085, 0.095, 0.104],
     },
     "q28.benchmark": {
         "old": [0.397, 0.420, 0.436, 0.460, 0.499],
@@ -310,7 +466,7 @@ with open(os.environ["BENCHMARK_ORDER_LOG"], "a", encoding="utf-8") as order_log
 counter_path = Path(os.environ["BENCHMARK_COUNTER_DIR"]) / f"{label}.count"
 invocation = int(counter_path.read_text(encoding="utf-8")) if counter_path.exists() else 0
 counter_path.write_text(str(invocation + 1), encoding="utf-8")
-timing = 1.03 if label == "new" and invocation < 2 else 1.0
+timing = 1.04 if label == "new" and invocation < 2 else 1.0
 print("name\\trun\\ttiming", file=sys.stderr)
 for run in range(1, runs + 1):
     print(f"{sys.argv[1]}\\t{run}\\t{timing}", file=sys.stderr)
@@ -333,7 +489,7 @@ for run in range(1, runs + 1):
     if label == "old":
         timing = 1.0
     elif invocation < 2:
-        timing = 1.03
+        timing = 1.04
     elif invocation < 4 and run <= 3:
         timing = 1.1
     else:
@@ -431,6 +587,33 @@ if label == "old" and previous_owner == "new":
 else:
     for run in range(1, runs + 1):
         print(f"{sys.argv[1]}\\t{run}\\t1.0", file=sys.stderr)
+"""
+
+    missing_base_runner_source = """#!/usr/bin/env python3
+import os
+import sys
+
+label = os.path.basename(sys.argv[0])
+benchmark = sys.argv[1]
+runs = int(sys.argv[sys.argv.index("--timed-runs") + 1])
+with open(os.environ["BENCHMARK_ORDER_LOG"], "a", encoding="utf-8") as order_log:
+    order_log.write(f"{label}:{runs}\\n")
+base_missing = benchmark in ("new_query.benchmark", "broken_query.benchmark", "missing_everywhere.benchmark")
+if label == "old" and base_missing:
+    print("Benchmark to run could not be found.", file=sys.stderr)
+    raise SystemExit(1)
+if label == "old" and benchmark == "base_error.benchmark":
+    print("Base benchmark setup failed.", file=sys.stderr)
+    raise SystemExit(1)
+if label == "new" and benchmark == "broken_query.benchmark":
+    print("PR benchmark setup failed.", file=sys.stderr)
+    raise SystemExit(1)
+if label == "new" and benchmark == "missing_everywhere.benchmark":
+    print("Benchmark to run could not be found.", file=sys.stderr)
+    raise SystemExit(1)
+print("name\\trun\\ttiming", file=sys.stderr)
+for run in range(1, runs + 1):
+    print(f"{benchmark}\\t{run}\\t1.0", file=sys.stderr)
 """
 
     def run_regression_test(
@@ -561,22 +744,22 @@ else:
         self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
         self.assertEqual(order, self.expected_order(10))
         plain_output = re.sub(r"\x1b\[[0-9;]*m", "", process.stdout)
-        self.assertIn("sampling: adaptive; 10 initial pairs, then 30–100 confirmation pairs outside ±2%", plain_output)
+        self.assertIn("sampling: adaptive; 10 initial pairs, then 30–100 confirmation pairs outside ±3%", plain_output)
         self.assertIn("query regression: median change ≥ +10.0% (warning)", plain_output)
         self.assertIn("CI failure: geomean change ≥ +10.0% or ≥ +50.0 ms", plain_output)
         self.assertNotIn("confidence", plain_output.lower())
         self.assertNotIn("UNCERTAIN", plain_output)
-        self.assertIn("UNCHANGED (±2%)\n1 benchmarks", plain_output)
+        self.assertIn("UNCHANGED (±3%)\n1 benchmarks", plain_output)
         self.assertTrue(plain_output.rstrip().endswith("result: passed; no query regressions"))
 
     def test_noise_boundaries_are_inclusive(self):
-        for new_timing in ("0.98", "1.02"):
+        for new_timing in ("0.97", "1.03"):
             with self.subTest(new_timing=new_timing):
                 process, order, _ = self.run_regression_test(self.stable_runner_source, new_timing=new_timing)
                 self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
                 self.assertEqual(order, self.expected_order(10))
                 plain_output = re.sub(r"\x1b\[[0-9;]*m", "", process.stdout)
-                self.assertIn("UNCHANGED (±2%)", plain_output)
+                self.assertIn("UNCHANGED (±3%)", plain_output)
 
     def test_adaptive_batches_alternate_and_full_budget_is_default(self):
         process, order, _ = self.run_regression_test(self.stable_runner_source, new_timing="1.08")
@@ -595,7 +778,7 @@ else:
         self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
         self.assertEqual(order, self.expected_order(20))
         self.assertIn(
-            "confirm: fake.benchmark: 10 pairs | median change +0.0% | within ±2% (stopped early)",
+            "confirm: fake.benchmark: 10 pairs | median change +0.0% | within ±3% (stopped early)",
             process.stdout,
         )
 
@@ -606,7 +789,7 @@ else:
         self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
         self.assertEqual(order, self.expected_order(30))
         self.assertIn(
-            "confirm: fake.benchmark: 20 pairs | median change +0.0% | within ±2% (stopped early)",
+            "confirm: fake.benchmark: 20 pairs | median change +0.0% | within ±3% (stopped early)",
             process.stdout,
         )
 
@@ -713,6 +896,57 @@ else:
         self.assertEqual(process.returncode, 1, process.stdout + process.stderr)
         self.assertIn("::error title=Geomean benchmark regression::", process.stdout)
         self.assertIn("+50.0 ms (+5.0%)", process.stdout)
+
+    def test_missing_base_benchmark_warns_and_smoke_tests_pr_once(self):
+        process, order, summary = self.run_regression_test(
+            self.missing_base_runner_source,
+            ci=True,
+            benchmarks=["new_query.benchmark"],
+            step_summary=True,
+        )
+        self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
+        self.assertEqual(order, ["old:5", "new:1"])
+        self.assertIn("::warning title=Benchmark missing from Linux Base::", process.stdout)
+        self.assertIn("SKIPPED (missing from Base)", process.stdout)
+        self.assertIn("new_query: PR smoke test passed", process.stdout)
+        self.assertIn("geomean: unavailable", process.stdout)
+        self.assertIn("1 benchmark skipped (missing from Base)", process.stdout)
+        self.assertIn("## Benchmarks Missing From Base: `benchmarks`", summary)
+        self.assertIn("| `new_query.benchmark` | passed |", summary)
+
+    def test_missing_base_query_does_not_exclude_supported_queries(self):
+        process, order, _ = self.run_regression_test(
+            self.missing_base_runner_source,
+            benchmarks=["stable.benchmark", "new_query.benchmark"],
+        )
+        self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
+        self.assertEqual(order, ["old:5", "new:5", "new:5", "old:5", "old:5", "new:1"])
+        self.assertIn("UNCHANGED (±3%)", process.stdout)
+        self.assertIn("geomean: 1.0 s -> 1.0 s", process.stdout)
+        self.assertIn("new_query: PR smoke test passed", process.stdout)
+
+    def test_missing_base_benchmark_does_not_hide_pr_failure(self):
+        for benchmark in ("broken_query.benchmark", "missing_everywhere.benchmark"):
+            with self.subTest(benchmark=benchmark):
+                process, order, _ = self.run_regression_test(
+                    self.missing_base_runner_source,
+                    ci=True,
+                    benchmarks=[benchmark],
+                )
+                self.assertEqual(process.returncode, 1, process.stdout + process.stderr)
+                self.assertEqual(order, ["old:5", "new:1"])
+                self.assertIn("::error title=Regression benchmark failure::", process.stdout)
+                self.assertNotIn("::warning title=Benchmark missing from Linux Base::", process.stdout)
+
+    def test_other_base_errors_still_fail(self):
+        process, order, _ = self.run_regression_test(
+            self.missing_base_runner_source,
+            benchmarks=["base_error.benchmark"],
+        )
+        self.assertEqual(process.returncode, 1, process.stdout + process.stderr)
+        self.assertEqual(order, ["old:5", "new:5"])
+        self.assertIn("Base benchmark setup failed.", process.stdout)
+        self.assertIn("benchmark failure", process.stdout)
 
     def test_nofail_suppresses_only_geomean_gate(self):
         process, _, _ = self.run_regression_test(

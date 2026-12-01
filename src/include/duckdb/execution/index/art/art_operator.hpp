@@ -8,11 +8,11 @@
 
 #pragma once
 
+#include "duckdb/common/optional.hpp"
 #include "duckdb/execution/index/art/art_key.hpp"
 #include "duckdb/execution/index/art/art.hpp"
 #include "duckdb/execution/index/art/const_prefix_handle.hpp"
 #include "duckdb/execution/index/art/node_handle.hpp"
-#include "duckdb/execution/index/art/prefix.hpp"
 #include "duckdb/execution/index/art/prefix_handle.hpp"
 #include "duckdb/execution/index/art/leaf.hpp"
 #include "duckdb/execution/index/art/base_node.hpp"
@@ -73,20 +73,20 @@ public:
 				return current_ptr.GetRowId() == rowid.GetRowId();
 			}
 			case NType::LEAF: {
-				throw InternalException("Invalid node type (LEAF) for ARTOperator::NestedLookup.");
+				throw InternalException("Invalid node type (LEAF) for ARTOperator::LookupInLeaf.");
 			}
 			case NType::NODE_7_LEAF:
 			case NType::NODE_15_LEAF:
 			case NType::NODE_256_LEAF: {
-				D_ASSERT(depth + 1 == Prefix::ROW_ID_SIZE);
-				const auto byte = rowid[Prefix::ROW_ID_COUNT];
+				D_ASSERT(depth + 1 == PrefixHandle::ROW_ID_SIZE);
+				const auto byte = rowid[PrefixHandle::ROW_ID_COUNT];
 				return current_ptr.HasByte(art, byte);
 			}
 			case NType::NODE_4:
 			case NType::NODE_16:
 			case NType::NODE_48:
 			case NType::NODE_256: {
-				D_ASSERT(depth < Prefix::ROW_ID_SIZE);
+				D_ASSERT(depth < PrefixHandle::ROW_ID_SIZE);
 				auto child_ptr = current_ptr.GetChildNode(art, rowid[depth]);
 				if (child_ptr) {
 					// Continue in the child.
@@ -98,16 +98,21 @@ public:
 				return false;
 			}
 			case NType::PREFIX: {
-				Prefix prefix(art, current_ptr);
-				for (idx_t i = 0; i < prefix.data[art.PrefixCount()]; i++) {
-					if (prefix.data[i] != rowid[depth]) {
+				ConstNodeHandle handle(art, current_ptr);
+				auto data = handle.GetPtr();
+				NodePtr child_ptr = ConstPrefixHandle::ChildRef(art, handle);
+				for (idx_t i = 0; i < data[art.PrefixCount()]; i++) {
+					if (data[i] != rowid[depth]) {
 						// The key and the prefix don't match.
 						return false;
 					}
 					depth++;
 				}
-				current_ptr = *prefix.child_slot;
+				current_ptr = child_ptr;
+				break;
 			}
+			default:
+				throw InternalException("Invalid node type for ARTOperator::LookupInLeaf: %d.", type);
 			}
 		}
 		return false;
@@ -116,9 +121,12 @@ public:
 	//! Insert a key and its row ID into the node.
 	//! Starts at depth (in the key).
 	//! status indicates if the insert happens inside a gate or not.
+	//! The caller must keep the storage containing node_ptr valid for the duration of the call.
 	static ARTConflictType Insert(ArenaAllocator &arena, ART &art, NodePtr &node_ptr, const ARTKey &key, idx_t depth,
 	                              const ARTKey &row_id, GateStatus status, DeleteIndexInfo delete_index_info,
 	                              const IndexAppendMode append_mode) {
+		// Keep the containing node pinned while active_node_ptr_ref refers to its child pointer.
+		optional<NodeHandle> parent_node_handle;
 		reference<NodePtr> active_node_ptr_ref(node_ptr);
 		reference<const ARTKey> active_key_ref(key);
 
@@ -130,13 +138,19 @@ public:
 				return ARTConflictType::NO_CONFLICT;
 			}
 
-			Prefix::New(art, active_node_ptr_ref, active_key_ref.get(), depth, active_key_ref.get().len);
-			Leaf::New(active_node_ptr_ref, row_id.GetRowId());
+			// Empty keys (NULLs) must be filtered by callers.
+			D_ASSERT(key.len != 0);
+			auto chain = PrefixHandle::New(art, key, depth, key.len);
+			Leaf::New(chain.tail.Child(art), row_id.GetRowId());
+			node_ptr = chain.root_ptr;
 			return ARTConflictType::NO_CONFLICT;
 		}
 
-		while (active_node_ptr_ref.get().HasMetadata()) {
+		while (true) {
 			auto &active_node_ptr = active_node_ptr_ref.get();
+			if (!active_node_ptr.HasMetadata()) {
+				throw InternalException("node without metadata in ARTOperator::Insert");
+			}
 			auto &active_key = active_key_ref.get();
 
 			// status is GATE_SET, if we've passed a gate in the previous iteration.
@@ -158,7 +172,7 @@ public:
 				if (GateContainsDeletedRow(arena, art, active_node_ptr, key, delete_index_info)) {
 					return ARTConflictType::CONSTRAINT;
 				}
-				throw FatalException("Corrupted unique ART index \"%s\": encountered an existing gated leaf in unique "
+				throw FatalException("Corrupted unique ART index %s: encountered an existing gated leaf in unique "
 				                     "index while inserting",
 				                     art.name);
 			}
@@ -177,7 +191,7 @@ public:
 			case NType::NODE_15_LEAF:
 			case NType::NODE_256_LEAF: {
 				// Row IDs are unique; there are never any duplicate byte conflicts.
-				auto byte = active_key[Prefix::ROW_ID_COUNT];
+				auto byte = active_key[PrefixHandle::ROW_ID_COUNT];
 				NodePtr::InsertChild(art, active_node_ptr, byte);
 				return ARTConflictType::NO_CONFLICT;
 			}
@@ -186,28 +200,47 @@ public:
 			case NType::NODE_48:
 			case NType::NODE_256: {
 				D_ASSERT(depth < active_key.len);
-				auto child_ptr_ref = active_node_ptr.GetChildMutable(art, active_key[depth]);
-				if (child_ptr_ref) {
-					// Continue in the child.
-					active_node_ptr_ref = *child_ptr_ref;
-					depth++;
-					D_ASSERT(active_node_ptr_ref.get().HasMetadata());
-					continue;
+				{
+					NodeHandle node_handle(art, active_node_ptr);
+					auto child_ptr_ref = NodePtr::GetChildMutable(node_handle, active_key[depth]);
+					if (child_ptr_ref) {
+						active_node_ptr_ref = *child_ptr_ref;
+						parent_node_handle = std::move(node_handle);
+						depth++;
+						D_ASSERT(active_node_ptr_ref.get().HasMetadata());
+						continue;
+					}
 				}
 				InsertIntoNode(art, active_node_ptr, key, row_id, depth, status);
 				return ARTConflictType::NO_CONFLICT;
 			}
 			case NType::PREFIX: {
-				Prefix prefix(art, active_node_ptr, true);
-				for (idx_t i = 0; i < prefix.data[art.PrefixCount()]; i++) {
-					if (prefix.data[i] != active_key[depth]) {
-						// The active key and the prefix don't match.
-						InsertIntoPrefix(art, active_node_ptr_ref, active_key, row_id, i, depth, status);
-						return ARTConflictType::NO_CONFLICT;
+				idx_t pos = 0;
+				uint8_t count;
+				uint8_t byte = 0;
+				{
+					NodeHandle prefix_handle(art, active_node_ptr);
+					auto data = prefix_handle.GetPtr();
+					count = data[art.PrefixCount()];
+					for (; pos < count; pos++) {
+						D_ASSERT(depth < active_key.len);
+						byte = data[pos];
+						if (byte != active_key[depth]) {
+							break;
+						}
+						depth++;
 					}
-					depth++;
+
+					if (pos == count) {
+						active_node_ptr_ref = PrefixHandle::ChildRef(art, prefix_handle);
+						parent_node_handle = std::move(prefix_handle);
+					}
 				}
-				active_node_ptr_ref = *prefix.child_slot;
+				if (pos != count) {
+					// The active key and the prefix don't match.
+					InsertIntoPrefix(art, active_node_ptr, active_key, row_id, pos, byte, depth, status);
+					return ARTConflictType::NO_CONFLICT;
+				}
 				D_ASSERT(active_node_ptr_ref.get().HasMetadata());
 				continue;
 			}
@@ -215,19 +248,23 @@ public:
 				throw InternalException("Invalid node type for ARTOperator::Insert.");
 			}
 		}
-		throw InternalException("node without metadata in ARTOperator::Insert");
 	}
 
 	//! Delete a key and its row ID.
 	//! Assumes that deletion starts at the root of the tree.
+	//! The caller must keep the storage containing node_ptr valid for the duration of the call.
 	static bool Delete(ART &art, NodePtr &node_ptr, const ARTKey &key, const ARTKey &row_id) {
 		// If we need to compress a Node4 into a one-way node,
 		// then we need the previous prefix before the Node4.
+		// The four handles form a fixed-size window: pins never accumulate with the depth of the descent.
+		// parent and current start at the root, which no node stores, so their handles are unpinned.
+		// At a root Node4, DeleteChild thus receives the Node4's own NodePtr as parent_ptr.
+		// empty_ptr is never read: that would require the root to be an inlined leaf.
 		NodePtr empty_ptr;
-		reference<NodePtr> great_grandparent_ptr_ref(empty_ptr);
-		reference<NodePtr> grandparent_ptr_ref(empty_ptr);
-		reference<NodePtr> parent_ptr_ref(node_ptr);
-		reference<NodePtr> current_ptr_ref(node_ptr);
+		auto great_grandparent = NodePtrHandle::Unpinned(empty_ptr);
+		auto grandparent = NodePtrHandle::Unpinned(empty_ptr);
+		auto parent = NodePtrHandle::Unpinned(node_ptr);
+		auto current = NodePtrHandle::Unpinned(node_ptr);
 		reference<const ARTKey> current_key_ref(key);
 
 		idx_t grandparent_depth = 0;
@@ -236,62 +273,80 @@ public:
 		auto status = GateStatus::GATE_NOT_SET;
 		auto passed_internal_node = false;
 
-		while (current_ptr_ref.get().HasMetadata()) {
+		// Moves the window one level down: each level takes the handle of the level below it, so current becomes the
+		// parent and the great-grandparent's pin is dropped. current is left empty; the caller sets it to a child.
+		auto move_window_down = [&]() {
+			great_grandparent = std::move(grandparent);
+			grandparent = std::move(parent);
+			parent = std::move(current);
+			grandparent_depth = parent_depth;
+			parent_depth = depth;
+		};
+
+		while (current.Get().HasMetadata()) {
 			// Enter gate.
-			if (status == GateStatus::GATE_NOT_SET && current_ptr_ref.get().GetGateStatus() == GateStatus::GATE_SET) {
+			if (status == GateStatus::GATE_NOT_SET && current.Get().GetGateStatus() == GateStatus::GATE_SET) {
 				status = GateStatus::GATE_SET;
 				current_key_ref = row_id;
 				depth = 0;
 				continue;
 			}
 
-			const auto type = current_ptr_ref.get().GetType();
+			const auto type = current.Get().GetType();
 			switch (type) {
 			case NType::LEAF_INLINED: {
-				if (current_ptr_ref.get().GetRowId() != row_id.GetRowId()) {
+				if (current.Get().GetRowId() != row_id.GetRowId()) {
 					return false;
 				}
-				if (!passed_internal_node && parent_ptr_ref.get().GetType() == NType::PREFIX) {
+				if (!passed_internal_node && parent.Get().GetType() == NType::PREFIX) {
 					// The tree contains exactly one element with a prefix.
-					NodePtr::FreeTree(art, parent_ptr_ref);
+					// The freed chain stores the current NodePtr: release its pin first.
+					current.Release();
+					NodePtr::FreeTree(art, parent.Get());
 					return true;
 				}
-				if (parent_ptr_ref.get().GetType() == NType::PREFIX) {
+				if (parent.Get().GetType() == NType::PREFIX) {
 					// We might have to compress:
 					// PREFIX (greatgrandparent) - Node4 (grandparent) - PREFIX - INLINED_LEAF.
 					// The parent does not have to be passed in, as it is a child of the possibly being compressed N4.
 					// Then, when we delete that child, we also free it.
-					NodePtr::DeleteChild(art, grandparent_ptr_ref, great_grandparent_ptr_ref,
+					// DeleteChild frees the parent chain, and may free the grandparent node by compressing or
+					// shrinking it: release their pins first.
+					current.Release();
+					parent.Release();
+					NodePtr::DeleteChild(art, std::move(grandparent), great_grandparent.Get(),
 					                     current_key_ref.get()[grandparent_depth], status, row_id);
 					return true;
 				}
-				NodePtr::DeleteChild(art, parent_ptr_ref, grandparent_ptr_ref, current_key_ref.get()[parent_depth],
+				// Compressing or shrinking the parent node frees the node pinned by current: release it first.
+				current.Release();
+				NodePtr::DeleteChild(art, std::move(parent), grandparent.Get(), current_key_ref.get()[parent_depth],
 				                     status, row_id);
 				return true;
 			}
 			case NType::LEAF: {
 				D_ASSERT(status == GateStatus::GATE_NOT_SET);
-				Leaf::TransformToNested(art, current_ptr_ref);
+				Leaf::TransformToNested(art, current.Get());
 				break;
 			}
 			case NType::PREFIX: {
-				great_grandparent_ptr_ref = grandparent_ptr_ref;
-				grandparent_ptr_ref = parent_ptr_ref;
-				parent_ptr_ref = current_ptr_ref;
-				grandparent_depth = parent_depth;
-				parent_depth = depth;
+				move_window_down();
 
-				// Traverse a prefix chain until the next non-prefix node or gate.
-				while (current_ptr_ref.get().GetType() == NType::PREFIX) {
-					Prefix prefix(art, current_ptr_ref, true);
-					for (idx_t i = 0; i < prefix.data[art.PrefixCount()]; i++) {
-						if (prefix.data[i] != current_key_ref.get()[depth]) {
+				// Traverse a prefix chain until the next non-prefix node or gate,
+				// releasing each prefix node's pin once the next one is pinned.
+				NodePtr prefix_ptr = parent.Get();
+				while (prefix_ptr.GetType() == NType::PREFIX) {
+					NodeHandle prefix_handle(art, prefix_ptr);
+					auto data = prefix_handle.GetPtr();
+					for (idx_t i = 0; i < data[art.PrefixCount()]; i++) {
+						if (data[i] != current_key_ref.get()[depth]) {
 							return false;
 						}
 						depth++;
 					}
-					current_ptr_ref = *prefix.child_slot;
-					if (current_ptr_ref.get().GetGateStatus() == GateStatus::GATE_SET) {
+					current = NodePtrHandle::PrefixChild(art, std::move(prefix_handle));
+					prefix_ptr = current.Get();
+					if (prefix_ptr.GetGateStatus() == GateStatus::GATE_SET) {
 						break;
 					}
 				}
@@ -302,19 +357,16 @@ public:
 			case NType::NODE_48:
 			case NType::NODE_256: {
 				passed_internal_node = true;
-				great_grandparent_ptr_ref = grandparent_ptr_ref;
-				grandparent_ptr_ref = parent_ptr_ref;
-				parent_ptr_ref = current_ptr_ref;
-				grandparent_depth = parent_depth;
-				parent_depth = depth;
+				move_window_down();
 
-				auto child_ptr_ref = current_ptr_ref.get().GetChildMutable(art, current_key_ref.get()[depth]);
-				if (!child_ptr_ref) {
+				auto child_ptr_handle =
+				    NodePtrHandle::Child(NodeHandle(art, parent.Get()), current_key_ref.get()[depth]);
+				if (!child_ptr_handle) {
 					// No child at the byte: nothing to erase.
 					return false;
 				}
 
-				current_ptr_ref = *child_ptr_ref;
+				current = std::move(*child_ptr_handle);
 				depth++;
 				break;
 			}
@@ -322,8 +374,8 @@ public:
 			case NType::NODE_15_LEAF:
 			case NType::NODE_256_LEAF: {
 				const auto byte = current_key_ref.get()[depth];
-				if (current_ptr_ref.get().HasByte(art, byte)) {
-					NodePtr::DeleteChild(art, current_ptr_ref, parent_ptr_ref, byte, status, row_id);
+				if (current.Get().HasByte(art, byte)) {
+					NodePtr::DeleteChild(art, std::move(current), parent.Get(), byte, status, row_id);
 					return true;
 				}
 				return false;
@@ -419,14 +471,13 @@ private:
 		NodePtr::InsertChild(art, node_ptr, key[depth], leaf_ptr);
 	}
 
-	static void InsertIntoPrefix(ART &art, reference<NodePtr> &node_ptr_ref, const ARTKey &key, const ARTKey &row_id,
-	                             const idx_t pos, const idx_t depth, const GateStatus status) {
+	static void InsertIntoPrefix(ART &art, NodePtr &node_ptr, const ARTKey &key, const ARTKey &row_id, const idx_t pos,
+	                             const uint8_t byte, const idx_t depth, const GateStatus status) {
 		const auto cast_pos = UnsafeNumericCast<uint8_t>(pos);
-		const auto byte = Prefix::GetByte(art, node_ptr_ref, cast_pos);
 
 		NodePtr branching_node4_ptr;
 		Node4::New(art, branching_node4_ptr);
-		auto child_ptr = PrefixHandle::Split(art, node_ptr_ref, branching_node4_ptr, cast_pos);
+		auto child_ptr = PrefixHandle::Split(art, node_ptr, branching_node4_ptr, cast_pos);
 
 		Node4::InsertChild(art, branching_node4_ptr, byte, child_ptr);
 		InsertIntoNode(art, branching_node4_ptr, key, row_id, depth, status);

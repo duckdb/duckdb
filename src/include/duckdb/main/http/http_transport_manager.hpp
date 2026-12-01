@@ -57,14 +57,18 @@ public:
 public:
 	DUCKDB_API ~HTTPTransportManager();
 
+	//! Retire excess idle clients and discard excess active clients on release
+	DUCKDB_API void SetCapacity(idx_t capacity) DUCKDB_EXCLUDES(lock);
+	DUCKDB_API idx_t GetCapacity() const DUCKDB_EXCLUDES(lock);
+	DUCKDB_API static idx_t AutomaticCapacity(const DBConfig &config, optional_idx async_threads = optional_idx());
+
 private:
 	explicit HTTPTransportManager(const shared_ptr<HTTPUtil> &initial_http_util);
 
 public:
 	DUCKDB_API Session CreateSession(DatabaseInstance &db, const string &path) DUCKDB_EXCLUDES(lock);
 	DUCKDB_API Session CreateSession(ClientContext &context, const string &path) DUCKDB_EXCLUDES(lock);
-	DUCKDB_API Session CreateSession(optional_ptr<FileOpener> opener, optional_ptr<FileOpenerInfo> info)
-	    DUCKDB_EXCLUDES(lock);
+	DUCKDB_API Session CreateSession(Context &context, optional_ptr<FileLookupInfo> info) DUCKDB_EXCLUDES(lock);
 
 private:
 	using ClientKey = HTTPClientPool::ClientKey;
@@ -120,10 +124,10 @@ private:
 
 	//! Database lifecycle helpers.
 	static unique_ptr<HTTPTransportManager> Create(const shared_ptr<HTTPUtil> &initial_http_util);
-	void Initialize(idx_t system_concurrency) DUCKDB_EXCLUDES(lock);
+	void Initialize(const DBConfig &config) DUCKDB_EXCLUDES(lock);
 	void Close() noexcept DUCKDB_EXCLUDES(lock);
-	static idx_t CalculateCapacity(idx_t system_concurrency, optional_idx file_descriptor_limit);
-	static optional_idx GetFileDescriptorLimit();
+	static idx_t CalculateCapacity(idx_t system_concurrency, optional_idx file_descriptor_limit,
+	                               idx_t io_concurrency = 0);
 	static bool AdvanceConnectionEpoch(uint64_t &connection_epoch, bool &reuse_poisoned) noexcept;
 	void SetHTTPUtil(const shared_ptr<HTTPUtil> &new_http_util) DUCKDB_EXCLUDES(lock);
 	HTTPUtil &GetHTTPUtil() const DUCKDB_EXCLUDES(lock);

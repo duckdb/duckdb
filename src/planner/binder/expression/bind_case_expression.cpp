@@ -40,20 +40,24 @@ BindResult ExpressionBinder::BindExpression(CaseExpression &expr, idx_t depth) {
 	// the children have been successfully resolved
 	// figure out the result type of the CASE expression
 	auto return_type = ExpressionBinder::GetExpressionReturnType(*else_expr);
-	bool warned_about_scale_reduction = false;
+	const auto decimal_width_limit = binder.GetDecimalWidthLimit();
 	for (auto &check : checks) {
 		auto then_type = ExpressionBinder::GetExpressionReturnType(*check.second);
-		if (!LogicalType::TryGetMaxLogicalType(context, return_type, then_type, return_type)) {
+		if (!LogicalType::TryGetMaxLogicalType(context, return_type, then_type, return_type, decimal_width_limit)) {
 			throw BinderException(
 			    expr, "Cannot mix values of type %s and %s in CASE expression - an explicit cast is required",
 			    return_type.ToString(), then_type.ToString());
 		}
-		if (!warned_about_scale_reduction) {
-			warned_about_scale_reduction = WarnCaseDecimalScaleReduction(context, then_type, return_type);
-		}
 	}
-	if (!warned_about_scale_reduction) {
-		WarnCaseDecimalScaleReduction(context, ExpressionBinder::GetExpressionReturnType(*else_expr), return_type);
+
+	bool warned_about_scale_reduction =
+	    WarnCaseDecimalScaleReduction(context, ExpressionBinder::GetExpressionReturnType(*else_expr), return_type);
+	for (const auto &check : checks) {
+		if (warned_about_scale_reduction) {
+			break;
+		}
+		warned_about_scale_reduction =
+		    WarnCaseDecimalScaleReduction(context, ExpressionBinder::GetExpressionReturnType(*check.second), return_type);
 	}
 
 	// bind all the individual components of the CASE statement

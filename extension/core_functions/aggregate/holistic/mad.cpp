@@ -24,8 +24,20 @@ struct MadAccessor {
 	}
 
 	inline RESULT_TYPE operator()(const INPUT_TYPE &input) const {
-		const RESULT_TYPE delta = input - UnsafeNumericCast<RESULT_TYPE>(median);
-		return TryAbsOperator::Operation<RESULT_TYPE, RESULT_TYPE>(delta);
+		if constexpr (std::is_same<RESULT_TYPE, hugeint_t>::value) {
+			// values of opposite sign (e.g. DECIMAL(38)) can be further apart than the range of a hugeint - such
+			// deviations are larger than any other, so saturate them
+			RESULT_TYPE delta;
+			if (!TrySubtractOperator::Operation<RESULT_TYPE, RESULT_TYPE, RESULT_TYPE>(
+			        input, UnsafeNumericCast<RESULT_TYPE>(median), delta) ||
+			    delta == NumericLimits<RESULT_TYPE>::Minimum()) {
+				return NumericLimits<RESULT_TYPE>::Maximum();
+			}
+			return TryAbsOperator::Operation<RESULT_TYPE, RESULT_TYPE>(delta);
+		} else {
+			const RESULT_TYPE delta = input - UnsafeNumericCast<RESULT_TYPE>(median);
+			return TryAbsOperator::Operation<RESULT_TYPE, RESULT_TYPE>(delta);
+		}
 	}
 };
 
@@ -163,8 +175,8 @@ struct MedianAbsoluteDeviationOperation : QuantileOperation {
 	                   Vector &result, idx_t row_idx) {
 		using MAD = MadAccessor<INPUT_TYPE, RESULT_TYPE, MEDIAN_TYPE>;
 
-		auto &state = *reinterpret_cast<STATE *>(l_state);
-		auto gstate = reinterpret_cast<const STATE *>(g_state);
+		auto &state = STATE::Get(l_state);
+		auto gstate = STATE::Get(g_state);
 
 		auto &data = state.GetOrCreateWindowCursor(partition);
 		const auto &fmask = partition.filter_mask;
@@ -194,11 +206,12 @@ struct MedianAbsoluteDeviationOperation : QuantileOperation {
 			}
 
 			if (gstate && gstate->HasTree()) {
-				med = gstate->GetWindowState().template WindowScalar<MEDIAN_TYPE, false>(data, frames, n, result,
-				                                                                         quantile);
+				med = gstate->GetWindowState().template WindowScalar<MEDIAN_TYPE, false>(partition.context.client, data,
+				                                                                         frames, n, result, quantile);
 			} else {
 				window_state.UpdateSkip(data, frames, included);
-				med = window_state.template WindowScalar<MEDIAN_TYPE, false>(data, frames, n, result, quantile);
+				med = window_state.template WindowScalar<MEDIAN_TYPE, false>(partition.context.client, data, frames, n,
+				                                                             result, quantile);
 			}
 
 			QuantileInterpolator<false> interp(quantile, n, false);
@@ -268,9 +281,11 @@ AggregateFunction GetTypedMedianAbsoluteDeviationAggregateFunction(const Logical
 	fun.SetBindCallback(BindMAD);
 	fun.SetStructStateExport(QuantileStateLayout<STATE>);
 	fun.SetOrderDependent(AggregateOrderDependent::NOT_ORDER_DEPENDENT);
+	fun.SetIsHolistic(true);
 #if !DUCKDB_SMALLER_BINARY(mad_window)
-	fun.SetWindowBatchCallback(OP::template Window<STATE, INPUT_TYPE, TARGET_TYPE>);
-	fun.SetWindowInitCallback(OP::template WindowInit<STATE, INPUT_TYPE>);
+	fun.SetInitWindowStateCallback(QuantileWindowState<INPUT_TYPE>::Init);
+	fun.SetWindowBatchCallback(OP::template Window<QuantileWindowState<INPUT_TYPE>, INPUT_TYPE, TARGET_TYPE>);
+	fun.SetWindowInitCallback(OP::template WindowInit<QuantileWindowState<INPUT_TYPE>, INPUT_TYPE>);
 #endif
 	return fun;
 }
@@ -326,6 +341,7 @@ unique_ptr<FunctionData> BindMedianAbsoluteDeviationDecimal(BindAggregateFunctio
 	function.ReplaceImplementation(impl);
 	function.SetName("mad");
 	function.SetOrderDependent(AggregateOrderDependent::NOT_ORDER_DEPENDENT);
+	function.SetIsHolistic(true);
 	return BindMAD(input);
 }
 

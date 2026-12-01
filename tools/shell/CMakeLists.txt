@@ -1,6 +1,5 @@
 include_directories(include)
 
-add_subdirectory(linenoise)
 add_definitions(-DHAVE_LINENOISE=1)
 include_directories(../../third_party/utf8proc/include)
 include_directories(linenoise/include)
@@ -8,32 +7,72 @@ add_definitions(-DUSE_DUCKDB_SHELL_WRAPPER)
 
 include_directories(../../third_party/utf8proc/include)
 
-set(SHELL_SOURCES
-    ${SHELL_SOURCES}
-    shell_command_line_option.cpp
-    shell_extension.cpp
-    shell.cpp
-    shell_helpers.cpp
-    shell_manual.cpp
-    shell_metadata_command.cpp
-    shell_prompt.cpp
-    shell_renderer.cpp
-    shell_highlight.cpp
-    shell_profiler_renderer.cpp
-    shell_progress_bar.cpp
-    shell_render_table_metadata.cpp
-    shell_windows.cpp)
+if(_DUCKDB_PREBUILT_SHELL_PATH)
+  add_library(duckdb_shell STATIC IMPORTED)
+  set_property(TARGET duckdb_shell PROPERTY IMPORTED_LOCATION
+                                            "${_DUCKDB_PREBUILT_SHELL_PATH}")
+else()
+  add_subdirectory(linenoise)
+  set(SHELL_SOURCES
+      shell_command_line_option.cpp
+      shell_extension.cpp
+      shell_grammar_extension.cpp
+      shell.cpp
+      shell_helpers.cpp
+      shell_manual.cpp
+      shell_metadata_command.cpp
+      shell_prompt.cpp
+      shell_renderer.cpp
+      shell_highlight.cpp
+      shell_profiler_renderer.cpp
+      shell_progress_bar.cpp
+      shell_render_table_metadata.cpp
+      shell_thread_stack_size.cpp
+      shell_windows.cpp
+      $<TARGET_OBJECTS:duckdb_linenoise>)
 
-add_executable(shell ${SHELL_SOURCES})
+  add_library(duckdb_shell STATIC ${SHELL_SOURCES})
+  set_target_properties(
+    duckdb_shell
+    PROPERTIES ARCHIVE_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/src"
+               ARCHIVE_OUTPUT_DIRECTORY_DEBUG "${PROJECT_BINARY_DIR}/src"
+               ARCHIVE_OUTPUT_DIRECTORY_RELEASE "${PROJECT_BINARY_DIR}/src"
+               ARCHIVE_OUTPUT_DIRECTORY_RELWITHDEBINFO
+               "${PROJECT_BINARY_DIR}/src"
+               ARCHIVE_OUTPUT_DIRECTORY_MINSIZEREL "${PROJECT_BINARY_DIR}/src")
+  duckdb_make_native_lto_archive(duckdb_shell)
+endif()
 
-target_link_libraries(shell duckdb_static ${DUCKDB_EXTRA_LINK_FLAGS})
+add_executable(shell shell_main.cpp)
+
+set(SHELL_DUCKDB_LIBRARY duckdb_static)
+string(TOUPPER "${CMAKE_BUILD_TYPE}" SHELL_BUILD_TYPE)
+set(SHELL_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_${SHELL_BUILD_TYPE}}")
+if(NOT WIN32
+   AND NOT EMSCRIPTEN
+   AND TARGET duckdb
+   AND SHELL_CXX_FLAGS MATCHES "-fsanitize=[^ ]*address")
+  set(SHELL_DUCKDB_LIBRARY duckdb)
+  set_target_properties(shell PROPERTIES BUILD_RPATH_USE_ORIGIN TRUE)
+  if(APPLE)
+    set_property(
+      TARGET shell
+      APPEND
+      PROPERTY BUILD_RPATH "@loader_path/src")
+  endif()
+endif()
+
+target_link_libraries(shell duckdb_shell ${SHELL_DUCKDB_LIBRARY}
+                      ${DUCKDB_EXTRA_LINK_FLAGS})
 link_threads(shell "")
 if(STATIC_LIBCPP)
   message("Statically linking CLI")
   target_link_libraries(shell -static-libstdc++ -static-libgcc)
 endif()
 
-link_extension_libraries(shell "")
+if(SHELL_DUCKDB_LIBRARY STREQUAL "duckdb_static")
+  link_extension_libraries(shell "")
+endif()
 
 if(NOT AMALGAMATION_BUILD AND NOT WIN32)
   target_link_libraries(shell duckdb_utf8proc)
@@ -84,6 +123,22 @@ endif()
 set_target_properties(shell PROPERTIES OUTPUT_NAME duckdb)
 set_target_properties(shell PROPERTIES RUNTIME_OUTPUT_DIRECTORY
                                        ${PROJECT_BINARY_DIR})
+
+if(NOT WIN32)
+  configure_file("${PROJECT_SOURCE_DIR}/scripts/samply_profile_launcher.py.in"
+                 "${PROJECT_BINARY_DIR}/profile" @ONLY)
+  file(
+    CHMOD
+    "${PROJECT_BINARY_DIR}/profile"
+    PERMISSIONS
+    OWNER_READ
+    OWNER_WRITE
+    OWNER_EXECUTE
+    GROUP_READ
+    GROUP_EXECUTE
+    WORLD_READ
+    WORLD_EXECUTE)
+endif()
 
 duckdb_codesign_for_debugging(shell)
 
