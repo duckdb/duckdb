@@ -215,6 +215,9 @@ bool StringValueResult::UnsetComment(StringValueResult &result, idx_t buffer_pos
 		}
 		if (!all_empty) {
 			done = AddRow(result, result.position_before_comment);
+		} else if (result.cur_col_id != 0) {
+			// values were already parsed for this row: the spaces are an empty last value
+			done = AddRow(result, result.last_position.buffer_pos);
 		}
 	} else {
 		if (result.cur_col_id != 0) {
@@ -1463,6 +1466,8 @@ void StringValueScanner::ProcessOverBufferValue() {
 	auto previous_buffer = previous_buffer_handle->Ptr();
 	idx_t j = 0;
 	result.quoted = false;
+	// if the comment started in the previous buffer, UnsetComment adds the pending value itself
+	const bool comment_set_before = result.comment;
 	for (idx_t i = result.last_position.buffer_pos; i < previous_buffer_handle->actual_size; i++) {
 		state_machine->Transition(states, previous_buffer[i]);
 		if (states.EmptyLine() || states.IsCurrentNewRow()) {
@@ -1670,16 +1675,31 @@ void StringValueScanner::ProcessOverBufferValue() {
 			if (empty_line) {
 				result.EmptyLine(result, iterator.pos.buffer_pos);
 			}
-		} else if (!states.IsNotSet() && (!result.comment || !value.Empty())) {
-			idx_t value_size = value.GetSize();
-			if (!removed_extra_delimiter_bytes) {
-				if (extra_delimiter_bytes > value_size) {
-					throw InternalException(
-					    "Value size is lower than the number of extra delimiter bytes in the ProcessOverBufferValue()");
+		} else if (!states.IsNotSet() && (!comment_set_before || !value.Empty())) {
+			bool empty_before_comment = false;
+			if (result.comment && !comment_set_before) {
+				empty_before_comment = true;
+				for (idx_t i = 0; i < value.GetSize(); i++) {
+					if (value.GetData()[i] != ' ') {
+						empty_before_comment = false;
+						break;
+					}
 				}
-				value_size -= extra_delimiter_bytes;
 			}
-			result.AddValueToVector(value.GetData(), value_size, true);
+			if (!empty_before_comment) {
+				idx_t value_size = value.GetSize();
+				if (!removed_extra_delimiter_bytes) {
+					if (extra_delimiter_bytes > value_size) {
+						throw InternalException("Value size is lower than the number of extra delimiter bytes in the "
+						                        "ProcessOverBufferValue()");
+					}
+					value_size -= extra_delimiter_bytes;
+				}
+				result.AddValueToVector(value.GetData(), value_size, true);
+			} else if (result.cur_col_id != 0) {
+				// values were already parsed for this row: the spaces are an empty last value
+				result.AddValueToVector(value.GetData(), 0, true);
+			}
 		}
 	} else if (empty_line) {
 		result.EmptyLine(result, iterator.pos.buffer_pos);
@@ -1691,6 +1711,11 @@ void StringValueScanner::ProcessOverBufferValue() {
 		} else if (!empty_line) {
 			result.AddRowInternal();
 		}
+		lines_read++;
+	} else if (iterator.pos.buffer_pos >= cur_buffer_handle->actual_size && cur_buffer_handle->is_last_buffer &&
+	           result.IsCommentSet(result)) {
+		// the file ends inside a comment: finish the pending row while the previous buffer is still current
+		result.UnsetComment(result, iterator.pos.buffer_pos);
 		lines_read++;
 	}
 

@@ -1,0 +1,111 @@
+# name: test/sql/copy/csv/csv_trailing_comment_after_space.test
+# description: A row whose values are followed by a space and a trailing comment must not be dropped
+# group: [csv]
+
+# value, then space, then comment: the row is kept with a NULL last value
+query III
+SELECT * FROM read_csv('{DATA_DIR}/csv/comments/trailing_comment_after_space.csv', comment='#');
+----
+1	x	2
+5	y	NULL
+3	z	4
+
+# value, then comment without a space
+query III
+SELECT * FROM read_csv('{DATA_DIR}/csv/comments/trailing_comment_no_space.csv', comment='#');
+----
+1	x	2
+5	y	NULL
+3	z	4
+
+# comment-only lines and whitespace-only lines with a comment are still skipped
+query III
+SELECT * FROM read_csv('{DATA_DIR}/csv/comments/comment_only_lines.csv', comment='#', delim=',', header=1,
+    columns={'a': 'BIGINT', 'b': 'VARCHAR', 'c': 'BIGINT'}, auto_detect=false);
+----
+1	x	2
+3	z	4
+
+# quoted values containing the comment character are not comments
+query III
+SELECT * FROM read_csv('{DATA_DIR}/csv/comments/trailing_comment_quoted.csv', comment='#');
+----
+1	x#y	2
+5	y	NULL
+
+# trailing comment after a space on the last line of a file without a trailing newline
+query III
+SELECT * FROM read_csv('{DATA_DIR}/csv/comments/trailing_comment_after_space_eof.csv', comment='#');
+----
+1	x	2
+5	y	NULL
+
+# same with \r\n line endings
+query III
+SELECT * FROM read_csv('{DATA_DIR}/csv/comments/trailing_comment_after_space_crlf.csv', comment='#');
+----
+1	x	2
+5	y	NULL
+3	z	4
+
+# a row that is too short before the trailing comment is an error, not a silent drop
+statement error
+SELECT * FROM read_csv('{DATA_DIR}/csv/comments/trailing_comment_short_row.csv', comment='#', header=1,
+    columns={'a': 'BIGINT', 'b': 'VARCHAR', 'c': 'BIGINT'}, auto_detect=false);
+----
+Expected Number of Columns: 3 Found: 2
+
+# with null_padding the short row is padded
+query III
+SELECT * FROM read_csv('{DATA_DIR}/csv/comments/trailing_comment_short_row.csv', comment='#', header=1,
+    columns={'a': 'BIGINT', 'b': 'VARCHAR', 'c': 'BIGINT'}, auto_detect=false, null_padding=true);
+----
+1	x	2
+5	NULL	NULL
+3	z	4
+
+# with ignore_errors the short row is skipped
+query III
+SELECT * FROM read_csv('{DATA_DIR}/csv/comments/trailing_comment_short_row.csv', comment='#', header=1,
+    columns={'a': 'BIGINT', 'b': 'VARCHAR', 'c': 'BIGINT'}, auto_detect=false, ignore_errors=true);
+----
+1	x	2
+3	z	4
+
+# with store_rejects the short row is recorded as a reject
+query III
+SELECT * FROM read_csv('{DATA_DIR}/csv/comments/trailing_comment_short_row.csv', comment='#', header=1,
+    columns={'a': 'BIGINT', 'b': 'VARCHAR', 'c': 'BIGINT'}, auto_detect=false, store_rejects=true);
+----
+1	x	2
+3	z	4
+
+query II
+SELECT line, error_type FROM reject_errors;
+----
+3	MISSING COLUMNS
+
+# exercise buffer boundaries crossing the commented row
+loop buffer_size 10 27
+
+query III
+SELECT * FROM read_csv('{DATA_DIR}/csv/comments/trailing_comment_after_space.csv', comment='#', buffer_size={buffer_size});
+----
+1	x	2
+5	y	NULL
+3	z	4
+
+query III
+SELECT * FROM read_csv('{DATA_DIR}/csv/comments/trailing_comment_no_space.csv', comment='#', buffer_size={buffer_size});
+----
+1	x	2
+5	y	NULL
+3	z	4
+
+query III
+SELECT * FROM read_csv('{DATA_DIR}/csv/comments/trailing_comment_after_space_eof.csv', comment='#', buffer_size={buffer_size});
+----
+1	x	2
+5	y	NULL
+
+endloop
