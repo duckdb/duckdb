@@ -57,7 +57,7 @@ public:
 		return result;
 	}
 	unique_ptr<FileHandle> OpenFile(Context &context, const string &path, FileOpenFlags flags) override {
-		return LocalFileSystem::OpenFile(context, path, flags);
+		return LocalFileSystem::OpenFile(context, MapPath(path), flags);
 	}
 	void Read(FileHandle &handle, void *buffer, int64_t nr_bytes, idx_t location) override {
 		{
