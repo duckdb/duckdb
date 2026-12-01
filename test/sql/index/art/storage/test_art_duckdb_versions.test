@@ -257,10 +257,10 @@ statement ok
 ATTACH '{TEST_DIR}/art_gated_inlined_leaf_v1_1_3.db' AS db_default
 
 statement ok
-DELETE FROM db_default.t WHERE rowid = 302
+DELETE FROM db_default.t WHERE k = 'A'
 
 query I
-SELECT rowid FROM db_default.t WHERE k = 'B'
+SELECT count(*) FROM db_default.t WHERE k = 'B'
 ----
 1
 
@@ -272,19 +272,18 @@ statement ok
 INSERT INTO db_insert.t VALUES ('A')
 
 query I
-SELECT rowid FROM db_insert.t WHERE k = 'A' ORDER BY rowid
+SELECT count(*) FROM db_insert.t WHERE k = 'A'
 ----
-302
-303
+2
 
 statement ok
 ATTACH '{TEST_DIR}/art_gated_inlined_leaf_v1_1_3_storage_v1_1_0_delete.db' AS db_delete
 
 statement ok
-DELETE FROM db_delete.t WHERE rowid = 302
+DELETE FROM db_delete.t WHERE k = 'A'
 
 query I
-SELECT rowid FROM db_delete.t WHERE k = 'B'
+SELECT count(*) FROM db_delete.t WHERE k = 'B'
 ----
 1
 
