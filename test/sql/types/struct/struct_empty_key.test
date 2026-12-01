@@ -91,4 +91,4 @@ SELECT m(42), typeof(m(42));
 query I
 SELECT json_deserialize_sql(json_serialize_sql('SELECT {'''': 42} AS s, struct_pack(x := 1) AS p'));
 ----
-SELECT {'': 42} AS s, struct_pack(x := 1) AS p
+SELECT struct_pack("" := 42) AS s, struct_pack(x := 1) AS p

@@ -86,11 +86,6 @@ public:
 		return Identifier(value);
 	}
 
-	//! Whether the identifier is set - an unset identifier is absent, which is different from the empty identifier
-	bool IsSet() const {
-		return is_set;
-	}
-
 	bool empty() const { // NOLINT: match std::string interface
 		return value.empty();
 	}
