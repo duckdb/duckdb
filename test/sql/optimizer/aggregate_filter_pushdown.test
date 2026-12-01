@@ -162,6 +162,32 @@ SELECT list(DISTINCT x ORDER BY x::INTEGER) FILTER (WHERE p) FROM aggregate_filt
 ----
 Conversion Error
 
+# Deferred filters on lowered ungrouped aggregates must survive a later filter pushdown pass.
+statement error
+SELECT a.n, b.m1, b.m2
+FROM (SELECT count(DISTINCT x::INTEGER) FILTER (WHERE p) AS n FROM aggregate_filter_errors) a
+CROSS JOIN (
+	SELECT count(DISTINCT g) FILTER (WHERE p) AS m1, count(DISTINCT g) FILTER (WHERE q) AS m2
+	FROM aggregate_filters
+) b;
+----
+Conversion Error
+
+statement error
+SELECT mode(x::INTEGER) FILTER (WHERE p) FROM aggregate_filter_errors;
+----
+Conversion Error
+
+statement error
+SELECT mode(x ORDER BY x::INTEGER) FILTER (WHERE p) FROM aggregate_filter_errors;
+----
+Conversion Error
+
+statement error
+SELECT mode(NULLIF(x, 'bad') ORDER BY x::INTEGER) FROM aggregate_filter_errors;
+----
+Conversion Error
+
 statement ok
 CREATE SEQUENCE aggregate_filter_argument;
 

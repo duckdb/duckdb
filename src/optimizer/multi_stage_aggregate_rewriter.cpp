@@ -122,11 +122,10 @@ static bool OrderExpressionsEqual(const vector<unique_ptr<Expression>> &lhs,
 	return true;
 }
 
-static unique_ptr<BoundAggregateExpression> CreateFinalAggregate(const BoundAggregateExpression &source,
-                                                                 const DistinctAggregateSet &set,
-                                                                 TableIndex input_table, idx_t order_column_offset,
-                                                                 const vector<ColumnBinding> &value_columns,
-                                                                 optional_idx filter_column_offset = optional_idx()) {
+static unique_ptr<BoundAggregateExpression>
+CreateFinalAggregate(const LogicalAggregate &aggr, const BoundAggregateExpression &source,
+                     const DistinctAggregateSet &set, TableIndex input_table, idx_t order_column_offset,
+                     const vector<ColumnBinding> &value_columns, optional_idx filter_column_offset = optional_idx()) {
 	auto result = unique_ptr_cast<Expression, BoundAggregateExpression>(source.Copy());
 	result->GetAggregateTypeMutable() = AggregateType::NON_DISTINCT;
 	result->GetChildrenMutable().clear();
@@ -157,8 +156,9 @@ static unique_ptr<BoundAggregateExpression> CreateFinalAggregate(const BoundAggr
 		result->GetOrderBysMutable().reset();
 	}
 	if (filter_column_offset.IsValid()) {
-		result->GetFilterMutable() = make_uniq<BoundColumnRefExpression>(
+		unique_ptr<Expression> filter = make_uniq<BoundColumnRefExpression>(
 		    LogicalType::BOOLEAN, ColumnBinding(input_table, ProjectionIndex(filter_column_offset.GetIndex())));
+		result->GetFilterMutable() = AggregateFilterExtractor::GuardDeferredFilter(aggr, source, std::move(filter));
 	} else {
 		result->GetFilterMutable().reset();
 	}
@@ -253,7 +253,7 @@ static BranchResult CreateDistinctBranch(Optimizer &optimizer, LogicalAggregate 
 	const auto order_column_offset = group_count + source_aggregate.GetChildren().size();
 	for (auto aggregate_idx : set.aggregate_indices) {
 		auto &aggregate = aggr.expressions[aggregate_idx]->Cast<BoundAggregateExpression>();
-		final_aggregates.push_back(CreateFinalAggregate(aggregate, set, distinct_group_index, order_column_offset,
+		final_aggregates.push_back(CreateFinalAggregate(aggr, aggregate, set, distinct_group_index, order_column_offset,
 		                                                value_columns, filter_column_offset));
 	}
 

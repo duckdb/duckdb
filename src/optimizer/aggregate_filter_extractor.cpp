@@ -107,4 +107,21 @@ unique_ptr<Expression> AggregateFilterExtractor::Extract(const vector<idx_t> &ag
 	return BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(rewritten.expressions));
 }
 
+unique_ptr<Expression> AggregateFilterExtractor::GuardDeferredFilter(const LogicalAggregate &aggr,
+                                                                     const BoundAggregateExpression &source,
+                                                                     unique_ptr<Expression> filter) {
+	if (!filter || !aggr.groups.empty()) {
+		return filter;
+	}
+	bool needs_barrier = source.GetFilter() && ExpressionBarrier::Contains(*source.GetFilter());
+	if (!needs_barrier) {
+		ExpressionIterator::EnumerateChildren(source,
+		                                      [&](const Expression &child) { needs_barrier |= child.CanThrow(); });
+	}
+	if (!needs_barrier) {
+		return filter;
+	}
+	return ExpressionBarrier::Wrap(std::move(filter));
+}
+
 } // namespace duckdb
