@@ -1264,7 +1264,6 @@ PEGRuleId PEGRuleIdFromString(const string &rule_name) {
 		return result;
 	}());
 	const auto &lookup = *lookup_storage;
-	;
 	auto entry = lookup.find(rule_name);
 	return entry == lookup.end() ? PEGRuleId::INVALID : entry->second;
 }
