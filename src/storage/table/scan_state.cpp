@@ -82,31 +82,35 @@ idx_t TableScanState::RowsScanned() const {
 	return table_state.rows_scanned + local_state.rows_scanned;
 }
 
-ScanFilter::ScanFilter(ClientContext &context, ProjectionIndex index, const vector<StorageIndex> &column_ids,
-                       TableFilter &filter)
-    : scan_column_index(index), table_column_index(column_ids[index]), filter(filter), always_true(false) {
-	filter_state = TableFilterState::Initialize(context, filter);
+ScanFilter::ScanFilter(ProjectionIndex index, const vector<StorageIndex> &column_ids, TableFilter &filter_p)
+    : scan_column_index(index), table_column_index(column_ids[index]), filter(filter_p), always_true(false) {
+}
+
+void ScanFilterInfo::InitializeZonemap(TableFilterSet &filters, const vector<StorageIndex> &column_ids_p) {
+	D_ASSERT(filters.HasFilters() || filters.HasMultiColumnFilters());
+	table_filters = &filters;
+	column_ids = &column_ids_p;
+	filter_list.reserve(filters.FilterCount());
+	for (auto &entry : filters) {
+		filter_list.emplace_back(entry.GetIndex(), column_ids_p, entry.Filter());
+	}
+	column_has_filter.reserve(column_ids_p.size());
+	for (auto col_idx : ProjectionIndex::GetIndexes(column_ids_p.size())) {
+		column_has_filter.push_back(table_filters->HasFilter(col_idx));
+	}
+	base_column_has_filter = column_has_filter;
 }
 
 void ScanFilterInfo::Initialize(ClientContext &context, TableFilterSet &filters,
-                                const vector<StorageIndex> &column_ids) {
-	D_ASSERT(filters.HasFilters() || filters.HasMultiColumnFilters());
-	table_filters = &filters;
-	this->column_ids = &column_ids;
+                                const vector<StorageIndex> &column_ids_p) {
+	InitializeZonemap(filters, column_ids_p);
 	if (filters.HasFilters()) {
 		adaptive_filter = make_uniq<AdaptiveFilter>(filters);
 		adaptive_filter->SetLogger(context.GetContext().GetLoggerPtr());
 	}
-	filter_list.reserve(filters.FilterCount());
-	for (auto &entry : filters) {
-		filter_list.emplace_back(context, entry.GetIndex(), column_ids, entry.Filter());
+	for (auto &filter : filter_list) {
+		filter.filter_state = TableFilterState::Initialize(context, filter.filter);
 	}
-	column_has_filter.reserve(column_ids.size());
-	for (auto col_idx : ProjectionIndex::GetIndexes(column_ids.size())) {
-		bool has_filter = table_filters->HasFilter(col_idx);
-		column_has_filter.push_back(has_filter);
-	}
-	base_column_has_filter = column_has_filter;
 }
 
 bool ScanFilterInfo::ColumnHasFilters(idx_t column_idx) {

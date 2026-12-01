@@ -176,8 +176,7 @@ struct ColumnFetchState {
 };
 
 struct ScanFilter {
-	ScanFilter(ClientContext &context, ProjectionIndex index, const vector<StorageIndex> &column_ids,
-	           TableFilter &filter);
+	ScanFilter(ProjectionIndex index, const vector<StorageIndex> &column_ids, TableFilter &filter);
 
 	ProjectionIndex scan_column_index;
 	StorageIndex table_column_index;
@@ -195,6 +194,8 @@ public:
 	~ScanFilterInfo();
 
 	void Initialize(ClientContext &context, TableFilterSet &filters, const vector<StorageIndex> &column_ids);
+	//! Filter list only. Zonemap checks do not execute filters.
+	void InitializeZonemap(TableFilterSet &filters, const vector<StorageIndex> &column_ids);
 
 	const vector<ScanFilter> &GetFilterList() const {
 		return filter_list;

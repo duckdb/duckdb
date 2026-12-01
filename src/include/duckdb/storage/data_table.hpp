@@ -318,6 +318,9 @@ public:
 
 	//! Returns a list of the partition stats
 	vector<PartitionStatistics> GetPartitionStats(ClientContext &context);
+	//! Zonemap row count. Invalid when the table is too large, or the sum reaches cardinality_limit.
+	optional_idx GetZonemapCardinality(ClientContext &context, TableFilterSet &filters,
+	                                   const vector<StorageIndex> &column_ids, optional_idx cardinality_limit);
 
 private:
 	optional_idx NextParallelScanInternal(ClientContext &context, ParallelTableScanState &state,

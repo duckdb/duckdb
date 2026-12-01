@@ -1409,11 +1409,8 @@ PersistentColumnData ColumnData::Serialize() {
 	return result;
 }
 
-shared_ptr<ColumnData> ColumnData::Deserialize(BlockManager &block_manager, DataTableInfo &info, idx_t column_index,
-                                               ReadStream &source, const LogicalType &type) {
-	auto entry = ColumnData::CreateColumn(block_manager, info, column_index, type);
-
-	// deserialize the persistent column data
+PersistentColumnData ColumnData::ReadPersistentColumn(BlockManager &block_manager, DataTableInfo &info,
+                                                      ReadStream &source, const LogicalType &type) {
 	BinaryDeserializer deserializer(source);
 	deserializer.Begin();
 	deserializer.Set<DatabaseInstance &>(info.GetDB().GetDatabase());
@@ -1431,8 +1428,45 @@ shared_ptr<ColumnData> ColumnData::Deserialize(BlockManager &block_manager, Data
 	deserializer.Unset<const CompressionInfo>();
 	deserializer.Unset<DatabaseInstance>();
 	deserializer.End();
+	return persistent_column_data;
+}
 
-	// initialize the column
+unique_ptr<BaseStatistics> ColumnData::StatisticsFromPersistent(const PersistentColumnData &column_data,
+                                                                const LogicalType &type) {
+	if (type.id() == LogicalTypeId::VARIANT || type.id() == LogicalTypeId::GEOMETRY ||
+	    type.id() == LogicalTypeId::GEOGRAPHY || type.InternalType() == PhysicalType::STRUCT ||
+	    type.InternalType() == PhysicalType::LIST || type.InternalType() == PhysicalType::ARRAY ||
+	    column_data.child_columns.size() > 1) {
+		return nullptr;
+	}
+	auto stats = BaseStatistics::CreateEmpty(type);
+	bool legacy_segments = false;
+	for (auto &pointer : column_data.pointers) {
+		stats.Merge(pointer.statistics);
+		legacy_segments = legacy_segments || !pointer.byte_size;
+	}
+	if (column_data.child_columns.empty()) {
+		return stats.ToUnique();
+	}
+	if (column_data.child_columns[0].logical_type.id() != LogicalTypeId::VALIDITY) {
+		return nullptr;
+	}
+	// The single child of a flat column is its validity mask.
+	bool validity_has_null = false;
+	for (auto &pointer : column_data.child_columns[0].pointers) {
+		stats.Merge(pointer.statistics);
+		validity_has_null = validity_has_null || pointer.statistics.CanHaveNull();
+	}
+	if (legacy_segments && validity_has_null) {
+		stats.SetHasNull();
+	}
+	return stats.ToUnique();
+}
+
+shared_ptr<ColumnData> ColumnData::Deserialize(BlockManager &block_manager, DataTableInfo &info, idx_t column_index,
+                                               ReadStream &source, const LogicalType &type) {
+	auto entry = ColumnData::CreateColumn(block_manager, info, column_index, type);
+	auto persistent_column_data = ReadPersistentColumn(block_manager, info, source, type);
 	entry->InitializeColumn(persistent_column_data, entry->stats->statistics);
 	return entry;
 }

@@ -1,5 +1,6 @@
 #include "duckdb/planner/operator/logical_get.hpp"
 
+#include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -310,6 +311,48 @@ idx_t LogicalGet::EstimateCardinality(ClientContext &context) {
 
 idx_t LogicalGet::EstimateSourceCardinality(ClientContext &context) {
 	return EstimateSourceStatistics(context).estimated_cardinality;
+}
+
+static unique_ptr<TableFilterSet> ZonemapFilters(const LogicalGet &get, vector<StorageIndex> &column_ids) {
+	auto table = get.GetTable();
+	if (!table || !table->IsDuckTable() || !get.table_filters.HasFilters()) {
+		return nullptr;
+	}
+	column_ids.assign(get.GetColumnIds().size(), StorageIndex());
+	auto filters = make_uniq<TableFilterSet>();
+	for (auto &entry : get.table_filters) {
+		if (ExpressionFilter::IsOptionalFilter(entry.Filter())) {
+			continue;
+		}
+		auto &filter = ExpressionFilter::GetExpressionFilter(entry.Filter(), "LogicalGet::EstimateZonemapCardinality");
+		if (filter.expr->HasParameter()) {
+			continue;
+		}
+		const auto column_idx = entry.GetIndex().GetIndex();
+		if (column_idx >= get.GetColumnIds().size()) {
+			continue;
+		}
+		StorageIndex storage_index;
+		if (!get.TryGetStorageIndex(get.GetColumnIds()[column_idx], storage_index)) {
+			continue;
+		}
+		column_ids[column_idx] = std::move(storage_index);
+		filters->PushFilter(entry.GetIndex(), filter.Copy());
+	}
+	if (!filters->HasFilters()) {
+		return nullptr;
+	}
+	return filters;
+}
+
+optional_idx LogicalGet::EstimateZonemapCardinality(ClientContext &context, idx_t cardinality_limit) {
+	vector<StorageIndex> column_ids;
+	auto zonemap_filters = ZonemapFilters(*this, column_ids);
+	if (!zonemap_filters) {
+		return optional_idx();
+	}
+	auto &storage = GetTable()->Cast<DuckTableEntry>().GetStorage();
+	return storage.GetZonemapCardinality(context, *zonemap_filters, column_ids, cardinality_limit);
 }
 
 NodeStatistics LogicalGet::EstimateSourceStatistics(ClientContext &context) {

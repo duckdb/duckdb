@@ -405,102 +405,16 @@ static void ApplyDirectFilterDomain(RelationColumnStats &column, const Expressio
 	                expression, binding, bound.IsValid() ? bound.GetIndex() : NumericLimits<idx_t>::Maximum()));
 }
 
-//===--------------------------------------------------------------------===//
-// Zonemap bound
-//===--------------------------------------------------------------------===//
-struct ZonemapFilter {
-	ZonemapFilter(const Expression &expr, const LogicalType &column_type, StorageIndex storage_index_p)
-	    : expr(expr), column_type(column_type), storage_index(std::move(storage_index_p)) {
+static idx_t ZonemapBoundLimit(const CardinalityValue &estimate) {
+	auto truncated = estimate.GetIndex();
+	if (truncated == NumericLimits<idx_t>::Maximum()) {
+		return truncated;
 	}
-
-	const Expression &expr;
-	const LogicalType &column_type;
-	StorageIndex storage_index;
-};
-
-//! An upper bound on the rows that a scan of a DuckDB table returns: the rows of the row groups whose zonemaps
-//! can satisfy every table filter of the scan. A row group that cannot be skipped counts whole.
-//! Returns an invalid index if the bound is not below the estimate that the scan already has.
-static optional_idx ZonemapFilterBound(LogicalGet &get, ClientContext &context,
-                                       const vector<BaseStatistics> &scan_statistics, CardinalityValue estimate) {
-	//! The work per plan is limited to the row groups of a table of this many row groups (2 billion rows at the
-	//! default row group size). A larger table keeps its estimate: checking only some of its row groups would not
-	//! give a bound, as the row groups that are not checked can hold all of the matching rows
-	static constexpr idx_t ZONEMAP_MAX_ROW_GROUPS = 16384;
-
-	auto table = get.GetTable();
-	if (!table || !table->IsDuckTable() || !get.function.get_partition_stats) {
-		return optional_idx();
+	// A fractional estimate is still above its truncated integer, so that integer can tighten it.
+	if (CardinalityValue(truncated) < estimate) {
+		return truncated + 1;
 	}
-	vector<ZonemapFilter> filters;
-	for (auto &entry : get.table_filters) {
-		if (ExpressionFilter::IsOptionalFilter(entry.Filter())) {
-			// optional filters do not restrict the result of the scan
-			continue;
-		}
-		auto &filter = ExpressionFilter::GetExpressionFilter(entry.Filter(), "ZonemapFilterBound");
-		if (filter.expr->HasParameter()) {
-			continue;
-		}
-		const auto column_idx = entry.GetIndex().GetIndex();
-		if (column_idx >= get.GetColumnIds().size() || column_idx >= scan_statistics.size()) {
-			continue;
-		}
-		StorageIndex storage_index;
-		if (!get.TryGetStorageIndex(get.GetColumnIds()[column_idx], storage_index)) {
-			continue;
-		}
-		filters.emplace_back(*filter.expr, scan_statistics[column_idx].GetType(), std::move(storage_index));
-	}
-	if (filters.empty()) {
-		return optional_idx();
-	}
-	// the limit is checked before any row group is loaded or collected, and covers the row groups of the table
-	// and the ones that the transaction has added
-	auto &storage = table->Cast<DuckTableEntry>().GetStorage();
-	if (storage.GetRowGroupCountWithoutLoading(context) > ZONEMAP_MAX_ROW_GROUPS) {
-		return optional_idx();
-	}
-
-	GetPartitionStatsInput input(get.function, get.bind_data.get());
-	auto partitions = get.function.get_partition_stats(context, input);
-	if (partitions.empty() || partitions.size() > ZONEMAP_MAX_ROW_GROUPS) {
-		return optional_idx();
-	}
-	// the rows of the row groups that no filter skips
-	idx_t matching_rows = 0;
-	for (auto &partition : partitions) {
-		bool skipped = false;
-		for (auto &filter : filters) {
-			if (!partition.partition_row_group) {
-				break;
-			}
-			auto stats = partition.partition_row_group->GetColumnStatistics(filter.storage_index);
-			if (!stats || !stats->GetType().EqualsIncludingCollation(filter.column_type)) {
-				// without statistics the row group cannot be skipped for this filter
-				continue;
-			}
-			// the check that the scan uses to skip the row group
-			auto pruning = ExpressionFilter::CheckExpressionStatistics(context, filter.expr, *stats);
-			if (pruning == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
-			    pruning == FilterPropagateResult::FILTER_FALSE_OR_NULL) {
-				skipped = true;
-				break;
-			}
-		}
-		if (skipped) {
-			continue;
-		}
-		if (!TryAddOperator::Operation(matching_rows, partition.count, matching_rows)) {
-			return {};
-		}
-		if (matching_rows >= estimate) {
-			// the bound only grows from here on: it cannot improve on the estimate, so the remaining row groups
-			// need not be read
-			return optional_idx();
-		}
-	}
-	return optional_idx(matching_rows);
+	return truncated;
 }
 
 unique_ptr<BaseStatistics> RelationStatisticsHelper::GetColumnStatistics(LogicalGet &get, ClientContext &context,
@@ -582,10 +496,15 @@ RelationStats RelationStatisticsHelper::ExtractGetStats(LogicalGet &get, ClientC
 			current_estimate = MinValue(current_estimate, FilterFraction(base_table_cardinality, DEFAULT_SELECTIVITY));
 		}
 		// an estimate of at most one row cannot be improved
-		if (current_estimate > 1) {
-			auto zonemap_bound = ZonemapFilterBound(get, context, scan_statistics, current_estimate);
+		auto table = get.GetTable();
+		if (current_estimate > 1 && table && table->IsDuckTable()) {
+			auto zonemap_bound = get.EstimateZonemapCardinality(context, ZonemapBoundLimit(current_estimate));
 			if (zonemap_bound.IsValid()) {
-				estimate.Combine({zonemap_bound.GetIndex(), true, zonemap_bound.GetIndex() == 0});
+				result.max_cardinality = zonemap_bound;
+				auto bound = zonemap_bound.GetIndex();
+				if (CardinalityValue(bound) < current_estimate) {
+					estimate.Combine({bound, true, bound == 0});
+				}
 			}
 		}
 	}

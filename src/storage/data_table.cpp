@@ -8,12 +8,14 @@
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/operator/add.hpp"
 #include "duckdb/common/exception/transaction_exception.hpp"
 #include "duckdb/common/helper.hpp"
 #include "duckdb/common/types/conflict_manager.hpp"
 #include "duckdb/common/types/constraint_conflict_info.hpp"
 #include "duckdb/common/vector_size.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
+#include "duckdb/execution/adaptive_filter.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/execution/index/unbound_index.hpp"
 #include "duckdb/main/attached_database.hpp"
@@ -23,6 +25,7 @@
 #include "duckdb/parser/constraints/list.hpp"
 #include "duckdb/planner/constraints/list.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/table_filter_set.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression_binder/check_binder.hpp"
 #include "duckdb/planner/expression_binder/constant_binder.hpp"
@@ -35,6 +38,8 @@
 #include "duckdb/storage/table/index_entry.hpp"
 #include "duckdb/storage/table/persistent_table_data.hpp"
 #include "duckdb/storage/table/row_group.hpp"
+#include "duckdb/storage/table/row_group_collection.hpp"
+#include "duckdb/storage/table/row_group_segment_tree.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
 #include "duckdb/storage/table/update_state.hpp"
 #include "duckdb/storage/table_storage_info.hpp"
@@ -305,6 +310,53 @@ vector<PartitionStatistics> DataTable::GetPartitionStats(ClientContext &context)
 	auto local_partitions = local_storage.GetPartitionStats(*this, transaction);
 	result.insert(result.end(), local_partitions.begin(), local_partitions.end());
 	return result;
+}
+
+static bool AddRowGroupCount(SegmentNode<RowGroup> &entry, ClientContext &context, ScanFilterInfo &filters,
+                             idx_t &matching_rows) {
+	auto &row_group = entry.GetNode();
+	if (!row_group.CheckZonemap(&context, filters, entry.GetRowStart())) {
+		return true;
+	}
+	// TODO: exclude rows this transaction deleted. That count walks version info, so the bound keeps row_group.count.
+	return TryAddOperator::Operation(matching_rows, row_group.count.load(), matching_rows);
+}
+
+optional_idx DataTable::GetZonemapCardinality(ClientContext &context, TableFilterSet &filters,
+                                              const vector<StorageIndex> &column_ids, optional_idx cardinality_limit) {
+	// Checking only some row groups of a larger table cannot bound the scan: an unchecked row group can hold every
+	// matching row. 16384 row groups is 2 billion rows at the default row group size.
+	static constexpr idx_t ZONEMAP_MAX_ROW_GROUPS = 16384;
+	if ((!filters.HasFilters() && !filters.HasMultiColumnFilters()) ||
+	    GetRowGroupCountWithoutLoading(context) > ZONEMAP_MAX_ROW_GROUPS) {
+		return optional_idx();
+	}
+
+	ScanFilterInfo filter_info;
+	filter_info.InitializeZonemap(filters, column_ids);
+	idx_t matching_rows = 0;
+	auto sum_reached_limit = [&]() {
+		// The partial sum is not an upper bound, so the caller keeps its current estimate.
+		return cardinality_limit.IsValid() && matching_rows >= cardinality_limit.GetIndex();
+	};
+	auto segments = row_groups->GetRowGroups();
+	for (auto &entry : segments->SegmentNodes()) {
+		if (!AddRowGroupCount(entry, context, filter_info, matching_rows) || sum_reached_limit()) {
+			return optional_idx();
+		}
+	}
+	auto &local_storage = LocalStorage::Get(context, db);
+	auto local = local_storage.GetStorage(*this);
+	if (local) {
+		auto flush_key = local->LockShared();
+		auto local_segments = local->GetCollection().GetRowGroups();
+		for (auto &entry : local_segments->SegmentNodes()) {
+			if (!AddRowGroupCount(entry, context, filter_info, matching_rows) || sum_reached_limit()) {
+				return optional_idx();
+			}
+		}
+	}
+	return matching_rows;
 }
 
 idx_t DataTable::MaxThreads(ClientContext &context) const {
