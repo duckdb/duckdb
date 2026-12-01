@@ -28,7 +28,8 @@ static bool CanAffordCTEJoinSource(ClientContext &context, LogicalOperator &op, 
 		return false;
 	}
 	// Bound the copied scan before filters; its output cardinality only bounds the hash build.
-	auto stats = get.function.cardinality(context, get.bind_data.get());
+	TableFunctionCardinalityInput cardinality_input(context, get.bind_data.get());
+	auto stats = get.function.cardinality(cardinality_input);
 	return stats && stats->has_estimated_cardinality && stats->estimated_cardinality <= target_cardinality;
 }
 

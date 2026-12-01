@@ -842,7 +842,7 @@ vector<PartitionStatistics> LocalStorage::GetPartitionStats(DataTable &table, Tr
 		return vector<PartitionStatistics>();
 	}
 	auto flush_key = storage->LockShared();
-	return storage->GetCollection().GetPartitionStats(transaction, false);
+	return storage->GetCollection().GetPartitionStats(transaction);
 }
 
 void LocalStorage::DropTable(DataTable &table) {

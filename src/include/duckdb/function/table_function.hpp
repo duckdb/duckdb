@@ -22,6 +22,7 @@
 #include "duckdb/common/enums/order_preservation_type.hpp"
 #include "duckdb/common/enums/pipeline_execution_order.hpp"
 #include "duckdb/common/enums/statement_type.hpp"
+#include "duckdb/storage/storage_index.hpp"
 
 namespace duckdb {
 enum class TablePartitionInfo : uint8_t;
@@ -38,6 +39,7 @@ enum class TableFunctionParallelism : uint8_t {
 
 class BaseStatistics;
 class LogicalDependencyList;
+class TableFilterSet;
 class LogicalGet;
 class TableFunction;
 class BoundTableFunction;
@@ -268,10 +270,6 @@ struct GetPartitionStatsInput {
 
 	const BoundTableFunction &table_function;
 	optional_ptr<const FunctionData> bind_data;
-	//! Whether an upper bound on the row count of each partition suffices. The count is then COUNT_APPROXIMATE and
-	//! MinMaxIsExact() is false; PartitionRowGroup::GetVisibleRowCount() gives the exact count on demand, so the
-	//! result must not outlive the current transaction
-	bool approximate_count = false;
 };
 
 struct TableFunctionGetBindInfoInput {
@@ -389,8 +387,20 @@ typedef bool (*table_function_supports_pushdown_extract_t)(const FunctionData &b
 typedef double (*table_function_progress_t)(ClientContext &context, const FunctionData *bind_data,
                                             const GlobalTableFunctionState *global_state);
 typedef void (*table_function_dependency_t)(LogicalDependencyList &dependencies, const FunctionData *bind_data);
-typedef unique_ptr<NodeStatistics> (*table_function_cardinality_t)(ClientContext &context,
-                                                                   const FunctionData *bind_data);
+struct TableFunctionCardinalityInput {
+	TableFunctionCardinalityInput(ClientContext &context_p, optional_ptr<const FunctionData> bind_data_p)
+	    : context(context_p), bind_data(bind_data_p) {
+	}
+
+	ClientContext &context;
+	optional_ptr<const FunctionData> bind_data;
+	//! Filters the scan applies. Null asks for the unfiltered source cardinality.
+	optional_ptr<TableFilterSet> filters;
+	//! Storage indexes parallel to the scan column ids. Set together with filters.
+	optional_ptr<const vector<StorageIndex>> column_ids;
+};
+
+typedef unique_ptr<NodeStatistics> (*table_function_cardinality_t)(TableFunctionCardinalityInput &input);
 typedef void (*table_function_get_metrics_t)(TableFunctionGetMetricsInput &input);
 typedef void (*table_function_pushdown_complex_filter_t)(ClientContext &context, LogicalGet &get,
                                                          optional_ptr<const FunctionData> bind_data,

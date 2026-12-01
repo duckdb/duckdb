@@ -250,6 +250,8 @@ public:
 	idx_t GetVisibleRowCount(TransactionData transaction);
 	//! Count visible rows in a scan assignment starting at a vector boundary
 	idx_t GetVisibleRowCount(TransactionData transaction, idx_t start_vector, idx_t scan_count);
+	//! Visible rows, or `count` when version info is not loaded. Does not load persisted deletes.
+	idx_t GetVisibleRowCountUpperBound(TransactionData transaction);
 	bool CanReuseMetadata(RowGroupWriter &writer) const;
 	RowGroupWriteData WriteToDisk(RowGroupWriter &writer);
 	RowGroupPointer Checkpoint(RowGroupWriteData write_data, RowGroupWriter &writer, TableStatistics &global_stats,
@@ -278,8 +280,7 @@ public:
 
 	void GetColumnSegmentInfo(Context &context, idx_t row_group_index, vector<ColumnSegmentInfo> &result,
 	                          const ColumnSegmentInfoScanOptions &options = ColumnSegmentInfoScanOptions {});
-	static PartitionStatistics GetPartitionStats(SegmentNode<RowGroup> &row_group, TransactionData transaction,
-	                                             bool approximate_count);
+	static PartitionStatistics GetPartitionStats(SegmentNode<RowGroup> &row_group, TransactionData transaction);
 	//! Whether the statistics of the given column describe exactly the rows visible to the transaction.
 	//! Deleted, updated, or invisible rows leave the statistics as a superset of the visible values, so a
 	//! statistics bound is then not necessarily attained by any row visible to the transaction.

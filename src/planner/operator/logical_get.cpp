@@ -312,12 +312,51 @@ idx_t LogicalGet::EstimateSourceCardinality(ClientContext &context) {
 	return EstimateSourceStatistics(context).estimated_cardinality;
 }
 
+static unique_ptr<TableFilterSet> ZonemapFilters(const LogicalGet &get, vector<StorageIndex> &column_ids) {
+	auto table = get.GetTable();
+	if (!table || !table->IsDuckTable() || !get.table_filters.HasFilters()) {
+		return nullptr;
+	}
+	column_ids.assign(get.GetColumnIds().size(), StorageIndex());
+	auto filters = make_uniq<TableFilterSet>();
+	for (auto &entry : get.table_filters) {
+		if (ExpressionFilter::IsOptionalFilter(entry.Filter())) {
+			continue;
+		}
+		auto &filter = ExpressionFilter::GetExpressionFilter(entry.Filter(), "LogicalGet::EstimateSourceStatistics");
+		if (filter.expr->HasParameter()) {
+			continue;
+		}
+		const auto column_idx = entry.GetIndex().GetIndex();
+		if (column_idx >= get.GetColumnIds().size()) {
+			continue;
+		}
+		StorageIndex storage_index;
+		if (!get.TryGetStorageIndex(get.GetColumnIds()[column_idx], storage_index)) {
+			continue;
+		}
+		column_ids[column_idx] = std::move(storage_index);
+		filters->PushFilter(entry.GetIndex(), filter.Copy());
+	}
+	if (!filters->HasFilters()) {
+		return nullptr;
+	}
+	return filters;
+}
+
 NodeStatistics LogicalGet::EstimateSourceStatistics(ClientContext &context) {
 	NodeStatistics result;
 	// planning a LogicalGet consumes its bind data - the callbacks that require it must not be called,
 	// while callbacks that accept a null bind data (e.g. the range functions) return no estimate anyway
 	if (function.cardinality && bind_data) {
-		auto node_stats = function.cardinality(context, bind_data.get());
+		vector<StorageIndex> column_ids;
+		auto zonemap_filters = ZonemapFilters(*this, column_ids);
+		TableFunctionCardinalityInput cardinality_input(context, bind_data.get());
+		if (zonemap_filters) {
+			cardinality_input.filters = zonemap_filters.get();
+			cardinality_input.column_ids = &column_ids;
+		}
+		auto node_stats = function.cardinality(cardinality_input);
 		if (node_stats) {
 			result = *node_stats;
 		}

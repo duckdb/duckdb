@@ -198,7 +198,7 @@ public:
 	//! Drops every row group and immediately marks the blocks as modified.
 	void CommitDropTable();
 
-	vector<PartitionStatistics> GetPartitionStats(TransactionData transaction, bool approximate_count) const;
+	vector<PartitionStatistics> GetPartitionStats(TransactionData transaction) const;
 	vector<ColumnSegmentInfo>
 	GetColumnSegmentInfo(Context &context,
 	                     const ColumnSegmentInfoScanOptions &options = ColumnSegmentInfoScanOptions {}) const;

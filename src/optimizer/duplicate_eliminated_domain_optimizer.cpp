@@ -366,7 +366,8 @@ private:
 			if (!get.children.empty() || !get.function.cardinality || !get.bind_data) {
 				return {};
 			}
-			auto stats = get.function.cardinality(context, get.bind_data.get());
+			TableFunctionCardinalityInput cardinality_input(context, get.bind_data.get());
+			auto stats = get.function.cardinality(cardinality_input);
 			return stats && stats->has_max_cardinality ? optional_idx(stats->max_cardinality) : optional_idx();
 		}
 		case LogicalOperatorType::LOGICAL_PROJECTION:

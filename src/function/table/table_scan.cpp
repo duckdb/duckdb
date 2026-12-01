@@ -1264,7 +1264,7 @@ vector<PartitionStatistics> TableScanGetPartitionStats(ClientContext &context, G
 	auto &bind_data = input.bind_data->Cast<TableScanBindData>();
 	auto &duck_table = bind_data.table.Cast<DuckTableEntry>();
 	auto &storage = duck_table.GetStorage();
-	return storage.GetPartitionStats(context, input.approximate_count);
+	return storage.GetPartitionStats(context);
 }
 
 optional_ptr<TableCatalogEntry> TableScanGetTableEntry(optional_ptr<const FunctionData> bind_data_p) {
@@ -1277,13 +1277,19 @@ void TableScanDependency(LogicalDependencyList &entries, const FunctionData *bin
 	entries.AddDependency(bind_data.table);
 }
 
-unique_ptr<NodeStatistics> TableScanCardinality(ClientContext &context, const FunctionData *bind_data_p) {
-	auto &bind_data = bind_data_p->Cast<TableScanBindData>();
+unique_ptr<NodeStatistics> TableScanCardinality(TableFunctionCardinalityInput &input) {
+	auto &bind_data = input.bind_data->Cast<TableScanBindData>();
 	auto &duck_table = bind_data.table.Cast<DuckTableEntry>();
-	auto &local_storage = LocalStorage::Get(context, duck_table.catalog);
+	auto &local_storage = LocalStorage::Get(input.context, duck_table.catalog);
 	auto &storage = duck_table.GetStorage();
 	idx_t table_rows = storage.GetTotalRows();
 	idx_t estimated_cardinality = table_rows + local_storage.AddedRows(duck_table.GetStorage());
+	if (input.filters && input.column_ids) {
+		auto zonemap_cardinality = storage.GetZonemapCardinality(input.context, *input.filters, *input.column_ids);
+		if (zonemap_cardinality.IsValid()) {
+			return make_uniq<NodeStatistics>(estimated_cardinality, zonemap_cardinality.GetIndex());
+		}
+	}
 	return make_uniq<NodeStatistics>(estimated_cardinality, estimated_cardinality);
 }
 

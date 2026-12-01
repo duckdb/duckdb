@@ -317,7 +317,10 @@ public:
 	shared_ptr<IndexEntry> AddBuildingIndex(DuckTransaction &transaction, const BoundIndex &index_template);
 
 	//! Returns a list of the partition stats
-	vector<PartitionStatistics> GetPartitionStats(ClientContext &context, bool approximate_count);
+	vector<PartitionStatistics> GetPartitionStats(ClientContext &context);
+	//! Rows of the row groups whose zonemaps can satisfy the filters. Invalid when the table is too large to bound.
+	optional_idx GetZonemapCardinality(ClientContext &context, TableFilterSet &filters,
+	                                   const vector<StorageIndex> &column_ids);
 
 private:
 	optional_idx NextParallelScanInternal(ClientContext &context, ParallelTableScanState &state,

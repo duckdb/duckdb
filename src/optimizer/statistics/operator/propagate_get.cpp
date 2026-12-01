@@ -179,7 +179,8 @@ unique_ptr<BaseStatistics> StatisticsPropagator::GetColumnStatistics(ClientConte
 unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalGet &get,
                                                                      unique_ptr<LogicalOperator> &node_ptr) {
 	if (get.function.cardinality) {
-		node_stats = get.function.cardinality(context, get.bind_data.get());
+		TableFunctionCardinalityInput cardinality_input(context, get.bind_data.get());
+		node_stats = get.function.cardinality(cardinality_input);
 	} else {
 		node_stats.reset();
 	}

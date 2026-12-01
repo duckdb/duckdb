@@ -487,7 +487,8 @@ static void ReadSingleCSVFileGetMetrics(TableFunctionGetMetricsInput &input) {
 	}
 }
 
-static unique_ptr<NodeStatistics> ReadSingleCSVFileCardinality(ClientContext &context, const FunctionData *bind_data) {
+static unique_ptr<NodeStatistics> ReadSingleCSVFileCardinality(TableFunctionCardinalityInput &input) {
+	auto bind_data = input.bind_data.get();
 	auto &csv_data = bind_data->Cast<ReadSingleCSVFileData>();
 	// determined through the scientific method as the average amount of rows in a CSV file
 	idx_t per_file_cardinality = 42;
