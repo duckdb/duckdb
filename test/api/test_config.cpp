@@ -364,7 +364,7 @@ TEST_CASE("Repeated settings still invoke setting callbacks", "[api][settings]")
 
 class FileCleaner {
 public:
-	FileCleaner(LocalFileSystem *fs, string file) : fs(*fs), file(std::move(file)) {
+	FileCleaner(FileSystem *fs, string file) : fs(*fs), file(std::move(file)) {
 	}
 
 	~FileCleaner() {
@@ -374,7 +374,7 @@ public:
 	}
 
 private:
-	LocalFileSystem &fs;
+	FileSystem &fs;
 	string file;
 };
 
@@ -502,14 +502,31 @@ TEST_CASE("Test user_agent", "[api]") {
 
 TEST_CASE("HTTPHeaders preserves repeated field values", "[api]") {
 	HTTPHeaders headers;
-	headers.Insert("Cache-Control", "max-age=600");
+	headers.InsertIfAbsent("Cache-Control", "max-age=600");
 	headers.Append("cache-control", "no-store");
 
 	REQUIRE(headers.GetHeaderValue("CACHE-CONTROL") == "max-age=600");
-	const auto values = headers.GetHeaderValues("Cache-Control");
-	REQUIRE(values.size() == 2);
-	REQUIRE(values[0] == "max-age=600");
-	REQUIRE(values[1] == "no-store");
+	headers.InsertIfAbsent("CACHE-CONTROL", "ignored");
+	REQUIRE(headers.GetHeaderValues("Cache-Control") == vector<string> {"max-age=600", "no-store"});
+
+	headers.Set("CACHE-CONTROL", "private");
+	REQUIRE(headers.GetHeaderValue("cache-control") == "private");
+	REQUIRE(headers.GetHeaderValues("Cache-Control") == vector<string> {"private"});
+
+	headers.Set("X-Empty", "");
+	headers.Append("Cache-Control", "no-cache");
+	case_insensitive_map_t<vector<string>> fields;
+	for (const auto &field : headers) {
+		fields[field.first].push_back(field.second);
+	}
+	REQUIRE(fields.size() == 2);
+	REQUIRE(fields.at("cache-control") == vector<string> {"private", "no-cache"});
+	REQUIRE(fields.at("x-empty") == vector<string> {""});
+
+	headers.RemoveAll("cAcHe-CoNtRoL");
+	REQUIRE_FALSE(headers.HasHeader("Cache-Control"));
+	headers.RemoveAll("Cache-Control");
+	REQUIRE(headers.GetHeaderValue("X-Empty").empty());
 }
 
 TEST_CASE("Test secret_directory configuration", "[api]") {
@@ -532,7 +549,8 @@ TEST_CASE("Test secret_directory configuration", "[api]") {
 }
 
 TEST_CASE("Test secret creation with a custom secret_directory configuration", "[api]") {
-	LocalFileSystem fs;
+	DuckDB fs_db(nullptr);
+	auto &fs = FileSystem::GetLocal(*fs_db.instance);
 	string directory_path = TestDirectoryPath();
 	string my_secret_dir = fs.JoinPath(directory_path, "my_secret_dir");
 	string my_secret_file = fs.JoinPath(my_secret_dir, "my_secret.duckdb_secret");
@@ -558,7 +576,8 @@ TEST_CASE("Test secret creation with a custom secret_directory configuration", "
 }
 
 TEST_CASE("Test secret creation with a custom secret_directory configuration update", "[api]") {
-	LocalFileSystem fs;
+	DuckDB fs_db(nullptr);
+	auto &fs = FileSystem::GetLocal(*fs_db.instance);
 	string directory_path = TestDirectoryPath();
 	string my_secret_dir = fs.JoinPath(directory_path, "my_secret_dir");
 	string new_secret_dir = fs.JoinPath(directory_path, "new_secret_dir");
@@ -592,7 +611,8 @@ TEST_CASE("Test secret creation with a custom secret_directory configuration upd
 }
 
 TEST_CASE("Test secret_directory configuration update after secret creation", "[api]") {
-	LocalFileSystem fs;
+	DuckDB fs_db(nullptr);
+	auto &fs = FileSystem::GetLocal(*fs_db.instance);
 	string directory_path = TestDirectoryPath();
 	string my_secret_dir = fs.JoinPath(directory_path, "my_secret_dir");
 	string my_secret_file = fs.JoinPath(my_secret_dir, "my_secret.duckdb_secret");
