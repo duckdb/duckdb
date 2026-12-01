@@ -127,6 +127,12 @@ SELECT count(shadow.*), count(shadow.v) FROM a LEFT JOIN shadow ON a.id = shadow
 ----
 2	2
 
+query III
+SELECT count(shadow.*), count(shadow.rowid), count(*)
+FROM shadow FULL JOIN (SELECT 1) t ON false;
+----
+2	0	3
+
 # a relation that wraps an outer join is not NULL-extended itself
 query II
 SELECT COUNT(t.*), COUNT(t.id) FROM (SELECT b.* FROM a LEFT JOIN b ON a.id = b.id) t;
@@ -356,6 +362,59 @@ SELECT count(t.*) FROM (VALUES (1, 2), (NULL, NULL)) t(x, y);
 ----
 2
 
+# All-NULL VALUES rows count on both sides of a FULL JOIN.
+query III
+SELECT count(v.*), count(w.*), count(*)
+FROM (VALUES (NULL, NULL), (NULL, NULL)) v(x, y)
+FULL JOIN (VALUES (NULL)) w(z) ON false;
+----
+2	1	3
+
+# Both preserved rows match the same real all-NULL subquery row.
+query I
+SELECT count(b.*) FROM (VALUES (1), (2)) a(i)
+LEFT JOIN (SELECT NULL::INT x) b ON true;
+----
+2
+
+# A later outer join must preserve earlier padding for each binding.
+query IIII
+SELECT count(a.*), count(b.*), count(c.*), count(*)
+FROM ((VALUES (1), (2)) a(i) LEFT JOIN (SELECT NULL::INT x) b ON a.i = 1)
+FULL JOIN (VALUES (3)) c(j) ON false;
+----
+2	1	1	3
+
+# The window count tracks row presence while b.* exposes only the input columns.
+query IIII
+SELECT a.*, b.*, count(b.*) OVER (PARTITION BY a.i), count(b.*) OVER ()
+FROM (VALUES (1), (2)) a(i) LEFT JOIN (SELECT NULL::INT x) b ON a.i = 1
+ORDER BY a.i;
+----
+1	NULL	1	1
+2	NULL	0	1
+
+# The NULL group contains both a real all-NULL row and a padded row.
+query II
+SELECT b.x, count(b.*) OVER ()
+FROM (VALUES (1), (2)) a(i) LEFT JOIN (SELECT NULL::INT x) b ON a.i = 1
+GROUP BY b.x;
+----
+NULL	1
+
+query I
+SELECT count(b.*) OVER ()
+FROM (VALUES (1), (2)) a(i) LEFT JOIN (VALUES (NULL::INT, NULL::INT)) b(x, y) ON a.i = 1
+GROUP BY (b.x IS NOT NULL OR b.y IS NOT NULL);
+----
+1
+
+statement error
+SELECT count(*), count(b.*) OVER ()
+FROM (VALUES (1), (2)) a(i) LEFT JOIN (SELECT NULL::INT x) b ON a.i = 1;
+----
+must appear in the GROUP BY clause
+
 # window over rows in which all columns are NULL
 query II
 SELECT count(*) OVER (), count(t.*) OVER () FROM (VALUES (NULL::INT, NULL::INT)) AS t(x, y);
@@ -367,6 +426,14 @@ query II
 SELECT count(p.*), count(q.*) FROM range(3) p POSITIONAL JOIN range(1) q;
 ----
 3	1
+
+# In positional order the second right row is real and all-NULL, and the fourth is padded.
+query II
+SELECT count(b.*) FILTER (WHERE a.i IN (2, 4)), sum(a.i * b.x)
+FROM (VALUES (1), (2), (3), (4)) a(i)
+POSITIONAL JOIN (SELECT nullif(j, 2) AS x FROM range(1, 4) t(j) ORDER BY j DESC) b;
+----
+1	6
 
 # struct columns are expanded as well
 query I
