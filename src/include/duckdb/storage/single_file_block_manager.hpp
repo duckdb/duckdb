@@ -157,6 +157,10 @@ private:
 	//! Usage should be avoided
 	//! Except for phasing-out the storage version
 	void RewriteMainHeader(Context &context, StorageVersion version_number = MainHeader::DEPRECATED_VERSION_NUMBER);
+	//! Reads the main header at the start of the file, which is never encrypted.
+	MainHeader ReadMainHeader(Context &context);
+	//! Writes the main header at the start of the file, which is never encrypted.
+	void WriteMainHeader(Context &context, const MainHeader &main_header);
 	//! Loads the free list of the file.
 	void LoadFreeList(Context &context);
 
