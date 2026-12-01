@@ -50,8 +50,13 @@ static unique_ptr<LogicalOperator> CreateDummyRHS(Optimizer &optimizer, unique_p
 	auto &types = rhs_op->types;
 
 	for (idx_t i = 0; i < column_bindings.size(); i++) {
-		projections_groups[column_bindings[i].table_index].emplace_back(
-		    make_uniq<BoundConstantExpression>(Value(types[i])));
+		// place each NULL constant at its original column index so references above the join stay valid
+		auto &group = projections_groups[column_bindings[i].table_index];
+		auto column_index = column_bindings[i].column_index.GetIndex();
+		while (group.size() <= column_index) {
+			group.push_back(make_uniq<BoundConstantExpression>(Value()));
+		}
+		group[column_index] = make_uniq<BoundConstantExpression>(Value(types[i]));
 	}
 
 	auto create_proj_dummy_scan = [&](TableIndex table_index) {
