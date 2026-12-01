@@ -1,0 +1,232 @@
+# name: test/sql/topn/test_top_n_row_group_pruner_stale_bounds.test
+# description: Limit pruning must not trust min/max bounds that outlive deleted, updated, or invisible rows
+# group: [topn]
+
+load {TEST_DIR}/top_n_pruner_stale_bounds.db
+
+statement ok
+ATTACH '{TEST_DIR}/top_n_pruner_stale_bounds_del.db' AS del (STORAGE_VERSION 'latest', ROW_GROUP_SIZE 2048);
+
+# the first row group holds a single non-NULL minimum, the second row group holds the remaining values
+foreach dtype BIGINT DECIMAL(18,0) DECIMAL(40,0)
+
+statement ok
+CREATE OR REPLACE TABLE del.t AS
+SELECT (CASE WHEN i = 0 THEN 1 WHEN i >= 2048 THEN 2 ELSE NULL END)::{dtype} AS d
+FROM range(4096) r(i);
+
+statement ok
+CHECKPOINT del;
+
+query I
+SELECT d FROM del.t ORDER BY d LIMIT 1;
+----
+1
+
+statement ok
+DELETE FROM del.t WHERE d = 1;
+
+# the deleted minimum must not satisfy the limit and prune the row group holding the real minimum
+query I
+SELECT d FROM del.t ORDER BY d LIMIT 1;
+----
+2
+
+query I
+SELECT d FROM del.t ORDER BY d LIMIT 2;
+----
+2
+2
+
+query I
+SELECT d FROM del.t ORDER BY d DESC LIMIT 1;
+----
+2
+
+# the same through an update to NULL
+statement ok
+CREATE OR REPLACE TABLE del.t AS
+SELECT (CASE WHEN i = 0 THEN 1 WHEN i >= 2048 THEN 2 ELSE NULL END)::{dtype} AS d
+FROM range(4096) r(i);
+
+statement ok
+CHECKPOINT del;
+
+statement ok
+UPDATE del.t SET d = NULL WHERE d = 1;
+
+query I
+SELECT d FROM del.t ORDER BY d LIMIT 1;
+----
+2
+
+# and through an update to a different value
+statement ok
+CREATE OR REPLACE TABLE del.t AS
+SELECT (CASE WHEN i = 0 THEN 1 WHEN i >= 2048 THEN 2 ELSE NULL END)::{dtype} AS d
+FROM range(4096) r(i);
+
+statement ok
+CHECKPOINT del;
+
+statement ok
+UPDATE del.t SET d = 5 WHERE d = 1;
+
+query I
+SELECT d FROM del.t ORDER BY d LIMIT 1;
+----
+2
+
+query I
+SELECT d FROM del.t ORDER BY d LIMIT 2;
+----
+2
+2
+
+# descending: the deleted maximum sits alone in the first row group
+statement ok
+CREATE OR REPLACE TABLE del.t AS
+SELECT (CASE WHEN i = 0 THEN 9 WHEN i >= 2048 THEN 2 ELSE NULL END)::{dtype} AS d
+FROM range(4096) r(i);
+
+statement ok
+CHECKPOINT del;
+
+statement ok
+DELETE FROM del.t WHERE d = 9;
+
+query I
+SELECT d FROM del.t ORDER BY d DESC LIMIT 1;
+----
+2
+
+endloop
+
+statement ok
+DROP TABLE del.t;
+
+# overlapping row group bounds: the deleted minimum must not count as a qualifying tuple
+statement ok
+CREATE TABLE del.ovl AS
+SELECT (CASE WHEN i = 0 THEN 1 WHEN i = 1 THEN 100 WHEN i = 2048 THEN 50 WHEN i = 2049 THEN 60 ELSE NULL END)::BIGINT AS d
+FROM range(4096) r(i);
+
+statement ok
+CHECKPOINT del;
+
+statement ok
+DELETE FROM del.ovl WHERE d = 1;
+
+query I
+SELECT d FROM del.ovl ORDER BY d LIMIT 1;
+----
+50
+
+query I
+SELECT d FROM del.ovl ORDER BY d LIMIT 3;
+----
+50
+60
+100
+
+query I
+SELECT d FROM del.ovl ORDER BY d DESC LIMIT 1;
+----
+100
+
+# tied row group bounds: the deleted shared minimum must not count as a qualifying tuple
+statement ok
+CREATE TABLE del.tie AS
+SELECT (CASE WHEN i % 2048 = 0 AND i < 4096 THEN 1 WHEN i = 4096 THEN 2 WHEN i % 2048 = 1 THEN 10 ELSE NULL END)::BIGINT AS d
+FROM range(6144) r(i);
+
+statement ok
+CHECKPOINT del;
+
+statement ok
+DELETE FROM del.tie WHERE d = 1;
+
+query I
+SELECT d FROM del.tie ORDER BY d LIMIT 2;
+----
+2
+10
+
+# wide decimals with values beyond 77 digits carry inexact (cut) BIGNUM bounds
+statement ok
+CREATE TABLE del.wd_cut AS
+SELECT (CASE WHEN i = 0 THEN repeat('1', 90) WHEN i >= 2048 THEN repeat('2', 90) END)::DECIMAL(100,0) AS d
+FROM range(4096) r(i);
+
+statement ok
+CHECKPOINT del;
+
+statement ok
+DELETE FROM del.wd_cut WHERE d = repeat('1', 90)::DECIMAL(100,0);
+
+query I
+SELECT d FROM del.wd_cut ORDER BY d LIMIT 1;
+----
+222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222
+
+statement ok
+CREATE TABLE del.wd_cut_desc AS
+SELECT (CASE WHEN i = 0 THEN repeat('9', 90) WHEN i >= 2048 THEN repeat('2', 90) END)::DECIMAL(100,0) AS d
+FROM range(4096) r(i);
+
+statement ok
+CHECKPOINT del;
+
+statement ok
+DELETE FROM del.wd_cut_desc WHERE d = repeat('9', 90)::DECIMAL(100,0);
+
+query I
+SELECT d FROM del.wd_cut_desc ORDER BY d DESC LIMIT 1;
+----
+222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222
+
+# persisted deletes must survive a restart: the bounds still describe the deleted rows
+statement ok
+CREATE TABLE del.pers AS
+SELECT (CASE WHEN i = 0 THEN 1 WHEN i >= 2048 THEN 2 ELSE NULL END)::DECIMAL(40,0) AS d
+FROM range(4096) r(i);
+
+statement ok
+CHECKPOINT del;
+
+statement ok
+DELETE FROM del.pers WHERE d = 1;
+
+statement ok
+CHECKPOINT del;
+
+restart
+
+statement ok
+ATTACH '{TEST_DIR}/top_n_pruner_stale_bounds_del.db' AS del;
+
+query I
+SELECT d FROM del.pers ORDER BY d LIMIT 1;
+----
+2
+
+query I
+SELECT d FROM del.pers ORDER BY d DESC LIMIT 1;
+----
+2
+
+query I
+SELECT d FROM del.ovl ORDER BY d LIMIT 1;
+----
+50
+
+query I
+SELECT d FROM del.tie ORDER BY d LIMIT 2;
+----
+2
+10
+
+query I
+SELECT d FROM del.wd_cut ORDER BY d LIMIT 1;
+----
+222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222

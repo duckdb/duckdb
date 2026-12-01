@@ -154,20 +154,6 @@ public:
 	//! Whether every value in the current row group's column chunk is NULL (according to its statistics)
 	bool AllValuesAreNull() const;
 
-	void InitializeCryptoMetadata(const duckdb_parquet::EncryptionAlgorithm &encryption_algorithm,
-	                              idx_t row_group_ordinal_p) {
-		std::string unique_file_identifier;
-		if (encryption_algorithm.__isset.AES_GCM_V1) {
-			unique_file_identifier = encryption_algorithm.AES_GCM_V1.aad_file_unique;
-		} else if (encryption_algorithm.__isset.AES_GCM_CTR_V1) {
-			throw InvalidInputException("File is encrypted with AES_GCM_CTR_V1, but this is not supported by DuckDB");
-		} else {
-			throw InvalidInputException("File is encrypted but no encryption algorithm is set");
-		}
-
-		aad_crypto_metadata.Initialize(unique_file_identifier, row_group_ordinal_p, ColumnIndex());
-	}
-
 	virtual idx_t FileOffset() const;
 	//! Adds the indexes of the row group's column chunks this reader reads
 	virtual void GatherColumnChunks(unordered_set<idx_t> &column_chunks);
@@ -262,6 +248,9 @@ protected:
 	void ReadData(const data_ptr_t buffer, const uint32_t buffer_size, PageType::type page_type);
 
 private:
+	//! Initializes the AAD metadata of this (leaf) reader for the row group, called by InitializeRead
+	void InitializeCryptoMetadata(const duckdb_parquet::EncryptionAlgorithm &encryption_algorithm,
+	                              idx_t row_group_ordinal_p);
 	//! this function tries to skip a page in the below conditions:
 	//! 1. a previous table filter has filtered out this page
 	//! 2. page statistics can be used to skip page
@@ -422,6 +411,8 @@ private:
 	void PreparePageV2(PageHeader &page_hdr);
 	//! The size of the page body in the file, without the encryption framing that Arrow includes
 	uint32_t GetPageBodySize(const PageHeader &page_hdr) const;
+	//! The number of bytes the page body occupies in the file, including any encryption framing
+	uint32_t GetOnDiskPageSize(const PageHeader &page_hdr) const;
 	void DecompressInternal(CompressionCodec::type codec, const_data_ptr_t src, idx_t src_size, data_ptr_t dst,
 	                        idx_t dst_size);
 	const ColumnChunk *chunk = nullptr;

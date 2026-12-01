@@ -947,6 +947,24 @@ AsyncResultsExecutionMode EnumUtil::FromString<AsyncResultsExecutionMode>(const 
 	return static_cast<AsyncResultsExecutionMode>(StringUtil::StringToEnum(GetAsyncResultsExecutionModeValues(), 2, "AsyncResultsExecutionMode", value));
 }
 
+const StringUtil::EnumStringLiteral *GetAuxiliaryDataTypeValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(AuxiliaryDataType::GENERIC), "GENERIC" },
+		{ static_cast<uint32_t>(AuxiliaryDataType::VARIANT_WRITER_STATE), "VARIANT_WRITER_STATE" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<AuxiliaryDataType>(AuxiliaryDataType value) {
+	return StringUtil::EnumToString(GetAuxiliaryDataTypeValues(), 2, "AuxiliaryDataType", static_cast<uint32_t>(value));
+}
+
+template<>
+AuxiliaryDataType EnumUtil::FromString<AuxiliaryDataType>(const char *value) {
+	return static_cast<AuxiliaryDataType>(StringUtil::StringToEnum(GetAuxiliaryDataTypeValues(), 2, "AuxiliaryDataType", value));
+}
+
 const StringUtil::EnumStringLiteral *GetBaseColumnPrunerModeValues() {
 	static constexpr StringUtil::EnumStringLiteral values[] {
 		{ static_cast<uint32_t>(BaseColumnPrunerMode::DEFAULT), "DEFAULT" },
@@ -1418,19 +1436,20 @@ const StringUtil::EnumStringLiteral *GetColumnDataRepresentationValues() {
 	static constexpr StringUtil::EnumStringLiteral values[] {
 		{ static_cast<uint32_t>(ColumnDataRepresentation::FLAT), "FLAT" },
 		{ static_cast<uint32_t>(ColumnDataRepresentation::CONSTANT), "CONSTANT" },
-		{ static_cast<uint32_t>(ColumnDataRepresentation::DICTIONARY), "DICTIONARY" }
+		{ static_cast<uint32_t>(ColumnDataRepresentation::DICTIONARY), "DICTIONARY" },
+		{ static_cast<uint32_t>(ColumnDataRepresentation::LARGE_FLAT), "LARGE_FLAT" }
 	};
 	return values;
 }
 
 template<>
 const char* EnumUtil::ToChars<ColumnDataRepresentation>(ColumnDataRepresentation value) {
-	return StringUtil::EnumToString(GetColumnDataRepresentationValues(), 3, "ColumnDataRepresentation", static_cast<uint32_t>(value));
+	return StringUtil::EnumToString(GetColumnDataRepresentationValues(), 4, "ColumnDataRepresentation", static_cast<uint32_t>(value));
 }
 
 template<>
 ColumnDataRepresentation EnumUtil::FromString<ColumnDataRepresentation>(const char *value) {
-	return static_cast<ColumnDataRepresentation>(StringUtil::StringToEnum(GetColumnDataRepresentationValues(), 3, "ColumnDataRepresentation", value));
+	return static_cast<ColumnDataRepresentation>(StringUtil::StringToEnum(GetColumnDataRepresentationValues(), 4, "ColumnDataRepresentation", value));
 }
 
 const StringUtil::EnumStringLiteral *GetColumnDataScanPropertiesValues() {
@@ -2159,19 +2178,20 @@ const StringUtil::EnumStringLiteral *GetDistinctCountSourceValues() {
 		{ static_cast<uint32_t>(DistinctCountSource::CARDINALITY), "CARDINALITY" },
 		{ static_cast<uint32_t>(DistinctCountSource::MIN_MAX), "MIN_MAX" },
 		{ static_cast<uint32_t>(DistinctCountSource::HLL), "HLL" },
-		{ static_cast<uint32_t>(DistinctCountSource::EXACT), "EXACT" }
+		{ static_cast<uint32_t>(DistinctCountSource::EXACT), "EXACT" },
+		{ static_cast<uint32_t>(DistinctCountSource::COMBINED), "COMBINED" }
 	};
 	return values;
 }
 
 template<>
 const char* EnumUtil::ToChars<DistinctCountSource>(DistinctCountSource value) {
-	return StringUtil::EnumToString(GetDistinctCountSourceValues(), 4, "DistinctCountSource", static_cast<uint32_t>(value));
+	return StringUtil::EnumToString(GetDistinctCountSourceValues(), 5, "DistinctCountSource", static_cast<uint32_t>(value));
 }
 
 template<>
 DistinctCountSource EnumUtil::FromString<DistinctCountSource>(const char *value) {
-	return static_cast<DistinctCountSource>(StringUtil::StringToEnum(GetDistinctCountSourceValues(), 4, "DistinctCountSource", value));
+	return static_cast<DistinctCountSource>(StringUtil::StringToEnum(GetDistinctCountSourceValues(), 5, "DistinctCountSource", value));
 }
 
 const StringUtil::EnumStringLiteral *GetDistinctTypeValues() {
@@ -3494,8 +3514,8 @@ IndexConstraintType EnumUtil::FromString<IndexConstraintType>(const char *value)
 const StringUtil::EnumStringLiteral *GetIndexDeltaTypeValues() {
 	static constexpr StringUtil::EnumStringLiteral values[] {
 		{ static_cast<uint32_t>(IndexDeltaType::DELETED_ROWS_IN_USE), "DELETED_ROWS_IN_USE" },
-		{ static_cast<uint32_t>(IndexDeltaType::ADDED_DATA_DURING_CHECKPOINT), "ADDED_DATA_DURING_CHECKPOINT" },
-		{ static_cast<uint32_t>(IndexDeltaType::REMOVED_DATA_DURING_CHECKPOINT), "REMOVED_DATA_DURING_CHECKPOINT" }
+		{ static_cast<uint32_t>(IndexDeltaType::ADDED_DATA), "ADDED_DATA" },
+		{ static_cast<uint32_t>(IndexDeltaType::REMOVED_DATA), "REMOVED_DATA" }
 	};
 	return values;
 }
@@ -7451,19 +7471,20 @@ const StringUtil::EnumStringLiteral *GetTransactionTypeValues() {
 		{ static_cast<uint32_t>(TransactionType::INVALID), "INVALID" },
 		{ static_cast<uint32_t>(TransactionType::BEGIN_TRANSACTION), "BEGIN_TRANSACTION" },
 		{ static_cast<uint32_t>(TransactionType::COMMIT), "COMMIT" },
-		{ static_cast<uint32_t>(TransactionType::ROLLBACK), "ROLLBACK" }
+		{ static_cast<uint32_t>(TransactionType::ROLLBACK), "ROLLBACK" },
+		{ static_cast<uint32_t>(TransactionType::JOIN_TRANSACTION), "JOIN_TRANSACTION" }
 	};
 	return values;
 }
 
 template<>
 const char* EnumUtil::ToChars<TransactionType>(TransactionType value) {
-	return StringUtil::EnumToString(GetTransactionTypeValues(), 4, "TransactionType", static_cast<uint32_t>(value));
+	return StringUtil::EnumToString(GetTransactionTypeValues(), 5, "TransactionType", static_cast<uint32_t>(value));
 }
 
 template<>
 TransactionType EnumUtil::FromString<TransactionType>(const char *value) {
-	return static_cast<TransactionType>(StringUtil::StringToEnum(GetTransactionTypeValues(), 4, "TransactionType", value));
+	return static_cast<TransactionType>(StringUtil::StringToEnum(GetTransactionTypeValues(), 5, "TransactionType", value));
 }
 
 const StringUtil::EnumStringLiteral *GetTransformChildKindValues() {

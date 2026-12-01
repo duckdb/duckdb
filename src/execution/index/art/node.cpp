@@ -13,7 +13,6 @@
 #include "duckdb/execution/index/art/node256_leaf.hpp"
 #include "duckdb/execution/index/art/node48.hpp"
 #include "duckdb/execution/index/art/const_prefix_handle.hpp"
-#include "duckdb/execution/index/art/prefix.hpp"
 #include "duckdb/execution/index/art/prefix_handle.hpp"
 #include "duckdb/storage/table_io_manager.hpp"
 
@@ -230,10 +229,6 @@ const unsafe_optional_ptr<NodePtr> NodePtr::GetChild(ART &art, const uint8_t byt
 	return GetChildInternal(art, *this, byte, false);
 }
 
-unsafe_optional_ptr<NodePtr> NodePtr::GetChildMutableUnsafe(ART &art, const uint8_t byte, const bool unsafe) const {
-	return GetChildInternal(art, *this, byte, unsafe);
-}
-
 OptionalNodePtr NodePtr::GetChildNode(const ART &art, const uint8_t byte) const {
 	D_ASSERT(HasMetadata());
 	auto type = GetType();
@@ -252,20 +247,20 @@ OptionalNodePtr NodePtr::GetChildNode(const ART &art, const uint8_t byte) const 
 	}
 }
 
-unsafe_optional_ptr<NodePtr> NodePtr::GetChildMutable(NodeHandle &handle, const uint8_t byte) {
+unsafe_optional_ptr<NodePtr> NodePtr::GetChildMutable(NodeHandle &handle, const uint8_t byte, const bool unsafe) {
 	unsafe_optional_ptr<NodePtr> child;
 	switch (handle.GetType()) {
 	case NType::NODE_4:
-		child = Node4::GetChild(handle.Get<Node4>(), byte);
+		child = Node4::GetChild(handle.Get<Node4>(), byte, unsafe);
 		break;
 	case NType::NODE_16:
-		child = Node16::GetChild(handle.Get<Node16>(), byte);
+		child = Node16::GetChild(handle.Get<Node16>(), byte, unsafe);
 		break;
 	case NType::NODE_48:
-		child = Node48::GetChild(handle.Get<Node48>(), byte);
+		child = Node48::GetChild(handle.Get<Node48>(), byte, unsafe);
 		break;
 	case NType::NODE_256:
-		child = Node256::GetChild(handle.Get<Node256>(), byte);
+		child = Node256::GetChild(handle.Get<Node256>(), byte, unsafe);
 		break;
 	default:
 		throw InternalException("Invalid node type for GetChildMutable: %d.", handle.GetType());
