@@ -41,14 +41,14 @@ CLONE is not supported; CREATE TABLE x AS FROM t makes a full copy of the data
 statement error
 CREATE TABLE x IF NOT EXISTS (a INT)
 ----
-IF NOT EXISTS comes before the name: CREATE TABLE IF NOT EXISTS x
+IF NOT EXISTS comes before the name, write TABLE IF NOT EXISTS x
 
 
 # IfExistsAfterName
 statement error
 DROP TABLE t IF EXISTS
 ----
-IF EXISTS comes before the name: DROP TABLE IF EXISTS t
+IF EXISTS comes before the name, write DROP TABLE IF EXISTS t
 
 
 # CreateOrAlter
@@ -69,7 +69,7 @@ the query of a view follows AS: CREATE VIEW v AS SELECT ...
 statement error
 ALTER VIEW v AS SELECT 2
 ----
-the query of a view cannot be altered: write CREATE OR REPLACE VIEW v AS ...
+the query of a view cannot be altered: use CREATE OR REPLACE VIEW v AS ...
 
 
 # EnableAfterNotNull
@@ -118,14 +118,14 @@ CONSTRAINT is followed by a name: CONSTRAINT name PRIMARY ...; without a name, l
 statement error
 CREATE TABLE x (a INT, FOREIGN KEY a REFERENCES t (a))
 ----
-the columns of a key go in parentheses: FOREIGN KEY (a)
+the columns of a key go in parentheses, write (a)
 
 
 # UniqueKey
 statement error
 CREATE TABLE x (a INT, UNIQUE KEY u (a))
 ----
-write UNIQUE (columns), without KEY and without a name
+use UNIQUE (columns), without KEY and without a name
 
 
 # PrimaryKeyOrder
@@ -244,27 +244,27 @@ table options such as ENGINE are not supported and can be removed
 statement error
 CREATE TABLE x (a INT) STORED AS PARQUET
 ----
-storage clauses are not supported: a table is stored in the database; to write files use COPY ... TO, to read them use FROM 'file' or read_parquet / read_csv
+storage clauses are not supported: a table is stored in the database; to use files use COPY ... TO, to read them use FROM 'file' or read_parquet / read_csv
 
 statement error
 CREATE TABLE x (a INT) ROW FORMAT DELIMITED FIELDS TERMINATED BY ','
 ----
-storage clauses are not supported: a table is stored in the database; to write files use COPY ... TO, to read them use FROM 'file' or read_parquet / read_csv
+storage clauses are not supported: a table is stored in the database; to use files use COPY ... TO, to read them use FROM 'file' or read_parquet / read_csv
 
 statement error
 CREATE TABLE x (a INT) LOCATION 's3://b/x'
 ----
-storage clauses are not supported: a table is stored in the database; to write files use COPY ... TO, to read them use FROM 'file' or read_parquet / read_csv
+storage clauses are not supported: a table is stored in the database; to use files use COPY ... TO, to read them use FROM 'file' or read_parquet / read_csv
 
 statement error
 CREATE TABLE x (a INT) TBLPROPERTIES ('k' = 'v')
 ----
-storage clauses are not supported: a table is stored in the database; to write files use COPY ... TO, to read them use FROM 'file' or read_parquet / read_csv
+storage clauses are not supported: a table is stored in the database; to use files use COPY ... TO, to read them use FROM 'file' or read_parquet / read_csv
 
 statement error
 CREATE TABLE x (a INT) USING parquet
 ----
-storage clauses are not supported: a table is stored in the database; to write files use COPY ... TO, to read them use FROM 'file' or read_parquet / read_csv
+storage clauses are not supported: a table is stored in the database; to use files use COPY ... TO, to read them use FROM 'file' or read_parquet / read_csv
 
 
 # TablePartitionBy
@@ -437,7 +437,7 @@ TRANSIENT is not supported and can be removed
 statement error
 CREATE GLOBAL TEMPORARY VIEW v AS SELECT 1
 ----
-GLOBAL is not supported: write CREATE TEMP TABLE or CREATE TEMP VIEW
+GLOBAL is not supported: use CREATE TEMP TABLE or CREATE TEMP VIEW
 
 
 # CreateVirtualTable
@@ -617,7 +617,7 @@ INCLUDE is not supported for indexes and can be removed
 statement error
 DROP INDEX i ON t
 ----
-DROP INDEX takes only the name of the index: DROP INDEX i
+DROP INDEX takes only the name of the index, write DROP INDEX i
 
 
 # DropIndexConcurrently
@@ -666,14 +666,14 @@ ALTER TABLE drops one column per statement
 statement error
 ALTER TABLE t ADD (x INT)
 ----
-ADD takes one column, without parentheses: ADD COLUMN x INT
+ADD takes one column, without parentheses: ADD COLUMN name type
 
 
 # AlterAddColumns
 statement error
 ALTER TABLE t ADD COLUMNS (x INT)
 ----
-ADD takes one column per statement, without parentheses: ADD COLUMN x INT
+ADD takes one column per statement, without parentheses: ADD COLUMN name type
 
 
 # AlterAddColumnPosition
@@ -826,5 +826,5 @@ AUTHORIZATION is not supported: there are no users or roles
 statement error
 CREATE TABLE x (a INTEGER, b INTEGER PRIMARY KEY (a))
 ----
-a comma is missing before PRIMARY KEY (...): a table constraint is its own entry in the column list; for a single column, write PRIMARY KEY after its type, without a column list
+a comma is missing before PRIMARY KEY (...): a table constraint is its own entry in the column list; for a single column, use PRIMARY KEY after its type, without a column list
 

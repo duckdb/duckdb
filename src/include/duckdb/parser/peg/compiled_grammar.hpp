@@ -15,6 +15,15 @@ class PassthroughDialect;
 
 using compiled_rules_map_t = case_insensitive_map_t<unique_ptr<CompiledGrammarRule>>;
 
+//! What a recovery rule proposes to write: `-> "text"` replaces the offending span, `->* "text"` the whole match
+//! (context and span), and `+> "text"` adds text at the end of the statement. An empty text removes what it replaces.
+struct RecoveryReplacement {
+	bool whole_match = false;
+	string text;
+	bool has_append = false;
+	string append;
+};
+
 //! A compiled recovery rule (see ParsedGrammar::AddRecoveryRule)
 struct RecoveryRule {
 	string name;
@@ -29,6 +38,9 @@ struct RecoveryRule {
 	bool at_statement_start = false;
 	//! Only applies when no rule that is not a fallback does
 	bool fallback = false;
+	//! The replacements the rule proposes, alternatives in the order they are shown. A rule without one only
+	//! describes the mistake.
+	vector<RecoveryReplacement> replacements;
 };
 
 struct CompiledGrammar;
@@ -54,6 +66,8 @@ struct GrammarClauses {
 	case_insensitive_map_t<case_insensitive_set_t> bracket_clause_keywords;
 	//! The literals a statement can start with
 	case_insensitive_set_t statement_starts;
+	//! The keywords of expressions outside of brackets
+	case_insensitive_set_t expression_keywords;
 };
 
 struct CompiledGrammar {
@@ -90,6 +104,8 @@ public:
 	bool IsClauseKeyword(const string &keyword, const string &scope_start, bool in_brackets) const;
 	//! Whether a statement of this grammar can start with the keyword or punctuation `text`
 	bool IsStatementStart(const string &text) const;
+	//! Whether the rules of an expression use the keyword outside of brackets (AND, BETWEEN, IS, CASE, ...)
+	bool IsExpressionKeyword(const string &keyword) const;
 	//! Why the recovery rules could not be compiled, if they could not (empty otherwise)
 	const string &RecoveryGrammarError() const {
 		return recovery_error;

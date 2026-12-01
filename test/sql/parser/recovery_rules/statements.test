@@ -13,21 +13,21 @@ TOP ... WITH TIES is not supported: LIMIT 10 at the end of the query returns exa
 statement error
 SELECT TOP 10 PERCENT a FROM t
 ----
-TOP ... PERCENT is not supported, write LIMIT 10% at the end of the query
+TOP ... PERCENT is not supported: the share of rows is limited with LIMIT n% at the end of the query, remove TOP 10 PERCENT and write LIMIT 10% at the end of the statement
 
 
 # SelectTop
 statement error
 SELECT TOP 10 * FROM t
 ----
-TOP is not supported, write LIMIT 10 at the end of the query
+TOP is not supported: the number of rows is limited with LIMIT at the end of the query, remove TOP 10 and write LIMIT 10 at the end of the statement
 
 
 # SelectTopParentheses
 statement error
 SELECT TOP (10) * FROM t
 ----
-TOP is not supported, write LIMIT at the end of the query
+TOP is not supported: the number of rows is limited with LIMIT at the end of the query, write * FROM, and LIMIT (10) at the end of the statement
 
 
 # LimitOffsetComma
@@ -41,7 +41,7 @@ LIMIT offset, count is not supported, write LIMIT 10 OFFSET 5
 statement error
 SELECT a FROM t ORDER BY a FETCH FIRST 10 PERCENT ROWS ONLY
 ----
-FETCH ... PERCENT is not supported, write LIMIT 10%
+FETCH ... PERCENT is not supported: use LIMIT with a percentage, e.g. LIMIT 10%
 
 
 # MinusSetOperation
@@ -60,17 +60,17 @@ MINUS is not supported, write EXCEPT
 statement error
 SELECT a INTO x FROM t
 ----
-SELECT ... INTO is not supported: to create a table from a query write CREATE TABLE name AS SELECT ...; to store a value write SET VARIABLE name = (SELECT ...)
+SELECT ... INTO is not supported: to create a table from a query use CREATE TABLE name AS SELECT ...; to store a value use SET VARIABLE name = (SELECT ...)
 
 statement error
 SELECT a INTO #tmp FROM t
 ----
-SELECT ... INTO is not supported: to create a table from a query write CREATE TABLE name AS SELECT ...; to store a value write SET VARIABLE name = (SELECT ...)
+SELECT ... INTO is not supported: to create a table from a query use CREATE TABLE name AS SELECT ...; to store a value use SET VARIABLE name = (SELECT ...)
 
 statement error
 SELECT a INTO @x FROM t
 ----
-SELECT ... INTO is not supported: to create a table from a query write CREATE TABLE name AS SELECT ...; to store a value write SET VARIABLE name = (SELECT ...)
+SELECT ... INTO is not supported: to create a table from a query use CREATE TABLE name AS SELECT ...; to store a value use SET VARIABLE name = (SELECT ...)
 
 
 # SelectAsStruct
@@ -225,14 +225,14 @@ time travel is written table AT (TIMESTAMP => value) or table AT (VERSION => val
 statement error
 SELECT a FROM t CONNECT BY PRIOR a = c
 ----
-CONNECT BY is not supported: write a recursive query, WITH RECURSIVE name AS (start rows UNION ALL next level) ...
+CONNECT BY is not supported: use a recursive query, WITH RECURSIVE name AS (start rows UNION ALL next level) ...
 
 
 # StartWith
 statement error
 SELECT a FROM t START WITH a = 1 CONNECT BY PRIOR a = c
 ----
-START WITH ... CONNECT BY is not supported: write a recursive query, WITH RECURSIVE name AS (start rows UNION ALL next level) ...
+START WITH ... CONNECT BY is not supported: use a recursive query, WITH RECURSIVE name AS (start rows UNION ALL next level) ...
 
 
 # LateralView
@@ -298,19 +298,19 @@ ONLY is not supported and can be removed: there is no table inheritance
 statement error
 SELECT * FROM t SAMPLE ROW (10)
 ----
-write USING SAMPLE n PERCENT (bernoulli) to sample rows, or (system) to sample blocks
+use USING SAMPLE n PERCENT (bernoulli) to sample rows, or (system) to sample blocks
 
 
 # SquareBracketIdentifier
 statement error
 SELECT a FROM [t]
 ----
-square brackets do not quote a name: write t, in double quotes if it needs quoting
+square brackets do not quote a name: a name is written plain, or in double quotes if it needs quoting, write t
 
 statement error
 SELECT a FROM [dbo].[t]
 ----
-square brackets do not quote a name: write dbo, in double quotes if it needs quoting
+square brackets do not quote a name: a name is written plain, or in double quotes if it needs quoting
 
 
 # TempTableWithHash
@@ -393,24 +393,24 @@ RESET ALL is not supported: reset one setting at a time, RESET name
 statement error
 PRAGMA foreign_keys = ON
 ----
-write true or false
+use true or false
 
 
 # UseObjectKind
 statement error
 USE DATABASE d
 ----
-USE takes the name directly: USE d
+USE takes the name directly, write USE d
 
 statement error
 USE SCHEMA s
 ----
-USE takes the name directly: USE s
+USE takes the name directly, write USE s
 
 statement error
 USE CATALOG c
 ----
-USE takes the name directly: USE c
+USE takes the name directly, write USE c
 
 
 # UseWarehouseOrRole
@@ -478,19 +478,19 @@ the arguments of a prepared statement go in parentheses: EXECUTE p(value, ...)
 statement error
 PREPARE p FROM SELECT 1
 ----
-write PREPARE p AS statement
+use PREPARE p AS statement
 
 statement error
 PREPARE p FROM 'SELECT 1'
 ----
-write PREPARE p AS statement
+use PREPARE p AS statement
 
 
 # CallWithoutParentheses
 statement error
 CALL f
 ----
-CALL needs parentheses: CALL f()
+CALL needs parentheses, write CALL f()
 
 
 # ProceduralStatement
@@ -545,29 +545,29 @@ ASSERT is not supported; SELECT error('message') WHERE NOT (condition) raises an
 statement error
 BEGIN TRAN
 ----
-write BEGIN TRANSACTION, or just BEGIN
+use BEGIN TRANSACTION, or just BEGIN
 
 statement error
 COMMIT TRAN
 ----
-write COMMIT TRANSACTION, or just COMMIT
+use COMMIT TRANSACTION, or just COMMIT
 
 
 # BeginTransactionMode
 statement error
 BEGIN IMMEDIATE
 ----
-IMMEDIATE is not supported and can be removed: write BEGIN
+IMMEDIATE is not supported and can be removed, write BEGIN
 
 statement error
 BEGIN EXCLUSIVE
 ----
-EXCLUSIVE is not supported and can be removed: write BEGIN
+EXCLUSIVE is not supported and can be removed, write BEGIN
 
 statement error
 BEGIN DEFERRED
 ----
-DEFERRED is not supported and can be removed: write BEGIN
+DEFERRED is not supported and can be removed, write BEGIN
 
 
 # ConsistentSnapshot
@@ -748,21 +748,21 @@ ADD JAR is not supported; extensions are loaded with INSTALL name; LOAD name;
 statement error
 EXPLAIN PLAN FOR SELECT 1
 ----
-write EXPLAIN followed by the statement, without PLAN FOR
+use EXPLAIN followed by the statement, without PLAN FOR
 
 
 # ExplainQueryPlan
 statement error
 EXPLAIN QUERY PLAN SELECT 1
 ----
-write EXPLAIN followed by the statement, without QUERY PLAN
+use EXPLAIN followed by the statement, without QUERY PLAN
 
 
 # ExplainMode
 statement error
 EXPLAIN EXTENDED SELECT 1
 ----
-EXTENDED is not supported: write EXPLAIN, or EXPLAIN ANALYZE to run the statement and show timings
+EXTENDED is not supported: use EXPLAIN, or EXPLAIN ANALYZE to run the statement and show timings
 
 
 # ExplainAnalyzeVerbose
@@ -802,12 +802,12 @@ SHOW INDEX is not supported: indexes are listed by duckdb_indexes()
 statement error
 SHOW COLUMNS FROM t
 ----
-SHOW COLUMNS is not supported, write DESCRIBE table_name
+SHOW COLUMNS is not supported, use DESCRIBE table_name
 
 statement error
 SHOW COLUMNS IN TABLE t
 ----
-SHOW COLUMNS is not supported, write DESCRIBE table_name
+SHOW COLUMNS is not supported, use DESCRIBE table_name
 
 
 # ShowVariablesLike
@@ -821,12 +821,12 @@ SHOW VARIABLES is not supported: settings are listed by duckdb_settings(), e.g. 
 statement error
 SHOW TABLES LIKE 'x%'
 ----
-SHOW TABLES takes no LIKE: write SELECT table_name FROM duckdb_tables() WHERE table_name LIKE '...'
+SHOW TABLES takes no LIKE: use SELECT table_name FROM duckdb_tables() WHERE table_name LIKE '...'
 
 statement error
 SHOW TABLES LIKE '%x%' IN SCHEMA s
 ----
-SHOW TABLES takes no LIKE: write SELECT table_name FROM duckdb_tables() WHERE table_name LIKE '...'
+SHOW TABLES takes no LIKE: use SELECT table_name FROM duckdb_tables() WHERE table_name LIKE '...'
 
 
 # ShowFullTables
@@ -859,12 +859,12 @@ SHOW TBLPROPERTIES is not supported
 statement error
 DESCRIBE EXTENDED t
 ----
-EXTENDED is not supported: write DESCRIBE t
+EXTENDED is not supported, write DESCRIBE t
 
 statement error
 DESCRIBE FORMATTED t
 ----
-FORMATTED is not supported: write DESCRIBE t
+FORMATTED is not supported, write DESCRIBE t
 
 
 # DescribeOther
@@ -883,7 +883,7 @@ DESCRIBE OUTPUT is not supported
 statement error
 ANALYZE TABLE t COMPUTE STATISTICS
 ----
-write ANALYZE followed by the table name, without TABLE
+use ANALYZE followed by the table name, without TABLE
 
 
 # VacuumRetain

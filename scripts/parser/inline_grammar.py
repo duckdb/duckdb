@@ -449,10 +449,23 @@ def load_recovery_rules(rules):
             if not line or line.startswith('#'):
                 continue
             location = f"{filepath.name}:{line_number}"
-            match = re.fullmatch(r'(fallback\s+)?([A-Za-z][A-Za-z0-9]*)\s*<-\s*(.+?)(?:\s*=>\s*"([^"]+)")?', line)
+            match = re.fullmatch(r'(fallback\s+)?([A-Za-z][A-Za-z0-9]*)\s*<-\s*(.+?)(?:\s*=>\s*"([^"]+)"(.*))?', line)
             if not match or ('=>' in match.group(3) and "'=>'" not in match.group(3)):
                 raise Exception(f'{location}: expected Name <- pattern => "message"')
-            fallback, name, pattern, message = match.groups()
+            fallback, name, pattern, message, replacements = match.groups()
+            replacements = (replacements or '').strip()
+            if replacements and not re.fullmatch(
+                r'->\*?\s*"[^"]*"(\s*\+>\s*"[^"]*")?(\s*\|\s*->\*?\s*"[^"]*"(\s*\+>\s*"[^"]*")?)*', replacements
+            ):
+                raise Exception(
+                    f'{location}: after the message expected -> "replacement" (->* for the whole match, '
+                    f'+> "text" for the end of the statement, | between alternatives)'
+                )
+            if message is not None and re.search(r'\bwrite\b', message):
+                # what to write is generated from the replacement, which is verified before it is shown
+                raise Exception(f'{location}: the message must not say what to write: declare it with -> "replacement"')
+            if message is not None:
+                message = message + ' ' + ' '.join(re.findall(r'"([^"]*)"', replacements))
             if fallback and message is None:
                 raise Exception(f"{location}: helper rule {name} cannot be a fallback rule")
             if name in rules or name in names:

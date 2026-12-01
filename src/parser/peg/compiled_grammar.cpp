@@ -216,6 +216,9 @@ private:
 		if (IsBracketCall(expression)) {
 			return;
 		}
+		if (expression.type == PEGExpression::Type::LITERAL && IsWord(expression.text.GetString())) {
+			expression_keywords.insert(expression.text.GetString());
+		}
 		if ((expression.type == PEGExpression::Type::REFERENCE ||
 		     expression.type == PEGExpression::Type::FUNCTION_CALL) &&
 		    !IsParameter(rule, expression)) {
@@ -583,6 +586,10 @@ private:
 	const ParsedGrammar &grammar;
 	case_insensitive_set_t statement_rules;
 	case_insensitive_set_t expression_rules;
+
+public:
+	//! The keywords that the rules of an expression use outside of brackets (AND, BETWEEN, IS, CASE, ...)
+	case_insensitive_set_t expression_keywords;
 };
 
 } // namespace
@@ -647,8 +654,9 @@ const GrammarClauses &CompiledGrammar::GetClauses() const {
 		for (auto &entry : grammar.rules) {
 			rule_names.push_back(entry.first);
 		}
-		ClauseKeywordFinder(grammar).Find(rule_names, clauses->clause_keywords, clauses->bracket_clause_keywords,
-		                                  clauses->statement_starts);
+		ClauseKeywordFinder finder(grammar);
+		finder.Find(rule_names, clauses->clause_keywords, clauses->bracket_clause_keywords, clauses->statement_starts);
+		clauses->expression_keywords = std::move(finder.expression_keywords);
 	} catch (std::exception &) { // NOLINT
 		// without the clauses of the grammar no clause is reported as misplaced
 		clauses = make_uniq<GrammarClauses>();
@@ -688,7 +696,66 @@ struct RecoveryRuleDefinition {
 	vector<string> first_literals;
 	//! A helper rule has no message: it is a rule for recovery rules to reference
 	bool is_helper = false;
+	vector<RecoveryReplacement> replacements;
 };
+
+//! Reads a double-quoted text at `position` (after spaces) and moves `position` behind it
+bool ReadQuotedText(const string &definition, idx_t &position, string &result) {
+	while (position < definition.size() && StringUtil::CharacterIsSpace(definition[position])) {
+		position++;
+	}
+	if (position >= definition.size() || definition[position] != '"') {
+		return false;
+	}
+	auto close = definition.find('"', position + 1);
+	if (close == string::npos) {
+		return false;
+	}
+	result = definition.substr(position + 1, close - position - 1);
+	position = close + 1;
+	return true;
+}
+
+//! Reads what follows the message of a recovery rule: -> "text" | ->* "text" +> "text" ...
+void ParseRecoveryReplacements(const string &definition, idx_t position, RecoveryRuleDefinition &result) {
+	auto skip_spaces = [&]() {
+		while (position < definition.size() && StringUtil::CharacterIsSpace(definition[position])) {
+			position++;
+		}
+	};
+	skip_spaces();
+	while (position < definition.size()) {
+		RecoveryReplacement replacement;
+		if (definition.compare(position, 3, "->*") == 0) {
+			replacement.whole_match = true;
+			position += 3;
+		} else if (definition.compare(position, 2, "->") == 0) {
+			position += 2;
+		} else {
+			throw InvalidInputException("Recovery rule \"%s\": expected -> or ->* after the message", result.name);
+		}
+		if (!ReadQuotedText(definition, position, replacement.text)) {
+			throw InvalidInputException("Recovery rule \"%s\": a replacement must be double-quoted", result.name);
+		}
+		skip_spaces();
+		if (definition.compare(position, 2, "+>") == 0) {
+			position += 2;
+			replacement.has_append = true;
+			if (!ReadQuotedText(definition, position, replacement.append)) {
+				throw InvalidInputException("Recovery rule \"%s\": a replacement must be double-quoted", result.name);
+			}
+			skip_spaces();
+		}
+		result.replacements.push_back(std::move(replacement));
+		if (position < definition.size()) {
+			if (definition[position] != '|') {
+				throw InvalidInputException("Recovery rule \"%s\": alternatives are separated by |", result.name);
+			}
+			position++;
+			skip_spaces();
+		}
+	}
+}
 
 //! The position of `search` in `text` outside of quoted literals
 optional_idx FindUnquoted(const string &text, const string &search, idx_t start = 0) {
@@ -784,12 +851,11 @@ RecoveryRuleDefinition ParseRecoveryRule(const string &definition) {
 		pattern = definition.substr(arrow.GetIndex() + 2);
 	} else {
 		pattern = definition.substr(arrow.GetIndex() + 2, message_arrow.GetIndex() - arrow.GetIndex() - 2);
-		auto message = definition.substr(message_arrow.GetIndex() + 2);
-		StringUtil::Trim(message);
-		if (message.size() < 2 || message.front() != '"' || message.back() != '"') {
+		idx_t position = message_arrow.GetIndex() + 2;
+		if (!ReadQuotedText(definition, position, result.message)) {
 			throw InvalidInputException("Recovery rule \"%s\": the message must be double-quoted", result.name);
 		}
-		result.message = message.substr(1, message.size() - 2);
+		ParseRecoveryReplacements(definition, position, result);
 	}
 	StringUtil::Trim(pattern);
 	if (result.name.empty() || pattern.empty()) {
@@ -819,7 +885,12 @@ RecoveryRuleDefinition ParseRecoveryRule(const string &definition) {
 	auto span_elements = SplitPatternElements(span);
 	auto &first_element = context_elements.empty() ? span_elements[0] : context_elements[0];
 	result.first_literals = ElementLiterals(first_element);
-	if (result.message.find('{') == string::npos) {
+	bool has_placeholders = result.message.find('{') != string::npos;
+	for (auto &replacement : result.replacements) {
+		has_placeholders = has_placeholders || replacement.text.find('{') != string::npos ||
+		                   replacement.append.find('{') != string::npos;
+	}
+	if (!has_placeholders) {
 		// nothing refers to the parts: the context and the span are matched as a whole
 		if (!context.empty()) {
 			result.elements.push_back(context);
@@ -835,6 +906,10 @@ RecoveryRuleDefinition ParseRecoveryRule(const string &definition) {
 }
 
 } // namespace
+
+bool CompiledGrammar::IsExpressionKeyword(const string &keyword) const {
+	return GetClauses().expression_keywords.count(keyword) > 0;
+}
 
 bool CompiledGrammar::IsStatementStart(const string &text) const {
 	return GetClauses().statement_starts.count(text) > 0;
@@ -871,6 +946,7 @@ optional_ptr<const RecoveryGrammar> CompiledGrammar::GetRecoveryGrammar() const 
 			rule.span_begin = parsed.span_begin;
 			rule.at_statement_start = parsed.at_statement_start;
 			rule.fallback = parsed.fallback;
+			rule.replacements = parsed.replacements;
 			auto rule_index = result->rules.size();
 			for (idx_t i = 0; i < parsed.elements.size(); i++) {
 				auto element_name = parsed.name + "RecoveryElement" + to_string(i);

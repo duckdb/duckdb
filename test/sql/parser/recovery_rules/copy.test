@@ -13,19 +13,19 @@ COPY needs a direction: COPY t TO 'x.csv' writes the table to the file, COPY t F
 statement error
 COPY t INTO 'x.csv'
 ----
-COPY writes a table with TO: COPY t TO 'file'
+COPY writes a table with TO and loads one with FROM
 
 
 # CopyInto
 statement error
 COPY INTO t FROM @stage
 ----
-COPY INTO is not supported: load a file with COPY table FROM 'file', write one with COPY table TO 'file'
+COPY INTO is not supported: load a file with COPY table FROM 'file', use one with COPY table TO 'file'
 
 statement error
 COPY INTO 's3://b/x' FROM t
 ----
-COPY INTO is not supported: load a file with COPY table FROM 'file', write one with COPY table TO 'file'
+COPY INTO is not supported: load a file with COPY table FROM 'file', use one with COPY table TO 'file'
 
 
 # CopyOptionsAfterWith
@@ -58,33 +58,33 @@ COPY options are written without =: (FORMAT value, ...)
 statement error
 EXPORT DATABASE TO 'd'
 ----
-write EXPORT DATABASE 'directory', without TO
+use EXPORT DATABASE 'directory', without TO
 
 statement error
 IMPORT DATABASE FROM 'd'
 ----
-write IMPORT DATABASE 'directory', without FROM
+use IMPORT DATABASE 'directory', without FROM
 
 
 # ExportData
 statement error
 EXPORT DATA OPTIONS (uri = 'gs://x', format = 'CSV') AS SELECT 1
 ----
-EXPORT DATA is not supported, write query results with COPY (query) TO 'file' (FORMAT ...)
+EXPORT DATA is not supported, use query results with COPY (query) TO 'file' (FORMAT ...)
 
 
 # AttachOptionWithoutParentheses
 statement error
 ATTACH 'x.db' AS y READ_ONLY
 ----
-the options of ATTACH go in parentheses: (READ_ONLY)
+the options of ATTACH go in parentheses, write (READ_ONLY)
 
 
 # PivotForWithoutIn
 statement error
 SELECT * FROM t PIVOT (sum(c) FOR a (1, 2))
 ----
-the values of a pivot column follow IN: FOR a IN (1, 2)
+the values of a pivot column follow IN, write a IN (1, 2))
 
 
 # PivotGroupByBeforeUsing
@@ -122,7 +122,7 @@ LOAD DATA is not supported: load a file with COPY table FROM 'file', or INSERT I
 statement error
 SELECT a FROM t INTO OUTFILE 'x.csv'
 ----
-INTO OUTFILE is not supported, write the result with COPY (SELECT ...) TO 'x.csv'
+INTO OUTFILE is not supported, use the result with COPY (SELECT ...) TO 'x.csv'
 
 
 # BulkInsert
@@ -136,7 +136,7 @@ BULK INSERT is not supported, load a file with COPY table FROM 'file'
 statement error
 UNLOAD (SELECT 1) TO 's3://b/x' WITH (format = 'PARQUET')
 ----
-UNLOAD is not supported, write query results with COPY (query) TO 'location' (FORMAT parquet)
+UNLOAD is not supported, use query results with COPY (query) TO 'location' (FORMAT parquet)
 
 
 # StageReference

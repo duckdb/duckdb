@@ -2,8 +2,8 @@
 
 fallback MissingSemicolon <- ^ Statement @ RecoveryStatementBeginning => "two statements must be separated by a semicolon (;)"
 fallback StatementStartsWithClause <- ^ @ ('WHERE' / 'GROUP' / 'HAVING' / 'ORDER' / 'LIMIT' / 'AND' / 'OR') => "a statement cannot start with {1}; if it continues the statement before it, remove the semicolon between them"
-fallback HashCommentAtStart <- ^ @ '#' => "# does not start a comment: write -- for a comment to the end of the line, or /* ... */"
-fallback HashComment <- @ '#' ReservedIdentifier => "# does not start a comment: write -- for a comment to the end of the line, or /* ... */"
-fallback CreateTableWithoutParentheses <- 'CREATE' OrReplace? Temporary? 'TABLE' IfNotExists? QualifiedName @ Identifier Type => "column definitions go in parentheses: CREATE TABLE {6} ({7} {8})"
+fallback HashCommentAtStart <- ^ @ '#' => "# does not start a comment: use -- for a comment to the end of the line, or /* ... */"
+fallback HashComment <- @ '#' ReservedIdentifier => "# does not start a comment: use -- for a comment to the end of the line, or /* ... */"
+fallback CreateTableWithoutParentheses <- 'CREATE' OrReplace? Temporary? 'TABLE' IfNotExists? QualifiedName @ Identifier Type => "column definitions go in parentheses" ->* "CREATE TABLE {6} ({7} {8})"
 fallback IsWithValue <- ('WHERE' / 'AND' / 'OR' / 'ON' / 'WHEN' / 'HAVING' / 'QUALIFY' / 'SELECT' / ',' / '(' / 'THEN' / 'ELSE' / 'NOT') OtherOperatorExpression 'IS' 'NOT'? @ RecoveryValue => "IS only tests for NULL, TRUE, FALSE and UNKNOWN; to compare two values use = or <>, or IS [NOT] DISTINCT FROM to treat NULL as a value"
-fallback AttachWithoutAs <- 'ATTACH' StringLiteral @ Identifier => "the name of an attached database follows AS: ATTACH {2} AS {3}"
+fallback AttachWithoutAs <- 'ATTACH' StringLiteral @ Identifier => "the name of an attached database follows AS" ->* "ATTACH {2} AS {3}"

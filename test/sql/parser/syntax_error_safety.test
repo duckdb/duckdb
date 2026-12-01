@@ -16,7 +16,7 @@ ORDER BY must come before LIMIT
 statement error
 SELECT a FROM t GROUP BY a HAVING count(*) > 1 WHERE a > 1
 ----
-WHERE filters rows and must come before GROUP BY; to filter groups after aggregation, use HAVING
+WHERE filters rows and must come before GROUP BY; HAVING filters groups after aggregation, write WHERE a > 1 GROUP BY a HAVING count(*) > 1
 
 statement error
 SELECT (SELECT b FROM u ORDER BY b WHERE b > 1) FROM t
@@ -248,7 +248,7 @@ Did you mean "WHERE"?
 statement error
 CREATE SCHEMA IF NOT EXIS
 ----
-Did you mean "EXISTS"?
+"EXIS" is not a keyword here, expected "EXISTS"
 
 statement error
 SELECT DISTINT ON (a) a, b FROM t
@@ -269,7 +269,7 @@ Did you mean "BETWEEN 6"?
 statement error
 SELECT a FROM t WHERE a = 1 ANDb = 2
 ----
-Did you mean "AND"?
+"ANDb" is not a keyword here, expected "AND"
 
 statement error
 SELECT a FROM t ORDR BY a

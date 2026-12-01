@@ -53,7 +53,7 @@ write INSERT INTO
 statement error
 INSERT INTO TABLE t VALUES (1, 'x')
 ----
-write INSERT INTO followed by the table name, without TABLE
+use INSERT INTO followed by the table name, without TABLE
 
 
 # ValuesStatementWithoutParentheses
@@ -67,7 +67,7 @@ each row of VALUES goes in parentheses: VALUES (1), (2) is two rows of one colum
 statement error
 INSERT INTO t SET a = 1
 ----
-INSERT ... SET is not supported, write INSERT INTO t (column, ...) VALUES (value, ...)
+INSERT ... SET is not supported, use INSERT INTO t (column, ...) VALUES (value, ...)
 
 
 # InsertIgnore
@@ -81,14 +81,14 @@ INSERT IGNORE is not supported; INSERT OR IGNORE INTO skips rows that violate a 
 statement error
 INSERT ALL INTO t VALUES (1, 'x') INTO t VALUES (2, 'y') SELECT * FROM dual
 ----
-INSERT ALL is not supported: write one INSERT per table; several rows go into one VALUES list: VALUES (...), (...)
+INSERT ALL is not supported: use one INSERT per table; several rows go into one VALUES list: VALUES (...), (...)
 
 
 # InsertOverwriteDirectory
 statement error
 INSERT OVERWRITE DIRECTORY '/x' SELECT * FROM t
 ----
-INSERT OVERWRITE DIRECTORY is not supported, write files with COPY (query) TO 'path' (FORMAT ...)
+INSERT OVERWRITE DIRECTORY is not supported, use files with COPY (query) TO 'path' (FORMAT ...)
 
 
 # InsertOverwrite
@@ -138,12 +138,12 @@ ON DUPLICATE KEY UPDATE is not supported, use ON CONFLICT (key columns) DO UPDAT
 statement error
 REPLACE INTO t VALUES (1, 'x')
 ----
-REPLACE INTO is not supported, use INSERT OR REPLACE INTO
+REPLACE INTO is not supported, write INSERT OR REPLACE INTO
 
 statement error
 REPLACE INTO t (a) VALUES (1)
 ----
-REPLACE INTO is not supported, use INSERT OR REPLACE INTO
+REPLACE INTO is not supported, write INSERT OR REPLACE INTO
 
 
 # Upsert
@@ -190,7 +190,7 @@ FROM comes after SET in UPDATE: UPDATE t SET ... FROM ... WHERE ...
 statement error
 UPDATE t JOIN t2 ON t.a = t2.a SET t.b = t2.b
 ----
-UPDATE cannot join: write UPDATE t SET ... FROM other_table WHERE join_condition
+UPDATE cannot join: use UPDATE t SET ... FROM other_table WHERE join_condition
 
 
 # UpdateOrAction
@@ -225,14 +225,14 @@ DELETE removes whole rows and takes no column list: DELETE FROM table WHERE ...
 statement error
 DELETE t FROM t JOIN t2 ON t.a = t2.a
 ----
-DELETE t FROM ... is not supported: write DELETE FROM t USING other_table WHERE join_condition
+DELETE t FROM ... is not supported: use DELETE FROM t USING other_table WHERE join_condition
 
 
 # DeleteWithJoin
 statement error
 DELETE FROM t JOIN t2 ON t.a = t2.a WHERE t2.c = 1
 ----
-DELETE cannot join: write DELETE FROM t USING other_table WHERE join_condition
+DELETE cannot join: use DELETE FROM t USING other_table WHERE join_condition
 
 
 # DeleteTop

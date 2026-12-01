@@ -1,4 +1,6 @@
 #include "catch.hpp"
+#include <fstream>
+#include <set>
 #include <algorithm>
 #include <atomic>
 #include <thread>
@@ -994,6 +996,235 @@ TEST_CASE("Grammar extensions contribute recovery rules for syntax errors", "[ap
 	// the rule is listed with the changes of the extension
 	result = con.Query("SELECT count(*) FROM duckdb_grammar_changes() WHERE type = 'ADD_RECOVERY_RULE'");
 	REQUIRE(CHECK_COLUMN(result, 0, {1}));
+}
+
+namespace {
+
+//! The entries of the JSON array of strings that suggested_statements holds
+vector<string> ParseSuggestedStatements(const string &json) {
+	vector<string> result;
+	idx_t i = 0;
+	while (i < json.size()) {
+		if (json[i] != '"') {
+			i++;
+			continue;
+		}
+		string entry;
+		for (i++; i < json.size() && json[i] != '"'; i++) {
+			if (json[i] != '\\' || i + 1 >= json.size()) {
+				entry += json[i];
+				continue;
+			}
+			i++;
+			switch (json[i]) {
+			case 'n':
+				entry += '\n';
+				break;
+			case 't':
+				entry += '\t';
+				break;
+			case 'r':
+				entry += '\r';
+				break;
+			default:
+				entry += json[i];
+			}
+		}
+		i++;
+		result.push_back(entry);
+	}
+	return result;
+}
+
+//! The statements of the `statement error` blocks of a sqllogictest file
+vector<string> ReadErrorStatements(const string &path) {
+	std::ifstream file(path);
+	REQUIRE(file.good());
+	vector<string> result;
+	string line;
+	while (std::getline(file, line)) {
+		if (!StringUtil::StartsWith(line, "statement error")) {
+			continue;
+		}
+		string sql;
+		while (std::getline(file, line) && line != "----") {
+			sql += (sql.empty() ? "" : "\n") + line;
+		}
+		result.push_back(sql);
+	}
+	return result;
+}
+
+} // namespace
+
+TEST_CASE("What a syntax error hint says to write parses and binds on a schema", "[api][grammar_extension]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	// the tables and columns that the statements of the syntax error tests use
+	for (auto &sql :
+	     {"CREATE TABLE t (a INTEGER, b VARCHAR, c INTEGER, d DATE, x INTEGER, y INTEGER, i INTEGER, "
+	      "j INTEGER, id INTEGER, name VARCHAR, l INTEGER[], \"order\" INTEGER, \"group\" VARCHAR)",
+	      "CREATE TABLE u (a INTEGER, b VARCHAR, c INTEGER, id INTEGER)", "CREATE TABLE t1 (a INTEGER, b VARCHAR)",
+	      "CREATE TABLE t2 (a INTEGER, b VARCHAR, c INTEGER)", "CREATE TABLE s (a INTEGER, b VARCHAR)",
+	      "CREATE TABLE tbl (a INTEGER, b VARCHAR, i INTEGER)", "CREATE INDEX idx ON t (a)",
+	      "CREATE VIEW v AS SELECT a, b FROM t", "CREATE SEQUENCE seq", "PREPARE p AS SELECT 1"}) {
+		REQUIRE_NO_FAIL(*con.Query(sql));
+	}
+	vector<string> files;
+	for (auto &name :
+	     {"recovery_rules/artefacts", "recovery_rules/behaviour", "recovery_rules/case", "recovery_rules/clause_order",
+	      "recovery_rules/copy", "recovery_rules/cte", "recovery_rules/ddl", "recovery_rules/dml",
+	      "recovery_rules/expressions", "recovery_rules/fallback", "recovery_rules/joins", "recovery_rules/statements",
+	      "recovery_rules/subqueries", "syntax_error_hints", "syntax_error_repairs", "syntax_error_safety"}) {
+		files.push_back(string("test/sql/parser/") + name + ".test");
+	}
+	// The statements whose suggestion parses but does not bind here, with the binder's reason. None is the hint's
+	// doing: the statement of the test case itself does not fit the schema (types, grouping, a file, a function).
+	set<string> does_not_bind {
+	    // Binder Error: Cannot compare values of type VARCHAR and type INTEGER_L
+	    R"SQL(SELECT (SELECT b FROM u ORDER BY b WHERE b > 1) FROM t)SQL",
+	    R"SQL(SELECT * FROM (SELECT a FROM t ORDER BY a WHERE b > 1) x)SQL",
+	    R"SQL(SELECT a FROM t ORDER BY a WHERE b > 1)SQL",
+	    R"SQL(SELECT a FROM t WHERE b > 1 ODRER BY a)SQL",
+	    R"SQL(SELECT a WHERE b > 1 FROM t)SQL",
+	    R"SQL(SELECT a, count(*) FROM t GROUP BY a WHERE b > 1)SQL",
+	    // Binder Error: Failed to create foreign key: there is no primary key or
+	    R"SQL(CREATE TABLE x (a INT, FOREIGN KEY a REFERENCES t (a)))SQL",
+	    // Binder Error: No function matches the given name and argument types '+
+	    R"SQL(SELECT a FROM t WHERE a BETWEEN b + 1, 2 * b)SQL",
+	    // Binder Error: No function matches the given name and argument types 'u
+	    R"SQL(SELECT a, upper upper(x) FROM t)SQL",
+	    // Binder Error: Set operations can only apply to expressions with the sa
+	    R"SQL(SELECT * FROM t MINUS SELECT * FROM t2)SQL",
+	    // Binder Error: There are no UNIQUE/PRIMARY KEY constraints that refer t
+	    R"SQL(REPLACE INTO t (a) VALUES (1))SQL",
+	    R"SQL(REPLACE INTO t VALUES (1, 'x'))SQL",
+	    // Binder Error: column ... must appear in the GROUP BY clause or be used
+	    R"SQL(SELECT a, count(*) FROM t GROUP BY a WHERE b > 1)SQL",
+	    // Binder Error: column ... must appear in the GROUP BY clause or must be
+	    R"SQL(SELECT * FROM t GROUP BY a HAVNG count(*) > 1)SQL",
+	    R"SQL(SELECT * FROM t GROUP x)SQL",
+	    R"SQL(SELECT * FROM t WHERE x = 1 GRUOP BY x)SQL",
+	    R"SQL(SELECT * FROM t WHERE x = 1, GROUP BY x)SQL",
+	    R"SQL(SELECT a count(*) FROM t)SQL",
+	    R"SQL(SELECT a x count(*) y FROM t)SQL",
+	    // Binder Error: table ... has 13 columns but 2 values were supplied
+	    R"SQL(INSERT IN t VALUES (1, 'x'))SQL",
+	    R"SQL(INSERT INTO t VALEUS (1, 2))SQL",
+	    R"SQL(INSERT INTO t VALUES (1, 2) (3, 4))SQL",
+	    R"SQL(INSERT TO t VALUES (1, 'x'))SQL",
+	    // Binder Error: table ... has 13 columns but 3 values were supplied
+	    R"SQL(INSERT INTO t VALUES ('Bob' 6, 3))SQL",
+	    // Catalog Error: Index with name i does not exist
+	    R"SQL(DROP INDEX i ON t)SQL",
+	    // Catalog Error: Table Function with name f does not exist
+	    R"SQL(CALL f)SQL",
+	    // IO Error: No files found that match the pattern ...
+	    R"SQL(SELECT * FROM read_csv('x.csv', header = true, delim = ',';)SQL",
+	};
+	set<string> verified_rules;
+	set<string> unexpected;
+	idx_t checked = 0;
+	idx_t bound = 0;
+	for (auto &path : files) {
+		for (auto &sql : ReadErrorStatements(path)) {
+			auto result = con.Query(sql);
+			if (!result->HasError()) {
+				continue;
+			}
+			auto info = result->GetErrorObject().ExtraInfo();
+			auto suggested = info.find("suggested_statements");
+			if (suggested == info.end()) {
+				continue;
+			}
+			INFO(sql);
+			REQUIRE(info["suggestion_verified"] == "parse");
+			for (auto &statement : ParseSuggestedStatements(suggested->second)) {
+				INFO(statement);
+				checked++;
+				// valid for a parser that knows nothing about this connection
+				Parser parser(ParserOptions::Builtin());
+				REQUIRE_NOTHROW(parser.ParseQuery(statement));
+				REQUIRE(!parser.statements.empty());
+				// and it binds: nothing is run. The suggestion is the whole query text, which can be several statements
+				string bind_error;
+				for (auto &parsed : parser.statements) {
+					auto prepared = con.Prepare(std::move(parsed));
+					if (prepared->HasError()) {
+						bind_error = prepared->GetError();
+						break;
+					}
+				}
+				if (bind_error.empty()) {
+					bound++;
+				} else if (!does_not_bind.count(sql)) {
+					unexpected.insert(sql + "  =>  " + statement + "  =>  " + bind_error.substr(0, 120));
+				}
+			}
+			if (info.count("recovery_rule")) {
+				verified_rules.insert(info["recovery_rule"]);
+			}
+		}
+	}
+	string unexpected_list;
+	for (auto &entry : unexpected) {
+		unexpected_list += entry + "\n";
+	}
+	INFO(unexpected_list);
+	REQUIRE(unexpected.empty());
+	REQUIRE(checked > 150);
+	// most suggestions bind
+	REQUIRE(bound * 10 > checked * 8);
+
+	// every rule that declares a replacement has a test case in which the replacement is suggested
+	auto grammar = CompiledGrammar::Create();
+	auto recovery = grammar->GetRecoveryGrammar();
+	REQUIRE(recovery);
+	vector<string> untested;
+	for (auto &rule : recovery->rules) {
+		if (!rule.replacements.empty() && !verified_rules.count(rule.name)) {
+			untested.push_back(rule.name);
+		}
+	}
+	INFO(StringUtil::Join(untested, ", "));
+	REQUIRE(untested.empty());
+}
+
+class AddBrokenReplacementRule final : public GrammarExtension {
+public:
+	AddBrokenReplacementRule() : GrammarExtension("broken_replacement_rule", "A replacement that does not parse") {
+	}
+
+	vector<GrammarChange> GetChanges() const override {
+		vector<GrammarChange> changes;
+		changes.push_back(GrammarChange::AddRecoveryRule(
+		    "FrobnicateRows <- @ 'FROBNICATE' NumberLiteral => \"FROBNICATE is not supported\" -> \"LIMIT ) {2}\""));
+		return changes;
+	}
+};
+
+TEST_CASE("A replacement that does not parse is never suggested", "[api][grammar_extension]") {
+	DuckDB db(nullptr);
+	GrammarExtension::Register(*db.instance, make_shared_ptr<AddBrokenReplacementRule>());
+	Connection con(db);
+	REQUIRE_NO_FAIL(*con.Query("CREATE TABLE t(a INTEGER)"));
+	REQUIRE_NO_FAIL(*con.Query("SET active_grammar_extensions = ['broken_replacement_rule']"));
+	auto result = con.Query("SELECT a FROM t FROBNICATE 5");
+	REQUIRE(result->HasError());
+#ifdef DEBUG
+	// a rule bug: debug builds raise it
+	REQUIRE(result->GetErrorObject().Type() == ExceptionType::INTERNAL);
+#else
+	auto info = result->GetErrorObject().ExtraInfo();
+	REQUIRE(info["recovery_rule"] == "FrobnicateRows");
+	REQUIRE(info.count("suggested_statements") == 0);
+	REQUIRE(info.count("suggestion_verified") == 0);
+	REQUIRE(info["suggestion_suppressed"] == "the suggestion does not parse");
+	// the prose of the rule is all that is shown
+	REQUIRE(StringUtil::Contains(result->GetError(), "FROBNICATE is not supported"));
+	REQUIRE(!StringUtil::Contains(result->GetError(), "write"));
+	REQUIRE(!StringUtil::Contains(result->GetError(), "LIMIT )"));
+#endif
 }
 
 TEST_CASE("All built-in recovery rules compile", "[api][grammar_extension]") {

@@ -6,35 +6,35 @@
 statement error
 SELECT a FROM t WHERE a BETWEEN 1, 5
 ----
-the bounds of BETWEEN are joined by AND: BETWEEN 1 AND 5
+the bounds of BETWEEN are joined by AND, write BETWEEN 1 AND 5
 
 
 # BetweenWithTo
 statement error
 SELECT a FROM t WHERE a BETWEEN 1 TO 5
 ----
-the bounds of BETWEEN are joined by AND: BETWEEN 1 AND 5
+the bounds of BETWEEN are joined by AND, write BETWEEN 1 AND 5
 
 
 # CastWithComma
 statement error
 SELECT CAST(a, INTEGER) FROM t
 ----
-write CAST(a AS INTEGER)
+the type of a cast follows AS, write AS INTEGER
 
 
 # CastTypeInParentheses
 statement error
 SELECT CAST(a AS (INTEGER)) FROM t
 ----
-the type is written without parentheses: CAST(a AS INTEGER)
+the type is written without parentheses, write INTEGER
 
 
 # ExtractWithComma
 statement error
 SELECT EXTRACT(year, d) FROM t
 ----
-write EXTRACT(year FROM value), or date_part('year', value)
+use EXTRACT(year FROM value), or date_part('year', value)
 
 
 # PositionWithComma
@@ -81,7 +81,7 @@ a list literal is written with square brackets: [1, 2, 3]
 statement error
 SELECT a FROM t WHERE a IS NOT NONE
 ----
-write IS NULL or IS NOT NULL
+use IS NULL or IS NOT NULL
 
 
 # IsNotIn
@@ -95,21 +95,21 @@ write NOT IN
 statement error
 SELECT a FROM t WHERE a NOT IS NULL
 ----
-NOT comes after IS: IS NOT NULL
+NOT comes after IS, write IS NOT
 
 
 # NotBeforeComparison
 statement error
 SELECT a FROM t WHERE a NOT = 1
 ----
-NOT cannot stand before =: write NOT (a = b), or use the opposite comparison
+NOT cannot stand before =: use NOT (a = b), or use the opposite comparison
 
 
 # LikeBeforeNot
 statement error
 SELECT a FROM t WHERE b LIKE NOT 'x'
 ----
-NOT comes before LIKE: NOT LIKE 'x'
+NOT comes before LIKE, write NOT LIKE 'x'
 
 
 # LikeAnyAll
@@ -152,7 +152,7 @@ DISTINCT goes inside the parentheses of the aggregate: count(DISTINCT x)
 statement error
 SELECT count(a DISTINCT) FROM t
 ----
-DISTINCT comes before the argument: (DISTINCT a)
+DISTINCT comes before the argument, write (DISTINCT a)
 
 
 # LambdaWithoutColon
@@ -199,31 +199,31 @@ SELECT a FROM t WHERE a := 1
 statement error
 SELECT a FROM t WHERE a = :x
 ----
-named parameters are written with $: $x
+named parameters are written with $, write $x
 
 statement error
 SELECT a FROM t WHERE a = :val
 ----
-named parameters are written with $: $val
+named parameters are written with $, write $val
 
 
 # CompoundAssignment
 statement error
 UPDATE t SET a += 1
 ----
-+= is not supported: write the column on both sides, e.g. SET a = a + 1
++= is not supported: use the column on both sides, e.g. SET a = a + 1
 
 statement error
 UPDATE t SET a -= 1
 ----
--= is not supported: write the column on both sides, e.g. SET a = a + 1
+-= is not supported: use the column on both sides, e.g. SET a = a + 1
 
 
 # XorOperator
 statement error
 SELECT a FROM t WHERE a > 1 XOR c > 1
 ----
-XOR is not supported: use xor(a, b) for integers and bits; for booleans write a <> b
+XOR is not supported: use xor(a, b) for integers and bits; for booleans use a <> b
 
 
 # DivOperator
@@ -339,7 +339,7 @@ a list type is written type[], e.g. INTEGER[]
 statement error
 SELECT max(d).* FROM t
 ----
-to expand a struct that a function returns into columns, write unnest(function(...))
+to expand a struct that a function returns into columns, use unnest(function(...))
 
 
 # BetweenSymmetric
@@ -386,17 +386,17 @@ IS and != cannot be combined, write IS NOT NULL
 statement error
 SELECT a FROM t WHERE a NULL
 ----
-a value followed by NULL is not a condition, write a IS NULL (or IS NOT NULL)
+a value followed by NULL is not a condition (IS NOT NULL tests the opposite), write IS NULL
 
 statement error
 SELECT CASE WHEN a NULL THEN 1 ELSE 2 END FROM t
 ----
-a value followed by NULL is not a condition, write a IS NULL (or IS NOT NULL)
+a value followed by NULL is not a condition (IS NOT NULL tests the opposite), write IS NULL
 
 statement error
 SELECT a FROM t WHERE a = 1 AND t.b NULL ORDER BY a
 ----
-a value followed by NULL is not a condition, write t.b IS NULL (or IS NOT NULL)
+a value followed by NULL is not a condition (IS NOT NULL tests the opposite), write IS NULL
 
 # SortDescending
 statement error

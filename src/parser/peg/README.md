@@ -337,6 +337,51 @@ RenameTableStatement <- ^ @ 'RENAME' 'TABLE' BaseTableName 'TO' Identifier => "R
 - A rule prefixed with `fallback` only applies when neither a regular recovery rule nor a generic repair does (see
   `fallback.gram`). Use it for general patterns that would otherwise hide a more specific hint.
 
+### What to write: replacements
+
+The message of a rule says what is wrong. What to write instead is declared separately, as a replacement of the
+matched text, and is never part of the message (`make parser-grammar` rejects a message that contains "write"):
+
+```
+LimitOffsetComma <- 'LIMIT' @ NumberLiteral ',' NumberLiteral => "LIMIT offset, count is not supported" ->* "LIMIT {4} OFFSET {2}"
+SortDescending <- @ 'DSC' => "DSC is not a sort direction" -> "DESC"
+SelectTop <- 'SELECT' DistinctClause? @ 'TOP' NumberLiteral => "TOP is not supported: ..." -> "" +> "LIMIT {4}"
+MisplacedWhereAfterGroupBy <- GroupByClause HavingClause? @ 'WHERE' Expression => "WHERE filters rows ..." ->* "WHERE {4} {1} {2}" | -> "HAVING {4}"
+```
+
+- `-> "text"` replaces the offending span, `->* "text"` the whole match (context and span). An empty text removes
+  what it replaces.
+- `+> "text"` after a replacement adds text at the end of the statement.
+- `|` separates alternatives, for mistakes where the user has to choose; each is checked on its own.
+- `{n}` works as in the message. A replacement is built from the user's own text: a rule that can only give a
+  schematic example (`use DESCRIBE table_name`) has no replacement and is descriptive.
+
+The replacement becomes an edit of the statement. Before the hint is worded, the edited statement is parsed with
+the grammar of the connection (tokenizer, grammar with its extensions, transformer). Only if it parses is the
+replacement shown, as `message, write <replacement>` (`remove <text>` for a deletion, `write <text> at the end of the
+statement` for `+>`, further alternatives as `(or write <replacement>)`), so the text that is shown and the text that was checked cannot differ. If it does not
+parse - the statement has a second error, or the user's text does not fit the replacement - the message is shown on
+its own. A replacement that fails to parse where it was applied is a bug of the rule: debug builds throw an
+`InternalException`.
+
+The generic repairs go through the same gate: `Did you mean "X"?`, `Missing "X"`, `Unexpected "X"`, quoting a
+keyword, a moved clause, split and joined words are edits of the statement, and each is only worded as a repair if
+the edited statement parses. A misspelled keyword whose correction gets the parser further but leaves another error
+is described instead (`"SELCT" is not a keyword here, expected "SELECT"`).
+
+The statements that parsed are attached to the error for tools and agents:
+
+| Extra info key | Value |
+|---|---|
+| `suggested_statements` | JSON array of query texts: the text that was sent, with the failing statement repaired (statements before and after it are kept, and those after it are parsed as well); one entry per alternative, in the order the hint names them; absent if the hint only describes the error |
+| `suggestion_verified` | `parse`: each suggested statement was parsed before it was shown |
+| `suggestion_suppressed` | why a repair was found but not suggested (`the statement has another error`, `the suggestion does not parse`) |
+| `recovery_rule` | the name of the recovery rule that gave the hint |
+
+The CLI prints them with the error in JSON mode. `test/api/test_grammar_extension.cpp` runs the statements of all
+syntax error tests on a schema and checks that every suggested statement parses with a parser that has no connection
+and binds (`Prepare`), and that every rule with a replacement has a test case in which it is suggested.
+
 ### When a rule applies
 
 After a statement failed to parse, a rule applies if its pattern matches somewhere at or before the token the parser
@@ -412,7 +457,8 @@ Recovery rules are not part of the grammar that statements are parsed with:
   that does not exist, uses `@`, `^` or `{n}` wrongly, or defines a name twice. A rule that fails to compile at run
   time throws in debug builds and is reported by `CompiledGrammar::RecoveryGrammarError()`;
   `test/api/test_grammar_extension.cpp` compiles all built-in rules.
-- Add a case to `test/sql/parser/recovery_rules/` for each rule.
+- Add a case to `test/sql/parser/recovery_rules/` for each rule. For a rule with a replacement, use tables and
+  columns of the schema in `test/api/test_grammar_extension.cpp`, so that the suggested statement binds.
 
 Extensions add recovery rules for their own syntax with `GrammarChange::AddRecoveryRule(definition)`; the rule can
 reference the rules the extension adds. Grammars built by a `DialectExtension` do not get recovery rules yet.

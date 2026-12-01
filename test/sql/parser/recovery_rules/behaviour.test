@@ -35,13 +35,13 @@ RENAME TABLE is not supported, write ALTER TABLE t RENAME TO t3
 statement error
 SELECT a FROM t WHERE a BETWEEN b + 1, 2 * b
 ----
-the bounds of BETWEEN are joined by AND: BETWEEN b + 1 AND 2 * b
+the bounds of BETWEEN are joined by AND, write BETWEEN b + 1 AND 2 * b
 
 # of the rules that apply, the one that matched the most tokens wins
 statement error
 SELECT TOP 10 PERCENT a FROM t
 ----
-TOP ... PERCENT is not supported, write LIMIT 10% at the end of the query
+TOP ... PERCENT is not supported: the share of rows is limited with LIMIT n% at the end of the query, remove TOP 10 PERCENT and write LIMIT 10% at the end of the statement
 
 statement error
 SELECT TOP 10 WITH TIES a FROM t ORDER BY a
@@ -95,7 +95,7 @@ SELECT * FROM #tmp
 statement error
 SELECT a, count(*) FROM t GROUP BY a WHERE b > 1
 ----
-WHERE filters rows and must come before GROUP BY; to filter groups after aggregation, use HAVING
+WHERE filters rows and must come before GROUP BY; HAVING filters groups after aggregation, write WHERE b > 1 GROUP BY a (or write HAVING b > 1)
 
 statement error
 INSERT INTO t VALUES 1, 2
@@ -105,7 +105,7 @@ VALUES (1), (2) is two rows of one column, VALUES (1, 2) is one row of two colum
 statement error
 SELECT * FROM t LEFT INNER JOIN t2 ON t.a = t2.a
 ----
-LEFT and INNER contradict each other: write LEFT JOIN or INNER JOIN
+LEFT and INNER contradict each other: use LEFT JOIN or INNER JOIN
 
 # Places where a rule looks close but must not fire are checked in test/api/test_grammar_extension.cpp, which can
 # see that an error carries no recovery rule. Here: the hints that such statements get instead.
@@ -125,4 +125,4 @@ syntax error at or near "ON"
 statement error
 SELECT * FROM t WHERE a = 1 ORDR
 ----
-Did you mean "ORDER"?
+"ORDR" is not a keyword here, expected "ORDER"

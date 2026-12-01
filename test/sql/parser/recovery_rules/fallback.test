@@ -25,14 +25,14 @@ a statement cannot start with WHERE; if it continues the statement before it, re
 statement error
 SELECT a FROM t # comment
 ----
-# does not start a comment: write -- for a comment to the end of the line, or /* ... */
+# does not start a comment: use -- for a comment to the end of the line, or /* ... */
 
 
 # CreateTableWithoutParentheses
 statement error
 CREATE TABLE x a INTEGER
 ----
-column definitions go in parentheses: CREATE TABLE x (a INTEGER)
+column definitions go in parentheses, write CREATE TABLE x (a INTEGER)
 
 
 # IsWithValue
@@ -51,14 +51,14 @@ IS only tests for NULL, TRUE, FALSE and UNKNOWN; to compare two values use = or 
 statement error
 ATTACH 'x.db' y
 ----
-the name of an attached database follows AS: ATTACH 'x.db' AS y
+the name of an attached database follows AS, write ATTACH 'x.db' AS y
 
 
 # HashComment
 statement error
 SELECT a FROM t WHERE a > 1 # only the large ones
 ----
-# does not start a comment: write -- for a comment to the end of the line, or /* ... */
+# does not start a comment: use -- for a comment to the end of the line, or /* ... */
 
 # a list bullet in front of a statement is not a missing semicolon
 statement error

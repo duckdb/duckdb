@@ -4,7 +4,7 @@ CteWithoutAs <- 'WITH' 'RECURSIVE'? ColIdOrString @ '(' RecoveryQueryStart => "a
 CteWithoutParentheses <- 'WITH' 'RECURSIVE'? ColIdOrString ColumnAliases? 'AS' Materialized? @ RecoveryQueryStart => "the query of a CTE goes in parentheses: {3} AS (SELECT ...)"
 CteWithEquals <- 'WITH' 'RECURSIVE'? ColIdOrString @ '=' => "a CTE is written name AS (query): {3} AS (...)"
 CteRecursiveAfterName <- 'WITH' ColIdOrString @ 'RECURSIVE' => "RECURSIVE comes right after WITH: WITH RECURSIVE {2} AS (...)"
-CteRecursiveBeforeWith <- ^ @ 'RECURSIVE' 'WITH' => "write WITH RECURSIVE"
+CteRecursiveBeforeWith <- ^ @ 'RECURSIVE' 'WITH' => "RECURSIVE follows WITH" -> "WITH RECURSIVE"
 CteRepeatedWith <- ')' ',' @ 'WITH' => "WITH is written once; further CTEs follow after a comma: WITH a AS (...), b AS (...)"
 CteWithoutStatement <- ^ WithClause @ RecoveryEnd => "a WITH clause must be followed by the statement that uses it, e.g. SELECT ... FROM cte_name"
 CteBeforeOtherStatement <- ^ WithClause @ ('COPY' / 'CREATE' / 'EXPLAIN') => "a WITH clause belongs to a query and cannot come before {2}: put it inside, e.g. COPY (WITH ... SELECT ...) TO 'file', CREATE TABLE name AS WITH ... SELECT ..., EXPLAIN WITH ... SELECT ..."

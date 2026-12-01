@@ -32,12 +32,12 @@ statement error
 SELECT * FROM t WHERE x = 1 GRUOP
 ----
 syntax error at or near "GRUOP"
-Did you mean "GROUP"?
+"GRUOP" is not a keyword here, expected "GROUP"
 
 statement error
 SELECT * FROM t WHERE x = 1 ORDR
 ----
-Did you mean "ORDER"?
+"ORDR" is not a keyword here, expected "ORDER"
 
 # keywords that start an expression are summarised as "an expression" but still get corrected
 statement error

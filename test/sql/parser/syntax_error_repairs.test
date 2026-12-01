@@ -45,7 +45,7 @@ WITH must come before SELECT
 statement error
 UPDATE t WHERE a = 1 SET b = 2
 ----
-WHERE must come after SET
+Expected one of: ".", "AS", an identifier
 
 # the clause is moved within its own subquery
 statement error

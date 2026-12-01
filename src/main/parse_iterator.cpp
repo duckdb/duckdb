@@ -269,6 +269,12 @@ bool ParseIterator::ConfirmSyntaxRepair(const ErrorData &error, unordered_map<st
 		}
 	}
 	auto other_keywords = StringUtil::Split(extra_info[SyntaxRepair::OTHER_KEYWORDS], ',');
+	string fallback_suggested;
+	auto fallback_suggested_entry = extra_info.find(SyntaxRepair::FALLBACK_SUGGESTED_STATEMENTS);
+	if (fallback_suggested_entry != extra_info.end()) {
+		fallback_suggested = fallback_suggested_entry->second;
+		extra_info.erase(fallback_suggested_entry);
+	}
 	auto fallback_message = extra_info[SyntaxRepair::FALLBACK_MESSAGE];
 	auto fallback_offset = extra_info[SyntaxRepair::FALLBACK_OFFSET];
 	auto fallback_length = extra_info[SyntaxRepair::FALLBACK_LENGTH];
@@ -299,6 +305,13 @@ bool ParseIterator::ConfirmSyntaxRepair(const ErrorData &error, unordered_map<st
 		return true;
 	}
 	message = fallback_message;
+	// the suggested statements are those of the error that is reported
+	extra_info.erase(SyntaxRepair::SUGGESTED_STATEMENTS);
+	extra_info.erase(SyntaxRepair::SUGGESTION_VERIFIED);
+	if (!fallback_suggested.empty()) {
+		extra_info[SyntaxRepair::SUGGESTED_STATEMENTS] = fallback_suggested;
+		extra_info[SyntaxRepair::SUGGESTION_VERIFIED] = "parse";
+	}
 	Exception::SetQueryLocation(QueryLocation(std::stoull(fallback_offset), std::stoull(fallback_length)), extra_info);
 	return true;
 }

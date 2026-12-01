@@ -6,18 +6,18 @@
 statement error
 SELECT unnest(ARRAY<INTEGER>[1, 2, 3])
 ----
-ARRAY<INTEGER>[...] is not supported: write the list as [...], and cast it if the element type matters: [...]::INTEGER[]
+ARRAY<INTEGER>[...] is not supported: use the list as [...], and cast it if the element type matters: [...]::INTEGER[]
 
 # Ellipsis
 statement error
 INSERT INTO t VALUES (1, 'a', ...)
 ----
-... is a placeholder, not SQL: write out what it stands for
+... is a placeholder, not SQL: use out what it stands for
 
 statement error
 SELECT a, b, ... FROM t
 ----
-... is a placeholder, not SQL: write out what it stands for
+... is a placeholder, not SQL: use out what it stands for
 
 # ClosingTag, ClosingTagInside
 statement error
@@ -79,7 +79,7 @@ SELECT a FROM {table_name}
 statement error
 SELECT a FROM t WHERE b BETWEEN %(lo)s AND %(hi)s
 ----
-%(lo)s is a parameter marker of a client library, not SQL: write ? or a named parameter such as $name for a prepared statement, or the value itself
+%(lo)s is a parameter marker of a client library, not SQL: use ? or a named parameter such as $name for a prepared statement, or the value itself
 
 # ListBullet
 statement error
@@ -112,7 +112,7 @@ a statement cannot start with a prompt (>): it looks like the echo of a shell or
 statement error
 SELECT a FROM $SCHEMA.t
 ----
-$SCHEMA looks like a shell or template variable that was not expanded; a parameter cannot stand for a table name either: write the name itself
+$SCHEMA looks like a shell or template variable that was not expanded; a parameter cannot stand for a table name either: use the name itself
 
 # TildeFence
 statement error

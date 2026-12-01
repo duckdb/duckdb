@@ -3225,19 +3225,20 @@ const StringUtil::EnumStringLiteral *GetGrammarChangeTypeValues() {
 		{ static_cast<uint32_t>(GrammarChangeType::REPLACE_CHOICE), "REPLACE_CHOICE" },
 		{ static_cast<uint32_t>(GrammarChangeType::REPLACE_RULE), "REPLACE_RULE" },
 		{ static_cast<uint32_t>(GrammarChangeType::SET_TRANSFORM), "SET_TRANSFORM" },
-		{ static_cast<uint32_t>(GrammarChangeType::ADD_TERMINAL_RULE_OVERRIDE), "ADD_TERMINAL_RULE_OVERRIDE" }
+		{ static_cast<uint32_t>(GrammarChangeType::ADD_TERMINAL_RULE_OVERRIDE), "ADD_TERMINAL_RULE_OVERRIDE" },
+		{ static_cast<uint32_t>(GrammarChangeType::ADD_RECOVERY_RULE), "ADD_RECOVERY_RULE" }
 	};
 	return values;
 }
 
 template<>
 const char* EnumUtil::ToChars<GrammarChangeType>(GrammarChangeType value) {
-	return StringUtil::EnumToString(GetGrammarChangeTypeValues(), 8, "GrammarChangeType", static_cast<uint32_t>(value));
+	return StringUtil::EnumToString(GetGrammarChangeTypeValues(), 9, "GrammarChangeType", static_cast<uint32_t>(value));
 }
 
 template<>
 GrammarChangeType EnumUtil::FromString<GrammarChangeType>(const char *value) {
-	return static_cast<GrammarChangeType>(StringUtil::StringToEnum(GetGrammarChangeTypeValues(), 8, "GrammarChangeType", value));
+	return static_cast<GrammarChangeType>(StringUtil::StringToEnum(GetGrammarChangeTypeValues(), 9, "GrammarChangeType", value));
 }
 
 const StringUtil::EnumStringLiteral *GetGroupByExpressionInfoTypeValues() {
