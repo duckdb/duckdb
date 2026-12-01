@@ -6,12 +6,9 @@
 #include "duckdb/catalog/catalog_entry/scalar_macro_catalog_entry.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/function/aggregate/distributive_functions.hpp"
-#include "duckdb/function/aggregate/distributive_function_utils.hpp"
 #include "duckdb/parser/expression/case_expression.hpp"
-#include "duckdb/parser/expression/conjunction_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
-#include "duckdb/parser/expression/operator_expression.hpp"
 #include "duckdb/parser/expression/star_expression.hpp"
 #include "duckdb/parser/expression/window_expression.hpp"
 #include "duckdb/planner/binder.hpp"
@@ -118,22 +115,6 @@ static void RewriteFilteredCountStar(WindowExpression &window) {
 	window.SetFunctionName(CountFun::Name);
 }
 
-//! Preserve the grouping expressions accepted for a qualified star in a window.
-static unique_ptr<ParsedExpression> GroupedStarExpression(BindContext &context, StarExpression &star) {
-	vector<unique_ptr<ParsedExpression>> columns;
-	context.GenerateAllColumnExpressions(star, columns);
-	for (auto &column : columns) {
-		column = make_uniq<OperatorExpression>(ExpressionType::OPERATOR_IS_NOT_NULL, std::move(column));
-	}
-	auto result = make_uniq<CaseExpression>();
-	CaseCheck check;
-	check.when_expr = make_uniq<ConjunctionExpression>(ExpressionType::CONJUNCTION_OR, std::move(columns));
-	check.then_expr = ConstantExpression::FromValue(Value::BIGINT(1));
-	result->CaseChecksMutable().push_back(std::move(check));
-	result->ElseMutable() = ConstantExpression::FromValue(Value());
-	return std::move(result);
-}
-
 BindResult BaseSelectBinder::BindWindowExpression(WindowExpression &window, idx_t depth) {
 	QueryErrorContext error_context(window.GetQueryLocation());
 
@@ -204,20 +185,7 @@ BindResult BaseSelectBinder::BindWindowExpression(WindowExpression &window, idx_
 			continue;
 		}
 		auto &star = child.GetExpressionMutable()->Cast<StarExpression>();
-		if (node.groups.group_expressions.empty()) {
-			bound_columns.push_back({Identifier(star.ToString()), star.GetQueryLocation()});
-		} else {
-			auto grouping_expression = GroupedStarExpression(binder.bind_context, star);
-			(void)BindChild(grouping_expression, depth, error);
-			// A grouped row is present if any of its input rows came from the relation.
-			vector<unique_ptr<Expression>> values;
-			values.push_back(std::move(presence));
-			auto aggregate =
-			    FunctionBinder(binder).BindAggregateFunction(MaxFunction::GetFunction(), std::move(values));
-			auto index = ColumnBinding::PushExpression(node.aggregates, std::move(aggregate));
-			presence =
-			    make_uniq<BoundColumnRefExpression>(LogicalType::BOOLEAN, ColumnBinding(node.aggregate_index, index));
-		}
+		bound_columns.push_back({Identifier(star.ToString()), star.GetQueryLocation()});
 		bound_args.push_back(std::move(presence));
 	}
 	vector<unique_ptr<Expression>> bound_partitions;

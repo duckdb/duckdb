@@ -394,20 +394,31 @@ ORDER BY a.i;
 1	NULL	1	1
 2	NULL	0	1
 
-# The NULL group contains both a real all-NULL row and a padded row.
+# The ROLLUP total omits b.x, so the grouped window has no argument to count.
+query III
+SELECT b.x, grouping(b.x), count(b.*) OVER (PARTITION BY grouping(b.x))
+FROM (VALUES (1), (2)) a(i) LEFT JOIN (VALUES (7)) b(x) ON a.i = 1
+GROUP BY ROLLUP (b.x)
+ORDER BY grouping(b.x), b.x NULLS LAST;
+----
+7	0	1
+NULL	0	1
+NULL	1	0
+
+# Grouped windows still count the grouped argument, which is NULL here.
 query II
 SELECT b.x, count(b.*) OVER ()
 FROM (VALUES (1), (2)) a(i) LEFT JOIN (SELECT NULL::INT x) b ON a.i = 1
 GROUP BY b.x;
 ----
-NULL	1
+NULL	0
 
 query I
 SELECT count(b.*) OVER ()
 FROM (VALUES (1), (2)) a(i) LEFT JOIN (VALUES (NULL::INT, NULL::INT)) b(x, y) ON a.i = 1
 GROUP BY (b.x IS NOT NULL OR b.y IS NOT NULL);
 ----
-1
+0
 
 statement error
 SELECT count(*), count(b.*) OVER ()

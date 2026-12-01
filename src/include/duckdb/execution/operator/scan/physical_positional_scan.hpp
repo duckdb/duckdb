@@ -23,7 +23,7 @@ public:
 public:
 	//! Regular Table Scan
 	PhysicalPositionalScan(PhysicalPlan &physical_plan, vector<LogicalType> types, PhysicalOperator &left,
-	                       PhysicalOperator &right);
+	                       PhysicalOperator &right, bool left_marker, bool right_marker);
 
 	//! The child table functions
 	vector<reference<PhysicalOperator>> child_tables;
@@ -44,6 +44,16 @@ public:
 	bool IsSource() const override {
 		return true;
 	}
+
+private:
+	struct PresenceMarker {
+		idx_t column;
+		idx_t begin_table;
+		idx_t end_table;
+	};
+
+	vector<idx_t> table_offsets;
+	vector<PresenceMarker> markers;
 };
 
 } // namespace duckdb

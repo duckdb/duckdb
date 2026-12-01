@@ -2,7 +2,7 @@
 
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/common/string_util.hpp"
-#include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/parallel/interrupt.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/transaction/transaction.hpp"
@@ -13,29 +13,40 @@
 namespace duckdb {
 
 PhysicalPositionalScan::PhysicalPositionalScan(PhysicalPlan &physical_plan, vector<LogicalType> types,
-                                               PhysicalOperator &left, PhysicalOperator &right)
+                                               PhysicalOperator &left, PhysicalOperator &right, bool left_marker,
+                                               bool right_marker)
     : PhysicalOperator(physical_plan, PhysicalOperatorType::POSITIONAL_SCAN, std::move(types),
                        MaxValue(left.estimated_cardinality, right.estimated_cardinality)) {
-	// Manage the children ourselves
-	if (left.type == PhysicalOperatorType::TABLE_SCAN) {
-		child_tables.emplace_back(left);
-	} else if (left.type == PhysicalOperatorType::POSITIONAL_SCAN) {
-		auto &left_scan = left.Cast<PhysicalPositionalScan>();
-		child_tables = std::move(left_scan.child_tables);
-	} else {
-		throw InternalException("Invalid left input for PhysicalPositionalScan");
-	}
-
-	if (right.type == PhysicalOperatorType::TABLE_SCAN) {
-		child_tables.emplace_back(right);
-	} else if (right.type == PhysicalOperatorType::POSITIONAL_SCAN) {
-		auto &right_scan = right.Cast<PhysicalPositionalScan>();
-		auto &right_tables = right_scan.child_tables;
-		child_tables.reserve(child_tables.size() + right_tables.size());
-		std::move(right_tables.begin(), right_tables.end(), std::back_inserter(child_tables));
-	} else {
-		throw InternalException("Invalid right input for PhysicalPositionalScan");
-	}
+	auto append_scan = [&](PhysicalOperator &op, idx_t column_offset, bool add_marker) {
+		const auto begin = child_tables.size();
+		if (op.type == PhysicalOperatorType::TABLE_SCAN) {
+			child_tables.emplace_back(op);
+			table_offsets.push_back(column_offset);
+		} else {
+			auto &scan = op.Cast<PhysicalPositionalScan>();
+			if (begin == 0) {
+				D_ASSERT(column_offset == 0);
+				child_tables = std::move(scan.child_tables);
+				table_offsets = std::move(scan.table_offsets);
+				markers = std::move(scan.markers);
+			} else {
+				child_tables.reserve(begin + scan.child_tables.size());
+				for (idx_t i = 0; i < scan.child_tables.size(); i++) {
+					child_tables.emplace_back(scan.child_tables[i]);
+					table_offsets.push_back(column_offset + scan.table_offsets[i]);
+				}
+				for (auto &marker : scan.markers) {
+					markers.push_back(
+					    {column_offset + marker.column, begin + marker.begin_table, begin + marker.end_table});
+				}
+			}
+		}
+		if (add_marker) {
+			markers.push_back({column_offset + op.types.size(), begin, child_tables.size()});
+		}
+	};
+	append_scan(left, 0, left_marker);
+	append_scan(right, left.types.size() + idx_t(left_marker), right_marker);
 }
 
 class PositionalScanGlobalSourceState : public GlobalSourceState {
@@ -99,8 +110,11 @@ public:
 		return available;
 	}
 
-	idx_t CopyData(ExecutionContext &context, DataChunk &output, const idx_t count, const idx_t col_offset) {
+	//! Copy one output chunk and return the number of rows from this input before padding.
+	idx_t CopyData(ExecutionContext &context, DataChunk &output, idx_t count, idx_t col_offset) {
+		idx_t real_count = 0;
 		if (!source_offset && (source_count >= count || exhausted)) {
+			real_count = exhausted ? 0 : count;
 			//	Fast track: aligned and has enough data
 			for (idx_t i = 0; i < source.ColumnCount(); ++i) {
 				output.data[col_offset + i].Reference(source.data[i]);
@@ -112,6 +126,9 @@ public:
 				const auto needed = count - target_offset;
 				const auto available = exhausted ? needed : (source_count - source_offset);
 				const auto copy_count = MinValue(needed, available);
+				if (!exhausted) {
+					real_count += copy_count;
+				}
 				const auto source_end = source_offset + copy_count;
 				for (idx_t i = 0; i < source.ColumnCount(); ++i) {
 					VectorOperations::Copy(source.data[i], output.data[col_offset + i], source_end, source_offset,
@@ -123,7 +140,7 @@ public:
 			}
 		}
 
-		return source.ColumnCount();
+		return real_count;
 	}
 
 	ProgressData GetProgress(ClientContext &context) {
@@ -142,7 +159,10 @@ public:
 class PositionalScanLocalSourceState : public LocalSourceState {
 public:
 	PositionalScanLocalSourceState(ExecutionContext &context, PositionalScanGlobalSourceState &gstate,
-	                               const PhysicalPositionalScan &op) {
+	                               const PhysicalPositionalScan &op, bool track_presence) {
+		if (track_presence) {
+			real_counts.resize(op.child_tables.size());
+		}
 		for (size_t i = 0; i < op.child_tables.size(); ++i) {
 			auto &child = op.child_tables[i];
 			auto &global_state = *gstate.global_states[i];
@@ -151,11 +171,13 @@ public:
 	}
 
 	vector<unique_ptr<PositionalTableScanner>> scanners;
+	vector<idx_t> real_counts;
 };
 
 unique_ptr<LocalSourceState> PhysicalPositionalScan::GetLocalSourceState(ExecutionContext &context,
                                                                          GlobalSourceState &gstate) const {
-	return make_uniq<PositionalScanLocalSourceState>(context, gstate.Cast<PositionalScanGlobalSourceState>(), *this);
+	return make_uniq<PositionalScanLocalSourceState>(context, gstate.Cast<PositionalScanGlobalSourceState>(), *this,
+	                                                 !markers.empty());
 }
 
 unique_ptr<GlobalSourceState> PhysicalPositionalScan::GetGlobalSourceState(ClientContext &context) const {
@@ -177,10 +199,32 @@ SourceResultType PhysicalPositionalScan::GetDataInternal(ExecutionContext &conte
 		return SourceResultType::FINISHED;
 	}
 
-	// Copy or reference the source columns
-	idx_t col_offset = 0;
-	for (auto &scanner : lstate.scanners) {
-		col_offset += scanner->CopyData(context, output, count, col_offset);
+	for (idx_t i = 0; i < lstate.scanners.size(); i++) {
+		const auto real_count = lstate.scanners[i]->CopyData(context, output, count, table_offsets[i]);
+		if (!markers.empty()) {
+			lstate.real_counts[i] = real_count;
+		}
+	}
+	for (auto &marker : markers) {
+		// All real rows precede padding. A positional subtree lasts as long as its longest source.
+		idx_t real_count = 0;
+		for (idx_t i = marker.begin_table; i < marker.end_table; i++) {
+			real_count = MaxValue(real_count, lstate.real_counts[i]);
+		}
+		auto &result = output.data[marker.column];
+		if (real_count == count) {
+			ConstantVector::Reference(result, Value::BOOLEAN(true), count_t(count));
+		} else if (real_count == 0) {
+			ConstantVector::SetNull(result, count_t(count));
+		} else {
+			auto writer = FlatVector::Writer<bool>(result, count);
+			for (idx_t i = 0; i < real_count; i++) {
+				writer.WriteValue(true);
+			}
+			for (idx_t i = real_count; i < count; i++) {
+				writer.WriteNull();
+			}
+		}
 	}
 
 	output.SetChildCardinality(count);
@@ -205,7 +249,7 @@ bool PhysicalPositionalScan::Equals(const PhysicalOperator &other_p) const {
 	}
 
 	auto &other = other_p.Cast<PhysicalPositionalScan>();
-	if (child_tables.size() != other.child_tables.size()) {
+	if (table_offsets != other.table_offsets || markers.size() != other.markers.size()) {
 		return false;
 	}
 	for (size_t i = 0; i < child_tables.size(); ++i) {
@@ -214,6 +258,13 @@ bool PhysicalPositionalScan::Equals(const PhysicalOperator &other_p) const {
 		}
 	}
 
+	for (idx_t i = 0; i < markers.size(); i++) {
+		auto &left = markers[i];
+		auto &right = other.markers[i];
+		if (left.column != right.column || left.begin_table != right.begin_table || left.end_table != right.end_table) {
+			return false;
+		}
+	}
 	return true;
 }
 

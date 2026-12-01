@@ -16,6 +16,8 @@
 #include "duckdb/planner/operator/logical_unnest.hpp"
 #include "duckdb/planner/expression/bound_unnest_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/parser/expression/case_expression.hpp"
+#include "duckdb/parser/expression/conjunction_expression.hpp"
 #include "duckdb/parser/expression/window_expression.hpp"
 #include "duckdb/common/optional.hpp"
 
@@ -454,6 +456,22 @@ static unique_ptr<ParsedExpression> GetCountStarArgument(const StarExpression &s
 	return make_uniq<ColumnRefExpression>(star.RelationName(), struct_binding->GetBindingAlias());
 }
 
+static unique_ptr<ParsedExpression> GetGroupedCountStarArgument(BindContext &context, const StarExpression &star) {
+	auto grouped_star = star.Copy();
+	vector<unique_ptr<ParsedExpression>> columns;
+	context.GenerateAllColumnExpressions(grouped_star->Cast<StarExpression>(), columns);
+	for (auto &column : columns) {
+		column = make_uniq<OperatorExpression>(ExpressionType::OPERATOR_IS_NOT_NULL, std::move(column));
+	}
+	auto result = make_uniq<CaseExpression>();
+	CaseCheck check;
+	check.when_expr = make_uniq<ConjunctionExpression>(ExpressionType::CONJUNCTION_OR, std::move(columns));
+	check.then_expr = ConstantExpression::FromValue(Value::BIGINT(1));
+	result->CaseChecksMutable().push_back(std::move(check));
+	result->ElseMutable() = ConstantExpression::FromValue(Value());
+	return std::move(result);
+}
+
 //! COUNT(tbl.*) counts every row of tbl, except for the rows that an outer join NULL-extended
 unique_ptr<ParsedExpression> BaseSelectBinder::TryRewriteQualifiedCountStar(const ParsedExpression &expr,
                                                                             unique_ptr<Expression> &presence) {
@@ -463,6 +481,12 @@ unique_ptr<ParsedExpression> BaseSelectBinder::TryRewriteQualifiedCountStar(cons
 	auto &star = GetFunctionArguments(expr)[0].GetExpression().Cast<StarExpression>();
 	optional_ptr<LogicalOperator> input;
 	auto count_argument = GetCountStarArgument(star, binder.bind_context, input);
+	if (input && expr.GetExpressionClass() == ExpressionClass::WINDOW &&
+	    (!node.groups.group_expressions.empty() || !node.groups.grouping_sets.empty())) {
+		// Use the grouping-set output as the window's argument.
+		count_argument = GetGroupedCountStarArgument(binder.bind_context, star);
+		input = nullptr;
+	}
 	if (input) {
 		auto entry = node.row_presence.find(*input);
 		if (entry == node.row_presence.end()) {
