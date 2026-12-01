@@ -557,5 +557,36 @@
         ],
         "type": "scalar_function_set",
         "struct": "SHA256Fun"
+    },
+    {
+        "name": "quote_ident",
+        "parameters": "string",
+        "description": "Quotes a SQL identifier if necessary so it can be used safely in a SQL statement.",
+        "example": "quote_ident('Foo bar')",
+        "categories": ["string"],
+        "type": "scalar_function"
+    },
+    {
+        "name": "parse_ident",
+        "variants": [
+            {
+                "parameters": [
+                    {"name": "string", "type": "VARCHAR"}
+                ],
+                "description": "Splits a qualified SQL identifier into an array of unquoted, normalized identifier parts.",
+                "example": "parse_ident('\"SomeSchema\".someTable')",
+                "categories": ["string"]
+            },
+            {
+                "parameters": [
+                    {"name": "string", "type": "VARCHAR"},
+                    {"name": "strict", "type": "BOOLEAN"}
+                ],
+                "description": "Splits a qualified SQL identifier into an array of identifier parts, optionally ignoring trailing characters when `strict` is `false`.",
+                "example": "parse_ident('foo-bar', false)",
+                "categories": ["string"]
+            }
+        ],
+        "type": "scalar_function_set"
     }
 ]
