@@ -12571,29 +12571,6 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_scalar_function_stats_get_result_stats(
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 /*!
- * Narrows the statistics of the result as the engine does for a function without a stats callback: from the bounds of
- * the arguments, through the monotonicity declared with `duckdb_v2_scalar_function_set_argument_monotonicity()`.
- *
- * The engine evaluates the function at the corners of the arguments' bounds. A stats callback that knows when that is
- * wrong, e.g. for a function whose result is NULL for an argument that can lie between the bounds, checks the arguments
- * first and calls this otherwise. `*propagated` is set to whether the result statistics were narrowed: not when an
- * argument has no bounds, its monotonicity is unknown, or a corner evaluates to NULL.
- *
- * history:
- * - unstable: v2.0.0
- *
- * @param info The stats info handle.
- * @param propagated Receives whether the result statistics were narrowed.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_scalar_function_stats_propagate_monotone_bounds(
-    duckdb_v2_scalar_function_stats_info_handle info, bool *propagated, duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
  * Registers the scalar function, making it available for use in SQL queries.
  *
  * The function is registered on the connection's database, visible to every connection, in the connection's

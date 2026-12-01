@@ -4111,13 +4111,6 @@ public:
 		/// The statistics of the result, for the callback to narrow.
 		auto GetResultStats() const -> Stats;
 
-		/// Narrows the statistics of the result as the engine does for a function without a stats callback: from
-		/// the bounds of the arguments, through the monotonicity declared with `SetArgumentMonotonicity`. For a
-		/// callback that rules out the cases where that is wrong, then calls this.
-		/// @return Whether the statistics were narrowed: not when an argument has no bounds, its monotonicity is
-		/// unknown, or a corner of the bounds evaluates to NULL.
-		auto PropagateMonotoneBounds() -> bool;
-
 		/// The query's context. Borrowed, valid only for the callback duration.
 		auto GetContext() -> Context &;
 

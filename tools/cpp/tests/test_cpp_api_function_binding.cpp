@@ -176,12 +176,6 @@ void WithdrawBind(ScalarFunction::BindInput &input) {
 	input.SetArgumentMonotonicity(0, FunctionMonotonicity::UNKNOWN);
 }
 
-bool monotone_bounds_propagated = false;
-
-void MonotoneStats(ScalarFunction::StatsInput &input) {
-	monotone_bounds_propagated = input.PropagateMonotoneBounds();
-}
-
 bool ran_without_context = false;
 bool get_context_threw = false;
 
@@ -351,25 +345,22 @@ TEST_CASE("Stable C++API: argument monotonicity rejects indexes the function has
 TEST_CASE("Stable C++API: monotone bounds narrow the result statistics unless a call withdraws them", "[cpp_api]") {
 	auto db = Instance(":memory:");
 	auto conn = db.Connect();
+	// without a stats callback, the engine narrows the result statistics through the declared monotonicity
 	auto mono = MakeBigintFunction(conn, "mono_ten", nullptr);
-	mono.SetArgumentMonotonicity(0, FunctionMonotonicity::STRICTLY_INCREASING).SetStatsCallback(MonotoneStats);
+	mono.SetArgumentMonotonicity(0, FunctionMonotonicity::STRICTLY_INCREASING);
 	conn.Register(mono);
 	auto withdrawn = MakeBigintFunction(conn, "withdrawn_ten", WithdrawBind);
-	withdrawn.SetArgumentMonotonicity(0, FunctionMonotonicity::STRICTLY_INCREASING).SetStatsCallback(MonotoneStats);
+	withdrawn.SetArgumentMonotonicity(0, FunctionMonotonicity::STRICTLY_INCREASING);
 	conn.Register(withdrawn);
 	conn.Execute("CREATE TABLE t AS SELECT range::BIGINT i FROM range(1, 11)").Drain();
 
-	monotone_bounds_propagated = false;
 	auto stats = CollectStrings(conn.Execute("SELECT stats(mono_ten(i))::VARCHAR FROM t LIMIT 1"));
-	REQUIRE(monotone_bounds_propagated);
 	REQUIRE(stats.size() == 1);
 	REQUIRE(stats[0].find("'min': 10") != std::string::npos);
 	REQUIRE(stats[0].find("'max': 100") != std::string::npos);
 
 	// the call withdrew the monotonicity, so there is nothing to propagate
-	monotone_bounds_propagated = true;
 	stats = CollectStrings(conn.Execute("SELECT stats(withdrawn_ten(i))::VARCHAR FROM t LIMIT 1"));
-	REQUIRE(!monotone_bounds_propagated);
 	REQUIRE(stats.size() == 1);
 	REQUIRE(stats[0].find("'max': 100") == std::string::npos);
 }

@@ -1767,8 +1767,6 @@ typedef struct {
 	DUCKDB_V2_ERROR(*duckdb_v2_scalar_function_set_argument_monotonicity)
 	(duckdb_v2_scalar_function_handle function, idx_t index, DUCKDB_V2_FUNCTION_MONOTONICITY monotonicity,
 	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_scalar_function_stats_propagate_monotone_bounds)
-	(duckdb_v2_scalar_function_stats_info_handle info, bool *propagated, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_table_function_set_property)
 	(duckdb_v2_table_function_handle function, DUCKDB_V2_FUNCTION_PROPERTY_KEY key,
 	 DUCKDB_V2_FUNCTION_PROPERTY_VALUE value, duckdb_v2_error_info_handle *err);
@@ -2558,8 +2556,6 @@ inline duckdb_ext_api_v2 CreateAPIv2(void) {
 	    duckdb_v2_scalar_function_bind_set_argument_monotonicity;
 	result.duckdb_v2_scalar_function_bind_set_property = duckdb_v2_scalar_function_bind_set_property;
 	result.duckdb_v2_scalar_function_set_argument_monotonicity = duckdb_v2_scalar_function_set_argument_monotonicity;
-	result.duckdb_v2_scalar_function_stats_propagate_monotone_bounds =
-	    duckdb_v2_scalar_function_stats_propagate_monotone_bounds;
 	result.duckdb_v2_table_function_set_property = duckdb_v2_table_function_set_property;
 	return result;
 }
