@@ -38,6 +38,8 @@ public:
 	unique_ptr<StreamWrapper> CreateStream() override;
 	idx_t InBufferSize() override;
 	idx_t OutBufferSize() override;
+	unique_ptr<StreamDecoder> CreateDecoder(const string &path) override;
+	unique_ptr<StreamFrameScanner> CreateFrameScanner() override;
 
 	static int64_t DefaultCompressionLevel();
 	static int64_t MinimumCompressionLevel();

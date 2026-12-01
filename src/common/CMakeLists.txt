@@ -37,6 +37,7 @@ add_library_unity(
   column_index.cpp
   csv_writer.cpp
   compressed_file_system.cpp
+  decompression_pipeline.cpp
   constants.cpp
   checksum.cpp
   encryption_functions.cpp

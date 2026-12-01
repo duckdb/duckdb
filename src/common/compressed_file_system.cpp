@@ -1,4 +1,5 @@
 #include "duckdb/common/compressed_file_system.hpp"
+#include "duckdb/common/decompression_pipeline.hpp"
 #include "duckdb/logging/log_manager.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -18,8 +19,22 @@ void StreamWrapper::AbortWrite() {
 	Close();
 }
 
+StreamDecoder::~StreamDecoder() {
+}
+
+StreamFrameScanner::~StreamFrameScanner() {
+}
+
 bool CompressedFileSystem::CanHandleFile(const string &fpath) {
 	return false;
+}
+
+unique_ptr<StreamDecoder> CompressedFileSystem::CreateDecoder(const string &path) {
+	return nullptr;
+}
+
+unique_ptr<StreamFrameScanner> CompressedFileSystem::CreateFrameScanner() {
+	return nullptr;
 }
 
 CompressedFile::CompressedFile(CompressedFileSystem &fs, unique_ptr<FileHandle> child_handle_p, const string &path) try
@@ -68,6 +83,15 @@ void CompressedFile::Initialize(Context &context, bool write) {
 
 	this->context = &context;
 	this->write = write;
+	if (!write) {
+		initial_decoder = compressed_fs.CreateDecoder(path);
+		use_pipeline = initial_decoder != nullptr;
+		if (use_pipeline) {
+			// the pipeline is created when reading starts
+			initialized = true;
+			return;
+		}
+	}
 	stream_data.in_buf_size = compressed_fs.InBufferSize();
 	if (!write && FileSystem::IsRemoteFile(child_handle->path)) {
 		stream_data.in_buf_size = MaxValue<idx_t>(
@@ -96,10 +120,22 @@ void CompressedFile::AddConsumedBytes(idx_t bytes) {
 }
 
 idx_t CompressedFile::GetProgress() {
+	if (use_pipeline) {
+		return pipeline ? pipeline->GetProgress() : 0;
+	}
 	return compressed_bytes_consumed.load(std::memory_order_relaxed);
 }
 
 int64_t CompressedFile::ReadData(void *buffer, int64_t remaining) {
+	if (use_pipeline) {
+		if (!pipeline) {
+			pipeline = make_uniq<DecompressionPipeline>(*context, compressed_fs, *child_handle, path,
+			                                            std::move(initial_decoder),
+			                                            DecompressionPipelineConfig::Create(*context, *child_handle));
+		}
+		return UnsafeNumericCast<int64_t>(
+		    pipeline->Read(static_cast<data_ptr_t>(buffer), UnsafeNumericCast<idx_t>(remaining)));
+	}
 	idx_t total_read = 0;
 	while (true) {
 		// first check if there are input bytes available in the output buffers
@@ -166,6 +202,9 @@ int64_t CompressedFile::WriteData(data_ptr_t buffer, int64_t nr_bytes) {
 // to support upstream Reset() calls from the BaseFileSystem, which should tear down / reset ephemeral state but leave
 // persistent state (child_handle) intact.
 void CompressedFile::Clear() {
+	pipeline.reset();
+	initial_decoder.reset();
+	use_pipeline = false;
 	if (stream_wrapper) {
 		stream_wrapper->Close();
 		stream_wrapper.reset();
@@ -242,6 +281,8 @@ int64_t CompressedFileSystem::Write(FileHandle &handle, void *buffer, int64_t nr
 
 void CompressedFileSystem::Reset(FileHandle &handle) {
 	auto &compressed_file = handle.Cast<CompressedFile>();
+	// stop the reads of the child handle before resetting it
+	compressed_file.pipeline.reset();
 	compressed_file.child_handle->Reset();
 	// Preserve the context across a reset so re-reads (e.g. the scan after the CSV sniffer) stay attributed.
 	compressed_file.Initialize(*compressed_file.context, compressed_file.write);
@@ -259,6 +300,10 @@ bool CompressedFileSystem::OnDiskFile(FileHandle &handle) {
 
 bool CompressedFileSystem::CanSeek() {
 	return false;
+}
+
+bool CompressedFileSystem::IsPipe(Context &context, const string &filename) {
+	return context.GetFileSystem().IsPipe(filename);
 }
 
 void CompressedFileSystem::AbortFileWrite(FileHandle &handle) {
