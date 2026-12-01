@@ -401,9 +401,9 @@ TEST_CASE("GZipStream compression and decompression", "[gzip]") {
 
 		// truncation and too small output buffers are reported
 		if (!input.empty()) {
-			Bytes small(input.size() - 1);
+			Bytes short_output(input.size() - 1);
 			REQUIRE_THROWS(stream.Decompress(reinterpret_cast<const char *>(compressed.data()), compressed.size(),
-			                                 reinterpret_cast<char *>(small.data()), small.size()));
+			                                 reinterpret_cast<char *>(short_output.data()), short_output.size()));
 		}
 		for (idx_t cut : {idx_t(1), idx_t(5), idx_t(GZipStream::GZIP_FOOTER_SIZE)}) {
 			REQUIRE_THROWS(stream.Decompress(reinterpret_cast<const char *>(compressed.data()), compressed.size() - cut,
