@@ -162,7 +162,8 @@ TEST_CASE("Ordered read-ahead starts growing when a batch has unknown row count"
 	REQUIRE_NO_FAIL(con.Query("SET read_ahead_depth=-1"));
 	REQUIRE_NO_FAIL(con.Query("SET memory_limit='1GB'"));
 
-	auto read_ahead = ScanReadAhead::Create(*con.context, ScanReadAheadPolicy::ORDERED, true, 1, 0, 3);
+	// Leave demand for the unknown batch while fitting in a two-row vector.
+	auto read_ahead = ScanReadAhead::Create(*con.context, ScanReadAheadPolicy::ORDERED, true, 1, 0, 2);
 	REQUIRE(read_ahead);
 	struct JobState {};
 	const duckdb::vector<optional_idx> row_counts {1, {}, 1, 1};
