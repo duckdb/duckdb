@@ -75,6 +75,10 @@ SELECT * EXCLUDE (message),
 FROM duckdb_logs(denormalized_table=1)
 WHERE type ILIKE log_type
 )"},
+	{"pg_catalog", "string_to_table", {"s", "delim", nullptr}, {{"null_str", "NULL"}, {nullptr, nullptr}},
+	 "SELECT unnest(pg_catalog.string_to_array(s, delim, null_str)) AS string_to_table"},
+	{"pg_catalog", "string_to_array", {"s", "delim", nullptr}, {{"null_str", "NULL"}, {nullptr, nullptr}},
+	 "SELECT pg_catalog.string_to_array(s, delim, null_str) AS string_to_array"},
 	{DEFAULT_SCHEMA, "duckdb_profiling_settings", {}, {}, R"(
 SELECT * EXCLUDE(input_type, scope, aliases, typed_value)
   FROM duckdb_settings(deprecated := false)

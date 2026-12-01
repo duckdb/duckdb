@@ -13,7 +13,7 @@ KeywordCategory KeywordHelper::KeywordCategoryType(const string &text) {
 	return DuckDBKeywordHelper::GetKeywordCategory(text);
 }
 
-bool KeywordHelper::RequiresQuotes(const string &text, bool allow_caps) {
+static bool HasOnlyIdentifierCharacters(const string &text, bool allow_caps) {
 	for (size_t i = 0; i < text.size(); i++) {
 		if (i > 0 && (text[i] >= '0' && text[i] <= '9')) {
 			continue;
@@ -29,9 +29,13 @@ bool KeywordHelper::RequiresQuotes(const string &text, bool allow_caps) {
 		if (text[i] == '_') {
 			continue;
 		}
-		return true;
+		return false;
 	}
-	return IsKeyword(text);
+	return true;
+}
+
+bool KeywordHelper::RequiresQuotes(const string &text, bool allow_caps) {
+	return !HasOnlyIdentifierCharacters(text, allow_caps) || IsKeyword(text);
 }
 
 string KeywordHelper::EscapeQuotes(const string &text, char quote) {
@@ -59,14 +63,21 @@ string KeywordHelper::WriteQuoted(const string &text, char quote) {
 	return WriteQuotedAndEscaped(text, quote);
 }
 
-static bool RequiresQuotesForPrinting(const string &text, bool allow_caps) {
+bool KeywordHelper::RequiresQuotesForPrinting(const string &text, bool allow_caps, bool quote_unreserved) {
 	// After a qualification dot, an underscore followed by a digit can begin a decimal literal.
 	const bool ambiguous_after_dot = text.size() > 1 && text[0] == '_' && StringUtil::CharacterIsDigit(text[1]);
-	return text.empty() || ambiguous_after_dot || KeywordHelper::RequiresQuotes(text, allow_caps);
+	if (text.empty() || ambiguous_after_dot || !HasOnlyIdentifierCharacters(text, allow_caps)) {
+		return true;
+	}
+	const auto category = KeywordCategoryType(text);
+	if (category == KeywordCategory::KEYWORD_NONE) {
+		return false;
+	}
+	return quote_unreserved || category != KeywordCategory::KEYWORD_UNRESERVED;
 }
 
 string KeywordHelper::WriteOptionallyQuoted(const string &text, char quote, bool allow_caps) {
-	if (!RequiresQuotesForPrinting(text, allow_caps)) {
+	if (!KeywordHelper::RequiresQuotesForPrinting(text, allow_caps)) {
 		return text;
 	}
 	return WriteQuotedAndEscaped(text, quote);
@@ -76,7 +87,7 @@ SQLIdentifier::SQLIdentifier(const Identifier &id) : raw_string(id.empty() ? str
 }
 
 string SQLIdentifier::ToString(const string &identifier) {
-	if (!RequiresQuotesForPrinting(identifier, true)) {
+	if (!KeywordHelper::RequiresQuotesForPrinting(identifier)) {
 		return identifier;
 	}
 	return SQLQuotedIdentifier::ToString(identifier);
