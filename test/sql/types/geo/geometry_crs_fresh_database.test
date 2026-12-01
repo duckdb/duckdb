@@ -1,6 +1,5 @@
 # name: test/sql/types/geo/geometry_crs_fresh_database.test
-# description: Named default CRS codes must resolve as the very first statement on a fresh database,
-#              before anything has touched the default coordinate-system table (duckdb-wasm#2199)
+# description: Named default CRS codes must resolve as the very first statement on a fresh database, before anything has touched the default coordinate-system table (duckdb-wasm#2199)
 # group: [geo]
 
 query I

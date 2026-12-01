@@ -1,6 +1,5 @@
 # name: test/sql/types/geo/geometry_crs_spatial_load_order.test
-# description: Named default CRS codes must resolve after LOAD spatial replaced the default
-#              coordinate-system generator, before anything touched the default table (duckdb-wasm#2199)
+# description: Named default CRS codes must resolve after LOAD spatial replaced the default coordinate-system generator, before anything touched the default table (duckdb-wasm#2199)
 # group: [geo]
 
 require spatial
