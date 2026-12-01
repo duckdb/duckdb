@@ -163,7 +163,7 @@ struct DuckDBLogContextFun {
 	static void RegisterFunction(BuiltinFunctions &set);
 };
 
-struct DuckDBLogStoragesFun {
+struct DuckDBLogSinkTypesFun {
 	static void RegisterFunction(BuiltinFunctions &set);
 };
 
