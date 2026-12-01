@@ -22,6 +22,7 @@ struct CreateCoordinateSystemInfo;
 class TableFunctionCatalogEntry;
 
 class DatabaseInstance;
+class LogSink;
 class LogType;
 struct CreateMacroInfo;
 struct CreateAggregateFunctionInfo;
@@ -125,6 +126,10 @@ public:
 
 	//! Registers a new secret type
 	DUCKDB_API void RegisterSecretType(SecretType secret_type);
+
+	//! Registers a log sink (SET logging_sink = name), attributed to this extension.
+	//! Returns false when a sink with that name is already registered.
+	DUCKDB_API bool RegisterLogSink(const string &name, shared_ptr<LogSink> &sink);
 
 	//! Registers a log type (CALL enable_logging(name)), attributed to this extension
 	DUCKDB_API void RegisterLogType(unique_ptr<LogType> type);

@@ -70,13 +70,31 @@ RegisteredLoggingContext LogManager::RegisterLoggingContext(const LoggingContext
 	return RegisterLoggingContextInternal(context);
 }
 
-bool LogManager::RegisterLogSink(const string &name, shared_ptr<LogSink> &sink) {
+bool LogManager::RegisterLogSink(const string &name, shared_ptr<LogSink> &sink, optional_ptr<ExtensionLoader> loader) {
 	annotated_unique_lock<annotated_mutex> lck(lock);
 	if (registered_log_sinks.find(name) != registered_log_sinks.end()) {
 		return false;
 	}
+	// copy the name: the loader only lives for the duration of the load
+	log_sink_extension_name[name] = loader ? loader->GetRegisteredExtensionName().GetIdentifierName() : string();
 	registered_log_sinks.insert({name, std::move(sink)});
 	return true;
+}
+
+vector<RegisteredLogSink> LogManager::GetLogSinks() {
+	annotated_unique_lock<annotated_mutex> lck(lock);
+	vector<RegisteredLogSink> result;
+	// the built-in sinks exist without being registered
+	result.push_back(RegisteredLogSink {LogConfig::IN_MEMORY_STORAGE_NAME, string()});
+	result.push_back(RegisteredLogSink {LogConfig::STDOUT_STORAGE_NAME, string()});
+	result.push_back(RegisteredLogSink {LogConfig::FILE_STORAGE_NAME, string()});
+	for (auto &entry : registered_log_sinks) {
+		auto by = log_sink_extension_name.find(entry.first);
+		result.push_back(RegisteredLogSink {entry.first, by == log_sink_extension_name.end() ? string() : by->second});
+	}
+	std::sort(result.begin(), result.end(),
+	          [](const RegisteredLogSink &a, const RegisteredLogSink &b) { return a.name < b.name; });
+	return result;
 }
 
 Logger &LogManager::GlobalLogger() {
