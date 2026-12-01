@@ -2120,6 +2120,26 @@ PartitionStatistics RowGroup::GetPartitionStats(SegmentNode<RowGroup> &row_group
 	return result;
 }
 
+bool RowGroup::ColumnStatsReflectVisibleRows(const StorageIndex &column_idx, TransactionData transaction) {
+	if (HasUnloadedDeletes()) {
+		return false;
+	}
+	auto vinfo = GetVersionInfoIfLoaded();
+	if (vinfo) {
+		if (vinfo->HasDeletes()) {
+			return false;
+		}
+		if (GetVisibleRowCount(transaction) != count) {
+			return false;
+		}
+	}
+	auto primary_idx = column_idx.GetPrimaryIndex();
+	if (ColumnIsLoaded(primary_idx) && GetColumn(primary_idx).HasAnyUpdates()) {
+		return false;
+	}
+	return true;
+}
+
 //===--------------------------------------------------------------------===//
 // GetColumnSegmentInfo
 //===--------------------------------------------------------------------===//

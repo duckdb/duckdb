@@ -35,6 +35,8 @@ public:
 	//! For a function with an operator: whether the operator receives its input from a child of the plan, rather than
 	//! once from the constant arguments of the call
 	bool streaming_input = false;
+	//! Whether the filter pushdown callback accepted filters, which then live only in the bind data
+	bool accepted_filters = false;
 
 	auto Copy() const -> unique_ptr<FunctionData> override {
 		auto copy = make_uniq<CV2TableFunctionData>();
@@ -45,7 +47,12 @@ public:
 		copy->cardinality_set = cardinality_set;
 		copy->column_names = column_names;
 		copy->streaming_input = streaming_input;
+		copy->accepted_filters = accepted_filters;
 		return std::move(copy);
+	}
+	//! A function of the C API is bound from its call only, unless its scan took over filters of the plan
+	auto IsIdentifiedByCall() const -> bool override {
+		return !accepted_filters;
 	}
 };
 
@@ -600,6 +607,9 @@ static auto CV2TableFilterPushdown(ClientContext &context, LogicalGet &get,
 		if (!args.out_handled[i]) {
 			remaining.push_back(std::move(filters[i]));
 		}
+	}
+	if (remaining.size() < filters.size()) {
+		get.bind_data.write().Cast<CV2TableFunctionData>().accepted_filters = true;
 	}
 	filters = std::move(remaining);
 }
