@@ -1501,12 +1501,13 @@ timestamp_t LocalFileSystem::GetLastModifiedTime(FileHandle &handle) {
 
 void LocalFileSystem::Truncate(FileHandle &handle, int64_t new_size) {
 	HANDLE hFile = handle.Cast<WindowsFileHandle>().fd;
-	// seek to the location
-	SetFilePointer(handle, new_size);
-	// now set the end of file position
-	if (!SetEndOfFile(hFile)) {
+	// truncate by explicit size: SetFilePointer + SetEndOfFile would cut at the handle's file pointer,
+	// which is shared per handle and moved by concurrent reads
+	FILE_END_OF_FILE_INFO file_size_info;
+	file_size_info.EndOfFile.QuadPart = new_size;
+	if (!SetFileInformationByHandle(hFile, FileEndOfFileInfo, &file_size_info, sizeof(file_size_info))) {
 		auto error = LocalFileSystem::GetLastErrorAsString();
-		throw IOException("Failure in SetEndOfFile call on file \"%s\": %s", handle.path, error);
+		throw IOException("Failure in SetFileInformationByHandle call on file \"%s\": %s", handle.path, error);
 	}
 }
 
