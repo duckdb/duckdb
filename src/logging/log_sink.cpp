@@ -92,7 +92,7 @@ void LogSink::Truncate() {
 
 void LogSink::UpdateConfig(DatabaseInstance &db, case_insensitive_map_t<Value> &config) {
 	if (!config.empty()) {
-		throw InvalidInputException("Log sink '%s' has no config options", GetSinkName());
+		throw InvalidInputException("Log sink '%s' has no config options", GetConfigName());
 	}
 }
 
@@ -138,6 +138,17 @@ bool LogSink::NeedsPath(const case_insensitive_map_t<Value> &config) {
 }
 
 void LogSink::CloseFiles() {
+}
+
+void LogSink::SetConfigName(const string &name) {
+	// a sink has one name, the first one it was given
+	if (config_name.empty()) {
+		config_name = name;
+	}
+}
+
+string LogSink::GetConfigName() {
+	return config_name.empty() ? GetSinkName() : config_name;
 }
 
 //! Allocates the data of the vectors of the chunk, which are otherwise allocated when they are first written to
@@ -223,7 +234,7 @@ static void CastHandledOptions(const string &sink_name, case_insensitive_map_t<V
 
 void BufferingLogSink::VerifyConfigInternal(case_insensitive_map_t<Value> &config) {
 	// buffer_size and only_flush_on_full_buffer only need a value of their type
-	CastHandledOptions(GetSinkName(), config, {"buffer_size", "only_flush_on_full_buffer"});
+	CastHandledOptions(GetConfigName(), config, {"buffer_size", "only_flush_on_full_buffer"});
 }
 
 bool BufferingLogSink::HandlesOption(const string &option) {
@@ -247,20 +258,20 @@ void BufferingLogSink::VerifyHandledOptions(const case_insensitive_map_t<Value> 
 		}
 		if (StringUtil::CIEquals(entry.first, "normalize")) {
 			// the sinks that can normalize the logs handle this option themselves
-			throw InvalidInputException("Log sink '%s' has no option 'normalize'", GetSinkName());
+			throw InvalidInputException("Log sink '%s' has no option 'normalize'", GetConfigName());
 		}
-		throw InvalidInputException("Unrecognized log sink config option for sink: '%s': '%s'", GetSinkName(),
+		throw InvalidInputException("Unrecognized log sink config option for sink: '%s': '%s'", GetConfigName(),
 		                            entry.first);
 	}
 }
 
 void CSVLogSink::VerifyConfigInternal(case_insensitive_map_t<Value> &config) {
-	CastHandledOptions(GetSinkName(), config, {"delim"});
+	CastHandledOptions(GetConfigName(), config, {"delim"});
 	BufferingLogSink::VerifyConfigInternal(config);
 }
 
 void FileLogSink::VerifyConfigInternal(case_insensitive_map_t<Value> &config) {
-	CastHandledOptions(GetSinkName(), config, {"path", "normalize"});
+	CastHandledOptions(GetConfigName(), config, {"path", "normalize"});
 	auto new_path = base_path;
 	auto new_normalize = normalize_contexts;
 	ApplyPathOptions(config, new_path, new_normalize);
@@ -735,7 +746,7 @@ bool FileLogSink::ReopensFiles(const case_insensitive_map_t<Value> &config) {
 
 void FileLogSink::GetConfigPathInternal(const case_insensitive_map_t<Value> &config, string &path, bool &normalize) {
 	auto cast_config = config;
-	CastHandledOptions(GetSinkName(), cast_config, {"path", "normalize"});
+	CastHandledOptions(GetConfigName(), cast_config, {"path", "normalize"});
 	path = base_path;
 	normalize = normalize_contexts;
 	ApplyPathOptions(cast_config, path, normalize);
@@ -747,6 +758,27 @@ bool FileLogSink::NeedsPath(const case_insensitive_map_t<Value> &config) {
 	bool normalize;
 	GetConfigPathInternal(config, path, normalize);
 	return path.empty();
+}
+
+//! The device and file id of these stats, or an empty string if the file system reports none
+static string GetLogFileId(const FileMetadata &stats) {
+	if (!stats.device_id.IsValid() || !stats.file_id.IsValid()) {
+		return string();
+	}
+	return to_string(stats.device_id.GetIndex()) + ":" + to_string(stats.file_id.GetIndex());
+}
+
+//! The device and file id of the local file at this path, or an empty string if it does not exist
+static string GetLogFileId(DatabaseInstance &db, const string &path) {
+	if (FileSystem::IsRemoteFile(path) || !Path::FromString(path).IsLocal()) {
+		return string();
+	}
+	try {
+		auto stats = db.GetFileSystem().GetStatsIfExists(path);
+		return stats ? GetLogFileId(*stats) : string();
+	} catch (std::exception &) {
+		return string();
+	}
 }
 
 vector<LogSinkFile> FileLogSink::GetFiles(const case_insensitive_map_t<Value> &config) {
@@ -764,9 +796,15 @@ vector<LogSinkFile> FileLogSink::GetFiles(const case_insensitive_map_t<Value> &c
 		auto &table_writer = tables[it.first];
 		// an open file stays the file it was opened as, the path may name another file by now
 		if (current_files && table_writer.file_writer) {
-			result.push_back(LogSinkFile {it.second, table_writer.file_identity});
+			string file_id;
+			try {
+				file_id = GetLogFileId(table_writer.file_writer->handle->Stats());
+			} catch (std::exception &) {
+			}
+			result.push_back(LogSinkFile {it.second, table_writer.file_identity, file_id});
 		} else {
-			result.push_back(LogSinkFile {it.second, GetLogFilePathIdentity(db, it.second)});
+			result.push_back(
+			    LogSinkFile {it.second, GetLogFilePathIdentity(db, it.second), GetLogFileId(db, it.second)});
 		}
 	}
 	return result;
@@ -866,19 +904,47 @@ unique_ptr<TableRef> FileLogSink::BindReplace(ClientContext &context, TableFunct
 	string select = "SELECT *";
 	string path = tables[source_table].path;
 
-	// We start by flushing the table to ensure we scan the latest version. A closed file is read as it is: there is
-	// nothing to flush, and opening it would lock it against the read on some systems
-	if (tables[source_table].initialized || HasBufferedEntriesInternal(source_table) ||
-	    !db.GetFileSystem().FileExists(path)) {
-		FlushInternal(source_table);
+	bool files_open = false;
+	bool buffered = false;
+	for (auto &it : tables) {
+		files_open |= it.second.initialized;
+		buffered |= IsEnabledInternal(it.first) && HasBufferedEntriesInternal(it.first);
+	}
+	if (files_open) {
+		// We start by flushing the table to ensure we scan the latest version. A closed file is read as it is: there is
+		// nothing to flush, and opening it would lock it against the read on some systems
+		if (tables[source_table].initialized || HasBufferedEntriesInternal(source_table) ||
+		    !db.GetFileSystem().FileExists(path)) {
+			FlushInternal(source_table);
+		}
+	} else if (buffered) {
+		// a sink whose files are closed writes the entries it buffered, and closes its files again
+		try {
+			for (auto &it : tables) {
+				if (IsEnabledInternal(it.first) && HasBufferedEntriesInternal(it.first)) {
+					FlushInternal(it.first);
+				}
+			}
+		} catch (std::exception &) {
+			// e.g. one of the files cannot be opened, the ones that were opened are closed again
+			CloseFilesInternal();
+			throw;
+		}
+		CloseFilesInternal();
 	}
 
-	string columns;
+	vector<pair<string, string>> file_columns;
 	if (source_table == LoggingTargetTable::ALL_LOGS) {
-		columns = "'context_id': 'UBIGINT', 'scope': 'VARCHAR', 'connection_id': 'UBIGINT', 'transaction_id': "
-		          "'UBIGINT', 'query_id': 'UBIGINT', 'thread_id': 'UBIGINT', 'timestamp': 'TIMESTAMP WITH TIME ZONE', "
-		          "'type': "
-		          "'VARCHAR', 'log_level': 'VARCHAR' , 'message': 'VARCHAR'";
+		file_columns = {{"context_id", "UBIGINT"},
+		                {"scope", "VARCHAR"},
+		                {"connection_id", "UBIGINT"},
+		                {"transaction_id", "UBIGINT"},
+		                {"query_id", "UBIGINT"},
+		                {"thread_id", "UBIGINT"},
+		                {"timestamp", "TIMESTAMP WITH TIME ZONE"},
+		                {"type", "VARCHAR"},
+		                {"log_level", "VARCHAR"},
+		                {"message", "VARCHAR"}};
 		if (table == LoggingTargetTable::LOG_ENTRIES) {
 			select = "SELECT context_id, timestamp, type, log_level, message";
 		} else if (table == LoggingTargetTable::LOG_CONTEXTS) {
@@ -888,16 +954,36 @@ unique_ptr<TableRef> FileLogSink::BindReplace(ClientContext &context, TableFunct
 			         "log_level, message ";
 		}
 	} else if (table == LoggingTargetTable::LOG_ENTRIES) {
-		columns = "'context_id': 'UBIGINT', 'timestamp': 'TIMESTAMP WITH TIME ZONE', 'type': 'VARCHAR', 'log_level': "
-		          "'VARCHAR' , "
-		          "'message': 'VARCHAR'";
+		file_columns = {{"context_id", "UBIGINT"},
+		                {"timestamp", "TIMESTAMP WITH TIME ZONE"},
+		                {"type", "VARCHAR"},
+		                {"log_level", "VARCHAR"},
+		                {"message", "VARCHAR"}};
 	} else if (table == LoggingTargetTable::LOG_CONTEXTS) {
-		columns = "'context_id': 'UBIGINT', 'scope': 'VARCHAR', 'connection_id': 'UBIGINT', 'transaction_id': "
-		          "'UBIGINT', 'query_id': 'UBIGINT', 'thread_id': 'UBIGINT'";
+		// a sink writes its contexts again when it cannot tell that the file still has them
+		select = "SELECT DISTINCT *";
+		file_columns = {{"context_id", "UBIGINT"},     {"scope", "VARCHAR"},    {"connection_id", "UBIGINT"},
+		                {"transaction_id", "UBIGINT"}, {"query_id", "UBIGINT"}, {"thread_id", "UBIGINT"}};
 	} else {
 		throw InternalException("Invalid logging target table");
 	}
 
+	if (!db.GetFileSystem().FileExists(path)) {
+		// a closed sink creates no file, another sink may own its path by now: a missing file has no log entries
+		string empty_columns;
+		for (auto &column : file_columns) {
+			empty_columns += StringUtil::Format("%sCAST(NULL AS %s) AS %s", empty_columns.empty() ? "" : ", ",
+			                                    column.second, SQLIdentifier(column.first));
+		}
+		Parser parser(context);
+		parser.ParseQuery(StringUtil::Format("%s FROM (SELECT %s LIMIT 0)", select, empty_columns));
+		auto select_stmt = unique_ptr_cast<SQLStatement, SelectStatement>(std::move(parser.statements[0]));
+		return duckdb::make_uniq<SubqueryRef>(std::move(select_stmt));
+	}
+	string columns;
+	for (auto &column : file_columns) {
+		columns += StringUtil::Format("%s'%s': '%s'", columns.empty() ? "" : ", ", column.first, column.second);
+	}
 	return BindReplaceInternal(context, input, path, select, columns);
 }
 

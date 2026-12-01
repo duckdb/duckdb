@@ -212,8 +212,9 @@ protected:
 	                               const vector<pair<string, reference<LogSinkEntry>>> &entries, string &writer_name,
 	                               string &writer_path) DUCKDB_REQUIRES(lock);
 	//! Throws if an enabled file sink other than the one with this name already writes to one of these files of this
-	//! sink. The entry that holds the sink does not count: a registered sink moves from it to the default log sink
-	void VerifyLogFilesUnusedInternal(const string &sink_name, const LogSink &sink, const vector<LogSinkFile> &files)
+	//! sink, or if the sink cannot open one for writing. The entry that holds the sink does not count: a registered
+	//! sink moves from it to the default log sink
+	void VerifyLogFilesInternal(const string &sink_name, const LogSink &sink, const vector<LogSinkFile> &files)
 	    DUCKDB_REQUIRES(lock);
 	//! Throws unless UpdateDefaultLogSinkConfig can apply this config. Returns whether the sink writes to files
 	bool VerifyDefaultLogSinkConfigInternal(const case_insensitive_map_t<Value> &config_value) DUCKDB_REQUIRES(lock);

@@ -92,6 +92,10 @@ bool LogManager::RegisterLogSink(const string &name, shared_ptr<LogSink> &sink) 
 	    named_log_sinks.find(name) != named_log_sinks.end()) {
 		return false;
 	}
+	if (sink) {
+		// a registered instance of a built-in sink would otherwise be named after its class
+		sink->SetConfigName(name_to_lower);
+	}
 	registered_log_sinks.insert({name, std::move(sink)});
 	return true;
 }
@@ -378,6 +382,15 @@ void LogManager::FlushCachedLogEntries(DataChunk &chunk, const RegisteredLogging
 	throw NotImplementedException("FlushCachedLogEntries");
 }
 
+//! Throws if the default log sink of this type cannot log without a path in its config
+static void VerifyDefaultLogSinkHasPath(const string &sink_type, LogSink &sink) {
+	if (sink.NeedsPath(case_insensitive_map_t<Value>())) {
+		throw InvalidConfigurationException(
+		    "The '%s' log sink requires a path, use CALL enable_logging(type := '%s', config := {path: '...'}) instead",
+		    sink_type, sink_type);
+	}
+}
+
 void LogManager::SetConfig(DatabaseInstance &db, const LogConfig &config_p) {
 	auto sink_type = StringUtil::Lower(GetCurrentLogSinkName(config_p.storage));
 	// the change is verified before warning about a deprecated name
@@ -398,15 +411,17 @@ void LogManager::SetConfig(DatabaseInstance &db, const LogConfig &config_p) {
 
 void LogManager::VerifySetConfigInternal(DatabaseInstance &db, const string &sink_type, bool enable) {
 	if (default_log_sink.type != sink_type) {
-		// as in 2.0.0, a sink of the new type may get its path after this, e.g. through UpdateLogStorageConfig
+		// as in 2.0.0, a disabled sink of the new type may get its path after this, e.g. through UpdateLogStorageConfig
 		VerifyCanCreateLogSinkInternal(db, LogConfig::DEFAULT_LOG_SINK_NAME, sink_type);
 		if (enable) {
 			// a registered sink keeps the files it has
 			auto sink = CreateLogSinkInternal(db, sink_type);
-			VerifyLogFilesUnusedInternal(LogConfig::DEFAULT_LOG_SINK_NAME, *sink,
-			                             sink->GetFiles(case_insensitive_map_t<Value>()));
+			VerifyDefaultLogSinkHasPath(sink_type, *sink);
+			VerifyLogFilesInternal(LogConfig::DEFAULT_LOG_SINK_NAME, *sink,
+			                       sink->GetFiles(case_insensitive_map_t<Value>()));
 		}
 	} else if (enable) {
+		VerifyDefaultLogSinkHasPath(sink_type, *default_log_sink.sink);
 		VerifyCanEnableInternal(LogConfig::DEFAULT_LOG_SINK_NAME, default_log_sink);
 	}
 }
@@ -462,6 +477,7 @@ void LogManager::SetEnableLogging(bool enable) {
 		return;
 	}
 	if (enable) {
+		VerifyDefaultLogSinkHasPath(default_log_sink.type, *default_log_sink.sink);
 		VerifyCanEnableInternal(LogConfig::DEFAULT_LOG_SINK_NAME, default_log_sink);
 	} else {
 		ReleaseLogSinkInternal(default_log_sink);
@@ -663,16 +679,13 @@ void LogManager::VerifySetDefaultLogSinkInternal(DatabaseInstance &db, const str
 		    "instead");
 	}
 	VerifyCanCreateLogSinkInternal(db, LogConfig::DEFAULT_LOG_SINK_NAME, sink_type);
-	// a registered sink keeps the config it has, e.g. the path of a registered file sink, or the lack of one
-	auto sink = CreateLogSinkInternal(db, sink_type);
-	if (sink->NeedsPath(case_insensitive_map_t<Value>())) {
-		throw InvalidConfigurationException(
-		    "The '%s' log sink requires a path, use CALL enable_logging(type := '%s', config := {path: '...'}) instead",
-		    sink_type, sink_type);
-	}
 	if (enable) {
-		VerifyLogFilesUnusedInternal(LogConfig::DEFAULT_LOG_SINK_NAME, *sink,
-		                             sink->GetFiles(case_insensitive_map_t<Value>()));
+		// a registered sink keeps the config it has, e.g. the path of a registered file sink, or the lack of one. As in
+		// 2.0.0, a disabled default log sink may get its path after this
+		auto sink = CreateLogSinkInternal(db, sink_type);
+		VerifyDefaultLogSinkHasPath(sink_type, *sink);
+		VerifyLogFilesInternal(LogConfig::DEFAULT_LOG_SINK_NAME, *sink,
+		                       sink->GetFiles(case_insensitive_map_t<Value>()));
 	}
 }
 
@@ -690,6 +703,11 @@ void LogManager::SetDefaultLogSinkInternal(DatabaseInstance &db, const string &s
 	// a registered sink exists once: when a named sink holds it, it moves to the default log sink
 	auto entry_name = GetLogSinkEntryNameInternal(*new_sink);
 	if (!entry_name.empty()) {
+		auto holder = named_log_sinks.find(entry_name);
+		// a disabled sink does not hold on to its files
+		if (holder != named_log_sinks.end() && holder->second.filter.enabled && !filter.enabled) {
+			ReleaseLogSinkInternal(holder->second);
+		}
 		named_log_sinks.erase(entry_name);
 	}
 
@@ -744,10 +762,15 @@ bool LogManager::FindLogFileWriterInternal(const string &sink_name, optional_ptr
 	if (files.empty()) {
 		return false;
 	}
-	// the paths are compared as the files they are, e.g. 'x.csv' and './x.csv' are the same file
+	// the paths are compared as the files they are, e.g. 'x.csv' and './x.csv' are the same file, and so are two hard
+	// links to one file
 	unordered_set<string> identities;
+	unordered_set<string> file_ids;
 	for (auto &file : files) {
 		identities.insert(file.identity);
+		if (!file.file_id.empty()) {
+			file_ids.insert(file.file_id);
+		}
 	}
 	for (auto &other : entries) {
 		auto &other_entry = other.second.get();
@@ -757,7 +780,8 @@ bool LogManager::FindLogFileWriterInternal(const string &sink_name, optional_ptr
 			continue;
 		}
 		for (auto &other_file : GetLogFilesInternal(other_entry, case_insensitive_map_t<Value>())) {
-			if (identities.find(other_file.identity) != identities.end()) {
+			if (identities.find(other_file.identity) != identities.end() ||
+			    (!other_file.file_id.empty() && file_ids.find(other_file.file_id) != file_ids.end())) {
 				writer_name = other.first;
 				writer_path = other_file.path;
 				return true;
@@ -767,12 +791,121 @@ bool LogManager::FindLogFileWriterInternal(const string &sink_name, optional_ptr
 	return false;
 }
 
-void LogManager::VerifyLogFilesUnusedInternal(const string &sink_name, const LogSink &sink,
-                                              const vector<LogSinkFile> &files) {
+//! Throws if the file sink cannot open this local file for writing, e.g. because its directory cannot be created. The
+//! file is opened as the sink opens it, and what this creates is removed again: the file and its missing directories
+static void VerifyLogFileWritable(DatabaseInstance &db, const string &sink_name, const string &path) {
+	// opening a remote file has effects of its own, e.g. an upload
+	if (FileSystem::IsRemoteFile(path) || !Path::FromString(path).IsLocal()) {
+		return;
+	}
+	auto &fs = db.GetFileSystem();
+	vector<string> created_directories;
+	bool created_file = false;
+	auto remove_created = [&]() {
+		// only what this created, a directory only once it is empty
+		try {
+			if (created_file) {
+				fs.RemoveFile(path);
+			}
+			for (auto it = created_directories.rbegin(); it != created_directories.rend(); ++it) {
+				fs.RemoveDirectoryExtended(*it, {RemoveDirectoryMode::SINGLE});
+			}
+		} catch (std::exception &) {
+			// the sink creates the same file and directories once it writes
+		}
+	};
+	try {
+		// the missing directories, created one at a time as the sink creates them
+		auto pos = path.find_last_of("/\\");
+		if (pos != string::npos) {
+			auto parsed = Path::FromString(path.substr(0, pos));
+			vector<string> missing_directories;
+			while (!parsed.GetPathSegments().empty() && !fs.DirectoryExists(parsed.ToString())) {
+				missing_directories.push_back(parsed.ToString());
+				parsed = parsed.Parent();
+			}
+			if (parsed.GetPathSegments().empty() && !fs.DirectoryExists(parsed.ToString())) {
+				missing_directories.push_back(parsed.ToString());
+			}
+			for (auto it = missing_directories.rbegin(); it != missing_directories.rend(); ++it) {
+				if (fs.CreateDirectoryExtended(*it, {CreateDirectoryMode::SINGLE})) {
+					created_directories.push_back(*it);
+				}
+			}
+		}
+		// an exclusive create does not follow a link, so it creates a file only where there is nothing
+		auto handle = fs.OpenFile(path, FileFlags::FILE_FLAGS_DISABLE_LOGGING | FileFlags::FILE_FLAGS_WRITE |
+		                                    FileFlags::FILE_FLAGS_FILE_CREATE | FileFlags::FILE_FLAGS_EXCLUSIVE_CREATE |
+		                                    FileFlags::FILE_FLAGS_NULL_IF_EXISTS | FileLockType::WRITE_LOCK);
+		if (handle) {
+			created_file = true;
+			handle->Close();
+		} else if (fs.DirectoryExists(path)) {
+			throw IOException("\"%s\" is a directory", path);
+		} else if (fs.FileExists(path)) {
+			// a regular file, also behind a link
+			handle = fs.OpenFile(path, FileFlags::FILE_FLAGS_DISABLE_LOGGING | FileFlags::FILE_FLAGS_WRITE |
+			                               FileFlags::FILE_FLAGS_APPEND | FileLockType::WRITE_LOCK);
+			handle->Close();
+		} else if (!fs.IsPipe(path)) {
+			// a dangling link, whose target the sink creates in a directory that must exist, or e.g. a socket. The
+			// target is created as the sink creates it and removed again, the link stays. A pipe is left alone
+			auto target = fs.CanonicalizePath(path);
+			handle =
+			    fs.OpenFile(target, FileFlags::FILE_FLAGS_DISABLE_LOGGING | FileFlags::FILE_FLAGS_WRITE |
+			                            FileFlags::FILE_FLAGS_FILE_CREATE | FileFlags::FILE_FLAGS_EXCLUSIVE_CREATE |
+			                            FileFlags::FILE_FLAGS_NULL_IF_EXISTS | FileLockType::WRITE_LOCK);
+			if (!handle) {
+				throw IOException("\"%s\" is not a file", path);
+			}
+			handle->Close();
+			handle.reset();
+			fs.RemoveFile(target);
+		}
+		handle.reset();
+	} catch (std::exception &ex) {
+		remove_created();
+		ErrorData error(ex);
+		// e.g. a Permission Error stays one
+		if (error.Type() != ExceptionType::IO) {
+			throw;
+		}
+		throw IOException("Log sink '%s' cannot write to '%s': %s", sink_name, path, error.RawMessage());
+	}
+	remove_created();
+}
+
+void LogManager::VerifyLogFilesInternal(const string &sink_name, const LogSink &sink,
+                                        const vector<LogSinkFile> &files) {
+	// the tables of a normalized sink go to files of their own, not to one file through a link
+	unordered_set<string> own_identities;
+	unordered_set<string> own_file_ids;
+	for (auto &file : files) {
+		if (!own_identities.insert(file.identity).second ||
+		    (!file.file_id.empty() && !own_file_ids.insert(file.file_id).second)) {
+			throw InvalidInputException("Log sink '%s' would write two of its tables to '%s', choose another path",
+			                            sink_name, file.path);
+		}
+	}
 	string writer_name, writer_path;
 	if (FindLogFileWriterInternal(sink_name, sink, files, GetLogSinkEntriesInternal(), writer_name, writer_path)) {
 		throw InvalidInputException("Log sink '%s' already writes to '%s', choose another path", writer_name,
 		                            writer_path);
+	}
+	// the files the sink writes already are open, or opened as before
+	unordered_set<string> written;
+	for (auto &entry : GetLogSinkEntriesInternal()) {
+		auto &other = entry.second.get();
+		if (other.filter.enabled && other.sink.get() == &sink) {
+			for (auto &file : GetLogFilesInternal(other, case_insensitive_map_t<Value>())) {
+				written.insert(file.identity);
+			}
+		}
+	}
+	for (auto &file : files) {
+		if (written.find(file.identity) == written.end()) {
+			VerifyLogFileWritable(db_instance, sink_name, file.path);
+		}
 	}
 }
 
@@ -780,7 +913,7 @@ void LogManager::VerifyCanEnableInternal(const string &sink_name, const LogSinkE
 	if (entry.filter.enabled) {
 		return;
 	}
-	VerifyLogFilesUnusedInternal(sink_name, *entry.sink, GetLogFilesInternal(entry, case_insensitive_map_t<Value>()));
+	VerifyLogFilesInternal(sink_name, *entry.sink, GetLogFilesInternal(entry, case_insensitive_map_t<Value>()));
 }
 
 void LogManager::ReleaseLogSinkInternal(LogSinkEntry &entry) {
@@ -971,7 +1104,7 @@ bool LogManager::VerifyEnableLogSinkInternal(DatabaseInstance &db, const string 
 		    sink_name, type_parameter);
 	}
 	auto files = sink->GetFiles(sink_config);
-	VerifyLogFilesUnusedInternal(sink_name, *sink, files);
+	VerifyLogFilesInternal(sink_name, *sink, files);
 	return !files.empty();
 }
 
@@ -1110,7 +1243,7 @@ bool LogManager::VerifyDefaultLogSinkConfigInternal(const case_insensitive_map_t
 	default_log_sink.sink->VerifyConfig(config_value);
 	auto files = GetLogFilesInternal(default_log_sink, config_value);
 	if (default_log_sink.filter.enabled) {
-		VerifyLogFilesUnusedInternal(LogConfig::DEFAULT_LOG_SINK_NAME, *default_log_sink.sink, files);
+		VerifyLogFilesInternal(LogConfig::DEFAULT_LOG_SINK_NAME, *default_log_sink.sink, files);
 	}
 	return !files.empty();
 }
@@ -1132,6 +1265,9 @@ void LogManager::UpdateDefaultLogSinkConfig(DatabaseInstance &db, case_insensiti
 
 void LogManager::SetEnableStructuredLoggers(vector<string> &enabled_logger_types) {
 	annotated_unique_lock<annotated_mutex> lck(lock);
+	if (!default_log_sink.filter.enabled) {
+		VerifyDefaultLogSinkHasPath(default_log_sink.type, *default_log_sink.sink);
+	}
 	VerifyCanEnableInternal(LogConfig::DEFAULT_LOG_SINK_NAME, default_log_sink);
 	auto filter = default_log_sink.filter;
 	// as in 2.0.0, the log types decide the level

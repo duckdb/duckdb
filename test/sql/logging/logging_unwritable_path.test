@@ -1,0 +1,75 @@
+# name: test/sql/logging/logging_unwritable_path.test
+# description: A file sink is not enabled with a path it cannot write to, and the log sinks stay as they were
+# group: [logging]
+
+require noforcestorage
+
+# a file where the sink would need a directory
+statement ok
+COPY (SELECT 1 AS i) TO '{TEST_DIR}/unwritable_not_a_directory' (FORMAT csv)
+
+statement error
+CALL enable_log_sink('bad', type := 'file', config := {path: '{TEST_DIR}/unwritable_not_a_directory/logs.csv'})
+----
+<REGEX>:.*Log sink 'bad' cannot write to '.*unwritable_not_a_directory.logs.csv'.*
+
+# the statements after it run, and there is no sink 'bad'
+query I
+SELECT count(*) FROM duckdb_log_sinks() WHERE name = 'bad'
+----
+0
+
+# a normalized sink writes into a directory it cannot create either
+statement error
+CALL enable_log_sink('bad', type := 'file', config := {path: '{TEST_DIR}/unwritable_not_a_directory/logs'})
+----
+<REGEX>:.*Log sink 'bad' cannot write to .*
+
+# a directory named like a file
+statement ok
+COPY (SELECT 1 AS i, 2 AS j) TO '{TEST_DIR}/unwritable_dir.csv' (FORMAT csv, PARTITION_BY (i))
+
+statement error
+CALL enable_log_sink('bad', type := 'file', config := {path: '{TEST_DIR}/unwritable_dir.csv'})
+----
+<REGEX>:.*Log sink 'bad' cannot write to .*unwritable_dir.csv.*
+
+# a sink that cannot write to its new path keeps the path it has
+statement ok
+CALL enable_log_sink('good', type := 'file', config := {path: '{TEST_DIR}/unwritable_good.csv'})
+
+statement error
+CALL enable_log_sink('good', config := {path: '{TEST_DIR}/unwritable_not_a_directory/good.csv'})
+----
+<REGEX>:.*Log sink 'good' cannot write to .*
+
+statement ok
+SELECT write_log('still written')
+
+statement ok
+CALL disable_log_sink('good')
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/unwritable_good.csv') WHERE message = 'still written'
+----
+1
+
+# the default log sink as well, it stays the sink it was
+statement error
+CALL enable_logging(type := 'file', config := {path: '{TEST_DIR}/unwritable_not_a_directory/default.csv'})
+----
+<REGEX>:.*Log sink 'default' cannot write to .*
+
+query I
+SELECT type FROM duckdb_log_sinks() WHERE name = 'default'
+----
+memory
+
+# a path the database may not access is a Permission Error, as in 2.0.0
+statement ok
+SET enable_external_access = false
+
+statement error
+CALL enable_log_sink('locked', type := 'file', config := {path: '{TEST_DIR}/unwritable_locked.csv'})
+----
+<REGEX>:.*Permission Error.*

@@ -74,6 +74,8 @@ DUCKDB_API string GetLogFilePathIdentity(DatabaseInstance &db, const string &pat
 struct LogSinkFile {
 	string path;
 	string identity;
+	//! The device and file id of the file once it exists, e.g. the same for its hard links, or empty if unknown
+	string file_id;
 };
 
 // Interface for Log Sink
@@ -149,6 +151,17 @@ public:
 	DUCKDB_API virtual bool NeedsPath(const case_insensitive_map_t<Value> &config);
 	//! Closes the files of the sink when it stops receiving log entries, it opens them again for the next ones
 	DUCKDB_API virtual void CloseFiles();
+
+	//! Names the sink in its config errors, unless it has a name already. LogManager::RegisterLogSink gives it the
+	//! lowercased name it is registered under
+	DUCKDB_API void SetConfigName(const string &name);
+
+protected:
+	//! The name of the sink in its config errors: the one given to SetConfigName, or GetSinkName
+	DUCKDB_API string GetConfigName();
+
+private:
+	string config_name;
 };
 
 //! The buffering Log sink implements a buffering mechanism around the Base LogSink class. It implements some
