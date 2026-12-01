@@ -21,6 +21,7 @@ add_library_unity(
   duckdb_keywords.cpp
   duckdb_log.cpp
   duckdb_log_contexts.cpp
+  duckdb_log_storages.cpp
   duckdb_log_types.cpp
   duckdb_index_types.cpp
   duckdb_storage_extensions.cpp

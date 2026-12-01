@@ -369,6 +369,10 @@ void ExtensionLoader::RegisterSecretType(SecretType secret_type) {
 	config.secret_manager->RegisterSecretType(secret_type);
 }
 
+bool ExtensionLoader::RegisterLogSink(const string &name, shared_ptr<LogSink> &sink) {
+	return db.GetLogManager().RegisterLogSink(name, sink, *this);
+}
+
 void ExtensionLoader::RegisterLogType(unique_ptr<LogType> type) {
 	type->extension_name = GetRegisteredExtensionName().GetIdentifierName();
 	db.GetLogManager().RegisterLogType(std::move(type));

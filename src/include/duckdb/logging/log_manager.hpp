@@ -16,6 +16,12 @@
 namespace duckdb {
 class LogType;
 
+struct RegisteredLogSink {
+	string name;
+	//! Extension (or alias) that registered the sink through its loader, else empty
+	string extension_name;
+};
+
 struct RegisteredLogType {
 	string name;
 	LogLevel level;
@@ -50,7 +56,12 @@ public:
 
 	RegisteredLoggingContext RegisterLoggingContext(const LoggingContext &context);
 
-	DUCKDB_API bool RegisterLogSink(const string &name, shared_ptr<LogSink> &sink);
+	//! Registers a log sink (SET logging_sink = name). The loader of the registering extension, when it goes through
+	//! ExtensionLoader::RegisterLogSink, attributes the sink to that extension.
+	DUCKDB_API bool RegisterLogSink(const string &name, shared_ptr<LogSink> &sink,
+	                                optional_ptr<ExtensionLoader> loader = nullptr);
+	//! Every log sink SET logging_sink accepts (the built-in ones and the registered ones), sorted by name
+	DUCKDB_API vector<RegisteredLogSink> GetLogSinks();
 
 	//! The global logger can be used when
 	DUCKDB_API Logger &GlobalLogger();
@@ -126,6 +137,8 @@ protected:
 	// Any additional LogSinks registered (by extensions for example)
 	case_insensitive_map_t<shared_ptr<LogSink>> registered_log_sinks DUCKDB_GUARDED_BY(lock);
 	case_insensitive_map_t<unique_ptr<LogType>> registered_log_types DUCKDB_GUARDED_BY(lock);
+	//! Extension (or alias) that registered each log sink while loading, else empty
+	case_insensitive_map_t<string> log_sink_extension_name DUCKDB_GUARDED_BY(lock);
 };
 
 } // namespace duckdb

@@ -1,0 +1,31 @@
+# name: test/sql/logging/duckdb_log_storages.test
+# description: duckdb_log_storages() lists the built-in log sinks and the sinks extensions registered
+# group: [logging]
+
+# the built-in sinks are listed with no registering extension
+query II
+SELECT name, extension_name FROM duckdb_log_storages() ORDER BY name
+----
+file	NULL
+memory	NULL
+stdout	NULL
+
+# the LOAD below is by path, which a forced database reload does not replay
+require skip_reload
+
+require allow_unsigned_extensions
+
+statement ok
+LOAD '{BUILD_DIRECTORY}/test/extension/loadable_extension_demo.duckdb_extension';
+
+# a sink registered through the extension's loader carries that extension as extension_name
+query II
+SELECT name, extension_name FROM duckdb_log_storages() WHERE extension_name IS NOT NULL ORDER BY name
+----
+demo_log_sink	loadable_extension_demo
+
+statement ok
+SET logging_sink='demo_log_sink';
+
+statement ok
+SET logging_sink='memory';
