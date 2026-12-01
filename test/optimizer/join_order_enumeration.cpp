@@ -85,6 +85,101 @@ TEST_CASE("Deep query graph prefixes can be visited, rendered and destroyed", "[
 	REQUIRE(graph.ToString() == left.ToString() + " -> " + right.ToString() + "\n");
 }
 
+TEST_CASE("Join reconstruction preserves selected branching and deep plans", "[optimizer][join_order]") {
+	DuckDB db;
+	Connection connection(db);
+	REQUIRE_NO_FAIL(*connection.Query("CREATE TABLE t AS SELECT 42 AS i"));
+	connection.BeginTransaction();
+	const idx_t relation_count = 129;
+	string query = "SELECT * FROM t AS t0";
+	for (idx_t i = 1; i < relation_count; i++) {
+		query += StringUtil::Format(" CROSS JOIN t AS t%llu", i);
+	}
+	enum class TreeShape { LEFT_DEEP, RIGHT_DEEP, BALANCED };
+	for (auto shape : {TreeShape::LEFT_DEEP, TreeShape::RIGHT_DEEP, TreeShape::BALANCED}) {
+		Parser parser(*connection.context);
+		parser.ParseQuery(query);
+		Planner planner(*connection.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		auto bindings = planner.plan->GetColumnBindings();
+		auto &root = *planner.plan->children[0];
+		JoinOrderOptimizer optimizer(*connection.context);
+		QueryGraphManager graph(*connection.context);
+		REQUIRE(graph.Build(optimizer, root));
+		REQUIRE(graph.relation_manager.NumRelations() == relation_count);
+		CardinalityEstimator estimator(graph.set_manager, graph.GetPredicateModel());
+		estimator.Initialize(graph.relation_manager.GetRelationStats(), graph.GetJoinOperators(),
+		                     graph.relation_manager.GetColumnSources());
+		reference_map_t<JoinRelationSet, unique_ptr<DPJoinNode>> plans;
+		vector<reference<JoinRelationSet>> level;
+		vector<reference<LogicalOperator>> leaves;
+		for (idx_t i = 0; i < relation_count; i++) {
+			auto &set = graph.set_manager.GetJoinRelation(RelationIndex(i));
+			auto node = make_uniq<DPJoinNode>(set);
+			node->cardinality = estimator.EstimateCardinality(set);
+			plans.emplace(set, std::move(node));
+			level.push_back(set);
+			leaves.push_back(graph.relation_manager.GetRelation(RelationIndex(i)).op);
+		}
+		auto join = [&](JoinRelationSet &left, JoinRelationSet &right) -> JoinRelationSet & {
+			auto &set = graph.set_manager.Union(left, right);
+			auto node = make_uniq<DPJoinNode>(set, nullptr, vector<reference<JoinPredicate>> {}, true, left, right, 0);
+			node->cardinality = estimator.EstimateCardinality(set);
+			plans.emplace(set, std::move(node));
+			return set;
+		};
+		// Supply selected plans directly, so this checks reconstruction independently of enumeration depth or cost.
+		if (shape == TreeShape::LEFT_DEEP) {
+			for (idx_t i = 1; i < relation_count; i++) {
+				level[0] = join(level[0], level[i]);
+			}
+			level.erase(level.begin() + 1, level.end());
+		} else if (shape == TreeShape::RIGHT_DEEP) {
+			for (idx_t i = relation_count - 1; i > 0; i--) {
+				level[i - 1] = join(level[i - 1], level[i]);
+			}
+			level.erase(level.begin() + 1, level.end());
+		} else {
+			while (level.size() > 1) {
+				vector<reference<JoinRelationSet>> next;
+				for (idx_t i = 0; i < level.size(); i += 2) {
+					next.push_back(i + 1 == level.size() ? level[i].get() : join(level[i], level[i + 1]));
+				}
+				level = std::move(next);
+			}
+		}
+		graph.plans = &plans;
+		auto result = graph.Reconstruct(std::move(planner.plan), estimator);
+		REQUIRE(result.op->GetColumnBindings() == bindings);
+		REQUIRE(result.stats.GetCardinalityForPlan() == 1);
+		struct ExpectedNode {
+			reference<LogicalOperator> op;
+			reference<DPJoinNode> plan;
+		};
+		vector<ExpectedNode> pending {{*result.op->children[0], *plans.at(level[0])}};
+		idx_t leaf_count = 0;
+		while (!pending.empty()) {
+			auto entry = pending.back();
+			pending.pop_back();
+			auto &op = entry.op.get();
+			auto &node = entry.plan.get();
+			REQUIRE(op.has_estimated_cardinality);
+			REQUIRE(op.estimated_cardinality == 1);
+			if (node.is_leaf) {
+				REQUIRE(&op == &leaves[node.set.relations[0].index].get());
+				leaf_count++;
+				continue;
+			}
+			REQUIRE(op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT);
+			REQUIRE(op.children.size() == 2);
+			pending.push_back({*op.children[0], *plans.at(node.left_set)});
+			pending.push_back({*op.children[1], *plans.at(node.right_set)});
+		}
+		REQUIRE(leaf_count == relation_count);
+	}
+	connection.Rollback();
+}
+
 TEST_CASE("Connected hypergraphs can require original cross products", "[optimizer][join_order]") {
 	DuckDB db;
 	Connection connection(db);

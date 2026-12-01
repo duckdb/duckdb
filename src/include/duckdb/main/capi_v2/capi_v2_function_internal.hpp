@@ -64,11 +64,12 @@ public:
 
 //! Runs the init callback of a stable API scalar function, if it has one
 unique_ptr<FunctionLocalState> CV2ScalarInitState(const BoundScalarFunction &function,
-                                                  optional_ptr<const FunctionData> bind_data, ClientContext &context);
+                                                  optional_ptr<const FunctionData> bind_data,
+                                                  optional_ptr<ClientContext> context);
 //! Runs the exec callback of a stable API scalar function, reporting its error through `err` instead of throwing
 void CV2ScalarInvoke(const BoundScalarFunction &function, optional_ptr<const FunctionData> bind_data,
-                     optional_ptr<FunctionLocalState> local_state, ClientContext &context, DataChunk &input,
-                     Vector &result, CV2ErrorInfo &err);
+                     optional_ptr<FunctionLocalState> local_state, optional_ptr<ClientContext> context,
+                     DataChunk &input, Vector &result, CV2ErrorInfo &err);
 
 //! Builds the scalar function a cast is registered from, validating that it can convert between two types.
 ScalarFunction BuildScalarFunctionForCast(duckdb_v2_scalar_function_handle function, DatabaseInstance &target);

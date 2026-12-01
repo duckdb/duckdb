@@ -745,6 +745,35 @@ typedef enum DUCKDB_V2_FUNCTION_PROPERTY_VALUE {
 	DUCKDB_V2_FUNCTION_PROPERTY_VALUE_MAX_ENUM = 0x7FFFFFFF,
 } DUCKDB_V2_FUNCTION_PROPERTY_VALUE;
 
+/*!
+ * How the result of a scalar function changes with one of its arguments while the other arguments stay the same. The
+ * optimizer uses it, for example, to turn a filter on the result into a filter on the argument that can skip row groups
+ * by their statistics, or to keep an order through the function. Declared per argument with
+ * `duckdb_v2_scalar_function_set_argument_monotonicity()`, and changed for one call with
+ * `duckdb_v2_scalar_function_bind_set_argument_monotonicity()`. Declaring a monotonicity the function does not have
+ * produces wrong query results. A NULL argument or result is outside the claim.
+ */
+typedef enum DUCKDB_V2_FUNCTION_MONOTONICITY {
+	//! Nothing is known about how the result changes with the argument (default).
+	DUCKDB_V2_FUNCTION_MONOTONICITY_UNKNOWN = 0,
+
+	//! The result does not change with the argument.
+	DUCKDB_V2_FUNCTION_MONOTONICITY_CONSTANT = 1,
+
+	//! A greater argument never gives a smaller result.
+	DUCKDB_V2_FUNCTION_MONOTONICITY_NON_DECREASING = 2,
+
+	//! A greater argument always gives a greater result.
+	DUCKDB_V2_FUNCTION_MONOTONICITY_STRICTLY_INCREASING = 3,
+
+	//! A greater argument never gives a greater result.
+	DUCKDB_V2_FUNCTION_MONOTONICITY_NON_INCREASING = 4,
+
+	//! A greater argument always gives a smaller result.
+	DUCKDB_V2_FUNCTION_MONOTONICITY_STRICTLY_DECREASING = 5,
+	DUCKDB_V2_FUNCTION_MONOTONICITY_MAX_ENUM = 0x7FFFFFFF,
+} DUCKDB_V2_FUNCTION_MONOTONICITY;
+
 /* --- Struct forward declarations for function properties --- */
 
 /* --- Types for function properties --- */
@@ -12662,6 +12691,31 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_scalar_function_get_generic_property(duck
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 /*!
+ * Declares how the function's result changes with one of its arguments, see `DUCKDB_V2_FUNCTION_MONOTONICITY`.
+ *
+ * The optimizer relies on the declaration: a filter on the result of a non-decreasing function of a column, for
+ * example, can skip the row groups whose statistics rule the argument out. Declaring a monotonicity the function does
+ * not have produces wrong query results. A call can withdraw or change the declaration for itself from the bind
+ * callback with `duckdb_v2_scalar_function_bind_set_argument_monotonicity()`. Defaults to
+ * `FUNCTION_MONOTONICITY_UNKNOWN` for every argument.
+ *
+ * history:
+ * - unstable: v2.0.0
+ *
+ * @param function The function to declare the monotonicity of.
+ * @param index The index of the argument, in the order the arguments are passed.
+ * @param monotonicity How the result changes with the argument.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_scalar_function_set_argument_monotonicity(
+    duckdb_v2_scalar_function_handle function, idx_t index, DUCKDB_V2_FUNCTION_MONOTONICITY monotonicity,
+    duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
  * Sets the optional resolve types callback of the scalar function.
  *
  * The resolve types callback is invoked during query planning for each call site of the function, before the arguments
@@ -12816,6 +12870,85 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_scalar_function_resolve_types_set_return_
  */
 DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_scalar_function_bind_set_bind_data(
     duckdb_v2_scalar_function_bind_info_handle info, duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Sets a property of the call being bound, overriding the one the function was registered with
+ * (`duckdb_v2_scalar_function_set_property()`) for this call only.
+ *
+ * Only `FUNCTION_PROPERTY_STABILITY` can be set: a function whose result depends on a setting for some arguments only,
+ * e.g. on the time zone for some formats, declares `FUNCTION_PROPERTY_STABILITY_CONSISTENT` at registration and
+ * `FUNCTION_PROPERTY_STABILITY_CONSISTENT_WITHIN_QUERY` for the calls that read the setting, or the other way around.
+ * Any other key, or a value that does not belong to the key, results in an error.
+ *
+ * history:
+ * - unstable: v2.0.0
+ *
+ * @param info The bind info handle.
+ * @param key The property to set. Must be `FUNCTION_PROPERTY_STABILITY`.
+ * @param value The value to set for the property. Must belong to `key`.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_scalar_function_bind_set_property(
+    duckdb_v2_scalar_function_bind_info_handle info, DUCKDB_V2_FUNCTION_PROPERTY_KEY key,
+    DUCKDB_V2_FUNCTION_PROPERTY_VALUE value, duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Changes the monotonicity of the call being bound in one of its arguments, overriding the declaration of
+ * `duckdb_v2_scalar_function_set_argument_monotonicity()` for this call only.
+ *
+ * A function that is monotone for most of its constant arguments declares the monotonicity at registration, and
+ * withdraws it with `FUNCTION_MONOTONICITY_UNKNOWN` for the calls whose constant arguments make it not monotone.
+ *
+ * history:
+ * - unstable: v2.0.0
+ *
+ * @param info The bind info handle.
+ * @param index The index of the argument, in the order the arguments are passed.
+ * @param monotonicity How the result changes with the argument in this call.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_scalar_function_bind_set_argument_monotonicity(
+    duckdb_v2_scalar_function_bind_info_handle info, idx_t index, DUCKDB_V2_FUNCTION_MONOTONICITY monotonicity,
+    duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Replaces the call being bound with a call of another scalar function, on some of its arguments.
+ *
+ * Once the bind callback returns, the engine binds the function named `name`, from the schema the function being bound
+ * was registered in, to the arguments at `arg_indices`, in that order, and the query runs that call in place of this
+ * one: its return type, bind data, properties and statistics are the replacement's. A function with one constant
+ * argument that selects a cheaper or better described function uses it, e.g. `date_part` with a constant part replacing
+ * itself with the function of that part. The bind data the callback set is discarded.
+ *
+ * The replacement is bound like a call written in SQL, so its overload is chosen by the types of the arguments, and it
+ * may itself replace its call. Binding it fails like such a call when no function of that name takes those arguments.
+ *
+ * history:
+ * - unstable: v2.0.0
+ *
+ * @param info The bind info handle.
+ * @param name The name of the function to call instead. Not necessarily null-terminated.
+ * @param name_length The length of `name` in bytes.
+ * @param arg_indices The indices of the arguments of the call being bound to pass to the replacement, in order. May be
+ * null when `arg_count` is 0.
+ * @param arg_count The number of entries in `arg_indices`.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_scalar_function_bind_replace_call(
+    duckdb_v2_scalar_function_bind_info_handle info, const char *name, idx_t name_length, const idx_t *arg_indices,
+    idx_t arg_count, duckdb_v2_error_info_handle *err);
 #endif
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE

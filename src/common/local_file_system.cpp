@@ -230,7 +230,7 @@ struct UnixFileHandle : public FileHandle {
 public:
 	UnixFileHandle(BaseFileSystem &file_system, string path, int fd, FileOpenFlags flags,
 	               optional_ptr<DatabaseInstance> db)
-	    : FileHandle(file_system, std::move(path), std::move(flags)), fd(fd), db(db) {
+	    : FileHandle(file_system, std::move(path), flags), fd(fd), db(db) {
 	}
 	~UnixFileHandle() override {
 		UnixFileHandle::Close();
@@ -974,7 +974,7 @@ private:
 
 UnixMemoryMappedFile::UnixMemoryMappedFile(string path_p, FileOpenFlags flags_p, int fd_p, data_ptr_t data_p,
                                            idx_t size_p)
-    : MemoryMappedFile(std::move(path_p), std::move(flags_p), data_p, size_p), fd(fd_p) {
+    : MemoryMappedFile(std::move(path_p), flags_p, data_p, size_p), fd(fd_p) {
 }
 
 UnixMemoryMappedFile::~UnixMemoryMappedFile() {
@@ -1501,12 +1501,13 @@ timestamp_t LocalFileSystem::GetLastModifiedTime(FileHandle &handle) {
 
 void LocalFileSystem::Truncate(FileHandle &handle, int64_t new_size) {
 	HANDLE hFile = handle.Cast<WindowsFileHandle>().fd;
-	// seek to the location
-	SetFilePointer(handle, new_size);
-	// now set the end of file position
-	if (!SetEndOfFile(hFile)) {
+	// truncate by explicit size: SetFilePointer + SetEndOfFile would cut at the handle's file pointer,
+	// which is shared per handle and moved by concurrent reads
+	FILE_END_OF_FILE_INFO file_size_info;
+	file_size_info.EndOfFile.QuadPart = new_size;
+	if (!SetFileInformationByHandle(hFile, FileEndOfFileInfo, &file_size_info, sizeof(file_size_info))) {
 		auto error = LocalFileSystem::GetLastErrorAsString();
-		throw IOException("Failure in SetEndOfFile call on file \"%s\": %s", handle.path, error);
+		throw IOException("Failure in SetFileInformationByHandle call on file \"%s\": %s", handle.path, error);
 	}
 }
 
