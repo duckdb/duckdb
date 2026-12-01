@@ -63,6 +63,48 @@ Bytes GenerateRandom(idx_t size, uint32_t seed = 3) {
 	return result;
 }
 
+idx_t PickWeighted(TestRandom &r, const uint32_t *weights, idx_t count) {
+	uint32_t total = 0;
+	for (idx_t i = 0; i < count; i++) {
+		total += weights[i];
+	}
+	uint32_t v = r.Next() % total;
+	for (idx_t i = 0; i < count; i++) {
+		if (v < weights[i]) {
+			return i;
+		}
+		v -= weights[i];
+	}
+	return count - 1;
+}
+
+//! Fibonacci-weighted literals and distances, which give zlib very unbalanced codes
+Bytes GenerateDeepCodes() {
+	static const uint32_t fib[] = {1, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233, 377, 610, 987};
+	const idx_t size = 8000;
+	TestRandom r(1);
+	Bytes result;
+	idx_t rare = 0;
+	while (result.size() < size) {
+		if (result.size() > 1024 && r.Next() % 4 == 0) {
+			auto k = PickWeighted(r, fib, 12);
+			idx_t dist = (idx_t(1) << (14 - k)) + r.Next() % (uint32_t(1) << (13 - k));
+			dist = std::min<idx_t>(dist, result.size());
+			idx_t length = 3 + r.Next() % 8;
+			for (idx_t i = 0; i < length; i++) {
+				result.push_back(result[result.size() - dist]);
+			}
+		} else if (result.size() % 1500 == 7) {
+			result.push_back(static_cast<uint8_t>(128 + rare % 128));
+			rare++;
+		} else {
+			result.push_back(static_cast<uint8_t>(PickWeighted(r, fib + 6, 10)));
+		}
+	}
+	result.resize(size);
+	return result;
+}
+
 //! Streams through input/output buffers of the given sizes. Returns false if the stream is invalid.
 bool StreamInflate(const Bytes &compressed, Bytes &result, idx_t in_chunk, idx_t out_chunk, idx_t trailing = 0,
                    bool check_trailing = true) {
@@ -137,7 +179,8 @@ struct TestVector {
 	const char *hex;
 };
 
-// raw deflate streams produced by zlib (stored, fixed, empty, dynamic, skewed dynamic, stored random data)
+// raw deflate streams produced by zlib (stored, fixed, empty, dynamic, skewed dynamic, stored random data, and
+// zlib 1.3 level 9 output with 12-bit literal/length and 9-bit distance codes, beyond the root tables)
 const TestVector TEST_VECTORS[] = {
     {"stored", "010b00f4ff68656c6c6f20776f726c64"},
     {"fixed", "cb48cdc9c957c8402701"},
@@ -155,6 +198,57 @@ const TestVector TEST_VECTORS[] = {
     {"stored_random",
      "015000afff53c37d788eb44db7482f6d463d19e570244cbba0e358fc7874fa8cb1955cafb5321253fe93d1232c53c37d78"
      "8eb44db7482f6d463d19e570244cbba0e358fc7874fa8cb1955cafb5321253fe93d1232c"},
+    {"deep_codes",
+     "75598b82e5ba899c634b3cfe3ad92f0f550592e76633d3dd2a638c3042087078e6b6fc577aac8cfa9f45a8bf4ffdee7c732f5c"
+     "4684f35e58fdf1953bc2ea4e11dcfcdd66514c45f05db744df909478ccdfc8456a1663d6cf2f0284b7a4d603bf9d10b6eb463d"
+     "149cf967be6a0e4c9a698e59ebf1ba19d0b426af67eaa7940bdc76dc8182352d00e00e10d7f6903a3bf12a4e89789ff45ffd2e"
+     "30db0ec31bd6cfbb0272bdff972eee7f6c695e485fb81bfee201c7bc502da0b8c59fc4db25f5ac8902d6a032f1e055a3e7b09a"
+     "7097754b71c3934926bc41e95966c06b19b8df7ad09fd83004cc526aac9fc34c0f5ea2a6012a2d7fb8825e561a3d503bc96284"
+     "789a2b456b51bd5a8294a2960b56e0abda70e3756829ac665d056df7e6a2c95faae866f987f60cf94c60b69a265edabffc824b"
+     "929cd7634badec55e56bd4c2d76ac2c7eaf616890ca5ca868cb059b15a50d09d02e516d46ef355372d0f336365ca79924f7342"
+     "a7b1c45f4c54d68d7e13cfeb6ecd5896df6f516db91cb1df2952fb8222e8b2cec5c20218ec9ada390b1eb3613898908beb452c"
+     "b339cdcb3fd0b2b643cdac35853edc795821c834e3abe167d7ca6fec15f91248da1ffc472a65c06e7024aa115c24c7ce2d3338"
+     "166fbfd1a6885e51bc4c60c3d5b3fbb035aa0785a83124c7072cbeaf03db91a9a50de9306320a40c32edc9e6f6d016dccde4b5"
+     "172f1996938a79d0a62745872b973ec6c56c1034fc3fc608ce2194bd907d5f3eab10b5ff41e07e3fd723b459b05ef28b7d463a"
+     "715905ee08aa1d0ac0b94fafb2723a8682bd360351796dc33176feb1fd27fbfa8d43a329ad847119b8e10e4128873504fddf73"
+     "cd607900232459eee8f9b13ce1162ba3e35bb79fbf469b9141ff102b00c80920f0c9263ed6c747498d076e101fb4db89ee7801"
+     "f71a6e28125dd33044c0725298938ae60c1feb5a13f1240ead14c698a29a59d37092e57e3a6ec89402de1a0daa68a83d05d200"
+     "f1c70d59f7b0d9f057ae7ad075fd2281c3688f740828c85d2f67c98e17d8a76069a8e8b42d0ed308c81e19f70ef76734c580ff"
+     "0729866d6e1f9c56a648ee1745c7701bb0607669ccbb6d3a1c35470f327a25179093d663de712b7c60042702336306490fb85e"
+     "1afab2479f384d85e7bd177ec1a65fc64435e43c290fcf373b26f22471fbad810f77f861e5e924eea3b43217b0f739c8279f43"
+     "d34b094893f40e5197d0f1bf4fdaff8232e4de8f33a9eac8eb71f836d3b2c452c145918ae5b394937dc0c378db68f5e61e3b71"
+     "c9645ab3718992bc901d90ba4082639d31f6f3ea60f820066aa1bf80db9d0b41b21483c32c1d437a1c7905739a4318e2203fb4"
+     "6cf4708390b6b16b7a871a41c9c9ab074758be00e2c9b8d1d1f342496f1913ed792d86bcb4b1f8ff04a9145509006987a33de3"
+     "4542cdb4f1a27a04b98391229a1da12b2eb890c72977a51f24ab0b541c34575228b762c018e9ed8d4d468e2132e2f3e659604d"
+     "e588ec27983c71810f231e7fb7cef343bad0fae586c630d2a30bc1f15b2ed3f7a0d26f8f7e3232673e3a900797eb549ca8cd20"
+     "a6e906a2f64010e2c1cf3169181e806fc7fc222813e02d26ef4acd0e38c9da23320f13808f3fe7252006726691ab2632a393bf"
+     "da839b996e70da1e7fda9e243d4c193abb6a236ac9a44ff36e172529e18c7e58630e12e5a45d0d9cb1b7ca8449d0d72b4a1fa5"
+     "a62cea99330ea77efdae2a7e568d2ee83944cf814aedce35cf40c2bc5067e494a4811377e3265c4e1976b3c5cf3566efab01fd"
+     "9ead677376a23ad713754c89369642365a271e362a698fbffebe94acd2e1a8f720ef914d42b2722cd4cc9679044a09a3124df3"
+     "739fcef17c1927991e02d2c0461f8170eb010f2367c38394c7b236e3f6288d7fa69aa5857d8a83b8a42e94b8110d55b2a11091"
+     "c081e68df4b66fd3700453071ec674773ca2c241291db26149351b6234051ba4ca76a7f8ba7104b05042bd3494dd5946371a68"
+     "2425edf2656ccffd05f997a4468a861708ad212f572802b2b8d45acab73c61a8b7c0608a38eeb5557313cc4de5e51f081342f1"
+     "bfc1812821b55f5f54faf97e5e43c4cb1a03a34786e99d1f6adbeb63a6b90ff54d8149a960b2c66fcaca3b6a658ec734f23f72"
+     "26b591eee83a1b78d6501af4feb16954467029a29478ee57c2d8f39f35b6655d810f1c9497489017d5a128590ca4dd3740f4e9"
+     "96c0814ff633c8a00ec975c2c8059eaa23f25c6beb13196b93f5c61a1f6b47d47d3aaa53c6ee9e91c6466c053c300a115a080d"
+     "9a0267b920051aea1ccf0facd126d76c18790351a9b6d5a8dbc78fe0004bcd221c277fd86b113952ef5a10e4634aac1fcb13a3"
+     "4f7619b0ac3354261f28fb464f7f3ab27b7ec0bebca430351ea8ca78c09161c3b787ffa244bf4cc64aa66d7f2335230fc83a94"
+     "76f719870be708c601d1e04344e61a0a83a4303319a4f8cf42d7ff09dea5b9a7f736a01b0b4c73b3bb9afc7f9564cfab505e66"
+     "b615f1f7a75d82634d1bc684a8ceec2021261e8daad86594b30b098e1ab81878afd9016d58c353e7e9b93ec007a02107f8909b"
+     "4b29425ce886cad1789620de0737ea16c308e8eb43443a4ad023535f89f8ebfa0359724a5b8d722bc9ebe4089d20437b798477"
+     "1608262c730554a5ffdeb519b7a9daabd18c0c163b670cacdbaf7b195ceef8bf9c5a18292de37849a7b547374246d3ed8f77e7"
+     "ae51e8789de344f1fc614d49535ec218bbed8976fe426370c83e5d5f67cb8a4d299d118b45785fffa26dc134139d77457c2c83"
+     "9c8d8154a9fa250cd19eb916c53983de7f5f3025006b5a9648e2c3de7bd63bc4396cbc13dd89b59b48e973b21bcec6688f3d11"
+     "7db0d9d81b1c38991512e0854524eb7bf80ef1dee5b12ecde2e848a43a03486d649c28fb4f92c75eaadb60c525129110730db3"
+     "65c3eeaaf9214e20401a544f9e91b01badc403e8302c30a2023919abc42c34d77d5a8bd4edd60bf3245167ea50f329bb097e78"
+     "b900bf2ead06d05ba1c807b1d478525f70d23f77ec022ef39b523dd1b16f5729ef6b7845f44ef4830eb18fa372647d8e221cf2"
+     "8a412d541f7c24dff8f961409b1e7e24d8248618570b56c2f39052a55793af88d4d9b5275312208b3e7350ca7ac9d81518d35e"
+     "1fd1bb9f8dcbc76408d2cf35215b00fa12c1a28a19d356526d6a5ce787caf955dac8eafc9c31f0c7e009a98d94cf28a032fe23"
+     "a738ccf8e815ea760c9fc755ad0923bc838b8970180ce773486a74fb851adb7e7d48a7971cd312b5fe16e7fd4d283eb5ce24e5"
+     "6a8afb167a73287db389d38f48d17818d4a862d8edcfd4c5faee35dccaa1476b096843cac09ff11568bbf761efecebc1fb47bf"
+     "3820aeea080d00d142ec4f0c53b9f6929c36a972208d715872b894af3cfa36a9c6a248ec92b86a1b7db0f8d22e7937f87997bc"
+     "cf1c552c7cd89465f3a589531bb62f4fce7f3aea07ef03a2bf260e37ab0a7da0e387a7467efa3bbdc7ac3f7376d63a36cc79c1"
+     "feecf2e9e2d7e1b1f896a1dd92bdf699ff01"},
 };
 
 Bytes VectorReference(const std::string &name) {
@@ -170,6 +264,9 @@ Bytes VectorReference(const std::string &name) {
 	}
 	if (name == "skewed") {
 		return GenerateSkewed();
+	}
+	if (name == "deep_codes") {
+		return GenerateDeepCodes();
 	}
 	if (name == "stored_random") {
 		auto half = GenerateRandom(40);
