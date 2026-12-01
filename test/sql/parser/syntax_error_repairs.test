@@ -1,5 +1,5 @@
 # name: test/sql/parser/syntax_error_repairs.test
-# description: Syntax error hints from token-level repairs: misplaced clauses, keywords used as names
+# description: Syntax error hints from token-level repairs: misplaced clauses, keywords used as names, wrong keywords
 # group: [parser]
 
 statement ok
@@ -166,3 +166,68 @@ statement error
 SELECT a end FROM t
 ----
 syntax error at or near "end"
+
+# the grammar accepts a single keyword here
+statement error
+SELECT a FROM t GROUP WITH a
+----
+Did you mean "GROUP BY"?
+
+statement error
+SELECT a FROM t ORDER WITH a
+----
+Did you mean "ORDER BY"?
+
+statement error
+CREATE TABLE t3(a INTEGER PRIMARY INDEX)
+----
+Did you mean "PRIMARY KEY"?
+
+# one of a few keywords fits
+statement error
+SELECT sum(a) OVER (PARTITION ON b) FROM t
+----
+Did you mean "BY" instead of "ON"?
+
+statement error
+ALTER TABLE t RENAME COLUMN a AS z
+----
+Did you mean "TO" instead of "AS"?
+
+# several keywords fit: none is suggested
+statement error
+SELECT a FROM t ORDER BY a NULLS END
+----
+Expected one of: "FIRST", "LAST"
+
+# two words run together
+statement error
+SELECT a, count(*) FROM t GROUPBY a
+----
+Did you mean "GROUP BY"?
+
+statement error
+SELECT * FROM t LEFTJOIN t2 ON t.a = t2.a
+----
+Did you mean "LEFT JOIN"?
+
+statement error
+SELECT a FROM t UNIONALL SELECT a FROM t2
+----
+Did you mean "UNION ALL"?
+
+# one operator written as two
+statement error
+SELECT a FROM t WHERE a > = 1
+----
+Did you mean ">="?
+
+statement error
+SELECT a FROM t WHERE a < > 1
+----
+Did you mean "<>"?
+
+statement error
+SELECT a : : INTEGER FROM t
+----
+Did you mean "::"?

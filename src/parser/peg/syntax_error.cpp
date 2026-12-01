@@ -673,6 +673,106 @@ string MisplacedClauseHint(const vector<MatcherToken> &statement, idx_t error_in
 	return string();
 }
 
+//! A word that is two words run together (GROUPBY, LEFTJOIN): split after a leading keyword, when that parses
+string SplitWordHint(const vector<MatcherToken> &statement, idx_t index, const CompiledGrammar &grammar,
+                     const ParserOptions &options) {
+	auto &keyword_helper = grammar.GetKeywordHelper();
+	if (index >= statement.size() || !IsWordToken(statement[index]) ||
+	    keyword_helper.IsKeyword(statement[index].text)) {
+		return string();
+	}
+	auto &text = statement[index].text;
+	for (idx_t split = 2; split + 2 <= text.size(); split++) {
+		auto left = text.substr(0, split);
+		auto right = text.substr(split);
+		// both halves have to be keywords: a keyword followed by a name is more often a misspelled keyword
+		// (ORDR is not OR DR)
+		if (!keyword_helper.IsKeyword(left) || !IsWordKeyword(left) || !keyword_helper.IsKeyword(right)) {
+			continue;
+		}
+		auto attempt = statement;
+		attempt[index] = MatcherToken(left, statement[index].offset, TokenType::KEYWORD);
+		attempt.insert(attempt.begin() + NumericCast<int64_t>(index) + 1,
+		               MatcherToken(right, statement[index].offset + split,
+		                            keyword_helper.IsKeyword(right) ? TokenType::KEYWORD : TokenType::IDENTIFIER));
+		idx_t furthest;
+		if (Recognize(attempt, grammar, options, furthest)) {
+			return "Did you mean \"" + left + " " + right + "\"?";
+		}
+	}
+	return string();
+}
+
+//! Two operator tokens that form one operator when written together (> =, < >, : :), when that parses
+string MergeOperatorsHint(const vector<MatcherToken> &statement, idx_t index, const CompiledGrammar &grammar,
+                          const ParserOptions &options) {
+	if (index == 0 || index >= statement.size()) {
+		return string();
+	}
+	auto &left = statement[index - 1];
+	auto &right = statement[index];
+	if (left.type != TokenType::OPERATOR || right.type != TokenType::OPERATOR) {
+		return string();
+	}
+	auto merged = left.text + right.text;
+	if (grammar.GetKeywordHelper().LookupKeyword(merged).LiteralId() == 0) {
+		// not an operator the grammar spells out
+		return string();
+	}
+	auto attempt = statement;
+	attempt[index - 1] = MatcherToken(merged, left.offset, TokenType::OPERATOR);
+	attempt.erase(attempt.begin() + NumericCast<int64_t>(index));
+	idx_t furthest;
+	if (Recognize(attempt, grammar, options, furthest)) {
+		return "Did you mean \"" + merged + "\"?";
+	}
+	return string();
+}
+
+//! A keyword where the grammar wants a different keyword (GROUP WITH x, INSERT TO t, JOIN t2 WHERE ...): each
+//! expected keyword is put in its place, and a substitution is reported if it is the only one that parses.
+//! The words need not look alike - this is one edit at the token level.
+string KeywordSubstitutionHint(const vector<MatcherToken> &statement, idx_t error_index, const ExpectedTokens &expected,
+                               const CompiledGrammar &grammar, const ParserOptions &options) {
+	// with many alternatives (after a complete expression, say) some keyword always fits and it is rarely the one
+	// that was meant
+	static constexpr idx_t MAX_SUBSTITUTIONS = 8;
+	auto &keyword_helper = grammar.GetKeywordHelper();
+	if (error_index >= statement.size() || !IsKeywordToken(statement[error_index], keyword_helper)) {
+		return string();
+	}
+	vector<string> candidates;
+	for (auto &keyword : expected.keywords) {
+		if (IsWordKeyword(keyword) && !StringUtil::CIEquals(keyword, statement[error_index].text)) {
+			candidates.push_back(keyword);
+		}
+	}
+	if (candidates.empty() || candidates.size() > MAX_SUBSTITUTIONS) {
+		return string();
+	}
+	vector<string> repairs;
+	for (auto &candidate : candidates) {
+		auto attempt = statement;
+		attempt[error_index] = MatcherToken(candidate, statement[error_index].offset, TokenType::KEYWORD);
+		idx_t furthest;
+		if (Recognize(attempt, grammar, options, furthest)) {
+			repairs.push_back(candidate);
+			if (repairs.size() > 1) {
+				return string();
+			}
+		}
+	}
+	if (repairs.size() != 1) {
+		return string();
+	}
+	if (candidates.size() == 1 && !expected.AcceptsIdentifiers() && error_index > 0 &&
+	    IsKeywordToken(statement[error_index - 1], keyword_helper)) {
+		// the grammar accepts exactly one token here: the most certain case
+		return "Did you mean \"" + StringUtil::Upper(statement[error_index - 1].text) + " " + repairs[0] + "\"?";
+	}
+	return "Did you mean \"" + repairs[0] + "\" instead of \"" + statement[error_index].text + "\"?";
+}
+
 //! A hint for the syntax error and the tokens it is about.
 struct SyntaxHint {
 	SyntaxHint(string text_p, idx_t index_p) : text(std::move(text_p)), index(index_p), last_index(index_p) {
@@ -711,6 +811,21 @@ SyntaxHint FindHint(const TokenIterator &tokens, idx_t statement_start, idx_t er
 		}
 		return hint;
 	}
+	// lexer-level repairs: two words run together, one operator written as two. They only respell what was
+	// written, so they come before corrections that replace a word (ISNOT -> IS NOT, not NOT)
+	for (idx_t back = 0; back < 2 && back <= relative_error; back++) {
+		auto split = SplitWordHint(statement, relative_error - back, grammar, options);
+		if (!split.empty()) {
+			return {split, error_index - back};
+		}
+	}
+	for (idx_t ahead = 0; ahead < 2; ahead++) {
+		auto merged = MergeOperatorsHint(statement, relative_error + ahead, grammar, options);
+		if (!merged.empty()) {
+			return {merged, error_index + ahead - 1};
+		}
+	}
+
 	if (!at_end && IsWordToken(error_token)) {
 		auto correction =
 		    KeywordCorrectionHint(tokens, statement_start, error_index, error_index, expected, grammar, options);
@@ -754,6 +869,11 @@ SyntaxHint FindHint(const TokenIterator &tokens, idx_t statement_start, idx_t er
 		auto misplaced = MisplacedClauseHint(statement, relative_error, grammar, options);
 		if (!misplaced.empty()) {
 			return {misplaced, error_index};
+		}
+		// a different keyword was meant
+		auto substitution = KeywordSubstitutionHint(statement, relative_error, expected, grammar, options);
+		if (!substitution.empty()) {
+			return {substitution, error_index};
 		}
 	}
 
