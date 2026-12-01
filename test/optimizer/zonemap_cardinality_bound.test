@@ -1,0 +1,100 @@
+# name: test/optimizer/zonemap_cardinality_bound.test
+# description: Filtered scan estimates count only the row groups zonemaps cannot skip
+# group: [optimizer]
+
+# Row groups are 2048 rows. Column stats still describe the table as it was written, so a
+# filter on the first row group estimates about 2048 rows until the zonemap bound replaces it.
+# The attached database stays qualified: restart restores the search path before it can be attached again.
+
+statement ok
+SET checkpoint_threshold='1TB'
+
+statement ok
+ATTACH '{TEST_DIR}/zonemap_cardinality_bound.db' AS d (ROW_GROUP_SIZE 2048)
+
+statement ok
+CREATE TABLE d.deletes AS SELECT i::INTEGER AS id FROM range(6144) r(i)
+
+query I
+SELECT count(DISTINCT row_group_id) FROM pragma_storage_info('d.deletes')
+----
+3
+
+# One deleted row in each later row group, and only ids 0 and 1 left in the first.
+statement ok
+DELETE FROM d.deletes WHERE id >= 2 AND id < 2048
+
+statement ok
+DELETE FROM d.deletes WHERE id IN (3000, 5000)
+
+query I
+SELECT count(*) FROM d.deletes WHERE id = 0
+----
+1
+
+query II
+EXPLAIN SELECT * FROM d.deletes WHERE id = 0
+----
+physical_plan	<REGEX>:(?s).*Filters: id = 0[^~]*~1 row.*
+
+# Stats still price id < 2048 as one row group. The plan keeps the two visible rows.
+query I
+SELECT count(*) FROM d.deletes WHERE id < 2048
+----
+2
+
+query II
+EXPLAIN SELECT * FROM d.deletes WHERE id < 2048
+----
+physical_plan	<REGEX>:(?s).*Filters: id < 2048[^~]*~2 rows.*
+
+# Rows appended in the same transaction have to be part of the bound.
+statement ok
+CREATE TABLE d.appended AS SELECT i::INTEGER AS id FROM range(6144) r(i)
+
+statement ok
+DELETE FROM d.appended WHERE id >= 2 AND id < 2048
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO d.appended SELECT 3 FROM range(10)
+
+query II
+EXPLAIN SELECT * FROM d.appended WHERE id < 2048
+----
+physical_plan	<REGEX>:(?s).*Filters: id < 2048[^~]*~12 rows.*
+
+query I
+SELECT count(*) FROM d.appended WHERE id < 2048
+----
+12
+
+statement ok
+ROLLBACK
+
+# After checkpoint the delete vector is not loaded yet, so the bound is the whole row group.
+statement ok
+CREATE TABLE d.checkpointed AS SELECT i::INTEGER AS id FROM range(6144) r(i)
+
+statement ok
+DELETE FROM d.checkpointed WHERE id < 100
+
+statement ok
+CHECKPOINT d
+
+restart
+
+statement ok
+ATTACH '{TEST_DIR}/zonemap_cardinality_bound.db' AS d
+
+query II
+EXPLAIN SELECT * FROM d.checkpointed WHERE id < 2048
+----
+physical_plan	<REGEX>:(?s).*Filters: id < 2048[^~]*~2,048 rows.*
+
+query I
+SELECT count(*) FROM d.checkpointed WHERE id < 2048
+----
+1948

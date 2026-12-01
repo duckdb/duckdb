@@ -485,11 +485,14 @@ RelationStats RelationStatisticsHelper::ExtractGetStats(LogicalGet &get, ClientC
 		}
 		// an estimate of at most one row cannot be improved
 		auto table = get.GetTable();
-		if (current_estimate > 1 && table && table->IsDuckTable() && source_stats.has_max_cardinality) {
-			// TableScanCardinality already excluded the row groups the zonemaps reject.
-			auto zonemap_bound = source_stats.max_cardinality;
-			if (CardinalityValue(zonemap_bound) < current_estimate) {
-				estimate.Combine({zonemap_bound, true, zonemap_bound == 0});
+		if (current_estimate > 1 && table && table->IsDuckTable()) {
+			auto zonemap_bound = get.EstimateZonemapCardinality(context);
+			if (zonemap_bound.IsValid()) {
+				result.max_cardinality = zonemap_bound;
+				auto bound = zonemap_bound.GetIndex();
+				if (CardinalityValue(bound) < current_estimate) {
+					estimate.Combine({bound, true, bound == 0});
+				}
 			}
 		}
 	}

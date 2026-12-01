@@ -27,7 +27,6 @@ add_library_unity(
   runtime_filter_schedule.cpp
   source_cardinality_bounds.cpp
   unchecked_cast.cpp
-  zonemap_cardinality_bound.cpp
   union_alls.cpp)
 
 set(UNITTEST_OBJECT_FILES

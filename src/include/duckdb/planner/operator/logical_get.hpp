@@ -10,6 +10,7 @@
 
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/common/enums/ordinality_request_type.hpp"
+#include "duckdb/common/optional_idx.hpp"
 #include "duckdb/planner/logical_operator.hpp"
 #include "duckdb/planner/table_filter_set.hpp"
 #include "duckdb/planner/tableref/bound_at_clause.hpp"
@@ -105,8 +106,10 @@ public:
 	idx_t EstimateCardinality(ClientContext &context) override;
 	//! Estimate cardinality from the source without using this operator's cached estimate.
 	idx_t EstimateSourceCardinality(ClientContext &context);
-	//! Capture the source point and bound with one callback, before consuming bind data.
+	//! Source cardinality from the callback, without walking row-group zonemaps.
 	NodeStatistics EstimateSourceStatistics(ClientContext &context);
+	//! Rows in the row groups whose zonemaps can satisfy the scan filters.
+	optional_idx EstimateZonemapCardinality(ClientContext &context);
 	bool TryGetStorageIndex(const ColumnIndex &column_index, StorageIndex &out_index) const;
 	void SetScanOrder(unique_ptr<RowGroupOrderOptions> options);
 	void SetPartitionsToScan(vector<idx_t> partition_indices);

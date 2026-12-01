@@ -323,7 +323,7 @@ static unique_ptr<TableFilterSet> ZonemapFilters(const LogicalGet &get, vector<S
 		if (ExpressionFilter::IsOptionalFilter(entry.Filter())) {
 			continue;
 		}
-		auto &filter = ExpressionFilter::GetExpressionFilter(entry.Filter(), "LogicalGet::EstimateSourceStatistics");
+		auto &filter = ExpressionFilter::GetExpressionFilter(entry.Filter(), "LogicalGet::EstimateZonemapCardinality");
 		if (filter.expr->HasParameter()) {
 			continue;
 		}
@@ -344,18 +344,31 @@ static unique_ptr<TableFilterSet> ZonemapFilters(const LogicalGet &get, vector<S
 	return filters;
 }
 
+optional_idx LogicalGet::EstimateZonemapCardinality(ClientContext &context) {
+	if (!function.cardinality || !bind_data) {
+		return optional_idx();
+	}
+	vector<StorageIndex> column_ids;
+	auto zonemap_filters = ZonemapFilters(*this, column_ids);
+	if (!zonemap_filters) {
+		return optional_idx();
+	}
+	TableFunctionCardinalityInput cardinality_input(context, bind_data.get());
+	cardinality_input.filters = zonemap_filters.get();
+	cardinality_input.column_ids = &column_ids;
+	auto node_stats = function.cardinality(cardinality_input);
+	if (!node_stats || !node_stats->has_max_cardinality) {
+		return optional_idx();
+	}
+	return optional_idx(node_stats->max_cardinality);
+}
+
 NodeStatistics LogicalGet::EstimateSourceStatistics(ClientContext &context) {
 	NodeStatistics result;
 	// planning a LogicalGet consumes its bind data - the callbacks that require it must not be called,
 	// while callbacks that accept a null bind data (e.g. the range functions) return no estimate anyway
 	if (function.cardinality && bind_data) {
-		vector<StorageIndex> column_ids;
-		auto zonemap_filters = ZonemapFilters(*this, column_ids);
 		TableFunctionCardinalityInput cardinality_input(context, bind_data.get());
-		if (zonemap_filters) {
-			cardinality_input.filters = zonemap_filters.get();
-			cardinality_input.column_ids = &column_ids;
-		}
 		auto node_stats = function.cardinality(cardinality_input);
 		if (node_stats) {
 			result = *node_stats;
