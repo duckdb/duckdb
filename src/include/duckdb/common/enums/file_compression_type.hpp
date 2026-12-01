@@ -22,6 +22,8 @@ public:
 	}
 	//! Creates a compression type from a string, normalizing known aliases (e.g. "infer" -> auto detection)
 	DUCKDB_API FileCompressionType(string compression); // NOLINT: allow implicit conversion from string
+	//! Whether the name is a built-in compression type or one of its aliases, which need no registered file system
+	DUCKDB_API static bool IsBuiltIn(const string &compression);
 
 	//! Detect the compression type based on the file name
 	DUCKDB_API static const FileCompressionType AUTO_DETECT;
@@ -46,11 +48,12 @@ private:
 
 	constexpr explicit FileCompressionType(Kind kind_p) : kind(kind_p), custom(nullptr) {
 	}
+	static bool TryGetBuiltIn(const string &lower_compression, Kind &result);
 
 private:
 	//! Trivially destructible, so the constants above need no static initialization or destruction
 	Kind kind;
-	//! The interned (never freed) name of a CUSTOM compression type
+	//! The interned (never freed) name of a CUSTOM compression type, see VirtualFileSystem::ParseCompression
 	const string *custom;
 };
 

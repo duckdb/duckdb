@@ -19,19 +19,31 @@ static const string &InternCompressionName(string name) {
 	return *interned->insert(std::move(name)).first;
 }
 
+bool FileCompressionType::TryGetBuiltIn(const string &lower_compression, Kind &result) {
+	if (lower_compression == "infer" || lower_compression == "auto" || lower_compression == "auto_detect") {
+		result = Kind::AUTO_DETECT;
+	} else if (lower_compression == "none" || lower_compression.empty() || lower_compression == "uncompressed") {
+		result = Kind::UNCOMPRESSED;
+	} else if (lower_compression == "gzip") {
+		result = Kind::GZIP;
+	} else if (lower_compression == "zstd") {
+		result = Kind::ZSTD;
+	} else {
+		return false;
+	}
+	return true;
+}
+
 FileCompressionType::FileCompressionType(string compression) : kind(Kind::CUSTOM), custom(nullptr) {
 	compression = StringUtil::Lower(compression);
-	if (compression == "infer" || compression == "auto" || compression == "auto_detect") {
-		kind = Kind::AUTO_DETECT;
-	} else if (compression == "none" || compression.empty() || compression == "uncompressed") {
-		kind = Kind::UNCOMPRESSED;
-	} else if (compression == "gzip") {
-		kind = Kind::GZIP;
-	} else if (compression == "zstd") {
-		kind = Kind::ZSTD;
-	} else {
+	if (!TryGetBuiltIn(compression, kind)) {
 		custom = &InternCompressionName(std::move(compression));
 	}
+}
+
+bool FileCompressionType::IsBuiltIn(const string &compression) {
+	Kind kind;
+	return TryGetBuiltIn(StringUtil::Lower(compression), kind);
 }
 
 bool FileCompressionType::operator==(const FileCompressionType &other) const {

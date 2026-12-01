@@ -1,5 +1,6 @@
 #include "json_scan.hpp"
 #include "duckdb/common/static_string_table.hpp"
+#include "duckdb/common/virtual_file_system.hpp"
 #include "duckdb/main/client_context.hpp"
 
 #include "duckdb/common/enum_util.hpp"
@@ -204,7 +205,7 @@ bool JSONScan::ParseOption(ClientContext &context, const Identifier &key, const 
 		return true;
 	}
 	if (key == "compression") {
-		options.compression = FileCompressionType(StringValue::Get(value));
+		options.compression = VirtualFileSystem::Get(context).ParseCompression(StringValue::Get(value));
 		return true;
 	}
 	if (key == "array") {
