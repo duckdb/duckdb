@@ -22,7 +22,7 @@ CREATE VIEW multi_named AS SELECT CASE i WHEN 1 THEN 2 WHEN 2 THEN 4 END FROM ra
 statement ok
 CREATE VIEW dependent AS SELECT "CASE  WHEN ((i = 1)) THEN (2) ELSE 0 END" AS result FROM named
 
-# Generated lambda inputs can capture a CHECK column without changing its scope.
+# The ELSE arm of the CHECK constraint reads the table column named __case_operand.
 statement ok
 CREATE TABLE checked(__case_operand INT, CHECK(CASE random() WHEN -1 THEN false WHEN -2 THEN false ELSE __case_operand > 0 END))
 
