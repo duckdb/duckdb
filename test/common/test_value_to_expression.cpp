@@ -216,6 +216,26 @@ TEST_CASE("ConstantExpression::FromValue round-trips nested values", "[api]") {
 	                          Value::STRUCT({{"b", Value::STRUCT(box_type, {Value::DOUBLE(0), Value::DOUBLE(0),
 	                                                                        Value::DOUBLE(1), Value::DOUBLE(1)})}}));
 
+	// so does every other named type, whatever its physical type
+	for (auto &named_type : {LogicalType(LogicalType::INTEGER).WithAlias("int_name"),
+	                         LogicalType(LogicalType::VARCHAR).WithAlias("text_name"),
+	                         LogicalType::MAP(LogicalType::VARCHAR, LogicalType::INTEGER).WithAlias("map_name"),
+	                         LogicalType::ARRAY(LogicalType::INTEGER, 2).WithAlias("array_name")}) {
+		RegisterNamedType(con, named_type);
+	}
+	RequireNamedTypeRoundTrip(con,
+	                          Value::INTEGER(42).WithType(LogicalType(LogicalType::INTEGER).WithAlias("int_name")));
+	RequireNamedTypeRoundTrip(con, Value("x").WithType(LogicalType(LogicalType::VARCHAR).WithAlias("text_name")));
+	RequireNamedTypeRoundTrip(
+	    con, Value::MAP(LogicalType::VARCHAR, LogicalType::INTEGER, {Value("a")}, {Value::INTEGER(1)})
+	             .WithType(LogicalType::MAP(LogicalType::VARCHAR, LogicalType::INTEGER).WithAlias("map_name")));
+	RequireNamedTypeRoundTrip(con, Value::ARRAY(LogicalType::INTEGER, {Value::INTEGER(1), Value::INTEGER(2)})
+	                                   .WithType(LogicalType::ARRAY(LogicalType::INTEGER, 2).WithAlias("array_name")));
+	// a named list is cast to its name as well
+	auto list_type = LogicalType::LIST(LogicalType::INTEGER).WithAlias("list_name");
+	REQUIRE(Render(Value::LIST(LogicalType::INTEGER, {Value::INTEGER(1), Value::INTEGER(2)}).WithType(list_type)) ==
+	        "CAST(\"system\".main.list_value(1, 2) AS list_name)");
+
 	// Parent metadata need not be repeated in the stored child Values.
 	auto collated = Value::ARRAY(LogicalType::VARCHAR, {Value("A")})
 	                    .WithType(LogicalType::ARRAY(LogicalType::VARCHAR_COLLATION("nocase"), 1));

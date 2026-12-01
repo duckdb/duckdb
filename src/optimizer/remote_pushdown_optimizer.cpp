@@ -6,6 +6,8 @@
 #include "duckdb/catalog/entry_lookup_info.hpp"
 #include "duckdb/common/enums/catalog_type.hpp"
 #include "duckdb/common/enums/on_entry_not_found.hpp"
+#include "duckdb/common/value_operations/value_operations.hpp"
+#include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/catalog/catalog_search_path.hpp"
@@ -1174,6 +1176,23 @@ ExpressionPushdownResult RemotePushdownOptimizer::AnalyzeExpression(const Column
 	return state;
 }
 
+//! Whether the folded expression binds back to the value it was built from. A named type gets its name back through
+//! a cast, and the casts of a custom type belong to its extension: the cast may be missing, fail, or change the value.
+static bool BindsBackToValue(ClientContext &context, const ParsedExpression &folded, const Value &value) {
+	try {
+		auto folded_copy = folded.Copy();
+		auto fold_binder = Binder::CreateBinder(context);
+		ConstantBinder constant_binder(*fold_binder, context, "remote pushdown");
+		auto bound = constant_binder.Bind(folded_copy);
+		Value bound_value;
+		return bound && bound->GetReturnType() == value.type() &&
+		       ExpressionExecutor::TryEvaluateScalar(context, *bound, bound_value) &&
+		       !ValueOperations::DistinctFrom(bound_value, value);
+	} catch (std::exception &) {
+		return false;
+	}
+}
+
 RemotePushdownOptimizer::ConstantFoldResult
 RemotePushdownOptimizer::TryConstantFold(unique_ptr<ParsedExpression> &expr) {
 	// bind a copy of the expression (binding modifies the expression in-place)
@@ -1207,6 +1226,12 @@ RemotePushdownOptimizer::TryConstantFold(unique_ptr<ParsedExpression> &expr) {
 		return ConstantFoldResult::FOLD_ERROR;
 	}
 	auto folded = ConstantExpression::FromValue(fold_result);
+	const bool has_named_type =
+	    TypeVisitor::Contains(fold_result.type(), [](const LogicalType &type) { return type.HasAlias(); });
+	if (has_named_type && !BindsBackToValue(binder.context, *folded, fold_result)) {
+		// the constant would not be the value the expression evaluates to - keep the expression
+		return ConstantFoldResult::NOT_FOLDABLE;
+	}
 	// preserve the name DuckDB would generate for the original expression
 	folded->SetAlias(expr->GetAlias().empty() ? Identifier(expr->ToString()) : expr->GetAlias());
 	folded->SetQueryLocation(expr->GetQueryLocation());
