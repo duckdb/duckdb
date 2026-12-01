@@ -38,6 +38,9 @@ struct RecoveryRule {
 	bool at_statement_start = false;
 	//! Only applies when no rule that is not a fallback does
 	bool fallback = false;
+	//! The elements of the pattern that are a literal or a choice of literals: the rule can only match a statement
+	//! that has one literal of each group among its tokens, which rules most rules out without matching anything
+	vector<vector<string>> required_literals;
 	//! The replacements the rule proposes, alternatives in the order they are shown. A rule without one only
 	//! describes the mistake.
 	vector<RecoveryReplacement> replacements;

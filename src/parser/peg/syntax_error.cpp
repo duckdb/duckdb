@@ -1457,7 +1457,7 @@ struct RecoveryMatch {
 //! repairs, fallback rules (`fallback_rules`) after them.
 bool FindRecoveryRule(vector<MatcherToken> statement, idx_t error_index, const CompiledGrammar &grammar,
                       const ParserOptions &options, SyntaxHint &result, idx_t statement_start,
-                      optional_ptr<const string> source, bool fallback_rules) {
+                      optional_ptr<const string> source, SyntaxHint &fallback_result, bool &has_fallback) {
 	auto recovery = grammar.GetRecoveryGrammar();
 	if (!recovery) {
 		return false;
@@ -1472,10 +1472,32 @@ bool FindRecoveryRule(vector<MatcherToken> statement, idx_t error_index, const C
 	idx_t furthest = 0;
 	MatchContext match_context(suggestions, parse_result_allocator, process_allocator, furthest,
 	                           MatchMode::BUILD_PARSE_RESULT, options.identifier_case_mode, &packrat_cache);
-	RecoveryMatch best;
+	// the best regular rule and the best fallback rule are found in one pass over the statement
+	RecoveryMatch bests[2];
+	// A rule whose pattern names a literal that the statement does not contain cannot match: this is decided once
+	// per rule from the words of the statement, before any matcher runs.
+	case_insensitive_set_t statement_words;
+	for (auto &token : statement) {
+		statement_words.insert(token.text);
+	}
+	vector<uint8_t> rule_possible(recovery->rules.size(), 0);
 	auto try_rule = [&](idx_t rule_index, idx_t start) {
 		auto &rule = recovery->rules[rule_index];
-		if (rule.fallback != fallback_rules) {
+		auto &best = bests[rule.fallback ? 1 : 0];
+		if (rule_possible[rule_index] == 0) {
+			rule_possible[rule_index] = 1;
+			for (auto &group : rule.required_literals) {
+				bool present = false;
+				for (auto &literal : group) {
+					present = present || statement_words.count(literal) > 0;
+				}
+				if (!present) {
+					rule_possible[rule_index] = 2;
+					break;
+				}
+			}
+		}
+		if (rule_possible[rule_index] == 2) {
 			return;
 		}
 		RecoveryMatch match;
@@ -1526,67 +1548,71 @@ bool FindRecoveryRule(vector<MatcherToken> statement, idx_t error_index, const C
 			try_rule(rule_index, start);
 		}
 	}
-	if (!best.rule.IsValid()) {
-		return false;
-	}
-	auto &rule = recovery->rules[best.rule.GetIndex()];
-	// {n} in a text of the rule is what the n-th element of the pattern matched
-	auto expand = [&](const string &text) {
-		string expanded;
-		for (idx_t i = 0; i < text.size(); i++) {
-			auto close = text[i] == '{' ? text.find('}', i) : string::npos;
-			if (close == string::npos) {
-				expanded += text[i];
-				continue;
-			}
-			auto number = text.substr(i + 1, close - i - 1);
-			idx_t element = 0;
-			bool is_number = !number.empty() && number.size() <= 3;
-			for (idx_t k = 0; is_number && k < number.size(); k++) {
-				is_number = StringUtil::CharacterIsDigit(number[k]);
-				if (is_number) {
-					element = element * 10 + NumericCast<idx_t>(number[k] - '0');
+	auto build_hint = [&](const RecoveryMatch &best, SyntaxHint &result) {
+		if (!best.rule.IsValid()) {
+			return false;
+		}
+		auto &rule = recovery->rules[best.rule.GetIndex()];
+		// {n} in a text of the rule is what the n-th element of the pattern matched
+		auto expand = [&](const string &text) {
+			string expanded;
+			for (idx_t i = 0; i < text.size(); i++) {
+				auto close = text[i] == '{' ? text.find('}', i) : string::npos;
+				if (close == string::npos) {
+					expanded += text[i];
+					continue;
 				}
+				auto number = text.substr(i + 1, close - i - 1);
+				idx_t element = 0;
+				bool is_number = !number.empty() && number.size() <= 3;
+				for (idx_t k = 0; is_number && k < number.size(); k++) {
+					is_number = StringUtil::CharacterIsDigit(number[k]);
+					if (is_number) {
+						element = element * 10 + NumericCast<idx_t>(number[k] - '0');
+					}
+				}
+				if (!is_number || element == 0 || element > best.elements.size()) {
+					expanded += text[i];
+					continue;
+				}
+				auto &range = best.elements[element - 1];
+				expanded += TokenRangeText(statement, range.first, range.second, source);
+				i = close;
 			}
-			if (!is_number || element == 0 || element > best.elements.size()) {
-				expanded += text[i];
-				continue;
+			return expanded;
+		};
+		result = SyntaxHint(expand(rule.message), statement_start + best.span_start);
+		result.last_index = statement_start + best.span_end - 1;
+		// What the rule proposes to write is not part of its message: the replacements become edits of the statement,
+		// and each is only shown once the statement it gives has parsed.
+		for (auto &replacement : rule.replacements) {
+			idx_t first = replacement.whole_match ? best.start : best.span_start;
+			auto text = expand(replacement.text);
+			// an element that matched nothing leaves a space behind
+			StringUtil::Trim(text);
+			vector<TokenEdit> edits;
+			edits.push_back({statement_start + first, statement_start + best.span_end, text, false});
+			string phrase;
+			if (!text.empty()) {
+				phrase = "write " + text;
 			}
-			auto &range = best.elements[element - 1];
-			expanded += TokenRangeText(statement, range.first, range.second, source);
-			i = close;
+			if (replacement.has_append) {
+				auto appended = expand(replacement.append);
+				edits.push_back({0, 0, appended, true});
+				phrase = text.empty() ? "remove " + TokenRangeText(statement, first, best.span_end, source) +
+				                            " and write " + appended + " at the end of the statement"
+				                      : phrase + ", and " + appended + " at the end of the statement";
+			} else if (text.empty()) {
+				phrase = "remove " + TokenRangeText(statement, first, best.span_end, source);
+			}
+			result.repairs.push_back(std::move(edits));
+			result.repair_phrases.push_back(std::move(phrase));
 		}
-		return expanded;
+		result.recovery_rule = rule.name;
+		return true;
 	};
-	result = SyntaxHint(expand(rule.message), statement_start + best.span_start);
-	result.last_index = statement_start + best.span_end - 1;
-	// What the rule proposes to write is not part of its message: the replacements become edits of the statement,
-	// and each is only shown once the statement it gives has parsed.
-	for (auto &replacement : rule.replacements) {
-		idx_t first = replacement.whole_match ? best.start : best.span_start;
-		auto text = expand(replacement.text);
-		// an element that matched nothing leaves a space behind
-		StringUtil::Trim(text);
-		vector<TokenEdit> edits;
-		edits.push_back({statement_start + first, statement_start + best.span_end, text, false});
-		string phrase;
-		if (!text.empty()) {
-			phrase = "write " + text;
-		}
-		if (replacement.has_append) {
-			auto appended = expand(replacement.append);
-			edits.push_back({0, 0, appended, true});
-			phrase = text.empty() ? "remove " + TokenRangeText(statement, first, best.span_end, source) +
-			                            " and write " + appended + " at the end of the statement"
-			                      : phrase + ", and " + appended + " at the end of the statement";
-		} else if (text.empty()) {
-			phrase = "remove " + TokenRangeText(statement, first, best.span_end, source);
-		}
-		result.repairs.push_back(std::move(edits));
-		result.repair_phrases.push_back(std::move(phrase));
-	}
-	result.recovery_rule = rule.name;
-	return true;
+	has_fallback = build_hint(bests[1], fallback_result);
+	return build_hint(bests[0], result);
 }
 
 //! A keyword correction. A misspelled word is corrected if the parser gets past it, so the statement may have
@@ -1625,8 +1651,10 @@ SyntaxHint FindHint(const TokenIterator &tokens, idx_t statement_start, idx_t er
 	// a recovery rule of the grammar knows this mistake: its message beats any other repair
 	// (without the quoting hint this is the second pass over the statement, and no rule applied in the first)
 	SyntaxHint recovery_hint(string(), error_index);
+	SyntaxHint fallback_recovery_hint(string(), error_index);
+	bool has_fallback_rule = false;
 	if (allow_quoting && FindRecoveryRule(statement, relative_error, grammar, options, recovery_hint, statement_start,
-	                                      tokens.Source(), false)) {
+	                                      tokens.Source(), fallback_recovery_hint, has_fallback_rule)) {
 		return recovery_hint;
 	}
 	// a character that only looks like the one SQL uses
@@ -1765,7 +1793,10 @@ SyntaxHint FindHint(const TokenIterator &tokens, idx_t statement_start, idx_t er
 	}
 
 	// text in front of the statement, or a statement without the keyword it starts with
-	if (!at_end && !conservative) {
+	// (cheap checks first: the keywords a statement can start with are only collected for a statement that fails
+	// within its first tokens and does not start with one of them)
+	if (!at_end && !conservative && relative_error <= 3 && IsWordToken(statement[0]) &&
+	    !grammar.IsStatementStart(statement[0].text)) {
 		auto statement_starts = relative_error == 0
 		                            ? expected
 		                            : ComputeExpectedTokens(tokens, statement_start, statement_start, grammar, options);
@@ -1780,9 +1811,8 @@ SyntaxHint FindHint(const TokenIterator &tokens, idx_t statement_start, idx_t er
 	}
 
 	// the general recovery rules, for failures that no repair explains
-	if (allow_quoting && FindRecoveryRule(statement, relative_error, grammar, options, recovery_hint, statement_start,
-	                                      tokens.Source(), true)) {
-		return recovery_hint;
+	if (has_fallback_rule) {
+		return fallback_recovery_hint;
 	}
 
 	if (at_end) {

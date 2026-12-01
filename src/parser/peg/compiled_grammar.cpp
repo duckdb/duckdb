@@ -677,7 +677,8 @@ shared_ptr<CompiledGrammar> CompiledGrammar::Create(const vector<reference<Gramm
 	vector<reference<const Matcher>> named_matchers;
 	auto result = Compile(grammar, {}, named_matchers);
 	// the recovery rules are not compiled here: they are only needed once a statement fails to parse
-	result->has_recovery_rules = !grammar.RecoveryRules().empty();
+	// the built-in recovery rules are added when they are compiled (see GetRecoveryGrammar)
+	result->has_recovery_rules = true;
 	result->grammar_changes = std::move(grammar_changes);
 	return result;
 }
@@ -697,7 +698,42 @@ struct RecoveryRuleDefinition {
 	//! A helper rule has no message: it is a rule for recovery rules to reference
 	bool is_helper = false;
 	vector<RecoveryReplacement> replacements;
+	vector<vector<string>> required_literals;
 };
+
+//! The literals of an element that is a literal or a choice of literals in parentheses, nothing else
+vector<string> LiteralElement(const string &element) {
+	string body = element;
+	if (body.size() > 2 && body.front() == '(' && body.back() == ')') {
+		body = body.substr(1, body.size() - 2);
+	}
+	vector<string> result;
+	idx_t position = 0;
+	while (position < body.size()) {
+		while (position < body.size() && StringUtil::CharacterIsSpace(body[position])) {
+			position++;
+		}
+		if (position >= body.size() || body[position] != '\'') {
+			return {};
+		}
+		auto close = body.find('\'', position + 1);
+		if (close == string::npos) {
+			return {};
+		}
+		result.push_back(body.substr(position + 1, close - position - 1));
+		position = close + 1;
+		while (position < body.size() && StringUtil::CharacterIsSpace(body[position])) {
+			position++;
+		}
+		if (position < body.size()) {
+			if (body[position] != '/') {
+				return {};
+			}
+			position++;
+		}
+	}
+	return result;
+}
 
 //! Reads a double-quoted text at `position` (after spaces) and moves `position` behind it
 bool ReadQuotedText(const string &definition, idx_t &position, string &result) {
@@ -883,6 +919,14 @@ RecoveryRuleDefinition ParseRecoveryRule(const string &definition) {
 	}
 	auto context_elements = SplitPatternElements(context);
 	auto span_elements = SplitPatternElements(span);
+	for (auto &elements : {context_elements, span_elements}) {
+		for (auto &element : elements) {
+			auto literals = LiteralElement(element);
+			if (!literals.empty()) {
+				result.required_literals.push_back(std::move(literals));
+			}
+		}
+	}
 	auto &first_element = context_elements.empty() ? span_elements[0] : context_elements[0];
 	result.first_literals = ElementLiterals(first_element);
 	bool has_placeholders = result.message.find('{') != string::npos;
@@ -928,6 +972,7 @@ optional_ptr<const RecoveryGrammar> CompiledGrammar::GetRecoveryGrammar() const 
 		// the same grammar, plus one rule per element of a recovery rule, reachable from the root so that it is
 		// compiled like any other rule. This grammar is never used to parse statements.
 		auto grammar = ParsedGrammar::CreateDefault();
+		grammar.AddBuiltinRecoveryRules();
 		for (auto &change : grammar_changes) {
 			change.Apply(grammar);
 		}
@@ -947,6 +992,7 @@ optional_ptr<const RecoveryGrammar> CompiledGrammar::GetRecoveryGrammar() const 
 			rule.at_statement_start = parsed.at_statement_start;
 			rule.fallback = parsed.fallback;
 			rule.replacements = parsed.replacements;
+			rule.required_literals = parsed.required_literals;
 			auto rule_index = result->rules.size();
 			for (idx_t i = 0; i < parsed.elements.size(); i++) {
 				auto element_name = parsed.name + "RecoveryElement" + to_string(i);

@@ -100,6 +100,8 @@ public:
 	//! statement fails to parse (see CompiledGrammar::GetRecoveryGrammar) and only improve the syntax error: when the
 	//! pattern matches around the token the parser failed on, the message is reported for the span after the @.
 	DUCKDB_API void AddRecoveryRule(const string &rule_definition);
+	//! Adds the recovery rules of the built-in grammar (grammar/recovery/*.gram); CreateDefault leaves them out
+	DUCKDB_API void AddBuiltinRecoveryRules();
 	const vector<string> &RecoveryRules() const {
 		return recovery_rules;
 	}

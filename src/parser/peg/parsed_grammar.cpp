@@ -54,13 +54,17 @@ ParsedGrammar ParsedGrammar::CreateDefault() {
 #endif
 	auto result = Parse(grammar);
 	PEGTransformerFactory::RegisterDefaultTransforms(result);
-	// the built-in recovery rules, one per line (see grammar/recovery/*.gram)
+	return result;
+}
+
+void ParsedGrammar::AddBuiltinRecoveryRules() {
+	// one per line (see grammar/recovery/*.gram). They are not needed to parse a statement, so a grammar only gets
+	// them when its recovery rules are compiled, after the first syntax error.
 	for (auto &rule : StringUtil::Split(string(const_char_ptr_cast(INLINED_PEG_RECOVERY_GRAMMAR)), '\n')) {
 		if (!rule.empty()) {
-			result.AddRecoveryRule(rule);
+			AddRecoveryRule(rule);
 		}
 	}
-	return result;
 }
 
 void ParsedGrammar::AddRecoveryRule(const string &rule_definition) {
