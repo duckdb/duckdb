@@ -908,7 +908,7 @@ TEST_CASE("Test a read that fails to open a file of a file sink leaves its files
 
 	// the entries and their contexts stay buffered, the files are not opened
 	REQUIRE_NO_FAIL(con.Query("CALL enable_log_sink('normalized', type := 'file', config := {path: "
-	                          "'s3://log-sink-handles/failing', only_flush_on_full_buffer: true})"));
+	                          "'s3://log-sink-handles/failing', buffer_size: 100, only_flush_on_full_buffer: true})"));
 	REQUIRE_NO_FAIL(con.Query("SELECT write_log('before', scope := 'database')"));
 	REQUIRE(counting.open_files == 0);
 	// the read opens the entries file, then fails to open the contexts file
