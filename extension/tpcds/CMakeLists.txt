@@ -40,6 +40,11 @@ endif()
 target_compile_definitions(tpcds_loadable_extension
                            PRIVATE DUCKDB_CPP_API_LOADABLE)
 
+if(WIN32)
+  target_link_libraries(tpcds_extension ws2_32)
+  target_link_libraries(tpcds_loadable_extension ws2_32)
+endif()
+
 install(
   TARGETS tpcds_extension
   EXPORT "${DUCKDB_EXPORT_SET}"
