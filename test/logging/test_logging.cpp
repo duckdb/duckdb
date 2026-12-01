@@ -902,7 +902,6 @@ TEST_CASE("Test reading a disabled file sink leaves its files closed", "[logging
 TEST_CASE("Test a read that fails to open a file of a file sink leaves its files closed", "[logging]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	auto &log_manager = db.instance->GetLogManager();
 	auto counting_fs = make_uniq<OpenFileCountingFileSystem>();
 	auto &counting = *counting_fs;
 	VirtualFileSystem::Get(*con.context).RegisterSubSystem(std::move(counting_fs));
