@@ -1,5 +1,6 @@
 #include "duckdb/planner/operator/logical_get.hpp"
 
+#include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -345,23 +346,13 @@ static unique_ptr<TableFilterSet> ZonemapFilters(const LogicalGet &get, vector<S
 }
 
 optional_idx LogicalGet::EstimateZonemapCardinality(ClientContext &context, idx_t cardinality_limit) {
-	if (!function.cardinality || !bind_data) {
-		return optional_idx();
-	}
 	vector<StorageIndex> column_ids;
 	auto zonemap_filters = ZonemapFilters(*this, column_ids);
 	if (!zonemap_filters) {
 		return optional_idx();
 	}
-	TableFunctionCardinalityInput cardinality_input(context, bind_data.get());
-	cardinality_input.filters = zonemap_filters.get();
-	cardinality_input.column_ids = &column_ids;
-	cardinality_input.zonemap_limit = cardinality_limit;
-	auto node_stats = function.cardinality(cardinality_input);
-	if (!node_stats || !node_stats->has_max_cardinality) {
-		return optional_idx();
-	}
-	return optional_idx(node_stats->max_cardinality);
+	auto &storage = GetTable()->Cast<DuckTableEntry>().GetStorage();
+	return storage.GetZonemapCardinality(context, *zonemap_filters, column_ids, cardinality_limit);
 }
 
 NodeStatistics LogicalGet::EstimateSourceStatistics(ClientContext &context) {

@@ -1284,13 +1284,6 @@ unique_ptr<NodeStatistics> TableScanCardinality(TableFunctionCardinalityInput &i
 	auto &storage = duck_table.GetStorage();
 	idx_t table_rows = storage.GetTotalRows();
 	idx_t estimated_cardinality = table_rows + local_storage.AddedRows(duck_table.GetStorage());
-	if (input.filters && input.column_ids) {
-		auto zonemap_cardinality =
-		    storage.GetZonemapCardinality(input.context, *input.filters, *input.column_ids, input.zonemap_limit);
-		if (zonemap_cardinality.IsValid()) {
-			return make_uniq<NodeStatistics>(estimated_cardinality, zonemap_cardinality.GetIndex());
-		}
-	}
 	return make_uniq<NodeStatistics>(estimated_cardinality, estimated_cardinality);
 }
 

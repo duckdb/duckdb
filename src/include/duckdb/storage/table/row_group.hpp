@@ -250,8 +250,6 @@ public:
 	idx_t GetVisibleRowCount(TransactionData transaction);
 	//! Count visible rows in a scan assignment starting at a vector boundary
 	idx_t GetVisibleRowCount(TransactionData transaction, idx_t start_vector, idx_t scan_count);
-	//! `count`, including deleted rows. Reading version info would only tighten this bound.
-	idx_t GetVisibleRowCountUpperBound() const;
 	bool CanReuseMetadata(RowGroupWriter &writer) const;
 	RowGroupWriteData WriteToDisk(RowGroupWriter &writer);
 	RowGroupPointer Checkpoint(RowGroupWriteData write_data, RowGroupWriter &writer, TableStatistics &global_stats,

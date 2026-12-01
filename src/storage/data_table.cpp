@@ -318,7 +318,7 @@ static bool AddVisibleRows(SegmentNode<RowGroup> &entry, ClientContext &context,
 	if (!row_group.CheckZonemap(&context, filters, entry.GetRowStart())) {
 		return true;
 	}
-	return TryAddOperator::Operation(matching_rows, row_group.GetVisibleRowCountUpperBound(), matching_rows);
+	return TryAddOperator::Operation(matching_rows, row_group.count.load(), matching_rows);
 }
 
 optional_idx DataTable::GetZonemapCardinality(ClientContext &context, TableFilterSet &filters,

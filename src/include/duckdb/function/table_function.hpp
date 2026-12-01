@@ -23,7 +23,6 @@
 #include "duckdb/common/enums/order_preservation_type.hpp"
 #include "duckdb/common/enums/pipeline_execution_order.hpp"
 #include "duckdb/common/enums/statement_type.hpp"
-#include "duckdb/storage/storage_index.hpp"
 
 namespace duckdb {
 enum class TablePartitionInfo : uint8_t;
@@ -395,12 +394,6 @@ struct TableFunctionCardinalityInput {
 
 	ClientContext &context;
 	optional_ptr<const FunctionData> bind_data;
-	//! Filters the scan applies. Null asks for the unfiltered source cardinality.
-	optional_ptr<TableFilterSet> filters;
-	//! Storage indexes parallel to the scan column ids. Set together with filters.
-	optional_ptr<const vector<StorageIndex>> column_ids;
-	//! Stop the zonemap sum once it reaches this value. A larger sum cannot tighten the estimate.
-	optional_idx zonemap_limit;
 };
 
 typedef unique_ptr<NodeStatistics> (*table_function_cardinality_t)(TableFunctionCardinalityInput &input);
