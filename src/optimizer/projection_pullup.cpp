@@ -73,6 +73,21 @@ void ProjectionPullup::InsertProjectionBelowOp(unique_ptr<LogicalOperator> &op, 
 	OptimizeSubtree(optimizer, child, child->children[0]);
 }
 
+void ProjectionPullup::ClearParentProjectionMaps() {
+	// Removing or moving a projection changes the output layout of every ancestor on the pull-up path, but their
+	// projection maps still select positions in the old layouts. Clear them so the continued pass reads consistent
+	// outputs; the COLUMN_LIFETIME pass regenerates the pruning afterwards.
+	for (auto &parent : parents) {
+		auto &parent_op = parent.get();
+		for (idx_t child_idx = 0; child_idx < parent_op.children.size(); child_idx++) {
+			auto projection_map = LogicalOperatorVisitor::GetProjectionMap(parent_op, child_idx);
+			if (projection_map) {
+				projection_map->clear();
+			}
+		}
+	}
+}
+
 void ProjectionPullup::RemoveProjection(unique_ptr<LogicalOperator> &op, LogicalProjection &proj,
                                         vector<ColumnBinding> &proj_bindings) {
 	for (idx_t i = 0; i < proj.expressions.size(); i++) {
@@ -83,6 +98,8 @@ void ProjectionPullup::RemoveProjection(unique_ptr<LogicalOperator> &op, Logical
 		auto &colref = proj.expressions[i]->Cast<BoundColumnRefExpression>();
 		replacements.Add(proj_bindings[i], colref.Binding());
 	}
+
+	ClearParentProjectionMaps();
 
 	// Continue through the exposed child. Resolve pending bindings when inspecting operators,
 	// instead of rewriting the entire root for every projection removed.
@@ -139,6 +156,8 @@ void ProjectionPullup::PullUpNonColrefProjection(unique_ptr<LogicalOperator> &op
 	insert_at_node.ResolveOperatorTypes();
 	auto insert_bindings = insert_at_node.GetColumnBindings();
 	const auto insert_types = insert_at_node.types;
+
+	ClearParentProjectionMaps();
 
 	column_binding_set_t existing_bindings(proj_bindings.begin(), proj_bindings.end());
 	auto projection_to_move = std::move(op);
