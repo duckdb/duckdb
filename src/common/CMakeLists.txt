@@ -65,6 +65,7 @@ add_library_unity(
   file_system.cpp
   open_file_info.cpp
   optional_idx.cpp
+  partition_selection.cpp
   printer.cpp
   radix_partitioning.cpp
   re2_regex.cpp

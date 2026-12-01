@@ -1725,17 +1725,18 @@ static constexpr idx_t DecimalTypeInfoIndex(idx_t width, idx_t scale) {
 }
 
 LogicalType LogicalType::DECIMAL(uint32_t width, uint32_t scale) {
+	static constexpr uint32_t MAX_CACHED_WIDTH = 64;
 	// width 0 and scale > width stay constructible and are reported by IsComplete
 	D_ASSERT(width >= scale);
-	// the shared infos cover the fixed-size tiers: wide decimals have too many widths to share, and are rare
-	if (!Decimal::IsValidWidthScale(width, scale) || Decimal::IsWide(width)) {
+	// Include common widened intermediates, while bounding the number of immortal infos.
+	if (!Decimal::IsValidWidthScale(width, scale) || width > MAX_CACHED_WIDTH) {
 		return LogicalType(LogicalTypeId::DECIMAL, make_uniq<DecimalTypeInfo>(width, scale));
 	}
-	static constexpr idx_t TYPE_COUNT = DecimalTypeInfoIndex(Decimal::MAX_WIDTH_INT128, Decimal::MAX_WIDTH_INT128) + 1;
+	static constexpr idx_t TYPE_COUNT = DecimalTypeInfoIndex(MAX_CACHED_WIDTH, MAX_CACHED_WIDTH) + 1;
 	static const auto decimal_types = []() {
 		// Finish allocation before immortalizing any info so failed initialization releases partial allocations.
 		array<unique_ptr<LogicalTypeInfo>, TYPE_COUNT> infos;
-		for (uint32_t width = 1; width <= Decimal::MAX_WIDTH_INT128; width++) {
+		for (uint32_t width = 1; width <= MAX_CACHED_WIDTH; width++) {
 			for (uint32_t scale = 0; scale <= width; scale++) {
 				infos[DecimalTypeInfoIndex(width, scale)] = make_uniq<DecimalTypeInfo>(width, scale);
 			}

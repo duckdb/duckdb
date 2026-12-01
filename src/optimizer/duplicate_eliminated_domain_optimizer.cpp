@@ -772,8 +772,7 @@ double DomainCostModel::EstimateRecoveryDomainRows(const RelationStats &domain) 
 	CardinalityValue distinct_count(1);
 	for (auto &column : domain.columns) {
 		// Key independence and range-based estimates can hide repeated tuples.
-		if (column.total_domain.source == DistinctCountSource::HLL ||
-		    column.total_domain.source == DistinctCountSource::EXACT) {
+		if (column.total_domain.IsObserved()) {
 			distinct_count = MaxValue(distinct_count, column.current_domain.distinct_count);
 		}
 	}

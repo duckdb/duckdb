@@ -14,6 +14,7 @@
 
 namespace duckdb {
 
+class LogicalComparisonJoin;
 class LogicalGet;
 class LogicalWindow;
 class Optimizer;
@@ -40,6 +41,10 @@ public:
 	//! Whether every window expression is a ranking function without arguments, e.g. row_number(), which neither fails
 	//! nor has side effects, so a filter may change the partitions it runs for
 	static bool OnlyRanksWithoutArguments(const LogicalWindow &window);
+	//! Whether this conjunct requires the MARK join's bare marker to be TRUE
+	static bool IsMarkFilter(const LogicalComparisonJoin &join, const Expression &filter);
+	//! Infer left key constraints from guaranteed right predicates. The caller must require a matching right row.
+	static vector<unique_ptr<Expression>> GenerateJoinFilters(LogicalComparisonJoin &join);
 
 	struct Filter {
 		unordered_set<TableIndex> bindings;
@@ -63,6 +68,10 @@ private:
 	ProjectionMode projection_mode;
 
 	vector<unique_ptr<Filter>> filters;
+	//! A child worker may retain proof that its complete input is nonvolatile. Other workers start uncertified.
+	bool input_is_nonvolatile = false;
+	//! The public entrypoint always checks volatility; only the child worker may reuse its input's proof.
+	static vector<unique_ptr<Expression>> GenerateJoinFilters(LogicalComparisonJoin &join, bool input_is_nonvolatile);
 	//! Push down a LogicalAggregate op
 	unique_ptr<LogicalOperator> PushdownAggregate(unique_ptr<LogicalOperator> op);
 	//! Push down a LogicalFilter op
@@ -105,7 +114,8 @@ private:
 	unique_ptr<LogicalOperator> PushdownOuterJoin(unique_ptr<LogicalOperator> op,
 	                                              unordered_set<TableIndex> &left_bindings,
 	                                              unordered_set<TableIndex> &right_bindings);
-	unique_ptr<LogicalOperator> PushdownSemiAntiJoin(unique_ptr<LogicalOperator> op);
+	//! Push left filters through SEMI/ANTI joins, or a MARK join whose marker must be TRUE
+	unique_ptr<LogicalOperator> PushdownFilterJoin(unique_ptr<LogicalOperator> op);
 	// Pushdown a mark join
 	unique_ptr<LogicalOperator> PushdownMarkJoin(unique_ptr<LogicalOperator> op,
 	                                             unordered_set<TableIndex> &left_bindings,
