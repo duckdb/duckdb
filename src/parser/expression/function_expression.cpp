@@ -96,8 +96,8 @@ string FunctionExpression::ToString() const {
 		return "{" +
 		       StringUtil::Join(arguments, arguments.size(), ", ",
 		                        [&](const FunctionArgument &child) {
-			                        return KeywordHelper::WriteQuoted(child.GetName().GetIdentifierName(), '\'') +
-			                               ": " + child.GetExpression().ToString();
+			                        return SQLString::ToString(child.GetName().GetIdentifierName()) + ": " +
+			                               child.GetExpression().ToString();
 		                        }) +
 		       "}";
 	}
