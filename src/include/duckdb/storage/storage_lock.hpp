@@ -41,12 +41,12 @@ public:
 	StorageLock &operator=(const StorageLock &) = delete;
 
 	//! SharedMutex interface, so the lock works with the (annotated) standard lock guards
-	void lock() DUCKDB_ACQUIRE() DUCKDB_NO_THREAD_SAFETY_ANALYSIS;
-	bool try_lock() DUCKDB_TRY_ACQUIRE(true) DUCKDB_NO_THREAD_SAFETY_ANALYSIS;
-	void unlock() DUCKDB_RELEASE() DUCKDB_NO_THREAD_SAFETY_ANALYSIS;
-	void lock_shared() DUCKDB_ACQUIRE_SHARED() DUCKDB_NO_THREAD_SAFETY_ANALYSIS;
-	bool try_lock_shared() DUCKDB_TRY_ACQUIRE_SHARED(true) DUCKDB_NO_THREAD_SAFETY_ANALYSIS;
-	void unlock_shared() DUCKDB_RELEASE_SHARED() DUCKDB_NO_THREAD_SAFETY_ANALYSIS;
+	void lock() DUCKDB_ACQUIRE();
+	bool try_lock() DUCKDB_TRY_ACQUIRE(true);
+	void unlock() DUCKDB_RELEASE();
+	void lock_shared() DUCKDB_ACQUIRE_SHARED();
+	bool try_lock_shared() DUCKDB_TRY_ACQUIRE_SHARED(true);
+	void unlock_shared() DUCKDB_RELEASE_SHARED();
 
 	//! Get an exclusive lock
 	unique_ptr<StorageLockKey> GetExclusiveLock();
