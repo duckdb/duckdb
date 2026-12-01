@@ -1,0 +1,79 @@
+# name: test/sql/json/test_execute_serialized_dml.test
+# group: [json]
+
+require json
+
+# json_execute_serialized_sql runs DML too, returning the changed row count or the RETURNING columns
+query I
+SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT 42'));
+----
+42
+
+statement ok
+CREATE TABLE tbl (i INTEGER PRIMARY KEY, s VARCHAR);
+
+query I
+SELECT * FROM json_execute_serialized_sql(json_serialize_sql('INSERT INTO tbl VALUES (1, ''a''), (2, ''b'')'));
+----
+2
+
+query II
+SELECT * FROM json_execute_serialized_sql(json_serialize_sql('UPDATE tbl SET s = upper(s) WHERE i = 2 RETURNING *'));
+----
+2	B
+
+query I
+SELECT * FROM json_execute_serialized_sql(json_serialize_sql('DELETE FROM tbl WHERE i = 1'));
+----
+1
+
+query II
+SELECT * FROM tbl;
+----
+2	B
+
+# the pragma form runs the deserialized statement on the caller's connection, unlike the table function,
+# which runs it on a connection of its own
+statement ok
+PRAGMA json_execute_serialized_sql(json_serialize_sql('INSERT INTO tbl VALUES (3, ''c''), (4, ''d'')'));
+
+query II
+PRAGMA json_execute_serialized_sql(json_serialize_sql('UPDATE tbl SET s = upper(s) WHERE i = 4 RETURNING *'));
+----
+4	D
+
+query II
+PRAGMA json_execute_serialized_sql(json_serialize_sql('DELETE FROM tbl WHERE i = 3 RETURNING *'));
+----
+3	c
+
+query II
+SELECT * FROM tbl ORDER BY i;
+----
+2	B
+4	D
+
+# so the pragma sees the caller's open transaction, and the table function does not
+statement ok
+BEGIN;
+
+statement ok
+CREATE TABLE in_txn (i INTEGER);
+
+query I
+PRAGMA json_execute_serialized_sql(json_serialize_sql('INSERT INTO in_txn VALUES (5)'));
+----
+1
+
+query I
+PRAGMA json_execute_serialized_sql(json_serialize_sql('SELECT * FROM in_txn'));
+----
+5
+
+statement error
+SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT * FROM in_txn'));
+----
+Table with name in_txn does not exist
+
+statement ok
+ROLLBACK;

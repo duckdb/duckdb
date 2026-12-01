@@ -320,7 +320,7 @@ PragmaFunctionSet JSONFunctions::GetExecuteJsonSerializedSqlPragmaFunction() {
 //----------------------------------------------------------------------
 struct ExecuteSqlTableFunction {
 	struct BindData : public TableFunctionData {
-		unique_ptr<QueryNode> node;
+		unique_ptr<SQLStatement> statement;
 		string query;
 		vector<Identifier> names;
 		vector<LogicalType> types;
@@ -357,16 +357,25 @@ struct ExecuteSqlTableFunction {
 		if (stmts.size() != 1) {
 			throw BinderException("json_execute_serialized_sql expects exactly one statement");
 		}
-		if (stmts[0]->type != StatementType::SELECT_STATEMENT) {
-			throw BinderException("json_execute_serialized_sql expects a SELECT statement");
+		switch (stmts[0]->type) {
+		case StatementType::SELECT_STATEMENT:
+		case StatementType::INSERT_STATEMENT:
+		case StatementType::DELETE_STATEMENT:
+		case StatementType::UPDATE_STATEMENT:
+			break;
+		default:
+			throw BinderException("json_execute_serialized_sql expects a SELECT, INSERT, DELETE, or UPDATE statement");
 		}
-		result->query = stmts[0]->ToString();
-		result->node = std::move(stmts[0]->Cast<SelectStatement>().node);
+
+		result->statement = std::move(stmts[0]);
+		result->query = result->statement->ToString();
+
+		// execution demands a value for every parameter in this map, even one in a part of the statement that is never
+		// bound. clear it so execution doesn't fail if the prepared statement determines no parameters are actually used.
+		result->statement->named_param_map.clear();
 
 		// without query text, a prepare error keeps its position for the outer query to report
-		auto statement = make_uniq<SelectStatement>();
-		statement->node = result->node->Copy();
-		auto prepared = result->con->Prepare(std::move(statement));
+		auto prepared = result->con->Prepare(result->statement->Copy());
 		if (prepared->HasError()) {
 			prepared->GetErrorObject().Throw();
 		}
@@ -385,8 +394,8 @@ struct ExecuteSqlTableFunction {
 		auto &data = data_p.bind_data->Cast<BindData>();
 		auto &state = data_p.global_state->Cast<State>();
 		if (!state.result) {
-			auto statement = make_uniq<SelectStatement>();
-			statement->node = data.node->Copy();
+			auto statement = data.statement->Copy();
+			// assign query text so that query errors point to locations in plaintext sql
 			statement->query = data.query;
 			auto result = data.con->context->RunInternalStatement(std::move(statement), QueryParameters());
 			result->ThrowIfError();
