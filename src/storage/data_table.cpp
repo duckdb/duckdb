@@ -94,7 +94,8 @@ DataTable::DataTable(AttachedDatabase &db, shared_ptr<TableIOManager> table_io_m
 		this->row_groups->Initialize(*data);
 		row_groups->SetRowGroupAppendMode(RowGroupAppendMode::SUGGEST_NEW);
 	} else {
-		this->row_groups->InitializeEmpty();
+		// a table without row groups still continues behind the row ids that were used before
+		this->row_groups->InitializeEmpty(data ? data->next_row_id : 0);
 		D_ASSERT(row_groups->GetTotalRows() == 0);
 	}
 	row_groups->Verify();
@@ -126,12 +127,22 @@ DataTable::DataTable(ClientContext &context, DataTable &parent, ColumnDefinition
 }
 
 void DataTable::VerifyDefaultMaterialization(ClientContext &context) const {
-	const auto end = GetNextRowId();
-	if (!end) {
-		return;
-	}
 	// Appends are serialized in commit order, so checking the last vector is sufficient.
-	auto group = row_groups->GetRowGroups()->GetSegment(end - 1)->ReferenceNode();
+	shared_ptr<RowGroup> group;
+	{
+		// the last row group that has rows: the table can end in a row id gap behind it
+		auto tree = row_groups->GetRowGroups();
+		auto l = tree->Lock();
+		for (int64_t index = -1; !group; index--) {
+			auto node = tree->GetSegmentByIndex(l, index);
+			if (!node) {
+				return;
+			}
+			if (node->GetCount() > 0) {
+				group = node->ReferenceNode();
+			}
+		}
+	}
 	auto versions = group->GetVersionInfoIfLoaded();
 	const auto last_row = group->count - 1;
 	const auto vector_count = last_row % STANDARD_VECTOR_SIZE + 1;
@@ -1344,6 +1355,10 @@ optional_idx DataTableInfo::CheckpointRowGroupCount(const CheckpointOptions &opt
 	return checkpoint_row_group_count;
 }
 
+void DataTableInfo::SetCheckpointRowGroupCount(idx_t row_group_count) {
+	checkpoint_row_group_count = row_group_count;
+}
+
 void DataTable::InitializeAppend(DuckTransaction &transaction, TableAppendState &state) {
 	// obtain the append lock for this table
 	if (!state.append_lock) {
@@ -1901,6 +1916,10 @@ private:
 
 void DataTable::PublishCheckpoint(CollectionCheckpointResult result, TableStatistics &checkpoint_stats) {
 	lock_guard<mutex> lock(append_lock);
+	if (result.row_groups) {
+		// appends that still see the checkpoint only need a row group behind the ones it installs
+		info->SetCheckpointRowGroupCount(result.row_groups->GetSegmentCount());
+	}
 	row_groups->InstallCheckpoint(std::move(result), checkpoint_stats);
 	row_groups->SetRowGroupAppendMode(RowGroupAppendMode::SUGGEST_NEW);
 }

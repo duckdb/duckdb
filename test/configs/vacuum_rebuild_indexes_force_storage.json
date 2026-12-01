@@ -25,6 +25,14 @@
       ]
     },
     {
+      "reason": "Tests check that inserts run alongside a vacuuming checkpoint, which they wait for while vacuum_rebuild_indexes is set.",
+      "paths": [
+        "test/sql/storage/vacuum_checkpoint_concurrent_insert.test_slow",
+        "test/sql/storage/vacuum_checkpoint_insert_row_groups.test_slow",
+        "test/sql/storage/vacuum_checkpoint_open_insert_transaction.test_slow"
+      ]
+    },
+    {
       "reason": "Test expects an out-of-memory error from a specific persistent index loading pattern.",
       "paths": [
         "test/sql/storage/constraints/foreignkey/foreign_key_persistent_memory_limit.test"

@@ -219,6 +219,30 @@ public:
 		return nodes[GetSegmentIndex(l, row_number)].get();
 	}
 
+	//! Calls fun(segment, start, count) for the rows of the range that the tree holds, returns their number
+	template <class FUN>
+	idx_t ScanRowRange(idx_t row_start, idx_t count, FUN &&fun) const {
+		idx_t row_end = row_start + count;
+		optional_ptr<SegmentNode<T>> node;
+		{
+			auto l = Lock();
+			idx_t segment_index;
+			TryGetSegmentIndex(l, row_start, segment_index);
+			node = segment_index < nodes.size() ? nodes[segment_index].get() : nullptr;
+		}
+		idx_t found = 0;
+		for (; node && node->GetRowStart() < row_end; node = GetNextSegment(*node)) {
+			idx_t segment_start = node->GetRowStart();
+			idx_t start_in_segment = MaxValue<idx_t>(row_start, segment_start) - segment_start;
+			idx_t end_in_segment = MinValue<idx_t>(row_end, node->GetRowEnd()) - segment_start;
+			if (end_in_segment > start_in_segment) {
+				fun(node->GetNode(), start_in_segment, end_in_segment - start_in_segment);
+				found += end_in_segment - start_in_segment;
+			}
+		}
+		return found;
+	}
+
 	void AppendSegment(shared_ptr<T> segment) {
 		auto l = Lock();
 		AppendSegment(l, std::move(segment));
@@ -270,15 +294,13 @@ public:
 		throw DataCorruptionException(error);
 	}
 
+	//! Finds the segment that holds the row. If there is none, the result is the first segment after the row
 	bool TryGetSegmentIndex(SegmentLock &l, idx_t row_number, idx_t &result) const {
 		// load segments until the row number is within bounds
 		while (nodes.empty() || (row_number >= nodes.back()->GetRowEnd())) {
 			if (!LoadNextSegment(l)) {
 				break;
 			}
-		}
-		if (nodes.empty()) {
-			return false;
 		}
 		idx_t lower = 0;
 		idx_t upper = nodes.size();
@@ -301,6 +323,7 @@ public:
 		D_ASSERT(lower == upper);
 		D_ASSERT(lower == 0 || row_number >= nodes[lower - 1]->GetRowEnd());
 		D_ASSERT(upper == nodes.size() || row_number < nodes[upper]->GetRowStart());
+		result = lower;
 		return false;
 	}
 
