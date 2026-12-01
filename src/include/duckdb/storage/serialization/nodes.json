@@ -256,25 +256,18 @@
       {
         "id": 100,
         "name": "name",
-        "type": "Identifier"
+        "type": "string",
+        "serialize_property": "GetSerializedName()"
       },
       {
         "id": 101,
         "name": "expression",
         "type": "unique_ptr<ParsedExpression>"
-      },
-      {
-        "id": 102,
-        "name": "has_empty_name",
-        "type": "bool",
-        "default": "false",
-        "serialize_property": "HasEmptyName()"
       }
     ],
     "constructor": [
       "name",
-      "expression",
-      "has_empty_name"
+      "expression"
     ],
     "pointer_type": "none"
   },

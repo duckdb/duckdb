@@ -29,19 +29,18 @@ public:
 	    : name(std::move(name_p)), expression(std::move(expression_p)) {
 	}
 
-	//! Deserialization: an empty name is only a (set) name when has_empty_name is true, otherwise it is unset
-	FunctionArgument(Identifier name_p, unique_ptr<ParsedExpression> expression_p, bool has_empty_name)
-	    : name(name_p.empty() ? (has_empty_name ? Identifier(string()) : Identifier()) : std::move(name_p)),
-	      expression(std::move(expression_p)) {
+	//! Deserialization: the name in its serialized form (see Identifier::GetSerializedName)
+	template <class STRING, typename = typename std::enable_if<std::is_same<STRING, string>::value>::type>
+	FunctionArgument(STRING serialized_name, unique_ptr<ParsedExpression> expression_p)
+	    : name(Identifier::FromSerializedName(std::move(serialized_name))), expression(std::move(expression_p)) {
 	}
 
 	const Identifier &GetName() const {
 		return name;
 	}
 
-	//! Whether the name is set but empty (an empty name is serialized like no name, so it is marked separately)
-	bool HasEmptyName() const {
-		return name.IsSet() && name.empty();
+	string GetSerializedName() const {
+		return name.GetSerializedName();
 	}
 
 	bool HasName() const {
@@ -186,8 +185,6 @@ public:
 	}
 
 private:
-	//! Whether an argument has a set, empty name
-	bool HasEmptyArgumentName() const;
 	//! Whether this is a struct_pack call with an empty member name, which is rendered as a struct literal
 	bool RendersAsStructLiteral() const;
 
