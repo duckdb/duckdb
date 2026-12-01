@@ -121,6 +121,13 @@ void BuildCodeLengths(const uint32_t *freq, uint32_t num_symbols, uint32_t max_b
 			keys[count++] = (static_cast<uint64_t>(freq[i]) << 16) | i;
 		}
 	}
+	if (num_symbols < 2) {
+		// no complete code is possible
+		if (num_symbols == 1) {
+			lens[0] = 1;
+		}
+		return;
+	}
 	if (count < 2) {
 		uint32_t symbol = count == 1 ? static_cast<uint32_t>(keys[0] & 0xFFFF) : 0;
 		lens[symbol] = 1;
