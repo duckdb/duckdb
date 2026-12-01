@@ -44,17 +44,9 @@ class ExtensionLoader {
 public:
 	explicit ExtensionLoader(const ExtensionActiveLoad &load_info);
 	ExtensionLoader(DatabaseInstance &db, const string &extension_name);
-	//! The loader is the scope of one extension load; registries borrow it, nothing copies it
-	ExtensionLoader(const ExtensionLoader &) = delete;
-	ExtensionLoader &operator=(const ExtensionLoader &) = delete;
 
 	//! Returns the DatabaseInstance associated with this extension loader
 	DUCKDB_API DatabaseInstance &GetDatabaseInstance() const;
-
-	//! The name of the extension this loader is loading (GetRegisteredExtensionName returns the alias, if any)
-	DUCKDB_API const Identifier &GetExtensionName() const {
-		return loader_info.extension_name;
-	}
 
 public:
 	//! Set the description of the extension

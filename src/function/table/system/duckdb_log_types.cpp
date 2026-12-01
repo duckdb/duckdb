@@ -13,11 +13,11 @@ void DuckDBLogTypesFun::RegisterFunction(BuiltinFunctions &set) {
 	    {{"name", LogicalType::VARCHAR},
 	     {"level", LogicalType::VARCHAR},
 	     {"is_structured", LogicalType::BOOLEAN},
-	     {"registered_by", LogicalType::VARCHAR}},
+	     {"extension_name", LogicalType::VARCHAR}},
 	    [](ClientContext &context, RowAppender &rows) {
 		    for (auto &type : LogManager::Get(context).GetLogTypes()) {
 			    rows.Append(type.name, EnumUtil::ToString(type.level), Value::BOOLEAN(type.is_structured),
-			                type.registered_by.empty() ? Value() : Value(type.registered_by));
+			                type.extension_name.empty() ? Value() : Value(type.extension_name));
 		    }
 	    }));
 }
