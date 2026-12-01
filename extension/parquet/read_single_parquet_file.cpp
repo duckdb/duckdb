@@ -392,8 +392,8 @@ static double ReadSingleParquetFileProgress(ClientContext &context, const Functi
 	return gstate.reader->GetProgressInFile(context);
 }
 
-static unique_ptr<NodeStatistics> ReadSingleParquetFileCardinality(TableFunctionCardinalityInput &input) {
-	auto bind_data = input.bind_data.get();
+static unique_ptr<NodeStatistics> ReadSingleParquetFileCardinality(ClientContext &context,
+                                                                   const FunctionData *bind_data) {
 	auto &parquet_data = bind_data->Cast<ReadSingleParquetFileData>();
 	if (!parquet_data.cardinality.IsValid()) {
 		return nullptr;

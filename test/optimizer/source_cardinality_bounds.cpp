@@ -39,16 +39,14 @@ TEST_CASE("Parquet row bounds survive consuming the initial reader", "[optimizer
 	auto &bind_data = get.bind_data.write().Cast<MultiFileBindData>();
 	REQUIRE(bind_data.initial_reader);
 	bind_data.initial_reader.reset();
-	TableFunctionCardinalityInput cardinality_input(*con.context, get.bind_data.get());
-	auto stats = get.function.cardinality(cardinality_input);
+	auto stats = get.function.cardinality(*con.context, get.bind_data.get());
 	REQUIRE(stats);
 	REQUIRE(stats->has_max_cardinality);
 	REQUIRE(stats->max_cardinality == 5);
 
 	// An execution copy has no retained row groups from which to prove a bound.
 	auto execution_copy = get.bind_data->Copy();
-	TableFunctionCardinalityInput copied_input(*con.context, execution_copy.get());
-	auto copied_stats = get.function.cardinality(copied_input);
+	auto copied_stats = get.function.cardinality(*con.context, execution_copy.get());
 	REQUIRE(copied_stats);
 	REQUIRE_FALSE(copied_stats->has_max_cardinality);
 	con.Rollback();

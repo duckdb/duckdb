@@ -160,8 +160,7 @@ void TableFunctionFileReader::BindFunction(ClientContext &context, const TableFu
 
 	cardinality = optional_idx();
 	if (function.cardinality) {
-		TableFunctionCardinalityInput cardinality_input(context, bind_data.get());
-		auto node_stats = function.cardinality(cardinality_input);
+		auto node_stats = function.cardinality(context, bind_data.get());
 		if (node_stats && node_stats->has_estimated_cardinality) {
 			cardinality = node_stats->estimated_cardinality;
 		}
@@ -804,8 +803,7 @@ unique_ptr<NodeStatistics> TableFunctionMultiFileWrapper::GetCardinality(ClientC
 		bool has_maximum = true;
 		for (auto &union_data : bind_data.union_readers) {
 			auto &file = union_data->Cast<TableFunctionUnionData>();
-			TableFunctionCardinalityInput cardinality_input(context, file.bind_data.get());
-			auto stats = file.bind_data ? function.cardinality(cardinality_input) : nullptr;
+			auto stats = file.bind_data ? function.cardinality(context, file.bind_data.get()) : nullptr;
 			if (!stats || !stats->has_max_cardinality ||
 			    !TryAddOperator::Operation(maximum, stats->max_cardinality, maximum)) {
 				has_maximum = false;

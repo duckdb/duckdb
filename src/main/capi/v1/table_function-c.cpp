@@ -151,8 +151,7 @@ unique_ptr<LocalTableFunctionState> CTableFunctionLocalInit(ExecutionContext &co
 	return std::move(result);
 }
 
-unique_ptr<NodeStatistics> CTableFunctionCardinality(TableFunctionCardinalityInput &input) {
-	auto bind_data_p = input.bind_data.get();
+unique_ptr<NodeStatistics> CTableFunctionCardinality(ClientContext &context, const FunctionData *bind_data_p) {
 	auto &bind_data = bind_data_p->Cast<CTableBindData>();
 	if (!bind_data.stats) {
 		return nullptr;

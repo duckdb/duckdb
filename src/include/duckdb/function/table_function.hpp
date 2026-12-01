@@ -9,7 +9,6 @@
 #pragma once
 
 #include "duckdb/common/enums/operator_result_type.hpp"
-#include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/execution/execution_context.hpp"
 #include "duckdb/execution/physical_operator_states.hpp"
@@ -39,7 +38,6 @@ enum class TableFunctionParallelism : uint8_t {
 
 class BaseStatistics;
 class LogicalDependencyList;
-class TableFilterSet;
 class LogicalGet;
 class TableFunction;
 class BoundTableFunction;
@@ -387,16 +385,8 @@ typedef bool (*table_function_supports_pushdown_extract_t)(const FunctionData &b
 typedef double (*table_function_progress_t)(ClientContext &context, const FunctionData *bind_data,
                                             const GlobalTableFunctionState *global_state);
 typedef void (*table_function_dependency_t)(LogicalDependencyList &dependencies, const FunctionData *bind_data);
-struct TableFunctionCardinalityInput {
-	TableFunctionCardinalityInput(ClientContext &context_p, optional_ptr<const FunctionData> bind_data_p)
-	    : context(context_p), bind_data(bind_data_p) {
-	}
-
-	ClientContext &context;
-	optional_ptr<const FunctionData> bind_data;
-};
-
-typedef unique_ptr<NodeStatistics> (*table_function_cardinality_t)(TableFunctionCardinalityInput &input);
+typedef unique_ptr<NodeStatistics> (*table_function_cardinality_t)(ClientContext &context,
+                                                                   const FunctionData *bind_data);
 typedef void (*table_function_get_metrics_t)(TableFunctionGetMetricsInput &input);
 typedef void (*table_function_pushdown_complex_filter_t)(ClientContext &context, LogicalGet &get,
                                                          optional_ptr<const FunctionData> bind_data,

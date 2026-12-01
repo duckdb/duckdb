@@ -1448,6 +1448,9 @@ unique_ptr<BaseStatistics> ColumnData::StatisticsFromPersistent(const Persistent
 	if (column_data.child_columns.empty()) {
 		return stats.ToUnique();
 	}
+	if (column_data.child_columns[0].logical_type.id() != LogicalTypeId::VALIDITY) {
+		return nullptr;
+	}
 	// The single child of a flat column is its validity mask.
 	bool validity_has_null = false;
 	for (auto &pointer : column_data.child_columns[0].pointers) {

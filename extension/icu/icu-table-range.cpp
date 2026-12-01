@@ -198,8 +198,7 @@ struct ICUTableRange {
 		return 100.0 * MaxValue<double>(MinValue<double>(fraction, 1.0), 0.0);
 	}
 
-	static unique_ptr<NodeStatistics> Cardinality(TableFunctionCardinalityInput &input) {
-		auto bind_data_p = input.bind_data.get();
+	static unique_ptr<NodeStatistics> Cardinality(ClientContext &context, const FunctionData *bind_data_p) {
 		if (!bind_data_p) {
 			return nullptr;
 		}

@@ -2107,8 +2107,8 @@ static unique_ptr<LogicalGet> CreateCardinalityProvider(optional_idx estimate, o
 		data->statistics.max_cardinality = maximum.GetIndex();
 	}
 	TableFunction function("cardinality_provider", {}, nullptr);
-	function.cardinality = [](TableFunctionCardinalityInput &input) -> unique_ptr<NodeStatistics> {
-		auto &data = input.bind_data->template Cast<CardinalityProviderData>();
+	function.cardinality = [](ClientContext &, auto bind_data) -> unique_ptr<NodeStatistics> {
+		auto &data = bind_data->template Cast<CardinalityProviderData>();
 		(*data.calls)++;
 		for (auto &scan : data.observed_scans) {
 			if (scan.get().has_estimated_cardinality) {

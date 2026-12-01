@@ -497,8 +497,7 @@ static auto CV2TableMakeStatistics(idx_t cardinality, bool is_exact) -> unique_p
 	return make_uniq<NodeStatistics>(cardinality);
 }
 
-static auto CV2TableCardinality(TableFunctionCardinalityInput &input) -> unique_ptr<NodeStatistics> {
-	auto bind_data = input.bind_data.get();
+static auto CV2TableCardinality(ClientContext &context, const FunctionData *bind_data) -> unique_ptr<NodeStatistics> {
 	const auto &data = bind_data->Cast<CV2TableFunctionData>();
 	if (!data.cardinality_set) {
 		// No estimate at all: the optimizer falls back on its own defaults.

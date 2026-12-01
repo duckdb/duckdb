@@ -59,8 +59,7 @@ static double RepeatProgress(ClientContext &, const FunctionData *bind_data_p,
 	                                   : 100.0 * double(state.current_count.load()) / double(bind_data.target_count);
 }
 
-static unique_ptr<NodeStatistics> RepeatCardinality(TableFunctionCardinalityInput &input) {
-	auto bind_data_p = input.bind_data.get();
+static unique_ptr<NodeStatistics> RepeatCardinality(ClientContext &context, const FunctionData *bind_data_p) {
 	auto &bind_data = bind_data_p->Cast<RepeatFunctionData>();
 	return make_uniq<NodeStatistics>(bind_data.target_count, bind_data.target_count);
 }

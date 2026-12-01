@@ -546,8 +546,8 @@ static auto CV2CopyFromBind(ClientContext &context, CopyFromFunctionBindInput &i
 	return std::move(result);
 }
 
-static auto CV2CopyFromCardinality(TableFunctionCardinalityInput &input) -> unique_ptr<NodeStatistics> {
-	auto bind_data = input.bind_data.get();
+static auto CV2CopyFromCardinality(ClientContext &context, const FunctionData *bind_data)
+    -> unique_ptr<NodeStatistics> {
 	const auto &data = bind_data->Cast<CV2CopyFromData>();
 	if (!data.cardinality_set) {
 		// No estimate at all: the optimizer falls back on its own defaults.

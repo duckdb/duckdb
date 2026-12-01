@@ -312,8 +312,8 @@ vector<PartitionStatistics> DataTable::GetPartitionStats(ClientContext &context)
 	return result;
 }
 
-static bool AddVisibleRows(SegmentNode<RowGroup> &entry, ClientContext &context, ScanFilterInfo &filters,
-                           idx_t &matching_rows) {
+static bool AddRowGroupCount(SegmentNode<RowGroup> &entry, ClientContext &context, ScanFilterInfo &filters,
+                             idx_t &matching_rows) {
 	auto &row_group = entry.GetNode();
 	if (!row_group.CheckZonemap(&context, filters, entry.GetRowStart())) {
 		return true;
@@ -340,7 +340,7 @@ optional_idx DataTable::GetZonemapCardinality(ClientContext &context, TableFilte
 	};
 	auto segments = row_groups->GetRowGroups();
 	for (auto &entry : segments->SegmentNodes()) {
-		if (!AddVisibleRows(entry, context, filter_info, matching_rows) || sum_reached_limit()) {
+		if (!AddRowGroupCount(entry, context, filter_info, matching_rows) || sum_reached_limit()) {
 			return optional_idx();
 		}
 	}
@@ -350,7 +350,7 @@ optional_idx DataTable::GetZonemapCardinality(ClientContext &context, TableFilte
 		auto flush_key = local->LockShared();
 		auto local_segments = local->GetCollection().GetRowGroups();
 		for (auto &entry : local_segments->SegmentNodes()) {
-			if (!AddVisibleRows(entry, context, filter_info, matching_rows) || sum_reached_limit()) {
+			if (!AddRowGroupCount(entry, context, filter_info, matching_rows) || sum_reached_limit()) {
 				return optional_idx();
 			}
 		}
