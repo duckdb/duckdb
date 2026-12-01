@@ -1,6 +1,5 @@
 #include "duckdb/common/types.hpp"
 #include "duckdb/common/types/decimal.hpp"
-#include "duckdb/common/operator/add.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
 #include "duckdb/execution/expression_executor.hpp"
@@ -14,7 +13,6 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <memory>
 #include <type_traits>
 
 namespace duckdb {
@@ -47,8 +45,8 @@ struct ReservoirQuantileSampler : public ReservoirSampler<ReservoirQuantileSampl
 	idx_t weight_count = 0;
 	//! The number of rows this sample stands for, so that merges can weight it
 	idx_t row_count = 0;
-	//! Set by a merge: the keys no longer match the sample, and are regenerated before the next raw row
-	bool stale_keys = false;
+	//! Set when the sample comes from a merge or a copy: it has no keys, so later rows use Algorithm R
+	bool merged = false;
 
 	const Weight &TopWeight() const {
 		D_ASSERT(weight_count > 0);
@@ -84,28 +82,21 @@ struct ReservoirQuantileState {
 		return lo + static_cast<idx_t>(RandomEngine::NextRandom32(rng) * static_cast<double>(hi - lo));
 	}
 
-	//! Makes this state a copy of the sampled source, in this state's arena
+	//! Makes this state a copy of the sampled source in this state's arena, so that Combine leaves the source intact
 	void CopySampled(const ReservoirQuantileState &source, ArenaAllocator &allocator) {
 		D_ASSERT(source.r_samp && source.pos == len);
 		v = reinterpret_cast<T *>(allocator.AllocateAligned(len * sizeof(T)));
 		memcpy(v, source.v, len * sizeof(T));
 		pos = capacity = len;
 		r_samp = allocator.Make<ReservoirQuantileSampler>(*source.r_samp);
-		if (source.r_samp->stale_keys) {
-			// stale keys are not copied; RegenerateKeys allocates fresh ones if the state sees another raw row
-			r_samp->weights = nullptr;
-			return;
-		}
-		auto weights = reinterpret_cast<ReservoirQuantileSampler::Weight *>(
-		    allocator.AllocateAligned(len * sizeof(ReservoirQuantileSampler::Weight)));
-		std::uninitialized_copy_n(source.r_samp->weights, len, weights);
-		r_samp->weights = weights;
+		// the copy continues with Algorithm R, so it needs no keys
+		r_samp->weights = nullptr;
+		r_samp->merged = true;
 	}
 
-	//! Merges two full samples into a uniform sample of the total_rows rows both were drawn from
-	void MergeSampled(const ReservoirQuantileState &source, idx_t total_rows) {
+	//! Merges two full samples into a uniform sample of all the rows both were drawn from
+	void MergeSampled(const ReservoirQuantileState &source) {
 		D_ASSERT(r_samp && source.r_samp && pos == len && source.pos == len);
-		D_ASSERT(total_rows == r_samp->row_count + source.r_samp->row_count);
 		auto &sampler = *r_samp;
 		auto &rng = sampler.random;
 		// draw how many of the len slots come from this state's rows, without replacement from both row sets
@@ -131,31 +122,16 @@ struct ReservoirQuantileState {
 				needed--;
 			}
 		}
-		// new keys are only needed once the merged sample sees another raw row, so they are regenerated lazily
-		sampler.stale_keys = true;
-		sampler.row_count = total_rows;
+		sampler.merged = true;
+		sampler.row_count += source.r_samp->row_count;
 	}
 
-	//! Gives a merged sample the keys of a sample drawn from row_count rows, so that sampling continues correctly
-	void RegenerateKeys(ArenaAllocator &allocator) {
-		auto &sampler = *r_samp;
-		D_ASSERT(sampler.stale_keys && pos == len);
-		if (!sampler.weights) {
-			sampler.weights = reinterpret_cast<ReservoirQuantileSampler::Weight *>(
-			    allocator.AllocateAligned(len * sizeof(ReservoirQuantileSampler::Weight)));
+	//! the row replaces a uniform slot with probability len / row_count
+	void ReplaceUniform(T element) {
+		const auto slot = RandomEngine::NextRandomInteger64(r_samp->random) % r_samp->row_count;
+		if (slot < len) {
+			v[slot] = element;
 		}
-		auto &rng = sampler.random;
-		// generate the largest len order statistics of row_count uniforms and assign them to shuffled slots
-		double key = 1;
-		for (idx_t i = 0; i < len; i++) {
-			key *= std::pow(1 - RandomEngine::NextRandom(rng), 1 / static_cast<double>(sampler.row_count - i));
-			std::swap(v[i], v[RandomIndex(rng, i, len)]);
-			new (sampler.weights + i) ReservoirQuantileSampler::Weight(-key, i);
-		}
-		sampler.weight_count = len;
-		std::make_heap(sampler.weights, sampler.weights + len);
-		sampler.SetNextEntry();
-		sampler.stale_keys = false;
 	}
 
 	void FillReservoir(idx_t sample_size, T element, ArenaAllocator &allocator) {
@@ -179,10 +155,12 @@ struct ReservoirQuantileState {
 				sampler->InitializeReservoirWeights(pos, len);
 				sampler->row_count = pos;
 				r_samp = sampler;
-			} else if (r_samp->stale_keys) {
-				RegenerateKeys(allocator);
 			}
 			r_samp->row_count++;
+			if (r_samp->merged) {
+				ReplaceUniform(element);
+				return;
+			}
 			D_ASSERT(r_samp->next_index_to_sample >= r_samp->num_entries_to_skip_b4_next_sample);
 			if (r_samp->next_index_to_sample == r_samp->num_entries_to_skip_b4_next_sample) {
 				ReplaceElement(element);
@@ -286,13 +264,6 @@ struct ReservoirQuantileOperation {
 			target.len = MaxValue<idx_t>(target.len, source.len);
 		}
 		auto &allocator = aggr_input_data.allocator;
-		// the combined row count is checked up front, so that a replay cannot wrap it
-		idx_t total_rows;
-		const auto source_rows = source.r_samp ? source.r_samp->row_count : source.pos;
-		const auto target_rows = target.r_samp ? target.r_samp->row_count : target.pos;
-		if (!TryAddOperator::Operation(source_rows, target_rows, total_rows)) {
-			throw OutOfRangeException("Overflow in aggregate state combine");
-		}
 		if (!source.r_samp) {
 			// the source holds all of its rows
 			for (idx_t src_idx = 0; src_idx < source.pos; src_idx++) {
@@ -310,7 +281,7 @@ struct ReservoirQuantileOperation {
 			}
 			return;
 		}
-		target.MergeSampled(source, total_rows);
+		target.MergeSampled(source);
 	}
 
 	static bool IgnoreNull() {
