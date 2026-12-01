@@ -875,6 +875,57 @@ TEST_CASE("Test a file sink registered under a name of its own is handled as a f
 	REQUIRE(counting.open_files == 0);
 }
 
+TEST_CASE("Test a registered file sink needs a path and keeps its files when the default log sink takes it",
+          "[logging]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &log_manager = db.instance->GetLogManager();
+	auto sink = make_shared_ptr<FileLogSink>(*db.instance);
+	// the LogManager takes the pointer it registers
+	duckdb::shared_ptr<LogSink> registered = sink;
+	REQUIRE(log_manager.RegisterLogSink("audit_backend", registered));
+
+	// without a path it is not enabled, under its name or as the default log sink
+	auto result = con.Query("CALL enable_log_sink('audit_backend')");
+	REQUIRE(result->HasError());
+	REQUIRE(StringUtil::Contains(result->GetError(), "The 'audit_backend' log sink requires a path"));
+	result = con.Query("CALL enable_logging(type := 'audit_backend')");
+	REQUIRE(result->HasError());
+	REQUIRE(
+	    StringUtil::Contains(result->GetError(), "Cannot enable the 'audit_backend' log sink without a valid path"));
+	REQUIRE_THROWS_WITH(log_manager.SetDefaultLogSink(*db.instance, "audit_backend"),
+	                    Catch::Matchers::Contains("The 'audit_backend' log sink requires a path"));
+	REQUIRE_NO_FAIL(con.Query("SELECT 1"));
+	REQUIRE(log_manager.GetDefaultLogSink().get() != sink.get());
+
+	// with a path, the default log sink does not take it while another sink writes to its file
+	auto path = TestCreatePath("registered_file_sink_shared.csv");
+	REQUIRE_NO_FAIL(con.Query("CALL enable_logging(type := 'memory')"));
+	REQUIRE_NO_FAIL(con.Query("CALL enable_log_sink('audit_backend', config := {path: '" + path + "'})"));
+	REQUIRE_NO_FAIL(con.Query("CALL disable_log_sink('audit_backend')"));
+	REQUIRE_NO_FAIL(con.Query("CALL enable_log_sink('other', type := 'file', config := {path: '" + path + "'})"));
+	REQUIRE_THROWS_WITH(log_manager.SetDefaultLogSink(*db.instance, "audit_backend"),
+	                    Catch::Matchers::Contains("Log sink 'other' already writes to"));
+	REQUIRE_THROWS_WITH(log_manager.SetLogStorage(*db.instance, "audit_backend"),
+	                    Catch::Matchers::Contains("Log sink 'other' already writes to"));
+	auto config = log_manager.GetConfig();
+	config.storage = "audit_backend";
+	REQUIRE_THROWS_WITH(log_manager.SetConfig(*db.instance, config),
+	                    Catch::Matchers::Contains("Log sink 'other' already writes to"));
+	REQUIRE(log_manager.GetDefaultLogSink().get() != sink.get());
+	REQUIRE(log_manager.IsLogSinkEnabled("other"));
+
+	// an enabled sink moves from its name to the default log sink with its files
+	REQUIRE_NO_FAIL(con.Query("CALL disable_log_sink('other')"));
+	REQUIRE_NO_FAIL(con.Query("CALL enable_log_sink('audit_backend')"));
+	REQUIRE_NO_FAIL(con.Query("CALL enable_logging(type := 'audit_backend')"));
+	REQUIRE(log_manager.GetDefaultLogSink().get() == sink.get());
+	log_manager.SetDefaultLogSink(*db.instance, "memory");
+	REQUIRE_NO_FAIL(con.Query("CALL enable_log_sink('audit_backend')"));
+	log_manager.SetDefaultLogSink(*db.instance, "audit_backend");
+	REQUIRE(log_manager.GetDefaultLogSink().get() == sink.get());
+}
+
 TEST_CASE("Test a file sink writes its contexts again when its contexts file changed while it was paused",
           "[logging]") {
 	DuckDB db(nullptr);
@@ -889,6 +940,8 @@ TEST_CASE("Test a file sink writes its contexts again when its contexts file cha
 
 	REQUIRE_NO_FAIL(con.Query("CALL enable_log_sink('paused')"));
 	REQUIRE_NO_FAIL(con.Query("SELECT write_log('after', scope := 'database')"));
+	// an enabled file sink holds its files open, on Windows they can only be read once it is disabled
+	REQUIRE_NO_FAIL(con.Query("CALL disable_log_sink('paused')"));
 	auto result =
 	    con.Query("SELECT count(*) FROM duckdb_logs('paused', denormalized_table := true) WHERE message = 'after'");
 	REQUIRE(CHECK_COLUMN(result, 0, {1}));

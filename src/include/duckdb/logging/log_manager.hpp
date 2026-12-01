@@ -190,8 +190,10 @@ protected:
 	    DUCKDB_REQUIRES(lock);
 	//! Throws unless SetConfig can give the default log sink this type, and enable it if asked to
 	void VerifySetConfigInternal(DatabaseInstance &db, const string &sink_type, bool enable) DUCKDB_REQUIRES(lock);
-	//! Throws unless the default log sink can switch to this type, as the logging_storage setting does
-	void VerifySetDefaultLogSinkInternal(DatabaseInstance &db, const string &sink_type) DUCKDB_REQUIRES(lock);
+	//! Throws unless the default log sink can switch to this type, as the logging_storage setting does, and be enabled
+	//! with it if asked to
+	void VerifySetDefaultLogSinkInternal(DatabaseInstance &db, const string &sink_type, bool enable)
+	    DUCKDB_REQUIRES(lock);
 	//! A new built-in sink of this type, or the sink registered under this name. Throws if there is none
 	shared_ptr<LogSink> CreateLogSinkInternal(DatabaseInstance &db, const string &sink_type) DUCKDB_REQUIRES(lock);
 	//! The sink with this name, the default log sink for 'default', or nullptr if there is none
@@ -203,13 +205,16 @@ protected:
 	//! The files the sink of this entry writes to once this config is applied, see LogSink::GetFiles
 	vector<LogSinkFile> GetLogFilesInternal(const LogSinkEntry &entry, const case_insensitive_map_t<Value> &sink_config)
 	    DUCKDB_REQUIRES(lock);
-	//! Finds an enabled file sink of these entries, other than the one with this name, that writes to one of these
-	//! files
-	bool FindLogFileWriterInternal(const string &sink_name, const vector<LogSinkFile> &files,
+	//! Finds an enabled file sink of these entries, other than the one with this name and the one that holds this sink
+	//! if given, that writes to one of these files
+	bool FindLogFileWriterInternal(const string &sink_name, optional_ptr<const LogSink> sink,
+	                               const vector<LogSinkFile> &files,
 	                               const vector<pair<string, reference<LogSinkEntry>>> &entries, string &writer_name,
 	                               string &writer_path) DUCKDB_REQUIRES(lock);
-	//! Throws if an enabled file sink other than the one with this name already writes to one of these files
-	void VerifyLogFilesUnusedInternal(const string &sink_name, const vector<LogSinkFile> &files) DUCKDB_REQUIRES(lock);
+	//! Throws if an enabled file sink other than the one with this name already writes to one of these files of this
+	//! sink. The entry that holds the sink does not count: a registered sink moves from it to the default log sink
+	void VerifyLogFilesUnusedInternal(const string &sink_name, const LogSink &sink, const vector<LogSinkFile> &files)
+	    DUCKDB_REQUIRES(lock);
 	//! Throws unless UpdateDefaultLogSinkConfig can apply this config. Returns whether the sink writes to files
 	bool VerifyDefaultLogSinkConfigInternal(const case_insensitive_map_t<Value> &config_value) DUCKDB_REQUIRES(lock);
 	//! Throws if the sink of this entry cannot be enabled as it is, because another sink took over its files

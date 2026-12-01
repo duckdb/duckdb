@@ -65,10 +65,6 @@ public:
 //! The value of an option of the built-in sinks cast to the type of the option. Throws if it is NULL, empty, not of
 //! that type, or a buffer_size that is too large
 DUCKDB_API Value CastLogSinkOption(const string &sink_name, const string &option, const Value &value);
-//! The config with the options of the built-in sinks cast to their types, see CastLogSinkOption. Other options are
-//! kept as they are
-DUCKDB_API case_insensitive_map_t<Value> CastLogSinkConfig(const string &sink_name,
-                                                           const case_insensitive_map_t<Value> &config);
 
 //! The file a path names, as the OS resolves it, to tell whether two paths name the same file. '~' is the home
 //! directory of the database. Paths of other file systems than the local one are compared as written
@@ -133,7 +129,9 @@ public:
 	//! Applies the options of the config. Throws without changing the sink if it cannot apply one of them
 	DUCKDB_API virtual void UpdateConfig(DatabaseInstance &db, case_insensitive_map_t<Value> &config);
 	//! Throws if UpdateConfig would refuse the config, without changing the sink. A sink that refuses options
-	//! overrides it, the default takes any config
+	//! overrides it, the default takes any config. A registered BufferingLogSink, or a subclass of one, does not refuse
+	//! an unknown option here, since a subclass may apply it in UpdateConfigInternal: UpdateConfig refuses it, after
+	//! the warnings of the change
 	DUCKDB_API virtual void VerifyConfig(const case_insensitive_map_t<Value> &config);
 	//! The options the sink applies, by name, e.g. the path of a file sink
 	DUCKDB_API virtual case_insensitive_map_t<Value> GetConfig();
@@ -146,6 +144,9 @@ public:
 	//! The files the sink writes to once this config is applied, so that two sinks do not write to one file. A sink
 	//! that writes to files overrides it, the default has none
 	DUCKDB_API virtual vector<LogSinkFile> GetFiles(const case_insensitive_map_t<Value> &config);
+	//! Whether the sink still has no path to write to once this config is applied, it cannot be enabled then. A sink
+	//! that writes to files overrides it, the default needs none
+	DUCKDB_API virtual bool NeedsPath(const case_insensitive_map_t<Value> &config);
 	//! Closes the files of the sink when it stops receiving log entries, it opens them again for the next ones
 	DUCKDB_API virtual void CloseFiles();
 };
@@ -372,6 +373,8 @@ public:
 	//! The files the sink writes to once this config is applied, none without a path. A file that stays open is the
 	//! file it was opened as, its path may name another file by now
 	vector<LogSinkFile> GetFiles(const case_insensitive_map_t<Value> &config) override;
+	//! Whether neither the sink nor the config has a path
+	bool NeedsPath(const case_insensitive_map_t<Value> &config) override;
 	//! Flushes and closes the files, they are opened again for the next log entries
 	void CloseFiles() override;
 
@@ -437,6 +440,8 @@ private:
 	set<string> GetTableFiles(bool as_opened);
 	//! The options that make the sink open its files again, see UpdateConfigInternal
 	static bool ReopensFiles(const case_insensitive_map_t<Value> &config);
+	//! The path and normalize setting of the sink once the config is applied
+	void GetConfigPathInternal(const case_insensitive_map_t<Value> &config, string &path, bool &normalize);
 	//! Whether FileLogSink::UpdateConfigInternal handles the option
 	static bool HandlesOption(const string &option);
 };

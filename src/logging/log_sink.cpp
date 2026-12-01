@@ -126,25 +126,15 @@ Value CastLogSinkOption(const string &sink_name, const string &option, const Val
 	return result;
 }
 
-case_insensitive_map_t<Value> CastLogSinkConfig(const string &sink_name, const case_insensitive_map_t<Value> &config) {
-	case_insensitive_map_t<Value> result;
-	for (auto &entry : config) {
-		auto option = StringUtil::Lower(entry.first);
-		if (option == "buffer_size" || option == "only_flush_on_full_buffer" || option == "normalize" ||
-		    option == "path" || option == "delim") {
-			result[entry.first] = CastLogSinkOption(sink_name, entry.first, entry.second);
-		} else {
-			result[entry.first] = entry.second;
-		}
-	}
-	return result;
-}
-
 void LogSink::VerifyConfig(const case_insensitive_map_t<Value> &config) {
 }
 
 vector<LogSinkFile> LogSink::GetFiles(const case_insensitive_map_t<Value> &config) {
 	return vector<LogSinkFile>();
+}
+
+bool LogSink::NeedsPath(const case_insensitive_map_t<Value> &config) {
+	return false;
 }
 
 void LogSink::CloseFiles() {
@@ -619,6 +609,7 @@ void FileLogSink::CloseFilesInternal() {
 			                                                    contexts.file_writer->handle->Stats().version_tag);
 		} catch (std::exception &) {
 			// the file is taken to have changed, its contexts are written again
+			db.GetLogManager().ForgetWrittenLoggingContexts(contexts.file_identity);
 		}
 	}
 	for (auto &it : tables) {
@@ -742,13 +733,27 @@ bool FileLogSink::ReopensFiles(const case_insensitive_map_t<Value> &config) {
 	return config.find("delim") != config.end();
 }
 
-vector<LogSinkFile> FileLogSink::GetFiles(const case_insensitive_map_t<Value> &config) {
-	lock_guard<mutex> lck(lock);
+void FileLogSink::GetConfigPathInternal(const case_insensitive_map_t<Value> &config, string &path, bool &normalize) {
 	auto cast_config = config;
 	CastHandledOptions(GetSinkName(), cast_config, {"path", "normalize"});
-	auto path = base_path;
-	auto normalize = normalize_contexts;
+	path = base_path;
+	normalize = normalize_contexts;
 	ApplyPathOptions(cast_config, path, normalize);
+}
+
+bool FileLogSink::NeedsPath(const case_insensitive_map_t<Value> &config) {
+	lock_guard<mutex> lck(lock);
+	string path;
+	bool normalize;
+	GetConfigPathInternal(config, path, normalize);
+	return path.empty();
+}
+
+vector<LogSinkFile> FileLogSink::GetFiles(const case_insensitive_map_t<Value> &config) {
+	lock_guard<mutex> lck(lock);
+	string path;
+	bool normalize;
+	GetConfigPathInternal(config, path, normalize);
 	vector<LogSinkFile> result;
 	if (path.empty()) {
 		return result;

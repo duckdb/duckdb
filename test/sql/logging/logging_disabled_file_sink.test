@@ -77,3 +77,24 @@ query I
 SELECT count(*) FROM read_csv('{TEST_DIR}/disabled_file_sink_default/duckdb_log_entries.csv') WHERE message = 'in the default log sink'
 ----
 1
+
+# the contexts that a truncate drops before they were flushed are written again
+statement ok
+CALL enable_log_sink('unflushed', type := 'file', config := {path: '{TEST_DIR}/disabled_file_sink_unflushed', only_flush_on_full_buffer: true})
+
+statement ok
+SELECT write_log('before the truncate', scope := 'database')
+
+statement ok
+CALL truncate_duckdb_logs('unflushed')
+
+statement ok
+SELECT write_log('after the truncate', scope := 'database')
+
+statement ok
+CALL disable_log_sink('unflushed')
+
+query I
+SELECT count(*) FROM duckdb_logs('unflushed', denormalized_table := true) WHERE message = 'after the truncate'
+----
+1
