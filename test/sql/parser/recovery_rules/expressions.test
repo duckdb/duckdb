@@ -1,0 +1,343 @@
+# name: test/sql/parser/recovery_rules/expressions.test
+# description: Syntax errors that match the recovery rules of grammar/recovery/expressions.gram
+# group: [recovery_rules]
+
+# BetweenWithComma
+statement error
+SELECT a FROM t WHERE a BETWEEN 1, 5
+----
+the bounds of BETWEEN are joined by AND: BETWEEN 1 AND 5
+
+
+# BetweenWithTo
+statement error
+SELECT a FROM t WHERE a BETWEEN 1 TO 5
+----
+the bounds of BETWEEN are joined by AND: BETWEEN 1 AND 5
+
+
+# CastWithComma
+statement error
+SELECT CAST(a, INTEGER) FROM t
+----
+write CAST(a AS INTEGER)
+
+
+# CastTypeInParentheses
+statement error
+SELECT CAST(a AS (INTEGER)) FROM t
+----
+the type is written without parentheses: CAST(a AS INTEGER)
+
+
+# ExtractWithComma
+statement error
+SELECT EXTRACT(year, d) FROM t
+----
+write EXTRACT(year FROM value), or date_part('year', value)
+
+
+# PositionWithComma
+statement error
+SELECT POSITION('a', b) FROM t
+----
+POSITION takes IN: POSITION(substring IN string); with commas, use strpos(string, substring)
+
+
+# SubstringFromTo
+statement error
+SELECT SUBSTRING(b FROM 1 TO 2) FROM t
+----
+SUBSTRING takes FOR and a length, not TO and an end position: SUBSTRING(b FROM 1 FOR length)
+
+
+# StructFieldWithEquals
+statement error
+SELECT {a = 1, b = 2}
+----
+in a struct literal a field is written name: value, e.g. {'name': value}
+
+statement error
+SELECT {'a' => 1}
+----
+in a struct literal a field is written name: value, e.g. {'name': value}
+
+
+# ListLiteralWithBraces
+statement error
+SELECT {1, 2, 3}
+----
+a list literal is written with square brackets: [1, 2, 3]; braces make a struct: {'name': value}
+
+
+# ListLiteralWithArray
+statement error
+SELECT ARRAY(1, 2, 3)
+----
+a list literal is written with square brackets: [1, 2, 3]
+
+
+# IsNone
+statement error
+SELECT a FROM t WHERE a IS NOT NONE
+----
+write IS NULL or IS NOT NULL
+
+
+# IsNotIn
+statement error
+SELECT a FROM t WHERE a IS NOT IN (1, 2)
+----
+write NOT IN
+
+
+# NotBeforeIs
+statement error
+SELECT a FROM t WHERE a NOT IS NULL
+----
+NOT comes after IS: IS NOT NULL
+
+
+# NotBeforeComparison
+statement error
+SELECT a FROM t WHERE a NOT = 1
+----
+NOT cannot stand before =: write NOT (a = b), or use the opposite comparison
+
+
+# LikeBeforeNot
+statement error
+SELECT a FROM t WHERE b LIKE NOT 'x'
+----
+NOT comes before LIKE: NOT LIKE 'x'
+
+
+# LikeAnyAll
+statement error
+SELECT a FROM t WHERE b ILIKE ANY ('x%', 'y%')
+----
+ILIKE ANY with a list of patterns is not supported: combine one ILIKE per pattern with OR (for ANY and IN) or AND (for ALL)
+
+statement error
+SELECT a FROM t WHERE b LIKE ANY ('x%', 'y%')
+----
+LIKE ANY with a list of patterns is not supported: combine one LIKE per pattern with OR (for ANY and IN) or AND (for ALL)
+
+statement error
+SELECT a FROM t WHERE b LIKE ALL ('x%', 'y%')
+----
+LIKE ALL with a list of patterns is not supported: combine one LIKE per pattern with OR (for ANY and IN) or AND (for ALL)
+
+statement error
+SELECT a FROM t WHERE b LIKE IN ('x', 'y')
+----
+LIKE IN with a list of patterns is not supported: combine one LIKE per pattern with OR (for ANY and IN) or AND (for ALL)
+
+
+# InWithoutParentheses
+statement error
+SELECT a FROM t WHERE a IN 1, 2
+----
+the values of IN go in parentheses: IN (1, ...)
+
+
+# DistinctBeforeParentheses
+statement error
+SELECT count DISTINCT (a) FROM t
+----
+DISTINCT goes inside the parentheses of the aggregate: count(DISTINCT x)
+
+
+# DistinctAfterArgument
+statement error
+SELECT count(a DISTINCT) FROM t
+----
+DISTINCT comes before the argument: (DISTINCT a)
+
+
+# LambdaWithoutColon
+statement error
+SELECT list_transform(l, lambda x x + 1) FROM t
+----
+a lambda is written lambda x: expression
+
+
+# ListComprehensionWhere
+statement error
+SELECT [x + 1 FOR x IN l WHERE x > 1] FROM t
+----
+a list comprehension filters with IF: [... FOR x IN l IF condition]
+
+
+# ReplaceWithoutAs
+statement error
+SELECT * REPLACE (a + 1) FROM t
+----
+REPLACE needs the column that each expression replaces: REPLACE (a + 1 AS column)
+
+
+# AliasMissingAfterAs
+statement error
+SELECT a AS FROM t
+----
+the alias after AS is missing
+
+
+# AssignmentOperator
+statement error
+SELECT @x := 1
+----
+:= is only used for named arguments (name := value); to compare use =, and to set a variable use SET VARIABLE name = value
+
+statement error
+SELECT a FROM t WHERE a := 1
+----
+:= is only used for named arguments (name := value); to compare use =, and to set a variable use SET VARIABLE name = value
+
+
+# NamedBindParameter
+statement error
+SELECT a FROM t WHERE a = :x
+----
+named parameters are written with $: $x
+
+statement error
+SELECT a FROM t WHERE a = :val
+----
+named parameters are written with $: $val
+
+
+# CompoundAssignment
+statement error
+UPDATE t SET a += 1
+----
++= is not supported: write the column on both sides, e.g. SET a = a + 1
+
+statement error
+UPDATE t SET a -= 1
+----
+-= is not supported: write the column on both sides, e.g. SET a = a + 1
+
+
+# XorOperator
+statement error
+SELECT a FROM t WHERE a > 1 XOR c > 1
+----
+XOR is not supported: use xor(a, b) for integers and bits; for booleans write a <> b
+
+
+# DivOperator
+statement error
+SELECT a DIV 2 FROM t
+----
+DIV is not supported, use // for integer division
+
+
+# ModOperator
+statement error
+SELECT a MOD 2 FROM t
+----
+MOD is not supported as an operator, use %
+
+
+# MatchOperator
+statement error
+SELECT a FROM t WHERE b MATCH 'x'
+----
+MATCH is not supported: full-text search is provided by the fts extension; for patterns use LIKE, GLOB or regexp_matches
+
+
+# RegexpOperator
+statement error
+SELECT a FROM t WHERE b RLIKE 'x'
+----
+RLIKE is not supported, use regexp_matches(string, pattern), which also matches part of the string
+
+statement error
+SELECT a FROM t WHERE b NOT REGEXP 'x'
+----
+REGEXP is not supported, use regexp_matches(string, pattern), which also matches part of the string
+
+statement error
+SELECT a FROM t WHERE b REGEXP 'x'
+----
+REGEXP is not supported, use regexp_matches(string, pattern), which also matches part of the string
+
+
+# GroupConcatSeparator
+statement error
+SELECT GROUP_CONCAT(b SEPARATOR ',') FROM t
+----
+SEPARATOR is not supported, pass the separator as the second argument: string_agg(value, ',')
+
+
+# ConvertUsing
+statement error
+SELECT CONVERT(b USING utf8) FROM t
+----
+CONVERT ... USING is not supported: all strings are UTF-8, use b as it is
+
+
+# KeepDenseRank
+statement error
+SELECT max(a) KEEP (DENSE_RANK FIRST ORDER BY c) FROM t
+----
+KEEP (DENSE_RANK ...) is not supported; arg_min(value, key) and arg_max(value, key) return the value at the smallest or largest key
+
+
+# UnsignedModifier
+statement error
+CREATE TABLE x (a INT UNSIGNED)
+----
+UNSIGNED is not a type modifier: use an unsigned type, UTINYINT, USMALLINT, UINTEGER or UBIGINT
+
+
+# AngleBracketList
+statement error
+CREATE TABLE x (a ARRAY<INT64>)
+----
+element types are not written in angle brackets: a list type is written type[], e.g. INTEGER[]
+
+statement error
+SELECT CAST(l AS ARRAY<STRING>) FROM t
+----
+element types are not written in angle brackets: a list type is written type[], e.g. INTEGER[]
+
+statement error
+CREATE TABLE x (a array<int>)
+----
+element types are not written in angle brackets: a list type is written type[], e.g. INTEGER[]
+
+
+# AngleBracketStruct
+statement error
+CREATE TABLE x (a STRUCT<b INT64, c STRING>)
+----
+a struct type is written with parentheses: STRUCT(name type, ...)
+
+statement error
+CREATE TABLE x (a struct<b:int>)
+----
+a struct type is written with parentheses: STRUCT(name type, ...)
+
+
+# AngleBracketMap
+statement error
+CREATE TABLE x (a map<string,int>)
+----
+a map type is written with parentheses: MAP(key_type, value_type)
+
+
+# ParenthesizedArrayType
+statement error
+CREATE TABLE x (a array(integer))
+----
+a list type is written type[], e.g. INTEGER[]
+
+
+# StarAfterFunctionCall
+statement error
+SELECT max(d).* FROM t
+----
+to expand a struct that a function returns into columns, write unnest(function(...))
+

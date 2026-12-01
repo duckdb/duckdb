@@ -8,33 +8,50 @@ CREATE TABLE t(a INTEGER, b INTEGER);
 statement ok
 CREATE TABLE t2(a INTEGER, b INTEGER);
 
+# the words of a recovery rule are not keywords: they stay usable as names
+statement ok
+CREATE TABLE top(minus INTEGER, identity INTEGER, engine INTEGER, regexp INTEGER, modify INTEGER, upsert INTEGER);
+
+statement ok
+SELECT top.minus, identity, engine, regexp, modify, upsert FROM top
+
 # a recovery rule never makes a statement valid
 statement error
-SELECT a, count(*) FROM t GROUP BY a WHERE b > 1
+SELECT TOP 10 * FROM t
 ----
-syntax error at or near "WHERE"
+syntax error at or near "TOP"
 
 # {n} in a message is the text that the n-th element of the pattern matched
 statement error
-SELECT a, b + 1 DISTINCT FROM t
+SELECT * FROM t LIMIT 5, 10
 ----
-DISTINCT comes right after SELECT: SELECT DISTINCT a, b + 1
+LIMIT offset, count is not supported, write LIMIT 10 OFFSET 5
 
 statement error
-WITH c RECURSIVE AS (SELECT 1) SELECT * FROM c
+RENAME TABLE t TO t3
 ----
-RECURSIVE comes right after WITH: WITH RECURSIVE c AS (...)
+RENAME TABLE is not supported, write ALTER TABLE t RENAME TO t3
+
+statement error
+SELECT a FROM t WHERE a BETWEEN b + 1, 2 * b
+----
+the bounds of BETWEEN are joined by AND: BETWEEN b + 1 AND 2 * b
 
 # of the rules that apply, the one that matched the most tokens wins
 statement error
-SELECT CASE WHEN a > 1 THEN 1 ELSE IF a > 0 THEN 2 END FROM t
+SELECT TOP 10 PERCENT a FROM t
 ----
-CASE has no ELSE IF
+TOP ... PERCENT is not supported, write LIMIT 10% at the end of the query
 
 statement error
-SELECT IF a > 1 THEN 1 ELSE 2 END FROM t
+SELECT TOP 10 WITH TIES a FROM t ORDER BY a
 ----
-IF ... THEN is not an expression
+TOP ... WITH TIES is not supported
+
+statement error
+CREATE TABLE t3(a INTEGER) AUTO_INCREMENT=5
+----
+the AUTO_INCREMENT table option is not supported
 
 # a rule only applies when its span contains the token the parser failed on
 statement error
@@ -42,11 +59,16 @@ SELECT a FROM t GROUP BY a HAVING count(*) > 1 ORDER BY
 ----
 syntax error at end of input
 
-# a word that is written twice is reported before any recovery rule
+# a token that is written twice is reported before any recovery rule
 statement error
-SELECT a FROM t JOIN JOIN t2 ON t.a = t2.a
+CREATE TABLE IF IF NOT EXISTS t3(a INTEGER)
 ----
-Unexpected "JOIN"
+Unexpected "IF"
+
+statement error
+CREATE TABLE t3 AS SELECT SELECT 1
+----
+Unexpected "SELECT"
 
 # fallback rules come after the generic repairs
 statement error
@@ -59,11 +81,26 @@ SELECT 1 SELECT 2
 ----
 two statements must be separated by a semicolon (;)
 
+statement error
+SELECT a FROM t # comment
+----
+# does not start a comment
+
+statement error
+SELECT * FROM #tmp
+----
+# does not mark a temporary table
+
 # where a replacement is not equivalent, the message says so instead of naming a single fix
 statement error
 SELECT a, count(*) FROM t GROUP BY a WHERE b > 1
 ----
 WHERE filters rows and must come before GROUP BY; to filter groups after aggregation, use HAVING
+
+statement error
+INSERT INTO t VALUES 1, 2
+----
+VALUES (1), (2) is two rows of one column, VALUES (1, 2) is one row of two columns
 
 statement error
 SELECT * FROM t LEFT INNER JOIN t2 ON t.a = t2.a
@@ -72,6 +109,12 @@ LEFT and INNER contradict each other: write LEFT JOIN or INNER JOIN
 
 # Places where a rule looks close but must not fire are checked in test/api/test_grammar_extension.cpp, which can
 # see that an error carries no recovery rule. Here: the hints that such statements get instead.
+# IS in COMMENT ON is not a comparison
+statement error
+COMMENT ON TABLE t IS 1337
+----
+Expected "NULL"
+
 # a comma followed by ON outside of FROM is not a comma join
 statement error
 SELECT a FROM t ORDER BY a, b ON

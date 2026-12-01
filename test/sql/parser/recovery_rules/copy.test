@@ -1,0 +1,171 @@
+# name: test/sql/parser/recovery_rules/copy.test
+# description: Syntax errors that match the recovery rules of grammar/recovery/copy.gram
+# group: [recovery_rules]
+
+# CopyWithoutDirection
+statement error
+COPY t 'x.csv'
+----
+COPY needs a direction: COPY t TO 'x.csv' writes the table to the file, COPY t FROM 'x.csv' loads the file into the table
+
+
+# CopyTableInto
+statement error
+COPY t INTO 'x.csv'
+----
+COPY writes a table with TO: COPY t TO 'file'
+
+
+# CopyInto
+statement error
+COPY INTO t FROM @stage
+----
+COPY INTO is not supported: load a file with COPY table FROM 'file', write one with COPY table TO 'file'
+
+statement error
+COPY INTO 's3://b/x' FROM t
+----
+COPY INTO is not supported: load a file with COPY table FROM 'file', write one with COPY table TO 'file'
+
+
+# CopyOptionsAfterWith
+statement error
+COPY t TO 'x.csv' WITH FORMAT csv, HEADER
+----
+the options of COPY go in parentheses: (FORMAT csv, HEADER)
+
+
+# CopyOptionsWithoutParentheses
+statement error
+COPY t TO 'x.csv' FORMAT csv
+----
+options go in parentheses: 'x.csv' (FORMAT ...)
+
+statement error
+EXPORT DATABASE 'd' FORMAT parquet
+----
+options go in parentheses: 'd' (FORMAT ...)
+
+
+# CopyOptionWithEquals
+statement error
+COPY t TO 'x.csv' (FORMAT = csv)
+----
+COPY options are written without =: (FORMAT value, ...)
+
+
+# ExportDatabaseTo
+statement error
+EXPORT DATABASE TO 'd'
+----
+write EXPORT DATABASE 'directory', without TO
+
+statement error
+IMPORT DATABASE FROM 'd'
+----
+write IMPORT DATABASE 'directory', without FROM
+
+
+# ExportData
+statement error
+EXPORT DATA OPTIONS (uri = 'gs://x', format = 'CSV') AS SELECT 1
+----
+EXPORT DATA is not supported, write query results with COPY (query) TO 'file' (FORMAT ...)
+
+
+# AttachOptionWithoutParentheses
+statement error
+ATTACH 'x.db' AS y READ_ONLY
+----
+the options of ATTACH go in parentheses: (READ_ONLY)
+
+
+# PivotForWithoutIn
+statement error
+SELECT * FROM t PIVOT (sum(c) FOR a (1, 2))
+----
+the values of a pivot column follow IN: FOR a IN (1, 2)
+
+
+# PivotGroupByBeforeUsing
+statement error
+PIVOT t ON a GROUP BY b USING sum(c)
+----
+in PIVOT, USING comes before GROUP BY: PIVOT ... ON ... USING ... GROUP BY ...
+
+
+# UnpivotWithoutInto
+statement error
+UNPIVOT t ON a, c NAME n VALUE v
+----
+the output columns of UNPIVOT follow INTO: INTO NAME n VALUE ...
+
+
+# LoadData
+statement error
+LOAD DATA INFILE 'x.csv' INTO TABLE t
+----
+LOAD DATA is not supported: load a file with COPY table FROM 'file', or INSERT INTO table SELECT * FROM read_csv('file')
+
+statement error
+LOAD DATA INTO t FROM FILES (format = 'CSV')
+----
+LOAD DATA is not supported: load a file with COPY table FROM 'file', or INSERT INTO table SELECT * FROM read_csv('file')
+
+statement error
+LOAD DATA INPATH '/x' INTO TABLE t
+----
+LOAD DATA is not supported: load a file with COPY table FROM 'file', or INSERT INTO table SELECT * FROM read_csv('file')
+
+
+# IntoOutfile
+statement error
+SELECT a FROM t INTO OUTFILE 'x.csv'
+----
+INTO OUTFILE is not supported, write the result with COPY (SELECT ...) TO 'x.csv'
+
+
+# BulkInsert
+statement error
+BULK INSERT t FROM 'x.csv'
+----
+BULK INSERT is not supported, load a file with COPY table FROM 'file'
+
+
+# Unload
+statement error
+UNLOAD (SELECT 1) TO 's3://b/x' WITH (format = 'PARQUET')
+----
+UNLOAD is not supported, write query results with COPY (query) TO 'location' (FORMAT parquet)
+
+
+# StageReference
+statement error
+SELECT $1, $2 FROM @stage
+----
+stages are not supported: name the files directly, e.g. FROM 's3://bucket/file.parquet' or FROM read_csv('...')
+
+
+# StageCommand
+statement error
+PUT file://x.csv @stage
+----
+stage commands are not supported: files are read and written directly with COPY, read_csv and read_parquet
+
+statement error
+LIST @stage
+----
+stage commands are not supported: files are read and written directly with COPY, read_csv and read_parquet
+
+statement error
+GET @stage file://x
+----
+stage commands are not supported: files are read and written directly with COPY, read_csv and read_parquet
+
+
+# VacuumInto
+statement error
+VACUUM INTO 'x.db'
+----
+VACUUM INTO is not supported: ATTACH 'new.db' AS new_db; then COPY FROM DATABASE old_db TO new_db
+

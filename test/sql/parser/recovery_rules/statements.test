@@ -1,0 +1,894 @@
+# name: test/sql/parser/recovery_rules/statements.test
+# description: Syntax errors that match the recovery rules of grammar/recovery/statements.gram
+# group: [recovery_rules]
+
+# SelectTopWithTies
+statement error
+SELECT TOP 10 WITH TIES a FROM t ORDER BY a
+----
+TOP ... WITH TIES is not supported: LIMIT 10 at the end of the query returns exactly 10 rows; to keep ties, filter on rank() instead, e.g. QUALIFY rank() OVER (ORDER BY ...) <= 10
+
+
+# SelectTopPercent
+statement error
+SELECT TOP 10 PERCENT a FROM t
+----
+TOP ... PERCENT is not supported, write LIMIT 10% at the end of the query
+
+
+# SelectTop
+statement error
+SELECT TOP 10 * FROM t
+----
+TOP is not supported, write LIMIT 10 at the end of the query
+
+
+# SelectTopParentheses
+statement error
+SELECT TOP (10) * FROM t
+----
+TOP is not supported, write LIMIT at the end of the query
+
+
+# LimitOffsetComma
+statement error
+SELECT * FROM t LIMIT 5, 10
+----
+LIMIT offset, count is not supported, write LIMIT 10 OFFSET 5
+
+
+# FetchPercent
+statement error
+SELECT a FROM t ORDER BY a FETCH FIRST 10 PERCENT ROWS ONLY
+----
+FETCH ... PERCENT is not supported, write LIMIT 10%
+
+
+# MinusSetOperation
+statement error
+SELECT * FROM t MINUS SELECT * FROM t2
+----
+MINUS is not supported, write EXCEPT
+
+statement error
+SELECT a FROM t MINUS (SELECT a FROM t2)
+----
+MINUS is not supported, write EXCEPT
+
+
+# SelectInto
+statement error
+SELECT a INTO x FROM t
+----
+SELECT ... INTO is not supported: to create a table from a query write CREATE TABLE name AS SELECT ...; to store a value write SET VARIABLE name = (SELECT ...)
+
+statement error
+SELECT a INTO #tmp FROM t
+----
+SELECT ... INTO is not supported: to create a table from a query write CREATE TABLE name AS SELECT ...; to store a value write SET VARIABLE name = (SELECT ...)
+
+statement error
+SELECT a INTO @x FROM t
+----
+SELECT ... INTO is not supported: to create a table from a query write CREATE TABLE name AS SELECT ...; to store a value write SET VARIABLE name = (SELECT ...)
+
+
+# SelectAsStruct
+statement error
+SELECT AS STRUCT a, b FROM t
+----
+SELECT AS STRUCT is not supported: build the struct in the select list, {'name': value, ...} or struct_pack(name := value, ...)
+
+
+# SelectAsValue
+statement error
+SELECT AS VALUE a FROM t
+----
+SELECT AS VALUE is not supported and can be removed: select the expression itself
+
+
+# SelectFoundRows
+statement error
+SELECT SQL_CALC_FOUND_ROWS * FROM t
+----
+SQL_CALC_FOUND_ROWS is not supported: count the rows with a separate SELECT count(*)
+
+
+# DistinctOnWithoutParentheses
+statement error
+SELECT DISTINCT ON a, b FROM t
+----
+the expressions of DISTINCT ON go in parentheses, followed by the select list: DISTINCT ON (a, ...) ...
+
+
+# TableHint
+statement error
+SELECT a FROM t WITH (NOLOCK)
+----
+table hints are not supported and can be removed
+
+statement error
+SELECT a FROM t WITH (ROWLOCK, UPDLOCK)
+----
+table hints are not supported and can be removed
+
+statement error
+SELECT a FROM t WITH (INDEX(i))
+----
+table hints are not supported and can be removed
+
+
+# IndexHint
+statement error
+SELECT * FROM t USE INDEX (i) WHERE a = 1
+----
+index hints are not supported and can be removed
+
+statement error
+SELECT * FROM t FORCE INDEX (i) WHERE a = 1
+----
+index hints are not supported and can be removed
+
+statement error
+SELECT * FROM t IGNORE INDEX (i) WHERE a = 1
+----
+index hints are not supported and can be removed
+
+
+# IndexedBy
+statement error
+SELECT * FROM t INDEXED BY i WHERE a = 1
+----
+index hints are not supported and can be removed
+
+
+# NotIndexed
+statement error
+SELECT * FROM t NOT INDEXED WHERE a = 1
+----
+index hints are not supported and can be removed
+
+
+# QueryHint
+statement error
+SELECT a FROM t OPTION (MAXDOP 1)
+----
+query hints are not supported and can be removed
+
+
+# RowLock
+statement error
+SELECT a FROM t FOR UPDATE
+----
+row locks are not supported: remove FOR UPDATE; when two transactions change the same rows, the later one fails and can be retried
+
+statement error
+SELECT a FROM t FOR UPDATE NOWAIT
+----
+row locks are not supported: remove FOR UPDATE; when two transactions change the same rows, the later one fails and can be retried
+
+statement error
+SELECT a FROM t FOR SHARE
+----
+row locks are not supported: remove FOR SHARE; when two transactions change the same rows, the later one fails and can be retried
+
+statement error
+SELECT a FROM t FOR UPDATE SKIP LOCKED
+----
+row locks are not supported: remove FOR UPDATE; when two transactions change the same rows, the later one fails and can be retried
+
+
+# ForJsonOrXml
+statement error
+SELECT a FROM t FOR JSON AUTO
+----
+FOR JSON is not supported; to_json(...) converts a value, and COPY ... TO 'file.json' writes a result as JSON
+
+
+# TimeTravelFor
+statement error
+SELECT a FROM t FOR SYSTEM_TIME AS OF TIMESTAMP '2020-01-01'
+----
+time travel is written after the table: table AT (TIMESTAMP => value) or table AT (VERSION => value), for catalogs that keep history
+
+statement error
+SELECT * FROM t FOR TIMESTAMP AS OF TIMESTAMP '2020-01-01'
+----
+time travel is written after the table: table AT (TIMESTAMP => value) or table AT (VERSION => value), for catalogs that keep history
+
+statement error
+SELECT * FROM t FOR VERSION AS OF 5
+----
+time travel is written after the table: table AT (TIMESTAMP => value) or table AT (VERSION => value), for catalogs that keep history
+
+
+# TimeTravelAsOf
+statement error
+SELECT * FROM t VERSION AS OF 5
+----
+time travel is written table AT (VERSION => value) or table AT (TIMESTAMP => value), for catalogs that keep history
+
+statement error
+SELECT * FROM t TIMESTAMP AS OF '2020-01-01'
+----
+time travel is written table AT (VERSION => value) or table AT (TIMESTAMP => value), for catalogs that keep history
+
+
+# TimeTravelBefore
+statement error
+SELECT * FROM t BEFORE (STATEMENT => 'x')
+----
+time travel is written table AT (TIMESTAMP => value) or table AT (VERSION => value), for catalogs that keep history
+
+
+# ConnectBy
+statement error
+SELECT a FROM t CONNECT BY PRIOR a = c
+----
+CONNECT BY is not supported: write a recursive query, WITH RECURSIVE name AS (start rows UNION ALL next level) ...
+
+
+# StartWith
+statement error
+SELECT a FROM t START WITH a = 1 CONNECT BY PRIOR a = c
+----
+START WITH ... CONNECT BY is not supported: write a recursive query, WITH RECURSIVE name AS (start rows UNION ALL next level) ...
+
+
+# LateralView
+statement error
+SELECT a FROM t LATERAL VIEW explode(l) x AS y
+----
+LATERAL VIEW is not supported: call unnest(list) in the select list, or join it: FROM t, unnest(t.list) AS u(value)
+
+
+# DistributeBy
+statement error
+SELECT a FROM t DISTRIBUTE BY a
+----
+DISTRIBUTE BY is not supported and can be removed
+
+
+# SortBy
+statement error
+SELECT a FROM t SORT BY a
+----
+SORT BY, which sorts within partitions, is not supported; ORDER BY sorts the whole result
+
+
+# ClusterBy
+statement error
+SELECT a FROM t CLUSTER BY a
+----
+CLUSTER BY is not supported; ORDER BY sorts the whole result
+
+
+# WithOffset
+statement error
+SELECT x FROM t, UNNEST(l) AS x WITH OFFSET AS off
+----
+WITH OFFSET is not supported; WITH ORDINALITY adds a position column that starts at 1, not 0: FROM unnest(list) WITH ORDINALITY AS t(value, position)
+
+statement error
+SELECT * FROM UNNEST([1, 2]) AS x WITH OFFSET
+----
+WITH OFFSET is not supported; WITH ORDINALITY adds a position column that starts at 1, not 0: FROM unnest(list) WITH ORDINALITY AS t(value, position)
+
+
+# FromTableFunctionWrapper
+statement error
+SELECT * FROM TABLE(f())
+----
+TABLE(...) is not needed: call the table function directly, FROM function(...)
+
+statement error
+SELECT 1 FROM TABLE(GENERATOR(ROWCOUNT => 10))
+----
+TABLE(...) is not needed: call the table function directly, FROM function(...)
+
+
+# FromOnly
+statement error
+SELECT a FROM ONLY t
+----
+ONLY is not supported and can be removed: there is no table inheritance
+
+
+# SampleRowOrBlock
+statement error
+SELECT * FROM t SAMPLE ROW (10)
+----
+write USING SAMPLE n PERCENT (bernoulli) to sample rows, or (system) to sample blocks
+
+
+# SquareBracketIdentifier
+statement error
+SELECT a FROM [t]
+----
+square brackets do not quote a name: write t, in double quotes if it needs quoting
+
+statement error
+SELECT a FROM [dbo].[t]
+----
+square brackets do not quote a name: write dbo, in double quotes if it needs quoting
+
+
+# TempTableWithHash
+statement error
+SELECT * FROM #tmp
+----
+# does not mark a temporary table: create it with CREATE TEMP TABLE tmp and refer to it as tmp
+
+statement error
+CREATE TABLE #tmp (a INT)
+----
+# does not mark a temporary table: create it with CREATE TEMP TABLE tmp and refer to it as tmp
+
+
+# DeclareCursor
+statement error
+DECLARE c CURSOR FOR SELECT 1
+----
+cursors are not supported: run the query directly
+
+
+# DeclareVariable
+statement error
+DECLARE @x INT
+----
+DECLARE is not supported: a variable is set with SET VARIABLE name = value and read with getvariable('name')
+
+statement error
+DECLARE @x INT = 5
+----
+DECLARE is not supported: a variable is set with SET VARIABLE name = value and read with getvariable('name')
+
+statement error
+DECLARE x NUMBER; BEGIN NULL; END;
+----
+DECLARE is not supported: a variable is set with SET VARIABLE name = value and read with getvariable('name')
+
+statement error
+DECLARE x INT64 DEFAULT 1
+----
+DECLARE is not supported: a variable is set with SET VARIABLE name = value and read with getvariable('name')
+
+
+# SetAtVariable
+statement error
+SET @x = 5
+----
+a variable is set with SET VARIABLE x = value and read with getvariable('x')
+
+
+# SetOnOff
+statement error
+SET NOCOUNT ON
+----
+a setting is given a value with =: SET name = value; duckdb_settings() lists the settings
+
+
+# SetDottedName
+statement error
+SET spark.sql.shuffle.partitions = 200
+----
+setting names have no dots; duckdb_settings() lists the settings
+
+
+# SetNames
+statement error
+SET NAMES utf8
+----
+SET NAMES is not needed and can be removed: all strings are UTF-8
+
+
+# ResetAll
+statement error
+RESET ALL
+----
+RESET ALL is not supported: reset one setting at a time, RESET name
+
+
+# PragmaOnOff
+statement error
+PRAGMA foreign_keys = ON
+----
+write true or false
+
+
+# UseObjectKind
+statement error
+USE DATABASE d
+----
+USE takes the name directly: USE d
+
+statement error
+USE SCHEMA s
+----
+USE takes the name directly: USE s
+
+statement error
+USE CATALOG c
+----
+USE takes the name directly: USE c
+
+
+# UseWarehouseOrRole
+statement error
+USE WAREHOUSE w
+----
+there are no warehouses or roles: remove the statement
+
+statement error
+USE ROLE r
+----
+there are no warehouses or roles: remove the statement
+
+
+# GoBatchSeparator
+statement error
+SELECT 1
+GO
+SELECT 2
+----
+GO is not a statement separator: end each statement with a semicolon (;)
+
+
+# Delimiter
+statement error
+DELIMITER //
+----
+DELIMITER is a command of the MySQL client and is not needed: statements end with a semicolon (;)
+
+
+# ExecProcedure
+statement error
+EXEC sp_help
+----
+EXEC is not supported: there are no stored procedures; a table function is run with CALL function(...)
+
+
+# ExecuteImmediate
+statement error
+EXECUTE IMMEDIATE 'SELECT 1'
+----
+EXECUTE IMMEDIATE is not supported: run the statement itself, or select from a query string with FROM query('SELECT 1')
+
+
+# ExecuteProcedureArgument
+statement error
+EXECUTE sp_help 't'
+----
+EXECUTE runs a prepared statement, with its arguments in parentheses: EXECUTE sp_help('t'); there are no stored procedures
+
+
+# ExecuteUsing
+statement error
+EXECUTE p USING 1
+----
+the arguments of a prepared statement go in parentheses: EXECUTE p(value, ...)
+
+statement error
+EXECUTE p USING @a
+----
+the arguments of a prepared statement go in parentheses: EXECUTE p(value, ...)
+
+
+# PrepareFrom
+statement error
+PREPARE p FROM SELECT 1
+----
+write PREPARE p AS statement
+
+statement error
+PREPARE p FROM 'SELECT 1'
+----
+write PREPARE p AS statement
+
+
+# CallWithoutParentheses
+statement error
+CALL f
+----
+CALL needs parentheses: CALL f()
+
+
+# ProceduralStatement
+statement error
+IF EXISTS (SELECT 1) SELECT 1
+----
+procedural statements such as IF are not supported: each SQL statement runs on its own; inside a query, CASE WHEN ... THEN ... END chooses between values
+
+statement error
+WHILE 1 = 1 BEGIN SELECT 1 END
+----
+procedural statements such as WHILE are not supported: each SQL statement runs on its own; inside a query, CASE WHEN ... THEN ... END chooses between values
+
+statement error
+DO $$ BEGIN NULL; END $$
+----
+procedural statements such as DO are not supported: each SQL statement runs on its own; inside a query, CASE WHEN ... THEN ... END chooses between values
+
+
+# BeginBlock
+statement error
+BEGIN SELECT 1 END
+----
+BEGIN ... END blocks are not supported: BEGIN starts a transaction; run the statements one by one and end the transaction with COMMIT
+
+statement error
+BEGIN TRY SELECT 1 END TRY BEGIN CATCH SELECT 2 END CATCH
+----
+BEGIN ... END blocks are not supported: BEGIN starts a transaction; run the statements one by one and end the transaction with COMMIT
+
+statement error
+BEGIN NULL; END;
+----
+BEGIN ... END blocks are not supported: BEGIN starts a transaction; run the statements one by one and end the transaction with COMMIT
+
+
+# Print
+statement error
+PRINT 'x'
+----
+PRINT is not supported, show a value with SELECT
+
+
+# Assert
+statement error
+ASSERT 1 = 1
+----
+ASSERT is not supported; SELECT error('message') WHERE NOT (condition) raises an error when the condition does not hold
+
+
+# TransactionAbbreviation
+statement error
+BEGIN TRAN
+----
+write BEGIN TRANSACTION, or just BEGIN
+
+statement error
+COMMIT TRAN
+----
+write COMMIT TRANSACTION, or just COMMIT
+
+
+# BeginTransactionMode
+statement error
+BEGIN IMMEDIATE
+----
+IMMEDIATE is not supported and can be removed: write BEGIN
+
+statement error
+BEGIN EXCLUSIVE
+----
+EXCLUSIVE is not supported and can be removed: write BEGIN
+
+statement error
+BEGIN DEFERRED
+----
+DEFERRED is not supported and can be removed: write BEGIN
+
+
+# ConsistentSnapshot
+statement error
+START TRANSACTION WITH CONSISTENT SNAPSHOT
+----
+WITH CONSISTENT SNAPSHOT is not needed and can be removed: every transaction reads from a consistent snapshot
+
+
+# IsolationLevel
+statement error
+BEGIN ISOLATION LEVEL SERIALIZABLE
+----
+the isolation level cannot be chosen: transactions always run with snapshot isolation
+
+statement error
+SET TRANSACTION ISOLATION LEVEL READ COMMITTED
+----
+the isolation level cannot be chosen: transactions always run with snapshot isolation
+
+
+# Savepoint
+statement error
+SAVEPOINT s
+----
+savepoints are not supported
+
+statement error
+RELEASE SAVEPOINT s
+----
+savepoints are not supported
+
+
+# RollbackToSavepoint
+statement error
+ROLLBACK TO SAVEPOINT s
+----
+savepoints are not supported: ROLLBACK ends the whole transaction
+
+
+# LockTables
+statement error
+LOCK TABLES t WRITE
+----
+table locks are not supported and not needed: run the statements in a transaction, BEGIN ... COMMIT
+
+statement error
+UNLOCK TABLES
+----
+table locks are not supported and not needed: run the statements in a transaction, BEGIN ... COMMIT
+
+statement error
+LOCK TABLE t IN EXCLUSIVE MODE
+----
+table locks are not supported and not needed: run the statements in a transaction, BEGIN ... COMMIT
+
+
+# Privileges
+statement error
+GRANT SELECT ON t TO u
+----
+GRANT is not supported: there are no users, roles or privileges
+
+statement error
+REVOKE SELECT ON t FROM u
+----
+REVOKE is not supported: there are no users, roles or privileges
+
+statement error
+REASSIGN OWNED BY u TO v
+----
+REASSIGN is not supported: there are no users, roles or privileges
+
+
+# ListenNotify
+statement error
+LISTEN ch
+----
+LISTEN is not supported
+
+statement error
+NOTIFY ch
+----
+NOTIFY is not supported
+
+statement error
+UNLISTEN ch
+----
+UNLISTEN is not supported
+
+
+# CursorStatement
+statement error
+FETCH NEXT FROM c
+----
+cursors are not supported: run the query directly
+
+statement error
+CLOSE c
+----
+cursors are not supported: run the query directly
+
+
+# Discard
+statement error
+DISCARD ALL
+----
+DISCARD is not supported
+
+
+# Undrop
+statement error
+UNDROP TABLE t
+----
+UNDROP is not supported: a dropped object cannot be restored
+
+
+# MaintenanceStatement
+statement error
+OPTIMIZE TABLE t
+----
+OPTIMIZE is not supported and has no equivalent: tables need no such maintenance
+
+statement error
+REFRESH MATERIALIZED VIEW v
+----
+REFRESH is not supported and has no equivalent: tables need no such maintenance
+
+statement error
+CLUSTER t USING i
+----
+CLUSTER is not supported and has no equivalent: tables need no such maintenance
+
+statement error
+REINDEX TABLE t
+----
+REINDEX is not supported and has no equivalent: tables need no such maintenance
+
+statement error
+MSCK REPAIR TABLE t
+----
+MSCK is not supported and has no equivalent: tables need no such maintenance
+
+statement error
+CACHE TABLE t
+----
+CACHE is not supported and has no equivalent: tables need no such maintenance
+
+statement error
+REFRESH TABLE t
+----
+REFRESH is not supported and has no equivalent: tables need no such maintenance
+
+statement error
+OPTIMIZE t ZORDER BY (a)
+----
+OPTIMIZE is not supported and has no equivalent: tables need no such maintenance
+
+statement error
+UNCACHE TABLE t
+----
+UNCACHE is not supported and has no equivalent: tables need no such maintenance
+
+statement error
+RESTORE TABLE t TO VERSION AS OF 1
+----
+RESTORE is not supported and has no equivalent: tables need no such maintenance
+
+
+# AddJar
+statement error
+ADD JAR '/x.jar'
+----
+ADD JAR is not supported; extensions are loaded with INSTALL name; LOAD name;
+
+
+# ExplainPlanFor
+statement error
+EXPLAIN PLAN FOR SELECT 1
+----
+write EXPLAIN followed by the statement, without PLAN FOR
+
+
+# ExplainQueryPlan
+statement error
+EXPLAIN QUERY PLAN SELECT 1
+----
+write EXPLAIN followed by the statement, without QUERY PLAN
+
+
+# ExplainMode
+statement error
+EXPLAIN EXTENDED SELECT 1
+----
+EXTENDED is not supported: write EXPLAIN, or EXPLAIN ANALYZE to run the statement and show timings
+
+
+# ExplainAnalyzeVerbose
+statement error
+EXPLAIN ANALYZE VERBOSE SELECT 1
+----
+VERBOSE is not supported and can be removed
+
+
+# ExplainFormatEquals
+statement error
+EXPLAIN FORMAT=JSON SELECT 1
+----
+the format goes in parentheses: EXPLAIN (FORMAT JSON) ...
+
+
+# ShowCreate
+statement error
+SHOW CREATE TABLE t
+----
+SHOW CREATE TABLE is not supported: the definition is in the sql column of duckdb_tables() and duckdb_views()
+
+statement error
+SHOW CREATE VIEW v
+----
+SHOW CREATE VIEW is not supported: the definition is in the sql column of duckdb_tables() and duckdb_views()
+
+
+# ShowIndex
+statement error
+SHOW INDEX FROM t
+----
+SHOW INDEX is not supported: indexes are listed by duckdb_indexes()
+
+
+# ShowColumns
+statement error
+SHOW COLUMNS FROM t
+----
+SHOW COLUMNS is not supported, write DESCRIBE table_name
+
+statement error
+SHOW COLUMNS IN TABLE t
+----
+SHOW COLUMNS is not supported, write DESCRIBE table_name
+
+
+# ShowVariablesLike
+statement error
+SHOW VARIABLES LIKE 'x%'
+----
+SHOW VARIABLES is not supported: settings are listed by duckdb_settings(), e.g. SELECT * FROM duckdb_settings() WHERE name LIKE '...'
+
+
+# ShowTablesLike
+statement error
+SHOW TABLES LIKE 'x%'
+----
+SHOW TABLES takes no LIKE: write SELECT table_name FROM duckdb_tables() WHERE table_name LIKE '...'
+
+statement error
+SHOW TABLES LIKE '%x%' IN SCHEMA s
+----
+SHOW TABLES takes no LIKE: write SELECT table_name FROM duckdb_tables() WHERE table_name LIKE '...'
+
+
+# ShowFullTables
+statement error
+SHOW FULL TABLES
+----
+write SHOW ALL TABLES
+
+
+# ShowStats
+statement error
+SHOW STATS FOR t
+----
+SHOW STATS is not supported; SUMMARIZE table_name shows statistics for each column
+
+
+# ShowPartitionsOrProperties
+statement error
+SHOW PARTITIONS t
+----
+SHOW PARTITIONS is not supported
+
+statement error
+SHOW TBLPROPERTIES t
+----
+SHOW TBLPROPERTIES is not supported
+
+
+# DescribeMode
+statement error
+DESCRIBE EXTENDED t
+----
+EXTENDED is not supported: write DESCRIBE t
+
+statement error
+DESCRIBE FORMATTED t
+----
+FORMATTED is not supported: write DESCRIBE t
+
+
+# DescribeOther
+statement error
+DESCRIBE HISTORY t
+----
+DESCRIBE HISTORY is not supported
+
+statement error
+DESCRIBE OUTPUT p
+----
+DESCRIBE OUTPUT is not supported
+
+
+# AnalyzeTable
+statement error
+ANALYZE TABLE t COMPUTE STATISTICS
+----
+write ANALYZE followed by the table name, without TABLE
+
+
+# VacuumRetain
+statement error
+VACUUM t RETAIN 168 HOURS
+----
+RETAIN is not supported in VACUUM
+

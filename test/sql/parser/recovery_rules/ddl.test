@@ -1,0 +1,830 @@
+# name: test/sql/parser/recovery_rules/ddl.test
+# description: Syntax errors that match the recovery rules of grammar/recovery/ddl.gram
+# group: [recovery_rules]
+
+# CreateTableAsColumns
+statement error
+CREATE TABLE x AS (a INT, b INT)
+----
+AS is followed by a query; column definitions follow the table name directly: CREATE TABLE x (a INT, ...)
+
+
+# CreateTableLike
+statement error
+CREATE TABLE x LIKE t
+----
+CREATE TABLE ... LIKE is not supported; CREATE TABLE x AS FROM t LIMIT 0 copies the columns and their types, but not constraints or defaults
+
+
+# CreateTableLikeInParentheses
+statement error
+CREATE TABLE x (LIKE t)
+----
+(LIKE ...) is not supported; CREATE TABLE new_table AS FROM t LIMIT 0 copies the columns and their types, but not constraints or defaults
+
+
+# CreateTableUsingTemplate
+statement error
+CREATE TABLE x USING TEMPLATE (SELECT 1)
+----
+USING TEMPLATE is not supported; CREATE TABLE name AS FROM 'file' takes the columns and their types from the file
+
+
+# CreateTableClone
+statement error
+CREATE TABLE x CLONE t
+----
+CLONE is not supported; CREATE TABLE x AS FROM t makes a full copy of the data
+
+
+# IfNotExistsAfterName
+statement error
+CREATE TABLE x IF NOT EXISTS (a INT)
+----
+IF NOT EXISTS comes before the name: CREATE TABLE IF NOT EXISTS x
+
+
+# IfExistsAfterName
+statement error
+DROP TABLE t IF EXISTS
+----
+IF EXISTS comes before the name: DROP TABLE IF EXISTS t
+
+
+# CreateOrAlter
+statement error
+CREATE OR ALTER VIEW v AS SELECT 1
+----
+write CREATE OR REPLACE
+
+
+# CreateViewWithoutAs
+statement error
+CREATE VIEW v (SELECT 1)
+----
+the query of a view follows AS: CREATE VIEW v AS SELECT ...
+
+
+# AlterViewAs
+statement error
+ALTER VIEW v AS SELECT 2
+----
+the query of a view cannot be altered: write CREATE OR REPLACE VIEW v AS ...
+
+
+# EnableAfterNotNull
+statement error
+CREATE TABLE x (a NUMBER(10) DEFAULT 0 NOT NULL ENABLE)
+----
+constraints cannot be enabled or disabled: they are always enforced; remove ENABLE
+
+
+# TypeAfterNotNull
+statement error
+CREATE TABLE x (a NOT NULL INTEGER)
+----
+the type comes right after the column name: column INTEGER NOT NULL
+
+
+# DefaultWithEquals
+statement error
+CREATE TABLE x (a INT = 5)
+----
+a default value is written DEFAULT: a INT DEFAULT value
+
+
+# NotNullAsOneWord
+statement error
+CREATE TABLE x (a INT NOTNULL)
+----
+write NOT NULL
+
+
+# NullableColumn
+statement error
+CREATE TABLE x (a INT NULLABLE)
+----
+columns accept NULL unless they are declared NOT NULL: remove NULLABLE
+
+
+# ConstraintWithoutName
+statement error
+CREATE TABLE x (a INT, CONSTRAINT PRIMARY KEY (a))
+----
+CONSTRAINT is followed by a name: CONSTRAINT name PRIMARY ...; without a name, leave CONSTRAINT out
+
+
+# KeyColumnsWithoutParentheses
+statement error
+CREATE TABLE x (a INT, FOREIGN KEY a REFERENCES t (a))
+----
+the columns of a key go in parentheses: FOREIGN KEY (a)
+
+
+# UniqueKey
+statement error
+CREATE TABLE x (a INT, UNIQUE KEY u (a))
+----
+write UNIQUE (columns), without KEY and without a name
+
+
+# PrimaryKeyOrder
+statement error
+CREATE TABLE x (a INTEGER PRIMARY KEY ASC)
+----
+ASC is not supported after PRIMARY KEY and can be removed
+
+
+# ClusteredKeyOrIndex
+statement error
+CREATE TABLE x (a INT PRIMARY KEY CLUSTERED)
+----
+CLUSTERED is not supported and can be removed
+
+statement error
+CREATE CLUSTERED INDEX i ON t (a)
+----
+CLUSTERED is not supported and can be removed
+
+statement error
+CREATE NONCLUSTERED INDEX i ON t (a)
+----
+NONCLUSTERED is not supported and can be removed
+
+
+# AutoIncrementTableOption
+statement error
+CREATE TABLE x (a INT) AUTO_INCREMENT=5
+----
+the AUTO_INCREMENT table option is not supported, start a sequence there instead: CREATE SEQUENCE seq START 5
+
+
+# AutoIncrementColumn
+statement error
+CREATE TABLE x (a INT AUTO_INCREMENT PRIMARY KEY)
+----
+AUTO_INCREMENT is not supported, use a sequence: CREATE SEQUENCE seq; then declare the column with DEFAULT nextval('seq')
+
+statement error
+CREATE TABLE x (a INT AUTOINCREMENT)
+----
+AUTOINCREMENT is not supported, use a sequence: CREATE SEQUENCE seq; then declare the column with DEFAULT nextval('seq')
+
+statement error
+CREATE TABLE x (a INTEGER PRIMARY KEY AUTOINCREMENT)
+----
+AUTOINCREMENT is not supported, use a sequence: CREATE SEQUENCE seq; then declare the column with DEFAULT nextval('seq')
+
+
+# IdentityColumn
+statement error
+CREATE TABLE x (a INT IDENTITY(1,1))
+----
+IDENTITY columns are not supported, use a sequence: CREATE SEQUENCE seq; then declare the column with DEFAULT nextval('seq')
+
+statement error
+CREATE TABLE x (a int GENERATED ALWAYS AS IDENTITY)
+----
+IDENTITY columns are not supported, use a sequence: CREATE SEQUENCE seq; then declare the column with DEFAULT nextval('seq')
+
+
+# OnUpdateColumnOption
+statement error
+CREATE TABLE x (a TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP)
+----
+ON UPDATE is not supported for columns: set the column in each UPDATE statement
+
+
+# ColumnConflictClause
+statement error
+CREATE TABLE x (a INTEGER PRIMARY KEY ON CONFLICT REPLACE)
+----
+conflict handling is chosen per statement, not per column: INSERT OR REPLACE, INSERT OR IGNORE or INSERT ... ON CONFLICT
+
+
+# CharacterSet
+statement error
+CREATE TABLE x (a VARCHAR(10) CHARACTER SET utf8)
+----
+character sets are not supported and can be removed: all strings are UTF-8
+
+
+# DefaultCharacterSet
+statement error
+CREATE TABLE x (a INT) DEFAULT CHARSET=utf8mb4
+----
+character sets are not supported and can be removed: all strings are UTF-8
+
+
+# InlineComment
+statement error
+CREATE TABLE x (a INT COMMENT 'c')
+----
+inline comments are not supported, use COMMENT ON TABLE name IS 'c' or COMMENT ON COLUMN table.column IS 'c'
+
+statement error
+CREATE TABLE x (a INT) COMMENT = 'c'
+----
+inline comments are not supported, use COMMENT ON TABLE name IS 'c' or COMMENT ON COLUMN table.column IS 'c'
+
+statement error
+CREATE TABLE x (a INT) COMMENT 'c'
+----
+inline comments are not supported, use COMMENT ON TABLE name IS 'c' or COMMENT ON COLUMN table.column IS 'c'
+
+
+# EngineOption
+statement error
+CREATE TABLE x (a INT) ENGINE=InnoDB
+----
+table options such as ENGINE are not supported and can be removed
+
+
+# TableStorageClause
+statement error
+CREATE TABLE x (a INT) STORED AS PARQUET
+----
+storage clauses are not supported: a table is stored in the database; to write files use COPY ... TO, to read them use FROM 'file' or read_parquet / read_csv
+
+statement error
+CREATE TABLE x (a INT) ROW FORMAT DELIMITED FIELDS TERMINATED BY ','
+----
+storage clauses are not supported: a table is stored in the database; to write files use COPY ... TO, to read them use FROM 'file' or read_parquet / read_csv
+
+statement error
+CREATE TABLE x (a INT) LOCATION 's3://b/x'
+----
+storage clauses are not supported: a table is stored in the database; to write files use COPY ... TO, to read them use FROM 'file' or read_parquet / read_csv
+
+statement error
+CREATE TABLE x (a INT) TBLPROPERTIES ('k' = 'v')
+----
+storage clauses are not supported: a table is stored in the database; to write files use COPY ... TO, to read them use FROM 'file' or read_parquet / read_csv
+
+statement error
+CREATE TABLE x (a INT) USING parquet
+----
+storage clauses are not supported: a table is stored in the database; to write files use COPY ... TO, to read them use FROM 'file' or read_parquet / read_csv
+
+
+# TablePartitionBy
+statement error
+CREATE TABLE x (a INT) PARTITION BY RANGE (a) (PARTITION p1 VALUES LESS THAN (10))
+----
+PARTITION BY is not a table option: DuckDB's own tables are not partitioned; partitioned files are written with COPY ... TO 'dir' (PARTITION_BY (columns))
+
+statement error
+CREATE TABLE x (a int) PARTITION BY RANGE (a)
+----
+PARTITION BY is not a table option: DuckDB's own tables are not partitioned; partitioned files are written with COPY ... TO 'dir' (PARTITION_BY (columns))
+
+
+# TablePartitionWithoutColumns
+statement error
+CREATE TABLE x PARTITION OF t FOR VALUES FROM (1) TO (10)
+----
+table partitioning is not supported: DuckDB's own tables are not partitioned; partitioned files are written with COPY ... TO 'dir' (PARTITION_BY (columns))
+
+statement error
+CREATE OR REPLACE TABLE x PARTITION BY d CLUSTER BY a AS SELECT * FROM t
+----
+table partitioning is not supported: DuckDB's own tables are not partitioned; partitioned files are written with COPY ... TO 'dir' (PARTITION_BY (columns))
+
+
+# TableClusterBy
+statement error
+CREATE TABLE x (a INT) CLUSTER BY (a)
+----
+CLUSTER BY is not supported for tables and can be removed
+
+
+# AlterTableClusterBy
+statement error
+ALTER TABLE t CLUSTER BY (a)
+----
+CLUSTER BY is not supported for tables
+
+
+# TableOptionsClause
+statement error
+CREATE TABLE x (a INT64) OPTIONS (description = 'x')
+----
+OPTIONS (...) is not supported; a description is set with COMMENT ON
+
+statement error
+CREATE TABLE x (a INT64 OPTIONS (description = 'd'))
+----
+OPTIONS (...) is not supported; a description is set with COMMENT ON
+
+
+# TableInherits
+statement error
+CREATE TABLE x (a int) INHERITS (t)
+----
+table inheritance is not supported
+
+
+# TableWithoutRowid
+statement error
+CREATE TABLE x (a INTEGER PRIMARY KEY) WITHOUT ROWID
+----
+WITHOUT ROWID is not supported and can be removed: columns are always strictly typed
+
+statement error
+CREATE TABLE x (a INTEGER) STRICT
+----
+STRICT is not supported and can be removed: columns are always strictly typed
+
+
+# Tablespace
+statement error
+CREATE TABLE x (a INT) TABLESPACE users
+----
+tablespaces are not supported and can be removed
+
+
+# OnCommitDrop
+statement error
+CREATE TEMP TABLE x (a INT) ON COMMIT DROP
+----
+ON COMMIT DROP is not supported: a temporary table lasts until the connection closes; ON COMMIT PRESERVE ROWS and ON COMMIT DELETE ROWS are available
+
+
+# FilegroupClause
+statement error
+CREATE TABLE x (a INT) ON [PRIMARY]
+----
+filegroups are not supported and can be removed
+
+
+# CreateDatabase
+statement error
+CREATE DATABASE IF NOT EXISTS x
+----
+CREATE DATABASE is not supported: a database is a file opened with ATTACH 'file.db' AS name; a namespace inside a database is made with CREATE SCHEMA
+
+
+# DropDatabase
+statement error
+DROP DATABASE x
+----
+DROP DATABASE is not supported: DETACH name closes an attached database; its file can then be deleted
+
+
+# CreateProcedure
+statement error
+CREATE PROCEDURE p AS SELECT 1
+----
+stored procedures are not supported; CREATE MACRO defines a reusable expression or query
+
+statement error
+CREATE OR REPLACE PROCEDURE p IS BEGIN NULL; END;
+----
+stored procedures are not supported; CREATE MACRO defines a reusable expression or query
+
+
+# CreateSynonym
+statement error
+CREATE SYNONYM s FOR t
+----
+synonyms are not supported; a view can stand in for a table: CREATE VIEW name AS FROM table_name
+
+statement error
+CREATE PUBLIC SYNONYM s FOR t
+----
+synonyms are not supported; a view can stand in for a table: CREATE VIEW name AS FROM table_name
+
+
+# CreateMaterializedView
+statement error
+CREATE MATERIALIZED VIEW v AS SELECT 1
+----
+materialized views are not supported: CREATE VIEW keeps the query, CREATE TABLE name AS query keeps its result (re-create the table to refresh it)
+
+
+# CreateExternalTable
+statement error
+CREATE FOREIGN TABLE x (a int) SERVER s
+----
+external tables are not supported: query the files directly (FROM 'file.parquet'), or wrap that in a view: CREATE VIEW name AS FROM read_parquet('...')
+
+statement error
+CREATE EXTERNAL TABLE x OPTIONS (format = 'CSV')
+----
+external tables are not supported: query the files directly (FROM 'file.parquet'), or wrap that in a view: CREATE VIEW name AS FROM read_parquet('...')
+
+statement error
+CREATE EXTERNAL TABLE x (a INT) LOCATION 's3://b/x'
+----
+external tables are not supported: query the files directly (FROM 'file.parquet'), or wrap that in a view: CREATE VIEW name AS FROM read_parquet('...')
+
+
+# CreateUnloggedTable
+statement error
+CREATE UNLOGGED TABLE x (a int)
+----
+UNLOGGED is not supported and can be removed
+
+
+# CreateTransientTable
+statement error
+CREATE TRANSIENT TABLE x (a INT)
+----
+TRANSIENT is not supported and can be removed
+
+
+# CreateGlobalTemporary
+statement error
+CREATE GLOBAL TEMPORARY VIEW v AS SELECT 1
+----
+GLOBAL is not supported: write CREATE TEMP TABLE or CREATE TEMP VIEW
+
+
+# CreateVirtualTable
+statement error
+CREATE VIRTUAL TABLE x USING fts5(a)
+----
+virtual tables are not supported; full-text search is provided by the fts extension
+
+
+# CreateStage
+statement error
+CREATE STAGE s URL = 's3://b'
+----
+stages and file formats are not supported: files are read directly with read_csv, read_parquet or read_json, and credentials are stored with CREATE SECRET
+
+statement error
+CREATE FILE FORMAT f TYPE = CSV
+----
+stages and file formats are not supported: files are read directly with read_csv, read_parquet or read_json, and credentials are stored with CREATE SECRET
+
+
+# CreateRoleOrUser
+statement error
+CREATE ROLE r
+----
+users and roles are not supported
+
+statement error
+CREATE USER u WITH PASSWORD 'x'
+----
+users and roles are not supported
+
+
+# CreateTablespace
+statement error
+CREATE TABLESPACE ts LOCATION '/x'
+----
+tablespaces are not supported
+
+
+# CreateDomain
+statement error
+CREATE DOMAIN d AS int CHECK (VALUE > 0)
+----
+domains are not supported; CREATE TYPE name AS type makes a named type, without a CHECK
+
+
+# CreateCompositeType
+statement error
+CREATE TYPE x AS (a int, b text)
+----
+a composite type is written CREATE TYPE x AS STRUCT(field type, ...)
+
+
+# CreateExtension
+statement error
+CREATE EXTENSION postgis
+----
+extensions are installed and loaded with INSTALL name; LOAD name;
+
+statement error
+CREATE EXTENSION IF NOT EXISTS postgis
+----
+extensions are installed and loaded with INSTALL name; LOAD name;
+
+
+# CreateUnsupportedObject
+statement error
+CREATE RULE r AS ON INSERT TO t DO NOTHING
+----
+CREATE RULE is not supported
+
+statement error
+CREATE POLICY p ON t USING (a > 0)
+----
+CREATE POLICY is not supported
+
+statement error
+CREATE AGGREGATE agg (int) (sfunc = f, stype = int)
+----
+CREATE AGGREGATE is not supported
+
+statement error
+CREATE PUBLICATION p FOR ALL TABLES
+----
+CREATE PUBLICATION is not supported
+
+statement error
+CREATE OPERATOR === (LEFTARG = int, RIGHTARG = int, FUNCTION = f)
+----
+CREATE OPERATOR is not supported
+
+statement error
+CREATE MODEL m OPTIONS (model_type = 'linear_reg') AS SELECT 1
+----
+CREATE MODEL is not supported
+
+statement error
+CREATE SNAPSHOT TABLE x CLONE t
+----
+CREATE SNAPSHOT is not supported
+
+statement error
+CREATE WAREHOUSE w
+----
+CREATE WAREHOUSE is not supported
+
+statement error
+CREATE STREAM s ON TABLE t
+----
+CREATE STREAM is not supported
+
+statement error
+CREATE TASK k SCHEDULE = '1 minute' AS SELECT 1
+----
+CREATE TASK is not supported
+
+statement error
+CREATE PIPE p AS COPY INTO t FROM @s
+----
+CREATE PIPE is not supported
+
+
+# FunctionWithLanguage
+statement error
+CREATE FUNCTION f() RETURNS int AS $$ BEGIN RETURN 1; END $$ LANGUAGE plpgsql
+----
+functions in another language are not supported; a SQL function is defined with CREATE MACRO name(parameters) AS expression
+
+statement error
+CREATE FUNCTION f(a int) RETURNS int AS 'SELECT 1' LANGUAGE sql
+----
+functions in another language are not supported; a SQL function is defined with CREATE MACRO name(parameters) AS expression
+
+statement error
+CREATE OR REPLACE FUNCTION f() RETURNS void AS $$ $$ LANGUAGE sql
+----
+functions in another language are not supported; a SQL function is defined with CREATE MACRO name(parameters) AS expression
+
+
+# FunctionFromClass
+statement error
+CREATE TEMPORARY FUNCTION f AS 'com.x.F'
+----
+functions cannot be loaded from a class; a SQL function is defined with CREATE MACRO name(parameters) AS expression
+
+
+# FunctionParameterWithAt
+statement error
+CREATE FUNCTION f(@a INT) RETURNS INT AS BEGIN RETURN 1 END
+----
+macro parameters are plain names, without @ and without a type: CREATE MACRO f(a, b) AS expression
+
+
+# TriggerExecuteFunction
+statement error
+CREATE TRIGGER tr BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION f()
+----
+a trigger runs a single INSERT, UPDATE, DELETE or MERGE statement, not a function
+
+
+# TriggerBeginEnd
+statement error
+CREATE TRIGGER tr AFTER INSERT ON t BEGIN SELECT 1; END
+----
+a trigger runs a single INSERT, UPDATE, DELETE or MERGE statement, not a BEGIN ... END block
+
+
+# IndexInclude
+statement error
+CREATE INDEX i ON t (a) INCLUDE (b)
+----
+INCLUDE is not supported for indexes and can be removed
+
+
+# DropIndexOnTable
+statement error
+DROP INDEX i ON t
+----
+DROP INDEX takes only the name of the index: DROP INDEX i
+
+
+# DropIndexConcurrently
+statement error
+DROP INDEX CONCURRENTLY i
+----
+CONCURRENTLY is not supported in DROP INDEX and can be removed
+
+
+# DropColumnStatement
+statement error
+DROP COLUMN t.a
+----
+a column is dropped with ALTER TABLE table_name DROP COLUMN column_name
+
+
+# DropPrimaryKey
+statement error
+ALTER TABLE t DROP PRIMARY KEY
+----
+a primary key cannot be dropped
+
+
+# DropCascadeConstraints
+statement error
+DROP TABLE t CASCADE CONSTRAINTS
+----
+write CASCADE
+
+
+# DropPurge
+statement error
+DROP TABLE t PURGE
+----
+PURGE is not needed and can be removed: DROP removes the table at once
+
+
+# AlterDropSeveralColumns
+statement error
+ALTER TABLE t DROP COLUMN a, b
+----
+ALTER TABLE drops one column per statement
+
+
+# AlterAddInParentheses
+statement error
+ALTER TABLE t ADD (x INT)
+----
+ADD takes one column, without parentheses: ADD COLUMN x INT
+
+
+# AlterAddColumns
+statement error
+ALTER TABLE t ADD COLUMNS (x INT)
+----
+ADD takes one column per statement, without parentheses: ADD COLUMN x INT
+
+
+# AlterAddColumnPosition
+statement error
+ALTER TABLE t ADD COLUMN x INT AFTER a
+----
+a new column is always added at the end: remove AFTER
+
+statement error
+ALTER TABLE t ADD COLUMN x INT FIRST
+----
+a new column is always added at the end: remove FIRST
+
+
+# AlterChangeColumn
+statement error
+ALTER TABLE t CHANGE a z INT
+----
+CHANGE is not supported: rename with ALTER TABLE t RENAME COLUMN old TO new, and change the type with ALTER TABLE t ALTER COLUMN name TYPE type
+
+
+# AlterModifyColumn
+statement error
+ALTER TABLE t MODIFY a BIGINT
+----
+MODIFY is not supported: change the type with ALTER TABLE t ALTER COLUMN name TYPE type
+
+statement error
+ALTER TABLE t MODIFY (a NUMBER)
+----
+MODIFY is not supported: change the type with ALTER TABLE t ALTER COLUMN name TYPE type
+
+
+# AlterRenameAs
+statement error
+ALTER TABLE t RENAME AS u
+----
+write RENAME TO
+
+
+# AlterOwner
+statement error
+ALTER TABLE t OWNER TO u
+----
+ownership is not supported: there are no users or roles
+
+
+# AlterEnableRowLevelSecurity
+statement error
+ALTER TABLE t ENABLE ROW LEVEL SECURITY
+----
+row level security is not supported
+
+
+# EnableOrDisableConstraint
+statement error
+ALTER TABLE t DISABLE CONSTRAINT c
+----
+constraints cannot be enabled or disabled: they are always enforced; remove DISABLE
+
+
+# ConstraintNotValid
+statement error
+ALTER TABLE t ADD CONSTRAINT c CHECK (a > 0) NOT VALID
+----
+NOT VALID is not supported: a constraint is always checked against the existing rows
+
+
+# AlterPartition
+statement error
+ALTER TABLE t ADD PARTITION (dt = '2020')
+----
+partitions cannot be added or dropped: DuckDB's own tables are not partitioned
+
+statement error
+ALTER TABLE t DROP PARTITION (dt = '2020')
+----
+partitions cannot be added or dropped: DuckDB's own tables are not partitioned
+
+
+# AlterSwapWith
+statement error
+ALTER TABLE t SWAP WITH u
+----
+SWAP WITH is not supported: rename the tables with ALTER TABLE ... RENAME TO inside one transaction
+
+
+# AlterExecute
+statement error
+ALTER TABLE t EXECUTE optimize
+----
+ALTER TABLE ... EXECUTE is not supported
+
+
+# AlterSetTableProperties
+statement error
+ALTER TABLE t SET TBLPROPERTIES ('k' = 'v')
+----
+table properties are not supported
+
+
+# AlterSession
+statement error
+ALTER SESSION SET nls_date_format = 'YYYY'
+----
+session settings are changed with SET name = value
+
+
+# AlterSystem
+statement error
+ALTER SYSTEM SET x = 1
+----
+settings are changed with SET name = value (SET GLOBAL for all connections of the database)
+
+
+# AlterSequenceRestart
+statement error
+ALTER SEQUENCE s RESTART WITH 1
+----
+a sequence cannot be restarted: drop it and create it again with START
+
+
+# RenameTableStatement
+statement error
+RENAME TABLE t TO u
+----
+RENAME TABLE is not supported, write ALTER TABLE t RENAME TO u
+
+
+# RenameStatement
+statement error
+RENAME t TO u
+----
+RENAME is not supported, write ALTER TABLE t RENAME TO u
+
+
+# AuthorizationClause
+statement error
+SET SESSION AUTHORIZATION u
+----
+AUTHORIZATION is not supported: there are no users or roles
+
+statement error
+CREATE SCHEMA AUTHORIZATION u
+----
+AUTHORIZATION is not supported: there are no users or roles
+
+
+# ColumnPrimaryKeyWithColumnList
+statement error
+CREATE TABLE x (a INTEGER, b INTEGER PRIMARY KEY (a))
+----
+a comma is missing before PRIMARY KEY (...): a table constraint is its own entry in the column list; for a single column, write PRIMARY KEY after its type, without a column list
+
