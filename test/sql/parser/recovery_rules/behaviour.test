@@ -119,7 +119,7 @@ Expected "NULL"
 statement error
 SELECT a FROM t ORDER BY a, b ON
 ----
-Unexpected "ON"
+syntax error at or near "ON"
 
 # a misspelled keyword is corrected, not split into a keyword and a name
 statement error

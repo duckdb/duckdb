@@ -46,6 +46,16 @@ struct RecoveryGrammar {
 	vector<idx_t> unindexed_rules;
 };
 
+//! What a syntax error needs to know about the clauses of the grammar (see CompiledGrammar::IsClauseKeyword)
+struct GrammarClauses {
+	//! Clause keywords, with the first tokens of the statements they are a clause of
+	case_insensitive_map_t<case_insensitive_set_t> clause_keywords;
+	//! The same for what a pair of brackets encloses
+	case_insensitive_map_t<case_insensitive_set_t> bracket_clause_keywords;
+	//! The literals a statement can start with
+	case_insensitive_set_t statement_starts;
+};
+
 struct CompiledGrammar {
 public:
 	CompiledGrammar(MatcherAllocator &&allocator, unique_ptr<PEGKeywordHelper> &&keyword_helper,
@@ -71,6 +81,15 @@ public:
 	//! The recovery rules of this grammar, compiled on first use: only a statement that failed to parse gets here.
 	//! Returns nullptr if the grammar has no recovery rules.
 	optional_ptr<const RecoveryGrammar> GetRecoveryGrammar() const;
+	//! Whether `keyword` starts a clause of a statement that begins with `scope_start`, or with `in_brackets` of what a
+	//! pair of brackets encloses (a subquery, a window definition) that begins with it: the keyword is the first
+	//! literal of a rule that is an optional element of a sequence in that part of the grammar (WhereClause? in
+	//! SimpleSelect). What belongs to an expression or to one of several repeated items is not a clause.
+	//! Derived from the rules of the grammar the first time a statement fails to parse, so clauses added by grammar
+	//! extensions are included and a session without syntax errors pays nothing.
+	bool IsClauseKeyword(const string &keyword, const string &scope_start, bool in_brackets) const;
+	//! Whether a statement of this grammar can start with the keyword or punctuation `text`
+	bool IsStatementStart(const string &text) const;
 	//! Why the recovery rules could not be compiled, if they could not (empty otherwise)
 	const string &RecoveryGrammarError() const {
 		return recovery_error;
@@ -103,6 +122,8 @@ private:
 	vector<optional_ptr<const CompiledGrammarRule>> rules_by_id;
 	const Matcher &program_matcher;
 	const Matcher &top_level_statement_matcher;
+	const GrammarClauses &GetClauses() const;
+	mutable unique_ptr<GrammarClauses> clauses;
 	//! The changes this grammar was created with on top of the built-in grammar, to rebuild it with recovery rules
 	vector<GrammarChange> grammar_changes;
 	bool has_recovery_rules = false;

@@ -81,3 +81,10 @@ SELECT a > 1 ? 1 : 2 FROM t
 ----
 there is no ?: operator: write CASE WHEN condition THEN a ELSE b END, or if(condition, a, b)
 
+
+# CaseElseAfterEnd
+statement error
+SELECT CASE WHEN a > 1 THEN 1 END ELSE 2 FROM t
+----
+ELSE must come before END: CASE WHEN ... THEN ... ELSE ... END
+

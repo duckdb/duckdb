@@ -341,3 +341,71 @@ SELECT max(d).* FROM t
 ----
 to expand a struct that a function returns into columns, write unnest(function(...))
 
+
+# BetweenSymmetric
+statement error
+SELECT a FROM t WHERE a BETWEEN SYMMETRIC 2 AND 1
+----
+BETWEEN SYMMETRIC is not supported: put the smaller bound first, or use BETWEEN least(a, b) AND greatest(a, b)
+
+# IsNullNot
+statement error
+SELECT a FROM t WHERE a IS NULL NOT
+----
+NOT goes before NULL, write IS NOT NULL
+
+statement error
+SELECT a FROM t WHERE a IS NULL NOT AND b = 1
+----
+NOT goes before NULL, write IS NOT NULL
+
+# IsBangNull
+statement error
+SELECT a FROM t WHERE a IS ! NULL
+----
+! is not NOT here, write IS NOT NULL
+
+# IsEqualsNull
+statement error
+SELECT a FROM t WHERE a IS = NULL
+----
+IS and = cannot be combined, write IS NULL
+
+# IsNotEqualsNull
+statement error
+SELECT a FROM t WHERE a IS <> NULL
+----
+IS and <> cannot be combined, write IS NOT NULL
+
+statement error
+SELECT a FROM t WHERE a IS != NULL
+----
+IS and != cannot be combined, write IS NOT NULL
+
+# ValueThenNull
+statement error
+SELECT a FROM t WHERE a NULL
+----
+a value followed by NULL is not a condition, write a IS NULL (or IS NOT NULL)
+
+statement error
+SELECT CASE WHEN a NULL THEN 1 ELSE 2 END FROM t
+----
+a value followed by NULL is not a condition, write a IS NULL (or IS NOT NULL)
+
+statement error
+SELECT a FROM t WHERE a = 1 AND t.b NULL ORDER BY a
+----
+a value followed by NULL is not a condition, write t.b IS NULL (or IS NOT NULL)
+
+# SortDescending
+statement error
+SELECT a FROM t ORDER BY a DSC
+----
+DSC is not a sort direction, write DESC
+
+statement error
+SELECT a, row_number() OVER (ORDER BY b DSC) FROM t
+----
+DSC is not a sort direction, write DESC
+

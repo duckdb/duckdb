@@ -1,0 +1,365 @@
+# name: test/sql/parser/syntax_error_safety.test
+# description: Syntax error hints never suggest a repair that may change what the statement means
+# group: [parser]
+
+# a clause is only moved if the keyword starts a clause of the statement
+statement error
+SELECT a FROM t ORDER BY a WHERE a > 1
+----
+WHERE must come before ORDER BY
+
+statement error
+SELECT a FROM t LIMIT 5 ORDER BY a
+----
+ORDER BY must come before LIMIT
+
+statement error
+SELECT a FROM t GROUP BY a HAVING count(*) > 1 WHERE a > 1
+----
+WHERE filters rows and must come before GROUP BY; to filter groups after aggregation, use HAVING
+
+statement error
+SELECT (SELECT b FROM u ORDER BY b WHERE b > 1) FROM t
+----
+WHERE must come before ORDER BY
+
+statement error
+SELECT sum(a) OVER (ORDER BY a PARTITION BY b) FROM t
+----
+PARTITION BY must come before ORDER BY
+
+statement error
+SELECT a FROM t WHERE a > 1 TABLESAMPLE 10%
+----
+TABLESAMPLE must come before WHERE
+
+# an operator, an alias or a sort direction is not a clause
+statement error
+UPDATE t SET a = 0, AND b = 0 WHERE c = 3
+----
+Expected one of: "(", ";", "FROM", "RETURNING", "WHERE", a column name
+
+statement error
+SELECT a, b desc FROM t
+----
+syntax error at or near "desc"
+
+statement error
+SELECT a FROM t b LIKE 'x%'
+----
+syntax error at or near "LIKE"
+
+statement error
+SELECT a AS FROM t x
+----
+the alias after AS is missing
+
+statement error
+SELECT a FROM t WHERE a > 1 AND
+----
+The statement is incomplete. Expected an expression
+
+# the same operator twice: merged or typed once too often
+statement error
+SELECT a FROM t WHERE a > > 1
+----
+Either ">" or ">>" fits here
+
+statement error
+SELECT a FROM t WHERE a > = 1
+----
+Did you mean ">="?
+
+statement error
+SELECT a : : INTEGER FROM t
+----
+Either ":" or "::" fits here
+
+# a closing bracket is only placed where it is the only place
+statement error
+SELECT count(a FROM t
+----
+Missing ")"
+
+statement error
+SELECT a FROM t WHERE (a = 1 OR b = 2
+----
+The statement is incomplete. The "(" at line 1, column 23 is not closed
+
+statement error
+SELECT a FROM t WHERE a IN (SELECT b FROM u ORDER BY b;
+----
+The "(" at line 1, column 28 is not closed: a closing parenthesis ")" is missing
+
+statement error
+SELECT (a + b FROM t
+----
+The "(" at line 1, column 8 is not closed: a closing parenthesis ")" is missing
+
+statement error
+SELECT a FROM t WHERE a = 1 OR b = 2)
+----
+This closing parenthesis ")" has no opening "(" before it
+
+statement error
+SELECT a FROM t WHERE a IN (1, 2))
+----
+This closing parenthesis ")" has no opening "(" before it
+
+statement error
+SELECT f(a, b,) c) FROM t
+----
+This closing parenthesis ")" has no opening "(" before it
+
+statement error
+SELECT [1, 2 FROM t
+----
+The "[" at line 1, column 8 is not closed: a closing bracket "]" is missing
+
+# at the end of the input the statement is incomplete
+statement error
+SELECT count(*
+----
+The statement is incomplete. The "(" at line 1, column 13 is not closed
+
+statement error
+SELECT a FROM t WHERE
+----
+The statement is incomplete. Expected an expression
+
+statement error
+SELECT a FROM t WHERE a IN (SELECT b FROM u WHERE
+----
+The statement is incomplete. Expected an expression. The "(" at line 1, column 28 is not closed
+
+statement error
+SELECT a FROM t GROUP
+----
+The statement is incomplete. Expected "BY"
+
+statement error
+CREATE TABLE t (a
+----
+The statement is incomplete. Expected a type. The "(" at line 1, column 16 is not closed
+
+statement error
+SELECT a FROM t WHERE a =
+----
+The statement is incomplete. Expected one of: "ALL", "ANY", "NOT", "SOME", an expression
+
+# a comma is missing in front of an item, not after a word that may be an alias
+statement error
+SELECT a b c FROM t
+----
+"a b c": several names in a row are not SQL. If they are items of a list, separate them with commas; if this is prose around the query, remove it
+
+statement error
+SELECT a b, c d e FROM t
+----
+"c d e": several names in a row are not SQL. If they are items of a list, separate them with commas; if this is prose around the query, remove it
+
+statement error
+SELECT a count(*) FROM t
+----
+Missing ","
+
+statement error
+SELECT t.a t.b FROM t
+----
+Missing ","
+
+statement error
+SELECT a x count(*) y FROM t
+----
+Missing ","
+
+statement error
+SELECT a FROM t WHERE a IN (1 2)
+----
+Missing ","
+
+statement error
+SELECT a, *b* FROM t
+----
+syntax error at or near "*"
+
+statement error
+SELECT a ? AS x FROM t
+----
+syntax error at or near "?"
+
+statement error
+INSERT INTO t VALUES (1, 2) (3, 4)
+----
+Missing ","
+
+# a token that carries meaning is not called stray
+statement error
+SELECT a FROM t WHERE a NOT NULL b
+----
+syntax error at or near "b"
+
+statement error
+SELECT a AS x %, b FROM t
+----
+syntax error at or near "%"
+
+statement error
+SELECT a FROM t UNION BOTH SELECT a FROM u
+----
+syntax error at or near "BOTH"
+
+statement error
+DROP TABLE IF NOT EXISTS t
+----
+Unexpected "NOT"
+
+statement error
+SELECT a FROM t WHERE WHERE a = 1
+----
+Unexpected "WHERE"
+
+statement error
+SELECT a,, b FROM t
+----
+Unexpected ","
+
+statement error
+SELECT a FROM t WHERE a = 1 AND AND b = 2
+----
+Unexpected "AND"
+
+# several keywords are spelled alike
+statement error
+SELECT a FROM t WHERE a IM NULL
+----
+"IM" is not a keyword here; "IN" and "IS" are spelled alike
+
+statement error
+SELECT a FROM t WHERE a IS sales
+----
+IS only tests for NULL, TRUE, FALSE and UNKNOWN; to compare two values use = or <>, or IS [NOT] DISTINCT FROM to treat NULL as a value
+
+statement error
+SELECT a FROM t WHILE a = 1
+----
+Did you mean "WHERE"?
+
+statement error
+CREATE SCHEMA IF NOT EXIS
+----
+Did you mean "EXISTS"?
+
+statement error
+SELECT DISTINT ON (a) a, b FROM t
+----
+Did you mean "DISTINCT"?
+
+# words run together and words written apart
+statement error
+SELECT a FROM t GROUPBY a
+----
+Did you mean "GROUP BY"?
+
+statement error
+SELECT a FROM t WHERE a BETWEEN6 AND 7
+----
+Did you mean "BETWEEN 6"?
+
+statement error
+SELECT a FROM t WHERE a = 1 ANDb = 2
+----
+Did you mean "AND"?
+
+statement error
+SELECT a FROM t ORDR BY a
+----
+Did you mean "ORDER"?
+
+statement error
+SELECT a FROM t WHERE x order_id > 5
+----
+syntax error at or near "order_id"
+
+statement error
+SELECT a FROM t GR OUP BY a
+----
+Did you mean "GROUP"?
+
+statement error
+SELE CT a FROM t
+----
+Did you mean "SELECT"?
+
+statement error
+SELECT a FROM t OR DER BY a
+----
+Did you mean "ORDER"?
+
+# characters that are not SQL
+statement error
+SELECT a FROM t WHERE d >= DATE ‘1994-01-01’
+----
+"‘" is a typographic (curly) quote: write a straight single quote (') around strings and a straight double quote (") around names
+
+statement error
+SELECT a − b FROM t
+----
+"−" is a mathematical symbol outside ASCII: write the operator in ASCII (- for minus, <> for not equal, <= and >=, * and /)
+
+statement error
+SELECT a FROM t WHERE a ≠ 1
+----
+"≠" is a mathematical symbol outside ASCII: write the operator in ASCII (- for minus, <> for not equal, <= and >=, * and /)
+
+statement error
+SELECT a FROM t WHERE a = \'x\'
+----
+A backslash is not SQL: remove it. Quotes and line breaks are not escaped with a backslash (a single quote inside a string is written twice: ''), and client commands such as \d or \g are not SQL either
+
+statement error
+SELECT a,\n b FROM t
+----
+A backslash is not SQL: remove it. Quotes and line breaks are not escaped with a backslash (a single quote inside a string is written twice: ''), and client commands such as \d or \g are not SQL either
+
+statement error
+SELECT größe FROM t WHERE
+----
+The statement is incomplete. Expected an expression
+
+# text that is not SQL
+statement error
+Sure! Here is the query: SELECT a FROM t
+----
+"Sure" does not start a SQL statement. If this is prose or a label in front of the query, remove it: only SQL can be run
+
+statement error
+Action: SELECT a FROM t
+----
+"Action" does not start a SQL statement. If this is prose or a label in front of the query, remove it: only SQL can be run
+
+statement error
+SELECT a FROM t GROUP BY a Let me know if you need anything else
+----
+"a Let me know": several names in a row are not SQL. If they are items of a list, separate them with commas; if this is prose around the query, remove it
+
+statement error
+a AS (SELECT 1) SELECT * FROM a
+----
+Missing "WITH"
+
+statement error
+a, b FROM t
+----
+Missing "SELECT"
+
+statement error
+SELCT a FROM t
+----
+Did you mean "SELECT"?
+
+statement error
+SQL SELECT a FROM t
+----
+Unexpected "SQL"
+

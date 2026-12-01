@@ -100,26 +100,34 @@ SELECT a b c FROM t
 
 # a single token whose insertion makes the statement valid
 statement error
-SELECT (1 + 2 FROM t
+SELECT count(a FROM t
 ----
 syntax error at or near "FROM"
 Missing ")"
 
+# more than one place to close the bracket parses: the bracket that is open is named instead
+statement error
+SELECT (1 + 2 FROM t
+----
+syntax error at or near "FROM"
+The "(" at line 1, column 8 is not closed: a closing parenthesis ")" is missing
+
 statement error
 SELECT [1, 2 FROM t
 ----
-Missing "]"
+The "[" at line 1, column 8 is not closed: a closing bracket "]" is missing
 
 statement error
 SELECT {'a': 1 FROM t
 ----
 Missing "}"
 
+# at the end of the input the statement is incomplete
 statement error
 SELECT * FROM t WHERE a IN (1, 2
 ----
 syntax error at end of input
-Missing ")"
+The statement is incomplete. The "(" at line 1, column 28 is not closed
 
 statement error
 SELECT * FROM read_csv('x.csv', header = true, delim = ',';
@@ -142,11 +150,12 @@ SELECT * FROM t GROUP x
 ----
 Missing "BY"
 
+# b may be an alias of a or a column of its own: no comma is suggested
 statement error
 SELECT a b c FROM t
 ----
-syntax error at or near "c"
-Missing ","
+syntax error at or near "a"
+"a b c": several names in a row are not SQL. If they are items of a list, separate them with commas; if this is prose around the query, remove it
 
 # LIMIT ALL would parse, but an expression is what the user most likely forgot
 statement error
@@ -159,13 +168,13 @@ statement error
 SELECT a::
 ----
 syntax error at end of input
-Expected a type
+The statement is incomplete. Expected a type
 
 statement error
 SELECT * FROM t WHERE
 ----
 syntax error at end of input
-Expected an expression
+The statement is incomplete. Expected an expression
 
 statement error
 SELECT * FROM t WHERE a = 1 AND OR x = 2
@@ -230,11 +239,12 @@ SELECT * FROM t ORDER BY BY x
 ----
 Unexpected "BY"
 
+# removing the bracket is one repair, the opening bracket may be what is missing
 statement error
 INSERT INTO t VALUES (1, 2))
 ----
 syntax error at or near ")"
-Unexpected ")"
+This closing parenthesis ")" has no opening "(" before it
 
 statement error
 SELECT * FROM t WHERE a = 1 AND AND x = 2

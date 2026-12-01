@@ -1026,7 +1026,12 @@ TEST_CASE("Recovery rules name themselves and stay silent on statements that onl
 
 	// IS in COMMENT ON, JOIN TRANSACTION, a keyword meant as an alias, a comma before ON outside of FROM, a stray
 	// INTO, FILTER after a method call, a word written twice, a misspelled keyword
-	vector<string> not_covered {"COMMENT ON TABLE t IS 1337",
+	// # as an operator, as part of a name in typographic quotes, a doubled closing parenthesis
+	vector<string> not_covered {"SELECT a #> 'x' FROM t WHERE",
+	                            "SELECT a #>> '{b,c}' AS x, FROM",
+	                            "SELECT a FROM t WHERE b = \xE2\x80\x98Brand#12\xE2\x80\x99",
+	                            "SELECT a FROM t WHERE a IN (1, 2))",
+	                            "COMMENT ON TABLE t IS 1337",
 	                            "JOIN TRANSACTION",
 	                            "SELECT a select FROM t",
 	                            "SELECT a FROM t ORDER BY a, b ON",
@@ -1041,6 +1046,20 @@ TEST_CASE("Recovery rules name themselves and stay silent on statements that onl
 		info = result->GetErrorObject().ExtraInfo();
 		REQUIRE(info["error_subtype"] == "SYNTAX_ERROR");
 		REQUIRE(info.count("recovery_rule") == 0);
+	}
+
+	// text in front of a statement is named for what it is, not as a missing semicolon
+	vector<pair<string, string>> covered {{"# 2 queries follow\nSELECT count(*) FROM t", "HashCommentAtStart"},
+	                                      {"# count the rows\nSELECT count(*) FROM t", "HashComment"},
+	                                      {"- SELECT a FROM t", "ListBullet"},
+	                                      {">>> SELECT a FROM t", "PromptEcho"},
+	                                      {"SELECT a FROM t </s>", "ClosingTag"}};
+	for (auto &entry : covered) {
+		INFO(entry.first);
+		result = con.Query(entry.first);
+		REQUIRE(result->HasError());
+		info = result->GetErrorObject().ExtraInfo();
+		REQUIRE(info["recovery_rule"] == entry.second);
 	}
 }
 

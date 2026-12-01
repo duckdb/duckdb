@@ -159,7 +159,7 @@ optional_ptr<TableCatalogEntry> LookupLocalTable(ClientContext &context, BaseTab
 
 //! Decides whether the repair attached to a syntax error holds up. On true `annotation` describes what was found.
 bool ConfirmQuotedNames(ClientContext &context, const ParserOptions &options, const string &repaired_statement,
-                        const vector<string> &names, string &annotation) {
+                        const vector<string> &names, const vector<string> &other_keywords, string &annotation) {
 	Parser parser(options);
 	parser.ParseQuery(repaired_statement);
 	if (parser.statements.size() != 1) {
@@ -190,6 +190,16 @@ bool ConfirmQuotedNames(ClientContext &context, const ParserOptions &options, co
 	}
 	RepairedStatementNames found;
 	found.VisitNode(*node);
+	// A keyword that was left alone but is a column of a referenced table as well may be a name too: the repaired
+	// statement would run and mean something else.
+	for (auto &keyword : other_keywords) {
+		for (auto &ref : found.tables) {
+			auto table = LookupLocalTable(context, ref.get());
+			if (table && table->ColumnExists(Identifier(keyword))) {
+				return false;
+			}
+		}
+	}
 	vector<string> annotations;
 	for (auto &name : names) {
 		bool referenced = false;
@@ -258,18 +268,20 @@ bool ParseIterator::ConfirmSyntaxRepair(const ErrorData &error, unordered_map<st
 			names.push_back(name);
 		}
 	}
+	auto other_keywords = StringUtil::Split(extra_info[SyntaxRepair::OTHER_KEYWORDS], ',');
 	auto fallback_message = extra_info[SyntaxRepair::FALLBACK_MESSAGE];
 	auto fallback_offset = extra_info[SyntaxRepair::FALLBACK_OFFSET];
 	auto fallback_length = extra_info[SyntaxRepair::FALLBACK_LENGTH];
-	for (auto key : {SyntaxRepair::KIND, SyntaxRepair::NAMES, SyntaxRepair::STATEMENT, SyntaxRepair::FALLBACK_MESSAGE,
-	                 SyntaxRepair::FALLBACK_OFFSET, SyntaxRepair::FALLBACK_LENGTH}) {
+	for (auto key : {SyntaxRepair::KIND, SyntaxRepair::NAMES, SyntaxRepair::OTHER_KEYWORDS, SyntaxRepair::STATEMENT,
+	                 SyntaxRepair::FALLBACK_MESSAGE, SyntaxRepair::FALLBACK_OFFSET, SyntaxRepair::FALLBACK_LENGTH}) {
 		extra_info.erase(key);
 	}
 	bool confirmed = false;
 	string annotation;
 	try {
 		auto confirm = [&]() {
-			confirmed = ConfirmQuotedNames(context, context.GetParserOptions(), repaired_statement, names, annotation);
+			confirmed = ConfirmQuotedNames(context, context.GetParserOptions(), repaired_statement, names,
+			                               other_keywords, annotation);
 		};
 		if (held_lock) {
 			context.RunFunctionInTransactionInternal(*held_lock, confirm, false);

@@ -24,6 +24,9 @@ struct SyntaxRepair {
 	static constexpr const char *QUOTE_IDENTIFIER = "quote_identifier";
 	//! The names that were quoted, comma separated
 	static constexpr const char *NAMES = "syntax_repair_names";
+	//! Other keywords of the statement that would also parse as quoted names, comma separated: if one of them is a
+	//! column of a referenced table too, the repair is ambiguous and is not suggested
+	static constexpr const char *OTHER_KEYWORDS = "syntax_repair_other_keywords";
 	//! The text of the repaired statement
 	static constexpr const char *STATEMENT = "syntax_repair_statement";
 	//! The error to report when the repair is not confirmed

@@ -118,3 +118,21 @@ SELECT a FROM t ORDER BY a FETCH FIRST 5 ROWS WITH TIES
 ----
 WITH TIES is not supported; to keep ties, filter on a window function instead, e.g. QUALIFY rank() OVER (ORDER BY ...) <= n
 
+
+# JoinAfterWhere
+statement error
+SELECT a FROM t WHERE a > 1 JOIN u ON t.a = u.a
+----
+JOIN must come before WHERE: joins are part of the FROM clause
+
+statement error
+SELECT a FROM t WHERE a > 1 LEFT JOIN u ON t.a = u.a
+----
+JOIN must come before WHERE: joins are part of the FROM clause
+
+# DeleteUsingAfterWhere
+statement error
+DELETE FROM t WHERE t.a = u.a USING u
+----
+USING must come before WHERE: DELETE FROM t USING ... WHERE ...
+

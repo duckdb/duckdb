@@ -141,6 +141,459 @@ terminal_rule_overrides_t ParsedGrammar::BuildTerminalRuleOverrides(const PEGKey
 	return overrides;
 }
 
+namespace {
+
+//! Finds the clause keywords of the grammar: see CompiledGrammar::IsClauseKeyword.
+//! A scope is what a clause can be moved within: a statement, or what a pair of brackets encloses (a subquery, a
+//! window definition). For every scope the finder collects the literals it can start with and the keywords that
+//! start an optional clause in it - without entering nested brackets, which are scopes of their own, repeated
+//! elements, or the rules that make up an expression: what an operator or CASE is made of are not clauses.
+class ClauseKeywordFinder {
+public:
+	explicit ClauseKeywordFinder(const ParsedGrammar &grammar_p) : grammar(grammar_p) {
+	}
+
+	void Find(const vector<string> &rule_names, case_insensitive_map_t<case_insensitive_set_t> &result,
+	          case_insensitive_map_t<case_insensitive_set_t> &bracket_result,
+	          case_insensitive_set_t &statement_starts) {
+		auto statement = grammar.GetRule("Statement");
+		vector<string> roots;
+		if (statement) {
+			// every rule the statement rule refers to directly is a kind of statement
+			CollectReferences(statement->recipe.expression, roots);
+		}
+		// the rules of an expression: what Expression refers to outside of brackets, up to a statement (a subquery)
+		statement_rules.insert("Statement");
+		statement_rules.insert(roots.begin(), roots.end());
+		auto expression = grammar.GetRule("Expression");
+		if (expression) {
+			expression_rules.insert("Expression");
+			CollectExpressionRules(*expression, expression->recipe.expression);
+		}
+		if (statement) {
+			for (auto &root : roots) {
+				auto root_rule = grammar.GetRule(root);
+				if (root_rule) {
+					AddScope(*root_rule, root_rule->recipe.expression, result);
+					case_insensitive_set_t active;
+					FirstLiterals(*root_rule, root_rule->recipe.expression, statement_starts, active, 0);
+				}
+			}
+		}
+		for (auto &name : rule_names) {
+			auto rule = grammar.GetRule(name);
+			if (rule) {
+				FindBracketScopes(*rule, rule->recipe.expression, bracket_result);
+			}
+		}
+	}
+
+private:
+	static constexpr idx_t MAX_DEPTH = 64;
+
+	static bool IsWord(const string &literal) {
+		return !literal.empty() && (StringUtil::CharacterIsAlpha(literal[0]) || literal[0] == '_');
+	}
+
+	static bool IsLiteral(const PEGExpression &expression, const char *text) {
+		return expression.type == PEGExpression::Type::LITERAL && expression.text.GetString() == text;
+	}
+
+	//! Parens(D), the rule with parameters that encloses its argument in parentheses
+	bool IsBracketCall(const PEGExpression &expression) const {
+		if (expression.type != PEGExpression::Type::FUNCTION_CALL) {
+			return false;
+		}
+		auto rule = grammar.GetRule(expression.text.GetString());
+		if (!rule || rule->recipe.expression.type != PEGExpression::Type::SEQUENCE) {
+			return false;
+		}
+		auto &children = rule->recipe.expression.children;
+		return children.size() >= 2 && IsLiteral(children[0], "(") && IsLiteral(children.back(), ")");
+	}
+
+	void CollectExpressionRules(const ParsedGrammarRule &rule, const PEGExpression &expression) {
+		if (IsBracketCall(expression)) {
+			return;
+		}
+		if ((expression.type == PEGExpression::Type::REFERENCE ||
+		     expression.type == PEGExpression::Type::FUNCTION_CALL) &&
+		    !IsParameter(rule, expression)) {
+			auto name = expression.text.GetString();
+			auto referenced = grammar.GetRule(name);
+			if (referenced && !statement_rules.count(name) && expression_rules.insert(name).second) {
+				CollectExpressionRules(*referenced, referenced->recipe.expression);
+			}
+		}
+		idx_t depth = 0;
+		for (auto &child : expression.children) {
+			if (expression.type == PEGExpression::Type::SEQUENCE) {
+				if (IsLiteral(child, "(")) {
+					depth++;
+				} else if (IsLiteral(child, ")") && depth > 0) {
+					depth--;
+				}
+				if (depth > 0) {
+					continue;
+				}
+			}
+			CollectExpressionRules(rule, child);
+		}
+	}
+
+	static bool ContainsRepetition(const PEGExpression &expression) {
+		if (expression.type == PEGExpression::Type::REPEAT || expression.type == PEGExpression::Type::OPTIONAL_REPEAT) {
+			return true;
+		}
+		for (auto &child : expression.children) {
+			if (ContainsRepetition(child)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	//! child*, child+ or a rule with parameters that repeats its argument (List(D))
+	bool IsRepetition(const PEGExpression &expression) const {
+		if (expression.type == PEGExpression::Type::REPEAT || expression.type == PEGExpression::Type::OPTIONAL_REPEAT) {
+			return true;
+		}
+		if (expression.type != PEGExpression::Type::FUNCTION_CALL) {
+			return false;
+		}
+		auto rule = grammar.GetRule(expression.text.GetString());
+		return rule && ContainsRepetition(rule->recipe.expression);
+	}
+
+	static void CollectReferences(const PEGExpression &expression, vector<string> &result) {
+		if (expression.type == PEGExpression::Type::REFERENCE) {
+			result.push_back(expression.text.GetString());
+		}
+		for (auto &child : expression.children) {
+			CollectReferences(child, result);
+		}
+	}
+
+	bool IsParameter(const ParsedGrammarRule &rule, const PEGExpression &expression) const {
+		return expression.type == PEGExpression::Type::REFERENCE && rule.recipe.parameters.count(expression.text) > 0;
+	}
+
+	void AddScope(const ParsedGrammarRule &rule, const PEGExpression &expression,
+	              case_insensitive_map_t<case_insensitive_set_t> &result) {
+		case_insensitive_set_t first;
+		case_insensitive_set_t active;
+		FirstLiterals(rule, expression, first, active, 0);
+		if (first.empty()) {
+			return;
+		}
+		ScopeClauses clauses;
+		VisitExpression(rule, expression, clauses, false);
+		for (auto &clause : clauses.clauses) {
+			bool only_clause = true;
+			auto items = clauses.item_clauses.find(clause.first);
+			if (items != clauses.item_clauses.end()) {
+				for (auto &item_rule : items->second) {
+					only_clause = only_clause && clause.second.count(item_rule) > 0;
+				}
+			}
+			if (only_clause) {
+				result[clause.first].insert(first.begin(), first.end());
+			}
+		}
+	}
+
+	//! What is enclosed in brackets anywhere in the rule is a scope
+	void FindBracketScopes(const ParsedGrammarRule &rule, const PEGExpression &expression,
+	                       case_insensitive_map_t<case_insensitive_set_t> &result) {
+		if (IsBracketCall(expression)) {
+			for (auto &child : expression.children) {
+				AddScope(rule, child, result);
+			}
+		}
+		if (expression.type == PEGExpression::Type::SEQUENCE) {
+			auto &children = expression.children;
+			for (idx_t i = 0; i + 2 < children.size(); i++) {
+				if (!IsLiteral(children[i], "(")) {
+					continue;
+				}
+				// '(' content ')': the content is a sequence of its own
+				PEGExpression content(PEGExpression::Type::SEQUENCE);
+				for (idx_t k = i + 1; k < children.size() && !IsLiteral(children[k], ")"); k++) {
+					content.children.push_back(CopyExpression(children[k]));
+				}
+				AddScope(rule, content, result);
+			}
+		}
+		for (auto &child : expression.children) {
+			FindBracketScopes(rule, child, result);
+		}
+	}
+
+	static PEGExpression CopyExpression(const PEGExpression &expression) {
+		PEGExpression result(expression.type, expression.text);
+		for (auto &child : expression.children) {
+			result.children.push_back(CopyExpression(child));
+		}
+		return result;
+	}
+
+	//! The literals `expression` can start with. Returns whether it can match nothing.
+	bool FirstLiterals(const ParsedGrammarRule &rule, const PEGExpression &expression, case_insensitive_set_t &result,
+	                   case_insensitive_set_t &active, idx_t depth) {
+		if (depth > MAX_DEPTH) {
+			return false;
+		}
+		switch (expression.type) {
+		case PEGExpression::Type::LITERAL:
+			result.insert(expression.text.GetString());
+			return false;
+		case PEGExpression::Type::REFERENCE:
+		case PEGExpression::Type::FUNCTION_CALL: {
+			if (IsParameter(rule, expression)) {
+				return false;
+			}
+			auto name = expression.text.GetString();
+			auto referenced = grammar.GetRule(name);
+			// a scope that starts with an expression can start with anything
+			if (!referenced || expression_rules.count(name) || !active.insert(name).second) {
+				return false;
+			}
+			bool nullable = FirstLiterals(*referenced, referenced->recipe.expression, result, active, depth + 1);
+			active.erase(name);
+			// the arguments of a rule with parameters (List(D)) can start it as well
+			for (auto &child : expression.children) {
+				FirstLiterals(rule, child, result, active, depth + 1);
+			}
+			return nullable;
+		}
+		case PEGExpression::Type::SEQUENCE:
+			for (auto &child : expression.children) {
+				if (!FirstLiterals(rule, child, result, active, depth + 1)) {
+					return false;
+				}
+			}
+			return true;
+		case PEGExpression::Type::CHOICE: {
+			bool nullable = false;
+			for (auto &child : expression.children) {
+				nullable = FirstLiterals(rule, child, result, active, depth + 1) || nullable;
+			}
+			return nullable;
+		}
+		case PEGExpression::Type::OPTIONAL:
+		case PEGExpression::Type::OPTIONAL_REPEAT:
+			for (auto &child : expression.children) {
+				FirstLiterals(rule, child, result, active, depth + 1);
+			}
+			return true;
+		case PEGExpression::Type::REPEAT:
+			return expression.children.empty() ? false
+			                                   : FirstLiterals(rule, expression.children[0], result, active, depth + 1);
+		default:
+			return false;
+		}
+	}
+
+	//! The keywords a rule made of keywords only starts with (UsingSample <- 'USING' 'SAMPLE', Framing <- 'ROWS' /
+	//! 'RANGE' / 'GROUPS')
+	void KeywordRuleStart(const string &rule_name, vector<string> &result) const {
+		auto rule = grammar.GetRule(rule_name);
+		if (!rule) {
+			return;
+		}
+		auto &expression = rule->recipe.expression;
+		if (expression.type == PEGExpression::Type::LITERAL) {
+			result.push_back(expression.text.GetString());
+			return;
+		}
+		if ((expression.type != PEGExpression::Type::SEQUENCE && expression.type != PEGExpression::Type::CHOICE) ||
+		    expression.children.empty()) {
+			return;
+		}
+		for (auto &child : expression.children) {
+			if (child.type != PEGExpression::Type::LITERAL) {
+				return;
+			}
+		}
+		if (expression.type == PEGExpression::Type::SEQUENCE) {
+			result.push_back(expression.children[0].text.GetString());
+			return;
+		}
+		for (auto &child : expression.children) {
+			result.push_back(child.text.GetString());
+		}
+	}
+
+	//! The literals an expression that is written in place starts with, not following references
+	static void InlineStart(const PEGExpression &expression, vector<string> &result) {
+		switch (expression.type) {
+		case PEGExpression::Type::LITERAL:
+			result.push_back(expression.text.GetString());
+			break;
+		case PEGExpression::Type::OPTIONAL:
+		case PEGExpression::Type::SEQUENCE:
+			if (!expression.children.empty()) {
+				InlineStart(expression.children[0], result);
+			}
+			break;
+		case PEGExpression::Type::CHOICE:
+			for (auto &child : expression.children) {
+				InlineStart(child, result);
+			}
+			break;
+		default:
+			break;
+		}
+	}
+
+	//! The keywords that start the clause rule `rule_name`: the rule is a keyword followed by the content of the
+	//! clause, or a choice between such rules. A rule that is only a keyword (ASC, DESC) is a modifier, not a clause.
+	void ClauseStart(const string &rule_name, case_insensitive_map_t<case_insensitive_set_t> &result,
+	                 idx_t depth) const {
+		auto rule = grammar.GetRule(rule_name);
+		if (!rule || depth > 4 || !rule->recipe.parameters.empty() || expression_rules.count(rule_name)) {
+			return;
+		}
+		auto &expression = rule->recipe.expression;
+		switch (expression.type) {
+		case PEGExpression::Type::REFERENCE:
+			ClauseStart(expression.text.GetString(), result, depth + 1);
+			break;
+		case PEGExpression::Type::CHOICE:
+			for (auto &child : expression.children) {
+				if (child.type != PEGExpression::Type::REFERENCE) {
+					return;
+				}
+			}
+			for (auto &child : expression.children) {
+				ClauseStart(child.text.GetString(), result, depth + 1);
+			}
+			break;
+		case PEGExpression::Type::SEQUENCE: {
+			if (expression.children.size() < 2) {
+				return;
+			}
+			auto &first = expression.children[0];
+			vector<string> keywords;
+			if (first.type == PEGExpression::Type::LITERAL) {
+				keywords.push_back(first.text.GetString());
+			} else if (first.type == PEGExpression::Type::REFERENCE) {
+				KeywordRuleStart(first.text.GetString(), keywords);
+				if (keywords.empty()) {
+					// LimitOffsetClause <- LimitClause OffsetClause?
+					ClauseStart(first.text.GetString(), result, depth + 1);
+					return;
+				}
+			}
+			for (auto &keyword : keywords) {
+				if (IsWord(keyword)) {
+					result[keyword].insert(rule_name);
+				}
+			}
+			break;
+		}
+		default:
+			break;
+		}
+	}
+
+	//! The keywords that start a clause of a scope, with the rules they start, and the keywords that belong to an
+	//! item: they start an optional part of an item inside a repetition (NULLS FIRST of a sort key) or follow an
+	//! expression (the AS of a select list alias). A keyword that items use outside of the rules that make it a
+	//! clause is not treated as a clause: moved elsewhere it could end up belonging to a different item.
+	struct ScopeClauses {
+		case_insensitive_map_t<case_insensitive_set_t> clauses;
+		case_insensitive_map_t<case_insensitive_set_t> item_clauses;
+		case_insensitive_set_t visited;
+		case_insensitive_set_t visited_items;
+	};
+
+	void VisitRule(const string &rule_name, ScopeClauses &clauses, bool in_repetition) {
+		// what is inside an expression is not a clause of the statement, and a statement inside a statement
+		// (EXPLAIN ..., PREPARE ... AS ...) has its own clauses
+		auto &visited = in_repetition ? clauses.visited_items : clauses.visited;
+		if (expression_rules.count(rule_name) || StringUtil::CIEquals(rule_name, "Statement") ||
+		    !visited.insert(rule_name).second) {
+			return;
+		}
+		auto rule = grammar.GetRule(rule_name);
+		if (!rule) {
+			return;
+		}
+		VisitExpression(*rule, rule->recipe.expression, clauses, in_repetition);
+	}
+
+	void VisitExpression(const ParsedGrammarRule &rule, const PEGExpression &expression, ScopeClauses &clauses,
+	                     bool in_repetition) {
+		if (IsBracketCall(expression)) {
+			// a scope of its own
+			return;
+		}
+		in_repetition = in_repetition || IsRepetition(expression);
+		if (in_repetition && expression.type == PEGExpression::Type::OPTIONAL) {
+			// an optional part of an item that is written in place (the AS of a select list alias)
+			vector<string> keywords;
+			InlineStart(expression, keywords);
+			for (auto &keyword : keywords) {
+				if (IsWord(keyword)) {
+					clauses.item_clauses[keyword].insert("(" + rule.name + ")");
+				}
+			}
+		}
+		if (expression.type == PEGExpression::Type::OPTIONAL && expression.children.size() == 1 &&
+		    expression.children[0].type == PEGExpression::Type::REFERENCE &&
+		    !IsParameter(rule, expression.children[0])) {
+			ClauseStart(expression.children[0].text.GetString(), in_repetition ? clauses.item_clauses : clauses.clauses,
+			            0);
+		}
+		if ((expression.type == PEGExpression::Type::REFERENCE ||
+		     expression.type == PEGExpression::Type::FUNCTION_CALL) &&
+		    !IsParameter(rule, expression)) {
+			VisitRule(expression.text.GetString(), clauses, in_repetition);
+		}
+		if (expression.type == PEGExpression::Type::SEQUENCE) {
+			// a keyword that follows an expression continues it (the AS of a select list alias)
+			for (idx_t i = 1; i < expression.children.size(); i++) {
+				auto &previous = expression.children[i - 1];
+				auto &child = expression.children[i];
+				if (child.type == PEGExpression::Type::LITERAL && IsWord(child.text.GetString()) &&
+				    previous.type == PEGExpression::Type::REFERENCE &&
+				    expression_rules.count(previous.text.GetString())) {
+					clauses.item_clauses[child.text.GetString()].insert("(" + rule.name + ")");
+				}
+			}
+		}
+		idx_t depth = 0;
+		for (auto &child : expression.children) {
+			if (expression.type == PEGExpression::Type::SEQUENCE) {
+				// skip what is written between brackets in the sequence
+				if (IsLiteral(child, "(")) {
+					depth++;
+				} else if (IsLiteral(child, ")") && depth > 0) {
+					depth--;
+				}
+				if (depth > 0) {
+					continue;
+				}
+			}
+			VisitExpression(rule, child, clauses, in_repetition);
+		}
+	}
+
+	const ParsedGrammar &grammar;
+	case_insensitive_set_t statement_rules;
+	case_insensitive_set_t expression_rules;
+};
+
+} // namespace
+
+bool CompiledGrammar::IsClauseKeyword(const string &keyword, const string &scope_start, bool in_brackets) const {
+	auto &grammar_clauses = GetClauses();
+	auto &keywords = in_brackets ? grammar_clauses.bracket_clause_keywords : grammar_clauses.clause_keywords;
+	auto entry = keywords.find(keyword);
+	return entry != keywords.end() && entry->second.count(scope_start) > 0;
+}
+
 //! Compiles the grammar. `matcher_names` are rules whose matchers are returned in `named_matchers`.
 shared_ptr<CompiledGrammar> CompiledGrammar::Compile(ParsedGrammar &grammar, const vector<string> &matcher_names,
                                                      vector<reference<const Matcher>> &named_matchers) {
@@ -176,6 +629,31 @@ shared_ptr<CompiledGrammar> CompiledGrammar::Compile(ParsedGrammar &grammar, con
 	                                                                   std::move(tokenizer), std::move(rules),
 	                                                                   program_matcher, top_level_statement_matcher));
 	return new_matcher;
+}
+
+const GrammarClauses &CompiledGrammar::GetClauses() const {
+	lock_guard<mutex> guard(recovery_lock);
+	if (clauses) {
+		return *clauses;
+	}
+	clauses = make_uniq<GrammarClauses>();
+	try {
+		// derived from the rules of the grammar, which are not kept once it is compiled
+		auto grammar = ParsedGrammar::CreateDefault();
+		for (auto &change : grammar_changes) {
+			change.Apply(grammar);
+		}
+		vector<string> rule_names;
+		for (auto &entry : grammar.rules) {
+			rule_names.push_back(entry.first);
+		}
+		ClauseKeywordFinder(grammar).Find(rule_names, clauses->clause_keywords, clauses->bracket_clause_keywords,
+		                                  clauses->statement_starts);
+	} catch (std::exception &) { // NOLINT
+		// without the clauses of the grammar no clause is reported as misplaced
+		clauses = make_uniq<GrammarClauses>();
+	}
+	return *clauses;
 }
 
 shared_ptr<CompiledGrammar> CompiledGrammar::Create(const vector<reference<GrammarExtension>> &grammar_extensions) {
@@ -357,6 +835,10 @@ RecoveryRuleDefinition ParseRecoveryRule(const string &definition) {
 }
 
 } // namespace
+
+bool CompiledGrammar::IsStatementStart(const string &text) const {
+	return GetClauses().statement_starts.count(text) > 0;
+}
 
 optional_ptr<const RecoveryGrammar> CompiledGrammar::GetRecoveryGrammar() const {
 	lock_guard<mutex> guard(recovery_lock);

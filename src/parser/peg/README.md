@@ -350,11 +350,42 @@ Hints are tried in this order:
 2. the regular recovery rules,
 3. the generic repairs of `syntax_error.cpp` (quoting a keyword, correcting a misspelled keyword, a missing or stray
    token, a misplaced clause, ...),
-4. the `fallback` recovery rules,
-5. the list of what the grammar expected.
+4. text that is not SQL: a first word that no statement starts with, several names in a row,
+5. the `fallback` recovery rules,
+6. the list of what the grammar expected; at the end of the input, that the statement is incomplete and which
+   bracket is still open.
 
 A recovery rule provides the hint line of the syntax error and its location, and its name is added to the extra info
 of the error as `recovery_rule`.
+
+### Repairs must not change what a statement means
+
+A hint that names a concrete repair (`Missing "X"`, `Unexpected "X"`, `Did you mean "X"?`, `X must come before Y`,
+quoting) is only given when following it cannot silently turn the statement into a different one. A repair that
+parses is not enough: where more than one repair parses and they mean different things, the hint describes the
+problem instead, or the list of expected tokens is shown. The generic repairs follow these rules, all of which ask
+the grammar and none of which lists SQL keywords:
+
+- A clause is only moved if its keyword starts a clause of the statement, or of the bracketed part it is in.
+  `CompiledGrammar::IsClauseKeyword` derives this from the grammar: the keyword is the first literal of a rule that
+  is an optional element of a sequence (`WhereClause?` in `SimpleSelect`), outside of expressions, of nested
+  brackets and of repeated items. Operators, aliases and sort directions (`AND`, `AS`, `DESC`) are never moved.
+- A closing bracket is only suggested where it is the only place that parses. Otherwise the open bracket is named
+  with its position, and a closing bracket without an opening one is reported as such instead of as stray.
+- At the end of the input nothing is inserted: the statement is incomplete, and closing a bracket or adding a
+  keyword there would run the part that was written.
+- A comma is suggested in front of something that starts an item, and not after a word that was read as an alias
+  (`SELECT a b c`: is `b` a column or an alias?).
+- A token is not called stray if it is a value or an operator by itself (`x NULL` is more likely `x IS NULL` than
+  `x`), or if a keyword the grammar expects fits in its place (`UNION BOTH`).
+- A misspelled word is corrected to the closest keyword that fits. If several are equally close (`DSC`: `ASC` or
+  `DESC`), they are listed and none is chosen.
+- A keyword is suggested for quoting only if no other keyword of the statement could be a name as well, which the
+  catalog decides; if the keyword occurs again where it parses both ways, the hint says to quote it wherever a name
+  is meant.
+
+A recovery rule is the place for a mistake whose correction is known but does not follow from the grammar
+(`DSC` means `DESC`, `x NULL` means `x IS NULL`).
 
 ### What recovery rules cannot do
 

@@ -227,7 +227,8 @@ SELECT a FROM t WHERE a < > 1
 ----
 Did you mean "<>"?
 
+# the same operator twice may be one operator written apart or one typed once too often
 statement error
 SELECT a : : INTEGER FROM t
 ----
-Did you mean "::"?
+Either ":" or "::" fits here
