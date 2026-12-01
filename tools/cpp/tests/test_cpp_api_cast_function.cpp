@@ -779,6 +779,56 @@ TEST_CASE("Stable C++API: a try cast of an empty list to arrays", "[cpp_api]") {
 	        std::vector<std::optional<int32_t>> {0});
 }
 
+TEST_CASE("Stable C++API: a try cast that fails before writing leaves valid values of its type", "[cpp_api]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	auto &factory = conn.GetFactory();
+	const auto integer = factory.ParseType("INTEGER");
+	conn.Execute("CREATE TABLE input(value INTEGER)").Drain();
+	conn.Execute("INSERT INTO input VALUES (1), (2)").Drain();
+	conn.Execute("CREATE TYPE empty_enum AS ENUM ()").Drain();
+	conn.Execute("CREATE TYPE mood AS ENUM ('sad', 'happy')").Drain();
+	auto zero_probe = [&](const char *target) {
+		const auto type = factory.ParseType(target);
+		auto pair = MakeCastPair(conn, "zero_probe", integer, type, ThrowingCast, ThrowingCast);
+		RegisterPair(conn, pair, integer, type);
+	};
+	for (auto target : {"VARIANT", "GEOMETRY", "BIGNUM", "BIT", "empty_enum", "mood", "UNION(a INTEGER, b INTEGER)",
+	                    "STRUCT(u UNION(a VARCHAR, b BIT), n BIGNUM)[2]"}) {
+		zero_probe(target);
+	}
+	auto strings = [&](const char *query) {
+		return CollectCastStrings(conn.Execute(query));
+	};
+	REQUIRE(strings("SELECT CAST(TRY_CAST(value AS BIGNUM) AS VARCHAR) FROM input") ==
+	        std::vector<std::string> {"0", "0"});
+	REQUIRE(strings("SELECT CAST(TRY_CAST(value AS BIT) AS VARCHAR) FROM input") ==
+	        std::vector<std::string> {"0", "0"});
+	REQUIRE(CollectMaybeInts(conn.Execute("SELECT bit_length(TRY_CAST(value AS BIT))::INTEGER FROM input")) ==
+	        std::vector<std::optional<int32_t>> {1, 1});
+	// an ENUM without members has no value to hold
+	REQUIRE(CollectMaybeInts(conn.Execute(
+	            "SELECT count(*)::INTEGER FROM input WHERE CAST(TRY_CAST(value AS empty_enum) AS VARCHAR) IS NULL")) ==
+	        std::vector<std::optional<int32_t>> {2});
+	REQUIRE(strings("SELECT CAST(TRY_CAST(value AS mood) AS VARCHAR) FROM input") ==
+	        std::vector<std::string> {"sad", "sad"});
+	// only the first member of the UNION is set
+	REQUIRE(CollectMaybeInts(
+	            conn.Execute("SELECT union_extract(TRY_CAST(value AS UNION(a INTEGER, b INTEGER)), 'b') FROM input")) ==
+	        std::vector<std::optional<int32_t>> {std::nullopt, std::nullopt});
+	REQUIRE(CollectMaybeInts(
+	            conn.Execute("SELECT union_extract(TRY_CAST(value AS UNION(a INTEGER, b INTEGER)), 'a') FROM input")) ==
+	        std::vector<std::optional<int32_t>> {0, 0});
+	REQUIRE(strings("SELECT CAST(TRY_CAST(value AS STRUCT(u UNION(a VARCHAR, b BIT), n BIGNUM)[2]) AS VARCHAR) FROM "
+	                "input") == std::vector<std::string> {"[{'u': '', 'n': 0}, {'u': '', 'n': 0}]",
+	                                                      "[{'u': '', 'n': 0}, {'u': '', 'n': 0}]"});
+	// a VARIANT holds the variant NULL, which is a value
+	REQUIRE(strings("SELECT variant_typeof(TRY_CAST(value AS VARIANT)) FROM input") ==
+	        std::vector<std::string> {"VARIANT_NULL", "VARIANT_NULL"});
+	REQUIRE(strings("SELECT ST_AsText(TRY_CAST(value AS GEOMETRY)) FROM input") ==
+	        std::vector<std::string> {"POINT EMPTY", "POINT EMPTY"});
+}
+
 TEST_CASE("Stable C++API: a cast through VARIANT to a failing registered cast reports an ordinary error", "[cpp_api]") {
 	auto db = Instance(":memory:");
 	auto conn = db.Connect();

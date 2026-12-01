@@ -15300,10 +15300,13 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_cast_function_set_function(duckdb_v2_cast
  * convert it writes a NULL into the result vector, and it reports the error through the error slot once the batch is
  * written: the engine swallows the error, keeps the rows the callback wrote, and reports that not every row converted,
  * which callers that probe a cast, such as the CSV sniffer, rely on. The function runs once per batch, also when it
- * reports an error. A row it has not written when it reports the error holds the zero value of the result type (zero,
- * an empty string, an empty list), not NULL: write NULL into each row that does not convert. A callback that leaves a
- * row NULL without reporting an error tells the engine the row converted. The function can share its exec callback with
- * the function of CAST. A try scalar function is required before registration.
+ * reports an error. A row it has not written when it reports the error holds the zero value of the result type, not
+ * NULL: zero, an empty string or list, a BIT or BIGNUM of 0, the first member of an ENUM, an empty point for a
+ * GEOMETRY, the variant NULL for a VARIANT, or a UNION holding the zero value of its first member, recursively for the
+ * fields of a STRUCT and the elements of an ARRAY. Only an ENUM without members, which has no value, leaves the row
+ * NULL. Write NULL into each row that does not convert. A callback that leaves a row NULL without reporting an error
+ * tells the engine the row converted. The function can share its exec callback with the function of CAST. A try scalar
+ * function is required before registration.
  *
  * history:
  * - unstable: v2.0.0

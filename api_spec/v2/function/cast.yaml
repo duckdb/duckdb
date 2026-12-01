@@ -6,11 +6,11 @@ module: cast
 #
 # A cast does not have callbacks of its own: it is executed by two scalar functions of one parameter, one for CAST
 # and one for TRY_CAST, assigned with `[[cast_function_set_function]]` and `[[cast_function_set_try_function]]`.
-# Everything a scalar function has -- bind, init and exec callbacks, bind and init data, user data, stability and
-# statistics -- is therefore available to a cast.
+# Their bind, init and exec callbacks, bind and init data, user data and stability are therefore available to a cast.
+# The statistics callback is not: the engine does not propagate statistics through a registered cast.
 #
-# Casts are typically registered alongside a custom type: see
-# `[[custom_type_register]]` for how a name is bound to a base type.
+# Casts are typically registered alongside a custom type: see `[[connection_register_custom_type]]` and
+# `[[extension_register_custom_type]]` for how a name is bound to a base type.
 
 #-----------------------------------------------------------------------------------------------------------------------
 # Handles
@@ -164,7 +164,10 @@ functions:
       is written: the engine swallows the error, keeps the rows the callback wrote, and reports that not every row
       converted, which callers that probe a cast, such as the CSV sniffer, rely on. The function runs once per batch, also
       when it reports an error. A row it has not written when it reports the error holds the zero value of the result
-      type (zero, an empty string, an empty list), not NULL: write NULL into each row that does not convert. A callback that leaves a row NULL
+      type, not NULL: zero, an empty string or list, a BIT or BIGNUM of 0, the first member of an ENUM, an empty
+      point for a GEOMETRY, the variant NULL for a VARIANT, or a UNION holding the zero value of its first member,
+      recursively for the fields of a STRUCT and the elements of an ARRAY. Only an ENUM without members, which has no
+      value, leaves the row NULL. Write NULL into each row that does not convert. A callback that leaves a row NULL
       without reporting an error tells the engine the row converted. The function can share its exec callback with
       the function of CAST. A try scalar function is required before registration.
     parameters:

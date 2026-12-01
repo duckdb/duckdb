@@ -1,6 +1,11 @@
 #include "duckdb/main/capi_v2/capi_v2_internal.hpp"
 #include "duckdb/main/capi_v2/capi_v2_function_internal.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
+#include "duckdb/common/types/bignum.hpp"
+#include "duckdb/common/types/bit.hpp"
+#include "duckdb/common/types/geometry.hpp"
+#include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/common/vector/string_vector.hpp"
 #include "duckdb/common/vector/array_vector.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
@@ -62,9 +67,56 @@ static auto CV2CastInitLocalState(CastLocalStateParameters &parameters) -> uniqu
 	return make_uniq<CV2CastLocalState>(*parameters.context);
 }
 
-//! Zeroes `count` rows of a new vector: zero numbers, empty strings and empty lists, recursively
+//! Sets `count` rows of a flat string vector to one value stored in it
+static void FillString(Vector &vector, idx_t count, string_t stored) {
+	auto data = FlatVector::GetDataMutable<string_t>(vector);
+	for (idx_t row = 0; row < count; row++) {
+		data[row] = stored;
+	}
+}
+
+static void FillString(Vector &vector, idx_t count, const string &value) {
+	FillString(vector, count, StringVector::AddStringOrBlob(vector, value.data(), value.size()));
+}
+
+//! Sets `count` rows of a new vector to the zero value of its type, recursively: zero, an empty string or list, the
+//! first member of an ENUM or UNION, an empty point. An ENUM without members has no value: its rows are NULL.
 static void ZeroInitialize(Vector &vector, idx_t count) {
 	const auto &type = vector.GetType();
+	switch (type.id()) {
+	case LogicalTypeId::BIT:
+		FillString(vector, count, Bit::ToBit(string_t("0")));
+		return;
+	case LogicalTypeId::BIGNUM:
+		FillString(vector, count, Bignum::InitializeBignumZero());
+		return;
+	case LogicalTypeId::GEOMETRY: {
+		string_t empty_point;
+		Geometry::FromString(string_t("POINT EMPTY"), empty_point, vector, true);
+		FillString(vector, count, empty_point);
+		return;
+	}
+	case LogicalTypeId::ENUM:
+		if (EnumType::GetSize(type) == 0) {
+			FlatVector::ValidityMutable(vector).SetAllInvalid(count);
+			return;
+		}
+		break;
+	case LogicalTypeId::UNION: {
+		// the tag selects the first member, which holds its zero value; the other members are NULL
+		auto &entries = StructVector::GetEntries(vector);
+		for (idx_t member = 0; member < entries.size(); member++) {
+			if (member < 2) {
+				ZeroInitialize(entries[member], count);
+			} else {
+				FlatVector::ValidityMutable(entries[member]).SetAllInvalid(count);
+			}
+		}
+		return;
+	}
+	default:
+		break;
+	}
 	switch (type.InternalType()) {
 	case PhysicalType::STRUCT:
 		for (auto &child : StructVector::GetEntries(vector)) {
