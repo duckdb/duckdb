@@ -876,13 +876,24 @@ void SingleFileBlockManager::Initialize(const DatabaseHeader &header, const opti
 }
 
 void SingleFileBlockManager::RewriteMainHeader(Context &context, StorageVersion version_number) {
-	MainHeader main_header = ConstructMainHeader(version_number);
+	// only the version number changes: the WAL is checked against the database identifier, and encrypted databases
+	// need their flags, salt and canary
+	ReadAndChecksum(context, header_buffer, 0, true);
+	uint64_t delta = 0;
+	if (GetBlockHeaderSize() > DEFAULT_BLOCK_HEADER_STORAGE_SIZE) {
+		delta = GetBlockHeaderSize() - DEFAULT_BLOCK_HEADER_STORAGE_SIZE;
+	}
+	MainHeader main_header = DeserializeMainHeader(header_buffer.GetDataMutable() - delta);
+	main_header.version_number = static_cast<idx_t>(version_number);
+	header_buffer.Clear();
 	SerializeHeaderStructure<MainHeader>(main_header, header_buffer.GetDataMutable());
-	// now write the header to the file
-	ChecksumAndWrite(context, header_buffer, 0);
+	// now write the header to the file, the main header is never encrypted
+	ChecksumAndWrite(context, header_buffer, 0, true);
 	header_buffer.Clear();
 	// avoid having the Sync at the end write two blocks
 	handle->Sync();
+	// the file has the new version now, later checkpoints must not rewrite it again
+	options.version_number = version_number;
 }
 
 void SingleFileBlockManager::LoadFreeList(Context &context) {
