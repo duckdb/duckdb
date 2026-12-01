@@ -92,7 +92,7 @@ string FunctionExpression::ToString() const {
 		}
 	}
 	if (RendersAsStructLiteral()) {
-		// an empty member name cannot be written as a named argument (`"" := x`), but it can as a struct literal key
+		// HACK: `"" := x` does not parse (empty identifiers are rejected), so use a struct literal; remove once allowed
 		return "{" +
 		       StringUtil::Join(arguments, arguments.size(), ", ",
 		                        [&](const FunctionArgument &child) {

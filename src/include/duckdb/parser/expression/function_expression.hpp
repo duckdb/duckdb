@@ -185,7 +185,8 @@ public:
 	}
 
 private:
-	//! Whether this is a struct_pack call with an empty member name, which is rendered as a struct literal
+	//! Whether this is a struct_pack call with an empty member name, which is rendered as a struct literal.
+	//! HACK: `"" := x` does not parse because empty identifiers are rejected. Once they are allowed, remove this.
 	bool RendersAsStructLiteral() const;
 
 private:
