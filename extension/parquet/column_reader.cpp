@@ -428,7 +428,8 @@ void ColumnReader::InitializeCryptoMetadata(const duckdb_parquet::EncryptionAlgo
 		throw InvalidInputException("File is encrypted but no encryption algorithm is set");
 	}
 
-	aad_crypto_metadata.Initialize(unique_file_identifier, row_group_ordinal_p, ColumnIndex());
+	aad_crypto_metadata.Initialize(unique_file_identifier, NumericCast<int16_t>(row_group_ordinal_p),
+	                               NumericCast<int16_t>(ColumnIndex()));
 }
 
 void ColumnReader::InitializeRead(idx_t row_group_idx_p, idx_t row_group_num_rows,
