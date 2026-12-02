@@ -19,10 +19,11 @@
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/capi/extension_api.hpp"
+#include "duckdb/common/multi_file/table_function_query_filter.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/context.hpp"
 #include "duckdb/main/connection_manager.hpp"
-#include "duckdb/main/database_file_opener.hpp"
+#include "duckdb/main/database_file_system.hpp"
 #include "duckdb/main/database_file_path_manager.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/main/external_resource_type_registry.hpp"
@@ -87,6 +88,7 @@ DatabaseInstance::DatabaseInstance() : db_validity(*this) {
 	config.is_user_config = false;
 	create_api_v1 = nullptr;
 	invoke_capi_v2 = nullptr;
+	create_file_filter = nullptr;
 	parser_cache = make_uniq<ParserCache>();
 	services = make_uniq<Context>(*this);
 }
@@ -356,6 +358,9 @@ void DatabaseInstance::InitializeInstance(const char *database_path, DBConfig *u
 	}
 
 	Configure(*config_ptr, database_path);
+	// the log manager comes first: opening a file (e.g. from an extension callback) logs through it
+	log_manager = make_uniq<LogManager>(*this, LogConfig());
+	log_manager->Initialize();
 	// publish what this binary links, unless the config already carries a set handed to us
 	ExtensionHelper::RegisterLinkedExtensions(config);
 	for (auto &linked : config.linked_extensions) {
@@ -366,6 +371,7 @@ void DatabaseInstance::InitializeInstance(const char *database_path, DBConfig *u
 
 	create_api_v1 = CreateAPIv1Wrapper;
 	invoke_capi_v2 = InvokeCAPIV2Entrypoint;
+	create_file_filter = TableFunctionQueryFilter::TryCreate;
 
 	db_file_system = make_uniq<DatabaseFileSystem>(*this);
 	local_db_file_system = make_uniq<LocalDatabaseFileSystem>(*this);
@@ -377,9 +383,6 @@ void DatabaseInstance::InitializeInstance(const char *database_path, DBConfig *u
 	} else {
 		buffer_manager = make_uniq<StandardBufferManager>(*this, config.options.temporary_directory);
 	}
-
-	log_manager = make_uniq<LogManager>(*this, LogConfig());
-	log_manager->Initialize();
 
 	metrics_manager = make_uniq<MetricsManager>();
 
@@ -401,13 +404,13 @@ void DatabaseInstance::InitializeInstance(const char *database_path, DBConfig *u
 
 	// resolve the type of the database we are opening
 	auto &fs = FileSystem::GetFileSystem(*this);
-	DBPathAndType::ResolveDatabaseType(fs, config.options.database_path, config.options.database_type);
+	DBPathAndType::ResolveDatabaseType(GetContext(), fs, config.options.database_path, config.options.database_type);
 
 	if (!config.options.database_type.empty() && !StringUtil::CIEquals(config.options.database_type, "duckdb")) {
 		// if we are opening an extension database - load the extension
 		auto storage_extension = StorageExtension::Find(config, config.options.database_type);
 		if (!storage_extension) {
-			ExtensionHelper::LoadExternalExtension(*this, GetFileSystem(), {config.options.database_type});
+			ExtensionHelper::LoadExternalExtension(*this, fs, {config.options.database_type});
 		}
 	}
 
@@ -482,7 +485,7 @@ FileSystem &DatabaseInstance::GetLocalFileSystem() {
 }
 
 LocalDatabaseFileSystem::LocalDatabaseFileSystem(DatabaseInstance &db_p)
-    : file_system(VirtualFileSystem::Get(db_p)), database_opener(db_p) {
+    : file_system(VirtualFileSystem::Get(db_p)), context(db_p.GetContext()) {
 	if (!file_system.GetDefaultFileSystem().IsLocalFileSystem()) {
 		owned_file_system = make_uniq<LocalFileSystem>();
 	}
@@ -492,7 +495,7 @@ VirtualFileSystem &LocalDatabaseFileSystem::GetFileSystem() const {
 	return file_system;
 }
 
-optional_ptr<FileSystem> LocalDatabaseFileSystem::GetFixedFileSystem() const {
+optional_ptr<BaseFileSystem> LocalDatabaseFileSystem::GetFixedFileSystem() const {
 	auto &local_fs = owned_file_system ? *owned_file_system : file_system.GetDefaultFileSystem();
 	if (file_system.SubSystemIsDisabled(local_fs.GetName())) {
 		throw PermissionException("File system %s has been disabled by configuration", local_fs.GetName());
@@ -562,9 +565,9 @@ void DatabaseInstance::Configure(DBConfig &new_config, const char *database_path
 	}
 	config.http_transport_manager->Initialize(config);
 	if (database_path && !Settings::Get<EnableExternalAccessSetting>(*this)) {
-		config.AddAllowedDatabasePath(database_path);
+		config.AddAllowedDatabasePath(GetContext(), database_path);
 		if (!config.options.temporary_directory.empty()) {
-			config.AddAllowedDirectory(config.options.temporary_directory);
+			config.AddAllowedDirectory(GetContext(), config.options.temporary_directory);
 		}
 	}
 	if (new_config.secret_manager) {
@@ -703,6 +706,11 @@ void DatabaseInstance::InvokeExtensionEntrypointV2(const ExtensionInitResult &in
                                                    optional_ptr<ClientContext> context, bool statically_linked) {
 	D_ASSERT(invoke_capi_v2);
 	invoke_capi_v2(*this, init_result, extension_name, init_fun, context, statically_linked);
+}
+
+unique_ptr<DeleteFilter> DatabaseInstance::CreateFileFilter(ClientContext &context, BaseFileReader &reader) {
+	D_ASSERT(create_file_filter);
+	return create_file_filter(context, reader);
 }
 
 LogManager &DatabaseInstance::GetLogManager() const {

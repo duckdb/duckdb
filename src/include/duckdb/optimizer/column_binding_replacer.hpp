@@ -78,6 +78,7 @@ public:
 	void VisitOperator(LogicalOperator &op) override;
 	//! Update bindings owned by this operator without visiting its children
 	virtual void VisitOperatorBindings(LogicalOperator &op);
+	void VisitExpression(unique_ptr<Expression> *expression) override;
 	//! Add binding replacements by position
 	void AddReplacements(const vector<ColumnBinding> &old_bindings, const vector<ColumnBinding> &new_bindings);
 	//! Index replacement_bindings by old_binding for O(1) lookup. Only takes effect for replacement lists that

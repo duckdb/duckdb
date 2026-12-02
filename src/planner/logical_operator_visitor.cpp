@@ -233,6 +233,27 @@ void LogicalOperatorVisitor::VisitOperatorExpressions(LogicalOperator &op) {
 }
 
 void LogicalOperatorVisitor::VisitExpression(unique_ptr<Expression> *expression) {
+	if (!VisitExpressionReplacement(expression)) {
+		VisitExpressionChildren(**expression);
+	}
+}
+
+void LogicalOperatorVisitor::VisitExpressionIteratively(unique_ptr<Expression> *expression) {
+	vector<reference<unique_ptr<Expression>>> pending {*expression};
+	while (!pending.empty()) {
+		auto &current = pending.back().get();
+		pending.pop_back();
+		if (VisitExpressionReplacement(&current)) {
+			continue;
+		}
+		auto child_start = NumericCast<vector<reference<unique_ptr<Expression>>>::difference_type>(pending.size());
+		ExpressionIterator::EnumerateChildren(*current,
+		                                      [&](unique_ptr<Expression> &child) { pending.push_back(child); });
+		std::reverse(pending.begin() + child_start, pending.end());
+	}
+}
+
+bool LogicalOperatorVisitor::VisitExpressionReplacement(unique_ptr<Expression> *expression) {
 	auto &expr = **expression;
 	unique_ptr<Expression> result;
 	switch (expr.GetExpressionClass()) {
@@ -283,10 +304,9 @@ void LogicalOperatorVisitor::VisitExpression(unique_ptr<Expression> *expression)
 	}
 	if (result) {
 		*expression = std::move(result);
-	} else {
-		// visit the children of this node
-		VisitExpressionChildren(expr);
+		return true;
 	}
+	return false;
 }
 
 void LogicalOperatorVisitor::VisitExpressionChildren(Expression &expr) {
