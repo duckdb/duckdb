@@ -454,19 +454,23 @@ Repair MissingBracketHint(const TokenIterator &tokens, idx_t error_index, const 
 		return Repair();
 	}
 	bool only_position = error_token.type != TokenType::TERMINATOR;
-	// the places the bracket can be closed in: behind a token that is not inside a bracket of its own
+	// The places the bracket can be closed in: behind every token up to the failing one. That includes the inside of
+	// a bracket of the same kind that is closed in between - closed there, the bracket that follows closes the open
+	// one: (a AND (b OR c AND d) e. Inside a closed bracket of another kind nothing can parse.
 	idx_t positions = 0;
-	idx_t depth = 0;
+	idx_t other_kind_depth = 0;
+	vector<bool> nested_is_other_kind;
 	for (idx_t position = opener.GetIndex() + 1; position < error_index && only_position; position++) {
 		auto &token = tokens.GetToken(position);
 		if (IsOpeningBracket(token)) {
-			depth++;
-			continue;
+			const bool other_kind = token.text != tokens.GetToken(opener.GetIndex()).text;
+			nested_is_other_kind.push_back(other_kind);
+			other_kind_depth += other_kind ? 1 : 0;
+		} else if (IsClosingBracket(token) && !nested_is_other_kind.empty()) {
+			other_kind_depth -= nested_is_other_kind.back() ? 1 : 0;
+			nested_is_other_kind.pop_back();
 		}
-		if (IsClosingBracket(token) && depth > 0) {
-			depth--;
-		}
-		if (depth > 0 || position + 1 >= error_index) {
+		if (other_kind_depth > 0 || position + 1 >= error_index) {
 			continue;
 		}
 		if (++positions > MAX_POSITIONS) {
