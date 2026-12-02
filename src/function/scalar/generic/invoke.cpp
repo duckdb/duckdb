@@ -20,7 +20,7 @@ static void PropagateLambdaProperties(BoundScalarFunction &function, const Expre
 }
 
 struct LambdaInvokeData final : public LambdaFunctionData {
-	shared_ptr<const Expression> lambda_expr;
+	cow_ptr<Expression> lambda_expr;
 
 	explicit LambdaInvokeData(unique_ptr<Expression> lambda_expr_p) : lambda_expr(std::move(lambda_expr_p)) {
 	}
@@ -31,7 +31,7 @@ struct LambdaInvokeData final : public LambdaFunctionData {
 
 	bool Equals(const FunctionData &other_p) const override {
 		auto &other = other_p.Cast<LambdaInvokeData>();
-		return lambda_expr == other.lambda_expr ||
+		return lambda_expr.shares_with(other.lambda_expr) ||
 		       (lambda_expr && other.lambda_expr && lambda_expr->Equals(*other.lambda_expr));
 	}
 
@@ -39,7 +39,7 @@ struct LambdaInvokeData final : public LambdaFunctionData {
 	static void Serialize(Serializer &serializer, const optional_ptr<const FunctionData> bind_data_p,
 	                      const BoundScalarFunction &function) {
 		auto &bind_data = bind_data_p->Cast<LambdaInvokeData>();
-		serializer.WritePropertyWithDefault(101, "lambda_expr", bind_data.lambda_expr, shared_ptr<const Expression>());
+		serializer.WritePropertyWithDefault<optional_ptr<const Expression>>(101, "lambda_expr", bind_data.lambda_expr);
 	}
 
 	//! Deserializes a lambda function's bind data

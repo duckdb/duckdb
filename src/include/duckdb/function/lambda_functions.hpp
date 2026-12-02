@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/cow_ptr.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
 #include "duckdb/function/function.hpp"
 #include "duckdb/execution/expression_executor_state.hpp"
@@ -35,8 +36,8 @@ public:
 
 	//! Return type of the scalar function
 	LogicalType return_type;
-	//! Read-only execution body, shared by copies of the bind data
-	shared_ptr<const Expression> lambda_expr;
+	//! Execution body, shared by copies of the bind data and copied on write
+	cow_ptr<Expression> lambda_expr;
 	//! True, if the last parameter in a lambda parameter list represents the index of the current list element
 	bool has_index;
 	bool has_initial;
@@ -48,7 +49,7 @@ public:
 
 	bool Equals(const FunctionData &other_p) const override {
 		auto &other = other_p.Cast<ListLambdaBindData>();
-		return (lambda_expr == other.lambda_expr ||
+		return (lambda_expr.shares_with(other.lambda_expr) ||
 		        (lambda_expr && other.lambda_expr && lambda_expr->Equals(*other.lambda_expr))) &&
 		       return_type == other.return_type && has_index == other.has_index && has_initial == other.has_initial;
 	}
