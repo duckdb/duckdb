@@ -9,18 +9,15 @@
 #pragma once
 
 #include "duckdb/common/constants.hpp"
-#include "duckdb/common/limits.hpp"
 #include "duckdb/common/string.hpp"
 #include "duckdb/common/vector_size.hpp"
-#include "duckdb/common/optional_idx.hpp"
-#include "duckdb/common/types/string_type.hpp"
-#include "duckdb/common/query_context.hpp"
+#include "duckdb/main/context.hpp"
 
 namespace duckdb {
 
 struct FileHandle;
 class MemoryMappedFile;
-class QueryContext;
+class Context;
 
 //! The standard row group size
 #define DEFAULT_ROW_GROUP_SIZE 122880ULL
@@ -145,7 +142,9 @@ enum class StorageVersion : uint64_t {
     V1_5_5 = 68,
     V1_5_6 = 68,
     V2_0_0 = 69,
-    LATEST = 69,
+    V2_0_1 = 69,
+    V2_1_0 = 70,
+    LATEST = 70,
     DEPRECATED = 999,
     INVALID = 0
 };
@@ -182,7 +181,9 @@ enum class SerializationVersionDeprecated : uint64_t {
     V1_5_5 = 7,
     V1_5_6 = 7,
     V2_0_0 = 8,
-    LATEST = 8,
+    V2_0_1 = 8,
+    V2_1_0 = 9,
+    LATEST = 9,
     INVALID = UINT64_MAX
 };
 // END OF SER_ENUM VERSION INFO
@@ -278,7 +279,7 @@ public:
 	static constexpr uint64_t AES_IV_LEN = 16;
 	static constexpr uint64_t AES_TAG_LEN = 16;
 
-	static void CheckMagicBytes(QueryContext context, FileHandle &handle);
+	static void CheckMagicBytes(Context &context, FileHandle &handle);
 	static void CheckMagicBytes(MemoryMappedFile &handle);
 
 	string LibraryGitDesc() {

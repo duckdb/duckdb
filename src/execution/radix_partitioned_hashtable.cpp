@@ -14,7 +14,10 @@
 #include "duckdb/execution/ht_entry.hpp"
 #include "duckdb/execution/operator/aggregate/physical_hash_aggregate.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/storage/temporary_memory_manager.hpp"
+#include "duckdb/main/client_context.hpp"
+#include "duckdb/main/settings.hpp"
 
 namespace duckdb {
 
@@ -123,35 +126,51 @@ struct AggregatePartition : StateWithBlockableTasks {
 };
 
 RadixHTGlobalSinkState::RadixHTGlobalSinkState(ClientContext &context_p, const RadixPartitionedHashTable &radix_ht_p)
-    : context(context_p), temporary_memory_state(TemporaryMemoryManager::Get(context).Register(context)),
-      finalized(false), external(false), active_threads(0),
+    : context(context_p),
+      temporary_memory_state(TemporaryMemoryManager::Get(context.GetContext()).Register(context.GetContext())),
+      finalized(false), external(false), iteration_reused(false), active_threads(0),
       number_of_threads(TaskScheduler::GetScheduler(context).NumberOfThreads()),
       memory_limit(BufferManager::GetBufferManager(context).GetOperatorMemoryLimit()),
       block_alloc_size(BufferManager::GetBufferManager(context).GetBlockAllocSize()), any_combined(false),
-      any_abandoned(false), radix_ht(radix_ht_p), config(*this), stored_allocators_size(0), finalize_done(0),
-      scan_pin_properties(TupleDataPinProperties::DESTROY_AFTER_DONE), count_before_combining(0),
-      max_partition_size(0) {
-	spill_plan = AggregateStateSpilling::TryCreateSpillPlan(radix_ht.GetLayout());
+      any_abandoned(false), radix_ht(radix_ht_p),
+      spill_plan(AggregateStateSpilling::TryCreateSpillPlan(radix_ht.GetLayout())),
+      force_external(Settings::Get<DebugForceExternalSetting>(context)), config(*this), stored_allocators_size(0),
+      finalize_done(0), scan_pin_properties(TupleDataPinProperties::DESTROY_AFTER_DONE), count_before_combining(0),
+      size_before_combining(0), max_partition_size(0) {
 	spill_phase = SpillPhase::NATIVE_ALLOWED;
 
-	// Compute minimum reservation
-	auto tuples_per_block = block_alloc_size / radix_ht.GetLayout().GetRowWidth();
-	idx_t ht_count =
+	SetReservationFloor(context, MaxValue(config.GetRadixBits(), config.GetMaximumSinkRadixBits()));
+}
+
+void RadixHTGlobalSinkState::SetReservationFloor(ClientContext &context_p, const idx_t radix_bits) {
+	minimum_reservation = CalculateMinimumReservation(radix_bits);
+	temporary_memory_state->SetMinimumReservation(minimum_reservation);
+	temporary_memory_state->SetRemainingSizeAndUpdateReservation(context_p.GetContext(), minimum_reservation);
+}
+
+void RadixHTGlobalSinkState::ResetConfigForNewIteration(ClientContext &context_p, const idx_t scheduled_workers) {
+	iteration_reused = true;
+	config.ResetForNewIteration(scheduled_workers);
+	// The restart partition count determines the reservation floor. This also undoes the scaling that
+	// SetRadixBitsInternal applied if a previous iteration went external.
+	SetReservationFloor(context_p, config.GetRadixBits());
+}
+
+idx_t RadixHTGlobalSinkState::CalculateMinimumReservation(const idx_t radix_bits) const {
+	const auto tuples_per_block = block_alloc_size / radix_ht.GetLayout().GetRowWidth();
+	const auto ht_count =
 	    LossyNumericCast<idx_t>(static_cast<double>(config.sink_capacity) / GroupedAggregateHashTable::LOAD_FACTOR);
-	auto num_partitions = RadixPartitioning::NumberOfPartitions(config.GetMaximumSinkRadixBits());
-	auto count_per_partition = ht_count / num_partitions;
+	const auto num_partitions = RadixPartitioning::NumberOfPartitions(radix_bits);
+	const auto count_per_partition = ht_count / num_partitions;
 	auto blocks_per_partition = (count_per_partition + tuples_per_block) / tuples_per_block;
 	if (!radix_ht.GetLayout().AllConstant()) {
 		blocks_per_partition += 1;
 	}
-	auto ht_size = num_partitions * blocks_per_partition * block_alloc_size + config.sink_capacity * sizeof(ht_entry_t);
+	const auto ht_size =
+	    num_partitions * blocks_per_partition * block_alloc_size + config.sink_capacity * sizeof(ht_entry_t);
 
 	// This really is the minimum reservation that we can do
-	auto num_threads = TaskScheduler::GetScheduler(context).NumberOfThreads();
-	minimum_reservation = num_threads * ht_size;
-
-	temporary_memory_state->SetMinimumReservation(minimum_reservation);
-	temporary_memory_state->SetRemainingSizeAndUpdateReservation(context, minimum_reservation);
+	return number_of_threads * ht_size;
 }
 
 RadixHTGlobalSinkState::~RadixHTGlobalSinkState() {
@@ -191,16 +210,118 @@ void RadixHTGlobalSinkState::Destroy() {
 
 RadixHTConfig::RadixHTConfig(RadixHTGlobalSinkState &sink_p)
     : sink(sink_p), row_width(sink.radix_ht.GetLayout().GetRowWidth()), sink_capacity(SinkCapacity()),
-      sink_radix_bits(InitialSinkRadixBits()), maximum_sink_radix_bits(MaximumSinkRadixBits()) {
+      initial_sink_radix_bits(InitialSinkRadixBits(sink.number_of_threads)), sink_radix_bits(initial_sink_radix_bits),
+      maximum_sink_radix_bits(MaximumSinkRadixBits()) {
+	static_assert(MAXIMUM_INITIAL_SINK_RADIX_BITS <= MAXIMUM_FINAL_SINK_RADIX_BITS,
+	              "Initial sink radix bits exceed the final limit");
+	static_assert(MAXIMUM_FINAL_SINK_RADIX_BITS <= RadixPartitioning::MAX_RADIX_BITS,
+	              "Sink radix bits exceed radix partitioning support");
 }
 
-void RadixHTConfig::Reset() {
-	sink_radix_bits = InitialSinkRadixBits();
+void RadixHTConfig::ResetForNewIteration(const idx_t scheduled_workers) {
+	// Recursive iterations mostly run few workers over small frontiers: size the restart from the
+	// workers the scheduler actually assigns instead of the thread-count-sized default, down to a
+	// single partition for serial iterations. SetRadixBits grows the configuration again when an
+	// iteration carries enough data.
+	initial_sink_radix_bits = InitialSinkRadixBits(MaxValue<idx_t>(scheduled_workers, 1));
+	sink_radix_bits = initial_sink_radix_bits;
+	materialized_rows = 0;
+}
+
+// Budget row blocks and optional heap or exported-state blocks across workers, with headroom for repartitioning.
+idx_t RadixHTConfig::PartitioningBytesPerPartition() const {
+	const idx_t blocks_per_partition = sink.radix_ht.GetLayout().AllConstant() && !sink.spill_plan ? 2 : 4;
+	return sink.number_of_threads * sink.block_alloc_size * blocks_per_partition;
 }
 
 void RadixHTConfig::SetRadixBits(const idx_t &radix_bits_p) {
-	const auto max_bits = MinValue(maximum_sink_radix_bits, ExternalRadixBits(true));
-	SetRadixBitsInternal(MinValue(radix_bits_p, max_bits), false);
+	const auto requested_bits = MinValue(maximum_sink_radix_bits, radix_bits_p);
+	// Reserve extra partitions only for workers that have started sinking.
+	const auto workers = MaxValue<idx_t>(MinValue(sink.number_of_threads, sink.active_threads.load()), 1);
+	const auto reserve_bits = MinValue(requested_bits, RadixPartitioning::RadixBits(workers) - 1);
+	const auto required = RadixPartitioning::NumberOfPartitions(reserve_bits) * PartitioningBytesPerPartition();
+	auto &memory = *sink.temporary_memory_state;
+	const auto should_reserve = [&](const idx_t bits) {
+		return reserve_bits > bits && !sink.any_combined && !sink.external && required > memory.GetRemainingSize();
+	};
+	auto available_bits = ExternalRadixBits(true);
+	if (should_reserve(available_bits)) {
+		const annotated_lock_guard<annotated_mutex> guard {sink.lock};
+		available_bits = ExternalRadixBits(true);
+		if (should_reserve(available_bits)) {
+			// Request more space when the current reservation limits parallelism.
+			memory.SetRemainingSizeAndUpdateReservation(sink.context.GetContext(), required);
+			available_bits = ExternalRadixBits(true);
+		}
+	}
+	SetRadixBitsInternal(MinValue(requested_bits, available_bits), false);
+}
+
+void RadixHTConfig::ObserveMaterializedRows(LocalState &state, const GroupedAggregateHashTable &ht) {
+	if (sink.external || sink.any_combined) {
+		return;
+	}
+	const auto rows = ht.GetMaterializedCount();
+	D_ASSERT(rows >= state.reported_materialized_rows);
+	materialized_rows.fetch_add(rows - state.reported_materialized_rows, std::memory_order_relaxed);
+	state.reported_materialized_rows = rows;
+}
+
+void RadixHTConfig::AdaptToData(const GroupedAggregateHashTable &ht) {
+	const auto &layout = ht.GetPartitionedData().GetLayout();
+	auto data_size = ht.GetMaterializedCount() * layout.GetRowWidth();
+	if (!layout.AllConstant() && ht.GetPartitionedData().PartitionCount() < sink.number_of_threads) {
+		// Include heap bytes when additional partitions can expose more parallelism.
+		data_size = ht.GetMaterializedSize();
+	}
+	GrowForSize(data_size);
+	if (!sink.external && !sink.any_combined) {
+		GrowForParallelism();
+	}
+}
+
+void RadixHTConfig::GrowForSize(const idx_t data_size) {
+	// Earlier parallelism-driven growth must not lower the size-driven minimum.
+	auto bits = initial_sink_radix_bits;
+	const auto threshold = LossyNumericCast<idx_t>(BLOCK_FILL_FACTOR * static_cast<double>(sink.block_alloc_size));
+	while (bits < maximum_sink_radix_bits && (data_size >> bits) > threshold) {
+		bits += REPARTITION_RADIX_BITS;
+	}
+	const auto current_bits = GetRadixBits();
+	if (bits > current_bits) {
+		SetRadixBits(MinValue(bits, current_bits + REPARTITION_RADIX_BITS));
+	}
+}
+
+void RadixHTConfig::GrowForParallelism() {
+	auto target = GetRadixBits();
+	const auto rows = materialized_rows.load(std::memory_order_relaxed);
+	const auto workers = MaxValue<idx_t>(MinValue(sink.number_of_threads, sink.active_threads.load()), 1);
+	const auto limit = MinValue(GetMaximumSinkRadixBits(), RadixPartitioning::RadixBits(workers) - 1);
+	const auto bytes = static_cast<double>(rows) * static_cast<double>(row_width);
+	const auto source_workers =
+	    MinValue<double>(static_cast<double>(workers), MaxValue<double>(bytes / MINIMUM_SOURCE_BYTES_PER_THREAD, 1));
+	while (target < limit) {
+		const idx_t partitions = idx_t(1) << target;
+		const idx_t next = 2 * partitions;
+		if (static_cast<double>(next) > source_workers) {
+			break;
+		}
+		// Compare shorter parallel combining with row copies and additional output buffers.
+		const auto saved =
+		    FINALIZE_TO_COPY_COST_RATIO * (bytes / static_cast<double>(partitions) - bytes / static_cast<double>(next));
+		const auto copy = bytes / static_cast<double>(workers);
+		const auto buffers = static_cast<double>(next - partitions) *
+		                     static_cast<double>(PartitioningBytesPerPartition()) /
+		                     static_cast<double>(2 * sink.number_of_threads);
+		if (saved <= copy + buffers) {
+			break;
+		}
+		target++;
+	}
+	if (target > GetRadixBits()) {
+		SetRadixBits(target);
+	}
 }
 
 bool RadixHTConfig::SetRadixBitsToExternal() {
@@ -232,13 +353,26 @@ void RadixHTConfig::SetRadixBitsInternal(const idx_t radix_bits_p, bool external
 		    RadixPartitioning::NumberOfPartitions(radix_bits) / RadixPartitioning::NumberOfPartitions(sink_radix_bits);
 		sink.minimum_reservation = sink.minimum_reservation * partition_multiplier;
 		sink.external = true;
+	} else if (sink.iteration_reused && radix_bits > sink_radix_bits) {
+		// A recursive iteration can restart below the maximum partition count: growing the partitions
+		// grows the working set, so the reservation floor must cover the new configuration again.
+		sink.minimum_reservation =
+		    MaxValue<idx_t>(sink.minimum_reservation, sink.CalculateMinimumReservation(radix_bits));
+	}
+	if (sink.iteration_reused) {
+		// Publish the raised floor. UpdateSinkReservation can have published a larger minimum under this
+		// lock, so never lower the published value here. Ordinary (non-reused) sinks keep their floor
+		// private, as before.
+		auto &temporary_memory_state = *sink.temporary_memory_state;
+		temporary_memory_state.SetMinimumReservation(
+		    MaxValue<idx_t>(temporary_memory_state.GetMinimumReservation(), sink.minimum_reservation));
 	}
 
 	sink_radix_bits = radix_bits;
 }
 
-idx_t RadixHTConfig::InitialSinkRadixBits() const {
-	return MinValue(RadixPartitioning::RadixBitsOfPowerOfTwo(NextPowerOfTwo(sink.number_of_threads)),
+idx_t RadixHTConfig::InitialSinkRadixBits(const idx_t num_threads) const {
+	return MinValue(RadixPartitioning::RadixBitsOfPowerOfTwo(NextPowerOfTwo(num_threads)),
 	                MAXIMUM_INITIAL_SINK_RADIX_BITS);
 }
 
@@ -247,12 +381,15 @@ idx_t RadixHTConfig::ExternalRadixBits(const bool dynamic) const {
 	// However, we can't go to, e.g., 256 partitions when we have 8 threads and 200 MiB of memory
 	// Because we'll have too many pages in memory to do the partitioning in the first place
 
-	// Assume we can fill half of RAM with pages, and pessimistically assume 4 pages per partition
-	const auto memory_limit = dynamic ? sink.temporary_memory_state->GetReservation() : sink.memory_limit / 2;
-	const auto max_partitions = memory_limit / sink.number_of_threads / sink.block_alloc_size / 4;
+	const auto reservation = sink.temporary_memory_state->GetReservation();
+	// An unspillable arena cannot fund a larger partitioning working set.
+	const auto use_reservation = dynamic && (sink.spill_plan || reservation <= sink.memory_limit);
+	const auto memory_limit = use_reservation ? reservation : sink.memory_limit / 2;
+	const auto max_partitions = memory_limit / PartitioningBytesPerPartition();
 
 	// Compute number of bits, rounded down, at least as much as initial bits
-	const auto bits = MaxValue(RadixPartitioning::RadixBits(max_partitions) - 1, InitialSinkRadixBits());
+	const auto bits =
+	    MaxValue(RadixPartitioning::RadixBits(max_partitions) - 1, InitialSinkRadixBits(sink.number_of_threads));
 
 	// Avoid returning 0 or underflowed bits
 	if (max_partitions == 0 || bits == 0) {
@@ -265,7 +402,7 @@ idx_t RadixHTConfig::ExternalRadixBits(const bool dynamic) const {
 
 idx_t RadixHTConfig::MaximumSinkRadixBits() const {
 	if (sink.number_of_threads <= GROW_STRATEGY_THREAD_THRESHOLD) {
-		return InitialSinkRadixBits(); // Don't repartition unless we go external
+		return InitialSinkRadixBits(sink.number_of_threads); // Don't repartition unless we go external
 	}
 	// If rows are very wide we have to reduce the number of partitions, otherwise cache misses get out of hand
 	idx_t bits = DConstants::INVALID_INDEX;
@@ -275,6 +412,10 @@ idx_t RadixHTConfig::MaximumSinkRadixBits() const {
 		bits = MAXIMUM_FINAL_SINK_RADIX_BITS - 1;
 	} else {
 		bits = MAXIMUM_FINAL_SINK_RADIX_BITS;
+	}
+	if (sink.radix_ht.GetLayout().AllConstant()) {
+		// Allow enough fixed-width partitions to keep the available workers busy.
+		bits = MaxValue(bits, RadixPartitioning::RadixBitsOfPowerOfTwo(NextPowerOfTwo(sink.number_of_threads)));
 	}
 	// Capped by external radix bits
 	return MinValue(bits, ExternalRadixBits(false));
@@ -321,6 +462,9 @@ void RadixHTLocalSinkState::ResetForReuse(const RadixPartitionedHashTable &radix
 	}
 	registered = false;
 	spilling = false;
+	partitioning = RadixHTConfig::LocalState();
+	size_after_abandon = 0;
+	adaptivity.Reset();
 	abandoned_data.reset();
 	abandoned_exported_data.clear();
 	if (!ht) {
@@ -343,17 +487,16 @@ unique_ptr<LocalSinkState> RadixPartitionedHashTable::GetLocalSinkState(Executio
 	return make_uniq<RadixHTLocalSinkState>(context.client, *this);
 }
 
-void RadixPartitionedHashTable::ResetGlobalSinkState(ClientContext &context, GlobalSinkState &gstate_p) const {
+void RadixPartitionedHashTable::ResetGlobalSinkState(ClientContext &context, GlobalSinkState &gstate_p,
+                                                     const idx_t scheduled_workers) const {
 	auto &gstate = gstate_p.Cast<RadixHTGlobalSinkState>();
 	gstate.Destroy();
-	gstate.temporary_memory_state->SetMinimumReservation(gstate.minimum_reservation);
-	gstate.temporary_memory_state->SetRemainingSizeAndUpdateReservation(context, gstate.minimum_reservation);
+	gstate.ResetConfigForNewIteration(context, scheduled_workers);
 	gstate.finalized = false;
 	gstate.external = false;
 	gstate.active_threads = 0;
 	gstate.any_combined = false;
 	gstate.any_abandoned = false;
-	gstate.config.Reset();
 	gstate.uncombined_data.reset();
 	gstate.uncombined_exported_data.clear();
 	{
@@ -366,7 +509,19 @@ void RadixPartitionedHashTable::ResetGlobalSinkState(ClientContext &context, Glo
 	gstate.finalize_done = 0;
 	gstate.scan_pin_properties = TupleDataPinProperties::DESTROY_AFTER_DONE;
 	gstate.count_before_combining = 0;
+	gstate.size_before_combining = 0;
 	gstate.max_partition_size = 0;
+}
+
+void RadixPartitionedHashTable::AdjustScheduledWorkers(ClientContext &context, GlobalSinkState &gstate_p,
+                                                       const idx_t scheduled_workers) const {
+	auto &gstate = gstate_p.Cast<RadixHTGlobalSinkState>();
+	const annotated_lock_guard<annotated_mutex> guard {gstate.lock};
+	if (gstate.active_threads != 0 || gstate.any_combined || gstate.uncombined_data || gstate.external) {
+		// data already flowed into this sink, so the configuration can no longer be replaced
+		return;
+	}
+	gstate.ResetConfigForNewIteration(context, scheduled_workers);
 }
 
 void RadixPartitionedHashTable::ResetLocalSinkState(ExecutionContext &context, GlobalSinkState &gstate_p,
@@ -521,9 +676,31 @@ void ExportAbandonedData(ClientContext &context, RadixHTGlobalSinkState &gstate,
 	                                         MemoryTag::HASH_TABLE, radix_bits, hash_col_idx, context);
 }
 
-bool RadixHTGlobalSinkState::StatePressureExceeded(GroupedAggregateHashTable &ht) const {
-	return ht.GetAggregateAllocator()->AllocationSize() >
-	       GetThreadLimit() / RadixHTConfig::AGGREGATE_STATE_PRESSURE_DIVISOR;
+// The arena at the next check. Until this thread spills, the next chunk can start one more arena block. Once it spills,
+// the arena gets a share of the thread limit, leaving the rest to the spilled data.
+static idx_t ArenaDemand(const RadixHTLocalSinkState &lstate) {
+	auto &ht = *lstate.ht;
+	const auto arena_size = ht.GetAggregateAllocator()->AllocationSize();
+	if (lstate.spilling) {
+		return arena_size * RadixHTConfig::AGGREGATE_STATE_PRESSURE_DIVISOR;
+	}
+	if (ht.GetMaterializedCount() == 0) {
+		// Combine moved the rows out, no more chunks follow
+		return arena_size;
+	}
+	return arena_size + MinValue(arena_size, ArenaAllocator::ARENA_ALLOCATOR_MAX_CAPACITY);
+}
+
+bool RadixHTGlobalSinkState::StatePressureExceeded(const RadixHTLocalSinkState &lstate) const {
+	return ArenaDemand(lstate) > GetThreadLimit();
+}
+
+idx_t RadixHTGlobalSinkState::SpillableSize(GroupedAggregateHashTable &ht) const {
+	const auto total_size = ht.GetSizeInBytes();
+	if (spill_plan) {
+		return total_size;
+	}
+	return total_size - MinValue(total_size, ht.GetAggregateAllocator()->AllocationSize());
 }
 
 // Whether this thread's aggregate states should be exported to spillable storage
@@ -533,7 +710,7 @@ bool ShouldExportStates(RadixHTGlobalSinkState &gstate, RadixHTLocalSinkState &l
 		// every current state is inline, and exporting would only cost
 		return false;
 	}
-	if (gstate.StatePressureExceeded(ht) || !lstate.abandoned_exported_data.empty()) {
+	if (gstate.force_external || gstate.StatePressureExceeded(lstate) || !lstate.abandoned_exported_data.empty()) {
 		return true;
 	}
 	if (!gstate.external) {
@@ -542,24 +719,61 @@ bool ShouldExportStates(RadixHTGlobalSinkState &gstate, RadixHTLocalSinkState &l
 	return arena_size >= gstate.GetThreadLimit() / RadixHTConfig::AGGREGATE_STATE_SPILL_DIVISOR;
 }
 
-void UpdateSinkReservation(ClientContext &context, RadixHTGlobalSinkState &gstate, GroupedAggregateHashTable &ht,
+idx_t SpillableLimit(RadixHTGlobalSinkState &gstate, GroupedAggregateHashTable &ht) {
+	const auto thread_limit = gstate.GetThreadLimit();
+	if (gstate.spill_plan || ht.GetAggregateAllocator()->AllocationSize() == 0 ||
+	    !BufferManager::GetBufferManager(gstate.context).HasTemporaryDirectory()) {
+		return thread_limit;
+	}
+	// The arena's minimum reservation can exceed the memory limit.
+	return MinValue(thread_limit, gstate.memory_limit / gstate.number_of_threads / 10 * 8);
+}
+
+// Without a spill plan, arena pressure alone must not repeatedly abandon and re-create the same states.
+bool MemoryPressure(RadixHTGlobalSinkState &gstate, RadixHTLocalSinkState &lstate, GroupedAggregateHashTable &ht,
+                    idx_t total_size) {
+	const auto thread_limit = gstate.GetThreadLimit();
+	if (gstate.spill_plan) {
+		return total_size > thread_limit || gstate.StatePressureExceeded(lstate);
+	}
+	if (total_size <= thread_limit) {
+		return false;
+	}
+	if (ht.GetAggregateAllocator()->AllocationSize() == 0) {
+		// abandoning duplicates nothing that cannot spill
+		return true;
+	}
+	const auto spillable_size = gstate.SpillableSize(ht);
+	const auto arena_size = ht.GetAggregateAllocator()->AllocationSize();
+	// Preserve growth opportunities when spilling rows would reclaim little compared with the arena.
+	const auto growth_limit =
+	    gstate.external || spillable_size > arena_size / 4 ? SpillableLimit(gstate, ht) : thread_limit;
+	return spillable_size > lstate.size_after_abandon + growth_limit / RadixHTConfig::AGGREGATE_STATE_SPILL_DIVISOR;
+}
+
+void UpdateSinkReservation(ClientContext &context, RadixHTGlobalSinkState &gstate, RadixHTLocalSinkState &lstate,
                            idx_t total_size) {
-	if (total_size <= gstate.GetThreadLimit() || gstate.external) {
+	auto &ht = *lstate.ht;
+	// Include the headroom required by the arena's export threshold.
+	const auto required_size = gstate.spill_plan ? MaxValue(total_size, ArenaDemand(lstate)) : total_size;
+	if (required_size <= gstate.GetThreadLimit() || gstate.external) {
 		return;
 	}
 	const annotated_lock_guard<annotated_mutex> guard {gstate.lock};
-	if (total_size <= gstate.GetThreadLimit()) {
+	if (required_size <= gstate.GetThreadLimit() || gstate.external) {
 		return;
 	}
 	auto &temporary_memory_state = *gstate.temporary_memory_state;
 	const auto aggregate_allocator_size = ht.GetAggregateAllocator()->AllocationSize();
+	// Account for tuple metadata and the headroom deducted by GetThreadLimit.
+	const auto minimum_reservation =
+	    (gstate.minimum_reservation + gstate.number_of_threads * gstate.block_alloc_size) / 8 * 10;
 	temporary_memory_state.SetMinimumReservation(aggregate_allocator_size * gstate.number_of_threads +
-	                                             gstate.minimum_reservation);
+	                                             minimum_reservation);
+	// Grow from current demand, not the previous request, which might not have been granted.
 	const auto remaining_size =
-	    MaxValue<idx_t>(gstate.number_of_threads * total_size, temporary_memory_state.GetRemainingSize());
-	// Repeated pressure checks must not keep doubling an unsatisfied reservation.
-	const auto requested_size = remaining_size > gstate.memory_limit / 2 ? gstate.memory_limit : 2 * remaining_size;
-	temporary_memory_state.SetRemainingSizeAndUpdateReservation(context, requested_size);
+	    MaxValue<idx_t>(2 * gstate.number_of_threads * required_size, temporary_memory_state.GetRemainingSize());
+	temporary_memory_state.SetRemainingSizeAndUpdateReservation(context.GetContext(), remaining_size);
 }
 
 void MaybeRepartition(ClientContext &context, RadixHTGlobalSinkState &gstate, RadixHTLocalSinkState &lstate,
@@ -567,9 +781,10 @@ void MaybeRepartition(ClientContext &context, RadixHTGlobalSinkState &gstate, Ra
 	auto &config = gstate.config;
 	auto &ht = *lstate.ht;
 	const auto total_size = ht.GetSizeInBytes();
-	UpdateSinkReservation(context, gstate, ht, total_size);
+	UpdateSinkReservation(context, gstate, lstate, total_size);
+	config.ObserveMaterializedRows(lstate.partitioning, ht);
 
-	if (total_size > gstate.GetThreadLimit()) {
+	if (gstate.SpillableSize(ht) > SpillableLimit(gstate, ht)) {
 		if (gstate.config.SetRadixBitsToExternal()) {
 			lstate.PrepareForSpill(gstate);
 			// We're approaching the memory limit, unpin the data
@@ -595,14 +810,7 @@ void MaybeRepartition(ClientContext &context, RadixHTGlobalSinkState &gstate, Ra
 	const auto current_radix_bits = RadixPartitioning::RadixBitsOfPowerOfTwo(partition_count);
 	D_ASSERT(current_radix_bits <= config.GetRadixBits());
 
-	const auto row_size_per_partition =
-	    ht.GetMaterializedCount() * ht.GetPartitionedData().GetLayout().GetRowWidth() / partition_count;
-	if (row_size_per_partition >
-	    LossyNumericCast<idx_t>(config.BLOCK_FILL_FACTOR * static_cast<double>(gstate.block_alloc_size))) {
-		// We crossed our block filling threshold, try to increment radix bits
-		config.SetRadixBits(current_radix_bits + config.REPARTITION_RADIX_BITS);
-	}
-
+	config.AdaptToData(ht);
 	const auto global_radix_bits = config.GetRadixBits();
 	if (current_radix_bits == global_radix_bits) {
 		return; // We're already on the right number of radix bits
@@ -640,30 +848,18 @@ void RadixPartitionedHashTable::Sink(ExecutionContext &context, DataChunk &chunk
 
 	// Row width and aggregate state size can increase without filling the pointer table.
 	const auto total_size = ht.GetSizeInBytes();
-	UpdateSinkReservation(context.client, gstate, ht, total_size);
-	const auto memory_pressure =
-	    total_size > gstate.GetThreadLimit() || (gstate.spill_plan && gstate.StatePressureExceeded(ht));
+	UpdateSinkReservation(context.client, gstate, lstate, total_size);
+	const auto memory_pressure = MemoryPressure(gstate, lstate, ht, total_size);
 	if (!memory_pressure &&
 	    ht.Count() + STANDARD_VECTOR_SIZE < GroupedAggregateHashTable::ResizeThreshold(lstate.local_sink_capacity)) {
 		return;
 	}
 
-	if (!memory_pressure) {
-		if (RadixHTAdaptivity::TryGrow(gstate, lstate)) {
-			return;
-		}
-		RadixHTAdaptivity::MaybeSkipLookups(gstate, lstate);
+	const auto adaptivity_result = lstate.adaptivity.HandleSinkBoundary(gstate, lstate, memory_pressure);
+	if (adaptivity_result == RadixHTAdaptivity::SinkResult::GROWN) {
+		return;
 	}
-
-	if (gstate.number_of_threads > RadixHTConfig::GROW_STRATEGY_THREAD_THRESHOLD || gstate.external) {
-		// Keep the materialized rows and clear only the local pointer table
-		// We don't do this when running with 1 or 2 threads, it only makes sense when there's many threads
-		gstate.any_abandoned = true;
-		ht.Abandon();
-		if (!memory_pressure) {
-			RadixHTAdaptivity::MaybeResumeLookups(gstate, lstate);
-		}
-	}
+	bool abandoned = adaptivity_result == RadixHTAdaptivity::SinkResult::ABANDONED;
 
 	// Check if we need to repartition
 	const auto radix_bits_before = ht.GetRadixBits();
@@ -674,6 +870,7 @@ void RadixPartitionedHashTable::Sink(ExecutionContext &context, DataChunk &chunk
 		// We repartitioned, but we didn't clear the pointer table / reset the count because we're on 1 or 2 threads
 		gstate.any_abandoned = true;
 		ht.Abandon();
+		abandoned = true;
 		if (gstate.external) {
 			ht.Resize(lstate.local_sink_capacity);
 		}
@@ -701,6 +898,10 @@ void RadixPartitionedHashTable::Sink(ExecutionContext &context, DataChunk &chunk
 		ht.AcquirePartitionedData()->Repartition(context.client, *lstate.abandoned_data);
 		ExportAbandonedData(context.client, gstate, lstate);
 		ht.GetAggregateAllocator()->FreeAll();
+		abandoned = true;
+	}
+	if (abandoned) {
+		lstate.size_after_abandon = gstate.SpillableSize(ht);
 	}
 
 	// TODO: combine early and often
@@ -714,8 +915,11 @@ void RadixPartitionedHashTable::Combine(ExecutionContext &context, GlobalSinkSta
 		return;
 	}
 
-	// Set any_combined, then check one last time whether we need to repartition
-	gstate.any_combined = true;
+	// Finish any in-flight partition update before freezing the target.
+	if (!gstate.any_combined) {
+		const annotated_lock_guard<annotated_mutex> guard {gstate.lock};
+		gstate.any_combined = true;
+	}
 	MaybeRepartition(context.client, gstate, lstate, true);
 
 	auto &ht = *lstate.ht;
@@ -752,15 +956,25 @@ void RadixPartitionedHashTable::Combine(ExecutionContext &context, GlobalSinkSta
 		ht.GetAggregateAllocator()->FreeAll();
 	}
 
+	while (lstate.abandoned_data) {
+		unique_ptr<PartitionedTupleData> previous;
+		{
+			const annotated_lock_guard<annotated_mutex> guard {gstate.lock};
+			if (!gstate.uncombined_data) {
+				gstate.uncombined_data = std::move(lstate.abandoned_data);
+				break;
+			}
+			previous = std::move(gstate.uncombined_data);
+		}
+		// Append the smaller input while both collections are exclusively owned.
+		if (previous->Count() > lstate.abandoned_data->Count()) {
+			previous.swap(lstate.abandoned_data);
+		}
+		lstate.abandoned_data->Combine(*previous);
+	}
 	auto aggregate_allocator = ht.GetAggregateAllocator();
-
 	const annotated_lock_guard<annotated_mutex> guard {gstate.lock};
 	D_ASSERT(!gstate.finalized);
-	if (gstate.uncombined_data) {
-		gstate.uncombined_data->Combine(*lstate.abandoned_data);
-	} else {
-		gstate.uncombined_data = std::move(lstate.abandoned_data);
-	}
 	if (!lstate.abandoned_exported_data.empty()) {
 		if (gstate.uncombined_exported_data.empty()) {
 			gstate.uncombined_exported_data = std::move(lstate.abandoned_exported_data);
@@ -796,6 +1010,7 @@ void RadixPartitionedHashTable::Finalize(ClientContext &context, GlobalSinkState
 	const annotated_lock_guard<annotated_mutex> guard {gstate.lock};
 	D_ASSERT(!gstate.finalized);
 
+	gstate.size_before_combining = 0;
 	if (!gstate.uncombined_exported_data.empty() &&
 	    (!gstate.uncombined_data ||
 	     gstate.uncombined_exported_data.size() != gstate.uncombined_data->PartitionCount())) {
@@ -815,6 +1030,7 @@ void RadixPartitionedHashTable::Finalize(ClientContext &context, GlobalSinkState
 			partition.exported_data = std::move(gstate.uncombined_exported_data[i]);
 			if (partition.exported_data) {
 				gstate.count_before_combining += partition.exported_data->Count();
+				gstate.size_before_combining += partition.exported_data->SizeInBytes();
 				gstate.max_partition_size =
 				    MaxValue(gstate.max_partition_size,
 				             RadixHTConfig::EXPORTED_STATE_MEMORY_MULTIPLIER * partition.exported_data->SizeInBytes());
@@ -827,14 +1043,16 @@ void RadixPartitionedHashTable::Finalize(ClientContext &context, GlobalSinkState
 
 		// If true there is no need to combine, it was all done by a single thread in a single HT.
 		// This is the case when only one thread contributed data and the HT never overflowed its
-		// capacity (which would have caused Abandon() to be called, creating duplicates).
-		const auto single_ht = !gstate.external && gstate.active_threads == 1 && !gstate.any_abandoned;
+		// capacity (which would have caused Abandon() to be called, creating duplicates) or exported states.
+		const auto single_ht = !gstate.external && gstate.active_threads == 1 && !gstate.any_abandoned &&
+		                       gstate.uncombined_exported_data.empty();
 
 		auto &uncombined_partition_data = uncombined_data.GetPartitions();
 		const auto n_partitions = uncombined_partition_data.size();
 		gstate.partitions.reserve(n_partitions);
 		for (idx_t i = 0; i < n_partitions; i++) {
 			auto &partition = uncombined_partition_data[i];
+			gstate.size_before_combining += partition->SizeInBytes();
 			auto partition_size =
 			    partition->SizeInBytes() +
 			    GroupedAggregateHashTable::GetCapacityForCount(partition->Count()) * sizeof(ht_entry_t);
@@ -845,6 +1063,7 @@ void RadixPartitionedHashTable::Finalize(ClientContext &context, GlobalSinkState
 				gstate.partitions.back()->exported_data = std::move(gstate.uncombined_exported_data[i]);
 				if (gstate.partitions.back()->exported_data) {
 					gstate.count_before_combining += gstate.partitions.back()->exported_data->Count();
+					gstate.size_before_combining += gstate.partitions.back()->exported_data->SizeInBytes();
 					partition_size += RadixHTConfig::EXPORTED_STATE_MEMORY_MULTIPLIER *
 					                  gstate.partitions.back()->exported_data->SizeInBytes();
 				}
@@ -876,10 +1095,14 @@ idx_t RadixPartitionedHashTable::MaxThreads(GlobalSinkState &sink_p) const {
 		return 0;
 	}
 
+	// Small aggregates are not worth parallelizing: limit the threads by the amount of data to combine and scan
+	const auto data_size = sink.size_before_combining + sink.stored_allocators_size;
+	const auto threads_for_size = MaxValue<idx_t>(data_size / RadixHTConfig::MINIMUM_SOURCE_BYTES_PER_THREAD, 1);
 	const auto max_threads =
-	    MinValue<idx_t>(TaskScheduler::GetScheduler(sink.context).NumberOfThreads(), sink.partitions.size());
+	    MinValue<idx_t>(MinValue<idx_t>(TaskScheduler::GetScheduler(sink.context).NumberOfThreads(), threads_for_size),
+	                    sink.partitions.size());
 	sink.temporary_memory_state->SetRemainingSizeAndUpdateReservation(
-	    sink.context, sink.stored_allocators_size + max_threads * sink.max_partition_size);
+	    sink.context.GetContext(), sink.stored_allocators_size + max_threads * sink.max_partition_size);
 
 	// we cannot spill aggregate state memory
 	const auto usable_memory = sink.temporary_memory_state->GetReservation() > sink.stored_allocators_size
@@ -1097,6 +1320,7 @@ void RadixHTLocalSourceState::Finalize(RadixHTGlobalSinkState &sink, RadixHTGlob
 	} else {
 		ht->Abandon();
 	}
+	const auto allocator_size = ht->GetAggregateAllocator()->AllocationSize();
 
 	// Now combine the uncombined data using this thread's HT
 	partition.combine_chunk_count = partition.data->ChunkCount();
@@ -1126,6 +1350,7 @@ void RadixHTLocalSourceState::Finalize(RadixHTGlobalSinkState &sink, RadixHTGlob
 		partition.allocator = ht->GetAggregateAllocator();
 	} else {
 		sink.stored_allocators.emplace_back(ht->GetAggregateAllocator());
+		sink.stored_allocators_size += sink.stored_allocators.back()->AllocationSize() - allocator_size;
 	}
 	if (task_idx == sink.partitions.size()) {
 		ht.reset();
@@ -1164,7 +1389,10 @@ void RadixHTLocalSourceState::Scan(RadixHTGlobalSinkState &sink, RadixHTGlobalSo
 
 	if (!data_collection.Scan(scan_state, scan_chunk)) {
 		if (sink.scan_pin_properties == TupleDataPinProperties::DESTROY_AFTER_DONE) {
-			data_collection.Reset();
+			// This partition will not be scanned again. Release its metadata here instead of
+			// retaining reusable capacity until the global state is destroyed.
+			scan_state.Reset();
+			partition.data.reset();
 			partition.allocator.reset();
 			partition.import_allocator.reset();
 		}
@@ -1294,6 +1522,10 @@ ProgressData RadixPartitionedHashTable::GetProgress(ClientContext &, GlobalSinkS
                                                     GlobalSourceState &gstate_p) const {
 	auto &sink = sink_p.Cast<RadixHTGlobalSinkState>();
 	auto &gstate = gstate_p.Cast<RadixHTGlobalSourceState>();
+
+	if (sink.count_before_combining == 0) {
+		return ProgressData {gstate.finished ? 1.0 : 0.0, 1.0, false};
+	}
 
 	// Get partition combine progress, weigh it 2x
 	ProgressData progress;

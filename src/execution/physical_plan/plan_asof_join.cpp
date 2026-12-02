@@ -14,6 +14,7 @@
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression/bound_window_expression.hpp"
@@ -38,6 +39,17 @@ static unique_ptr<Expression> CreatePredicateFromConditions(const vector<JoinCon
 		}
 	}
 	return predicate;
+}
+
+//! PhysicalHashAggregate requires that the arguments to aggregate functions are bound references.
+//! Binding an aggregate can add casts or collations to the arguments, which then no longer are.
+static bool HasOnlyReferenceChildren(const Expression &aggregate) {
+	for (auto &child : aggregate.Cast<BoundAggregateExpression>().GetChildren()) {
+		if (child->GetExpressionClass() != ExpressionClass::BOUND_REF) {
+			return false;
+		}
+	}
+	return true;
 }
 
 optional_ptr<PhysicalOperator> PhysicalPlanGenerator::PlanAsOfLoopJoin(LogicalComparisonJoin &op,
@@ -97,16 +109,13 @@ optional_ptr<PhysicalOperator> PhysicalPlanGenerator::PlanAsOfLoopJoin(LogicalCo
 		const auto lhs_width = probe_types.size();
 		const auto rhs_width = build_types.size();
 
-		ExpressionIterator::EnumerateExpression(predicate, [&](Expression &child) {
-			if (child.GetExpressionClass() == ExpressionClass::BOUND_REF) {
-				auto &ref = child.Cast<BoundReferenceExpression>();
-				if (ref.Index() < lhs_width) {
-					ref.IndexMutable() = ref.Index() + rhs_width;
-				} else {
-					ref.IndexMutable() = ref.Index() - lhs_width;
-				}
-			}
-		});
+		predicate = ExpressionIterator::PreorderReplace<BoundReferenceExpression>(
+		    std::move(predicate), [&](const BoundReferenceExpression &ref) {
+			    if (ref.Index() < lhs_width) {
+				    return ref.WithIndex(ref.Index() + rhs_width);
+			    }
+			    return ref.WithIndex(ref.Index() - lhs_width);
+		    });
 
 		join_op.conditions.emplace_back(std::move(predicate));
 	}
@@ -144,6 +153,7 @@ optional_ptr<PhysicalOperator> PhysicalPlanGenerator::PlanAsOfLoopJoin(LogicalCo
 		case ExpressionType::COMPARE_EQUAL:
 		case ExpressionType::COMPARE_NOTEQUAL:
 		case ExpressionType::COMPARE_DISTINCT_FROM:
+		case ExpressionType::COMPARE_NOT_DISTINCT_FROM:
 			break;
 		default:
 			//	Unsupported NLJ comparison
@@ -210,6 +220,9 @@ optional_ptr<PhysicalOperator> PhysicalPlanGenerator::PlanAsOfLoopJoin(LogicalCo
 		    GetBuiltinAggregateFunction(context, FirstFun::Name, {col_type})->Bind(context, std::move(aggr_children));
 
 		D_ASSERT(col_type == aggr_expr->GetReturnType());
+		if (!HasOnlyReferenceChildren(*aggr_expr)) {
+			return nullptr;
+		}
 		aggregates.emplace_back(std::move(aggr_expr));
 	}
 
@@ -225,21 +238,16 @@ optional_ptr<PhysicalOperator> PhysicalPlanGenerator::PlanAsOfLoopJoin(LogicalCo
 		aggr_children.push_back(std::move(col_ref));
 		auto comp_expr = make_uniq<BoundReferenceExpression>(comp_types.back(), comp_types.size() - 1);
 		aggr_children.push_back(std::move(comp_expr));
-		vector<LogicalType> child_types;
-		for (const auto &child : aggr_children) {
-			child_types.emplace_back(child->GetReturnType());
-		}
 
-		auto &func = arg_min_max_entry;
 		ErrorData error;
-		auto best_function = function_binder.BindFunction(func.name, func.functions, child_types, error);
-		if (!best_function.IsValid()) {
+		auto aggr_expr = function_binder.BindAggregateFunction(arg_min_max_entry, std::move(aggr_children), error);
+		if (!aggr_expr) {
 			return nullptr;
 		}
-		const auto &bound_function = func.functions.GetFunctionByOffset(best_function.GetIndex());
-		auto aggr_expr = function_binder.BindAggregateFunction(bound_function, std::move(aggr_children), nullptr,
-		                                                       AggregateType::NON_DISTINCT);
 		D_ASSERT(col_type == aggr_expr->GetReturnType());
+		if (!HasOnlyReferenceChildren(*aggr_expr)) {
+			return nullptr;
+		}
 		aggregates.emplace_back(std::move(aggr_expr));
 	}
 
@@ -260,8 +268,8 @@ optional_ptr<PhysicalOperator> PhysicalPlanGenerator::PlanAsOfLoopJoin(LogicalCo
 	auto &window = Make<PhysicalStreamingWindow>(window_types, std::move(window_select), join_cardinality);
 	window.children.emplace_back(probe);
 
-	auto &join = Make<PhysicalNestedLoopJoin>(join_op, build, window, std::move(join_op.conditions), join_op.join_type,
-	                                          join_cardinality);
+	auto &join = Make<PhysicalNestedLoopJoin>(context, join_op, build, window, std::move(join_op.conditions),
+	                                          join_op.join_type, join_cardinality);
 
 	// Plan a projection of the compare column
 	auto &comp_proj = Make<PhysicalProjection>(std::move(comp_types), std::move(comp_list), join_cardinality);
@@ -322,6 +330,8 @@ static idx_t ValidateAsOfConditions(LogicalComparisonJoin &op, vector<idx_t> &eq
 }
 
 PhysicalOperator &PhysicalPlanGenerator::PlanAsOfJoin(LogicalComparisonJoin &op) {
+	// The sorted ASOF operator emits the full left payload in child order. Pruning left projection maps are
+	// honored by ExtractPrunedJoinProjection, which wraps the operator in an explicit projection.
 	// If we have a predicate and its a "simple" join, then we can just plan a regular join
 	switch (op.join_type) {
 	case JoinType::SEMI:
@@ -343,8 +353,8 @@ PhysicalOperator &PhysicalPlanGenerator::PlanAsOfJoin(LogicalComparisonJoin &op)
 	idx_t rhs_cardinality = op.children[1]->EstimateCardinality(context);
 	// Estimate the join cardinality before planning the children - planning consumes the bind data of their scans
 	const idx_t join_cardinality = op.EstimateCardinality(context);
-	auto &left = CreatePlan(*op.children[0]);
-	auto &right = CreatePlan(*op.children[1]);
+	auto &left = CreatePlanRecursive(*op.children[0]);
+	auto &right = CreatePlanRecursive(*op.children[1]);
 
 	//	Validate
 	vector<idx_t> equi_indexes;
@@ -359,6 +369,11 @@ PhysicalOperator &PhysicalPlanGenerator::PlanAsOfJoin(LogicalComparisonJoin &op)
 			auto result = PlanAsOfLoopJoin(op, left, right, join_cardinality);
 			if (result) {
 				return *result;
+			}
+			if (has_predicate) {
+				//	PhysicalAsOfJoin only evaluates the comparisons
+				throw NotImplementedException("Unsupported ASOF JOIN: the join predicate cannot be evaluated together "
+				                              "with these join conditions");
 			}
 		}
 
@@ -380,7 +395,11 @@ PhysicalOperator &PhysicalPlanGenerator::PlanAsOfJoin(LogicalComparisonJoin &op)
 			rhs_partition_cols.clear();
 		}
 
-		return Make<PhysicalAsOfJoin>(op, left, right, lhs_partition_cols, rhs_partition_cols);
+		// The sorted operator always emits the full left input width. A pruning left
+		// projection map is applied through a projection above the join instead.
+		auto pruned = ExtractPrunedJoinProjection(op, left, right, true, false);
+		auto &asof_join = Make<PhysicalAsOfJoin>(op, left, right, lhs_partition_cols, rhs_partition_cols);
+		return RestorePrunedJoinProjection(op, asof_join, std::move(pruned));
 	}
 
 	return *PlanAsOfInequalityJoin(op, left, right, lhs_cardinality, rhs_cardinality);
@@ -453,7 +472,7 @@ optional_ptr<PhysicalOperator> PhysicalPlanGenerator::PlanAsOfInequalityJoin(Log
 	auto window_types = right.GetTypes();
 	window_types.emplace_back(asof_type);
 
-	auto &window = Make<PhysicalWindow>(window_types, std::move(window_select), rhs_cardinality);
+	auto &window = Make<PhysicalWindow>(context, window_types, std::move(window_select), rhs_cardinality);
 	window.children.emplace_back(right);
 
 	// IEJoin(left, window, conditions || asof_comp ~op asof_end)
@@ -479,7 +498,7 @@ optional_ptr<PhysicalOperator> PhysicalPlanGenerator::PlanAsOfInequalityJoin(Log
 	JoinCondition asof_upper(std::move(left_expr), std::move(right_expr), comparison);
 
 	op.conditions.emplace_back(std::move(asof_upper));
-	return Make<PhysicalIEJoin>(op, left, window, std::move(op.conditions), op.join_type, lhs_cardinality);
+	return Make<PhysicalIEJoin>(context, op, left, window, std::move(op.conditions), op.join_type, lhs_cardinality);
 }
 
 } // namespace duckdb

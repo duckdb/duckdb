@@ -38,6 +38,7 @@ struct BufferEvictionNode {
 //! The BufferPool is in charge of handling memory management for one or more databases. It defines memory limits
 //! and implements priority eviction among all users of the pool.
 class BufferPool {
+	friend class BlockAllocator;
 	friend class BlockMemory;
 	friend class BlockHandle;
 	friend class BlockManager;
@@ -51,13 +52,15 @@ public:
 
 	//! Set a new memory limit to the buffer pool, throws an exception if the new limit is too low and not enough
 	//! blocks can be evicted
-	void SetLimit(idx_t limit, const char *exception_postscript);
+	void SetLimit(Context &context, idx_t limit, const char *exception_postscript);
 
 	//! If bulk deallocation larger than this occurs, flush outstanding allocations
 	void SetAllocatorBulkDeallocationFlushThreshold(idx_t threshold);
 	idx_t GetAllocatorBulkDeallocationFlushThreshold();
 
 	void UpdateUsedMemory(MemoryTag tag, int64_t size);
+	//! Charge optional memory only if it leaves headroom without eviction; release it through UpdateUsedMemory.
+	bool TryReserveMemory(MemoryTag tag, idx_t size, idx_t headroom);
 
 	idx_t GetUsedMemory(bool flush = true) const;
 
@@ -89,21 +92,16 @@ protected:
 		bool success;
 		TempBufferPoolReservation reservation;
 	};
-	virtual EvictionResult EvictBlocks(QueryContext context, MemoryTag tag, idx_t extra_memory, idx_t memory_limit,
+	virtual EvictionResult EvictBlocks(Context &context, MemoryTag tag, idx_t extra_memory, idx_t memory_limit,
 	                                   unique_ptr<FileBuffer> *buffer = nullptr);
-	virtual EvictionResult EvictBlocksInternal(QueryContext context, EvictionQueue &queue, MemoryTag tag,
+	virtual EvictionResult EvictBlocksInternal(Context &context, EvictionQueue &queue, MemoryTag tag,
 	                                           idx_t extra_memory, idx_t memory_limit,
 	                                           unique_ptr<FileBuffer> *buffer = nullptr);
 
 	//! Evict object cache entries if needed.
 	EvictionResult EvictObjectCacheEntries(MemoryTag tag, idx_t extra_memory, idx_t memory_limit);
-
-	//! Return freed memory to the OS, optionally releasing up to extra_memory from the block allocator's pool
-	void FlushAllocator(optional_idx extra_memory = optional_idx());
-	//! Flush the allocator if the memory freed since the last flush could push resident memory past the limit
-	void FlushOnBulkDeallocation();
-	//! Freed memory that has to accumulate before the allocator is flushed
-	idx_t GetBulkDeallocationFlushThreshold() const;
+	//! Flush bulk allocations and accumulated fallback frees using the remaining headroom.
+	void FlushForAllocation(idx_t extra_memory, idx_t memory_limit);
 
 	//! Purge all blocks that haven't been pinned within the last N seconds
 	idx_t PurgeAgedBlocks(uint32_t max_age_sec);
@@ -185,8 +183,6 @@ protected:
 	atomic<idx_t> maximum_memory;
 	//! If bulk deallocation larger than this occurs, flush outstanding allocations
 	atomic<idx_t> allocator_bulk_deallocation_flush_threshold;
-	//! Freed memory is flushed once it exceeds this fraction of the memory limit
-	static constexpr idx_t BULK_DEALLOCATION_FLUSH_DIVISOR = 16;
 	//! Record timestamps of buffer manager unpin() events. Usable by custom eviction policies.
 	bool track_eviction_timestamps;
 	//! Eviction queues

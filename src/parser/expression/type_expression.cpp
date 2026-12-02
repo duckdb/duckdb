@@ -1,4 +1,5 @@
 #include "duckdb/parser/expression/type_expression.hpp"
+#include <bitset>
 #include "duckdb/common/types/geometry_crs.hpp"
 #include "duckdb/common/extension_type_info.hpp"
 #include "duckdb/common/exception.hpp"
@@ -12,15 +13,17 @@
 namespace duckdb {
 
 bool TypeExpression::IsSQLType(LogicalTypeId id) {
-	static const auto admitted_ids = [] {
+	static const std::bitset<256> admitted_ids = [] {
 		// TYPE has SQL syntax but is not included in AllTypes.
-		unordered_set<LogicalTypeId> ids {LogicalTypeId::SQLNULL, LogicalTypeId::TYPE};
+		std::bitset<256> ids;
+		ids.set(static_cast<uint8_t>(LogicalTypeId::SQLNULL));
+		ids.set(static_cast<uint8_t>(LogicalTypeId::TYPE));
 		for (auto &type : LogicalType::AllTypes()) {
-			ids.insert(type.id());
+			ids.set(static_cast<uint8_t>(type.id()));
 		}
 		return ids;
 	}();
-	return admitted_ids.count(id) != 0;
+	return admitted_ids.test(static_cast<uint8_t>(id));
 }
 
 bool TypeExpression::CanRepresent(const LogicalType &type) {
@@ -112,11 +115,11 @@ string TypeExpression::ToString() const {
 				stack.push_back(StackItem {nullptr, "MAP("});
 			} else if (qual.empty() && type_name == "VARCHAR" && !params.empty() && params.back()->HasAlias() &&
 			           params.back()->GetAlias() == "collation") {
-				// Special case for VARCHAR with collation
+				// the constructor form parses in every type position, a COLLATE clause only in column definitions
 				auto &collate_expr = params.back()->Cast<ConstantExpression>();
-				stack.push_back(StackItem {
-				    nullptr, StringUtil::Format("VARCHAR COLLATE %s",
-				                                SQLIdentifier(collate_expr.GetLiteral().ToValue().ToString()))});
+				stack.push_back(
+				    StackItem {nullptr, StringUtil::Format("VARCHAR(%s)",
+				                                           SQLString(collate_expr.GetLiteral().ToValue().ToString()))});
 			} else if (qual.empty() && type_name == "INTERVAL" && !params.empty()) {
 				// We ignore interval types parameters.
 				stack.push_back(StackItem {nullptr, "INTERVAL"});
@@ -238,6 +241,8 @@ const char *BuiltinTypeName(LogicalTypeId id) {
 		return "VARIANT";
 	case LogicalTypeId::GEOMETRY:
 		return "GEOMETRY";
+	case LogicalTypeId::GEOGRAPHY:
+		return "GEOGRAPHY";
 	case LogicalTypeId::DECIMAL:
 		return "DECIMAL";
 	case LogicalTypeId::ENUM:
@@ -303,6 +308,7 @@ unique_ptr<TypeExpression> TypeExpression::FromLogicalType(const LogicalType &ty
 		break;
 	}
 	case LogicalTypeId::GEOMETRY:
+	case LogicalTypeId::GEOGRAPHY:
 		if (GeoType::HasCRS(type)) {
 			children.push_back(LiteralChild(ConstantExpression::String(GeoType::GetCRS(type).GetDefinition())));
 		}

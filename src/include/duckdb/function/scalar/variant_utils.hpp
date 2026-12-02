@@ -13,23 +13,67 @@
 #include "duckdb/function/built_in_functions.hpp"
 #include "duckdb/common/types/variant.hpp"
 #include "duckdb/common/owning_string_map.hpp"
+#include "duckdb/common/optional.hpp"
+#include "duckdb/common/types/hash.hpp"
 
 namespace duckdb {
 class VariantIterator;
+
+//! The positions of the single-key paths in a list of paths, looked up by key
+class VariantPathKeyIndex {
+public:
+	explicit VariantPathKeyIndex(const vector<optional<string_t>> &keys);
+
+	//! The positions of the paths that look up 'key', as an entry into GetPositions(). Empty if no path does.
+	list_entry_t Find(const string_t &key) const {
+		const auto slot_data = slots.data();
+		for (auto slot_idx = Hash(key) & mask;; slot_idx = (slot_idx + 1) & mask) {
+			auto &slot = slot_data[slot_idx];
+			if (slot.positions.length == 0 || slot.key == key) {
+				return slot.positions;
+			}
+		}
+	}
+	const idx_t *GetPositions() const {
+		return positions.data();
+	}
+
+private:
+	struct Slot {
+		string_t key;
+		//! empty for an unused slot
+		list_entry_t positions;
+	};
+	vector<Slot> slots;
+	idx_t mask;
+	vector<idx_t> positions;
+};
 
 struct VariantPathBindData : public FunctionData {
 public:
 	explicit VariantPathBindData();
 	explicit VariantPathBindData(const string &input_path);
 	explicit VariantPathBindData(const vector<string> &input_paths);
-	VariantPathBindData(const VariantPathBindData &other) = default;
+	explicit VariantPathBindData(int64_t index);
+	VariantPathBindData(const VariantPathBindData &other);
 
 public:
 	unique_ptr<FunctionData> Copy() const override;
 	bool Equals(const FunctionData &other) const override;
 
+	//! The number of single-key paths from which on they are looked up through the key index
+	static constexpr idx_t KEY_INDEX_THRESHOLD = 8;
+
 public:
 	vector<vector<VariantPathComponent>> paths;
+	//! The key of every path that is a single key lookup, and an empty optional for the other paths. Points into
+	//! 'paths'.
+	vector<optional<string_t>> single_keys;
+	//! Only built when there are at least KEY_INDEX_THRESHOLD single-key paths
+	unique_ptr<VariantPathKeyIndex> key_index;
+
+private:
+	void IndexPaths();
 };
 
 struct VariantExtractBindData : public FunctionData {
@@ -114,9 +158,15 @@ struct VariantPathSelection {
 };
 
 struct VariantUtils {
+	//! Throws a DataCorruptionException unless 'size' bytes are available in a blob of 'blob_size' starting at
+	//! 'offset'; shared by every call site that decodes a byte_offset/varint-length pair out of a VARIANT blob
+	DUCKDB_API static void Available(idx_t blob_size, idx_t offset, idx_t size);
 	DUCKDB_API static bool IsNestedType(const UnifiedVariantVectorData &variant, idx_t row, uint32_t value_index);
 	DUCKDB_API static VariantDecimalData DecodeDecimalData(const UnifiedVariantVectorData &variant, idx_t row,
 	                                                       uint32_t value_index);
+	//! The BIGNUM blob of a DECIMAL value wider than 38 digits, which follows the (width, scale) prefix
+	DUCKDB_API static string_t DecodeWideDecimalData(const UnifiedVariantVectorData &variant, idx_t row,
+	                                                 uint32_t value_index);
 	DUCKDB_API static VariantNestedData DecodeNestedData(const UnifiedVariantVectorData &variant, idx_t row,
 	                                                     uint32_t value_index);
 	DUCKDB_API static string_t DecodeStringData(const UnifiedVariantVectorData &variant, idx_t row,
@@ -152,6 +202,8 @@ struct VariantUtils {
 
 	//! Whether or not a type is natively supported in variant
 	DUCKDB_API static bool VariantSupportsType(const LogicalType &type);
+	//! Whether casting a value shredded as "shredded_type" to "target" gives the same result as casting the VARIANT
+	DUCKDB_API static bool ShreddedCastMatchesVariantCast(const LogicalType &shredded_type, const LogicalType &target);
 
 	//! Build a canonical (unshredded) VARIANT vector by traversing a variant directly through a
 	//! VariantIterator - avoids materializing the intermediate vector<VariantValue> tree

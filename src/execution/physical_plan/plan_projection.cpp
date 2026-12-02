@@ -7,7 +7,7 @@ namespace duckdb {
 
 PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalProjection &op) {
 	D_ASSERT(op.children.size() == 1);
-	auto &plan = CreatePlan(*op.children[0]);
+	auto &plan = CreatePlanRecursive(*op.children[0]);
 
 #ifdef DEBUG
 	for (auto &expr : op.expressions) {
@@ -23,7 +23,7 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalProjection &op) {
 		for (idx_t i = 0; i < op.types.size(); i++) {
 			if (op.expressions[i]->GetExpressionType() == ExpressionType::BOUND_REF) {
 				auto &bound_ref = op.expressions[i]->Cast<BoundReferenceExpression>();
-				if (bound_ref.Index() == i) {
+				if (bound_ref.Index() == i && op.types[i].EqualsIncludingCollation(plan.GetTypes()[i])) {
 					continue;
 				}
 			}
