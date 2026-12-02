@@ -130,6 +130,55 @@ bool Recognize(vector<MatcherToken> &statement_tokens, const CompiledGrammar &gr
 
 enum class EditKind { INSERT, REPLACE, DELETE };
 
+//! What a repair does to the tokens of the statement
+enum class RepairKind : uint8_t {
+	//! no repair was found
+	NONE,
+	//! nothing is edited: `text` describes the error
+	DESCRIPTION,
+	//! `text` is missing in front of the token `first`
+	INSERT,
+	//! the tokens [first, last) are `text` written differently: run together, written apart
+	RESPELL,
+	//! the word at `first` is a misspelling of the keyword `text`
+	CORRECT,
+	//! the keyword at `first` stands where the keyword `text` fits
+	SUBSTITUTE,
+	//! the token at `first` is not expected
+	REMOVE,
+	//! the clause [first, last) belongs in front of the token `target`
+	MOVE
+};
+
+//! What a finder returns: the kind of repair, the tokens it is about and the text it puts in their place. The edit
+//! that is applied to the statement is this data. How the hint reads is decided from it in one place (RepairHint);
+//! nothing is ever read back from the wording of a hint.
+struct Repair {
+	RepairKind kind = RepairKind::NONE;
+	idx_t first = 0;
+	idx_t last = 0;
+	string text;
+	idx_t target = 0;
+	//! The tokens the error is reported at, where that is not the token `first`
+	optional_idx report_first;
+	optional_idx report_last;
+
+	bool Found() const {
+		return kind != RepairKind::NONE;
+	}
+	static Repair Describe(string description, idx_t index) {
+		return Edit(RepairKind::DESCRIPTION, index, index + 1, std::move(description));
+	}
+	static Repair Edit(RepairKind kind, idx_t first, idx_t last, string text) {
+		Repair repair;
+		repair.kind = kind;
+		repair.first = first;
+		repair.last = last;
+		repair.text = std::move(text);
+		return repair;
+	}
+};
+
 //! Copy the statement's tokens with one token inserted before, replaced at, or deleted from `index`.
 vector<MatcherToken> EditedStatement(const TokenIterator &tokens, idx_t index, EditKind kind,
                                      const string &text = string()) {
@@ -261,8 +310,8 @@ bool SubstitutionAdvances(const TokenIterator &tokens, idx_t index, const string
 	return furthest > error_index;
 }
 
-//! "Did you mean" hint for the token at `index`, verified by re-parsing with the correction in place.
-string KeywordCorrectionHint(const TokenIterator &tokens, idx_t index, idx_t error_index,
+//! The keyword that the word at `index` is a misspelling of, verified by re-parsing with the correction in place.
+Repair KeywordCorrectionHint(const TokenIterator &tokens, idx_t index, idx_t error_index,
                              const ExpectedTokens &expected, const CompiledGrammar &grammar,
                              const ParserOptions &options) {
 	static constexpr idx_t MAX_CANDIDATES = 4;
@@ -288,20 +337,21 @@ string KeywordCorrectionHint(const TokenIterator &tokens, idx_t index, idx_t err
 		}
 	}
 	if (corrections.empty()) {
-		return string();
+		return Repair();
 	}
 	if (corrections.size() == 1) {
-		return "Did you mean \"" + corrections[0] + "\"?";
+		return Repair::Edit(RepairKind::CORRECT, index, index + 1, corrections[0]);
 	}
 	if (grammar.GetKeywordHelper().IsKeyword(tokens.GetToken(index).text)) {
 		// the word is a keyword itself: it is not misspelled, the mistake is elsewhere
-		return string();
+		return Repair();
 	}
 	string list;
 	for (idx_t i = 0; i < corrections.size(); i++) {
 		list += (i == 0 ? "" : i + 1 == corrections.size() ? " and " : ", ") + ("\"" + corrections[i] + "\"");
 	}
-	return "\"" + tokens.GetToken(index).text + "\" is not a keyword here; " + list + " are spelled alike";
+	return Repair::Describe(
+	    "\"" + tokens.GetToken(index).text + "\" is not a keyword here; " + list + " are spelled alike", index);
 }
 
 string DescribeExpected(const ExpectedTokens &expected, const PEGKeywordHelper &keyword_helper);
@@ -356,13 +406,13 @@ optional_idx UnclosedBracket(const TokenIterator &tokens, idx_t index) {
 	return openers.empty() ? optional_idx() : optional_idx(openers.back());
 }
 
-//! "the "(" at line 1, column 8 is not closed", if a bracket is open at `index`
+//! "The "(" at line 1, column 8 is not closed", if a bracket is open at `index`
 string UnclosedBracketText(const TokenIterator &tokens, idx_t index) {
 	auto opener = UnclosedBracket(tokens, index);
 	if (!opener.IsValid()) {
 		return string();
 	}
-	return "the \"" + tokens.GetToken(opener.GetIndex()).text + "\"" + TokenPosition(tokens, opener.GetIndex()) +
+	return "The \"" + tokens.GetToken(opener.GetIndex()).text + "\"" + TokenPosition(tokens, opener.GetIndex()) +
 	       " is not closed";
 }
 
@@ -370,11 +420,11 @@ string UnclosedBracketText(const TokenIterator &tokens, idx_t index) {
 //! statement means, and usually more than one position parses - so unless this is the only one, the hint names the
 //! bracket that is open instead of a place to close it. At the end of the input the statement is incomplete (see
 //! IncompleteStatementHint): closing the bracket there would run whatever part of it was written.
-string MissingBracketHint(const TokenIterator &tokens, idx_t error_index, const string &closer,
+Repair MissingBracketHint(const TokenIterator &tokens, idx_t error_index, const string &closer,
                           const CompiledGrammar &grammar, const ParserOptions &options) {
 	static constexpr idx_t MAX_POSITIONS = 12;
 	if (IsEndOfInput(tokens.GetToken(error_index))) {
-		return string();
+		return Repair();
 	}
 	auto opener = UnclosedBracket(tokens, error_index);
 	bool only_position = true;
@@ -388,11 +438,11 @@ string MissingBracketHint(const TokenIterator &tokens, idx_t error_index, const 
 		}
 	}
 	if (only_position) {
-		return "Missing \"" + closer + "\"";
+		return Repair::Edit(RepairKind::INSERT, error_index, error_index, closer);
 	}
-	auto unclosed = UnclosedBracketText(tokens, error_index);
-	unclosed[0] = 'T';
-	return unclosed + ": a closing " + BracketName(closer) + " \"" + closer + "\" is missing";
+	return Repair::Describe(UnclosedBracketText(tokens, error_index) + ": a closing " + BracketName(closer) + " \"" +
+	                            closer + "\" is missing",
+	                        error_index);
 }
 
 //! The hint at the end of the input: the statement is incomplete, here is what could follow and which bracket is
@@ -406,7 +456,6 @@ string IncompleteStatementHint(const TokenIterator &tokens, idx_t error_index, c
 	}
 	auto unclosed = UnclosedBracketText(tokens, error_index);
 	if (!unclosed.empty()) {
-		unclosed[0] = 'T';
 		result += ". " + unclosed;
 	}
 	return result;
@@ -430,11 +479,9 @@ bool PreviousIsAlias(const TokenIterator &tokens, idx_t error_index, const Compi
 	return furthest >= error_index + 1;
 }
 
-//! The hint for a token that is missing at the failure point (or at the returned index), if one can be named with
-//! confidence.
-std::pair<string, idx_t> MissingTokenHint(const TokenIterator &tokens, idx_t error_index,
-                                          const ExpectedTokens &expected, const CompiledGrammar &grammar,
-                                          const ParserOptions &options) {
+//! The token that is missing at the failure point (or one token before it), if one can be named with confidence.
+Repair MissingTokenHint(const TokenIterator &tokens, idx_t error_index, const ExpectedTokens &expected,
+                        const CompiledGrammar &grammar, const ParserOptions &options) {
 	// each candidate costs one parse of the statement
 	static constexpr idx_t MAX_REPAIR_CANDIDATES = 32;
 	auto &error_token = tokens.GetToken(error_index);
@@ -454,7 +501,7 @@ std::pair<string, idx_t> MissingTokenHint(const TokenIterator &tokens, idx_t err
 	if (starts_item && expected.HasKeyword(",") &&
 	    EditRepairs(tokens, error_index, EditKind::INSERT, grammar, options, ",") &&
 	    (starts_new_item || !PreviousIsAlias(tokens, error_index, grammar, options))) {
-		return {"Missing \",\"", error_index};
+		return Repair::Edit(RepairKind::INSERT, error_index, error_index, ",");
 	}
 	// A word that was read as an alias and is followed by an operator is not one: it starts the next item
 	// (SELECT a count(*), SELECT t.a t.b, SELECT a x::INTEGER), and the comma is missing in front of it
@@ -464,18 +511,18 @@ std::pair<string, idx_t> MissingTokenHint(const TokenIterator &tokens, idx_t err
 		if ((IsWordToken(previous) || previous.type == TokenType::IDENTIFIER) &&
 		    !grammar.GetKeywordHelper().IsKeyword(previous.text) &&
 		    EditRepairs(tokens, error_index - 1, EditKind::INSERT, grammar, options, ",")) {
-			return {"Missing \",\"", error_index - 1};
+			return Repair::Edit(RepairKind::INSERT, error_index - 1, error_index - 1, ",");
 		}
 	}
 	if (expected.AcceptsIdentifiers()) {
 		// a missing identifier cannot be guessed, and a keyword that happens to parse (LIMIT ALL) is rarely meant;
 		// where an identifier would also fit, a closing bracket is not a safe guess either
-		return {string(), error_index};
+		return Repair();
 	}
 	for (auto closer : {")", "]", "}"}) {
 		if (expected.HasKeyword(closer) &&
 		    EditRepairs(tokens, error_index, EditKind::INSERT, grammar, options, closer)) {
-			return {MissingBracketHint(tokens, error_index, closer, grammar, options), error_index};
+			return MissingBracketHint(tokens, error_index, closer, grammar, options);
 		}
 	}
 	vector<string> candidates;
@@ -485,7 +532,7 @@ std::pair<string, idx_t> MissingTokenHint(const TokenIterator &tokens, idx_t err
 		}
 	}
 	if (candidates.empty() || candidates.size() > MAX_REPAIR_CANDIDATES) {
-		return {string(), error_index};
+		return Repair();
 	}
 	vector<string> repairs;
 	for (auto &candidate : candidates) {
@@ -498,9 +545,9 @@ std::pair<string, idx_t> MissingTokenHint(const TokenIterator &tokens, idx_t err
 		}
 	}
 	if (repairs.size() != 1) {
-		return {string(), error_index};
+		return Repair();
 	}
-	return {"Missing \"" + repairs[0] + "\"", error_index};
+	return Repair::Edit(RepairKind::INSERT, error_index, error_index, repairs[0]);
 }
 
 //! Keywords and punctuation can be stray; literals and identifiers are content, a terminator is where input ends.
@@ -986,13 +1033,13 @@ bool StartsQueryBetween(const vector<MatcherToken> &statement, idx_t from, idx_t
 //! are moved to an earlier clause boundary (or to the end of the statement), and the move is reported when the
 //! result parses. Nothing here knows about SQL clauses - the grammar decides what a clause is and which order is
 //! valid.
-string MisplacedClauseHint(const vector<MatcherToken> &statement, idx_t error_index, const CompiledGrammar &grammar,
-                           const ParserOptions &options, optional_ptr<const string> source, vector<TokenEdit> &edits) {
+Repair MisplacedClauseHint(const vector<MatcherToken> &statement, idx_t error_index, const CompiledGrammar &grammar,
+                           const ParserOptions &options) {
 	static constexpr idx_t MAX_TARGETS = 8;
 	static constexpr idx_t MAX_SPAN_ENDS = 3;
 	auto &keyword_helper = grammar.GetKeywordHelper();
 	if (error_index >= statement.size() || !IsKeywordToken(statement[error_index], keyword_helper)) {
-		return string();
+		return Repair();
 	}
 	idx_t group_start, group_end;
 	EnclosingGroup(statement, error_index, group_start, group_end);
@@ -1001,7 +1048,7 @@ string MisplacedClauseHint(const vector<MatcherToken> &statement, idx_t error_in
 	// would be moved into a different expression.
 	if (group_start >= statement.size() ||
 	    !grammar.IsClauseKeyword(statement[error_index].text, statement[group_start].text, group_start > 0)) {
-		return string();
+		return Repair();
 	}
 	auto targets = ClauseBoundaries(statement, group_start, error_index, keyword_helper);
 	std::reverse(targets.begin(), targets.end());
@@ -1041,9 +1088,9 @@ string MisplacedClauseHint(const vector<MatcherToken> &statement, idx_t error_in
 			                       NumericCast<int64_t>(span_end - error_index), grammar, options)) {
 				continue;
 			}
-			edits.push_back({error_index, span_end, string()});
-			edits.push_back({target, target, TokenRangeText(statement, error_index, span_end, source)});
-			return ClauseName(statement, error_index) + " must come before " + ClauseName(statement, target);
+			auto move = Repair::Edit(RepairKind::MOVE, error_index, span_end, string());
+			move.target = target;
+			return move;
 		}
 	}
 	// move the clause to the end of the group
@@ -1052,12 +1099,12 @@ string MisplacedClauseHint(const vector<MatcherToken> &statement, idx_t error_in
 		if (Recognize(repaired, grammar, options, furthest) &&
 		    !StartsQueryBetween(statement, span_ends[i] - 1, group_end, repaired,
 		                        -NumericCast<int64_t>(span_ends[i] - error_index), grammar, options)) {
-			edits.push_back({error_index, span_ends[i], string()});
-			edits.push_back({group_end, group_end, TokenRangeText(statement, error_index, span_ends[i], source)});
-			return ClauseName(statement, error_index) + " must come after " + ClauseName(statement, span_ends[i]);
+			auto move = Repair::Edit(RepairKind::MOVE, error_index, span_ends[i], string());
+			move.target = group_end;
+			return move;
 		}
 	}
-	return string();
+	return Repair();
 }
 
 //! A word that is two words run together, split after a leading keyword when that parses.
@@ -1067,7 +1114,7 @@ string MisplacedClauseHint(const vector<MatcherToken> &statement, idx_t error_in
 //! since it is more often a misspelled keyword (ORDR is not OR DR). `expected` is what the grammar accepts at the
 //! word: a short keyword is then only split off if it is one of few alternatives there, since many names start
 //! with the letters of one (order_id is not OR der_id).
-string SplitWordHint(const vector<MatcherToken> &statement, idx_t index, const CompiledGrammar &grammar,
+Repair SplitWordHint(const vector<MatcherToken> &statement, idx_t index, const CompiledGrammar &grammar,
                      const ParserOptions &options, bool respelling_only,
                      optional_ptr<const ExpectedTokens> expected = nullptr) {
 	static constexpr idx_t MAX_SPLITS = 4;
@@ -1076,7 +1123,7 @@ string SplitWordHint(const vector<MatcherToken> &statement, idx_t index, const C
 	auto &keyword_helper = grammar.GetKeywordHelper();
 	if (index >= statement.size() || !IsWordToken(statement[index]) ||
 	    keyword_helper.IsKeyword(statement[index].text)) {
-		return string();
+		return Repair();
 	}
 	auto &text = statement[index].text;
 	idx_t attempts = 0;
@@ -1128,85 +1175,87 @@ string SplitWordHint(const vector<MatcherToken> &statement, idx_t index, const C
 		               MatcherToken(right, statement[index].offset + split, right_type));
 		idx_t furthest;
 		if (Recognize(attempt, grammar, options, furthest)) {
-			return "Did you mean \"" + left + " " + right + "\"?";
+			return Repair::Edit(RepairKind::RESPELL, index, index + 1, left + " " + right);
 		}
 	}
-	return string();
+	return Repair();
 }
 
 //! A keyword written as two words (GR OUP BY, SELE CT): the two words at `index` are joined when that gives a
 //! keyword and the statement parses with it
-string JoinWordsHint(const vector<MatcherToken> &statement, idx_t index, const CompiledGrammar &grammar,
+Repair JoinWordsHint(const vector<MatcherToken> &statement, idx_t index, const CompiledGrammar &grammar,
                      const ParserOptions &options) {
 	auto &keyword_helper = grammar.GetKeywordHelper();
 	if (index + 1 >= statement.size() || !IsWordToken(statement[index]) || !IsWordToken(statement[index + 1])) {
-		return string();
+		return Repair();
 	}
 	auto &left = statement[index];
 	auto &right = statement[index + 1];
 	if (left.offset + left.length == right.offset) {
 		// not separated by a space
-		return string();
+		return Repair();
 	}
 	auto joined = left.text + right.text;
 	if (!keyword_helper.IsKeyword(joined) || !IsWordKeyword(joined) || joined.size() < 4) {
-		return string();
+		return Repair();
 	}
 	auto attempt = statement;
 	attempt[index] = MatcherToken(joined, left.offset, TokenType::KEYWORD);
 	attempt.erase(attempt.begin() + NumericCast<int64_t>(index) + 1);
 	idx_t furthest;
 	if (!Recognize(attempt, grammar, options, furthest)) {
-		return string();
+		return Repair();
 	}
-	return "Did you mean \"" + StringUtil::Upper(joined) + "\"?";
+	auto repair = Repair::Edit(RepairKind::RESPELL, index, index + 2, StringUtil::Upper(joined));
+	repair.report_last = index + 1;
+	return repair;
 }
 
 //! Two operator tokens that form one operator when written together (> =, < >, : :), when that parses
-string MergeOperatorsHint(const vector<MatcherToken> &statement, idx_t index, const CompiledGrammar &grammar,
+Repair MergeOperatorsHint(const vector<MatcherToken> &statement, idx_t index, const CompiledGrammar &grammar,
                           const ParserOptions &options) {
 	if (index == 0 || index >= statement.size()) {
-		return string();
+		return Repair();
 	}
 	auto &left = statement[index - 1];
 	auto &right = statement[index];
 	if (left.type != TokenType::OPERATOR || right.type != TokenType::OPERATOR) {
-		return string();
+		return Repair();
 	}
 	auto merged = left.text + right.text;
 	if (grammar.GetKeywordHelper().LookupKeyword(merged).LiteralId() == 0) {
 		// not an operator the grammar spells out
-		return string();
+		return Repair();
 	}
 	auto attempt = statement;
 	attempt[index - 1] = MatcherToken(merged, left.offset, TokenType::OPERATOR);
 	attempt.erase(attempt.begin() + NumericCast<int64_t>(index));
 	idx_t furthest;
 	if (!Recognize(attempt, grammar, options, furthest)) {
-		return string();
+		return Repair();
 	}
 	if (left.text == right.text) {
 		// the same operator twice (> >): it may also have been typed once too often, which means something else
 		auto single = statement;
 		single.erase(single.begin() + NumericCast<int64_t>(index));
 		if (Recognize(single, grammar, options, furthest)) {
-			return "Either \"" + left.text + "\" or \"" + merged + "\" fits here";
+			return Repair::Describe("Either \"" + left.text + "\" or \"" + merged + "\" fits here", index - 1);
 		}
 	}
-	return "Did you mean \"" + merged + "\"?";
+	return Repair::Edit(RepairKind::RESPELL, index - 1, index + 1, merged);
 }
 
 //! A keyword where the grammar wants a different keyword (GROUP WITH x, INSERT TO t, JOIN t2 WHERE ...): each
 //! expected keyword is put in its place, and a substitution is reported if it is the only one that parses.
 //! The words need not look alike - this is one edit at the token level.
-string KeywordSubstitutionHint(const vector<MatcherToken> &statement, idx_t error_index, const ExpectedTokens &expected,
+Repair KeywordSubstitutionHint(const vector<MatcherToken> &statement, idx_t error_index, const ExpectedTokens &expected,
                                const CompiledGrammar &grammar, const ParserOptions &options) {
 	// with many alternatives (after a complete expression, say) some keyword always fits and it is rarely the one
 	// that was meant
 	static constexpr idx_t MAX_SUBSTITUTIONS = 8;
 	auto &keyword_helper = grammar.GetKeywordHelper();
 	if (error_index >= statement.size() || !IsKeywordToken(statement[error_index], keyword_helper)) {
-		return string();
+		return Repair();
 	}
 	vector<string> candidates;
 	for (auto &keyword : expected.keywords) {
@@ -1215,7 +1264,7 @@ string KeywordSubstitutionHint(const vector<MatcherToken> &statement, idx_t erro
 		}
 	}
 	if (candidates.empty() || candidates.size() > MAX_SUBSTITUTIONS) {
-		return string();
+		return Repair();
 	}
 	vector<string> repairs;
 	for (auto &candidate : candidates) {
@@ -1225,37 +1274,41 @@ string KeywordSubstitutionHint(const vector<MatcherToken> &statement, idx_t erro
 		if (Recognize(attempt, grammar, options, furthest)) {
 			repairs.push_back(candidate);
 			if (repairs.size() > 1) {
-				return string();
+				return Repair();
 			}
 		}
 	}
 	if (repairs.size() != 1) {
-		return string();
+		return Repair();
 	}
 	if (candidates.size() == 1 && !expected.AcceptsIdentifiers() && error_index > 0 &&
 	    IsKeywordToken(statement[error_index - 1], keyword_helper)) {
-		// the grammar accepts exactly one token here: the most certain case
-		return "Did you mean \"" + StringUtil::Upper(statement[error_index - 1].text) + " " + repairs[0] + "\"?";
+		// the grammar accepts exactly one token here: the most certain case. The hint names the keyword in front
+		// of it as well (Did you mean "GROUP BY"?)
+		auto repair = Repair::Edit(RepairKind::RESPELL, error_index - 1, error_index + 1,
+		                           StringUtil::Upper(statement[error_index - 1].text) + " " + repairs[0]);
+		repair.report_first = error_index;
+		return repair;
 	}
-	return "Did you mean \"" + repairs[0] + "\" instead of \"" + statement[error_index].text + "\"?";
+	return Repair::Edit(RepairKind::SUBSTITUTE, error_index, error_index + 1, repairs[0]);
 }
 
 //! The statement does not begin with anything a statement can begin with, and fails right there. If exactly one
 //! of the keywords that start a statement makes it parse, that keyword is missing (a AS (...) SELECT ... lacks WITH).
-string NotAStatementHint(const vector<MatcherToken> &statement, idx_t error_index, const CompiledGrammar &grammar,
+Repair NotAStatementHint(const vector<MatcherToken> &statement, idx_t error_index, const CompiledGrammar &grammar,
                          const ParserOptions &options, const ExpectedTokens &statement_starts) {
 	static constexpr idx_t MAX_FAILURE_DISTANCE = 3;
 	static constexpr idx_t MAX_KEYWORDS = 64;
 	auto &keyword_helper = grammar.GetKeywordHelper();
 	if (statement.empty() || error_index > MAX_FAILURE_DISTANCE || !IsWordToken(statement[0]) ||
 	    grammar.IsStatementStart(statement[0].text)) {
-		return string();
+		return Repair();
 	}
 	// a word that can be a name: reserved keywords have their own messages (a statement cannot start with WHERE)
 	auto name_mask = keyword_helper.GetIdentifierMask(SuggestionState::SUGGEST_VARIABLE);
 	if (keyword_helper.IsKeyword(statement[0].text) &&
 	    !keyword_helper.LookupKeyword(statement[0].text).HasAnyFlags(name_mask)) {
-		return string();
+		return Repair();
 	}
 	vector<string> repairs;
 	idx_t attempts = 0;
@@ -1271,16 +1324,9 @@ string NotAStatementHint(const vector<MatcherToken> &statement, idx_t error_inde
 		}
 	}
 	if (repairs.size() == 1) {
-		return "Missing \"" + repairs[0] + "\"";
+		return Repair::Edit(RepairKind::INSERT, 0, 0, repairs[0]);
 	}
-	return string();
-}
-
-//! The text between the first pair of double quotes: what a Did you mean "X"? or Missing "X" hint names
-string NamedText(const string &hint) {
-	auto open = hint.find('"');
-	auto close = open == string::npos ? string::npos : hint.find('"', open + 1);
-	return close == string::npos ? string() : hint.substr(open + 1, close - open - 1);
+	return Repair();
 }
 
 //! A hint for the syntax error and the tokens it is about.
@@ -1317,18 +1363,73 @@ struct SyntaxHint {
 	}
 };
 
-//! The hint for a token whose removal repairs the statement
-SyntaxHint UnexpectedHint(const TokenIterator &tokens, idx_t index) {
+//! The repair for a token whose removal makes the statement parse
+Repair UnexpectedToken(const TokenIterator &tokens, idx_t index) {
 	auto &token = tokens.GetToken(index);
 	if (IsClosingBracket(token) && !UnclosedBracket(tokens, index).IsValid()) {
 		// removing it is one repair; the bracket it was meant to close may be what is missing
 		string opener = token.text == ")" ? "(" : token.text == "]" ? "[" : "{";
-		return {"This closing " + string(BracketName(token.text)) + " \"" + token.text + "\" has no opening \"" +
-		            opener + "\" before it",
-		        index};
+		return Repair::Describe("This closing " + string(BracketName(token.text)) + " \"" + token.text +
+		                            "\" has no opening \"" + opener + "\" before it",
+		                        index);
 	}
-	SyntaxHint hint("Unexpected \"" + token.text + "\"", index);
-	hint.Replace(index, index + 1, string());
+	return Repair::Edit(RepairKind::REMOVE, index, index + 1, string());
+}
+
+//! The hint for a repair: how it reads, and the edits of the statement that it stands for. This is the one place
+//! where a repair is put into words.
+SyntaxHint RepairHint(const Repair &repair, const vector<MatcherToken> &statement, optional_ptr<const string> source) {
+	D_ASSERT(repair.Found());
+	SyntaxHint hint(string(), repair.report_first.IsValid() ? repair.report_first.GetIndex() : repair.first);
+	if (repair.report_last.IsValid()) {
+		hint.last_index = repair.report_last.GetIndex();
+	}
+	switch (repair.kind) {
+	case RepairKind::DESCRIPTION:
+		hint.text = repair.text;
+		break;
+	case RepairKind::INSERT:
+		hint.text = "Missing \"" + repair.text + "\"";
+		hint.Replace(repair.first, repair.first, repair.text);
+		break;
+	case RepairKind::RESPELL:
+		hint.text = "Did you mean \"" + repair.text + "\"?";
+		hint.Replace(repair.first, repair.last, repair.text);
+		break;
+	case RepairKind::CORRECT:
+		// A misspelled word is corrected if the parser gets past it, so the statement may have further errors: the
+		// correction is only worded as a repair if the corrected statement parses, and as a description of this
+		// error otherwise
+		hint.text = "Did you mean \"" + repair.text + "\"?";
+		hint.description =
+		    "\"" + statement[repair.first].text + "\" is not a keyword here, expected \"" + repair.text + "\"";
+		hint.Replace(repair.first, repair.last, repair.text);
+		break;
+	case RepairKind::SUBSTITUTE:
+		hint.text = "Did you mean \"" + repair.text + "\" instead of \"" + statement[repair.first].text + "\"?";
+		hint.Replace(repair.first, repair.last, repair.text);
+		break;
+	case RepairKind::REMOVE:
+		hint.text = "Unexpected \"" + statement[repair.first].text + "\"";
+		hint.Replace(repair.first, repair.last, string());
+		break;
+	case RepairKind::MOVE: {
+		vector<TokenEdit> edits;
+		edits.push_back({repair.first, repair.last, string()});
+		edits.push_back({repair.target, repair.target, TokenRangeText(statement, repair.first, repair.last, source)});
+		hint.repairs.push_back(std::move(edits));
+		// moved in front of an earlier clause, or behind the clause that followed it
+		if (repair.target < repair.first) {
+			hint.text =
+			    ClauseName(statement, repair.first) + " must come before " + ClauseName(statement, repair.target);
+		} else {
+			hint.text = ClauseName(statement, repair.first) + " must come after " + ClauseName(statement, repair.last);
+		}
+		break;
+	}
+	default:
+		break;
+	}
 	return hint;
 }
 
@@ -1756,20 +1857,6 @@ private:
 	unique_ptr<Matching> matching;
 };
 
-//! A keyword correction. A misspelled word is corrected if the parser gets past it, so the statement may have
-//! further errors: the correction is only worded as a repair (Did you mean "X"?) if the corrected statement parses,
-//! and as a description of this error otherwise.
-SyntaxHint CorrectionHint(const string &correction, idx_t index, const TokenIterator &tokens) {
-	SyntaxHint hint(correction, index);
-	if (StringUtil::StartsWith(correction, "Did you mean")) {
-		auto keyword = NamedText(correction);
-		hint.Replace(index, index + 1, keyword);
-		hint.description =
-		    "\"" + tokens.GetToken(index).text + "\" is not a keyword here, expected \"" + keyword + "\"";
-	}
-	return hint;
-}
-
 void VerifyHint(SyntaxHint &hint, const TokenIterator &tokens, const CompiledGrammar &grammar,
                 const ParserOptions &options);
 
@@ -1789,7 +1876,7 @@ SyntaxHint FindHint(const TokenIterator &tokens, idx_t error_index, const Compil
 	if (!at_end) {
 		auto repeated = FindRepeatedToken(tokens, error_index, grammar, options);
 		if (repeated.IsValid() && IsWordToken(tokens.GetToken(repeated.GetIndex()))) {
-			return UnexpectedHint(tokens, repeated.GetIndex());
+			return RepairHint(UnexpectedToken(tokens, repeated.GetIndex()), statement, tokens.Source());
 		}
 	}
 	// a recovery rule of the grammar knows this mistake: its message beats any other repair
@@ -1871,39 +1958,32 @@ SyntaxHint FindRepairHint(const TokenIterator &tokens, idx_t error_index, const 
 	const bool conservative = keyword_may_be_name;
 	auto &error_token = tokens.GetToken(error_index);
 	const bool at_end = IsEndOfInput(error_token);
+	auto source = tokens.Source();
 	// lexer-level repairs: two words run together, one operator written as two. They only respell what was
 	// written, so they come before corrections that replace a word (ISNOT -> IS NOT, not NOT)
 	for (idx_t back = 0; back < 2 && back <= error_index; back++) {
 		auto split = SplitWordHint(statement, error_index - back, grammar, options, true);
-		if (!split.empty()) {
-			return SyntaxHint(split, error_index - back)
-			    .Replace(error_index - back, error_index - back + 1, NamedText(split));
+		if (split.Found()) {
+			return RepairHint(split, statement, source);
 		}
 	}
 	for (idx_t back = 0; back < 3 && back <= error_index; back++) {
 		auto joined = JoinWordsHint(statement, error_index - back, grammar, options);
-		if (!joined.empty()) {
-			SyntaxHint hint(joined, error_index - back);
-			hint.last_index = error_index - back + 1;
-			hint.Replace(error_index - back, error_index - back + 2, NamedText(joined));
-			return hint;
+		if (joined.Found()) {
+			return RepairHint(joined, statement, source);
 		}
 	}
 	for (idx_t ahead = 0; ahead < 2; ahead++) {
 		auto merged = MergeOperatorsHint(statement, error_index + ahead, grammar, options);
-		if (!merged.empty()) {
-			SyntaxHint hint(merged, error_index + ahead - 1);
-			if (StringUtil::StartsWith(merged, "Did you mean")) {
-				hint.Replace(error_index + ahead - 1, error_index + ahead + 1, NamedText(merged));
-			}
-			return hint;
+		if (merged.Found()) {
+			return RepairHint(merged, statement, source);
 		}
 	}
 
 	if (!at_end && IsWordToken(error_token)) {
 		auto correction = KeywordCorrectionHint(tokens, error_index, error_index, expected, grammar, options);
-		if (!correction.empty()) {
-			return CorrectionHint(correction, error_index, tokens);
+		if (correction.Found()) {
+			return RepairHint(correction, statement, source);
 		}
 	}
 
@@ -1915,21 +1995,21 @@ SyntaxHint FindRepairHint(const TokenIterator &tokens, idx_t error_index, const 
 		previous_expected = ComputeExpectedTokens(tokens, error_index - 1, grammar, options);
 		auto correction =
 		    KeywordCorrectionHint(tokens, error_index - 1, error_index, previous_expected, grammar, options);
-		if (!correction.empty()) {
-			return CorrectionHint(correction, error_index - 1, tokens);
+		if (correction.Found()) {
+			return RepairHint(correction, statement, source);
 		}
 	}
 
 	// a keyword run together with the name or number after it
 	if (!at_end) {
 		auto split = SplitWordHint(statement, error_index, grammar, options, false, &expected);
-		if (!split.empty()) {
-			return SyntaxHint(split, error_index).Replace(error_index, error_index + 1, NamedText(split));
+		if (split.Found()) {
+			return RepairHint(split, statement, source);
 		}
 		if (previous_is_word) {
 			split = SplitWordHint(statement, error_index - 1, grammar, options, false, &previous_expected);
-			if (!split.empty()) {
-				return SyntaxHint(split, error_index - 1).Replace(error_index - 1, error_index, NamedText(split));
+			if (split.Found()) {
+				return RepairHint(split, statement, source);
 			}
 		}
 	}
@@ -1937,45 +2017,35 @@ SyntaxHint FindRepairHint(const TokenIterator &tokens, idx_t error_index, const 
 	if (!at_end) {
 		auto repeated = FindRepeatedToken(tokens, error_index, grammar, options);
 		if (repeated.IsValid()) {
-			return UnexpectedHint(tokens, repeated.GetIndex());
+			return RepairHint(UnexpectedToken(tokens, repeated.GetIndex()), statement, source);
 		}
 	}
 
 	auto missing = MissingTokenHint(tokens, error_index, expected, grammar, options);
-	if (!missing.first.empty()) {
-		SyntaxHint hint(missing.first, missing.second);
-		if (StringUtil::StartsWith(missing.first, "Missing \"")) {
-			hint.Replace(missing.second, missing.second, NamedText(missing.first));
-			hint.keyword_choice = missing.second;
+	if (missing.Found()) {
+		auto hint = RepairHint(missing, statement, source);
+		if (missing.kind == RepairKind::INSERT) {
+			hint.keyword_choice = missing.first;
 		}
 		return hint;
 	}
 
 	if (!at_end && IsStrayToken(tokens, error_index, expected, grammar, options)) {
-		auto hint = UnexpectedHint(tokens, error_index);
+		auto hint = RepairHint(UnexpectedToken(tokens, error_index), statement, source);
 		hint.keyword_choice = error_index;
 		return hint;
 	}
 
 	if (!at_end && !conservative) {
 		// a clause in the wrong position
-		vector<TokenEdit> move;
-		auto misplaced = MisplacedClauseHint(statement, error_index, grammar, options, tokens.Source(), move);
-		if (!misplaced.empty()) {
-			SyntaxHint hint(misplaced, error_index);
-			hint.repairs.push_back(std::move(move));
-			return hint;
+		auto misplaced = MisplacedClauseHint(statement, error_index, grammar, options);
+		if (misplaced.Found()) {
+			return RepairHint(misplaced, statement, source);
 		}
 		// a different keyword was meant
 		auto substitution = KeywordSubstitutionHint(statement, error_index, expected, grammar, options);
-		if (!substitution.empty()) {
-			SyntaxHint hint(substitution, error_index);
-			if (substitution.find(" instead of ") != string::npos) {
-				hint.Replace(error_index, error_index + 1, NamedText(substitution));
-			} else {
-				// Did you mean "GROUP BY"?: the keyword before and the one that was meant
-				hint.Replace(error_index - 1, error_index + 1, NamedText(substitution));
-			}
+		if (substitution.Found()) {
+			auto hint = RepairHint(substitution, statement, source);
 			hint.keyword_choice = error_index;
 			return hint;
 		}
@@ -1988,12 +2058,8 @@ SyntaxHint FindRepairHint(const TokenIterator &tokens, idx_t error_index, const 
 	    !grammar.IsStatementStart(statement[0].text)) {
 		auto statement_starts = error_index == 0 ? expected : ComputeExpectedTokens(tokens, 0, grammar, options);
 		auto not_a_statement = NotAStatementHint(statement, error_index, grammar, options, statement_starts);
-		if (!not_a_statement.empty()) {
-			SyntaxHint hint(not_a_statement, 0);
-			if (StringUtil::StartsWith(not_a_statement, "Missing \"")) {
-				hint.Replace(0, 0, NamedText(not_a_statement));
-			}
-			return hint;
+		if (not_a_statement.Found()) {
+			return RepairHint(not_a_statement, statement, source);
 		}
 	}
 
