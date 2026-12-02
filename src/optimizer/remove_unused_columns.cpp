@@ -923,15 +923,15 @@ void RemoveUnusedColumns::VisitOperator(unique_ptr<LogicalOperator> &op_ref) {
 	}
 	case LogicalOperatorType::LOGICAL_GET: {
 		LogicalOperatorVisitor::VisitOperatorExpressions(op);
-		if (!analyze) {
-			auto &get = op.Cast<LogicalGet>();
-			RemoveColumnsFromLogicalGet(get, op_ref);
-		}
 		if (!op.children.empty()) {
-			// Some LOGICAL_GET operators (e.g., table in out functions) may have a
-			// child operator. So we recurse into it if it exists.
+			// Some LOGICAL_GET operators (e.g., table in out functions) have an input child.
 			RemoveUnusedColumns remove(*this, true);
 			remove.VisitOperator(op.children[0]);
+		}
+		if (!analyze) {
+			// Re-admitting a scalar filter can replace and destroy this GET.
+			auto &get = op.Cast<LogicalGet>();
+			RemoveColumnsFromLogicalGet(get, op_ref);
 		}
 		return;
 	}

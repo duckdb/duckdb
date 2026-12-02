@@ -402,8 +402,7 @@ void TableFilterSet::PushFilter(ProjectionIndex col_idx, unique_ptr<TableFilter>
 }
 
 void TableFilterSet::PushMultiColumnFilter(unique_ptr<TableFilter> filter) {
-	const auto &expression_filter =
-	    ExpressionFilter::GetExpressionFilter(*filter, "TableFilterSet::PushMultiColumnFilter");
+	auto &expression_filter = ExpressionFilter::GetExpressionFilter(*filter, "TableFilterSet::PushMultiColumnFilter");
 	if (!expression_filter.expr || expression_filter.column_indexes.size() < 2) {
 		throw InternalException("Multi-column filter must reference at least two columns");
 	}
@@ -416,7 +415,7 @@ void TableFilterSet::PushMultiColumnFilter(unique_ptr<TableFilter> filter) {
 		}
 	}
 	// Visible references address the declared scan inputs; the optional predicate has its own argument positions.
-	ExpressionIterator::EnumerateExpression(*expression_filter.expr, [&](const Expression &expression) {
+	ExpressionIterator::EnumerateExpression(expression_filter.expr, [&](const Expression &expression) {
 		if (expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF ||
 		    (expression.GetExpressionClass() == ExpressionClass::BOUND_REF &&
 		     expression.Cast<BoundReferenceExpression>().Index() >= expression_filter.column_indexes.size())) {
