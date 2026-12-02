@@ -3657,10 +3657,21 @@ TEST_CASE("CTE uniqueness lookup is opt-in and scoped", "[optimizer][relation_st
 	Distinctness cyclic(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS, *connection.context,
 	                    [&](const LogicalCTERef &) -> optional_ptr<LogicalOperator> { return outside; });
 	REQUIRE(cyclic.GetUniqueSets(outside).empty());
-	for (auto projection : {"k", "k%2,x"}) {
-		auto incomplete = PlanStatisticsQuery(
-		    connection,
-		    string("WITH a AS MATERIALIZED (SELECT k,x FROM stats_a GROUP BY k,x) SELECT ") + projection + " FROM a");
+	LogicalCTERef recurring(TableIndex(10001), cte.table_index,
+	                        vector<LogicalType> {LogicalType::INTEGER, LogicalType::INTEGER},
+	                        vector<Identifier> {"k", "x"}, true);
+	LogicalCTERef mismatched(TableIndex(10002), cte.table_index, vector<LogicalType> {LogicalType::INTEGER},
+	                         vector<Identifier> {"k"});
+	Distinctness supplied(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS, *connection.context,
+	                      [&](const LogicalCTERef &) -> optional_ptr<LogicalOperator> { return *plan; });
+	REQUIRE(supplied.GetUniqueSets(recurring).empty());
+	REQUIRE(supplied.GetUniqueSets(mismatched).empty());
+	for (auto query : {
+	         "WITH a AS MATERIALIZED (SELECT k,x FROM stats_a GROUP BY k,x) SELECT k FROM a",
+	         "WITH a AS MATERIALIZED (SELECT k,x FROM stats_a GROUP BY k,x) SELECT k%2,x FROM a",
+	         "WITH a AS MATERIALIZED (SELECT k,x FROM stats_a GROUP BY GROUPING SETS ((k,x),(k,x))) SELECT * FROM a",
+	     }) {
+		auto incomplete = PlanStatisticsQuery(connection, query);
 		Distinctness unknown(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS, *connection.context,
 		                     [](const LogicalCTERef &) -> optional_ptr<LogicalOperator> { return nullptr; });
 		REQUIRE(unknown.GetUniqueSets(*incomplete).empty());
