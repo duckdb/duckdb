@@ -159,3 +159,29 @@ SELECT count(DISTINCT x::VARCHAR) FROM (SELECT struct_pack(a) AS x FROM (VALUES 
 ----
 2
 
+# struct_concat keeps empty member names
+query II
+SELECT struct_concat({'': 1}), typeof(struct_concat({'': 1}));
+----
+{'': 1}	STRUCT("" INTEGER)
+
+query II
+SELECT struct_concat({'': 1}, {'a': 2}), typeof(struct_concat({'': 1}, {'a': 2}));
+----
+{'': 1, 'a': 2}	STRUCT("" INTEGER, a INTEGER)
+
+statement error
+SELECT struct_concat({'': 1}, {'': 2});
+----
+<REGEX>:.*Invalid Input Error: struct_concat: Arguments contain duplicate STRUCT entry.*
+
+statement error
+SELECT struct_concat({'': 1}, (2,));
+----
+<REGEX>:.*Invalid Input Error: struct_concat: Cannot mix named and unnamed STRUCTs.*
+
+query II
+SELECT struct_concat((1,), (2,)), typeof(struct_concat((1,), (2,)));
+----
+(1, 2)	TUPLE(INTEGER, INTEGER)
+
