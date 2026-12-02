@@ -61,9 +61,9 @@ TEST_CASE("Mapped optional predicates prune but do not filter rows", "[optimizer
 	vector<optional_ptr<const BaseStatistics>> borrowed_stats {&stats[0], nullptr};
 	REQUIRE(ExpressionFilter::CheckExpressionStatistics(nullptr, *optional, borrowed_stats) ==
 	        FilterPropagateResult::NO_PRUNING_POSSIBLE);
-	borrowed_stats.clear();
+	vector<optional_ptr<const BaseStatistics>> empty_stats;
 	auto constant = CreateOptionalFilterExpression(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
-	REQUIRE(ExpressionFilter::CheckExpressionStatistics(nullptr, *constant, borrowed_stats) ==
+	REQUIRE(ExpressionFilter::CheckExpressionStatistics(nullptr, *constant, empty_stats) ==
 	        FilterPropagateResult::FILTER_ALWAYS_TRUE);
 	auto row_expression = optional->Copy();
 	ExpressionIterator::VisitExpressionMutable<BoundReferenceExpression>(
