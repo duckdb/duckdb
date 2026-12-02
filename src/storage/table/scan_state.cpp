@@ -3,6 +3,9 @@
 #include "duckdb/execution/adaptive_filter.hpp"
 #include "duckdb/parallel/async_result.hpp"
 #include "duckdb/logging/logger.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/planner/filter/expression_filter.hpp"
+#include "duckdb/planner/filter/table_filter_functions.hpp"
 #include "duckdb/storage/table/column_data.hpp"
 #include "duckdb/storage/table/column_segment.hpp"
 #include "duckdb/storage/table/row_group.hpp"
@@ -88,11 +91,26 @@ ScanFilter::ScanFilter(ClientContext &context, ProjectionIndex index, const vect
 	filter_state = TableFilterState::Initialize(context, filter);
 }
 
+ScanFilterPruningState::ScanFilterPruningState(const ExpressionFilter &filter, const vector<StorageIndex> &scan_columns)
+    : expression(ExpandOptionalFilterExpression(filter.expr->Cast<BoundFunctionExpression>())) {
+	column_ids.reserve(filter.column_indexes.size());
+	for (const auto &index : filter.column_indexes) {
+		if (index.GetIndex() >= scan_columns.size()) {
+			throw InternalException("Multi-column filter column index out of range");
+		}
+		column_ids.push_back(scan_columns[index.GetIndex()]);
+	}
+}
+
 void ScanFilterInfo::Initialize(ClientContext &context, TableFilterSet &filters,
                                 const vector<StorageIndex> &column_ids) {
 	D_ASSERT(filters.HasAnyFilters());
 	table_filters = &filters;
-	this->column_ids = &column_ids;
+	pruning_filters.reserve(filters.GetMultiColumnFilters().size());
+	for (const auto &filter : filters.GetMultiColumnFilters()) {
+		pruning_filters.emplace_back(ExpressionFilter::GetExpressionFilter(*filter, "ScanFilterInfo::Initialize"),
+		                             column_ids);
+	}
 	if (filters.HasFilters()) {
 		adaptive_filter = make_uniq<AdaptiveFilter>(filters);
 		adaptive_filter->SetLogger(context.GetContext().GetLoggerPtr());

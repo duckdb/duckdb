@@ -42,6 +42,7 @@ class ColumnData;
 class DuckTransaction;
 class RowGroupSegmentTree;
 class TableFilter;
+class ExpressionFilter;
 struct AdaptiveFilterState;
 struct TableScanOptions;
 struct ScanSamplingInfo;
@@ -190,6 +191,14 @@ struct ScanFilter {
 	}
 };
 
+//! A statistics predicate bound to storage columns for the lifetime of a scan.
+struct ScanFilterPruningState {
+	ScanFilterPruningState(const ExpressionFilter &filter, const vector<StorageIndex> &scan_columns);
+
+	unique_ptr<Expression> expression;
+	vector<StorageIndex> column_ids;
+};
+
 class ScanFilterInfo {
 public:
 	~ScanFilterInfo();
@@ -199,11 +208,8 @@ public:
 	const vector<ScanFilter> &GetFilterList() const {
 		return filter_list;
 	}
-	optional_ptr<const TableFilterSet> GetTableFilters() const {
-		return table_filters.get();
-	}
-	optional_ptr<const vector<StorageIndex>> GetColumnIds() const {
-		return column_ids;
+	const vector<ScanFilterPruningState> &GetPruningFilters() const {
+		return pruning_filters;
 	}
 
 	optional_ptr<AdaptiveFilter> GetAdaptiveFilter();
@@ -225,8 +231,8 @@ public:
 private:
 	//! The table filters (if any)
 	optional_ptr<TableFilterSet> table_filters;
-	//! Maps scan projection indexes to storage column indexes
-	optional_ptr<const vector<StorageIndex>> column_ids;
+	//! Statistics predicates and their storage inputs, prepared once for each scan state
+	vector<ScanFilterPruningState> pruning_filters;
 	//! Adaptive filter info (if any)
 	unique_ptr<AdaptiveFilter> adaptive_filter;
 	//! The set of filters

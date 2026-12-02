@@ -26,6 +26,7 @@
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
+#include "duckdb/storage/table/scan_state.hpp"
 
 using namespace duckdb;
 
@@ -104,6 +105,21 @@ TEST_CASE("Mapped optional predicates prune but do not filter rows", "[optimizer
 	REQUIRE(ExpressionFilter::CheckExpressionStatistics(*expression_copy,
 	                                                    array_ptr<const BaseStatistics>(stats.data(), stats.size())) ==
 	        FilterPropagateResult::FILTER_ALWAYS_FALSE);
+
+	// Scan initialization resolves argument and column mappings without changing the optional plan filters.
+	vector<StorageIndex> scan_columns {StorageIndex(11), StorageIndex(7)};
+	TableScanState scan_state;
+	auto &scan_filters = scan_state.GetFilterInfo();
+	scan_filters.Initialize(*con.context, filters, scan_columns);
+	auto &prepared = scan_filters.GetPruningFilters();
+	REQUIRE(prepared.size() == 2);
+	REQUIRE(prepared[0].column_ids == vector<StorageIndex> {StorageIndex(7), StorageIndex(11)});
+	REQUIRE(prepared[1].column_ids == scan_columns);
+	REQUIRE(prepared[0].expression->Equals(*comparison));
+	REQUIRE(ExpressionFilter::CheckExpressionStatistics(*prepared[1].expression,
+	                                                    array_ptr<const BaseStatistics>(stats.data(), stats.size())) ==
+	        FilterPropagateResult::FILTER_ALWAYS_FALSE);
+	REQUIRE(filters.Equals(copy));
 	con.Rollback();
 }
 
