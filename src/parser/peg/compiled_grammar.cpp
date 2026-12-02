@@ -9,6 +9,7 @@
 #include "duckdb/parser/peg/matcher/list.hpp"
 #include "duckdb/parser/peg/matcher/end_of_input_matcher.hpp"
 #include "duckdb/parser/peg/matcher/keyword_matcher.hpp"
+#include "duckdb/parser/peg/inlined_recovery_grammar.hpp"
 
 #include <algorithm>
 
@@ -714,8 +715,8 @@ shared_ptr<CompiledGrammar> CompiledGrammar::Create(const vector<reference<Gramm
 	}
 	vector<reference<const Matcher>> named_matchers;
 	auto result = Compile(grammar, {}, named_matchers);
-	// the recovery rules are not compiled here: they are only needed once a statement fails to parse
-	// the built-in recovery rules are added when they are compiled (see GetRecoveryGrammar)
+	// the recovery rules are not compiled here: they are only needed once a statement fails to parse (see
+	// GetRecoveryGrammar)
 	result->has_recovery_rules = true;
 	result->grammar_changes = std::move(grammar_changes);
 	return result;
@@ -1276,7 +1277,8 @@ optional_ptr<const RecoveryRuleMatchers> RecoveryGrammar::GetMatchers(idx_t rule
 		}
 	} catch (std::exception &ex) {
 		// A recovery rule that does not compile must not turn a syntax error into a different error for users, in
-		// any build: an extension can add rules. The rule is left out, and RecoveryGrammarError() reports it.
+		// any build: a grammar extension can change a rule that the recovery rule refers to. The rule is left out,
+		// and RecoveryGrammarError() reports it.
 		error += (error.empty() ? "" : "\n") + ("Recovery rule " + rule.name + ": " + ErrorData(ex).Message());
 		return nullptr;
 	}
@@ -1301,13 +1303,9 @@ optional_ptr<const RecoveryGrammar> CompiledGrammar::GetRecoveryGrammar() const 
 	try {
 		// Only the texts of the rules are read here, to index them by the literals they need. The matchers of a rule
 		// are built when a statement has those literals (see RecoveryGrammar::GetMatchers).
-		ParsedGrammar definitions;
-		definitions.AddBuiltinRecoveryRules();
-		for (auto &change : grammar_changes) {
-			if (change.Type() == GrammarChangeType::ADD_RECOVERY_RULE) {
-				change.Apply(definitions);
-			}
-		}
+		// The rules are those of grammar/recovery/*.gram, one per line. They are compiled against this grammar: a rule
+		// refers to the rules of the grammar as its extensions left them.
+		auto definitions = StringUtil::Split(string(const_char_ptr_cast(INLINED_PEG_RECOVERY_GRAMMAR)), '\n');
 		auto result = make_uniq<RecoveryGrammar>();
 		auto &grammar_literals = keyword_helper->GetLiteralTable();
 		result->grammar = this;
@@ -1327,7 +1325,10 @@ optional_ptr<const RecoveryGrammar> CompiledGrammar::GetRecoveryGrammar() const 
 			}
 			rule_literals += (rule_literals.empty() ? "'" : " / '") + literal + "'";
 		};
-		for (auto &definition : definitions.RecoveryRules()) {
+		for (auto &definition : definitions) {
+			if (definition.empty()) {
+				continue;
+			}
 			auto parsed = ParseRecoveryRule(definition);
 			if (parsed.is_helper) {
 				result->helper_rules.push_back(parsed.name + " <- " + parsed.elements[0]);
@@ -1425,8 +1426,8 @@ optional_ptr<const RecoveryGrammar> CompiledGrammar::GetRecoveryGrammar() const 
 		recovery_grammar = std::move(result);
 	} catch (std::exception &ex) {
 		// Recovery rules that cannot be read must not turn a syntax error into a different error for users, in any
-		// build: an extension can add rules. It does not go unnoticed either: RecoveryGrammarError() reports it, and
-		// the built-in rules are checked by inline_grammar.py and by a test.
+		// build. It does not go unnoticed either: RecoveryGrammarError() reports it, and the rules are checked by
+		// inline_grammar.py and by a test.
 		recovery_grammar.reset();
 		recovery_error = ErrorData(ex).Message();
 	}

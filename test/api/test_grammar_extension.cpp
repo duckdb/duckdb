@@ -958,48 +958,6 @@ static void ActivateGrammarExtensionTestSyntax(Connection &con) {
 	REQUIRE_NO_FAIL(*con.Query("SET active_grammar_extensions = ['extension_test_value', 'extension_test_atom']"));
 }
 
-class AddGrammarExtensionRecoveryRule final : public GrammarExtension {
-public:
-	AddGrammarExtensionRecoveryRule() : GrammarExtension("extension_recovery_rule", "A recovery rule") {
-	}
-
-	vector<GrammarChange> GetChanges() const override {
-		vector<GrammarChange> changes;
-		changes.push_back(
-		    GrammarChange::AddRecoveryRule("SelectEverythingBut <- 'SELECT' @ 'EVERYTHING' 'BUT' Identifier => "
-		                                   "\"EVERYTHING BUT is not supported, use * EXCLUDE\""));
-		return changes;
-	}
-};
-
-TEST_CASE("Grammar extensions contribute recovery rules for syntax errors", "[api][grammar_extension]") {
-	DuckDB db(nullptr);
-	GrammarExtension::Register(*db.instance, make_shared_ptr<AddGrammarExtensionRecoveryRule>());
-	Connection con(db);
-	REQUIRE_NO_FAIL(*con.Query("CREATE TABLE t(a INTEGER)"));
-
-	// the rule is not known until the extension is active
-	auto result = con.Query("SELECT EVERYTHING BUT a FROM t");
-	REQUIRE(result->HasError());
-	REQUIRE(!StringUtil::Contains(result->GetError(), "EVERYTHING BUT is not supported"));
-
-	REQUIRE_NO_FAIL(*con.Query("SET active_grammar_extensions = ['extension_recovery_rule']"));
-	result = con.Query("SELECT EVERYTHING BUT a FROM t");
-	REQUIRE(result->HasError());
-	REQUIRE(StringUtil::Contains(result->GetError(), "syntax error at or near \"EVERYTHING\""));
-	REQUIRE(StringUtil::Contains(result->GetError(), "EVERYTHING BUT is not supported, use * EXCLUDE"));
-	// the built-in recovery rules still apply
-	result = con.Query("SELECT * FROM t JOIN t");
-	REQUIRE(StringUtil::Contains(result->GetError(), "a join needs a condition"));
-	// a recovery rule never makes a statement valid, and its words stay ordinary names
-	REQUIRE_NO_FAIL(*con.Query("SELECT a AS everything FROM t"));
-	REQUIRE_NO_FAIL(*con.Query("SELECT 42"));
-
-	// the rule is listed with the changes of the extension
-	result = con.Query("SELECT count(*) FROM duckdb_grammar_changes() WHERE type = 'ADD_RECOVERY_RULE'");
-	REQUIRE(CHECK_COLUMN(result, 0, {1}));
-}
-
 namespace {
 
 //! The entries of the JSON array of strings that suggested_statements holds
@@ -1770,40 +1728,6 @@ TEST_CASE("TOP is described and no statement is suggested for it", "[api][gramma
 	}
 }
 
-class AddBrokenReplacementRule final : public GrammarExtension {
-public:
-	AddBrokenReplacementRule() : GrammarExtension("broken_replacement_rule", "A replacement that does not parse") {
-	}
-
-	vector<GrammarChange> GetChanges() const override {
-		vector<GrammarChange> changes;
-		changes.push_back(GrammarChange::AddRecoveryRule(
-		    "FrobnicateRows <- @ 'FROBNICATE' NumberLiteral => \"FROBNICATE is not supported\" -> \"LIMIT ) {2}\""));
-		return changes;
-	}
-};
-
-TEST_CASE("A replacement that does not parse is never suggested", "[api][grammar_extension]") {
-	DuckDB db(nullptr);
-	GrammarExtension::Register(*db.instance, make_shared_ptr<AddBrokenReplacementRule>());
-	Connection con(db);
-	REQUIRE_NO_FAIL(*con.Query("CREATE TABLE t(a INTEGER)"));
-	REQUIRE_NO_FAIL(*con.Query("SET active_grammar_extensions = ['broken_replacement_rule']"));
-	auto result = con.Query("SELECT a FROM t FROBNICATE 5");
-	REQUIRE(result->HasError());
-	// in every build type: a replacement that does not fit this statement must never be more than a missing suggestion
-	REQUIRE(result->GetErrorObject().Type() == ExceptionType::PARSER);
-	auto info = result->GetErrorObject().ExtraInfo();
-	REQUIRE(info["recovery_rule"] == "FrobnicateRows");
-	REQUIRE(info.count("suggested_statements") == 0);
-	REQUIRE(info.count("suggestion_verified") == 0);
-	REQUIRE(info["suggestion_suppressed"] == "the suggestion does not parse");
-	// the prose of the rule is all that is shown
-	REQUIRE(StringUtil::Contains(result->GetError(), "FROBNICATE is not supported"));
-	REQUIRE(!StringUtil::Contains(result->GetError(), "write"));
-	REQUIRE(!StringUtil::Contains(result->GetError(), "LIMIT )"));
-}
-
 TEST_CASE("A replacement leaves the semicolon of the statement where it is", "[api][grammar_extension]") {
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -1876,31 +1800,84 @@ TEST_CASE("Recovery rules name themselves and stay silent on statements that onl
 	}
 }
 
-TEST_CASE("A recovery rule that does not compile is reported", "[api][grammar_extension]") {
-	class BrokenRecoveryRule final : public GrammarExtension {
+static void CheckGrammarExtensionTestSyntax(Connection &con);
+
+TEST_CASE("Built-in recovery rules apply while grammar extensions are active", "[api][grammar_extension]") {
+	DuckDB db(nullptr);
+	RegisterGrammarExtensionTestSyntax(*db.instance);
+	Connection con(db);
+	REQUIRE_NO_FAIL(*con.Query("CREATE TABLE t(a INTEGER, b INTEGER)"));
+	auto base = CompiledGrammar::Get(*con.context);
+	ActivateGrammarExtensionTestSyntax(con);
+	// the recovery rules are compiled against the grammar of the connection, which is not the built-in one
+	REQUIRE(CompiledGrammar::Get(*con.context) != base);
+	CheckGrammarExtensionTestSyntax(con);
+
+	auto hint = GetSyntaxHint(con, "SELECT a, count(*) FROM t GROUP BY a WHERE b > 1");
+	REQUIRE(hint.is_syntax_error);
+	REQUIRE(hint.recovery_rule == "MisplacedWhereAfterGroupBy");
+	// a rule with a replacement: the statement it suggests parses with the grammar of the connection
+	hint = GetSyntaxHint(con, "SELECT a FROM t WHERE a IS NULL NOT");
+	REQUIRE(hint.recovery_rule == "IsNullNot");
+	REQUIRE(hint.suggested == vector<string> {"SELECT a FROM t WHERE a IS NOT NULL"});
+	// a recovery rule never makes a statement valid, and the syntax of the extensions still parses
+	REQUIRE_NO_FAIL(*con.Query("SELECT a FROM t"));
+	CheckGrammarExtensionTestSyntax(con);
+}
+
+TEST_CASE("A recovery rule that a grammar extension leaves without the rule it refers to is left out",
+          "[api][grammar_extension]") {
+	//! Turns OrderByExpressions into a rule with a parameter: the rules of the grammar that use it pass one, the
+	//! recovery rule OrderByInsideSetOperation refers to it without
+	class ParameterisedOrderBy final : public GrammarExtension {
 	public:
-		BrokenRecoveryRule() : GrammarExtension("broken_recovery_rule", "A recovery rule with a missing reference") {
+		ParameterisedOrderBy() : GrammarExtension("parameterised_order_by", "OrderByExpressions takes a parameter") {
 		}
 		vector<GrammarChange> GetChanges() const override {
 			vector<GrammarChange> changes;
-			changes.push_back(GrammarChange::AddRecoveryRule("Broken <- @ 'BROKEN' NoSuchRule => \"never\""));
+			changes.push_back(GrammarChange::ReplaceRule("OrderByExpressions(D) <- OrderByAll / D"));
+			changes.push_back(
+			    GrammarChange::ReplaceRule("OrderByClause <- 'ORDER' 'BY' OrderByExpressions(OrderByExpressionList)"));
+			changes.push_back(GrammarChange::ReplaceRule(
+			    "SetSortedBy <- 'SET' 'SORTED' 'BY' Parens(OrderByExpressions(OrderByExpressionList))"));
 			return changes;
 		}
 	};
-	BrokenRecoveryRule extension;
-	vector<reference<GrammarExtension>> extensions;
-	extensions.push_back(extension);
-	auto grammar = CompiledGrammar::Create(extensions);
-	// In every build type: a statement still gets its syntax error. The rule is left out when a statement needs
-	// it, the other rules still apply.
+	const string order_by_in_branch = "SELECT a FROM t ORDER BY a UNION SELECT a FROM t";
+	const string where_after_group_by = "SELECT a, count(*) FROM t GROUP BY a WHERE b > 1";
+
+	DuckDB db(nullptr);
+	GrammarExtension::Register(*db.instance, make_shared_ptr<ParameterisedOrderBy>());
+	Connection con(db);
+	REQUIRE_NO_FAIL(*con.Query("CREATE TABLE t(a INTEGER, b INTEGER)"));
+	auto hint = GetSyntaxHint(con, order_by_in_branch);
+	REQUIRE(hint.recovery_rule == "OrderByInsideSetOperation");
+
+	REQUIRE_NO_FAIL(*con.Query("SET active_grammar_extensions = ['parameterised_order_by']"));
+	// In every build type: the statement still gets its syntax error, without the rule that does not compile
+	// against this grammar
+	hint = GetSyntaxHint(con, order_by_in_branch);
+	REQUIRE(hint.is_syntax_error);
+	REQUIRE(hint.recovery_rule != "OrderByInsideSetOperation");
+	// the other rules still apply
+	hint = GetSyntaxHint(con, where_after_group_by);
+	REQUIRE(hint.recovery_rule == "MisplacedWhereAfterGroupBy");
+	hint = GetSyntaxHint(con, "SELECT a FROM t WHERE a IS NULL NOT");
+	REQUIRE(hint.recovery_rule == "IsNullNot");
+	REQUIRE(hint.suggested == vector<string> {"SELECT a FROM t WHERE a IS NOT NULL"});
+	REQUIRE_NO_FAIL(*con.Query("SELECT a FROM t"));
+
+	// exactly that rule is left out, and the grammar says why
+	auto grammar = CompiledGrammar::Get(*con.context);
 	auto recovery = grammar->GetRecoveryGrammar();
 	REQUIRE(recovery);
 	REQUIRE(!grammar->CompileRecoveryRules());
-	REQUIRE(StringUtil::Contains(grammar->RecoveryGrammarError(), "NoSuchRule"));
+	REQUIRE(StringUtil::Contains(grammar->RecoveryGrammarError(), "OrderByInsideSetOperation"));
 	idx_t compiled = 0;
 	for (idx_t i = 0; i < recovery->rules.size(); i++) {
 		auto matchers = recovery->GetMatchers(i);
-		REQUIRE((matchers != nullptr) == (recovery->rules[i].name != "Broken"));
+		INFO(recovery->rules[i].name);
+		REQUIRE((matchers != nullptr) == (recovery->rules[i].name != "OrderByInsideSetOperation"));
 		compiled += matchers ? 1 : 0;
 	}
 	REQUIRE(compiled + 1 == recovery->rules.size());

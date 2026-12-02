@@ -505,16 +505,17 @@ no generic repair explains the failure.
   pattern that starts with a rule reference is tried at every token that rule can start with.
 - `make parser-grammar` embeds the rules in `inlined_recovery_grammar.hpp` and fails if a rule references a rule
   that does not exist, uses `@`, `^` or `{n}` wrongly, or defines a name twice. A rule that fails to compile at run
-  time (one added by an extension) never raises an error of its own: the rule is left out, the other rules still
-  apply, and `CompiledGrammar::RecoveryGrammarError()` reports why;
+  time (a grammar extension changed a rule it refers to) never raises an error of its own: the rule is left out,
+  the other rules still apply, and `CompiledGrammar::RecoveryGrammarError()` reports why;
   `test/api/test_grammar_extension.cpp` compiles all built-in rules (`CompiledGrammar::CompileRecoveryRules`).
 - Add a case to `test/sql/parser/recovery_rules/` for each rule. For a rule with a replacement, use tables and
   columns of the schema in `test/api/test_grammar_extension.cpp`, so that the suggested statement binds. Add a case with
   the statement that is meant to `test/sql/parser/syntax_error_equivalence.test`; a replacement that is not what
   was meant in every query it can match in (a subquery, a branch of a set operation) must not be suggested there.
 
-Extensions add recovery rules for their own syntax with `GrammarChange::AddRecoveryRule(definition)`; the rule can
-reference the rules the extension adds. Grammars built by a `DialectExtension` do not get recovery rules yet.
+Recovery rules are built in: a grammar extension cannot add any. The rules are compiled against the grammar of the
+connection, so they keep working while grammar extensions are active, and a rule that refers to a grammar rule an
+extension replaced uses the replacement. Grammars built by a `DialectExtension` do not get recovery rules yet.
 
 ## Extending the Grammar from Extensions
 
@@ -535,7 +536,6 @@ A `GrammarExtension` (`grammar_extension.hpp`) is a named, composable set of `Gr
 | `RemoveChoice(rule, find_cursor)` / `ReplaceChoice(rule, choice, find_cursor)` | Remove or replace an alternative |
 | `SetTransformProcess(rule, transform_process)` | Attach a transform process to an existing rule |
 | `AddTerminalRuleOverride(rule, matcher_factory)` | Replace a rule with a custom `Matcher` |
-| `AddRecoveryRule(definition)` | Add a recovery rule for syntax errors (see Recovery Rules) |
 
 Choices can reference built-in rules, so `GrammarChange::AddChoice("UnreservedKeyword", "'ANSWER'")` adds a keyword and
 `GrammarChange::PrependChoice("SelectAtom", "PipeSelectAtom")` hooks a new statement form into `SELECT`.

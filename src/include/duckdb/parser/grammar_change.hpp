@@ -21,8 +21,7 @@ enum class GrammarChangeType : uint8_t {
 	REPLACE_CHOICE,
 	REPLACE_RULE,
 	SET_TRANSFORM,
-	ADD_TERMINAL_RULE_OVERRIDE,
-	ADD_RECOVERY_RULE
+	ADD_TERMINAL_RULE_OVERRIDE
 };
 
 //! A structured change to apply while constructing a PEG grammar.
@@ -47,9 +46,6 @@ public:
 	                                                    bool collapsible = false, bool suppress_suggestions = false);
 	DUCKDB_API static GrammarChange AddTerminalRuleOverride(const string &rule_name,
 	                                                        terminal_rule_matcher_factory_t matcher_factory);
-
-	//! See ParsedGrammar::AddRecoveryRule
-	DUCKDB_API static GrammarChange AddRecoveryRule(const string &rule_definition);
 
 	GrammarChangeType Type() const {
 		return type;

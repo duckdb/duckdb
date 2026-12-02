@@ -1425,7 +1425,7 @@ struct LastTokenPositions {
 	vector<int32_t> literals;
 };
 
-//! The search for the recovery rule of the grammar that applies to a failure (see ParsedGrammar::AddRecoveryRule).
+//! The search for the recovery rule of the grammar that applies to a failure (see RecoveryGrammar).
 //! A rule applies if its offending span contains the token the parser failed on. Of the rules that apply, the one
 //! that matches the most tokens wins (it knows the most about the mistake), then the one declared first. Regular
 //! rules are consulted before the generic repairs, fallback rules after them; each kind is only searched when the

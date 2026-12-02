@@ -94,17 +94,6 @@ public:
 	//! while transforming: the depth of the expression trees is bounded by the levels of the rules on the stack
 	DUCKDB_API void SetExpressionDepth(const string &rule_name, ExpressionDepthKind kind);
 	DUCKDB_API void AddTerminalRuleOverride(const string &rule_name, terminal_rule_matcher_factory_t matcher_factory);
-	//! Adds a recovery rule: `Name <- context @ offending span => "message"` (see the README for the full syntax:
-	//! ^ for the start of a statement, {n} placeholders, `fallback` rules and helper rules). Recovery rules are not
-	//! part of the grammar that statements are parsed with. They are read the first time a statement fails to parse
-	//! (see CompiledGrammar::GetRecoveryGrammar) and only improve the syntax error: when the
-	//! pattern matches around the token the parser failed on, the message is reported for the span after the @.
-	DUCKDB_API void AddRecoveryRule(const string &rule_definition);
-	//! Adds the recovery rules of the built-in grammar (grammar/recovery/*.gram); CreateDefault leaves them out
-	DUCKDB_API void AddBuiltinRecoveryRules();
-	const vector<string> &RecoveryRules() const {
-		return recovery_rules;
-	}
 
 private:
 	friend class DialectExtension;
@@ -128,8 +117,6 @@ private:
 	StringHeap string_heap;
 	case_insensitive_map_t<unique_ptr<ParsedGrammarRule>> rules;
 	vector<terminal_rule_override_callback_t> terminal_rule_override_callbacks;
-	//! See AddRecoveryRule
-	vector<string> recovery_rules;
 };
 
 //! Immutable semantic data referenced directly by matchers and parse results.

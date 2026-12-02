@@ -7,14 +7,12 @@
 #else
 #include "duckdb/parser/peg/inlined_grammar.hpp"
 #endif
-#include "duckdb/parser/peg/inlined_recovery_grammar.hpp"
 
 namespace duckdb {
 
 ParsedGrammar::ParsedGrammar(ParsedGrammar &&other) noexcept
     : rules(std::move(other.rules)),
-      terminal_rule_override_callbacks(std::move(other.terminal_rule_override_callbacks)),
-      recovery_rules(std::move(other.recovery_rules)) {
+      terminal_rule_override_callbacks(std::move(other.terminal_rule_override_callbacks)) {
 	string_heap.Move(other.string_heap);
 }
 
@@ -26,7 +24,6 @@ ParsedGrammar &ParsedGrammar::operator=(ParsedGrammar &&other) noexcept {
 		string_heap.Move(other.string_heap);
 		rules = std::move(other.rules);
 		terminal_rule_override_callbacks = std::move(other.terminal_rule_override_callbacks);
-		recovery_rules = std::move(other.recovery_rules);
 	}
 	return *this;
 }
@@ -55,24 +52,6 @@ ParsedGrammar ParsedGrammar::CreateDefault() {
 	auto result = Parse(grammar);
 	PEGTransformerFactory::RegisterDefaultTransforms(result);
 	return result;
-}
-
-void ParsedGrammar::AddBuiltinRecoveryRules() {
-	// one per line (see grammar/recovery/*.gram). They are not needed to parse a statement, so a grammar only gets
-	// them when its recovery rules are compiled, after the first syntax error.
-	for (auto &rule : StringUtil::Split(string(const_char_ptr_cast(INLINED_PEG_RECOVERY_GRAMMAR)), '\n')) {
-		if (!rule.empty()) {
-			AddRecoveryRule(rule);
-		}
-	}
-}
-
-void ParsedGrammar::AddRecoveryRule(const string &rule_definition) {
-	if (rule_definition.find("<-") == string::npos) {
-		throw InvalidInputException("Recovery rule \"%s\" must have the form Name <- pattern => \"message\"",
-		                            rule_definition);
-	}
-	recovery_rules.push_back(rule_definition);
 }
 
 optional_ptr<const ParsedGrammarRule> ParsedGrammar::GetRule(const string &rule_name) const {

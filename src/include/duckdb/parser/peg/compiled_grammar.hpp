@@ -34,8 +34,9 @@ struct RecoveryElementStart {
 	vector<uint64_t> literals;
 };
 
-//! A recovery rule (see ParsedGrammar::AddRecoveryRule): what the search for a rule needs to know before it matches
-//! anything. The matchers of the rule are built when a statement needs them (see RecoveryGrammar::GetMatchers).
+//! A recovery rule (see "Recovery Rules" in src/parser/peg/README.md): what the search for a rule needs to know before
+//! it matches anything. The matchers of the rule are built when a statement needs them (see
+//! RecoveryGrammar::GetMatchers).
 struct RecoveryRule {
 	string name;
 	//! The message, with {n} standing for the text matched by the n-th element of the pattern
@@ -226,7 +227,8 @@ private:
 	//! given. Called with recovery_lock held.
 	const GrammarClauses &GetClauses(optional_ptr<const string> scope_start = nullptr) const;
 	mutable unique_ptr<GrammarClauses> clauses;
-	//! The changes this grammar was created with on top of the built-in grammar, to rebuild it with recovery rules
+	//! The changes this grammar was created with on top of the built-in grammar, to rebuild its rules for a syntax
+	//! error
 	vector<GrammarChange> grammar_changes;
 	bool has_recovery_rules = false;
 	mutable mutex recovery_lock;
