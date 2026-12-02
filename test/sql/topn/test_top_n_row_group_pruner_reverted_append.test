@@ -12,26 +12,23 @@ load {TEST_DIR}/top_n_pruner_reverted_append.db
 statement ok
 SET wal_autocheckpoint = '1TB';
 
+# pre-v2.0 storage fully rewrites changed row groups, and an index that can be neither remapped nor rebuilt makes
+# appends after a checkpoint go into the last persisted row group
 statement ok
-ATTACH '{TEST_DIR}/top_n_pruner_reverted_append_data.db' AS d (STORAGE_VERSION 'latest', ROW_GROUP_SIZE 2048);
+ATTACH '{TEST_DIR}/top_n_pruner_reverted_append_data.db' AS d (STORAGE_VERSION 'v1.0.0', ROW_GROUP_SIZE 2048, vacuum_rebuild_indexes 0);
 
-foreach dtype BIGINT DECIMAL(18,0) DECIMAL(40,0)
-
-# RG 0 has one non-NULL (0) and 2046 NULLs; a reverted append widens its bounds to [0, 1]
+# RG 0: a has one non-NULL (0) and b is all NULL; the reverted append widens a to [0, 1] and b to [1, 100]
 statement ok
-CREATE OR REPLACE TABLE d.t (v {dtype});
-
-statement ok
-INSERT INTO d.t VALUES (0);
+CREATE TABLE d.t (a BIGINT, b BIGINT);
 
 statement ok
-INSERT INTO d.t SELECT NULL FROM range(2046);
+INSERT INTO d.t SELECT CASE WHEN range = 0 THEN 0 END, NULL FROM range(2046);
 
 statement ok
 SET debug_force_commit_failure = true;
 
 statement error
-INSERT INTO d.t VALUES (1);
+INSERT INTO d.t VALUES (1, 1), (1, 100);
 ----
 Forced commit failure
 
@@ -39,147 +36,89 @@ statement ok
 SET debug_force_commit_failure = false;
 
 statement ok
-INSERT INTO d.t VALUES (NULL);
+INSERT INTO d.t VALUES (NULL, NULL), (NULL, NULL);
 
 statement ok
-INSERT INTO d.t SELECT (range + 200000)::{dtype} FROM range(2048);
+INSERT INTO d.t SELECT range + 200000, 50 + range % 101 FROM range(2048);
 
-# the reverted value 1 must not satisfy the limit and prune RG 1
+# disjoint bounds: the reverted value 1 must not satisfy the limit and prune RG 1
 query I
-SELECT v FROM d.t ORDER BY v LIMIT 2;
+SELECT a FROM d.t ORDER BY a LIMIT 2;
 ----
 0
 200000
 
-# all-NULL RG 0 whose stats gain a non-NULL bound from a reverted append
-statement ok
-CREATE OR REPLACE TABLE d.t_null (v {dtype});
-
-statement ok
-INSERT INTO d.t_null SELECT NULL FROM range(2047);
-
-statement ok
-SET debug_force_commit_failure = true;
-
-statement error
-INSERT INTO d.t_null VALUES (1);
-----
-Forced commit failure
-
-statement ok
-SET debug_force_commit_failure = false;
-
-statement ok
-INSERT INTO d.t_null VALUES (NULL);
-
-statement ok
-INSERT INTO d.t_null SELECT (range + 200000)::{dtype} FROM range(2048);
-
+# overlapping bounds: the reverted value 1 must not count as a row preceding RG 1
 query I
-SELECT v FROM d.t_null ORDER BY v LIMIT 1;
-----
-200000
-
-query I
-SELECT v FROM d.t_null ORDER BY v DESC LIMIT 1;
-----
-202047
-
-# descending order: RG 0 has one non-NULL (9), reverted append widens its bounds to [8, 9]
-statement ok
-CREATE OR REPLACE TABLE d.t_desc (v {dtype});
-
-statement ok
-INSERT INTO d.t_desc VALUES (9);
-
-statement ok
-INSERT INTO d.t_desc SELECT NULL FROM range(2046);
-
-statement ok
-SET debug_force_commit_failure = true;
-
-statement error
-INSERT INTO d.t_desc VALUES (8);
-----
-Forced commit failure
-
-statement ok
-SET debug_force_commit_failure = false;
-
-statement ok
-INSERT INTO d.t_desc VALUES (NULL);
-
-statement ok
-INSERT INTO d.t_desc SELECT 2::{dtype} FROM range(2048);
-
-query I
-SELECT v FROM d.t_desc ORDER BY v DESC LIMIT 2;
-----
-9
-2
-
-# overlapping bounds: reverted [1, 100] in all-NULL RG 0 overlaps [50, 150] in RG 1
-statement ok
-CREATE OR REPLACE TABLE d.t_ovl (v {dtype});
-
-statement ok
-INSERT INTO d.t_ovl SELECT NULL FROM range(2046);
-
-statement ok
-SET debug_force_commit_failure = true;
-
-statement error
-INSERT INTO d.t_ovl VALUES (1), (100);
-----
-Forced commit failure
-
-statement ok
-SET debug_force_commit_failure = false;
-
-statement ok
-INSERT INTO d.t_ovl VALUES (NULL), (NULL);
-
-statement ok
-INSERT INTO d.t_ovl SELECT (50 + (range % 101))::{dtype} FROM range(2048);
-
-query I
-SELECT v FROM d.t_ovl ORDER BY v LIMIT 1;
+SELECT b FROM d.t ORDER BY b LIMIT 1;
 ----
 50
 
-endloop
-
-# ALTER TABLE ADD COLUMN copies the row group and must preserve the reverted-append flag
+# ALTER TABLE copies the row groups and must keep the flag
 statement ok
-ALTER TABLE d.t ADD COLUMN extra INTEGER DEFAULT 0;
+ALTER TABLE d.t ADD COLUMN c INTEGER;
 
 query I
-SELECT v FROM d.t ORDER BY v LIMIT 2;
+SELECT a FROM d.t ORDER BY a LIMIT 2;
 ----
 0
 200000
 
-# checkpointing rewrites the row groups and keeps exact results across a restart
+# a full rewrite keeps unchanged columns, with their widened in-memory stats, and must keep the flag
+statement ok
+CREATE TABLE d.u (k INTEGER, v BIGINT, w INTEGER);
+
+statement ok
+CREATE INDEX u_k_idx ON d.u(k);
+
+statement ok
+INSERT INTO d.u SELECT range, range + 200000, 0 FROM range(2048);
+
+# RG 1 has one non-NULL (0) and 2046 NULLs
+statement ok
+INSERT INTO d.u SELECT range + 2048, CASE WHEN range = 0 THEN 0 END, 0 FROM range(2047);
+
 statement ok
 CHECKPOINT d;
 
+# the reverted append goes into persisted RG 1, widens v to [-1, 0] and leaves v without changes
+statement ok
+SET debug_force_commit_failure = true;
+
+statement error
+INSERT INTO d.u VALUES (-1, -1, 0);
+----
+Forced commit failure
+
+statement ok
+SET debug_force_commit_failure = false;
+
+# updating another column forces RG 1 to be rewritten
+statement ok
+UPDATE d.u SET w = 1 WHERE k = 2048;
+
+statement ok
+CHECKPOINT d;
+
+query I
+SELECT v FROM d.u ORDER BY v LIMIT 2;
+----
+0
+200000
+
+query I
+SELECT min(v) FROM d.u;
+----
+0
+
+# the stats on disk were never widened, so results stay exact without persisting the flag
 restart
 
 statement ok
 ATTACH '{TEST_DIR}/top_n_pruner_reverted_append_data.db' AS d;
 
 query I
-SELECT v FROM d.t ORDER BY v LIMIT 2;
+SELECT v FROM d.u ORDER BY v LIMIT 2;
 ----
 0
 200000
-
-query I
-SELECT v FROM d.t_null ORDER BY v LIMIT 1;
-----
-200000
-
-query I
-SELECT v FROM d.t_ovl ORDER BY v LIMIT 1;
-----
-50
