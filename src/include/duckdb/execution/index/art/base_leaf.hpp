@@ -55,9 +55,14 @@ public:
 	}
 
 	//! Returns a pointer to the bytes in the leaf.
-	//! The pointer's data is valid as long as the leaf is valid.
-	array_ptr<uint8_t> GetBytes() {
-		return array_ptr<uint8_t>(key, count);
+	//! The pointer data is valid as long as the arena is valid.
+	array_ptr<uint8_t> GetBytes(ArenaAllocator &arena) const {
+		auto mem = arena.AllocateAligned(sizeof(uint8_t) * count);
+		array_ptr<uint8_t> bytes(mem, count);
+		for (uint8_t i = 0; i < count; i++) {
+			bytes[i] = key[i];
+		}
+		return bytes;
 	}
 
 	//! Get the first byte greater than or equal to the byte.
@@ -90,7 +95,8 @@ public:
 	//! Insert a byte.
 	static void InsertByte(ART &art, NodePtr &node_ptr, const uint8_t byte);
 	//! Delete a byte.
-	static void DeleteByte(ART &art, NodePtr &node_ptr, NodePtr &parent_ptr, const uint8_t byte, const ARTKey &row_id);
+	static void DeleteByte(ART &art, NodePtrHandle node_ptr_handle, NodePtr &parent_ptr, const uint8_t byte,
+	                       const ARTKey &row_id);
 
 private:
 	static void ShrinkNode15Leaf(ART &art, NodePtr &node7_leaf_ptr, NodePtr &node15_leaf_ptr);

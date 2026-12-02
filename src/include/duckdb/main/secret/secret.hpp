@@ -17,15 +17,20 @@
 
 namespace duckdb {
 class BaseSecret;
+class Context;
 struct SecretEntry;
-struct FileOpenerInfo;
+struct FileLookupInfo;
 struct CreateSecretInfo;
-class FileOpener;
 
 //! The lifetime of a secret
 enum class SecretPersistType : uint8_t { DEFAULT, TEMPORARY, PERSISTENT, TRANSACTION };
 
 //! Input passed to a CreateSecretFunction
+//! State a CreateSecretFunction carries along, handed to its function through the CreateSecretInput
+struct CreateSecretFunctionInfo {
+	virtual ~CreateSecretFunctionInfo() = default;
+};
+
 struct CreateSecretInput {
 	//! type
 	Identifier type;
@@ -43,6 +48,8 @@ struct CreateSecretInput {
 	OnCreateConflict on_conflict;
 	//! lifetime of the secret
 	SecretPersistType persist_type;
+	//! the info of the function creating the secret, if it has any
+	optional_ptr<CreateSecretFunctionInfo> function_info;
 };
 
 typedef unique_ptr<BaseSecret> (*secret_deserializer_t)(Deserializer &deserializer, BaseSecret base_secret);
@@ -55,6 +62,7 @@ public:
 	Identifier provider;
 	create_secret_function_t function;
 	named_parameter_type_map_t named_parameters;
+	shared_ptr<CreateSecretFunctionInfo> info;
 };
 
 //! CreateSecretFunctionsSet contains multiple functions of a single type, identified by the provider. The provider
@@ -272,12 +280,12 @@ private:
 class KeyValueSecretReader {
 public:
 	//! Manually pass in a secret reference
-	KeyValueSecretReader(const KeyValueSecret &secret_p, FileOpener &opener_p);
+	KeyValueSecretReader(const KeyValueSecret &secret_p, Context &context_p);
 
 	//! Initializes the KeyValueSecretReader by fetching the secret automatically
-	KeyValueSecretReader(FileOpener &opener_p, optional_ptr<FileOpenerInfo> info, const char **secret_types,
+	KeyValueSecretReader(Context &context_p, optional_ptr<FileLookupInfo> info, const char **secret_types,
 	                     idx_t secret_types_len);
-	KeyValueSecretReader(FileOpener &opener_p, optional_ptr<FileOpenerInfo> info, const char *secret_type);
+	KeyValueSecretReader(Context &context_p, optional_ptr<FileLookupInfo> info, const char *secret_type);
 
 	//! Initialize KeyValueSecretReader from a db instance
 	KeyValueSecretReader(DatabaseInstance &db, const char **secret_types, idx_t secret_types_len, string path);
@@ -349,7 +357,7 @@ protected:
 	//! Secrets/settings will be fetched either through a context (local + global settings) or a databaseinstance
 	//! (global only)
 	optional_ptr<DatabaseInstance> db;
-	optional_ptr<ClientContext> context;
+	optional_ptr<Context> context;
 
 	string path;
 };

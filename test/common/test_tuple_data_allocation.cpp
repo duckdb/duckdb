@@ -5,6 +5,7 @@
 #include "duckdb/common/types/row/tuple_data_iterator.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
+#include "test_helpers.hpp"
 
 namespace duckdb {
 
@@ -18,7 +19,7 @@ TEST_CASE("Integer-partitioned row append respects the source selection", "[tupl
 	vector<LogicalType> types {LogicalType::BIGINT};
 	auto layout = make_shared_ptr<TupleDataLayout>();
 	layout->Initialize(types, TupleDataValidityType::CAN_HAVE_NULL_VALUES);
-	TupleDataCollection source(buffer_manager, layout, MemoryTag::ORDER_BY);
+	TupleDataCollection source(buffer_manager, layout, MemoryTag::ORDER_BY, nullptr, *con.context);
 	TupleDataAppendState source_state;
 	source.InitializeAppend(source_state, TupleDataPinProperties::KEEP_EVERYTHING_PINNED);
 	DataChunk chunk;
@@ -34,7 +35,8 @@ TEST_CASE("Integer-partitioned row append respects the source selection", "[tupl
 	}
 	source.Append(source_state, chunk);
 
-	IntegerPartitionedTupleData target(buffer_manager, layout, MemoryTag::ORDER_BY, 0, Value::BIGINT(0), 3);
+	IntegerPartitionedTupleData target(buffer_manager, layout, MemoryTag::ORDER_BY, 0, Value::BIGINT(0), 3,
+	                                   *con.context);
 	PartitionedTupleDataAppendState target_state;
 	target.InitializeAppendState(target_state);
 	SelectionVector selection(5);
@@ -73,8 +75,8 @@ TEST_CASE("Tuple data allocation accounting follows retained blocks", "[tuple_da
 	vector<LogicalType> types {LogicalType::BIGINT, LogicalType::VARCHAR};
 	auto layout = make_shared_ptr<TupleDataLayout>();
 	layout->Initialize(types, TupleDataValidityType::CAN_HAVE_NULL_VALUES);
-	TupleDataCollection first(buffer_manager, layout, MemoryTag::HASH_TABLE);
-	TupleDataCollection second(buffer_manager, layout, MemoryTag::HASH_TABLE);
+	TupleDataCollection first(buffer_manager, layout, MemoryTag::HASH_TABLE, nullptr, *con.context);
+	TupleDataCollection second(buffer_manager, layout, MemoryTag::HASH_TABLE, nullptr, *con.context);
 	REQUIRE(first.GetBlockAllocationSize() == 0);
 
 	DataChunk chunk;
@@ -151,7 +153,7 @@ TEST_CASE("Tuple data heap reclamation crosses chunks without heap references", 
 			vector<LogicalType> types {LogicalType::VARCHAR};
 			auto layout = make_shared_ptr<TupleDataLayout>();
 			layout->Initialize(types, TupleDataValidityType::CAN_HAVE_NULL_VALUES);
-			TupleDataCollection collection(buffer_manager, layout, MemoryTag::ORDER_BY);
+			TupleDataCollection collection(buffer_manager, layout, MemoryTag::ORDER_BY, nullptr, *con.context);
 			const auto large_string_size =
 			    MaxValue<idx_t>(1024, 4 * buffer_manager.GetBlockSize() / STANDARD_VECTOR_SIZE);
 			auto payload_for_chunk = [&](idx_t chunk_idx) {
@@ -229,6 +231,44 @@ TEST_CASE("Tuple data heap reclamation crosses chunks without heap references", 
 			REQUIRE(chunk_idx == test_case.string_lengths.size());
 		}
 	}
+}
+
+TEST_CASE("Out-of-memory pin during append does not leave counted rows", "[tuple_data_allocation]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	// Unpinned blocks can be evicted, and the fillers below can reach the limit
+	REQUIRE_NO_FAIL(con.Query("SET temp_directory='" + TestCreatePath("tuple_data_allocation_oom") + "'"));
+	REQUIRE_NO_FAIL(con.Query("SET memory_limit='2MB'"));
+	auto &buffer_manager = BufferManager::GetBufferManager(*con.context);
+
+	// With an aggregate destructor, appends re-pin the row block to zero the states
+	AggregateFunction function({}, LogicalType::BIGINT, nullptr, nullptr, nullptr, nullptr, nullptr,
+	                           AggregateFunction::NoClusterUpdate(), AggregateFunction::NoBind(),
+	                           [](Vector &, AggregateInputData &, idx_t) {});
+	vector<AggregateObject> aggregates;
+	aggregates.emplace_back(BoundAggregateFunction(function), nullptr, 0, sizeof(uint64_t), AggregateType::NON_DISTINCT,
+	                        PhysicalType::INT64);
+	vector<LogicalType> types {LogicalType::BIGINT};
+	auto layout = make_shared_ptr<TupleDataLayout>();
+	layout->Initialize(types, std::move(aggregates), TupleDataValidityType::CAN_HAVE_NULL_VALUES);
+	TupleDataCollection collection(buffer_manager, layout, MemoryTag::HASH_TABLE, nullptr, *con.context);
+	DataChunk chunk;
+	chunk.Initialize(Allocator::DefaultAllocator(), types);
+	chunk.data[0].Sequence(0, 1, STANDARD_VECTOR_SIZE);
+	chunk.CheckCardinality(STANDARD_VECTOR_SIZE);
+	// Leaves room in the row block, which is unpinned afterwards
+	collection.Append(chunk);
+
+	// Evict the row block and pin all remaining memory
+	vector<BufferHandle> fillers;
+	try {
+		while (true) {
+			fillers.push_back(buffer_manager.Allocate(MemoryTag::EXTENSION, buffer_manager.GetBlockSize()));
+		}
+	} catch (std::exception &) {
+	}
+	REQUIRE_THROWS_WITH(collection.Append(chunk), Catch::Contains("failed to pin block"));
+	REQUIRE(collection.ChunkCount() == 1);
 }
 
 } // namespace duckdb

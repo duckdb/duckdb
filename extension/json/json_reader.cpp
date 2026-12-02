@@ -4,7 +4,6 @@
 
 #include <utility>
 
-#include "duckdb/common/file_opener.hpp"
 #include "duckdb/common/file_open_flags.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
@@ -19,7 +18,7 @@ JSONBufferHandle::JSONBufferHandle(JSONReader &reader, idx_t buffer_index_p, idx
       buffer_size(buffer_size_p), buffer_start(buffer_start_p), remainder_start(DConstants::INVALID_INDEX) {
 }
 
-JSONFileHandle::JSONFileHandle(QueryContext context_p, unique_ptr<FileHandle> file_handle_p, Allocator &allocator_p)
+JSONFileHandle::JSONFileHandle(Context &context_p, unique_ptr<FileHandle> file_handle_p, Allocator &allocator_p)
     : context(context_p), file_handle(std::move(file_handle_p)), allocator(allocator_p),
       can_seek(file_handle->CanSeek()), file_size(file_handle->GetFileSize()),
       compressed(file_handle->GetFileCompressionType() != FileCompressionType::UNCOMPRESSED), read_position(0),
@@ -31,7 +30,7 @@ bool JSONFileHandle::IsOpen() const {
 }
 
 void JSONFileHandle::Close() {
-	if (IsOpen() && !file_handle->IsPipe()) {
+	if (IsOpen() && !file_handle->IsPipe(context)) {
 		file_handle->Close();
 		file_handle = nullptr;
 	}
@@ -89,7 +88,7 @@ bool JSONFileHandle::CanSeek() const {
 }
 
 bool JSONFileHandle::IsPipe() const {
-	return file_handle->IsPipe();
+	return file_handle->IsPipe(context);
 }
 
 FileHandle &JSONFileHandle::GetHandle() {
@@ -107,7 +106,7 @@ bool JSONFileHandle::GetPositionAndSize(idx_t &position, idx_t &size, idx_t requ
 	read_position += size;
 
 	requested_reads++;
-	if (size == 0) {
+	if (Remaining() == 0) {
 		last_read_requested = true;
 	}
 
@@ -1145,18 +1144,16 @@ void JSONReader::FinalizeBuffer(JSONReaderScanState &scan_state) {
 	}
 
 	// we read something
-	// skip over the array start if required
-	if (!scan_state.is_last) {
-		if (scan_state.buffer_index.GetIndex() == 0) {
-			// the file starts at the buffer offset, which leaves room for the end of a previous buffer when the file
-			// is read in parallel
-			idx_t bom_size = 0;
-			StringUtil::SkipBOM(scan_state.buffer_ptr + scan_state.buffer_offset,
-			                    scan_state.buffer_size - scan_state.buffer_offset, bom_size);
-			scan_state.buffer_offset += bom_size;
-			if (GetFormat() == JSONFormat::ARRAY) {
-				SkipOverArrayStart(scan_state);
-			}
+	// skip over the BOM and the array start if required
+	if (scan_state.buffer_index.GetIndex() == 0 && scan_state.buffer_size >= scan_state.buffer_offset) {
+		// the file starts at the buffer offset, which leaves room for the end of a previous buffer when the file
+		// is read in parallel
+		idx_t bom_size = 0;
+		StringUtil::SkipBOM(scan_state.buffer_ptr + scan_state.buffer_offset,
+		                    scan_state.buffer_size - scan_state.buffer_offset, bom_size);
+		scan_state.buffer_offset += bom_size;
+		if (GetFormat() == JSONFormat::ARRAY) {
+			SkipOverArrayStart(scan_state);
 		}
 	}
 	// then finalize the buffer
@@ -1280,19 +1277,19 @@ bool JSONReader::PrepareBufferForRead(JSONReaderScanState &scan_state) {
 
 bool JSONReader::PrepareBufferSeek(JSONReaderScanState &scan_state) {
 	scan_state.request_size = scan_state.buffer_capacity / 2 - scan_state.prev_buffer_remainder - YYJSON_PADDING_SIZE;
-	if (!IsOpen()) {
+	if (!HasFileHandle()) {
 		return false;
 	}
 	auto &file_handle = GetFileHandle();
-
-	if (file_handle.LastReadRequested()) {
+	// the last read may close the handle concurrently, so check this before IsOpen()
+	if (file_handle.LastReadRequested() || !IsOpen()) {
 		return false;
 	}
 	if (!file_handle.GetPositionAndSize(scan_state.read_position, scan_state.read_size, scan_state.request_size)) {
 		return false; // We weren't able to read
 	}
 	scan_state.buffer_index = GetBufferIndex();
-	scan_state.is_last = scan_state.read_size == 0;
+	scan_state.is_last = file_handle.LastReadRequested();
 	scan_state.needs_to_read = true;
 	scan_state.buffer_size = 0;
 	return true;
