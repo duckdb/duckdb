@@ -1092,12 +1092,9 @@ TEST_CASE("What a syntax error hint says to write parses and binds on a schema",
 			}
 			auto info = result->GetErrorObject().ExtraInfo();
 			// A replacement that does not parse where it was applied is a bug of the rule or of the repair: the parser
-			// only withholds it, so it is caught here. (A misspelled keyword is the exception: its correction is found
-			// by getting past the word, not by a full parse, and it is then worded as a description.)
+			// only withholds it, so it is caught here.
 			auto suppressed_entry = info.find("suggestion_suppressed");
-			if (suppressed_entry != info.end() && suppressed_entry->second == "the suggestion does not parse" &&
-			    (info.count("recovery_rule") ||
-			     !StringUtil::Contains(result->GetError(), "is not a keyword here, expected"))) {
+			if (suppressed_entry != info.end() && suppressed_entry->second == "the suggestion does not parse") {
 				suppressed.insert(sql + "  =>  " + result->GetError());
 			}
 			auto suggested = info.find("suggested_statements");
@@ -1145,7 +1142,9 @@ TEST_CASE("What a syntax error hint says to write parses and binds on a schema",
 	}
 	INFO(suppressed_list);
 	REQUIRE(suppressed.empty());
-	REQUIRE(checked > 120);
+	// (a repair that is one of several, or that removes or replaces a token that was written on purpose, is named
+	// without a statement: the test files have fewer suggestions than hints)
+	REQUIRE(checked > 100);
 	// most suggestions bind
 	REQUIRE(bound * 10 > checked * 8);
 
@@ -1698,13 +1697,15 @@ TEST_CASE("What a syntax error hint says to write returns what the intended stat
 	}
 	INFO(StringUtil::Join(untested, ", "));
 	REQUIRE(untested.empty());
-	// and so has every kind of generic repair: a repeated word, a stray token, quoting, a word split in two, two
-	// words joined, two operators merged, a corrected keyword, a missing keyword, a missing bracket, a moved clause,
-	// a replaced keyword, a missing first keyword
+	// and so has every kind of generic repair that suggests a statement: a repeated keyword, a repeated comma,
+	// quoting, a word split in two, two words joined, two operators merged, a corrected keyword, a missing keyword,
+	// a missing bracket, a moved clause, a missing first keyword. (A repeated operator, a stray token and a keyword
+	// in place of another keyword are described and suggest nothing: removing or replacing a token that was written
+	// on purpose can change what the statement means. Their cases above require that nothing is suggested.)
 	for (auto &marker :
-	     {"Unexpected \"AND\"", "Unexpected \",\"", "To use it as a name, quote it", "Did you mean \"GROUP BY\"?",
+	     {"Unexpected \"WHERE\"", "Unexpected \",\"", "To use it as a name, quote it", "Did you mean \"GROUP BY\"?",
 	      "Did you mean \"ORDER\"?", "Did you mean \"<>\"?", "Did you mean \"FROM\"?", "Missing \"BY\"",
-	      "Missing \")\"", "must come before", "instead of", "Missing \"SELECT\""}) {
+	      "Missing \")\"", "must come before", "Missing \"SELECT\""}) {
 		INFO(marker);
 		REQUIRE(StringUtil::Contains(verified_hints, marker));
 	}
@@ -2051,6 +2052,137 @@ TEST_CASE("Quoting a keyword is only suggested where nothing but a name fits", "
 		auto error = fail(sql);
 		REQUIRE(!StringUtil::Contains(error.RawMessage(), "quote"));
 		REQUIRE(error.ExtraInfo().count("suggested_statements") == 0);
+	}
+}
+
+TEST_CASE("A repair that is one of several or may change what the statement means is not suggested",
+          "[api][grammar_extension]") {
+	Parser parser(ParserOptions::Builtin());
+	auto fail = [&](const string &sql) {
+		try {
+			parser.ParseQuery(sql);
+		} catch (std::exception &ex) {
+			return ErrorData(ex);
+		}
+		FAIL("the statement parses: " + sql);
+		return ErrorData();
+	};
+	// the hint of a statement: what follows the first line of the message
+	auto hint_of = [](const ErrorData &error) {
+		auto message = error.RawMessage();
+		auto line_end = message.find('\n');
+		return line_end == string::npos ? string() : message.substr(line_end + 1);
+	};
+	struct Described {
+		string sql;
+		string hint;
+	};
+	const string unclosed = "The \"(\" at line 1, column 8 is not closed: a closing parenthesis \")\" is missing";
+	vector<Described> described {
+	    // a bracket that can be closed in more than one place, however far it has been open, or that is open where the
+	    // statement was cut off: the bracket is named, not a place to close it
+	    {"SELECT (a + b * c FROM t", unclosed},
+	    {"SELECT (a + [1,2,3,4,5,6,7] FROM t", unclosed},
+	    {"SELECT (a + [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20] FROM t", unclosed},
+	    {"SELECT (1;", unclosed},
+	    // a token that is not the token in front of it written again, or that says something of its own: removing it
+	    // is not suggested
+	    {"SELECT a FROM t ORDER BY a NULLS NOT FIRST", "Unexpected \"NOT\""},
+	    {"SELECT a FROM t1 UNION NOT ALL SELECT a FROM t2", "Unexpected \"NOT\""},
+	    {"SELECT a FROM t WHERE a IS NOT DISTINCT NOT FROM b", "Unexpected \"NOT\""},
+	    {"SELECT a FROM t WHERE a IS NOT NOT NULL", "Unexpected \"NOT\""},
+	    {"SELECT a FROM t WHERE a = 1 AND AND b = 2", "Unexpected \"AND\""},
+	    {"SELECT a FROM s..t", "Unexpected \".\""},
+	    {"CREATE TEMP TEMPORARY TABLE x (i INTEGER)", "Unexpected \"TEMPORARY\""},
+	    {"DROP TABLE IF NOT EXISTS t", "Unexpected \"NOT\""},
+	    {"SELECT * FROM t x WITH (NOLOCK) JOIN u ON x.a = u.a", "Unexpected \"WITH\""},
+	    {"SELECT * FROM t WITH (NOLOCK) WHERE a = 1", ""},
+	    {"DO $$ BEGIN DELETE FROM t; END $$", ""},
+	    {"SELECT a FROM t WHERE d >= DATE \\'2024-01-01\\' AND a = 1", "Unexpected \"\\\""},
+	    {"\\dt", ""},
+	    {"SELECT a, upper upper(b) FROM t", "Unexpected \"upper\""},
+	    // a keyword is not replaced by another keyword, and a word is not corrected into a keyword of two letters it
+	    // only ends with
+	    {"CREATE TABLE q (a INT GENERATED ALWAYS AS (1) NOT STORED)", "Expected \"NULL\""},
+	    {"SELECT a FROM t WHERE (a = 1) XOR (b = 2)", ""},
+	    {"SELECT a FROM t WHERE a = 7 FOR UPDATE", ""},
+	    {"SELECT a FROM t WHERE a BETWEEN SYMMETRIC 1 AND 2", "Expected one of: \"ASYMMETRIC\", an expression"},
+	    {"SELECT a FROM t WHERE a BETWEEN 1 OR 5", ""},
+	    {"SELECT a FROM t GROUP WITH a", "Expected \"BY\""},
+	    {"CREATE TABLE x LIKE y", "Expected one of: \"(\", \".\", \"AS\", \"PARTITIONED\", \"SORTED\", \"WITH\""},
+	    {"GET a, b FROM t", ""},
+	    {"EXEC foo", ""},
+	    // a correction that does not make the statement parse is not named as what was expected
+	    {"SELECT a FROM t WHERE a = 1 ANDb = 2", ""},
+	    {"CREATE SCHEMA IF NOT EXIS", "Expected \"EXISTS\""},
+	    {"SELECT a FROM t WHERE a = 1 ORDR", "\"ORDR\" is not a keyword here; \"ORDER\" is spelled alike"},
+	    {"SELECT a FROM t WHERE a > > 1", "\">\" is written twice: once too often, or \">>\" written apart"},
+	    // a token that is missing is named and not inserted if another repair of one token parses as well
+	    {"SELECT a XOR b FROM t", "Missing \",\""},
+	    {"SELECT count(*) total / 2 FROM t", "Missing \",\""},
+	    {"SELECT a b + 1 FROM t", "Missing \",\""},
+	    {"SELECT x y(1) FROM t", "Missing \",\""},
+	    {"SELECT 1 2", "Missing \",\""},
+	    {"SELECT a FROM t WHERE b IN (‘x y’, ‘z’)", "Missing \",\""},
+	    {"DECLARE @cutoff DATE = '2024-01-01'", ""},
+	    {"SELECT * FROM t WHERE a = %(value)s", ""},
+	    {"CREATE TABLE t (a INT IDENTITY(1,1))", "Missing \"DEFAULT\""},
+	    {"CREATE REPLACE VIEW v AS SELECT 1", "Missing \"OR\""},
+	    {"SELECT * FROM a STRAIGHT_JOIN orders ON a.x = orders.x", "Missing \"JOIN\""},
+	    {"DELETE FROM orders OUTPUT deleted.x", "Expected one of: \";\", \"RETURNING\", \"USING\", \"WHERE\""},
+	    // a clause that may belong to a set operation as a whole is not moved into its last branch
+	    {"SELECT a FROM t1 UNION SELECT a FROM t2 LIMIT 3 WHERE a > 1", "WHERE must come before LIMIT"},
+	    {"SELECT a FROM t1 UNION ALL SELECT a FROM t2 ORDER BY a WHERE a > 1", "WHERE must come before ORDER BY"},
+	    {"SELECT * FROM (SELECT a FROM t1 UNION SELECT a FROM t2 LIMIT 3 WHERE a > 1) q",
+	     "WHERE must come before LIMIT"},
+	    // the value of an option is not a column or a table: quoting is not mentioned
+	    {"SET x = on", "Expected an expression"},
+	    {"SET threads TO all", "Expected an expression"},
+	};
+	for (auto &test_case : described) {
+		INFO(test_case.sql);
+		auto error = fail(test_case.sql);
+		REQUIRE(error.Type() == ExceptionType::PARSER);
+		CHECK(hint_of(error) == test_case.hint);
+		CHECK(error.ExtraInfo().count("suggested_statements") == 0);
+		REQUIRE(error.ExtraInfo().count("suggestion_verified") == 0);
+	}
+
+	// the repairs that are suggested: the only repair of one token that parses, and one that leaves what the
+	// statement says as it is
+	struct Suggested {
+		string sql;
+		string hint;
+		string statement;
+	};
+	vector<Suggested> suggested {
+	    {"SELECT SELECT 1", "Unexpected \"SELECT\"", "SELECT 1"},
+	    {"SELECT a FROM FROM t", "Unexpected \"FROM\"", "SELECT a FROM t"},
+	    {"SELECT a FROM t WHERE WHERE a = 1", "Unexpected \"WHERE\"", "SELECT a FROM t WHERE a = 1"},
+	    {"SELECT a,, b FROM t", "Unexpected \",\"", "SELECT a, b FROM t"},
+	    {"SELECT count(a FROM t", "Missing \")\"", "SELECT count(a ) FROM t"},
+	    {"SELECT CASE WHEN a THEN 1 FROM t", "Missing \"END\"", "SELECT CASE WHEN a THEN 1 END FROM t"},
+	    {"SELECT a FROM t ORDER a", "Missing \"BY\"", "SELECT a FROM t ORDER BY a"},
+	    {"SELECT a FORM t", "Did you mean \"FROM\"?", "SELECT a FROM t"},
+	    {"SELECT a FROM t ORDER BBY a", "Did you mean \"BY\"?", "SELECT a FROM t ORDER BY a"},
+	    {"SELECT 'x' AAS s", "Did you mean \"AS\"?", "SELECT 'x' AS s"},
+	    // a clause of a query that is not a set operation is moved, also behind a keyword a statement can start with
+	    {"SELECT a FROM t LIMIT 3 WHERE a > 1", "WHERE must come before LIMIT", "SELECT a FROM t WHERE a > 1 LIMIT 3 "},
+	    {"CREATE TABLE x AS SELECT a FROM t LIMIT 3 WHERE a > 1", "WHERE must come before LIMIT",
+	     "CREATE TABLE x AS SELECT a FROM t WHERE a > 1 LIMIT 3 "},
+	    {"SELECT a FROM (SELECT 1 AS a UNION SELECT 2) q LIMIT 3 WHERE a > 1", "WHERE must come before LIMIT",
+	     "SELECT a FROM (SELECT 1 AS a UNION SELECT 2) q WHERE a > 1 LIMIT 3 "},
+	    {"WITH q AS (SELECT 1 AS a) SELECT a FROM q LIMIT 3 WHERE a > 1", "WHERE must come before LIMIT",
+	     "WITH q AS (SELECT 1 AS a) SELECT a FROM q WHERE a > 1 LIMIT 3 "},
+	};
+	for (auto &test_case : suggested) {
+		INFO(test_case.sql);
+		auto error = fail(test_case.sql);
+		CHECK(hint_of(error) == test_case.hint);
+		REQUIRE(error.ExtraInfo().count("suggested_statements") == 1);
+		auto statements = ParseSuggestedStatements(error.ExtraInfo().at("suggested_statements"));
+		REQUIRE(statements.size() == 1);
+		REQUIRE(statements[0] == test_case.statement);
 	}
 }
 

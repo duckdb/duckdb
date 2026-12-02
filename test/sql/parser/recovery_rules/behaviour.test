@@ -101,11 +101,11 @@ SELECT a FROM t ORDER BY a, b ON
 ----
 syntax error at or near "ON"
 
-# a misspelled keyword is corrected, not split into a keyword and a name
+# a misspelled keyword is named, not split into a keyword and a name
 statement error
 SELECT * FROM t WHERE a = 1 ORDR
 ----
-"ORDR" is not a keyword here, expected "ORDER"
+"ORDR" is not a keyword here; "ORDER" is spelled alike
 
 # an element of a rule that matches the end of the statement matches its semicolon, which is not text to write: the
 # replacement ends in front of it (the suggested statement is checked in test/api/test_grammar_extension.cpp)

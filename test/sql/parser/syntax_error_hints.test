@@ -27,17 +27,17 @@ SELECT * FROM t GROUP BY a HAVNG count(*) > 1
 ----
 Did you mean "HAVING"?
 
-# the misspelled keyword is the last token
+# the misspelled keyword is the last token: the statement is incomplete with the keyword in its place, so the
+# spelling is named and nothing is suggested
 statement error
 SELECT * FROM t WHERE x = 1 GRUOP
 ----
-syntax error at or near "GRUOP"
-"GRUOP" is not a keyword here, expected "GROUP"
+<REGEX>:(?s).*syntax error at or near "GRUOP"\n"GRUOP" is not a keyword here; "GROUP" is spelled alike\n\nLINE 1:.*
 
 statement error
 SELECT * FROM t WHERE x = 1 ORDR
 ----
-"ORDR" is not a keyword here, expected "ORDER"
+"ORDR" is not a keyword here; "ORDER" is spelled alike
 
 # keywords that start an expression are summarised as "an expression" but still get corrected
 statement error
@@ -129,10 +129,11 @@ SELECT * FROM t WHERE a IN (1, 2
 syntax error at end of input
 The statement is incomplete. The "(" at line 1, column 28 is not closed
 
+# a statement that fails at its semicolon was cut off there: the open bracket is named, and no place to close it
 statement error
 SELECT * FROM read_csv('x.csv', header = true, delim = ',';
 ----
-Missing ")"
+The "(" at line 1, column 23 is not closed: a closing parenthesis ")" is missing
 
 statement error
 SELECT CASE WHEN x THEN 1 FROM t
@@ -214,12 +215,17 @@ CREATE TABLE t2(i INTEGER j INTEGER)
 ----
 Missing ","
 
-# the comma is missing before the word that was taken as an alias
+# the comma is missing before the word that was taken as an alias: it is named, and since the word may as well be
+# an alias, no statement is suggested (see test/api/test_grammar_extension.cpp)
 statement error
 SELECT a x::INTEGER FROM t
 ----
-syntax error at or near "x"
-Missing ","
+<REGEX>:(?s).*syntax error at or near "x"\nMissing ","\n\nLINE 1:.*
+
+statement error
+SELECT a count(*) FROM t
+----
+<REGEX>:(?s).*syntax error at or near "count"\nMissing ","\n\nLINE 1:.*
 
 # a stray keyword or punctuation whose removal makes the statement parse
 statement error

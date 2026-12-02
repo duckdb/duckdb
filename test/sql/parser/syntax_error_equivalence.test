@@ -292,6 +292,13 @@ USING takes its columns in parentheses, write (a)
 
 # intended: SELECT c FROM t WHERE a = 1 AND c > 2
 statement error
+SELECT c FROM t WHERE WHERE a = 1 AND c > 2
+----
+Unexpected "WHERE"
+
+# a repeated operator may stand for an operand that is missing: it is named and nothing is suggested
+# intended: none
+statement error
 SELECT c FROM t WHERE a = 1 AND AND c > 2
 ----
 Unexpected "AND"
@@ -344,11 +351,12 @@ SELECT c FROM t ORDER BY c WHERE a > 1
 ----
 WHERE must come before ORDER BY
 
-# intended: SELECT sum(c) OVER (PARTITION BY a) FROM t
+# a keyword is not replaced by the keyword the grammar accepts in its place: it was written on purpose
+# intended: none
 statement error
 SELECT sum(c) OVER (PARTITION ON a) FROM t
 ----
-Did you mean "BY" instead of "ON"?
+Expected one of: ")", "BY", "GROUPS", "ORDER", "PARTITION", "RANGE", "ROWS"
 
 # intended: SELECT a, c FROM t
 statement error
@@ -501,33 +509,34 @@ SELECT a FROM t ORDER BY a NULLS FIRST LAST
 ----
 FIRST and LAST cannot be combined here: use only one of them
 
-# One reading: the keyword that is replaced or removed leaves no other statement that parses, or the same statement
+# A keyword that is replaced or removed was written on purpose, also where one repair is the only one that parses:
+# the keyword is named or what the grammar expects is listed, and nothing is suggested
 
-# intended: SELECT a FROM t WHERE c BETWEEN 1 AND 5
+# intended: none
 statement error
 SELECT a FROM t WHERE c BETWEEN 1 OR 5
 ----
-Did you mean "AND" instead of "OR"?
+syntax error at or near "OR"
 
-# intended: SELECT a, count(*) FROM t GROUP BY a
+# intended: none
 statement error
 SELECT a, count(*) FROM t GROUP WITH a
 ----
-Did you mean "GROUP BY"?
+Expected "BY"
 
-# intended: CREATE TEMPORARY TABLE x (i INTEGER)
+# intended: none
 statement error
 CREATE TEMP TEMPORARY TABLE x (i INTEGER)
 ----
 Unexpected "TEMPORARY"
 
-# intended: SELECT c FROM t ORDER BY c FETCH FIRST 5 ROWS ONLY
+# intended: none
 statement error
 SELECT c FROM t ORDER BY c FETCH FIRST 5 ROW ROWS ONLY
 ----
 Unexpected "ROWS"
 
-# intended: SELECT a FROM t WHERE a IS NOT NULL
+# intended: none
 statement error
 SELECT a FROM t WHERE a IS NOT NOT NULL
 ----

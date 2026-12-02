@@ -1,6 +1,11 @@
 # name: test/sql/parser/syntax_error_safety.test
-# description: Syntax error hints never suggest a repair that may change what the statement means
+# description: Syntax error hints describe the error and suggest no statement where a repair is one of several or may change what the statement means
 # group: [parser]
+
+# What is verified for every suggested statement is that it parses. That a suggestion means what was meant is a
+# design goal: the cases below pin the rules that serve it (test/api/test_grammar_extension.cpp, "A repair that is
+# one of several or may change what the statement means is not suggested", asserts for the same statements that no
+# statement is suggested, and test/sql/parser/syntax_error_equivalence.test runs what is suggested).
 
 # a clause is only moved if the keyword starts a clause of the statement
 statement error
@@ -63,7 +68,7 @@ The statement is incomplete. Expected an expression
 statement error
 SELECT a FROM t WHERE a > > 1
 ----
-Either ">" or ">>" fits here
+">" is written twice: once too often, or ">>" written apart
 
 statement error
 SELECT a FROM t WHERE a > = 1
@@ -73,7 +78,7 @@ Did you mean ">="?
 statement error
 SELECT a : : INTEGER FROM t
 ----
-Either ":" or "::" fits here
+":" is written twice: once too often, or "::" written apart
 
 # a closing bracket is only placed where it is the only place
 statement error
@@ -246,10 +251,11 @@ SELECT a FROM t WHILE a = 1
 ----
 Did you mean "WHERE"?
 
+# a word that begins the keyword the grammar expects is not a name that follows the keyword
 statement error
 CREATE SCHEMA IF NOT EXIS
 ----
-"EXIS" is not a keyword here, expected "EXISTS"
+<REGEX>:(?s).*syntax error at or near "EXIS"\nExpected "EXISTS"\n\nLINE 1:.*
 
 statement error
 SELECT DISTINT ON (a) a, b FROM t
@@ -270,7 +276,7 @@ Did you mean "BETWEEN 6"?
 statement error
 SELECT a FROM t WHERE a = 1 ANDb = 2
 ----
-"ANDb" is not a keyword here, expected "AND"
+<REGEX>:(?s).*syntax error at or near "ANDb"\n\nLINE 1:.*
 
 statement error
 SELECT a FROM t ORDR BY a
@@ -335,3 +341,168 @@ SQL SELECT a FROM t
 ----
 Unexpected "SQL"
 
+
+# A bracket that can be closed in more than one place is named, not a place to close it, however long it has been open
+statement error
+SELECT (a + b * c FROM t
+----
+<REGEX>:(?s).*syntax error at or near "FROM"\nThe "\(" at line 1, column 8 is not closed: a closing parenthesis "\)" is missing\n\nLINE 1:.*
+
+statement error
+SELECT (a + [1,2,3,4,5,6,7] FROM t
+----
+<REGEX>:(?s).*syntax error at or near "FROM"\nThe "\(" at line 1, column 8 is not closed: a closing parenthesis "\)" is missing\n\nLINE 1:.*
+
+statement error
+SELECT (a + [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20] FROM t
+----
+<REGEX>:(?s).*syntax error at or near "FROM"\nThe "\(" at line 1, column 8 is not closed: a closing parenthesis "\)" is missing\n\nLINE 1:.*
+
+# a statement that fails at its semicolon was cut off: no bracket is closed in front of the semicolon
+statement error
+SELECT (1;
+----
+<REGEX>:(?s).*syntax error at or near ";"\nThe "\(" at line 1, column 8 is not closed: a closing parenthesis "\)" is missing\n\nLINE 1:.*
+
+# A token that says something of its own is named; the statement without it is not suggested
+statement error
+SELECT a FROM t ORDER BY a NULLS NOT FIRST
+----
+<REGEX>:(?s).*syntax error at or near "NOT"\nUnexpected "NOT"\n\nLINE 1:.*
+
+statement error
+SELECT a FROM t UNION NOT ALL SELECT a FROM t
+----
+<REGEX>:(?s).*syntax error at or near "NOT"\nUnexpected "NOT"\n\nLINE 1:.*
+
+statement error
+SELECT a FROM t WHERE a IS NOT DISTINCT NOT FROM b
+----
+<REGEX>:(?s).*syntax error at or near "NOT"\nUnexpected "NOT"\n\nLINE 1:.*
+
+statement error
+SELECT a FROM t WHERE a IS NOT NOT NULL
+----
+<REGEX>:(?s).*syntax error at or near "NOT"\nUnexpected "NOT"\n\nLINE 1:.*
+
+statement error
+SELECT a FROM t WHERE a = 1 AND AND b = 2
+----
+<REGEX>:(?s).*syntax error at or near "AND"\nUnexpected "AND"\n\nLINE 1:.*
+
+statement error
+SELECT * FROM t x WITH (NOLOCK) JOIN t y ON x.a = y.a
+----
+<REGEX>:(?s).*syntax error at or near "WITH"\nUnexpected "WITH"\n\nLINE 1:.*
+
+statement error
+SELECT * FROM t WITH (NOLOCK) WHERE a = 1
+----
+<REGEX>:(?s).*syntax error at or near "WITH"\n\nLINE 1:.*
+
+statement error
+DO $$ BEGIN DELETE FROM t; END $$
+----
+<REGEX>:(?s).*syntax error at or near "DO"\n\nLINE 1:.*
+
+statement error
+SELECT a FROM t WHERE b >= DATE \'2024-01-01\' AND a = 1
+----
+<REGEX>:(?s).*syntax error at or near "\\"\nUnexpected "\\"\n\nLINE 1:.*
+
+statement error
+\dt
+----
+<REGEX>:(?s).*syntax error at or near "\\"\n\nLINE 1:.*
+
+# A keyword is not replaced by another keyword, whatever the grammar accepts in its place
+statement error
+CREATE TABLE q (a INT GENERATED ALWAYS AS (1) NOT STORED)
+----
+<REGEX>:(?s).*syntax error at or near "STORED"\nExpected "NULL"\n\nLINE 1:.*
+
+statement error
+SELECT a FROM t WHERE a = 7 FOR UPDATE
+----
+<REGEX>:(?s).*syntax error at or near "FOR"\n\nLINE 1:.*
+
+statement error
+SELECT a FROM t WHERE a BETWEEN SYMMETRIC 1 AND 2
+----
+<REGEX>:(?s).*syntax error at or near "SYMMETRIC"\nExpected one of: "ASYMMETRIC", an expression\n\nLINE 1:.*
+
+statement error
+CREATE TABLE x LIKE y
+----
+<REGEX>:(?s).*syntax error at or near "LIKE"\nExpected one of: "\(", "\.", "AS", "PARTITIONED", "SORTED", "WITH"\n\nLINE 1:.*
+
+# a word is not a keyword of two letters misspelled because it ends with it
+statement error
+SELECT a FROM t WHERE (a = 1) XOR (c = 2)
+----
+<REGEX>:(?s).*syntax error at or near "XOR"\n\nLINE 1:.*
+
+# a word that is spelled like a keyword which does not make the statement parse is not said to be that keyword
+statement error
+GET a, b FROM t
+----
+<REGEX>:(?s).*syntax error at or near "GET"\n\nLINE 1:.*
+
+statement error
+EXEC foo
+----
+<REGEX>:(?s).*syntax error at or near "EXEC"\n\nLINE 1:.*
+
+# A token that is missing is named and not inserted if the statement also parses with another repair of one token
+statement error
+SELECT count(*) total / 2 FROM t
+----
+<REGEX>:(?s).*syntax error at or near "total"\nMissing ","\n\nLINE 1:.*
+
+statement error
+SELECT a b + 1 FROM t
+----
+<REGEX>:(?s).*syntax error at or near "b"\nMissing ","\n\nLINE 1:.*
+
+statement error
+SELECT a b(1) FROM t
+----
+<REGEX>:(?s).*syntax error at or near "b"\nMissing ","\n\nLINE 1:.*
+
+statement error
+CREATE TABLE q (a INT IDENTITY(1,1))
+----
+<REGEX>:(?s).*syntax error at or near "IDENTITY"\nMissing "DEFAULT"\n\nLINE 1:.*
+
+statement error
+DELETE FROM t OUTPUT deleted.a
+----
+<REGEX>:(?s).*syntax error at or near "deleted"\nExpected one of: ";", "RETURNING", "USING", "WHERE"\n\nLINE 1:.*
+
+statement error
+DECLARE @cutoff DATE = '2024-01-01'
+----
+<REGEX>:(?s).*syntax error at or near "DECLARE"\n\nLINE 1:.*
+
+statement error
+SELECT * FROM t WHERE a = %(value)s
+----
+<REGEX>:(?s).*syntax error at or near "s"\n\nLINE 1:.*
+
+statement error
+SELECT a FROM t WHERE b IN (‘x y’, ‘z’)
+----
+<REGEX>:(?s).*syntax error at or near "y’"\nMissing ","\n\nLINE 1:.*
+
+# A clause that may belong to a set operation as a whole is not moved into its last branch: the order of the clauses
+# is named (the statement is not suggested, see the test in test/api/test_grammar_extension.cpp)
+statement error
+SELECT a FROM t UNION SELECT a FROM t LIMIT 3 WHERE a > 1
+----
+<REGEX>:(?s).*syntax error at or near "WHERE"\nWHERE must come before LIMIT\n\nLINE 1:.*
+
+# The value of an option is not a column or a table: quoting is not mentioned
+statement error
+SET x = on
+----
+<REGEX>:(?s).*syntax error at or near "on"\nExpected an expression\n\nLINE 1:.*

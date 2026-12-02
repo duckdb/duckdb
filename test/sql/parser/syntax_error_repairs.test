@@ -179,32 +179,32 @@ SELECT a end FROM t
 ----
 syntax error at or near "end"
 
-# the grammar accepts a single keyword here
+# A keyword is a word that was written on purpose: it is not replaced by the keyword the grammar accepts in its
+# place. What the grammar expects is listed.
 statement error
 SELECT a FROM t GROUP WITH a
 ----
-Did you mean "GROUP BY"?
+<REGEX>:(?s).*syntax error at or near "WITH"\nExpected "BY"\n\nLINE 1:.*
 
 statement error
 SELECT a FROM t ORDER WITH a
 ----
-Did you mean "ORDER BY"?
+<REGEX>:(?s).*syntax error at or near "WITH"\nExpected "BY"\n\nLINE 1:.*
 
 statement error
 CREATE TABLE t3(a INTEGER PRIMARY INDEX)
 ----
-Did you mean "PRIMARY KEY"?
+<REGEX>:(?s).*syntax error at or near "INDEX"\nExpected "KEY"\n\nLINE 1:.*
 
-# one of a few keywords fits
 statement error
 SELECT sum(a) OVER (PARTITION ON b) FROM t
 ----
-Did you mean "BY" instead of "ON"?
+<REGEX>:(?s).*syntax error at or near "ON"\nExpected one of: "\)", "BY", "GROUPS", "ORDER", "PARTITION", "RANGE", "ROWS"\n\nLINE 1:.*
 
 statement error
 ALTER TABLE t RENAME COLUMN a AS z
 ----
-Did you mean "TO" instead of "AS"?
+<REGEX>:(?s).*syntax error at or near "AS"\nExpected one of: "\.", "TO"\n\nLINE 1:.*
 
 # several keywords fit: none is suggested
 statement error
@@ -243,4 +243,4 @@ Did you mean "<>"?
 statement error
 SELECT a : : INTEGER FROM t
 ----
-Either ":" or "::" fits here
+":" is written twice: once too often, or "::" written apart
