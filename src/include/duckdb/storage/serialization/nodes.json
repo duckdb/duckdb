@@ -760,10 +760,14 @@
         "id": 101,
         "name": "multi_column_filters",
         "type": "vector<TableFilter*>",
+        "serialize_property": "GetMultiColumnFiltersForSerialization()",
         "default": "vector<unique_ptr<TableFilter>>()"
       }
     ],
-    "pointer_type": "none"
+    "pointer_type": "none",
+    "methods": {
+      "SetMultiColumnFiltersFromSerialization": ["multi_column_filters"]
+    }
   },
   {
     "class": "MultiFileOptions",

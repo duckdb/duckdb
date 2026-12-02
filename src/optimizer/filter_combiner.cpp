@@ -734,6 +734,7 @@ FilterPushdownResult FilterCombiner::TryPushdownGenericExpression(LogicalGet &ge
 						return FilterPushdownResult::NO_PUSHDOWN;
 					}
 				}
+				filter->expr = CreateOptionalFilterExpression(std::move(filter->expr));
 				get.table_filters.PushMultiColumnFilter(std::move(filter));
 				return FilterPushdownResult::PUSHED_DOWN_PARTIALLY;
 			}

@@ -19,8 +19,6 @@
 
 namespace duckdb {
 
-enum class TableFilterEvaluation { ROWS, STATISTICS_ONLY };
-
 class TableFilterSet {
 public:
 	void PushFilter(ProjectionIndex col_idx, unique_ptr<TableFilter> filter);
@@ -43,8 +41,7 @@ public:
 	void ClearFilters();
 	const vector<unique_ptr<TableFilter>> &GetMultiColumnFilters() const;
 	//! Dependencies map dense expression references to scan columns. Views are valid only during the callback.
-	void VisitFilters(const std::function<void(const TableFilter &, array_ptr<const ProjectionIndex>,
-	                                           TableFilterEvaluation)> &callback) const;
+	void VisitFilters(const std::function<void(const TableFilter &, array_ptr<const ProjectionIndex>)> &callback) const;
 	//! Visits each dependency, including repeated columns shared by different filters.
 	void VisitColumns(const std::function<void(ProjectionIndex)> &callback) const;
 	void RemapColumns(const std::function<ProjectionIndex(ProjectionIndex)> &remap);
@@ -59,6 +56,8 @@ public:
 
 	map<ProjectionIndex, unique_ptr<TableFilter>> GetTableFiltersForSerialization(Serializer &serializer) const;
 	map<ProjectionIndex, unique_ptr<TableFilter>> &GetTableFiltersForDeserialization(Deserializer &deserializer);
+	vector<unique_ptr<TableFilter>> GetMultiColumnFiltersForSerialization() const;
+	void SetMultiColumnFiltersFromSerialization(vector<unique_ptr<TableFilter>> filters);
 
 public:
 	class TableFilterIteratorEntry {

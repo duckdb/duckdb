@@ -76,6 +76,10 @@ public:
 	static FilterPropagateResult CheckExpressionStatistics(optional_ptr<ClientContext> context_p,
 	                                                       const Expression &expr,
 	                                                       array_ptr<const BaseStatistics> input_stats);
+	//! Borrow statistics derived for function arguments; null entries denote unknown statistics.
+	static FilterPropagateResult
+	CheckExpressionStatistics(optional_ptr<ClientContext> context_p, const Expression &expr,
+	                          const vector<optional_ptr<const BaseStatistics>> &input_stats);
 	//! Whether statistics can be propagated through this filter expression
 	static bool CanPropagateExpressionStatistics(const Expression &expr);
 	//! Derive statistics for an expression over one or more input columns

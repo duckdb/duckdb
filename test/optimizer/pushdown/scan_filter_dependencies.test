@@ -167,3 +167,31 @@ query I
 SELECT payload FROM extracted_field_comparison WHERE s.x < s.y;
 ----
 10
+
+# Optional predicates still need context-dependent function statistics.
+statement ok
+CREATE TABLE filter_dependencies_pruned.functions AS
+SELECT i::DOUBLE + 0.25 AS a, (i % 100 + 1)::DOUBLE AS b, i % 5 AS e
+FROM range(8192) r(i);
+
+statement ok
+CHECKPOINT filter_dependencies_pruned;
+
+query II
+EXPLAIN ANALYZE
+SELECT count(*) FROM filter_dependencies_pruned.functions
+JOIN (VALUES (0), (1), (2), (3), (4)) keys(e) USING (e) WHERE floor(a) < b;
+----
+analyzed_plan	<REGEX>:.*Row Groups Scanned: 1 / 4.*
+
+query I
+SELECT count(*) FROM filter_dependencies_pruned.functions
+JOIN (VALUES (0), (1), (2), (3), (4)) keys(e) USING (e) WHERE floor(a) < b;
+----
+100
+
+# Repeated and reordered inputs retain the predicate's own argument binding.
+query I
+SELECT count(*) FROM filter_dependencies_pruned.functions WHERE b > floor(a) AND floor(a) < b;
+----
+100
