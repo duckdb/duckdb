@@ -210,7 +210,8 @@ void RadixHTGlobalSinkState::Destroy() {
 
 RadixHTConfig::RadixHTConfig(RadixHTGlobalSinkState &sink_p)
     : sink(sink_p), row_width(sink.radix_ht.GetLayout().GetRowWidth()), sink_capacity(SinkCapacity()),
-      sink_radix_bits(InitialSinkRadixBits(sink.number_of_threads)), maximum_sink_radix_bits(MaximumSinkRadixBits()) {
+      initial_sink_radix_bits(InitialSinkRadixBits(sink.number_of_threads)), sink_radix_bits(initial_sink_radix_bits),
+      maximum_sink_radix_bits(MaximumSinkRadixBits()) {
 	static_assert(MAXIMUM_INITIAL_SINK_RADIX_BITS <= MAXIMUM_FINAL_SINK_RADIX_BITS,
 	              "Initial sink radix bits exceed the final limit");
 	static_assert(MAXIMUM_FINAL_SINK_RADIX_BITS <= RadixPartitioning::MAX_RADIX_BITS,
@@ -222,11 +223,13 @@ void RadixHTConfig::ResetForNewIteration(const idx_t scheduled_workers) {
 	// workers the scheduler actually assigns instead of the thread-count-sized default, down to a
 	// single partition for serial iterations. SetRadixBits grows the configuration again when an
 	// iteration carries enough data.
-	sink_radix_bits = InitialSinkRadixBits(MaxValue<idx_t>(scheduled_workers, 1));
+	initial_sink_radix_bits = InitialSinkRadixBits(MaxValue<idx_t>(scheduled_workers, 1));
+	sink_radix_bits = initial_sink_radix_bits;
+	materialized_rows = 0;
 }
 
 // Budget row blocks and optional heap or exported-state blocks across workers, with headroom for repartitioning.
-static idx_t PartitioningBytesPerPartition(const RadixHTGlobalSinkState &sink) {
+idx_t RadixHTConfig::PartitioningBytesPerPartition() const {
 	const idx_t blocks_per_partition = sink.radix_ht.GetLayout().AllConstant() && !sink.spill_plan ? 2 : 4;
 	return sink.number_of_threads * sink.block_alloc_size * blocks_per_partition;
 }
@@ -236,7 +239,7 @@ void RadixHTConfig::SetRadixBits(const idx_t &radix_bits_p) {
 	// Reserve extra partitions only for workers that have started sinking.
 	const auto workers = MaxValue<idx_t>(MinValue(sink.number_of_threads, sink.active_threads.load()), 1);
 	const auto reserve_bits = MinValue(requested_bits, RadixPartitioning::RadixBits(workers) - 1);
-	const auto required = RadixPartitioning::NumberOfPartitions(reserve_bits) * PartitioningBytesPerPartition(sink);
+	const auto required = RadixPartitioning::NumberOfPartitions(reserve_bits) * PartitioningBytesPerPartition();
 	auto &memory = *sink.temporary_memory_state;
 	const auto should_reserve = [&](const idx_t bits) {
 		return reserve_bits > bits && !sink.any_combined && !sink.external && required > memory.GetRemainingSize();
@@ -252,6 +255,73 @@ void RadixHTConfig::SetRadixBits(const idx_t &radix_bits_p) {
 		}
 	}
 	SetRadixBitsInternal(MinValue(requested_bits, available_bits), false);
+}
+
+void RadixHTConfig::ObserveMaterializedRows(LocalState &state, const GroupedAggregateHashTable &ht) {
+	if (sink.external || sink.any_combined) {
+		return;
+	}
+	const auto rows = ht.GetMaterializedCount();
+	D_ASSERT(rows >= state.reported_materialized_rows);
+	materialized_rows.fetch_add(rows - state.reported_materialized_rows, std::memory_order_relaxed);
+	state.reported_materialized_rows = rows;
+}
+
+void RadixHTConfig::AdaptToData(const GroupedAggregateHashTable &ht) {
+	const auto &layout = ht.GetPartitionedData().GetLayout();
+	auto data_size = ht.GetMaterializedCount() * layout.GetRowWidth();
+	if (!layout.AllConstant() && ht.GetPartitionedData().PartitionCount() < sink.number_of_threads) {
+		// Include heap bytes when additional partitions can expose more parallelism.
+		data_size = ht.GetMaterializedSize();
+	}
+	GrowForSize(data_size);
+	if (!sink.external && !sink.any_combined) {
+		GrowForParallelism();
+	}
+}
+
+void RadixHTConfig::GrowForSize(const idx_t data_size) {
+	// Earlier parallelism-driven growth must not lower the size-driven minimum.
+	auto bits = initial_sink_radix_bits;
+	const auto threshold = LossyNumericCast<idx_t>(BLOCK_FILL_FACTOR * static_cast<double>(sink.block_alloc_size));
+	while (bits < maximum_sink_radix_bits && (data_size >> bits) > threshold) {
+		bits += REPARTITION_RADIX_BITS;
+	}
+	const auto current_bits = GetRadixBits();
+	if (bits > current_bits) {
+		SetRadixBits(MinValue(bits, current_bits + REPARTITION_RADIX_BITS));
+	}
+}
+
+void RadixHTConfig::GrowForParallelism() {
+	auto target = GetRadixBits();
+	const auto rows = materialized_rows.load(std::memory_order_relaxed);
+	const auto workers = MaxValue<idx_t>(MinValue(sink.number_of_threads, sink.active_threads.load()), 1);
+	const auto limit = MinValue(GetMaximumSinkRadixBits(), RadixPartitioning::RadixBits(workers) - 1);
+	const auto bytes = static_cast<double>(rows) * static_cast<double>(row_width);
+	const auto source_workers =
+	    MinValue<double>(static_cast<double>(workers), MaxValue<double>(bytes / MINIMUM_SOURCE_BYTES_PER_THREAD, 1));
+	while (target < limit) {
+		const idx_t partitions = idx_t(1) << target;
+		const idx_t next = 2 * partitions;
+		if (static_cast<double>(next) > source_workers) {
+			break;
+		}
+		// Compare shorter parallel combining with row copies and additional output buffers.
+		const auto saved =
+		    FINALIZE_TO_COPY_COST_RATIO * (bytes / static_cast<double>(partitions) - bytes / static_cast<double>(next));
+		const auto copy = bytes / static_cast<double>(workers);
+		const auto buffers = static_cast<double>(next - partitions) *
+		                     static_cast<double>(PartitioningBytesPerPartition()) /
+		                     static_cast<double>(2 * sink.number_of_threads);
+		if (saved <= copy + buffers) {
+			break;
+		}
+		target++;
+	}
+	if (target > GetRadixBits()) {
+		SetRadixBits(target);
+	}
 }
 
 bool RadixHTConfig::SetRadixBitsToExternal() {
@@ -315,7 +385,7 @@ idx_t RadixHTConfig::ExternalRadixBits(const bool dynamic) const {
 	// An unspillable arena cannot fund a larger partitioning working set.
 	const auto use_reservation = dynamic && (sink.spill_plan || reservation <= sink.memory_limit);
 	const auto memory_limit = use_reservation ? reservation : sink.memory_limit / 2;
-	const auto max_partitions = memory_limit / PartitioningBytesPerPartition(sink);
+	const auto max_partitions = memory_limit / PartitioningBytesPerPartition();
 
 	// Compute number of bits, rounded down, at least as much as initial bits
 	const auto bits =
@@ -392,6 +462,7 @@ void RadixHTLocalSinkState::ResetForReuse(const RadixPartitionedHashTable &radix
 	}
 	registered = false;
 	spilling = false;
+	partitioning = RadixHTConfig::LocalState();
 	size_after_abandon = 0;
 	adaptivity.Reset();
 	abandoned_data.reset();
@@ -711,6 +782,7 @@ void MaybeRepartition(ClientContext &context, RadixHTGlobalSinkState &gstate, Ra
 	auto &ht = *lstate.ht;
 	const auto total_size = ht.GetSizeInBytes();
 	UpdateSinkReservation(context, gstate, lstate, total_size);
+	config.ObserveMaterializedRows(lstate.partitioning, ht);
 
 	if (gstate.SpillableSize(ht) > SpillableLimit(gstate, ht)) {
 		if (gstate.config.SetRadixBitsToExternal()) {
@@ -738,19 +810,7 @@ void MaybeRepartition(ClientContext &context, RadixHTGlobalSinkState &gstate, Ra
 	const auto current_radix_bits = RadixPartitioning::RadixBitsOfPowerOfTwo(partition_count);
 	D_ASSERT(current_radix_bits <= config.GetRadixBits());
 
-	const auto &layout = ht.GetPartitionedData().GetLayout();
-	auto data_size = ht.GetMaterializedCount() * layout.GetRowWidth();
-	if (!layout.AllConstant() && partition_count < gstate.number_of_threads) {
-		// Include heap bytes when additional partitions can expose more parallelism.
-		data_size = ht.GetMaterializedSize();
-	}
-	const auto size_per_partition = data_size / partition_count;
-	if (size_per_partition >
-	    LossyNumericCast<idx_t>(config.BLOCK_FILL_FACTOR * static_cast<double>(gstate.block_alloc_size))) {
-		// We crossed our block filling threshold, try to increment radix bits
-		config.SetRadixBits(current_radix_bits + config.REPARTITION_RADIX_BITS);
-	}
-
+	config.AdaptToData(ht);
 	const auto global_radix_bits = config.GetRadixBits();
 	if (current_radix_bits == global_radix_bits) {
 		return; // We're already on the right number of radix bits
