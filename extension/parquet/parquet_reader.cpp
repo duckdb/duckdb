@@ -34,6 +34,7 @@
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/planner/table_filter.hpp"
 #include "duckdb/storage/object_cache.hpp"
+#include "duckdb/storage/external_file_cache/external_file_cache_util.hpp"
 #include "duckdb/planner/table_filter_state.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
@@ -1622,7 +1623,7 @@ ParquetReader::ParquetReader(ClientContext &context_p, OpenFileInfo file_p, Parq
 	}
 	file_handle = fs.OpenFile(context_p, file, flags);
 	if (metadata_p && FileSystem::IsRemoteFile(file.path)) {
-		file_handle->SetFileMetadata(metadata_p->GetFileMetadata());
+		file_handle->SetFileMetadata(metadata_p->GetFileMetadata(), true);
 	}
 	if (!file_handle->CanSeek()) {
 		throw NotImplementedException(
@@ -1638,11 +1639,12 @@ ParquetReader::ParquetReader(ClientContext &context_p, OpenFileInfo file_p, Parq
 			metadata = LoadMetadata(context_p, allocator, *file_handle, parquet_options.encryption_config,
 			                        encryption_util, footer_size);
 		} else {
-			metadata = ObjectCache::GetObjectCache(context_p).GetWithTypePrefix<ParquetFileMetadataCache>(file.path);
+			const auto cache_key = ExternalFileCacheUtil::GetCacheKey(file, context_p);
+			metadata = ObjectCache::GetObjectCache(context_p).GetWithTypePrefix<ParquetFileMetadataCache>(cache_key);
 			if (!metadata || !metadata->IsValid(*file_handle)) {
 				metadata = LoadMetadata(context_p, allocator, *file_handle, parquet_options.encryption_config,
 				                        encryption_util, footer_size);
-				ObjectCache::GetObjectCache(context_p).PutWithTypePrefix<ParquetFileMetadataCache>(file.path, metadata);
+				ObjectCache::GetObjectCache(context_p).PutWithTypePrefix<ParquetFileMetadataCache>(cache_key, metadata);
 			}
 		}
 	} else {
@@ -1685,7 +1687,8 @@ bool ParquetReader::MetadataCacheEnabled(ClientContext &context) {
 
 shared_ptr<ParquetFileMetadataCache> ParquetReader::GetMetadataCacheEntry(ClientContext &context,
                                                                           const OpenFileInfo &file) {
-	return ObjectCache::GetObjectCache(context).GetWithTypePrefix<ParquetFileMetadataCache>(file.path);
+	return ObjectCache::GetObjectCache(context).GetWithTypePrefix<ParquetFileMetadataCache>(
+	    ExternalFileCacheUtil::GetCacheKey(file, context));
 }
 
 ParquetUnionData::~ParquetUnionData() {
