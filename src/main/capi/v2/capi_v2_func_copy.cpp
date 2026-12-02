@@ -505,6 +505,18 @@ static auto CV2CopyToSink(ExecutionContext &context, const FunctionData &bind_da
 	CV2CopyToFlushBatch(context.client, bind_data, gstate, *prepared);
 }
 
+// Batches are prepared by any thread: in order when the insertion order is kept, as they come otherwise
+static auto CV2CopyToExecutionMode(bool preserve_insertion_order, bool supports_batch_index)
+    -> CopyFunctionExecutionMode {
+	if (!preserve_insertion_order) {
+		return CopyFunctionExecutionMode::PARALLEL_COPY_TO_FILE;
+	}
+	if (supports_batch_index) {
+		return CopyFunctionExecutionMode::BATCH_COPY_TO_FILE;
+	}
+	return CopyFunctionExecutionMode::REGULAR_COPY_TO_FILE;
+}
+
 static auto CV2CopyToCombine(ExecutionContext &context, const FunctionData &bind_data, GlobalFunctionData &gstate,
                              LocalFunctionData &lstate) -> void {
 }
@@ -617,6 +629,7 @@ public:
 			function.copy_to_initialize_local = CV2CopyToInitLocal;
 			function.copy_to_sink = CV2CopyToSink;
 			function.copy_to_combine = CV2CopyToCombine;
+			function.execution_mode = CV2CopyToExecutionMode;
 			if (function_info->to_batch_size_cb) {
 				function.desired_batch_size = CV2CopyToBatchSize;
 			}
