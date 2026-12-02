@@ -60,44 +60,79 @@ LogicalType FileCompressionFunction::FramesResultType() {
 
 namespace {
 
-optional_ptr<ScalarFunctionCatalogEntry> LookupFunction(ClientContext &context, const string &name) {
+//! Whether a function takes exactly the given arguments, by position
+bool TakesArguments(const ScalarFunction &function, const vector<LogicalType> &arguments) {
+	auto &signature = function.GetSignature();
+	if (signature.GetParameterCount() != arguments.size()) {
+		return false;
+	}
+	for (idx_t i = 0; i < arguments.size(); i++) {
+		auto &parameter = signature.GetParameter(i);
+		if (parameter.IsVariadic() || !parameter.AcceptsPosition() || parameter.GetType() != arguments[i]) {
+			return false;
+		}
+	}
+	return true;
+}
+
+//! The codec a function of the compression schema belongs to, empty if it has no codec property
+string GetCodecName(const ScalarFunction &function) {
+	auto codec = function.GetProperties().GetProperty(FileCompressionFunction::CODEC_PROPERTY);
+	if (!codec || codec->IsNull()) {
+		return string();
+	}
+	return StringUtil::Lower(codec->ToString());
+}
+
+//! Calls the callback with every function of the compression schema
+template <class F>
+void ScanCodecFunctions(ClientContext &context, F &&callback) {
 	auto transaction = CatalogTransaction::GetSystemCatalogTransaction(context);
 	auto &schema =
 	    Catalog::GetSystemCatalog(context).GetSchema(transaction, Identifier(FileCompressionFunction::SCHEMA));
-	auto entry = schema.GetEntry(transaction, CatalogType::SCALAR_FUNCTION_ENTRY, Identifier(name));
-	if (!entry) {
-		return nullptr;
-	}
-	return &entry->Cast<ScalarFunctionCatalogEntry>();
+	schema.Scan(transaction, CatalogType::SCALAR_FUNCTION_ENTRY, [&](CatalogEntry &entry) {
+		if (entry.type != CatalogType::SCALAR_FUNCTION_ENTRY) {
+			return;
+		}
+		for (auto &function : entry.Cast<ScalarFunctionCatalogEntry>().functions.functions) {
+			callback(function);
+		}
+	});
 }
 
-//! The codec whose decompress functions list a file extension the path ends with
+//! The function of a codec that takes the given arguments
+shared_ptr<const ScalarFunction> FindCodecFunction(ClientContext &context, const string &codec,
+                                                   const vector<LogicalType> &arguments) {
+	auto lower_codec = StringUtil::Lower(codec);
+	shared_ptr<const ScalarFunction> result;
+	ScanCodecFunctions(context, [&](const auto &function) {
+		if (!result && TakesArguments(*function, arguments) && GetCodecName(*function) == lower_codec) {
+			result = function;
+		}
+	});
+	return result;
+}
+
+//! The codec whose streaming decompress function lists a file extension the path ends with
 string DetectCodec(ClientContext &context, const string &path) {
 	auto lower_path = StringUtil::Lower(path);
 	if (!StringUtil::StartsWith(lower_path, "\\\\?\\")) {
 		lower_path = lower_path.substr(0, lower_path.find('?'));
 	}
-	static constexpr const char *SUFFIX = "_decompress";
+	const auto stream_arguments = FileCompressionFunction::StreamArguments();
 	string result;
-	auto transaction = CatalogTransaction::GetSystemCatalogTransaction(context);
-	auto &schema =
-	    Catalog::GetSystemCatalog(context).GetSchema(transaction, Identifier(FileCompressionFunction::SCHEMA));
-	schema.Scan(transaction, CatalogType::SCALAR_FUNCTION_ENTRY, [&](CatalogEntry &entry) {
-		auto name = entry.name.GetIdentifierName();
-		if (!result.empty() || entry.type != CatalogType::SCALAR_FUNCTION_ENTRY ||
-		    !StringUtil::EndsWith(name, SUFFIX)) {
+	ScanCodecFunctions(context, [&](const auto &function) {
+		if (!result.empty() || !TakesArguments(*function, stream_arguments)) {
 			return;
 		}
-		for (auto &function : entry.Cast<ScalarFunctionCatalogEntry>().functions.functions) {
-			auto extensions = function->GetProperties().GetProperty(FileCompressionFunction::FILE_EXTENSIONS_PROPERTY);
-			if (!extensions || extensions->IsNull()) {
-				continue;
-			}
-			for (auto &extension : ListValue::GetChildren(*extensions)) {
-				if (!extension.IsNull() && StringUtil::EndsWith(lower_path, StringUtil::Lower(extension.ToString()))) {
-					result = name.substr(0, name.size() - strlen(SUFFIX));
-					return;
-				}
+		auto extensions = function->GetProperties().GetProperty(FileCompressionFunction::FILE_EXTENSIONS_PROPERTY);
+		if (!extensions || extensions->IsNull()) {
+			return;
+		}
+		for (auto &extension : ListValue::GetChildren(*extensions)) {
+			if (!extension.IsNull() && StringUtil::EndsWith(lower_path, StringUtil::Lower(extension.ToString()))) {
+				result = GetCodecName(*function);
+				return;
 			}
 		}
 	});
@@ -346,6 +381,7 @@ vector<ScalarFunctionSet> FileCompressionCodecFunctions::CreateFunctions() const
 		extension_values.emplace_back(extension);
 	}
 	auto extensions = Value::LIST(LogicalType::VARCHAR, std::move(extension_values));
+	const Value codec_name(StringUtil::Lower(name));
 
 	vector<ScalarFunctionSet> result;
 	const Identifier decompress_name(FileCompressionFunction::DecompressName(name));
@@ -367,6 +403,7 @@ vector<ScalarFunctionSet> FileCompressionCodecFunctions::CreateFunctions() const
 	for (auto function : {decompress_all, decompress_stream}) {
 		function.SetFallible();
 		function.SetExtraFunctionInfo(info);
+		function.GetProperties().SetProperty(FileCompressionFunction::CODEC_PROPERTY, codec_name);
 		function.GetProperties().SetProperty(FileCompressionFunction::FILE_EXTENSIONS_PROPERTY, extensions);
 		decompress.AddFunction(std::move(function));
 	}
@@ -382,6 +419,7 @@ vector<ScalarFunctionSet> FileCompressionCodecFunctions::CreateFunctions() const
 		frames.SetVolatile();
 		frames.SetRequiresOrderedExecution(true);
 		frames.SetExtraFunctionInfo(info);
+		frames.GetProperties().SetProperty(FileCompressionFunction::CODEC_PROPERTY, codec_name);
 		result.emplace_back(frames_name);
 		result.back().AddFunction(std::move(frames));
 	}
@@ -398,6 +436,7 @@ vector<ScalarFunctionSet> FileCompressionCodecFunctions::CreateFunctions() const
 		for (auto function : {compress_default, compress_level}) {
 			function.SetFallible();
 			function.SetExtraFunctionInfo(info);
+			function.GetProperties().SetProperty(FileCompressionFunction::CODEC_PROPERTY, codec_name);
 			compress_set.AddFunction(std::move(function));
 		}
 		result.push_back(std::move(compress_set));
@@ -406,7 +445,7 @@ vector<ScalarFunctionSet> FileCompressionCodecFunctions::CreateFunctions() const
 }
 
 bool FileCompressionFunction::Exists(ClientContext &context, const string &codec) {
-	return LookupFunction(context, DecompressName(codec)) != nullptr;
+	return GetStreamDecompress(context, codec) != nullptr;
 }
 
 string FileCompressionFunction::FindCodec(ClientContext &context, const FileCompressionType &compression,
@@ -423,19 +462,11 @@ string FileCompressionFunction::FindCodec(ClientContext &context, const FileComp
 
 shared_ptr<const ScalarFunction> FileCompressionFunction::GetStreamDecompress(ClientContext &context,
                                                                               const string &codec) {
-	auto entry = LookupFunction(context, DecompressName(codec));
-	if (!entry) {
-		throw InvalidInputException("There is no compression function \"%s\"", DecompressName(codec));
-	}
-	return entry->functions.GetFunctionByArguments(context, StreamArguments());
+	return FindCodecFunction(context, codec, StreamArguments());
 }
 
 shared_ptr<const ScalarFunction> FileCompressionFunction::GetFrames(ClientContext &context, const string &codec) {
-	auto entry = LookupFunction(context, FramesName(codec));
-	if (!entry) {
-		return nullptr;
-	}
-	return entry->functions.GetFunctionByArguments(context, FramesArguments());
+	return FindCodecFunction(context, codec, FramesArguments());
 }
 
 namespace {

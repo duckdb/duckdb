@@ -37,10 +37,12 @@ struct CreateFunctionInfo;
 //!   once the stream is not made of frames the function knows. Readers decompress frames with known sizes in
 //!   parallel.
 //! * <name>_compress(data BLOB [, level INTEGER]) -> BLOB (optional) compresses a complete stream.
-//! The decompress functions have a LIST(VARCHAR) property FILE_EXTENSIONS_PROPERTY: the file extensions (e.g. ".gz")
-//! a compressed file is detected by.
+//! The functions of a codec are found by their VARCHAR property CODEC_PROPERTY, the codec name, and their arguments:
+//! the names above are a convention for calling them in SQL. The streaming decompress function has a LIST(VARCHAR)
+//! property FILE_EXTENSIONS_PROPERTY: the file extensions (e.g. ".gz") a compressed file is detected by.
 struct FileCompressionFunction {
 	static constexpr const char *SCHEMA = "compression";
+	static constexpr const char *CODEC_PROPERTY = "duckdb.compression.codec";
 	static constexpr const char *FILE_EXTENSIONS_PROPERTY = "duckdb.compression.file_extensions";
 
 	DUCKDB_API static string DecompressName(const string &codec);
@@ -60,7 +62,7 @@ struct FileCompressionFunction {
 	//! extension). Empty if the file is uncompressed or there are no functions for the codec
 	DUCKDB_API static string FindCodec(ClientContext &context, const FileCompressionType &compression,
 	                                   const string &path);
-	//! The streaming decompress function of a codec
+	//! The streaming decompress function of a codec, nullptr if it has none
 	DUCKDB_API static shared_ptr<const ScalarFunction> GetStreamDecompress(ClientContext &context, const string &codec);
 	//! The frames function of a codec, nullptr if it has none
 	DUCKDB_API static shared_ptr<const ScalarFunction> GetFrames(ClientContext &context, const string &codec);

@@ -109,8 +109,8 @@ private:
 	void ReadUntil(unique_lock<mutex> &guard, idx_t end);
 	//! Read for the I/O task of a block, which stops at the read-ahead limit rather than waiting
 	void ReadForBlock(idx_t block_idx);
-	//! Feed the chunks that became ready to the frame scanner
-	void ScanChunks();
+	//! Feed the chunks that became ready to the frame scanner, without the lock while scanning
+	void ScanChunks(unique_lock<mutex> &guard);
 	void AddFrames(const vector<FileCompressionFrame> &frames);
 	//! The rest of the stream, from the given frame on, is decoded in order
 	void StartInOrderDecoding(idx_t compressed_start, idx_t decompressed_start);
@@ -133,9 +133,7 @@ private:
 	void FinishBlock(idx_t block_idx, idx_t compressed_end);
 
 private:
-	Context &context;
-	//! The same context, which the functions of the codec run in
-	ClientContext &client_context;
+	ClientContext &context;
 	unique_ptr<FileHandle> file_handle;
 	FileCompressionType compression_type;
 	//! The streaming decompress function of the codec, and its frames function (if any)
@@ -161,6 +159,8 @@ private:
 	idx_t reads_in_flight = 0;
 
 	unique_ptr<FileFrameScanExecutor> scanner;
+	//! Whether a thread is running the scanner
+	bool scanning = false;
 	//! The compressed offset up to which the chunks were scanned
 	idx_t scanned_end = 0;
 	//! Frames whose decompressed offsets are known, in file order

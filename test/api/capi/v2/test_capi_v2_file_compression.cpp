@@ -5,8 +5,8 @@
 #include <string>
 
 // ---------------------------------------------------------------------------
-// A file compression codec registered through the C API: the streaming
-// xor_decompress function in the compression schema, which the CSV reader
+// A file compression codec "xor" registered through the C API: the streaming
+// unxor function in the compression schema, which the CSV reader
 // runs to read files compressed with the codec.
 // ---------------------------------------------------------------------------
 
@@ -36,7 +36,7 @@ void XorCodecInit(duckdb_v2_scalar_function_init_info_handle info, duckdb_v2_con
 	duckdb_v2_scalar_function_init_set_init_data(info, &init_data, err);
 }
 
-// xor_decompress(data BLOB, is_first BOOLEAN, is_last BOOLEAN, max_output UBIGINT)
+// unxor(data BLOB, is_first BOOLEAN, is_last BOOLEAN, max_output UBIGINT)
 //   -> STRUCT(decompressed BLOB, consumed UBIGINT, finished BOOLEAN)
 void XorDecompressExec(duckdb_v2_scalar_function_exec_info_handle info, duckdb_v2_context_handle,
                        duckdb_v2_error_info_handle *err) {
@@ -124,7 +124,7 @@ void RegisterXorCodec(EnvFixture &fx) {
 
 	duckdb_v2_scalar_function_handle function = nullptr;
 	REQUIRE(duckdb_v2_scalar_function_create(fx.factory, &function, nullptr) == DUCKDB_V2_ERROR_NONE);
-	const std::string name = "xor_decompress";
+	const std::string name = "unxor";
 	const std::string schema = "compression";
 	REQUIRE(duckdb_v2_scalar_function_set_name(function, name.data(), name.size(), nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_scalar_function_set_schema(function, schema.data(), schema.size(), nullptr) ==
@@ -154,8 +154,18 @@ void RegisterXorCodec(EnvFixture &fx) {
 	REQUIRE(duckdb_v2_scalar_function_set_generic_property(function, property.data(), property.size(), extensions,
 	                                                       nullptr) == DUCKDB_V2_ERROR_NONE);
 
+	// the reader finds the functions of the codec by this property, whatever their names
+	const std::string codec = "xor";
+	duckdb_v2_value_handle codec_value = nullptr;
+	REQUIRE(duckdb_v2_value_create_varchar(fx.factory, codec.data(), codec.size(), &codec_value, nullptr) ==
+	        DUCKDB_V2_ERROR_NONE);
+	const std::string codec_property = "duckdb.compression.codec";
+	REQUIRE(duckdb_v2_scalar_function_set_generic_property(function, codec_property.data(), codec_property.size(),
+	                                                       codec_value, nullptr) == DUCKDB_V2_ERROR_NONE);
+
 	REQUIRE(duckdb_v2_connection_register_scalar_function(fx.conn, function, nullptr) == DUCKDB_V2_ERROR_NONE);
 	duckdb_v2_scalar_function_destroy(&function);
+	duckdb_v2_value_destroy(&codec_value);
 	duckdb_v2_value_destroy(&extensions);
 	duckdb_v2_value_destroy(&extension_value);
 	for (auto type : {&blob, &boolean, &ubigint, &varchar, &result_type}) {
@@ -217,7 +227,7 @@ TEST_CASE("V2 file compression: a codec registered through the C API reads CSV f
 
 	// the function is visible in the compression schema
 	REQUIRE(CodecQueryText(fx.conn, "SELECT count(*) FROM duckdb_functions() WHERE schema_name = 'compression' AND "
-	                                "function_name = 'xor_decompress'") == "1");
+	                                "function_name = 'unxor'") == "1");
 }
 
 } // namespace test_capi_v2

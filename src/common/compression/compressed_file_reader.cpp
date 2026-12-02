@@ -47,15 +47,18 @@ private:
 
 CompressedFileReader::CompressedFileReader(ClientContext &context_p, unique_ptr<FileHandle> file_handle_p,
                                            const string &codec, idx_t block_size_p)
-    : context(context_p.GetContext()), client_context(context_p), file_handle(std::move(file_handle_p)),
-      compression_type(codec), decompress_function(FileCompressionFunction::GetStreamDecompress(context_p, codec)),
+    : context(context_p), file_handle(std::move(file_handle_p)), compression_type(codec),
+      decompress_function(FileCompressionFunction::GetStreamDecompress(context_p, codec)),
       frames_function(FileCompressionFunction::GetFrames(context_p, codec)), allocator(BufferAllocator::Get(context)),
       block_size(block_size_p), file_size(file_handle->GetFileSize()),
       chunk_size(FileSystem::IsRemoteFile(file_handle->path) ? REMOTE_CHUNK_SIZE : LOCAL_CHUNK_SIZE),
       max_read_ahead(MaxValue<idx_t>(MIN_READ_AHEAD, 4 * block_size_p)), memory_governor(context) {
 	D_ASSERT(block_size > 0);
+	if (!decompress_function) {
+		throw InvalidInputException("There is no streaming decompress function for compression \"%s\"", codec);
+	}
 	if (frames_function) {
-		scanner = make_uniq<FileFrameScanExecutor>(client_context, *frames_function);
+		scanner = make_uniq<FileFrameScanExecutor>(context, *frames_function);
 	}
 	if (!scanner || file_size == 0) {
 		// a stream without frames to find is decoded in order - so is an empty one, its decoder tells if it is valid
@@ -142,6 +145,11 @@ CompressedFileReader::BlockKind CompressedFileReader::ClassifyBlockWithReads(uni
 		if (kind != BlockKind::UNKNOWN) {
 			return kind;
 		}
+		if (scanning) {
+			// the chunks read so far may tell
+			cv.wait(guard);
+			continue;
+		}
 		if (ReadNextChunk(guard, true)) {
 			continue;
 		}
@@ -194,7 +202,7 @@ bool CompressedFileReader::ReadNextChunk(unique_lock<mutex> &guard, bool ignore_
 		error.Throw();
 	}
 	chunk->ready = true;
-	ScanChunks();
+	ScanChunks(guard);
 	cv.notify_all();
 	return true;
 }
@@ -284,10 +292,12 @@ vector<unique_ptr<AsyncTask>> CompressedFileReader::ScheduleIO(idx_t block_idx) 
 	return tasks;
 }
 
-void CompressedFileReader::ScanChunks() {
-	if (!scanner) {
+void CompressedFileReader::ScanChunks(unique_lock<mutex> &guard) {
+	if (!scanner || scanning) {
+		// a thread that is scanning already scans the chunks that become ready meanwhile
 		return;
 	}
+	scanning = true;
 	vector<FileCompressionFrame> found_frames;
 	while (scanner) {
 		// the chunks are sorted by offset: find the one holding the scan position
@@ -297,15 +307,34 @@ void CompressedFileReader::ScanChunks() {
 		if (entry == chunks.begin()) {
 			break;
 		}
-		auto &chunk = **std::prev(entry);
-		if (scanned_end >= chunk.End() || !chunk.ready) {
+		auto chunk = *std::prev(entry);
+		if (scanned_end >= chunk->End() || !chunk->ready) {
 			break;
 		}
-		auto chunk_offset = scanned_end - chunk.offset;
-		auto recognized = scanner->Scan(chunk.data.get() + chunk_offset, chunk.size - chunk_offset, found_frames);
-		scanned_end = chunk.End();
+		auto chunk_offset = scanned_end - chunk->offset;
+		// only the scanning thread changes the scanner, so it is run without the lock
+		guard.unlock();
+		bool recognized = false;
+		ErrorData scan_error;
+		try {
+			recognized = scanner->Scan(chunk->data.get() + chunk_offset, chunk->size - chunk_offset, found_frames);
+		} catch (std::exception &ex) {
+			scan_error = ErrorData(ex);
+		}
+		guard.lock();
+		if (scan_error.HasError()) {
+			scanning = false;
+			if (!has_error) {
+				has_error = true;
+				error = std::move(scan_error);
+			}
+			cv.notify_all();
+			error.Throw();
+		}
+		scanned_end = chunk->End();
 		AddFrames(found_frames);
 		found_frames.clear();
+		cv.notify_all();
 		if (!recognized && scanner) {
 			// the rest of the stream does not consist of frames the scanner knows
 			StartInOrderDecoding(next_frame_compressed_start, next_frame_decompressed_start);
@@ -320,6 +349,7 @@ void CompressedFileReader::ScanChunks() {
 			index_decompressed_size = next_frame_decompressed_start;
 		}
 	}
+	scanning = false;
 }
 
 void CompressedFileReader::AddFrames(const vector<FileCompressionFrame> &found_frames) {
@@ -605,7 +635,7 @@ void CompressedFileReader::DecodePieces(unique_lock<mutex> &guard, IndependentDe
 
 unique_ptr<FileDecompressionExecutor> CompressedFileReader::GetPieceDecoder() {
 	if (piece_decoders.empty()) {
-		return make_uniq<FileDecompressionExecutor>(client_context, *decompress_function, GetPath());
+		return make_uniq<FileDecompressionExecutor>(context, *decompress_function, GetPath());
 	}
 	auto decoder = std::move(piece_decoders.back());
 	piece_decoders.pop_back();
@@ -678,7 +708,7 @@ idx_t CompressedFileReader::DecodeInOrder(unique_lock<mutex> &guard, idx_t block
 			in_order_compressed_position = in_order_compressed_start.GetIndex();
 			skip = block_start - in_order_decompressed_start.GetIndex();
 		}
-		in_order_decoder = make_uniq<FileDecompressionExecutor>(client_context, *decompress_function, GetPath());
+		in_order_decoder = make_uniq<FileDecompressionExecutor>(context, *decompress_function, GetPath());
 		in_order_decoder->StartStream();
 	}
 	auto position = in_order_compressed_position;
@@ -749,7 +779,7 @@ idx_t CompressedFileReader::DecodeInOrder(unique_lock<mutex> &guard, idx_t block
 
 void CompressedFileReader::Reset() {
 	unique_lock<mutex> guard(lock);
-	cv.wait(guard, [&]() { return reads_in_flight == 0 && !in_order_busy && active_decodes.empty(); });
+	cv.wait(guard, [&]() { return reads_in_flight == 0 && !scanning && !in_order_busy && active_decodes.empty(); });
 	chunks.clear();
 	next_read_offset = 0;
 	decoded_blocks.clear();
