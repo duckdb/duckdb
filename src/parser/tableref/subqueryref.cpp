@@ -5,7 +5,8 @@
 namespace duckdb {
 
 string SubqueryRef::ToString() const {
-	string result = string(lateral ? "LATERAL " : "") + "(" + subquery->ToString() + ")";
+	string result =
+	    string(lateral == SubqueryLateralType::EXPLICIT ? "LATERAL " : "") + "(" + subquery->ToString() + ")";
 	return BaseToString(result, column_name_alias);
 }
 

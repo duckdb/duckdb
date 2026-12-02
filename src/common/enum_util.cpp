@@ -81,6 +81,7 @@
 #include "duckdb/common/enums/show_behavior.hpp"
 #include "duckdb/common/enums/statement_type.hpp"
 #include "duckdb/common/enums/storage_block_prefetch.hpp"
+#include "duckdb/common/enums/subquery_lateral_type.hpp"
 #include "duckdb/common/enums/subquery_type.hpp"
 #include "duckdb/common/enums/table_function_identifier_conversion.hpp"
 #include "duckdb/common/enums/tableref_type.hpp"
@@ -7056,6 +7057,25 @@ const char* EnumUtil::ToChars<StrTimeSpecifier>(StrTimeSpecifier value) {
 template<>
 StrTimeSpecifier EnumUtil::FromString<StrTimeSpecifier>(const char *value) {
 	return static_cast<StrTimeSpecifier>(StringUtil::StringToEnum(GetStrTimeSpecifierValues(), 36, "StrTimeSpecifier", value));
+}
+
+const StringUtil::EnumStringLiteral *GetSubqueryLateralTypeValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(SubqueryLateralType::UNKNOWN), "UNKNOWN" },
+		{ static_cast<uint32_t>(SubqueryLateralType::IMPLICIT), "IMPLICIT" },
+		{ static_cast<uint32_t>(SubqueryLateralType::EXPLICIT), "EXPLICIT" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<SubqueryLateralType>(SubqueryLateralType value) {
+	return StringUtil::EnumToString(GetSubqueryLateralTypeValues(), 3, "SubqueryLateralType", static_cast<uint32_t>(value));
+}
+
+template<>
+SubqueryLateralType EnumUtil::FromString<SubqueryLateralType>(const char *value) {
+	return static_cast<SubqueryLateralType>(StringUtil::StringToEnum(GetSubqueryLateralTypeValues(), 3, "SubqueryLateralType", value));
 }
 
 const StringUtil::EnumStringLiteral *GetSubqueryTypeValues() {

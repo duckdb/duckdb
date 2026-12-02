@@ -201,8 +201,8 @@
       {
         "id": 202,
         "name": "lateral",
-        "type": "bool",
-        "default": "false",
+        "type": "SubqueryLateralType",
+        "default": "SubqueryLateralType::UNKNOWN",
         "version": "v2.1.0"
       }
     ]

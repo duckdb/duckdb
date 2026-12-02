@@ -640,6 +640,8 @@ enum class StorageVersion : uint64_t;
 
 enum class StrTimeSpecifier : uint8_t;
 
+enum class SubqueryLateralType : uint8_t;
+
 enum class SubqueryType : uint8_t;
 
 enum class SuggestionState : uint8_t;
@@ -1646,6 +1648,9 @@ const char* EnumUtil::ToChars<StorageVersion>(StorageVersion value);
 
 template<>
 const char* EnumUtil::ToChars<StrTimeSpecifier>(StrTimeSpecifier value);
+
+template<>
+const char* EnumUtil::ToChars<SubqueryLateralType>(SubqueryLateralType value);
 
 template<>
 const char* EnumUtil::ToChars<SubqueryType>(SubqueryType value);
@@ -2700,6 +2705,9 @@ StorageVersion EnumUtil::FromString<StorageVersion>(const char *value);
 
 template<>
 StrTimeSpecifier EnumUtil::FromString<StrTimeSpecifier>(const char *value);
+
+template<>
+SubqueryLateralType EnumUtil::FromString<SubqueryLateralType>(const char *value);
 
 template<>
 SubqueryType EnumUtil::FromString<SubqueryType>(const char *value);

@@ -175,6 +175,114 @@ SELECT * FROM m() ORDER BY x
 1	2
 2	3
 
+# LATERAL is preserved when a view or table macro is stored in a database file and loaded again
+statement ok
+ATTACH '{TEST_DIR}/implicit_lateral_default.db' AS d
+
+statement ok
+CREATE TABLE d.t AS SELECT 1 AS x
+
+statement ok
+CREATE VIEW d.v AS SELECT * FROM d.t, LATERAL (SELECT t.x + 1 AS y)
+
+statement ok
+CREATE MACRO d.m() AS TABLE SELECT * FROM d.t, LATERAL (SELECT t.x + 1 AS y)
+
+statement ok
+DETACH d
+
+statement ok
+ATTACH '{TEST_DIR}/implicit_lateral_default.db' AS d
+
+query II
+SELECT * FROM d.v
+----
+1	2
+
+query II
+SELECT * FROM d.m()
+----
+1	2
+
+statement ok
+DETACH d
+
+# storage that does not record LATERAL (e.g. written by an older release) is never treated as implicit
+statement ok
+ATTACH '{TEST_DIR}/implicit_lateral_v200.db' AS d (STORAGE_VERSION 'v2.0.0')
+
+statement ok
+CREATE TABLE d.t AS SELECT 1 AS x
+
+statement ok
+CREATE VIEW d.v AS SELECT * FROM d.t, LATERAL (SELECT t.x + 1 AS y)
+
+statement ok
+SET implicit_lateral_subqueries = 'allow'
+
+statement ok
+CREATE VIEW d.implicit_v AS SELECT * FROM d.t, (SELECT t.x + 1 AS y)
+
+statement ok
+SET implicit_lateral_subqueries = 'error'
+
+statement ok
+DETACH d
+
+statement ok
+ATTACH '{TEST_DIR}/implicit_lateral_v200.db' AS d
+
+query II
+SELECT * FROM d.v
+----
+1	2
+
+query II
+SELECT * FROM d.implicit_v
+----
+1	2
+
+statement ok
+DETACH d
+
+# storage that records LATERAL keeps a stored implicit lateral subquery implicit
+statement ok
+ATTACH '{TEST_DIR}/implicit_lateral_latest.db' AS d (STORAGE_VERSION 'latest')
+
+statement ok
+CREATE TABLE d.t AS SELECT 1 AS x
+
+statement ok
+CREATE VIEW d.v AS SELECT * FROM d.t, LATERAL (SELECT t.x + 1 AS y)
+
+statement ok
+SET implicit_lateral_subqueries = 'allow'
+
+statement ok
+CREATE VIEW d.implicit_v AS SELECT * FROM d.t, (SELECT t.x + 1 AS y)
+
+statement ok
+SET implicit_lateral_subqueries = 'error'
+
+statement ok
+DETACH d
+
+statement ok
+ATTACH '{TEST_DIR}/implicit_lateral_latest.db' AS d
+
+query II
+SELECT * FROM d.v
+----
+1	2
+
+statement error
+SELECT * FROM d.implicit_v
+----
+<REGEX>:Binder Error.*without the LATERAL keyword.*
+
+statement ok
+DETACH d
+
 statement ok
 SET implicit_lateral_subqueries = 'allow'
 
