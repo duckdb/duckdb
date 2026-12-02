@@ -43,7 +43,7 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownAggregate(unique_ptr<Logical
 
 	// pushdown into AGGREGATE and GROUP BY
 	// we cannot push expressions that refer to the aggregate
-	FilterPushdown child_pushdown(optimizer, projection_mode);
+	auto child_pushdown = CreateChildPushdown();
 	vector<idx_t> aggregate_indices;
 	for (idx_t i = 0; i < aggr.expressions.size(); i++) {
 		aggregate_indices.push_back(i);
