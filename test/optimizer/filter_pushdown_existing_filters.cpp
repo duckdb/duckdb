@@ -34,23 +34,28 @@ TEST_CASE("Mapped optional predicates prune but do not filter rows", "[optimizer
 	DuckDB db;
 	Connection con(db);
 	con.BeginTransaction();
+	auto optional_expression = [](unique_ptr<Expression> predicate) {
+		auto filter = ExpressionFilter::CreateOptionalFilter(
+		    std::move(predicate), vector<ProjectionIndex> {ProjectionIndex(0), ProjectionIndex(1)});
+		return std::move(filter->expr);
+	};
 	auto comparison = BoundComparisonExpression::Create(
 	    ExpressionType::COMPARE_LESSTHAN, make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL),
 	    make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 1ULL));
-	auto optional = CreateOptionalFilterExpression(comparison->Copy());
+	auto optional = optional_expression(comparison->Copy());
 	vector<BaseStatistics> stats;
 	stats.push_back(BaseStatistics::FromConstant(Value::INTEGER(3)));
 	stats.push_back(BaseStatistics::FromConstant(Value::INTEGER(1)));
 	REQUIRE(ExpressionFilter::CheckExpressionStatistics(*optional,
 	                                                    array_ptr<const BaseStatistics>(stats.data(), stats.size())) ==
 	        FilterPropagateResult::FILTER_ALWAYS_FALSE);
-	auto reordered = CreateOptionalFilterExpression(BoundComparisonExpression::Create(
+	auto reordered = optional_expression(BoundComparisonExpression::Create(
 	    ExpressionType::COMPARE_LESSTHAN, make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 1ULL),
 	    make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL)));
 	REQUIRE(ExpressionFilter::CheckExpressionStatistics(*reordered,
 	                                                    array_ptr<const BaseStatistics>(stats.data(), stats.size())) ==
 	        FilterPropagateResult::FILTER_ALWAYS_TRUE);
-	auto repeated = CreateOptionalFilterExpression(BoundComparisonExpression::Create(
+	auto repeated = optional_expression(BoundComparisonExpression::Create(
 	    ExpressionType::COMPARE_GREATERTHAN, make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL),
 	    make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 1ULL)));
 	// Projection rewriting can coalesce actual inputs after construction.
@@ -63,7 +68,7 @@ TEST_CASE("Mapped optional predicates prune but do not filter rows", "[optimizer
 	REQUIRE(ExpressionFilter::CheckExpressionStatistics(nullptr, *optional, borrowed_stats) ==
 	        FilterPropagateResult::NO_PRUNING_POSSIBLE);
 	vector<optional_ptr<const BaseStatistics>> empty_stats;
-	auto constant = CreateOptionalFilterExpression(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
+	auto constant = optional_expression(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
 	REQUIRE(ExpressionFilter::CheckExpressionStatistics(nullptr, *constant, empty_stats) ==
 	        FilterPropagateResult::FILTER_ALWAYS_TRUE);
 	auto row_expression = optional->Copy();
@@ -124,8 +129,8 @@ TEST_CASE("Mapped optional predicates prune but do not filter rows", "[optimizer
 
 	for (bool has_input : {false, true}) {
 		TableFilterSet empty_filters;
-		auto empty = has_input ? CreateOptionalFilterExpression(nullptr, LogicalType::INTEGER)
-		                       : CreateOptionalFilterExpression(nullptr);
+		auto empty =
+		    has_input ? CreateOptionalFilterExpression(nullptr, LogicalType::INTEGER) : optional_expression(nullptr);
 		empty_filters.PushMultiColumnFilter(make_uniq<ExpressionFilter>(
 		    std::move(empty), vector<ProjectionIndex> {ProjectionIndex(1), ProjectionIndex(0)}));
 		auto empty_copy = roundtrip(empty_filters);
@@ -194,10 +199,18 @@ TEST_CASE("Optional filter inputs remain valid after extract pushdown", "[optimi
 		auto predicate = BoundComparisonExpression::Create(
 		    ExpressionType::COMPARE_LESSTHAN, make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL),
 		    make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 1ULL));
-		get.table_filters.PushMultiColumnFilter(
-		    make_uniq<ExpressionFilter>(CreateOptionalFilterExpression(std::move(predicate)),
-		                                vector<ProjectionIndex> {ProjectionIndex(1), ProjectionIndex(1)}));
+		get.table_filters.PushMultiColumnFilter(ExpressionFilter::CreateOptionalFilter(
+		    std::move(predicate), vector<ProjectionIndex> {ProjectionIndex(1), ProjectionIndex(1)}));
 	}
+	get.table_filters.VisitFilters([&](const TableFilter &filter, array_ptr<const ProjectionIndex> columns) {
+		auto &original = filter.Cast<ExpressionFilter>();
+		auto original_copy = original.Copy();
+		auto projected = original.ToExpression(get, columns);
+		auto &function = projected->Cast<BoundFunctionExpression>();
+		function.BindInfoMutable().write().Cast<OptionalFilterFunctionData>().child_filter_expr =
+		    make_uniq<BoundConstantExpression>(Value::BOOLEAN(false));
+		REQUIRE(original.Equals(*original_copy));
+	});
 	Optimizer optimizer(*planner.binder, *con.context);
 	RemoveUnusedColumns remove(optimizer);
 	remove.VisitOperator(planner.plan);
@@ -214,6 +227,65 @@ TEST_CASE("Optional filter inputs remain valid after extract pushdown", "[optimi
 			REQUIRE_FALSE(filter.EvaluateWithConstant(*con.context, Value::INTEGER(3)));
 		}
 	}
+	con.Rollback();
+}
+
+TEST_CASE("Optional STRUCT filters retain the unary column contract", "[optimizer][filter_pushdown]") {
+	DuckDB db;
+	Connection con(db);
+	REQUIRE_FALSE(
+	    con.Query("CREATE TABLE optional_fields(s STRUCT(x INTEGER, y INTEGER), t STRUCT(z INTEGER))")->HasError());
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT s.x, s.y, t.z FROM optional_fields");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	auto &get = planner.plan->children[0]->Cast<LogicalGet>();
+	auto &column_type = get.GetColumnType(get.GetColumnIndex(ProjectionIndex(0)));
+	for (idx_t i = 0; i < 2; i++) {
+		auto field = planner.plan->expressions[i]->Copy();
+		ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
+		    field, [&](BoundColumnRefExpression &ref, unique_ptr<Expression> &slot) {
+			    slot = make_uniq<BoundReferenceExpression>(ref.GetReturnType(), 0ULL);
+		    });
+		auto predicate = BoundComparisonExpression::Create(ExpressionType::COMPARE_GREATERTHAN, std::move(field),
+		                                                   make_uniq<BoundConstantExpression>(Value::INTEGER(0)));
+		auto mapped = ExpressionFilter::CreateOptionalFilter(
+		    predicate->Copy(), vector<ProjectionIndex> {ProjectionIndex(0), ProjectionIndex(1)});
+		REQUIRE_THROWS_AS(get.table_filters.SetFilterByColumnIndex(ProjectionIndex(0), mapped->Copy()),
+		                  InternalException);
+		REQUIRE_THROWS_AS(get.table_filters.PushFilter(ProjectionIndex(0), std::move(mapped)), InternalException);
+		get.table_filters.PushFilter(ProjectionIndex(0), make_uniq<ExpressionFilter>(CreateOptionalFilterExpression(
+		                                                     std::move(predicate), column_type)));
+	}
+	auto check_predicates = [&](const ExpressionFilter &filter) {
+		REQUIRE(filter.EvaluateWithConstant(*con.context,
+		                                    Value::STRUCT({{"x", Value::INTEGER(1)}, {"y", Value::INTEGER(2)}})));
+		REQUIRE_FALSE(filter.EvaluateWithConstant(
+		    *con.context, Value::STRUCT({{"x", Value::INTEGER(-1)}, {"y", Value::INTEGER(2)}})));
+	};
+	check_predicates(get.table_filters.GetFilterByColumnIndex(ProjectionIndex(0)).Cast<ExpressionFilter>());
+	Optimizer optimizer(*planner.binder, *con.context);
+	RemoveUnusedColumns remove(optimizer);
+	remove.VisitOperator(planner.plan);
+	REQUIRE(get.GetColumnIds().size() == 2);
+	REQUIRE_FALSE(get.GetColumnIndex(ProjectionIndex(0)).IsPushdownExtract());
+	REQUIRE(get.GetColumnIndex(ProjectionIndex(1)).IsPushdownExtract());
+	REQUIRE(get.table_filters.GetMultiColumnFilters().empty());
+	REQUIRE(get.table_filters.FilterCount() == 1);
+	auto &filter = get.table_filters.GetFilterByColumnIndex(ProjectionIndex(0)).Cast<ExpressionFilter>();
+	check_predicates(filter);
+	MemoryStream stream(Allocator::Get(*con.context));
+	BinarySerializer::Serialize(get.table_filters, stream);
+	stream.Rewind();
+	bound_parameter_map_t parameters;
+	BinaryDeserializer deserializer(stream);
+	deserializer.Set<ClientContext &>(*con.context);
+	deserializer.Set<bound_parameter_map_t &>(parameters);
+	deserializer.Begin();
+	auto copy = TableFilterSet::Deserialize(deserializer);
+	deserializer.End();
+	check_predicates(copy.GetFilterByColumnIndex(ProjectionIndex(0)).Cast<ExpressionFilter>());
 	con.Rollback();
 }
 

@@ -68,8 +68,6 @@ void GetThresholdAndVectorsToCheck(SelectivityOptionalFilterType type, float &se
 
 unique_ptr<Expression> CreateOptionalFilterExpression(unique_ptr<Expression> child_expr,
                                                       const LogicalType &target_type);
-//! Expose the predicate's column/field inputs as arguments, binding the predicate to argument-local references.
-unique_ptr<Expression> CreateOptionalFilterExpression(unique_ptr<Expression> child_expr);
 //! Substitute an optional predicate's argument-local references with its actual input expressions.
 unique_ptr<Expression> ExpandOptionalFilterExpression(const BoundFunctionExpression &expression);
 unique_ptr<Expression> CreateSelectivityOptionalFilterExpression(unique_ptr<Expression> child_expr,

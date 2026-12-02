@@ -54,6 +54,9 @@ public:
 	                                                        ExpressionType expression_type);
 	//! Build a single-column filter comparing against a constant.
 	static unique_ptr<ExpressionFilter> CreateComparisonFilter(ExpressionType comparison_type, Value constant);
+	//! Build an optional mapped filter, keeping its inputs together with their scan-column dependencies.
+	static unique_ptr<ExpressionFilter> CreateOptionalFilter(unique_ptr<Expression> predicate,
+	                                                         vector<ProjectionIndex> column_indexes);
 	static unique_ptr<ExpressionFilter> CreateSelectivityOptionalFilter(unique_ptr<Expression> child_expr,
 	                                                                    const LogicalType &column_type,
 	                                                                    SelectivityOptionalFilterType type);

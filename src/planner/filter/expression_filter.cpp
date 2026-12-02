@@ -125,6 +125,42 @@ unique_ptr<ExpressionFilter> ExpressionFilter::CreateComparisonFilter(Expression
 	return make_uniq<ExpressionFilter>(std::move(comparison));
 }
 
+static void ExtractOptionalFilterInputs(unique_ptr<Expression> &expression, vector<unique_ptr<Expression>> &arguments) {
+	idx_t child_index;
+	const bool is_field = expression->GetExpressionClass() == ExpressionClass::BOUND_FUNCTION &&
+	                      TryGetStructExtractChildIndex(expression->Cast<BoundFunctionExpression>(), child_index);
+	if (expression->GetExpressionClass() == ExpressionClass::BOUND_REF ||
+	    expression->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF || is_field) {
+		// Keep field paths visible to ordinary expression visitors, including projection pushdown.
+		auto reference = make_uniq<BoundReferenceExpression>(expression->GetReturnType(), arguments.size());
+		arguments.push_back(std::move(expression));
+		expression = std::move(reference);
+		return;
+	}
+	ExpressionIterator::EnumerateChildren(
+	    *expression, [&](unique_ptr<Expression> &child) { ExtractOptionalFilterInputs(child, arguments); });
+}
+
+unique_ptr<ExpressionFilter> ExpressionFilter::CreateOptionalFilter(unique_ptr<Expression> predicate,
+                                                                    vector<ProjectionIndex> column_indexes) {
+	if (column_indexes.size() < 2) {
+		throw InternalException("Mapped optional filters require at least two scan columns");
+	}
+	vector<unique_ptr<Expression>> arguments;
+	if (predicate) {
+		ExtractOptionalFilterInputs(predicate, arguments);
+	}
+	vector<LogicalType> types;
+	for (auto &argument : arguments) {
+		types.push_back(argument->GetReturnType());
+	}
+	auto function = OptionalFilterScalarFun::GetFunction(std::move(types));
+	auto bind_data = make_uniq<OptionalFilterFunctionData>(std::move(predicate));
+	auto expression =
+	    make_uniq<BoundFunctionExpression>(BoundScalarFunction(function), std::move(arguments), std::move(bind_data));
+	return make_uniq<ExpressionFilter>(std::move(expression), std::move(column_indexes));
+}
+
 unique_ptr<ExpressionFilter> ExpressionFilter::CreateSelectivityOptionalFilter(unique_ptr<Expression> child_expr,
                                                                                const LogicalType &column_type,
                                                                                SelectivityOptionalFilterType type) {
@@ -1221,7 +1257,22 @@ unique_ptr<Expression> ExpressionFilter::ToExpression(const Expression &column) 
 
 unique_ptr<Expression> ExpressionFilter::ToExpression(const LogicalGet &get,
                                                       array_ptr<const ProjectionIndex> columns) const {
-	auto result = expr->Copy();
+	unique_ptr<Expression> result;
+	if (IsRootNonSelectivityOptionalFilter(*this)) {
+		// Projection rewriting changes the visible inputs, not the predicate's argument positions.
+		auto &function = expr->Cast<BoundFunctionExpression>();
+		vector<unique_ptr<Expression>> arguments;
+		arguments.reserve(function.GetChildren().size());
+		for (auto &argument : function.GetChildren()) {
+			arguments.push_back(argument->Copy());
+		}
+		result =
+		    make_uniq<BoundFunctionExpression>(function.Function(), std::move(arguments), function.BindInfo(),
+		                                       function.IsOperator(), function.GetAlias(), function.GetQueryLocation());
+		result->SetReturnType(function.GetReturnType());
+	} else {
+		result = expr->Copy();
+	}
 	ExpressionIterator::VisitExpressionMutable<BoundReferenceExpression>(
 	    result, [&](BoundReferenceExpression &ref, unique_ptr<Expression> &slot) {
 		    if (ref.Index() >= columns.size()) {

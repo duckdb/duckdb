@@ -13,7 +13,6 @@
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
-#include "duckdb/function/scalar/struct_utils.hpp"
 
 namespace duckdb {
 
@@ -86,37 +85,6 @@ unique_ptr<Expression> CreateOptionalFilterExpression(unique_ptr<Expression> chi
 	auto function = OptionalFilterScalarFun::GetFunction(target_type);
 	auto bind_data = make_uniq<OptionalFilterFunctionData>(std::move(child_expr));
 	return CreateSingleArgumentFunctionExpression(function, target_type, std::move(bind_data));
-}
-
-static void ExtractOptionalFilterInputs(unique_ptr<Expression> &expression, vector<unique_ptr<Expression>> &arguments) {
-	idx_t child_index;
-	const bool is_field = expression->GetExpressionClass() == ExpressionClass::BOUND_FUNCTION &&
-	                      TryGetStructExtractChildIndex(expression->Cast<BoundFunctionExpression>(), child_index);
-	if (expression->GetExpressionClass() == ExpressionClass::BOUND_REF ||
-	    expression->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF || is_field) {
-		// Keep field paths visible to ordinary expression visitors, including projection pushdown.
-		auto reference = make_uniq<BoundReferenceExpression>(expression->GetReturnType(), arguments.size());
-		arguments.push_back(std::move(expression));
-		expression = std::move(reference);
-		return;
-	}
-	ExpressionIterator::EnumerateChildren(
-	    *expression, [&](unique_ptr<Expression> &child) { ExtractOptionalFilterInputs(child, arguments); });
-}
-
-unique_ptr<Expression> CreateOptionalFilterExpression(unique_ptr<Expression> child_expr) {
-	vector<unique_ptr<Expression>> arguments;
-	if (child_expr) {
-		ExtractOptionalFilterInputs(child_expr, arguments);
-	}
-	vector<LogicalType> types;
-	for (auto &argument : arguments) {
-		types.push_back(argument->GetReturnType());
-	}
-	auto function = OptionalFilterScalarFun::GetFunction(std::move(types));
-	auto bind_data = make_uniq<OptionalFilterFunctionData>(std::move(child_expr));
-	return make_uniq<BoundFunctionExpression>(BoundScalarFunction(function), std::move(arguments),
-	                                          std::move(bind_data));
 }
 
 unique_ptr<Expression> ExpandOptionalFilterExpression(const BoundFunctionExpression &expression) {

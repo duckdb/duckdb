@@ -321,6 +321,10 @@ void TableFilterSet::RemoveFilterByColumnIndex(ProjectionIndex col_idx) {
 }
 
 void TableFilterSet::SetFilterByColumnIndex(ProjectionIndex col_idx, unique_ptr<TableFilter> filter) {
+	if (filter->filter_type == TableFilterType::EXPRESSION_FILTER &&
+	    !filter->Cast<ExpressionFilter>().column_indexes.empty()) {
+		throw InternalException("Cannot set a multi-column filter as a single-column filter");
+	}
 	filters[col_idx] = std::move(filter);
 }
 
@@ -449,7 +453,8 @@ void TableFilterSet::SetMultiColumnFiltersFromSerialization(vector<unique_ptr<Ta
 		auto &expression_filter = ExpressionFilter::GetExpressionFilter(*filter, "Deserialize multi-column filters");
 		// Older plans store raw pruning predicates; current plans retain the optional expression and its inputs.
 		if (!expression_filter.expr || !ExpressionFilter::IsRootNonSelectivityOptionalFilter(expression_filter)) {
-			expression_filter.expr = CreateOptionalFilterExpression(std::move(expression_filter.expr));
+			filter = ExpressionFilter::CreateOptionalFilter(std::move(expression_filter.expr),
+			                                                std::move(expression_filter.column_indexes));
 		}
 		PushMultiColumnFilter(std::move(filter));
 	}
