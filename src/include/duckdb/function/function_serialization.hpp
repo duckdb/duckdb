@@ -12,6 +12,7 @@
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
+#include "duckdb/common/types/decimal.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
 #include "duckdb/function/function_binder.hpp"
 
@@ -20,16 +21,21 @@ class ClientContext;
 
 class FunctionSerializer {
 private:
+	//! The name a reader looks the function up with: a function that does not say where it lives is a built-in one
+	static QualifiedName ResolveQualifiedName(const QualifiedName &qname) {
+		if (qname.Schema().empty()) {
+			return QualifiedName(qname.Catalog().empty() ? Identifier::SystemCatalog() : qname.Catalog(),
+			                     Identifier::DefaultSchema(), qname.Name());
+		}
+		return qname.Catalog().empty() ? qname.WithCatalog(Identifier::SystemCatalog()) : qname;
+	}
+
 	static QualifiedName DeserializeQualifiedName(Deserializer &deserializer, Identifier name) {
 		auto catalog = deserializer.ReadPropertyWithDefault<Identifier>(505, "catalog_name");
 		auto schema = deserializer.ReadPropertyWithDefault<Identifier>(506, "schema_name");
 		auto qname = deserializer.ReadPropertyWithExplicitDefault<QualifiedName>(507, "qname", QualifiedName());
 		if (!qname.Name().empty()) {
-			if (qname.Schema().empty()) {
-				return QualifiedName(qname.Catalog().empty() ? Identifier::SystemCatalog() : qname.Catalog(),
-				                     Identifier::DefaultSchema(), qname.Name());
-			}
-			return qname.Catalog().empty() ? qname.WithCatalog(Identifier::SystemCatalog()) : qname;
+			return ResolveQualifiedName(qname);
 		}
 		return QualifiedName(catalog.empty() ? Identifier::SystemCatalog() : catalog,
 		                     schema.empty() ? Identifier::DefaultSchema() : schema, std::move(name));
@@ -75,7 +81,7 @@ private:
 
 public:
 	template <class FUNC>
-	static void Serialize(Serializer &serializer, const FUNC &function, optional_ptr<FunctionData> bind_info) {
+	static void Serialize(Serializer &serializer, const FUNC &function, optional_ptr<const FunctionData> bind_info) {
 		D_ASSERT(!function.GetName().empty());
 		if (!serializer.ShouldSerialize(StorageVersion::V2_0_0)) {
 			serializer.WriteProperty(500, "name", function.GetName());
@@ -88,7 +94,9 @@ public:
 		}
 
 		if (serializer.ShouldSerialize(StorageVersion::V2_0_0)) {
-			serializer.WriteProperty(507, "qname", function.GetQualifiedName());
+			// Written the way it is read back, so that a function serializes to the same bytes before and after a
+			// round trip: a plan and its copy have to compare equal as common subplans
+			serializer.WriteProperty(507, "qname", ResolveQualifiedName(function.GetQualifiedName()));
 		} else {
 			serializer.WritePropertyWithDefault(505, "catalog_name", function.GetCatalogName(), Identifier());
 			serializer.WritePropertyWithDefault(506, "schema_name", function.GetSchemaName(), Identifier());
@@ -133,20 +141,19 @@ public:
 		}
 	}
 
-	//! Only written if the function was called with keyword-only or "**kwargs" arguments
+	//! How the arguments split into positional and named ones. Always written for current-version plans, so that a
+	//! reader can tell an all-positional call from a plan written before the names were serialized
 	template <class FUNC>
 	static void SerializeNamedArguments(Serializer &serializer, const FUNC &function) {
 		auto &named_arguments = function.GetNamedArguments();
-		if (named_arguments.empty()) {
-			return;
-		}
-		if constexpr (std::is_same_v<FUNC, BoundTableFunction>) {
-			if (!serializer.ShouldSerialize(StorageVersion::V2_0_0)) {
+		if (!serializer.ShouldSerialize(StorageVersion::V2_0_0)) {
+			if (named_arguments.empty()) {
+				return;
+			}
+			if constexpr (std::is_same_v<FUNC, BoundTableFunction>) {
 				// older versions read a table function's options from the operator's named parameters instead
 				return;
 			}
-		}
-		if (!serializer.ShouldSerialize(StorageVersion::V2_0_0)) {
 			if (named_arguments.size() > function.GetKwargsCount()) {
 				throw SerializationException("Function %s has keyword-only parameters, which cannot be serialized "
 				                             "to a storage version older than v2.0.0",
@@ -156,7 +163,7 @@ public:
 			return;
 		}
 		serializer.WriteProperty(508, "positional_arguments", function.GetPositionalArgumentCount());
-		serializer.WriteProperty(509, "named_arguments", named_arguments);
+		serializer.WritePropertyWithDefault(509, "named_arguments", named_arguments);
 	}
 
 	//! Plans written by versions whose binds erased the arguments they folded into their bind data record the
@@ -165,6 +172,30 @@ public:
 		if (!original_arguments.empty()) {
 			arguments = std::move(original_arguments);
 		}
+	}
+
+	//! Selects the overload of a v1.x aggregate whose bind lost the erased arguments, by its leading parameter types
+	template <class FUNCTION_SET>
+	static optional_idx SelectByLeadingArguments(const FUNCTION_SET &functions, vector<LogicalType> &arguments,
+	                                             const LogicalType &return_type) {
+		for (idx_t offset = 0; offset < functions.functions.size(); offset++) {
+			auto &signature = functions.functions[offset]->GetSignature();
+			if (signature.GetParameterCount() <= arguments.size() ||
+			    signature.GetReturnType().id() != return_type.id()) {
+				continue;
+			}
+			bool leading = true;
+			for (idx_t i = 0; i < arguments.size() && leading; i++) {
+				leading = signature.GetParameter(i).GetType().id() == arguments[i].id();
+			}
+			if (leading) {
+				for (idx_t i = arguments.size(); i < signature.GetParameterCount(); i++) {
+					arguments.push_back(signature.GetParameter(i).GetType());
+				}
+				return offset;
+			}
+		}
+		return optional_idx();
 	}
 
 	//! Splits the argument types a plan recorded into those passed by position and those passed by name
@@ -307,21 +338,33 @@ public:
 	}
 
 	//! Plans written before the argument names were serialized hold the names of the named arguments in the aliases
-	//! of the trailing arguments. Only the arguments behind the standard parameters can have been named.
+	//! of the trailing arguments. Only the arguments behind the standard parameters can have been named, and only
+	//! where the function cannot take them positionally - a "*args" function folds its "**kwargs" into "*args", so
+	//! a trailing alias there is a genuine alias, not an argument name.
 	template <class FUNCTION_SET>
 	static void RestoreNamesFromAliases(const FUNCTION_SET &functions, const vector<unique_ptr<Expression>> &children,
-	                                    idx_t &positional_count, vector<Identifier> &named_arguments) {
+	                                    const LogicalType &return_type, idx_t &positional_count,
+	                                    vector<Identifier> &named_arguments) {
 		bool takes_named = false;
 		idx_t standard_count = 0;
 		for (auto &function : functions.functions) {
 			auto &signature = function->GetSignature();
-			if (!signature.GetKwargs()) {
+			if (!signature.GetKwargs() || signature.GetArgs()) {
 				continue;
 			}
 			takes_named = true;
 			standard_count = MaxValue(standard_count, signature.GetPositionalParameterCount());
 		}
 		if (!takes_named || children.size() != positional_count) {
+			return;
+		}
+		// the fields of a v1.x struct_pack are its argument names, also where a rewrite dropped an argument's alias
+		if (standard_count == 0 && return_type.id() == LogicalTypeId::STRUCT &&
+		    StructType::GetChildCount(return_type) == children.size()) {
+			for (idx_t i = 0; i < children.size(); i++) {
+				named_arguments.push_back(StructType::GetChildName(return_type, i));
+			}
+			positional_count = 0;
 			return;
 		}
 		idx_t named_offset = children.size();
@@ -362,6 +405,7 @@ public:
 		auto positional_count = deserializer.ReadPropertyWithDefault<idx_t>(508, "positional_arguments");
 		auto named_arguments = deserializer.ReadPropertyWithDefault<vector<Identifier>>(509, "named_arguments");
 
+		const bool legacy_without_original_arguments = original_arguments.empty() && positional_count == 0;
 		RestoreErasedArguments(arguments, original_arguments);
 
 		if (arguments.empty() && !children.empty()) {
@@ -386,8 +430,13 @@ public:
 
 		// If there are no argument names serialized, treat all arguments as positional
 		if (named_arguments.empty()) {
+			// a current-version plan always records its positional count - only a plan written before the argument
+			// names were serialized leaves both fields empty and holds the names in the aliases of its children
+			const bool argument_names_serialized = positional_count != 0;
 			positional_count = arguments.size();
-			RestoreNamesFromAliases(functions, children, positional_count, named_arguments);
+			if (!argument_names_serialized) {
+				RestoreNamesFromAliases(functions, children, return_type, positional_count, named_arguments);
+			}
 		}
 
 		// Sanity check: The named arguments are the last arguments, so the number of arguments has to add up
@@ -411,17 +460,28 @@ public:
 			}
 		}
 
-		// Lookup the function (and the correct overload)
-		FunctionBinder binder(context);
-		const auto func_idx = FunctionBinder::SelectFunction(context, functions, {positional_types, keyword_types});
+		// Lookup the function (and the correct overload), binding within the decimal width the function was bound in
+		const auto decimal_width_limit = DecimalWidthLimit::FromReturnType(return_type);
+		FunctionBinder binder(context, &decimal_width_limit);
+		binder.arguments_collated = true;
+		const auto func_idx = FunctionBinder::SelectFunction(context, functions, {positional_types, keyword_types},
+		                                                     false, binder.FixedDecimalWidthLimit());
+		optional_idx overload;
+		if (func_idx.IsSuccess()) {
+			overload = func_idx.GetBinding().GetOverloadIndex();
+		} else if (catalog_type == CatalogType::AGGREGATE_FUNCTION_ENTRY && legacy_without_original_arguments &&
+		           named_arguments.empty() && !arguments.empty()) {
+			overload = SelectByLeadingArguments(functions, arguments, return_type);
+			positional_count = arguments.size();
+		}
 
 		// Ensure the function overload was found
-		if (!func_idx.IsSuccess()) {
+		if (!overload.IsValid()) {
 			throw SerializationException("Failed to find function %s(%s)\n%s", qualified_name.ToString(),
 			                             StringUtil::ToString(arguments, ","), func_idx.GetError().RawMessage());
 		}
 
-		const auto function = functions.GetFunctionByOffset(func_idx.GetBinding().GetOverloadIndex());
+		const auto function = functions.GetFunctionByOffset(overload.GetIndex());
 
 		// Does this function support serializing its bound data?
 		if (!has_serialize) {
@@ -440,7 +500,8 @@ public:
 				// arguments it is called with
 				std::decay_t<decltype(functions)> overload(functions.name);
 				overload.AddFunction(function);
-				auto rebind = FunctionBinder::SelectFunction(context, overload, {children, keyword_args}, true);
+				auto rebind = FunctionBinder::SelectFunction(context, overload, {children, keyword_args}, true,
+				                                             binder.FixedDecimalWidthLimit());
 				if (!rebind) {
 					rebind.GetError().Throw();
 				}

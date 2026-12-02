@@ -135,7 +135,7 @@ struct ICUStrptime : public ICUDateFunc {
 	}
 
 	static inline void ParseOne(Calendar *calendar, CalendarCacheState &cache, string_t input,
-	                            vector<StrpTimeFormat> &formats, timestamp_tz_t &result) {
+	                            const vector<StrpTimeFormat> &formats, timestamp_tz_t &result) {
 		ParseResult parsed;
 		for (auto &format : formats) {
 			if (format.Parse(input, parsed)) {
@@ -155,7 +155,7 @@ struct ICUStrptime : public ICUDateFunc {
 	}
 
 	static inline void ParseOne(Calendar *calendar, CalendarCacheState &cache, string_t input,
-	                            vector<StrpTimeFormat> &formats, timestamp_tz_ns_t &result) {
+	                            const vector<StrpTimeFormat> &formats, timestamp_tz_ns_t &result) {
 		ParseResult parsed;
 		for (auto &format : formats) {
 			if (format.Parse(input, parsed)) {
@@ -178,7 +178,6 @@ struct ICUStrptime : public ICUDateFunc {
 	static void Parse(DataChunk &args, ExpressionState &state, Vector &result) {
 		D_ASSERT(args.ColumnCount() == 2);
 		const auto &str_arg = args.data[0];
-		const auto &fmt_arg = args.data[1];
 
 		auto &func_expr = state.expr.Cast<BoundFunctionExpression>();
 		auto &info = func_expr.BindInfo()->Cast<ICUStrptimeBindData>();
@@ -186,7 +185,7 @@ struct ICUStrptime : public ICUDateFunc {
 		CalendarPtr calendar_ptr(info.calendar->Copy());
 		auto calendar = calendar_ptr.get();
 
-		D_ASSERT(fmt_arg.GetVectorType() == VectorType::CONSTANT_VECTOR);
+		D_ASSERT(args.data[1].GetVectorType() == VectorType::CONSTANT_VECTOR);
 		UnaryExecutor::Execute<string_t, T>(str_arg, result, [&](string_t input) {
 			T parsed;
 			ParseOne(calendar, cache, input, info.formats, parsed);
@@ -195,7 +194,7 @@ struct ICUStrptime : public ICUDateFunc {
 	}
 
 	static inline bool TryParseOne(Calendar *calendar, CalendarCacheState &cache, string_t input,
-	                               vector<StrpTimeFormat> &formats, timestamp_tz_t &result) {
+	                               const vector<StrpTimeFormat> &formats, timestamp_tz_t &result) {
 		ParseResult parsed;
 		for (auto &format : formats) {
 			if (format.Parse(input, parsed)) {
@@ -215,7 +214,7 @@ struct ICUStrptime : public ICUDateFunc {
 	}
 
 	static inline bool TryParseOne(Calendar *calendar, CalendarCacheState &cache, string_t input,
-	                               vector<StrpTimeFormat> &formats, timestamp_tz_ns_t &result) {
+	                               const vector<StrpTimeFormat> &formats, timestamp_tz_ns_t &result) {
 		ParseResult parsed;
 		for (auto &format : formats) {
 			if (format.Parse(input, parsed)) {
@@ -295,6 +294,7 @@ struct ICUStrptime : public ICUDateFunc {
 				bound_function.SetFunctionCallback(function);
 				bound_function.SetInitStateCallback(InitCalendarCache);
 				bound_function.SetReturnType(has_ns ? LogicalType::TIMESTAMP_TZ_NS : LogicalType::TIMESTAMP_TZ);
+				bound_function.SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY);
 				return make_uniq<ICUStrptimeBindData>(context, format);
 			}
 		} else if (format_value.type() == LogicalType::LIST(LogicalType::VARCHAR)) {
@@ -323,6 +323,7 @@ struct ICUStrptime : public ICUDateFunc {
 				bound_function.SetFunctionCallback(function);
 				bound_function.SetInitStateCallback(InitCalendarCache);
 				bound_function.SetReturnType(has_ns ? LogicalType::TIMESTAMP_TZ_NS : LogicalType::TIMESTAMP_TZ);
+				bound_function.SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY);
 				return make_uniq<ICUStrptimeBindData>(context, formats);
 			}
 		}
@@ -511,7 +512,7 @@ struct ICUStrptime : public ICUDateFunc {
 			throw InternalException("Missing context for VARCHAR to TIME/TIMESTAMPTZ cast.");
 		}
 
-		auto cast_data = make_uniq<CastData>(make_uniq<BindData>(*input.context));
+		auto cast_data = BindCastData(input);
 
 		switch (target.id()) {
 		case LogicalTypeId::TIMESTAMP_TZ:
@@ -655,6 +656,7 @@ struct ICUStrftime : public ICUDateFunc {
 		set.AddFunction(tstz_ns_fun);
 		// throws for unsupported format specifiers
 		set.SetFallible();
+		set.SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY);
 		loader.RegisterFunction(set);
 	}
 
@@ -718,7 +720,7 @@ struct ICUStrftime : public ICUDateFunc {
 			throw InternalException("Missing context for TIMESTAMPTZ to VARCHAR cast.");
 		}
 
-		auto cast_data = make_uniq<CastData>(make_uniq<BindData>(*input.context));
+		auto cast_data = BindCastData(input);
 
 		switch (source.id()) {
 		case LogicalTypeId::TIMESTAMP_TZ:
