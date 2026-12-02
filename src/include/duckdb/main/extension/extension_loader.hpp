@@ -131,7 +131,7 @@ public:
 	DUCKDB_API void RegisterSecretType(SecretType secret_type);
 
 	//! Registers a log sink (SET logging_sink = name), attributed to this extension
-	DUCKDB_API void RegisterLogSink(const string &name, shared_ptr<LogSink> &sink);
+	DUCKDB_API void RegisterLogSink(const string &name, shared_ptr<LogSink> sink);
 
 	//! Registers a log type (CALL enable_logging(name)), attributed to this extension
 	DUCKDB_API void RegisterLogType(unique_ptr<LogType> type);

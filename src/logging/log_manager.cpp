@@ -70,21 +70,20 @@ RegisteredLoggingContext LogManager::RegisterLoggingContext(const LoggingContext
 	return RegisterLoggingContextInternal(context);
 }
 
-static bool IsBuiltInLogSinkName(const string &lower_name) {
+bool LogManager::IsBuiltInLogSinkName(const string &name) {
+	auto lower_name = StringUtil::Lower(name);
 	return lower_name == LogConfig::IN_MEMORY_STORAGE_NAME || lower_name == LogConfig::STDOUT_STORAGE_NAME ||
 	       lower_name == LogConfig::FILE_STORAGE_NAME;
 }
 
-bool LogManager::RegisterLogSink(const string &name, shared_ptr<LogSink> &sink, optional_ptr<ExtensionLoader> loader) {
+bool LogManager::RegisterLogSink(const string &name, shared_ptr<LogSink> &sink, const string &extension_name) {
 	// SET logging_sink lowercases its value, so the registered name is lowercase too
 	auto lower_name = StringUtil::Lower(name);
 	annotated_unique_lock<annotated_mutex> lck(lock);
 	if (IsBuiltInLogSinkName(lower_name) || registered_log_sinks.find(lower_name) != registered_log_sinks.end()) {
 		return false;
 	}
-	// copy the name: the loader only lives for the duration of the load
-	log_sink_extension_name[lower_name] = loader ? loader->GetRegisteredExtensionName().GetIdentifierName() : string();
-	registered_log_sinks.insert({lower_name, std::move(sink)});
+	registered_log_sinks.insert({lower_name, LogSinkRegistration {std::move(sink), extension_name}});
 	return true;
 }
 
@@ -92,13 +91,11 @@ vector<RegisteredLogSinkType> LogManager::GetLogSinkTypes() {
 	annotated_unique_lock<annotated_mutex> lck(lock);
 	vector<RegisteredLogSinkType> result;
 	// the built-in sinks exist without being registered
-	result.push_back(RegisteredLogSinkType {LogConfig::IN_MEMORY_STORAGE_NAME, string()});
-	result.push_back(RegisteredLogSinkType {LogConfig::STDOUT_STORAGE_NAME, string()});
-	result.push_back(RegisteredLogSinkType {LogConfig::FILE_STORAGE_NAME, string()});
+	result.push_back(RegisteredLogSinkType {LogConfig::IN_MEMORY_STORAGE_NAME, string(), true});
+	result.push_back(RegisteredLogSinkType {LogConfig::STDOUT_STORAGE_NAME, string(), true});
+	result.push_back(RegisteredLogSinkType {LogConfig::FILE_STORAGE_NAME, string(), true});
 	for (auto &entry : registered_log_sinks) {
-		auto by = log_sink_extension_name.find(entry.first);
-		result.push_back(
-		    RegisteredLogSinkType {entry.first, by == log_sink_extension_name.end() ? string() : by->second});
+		result.push_back(RegisteredLogSinkType {entry.first, entry.second.extension_name, false});
 	}
 	std::sort(result.begin(), result.end(),
 	          [](const RegisteredLogSinkType &a, const RegisteredLogSinkType &b) { return a.name < b.name; });
@@ -277,7 +274,7 @@ void LogManager::SetLogSinkInternal(DatabaseInstance &db, LogConfig &new_config,
 	} else if (sink_name_to_lower == LogConfig::FILE_STORAGE_NAME) {
 		log_sink = make_shared_ptr<FileLogSink>(db);
 	} else if (registered_log_sinks.find(sink_name_to_lower) != registered_log_sinks.end()) {
-		log_sink = registered_log_sinks[sink_name_to_lower];
+		log_sink = registered_log_sinks[sink_name_to_lower].sink;
 	} else {
 		throw InvalidInputException("Log sink '%s' is not yet registered", sink_name);
 	}
