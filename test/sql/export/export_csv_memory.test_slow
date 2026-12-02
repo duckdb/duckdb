@@ -2,15 +2,16 @@
 # description: EXPORT DATABASE to CSV frees each table's writer buffers once its file is finished
 # group: [export]
 
-loop i 0 8
+# enough tables and threads that holding every finished table's buffers runs out of memory
+loop i 0 32
 
 statement ok
-CREATE TABLE t{i} AS SELECT i, i::VARCHAR || 'abcdefghij' AS s, hash(i) AS h, hash(i)::DOUBLE AS d FROM range(500000) r(i);
+CREATE TABLE t{i} AS SELECT i, i::VARCHAR || 'abcdefghij' AS s, hash(i) AS h, hash(i)::DOUBLE AS d FROM range(100000) r(i);
 
 endloop
 
 statement ok
-SET threads=4;
+SET threads=24;
 
 statement ok
 SET memory_limit='128MB';
@@ -24,4 +25,4 @@ RESET memory_limit;
 query II
 SELECT count(*), sum(i) FROM '{TEST_DIR}/export_csv_memory/*.csv'
 ----
-4000000	999998000000
+3200000	159998400000
