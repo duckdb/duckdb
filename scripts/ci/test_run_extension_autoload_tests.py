@@ -285,7 +285,7 @@ class ExtensionTestArtifactIntegrationTest(unittest.TestCase):
                 "require delta\n\nstatement error\nSELECT 'never reached';\n----\nmissing\n"
             )
             (test_root / "aws_credentials.test").write_text(
-                "require-env AWS_ACCESS_KEY_ID\nrequire-env AWS_SECRET_ACCESS_KEY\n\n"
+                "require-env AWS_ACCESS_KEY_ID\n\nrequire-env AWS_SECRET_ACCESS_KEY\n\n"
                 "query TT\nSELECT '{AWS_ACCESS_KEY_ID}', '{AWS_SECRET_ACCESS_KEY}'\n----\n"
                 "fixture-key\tfixture-secret\n"
             )
@@ -368,33 +368,25 @@ class ExtensionTestArtifactIntegrationTest(unittest.TestCase):
             fixture = tests / "example.test"
             fixture.write_text("query I\nSELECT 42\n----\n42\n")
             flags = runner.run_tests.sql_string_list(["--skip-compiled"])
-            setup = (
-                f"SET extension_directory={runner.run_tests.sql_string(root / 'installed')};"
+            sql = (
+                f"SET extension_directories={runner.run_tests.sql_string_list([root / 'installed'])};"
                 f"INSTALL {runner.run_tests.sql_string(extension)}; LOAD test;"
+                "SELECT count(*) AS selected FROM scan_tests(['*'], "
+                f"test_roots={runner.run_tests.sql_string_list([tests])}, test_flags={flags});"
+                f"SELECT * FROM run_tests({runner.run_tests.sql_string_list(['sql:' + fixture.as_posix()])}, "
+                f"test_roots={runner.run_tests.sql_string_list([tests])}, test_flags={flags});"
             )
-            for query, count_key in (
-                (
-                    "SELECT count(*) AS selected FROM scan_tests(['*'], "
-                    f"test_roots={runner.run_tests.sql_string_list([tests])}, test_flags={flags});",
-                    "selected",
-                ),
-                (
-                    f"SELECT * FROM run_tests({runner.run_tests.sql_string_list(['sql:' + fixture.as_posix()])}, "
-                    f"test_roots={runner.run_tests.sql_string_list([tests])}, test_flags={flags});",
-                    "test_count",
-                ),
-            ):
-                with self.subTest(count_key=count_key):
-                    result = subprocess.run(
-                        [str(binary), "-unsigned", "-no-agent", "-batch", "-bail", "-jsonlines", "-c", setup + query],
-                        cwd=root,
-                        capture_output=True,
-                        text=True,
-                        timeout=60,
-                    )
-                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                    rows = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
-                    self.assertEqual(int(rows[-1][count_key]), 1)
+            result = subprocess.run(
+                [str(binary), "-unsigned", "-no-agent", "-batch", "-bail", "-jsonlines", "-c", sql],
+                cwd=root,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            rows = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
+            self.assertEqual(rows[0], {"selected": 1})
+            self.assertEqual(int(rows[-1]["test_count"]), 1)
 
 
 if __name__ == "__main__":
