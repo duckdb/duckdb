@@ -1245,11 +1245,18 @@ TEST_CASE("All built-in recovery rules compile", "[api][grammar_extension]") {
 	auto recovery = grammar->GetRecoveryGrammar();
 	INFO(grammar->RecoveryGrammarError());
 	REQUIRE(recovery);
+	// the matchers of a rule are built when a statement needs them: here all of them are
+	REQUIRE(grammar->CompileRecoveryRules());
+	INFO(grammar->RecoveryGrammarError());
 	REQUIRE(grammar->RecoveryGrammarError().empty());
 	REQUIRE(!recovery->rules.empty());
-	for (auto &rule : recovery->rules) {
+	for (idx_t i = 0; i < recovery->rules.size(); i++) {
+		auto &rule = recovery->rules[i];
 		INFO(rule.name);
-		REQUIRE(!rule.elements.empty());
+		auto matchers = recovery->GetMatchers(i);
+		REQUIRE(matchers);
+		REQUIRE(!matchers->elements.empty());
+		REQUIRE(matchers->elements.size() == rule.elements.size());
 		REQUIRE(rule.span_begin < rule.elements.size());
 		REQUIRE(!rule.message.empty());
 	}
@@ -1323,9 +1330,85 @@ TEST_CASE("A recovery rule that does not compile is reported", "[api][grammar_ex
 	vector<reference<GrammarExtension>> extensions;
 	extensions.push_back(extension);
 	auto grammar = CompiledGrammar::Create(extensions);
-	// in every build type: the statement still gets its syntax error, without recovery rules
-	REQUIRE(!grammar->GetRecoveryGrammar());
+	// In every build type: a statement still gets its syntax error. The rule is left out when a statement needs
+	// it, the other rules still apply.
+	auto recovery = grammar->GetRecoveryGrammar();
+	REQUIRE(recovery);
+	REQUIRE(!grammar->CompileRecoveryRules());
 	REQUIRE(StringUtil::Contains(grammar->RecoveryGrammarError(), "NoSuchRule"));
+	idx_t compiled = 0;
+	for (idx_t i = 0; i < recovery->rules.size(); i++) {
+		auto matchers = recovery->GetMatchers(i);
+		REQUIRE((matchers != nullptr) == (recovery->rules[i].name != "Broken"));
+		compiled += matchers ? 1 : 0;
+	}
+	REQUIRE(compiled + 1 == recovery->rules.size());
+}
+
+static string SyntaxErrorOf(const ParserOptions &options, const string &sql) {
+	try {
+		Parser parser(options);
+		parser.ParseQuery(sql);
+	} catch (std::exception &ex) {
+		ErrorData error(ex);
+		auto info = error.ExtraInfo();
+		return error.RawMessage() + " [" + info["recovery_rule"] + "]";
+	}
+	return "no error";
+}
+
+TEST_CASE("Recovery rules are built on demand, also by statements that fail at the same time",
+          "[api][grammar_extension]") {
+	// statements that need different rules: other dialects, clause order, artefacts, and some that need none
+	vector<string> statements {"SELECT TOP 5 a FROM t",
+	                           "SELECT a FROM t LIMIT 5, 10",
+	                           "SELECT a FROM t MINUS SELECT a FROM u",
+	                           "SELECT a, count(*) FROM t GROUP BY a WHERE b > 1",
+	                           "SELECT a FROM t WITH (NOLOCK)",
+	                           "SELECT a FROM t WHERE b = 1 SELECT a FROM u",
+	                           "CREATE TABLE x (a INT AUTO_INCREMENT)",
+	                           "SELECT CASE WHEN a = 1 THEN 2 ELSIF a = 2 THEN 3 END FROM t",
+	                           "SELECT a FROM t </s>",
+	                           "UPSERT INTO t VALUES (1)",
+	                           "SELECT a FRO t",
+	                           "SELECT (((a FROM t"};
+	// what a grammar of its own says about each statement, one after the other
+	ParserOptions reference_options = ParserOptions::Builtin();
+	reference_options.compiled_grammar = CompiledGrammar::Create();
+	vector<string> expected;
+	idx_t with_rule = 0;
+	for (auto &sql : statements) {
+		expected.push_back(SyntaxErrorOf(reference_options, sql));
+		REQUIRE(StringUtil::Contains(expected.back(), "syntax error"));
+		with_rule += StringUtil::EndsWith(expected.back(), "[]") ? 0 : 1;
+	}
+	REQUIRE(with_rule >= 8);
+
+	// a grammar that has not seen a syntax error: its rules are read and built by the threads
+	ParserOptions options = ParserOptions::Builtin();
+	options.compiled_grammar = CompiledGrammar::Create();
+	constexpr idx_t THREAD_COUNT = 8;
+	vector<std::thread> threads;
+	atomic<idx_t> mismatches {0};
+	for (idx_t thread_index = 0; thread_index < THREAD_COUNT; thread_index++) {
+		threads.emplace_back([&, thread_index]() {
+			for (idx_t round = 0; round < 3; round++) {
+				for (idx_t i = 0; i < statements.size(); i++) {
+					// every thread starts with a different statement
+					auto index = (i + thread_index) % statements.size();
+					if (SyntaxErrorOf(options, statements[index]) != expected[index]) {
+						mismatches++;
+					}
+				}
+			}
+		});
+	}
+	for (auto &thread : threads) {
+		thread.join();
+	}
+	REQUIRE(mismatches.load() == 0);
+	// only the rules those statements had the literals of were built
+	REQUIRE(options.compiled_grammar->RecoveryGrammarError().empty());
 }
 
 TEST_CASE("A parser that is not asked to confirm repairs does not suggest quoting", "[api][grammar_extension]") {

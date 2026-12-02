@@ -5,6 +5,10 @@
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/parser/grammar_extension.hpp"
+#include "duckdb/common/reference_map.hpp"
+#include "duckdb/parser/peg/matcher/list.hpp"
+#include "duckdb/parser/peg/matcher/end_of_input_matcher.hpp"
+#include "duckdb/parser/peg/matcher/keyword_matcher.hpp"
 
 #include <algorithm>
 
@@ -151,13 +155,7 @@ namespace {
 class ClauseKeywordFinder {
 public:
 	explicit ClauseKeywordFinder(const ParsedGrammar &grammar_p) : grammar(grammar_p) {
-	}
-
-	void Find(const vector<string> &rule_names, case_insensitive_map_t<case_insensitive_set_t> &result,
-	          case_insensitive_map_t<case_insensitive_set_t> &bracket_result,
-	          case_insensitive_set_t &statement_starts) {
 		auto statement = grammar.GetRule("Statement");
-		vector<string> roots;
 		if (statement) {
 			// every rule the statement rule refers to directly is a kind of statement
 			CollectReferences(statement->recipe.expression, roots);
@@ -170,20 +168,34 @@ public:
 			expression_rules.insert("Expression");
 			CollectExpressionRules(*expression, expression->recipe.expression);
 		}
-		if (statement) {
-			for (auto &root : roots) {
-				auto root_rule = grammar.GetRule(root);
-				if (root_rule) {
-					AddScope(*root_rule, root_rule->recipe.expression, result);
-					case_insensitive_set_t active;
-					FirstLiterals(*root_rule, root_rule->recipe.expression, statement_starts, active, 0);
-				}
+	}
+
+	//! The literals a statement can start with
+	void FindStatementStarts(case_insensitive_set_t &statement_starts) {
+		for (auto &root : roots) {
+			auto root_rule = grammar.GetRule(root);
+			if (root_rule) {
+				case_insensitive_set_t active;
+				FirstLiterals(*root_rule, root_rule->recipe.expression, statement_starts, active, 0);
+			}
+		}
+	}
+
+	//! The clause keywords of the scopes that can begin with `scope_start`: of the statements (`result`), and of what
+	//! a pair of brackets encloses (`bracket_result`). The scopes that begin with something else are not looked at:
+	//! a statement only asks about the scope its failing clause is in.
+	void Find(const vector<string> &rule_names, const string &scope_start, case_insensitive_set_t &result,
+	          case_insensitive_set_t &bracket_result) {
+		for (auto &root : roots) {
+			auto root_rule = grammar.GetRule(root);
+			if (root_rule) {
+				AddScope(*root_rule, root_rule->recipe.expression, scope_start, result);
 			}
 		}
 		for (auto &name : rule_names) {
 			auto rule = grammar.GetRule(name);
 			if (rule) {
-				FindBracketScopes(*rule, rule->recipe.expression, bracket_result);
+				FindBracketScopes(*rule, rule->recipe.expression, scope_start, bracket_result);
 			}
 		}
 	}
@@ -281,12 +293,18 @@ private:
 		return expression.type == PEGExpression::Type::REFERENCE && rule.recipe.parameters.count(expression.text) > 0;
 	}
 
-	void AddScope(const ParsedGrammarRule &rule, const PEGExpression &expression,
-	              case_insensitive_map_t<case_insensitive_set_t> &result) {
+	void AddScope(const ParsedGrammarRule &rule, const PEGExpression &expression, const string &scope_start,
+	              case_insensitive_set_t &result) {
+		// Many scopes are a reference to the same rule (a subquery in parentheses): what such a scope adds depends on
+		// that rule only, so it is added once per result
+		if (expression.type == PEGExpression::Type::REFERENCE && !IsParameter(rule, expression) &&
+		    !added_references[&result].insert(expression.text.GetString()).second) {
+			return;
+		}
 		case_insensitive_set_t first;
 		case_insensitive_set_t active;
 		FirstLiterals(rule, expression, first, active, 0);
-		if (first.empty()) {
+		if (!first.count(scope_start)) {
 			return;
 		}
 		ScopeClauses clauses;
@@ -300,17 +318,17 @@ private:
 				}
 			}
 			if (only_clause) {
-				result[clause.first].insert(first.begin(), first.end());
+				result.insert(clause.first);
 			}
 		}
 	}
 
 	//! What is enclosed in brackets anywhere in the rule is a scope
-	void FindBracketScopes(const ParsedGrammarRule &rule, const PEGExpression &expression,
-	                       case_insensitive_map_t<case_insensitive_set_t> &result) {
+	void FindBracketScopes(const ParsedGrammarRule &rule, const PEGExpression &expression, const string &scope_start,
+	                       case_insensitive_set_t &result) {
 		if (IsBracketCall(expression)) {
 			for (auto &child : expression.children) {
-				AddScope(rule, child, result);
+				AddScope(rule, child, scope_start, result);
 			}
 		}
 		if (expression.type == PEGExpression::Type::SEQUENCE) {
@@ -324,11 +342,11 @@ private:
 				for (idx_t k = i + 1; k < children.size() && !IsLiteral(children[k], ")"); k++) {
 					content.children.push_back(CopyExpression(children[k]));
 				}
-				AddScope(rule, content, result);
+				AddScope(rule, content, scope_start, result);
 			}
 		}
 		for (auto &child : expression.children) {
-			FindBracketScopes(rule, child, result);
+			FindBracketScopes(rule, child, scope_start, result);
 		}
 	}
 
@@ -584,6 +602,10 @@ private:
 	}
 
 	const ParsedGrammar &grammar;
+	//! The kinds of statement: the rules the statement rule refers to
+	vector<string> roots;
+	//! Per result of AddScope: the rules that a scope which only refers to a rule was added for
+	unordered_map<const case_insensitive_set_t *, case_insensitive_set_t> added_references;
 	case_insensitive_set_t statement_rules;
 	case_insensitive_set_t expression_rules;
 
@@ -595,10 +617,11 @@ public:
 } // namespace
 
 bool CompiledGrammar::IsClauseKeyword(const string &keyword, const string &scope_start, bool in_brackets) const {
-	auto &grammar_clauses = GetClauses();
+	lock_guard<mutex> guard(recovery_lock);
+	auto &grammar_clauses = GetClauses(scope_start);
 	auto &keywords = in_brackets ? grammar_clauses.bracket_clause_keywords : grammar_clauses.clause_keywords;
-	auto entry = keywords.find(keyword);
-	return entry != keywords.end() && entry->second.count(scope_start) > 0;
+	auto entry = keywords.find(scope_start);
+	return entry != keywords.end() && entry->second.count(keyword) > 0;
 }
 
 //! Compiles the grammar. `matcher_names` are rules whose matchers are returned in `named_matchers`.
@@ -638,28 +661,43 @@ shared_ptr<CompiledGrammar> CompiledGrammar::Compile(ParsedGrammar &grammar, con
 	return new_matcher;
 }
 
-const GrammarClauses &CompiledGrammar::GetClauses() const {
-	lock_guard<mutex> guard(recovery_lock);
-	if (clauses) {
+const GrammarClauses &CompiledGrammar::GetClauses(optional_ptr<const string> scope_start) const {
+	if (!clauses) {
+		clauses = make_uniq<GrammarClauses>();
+	}
+	const bool find_scope = scope_start && !clauses->clause_keywords.count(*scope_start);
+	if (clauses->initialized && !find_scope) {
 		return *clauses;
 	}
-	clauses = make_uniq<GrammarClauses>();
+	case_insensitive_set_t scope_clauses;
+	case_insensitive_set_t bracket_scope_clauses;
 	try {
 		// derived from the rules of the grammar, which are not kept once it is compiled
 		auto grammar = ParsedGrammar::CreateDefault();
 		for (auto &change : grammar_changes) {
 			change.Apply(grammar);
 		}
-		vector<string> rule_names;
-		for (auto &entry : grammar.rules) {
-			rule_names.push_back(entry.first);
-		}
 		ClauseKeywordFinder finder(grammar);
-		finder.Find(rule_names, clauses->clause_keywords, clauses->bracket_clause_keywords, clauses->statement_starts);
-		clauses->expression_keywords = std::move(finder.expression_keywords);
+		if (!clauses->initialized) {
+			finder.FindStatementStarts(clauses->statement_starts);
+			clauses->expression_keywords = finder.expression_keywords;
+		}
+		if (find_scope) {
+			vector<string> rule_names;
+			for (auto &entry : grammar.rules) {
+				rule_names.push_back(entry.first);
+			}
+			finder.Find(rule_names, *scope_start, scope_clauses, bracket_scope_clauses);
+		}
 	} catch (std::exception &) { // NOLINT
 		// without the clauses of the grammar no clause is reported as misplaced
-		clauses = make_uniq<GrammarClauses>();
+		scope_clauses.clear();
+		bracket_scope_clauses.clear();
+	}
+	clauses->initialized = true;
+	if (find_scope) {
+		clauses->clause_keywords[*scope_start] = std::move(scope_clauses);
+		clauses->bracket_clause_keywords[*scope_start] = std::move(bracket_scope_clauses);
 	}
 	return *clauses;
 }
@@ -952,11 +990,312 @@ RecoveryRuleDefinition ParseRecoveryRule(const string &definition) {
 } // namespace
 
 bool CompiledGrammar::IsExpressionKeyword(const string &keyword) const {
+	lock_guard<mutex> guard(recovery_lock);
 	return GetClauses().expression_keywords.count(keyword) > 0;
 }
 
 bool CompiledGrammar::IsStatementStart(const string &text) const {
+	lock_guard<mutex> guard(recovery_lock);
 	return GetClauses().statement_starts.count(text) > 0;
+}
+
+//! Builds the matchers of recovery rules on top of a compiled grammar: a reference to a rule of the grammar resolves
+//! to the matcher statements are parsed with, and only the elements of the recovery rules and their helper rules are
+//! built. Without `with_grammar_rules` the builder knows the rules of the grammar by their matchers only, which costs
+//! nothing to set up. An element that calls a rule with parameters, or refers to a rule the grammar has no matcher
+//! for, needs the rules themselves.
+class RecoveryMatcherBuilder {
+public:
+	RecoveryMatcherBuilder(const CompiledGrammar &compiled, const vector<GrammarChange> &grammar_changes,
+	                       const vector<string> &helper_rules, bool with_grammar_rules_p)
+	    : keyword_helper(compiled.GetKeywordHelper()), with_grammar_rules(with_grammar_rules_p) {
+		terminal_rule_overrides_t terminal_rules;
+		if (with_grammar_rules) {
+			grammar = ParsedGrammar::CreateDefault();
+			for (auto &change : grammar_changes) {
+				change.Apply(grammar);
+			}
+			terminal_rules = grammar.BuildTerminalRuleOverrides(keyword_helper);
+		} else {
+			terminal_rules.emplace("EndOfInput", make_uniq<EndOfInputMatcher>());
+		}
+		CollectRuleMatchers(compiled.ProgramMatcher(), existing);
+		for (auto &entry : grammar.rules) {
+			if (!existing.count(entry.second->name)) {
+				AddRuleData(*entry.second);
+			}
+		}
+		for (auto &helper_rule : helper_rules) {
+			AddRule(helper_rule);
+		}
+		factory = make_uniq<MatcherFactory>(allocator, grammar, rules, keyword_helper, std::move(terminal_rules));
+		factory->UseExistingMatchers(existing);
+	}
+
+	//! The matchers of the rules `names[i] <- texts[i]`
+	vector<reference<Matcher>> Build(const vector<string> &names, const vector<string> &texts) {
+		for (idx_t i = 0; i < names.size(); i++) {
+			AddRule(names[i] + " <- " + texts[i]);
+		}
+		auto result = factory->CreateMatchers(names);
+		// the matchers of the grammar have their FIRST sets and keep them
+		ExtendFirstSets(result, keyword_helper.GetLiteralTable());
+		return result;
+	}
+
+private:
+	//! The matchers of the named rules of the compiled grammar, found by walking it from its root. A rule with
+	//! parameters has a matcher per use and is left out.
+	void CollectRuleMatchers(const Matcher &root, case_insensitive_map_t<reference<Matcher>> &result) const {
+		reference_set_t<const Matcher> seen;
+		vector<reference<const Matcher>> pending;
+		case_insensitive_set_t several;
+		pending.push_back(root);
+		seen.insert(root);
+		auto visit = [&](const Matcher &child) {
+			if (seen.insert(child).second) {
+				pending.push_back(child);
+			}
+		};
+		while (!pending.empty()) {
+			auto &matcher = pending.back().get();
+			pending.pop_back();
+			auto rule = matcher.GetRule();
+			if (rule) {
+				// the matchers are only referenced by what is built on top of them, never changed
+				auto &rule_matcher = const_cast<Matcher &>(matcher); // NOLINT
+				if (!result.emplace(rule->name, rule_matcher).second) {
+					several.insert(rule->name);
+				}
+			}
+			if (!matcher.IsStructural()) {
+				continue;
+			}
+			switch (matcher.Type()) {
+			case MatcherType::LIST:
+				for (auto &child : matcher.Cast<ListMatcher>().matchers) {
+					visit(child.get());
+				}
+				break;
+			case MatcherType::CHOICE:
+				for (auto &child : matcher.Cast<ChoiceMatcher>().matchers) {
+					visit(child.get());
+				}
+				break;
+			case MatcherType::OPTIONAL:
+				visit(matcher.Cast<OptionalMatcher>().GetChildMatcher());
+				break;
+			case MatcherType::REPEAT:
+				visit(matcher.Cast<RepeatMatcher>().GetChildMatcher());
+				break;
+			default:
+				break;
+			}
+		}
+		for (auto &name : several) {
+			result.erase(name);
+		}
+		if (with_grammar_rules) {
+			for (auto &entry : grammar.rules) {
+				if (!entry.second->recipe.parameters.empty()) {
+					result.erase(entry.second->name);
+				}
+			}
+		}
+	}
+
+	void AddRuleData(const ParsedGrammarRule &rule) {
+		rules.emplace(rule.name, make_uniq<CompiledGrammarRule>(rule.name, rule.transform_process, rule.collapsible,
+		                                                        rule.expression_depth, rule.suppress_suggestions));
+	}
+
+	void AddRule(const string &definition) {
+		auto name = definition.substr(0, definition.find("<-"));
+		StringUtil::Trim(name);
+		grammar.AddRule(definition);
+		auto rule = grammar.GetRule(name);
+		if (!rule) {
+			throw InvalidInputException("Recovery rule \"%s\" has no name", definition);
+		}
+		if (with_grammar_rules) {
+			CheckReference(grammar, *rule, rule->recipe.expression);
+		} else {
+			CheckKnownReference(*rule, rule->recipe.expression);
+		}
+		AddRuleData(*rule);
+	}
+
+	//! Without the rules of the grammar, an element can refer to a rule that has a matcher and to a helper rule
+	void CheckKnownReference(const ParsedGrammarRule &rule, const PEGExpression &expression) const {
+		if (expression.type == PEGExpression::Type::FUNCTION_CALL) {
+			throw InvalidInputException("Grammar rule '%s' calls rule '%s'", rule.name, expression.text.GetString());
+		}
+		if (expression.type == PEGExpression::Type::REFERENCE) {
+			auto name = expression.text.GetString();
+			if (!existing.count(name) && !grammar.GetRule(name) && !StringUtil::CIEquals(name, "EndOfInput")) {
+				throw InvalidInputException("Grammar rule '%s' references rule '%s', which has no matcher", rule.name,
+				                            name);
+			}
+		}
+		for (auto &child : expression.children) {
+			CheckKnownReference(rule, child);
+		}
+	}
+
+private:
+	const PEGKeywordHelper &keyword_helper;
+	const bool with_grammar_rules;
+	ParsedGrammar grammar;
+	case_insensitive_map_t<reference<Matcher>> existing;
+	//! The rules of the elements and of the helper rules
+	compiled_rules_map_t rules;
+	//! Owns the matchers that are built
+	MatcherAllocator allocator;
+	unique_ptr<MatcherFactory> factory;
+};
+
+RecoveryGrammar::RecoveryGrammar() = default;
+
+RecoveryGrammar::~RecoveryGrammar() = default;
+
+static void AddStartLiteral(RecoveryElementStart &start, idx_t literal_id) {
+	auto word = literal_id / 64;
+	if (word >= start.literals.size()) {
+		start.literals.resize(word + 1, 0);
+	}
+	start.literals[word] |= uint64_t(1) << (literal_id % 64);
+}
+
+//! Adds the tokens `matcher` can start with to `start`. Returns false if they are not known, or if the matcher can
+//! match nothing. The FIRST set of a matcher says it for the literals of the grammar; a literal that only the
+//! recovery rules have, and the end of the input, are found in the matcher itself.
+static bool AddStartTokens(const Matcher &matcher, const RecoveryGrammar &recovery, RecoveryElementStart &start,
+                           idx_t depth) {
+	static constexpr idx_t MAX_DEPTH = 8;
+	if (matcher.Type() == MatcherType::END_OF_INPUT) {
+		start.class_mask |= RecoveryElementStart::END_OF_INPUT;
+		return true;
+	}
+	auto &first_set = matcher.first_set;
+	if (first_set.computed && !first_set.any && !first_set.nullable) {
+		// the FIRST set names literals of the grammar, which keep their ids
+		start.class_mask |= first_set.class_mask;
+		if (first_set.literals.size() > start.literals.size()) {
+			start.literals.resize(first_set.literals.size(), 0);
+		}
+		for (idx_t i = 0; i < first_set.literals.size(); i++) {
+			start.literals[i] |= first_set.literals[i];
+		}
+		return true;
+	}
+	if (first_set.nullable || depth > MAX_DEPTH) {
+		return false;
+	}
+	if (matcher.Type() == MatcherType::KEYWORD) {
+		auto literal_id = recovery.LiteralId(matcher.Cast<KeywordMatcher>().GetKeyword());
+		if (!literal_id) {
+			return false;
+		}
+		AddStartLiteral(start, literal_id);
+		return true;
+	}
+	if (!matcher.IsStructural()) {
+		return false;
+	}
+	switch (matcher.Type()) {
+	case MatcherType::LIST: {
+		// what the first element starts with, which is not nullable if it says so
+		auto &children = matcher.Cast<ListMatcher>().matchers;
+		return !children.empty() && AddStartTokens(children[0].get(), recovery, start, depth + 1);
+	}
+	case MatcherType::CHOICE:
+		for (auto &child : matcher.Cast<ChoiceMatcher>().matchers) {
+			if (!AddStartTokens(child.get(), recovery, start, depth + 1)) {
+				return false;
+			}
+		}
+		return true;
+	case MatcherType::REPEAT:
+		return AddStartTokens(matcher.Cast<RepeatMatcher>().GetChildMatcher(), recovery, start, depth + 1);
+	default:
+		return false;
+	}
+}
+
+//! The tokens an element of a recovery rule starts with (see RecoveryElementStart)
+static RecoveryElementStart ElementStart(const string &text, const Matcher &matcher, const RecoveryGrammar &recovery) {
+	RecoveryElementStart result;
+	if (AddStartTokens(matcher, recovery, result, 0)) {
+		result.known = true;
+		return result;
+	}
+	// every alternative of the element starts with a literal
+	result = RecoveryElementStart();
+	for (auto &literal : ElementLiterals(text)) {
+		auto literal_id = recovery.LiteralId(literal);
+		if (!literal_id) {
+			return RecoveryElementStart();
+		}
+		AddStartLiteral(result, literal_id);
+		result.known = true;
+	}
+	return result;
+}
+
+optional_ptr<const RecoveryRuleMatchers> RecoveryGrammar::GetMatchers(idx_t rule_index) const {
+	lock_guard<mutex> guard(lock);
+	if (attempted[rule_index]) {
+		return matchers[rule_index].get();
+	}
+	attempted[rule_index] = true;
+	auto &rule = rules[rule_index];
+	vector<string> names;
+	for (idx_t i = 0; i < rule.elements.size(); i++) {
+		names.push_back(rule.name + "RecoveryElement" + to_string(i));
+	}
+	vector<reference<Matcher>> built;
+	try {
+		bool needs_grammar_rules = builder_failed;
+		if (!needs_grammar_rules) {
+			try {
+				if (!builder) {
+					builder =
+					    make_uniq<RecoveryMatcherBuilder>(*grammar, grammar->grammar_changes, helper_rules, false);
+				}
+				built = builder->Build(names, rule.elements);
+			} catch (std::exception &) { // NOLINT
+				// a helper rule or this rule needs the rules of the grammar
+				builder_failed = builder_failed || !builder;
+				needs_grammar_rules = true;
+			}
+		}
+		if (needs_grammar_rules) {
+			if (!grammar_builder) {
+				grammar_builder =
+				    make_uniq<RecoveryMatcherBuilder>(*grammar, grammar->grammar_changes, helper_rules, true);
+			}
+			try {
+				built = grammar_builder->Build(names, rule.elements);
+			} catch (std::exception &) { // NOLINT
+				// what it was building may be left unfinished: later rules get a new builder, and the matchers it
+				// built before stay alive
+				retired_builders.push_back(std::move(grammar_builder));
+				throw;
+			}
+		}
+	} catch (std::exception &ex) {
+		// A recovery rule that does not compile must not turn a syntax error into a different error for users, in
+		// any build: an extension can add rules. The rule is left out, and RecoveryGrammarError() reports it.
+		error += (error.empty() ? "" : "\n") + ("Recovery rule " + rule.name + ": " + ErrorData(ex).Message());
+		return nullptr;
+	}
+	auto result = make_uniq<RecoveryRuleMatchers>();
+	for (idx_t i = 0; i < built.size(); i++) {
+		result->elements.push_back(built[i].get());
+		result->element_starts.push_back(ElementStart(rule.elements[i], built[i].get(), *this));
+	}
+	matchers[rule_index] = std::move(result);
+	return matchers[rule_index].get();
 }
 
 optional_ptr<const RecoveryGrammar> CompiledGrammar::GetRecoveryGrammar() const {
@@ -969,20 +1308,38 @@ optional_ptr<const RecoveryGrammar> CompiledGrammar::GetRecoveryGrammar() const 
 		return nullptr;
 	}
 	try {
-		// the same grammar, plus one rule per element of a recovery rule, reachable from the root so that it is
-		// compiled like any other rule. This grammar is never used to parse statements.
-		auto grammar = ParsedGrammar::CreateDefault();
-		grammar.AddBuiltinRecoveryRules();
+		// Only the texts of the rules are read here, to index them by the literals they need. The matchers of a rule
+		// are built when a statement has those literals (see RecoveryGrammar::GetMatchers).
+		ParsedGrammar definitions;
+		definitions.AddBuiltinRecoveryRules();
 		for (auto &change : grammar_changes) {
-			change.Apply(grammar);
+			if (change.Type() == GrammarChangeType::ADD_RECOVERY_RULE) {
+				change.Apply(definitions);
+			}
 		}
 		auto result = make_uniq<RecoveryGrammar>();
-		vector<string> matcher_names;
-		vector<idx_t> element_counts;
-		for (auto &definition : grammar.RecoveryRules()) {
+		auto &grammar_literals = keyword_helper->GetLiteralTable();
+		result->grammar = this;
+		result->grammar_literals = grammar_literals;
+		grammar_literals.ForEachLiteral([&](const LiteralInfo &info) {
+			result->grammar_literal_count = MaxValue<idx_t>(result->grammar_literal_count, info.LiteralId());
+		});
+		vector<vector<string>> first_literals;
+		vector<vector<vector<string>>> required_literals;
+		// the literals of the rules that are not literals of the grammar: they get a table of their own
+		case_insensitive_set_t known_literals;
+		string rule_literals;
+		auto add_literal = [&](const string &literal) {
+			if (grammar_literals.Lookup(literal).LiteralId() || literal.find('\'') != string::npos ||
+			    literal.find('\\') != string::npos || !known_literals.insert(literal).second) {
+				return;
+			}
+			rule_literals += (rule_literals.empty() ? "'" : " / '") + literal + "'";
+		};
+		for (auto &definition : definitions.RecoveryRules()) {
 			auto parsed = ParseRecoveryRule(definition);
 			if (parsed.is_helper) {
-				grammar.AddRule(parsed.name + " <- " + parsed.elements[0]);
+				result->helper_rules.push_back(parsed.name + " <- " + parsed.elements[0]);
 				continue;
 			}
 			RecoveryRule rule;
@@ -992,51 +1349,118 @@ optional_ptr<const RecoveryGrammar> CompiledGrammar::GetRecoveryGrammar() const 
 			rule.at_statement_start = parsed.at_statement_start;
 			rule.fallback = parsed.fallback;
 			rule.replacements = parsed.replacements;
-			rule.required_literals = parsed.required_literals;
+			rule.elements = std::move(parsed.elements);
+			rule.starts_with_token = !LiteralElement(rule.elements[0]).empty();
 			auto rule_index = result->rules.size();
-			for (idx_t i = 0; i < parsed.elements.size(); i++) {
-				auto element_name = parsed.name + "RecoveryElement" + to_string(i);
-				grammar.AddRule(element_name + " <- " + parsed.elements[i]);
-				matcher_names.push_back(element_name);
-			}
 			if (parsed.at_statement_start) {
 				result->statement_start_rules.push_back(rule_index);
+				parsed.first_literals.clear();
 			} else if (parsed.first_literals.empty()) {
 				result->unindexed_rules.push_back(rule_index);
-			} else {
-				for (auto &literal : parsed.first_literals) {
-					result->rules_by_first_literal[literal].push_back(rule_index);
+			}
+			// every literal of the pattern gets an id
+			for (auto &element : rule.elements) {
+				for (idx_t position = element.find('\''); position != string::npos;) {
+					auto close = element.find('\'', position + 1);
+					if (close == string::npos) {
+						break;
+					}
+					add_literal(element.substr(position + 1, close - position - 1));
+					position = element.find('\'', close + 1);
 				}
 			}
+			first_literals.push_back(std::move(parsed.first_literals));
+			required_literals.push_back(std::move(parsed.required_literals));
 			result->rules.push_back(std::move(rule));
-			element_counts.push_back(parsed.elements.size());
 		}
-		string root = "RecoveryRules <- ";
-		for (auto &name : matcher_names) {
-			if (root.back() != ' ') {
-				root += " / ";
-			}
-			root += name;
+		ParsedGrammar rule_literal_grammar;
+		if (!rule_literals.empty()) {
+			rule_literal_grammar.AddRule("RecoveryRuleLiterals <- " + rule_literals);
 		}
-		grammar.AddRule(root);
-		grammar.ReplaceRule("Program <- TopLevelStatement* RecoveryRules*");
-		vector<reference<const Matcher>> matchers;
-		result->grammar = Compile(grammar, matcher_names, matchers);
-		idx_t matcher_index = 0;
+		result->rule_literals =
+		    make_uniq<GrammarLiteralTable>(rule_literal_grammar, case_insensitive_map_t<LiteralInfo>());
+		result->literal_count = result->grammar_literal_count + known_literals.size() + 1;
 		for (idx_t i = 0; i < result->rules.size(); i++) {
-			for (idx_t k = 0; k < element_counts[i]; k++) {
-				result->rules[i].elements.push_back(matchers[matcher_index++]);
+			// A statement is searched by the literal ids of its tokens. A literal that has no id leaves the rule
+			// without that shortcut.
+			// The rule is filed under the literals of one group it cannot match without: the group whose literals
+			// are least likely to be in a statement - words that are not literals of the grammar statements are
+			// parsed with (TOP, NOLOCK), then the group with the fewest literals.
+			auto &rule = result->rules[i];
+			optional_idx filed_under;
+			idx_t fewest_known = 0;
+			for (auto &group : required_literals[i]) {
+				vector<uint16_t> literal_ids;
+				idx_t known = 0;
+				for (auto &literal : group) {
+					literal_ids.push_back(result->LiteralId(literal));
+					known += grammar_literals.Lookup(literal).LiteralId() ? 1 : 0;
+				}
+				if (std::find(literal_ids.begin(), literal_ids.end(), 0) != literal_ids.end()) {
+					continue;
+				}
+				if (!filed_under.IsValid() || known < fewest_known ||
+				    (known == fewest_known &&
+				     literal_ids.size() < rule.required_literals[filed_under.GetIndex()].size())) {
+					filed_under = rule.required_literals.size();
+					fewest_known = known;
+				}
+				rule.required_literals.push_back(std::move(literal_ids));
+			}
+			for (auto &literal : first_literals[i]) {
+				rule.first_literals.push_back(result->LiteralId(literal));
+			}
+			if (std::find(rule.first_literals.begin(), rule.first_literals.end(), 0) != rule.first_literals.end()) {
+				// tried at every token
+				rule.first_literals.clear();
+				result->unindexed_rules.push_back(i);
+			}
+			if (!filed_under.IsValid()) {
+				result->rules_without_required_literal.push_back(i);
+				continue;
+			}
+			for (auto literal_id : rule.required_literals[filed_under.GetIndex()]) {
+				if (literal_id >= result->rules_by_required_literal.size()) {
+					result->rules_by_required_literal.resize(literal_id + 1);
+				}
+				auto &filed = result->rules_by_required_literal[literal_id];
+				if (filed.empty() || filed.back() != i) {
+					filed.push_back(i);
+				}
 			}
 		}
+		result->matchers.resize(result->rules.size());
+		result->attempted.assign(result->rules.size(), false);
 		recovery_grammar = std::move(result);
 	} catch (std::exception &ex) {
-		// A recovery rule that does not compile must not turn a syntax error into a different error for users, in
-		// any build: an extension can add rules. It does not go unnoticed either: RecoveryGrammarError() reports
-		// it, and the built-in rules are compiled by inline_grammar.py and by a test.
+		// Recovery rules that cannot be read must not turn a syntax error into a different error for users, in any
+		// build: an extension can add rules. It does not go unnoticed either: RecoveryGrammarError() reports it, and
+		// the built-in rules are checked by inline_grammar.py and by a test.
 		recovery_grammar.reset();
 		recovery_error = ErrorData(ex).Message();
 	}
 	return recovery_grammar.get();
+}
+
+bool CompiledGrammar::CompileRecoveryRules() const {
+	auto recovery = GetRecoveryGrammar();
+	if (!recovery) {
+		return false;
+	}
+	bool compiled = true;
+	for (idx_t i = 0; i < recovery->rules.size(); i++) {
+		compiled = recovery->GetMatchers(i) && compiled;
+	}
+	return compiled;
+}
+
+string CompiledGrammar::RecoveryGrammarError() const {
+	lock_guard<mutex> guard(recovery_lock);
+	if (!recovery_grammar) {
+		return recovery_error;
+	}
+	lock_guard<mutex> rule_guard(recovery_grammar->lock);
+	return recovery_grammar->error;
 }
 
 shared_ptr<CompiledGrammar> CompiledGrammar::DefaultGrammar() {

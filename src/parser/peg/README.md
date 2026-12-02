@@ -438,12 +438,30 @@ A recovery rule is the place for a mistake whose correction is known but does no
 
 Recovery rules are not part of the grammar that statements are parsed with:
 
-- They are compiled into a second grammar the first time a statement fails to parse
-  (`CompiledGrammar::GetRecoveryGrammar`), once per compiled grammar. A session that never makes a syntax error
-  never compiles them, and the matcher of a successful parse does not contain them.
+- They are read the first time a statement fails to parse (`CompiledGrammar::GetRecoveryGrammar`), once per compiled
+  grammar, and only indexed by the literals they need. The matchers of a rule are built the first time a failing
+  statement has those literals (`RecoveryGrammar::GetMatchers`), on top of the matchers of the grammar: `Expression`
+  in a recovery rule is the matcher statements are parsed with, which is not changed. A session that never makes a
+  syntax error never reads them, and the matcher of a successful parse does not contain them.
 - A recovery rule never makes a statement valid: it only changes the text of the error.
-- The words of a recovery rule (`'TOP'`, `'MINUS'`) do not become keywords: they are literals of the second grammar
-  only, and stay usable as names.
+- The words of a recovery rule (`'TOP'`, `'MINUS'`) do not become keywords: they are not literals of the grammar, and
+  stay usable as names.
+
+### What a failing statement pays for the rules
+
+A rule can cost as much to match as the statement costs to parse (`MissingSemicolon` starts with `Statement`), so the
+search (`RecoveryRuleSearch` in `syntax_error.cpp`) rules out what it can from the tokens of the statement before any
+matcher runs:
+
+- A rule is only considered if the statement has a literal that the pattern cannot match without, and dropped unless
+  every such literal occurs (an element that is a literal or a choice of literals).
+- Then it gets the last token it can start at: each element of the pattern has to find a token it can start with
+  (its FIRST set) behind the elements in front of it, and the span has to start at or before the failing token.
+- It is tried at the tokens its pattern can start with, up to that token.
+
+These are necessary conditions for a match, so they do not change which rule is found. Most failing statements run
+no matcher of a recovery rule. Regular rules are searched before the generic repairs and `fallback` rules only when
+no generic repair explains the failure.
 
 ### Writing a rule
 
@@ -452,14 +470,14 @@ Recovery rules are not part of the grammar that statements are parsed with:
   `WITH ORDINALITY` from 1) or the user has to choose (`VALUES 1, 2`: one row or two?), the message says so.
 - Anchor the rule with enough context that it does not fire on unrelated failures. A rule only applies when its span
   contains the failing token, so a span that starts with a word no valid statement uses there is already tight.
-- Start the pattern with a literal where possible. Rules are indexed by the literals their pattern can start with,
-  so only the rules that can start at a token are tried there; a pattern that starts with a rule reference is tried
-  at every token.
+- Name a literal in the pattern, and start the pattern with one where possible. A statement without the literal
+  does not look at the rule, and the rule is only tried at tokens that are a literal its pattern starts with; a
+  pattern that starts with a rule reference is tried at every token that rule can start with.
 - `make parser-grammar` embeds the rules in `inlined_recovery_grammar.hpp` and fails if a rule references a rule
   that does not exist, uses `@`, `^` or `{n}` wrongly, or defines a name twice. A rule that fails to compile at run
-  time (one added by an extension) never raises an error of its own: the statement gets its syntax error without
-  recovery rules, and `CompiledGrammar::RecoveryGrammarError()` reports why;
-  `test/api/test_grammar_extension.cpp` compiles all built-in rules.
+  time (one added by an extension) never raises an error of its own: the rule is left out, the other rules still
+  apply, and `CompiledGrammar::RecoveryGrammarError()` reports why;
+  `test/api/test_grammar_extension.cpp` compiles all built-in rules (`CompiledGrammar::CompileRecoveryRules`).
 - Add a case to `test/sql/parser/recovery_rules/` for each rule. For a rule with a replacement, use tables and
   columns of the schema in `test/api/test_grammar_extension.cpp`, so that the suggested statement binds.
 

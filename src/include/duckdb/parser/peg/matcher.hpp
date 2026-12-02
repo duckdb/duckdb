@@ -486,6 +486,10 @@ public:
 
 //! Compute the FIRST sets of all matchers reachable from root
 DUCKDB_API void ComputeFirstSets(Matcher &root, const GrammarLiteralTable &table);
+//! Computes the FIRST sets of matchers that were built on top of a grammar whose FIRST sets are computed: those
+//! reachable from `roots` that have none yet. A matcher with a computed FIRST set is not visited and not changed, so
+//! this is safe while other threads parse with the grammar.
+DUCKDB_API void ExtendFirstSets(const vector<reference<Matcher>> &roots, const GrammarLiteralTable &table);
 
 class AtomicMatcher : public Matcher {
 public:

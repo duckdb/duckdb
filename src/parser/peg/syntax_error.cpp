@@ -1,5 +1,6 @@
 #include "duckdb/parser/peg/syntax_error.hpp"
 
+#include "duckdb/common/bit_utils.hpp"
 #include "duckdb/common/case_insensitive_map.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/parser/peg/compiled_grammar.hpp"
@@ -1451,59 +1452,284 @@ struct RecoveryMatch {
 	vector<std::pair<idx_t, idx_t>> elements;
 };
 
-//! The recovery rules of the grammar (see ParsedGrammar::AddRecoveryRule). A rule applies if its offending span
-//! contains the token the parser failed on. Of the rules that apply, the one that matches the most tokens wins (it
-//! knows the most about the mistake), then the one declared first. Regular rules are consulted before the generic
-//! repairs, fallback rules (`fallback_rules`) after them.
-bool FindRecoveryRule(vector<MatcherToken> statement, idx_t error_index, const CompiledGrammar &grammar,
-                      const ParserOptions &options, SyntaxHint &result, idx_t statement_start,
-                      optional_ptr<const string> source, SyntaxHint &fallback_result, bool &has_fallback) {
-	auto recovery = grammar.GetRecoveryGrammar();
-	if (!recovery) {
-		return false;
+//! Where the tokens of a statement occur last: per literal of a grammar and per token class. Answers "what is the last
+//! position a matcher can start at" from its FIRST set, without running the matcher.
+struct LastTokenPositions {
+	static constexpr int32_t NOWHERE = -1;
+	static constexpr idx_t CLASS_COUNT = 8;
+
+	LastTokenPositions() {
+		for (idx_t i = 0; i < CLASS_COUNT; i++) {
+			classes[i] = NOWHERE;
+		}
 	}
-	// a new root iterator: the literal info cached on the tokens belongs to the grammar the statement was parsed with
-	TokenIterator tokens(statement);
-	vector<MatcherSuggestion> suggestions;
-	ParseResultAllocator parse_result_allocator;
-	ArenaAllocator process_allocator(Allocator::DefaultAllocator());
-	ArenaAllocator packrat_allocator(Allocator::DefaultAllocator());
-	ParserPackratCache packrat_cache(packrat_allocator);
-	idx_t furthest = 0;
-	MatchContext match_context(suggestions, parse_result_allocator, process_allocator, furthest,
-	                           MatchMode::BUILD_PARSE_RESULT, options.identifier_case_mode, &packrat_cache);
-	// the best regular rule and the best fallback rule are found in one pass over the statement
-	RecoveryMatch bests[2];
-	// A rule whose pattern names a literal that the statement does not contain cannot match: this is decided once
-	// per rule from the words of the statement, before any matcher runs.
-	case_insensitive_set_t statement_words;
-	for (auto &token : statement) {
-		statement_words.insert(token.text);
+
+	void Record(uint8_t token_class, idx_t literal_id, int32_t position) {
+		for (uint32_t bits = token_class; bits; bits &= bits - 1) {
+			classes[CountZeros<uint32_t>::Trailing(bits)] = position;
+		}
+		if (!literal_id) {
+			return;
+		}
+		if (literal_id >= literals.size()) {
+			literals.resize(literal_id + 1, NOWHERE);
+		}
+		literals[literal_id] = position;
 	}
-	vector<uint8_t> rule_possible(recovery->rules.size(), 0);
-	auto try_rule = [&](idx_t rule_index, idx_t start) {
-		auto &rule = recovery->rules[rule_index];
-		auto &best = bests[rule.fallback ? 1 : 0];
-		if (rule_possible[rule_index] == 0) {
-			rule_possible[rule_index] = 1;
-			for (auto &group : rule.required_literals) {
-				bool present = false;
-				for (auto &literal : group) {
-					present = present || statement_words.count(literal) > 0;
+
+	int32_t Literal(idx_t literal_id) const {
+		return literal_id < literals.size() ? literals[literal_id] : NOWHERE;
+	}
+
+	//! The last position of a token an element can start with
+	int32_t Last(const RecoveryElementStart &first_set) const {
+		int32_t last = NOWHERE;
+		for (uint32_t bits = first_set.class_mask; bits; bits &= bits - 1) {
+			last = MaxValue(last, classes[CountZeros<uint32_t>::Trailing(bits)]);
+		}
+		// (literals that do not occur in the statement have no entry)
+		auto words = MinValue<idx_t>(first_set.literals.size(), (literals.size() + 63) / 64);
+		for (idx_t word = 0; word < words; word++) {
+			for (auto bits = first_set.literals[word]; bits; bits &= bits - 1) {
+				last = MaxValue(last, Literal(word * 64 + CountZeros<uint64_t>::Trailing(bits)));
+			}
+		}
+		return last;
+	}
+
+	int32_t classes[CLASS_COUNT];
+	vector<int32_t> literals;
+};
+
+//! The search for the recovery rule of the grammar that applies to a failure (see ParsedGrammar::AddRecoveryRule).
+//! A rule applies if its offending span contains the token the parser failed on. Of the rules that apply, the one
+//! that matches the most tokens wins (it knows the most about the mistake), then the one declared first. Regular
+//! rules are consulted before the generic repairs, fallback rules after them; each kind is only searched when the
+//! hint cascade gets to it.
+//!
+//! Matching a rule can cost as much as parsing the statement (a rule can start with Statement), and a failing
+//! statement must not pay for rules that have nothing to do with it. So no matcher runs, and none is built, before
+//! the tokens of the statement have ruled out what they can:
+//! * A rule is only considered if the statement has a literal its pattern cannot match without (rules are filed
+//!   under one such literal, see RecoveryGrammar::rules_by_required_literal), and it is dropped unless every literal
+//!   it requires occurs. Only then are its matchers built, once per grammar.
+//! * The rule gets the last token it can start at, from where the tokens it needs occur: the literals the pattern
+//!   requires, and for each element of the pattern a token that element can start with (its FIRST set), behind the
+//!   elements in front of it.
+//! * It is then tried at the tokens its pattern can start with, up to that last token.
+//! Most failures run no matcher at all, and the copy of the statement that matching needs is only made for one that
+//! does. These are necessary conditions for a match, so they never change which rule is found.
+class RecoveryRuleSearch {
+public:
+	RecoveryRuleSearch(const vector<MatcherToken> &statement_p, idx_t error_index_p, const CompiledGrammar &grammar_p,
+	                   const ParserOptions &options_p, idx_t statement_start_p, optional_ptr<const string> source_p)
+	    : statement(statement_p), error_index(error_index_p), grammar(grammar_p), options(options_p),
+	      statement_start(statement_start_p), source(source_p) {
+	}
+
+	//! The best regular or fallback rule that applies, as a hint. Returns false if none does.
+	bool Find(bool fallback, SyntaxHint &result) {
+		if (!Initialize()) {
+			return false;
+		}
+		// In which order rules and tokens are tried does not matter: of two matches the longer one wins, then the
+		// rule declared first, then the one that starts first, and no two matches tie in all three.
+		RecoveryMatch best;
+		for (auto rule_index : considered) {
+			auto &rule = recovery->rules[rule_index];
+			if (rule.fallback != fallback) {
+				continue;
+			}
+			auto last_start = LastStart(rule);
+			if (last_start < 0) {
+				continue;
+			}
+			// the statement has the literals the rule needs: its matchers are built, if they are not yet
+			auto rule_matchers = recovery->GetMatchers(rule_index);
+			if (!rule_matchers) {
+				continue;
+			}
+			last_start = LastStart(rule, *rule_matchers, last_start);
+			if (last_start < 0) {
+				continue;
+			}
+			if (rule.at_statement_start) {
+				TryRule(rule_index, *rule_matchers, 0, best);
+			} else if (rule.first_literals.empty()) {
+				// a pattern that starts with a rule reference is tried at every token that rule can start with
+				for (auto start = last_start; start >= 0; start--) {
+					TryRule(rule_index, *rule_matchers, NumericCast<idx_t>(start), best);
 				}
-				if (!present) {
-					rule_possible[rule_index] = 2;
-					break;
+			} else {
+				// the tokens that are a literal the pattern starts with
+				for (auto literal_id : rule.first_literals) {
+					for (auto start = up_to_error.Literal(literal_id); start >= 0;
+					     start = previous_occurrence[NumericCast<idx_t>(start)]) {
+						if (start <= last_start) {
+							TryRule(rule_index, *rule_matchers, NumericCast<idx_t>(start), best);
+						}
+					}
 				}
 			}
 		}
-		if (rule_possible[rule_index] == 2) {
+		return BuildHint(best, result);
+	}
+
+private:
+	//! What matching needs: a copy of the tokens (a matcher can change the type of a token it matches), and the arenas
+	//! and the packrat cache that all rules share
+	struct Matching {
+		Matching(const vector<MatcherToken> &statement, IdentifierCaseMode identifier_case_mode)
+		    : tokens(statement), iterator(tokens), process_allocator(Allocator::DefaultAllocator()),
+		      packrat_allocator(Allocator::DefaultAllocator()), packrat_cache(packrat_allocator),
+		      context(suggestions, parse_result_allocator, process_allocator, furthest, MatchMode::BUILD_PARSE_RESULT,
+		              identifier_case_mode, &packrat_cache) {
+		}
+
+		vector<MatcherToken> tokens;
+		TokenIterator iterator;
+		vector<MatcherSuggestion> suggestions;
+		ParseResultAllocator parse_result_allocator;
+		ArenaAllocator process_allocator;
+		ArenaAllocator packrat_allocator;
+		ParserPackratCache packrat_cache;
+		idx_t furthest = 0;
+		MatchContext context;
+	};
+
+	bool Initialize() {
+		if (initialized) {
+			return recovery != nullptr;
+		}
+		initialized = true;
+		recovery = grammar.GetRecoveryGrammar();
+		if (!recovery) {
+			return false;
+		}
+		// One pass over the tokens: which literal of the grammar or of the recovery rules each is, where each
+		// literal and token class occurs last (in the statement, and up to the token the parser failed on), and
+		// which rules have a literal they need
+		auto &rules_by_literal = recovery->rules_by_required_literal;
+		anywhere.literals.assign(recovery->LiteralCount(), LastTokenPositions::NOWHERE);
+		up_to_error.literals.assign(recovery->LiteralCount(), LastTokenPositions::NOWHERE);
+		literal_ids.reserve(statement.size());
+		previous_occurrence.reserve(statement.size());
+		for (idx_t i = 0; i < statement.size(); i++) {
+			auto literal_id = recovery->LiteralId(statement[i].text);
+			auto position = NumericCast<int32_t>(i);
+			literal_ids.push_back(literal_id);
+			auto previous = anywhere.Literal(literal_id);
+			previous_occurrence.push_back(previous);
+			if (literal_id && previous < 0 && literal_id < rules_by_literal.size()) {
+				// the first occurrence of the literal
+				considered.insert(considered.end(), rules_by_literal[literal_id].begin(),
+				                  rules_by_literal[literal_id].end());
+			}
+			auto token_class = TokenClass(statement[i]);
+			anywhere.Record(token_class, literal_id, position);
+			if (i <= error_index) {
+				up_to_error.Record(token_class, literal_id, position);
+			}
+		}
+		considered.insert(considered.end(), recovery->rules_without_required_literal.begin(),
+		                  recovery->rules_without_required_literal.end());
+		// (a rule is filed under each literal of a group)
+		std::sort(considered.begin(), considered.end());
+		considered.erase(std::unique(considered.begin(), considered.end()), considered.end());
+		return true;
+	}
+
+	//! The last token the rule can start at (negative: nowhere in this statement), going by the literals its pattern
+	//! cannot match without. A necessary condition only.
+	int32_t LastStart(const RecoveryRule &rule) const {
+		// a rule starts at or before the failing token
+		auto last_start = NumericCast<int32_t>(error_index);
+		// every literal the pattern cannot match without occurs at or behind the start
+		for (auto &group : rule.required_literals) {
+			int32_t last = LastTokenPositions::NOWHERE;
+			for (auto literal_id : group) {
+				last = MaxValue(last, anywhere.Literal(literal_id));
+			}
+			if (last < 0) {
+				return LastTokenPositions::NOWHERE;
+			}
+			last_start = MinValue(last_start, last);
+		}
+		if (rule.first_literals.empty()) {
+			return last_start;
+		}
+		// and it starts with one of the literals its pattern starts with
+		int32_t last = LastTokenPositions::NOWHERE;
+		for (auto literal_id : rule.first_literals) {
+			last = MaxValue(last, up_to_error.Literal(literal_id));
+		}
+		return MinValue(last_start, last);
+	}
+
+	//! The same, going by the tokens that the elements of the pattern can start with as well
+	int32_t LastStart(const RecoveryRule &rule, const RecoveryRuleMatchers &rule_matchers, int32_t last_start) const {
+		// Every element starts with a token of its FIRST set, behind the elements in front of it - which take at
+		// least one token each, unless they can match nothing. The offending span starts at or before the failing
+		// token.
+		int32_t tokens_before = 0;
+		for (idx_t i = 0; i < rule_matchers.element_starts.size(); i++) {
+			auto &first_set = rule_matchers.element_starts[i];
+			const bool has_first_tokens = first_set.known;
+			const bool up_to_failure = i == 0 || i == rule.span_begin;
+			int32_t last;
+			if (has_first_tokens) {
+				last = (up_to_failure ? up_to_error : anywhere).Last(first_set);
+			} else {
+				last = NumericCast<int32_t>(up_to_failure ? error_index : statement.size() - 1);
+			}
+			last_start = MinValue(last_start, last - tokens_before);
+			if (last_start < 0) {
+				return LastTokenPositions::NOWHERE;
+			}
+			if (has_first_tokens) {
+				tokens_before++;
+			}
+		}
+		return last_start;
+	}
+
+	//! The classes of a token: those the matchers know, and the end of the input
+	static uint8_t TokenClass(const MatcherToken &token) {
+		return token.type == TokenType::END_OF_INPUT ? RecoveryElementStart::END_OF_INPUT : token.token_class;
+	}
+
+	//! Whether the element can start with the token at `position`
+	bool CanStartWith(const RecoveryElementStart &first_set, idx_t position) const {
+		if (!first_set.known || (TokenClass(statement[position]) & first_set.class_mask)) {
+			return true;
+		}
+		idx_t literal_id = literal_ids[position];
+		auto word = literal_id / 64;
+		return literal_id && word < first_set.literals.size() && ((first_set.literals[word] >> (literal_id % 64)) & 1);
+	}
+
+	Matching &GetMatching() {
+		if (!matching) {
+			matching = make_uniq<Matching>(statement, options.identifier_case_mode);
+		}
+		return *matching;
+	}
+
+	void TryRule(idx_t rule_index, const RecoveryRuleMatchers &rule_matchers, idx_t start, RecoveryMatch &best) {
+		auto &rule = recovery->rules[rule_index];
+		if (!CanStartWith(rule_matchers.element_starts[0], start)) {
 			return;
 		}
+		// an element that is one token is followed by the next element right behind it
+		if (rule.starts_with_token && rule_matchers.element_starts.size() > 1 && start + 1 < statement.size() &&
+		    !CanStartWith(rule_matchers.element_starts[1], start + 1)) {
+			return;
+		}
+		auto &match_state = GetMatching();
 		RecoveryMatch match;
 		match.start = start;
 		idx_t position = start;
-		for (idx_t i = 0; i < rule.elements.size(); i++) {
+		for (idx_t i = 0; i < rule_matchers.elements.size(); i++) {
 			if (i == rule.span_begin) {
 				if (position > error_index) {
 					return;
@@ -1511,7 +1737,8 @@ bool FindRecoveryRule(vector<MatcherToken> statement, idx_t error_index, const C
 				match.span_start = position;
 			}
 			idx_t element_start = position;
-			if (position >= statement.size() || !MatchAt(rule.elements[i].get(), tokens, position, match_context)) {
+			if (position >= statement.size() ||
+			    !MatchAt(rule_matchers.elements[i].get(), match_state.iterator, position, match_state.context)) {
 				return;
 			}
 			match.elements.emplace_back(element_start, position);
@@ -1523,71 +1750,66 @@ bool FindRecoveryRule(vector<MatcherToken> statement, idx_t error_index, const C
 			return;
 		}
 		if (best.rule.IsValid()) {
+			// the longest match wins, then the rule declared first, then the match that starts first
 			idx_t length = match.span_end - match.start;
 			idx_t best_length = best.span_end - best.start;
-			if (length < best_length || (length == best_length && best.rule.GetIndex() < rule_index)) {
+			if (length != best_length) {
+				if (length < best_length) {
+					return;
+				}
+			} else if (best.rule.GetIndex() != rule_index) {
+				if (best.rule.GetIndex() < rule_index) {
+					return;
+				}
+			} else if (best.start < match.start) {
 				return;
 			}
 		}
 		match.rule = rule_index;
 		best = std::move(match);
-	};
-	for (idx_t start = error_index + 1; start-- > 0;) {
-		// the candidates at this token, in declaration order
-		vector<idx_t> candidates = recovery->unindexed_rules;
-		auto entry = recovery->rules_by_first_literal.find(statement[start].text);
-		if (entry != recovery->rules_by_first_literal.end()) {
-			candidates.insert(candidates.end(), entry->second.begin(), entry->second.end());
-		}
-		if (start == 0) {
-			candidates.insert(candidates.end(), recovery->statement_start_rules.begin(),
-			                  recovery->statement_start_rules.end());
-		}
-		std::sort(candidates.begin(), candidates.end());
-		for (auto rule_index : candidates) {
-			try_rule(rule_index, start);
-		}
 	}
-	auto build_hint = [&](const RecoveryMatch &best, SyntaxHint &result) {
+
+	//! {n} in a text of the rule is what the n-th element of the pattern matched
+	string Expand(const string &text, const RecoveryMatch &best) const {
+		string expanded;
+		for (idx_t i = 0; i < text.size(); i++) {
+			auto close = text[i] == '{' ? text.find('}', i) : string::npos;
+			if (close == string::npos) {
+				expanded += text[i];
+				continue;
+			}
+			auto number = text.substr(i + 1, close - i - 1);
+			idx_t element = 0;
+			bool is_number = !number.empty() && number.size() <= 3;
+			for (idx_t k = 0; is_number && k < number.size(); k++) {
+				is_number = StringUtil::CharacterIsDigit(number[k]);
+				if (is_number) {
+					element = element * 10 + NumericCast<idx_t>(number[k] - '0');
+				}
+			}
+			if (!is_number || element == 0 || element > best.elements.size()) {
+				expanded += text[i];
+				continue;
+			}
+			auto &range = best.elements[element - 1];
+			expanded += TokenRangeText(statement, range.first, range.second, source);
+			i = close;
+		}
+		return expanded;
+	}
+
+	bool BuildHint(const RecoveryMatch &best, SyntaxHint &result) const {
 		if (!best.rule.IsValid()) {
 			return false;
 		}
 		auto &rule = recovery->rules[best.rule.GetIndex()];
-		// {n} in a text of the rule is what the n-th element of the pattern matched
-		auto expand = [&](const string &text) {
-			string expanded;
-			for (idx_t i = 0; i < text.size(); i++) {
-				auto close = text[i] == '{' ? text.find('}', i) : string::npos;
-				if (close == string::npos) {
-					expanded += text[i];
-					continue;
-				}
-				auto number = text.substr(i + 1, close - i - 1);
-				idx_t element = 0;
-				bool is_number = !number.empty() && number.size() <= 3;
-				for (idx_t k = 0; is_number && k < number.size(); k++) {
-					is_number = StringUtil::CharacterIsDigit(number[k]);
-					if (is_number) {
-						element = element * 10 + NumericCast<idx_t>(number[k] - '0');
-					}
-				}
-				if (!is_number || element == 0 || element > best.elements.size()) {
-					expanded += text[i];
-					continue;
-				}
-				auto &range = best.elements[element - 1];
-				expanded += TokenRangeText(statement, range.first, range.second, source);
-				i = close;
-			}
-			return expanded;
-		};
-		result = SyntaxHint(expand(rule.message), statement_start + best.span_start);
+		result = SyntaxHint(Expand(rule.message, best), statement_start + best.span_start);
 		result.last_index = statement_start + best.span_end - 1;
 		// What the rule proposes to write is not part of its message: the replacements become edits of the statement,
 		// and each is only shown once the statement it gives has parsed.
 		for (auto &replacement : rule.replacements) {
 			idx_t first = replacement.whole_match ? best.start : best.span_start;
-			auto text = expand(replacement.text);
+			auto text = Expand(replacement.text, best);
 			// an element that matched nothing leaves a space behind
 			StringUtil::Trim(text);
 			vector<TokenEdit> edits;
@@ -1597,7 +1819,7 @@ bool FindRecoveryRule(vector<MatcherToken> statement, idx_t error_index, const C
 				phrase = "write " + text;
 			}
 			if (replacement.has_append) {
-				auto appended = expand(replacement.append);
+				auto appended = Expand(replacement.append, best);
 				edits.push_back({0, 0, appended, true});
 				phrase = text.empty() ? "remove " + TokenRangeText(statement, first, best.span_end, source) +
 				                            " and write " + appended + " at the end of the statement"
@@ -1610,10 +1832,28 @@ bool FindRecoveryRule(vector<MatcherToken> statement, idx_t error_index, const C
 		}
 		result.recovery_rule = rule.name;
 		return true;
-	};
-	has_fallback = build_hint(bests[1], fallback_result);
-	return build_hint(bests[0], result);
-}
+	}
+
+private:
+	const vector<MatcherToken> &statement;
+	const idx_t error_index;
+	const CompiledGrammar &grammar;
+	const ParserOptions &options;
+	const idx_t statement_start;
+	optional_ptr<const string> source;
+
+	bool initialized = false;
+	optional_ptr<const RecoveryGrammar> recovery;
+	//! Per token: which literal of the grammar or of the recovery rules it is (see RecoveryGrammar::LiteralId)
+	vector<uint16_t> literal_ids;
+	//! Per token: the token before it that is the same literal
+	vector<int32_t> previous_occurrence;
+	LastTokenPositions anywhere;
+	LastTokenPositions up_to_error;
+	//! The rules that have a literal they need in the statement (and those that need none)
+	vector<idx_t> considered;
+	unique_ptr<Matching> matching;
+};
 
 //! A keyword correction. A misspelled word is corrected if the parser gets past it, so the statement may have
 //! further errors: the correction is only worded as a repair (Did you mean "X"?) if the corrected statement parses,
@@ -1650,11 +1890,9 @@ SyntaxHint FindHint(const TokenIterator &tokens, idx_t statement_start, idx_t er
 	}
 	// a recovery rule of the grammar knows this mistake: its message beats any other repair
 	// (without the quoting hint this is the second pass over the statement, and no rule applied in the first)
+	RecoveryRuleSearch recovery_rules(statement, relative_error, grammar, options, statement_start, tokens.Source());
 	SyntaxHint recovery_hint(string(), error_index);
-	SyntaxHint fallback_recovery_hint(string(), error_index);
-	bool has_fallback_rule = false;
-	if (allow_quoting && FindRecoveryRule(statement, relative_error, grammar, options, recovery_hint, statement_start,
-	                                      tokens.Source(), fallback_recovery_hint, has_fallback_rule)) {
+	if (allow_quoting && recovery_rules.Find(false, recovery_hint)) {
 		return recovery_hint;
 	}
 	// a character that only looks like the one SQL uses
@@ -1810,9 +2048,10 @@ SyntaxHint FindHint(const TokenIterator &tokens, idx_t statement_start, idx_t er
 		}
 	}
 
-	// the general recovery rules, for failures that no repair explains
-	if (has_fallback_rule) {
-		return fallback_recovery_hint;
+	// the general recovery rules, for failures that no repair explains: they are only searched here, since most
+	// failures are explained before
+	if (allow_quoting && recovery_rules.Find(true, recovery_hint)) {
+		return recovery_hint;
 	}
 
 	if (at_end) {

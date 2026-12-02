@@ -96,8 +96,8 @@ public:
 	DUCKDB_API void AddTerminalRuleOverride(const string &rule_name, terminal_rule_matcher_factory_t matcher_factory);
 	//! Adds a recovery rule: `Name <- context @ offending span => "message"` (see the README for the full syntax:
 	//! ^ for the start of a statement, {n} placeholders, `fallback` rules and helper rules). Recovery rules are not
-	//! part of the grammar that statements are parsed with. They are compiled into a separate grammar the first time a
-	//! statement fails to parse (see CompiledGrammar::GetRecoveryGrammar) and only improve the syntax error: when the
+	//! part of the grammar that statements are parsed with. They are read the first time a statement fails to parse
+	//! (see CompiledGrammar::GetRecoveryGrammar) and only improve the syntax error: when the
 	//! pattern matches around the token the parser failed on, the message is reported for the span after the @.
 	DUCKDB_API void AddRecoveryRule(const string &rule_definition);
 	//! Adds the recovery rules of the built-in grammar (grammar/recovery/*.gram); CreateDefault leaves them out
@@ -113,6 +113,7 @@ private:
 	friend struct CompiledGrammar;
 	friend class PEGTransformerFactory;
 	friend class GrammarChange;
+	friend class RecoveryMatcherBuilder;
 
 	void AddParsedRule(ParsedGrammarRule rule);
 	void InsertChoice(const string &rule_name, const string &choice, const grammar_cursor_function_t &find_cursor,
