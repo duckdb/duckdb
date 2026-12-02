@@ -193,7 +193,7 @@ static unique_ptr<ParsedExpression> TableFunctionColumn(const LogicalGet &get, c
 	if (!source_type.EqualsIncludingCollation(index.GetScanType())) {
 		return make_uniq<CastExpression>(index.GetScanType(), std::move(column));
 	}
-	return std::move(column);
+	return column;
 }
 
 SQLSourceQueryResult LogicalPlanSQLExportHelpers::ReconstructSQLSource(ClientContext &context, const LogicalGet &get,
