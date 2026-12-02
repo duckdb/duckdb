@@ -259,15 +259,27 @@ static bool CanCopyCTEJoinSource(LogicalOperator &op) {
 	return true;
 }
 
-void CTEJoinFilterCollector::VisitOperator(LogicalOperator &op) {
+bool CTEJoinFilterCollector::IsTarget(const LogicalCTERef &ref) const {
+	auto target = join_targets.find(ref.cte_index);
+	return !ref.is_recurring && target != join_targets.end() && target->second == ref.table_index;
+}
+
+bool CTEJoinFilterCollector::VisitOperator(LogicalOperator &op) {
+	bool has_target = false;
 	for (auto &child : op.children) {
-		VisitOperator(*child);
+		has_target |= VisitOperator(*child);
 	}
-	if (op.type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
-	    op.Cast<LogicalComparisonJoin>().join_type != JoinType::INNER || !CanPassCTEJoinFilter(op)) {
-		return;
+	if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
+		return IsTarget(op.Cast<LogicalCTERef>());
 	}
-	auto &join = op.Cast<LogicalComparisonJoin>();
+	if (has_target && op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
+	    op.Cast<LogicalComparisonJoin>().join_type == JoinType::INNER && CanPassCTEJoinFilter(op)) {
+		CollectJoinFilters(op.Cast<LogicalComparisonJoin>());
+	}
+	return has_target;
+}
+
+void CTEJoinFilterCollector::CollectJoinFilters(LogicalComparisonJoin &join) {
 	vector<CTEJoinKey> left_keys, right_keys;
 	vector<ExpressionType> comparisons;
 	for (auto &condition : join.conditions) {
@@ -288,19 +300,19 @@ void CTEJoinFilterCollector::VisitOperator(LogicalOperator &op) {
 	}
 	for (idx_t side = 0; side < 2; side++) {
 		auto source_keys = CopyCTEJoinKeys(side == 0 ? left_keys : right_keys);
-		auto source_ref = FindCTEJoinSource(*op.children[side], source_keys);
+		auto source_ref = FindCTEJoinSource(*join.children[side], source_keys);
 		if (source_ref) {
 			CTEJoinSource source {source_ref.get(), nullptr, 0};
-			PushFilter(*op.children[1 - side], source, source_keys, CopyCTEJoinKeys(side == 0 ? right_keys : left_keys),
-			           comparisons);
+			PushFilter(*join.children[1 - side], source, source_keys,
+			           CopyCTEJoinKeys(side == 0 ? right_keys : left_keys), comparisons);
 			continue;
 		}
-		if (!CanCopyCTEJoinSource(*op.children[side])) {
+		if (!CanCopyCTEJoinSource(*join.children[side])) {
 			continue;
 		}
 		// Rebind the keys to output positions of the copyable subtree
 		source_keys = CopyCTEJoinKeys(side == 0 ? left_keys : right_keys);
-		auto child_bindings = op.children[side]->GetColumnBindings();
+		auto child_bindings = join.children[side]->GetColumnBindings();
 		bool found_keys = true;
 		for (auto &key : source_keys) {
 			auto entry = std::find(child_bindings.begin(), child_bindings.end(), key.binding);
@@ -314,8 +326,8 @@ void CTEJoinFilterCollector::VisitOperator(LogicalOperator &op) {
 		if (!found_keys) {
 			continue;
 		}
-		CTEJoinSource source {nullptr, &op, side};
-		PushFilter(*op.children[1 - side], source, source_keys, CopyCTEJoinKeys(side == 0 ? right_keys : left_keys),
+		CTEJoinSource source {nullptr, &join, side};
+		PushFilter(*join.children[1 - side], source, source_keys, CopyCTEJoinKeys(side == 0 ? right_keys : left_keys),
 		           comparisons);
 	}
 }
@@ -387,8 +399,7 @@ void CTEJoinFilterCollector::AddFilter(const CTEJoinSource &source, const Logica
                                        const vector<ExpressionType> &comparisons) {
 	D_ASSERT(!comparisons.empty() && source_keys.size() == comparisons.size() &&
 	         target_keys.size() == comparisons.size());
-	auto target_entry = join_targets.find(target.cte_index);
-	if (target.is_recurring || target_entry == join_targets.end() || target_entry->second != target.table_index) {
+	if (!IsTarget(target)) {
 		return;
 	}
 	CTEJoinFilter filter;
