@@ -8,6 +8,7 @@
 
 #include "parquet_crypto.hpp"
 #include "parquet_decimal_utils.hpp"
+#include "writer/parquet_write_stats.hpp"
 #include "parquet_shredding.hpp"
 #include "parquet_timestamp.hpp"
 #include "resizable_buffer.hpp"
@@ -155,7 +156,8 @@ bool ParquetWriter::TryGetParquetType(const LogicalType &duckdb_type, optional_p
 		break;
 	case LogicalTypeId::UHUGEINT:
 	case LogicalTypeId::HUGEINT:
-		parquet_type = Type::DOUBLE;
+		// written as DECIMAL(39,0), which holds the full range of both types
+		parquet_type = Type::FIXED_LEN_BYTE_ARRAY;
 		break;
 	case LogicalTypeId::ENUM:
 	case LogicalTypeId::BLOB:
@@ -359,6 +361,14 @@ void ParquetWriter::SetSchemaProperties(const LogicalType &duckdb_type, duckdb_p
 		schema_ele.__isset.type_length = true;
 		schema_ele.__isset.logicalType = true;
 		schema_ele.logicalType.__isset.UUID = true;
+		break;
+	case LogicalTypeId::HUGEINT:
+	case LogicalTypeId::UHUGEINT:
+		// the full range of HUGEINT / UHUGEINT needs 39 digits, so the column is declared as a DECIMAL(39,0)
+		SetSchemaProperties(LogicalType::DECIMAL(ParquetHugeintDecimalTargetType::DECIMAL_WIDTH, 0), schema_ele,
+		                    allow_geometry, context, write_timestamp_as_int96, timestamp_is_adjusted_to_utc);
+		// with a length that is longer than the width needs, see ParquetHugeintDecimalTargetType
+		schema_ele.type_length = NumericCast<int32_t>(ParquetHugeintDecimalTargetType::PARQUET_SIZE);
 		break;
 	case LogicalTypeId::DECIMAL:
 		if (DecimalType::GetWidth(duckdb_type) > idx_t(NumericLimits<int32_t>::Maximum())) {
@@ -655,7 +665,7 @@ void ParquetWriter::InitializeColumnWriters() {
 		    &options.shredding_types, 0, 1, can_have_nulls));
 		auto &column_writer = *column_writers.back();
 		column_writer.bloom_filter_fallback =
-		    options.enable_bloom_filters && !options.encryption_config && column_writer.SupportsBloomFilterFallback();
+		    options.enable_bloom_filters && column_writer.SupportsBloomFilterFallback();
 	}
 }
 
@@ -1273,10 +1283,12 @@ static unique_ptr<ColumnStatsUnifier> GetBaseStatsUnifier(const LogicalType &typ
 		return make_uniq<NumericStatsUnifier<uint64_t>>();
 	case LogicalTypeId::FLOAT:
 		return make_uniq<NumericStatsUnifier<float>>();
-	case LogicalTypeId::HUGEINT:
-	case LogicalTypeId::UHUGEINT:
 	case LogicalTypeId::DOUBLE:
 		return make_uniq<NumericStatsUnifier<double>>();
+	case LogicalTypeId::HUGEINT:
+	case LogicalTypeId::UHUGEINT:
+		// written as DECIMAL(39,0)
+		return make_uniq<WideDecimalStatsUnifier>(ParquetHugeintDecimalTargetType::DECIMAL_WIDTH, 0);
 	case LogicalTypeId::DECIMAL: {
 		auto width = DecimalType::GetWidth(type);
 		auto scale = DecimalType::GetScale(type);
@@ -1556,7 +1568,6 @@ void ParquetWriter::FlushBloomFilters() {
 		                 (a.column_idx == b.column_idx && a.row_group_idx < b.row_group_idx);
 	          });
 	for (auto &bloom_filter_entry : bloom_filters) {
-		D_ASSERT(!options.encryption_config);
 		// write nonsense bloom filter header
 		duckdb_parquet::BloomFilterHeader filter_header;
 		const auto bloom_filter_size = bloom_filter_entry.bloom_filter->Get()->GetLength();
@@ -1572,13 +1583,16 @@ void ParquetWriter::FlushBloomFilters() {
 		column_chunk.meta_data.__isset.bloom_filter_offset = true;
 		column_chunk.meta_data.bloom_filter_offset = NumericCast<int64_t>(writer->GetTotalWritten());
 
+		// in an encrypted file the header and the bitset are their own encrypted modules
 		auto bloom_filter_header_size = Write(filter_header);
 		// the async writer accounts for the bytes it queues, so the filter no longer needs the budget
 		bloom_filter_entry.bloom_filter->ReleaseReservation();
-		WriteData(make_uniq<ParquetBloomFilterWriteBuffer>(std::move(bloom_filter_entry.bloom_filter)));
+		auto bloom_filter_on_disk_size = WriteData(
+		    PrepareWriteData(make_uniq<ParquetBloomFilterWriteBuffer>(std::move(bloom_filter_entry.bloom_filter))));
 
 		column_chunk.meta_data.__isset.bloom_filter_length = true;
-		column_chunk.meta_data.bloom_filter_length = NumericCast<int32_t>(bloom_filter_header_size + bloom_filter_size);
+		column_chunk.meta_data.bloom_filter_length =
+		    NumericCast<int32_t>(bloom_filter_header_size + bloom_filter_on_disk_size);
 	}
 	bloom_filters.clear();
 }
@@ -1586,7 +1600,7 @@ void ParquetWriter::FlushBloomFilters() {
 void ParquetWriter::Finalize() {
 	InitializeSchemaElements();
 
-	// dump the remaining bloom filters right before footer, not if stuff is encrypted
+	// dump the remaining bloom filters right before the footer
 	FlushBloomFilters();
 
 	// the page index goes right in front of the footer, after the bloom filters, so that it is part of the tail of the
@@ -1672,9 +1686,6 @@ void ParquetWriter::BufferPageIndex(idx_t col_idx, ParquetPageIndexEntry page_in
 }
 
 void ParquetWriter::BufferBloomFilter(idx_t col_idx, unique_ptr<ParquetBloomFilter> bloom_filter) {
-	if (options.encryption_config) {
-		return;
-	}
 	ParquetBloomFilterEntry new_entry;
 	new_entry.bloom_filter = std::move(bloom_filter);
 	new_entry.column_idx = col_idx;
