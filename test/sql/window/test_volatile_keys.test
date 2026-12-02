@@ -25,6 +25,26 @@ SELECT currval('order_seq');
 ----
 5
 
+# With one thread the rows draw sequence values in input order, so the volatile key orders them exactly
+statement ok
+SET threads = 1;
+
+statement ok
+CREATE SEQUENCE order_seq_single;
+
+query I
+SELECT LIST(x) OVER (
+  ORDER BY (nextval('order_seq_single') % 2 = 0), x
+  ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
+) AS actual
+FROM (VALUES (1), (2), (3), (4), (5)) AS t(x)
+LIMIT 1;
+----
+[1, 3, 5, 2, 4]
+
+statement ok
+RESET threads;
+
 # Volatile PARTITION BY key
 statement ok
 CREATE SEQUENCE partition_seq;
