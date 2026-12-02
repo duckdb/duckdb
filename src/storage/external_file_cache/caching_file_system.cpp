@@ -79,7 +79,7 @@ bool MatchesSuppliedFileMetadata(const OpenFileInfo &path, const FileMetadata &m
 	for (auto &option : info.options) {
 		auto &key = option.first;
 		if (key == "defer_file_info" || key == "validate_external_file_cache" || key == "force_full_download" ||
-		    key == ExtendedOpenFileInfo::SECRET_OPTION) {
+		    key == "filter_query" || key == "has_deletes" || key == ExtendedOpenFileInfo::SECRET_OPTION) {
 			continue;
 		}
 		if (key == "file_size") {
@@ -375,6 +375,15 @@ bool CachingFileHandle::CanUseCache() {
 	    !MatchesSuppliedFileMetadata(path, *current_cached_file->file_metadata)) {
 		return false;
 	}
+	if ((Validate() || defer_file_info || IsRemoteFile()) && source_metadata && current_cached_file->file_metadata) {
+		auto &cached_metadata = *current_cached_file->file_metadata;
+		if (source_metadata->file_size != cached_metadata.file_size ||
+		    source_metadata->last_modification_time != cached_metadata.last_modification_time ||
+		    source_metadata->version_tag != cached_metadata.version_tag ||
+		    source_metadata->extended_file_info != cached_metadata.extended_file_info) {
+			return false;
+		}
+	}
 	if (!Validate()) {
 		return !current_cached_file->validation_info.IsExpired();
 	}
@@ -551,38 +560,38 @@ void CachingFileHandle::EnsureFileMetadata() {
 }
 
 CacheValidationInfo CachingFileHandle::GetValidationInfo() {
-	if (Validate()) {
-		EnsureFileMetadata();
-		annotated_lock_guard<annotated_mutex> guard(file_handle_mutex);
-		if (!validation_info) {
-			throw InternalException(
-			    "CachingFileHandle::GetValidationInfo called without initialized validation metadata");
-		}
-		return *validation_info;
-	}
-
-	auto current_cached_file = EnsureCachedFileCurrent();
-	{
+	if (!Validate()) {
+		auto current_cached_file = EnsureCachedFileCurrent();
 		annotated_lock_guard<annotated_mutex> file_guard(file_handle_mutex);
+		if ((defer_file_info || IsRemoteFile()) && validation_info) {
+			return *validation_info;
+		}
 		annotated_lock_guard<annotated_mutex> guard(current_cached_file->meta_lock);
-		if (current_cached_file->file_metadata &&
+		if (current_cached_file->file_metadata && !current_cached_file->validation_info.IsExpired() &&
 		    (!defer_file_info || MatchesSuppliedFileMetadata(path, *current_cached_file->file_metadata))) {
 			return current_cached_file->validation_info;
 		}
 	}
 
 	EnsureFileMetadata();
-	current_cached_file = EnsureCachedFileCurrent();
-	annotated_lock_guard<annotated_mutex> guard(current_cached_file->meta_lock);
-	return current_cached_file->validation_info;
+	annotated_lock_guard<annotated_mutex> guard(file_handle_mutex);
+	if (!validation_info) {
+		throw InternalException("CachingFileHandle::GetValidationInfo called without initialized validation metadata");
+	}
+	return *validation_info;
 }
 
 FileMetadata CachingFileHandle::GetFileMetadata() {
 	if (!Validate()) {
 		auto current_cached_file = EnsureCachedFileCurrent();
 		annotated_lock_guard<annotated_mutex> file_guard(file_handle_mutex);
+		if ((defer_file_info || IsRemoteFile()) && source_metadata && validation_info) {
+			auto metadata = *source_metadata;
+			metadata.cache_valid_until = validation_info->cache_valid_until;
+			return metadata;
+		}
 		annotated_lock_guard<annotated_mutex> guard(current_cached_file->meta_lock);
-		if (current_cached_file->file_metadata &&
+		if (current_cached_file->file_metadata && !current_cached_file->validation_info.IsExpired() &&
 		    (!defer_file_info || MatchesSuppliedFileMetadata(path, *current_cached_file->file_metadata))) {
 			auto metadata = *current_cached_file->file_metadata;
 			metadata.cache_valid_until = current_cached_file->validation_info.cache_valid_until;

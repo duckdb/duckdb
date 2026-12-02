@@ -817,6 +817,131 @@ TEST_CASE("Conflicting snapshot hints also bypass cached blocks during suffix fa
 	}
 }
 
+TEST_CASE("Deferred suffix fallback refreshes expired metadata", "[external_file_cache][metadata-review]") {
+	for (const bool prohibit_reuse : {false, true}) {
+		for (const bool full_metadata_first : {false, true}) {
+			CAPTURE(prohibit_reuse, full_metadata_first);
+			DuckDB db(nullptr);
+			Connection con(db);
+			REQUIRE_NO_FAIL(con.Query("SET GLOBAL external_file_cache_remote_max_block_size=4096"));
+			const string content_a(8192, 'A');
+			const string content_b(16384, 'B');
+			EFCTestFileGuard test_file("test_efc_expired_deferred_metadata.bin", content_a);
+			const auto remote_path = CACHING_TEST_REMOTE_PREFIX + test_file.GetPath();
+			SuffixTrackingFileSystem recording_fs;
+			recording_fs.suffix_supported = false;
+			recording_fs.cache_valid_until =
+			    prohibit_reuse ? timestamp_t::ninfinity() : timestamp_t(Timestamp::GetCurrentTimestamp().value - 1);
+			BoundFileSystem bound_fs(recording_fs, db.instance->GetContext());
+			CachingFileSystem cfs(bound_fs, *db.instance);
+			{
+				auto handle =
+				    cfs.OpenFile(db.instance->GetContext(), MakeDeferredOpenFileInfo(remote_path), ReaderSizedFlags());
+				FileBufferHandleGroup suffix;
+				SuffixReadResult result;
+				REQUIRE_FALSE(handle->TryReadSuffix(8, suffix, result));
+				REQUIRE(handle->GetFileSize() == content_a.size());
+			}
+			REQUIRE(CountCachedBlocks(db.instance->GetExternalFileCache()) == 0);
+			WriteTestContent(test_file.GetPath(), content_b);
+			recording_fs.stats_version_tag = "stats-v2";
+			auto handle =
+			    cfs.OpenFile(db.instance->GetContext(), MakeDeferredOpenFileInfo(remote_path), ReaderSizedFlags());
+			FileBufferHandleGroup suffix;
+			SuffixReadResult result;
+			REQUIRE_FALSE(handle->TryReadSuffix(8, suffix, result));
+			if (full_metadata_first) {
+				REQUIRE(handle->GetFileMetadata().file_size == NumericCast<int64_t>(content_b.size()));
+			}
+			REQUIRE(handle->GetFileSize() == content_b.size());
+			REQUIRE(handle->GetFileMetadata().version_tag == "stats-v2");
+			REQUIRE(recording_fs.stats_count == 2);
+			REQUIRE(ReadFull(*handle, 8, content_b.size() - 8) == string(8, 'B'));
+		}
+	}
+}
+
+TEST_CASE("Handles retain their own metadata after shared snapshot changes", "[external_file_cache][metadata-review]") {
+	for (const bool defer : {false, true}) {
+		for (const bool supplied_snapshot : {false, true}) {
+			CAPTURE(defer, supplied_snapshot);
+			DuckDB db(nullptr);
+			const string content_a(100, 'A');
+			const string content_b(200, 'B');
+			EFCTestFileGuard file_a("test_efc_deferred_snapshot_a.bin", content_a);
+			EFCTestFileGuard file_b("test_efc_deferred_snapshot_b.bin", content_b);
+			const auto remote_path = VersionedSuffixFileSystem::Prefix() + "snapshots.bin";
+			VersionedSuffixFileSystem versioned_fs;
+			BoundFileSystem bound_fs(versioned_fs, db.instance->GetContext());
+			CachingFileSystem cfs(bound_fs, *db.instance);
+			auto info_a = defer ? MakeDeferredOpenFileInfo(remote_path) : MakeTestOpenFileInfo(remote_path);
+			if (supplied_snapshot) {
+				info_a.extended_info->options["version_tag"] = file_a.GetPath();
+			}
+			versioned_fs.SetCurrentPath(file_a.GetPath());
+			auto handle_a = cfs.OpenFile(db.instance->GetContext(), info_a, ReaderSizedFlags());
+			REQUIRE(handle_a->GetFileSize() == content_a.size());
+			auto info_b = defer ? MakeDeferredOpenFileInfo(remote_path) : MakeTestOpenFileInfo(remote_path);
+			info_b.extended_info->options["version_tag"] = file_b.GetPath();
+			versioned_fs.SetCurrentPath(file_b.GetPath());
+			auto handle_b = cfs.OpenFile(db.instance->GetContext(), info_b, ReaderSizedFlags());
+			REQUIRE(handle_b->GetFileSize() == content_b.size());
+			REQUIRE(handle_a->GetFileHandle()->GetFileSize() == content_a.size());
+			REQUIRE(handle_a->GetFileMetadata().file_size == NumericCast<int64_t>(content_a.size()));
+			REQUIRE(handle_a->GetFileSize() == content_a.size());
+			REQUIRE(handle_a->GetVersionTag() == file_a.GetPath());
+			REQUIRE(ReadSequential(*handle_a, content_b.size()) == content_a);
+			REQUIRE(ReadSequential(*handle_b, content_b.size()) == content_b);
+		}
+	}
+}
+
+TEST_CASE("Reader-only options preserve remote cache reuse", "[external_file_cache][metadata-review]") {
+	for (const string key : {"filter_query", "has_deletes"}) {
+		for (const bool suffix_supported : {false, true}) {
+			for (const bool validate : {false, true}) {
+				CAPTURE(key, suffix_supported, validate);
+				DuckDB db(nullptr);
+				Connection con(db);
+				REQUIRE_NO_FAIL(con.Query("SET GLOBAL external_file_cache_remote_max_block_size=4096"));
+				const auto content = MakeTestContent(8192);
+				EFCTestFileGuard test_file("test_efc_reader_options.bin", content);
+				const auto remote_path = CACHING_TEST_REMOTE_PREFIX + test_file.GetPath();
+				SuffixTrackingFileSystem recording_fs;
+				recording_fs.suffix_supported = suffix_supported;
+				recording_fs.stats_version_tag = recording_fs.suffix_version_tag;
+				recording_fs.cache_valid_until = timestamp_t::infinity();
+				BoundFileSystem bound_fs(recording_fs, db.instance->GetContext());
+				CachingFileSystem cfs(bound_fs, *db.instance);
+				for (idx_t read = 0; read < 2; read++) {
+					auto info = MakeDeferredOpenFileInfo(remote_path);
+					info.extended_info->options["validate_external_file_cache"] = Value::BOOLEAN(validate);
+					info.extended_info->options[key] =
+					    key == "has_deletes" ? Value::BOOLEAN(read != 0) : Value(to_string(read));
+					auto handle = cfs.OpenFile(db.instance->GetContext(), info, ReaderSizedFlags());
+					if (suffix_supported) {
+						FileBufferHandleGroup suffix;
+						SuffixReadResult result;
+						REQUIRE(handle->TryReadSuffix(8, suffix, result));
+					}
+					REQUIRE(handle->GetFileSize() == content.size());
+					REQUIRE(handle->ReadsAreCached());
+					REQUIRE(ReadFull(*handle, 16) == content.substr(0, 16));
+					if (read == 0) {
+						REQUIRE_FALSE(recording_fs.TakeReads().empty());
+					} else {
+						REQUIRE(recording_fs.TakeReads().empty());
+					}
+				}
+				if (suffix_supported) {
+					REQUIRE(recording_fs.suffix_requests == vector<idx_t> {4096});
+				}
+				REQUIRE(CountCachedBlocks(db.instance->GetExternalFileCache()) > 0);
+			}
+		}
+	}
+}
+
 TEST_CASE("Suffix probing falls back when the speculative buffer exceeds the memory limit",
           "[external_file_cache][suffix-review]") {
 	for (const bool suffix_supported : {false, true}) {
@@ -1239,6 +1364,35 @@ TEST_CASE("Cached Parquet suffix metadata initializes later data reads", "[exter
 	REQUIRE(versioned_fs_ptr->GetFileSizeRequests() == 0);
 	REQUIRE(versioned_fs_ptr->GetLastModifiedRequests() == 0);
 	REQUIRE(versioned_fs_ptr->GetVersionTagRequests() == 0);
+}
+
+TEST_CASE("Parquet reader options preserve filtering and cached bytes", "[external_file_cache][metadata-review]") {
+	DuckDB db(nullptr);
+	if (!db.ExtensionIsLoaded("parquet")) {
+		return;
+	}
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET parquet_metadata_cache=false"));
+	REQUIRE_NO_FAIL(con.Query("SET validate_external_file_cache='NO_VALIDATION'"));
+	TemporaryParquetFile file(TestCreatePath("test_efc_parquet_reader_options.parquet"));
+	REQUIRE_NO_FAIL(
+	    con.Query(StringUtil::Format("COPY (SELECT i FROM range(10000) t(i)) TO '%s' (FORMAT parquet)", file.path)));
+	auto versioned_fs = make_uniq<VersionedSuffixFileSystem>();
+	auto &remote_fs = *versioned_fs;
+	remote_fs.SetCurrentPath(file.path);
+	VirtualFileSystem::Get(*con.context).RegisterSubSystem(std::move(versioned_fs));
+	const auto remote_path = VersionedSuffixFileSystem::Prefix() + "reader-options.parquet";
+	for (const idx_t row_start : {0, 0, 10}) {
+		auto result = con.Query(
+		    StringUtil::Format("SELECT count(*), sum(i) FROM read_parquet({'filename': '%s', 'has_deletes': true, "
+		                       "'filter_query': 'SELECT %llu::BIGINT, %llu::BIGINT, NULL::BIT'}::VARIANT)",
+		                       remote_path, row_start, row_start + 10));
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(CHECK_COLUMN(result, 0, {10}));
+		REQUIRE(CHECK_COLUMN(result, 1, {Value::BIGINT(row_start * 10 + 45)}));
+	}
+	REQUIRE(remote_fs.GetSuffixRequests() == 1);
+	REQUIRE(remote_fs.GetReadRequests() == 0);
 }
 
 TEST_CASE("Uncached suffix reads preserve the reader request size", "[external_file_cache]") {
