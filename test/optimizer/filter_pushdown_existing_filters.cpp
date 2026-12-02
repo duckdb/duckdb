@@ -51,12 +51,8 @@ TEST_CASE("Mapped optional predicates prune but do not filter rows", "[optimizer
 	        FilterPropagateResult::FILTER_ALWAYS_TRUE);
 	auto repeated = CreateOptionalFilterExpression(BoundComparisonExpression::Create(
 	    ExpressionType::COMPARE_GREATERTHAN, make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL),
-	    make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL)));
-	REQUIRE(repeated->Cast<BoundFunctionExpression>().GetChildren().size() == 1);
-	// Rewriting may also coalesce actual inputs after the wrapper was constructed.
-	repeated = CreateOptionalFilterExpression(BoundComparisonExpression::Create(
-	    ExpressionType::COMPARE_GREATERTHAN, make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL),
 	    make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 1ULL)));
+	// Projection rewriting can coalesce actual inputs after construction.
 	repeated->Cast<BoundFunctionExpression>().GetChildrenMutable()[1] =
 	    make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL);
 	REQUIRE(ExpressionFilter::CheckExpressionStatistics(*repeated,
@@ -79,8 +75,11 @@ TEST_CASE("Mapped optional predicates prune but do not filter rows", "[optimizer
 	TableFilterSet filters;
 	filters.PushMultiColumnFilter(make_uniq<ExpressionFilter>(
 	    std::move(optional), vector<ProjectionIndex> {ProjectionIndex(1), ProjectionIndex(0)}));
+	// Repeated actual inputs must preserve the wrapper layout and explicit unused dependencies across serialization.
+	filters.PushMultiColumnFilter(make_uniq<ExpressionFilter>(
+	    std::move(repeated), vector<ProjectionIndex> {ProjectionIndex(0), ProjectionIndex(1)}));
 	auto wire_filters = filters.GetMultiColumnFiltersForSerialization();
-	REQUIRE(wire_filters.size() == 1);
+	REQUIRE(wire_filters.size() == 2);
 	REQUIRE(wire_filters[0]->Cast<ExpressionFilter>().expr->Equals(*comparison));
 	MemoryStream stream(Allocator::Get(*con.context));
 	BinarySerializer::Serialize(filters, stream);

@@ -14,7 +14,6 @@
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/function/scalar/struct_utils.hpp"
-#include "duckdb/parser/expression_map.hpp"
 
 namespace duckdb {
 
@@ -89,35 +88,26 @@ unique_ptr<Expression> CreateOptionalFilterExpression(unique_ptr<Expression> chi
 	return CreateSingleArgumentFunctionExpression(function, target_type, std::move(bind_data));
 }
 
-static void ExtractOptionalFilterInputs(unique_ptr<Expression> &expression, vector<unique_ptr<Expression>> &arguments,
-                                        expression_map_t<idx_t> &input_positions) {
+static void ExtractOptionalFilterInputs(unique_ptr<Expression> &expression, vector<unique_ptr<Expression>> &arguments) {
 	idx_t child_index;
 	const bool is_field = expression->GetExpressionClass() == ExpressionClass::BOUND_FUNCTION &&
 	                      TryGetStructExtractChildIndex(expression->Cast<BoundFunctionExpression>(), child_index);
 	if (expression->GetExpressionClass() == ExpressionClass::BOUND_REF ||
 	    expression->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF || is_field) {
 		// Keep field paths visible to ordinary expression visitors, including projection pushdown.
-		auto position = arguments.size();
-		if (!expression->IsVolatile()) {
-			position = input_positions.emplace(*expression, position).first->second;
-		}
-		auto reference = make_uniq<BoundReferenceExpression>(expression->GetReturnType(), position);
-		if (position == arguments.size()) {
-			arguments.push_back(std::move(expression));
-		}
+		auto reference = make_uniq<BoundReferenceExpression>(expression->GetReturnType(), arguments.size());
+		arguments.push_back(std::move(expression));
 		expression = std::move(reference);
 		return;
 	}
-	ExpressionIterator::EnumerateChildren(*expression, [&](unique_ptr<Expression> &child) {
-		ExtractOptionalFilterInputs(child, arguments, input_positions);
-	});
+	ExpressionIterator::EnumerateChildren(
+	    *expression, [&](unique_ptr<Expression> &child) { ExtractOptionalFilterInputs(child, arguments); });
 }
 
 unique_ptr<Expression> CreateOptionalFilterExpression(unique_ptr<Expression> child_expr) {
 	vector<unique_ptr<Expression>> arguments;
-	expression_map_t<idx_t> input_positions;
 	if (child_expr) {
-		ExtractOptionalFilterInputs(child_expr, arguments, input_positions);
+		ExtractOptionalFilterInputs(child_expr, arguments);
 	}
 	vector<LogicalType> types;
 	for (auto &argument : arguments) {
