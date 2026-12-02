@@ -298,7 +298,8 @@ class ExtensionTestArtifactIntegrationTest(unittest.TestCase):
                 path.write_text("query I\nSELECT 42\n----\n0\n")
             config = root / "extensions.cmake"
             config.write_text(
-                'duckdb_extension_load(fixture LOAD_TESTS TEST_DIR "${PROJECT_SOURCE_DIR}/extension/fixture/test")'
+                'duckdb_extension_load(fixture LOAD_TESTS SOURCE_DIR "${PROJECT_SOURCE_DIR}/extension/fixture" '
+                'TEST_DIR "${PROJECT_SOURCE_DIR}/extension/fixture/test")'
             )
             extensions = runner.read_extension_configs(root, str(config), "Linux")
             with contextlib.redirect_stdout(io.StringIO()):
@@ -367,25 +368,33 @@ class ExtensionTestArtifactIntegrationTest(unittest.TestCase):
             fixture = tests / "example.test"
             fixture.write_text("query I\nSELECT 42\n----\n42\n")
             flags = runner.run_tests.sql_string_list(["--skip-compiled"])
-            sql = (
+            setup = (
                 f"SET extension_directory={runner.run_tests.sql_string(root / 'installed')};"
                 f"INSTALL {runner.run_tests.sql_string(extension)}; LOAD test;"
-                "SELECT count(*) AS selected FROM scan_tests(['*'], "
-                f"test_roots={runner.run_tests.sql_string_list([tests])}, test_flags={flags});"
-                f"SELECT * FROM run_tests({runner.run_tests.sql_string_list(['sql:' + fixture.as_posix()])}, "
-                f"test_roots={runner.run_tests.sql_string_list([tests])}, test_flags={flags});"
             )
-            result = subprocess.run(
-                [str(binary), "-unsigned", "-no-agent", "-batch", "-bail", "-jsonlines", "-c", sql],
-                cwd=root,
-                capture_output=True,
-                text=True,
-                timeout=60,
-            )
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            rows = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
-            self.assertEqual(rows[0], {"selected": 1})
-            self.assertEqual(int(rows[-1]["test_count"]), 1)
+            for query, count_key in (
+                (
+                    "SELECT count(*) AS selected FROM scan_tests(['*'], "
+                    f"test_roots={runner.run_tests.sql_string_list([tests])}, test_flags={flags});",
+                    "selected",
+                ),
+                (
+                    f"SELECT * FROM run_tests({runner.run_tests.sql_string_list(['sql:' + fixture.as_posix()])}, "
+                    f"test_roots={runner.run_tests.sql_string_list([tests])}, test_flags={flags});",
+                    "test_count",
+                ),
+            ):
+                with self.subTest(count_key=count_key):
+                    result = subprocess.run(
+                        [str(binary), "-unsigned", "-no-agent", "-batch", "-bail", "-jsonlines", "-c", setup + query],
+                        cwd=root,
+                        capture_output=True,
+                        text=True,
+                        timeout=60,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    rows = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
+                    self.assertEqual(int(rows[-1][count_key]), 1)
 
 
 if __name__ == "__main__":
