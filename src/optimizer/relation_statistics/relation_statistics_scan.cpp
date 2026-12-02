@@ -310,7 +310,10 @@ static FilterEstimate EstimateConstantFilterRows(CardinalityValue cardinality, c
 		return {cardinality, false};
 	}
 	auto fraction = MinValue(CardinalityValue(1), CardinalityValue(filter.values.size()) / domain);
-	return {cardinality * fraction, true};
+	// Distinct counts do not describe literal frequencies; retain the existing fallback for selective lists.
+	return {MaxValue(cardinality * fraction,
+	                 FilterFraction(cardinality, RelationStatisticsHelper::DEFAULT_SELECTIVITY)),
+	        true};
 }
 
 static FilterEstimate EstimateNullCheckRows(CardinalityValue cardinality, const BoundOperatorExpression &expr,

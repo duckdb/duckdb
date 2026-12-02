@@ -66,3 +66,22 @@ query I
 SELECT count(*) FROM finite_values WHERE k IN (NULL,NULL);
 ----
 0
+
+# A large distinct count does not show how frequent the selected literals are.
+# Retain the existing row fallback when the uniform estimate would be smaller.
+statement ok
+CREATE TABLE finite_skew AS
+SELECT (CASE WHEN i < 512 THEN 0 ELSE i END)::INTEGER k FROM range(1024) t(i);
+
+statement ok
+ANALYZE finite_skew;
+
+query I
+SELECT count(*) FROM finite_skew WHERE k IN (0,512);
+----
+513
+
+query II
+EXPLAIN (FORMAT JSON) SELECT k FROM finite_skew WHERE k IN (0,512);
+----
+physical_plan	<REGEX>:(?s).*"Estimated Cardinality": "204".*
