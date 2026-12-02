@@ -445,21 +445,35 @@ string UnclosedBracketText(const TokenIterator &tokens, idx_t index) {
 //! incomplete (see IncompleteStatementHint): closing the bracket there would run whatever part of it was written.
 Repair MissingBracketHint(const TokenIterator &tokens, idx_t error_index, const string &closer,
                           const CompiledGrammar &grammar, const ParserOptions &options) {
-	// Each position costs one parse of the statement. If the bracket has been open for more tokens than this,
-	// whether it can also be closed somewhere else is not known, and the open bracket is named instead of a place.
-	static constexpr idx_t MAX_POSITIONS = 16;
+	// Each position costs one parse of the statement. If the bracket can be closed in more places than this, whether
+	// one of them parses as well is not known, and the open bracket is named instead of a place.
+	static constexpr idx_t MAX_POSITIONS = 64;
 	auto &error_token = tokens.GetToken(error_index);
 	auto opener = UnclosedBracket(tokens, error_index);
 	if (IsEndOfInput(error_token) || !opener.IsValid()) {
 		return Repair();
 	}
 	bool only_position = error_token.type != TokenType::TERMINATOR;
-	const idx_t first = opener.GetIndex() + 2;
-	if (first < error_index && error_index - first > MAX_POSITIONS) {
-		only_position = false;
-	}
-	for (idx_t position = first; position < error_index && only_position; position++) {
-		only_position = !EditRepairs(tokens, position, EditKind::INSERT, grammar, options, closer);
+	// the places the bracket can be closed in: behind a token that is not inside a bracket of its own
+	idx_t positions = 0;
+	idx_t depth = 0;
+	for (idx_t position = opener.GetIndex() + 1; position < error_index && only_position; position++) {
+		auto &token = tokens.GetToken(position);
+		if (IsOpeningBracket(token)) {
+			depth++;
+			continue;
+		}
+		if (IsClosingBracket(token) && depth > 0) {
+			depth--;
+		}
+		if (depth > 0 || position + 1 >= error_index) {
+			continue;
+		}
+		if (++positions > MAX_POSITIONS) {
+			only_position = false;
+			break;
+		}
+		only_position = !EditRepairs(tokens, position + 1, EditKind::INSERT, grammar, options, closer);
 	}
 	if (only_position) {
 		return Repair::Edit(RepairKind::INSERT, error_index, error_index, closer);
