@@ -18,6 +18,7 @@
 namespace duckdb {
 
 class LogicalOperator;
+class LogicalComparisonJoin;
 class LogicalCTERef;
 
 //! A deterministic expression over a single output column of a materialized CTE
@@ -86,11 +87,14 @@ private:
 	explicit CTEJoinFilterCollector(const unordered_map<TableIndex, TableIndex> &targets);
 	CTEJoinFilterCollector(const CTEJoinFilterCollector &) = delete;
 	CTEJoinFilterCollector(CTEJoinFilterCollector &&) = delete;
-	void VisitOperator(LogicalOperator &op);
+	bool IsTarget(const LogicalCTERef &ref) const;
+	//! Collect candidates bottom-up and report whether the subtree contains an eligible target.
+	bool VisitOperator(LogicalOperator &op);
+	void CollectJoinFilters(LogicalComparisonJoin &join);
 	void PushFilter(LogicalOperator &op, const CTEJoinSource &source, const vector<CTEJoinKey> &source_keys,
 	                vector<CTEJoinKey> target_keys, const vector<ExpressionType> &comparisons);
 	void AddFilter(const CTEJoinSource &source, const LogicalCTERef &target, const vector<CTEJoinKey> &source_keys,
-	               const vector<CTEJoinKey> &target_keys, const vector<ExpressionType> &comparisons);
+	               vector<CTEJoinKey> target_keys, const vector<ExpressionType> &comparisons);
 
 private:
 	const unordered_map<TableIndex, TableIndex> &join_targets;

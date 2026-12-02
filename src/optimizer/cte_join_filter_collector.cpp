@@ -12,6 +12,7 @@
 #include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
+#include "duckdb/planner/operator/logical_set_operation.hpp"
 
 namespace duckdb {
 
@@ -116,7 +117,33 @@ static bool MapCTEJoinKey(CTEJoinFilterCollector::CTEJoinKey &key, const Express
 	return true;
 }
 
+static bool ContainsCTEJoinKeys(TableIndex table_index, idx_t column_count,
+                                const vector<CTEJoinFilterCollector::CTEJoinKey> &keys) {
+	for (auto &key : keys) {
+		if (key.binding.table_index != table_index || key.binding.column_index >= ProjectionIndex(column_count)) {
+			return false;
+		}
+	}
+	return true;
+}
+
 static bool ContainsCTEJoinKeys(LogicalOperator &op, const vector<CTEJoinFilterCollector::CTEJoinKey> &keys) {
+	switch (op.type) {
+	case LogicalOperatorType::LOGICAL_CTE_REF: {
+		auto &ref = op.Cast<LogicalCTERef>();
+		return ContainsCTEJoinKeys(ref.table_index, ref.chunk_types.size(), keys);
+	}
+	case LogicalOperatorType::LOGICAL_PROJECTION: {
+		auto &projection = op.Cast<LogicalProjection>();
+		return ContainsCTEJoinKeys(projection.table_index, projection.expressions.size(), keys);
+	}
+	case LogicalOperatorType::LOGICAL_UNION: {
+		auto &setop = op.Cast<LogicalSetOperation>();
+		return ContainsCTEJoinKeys(setop.table_index, setop.column_count, keys);
+	}
+	default:
+		break;
+	}
 	auto bindings = op.GetColumnBindings();
 	for (auto &key : keys) {
 		if (std::find(bindings.begin(), bindings.end(), key.binding) == bindings.end()) {
@@ -232,15 +259,27 @@ static bool CanCopyCTEJoinSource(LogicalOperator &op) {
 	return true;
 }
 
-void CTEJoinFilterCollector::VisitOperator(LogicalOperator &op) {
+bool CTEJoinFilterCollector::IsTarget(const LogicalCTERef &ref) const {
+	auto target = join_targets.find(ref.cte_index);
+	return !ref.is_recurring && target != join_targets.end() && target->second == ref.table_index;
+}
+
+bool CTEJoinFilterCollector::VisitOperator(LogicalOperator &op) {
+	bool has_target = false;
 	for (auto &child : op.children) {
-		VisitOperator(*child);
+		has_target |= VisitOperator(*child);
 	}
-	if (op.type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
-	    op.Cast<LogicalComparisonJoin>().join_type != JoinType::INNER || !CanPassCTEJoinFilter(op)) {
-		return;
+	if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
+		return IsTarget(op.Cast<LogicalCTERef>());
 	}
-	auto &join = op.Cast<LogicalComparisonJoin>();
+	if (has_target && op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
+	    op.Cast<LogicalComparisonJoin>().join_type == JoinType::INNER && CanPassCTEJoinFilter(op)) {
+		CollectJoinFilters(op.Cast<LogicalComparisonJoin>());
+	}
+	return has_target;
+}
+
+void CTEJoinFilterCollector::CollectJoinFilters(LogicalComparisonJoin &join) {
 	vector<CTEJoinKey> left_keys, right_keys;
 	vector<ExpressionType> comparisons;
 	for (auto &condition : join.conditions) {
@@ -261,19 +300,19 @@ void CTEJoinFilterCollector::VisitOperator(LogicalOperator &op) {
 	}
 	for (idx_t side = 0; side < 2; side++) {
 		auto source_keys = CopyCTEJoinKeys(side == 0 ? left_keys : right_keys);
-		auto source_ref = FindCTEJoinSource(*op.children[side], source_keys);
+		auto source_ref = FindCTEJoinSource(*join.children[side], source_keys);
 		if (source_ref) {
 			CTEJoinSource source {source_ref.get(), nullptr, 0};
-			PushFilter(*op.children[1 - side], source, source_keys, CopyCTEJoinKeys(side == 0 ? right_keys : left_keys),
-			           comparisons);
+			PushFilter(*join.children[1 - side], source, source_keys,
+			           CopyCTEJoinKeys(side == 0 ? right_keys : left_keys), comparisons);
 			continue;
 		}
-		if (!CanCopyCTEJoinSource(*op.children[side])) {
+		if (!CanCopyCTEJoinSource(*join.children[side])) {
 			continue;
 		}
 		// Rebind the keys to output positions of the copyable subtree
 		source_keys = CopyCTEJoinKeys(side == 0 ? left_keys : right_keys);
-		auto child_bindings = op.children[side]->GetColumnBindings();
+		auto child_bindings = join.children[side]->GetColumnBindings();
 		bool found_keys = true;
 		for (auto &key : source_keys) {
 			auto entry = std::find(child_bindings.begin(), child_bindings.end(), key.binding);
@@ -287,8 +326,8 @@ void CTEJoinFilterCollector::VisitOperator(LogicalOperator &op) {
 		if (!found_keys) {
 			continue;
 		}
-		CTEJoinSource source {nullptr, &op, side};
-		PushFilter(*op.children[1 - side], source, source_keys, CopyCTEJoinKeys(side == 0 ? right_keys : left_keys),
+		CTEJoinSource source {nullptr, &join, side};
+		PushFilter(*join.children[1 - side], source, source_keys, CopyCTEJoinKeys(side == 0 ? right_keys : left_keys),
 		           comparisons);
 	}
 }
@@ -301,7 +340,7 @@ void CTEJoinFilterCollector::PushFilter(LogicalOperator &op, const CTEJoinSource
 	}
 	switch (op.type) {
 	case LogicalOperatorType::LOGICAL_CTE_REF:
-		AddFilter(source, op.Cast<LogicalCTERef>(), source_keys, target_keys, comparisons);
+		AddFilter(source, op.Cast<LogicalCTERef>(), source_keys, std::move(target_keys), comparisons);
 		return;
 	case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE:
 		PushFilter(*op.children[1], source, source_keys, std::move(target_keys), comparisons);
@@ -320,16 +359,18 @@ void CTEJoinFilterCollector::PushFilter(LogicalOperator &op, const CTEJoinSource
 		}
 		break;
 	case LogicalOperatorType::LOGICAL_UNION: {
-		auto bindings = op.GetColumnBindings();
-		for (auto &child : op.children) {
-			auto child_bindings = child->GetColumnBindings();
-			auto child_keys = CopyCTEJoinKeys(target_keys);
+		auto push_child = [&](LogicalOperator &child, vector<CTEJoinKey> child_keys) {
+			auto child_bindings = child.GetColumnBindings();
 			for (auto &key : child_keys) {
-				auto position =
-				    NumericCast<idx_t>(std::find(bindings.begin(), bindings.end(), key.binding) - bindings.begin());
-				key.binding = child_bindings[position];
+				key.binding = child_bindings[key.binding.column_index];
 			}
-			PushFilter(*child, source, source_keys, std::move(child_keys), comparisons);
+			PushFilter(child, source, source_keys, std::move(child_keys), comparisons);
+		};
+		for (idx_t child_idx = 0; child_idx + 1 < op.children.size(); child_idx++) {
+			push_child(*op.children[child_idx], CopyCTEJoinKeys(target_keys));
+		}
+		if (!op.children.empty()) {
+			push_child(*op.children.back(), std::move(target_keys));
 		}
 		return;
 	}
@@ -339,11 +380,13 @@ void CTEJoinFilterCollector::PushFilter(LogicalOperator &op, const CTEJoinSource
 		    join.join_type != JoinType::ANTI && join.join_type != JoinType::MARK) {
 			return;
 		}
-		if (ContainsCTEJoinKeys(*op.children[0], target_keys)) {
+		auto push_left = ContainsCTEJoinKeys(*op.children[0], target_keys);
+		auto push_right = join.join_type == JoinType::INNER && ContainsCTEJoinKeys(*op.children[1], target_keys);
+		if (push_left && push_right) {
 			PushFilter(*op.children[0], source, source_keys, CopyCTEJoinKeys(target_keys), comparisons);
-		}
-		if (join.join_type == JoinType::INNER && ContainsCTEJoinKeys(*op.children[1], target_keys)) {
 			PushFilter(*op.children[1], source, source_keys, std::move(target_keys), comparisons);
+		} else if (push_left || push_right) {
+			PushFilter(*op.children[push_right ? 1 : 0], source, source_keys, std::move(target_keys), comparisons);
 		}
 		return;
 	}
@@ -354,12 +397,11 @@ void CTEJoinFilterCollector::PushFilter(LogicalOperator &op, const CTEJoinSource
 }
 
 void CTEJoinFilterCollector::AddFilter(const CTEJoinSource &source, const LogicalCTERef &target,
-                                       const vector<CTEJoinKey> &source_keys, const vector<CTEJoinKey> &target_keys,
+                                       const vector<CTEJoinKey> &source_keys, vector<CTEJoinKey> target_keys,
                                        const vector<ExpressionType> &comparisons) {
 	D_ASSERT(!comparisons.empty() && source_keys.size() == comparisons.size() &&
 	         target_keys.size() == comparisons.size());
-	auto target_entry = join_targets.find(target.cte_index);
-	if (target.is_recurring || target_entry == join_targets.end() || target_entry->second != target.table_index) {
+	if (!IsTarget(target)) {
 		return;
 	}
 	CTEJoinFilter filter;
@@ -380,8 +422,8 @@ void CTEJoinFilterCollector::AddFilter(const CTEJoinSource &source, const Logica
 		D_ASSERT(target_keys[i].binding.table_index == target.table_index);
 		filter.source_keys.push_back(
 		    CTEJoinFilterKey {source_keys[i].expression->Copy(), ProjectionIndex(source_keys[i].binding.column_index)});
-		filter.target_keys.push_back(
-		    CTEJoinFilterKey {target_keys[i].expression->Copy(), ProjectionIndex(target_keys[i].binding.column_index)});
+		filter.target_keys.push_back(CTEJoinFilterKey {std::move(target_keys[i].expression),
+		                                               ProjectionIndex(target_keys[i].binding.column_index)});
 	}
 	join_filters.push_back(std::move(filter));
 	if (!filter_index.insert(join_filters.size() - 1).second) {
