@@ -39,17 +39,18 @@ public:
 struct ReplacementScanInput {
 public:
 	explicit ReplacementScanInput(QualifiedName name_p)
-	    : name(std::move(name_p)), catalog_name(name.Catalog().GetIdentifierName()),
-	      schema_name(name.Schema().GetIdentifierName()), table_name(name.Name().GetIdentifierName()) {
+	    : name(std::move(name_p)), catalog_name(name.Catalog().IsSet() ? name.Catalog().GetIdentifierName() : string()),
+	      schema_name(name.Schema().IsSet() ? name.Schema().GetIdentifierName() : string()),
+	      table_name(name.Name().IsSet() ? name.Name().GetIdentifierName() : string()) {
 	}
 
 public:
 	//! The (optionally qualified) name being looked up
 	QualifiedName name;
-	//! Backwards-compatible accessors pointing into the QualifiedName above
-	const string &catalog_name;
-	const string &schema_name;
-	const string &table_name;
+	//! Backwards-compatible accessors, empty when the component is absent
+	string catalog_name;
+	string schema_name;
+	string table_name;
 };
 
 typedef unique_ptr<TableRef> (*replacement_scan_t)(ClientContext &context, ReplacementScanInput &input,

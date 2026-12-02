@@ -83,7 +83,7 @@ string SQLIdentifier::ToString(const string &identifier) {
 }
 
 string SQLIdentifier::ToString(const Identifier &identifier) {
-	return ToString(identifier.GetIdentifierNameOrEmpty());
+	return ToString(identifier.GetIdentifierName());
 }
 
 string SQLIdentifier::ToString(const char *identifier) {
@@ -98,7 +98,7 @@ string SQLQuotedIdentifier::ToString(const string &identifier) {
 }
 
 string SQLQuotedIdentifier::ToString(const Identifier &identifier) {
-	return ToString(identifier.GetIdentifierNameOrEmpty());
+	return ToString(identifier.GetIdentifierName());
 }
 
 string SQLQuotedIdentifier::ToString(const char *identifier) {

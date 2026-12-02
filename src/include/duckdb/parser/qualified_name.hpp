@@ -168,8 +168,8 @@ private:
 	//! The full path (catalog/schema/name). The name is always the last element; the catalog/schema components that
 	//! are actually present precede it, and the schema part can be a nested chain ([catalog, s1, s2, ..., name]).
 	vector<Identifier> path;
-	//! Always-empty identifier, returned by the accessors when a catalog/schema/name component is absent
-	Identifier empty = Identifier("");
+	//! Always-unset identifier, returned by the accessors when a catalog/schema/name component is absent
+	Identifier empty;
 };
 
 struct QualifiedColumnName {
