@@ -195,12 +195,12 @@ void RepeatInitLocal(Operator::InitLocalInput &input) {
 }
 
 // repeat_each(n): emits n, n times, for every input row
-void RepeatExecute(Operator::ExecuteInput &input) {
+void RepeatExecute(Operator::ExecInput &input) {
 	auto &state = input.GetLocalState<RepeatState>();
-	auto chunk = input.GetInput();
+	auto chunk = input.GetInputChunk();
 	chunk.GetVector(0).Flatten();
 	auto in = chunk.GetVector(0).GetView();
-	auto output = input.GetOutput();
+	auto output = input.GetOutputChunk();
 	auto out = output.GetVector(0);
 	auto data = out.GetDataMutable<int64_t>();
 	idx_t size = 0;
@@ -217,10 +217,14 @@ void RepeatExecute(Operator::ExecuteInput &input) {
 	out.SetSize(size);
 	if (state.row >= chunk.GetRowCount()) {
 		state.row = 0;
-		input.SetResult(OperatorResult::NEED_MORE_INPUT);
+		input.SetResult(Operator::Result::NEED_MORE_INPUT);
 	} else {
-		input.SetResult(OperatorResult::HAVE_MORE_OUTPUT);
+		input.SetResult(Operator::Result::HAVE_MORE_OUTPUT);
 	}
+}
+
+void RepeatProgress(TableFunction::ProgressInput &input) {
+	input.SetProgress(0.5);
 }
 
 } // namespace
@@ -352,18 +356,19 @@ TEST_CASE("Stable C++API: a long callback can be interrupted", "[cpp_api]") {
 	REQUIRE_THROWS_AS(conn.Execute("SELECT count_forever()").Drain(), InterruptException);
 }
 
-TEST_CASE("Stable C++API: a table in-out function on an operator", "[cpp_api]") {
+TEST_CASE("Stable C++API: a table in-out function on an operator, with progress", "[cpp_api]") {
 	auto db = Instance(":memory:");
 	auto conn = db.Connect();
 	auto &factory = conn.GetFactory();
 
 	auto op = Operator::Create(factory);
-	op.SetInitLocalCallback(RepeatInitLocal).SetExecuteCallback(RepeatExecute);
+	op.SetInitLocalCallback(RepeatInitLocal).SetExecCallback(RepeatExecute);
 
 	auto repeat = TableFunction::Create(factory);
-	repeat.SetName("repeat_each").SetBindCallback(RepeatBind);
+	// a progress callback applies next to an operator
+	repeat.SetName("repeat_each").SetBindCallback(RepeatBind).SetProgressCallback(RepeatProgress);
 	repeat.GetSignature().AddParameter("n", factory.ParseType("BIGINT"), FunctionParameterKind::POSITIONAL_ONLY);
-	repeat.SetOperator(op, TableOperatorInput::ARGUMENTS);
+	repeat.SetOperator(op, TableFunction::OperatorInput::ARGUMENTS);
 	conn.Register(repeat);
 
 	// constant arguments

@@ -208,14 +208,6 @@ struct HandleTraits<QualifiedName> {
 	using handle = duckdb_v2_qname_handle;
 };
 template <>
-struct HandleTraits<StrpTimeFormat> {
-	using handle = duckdb_v2_strptime_format_handle;
-};
-template <>
-struct HandleTraits<StrpTimeResult> {
-	using handle = duckdb_v2_strptime_result_handle;
-};
-template <>
 struct HandleTraits<TableDescription> {
 	using handle = duckdb_v2_table_description_handle;
 };
@@ -7759,115 +7751,6 @@ void FileHandle::ReadAt(void *buffer, idx_t size, idx_t location) {
 
 void FileHandle::WriteAt(const void *buffer, idx_t size, idx_t location) {
 	CheckedAPICall(duckdb_v2_file_write_at, handle(), buffer, size, location);
-}
-
-//----------------------------------------------------------------------------------------------------------------------
-// Date and Time Text
-//----------------------------------------------------------------------------------------------------------------------
-
-StrpTimeFormat::StrpTimeFormat(void *impl) : detail::Handle<StrpTimeFormat>(impl) {
-}
-
-StrpTimeFormat::~StrpTimeFormat() {
-	auto _h = handle();
-	duckdb_v2_strptime_format_destroy(&_h);
-}
-
-auto StrpTimeFormat::Create(std::string_view format) -> StrpTimeFormat {
-	duckdb_v2_strptime_format_handle _h = nullptr;
-	CheckedAPICall(duckdb_v2_strptime_format_create, format.data(), format.size(), &_h);
-	return detail::HandleFactory::Make<StrpTimeFormat>(_h);
-}
-
-auto StrpTimeFormat::GetFlags() const -> uint32_t {
-	uint32_t flags = 0;
-	CheckedAPICall(duckdb_v2_strptime_format_get_flags, handle(), &flags);
-	return flags;
-}
-
-auto StrpTimeFormat::HasUtcOffset() const -> bool {
-	return GetFlags() & DUCKDB_V2_TIME_FORMAT_FLAG_UTC_OFFSET;
-}
-
-auto StrpTimeFormat::HasTimeZoneName() const -> bool {
-	return GetFlags() & DUCKDB_V2_TIME_FORMAT_FLAG_TZ_NAME;
-}
-
-auto StrpTimeFormat::HasNanoseconds() const -> bool {
-	return GetFlags() & DUCKDB_V2_TIME_FORMAT_FLAG_NANOSECONDS;
-}
-
-auto StrpTimeFormat::Parse(std::string_view text, StrpTimeResult &result) const -> bool {
-	bool matched = false;
-	CheckedAPICall(duckdb_v2_strptime_format_parse, handle(), text.data(), text.size(), result.handle(), &matched);
-	if (matched) {
-		result.Read();
-	}
-	return matched;
-}
-
-StrpTimeResult::StrpTimeResult() : detail::Handle<StrpTimeResult>(nullptr) {
-	duckdb_v2_strptime_result_handle _h = nullptr;
-	CheckedAPICall(duckdb_v2_strptime_result_create, &_h);
-	impl = _h;
-}
-
-StrpTimeResult::StrpTimeResult(void *impl) : detail::Handle<StrpTimeResult>(impl) {
-}
-
-StrpTimeResult::~StrpTimeResult() {
-	auto _h = handle();
-	duckdb_v2_strptime_result_destroy(&_h);
-}
-
-auto StrpTimeResult::Read() -> void {
-	duckdb_v2_strptime_parts c_parts {};
-	CheckedAPICall(duckdb_v2_strptime_result_get_parts, handle(), &c_parts);
-	parts.year = c_parts.parts.year;
-	parts.month = c_parts.parts.month;
-	parts.day = c_parts.parts.day;
-	parts.hour = c_parts.parts.hour;
-	parts.minute = c_parts.parts.minute;
-	parts.second = c_parts.parts.second;
-	parts.fraction = c_parts.parts.fraction;
-	parts.utc_offset = c_parts.parts.utc_offset;
-	is_special = c_parts.is_special;
-	special_days = c_parts.special_days;
-	tz_name = std::string_view(c_parts.tz_name ? c_parts.tz_name : "", c_parts.tz_name_length);
-}
-
-auto StrpTimeResult::GetError(std::string_view text, std::string_view format_string) const -> std::string {
-	idx_t length = 0;
-	CheckedAPICall(duckdb_v2_strptime_result_get_error, handle(), text.data(), text.size(), format_string.data(),
-	               format_string.size(), nullptr, idx_t(0), &length);
-	std::string result(length, '\0');
-	CheckedAPICall(duckdb_v2_strptime_result_get_error, handle(), text.data(), text.size(), format_string.data(),
-	               format_string.size(), &result[0], length, &length);
-	return result;
-}
-
-auto ParseTimestampTzText(std::string_view text, TimestampText &result, bool nanoseconds) -> TimestampTextResult {
-	duckdb_v2_timestamp_text parsed {};
-	auto c_result = DUCKDB_V2_TIMESTAMP_TEXT_SUCCESS;
-	CheckedAPICall(duckdb_v2_timestamp_tz_parse_text, text.data(), text.size(), nanoseconds, &parsed, &c_result);
-	switch (c_result) {
-	case DUCKDB_V2_TIMESTAMP_TEXT_SUCCESS:
-		result.micros = parsed.micros;
-		result.nanos = parsed.nanos;
-		result.has_offset = parsed.has_offset;
-		result.tz_name = std::string_view(parsed.tz_name ? parsed.tz_name : "", parsed.tz_name_length);
-		return TimestampTextResult::SUCCESS;
-	case DUCKDB_V2_TIMESTAMP_TEXT_ERROR_RANGE:
-		return TimestampTextResult::ERROR_RANGE;
-	default:
-		return TimestampTextResult::ERROR_FORMAT;
-	}
-}
-
-auto ParseTimeTzText(std::string_view text, int64_t &micros, int32_t &offset, bool &has_offset) -> bool {
-	bool success = false;
-	CheckedAPICall(duckdb_v2_time_tz_parse_text, text.data(), text.size(), &micros, &offset, &has_offset, &success);
-	return success;
 }
 
 //----------------------------------------------------------------------------------------------------------------------

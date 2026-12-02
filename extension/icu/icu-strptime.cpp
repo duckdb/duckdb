@@ -1,7 +1,7 @@
 #include "icu-casts.hpp"
 #include "icu-datefunc.hpp"
 #include "icu-vector.hpp"
-#include "icu-strftime.hpp"
+#include "icu-strtime.hpp"
 
 namespace duckdb_icu {
 
@@ -17,13 +17,13 @@ struct ICUStrptime : public ICUDateFunc {
 		ICUStrptimeBindData(cxx::Context &context, vector<string> format_strings_p, bool is_try_p)
 		    : BindData(context), format_strings(std::move(format_strings_p)), is_try(is_try_p) {
 			for (auto &format_string : format_strings) {
-				formats.push_back(cxx::StrpTimeFormat::Create(format_string));
+				formats.push_back(StrpTimeFormat::Create(format_string));
 				has_utc_offset.push_back(formats.back().HasUtcOffset());
 			}
 		}
 
 		vector<string> format_strings;
-		vector<cxx::StrpTimeFormat> formats;
+		vector<StrpTimeFormat> formats;
 		vector<bool> has_utc_offset;
 		bool is_try;
 
@@ -38,7 +38,7 @@ struct ICUStrptime : public ICUDateFunc {
 		}
 
 		CalendarCacheState cache;
-		cxx::StrpTimeResult parsed;
+		StrpTimeResult parsed;
 	};
 
 	//! The formats of a call, and whether they need time zones: only those the engine's strptime cannot parse do
@@ -57,7 +57,7 @@ struct ICUStrptime : public ICUDateFunc {
 		const auto type_id = format_value->GetLogicalType().GetTypeId();
 		if (type_id == cxx::LogicalTypeId::VARCHAR) {
 			const string format_string(format_value->Get<cxx::varchar_t>().view());
-			auto format = cxx::StrpTimeFormat::Create(format_string);
+			auto format = StrpTimeFormat::Create(format_string);
 			// If we have a time zone, we should use ICU for parsing and return a TSTZ instead.
 			result.has_tz = format.HasTimeZoneName();
 			result.has_ns = format.HasNanoseconds();
@@ -75,7 +75,7 @@ struct ICUStrptime : public ICUDateFunc {
 			auto child = format_value->GetChild(i);
 			// a NULL member is the format text NULL, as Value::ToString() renders it
 			const string format_string = child.IsNull() ? string("NULL") : string(child.Get<cxx::varchar_t>().view());
-			auto format = cxx::StrpTimeFormat::Create(format_string);
+			auto format = StrpTimeFormat::Create(format_string);
 			// If any format has UTC offsets or names, then we have to produce TSTZ
 			result.has_tz = result.has_tz || format.HasTimeZoneName() || format.HasUtcOffset();
 			result.has_ns = result.has_ns || format.HasNanoseconds();
@@ -112,7 +112,7 @@ struct ICUStrptime : public ICUDateFunc {
 		input.SetInitData<ICUStrptimeState>(*info.calendar);
 	}
 
-	static uint64_t ToMicros(Calendar *calendar, const cxx::TimeParts &parts, bool has_utc_offset) {
+	static uint64_t ToMicros(Calendar *calendar, const TimeParts &parts, bool has_utc_offset) {
 		// Get the parts in the current time zone
 		uint64_t micros = uint64_t((parts.fraction + Interval::NANOS_PER_MICRO / 2) / Interval::NANOS_PER_MICRO);
 		calendar->Set(CAL_EXTENDED_YEAR, parts.year); // strptime doesn't understand eras
@@ -133,7 +133,7 @@ struct ICUStrptime : public ICUDateFunc {
 		return micros;
 	}
 
-	static uint64_t ToNanos(Calendar *calendar, const cxx::TimeParts &parts, bool has_utc_offset) {
+	static uint64_t ToNanos(Calendar *calendar, const TimeParts &parts, bool has_utc_offset) {
 		// Get the parts in the current time zone
 		uint64_t nanos = uint64_t(parts.fraction);
 		calendar->Set(CAL_EXTENDED_YEAR, parts.year); // strptime doesn't understand eras
@@ -180,12 +180,11 @@ struct ICUStrptime : public ICUDateFunc {
 		return true;
 	}
 
-	static bool GetParsedTime(Calendar *calendar, const cxx::TimeParts &parts, bool has_utc_offset,
-	                          timestamp_tz_t &result) {
+	static bool GetParsedTime(Calendar *calendar, const TimeParts &parts, bool has_utc_offset, timestamp_tz_t &result) {
 		return TryGetTime(calendar, ToMicros(calendar, parts, has_utc_offset), result);
 	}
 
-	static bool GetParsedTime(Calendar *calendar, const cxx::TimeParts &parts, bool has_utc_offset,
+	static bool GetParsedTime(Calendar *calendar, const TimeParts &parts, bool has_utc_offset,
 	                          timestamp_tz_ns_t &result) {
 		return TryGetTimeNS(calendar, ToNanos(calendar, parts, has_utc_offset), result);
 	}
@@ -199,14 +198,14 @@ struct ICUStrptime : public ICUDateFunc {
 			if (!info.formats[i].Parse(input, state.parsed)) {
 				continue;
 			}
-			if (state.parsed.IsSpecial()) {
-				if (SpecialTimestamp(state.parsed.GetSpecialDate(), result)) {
+			if (state.parsed.is_special) {
+				if (SpecialTimestamp(state.parsed.special, result)) {
 					return true;
 				}
 				continue;
 			}
 			// Use the calendar of the parsed time zone, if any - the shared calendar keeps the session zone
-			auto tz_name = state.parsed.GetTimeZoneName();
+			auto tz_name = std::string_view(state.parsed.tz_name);
 			Calendar *row_calendar = calendar;
 			if (!tz_name.empty()) {
 				row_calendar = info.is_try ? state.cache.TryGetCalendar(tz_name) : state.cache.GetCalendar(tz_name);
@@ -214,7 +213,7 @@ struct ICUStrptime : public ICUDateFunc {
 					continue;
 				}
 			}
-			if (GetParsedTime(row_calendar, state.parsed.GetParts(), info.has_utc_offset[i], result)) {
+			if (GetParsedTime(row_calendar, state.parsed.parts, info.has_utc_offset[i], result)) {
 				return true;
 			}
 			if (!info.is_try) {
@@ -295,11 +294,11 @@ struct ICUStrptime : public ICUDateFunc {
 
 	static bool VarcharToTimestampTZUS(Calendar *cal, CalendarCacheState &cache, std::string_view input,
 	                                   timestamp_tz_t &result, string &error, int32_t *nanos = nullptr) {
-		cxx::TimestampText parsed;
-		auto success = cxx::ParseTimestampTzText(input, parsed, nanos != nullptr);
-		if (success != cxx::TimestampTextResult::SUCCESS) {
-			error = success == cxx::TimestampTextResult::ERROR_RANGE ? TimestampRangeError(input)
-			                                                         : TimestampFormatError(input);
+		TimestampText parsed;
+		auto success = ParseTimestampTzText(input, parsed, nanos != nullptr);
+		if (success != TimestampTextResult::SUCCESS) {
+			error =
+			    success == TimestampTextResult::ERROR_RANGE ? TimestampRangeError(input) : TimestampFormatError(input);
 			return false;
 		}
 		if (nanos) {
@@ -362,7 +361,7 @@ struct ICUStrptime : public ICUDateFunc {
 			int64_t micros;
 			int32_t offset;
 			bool has_offset;
-			if (!cxx::ParseTimeTzText(text, micros, offset, has_offset)) {
+			if (!ParseTimeTzText(text, micros, offset, has_offset)) {
 				error = "time field value out of range: \"" + string(text) +
 				        "\", expected format is ([YYYY-MM-DD ]HH:MM:SS[.MS])";
 				return false;
@@ -397,9 +396,9 @@ struct ICUStrptime : public ICUDateFunc {
 //===--------------------------------------------------------------------===//
 struct ICUStrftime : public ICUDateFunc {
 	//! Fills the parts of a timestamp in the calendar; the fraction is in microseconds, or nanoseconds for _NS
-	static cxx::TimeParts GetParts(Calendar *calendar, timestamp_tz_t input) {
+	static TimeParts GetParts(Calendar *calendar, timestamp_tz_t input) {
 		uint64_t micros = SetTime(calendar, input);
-		cxx::TimeParts parts;
+		TimeParts parts;
 		parts.year = ExtractField(calendar, CAL_EXTENDED_YEAR); // strftime doesn't understand eras.
 		parts.month = ExtractField(calendar, CAL_MONTH) + 1;
 		parts.day = ExtractField(calendar, CAL_DATE);
@@ -412,9 +411,9 @@ struct ICUStrftime : public ICUDateFunc {
 		return parts;
 	}
 
-	static cxx::TimeParts GetParts(Calendar *calendar, timestamp_tz_ns_t input) {
+	static TimeParts GetParts(Calendar *calendar, timestamp_tz_ns_t input) {
 		uint64_t nanos = SetTimeNS(calendar, input);
-		cxx::TimeParts parts;
+		TimeParts parts;
 		parts.year = ExtractField(calendar, CAL_EXTENDED_YEAR); // strftime doesn't understand eras.
 		parts.month = ExtractField(calendar, CAL_MONTH) + 1;
 		parts.day = ExtractField(calendar, CAL_DATE);

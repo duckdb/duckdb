@@ -159,12 +159,12 @@ struct ICUTableRange {
 	}
 
 	template <bool GENERATE_SERIES>
-	static void Execute(cxx::Operator::ExecuteInput &input) {
+	static void Execute(cxx::Operator::ExecInput &input) {
 		auto &bind_data = input.GetBindData<ICURangeBindData>();
 		auto &state = input.GetLocalState<ICURangeLocalState>();
 		auto &global_state = input.GetGlobalState<ICURangeGlobalState>();
-		auto chunk = input.GetInput();
-		auto output = input.GetOutput();
+		auto chunk = input.GetInputChunk();
+		auto output = input.GetOutputChunk();
 		TZCalendar calendar(*bind_data.calendar, bind_data.cal_setting);
 		while (true) {
 			if (!state.initialized_row) {
@@ -173,7 +173,7 @@ struct ICUTableRange {
 					// ran out of rows
 					state.current_input_row = 0;
 					state.initialized_row = false;
-					input.SetResult(cxx::OperatorResult::NEED_MORE_INPUT);
+					input.SetResult(cxx::Operator::Result::NEED_MORE_INPUT);
 					return;
 				}
 				if (state.current_input_row == 0) {
@@ -191,7 +191,7 @@ struct ICUTableRange {
 				// empty range
 				state.current_input_row++;
 				state.initialized_row = false;
-				input.SetResult(cxx::OperatorResult::HAVE_MORE_OUTPUT);
+				input.SetResult(cxx::Operator::Result::HAVE_MORE_OUTPUT);
 				return;
 			}
 			auto vector = output.GetVector(0);
@@ -210,7 +210,7 @@ struct ICUTableRange {
 			}
 			vector.SetSize(size);
 			global_state.current.store(state.current_state.micros, std::memory_order_relaxed);
-			input.SetResult(cxx::OperatorResult::HAVE_MORE_OUTPUT);
+			input.SetResult(cxx::Operator::Result::HAVE_MORE_OUTPUT);
 			return;
 		}
 	}
@@ -220,7 +220,7 @@ struct ICUTableRange {
 		auto op = cxx::Operator::Create(reg.factory);
 		op.SetInitGlobalCallback(InitGlobal)
 		    .SetInitLocalCallback(InitLocal)
-		    .SetExecuteCallback(Execute<GENERATE_SERIES>);
+		    .SetExecCallback(Execute<GENERATE_SERIES>);
 
 		auto function = cxx::TableFunction::Create(reg.factory);
 		function.SetName(name).SetBindCallback(Bind<GENERATE_SERIES>).SetProgressCallback(Progress);
@@ -230,7 +230,7 @@ struct ICUTableRange {
 		    .AddParameter("start", reg.Type("TIMESTAMPTZ"), cxx::FunctionParameterKind::POSITIONAL_ONLY)
 		    .AddParameter("stop", reg.Type("TIMESTAMPTZ"), cxx::FunctionParameterKind::POSITIONAL_ONLY)
 		    .AddParameter("step", reg.Type("INTERVAL"), cxx::FunctionParameterKind::POSITIONAL_ONLY);
-		function.SetOperator(op, cxx::TableOperatorInput::ARGUMENTS);
+		function.SetOperator(op, cxx::TableFunction::OperatorInput::ARGUMENTS);
 		reg.extension.Register(function);
 	}
 };

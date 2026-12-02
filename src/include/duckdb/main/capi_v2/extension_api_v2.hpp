@@ -1797,32 +1797,9 @@ typedef struct {
 	 duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_scalar_function_stats_propagate_monotone_bounds)
 	(duckdb_v2_scalar_function_stats_info_handle info, bool *propagated, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_strptime_format_create)
-	(const char *format, idx_t format_length, duckdb_v2_strptime_format_handle *out_format,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR (*duckdb_v2_strptime_format_destroy)(duckdb_v2_strptime_format_handle *format);
-	DUCKDB_V2_ERROR(*duckdb_v2_strptime_format_get_flags)
-	(duckdb_v2_strptime_format_handle format, uint32_t *flags, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_strptime_format_parse)
-	(duckdb_v2_strptime_format_handle format, const char *text, idx_t text_length,
-	 duckdb_v2_strptime_result_handle result, bool *matched, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_strptime_result_create)
-	(duckdb_v2_strptime_result_handle *out_result, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR (*duckdb_v2_strptime_result_destroy)(duckdb_v2_strptime_result_handle *result);
-	DUCKDB_V2_ERROR(*duckdb_v2_strptime_result_get_error)
-	(duckdb_v2_strptime_result_handle result, const char *text, idx_t text_length, const char *format_string,
-	 idx_t format_string_length, char *buffer, idx_t buffer_size, idx_t *length, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_strptime_result_get_parts)
-	(duckdb_v2_strptime_result_handle result, duckdb_v2_strptime_parts *parts, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_table_function_set_property)
 	(duckdb_v2_table_function_handle function, DUCKDB_V2_FUNCTION_PROPERTY_KEY key,
 	 DUCKDB_V2_FUNCTION_PROPERTY_VALUE value, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_time_tz_parse_text)
-	(const char *text, idx_t text_length, int64_t *micros, int32_t *offset, bool *has_offset, bool *success,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_timestamp_tz_parse_text)
-	(const char *text, idx_t text_length, bool nanoseconds, duckdb_v2_timestamp_text *parsed,
-	 DUCKDB_V2_TIMESTAMP_TEXT_RESULT *result, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_cast_function_set_function)
 	(duckdb_v2_cast_function_handle function, duckdb_v2_scalar_function_handle scalar_function,
 	 duckdb_v2_error_info_handle *err);
@@ -2632,17 +2609,7 @@ inline duckdb_ext_api_v2 CreateAPIv2(void) {
 	result.duckdb_v2_scalar_function_set_argument_monotonicity = duckdb_v2_scalar_function_set_argument_monotonicity;
 	result.duckdb_v2_scalar_function_stats_propagate_monotone_bounds =
 	    duckdb_v2_scalar_function_stats_propagate_monotone_bounds;
-	result.duckdb_v2_strptime_format_create = duckdb_v2_strptime_format_create;
-	result.duckdb_v2_strptime_format_destroy = duckdb_v2_strptime_format_destroy;
-	result.duckdb_v2_strptime_format_get_flags = duckdb_v2_strptime_format_get_flags;
-	result.duckdb_v2_strptime_format_parse = duckdb_v2_strptime_format_parse;
-	result.duckdb_v2_strptime_result_create = duckdb_v2_strptime_result_create;
-	result.duckdb_v2_strptime_result_destroy = duckdb_v2_strptime_result_destroy;
-	result.duckdb_v2_strptime_result_get_error = duckdb_v2_strptime_result_get_error;
-	result.duckdb_v2_strptime_result_get_parts = duckdb_v2_strptime_result_get_parts;
 	result.duckdb_v2_table_function_set_property = duckdb_v2_table_function_set_property;
-	result.duckdb_v2_time_tz_parse_text = duckdb_v2_time_tz_parse_text;
-	result.duckdb_v2_timestamp_tz_parse_text = duckdb_v2_timestamp_tz_parse_text;
 	result.duckdb_v2_cast_function_set_function = duckdb_v2_cast_function_set_function;
 	result.duckdb_v2_cast_function_set_try_function = duckdb_v2_cast_function_set_try_function;
 	result.duckdb_v2_cast_get_implicit_cast_cost = duckdb_v2_cast_get_implicit_cast_cost;
