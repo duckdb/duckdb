@@ -5,7 +5,7 @@
 require parquet
 
 statement ok
-PRAGMA explain_output='OPTIMIZED_ONLY';
+SET explain_output='OPTIMIZED_ONLY';
 
 # Keep the statistics propagator from deriving the same filters from the join.
 statement ok
@@ -45,7 +45,7 @@ logical_opt	<REGEX>:.*Comparison Join.*
 query II
 EXPLAIN ANALYZE WITH params AS (SELECT 1 AS part, '2' AS spart)
 SELECT count(*) FROM read_parquet('{TEST_DIR}/constant_row_parts/**/*.parquet', hive_partitioning = true,
-hive_types = {'part': INT, 'spart': VARCHAR}) d CROSS JOIN params p WHERE d.part = p.part AND d.spart = p.spart;
+hive_types = {'part': 'INT', 'spart': 'VARCHAR'}) d CROSS JOIN params p WHERE d.part = p.part AND d.spart = p.spart;
 ----
 analyzed_plan	<REGEX>:.*Total Files Read: 1.*
 
