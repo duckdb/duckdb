@@ -661,7 +661,7 @@ Repair MissingTokenHint(const TokenIterator &tokens, idx_t error_index, const Ex
 	}
 	if (IsWordToken(error_token) && error_token.text.size() >= 2) {
 		// A failing word that begins the keyword or is spelled like it is the keyword cut short or misspelled, and
-		// not a name that follows it (IF NOT EXIS is not IF NOT EXISTS exis).
+		// not a name that follows it.
 		auto word = StringUtil::Upper(error_token.text);
 		const idx_t max_distance = word.size() <= 4 ? 1 : 2;
 		if (StringUtil::StartsWith(repairs[0], word) ||
