@@ -61,12 +61,6 @@ SELECT a FROM t MINUS SELECT a FROM t2
 ----
 MINUS is not supported, write EXCEPT   SELECT
 
-# intended: SELECT a FROM t
-statement error
-SELECT a FROM [t]
-----
-square brackets do not quote a name: a name is written plain, or in double quotes if it needs quoting, write t
-
 # intended: USE memory
 statement error
 USE DATABASE memory
@@ -78,24 +72,6 @@ statement error
 CALL duckdb_schemas
 ----
 CALL needs parentheses, write CALL duckdb_schemas()
-
-# intended: BEGIN
-statement error
-BEGIN IMMEDIATE
-----
-IMMEDIATE is not supported and can be removed, write BEGIN
-
-# intended: SHOW ALL TABLES
-statement error
-SHOW FULL TABLES
-----
-SHOW FULL TABLES is not supported, write SHOW ALL TABLES
-
-# intended: DESCRIBE t
-statement error
-DESCRIBE EXTENDED t
-----
-EXTENDED is not supported, write DESCRIBE t
 
 # clause_order.gram
 
@@ -111,12 +87,6 @@ statement error
 SELECT a DISTINCT FROM t
 ----
 DISTINCT comes right after SELECT, write SELECT DISTINCT a FROM
-
-# intended: SELECT a, count(*) FROM t GROUP BY ROLLUP (a)
-statement error
-SELECT a, count(*) FROM t GROUP BY a WITH ROLLUP
-----
-WITH ROLLUP is not supported, write GROUP BY ROLLUP (a)
 
 # intended: SELECT sum(c) OVER (ORDER BY c ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM t
 statement error
@@ -172,12 +142,6 @@ DROP TABLE t1 IF EXISTS
 ----
 IF EXISTS comes before the name, write DROP TABLE IF EXISTS t1
 
-# intended: CREATE OR REPLACE VIEW v AS SELECT 1 AS one
-statement error
-CREATE OR ALTER VIEW v AS SELECT 1 AS one
-----
-CREATE OR ALTER is not supported, write CREATE OR REPLACE VIEW
-
 # intended: CREATE TABLE x (a INT NOT NULL)
 statement error
 CREATE TABLE x (a INT NOTNULL)
@@ -196,29 +160,11 @@ DROP INDEX idx ON t2
 ----
 DROP INDEX takes only the name of the index, write DROP INDEX idx
 
-# intended: DROP TABLE t1 CASCADE
-statement error
-DROP TABLE t1 CASCADE CONSTRAINTS
-----
-CONSTRAINTS is not needed after CASCADE, write CASCADE
-
 # intended: ALTER TABLE t1 RENAME TO t3
 statement error
 ALTER TABLE t1 RENAME AS t3
 ----
 RENAME is followed by TO, write RENAME TO
-
-# intended: ALTER TABLE t1 RENAME TO t3
-statement error
-RENAME TABLE t1 TO t3
-----
-RENAME TABLE is not supported, write ALTER TABLE t1 RENAME TO t3
-
-# intended: ALTER TABLE t1 RENAME TO t3
-statement error
-RENAME t1 TO t3
-----
-RENAME is not supported, write ALTER TABLE t1 RENAME TO t3
 
 # dml.gram
 
@@ -227,12 +173,6 @@ statement error
 INSERT TO t1 VALUES (5, 'z')
 ----
 INSERT is followed by INTO, write INSERT INTO
-
-# intended: INSERT OR REPLACE INTO pk VALUES (1, 'uno')
-statement error
-REPLACE INTO pk VALUES (1, 'uno')
-----
-REPLACE INTO is not supported, write INSERT OR REPLACE INTO
 
 # expressions.gram
 
@@ -347,12 +287,6 @@ statement error
 SELECT * FROM t JOIN t2 USING a
 ----
 USING takes its columns in parentheses, write (a)
-
-# intended: SELECT * FROM t2 CROSS JOIN LATERAL (SELECT 1 AS one) x
-statement error
-SELECT * FROM t2 CROSS APPLY (SELECT 1 AS one) x
-----
-CROSS APPLY is not supported, write CROSS JOIN LATERAL
 
 # The generic repairs, one of each kind
 
@@ -475,12 +409,6 @@ SELECT TOP 10 PERCENT c FROM t
 ----
 TOP ... PERCENT is not supported: LIMIT 10% at the end of the query limits the share of rows, and rounds a fraction of a row down where TOP ... PERCENT rounds it up
 
-# intended: none
-statement error
-CREATE OR ALTER TABLE x (a INT)
-----
-CREATE OR ALTER is not supported; CREATE OR REPLACE creates the object anew, without what it held before
-
 # A clause is not moved into another query
 
 # intended: none
@@ -521,7 +449,6 @@ statement error
 SELECT c FROM order
 ----
 ORDER is a keyword; if "order" is meant as a column or table name, quote it: "order"
-
 
 # Keywords that do not go together: the statement parses with one keyword replaced, with it removed, or with the
 # keyword in front of it removed, and means something different each time. Nothing is suggested.

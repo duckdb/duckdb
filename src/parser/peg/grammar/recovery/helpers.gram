@@ -4,7 +4,6 @@
 
 RecoveryEnd <- ';' / EndOfInput
 RecoveryQueryStart <- 'SELECT' / 'FROM' / 'VALUES'
-RecoveryStatementStart <- 'SELECT' / 'INSERT' / 'UPDATE' / 'DELETE' / 'CREATE' / 'DROP' / 'ALTER' / 'COPY' / 'SET' / 'PRAGMA' / 'ATTACH' / 'USE' / 'BEGIN' / 'COMMIT' / 'EXPLAIN'
 RecoveryClauseEnd <- 'WHERE' / 'GROUP' / 'HAVING' / 'QUALIFY' / 'ORDER' / 'LIMIT' / 'UNION' / 'EXCEPT' / 'INTERSECT' / ')' / RecoveryEnd
 RecoveryStatementBeginning <- 'SELECT' DistinctClause? TargetList / 'INSERT' 'INTO' / 'UPDATE' BaseTableName 'SET' / 'DELETE' 'FROM' / 'CREATE' / 'DROP' / 'ALTER' / 'COPY' (ReservedIdentifier / '(') / 'SET' ReservedIdentifier ('=' / 'TO') / 'PRAGMA' ReservedIdentifier / 'ATTACH' StringLiteral / 'USE' ReservedIdentifier RecoveryEnd / ('BEGIN' / 'COMMIT') ('TRANSACTION' / RecoveryEnd) / 'EXPLAIN' RecoveryQueryStart
 RecoveryComparison <- '=' / '<>' / '!=' / '<' / '>' / '<=' / '>='

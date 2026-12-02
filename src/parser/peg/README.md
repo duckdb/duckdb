@@ -318,17 +318,16 @@ Name <- context @ offending span => "message"
 ```
 
 ```
-MisplacedWhereAfterGroupBy <- GroupByClause HavingClause? @ WhereClause => "WHERE filters rows and must come before GROUP BY; to filter groups after aggregation, use HAVING"
-LimitOffsetComma <- 'LIMIT' @ LimitValue ',' LimitValue => "LIMIT offset, count is not supported, write LIMIT {4} OFFSET {2}"
-RenameTableStatement <- ^ @ 'RENAME' 'TABLE' BaseTableName 'TO' Identifier => "RENAME TABLE is not supported, write ALTER TABLE {3} RENAME TO {5}"
+OuterJoinWithoutSide <- @ 'OUTER' 'JOIN' => "OUTER JOIN needs a side: LEFT JOIN, RIGHT JOIN or FULL JOIN"
+CteRecursiveAfterName <- 'WITH' ColIdOrString @ 'RECURSIVE' => "RECURSIVE comes right after WITH: WITH RECURSIVE {2} AS (...)"
+CteWithoutStatement <- ^ WithClause @ RecoveryEnd => "a WITH clause must be followed by the statement that uses it, e.g. SELECT ... FROM cte_name"
 ```
 
 - The pattern is an ordinary PEG expression and can reference any rule of the grammar.
 - The part after `@` is the span the error points at. The part before it is context that has to precede the span.
   Without `@` the whole pattern is the span.
 - `^` at the start of the pattern anchors it to the start of the statement. Such a rule recognises a statement by
-  how it begins and applies wherever the parser failed later; use it for statements that are never valid
-  (`^ @ 'GRANT'`).
+  how it begins and applies wherever the parser failed later (`^ 'DROP' @ 'COLUMN'`).
 - `{n}` in the message is replaced by the text that the n-th element of the pattern matched. Elements are the parts
   of the pattern separated by spaces at the top level, counted over context and span (`^` and `@` do not count).
   A pattern with a choice at the top level is one element: put the choice in parentheses.
@@ -352,7 +351,7 @@ MisplacedWhereAfterGroupBy <- GroupByClause HavingClause? @ 'WHERE' Expression =
   what it replaces.
 - `|` separates alternatives, for mistakes where the user has to choose; each is checked on its own.
 - `{n}` works as in the message. A replacement is built from the user's own text: a rule that can only give a
-  schematic example (`use DESCRIBE table_name`) has no replacement and is descriptive. So is a rule whose fix is
+  schematic example (`use CASE WHEN condition THEN result`) has no replacement and is descriptive. So is a rule whose fix is
   not an edit of the matched text: `SELECT TOP n` needs a `LIMIT` at the end of the query the `TOP` is in, which the
   match does not cover, and the rule only says so.
 
@@ -439,7 +438,7 @@ the grammar and none of which lists SQL keywords:
 - At the end of the input nothing is inserted: the statement is incomplete, and closing a bracket or adding a
   keyword there would run the part that was written.
 - A comma is suggested in front of something that starts an item, and not after a word that was read as an alias
-  (`SELECT a b c`: is `b` a column or an alias?).
+  (`SELECT a b c`: is `b` a column or an alias?). There the missing comma is named and no statement is suggested.
 - A token is not called stray if it is a value or an operator by itself (`x NULL` is more likely `x IS NULL` than
   `x`), or if a keyword the grammar expects fits in its place (`UNION BOTH`).
 - A repair that replaces or removes a keyword is only suggested if the statement has no other reading there
@@ -497,8 +496,8 @@ no generic repair explains the failure.
 ### Writing a rule
 
 - Say what is wrong and what to write instead. Only suggest a replacement that parses, and only present it as
-  equivalent if it is: where the replacement means something different (`WITH OFFSET` counts from 0,
-  `WITH ORDINALITY` from 1) or the user has to choose (`VALUES 1, 2`: one row or two?), the message says so.
+  equivalent if it is: where the replacement means something different (`TOP n PERCENT` rounds a fraction of a row
+  up, `LIMIT n%` down) or the user has to choose (`VALUES 1, 2`: one row or two?), the message says so.
 - Anchor the rule with enough context that it does not fire on unrelated failures. A rule only applies when its span
   contains the failing token, so a span that starts with a word no valid statement uses there is already tight.
 - Name a literal in the pattern, and start the pattern with one where possible. A statement without the literal

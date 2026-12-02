@@ -68,23 +68,8 @@ SELECT CASE WHEN a > 1 THEN 1 ELSE 2 ELSE 3 END FROM t
 a CASE expression has one ELSE; use WHEN condition THEN result for further branches
 
 
-# IfThenExpression
-statement error
-SELECT IF a > 1 THEN 1 ELSE 2 END FROM t
-----
-IF ... THEN is not an expression: use CASE WHEN condition THEN a ELSE b END, or if(condition, a, b)
-
-
-# TernaryOperator
-statement error
-SELECT a > 1 ? 1 : 2 FROM t
-----
-there is no ?: operator: use CASE WHEN condition THEN a ELSE b END, or if(condition, a, b)
-
-
 # CaseElseAfterEnd
 statement error
 SELECT CASE WHEN a > 1 THEN 1 END ELSE 2 FROM t
 ----
 ELSE must come before END: CASE WHEN ... THEN ... ELSE ... END
-

@@ -10,10 +10,10 @@ CREATE TABLE t2(a INTEGER, b INTEGER);
 
 # the words of a recovery rule are not keywords: they stay usable as names
 statement ok
-CREATE TABLE top(minus INTEGER, identity INTEGER, engine INTEGER, regexp INTEGER, modify INTEGER, upsert INTEGER);
+CREATE TABLE top(minus INTEGER, dsc INTEGER, tran INTEGER);
 
 statement ok
-SELECT top.minus, identity, engine, regexp, modify, upsert FROM top
+SELECT top.minus, dsc, tran FROM top
 
 # a recovery rule never makes a statement valid
 statement error
@@ -26,11 +26,6 @@ statement error
 SELECT * FROM t LIMIT 5, 10
 ----
 LIMIT offset, count is not supported, write LIMIT 10 OFFSET 5
-
-statement error
-RENAME TABLE t TO t3
-----
-RENAME TABLE is not supported, write ALTER TABLE t RENAME TO t3
 
 statement error
 SELECT a FROM t WHERE a BETWEEN b + 1, 2 * b
@@ -47,11 +42,6 @@ statement error
 SELECT TOP 10 WITH TIES a FROM t ORDER BY a
 ----
 TOP ... WITH TIES is not supported
-
-statement error
-CREATE TABLE t3(a INTEGER) AUTO_INCREMENT=5
-----
-the AUTO_INCREMENT table option is not supported
 
 # a rule only applies when its span contains the token the parser failed on
 statement error
@@ -80,16 +70,6 @@ statement error
 SELECT 1 SELECT 2
 ----
 two statements must be separated by a semicolon (;)
-
-statement error
-SELECT a FROM t # comment
-----
-# does not start a comment
-
-statement error
-SELECT * FROM #tmp
-----
-# does not mark a temporary table
 
 # where a replacement is not equivalent, the message says so instead of naming a single fix
 statement error

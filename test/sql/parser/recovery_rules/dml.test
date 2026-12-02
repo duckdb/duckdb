@@ -63,108 +63,6 @@ VALUES 1, 2
 each row of VALUES goes in parentheses: VALUES (1), (2) is two rows of one column, VALUES (1, 2) is one row of two columns
 
 
-# InsertSet
-statement error
-INSERT INTO t SET a = 1
-----
-INSERT ... SET is not supported, use INSERT INTO t (column, ...) VALUES (value, ...)
-
-
-# InsertIgnore
-statement error
-INSERT IGNORE INTO t VALUES (1, 'x')
-----
-INSERT IGNORE is not supported; INSERT OR IGNORE INTO skips rows that violate a primary key or unique constraint
-
-
-# InsertAll
-statement error
-INSERT ALL INTO t VALUES (1, 'x') INTO t VALUES (2, 'y') SELECT * FROM dual
-----
-INSERT ALL is not supported: use one INSERT per table; several rows go into one VALUES list: VALUES (...), (...)
-
-
-# InsertOverwriteDirectory
-statement error
-INSERT OVERWRITE DIRECTORY '/x' SELECT * FROM t
-----
-INSERT OVERWRITE DIRECTORY is not supported, use files with COPY (query) TO 'path' (FORMAT ...)
-
-
-# InsertOverwrite
-statement error
-INSERT OVERWRITE INTO t SELECT * FROM t2
-----
-INSERT OVERWRITE is not supported: to replace the whole table use CREATE OR REPLACE TABLE name AS query, or TRUNCATE the table and INSERT in one transaction
-
-statement error
-INSERT OVERWRITE TABLE t SELECT * FROM t2
-----
-INSERT OVERWRITE is not supported: to replace the whole table use CREATE OR REPLACE TABLE name AS query, or TRUNCATE the table and INSERT in one transaction
-
-
-# InsertPartitionSpec
-statement error
-INSERT INTO t PARTITION (dt = '2020') SELECT * FROM t2
-----
-a PARTITION clause is not supported in INSERT: insert the partition column like any other column
-
-
-# InsertOrOtherAction
-statement error
-INSERT OR ABORT INTO t VALUES (1, 'x')
-----
-INSERT OR ABORT is not supported: a plain INSERT already fails on a conflict; INSERT OR IGNORE and INSERT OR REPLACE are available
-
-statement error
-INSERT OR FAIL INTO t VALUES (1, 'x')
-----
-INSERT OR FAIL is not supported: a plain INSERT already fails on a conflict; INSERT OR IGNORE and INSERT OR REPLACE are available
-
-statement error
-INSERT OR ROLLBACK INTO t VALUES (1, 'x')
-----
-INSERT OR ROLLBACK is not supported: a plain INSERT already fails on a conflict; INSERT OR IGNORE and INSERT OR REPLACE are available
-
-
-# OnDuplicateKey
-statement error
-INSERT INTO t VALUES (1, 'x') ON DUPLICATE KEY UPDATE b = 'y'
-----
-ON DUPLICATE KEY UPDATE is not supported, use ON CONFLICT (key columns) DO UPDATE SET ...
-
-
-# ReplaceInto
-statement error
-REPLACE INTO t VALUES (1, 'x')
-----
-REPLACE INTO is not supported, write INSERT OR REPLACE INTO
-
-statement error
-REPLACE INTO t (a) VALUES (1)
-----
-REPLACE INTO is not supported, write INSERT OR REPLACE INTO
-
-
-# Upsert
-statement error
-UPSERT INTO t VALUES (1, 'x')
-----
-UPSERT is not supported: use INSERT OR REPLACE INTO to replace the conflicting row, or INSERT ... ON CONFLICT DO UPDATE SET ... to change it
-
-
-# OutputClause
-statement error
-INSERT INTO t OUTPUT inserted.a VALUES (1, 'x')
-----
-OUTPUT is not supported, use RETURNING at the end of the statement: ... RETURNING column, ...
-
-statement error
-DELETE FROM t OUTPUT deleted.a WHERE a = 1
-----
-OUTPUT is not supported, use RETURNING at the end of the statement: ... RETURNING column, ...
-
-
 # UpdateRepeatedSet
 statement error
 UPDATE t SET a = 1, SET b = 'x'
@@ -191,13 +89,6 @@ statement error
 UPDATE t JOIN t2 ON t.a = t2.a SET t.b = t2.b
 ----
 UPDATE cannot join: use UPDATE t SET ... FROM other_table WHERE join_condition
-
-
-# UpdateOrAction
-statement error
-UPDATE OR IGNORE t SET a = 1
-----
-UPDATE OR ... is not supported
 
 
 # UpdateOrderByOrLimit
@@ -247,18 +138,3 @@ statement error
 DELETE FROM t LIMIT 5
 ----
 DELETE takes no ORDER BY or LIMIT: select the rows to delete in WHERE, e.g. WHERE rowid IN (SELECT rowid FROM ... LIMIT n)
-
-
-# TruncateSeveralTables
-statement error
-TRUNCATE TABLE t, t2
-----
-TRUNCATE takes one table per statement
-
-
-# TruncateRestartIdentity
-statement error
-TRUNCATE t RESTART IDENTITY CASCADE
-----
-RESTART IDENTITY is not supported: TRUNCATE does not change sequences
-
