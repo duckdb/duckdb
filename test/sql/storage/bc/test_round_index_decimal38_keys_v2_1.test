@@ -6,7 +6,7 @@
 require vector_size 2048
 
 # data/storage/round_index_decimal38_keys_v2_1_0.db.gz was written by a DuckDB whose round(DECIMAL(38,0), -1) returned
-# DECIMAL(38,0) and that recorded the physical types of index keys (v2.1.0-dev95663 with the key type record), with:
+# DECIMAL(38,0) and that recorded the types of index keys (v2.1.0-dev96762), with:
 #   ATTACH 'round_index_decimal38_keys_v2_1_0.db' AS d (STORAGE_VERSION 'v2.1.0');
 #   CREATE TABLE d.t (x DECIMAL(38,0), y DECIMAL(18,0));
 #   CREATE UNIQUE INDEX ix ON d.t ((round(x, -1)));
@@ -42,7 +42,7 @@ SELECT y FROM old.t WHERE round(y, -1) = 1230
 statement error
 INSERT INTO old.t VALUES (12, 500)
 ----
-<REGEX>:Binder Error:.*Cannot bind index "ix" on table "t": the stored keys of round\(x, -1\) have the physical type INT128, the expression binds to DECIMAL\(39,0\) \(physical type VARCHAR\) now.*DROP INDEX "ix" and CREATE it again.*
+<REGEX>:Binder Error:.*Cannot bind index "ix" on table "t": the stored keys of round\(x, -1\) have the type DECIMAL\(38,0\), the expression binds to DECIMAL\(39,0\) now.*DROP INDEX "ix" and CREATE it again.*
 
 query I
 SELECT count(*) FROM old.t
