@@ -417,6 +417,21 @@ void ColumnReader::PlainSelect(shared_ptr<ResizeableBuffer> &plain_data, uint8_t
 	throw NotImplementedException("PlainSelect not implemented");
 }
 
+void ColumnReader::InitializeCryptoMetadata(const duckdb_parquet::EncryptionAlgorithm &encryption_algorithm,
+                                            idx_t row_group_ordinal_p) {
+	std::string unique_file_identifier;
+	if (encryption_algorithm.__isset.AES_GCM_V1) {
+		unique_file_identifier = encryption_algorithm.AES_GCM_V1.aad_file_unique;
+	} else if (encryption_algorithm.__isset.AES_GCM_CTR_V1) {
+		throw InvalidInputException("File is encrypted with AES_GCM_CTR_V1, but this is not supported by DuckDB");
+	} else {
+		throw InvalidInputException("File is encrypted but no encryption algorithm is set");
+	}
+
+	aad_crypto_metadata.Initialize(unique_file_identifier, NumericCast<int16_t>(row_group_ordinal_p),
+	                               NumericCast<int16_t>(ColumnIndex()));
+}
+
 void ColumnReader::InitializeRead(idx_t row_group_idx_p, idx_t row_group_num_rows,
                                   const duckdb_parquet::ColumnChunkList &columns, TProtocol &protocol_p) {
 	D_ASSERT(ColumnIndex() < columns.size());
@@ -426,6 +441,12 @@ void ColumnReader::InitializeRead(idx_t row_group_idx_p, idx_t row_group_num_row
 	D_ASSERT(chunk);
 	if (chunk->__isset.crypto_metadata && !reader.metadata->crypto_metadata) {
 		throw InvalidInputException("File is encrypted but no file crypto metadata is set");
+	}
+	auto &crypto_metadata = reader.metadata->crypto_metadata;
+	if (crypto_metadata && crypto_metadata->encryption_algorithm.__isset.AES_GCM_V1) {
+		// track the column and row group ordinal of this leaf reader for the AAD of encrypted files
+		auto &row_group = reader.GetFileMetadata()->row_groups[row_group_idx_p];
+		InitializeCryptoMetadata(crypto_metadata->encryption_algorithm, row_group.ordinal);
 	}
 	if (!chunk->__isset.meta_data) {
 		throw InvalidInputException("Failed to read file \"%s\": column chunk is missing its metadata",
@@ -515,7 +536,7 @@ void ColumnReader::ReadEncrypted(duckdb_apache::thrift::TBase &object) {
 }
 
 void ColumnReader::ReadDataEncrypted(const data_ptr_t buffer, const uint32_t buffer_size, PageType::type page_type) {
-	aad_crypto_metadata.module = ParquetCrypto::GetModule(*chunk, page_type, aad_crypto_metadata.page_ordinal);
+	aad_crypto_metadata.module = ParquetCrypto::GetModule(*chunk, page_type);
 	aad_crypto_metadata.page_ordinal =
 	    ParquetCrypto::GetFinalPageOrdinal(*chunk, aad_crypto_metadata.module, aad_crypto_metadata.page_ordinal);
 	reader.ReadDataEncrypted(*protocol, buffer, buffer_size, aad_crypto_metadata);

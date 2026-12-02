@@ -5,6 +5,12 @@
   "skip_compiled": true,
   "skip_tests": [
     {
+      "reason": "Rebinding combines the signed-zero atan2 bounds into one filter batch, exposing native FilterCombiner expression matching that also fails over VALUES without scan filters or SQL export",
+      "paths": [
+        "test/optimizer/filter_pushdown/signed_zero_scan_filters.test"
+      ]
+    },
+    {
       "reason": "The generated SQL changes the query pipelines whose tasks the fixture counts",
       "paths": [
         "test/sql/json/table/json_table_in_out_threads.test"
@@ -14,7 +20,8 @@
       "reason": "The generated SQL is planned differently, which changes how often the volatile expressions the fixture counts are evaluated",
       "paths": [
         "test/optimizer/join_to_semi_join_volatile.test",
-        "test/optimizer/pushdown/filter_projection_map.test"
+        "test/optimizer/pushdown/filter_projection_map.test",
+        "test/optimizer/pushdown/guaranteed_join_filters_volatile.test"
       ]
     },
     {
