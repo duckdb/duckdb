@@ -1477,6 +1477,9 @@ struct SyntaxHint {
 	vector<QueryClause> query_clauses;
 	//! Why repairs were not shown, if they were not
 	string suppressed;
+	//! The keyword at which the one repair of the hint adds, replaces or removes a token: the repair is only shown if
+	//! the statement has no other reading there (see ResolveKeywordChoice)
+	optional_idx keyword_choice;
 
 	SyntaxHint &Replace(idx_t first, idx_t last, string replacement) {
 		repairs.push_back({TokenEdit {first, last, std::move(replacement), false}});
@@ -2093,12 +2096,15 @@ SyntaxHint FindHint(const TokenIterator &tokens, idx_t statement_start, idx_t er
 		SyntaxHint hint(missing.first, missing.second);
 		if (StringUtil::StartsWith(missing.first, "Missing \"")) {
 			hint.Replace(missing.second, missing.second, NamedText(missing.first));
+			hint.keyword_choice = missing.second;
 		}
 		return hint;
 	}
 
 	if (!at_end && IsStrayToken(tokens, statement_start, error_index, expected, grammar, options)) {
-		return UnexpectedHint(tokens, statement_start, error_index);
+		auto hint = UnexpectedHint(tokens, statement_start, error_index);
+		hint.keyword_choice = error_index;
+		return hint;
 	}
 
 	if (!at_end && !conservative) {
@@ -2124,6 +2130,7 @@ SyntaxHint FindHint(const TokenIterator &tokens, idx_t statement_start, idx_t er
 				// Did you mean "GROUP BY"?: the keyword before and the one that was meant
 				hint.Replace(error_index - 1, error_index + 1, NamedText(substitution));
 			}
+			hint.keyword_choice = error_index;
 			return hint;
 		}
 	}
@@ -2448,6 +2455,73 @@ ParseOutcome ParseSuggestion(const EditedText &edited, const TokenIterator &toke
 		// an error of the tokenizer or the transformer: it has no position to compare
 		return ParseOutcome::FAILS_LATER;
 	}
+}
+
+//! A repair that adds, replaces or removes one token at a keyword is one reading of the statement. If the statement
+//! also parses without that keyword, or without the keyword in front of it, and means something else then, the
+//! repair is not the only reading (FULL LEFT JOIN: FULL OUTER JOIN, FULL JOIN or LEFT JOIN; ASC DESC; NULLS FIRST
+//! LAST): the hint then says what does not go together and suggests nothing. Two readings that parse to the same
+//! statement are one (CREATE TEMP TEMPORARY TABLE).
+void ResolveKeywordChoice(SyntaxHint &hint, const TokenIterator &tokens, idx_t statement_start,
+                          const CompiledGrammar &grammar, const ParserOptions &options) {
+	if (!hint.keyword_choice.IsValid() || hint.repairs.size() != 1 || hint.repairs[0].size() != 1) {
+		return;
+	}
+	const idx_t index = hint.keyword_choice.GetIndex();
+	auto &keyword_helper = grammar.GetKeywordHelper();
+	if (index >= tokens.Size() || !IsKeywordToken(tokens.GetToken(index), keyword_helper)) {
+		return;
+	}
+	idx_t unprintable = 0;
+	auto meaning = [&](const vector<TokenEdit> &edits, string &result) {
+		unique_ptr<SQLStatement> parsed;
+		auto outcome = ParseSuggestion(ApplyEdits(tokens, statement_start, edits), tokens, statement_start, grammar,
+		                               options, &parsed);
+		if (outcome != ParseOutcome::PARSES || !parsed) {
+			return false;
+		}
+		try {
+			result = parsed->ToString();
+		} catch (std::exception &) { // NOLINT
+			// a statement that cannot be written back is like no other
+			result = "?" + to_string(unprintable++);
+		}
+		return true;
+	};
+	auto &repair = hint.repairs[0][0];
+	string suggested;
+	if (!meaning(hint.repairs[0], suggested)) {
+		// the gate withholds it
+		return;
+	}
+	auto &keyword = tokens.GetToken(index);
+	const bool removes_keyword = repair.text.empty() && repair.first == index && repair.last == index + 1;
+	string other;
+	const bool without_keyword =
+	    !removes_keyword && meaning({TokenEdit {index, index + 1, string(), false}}, other) && other != suggested;
+	bool without_previous = false;
+	if (index > statement_start && IsKeywordToken(tokens.GetToken(index - 1), keyword_helper) &&
+	    !StringUtil::CIEquals(tokens.GetToken(index - 1).text, keyword.text)) {
+		without_previous = meaning({TokenEdit {index - 1, index, string(), false}}, other) && other != suggested;
+	}
+	if (!without_keyword && !without_previous) {
+		return;
+	}
+	const bool inserts = repair.first == repair.last;
+	if (inserts && !(without_keyword && without_previous)) {
+		// A token that is missing between two words is the common case (CREATE REPLACE lacks OR), and a keyword is
+		// often a name (a, key). Only two keywords of which either one can go are a choice (NULLS FIRST LAST).
+		return;
+	}
+	if (without_previous) {
+		hint.text = StringUtil::Upper(tokens.GetToken(index - 1).text) + " and " + StringUtil::Upper(keyword.text) +
+		            " cannot be combined here: use only one of them";
+	} else {
+		hint.text = "Unexpected \"" + keyword.text + "\": remove it, or write \"" + repair.text + "\" in its place";
+	}
+	hint.repairs.clear();
+	hint.description.clear();
+	hint.suppressed = "the statement has more than one repair";
 }
 
 //! The queries of a parsed statement, in a fixed order: the statement's own query first, then the queries nested in
@@ -2782,6 +2856,7 @@ bool PlaceQueryClause(const QueryClause &clause, const vector<TokenEdit> &span_e
 //! hint falls back to its description of the error, which names nothing to write.
 void VerifyHint(SyntaxHint &hint, const TokenIterator &tokens, idx_t statement_start, const CompiledGrammar &grammar,
                 const ParserOptions &options) {
+	ResolveKeywordChoice(hint, tokens, statement_start, grammar, options);
 	if (hint.repairs.empty()) {
 		return;
 	}

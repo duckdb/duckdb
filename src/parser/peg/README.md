@@ -396,7 +396,7 @@ The statements that parsed are attached to the error for tools and agents:
 |---|---|
 | `suggested_statements` | JSON array of query texts: the text that was sent, with the failing statement repaired (statements before and after it are kept, and those after it are parsed as well); one entry per alternative, in the order the hint names them; absent if the hint only describes the error |
 | `suggestion_verified` | `parse`: each suggested statement was parsed before it was shown |
-| `suggestion_suppressed` | why a repair was found but not suggested (`the statement has another error`, `the suggestion does not parse`, `the end of the query could not be determined`) |
+| `suggestion_suppressed` | why a repair was found but not suggested (`the statement has another error`, `the suggestion does not parse`, `the end of the query could not be determined`, `the statement has more than one repair`) |
 | `recovery_rule` | the name of the recovery rule that gave the hint |
 
 The CLI prints them with the error in JSON mode. `test/api/test_grammar_extension.cpp` runs the statements of all
@@ -453,6 +453,14 @@ the grammar and none of which lists SQL keywords:
   (`SELECT a b c`: is `b` a column or an alias?).
 - A token is not called stray if it is a value or an operator by itself (`x NULL` is more likely `x IS NULL` than
   `x`), or if a keyword the grammar expects fits in its place (`UNION BOTH`).
+- A repair that replaces or removes a keyword is only suggested if the statement has no other reading there
+  (`ResolveKeywordChoice`): the statement is also parsed without that keyword and without the keyword in front of
+  it, and if one of these parses to a different statement, the hint names what does not go together and suggests
+  nothing. `FULL LEFT JOIN` parses as `FULL OUTER JOIN`, as `FULL JOIN` and as `LEFT JOIN`:
+  `FULL and LEFT cannot be combined here: use only one of them`. The same holds for `LEFT SEMI JOIN`,
+  `ORDER BY a ASC DESC` and `NULLS FIRST LAST`. Two readings that parse to the same statement
+  are one (`CREATE TEMP TEMPORARY TABLE`), and a word that is written twice is removed as before. A token that is
+  missing in front of a keyword (`CREATE REPLACE TABLE` lacks `OR`) is still suggested unless both keywords can go.
 - A misspelled word is corrected to the closest keyword that fits. If several are equally close (`DSC`: `ASC` or
   `DESC`), they are listed and none is chosen.
 - A keyword is suggested for quoting only if no other keyword of the statement could be a name as well, which the

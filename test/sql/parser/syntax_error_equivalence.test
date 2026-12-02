@@ -599,3 +599,86 @@ SELECT t2.c, order FROM t2, sch.w AS w
 ----
 ORDER is a keyword. To use it as a name, quote it: "order" ("order" is a column of "w")
 
+
+# Keywords that do not go together: the statement parses with one keyword replaced, with it removed, or with the
+# keyword in front of it removed, and means something different each time. Nothing is suggested.
+
+# intended: none
+statement error
+SELECT t.a FROM t FULL LEFT JOIN t2 ON t.a = t2.a
+----
+FULL and LEFT cannot be combined here: use only one of them
+
+# intended: none
+statement error
+SELECT t.a FROM t LEFT SEMI JOIN t2 ON t.a = t2.a
+----
+LEFT and SEMI cannot be combined here: use only one of them
+
+# intended: none
+statement error
+SELECT t.a FROM t LEFT ANTI JOIN t2 ON t.a = t2.a
+----
+LEFT and ANTI cannot be combined here: use only one of them
+
+# intended: none
+statement error
+SELECT t.a FROM t INNER LEFT JOIN t2 ON t.a = t2.a
+----
+INNER and LEFT cannot be combined here: use only one of them
+
+# intended: none
+statement error
+SELECT t.a FROM t LEFT RIGHT JOIN t2 ON t.a = t2.a
+----
+LEFT and RIGHT cannot be combined here: use only one of them
+
+# intended: none
+statement error
+SELECT a FROM t ORDER BY a ASC DESC
+----
+ASC and DESC cannot be combined here: use only one of them
+
+# intended: none
+statement error
+SELECT a FROM t ORDER BY a DESC ASC NULLS LAST
+----
+DESC and ASC cannot be combined here: use only one of them
+
+# intended: none
+statement error
+SELECT a FROM t ORDER BY a NULLS FIRST LAST
+----
+FIRST and LAST cannot be combined here: use only one of them
+
+# One reading: the keyword that is replaced or removed leaves no other statement that parses, or the same statement
+
+# intended: SELECT a FROM t WHERE c BETWEEN 1 AND 5
+statement error
+SELECT a FROM t WHERE c BETWEEN 1 OR 5
+----
+Did you mean "AND" instead of "OR"?
+
+# intended: SELECT a, count(*) FROM t GROUP BY a
+statement error
+SELECT a, count(*) FROM t GROUP WITH a
+----
+Did you mean "GROUP BY"?
+
+# intended: CREATE TEMPORARY TABLE x (i INTEGER)
+statement error
+CREATE TEMP TEMPORARY TABLE x (i INTEGER)
+----
+Unexpected "TEMPORARY"
+
+# intended: SELECT c FROM t ORDER BY c FETCH FIRST 5 ROWS ONLY
+statement error
+SELECT c FROM t ORDER BY c FETCH FIRST 5 ROW ROWS ONLY
+----
+Unexpected "ROWS"
+
+# intended: SELECT a FROM t WHERE a IS NOT NULL
+statement error
+SELECT a FROM t WHERE a IS NOT NOT NULL
+----
+Unexpected "NOT"
