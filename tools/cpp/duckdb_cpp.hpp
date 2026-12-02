@@ -5704,7 +5704,8 @@ public:
 /// The engine may run an operator on several threads at once: every thread processes a part of the input with a local
 /// state of its own, next to a global state all threads share. Between them, the callbacks run in this order: init
 /// global once, init local once per thread, execute once per input chunk (or more, with `Result::HAVE_MORE_OUTPUT`),
-/// and finalize once per thread when its input is exhausted. A callback reports failure by throwing. Unstable API.
+/// and finalize on every thread once its input is exhausted, even if it received none, and again for as long as it
+/// reports more output with `FinalizeInput::SetHaveMoreOutput`. A callback reports failure by throwing. Unstable API.
 class Operator final : public detail::Handle<Operator> {
 	friend detail::HandleFactory;
 	friend class TableFunction;
@@ -5732,7 +5733,8 @@ public:
 	using InitLocalCallback = void (*)(InitLocalInput &input);
 	/// Called for every input chunk: reads the input and writes the output. Required.
 	using ExecCallback = void (*)(ExecInput &input);
-	/// Called on a thread whose input is exhausted, to write the output the operator held back. Optional.
+	/// Called on a thread whose input is exhausted, to write the output the operator held back; called again, with an
+	/// empty output chunk, after it set `FinalizeInput::SetHaveMoreOutput`. Optional.
 	using FinalizeCallback = void (*)(FinalizeInput &input);
 
 	Operator(Operator &&) noexcept = default;
@@ -5966,7 +5968,8 @@ public:
 		auto GetOutputChunk() const -> DataChunk;
 
 		/// Reports whether the callback has more output after this call. Defaults to false: the operator is done on
-		/// this thread. With true, the engine calls the finalize callback again once it consumed the output.
+		/// this thread. With true, the engine calls the finalize callback again, with an empty output chunk, once it
+		/// consumed the output.
 		auto SetHaveMoreOutput(bool have_more_output) -> void;
 
 		/// The execution context. Borrowed, valid only for the callback duration.

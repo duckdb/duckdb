@@ -243,6 +243,65 @@ std::vector<int64_t> SumAndTotals(Connection &conn, const std::string &name) {
 	                             name + "((SELECT i AS x FROM range(100) t(i)))"));
 }
 
+// ---------------------------------------------------------------------------
+// cpp_threads((table)): DoubleExec/DoubleFinalize, with the thread cap taken from the user data factor.
+// ---------------------------------------------------------------------------
+
+void CappedInitGlobal(Operator::InitGlobalInput &input) {
+	input.SetGlobalState<DoubleGlobal>();
+	input.SetMaxThreads(static_cast<idx_t>(input.GetUserData<DoubleUser>().factor));
+}
+
+// ---------------------------------------------------------------------------
+// cpp_hold((table)): holds every input row back and writes them all from finalize, at most a vector per call, resuming
+// through SetHaveMoreOutput.
+// ---------------------------------------------------------------------------
+
+struct HoldLocal {
+	std::vector<int64_t> rows;
+	idx_t position = 0;
+};
+
+std::atomic<int64_t> hold_finalize_calls {0};
+std::atomic<int64_t> hold_empty_outputs {0};
+
+void HoldBind_(TableFunction::BindInput &input) {
+	input.AddResultColumn("value", input.GetContext().GetFactory().ParseType("BIGINT"));
+}
+
+void HoldInitLocal(Operator::InitLocalInput &input) {
+	input.SetLocalState<HoldLocal>();
+}
+
+void HoldExec(Operator::ExecInput &input) {
+	auto &local = input.GetLocalState<HoldLocal>();
+	auto in = input.GetInputChunk();
+	auto source = in.GetVector(0);
+	source.Flatten();
+	auto view = source.GetView();
+	for (idx_t i = 0; i < in.GetRowCount(); i++) {
+		local.rows.push_back(view.Data<int64_t>()[view.SelAt(i)]);
+	}
+	input.GetOutputChunk().GetVector(0).SetSize(0);
+}
+
+void HoldFinalize(Operator::FinalizeInput &input) {
+	hold_finalize_calls++;
+	auto &local = input.GetLocalState<HoldLocal>();
+	auto out = input.GetOutputChunk();
+	if (out.GetRowCount() == 0) {
+		hold_empty_outputs++;
+	}
+	auto values = out.GetVector(0);
+	auto *value_data = values.GetDataMutable<int64_t>();
+	idx_t produced = 0;
+	while (local.position < local.rows.size() && produced < STANDARD_VECTOR_SIZE) {
+		value_data[produced++] = local.rows[local.position++];
+	}
+	values.SetSize(produced);
+	input.SetHaveMoreOutput(local.position < local.rows.size());
+}
+
 } // namespace
 
 TEST_CASE("Stable C++API: Operator as a table in-out operator", "[cpp_api][operator]") {
@@ -264,7 +323,7 @@ TEST_CASE("Stable C++API: Operator as a table in-out operator", "[cpp_api][opera
 	REQUIRE(input_names == std::vector<std::string> {"x"});
 	REQUIRE(input_types == std::vector<std::string> {"BIGINT"});
 
-	// Empty input: no execute calls, finalize still reports.
+	// An empty input produces no rows.
 	row = FirstRow(conn.Execute(
 	    "SELECT coalesce(sum(value) FILTER (is_total), 0)::BIGINT FROM cpp_double((SELECT 1::BIGINT AS x WHERE "
 	    "false))"));
@@ -430,4 +489,79 @@ TEST_CASE("Stable C++API: Operator handovers keep the callbacks they were given"
 	row = SumAndTotals(conn, "cpp_handover_c");
 	REQUIRE(row[0] == 4950 + 7 * 100);
 	REQUIRE(row[1] == 0);
+}
+
+TEST_CASE("Stable C++API: Operator thread cap", "[cpp_api][operator]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	conn.Execute("SET threads = 4").Drain();
+	// Enough row groups for a parallel scan on every thread.
+	conn.Execute("CREATE TABLE t AS SELECT i AS x FROM range(1000000) t(i)").Drain();
+
+	auto &factory = conn.GetFactory();
+	auto query = [&](const std::string &name) {
+		return FirstRow(conn.Execute("SELECT (sum(value) FILTER (NOT is_total))::BIGINT, (sum(value) FILTER "
+		                             "(is_total))::BIGINT, count(*) FILTER (is_total) FROM " +
+		                             name + "((SELECT x FROM t))"));
+	};
+	// Finalize adds one total row per thread that ran the operator.
+	RegisterDouble(conn, "cpp_uncapped", 1);
+	auto row = query("cpp_uncapped");
+	REQUIRE(row[0] == 499999500000);
+	REQUIRE(row[1] == 1000000);
+	REQUIRE(row[2] > 1);
+
+	for (int64_t cap : {1, 2}) {
+		auto op = Operator::Create(factory);
+		op.SetUserData<DoubleUser>(DoubleUser {cap});
+		op.SetInitGlobalCallback(CappedInitGlobal)
+		    .SetInitLocalCallback(DoubleInitLocal)
+		    .SetExecCallback(DoubleExec)
+		    .SetFinalizeCallback(DoubleFinalize);
+		auto name = "cpp_capped_" + std::to_string(cap);
+		RegisterOperator(conn, op, name);
+		row = query(name);
+		REQUIRE(row[0] == cap * 499999500000);
+		REQUIRE(row[1] == 1000000);
+		REQUIRE(row[2] == cap);
+	}
+
+	// A cap of zero fails the query.
+	auto op = Operator::Create(factory);
+	op.SetUserData<DoubleUser>(DoubleUser {0});
+	op.SetInitGlobalCallback(CappedInitGlobal).SetExecCallback(DoubleExec);
+	RegisterOperator(conn, op, "cpp_capped_0");
+	REQUIRE_THROWS(query("cpp_capped_0"));
+}
+
+TEST_CASE("Stable C++API: Operator finalize resumes through SetHaveMoreOutput", "[cpp_api][operator]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	conn.Execute("SET threads = 1").Drain();
+	auto &factory = conn.GetFactory();
+
+	auto op = Operator::Create(factory);
+	op.SetInitLocalCallback(HoldInitLocal).SetExecCallback(HoldExec).SetFinalizeCallback(HoldFinalize);
+	auto function = TableFunction::Create(factory);
+	function.SetName("cpp_hold");
+	function.SetBindCallback(HoldBind_);
+	function.SetOperator(op, TableFunction::OperatorInput::TABLE);
+	conn.Register(function);
+
+	// Every finalize call gets an empty output chunk, and is called again until it reports no more output.
+	const idx_t rows = 2 * STANDARD_VECTOR_SIZE + 5;
+	hold_finalize_calls = 0;
+	hold_empty_outputs = 0;
+	auto row = FirstRow(conn.Execute("SELECT count(*), sum(value)::BIGINT FROM cpp_hold((SELECT i FROM range(" +
+	                                 std::to_string(rows) + ") t(i)))"));
+	REQUIRE(row[0] == static_cast<int64_t>(rows));
+	REQUIRE(row[1] == static_cast<int64_t>(rows * (rows - 1) / 2));
+	REQUIRE(hold_finalize_calls == 3);
+	REQUIRE(hold_empty_outputs == 3);
+
+	// A thread whose input turned out empty still runs finalize once.
+	hold_finalize_calls = 0;
+	row = FirstRow(conn.Execute("SELECT count(*) FROM cpp_hold((SELECT i FROM range(10) t(i) WHERE i > 100))"));
+	REQUIRE(row[0] == 0);
+	REQUIRE(hold_finalize_calls == 1);
 }
