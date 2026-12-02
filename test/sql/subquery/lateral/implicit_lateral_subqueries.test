@@ -147,6 +147,29 @@ SELECT x, y FROM t JOIN (SELECT y FROM u) s NEAREST BY DISTANCE abs(t.x - s.y) O
 1	1
 2	2
 
+# the source of PIVOT and UNPIVOT
+statement error
+SELECT * FROM t, (SELECT t.x AS a) s PIVOT (sum(a) FOR a IN (1)) p
+----
+<REGEX>:Binder Error.*without the LATERAL keyword.*
+
+statement error
+SELECT * FROM t, (SELECT t.x AS a) s UNPIVOT (v FOR k IN (a)) p
+----
+<REGEX>:Binder Error.*without the LATERAL keyword.*
+
+query II
+SELECT x, p."1" FROM t, LATERAL (SELECT t.x AS a) s PIVOT (sum(a) FOR a IN (1)) p ORDER BY x
+----
+1	1
+2	NULL
+
+query III
+SELECT x, k, v FROM t, LATERAL (SELECT t.x AS a) s UNPIVOT (v FOR k IN (a)) p ORDER BY x
+----
+1	a	1
+2	a	2
+
 query II
 SELECT x, y FROM t JOIN LATERAL (SELECT t.x AS y) s NEAREST BY DISTANCE abs(t.x - s.y) ORDER BY x
 ----
