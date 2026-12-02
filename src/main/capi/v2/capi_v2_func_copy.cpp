@@ -484,8 +484,8 @@ static auto CV2CopyToGetWrittenStatistics(ClientContext &context, const Function
 //----------------------------------------------------------------------------------------------------------------------
 // COPY TO sink interface
 //----------------------------------------------------------------------------------------------------------------------
-// COPY TO itself drives the function through its batch interface. These hooks serve callers that write a file through
-// the copy function directly, sinking chunks into it one at a time - every chunk is written as a batch of its own.
+// A COPY TO that keeps the insertion order drives the function through its batch interface. Otherwise, and for callers
+// that write a file through the copy function directly, chunks are sunk one at a time, each written as its own batch.
 
 static auto CV2CopyToInitLocal(ExecutionContext &context, const FunctionData &bind_data)
     -> unique_ptr<LocalFunctionData> {
