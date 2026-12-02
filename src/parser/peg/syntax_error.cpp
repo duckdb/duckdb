@@ -2408,7 +2408,7 @@ enum class ParseOutcome { PARSES, FAILS_IN_EDIT, FAILS_LATER };
 //! the last edit is an error the edit is not about. With `parsed` the statement is returned.
 ParseOutcome ParseSuggestion(const EditedText &edited, const TokenIterator &tokens, idx_t statement_start,
                              const CompiledGrammar &grammar, const ParserOptions &options,
-                             unique_ptr<SQLStatement> *parsed = nullptr) {
+                             optional_ptr<unique_ptr<SQLStatement>> parsed = nullptr) {
 	if (edited.text.empty()) {
 		return ParseOutcome::FAILS_IN_EDIT;
 	}
