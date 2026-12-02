@@ -312,20 +312,72 @@ SELECT {'': 'A' COLLATE nocase, 'b': 'X'} = {'': 'a', 'b': 'X'};
 ----
 true
 
-# nested-field ALTERs of a STRUCT with empty and named members are not stored expressions, so v2.0.0 allows them
+# below v2.1.0, field ALTERs of a STRUCT with an empty member name are rejected: older engines cannot replay them
 statement ok
 ATTACH '{TEST_DIR}/struct_empty_key_mixed_v2_0.db' AS mixed (STORAGE_VERSION 'v2.0.0');
 
 statement ok
-CREATE OR REPLACE TABLE mixed.t AS SELECT {'': 1, 'a': 2} AS s;
+CREATE OR REPLACE TABLE mixed.t AS SELECT {'': 1, 'a': 2, 'z': 3} AS s;
+
+statement error
+ALTER TABLE mixed.t RENAME COLUMN s.a TO b;
+----
+ALTERs that add, drop or rename a field of a STRUCT with an empty member name are not supported in storage versions prior to v2.1.0
+
+statement error
+ALTER TABLE mixed.t ADD COLUMN s.c INTEGER;
+----
+ALTERs that add, drop or rename a field of a STRUCT with an empty member name are not supported in storage versions prior to v2.1.0
+
+statement error
+ALTER TABLE mixed.t DROP COLUMN s.a;
+----
+ALTERs that add, drop or rename a field of a STRUCT with an empty member name are not supported in storage versions prior to v2.1.0
+
+# field ALTERs of named STRUCTs still work
+statement ok
+CREATE OR REPLACE TABLE mixed.named AS SELECT {'a': 1, 'b': 2} AS s;
+
+statement ok
+ALTER TABLE mixed.named RENAME COLUMN s.a TO c;
+
+query I
+SELECT typeof(s) FROM mixed.named;
+----
+STRUCT(c INTEGER, b INTEGER)
+
+statement ok
+DETACH mixed;
+
+# v2.1.0 allows them, and replays them from the WAL
+statement ok
+ATTACH '{TEST_DIR}/struct_empty_key_mixed_v2_1.db' AS mixed (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+CREATE OR REPLACE TABLE mixed.t AS SELECT {'': 1, 'a': 2, 'z': 3} AS s;
+
+statement ok
+CHECKPOINT mixed;
 
 statement ok
 ALTER TABLE mixed.t RENAME COLUMN s.a TO b;
 
-query I
-SELECT typeof(s) FROM mixed.t;
+statement ok
+ALTER TABLE mixed.t ADD COLUMN s.c INTEGER;
+
+statement ok
+ALTER TABLE mixed.t DROP COLUMN s.z;
+
+statement ok
+DETACH mixed;
+
+statement ok
+ATTACH '{TEST_DIR}/struct_empty_key_mixed_v2_1.db' AS mixed;
+
+query II
+SELECT typeof(s), s FROM mixed.t;
 ----
-STRUCT("" INTEGER, b INTEGER)
+STRUCT("" INTEGER, b INTEGER, c INTEGER)	{'': 1, 'b': 2, 'c': NULL}
 
 statement ok
 DETACH mixed;

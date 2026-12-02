@@ -63,6 +63,36 @@ static void CheckAlterExpressionIsSupported(const AlterInfo &info, const ParsedE
 	db.GetStorageManager().CheckExpressionEmptyMemberNamesAreSupported(expression);
 }
 
+//! Throws when a field ALTER changes a STRUCT with an empty member name below the storage version that can replay it
+static void CheckFieldAlterIsSupported(const AlterInfo &info, const LogicalType &old_type, const LogicalType &new_type,
+                                       AttachedDatabase &db) {
+	if (info.bind_mode == AlterBindMode::SKIP_BINDING) {
+		return;
+	}
+	auto &storage_manager = db.GetStorageManager();
+	if (storage_manager.GetStorageVersion() >= StorageManager::EMPTY_MEMBER_NAMES_VERSION_ADDED) {
+		return;
+	}
+	auto has_empty_member_name = [](const LogicalType &type) {
+		return TypeVisitor::Contains(type, [](const LogicalType &child) {
+			if (child.id() != LogicalTypeId::STRUCT || !child.HasParameters()) {
+				return false;
+			}
+			for (auto &entry : StructType::GetChildTypes(child)) {
+				if (entry.first.empty()) {
+					return true;
+				}
+			}
+			return false;
+		});
+	};
+	if (has_empty_member_name(old_type) || has_empty_member_name(new_type)) {
+		throw InvalidInputException(storage_manager.GetUnsupportedPriorToVersionReason(
+		    "ALTERs that add, drop or rename a field of a STRUCT with an empty member name",
+		    StorageManager::EMPTY_MEMBER_NAMES_VERSION_ADDED));
+	}
+}
+
 static void CheckTypeIsSupported(const LogicalType &logical_type, AttachedDatabase &db) {
 	if (TypeVisitor::Contains(logical_type, LogicalTypeId::TYPE)) {
 		throw InvalidInputException("A table cannot be created with a 'TYPE' column");
@@ -737,6 +767,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::AddField(ClientContext &context, AddFie
 		}
 		return nullptr;
 	}
+	CheckFieldAlterIsSupported(info, col.Type(), res.new_type, catalog.GetAttached());
 
 	// construct the struct remapping expression
 	vector<unique_ptr<ParsedExpression>> children;
@@ -991,6 +1022,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::RemoveField(ClientContext &context, Rem
 		}
 		return nullptr;
 	}
+	CheckFieldAlterIsSupported(info, col.Type(), res.new_type, catalog.GetAttached());
 
 	// construct the struct remapping expression
 	vector<unique_ptr<ParsedExpression>> children;
@@ -1086,6 +1118,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::RenameField(ClientContext &context, Ren
 	if (res.error.HasError()) {
 		res.error.Throw();
 	}
+	CheckFieldAlterIsSupported(info, col.Type(), res.new_type, catalog.GetAttached());
 
 	// construct the struct remapping expression
 	vector<unique_ptr<ParsedExpression>> children;
