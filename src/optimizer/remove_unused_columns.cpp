@@ -1435,7 +1435,7 @@ struct ScanFilterProjection {
 		}
 		// These slots have their final bindings now. Reuse normal binding and unused-input discovery, including
 		// when an unrelated extract causes repeated dependencies to collapse to a single column.
-		BindExpression(*deferred_filter, get, columns);
+		BindExpression(*deferred_filter, get, array_ptr<const ProjectionIndex>(columns.data(), columns.size()));
 		deferred_filter = nullptr;
 	}
 
