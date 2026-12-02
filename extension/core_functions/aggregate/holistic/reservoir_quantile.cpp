@@ -77,11 +77,6 @@ struct ReservoirQuantileState {
 		r_samp->ReplaceElement();
 	}
 
-	//! A uniform position in [lo, hi): a 32-bit draw scaled by the width, which never reaches hi
-	static idx_t RandomIndex(pcg32 &rng, idx_t lo, idx_t hi) {
-		return lo + static_cast<idx_t>(RandomEngine::NextRandom32(rng) * static_cast<double>(hi - lo));
-	}
-
 	//! Makes this state a copy of the sampled source in this state's arena, so that Combine leaves the source intact
 	void CopySampled(const ReservoirQuantileState &source, ArenaAllocator &allocator) {
 		D_ASSERT(source.r_samp && source.pos == len);
@@ -100,11 +95,11 @@ struct ReservoirQuantileState {
 		auto &sampler = *r_samp;
 		auto &rng = sampler.random;
 		// draw how many of the len slots come from this state's rows, without replacement from both row sets
-		double own_left = static_cast<double>(sampler.row_count);
-		double other_left = static_cast<double>(source.r_samp->row_count);
+		idx_t own_left = sampler.row_count;
+		idx_t other_left = source.r_samp->row_count;
 		idx_t keep = 0;
 		for (idx_t i = 0; i < len; i++) {
-			if (RandomEngine::NextRandom32(rng) * (own_left + other_left) < own_left) {
+			if (RandomEngine::NextRandomInteger64Below(rng, own_left + other_left) < own_left) {
 				keep++;
 				own_left--;
 			} else {
@@ -112,12 +107,13 @@ struct ReservoirQuantileState {
 			}
 		}
 		// a uniform subset of this sample in front, then a uniform subset of the source sample
+		// slot bounds fit in 32 bits, since the sample size is an INTEGER
 		for (idx_t i = 0; i < keep; i++) {
-			std::swap(v[i], v[RandomIndex(rng, i, len)]);
+			std::swap(v[i], v[i + rng(NumericCast<uint32_t>(len - i))]);
 		}
 		idx_t needed = len - keep;
 		for (idx_t i = 0; i < len && needed > 0; i++) {
-			if (RandomEngine::NextRandom32(rng) * static_cast<double>(len - i) < static_cast<double>(needed)) {
+			if (rng(NumericCast<uint32_t>(len - i)) < needed) {
 				v[len - needed] = source.v[i];
 				needed--;
 			}
@@ -128,7 +124,7 @@ struct ReservoirQuantileState {
 
 	//! the row replaces a uniform slot with probability len / row_count
 	void ReplaceUniform(T element) {
-		const auto slot = RandomEngine::NextRandomInteger64(r_samp->random) % r_samp->row_count;
+		const auto slot = RandomEngine::NextRandomInteger64Below(r_samp->random, r_samp->row_count);
 		if (slot < len) {
 			v[slot] = element;
 		}
