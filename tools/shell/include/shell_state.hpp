@@ -104,6 +104,13 @@ enum class PagerMode { PAGER_AUTOMATIC, PAGER_ON, PAGER_OFF };
 enum class MetadataResult : uint8_t { SUCCESS = 0, FAIL = 1, EXIT = 2, PRINT_USAGE = 3 };
 enum class HighlightMode : uint32_t { AUTOMATIC, MIXED_MODE, DARK_MODE, LIGHT_MODE };
 
+// Deliberately not a std::exception: command error handlers must not consume an explicit exit.
+struct ShellExitException {
+	explicit ShellExitException(int exit_code) : exit_code(exit_code) {
+	}
+	int exit_code;
+};
+
 enum class ExecuteSQLSingleValueResult {
 	SUCCESS,
 	EXECUTION_ERROR,
@@ -134,6 +141,8 @@ struct MetadataCommand {
 	const char *description;
 	idx_t match_size;
 	const char *extra_description;
+	//! Pass the remainder of the line as one argument instead of splitting it into words
+	bool raw_arguments;
 };
 
 struct ShellColumnInfo {
@@ -348,7 +357,8 @@ public:
 	void ShowConfiguration();
 	void ClearInterrupt();
 
-	static void Exit(int exit_code);
+	[[noreturn]] static void Exit(int exit_code);
+	static void IgnoreInterrupts();
 	static idx_t RenderLength(const char *str, idx_t str_len);
 	static idx_t RenderLength(duckdb::string_t str);
 	static idx_t RenderLength(const string &str);
@@ -426,13 +436,15 @@ public:
 	void ClearTempFile();
 	void NewTempFile(const char *zSuffix);
 	int DoMetaCommand(const string &zLine);
+	//! Run a command in the system shell, as used by "!CMD" and .shell/.system
+	int RunSystemCommand(const string &command);
 	idx_t PrintHelp(const char *zPattern);
 
 	void ShellAddHistory(const char *line);
 	int ShellLoadHistory(const char *path);
 	int ShellSaveHistory(const char *path);
 	int ShellSetHistoryMaxLength(idx_t max_length);
-	char *OneInputLine(FILE *in, char *zPrior, int isContinuation);
+	char *OneInputLine(FILE *in, char *&zPrior, int isContinuation);
 
 	int RunOneSqlLine(InputMode mode, char *zSql);
 	string GetDefaultDuckDBRC();
@@ -461,7 +473,7 @@ public:
 	//! On a failed run through a pipe with no agent detected and no -agent/-no-agent given: point at -agent
 	void PrintExitHint(int rc);
 	//! Print the planner's estimate of what a statement will read and return to stderr (agent mode)
-	void PrintQueryEstimate(const string &sql, const duckdb::SQLStatement &statement);
+	void PrintQueryEstimate(const duckdb::SQLStatement &statement);
 #if defined(_WIN32) || defined(WIN32)
 	static std::wstring Win32Utf8ToUnicode(const string &zText);
 	static std::wstring Win32Utf8ToUnicode(const char *) = delete;

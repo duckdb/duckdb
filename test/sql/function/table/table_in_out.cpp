@@ -482,7 +482,8 @@ struct OrdinalityEcho {
 		return OperatorResultType::NEED_MORE_INPUT;
 	}
 
-	static void PushdownComplexFilter(ClientContext &context, LogicalGet &get, FunctionData *bind_data,
+	static void PushdownComplexFilter(ClientContext &context, LogicalGet &get,
+	                                  optional_ptr<const FunctionData> bind_data,
 	                                  vector<unique_ptr<Expression>> &filters) {
 		filters.clear();
 	}
@@ -503,6 +504,23 @@ struct OrdinalityEcho {
 		con.Commit();
 	}
 };
+
+TEST_CASE("CTE filters inside an unvisited table-function input", "[tablefunction]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	OrdinalityEcho::Register(con, "complex_cte_input", true);
+	auto setup = con.Query("CREATE TABLE src AS SELECT i::INTEGER i FROM range(100) t(i);"
+	                       "SET explain_output='optimized_only'");
+	REQUIRE_NO_FAIL(*setup);
+	const string sql = "SELECT count(*) FROM complex_cte_input("
+	                   "(WITH a AS MATERIALIZED (SELECT * FROM src) SELECT i FROM a WHERE i=42))";
+	auto result = con.Query(sql);
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(CHECK_COLUMN(result, 0, {42}));
+	auto plan = con.Query("EXPLAIN " + sql);
+	REQUIRE_NO_FAIL(*plan);
+	REQUIRE(plan->Collection().GetValue(1, 0).ToString().find("Filters: i = 42") != string::npos);
+}
 
 TEST_CASE("WITH ORDINALITY reports unfiltered positions for table in-out functions", "[tablefunction]") {
 	DuckDB db(nullptr);

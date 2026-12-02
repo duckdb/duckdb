@@ -9,18 +9,28 @@
 #pragma once
 
 #include "duckdb/planner/table_filter.hpp"
+#include "duckdb/common/enums/filter_result.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/common/types.hpp"
 #include "duckdb/common/map.hpp"
+#include "duckdb/common/array_ptr.hpp"
+#include <functional>
 
 namespace duckdb {
+
+enum class TableFilterEvaluation { ROWS, STATISTICS_ONLY };
 
 class TableFilterSet {
 public:
 	void PushFilter(ProjectionIndex col_idx, unique_ptr<TableFilter> filter);
 	void PushMultiColumnFilter(unique_ptr<TableFilter> filter);
+	//! Normalize a completed batch of already-admitted scan filters, preserving their expression forms.
+	//! On contradiction, return UNSATISFIABLE without modifying the offending column's filter.
+	FilterResult Finalize();
 	bool HasFilters() const;
+	//! Includes both row filters and statistics-only predicates.
+	bool HasAnyFilters() const;
 	idx_t FilterCount() const;
 	bool HasMultiColumnFilters() const;
 	bool HasFilter(ProjectionIndex col_idx) const;
@@ -32,6 +42,12 @@ public:
 	void RemoveFilterByColumnIndex(ProjectionIndex col_idx);
 	void ClearFilters();
 	const vector<unique_ptr<TableFilter>> &GetMultiColumnFilters() const;
+	//! Dependencies map dense expression references to scan columns. Views are valid only during the callback.
+	void VisitFilters(const std::function<void(const TableFilter &, array_ptr<const ProjectionIndex>,
+	                                           TableFilterEvaluation)> &callback) const;
+	//! Visits each dependency, including repeated columns shared by different filters.
+	void VisitColumns(const std::function<void(ProjectionIndex)> &callback) const;
+	void RemapColumns(const std::function<ProjectionIndex(ProjectionIndex)> &remap);
 
 	bool Equals(TableFilterSet &other);
 	static bool Equals(TableFilterSet *left, TableFilterSet *right);
@@ -118,13 +134,24 @@ public:
 	void ClearFilters(const PhysicalOperator &op);
 	void PushFilter(const PhysicalOperator &op, ProjectionIndex column_index, unique_ptr<TableFilter> filter);
 
+	vector<shared_ptr<DynamicTableFilterSet>> AddDisjunction(ProjectionIndex column, idx_t alternative_count);
+	vector<reference<DynamicTableFilterSet>> GetDisjunctionFilters() const;
+
 	bool HasFilters() const;
 	unique_ptr<TableFilterSet> GetFinalTableFilters(const PhysicalTableScan &scan,
 	                                                optional_ptr<TableFilterSet> existing_filters) const;
 
 private:
+	unique_ptr<Expression> CopyColumnFilter(ProjectionIndex column) const;
+
+	struct FilterDisjunction {
+		ProjectionIndex column;
+		vector<shared_ptr<DynamicTableFilterSet>> alternatives;
+	};
+
 	mutable mutex lock;
 	reference_map_t<const PhysicalOperator, unique_ptr<TableFilterSet>> filters;
+	vector<FilterDisjunction> disjunctions;
 };
 
 } // namespace duckdb
