@@ -326,17 +326,21 @@ physical_plan	<REGEX>:.*Empty Result.*
 
 #################### bounds around transitions ####################
 
-# every value of a table is found through a filter on its shifted value, as a scan without pruning finds it
+# every value of a table is found through a filter on its shifted value, as often as a second table stores it shifted
 
 # the fall back of Los Angeles in 2026, when the local hour from 01:00 occurs twice
 statement ok
 CREATE OR REPLACE TABLE w AS SELECT to_timestamp(1793523600 - 7200 + range * 300) AS utc FROM range(49);
 
+statement ok
+CREATE OR REPLACE TABLE stored AS SELECT timezone('America/Los_Angeles', utc) AS shifted FROM w;
+
 loop i 0 49
 
 query I
 SELECT (SELECT count(*) FROM w WHERE timezone('America/Los_Angeles', utc) = timezone('America/Los_Angeles', to_timestamp(1793523600 - 7200 + {i} * 300)))
-     = (SELECT count(*) FILTER (WHERE timezone('America/Los_Angeles', utc) = timezone('America/Los_Angeles', to_timestamp(1793523600 - 7200 + {i} * 300))) FROM w);
+     = (SELECT count(*) FROM stored
+        WHERE shifted = timezone('America/Los_Angeles', to_timestamp(1793523600 - 7200 + {i} * 300)));
 ----
 true
 
@@ -346,11 +350,15 @@ endloop
 statement ok
 CREATE OR REPLACE TABLE w AS SELECT TIMESTAMP '2026-11-01 00:00:00' + to_minutes(range * 5) AS local FROM range(37);
 
+statement ok
+CREATE OR REPLACE TABLE stored AS SELECT timezone('America/Los_Angeles', local) AS shifted FROM w;
+
 loop i 0 37
 
 query I
 SELECT (SELECT count(*) FROM w WHERE timezone('America/Los_Angeles', local) = timezone('America/Los_Angeles', TIMESTAMP '2026-11-01 00:00:00' + to_minutes({i} * 5)))
-     = (SELECT count(*) FILTER (WHERE timezone('America/Los_Angeles', local) = timezone('America/Los_Angeles', TIMESTAMP '2026-11-01 00:00:00' + to_minutes({i} * 5))) FROM w);
+     = (SELECT count(*) FROM stored
+        WHERE shifted = timezone('America/Los_Angeles', TIMESTAMP '2026-11-01 00:00:00' + to_minutes({i} * 5)));
 ----
 true
 
@@ -360,11 +368,15 @@ endloop
 statement ok
 CREATE OR REPLACE TABLE w AS SELECT TIMESTAMP '2026-03-08 01:00:00' + to_minutes(range * 5) AS local FROM range(37);
 
+statement ok
+CREATE OR REPLACE TABLE stored AS SELECT timezone('America/Los_Angeles', local) AS shifted FROM w;
+
 loop i 0 37
 
 query I
 SELECT (SELECT count(*) FROM w WHERE timezone('America/Los_Angeles', local) = timezone('America/Los_Angeles', TIMESTAMP '2026-03-08 01:00:00' + to_minutes({i} * 5)))
-     = (SELECT count(*) FILTER (WHERE timezone('America/Los_Angeles', local) = timezone('America/Los_Angeles', TIMESTAMP '2026-03-08 01:00:00' + to_minutes({i} * 5))) FROM w);
+     = (SELECT count(*) FROM stored
+        WHERE shifted = timezone('America/Los_Angeles', TIMESTAMP '2026-03-08 01:00:00' + to_minutes({i} * 5)));
 ----
 true
 
@@ -376,11 +388,14 @@ endloop
 statement ok
 CREATE OR REPLACE TABLE w AS SELECT to_timestamp(s) AS utc FROM (VALUES (1772960400), (1772964000), (1781524800), (1793523599), (1793523600), (1793525400)) t(s);
 
+statement ok
+CREATE OR REPLACE TABLE stored AS SELECT timezone('America/Los_Angeles', utc) AS shifted FROM w;
+
 foreach s 1772960400 1772964000 1781524800 1793523599 1793523600 1793525400
 
 query I
 SELECT (SELECT count(*) FROM w WHERE timezone('America/Los_Angeles', utc) = timezone('America/Los_Angeles', to_timestamp({s})))
-     = (SELECT count(*) FILTER (WHERE timezone('America/Los_Angeles', utc) = timezone('America/Los_Angeles', to_timestamp({s}))) FROM w);
+     = (SELECT count(*) FROM stored WHERE shifted = timezone('America/Los_Angeles', to_timestamp({s})));
 ----
 true
 
@@ -390,11 +405,14 @@ endloop
 statement ok
 CREATE OR REPLACE TABLE w AS SELECT to_timestamp(s) AS utc FROM (VALUES (1762072200), (1762074000), (1768478400), (1772963999), (1772964000), (1772967600)) t(s);
 
+statement ok
+CREATE OR REPLACE TABLE stored AS SELECT timezone('America/Los_Angeles', utc) AS shifted FROM w;
+
 foreach s 1762072200 1762074000 1768478400 1772963999 1772964000 1772967600
 
 query I
 SELECT (SELECT count(*) FROM w WHERE timezone('America/Los_Angeles', utc) = timezone('America/Los_Angeles', to_timestamp({s})))
-     = (SELECT count(*) FILTER (WHERE timezone('America/Los_Angeles', utc) = timezone('America/Los_Angeles', to_timestamp({s}))) FROM w);
+     = (SELECT count(*) FROM stored WHERE shifted = timezone('America/Los_Angeles', to_timestamp({s})));
 ----
 true
 
@@ -404,11 +422,14 @@ endloop
 statement ok
 CREATE OR REPLACE TABLE w AS SELECT to_timestamp(s) AS utc FROM (VALUES (923216400), (923220000), (930830400), (941360399), (941360400), (941362200)) t(s);
 
+statement ok
+CREATE OR REPLACE TABLE stored AS SELECT timezone('America/Los_Angeles', utc) AS shifted FROM w;
+
 foreach s 923216400 923220000 930830400 941360399 941360400 941362200
 
 query I
 SELECT (SELECT count(*) FROM w WHERE timezone('America/Los_Angeles', utc) = timezone('America/Los_Angeles', to_timestamp({s})))
-     = (SELECT count(*) FILTER (WHERE timezone('America/Los_Angeles', utc) = timezone('America/Los_Angeles', to_timestamp({s}))) FROM w);
+     = (SELECT count(*) FROM stored WHERE shifted = timezone('America/Los_Angeles', to_timestamp({s})));
 ----
 true
 
@@ -418,11 +439,14 @@ endloop
 statement ok
 CREATE OR REPLACE TABLE w AS SELECT to_timestamp(s) AS utc FROM (VALUES (1194165000), (1194166800), (1200398400), (1205056799), (1205056800), (1205060400)) t(s);
 
+statement ok
+CREATE OR REPLACE TABLE stored AS SELECT timezone('America/Los_Angeles', utc) AS shifted FROM w;
+
 foreach s 1194165000 1194166800 1200398400 1205056799 1205056800 1205060400
 
 query I
 SELECT (SELECT count(*) FROM w WHERE timezone('America/Los_Angeles', utc) = timezone('America/Los_Angeles', to_timestamp({s})))
-     = (SELECT count(*) FILTER (WHERE timezone('America/Los_Angeles', utc) = timezone('America/Los_Angeles', to_timestamp({s}))) FROM w);
+     = (SELECT count(*) FROM stored WHERE shifted = timezone('America/Los_Angeles', to_timestamp({s})));
 ----
 true
 
@@ -432,11 +456,14 @@ endloop
 statement ok
 CREATE OR REPLACE TABLE w AS SELECT to_timestamp(s) AS utc FROM (VALUES (1735689600), (1762072200), (1762074000), (1781524800), (1793523599), (1798675200)) t(s);
 
+statement ok
+CREATE OR REPLACE TABLE stored AS SELECT timezone('America/Los_Angeles', utc) AS shifted FROM w;
+
 foreach s 1735689600 1762072200 1762074000 1781524800 1793523599 1798675200
 
 query I
 SELECT (SELECT count(*) FROM w WHERE timezone('America/Los_Angeles', utc) = timezone('America/Los_Angeles', to_timestamp({s})))
-     = (SELECT count(*) FILTER (WHERE timezone('America/Los_Angeles', utc) = timezone('America/Los_Angeles', to_timestamp({s}))) FROM w);
+     = (SELECT count(*) FROM stored WHERE shifted = timezone('America/Los_Angeles', to_timestamp({s})));
 ----
 true
 
@@ -468,11 +495,14 @@ endloop
 statement ok
 CREATE OR REPLACE TABLE w AS SELECT to_timestamp(1325232000 + range * 300) AS utc FROM range(49);
 
+statement ok
+CREATE OR REPLACE TABLE stored AS SELECT timezone('Pacific/Apia', utc) AS shifted FROM w;
+
 loop i 0 49
 
 query I
 SELECT (SELECT count(*) FROM w WHERE timezone('Pacific/Apia', utc) = timezone('Pacific/Apia', to_timestamp(1325232000 + {i} * 300)))
-     = (SELECT count(*) FILTER (WHERE timezone('Pacific/Apia', utc) = timezone('Pacific/Apia', to_timestamp(1325232000 + {i} * 300))) FROM w);
+     = (SELECT count(*) FROM stored WHERE shifted = timezone('Pacific/Apia', to_timestamp(1325232000 + {i} * 300)));
 ----
 true
 
@@ -481,11 +511,15 @@ endloop
 statement ok
 CREATE OR REPLACE TABLE w AS SELECT TIMESTAMP '2011-12-29 22:00:00' + to_minutes(range * 30) AS local FROM range(57);
 
+statement ok
+CREATE OR REPLACE TABLE stored AS SELECT timezone('Pacific/Apia', local) AS shifted FROM w;
+
 loop i 0 57
 
 query I
 SELECT (SELECT count(*) FROM w WHERE timezone('Pacific/Apia', local) = timezone('Pacific/Apia', TIMESTAMP '2011-12-29 22:00:00' + to_minutes({i} * 30)))
-     = (SELECT count(*) FILTER (WHERE timezone('Pacific/Apia', local) = timezone('Pacific/Apia', TIMESTAMP '2011-12-29 22:00:00' + to_minutes({i} * 30))) FROM w);
+     = (SELECT count(*) FROM stored
+        WHERE shifted = timezone('Pacific/Apia', TIMESTAMP '2011-12-29 22:00:00' + to_minutes({i} * 30)));
 ----
 true
 
@@ -495,11 +529,15 @@ endloop
 statement ok
 CREATE OR REPLACE TABLE w AS SELECT to_timestamp(1712408400 + range * 900) AS utc FROM range(17);
 
+statement ok
+CREATE OR REPLACE TABLE stored AS SELECT timezone('Australia/Lord_Howe', utc) AS shifted FROM w;
+
 loop i 0 17
 
 query I
 SELECT (SELECT count(*) FROM w WHERE timezone('Australia/Lord_Howe', utc) = timezone('Australia/Lord_Howe', to_timestamp(1712408400 + {i} * 900)))
-     = (SELECT count(*) FILTER (WHERE timezone('Australia/Lord_Howe', utc) = timezone('Australia/Lord_Howe', to_timestamp(1712408400 + {i} * 900))) FROM w);
+     = (SELECT count(*) FROM stored
+        WHERE shifted = timezone('Australia/Lord_Howe', to_timestamp(1712408400 + {i} * 900)));
 ----
 true
 
@@ -511,11 +549,14 @@ foreach zone Europe/Dublin Africa/Casablanca
 statement ok
 CREATE OR REPLACE TABLE w AS SELECT to_timestamp(1771027200 + range * 43200) AS utc FROM range(80);
 
+statement ok
+CREATE OR REPLACE TABLE stored AS SELECT timezone('{zone}', utc) AS shifted FROM w;
+
 loop i 0 80
 
 query I
 SELECT (SELECT count(*) FROM w WHERE timezone('{zone}', utc) = timezone('{zone}', to_timestamp(1771027200 + {i} * 43200)))
-     = (SELECT count(*) FILTER (WHERE timezone('{zone}', utc) = timezone('{zone}', to_timestamp(1771027200 + {i} * 43200))) FROM w);
+     = (SELECT count(*) FROM stored WHERE shifted = timezone('{zone}', to_timestamp(1771027200 + {i} * 43200)));
 ----
 true
 
@@ -524,11 +565,14 @@ endloop
 statement ok
 CREATE OR REPLACE TABLE w AS SELECT to_timestamp(s) AS utc FROM (VALUES (1774742400), (1774746000), (1782907200), (1792889999), (1792890000), (1792891800)) t(s);
 
+statement ok
+CREATE OR REPLACE TABLE stored AS SELECT timezone('{zone}', utc) AS shifted FROM w;
+
 foreach s 1774742400 1774746000 1782907200 1792889999 1792890000 1792891800
 
 query I
 SELECT (SELECT count(*) FROM w WHERE timezone('{zone}', utc) = timezone('{zone}', to_timestamp({s})))
-     = (SELECT count(*) FILTER (WHERE timezone('{zone}', utc) = timezone('{zone}', to_timestamp({s}))) FROM w);
+     = (SELECT count(*) FROM stored WHERE shifted = timezone('{zone}', to_timestamp({s})));
 ----
 true
 
