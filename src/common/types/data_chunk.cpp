@@ -34,6 +34,7 @@ DataChunk::~DataChunk() {
 
 void DataChunk::InitializeEmpty(const vector<LogicalType> &types) {
 	D_ASSERT(data.empty());
+	data.reserve(types.size());
 	for (idx_t i = 0; i < types.size(); i++) {
 		data.emplace_back(types[i], nullptr);
 	}
@@ -57,6 +58,8 @@ void DataChunk::Initialize(Allocator &allocator, const vector<LogicalType> &type
                            idx_t capacity) {
 	D_ASSERT(types.size() == initialize.size());
 	D_ASSERT(data.empty());
+	data.reserve(types.size());
+	vector_caches.reserve(types.size());
 
 	for (idx_t i = 0; i < types.size(); i++) {
 		// We copy the type here so we don't create another reference to the same LogicalTypeInfo
@@ -428,25 +431,6 @@ unsafe_unique_array<UnifiedVectorFormat> DataChunk::ToUnifiedFormat() {
 		data[col_idx].ToUnifiedFormat(unified_data[col_idx]);
 	}
 	return unified_data;
-}
-
-void DataChunk::Hash(Vector &result) {
-	D_ASSERT(result.GetType().id() == LogicalType::HASH);
-	auto hash_count = size();
-	VectorOperations::Hash(data[0], result, hash_count);
-	for (idx_t i = 1; i < ColumnCount(); i++) {
-		VectorOperations::CombineHash(result, data[i], hash_count);
-	}
-}
-
-void DataChunk::Hash(vector<idx_t> &column_ids, Vector &result) {
-	D_ASSERT(result.GetType().id() == LogicalType::HASH);
-	D_ASSERT(!column_ids.empty());
-	auto hash_count = size();
-	VectorOperations::Hash(data[column_ids[0]], result, hash_count);
-	for (idx_t i = 1; i < column_ids.size(); i++) {
-		VectorOperations::CombineHash(result, data[column_ids[i]], hash_count);
-	}
 }
 
 void DataChunk::Verify(ClientContext &context) {

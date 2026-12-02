@@ -112,8 +112,8 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownLeftJoin(unique_ptr<LogicalO
                                                              unordered_set<TableIndex> &left_bindings,
                                                              unordered_set<TableIndex> &right_bindings) {
 	auto &join = op->Cast<LogicalJoin>();
-	FilterPushdown left_pushdown(optimizer, projection_mode);
-	FilterPushdown right_pushdown(optimizer, projection_mode);
+	auto left_pushdown = CreateChildPushdown();
+	auto right_pushdown = CreateChildPushdown();
 	// for a comparison join we create a FilterCombiner that checks if we can push conditions on LHS join conditions
 	// into the RHS of the join
 	FilterCombiner filter_combiner(optimizer);

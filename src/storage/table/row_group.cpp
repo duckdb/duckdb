@@ -257,9 +257,8 @@ void RowGroup::InitializeEmpty(const vector<LogicalType> &types, ColumnDataType 
 }
 
 void ColumnScanState::PushDownCast(const LogicalType &original_type, const LogicalType &cast_type) {
-	D_ASSERT(context.Valid());
 	D_ASSERT(!expression_state);
-	auto &client_context = *context.GetClientContext();
+	auto &client_context = *context.get().TryGetClientContext();
 
 	auto input = make_uniq<BoundReferenceExpression>(original_type, 0ULL);
 	auto cast_expression = BoundCastExpression::AddCastToType(client_context, std::move(input), cast_type);
@@ -270,7 +269,7 @@ void ColumnScanState::PushDownCast(const LogicalType &original_type, const Logic
 	expression_state->expression = std::move(cast_expression);
 }
 
-void ColumnScanState::Initialize(const QueryContext &context_p, const LogicalType &type, const StorageIndex &column_id,
+void ColumnScanState::Initialize(Context &context_p, const LogicalType &type, const StorageIndex &column_id,
                                  optional_ptr<TableScanOptions> options) {
 	auto &children = column_id.GetChildIndexes();
 	// Register the options in the state
@@ -304,7 +303,7 @@ void ColumnScanState::Initialize(const QueryContext &context_p, const LogicalTyp
 		auto &struct_children = StructType::GetChildTypes(type);
 		child_states.reserve(struct_children.size() + 1);
 		for (idx_t i = 0; i <= struct_children.size(); i++) {
-			child_states.emplace_back(parent);
+			child_states.emplace_back(parent, context);
 		}
 
 		if (children.empty()) {
@@ -315,7 +314,6 @@ void ColumnScanState::Initialize(const QueryContext &context_p, const LogicalTyp
 			}
 		} else {
 			if (storage_index.IsPushdownExtract()) {
-				D_ASSERT(context.Valid());
 				scan_child_column.resize(1, true);
 				D_ASSERT(children.size() == 1);
 				auto &child = children[0];
@@ -340,37 +338,36 @@ void ColumnScanState::Initialize(const QueryContext &context_p, const LogicalTyp
 	} else if (type.InternalType() == PhysicalType::LIST) {
 		// validity + list child
 		for (idx_t i = 0; i < 2; i++) {
-			child_states.emplace_back(parent);
+			child_states.emplace_back(parent, context);
 		}
 		child_states[1].Initialize(context, ListType::GetChildType(type), options);
 		child_states[0].scan_options = options;
 	} else if (type.InternalType() == PhysicalType::ARRAY) {
 		// validity + array child
 		for (idx_t i = 0; i < 2; i++) {
-			child_states.emplace_back(parent);
+			child_states.emplace_back(parent, context);
 		}
 		child_states[0].scan_options = options;
 		child_states[1].Initialize(context, ArrayType::GetChildType(type), options);
 	} else {
 		// validity
-		child_states.emplace_back(parent);
+		child_states.emplace_back(parent, context);
 		child_states[0].scan_options = options;
 	}
 }
 
-void ColumnScanState::Initialize(const QueryContext &context_p, const LogicalType &type,
-                                 optional_ptr<TableScanOptions> options) {
+void ColumnScanState::Initialize(Context &context_p, const LogicalType &type, optional_ptr<TableScanOptions> options) {
 	auto column_id = StorageIndex(0);
 	Initialize(context_p, type, column_id, options);
 }
 
-void CollectionScanState::Initialize(const QueryContext &context_p, const vector<LogicalType> &types) {
-	context = context_p;
+void CollectionScanState::Initialize(Context &context_p, const vector<LogicalType> &types) {
+	context = &context_p;
 	auto &column_ids = GetColumnIds();
 	D_ASSERT(column_scans.empty());
 	column_scans.reserve(column_ids.size());
 	for (idx_t i = 0; i < column_ids.size(); i++) {
-		column_scans.emplace_back(*this);
+		column_scans.emplace_back(*this, context_p);
 	}
 	for (idx_t i = 0; i < column_ids.size(); i++) {
 		if (column_ids[i].IsRowIdColumn() || column_ids[i].IsRowNumberColumn()) {
@@ -378,7 +375,7 @@ void CollectionScanState::Initialize(const QueryContext &context_p, const vector
 		}
 		auto index = column_ids[i].GetPrimaryIndex();
 		auto &type = types[index];
-		column_scans[i].Initialize(context, type, column_ids[i], &GetOptions());
+		column_scans[i].Initialize(*context, type, column_ids[i], &GetOptions());
 	}
 }
 
@@ -850,7 +847,7 @@ void RowGroup::PrefetchScanIO(CollectionScanState &state, idx_t row_count) const
 	PrefetchState prefetch_state;
 	const idx_t start_row = state.vector_index * STANDARD_VECTOR_SIZE;
 	CollectScanBlocks(state, start_row, start_row + row_count, prefetch_state);
-	GetBlockManager().buffer_manager.Prefetch(state.context, prefetch_state.blocks);
+	GetBlockManager().buffer_manager.Prefetch(*state.context, prefetch_state.blocks);
 }
 
 vector<unique_ptr<AsyncTask>> RowGroup::CollectScanIOTasks(CollectionScanState &state, idx_t row_count) const {
@@ -860,7 +857,7 @@ vector<unique_ptr<AsyncTask>> RowGroup::CollectScanIOTasks(CollectionScanState &
 	PrefetchState prefetch_state;
 	const idx_t start_row = state.vector_index * STANDARD_VECTOR_SIZE;
 	CollectScanBlocks(state, start_row, start_row + row_count, prefetch_state);
-	return GetBlockManager().buffer_manager.CreatePrefetchTasks(state.context, prefetch_state.blocks);
+	return GetBlockManager().buffer_manager.CreatePrefetchTasks(*state.context, prefetch_state.blocks);
 }
 
 vector<unique_ptr<AsyncTask>> RowGroup::CollectAssignmentIOTasks(CollectionScanState &state) const {
@@ -869,7 +866,7 @@ vector<unique_ptr<AsyncTask>> RowGroup::CollectAssignmentIOTasks(CollectionScanS
 	}
 	PrefetchState prefetch_state;
 	CollectAssignmentBlocks(state, prefetch_state);
-	return GetBlockManager().buffer_manager.CreatePrefetchTasks(state.context, prefetch_state.blocks);
+	return GetBlockManager().buffer_manager.CreatePrefetchTasks(*state.context, prefetch_state.blocks);
 }
 
 void RowGroup::CollectAssignmentBlocks(CollectionScanState &state, PrefetchState &prefetch_state) const {
@@ -1145,7 +1142,8 @@ void RowGroup::Scan(CollectionScanState &state, DataChunk &result, TableScanType
 // RowGroupVersionInfo
 //===--------------------------------------------------------------------===//
 RowGroupVersionInfo::RowGroupVersionInfo(vector<MetaBlockPointer> deletes_pointers_p)
-    : deletes_pointers(std::move(deletes_pointers_p)), deletes_is_loaded(false), version_info(nullptr) {
+    : deletes_pointers(std::move(deletes_pointers_p)), deletes_is_loaded(false), has_reverted_appends(false),
+      version_info(nullptr) {
 }
 
 bool RowGroupVersionInfo::HasUnloadedDeletes() const {
@@ -1277,6 +1275,8 @@ void RowGroup::RevertAppend(idx_t new_count) {
 	if (new_count > this->count) {
 		throw InternalException("RowGroup::RevertAppend new_count out of range");
 	}
+	// set before reverting: once the reverted rows look visible, readers must already see the flag
+	version_info->MarkRevertedAppend();
 	// version info or columns that are not loaded hold no appended rows
 	auto vinfo = GetVersionInfoIfLoaded();
 	if (vinfo) {
@@ -1716,7 +1716,7 @@ RowGroupWriteData RowGroup::WriteToDisk(RowGroupWriter &writer) {
 	auto result_row_group = make_shared_ptr<RowGroup>(GetCollection(), this->count);
 	result_row_group->columns.resize(GetColumnCount());
 	result_row_group->column_pointers.resize(GetColumnCount());
-	// the rewritten row group shares the version info: deletes stay visible through both
+	// the rewritten row group shares the version info: deletes and reverted appends stay visible through both
 	result_row_group->version_info = version_info;
 	if (is_loaded) {
 		result_row_group->is_loaded = unique_ptr<atomic<bool>[]>(new atomic<bool>[GetColumnCount()]);
@@ -2117,17 +2117,41 @@ PartitionStatistics RowGroup::GetPartitionStats(SegmentNode<RowGroup> &row_group
 		result.count = row_group_ref.count;
 	}
 	result.count_type = has_uncommitted_changes ? CountType::COUNT_APPROXIMATE : CountType::COUNT_EXACT;
-	const bool is_exact = result.count == row_group_ref.count && (!vinfo || !vinfo->HasDeletes());
+	const bool is_exact = result.count == row_group_ref.count && (!vinfo || !vinfo->HasDeletes()) &&
+	                      !row_group_ref.version_info->HasRevertedAppends();
 	result.partition_row_group = make_shared_ptr<DuckDBPartitionRowGroup>(row_group.ReferenceNode(), is_exact);
 
 	return result;
 }
 
+bool RowGroup::ColumnStatsReflectVisibleRows(const StorageIndex &column_idx, TransactionData transaction) {
+	if (HasUnloadedDeletes()) {
+		return false;
+	}
+	auto vinfo = GetVersionInfoIfLoaded();
+	if (vinfo) {
+		if (vinfo->HasDeletes()) {
+			return false;
+		}
+		if (GetVisibleRowCount(transaction) != count) {
+			return false;
+		}
+	}
+	if (version_info->HasRevertedAppends()) {
+		return false;
+	}
+	auto primary_idx = column_idx.GetPrimaryIndex();
+	if (ColumnIsLoaded(primary_idx) && GetColumn(primary_idx).HasAnyUpdates()) {
+		return false;
+	}
+	return true;
+}
+
 //===--------------------------------------------------------------------===//
 // GetColumnSegmentInfo
 //===--------------------------------------------------------------------===//
-void RowGroup::GetColumnSegmentInfo(const QueryContext &context, idx_t row_group_index,
-                                    vector<ColumnSegmentInfo> &result, const ColumnSegmentInfoScanOptions &options) {
+void RowGroup::GetColumnSegmentInfo(Context &context, idx_t row_group_index, vector<ColumnSegmentInfo> &result,
+                                    const ColumnSegmentInfoScanOptions &options) {
 	for (idx_t col_idx = 0; col_idx < GetColumnCount(); col_idx++) {
 		if (options.loaded_segments_only && !ColumnIsLoaded(col_idx)) {
 			// column is not loaded - skip it
