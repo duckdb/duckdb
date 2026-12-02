@@ -10,6 +10,8 @@
 #include "duckdb/parser/peg/tokenizer/parser_tokenizer.hpp"
 #include "duckdb/parser/peg/transformer/peg_transformer.hpp"
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/error_data.hpp"
+#include "utf8proc_wrapper.hpp"
 
 #include <algorithm>
 #include <utility>
@@ -374,22 +376,36 @@ const char *BracketName(const string &bracket) {
 	return "brace";
 }
 
-//! " at line 2, column 7" for a token, if the query text is known
+//! " at line 2, column 7" for a token, if the query text is known. Lines and columns are counted the way the line
+//! under an error message is rendered (QueryErrorContext::Format): a line ends with a line feed or a carriage return
+//! that no line feed follows, and a column is a character as it is displayed (a grapheme cluster), not a byte.
 string TokenPosition(const TokenIterator &tokens, idx_t index) {
 	auto source = tokens.Source();
 	auto offset = tokens.GetToken(index).offset;
 	if (!source || offset > source->size()) {
 		return string();
 	}
+	auto &text = *source;
 	idx_t line = 1;
 	idx_t line_start = 0;
 	for (idx_t i = 0; i < offset; i++) {
-		if ((*source)[i] == '\n') {
+		if (text[i] == '\n' || (text[i] == '\r' && (i + 1 >= offset || text[i + 1] != '\n'))) {
 			line++;
 			line_start = i + 1;
 		}
 	}
-	return " at line " + to_string(line) + ", column " + to_string(offset - line_start + 1);
+	idx_t column = 1;
+	auto line_text = text.c_str() + line_start;
+	const idx_t line_length = offset - line_start;
+	if (Utf8Proc::IsValid(line_text, line_length)) {
+		for (idx_t position = 0; position < line_length;) {
+			position = Utf8Proc::NextGraphemeCluster(line_text, line_length, position);
+			column++;
+		}
+	} else {
+		column += line_length;
+	}
+	return " at line " + to_string(line) + ", column " + to_string(column);
 }
 
 //! The innermost bracket that is open at `index`, if any
@@ -2291,6 +2307,25 @@ bool EditedTokensMatch(const TokenIterator &edited_tokens, const TokenIterator &
 
 enum class ParseOutcome { PARSES, FAILS_IN_EDIT, FAILS_LATER };
 
+//! Whether an exception is one the tokenizer and the transformer reject a text with that is not a valid statement:
+//! a ParserException, a NotImplementedException for syntax that is not supported, and for a value that does not fit
+//! where it stands an InvalidInputException, a BinderException, or the ConversionException or OutOfRangeException of
+//! a cast. Anything else (an internal error, an interrupt, running out of memory) is not about the statement and is
+//! not for this file to handle.
+bool RejectsStatement(const Exception &exception) {
+	switch (ErrorData(exception).Type()) {
+	case ExceptionType::PARSER:
+	case ExceptionType::NOT_IMPLEMENTED:
+	case ExceptionType::INVALID_INPUT:
+	case ExceptionType::BINDER:
+	case ExceptionType::CONVERSION:
+	case ExceptionType::OUT_OF_RANGE:
+		return true;
+	default:
+		return false;
+	}
+}
+
 //! Parses the edited statement the way the parser does - tokenizer, grammar and transformer of this connection - and
 //! tells whether it parses as what the edits mean. A failure behind the last edit is an error the edit is not about.
 //! With `parsed` the statement is returned.
@@ -2325,8 +2360,11 @@ ParseOutcome ParseSuggestion(const EditedText &edited, const TokenIterator &toke
 			*parsed = std::move(statement);
 		}
 		return ParseOutcome::PARSES;
-	} catch (std::exception &) { // NOLINT
-		// an error of the tokenizer or the transformer: it has no position to compare
+	} catch (const Exception &exception) {
+		if (!RejectsStatement(exception)) {
+			throw;
+		}
+		// the tokenizer or the transformer rejects the statement: such an error has no position to compare
 		return ParseOutcome::FAILS_LATER;
 	}
 }
@@ -2355,8 +2393,11 @@ void ResolveKeywordChoice(SyntaxHint &hint, const TokenIterator &tokens, const C
 		}
 		try {
 			result = parsed->ToString();
-		} catch (std::exception &) { // NOLINT
-			// a statement that cannot be written back is like no other
+		} catch (const Exception &exception) {
+			if (!RejectsStatement(exception)) {
+				throw;
+			}
+			// a statement that cannot be written back (not every kind of statement can) is like no other
 			result = "?" + to_string(unprintable++);
 		}
 		return true;
@@ -2532,10 +2573,20 @@ ParserException StatementSyntaxError(const TokenIterator &tokens, idx_t error_in
 	static constexpr idx_t MAX_HINT_TOKENS = 5000;
 	const bool compute_hints = tokens.Size() <= MAX_HINT_TOKENS;
 
+	// The error without a hint is what the statement gets whatever happens below: if looking for a hint fails the way
+	// a statement is rejected (see RejectsStatement), the syntax error is still what is reported. An internal error is
+	// not contained: it is a bug and propagates.
 	SyntaxHint hint(string(), error_index);
 	if (compute_hints) {
-		hint = FindHint(tokens, error_index, grammar, options);
-		VerifyHint(hint, tokens, grammar, options);
+		try {
+			hint = FindHint(tokens, error_index, grammar, options);
+			VerifyHint(hint, tokens, grammar, options);
+		} catch (const Exception &exception) {
+			if (!RejectsStatement(exception)) {
+				throw;
+			}
+			hint = SyntaxHint(string(), error_index);
+		}
 	}
 	auto error = BuildMessage(tokens, error_index, hint);
 	auto extra_info = Exception::InitializeExtraInfo("SYNTAX_ERROR", error.location);

@@ -359,3 +359,15 @@ SELECT a FORM t
 ----
 <REGEX>:.*LINE 1: SELECT a FORM t\n {17}\^\^\^\^.*
 
+
+# the position of an open bracket counts characters, not bytes, and lines as the line under the message does
+statement error
+SELECT 'ééé', (1
+----
+The "(" at line 1, column 15 is not closed
+
+statement error
+SELECT 'ééé',
+  '日本', (1
+----
+The "(" at line 2, column 9 is not closed
