@@ -8,9 +8,11 @@
 
 #pragma once
 
+#include "duckdb/common/bignum.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 #include "core_functions/aggregate/quantile_helpers.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/operator/interpolate.hpp"
@@ -52,20 +54,19 @@ struct QuantileCursor {
 	inline idx_t Seek(idx_t row_idx) {
 		if (!RowIsVisible(row_idx)) {
 			inputs.Seek(row_idx, scan, page);
-			data = FlatVector::GetData<INPUT_TYPE>(page.data[0]);
-			validity = &FlatVector::ValidityMutable(page.data[0]);
+			values = make_uniq<VectorIterator<INPUT_TYPE>>(page.data[0]);
 		}
 		return RowOffset(row_idx);
 	}
 
 	inline const INPUT_TYPE &operator[](idx_t row_idx) {
 		const auto offset = Seek(row_idx);
-		return data[offset];
+		return (*values)[offset].GetValueUnsafe();
 	}
 
 	inline bool RowIsValid(idx_t row_idx) {
 		const auto offset = Seek(row_idx);
-		return validity->RowIsValid(offset);
+		return (*values)[offset].IsValid();
 	}
 
 	inline bool CannotHaveNull() {
@@ -78,10 +79,8 @@ struct QuantileCursor {
 	ColumnDataScanState scan;
 	//! The data chunk paged into into
 	DataChunk page;
-	//! The data pointer
-	const INPUT_TYPE *data = nullptr;
-	//! The validity mask
-	const ValidityMask *validity = nullptr;
+	//! Cell access into the page, rebuilt per page load - scans can return constant and dictionary vectors
+	unique_ptr<VectorIterator<INPUT_TYPE>> values;
 	//! Paged chunks do not track this but it is really necessary for performance
 	bool cannot_have_null;
 };
@@ -167,6 +166,20 @@ template <>
 interval_t QuantileCast::Operation(const dtime_t &src, Vector &result);
 template <>
 string_t QuantileCast::Operation(const string_t &src, Vector &result);
+template <>
+bignum_t QuantileCast::Operation(const bignum_t &src, Vector &result);
+
+//! Linear interpolation between two quantile values; a value without a fixed size is allocated in the result vector
+struct QuantileInterpolate {
+	template <class TARGET_TYPE>
+	static inline TARGET_TYPE Operation(const TARGET_TYPE &lo, const double d, const TARGET_TYPE &hi, Vector &result) {
+		return InterpolateOperator::Operation<TARGET_TYPE>(lo, d, hi);
+	}
+};
+
+//! The unscaled values of DECIMALs wider than 38 digits (BIGNUM blobs) interpolate exactly
+template <>
+bignum_t QuantileInterpolate::Operation(const bignum_t &lo, const double d, const bignum_t &hi, Vector &result);
 
 // Continuous interpolation
 template <bool DISCRETE>
@@ -184,7 +197,7 @@ struct QuantileInterpolator {
 		} else {
 			auto lo = QuantileCast::Operation<ACCESS_TYPE, TARGET_TYPE>(accessor(lidx), result);
 			auto hi = QuantileCast::Operation<ACCESS_TYPE, TARGET_TYPE>(accessor(hidx), result);
-			return InterpolateOperator::Operation<TARGET_TYPE>(lo, RN - FRN, hi);
+			return QuantileInterpolate::Operation<TARGET_TYPE>(lo, RN - FRN, hi, result);
 		}
 	}
 
@@ -200,7 +213,7 @@ struct QuantileInterpolator {
 			std::nth_element(v_t + FRN, v_t + CRN, v_t + end, comp);
 			auto lo = QuantileCast::Operation<ACCESS_TYPE, TARGET_TYPE>(accessor(v_t[FRN]), result);
 			auto hi = QuantileCast::Operation<ACCESS_TYPE, TARGET_TYPE>(accessor(v_t[CRN]), result);
-			return InterpolateOperator::Operation<TARGET_TYPE>(lo, RN - FRN, hi);
+			return QuantileInterpolate::Operation<TARGET_TYPE>(lo, RN - FRN, hi, result);
 		}
 	}
 
@@ -211,7 +224,7 @@ struct QuantileInterpolator {
 		} else {
 			auto lo = QuantileCast::Operation<INPUT_TYPE, TARGET_TYPE>(dest[0], result);
 			auto hi = QuantileCast::Operation<INPUT_TYPE, TARGET_TYPE>(dest[1], result);
-			return InterpolateOperator::Operation<TARGET_TYPE>(lo, RN - FRN, hi);
+			return QuantileInterpolate::Operation<TARGET_TYPE>(lo, RN - FRN, hi, result);
 		}
 	}
 
@@ -355,11 +368,11 @@ struct QuantileSortTree {
 		while (inputs.Scan(scan, sort)) {
 			const auto row_idx = scan.current_row_index;
 			if (filter_mask.CanHaveNull() || !partition.all_valid[0]) {
-				auto &key = sort.data[0];
-				auto &validity = FlatVector::ValidityMutable(key);
+				// scans can return constant and dictionary vectors - read their validity in place
+				auto validity = sort.data[0].Validity();
 				idx_t filtered = 0;
 				for (sel_t i = 0; i < sort.size(); ++i) {
-					if (filter_mask.RowIsValid(i + row_idx) && validity.RowIsValid(i)) {
+					if (filter_mask.RowIsValid(i + row_idx) && validity.IsValid(i)) {
 						filter_sel[filtered++] = i;
 					}
 				}
