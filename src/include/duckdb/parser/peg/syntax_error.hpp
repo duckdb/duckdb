@@ -18,10 +18,17 @@ struct CompiledGrammar;
 
 //! What a syntax error says about its hint in the extra info of the ParserException
 struct SyntaxErrorInfo {
-	//! What the hint proposes to write, as a JSON array of query texts: the text that was sent with the failing
-	//! statement repaired, one per alternative, in the order the hint names them. Each has been parsed with the grammar
-	//! of the connection before the hint was worded; a hint that only describes the error has none.
+	//! What the hint proposes to write, as a JSON array of statement texts: the failing statement, repaired, one per
+	//! alternative, in the order the hint names them. Each has been parsed with the grammar of the connection before
+	//! the hint was worded; a hint that only describes the error has none. A query text can hold several statements:
+	//! a suggested statement stands for the failing one only, without what is in front of it, its semicolon and what
+	//! follows (FAILING_STATEMENT_OFFSET and FAILING_STATEMENT_LENGTH say which part of the query text it replaces).
 	static constexpr const char *SUGGESTED_STATEMENTS = "suggested_statements";
+	//! Where the failing statement is in the query text, in bytes: from its first token up to its semicolon or the end
+	//! of the text, a comment behind its last token included. Replacing that range by a suggested statement gives the
+	//! query text with the statement repaired. Both are present whenever SUGGESTED_STATEMENTS is.
+	static constexpr const char *FAILING_STATEMENT_OFFSET = "failing_statement_offset";
+	static constexpr const char *FAILING_STATEMENT_LENGTH = "failing_statement_length";
 	//! How far the suggested statements were checked: "parse"
 	static constexpr const char *SUGGESTION_VERIFIED = "suggestion_verified";
 	//! Why a repair was found but not suggested

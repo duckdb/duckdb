@@ -385,10 +385,18 @@ The statements that parsed are attached to the error for tools and agents:
 
 | Extra info key | Value |
 |---|---|
-| `suggested_statements` | JSON array of query texts: the text that was sent, with the failing statement repaired (statements before and after it are kept, and those after it are parsed as well); one entry per alternative, in the order the hint names them; absent if the hint only describes the error |
+| `suggested_statements` | JSON array of statement texts: the failing statement, repaired; one entry per alternative, in the order the hint names them; absent if the hint only describes the error |
+| `failing_statement_offset`, `failing_statement_length` | the byte range of the failing statement in the query text, from its first token up to its semicolon or the end of the text (a comment behind its last token is part of it); present whenever `suggested_statements` is |
 | `suggestion_verified` | `parse`: each suggested statement was parsed before it was shown |
 | `suggestion_suppressed` | why a repair was found but not suggested (`the statement has another error`, `the suggestion does not parse`, `the statement has more than one repair`) |
 | `recovery_rule` | the name of the recovery rule that gave the hint |
+
+A query text can hold several statements. A hint is computed from the failing statement only: its tokens are cut out
+before anything else happens (`PEGSyntaxError::Create`), so the statements behind it change neither the hint nor what
+it costs, and the limit on the size of a statement that gets a hint counts its tokens only. A suggested statement is
+that one statement, without the text in front of it, its semicolon and what follows; replacing the bytes
+`[failing_statement_offset, failing_statement_offset + failing_statement_length)` of the query text by a suggested
+statement gives the query text with the statement repaired.
 
 The CLI prints them with the error in JSON mode. `test/api/test_grammar_extension.cpp` runs the statements of all
 syntax error tests on a schema and checks that every suggested statement parses with a parser that has no connection

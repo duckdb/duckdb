@@ -1242,7 +1242,13 @@ struct SyntaxHintResult {
 	bool is_syntax_error = false;
 	string message;
 	string recovery_rule;
+	//! The suggested statements: each stands for the failing statement of the query text
 	vector<string> suggested;
+	//! The query text with the failing statement replaced by each suggested statement
+	vector<string> spliced;
+	//! Where the failing statement is in the query text
+	idx_t statement_offset = 0;
+	idx_t statement_length = 0;
 };
 
 SyntaxHintResult GetSyntaxHint(Connection &con, const string &sql) {
@@ -1258,6 +1264,19 @@ SyntaxHintResult GetSyntaxHint(Connection &con, const string &sql) {
 		if (info.count("suggested_statements")) {
 			REQUIRE(info["suggestion_verified"] == "parse");
 			result.suggested = ParseSuggestedStatements(info["suggested_statements"]);
+			// a suggestion comes with the part of the query text it replaces
+			REQUIRE(info.count("failing_statement_offset") == 1);
+			REQUIRE(info.count("failing_statement_length") == 1);
+			result.statement_offset = std::stoull(info["failing_statement_offset"]);
+			result.statement_length = std::stoull(info["failing_statement_length"]);
+			REQUIRE(result.statement_offset + result.statement_length <= sql.size());
+			for (auto &suggested : result.suggested) {
+				result.spliced.push_back(sql.substr(0, result.statement_offset) + suggested +
+				                         sql.substr(result.statement_offset + result.statement_length));
+			}
+		} else {
+			REQUIRE(info.count("failing_statement_offset") == 0);
+			REQUIRE(info.count("failing_statement_length") == 0);
 		}
 	}
 	return result;
@@ -1731,13 +1750,71 @@ TEST_CASE("A replacement leaves the semicolon of the statement where it is", "[a
 	// the last element of the rule (the end of the predicate) matches the semicolon, which is not text to write
 	auto hint = GetSyntaxHint(con, "SELECT a FROM t WHERE a IS NULL NOT;");
 	REQUIRE(hint.recovery_rule == "IsNullNot");
-	REQUIRE(hint.suggested == vector<string> {"SELECT a FROM t WHERE a IS NOT NULL;"});
+	// the suggested statement is the statement without its semicolon, which stays in the query text
+	REQUIRE(hint.suggested == vector<string> {"SELECT a FROM t WHERE a IS NOT NULL"});
+	REQUIRE(hint.spliced == vector<string> {"SELECT a FROM t WHERE a IS NOT NULL;"});
 	hint = GetSyntaxHint(con, "SELECT 1;\nSELECT a FROM t WHERE a IS NULL NOT ;\nSELECT 2;");
 	REQUIRE(hint.recovery_rule == "IsNullNot");
-	REQUIRE(hint.suggested == vector<string> {"SELECT 1;\nSELECT a FROM t WHERE a IS NOT NULL ;\nSELECT 2;"});
+	REQUIRE(hint.suggested == vector<string> {"SELECT a FROM t WHERE a IS NOT NULL"});
+	REQUIRE(hint.spliced == vector<string> {"SELECT 1;\nSELECT a FROM t WHERE a IS NOT NULL ;\nSELECT 2;"});
 	// an element that matched text in front of the semicolon is written as before
 	hint = GetSyntaxHint(con, "SELECT a FROM t WHERE a IS NULL NOT AND b = 1;");
-	REQUIRE(hint.suggested == vector<string> {"SELECT a FROM t WHERE a IS NOT NULL AND b = 1;"});
+	REQUIRE(hint.spliced == vector<string> {"SELECT a FROM t WHERE a IS NOT NULL AND b = 1;"});
+}
+
+TEST_CASE("A syntax error hint is about the failing statement only", "[api][grammar_extension]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	// the statements behind the failing one have no say in its hint: not one that fails as well
+	auto hint = GetSyntaxHint(con, "SELEC 1; SELEC 2;");
+	REQUIRE(StringUtil::Contains(hint.message, "Did you mean \"SELECT\"?"));
+	REQUIRE(hint.suggested == vector<string> {"SELECT 1"});
+	REQUIRE(hint.statement_offset == 0);
+	REQUIRE(hint.statement_length == 7);
+	REQUIRE(hint.spliced == vector<string> {"SELECT 1; SELEC 2;"});
+	// not one that the grammar accepts and only the transformer rejects
+	hint = GetSyntaxHint(con, "SELEC 1; SELECT 1 FROM t WINDOW w AS (), w AS ();");
+	REQUIRE(hint.suggested == vector<string> {"SELECT 1"});
+	// not one that has the keyword of the failing one where it reads both as a keyword and as a name
+	const string alone = "CREATE TABLE x (order INTEGER)";
+	auto single = GetSyntaxHint(con, alone);
+	REQUIRE(single.suggested == vector<string> {"CREATE TABLE x (\"order\" INTEGER)"});
+	hint = GetSyntaxHint(con, alone + "; SELECT a FROM t ORDER BY 1; SELECT order FROM t");
+	// (the message ends with the line of the query text the error is in)
+	REQUIRE(hint.message.substr(0, hint.message.find("\n\nLINE")) ==
+	        single.message.substr(0, single.message.find("\n\nLINE")));
+	REQUIRE(hint.suggested == single.suggested);
+	// the second of three statements: the suggested statement is that statement, and the offsets say where it is
+	const string script = "CREATE TABLE t (a INTEGER);\n  SELECT a FORM t -- the rows\n  ;\nDROP TABLE t;";
+	hint = GetSyntaxHint(con, script);
+	REQUIRE(StringUtil::Contains(hint.message, "Did you mean \"FROM\"?"));
+	REQUIRE(hint.suggested == vector<string> {"SELECT a FROM t -- the rows"});
+	REQUIRE(script.substr(hint.statement_offset, hint.statement_length) == "SELECT a FORM t -- the rows");
+	REQUIRE(hint.spliced ==
+	        vector<string> {"CREATE TABLE t (a INTEGER);\n  SELECT a FROM t -- the rows\n  ;\nDROP TABLE t;"});
+	// a rule that matched up to the end of the statement does not reach into the next one
+	hint = GetSyntaxHint(con, "CALL pragma_database_size; ();");
+	REQUIRE(hint.recovery_rule == "CallWithoutParentheses");
+	REQUIRE(hint.suggested == vector<string> {"CALL pragma_database_size()"});
+	REQUIRE(hint.spliced == vector<string> {"CALL pragma_database_size(); ();"});
+	// a short statement gets its hint whatever the length of the script behind it: the limit on the size of a
+	// statement that gets a hint counts the tokens of the failing statement
+	string long_script = "SELEC 1;";
+	for (idx_t i = 0; i < 3000; i++) {
+		long_script += " SELECT 1;";
+	}
+	hint = GetSyntaxHint(con, long_script);
+	REQUIRE(StringUtil::Contains(hint.message, "Did you mean \"SELECT\"?"));
+	REQUIRE(hint.suggested == vector<string> {"SELECT 1"});
+	// and a statement of that size gets none
+	string long_statement = "SELEC 1";
+	for (idx_t i = 0; i < 3000; i++) {
+		long_statement += ", 1";
+	}
+	hint = GetSyntaxHint(con, long_statement + "; SELECT 1;");
+	REQUIRE(hint.is_syntax_error);
+	REQUIRE(hint.suggested.empty());
+	REQUIRE(!StringUtil::Contains(hint.message, "Did you mean"));
 }
 
 TEST_CASE("All built-in recovery rules compile", "[api][grammar_extension]") {
