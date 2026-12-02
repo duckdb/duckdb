@@ -64,6 +64,10 @@ void ConstantPropagation::RewriteExpressions(LogicalOperator &op, const Constant
 	if (constants.empty()) {
 		return;
 	}
+	// LIMIT validates its dynamic values at execution; rebinding a constant can change those errors.
+	if (op.type == LogicalOperatorType::LOGICAL_LIMIT) {
+		return;
+	}
 
 	const bool preserve_effects = op.type == LogicalOperatorType::LOGICAL_FILTER ||
 	                              op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
@@ -86,8 +90,18 @@ void ConstantPropagation::RewriteExpressions(LogicalOperator &op, const Constant
 		}
 		return;
 	}
-	LogicalOperatorVisitor::EnumerateExpressions(
-	    op, [&](unique_ptr<Expression> *expr) { RewriteExpression(*expr, constants); });
+	LogicalOperatorVisitor::EnumerateExpressions(op, [&](unique_ptr<Expression> *expr) {
+		if ((*expr)->CanThrow()) {
+			auto rewritten = (*expr)->Copy();
+			RewriteExpression(rewritten, constants);
+			// Retain the original bindings unless folding removes the possible error.
+			if (!rewritten->CanThrow()) {
+				*expr = std::move(rewritten);
+			}
+			return;
+		}
+		RewriteExpression(*expr, constants);
+	});
 }
 
 ConstantPropagation::ConstantMap
