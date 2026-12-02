@@ -61,6 +61,7 @@ static optional<CardinalityValue> EstimateUnionGroups(LogicalOperator &input, ve
 		}
 		if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
 			auto &ref = op.Cast<LogicalCTERef>();
+			// Only use the extractor's CTE scope; an unresolved arm abandons the refinement.
 			auto definition = extractor.GetCTEDefinition(ref);
 			if (!definition || definition->GetColumnBindings().size() != ref.chunk_types.size()) {
 				return {};
@@ -139,7 +140,7 @@ static void DeduplicateGroupingAliases(LogicalOperator &input, const RelationSta
 	if (groups.size() < 2) {
 		return;
 	}
-	// Follow all grouping columns together, retaining their domains from the filtered input.
+	// Keep aliases proved along this row stream, even if traversal stops; retain the filtered input's domains.
 	auto mapped = groups;
 	optional_ptr<LogicalOperator> current = input;
 	unordered_map<TableIndex, reference<LogicalOperator>> local_definitions;

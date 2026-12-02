@@ -32,7 +32,7 @@ public:
 	JoinOrderOptimizer CreateChildOptimizer();
 	//! Perform join reordering inside a plan
 	unique_ptr<LogicalOperator> Optimize(unique_ptr<LogicalOperator> plan, optional_ptr<RelationStats> stats = nullptr);
-	//! Adds/gets materialized CTE stats
+	//! Materialized CTE statistics and borrowed definitions visible to this join-order scope.
 	void AddMaterializedCTEStats(TableIndex index, RelationStats &&stats,
 	                             optional_ptr<LogicalOperator> definition = nullptr);
 	RelationStats GetMaterializedCTEStats(TableIndex index);
@@ -69,7 +69,6 @@ private:
 
 	unordered_set<std::string> join_nodes_in_full_plan;
 
-	//! Mapping from materialized CTE index to stats
 	unordered_map<TableIndex, MaterializedCTEStats> materialized_cte_stats;
 	//! Stats of Delim Scans of the Delim Join that is currently being optimized
 	optional_ptr<RelationStats> delim_scan_stats;
