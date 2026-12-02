@@ -18,8 +18,9 @@ RelationStatsExtractor::RelationStatsExtractor(ClientContext &context, relation_
 }
 
 RelationStatsExtractor::RelationStatsExtractor(ClientContext &context,
-                                               shared_ptr<const JoinOrderSourceStats> source_stats)
-    : context(context), inherited_source_stats(std::move(source_stats)) {
+                                               shared_ptr<const JoinOrderSourceStats> source_stats,
+                                               relation_stats_cte_callback_t cte_callback)
+    : context(context), cte_callback(std::move(cte_callback)), inherited_source_stats(std::move(source_stats)) {
 }
 
 optional_ptr<const RelationStats> RelationStatsExtractor::Extract(LogicalOperator &op) {

@@ -94,6 +94,7 @@ BoundCastInfo BoundCastInfo::Copy() const {
 	auto result = BoundCastInfo(function, cast_data ? cast_data->Copy() : nullptr, init_local_state);
 	result.statistics = statistics;
 	result.stability = stability;
+	result.fallible = fallible;
 	for (auto &child_cast : child_casts) {
 		result.child_casts.push_back(child_cast.Copy());
 	}
@@ -119,6 +120,18 @@ bool BoundCastInfo::RequiresLocalState() const {
 	}
 	for (auto &child_cast : child_casts) {
 		if (child_cast.RequiresLocalState()) {
+			return true;
+		}
+	}
+	return false;
+}
+
+bool BoundCastInfo::IsFallible() const {
+	if (fallible) {
+		return true;
+	}
+	for (auto &child_cast : child_casts) {
+		if (child_cast.IsFallible()) {
 			return true;
 		}
 	}

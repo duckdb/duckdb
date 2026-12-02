@@ -101,6 +101,7 @@ static BoundCastInfo BindToUnionMemberCast(BindCastInput &input, const LogicalTy
 
 	// otherwise, return the selected cast, which is the only member cast that is applied
 	input.stability = candidates[0].GetChildCast(0).GetStability();
+	input.fallible = candidates[0].GetChildCast(0).IsFallible();
 	return std::move(candidates[0]);
 }
 
