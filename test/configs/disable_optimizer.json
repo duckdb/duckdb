@@ -138,6 +138,12 @@
       ]
     },
     {
+      "reason": "Reading a missing field without converting its siblings requires extract pushdown from optimizer.",
+      "paths": [
+        "test/sql/copy/parquet/field_id_schema_missing_column_extract.test"
+      ]
+    },
+    {
       "reason": "Value-returning DISTINCT collation handling requires the multi-stage aggregate rewrite.",
       "paths": [
         "test/sql/collate/collate_distinct_aggregate.test",
