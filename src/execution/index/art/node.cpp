@@ -1,5 +1,6 @@
 #include "duckdb/execution/index/art/node.hpp"
 
+#include "duckdb/common/array.hpp"
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/swap.hpp"
@@ -13,7 +14,6 @@
 #include "duckdb/execution/index/art/node256_leaf.hpp"
 #include "duckdb/execution/index/art/node48.hpp"
 #include "duckdb/execution/index/art/const_prefix_handle.hpp"
-#include "duckdb/execution/index/art/prefix.hpp"
 #include "duckdb/execution/index/art/prefix_handle.hpp"
 #include "duckdb/storage/table_io_manager.hpp"
 
@@ -230,10 +230,6 @@ const unsafe_optional_ptr<NodePtr> NodePtr::GetChild(ART &art, const uint8_t byt
 	return GetChildInternal(art, *this, byte, false);
 }
 
-unsafe_optional_ptr<NodePtr> NodePtr::GetChildMutableUnsafe(ART &art, const uint8_t byte, const bool unsafe) const {
-	return GetChildInternal(art, *this, byte, unsafe);
-}
-
 OptionalNodePtr NodePtr::GetChildNode(const ART &art, const uint8_t byte) const {
 	D_ASSERT(HasMetadata());
 	auto type = GetType();
@@ -252,20 +248,20 @@ OptionalNodePtr NodePtr::GetChildNode(const ART &art, const uint8_t byte) const 
 	}
 }
 
-unsafe_optional_ptr<NodePtr> NodePtr::GetChildMutable(NodeHandle &handle, const uint8_t byte) {
+unsafe_optional_ptr<NodePtr> NodePtr::GetChildMutable(NodeHandle &handle, const uint8_t byte, const bool unsafe) {
 	unsafe_optional_ptr<NodePtr> child;
 	switch (handle.GetType()) {
 	case NType::NODE_4:
-		child = Node4::GetChild(handle.Get<Node4>(), byte);
+		child = Node4::GetChild(handle.Get<Node4>(), byte, unsafe);
 		break;
 	case NType::NODE_16:
-		child = Node16::GetChild(handle.Get<Node16>(), byte);
+		child = Node16::GetChild(handle.Get<Node16>(), byte, unsafe);
 		break;
 	case NType::NODE_48:
-		child = Node48::GetChild(handle.Get<Node48>(), byte);
+		child = Node48::GetChild(handle.Get<Node48>(), byte, unsafe);
 		break;
 	case NType::NODE_256:
-		child = Node256::GetChild(handle.Get<Node256>(), byte);
+		child = Node256::GetChild(handle.Get<Node256>(), byte, unsafe);
 		break;
 	default:
 		throw InternalException("Invalid node type for GetChildMutable: %d.", handle.GetType());
@@ -291,29 +287,6 @@ OptionalNodePtr NodePtr::GetNextChildNode(const ART &art, uint8_t &byte) const {
 	}
 }
 
-template <class NODE>
-unsafe_optional_ptr<NodePtr> GetNextChildInternal(ART &art, NODE &node_ptr, uint8_t &byte) {
-	D_ASSERT(node_ptr.HasMetadata());
-
-	auto type = node_ptr.GetType();
-	switch (type) {
-	case NType::NODE_4:
-		return Node4::GetNextChild(NodePtr::Ref<Node4>(art, node_ptr, type), byte);
-	case NType::NODE_16:
-		return Node16::GetNextChild(NodePtr::Ref<Node16>(art, node_ptr, type), byte);
-	case NType::NODE_48:
-		return Node48::GetNextChild(NodePtr::Ref<Node48>(art, node_ptr, type), byte);
-	case NType::NODE_256:
-		return Node256::GetNextChild(NodePtr::Ref<Node256>(art, node_ptr, type), byte);
-	default:
-		throw InternalException("Invalid node type for GetNextChildInternal: %d.", type);
-	}
-}
-
-const unsafe_optional_ptr<NodePtr> NodePtr::GetNextChild(ART &art, uint8_t &byte) const {
-	return GetNextChildInternal(art, *this, byte);
-}
-
 bool NodePtr::HasByte(const ART &art, const uint8_t byte) const {
 	D_ASSERT(HasMetadata());
 
@@ -331,19 +304,21 @@ bool NodePtr::HasByte(const ART &art, const uint8_t byte) const {
 	}
 }
 
-bool NodePtr::GetNextByte(const ART &art, uint8_t &byte) const {
+idx_t NodePtr::GetBytes(const ART &art, array_ptr<uint8_t> bytes) const {
 	D_ASSERT(HasMetadata());
+	D_ASSERT(bytes.size() >= Node256Leaf::CAPACITY);
 
 	auto type = GetType();
+	ConstNodeHandle handle(art, *this);
 	switch (type) {
 	case NType::NODE_7_LEAF:
-		return Ref<const Node7Leaf>(art, *this, NType::NODE_7_LEAF).GetNextByte(byte);
+		return handle.Get<Node7Leaf>().GetBytes(bytes);
 	case NType::NODE_15_LEAF:
-		return Ref<const Node15Leaf>(art, *this, NType::NODE_15_LEAF).GetNextByte(byte);
+		return handle.Get<Node15Leaf>().GetBytes(bytes);
 	case NType::NODE_256_LEAF:
-		return Ref<const Node256Leaf>(art, *this, NType::NODE_256_LEAF).GetNextByte(byte);
+		return handle.Get<Node256Leaf>().GetBytes(bytes);
 	default:
-		throw InternalException("Invalid node type for GetNextByte: %d.", type);
+		throw InternalException("Invalid node type for GetBytes: %d.", type);
 	}
 }
 
@@ -420,6 +395,10 @@ bool NodePtr::IsAnyLeaf() const {
 	}
 }
 
+bool NodePtr::HasNoStorageVersion(const ART &art) {
+	return art.storage_version == StorageVersion::INVALID;
+}
+
 //===--------------------------------------------------------------------===//
 // TransformToDeprecated
 //===--------------------------------------------------------------------===//
@@ -490,14 +469,14 @@ void NodePtr::Verify(ART &art) const {
 
 	if (!IsNestedLeaf()) {
 		uint8_t byte = 0;
-		auto child_ptr = GetNextChild(art, byte);
+		auto child_ptr = GetNextChildNode(art, byte);
 		while (child_ptr) {
-			child_ptr->Verify(art);
+			child_ptr.Get().Verify(art);
 			if (byte == NumericLimits<uint8_t>::Maximum()) {
 				break;
 			}
 			byte++;
-			child_ptr = GetNextChild(art, byte);
+			child_ptr = GetNextChildNode(art, byte);
 		}
 	}
 }
@@ -572,29 +551,24 @@ string NodePtr::ToStringChildren(ART &art, const ToStringOptions &options) const
 
 	if (IsNestedLeaf()) {
 		str += StringUtil::Format("%s%sLeaf |", options.tree_prefix, NODE_BRANCH_END);
-		uint8_t byte = 0;
-		auto has_byte = GetNextByte(art, byte);
-		while (has_byte) {
-			str += StringUtil::Format("%s|", format_byte(byte));
-			if (byte == NumericLimits<uint8_t>::Maximum()) {
-				break;
-			}
-			byte++;
-			has_byte = GetNextByte(art, byte);
+		array<uint8_t, Node256Leaf::CAPACITY> bytes;
+		auto byte_count = GetBytes(art, array_ptr<uint8_t>(bytes.data(), bytes.size()));
+		for (idx_t i = 0; i < byte_count; i++) {
+			str += StringUtil::Format("%s|", format_byte(bytes[i]));
 		}
 		str += "\n";
 	} else if (IsInternalNode()) {
 		// Collect all children first to know which is last
-		vector<pair<uint8_t, const NodePtr *>> children;
+		vector<pair<uint8_t, NodePtr>> children;
 		uint8_t byte = 0;
-		auto child_ptr = GetNextChild(art, byte);
+		auto child_ptr = GetNextChildNode(art, byte);
 		while (child_ptr) {
-			children.emplace_back(byte, child_ptr.get());
+			children.emplace_back(byte, child_ptr.Get());
 			if (byte == NumericLimits<uint8_t>::Maximum()) {
 				break;
 			}
 			byte++;
-			child_ptr = GetNextChild(art, byte);
+			child_ptr = GetNextChildNode(art, byte);
 		}
 
 		uint8_t expected_byte = 0;
@@ -607,7 +581,7 @@ string NodePtr::ToStringChildren(ART &art, const ToStringOptions &options) const
 		for (idx_t child_idx = 0; child_idx < children.size(); child_idx++) {
 			auto &child_entry = children[child_idx];
 			auto child_byte = child_entry.first;
-			auto &child_slot = child_entry.second;
+			auto child_node_ptr = child_entry.second;
 			auto is_last = (child_idx == children.size() - 1);
 			auto on_path = !has_expected_byte || (has_expected_byte && child_byte == expected_byte);
 
@@ -627,17 +601,17 @@ string NodePtr::ToStringChildren(ART &art, const ToStringOptions &options) const
 				child_options.expand_after_n_levels =
 				    (options.expand_after_n_levels > 0) ? options.expand_after_n_levels - 1 : 0;
 
-				auto child_type = child_slot->GetType();
+				auto child_type = child_node_ptr.GetType();
 				auto is_internal = (child_type == NType::NODE_4 || child_type == NType::NODE_16 ||
 				                    child_type == NType::NODE_48 || child_type == NType::NODE_256);
 				if (is_internal) {
 					str += StringUtil::Format("%s%sNode%s\n", child_prefix, NODE_BRANCH_END,
 					                          to_string(GetCapacity(child_type)));
 					child_options.tree_prefix = StringUtil::Format("%s%s", child_prefix, NODE_SPACE);
-					str += child_slot->ToStringChildren(art, child_options);
+					str += child_node_ptr.ToStringChildren(art, child_options);
 				} else {
 					child_options.tree_prefix = child_prefix;
-					str += child_slot->ToString(art, child_options);
+					str += child_node_ptr.ToString(art, child_options);
 				}
 			} else {
 				if (!options.structure_only) {
