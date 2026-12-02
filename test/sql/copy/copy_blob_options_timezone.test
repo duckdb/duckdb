@@ -4,6 +4,9 @@
 
 require icu
 
+# the generated file names contain ':', which Windows does not allow
+require notwindows
+
 statement ok
 SET TimeZone = 'Europe/Berlin';
 
