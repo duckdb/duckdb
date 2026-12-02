@@ -1782,6 +1782,22 @@ TEST_CASE("A replacement that does not parse is never suggested", "[api][grammar
 	REQUIRE(!StringUtil::Contains(result->GetError(), "LIMIT )"));
 }
 
+TEST_CASE("A replacement leaves the semicolon of the statement where it is", "[api][grammar_extension]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(*con.Query("CREATE TABLE t(a INTEGER, b INTEGER)"));
+	// the last element of the rule (the end of the predicate) matches the semicolon, which is not text to write
+	auto hint = GetSyntaxHint(con, "SELECT a FROM t WHERE a IS NULL NOT;");
+	REQUIRE(hint.recovery_rule == "IsNullNot");
+	REQUIRE(hint.suggested == vector<string> {"SELECT a FROM t WHERE a IS NOT NULL;"});
+	hint = GetSyntaxHint(con, "SELECT 1;\nSELECT a FROM t WHERE a IS NULL NOT ;\nSELECT 2;");
+	REQUIRE(hint.recovery_rule == "IsNullNot");
+	REQUIRE(hint.suggested == vector<string> {"SELECT 1;\nSELECT a FROM t WHERE a IS NOT NULL ;\nSELECT 2;"});
+	// an element that matched text in front of the semicolon is written as before
+	hint = GetSyntaxHint(con, "SELECT a FROM t WHERE a IS NULL NOT AND b = 1;");
+	REQUIRE(hint.suggested == vector<string> {"SELECT a FROM t WHERE a IS NOT NULL AND b = 1;"});
+}
+
 TEST_CASE("All built-in recovery rules compile", "[api][grammar_extension]") {
 	auto grammar = CompiledGrammar::Create();
 	auto recovery = grammar->GetRecoveryGrammar();

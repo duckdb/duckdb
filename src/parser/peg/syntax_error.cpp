@@ -1881,7 +1881,14 @@ private:
 				continue;
 			}
 			auto &range = best.elements[element - 1];
-			expanded += TokenRangeText(statement, range.first, range.second, source);
+			// an element that matched the end of the statement did not match text to write: the semicolon stays
+			// where it is
+			idx_t last = range.second;
+			while (last > range.first && last <= statement.size() &&
+			       statement[last - 1].type == TokenType::TERMINATOR) {
+				last--;
+			}
+			expanded += TokenRangeText(statement, range.first, last, source);
 			i = close;
 		}
 		return expanded;
