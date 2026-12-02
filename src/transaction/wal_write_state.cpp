@@ -23,6 +23,7 @@
 #include "duckdb/storage/write_ahead_log.hpp"
 #include "duckdb/transaction/append_info.hpp"
 #include "duckdb/transaction/delete_info.hpp"
+#include "duckdb/transaction/transaction_data.hpp"
 #include "duckdb/transaction/update_info.hpp"
 
 namespace duckdb {
@@ -267,16 +268,19 @@ void WALWriteState::WriteUpdate(UpdateInfo &info) {
 //! Whether the sequence was dropped by a committed transaction or by this one, so the WAL holds its DROP and
 //! replaying a value of it would fail or apply to a new sequence of the same name
 static bool SequenceIsDropped(DuckTransaction &transaction, SequenceCatalogEntry &sequence) {
-	if (!sequence.HasParent()) {
-		return false;
+	reference<CatalogEntry> entry = sequence;
+	while (entry.get().HasParent()) {
+		entry = entry.get().Parent();
+		const transaction_t timestamp = entry.get().timestamp;
+		if (!IsCommitted(timestamp) && timestamp != transaction.GetTransactionId()) {
+			// a change of another transaction that has not committed yet may still roll back
+			return false;
+		}
+		if (entry.get().type == CatalogType::DELETED_ENTRY) {
+			return true;
+		}
 	}
-	auto &parent = sequence.Parent();
-	if (parent.type != CatalogType::DELETED_ENTRY) {
-		return false;
-	}
-	// a drop of another transaction that has not committed yet may still roll back
-	const transaction_t drop_id = parent.timestamp;
-	return drop_id < TRANSACTION_ID_START || drop_id == transaction.GetTransactionId();
+	return false;
 }
 
 void WALWriteState::CommitEntry(UndoFlags type, data_ptr_t data) {

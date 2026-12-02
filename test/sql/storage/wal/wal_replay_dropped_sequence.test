@@ -19,13 +19,16 @@ CREATE SEQUENCE seq_recreated
 statement ok
 CREATE SEQUENCE seq_drop_rolled_back
 
+statement ok
+CREATE SEQUENCE seq_commented
+
 statement ok con1
 BEGIN
 
-query III con1
-SELECT nextval('seq_dropped'), nextval('seq_recreated'), nextval('seq_drop_rolled_back')
+query IIII con1
+SELECT nextval('seq_dropped'), nextval('seq_recreated'), nextval('seq_drop_rolled_back'), nextval('seq_commented')
 ----
-1	1	1
+1	1	1	1
 
 # committed drops are in the WAL before the commit of con1
 statement ok con2
@@ -36,6 +39,13 @@ DROP SEQUENCE seq_recreated
 
 statement ok con2
 CREATE SEQUENCE seq_recreated
+
+# the comment adds a newer version between the one con1 used and the drop
+statement ok con2
+COMMENT ON SEQUENCE seq_commented IS 'a comment'
+
+statement ok con2
+DROP SEQUENCE seq_commented
 
 # a drop that has not committed yet can still roll back
 statement ok con3
@@ -53,7 +63,7 @@ ROLLBACK
 restart
 
 query I
-SELECT count(*) FROM duckdb_sequences() WHERE sequence_name = 'seq_dropped'
+SELECT count(*) FROM duckdb_sequences() WHERE sequence_name IN ('seq_dropped', 'seq_commented')
 ----
 0
 
