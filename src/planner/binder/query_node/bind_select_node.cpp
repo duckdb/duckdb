@@ -19,6 +19,7 @@
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/parser/tableref/basetableref.hpp"
+#include "duckdb/parser/tableref/emptytableref.hpp"
 #include "duckdb/parser/tableref/joinref.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
@@ -439,6 +440,14 @@ static unique_ptr<Expression> BindUncollatedFirst(Binder &binder, unique_ptr<Exp
 
 BoundStatement Binder::BindNode(SelectNode &statement) {
 	D_ASSERT(statement.from_table);
+
+	if (EmptyTableRef::IsQuantifiedComparison(*statement.from_table) && statement.select_list.size() == 1 &&
+	    statement.select_list[0]->GetExpressionClass() == ExpressionClass::FUNCTION) {
+		auto &function = statement.select_list[0]->Cast<FunctionExpression>();
+		if (function.FunctionName() == "unnest" && function.GetArguments().size() == 1) {
+			function.SetQuantifiedUnnest();
+		}
+	}
 
 	// first bind the FROM table statement
 	auto from = std::move(statement.from_table);

@@ -1,0 +1,24 @@
+# name: test/sql/subquery/any_all/test_null_list_quantifiers_storage.test
+# description: Persist quantified list origin in a storage-compatible view
+# group: [any_all]
+
+statement ok
+ATTACH '{TEST_DIR}/null_list_quantifier.db' AS quantifier_db (STORAGE_VERSION 'v1.5.0')
+
+statement ok
+CREATE VIEW quantifier_db.null_list AS
+SELECT 5 = ANY(NULL::BIGINT[]) AS list_any, 5 = ANY(SELECT unnest(NULL::BIGINT[])) AS subquery_any
+
+statement ok
+CHECKPOINT quantifier_db
+
+statement ok
+DETACH quantifier_db
+
+statement ok
+ATTACH '{TEST_DIR}/null_list_quantifier.db' AS quantifier_db
+
+query TT
+SELECT * FROM quantifier_db.null_list
+----
+NULL	false

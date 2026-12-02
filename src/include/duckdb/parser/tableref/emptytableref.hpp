@@ -21,6 +21,9 @@ public:
 	}
 
 public:
+	static unique_ptr<EmptyTableRef> ForQuantifiedComparison();
+	static bool IsQuantifiedComparison(const TableRef &ref);
+
 	string ToString() const override;
 	bool Equals(const TableRef &other_p) const override;
 

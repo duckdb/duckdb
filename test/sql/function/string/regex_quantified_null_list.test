@@ -1,0 +1,42 @@
+# name: test/sql/function/string/regex_quantified_null_list.test
+# description: Preserve NULL pattern lists in quantified regex comparisons
+# group: [string]
+
+query IIII
+SELECT 'abc' ~ ANY(NULL::VARCHAR[]), 'abc' ~ ALL(NULL::VARCHAR[]),
+       'abc' !~* ANY(NULL::VARCHAR[]), 'abc' !~* ALL(NULL::VARCHAR[])
+----
+NULL	NULL	NULL	NULL
+
+query III
+SELECT id, 'abc' ~ ANY(patterns), 'abc' ~ ALL(patterns)
+FROM (VALUES (1, NULL::VARCHAR[]), (2, []::VARCHAR[]), (3, [NULL]::VARCHAR[]),
+             (4, ['abc', NULL]::VARCHAR[]), (5, ['xyz', NULL]::VARCHAR[])) t(id, patterns)
+ORDER BY id
+----
+1	NULL	NULL
+2	false	true
+3	NULL	NULL
+4	true	NULL
+5	NULL	false
+
+statement ok
+CREATE SEQUENCE regex_quantifier_calls START 1
+
+query I
+SELECT 'unmatched' ~ ANY(list_value(nextval('regex_quantifier_calls')::VARCHAR))
+----
+false
+
+query I
+SELECT currval('regex_quantifier_calls')
+----
+1
+
+statement ok
+CREATE MACRO list_reduce(x, y, z) AS true
+
+query I
+SELECT 'abc' ~ ANY(['xyz'])
+----
+false

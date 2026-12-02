@@ -1,0 +1,77 @@
+# name: test/sql/subquery/any_all/test_null_list_quantifiers.test
+# description: Preserve NULL lists in quantified comparisons
+# group: [any_all]
+
+query IIII
+SELECT 5 = ANY(NULL::BIGINT[]), 5 = ALL(NULL::BIGINT[]),
+       5 <> ALL(NULL::BIGINT[]), 5 < SOME(NULL::BIGINT[])
+----
+NULL	NULL	NULL	NULL
+
+query II
+SELECT count(*) FILTER (WHERE i <> ALL(NULL::BIGINT[])),
+       count(*) FILTER (WHERE i = ANY(NULL::BIGINT[]))
+FROM range(10) t(i)
+----
+0	0
+
+query IIII
+SELECT id, 5 = ANY(xs), 5 = ALL(xs), 5 <> ALL(xs)
+FROM (VALUES (1, NULL::BIGINT[]), (2, []::BIGINT[]), (3, [NULL]::BIGINT[]),
+             (4, [5, NULL]::BIGINT[]), (5, [6, NULL]::BIGINT[])) t(id, xs)
+ORDER BY id
+----
+1	NULL	NULL	NULL
+2	false	true	true
+3	NULL	NULL	NULL
+4	true	NULL	false
+5	NULL	false	NULL
+
+query IIII
+SELECT 5 = ANY(NULL::BIGINT[2]), 5 = ALL(NULL::BIGINT[2]),
+       5 = ANY([5, 6]::BIGINT[2]), 5 = ALL([5, 6]::BIGINT[2])
+----
+NULL	NULL	true	false
+
+query IIII
+SELECT 'a' = ANY(NULL::VARCHAR[]), ['a'] = ANY(NULL::VARCHAR[][]),
+       {'a': 5} = ANY(NULL::STRUCT(a BIGINT)[]), DATE '2020-01-01' = ANY(NULL)
+----
+NULL	NULL	NULL	NULL
+
+query IIII
+SELECT 5 = ANY(SELECT unnest(NULL::BIGINT[])), 5 = ALL(SELECT unnest(NULL::BIGINT[])),
+       5 = ANY(SELECT NULL::BIGINT), (5, 6) = ANY({a: 5, b: 6})
+----
+false	true	NULL	true
+
+statement ok
+PREPARE list_quantifier AS SELECT 5 = ANY($1), 5 = ALL($1)
+
+query II
+EXECUTE list_quantifier(NULL)
+----
+NULL	NULL
+
+query II
+EXECUTE list_quantifier([])
+----
+false	true
+
+query II
+EXECUTE list_quantifier([5])
+----
+true	true
+
+statement ok
+CREATE SEQUENCE list_quantifier_calls START 1
+
+query I
+SELECT 1 = ANY(list_value(nextval('list_quantifier_calls')))
+----
+true
+
+query I
+SELECT currval('list_quantifier_calls')
+----
+1
