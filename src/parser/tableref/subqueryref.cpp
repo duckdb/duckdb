@@ -6,6 +6,10 @@
 namespace duckdb {
 
 string SubqueryRef::ToString() const {
+	return ToString(false);
+}
+
+string SubqueryRef::ToString(bool first_from_item) const {
 	if (lateral == SubqueryLateralType::FROM_CLAUSE_WRAPPER && subquery->node->type == QueryNodeType::SELECT_NODE) {
 		// print the parenthesized FROM item this wrapper was created for, so that it re-parses to the same wrapper
 		auto &node = subquery->node->Cast<SelectNode>();
@@ -13,8 +17,10 @@ string SubqueryRef::ToString() const {
 			return BaseToString("(" + node.from_table->ToString() + ")", column_name_alias);
 		}
 	}
-	string result =
-	    string(lateral == SubqueryLateralType::EXPLICIT ? "LATERAL " : "") + "(" + subquery->ToString() + ")";
+	// an unrecorded subquery may have been written with LATERAL, which is a no-op if it is not correlated
+	bool print_lateral = lateral == SubqueryLateralType::EXPLICIT ||
+	                     (lateral == SubqueryLateralType::UNRECORDED && !sample && !first_from_item);
+	string result = string(print_lateral ? "LATERAL " : "") + "(" + subquery->ToString() + ")";
 	return BaseToString(result, column_name_alias);
 }
 

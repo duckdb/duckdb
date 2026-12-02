@@ -202,7 +202,7 @@
         "id": 202,
         "name": "lateral",
         "type": "SubqueryLateralType",
-        "default": "SubqueryLateralType::UNKNOWN",
+        "default": "SubqueryLateralType::UNRECORDED",
         "version": "v2.1.0"
       }
     ]

@@ -286,6 +286,13 @@ SELECT * FROM d.implicit_v
 ----
 1	2
 
+# such subqueries are printed with LATERAL, so the SQL of the views re-parses without implicit lateral subqueries
+query II
+SELECT view_name, sql FROM duckdb_views() WHERE database_name = 'd' ORDER BY view_name
+----
+implicit_v	CREATE VIEW implicit_v AS SELECT * FROM t , LATERAL (SELECT (t.x + 1) AS y);
+v	CREATE VIEW v AS SELECT * FROM t , LATERAL (SELECT (t.x + 1) AS y);
+
 statement ok
 DETACH d
 
@@ -371,3 +378,35 @@ query I
 SELECT count(*) > 0 FROM duckdb_logs WHERE log_level = 'WARNING' AND message LIKE '%without the LATERAL keyword%'
 ----
 true
+
+# the SQL of views stored without the LATERAL field is exported and imported again
+statement ok
+SET implicit_lateral_subqueries = 'error'
+
+statement ok
+ATTACH '{TEST_DIR}/implicit_lateral_v200.db' AS d
+
+statement ok
+EXPORT DATABASE d TO '{TEST_DIR}/implicit_lateral_export'
+
+statement ok
+DETACH d
+
+statement ok
+ATTACH ':memory:' AS imported
+
+statement ok
+USE imported
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/implicit_lateral_export'
+
+query II
+SELECT * FROM v
+----
+1	2
+
+query II
+SELECT * FROM implicit_v
+----
+1	2
