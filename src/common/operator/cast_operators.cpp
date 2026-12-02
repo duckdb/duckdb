@@ -1156,7 +1156,7 @@ static bool TryCastTimestampBase(const SRC &input, DST &result, bool strict = tr
 }
 
 template <typename SRC, typename DST>
-static DST CastTimestampOperation(const SRC &input, const string &error_message) {
+static DST CastTimestampOperation(const SRC &input, const char *error_message) {
 	DST result;
 	if (!TryCast::Operation(input, result)) {
 		throw ConversionException(error_message);
@@ -1172,7 +1172,7 @@ static DST CastTimestampPrecisionOperation(const SRC &input) {
 template <typename SRC, typename DST>
 static DST CastTimestampTargetOperation(const SRC &input) {
 	return CastTimestampOperation<SRC, DST>(
-	    input, StringUtil::Format("Could not convert Timestamp to %s.", TypeIdToString(GetTypeId<DST>())));
+	    input, StringUtil::Format("Could not convert Timestamp to %s.", TypeIdToString(GetTypeId<DST>())).c_str());
 }
 
 template <typename SRC>
