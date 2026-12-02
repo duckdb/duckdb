@@ -23,9 +23,7 @@ enum class EqualityPropagation { DISABLED, ENABLED };
 //! pushdown
 class JoinFilterPushdownOptimizer : public LogicalOperatorVisitor {
 public:
-	//! use_scan_statistics: whether the table statistics read at optimization time bound the values a scan returns,
-	//! which a DML CTE that runs before the scan can invalidate
-	JoinFilterPushdownOptimizer(Optimizer &optimizer, bool use_scan_statistics);
+	explicit JoinFilterPushdownOptimizer(Optimizer &optimizer);
 
 public:
 	void Optimize(LogicalOperator &op);
@@ -51,7 +49,7 @@ private:
 
 private:
 	Optimizer &optimizer;
-	bool use_scan_statistics;
+	bool use_scan_statistics = false;
 	reference_map_t<LogicalComparisonJoin, vector<JoinFilterPushdownFilter>> cte_filters;
 };
 } // namespace duckdb

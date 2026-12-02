@@ -21,6 +21,8 @@ static bool ContainsRecursiveCTE(const LogicalOperator &op) {
 }
 
 void JoinFilterPushdownOptimizer::Optimize(LogicalOperator &op) {
+	// A DML CTE can invalidate the scan statistics before the scan runs.
+	use_scan_statistics = !op.CTEContainsDML();
 	if (!ContainsRecursiveCTE(op)) {
 		CollectCTEFilters(op);
 	}

@@ -39,8 +39,7 @@ struct FilterTarget {
 	vector<JoinFilterPushdownColumn> columns;
 };
 
-JoinFilterPushdownOptimizer::JoinFilterPushdownOptimizer(Optimizer &optimizer, bool use_scan_statistics)
-    : optimizer(optimizer), use_scan_statistics(use_scan_statistics) {
+JoinFilterPushdownOptimizer::JoinFilterPushdownOptimizer(Optimizer &optimizer) : optimizer(optimizer) {
 }
 
 static bool IsJoinFilterPushdownIntegralType(const LogicalType &type) {
