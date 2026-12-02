@@ -1,0 +1,604 @@
+# name: test/sql/parser/syntax_error_equivalence.test
+# description: What a syntax error hint suggests means what was meant: each case names the intended statement
+# group: [parser]
+
+# Every `statement error` below is preceded by the statement that was meant (`# intended:`, one per alternative the
+# hint offers, or `none` if the hint must not suggest anything). test/api/test_grammar_extension.cpp runs the
+# suggested statements and the intended ones on the tables below and requires equal results, also with the case
+# nested in a subquery, a CTE, a LATERAL join, a branch of a set operation and INSERT ... SELECT, and with comments
+# and line breaks between its tokens and behind it. Here only the wording of the hint is checked.
+
+statement ok
+PRAGMA enable_verification
+
+statement ok
+CREATE TABLE t (a INTEGER, b VARCHAR, c INTEGER, "order" INTEGER, "group" VARCHAR);
+
+statement ok
+INSERT INTO t SELECT CASE WHEN i % 7 = 0 THEN NULL ELSE i % 5 END, CASE WHEN i % 4 = 0 THEN NULL ELSE 'v' || (i % 3) END, i, i % 4, 'g' || (i % 2) FROM range(40) r(i);
+
+statement ok
+CREATE TABLE t2 (a INTEGER, b VARCHAR, c INTEGER);
+
+statement ok
+INSERT INTO t2 SELECT i % 3, 'v' || (i % 2), i FROM range(12) r(i);
+
+statement ok
+CREATE TABLE t1 (a INTEGER, b VARCHAR);
+
+statement ok
+INSERT INTO t1 VALUES (1, 'x'), (2, 'y'), (2, 'y'), (NULL, NULL);
+
+statement ok
+CREATE TABLE pk (id INTEGER PRIMARY KEY, name VARCHAR);
+
+statement ok
+INSERT INTO pk VALUES (1, 'one'), (2, 'two');
+
+statement ok
+CREATE INDEX idx ON t2 (a);
+
+statement ok
+CREATE VIEW v AS SELECT a, b FROM t;
+
+statement ok
+CREATE SCHEMA sch;
+
+statement ok
+CREATE TABLE sch.w ("order" INTEGER, c INTEGER);
+
+statement ok
+INSERT INTO sch.w VALUES (1, 10), (2, 20), (2, 20);
+
+# Recovery rules with a replacement: statements.gram
+
+# intended: SELECT a, c FROM t LIMIT 3
+statement error
+SELECT TOP 3 a, c FROM t
+----
+TOP is not supported: the number of rows is limited with LIMIT at the end of the query, remove TOP 3 and write LIMIT 3 at the end of the statement
+
+# intended: SELECT * FROM t LIMIT (3)
+statement error
+SELECT TOP (3) * FROM t
+----
+TOP is not supported: the number of rows is limited with LIMIT at the end of the query, write * FROM, and LIMIT (3) at the end of the statement
+
+# intended: SELECT c FROM t ORDER BY c LIMIT 10 OFFSET 5
+statement error
+SELECT c FROM t ORDER BY c LIMIT 5, 10
+----
+LIMIT offset, count is not supported, write LIMIT 10 OFFSET 5
+
+# intended: SELECT a FROM t EXCEPT SELECT a FROM t2
+statement error
+SELECT a FROM t MINUS SELECT a FROM t2
+----
+MINUS is not supported, write EXCEPT   SELECT
+
+# intended: SELECT a FROM t
+statement error
+SELECT a FROM [t]
+----
+square brackets do not quote a name: a name is written plain, or in double quotes if it needs quoting, write t
+
+# intended: USE memory
+statement error
+USE DATABASE memory
+----
+USE takes the name directly, write USE memory
+
+# intended: CALL duckdb_schemas()
+statement error
+CALL duckdb_schemas
+----
+CALL needs parentheses, write CALL duckdb_schemas()
+
+# intended: BEGIN
+statement error
+BEGIN IMMEDIATE
+----
+IMMEDIATE is not supported and can be removed, write BEGIN
+
+# intended: SHOW ALL TABLES
+statement error
+SHOW FULL TABLES
+----
+SHOW FULL TABLES is not supported, write SHOW ALL TABLES
+
+# intended: DESCRIBE t
+statement error
+DESCRIBE EXTENDED t
+----
+EXTENDED is not supported, write DESCRIBE t
+
+# clause_order.gram
+
+# intended: SELECT a, count(*) FROM t WHERE a > 1 GROUP BY a
+# intended: SELECT a, count(*) FROM t GROUP BY a HAVING a > 1
+statement error
+SELECT a, count(*) FROM t GROUP BY a WHERE a > 1
+----
+WHERE filters rows and must come before GROUP BY; HAVING filters groups after aggregation, write WHERE a > 1 GROUP BY a (or write HAVING a > 1)
+
+# intended: SELECT DISTINCT a FROM t
+statement error
+SELECT a DISTINCT FROM t
+----
+DISTINCT comes right after SELECT, write SELECT DISTINCT a FROM
+
+# intended: SELECT a, count(*) FROM t GROUP BY ROLLUP (a)
+statement error
+SELECT a, count(*) FROM t GROUP BY a WITH ROLLUP
+----
+WITH ROLLUP is not supported, write GROUP BY ROLLUP (a)
+
+# intended: SELECT sum(c) OVER (ORDER BY c ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM t
+statement error
+SELECT sum(c) OVER (ORDER BY c ROWS BETWEEN 1 PRECEDING AND CURRENT) FROM t
+----
+CURRENT is followed by ROW, write CURRENT ROW )
+
+# intended: SELECT sum(c) OVER (ORDER BY c ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM t
+statement error
+SELECT sum(c) OVER (ORDER BY c ROWS BETWEEN UNBOUNDED AND CURRENT ROW) FROM t
+----
+UNBOUNDED needs a direction, write UNBOUNDED PRECEDING AND CURRENT ROW
+
+# intended: SELECT sum(c) OVER (ORDER BY c ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) FROM t
+statement error
+SELECT sum(c) OVER (ORDER BY c ROWS BETWEEN CURRENT ROW AND UNBOUNDED) FROM t
+----
+UNBOUNDED needs a direction, write UNBOUNDED FOLLOWING)
+
+# copy.gram
+
+# intended: ATTACH ':memory:' AS y (READ_WRITE)
+statement error
+ATTACH ':memory:' AS y READ_WRITE
+----
+the options of ATTACH go in parentheses, write (READ_WRITE)
+
+# intended: SELECT * FROM t2 PIVOT (sum(c) FOR a IN (0, 1))
+statement error
+SELECT * FROM t2 PIVOT (sum(c) FOR a (0, 1))
+----
+the values of a pivot column follow IN, write a IN (0, 1))
+
+# cte.gram
+
+# intended: WITH RECURSIVE r AS (SELECT 1 AS n) SELECT * FROM r
+statement error
+RECURSIVE WITH r AS (SELECT 1 AS n) SELECT * FROM r
+----
+RECURSIVE follows WITH, write WITH RECURSIVE
+
+# ddl.gram
+
+# intended: CREATE TABLE IF NOT EXISTS x (a INT)
+statement error
+CREATE TABLE x IF NOT EXISTS (a INT)
+----
+IF NOT EXISTS comes before the name, write TABLE IF NOT EXISTS x
+
+# intended: DROP TABLE IF EXISTS t1
+statement error
+DROP TABLE t1 IF EXISTS
+----
+IF EXISTS comes before the name, write DROP TABLE IF EXISTS t1
+
+# intended: CREATE OR REPLACE VIEW v AS SELECT 1 AS one
+statement error
+CREATE OR ALTER VIEW v AS SELECT 1 AS one
+----
+CREATE OR ALTER is not supported, write CREATE OR REPLACE VIEW
+
+# intended: CREATE TABLE x (a INT NOT NULL)
+statement error
+CREATE TABLE x (a INT NOTNULL)
+----
+NOT NULL is two words, write NOT NULL)
+
+# intended: CREATE TABLE x (a INT, FOREIGN KEY (a) REFERENCES pk (id))
+statement error
+CREATE TABLE x (a INT, FOREIGN KEY a REFERENCES pk (id))
+----
+the columns of a key go in parentheses, write (a)
+
+# intended: DROP INDEX idx
+statement error
+DROP INDEX idx ON t2
+----
+DROP INDEX takes only the name of the index, write DROP INDEX idx
+
+# intended: DROP TABLE t1 CASCADE
+statement error
+DROP TABLE t1 CASCADE CONSTRAINTS
+----
+CONSTRAINTS is not needed after CASCADE, write CASCADE
+
+# intended: ALTER TABLE t1 RENAME TO t3
+statement error
+ALTER TABLE t1 RENAME AS t3
+----
+RENAME is followed by TO, write RENAME TO
+
+# intended: ALTER TABLE t1 RENAME TO t3
+statement error
+RENAME TABLE t1 TO t3
+----
+RENAME TABLE is not supported, write ALTER TABLE t1 RENAME TO t3
+
+# intended: ALTER TABLE t1 RENAME TO t3
+statement error
+RENAME t1 TO t3
+----
+RENAME is not supported, write ALTER TABLE t1 RENAME TO t3
+
+# dml.gram
+
+# intended: INSERT INTO t1 VALUES (5, 'z')
+statement error
+INSERT TO t1 VALUES (5, 'z')
+----
+INSERT is followed by INTO, write INSERT INTO
+
+# intended: INSERT OR REPLACE INTO pk VALUES (1, 'uno')
+statement error
+REPLACE INTO pk VALUES (1, 'uno')
+----
+REPLACE INTO is not supported, write INSERT OR REPLACE INTO
+
+# expressions.gram
+
+# intended: SELECT c FROM t WHERE c BETWEEN a + 1 AND 2 * a + 20
+statement error
+SELECT c FROM t WHERE c BETWEEN a + 1, 2 * a + 20
+----
+the bounds of BETWEEN are joined by AND, write BETWEEN a + 1 AND 2 * a + 20
+
+# intended: SELECT c FROM t WHERE c BETWEEN 1 AND 5
+statement error
+SELECT c FROM t WHERE c BETWEEN 1 TO 5
+----
+the bounds of BETWEEN are joined by AND, write BETWEEN 1 AND 5
+
+# intended: SELECT CAST(c AS VARCHAR) FROM t
+statement error
+SELECT CAST(c, VARCHAR) FROM t
+----
+the type of a cast follows AS, write AS VARCHAR
+
+# intended: SELECT CAST(c AS VARCHAR) FROM t
+statement error
+SELECT CAST(c AS (VARCHAR)) FROM t
+----
+the type is written without parentheses, write VARCHAR
+
+# intended: SELECT c FROM t WHERE a NOT IN (1, 2)
+statement error
+SELECT c FROM t WHERE a IS NOT IN (1, 2)
+----
+IS is not used with IN, write NOT IN
+
+# intended: SELECT c FROM t WHERE a IS NOT NULL
+statement error
+SELECT c FROM t WHERE a NOT IS NULL
+----
+NOT comes after IS, write IS NOT
+
+# intended: SELECT c FROM t WHERE b NOT LIKE 'v1'
+statement error
+SELECT c FROM t WHERE b LIKE NOT 'v1'
+----
+NOT comes before LIKE, write NOT LIKE 'v1'
+
+# intended: SELECT count(DISTINCT a) FROM t
+statement error
+SELECT count(a DISTINCT) FROM t
+----
+DISTINCT comes before the argument, write (DISTINCT a)
+
+# intended: SELECT c FROM t WHERE a = $x
+statement error
+SELECT c FROM t WHERE a = :x
+----
+named parameters are written with $, write $x
+
+# intended: SELECT c FROM t WHERE a IS NOT NULL
+statement error
+SELECT c FROM t WHERE a IS NULL NOT
+----
+NOT goes before NULL, write IS NOT NULL
+
+# intended: SELECT c FROM t WHERE a IS NOT NULL
+statement error
+SELECT c FROM t WHERE a IS ! NULL
+----
+! is not NOT here, write IS NOT NULL
+
+# intended: SELECT c FROM t WHERE a IS NULL
+statement error
+SELECT c FROM t WHERE a IS = NULL
+----
+IS and = cannot be combined, write IS NULL
+
+# intended: SELECT c FROM t WHERE a IS NOT NULL
+statement error
+SELECT c FROM t WHERE a IS <> NULL
+----
+IS and <> cannot be combined, write IS NOT NULL
+
+# intended: SELECT c FROM t WHERE a IS NULL
+statement error
+SELECT c FROM t WHERE a NULL
+----
+a value followed by NULL is not a condition (IS NOT NULL tests the opposite), write IS NULL
+
+# intended: SELECT c FROM t ORDER BY c DESC
+statement error
+SELECT c FROM t ORDER BY c DSC
+----
+DSC is not a sort direction, write DESC
+
+# fallback.gram
+
+# intended: CREATE TABLE x (a INTEGER)
+statement error
+CREATE TABLE x a INTEGER
+----
+column definitions go in parentheses, write CREATE TABLE x (a INTEGER)
+
+# intended: ATTACH ':memory:' AS y
+statement error
+ATTACH ':memory:' y
+----
+the name of an attached database follows AS, write ATTACH ':memory:' AS y
+
+# joins.gram
+
+# intended: SELECT * FROM t JOIN t2 USING (a)
+statement error
+SELECT * FROM t JOIN t2 USING a
+----
+USING takes its columns in parentheses, write (a)
+
+# intended: SELECT * FROM t2 CROSS JOIN LATERAL (SELECT 1 AS one) x
+statement error
+SELECT * FROM t2 CROSS APPLY (SELECT 1 AS one) x
+----
+CROSS APPLY is not supported, write CROSS JOIN LATERAL
+
+# The generic repairs, one of each kind
+
+# intended: SELECT c FROM t WHERE a = 1 AND c > 2
+statement error
+SELECT c FROM t WHERE a = 1 AND AND c > 2
+----
+Unexpected "AND"
+
+# intended: SELECT "order", c FROM t
+statement error
+SELECT order, c FROM t
+----
+ORDER is a keyword. To use it as a name, quote it: "order" ("order" is a column of "t")
+
+# intended: SELECT a, count(*) FROM t GROUP BY a
+statement error
+SELECT a, count(*) FROM t GROUPBY a
+----
+Did you mean "GROUP BY"?
+
+# intended: SELECT c FROM t ORDER BY c
+statement error
+SELECT c FROM t OR DER BY c
+----
+Did you mean "ORDER"?
+
+# intended: SELECT c FROM t WHERE a <> 1
+statement error
+SELECT c FROM t WHERE a < > 1
+----
+Did you mean "<>"?
+
+# intended: SELECT c FROM t
+statement error
+SELECT c FORM t
+----
+Did you mean "FROM"?
+
+# intended: SELECT c FROM t ORDER BY c
+statement error
+SELECT c FROM t ORDER c
+----
+Missing "BY"
+
+# intended: SELECT a, c FROM t
+statement error
+SELECT a,, c FROM t
+----
+Unexpected ","
+
+# intended: SELECT c FROM t WHERE a > 1 ORDER BY c
+statement error
+SELECT c FROM t ORDER BY c WHERE a > 1
+----
+WHERE must come before ORDER BY
+
+# intended: SELECT sum(c) OVER (PARTITION BY a) FROM t
+statement error
+SELECT sum(c) OVER (PARTITION ON a) FROM t
+----
+Did you mean "BY" instead of "ON"?
+
+# intended: SELECT a, c FROM t
+statement error
+a, c FROM t
+----
+Missing "SELECT"
+
+# intended: SELECT count(a) FROM t
+statement error
+SELECT count(a FROM t
+----
+Missing ")"
+
+# A clause for the end of a query (TOP) goes to the end of that query, wherever the query is
+
+# intended: SELECT count(*) FROM (SELECT * FROM range(10) LIMIT 1) AS q
+statement error
+SELECT count(*) FROM (SELECT TOP 1 * FROM range(10)) AS q
+----
+TOP is not supported: the number of rows is limited with LIMIT at the end of the query, remove TOP 1 and write LIMIT 1 at the end of the query
+
+# intended: SELECT 100 UNION ALL (SELECT * FROM range(10) LIMIT 2)
+statement error
+SELECT 100 UNION ALL SELECT TOP 2 * FROM range(10)
+----
+TOP is not supported: the number of rows is limited with LIMIT at the end of the query, remove TOP 2, put the query in parentheses and write LIMIT 2 at its end
+
+# intended: (SELECT * FROM range(10) LIMIT 2) UNION ALL SELECT 100
+statement error
+SELECT TOP 2 * FROM range(10) UNION ALL SELECT 100
+----
+TOP is not supported: the number of rows is limited with LIMIT at the end of the query, remove TOP 2, put the query in parentheses and write LIMIT 2 at its end
+
+# intended: SELECT 100 UNION ALL (SELECT * FROM range(10) LIMIT 2) ORDER BY 1 DESC
+statement error
+SELECT 100 UNION ALL SELECT TOP 2 * FROM range(10) ORDER BY 1 DESC
+----
+TOP is not supported: the number of rows is limited with LIMIT at the end of the query, remove TOP 2, put the query in parentheses and write LIMIT 2 at its end
+
+# intended: SELECT c FROM t ORDER BY c DESC LIMIT 3
+statement error
+SELECT TOP 3 c FROM t ORDER BY c DESC
+----
+TOP is not supported: the number of rows is limited with LIMIT at the end of the query, remove TOP 3 and write LIMIT 3 at the end of the statement
+
+# intended: SELECT DISTINCT a FROM t ORDER BY a LIMIT 2
+statement error
+SELECT DISTINCT TOP 2 a FROM t ORDER BY a
+----
+TOP is not supported: the number of rows is limited with LIMIT at the end of the query, remove TOP 2 and write LIMIT 2 at the end of the statement
+
+# intended: WITH q AS (SELECT c FROM t ORDER BY c LIMIT 1) SELECT count(*) FROM q
+statement error
+WITH q AS (SELECT TOP 1 c FROM t ORDER BY c) SELECT count(*) FROM q
+----
+TOP is not supported: the number of rows is limited with LIMIT at the end of the query, remove TOP 1 and write LIMIT 1 at the end of the query
+
+# intended: SELECT c FROM t2 WHERE c IN (SELECT c FROM t WHERE t.a = t2.a ORDER BY c LIMIT 1)
+statement error
+SELECT c FROM t2 WHERE c IN (SELECT TOP 1 c FROM t WHERE t.a = t2.a ORDER BY c)
+----
+TOP is not supported: the number of rows is limited with LIMIT at the end of the query, remove TOP 1 and write LIMIT 1 at the end of the query
+
+# intended: SELECT t2.c, l.c FROM t2, LATERAL (SELECT c FROM t WHERE t.a = t2.a ORDER BY c LIMIT 1) AS l
+statement error
+SELECT t2.c, l.c FROM t2, LATERAL (SELECT TOP 1 c FROM t WHERE t.a = t2.a ORDER BY c) AS l
+----
+TOP is not supported: the number of rows is limited with LIMIT at the end of the query, remove TOP 1 and write LIMIT 1 at the end of the query
+
+# intended: INSERT INTO t1 SELECT a, b FROM t2 ORDER BY c DESC LIMIT 1
+statement error
+INSERT INTO t1 SELECT TOP 1 a, b FROM t2 ORDER BY c DESC
+----
+TOP is not supported: the number of rows is limited with LIMIT at the end of the query, remove TOP 1 and write LIMIT 1 at the end of the statement
+
+# intended: CREATE TABLE x AS SELECT c FROM t ORDER BY c LIMIT 2
+statement error
+CREATE TABLE x AS SELECT TOP 2 c FROM t ORDER BY c
+----
+TOP is not supported: the number of rows is limited with LIMIT at the end of the query, remove TOP 2 and write LIMIT 2 at the end of the statement
+
+# intended: SELECT * FROM range(10) LIMIT 1
+statement error
+SELECT TOP 1 * FROM range(10) -- trailing comment
+;
+----
+TOP is not supported: the number of rows is limited with LIMIT at the end of the query, remove TOP 1 and write LIMIT 1 at the end of the statement
+
+# intended: SELECT * FROM range(10) LIMIT 1; SELECT 42
+statement error
+SELECT TOP 1 * FROM range(10) /* a comment */ ; SELECT 42
+----
+TOP is not supported: the number of rows is limited with LIMIT at the end of the query, remove TOP 1 and write LIMIT 1 at the end of the statement
+
+# Where the query ends cannot be told, or the statement has an error of its own: nothing is suggested
+
+# intended: none
+statement error
+SELECT TOP 1 * FROM t LIMIT 5
+----
+TOP is not supported: the number of rows is limited with LIMIT at the end of the query
+
+# intended: none
+statement error
+SELECT TOP 1 c FROM t OFFSET 2
+----
+TOP is not supported: the number of rows is limited with LIMIT at the end of the query
+
+# intended: none
+statement error
+SELECT TOP 10 PERCENT c FROM t
+----
+TOP ... PERCENT is not supported: LIMIT 10% at the end of the query limits the share of rows, and rounds a fraction of a row down where TOP ... PERCENT rounds it up
+
+# intended: none
+statement error
+CREATE OR ALTER TABLE x (a INT)
+----
+CREATE OR ALTER is not supported; CREATE OR REPLACE creates the object anew, without what it held before
+
+# A clause is not moved into another query
+
+# intended: none
+statement error
+SELECT 1 AS a WHERE a > 1 UNION ALL SELECT c FROM t2 FROM t
+----
+syntax error at or near
+
+# intended: none
+statement error
+SELECT 1 UNION ALL SELECT c FROM t2 WHERE c > 1 FROM t
+----
+syntax error at or near
+
+# intended: SELECT c FROM t2 UNION ALL SELECT c FROM t WHERE c > 1
+statement error
+SELECT c FROM t2 UNION ALL SELECT c WHERE c > 1 FROM t
+----
+FROM must come before WHERE
+
+# A keyword is a name only if a table that its own query can name has such a column
+
+# intended: none
+statement error
+SELECT order FROM t2 WHERE EXISTS (SELECT 1 FROM t)
+----
+Expected "BY"
+
+# intended: SELECT c FROM t2 WHERE EXISTS (SELECT "order" FROM t)
+statement error
+SELECT c FROM t2 WHERE EXISTS (SELECT order FROM t)
+----
+ORDER is a keyword. To use it as a name, quote it: "order" ("order" is a column of "t")
+
+# intended: SELECT c FROM t2 WHERE EXISTS (SELECT 1 FROM t WHERE "order" = t2.a)
+statement error
+SELECT c FROM t2 WHERE EXISTS (SELECT 1 FROM t WHERE order = t2.a)
+----
+ORDER is a keyword. To use it as a name, quote it: "order" ("order" is a column of "t")
+
+# intended: SELECT "order", c FROM sch.w
+statement error
+SELECT order, c FROM sch.w
+----
+ORDER is a keyword. To use it as a name, quote it: "order" ("order" is a column of "w")
+
+# intended: SELECT t2.c, "order" FROM t2, sch.w AS w
+statement error
+SELECT t2.c, order FROM t2, sch.w AS w
+----
+ORDER is a keyword. To use it as a name, quote it: "order" ("order" is a column of "w")
+

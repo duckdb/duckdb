@@ -3,6 +3,7 @@
 #include <set>
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <thread>
 #include <type_traits>
 #include "test_helpers.hpp"
@@ -29,6 +30,7 @@
 #include "duckdb/parser/peg/parsed_grammar.hpp"
 #include "duckdb/parser/peg/tokenizer/parser_tokenizer.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
+#include "duckdb/parser/result_modifier.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
 #include "duckdb/parser/tableref/emptytableref.hpp"
 
@@ -1206,6 +1208,546 @@ TEST_CASE("What a syntax error hint says to write parses and binds on a schema",
 	REQUIRE(untested.empty());
 }
 
+namespace {
+
+//! A case of test/sql/parser/syntax_error_equivalence.test: a statement with a syntax error and the statements that
+//! were meant, one per alternative of the hint; none if the hint must not suggest anything
+struct EquivalenceCase {
+	string sql;
+	vector<string> intended;
+	bool no_suggestion = false;
+};
+
+struct EquivalenceCases {
+	//! The statements that create and fill the tables
+	vector<string> setup;
+	vector<EquivalenceCase> cases;
+};
+
+EquivalenceCases ReadEquivalenceCases(const string &path) {
+	std::ifstream file(path);
+	REQUIRE(file.good());
+	EquivalenceCases result;
+	EquivalenceCase next;
+	string line;
+	const string intended_prefix = "# intended: ";
+	while (std::getline(file, line)) {
+		if (StringUtil::StartsWith(line, intended_prefix)) {
+			auto intended = line.substr(intended_prefix.size());
+			if (intended == "none") {
+				next.no_suggestion = true;
+			} else {
+				next.intended.push_back(intended);
+			}
+		} else if (line == "statement ok") {
+			string sql;
+			while (std::getline(file, line) && !line.empty()) {
+				sql += (sql.empty() ? "" : "\n") + line;
+			}
+			if (!StringUtil::StartsWith(sql, "PRAGMA")) {
+				result.setup.push_back(sql);
+			}
+		} else if (StringUtil::StartsWith(line, "statement error")) {
+			while (std::getline(file, line) && line != "----") {
+				next.sql += (next.sql.empty() ? "" : "\n") + line;
+			}
+			// every case says what was meant
+			INFO(next.sql);
+			REQUIRE((next.no_suggestion || !next.intended.empty()));
+			result.cases.push_back(std::move(next));
+			next = EquivalenceCase();
+		}
+	}
+	return result;
+}
+
+//! A database with the tables of the equivalence cases, and a connection that runs one thread: the order of rows that
+//! a query without ORDER BY returns is then the same for two statements that only differ in how they are written
+struct EquivalenceDatabase {
+	//! `extra_setup` is a statement a variant needs; if it cannot run, the variant does not apply (`valid`)
+	explicit EquivalenceDatabase(const vector<string> &setup, const string &extra_setup = string())
+	    : config(SingleThreaded()), db(nullptr, config.get()), con(db) {
+		for (auto &sql : setup) {
+			INFO(sql);
+			REQUIRE_NO_FAIL(*con.Query(sql));
+		}
+		valid = extra_setup.empty() || !con.Query(extra_setup)->HasError();
+	}
+	static unique_ptr<DBConfig> SingleThreaded() {
+		auto config = make_uniq<DBConfig>();
+		config->SetOptionByName("threads", Value::INTEGER(1));
+		return config;
+	}
+	unique_ptr<DBConfig> config;
+	DuckDB db;
+	Connection con;
+	bool valid = true;
+};
+
+//! The hint a statement gets: nothing is run
+struct SyntaxHintResult {
+	bool is_syntax_error = false;
+	string message;
+	string recovery_rule;
+	vector<string> suggested;
+};
+
+SyntaxHintResult GetSyntaxHint(Connection &con, const string &sql) {
+	SyntaxHintResult result;
+	try {
+		con.ExtractStatements(sql);
+	} catch (std::exception &ex) {
+		ErrorData error(ex);
+		result.is_syntax_error = error.Type() == ExceptionType::PARSER;
+		result.message = error.Message();
+		auto info = error.ExtraInfo();
+		result.recovery_rule = info["recovery_rule"];
+		if (info.count("suggested_statements")) {
+			REQUIRE(info["suggestion_verified"] == "parse");
+			result.suggested = ParseSuggestedStatements(info["suggested_statements"]);
+		}
+	}
+	return result;
+}
+
+//! What running a query text gives: its error, or the rows of its last statement
+struct RunResult {
+	bool failed = false;
+	string error;
+	vector<string> rows;
+};
+
+RunResult RunQuery(Connection &con, const string &sql) {
+	RunResult result;
+	auto query_result = con.Query(sql);
+	if (query_result->HasError()) {
+		result.failed = true;
+		result.error = query_result->GetError();
+		return result;
+	}
+	for (idx_t row = 0; row < query_result->RowCount(); row++) {
+		string text;
+		for (idx_t column = 0; column < query_result->ColumnCount(); column++) {
+			text += query_result->Collection().GetValue(column, row).ToString() + "|";
+		}
+		result.rows.push_back(std::move(text));
+	}
+	return result;
+}
+
+//! Whether a query text can only change the rows of tables: one query, INSERT, UPDATE or DELETE
+bool ChangesOnlyRows(const string &sql) {
+	Parser parser(ParserOptions::Builtin());
+	try {
+		parser.ParseQuery(sql);
+	} catch (std::exception &ex) {
+		return false;
+	}
+	if (parser.statements.size() != 1) {
+		return false;
+	}
+	switch (parser.statements[0]->type) {
+	case StatementType::SELECT_STATEMENT:
+	case StatementType::INSERT_STATEMENT:
+	case StatementType::UPDATE_STATEMENT:
+	case StatementType::DELETE_STATEMENT:
+		return true;
+	default:
+		return false;
+	}
+}
+
+//! The tables with their columns and the other objects of the catalog
+string CatalogState(Connection &con) {
+	auto catalog = RunQuery(
+	    con, "SELECT 'column', concat_ws('|', database_name, schema_name, table_name, column_name, data_type, "
+	         "is_nullable) AS entry FROM duckdb_columns() WHERE NOT internal "
+	         "UNION ALL SELECT 'constraint', concat_ws('|', database_name, schema_name, table_name, constraint_type, "
+	         "constraint_text) FROM duckdb_constraints() "
+	         "UNION ALL SELECT 'view', concat_ws('|', database_name, schema_name, view_name, sql) FROM duckdb_views() "
+	         "WHERE NOT internal "
+	         "UNION ALL SELECT 'index', concat_ws('|', database_name, schema_name, index_name, table_name) "
+	         "FROM duckdb_indexes() "
+	         "UNION ALL SELECT 'sequence', concat_ws('|', database_name, schema_name, sequence_name) "
+	         "FROM duckdb_sequences() "
+	         "UNION ALL SELECT 'database', concat_ws('|', database_name, readonly) FROM duckdb_databases() "
+	         "WHERE NOT internal "
+	         "UNION ALL SELECT 'current', concat_ws('|', current_database(), current_schema()) ORDER BY ALL");
+	return catalog.failed ? catalog.error : StringUtil::Join(catalog.rows, "\n");
+}
+
+//! Everything a statement can have changed: the contents of the tables and, unless the statement can only change rows
+//! (`only_rows`), the catalog
+string DatabaseState(Connection &con, bool only_rows) {
+	string state = only_rows ? string() : CatalogState(con);
+	auto tables = RunQuery(con, "SELECT concat('\"', database_name, '\".\"', schema_name, '\".\"', table_name, '\"') "
+	                            "FROM duckdb_tables() WHERE NOT internal ORDER BY ALL");
+	string contents_query;
+	for (auto &row : tables.rows) {
+		auto name = row.substr(0, row.size() - 1);
+		contents_query += contents_query.empty() ? "" : " UNION ALL ";
+		contents_query += "SELECT '" + name + "', count(*), bit_xor(hash(tbl)) FROM " + name + " AS tbl";
+	}
+	if (!contents_query.empty()) {
+		auto contents = RunQuery(con, contents_query + " ORDER BY ALL");
+		state += "\n" + (contents.failed ? contents.error : StringUtil::Join(contents.rows, "\n"));
+	}
+	return state;
+}
+
+//! Whether the statements can be run in a transaction that is rolled back afterwards
+bool RunsInTransaction(const vector<unique_ptr<SQLStatement>> &statements) {
+	if (statements.size() != 1) {
+		return false;
+	}
+	switch (statements[0]->type) {
+	case StatementType::SELECT_STATEMENT:
+	case StatementType::INSERT_STATEMENT:
+	case StatementType::UPDATE_STATEMENT:
+	case StatementType::DELETE_STATEMENT:
+	case StatementType::CREATE_STATEMENT:
+	case StatementType::DROP_STATEMENT:
+	case StatementType::ALTER_STATEMENT:
+		return true;
+	default:
+		return false;
+	}
+}
+
+//! Whether a suggested query text and the intended one do the same on the tables of the cases. `ran` tells whether
+//! the intended one ran at all: two texts that fail with the same error are not told apart.
+bool SameOutcome(const EquivalenceCases &cases, EquivalenceDatabase &shared, const string &suggested,
+                 const string &intended, const string &extra_setup, bool &ran, string &difference) {
+	Parser parser(ParserOptions::Builtin());
+	parser.ParseQuery(intended);
+	REQUIRE(!parser.statements.empty());
+	const bool is_query = parser.statements.size() == 1 && extra_setup.empty() &&
+	                      parser.statements[0]->type == StatementType::SELECT_STATEMENT;
+	// the catalog is compared unless neither text can change it
+	const bool only_rows = ChangesOnlyRows(suggested) && ChangesOnlyRows(intended);
+	RunResult suggested_result, intended_result;
+	string suggested_state, intended_state;
+	if (is_query) {
+		// a query changes nothing
+		suggested_result = RunQuery(shared.con, suggested);
+		intended_result = RunQuery(shared.con, intended);
+		bool ordered = false;
+		for (auto &modifier : parser.statements[0]->Cast<SelectStatement>().node->modifiers) {
+			ordered = ordered || modifier->type == ResultModifierType::ORDER_MODIFIER;
+		}
+		if (!ordered) {
+			std::sort(suggested_result.rows.begin(), suggested_result.rows.end());
+			std::sort(intended_result.rows.begin(), intended_result.rows.end());
+		}
+	} else if (RunsInTransaction(parser.statements)) {
+		// what the statement changes is compared as well, and then undone
+		bool valid = true;
+		auto run = [&](const string &sql, RunResult &result, string &state) {
+			REQUIRE_NO_FAIL(*shared.con.Query("BEGIN TRANSACTION"));
+			valid = valid && (extra_setup.empty() || !shared.con.Query(extra_setup)->HasError());
+			if (valid) {
+				result = RunQuery(shared.con, sql);
+				state = DatabaseState(shared.con, only_rows);
+			}
+			shared.con.Query("ROLLBACK");
+			// a text that ends the transaction by itself is not one of these statements
+			REQUIRE(!shared.con.context->transaction.HasActiveTransaction());
+		};
+		run(suggested, suggested_result, suggested_state);
+		run(intended, intended_result, intended_state);
+		if (!valid) {
+			// the variant does not apply to this case
+			ran = false;
+			return true;
+		}
+	} else {
+		// a statement that a transaction does not undo (ATTACH, USE, BEGIN) runs on a database of its own
+		EquivalenceDatabase suggested_database(cases.setup, extra_setup);
+		EquivalenceDatabase intended_database(cases.setup, extra_setup);
+		if (!suggested_database.valid || !intended_database.valid) {
+			ran = false;
+			return true;
+		}
+		suggested_result = RunQuery(suggested_database.con, suggested);
+		intended_result = RunQuery(intended_database.con, intended);
+		suggested_state = DatabaseState(suggested_database.con, false);
+		intended_state = DatabaseState(intended_database.con, false);
+	}
+	ran = !intended_result.failed;
+	if (suggested_result.failed != intended_result.failed || suggested_result.error != intended_result.error) {
+		difference = "suggested: " + suggested_result.error + "\nintended: " + intended_result.error;
+		return false;
+	}
+	if (suggested_result.rows != intended_result.rows) {
+		difference = "suggested returns " + to_string(suggested_result.rows.size()) + " rows:\n" +
+		             StringUtil::Join(suggested_result.rows, "\n").substr(0, 300) + "\nintended returns " +
+		             to_string(intended_result.rows.size()) + " rows:\n" +
+		             StringUtil::Join(intended_result.rows, "\n").substr(0, 300);
+		return false;
+	}
+	if (suggested_state != intended_state) {
+		difference = "the databases differ afterwards:\n" + suggested_state + "\n==\n" + intended_state;
+		return false;
+	}
+	return true;
+}
+
+//! The text with `separator` in place of the white space between its tokens (not inside quotes)
+string BetweenTokens(const string &sql, const string &separator) {
+	string result;
+	char quote = '\0';
+	for (idx_t i = 0; i < sql.size(); i++) {
+		char c = sql[i];
+		if (quote != '\0') {
+			quote = c == quote ? '\0' : quote;
+			result += c;
+		} else if (c == '\'' || c == '"') {
+			quote = c;
+			result += c;
+		} else if (StringUtil::CharacterIsSpace(c)) {
+			while (i + 1 < sql.size() && StringUtil::CharacterIsSpace(sql[i + 1])) {
+				i++;
+			}
+			result += separator;
+		} else {
+			result += c;
+		}
+	}
+	return result;
+}
+
+//! The tokens of a query text without its comments, white space and semicolons at the end: two texts with the same
+//! tokens are the same statement
+string StatementTokens(const string &sql) {
+	auto tokens = Parser::Tokenize(sql);
+	vector<string> texts;
+	for (idx_t i = 0; i < tokens.size(); i++) {
+		if (tokens[i].type == SimplifiedTokenType::SIMPLIFIED_TOKEN_COMMENT) {
+			continue;
+		}
+		auto end = i + 1 < tokens.size() ? tokens[i + 1].start : sql.size();
+		auto text = sql.substr(tokens[i].start, end - tokens[i].start);
+		StringUtil::Trim(text);
+		texts.push_back(std::move(text));
+	}
+	while (!texts.empty() && (texts.back() == ";" || texts.back().empty())) {
+		texts.pop_back();
+	}
+	return StringUtil::Join(texts, " ");
+}
+
+//! A case rewritten mechanically: with comments and line breaks, or nested in another statement
+struct EquivalenceVariant {
+	string name;
+	string sql;
+	vector<string> intended;
+	//! A statement to run before (the table an INSERT fills)
+	string extra_setup;
+	//! The statement is the case itself with other white space: the hint has to suggest what it suggests for the case
+	bool same_tokens = false;
+};
+
+vector<EquivalenceVariant> EquivalenceVariants(const EquivalenceCase &test_case, bool is_query) {
+	vector<EquivalenceVariant> variants;
+	auto add = [&](const string &name, const string &sql, const std::function<string(const string &)> &intended,
+	               bool same_tokens, const string &extra_setup = string()) {
+		EquivalenceVariant variant;
+		variant.name = name;
+		variant.sql = sql;
+		for (auto &entry : test_case.intended) {
+			variant.intended.push_back(intended(entry));
+		}
+		variant.same_tokens = same_tokens;
+		variant.extra_setup = extra_setup;
+		variants.push_back(std::move(variant));
+	};
+	auto unchanged = [](const string &intended) {
+		return intended;
+	};
+	auto &sql = test_case.sql;
+	if (sql.find("--") != string::npos || sql.find("/*") != string::npos || sql.find(';') != string::npos) {
+		// a case that is about comments or several statements is not rewritten
+		return variants;
+	}
+	// comments and line breaks: behind the statement, and between all of its tokens
+	add("a line comment behind it", sql + " -- a comment", unchanged, true);
+	add("a line comment and a semicolon on the next line", sql + " -- a comment\n;", unchanged, true);
+	add("a block comment behind it", sql + " /* a comment */", unchanged, true);
+	add("a block comment and a semicolon", sql + " /* a comment */ ;", unchanged, true);
+	add("block comments between the tokens", BetweenTokens(sql, " /* a comment */ "), unchanged, true);
+	add("line comments between the tokens", BetweenTokens(sql, " -- a comment\n"), unchanged, true);
+	add("Windows line breaks between the tokens", BetweenTokens(sql, "\r\n"), unchanged, true);
+	if (!is_query) {
+		return variants;
+	}
+	// nested: what the hint suggests has to stay inside the query it is about. The statement around the query is one
+	// whose result changes if a clause of the query ends up outside of it.
+	add(
+	    "in a subquery", "SELECT count(*), bit_xor(hash(q)) FROM (" + sql + ") AS q",
+	    [](const string &intended) { return "SELECT count(*), bit_xor(hash(q)) FROM (" + intended + ") AS q"; }, false);
+	add(
+	    "in a CTE", "WITH q AS (" + sql + ") SELECT count(*), bit_xor(hash(q)) FROM q",
+	    [](const string &intended) { return "WITH q AS (" + intended + ") SELECT count(*), bit_xor(hash(q)) FROM q"; },
+	    false);
+	add(
+	    "in a LATERAL join", "SELECT count(*), bit_xor(hash(q)) FROM range(3) AS r(n), LATERAL (" + sql + ") AS q",
+	    [](const string &intended) {
+		    return "SELECT count(*), bit_xor(hash(q)) FROM range(3) AS r(n), LATERAL (" + intended + ") AS q";
+	    },
+	    false);
+	auto &first = test_case.intended[0];
+	add(
+	    "as the first branch of a set operation", sql + " UNION ALL SELECT * FROM (" + first + ") AS q",
+	    [&](const string &intended) { return "(" + intended + ") UNION ALL SELECT * FROM (" + first + ") AS q"; },
+	    false);
+	add(
+	    "as the query of an INSERT", "INSERT INTO sink " + sql,
+	    [](const string &intended) { return "INSERT INTO sink " + intended; }, false,
+	    "CREATE TABLE sink AS SELECT * FROM (" + first + ") AS q LIMIT 0");
+	return variants;
+}
+
+} // namespace
+
+TEST_CASE("What a syntax error hint says to write returns what the intended statement returns",
+          "[api][grammar_extension]") {
+	auto cases = ReadEquivalenceCases("test/sql/parser/syntax_error_equivalence.test");
+	REQUIRE(cases.cases.size() > 80);
+	EquivalenceDatabase shared(cases.setup);
+	// the rules and the kinds of generic repairs whose suggestion ran and returned what the intended statement returns
+	set<string> verified_rules;
+	string verified_hints;
+	vector<string> failures;
+	// nested variants: whether the hint still suggests something there (it has to be right), or withholds it
+	idx_t nested_suggested = 0;
+	vector<string> nested_withheld;
+	idx_t compared = 0;
+	// suggestions for a case with other white space that are, token by token, what was suggested and run for the case
+	idx_t same_statement = 0;
+	for (auto &test_case : cases.cases) {
+		INFO(test_case.sql);
+		auto hint = GetSyntaxHint(shared.con, test_case.sql);
+		REQUIRE(hint.is_syntax_error);
+		if (test_case.no_suggestion) {
+			if (!hint.suggested.empty()) {
+				failures.push_back(test_case.sql + "\n  must not suggest anything, suggested: " + hint.suggested[0]);
+			}
+			continue;
+		}
+		// one suggestion per alternative, in the order of the intended statements
+		if (hint.suggested.size() != test_case.intended.size()) {
+			failures.push_back(test_case.sql + "\n  suggests " + to_string(hint.suggested.size()) +
+			                   " statements instead of " + to_string(test_case.intended.size()) + ": " + hint.message);
+			continue;
+		}
+		bool all_ran = true;
+		for (idx_t i = 0; i < hint.suggested.size(); i++) {
+			bool ran = false;
+			string difference;
+			compared++;
+			if (!SameOutcome(cases, shared, hint.suggested[i], test_case.intended[i], string(), ran, difference)) {
+				failures.push_back(test_case.sql + "\n  suggested: " + hint.suggested[i] +
+				                   "\n  intended: " + test_case.intended[i] + "\n  " + difference);
+			}
+			all_ran = all_ran && ran;
+		}
+		if (all_ran || hint.recovery_rule == "NamedBindParameter") {
+			// (a named parameter has no value here: the suggestion and the intended statement fail the same way)
+			if (!hint.recovery_rule.empty()) {
+				verified_rules.insert(hint.recovery_rule);
+			} else {
+				verified_hints += hint.message + "\n";
+			}
+		}
+		Parser parser(ParserOptions::Builtin());
+		parser.ParseQuery(test_case.intended[0]);
+		const bool is_query =
+		    parser.statements.size() == 1 && parser.statements[0]->type == StatementType::SELECT_STATEMENT;
+		for (auto &variant : EquivalenceVariants(test_case, is_query)) {
+			auto variant_hint = GetSyntaxHint(shared.con, variant.sql);
+			auto label = test_case.sql + "  [" + variant.name + "]";
+			if (!variant_hint.is_syntax_error) {
+				failures.push_back(label + "\n  is not a syntax error: " + variant.sql);
+				continue;
+			}
+			if (variant.same_tokens && variant_hint.suggested.size() != hint.suggested.size()) {
+				// comments and line breaks do not change what the statement is
+				failures.push_back(label + "\n  suggests " + to_string(variant_hint.suggested.size()) +
+				                   " statements instead of " + to_string(hint.suggested.size()) + ": " +
+				                   variant_hint.message);
+				continue;
+			}
+			if (variant_hint.suggested.empty()) {
+				nested_withheld.push_back(label + ": " + variant_hint.message.substr(0, 160));
+				continue;
+			}
+			nested_suggested += variant.same_tokens ? 0 : 1;
+			for (idx_t i = 0; i < variant_hint.suggested.size(); i++) {
+				// each suggestion means one of the intended statements (the one of the same alternative, where the hint
+				// offers as many as the case has)
+				bool same = false;
+				string difference;
+				if (variant.same_tokens &&
+				    StatementTokens(variant_hint.suggested[i]) == StatementTokens(hint.suggested[i])) {
+					// the statement that was run for the case, with other comments and white space
+					same_statement++;
+					continue;
+				}
+				compared++;
+				for (idx_t k = 0; k < variant.intended.size() && !same; k++) {
+					if (variant.same_tokens && k != i) {
+						continue;
+					}
+					bool ran = false;
+					same = SameOutcome(cases, shared, variant_hint.suggested[i], variant.intended[k],
+					                   variant.extra_setup, ran, difference);
+				}
+				if (!same) {
+					failures.push_back(label + "\n  suggested: " + variant_hint.suggested[i] + "\n  intended: " +
+					                   variant.intended[MinValue<idx_t>(i, variant.intended.size() - 1)] + "\n  " +
+					                   difference);
+				}
+			}
+		}
+	}
+	INFO(StringUtil::Join(failures, "\n\n"));
+	REQUIRE(failures.empty());
+	INFO("compared by running: " << compared << ", same statement as the case: " << same_statement);
+	REQUIRE(compared > 300);
+	REQUIRE(same_statement > 500);
+
+	// every recovery rule that proposes a replacement has a case here whose suggestion ran
+	auto grammar = CompiledGrammar::Create();
+	auto recovery = grammar->GetRecoveryGrammar();
+	REQUIRE(recovery);
+	vector<string> untested;
+	for (auto &rule : recovery->rules) {
+		if (!rule.replacements.empty() && !verified_rules.count(rule.name)) {
+			untested.push_back(rule.name);
+		}
+	}
+	INFO(StringUtil::Join(untested, ", "));
+	REQUIRE(untested.empty());
+	// and so has every kind of generic repair: a repeated word, a stray token, quoting, a word split in two, two
+	// words joined, two operators merged, a corrected keyword, a missing keyword, a missing bracket, a moved clause,
+	// a replaced keyword, a missing first keyword
+	for (auto &marker :
+	     {"Unexpected \"AND\"", "Unexpected \",\"", "To use it as a name, quote it", "Did you mean \"GROUP BY\"?",
+	      "Did you mean \"ORDER\"?", "Did you mean \"<>\"?", "Did you mean \"FROM\"?", "Missing \"BY\"",
+	      "Missing \")\"", "must come before", "instead of", "Missing \"SELECT\""}) {
+		INFO(marker);
+		REQUIRE(StringUtil::Contains(verified_hints, marker));
+	}
+	// A clause that a rule adds at the end of a query (LIMIT in place of TOP) is placed in every nested position
+	// that was tried; the other hints may withhold what they suggest when the statement is nested
+	INFO(StringUtil::Join(nested_withheld, "\n"));
+	for (auto &entry : nested_withheld) {
+		REQUIRE(!StringUtil::StartsWith(entry, "SELECT TOP 3 a, c FROM t  ["));
+		REQUIRE(!StringUtil::StartsWith(entry, "SELECT TOP (3) * FROM t  ["));
+	}
+	REQUIRE(nested_suggested > nested_withheld.size());
+}
+
 class AddBrokenReplacementRule final : public GrammarExtension {
 public:
 	AddBrokenReplacementRule() : GrammarExtension("broken_replacement_rule", "A replacement that does not parse") {
@@ -1425,6 +1967,119 @@ TEST_CASE("A parser that is not asked to confirm repairs does not suggest quotin
 	}
 	REQUIRE(StringUtil::Contains(message, "syntax error"));
 	REQUIRE(!StringUtil::Contains(message, "quote it"));
+}
+
+namespace {
+
+//! `open` repeated depth times, then `core`, then `close` repeated depth times
+string NestStatement(const string &open, const string &core, const string &close, idx_t depth) {
+	string sql;
+	for (idx_t i = 0; i < depth; i++) {
+		sql += open;
+	}
+	sql += core;
+	for (idx_t i = 0; i < depth; i++) {
+		sql += close;
+	}
+	return sql;
+}
+
+struct NestedError {
+	string message;
+	double seconds = 0;
+};
+
+NestedError FailNestedStatement(Connection &con, const string &sql) {
+	NestedError result;
+	auto start = std::chrono::steady_clock::now();
+	auto query_result = con.Query(sql);
+	result.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+	REQUIRE(query_result->HasError());
+	REQUIRE(query_result->GetErrorObject().Type() == ExceptionType::PARSER);
+	result.message = query_result->GetError();
+	return result;
+}
+
+} // namespace
+
+TEST_CASE("The error of a deeply nested statement costs time in proportion to its length", "[api][grammar_extension]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(*con.Query("CREATE TABLE t(\"order\" INTEGER, a INTEGER, b INTEGER)"));
+	// These statements fail in milliseconds (0.1 to 13 ms each in a release build at depth 200). A walk that visits a
+	// nested query twice per level doubles its time with every level: at depth 30 it would take minutes, so the
+	// generous limit only has to tell milliseconds from that, also in a sanitizer build on a busy machine.
+	const double limit_seconds = 20;
+	for (idx_t depth : {30, 100, 200}) {
+		INFO("depth " << depth);
+		// the quoting confirmation walks the repaired statement: every query of it once
+		vector<string> quoted;
+		quoted.push_back(NestStatement("SELECT 1 ORDER BY (", "SELECT order FROM t", ")", depth));
+		quoted.push_back(NestStatement("SELECT (", "SELECT order FROM t", ")", depth));
+		quoted.push_back(NestStatement("SELECT * FROM (", "SELECT order FROM t", ") AS q", depth));
+		quoted.push_back(NestStatement("SELECT 1 WHERE EXISTS (", "SELECT order FROM t", ")", depth));
+		quoted.push_back(NestStatement("SELECT 1 UNION ALL (", "SELECT order FROM t", ")", depth));
+		for (auto &sql : quoted) {
+			INFO(sql);
+			auto error = FailNestedStatement(con, sql);
+			REQUIRE(StringUtil::Contains(error.message, "To use it as a name, quote it: \"order\""));
+			REQUIRE(StringUtil::Contains(error.message, "\"order\" is a column of \"t\""));
+			REQUIRE(error.seconds < limit_seconds);
+		}
+
+		// the other paths of a syntax error
+		vector<string> failing;
+		// parentheses: an operand is missing, one is not closed, one is closed too often
+		failing.push_back("SELECT " + NestStatement("(", "1 +", ")", depth) + " FROM t");
+		failing.push_back("SELECT " + NestStatement("(", "a", "", depth) + " FROM t");
+		failing.push_back("SELECT " + NestStatement("", "a", ")", depth) + " FROM t");
+		// subqueries: a misspelt keyword, a clause out of order and TOP in the innermost query
+		failing.push_back(NestStatement("SELECT * FROM (", "SELECT a FORM t", ") AS q", depth));
+		failing.push_back(NestStatement("SELECT * FROM (", "SELECT a FROM t ORDER BY a WHERE a > 1", ") AS q", depth));
+		failing.push_back(NestStatement("SELECT * FROM (", "SELECT TOP 1 a FROM t", ") AS q", depth));
+		failing.push_back(NestStatement("SELECT (", "SELECT a FORM t", ")", depth));
+		// function calls and CASE
+		failing.push_back("SELECT " + NestStatement("abs(", "a +", ")", depth) + " FROM t");
+		failing.push_back("SELECT " + NestStatement("CASE WHEN a > 1 THEN ", "a ELSE", " END", depth) + " FROM t");
+		// a chain of common table expressions, each reading the one before it
+		string chain = "WITH c0 AS (SELECT a FROM t)";
+		for (idx_t i = 1; i <= depth; i++) {
+			chain += ", c" + to_string(i) + " AS (SELECT a FROM c" + to_string(i - 1) + ")";
+		}
+		failing.push_back(chain + " SELECT a FORM c" + to_string(depth));
+		failing.push_back(chain + " SELECT order FROM c" + to_string(depth) + ", t");
+		failing.push_back(chain + " SELECT TOP 1 a FROM c" + to_string(depth));
+		// a chain of set operations and a long condition
+		string branches = "SELECT a FROM t";
+		string condition = "a = 0";
+		for (idx_t i = 1; i <= depth; i++) {
+			branches += " UNION ALL SELECT a FROM t";
+			condition += " AND a <> " + to_string(i);
+		}
+		failing.push_back(branches + " UNION ALL SELECT TOP 1 a FROM t");
+		failing.push_back("SELECT a FROM t WHERE " + condition + " AND");
+		for (auto &sql : failing) {
+			INFO(sql);
+			auto error = FailNestedStatement(con, sql);
+			REQUIRE(StringUtil::Contains(error.message, "syntax error"));
+			REQUIRE(error.seconds < limit_seconds);
+		}
+	}
+}
+
+TEST_CASE("A statement nested deeper than the confirmation walks gets no quoting suggestion",
+          "[api][grammar_extension]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(*con.Query("CREATE TABLE t(\"order\" INTEGER, a INTEGER, b INTEGER)"));
+	// within the limit the repair is confirmed against the catalog and suggested
+	auto confirmed = FailNestedStatement(con, NestStatement("SELECT (", "SELECT order FROM t", ")", 100));
+	REQUIRE(StringUtil::Contains(confirmed.message, "quote it: \"order\""));
+	// beyond it the walk stops, nothing is confirmed and the error says what the parser expected
+	auto unconfirmed = FailNestedStatement(con, NestStatement("SELECT (", "SELECT order FROM t", ")", 600));
+	REQUIRE(StringUtil::Contains(unconfirmed.message, "syntax error at or near \"FROM\""));
+	REQUIRE(!StringUtil::Contains(unconfirmed.message, "quote it"));
+	REQUIRE(unconfirmed.seconds < 20);
 }
 
 TEST_CASE("Grammar changes expose their flags and whether they depend on code", "[api][grammar_extension]") {

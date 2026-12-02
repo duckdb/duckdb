@@ -351,7 +351,8 @@ MisplacedWhereAfterGroupBy <- GroupByClause HavingClause? @ 'WHERE' Expression =
 
 - `-> "text"` replaces the offending span, `->* "text"` the whole match (context and span). An empty text removes
   what it replaces.
-- `+> "text"` after a replacement adds text at the end of the statement.
+- `+> "text"` after a replacement adds a clause at the end of the query that the match is in, which is not always
+  the end of the statement (see below).
 - `|` separates alternatives, for mistakes where the user has to choose; each is checked on its own.
 - `{n}` works as in the message. A replacement is built from the user's own text: a rule that can only give a
   schematic example (`use DESCRIBE table_name`) has no replacement and is descriptive.
@@ -359,16 +360,34 @@ MisplacedWhereAfterGroupBy <- GroupByClause HavingClause? @ 'WHERE' Expression =
 The replacement becomes an edit of the statement. Before the hint is worded, the edited statement is parsed with
 the grammar of the connection (tokenizer, grammar with its extensions, transformer). Only if it parses is the
 replacement shown, as `message, write <replacement>` (`remove <text>` for a deletion, `write <text> at the end of the
-statement` for `+>`, further alternatives as `(or write <replacement>)`), so the text that is shown and the text that was checked cannot differ. If it does not
+statement` or `of the query` for `+>`, further alternatives as `(or write <replacement>)`), so the text that is shown and the text that was checked cannot differ. If it does not
 parse - the statement has a second error, or the user's text does not fit the replacement - the message is shown on
 its own, with `suggestion_suppressed` in the extra info of the error, in every build type: a rule can come from an
 extension, and its replacement may not fit one particular statement. For the built-in rules a replacement that
 fails to parse where it was applied is a bug of the rule; the test that runs the cases of all rules
 (`test/api/test_grammar_extension.cpp`) asserts that none is suppressed that way.
 
+Edits are positioned by the tokens of the statement and not by its text (`ApplyEdits`): inserted text follows the
+token in front of it, so a comment behind that token stays behind the insertion, and an appended clause comes before
+a trailing `-- comment` instead of inside it. A space is added where an edit would join two words or start a comment
+(`--`, `/*`). As a last check the suggested statement is tokenized again and has to consist of the tokens of the
+original statement with the tokens of the edit in place (`EditedTokensMatch`); otherwise it is not suggested.
+
+Where the clause of `+>` goes is decided by the parsed statement and not by its text (`PlaceQueryClause`). The
+statement is parsed with a marker in the first place of the select list of the matched `SELECT`, which identifies
+that query in the parse tree. The clause is then tried at the end of the bracketed part the match is in (or of the
+statement), and, if it parses there, also at the end of the query with the query put in parentheses
+(`(SELECT ... LIMIT 1) UNION ALL ...`), for a query that is followed by a set operation or by a clause of another
+query. A place is accepted only if the parse tree
+of the result is the parse tree of the original with exactly one more modifier on the marked query. So the `LIMIT`
+of `SELECT count(*) FROM (SELECT TOP 1 * FROM r) AS q` lands inside the subquery, the one of
+`SELECT 1 UNION ALL SELECT TOP 2 * FROM r` needs parentheses around the second branch, and if no place qualifies the
+rule only describes (`suggestion_suppressed`: `the end of the query could not be determined`).
+
 The generic repairs go through the same gate: `Did you mean "X"?`, `Missing "X"`, `Unexpected "X"`, quoting a
 keyword, a moved clause, split and joined words are edits of the statement, and each is only worded as a repair if
-the edited statement parses. A misspelled keyword whose correction gets the parser further but leaves another error
+the edited statement parses. A clause is not moved across the start of another query: the second `FROM` of
+`SELECT 1 UNION ALL SELECT c FROM t2 WHERE c > 1 FROM t` is not moved in front of `UNION`, into the first branch. A misspelled keyword whose correction gets the parser further but leaves another error
 is described instead (`"SELCT" is not a keyword here, expected "SELECT"`).
 
 The statements that parsed are attached to the error for tools and agents:
@@ -377,12 +396,21 @@ The statements that parsed are attached to the error for tools and agents:
 |---|---|
 | `suggested_statements` | JSON array of query texts: the text that was sent, with the failing statement repaired (statements before and after it are kept, and those after it are parsed as well); one entry per alternative, in the order the hint names them; absent if the hint only describes the error |
 | `suggestion_verified` | `parse`: each suggested statement was parsed before it was shown |
-| `suggestion_suppressed` | why a repair was found but not suggested (`the statement has another error`, `the suggestion does not parse`) |
+| `suggestion_suppressed` | why a repair was found but not suggested (`the statement has another error`, `the suggestion does not parse`, `the end of the query could not be determined`) |
 | `recovery_rule` | the name of the recovery rule that gave the hint |
 
 The CLI prints them with the error in JSON mode. `test/api/test_grammar_extension.cpp` runs the statements of all
 syntax error tests on a schema and checks that every suggested statement parses with a parser that has no connection
 and binds (`Prepare`), and that every rule with a replacement has a test case in which it is suggested.
+
+Parsing and binding do not show that a suggestion means what the user meant, so
+`test/sql/parser/syntax_error_equivalence.test` states for each rule with a replacement and each kind of generic
+repair the statement that was intended (`# intended: ...`), and the test "What a syntax error hint says to write
+returns what the intended statement returns" executes both on tables whose rows tell them apart and compares the
+results (and, for statements that write, the tables afterwards). Every case is also run with comments and line
+breaks around its tokens and nested in a subquery, a common table expression, a `LATERAL` join, a branch of a set
+operation and an `INSERT ... SELECT`; a nested variant has to return what the nested intended statement returns, or
+suggest nothing.
 
 ### When a rule applies
 
@@ -429,7 +457,12 @@ the grammar and none of which lists SQL keywords:
   `DESC`), they are listed and none is chosen.
 - A keyword is suggested for quoting only if no other keyword of the statement could be a name as well, which the
   catalog decides; if the keyword occurs again where it parses both ways, the hint says to quote it wherever a name
-  is meant.
+  is meant. The catalog is asked per query (`ConfirmQuotedNames` in `parse_iterator.cpp`): a quoted name has to be a
+  column of a table that the query it is used in can name - a table of its own `FROM` clause or of a query around
+  it, not one of a subquery, and the table a qualifier names if it has one. Tables are looked up without the binder,
+  in DuckDB's own catalogs only, a qualified table by its schema or catalog. The walk visits every expression, table
+  and query of the repaired statement once and is bounded (100000 visits, nesting depth 1000); a statement beyond
+  that is not confirmed and gets no quoting suggestion.
 
 A recovery rule is the place for a mistake whose correction is known but does not follow from the grammar
 (`DSC` means `DESC`, `x NULL` means `x IS NULL`).
@@ -479,7 +512,9 @@ no generic repair explains the failure.
   apply, and `CompiledGrammar::RecoveryGrammarError()` reports why;
   `test/api/test_grammar_extension.cpp` compiles all built-in rules (`CompiledGrammar::CompileRecoveryRules`).
 - Add a case to `test/sql/parser/recovery_rules/` for each rule. For a rule with a replacement, use tables and
-  columns of the schema in `test/api/test_grammar_extension.cpp`, so that the suggested statement binds.
+  columns of the schema in `test/api/test_grammar_extension.cpp`, so that the suggested statement binds. Add a case with
+  the statement that is meant to `test/sql/parser/syntax_error_equivalence.test`; a replacement that is not what
+  was meant in every query it can match in (a subquery, a branch of a set operation) must not be suggested there.
 
 Extensions add recovery rules for their own syntax with `GrammarChange::AddRecoveryRule(definition)`; the rule can
 reference the rules the extension adds. Grammars built by a `DialectExtension` do not get recovery rules yet.
