@@ -1182,6 +1182,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::ChangeColumnType(ClientContext &context
 
 	// Bind the USING expression.
 	auto binder = Binder::CreateBinder(context);
+	binder->SetSearchPath(catalog, schema.GetSchemaPath());
 	vector<LogicalIndex> bound_columns;
 	AlterBinder expr_binder(*binder, context, *this, bound_columns, info.target_type);
 	auto expression = info.expression->Copy();
