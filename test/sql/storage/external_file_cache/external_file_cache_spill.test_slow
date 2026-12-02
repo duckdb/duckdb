@@ -137,7 +137,7 @@ SET external_file_cache_remote_max_block_size=32768;
 foreach spill false true
 
 statement ok
-SET external_file_cache_spill=${spill};
+SET external_file_cache_spill={spill};
 
 query IRR
 SELECT count(*), min(temp), max(temp)
@@ -149,19 +149,19 @@ statement ok
 SET memory_limit='1MB';
 
 query III
-SELECT count(*) FILTER (WHERE NOT loaded) > 0, max(nr_bytes) <= 32768, bool_or(spilled) = ${spill}
+SELECT count(*) FILTER (WHERE NOT loaded) > 0, max(nr_bytes) <= 32768, bool_or(spilled) = {spill}
 FROM duckdb_external_file_cache() WHERE path LIKE '%city_temperature%';
 ----
 true	true	true
 
 query I
-SELECT (temporary_storage_bytes > 0) = ${spill}
+SELECT (temporary_storage_bytes > 0) = {spill}
 FROM duckdb_memory() WHERE tag = 'EXTERNAL_FILE_CACHE';
 ----
 true
 
 query II
-SELECT (count(*) > 0) = ${spill}, count(*) FILTER (WHERE NOT suffix(path, '.tmp'))
+SELECT (count(*) > 0) = {spill}, count(*) FILTER (WHERE NOT suffix(path, '.tmp'))
 FROM duckdb_temporary_files();
 ----
 true	0
