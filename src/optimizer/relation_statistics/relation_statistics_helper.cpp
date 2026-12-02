@@ -1,14 +1,12 @@
 #include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
-#include "duckdb/optimizer/relation_statistics/relation_statistics_extractor.hpp"
 
 #include "duckdb/common/types/value_map.hpp"
-#include "duckdb/function/aggregate/distributive_function_utils.hpp"
-#include "duckdb/optimizer/distinctness.hpp"
+#include "duckdb/common/operator/add.hpp"
+#include "duckdb/common/operator/multiply.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/list.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
-#include "duckdb/planner/column_binding_map.hpp"
 #include "duckdb/planner/operator/list.hpp"
 
 #include <math.h>
@@ -33,6 +31,7 @@ optional<DistinctCount> RelationStatisticsHelper::SelectTotalDomain(const vector
 			}
 			break;
 		case DistinctCountSource::CARDINALITY:
+		case DistinctCountSource::COMBINED:
 			if (!fallback || domain.distinct_count < fallback->distinct_count) {
 				fallback = domain;
 			}
@@ -184,6 +183,7 @@ optional<RelationStats> RelationStatisticsHelper::ExtractProjectionStats(Logical
                                                                          const RelationStats &child_stats) {
 	RelationStats result;
 	result.cardinality = child_stats.cardinality;
+	result.max_cardinality = child_stats.max_cardinality;
 	result.row_retention = child_stats.row_retention;
 	result.table_name = Identifier(projection.GetName());
 	result.stats_initialized = true;
@@ -197,7 +197,8 @@ optional<RelationStats> RelationStatisticsHelper::ExtractProjectionStats(Logical
 		SemiAntiJoinDomainEvidence semi_anti_join_domain_evidence;
 		optional_ptr<const RelationColumnStats> child_column;
 		if (expression_binding.expression_is_constant) {
-			distinct_count = DistinctCount(MinValue<idx_t>(result.cardinality, 1), DistinctCountSource::EXACT);
+			distinct_count =
+			    DistinctCount(MinValue(result.cardinality, CardinalityValue(1)), DistinctCountSource::EXACT);
 		} else if (expression_binding.FoundColumnRef()) {
 			child_column = child_columns.Find(expression_binding.child_binding);
 			if (!child_column) {
@@ -220,33 +221,38 @@ optional<RelationStats> RelationStatisticsHelper::ExtractProjectionStats(Logical
 	return result;
 }
 
-idx_t RelationStatisticsHelper::EstimateDistinctCardinality(const vector<DistinctCount> &distinct_counts,
-                                                            idx_t input_cardinality) {
+CardinalityValue RelationStatisticsHelper::EstimateDistinctCardinality(const vector<DistinctCount> &distinct_counts,
+                                                                       CardinalityValue input_cardinality) {
 	if (distinct_counts.empty()) {
 		return input_cardinality / 2;
 	}
 	if (distinct_counts.size() == 1) {
 		return MinValue(distinct_counts[0].distinct_count, input_cardinality);
 	}
-	double product = 1;
-	idx_t largest_domain = 1;
+	CardinalityValue product(1);
+	CardinalityValue largest_domain(0);
 	idx_t varying_groups = 0;
 	for (auto &distinct_count : distinct_counts) {
-		product *= static_cast<double>(MaxValue<idx_t>(distinct_count.distinct_count, 1));
+		auto domain = distinct_count.distinct_count.IsZero() ? CardinalityValue(1) : distinct_count.distinct_count;
+		product *= domain;
 		largest_domain = MaxValue(largest_domain, distinct_count.distinct_count);
-		varying_groups += distinct_count.distinct_count > 1;
+		if (domain != 1 && varying_groups++ > 0) {
+			product *= CardinalityValue(0.95);
+		}
 	}
 	if (varying_groups <= 1) {
 		return MinValue(largest_domain, input_cardinality);
 	}
-	product *= pow(0.95, static_cast<double>(varying_groups - 1));
-	const auto multiplier = 1.0 - exp(-static_cast<double>(input_cardinality) / product);
-	const auto estimate = multiplier == 0 ? static_cast<double>(input_cardinality) : product * multiplier;
-	return MinValue(MaxValue(CardinalityFromDouble(estimate), largest_domain), input_cardinality);
+	const auto load = (input_cardinality / product).GetDouble();
+	const auto multiplier = -expm1(-load);
+	// The small-load limit retains input rows even below double's exponent range.
+	const auto estimate = multiplier == 0 ? input_cardinality : product * CardinalityValue(multiplier);
+	return MinValue(MaxValue(estimate, largest_domain), input_cardinality);
 }
 
 DistinctCount RelationStatisticsHelper::EstimateCurrentDomain(const DistinctCount &current_domain,
-                                                              idx_t input_cardinality, idx_t output_cardinality) {
+                                                              CardinalityValue input_cardinality,
+                                                              CardinalityValue output_cardinality) {
 	auto count = MinValue(current_domain.distinct_count, input_cardinality);
 	if (count == 0 || output_cardinality == 0 || input_cardinality == 0) {
 		return DistinctCount(0, DistinctCountSource::CARDINALITY);
@@ -254,17 +260,30 @@ DistinctCount RelationStatisticsHelper::EstimateCurrentDomain(const DistinctCoun
 	if (output_cardinality >= input_cardinality) {
 		return DistinctCount(count, current_domain.source);
 	}
+	if (count == input_cardinality) {
+		// The uniform model has multiplicity one, so its retained-domain point equals the retained rows.
+		// Avoid a logarithm/exponential round trip; this estimate does not establish uniqueness.
+		return DistinctCount(output_cardinality, DistinctCountSource::CARDINALITY);
+	}
 
-	const auto row_survival = static_cast<double>(output_cardinality) / static_cast<double>(input_cardinality);
-	const auto multiplicity = static_cast<double>(input_cardinality) / static_cast<double>(count);
-	const auto retained_fraction = -expm1(multiplicity * log1p(-row_survival));
-	const auto estimate = round(static_cast<double>(count) * retained_fraction);
-	auto result = MinValue(CardinalityFromDouble(estimate), output_cardinality);
-	result = MinValue(result, count);
-	return DistinctCount(MaxValue<idx_t>(result, 1), DistinctCountSource::CARDINALITY);
+	const auto row_survival = (output_cardinality / input_cardinality).GetDouble();
+	// Rearrange multiplicity * -log1p(-survival) to avoid infinity * zero.
+	const auto correction = row_survival == 0 ? 1.0 : -log1p(-row_survival) / row_survival;
+	CardinalityValue estimate;
+	if (!std::isfinite(correction)) {
+		estimate = count;
+	} else {
+		auto load = (output_cardinality / count * CardinalityValue(correction)).GetDouble();
+		auto fraction = -expm1(-load);
+		estimate = fraction == 0 ? output_cardinality : count * CardinalityValue(fraction);
+	}
+	return DistinctCount(MinValue(MinValue(estimate, output_cardinality), count), DistinctCountSource::CARDINALITY);
 }
 
-void RelationStatisticsHelper::ApplyCardinality(RelationStats &stats, idx_t output_cardinality) {
+void RelationStatisticsHelper::ApplyCardinality(RelationStats &stats, CardinalityValue output_cardinality) {
+	if (stats.max_cardinality.IsValid()) {
+		output_cardinality = MinValue(output_cardinality, CardinalityValue(stats.max_cardinality.GetIndex()));
+	}
 	const auto input_cardinality = stats.cardinality;
 	for (auto &column : stats.columns) {
 		column.current_domain = EstimateCurrentDomain(column.current_domain, input_cardinality, output_cardinality);
@@ -272,49 +291,92 @@ void RelationStatisticsHelper::ApplyCardinality(RelationStats &stats, idx_t outp
 		    MinValue(column.current_domain.distinct_count, column.total_domain.distinct_count);
 	}
 	if (input_cardinality > 0 && output_cardinality < input_cardinality) {
-		stats.row_retention *= double(output_cardinality) / double(input_cardinality);
+		stats.row_retention *= output_cardinality / input_cardinality;
 	}
 	stats.cardinality = output_cardinality;
 }
 
-static double RoundSemiAntiCardinality(double preserved_cardinality, double selectivity) {
-	if (preserved_cardinality <= 0) {
-		return 0;
+optional_idx RelationStatisticsHelper::AddCardinalityBounds(optional_idx left, optional_idx right) {
+	idx_t result;
+	if (!left.IsValid() || !right.IsValid() || !TryAddOperator::Operation(left.GetIndex(), right.GetIndex(), result)) {
+		return {};
 	}
-	auto estimate = round(preserved_cardinality * MaxValue(0.0, MinValue(selectivity, 1.0)));
-	if (estimate <= 0) {
-		estimate = 1;
-	}
-	return MinValue(estimate, preserved_cardinality);
+	return optional_idx(result);
 }
 
-SemiAntiJoinCardinalityEstimate RelationStatisticsHelper::EstimateSemiAntiJoinFallback(double preserved_cardinality,
-                                                                                       idx_t rhs_cardinality,
-                                                                                       JoinType join_type) {
+optional_idx RelationStatisticsHelper::MultiplyCardinalityBounds(optional_idx left, optional_idx right) {
+	if ((left.IsValid() && left.GetIndex() == 0) || (right.IsValid() && right.GetIndex() == 0)) {
+		return optional_idx(0);
+	}
+	idx_t result;
+	if (!left.IsValid() || !right.IsValid() ||
+	    !TryMultiplyOperator::Operation(left.GetIndex(), right.GetIndex(), result)) {
+		return {};
+	}
+	return optional_idx(result);
+}
+
+optional_idx RelationStatisticsHelper::JoinCardinalityBound(JoinType type, optional_idx left, optional_idx right) {
+	switch (type) {
+	case JoinType::RIGHT:
+		return JoinCardinalityBound(JoinType::LEFT, right, left);
+	case JoinType::RIGHT_SEMI:
+		return JoinCardinalityBound(JoinType::SEMI, right, left);
+	case JoinType::RIGHT_ANTI:
+		return right;
+	case JoinType::SEMI:
+		return right.IsValid() && right.GetIndex() == 0 ? optional_idx(0) : left;
+	case JoinType::ANTI:
+	case JoinType::MARK:
+	case JoinType::SINGLE:
+		return left;
+	case JoinType::INNER:
+		return MultiplyCardinalityBounds(left, right);
+	case JoinType::LEFT:
+		if (right.IsValid() && right.GetIndex() == 0) {
+			return left;
+		}
+		return AddCardinalityBounds(MultiplyCardinalityBounds(left, right), left);
+	case JoinType::OUTER:
+		if (left.IsValid() && left.GetIndex() == 0) {
+			return right;
+		}
+		if (right.IsValid() && right.GetIndex() == 0) {
+			return left;
+		}
+		return AddCardinalityBounds(AddCardinalityBounds(MultiplyCardinalityBounds(left, right), left), right);
+	default:
+		return {};
+	}
+}
+
+SemiAntiJoinCardinalityEstimate
+RelationStatisticsHelper::EstimateSemiAntiJoinFallback(CardinalityValue preserved_cardinality,
+                                                       CardinalityValue rhs_cardinality, JoinType join_type) {
 	return {EstimateSemiAntiJoinFallbackCardinality(preserved_cardinality, rhs_cardinality, join_type), false};
 }
 
 static constexpr double MAX_BASE_CARDINALITY_TO_DOMAIN_RATIO = 8;
 
 SemiAntiJoinCardinalityEstimate RelationStatisticsHelper::EstimateSemiAntiJoinCardinality(
-    double preserved_cardinality, idx_t rhs_cardinality, double rhs_row_retention, JoinType join_type,
-    const vector<SemiAntiJoinDomain> &domains, bool has_residual) {
+    CardinalityValue preserved_cardinality, CardinalityValue rhs_cardinality, CardinalityValue rhs_row_retention,
+    JoinType join_type, const vector<SemiAntiJoinDomain> &domains, bool has_residual) {
 	auto fallback = EstimateSemiAntiJoinFallback(preserved_cardinality, rhs_cardinality, join_type);
 	if (preserved_cardinality <= 0 || rhs_cardinality == 0 || has_residual || domains.empty()) {
 		return fallback;
 	}
 
-	double match_fraction = 1;
-	double strongest_fraction = 1;
-	idx_t strongest_total_domain = 0;
-	idx_t maximum_total_domain = 0;
+	CardinalityValue match_fraction(1);
+	CardinalityValue strongest_fraction(1);
+	CardinalityValue strongest_total_domain(0);
+	CardinalityValue maximum_total_domain(0);
 	column_binding_set_t preserved_bindings;
 	column_binding_set_t rhs_bindings;
 	for (auto &domain : domains) {
 		if (domain.total_domain == 0) {
 			return fallback;
 		}
-		double fraction = MinValue(1.0, double(domain.rhs_current_domain) / double(domain.total_domain));
+		auto fraction = MinValue(CardinalityValue(1), domain.rhs_current_domain / domain.total_domain);
 		match_fraction *= fraction;
 		if (fraction < strongest_fraction) {
 			strongest_fraction = fraction;
@@ -325,17 +387,17 @@ SemiAntiJoinCardinalityEstimate RelationStatisticsHelper::EstimateSemiAntiJoinCa
 		rhs_bindings.insert(domain.rhs_binding);
 	}
 	if (domains.size() >= 2 && preserved_bindings.size() >= 2 && rhs_bindings.size() >= 2 && maximum_total_domain > 0) {
-		auto retention = MaxValue(0.0, MinValue(rhs_row_retention, 1.0));
-		auto rhs_base_cardinality = retention > 0 ? double(rhs_cardinality) / retention : double(rhs_cardinality);
-		if (rhs_base_cardinality <= double(maximum_total_domain) * MAX_BASE_CARDINALITY_TO_DOMAIN_RATIO &&
-		    (strongest_total_domain == 0 || double(strongest_total_domain) <= rhs_base_cardinality)) {
+		auto retention = MinValue(rhs_row_retention, CardinalityValue(1));
+		auto rhs_base_cardinality = retention > 0 ? rhs_cardinality / retention : rhs_cardinality;
+		if (rhs_base_cardinality <= maximum_total_domain * CardinalityValue(MAX_BASE_CARDINALITY_TO_DOMAIN_RATIO) &&
+		    (strongest_total_domain == 0 || strongest_total_domain <= rhs_base_cardinality)) {
 			match_fraction = MaxValue(match_fraction, MinValue(strongest_fraction, retention));
 		}
 	}
-	match_fraction = MaxValue(0.0, MinValue(match_fraction, 1.0));
+	match_fraction = MinValue(match_fraction, CardinalityValue(1));
 	auto is_anti = join_type == JoinType::ANTI || join_type == JoinType::RIGHT_ANTI;
-	auto selectivity = is_anti ? 1 - match_fraction : match_fraction;
-	return {RoundSemiAntiCardinality(preserved_cardinality, selectivity), true};
+	auto selectivity = is_anti ? CardinalityValue(1) - match_fraction : match_fraction;
+	return {preserved_cardinality * selectivity, true};
 }
 
 optional<TupleDomainRestrictionEstimate>
@@ -351,7 +413,7 @@ RelationStatisticsHelper::EstimateTupleDomainRestriction(LogicalComparisonJoin &
 	vector<idx_t> input_columns;
 	vector<idx_t> key_columns;
 	vector<DistinctCount> total_domains;
-	double marginal_fraction = 1;
+	CardinalityValue marginal_fraction(1);
 	for (auto &condition : restriction.conditions) {
 		D_ASSERT(condition.IsComparison());
 		auto input_index = input.FindColumn(condition.GetLHS().Cast<BoundColumnRefExpression>().Binding());
@@ -362,13 +424,12 @@ RelationStatisticsHelper::EstimateTupleDomainRestriction(LogicalComparisonJoin &
 		auto &input_column = input.columns[input_index.GetIndex()];
 		auto &key_column = keys.columns[key_index.GetIndex()];
 		auto total = SelectTotalDomain({input_column.total_domain, key_column.total_domain});
-		if (!total || total->source == DistinctCountSource::CARDINALITY || total->distinct_count == 0) {
+		if (!total || !total->CanEstimateCoverage() || total->distinct_count == 0) {
 			return {};
 		}
 		auto supported = key_column.GetSupportedSemiAntiDomainSize();
-		if (supported.IsValid()) {
-			marginal_fraction = MinValue(marginal_fraction, static_cast<double>(supported.GetIndex()) /
-			                                                    static_cast<double>(total->distinct_count));
+		if (supported) {
+			marginal_fraction = MinValue(marginal_fraction, *supported / total->distinct_count);
 		}
 		input_columns.push_back(input_index.GetIndex());
 		key_columns.push_back(key_index.GetIndex());
@@ -377,304 +438,23 @@ RelationStatisticsHelper::EstimateTupleDomainRestriction(LogicalComparisonJoin &
 	auto input_groups = EstimateGroupCardinality(*restriction.children[0], input, std::move(input_columns), extractor);
 	auto key_groups = EstimateGroupCardinality(*restriction.children[1], keys, std::move(key_columns), extractor);
 	// The total tuple domain predates filters; only current tuple counts are capped by current rows.
-	auto source_rows = MaxValue(static_cast<double>(input.cardinality) / input.row_retention,
-	                            static_cast<double>(keys.cardinality) / keys.row_retention);
-	auto total_groups = EstimateDistinctCardinality(total_domains, CardinalityFromDouble(source_rows));
+	auto source_rows = MaxValue(input.cardinality / input.row_retention, keys.cardinality / keys.row_retention);
+	auto total_groups = EstimateDistinctCardinality(total_domains, source_rows);
 	if (total_groups == 0) {
 		return {};
 	}
-	auto fraction = MinValue(marginal_fraction, static_cast<double>(key_groups) / static_cast<double>(total_groups));
-	auto rows = MinValue(static_cast<double>(input.cardinality),
-	                     MaxValue(1.0, round(static_cast<double>(input.cardinality) * fraction)));
+	auto fraction = MinValue(marginal_fraction, key_groups / total_groups);
+	auto rows = input.cardinality * fraction;
 	// Full marginal domains need not cover every tuple, e.g. a diagonal against a Cartesian input.
-	auto groups = MinValue(rows, static_cast<double>(MinValue(input_groups, key_groups)));
-	return TupleDomainRestrictionEstimate {rows, groups};
-}
-
-static bool TryMapProjectionGroups(LogicalOperator &op, vector<idx_t> &groups) {
-	auto child_bindings = op.children[0]->GetColumnBindings();
-	vector<idx_t> mapped;
-	for (auto index : groups) {
-		if (index >= op.expressions.size()) {
-			return false;
-		}
-		auto &expr = *op.expressions[index];
-		if (expr.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
-			return false;
-		}
-		auto binding = expr.Cast<BoundColumnRefExpression>().Binding();
-		auto match = std::find(child_bindings.begin(), child_bindings.end(), binding);
-		if (match == child_bindings.end()) {
-			return false;
-		}
-		mapped.push_back(idx_t(match - child_bindings.begin()));
-	}
-	groups = std::move(mapped);
-	return true;
-}
-
-static optional_idx EstimateUnionGroups(LogicalOperator &input, vector<idx_t> groups, idx_t maximum,
-                                        RelationStatsExtractor &extractor, bool use_operator_cardinality) {
-	static constexpr idx_t MAX_VISITED_OPERATORS = 1024;
-	vector<pair<reference<LogicalOperator>, vector<idx_t>>> pending;
-	pending.emplace_back(input, std::move(groups));
-	idx_t visited = 0;
-	idx_t result = 0;
-	bool found_union = false;
-	while (!pending.empty()) {
-		if (visited++ == MAX_VISITED_OPERATORS) {
-			// Abandon the whole refinement when shared CTE expansion exceeds the work budget.
-			return {};
-		}
-		auto entry = std::move(pending.back());
-		pending.pop_back();
-		auto &op = entry.first.get();
-		if (op.type == LogicalOperatorType::LOGICAL_PROJECTION && op.children.size() == 1 &&
-		    TryMapProjectionGroups(op, entry.second)) {
-			pending.emplace_back(*op.children[0], std::move(entry.second));
-			continue;
-		}
-		if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
-			auto &ref = op.Cast<LogicalCTERef>();
-			auto definition = extractor.GetCTEDefinition(ref);
-			if (!definition || definition->GetColumnBindings().size() != ref.chunk_types.size()) {
-				return {};
-			}
-			pending.emplace_back(*definition, std::move(entry.second));
-			continue;
-		}
-		if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
-			if (op.children.size() != 2) {
-				return {};
-			}
-			pending.emplace_back(*op.children[1], std::move(entry.second));
-			continue;
-		}
-		if (op.type == LogicalOperatorType::LOGICAL_UNION) {
-			found_union = true;
-			for (auto &child : op.children) {
-				if (child->GetColumnBindings().size() != op.Cast<LogicalSetOperation>().column_count) {
-					return {};
-				}
-				pending.emplace_back(*child, entry.second);
-			}
-			continue;
-		}
-		if (!found_union) {
-			return {};
-		}
-		auto stats = extractor.Extract(op);
-		if (!stats) {
-			return {};
-		}
-		auto cardinality =
-		    use_operator_cardinality && op.has_estimated_cardinality ? op.estimated_cardinality : stats->cardinality;
-		auto estimate = MinValue<idx_t>(cardinality, 1);
-		for (auto index : entry.second) {
-			if (index >= stats->columns.size()) {
-				return {};
-			}
-			auto domain = MaxValue<idx_t>(stats->columns[index].current_domain.distinct_count, 1);
-			if (estimate > cardinality / domain) {
-				estimate = cardinality;
-				break;
-			}
-			estimate *= domain;
-		}
-		result += MinValue(estimate, maximum - result);
-	}
-	return result;
-}
-
-idx_t RelationStatisticsHelper::EstimateGroupCardinality(LogicalOperator &input, const RelationStats &input_stats,
-                                                         vector<idx_t> groups, RelationStatsExtractor &extractor,
-                                                         bool use_operator_cardinality) {
-	vector<DistinctCount> counts;
-	for (auto index : groups) {
-		auto count = input_stats.columns[index].current_domain;
-		count.distinct_count = MaxValue<idx_t>(count.distinct_count, 1);
-		counts.push_back(count);
-	}
-	auto estimate = EstimateDistinctCardinality(counts, input_stats.cardinality);
-	auto union_groups =
-	    EstimateUnionGroups(input, std::move(groups), input_stats.cardinality, extractor, use_operator_cardinality);
-	if (union_groups.IsValid()) {
-		// Per-arm domain products avoid inventing cross-arm combinations of grouping keys.
-		estimate = MinValue(estimate, union_groups.GetIndex());
-	}
-	return estimate;
-}
-
-static optional_ptr<const RelationColumnStats> GetSelectedValueStats(const Expression &expression,
-                                                                     const RelationColumnStatsLookup &child_columns) {
-	if (expression.GetExpressionClass() != ExpressionClass::BOUND_AGGREGATE) {
-		return nullptr;
-	}
-	const auto &aggregate = expression.Cast<BoundAggregateExpression>();
-	if (aggregate.StateExportMode() != AggregateStateExportMode::NONE || aggregate.GetChildren().size() != 1 ||
-	    !IsFirstLastOrAnyValue(aggregate.Function())) {
-		return nullptr;
-	}
-	// The selected value has a known domain only for a direct, type-preserving column reference.
-	const auto &argument = *aggregate.GetChildren()[0];
-	if (argument.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
-	    !argument.GetReturnType().EqualsIncludingCollation(aggregate.GetReturnType())) {
-		return nullptr;
-	}
-	return child_columns.Find(argument.Cast<BoundColumnRefExpression>().Binding());
-}
-
-static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate &aggregate,
-                                                               const RelationStats &child_stats,
-                                                               RelationStatsExtractor &extractor,
-                                                               bool use_operator_cardinality) {
-	RelationColumnStatsLookup child_columns(child_stats);
-	vector<DistinctCount> cardinality_counts;
-	auto add_group = [&](const Expression &group, vector<DistinctCount> &counts) {
-		if (group.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
-			return true;
-		}
-		auto column = child_columns.Find(group.Cast<BoundColumnRefExpression>().Binding());
-		if (!column) {
-			return false;
-		}
-		auto count = column->current_domain;
-		count.distinct_count = MaxValue<idx_t>(count.distinct_count, 1);
-		counts.push_back(count);
-		return true;
-	};
-	// An absent grouping-set list denotes the single set containing all groups.
-	if (aggregate.grouping_sets.empty()) {
-		for (auto &group : aggregate.groups) {
-			if (!add_group(*group, cardinality_counts)) {
-				return {};
-			}
-		}
-	}
-	for (auto &grouping_set : aggregate.grouping_sets) {
-		vector<DistinctCount> set_counts;
-		for (auto group_idx : grouping_set) {
-			if (!add_group(aggregate.GetGroupExpression(group_idx), set_counts)) {
-				return {};
-			}
-		}
-		if (set_counts.size() > cardinality_counts.size()) {
-			cardinality_counts = std::move(set_counts);
-		}
-	}
-
-	RelationStats result;
-	result.table_name = Identifier(aggregate.GetName());
-	result.stats_initialized = true;
-	auto bindings = aggregate.GetColumnBindings();
-	auto preserves_group_evidence =
-	    aggregate.grouping_sets.empty() ||
-	    (aggregate.grouping_sets.size() == 1 && aggregate.grouping_sets[0].size() == aggregate.groups.size());
-	if (preserves_group_evidence && !aggregate.groups.empty() && aggregate.children.size() == 1 &&
-	    cardinality_counts.size() == aggregate.groups.size()) {
-		vector<idx_t> groups;
-		for (auto &group : aggregate.groups) {
-			groups.push_back(child_stats.FindColumn(group->Cast<BoundColumnRefExpression>().Binding()).GetIndex());
-		}
-		result.cardinality = RelationStatisticsHelper::EstimateGroupCardinality(
-		    *aggregate.children[0], child_stats, std::move(groups), extractor, use_operator_cardinality);
-	} else {
-		result.cardinality =
-		    aggregate.groups.empty()
-		        ? 1
-		        : RelationStatisticsHelper::EstimateDistinctCardinality(cardinality_counts, child_stats.cardinality);
-	}
-	bool has_unique_groups = false;
-	if (preserves_group_evidence && !aggregate.groups.empty() && aggregate.children.size() == 1) {
-		Distinctness distinctness(DistinctnessPropagation::UNARY_OPERATORS, extractor.GetContext());
-		has_unique_groups = distinctness.IsDistinctOn(*aggregate.children[0], aggregate.groups);
-		if (has_unique_groups) {
-			result.cardinality = child_stats.cardinality;
-		}
-	}
-	for (idx_t group_idx = 0; group_idx < aggregate.groups.size(); group_idx++) {
-		auto &group = *aggregate.groups[group_idx];
-		DistinctCount distinct_count(result.cardinality, DistinctCountSource::CARDINALITY);
-		SemiAntiJoinDomainEvidence semi_anti_join_domain_evidence;
-		if (group.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
-			auto child_column = child_columns.Find(group.Cast<BoundColumnRefExpression>().Binding());
-			if (!child_column) {
-				return {};
-			}
-			distinct_count = child_column->total_domain;
-			if (preserves_group_evidence) {
-				semi_anti_join_domain_evidence = child_column->semi_anti_join_domain_evidence;
-			}
-		}
-		auto current_domain = distinct_count;
-		if (group.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
-			current_domain =
-			    child_stats.GetColumnStats(group.Cast<BoundColumnRefExpression>().Binding())->current_domain;
-		}
-		if (aggregate.groups.size() == 1 && preserves_group_evidence) {
-			semi_anti_join_domain_evidence.MarkUnique();
-		}
-		// a name would render the group as SQL, which can cost more than running the query
-		result.columns.emplace_back(bindings[result.columns.size()], distinct_count, current_domain, Identifier(),
-		                            semi_anti_join_domain_evidence);
-	}
-	for (auto &expression : aggregate.expressions) {
-		DistinctCount total_domain(result.cardinality, DistinctCountSource::CARDINALITY);
-		DistinctCount current_domain = total_domain;
-		if (has_unique_groups && expression->GetExpressionClass() == ExpressionClass::BOUND_AGGREGATE) {
-			auto &bound_aggregate = expression->Cast<BoundAggregateExpression>();
-			auto &agg_children = bound_aggregate.GetChildren();
-			if (bound_aggregate.CanForwardSingletonInputDomain() && !bound_aggregate.GetFilter() &&
-			    !agg_children.empty() && expression->GetReturnType() == agg_children[0]->GetReturnType() &&
-			    agg_children[0]->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
-				auto binding = agg_children[0]->Cast<BoundColumnRefExpression>().Binding();
-				auto child_column = child_columns.Find(binding);
-				if (child_column) {
-					result.columns.emplace_back(bindings[result.columns.size()], child_column->total_domain,
-					                            child_column->current_domain, Identifier());
-					continue;
-				}
-			}
-		}
-		// A selector can bias which values survive. Only the total domain keeps the
-		// source confidence; the common cardinality cap below bounds the current domain.
-		if (auto source = GetSelectedValueStats(*expression, child_columns)) {
-			total_domain = source->total_domain;
-			current_domain.distinct_count =
-			    MinValue(source->current_domain.distinct_count, total_domain.distinct_count);
-		}
-		result.columns.emplace_back(bindings[result.columns.size()], total_domain, current_domain, Identifier());
-	}
-	for (idx_t grouping_idx = 0; grouping_idx < aggregate.grouping_functions.size(); grouping_idx++) {
-		auto grouping_count = MinValue<idx_t>(result.cardinality, MaxValue<idx_t>(aggregate.grouping_sets.size(), 1));
-		result.columns.emplace_back(bindings[result.columns.size()],
-		                            DistinctCount(grouping_count, DistinctCountSource::CARDINALITY),
-		                            Identifier("grouping"));
-	}
-	result.CapCurrentDomainsToCardinality();
-	result.Verify(bindings);
-	return result;
-}
-
-optional<RelationStats> RelationStatisticsHelper::ExtractAggregationStats(LogicalAggregate &aggregate,
-                                                                          const RelationStats &child_stats,
-                                                                          ClientContext &context) {
-	// Join reconstruction has already published the selected input cardinalities.
-	RelationStatsExtractor extractor(context);
-	return ExtractAggregationStatsInternal(aggregate, child_stats, extractor, true);
-}
-
-optional<RelationStats> RelationStatisticsHelper::ExtractAggregationStats(LogicalAggregate &aggregate,
-                                                                          const RelationStats &child_stats,
-                                                                          RelationStatsExtractor &extractor,
-                                                                          bool use_operator_cardinality) {
-	return ExtractAggregationStatsInternal(aggregate, child_stats, extractor, use_operator_cardinality);
+	auto groups = MinValue(rows, MinValue(input_groups, key_groups));
+	return TupleDomainRestrictionEstimate {rows.GetDouble(), groups.GetDouble()};
 }
 
 optional<RelationStats> RelationStatisticsHelper::ExtractWindowStats(LogicalWindow &window,
                                                                      const RelationStats &child_stats) {
 	RelationStats result;
 	result.cardinality = child_stats.cardinality;
+	result.max_cardinality = child_stats.max_cardinality;
 	result.row_retention = child_stats.row_retention;
 	result.table_name = Identifier(window.GetName());
 	result.stats_initialized = true;
@@ -704,24 +484,43 @@ optional<RelationStats> RelationStatisticsHelper::ExtractLimitStats(LogicalLimit
 	auto available_cardinality = child_stats.cardinality;
 	if (limit.offset_val.Type() == LimitNodeType::CONSTANT_VALUE) {
 		auto offset = limit.offset_val.GetConstantValue();
-		available_cardinality = offset >= available_cardinality ? 0 : available_cardinality - offset;
+		available_cardinality = available_cardinality - CardinalityValue(offset);
+		if (result->max_cardinality.IsValid()) {
+			auto maximum = result->max_cardinality.GetIndex();
+			result->max_cardinality = optional_idx(offset >= maximum ? 0 : maximum - offset);
+		}
 	}
 	auto cardinality = available_cardinality;
 	switch (limit.limit_val.Type()) {
 	case LimitNodeType::CONSTANT_VALUE:
-		cardinality = MinValue(cardinality, limit.limit_val.GetConstantValue());
+		cardinality = MinValue(cardinality, CardinalityValue(limit.limit_val.GetConstantValue()));
+		result->max_cardinality =
+		    optional_idx(result->max_cardinality.IsValid()
+		                     ? MinValue(result->max_cardinality.GetIndex(), limit.limit_val.GetConstantValue())
+		                     : limit.limit_val.GetConstantValue());
 		break;
 	case LimitNodeType::CONSTANT_PERCENTAGE: {
 		auto percentage = limit.limit_val.GetConstantPercentage();
 		auto percentage_cardinality = child_stats.cardinality;
 		if (percentage < 100) {
-			percentage_cardinality = LossyNumericCast<idx_t>(double(child_stats.cardinality) * percentage / 100.0);
+			percentage_cardinality = child_stats.cardinality * CardinalityValue(percentage / 100.0);
+			if (percentage == 0) {
+				result->max_cardinality = optional_idx(0);
+			}
 		}
 		cardinality = MinValue(cardinality, percentage_cardinality);
 		break;
 	}
 	default:
 		break;
+	}
+	// LIMIT also bounds existing membership support; it does not establish coverage for other columns.
+	if (result->max_cardinality.IsValid()) {
+		for (auto &column : result->columns) {
+			if (column.semi_anti_join_domain_evidence.GetDomainBound().IsValid()) {
+				column.semi_anti_join_domain_evidence.TightenDomainBound(result->max_cardinality.GetIndex());
+			}
+		}
 	}
 	ApplyCardinality(*result, cardinality);
 	return result;
@@ -730,6 +529,7 @@ optional<RelationStats> RelationStatisticsHelper::ExtractLimitStats(LogicalLimit
 RelationStats RelationStatisticsHelper::ExtractEmptyResultStats(LogicalEmptyResult &empty) {
 	RelationStats result;
 	result.cardinality = 0;
+	result.max_cardinality = optional_idx(0);
 	result.table_name = Identifier(empty.GetName());
 	result.stats_initialized = true;
 	for (auto &binding : empty.GetColumnBindings()) {
@@ -746,6 +546,7 @@ optional<RelationStats> RelationStatisticsHelper::ProjectOutputStats(const Relat
 	}
 	RelationStats result;
 	result.cardinality = stats.cardinality;
+	result.max_cardinality = stats.max_cardinality;
 	result.row_retention = stats.row_retention;
 	result.stats_initialized = true;
 	result.table_name = stats.table_name;

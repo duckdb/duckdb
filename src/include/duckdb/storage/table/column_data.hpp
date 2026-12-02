@@ -144,6 +144,8 @@ public:
 
 	//! Whether or not the column has ANY changes, including in child columns
 	virtual bool HasAnyChanges() const;
+	//! Whether or not the column has ANY updates, including in child columns
+	virtual bool HasAnyUpdates() const;
 	//! Whether or not we can scan an entire vector
 	virtual ScanVectorType GetVectorScanType(ColumnScanState &state, idx_t scan_count, Vector &result);
 
@@ -192,8 +194,8 @@ public:
 	void FetchRowsAtSegmentLevel(TransactionData transaction, ColumnFetchState &state, const idx_t *offsets,
 	                             const SelectionVector &sel, idx_t count, Vector &result, idx_t result_offset);
 	//! Fetches the base data of a batch of row offsets, without updates
-	void FetchBaseRows(const QueryContext &context, const idx_t *offsets, const SelectionVector &sel, idx_t count,
-	                   Vector &result, idx_t result_offset);
+	void FetchBaseRows(Context &context, const idx_t *offsets, const SelectionVector &sel, idx_t count, Vector &result,
+	                   idx_t result_offset);
 	//! Fetches base values of row_ids into result, densely and in the same order, without updates
 	void FetchBaseRows(const row_t *row_ids, idx_t count, Vector &result, idx_t row_group_start);
 	//! Reads the selected rows of a scan through FetchBaseRows (debug_force_fetch_row)
@@ -228,7 +230,7 @@ public:
 	static shared_ptr<ColumnData> Deserialize(BlockManager &block_manager, DataTableInfo &info, idx_t column_index,
 	                                          ReadStream &source, const LogicalType &type);
 
-	virtual void GetColumnSegmentInfo(const QueryContext &context, idx_t row_group_index, vector<idx_t> col_path,
+	virtual void GetColumnSegmentInfo(Context &context, idx_t row_group_index, vector<idx_t> col_path,
 	                                  vector<ColumnSegmentInfo> &result, const ColumnSegmentInfoScanOptions &options);
 	virtual void Verify(RowGroup &parent);
 
@@ -286,10 +288,16 @@ private:
 protected:
 	//! The segments holding the data of this column segment
 	ColumnSegmentTree data;
+
+private:
 	//! The lock for the updates
 	mutable mutex update_lock;
-	//! The updates for this column segment
+	//! Created only by UpdateInternal; never reset during this column's lifetime.
 	unique_ptr<UpdateSegment> updates;
+	//! False permits skipping update_lock. Set before construction, even if construction throws; never cleared.
+	atomic<bool> updates_may_exist {false};
+
+protected:
 	//! The lock for the stats
 	mutable mutex stats_lock;
 	//! Total transient allocation size
