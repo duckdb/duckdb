@@ -143,6 +143,22 @@ static bool ContainsDataSource(const LogicalOperator &op) {
 	return false;
 }
 
+// Optimizers can embed the current database state in the plan, so a reused plan can miss later changes.
+static void RequireRebindOfDataDependentPrepares(LogicalOperator &op) {
+	if (op.type == LogicalOperatorType::LOGICAL_PREPARE) {
+		auto &prepared = op.Cast<LogicalPrepare>().prepared;
+		if (!prepared->properties.read_databases.empty() && ContainsDataSource(op)) {
+			prepared->properties.always_require_rebind = true;
+			// every EXECUTE binds and optimizes the statement again, so the plan is never used
+			op.children.clear();
+			return;
+		}
+	}
+	for (auto &child : op.children) {
+		RequireRebindOfDataDependentPrepares(*child);
+	}
+}
+
 void Optimizer::OptimizeStatement(unique_ptr<SQLStatement> &statement) {
 	if (!Settings::Get<EnableOptimizerSetting>(context)) {
 		return;
@@ -310,6 +326,17 @@ void Optimizer::RunBuiltInOptimizers() {
 	MultiStageAggregateRewriter aggregate_rewriter(*this, AggregateRewritePolicy::UNCONDITIONAL,
 	                                               !OptimizerDisabled(OptimizerType::DISTINCT_AGGREGATE_REWRITE));
 	aggregate_rewriter.VisitOperator(plan);
+
+	if (aggregate_rewriter.HasNewFilters()) {
+		// Branching exposes filters shared by all aggregates in each branch.
+		RunOptimizer(OptimizerType::FILTER_PUSHDOWN,
+		             [&]() { plan = FilterPushdown::RewriteAndRestrictCTEs(*this, std::move(plan)); });
+		RunOptimizer(OptimizerType::CTE_FILTER_PUSHER, [&]() {
+			CTEJoinFilterPusher cte_join_filter_pusher(*this);
+			cte_join_filter_pusher.Optimize(*plan);
+		});
+		CTEFilterDependency::Clear(*plan);
+	}
 
 	RunOptimizer(OptimizerType::DISJUNCTIVE_JOIN_REWRITER, [&]() {
 		DisjunctiveJoinRewriter disjunctive_join_rewriter(binder);
@@ -638,12 +665,9 @@ unique_ptr<LogicalOperator> Optimizer::Optimize(unique_ptr<LogicalOperator> plan
 	Verify(*plan_p);
 
 	this->plan = std::move(plan_p);
-	if (plan->type == LogicalOperatorType::LOGICAL_PREPARE) {
-		auto &prepared = plan->Cast<LogicalPrepare>().prepared;
-		// Optimizers can embed the current database state in the executable plan.
-		if (!prepared->properties.read_databases.empty() && ContainsDataSource(*plan)) {
-			prepared->properties.always_require_rebind = true;
-		}
+	RequireRebindOfDataDependentPrepares(*plan);
+	if (plan->type == LogicalOperatorType::LOGICAL_PREPARE && plan->children.empty()) {
+		return std::move(plan);
 	}
 
 	for (auto &pre_optimizer_extension : OptimizerExtension::Iterate(context)) {
