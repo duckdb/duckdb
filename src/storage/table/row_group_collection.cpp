@@ -318,7 +318,11 @@ void RowGroupCollection::Verify() {
 		current_rowid_end = entry.GetRowStart() + row_group.count;
 	}
 	D_ASSERT(current_total_rows == total_rows.load());
-	D_ASSERT(row_groups->GetBaseRowId() + next_row_id.load() >= current_rowid_end);
+	// only storage that persists the next row id can have unused row ids behind the last row group
+	const auto row_id_end = row_groups->GetBaseRowId() + next_row_id.load();
+	D_ASSERT(row_id_end == current_rowid_end ||
+	         (row_id_end > current_rowid_end &&
+	          StorageCompatibility::FromDatabase(GetAttached()).CanPersistTrailingRowIdGaps()));
 #endif
 }
 
@@ -800,7 +804,10 @@ void RowGroupCollection::InitializeAppend(TransactionData transaction, TableAppe
 	// Otherwise we evaluate the row_group_append_mode
 	if (!needs_new_row_group) {
 		auto last_row_group = state.row_groups->GetLastSegment(l);
-		D_ASSERT(last_row_group->GetRowEnd() <= state.row_groups->GetBaseRowId() + next_row_id);
+		// only storage that persists the next row id can have unused row ids behind the last row group
+		D_ASSERT(last_row_group->GetRowEnd() == state.row_groups->GetBaseRowId() + next_row_id ||
+		         (last_row_group->GetRowEnd() < state.row_groups->GetBaseRowId() + next_row_id &&
+		          StorageCompatibility::FromDatabase(GetAttached()).CanPersistTrailingRowIdGaps()));
 		if (last_row_group->GetRowEnd() != state.row_groups->GetBaseRowId() + next_row_id) {
 			// the row ids behind the last row group were used before: continue past them
 			needs_new_row_group = true;
