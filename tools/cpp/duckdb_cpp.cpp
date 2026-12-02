@@ -4935,16 +4935,16 @@ auto TableFunction::SetToStringCallback(ToStringCallback callback) & -> TableFun
 
 auto TableFunction::PrepareRegistration() -> void {
 	if (has_operator) {
-		const char *scanning = init_global_callback        ? "an init global callback"
-		                       : init_local_callback       ? "an init local callback"
-		                       : exec_callback             ? "an exec callback"
-		                       : progress_callback         ? "a progress callback"
-		                       : filter_pushdown_callback  ? "a filter pushdown callback"
-		                       : partition_data_callback   ? "a partition data callback"
-		                       : partitioning_callback     ? "a partitioning callback"
-		                       : claim_batch_callback      ? "a claim batch callback"
-		                       : metrics_callback          ? "a metrics callback"
-		                                                   : nullptr;
+		const char *scanning = init_global_callback       ? "an init global callback"
+		                       : init_local_callback      ? "an init local callback"
+		                       : exec_callback            ? "an exec callback"
+		                       : progress_callback        ? "a progress callback"
+		                       : filter_pushdown_callback ? "a filter pushdown callback"
+		                       : partition_data_callback  ? "a partition data callback"
+		                       : partitioning_callback    ? "a partitioning callback"
+		                       : claim_batch_callback     ? "a claim batch callback"
+		                       : metrics_callback         ? "a metrics callback"
+		                                                  : nullptr;
 		if (scanning) {
 			throw InvalidInputException(std::string("A table function with an operator cannot have ") + scanning);
 		}
@@ -5567,7 +5567,8 @@ auto GetOperatorInfo(void *ptr) -> OperatorInfo & {
 void *RequireOperatorUserData(void *ptr) {
 	auto &info = GetOperatorInfo(ptr);
 	if (!info.user_data.get()) {
-		throw InvalidInputException("no user data was set; call Operator::SetUserData before handing the operator over");
+		throw InvalidInputException(
+		    "no user data was set; call Operator::SetUserData before handing the operator over");
 	}
 	return info.user_data.get();
 }
@@ -5726,8 +5727,7 @@ static_assert(static_cast<uint8_t>(Operator::Result::HAVE_MORE_OUTPUT) == DUCKDB
               "Operator::Result::HAVE_MORE_OUTPUT mismatch");
 static_assert(static_cast<uint8_t>(Operator::Result::FINISHED) == DUCKDB_V2_OPERATOR_RESULT_FINISHED,
               "Operator::Result::FINISHED mismatch");
-static_assert(static_cast<uint8_t>(TableFunction::OperatorInput::ARGUMENTS) ==
-                  DUCKDB_V2_TABLE_OPERATOR_INPUT_ARGUMENTS,
+static_assert(static_cast<uint8_t>(TableFunction::OperatorInput::ARGUMENTS) == DUCKDB_V2_TABLE_OPERATOR_INPUT_ARGUMENTS,
               "TableFunction::OperatorInput::ARGUMENTS mismatch");
 static_assert(static_cast<uint8_t>(TableFunction::OperatorInput::TABLE) == DUCKDB_V2_TABLE_OPERATOR_INPUT_TABLE,
               "TableFunction::OperatorInput::TABLE mismatch");

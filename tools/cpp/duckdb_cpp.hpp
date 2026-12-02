@@ -5970,8 +5970,7 @@ public:
 		auto GetContext() -> Context &;
 
 	private:
-		FinalizeInput(void *args, void *context)
-		    : args(args), context(detail::HandleFactory::Make<Context>(context)) {
+		FinalizeInput(void *args, void *context) : args(args), context(detail::HandleFactory::Make<Context>(context)) {
 		}
 
 		void *args;

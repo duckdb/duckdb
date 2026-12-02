@@ -216,9 +216,10 @@ TEST_CASE("Stable C++API: Operator as a table in-out operator", "[cpp_api][opera
 	RegisterDouble(conn, "cpp_double", 2);
 
 	// 10000 rows span several input chunks.
-	auto row = FirstRow(conn.Execute("SELECT (sum(value) FILTER (NOT is_total))::BIGINT, (sum(value) FILTER (is_total))::BIGINT, "
-	                                 "(count(*) FILTER (is_total) > 0)::BIGINT FROM cpp_double((SELECT i AS x FROM range(10000) "
-	                                 "t(i)))"));
+	auto row = FirstRow(
+	    conn.Execute("SELECT (sum(value) FILTER (NOT is_total))::BIGINT, (sum(value) FILTER (is_total))::BIGINT, "
+	                 "(count(*) FILTER (is_total) > 0)::BIGINT FROM cpp_double((SELECT i AS x FROM range(10000) "
+	                 "t(i)))"));
 	REQUIRE(row.size() == 3);
 	REQUIRE(row[0] == 2 * 49995000);
 	REQUIRE(row[1] == 10000);
@@ -229,8 +230,9 @@ TEST_CASE("Stable C++API: Operator as a table in-out operator", "[cpp_api][opera
 	REQUIRE(input_types == std::vector<std::string> {"BIGINT"});
 
 	// Empty input: no execute calls, finalize still reports.
-	row = FirstRow(conn.Execute("SELECT coalesce(sum(value) FILTER (is_total), 0)::BIGINT FROM cpp_double((SELECT 1::BIGINT AS x WHERE "
-	                            "false))"));
+	row = FirstRow(conn.Execute(
+	    "SELECT coalesce(sum(value) FILTER (is_total), 0)::BIGINT FROM cpp_double((SELECT 1::BIGINT AS x WHERE "
+	    "false))"));
 	REQUIRE(row[0] == 0);
 }
 
@@ -267,7 +269,8 @@ TEST_CASE("Stable C++API: Operator resumes through HAVE_MORE_OUTPUT", "[cpp_api]
 	auto conn = db.Connect();
 	RegisterDup(conn, "cpp_dup");
 
-	auto row = FirstRow(conn.Execute("SELECT count(*), sum(value)::BIGINT FROM cpp_dup((SELECT i FROM range(5000) t(i)))"));
+	auto row =
+	    FirstRow(conn.Execute("SELECT count(*), sum(value)::BIGINT FROM cpp_dup((SELECT i FROM range(5000) t(i)))"));
 	REQUIRE(row[0] == 10000);
 	REQUIRE(row[1] == 2 * 12497500);
 }
