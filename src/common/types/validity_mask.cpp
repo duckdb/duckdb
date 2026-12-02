@@ -156,8 +156,9 @@ void ValidityMask::CopySel(const ValidityMask &other, const SelectionVector &sel
 	}
 }
 
-//! Returns the validity of rows [source_idx, source_idx + rows) in the lowest bits, with rows <= BITS_PER_VALUE
+//! Returns the validity of rows [source_idx, source_idx + rows) in the lowest bits, with 0 < rows <= BITS_PER_VALUE
 static validity_t ReadValidityEntry(const validity_t *source, idx_t source_idx, idx_t rows) {
+	D_ASSERT(rows > 0 && rows <= ValidityMask::BITS_PER_VALUE);
 	const auto shift = source_idx % ValidityMask::BITS_PER_VALUE;
 	const auto entry = source + source_idx / ValidityMask::BITS_PER_VALUE;
 	auto result = entry[0] >> shift;
@@ -176,9 +177,9 @@ void ValidityMask::SliceInPlace(const ValidityMask &other, idx_t target_offset, 
 		return;
 	}
 	EnsureWritable();
-	const idx_t ragged = count % BITS_PER_VALUE;
-	const idx_t entire_units = count / BITS_PER_VALUE;
 	if (IsAligned(source_offset) && IsAligned(target_offset)) {
+		const idx_t ragged = count % BITS_PER_VALUE;
+		const idx_t entire_units = count / BITS_PER_VALUE;
 		auto target_validity = GetData();
 		auto source_validity = other.GetData();
 		auto source_offset_entries = EntryCount(source_offset);
