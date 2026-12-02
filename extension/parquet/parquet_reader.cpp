@@ -2034,12 +2034,6 @@ void ParquetReader::PrepareRowGroupBuffer(ClientContext &context, ParquetReaderS
 	auto col_idx = MultiFileLocalIndex(i);
 	auto &column_reader = state.GetColumnReader(col_idx);
 
-	// keep track of column and row group ordinal if data is encrypted
-	if (metadata->crypto_metadata && metadata->crypto_metadata->encryption_algorithm.__isset.AES_GCM_V1) {
-		column_reader.InitializeCryptoMetadata(metadata->crypto_metadata->encryption_algorithm,
-		                                       GetGroup(state).ordinal);
-	}
-
 	if (group.num_rows < 0) {
 		throw InvalidInputException("Failed to read file \"%s\": metadata is corrupt. Row group has invalid "
 		                            "number of rows (%lld)",
@@ -3128,10 +3122,6 @@ void ParquetReader::DecodeRemainingColumns(ParquetReaderScanState &state, DataCh
 		}
 		auto &result_vector = result.data[i];
 		auto &child_reader = state.GetColumnReader(col_idx);
-		if (metadata->crypto_metadata && metadata->crypto_metadata->encryption_algorithm.__isset.AES_GCM_V1) {
-			child_reader.InitializeCryptoMetadata(metadata->crypto_metadata->encryption_algorithm,
-			                                      GetGroup(state).ordinal);
-		}
 		ColumnReaderInput reader_input(result.size(), define_ptr, repeat_ptr);
 		child_reader.Select(reader_input, result_vector, state.sel, filter_count);
 	}
@@ -3219,10 +3209,6 @@ AsyncResult ParquetReader::Process(ClientContext &context, ParquetReaderScanStat
 			auto file_col_idx = column_ids[col_idx];
 			auto &result_vector = result.data[i];
 			auto &child_reader = state.GetColumnReader(col_idx);
-			if (metadata->crypto_metadata && metadata->crypto_metadata->encryption_algorithm.__isset.AES_GCM_V1) {
-				child_reader.InitializeCryptoMetadata(metadata->crypto_metadata->encryption_algorithm,
-				                                      GetGroup(state).ordinal);
-			}
 			ColumnReaderInput reader_input(scan_count, define_ptr, repeat_ptr);
 			auto rows_read = child_reader.Read(reader_input, result_vector);
 			if (rows_read != scan_count) {

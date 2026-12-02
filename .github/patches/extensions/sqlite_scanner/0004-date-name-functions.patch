@@ -1,0 +1,13 @@
+--- a/src/sqlite_functions.cpp
++++ b/src/sqlite_functions.cpp
+@@ -998,8 +998,8 @@
+ 		} else if (part == "epoch_ns") {
+ 			result = Timestamp::GetEpochNanoSeconds(ts);
+ 		} else if (part == "dayname" || part == "monthname") {
+-			auto name = part == "dayname" ? Date::DAY_NAMES[Date::ExtractISODayOfTheWeek(date) % 7]
+-			                              : Date::MONTH_NAMES[Date::ExtractMonth(date) - 1];
++			auto name = part == "dayname" ? Date::DayNames()[Date::ExtractISODayOfTheWeek(date) % 7]
++			                              : Date::MonthNames()[Date::ExtractMonth(date) - 1];
+ 			sqlite3_result_text64(context, name.GetData(), name.GetSize(), SQLITE_TRANSIENT, SQLITE_UTF8);
+ 			return;
+ 		} else {
