@@ -289,18 +289,12 @@ public:
 	FilterStatistics(const vector<optional_ptr<const BaseStatistics>> &stats)
 	    : contiguous(nullptr), references(stats.data()), count(stats.size()) {
 	}
-	FilterStatistics(const FilterStatistics &input, const vector<unique_ptr<Expression>> &arguments_p)
-	    : contiguous(nullptr), references(nullptr), count(arguments_p.size()), parent(&input), arguments(&arguments_p) {
-	}
 	idx_t Size() const {
 		return count;
 	}
 	optional_ptr<const BaseStatistics> Get(idx_t index) const {
 		if (index >= count) {
 			return nullptr;
-		}
-		if (arguments) {
-			return parent->Get((*arguments)[index]->Cast<BoundReferenceExpression>().Index());
 		}
 		return contiguous ? optional_ptr<const BaseStatistics>(&contiguous[index]) : references[index];
 	}
@@ -309,8 +303,6 @@ private:
 	const BaseStatistics *contiguous;
 	const optional_ptr<const BaseStatistics> *references;
 	idx_t count;
-	const FilterStatistics *parent = nullptr;
-	const vector<unique_ptr<Expression>> *arguments = nullptr;
 };
 } // namespace
 
@@ -791,21 +783,16 @@ static FilterPropagateResult CheckFunctionStatistics(optional_ptr<ClientContext>
 		if (!predicate) {
 			return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 		}
-		// Reference arguments can borrow input statistics, including reordered or repeated references.
-		// Computed arguments still use the callback's derived argument statistics below.
+		// When arguments preserve the input layout, the predicate can borrow the incoming statistics directly.
+		// Reordered, repeated and computed arguments still use the callback's derived argument statistics below.
 		auto &arguments = func_expr.GetChildren();
 		bool identity = arguments.size() == input_stats.Size();
-		bool references_only = true;
-		for (idx_t i = 0; i < arguments.size(); i++) {
-			if (arguments[i]->GetExpressionClass() != ExpressionClass::BOUND_REF) {
-				references_only = false;
-				break;
-			}
-			identity &= arguments[i]->Cast<BoundReferenceExpression>().Index() == i;
+		for (idx_t i = 0; identity && i < arguments.size(); i++) {
+			identity = arguments[i]->GetExpressionClass() == ExpressionClass::BOUND_REF &&
+			           arguments[i]->Cast<BoundReferenceExpression>().Index() == i;
 		}
-		if (references_only) {
-			FilterStatistics argument_stats(input_stats, arguments);
-			return CheckExpressionStatisticsInternal(context_p, *predicate, identity ? input_stats : argument_stats);
+		if (identity) {
+			return CheckExpressionStatisticsInternal(context_p, *predicate, input_stats);
 		}
 	}
 	// Derive the statistics of each argument. This lets a callback prune regardless of which argument is the column and
