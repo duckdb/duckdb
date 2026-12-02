@@ -428,8 +428,10 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
 			if (aggr_child->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
 				child_column = child_columns.Find(aggr_child->Cast<BoundColumnRefExpression>().Binding());
 			}
-			if (child_column && child_column->list_stats) {
-				callback_child_stats.push_back(child_column->list_stats->Copy());
+			auto derived_stats =
+			    RelationStatisticsHelper::DeriveListStats(*aggr_child, child_columns, extractor.GetContext());
+			if (derived_stats) {
+				callback_child_stats.push_back(derived_stats->Copy());
 			} else {
 				auto unknown_stats = BaseStatistics::CreateUnknown(aggr_child->GetReturnType());
 				if (child_column && (child_column->total_domain.source == DistinctCountSource::HLL ||

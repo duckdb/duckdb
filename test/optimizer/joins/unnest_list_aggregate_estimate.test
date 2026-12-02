@@ -34,6 +34,32 @@ EXPLAIN (FORMAT JSON) SELECT unnest((SELECT list(v ORDER BY v) FROM vertices)) A
 ----
 logical_opt	<REGEX>:.*"Expressions":\s*"UNNEST\(SUBQUERY\)",\s*"Estimated Cardinality":\s*"1000".*
 
+# nested list functions derive their callback inputs recursively: the total carries through both sorts
+query II
+EXPLAIN (FORMAT JSON)
+SELECT unnest((SELECT list_sort(list_sort(list(v))) FROM vertices)) AS v;
+----
+logical_opt	<REGEX>:.*"Expressions":\s*"UNNEST\(SUBQUERY\)",\s*"Estimated Cardinality":\s*"1000".*
+
+# the same derivation for a list function inside the UNNEST, an aggregate input and a nested projection
+query II
+EXPLAIN (FORMAT JSON) WITH g AS MATERIALIZED (SELECT list(v) AS xs FROM vertices)
+SELECT unnest(list_sort(xs)) FROM g;
+----
+logical_opt	<REGEX>:.*"Expressions":\s*"UNNEST\(list_sort\(xs\)\)",\s*"Estimated Cardinality":\s*"1000".*
+
+query II
+EXPLAIN (FORMAT JSON) WITH g AS MATERIALIZED (SELECT list(v) AS xs FROM vertices)
+SELECT unnest(first(list_sort(xs))) FROM g;
+----
+logical_opt	<REGEX>:.*"Expressions":\s*"UNNEST\(\\"first\\"\(list_sort\(xs\)\)\)",\s*"Estimated Cardinality":\s*"1000".*
+
+query II
+EXPLAIN (FORMAT JSON) WITH g AS MATERIALIZED (SELECT list(v) AS xs FROM vertices)
+SELECT unnest(ys) FROM (SELECT list_sort(list_reverse_sort(xs)) AS ys FROM g);
+----
+logical_opt	<REGEX>:.*"Expressions":\s*"UNNEST\(ys\)",\s*"Estimated Cardinality":\s*"1000".*
+
 # an aggregate FILTER keeps only part of the input: the estimate scales down
 # (a predicate the optimizer cannot push into the scan, so the FILTER stays on the aggregate)
 query II
@@ -255,6 +281,36 @@ logical_opt	<REGEX>:.*"name":\s*"COMPARISON_JOIN".*"Estimated Cardinality":\s*"9
 
 statement ok
 SET explain_output='physical_only';
+
+# the nested-sort triangle pairs each seed with the arcs via hash joins as well
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*) AS n
+FROM (SELECT unnest((SELECT list_sort(list_sort(list(v))) FROM vertices)) AS v) x,
+     arcs e,
+     (SELECT unnest((SELECT list_sort(list_sort(list(v))) FROM vertices)) AS v) y
+WHERE x.v=e.src AND y.v=e.dst AND x.v<>y.v;
+----
+physical_plan	<!REGEX>:.*"name":\s*"NESTED_LOOP_JOIN".*
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*) AS n
+FROM (SELECT unnest((SELECT list_sort(list_sort(list(v))) FROM vertices)) AS v) x,
+     arcs e,
+     (SELECT unnest((SELECT list_sort(list_sort(list(v))) FROM vertices)) AS v) y
+WHERE x.v=e.src AND y.v=e.dst AND x.v<>y.v;
+----
+physical_plan	<REGEX>:.*"name":\s*"HASH_JOIN".*"name":\s*"HASH_JOIN".*
+
+query I
+SELECT count(*) AS n
+FROM (SELECT unnest((SELECT list_sort(list_sort(list(v))) FROM vertices)) AS v) x,
+     arcs e,
+     (SELECT unnest((SELECT list_sort(list_sort(list(v))) FROM vertices)) AS v) y
+WHERE x.v=e.src AND y.v=e.dst AND x.v<>y.v;
+----
+4000
 
 # the triangle pairs each unnest side with the arcs via hash joins,
 # not the two unnest sides with each other via a nested loop on the inequality

@@ -220,7 +220,8 @@ static optional<RelationStats> ExtractGetWithChildStats(LogicalGet &get, ClientC
 	return result;
 }
 
-static optional<RelationStats> ExtractUnnestStats(LogicalOperator &op, const RelationStats &child_stats) {
+static optional<RelationStats> ExtractUnnestStats(LogicalOperator &op, const RelationStats &child_stats,
+                                                  ClientContext &context) {
 	auto &unnest = op.Cast<LogicalUnnest>();
 	RelationColumnStatsLookup child_columns(child_stats);
 	// UNNEST multiplies its input by the list lengths, which plain child cardinality cannot capture:
@@ -235,18 +236,15 @@ static optional<RelationStats> ExtractUnnestStats(LogicalOperator &op, const Rel
 			continue;
 		}
 		auto &unnest_child = *expr->Cast<BoundUnnestExpression>().Child();
-		if (unnest_child.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+		auto list_stats = RelationStatisticsHelper::DeriveListStats(unnest_child, child_columns, context);
+		if (!list_stats) {
 			continue;
 		}
-		auto child_column = child_columns.Find(unnest_child.Cast<BoundColumnRefExpression>().Binding());
-		if (!child_column || !child_column->list_stats) {
-			continue;
-		}
-		auto element_count = ListStats::TotalListLength(*child_column->list_stats);
+		auto element_count = ListStats::TotalListLength(*list_stats);
 		if (element_count.IsValid()) {
 			element_cardinality = MaxValue(element_cardinality, CardinalityValue(element_count.GetIndex()));
 		}
-		auto element_stats = ListStats::GetChildStats(*child_column->list_stats).Copy();
+		auto element_stats = ListStats::GetChildStats(*list_stats).Copy();
 		element_domains[expr_idx] = element_stats.GetDistinctCount();
 	}
 	RelationStats result;
@@ -536,7 +534,7 @@ RelationStatisticsHelper::ExtractOperatorStats(LogicalOperator &op, ClientContex
 	case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE:
 		return child_stats.size() == 2 ? ProjectOutputStats(child_stats[1].get(), op) : optional<RelationStats>();
 	case LogicalOperatorType::LOGICAL_UNNEST:
-		return ExtractUnnestStats(op, child_stats[0].get());
+		return ExtractUnnestStats(op, child_stats[0].get(), context);
 	case LogicalOperatorType::LOGICAL_LIMIT: {
 		if (child_stats.size() != 1) {
 			return {};

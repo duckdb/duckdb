@@ -99,6 +99,10 @@ public:
 	//! re-optimized once the parameters are bound.
 	static bool ExpressionTypesResolved(const Expression &expr);
 	//! Rescale carried list statistics' element count when the rows holding the lists are duplicated.
+	//! Derive the list statistics of an expression from the carried column statistics. Statistics callbacks of
+	//! LIST-returning functions run on the recursively derived child statistics. Null when unknown.
+	static shared_ptr<BaseStatistics> DeriveListStats(Expression &expr, const RelationColumnStatsLookup &columns,
+	                                                  ClientContext &context);
 	static shared_ptr<BaseStatistics> ScaleListStats(const shared_ptr<BaseStatistics> &list_stats,
 	                                                 CardinalityValue source_cardinality,
 	                                                 CardinalityValue result_cardinality);
