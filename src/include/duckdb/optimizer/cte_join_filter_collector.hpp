@@ -90,7 +90,7 @@ private:
 	void PushFilter(LogicalOperator &op, const CTEJoinSource &source, const vector<CTEJoinKey> &source_keys,
 	                vector<CTEJoinKey> target_keys, const vector<ExpressionType> &comparisons);
 	void AddFilter(const CTEJoinSource &source, const LogicalCTERef &target, const vector<CTEJoinKey> &source_keys,
-	               const vector<CTEJoinKey> &target_keys, const vector<ExpressionType> &comparisons);
+	               vector<CTEJoinKey> target_keys, const vector<ExpressionType> &comparisons);
 
 private:
 	const unordered_map<TableIndex, TableIndex> &join_targets;
