@@ -1,0 +1,81 @@
+# name: test/sql/generated_columns/positional_reference.test
+# description: Positional references (#N) are rejected in generated column, DEFAULT and CHECK expressions
+# group: [generated_columns]
+
+# positional reference to the column itself (issue duckdb/duckdb#29573)
+statement error
+CREATE TABLE t1 (a AS (#1));
+----
+<REGEX>:Binder Error.*Failed to bind generated column.*positional reference.*
+
+# positional reference to another column
+statement error
+CREATE TABLE t1 (a INTEGER, b AS (#1));
+----
+<REGEX>:Binder Error.*Failed to bind generated column.*positional reference.*
+
+# rowid positional reference is rejected by the parser
+statement error
+CREATE TABLE t1 (a INTEGER, b AS (#0));
+----
+<REGEX>:Parser Error.*Positional reference node needs to be >= 1.*
+
+# out-of-range positional reference
+statement error
+CREATE TABLE t1 (a INTEGER, b AS (#2));
+----
+<REGEX>:Binder Error.*Failed to bind generated column.*positional reference.*
+
+# nested inside a larger expression
+statement error
+CREATE TABLE t1 (a INTEGER, b AS (1 + #1));
+----
+<REGEX>:Binder Error.*Failed to bind generated column.*positional reference.*
+
+# on a typed generated column
+statement error
+CREATE TABLE t1 (a INTEGER, b INTEGER GENERATED ALWAYS AS (#1) VIRTUAL);
+----
+<REGEX>:Binder Error.*Failed to bind generated column.*positional reference.*
+
+# positional reference in a DEFAULT expression
+statement error
+CREATE TABLE t1 (a INTEGER, b INTEGER DEFAULT (#1));
+----
+<REGEX>:Binder Error.*DEFAULT value cannot contain positional references.*
+
+# positional reference in a column CHECK constraint
+statement error
+CREATE TABLE t1 (a INTEGER CHECK (#1 > 0));
+----
+<REGEX>:Binder Error.*positional references are not allowed in check constraints.*
+
+# positional reference in a table CHECK constraint
+statement error
+CREATE TABLE t1 (a INTEGER, CHECK (#1 > 0));
+----
+<REGEX>:Binder Error.*positional references are not allowed in check constraints.*
+
+# regular generated columns still work
+statement ok
+CREATE TABLE t2 (a INTEGER, b AS (a + 1));
+
+statement ok
+INSERT INTO t2 VALUES (41);
+
+query II
+SELECT a, b FROM t2;
+----
+41	42
+
+# positional references in a DEFAULT added through ALTER TABLE are also rejected
+statement error
+ALTER TABLE t2 ALTER COLUMN a SET DEFAULT #1;
+----
+<REGEX>:Binder Error.*DEFAULT value cannot contain positional references.*
+
+# ADD COLUMN with a non-trivial DEFAULT is rewritten to an UPDATE, which cannot resolve the position
+statement error
+ALTER TABLE t2 ADD COLUMN c INTEGER DEFAULT (#1);
+----
+<REGEX>:Binder Error.*[Pp]ositional reference.*

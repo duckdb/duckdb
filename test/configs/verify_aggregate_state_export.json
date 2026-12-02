@@ -62,6 +62,7 @@
         "test/sql/copy/parquet/parquet_nan_setting.test",
         "test/sql/copy/parquet/parquet_stats.test",
         "test/sql/copy/parquet/read_single_parquet_file.test",
+        "test/sql/optimizer/aggregate_filter_pushdown_plan.test",
         "test/sql/optimizer/aggregate_stats_propagation.test",
         "test/sql/optimizer/statistics/distinct_on_stats_propagation.test",
         "test/sql/optimizer/scalar_aggregate_merge_files_plan.test",
@@ -118,6 +119,7 @@
         "test/sql/aggregate/aggregates/mode_rewrite_memory.test",
         "test/sql/aggregate/aggregates/test_approx_quantile.test",
         "test/sql/aggregate/aggregates/test_binned_histogram.test",
+        "test/sql/aggregate/aggregates/test_binned_histogram_decimal.test",
         "test/sql/aggregate/aggregates/test_bitstring_agg.test",
         "test/sql/aggregate/aggregates/test_entropy.test",
         "test/sql/aggregate/aggregates/test_histogram.test",
@@ -139,7 +141,8 @@
         "test/sql/sql_export/call_values.test",
         "test/sql/sql_export/quantile_constant_arguments.test",
         "test/sql/aggregate/aggregates/approx_top_k_state_spilling.test_slow",
-        "test/sql/aggregate/aggregates/arena_states_memory_limit.test"
+        "test/sql/aggregate/aggregates/arena_states_memory_limit.test",
+        "test/sql/optimizer/aggregate_filter_pushdown.test"
       ]
     },
     {

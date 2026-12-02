@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/unordered_set.hpp"
+#include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/optimizer/filter_combiner.hpp"
 #include "duckdb/optimizer/rule.hpp"
 
@@ -26,7 +27,10 @@ public:
 	explicit FilterPushdown(Optimizer &optimizer,
 	                        ProjectionMode projection_mode = ProjectionMode::ALLOW_COMPUTED_EXPRESSIONS);
 
-	//! Perform filter pushdown
+	//! The single later pushdown opportunity, after consumer filters and bindings have settled.
+	static unique_ptr<LogicalOperator> RewriteAndRestrictCTEs(Optimizer &optimizer, unique_ptr<LogicalOperator> op);
+
+	//! Perform ordinary filter pushdown
 	unique_ptr<LogicalOperator> Rewrite(unique_ptr<LogicalOperator> op);
 	//! Return a reference to the client context (from the optimizer)
 	ClientContext &GetContext();
@@ -43,8 +47,6 @@ public:
 	static bool OnlyRanksWithoutArguments(const LogicalWindow &window);
 	//! Whether this conjunct requires the MARK join's bare marker to be TRUE
 	static bool IsMarkFilter(const LogicalComparisonJoin &join, const Expression &filter);
-	//! Infer left key constraints from guaranteed right predicates. The caller must require a matching right row.
-	static vector<unique_ptr<Expression>> GenerateJoinFilters(LogicalComparisonJoin &join);
 
 	struct Filter {
 		unordered_set<TableIndex> bindings;
@@ -63,19 +65,29 @@ public:
 	};
 
 private:
+	struct CTEFilterState;
+	class CTEFilterRewriter;
+	FilterPushdown(const FilterPushdown &parent, ProjectionMode projection_mode);
+	FilterPushdown CreateChildPushdown() const;
+	FilterPushdown CreateChildPushdown(ProjectionMode projection_mode) const;
+
 	Optimizer &optimizer;
 	FilterCombiner combiner;
 	ProjectionMode projection_mode;
+	//! Owned by the named later entrypoint; child workers inherit it automatically.
+	optional_ptr<CTEFilterState> cte_state;
 
 	vector<unique_ptr<Filter>> filters;
 	//! A child worker may retain proof that its complete input is nonvolatile. Other workers start uncertified.
 	bool input_is_nonvolatile = false;
-	//! The public entrypoint always checks volatility; only the child worker may reuse its input's proof.
-	static vector<unique_ptr<Expression>> GenerateJoinFilters(LogicalComparisonJoin &join, bool input_is_nonvolatile);
+	//! Infer left key constraints for a required match, reusing only this worker's nonvolatile-input proof.
+	vector<unique_ptr<Expression>> GenerateJoinFilters(LogicalComparisonJoin &join);
 	//! Push down a LogicalAggregate op
 	unique_ptr<LogicalOperator> PushdownAggregate(unique_ptr<LogicalOperator> op);
 	//! Push down a LogicalFilter op
 	unique_ptr<LogicalOperator> PushdownFilter(unique_ptr<LogicalOperator> op);
+	//! Rewrite materialized CTE consumers before propagating their restrictions into the producer.
+	unique_ptr<LogicalOperator> PushdownMaterializedCTE(unique_ptr<LogicalOperator> op);
 	//! Push down a LogicalCrossProduct op
 	unique_ptr<LogicalOperator> PushdownCrossProduct(unique_ptr<LogicalOperator> op);
 	//! Push down a join operator

@@ -1,7 +1,7 @@
 //===----------------------------------------------------------------------===//
 //                         DuckDB
 //
-// duckdb/storage/allocator_cache_retention.hpp
+// duckdb/storage/block_allocator/allocator_cache_retention.hpp
 //
 //
 //===----------------------------------------------------------------------===//

@@ -268,6 +268,9 @@ unique_ptr<TableFilter> TableFilterSet::TableFilterIteratorEntry::TakeFilter() {
 bool TableFilterSet::HasFilters() const {
 	return !filters.empty();
 }
+bool TableFilterSet::HasAnyFilters() const {
+	return HasFilters() || HasMultiColumnFilters();
+}
 idx_t TableFilterSet::FilterCount() const {
 	return filters.size();
 }
@@ -418,6 +421,43 @@ const vector<unique_ptr<TableFilter>> &TableFilterSet::GetMultiColumnFilters() c
 	return multi_column_filters;
 }
 
+void TableFilterSet::VisitFilters(const std::function<void(const TableFilter &, array_ptr<const ProjectionIndex>,
+                                                           TableFilterEvaluation)> &callback) const {
+	for (const auto &entry : filters) {
+		callback(*entry.second, array_ptr<const ProjectionIndex>(&entry.first, 1), TableFilterEvaluation::ROWS);
+	}
+	for (const auto &filter : multi_column_filters) {
+		const auto &expression_filter = ExpressionFilter::GetExpressionFilter(*filter, "TableFilterSet::VisitFilters");
+		callback(*filter,
+		         array_ptr<const ProjectionIndex>(expression_filter.column_indexes.data(),
+		                                          expression_filter.column_indexes.size()),
+		         TableFilterEvaluation::STATISTICS_ONLY);
+	}
+}
+
+void TableFilterSet::VisitColumns(const std::function<void(ProjectionIndex)> &callback) const {
+	VisitFilters([&](const TableFilter &, array_ptr<const ProjectionIndex> columns, TableFilterEvaluation) {
+		for (const auto &column : columns) {
+			callback(column);
+		}
+	});
+}
+
+void TableFilterSet::RemapColumns(const std::function<ProjectionIndex(ProjectionIndex)> &remap) {
+	TableFilterSet result;
+	for (auto &entry : filters) {
+		result.PushFilter(remap(entry.first), std::move(entry.second));
+	}
+	for (auto &filter : multi_column_filters) {
+		auto &expression_filter = ExpressionFilter::GetExpressionFilter(*filter, "TableFilterSet::RemapColumns");
+		for (auto &column : expression_filter.column_indexes) {
+			column = remap(column);
+		}
+		result.PushMultiColumnFilter(std::move(filter));
+	}
+	*this = std::move(result);
+}
+
 vector<shared_ptr<DynamicTableFilterSet>> DynamicTableFilterSet::AddDisjunction(ProjectionIndex column,
                                                                                 idx_t alternative_count) {
 	D_ASSERT(alternative_count > 1);
@@ -498,16 +538,7 @@ unique_ptr<TableFilterSet>
 DynamicTableFilterSet::GetFinalTableFilters(const PhysicalTableScan &scan,
                                             optional_ptr<TableFilterSet> existing_filters) const {
 	lock_guard<mutex> l(lock);
-	auto result = make_uniq<TableFilterSet>();
-	if (existing_filters) {
-		for (auto &filter_entry : *existing_filters) {
-			result->PushFilter(filter_entry.GetIndex(), filter_entry.Filter().Cast<ExpressionFilter>().Copy());
-		}
-		for (const auto &filter : existing_filters->GetMultiColumnFilters()) {
-			result->PushMultiColumnFilter(
-			    ExpressionFilter::GetExpressionFilter(*filter, "DynamicTableFilterSet::GetFinalTableFilters").Copy());
-		}
-	}
+	auto result = existing_filters ? existing_filters->Copy() : make_uniq<TableFilterSet>();
 	for (auto &entry : filters) {
 		for (auto &filter_entry : *entry.second) {
 			result->PushFilter(filter_entry.GetIndex(), filter_entry.Filter().Cast<ExpressionFilter>().Copy());
@@ -528,7 +559,7 @@ DynamicTableFilterSet::GetFinalTableFilters(const PhysicalTableScan &scan,
 			result->PushFilter(group.column, make_uniq<ExpressionFilter>(std::move(disjunction)));
 		}
 	}
-	if (!result->HasFilters() && !result->HasMultiColumnFilters()) {
+	if (!result->HasAnyFilters()) {
 		return nullptr;
 	}
 	// Work only on this execution's copy. Contradictions can safely retain their original scan predicates.
