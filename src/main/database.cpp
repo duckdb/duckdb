@@ -1,5 +1,4 @@
 #include "duckdb/main/database.hpp"
-#include "duckdb/common/compression/compression_codec.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
 #include "duckdb/common/arrow/arrow_type_extension.hpp"
 #include "duckdb/main/profiler/metrics_manager.hpp"
@@ -60,7 +59,6 @@ namespace duckdb {
 DBConfig::DBConfig() {
 	file_system = make_uniq<VirtualFileSystem>();
 	compression_functions = make_uniq<CompressionFunctionSet>();
-	compression_codecs = make_uniq<FileCompressionCodecRegistry>();
 	arrow_extensions = make_uniq<ArrowTypeExtensionSet>();
 	arrow_extensions->Initialize(*this);
 	type_manager = make_uniq<TypeManager>(*this);

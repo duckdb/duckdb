@@ -1,10 +1,13 @@
-#include "duckdb/common/compression/gzip_codec.hpp"
-
+#include "duckdb/catalog/catalog.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/gzip_file_system.hpp"
 #include "duckdb/common/helper.hpp"
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/numeric_utils.hpp"
+#include "duckdb/function/built_in_functions.hpp"
+#include "duckdb/function/file_compression_function.hpp"
+#include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
+#include "duckdb/parser/parsed_data/create_schema_info.hpp"
 
 #include "miniz.hpp"
 #include "miniz_wrapper.hpp"
@@ -16,28 +19,27 @@ namespace {
 enum class GZipDecodeState : uint8_t { HEADER, EXTRA_LENGTH, EXTRA_DATA, FILE_NAME, DEFLATE, FOOTER };
 
 //! Decodes a gzip stream of one or more members, parsing the member headers in the stream
-class GZipStreamDecoder : public StreamDecoder {
+class GZipDecoder : public FileDecoder {
 public:
-	explicit GZipStreamDecoder(string path_p) : path(std::move(path_p)) {
+	GZipDecoder() {
 		memset(&stream, 0, sizeof(stream));
 	}
-	~GZipStreamDecoder() override {
+	~GZipDecoder() override {
 		if (inflating) {
 			duckdb_miniz::mz_inflateEnd(&stream);
 		}
 	}
 
-	void Decode(StreamDecodeBuffers &buffers) override;
+	void Decode(FileDecodeBuffers &buffers) override;
 	void Finish() override;
 
 private:
 	//! Consume member header (or footer) bytes, returns true once the deflate data of a member starts
-	bool ConsumeHeader(StreamDecodeBuffers &buffers);
+	bool ConsumeHeader(FileDecodeBuffers &buffers);
 	void VerifyHeader() const;
 	void StartInflate();
 
 private:
-	string path;
 	duckdb_miniz::mz_stream stream;
 	bool inflating = false;
 	GZipDecodeState state = GZipDecodeState::HEADER;
@@ -51,19 +53,19 @@ private:
 	idx_t member_count = 0;
 };
 
-void GZipStreamDecoder::VerifyHeader() const {
+void GZipDecoder::VerifyHeader() const {
 	if (header[0] != 0x1F || header[1] != 0x8B) {
-		throw IOException("Input is not a GZIP stream: %s", path);
+		throw IOException("Input is not a GZIP stream");
 	}
 	if (header[2] != GZIP_COMPRESSION_DEFLATE) {
-		throw IOException("Unsupported GZIP compression method: %s", path);
+		throw IOException("Unsupported GZIP compression method");
 	}
 	if (header[3] & GZIP_FLAG_UNSUPPORTED) {
-		throw IOException("Unsupported GZIP archive: %s", path);
+		throw IOException("Unsupported GZIP archive");
 	}
 }
 
-void GZipStreamDecoder::StartInflate() {
+void GZipDecoder::StartInflate() {
 	if (inflating) {
 		duckdb_miniz::mz_inflateEnd(&stream);
 		inflating = false;
@@ -76,7 +78,7 @@ void GZipStreamDecoder::StartInflate() {
 	inflating = true;
 }
 
-bool GZipStreamDecoder::ConsumeHeader(StreamDecodeBuffers &buffers) {
+bool GZipDecoder::ConsumeHeader(FileDecodeBuffers &buffers) {
 	while (buffers.in < buffers.in_end) {
 		auto available = NumericCast<idx_t>(buffers.in_end - buffers.in);
 		switch (state) {
@@ -168,7 +170,7 @@ bool GZipStreamDecoder::ConsumeHeader(StreamDecodeBuffers &buffers) {
 	return false;
 }
 
-void GZipStreamDecoder::Decode(StreamDecodeBuffers &buffers) {
+void GZipDecoder::Decode(FileDecodeBuffers &buffers) {
 	while (true) {
 		if (state != GZipDecodeState::DEFLATE) {
 			if (!ConsumeHeader(buffers)) {
@@ -210,34 +212,33 @@ void GZipStreamDecoder::Decode(StreamDecodeBuffers &buffers) {
 	}
 }
 
-void GZipStreamDecoder::Finish() {
+void GZipDecoder::Finish() {
 	if (member_count == 0) {
-		throw IOException("Input is not a GZIP stream: %s", path);
+		throw IOException("Input is not a GZIP stream");
 	}
 	if (state != GZipDecodeState::HEADER || header_bytes != 0) {
-		throw IOException("Unexpected end of GZIP stream: %s", path);
+		throw IOException("Unexpected end of GZIP stream");
 	}
 }
 
 //! Finds the members of a BGZF file: gzip members whose header holds their compressed size, and whose footer holds
 //! their decompressed size
-class BGZFFrameScanner : public StreamFrameScanner {
+class BGZFFrameScanner : public FileFrameScanner {
 public:
-	bool Scan(const_data_ptr_t data, idx_t size, vector<CompressedFrame> &frames) override {
+	bool Scan(const_data_ptr_t data, idx_t size, vector<FileCompressionFrame> &frames) override {
 		idx_t position = 0;
 		while (position < size) {
 			if (skip_remaining > 0) {
 				auto skip_count = MinValue<idx_t>(skip_remaining, size - position);
 				// the member ends with the decompressed size (ISIZE), modulo 2^32
-				for (idx_t idx = 0; idx < skip_count; idx++) {
-					if (skip_remaining - idx <= sizeof(uint32_t)) {
-						isize = (isize >> 8) | (static_cast<uint32_t>(data[position + idx]) << 24);
-					}
+				const idx_t isize_start = skip_remaining > sizeof(uint32_t) ? skip_remaining - sizeof(uint32_t) : 0;
+				for (idx_t idx = isize_start; idx < skip_count; idx++) {
+					isize = (isize >> 8) | (static_cast<uint32_t>(data[position + idx]) << 24);
 				}
 				position += skip_count;
 				skip_remaining -= skip_count;
 				if (skip_remaining == 0) {
-					CompressedFrame frame;
+					FileCompressionFrame frame;
 					frame.compressed_end = stream_offset + position;
 					frame.decompressed_size = isize;
 					frames.push_back(frame);
@@ -291,17 +292,61 @@ private:
 	uint32_t isize = 0;
 };
 
+void GZipCompress(const_data_ptr_t input, idx_t input_size, int32_t level, string &output) {
+	if (level < 0 || level > 10) {
+		throw InvalidInputException("gzip_compress: the level must be between 0 and 10, not %d", level);
+	}
+	duckdb_miniz::mz_stream stream;
+	memset(&stream, 0, sizeof(stream));
+	auto ret = duckdb_miniz::mz_deflateInit2(&stream, level, MZ_DEFLATED, -MZ_DEFAULT_WINDOW_BITS, 9, 0);
+	if (ret != duckdb_miniz::MZ_OK) {
+		throw InternalException("Failed to initialize miniz");
+	}
+	const auto start = output.size();
+	output.resize(start + MiniZStream::MaxCompressedLength(input_size));
+	auto header = reinterpret_cast<unsigned char *>(&output[start]);
+	MiniZStream::InitializeGZIPHeader(header);
+	stream.next_in = input;
+	stream.avail_in = NumericCast<unsigned int>(input_size);
+	stream.next_out = header + GZIP_HEADER_MINSIZE;
+	stream.avail_out = NumericCast<unsigned int>(output.size() - start - GZIP_HEADER_MINSIZE - GZIP_FOOTER_SIZE);
+	ret = duckdb_miniz::mz_deflate(&stream, duckdb_miniz::MZ_FINISH);
+	const auto compressed_size = NumericCast<idx_t>(stream.total_out);
+	duckdb_miniz::mz_deflateEnd(&stream);
+	if (ret != duckdb_miniz::MZ_STREAM_END) {
+		throw IOException("Failed to compress gzip stream: %s", duckdb_miniz::mz_error(ret));
+	}
+	auto footer = header + GZIP_HEADER_MINSIZE + compressed_size;
+	MiniZStream::InitializeGZIPFooter(footer, duckdb_miniz::mz_crc32(MZ_CRC32_INIT, input, input_size), input_size);
+	output.resize(start + GZIP_HEADER_MINSIZE + compressed_size + GZIP_FOOTER_SIZE);
+}
+
 } // namespace
 
-GZipCodec::GZipCodec() : FileCompressionCodec(FileCompressionType::GZIP) {
-}
+void BuiltinFunctions::RegisterFileCompressionFunctions() {
+	CreateSchemaInfo schema;
+	schema.SetQualifiedName(QualifiedName({Identifier(FileCompressionFunction::SCHEMA)}, Identifier()));
+	schema.internal = true;
+	schema.on_conflict = OnCreateConflict::IGNORE_ON_CONFLICT;
+	catalog.CreateSchema(transaction, schema);
 
-unique_ptr<StreamDecoder> GZipCodec::CreateDecoder(const string &path) const {
-	return make_uniq<GZipStreamDecoder>(path);
-}
-
-unique_ptr<StreamFrameScanner> GZipCodec::CreateFrameScanner() const {
-	return make_uniq<BGZFFrameScanner>();
+	FileCompressionCodecFunctions gzip;
+	gzip.name = "gzip";
+	gzip.file_extensions = {".gz"};
+	gzip.create_decoder = []() -> unique_ptr<FileDecoder> {
+		return make_uniq<GZipDecoder>();
+	};
+	gzip.create_frame_scanner = []() -> unique_ptr<FileFrameScanner> {
+		return make_uniq<BGZFFrameScanner>();
+	};
+	gzip.compress = GZipCompress;
+	gzip.default_level = duckdb_miniz::MZ_DEFAULT_LEVEL;
+	for (auto &set : gzip.CreateFunctions()) {
+		CreateScalarFunctionInfo info(std::move(set));
+		FileCompressionFunction::SetSchema(info);
+		info.internal = true;
+		catalog.CreateFunction(transaction, info);
+	}
 }
 
 } // namespace duckdb

@@ -47,11 +47,14 @@ private:
 CompressedFileReader::CompressedFileReader(Context &context_p, unique_ptr<FileHandle> file_handle_p,
                                            shared_ptr<FileCompressionCodec> codec_p, idx_t block_size_p)
     : context(context_p), file_handle(std::move(file_handle_p)), codec(std::move(codec_p)),
-      allocator(BufferAllocator::Get(context_p)), block_size(block_size_p), file_size(file_handle->GetFileSize()),
+      compression_type(codec->GetName()), allocator(BufferAllocator::Get(context_p)), block_size(block_size_p),
+      file_size(file_handle->GetFileSize()),
       chunk_size(FileSystem::IsRemoteFile(file_handle->path) ? REMOTE_CHUNK_SIZE : LOCAL_CHUNK_SIZE),
       max_read_ahead(MaxValue<idx_t>(MIN_READ_AHEAD, 4 * block_size_p)), memory_governor(context_p) {
 	D_ASSERT(block_size > 0);
-	scanner = codec->CreateFrameScanner();
+	if (codec->HasFrames()) {
+		scanner = make_uniq<FileFrameScanExecutor>(*codec);
+	}
 	if (!scanner || file_size == 0) {
 		// a stream without frames to find is decoded in order - so is an empty one, its decoder tells if it is valid
 		StartInOrderDecoding(0, 0);
@@ -70,7 +73,7 @@ const string &CompressedFileReader::GetPath() const {
 }
 
 const FileCompressionType &CompressedFileReader::GetCompressionType() const {
-	return codec->GetType();
+	return compression_type;
 }
 
 idx_t CompressedFileReader::CompressedSize() const {
@@ -283,7 +286,7 @@ void CompressedFileReader::ScanChunks() {
 	if (!scanner) {
 		return;
 	}
-	vector<CompressedFrame> found_frames;
+	vector<FileCompressionFrame> found_frames;
 	while (scanner) {
 		// the chunks are sorted by offset: find the one holding the scan position
 		auto entry = std::upper_bound(
@@ -317,7 +320,7 @@ void CompressedFileReader::ScanChunks() {
 	}
 }
 
-void CompressedFileReader::AddFrames(const vector<CompressedFrame> &found_frames) {
+void CompressedFileReader::AddFrames(const vector<FileCompressionFrame> &found_frames) {
 	for (auto &frame : found_frames) {
 		if (!frame.decompressed_size.IsValid() || frame.decompressed_size.GetIndex() > block_size) {
 			// the offsets of this frame and the frames after it are not known before decoding them, or a block lies
@@ -458,35 +461,31 @@ idx_t CompressedFileReader::Decode(idx_t block_idx, data_ptr_t buffer) {
 //! Decodes input chunks into a buffer, skipping the first decompressed bytes
 class BlockDecodeState {
 public:
-	BlockDecodeState(StreamDecoder &decoder, data_ptr_t buffer, idx_t skip, idx_t capacity)
+	BlockDecodeState(FileDecompressionExecutor &decoder, data_ptr_t buffer, idx_t skip, idx_t capacity)
 	    : decoder(decoder), buffer(buffer), skip(skip), capacity(capacity) {
 	}
 
-	//! Decode from the input, returns false once the decoder makes no progress (it needs more input, or is done)
-	bool Decode(const_data_ptr_t &in, const_data_ptr_t in_end) {
-		StreamDecodeBuffers buffers;
-		buffers.in = in;
-		buffers.in_end = in_end;
+	//! Decode from the input, returns false once the decoder makes no progress (it needs more input, or the stream
+	//! is complete). With is_last the stream ends with the input
+	bool Decode(const_data_ptr_t &in, const_data_ptr_t in_end, bool is_last) {
 		// skipped bytes are decoded into the buffer as well, and overwritten
-		buffers.out = skip > 0 ? buffer : buffer + produced;
-		buffers.out_end = skip > 0 ? buffer + MinValue<idx_t>(skip, capacity) : buffer + capacity;
-		const auto out_start = buffers.out;
-		decoder.Decode(buffers);
-		const auto output = NumericCast<idx_t>(buffers.out - out_start);
-		const bool progress = buffers.in != in || output > 0;
-		in = buffers.in;
+		auto out = skip > 0 ? buffer : buffer + produced;
+		auto out_capacity = skip > 0 ? MinValue<idx_t>(skip, capacity) : capacity - produced;
+		const auto previous_in = in;
+		const auto output = decoder.Decode(in, in_end, out, out_capacity, is_last);
+		const bool progress = in != previous_in || output > 0;
 		if (skip > 0) {
 			skip -= output;
 		} else {
 			produced += output;
 		}
-		return progress;
+		return progress && !decoder.Complete();
 	}
 	bool Full() const {
 		return skip == 0 && produced == capacity;
 	}
 
-	StreamDecoder &decoder;
+	FileDecompressionExecutor &decoder;
 	data_ptr_t buffer;
 	idx_t skip;
 	idx_t capacity;
@@ -569,17 +568,21 @@ void CompressedFileReader::HelpDecode(idx_t block_idx) {
 void CompressedFileReader::DecodePieces(unique_lock<mutex> &guard, IndependentDecode &decode) {
 	while (decode.next_piece < decode.pieces.size() && !decode.failed) {
 		auto &piece = decode.pieces[decode.next_piece++];
+		auto decoder = GetPieceDecoder();
 		guard.unlock();
 		ErrorData piece_error;
 		bool failed = false;
 		try {
-			DecodePiece(decode, piece);
+			DecodePiece(decode, piece, *decoder);
 		} catch (std::exception &ex) {
 			piece_error = ErrorData(ex);
 			failed = true;
 		}
 		guard.lock();
 		piece.input.clear();
+		if (!failed && decoder->Complete()) {
+			piece_decoders.push_back(std::move(decoder));
+		}
 		if (failed && !decode.failed) {
 			decode.failed = true;
 			decode.error = std::move(piece_error);
@@ -597,30 +600,41 @@ void CompressedFileReader::DecodePieces(unique_lock<mutex> &guard, IndependentDe
 	}
 }
 
-void CompressedFileReader::DecodePiece(const IndependentDecode &decode, const FramePiece &piece) {
+unique_ptr<FileDecompressionExecutor> CompressedFileReader::GetPieceDecoder() {
+	if (piece_decoders.empty()) {
+		return make_uniq<FileDecompressionExecutor>(*codec, GetPath());
+	}
+	auto decoder = std::move(piece_decoders.back());
+	piece_decoders.pop_back();
+	return decoder;
+}
+
+void CompressedFileReader::DecodePiece(const IndependentDecode &decode, const FramePiece &piece,
+                                       FileDecompressionExecutor &decoder) {
 	const auto out_start = MaxValue<idx_t>(piece.decompressed_start, decode.block_start);
 	const auto out_end = MinValue<idx_t>(piece.decompressed_end, decode.block_end);
 	const auto expected_size = out_end - out_start;
-	auto decoder = codec->CreateDecoder(GetPath());
-	BlockDecodeState state(*decoder, decode.buffer + (out_start - decode.block_start),
+	BlockDecodeState state(decoder, decode.buffer + (out_start - decode.block_start),
 	                       out_start - piece.decompressed_start, expected_size);
+	// the piece is made of complete frames, so its stream ends with them
 	for (auto &chunk : piece.input) {
+		const bool is_last = chunk->End() >= piece.compressed_end;
 		const_data_ptr_t in =
 		    chunk->data.get() + (MaxValue<idx_t>(chunk->offset, piece.compressed_start) - chunk->offset);
 		const_data_ptr_t in_end =
 		    chunk->data.get() + (MinValue<idx_t>(chunk->End(), piece.compressed_end) - chunk->offset);
-		while (!state.Full() && state.Decode(in, in_end)) {
+		while (!state.Full() && state.Decode(in, in_end, is_last)) {
 		}
-		if (state.Full()) {
+		if (state.Full() || decoder.Complete()) {
 			break;
 		}
 		if (in != in_end) {
 			throw IOException("Failed to decompress \"%s\": the decoder made no progress", GetPath());
 		}
 	}
-	// the frames are complete, so the decoder can still have output it held back
+	// the decoder can still have output it held back
 	const_data_ptr_t no_input = nullptr;
-	while (!state.Full() && state.Decode(no_input, no_input)) {
+	while (!state.Full() && !decoder.Complete() && state.Decode(no_input, no_input, true)) {
 	}
 	if (state.produced != expected_size) {
 		throw IOException("Failed to decompress \"%s\": its frames decompress to a different size than they state",
@@ -660,7 +674,7 @@ idx_t CompressedFileReader::DecodeInOrder(unique_lock<mutex> &guard, idx_t block
 			in_order_compressed_position = in_order_compressed_start.GetIndex();
 			skip = block_start - in_order_decompressed_start.GetIndex();
 		}
-		in_order_decoder = codec->CreateDecoder(GetPath());
+		in_order_decoder = make_uniq<FileDecompressionExecutor>(*codec, GetPath());
 	}
 	auto position = in_order_compressed_position;
 	bool reached_end = false;
@@ -669,16 +683,21 @@ idx_t CompressedFileReader::DecodeInOrder(unique_lock<mutex> &guard, idx_t block
 	BlockDecodeState state(*in_order_decoder, buffer, skip, block_size);
 	try {
 		while (!state.Full()) {
+			if (in_order_decoder->Complete()) {
+				// the stream ended with the file
+				reached_end = true;
+				break;
+			}
 			if (position >= file_size) {
-				// the input ran out: drain the decoder, then check that the stream ended
+				// the input ran out: drain the decoder, which checks that the stream ended
+				guard.unlock();
 				const_data_ptr_t no_input = nullptr;
-				while (!state.Full() && state.Decode(no_input, no_input)) {
+				while (!state.Full() && state.Decode(no_input, no_input, true)) {
 				}
-				if (!state.Full()) {
-					guard.unlock();
-					in_order_decoder->Finish();
-					guard.lock();
-					reached_end = true;
+				guard.lock();
+				reached_end = in_order_decoder->Complete();
+				if (!state.Full() && !reached_end) {
+					throw IOException("Failed to decompress \"%s\": the decoder made no progress", GetPath());
 				}
 				break;
 			}
@@ -689,10 +708,11 @@ idx_t CompressedFileReader::DecodeInOrder(unique_lock<mutex> &guard, idx_t block
 			guard.unlock();
 			const_data_ptr_t in = chunk->data.get() + (position - chunk->offset);
 			const_data_ptr_t in_end = chunk->data.get() + chunk->size;
-			while (!state.Full() && state.Decode(in, in_end)) {
+			const bool is_last = chunk->End() >= file_size;
+			while (!state.Full() && state.Decode(in, in_end, is_last)) {
 			}
 			position = chunk->offset + NumericCast<idx_t>(in - chunk->data.get());
-			if (!state.Full() && in != in_end) {
+			if (!state.Full() && !in_order_decoder->Complete() && in != in_end) {
 				throw IOException("Failed to decompress \"%s\": the decoder made no progress", GetPath());
 			}
 			guard.lock();

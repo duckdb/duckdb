@@ -4,25 +4,28 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/helper.hpp"
 #include "duckdb/common/numeric_utils.hpp"
+#include "duckdb/function/file_compression_function.hpp"
+#include "duckdb/main/extension/extension_loader.hpp"
+#include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
 
 namespace duckdb {
 
 namespace {
 
 //! Decodes a zstd stream of one or more frames
-class ZstdStreamDecoder : public StreamDecoder {
+class ZstdDecoder : public FileDecoder {
 public:
-	explicit ZstdStreamDecoder(string path_p) : path(std::move(path_p)) {
+	ZstdDecoder() {
 		stream = duckdb_zstd::ZSTD_createDStream();
 		if (!stream) {
 			throw InternalException("Failed to create zstd decompression stream");
 		}
 	}
-	~ZstdStreamDecoder() override {
+	~ZstdDecoder() override {
 		duckdb_zstd::ZSTD_freeDStream(stream);
 	}
 
-	void Decode(StreamDecodeBuffers &buffers) override {
+	void Decode(FileDecodeBuffers &buffers) override {
 		duckdb_zstd::ZSTD_inBuffer in_buffer;
 		in_buffer.src = buffers.in;
 		in_buffer.size = NumericCast<size_t>(buffers.in_end - buffers.in);
@@ -45,21 +48,20 @@ public:
 
 	void Finish() override {
 		if (frame_remaining != 0) {
-			throw IOException("Unexpected end of zstd stream: %s", path);
+			throw IOException("Unexpected end of zstd stream");
 		}
 	}
 
 private:
-	string path;
 	duckdb_zstd::ZSTD_DStream *stream;
 	size_t frame_remaining = 0;
 };
 
 //! Finds the frames of a zstd stream by walking the frame and block headers, without decompressing. The content size
 //! of a frame is stored in its header if the writer knew it
-class ZstdFrameScanner : public StreamFrameScanner {
+class ZstdFrameScanner : public FileFrameScanner {
 public:
-	bool Scan(const_data_ptr_t data, idx_t size, vector<CompressedFrame> &frames) override {
+	bool Scan(const_data_ptr_t data, idx_t size, vector<FileCompressionFrame> &frames) override {
 		idx_t position = 0;
 		while (true) {
 			if (state == ScanState::SKIP) {
@@ -70,7 +72,7 @@ public:
 					break;
 				}
 				if (frame_ends_after_skip) {
-					CompressedFrame frame;
+					FileCompressionFrame frame;
 					frame.compressed_end = stream_offset + position;
 					frame.decompressed_size = content_size;
 					frames.push_back(frame);
@@ -213,17 +215,39 @@ private:
 	idx_t stream_offset = 0;
 };
 
+void ZstdCompress(const_data_ptr_t input, idx_t input_size, int32_t level, string &output) {
+	if (level < duckdb_zstd::ZSTD_minCLevel() || level > duckdb_zstd::ZSTD_maxCLevel()) {
+		throw InvalidInputException("zstd_compress: the level must be between %d and %d, not %d",
+		                            duckdb_zstd::ZSTD_minCLevel(), duckdb_zstd::ZSTD_maxCLevel(), level);
+	}
+	const auto start = output.size();
+	output.resize(start + duckdb_zstd::ZSTD_compressBound(input_size));
+	auto res = duckdb_zstd::ZSTD_compress(&output[start], output.size() - start, input, input_size, level);
+	if (duckdb_zstd::ZSTD_isError(res)) {
+		throw IOException("Failed to compress zstd stream: %s", duckdb_zstd::ZSTD_getErrorName(res));
+	}
+	output.resize(start + res);
+}
+
 } // namespace
 
-ZstdCodec::ZstdCodec() : FileCompressionCodec(FileCompressionType::ZSTD) {
-}
-
-unique_ptr<StreamDecoder> ZstdCodec::CreateDecoder(const string &path) const {
-	return make_uniq<ZstdStreamDecoder>(path);
-}
-
-unique_ptr<StreamFrameScanner> ZstdCodec::CreateFrameScanner() const {
-	return make_uniq<ZstdFrameScanner>();
+void RegisterZstdFileCompression(ExtensionLoader &loader) {
+	FileCompressionCodecFunctions zstd;
+	zstd.name = "zstd";
+	zstd.file_extensions = {".zst"};
+	zstd.create_decoder = []() -> unique_ptr<FileDecoder> {
+		return make_uniq<ZstdDecoder>();
+	};
+	zstd.create_frame_scanner = []() -> unique_ptr<FileFrameScanner> {
+		return make_uniq<ZstdFrameScanner>();
+	};
+	zstd.compress = ZstdCompress;
+	zstd.default_level = ZSTD_CLEVEL_DEFAULT;
+	for (auto &set : zstd.CreateFunctions()) {
+		CreateScalarFunctionInfo info(std::move(set));
+		FileCompressionFunction::SetSchema(info);
+		loader.RegisterFunction(std::move(info));
+	}
 }
 
 } // namespace duckdb

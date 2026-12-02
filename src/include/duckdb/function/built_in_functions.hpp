@@ -55,6 +55,7 @@ private:
 	void RegisterSnifferFunction();
 	void RegisterCopyFunctions();
 	void RegisterEncodingFunctions();
+	void RegisterFileCompressionFunctions();
 
 	void RegisterExtensionOverloads();
 

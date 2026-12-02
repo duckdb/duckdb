@@ -71,7 +71,6 @@ class ExtensionCallbackManager;
 class TypeManager;
 
 struct CompressionFunctionSet;
-class FileCompressionCodecRegistry;
 struct DatabaseCacheEntry;
 struct DBConfig;
 struct SettingLookupResult;
@@ -320,8 +319,6 @@ public:
 	DUCKDB_API TypeManager &GetTypeManager();
 	DUCKDB_API CollationBinding &GetCollationBinding();
 	DUCKDB_API IndexTypeSet &GetIndexTypes();
-	//! The codecs compressed files are read with
-	DUCKDB_API FileCompressionCodecRegistry &GetCompressionCodecs();
 	static idx_t GetSystemMaxThreads();
 	static idx_t GetSystemMaxAsyncThreads();
 	static idx_t GetSystemAvailableMemory();
@@ -395,7 +392,6 @@ private:
 	//! Cache of GetDefaultMaxMemory, which reads the cgroup memory limit
 	mutable atomic<idx_t> default_max_memory {0};
 	unique_ptr<CompressionFunctionSet> compression_functions;
-	unique_ptr<FileCompressionCodecRegistry> compression_codecs;
 	unique_ptr<ArrowTypeExtensionSet> arrow_extensions;
 	unique_ptr<TypeManager> type_manager;
 	unique_ptr<CollationBinding> collation_bindings;

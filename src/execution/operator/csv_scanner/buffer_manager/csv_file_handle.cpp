@@ -49,8 +49,11 @@ unique_ptr<CSVFileHandle> CSVFileHandle::OpenFile(ClientContext &context, const 
                                                   const CSVReaderOptions &options) {
 	auto &fs = FileSystem::GetFileSystem(context);
 	auto &allocator = BufferAllocator::Get(context);
-	auto codec = FileCompressionCodecRegistry::Get(*context.db).Find(options.compression, file.path);
-	if (codec && StringUtil::Lower(options.encoding) == "utf-8" && !fs.IsPipe(file.path)) {
+	shared_ptr<FileCompressionCodec> codec;
+	if (StringUtil::Lower(options.encoding) == "utf-8" && !fs.IsPipe(file.path)) {
+		codec = FileCompressionCodec::Find(context, options.compression, file.path);
+	}
+	if (codec) {
 		// a compressed file that can be read at any offset is read in blocks of decompressed data, decoded by the
 		// scan (in parallel where the format allows it)
 		auto file_handle = OpenFileHandle(fs, allocator, file, FileCompressionType::UNCOMPRESSED);

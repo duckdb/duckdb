@@ -692,10 +692,6 @@ CollationBinding &DBConfig::GetCollationBinding() {
 	return *collation_bindings;
 }
 
-FileCompressionCodecRegistry &DBConfig::GetCompressionCodecs() {
-	return *compression_codecs;
-}
-
 IndexTypeSet &DBConfig::GetIndexTypes() {
 	return *index_types;
 }

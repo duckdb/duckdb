@@ -11,13 +11,14 @@
 #include "duckdb/common/atomic.hpp"
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/condition_variable.hpp"
-#include "duckdb/common/compression/compression_codec.hpp"
 #include "duckdb/common/deque.hpp"
+#include "duckdb/common/enums/file_compression_type.hpp"
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/serializer/async_memory_governor.hpp"
 #include "duckdb/common/unordered_map.hpp"
+#include "duckdb/function/file_compression_function.hpp"
 
 namespace duckdb {
 class AsyncTask;
@@ -108,7 +109,7 @@ private:
 	void ReadForBlock(idx_t block_idx);
 	//! Feed the chunks that became ready to the frame scanner
 	void ScanChunks();
-	void AddFrames(const vector<CompressedFrame> &frames);
+	void AddFrames(const vector<FileCompressionFrame> &frames);
 	//! The rest of the stream, from the given frame on, is decoded in order
 	void StartInOrderDecoding(idx_t compressed_start, idx_t decompressed_start);
 	//! The compressed range a block that is decoded on its own is decoded from
@@ -123,7 +124,9 @@ private:
 	idx_t DecodeIndependent(unique_lock<mutex> &guard, idx_t block_idx, data_ptr_t buffer);
 	//! Decode the pieces of the block no thread took yet, with the lock held - it is released while decoding
 	void DecodePieces(unique_lock<mutex> &guard, IndependentDecode &decode);
-	void DecodePiece(const IndependentDecode &decode, const FramePiece &piece);
+	void DecodePiece(const IndependentDecode &decode, const FramePiece &piece, FileDecompressionExecutor &decoder);
+	//! A decoder for a piece, reusing one whose stream was completed (with the lock held)
+	unique_ptr<FileDecompressionExecutor> GetPieceDecoder();
 	idx_t DecodeInOrder(unique_lock<mutex> &guard, idx_t block_idx, data_ptr_t buffer);
 	void FinishBlock(idx_t block_idx, idx_t compressed_end);
 
@@ -131,6 +134,7 @@ private:
 	Context &context;
 	unique_ptr<FileHandle> file_handle;
 	shared_ptr<FileCompressionCodec> codec;
+	FileCompressionType compression_type;
 	Allocator &allocator;
 	const idx_t block_size;
 	const idx_t file_size;
@@ -150,7 +154,7 @@ private:
 	idx_t next_read_offset = 0;
 	idx_t reads_in_flight = 0;
 
-	unique_ptr<StreamFrameScanner> scanner;
+	unique_ptr<FileFrameScanExecutor> scanner;
 	//! The compressed offset up to which the chunks were scanned
 	idx_t scanned_end = 0;
 	//! Frames whose decompressed offsets are known, in file order
@@ -166,7 +170,7 @@ private:
 	optional_idx in_order_decompressed_start;
 	//! The decoder of the blocks that are decoded in order, the next block it decodes, and the compressed offset it
 	//! reached
-	unique_ptr<StreamDecoder> in_order_decoder;
+	unique_ptr<FileDecompressionExecutor> in_order_decoder;
 	idx_t in_order_next_block = 0;
 	idx_t in_order_compressed_position = 0;
 	//! Whether a thread is decoding the next block in order
@@ -176,6 +180,8 @@ private:
 
 	//! The blocks decoded on their own that are being decoded, which other threads can help decode
 	unordered_map<idx_t, shared_ptr<IndependentDecode>> active_decodes;
+	//! Decoders of pieces that completed their stream, to decode other pieces with
+	vector<unique_ptr<FileDecompressionExecutor>> piece_decoders;
 	//! The blocks that were decoded, to release the compressed data no block needs anymore
 	vector<bool> decoded_blocks;
 	idx_t first_undecoded_block = 0;

@@ -8,17 +8,10 @@
 
 #pragma once
 
-#include "duckdb/common/compression/compression_codec.hpp"
-
 namespace duckdb {
+class ExtensionLoader;
 
-//! Reads zstd streams of one or more frames. Frames that store their content size are decoded in parallel
-class ZstdCodec : public FileCompressionCodec {
-public:
-	ZstdCodec();
-
-	unique_ptr<StreamDecoder> CreateDecoder(const string &path) const override;
-	unique_ptr<StreamFrameScanner> CreateFrameScanner() const override;
-};
+//! Registers the zstd functions of the compression schema: zstd_decompress, zstd_frames and zstd_compress
+void RegisterZstdFileCompression(ExtensionLoader &loader);
 
 } // namespace duckdb
