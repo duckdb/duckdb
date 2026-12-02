@@ -34,6 +34,14 @@ SELECT 5 = ANY(NULL::BIGINT[2]), 5 = ALL(NULL::BIGINT[2]),
 NULL	NULL	true	false
 
 query IIII
+SELECT 5 = ANY(ARRAY(SELECT i FROM range(0) t(i))),
+       5 = ALL(ARRAY(SELECT i FROM range(0) t(i))),
+       5 = ANY(ARRAY(SELECT NULL::BIGINT)),
+       5 = ANY(ARRAY(SELECT 5::BIGINT))
+----
+false	true	NULL	true
+
+query IIII
 SELECT 'a' = ANY(NULL::VARCHAR[]), ['a'] = ANY(NULL::VARCHAR[][]),
        {'a': 5} = ANY(NULL::STRUCT(a BIGINT)[]), DATE '2020-01-01' = ANY(NULL)
 ----
@@ -44,6 +52,19 @@ SELECT 5 = ANY(SELECT unnest(NULL::BIGINT[])), 5 = ALL(SELECT unnest(NULL::BIGIN
        5 = ANY(SELECT NULL::BIGINT), (5, 6) = ANY({a: 5, b: 6})
 ----
 false	true	NULL	true
+
+query III
+SELECT (SELECT count(*) FROM (SELECT unnest(NULL::BIGINT[]))),
+       (SELECT count(*) FROM (SELECT unnest(NULL::BIGINT[2]))),
+       (SELECT count(*) FROM (SELECT unnest([NULL]::BIGINT[])))
+----
+0	0	1
+
+query T
+SELECT column_name FROM (DESCRIBE SELECT 5 = ANY(NULL::BIGINT[]), 5 <> ALL(NULL::BIGINT[]))
+----
+(5 = ANY(SELECT unnest(CAST(NULL AS BIGINT[]))))
+(NOT (5 = ANY(SELECT unnest(CAST(NULL AS BIGINT[])))))
 
 statement ok
 PREPARE list_quantifier AS SELECT 5 = ANY($1), 5 = ALL($1)

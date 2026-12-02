@@ -731,7 +731,7 @@ private:
 	vector<CatalogSearchEntry> GetSearchPath(Catalog &catalog, const vector<Identifier> &schema_path,
 	                                         bool default_schema_precedence = false);
 
-	BoundStatement BindSelectNode(SelectNode &statement, BoundStatement from_table);
+	BoundStatement BindSelectNode(SelectNode &statement, BoundStatement from_table, bool quantified_list = false);
 
 	unique_ptr<LogicalOperator> BindCopyDatabaseSchema(Catalog &source_catalog, const Identifier &target_database_name);
 	unique_ptr<LogicalOperator> BindCopyDatabaseData(Catalog &source_catalog, const Identifier &target_database_name);

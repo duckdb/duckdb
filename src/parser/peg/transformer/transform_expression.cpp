@@ -1047,6 +1047,35 @@ static unique_ptr<ParsedExpression> MakeFunctionExpression(const string &name,
 	return make_uniq<FunctionExpression>(Identifier(name), std::move(children));
 }
 
+static unique_ptr<ParsedExpression> MakeBooleanConstant(bool value) {
+	return ConstantExpression::Boolean(value);
+}
+
+static unique_ptr<ParsedExpression> MakeListContains(unique_ptr<ParsedExpression> list, bool value) {
+	vector<unique_ptr<ParsedExpression>> children;
+	children.push_back(std::move(list));
+	children.push_back(MakeBooleanConstant(value));
+	return MakeFunctionExpression("list_contains", std::move(children));
+}
+
+static unique_ptr<ParsedExpression> MakeListHasNull(unique_ptr<ParsedExpression> list) {
+	auto is_null = make_uniq<OperatorExpression>(ExpressionType::OPERATOR_IS_NULL,
+	                                             make_uniq<ColumnRefExpression>("__regex_match"));
+
+	auto null_check_lambda = make_uniq<LambdaExpression>(vector<string> {"__regex_match"}, std::move(is_null));
+	vector<unique_ptr<ParsedExpression>> filter_children;
+	filter_children.push_back(std::move(list));
+	filter_children.push_back(std::move(null_check_lambda));
+	auto null_matches = MakeFunctionExpression("list_filter", std::move(filter_children));
+
+	vector<unique_ptr<ParsedExpression>> length_children;
+	length_children.push_back(std::move(null_matches));
+	auto null_count = MakeFunctionExpression("len", std::move(length_children));
+
+	return make_uniq<ComparisonExpression>(ExpressionType::COMPARE_GREATERTHAN, std::move(null_count),
+	                                       ConstantExpression::Integer(0));
+}
+
 static unique_ptr<ParsedExpression> TransformRegexAnyAllList(unique_ptr<ParsedExpression> left_expr,
                                                              unique_ptr<ParsedExpression> right_expr,
                                                              const string &function_name, bool negated,
@@ -1067,16 +1096,20 @@ static unique_ptr<ParsedExpression> TransformRegexAnyAllList(unique_ptr<ParsedEx
 	transform_children.push_back(std::move(right_expr));
 	transform_children.push_back(std::move(pattern_lambda));
 	auto match_list = MakeFunctionExpression("list_transform", std::move(transform_children));
-	auto conjunction_type = is_any ? ExpressionType::CONJUNCTION_OR : ExpressionType::CONJUNCTION_AND;
-	auto conjunction =
-	    make_uniq<ConjunctionExpression>(conjunction_type, make_uniq<ColumnRefExpression>("__regex_accumulator"),
-	                                     make_uniq<ColumnRefExpression>("__regex_match"));
-	vector<unique_ptr<ParsedExpression>> reduce_children;
-	reduce_children.push_back(std::move(match_list));
-	reduce_children.push_back(
-	    make_uniq<LambdaExpression>(vector<string> {"__regex_accumulator", "__regex_match"}, std::move(conjunction)));
-	reduce_children.push_back(ConstantExpression::Boolean(!is_any));
-	return make_uniq<FunctionExpression>(QualifiedName("system", "main", "list_reduce"), std::move(reduce_children));
+
+	auto result = make_uniq<CaseExpression>();
+	CaseCheck has_decisive_value;
+	has_decisive_value.when_expr = MakeListContains(match_list->Copy(), is_any);
+	has_decisive_value.then_expr = MakeBooleanConstant(is_any);
+	result->CaseChecksMutable().push_back(std::move(has_decisive_value));
+
+	CaseCheck has_null_value;
+	has_null_value.when_expr = MakeListHasNull(match_list->Copy());
+	has_null_value.then_expr = ConstantExpression::Null();
+	result->CaseChecksMutable().push_back(std::move(has_null_value));
+
+	result->ElseMutable() = MakeBooleanConstant(!is_any);
+	return std::move(result);
 }
 
 static unique_ptr<ParsedExpression> ApplyBetweenInLikeOperator(unique_ptr<ParsedExpression> expr,

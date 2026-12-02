@@ -718,7 +718,6 @@ unique_ptr<ParsedExpression> FunctionExpression::Copy() const {
 	copy->distinct = distinct;
 	copy->is_operator = is_operator;
 	copy->export_state = export_state;
-	copy->is_quantified_unnest = is_quantified_unnest;
 	for (auto &arg : arguments) {
 		copy->arguments.emplace_back(arg.Copy());
 	}

@@ -441,18 +441,11 @@ static unique_ptr<Expression> BindUncollatedFirst(Binder &binder, unique_ptr<Exp
 BoundStatement Binder::BindNode(SelectNode &statement) {
 	D_ASSERT(statement.from_table);
 
-	if (EmptyTableRef::IsQuantifiedComparison(*statement.from_table) && statement.select_list.size() == 1 &&
-	    statement.select_list[0]->GetExpressionClass() == ExpressionClass::FUNCTION) {
-		auto &function = statement.select_list[0]->Cast<FunctionExpression>();
-		if (function.FunctionName() == "unnest" && function.GetArguments().size() == 1) {
-			function.SetQuantifiedUnnest();
-		}
-	}
-
 	// first bind the FROM table statement
 	auto from = std::move(statement.from_table);
+	const auto quantified_list = EmptyTableRef::IsQuantifiedComparison(*from);
 	auto from_table = Bind(*from);
-	return BindSelectNode(statement, std::move(from_table));
+	return BindSelectNode(statement, std::move(from_table), quantified_list);
 }
 
 void Binder::BindWhereStarExpression(unique_ptr<ParsedExpression> &expr) {
@@ -544,7 +537,7 @@ Identifier Binder::GetExpressionName(const ParsedExpression &expr) {
 	return expr.GetName();
 }
 
-BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from_table) {
+BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from_table, bool quantified_list) {
 	D_ASSERT(from_table.plan);
 	D_ASSERT(!statement.from_table);
 	auto result_ptr = make_uniq<BoundSelectNode>();
@@ -705,7 +698,7 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 	}
 
 	// after that, we bind to the SELECT list
-	SelectBinder select_binder(*this, context, result);
+	SelectBinder select_binder(*this, context, result, quantified_list);
 
 	// if we expand select-list expressions, e.g., via UNNEST, then we need to possibly
 	// adjust the column index of the already bound ORDER BY modifiers, and not only set their types

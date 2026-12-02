@@ -1,5 +1,5 @@
 # name: test/sql/subquery/any_all/test_null_list_quantifiers_storage.test
-# description: Persist quantified list origin in a storage-compatible view
+# description: Preserve quantified list semantics across a view checkpoint
 # group: [any_all]
 
 statement ok

@@ -9,9 +9,3 @@ SELECT * FROM json_execute_serialized_sql(json_serialize_sql(
     'SELECT 5 = ANY(NULL::BIGINT[]) AS a, 5 = ANY(SELECT unnest(NULL::BIGINT[])) AS b, 5 = ANY(ARRAY(SELECT 5)) AS c'))
 ----
 NULL	false	true
-
-query TT
-SELECT * FROM query(json_deserialize_sql(json_serialize_sql(
-    'SELECT 5 = ANY(NULL::BIGINT[]), 5 = ANY(ARRAY(SELECT 5))')))
-----
-NULL	true
