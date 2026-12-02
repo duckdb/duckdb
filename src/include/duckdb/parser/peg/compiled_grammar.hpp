@@ -16,7 +16,8 @@ class PassthroughDialect;
 using compiled_rules_map_t = case_insensitive_map_t<unique_ptr<CompiledGrammarRule>>;
 
 //! What a recovery rule proposes to write: `-> "text"` replaces the offending span, `->* "text"` the whole match
-//! (context and span), and `+> "text"` adds text at the end of the statement. An empty text removes what it replaces.
+//! (context and span), and `+> "text"` adds a clause at the end of the query the match is in. An empty text removes
+//! what it replaces.
 struct RecoveryReplacement {
 	bool whole_match = false;
 	string text;

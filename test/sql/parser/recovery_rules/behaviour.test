@@ -41,7 +41,7 @@ the bounds of BETWEEN are joined by AND, write BETWEEN b + 1 AND 2 * b
 statement error
 SELECT TOP 10 PERCENT a FROM t
 ----
-TOP ... PERCENT is not supported: the share of rows is limited with LIMIT n% at the end of the query, remove TOP 10 PERCENT and write LIMIT 10% at the end of the statement
+TOP ... PERCENT is not supported: LIMIT 10% at the end of the query limits the share of rows, and rounds a fraction of a row down where TOP ... PERCENT rounds it up
 
 statement error
 SELECT TOP 10 WITH TIES a FROM t ORDER BY a

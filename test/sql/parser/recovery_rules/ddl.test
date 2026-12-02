@@ -55,7 +55,14 @@ IF EXISTS comes before the name, write DROP TABLE IF EXISTS t
 statement error
 CREATE OR ALTER VIEW v AS SELECT 1
 ----
-write CREATE OR REPLACE
+CREATE OR ALTER is not supported, write CREATE OR REPLACE VIEW
+
+
+# CreateOrAlterObject
+statement error
+CREATE OR ALTER TABLE t4 (a INTEGER)
+----
+CREATE OR ALTER is not supported; CREATE OR REPLACE creates the object anew, without what it held before
 
 
 # CreateViewWithoutAs

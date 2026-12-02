@@ -8,6 +8,24 @@
 #include "duckdb/parser/token_iterator.hpp"
 #include "duckdb/main/context.hpp"
 #include "duckdb/parser/peg/tokenizer/parser_tokenizer.hpp"
+#include "duckdb/parser/expression/columnref_expression.hpp"
+#include "duckdb/parser/expression/subquery_expression.hpp"
+#include "duckdb/parser/parsed_data/copy_info.hpp"
+#include "duckdb/parser/parsed_data/create_table_info.hpp"
+#include "duckdb/parser/parsed_data/create_view_info.hpp"
+#include "duckdb/parser/parsed_expression_iterator.hpp"
+#include "duckdb/parser/query_node/insert_query_node.hpp"
+#include "duckdb/parser/query_node/recursive_cte_node.hpp"
+#include "duckdb/parser/query_node/select_node.hpp"
+#include "duckdb/parser/query_node/set_operation_node.hpp"
+#include "duckdb/parser/result_modifier.hpp"
+#include "duckdb/parser/statement/copy_statement.hpp"
+#include "duckdb/parser/statement/create_statement.hpp"
+#include "duckdb/parser/statement/explain_statement.hpp"
+#include "duckdb/parser/statement/insert_statement.hpp"
+#include "duckdb/parser/statement/select_statement.hpp"
+#include "duckdb/parser/tableref/joinref.hpp"
+#include "duckdb/parser/tableref/subqueryref.hpp"
 #include "duckdb/parser/peg/transformer/peg_transformer.hpp"
 #include "duckdb/common/exception.hpp"
 #include "utf8proc.hpp"
@@ -931,7 +949,10 @@ vector<MatcherToken> MoveSpan(const vector<MatcherToken> &statement, idx_t span_
 }
 
 //! An edit of the statement: the tokens [first, last) are replaced by `text` (first == last inserts in front of the
-//! token, an empty text removes), or `text` is added at the end of the statement. Token indexes are absolute.
+//! token, an empty text removes). With `append` the text is added behind the token in front of `first` instead, so
+//! that a comment between the two tokens stays behind the text; a `first` past the statement adds it behind the last
+//! token of the statement. Token indexes are absolute. An edit is placed by the tokens around it, never by the text
+//! between them: text that is added cannot end up inside a comment.
 struct TokenEdit {
 	idx_t first;
 	idx_t last;
@@ -949,6 +970,55 @@ string ClauseName(const vector<MatcherToken> &statement, idx_t index) {
 		result += " BY";
 	}
 	return result;
+}
+
+//! Whether another query starts in (from, to) of the statement, outside of brackets: the tokens from a keyword that a
+//! statement can start with up to `to` are a query of their own (UNION ALL SELECT ...). The grammar is asked: they are
+//! one if `repaired`, the statement with a clause moved, still parses with these tokens in parentheses; `shift` is
+//! where a token of that range ended up in `repaired`. A clause that was written behind such a query is not moved to
+//! the query in front of it, or the other way around.
+bool StartsQueryBetween(const vector<MatcherToken> &statement, idx_t from, idx_t to,
+                        const vector<MatcherToken> &repaired, int64_t shift, const CompiledGrammar &grammar,
+                        const ParserOptions &options) {
+	auto &keyword_helper = grammar.GetKeywordHelper();
+	idx_t depth = 0;
+	for (idx_t i = from + 1; i < to && i < statement.size(); i++) {
+		auto &token = statement[i];
+		if (token.type == TokenType::OPERATOR) {
+			if (token.text == "(" || token.text == "[" || token.text == "{") {
+				depth++;
+			} else if ((token.text == ")" || token.text == "]" || token.text == "}") && depth > 0) {
+				depth--;
+			}
+			continue;
+		}
+		// a query that follows another one follows a keyword (UNION, ALL, EXCEPT, ...)
+		if (depth > 0 || !IsWordToken(token) || !IsKeywordToken(statement[i - 1], keyword_helper) ||
+		    !grammar.IsStatementStart(token.text)) {
+			continue;
+		}
+		const idx_t open = NumericCast<idx_t>(NumericCast<int64_t>(i) + shift);
+		const idx_t close = NumericCast<idx_t>(NumericCast<int64_t>(to) + shift);
+		if (open >= close || close > repaired.size()) {
+			continue;
+		}
+		vector<MatcherToken> probe;
+		probe.reserve(repaired.size() + 2);
+		for (idx_t k = 0; k < repaired.size(); k++) {
+			if (k == open) {
+				probe.emplace_back("(", repaired[k].offset, TokenType::OPERATOR);
+			}
+			if (k == close) {
+				probe.emplace_back(")", repaired[k].offset, TokenType::OPERATOR);
+			}
+			probe.push_back(repaired[k]);
+		}
+		idx_t furthest;
+		if (Recognize(probe, grammar, options, furthest)) {
+			return true;
+		}
+	}
+	return false;
 }
 
 //! A clause that is valid in this statement, just not at this position: the failing keyword and the tokens after it
@@ -1004,6 +1074,12 @@ string MisplacedClauseHint(const vector<MatcherToken> &statement, idx_t error_in
 			if (Recognize(repaired, grammar, options, furthest)) {
 				continue;
 			}
+			// the clause stays in its query: between its new and its old place no other query starts (the next branch
+			// of a set operation, the query of an INSERT), or it would be moved into a query it was not written in
+			if (StartsQueryBetween(statement, target, error_index, MoveSpan(statement, error_index, span_end, target),
+			                       NumericCast<int64_t>(span_end - error_index), grammar, options)) {
+				continue;
+			}
 			edits.push_back({error_index, span_end, string(), false});
 			edits.push_back({target, target, TokenRangeText(statement, error_index, span_end, source), false});
 			return ClauseName(statement, error_index) + " must come before " + ClauseName(statement, target);
@@ -1012,7 +1088,9 @@ string MisplacedClauseHint(const vector<MatcherToken> &statement, idx_t error_in
 	// move the clause to the end of the group
 	for (idx_t i = 1; i < span_ends.size(); i++) {
 		auto repaired = MoveSpan(statement, error_index, span_ends[i], group_end);
-		if (Recognize(repaired, grammar, options, furthest)) {
+		if (Recognize(repaired, grammar, options, furthest) &&
+		    !StartsQueryBetween(statement, span_ends[i] - 1, group_end, repaired,
+		                        -NumericCast<int64_t>(span_ends[i] - error_index), grammar, options)) {
 			edits.push_back({error_index, span_ends[i], string(), false});
 			edits.push_back(
 			    {group_end, group_end, TokenRangeText(statement, error_index, span_ends[i], source), false});
@@ -1364,6 +1442,14 @@ string NamedText(const string &hint) {
 	return close == string::npos ? string() : hint.substr(open + 1, close - open - 1);
 }
 
+//! A clause that a repair adds at the end of the query it is about (LIMIT in place of TOP)
+struct QueryClause {
+	bool present = false;
+	//! The first token of the query (absolute index)
+	idx_t query_start = 0;
+	string text;
+};
+
 //! A hint for the syntax error and the tokens it is about.
 struct SyntaxHint {
 	SyntaxHint(string text_p, idx_t index_p) : text(std::move(text_p)), index(index_p), last_index(index_p) {
@@ -1386,6 +1472,9 @@ struct SyntaxHint {
 	string description;
 	//! The repaired statements that parsed, in the order of the repairs
 	vector<string> suggested_statements;
+	//! Per repair: the clause it adds at the end of a query, if it adds one. Where that is, is settled when the repair
+	//! is verified (see PlaceQueryClause); the edits of the repair are then those of its span only.
+	vector<QueryClause> query_clauses;
 	//! Why repairs were not shown, if they were not
 	string suppressed;
 
@@ -1818,15 +1907,17 @@ private:
 			if (!text.empty()) {
 				phrase = "write " + text;
 			}
-			if (replacement.has_append) {
-				auto appended = Expand(replacement.append, best);
-				edits.push_back({0, 0, appended, true});
-				phrase = text.empty() ? "remove " + TokenRangeText(statement, first, best.span_end, source) +
-				                            " and write " + appended + " at the end of the statement"
-				                      : phrase + ", and " + appended + " at the end of the statement";
-			} else if (text.empty()) {
+			if (text.empty()) {
 				phrase = "remove " + TokenRangeText(statement, first, best.span_end, source);
 			}
+			QueryClause clause;
+			if (replacement.has_append) {
+				// the clause belongs at the end of the query that the match starts: the gate finds out where that is
+				clause.present = true;
+				clause.query_start = statement_start + best.start;
+				clause.text = Expand(replacement.append, best);
+			}
+			result.query_clauses.push_back(std::move(clause));
 			result.repairs.push_back(std::move(edits));
 			result.repair_phrases.push_back(std::move(phrase));
 		}
@@ -2100,19 +2191,41 @@ string VisibleText(const string &text) {
 	return result;
 }
 
-//! The text of the statement with the edits applied. `edited_until` receives the offset in the result behind the
-//! last edit. Returns an empty text if the edits cannot be applied.
-string ApplyEdits(const TokenIterator &tokens, idx_t statement_start, const vector<TokenEdit> &edits,
-                  idx_t &edited_until, string &prefix, string &suffix) {
-	auto source = tokens.Source();
-	if (!source) {
-		return string();
-	}
+//! The token behind the last token of the statement at `statement_start`: its terminator, or the end of the input
+idx_t StatementEnd(const TokenIterator &tokens, idx_t statement_start) {
 	idx_t statement_end = statement_start;
 	while (statement_end < tokens.Size() && tokens.GetToken(statement_end).type != TokenType::TERMINATOR &&
 	       !IsEndOfInput(tokens.GetToken(statement_end))) {
 		statement_end++;
 	}
+	return statement_end;
+}
+
+//! A statement with edits applied
+struct EditedText {
+	//! The text of the statement; empty if the edits cannot be applied
+	string text;
+	//! The offset in the text behind the last edit that replaces something
+	idx_t edited_until = 0;
+	//! What the query text has in front of the statement and behind it
+	string prefix;
+	string suffix;
+	//! The edits in the order of the text, with the tokens each one stands for: [first, last) of the statement
+	vector<TokenEdit> applied;
+	idx_t statement_end = 0;
+};
+
+//! Applies the edits to the text of the statement. Every edit is placed by the tokens around it: a replacement covers
+//! the text from the first to the last token it replaces, an insertion goes right in front of a token, and text that
+//! is added behind a token goes right behind it - in front of a comment that follows the token, never inside one.
+EditedText ApplyEdits(const TokenIterator &tokens, idx_t statement_start, const vector<TokenEdit> &edits) {
+	EditedText edited;
+	auto source = tokens.Source();
+	if (!source) {
+		return edited;
+	}
+	const idx_t statement_end = StatementEnd(tokens, statement_start);
+	edited.statement_end = statement_end;
 	const idx_t begin = MinValue<idx_t>(tokens.GetToken(statement_start).offset, source->size());
 	idx_t end = statement_end < tokens.Size() ? tokens.GetToken(statement_end).offset : source->size();
 	end = MaxValue<idx_t>(MinValue<idx_t>(end, source->size()), begin);
@@ -2123,18 +2236,29 @@ string ApplyEdits(const TokenIterator &tokens, idx_t statement_start, const vect
 		idx_t start;
 		idx_t end;
 		string text;
+		bool append;
+		idx_t first;
+		idx_t last;
 	};
 	vector<ByteEdit> byte_edits;
 	for (auto &edit : edits) {
 		ByteEdit byte_edit;
-		if (edit.append || edit.first >= statement_end) {
-			byte_edit = {end, end, " " + edit.text};
-		} else if (edit.first == edit.last) {
-			auto offset = tokens.GetToken(edit.first).offset;
-			byte_edit = {offset, offset, edit.text + " "};
+		const idx_t first = MinValue<idx_t>(edit.first, statement_end);
+		if (first >= tokens.Size()) {
+			return edited;
+		}
+		if ((edit.append || edit.first >= statement_end) && first > statement_start) {
+			// behind the token in front of it: whatever follows that token, a comment included, stays behind the text
+			auto &previous = tokens.GetToken(first - 1);
+			idx_t offset = previous.offset + previous.length;
+			byte_edit = {offset, offset, " " + edit.text, true, first, first};
+		} else if (edit.first == edit.last || edit.first >= statement_end) {
+			auto offset = tokens.GetToken(first).offset;
+			byte_edit = {offset, offset, edit.text + " ", false, first, first};
 		} else {
 			auto &last = tokens.GetToken(MinValue<idx_t>(edit.last, statement_end) - 1);
-			byte_edit = {tokens.GetToken(edit.first).offset, last.offset + last.length, edit.text};
+			byte_edit = {tokens.GetToken(edit.first).offset,       last.offset + last.length, edit.text, false, first,
+			             MinValue<idx_t>(edit.last, statement_end)};
 			const bool after_space =
 			    byte_edit.start == begin || StringUtil::CharacterIsSpace((*source)[byte_edit.start - 1]);
 			if (edit.text.empty() && after_space) {
@@ -2145,60 +2269,144 @@ string ApplyEdits(const TokenIterator &tokens, idx_t statement_start, const vect
 			}
 		}
 		if (byte_edit.start < begin || byte_edit.end > end || byte_edit.start > byte_edit.end) {
-			return string();
+			return edited;
 		}
 		byte_edits.push_back(std::move(byte_edit));
 	}
-	std::sort(byte_edits.begin(), byte_edits.end(),
-	          [](const ByteEdit &a, const ByteEdit &b) { return a.start < b.start; });
+	std::stable_sort(byte_edits.begin(), byte_edits.end(),
+	                 [](const ByteEdit &a, const ByteEdit &b) { return a.start < b.start; });
+	// Two words must not run together where a replacement meets the text around it, and two characters must not
+	// become the start of a comment (- and -, / and *)
+	auto is_word = [](char c) {
+		return StringUtil::CharacterIsAlphaNumeric(c) || c == '_' || c == '"' || c == '\'';
+	};
+	auto joins = [&](char left, char right) {
+		return (is_word(left) && is_word(right)) || (left == '-' && right == '-') || (left == '/' && right == '*');
+	};
 	string result;
 	idx_t position = begin;
-	edited_until = 0;
 	for (auto &edit : byte_edits) {
 		if (edit.start < position) {
 			// overlapping edits
-			return string();
+			return edited;
 		}
 		result += source->substr(position, edit.start - position);
-		// two words must not run together where the replacement meets the text around it
-		auto is_word = [](char c) {
-			return StringUtil::CharacterIsAlphaNumeric(c) || c == '_' || c == '"' || c == '\'';
-		};
-		if (!edit.text.empty() && !result.empty() && is_word(result.back()) && is_word(edit.text.front())) {
-			result += " ";
+		if (edit.text.empty()) {
+			if (!result.empty() && edit.end < end && joins(result.back(), (*source)[edit.end])) {
+				// what was removed kept its neighbours apart
+				result += " ";
+			}
+		} else {
+			if (!result.empty() && joins(result.back(), edit.text.front())) {
+				result += " ";
+			}
+			result += edit.text;
+			if (edit.end < end && joins(edit.text.back(), (*source)[edit.end])) {
+				result += " ";
+			}
 		}
-		result += edit.text;
-		if (!edit.text.empty() && edit.end < end && is_word(edit.text.back()) && is_word((*source)[edit.end])) {
-			result += " ";
-		}
-		if (edit.start < end) {
-			// what is added at the end of the statement can clash with anything in it: only an edit inside the
-			// statement marks where the replacement itself ends
-			edited_until = result.size();
+		if (!edit.append) {
+			// what is added at the end of a query can clash with anything in it: only an edit that replaces or
+			// inserts in place marks where the replacement itself ends
+			edited.edited_until = result.size();
 		}
 		position = edit.end;
+		edited.applied.push_back({edit.first, edit.last, std::move(edit.text), edit.append});
 	}
 	result += source->substr(position, end - position);
-	// what the query text has in front of the statement and behind it
-	prefix = source->substr(0, begin);
-	suffix = source->substr(end);
-	return result;
+	edited.prefix = source->substr(0, begin);
+	edited.suffix = source->substr(end);
+	edited.text = std::move(result);
+	return edited;
+}
+
+//! A keyword or a name, quoted or not, whatever a matcher has found it to name
+bool IsNameOrKeyword(TokenType type) {
+	switch (type) {
+	case TokenType::STRING_LITERAL:
+	case TokenType::NUMBER_LITERAL:
+	case TokenType::OPERATOR:
+	case TokenType::COMMENT:
+	case TokenType::TERMINATOR:
+	case TokenType::TOKEN_ERROR:
+	case TokenType::END_OF_INPUT:
+	case TokenType::END_OF_INPUT_AUTOCOMPLETE:
+		return false;
+	default:
+		return true;
+	}
+}
+
+//! Whether the tokens of the edited text are the tokens of the statement with each edit's tokens in place of the ones
+//! it replaces - what the edits mean. They are not if text that was added is read as part of a comment or a string,
+//! or if an edit made two tokens into one: the edited text would then parse as something the edit never said.
+bool EditedTokensMatch(const TokenIterator &edited_tokens, const TokenIterator &tokens, idx_t statement_start,
+                       const EditedText &edited, const CompiledGrammar &grammar) {
+	idx_t position = 0;
+	auto matches = [&](const MatcherToken &expected) {
+		if (position >= edited_tokens.Size()) {
+			return false;
+		}
+		auto &token = edited_tokens.GetToken(position++);
+		// the same text, written the same way (a quoted name is not the keyword), and the same kind of token: a
+		// matcher refines the type of a word it has read (a function name, a table name), the tokenizer does not
+		if (token.text != expected.text || token.length != expected.length) {
+			return false;
+		}
+		return token.type == expected.type || (IsNameOrKeyword(token.type) && IsNameOrKeyword(expected.type));
+	};
+	idx_t index = statement_start;
+	for (auto &edit : edited.applied) {
+		for (; index < edit.first; index++) {
+			if (!matches(tokens.GetToken(index))) {
+				return false;
+			}
+		}
+		if (!edit.text.empty()) {
+			ParserTokenizerBehavior behavior(edit.text);
+			grammar.GetTokenizer().TokenizeInput(behavior);
+			TokenIterator edit_tokens(behavior);
+			for (idx_t i = 0; i < edit_tokens.Size() && !IsEndOfInput(edit_tokens.GetToken(i)); i++) {
+				if (!matches(edit_tokens.GetToken(i))) {
+					return false;
+				}
+			}
+		}
+		index = MaxValue<idx_t>(index, edit.last);
+	}
+	for (; index < edited.statement_end; index++) {
+		if (!matches(tokens.GetToken(index))) {
+			return false;
+		}
+	}
+	// the statement ends where it did
+	if (position >= edited_tokens.Size()) {
+		return true;
+	}
+	auto &next = edited_tokens.GetToken(position);
+	return next.type == TokenType::TERMINATOR || IsEndOfInput(next);
 }
 
 enum class ParseOutcome { PARSES, FAILS_IN_EDIT, FAILS_LATER };
 
-//! Parses `sql` the way the parser does - tokenizer, grammar and transformer of this connection - and tells whether
-//! it is one statement that parses. A failure behind `edited_until` is an error the edit is not about.
-ParseOutcome ParseSuggestion(const string &sql, idx_t edited_until, const CompiledGrammar &grammar,
-                             const ParserOptions &options) {
-	if (sql.empty()) {
+//! Parses the edited statement and the query text behind it the way the parser does - tokenizer, grammar and
+//! transformer of this connection - and tells whether the statement parses as what the edits mean. A failure behind
+//! the last edit is an error the edit is not about. With `parsed` the statement is returned.
+ParseOutcome ParseSuggestion(const EditedText &edited, const TokenIterator &tokens, idx_t statement_start,
+                             const CompiledGrammar &grammar, const ParserOptions &options,
+                             unique_ptr<SQLStatement> *parsed = nullptr) {
+	if (edited.text.empty()) {
 		return ParseOutcome::FAILS_IN_EDIT;
 	}
+	auto sql = edited.text + edited.suffix;
 	try {
 		ParserTokenizerBehavior behavior(sql);
 		grammar.GetTokenizer().TokenizeInput(behavior);
 		TokenIterator token_iterator(behavior);
 		if (!token_iterator.Current()) {
+			return ParseOutcome::FAILS_IN_EDIT;
+		}
+		if (!EditedTokensMatch(token_iterator, tokens, statement_start, edited, grammar)) {
 			return ParseOutcome::FAILS_IN_EDIT;
 		}
 		auto parser_options = options;
@@ -2210,7 +2418,7 @@ ParseOutcome ParseSuggestion(const string &sql, idx_t edited_until, const Compil
 			if (failure_index.IsValid() && failure_index.GetIndex() < token_iterator.Size()) {
 				failure_offset = token_iterator.GetToken(failure_index.GetIndex()).offset;
 			}
-			return failure_offset >= edited_until ? ParseOutcome::FAILS_LATER : ParseOutcome::FAILS_IN_EDIT;
+			return failure_offset >= edited.edited_until ? ParseOutcome::FAILS_LATER : ParseOutcome::FAILS_IN_EDIT;
 		}
 		// the statements that follow it in the query text have to parse as well
 		while (token_iterator.Current() && !IsEndOfInput(*token_iterator.Current())) {
@@ -2225,11 +2433,341 @@ ParseOutcome ParseSuggestion(const string &sql, idx_t edited_until, const Compil
 				return ParseOutcome::FAILS_LATER;
 			}
 		}
+		if (parsed) {
+			*parsed = std::move(statement);
+		}
 		return ParseOutcome::PARSES;
 	} catch (std::exception &) { // NOLINT
 		// an error of the tokenizer or the transformer: it has no position to compare
 		return ParseOutcome::FAILS_LATER;
 	}
+}
+
+//! The queries of a parsed statement, in a fixed order: the statement's own query first, then the queries nested in
+//! it. Bounded like every walk over a statement the user sent.
+class StatementQueries {
+public:
+	static constexpr idx_t MAX_VISITS = 100000;
+	static constexpr idx_t MAX_DEPTH = 1000;
+
+	vector<reference<QueryNode>> nodes;
+	//! The statement is too large or nested too deep, or is not one whose queries are known
+	bool unknown = false;
+
+	//! The query of a statement that has one: a SELECT, an INSERT, CREATE TABLE AS, CREATE VIEW, COPY, and EXPLAIN
+	//! of one of them
+	static optional_ptr<QueryNode> Root(SQLStatement &statement) {
+		switch (statement.type) {
+		case StatementType::SELECT_STATEMENT:
+			return statement.Cast<SelectStatement>().node.get();
+		case StatementType::INSERT_STATEMENT:
+			return statement.Cast<InsertStatement>().node.get();
+		case StatementType::CREATE_STATEMENT: {
+			auto &info = *statement.Cast<CreateStatement>().info;
+			if (info.type == CatalogType::TABLE_ENTRY && info.Cast<CreateTableInfo>().query) {
+				return info.Cast<CreateTableInfo>().query->node.get();
+			}
+			if (info.type == CatalogType::VIEW_ENTRY && info.Cast<CreateViewInfo>().query) {
+				return info.Cast<CreateViewInfo>().query->node.get();
+			}
+			return nullptr;
+		}
+		case StatementType::COPY_STATEMENT:
+			return statement.Cast<CopyStatement>().info->select_statement.get();
+		case StatementType::EXPLAIN_STATEMENT: {
+			auto &inner = statement.Cast<ExplainStatement>().stmt;
+			return inner && inner->type != StatementType::EXPLAIN_STATEMENT ? Root(*inner) : nullptr;
+		}
+		default:
+			return nullptr;
+		}
+	}
+
+	explicit StatementQueries(SQLStatement &statement) {
+		auto root = Root(statement);
+		if (!root) {
+			unknown = true;
+			return;
+		}
+		try {
+			VisitNode(*root);
+		} catch (std::exception &) { // NOLINT
+			// a part of the statement that cannot be walked
+			unknown = true;
+		}
+	}
+
+private:
+	bool Enter() {
+		if (unknown || visits >= MAX_VISITS || depth >= MAX_DEPTH) {
+			unknown = true;
+			return false;
+		}
+		visits++;
+		depth++;
+		return true;
+	}
+
+	void VisitExpression(ParsedExpression &expr) {
+		if (!Enter()) {
+			return;
+		}
+		if (expr.GetExpressionClass() == ExpressionClass::SUBQUERY) {
+			auto &subquery = expr.Cast<SubqueryExpression>();
+			if (subquery.Subquery() && subquery.Subquery()->node) {
+				VisitNode(*subquery.Subquery()->node);
+			}
+		}
+		ParsedExpressionIterator::EnumerateChildren(expr, [&](ParsedExpression &child) { VisitExpression(child); });
+		depth--;
+	}
+
+	void VisitTableRef(TableRef &ref) {
+		if (!Enter()) {
+			return;
+		}
+		auto visit_expression = [&](unique_ptr<ParsedExpression> &child) {
+			if (child) {
+				VisitExpression(*child);
+			}
+		};
+		switch (ref.type) {
+		case TableReferenceType::JOIN: {
+			auto &join = ref.Cast<JoinRef>();
+			if (join.left) {
+				VisitTableRef(*join.left);
+			}
+			if (join.right) {
+				VisitTableRef(*join.right);
+			}
+			visit_expression(join.condition);
+			break;
+		}
+		case TableReferenceType::SUBQUERY: {
+			auto &subquery = ref.Cast<SubqueryRef>();
+			if (subquery.subquery && subquery.subquery->node) {
+				VisitNode(*subquery.subquery->node);
+			}
+			break;
+		}
+		default:
+			ParsedExpressionIterator::EnumerateTableRefChildren(ref, visit_expression);
+			break;
+		}
+		depth--;
+	}
+
+	void VisitNode(QueryNode &node) {
+		if (!Enter()) {
+			return;
+		}
+		nodes.push_back(node);
+		auto visit_expression = [&](unique_ptr<ParsedExpression> &child) {
+			if (child) {
+				VisitExpression(*child);
+			}
+		};
+		for (auto &cte : node.cte_map.map) {
+			if (cte.second->query_node) {
+				VisitNode(*cte.second->query_node);
+			}
+		}
+		switch (node.type) {
+		case QueryNodeType::SELECT_NODE: {
+			auto &select = node.Cast<SelectNode>();
+			for (auto &expr : select.select_list) {
+				visit_expression(expr);
+			}
+			if (select.from_table) {
+				VisitTableRef(*select.from_table);
+			}
+			visit_expression(select.where_clause);
+			for (auto &expr : select.groups.group_expressions) {
+				visit_expression(expr);
+			}
+			visit_expression(select.having);
+			visit_expression(select.qualify);
+			break;
+		}
+		case QueryNodeType::SET_OPERATION_NODE:
+			for (auto &child : node.Cast<SetOperationNode>().children) {
+				if (child) {
+					VisitNode(*child);
+				}
+			}
+			break;
+		case QueryNodeType::RECURSIVE_CTE_NODE: {
+			auto &recursive = node.Cast<RecursiveCTENode>();
+			if (recursive.left) {
+				VisitNode(*recursive.left);
+			}
+			if (recursive.right) {
+				VisitNode(*recursive.right);
+			}
+			break;
+		}
+		case QueryNodeType::INSERT_QUERY_NODE: {
+			auto &insert = node.Cast<InsertQueryNode>();
+			if (insert.select_statement && insert.select_statement->node) {
+				VisitNode(*insert.select_statement->node);
+			}
+			break;
+		}
+		default:
+			// the queries inside other kinds of statements are not listed
+			break;
+		}
+		ParsedExpressionIterator::EnumerateQueryNodeModifiers(node, visit_expression);
+		depth--;
+	}
+
+private:
+	idx_t visits = 0;
+	idx_t depth = 0;
+};
+
+//! The first select list item of a query is the column `marker`
+bool StartsWithMarker(QueryNode &node, const string &marker) {
+	if (node.type != QueryNodeType::SELECT_NODE) {
+		return false;
+	}
+	auto &select_list = node.Cast<SelectNode>().select_list;
+	if (select_list.empty() || select_list[0]->GetExpressionClass() != ExpressionClass::COLUMN_REF ||
+	    select_list[0]->HasAlias()) {
+		return false;
+	}
+	auto &names = select_list[0]->Cast<ColumnRefExpression>().ColumnNames();
+	return names.size() == 1 && names[0].GetIdentifierName() == marker;
+}
+
+//! Places the clause a repair adds to a query (`+>` of a recovery rule: LIMIT in place of TOP) and verifies where it
+//! ends up. The query is the one whose select list starts at the span of the rule. Where its text ends is not guessed:
+//! the clause is tried at the end of the statement or of the brackets the query is in, and then with the query in
+//! parentheses, ending in front of each keyword that follows it. A place counts only if the statement that the parser
+//! builds from it is the statement without the span, with one more result modifier at the end of exactly that query,
+//! which the parser is asked for by parsing the statement once more with a marker column at the start of the select
+//! list. Otherwise - a TOP in a branch of a set operation whose ORDER BY belongs to the whole set operation - nothing
+//! is suggested. On success `edits` and `phrase` are the repair; else `another_error` tells whether the statement
+//! does not parse even without the clause.
+bool PlaceQueryClause(const QueryClause &clause, const vector<TokenEdit> &span_edits, const string &span_phrase,
+                      const TokenIterator &tokens, idx_t statement_start, const CompiledGrammar &grammar,
+                      const ParserOptions &options, vector<TokenEdit> &edits, string &phrase, bool &another_error) {
+	static constexpr idx_t MAX_MARKER_ATTEMPTS = 4;
+	static constexpr idx_t MAX_QUERY_ENDS = 8;
+	another_error = false;
+	auto source = tokens.Source();
+	const idx_t statement_end = StatementEnd(tokens, statement_start);
+	if (!source || span_edits.size() != 1 || clause.query_start >= statement_end) {
+		return false;
+	}
+	// a name the statement does not have
+	string marker = "syntax_repair_marker";
+	for (idx_t attempt = 0; StringUtil::Contains(StringUtil::Lower(*source), marker); attempt++) {
+		if (attempt >= MAX_MARKER_ATTEMPTS) {
+			return false;
+		}
+		marker += "_" + to_string(source->size() + attempt);
+	}
+	// the statement without the span, and with the marker at the start of the select list
+	auto marked_edits = span_edits;
+	marked_edits[0].text = marker + ", " + marked_edits[0].text;
+	unique_ptr<SQLStatement> marked;
+	auto marked_outcome = ParseSuggestion(ApplyEdits(tokens, statement_start, marked_edits), tokens, statement_start,
+	                                      grammar, options, &marked);
+	if (marked_outcome != ParseOutcome::PARSES || !marked) {
+		another_error = marked_outcome == ParseOutcome::FAILS_LATER;
+		return false;
+	}
+	StatementQueries marked_queries(*marked);
+	optional_idx query;
+	for (idx_t i = 0; i < marked_queries.nodes.size() && !marked_queries.unknown; i++) {
+		if (!StartsWithMarker(marked_queries.nodes[i].get(), marker)) {
+			continue;
+		}
+		if (query.IsValid()) {
+			return false;
+		}
+		query = i;
+	}
+	if (marked_queries.unknown || !query.IsValid()) {
+		return false;
+	}
+	auto &marked_select = marked_queries.nodes[query.GetIndex()].get().Cast<SelectNode>();
+	marked_select.select_list.erase(marked_select.select_list.begin());
+	const idx_t modifier_count = marked_select.modifiers.size();
+	auto marked_root = StatementQueries::Root(*marked);
+
+	// where the brackets end that the query is in, and the keywords that follow the span inside them
+	idx_t group_end = clause.query_start;
+	vector<idx_t> query_ends;
+	idx_t depth = 0;
+	for (; group_end < statement_end; group_end++) {
+		auto &token = tokens.GetToken(group_end);
+		if (token.type == TokenType::OPERATOR) {
+			if (token.text == "(" || token.text == "[" || token.text == "{") {
+				depth++;
+			} else if (token.text == ")" || token.text == "]" || token.text == "}") {
+				if (depth == 0) {
+					break;
+				}
+				depth--;
+			}
+			continue;
+		}
+		if (depth == 0 && group_end >= span_edits[0].last && query_ends.size() < MAX_QUERY_ENDS &&
+		    IsKeywordToken(token, grammar.GetKeywordHelper())) {
+			query_ends.push_back(group_end);
+		}
+	}
+	query_ends.push_back(group_end);
+	auto &query_token = tokens.GetToken(clause.query_start);
+	auto query_keyword = source->substr(query_token.offset, query_token.length);
+	for (idx_t candidate = 0; candidate <= query_ends.size(); candidate++) {
+		// First without parentheses, at the end of the brackets. If the statement does not even parse with the clause
+		// there, it has another error (a LIMIT of its own): parentheses would only hide it.
+		const bool parentheses = candidate > 0;
+		const idx_t query_end = parentheses ? query_ends[candidate - 1] : group_end;
+		vector<TokenEdit> candidate_edits;
+		if (parentheses) {
+			candidate_edits.push_back({clause.query_start, clause.query_start + 1, "(" + query_keyword, false});
+		}
+		candidate_edits.push_back(span_edits[0]);
+		candidate_edits.push_back({query_end, query_end, parentheses ? clause.text + ")" : clause.text, true});
+		unique_ptr<SQLStatement> repaired;
+		auto outcome = ParseSuggestion(ApplyEdits(tokens, statement_start, candidate_edits), tokens, statement_start,
+		                               grammar, options, &repaired);
+		if (outcome != ParseOutcome::PARSES && !parentheses) {
+			another_error = true;
+			return false;
+		}
+		if (outcome != ParseOutcome::PARSES || !repaired || repaired->type != marked->type) {
+			continue;
+		}
+		StatementQueries repaired_queries(*repaired);
+		if (repaired_queries.unknown || repaired_queries.nodes.size() != marked_queries.nodes.size()) {
+			continue;
+		}
+		auto &repaired_query = repaired_queries.nodes[query.GetIndex()].get();
+		if (repaired_query.type != QueryNodeType::SELECT_NODE ||
+		    repaired_query.modifiers.size() != modifier_count + 1) {
+			continue;
+		}
+		// without the modifier that was added, it is the statement without the span
+		repaired_query.modifiers.pop_back();
+		auto repaired_root = StatementQueries::Root(*repaired);
+		if (!marked_root || !repaired_root || !marked_root->Equals(repaired_root.get())) {
+			continue;
+		}
+		edits = std::move(candidate_edits);
+		if (parentheses) {
+			phrase = span_phrase + ", put the query in parentheses and write " + clause.text + " at its end";
+		} else {
+			phrase = span_phrase + (span_edits[0].text.empty() ? " and write " : ", and ") + clause.text +
+			         (group_end == statement_end ? " at the end of the statement" : " at the end of the query");
+		}
+		return true;
+	}
+	return false;
 }
 
 //! The gate every concrete suggestion passes: each repair of the hint is applied to the text of the statement and
@@ -2242,21 +2780,33 @@ void VerifyHint(SyntaxHint &hint, const TokenIterator &tokens, idx_t statement_s
 	}
 	vector<string> phrases;
 	bool invalid = false;
+	bool unplaced = false;
 	for (idx_t i = 0; i < hint.repairs.size(); i++) {
-		idx_t edited_until = 0;
-		string prefix, suffix;
-		auto repaired = ApplyEdits(tokens, statement_start, hint.repairs[i], edited_until, prefix, suffix);
+		string phrase = i < hint.repair_phrases.size() ? hint.repair_phrases[i] : string();
+		if (i < hint.query_clauses.size() && hint.query_clauses[i].present) {
+			// a clause for the end of a query: where that is, the parser has to confirm
+			vector<TokenEdit> placed;
+			string placed_phrase;
+			bool another_error = false;
+			if (!PlaceQueryClause(hint.query_clauses[i], hint.repairs[i], phrase, tokens, statement_start, grammar,
+			                      options, placed, placed_phrase, another_error)) {
+				unplaced = unplaced || !another_error;
+				continue;
+			}
+			hint.repairs[i] = std::move(placed);
+			phrase = std::move(placed_phrase);
+		}
+		auto edited = ApplyEdits(tokens, statement_start, hint.repairs[i]);
 		// The suggestion is the whole query text with the statement repaired, so that it can replace what was sent.
 		// The statements in front of this one have parsed already; the repaired one and what follows are checked.
-		auto outcome = repaired.empty() ? ParseOutcome::FAILS_IN_EDIT
-		                                : ParseSuggestion(repaired + suffix, edited_until, grammar, options);
-		repaired = prefix + repaired + suffix;
+		auto outcome = ParseSuggestion(edited, tokens, statement_start, grammar, options);
+		auto repaired = edited.prefix + edited.text + edited.suffix;
 		if (outcome == ParseOutcome::PARSES) {
 			if (std::find(hint.suggested_statements.begin(), hint.suggested_statements.end(), repaired) ==
 			    hint.suggested_statements.end()) {
 				hint.suggested_statements.push_back(std::move(repaired));
 				if (i < hint.repair_phrases.size()) {
-					phrases.push_back(hint.repair_phrases[i]);
+					phrases.push_back(std::move(phrase));
 				}
 			}
 			continue;
@@ -2278,7 +2828,9 @@ void VerifyHint(SyntaxHint &hint, const TokenIterator &tokens, idx_t statement_s
 	// statement (an extension can register rules, and deleting the only token of a statement leaves nothing to
 	// parse), and that must not become a different error for the user. The tests of the built-in rules assert that
 	// none of their replacements is suppressed this way.
-	hint.suppressed = invalid ? "the suggestion does not parse" : "the statement has another error";
+	hint.suppressed = invalid    ? "the suggestion does not parse"
+	                  : unplaced ? "the end of the query could not be determined"
+	                             : "the statement has another error";
 	if (!is_rule) {
 		// a generic repair reads as a fix: without one that parses, only its description is left
 		hint.text = hint.description;
