@@ -1,8 +1,6 @@
 #include "duckdb/planner/sql_export/bound_expression_sql_exporter_internal.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/sql_export_helpers.hpp"
-#include "duckdb/parser/expression/cast_expression.hpp"
-#include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
@@ -15,35 +13,21 @@ struct WindowSQLFrame {
 	optional_ptr<const Expression> order;
 	optional_ptr<const Expression> start;
 	optional_ptr<const Expression> end;
-	unique_ptr<Expression> start_literal;
-	unique_ptr<Expression> end_literal;
+	unique_ptr<Expression> start_constant;
+	unique_ptr<Expression> end_constant;
 };
 
-static optional<Value> NumericRangeLiteral(const ParsedExpression &literal) {
-	if (literal.GetExpressionClass() == ExpressionClass::CONSTANT) {
-		auto value = literal.Cast<ConstantExpression>().GetLiteral().ToValue();
-		return value.type().IsNumeric() && !value.IsNull() ? optional<Value>(value) : optional<Value>();
-	}
-	if (literal.GetExpressionClass() == ExpressionClass::CAST) {
-		auto &cast = literal.Cast<CastExpression>();
-		auto type = UnboundType::TryDefaultBind(cast.TargetType());
-		auto child = NumericRangeLiteral(cast.Child());
-		if (child && type.IsNumeric() && !cast.IsTryCast()) {
-			return child->DefaultTryCastAs(type);
-		}
-	}
-	return {};
+static bool IsRangeOffset(WindowBoundary boundary) {
+	return boundary == WindowBoundary::EXPR_PRECEDING_RANGE || boundary == WindowBoundary::EXPR_FOLLOWING_RANGE;
 }
 
-//! The SQL offset of a RANGE frame endpoint: the retained literal when it still describes the endpoint,
-//! otherwise the live input the binder's endpoint arithmetic was derived from
+//! The SQL offset of a RANGE frame endpoint: the live input the binder's endpoint arithmetic was derived from, or a
+//! zero offset when the optimizer reduced that arithmetic to the ordering key
 static optional_ptr<const Expression> RangeOffset(const BoundWindowExpression &expression, const WindowSQLFrame &frame,
                                                   const unique_ptr<Expression> &endpoint, WindowBoundary boundary,
-                                                  const unique_ptr<Expression> &literal,
-                                                  const unique_ptr<WindowRangeBoundary> &origin) {
-	const bool is_range_offset =
-	    boundary == WindowBoundary::EXPR_PRECEDING_RANGE || boundary == WindowBoundary::EXPR_FOLLOWING_RANGE;
-	if (!is_range_offset) {
+                                                  const unique_ptr<WindowRangeBoundary> &origin,
+                                                  unique_ptr<Expression> &constant) {
+	if (!IsRangeOffset(boundary)) {
 		return endpoint.get();
 	}
 	if (!origin || !endpoint || !frame.order) {
@@ -54,13 +38,15 @@ static optional_ptr<const Expression> RangeOffset(const BoundWindowExpression &e
 	if (!origin_matches_endpoint) {
 		return nullptr;
 	}
-	const bool has_literal_offset = literal && literal->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT;
-	const bool endpoint_is_order = has_literal_offset && Expression::Equals(*endpoint, *order.expression);
-	if (endpoint_is_order) {
-		auto &value = literal->Cast<BoundConstantExpression>().GetValue();
-		if (!value.IsNull() && value.type().IsNumeric() && value == Value::Numeric(value.type(), 0)) {
-			return literal.get();
-		}
+	// the type the call was bound with for its offset. The function binder resolves the call from this type and the
+	// type of the key, so an offset exported in it binds the recorded call again. It is the type of the call's offset
+	// operand unless the call fitted the operand itself: decimal arithmetic casts it to its result type
+	auto &offset_type = origin->LogicalOffsetType();
+	if (offset_type.IsNumeric() && Expression::Equals(*endpoint, *order.expression)) {
+		// the endpoint is the ordering key: the optimizer removed the arithmetic of a zero offset, or folded it over a
+		// constant key. Zero binds the call again and yields the key
+		constant = make_uniq<BoundConstantExpression>(Value::Numeric(offset_type, 0));
+		return constant.get();
 	}
 	auto input = origin->Match(*endpoint, *frame.order);
 	if (!input) {
@@ -71,15 +57,37 @@ static optional_ptr<const Expression> RangeOffset(const BoundWindowExpression &e
 	if (offset_is_constant && offset.Cast<BoundConstantExpression>().GetValue().IsNull()) {
 		return nullptr;
 	}
-	if (has_literal_offset && offset_is_constant) {
-		auto &original = literal->Cast<BoundConstantExpression>().GetValue();
-		auto &current = offset.Cast<BoundConstantExpression>().GetValue();
-		const bool has_numeric_offsets = original.type().IsNumeric() && current.type().IsNumeric();
-		if (!original.IsNull() && has_numeric_offsets && original == current) {
-			return literal.get();
-		}
+	if (offset_type == origin->offset_type) {
+		return &offset;
 	}
-	return &offset;
+	// an offset the call fitted: exported in the fitted type it is an operand of another call, which over a decimal
+	// key binds a result one digit wider than the plan's, or none at all once that passes max_decimal_width
+	if (!frame.order->GetReturnType().EqualsIncludingCollation(origin->arguments[0])) {
+		return nullptr;
+	}
+	if (!offset_is_constant) {
+		// the call wrapped the offset in a cast from the type it was bound with
+		if (!BoundCastExpression::IsCast(offset)) {
+			return nullptr;
+		}
+		auto &cast = offset.Cast<BoundFunctionExpression>();
+		const bool is_fit = BoundCastExpression::HasValidBindData(cast) && !BoundCastExpression::IsTryCast(cast) &&
+		                    BoundCastExpression::SourceType(cast).EqualsIncludingCollation(offset_type);
+		return is_fit ? &BoundCastExpression::Child(cast) : nullptr;
+	}
+	// the function binder folded the cast of a constant
+	auto &fitted = offset.Cast<BoundConstantExpression>().GetValue();
+	auto value = fitted.DefaultTryCastAs(offset_type);
+	if (!value) {
+		return nullptr;
+	}
+	auto refitted = value->DefaultTryCastAs(origin->offset_type);
+	if (!refitted || !Value::NotDistinctFrom(*refitted, fitted)) {
+		// the type the call was bound with does not hold the constant the call has now
+		return nullptr;
+	}
+	constant = make_uniq<BoundConstantExpression>(std::move(*value));
+	return constant.get();
 }
 
 static bool IsOrderDependentBoundary(WindowBoundary boundary) {
@@ -104,16 +112,10 @@ static WindowSQLFrame ReconstructWindowFrame(const BoundWindowExpression &expres
 			frame.order = nullptr;
 		}
 	}
-	auto retained_offset = [&](const unique_ptr<ParsedExpression> &literal) -> unique_ptr<Expression> {
-		auto value = literal ? NumericRangeLiteral(*literal) : optional<Value>();
-		return value ? make_uniq<BoundConstantExpression>(*value) : nullptr;
-	};
-	frame.start_literal = retained_offset(expression.SQLRangeStart());
-	frame.end_literal = retained_offset(expression.SQLRangeEnd());
-	frame.start = RangeOffset(expression, frame, expression.StartExpr(), expression.WindowStart(), frame.start_literal,
-	                          expression.SQLRangeStartBoundary());
-	frame.end = RangeOffset(expression, frame, expression.EndExpr(), expression.WindowEnd(), frame.end_literal,
-	                        expression.SQLRangeEndBoundary());
+	frame.start = RangeOffset(expression, frame, expression.StartExpr(), expression.WindowStart(),
+	                          expression.SQLRangeStartBoundary(), frame.start_constant);
+	frame.end = RangeOffset(expression, frame, expression.EndExpr(), expression.WindowEnd(),
+	                        expression.SQLRangeEndBoundary(), frame.end_constant);
 	return frame;
 }
 
