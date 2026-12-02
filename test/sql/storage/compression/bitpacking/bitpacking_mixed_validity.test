@@ -1,0 +1,57 @@
+# name: test/sql/storage/compression/bitpacking/bitpacking_mixed_validity.test
+# description: Bitpacking groups that combine vectors with and without NULLs
+# group: [bitpacking]
+
+# This test defaults to another compression function for smaller block sizes,
+# because the bitpacking groups no longer fit the blocks.
+require block_size 262144
+
+load {TEST_DIR}/test_bitpacking_mixed_validity.db
+
+statement ok
+SET force_compression='bitpacking'
+
+foreach bitpacking_mode delta_for for constant_delta constant
+
+statement ok
+SET force_bitpacking_mode='{bitpacking_mode}'
+
+# Runs of 5000 rows without NULLs alternate with runs of 5000 rows where every 5th row is NULL. Rows span several
+# segments, so groups stop lining up with vectors and contain vectors with and without NULLs.
+statement ok
+CREATE TABLE test AS
+SELECT i, CASE WHEN (i // 5000) % 2 = 1 AND i % 5 = 0 THEN NULL ELSE i // 3 END AS a
+FROM range(0, 300000) tbl(i);
+
+statement ok
+checkpoint
+
+query I
+SELECT compression FROM pragma_storage_info('test') WHERE segment_type ILIKE 'BIGINT' AND compression != 'BitPacking';
+----
+
+query I
+SELECT COUNT(*) FROM test WHERE a IS DISTINCT FROM CASE WHEN (i // 5000) % 2 = 1 AND i % 5 = 0 THEN NULL ELSE i // 3 END;
+----
+0
+
+statement ok
+DROP TABLE test;
+
+endloop
+
+# A group with NULLs is never delta encoded. Every group here has a NULL and values that step by 1000, which delta
+# encoding would store in fewer bits than frame of reference.
+statement ok
+SET force_bitpacking_mode='auto'
+
+statement ok
+CREATE TABLE steps AS SELECT CASE WHEN i % 2048 = 0 THEN NULL ELSE i * 1000 END AS a FROM range(0, 300000) tbl(i);
+
+statement ok
+checkpoint
+
+query I
+SELECT bool_and(segment_info SIMILAR TO 'FOR: [0-9]+') FROM pragma_storage_info('steps', include_segment_info=true) WHERE segment_type = 'BIGINT';
+----
+true
