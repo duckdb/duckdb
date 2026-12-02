@@ -412,7 +412,8 @@ static bool ReadSingleCSVFileSupportsReadAhead(optional_ptr<const FunctionData> 
 	}
 	auto &csv_data = bind_data->Cast<ReadSingleCSVFileData>();
 	return csv_data.buffer_manager && csv_data.buffer_manager->file_handle &&
-	       csv_data.buffer_manager->file_handle->HasKnownBufferRanges();
+	       (csv_data.buffer_manager->file_handle->HasKnownBufferRanges() ||
+	        csv_data.buffer_manager->HasPredictableBufferRanges());
 }
 
 //! Load the buffers of the claimed part of the file that are not in memory yet

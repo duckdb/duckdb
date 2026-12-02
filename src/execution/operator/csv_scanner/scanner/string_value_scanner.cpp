@@ -1297,6 +1297,19 @@ void StringValueScanner::Flush(DataChunk &insert_chunk) {
 void StringValueScanner::Initialize() {
 	states.Initialize();
 
+	const bool past_end = !cur_buffer_handle || (!iterator.first_one && cur_buffer_handle->is_last_buffer &&
+	                                             iterator.pos.buffer_pos >= cur_buffer_handle->actual_size);
+	if (past_end) {
+		// a part of the file that was handed out before the file was read, which lies past its end
+		iterator.done = true;
+		start_pos = iterator.GetGlobalCurrentPos();
+		const idx_t buffer_size = cur_buffer_handle ? cur_buffer_handle->actual_size : 0;
+		result.last_position = {iterator.pos.buffer_idx, iterator.pos.buffer_pos, buffer_size};
+		result.current_line_position.begin = result.last_position;
+		result.current_line_position.end = result.current_line_position.begin;
+		return;
+	}
+
 	if (result.result_size != 1 && !(sniffing && state_machine->options.null_padding &&
 	                                 !state_machine->options.dialect_options.skip_rows.IsSetByUser())) {
 		SetStart();
