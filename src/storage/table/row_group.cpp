@@ -1719,6 +1719,8 @@ RowGroupWriteData RowGroup::WriteToDisk(RowGroupWriter &writer) {
 	result_row_group->column_pointers.resize(GetColumnCount());
 	// the rewritten row group shares the version info: deletes stay visible through both
 	result_row_group->version_info = version_info;
+	// unchanged columns are carried over with their in-memory statistics, even in a full rewrite
+	result_row_group->has_reverted_appends = has_reverted_appends.load();
 	if (is_loaded) {
 		result_row_group->is_loaded = unique_ptr<atomic<bool>[]>(new atomic<bool>[GetColumnCount()]);
 		for (idx_t c = 0; c < GetColumnCount(); c++) {
@@ -1778,9 +1780,6 @@ RowGroupWriteData RowGroup::WriteToDisk(RowGroupWriter &writer) {
 			result_row_group->per_column_metadata_blocks.AddColumn(reused_columns[i], extras[i]);
 		}
 		result_row_group->has_per_column_metadata_blocks = true;
-		if (!reused_columns.empty() && has_reverted_appends) {
-			result_row_group->has_reverted_appends = true;
-		}
 	}
 
 	result.result_row_group = std::move(result_row_group);
