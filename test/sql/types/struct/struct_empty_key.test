@@ -359,6 +359,13 @@ CREATE OR REPLACE TABLE mixed.t AS SELECT {'': 1, 'a': 2, 'z': 3} AS s;
 statement ok
 CHECKPOINT mixed;
 
+# keep the ALTERs in the WAL so the reattach replays them
+statement ok
+SET checkpoint_on_detach = 'DISABLED';
+
+statement ok
+SET wal_autocheckpoint = '1TB';
+
 statement ok
 ALTER TABLE mixed.t RENAME COLUMN s.a TO b;
 
@@ -370,6 +377,17 @@ ALTER TABLE mixed.t DROP COLUMN s.z;
 
 statement ok
 DETACH mixed;
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/struct_empty_key_mixed_v2_1.db.wal');
+----
+1
+
+statement ok
+RESET checkpoint_on_detach;
+
+statement ok
+RESET wal_autocheckpoint;
 
 statement ok
 ATTACH '{TEST_DIR}/struct_empty_key_mixed_v2_1.db' AS mixed;

@@ -38,6 +38,7 @@
 #include "duckdb/transaction/meta_transaction.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/attached_database.hpp"
+#include "duckdb/parser/expression/type_expression.hpp"
 
 namespace duckdb {
 
@@ -73,20 +74,7 @@ static void CheckFieldAlterIsSupported(const AlterInfo &info, const LogicalType 
 	if (storage_manager.GetStorageVersion() >= StorageManager::EMPTY_MEMBER_NAMES_VERSION_ADDED) {
 		return;
 	}
-	auto has_empty_member_name = [](const LogicalType &type) {
-		return TypeVisitor::Contains(type, [](const LogicalType &child) {
-			if (child.id() != LogicalTypeId::STRUCT || !child.HasParameters()) {
-				return false;
-			}
-			for (auto &entry : StructType::GetChildTypes(child)) {
-				if (entry.first.empty()) {
-					return true;
-				}
-			}
-			return false;
-		});
-	};
-	if (has_empty_member_name(old_type) || has_empty_member_name(new_type)) {
+	if (TypeExpression::HasEmptyStructMemberName(old_type) || TypeExpression::HasEmptyStructMemberName(new_type)) {
 		throw InvalidInputException(storage_manager.GetUnsupportedPriorToVersionReason(
 		    "ALTERs that add, drop or rename a field of a STRUCT with an empty member name",
 		    StorageManager::EMPTY_MEMBER_NAMES_VERSION_ADDED));
