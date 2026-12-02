@@ -10,6 +10,7 @@ add_subdirectory(statistics)
 add_library_unity(
   duckdb_optimizer
   OBJECT
+  aggregate_filter_extractor.cpp
   aggregate_rewrite.cpp
   aggregate_function_rewriter.cpp
   aggregate_reuse.cpp
@@ -27,11 +28,10 @@ add_library_unity(
   common_subplan_optimizer.cpp
   compressed_materialization.cpp
   cse_optimizer.cpp
-  cte_filter_pusher.cpp
+  cte_filter_helpers.cpp
   cte_join_filter_collector.cpp
   cte_join_filter_pusher.cpp
   cte_runtime_filter_pushdown.cpp
-  cte_semi_join_filter_transfer.cpp
   cte_inlining.cpp
   deliminator.cpp
   distinctness.cpp
@@ -65,6 +65,7 @@ add_library_unity(
   remove_redundant_order.cpp
   remove_redundant_order_keys.cpp
   remove_unused_columns.cpp
+  removed_subtree_effects.cpp
   row_group_pruner.cpp
   statistics_propagator.cpp
   limit_pushdown.cpp

@@ -102,8 +102,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
    AND TARGET duckdb)
   # Exercise real allocator failures without installing hooks in the library.
   add_executable(
-    block_allocator_fault_injection api/block_allocator_fault_injection.cpp
-                                    ../src/storage/block_allocator.cpp)
+    block_allocator_fault_injection
+    api/block_allocator_fault_injection.cpp
+    ../src/storage/block_allocator/block_allocator.cpp)
   target_link_libraries(block_allocator_fault_injection duckdb pthread)
   target_link_options(
     block_allocator_fault_injection

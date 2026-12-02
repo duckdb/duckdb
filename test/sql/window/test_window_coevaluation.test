@@ -1,0 +1,52 @@
+# name: test/sql/window/test_window_coevaluation.test
+# description: Co-evaluate multiple retained ranges with chunk-relative selection offsets
+# group: [window]
+
+statement ok
+SET threads=1;
+
+statement ok
+SET disabled_optimizers='top_n_window_elimination';
+
+# Keep distinct partitions in one radix bin, including when the radix width grows to eight bits.
+statement ok
+CREATE TABLE coevaluation_groups AS
+SELECT i::VARCHAR AS g, row_number() OVER (ORDER BY i) AS group_id
+FROM range(10000) t(i)
+WHERE ((hash(i::VARCHAR) >> 40) & 255) = 0
+ORDER BY i
+LIMIT 5;
+
+query I
+SELECT count(*) FROM coevaluation_groups;
+----
+5
+
+statement ok
+CREATE TABLE coevaluation (id BIGINT PRIMARY KEY, g VARCHAR);
+
+statement ok
+INSERT INTO coevaluation
+SELECT group_id * 1000 + i, g
+FROM coevaluation_groups, range(1000) t(i);
+
+# A 2048-row chunk starting inside a discarded suffix retains several later partition prefixes.
+foreach ranker row_number rank dense_rank
+
+query II rowsort
+SELECT id, {ranker}() OVER (PARTITION BY g ORDER BY id) AS r
+FROM coevaluation
+QUALIFY r <= 2;
+----
+1000	1
+1001	2
+2000	1
+2001	2
+3000	1
+3001	2
+4000	1
+4001	2
+5000	1
+5001	2
+
+endloop

@@ -128,8 +128,9 @@ unique_ptr<LogicalOperator> JoinOrderOptimizer::Optimize(unique_ptr<LogicalOpera
 	return new_logical_plan;
 }
 
-void JoinOrderOptimizer::AddMaterializedCTEStats(TableIndex index, RelationStats &&stats) {
-	materialized_cte_stats.emplace(index, std::move(stats));
+void JoinOrderOptimizer::AddMaterializedCTEStats(TableIndex index, RelationStats &&stats,
+                                                 optional_ptr<LogicalOperator> definition) {
+	materialized_cte_stats.emplace(index, MaterializedCTEStats(std::move(stats), definition));
 }
 
 RelationStats JoinOrderOptimizer::GetMaterializedCTEStats(TableIndex index) {
@@ -137,7 +138,12 @@ RelationStats JoinOrderOptimizer::GetMaterializedCTEStats(TableIndex index) {
 	if (it == materialized_cte_stats.end()) {
 		throw InternalException("Unable to find materialized CTE stats with index %llu", index.index);
 	}
-	return it->second;
+	return it->second.stats;
+}
+
+optional_ptr<LogicalOperator> JoinOrderOptimizer::GetMaterializedCTEDefinition(TableIndex index) const {
+	auto it = materialized_cte_stats.find(index);
+	return it == materialized_cte_stats.end() ? nullptr : it->second.definition;
 }
 
 void JoinOrderOptimizer::AddDelimScanStats(RelationStats &stats) {
