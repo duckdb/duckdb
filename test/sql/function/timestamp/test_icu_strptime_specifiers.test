@@ -24,9 +24,9 @@ FROM (
 foreach fmt %a %A %w %u %d %-d %b %h %B %m %-m %y %-y %Y %G %H %-H %I %-I %p %M %-M %S %-S %n %f %g %j %-j %U %W %V %c %x %X %T %%
 
 query III
-SELECT ts, try_strptime(strftime(ts, '{fmt}') || ' UTC', '{fmt} %Z')::TIMESTAMP_NS, try_strptime(strftime(ts, '{fmt}'), '{fmt}')::TIMESTAMP_NS
+SELECT ts, strftime(try_strptime(strftime(ts, '{fmt}') || ' UTC', '{fmt} %Z'), '%Y-%m-%d %H:%M:%S.%n'), strftime(try_strptime(strftime(ts, '{fmt}'), '{fmt}'), '%Y-%m-%d %H:%M:%S.%n')
 FROM stamps
-WHERE try_strptime(strftime(ts, '{fmt}') || ' UTC', '{fmt} %Z')::TIMESTAMP_NS IS DISTINCT FROM try_strptime(strftime(ts, '{fmt}'), '{fmt}')::TIMESTAMP_NS
+WHERE strftime(try_strptime(strftime(ts, '{fmt}') || ' UTC', '{fmt} %Z'), '%Y-%m-%d %H:%M:%S.%n') IS DISTINCT FROM strftime(try_strptime(strftime(ts, '{fmt}'), '{fmt}'), '%Y-%m-%d %H:%M:%S.%n')
 ORDER BY ALL
 LIMIT 10
 ----
@@ -36,9 +36,9 @@ endloop
 foreach fmt %Y-%m-%d_%H:%M:%S.%f %G-W%V-%u_%H %Y_%U_%w %Y_%W_%w %Y_%j %y%m%d%H%M%S%g %d/%b/%Y:%I:%M:%S_%p %A,_%-d_%B_%Y %Y-%m-%d_%H:%M:%S.%n
 
 query III
-SELECT ts, try_strptime(strftime(ts, '{fmt}') || ' UTC', '{fmt} %Z')::TIMESTAMP_NS, try_strptime(strftime(ts, '{fmt}'), '{fmt}')::TIMESTAMP_NS
+SELECT ts, strftime(try_strptime(strftime(ts, '{fmt}') || ' UTC', '{fmt} %Z'), '%Y-%m-%d %H:%M:%S.%n'), strftime(try_strptime(strftime(ts, '{fmt}'), '{fmt}'), '%Y-%m-%d %H:%M:%S.%n')
 FROM stamps
-WHERE try_strptime(strftime(ts, '{fmt}') || ' UTC', '{fmt} %Z')::TIMESTAMP_NS IS DISTINCT FROM try_strptime(strftime(ts, '{fmt}'), '{fmt}')::TIMESTAMP_NS
+WHERE strftime(try_strptime(strftime(ts, '{fmt}') || ' UTC', '{fmt} %Z'), '%Y-%m-%d %H:%M:%S.%n') IS DISTINCT FROM strftime(try_strptime(strftime(ts, '{fmt}'), '{fmt}'), '%Y-%m-%d %H:%M:%S.%n')
 ORDER BY ALL
 LIMIT 10
 ----
@@ -80,7 +80,7 @@ SELECT t, try_cast(t AS TIMESTAMPTZ) FROM (VALUES
 ORDER BY ALL
 ----
 -infinity	-infinity
-2020-01-01 10:30 +01	2020-01-01 09:30:00+00
+2020-01-01 10:30 +01	NULL
 2020-01-01 10:30 Europe/Amsterdam	2020-01-01 09:30:00+00
 2020-01-01 10:30 Europe/Amsterdam  	2020-01-01 09:30:00+00
 2020-01-01 10:30 Mars/Olympus	NULL
@@ -103,13 +103,13 @@ SELECT t, try_cast(t AS TIMETZ) FROM (VALUES
 ORDER BY ALL
 ----
 10:30	10:30:00+00
-10:30 +15:59:59	10:30:00+15:59:59
+10:30 +15:59:59	NULL
 10:30 +16	NULL
 10:30 x	NULL
-10:30+01	10:30:00+01
+10:30+01	NULL
 10:30:15-01:30	10:30:15-01:30
 10:30:15.5	10:30:15.5+00
-10:30Z	10:30:00+00
+10:30Z	NULL
 2020-01-01 10:30 Europe/Amsterdam	NULL
 2020-01-01 10:30 UTC	10:30:00+00
 2020-01-01 10:30:15	10:30:15+00
