@@ -1476,19 +1476,11 @@ void LogicalType::Verify() const {
 		D_ASSERT(Decimal::IsValidWidthScale(DecimalType::GetWidth(*this), DecimalType::GetScale(*this)));
 		break;
 	case LogicalTypeId::STRUCT: {
-		// verify child types
+		// verify child types - names (including the empty name) must be unique
 		identifier_set_t child_names;
-		bool all_empty = true;
 		for (auto &entry : StructType::GetChildTypes(*this)) {
-			if (entry.first.empty()) {
-				D_ASSERT(all_empty);
-			} else {
-				// check for duplicate struct names
-				all_empty = false;
-				auto existing_entry = child_names.find(entry.first);
-				D_ASSERT(existing_entry == child_names.end());
-				child_names.insert(entry.first);
-			}
+			D_ASSERT(child_names.find(entry.first) == child_names.end());
+			child_names.insert(entry.first);
 			entry.second.Verify();
 		}
 		break;

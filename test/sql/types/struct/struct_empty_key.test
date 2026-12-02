@@ -61,7 +61,7 @@ statement ok
 ATTACH '{TEST_DIR}/struct_empty_key_v21.db' AS v21 (STORAGE_VERSION 'v2.1.0');
 
 statement ok
-CREATE OR REPLACE TABLE v21.tbl AS SELECT {'': 42} AS s, (42,) AS t;
+CREATE OR REPLACE TABLE v21.tbl AS SELECT {'': 42} AS s, (42,) AS t, {'a': 1, '': 2} AS r;
 
 statement ok
 CREATE OR REPLACE VIEW v21.v AS SELECT {'': 42, 'a': 1} AS s, struct_pack(x := 1) AS p, row(1, 2) AS r, sum(1) OVER () AS w;
@@ -75,10 +75,10 @@ DETACH v21;
 statement ok
 ATTACH '{TEST_DIR}/struct_empty_key_v21.db' AS v21 (READ_ONLY);
 
-query IIII
-SELECT typeof(s), typeof(t), s, t FROM v21.tbl;
+query IIIIII
+SELECT typeof(s), typeof(t), typeof(r), s, t, r FROM v21.tbl;
 ----
-STRUCT("" INTEGER)	TUPLE(INTEGER)	{'': 42}	(42,)
+STRUCT("" INTEGER)	TUPLE(INTEGER)	STRUCT(a INTEGER, "" INTEGER)	{'': 42}	(42,)	{'a': 1, '': 2}
 
 query IIIII
 SELECT typeof(s), typeof(p), typeof(r), s, w FROM v21.v;
@@ -184,4 +184,20 @@ query II
 SELECT struct_concat((1,), (2,)), typeof(struct_concat((1,), (2,)));
 ----
 (1, 2)	TUPLE(INTEGER, INTEGER)
+
+# the empty member name may follow other names
+query II
+SELECT struct_extract({'a': 1, '': 2}, ''), struct_extract({'a': 1, '': 2}, 'a');
+----
+2	1
+
+query I
+SELECT typeof({'a': 1, '': 2});
+----
+STRUCT(a INTEGER, "" INTEGER)
+
+statement error
+SELECT {'': 1, '': 2};
+----
+<REGEX>:.*Binder Error.*
 
