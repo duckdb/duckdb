@@ -49,16 +49,16 @@ unique_ptr<CSVFileHandle> CSVFileHandle::OpenFile(ClientContext &context, const 
                                                   const CSVReaderOptions &options) {
 	auto &fs = FileSystem::GetFileSystem(context);
 	auto &allocator = BufferAllocator::Get(context);
-	shared_ptr<FileCompressionCodec> codec;
+	string codec;
 	if (StringUtil::Lower(options.encoding) == "utf-8" && !fs.IsPipe(file.path)) {
-		codec = FileCompressionCodec::Find(context, options.compression, file.path);
+		codec = FileCompressionFunction::FindCodec(context, options.compression, file.path);
 	}
-	if (codec) {
+	if (!codec.empty()) {
 		// a compressed file that can be read at any offset is read in blocks of decompressed data, decoded by the
 		// scan (in parallel where the format allows it)
 		auto file_handle = OpenFileHandle(fs, allocator, file, FileCompressionType::UNCOMPRESSED);
 		if (file_handle->CanSeek()) {
-			auto reader = make_shared_ptr<CompressedFileReader>(context, std::move(file_handle), std::move(codec),
+			auto reader = make_shared_ptr<CompressedFileReader>(context, std::move(file_handle), codec,
 			                                                    options.buffer_size_option.GetValue());
 			return make_uniq<CSVFileHandle>(context, std::move(reader), file, options);
 		}

@@ -3,6 +3,7 @@
 #include "duckdb/common/allocator.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/main/client_context.hpp"
 #include "duckdb/main/context.hpp"
 #include "duckdb/parallel/async_result.hpp"
 
@@ -44,16 +45,17 @@ private:
 	idx_t io_size;
 };
 
-CompressedFileReader::CompressedFileReader(Context &context_p, unique_ptr<FileHandle> file_handle_p,
-                                           shared_ptr<FileCompressionCodec> codec_p, idx_t block_size_p)
-    : context(context_p), file_handle(std::move(file_handle_p)), codec(std::move(codec_p)),
-      compression_type(codec->GetName()), allocator(BufferAllocator::Get(context_p)), block_size(block_size_p),
-      file_size(file_handle->GetFileSize()),
+CompressedFileReader::CompressedFileReader(ClientContext &context_p, unique_ptr<FileHandle> file_handle_p,
+                                           const string &codec, idx_t block_size_p)
+    : context(context_p.GetContext()), client_context(context_p), file_handle(std::move(file_handle_p)),
+      compression_type(codec), decompress_function(FileCompressionFunction::GetStreamDecompress(context_p, codec)),
+      frames_function(FileCompressionFunction::GetFrames(context_p, codec)), allocator(BufferAllocator::Get(context)),
+      block_size(block_size_p), file_size(file_handle->GetFileSize()),
       chunk_size(FileSystem::IsRemoteFile(file_handle->path) ? REMOTE_CHUNK_SIZE : LOCAL_CHUNK_SIZE),
-      max_read_ahead(MaxValue<idx_t>(MIN_READ_AHEAD, 4 * block_size_p)), memory_governor(context_p) {
+      max_read_ahead(MaxValue<idx_t>(MIN_READ_AHEAD, 4 * block_size_p)), memory_governor(context) {
 	D_ASSERT(block_size > 0);
-	if (codec->HasFrames()) {
-		scanner = make_uniq<FileFrameScanExecutor>(*codec);
+	if (frames_function) {
+		scanner = make_uniq<FileFrameScanExecutor>(client_context, *frames_function);
 	}
 	if (!scanner || file_size == 0) {
 		// a stream without frames to find is decoded in order - so is an empty one, its decoder tells if it is valid
@@ -602,7 +604,7 @@ void CompressedFileReader::DecodePieces(unique_lock<mutex> &guard, IndependentDe
 
 unique_ptr<FileDecompressionExecutor> CompressedFileReader::GetPieceDecoder() {
 	if (piece_decoders.empty()) {
-		return make_uniq<FileDecompressionExecutor>(*codec, GetPath());
+		return make_uniq<FileDecompressionExecutor>(client_context, *decompress_function, GetPath());
 	}
 	auto decoder = std::move(piece_decoders.back());
 	piece_decoders.pop_back();
@@ -674,7 +676,7 @@ idx_t CompressedFileReader::DecodeInOrder(unique_lock<mutex> &guard, idx_t block
 			in_order_compressed_position = in_order_compressed_start.GetIndex();
 			skip = block_start - in_order_decompressed_start.GetIndex();
 		}
-		in_order_decoder = make_uniq<FileDecompressionExecutor>(*codec, GetPath());
+		in_order_decoder = make_uniq<FileDecompressionExecutor>(client_context, *decompress_function, GetPath());
 	}
 	auto position = in_order_compressed_position;
 	bool reached_end = false;

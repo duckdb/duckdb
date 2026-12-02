@@ -23,6 +23,7 @@
 namespace duckdb {
 class AsyncTask;
 class Context;
+class ClientContext;
 class Allocator;
 struct FileHandle;
 
@@ -47,8 +48,9 @@ class CompressedFileReader : public enable_shared_from_this<CompressedFileReader
 	friend class CompressedFileReadTask;
 
 public:
-	DUCKDB_API CompressedFileReader(Context &context, unique_ptr<FileHandle> file_handle,
-	                                shared_ptr<FileCompressionCodec> codec, idx_t block_size);
+	//! Read a file compressed with the codec of the given name, by running its functions in the compression schema
+	DUCKDB_API CompressedFileReader(ClientContext &context, unique_ptr<FileHandle> file_handle, const string &codec,
+	                                idx_t block_size);
 	DUCKDB_API ~CompressedFileReader();
 
 public:
@@ -132,9 +134,13 @@ private:
 
 private:
 	Context &context;
+	//! The same context, which the functions of the codec run in
+	ClientContext &client_context;
 	unique_ptr<FileHandle> file_handle;
-	shared_ptr<FileCompressionCodec> codec;
 	FileCompressionType compression_type;
+	//! The streaming decompress function of the codec, and its frames function (if any)
+	shared_ptr<const ScalarFunction> decompress_function;
+	shared_ptr<const ScalarFunction> frames_function;
 	Allocator &allocator;
 	const idx_t block_size;
 	const idx_t file_size;

@@ -50,6 +50,14 @@ struct FileCompressionFunction {
 	DUCKDB_API static LogicalType FramesResultType();
 	//! Whether there are functions to decompress the codec
 	DUCKDB_API static bool Exists(ClientContext &context, const string &codec);
+	//! The codec to read a file with that was opened with the given compression (auto-detected by its file
+	//! extension). Empty if the file is uncompressed or there are no functions for the codec
+	DUCKDB_API static string FindCodec(ClientContext &context, const FileCompressionType &compression,
+	                                   const string &path);
+	//! The streaming decompress function of a codec
+	DUCKDB_API static shared_ptr<const ScalarFunction> GetStreamDecompress(ClientContext &context, const string &codec);
+	//! The frames function of a codec, nullptr if it has none
+	DUCKDB_API static shared_ptr<const ScalarFunction> GetFrames(ClientContext &context, const string &codec);
 };
 
 //! The buffers of one FileDecoder::Decode call, the decoder advances the pointers past what it used
@@ -109,37 +117,6 @@ struct FileCompressionCodecFunctions {
 	DUCKDB_API vector<ScalarFunctionSet> CreateFunctions() const;
 };
 
-//! The functions of a codec, bound to read files
-class FileCompressionCodec {
-public:
-	FileCompressionCodec(ClientContext &context, string name, shared_ptr<const ScalarFunction> decompress,
-	                     shared_ptr<const ScalarFunction> frames);
-	~FileCompressionCodec();
-
-	//! The codec to read a file with that was opened with the given compression (auto-detected by its file
-	//! extension). nullptr if the file is uncompressed or there are no functions for the codec
-	DUCKDB_API static shared_ptr<FileCompressionCodec> Find(ClientContext &context,
-	                                                        const FileCompressionType &compression, const string &path);
-
-	const string &GetName() const {
-		return name;
-	}
-	bool HasFrames() const {
-		return frames_expression != nullptr;
-	}
-
-private:
-	friend class FileDecompressionExecutor;
-	friend class FileFrameScanExecutor;
-
-	ClientContext &context;
-	string name;
-	shared_ptr<const ScalarFunction> decompress;
-	shared_ptr<const ScalarFunction> frames;
-	unique_ptr<Expression> decompress_expression;
-	unique_ptr<Expression> frames_expression;
-};
-
 //! Decompresses one stream at a time by running the streaming decompress function of a codec. Every thread that
 //! decompresses has its own
 class FileDecompressionExecutor {
@@ -147,7 +124,7 @@ public:
 	//! The output of a call is bounded so that it stays in the CPU cache while it is copied out
 	static constexpr idx_t MAX_OUTPUT_SLICE = 1ULL << 18;
 
-	FileDecompressionExecutor(const FileCompressionCodec &codec, string path);
+	FileDecompressionExecutor(ClientContext &context, const ScalarFunction &function, string path);
 	~FileDecompressionExecutor();
 
 	//! Decompress from [in, in_end) into [out, out + capacity), advancing in past the consumed input. Returns the
@@ -160,6 +137,7 @@ public:
 
 private:
 	string path;
+	unique_ptr<Expression> expression;
 	unique_ptr<ExpressionExecutor> executor;
 	DataChunk input;
 	DataChunk output;
@@ -169,13 +147,14 @@ private:
 //! Finds the frames of a stream fed in order by running the frames function of a codec
 class FileFrameScanExecutor {
 public:
-	explicit FileFrameScanExecutor(const FileCompressionCodec &codec);
+	FileFrameScanExecutor(ClientContext &context, const ScalarFunction &function);
 	~FileFrameScanExecutor();
 
 	//! Returns false if the stream is not made of frames the codec knows
 	bool Scan(const_data_ptr_t data, idx_t size, vector<FileCompressionFrame> &frames);
 
 private:
+	unique_ptr<Expression> expression;
 	unique_ptr<ExpressionExecutor> executor;
 	DataChunk input;
 	DataChunk output;

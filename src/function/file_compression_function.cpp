@@ -366,61 +366,62 @@ bool FileCompressionFunction::Exists(ClientContext &context, const string &codec
 	return LookupFunction(context, DecompressName(codec)) != nullptr;
 }
 
-FileCompressionCodec::FileCompressionCodec(ClientContext &context_p, string name_p,
-                                           shared_ptr<const ScalarFunction> decompress_p,
-                                           shared_ptr<const ScalarFunction> frames_p)
-    : context(context_p), name(std::move(name_p)), decompress(std::move(decompress_p)), frames(std::move(frames_p)) {
-	vector<unique_ptr<Expression>> children;
-	children.push_back(make_uniq<BoundReferenceExpression>(LogicalType::BLOB, 0));
-	children.push_back(make_uniq<BoundReferenceExpression>(LogicalType::BOOLEAN, 1));
-	children.push_back(make_uniq<BoundReferenceExpression>(LogicalType::UBIGINT, 2));
-	decompress_expression = decompress->Bind(context, std::move(children));
-	if (decompress_expression->GetReturnType() != FileCompressionFunction::StreamResultType()) {
-		throw InvalidInputException("Compression function \"%s\" must return %s", decompress->GetName(),
-		                            FileCompressionFunction::StreamResultType().ToString());
-	}
-	if (frames) {
-		children.clear();
-		children.push_back(make_uniq<BoundReferenceExpression>(LogicalType::BLOB, 0));
-		frames_expression = frames->Bind(context, std::move(children));
-		if (frames_expression->GetReturnType() != FileCompressionFunction::FramesResultType()) {
-			throw InvalidInputException("Compression function \"%s\" must return %s", frames->GetName(),
-			                            FileCompressionFunction::FramesResultType().ToString());
-		}
-	}
-}
-
-FileCompressionCodec::~FileCompressionCodec() {
-}
-
-shared_ptr<FileCompressionCodec>
-FileCompressionCodec::Find(ClientContext &context, const FileCompressionType &compression, const string &path) {
+string FileCompressionFunction::FindCodec(ClientContext &context, const FileCompressionType &compression,
+                                          const string &path) {
 	if (compression.IsUncompressed()) {
-		return nullptr;
+		return string();
 	}
 	auto codec = compression.IsAutoDetect() ? DetectCodec(context, path) : compression.ToString();
-	if (codec.empty()) {
-		return nullptr;
+	if (codec.empty() || !Exists(context, codec)) {
+		return string();
 	}
-	auto decompress_entry = LookupFunction(context, FileCompressionFunction::DecompressName(codec));
-	if (!decompress_entry) {
-		return nullptr;
-	}
-	auto decompress = decompress_entry->functions.GetFunctionByArguments(
-	    context, {LogicalType::BLOB, LogicalType::BOOLEAN, LogicalType::UBIGINT});
-	shared_ptr<const ScalarFunction> frames;
-	auto frames_entry = LookupFunction(context, FileCompressionFunction::FramesName(codec));
-	if (frames_entry) {
-		frames = frames_entry->functions.GetFunctionByArguments(context, {LogicalType::BLOB});
-	}
-	return make_shared_ptr<FileCompressionCodec>(context, std::move(codec), std::move(decompress), std::move(frames));
+	return codec;
 }
 
-FileDecompressionExecutor::FileDecompressionExecutor(const FileCompressionCodec &codec, string path_p)
+shared_ptr<const ScalarFunction> FileCompressionFunction::GetStreamDecompress(ClientContext &context,
+                                                                              const string &codec) {
+	auto entry = LookupFunction(context, DecompressName(codec));
+	if (!entry) {
+		throw InvalidInputException("There is no compression function \"%s\"", DecompressName(codec));
+	}
+	return entry->functions.GetFunctionByArguments(context,
+	                                               {LogicalType::BLOB, LogicalType::BOOLEAN, LogicalType::UBIGINT});
+}
+
+shared_ptr<const ScalarFunction> FileCompressionFunction::GetFrames(ClientContext &context, const string &codec) {
+	auto entry = LookupFunction(context, FramesName(codec));
+	if (!entry) {
+		return nullptr;
+	}
+	return entry->functions.GetFunctionByArguments(context, {LogicalType::BLOB});
+}
+
+namespace {
+
+unique_ptr<Expression> BindCodecFunction(ClientContext &context, const ScalarFunction &function,
+                                         const vector<LogicalType> &arguments, const LogicalType &result_type) {
+	vector<unique_ptr<Expression>> children;
+	for (idx_t i = 0; i < arguments.size(); i++) {
+		children.push_back(make_uniq<BoundReferenceExpression>(arguments[i], i));
+	}
+	auto expression = function.Bind(context, std::move(children));
+	if (expression->GetReturnType() != result_type) {
+		throw InvalidInputException("Compression function \"%s\" must return %s", function.GetName(),
+		                            result_type.ToString());
+	}
+	return std::move(expression);
+}
+
+} // namespace
+
+FileDecompressionExecutor::FileDecompressionExecutor(ClientContext &context, const ScalarFunction &function,
+                                                     string path_p)
     : path(std::move(path_p)) {
-	executor = make_uniq<ExpressionExecutor>(codec.context, *codec.decompress_expression);
-	input.Initialize(codec.context, {LogicalType::BLOB, LogicalType::BOOLEAN, LogicalType::UBIGINT}, 1);
-	output.Initialize(codec.context, {FileCompressionFunction::StreamResultType()}, 1);
+	const vector<LogicalType> arguments {LogicalType::BLOB, LogicalType::BOOLEAN, LogicalType::UBIGINT};
+	expression = BindCodecFunction(context, function, arguments, FileCompressionFunction::StreamResultType());
+	executor = make_uniq<ExpressionExecutor>(context, *expression);
+	input.Initialize(context, arguments, 1);
+	output.Initialize(context, {FileCompressionFunction::StreamResultType()}, 1);
 }
 
 FileDecompressionExecutor::~FileDecompressionExecutor() {
@@ -469,11 +470,11 @@ idx_t FileDecompressionExecutor::Decode(const_data_ptr_t &in, const_data_ptr_t i
 	return decompressed_data.GetSize();
 }
 
-FileFrameScanExecutor::FileFrameScanExecutor(const FileCompressionCodec &codec) {
-	D_ASSERT(codec.frames_expression);
-	executor = make_uniq<ExpressionExecutor>(codec.context, *codec.frames_expression);
-	input.Initialize(codec.context, {LogicalType::BLOB}, 1);
-	output.Initialize(codec.context, {FileCompressionFunction::FramesResultType()}, 1);
+FileFrameScanExecutor::FileFrameScanExecutor(ClientContext &context, const ScalarFunction &function) {
+	expression = BindCodecFunction(context, function, {LogicalType::BLOB}, FileCompressionFunction::FramesResultType());
+	executor = make_uniq<ExpressionExecutor>(context, *expression);
+	input.Initialize(context, {LogicalType::BLOB}, 1);
+	output.Initialize(context, {FileCompressionFunction::FramesResultType()}, 1);
 }
 
 FileFrameScanExecutor::~FileFrameScanExecutor() {
