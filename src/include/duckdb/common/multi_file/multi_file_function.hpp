@@ -1005,7 +1005,7 @@ public:
 			// keep. Hence, we only reset if we are not resuming from a blocked scan.
 			scan_chunk.Reset();
 		}
-		auto res = job.reader->Scan(context, *gstate.global_state, *job.scan_state, scan_chunk);
+		auto res = job.reader->ScanOrPark(context, *gstate.global_state, *job.scan_state, scan_chunk, data_p);
 
 		data.resuming_blocked_scan = res.GetResultType() == AsyncResultType::BLOCKED;
 		if (res.GetResultType() == AsyncResultType::BLOCKED) {

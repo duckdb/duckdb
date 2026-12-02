@@ -277,6 +277,8 @@ public:
 	optional_idx GetScanAffinity(LocalTableFunctionState &lstate) override;
 	AsyncResult Scan(ClientContext &context, GlobalTableFunctionState &gstate, LocalTableFunctionState &lstate,
 	                 DataChunk &chunk) override;
+	AsyncResult ScanOrPark(ClientContext &context, GlobalTableFunctionState &gstate, LocalTableFunctionState &lstate,
+	                       DataChunk &chunk, const TableFunctionInput &input) override;
 	double GetProgressInFile(ClientContext &context) override;
 	InsertionOrderPreservingMap<Value> GetMetadata() const override;
 

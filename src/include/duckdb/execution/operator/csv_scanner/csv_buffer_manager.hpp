@@ -16,6 +16,7 @@ namespace duckdb {
 class AsyncTask;
 class CSVBuffer;
 class CSVStateMachine;
+class InterruptState;
 
 //! Residency of a buffer
 enum class CSVBufferResidency : uint8_t {
@@ -50,6 +51,10 @@ public:
 	//! Returns a buffer from a buffer id (starting from 0). If it's in the auto-detection then we cache new buffers
 	//! Otherwise we remove them from the cache if they are already there, or just return them bypassing the cache.
 	virtual shared_ptr<CSVBufferHandle> GetBuffer(const idx_t buffer_idx) = 0;
+	//! Load a buffer, or park the calling task through interrupt_state if the load waits for other threads. Returns
+	//! false if the task was parked: it is woken once they made progress, and loads the buffer by calling this again.
+	//! Defaults to GetBuffer
+	virtual bool TryLoadBuffer(const idx_t buffer_idx, const InterruptState &interrupt_state);
 	//! Pins and returns the buffer if that requires no I/O, otherwise only reports the buffer's residency
 	virtual CSVBufferResidency GetBufferResidency(const idx_t buffer_idx, shared_ptr<CSVBufferHandle> &handle) = 0;
 	virtual void ResetBuffer(const idx_t buffer_idx) = 0;

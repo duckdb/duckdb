@@ -19,79 +19,103 @@ bool CSVCompressedBufferManager::HasPredictableBufferRanges() const {
 }
 
 shared_ptr<CSVBufferHandle> CSVCompressedBufferManager::GetBuffer(const idx_t buffer_idx) {
-	unique_lock<mutex> guard(main_mutex);
-	bool helped = false;
-	while (true) {
-		if (buffer_idx < cached_buffers.size() && cached_buffers[buffer_idx]) {
-			UnpinPrevious(buffer_idx);
-			return cached_buffers[buffer_idx]->Pin(*file_handle);
-		}
-		if (loading.find(buffer_idx) != loading.end()) {
-			// another thread decodes this buffer: help it, then wait for it
-			if (!helped) {
-				helped = true;
-				guard.unlock();
-				reader.HelpDecode(buffer_idx);
-				guard.lock();
-				continue;
-			}
-			load_cv.wait(guard);
-			continue;
-		}
-		if (buffer_idx < decoded.size() && decoded[buffer_idx]) {
-			if (done && buffer_idx >= cached_buffers.size()) {
-				return nullptr;
-			}
-			throw InternalException("CSV buffer %llu of \"%s\" is needed again after it was released", buffer_idx,
-			                        GetFilePath());
-		}
-		if (buffer_idx > 0 && !reader.GetBlockExtent(buffer_idx).exists) {
-			return nullptr;
-		}
-		break;
+	shared_ptr<CSVBufferHandle> result;
+	TryGetBuffer(buffer_idx, nullptr, result);
+	return result;
+}
+
+bool CSVCompressedBufferManager::TryLoadBuffer(const idx_t buffer_idx, const InterruptState &interrupt_state) {
+	shared_ptr<CSVBufferHandle> result;
+	return TryGetBuffer(buffer_idx, &interrupt_state, result);
+}
+
+bool CSVCompressedBufferManager::TryPinDecoded(const idx_t buffer_idx, shared_ptr<CSVBufferHandle> &result) {
+	if (buffer_idx < cached_buffers.size() && cached_buffers[buffer_idx]) {
+		UnpinPrevious(buffer_idx);
+		result = cached_buffers[buffer_idx]->Pin(*file_handle);
+		return true;
 	}
-	loading.insert(buffer_idx);
-	guard.unlock();
+	if (buffer_idx < decoded.size() && decoded[buffer_idx]) {
+		if (PastLastBuffer(buffer_idx)) {
+			result = nullptr;
+			return true;
+		}
+		throw InternalException("CSV buffer %llu of \"%s\" is needed again after it was released", buffer_idx,
+		                        GetFilePath());
+	}
+	if (buffer_idx > 0 && !reader.GetBlockExtent(buffer_idx).exists) {
+		result = nullptr;
+		return true;
+	}
+	return false;
+}
+
+bool CSVCompressedBufferManager::TryGetBuffer(const idx_t buffer_idx,
+                                              optional_ptr<const InterruptState> interrupt_state,
+                                              shared_ptr<CSVBufferHandle> &result) {
 	shared_ptr<CSVBuffer> buffer;
-	try {
-		buffer = make_shared_ptr<CSVBuffer>(context, reader, buffer_size, buffer_idx);
-	} catch (...) {
-		guard.lock();
-		loading.erase(buffer_idx);
-		load_cv.notify_all();
-		throw;
+	{
+		lock_guard<mutex> guard(main_mutex);
+		if (TryPinDecoded(buffer_idx, result)) {
+			return true;
+		}
+		auto entry = pending.find(buffer_idx);
+		if (entry != pending.end()) {
+			buffer = entry->second;
+		}
 	}
-	guard.lock();
-	loading.erase(buffer_idx);
-	load_cv.notify_all();
+	if (!buffer) {
+		// threads that need the buffer at the same time decode into the buffer of the first one
+		auto allocated = make_shared_ptr<CSVBuffer>(context, buffer_size, buffer_idx);
+		lock_guard<mutex> guard(main_mutex);
+		if (TryPinDecoded(buffer_idx, result)) {
+			return true;
+		}
+		buffer = pending.emplace(buffer_idx, std::move(allocated)).first->second;
+	}
+	idx_t size;
+	if (!reader.TryDecode(buffer_idx, buffer->GetDataMutable(), interrupt_state, size)) {
+		return false;
+	}
+	lock_guard<mutex> guard(main_mutex);
+	if (buffer_idx >= decoded.size() || !decoded[buffer_idx]) {
+		FinishBuffer(buffer_idx, std::move(buffer), size);
+	}
+	if (!TryPinDecoded(buffer_idx, result)) {
+		throw InternalException("CSV buffer %llu of \"%s\" was not decoded", buffer_idx, GetFilePath());
+	}
+	return true;
+}
+
+void CSVCompressedBufferManager::FinishBuffer(const idx_t buffer_idx, shared_ptr<CSVBuffer> buffer, idx_t size) {
+	pending.erase(buffer_idx);
 	if (decoded.size() <= buffer_idx) {
 		decoded.resize(buffer_idx + 1, false);
 	}
 	decoded[buffer_idx] = true;
+	buffer->SetDecodedSize(size, size < buffer_size || reader.GetBlockExtent(buffer_idx).is_last);
 	// the compressed bytes the decoding read count as read from storage
 	auto progress = reader.GetProgress();
 	if (progress > counted_progress) {
 		file_handle->AddStoredBytesRead(progress - counted_progress);
 		counted_progress = progress;
 	}
-	file_handle->AddUncompressedBytesRead(buffer->GetBufferSize());
-	if (buffer->GetBufferSize() == 0 && buffer_idx > 0) {
+	file_handle->AddUncompressedBytesRead(size);
+	if (size == 0 && buffer_idx > 0) {
 		// the file ends with the buffer before, which was full
 		if (buffer_idx - 1 < cached_buffers.size() && cached_buffers[buffer_idx - 1]) {
 			cached_buffers[buffer_idx - 1]->last_buffer = true;
 		}
 		done = true;
-		return nullptr;
+		return;
 	}
 	if (cached_buffers.size() <= buffer_idx) {
 		cached_buffers.resize(buffer_idx + 1);
 	}
-	cached_buffers[buffer_idx] = buffer;
-	if (buffer->last_buffer) {
+	cached_buffers[buffer_idx] = std::move(buffer);
+	if (cached_buffers[buffer_idx]->last_buffer) {
 		done = true;
 	}
-	UnpinPrevious(buffer_idx);
-	return buffer->Pin(*file_handle);
 }
 
 void CSVCompressedBufferManager::UnpinPrevious(const idx_t buffer_idx) {
@@ -110,14 +134,15 @@ CSVBufferResidency CSVCompressedBufferManager::GetBufferResidency(const idx_t bu
 		handle = cached_buffers[buffer_idx]->Pin(*file_handle);
 		return CSVBufferResidency::IN_MEMORY;
 	}
-	if (loading.find(buffer_idx) != loading.end()) {
-		return CSVBufferResidency::NEEDS_LOAD;
-	}
-	if ((done && buffer_idx >= cached_buffers.size()) ||
-	    (buffer_idx > 0 && !reader.GetBlockExtent(buffer_idx).exists)) {
+	if (PastLastBuffer(buffer_idx) || (buffer_idx > 0 && !reader.GetBlockExtent(buffer_idx).exists)) {
 		return CSVBufferResidency::END_OF_FILE;
 	}
 	return CSVBufferResidency::NEEDS_LOAD;
+}
+
+bool CSVCompressedBufferManager::PastLastBuffer(const idx_t buffer_idx) const {
+	// the empty buffer after the last one can be decoded before the last one is: that one is still pending
+	return done && buffer_idx >= cached_buffers.size() && pending.find(buffer_idx) == pending.end();
 }
 
 CSVBufferExtent CSVCompressedBufferManager::GetBufferExtent(const idx_t buffer_idx) {
@@ -131,7 +156,7 @@ CSVBufferExtent CSVCompressedBufferManager::GetBufferExtent(const idx_t buffer_i
 		// the buffer was decoded, which tells whether it was the last one even for an exact multiple
 		extent.size = cached_buffers[buffer_idx]->GetBufferSize();
 		extent.is_last = cached_buffers[buffer_idx]->last_buffer;
-	} else if (done && buffer_idx >= cached_buffers.size()) {
+	} else if (PastLastBuffer(buffer_idx)) {
 		extent.exists = false;
 	}
 	return extent;
@@ -140,7 +165,7 @@ CSVBufferExtent CSVCompressedBufferManager::GetBufferExtent(const idx_t buffer_i
 vector<unique_ptr<AsyncTask>> CSVCompressedBufferManager::ScheduleBufferLoad(const idx_t buffer_idx) {
 	{
 		lock_guard<mutex> guard(main_mutex);
-		if ((buffer_idx < decoded.size() && decoded[buffer_idx]) || loading.find(buffer_idx) != loading.end()) {
+		if (buffer_idx < decoded.size() && decoded[buffer_idx]) {
 			return vector<unique_ptr<AsyncTask>>();
 		}
 	}
@@ -179,8 +204,8 @@ bool CSVCompressedBufferManager::Done() const {
 }
 
 void CSVCompressedBufferManager::ResetBufferManager() {
-	unique_lock<mutex> guard(main_mutex);
-	load_cv.wait(guard, [&]() { return loading.empty(); });
+	lock_guard<mutex> guard(main_mutex);
+	pending.clear();
 	cached_buffers.clear();
 	reset_when_possible.clear();
 	decoded.clear();

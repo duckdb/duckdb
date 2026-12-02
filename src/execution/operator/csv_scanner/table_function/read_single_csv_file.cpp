@@ -7,6 +7,7 @@
 #include "duckdb/execution/operator/persistent/csv_rejects_table.hpp"
 #include "duckdb/function/table/read_csv.hpp"
 #include "duckdb/main/database.hpp"
+#include "duckdb/parallel/interrupt.hpp"
 
 namespace duckdb {
 
@@ -433,6 +434,21 @@ static void ReadSingleCSVFileFinishBatch(ClientContext &context, TableFunctionIn
 	gstate.state.FinishScan(std::move(lstate.state.csv_reader));
 }
 
+//! Load a buffer the scan needs - if the load waits for other threads, the calling task is parked if it can be.
+//! Returns false if it was parked: the scan loads the buffer again once it is woken
+static bool LoadBuffer(CSVBufferManager &buffer_manager, idx_t buffer_idx, TableFunctionInput &input) {
+	if (input.results_execution_mode != AsyncResultsExecutionMode::TASK_EXECUTOR || !input.interrupt_state ||
+	    !input.interrupt_state->CanCallback()) {
+		buffer_manager.GetBuffer(buffer_idx);
+		return true;
+	}
+	if (buffer_manager.TryLoadBuffer(buffer_idx, *input.interrupt_state)) {
+		return true;
+	}
+	input.async_result = AsyncResultType::BLOCKED;
+	return false;
+}
+
 static void ReadSingleCSVFileFunction(ClientContext &context, TableFunctionInput &input, DataChunk &output) {
 	auto &gstate = input.global_state->Cast<ReadSingleCSVFileGlobalState>();
 	auto &lstate = input.local_state->Cast<ReadSingleCSVFileLocalState>();
@@ -449,6 +465,10 @@ static void ReadSingleCSVFileFunction(ClientContext &context, TableFunctionInput
 			}
 		}
 		if (lstate.state.claim_state == CSVLocalState::ClaimState::PENDING) {
+			// the scanner starts by pinning the buffer of the start of the part
+			if (!LoadBuffer(*lstate.state.file_scan->buffer_manager, lstate.state.iterator.GetBufferIdx(), input)) {
+				return;
+			}
 			lstate.state.Materialize();
 		}
 		auto &csv_reader = *lstate.state.csv_reader;
@@ -458,7 +478,9 @@ static void ReadSingleCSVFileFunction(ClientContext &context, TableFunctionInput
 			gstate.file_scan->CountBytesScanned(*csv_reader.buffer_manager);
 			if (csv_reader.IsSuspended()) {
 				// the scanner needs a buffer that is not in memory - load it and resume
-				csv_reader.buffer_manager->GetBuffer(csv_reader.PendingBufferIdx());
+				if (!LoadBuffer(*csv_reader.buffer_manager, csv_reader.PendingBufferIdx(), input)) {
+					return;
+				}
 				continue;
 			}
 			if (output.size() != 0) {

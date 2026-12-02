@@ -8,7 +8,6 @@
 
 #pragma once
 
-#include "duckdb/common/condition_variable.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_buffer_manager.hpp"
 
@@ -17,13 +16,15 @@ class CompressedFileReader;
 
 //! Buffer manager for compressed files that are read in blocks of decompressed data: buffer k is block k of the
 //! CompressedFileReader. Every buffer but the last is full, so the parts of the file are handed out before it is
-//! decompressed. A buffer is decoded by the thread that needs it first - in parallel where the format allows it
+//! decompressed. A buffer is decoded by the threads that need it - in parallel where the format allows it. A thread
+//! whose buffer waits for other threads (e.g. for the buffer before it to be decoded) parks its task
 class CSVCompressedBufferManager : public CSVBufferManager {
 public:
 	CSVCompressedBufferManager(ClientContext &context, const CSVReaderOptions &options, const OpenFileInfo &file,
 	                           bool per_file_single_threaded, unique_ptr<CSVFileHandle> file_handle);
 
 	shared_ptr<CSVBufferHandle> GetBuffer(const idx_t buffer_idx) override;
+	bool TryLoadBuffer(const idx_t buffer_idx, const InterruptState &interrupt_state) override;
 	CSVBufferResidency GetBufferResidency(const idx_t buffer_idx, shared_ptr<CSVBufferHandle> &handle) override;
 	void ResetBuffer(const idx_t buffer_idx) override;
 	bool Done() const override;
@@ -33,14 +34,22 @@ public:
 	vector<unique_ptr<AsyncTask>> ScheduleBufferLoad(const idx_t buffer_idx) override;
 
 private:
+	//! Decode a buffer and pin it, parking the calling task if the decode waits for other threads and it has an
+	//! interrupt state. Returns false if it was parked
+	bool TryGetBuffer(const idx_t buffer_idx, optional_ptr<const InterruptState> interrupt_state,
+	                  shared_ptr<CSVBufferHandle> &result);
+	//! Pin a buffer that was decoded, or find it past the end of the file, with the lock held. Returns false if it
+	//! still has to be decoded
+	bool TryPinDecoded(const idx_t buffer_idx, shared_ptr<CSVBufferHandle> &result);
+	void FinishBuffer(const idx_t buffer_idx, shared_ptr<CSVBuffer> buffer, idx_t size);
+	//! Whether the file ends before the buffer, as the last buffer was decoded, with the lock held
+	bool PastLastBuffer(const idx_t buffer_idx) const;
 	//! Releases the pin of the predecessor of an accessed buffer
 	void UnpinPrevious(const idx_t buffer_idx);
 
 	CompressedFileReader &reader;
-	//! Signalled when a buffer was decoded
-	condition_variable load_cv;
-	//! The buffers being decoded
-	unordered_set<idx_t> loading;
+	//! The buffers that are being decoded, by every thread that needs them
+	unordered_map<idx_t, shared_ptr<CSVBuffer>> pending;
 	//! The buffers that were decoded, a decoded buffer is not decoded again (until the manager is reset)
 	vector<bool> decoded;
 	unordered_set<idx_t> reset_when_possible;

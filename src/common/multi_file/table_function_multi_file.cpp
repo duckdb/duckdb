@@ -8,6 +8,7 @@
 #include "duckdb/execution/execution_context.hpp"
 #include "duckdb/function/function_set.hpp"
 #include "duckdb/parallel/async_result.hpp"
+#include "duckdb/parallel/interrupt.hpp"
 #include "duckdb/parallel/thread_context.hpp"
 #include "duckdb/parser/tableref/table_function_ref.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
@@ -398,12 +399,30 @@ optional_idx TableFunctionFileReader::GetScanAffinity(LocalTableFunctionState &l
 
 AsyncResult TableFunctionFileReader::Scan(ClientContext &context, GlobalTableFunctionState &gstate,
                                           LocalTableFunctionState &lstate_p, DataChunk &chunk) {
+	TableFunctionInput caller(nullptr, nullptr, nullptr);
+	return ScanOrPark(context, gstate, lstate_p, chunk, caller);
+}
+
+AsyncResult TableFunctionFileReader::ScanOrPark(ClientContext &context, GlobalTableFunctionState &gstate,
+                                                LocalTableFunctionState &lstate_p, DataChunk &chunk,
+                                                const TableFunctionInput &caller) {
 	auto &lstate = lstate_p.Cast<TableFunctionMultiFileLocalState>();
 	TableFunctionInput input(bind_data.get(), lstate.local_state.get(), global_state.get());
-	// the wrapped function is always run synchronously - the multi file reader drives the async results itself
+	// the multi file reader drives the async results itself - the wrapped function can only park the calling task
 	input.async_result = AsyncResultType::IMPLICIT;
 	input.results_execution_mode = AsyncResultsExecutionMode::SYNCHRONOUS;
+	if (caller.results_execution_mode == AsyncResultsExecutionMode::TASK_EXECUTOR && caller.interrupt_state &&
+	    caller.interrupt_state->CanCallback()) {
+		input.results_execution_mode = AsyncResultsExecutionMode::TASK_EXECUTOR;
+		input.interrupt_state = caller.interrupt_state;
+	}
 	function.function(context, input, chunk);
+	if (input.async_result.GetResultType() == AsyncResultType::BLOCKED) {
+		if (input.async_result.HasTasks() || chunk.size() > 0) {
+			throw InternalException("TableFunctionFileReader: a wrapped table function can only park the calling task");
+		}
+		return std::move(input.async_result);
+	}
 	if (!lstate.batch_metrics_collected || chunk.size() == 0) {
 		// the file may already have been finished while this batch was scanned, so what the scan counted is collected
 		// here - once the first scan of the batch has run (Parquet counts a row group then), and again when the batch

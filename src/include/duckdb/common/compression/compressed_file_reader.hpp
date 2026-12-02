@@ -10,7 +10,6 @@
 
 #include "duckdb/common/atomic.hpp"
 #include "duckdb/common/common.hpp"
-#include "duckdb/common/condition_variable.hpp"
 #include "duckdb/common/deque.hpp"
 #include "duckdb/common/enums/file_compression_type.hpp"
 #include "duckdb/common/error_data.hpp"
@@ -19,6 +18,7 @@
 #include "duckdb/common/serializer/async_memory_governor.hpp"
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/function/file_compression_function.hpp"
+#include "duckdb/parallel/interrupt.hpp"
 
 namespace duckdb {
 class AsyncTask;
@@ -43,7 +43,9 @@ struct CompressedBlockExtent {
 //! with a content size), so the blocks of such files are decoded in parallel. The other blocks are decoded in order,
 //! each continuing the decoder of the block before it.
 //! The compressed data is read in chunks by I/O tasks the reader schedules on the async I/O pool (ScheduleIO), and by
-//! Decode itself for data that was not read yet - so progress never depends on the I/O tasks.
+//! TryDecode itself for data that was not read yet - so progress never depends on the I/O tasks.
+//! A decode that has to wait for other threads (for its turn, for parts of the block other threads decode, or for
+//! their reads) parks the calling task, which is woken once they made progress.
 class CompressedFileReader : public enable_shared_from_this<CompressedFileReader> {
 	friend class CompressedFileReadTask;
 
@@ -66,12 +68,14 @@ public:
 	//! Tasks that read the compressed data the block is decoded from, to run on the async I/O pool. Returns no tasks
 	//! if that data was read already
 	DUCKDB_API vector<unique_ptr<AsyncTask>> ScheduleIO(idx_t block_idx);
-	//! Decode a block into buffer, which holds BlockSize() bytes. Returns the size of the block, 0 if the file ends
-	//! before it. Reads the compressed data that was not read yet. Every block is decoded once (until Reset)
-	DUCKDB_API idx_t Decode(idx_t block_idx, data_ptr_t buffer);
-	//! Help another thread decode a block: decodes parts of the block if it is decoded on its own and parts are
-	//! left. Returns before the block is decoded, the thread that called Decode returns once it is
-	DUCKDB_API void HelpDecode(idx_t block_idx);
+	//! Decode a block into buffer, which holds BlockSize() bytes, and set size to the size of the block (0 if the file
+	//! ends before it). Reads the compressed data that was not read yet. Several threads can decode a block at once,
+	//! with the same buffer: they share the work where the format allows it. Every block is decoded once (until
+	//! Reset), later calls return its size.
+	//! If the decode has to wait for other threads, it parks the caller through interrupt_state and returns false;
+	//! the caller calls it again once it is woken. Without an interrupt state it waits instead
+	DUCKDB_API bool TryDecode(idx_t block_idx, data_ptr_t buffer, optional_ptr<const InterruptState> interrupt_state,
+	                          idx_t &size);
 	//! The compressed bytes the decoded blocks were decoded from
 	DUCKDB_API idx_t GetProgress() const;
 	//! Allow the blocks to be decoded again, e.g. to scan the file again
@@ -97,20 +101,42 @@ private:
 	struct IndependentDecode;
 	//! How a block is decoded
 	enum class BlockKind : uint8_t { UNKNOWN, PAST_END, INDEPENDENT, IN_ORDER };
+	//! What a step of decoding a block needs next
+	enum class DecodeStep : uint8_t { RETRY, WAIT };
+	//! Holds the lock of the reader. The callers woken while it is held are called back once it is released: a woken
+	//! task can still be on its way to being descheduled, and may need the lock to get there
+	class ReaderGuard {
+	public:
+		explicit ReaderGuard(CompressedFileReader &reader);
+		~ReaderGuard();
+		void lock();
+		void unlock();
+		bool owns_lock() const;
+
+	private:
+		CompressedFileReader &reader;
+		unique_lock<mutex> guard;
+	};
 
 private:
 	BlockKind ClassifyBlock(idx_t block_idx) const;
-	//! Read (or wait for reads) until the block can be classified, with the lock held
-	BlockKind ClassifyBlockWithReads(unique_lock<mutex> &guard, idx_t block_idx);
+	//! Wait until other threads made progress, with the lock held: parks the caller and returns true if it has an
+	//! interrupt state, blocks otherwise
+	bool Wait(ReaderGuard &guard, optional_ptr<const InterruptState> interrupt_state);
+	//! Wake the callers that wait for progress, with the lock held - they are called back once it is released
+	void WakeWaiters();
+	void SetError(ErrorData new_error);
+	optional_idx DecodedSize(idx_t block_idx) const;
 	//! Read the next chunk with the lock held - it is released during the read. Returns false if no read was
 	//! possible (the file was read up to the read-ahead limit, or a read is in flight that has to finish first)
-	bool ReadNextChunk(unique_lock<mutex> &guard, bool ignore_read_ahead_limit);
-	//! Read (or wait for reads) until the compressed data up to end was read, with the lock held
-	void ReadUntil(unique_lock<mutex> &guard, idx_t end);
+	bool ReadNextChunk(ReaderGuard &guard, bool ignore_read_ahead_limit);
+	//! Read until the compressed data up to end was read, with the lock held. Returns false if that needs reads of
+	//! other threads to finish
+	bool ReadUntil(ReaderGuard &guard, idx_t end);
 	//! Read for the I/O task of a block, which stops at the read-ahead limit rather than waiting
 	void ReadForBlock(idx_t block_idx);
 	//! Feed the chunks that became ready to the frame scanner, without the lock while scanning
-	void ScanChunks(unique_lock<mutex> &guard);
+	void ScanChunks(ReaderGuard &guard);
 	void AddFrames(const vector<FileCompressionFrame> &frames);
 	//! The rest of the stream, from the given frame on, is decoded in order
 	void StartInOrderDecoding(idx_t compressed_start, idx_t decompressed_start);
@@ -123,14 +149,14 @@ private:
 	vector<shared_ptr<CompressedChunk>> GetChunks(idx_t start, idx_t end) const;
 	void ThrowIfError() const;
 
-	idx_t DecodeIndependent(unique_lock<mutex> &guard, idx_t block_idx, data_ptr_t buffer);
+	DecodeStep DecodeIndependent(ReaderGuard &guard, idx_t block_idx, data_ptr_t buffer);
 	//! Decode the pieces of the block no thread took yet, with the lock held - it is released while decoding
-	void DecodePieces(unique_lock<mutex> &guard, IndependentDecode &decode);
+	void DecodePieces(ReaderGuard &guard, IndependentDecode &decode);
 	void DecodePiece(const IndependentDecode &decode, const FramePiece &piece, FileDecompressionExecutor &decoder);
 	//! A decoder for a piece, reusing one whose stream was completed (with the lock held)
 	unique_ptr<FileDecompressionExecutor> GetPieceDecoder();
-	idx_t DecodeInOrder(unique_lock<mutex> &guard, idx_t block_idx, data_ptr_t buffer);
-	void FinishBlock(idx_t block_idx, idx_t compressed_end);
+	DecodeStep DecodeInOrder(ReaderGuard &guard, idx_t block_idx, data_ptr_t buffer);
+	void FinishBlock(idx_t block_idx, idx_t compressed_end, idx_t size);
 
 private:
 	ClientContext &context;
@@ -148,8 +174,10 @@ private:
 	ManagedAsyncMemoryGovernor memory_governor;
 
 	mutable mutex lock;
-	//! Signalled when a read finished, a block was decoded, or an error occurred
-	condition_variable cv;
+	//! The callers waiting for other threads, woken when a read, a scan, a piece or a block finished, or on an error
+	StateWithBlockableTasks waiters;
+	//! The woken callers, called back when the lock is released
+	vector<InterruptState> woken;
 	bool has_error = false;
 	ErrorData error;
 
@@ -181,6 +209,11 @@ private:
 	idx_t in_order_compressed_position = 0;
 	//! Whether a thread is decoding the next block in order
 	bool in_order_busy = false;
+	//! Whether decoding the next block in order started, and where it got: a decode that waits for reads in the middle
+	//! of a block is continued by the next call
+	bool in_order_block_started = false;
+	idx_t in_order_block_skip = 0;
+	idx_t in_order_block_produced = 0;
 	//! The decompressed size of the file, once decoding in order reached its end
 	optional_idx in_order_decompressed_size;
 
@@ -188,8 +221,8 @@ private:
 	unordered_map<idx_t, shared_ptr<IndependentDecode>> active_decodes;
 	//! Decoders of pieces that completed their stream, to decode other pieces with
 	vector<unique_ptr<FileDecompressionExecutor>> piece_decoders;
-	//! The blocks that were decoded, to release the compressed data no block needs anymore
-	vector<bool> decoded_blocks;
+	//! The sizes of the blocks that were decoded, to release the compressed data no block needs anymore
+	vector<optional_idx> decoded_sizes;
 	idx_t first_undecoded_block = 0;
 	atomic<idx_t> progress {0};
 };

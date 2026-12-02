@@ -1,6 +1,5 @@
 #include "duckdb/execution/operator/csv_scanner/csv_buffer.hpp"
 #include "duckdb/common/string_util.hpp"
-#include "duckdb/common/compression/compressed_file_reader.hpp"
 #include "duckdb/main/client_context.hpp"
 
 namespace duckdb {
@@ -25,12 +24,15 @@ CSVBuffer::CSVBuffer(ClientContext &context, idx_t requested_size_p, idx_t actua
       global_csv_start(global_csv_start_p), random_access(true), buffer_idx(buffer_idx_p) {
 }
 
-CSVBuffer::CSVBuffer(ClientContext &context, CompressedFileReader &reader, idx_t buffer_size, idx_t buffer_idx_p)
-    : context(context), requested_size(buffer_size), global_csv_start(buffer_idx_p * buffer_size),
-      buffer_idx(buffer_idx_p) {
+CSVBuffer::CSVBuffer(ClientContext &context, idx_t buffer_size, idx_t buffer_idx_p)
+    : context(context), actual_buffer_size(0), requested_size(buffer_size),
+      global_csv_start(buffer_idx_p * buffer_size), buffer_idx(buffer_idx_p) {
 	AllocateBuffer(buffer_size);
-	actual_buffer_size = reader.Decode(buffer_idx, handle.GetDataMutable());
-	last_buffer = actual_buffer_size < buffer_size || reader.GetBlockExtent(buffer_idx).is_last;
+}
+
+void CSVBuffer::SetDecodedSize(idx_t size, bool is_last) {
+	actual_buffer_size = size;
+	last_buffer = is_last;
 }
 
 void CSVBuffer::Load(CSVFileHandle &file_handle) {

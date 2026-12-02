@@ -38,6 +38,11 @@ bool CSVBufferManager::HasKnownBufferRanges() const {
 	return file_handle->HasKnownBufferRanges();
 }
 
+bool CSVBufferManager::TryLoadBuffer(const idx_t buffer_idx, const InterruptState &interrupt_state) {
+	GetBuffer(buffer_idx);
+	return true;
+}
+
 bool CSVBufferManager::HasPredictableBufferRanges() const {
 	return false;
 }

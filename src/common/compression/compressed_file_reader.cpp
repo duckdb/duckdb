@@ -137,31 +137,72 @@ CompressedFileReader::BlockKind CompressedFileReader::ClassifyBlock(idx_t block_
 	return BlockKind::UNKNOWN;
 }
 
-CompressedFileReader::BlockKind CompressedFileReader::ClassifyBlockWithReads(unique_lock<mutex> &guard,
-                                                                             idx_t block_idx) {
-	while (true) {
-		ThrowIfError();
-		auto kind = ClassifyBlock(block_idx);
-		if (kind != BlockKind::UNKNOWN) {
-			return kind;
+bool CompressedFileReader::Wait(ReaderGuard &guard, optional_ptr<const InterruptState> interrupt_state) {
+	// the waiters are registered, and taken to be woken, with the lock held - so no wake-up is lost
+	if (interrupt_state && interrupt_state->CanCallback()) {
+		annotated_lock_guard<annotated_mutex> waiters_guard(waiters.lock);
+		if (waiters.BlockTask(*interrupt_state)) {
+			return true;
 		}
-		if (scanning) {
-			// the chunks read so far may tell
-			cv.wait(guard);
-			continue;
-		}
-		if (ReadNextChunk(guard, true)) {
-			continue;
-		}
-		if (reads_in_flight == 0) {
-			throw InternalException("CompressedFileReader: the file was read but block %llu cannot be classified",
-			                        block_idx);
-		}
-		cv.wait(guard);
+	}
+	auto signal = make_shared_ptr<InterruptDoneSignalState>();
+	{
+		annotated_lock_guard<annotated_mutex> waiters_guard(waiters.lock);
+		waiters.BlockTask(InterruptState(weak_ptr<InterruptDoneSignalState>(signal)));
+	}
+	guard.unlock();
+	signal->Await();
+	guard.lock();
+	return false;
+}
+
+CompressedFileReader::ReaderGuard::ReaderGuard(CompressedFileReader &reader_p)
+    : reader(reader_p), guard(reader_p.lock) {
+}
+
+CompressedFileReader::ReaderGuard::~ReaderGuard() {
+	if (guard.owns_lock()) {
+		unlock();
 	}
 }
 
-bool CompressedFileReader::ReadNextChunk(unique_lock<mutex> &guard, bool ignore_read_ahead_limit) {
+void CompressedFileReader::ReaderGuard::lock() {
+	guard.lock();
+}
+
+void CompressedFileReader::ReaderGuard::unlock() {
+	auto woken = std::move(reader.woken);
+	reader.woken.clear();
+	guard.unlock();
+	for (auto &entry : woken) {
+		entry.Callback();
+	}
+}
+
+bool CompressedFileReader::ReaderGuard::owns_lock() const {
+	return guard.owns_lock();
+}
+
+void CompressedFileReader::WakeWaiters() {
+	annotated_lock_guard<annotated_mutex> waiters_guard(waiters.lock);
+	for (auto &entry : waiters.TakeBlockedTasks()) {
+		woken.push_back(std::move(entry));
+	}
+}
+
+void CompressedFileReader::SetError(ErrorData new_error) {
+	if (!has_error) {
+		has_error = true;
+		error = std::move(new_error);
+	}
+	WakeWaiters();
+}
+
+optional_idx CompressedFileReader::DecodedSize(idx_t block_idx) const {
+	return block_idx < decoded_sizes.size() ? decoded_sizes[block_idx] : optional_idx();
+}
+
+bool CompressedFileReader::ReadNextChunk(ReaderGuard &guard, bool ignore_read_ahead_limit) {
 	if (next_read_offset >= file_size || reads_in_flight >= MAX_READS_IN_FLIGHT) {
 		return false;
 	}
@@ -194,45 +235,36 @@ bool CompressedFileReader::ReadNextChunk(unique_lock<mutex> &guard, bool ignore_
 	guard.lock();
 	reads_in_flight--;
 	if (failed) {
-		if (!has_error) {
-			has_error = true;
-			error = std::move(read_error);
-		}
-		cv.notify_all();
+		SetError(std::move(read_error));
 		error.Throw();
 	}
 	chunk->ready = true;
 	ScanChunks(guard);
-	cv.notify_all();
+	WakeWaiters();
 	return true;
 }
 
-void CompressedFileReader::ReadUntil(unique_lock<mutex> &guard, idx_t end) {
+bool CompressedFileReader::ReadUntil(ReaderGuard &guard, idx_t end) {
 	end = MinValue<idx_t>(end, file_size);
-	while (true) {
+	while (next_read_offset < end) {
 		ThrowIfError();
-		if (next_read_offset < end) {
-			if (!ReadNextChunk(guard, true)) {
-				cv.wait(guard);
-			}
-			continue;
+		if (!ReadNextChunk(guard, true)) {
+			return false;
 		}
-		bool all_ready = true;
-		for (auto &chunk : chunks) {
-			if (chunk->offset >= end) {
-				break;
-			}
-			all_ready = all_ready && chunk->ready;
-		}
-		if (all_ready) {
-			return;
-		}
-		cv.wait(guard);
 	}
+	for (auto &chunk : chunks) {
+		if (chunk->offset >= end) {
+			break;
+		}
+		if (!chunk->ready) {
+			return false;
+		}
+	}
+	return true;
 }
 
 void CompressedFileReader::ReadForBlock(idx_t block_idx) {
-	unique_lock<mutex> guard(lock);
+	ReaderGuard guard(*this);
 	while (!has_error) {
 		auto kind = ClassifyBlock(block_idx);
 		idx_t target;
@@ -258,11 +290,8 @@ void CompressedFileReader::ReadForBlock(idx_t block_idx) {
 			return;
 		}
 		if (!ReadNextChunk(guard, false)) {
-			// the read-ahead limit was reached (the decode reads the rest), or reads are in flight
-			if (reads_in_flight == 0) {
-				return;
-			}
-			cv.wait(guard);
+			// the read-ahead limit was reached or reads are in flight: the decode reads the rest
+			return;
 		}
 	}
 }
@@ -292,7 +321,7 @@ vector<unique_ptr<AsyncTask>> CompressedFileReader::ScheduleIO(idx_t block_idx) 
 	return tasks;
 }
 
-void CompressedFileReader::ScanChunks(unique_lock<mutex> &guard) {
+void CompressedFileReader::ScanChunks(ReaderGuard &guard) {
 	if (!scanner || scanning) {
 		// a thread that is scanning already scans the chunks that become ready meanwhile
 		return;
@@ -324,17 +353,13 @@ void CompressedFileReader::ScanChunks(unique_lock<mutex> &guard) {
 		guard.lock();
 		if (scan_error.HasError()) {
 			scanning = false;
-			if (!has_error) {
-				has_error = true;
-				error = std::move(scan_error);
-			}
-			cv.notify_all();
+			SetError(std::move(scan_error));
 			error.Throw();
 		}
 		scanned_end = chunk->End();
 		AddFrames(found_frames);
 		found_frames.clear();
-		cv.notify_all();
+		WakeWaiters();
 		if (!recognized && scanner) {
 			// the rest of the stream does not consist of frames the scanner knows
 			StartInOrderDecoding(next_frame_compressed_start, next_frame_decompressed_start);
@@ -461,32 +486,57 @@ vector<shared_ptr<CompressedFileReader::CompressedChunk>> CompressedFileReader::
 	return result;
 }
 
-void CompressedFileReader::FinishBlock(idx_t block_idx, idx_t compressed_end) {
-	if (decoded_blocks.size() <= block_idx) {
-		decoded_blocks.resize(block_idx + 1, false);
+void CompressedFileReader::FinishBlock(idx_t block_idx, idx_t compressed_end, idx_t size) {
+	if (decoded_sizes.size() <= block_idx) {
+		decoded_sizes.resize(block_idx + 1);
 	}
-	decoded_blocks[block_idx] = true;
-	while (first_undecoded_block < decoded_blocks.size() && decoded_blocks[first_undecoded_block]) {
+	decoded_sizes[block_idx] = size;
+	while (first_undecoded_block < decoded_sizes.size() && decoded_sizes[first_undecoded_block].IsValid()) {
 		first_undecoded_block++;
 	}
 	if (compressed_end > progress.load(std::memory_order_relaxed)) {
 		progress.store(compressed_end, std::memory_order_relaxed);
 	}
 	ReleaseChunks();
-	cv.notify_all();
+	WakeWaiters();
 }
 
-idx_t CompressedFileReader::Decode(idx_t block_idx, data_ptr_t buffer) {
-	unique_lock<mutex> guard(lock);
-	switch (ClassifyBlockWithReads(guard, block_idx)) {
-	case BlockKind::PAST_END:
-		return 0;
-	case BlockKind::INDEPENDENT:
-		return DecodeIndependent(guard, block_idx, buffer);
-	case BlockKind::IN_ORDER:
-		return DecodeInOrder(guard, block_idx, buffer);
-	default:
-		throw InternalException("CompressedFileReader: unexpected block kind");
+bool CompressedFileReader::TryDecode(idx_t block_idx, data_ptr_t buffer,
+                                     optional_ptr<const InterruptState> interrupt_state, idx_t &size) {
+	ReaderGuard guard(*this);
+	while (true) {
+		ThrowIfError();
+		auto decoded_size = DecodedSize(block_idx);
+		if (decoded_size.IsValid()) {
+			size = decoded_size.GetIndex();
+			return true;
+		}
+		DecodeStep step;
+		switch (ClassifyBlock(block_idx)) {
+		case BlockKind::PAST_END:
+			size = 0;
+			return true;
+		case BlockKind::INDEPENDENT:
+			step = DecodeIndependent(guard, block_idx, buffer);
+			break;
+		case BlockKind::IN_ORDER:
+			step = DecodeInOrder(guard, block_idx, buffer);
+			break;
+		default:
+			// read on until it is known how the block is decoded - the chunks read so far may tell once scanned
+			if (!scanning && ReadNextChunk(guard, true)) {
+				continue;
+			}
+			if (!scanning && reads_in_flight == 0) {
+				throw InternalException("CompressedFileReader: the file was read but block %llu cannot be classified",
+				                        block_idx);
+			}
+			step = DecodeStep::WAIT;
+			break;
+		}
+		if (step == DecodeStep::WAIT && Wait(guard, interrupt_state)) {
+			return false;
+		}
 	}
 }
 
@@ -539,6 +589,7 @@ struct CompressedFileReader::IndependentDecode {
 	data_ptr_t buffer;
 	idx_t block_start;
 	idx_t block_end;
+	idx_t compressed_end;
 	vector<FramePiece> pieces;
 	idx_t next_piece = 0;
 	idx_t finished_pieces = 0;
@@ -546,58 +597,73 @@ struct CompressedFileReader::IndependentDecode {
 	ErrorData error;
 };
 
-idx_t CompressedFileReader::DecodeIndependent(unique_lock<mutex> &guard, idx_t block_idx, data_ptr_t buffer) {
-	idx_t compressed_start, compressed_end, decompressed_start;
-	IndependentInput(block_idx, compressed_start, compressed_end, decompressed_start);
-	const auto known_end =
-	    index_decompressed_size.IsValid() ? index_decompressed_size.GetIndex() : next_frame_decompressed_start;
-	auto decode = make_shared_ptr<IndependentDecode>();
-	decode->buffer = buffer;
-	decode->block_start = block_idx * block_size;
-	decode->block_end = MinValue<idx_t>(decode->block_start + block_size, known_end);
-	ReadUntil(guard, compressed_end);
-	// split the frames into pieces of at least PIECE_SIZE decompressed bytes
-	auto frame =
-	    std::upper_bound(frames.begin(), frames.end(), decode->block_start,
-	                     [](idx_t offset, const FrameEntry &entry) { return offset < entry.decompressed_start; });
-	D_ASSERT(frame != frames.begin());
-	--frame;
-	while (frame != frames.end() && frame->decompressed_start < decode->block_end) {
-		FramePiece piece;
-		piece.compressed_start = frame->compressed_start;
-		piece.decompressed_start = frame->decompressed_start;
-		do {
-			piece.compressed_end = frame->compressed_end;
-			++frame;
-			piece.decompressed_end = frame == frames.end() ? known_end : frame->decompressed_start;
-		} while (frame != frames.end() && frame->decompressed_start < decode->block_end &&
-		         piece.decompressed_end - piece.decompressed_start < PIECE_SIZE);
-		piece.input = GetChunks(piece.compressed_start, piece.compressed_end);
-		decode->pieces.push_back(std::move(piece));
-	}
-	active_decodes[block_idx] = decode;
-	DecodePieces(guard, *decode);
-	// wait for the pieces other threads decode
-	cv.wait(guard, [&]() { return decode->finished_pieces == decode->pieces.size(); });
-	active_decodes.erase(block_idx);
-	if (decode->failed) {
-		decode->error.Throw();
-	}
-	FinishBlock(block_idx, compressed_end);
-	return decode->block_end - decode->block_start;
-}
-
-void CompressedFileReader::HelpDecode(idx_t block_idx) {
-	unique_lock<mutex> guard(lock);
+CompressedFileReader::DecodeStep CompressedFileReader::DecodeIndependent(ReaderGuard &guard, idx_t block_idx,
+                                                                         data_ptr_t buffer) {
 	auto entry = active_decodes.find(block_idx);
 	if (entry == active_decodes.end()) {
-		return;
+		idx_t compressed_start, compressed_end, decompressed_start;
+		IndependentInput(block_idx, compressed_start, compressed_end, decompressed_start);
+		if (!ReadUntil(guard, compressed_end)) {
+			return DecodeStep::WAIT;
+		}
+		if (DecodedSize(block_idx).IsValid()) {
+			// another thread decoded the block while this one read
+			return DecodeStep::RETRY;
+		}
+		entry = active_decodes.find(block_idx);
 	}
+	if (entry == active_decodes.end()) {
+		idx_t compressed_start, compressed_end, decompressed_start;
+		IndependentInput(block_idx, compressed_start, compressed_end, decompressed_start);
+		const auto known_end =
+		    index_decompressed_size.IsValid() ? index_decompressed_size.GetIndex() : next_frame_decompressed_start;
+		auto decode = make_shared_ptr<IndependentDecode>();
+		decode->buffer = buffer;
+		decode->block_start = block_idx * block_size;
+		decode->block_end = MinValue<idx_t>(decode->block_start + block_size, known_end);
+		decode->compressed_end = compressed_end;
+		// split the frames into pieces of at least PIECE_SIZE decompressed bytes
+		auto frame =
+		    std::upper_bound(frames.begin(), frames.end(), decode->block_start,
+		                     [](idx_t offset, const FrameEntry &entry) { return offset < entry.decompressed_start; });
+		D_ASSERT(frame != frames.begin());
+		--frame;
+		while (frame != frames.end() && frame->decompressed_start < decode->block_end) {
+			FramePiece piece;
+			piece.compressed_start = frame->compressed_start;
+			piece.decompressed_start = frame->decompressed_start;
+			do {
+				piece.compressed_end = frame->compressed_end;
+				++frame;
+				piece.decompressed_end = frame == frames.end() ? known_end : frame->decompressed_start;
+			} while (frame != frames.end() && frame->decompressed_start < decode->block_end &&
+			         piece.decompressed_end - piece.decompressed_start < PIECE_SIZE);
+			piece.input = GetChunks(piece.compressed_start, piece.compressed_end);
+			decode->pieces.push_back(std::move(piece));
+		}
+		entry = active_decodes.emplace(block_idx, std::move(decode)).first;
+	}
+	// every thread that needs the block decodes the pieces nobody took yet
 	auto decode = entry->second;
 	DecodePieces(guard, *decode);
+	if (decode->finished_pieces < decode->pieces.size()) {
+		// other threads decode the rest
+		return DecodeStep::WAIT;
+	}
+	auto active = active_decodes.find(block_idx);
+	if (active != active_decodes.end() && active->second == decode) {
+		// the first thread that sees the pieces finished completes the block
+		active_decodes.erase(active);
+		if (decode->failed) {
+			SetError(std::move(decode->error));
+		} else {
+			FinishBlock(block_idx, decode->compressed_end, decode->block_end - decode->block_start);
+		}
+	}
+	return DecodeStep::RETRY;
 }
 
-void CompressedFileReader::DecodePieces(unique_lock<mutex> &guard, IndependentDecode &decode) {
+void CompressedFileReader::DecodePieces(ReaderGuard &guard, IndependentDecode &decode) {
 	while (decode.next_piece < decode.pieces.size() && !decode.failed) {
 		auto &piece = decode.pieces[decode.next_piece++];
 		auto decoder = GetPieceDecoder();
@@ -622,14 +688,14 @@ void CompressedFileReader::DecodePieces(unique_lock<mutex> &guard, IndependentDe
 		}
 		decode.finished_pieces++;
 		if (decode.finished_pieces == decode.pieces.size() || failed) {
-			cv.notify_all();
+			WakeWaiters();
 		}
 	}
 	if (decode.failed) {
 		// the pieces nobody started are not decoded
 		decode.finished_pieces += decode.pieces.size() - decode.next_piece;
 		decode.next_piece = decode.pieces.size();
-		cv.notify_all();
+		WakeWaiters();
 	}
 }
 
@@ -676,46 +742,49 @@ void CompressedFileReader::DecodePiece(const IndependentDecode &decode, const Fr
 	}
 }
 
-idx_t CompressedFileReader::DecodeInOrder(unique_lock<mutex> &guard, idx_t block_idx, data_ptr_t buffer) {
+CompressedFileReader::DecodeStep CompressedFileReader::DecodeInOrder(ReaderGuard &guard, idx_t block_idx,
+                                                                     data_ptr_t buffer) {
 	// blocks are decoded in order, continuing the decoder of the block before
-	while (true) {
-		ThrowIfError();
-		if (in_order_next_block > block_idx) {
-			throw InternalException("CompressedFileReader: block %llu is decoded twice", block_idx);
-		}
-		if (in_order_next_block == block_idx && !in_order_busy) {
-			break;
-		}
-		if (in_order_decompressed_size.IsValid() && block_idx * block_size >= in_order_decompressed_size.GetIndex()) {
-			return 0;
-		}
-		cv.wait(guard);
+	const auto block_start = block_idx * block_size;
+	if (in_order_decompressed_size.IsValid() && block_start >= in_order_decompressed_size.GetIndex()) {
+		// past the end: the block is empty
+		FinishBlock(block_idx, in_order_compressed_position, 0);
+		return DecodeStep::RETRY;
 	}
-	if (in_order_decompressed_size.IsValid() && block_idx * block_size >= in_order_decompressed_size.GetIndex()) {
-		return 0;
+	if (in_order_next_block > block_idx) {
+		throw InternalException("CompressedFileReader: block %llu is decoded twice", block_idx);
+	}
+	if (in_order_next_block < block_idx || in_order_busy) {
+		// wait for the turn of the block
+		return DecodeStep::WAIT;
 	}
 	in_order_busy = true;
-	const auto block_start = block_idx * block_size;
-	idx_t skip = 0;
-	if (!in_order_decoder) {
-		// the first block decoded in order: start at the frame that holds its start
-		if (block_start < in_order_decompressed_start.GetIndex()) {
-			idx_t compressed_start, compressed_end, decompressed_start;
-			IndependentInput(block_idx, compressed_start, compressed_end, decompressed_start);
-			in_order_compressed_position = compressed_start;
-			skip = block_start - decompressed_start;
-		} else {
-			in_order_compressed_position = in_order_compressed_start.GetIndex();
-			skip = block_start - in_order_decompressed_start.GetIndex();
+	if (!in_order_block_started) {
+		in_order_block_skip = 0;
+		in_order_block_produced = 0;
+		if (!in_order_decoder) {
+			// the first block decoded in order: start at the frame that holds its start
+			if (block_start < in_order_decompressed_start.GetIndex()) {
+				idx_t compressed_start, compressed_end, decompressed_start;
+				IndependentInput(block_idx, compressed_start, compressed_end, decompressed_start);
+				in_order_compressed_position = compressed_start;
+				in_order_block_skip = block_start - decompressed_start;
+			} else {
+				in_order_compressed_position = in_order_compressed_start.GetIndex();
+				in_order_block_skip = block_start - in_order_decompressed_start.GetIndex();
+			}
+			in_order_decoder = make_uniq<FileDecompressionExecutor>(context, *decompress_function, GetPath());
+			in_order_decoder->StartStream();
 		}
-		in_order_decoder = make_uniq<FileDecompressionExecutor>(context, *decompress_function, GetPath());
-		in_order_decoder->StartStream();
+		in_order_block_started = true;
 	}
 	auto position = in_order_compressed_position;
 	bool reached_end = false;
+	bool needs_reads = false;
 	ErrorData decode_error;
 	bool failed = false;
-	BlockDecodeState state(*in_order_decoder, buffer, skip, block_size);
+	BlockDecodeState state(*in_order_decoder, buffer, in_order_block_skip, block_size);
+	state.produced = in_order_block_produced;
 	try {
 		while (!state.Full()) {
 			if (in_order_decoder->Finished()) {
@@ -736,7 +805,11 @@ idx_t CompressedFileReader::DecodeInOrder(unique_lock<mutex> &guard, idx_t block
 				}
 				break;
 			}
-			ReadUntil(guard, position + 1);
+			if (!ReadUntil(guard, position + 1)) {
+				// the input is being read by another thread: continue once it was read
+				needs_reads = true;
+				break;
+			}
 			auto input = GetChunks(position, position + 1);
 			D_ASSERT(input.size() == 1);
 			auto chunk = input[0];
@@ -761,28 +834,35 @@ idx_t CompressedFileReader::DecodeInOrder(unique_lock<mutex> &guard, idx_t block
 	}
 	in_order_busy = false;
 	if (failed) {
-		if (!has_error) {
-			has_error = true;
-			error = decode_error;
-		}
-		cv.notify_all();
-		decode_error.Throw();
+		SetError(std::move(decode_error));
+		return DecodeStep::RETRY;
 	}
 	in_order_compressed_position = position;
+	in_order_block_skip = state.skip;
+	in_order_block_produced = state.produced;
+	if (needs_reads) {
+		// another thread may continue the block before this one is woken
+		WakeWaiters();
+		return DecodeStep::WAIT;
+	}
+	in_order_block_started = false;
 	in_order_next_block = block_idx + 1;
 	if (reached_end) {
 		in_order_decompressed_size = block_start + state.produced;
 	}
-	FinishBlock(block_idx, position);
-	return state.produced;
+	FinishBlock(block_idx, position, state.produced);
+	return DecodeStep::RETRY;
 }
 
 void CompressedFileReader::Reset() {
-	unique_lock<mutex> guard(lock);
-	cv.wait(guard, [&]() { return reads_in_flight == 0 && !scanning && !in_order_busy && active_decodes.empty(); });
+	ReaderGuard guard(*this);
+	while (reads_in_flight > 0 || scanning || in_order_busy || !active_decodes.empty()) {
+		Wait(guard, nullptr);
+	}
 	chunks.clear();
 	next_read_offset = 0;
-	decoded_blocks.clear();
+	decoded_sizes.clear();
+	in_order_block_started = false;
 	first_undecoded_block = 0;
 	progress.store(0, std::memory_order_relaxed);
 	if (in_order_compressed_start.IsValid()) {
