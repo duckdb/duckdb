@@ -232,6 +232,10 @@ void ColumnBindingReplacer::VisitOperatorBindings(LogicalOperator &op) {
 	VisitOperatorExpressions(op);
 }
 
+void ColumnBindingReplacer::VisitExpression(unique_ptr<Expression> *expression) {
+	VisitExpressionIteratively(expression);
+}
+
 unique_ptr<Expression> ColumnBindingReplacer::VisitReplace(BoundColumnRefExpression &expr,
                                                            unique_ptr<Expression> *expr_ptr) {
 	if (replacement_graph) {

@@ -12,7 +12,7 @@
 #include "duckdb/optimizer/constant_or_null_simplification.hpp"
 #include "duckdb/optimizer/cse_optimizer.hpp"
 #include "duckdb/optimizer/cte_inlining.hpp"
-#include "duckdb/optimizer/cte_filter_pusher.hpp"
+#include "duckdb/optimizer/cte_join_filter_pusher.hpp"
 #include "duckdb/optimizer/deliminator.hpp"
 #include "duckdb/optimizer/multi_stage_aggregate_rewriter.hpp"
 #include "duckdb/optimizer/empty_result_pullup.hpp"
@@ -63,6 +63,7 @@
 #include "duckdb/planner/logical_plan_verifier.hpp"
 #include "duckdb/planner/planner.hpp"
 #include "duckdb/planner/operator/logical_prepare.hpp"
+#include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/planner/operator/logical_secure_view.hpp"
 #include "duckdb/optimizer/remote_pushdown_optimizer.hpp"
 #include "duckdb/main/database_manager.hpp"
@@ -153,6 +154,18 @@ void Optimizer::OptimizeStatement(unique_ptr<SQLStatement> &statement) {
 			optimizer.Rewrite(statement);
 		});
 	}
+}
+
+static bool HasMaterializedCTE(const LogicalOperator &op) {
+	if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
+		return true;
+	}
+	for (auto &child : op.children) {
+		if (HasMaterializedCTE(*child)) {
+			return true;
+		}
+	}
+	return false;
 }
 
 void Optimizer::RunBuiltInOptimizers() {
@@ -248,6 +261,7 @@ void Optimizer::RunBuiltInOptimizers() {
 		mark_simplifier.Optimize(plan);
 	});
 
+	bool filter_bindings_changed = false;
 	if (!plan->CTEContainsDML()) {
 		RunOptimizer(OptimizerType::DUPLICATE_ELIMINATED_DOMAIN, [&]() {
 			DuplicateEliminatedDomainOptimizer domain_optimizer(*this);
@@ -255,15 +269,20 @@ void Optimizer::RunBuiltInOptimizers() {
 		});
 
 		FilterStatisticsOptimizer filter_statistics(*this);
-		filter_statistics.Optimize(plan);
+		filter_bindings_changed = filter_statistics.Optimize(plan);
+	}
+	if (filter_bindings_changed ||
+	    (!OptimizerDisabled(OptimizerType::CTE_FILTER_PUSHER) && HasMaterializedCTE(*plan))) {
+		RunOptimizer(OptimizerType::FILTER_PUSHDOWN,
+		             [&]() { plan = FilterPushdown::RewriteAndRestrictCTEs(*this, std::move(plan)); });
 	}
 
-	// derive and push filters into materialized CTEs
+	// Add costed correlation-domain joins after scalar restrictions have reached the CTE producers.
 	RunOptimizer(OptimizerType::CTE_FILTER_PUSHER, [&]() {
-		CTEFilterPusher cte_filter_pusher(*this);
-		plan = cte_filter_pusher.Optimize(std::move(plan));
+		CTEJoinFilterPusher cte_join_filter_pusher(*this);
+		cte_join_filter_pusher.Optimize(*plan);
 	});
-	CTEFilterPusher::ClearDependencies(*plan);
+	CTEFilterDependency::Clear(*plan);
 
 	RunOptimizer(OptimizerType::REGEX_RANGE, [&]() {
 		RegexRangeFilter regex_opt(context);
@@ -613,7 +632,7 @@ unique_ptr<LogicalOperator> Optimizer::LowerMandatoryAggregateRewrites(unique_pt
 unique_ptr<LogicalOperator> Optimizer::Optimize(unique_ptr<LogicalOperator> plan_p) {
 	plan_p = LowerMandatoryAggregateRewrites(std::move(plan_p));
 	if (!Settings::Get<EnableOptimizerSetting>(context)) {
-		CTEFilterPusher::ClearDependencies(*plan_p);
+		CTEFilterDependency::Clear(*plan_p);
 		return plan_p;
 	}
 	Verify(*plan_p);
@@ -631,7 +650,7 @@ unique_ptr<LogicalOperator> Optimizer::Optimize(unique_ptr<LogicalOperator> plan
 		RunOptimizer(OptimizerType::EXTENSION, [&]() {
 			OptimizerExtensionInput input {GetContext(), *this, pre_optimizer_extension.optimizer_info.get()};
 			if (pre_optimizer_extension.pre_optimize_function) {
-				CTEFilterPusher::ClearDependencies(*plan);
+				CTEFilterDependency::Clear(*plan);
 				pre_optimizer_extension.pre_optimize_function(input, plan);
 			}
 		});

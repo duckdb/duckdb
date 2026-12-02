@@ -318,6 +318,13 @@ void Binder::BindGeneratedColumns(BoundCreateTableInfo &info) {
 		D_ASSERT(col.Generated());
 
 		auto expression = col.GeneratedExpression().Copy();
+		// a positional reference would resolve against the table itself, it cannot name a dependency
+		ParsedExpressionIterator::VisitExpression<PositionalReferenceExpression>(
+		    *expression, [&](const PositionalReferenceExpression &) {
+			    throw BinderException(
+			        "Failed to bind generated column %s because the expression contains a positional reference",
+			        col.Name());
+		    });
 
 		auto bound_expression = expr_binder.Bind(expression);
 		D_ASSERT(bound_expression);
