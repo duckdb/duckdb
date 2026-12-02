@@ -40,7 +40,6 @@ enum class GateStatus : uint8_t {
 };
 
 class ART;
-class Prefix;
 class ARTKey;
 class FixedSizeAllocator;
 class OptionalNodePtr;
@@ -114,8 +113,6 @@ struct ToStringOptions {
 //! The NodePtr is the pointer class of the ART index.
 //! It inherits from the IndexPointer, and adds ART-specific functionality.
 class NodePtr : public IndexPointer {
-	friend class Prefix;
-
 public:
 	//! A gate sets the leftmost bit of the metadata, binary: 1000-0000.
 	static constexpr uint8_t AND_GATE = 0x80;
@@ -213,6 +210,19 @@ public:
 	inline GateStatus GetGateStatus() const {
 		return (GetMetadata() & AND_GATE) == 0 ? GateStatus::GATE_NOT_SET : GateStatus::GATE_SET;
 	}
+	//! True, if the node is a gate to a nested leaf.
+	//! v1.1 could write inlined leaves with a gate. These are not gates. Only indexes created before v1.5, which do not
+	//! record their storage version, can contain them.
+	inline bool IsGate(const ART &art) const {
+		if (GetGateStatus() == GateStatus::GATE_NOT_SET) {
+			return false;
+		}
+		if (GetType() != NType::LEAF_INLINED) {
+			return true;
+		}
+		D_ASSERT(HasNoStorageVersion(art));
+		return false;
+	}
 	//! Sets the gate status of a node.
 	inline void SetGateStatus(const GateStatus status) {
 		switch (status) {
@@ -232,6 +242,8 @@ public:
 	}
 
 private:
+	//! True, if the ART does not record the storage version it was created in.
+	static bool HasNoStorageVersion(const ART &art);
 	//! Prints only the children of an internal node (used for tree-style printing).
 	string ToStringChildren(ART &art, const ToStringOptions &options) const;
 };
