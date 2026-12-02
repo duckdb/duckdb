@@ -208,6 +208,41 @@ void ThrowingExec(Operator::ExecInput &) {
 	throw InvalidInputException("operator exec failed on purpose");
 }
 
+// value = the first column plus the user data factor; no total rows.
+void OffsetExec(Operator::ExecInput &input) {
+	const auto factor = input.GetUserData<DoubleUser>().factor;
+	auto in = input.GetInputChunk();
+	auto source = in.GetVector(0);
+	source.Flatten();
+	auto view = source.GetView();
+	auto out = input.GetOutputChunk();
+	auto values = out.GetVector(0);
+	auto totals = out.GetVector(1);
+	auto *value_data = values.GetDataMutable<int64_t>();
+	auto *total_data = totals.GetDataMutable<bool>();
+	const auto count = in.GetRowCount();
+	for (idx_t i = 0; i < count; i++) {
+		value_data[i] = view.Data<int64_t>()[view.SelAt(i)] + factor;
+		total_data[i] = false;
+	}
+	values.SetSize(count);
+}
+
+void RegisterOperator(Connection &conn, const Operator &op, const std::string &name) {
+	auto function = TableFunction::Create(conn.GetFactory());
+	function.SetName(name);
+	function.SetBindCallback(DoubleBind_);
+	function.SetOperator(op, TableFunction::OperatorInput::TABLE);
+	conn.Register(function);
+}
+
+// Over range(100): the sum of the non-total values, and how many total rows finalize added.
+std::vector<int64_t> SumAndTotals(Connection &conn, const std::string &name) {
+	return FirstRow(conn.Execute("SELECT (sum(value) FILTER (NOT is_total))::BIGINT, (count(*) FILTER (is_total)) "
+	                             "FROM " +
+	                             name + "((SELECT i AS x FROM range(100) t(i)))"));
+}
+
 } // namespace
 
 TEST_CASE("Stable C++API: Operator as a table in-out operator", "[cpp_api][operator]") {
@@ -350,4 +385,49 @@ TEST_CASE("Stable C++API: Operator errors", "[cpp_api][operator]") {
 		REQUIRE_THROWS_WITH(FirstRow(conn.Execute("SELECT * FROM cpp_no_user_data_op((SELECT 1::BIGINT))")),
 		                    Catch::Contains("no user data was set"));
 	}
+}
+
+TEST_CASE("Stable C++API: Operator handovers keep the callbacks they were given", "[cpp_api][operator]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+
+	auto op = Operator::Create(conn.GetFactory());
+	op.SetUserData<DoubleUser>(DoubleUser {5});
+	op.SetInitGlobalCallback(DoubleInitGlobal)
+	    .SetInitLocalCallback(DoubleInitLocal)
+	    .SetExecCallback(DoubleExec)
+	    .SetFinalizeCallback(DoubleFinalize);
+	RegisterOperator(conn, op, "cpp_handover_a");
+
+	// Clearing a callback after the handover leaves the registered function alone.
+	op.SetExecCallback(nullptr);
+	auto row = SumAndTotals(conn, "cpp_handover_a");
+	REQUIRE(row[0] == 5 * 4950);
+	REQUIRE(row[1] == 1);
+
+	// A second handover sees the new callbacks and user data; the first keeps the old ones.
+	op.SetUserData<DoubleUser>(DoubleUser {7});
+	op.SetExecCallback(OffsetExec).SetFinalizeCallback(nullptr);
+	RegisterOperator(conn, op, "cpp_handover_b");
+	op.SetExecCallback(DoubleExec);
+
+	row = SumAndTotals(conn, "cpp_handover_b");
+	REQUIRE(row[0] == 4950 + 7 * 100);
+	REQUIRE(row[1] == 0);
+	row = SumAndTotals(conn, "cpp_handover_a");
+	REQUIRE(row[0] == 5 * 4950);
+	REQUIRE(row[1] == 1);
+
+	// A function keeps the operator as it was when SetOperator was called, not when it is registered.
+	op.SetExecCallback(OffsetExec);
+	auto function = TableFunction::Create(conn.GetFactory());
+	function.SetName("cpp_handover_c");
+	function.SetBindCallback(DoubleBind_);
+	function.SetOperator(op, TableFunction::OperatorInput::TABLE);
+	op.SetExecCallback(DoubleExec).SetUserData<DoubleUser>(DoubleUser {9});
+	op = Operator::Create(conn.GetFactory());
+	conn.Register(function);
+	row = SumAndTotals(conn, "cpp_handover_c");
+	REQUIRE(row[0] == 4950 + 7 * 100);
+	REQUIRE(row[1] == 0);
 }

@@ -4910,8 +4910,9 @@ public:
 	/// Makes the function a table in-out function: instead of scanning a data source, it transforms an input into its
 	/// rows with `op`. The bind callback still runs first and declares the result columns, and may inspect the input
 	/// columns with `BindInput::GetInputColumnCount` and its siblings; the operator reaches the bind data via its
-	/// inputs' `GetBindData`. The operator's configuration is copied, so `op` may be destroyed, or handed to another
-	/// function. Calling this again replaces the operator. Registration rejects the callbacks that are part of
+	/// inputs' `GetBindData`. The operator's callbacks are copied as they are at this call, and its user data is
+	/// shared (see `Operator`), so `op` may be changed, destroyed, or handed to another function afterwards. Calling
+	/// this again replaces the operator. Registration rejects the callbacks that are part of
 	/// scanning (init, exec, progress, metrics, filter pushdown, partition data, partitioning and claim batch
 	/// callbacks, projection pushdown and virtual columns); the operator carries its own init and finalize callbacks.
 	/// With `OperatorInput::TABLE` the signature must not declare positional parameters, the table is the only one.
@@ -5695,8 +5696,10 @@ public:
 
 /// A custom streaming operator: it receives its input as a stream of chunks and produces chunks of output, the way
 /// the engine's own physical operators do. Create one through a `Factory`, set its callbacks, and hand it to the
-/// object that places it in a query plan: today `TableFunction::SetOperator`, which makes a table in-out function. The
-/// operator object may be destroyed after that; the function keeps a copy of its configuration.
+/// object that places it in a query plan: today `TableFunction::SetOperator`, which makes a table in-out function.
+/// Every handover copies the callbacks as they are at that moment: setting or clearing a callback afterwards only
+/// affects later handovers. The user data is not copied: every handover shares the object set at that moment and
+/// keeps it alive, so the operator object may be destroyed after it was handed over.
 ///
 /// The engine may run an operator on several threads at once: every thread processes a part of the input with a local
 /// state of its own, next to a global state all threads share. Between them, the callbacks run in this order: init
@@ -5740,8 +5743,8 @@ public:
 	/// Creates an empty operator through `factory`. It can only be handed to functions of the factory's database.
 	static auto Create(Factory &factory) -> Operator;
 
-	/// Constructs user data of type `T`, kept alive by every function the operator is handed to, and readable from
-	/// every callback via the inputs' `GetUserData<T>`. Set it before handing the operator over.
+	/// Constructs user data of type `T`, readable from every callback via the inputs' `GetUserData<T>`. The object is
+	/// not copied: every later handover shares it and keeps it alive. Setting it again only affects later handovers.
 	template <class T, class... ARGS>
 	auto SetUserData(ARGS &&...args) & -> Operator & {
 		auto ptr = new T(std::forward<ARGS>(args)...);
@@ -5761,7 +5764,7 @@ private:
 	auto PrepareHandover() const -> void;
 	auto SetUserDataInternal(void *data, void (*destructor)(void *)) -> void;
 
-	//! The callback table and user data of the operator, shared with the functions it is handed to
+	//! The callback table and user data of the operator; every handover takes a copy of it
 	std::shared_ptr<void> info;
 
 public:
