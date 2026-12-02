@@ -198,6 +198,18 @@ ALTER TABLE old.t ALTER i TYPE BIGINT USING struct_extract({'': i}, '');
 ----
 Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
 
+# the default of a new nested field is stored with the ALTER
+statement ok
+CREATE OR REPLACE TABLE old.nested AS SELECT {'a': 1} AS s;
+
+statement error
+ALTER TABLE old.nested ADD COLUMN s.b INTEGER DEFAULT struct_extract({'': 42}, '');
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement ok
+ALTER TABLE old.nested ADD COLUMN s.b INTEGER DEFAULT 42;
+
 statement error
 CREATE INDEX ix ON old.t ((CAST({'': i} AS VARCHAR)));
 ----

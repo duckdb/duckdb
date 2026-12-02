@@ -726,6 +726,10 @@ unique_ptr<CatalogEntry> DuckTableEntry::AddField(ClientContext &context, AddFie
 	// follow the path - the parent column must exist regardless of IF NOT EXISTS (which only applies to the new field)
 	auto col_idx = GetColumnIndex(info.column_path[0], false);
 	auto &col = GetColumn(col_idx);
+	// the new field's default is stored with the ALTER (unlike the remap expression built from it below)
+	if (info.new_field.HasDefaultValue()) {
+		CheckAlterExpressionIsSupported(info, info.new_field.DefaultValue(), catalog.GetAttached());
+	}
 	auto res = AddFieldToStruct(col.Type(), info.column_path, info.new_field);
 	if (res.error.HasError()) {
 		if (!info.if_field_not_exists) {
