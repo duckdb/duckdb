@@ -10,9 +10,12 @@
 
 #include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/common/reference_map.hpp"
+#include "duckdb/common/unordered_map.hpp"
 #include "duckdb/common/unique_ptr.hpp"
 #include "duckdb/common/vector.hpp"
 #include "duckdb/planner/column_binding_map.hpp"
+
+#include <functional>
 
 namespace duckdb {
 
@@ -20,6 +23,7 @@ class ClientContext;
 class Expression;
 class LogicalAggregate;
 class LogicalComparisonJoin;
+class LogicalCTERef;
 class LogicalGet;
 class LogicalOperator;
 class LogicalProjection;
@@ -43,17 +47,22 @@ enum class DistinctnessPropagation : uint8_t {
 //! bottom-up pass over a plan stays linear. An instance is therefore only valid for the analysis of a stable plan:
 //! once a pass replaces or removes an operator that has been asked about (or one below it), or changes what the
 //! unique sets are derived from (the scanned columns, groups and grouping sets, projection expressions, join types
-//! and join conditions), the instance must not be used anymore. Rewrites of anything else (e.g. order keys, window
-//! partitions) and of operators above everything that has been asked about keep it valid.
+//! and join conditions), the instance must not be used anymore. Resolved CTE definitions must also remain unchanged.
+//! Rewrites of anything else (e.g. order keys, window partitions) and of operators above everything that has been
+//! asked about keep it valid.
 class Distinctness {
 public:
+	//! Lookup of visible, non-recursive CTE definitions; absent means CTE references remain unknown.
+	using cte_definition_callback_t = std::function<optional_ptr<LogicalOperator>(const LogicalCTERef &)>;
+
 	//! The maximum number of unique sets that a join forwards
 	static constexpr idx_t MAX_UNIQUE_SETS = 32;
 
 public:
 	//! A context allows cast proofs that account for registered overrides.
-	explicit Distinctness(DistinctnessPropagation propagation, optional_ptr<ClientContext> context = nullptr)
-	    : propagation(propagation), context(context) {
+	explicit Distinctness(DistinctnessPropagation propagation, optional_ptr<ClientContext> context = nullptr,
+	                      cte_definition_callback_t cte_callback = {})
+	    : propagation(propagation), context(context), cte_callback(std::move(cte_callback)) {
 	}
 
 	//! Whether the output of the operator has at most one row per value of the keys
@@ -72,12 +81,17 @@ private:
 	static vector<column_binding_set_t> ComputeScanUniqueSets(LogicalGet &get);
 	static vector<column_binding_set_t> ComputeAggregateUniqueSets(LogicalAggregate &aggr);
 	vector<column_binding_set_t> ComputeProjectionUniqueSets(LogicalProjection &projection);
+	vector<column_binding_set_t> ComputeCTEUniqueSets(LogicalCTERef &cte_ref);
+	static vector<column_binding_set_t> RemapUniqueSets(const vector<column_binding_set_t> &sets,
+	                                                    const column_binding_map_t<ColumnBinding> &bindings);
 	vector<column_binding_set_t> ComputeJoinUniqueSets(LogicalComparisonJoin &join);
 	bool IsDistinctOnJoinKeys(LogicalComparisonJoin &join, idx_t child_idx);
 
 private:
 	const DistinctnessPropagation propagation;
 	const optional_ptr<ClientContext> context;
+	const cte_definition_callback_t cte_callback;
+	unordered_map<TableIndex, reference<LogicalOperator>> cte_definitions;
 	reference_map_t<LogicalOperator, vector<column_binding_set_t>> unique_sets;
 };
 
