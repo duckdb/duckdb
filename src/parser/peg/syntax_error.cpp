@@ -842,7 +842,9 @@ bool IsStrayToken(const TokenIterator &tokens, idx_t error_index, const Expected
 	return true;
 }
 
-string DescribeExpected(const ExpectedTokens &expected, const PEGKeywordHelper &keyword_helper) {
+//! What the grammar expects at a position, as a list to display: "BY" or "(", an expression. Empty if there is
+//! nothing to name or too much.
+string ExpectedList(const ExpectedTokens &expected, const PEGKeywordHelper &keyword_helper, bool &single) {
 	// Long lists (e.g. every operator that can follow an expression) tell the user nothing: this bounds what is
 	// displayed, and a longer list is left out. Nothing is concluded from it.
 	static constexpr idx_t MAX_EXPECTED = 8;
@@ -867,13 +869,17 @@ string DescribeExpected(const ExpectedTokens &expected, const PEGKeywordHelper &
 		items = expected.labels;
 		items.insert(items.end(), expected.categories.begin(), expected.categories.end());
 	}
-	if (items.empty()) {
+	single = items.size() == 1;
+	return StringUtil::Join(items, ", ");
+}
+
+string DescribeExpected(const ExpectedTokens &expected, const PEGKeywordHelper &keyword_helper) {
+	bool single = false;
+	auto list = ExpectedList(expected, keyword_helper, single);
+	if (list.empty()) {
 		return string();
 	}
-	if (items.size() == 1) {
-		return "Expected " + items[0];
-	}
-	return "Expected one of: " + StringUtil::Join(items, ", ");
+	return (single ? "Expected " : "Expected one of: ") + list;
 }
 
 //===--------------------------------------------------------------------===//
@@ -898,7 +904,8 @@ bool IsKeywordToken(const MatcherToken &token, const PEGKeywordHelper &keyword_h
 //! The candidates are the failing token and the one before it (a keyword that starts a clause is consumed first and
 //! the parser fails one token later: SELECT order, x). A candidate that makes the statement parse wins; one that only
 //! moves the failure further is followed up (SELECT order, group FROM t needs two), up to MAX_QUOTED_KEYWORDS deep.
-//! The hint is only given if the result parses fully.
+//! This only establishes that the statement parses with keywords read as names; the hint is about the first of them
+//! (see QuoteKeywordHint), and a statement that needs more keywords quoted than the cap gets no quoting hint.
 bool FindKeywordsToQuote(const vector<MatcherToken> &statement, idx_t error_index, const CompiledGrammar &grammar,
                          const ParserOptions &options, vector<idx_t> &quoted) {
 	// Each keyword that is quoted costs parses of the statement for the keywords behind it. A statement that needs
@@ -957,109 +964,18 @@ bool FindKeywordsToQuote(const vector<MatcherToken> &statement, idx_t error_inde
 	return false;
 }
 
-MatcherToken QuotedIdentifierToken(const MatcherToken &token) {
-	return MatcherToken("\"" + token.text + "\"", token.offset, TokenType::IDENTIFIER);
-}
-
-//! The statement with the tokens at `quoted` written as quoted identifiers
-vector<MatcherToken> QuotedStatement(const vector<MatcherToken> &statement, const vector<idx_t> &quoted) {
-	auto result = statement;
-	for (auto index : quoted) {
-		result[index] = QuotedIdentifierToken(statement[index]);
+//! The hint for a keyword that the statement parses with as a quoted name. It is conditional: whether a name was
+//! meant is not for the parser to say, so quoting is named as what to do if one was, and no statement is suggested.
+//! The hint is about the one keyword the parser failed at and says nothing about any other occurrence or keyword.
+//! `expected_after` is what the grammar expects behind the keyword where the parser read it as one and failed on the
+//! token after it (CREATE TABLE t (a INTEGER, UNIQUE INTEGER) expects the column list of a constraint): there the
+//! keyword reading is a reading of the statement as well, and both are named.
+string QuoteKeywordHint(const MatcherToken &keyword, const string &expected_after) {
+	auto result = StringUtil::Upper(keyword.text) + " is a keyword";
+	if (!expected_after.empty()) {
+		result += " (expected after it: " + expected_after + ")";
 	}
-	return result;
-}
-
-//! Whether a quoted keyword occurs elsewhere in the statement where it parses both as the keyword and as a quoted
-//! name (SELECT array[1], len(array) FROM t: array[1] is a list, or the first element of the column). Quoting only
-//! `quoted` may then leave a statement that runs and means something else, and the parser cannot tell which
-//! occurrences are names.
-bool HasAmbiguousOccurrences(const vector<MatcherToken> &statement, const vector<idx_t> &quoted,
-                             const CompiledGrammar &grammar, const ParserOptions &options) {
-	// Each other occurrence of a quoted keyword costs one parse of the statement. With more occurrences than this,
-	// whether one of them is ambiguous is not known, which counts as yes: nothing is suggested then.
-	static constexpr idx_t MAX_OCCURRENCES = 16;
-	auto &keyword_helper = grammar.GetKeywordHelper();
-	auto repaired = QuotedStatement(statement, quoted);
-	idx_t attempts = 0;
-	for (idx_t i = 0; i < statement.size(); i++) {
-		if (!IsKeywordToken(statement[i], keyword_helper) ||
-		    std::find(quoted.begin(), quoted.end(), i) != quoted.end()) {
-			continue;
-		}
-		bool same_name = false;
-		for (auto index : quoted) {
-			same_name = same_name || StringUtil::CIEquals(statement[index].text, statement[i].text);
-		}
-		if (!same_name) {
-			continue;
-		}
-		if (attempts++ >= MAX_OCCURRENCES) {
-			return true;
-		}
-		auto attempt = repaired;
-		attempt[i] = QuotedIdentifierToken(statement[i]);
-		idx_t furthest;
-		if (Recognize(attempt, grammar, options, furthest)) {
-			return true;
-		}
-	}
-	return false;
-}
-
-//! Whether the keyword at `index` stands where the statement can only have a plain name: the name of a column that is
-//! defined, of an alias or of a CTE. Nothing has to exist for the quoted keyword to be what the statement needs
-//! there. Where a qualified name fits as well, the position refers to a column or a table, and whether one of that
-//! name exists is not for the parser to say. `repaired` is the statement with its keywords quoted, which parses.
-bool IsPlainNamePosition(const vector<MatcherToken> &repaired, idx_t index, const CompiledGrammar &grammar,
-                         const ParserOptions &options) {
-	auto &token = repaired[index];
-	auto attempt = repaired;
-	attempt.insert(attempt.begin() + NumericCast<int64_t>(index),
-	               {MatcherToken(token.text, token.offset, TokenType::IDENTIFIER),
-	                MatcherToken(".", token.offset, TokenType::OPERATOR)});
-	idx_t furthest;
-	return !Recognize(attempt, grammar, options, furthest);
-}
-
-//! How the hint for keywords that parse as quoted names is worded
-enum class QuotingKind : uint8_t {
-	//! The keywords can only be names where they stand: quoting them is the repair
-	NAME,
-	//! The keywords may be meant as names of columns or tables, which the parser cannot know
-	REFERENCE,
-	//! A keyword occurs elsewhere in the statement where both readings parse
-	AMBIGUOUS
-};
-
-string QuoteKeywordsHint(const vector<MatcherToken> &statement, const vector<idx_t> &quoted, QuotingKind kind) {
-	vector<string> names;
-	vector<string> quoted_names;
-	for (auto index : quoted) {
-		auto name = StringUtil::Upper(statement[index].text);
-		if (std::find(names.begin(), names.end(), name) != names.end()) {
-			continue;
-		}
-		names.push_back(name);
-		quoted_names.push_back("\"" + statement[index].text + "\"");
-	}
-	const bool one = names.size() == 1;
-	auto keywords = StringUtil::Join(names, ", ") + (one ? " is a keyword" : " are keywords");
-	auto quoted_list = StringUtil::Join(quoted_names, ", ");
-	switch (kind) {
-	case QuotingKind::AMBIGUOUS:
-		// which occurrences are names is not for the parser to say
-		return keywords + ". Wherever a name is meant, it must be quoted: " + quoted_list;
-	case QuotingKind::REFERENCE:
-		if (one) {
-			return keywords + "; if " + quoted_names[0] +
-			       " is meant as a column or table name, quote it: " + quoted_list;
-		}
-		return keywords + "; if they are meant as column or table names, quote them: " + quoted_list;
-	default:
-		return keywords + (one ? ". To use it as a name, quote it: " : ". To use them as names, quote them: ") +
-		       quoted_list;
-	}
+	return result + "; if it is meant as a name here, quote it: \"" + keyword.text + "\"";
 }
 
 //! The innermost bracket group around `index`: [first token inside, closing bracket or end of the statement)
@@ -2116,10 +2032,9 @@ SyntaxHint FindHint(const TokenIterator &tokens, idx_t error_index, const Compil
 	if (!FindKeywordsToQuote(statement, error_index, grammar, options, quoted)) {
 		return FindRepairHint(tokens, error_index, grammar, options, statement, expected, recovery_rules, false);
 	}
-	// The statement is recognized with keywords written as quoted names. That is only a repair if the statement
-	// parses in full that way: the gate every suggestion passes decides.
-	auto first = *std::min_element(quoted.begin(), quoted.end());
-	SyntaxHint quoting(string(), first);
+	// The statement is recognized with keywords written as quoted names. That only counts if the statement parses in
+	// full that way: the gate every suggestion passes decides. The quoted statement is parsed and never suggested.
+	SyntaxHint quoting(string(), quoted[0]);
 	vector<TokenEdit> edits;
 	for (auto index : quoted) {
 		edits.push_back({index, index + 1, "\"" + statement[index].text + "\""});
@@ -2129,34 +2044,11 @@ SyntaxHint FindHint(const TokenIterator &tokens, idx_t error_index, const Compil
 	if (quoting.suggested_statements.empty()) {
 		return FindRepairHint(tokens, error_index, grammar, options, statement, expected, recovery_rules, false);
 	}
-	// Whether a name is what was meant, the parser can only tell where nothing but a plain name fits (a column that
-	// is defined, an alias, a CTE), or for a name that the statement introduces itself in such a place.
-	auto repaired = QuotedStatement(statement, quoted);
-	vector<idx_t> plain_names;
-	for (auto index : quoted) {
-		if (IsPlainNamePosition(repaired, index, grammar, options)) {
-			plain_names.push_back(index);
-		}
-	}
-	bool names_only = true;
-	for (auto index : quoted) {
-		bool introduced = false;
-		for (auto name : plain_names) {
-			introduced = introduced || StringUtil::CIEquals(statement[name].text, statement[index].text);
-		}
-		names_only = names_only && introduced;
-	}
-	if (names_only) {
-		if (HasAmbiguousOccurrences(statement, quoted, grammar, options)) {
-			return SyntaxHint(QuoteKeywordsHint(statement, quoted, QuotingKind::AMBIGUOUS), first);
-		}
-		quoting.text = QuoteKeywordsHint(statement, quoted, QuotingKind::NAME);
-		return quoting;
-	}
-	// A column or a table may be meant, or the keyword is one and the statement is broken around it. Nothing is
-	// suggested then. A repair that parses and a recovery rule explain the failure without assuming a name, and so
-	// does a statement that parses with a name put in front of the failing token: an operand is missing there, which
-	// the expected tokens say. Otherwise quoting is named as what to do if a name is meant.
+	// Whether a name is what was meant is not for the parser to say: a column or a table of that name may not exist,
+	// the keyword may be one and the statement broken around it, and the same word may be a name elsewhere in the
+	// statement. A repair that parses and a recovery rule explain the failure without assuming a name, and so does a
+	// statement that parses with a name put in front of the failing token: an operand is missing there, which the
+	// expected tokens say. Otherwise quoting is named as what to do if a name is meant.
 	auto other = FindRepairHint(tokens, error_index, grammar, options, statement, expected, recovery_rules, true);
 	VerifyHint(other, tokens, grammar, options);
 	if (!other.suggested_statements.empty() || other.names_repair || !other.recovery_rule.empty()) {
@@ -2175,12 +2067,19 @@ SyntaxHint FindHint(const TokenIterator &tokens, idx_t error_index, const Compil
 	if (Recognize(with_operand, grammar, options, furthest)) {
 		return other;
 	}
-	bool ambiguous = HasAmbiguousOccurrences(statement, quoted, grammar, options);
-	return SyntaxHint(QuoteKeywordsHint(statement, quoted, ambiguous ? QuotingKind::AMBIGUOUS : QuotingKind::REFERENCE),
-	                  first);
+	// The hint names the keyword at the failing position: the failing token, or the token in front of it that the
+	// parser read as a keyword. In the second case the statement continues as the keyword expects up to there, and
+	// what the grammar expects behind the keyword is named along with the quoting.
+	const idx_t keyword_index = quoted[0];
+	string expected_after;
+	if (keyword_index < error_index) {
+		bool single = false;
+		expected_after = ExpectedList(expected, grammar.GetKeywordHelper(), single);
+	}
+	return SyntaxHint(QuoteKeywordHint(statement[keyword_index], expected_after), keyword_index);
 }
 
-//! The repairs that are tried once no recovery rule knows the mistake and no keyword is plainly meant as a name.
+//! The repairs that are tried once no recovery rule knows the mistake.
 //! `keyword_may_be_name`: the statement parses with a keyword written as a quoted name. Only the most certain repairs
 //! are tried then, since moving or replacing keywords around it is guesswork.
 SyntaxHint FindRepairHint(const TokenIterator &tokens, idx_t error_index, const CompiledGrammar &grammar,

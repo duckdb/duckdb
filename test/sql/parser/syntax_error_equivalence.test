@@ -303,11 +303,12 @@ SELECT c FROM t WHERE a = 1 AND AND c > 2
 ----
 Unexpected "AND"
 
-# intended: SELECT c FROM t AS "order"
+# a keyword that parses as a quoted name: quoting is named, and no statement is suggested, also for an alias
+# intended: none
 statement error
 SELECT c FROM t AS order
 ----
-ORDER is a keyword. To use it as a name, quote it: "order"
+ORDER is a keyword; if it is meant as a name here, quote it: "order"
 
 # intended: SELECT a, count(*) FROM t GROUP BY a
 statement error
@@ -437,26 +438,44 @@ SELECT c FROM t2 UNION ALL SELECT c WHERE c > 1 FROM t
 ----
 FROM must come before WHERE
 
-# A keyword where a column or a table may be meant: whether one of that name exists is not for the parser to say,
-# so quoting is named as what to do if a name is meant, and no statement is suggested
+# A keyword that the statement parses with as a quoted name: whether a name is meant is not for the parser to say,
+# so quoting is named as what to do if one is, and no statement is suggested - wherever the keyword stands
 
 # intended: none
 statement error
 SELECT order, c FROM t
 ----
-ORDER is a keyword; if "order" is meant as a column or table name, quote it: "order"
+ORDER is a keyword (expected after it: "BY"); if it is meant as a name here, quote it: "order"
 
 # intended: none
 statement error
 SELECT c FROM t2 WHERE EXISTS (SELECT 1 FROM t WHERE order = t2.a)
 ----
-ORDER is a keyword; if "order" is meant as a column or table name, quote it: "order"
+ORDER is a keyword; if it is meant as a name here, quote it: "order"
 
 # intended: none
 statement error
 SELECT c FROM order
 ----
-ORDER is a keyword; if "order" is meant as a column or table name, quote it: "order"
+ORDER is a keyword; if it is meant as a name here, quote it: "order"
+
+# intended: none
+statement error
+CREATE TABLE t9 (order INTEGER)
+----
+ORDER is a keyword; if it is meant as a name here, quote it: "order"
+
+# intended: none
+statement error
+INSERT INTO t (order) VALUES (1)
+----
+ORDER is a keyword; if it is meant as a name here, quote it: "order"
+
+# intended: none
+statement error
+WITH order AS (SELECT c FROM t2) SELECT c FROM order
+----
+ORDER is a keyword; if it is meant as a name here, quote it: "order"
 
 # Keywords that do not go together: the statement parses with one keyword replaced, with it removed, or with the
 # keyword in front of it removed, and means something different each time. Nothing is suggested.

@@ -375,8 +375,8 @@ statement comes before a trailing `-- comment` instead of inside it. A space is 
 (`--`, `/*`). As a last check the suggested statement is tokenized again and has to consist of the tokens of the
 original statement with the tokens of the edit in place (`EditedTokensMatch`); otherwise it is not suggested.
 
-The generic repairs go through the same gate: `Did you mean "X"?`, `Missing "X"`, `Unexpected "X"`, quoting a
-keyword, a moved clause, split and joined words are edits of the statement, and each is only worded as a repair if
+The generic repairs go through the same gate: `Did you mean "X"?`, `Missing "X"`, `Unexpected "X"`, a moved
+clause, split and joined words are edits of the statement, and each is only worded as a repair if
 the edited statement parses. A clause is not moved across the start of another query: the second `FROM` of
 `SELECT 1 UNION ALL SELECT c FROM t2 WHERE c > 1 FROM t` is not moved in front of `UNION`, into the first branch. A repair that is found and does not parse leaves nothing in the message: the tokens the grammar expects are listed
 instead.
@@ -422,8 +422,8 @@ Hints are tried in this order:
 
 1. a word that is written twice (`WHERE WHERE`),
 2. the regular recovery rules,
-3. the generic repairs of `syntax_error.cpp` (quoting a keyword, correcting a misspelled keyword, a missing or stray
-   token, a misplaced clause, ...),
+3. the generic repairs of `syntax_error.cpp` (the hint to quote a keyword, correcting a misspelled keyword, a missing or
+   stray token, a misplaced clause, ...),
 4. a statement without the keyword it starts with (`a AS (...) SELECT ...` lacks `WITH`),
 5. the `fallback` recovery rules,
 6. a comma that makes the statement parse behind a word that may be an alias (`SELECT a b c`): the comma is named,
@@ -471,15 +471,19 @@ and none of them lists SQL keywords:
 - Two keywords of which each fits where the other stands and of which either can go exclude each other, and the
   hint says so: `FULL and LEFT cannot be combined here: use only one of them` (`ORDER BY a ASC DESC`,
   `NULLS FIRST LAST`).
-- A keyword that parses as a quoted name is suggested for quoting only where nothing but a plain name fits (a column
-  that is defined, the columns of `INSERT`, an alias, the name of a CTE), which is decided by parsing: the statement
-  does not parse with a qualified name in that place. Where a column or a table may be meant (the select list,
-  `WHERE`, `FROM`, an argument), the parser cannot know whether one of that name exists. The hint then names quoting
-  as what to do if a name is meant (`ORDER is a keyword; if "order" is meant as a column or table name, quote it:
-  "order"`) and suggests no statement, and it is not given at all if a repair that parses or a recovery rule
-  explains the failure, or if the statement parses with a name in front of the failing token (`SELECT a:: FROM t`
-  lacks a type). Nothing is looked up in the catalog. If the keyword occurs again where it parses both ways, the
-  hint says to quote it wherever a name is meant.
+- Quoting a keyword is never suggested as a statement. Whether a name was meant is not for the parser to say: a
+  column or a table of that name may not exist, the keyword may be one and the statement broken around it (`UNIQUE
+  INTEGER` in a column list is a column called `UNIQUE` or a constraint without its parentheses), and the same word
+  may be a name in one place of the statement and the keyword in another (`array[1]`). So there is one conditional
+  hint, about the keyword the parser failed at and nothing else:
+  `ORDER is a keyword; if it is meant as a name here, quote it: "order"`. If the parser read the keyword as one and
+  failed on the token behind it, what the keyword expects is named as well:
+  `UNIQUE is a keyword (expected after it: "("); if it is meant as a name here, quote it: "UNIQUE"`. The hint is
+  only given if the statement parses in full with the keyword quoted (and with up to three further keywords behind
+  it quoted, which the hint does not name; beyond that there is no quoting hint), and if the quoted keyword would be
+  more than an alias. It is not given if a repair that parses or a recovery rule explains the failure, if the
+  statement parses with a name in front of the failing token (`SELECT a:: FROM t` lacks a type), if the statement
+  ends behind the keyword, or in a statement that sets an option. Nothing is looked up in the catalog.
 
 A recovery rule is the place for a mistake whose correction is known but does not follow from the grammar
 (`DSC` means `DESC`, `x NULL` means `x IS NULL`).

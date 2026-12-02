@@ -1698,14 +1698,14 @@ TEST_CASE("What a syntax error hint says to write returns what the intended stat
 	INFO(StringUtil::Join(untested, ", "));
 	REQUIRE(untested.empty());
 	// and so has every kind of generic repair that suggests a statement: a repeated keyword, a repeated comma,
-	// quoting, a word split in two, two words joined, two operators merged, a corrected keyword, a missing keyword,
-	// a missing bracket, a moved clause, a missing first keyword. (A repeated operator, a stray token and a keyword
-	// in place of another keyword are described and suggest nothing: removing or replacing a token that was written
-	// on purpose can change what the statement means. Their cases above require that nothing is suggested.)
-	for (auto &marker :
-	     {"Unexpected \"WHERE\"", "Unexpected \",\"", "To use it as a name, quote it", "Did you mean \"GROUP BY\"?",
-	      "Did you mean \"ORDER\"?", "Did you mean \"<>\"?", "Did you mean \"FROM\"?", "Missing \"BY\"",
-	      "Missing \")\"", "must come before", "Missing \"SELECT\""}) {
+	// a word split in two, two words joined, two operators merged, a corrected keyword, a missing keyword,
+	// a missing bracket, a moved clause, a missing first keyword. (A keyword that parses as a quoted name, a repeated
+	// operator, a stray token and a keyword in place of another keyword are described and suggest nothing: whether a
+	// name was meant is not known, and removing or replacing a token that was written on purpose can change what
+	// the statement means. Their cases above require that nothing is suggested.)
+	for (auto &marker : {"Unexpected \"WHERE\"", "Unexpected \",\"", "Did you mean \"GROUP BY\"?",
+	                     "Did you mean \"ORDER\"?", "Did you mean \"<>\"?", "Did you mean \"FROM\"?", "Missing \"BY\"",
+	                     "Missing \")\"", "must come before", "Missing \"SELECT\""}) {
 		INFO(marker);
 		REQUIRE(StringUtil::Contains(verified_hints, marker));
 	}
@@ -1779,12 +1779,22 @@ TEST_CASE("A syntax error hint is about the failing statement only", "[api][gram
 	// not one that has the keyword of the failing one where it reads both as a keyword and as a name
 	const string alone = "CREATE TABLE x (order INTEGER)";
 	auto single = GetSyntaxHint(con, alone);
-	REQUIRE(single.suggested == vector<string> {"CREATE TABLE x (\"order\" INTEGER)"});
-	hint = GetSyntaxHint(con, alone + "; SELECT a FROM t ORDER BY 1; SELECT order FROM t");
+	REQUIRE(StringUtil::Contains(single.message, "if it is meant as a name here, quote it: \"order\""));
+	REQUIRE(single.suggested.empty());
 	// (the message ends with the line of the query text the error is in)
-	REQUIRE(hint.message.substr(0, hint.message.find("\n\nLINE")) ==
-	        single.message.substr(0, single.message.find("\n\nLINE")));
-	REQUIRE(hint.suggested == single.suggested);
+	auto hint_text = [](const SyntaxHintResult &result) {
+		return result.message.substr(0, result.message.find("\n\nLINE"));
+	};
+	for (auto &behind : {"; SELECT 1 ORDER BY 1;", "; SELECT a FROM t ORDER BY 1; SELECT order FROM t",
+	                     "; SELECT order, array[1] FROM x; CREATE TABLE y (UNIQUE INTEGER)"}) {
+		hint = GetSyntaxHint(con, alone + behind);
+		REQUIRE(hint_text(hint) == hint_text(single));
+		REQUIRE(hint.suggested.empty());
+	}
+	// nor has a statement in front of it
+	hint = GetSyntaxHint(con, "SELECT 1 ORDER BY 1; " + alone + "; SELECT order FROM t");
+	REQUIRE(StringUtil::Contains(hint.message, "if it is meant as a name here, quote it: \"order\""));
+	REQUIRE(hint.suggested.empty());
 	// the second of three statements: the suggested statement is that statement, and the offsets say where it is
 	const string script = "CREATE TABLE t (a INTEGER);\n  SELECT a FORM t -- the rows\n  ;\nDROP TABLE t;";
 	hint = GetSyntaxHint(con, script);
@@ -2156,7 +2166,8 @@ TEST_CASE("Recovery rules are built on demand, also by statements that fail at t
 	REQUIRE(options.compiled_grammar->GetRecoveryGrammar().CompileAllRules().empty());
 }
 
-TEST_CASE("Quoting a keyword is only suggested where nothing but a name fits", "[api][grammar_extension]") {
+TEST_CASE("Quoting a keyword is named as what to do if a name is meant and is never suggested",
+          "[api][grammar_extension]") {
 	Parser parser(ParserOptions::Builtin());
 	auto fail = [&](const string &sql) {
 		try {
@@ -2167,25 +2178,60 @@ TEST_CASE("Quoting a keyword is only suggested where nothing but a name fits", "
 		FAIL("the statement parses: " + sql);
 		return ErrorData();
 	};
-	// a column that is defined, an alias: the keyword can only be a name, and the quoted statement is suggested
+	const string hint = " is a keyword; if it is meant as a name here, quote it: ";
+	// Wherever the keyword stands - a column or a table that is read, a column that is defined or inserted into, an
+	// alias, the name or a column of a CTE - and in any kind of statement: whether a name was meant is not for the
+	// parser to say, and no statement is suggested
 	for (auto &sql :
-	     {"CREATE TABLE t (order INTEGER)", "SELECT a FROM t AS order", "INSERT INTO t (order) VALUES (1)"}) {
+	     {"SELECT a FROM t WHERE order = 1", "SELECT a FROM order", "DELETE FROM t WHERE order = 1",
+	      "COPY (SELECT a FROM t ORDER BY order) TO 'f.csv'", "CREATE TABLE t (order INTEGER)",
+	      "CREATE TABLE t (a INTEGER, order INTEGER)", "ALTER TABLE t ADD COLUMN order INTEGER",
+	      "INSERT INTO t (order) VALUES (1)", "INSERT INTO t (a, order) VALUES (1, 2)", "SELECT a FROM t AS order",
+	      "SELECT a b FROM t AS x (order)", "WITH order AS (SELECT 1) SELECT * FROM order",
+	      "WITH q(order) AS (SELECT 1) SELECT * FROM q", "CREATE TABLE t5 (order INTEGER); SELECT 1 ORDER BY 1;",
+	      "WITH q(order, \"array\") AS (VALUES (1, [9])) SELECT order, array[1] FROM q"}) {
 		INFO(sql);
 		auto error = fail(sql);
-		REQUIRE(StringUtil::Contains(error.RawMessage(), "To use it as a name, quote it: \"order\""));
-		REQUIRE(error.ExtraInfo().count("suggested_statements") == 1);
-		REQUIRE(StringUtil::Contains(error.ExtraInfo().at("suggested_statements"), "\\\"order\\\""));
-	}
-	// a column or a table may be meant, in any kind of statement: the parser cannot know, and suggests no statement
-	for (auto &sql : {"SELECT a, order FROM t", "SELECT a FROM order", "EXPLAIN SELECT order FROM t",
-	                  "DELETE FROM t WHERE order = 1", "COPY (SELECT order FROM t) TO 'f.csv'"}) {
-		INFO(sql);
-		auto error = fail(sql);
-		REQUIRE(StringUtil::Contains(error.RawMessage(), "if \"order\" is meant as a column or table name, quote it"));
+		REQUIRE(StringUtil::Contains(error.RawMessage(), "ORDER" + hint + "\"order\""));
 		REQUIRE(error.ExtraInfo().count("suggested_statements") == 0);
 	}
-	// the keyword is one and an operand is missing in front of it: quoting is not mentioned
-	for (auto &sql : {"SELECT a:: FROM t", "SELECT count(*) OVER FROM t", "SELECT a + FROM t"}) {
+	// the hint names the keyword the parser failed at, whatever else the statement has: a name that another scope
+	// declares, the same word where it parses as the keyword, however often
+	string casts;
+	for (idx_t i = 0; i < 16; i++) {
+		casts += "CAST(NULL AS INTEGER ARRAY), ";
+	}
+	vector<std::pair<string, string>> named;
+	named.emplace_back("WITH q(desc) AS (VALUES (0)) SELECT x FROM (VALUES (1), (2)) AS t(x) ORDER BY DESC",
+	                   "DESC" + hint + "\"desc\"");
+	named.emplace_back(
+	    "WITH q(array) AS (VALUES ([9])) SELECT len(array), CAST(NULL AS INTEGER ARRAY), array[1] FROM q",
+	    "ARRAY" + hint + "\"array\"");
+	named.emplace_back("WITH q(array) AS (VALUES ([9])) SELECT len(array), " + casts + "array[1] FROM q",
+	                   "ARRAY" + hint + "\"array\"");
+	// the parser read the keyword as one and failed behind it: what the keyword expects is named as well. A keyword
+	// that starts a constraint where a column can be defined may be the constraint (UNIQUE (...)) or a column.
+	named.emplace_back("SELECT order, a FROM t",
+	                   "ORDER is a keyword (expected after it: \"BY\"); if it is meant as a name here, quote it: "
+	                   "\"order\"");
+	named.emplace_back("SELECT order, group FROM t",
+	                   "ORDER is a keyword (expected after it: \"BY\"); if it is meant as a name here, quote it: "
+	                   "\"order\"");
+	named.emplace_back("CREATE TABLE t7 (\"integer\" INTEGER, UNIQUE INTEGER)",
+	                   "UNIQUE is a keyword (expected after it: \"(\"); if it is meant as a name here, quote it: "
+	                   "\"UNIQUE\"");
+	for (auto &entry : named) {
+		INFO(entry.first);
+		auto error = fail(entry.first);
+		REQUIRE(StringUtil::Contains(error.RawMessage(), entry.second));
+		// nothing else is named: no second keyword, no other occurrence
+		REQUIRE(!StringUtil::Contains(error.RawMessage(), "\"group\""));
+		REQUIRE(error.ExtraInfo().count("suggested_statements") == 0);
+	}
+	// the keyword is one and an operand is missing in front of it, or the statement that follows needs the name and
+	// the failing one does not: quoting is not mentioned
+	for (auto &sql : {"SELECT a:: FROM t", "SELECT count(*) OVER FROM t", "SELECT a + FROM t",
+	                  "SELECT a FROM t ORDER BY DESC", "SELECT 1 +; CREATE TABLE t (order INTEGER)"}) {
 		INFO(sql);
 		auto error = fail(sql);
 		REQUIRE(!StringUtil::Contains(error.RawMessage(), "quote"));
