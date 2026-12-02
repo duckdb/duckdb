@@ -147,3 +147,15 @@ query I
 SELECT json_deserialize_sql(json_serialize_sql('SELECT {'''': 42} AS s, struct_pack(x := 1) AS p'));
 ----
 SELECT {'': 42} AS s, struct_pack(x := 1) AS p
+
+# an empty member name is not the same as no name: struct_pack(a) is named after its argument
+query II
+SELECT struct_pack(a), {'': a} FROM (VALUES (1)) t(a) GROUP BY {'': a}, a;
+----
+{'a': 1}	{'': 1}
+
+query I
+SELECT count(DISTINCT x::VARCHAR) FROM (SELECT struct_pack(a) AS x FROM (VALUES (1)) t(a) UNION ALL SELECT {'': 1});
+----
+2
+

@@ -248,7 +248,7 @@ unique_ptr<ParsedExpression> FunctionExpression::Deserialize(Deserializer &deser
 }
 
 hash_t FunctionArgument::Hash() const {
-	hash_t result = duckdb::Hash<const char *>(name.c_str());
+	hash_t result = CombineHash(duckdb::Hash<const char *>(name.c_str()), duckdb::Hash<bool>(name.IsSet()));
 	if (expression) {
 		result = CombineHash(result, expression->Hash());
 	}
