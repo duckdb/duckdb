@@ -24,6 +24,39 @@ SELECT CAST('warm' AS CPP_DEMO_CELSIUS);
 ----
 could not convert 'warm' to CPP_DEMO_CELSIUS
 
+# an empty value does not convert either, and the error names the first value that does not convert
+statement error
+SELECT CAST('' AS CPP_DEMO_CELSIUS);
+----
+could not convert '' to CPP_DEMO_CELSIUS
+
+statement error
+SELECT CAST(x AS CPP_DEMO_CELSIUS) FROM (VALUES ('warm'), ('')) t(x);
+----
+could not convert 'warm' to CPP_DEMO_CELSIUS
+
+# the cast function back to VARCHAR has an init callback, and fails below absolute zero
+query II
+SELECT CAST(CAST('+21 C' AS CPP_DEMO_CELSIUS) AS VARCHAR), TRY_CAST(CAST('-300 C' AS CPP_DEMO_CELSIUS) AS VARCHAR);
+----
+21 C	NULL
+
+statement error
+SELECT CAST(CAST('-300 C' AS CPP_DEMO_CELSIUS) AS VARCHAR);
+----
+could not convert -300 to VARCHAR: below absolute zero
+
+# the cast function to VARIANT fails for every reading before it writes a row: a try cast gives a VARIANT of 0
+statement error
+SELECT CAST(CAST('21 C' AS CPP_DEMO_CELSIUS) AS VARIANT);
+----
+a CPP_DEMO_CELSIUS has no VARIANT form
+
+query II
+SELECT variant_typeof(v), v::INTEGER FROM (SELECT TRY_CAST(CAST('21 C' AS CPP_DEMO_CELSIUS) AS VARIANT) v);
+----
+INT32	0
+
 # a unique index on the cast of a column
 statement ok
 CREATE TABLE readings (label VARCHAR);
@@ -91,6 +124,73 @@ INSERT INTO notes VALUES ('hot'), ('+25 C');
 ----
 Constraint Error: Duplicate key
 
+statement error
+INSERT INTO readings VALUES ('');
+----
+could not convert '' to CPP_DEMO_CELSIUS
+
+# an index on the cast with an init callback: the callback runs without a client context
+statement ok
+CREATE TABLE rendered (label VARCHAR);
+
+statement ok
+INSERT INTO rendered VALUES ('21 C'), ('25 C');
+
+statement ok
+CREATE UNIQUE INDEX rendered_text ON rendered ((CAST(CAST(label AS CPP_DEMO_CELSIUS) AS VARCHAR)));
+
+statement error
+INSERT INTO rendered VALUES ('+21 C');
+----
+Constraint Error: Duplicate key
+
+statement error
+INSERT INTO rendered VALUES ('-300 C');
+----
+could not convert -300 to VARCHAR: below absolute zero
+
+statement ok
+INSERT INTO rendered VALUES ('-273 C');
+
+# the same with a try cast: a reading below absolute zero has a NULL key
+statement ok
+CREATE TABLE tried (label VARCHAR);
+
+statement ok
+INSERT INTO tried VALUES ('21 C'), ('-300 C');
+
+statement ok
+CREATE UNIQUE INDEX tried_text ON tried ((TRY_CAST(CAST(label AS CPP_DEMO_CELSIUS) AS VARCHAR)));
+
+statement ok
+INSERT INTO tried VALUES ('-301 C'), ('25 C'), ('-302 C');
+
+statement error
+INSERT INTO tried VALUES ('-303 C'), ('+25 C');
+----
+Constraint Error: Duplicate key
+
+# an index on the try cast to VARIANT: the key of every reading is the zero value, written without a client context
+statement ok
+CREATE TABLE zeroes (label VARCHAR);
+
+statement ok
+INSERT INTO zeroes VALUES ('21 C');
+
+statement ok
+CREATE UNIQUE INDEX zeroes_variant ON zeroes ((TRY_CAST(CAST(label AS CPP_DEMO_CELSIUS) AS VARIANT)::INTEGER));
+
+statement error
+INSERT INTO zeroes VALUES ('25 C');
+----
+Constraint Error: Duplicate key "CAST(TRY_CAST(CAST(label AS CPP_DEMO_CELSIUS) AS VARIANT) AS INTEGER): 0"
+
+statement ok
+DELETE FROM zeroes;
+
+statement ok
+INSERT INTO zeroes VALUES ('25 C');
+
 # the indexes are bound again after a restart, once the extension is loaded
 restart
 
@@ -112,6 +212,27 @@ Constraint Error: Duplicate key
 
 statement ok
 INSERT INTO notes VALUES ('22 C'), ('lukewarm');
+
+statement error
+INSERT INTO rendered VALUES ('+25 C');
+----
+Constraint Error: Duplicate key
+
+statement ok
+INSERT INTO rendered VALUES ('22 C');
+
+statement error
+INSERT INTO tried VALUES ('021 C');
+----
+Constraint Error: Duplicate key
+
+statement ok
+INSERT INTO tried VALUES ('-304 C'), ('22 C');
+
+statement error
+INSERT INTO zeroes VALUES ('26 C');
+----
+Constraint Error: Duplicate key
 
 query I
 SELECT label FROM readings ORDER BY CAST(label AS CPP_DEMO_CELSIUS)::INTEGER;
@@ -144,6 +265,18 @@ statement ok
 DELETE FROM readings WHERE label = '31 C';
 
 statement ok
+INSERT INTO rendered VALUES ('23 C');
+
+statement ok
+INSERT INTO tried VALUES ('-305 C'), ('23 C');
+
+statement ok
+DELETE FROM zeroes;
+
+statement ok
+INSERT INTO zeroes VALUES ('27 C');
+
+statement ok
 CREATE TABLE replayed (label VARCHAR);
 
 statement ok
@@ -167,6 +300,24 @@ Constraint Error: Duplicate key
 
 statement ok
 INSERT INTO readings VALUES ('+31 C');
+
+statement error
+INSERT INTO rendered VALUES ('+23 C');
+----
+Constraint Error: Duplicate key
+
+statement error
+INSERT INTO tried VALUES ('+23 C');
+----
+Constraint Error: Duplicate key
+
+statement ok
+INSERT INTO tried VALUES ('-306 C');
+
+statement error
+INSERT INTO zeroes VALUES ('28 C');
+----
+Constraint Error: Duplicate key
 
 statement error
 INSERT INTO replayed VALUES ('+25 C');
