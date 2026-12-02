@@ -3,7 +3,10 @@
 # group: [lateral]
 
 statement ok
-SET GLOBAL enable_logging = true
+SET enable_logging=true;
+
+statement ok
+SET warnings_as_errors=true;
 
 statement ok
 CREATE TABLE t AS SELECT * FROM (VALUES (1, [10, 20]), (2, [30])) v(x, l)
@@ -11,20 +14,11 @@ CREATE TABLE t AS SELECT * FROM (VALUES (1, [10, 20]), (2, [30])) v(x, l)
 statement ok
 CREATE TABLE u AS SELECT * FROM (VALUES (1), (2)) v(y)
 
-# default: implicit lateral subqueries still work, but log a deprecation warning
-query II
-SELECT x, y FROM t, (SELECT t.x + 1 AS y) ORDER BY x
+# default: implicit lateral subqueries log a deprecation warning (escalated by warnings_as_errors)
+statement error
+SELECT x, y FROM t, (SELECT t.x + 1 AS y)
 ----
-1	2
-2	3
-
-query I
-SELECT count(*) > 0 FROM duckdb_logs WHERE log_level = 'WARNING' AND message LIKE '%without the LATERAL keyword%'
-----
-true
-
-statement ok
-CALL truncate_duckdb_logs()
+<REGEX>:.*Implicit lateral subqueries are deprecated.*
 
 # none of these log a warning
 query II
@@ -72,11 +66,6 @@ SELECT (SELECT z FROM (SELECT t.x + 1 AS z) s) FROM t ORDER BY x
 ----
 2
 3
-
-query I
-SELECT count(*) FROM duckdb_logs WHERE log_level = 'WARNING' AND message LIKE '%without the LATERAL keyword%'
-----
-0
 
 statement ok
 SET implicit_lateral_subqueries = 'error'
@@ -195,24 +184,13 @@ SELECT x, y FROM t, (SELECT t.x + 1 AS y) ORDER BY x
 1	2
 2	3
 
-query I
-SELECT count(*) FROM duckdb_logs WHERE log_level = 'WARNING' AND message LIKE '%without the LATERAL keyword%'
-----
-0
-
 statement ok
 SET implicit_lateral_subqueries = 'warn'
 
-query II
-SELECT x, y FROM t, (SELECT t.x + 1 AS y) ORDER BY x
+statement error
+SELECT x, y FROM t, (SELECT t.x + 1 AS y)
 ----
-1	2
-2	3
-
-query I
-SELECT count(*) > 0 FROM duckdb_logs WHERE log_level = 'WARNING' AND message LIKE '%without the LATERAL keyword%'
-----
-true
+<REGEX>:.*Implicit lateral subqueries are deprecated.*
 
 statement ok
 RESET implicit_lateral_subqueries
@@ -226,3 +204,18 @@ statement error
 SET implicit_lateral_subqueries = 'sometimes'
 ----
 <REGEX>:.*implicit_lateral_subqueries.*|.*sometimes.*
+
+# without warnings_as_errors, an implicit lateral subquery still returns its result
+statement ok
+SET warnings_as_errors=false;
+
+query II
+SELECT x, y FROM t, (SELECT t.x + 1 AS y) ORDER BY x
+----
+1	2
+2	3
+
+query I
+SELECT count(*) > 0 FROM duckdb_logs WHERE log_level = 'WARNING' AND message LIKE '%without the LATERAL keyword%'
+----
+true
