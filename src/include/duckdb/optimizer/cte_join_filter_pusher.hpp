@@ -47,7 +47,8 @@ private:
 
 private:
 	Optimizer &optimizer;
-	InsertionOrderPreservingMap<unique_ptr<MaterializedCTEInfo>> cte_info_map;
+	InsertionOrderPreservingMap<unique_ptr<MaterializedCTEInfo>, TableIndex, unordered_map<TableIndex, idx_t>>
+	    cte_info_map;
 	//! Parameter data, in case the plan is part of a prepared statement and a subtree must be copied
 	optional_ptr<bound_parameter_map_t> parameter_data;
 };

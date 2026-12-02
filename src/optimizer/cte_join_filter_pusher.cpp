@@ -45,7 +45,7 @@ void CTEJoinFilterPusher::FindCandidates(LogicalOperator &op) {
 		auto &cte = op.Cast<LogicalMaterializedCTE>();
 		auto info = make_uniq<MaterializedCTEInfo>(op, cte_info_map.size());
 		auto &cte_info = *info;
-		cte_info_map.insert(to_string(cte.table_index.index), std::move(info));
+		cte_info_map.insert(cte.table_index, std::move(info));
 		FindCandidates(*op.children[0]);
 		cte_info.consumer_begin = cte_info_map.size();
 		FindCandidates(*op.children[1]);
@@ -54,7 +54,7 @@ void CTEJoinFilterPusher::FindCandidates(LogicalOperator &op) {
 	}
 	if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
 		auto &ref = op.Cast<LogicalCTERef>();
-		auto entry = cte_info_map.find(to_string(ref.cte_index.index));
+		auto entry = cte_info_map.find(ref.cte_index);
 		if (entry != cte_info_map.end()) {
 			entry->second->references.push_back(ref);
 		}
@@ -109,14 +109,14 @@ void CTEJoinFilterPusher::Optimize(LogicalOperator &op) {
 			FindCandidates(op);
 			refresh_candidates = false;
 		}
-		auto target_entry = cte_info_map.find(to_string(target.index));
+		auto target_entry = cte_info_map.find(target);
 		if (target_entry == cte_info_map.end() || !HasValidDependency(*target_entry->second)) {
 			continue;
 		}
 		auto &info = *target_entry->second;
 		auto &cte = info.materialized_cte.Cast<LogicalMaterializedCTE>();
 		RelationStatsExtractor extractor(optimizer.context, [&](TableIndex index) -> optional_ptr<LogicalOperator> {
-			auto entry = cte_info_map.find(to_string(index.index));
+			auto entry = cte_info_map.find(index);
 			return entry == cte_info_map.end() ? nullptr : entry->second->materialized_cte.children[0].get();
 		});
 		auto target_stats = extractor.Extract(*cte.children[0]);
@@ -140,7 +140,7 @@ void CTEJoinFilterPusher::Optimize(LogicalOperator &op) {
 				}
 				source_stats = extractor.Extract(source);
 			} else {
-				auto source_entry = cte_info_map.find(to_string(filter.source.index));
+				auto source_entry = cte_info_map.find(filter.source);
 				if (source_entry == cte_info_map.end() || !source_entry->second->IsVisibleTo(info)) {
 					continue;
 				}
@@ -195,7 +195,7 @@ void CTEJoinFilterPusher::Optimize(LogicalOperator &op) {
 				continue;
 			}
 		} else {
-			auto &source_cte = cte_info_map[to_string(best->source.index)]->materialized_cte;
+			auto &source_cte = cte_info_map[best->source]->materialized_cte;
 			source_cte.children[0]->ResolveOperatorTypes();
 			auto &cte_types = source_cte.children[0]->types;
 			vector<Identifier> names;
