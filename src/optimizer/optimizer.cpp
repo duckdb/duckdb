@@ -324,6 +324,17 @@ void Optimizer::RunBuiltInOptimizers() {
 	                                               !OptimizerDisabled(OptimizerType::DISTINCT_AGGREGATE_REWRITE));
 	aggregate_rewriter.VisitOperator(plan);
 
+	if (aggregate_rewriter.HasNewFilters()) {
+		// Branching exposes filters shared by all aggregates in each branch.
+		RunOptimizer(OptimizerType::FILTER_PUSHDOWN,
+		             [&]() { plan = FilterPushdown::RewriteAndRestrictCTEs(*this, std::move(plan)); });
+		RunOptimizer(OptimizerType::CTE_FILTER_PUSHER, [&]() {
+			CTEJoinFilterPusher cte_join_filter_pusher(*this);
+			cte_join_filter_pusher.Optimize(*plan);
+		});
+		CTEFilterDependency::Clear(*plan);
+	}
+
 	RunOptimizer(OptimizerType::DISJUNCTIVE_JOIN_REWRITER, [&]() {
 		DisjunctiveJoinRewriter disjunctive_join_rewriter(binder);
 		plan = disjunctive_join_rewriter.Optimize(std::move(plan));

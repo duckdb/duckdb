@@ -6,6 +6,7 @@
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/expression_barrier.hpp"
+#include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
@@ -55,6 +56,9 @@ static unique_ptr<Expression> CopyConsumerFilter(const CTEConsumer &consumer,
 	}
 	auto conjunction = make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_AND);
 	for (auto &expr : consumer.filter->expressions) {
+		if (ExpressionFilter::IsOptionalExpression(*expr)) {
+			continue;
+		}
 		// Dropping a guard must not expose errors it previously short-circuited.
 		if (expr->IsVolatile() || ExpressionBarrier::Contains(*expr) ||
 		    ((!all_repeatable || may_skip) && expr->CanThrow())) {
