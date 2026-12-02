@@ -158,6 +158,18 @@ SELECT * FROM t, (SELECT t.x AS a) s UNPIVOT (v FOR k IN (a)) p
 ----
 <REGEX>:Binder Error.*without the LATERAL keyword.*
 
+# the input of MATCH_RECOGNIZE
+statement error
+SELECT * FROM t, (SELECT t.x AS a) s MATCH_RECOGNIZE (ORDER BY a MEASURES FIRST(a) AS v PATTERN (A) DEFINE A AS true) m
+----
+<REGEX>:Binder Error.*without the LATERAL keyword.*
+
+query II
+SELECT x, v FROM t, LATERAL (SELECT t.x AS a) s MATCH_RECOGNIZE (ORDER BY a MEASURES FIRST(a) AS v PATTERN (A) DEFINE A AS true) m ORDER BY x
+----
+1	1
+2	2
+
 query III
 SELECT x, k, v FROM t, LATERAL (SELECT t.x AS a) s UNPIVOT (v FOR k IN (a)) p ORDER BY x
 ----
