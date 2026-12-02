@@ -176,12 +176,16 @@ void ValidityMask::SliceInPlace(const ValidityMask &other, idx_t target_offset, 
 	if (count == 0) {
 		return;
 	}
+	D_ASSERT(target_offset + count <= capacity);
+	D_ASSERT(other.CannotHaveNull() || source_offset + count <= other.capacity);
 	EnsureWritable();
+	auto target_validity = GetData();
+	auto source_validity = other.GetData();
+	D_ASSERT(!source_validity || target_validity != source_validity || target_offset + count <= source_offset ||
+	         source_offset + count <= target_offset);
 	if (IsAligned(source_offset) && IsAligned(target_offset)) {
 		const idx_t ragged = count % BITS_PER_VALUE;
 		const idx_t entire_units = count / BITS_PER_VALUE;
-		auto target_validity = GetData();
-		auto source_validity = other.GetData();
 		auto source_offset_entries = EntryCount(source_offset);
 		auto target_offset_entries = EntryCount(target_offset);
 		if (!source_validity) {
@@ -204,11 +208,7 @@ void ValidityMask::SliceInPlace(const ValidityMask &other, idx_t target_offset, 
 		}
 		return;
 	}
-	D_ASSERT(target_offset + count <= capacity);
-	D_ASSERT(other.CannotHaveNull() || source_offset + count <= other.capacity);
 	// shift the source into the target one target entry at a time, only the first and last entries can be partial
-	auto source_validity = other.GetData();
-	auto target_validity = GetData();
 	for (idx_t copied = 0; copied < count;) {
 		const idx_t target_idx = target_offset + copied;
 		const idx_t shift = target_idx % BITS_PER_VALUE;
