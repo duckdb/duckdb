@@ -12,6 +12,12 @@
   "skip_compiled": "true",
   "skip_tests": [
     {
+      "reason": "Nested schemas need storage v2.0.0 or newer in the default database.",
+      "paths": [
+        "test/sql/tpch/dbgen_search_path_shorthand.test"
+      ]
+    },
+    {
       "reason": "Explicit constraint check mode requires storage version v2.0.0 or higher.",
       "paths": [
         "test/optimizer/remove_redundant_order_keys_deferred.test"
@@ -85,6 +91,7 @@
     {
       "reason": "Stored aggregate-state and TUPLE columns require v2.0.0 storage.",
       "paths": [
+        "test/sql/aggregate/aggregate_state_export/interval_sum_export_state.test",
         "test/sql/sql_export/empty_aggregate_state.test",
         "test/sql/sql_export/mark_condition_shapes.test",
         "test/sql/types/variant/variant_struct_field_subquery.test",

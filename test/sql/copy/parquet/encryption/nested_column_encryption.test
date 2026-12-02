@@ -1,0 +1,72 @@
+# name: test/sql/copy/parquet/encryption/nested_column_encryption.test
+# description: Read an AAD-encrypted Parquet file (written by parquet-rs) with nested columns
+# group: [encryption]
+
+require parquet
+
+# parquet keys are not persisted across restarts
+require noforcestorage
+
+statement ok
+PRAGMA add_parquet_key('arrow_key_generated_files', '0123456789abcdef')
+
+# The fixture has 1000 rows in 2 row groups of 512 with multiple pages per chunk:
+#   id BIGINT (flat control), s STRUCT(a BIGINT, b VARCHAR), l BIGINT[], sl STRUCT(li BIGINT[])
+# Nested columns are read by child readers, which need the AAD crypto metadata of their leaf column.
+
+# flat control column
+query II
+SELECT count(*), sum(id) FROM read_parquet('{DATA_DIR}/parquet-testing/encryption/arrow_rust_pme_nested.parquet', encryption_config={footer_key: 'arrow_key_generated_files'});
+----
+1000	499500
+
+# all columns at once, spanning the row group boundary at row 512
+query IIII
+SELECT id, s, l, sl FROM read_parquet('{DATA_DIR}/parquet-testing/encryption/arrow_rust_pme_nested.parquet', encryption_config={footer_key: 'arrow_key_generated_files'}) WHERE id BETWEEN 510 AND 513 ORDER BY id;
+----
+510	{'a': NULL, 'b': NULL}	[510, 511]	NULL
+511	NULL	[511, 512, 513]	{'li': [511, -511]}
+512	{'a': 1024, 'b': str_512}	[]	{'li': NULL}
+513	{'a': 1026, 'b': NULL}	[513]	{'li': [513, -513]}
+
+# the struct column on its own
+query IIIIII
+SELECT count(s), count(s.a), count(s.b), sum(s.a), min(s.b), max(s.b) FROM read_parquet('{DATA_DIR}/parquet-testing/encryption/arrow_rust_pme_nested.parquet', encryption_config={footer_key: 'arrow_key_generated_files'});
+----
+857	686	571	686278	str_1	str_998
+
+# a single struct field is pushed down to a top-level leaf reader
+query I
+SELECT sum(s.a) FROM read_parquet('{DATA_DIR}/parquet-testing/encryption/arrow_rust_pme_nested.parquet', encryption_config={footer_key: 'arrow_key_generated_files'});
+----
+686278
+
+# the list column on its own
+query II
+SELECT count(l), sum(len(l)) FROM read_parquet('{DATA_DIR}/parquet-testing/encryption/arrow_rust_pme_nested.parquet', encryption_config={footer_key: 'arrow_key_generated_files'});
+----
+909	1363
+
+query II
+SELECT count(u), sum(u) FROM (SELECT unnest(l) u FROM read_parquet('{DATA_DIR}/parquet-testing/encryption/arrow_rust_pme_nested.parquet', encryption_config={footer_key: 'arrow_key_generated_files'}));
+----
+1258	630112
+
+# the list nested inside a struct
+query IIIII
+SELECT count(sl), count(sl.li), sum(len(sl.li)), max(sl.li[1]), min(sl.li[2]) FROM read_parquet('{DATA_DIR}/parquet-testing/encryption/arrow_rust_pme_nested.parquet', encryption_config={footer_key: 'arrow_key_generated_files'});
+----
+941	471	942	999	-999
+
+# a filter on the flat column decodes the nested payload columns through the filtered read path
+query III
+SELECT s.b, len(l), sl.li FROM read_parquet('{DATA_DIR}/parquet-testing/encryption/arrow_rust_pme_nested.parquet', encryption_config={footer_key: 'arrow_key_generated_files'}) WHERE id = 500;
+----
+str_500	0	NULL
+
+query IIII
+SELECT id, s.a, l, sl.li[2] FROM read_parquet('{DATA_DIR}/parquet-testing/encryption/arrow_rust_pme_nested.parquet', encryption_config={footer_key: 'arrow_key_generated_files'}) WHERE id IN (255, 256, 767) ORDER BY id;
+----
+255	NULL	[255, 256, 257]	NULL
+256	512	[]	NULL
+767	1534	[NULL, 768, 769]	-767

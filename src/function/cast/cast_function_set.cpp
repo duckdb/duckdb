@@ -74,8 +74,16 @@ BindCastFunction::BindCastFunction(bind_cast_function_t function_p, unique_ptr<B
     : function(function_p), info(std::move(info_p)) {
 }
 
+static vector<CombineTypesRule> CopyDefaultCombineTypesRules() {
+	vector<CombineTypesRule> rules;
+	for (auto &rule : DefaultCombineTypesRules()) {
+		rules.push_back(rule);
+	}
+	return rules;
+}
+
 CastFunctionSet::CastFunctionSet()
-    : default_bind_function(DefaultCasts::GetDefaultCastFunction), combine_rules(DefaultCombineTypesRules()),
+    : default_bind_function(DefaultCasts::GetDefaultCastFunction), combine_rules(CopyDefaultCombineTypesRules()),
       map_info(nullptr) {
 }
 
@@ -196,6 +204,14 @@ static auto RelaxedTypeMatch(MAP &map, const LogicalType &type) -> decltype(map.
 	case LogicalTypeId::GEOMETRY: {
 		// a GEOMETRY with a CRS matches the casts of the GEOMETRY without a CRS
 		auto entry = map.find(LogicalType::GEOMETRY());
+		if (entry != map.end()) {
+			return entry;
+		}
+		return map.find(LogicalType::ANY);
+	}
+	case LogicalTypeId::GEOGRAPHY: {
+		// a GEOGRAPHY with a CRS matches the casts of the GEOGRAPHY without a CRS
+		auto entry = map.find(LogicalType::GEOGRAPHY());
 		if (entry != map.end()) {
 			return entry;
 		}
@@ -365,7 +381,7 @@ void CastFunctionSet::RegisterCombineTypesRule(CombineTypesRule rule) {
 	combine_rules.insert(combine_rules.begin(), rule); // newest extension first, ahead of built-ins
 }
 
-bool CastFunctionSet::TryCombineTypes(const vector<CombineTypesRule> &rules, LogicalTypeResolver &resolver,
+bool CastFunctionSet::TryCombineTypes(array_ptr<const CombineTypesRule> rules, LogicalTypeResolver &resolver,
                                       const LogicalType &left, const LogicalType &right, LogicalType &result,
                                       bool &success) {
 	// first matching rule wins
@@ -380,7 +396,8 @@ bool CastFunctionSet::TryCombineTypes(const vector<CombineTypesRule> &rules, Log
 
 bool CastFunctionSet::TryCombineTypes(LogicalTypeResolver &resolver, const LogicalType &left, const LogicalType &right,
                                       LogicalType &result, bool &success) {
-	return TryCombineTypes(combine_rules, resolver, left, right, result, success);
+	return TryCombineTypes(array_ptr<const CombineTypesRule>(combine_rules.data(), combine_rules.size()), resolver,
+	                       left, right, result, success);
 }
 
 } // namespace duckdb

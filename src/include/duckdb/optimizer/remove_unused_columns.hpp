@@ -25,6 +25,7 @@ class ClientContext;
 class LogicalColumnDataGet;
 class LogicalRecursiveCTE;
 class LogicalSecureView;
+class LogicalUnnest;
 class Optimizer;
 
 struct ReferencedExtractComponent {
@@ -169,6 +170,8 @@ private:
 	void RemoveColumnsFromLogicalColumnDataGet(LogicalColumnDataGet &get);
 	void RemoveColumnsFromLogicalGet(LogicalGet &get, unique_ptr<LogicalOperator> &op_ref);
 	void VisitSecureView(LogicalSecureView &view);
+	//! Marks the expressions of the UNNEST that cannot be removed without changing its row count as referenced
+	void MarkRequiredUnnestExpressions(LogicalUnnest &unnest);
 	void CheckPushdownExtract(LogicalOperator &op);
 	void RewriteExpressions(LogicalProjection &proj, idx_t expression_count);
 	void GatherRecursiveDependencies(unique_ptr<LogicalOperator> &bottom, TableIndex cte_index,
@@ -186,6 +189,15 @@ private:
 	        &callback);
 	unordered_map<TableIndex, MaterializedCTEInfo> &GetCTEMap();
 	optional_ptr<unordered_map<TableIndex, MaterializedCTEInfo>> TryGetCTEMap();
+};
+
+class ColumnReferenceExtractor : public BaseColumnPruner {
+public:
+	static column_binding_map_t<ReferencedColumn> GetReferences(unique_ptr<Expression> *expression) {
+		ColumnReferenceExtractor extractor;
+		extractor.VisitExpression(expression);
+		return extractor.column_references;
+	}
 };
 
 class CTERefPruner : public LogicalOperatorVisitor {

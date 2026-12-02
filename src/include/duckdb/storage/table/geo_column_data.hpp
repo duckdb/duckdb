@@ -56,7 +56,7 @@ public:
 	                  idx_t row_group_start) override;
 	unique_ptr<BaseStatistics> GetUpdateStatistics() override;
 
-	unique_ptr<ColumnCheckpointState> CreateCheckpointState(const RowGroup &row_group,
+	unique_ptr<ColumnCheckpointState> CreateCheckpointState(const RowGroup &row_group, Context &context,
 	                                                        PartialBlockManager &partial_block_manager) override;
 	unique_ptr<ColumnCheckpointState> Checkpoint(const RowGroup &row_group, ColumnCheckpointInfo &info,
 	                                             const BaseStatistics &old_stats) override;
@@ -66,7 +66,7 @@ public:
 	PersistentColumnData Serialize() override;
 	void InitializeColumn(PersistentColumnData &column_data, BaseStatistics &target_stats) override;
 
-	void GetColumnSegmentInfo(const QueryContext &context, idx_t row_group_index, vector<idx_t> col_path,
+	void GetColumnSegmentInfo(Context &context, idx_t row_group_index, vector<idx_t> col_path,
 	                          vector<ColumnSegmentInfo> &result, const ColumnSegmentInfoScanOptions &options) override;
 
 	void Verify(RowGroup &parent) override;

@@ -276,6 +276,10 @@ unique_ptr<BoundConstraint> Binder::BindConstraint(const Constraint &constraint,
 
 void Binder::BindGeneratedColumns(BoundCreateTableInfo &info) {
 	auto &base = info.base->Cast<CreateTableInfo>();
+	if (base.columns.LogicalColumnCount() == base.columns.PhysicalColumnCount()) {
+		// no generated columns
+		return;
+	}
 
 	vector<Identifier> names;
 	vector<LogicalType> types;
@@ -314,6 +318,13 @@ void Binder::BindGeneratedColumns(BoundCreateTableInfo &info) {
 		D_ASSERT(col.Generated());
 
 		auto expression = col.GeneratedExpression().Copy();
+		// a positional reference would resolve against the table itself, it cannot name a dependency
+		ParsedExpressionIterator::VisitExpression<PositionalReferenceExpression>(
+		    *expression, [&](const PositionalReferenceExpression &) {
+			    throw BinderException(
+			        "Failed to bind generated column %s because the expression contains a positional reference",
+			        col.Name());
+		    });
 
 		auto bound_expression = expr_binder.Bind(expression);
 		D_ASSERT(bound_expression);
@@ -775,9 +786,25 @@ unique_ptr<BoundCreateTableInfo> Binder::BindCreateTableInfo(unique_ptr<CreateIn
 	return result;
 }
 
+//! Whether CREATE OR REPLACE drops a table that has indexes, also ones that are not committed yet
+static bool ReplacesTableWithIndexes(ClientContext &context, SchemaCatalogEntry &schema, const CreateTableInfo &info) {
+	auto entry = schema.GetEntry(CatalogTransaction(schema.ParentCatalog(), context), CatalogType::TABLE_ENTRY,
+	                             info.GetQualifiedName().Name());
+	if (!entry || entry->type != CatalogType::TABLE_ENTRY) {
+		return false;
+	}
+	auto &table = entry->Cast<TableCatalogEntry>();
+	return !table.IsDuckTable() || table.GetStorage().HasIndexes();
+}
+
 unique_ptr<BoundCreateTableInfo> Binder::BindCreateTableInfo(unique_ptr<CreateInfo> info) {
 	auto &base = info->Cast<CreateTableInfo>();
 	auto &schema = BindCreateSchema(base);
+	// FIXME: temporary, until the drops that involve indexes run alongside checkpoints as well
+	if (base.on_conflict == OnCreateConflict::REPLACE_ON_CONFLICT && ReplacesTableWithIndexes(context, schema, base)) {
+		GetStatementProperties().RegisterDBModify(schema.ParentCatalog(), context,
+		                                          DatabaseModificationType::CREATE_CATALOG_ENTRY);
+	}
 	return BindCreateTableInfo(std::move(info), schema);
 }
 

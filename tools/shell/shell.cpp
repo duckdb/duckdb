@@ -44,6 +44,7 @@
 #endif
 
 #include <stdlib.h>
+#include <optional>
 #include "duckdb/logging/log_sink.hpp"
 #include "duckdb/logging/log_manager.hpp"
 #include "duckdb/main/statement_iterator.hpp"
@@ -59,8 +60,10 @@
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/statement/explain_statement.hpp"
 #include "duckdb/parser/statement/multi_statement.hpp"
-#include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
+#include "duckdb/optimizer/optimizer.hpp"
+#include "duckdb/planner/operator/logical_get.hpp"
+#include "duckdb/planner/planner.hpp"
 #include "duckdb/common/local_file_system.hpp"
 #include "shell_progress_bar.hpp"
 #include "shell_prompt.hpp"
@@ -198,8 +201,8 @@ struct rusage {
 #endif
 
 /* Saved resource information for the beginning of an operation */
-static struct rusage sBegin;     /* CPU time at start */
-static duckdb::TimePoint tBegin; /* Monotonic time at start */
+static struct rusage sBegin;                    /* CPU time at start */
+static std::optional<duckdb::TimePoint> tBegin; /* Monotonic time at start */
 
 /*
 ** Begin timing an operation
@@ -223,7 +226,7 @@ static void endTimer(void) {
 	if (enableTimer) {
 		struct rusage sEnd;
 		getrusage(RUSAGE_SELF, &sEnd);
-		printf("Run Time (s): real %.*f user %f sys %f\n", timerDigits, tBegin.ElapsedSeconds(),
+		printf("Run Time (s): real %.*f user %f sys %f\n", timerDigits, tBegin->ElapsedSeconds(),
 		       timeDiff(&sBegin.ru_utime, &sEnd.ru_utime), timeDiff(&sBegin.ru_stime, &sEnd.ru_stime));
 	}
 }
@@ -238,7 +241,7 @@ static void endTimer(void) {
 static HANDLE hProcess;
 static FILETIME ftKernelBegin;
 static FILETIME ftUserBegin;
-static duckdb::TimePoint tBegin;
+static std::optional<duckdb::TimePoint> tBegin;
 typedef BOOL(WINAPI *GETPROCTIMES)(HANDLE, LPFILETIME, LPFILETIME, LPFILETIME, LPFILETIME);
 static GETPROCTIMES getProcessTimesAddr = NULL;
 
@@ -296,7 +299,7 @@ static void endTimer(void) {
 	if (enableTimer && getProcessTimesAddr) {
 		FILETIME ftCreation, ftExit, ftKernelEnd, ftUserEnd;
 		getProcessTimesAddr(hProcess, &ftCreation, &ftExit, &ftKernelEnd, &ftUserEnd);
-		printf("Run Time (s): real %.*f user %f sys %f\n", timerDigits, tBegin.ElapsedSeconds(),
+		printf("Run Time (s): real %.*f user %f sys %f\n", timerDigits, tBegin->ElapsedSeconds(),
 		       timeDiff(&ftUserBegin, &ftUserEnd), timeDiff(&ftKernelBegin, &ftKernelEnd));
 	}
 }
@@ -334,15 +337,6 @@ bool ShellState::HighlightResults() const {
 	}
 	return highlight_results == OptionType::ON;
 }
-
-/* Used with ShellState::EvaluateSQL to indicate special result states */
-const string EVAL_SQL_ERROR = "#ERROR#:";
-const string EVAL_SQL_NOT_A_QUERY = "#NOT A QUERY#";
-const string EVAL_SQL_NO_RESULT = "#NO RESULT#";
-const string EVAL_SQL_TOO_MANY_ROWS = "#TOO MANY ROWS#";
-const string EVAL_SQL_TOO_MANY_COLUMNS = "#TOO MANY COLUMNS#";
-const string EVAL_SQL_NULL = "#NULL#";
-const string EVAL_SQL_EMPTY = "#EMPTY#";
 
 void ShellState::Print(PrintOutput output, const char *str, idx_t len) {
 	if (seenInterrupt) {
@@ -1122,7 +1116,7 @@ SuccessState ShellState::ExecuteSQL(const string &zSql) {
 			}
 
 			if (agent_mode_active) {
-				PrintQueryEstimate(zStmtSql, *statement);
+				PrintQueryEstimate(*statement);
 			}
 
 			// Reset before bind; the `_` replacement scan sets it to true if it fires.
@@ -1458,7 +1452,8 @@ FILE *ShellState::OpenOutputFile(const char *zFile, int bTextMode) {
 	} else if (strcmp(zFile, "off") == 0) {
 		f = 0;
 	} else {
-		const string expanded_path = duckdb::FileSystem::ExpandPath(zFile, /*opener=*/nullptr);
+		const string expanded_path =
+		    duckdb::FileSystem::ExpandPathWithHome(zFile, duckdb::FileSystem::GetDefaultHomeDirectory());
 		f = fopen(expanded_path.c_str(), bTextMode ? "w" : "wb");
 		if (f == 0) {
 			PrintF(PrintOutput::STDERR, "Error: cannot open \"%s\"\n", zFile);
@@ -2257,8 +2252,8 @@ bool ShellState::ReadFromFile(const string &file) {
 		PrintF(PrintOutput::STDERR, ".read cannot be used in -safe mode\n");
 		return false;
 	}
-	duckdb::LocalFileSystem lfs;
-	auto canonical_file = lfs.CanonicalizePath(file, nullptr);
+	auto &lfs = duckdb::FileSystem::GetLocal(*db->instance);
+	auto canonical_file = lfs.CanonicalizePath(file);
 	if (!active_read_files.insert(canonical_file).second) {
 		PrintF(PrintOutput::STDERR, "Error: recursive .read of \"%s\"\n", file);
 		return false;
@@ -3166,14 +3161,9 @@ int ShellState::ProcessInput(InputMode mode) {
 	return errCnt > 0;
 }
 
-static string GetHomeDirectory() {
-	duckdb::LocalFileSystem lfs;
-	return lfs.GetHomeDirectory();
-}
-
 string ShellState::GetDefaultDuckDBRC() {
-	duckdb::LocalFileSystem lfs;
-	return lfs.JoinPath(GetHomeDirectory(), ".duckdbrc");
+	auto &lfs = duckdb::FileSystem::GetLocal(*db->instance);
+	return lfs.JoinPath(lfs.GetHomeDirectory(), ".duckdbrc");
 }
 
 MetadataResult ShellState::FormatSQL(string &sql) {
@@ -3563,6 +3553,7 @@ struct ScanEstimate {
 	idx_t rows;
 };
 
+//! Collect the scans of a plan: the table and table function scans that read data
 static void CollectScanEstimates(duckdb::ClientContext &context, duckdb::LogicalOperator &op,
                                  vector<ScanEstimate> &scans) {
 	if (op.type == duckdb::LogicalOperatorType::LOGICAL_GET) {
@@ -3579,7 +3570,28 @@ static void CollectScanEstimates(duckdb::ClientContext &context, duckdb::Logical
 	}
 }
 
-void ShellState::PrintQueryEstimate(const string &sql, const duckdb::SQLStatement &statement) {
+//! Runs the estimate in a transaction of its own unless the connection already has one, and rolls it back
+struct EstimateTransaction {
+	explicit EstimateTransaction(duckdb::Connection &con) : con(con), started(!con.HasActiveTransaction()) {
+		if (started) {
+			con.BeginTransaction();
+		}
+	}
+	~EstimateTransaction() {
+		if (!started) {
+			return;
+		}
+		try {
+			con.Rollback();
+		} catch (...) { // NOLINT: the statement itself reports what is wrong with the connection
+		}
+	}
+
+	duckdb::Connection &con;
+	bool started;
+};
+
+void ShellState::PrintQueryEstimate(const duckdb::SQLStatement &statement) {
 	switch (statement.type) {
 	case duckdb::StatementType::SELECT_STATEMENT:
 	case duckdb::StatementType::INSERT_STATEMENT:
@@ -3594,9 +3606,21 @@ void ShellState::PrintQueryEstimate(const string &sql, const duckdb::SQLStatemen
 	}
 	try {
 		auto &context = *conn->context;
-		auto plan = context.ExtractPlan(sql);
+		// the plan refers to state of the transaction it was bound in, e.g. a database file that read_duckdb attached
+		// plan, read the estimates and destroy the plan inside one transaction
+		EstimateTransaction transaction(*conn);
+		// planned directly rather than through a query, so neither settings that change EXPLAIN output nor the query
+		// log or the profiler see the estimate
 		vector<ScanEstimate> scans;
-		CollectScanEstimates(context, *plan, scans);
+		idx_t rows_returned = 0;
+		context.RunFunctionInTransaction([&]() {
+			duckdb::Planner planner(context);
+			planner.CreatePlan(statement.Copy());
+			duckdb::Optimizer optimizer(*planner.binder, context);
+			auto plan = optimizer.Optimize(std::move(planner.plan));
+			CollectScanEstimates(context, *plan, scans);
+			rows_returned = plan->EstimateCardinality(context);
+		});
 		if (scans.empty()) {
 			// e.g. a plain CREATE TABLE - not worth a line
 			return;
@@ -3625,7 +3649,7 @@ void ShellState::PrintQueryEstimate(const string &sql, const duckdb::SQLStatemen
 		string line =
 		    StringUtil::Format("estimate: ~%llu rows read (%s)", total_rows, StringUtil::Join(scan_texts, ", "));
 		if (statement.type == duckdb::StatementType::SELECT_STATEMENT) {
-			line += StringUtil::Format(", ~%llu rows returned", plan->EstimateCardinality(context));
+			line += StringUtil::Format(", ~%llu rows returned", rows_returned);
 		}
 		PrintF(PrintOutput::STDERR, "%s\n", line);
 	} catch (std::exception &) {
@@ -3907,7 +3931,7 @@ int RunShell(int argc, const char **argv) {
 			}
 			zHistory = getenv("DUCKDB_HISTORY");
 			if (!zHistory) {
-				zHome = GetHomeDirectory() + "/.duckdb_history";
+				zHome = duckdb::FileSystem::GetLocal(*data.db->instance).GetHomeDirectory() + "/.duckdb_history";
 				zHistory = zHome.c_str();
 			}
 			if (zHistory) {
