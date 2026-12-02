@@ -201,3 +201,13 @@ SELECT {'': 1, '': 2};
 ----
 <REGEX>:.*Binder Error.*
 
+# collations apply to fields with an empty name
+query I
+SELECT {'': 'A' COLLATE nocase} = {'': 'a'};
+----
+true
+
+query I
+SELECT {'': 'A' COLLATE nocase, 'b': 'X'} = {'': 'a', 'b': 'X'};
+----
+true
