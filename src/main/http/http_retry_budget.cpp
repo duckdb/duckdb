@@ -1,4 +1,5 @@
 #include "duckdb/main/http/http_retry_budget.hpp"
+#include "duckdb/common/no_destructor.hpp"
 
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
@@ -61,6 +62,14 @@ bool HTTPRetryQuota::TryAcquire(int64_t cost, int64_t now_ms) {
 	return true;
 }
 
+int64_t HTTPRetryQuota::AcquireUpTo(int64_t cost, int64_t now_ms) {
+	lock_guard<mutex> guard(lock);
+	Touch(now_ms);
+	const auto taken = MinValue<int64_t>(cost, capacity);
+	capacity -= taken;
+	return taken;
+}
+
 void HTTPRetryQuota::Release(int64_t amount, int64_t now_ms) {
 	lock_guard<mutex> guard(lock);
 	Touch(now_ms);
@@ -79,11 +88,13 @@ int64_t HTTPRetryQuota::IdleMs(int64_t now_ms) const {
 
 HTTPRetryBudget::HTTPRetryBudget(const HTTPParams &params, HTTPRetryOutcomeOwner owner_p)
     : retries(params.retries), retry_wait_ms(params.retry_wait_ms), retry_backoff(params.retry_backoff),
+      retry_quota_throttled(params.retry_quota_throttled), retry_throttled_wait_ms(params.retry_throttled_wait_ms),
       owner(owner_p) {
 #ifdef DUCKDB_NO_THREADS
 	// Without threads there is no back-off sleep, so the schedule settings go unused.
 	(void)retry_wait_ms;
 	(void)retry_backoff;
+	(void)retry_throttled_wait_ms;
 #endif
 }
 
@@ -214,14 +225,14 @@ uint64_t HTTPRetryBudget::BackoffMs(uint64_t retry_wait_ms, float retry_backoff,
 
 static const StrpTimeFormat &RetryAfterDateFormat() {
 	// RFC 7231 IMF-fixdate, e.g. "Sun, 06 Nov 1994 08:49:37 GMT".
-	static const StrpTimeFormat format = []() {
+	static const NoDestructor<StrpTimeFormat> format([]() {
 		StrpTimeFormat result;
 		auto error = StrTimeFormat::ParseFormatSpecifier("%a, %d %b %Y %H:%M:%S GMT", result);
 		D_ASSERT(error.empty());
 		(void)error;
 		return result;
-	}();
-	return format;
+	}());
+	return *format;
 }
 
 bool HTTPRetryBudget::TryParseRetryAfterMs(const string &retry_after, uint64_t &delay_ms) {
@@ -337,7 +348,12 @@ bool HTTPRetryBudget::ConsumeAndWait(const HTTPRetryDecision &decision) {
 	}
 	const auto cost = decision.type == HTTPRetryDecision::Type::TRANSIENT ? HTTPRetryQuota::TRANSIENT_RETRY_COST
 	                                                                      : HTTPRetryQuota::RETRY_COST;
-	if (quota && !quota->TryAcquire(cost)) {
+	auto charged = cost;
+	if (quota && throttled && !retry_quota_throttled) {
+		// The server asked to slow down, not to stop: the retry is charged what the quota has left, and a success
+		// refunds only that, but an empty quota does not refuse it.
+		charged = quota->AcquireUpTo(cost);
+	} else if (quota && !quota->TryAcquire(cost)) {
 		quota_exhausted = true;
 		ForgetLastRetry();
 		return false;
@@ -347,7 +363,7 @@ bool HTTPRetryBudget::ConsumeAndWait(const HTTPRetryDecision &decision) {
 		earlier_throttled_retries.push_back(HTTPThrottledRetryCharge {std::move(last_retry_quota), last_retry_cost});
 	}
 	last_retry_quota = quota;
-	last_retry_cost = cost;
+	last_retry_cost = charged;
 	last_retry_throttled = throttled;
 	outcome_settled = false;
 	retries_used++;
@@ -359,9 +375,11 @@ bool HTTPRetryBudget::ConsumeAndWait(const HTTPRetryDecision &decision) {
 	if (throttled && !decision.retry_after.empty()) {
 		TryParseRetryAfterMs(decision.retry_after, floor_ms);
 	}
+	// Throttled retries back off from at least http_retry_throttled_wait_ms.
+	const auto wait_ms = throttled ? MaxValue<uint64_t>(retry_wait_ms, retry_throttled_wait_ms) : retry_wait_ms;
 	RandomEngine random;
 	const auto sleep_ms =
-	    BackoffMs(retry_wait_ms, retry_backoff, retries_used, floor_ms, random.NextRandomInteger64(), throttled);
+	    BackoffMs(wait_ms, retry_backoff, retries_used, floor_ms, random.NextRandomInteger64(), throttled);
 	if (sleep_ms > 0) {
 		std::this_thread::sleep_for(std::chrono::milliseconds(sleep_ms));
 	}

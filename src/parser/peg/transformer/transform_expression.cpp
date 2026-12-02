@@ -625,25 +625,6 @@ PEGTransformerFactory::TransformColumnDefaultExpr(PEGTransformer &transformer,
 	return col_def_or_expr;
 }
 
-unique_ptr<ParsedExpression> PEGTransformerFactory::TransformLambdaArrowExpression(
-    PEGTransformer &transformer, unique_ptr<ParsedExpression> logical_or_expression,
-    optional<vector<unique_ptr<ParsedExpression>>> single_arrow_pair) {
-	auto expr = std::move(logical_or_expression);
-	if (!single_arrow_pair) {
-		return expr;
-	}
-	for (auto &right_expr : *single_arrow_pair) {
-		expr = make_uniq<LambdaExpression>(std::move(expr), std::move(right_expr));
-	}
-	return expr;
-}
-
-unique_ptr<ParsedExpression>
-PEGTransformerFactory::TransformSingleArrowPair(PEGTransformer &transformer,
-                                                unique_ptr<ParsedExpression> logical_or_expression) {
-	return logical_or_expression;
-}
-
 static unique_ptr<ParsedExpression> FoldConjunctionExpression(PEGTransformer &transformer,
                                                               unique_ptr<ParsedExpression> expression,
                                                               optional<vector<unique_ptr<ParsedExpression>>> tails,
@@ -1391,6 +1372,16 @@ static unique_ptr<ParsedExpression> TransformOperatorFunction(const string &oper
 	return std::move(result);
 }
 
+static unique_ptr<ParsedExpression> TransformArrowChainLink(unique_ptr<ParsedExpression> expr, ArrowChainLink link) {
+	if (!link.is_double_arrow) {
+		return make_uniq<LambdaExpression>(std::move(expr), std::move(link.expression));
+	}
+	vector<unique_ptr<ParsedExpression>> children;
+	children.push_back(std::move(expr));
+	children.push_back(std::move(link.expression));
+	return TransformOperatorFunction("->>", std::move(children));
+}
+
 unique_ptr<ParsedExpression>
 PEGTransformerFactory::TransformInfixOtherOperatorExpression(PEGTransformer &transformer,
                                                              unique_ptr<ParsedExpression> bitwise_expression,
@@ -1401,6 +1392,13 @@ PEGTransformerFactory::TransformInfixOtherOperatorExpression(PEGTransformer &tra
 	}
 	for (auto &other_operator_expr : *other_operator_tail) {
 		auto right_expr = std::move(other_operator_expr.expression);
+		if (other_operator_expr.is_arrow) {
+			expr = make_uniq<LambdaExpression>(std::move(expr), std::move(right_expr));
+			for (auto &link : other_operator_expr.arrow_chain) {
+				expr = TransformArrowChainLink(std::move(expr), std::move(link));
+			}
+			continue;
+		}
 		if (other_operator_expr.op.is_any_all) {
 			auto op_string = other_operator_expr.op.name;
 			auto is_any = other_operator_expr.op.is_any;
@@ -1475,12 +1473,11 @@ PEGTransformerFactory::TransformInfixOtherOperatorExpression(PEGTransformer &tra
 	return expr;
 }
 
-unique_ptr<ParsedExpression>
-PEGTransformerFactory::TransformCustomPrefixExpression(PEGTransformer &transformer, const string &operator_literal,
-                                                       unique_ptr<ParsedExpression> other_operator_expression) {
+unique_ptr<ParsedExpression> PEGTransformerFactory::TransformCustomPrefixExpression(
+    PEGTransformer &transformer, const string &custom_prefix_operator, unique_ptr<ParsedExpression> tilde_expression) {
 	vector<unique_ptr<ParsedExpression>> children;
-	children.push_back(std::move(other_operator_expression));
-	return TransformOperatorFunction(operator_literal, std::move(children));
+	children.push_back(std::move(tilde_expression));
+	return TransformOperatorFunction(custom_prefix_operator, std::move(children));
 }
 
 OtherOperatorTail PEGTransformerFactory::TransformAnyAllSubqueryTail(PEGTransformer &transformer,
@@ -1502,6 +1499,49 @@ PEGTransformerFactory::TransformOtherOperatorExpressionTail(PEGTransformer &tran
 	OtherOperatorTail result;
 	result.op = std::move(other_operator);
 	result.expression = std::move(bitwise_expression);
+	return result;
+}
+
+OtherOperatorTail PEGTransformerFactory::TransformSingleArrowTail(PEGTransformer &transformer,
+                                                                  ArrowBody single_arrow_body) {
+	OtherOperatorTail result;
+	result.op.name = "->";
+	result.is_arrow = true;
+	result.expression = std::move(single_arrow_body.expression);
+	result.arrow_chain = std::move(single_arrow_body.arrow_chain);
+	return result;
+}
+
+OtherOperatorTail PEGTransformerFactory::TransformDoubleArrowTail(PEGTransformer &transformer,
+                                                                  unique_ptr<ParsedExpression> bitwise_expression) {
+	OtherOperatorTail result;
+	result.op.name = "->>";
+	result.expression = std::move(bitwise_expression);
+	return result;
+}
+
+ArrowBody PEGTransformerFactory::TransformArrowChainBody(PEGTransformer &transformer,
+                                                         unique_ptr<ParsedExpression> bitwise_expression,
+                                                         vector<OtherOperatorTail> arrow_chain_tail) {
+	ArrowBody result;
+	result.expression = std::move(bitwise_expression);
+	// flatten the chain: a nested '->' carries the arrows that follow its own operand
+	for (auto &tail : arrow_chain_tail) {
+		ArrowChainLink link;
+		link.is_double_arrow = !tail.is_arrow;
+		link.expression = std::move(tail.expression);
+		result.arrow_chain.push_back(std::move(link));
+		for (auto &nested_link : tail.arrow_chain) {
+			result.arrow_chain.push_back(std::move(nested_link));
+		}
+	}
+	return result;
+}
+
+ArrowBody PEGTransformerFactory::TransformArrowFullBody(PEGTransformer &transformer,
+                                                        unique_ptr<ParsedExpression> logical_or_expression) {
+	ArrowBody result;
+	result.expression = std::move(logical_or_expression);
 	return result;
 }
 
@@ -1750,15 +1790,13 @@ void PEGTransformerFactory::InitializePrefixExpressionTrampoline(PEGTransformer 
 	process.PushChild({list_pr.GetChild(1)}, 0);
 }
 
-arena_ptr<TransformResultValue>
-PEGTransformerFactory::FinalizePrefixExpressionTrampoline(PEGTransformer &transformer,
-                                                          GeneratedTransformProcess &process) {
+//! Apply a PrefixOperator* run to the operand in slot 0
+static unique_ptr<ParsedExpression> FinalizePrefixOperators(GeneratedTransformProcess &process, bool locate_operators) {
 	auto &list_pr = process.parse_result.Cast<ListParseResult>();
 	auto &prefix_opt = list_pr.Child<OptionalParseResult>(0);
 	auto expr = process.TakeResult<unique_ptr<ParsedExpression>>(0);
-
 	if (!prefix_opt.HasResult()) {
-		return transformer.MakeResult<unique_ptr<ParsedExpression>>(std::move(expr));
+		return expr;
 	}
 
 	auto &prefix_repeat = prefix_opt.GetResult().Cast<RepeatParseResult>();
@@ -1768,8 +1806,9 @@ PEGTransformerFactory::FinalizePrefixExpressionTrampoline(PEGTransformer &transf
 		prefixes.push_back(process.TakeResult<string>(1 + i));
 	}
 
-	for (auto it = prefixes.rbegin(); it != prefixes.rend(); ++it) {
-		const string &prefix = *it;
+	auto rule_location = process.parse_result.GetLocation();
+	for (idx_t i = prefixes.size(); i > 0; i--) {
+		const string &prefix = prefixes[i - 1];
 		if (prefix == "-" && expr->GetExpressionType() == ExpressionType::VALUE_CONSTANT) {
 			// fold the sign into the number text so -9223372036854775808 stays exact
 			auto &literal = expr->Cast<ConstantExpression>().GetLiteral();
@@ -1782,10 +1821,28 @@ PEGTransformerFactory::FinalizePrefixExpressionTrampoline(PEGTransformer &transf
 		children.push_back(std::move(expr));
 		auto func_expr = make_uniq<FunctionExpression>(Identifier(prefix), std::move(children));
 		func_expr->IsOperatorMutable() = true;
+		auto operator_location = prefix_children[i - 1].get().GetLocation();
+		if (locate_operators && rule_location.IsValid() && operator_location.IsValid()) {
+			auto start = operator_location.Start();
+			func_expr->SetQueryLocation(QueryLocation(start, rule_location.End() - start));
+		}
 		expr = std::move(func_expr);
 	}
-	return transformer.MakeResult<unique_ptr<ParsedExpression>>(std::move(expr));
+	return expr;
 }
+
+arena_ptr<TransformResultValue>
+PEGTransformerFactory::FinalizePrefixExpressionTrampoline(PEGTransformer &transformer,
+                                                          GeneratedTransformProcess &process) {
+	return transformer.MakeResult<unique_ptr<ParsedExpression>>(FinalizePrefixOperators(process, false));
+}
+
+arena_ptr<TransformResultValue>
+PEGTransformerFactory::FinalizePrefixedCustomExpressionTrampoline(PEGTransformer &transformer,
+                                                                  GeneratedTransformProcess &process) {
+	return transformer.MakeResult<unique_ptr<ParsedExpression>>(FinalizePrefixOperators(process, true));
+}
+
 unique_ptr<ParsedExpression> PEGTransformerFactory::TransformAnonymousParameter(PEGTransformer &transformer) {
 	// AnonymousParameter <- '?'
 	auto expr = make_uniq<ParameterExpression>();

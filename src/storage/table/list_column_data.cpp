@@ -3,12 +3,16 @@
 #include "duckdb/common/vector/list_vector.hpp"
 #include "duckdb/storage/table/list_column_data.hpp"
 #include "duckdb/storage/statistics/list_stats.hpp"
+#include "duckdb/storage/statistics/array_stats.hpp"
+#include "duckdb/storage/statistics/struct_stats.hpp"
+#include "duckdb/storage/table/struct_column_data.hpp"
 #include "duckdb/storage/storage_info.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
 #include "duckdb/storage/table/column_checkpoint_state.hpp"
 #include "duckdb/storage/table/append_state.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
+#include "duckdb/main/database.hpp"
 
 namespace duckdb {
 
@@ -95,7 +99,7 @@ uint64_t ListColumnData::FetchListOffset(idx_t row_idx) {
 	if (row_idx >= count) {
 		throw DataCorruptionException("Corrupted database: list offset row ID is out of range");
 	}
-	ColumnScanState offset_state(nullptr);
+	ColumnScanState offset_state(nullptr, GetDatabase().GetContext());
 	ColumnData::InitializeScanWithOffset(offset_state, row_idx);
 	Vector result(LogicalType::UBIGINT, 1);
 	ScanVector(offset_state, result, 1, ScanVectorType::SCAN_FLAT_VECTOR);
@@ -141,7 +145,7 @@ idx_t ListColumnData::ScanCount(ColumnScanState &state, Vector &result, idx_t co
 		return 0;
 	}
 	// updates not supported for lists
-	D_ASSERT(!updates);
+	D_ASSERT(!HasUpdates());
 
 	Vector offset_vector(LogicalType::UBIGINT, count);
 	idx_t scan_count = ScanVector(state, offset_vector, count, ScanVectorType::SCAN_FLAT_VECTOR);
@@ -333,7 +337,7 @@ void ListColumnData::FetchRows(TransactionData transaction, ColumnFetchState &st
                                idx_t result_offset) {
 	// insert the validity child state
 	if (state.child_states.empty()) {
-		auto child_state = make_uniq<ColumnFetchState>();
+		auto child_state = make_uniq<ColumnFetchState>(state.context);
 		state.child_states.push_back(std::move(child_state));
 	}
 
@@ -380,7 +384,7 @@ void ListColumnData::FetchRows(TransactionData transaction, ColumnFetchState &st
 		// now we need to read from the child all the elements between [offset...length]
 		auto child_scan_count = list_entry.length;
 		if (child_scan_count > 0) {
-			ColumnScanState child_state(nullptr);
+			ColumnScanState child_state(nullptr, state.context);
 			auto &child_type = ListType::GetChildType(result.GetType());
 			Vector child_scan(child_type, child_scan_count);
 			// seek the scan towards the specified position and read [length] entries
@@ -426,9 +430,9 @@ void ListColumnData::SetChildData(shared_ptr<ColumnData> child_column_p) {
 }
 
 struct ListColumnCheckpointState : public ColumnCheckpointState {
-	ListColumnCheckpointState(const RowGroup &row_group, ColumnData &column_data,
+	ListColumnCheckpointState(const RowGroup &row_group, ColumnData &column_data, Context &context,
 	                          PartialBlockManager &partial_block_manager)
-	    : ColumnCheckpointState(row_group, column_data, partial_block_manager) {
+	    : ColumnCheckpointState(row_group, column_data, context, partial_block_manager) {
 		global_stats = ListStats::CreateEmpty(column_data.type).ToUnique();
 	}
 
@@ -477,9 +481,9 @@ public:
 	}
 };
 
-unique_ptr<ColumnCheckpointState> ListColumnData::CreateCheckpointState(const RowGroup &row_group,
+unique_ptr<ColumnCheckpointState> ListColumnData::CreateCheckpointState(const RowGroup &row_group, Context &context,
                                                                         PartialBlockManager &partial_block_manager) {
-	return make_uniq<ListColumnCheckpointState>(row_group, *this, partial_block_manager);
+	return make_uniq<ListColumnCheckpointState>(row_group, *this, context, partial_block_manager);
 }
 
 unique_ptr<ColumnCheckpointState> ListColumnData::Checkpoint(const RowGroup &row_group,
@@ -504,19 +508,48 @@ bool ListColumnData::HasAnyChanges() const {
 	return ColumnData::HasAnyChanges() || validity->HasAnyChanges() || child_column->HasAnyChanges();
 }
 
+bool ListColumnData::HasAnyUpdates() const {
+	return ColumnData::HasAnyUpdates() || validity->HasAnyUpdates() || child_column->HasAnyUpdates();
+}
+
+//! Resolves the statistics of a column from the statistics of its root column
+//! A nested column can hold its own statistics (e.g. when it was created by a checkpoint), but those are not updated:
+//! the statistics of nested columns are tracked in the statistics of the root column
+static optional_ptr<const BaseStatistics> ResolveColumnStatistics(const ColumnData &column) {
+	if (!column.HasParent()) {
+		return column.GetStatisticsRef();
+	}
+	auto &parent = column.Parent();
+	auto parent_stats = ResolveColumnStatistics(parent);
+	if (!parent_stats) {
+		return nullptr;
+	}
+	switch (parent.GetType().id()) {
+	case LogicalTypeId::LIST:
+	case LogicalTypeId::MAP:
+		return ListStats::GetChildStats(*parent_stats);
+	case LogicalTypeId::ARRAY:
+		return ArrayStats::GetChildStats(*parent_stats);
+	case LogicalTypeId::STRUCT:
+	case LogicalTypeId::TUPLE:
+	case LogicalTypeId::UNION: {
+		auto &struct_data = parent.Cast<StructColumnData>();
+		auto child_count = StructType::GetChildCount(parent.GetType());
+		for (idx_t i = 0; i < child_count; i++) {
+			if (RefersToSameObject(struct_data.GetChildColumn(i), column)) {
+				return StructStats::GetChildStats(*parent_stats, i);
+			}
+		}
+		return nullptr;
+	}
+	default:
+		// the statistics of the children of other columns (e.g. VARIANT, GEOMETRY) are not tracked in their parent
+		return nullptr;
+	}
+}
+
 optional_ptr<const BaseStatistics> ListColumnData::GetColumnStatistics() const {
-	if (stats) {
-		return stats->statistics;
-	}
-	if (!HasParent()) {
-		return nullptr;
-	}
-	// the statistics of the children of these columns are not tracked in their parent
-	auto parent_type = Parent().GetType().id();
-	if (parent_type == LogicalTypeId::VARIANT || parent_type == LogicalTypeId::GEOMETRY) {
-		return nullptr;
-	}
-	return GetStatisticsRef();
+	return ResolveColumnStatistics(*this);
 }
 
 bool ListPersistentColumnData::IsSupported(const Serializer &serializer) const {
@@ -567,7 +600,7 @@ void ListColumnData::InitializeColumn(PersistentColumnData &column_data, BaseSta
 	child_column->InitializeColumn(column_data.child_columns[1], child_stats);
 }
 
-void ListColumnData::GetColumnSegmentInfo(const QueryContext &context, idx_t row_group_index, vector<idx_t> col_path,
+void ListColumnData::GetColumnSegmentInfo(Context &context, idx_t row_group_index, vector<idx_t> col_path,
                                           vector<ColumnSegmentInfo> &result,
                                           const ColumnSegmentInfoScanOptions &options) {
 	ColumnData::GetColumnSegmentInfo(context, row_group_index, col_path, result, options);
