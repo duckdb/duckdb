@@ -50,7 +50,7 @@ TEST_CASE("Mapped optional predicates prune but do not filter rows", "[optimizer
 	                                                    array_ptr<const BaseStatistics>(stats.data(), stats.size())) ==
 	        FilterPropagateResult::FILTER_ALWAYS_TRUE);
 	auto repeated = CreateOptionalFilterExpression(BoundComparisonExpression::Create(
-	    ExpressionType::COMPARE_LESSTHAN, make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL),
+	    ExpressionType::COMPARE_GREATERTHAN, make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL),
 	    make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL)));
 	REQUIRE(ExpressionFilter::CheckExpressionStatistics(*repeated,
 	                                                    array_ptr<const BaseStatistics>(stats.data(), stats.size())) ==
