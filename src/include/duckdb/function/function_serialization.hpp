@@ -14,6 +14,7 @@
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/common/types/decimal.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
+#include "duckdb/common/enums/date_part_specifier.hpp"
 #include "duckdb/function/function_binder.hpp"
 
 namespace duckdb {
@@ -164,6 +165,32 @@ public:
 		}
 		serializer.WriteProperty(508, "positional_arguments", function.GetPositionalArgumentCount());
 		serializer.WritePropertyWithDefault(509, "named_arguments", named_arguments);
+	}
+
+	//! Reads the bind data that a plan wrote for a function DuckDB used to build in, and that now binds again on load
+	//! instead (ICU's collations and struct date_part). Returns false for any other function.
+	static bool SkipBuiltInBindData(Deserializer &deserializer, const ScalarFunction &function) {
+		auto &signature = function.GetSignature();
+		auto return_id = signature.GetReturnType().id();
+		if (signature.GetParameterCount() == 1 && signature.GetParameter(0).GetType().id() == LogicalTypeId::VARCHAR &&
+		    (return_id == LogicalTypeId::BLOB || return_id == LogicalTypeId::VARCHAR)) {
+			deserializer.ReadObject(504, "function_data", [](Deserializer &obj) {
+				obj.ReadProperty<string>(100, "language");
+				obj.ReadProperty<string>(101, "country");
+				obj.ReadPropertyWithDefault<string>(102, "tag");
+			});
+			return true;
+		}
+		if ((function.GetName() == "date_part" || function.GetName() == "datepart") &&
+		    signature.GetParameterCount() == 2 && signature.GetParameter(0).GetType().id() == LogicalTypeId::LIST) {
+			deserializer.ReadObject(504, "function_data", [](Deserializer &obj) {
+				obj.ReadProperty<string>(100, "tz_setting");
+				obj.ReadProperty<string>(101, "cal_setting");
+				obj.ReadProperty<vector<DatePartSpecifier>>(102, "part_codes");
+			});
+			return true;
+		}
+		return false;
 	}
 
 	//! Plans written by versions whose binds erased the arguments they folded into their bind data record the
@@ -482,6 +509,13 @@ public:
 		}
 
 		const auto function = functions.GetFunctionByOffset(overload.GetIndex());
+
+		// A plan written while the function was built in holds bind data the function no longer reads: skip it and bind
+		if constexpr (std::is_same_v<FUNC, BoundScalarFunction>) {
+			if (has_serialize && !function->GetDeserializeCallback() && SkipBuiltInBindData(deserializer, *function)) {
+				has_serialize = false;
+			}
+		}
 
 		// Does this function support serializing its bound data?
 		if (!has_serialize) {

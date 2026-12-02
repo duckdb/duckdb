@@ -44,6 +44,18 @@ void MaddExec(duckdb::cxx::ScalarFunction::ExecInput &input) {
 	}
 }
 
+// An override of the built-in collations.nocase that hands every call back to it
+void NocaseBind(duckdb::cxx::ScalarFunction::BindInput &input) {
+	input.CallOverridden();
+}
+
+void NocaseExec(duckdb::cxx::ScalarFunction::ExecInput &input) {
+	auto result = input.GetResult();
+	for (duckdb::cxx::idx_t i = 0; i < input.GetRowCount(); i++) {
+		result.AssignString(i, "replaced");
+	}
+}
+
 } // namespace
 
 DUCKDB_CPP_EXTENSION_ENTRYPOINT(duckdb::cxx::Extension &extension, duckdb::cxx::Context &context) {
@@ -61,4 +73,11 @@ DUCKDB_CPP_EXTENSION_ENTRYPOINT(duckdb::cxx::Extension &extension, duckdb::cxx::
 	function.SetInitCallback(MaddInit);
 	function.SetExecCallback(MaddExec);
 	extension.Register(function);
+
+	// Override a function outside the default schema: the registration finds the overload it replaces there.
+	const auto varchar = context.GetFactory().ParseType("VARCHAR");
+	auto nocase = duckdb::cxx::ScalarFunction::Create(context.GetFactory());
+	nocase.SetName("nocase").SetSchema("collations").SetBindCallback(NocaseBind).SetExecCallback(NocaseExec);
+	nocase.GetSignature().AddParameter("string", varchar).SetReturnType(varchar);
+	extension.Register(nocase);
 }

@@ -635,6 +635,28 @@ functions:
         description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
     return_type: ERROR
 
+  scalar_function_bind_call_overridden:
+    lifecycle:
+      - [ "unstable", "v2.0.0", "2026-11-27" ]
+    description: |
+      Replaces the call being bound with a call of the overload the function overrode when it was registered, on the
+      same arguments.
+
+      A function registered with the name and parameter types of an existing overload replaces that overload, e.g. an
+      extension that handles more cases of a built-in function. It can hand the calls it does not handle back to the
+      overload it replaced: once the bind callback returns, the engine binds that overload to the arguments of the call,
+      and the query runs it in place of this one, with its return type, bind data and properties. The bind data the
+      callback set is discarded. Fails when the function replaced no overload when it was registered.
+    parameters:
+      info:
+        type: scalar_function_bind_info
+        description: The bind info handle.
+      err:
+        type: error_info
+        indirection: 1
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+    return_type: ERROR
+
   scalar_function_bind_replace_call:
     lifecycle:
       - [ "unstable", "v2.0.0", "2026-11-27" ]
@@ -1043,6 +1065,32 @@ functions:
         description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
     return_type: ERROR
 
+
+  scalar_function_stats_propagate_monotone_bounds:
+    lifecycle:
+      - [ "unstable", "v2.0.0", "2026-11-27" ]
+    description: |
+      Narrows the statistics of the result as the engine does for a function without a stats callback: from the bounds
+      of the arguments, through the monotonicity declared with `[[scalar_function_set_argument_monotonicity]]`.
+
+      The engine evaluates the function at the corners of the arguments' bounds. A stats callback that knows when that
+      is wrong, e.g. for a function whose result is NULL for an argument that can lie between the bounds, checks the
+      arguments first and calls this otherwise. `*propagated` is set to whether the result statistics were narrowed:
+      not when an argument has no bounds, its monotonicity is unknown, or a corner evaluates to NULL.
+    parameters:
+      info:
+        type: scalar_function_stats_info
+        description: The stats info handle.
+      propagated:
+        type: bool
+        indirection: 1
+        kind: OUT
+        description: Receives whether the result statistics were narrowed.
+      err:
+        type: error_info
+        indirection: 1
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+    return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
   # Register

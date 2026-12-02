@@ -446,6 +446,23 @@ DUCKDB_V2_ERROR duckdb_v2_extension_register_cast_function(duckdb_v2_extension_h
 	});
 }
 
+DUCKDB_V2_ERROR duckdb_v2_cast_get_implicit_cast_cost(duckdb_v2_factory_handle factory,
+                                                      duckdb_v2_logical_type_handle source_type,
+                                                      duckdb_v2_logical_type_handle target_type, int64_t *cost,
+                                                      duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(factory);
+	DUCKDB_CHECK_ARG(source_type);
+	DUCKDB_CHECK_ARG(target_type);
+	DUCKDB_CHECK_ARG(cost);
+	return WithErrorHandler(err, [&]() {
+		auto &self = *Convert(factory);
+		auto source = Convert(source_type);
+		auto target = Convert(target_type);
+		*cost = duckdb::CastFunctionSet::Get(self.GetDatabase())
+		            .ImplicitCastCost(self.TryGetClientContext(), *source, *target);
+	});
+}
+
 DUCKDB_V2_ERROR duckdb_v2_cast_function_destroy(duckdb_v2_cast_function_handle *function) {
 	return WithErrorHandler(nullptr, [&]() {
 		if (!function) {

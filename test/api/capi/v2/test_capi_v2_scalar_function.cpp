@@ -1470,6 +1470,12 @@ void PickBind(duckdb_v2_function_bind_info_handle info, duckdb_v2_scalar_functio
 	duckdb_v2_value_destroy(&selector);
 }
 
+// Hands every call back to the overload the function replaced
+void OverriddenBind(duckdb_v2_function_bind_info_handle, duckdb_v2_scalar_function_bind_info_handle result,
+                    duckdb_v2_context_handle, duckdb_v2_error_info_handle *err) {
+	duckdb_v2_scalar_function_bind_call_overridden(result, err);
+}
+
 // Declares the call consistent within a query and withdraws the monotonicity of its argument
 DUCKDB_V2_ERROR bind_property_rc = DUCKDB_V2_ERROR_API;
 DUCKDB_V2_ERROR bind_bad_property_rc = DUCKDB_V2_ERROR_NONE;
@@ -1563,6 +1569,21 @@ TEST_CASE("V2 scalar: a bind replaces the call with another function", "[capi_v2
 	// replaced: c_add(4, 4); kept: the exec callback doubles the selector
 	REQUIRE(QueryI32(fx.conn, "SELECT c_pick(10, 4)") == 8);
 	REQUIRE(QueryI32(fx.conn, "SELECT c_pick(3, 4)") == 6);
+}
+
+TEST_CASE("V2 scalar: a bind hands the call back to the overload it replaced", "[capi_v2][scalar_function]") {
+	EnvFixture fx;
+	// abs(INTEGER) exists: the registration replaces it, and the bind hands every call back
+	auto abs = MakeIntFunction(fx, "abs", 1, DoubleExec, OverriddenBind);
+	REQUIRE(duckdb_v2_connection_register_scalar_function(fx.conn, abs, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_scalar_function_destroy(&abs);
+	REQUIRE(QueryI32(fx.conn, "SELECT abs(-5)") == 5);
+
+	// a function that replaced nothing cannot
+	auto fresh = MakeIntFunction(fx, "c_fresh", 1, DoubleExec, OverriddenBind);
+	REQUIRE(duckdb_v2_connection_register_scalar_function(fx.conn, fresh, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_scalar_function_destroy(&fresh);
+	REQUIRE(RunToCompletion(fx.conn, "SELECT c_fresh(1)") != DUCKDB_V2_ERROR_NONE);
 }
 
 TEST_CASE("V2 scalar: argument monotonicity and bind-time properties", "[capi_v2][scalar_function]") {

@@ -2,9 +2,12 @@
 #include "duckdb/main/capi_v2/capi_v2_function_internal.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_transaction.hpp"
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/function/function_binder.hpp"
+#include "duckdb/optimizer/statistics_propagator.hpp"
 #include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
@@ -113,6 +116,8 @@ public:
 	//! The function the callback replaced the call with, if any
 	optional<string> replacement_name;
 	vector<idx_t> replacement_args;
+	//! Whether the callback replaced the call with the overload the function overrode
+	bool call_overridden = false;
 };
 
 static auto Convert(duckdb_v2_scalar_function_bind_info_handle info) -> CV2BindInfo * {
@@ -184,6 +189,9 @@ public:
 	const BoundScalarFunction &function;
 	vector<CV2Stats> arg_stats;
 	CV2Stats result_stats;
+	//! What the engine's own propagation reads
+	optional_ptr<ClientContext> context;
+	optional_ptr<FunctionStatisticsInput> input;
 };
 
 static auto Convert(duckdb_v2_scalar_function_stats_info_handle info) -> CV2ScalarStatsInfo * {
@@ -203,6 +211,8 @@ public:
 	shared_ptr<CV2UserData> user_data = nullptr;
 	//! The schema the function is registered in, where a replacement call is looked up
 	Identifier schema = Identifier::DefaultSchema();
+	//! The overload the function replaced when it was registered, if any
+	shared_ptr<const ScalarFunction> overridden;
 };
 
 static auto CV2ScalarResolveTypes(ResolveScalarFunctionTypesInput &input) -> void {
@@ -277,6 +287,22 @@ static auto QueryBinder(BindScalarFunctionInput &input) -> optional_ptr<Binder> 
 	return input.HasBinder() ? &input.GetBinder() : nullptr;
 }
 
+//! Binds the overload the function overrode to the arguments of the call
+static auto CV2ScalarCallOverridden(BindScalarFunctionInput &input, const shared_ptr<const ScalarFunction> &overridden,
+                                    const optional<FunctionStability> &bind_stability) -> unique_ptr<FunctionData> {
+	if (!overridden) {
+		throw InvalidInputException("The scalar function did not override an overload when it was registered");
+	}
+	vector<unique_ptr<Expression>> children;
+	for (auto &argument : input.GetArguments()) {
+		children.push_back(argument->Copy());
+	}
+	CV2ReplacementDepthGuard depth_guard;
+	auto binder = input.NestedFunctionBinder();
+	auto expression = binder.BindScalarFunction(overridden, std::move(children), false, QueryBinder(input));
+	return CV2ScalarUseReplacement(input, std::move(expression), bind_stability);
+}
+
 //! Binds the replacement call, which bind_expression then emits in place of the call being bound
 static auto CV2ScalarReplaceCall(BindScalarFunctionInput &input, const Identifier &schema, const string &name,
                                  const vector<idx_t> &arg_indices, const optional<FunctionStability> &bind_stability)
@@ -334,6 +360,9 @@ static auto CV2ScalarBind(BindScalarFunctionInput &input) -> unique_ptr<Function
 		auto props = bound_function.GetArgProperties(entry.first);
 		props.monotonicity = entry.second;
 		bound_function.SetArgProperties(entry.first, props);
+	}
+	if (result_info.call_overridden) {
+		return CV2ScalarCallOverridden(input, info.overridden, result_info.stability);
 	}
 	if (result_info.replacement_name) {
 		return CV2ScalarReplaceCall(input, info.schema, *result_info.replacement_name, result_info.replacement_args,
@@ -433,6 +462,8 @@ static auto CV2ScalarStats(ClientContext &context, FunctionStatisticsInput &inpu
 
 	auto result = BaseStatistics::CreateUnknown(input.expr.GetReturnType());
 	CV2ScalarStatsInfo args(function, result);
+	args.context = &context;
+	args.input = &input;
 	args.in_user_data = info.user_data ? info.user_data->GetData() : nullptr;
 	if (input.bind_data) {
 		const auto &bind_data = input.bind_data->Cast<CV2FunctionData>();
@@ -463,11 +494,11 @@ public:
 		properties.SetFallible();
 	}
 
-	//! Validates the configuration and builds the scalar function to register on `target`. The function takes over
-	//! the callbacks and user data.
-	ScalarFunction Build(DatabaseInstance &target) {
+	//! Validates the configuration and builds the scalar function to register on `target`, which replaces the
+	//! overload `overridden` of the function of its name, if any. The function takes over the callbacks and user data.
+	ScalarFunction Build(DatabaseInstance &target, shared_ptr<const ScalarFunction> overridden = nullptr) {
 		Validate(target);
-		return Assemble(std::move(info));
+		return Assemble(std::move(info), std::move(overridden));
 	}
 
 	//! Builds the function a cast is registered from: one concrete parameter, converting to the concrete return type.
@@ -534,7 +565,8 @@ private:
 	}
 
 	//! The scalar function made of the validated configuration and `function_info`
-	ScalarFunction Assemble(CV2ScalarFunctionInfo function_info) {
+	ScalarFunction Assemble(CV2ScalarFunctionInfo function_info,
+	                        shared_ptr<const ScalarFunction> overridden = nullptr) {
 		const auto &return_type = signature.GetReturnType();
 		ScalarFunction function(name, {}, return_type, CV2ScalarExec);
 		function.SetProperties(properties);
@@ -556,6 +588,7 @@ private:
 			function.SetStatisticsCallback(CV2ScalarStats);
 		}
 		function_info.schema = schema;
+		function_info.overridden = std::move(overridden);
 		function.SetExtraFunctionInfo<CV2ScalarFunctionInfo>(std::move(function_info));
 
 		return function;
@@ -573,6 +606,20 @@ public:
 	FunctionProperties properties;
 	vector<ArgProperties> arg_properties;
 };
+
+//! The overload of an existing function that a function with `signature` replaces, if any
+static auto FindOverridden(optional_ptr<CatalogEntry> entry, const FunctionSignature &signature)
+    -> shared_ptr<const ScalarFunction> {
+	if (!entry || entry->type != CatalogType::SCALAR_FUNCTION_ENTRY) {
+		return nullptr;
+	}
+	for (auto &function : entry->Cast<ScalarFunctionCatalogEntry>().functions.functions) {
+		if (function->GetSignature().IsSameOverload(signature)) {
+			return function;
+		}
+	}
+	return nullptr;
+}
 
 static auto ConvertMonotonicity(DUCKDB_V2_FUNCTION_MONOTONICITY monotonicity) -> Monotonicity {
 	switch (monotonicity) {
@@ -809,6 +856,12 @@ duckdb_v2_scalar_function_bind_set_argument_monotonicity(duckdb_v2_scalar_functi
 	});
 }
 
+DUCKDB_V2_ERROR duckdb_v2_scalar_function_bind_call_overridden(duckdb_v2_scalar_function_bind_info_handle info,
+                                                               duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(info);
+	return WithErrorHandler(err, [&]() { Convert(info)->call_overridden = true; });
+}
+
 DUCKDB_V2_ERROR duckdb_v2_scalar_function_bind_replace_call(duckdb_v2_scalar_function_bind_info_handle info,
                                                             const char *name, idx_t name_length,
                                                             const idx_t *arg_indices, idx_t arg_count,
@@ -988,6 +1041,23 @@ DUCKDB_V2_ERROR duckdb_v2_scalar_function_stats_get_result_stats(duckdb_v2_scala
 	return WithErrorHandler(err, [&]() { *stats = Convert(&Convert(info)->result_stats); });
 }
 
+DUCKDB_V2_ERROR
+duckdb_v2_scalar_function_stats_propagate_monotone_bounds(duckdb_v2_scalar_function_stats_info_handle info,
+                                                          bool *propagated, duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(info);
+	DUCKDB_CHECK_ARG(propagated);
+	return WithErrorHandler(err, [&]() {
+		auto &stats_info = *Convert(info);
+		auto bounds = duckdb::StatisticsPropagator::PropagateMonotoneBounds(*stats_info.context, stats_info.input->expr,
+		                                                                    stats_info.input->child_stats);
+		*propagated = bounds != nullptr;
+		if (bounds) {
+			stats_info.result_stats.GetMutableStats("duckdb_v2_scalar_function_stats_propagate_monotone_bounds") =
+			    std::move(*bounds);
+		}
+	});
+}
+
 DUCKDB_V2_ERROR duckdb_v2_connection_register_scalar_function(duckdb_v2_connection_handle conn,
                                                               duckdb_v2_scalar_function_handle function,
                                                               duckdb_v2_error_info_handle *err) {
@@ -997,12 +1067,15 @@ DUCKDB_V2_ERROR duckdb_v2_connection_register_scalar_function(duckdb_v2_connecti
 		auto &context = *Convert(conn)->context;
 		context.RunFunctionInTransaction([&]() {
 			auto &self = *Convert(function);
-			auto info = duckdb::CreateScalarFunctionInfo(self.Build(*context.db));
+			auto &catalog = duckdb::Catalog::GetSystemCatalog(context);
+			auto existing = catalog.GetEntry(context, duckdb::CatalogType::SCALAR_FUNCTION_ENTRY, self.schema,
+			                                 self.name, duckdb::OnEntryNotFound::RETURN_NULL);
+			auto info =
+			    duckdb::CreateScalarFunctionInfo(self.Build(*context.db, FindOverridden(existing, self.signature)));
 			info.SetQualifiedName(
 			    duckdb::QualifiedName(info.GetQualifiedName().Catalog(), self.schema, info.GetFunctionName()));
 			self.docs.AddTo(self.signature, info);
 			info.on_conflict = duckdb::OnCreateConflict::ALTER_ON_CONFLICT;
-			auto &catalog = duckdb::Catalog::GetSystemCatalog(context);
 			catalog.CreateFunction(context, info);
 		});
 	});
@@ -1016,7 +1089,15 @@ DUCKDB_V2_ERROR duckdb_v2_extension_register_scalar_function(duckdb_v2_extension
 	return WithErrorHandler(err, [&]() {
 		auto &self = *Convert(function);
 		auto &loader = GetExtensionLoader(extension);
-		duckdb::CreateScalarFunctionInfo info(self.Build(loader.GetDatabaseInstance()));
+		auto &db = loader.GetDatabaseInstance();
+		auto transaction = duckdb::CatalogTransaction::GetSystemTransaction(db);
+		auto schema = duckdb::Catalog::GetSystemCatalog(db).GetSchema(transaction, self.schema,
+		                                                              duckdb::OnEntryNotFound::RETURN_NULL);
+		duckdb::optional_ptr<duckdb::CatalogEntry> existing;
+		if (schema) {
+			existing = schema->GetEntry(transaction, duckdb::CatalogType::SCALAR_FUNCTION_ENTRY, self.name);
+		}
+		duckdb::CreateScalarFunctionInfo info(self.Build(db, FindOverridden(existing, self.signature)));
 		info.SetQualifiedName(
 		    duckdb::QualifiedName(info.GetQualifiedName().Catalog(), self.schema, info.GetFunctionName()));
 		self.docs.AddTo(self.signature, info);

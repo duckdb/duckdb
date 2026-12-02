@@ -208,6 +208,14 @@ struct HandleTraits<QualifiedName> {
 	using handle = duckdb_v2_qname_handle;
 };
 template <>
+struct HandleTraits<StrpTimeFormat> {
+	using handle = duckdb_v2_strptime_format_handle;
+};
+template <>
+struct HandleTraits<StrpTimeResult> {
+	using handle = duckdb_v2_strptime_result_handle;
+};
+template <>
 struct HandleTraits<TableDescription> {
 	using handle = duckdb_v2_table_description_handle;
 };
@@ -254,6 +262,34 @@ InterruptException::InterruptException(const std::string &message, std::string r
     : Exception(DUCKDB_V2_ERROR_RUNTIME_INTERRUPT, message, std::move(raw_message)) {
 }
 
+ConversionException::ConversionException(const std::string &message, std::string raw_message)
+    : Exception(DUCKDB_V2_ERROR_TYPE_CONVERSION, message, std::move(raw_message)) {
+}
+
+OutOfRangeException::OutOfRangeException(const std::string &message, std::string raw_message)
+    : Exception(DUCKDB_V2_ERROR_INPUT_OUT_OF_RANGE, message, std::move(raw_message)) {
+}
+
+NotImplementedException::NotImplementedException(const std::string &message, std::string raw_message)
+    : Exception(DUCKDB_V2_ERROR_QUERY_NOT_IMPLEMENTED, message, std::move(raw_message)) {
+}
+
+BinderException::BinderException(const std::string &message, std::string raw_message)
+    : Exception(DUCKDB_V2_ERROR_QUERY_BINDER, message, std::move(raw_message)) {
+}
+
+OutOfMemoryException::OutOfMemoryException(const std::string &message, std::string raw_message)
+    : Exception(DUCKDB_V2_ERROR_RESOURCE_OUT_OF_MEMORY, message, std::move(raw_message)) {
+}
+
+DataCorruptionException::DataCorruptionException(const std::string &message, std::string raw_message)
+    : Exception(DUCKDB_V2_ERROR_DATABASE_CORRUPTION, message, std::move(raw_message)) {
+}
+
+InternalException::InternalException(const std::string &message, std::string raw_message)
+    : Exception(DUCKDB_V2_ERROR_RUNTIME_INTERNAL, message, std::move(raw_message)) {
+}
+
 //----------------------------------------------------------------------------------------------------------------------
 // Error Handling Helpers
 //----------------------------------------------------------------------------------------------------------------------
@@ -280,6 +316,20 @@ namespace {
 		throw InvalidInputException(message, std::move(raw));
 	case DUCKDB_V2_ERROR_RUNTIME_INTERRUPT:
 		throw InterruptException(message, std::move(raw));
+	case DUCKDB_V2_ERROR_TYPE_CONVERSION:
+		throw ConversionException(message, std::move(raw));
+	case DUCKDB_V2_ERROR_INPUT_OUT_OF_RANGE:
+		throw OutOfRangeException(message, std::move(raw));
+	case DUCKDB_V2_ERROR_QUERY_NOT_IMPLEMENTED:
+		throw NotImplementedException(message, std::move(raw));
+	case DUCKDB_V2_ERROR_QUERY_BINDER:
+		throw BinderException(message, std::move(raw));
+	case DUCKDB_V2_ERROR_RESOURCE_OUT_OF_MEMORY:
+		throw OutOfMemoryException(message, std::move(raw));
+	case DUCKDB_V2_ERROR_DATABASE_CORRUPTION:
+		throw DataCorruptionException(message, std::move(raw));
+	case DUCKDB_V2_ERROR_RUNTIME_INTERNAL:
+		throw InternalException(message, std::move(raw));
 	default:
 		throw Exception(code, message, std::move(raw));
 	}
@@ -484,6 +534,10 @@ auto WithExceptionGuard(duckdb_v2_error_info_handle *err, T callback) -> DUCKDB_
 		// An error raised by the engine carries its error-type prefix in what(); the engine adds that prefix again when
 		// it reports the error, so pass on the message without it.
 		text = ex.GetRawMessage().empty() ? ex.what() : ex.GetRawMessage();
+	} catch (const std::bad_alloc &) {
+		// as the engine reports it: an allocation failure is an out-of-memory error, not a misuse of the API
+		code = DUCKDB_V2_ERROR_RESOURCE_OUT_OF_MEMORY;
+		text = "Out of memory.";
 	} catch (const std::exception &ex) {
 		code = DUCKDB_V2_ERROR_API;
 		text = ex.what();
@@ -1276,6 +1330,10 @@ Context::~Context() {
 	// Context lifetime is managed by DuckDB, so we don't destroy the handle here
 }
 
+auto Context::InterruptCheck() const -> void {
+	CheckedAPICall(duckdb_v2_context_interrupt_check, handle());
+}
+
 //----------------------------------------------------------------------------------------------------------------------
 // Extension
 //----------------------------------------------------------------------------------------------------------------------
@@ -1417,6 +1475,12 @@ auto RunExtensionEntry(void (*body)(Extension &, Context &), void *extension, vo
 }
 
 } // namespace detail
+
+auto Factory::GetImplicitCastCost(const LogicalType &source, const LogicalType &target) const -> int64_t {
+	int64_t cost = -1;
+	CheckedAPICall(duckdb_v2_cast_get_implicit_cast_cost, handle(), source.handle(), target.handle(), &cost);
+	return cost;
+}
 
 auto Factory::ParseType(std::string_view text) const -> LogicalType {
 	duckdb_v2_logical_type_handle type = nullptr;
@@ -3605,6 +3669,11 @@ auto ScalarFunction::BindInput::ReplaceCall(const std::string &name, const std::
 	               arg_indices.data(), arg_indices.size());
 }
 
+auto ScalarFunction::BindInput::CallOverridden() -> void {
+	CheckedAPICall(duckdb_v2_scalar_function_bind_call_overridden,
+	               static_cast<duckdb_v2_scalar_function_bind_info_handle>(result));
+}
+
 auto ScalarFunction::SetStability(FunctionStability value) & -> ScalarFunction & {
 	CheckedAPICall(duckdb_v2_scalar_function_set_property, handle(), DUCKDB_V2_FUNCTION_PROPERTY_STABILITY,
 	               ToCValue(value));
@@ -3810,6 +3879,13 @@ auto ScalarFunction::StatsInput::GetResultStats() const -> Stats {
 	CheckedAPICall(duckdb_v2_scalar_function_stats_get_result_stats,
 	               static_cast<duckdb_v2_scalar_function_stats_info_handle>(args), &stats);
 	return detail::HandleFactory::Make<Stats>(stats);
+}
+
+auto ScalarFunction::StatsInput::PropagateMonotoneBounds() -> bool {
+	bool propagated = false;
+	CheckedAPICall(duckdb_v2_scalar_function_stats_propagate_monotone_bounds,
+	               static_cast<duckdb_v2_scalar_function_stats_info_handle>(args), &propagated);
+	return propagated;
 }
 
 auto ScalarFunction::StatsInput::GetContext() -> Context & {
@@ -4548,6 +4624,13 @@ auto TableFunction::SetStability(FunctionStability value) & -> TableFunction & {
 	return *this;
 }
 
+auto TableFunction::SetReturnType(TableFunctionReturnType value) & -> TableFunction & {
+	CheckedAPICall(duckdb_v2_table_function_set_property, handle(), DUCKDB_V2_FUNCTION_PROPERTY_TABLE_RETURN_TYPE,
+	               value == TableFunctionReturnType::SET ? DUCKDB_V2_FUNCTION_PROPERTY_TABLE_RETURN_TYPE_SET
+	                                                     : DUCKDB_V2_FUNCTION_PROPERTY_TABLE_RETURN_TYPE_TABLE);
+	return *this;
+}
+
 auto TableFunction::GetDocs() -> FunctionDocs {
 	duckdb_v2_function_docs_handle docs = nullptr;
 	CheckedAPICall(duckdb_v2_table_function_get_docs, handle(), &docs);
@@ -4938,7 +5021,6 @@ auto TableFunction::PrepareRegistration() -> void {
 		const char *scanning = init_global_callback       ? "an init global callback"
 		                       : init_local_callback      ? "an init local callback"
 		                       : exec_callback            ? "an exec callback"
-		                       : progress_callback        ? "a progress callback"
 		                       : filter_pushdown_callback ? "a filter pushdown callback"
 		                       : partition_data_callback  ? "a partition data callback"
 		                       : partitioning_callback    ? "a partitioning callback"
@@ -4960,7 +5042,8 @@ auto TableFunction::PrepareRegistration() -> void {
 	CheckedAPICall(duckdb_v2_table_function_set_user_data, handle(), &opaque);
 	// The function owns the table now.
 	info.release(); // NOLINT(bugprone-unused-return-value)
-	if (!has_operator) {
+	// an operator reads no data source, but may report progress through one
+	if (!has_operator || progress_callback) {
 		CheckedAPICall(duckdb_v2_table_function_set_data_source, handle(),
 		               static_cast<duckdb_v2_data_source_handle>(DataSourceHandle()));
 	}
@@ -7676,6 +7759,115 @@ void FileHandle::ReadAt(void *buffer, idx_t size, idx_t location) {
 
 void FileHandle::WriteAt(const void *buffer, idx_t size, idx_t location) {
 	CheckedAPICall(duckdb_v2_file_write_at, handle(), buffer, size, location);
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+// Date and Time Text
+//----------------------------------------------------------------------------------------------------------------------
+
+StrpTimeFormat::StrpTimeFormat(void *impl) : detail::Handle<StrpTimeFormat>(impl) {
+}
+
+StrpTimeFormat::~StrpTimeFormat() {
+	auto _h = handle();
+	duckdb_v2_strptime_format_destroy(&_h);
+}
+
+auto StrpTimeFormat::Create(std::string_view format) -> StrpTimeFormat {
+	duckdb_v2_strptime_format_handle _h = nullptr;
+	CheckedAPICall(duckdb_v2_strptime_format_create, format.data(), format.size(), &_h);
+	return detail::HandleFactory::Make<StrpTimeFormat>(_h);
+}
+
+auto StrpTimeFormat::GetFlags() const -> uint32_t {
+	uint32_t flags = 0;
+	CheckedAPICall(duckdb_v2_strptime_format_get_flags, handle(), &flags);
+	return flags;
+}
+
+auto StrpTimeFormat::HasUtcOffset() const -> bool {
+	return GetFlags() & DUCKDB_V2_TIME_FORMAT_FLAG_UTC_OFFSET;
+}
+
+auto StrpTimeFormat::HasTimeZoneName() const -> bool {
+	return GetFlags() & DUCKDB_V2_TIME_FORMAT_FLAG_TZ_NAME;
+}
+
+auto StrpTimeFormat::HasNanoseconds() const -> bool {
+	return GetFlags() & DUCKDB_V2_TIME_FORMAT_FLAG_NANOSECONDS;
+}
+
+auto StrpTimeFormat::Parse(std::string_view text, StrpTimeResult &result) const -> bool {
+	bool matched = false;
+	CheckedAPICall(duckdb_v2_strptime_format_parse, handle(), text.data(), text.size(), result.handle(), &matched);
+	if (matched) {
+		result.Read();
+	}
+	return matched;
+}
+
+StrpTimeResult::StrpTimeResult() : detail::Handle<StrpTimeResult>(nullptr) {
+	duckdb_v2_strptime_result_handle _h = nullptr;
+	CheckedAPICall(duckdb_v2_strptime_result_create, &_h);
+	impl = _h;
+}
+
+StrpTimeResult::StrpTimeResult(void *impl) : detail::Handle<StrpTimeResult>(impl) {
+}
+
+StrpTimeResult::~StrpTimeResult() {
+	auto _h = handle();
+	duckdb_v2_strptime_result_destroy(&_h);
+}
+
+auto StrpTimeResult::Read() -> void {
+	duckdb_v2_strptime_parts c_parts {};
+	CheckedAPICall(duckdb_v2_strptime_result_get_parts, handle(), &c_parts);
+	parts.year = c_parts.parts.year;
+	parts.month = c_parts.parts.month;
+	parts.day = c_parts.parts.day;
+	parts.hour = c_parts.parts.hour;
+	parts.minute = c_parts.parts.minute;
+	parts.second = c_parts.parts.second;
+	parts.fraction = c_parts.parts.fraction;
+	parts.utc_offset = c_parts.parts.utc_offset;
+	is_special = c_parts.is_special;
+	special_days = c_parts.special_days;
+	tz_name = std::string_view(c_parts.tz_name ? c_parts.tz_name : "", c_parts.tz_name_length);
+}
+
+auto StrpTimeResult::GetError(std::string_view text, std::string_view format_string) const -> std::string {
+	idx_t length = 0;
+	CheckedAPICall(duckdb_v2_strptime_result_get_error, handle(), text.data(), text.size(), format_string.data(),
+	               format_string.size(), nullptr, idx_t(0), &length);
+	std::string result(length, '\0');
+	CheckedAPICall(duckdb_v2_strptime_result_get_error, handle(), text.data(), text.size(), format_string.data(),
+	               format_string.size(), &result[0], length, &length);
+	return result;
+}
+
+auto ParseTimestampTzText(std::string_view text, TimestampText &result, bool nanoseconds) -> TimestampTextResult {
+	duckdb_v2_timestamp_text parsed {};
+	auto c_result = DUCKDB_V2_TIMESTAMP_TEXT_SUCCESS;
+	CheckedAPICall(duckdb_v2_timestamp_tz_parse_text, text.data(), text.size(), nanoseconds, &parsed, &c_result);
+	switch (c_result) {
+	case DUCKDB_V2_TIMESTAMP_TEXT_SUCCESS:
+		result.micros = parsed.micros;
+		result.nanos = parsed.nanos;
+		result.has_offset = parsed.has_offset;
+		result.tz_name = std::string_view(parsed.tz_name ? parsed.tz_name : "", parsed.tz_name_length);
+		return TimestampTextResult::SUCCESS;
+	case DUCKDB_V2_TIMESTAMP_TEXT_ERROR_RANGE:
+		return TimestampTextResult::ERROR_RANGE;
+	default:
+		return TimestampTextResult::ERROR_FORMAT;
+	}
+}
+
+auto ParseTimeTzText(std::string_view text, int64_t &micros, int32_t &offset, bool &has_offset) -> bool {
+	bool success = false;
+	CheckedAPICall(duckdb_v2_time_tz_parse_text, text.data(), text.size(), &micros, &offset, &has_offset, &success);
+	return success;
 }
 
 //----------------------------------------------------------------------------------------------------------------------
