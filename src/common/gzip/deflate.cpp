@@ -48,12 +48,12 @@ constexpr LevelParams DEFLATE_LEVELS[10] = {
     {32, 128, 258, 1024, false}, {32, 258, 258, 4096, false}};
 
 struct CodeTables {
-	uint8_t len_slot[256];
-	uint16_t fixed_litlen_code[288];
-	uint8_t fixed_litlen_len[288];
-	uint16_t fixed_dist_code[32];
+	uint8_t len_slot[256] {};
+	uint16_t fixed_litlen_code[288] {};
+	uint8_t fixed_litlen_len[288] {};
+	uint16_t fixed_dist_code[32] {};
 
-	CodeTables() {
+	constexpr CodeTables() {
 		for (uint32_t slot = 0; slot < 28; slot++) {
 			for (uint32_t i = 0; i < (1U << LENGTH_EXTRA[slot]); i++) {
 				len_slot[LENGTH_BASE[slot] - 3 + i] = static_cast<uint8_t>(slot);
@@ -67,7 +67,7 @@ struct CodeTables {
 		for (uint32_t i = 0; i < 288; i++) {
 			count[fixed_litlen_len[i]]++;
 		}
-		uint32_t next_code[16];
+		uint32_t next_code[16] = {0};
 		uint32_t code = 0;
 		for (uint32_t bits = 1; bits <= 15; bits++) {
 			code = (code + count[bits - 1]) << 1;
@@ -83,7 +83,8 @@ struct CodeTables {
 	}
 };
 
-const CodeTables code_tables;
+//! Computed at compile time
+constexpr CodeTables code_tables {};
 
 //! Assigns canonical codewords (bit-reversed for LSB-first output) to code lengths
 void AssignCodes(const uint8_t *lens, uint32_t num_symbols, uint16_t *codes) {

@@ -97,7 +97,7 @@ static inline uint32_t HighestBit32(uint32_t value) {
 }
 
 //! Reverses the lowest `bits` (<= 16) bits of value
-static inline uint32_t ReverseCodeBits(uint32_t value, uint32_t bits) {
+static constexpr uint32_t ReverseCodeBits(uint32_t value, uint32_t bits) {
 	value = ((value >> 1) & 0x5555U) | ((value & 0x5555U) << 1);
 	value = ((value >> 2) & 0x3333U) | ((value & 0x3333U) << 2);
 	value = ((value >> 4) & 0x0F0FU) | ((value & 0x0F0FU) << 4);
