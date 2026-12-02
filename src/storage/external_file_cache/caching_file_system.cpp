@@ -554,7 +554,10 @@ CacheValidationInfo CachingFileHandle::GetValidationInfo() {
 	if (Validate()) {
 		EnsureFileMetadata();
 		annotated_lock_guard<annotated_mutex> guard(file_handle_mutex);
-		D_ASSERT(validation_info);
+		if (!validation_info) {
+			throw InternalException(
+			    "CachingFileHandle::GetValidationInfo called without initialized validation metadata");
+		}
 		return *validation_info;
 	}
 
@@ -588,7 +591,9 @@ FileMetadata CachingFileHandle::GetFileMetadata() {
 	}
 	EnsureFileMetadata();
 	annotated_lock_guard<annotated_mutex> guard(file_handle_mutex);
-	D_ASSERT(source_metadata);
+	if (!source_metadata || !validation_info) {
+		throw InternalException("CachingFileHandle::GetFileMetadata called without initialized file metadata");
+	}
 	auto metadata = *source_metadata;
 	metadata.cache_valid_until = validation_info->cache_valid_until;
 	return metadata;
