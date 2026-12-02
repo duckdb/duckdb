@@ -262,12 +262,16 @@ void SubqueryRef::Serialize(Serializer &serializer) const {
 	TableRef::Serialize(serializer);
 	serializer.WritePropertyWithDefault<unique_ptr<SelectStatement>>(200, "subquery", subquery);
 	serializer.WritePropertyWithDefault<vector<Identifier>>(201, "column_name_alias", column_name_alias);
+	if (serializer.ShouldSerialize(StorageVersion::V2_1_0)) {
+		serializer.WritePropertyWithDefault<bool>(202, "lateral", lateral, false);
+	}
 }
 
 unique_ptr<TableRef> SubqueryRef::Deserialize(Deserializer &deserializer) {
 	auto result = duckdb::unique_ptr<SubqueryRef>(new SubqueryRef());
 	deserializer.ReadPropertyWithDefault<unique_ptr<SelectStatement>>(200, "subquery", result->subquery);
 	deserializer.ReadPropertyWithDefault<vector<Identifier>>(201, "column_name_alias", result->column_name_alias);
+	deserializer.ReadPropertyWithExplicitDefault<bool>(202, "lateral", result->lateral, false);
 	return std::move(result);
 }
 

@@ -18,6 +18,7 @@
         "test/sql/show_select/show_settings.test",
         "test/sql/show_select/test_show_select.test",
         "test/sql/storage/storage_option_coverage.test",
+        "test/sql/subquery/lateral/implicit_lateral_subqueries.test",
         "test/sql/storage/wal/wal_replay_unbound_index_bind_failure_retryable.test",
         "test/sql/table_function/warn_deprecated_identifier_conversion.test"
       ]

@@ -1218,6 +1218,13 @@
         "default_value": "false"
     },
     {
+        "name": "implicit_lateral_subqueries",
+        "description": "How to handle a FROM-clause subquery that references an earlier FROM item without the LATERAL keyword. 'allow' binds it as a lateral join, 'warn' does the same but logs a deprecation warning, and 'error' throws. 'default' currently behaves as 'warn'.",
+        "type": "ENUM<ImplicitLateralSubqueries>",
+        "default_scope": "local",
+        "default_value": "DEFAULT"
+    },
+    {
         "name": "index_scan_max_count",
         "description": "The maximum index scan count sets a threshold for index scans. If fewer than MAX(index_scan_max_count, index_scan_percentage * total_row_count) rows match, we perform an index scan instead of a table scan.",
         "type": "UBIGINT",

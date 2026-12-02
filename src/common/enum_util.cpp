@@ -47,6 +47,7 @@
 #include "duckdb/common/enums/function_errors.hpp"
 #include "duckdb/common/enums/http_status_code.hpp"
 #include "duckdb/common/enums/identifier_case_mode.hpp"
+#include "duckdb/common/enums/implicit_lateral_subqueries.hpp"
 #include "duckdb/common/enums/index_constraint_type.hpp"
 #include "duckdb/common/enums/join_type.hpp"
 #include "duckdb/common/enums/joinref_type.hpp"
@@ -3432,6 +3433,26 @@ const char* EnumUtil::ToChars<IdentifierCaseMode>(IdentifierCaseMode value) {
 template<>
 IdentifierCaseMode EnumUtil::FromString<IdentifierCaseMode>(const char *value) {
 	return static_cast<IdentifierCaseMode>(StringUtil::StringToEnum(GetIdentifierCaseModeValues(), 3, "IdentifierCaseMode", value));
+}
+
+const StringUtil::EnumStringLiteral *GetImplicitLateralSubqueriesValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(ImplicitLateralSubqueries::DEFAULT), "DEFAULT" },
+		{ static_cast<uint32_t>(ImplicitLateralSubqueries::ALLOW), "ALLOW" },
+		{ static_cast<uint32_t>(ImplicitLateralSubqueries::WARN), "WARN" },
+		{ static_cast<uint32_t>(ImplicitLateralSubqueries::ERROR), "ERROR" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<ImplicitLateralSubqueries>(ImplicitLateralSubqueries value) {
+	return StringUtil::EnumToString(GetImplicitLateralSubqueriesValues(), 4, "ImplicitLateralSubqueries", static_cast<uint32_t>(value));
+}
+
+template<>
+ImplicitLateralSubqueries EnumUtil::FromString<ImplicitLateralSubqueries>(const char *value) {
+	return static_cast<ImplicitLateralSubqueries>(StringUtil::StringToEnum(GetImplicitLateralSubqueriesValues(), 4, "ImplicitLateralSubqueries", value));
 }
 
 const StringUtil::EnumStringLiteral *GetIndexAppendModeValues() {

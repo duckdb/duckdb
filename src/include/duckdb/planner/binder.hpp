@@ -500,6 +500,8 @@ private:
 	CatalogEntryRetriever entry_retriever;
 	//! Unnamed subquery index
 	idx_t unnamed_subquery_index = 1;
+	//! The number of innermost enclosing scopes that are lateral scopes of the FROM clause being bound
+	idx_t from_clause_lateral_scopes = 0;
 	//! Binder depth
 	idx_t depth;
 
@@ -640,6 +642,8 @@ private:
 	BoundStatement Bind(MatchRecognizeRef &ref);
 	//! Rewrites a NEAREST BY join into a lateral join over a top-k subquery and binds the result
 	BoundStatement BindNearestJoin(JoinRef &ref);
+	//! Warns or throws when a subquery written without LATERAL references an earlier item of its FROM clause
+	void CheckImplicitLateralSubquery(const TableRef &right, const Binder &right_binder);
 	BoundStatement Bind(SubqueryRef &ref);
 	BoundStatement Bind(TableFunctionRef &ref);
 	BoundStatement Bind(EmptyTableRef &ref);

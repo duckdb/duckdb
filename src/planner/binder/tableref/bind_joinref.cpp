@@ -15,6 +15,9 @@
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/case_insensitive_map.hpp"
 #include "duckdb/planner/expression_binder/lateral_binder.hpp"
+#include "duckdb/common/enums/implicit_lateral_subqueries.hpp"
+#include "duckdb/logging/logger.hpp"
+#include "duckdb/main/settings.hpp"
 #include "duckdb/planner/query_node/bound_select_node.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 
@@ -151,6 +154,45 @@ static Identifier GetNearestTargetAlias(const TableRef &target) {
 	return Identifier();
 }
 
+static ImplicitLateralSubqueries ResolveImplicitLateralSubqueries(ClientContext &context) {
+	auto setting = Settings::Get<ImplicitLateralSubqueriesSetting>(context);
+	if (setting == ImplicitLateralSubqueries::DEFAULT) {
+		// implicit lateral subqueries are deprecated: this becomes ERROR in a future release
+		return ImplicitLateralSubqueries::WARN;
+	}
+	return setting;
+}
+
+void Binder::CheckImplicitLateralSubquery(const TableRef &right, const Binder &right_binder) {
+	// table functions (e.g. unnest) may always reference earlier FROM items, only subqueries require LATERAL
+	if (right.type != TableReferenceType::SUBQUERY || right.Cast<SubqueryRef>().lateral) {
+		return;
+	}
+	// correlations up to this depth reference FROM items of the same FROM clause, deeper ones an enclosing query
+	bool references_from_item = false;
+	for (auto &col : right_binder.correlated_columns) {
+		if (col.depth <= right_binder.from_clause_lateral_scopes) {
+			references_from_item = true;
+			break;
+		}
+	}
+	if (!references_from_item) {
+		return;
+	}
+	auto behavior = ResolveImplicitLateralSubqueries(context);
+	if (behavior == ImplicitLateralSubqueries::ALLOW) {
+		return;
+	}
+	const string msg = "Subquery in FROM references a column of an earlier FROM item without the LATERAL keyword. "
+	                   "Implicit lateral subqueries are deprecated and will be an error in a future release - add "
+	                   "LATERAL before the subquery (e.g. \"FROM t, LATERAL (SELECT t.x)\"), or use SET "
+	                   "implicit_lateral_subqueries='allow' to keep the old behavior.";
+	if (behavior == ImplicitLateralSubqueries::ERROR) {
+		throw BinderException(right, msg);
+	}
+	DUCKDB_LOG_WARNING(context, msg);
+}
+
 BoundStatement Binder::BindNearestJoin(JoinRef &ref) {
 	// NEAREST BY is sugar for a lateral join against the top-k rows of the target:
 	//   <left> JOIN (SELECT * FROM <target> WHERE <ranking> IS NOT NULL
@@ -179,7 +221,9 @@ BoundStatement Binder::BindNearestJoin(JoinRef &ref) {
 	auto lateral_join = make_uniq<JoinRef>(JoinRefType::REGULAR);
 	lateral_join->type = ref.type;
 	lateral_join->left = std::move(ref.left);
-	lateral_join->right = make_uniq<SubqueryRef>(std::move(select_statement), std::move(target_alias));
+	auto target = make_uniq<SubqueryRef>(std::move(select_statement), std::move(target_alias));
+	target->lateral = true;
+	lateral_join->right = std::move(target);
 	lateral_join->condition = ConstantExpression::Boolean(true);
 	lateral_join->query_location = ref.query_location;
 	return Bind(*lateral_join);
@@ -194,6 +238,9 @@ BoundStatement Binder::Bind(JoinRef &ref) {
 	result->right_binder = Binder::CreateBinder(context, this);
 	auto &left_binder = *result->left_binder;
 	auto &right_binder = *result->right_binder;
+	// the right side can see the left side, and every FROM item the left side of an enclosing join can see
+	left_binder.from_clause_lateral_scopes = from_clause_lateral_scopes;
+	right_binder.from_clause_lateral_scopes = from_clause_lateral_scopes + 1;
 
 	result->type = ref.type;
 	result->left = left_binder.BindJoin(*this, *ref.left);
@@ -224,6 +271,7 @@ BoundStatement Binder::Bind(JoinRef &ref) {
 		// Store the correlated columns in the right binder in bound ref for planning of LATERALs
 		// Ignore the correlated columns in the left binder, flattening handles those correlations
 		result->correlated_columns = right_binder.correlated_columns;
+		CheckImplicitLateralSubquery(*ref.right, right_binder);
 		// Find correlations for the current join
 		for (auto &cor_col : result->correlated_columns) {
 			if (cor_col.depth == 1) {

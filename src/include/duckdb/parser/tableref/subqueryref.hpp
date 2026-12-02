@@ -25,6 +25,8 @@ public:
 
 	//! The subquery
 	unique_ptr<SelectStatement> subquery;
+	//! Whether the subquery was written with the LATERAL keyword
+	bool lateral = false;
 
 public:
 	string ToString() const override;

@@ -684,6 +684,7 @@ unique_ptr<TableRef> PEGTransformerFactory::TransformNearestTableFunction(
 unique_ptr<TableRef> PEGTransformerFactory::TransformNearestTableSubquery(PEGTransformer &transformer,
                                                                           const optional<bool> &lateral,
                                                                           unique_ptr<TableRef> subquery_reference) {
+	subquery_reference->Cast<SubqueryRef>().lateral = lateral.value_or(false);
 	return subquery_reference;
 }
 
@@ -1393,6 +1394,7 @@ unique_ptr<TableRef> PEGTransformerFactory::TransformTableSubquery(PEGTransforme
 	if (lateral.value_or(false) && sample_clause) {
 		throw ParserException("TABLESAMPLE cannot be applied to a LATERAL subquery");
 	}
+	subquery_reference->Cast<SubqueryRef>().lateral = lateral.value_or(false);
 	if (table_alias_colon) {
 		subquery_reference->alias = *table_alias_colon;
 	}
