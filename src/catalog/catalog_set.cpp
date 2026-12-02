@@ -814,6 +814,22 @@ void CatalogSet::Scan(VisibilityBound bound, const std::function<void(CatalogEnt
 
 void CatalogSet::SetDefaultGenerator(unique_ptr<DefaultGenerator> defaults_p) {
 	lock_guard<mutex> lock(catalog_lock);
+	if (defaults && !defaults->created_all_entries) {
+		// Materialize the current generator's entries before replacing it, so that built-in default entries
+		// (e.g. the default coordinate systems) remain resolvable regardless of extension load order
+		auto transaction = CatalogTransaction::GetSystemTransaction(catalog.GetDatabase());
+		for (auto &default_entry : defaults->GetDefaultEntries()) {
+			if (map.GetEntry(default_entry)) {
+				continue;
+			}
+			auto entry = defaults->CreateDefaultEntry(transaction, default_entry);
+			if (!entry) {
+				// this generator requires a client context to create its entries - we cannot materialize them here
+				continue;
+			}
+			CreateCommittedEntry(std::move(entry));
+		}
+	}
 	defaults = std::move(defaults_p);
 }
 

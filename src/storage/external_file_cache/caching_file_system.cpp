@@ -325,7 +325,7 @@ void CachingFileHandle::ReconcileCacheAfterRead(CachedFile &cached_file) {
 CachingFileHandle::CachingFileHandle(Context &context, CachingFileSystem &caching_file_system_p,
                                      const OpenFileInfo &path_p, FileOpenFlags flags_p)
     : context(context), file_system(caching_file_system_p.file_system), db(caching_file_system_p.db),
-      external_file_cache(caching_file_system_p.external_file_cache), path(path_p), flags(std::move(flags_p)),
+      external_file_cache(caching_file_system_p.external_file_cache), path(path_p), flags(flags_p),
       validate(ExternalFileCacheUtil::GetCacheValidationMode(path_p, context, caching_file_system_p.db)),
       cached_file(external_file_cache.GetOrCreateCachedFile(path_p.path)), position(0) {
 }
@@ -413,8 +413,7 @@ bool CachingFileHandle::ReadsAreCached() {
 }
 
 FileBufferHandleGroup CachingFileHandle::Read(const idx_t nr_bytes, const idx_t location) {
-	static const vector<pair<idx_t, idx_t>> no_absorb_ranges;
-	return Read(nr_bytes, location, no_absorb_ranges);
+	return Read(nr_bytes, location, vector<pair<idx_t, idx_t>>());
 }
 
 FileBufferHandleGroup CachingFileHandle::Read(const idx_t nr_bytes, const idx_t location,
