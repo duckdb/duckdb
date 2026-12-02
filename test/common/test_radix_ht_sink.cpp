@@ -25,7 +25,8 @@ public:
 		groups.push_back(make_uniq<BoundReferenceExpression>(group_type, 0));
 		vector<unique_ptr<Expression>> aggregates;
 		if (aggregate) {
-			auto plan = con.ExtractPlan("SELECT i::VARCHAR k, string_agg(i::VARCHAR) FROM range(10) t(i) GROUP BY k");
+			auto plan =
+			    TestExtractPlan(con, "SELECT i::VARCHAR k, string_agg(i::VARCHAR) FROM range(10) t(i) GROUP BY k");
 			optional_ptr<LogicalOperator> aggr = plan.get();
 			while (aggr->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
 				aggr = aggr->children[0].get();
@@ -217,12 +218,12 @@ TEST_CASE("Arena pressure requests enough reservation to keep aggregate states r
 		    fixture.con.context->GetContext(), 3 * global.number_of_threads * total_size / 2);
 		const auto old_limit = global.GetThreadLimit();
 		REQUIRE(total_size <= old_limit);
-		REQUIRE(global.StatePressureExceeded(ht));
+		REQUIRE(global.StatePressureExceeded(local));
 
 		fixture.SetPayload(Value(LogicalType::VARCHAR));
 		fixture.Sink();
 		REQUIRE(global.GetThreadLimit() > old_limit);
-		REQUIRE_FALSE(global.StatePressureExceeded(ht));
+		REQUIRE_FALSE(global.StatePressureExceeded(local));
 		REQUIRE_FALSE(global.external);
 		REQUIRE_FALSE(local.spilling);
 		REQUIRE(local.abandoned_exported_data.empty());
@@ -249,7 +250,7 @@ TEST_CASE("Arena pressure still exports when the reservation cannot grow enough"
 		fixture.SetPayload(payload);
 		ht.AddChunk(fixture.chunk, fixture.payload, fixture.filter);
 		REQUIRE(ht.Count() + STANDARD_VECTOR_SIZE < ht.ResizeThreshold());
-		REQUIRE(global.StatePressureExceeded(ht));
+		REQUIRE(global.StatePressureExceeded(local));
 
 		fixture.SetPayload(Value(LogicalType::VARCHAR));
 		fixture.Sink();
@@ -261,6 +262,48 @@ TEST_CASE("Arena pressure still exports when the reservation cannot grow enough"
 		fixture.Combine(0);
 		REQUIRE(fixture.ScanGroupCount(payload) == STANDARD_VECTOR_SIZE);
 	}
+}
+
+TEST_CASE("Radix aggregation keeps states that fit with one more arena block", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("1GB", true);
+	fixture.Keys(0, STANDARD_VECTOR_SIZE);
+	fixture.Sink();
+	auto &local = fixture.Local();
+	auto &global = fixture.Global();
+	auto &ht = *local.ht;
+	const Value payload(string(32 * 1024 * 1024 / STANDARD_VECTOR_SIZE, 'p'));
+	fixture.SetPayload(payload);
+	// Grow the states past one arena block, stopping before the sink makes its pressure decision.
+	ht.AddChunk(fixture.chunk, fixture.payload, fixture.filter);
+	const auto total_size = ht.GetSizeInBytes();
+	const auto arena_size = ht.GetAggregateAllocator()->AllocationSize();
+	const auto block_size = ArenaAllocator::ARENA_ALLOCATOR_MAX_CAPACITY;
+	REQUIRE(arena_size > block_size);
+	REQUIRE(arena_size * 5 > total_size * 4);
+	auto &memory_state = *global.temporary_memory_state;
+	auto &client = fixture.con.context->GetContext();
+	// The next chunk can start one more arena block
+	memory_state.SetRemainingSizeAndUpdateReservation(client, global.number_of_threads * (arena_size + block_size / 2) /
+	                                                              8 * 10);
+	REQUIRE(global.GetThreadLimit() > arena_size);
+	REQUIRE(global.GetThreadLimit() < arena_size + block_size);
+	REQUIRE(global.StatePressureExceeded(local));
+	memory_state.SetRemainingSizeAndUpdateReservation(client, 2 * global.number_of_threads * total_size);
+	const auto thread_limit = global.GetThreadLimit();
+	REQUIRE(2 * arena_size > thread_limit);
+	REQUIRE_FALSE(global.StatePressureExceeded(local));
+
+	fixture.SetPayload(Value(LogicalType::VARCHAR));
+	fixture.Sink();
+	REQUIRE(global.GetThreadLimit() == thread_limit);
+	REQUIRE_FALSE(global.external);
+	REQUIRE(local.abandoned_exported_data.empty());
+	// Once this thread spills, the arena gets half of the thread limit
+	local.PrepareForSpill(global);
+	REQUIRE_FALSE(global.external);
+	REQUIRE(global.StatePressureExceeded(local));
+	fixture.Combine(0);
+	REQUIRE(fixture.ScanGroupCount(payload) == STANDARD_VECTOR_SIZE);
 }
 
 TEST_CASE("A reduced reservation does not prevent external aggregation", "[radix_ht_sink]") {

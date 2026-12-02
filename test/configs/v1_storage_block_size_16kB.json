@@ -13,6 +13,12 @@
   "inherit_skip_tests": "test/configs/force_storage.json",
   "skip_tests": [
     {
+      "reason": "Nested schemas need storage v2.0.0 or newer in the default database.",
+      "paths": [
+        "test/sql/tpch/dbgen_search_path_shorthand.test"
+      ]
+    },
+    {
       "reason": "DECIMAL columns wider than 38 digits require storage version v2.0.0 or higher.",
       "paths": [
         "test/sql/copy/csv/csv_wide_decimal_separator.test",
@@ -98,6 +104,7 @@
     {
       "reason": "Stored aggregate-state and TUPLE columns require v2.0.0 storage.",
       "paths": [
+        "test/sql/aggregate/aggregate_state_export/interval_sum_export_state.test",
         "test/sql/sql_export/empty_aggregate_state.test",
         "test/sql/sql_export/mark_condition_shapes.test",
         "test/sql/types/variant/variant_struct_field_subquery.test",
