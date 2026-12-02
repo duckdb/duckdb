@@ -120,7 +120,7 @@ inline LogicalType TypeVisitor::RebuildType(const VisitorFrame &frame, vector<Lo
 		if (&child.GetTypeInfo() == &ListType::GetChildType(type).GetTypeInfo()) {
 			return type;
 		}
-		return LogicalType::LIST(std::move(child));
+		return LogicalType::LIST(child);
 	}
 	case LogicalTypeId::ARRAY: {
 		auto child = PopType(result_stack);
@@ -128,9 +128,9 @@ inline LogicalType TypeVisitor::RebuildType(const VisitorFrame &frame, vector<Lo
 			return type;
 		}
 		if (ArrayType::IsAnySize(type)) {
-			return LogicalType::ARRAY(std::move(child), optional_idx());
+			return LogicalType::ARRAY(child, optional_idx());
 		}
-		return LogicalType::ARRAY(std::move(child), ArrayType::GetSize(type));
+		return LogicalType::ARRAY(child, ArrayType::GetSize(type));
 	}
 	default:
 		throw InternalException("Cannot rebuild children of a non-nested type");
