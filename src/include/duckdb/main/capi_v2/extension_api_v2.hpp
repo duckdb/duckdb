@@ -1781,8 +1781,6 @@ typedef struct {
 	DUCKDB_V2_ERROR(*duckdb_v2_data_source_exec_set_result)
 	(duckdb_v2_data_source_exec_info_handle info, DUCKDB_V2_DATA_SOURCE_RESULT result,
 	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_scalar_function_bind_call_overridden)
-	(duckdb_v2_scalar_function_bind_info_handle info, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_scalar_function_bind_replace_call)
 	(duckdb_v2_scalar_function_bind_info_handle info, const char *name, idx_t name_length, const idx_t *arg_indices,
 	 idx_t arg_count, duckdb_v2_error_info_handle *err);
@@ -2601,7 +2599,6 @@ inline duckdb_ext_api_v2 CreateAPIv2(void) {
 	result.duckdb_v2_context_interrupt_check = duckdb_v2_context_interrupt_check;
 	result.duckdb_v2_data_source_exec_add_task = duckdb_v2_data_source_exec_add_task;
 	result.duckdb_v2_data_source_exec_set_result = duckdb_v2_data_source_exec_set_result;
-	result.duckdb_v2_scalar_function_bind_call_overridden = duckdb_v2_scalar_function_bind_call_overridden;
 	result.duckdb_v2_scalar_function_bind_replace_call = duckdb_v2_scalar_function_bind_replace_call;
 	result.duckdb_v2_scalar_function_bind_set_argument_monotonicity =
 	    duckdb_v2_scalar_function_bind_set_argument_monotonicity;

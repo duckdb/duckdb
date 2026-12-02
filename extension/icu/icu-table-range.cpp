@@ -218,9 +218,7 @@ struct ICUTableRange {
 	template <bool GENERATE_SERIES>
 	static void AddFunction(const ICURegistration &reg, const string &name) {
 		auto op = cxx::Operator::Create(reg.factory);
-		op.SetInitGlobalCallback(InitGlobal)
-		    .SetInitLocalCallback(InitLocal)
-		    .SetExecCallback(Execute<GENERATE_SERIES>);
+		op.SetInitGlobalCallback(InitGlobal).SetInitLocalCallback(InitLocal).SetExecCallback(Execute<GENERATE_SERIES>);
 
 		auto function = cxx::TableFunction::Create(reg.factory);
 		function.SetName(name).SetBindCallback(Bind<GENERATE_SERIES>).SetProgressCallback(Progress);

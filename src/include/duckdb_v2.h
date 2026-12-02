@@ -12961,29 +12961,6 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_scalar_function_bind_set_argument_monoton
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 /*!
- * Replaces the call being bound with a call of the overload the function overrode when it was registered, on the same
- * arguments.
- *
- * A function registered with the name and parameter types of an existing overload replaces that overload, e.g. an
- * extension that handles more cases of a built-in function. It can hand the calls it does not handle back to the
- * overload it replaced: once the bind callback returns, the engine binds that overload to the arguments of the call,
- * and the query runs it in place of this one, with its return type, bind data and properties. The bind data the
- * callback set is discarded. Fails when the function replaced no overload when it was registered.
- *
- * history:
- * - unstable: v2.0.0
- *
- * @param info The bind info handle.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_scalar_function_bind_call_overridden(
-    duckdb_v2_scalar_function_bind_info_handle info, duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
  * Replaces the call being bound with a call of another scalar function, on some of its arguments.
  *
  * Once the bind callback returns, the engine binds the function named `name`, from the schema the function being bound

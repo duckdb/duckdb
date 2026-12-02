@@ -488,27 +488,25 @@ static bool CharacterIsTimeZone(char c) {
 	       c == '-' || c == ':';
 }
 
-//! A UTC offset: ±H[H][[:]M[M][:S[S]]]. Text too short for one is an offset of zero.
+//! A UTC offset, ±HH[[:]MM[:SS]], as the engine parses it strictly
 static bool TryParseUTCOffset(const char *str, idx_t &pos, idx_t len, int32_t &hh, int32_t &mm, int32_t &ss) {
 	hh = 0;
 	mm = 0;
 	ss = 0;
 	idx_t curpos = pos;
-	if (curpos + 2 > len) {
-		return true;
+	if (curpos + 3 > len) {
+		return false;
 	}
 	const char sign_char = str[curpos];
 	if (sign_char != '+' && sign_char != '-') {
 		return false;
 	}
 	curpos++;
-	if (!StringUtil::CharacterIsDigit(str[curpos])) {
+	if (!StringUtil::CharacterIsDigit(str[curpos]) || !StringUtil::CharacterIsDigit(str[curpos + 1])) {
 		return false;
 	}
-	hh = str[curpos++] - '0';
-	if (curpos < len && StringUtil::CharacterIsDigit(str[curpos])) {
-		hh = hh * 10 + (str[curpos++] - '0');
-	}
+	hh = (str[curpos] - '0') * 10 + (str[curpos + 1] - '0');
+	curpos += 2;
 	if (sign_char == '-') {
 		hh = -hh;
 	}
@@ -520,14 +518,15 @@ static bool TryParseUTCOffset(const char *str, idx_t &pos, idx_t len, int32_t &h
 	if (colons_used) {
 		curpos++;
 	}
-	if (curpos >= len || !StringUtil::CharacterIsDigit(str[curpos])) {
+	if (curpos + 2 > len || !StringUtil::CharacterIsDigit(str[curpos])) {
 		pos = curpos;
 		return !colons_used;
 	}
-	mm = str[curpos++] - '0';
-	if (curpos < len && StringUtil::CharacterIsDigit(str[curpos])) {
-		mm = mm * 10 + (str[curpos++] - '0');
+	if (!StringUtil::CharacterIsDigit(str[curpos + 1])) {
+		return false;
 	}
+	mm = (str[curpos] - '0') * 10 + (str[curpos + 1] - '0');
+	curpos += 2;
 	if (sign_char == '-') {
 		mm = -mm;
 	}
@@ -536,14 +535,15 @@ static bool TryParseUTCOffset(const char *str, idx_t &pos, idx_t len, int32_t &h
 		return true;
 	}
 	curpos++;
-	if (curpos >= len || !StringUtil::CharacterIsDigit(str[curpos])) {
+	if (curpos + 2 > len || !StringUtil::CharacterIsDigit(str[curpos])) {
 		pos = curpos;
 		return false;
 	}
-	ss = str[curpos++] - '0';
-	if (curpos < len && StringUtil::CharacterIsDigit(str[curpos])) {
-		ss = ss * 10 + (str[curpos++] - '0');
+	if (!StringUtil::CharacterIsDigit(str[curpos + 1])) {
+		return false;
 	}
+	ss = (str[curpos] - '0') * 10 + (str[curpos + 1] - '0');
+	curpos += 2;
 	if (sign_char == '-') {
 		ss = -ss;
 	}

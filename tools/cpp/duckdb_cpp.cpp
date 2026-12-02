@@ -3661,11 +3661,6 @@ auto ScalarFunction::BindInput::ReplaceCall(const std::string &name, const std::
 	               arg_indices.data(), arg_indices.size());
 }
 
-auto ScalarFunction::BindInput::CallOverridden() -> void {
-	CheckedAPICall(duckdb_v2_scalar_function_bind_call_overridden,
-	               static_cast<duckdb_v2_scalar_function_bind_info_handle>(result));
-}
-
 auto ScalarFunction::SetStability(FunctionStability value) & -> ScalarFunction & {
 	CheckedAPICall(duckdb_v2_scalar_function_set_property, handle(), DUCKDB_V2_FUNCTION_PROPERTY_STABILITY,
 	               ToCValue(value));

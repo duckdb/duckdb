@@ -4019,10 +4019,6 @@ public:
 		/// types, and its return type, bind data and properties replace this call's. The bind data set here is
 		/// discarded.
 		auto ReplaceCall(const std::string &name, const std::vector<idx_t> &arg_indices) -> void;
-		/// Replaces this call, once the callback returns, with a call of the overload this function replaced when it
-		/// was registered under the name and parameter types of an existing overload, on the same arguments. Lets a
-		/// function that extends a built-in hand back the calls it does not handle.
-		auto CallOverridden() -> void;
 
 	private:
 		BindInput(void *args, void *result, void *context) : FunctionBindInput(args, context), result(result) {

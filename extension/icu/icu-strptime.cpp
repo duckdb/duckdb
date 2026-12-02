@@ -14,21 +14,27 @@ struct ICUStrptime : public ICUDateFunc {
 	};
 
 	struct ICUStrptimeBindData : public BindData {
-		ICUStrptimeBindData(cxx::Context &context, vector<string> format_strings_p, bool is_try_p)
-		    : BindData(context), format_strings(std::move(format_strings_p)), is_try(is_try_p) {
+		ICUStrptimeBindData(cxx::Context &context, vector<string> format_strings_p, bool is_try_p, bool use_calendar_p)
+		    : BindData(context), format_strings(std::move(format_strings_p)), is_try(is_try_p),
+		      use_calendar(use_calendar_p) {
 			for (auto &format_string : format_strings) {
 				formats.push_back(StrpTimeFormat::Create(format_string));
 				has_utc_offset.push_back(formats.back().HasUtcOffset());
 			}
 		}
 
+		//! Empty for a NULL format
 		vector<string> format_strings;
 		vector<StrpTimeFormat> formats;
 		vector<bool> has_utc_offset;
 		bool is_try;
+		//! Whether the parts are placed in a time zone; otherwise they are a naive timestamp, or an instant with the
+		//! UTC offset of the text
+		bool use_calendar;
 
 		bool operator==(const ICUStrptimeBindData &other) const {
-			return format_strings == other.format_strings && is_try == other.is_try;
+			return format_strings == other.format_strings && is_try == other.is_try &&
+			       use_calendar == other.use_calendar;
 		}
 	};
 
@@ -41,70 +47,90 @@ struct ICUStrptime : public ICUDateFunc {
 		StrpTimeResult parsed;
 	};
 
-	//! The formats of a call, and whether they need time zones: only those the engine's strptime cannot parse do
+	//! The formats of a call, and what they parse
 	struct FormatAnalysis {
 		vector<string> format_strings;
+		bool is_null = false;
+		bool is_list = false;
 		bool has_tz = false;
+		bool has_offset = false;
 		bool has_ns = false;
+
+		void Add(string format_string) {
+			auto format = StrpTimeFormat::Create(format_string);
+			has_tz = has_tz || format.HasTimeZoneName();
+			has_offset = has_offset || format.HasUtcOffset();
+			has_ns = has_ns || format.HasNanoseconds();
+			format_strings.push_back(std::move(format_string));
+		}
+
+		//! A time zone name needs a calendar, and so does a list with an offset: its other formats give local times
+		bool UseCalendar() const {
+			return has_tz || (is_list && has_offset);
+		}
+
+		const char *ResultType() const {
+			if (is_null) {
+				return "TIMESTAMP";
+			}
+			if (UseCalendar() || has_offset) {
+				return has_ns ? "TIMESTAMPTZ_NS" : "TIMESTAMPTZ";
+			}
+			return has_ns ? "TIMESTAMP_NS" : "TIMESTAMP";
+		}
 	};
 
+	//! Reads the formats of a call. Returns false when the format argument has no constant value (yet).
 	static bool AnalyzeFormats(cxx::FunctionBindInput &input, FormatAnalysis &result) {
 		auto format_value = input.TryGetConstantArgument(1);
-		if (!format_value || format_value->IsNull()) {
-			// the engine's strptime reports the formats it cannot take
+		if (!format_value) {
 			return false;
+		}
+		if (format_value->IsNull()) {
+			result.is_null = true;
+			return true;
 		}
 		const auto type_id = format_value->GetLogicalType().GetTypeId();
 		if (type_id == cxx::LogicalTypeId::VARCHAR) {
-			const string format_string(format_value->Get<cxx::varchar_t>().view());
-			auto format = StrpTimeFormat::Create(format_string);
-			// If we have a time zone, we should use ICU for parsing and return a TSTZ instead.
-			result.has_tz = format.HasTimeZoneName();
-			result.has_ns = format.HasNanoseconds();
-			result.format_strings.push_back(format_string);
-			return result.has_tz;
+			result.Add(string(format_value->Get<cxx::varchar_t>().view()));
+			return true;
 		}
 		if (type_id != cxx::LogicalTypeId::LIST) {
-			return false;
+			throw InvalidInputException("strptime format must be a string");
 		}
 		const auto count = format_value->GetChildCount();
 		if (count == 0) {
 			throw InvalidInputException("strptime format list must not be empty");
 		}
+		result.is_list = true;
 		for (idx_t i = 0; i < count; i++) {
 			auto child = format_value->GetChild(i);
 			// a NULL member is the format text NULL, as Value::ToString() renders it
-			const string format_string = child.IsNull() ? string("NULL") : string(child.Get<cxx::varchar_t>().view());
-			auto format = StrpTimeFormat::Create(format_string);
-			// If any format has UTC offsets or names, then we have to produce TSTZ
-			result.has_tz = result.has_tz || format.HasTimeZoneName() || format.HasUtcOffset();
-			result.has_ns = result.has_ns || format.HasNanoseconds();
-			result.format_strings.push_back(format_string);
+			result.Add(child.IsNull() ? string("NULL") : string(child.Get<cxx::varchar_t>().view()));
 		}
-		return result.has_tz;
+		return true;
 	}
 
 	static void ResolveTypes(cxx::ScalarFunction::ResolveTypesInput &input) {
 		auto &factory = input.GetContext().GetFactory();
 		FormatAnalysis analysis;
-		if (AnalyzeFormats(input, analysis)) {
-			input.SetReturnType(factory.ParseType(analysis.has_ns ? "TIMESTAMPTZ_NS" : "TIMESTAMPTZ"));
-		} else {
-			// the bind hands the call to the engine's strptime, which decides the type
-			input.SetReturnType(factory.ParseType("TIMESTAMP"));
-		}
+		// a format that is not known here fails or is deferred by the bind
+		const auto known = AnalyzeFormats(input, analysis);
+		input.SetReturnType(factory.ParseType(known ? analysis.ResultType() : "TIMESTAMP"));
 	}
 
 	static void StrpTimeBindFunction(cxx::ScalarFunction::BindInput &input) {
 		FormatAnalysis analysis;
 		if (!AnalyzeFormats(input, analysis)) {
-			// Fall back to the engine's faster, non-TZ parsing
-			input.CallOverridden();
-			return;
+			// throws that the format must be a constant, or defers the bind of a parameter that is not yet known
+			input.GetConstantArgument(1);
+			throw InternalException("The format of strptime has no constant value");
 		}
-		input.SetStability(cxx::FunctionStability::CONSISTENT_WITHIN_QUERY);
+		const auto use_calendar = analysis.UseCalendar();
+		input.SetStability(use_calendar ? cxx::FunctionStability::CONSISTENT_WITHIN_QUERY
+		                                : cxx::FunctionStability::CONSISTENT);
 		input.SetBindData<ICUStrptimeBindData>(input.GetContext(), std::move(analysis.format_strings),
-		                                       input.GetUserData<StrptimeInfo>().is_try);
+		                                       input.GetUserData<StrptimeInfo>().is_try, use_calendar);
 	}
 
 	static void InitParse(cxx::ScalarFunction::InitInput &input) {
@@ -225,26 +251,99 @@ struct ICUStrptime : public ICUDateFunc {
 		return false;
 	}
 
-	template <typename T>
-	static void Parse(cxx::ScalarFunction::ExecInput &input) {
-		auto &info = input.GetBindData<ICUStrptimeBindData>();
-		auto &state = input.GetInitData<ICUStrptimeState>();
-		CalendarPtr calendar_ptr(info.calendar->Copy());
-		auto calendar = calendar_ptr.get();
+	//! The parts as a naive timestamp, or an instant with the UTC offset of the text, as the engine's strptime gives
+	//! them. Out of range fails, or throws unless `is_try`.
+	static bool ToTimestamp(const StrpTimeResult &parsed, bool is_try, timestamp_t &result) {
+		if (parsed.is_special) {
+			timestamp_tz_t special;
+			SpecialTimestamp(parsed.special, special);
+			result.micros = special.micros;
+			return true;
+		}
+		const auto &parts = parsed.parts;
+		date_t date;
+		if (!Date::TryFromDate(parts.year, parts.month, parts.day, date)) {
+			if (is_try) {
+				return false;
+			}
+			throw ConversionException("Date out of range: %d-%d-%d", parts.year, parts.month, parts.day);
+		}
+		const auto micros = int32_t((parts.fraction + Interval::NANOS_PER_MICRO / 2) / Interval::NANOS_PER_MICRO);
+		auto time = Time::FromTime(parts.hour, parts.minute, parts.second, micros);
+		time.micros -= int64_t(parts.utc_offset) * Interval::MICROS_PER_SEC;
+		if (Timestamp::TryFromDatetime(date, time, result)) {
+			return true;
+		}
+		if (is_try) {
+			return false;
+		}
+		throw ConversionException("Date and time not in timestamp range");
+	}
 
+	static bool ToTimestamp(const StrpTimeResult &parsed, bool is_try, timestamp_ns_t &result) {
+		if (parsed.is_special) {
+			timestamp_tz_ns_t special;
+			SpecialTimestamp(parsed.special, special);
+			result.nanos = special.nanos;
+			return true;
+		}
+		const auto &parts = parsed.parts;
+		date_t date;
+		if (!Date::TryFromDate(parts.year, parts.month, parts.day, date)) {
+			if (is_try) {
+				return false;
+			}
+			throw ConversionException("Date out of range: %d-%d-%d", parts.year, parts.month, parts.day);
+		}
+		const int64_t seconds =
+		    (int64_t(parts.hour) * Interval::MINS_PER_HOUR + parts.minute) * Interval::SECS_PER_MINUTE + parts.second -
+		    parts.utc_offset;
+		const int64_t time = seconds * Interval::NANOS_PER_SEC + parts.fraction;
+		if (!Timestamp::TryCombineUnits(date.days, time, Interval::NANOS_PER_DAY, result.nanos)) {
+			if (is_try) {
+				return false;
+			}
+			throw ConversionException("Date out of nanosecond range: %d-%d-%d", parts.year, parts.month, parts.day);
+		}
+		if (IsFinite(result)) {
+			return true;
+		}
+		if (is_try) {
+			return false;
+		}
+		throw ConversionException("Overflow exception in date/time -> timestamp_ns conversion");
+	}
+
+	//! Parses `input` with the first format that matches it, without a time zone. Fails when none does: an out of
+	//! range timestamp throws, unless `is_try`, which tries the next format.
+	template <typename T>
+	static bool ParseNaive(ICUStrptimeState &state, std::string_view input, const ICUStrptimeBindData &info,
+	                       T &result) {
+		for (auto &format : info.formats) {
+			if (format.Parse(input, state.parsed) && ToTimestamp(state.parsed, info.is_try, result)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	template <typename T, typename PARSE_ONE>
+	static void ParseRows(cxx::ScalarFunction::ExecInput &input, ICUStrptimeState &state,
+	                      const ICUStrptimeBindData &info, PARSE_ONE &&parse_one) {
 		// the formats were compiled when the call was bound: only the text is read
 		const auto count = input.GetRowCount();
 		StringArgReader texts(input.GetArg(0));
 		auto result = input.GetResult();
 		ResultWriter<T> writer(result, count);
 		for (idx_t row = 0; row < count; row++) {
-			if (!texts.IsValid(row)) {
+			// a NULL format makes NULL
+			if (info.formats.empty() || !texts.IsValid(row)) {
 				writer.SetNull(row);
 				continue;
 			}
 			const auto text = texts.Get(row);
 			T parsed;
-			if (ParseOne(calendar, state, text, info, parsed)) {
+			if (parse_one(text, parsed)) {
 				writer.Set(row, parsed);
 				continue;
 			}
@@ -256,11 +355,59 @@ struct ICUStrptime : public ICUDateFunc {
 		}
 	}
 
-	static void ParseTZ(cxx::ScalarFunction::ExecInput &input) {
-		if (input.GetResult().GetLogicalType().GetTypeId() == cxx::LogicalTypeId::TIMESTAMP_TZ_NS) {
-			Parse<timestamp_tz_ns_t>(input);
-		} else {
-			Parse<timestamp_tz_t>(input);
+	template <typename T>
+	static void ParseInTimeZone(cxx::ScalarFunction::ExecInput &input, ICUStrptimeState &state,
+	                            const ICUStrptimeBindData &info) {
+		CalendarPtr calendar_ptr(info.calendar->Copy());
+		auto calendar = calendar_ptr.get();
+		ParseRows<T>(input, state, info,
+		             [&](std::string_view text, T &result) { return ParseOne(calendar, state, text, info, result); });
+	}
+
+	static void Parse(cxx::ScalarFunction::ExecInput &input) {
+		auto &info = input.GetBindData<ICUStrptimeBindData>();
+		auto &state = input.GetInitData<ICUStrptimeState>();
+		switch (input.GetResult().GetLogicalType().GetTypeId()) {
+		case cxx::LogicalTypeId::TIMESTAMP:
+			ParseRows<timestamp_t>(input, state, info, [&](std::string_view text, timestamp_t &result) {
+				return ParseNaive(state, text, info, result);
+			});
+			break;
+		case cxx::LogicalTypeId::TIMESTAMP_NS:
+			ParseRows<timestamp_ns_t>(input, state, info, [&](std::string_view text, timestamp_ns_t &result) {
+				return ParseNaive(state, text, info, result);
+			});
+			break;
+		case cxx::LogicalTypeId::TIMESTAMP_TZ:
+			if (info.use_calendar) {
+				ParseInTimeZone<timestamp_tz_t>(input, state, info);
+				break;
+			}
+			ParseRows<timestamp_tz_t>(input, state, info, [&](std::string_view text, timestamp_tz_t &result) {
+				timestamp_t instant;
+				if (!ParseNaive(state, text, info, instant)) {
+					return false;
+				}
+				result.micros = instant.micros;
+				return true;
+			});
+			break;
+		case cxx::LogicalTypeId::TIMESTAMP_TZ_NS:
+			if (info.use_calendar) {
+				ParseInTimeZone<timestamp_tz_ns_t>(input, state, info);
+				break;
+			}
+			ParseRows<timestamp_tz_ns_t>(input, state, info, [&](std::string_view text, timestamp_tz_ns_t &result) {
+				timestamp_ns_t instant;
+				if (!ParseNaive(state, text, info, instant)) {
+					return false;
+				}
+				result.nanos = instant.nanos;
+				return true;
+			});
+			break;
+		default:
+			throw InternalException("Unexpected result type of strptime");
 		}
 	}
 
@@ -272,7 +419,7 @@ struct ICUStrptime : public ICUDateFunc {
 			function.SetResolveTypesCallback(ResolveTypes)
 			    .SetBindCallback(StrpTimeBindFunction)
 			    .SetInitCallback(InitParse)
-			    .SetExecCallback(ParseTZ);
+			    .SetExecCallback(Parse);
 			function.SetUserData<StrptimeInfo>(StrptimeInfo {is_try});
 			// like the engine's strptime, a NULL format makes a NULL rather than skipping the call
 			function.SetNullHandling(cxx::FunctionNullHandling::SPECIAL);
