@@ -1,5 +1,6 @@
 #include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
 
+#include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/types/value_map.hpp"
 #include "duckdb/common/operator/add.hpp"
 #include "duckdb/common/operator/multiply.hpp"
@@ -179,8 +180,61 @@ static ExpressionBinding GetChildColumnBinding(Expression &expr) {
 	return result;
 }
 
+static bool TypeIsResolved(const LogicalType &type) {
+	return !TypeVisitor::Contains(type, [](const LogicalType &entry) {
+		return entry.id() == LogicalTypeId::UNKNOWN || entry.id() == LogicalTypeId::ANY;
+	});
+}
+
+bool RelationStatisticsHelper::ExpressionTypesResolved(const Expression &expr) {
+	if (!TypeIsResolved(expr.GetReturnType())) {
+		return false;
+	}
+	bool resolved = true;
+	ExpressionIterator::EnumerateChildren(expr, [&](const Expression &child) {
+		if (!TypeIsResolved(child.GetReturnType())) {
+			resolved = false;
+		}
+	});
+	return resolved;
+}
+
+shared_ptr<BaseStatistics> RelationStatisticsHelper::DeriveListStats(Expression &expr,
+                                                                     const RelationColumnStatsLookup &columns,
+                                                                     ClientContext &context) {
+	if (expr.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+		auto column = columns.Find(expr.Cast<BoundColumnRefExpression>().Binding());
+		return column ? column->list_stats : nullptr;
+	}
+	// callbacks run outside the statistics propagator (expr_ptr is null): keep to LIST-returning functions,
+	// e.g. list_sort forwards its input statistics unchanged
+	if (expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION ||
+	    expr.GetReturnType().id() != LogicalTypeId::LIST) {
+		return nullptr;
+	}
+	auto &bound_function = expr.Cast<BoundFunctionExpression>();
+	if (!bound_function.Function().HasStatisticsCallback() || !ExpressionTypesResolved(expr)) {
+		return nullptr;
+	}
+	vector<BaseStatistics> callback_child_stats;
+	for (auto &function_child : bound_function.GetChildren()) {
+		auto child_stats = DeriveListStats(*function_child, columns, context);
+		callback_child_stats.push_back(child_stats ? child_stats->Copy()
+		                                           : BaseStatistics::CreateUnknown(function_child->GetReturnType()));
+	}
+	// a shared copy: a callback that writes its bind data detaches it instead of mutating the plan
+	auto callback_bind_data = bound_function.BindInfo();
+	FunctionStatisticsInput callback_input(bound_function, callback_bind_data, callback_child_stats, nullptr);
+	auto callback_stats = bound_function.Function().GetStatisticsCallback()(context, callback_input);
+	if (!callback_stats || callback_stats->GetStatsType() != StatisticsType::LIST_STATS) {
+		return nullptr;
+	}
+	return shared_ptr<BaseStatistics>(callback_stats.release());
+}
+
 optional<RelationStats> RelationStatisticsHelper::ExtractProjectionStats(LogicalProjection &projection,
-                                                                         const RelationStats &child_stats) {
+                                                                         const RelationStats &child_stats,
+                                                                         ClientContext &context) {
 	RelationStats result;
 	result.cardinality = child_stats.cardinality;
 	result.max_cardinality = child_stats.max_cardinality;
@@ -216,9 +270,43 @@ optional<RelationStats> RelationStatisticsHelper::ExtractProjectionStats(Logical
 		// a name would render the expression as SQL, which can cost more than running the query
 		result.columns.emplace_back(bindings[expression_idx], distinct_count, current_domain, Identifier(),
 		                            semi_anti_join_domain_evidence);
+		result.columns.back().list_stats = DeriveListStats(expression, child_columns, context);
 	}
 	result.Verify(bindings);
 	return result;
+}
+
+//! Scale the total list lengths of every list level by the row-duplication factor.
+//! Duplicating rows leaves the per-list length bounds unchanged.
+static bool ScaleListTotals(BaseStatistics &stats, CardinalityValue factor) {
+	bool scaled_any = false;
+	if (stats.GetStatsType() == StatisticsType::LIST_STATS) {
+		auto element_count = ListStats::TotalListLength(stats);
+		if (element_count.IsValid()) {
+			auto length_data = ListStats::GetLengthData(stats);
+			length_data.has_total_list_length = true;
+			length_data.total_list_length = (CardinalityValue(element_count.GetIndex()) * factor).GetIndex();
+			ListStats::SetLengthData(stats, length_data);
+			scaled_any = true;
+		}
+		scaled_any = ScaleListTotals(ListStats::GetChildStats(stats), factor) || scaled_any;
+	}
+	return scaled_any;
+}
+
+shared_ptr<BaseStatistics> RelationStatisticsHelper::ScaleListStats(const shared_ptr<BaseStatistics> &list_stats,
+                                                                    CardinalityValue source_cardinality,
+                                                                    CardinalityValue result_cardinality) {
+	if (!list_stats || result_cardinality <= source_cardinality || source_cardinality.IsZero()) {
+		// keep the source totals when rows are removed: the overestimate protects against degenerate seeds
+		return list_stats;
+	}
+	// the rows holding the lists are duplicated: scale the element totals of every nesting level along
+	auto rescaled = list_stats->ToUnique();
+	if (!ScaleListTotals(*rescaled, result_cardinality / source_cardinality)) {
+		return list_stats;
+	}
+	return shared_ptr<BaseStatistics>(rescaled.release());
 }
 
 CardinalityValue RelationStatisticsHelper::EstimateDistinctCardinality(const vector<DistinctCount> &distinct_counts,
@@ -464,6 +552,7 @@ optional<RelationStats> RelationStatisticsHelper::ExtractWindowStats(LogicalWind
 		if (child_column) {
 			result.columns.emplace_back(binding, child_column->total_domain, child_column->current_domain,
 			                            child_column->name, child_column->semi_anti_join_domain_evidence);
+			result.columns.back().list_stats = child_column->list_stats;
 		} else if (binding.table_index == window.window_index) {
 			result.columns.emplace_back(binding, DistinctCount(result.cardinality, DistinctCountSource::CARDINALITY),
 			                            Identifier("window"));
