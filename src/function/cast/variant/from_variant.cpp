@@ -12,6 +12,8 @@
 #include "duckdb/common/types/variant.hpp"
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/types/variant_visitor.hpp"
+#include "duckdb/common/types/variant_iterator.hpp"
+#include "duckdb/common/types/variant_writer.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/function/scalar/variant_utils.hpp"
 #include "duckdb/common/serializer/varint.hpp"
@@ -1307,8 +1309,91 @@ static bool TryFromShreddedCast(Vector &variant_vec, Vector &result) {
 	return false;
 }
 
+//! Whether the row is a SQL NULL or a VARIANT null
+static bool IsNullVariant(const VectorIterator<VectorVariantType> &variants, idx_t row) {
+	return !variants.RowIsValid(row) || variants[row].GetTypeId() == LogicalTypeId::SQLNULL;
+}
+
+//! Writes the element, a VARIANT null as a SQL NULL
+static void WriteVariantElement(VectorWriter<VectorVariantType> &writer, const VariantNode &element) {
+	if (element.GetTypeId() == LogicalTypeId::SQLNULL) {
+		writer.WriteNull();
+	} else {
+		writer.WriteValue(element);
+	}
+}
+
+static void CopyToVariantList(const VectorIterator<VectorVariantType> &variants, Vector &result, idx_t count) {
+	auto writer = FlatVector::Writer<VectorListType<VectorVariantType>>(result, count);
+	for (idx_t row = 0; row < count; row++) {
+		if (IsNullVariant(variants, row)) {
+			writer.WriteNull();
+			continue;
+		}
+		auto elements = variants[row].GetArrayChildren();
+		idx_t element_idx = 0;
+		for (auto &element_writer : writer.WriteList(elements.size())) {
+			WriteVariantElement(element_writer, elements[element_idx++]);
+		}
+	}
+}
+
+static void CopyToVariantArray(const VectorIterator<VectorVariantType> &variants, Vector &result, idx_t count) {
+	auto array_size = ArrayType::GetSize(result.GetType());
+	auto writer = FlatVector::Writer<VectorVariantType>(ArrayVector::GetChildMutable(result), count * array_size);
+	auto &validity = FlatVector::ValidityMutable(result);
+	for (idx_t row = 0; row < count; row++) {
+		if (IsNullVariant(variants, row)) {
+			validity.SetInvalid(row);
+			for (idx_t i = 0; i < array_size; i++) {
+				writer.WriteNull();
+			}
+			continue;
+		}
+		for (auto element : variants[row].GetArrayChildren()) {
+			WriteVariantElement(writer, element);
+		}
+	}
+}
+
+//! Casts to VARIANT[] or VARIANT[N] by copying each element, when every row is NULL or an ARRAY that fits
+static bool TryCopyVariantElements(Vector &variant_vec, Vector &result, idx_t count) {
+	auto &target_type = result.GetType();
+	optional_idx array_size;
+	if (target_type.id() == LogicalTypeId::ARRAY &&
+	    ArrayType::GetChildType(target_type).id() == LogicalTypeId::VARIANT) {
+		array_size = ArrayType::GetSize(target_type);
+	} else if (target_type.id() != LogicalTypeId::LIST ||
+	           ListType::GetChildType(target_type).id() != LogicalTypeId::VARIANT) {
+		return false;
+	}
+	VectorIterator<VectorVariantType> variants(variant_vec);
+	for (idx_t row = 0; row < count; row++) {
+		if (IsNullVariant(variants, row)) {
+			continue;
+		}
+		auto root = variants[row];
+		if (root.GetTypeId() != LogicalTypeId::LIST ||
+		    (array_size.IsValid() && root.GetArrayChildren().size() != array_size.GetIndex())) {
+			return false;
+		}
+	}
+	if (array_size.IsValid()) {
+		CopyToVariantArray(variants, result, count);
+	} else {
+		CopyToVariantList(variants, result, count);
+	}
+	if (variant_vec.GetVectorType() == VectorType::CONSTANT_VECTOR) {
+		result.SetVectorType(VectorType::CONSTANT_VECTOR);
+	}
+	return true;
+}
+
 static bool CastFromVARIANT(Vector &variant_vec, Vector &result, idx_t count, CastParameters &parameters) {
 	if (TryFromShreddedCast(variant_vec, result)) {
+		return true;
+	}
+	if (TryCopyVariantElements(variant_vec, result, count)) {
 		return true;
 	}
 	// fallback to conversion
