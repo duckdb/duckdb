@@ -2135,7 +2135,7 @@ private:
 
 	//! The signature of the input of an aggregate. The table filters of the scans that are reached through inner
 	//! joins, cross products and filters are left out
-	optional_ptr<PlanSignature> InputSignature(unique_ptr<LogicalOperator> &op, Branch &branch, bool movable) {
+	optional_ptr<const PlanSignature> InputSignature(unique_ptr<LogicalOperator> &op, Branch &branch, bool movable) {
 		bool traverse = false;
 		if (movable) {
 			switch (op->type) {
@@ -2152,7 +2152,7 @@ private:
 				break;
 			}
 		}
-		vector<reference<PlanSignature>> children;
+		vector<reference<const PlanSignature>> children;
 		for (auto &child : op->children) {
 			auto signature = InputSignature(child, branch, traverse);
 			if (!signature) {
@@ -2161,8 +2161,7 @@ private:
 			children.emplace_back(*signature);
 		}
 		auto create = [&]() {
-			signatures.push_back(PlanSignature::Create(*state, *op, std::move(children)));
-			return optional_ptr<PlanSignature>(signatures.back().get());
+			return PlanSignature::Create(*state, *op, std::move(children));
 		};
 		if (!movable || op->type != LogicalOperatorType::LOGICAL_GET) {
 			return create();
@@ -2189,7 +2188,7 @@ private:
 
 	//! The signature of a child of the UNION ALL, if it is PROJECTION - [FILTER] - AGGREGATE. The constants of the
 	//! select list and constant groups (GROUP BY 'a') are not part of it
-	optional_ptr<PlanSignature> BranchSignature(unique_ptr<LogicalOperator> &child, Branch &branch) {
+	optional_ptr<const PlanSignature> BranchSignature(unique_ptr<LogicalOperator> &child, Branch &branch) {
 		auto branch_aggregate = BranchAggregate(*child);
 		if (!branch_aggregate) {
 			return nullptr;
@@ -2244,25 +2243,24 @@ private:
 		};
 		hide_constants(aggregate.groups);
 		branch.group_constant_count = constants.size();
-		signatures.push_back(PlanSignature::Create(*state, aggregate, {*signature}));
+		auto aggregate_signature = PlanSignature::Create(*state, aggregate, {*signature});
 		for (idx_t i = 0; i < constants.size(); i++) {
 			aggregate.groups[branch.constants[i].first] = std::move(constants[i]);
 		}
 		constants.clear();
-		signature = signatures.back().get();
+		signature = aggregate_signature;
 		if (signature && having) {
-			signatures.push_back(PlanSignature::Create(*state, *having, {*signature}));
-			signature = signatures.back().get();
+			signature = PlanSignature::Create(*state, *having, {*signature});
 		}
 		if (!signature) {
 			return nullptr;
 		}
 		hide_constants(child->expressions);
-		signatures.push_back(PlanSignature::Create(*state, *child, {*signature}));
+		auto child_signature = PlanSignature::Create(*state, *child, {*signature});
 		for (idx_t i = 0; i < constants.size(); i++) {
 			child->expressions[branch.constants[branch.group_constant_count + i].first] = std::move(constants[i]);
 		}
-		return signatures.back().get();
+		return child_signature;
 	}
 
 	//! Whether two constants of different branches are the same value of the same type, not only equal: INTERVAL
@@ -2680,7 +2678,7 @@ private:
 		if (!input_stats) {
 			return false;
 		}
-		const auto branch_input_rows = double(input_stats->cardinality);
+		const auto branch_input_rows = input_stats->cardinality.GetDouble();
 		if (!is_ahead(branch_count * branch_input_rows)) {
 			return false;
 		}
@@ -2701,7 +2699,7 @@ private:
 		if (!aggregate_stats) {
 			return false;
 		}
-		return double(aggregate_stats->cardinality) * MIN_GROUP_REDUCTION <= branch_input_rows;
+		return aggregate_stats->cardinality.GetDouble() * MIN_GROUP_REDUCTION <= branch_input_rows;
 	}
 
 	//! Restricts the varying scan of the first branch to the constants of all branches
@@ -2943,7 +2941,7 @@ private:
 			return;
 		}
 		// the children by signature, in the order of the first child of each
-		unordered_map<reference<PlanSignature>, idx_t, PlanSignatureHash, PlanSignatureEquality> signature_groups;
+		unordered_map<reference<const PlanSignature>, idx_t, PlanSignatureHash, PlanSignatureEquality> signature_groups;
 		vector<vector<Branch>> groups;
 		for (idx_t i = 0; i < op->children.size(); i++) {
 			Branch branch(i);
@@ -3017,8 +3015,6 @@ private:
 private:
 	Optimizer &optimizer;
 	unique_ptr<PlanSignatureCreateState> state;
-	//! The signatures reference each other
-	vector<arena_ptr<PlanSignature>> signatures;
 };
 
 UnionAggregateMerger::UnionAggregateMerger(Optimizer &optimizer_p) : optimizer(optimizer_p) {
