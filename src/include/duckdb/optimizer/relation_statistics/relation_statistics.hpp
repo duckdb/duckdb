@@ -83,6 +83,8 @@ public:
 	//! (ListStats), produced by aggregate and scalar statistics callbacks and consumed by
 	//! UNNEST estimation. Shared, treated as immutable: rescaling replaces the pointer.
 	shared_ptr<BaseStatistics> list_stats;
+	//! Immutable source bounds for non-NULL values; these do not describe output nullability.
+	shared_ptr<const BaseStatistics> value_bounds;
 	Identifier name;
 	//! Base column statistics from the scan, used to bound keys derived from this column
 	shared_ptr<BaseStatistics> base_stats;
