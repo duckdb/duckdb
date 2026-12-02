@@ -725,10 +725,15 @@ bool CompiledGrammar::IsStatementStart(const string &text) const {
 //! built. Without `with_grammar_rules` the builder knows the rules of the grammar by their matchers only, which costs
 //! nothing to set up. An element that calls a rule with parameters, or refers to a rule the grammar has no matcher
 //! for, needs the rules themselves.
+//! A failing statement is matched against rules of several builders and against the matchers of the grammar with one
+//! packrat cache, so the matchers of all builders of a grammar are numbered from one counter that starts behind the
+//! packrat ids of the grammar (`next_packrat_id`).
 class CompiledGrammar::RecoveryMatcherBuilder {
 public:
-	RecoveryMatcherBuilder(const CompiledGrammar &compiled, bool with_grammar_rules_p)
-	    : keyword_helper(compiled.GetKeywordHelper()), with_grammar_rules(with_grammar_rules_p) {
+	RecoveryMatcherBuilder(const CompiledGrammar &compiled, bool with_grammar_rules_p, idx_t &next_packrat_id)
+	    : keyword_helper(compiled.GetKeywordHelper()), with_grammar_rules(with_grammar_rules_p),
+	      allocator(next_packrat_id) {
+		D_ASSERT(next_packrat_id >= compiled.allocator.MatcherCount());
 		terminal_rule_overrides_t terminal_rules;
 		if (with_grammar_rules) {
 			grammar = ParsedGrammar::CreateDefault();
@@ -982,7 +987,7 @@ optional_ptr<const RecoveryRuleMatchers> RecoveryGrammar::GetMatchers(idx_t rule
 		if (!needs_grammar_rules) {
 			try {
 				if (!builder) {
-					builder = make_uniq<CompiledGrammar::RecoveryMatcherBuilder>(*grammar, false);
+					builder = make_uniq<CompiledGrammar::RecoveryMatcherBuilder>(*grammar, false, next_packrat_id);
 				}
 				built = builder->Build(rule);
 			} catch (std::exception &) { // NOLINT
@@ -993,7 +998,7 @@ optional_ptr<const RecoveryRuleMatchers> RecoveryGrammar::GetMatchers(idx_t rule
 		}
 		if (needs_grammar_rules) {
 			if (!grammar_builder) {
-				grammar_builder = make_uniq<CompiledGrammar::RecoveryMatcherBuilder>(*grammar, true);
+				grammar_builder = make_uniq<CompiledGrammar::RecoveryMatcherBuilder>(*grammar, true, next_packrat_id);
 			}
 			try {
 				built = grammar_builder->Build(rule);
@@ -1046,6 +1051,8 @@ const RecoveryGrammar &CompiledGrammar::GetRecoveryGrammar() const {
 	auto result = make_uniq<RecoveryGrammar>();
 	auto &grammar_literals = keyword_helper->GetLiteralTable();
 	result->grammar = this;
+	// the matchers of this grammar have the packrat ids below the number of its matchers
+	result->next_packrat_id = allocator.MatcherCount();
 	result->grammar_literals = grammar_literals;
 	grammar_literals.ForEachLiteral([&](const LiteralInfo &info) {
 		result->grammar_literal_count = MaxValue<idx_t>(result->grammar_literal_count, info.LiteralId());

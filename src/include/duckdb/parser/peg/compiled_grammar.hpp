@@ -214,6 +214,9 @@ private:
 	//! Per rule: its matchers, once built
 	mutable vector<unique_ptr<RecoveryRuleMatchers>> matchers;
 	mutable vector<bool> attempted;
+	//! The first packrat id that no matcher of the grammar or of a builder has: the builders number their matchers
+	//! from it, since a failing statement is matched against the rules of all of them with one packrat cache
+	mutable idx_t next_packrat_id = 0;
 	//! Builds matchers that refer to the matchers of the grammar, and - for the rules that need more than that - one
 	//! that has the rules of the grammar
 	mutable unique_ptr<CompiledGrammar::RecoveryMatcherBuilder> builder;

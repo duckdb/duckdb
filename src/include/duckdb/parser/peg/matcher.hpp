@@ -521,14 +521,25 @@ public:
 class MatcherAllocator {
 public:
 	DUCKDB_API MatcherAllocator();
+	//! An allocator of matchers that are matched together with the matchers of other allocators, with one packrat
+	//! cache: a memoized result is found by the packrat id of its matcher, so every allocator takes its ids from
+	//! `next_packrat_id` (the first id that no matcher has) and no two matchers share one. The counter has to outlive
+	//! the allocator and is not synchronized.
+	DUCKDB_API explicit MatcherAllocator(idx_t &next_packrat_id);
 	DUCKDB_API MatcherAllocator(MatcherAllocator &&) noexcept;
 	DUCKDB_API MatcherAllocator &operator=(MatcherAllocator &&) noexcept;
 	DUCKDB_API ~MatcherAllocator();
 
 	Matcher &Allocate(unique_ptr<Matcher> matcher);
 	void InitializeListChains();
+	//! The number of matchers. An allocator that numbers its own matchers gives them the packrat ids below it.
+	idx_t MatcherCount() const {
+		return matchers.size();
+	}
 
 private:
+	//! Where the packrat ids come from, if not from the position in `matchers`
+	optional_ptr<idx_t> shared_packrat_ids;
 	vector<unique_ptr<Matcher>> matchers;
 	vector<unique_ptr<ListMatchChain>> list_chains;
 };

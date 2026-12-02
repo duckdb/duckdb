@@ -1841,6 +1841,139 @@ TEST_CASE("All built-in recovery rules compile", "[api][grammar_extension]") {
 	REQUIRE(tried_at_every_token * 10 < recovery.rules.size());
 }
 
+namespace {
+
+//! The matchers reachable from `root` by their packrat id. Returns false if two matchers have the same id.
+bool CollectPackratIds(const Matcher &root, unordered_map<idx_t, reference<const Matcher>> &matcher_by_id) {
+	vector<reference<const Matcher>> pending;
+	pending.push_back(root);
+	while (!pending.empty()) {
+		auto &matcher = pending.back().get();
+		pending.pop_back();
+		if (!matcher.GetPackratId().IsValid()) {
+			continue;
+		}
+		auto entry = matcher_by_id.emplace(matcher.GetPackratId().GetIndex(), matcher);
+		if (!entry.second) {
+			if (&entry.first->second.get() != &matcher) {
+				return false;
+			}
+			continue;
+		}
+		if (!matcher.IsStructural()) {
+			continue;
+		}
+		switch (matcher.Type()) {
+		case MatcherType::LIST:
+			for (auto &child : matcher.Cast<ListMatcher>().matchers) {
+				pending.push_back(child.get());
+			}
+			break;
+		case MatcherType::CHOICE:
+			for (auto &child : matcher.Cast<ChoiceMatcher>().matchers) {
+				pending.push_back(child.get());
+			}
+			break;
+		case MatcherType::OPTIONAL:
+			pending.push_back(matcher.Cast<OptionalMatcher>().GetChildMatcher());
+			break;
+		case MatcherType::REPEAT:
+			pending.push_back(matcher.Cast<RepeatMatcher>().GetChildMatcher());
+			break;
+		default:
+			break;
+		}
+	}
+	return true;
+}
+
+} // namespace
+
+TEST_CASE("The matchers of recovery rules share no packrat id with the matchers of the grammar",
+          "[api][grammar_extension]") {
+	// A failing statement is matched against the rules with one packrat cache, in which a memoized result is found by
+	// the packrat id of its matcher. The elements of the rules are built later than the grammar, by two builders, and
+	// refer to memoized matchers of the grammar (an expression, a table reference, a WITH clause).
+	//
+	// Statements on which rules of both builders are matched over a WITH clause and a joined table reference, with
+	// one cache: the comma join rule calls a rule with parameters and is built from the rules of the grammar, the
+	// CTE and join rules refer to the matchers of the grammar only.
+	DuckDB db(nullptr);
+	Connection con(db);
+	struct Case {
+		string sql;
+		string rule;
+	};
+	const string nested_with = "WITH c AS (WITH d AS (SELECT 1 AS a) SELECT a FROM d)";
+	const string joined = "(t1 JOIN (t2 JOIN t3 USING (a)) ON t1.a = t2.a)";
+	vector<Case> cases {
+	    {"SELECT * FROM (" + nested_with + " SELECT a FROM c) AS q JOIN " + joined + " USING (a), t4 ON q.a = t4.a",
+	     "CommaJoinWithOn"},
+	    {nested_with + " SELECT * FROM c JOIN " + joined + " USING (a), (" + nested_with + " SELECT a FROM c) ON true",
+	     "CommaJoinWithOn"},
+	    {nested_with + " SELECT * FROM c JOIN " + joined + " USING (a) JOIN c AS c2", "JoinWithoutCondition"},
+	    {nested_with + " COPY (SELECT * FROM c JOIN " + joined + " USING (a)) TO 'file'", "CteBeforeOtherStatement"},
+	    {nested_with + ", e AS (SELECT * FROM c JOIN " + joined + " USING (a))", "CteWithoutStatement"},
+	    {"SELECT * FROM c JOIN " + joined + " USING (a) CROSS JOIN (" + nested_with + " SELECT a FROM c) ON true",
+	     "CrossJoinWithCondition"},
+	};
+	auto check_cases = [&]() {
+		for (auto &test_case : cases) {
+			INFO(test_case.sql);
+			auto hint = GetSyntaxHint(con, test_case.sql);
+			REQUIRE(hint.is_syntax_error);
+			REQUIRE(hint.recovery_rule == test_case.rule);
+		}
+	};
+	// the rules are built as the statements need them, which makes the two builders take turns
+	check_cases();
+
+	auto grammar = CompiledGrammar::Get(*con.context);
+	auto &recovery = grammar->GetRecoveryGrammar();
+	unordered_map<idx_t, reference<const Matcher>> matcher_by_id;
+	REQUIRE(CollectPackratIds(grammar->ProgramMatcher(), matcher_by_id));
+	const idx_t grammar_matchers = matcher_by_id.size();
+	idx_t largest_grammar_id = 0;
+	bool memoized_with_clause = false, memoized_joined_table = false;
+	for (auto &entry : matcher_by_id) {
+		largest_grammar_id = MaxValue(largest_grammar_id, entry.first);
+		auto &matcher = entry.second.get();
+		memoized_with_clause =
+		    memoized_with_clause || (matcher.IsPackratMemoized() && matcher.GetName() == "WithClause");
+		memoized_joined_table =
+		    memoized_joined_table || (matcher.IsPackratMemoized() && matcher.GetName() == "JoinedTableRef");
+	}
+	REQUIRE(memoized_with_clause);
+	REQUIRE(memoized_joined_table);
+	// the rules the statements did not need are built as well
+	REQUIRE(recovery.CompileAllRules().empty());
+	idx_t element_count = 0;
+	for (idx_t i = 0; i < recovery.rules.size(); i++) {
+		INFO(recovery.rules[i].name);
+		auto matchers = recovery.GetMatchers(i);
+		REQUIRE(matchers);
+		for (auto &element : matchers->elements) {
+			REQUIRE(element.get().GetPackratId().IsValid());
+			// numbered behind the matchers of the grammar
+			REQUIRE(element.get().GetPackratId().GetIndex() > largest_grammar_id);
+			REQUIRE(CollectPackratIds(element.get(), matcher_by_id));
+			element_count++;
+		}
+	}
+	REQUIRE(matcher_by_id.size() >= grammar_matchers + element_count);
+
+	check_cases();
+	// what the rules match parses when the mistake is taken out
+	for (auto &sql : vector<string> {
+	         "SELECT * FROM (" + nested_with + " SELECT a FROM c) AS q JOIN " + joined + " USING (a), t4",
+	         nested_with + " SELECT * FROM c JOIN " + joined + " USING (a) JOIN c AS c2 USING (a)",
+	         "COPY (" + nested_with + " SELECT * FROM c JOIN " + joined + " USING (a)) TO 'file'",
+	     }) {
+		INFO(sql);
+		REQUIRE(con.ExtractStatements(sql).size() == 1);
+	}
+}
+
 TEST_CASE("Recovery rules name themselves and stay silent on statements that only look close",
           "[api][grammar_extension]") {
 	DuckDB db(nullptr);
@@ -1853,7 +1986,9 @@ TEST_CASE("Recovery rules name themselves and stay silent on statements that onl
 	REQUIRE(info["recovery_rule"] == "MisplacedWhereAfterGroupBy");
 
 	// IS in COMMENT ON, JOIN TRANSACTION, a keyword meant as an alias, a comma before ON outside of FROM, a stray
-	// INTO, FILTER after a method call, a word written twice, a misspelled keyword, a doubled closing parenthesis
+	// INTO, FILTER after a method call, a word written twice, a misspelled keyword, a doubled closing parenthesis, a
+	// closing parenthesis too many in front of a join condition, a WITH clause without a statement in a CTE, an
+	// incomplete NEAREST clause
 	vector<string> not_covered {"SELECT a FROM t WHERE a IN (1, 2))",
 	                            "COMMENT ON TABLE t IS 1337",
 	                            "JOIN TRANSACTION",
@@ -1862,7 +1997,10 @@ TEST_CASE("Recovery rules name themselves and stay silent on statements that onl
 	                            "SELECT * INTO FROM t",
 	                            "SELECT (NULL).coalesce(5) FILTER (WHERE true)",
 	                            "CREATE TABLE IF IF NOT EXISTS t3(a INTEGER)",
-	                            "SELECT * FROM t WHERE a = 1 ORDR"};
+	                            "SELECT * FROM t WHERE a = 1 ORDR",
+	                            "SELECT * FROM t JOIN t AS u) ON t.a = u.a",
+	                            "WITH c AS (WITH d AS (SELECT 1)) SELECT * FROM c",
+	                            "SELECT * FROM t JOIN (t AS u JOIN t AS v ON u.a = v.a) NEAREST BY u.a"};
 	for (auto &sql : not_covered) {
 		INFO(sql);
 		result = con.Query(sql);
@@ -2253,6 +2391,30 @@ TEST_CASE("The error of a deeply nested statement costs time in proportion to it
 		failing.push_back(chain + " SELECT a FORM c" + to_string(depth));
 		failing.push_back(chain + " SELECT order FROM c" + to_string(depth) + ", t");
 		failing.push_back(chain + " SELECT TOP 1 a FROM c" + to_string(depth));
+		// a query in a WITH clause in a WITH clause, with the mistake in the innermost query, in the outermost one and
+		// behind the WITH clause
+		const string with_open = "WITH c AS (", with_close = ") SELECT a FROM c";
+		auto nested_with = NestStatement(with_open, "SELECT a FROM t", with_close, depth);
+		failing.push_back(NestStatement(with_open, "SELECT a FORM t", with_close, depth));
+		failing.push_back(NestStatement(with_open, "SELECT order FROM t", with_close, depth));
+		failing.push_back(NestStatement(with_open, "SELECT TOP 1 a FROM t", with_close, depth));
+		failing.push_back(NestStatement(with_open, "SELECT a FROM t ORDER BY a WHERE a > 1", with_close, depth));
+		failing.push_back(NestStatement(with_open, "WITH d AS SELECT 1 SELECT a FROM t", with_close, depth));
+		failing.push_back(nested_with + " ORDER BY a WHERE a > 1");
+		failing.push_back(nested_with + " WHERE");
+		failing.push_back(with_open + nested_with + ")");
+		failing.push_back(with_open + nested_with + ") COPY t TO 'file'");
+		// joins in parentheses in joins, NEAREST joins and runs of prefix operators
+		auto nested_join = NestStatement("t JOIN (", "t", ") USING (a)", depth);
+		failing.push_back("SELECT * FROM " + nested_join + " WERE a > 1");
+		failing.push_back("SELECT * FROM " + nested_join + ", t ON true");
+		failing.push_back("SELECT * FROM " + nested_join + " JOIN t");
+		failing.push_back("SELECT * FROM " + NestStatement("t JOIN (", "t JOIN t", ") USING (a)", depth));
+		failing.push_back("SELECT * FROM " + NestStatement("t JOIN (", "t", ") NEAREST 1 BY DISTANCE a", depth) +
+		                  " NEAREST BY a");
+		failing.push_back("SELECT " + NestStatement("- ", "FROM t", "", depth));
+		failing.push_back("SELECT " + NestStatement("- @ ", "a +", "", depth) + " FROM t");
+		failing.push_back("SELECT " + NestStatement("~ - ", "a b c", "", depth) + " FROM t");
 		// a chain of set operations and a long condition
 		string branches = "SELECT a FROM t";
 		string condition = "a = 0";
