@@ -38,9 +38,8 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalSample &op) {
 	}
 	case SampleMethod::BERNOULLI_SAMPLE: {
 		if (!op.sample_options->is_percentage) {
-			throw ParserException("Sample method %s cannot be used with a discrete sample count: it takes a "
-			                      "percentage (for example 10%% or 10 PERCENT). For a fixed number of rows use "
-			                      "reservoir sampling",
+			throw ParserException("Sample method %s cannot be used with a discrete sample count, either switch to "
+			                      "reservoir sampling or use a sample_size",
 			                      EnumUtil::ToString(op.sample_options->method));
 		}
 		auto &sample = Make<PhysicalStreamingSample>(op.types, std::move(op.sample_options), op.estimated_cardinality);
