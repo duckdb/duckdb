@@ -71,6 +71,14 @@ bool ShouldDeferFileInfo(const OpenFileInfo &path) {
 	return path.extended_info->TryGetOption("defer_file_info", defer_file_info) && defer_file_info;
 }
 
+static constexpr const char *CACHE_IDENTITY_OPTION = "duckdb_cache_identity";
+
+void SetCacheIdentity(FileMetadata &metadata, const OpenFileInfo &path, const string &cache_key) {
+	if (cache_key != path.path) {
+		metadata.extended_file_info[CACHE_IDENTITY_OPTION] = Value::BLOB_RAW(cache_key);
+	}
+}
+
 bool MatchesSuppliedFileMetadata(const OpenFileInfo &path, const FileMetadata &metadata) {
 	if (!path.extended_info) {
 		return true;
@@ -360,7 +368,7 @@ shared_ptr<CachingFileHandle::CachedFile> CachingFileHandle::EnsureCachedFileCur
 	if (cached_file && cached_file->generation == external_file_cache.GetGeneration()) {
 		return cached_file;
 	}
-	auto target = external_file_cache.GetOrCreateCachedFile(path.path);
+	auto target = external_file_cache.GetOrCreateCachedFile(path.path, cache_key);
 	if (!TryAdoptCachedFile(target) && !TryOpenFileHandle(std::move(target))) {
 		throw IOException("Cannot open file \"%s\": file does not exist", path.path);
 	}
@@ -420,10 +428,12 @@ void CachingFileHandle::ReconcileCacheAfterRead(CachedFile &cached_file) {
 CachingFileHandle::CachingFileHandle(Context &context, CachingFileSystem &caching_file_system_p,
                                      const OpenFileInfo &path_p, FileOpenFlags flags_p)
     : context(context), file_system(caching_file_system_p.file_system), db(caching_file_system_p.db),
-      external_file_cache(caching_file_system_p.external_file_cache), path(path_p), flags(flags_p),
+      external_file_cache(caching_file_system_p.external_file_cache), path(path_p),
+      cache_key(ExternalFileCacheUtil::GetCacheKey(path_p, context)),
+      backend_key(ExternalFileCacheUtil::GetBackendKey(path_p, context)), flags(flags_p),
       validate(ExternalFileCacheUtil::GetCacheValidationMode(path_p, context, caching_file_system_p.db)),
-      cached_file(external_file_cache.GetOrCreateCachedFile(path_p.path)), defer_file_info(ShouldDeferFileInfo(path_p)),
-      position(0) {
+      cached_file(external_file_cache.GetOrCreateCachedFile(path_p.path, cache_key)),
+      defer_file_info(ShouldDeferFileInfo(path_p)), position(0) {
 }
 
 bool CachingFileHandle::Initialize() {
@@ -462,6 +472,9 @@ shared_ptr<FileHandle> CachingFileHandle::TryGetFileHandle() {
 	annotated_lock_guard<annotated_mutex> guard(file_handle_mutex);
 	if (file_handle) {
 		return file_handle;
+	}
+	if (!ExternalFileCacheUtil::IsBackendKeyCurrent(path, context, backend_key)) {
+		throw IOException("The named secret for '%s' changed while the file was open; reopen the file", path.path);
 	}
 
 	return TryOpenFileHandle(cached_file);
@@ -510,6 +523,11 @@ CachingFileHandle::CachePublication CachingFileHandle::InitializeFileMetadata(co
                                                                               FileMetadata metadata,
                                                                               bool reconcile_snapshot,
                                                                               shared_ptr<CachedFile> target) {
+	if (!ExternalFileCacheUtil::IsBackendKeyCurrent(path, context, backend_key)) {
+		throw IOException("The named-secret backend for '%s' changed while reading its metadata; reopen the file",
+		                  path.path);
+	}
+	SetCacheIdentity(metadata, path, backend_key);
 	if (!target) {
 		target = cached_file;
 	}
@@ -810,9 +828,10 @@ bool CachingFileHandle::TryReadSuffix(idx_t min_bytes, FileBufferHandleGroup &da
 		return false;
 	}
 	SuffixReadResult suffix_result;
-	if (!handle->TryReadSuffix(suffix_buffer.GetDataMutable(), request_size, suffix_result)) {
+	if (!handle->TryReadSuffix(context, suffix_buffer.GetDataMutable(), request_size, suffix_result)) {
 		return false;
 	}
+	SetCacheIdentity(suffix_result.metadata, path, backend_key);
 
 	if (suffix_result.metadata.file_size < 0) {
 		throw IOException("Filesystem returned an invalid file size for suffix read of '%s'", path.path);
@@ -854,8 +873,30 @@ bool CachingFileHandle::TryReadSuffix(idx_t min_bytes, FileBufferHandleGroup &da
 	return true;
 }
 
-void CachingFileHandle::SetFileMetadata(FileMetadata metadata) {
+void CachingFileHandle::SetFileMetadata(FileMetadata metadata, bool preserve_cache_freshness) {
 	annotated_lock_guard<annotated_mutex> guard(file_handle_mutex);
+	auto identity = metadata.extended_file_info.find(CACHE_IDENTITY_OPTION);
+	if (identity != metadata.extended_file_info.end() &&
+	    !ExternalFileCacheUtil::IsBackendKeyCurrent(path, context, StringValue::Get(identity->second))) {
+		throw IOException("Cannot seed metadata from a different named-secret backend for '%s'", path.path);
+	}
+	if (!ExternalFileCacheUtil::IsBackendKeyCurrent(path, context, backend_key)) {
+		throw IOException("The named secret for '%s' changed while the file was open; reopen the file", path.path);
+	}
+	if (preserve_cache_freshness) {
+		annotated_lock_guard<annotated_mutex> meta_guard(cached_file->meta_lock);
+		const auto &cached_validation = cached_file->validation_info;
+		if (cached_file->file_metadata && !cached_validation.IsExpired() &&
+		    ExternalFileCache::HasValidationMetadata(cached_validation)) {
+			const auto &cached_metadata = *cached_file->file_metadata;
+			if (cached_metadata.file_size == metadata.file_size &&
+			    cached_metadata.extended_file_info == metadata.extended_file_info &&
+			    ExternalFileCache::IsValid(true, cached_metadata.version_tag, cached_metadata.last_modification_time,
+			                               metadata.version_tag, metadata.last_modification_time)) {
+				metadata.cache_valid_until = cached_validation.cache_valid_until;
+			}
+		}
+	}
 	SetFileMetadataOptions(path, metadata);
 	file_handle.reset();
 	validation_info.reset();
@@ -1171,6 +1212,9 @@ void CachingFileHandle::ReadAndRecord(Context &context, data_ptr_t buffer, idx_t
 	}
 	const auto read_start = steady_clock::now();
 	handle->Read(context, buffer, nr_bytes, location);
+	if (!ExternalFileCacheUtil::IsBackendKeyCurrent(path, context, backend_key)) {
+		throw IOException("The named-secret backend for '%s' changed while reading; reopen the file", path.path);
+	}
 	auto cache_valid_until = handle->file_system.GetCacheValidUntil(*handle);
 	if (cache_valid_until) {
 		const annotated_lock_guard<annotated_mutex> guard(file_handle_mutex);

@@ -88,7 +88,7 @@ public:
 	//! Try to read a suffix of at least min_bytes into a buffer-manager allocation.
 	DUCKDB_API bool TryReadSuffix(idx_t min_bytes, FileBufferHandleGroup &data, SuffixReadResult &result);
 	//! Seed this handle with metadata obtained from the same file snapshot as externally supplied data.
-	DUCKDB_API void SetFileMetadata(FileMetadata metadata);
+	DUCKDB_API void SetFileMetadata(FileMetadata metadata, bool preserve_cache_freshness = false);
 	//! Get the full metadata for the snapshot used by this handle.
 	DUCKDB_API FileMetadata GetFileMetadata();
 	//! Maximum cache block size configured for this file.
@@ -165,6 +165,9 @@ private:
 	ExternalFileCache &external_file_cache;
 	//! For opening the file (possibly with extra info)
 	OpenFileInfo path;
+	//! Backend-sensitive object-cache key, kept separate from the displayed file path.
+	string cache_key;
+	string backend_key;
 	//! Flags used to open the file
 	FileOpenFlags flags;
 	//! Cache validation mode for this file

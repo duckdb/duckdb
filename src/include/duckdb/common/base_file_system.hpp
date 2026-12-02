@@ -130,6 +130,7 @@ public:
 	DUCKDB_API int64_t Read(Context &context, void *buffer, idx_t nr_bytes);
 	//! Try to read up to buffer_len bytes from the end of the file without first obtaining its size.
 	DUCKDB_API bool TryReadSuffix(data_ptr_t buffer, idx_t buffer_len, SuffixReadResult &result);
+	DUCKDB_API bool TryReadSuffix(Context &context, data_ptr_t buffer, idx_t buffer_len, SuffixReadResult &result);
 	DUCKDB_API int64_t Write(void *buffer, idx_t nr_bytes);
 	DUCKDB_API int64_t Write(Context &context, void *buffer, idx_t nr_bytes);
 	// Read at [nr_bytes] bytes into [buffer].

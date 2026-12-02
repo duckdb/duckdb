@@ -800,6 +800,16 @@ static optional_ptr<QueryProfiler> GetTrackingProfiler(bool track_io, Context &c
 	return context.TryGetQueryProfiler();
 }
 
+bool FileHandle::TryReadSuffix(Context &context, data_ptr_t buffer, idx_t buffer_len, SuffixReadResult &result) {
+	auto profiler = GetTrackingProfiler(track_io, context);
+	const auto start = profiler ? TimePoint::Tick() : TimePoint();
+	const auto success = file_system.TryReadSuffix(*this, buffer, buffer_len, result);
+	if (success && profiler) {
+		profiler->TrackBytesRead(result.bytes_read, NumericCast<idx_t>(start.ElapsedMicros()));
+	}
+	return success;
+}
+
 int64_t FileHandle::Read(Context &context, void *buffer, idx_t nr_bytes) {
 	auto profiler = GetTrackingProfiler(track_io, context);
 	const bool track = profiler != nullptr;

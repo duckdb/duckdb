@@ -56,14 +56,15 @@ bool CacheValidationInfo::IsExpired() const {
 
 class ExternalFileCache::ExternalFileCacheObjectCacheEntry : public ObjectCacheEntry {
 public:
-	ExternalFileCacheObjectCacheEntry(ExternalFileCache &cache_p, string path_p, idx_t generation_p)
+	ExternalFileCacheObjectCacheEntry(ExternalFileCache &cache_p, string path_p, string cache_key_p, idx_t generation_p)
 	    : cache(cache_p), cached_file(make_shared_ptr<CachedFile>(std::move(path_p), generation_p,
-	                                                              cache_p.GetBufferManager().GetBufferPool())) {
-		cache.InsertCachedFileKey(cached_file->path);
+	                                                              cache_p.GetBufferManager().GetBufferPool())),
+	      cache_key(std::move(cache_key_p)) {
+		cache.InsertCachedFileKey(cache_key);
 	}
 
 	~ExternalFileCacheObjectCacheEntry() override {
-		cache.EraseCachedFileKey(cached_file->path);
+		cache.EraseCachedFileKey(cache_key);
 	}
 
 	static string ObjectType() {
@@ -75,9 +76,9 @@ public:
 	}
 
 	optional_idx GetEstimatedCacheMemory() const override {
-		// Filepath is stored at two places: in the object cache key and in the cached file object.
+		// Account for the filepath, the object cache key and the entry's copy of that key.
 		// Block metadata is reserved separately by the cached file as blocks are added and dropped.
-		return cached_file->path.size() * 2 + sizeof(CachedFile);
+		return cached_file->path.size() + cache_key.size() * 2 + sizeof(CachedFile);
 	}
 
 	shared_ptr<CachedFile> GetCachedFile() const {
@@ -87,6 +88,7 @@ public:
 private:
 	ExternalFileCache &cache;
 	shared_ptr<CachedFile> cached_file;
+	string cache_key;
 };
 
 idx_t ExternalFileCache::GetCacheMaxBlockSize(const string &path) const {
@@ -432,6 +434,11 @@ void ExternalFileCache::DeleteObjectCacheEntries(const vector<string> &paths) {
 }
 
 shared_ptr<ExternalFileCache::CachedFile> ExternalFileCache::GetOrCreateCachedFile(const string &path) {
+	return GetOrCreateCachedFile(path, path);
+}
+
+shared_ptr<ExternalFileCache::CachedFile> ExternalFileCache::GetOrCreateCachedFile(const string &path,
+                                                                                   const string &cache_key) {
 	auto &object_cache = buffer_manager.GetDatabase().GetObjectCache();
 	while (true) {
 		const auto current_generation = generation.load();
@@ -439,16 +446,16 @@ shared_ptr<ExternalFileCache::CachedFile> ExternalFileCache::GetOrCreateCachedFi
 			return make_shared_ptr<CachedFile>(path, current_generation, buffer_manager.GetBufferPool());
 		}
 
-		auto entry = object_cache.GetOrCreateWithTypePrefix<ExternalFileCacheObjectCacheEntry>(path, *this, path,
-		                                                                                       current_generation);
+		auto entry = object_cache.GetOrCreateWithTypePrefix<ExternalFileCacheObjectCacheEntry>(
+		    cache_key, *this, path, cache_key, current_generation);
 		auto cached_file = entry->GetCachedFile();
 
 		if (!enable) {
-			object_cache.DeleteWithTypePrefix<ExternalFileCacheObjectCacheEntry>(path);
+			object_cache.DeleteWithTypePrefix<ExternalFileCacheObjectCacheEntry>(cache_key);
 			return make_shared_ptr<CachedFile>(path, current_generation, buffer_manager.GetBufferPool());
 		}
 		if (cached_file->generation != current_generation) {
-			object_cache.DeleteWithTypePrefix<ExternalFileCacheObjectCacheEntry>(path);
+			object_cache.DeleteWithTypePrefix<ExternalFileCacheObjectCacheEntry>(cache_key);
 			continue;
 		}
 		return cached_file;
