@@ -218,6 +218,27 @@ static bool OnDeallocation(const data_ptr_t pointer, const idx_t size) {
 #endif
 }
 
+static idx_t BackingGranularity(idx_t block_size, BlockAllocatorPool::BackingPolicy backing_policy) {
+#if defined(__linux__) && INTPTR_MAX == INT64_MAX && defined(MADV_NOHUGEPAGE)
+	if (backing_policy == BlockAllocatorPool::BackingPolicy::SPARSE) {
+		const auto page_size = sysconf(_SC_PAGESIZE);
+		if (page_size > 0 && IsPowerOfTwo(idx_t(page_size)) && block_size % idx_t(page_size) == 0) {
+			return idx_t(page_size);
+		}
+	}
+#endif
+	return block_size;
+}
+
+static bool DisableHugePages(data_ptr_t pointer, idx_t size) {
+#if defined(__linux__) && defined(MADV_NOHUGEPAGE)
+	// Huge-page promotion could populate discarded tails beyond the charged prefix.
+	return madvise(pointer, size, MADV_NOHUGEPAGE) == 0;
+#else
+	return false;
+#endif
+}
+
 //===--------------------------------------------------------------------===//
 // BlockAllocatorThreadLocalState
 //===--------------------------------------------------------------------===//
@@ -630,8 +651,8 @@ public:
 			for (idx_t i = 0; i < class_count; i++) {
 				const auto size = idx_t(1) << (first_pool_shift + i);
 				const auto blocks_per_shard = budget / class_count / size / shard_count;
-				pools.push_back(
-				    make_uniq<BlockAllocatorPool>(size, blocks_per_shard * shard_count * size, shard_count));
+				pools.push_back(make_uniq<BlockAllocatorPool>(size, blocks_per_shard * shard_count * size, shard_count,
+				                                              BlockAllocatorPool::BackingPolicy::SPARSE));
 				// Shared size classes spread counter updates by ownership shard instead of by TLS cache.
 				pools.back()->next_cache_slot.store(MinValue<idx_t>(shard_count, pools.back()->cached_blocks.size()),
 				                                    std::memory_order_relaxed);
@@ -656,6 +677,10 @@ public:
 		buffer_pool->UpdateUsedMemory(MemoryTag::ALLOCATOR, live_padding.load(std::memory_order_relaxed));
 	}
 
+	idx_t GetPressureCacheAllowance() const {
+		// Allow a small reusable cache beyond the live-memory budget during pressure trimming.
+		return buffer_pool ? MinValue<idx_t>(buffer_pool->GetMaxMemory() / 64, 256ULL * 1024 * 1024) : 0;
+	}
 	bool SupportsSize(idx_t size) const {
 		return size >= (static_cast<idx_t>(1) << MIN_SHIFT) && size <= (static_cast<idx_t>(1) << MAX_SHIFT) &&
 		       IsPowerOfTwo(size);
@@ -671,6 +696,10 @@ public:
 		auto pool = GetPool(size);
 		return pool && pool->IsInPool(pointer);
 	}
+	bool HasSparseBacking(const_data_ptr_t pointer, idx_t size) const {
+		auto pool = GetPool(size);
+		return pool && pool->backing_granularity < pool->block_size && pool->IsInPool(pointer);
+	}
 	bool TryResizeInPlace(const_data_ptr_t pointer, idx_t old_size, idx_t size) {
 		auto pool = GetPool(old_size);
 		if (!pool || pool.get() != GetPool(size).get() || !pool->IsInPool(pointer)) {
@@ -680,23 +709,39 @@ public:
 		if (size > old_size && pool->GetAllocationShard(pointer).GetIndex() != LocalShard()) {
 			return false;
 		}
-		// The full slot remains live; the caller adjusts its requested-byte charge after reallocation.
-		UpdatePadding(int64_t(old_size) - int64_t(size));
+		const auto backing = pool->GetBackingSize(size);
+		const auto old_backing = pool->GetBackingSize(old_size);
+		if (backing < old_backing) {
+			// Discard can partially succeed before failing. Replace on page-releasing shrink so a failed
+			// reallocation cannot destroy bytes in the still-live original allocation.
+			return false;
+		}
+		const auto padding_delta = int64_t(backing - size) - int64_t(old_backing - old_size);
+		if (size > old_size && padding_delta > 0) {
+			// Growth may need another page of optional backing; shrink only transfers an existing charge.
+			return ReservePadding(idx_t(padding_delta), 0, nullptr);
+		}
+		UpdatePadding(padding_delta);
 		return true;
 	}
 	data_ptr_t TryAllocatePool(idx_t size, optional_ptr<TaskScheduler> scheduler) {
 		auto pool = cache_mapped_blocks ? GetPool(size) : nullptr;
-		if (pool && ReservePadding(pool->block_size - size, pool->block_size, scheduler)) {
-			try {
-				if (auto pointer = pool->TryAllocate()) {
-					return pointer;
-				}
-			} catch (...) {
-				UpdatePadding(-int64_t(pool->block_size - size));
-				throw;
-			}
-			UpdatePadding(-int64_t(pool->block_size - size));
+		if (!pool) {
+			return nullptr;
 		}
+		const auto padding = pool->GetBackingSize(size) - size;
+		if (!ReservePadding(padding, pool->backing_granularity < pool->block_size ? 0 : pool->block_size, scheduler)) {
+			return nullptr;
+		}
+		try {
+			if (auto pointer = pool->TryAllocate(size)) {
+				return pointer;
+			}
+		} catch (...) {
+			UpdatePadding(-int64_t(padding));
+			throw;
+		}
+		UpdatePadding(-int64_t(padding));
 		return nullptr;
 	}
 	data_ptr_t Allocate(idx_t size, bool use_pools, optional_ptr<TaskScheduler> scheduler) {
@@ -756,7 +801,7 @@ public:
 		if (pool && pool->IsInPool(pointer)) {
 			const auto shard = pool->GetAllocationShard(pointer).GetIndex();
 			pool->Free(pointer, shard % pool->cached_blocks.size());
-			UpdatePadding(-int64_t(pool->block_size - size));
+			UpdatePadding(-int64_t(pool->GetBackingSize(size) - size));
 			if (!cache_mapped_blocks) {
 				// A supplied BufferPool may reclaim another allocator. Do not retain our pre-binding slots.
 				try {
@@ -934,7 +979,9 @@ BlockAllocator::BlockAllocator(Allocator &allocator_p, const idx_t block_size_p,
 BlockAllocator::BlockAllocator(Allocator &allocator_p, const idx_t block_size_p, const idx_t pool_size_p,
                                const idx_t shard_count)
     : uuid(UUID::GenerateRandomUUID()), allocator(allocator_p),
-      pool(make_uniq<BlockAllocatorPool>(block_size_p, pool_size_p, shard_count)), block_size(block_size_p),
+      pool(make_uniq<BlockAllocatorPool>(block_size_p, pool_size_p, shard_count,
+                                         BlockAllocatorPool::BackingPolicy::FULL_SLOT)),
+      block_size(block_size_p),
       allocation_cache(make_uniq<AllocationCache>(allocator, block_size,
                                                   pool->pool_state.load(std::memory_order_relaxed) ==
                                                           BlockAllocatorPool::PoolState::UNAVAILABLE
@@ -943,8 +990,10 @@ BlockAllocator::BlockAllocator(Allocator &allocator_p, const idx_t block_size_p,
       lifetime_state(make_shared_ptr<BlockAllocatorLifetimeState>()) {
 }
 
-BlockAllocatorPool::BlockAllocatorPool(const idx_t block_size_p, const idx_t pool_size_p, const idx_t shard_count)
+BlockAllocatorPool::BlockAllocatorPool(const idx_t block_size_p, const idx_t pool_size_p, const idx_t shard_count,
+                                       const BackingPolicy backing_policy)
     : block_size(block_size_p), block_size_div_shift(CountZeros<idx_t>::Trailing(block_size)),
+      backing_granularity(BackingGranularity(block_size, backing_policy)),
       pool_size(sizeof(void *) == 8 ? pool_size_p - pool_size_p % block_size : 0),
       pool_state(pool_size != 0 && DivBlockSize(pool_size) <= NumericLimits<uint32_t>::Maximum()
                      ? PoolState::UNINITIALIZED
@@ -1044,7 +1093,8 @@ bool BlockAllocatorPool::InitializePool() const {
 	}
 
 	const auto pointer = AllocateVirtualMemory(pool_size);
-	if (!pointer || !ProtectPoolGuards(pointer)) {
+	if (!pointer || (backing_granularity < block_size && !DisableHugePages(pointer, pool_size)) ||
+	    !ProtectPoolGuards(pointer)) {
 		touched->ReleaseOverflow();
 		pool_state.store(PoolState::UNAVAILABLE, std::memory_order_release);
 		if (pointer) {
@@ -1191,16 +1241,32 @@ idx_t BlockAllocator::GetCachedMemory() const {
 	return pool->GetCachedPoolMemory() + allocation_cache->GetCachedMemory();
 }
 
-data_ptr_t BlockAllocatorPool::TryAllocate() const {
+idx_t BlockAllocatorPool::GetBackingSize(idx_t size) const {
+	D_ASSERT(size > 0 && size <= block_size);
+	return AlignValue(size, backing_granularity);
+}
+
+bool BlockAllocatorPool::TrimBacking(data_ptr_t pointer, idx_t size) const {
+	const auto retained = GetBackingSize(size);
+	return retained == block_size || OnDeallocation(pointer + retained, block_size - retained);
+}
+
+data_ptr_t BlockAllocatorPool::TryAllocate(idx_t size) const {
 	if (!TryInitialize()) {
 		return nullptr;
 	}
 	const auto shard = BlockAllocator::GetLocalShard(GetShardCount());
 	uint32_t block;
 	if (touched->queues.Get(shard).TryDequeueBulk(&block, 1)) {
+		auto pointer = GetPointer(block);
+		if (!TrimBacking(pointer, size)) {
+			// Still charged as a full cached slot; failed trimming cannot expose undercharged backing.
+			touched->Enqueue(block);
+			return nullptr;
+		}
 		UpdateCachedBlocks(-1, shard % cached_blocks.size());
 		retention.Reuse(1, RetentionTimeMillis());
-		return GetPointer(block);
+		return pointer;
 	}
 	// A foreign untouched slot would acquire backing on the wrong node. Fall back when this shard is full.
 	if (!untouched->queues.Get(shard).TryDequeueBulk(&block, 1)) {
@@ -1208,7 +1274,7 @@ data_ptr_t BlockAllocatorPool::TryAllocate() const {
 	}
 	auto pointer = GetPointer(block);
 	try {
-		OnFirstAllocation(pointer, block_size);
+		OnFirstAllocation(pointer, GetBackingSize(size));
 	} catch (...) {
 		untouched->Enqueue(block);
 		throw;
@@ -1314,10 +1380,10 @@ static idx_t GetHugePageSize() {
 }
 #endif
 
-static void AdviseHugePages(data_ptr_t pointer, idx_t size) {
+static void AdviseHugePages(data_ptr_t pointer, idx_t size, const AllocationCache &allocation_cache) {
 #if defined(__linux__) && INTPTR_MAX == INT64_MAX && defined(MADV_HUGEPAGE)
 	static constexpr idx_t MIN_ADVISE_SIZE = 8ULL * 1024 * 1024;
-	if (size >= MIN_ADVISE_SIZE) {
+	if (size >= MIN_ADVISE_SIZE && !allocation_cache.HasSparseBacking(pointer, size)) {
 		static const idx_t huge_page_size = GetHugePageSize();
 		if (huge_page_size != 0 && size / huge_page_size >= 4) {
 			const auto base = reinterpret_cast<uintptr_t>(pointer);
@@ -1332,7 +1398,7 @@ static void AdviseHugePages(data_ptr_t pointer, idx_t size) {
 
 data_ptr_t BlockAllocator::AllocateHugeData(const idx_t size) const {
 	auto pointer = AllocateData(size);
-	AdviseHugePages(pointer, size);
+	AdviseHugePages(pointer, size, *allocation_cache);
 	return pointer;
 }
 
@@ -1540,6 +1606,8 @@ idx_t BlockAllocator::FlushAllocationCache(idx_t byte_limit, ReclaimMode mode) c
 
 void BlockAllocator::TrimCachedMemory(idx_t memory_headroom, optional_idx pool_block_limit) const noexcept {
 	const auto cached = allocation_cache->GetCachedMemory();
+	memory_headroom +=
+	    MinValue(allocation_cache->GetPressureCacheAllowance(), NumericLimits<idx_t>::Maximum() - memory_headroom);
 	// Avoid reading the fixed pool's per-thread counters when even its capacity fits.
 	if (cached <= memory_headroom && (pool->GetUsableBlockCount() * block_size <= memory_headroom - cached ||
 	                                  pool->GetCachedPoolMemory() <= memory_headroom - cached)) {

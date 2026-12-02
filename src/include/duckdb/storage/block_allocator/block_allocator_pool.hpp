@@ -29,8 +29,9 @@ class BlockAllocatorPool {
 
 public:
 	enum class ReclaimMode { FORCE, DECAY, OPPORTUNISTIC };
+	enum class BackingPolicy { FULL_SLOT, SPARSE };
 
-	BlockAllocatorPool(idx_t block_size, idx_t pool_size, idx_t shard_count);
+	BlockAllocatorPool(idx_t block_size, idx_t pool_size, idx_t shard_count, BackingPolicy backing_policy);
 	~BlockAllocatorPool();
 
 private:
@@ -54,7 +55,9 @@ private:
 	void VerifyBlockID(uint32_t block_id) const;
 
 	//! Shared-queue allocation for size classes without a TLS cache. Never first-touch another shard's slots.
-	data_ptr_t TryAllocate() const;
+	data_ptr_t TryAllocate(idx_t size) const;
+	idx_t GetBackingSize(idx_t size) const;
+	bool TrimBacking(data_ptr_t pointer, idx_t size) const;
 	void Free(data_ptr_t pointer, idx_t cache_slot = 0) const;
 	void UpdateCachedBlocks(int64_t count, idx_t slot) const;
 	idx_t GetCachedPoolMemory() const;
@@ -70,6 +73,8 @@ private:
 private:
 	const idx_t block_size;
 	const idx_t block_size_div_shift;
+	//! Base-page backing for supported sparse pools; otherwise the entire slot.
+	const idx_t backing_granularity;
 	//! Includes guard slots, rounded down to whole blocks; zero on 32-bit.
 	const idx_t pool_size;
 	mutable atomic<PoolState> pool_state;

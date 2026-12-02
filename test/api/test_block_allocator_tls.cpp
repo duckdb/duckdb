@@ -204,6 +204,17 @@ TEST_CASE("BlockAllocator initializes only for eligible allocations and falls ba
 }
 
 namespace {
+#if INTPTR_MAX == INT64_MAX
+static idx_t SizeClassBacking(idx_t size, idx_t capacity) {
+#if defined(__linux__) && INTPTR_MAX == INT64_MAX && defined(MADV_NOHUGEPAGE)
+	const auto page_size = idx_t(sysconf(_SC_PAGESIZE));
+	return (size + page_size - 1) / page_size * page_size;
+#else
+	return capacity;
+#endif
+}
+#endif
+
 #if defined(__linux__)
 class AllocationCacheTestAffinity {
 public:
@@ -1362,9 +1373,10 @@ TEST_CASE("BufferAllocator accounts for ordinary and huge backing operations", "
 }
 
 #if INTPTR_MAX == INT64_MAX
-TEST_CASE("Rounded buffer allocations retain their full live charge", "[api][allocation_cache][huge_route]") {
+TEST_CASE("Size-class buffer allocations account for their retained backing", "[api][allocation_cache][huge_route]") {
 	constexpr idx_t CAPACITY = 1024 * 1024;
 	constexpr idx_t SIZE = CAPACITY / 2 + 4096;
+	const auto BACKING = SizeClassBacking(SIZE, CAPACITY);
 	atomic<idx_t> live_bytes {0};
 	Allocator fallback(CacheTestAllocate, CacheTestFree, CacheTestReallocate,
 	                   make_uniq<AllocationCacheTestData>(live_bytes));
@@ -1380,7 +1392,7 @@ TEST_CASE("Rounded buffer allocations retain their full live charge", "[api][all
 	auto &blocks = BlockAllocator::Get(*db.instance);
 	const auto initial_memory = manager.GetUsedMemory();
 
-	SECTION("Ordinary resize preserves resident padding and rolls back failures") {
+	SECTION("Ordinary resize preserves data and rolls back failures") {
 		idx_t size = CAPACITY;
 		auto free_allocation = [&](data_ptr_t pointer) {
 			allocator.FreeData(pointer, size);
@@ -1389,15 +1401,15 @@ TEST_CASE("Rounded buffer allocations retain their full live charge", "[api][all
 		REQUIRE(blocks.GetAllocationShard(owned.get(), size).IsValid());
 		memset(owned.get(), 42, size);
 		auto pointer = allocator.ReallocateData(owned.get(), size, SIZE);
-		REQUIRE(pointer == owned.get());
+		owned.release();
+		owned.reset(pointer);
 		size = SIZE;
-		CHECK(manager.GetUsedMemory() == initial_memory + CAPACITY);
-		// The untouched logical tail was previously written and still belongs to this live slot.
-		CHECK(pointer[CAPACITY - 1] == 42);
+		CHECK(manager.GetUsedMemory() == initial_memory + BACKING);
+		CHECK(pointer[SIZE - 1] == 42);
 		control.fail_allocate = true;
 		// Legal allocator input beyond every mapped class, so both native allocation attempts must fail.
 		CHECK_THROWS(allocator.ReallocateData(pointer, size, 4ULL * 1024 * 1024 * 1024 + 4096));
-		CHECK(manager.GetUsedMemory() == initial_memory + CAPACITY);
+		CHECK(manager.GetUsedMemory() == initial_memory + BACKING);
 		CHECK(pointer[SIZE - 1] == 42);
 		control.fail_allocate = false;
 		for (auto next : {CAPACITY / 2, idx_t(4096), SIZE}) {
@@ -1406,38 +1418,38 @@ TEST_CASE("Rounded buffer allocations retain their full live charge", "[api][all
 			owned.reset(pointer);
 			size = next;
 			CHECK(pointer[0] == 42);
-			CHECK(manager.GetUsedMemory() == initial_memory + (next == SIZE ? CAPACITY : next));
+			CHECK(manager.GetUsedMemory() == initial_memory + (next == SIZE ? BACKING : next));
 		}
 		owned.reset();
 		CHECK(manager.GetUsedMemory() == initial_memory);
 	}
-	SECTION("Capacity controls admission for ordinary and huge allocations") {
+	SECTION("Retained backing controls admission for ordinary and huge allocations") {
 		manager.SetMemoryLimit(initial_memory + 3 * CAPACITY);
 		auto owned = allocator.Allocate(SIZE);
 		REQUIRE(blocks.GetAllocationShard(owned.get(), SIZE).IsValid());
 		CHECK(owned.GetSize() == SIZE);
-		CHECK(manager.GetUsedMemory() == initial_memory + CAPACITY);
-		manager.SetMemoryLimit(initial_memory + CAPACITY + SIZE);
-		// Two requested lengths fit, but two live slots do not.
+		CHECK(manager.GetUsedMemory() == initial_memory + BACKING);
+		manager.SetMemoryLimit(initial_memory + BACKING + SIZE);
+		// Sparse backing needs no extra budget when the request is page-aligned.
 		auto second = allocator.Allocate(SIZE);
-		CHECK_FALSE(blocks.GetAllocationShard(second.get(), SIZE).IsValid());
-		CHECK(manager.GetUsedMemory() == initial_memory + CAPACITY + SIZE);
+		CHECK(blocks.GetAllocationShard(second.get(), SIZE).IsValid() == (BACKING == SIZE));
+		CHECK(manager.GetUsedMemory() == initial_memory + BACKING + SIZE);
 		CHECK_THROWS_MATCHES(allocator.Allocate(SIZE), std::exception,
 		                     ExceptionMatches(ExceptionType::OUT_OF_MEMORY, Catch::Contains("allocate")));
 		CHECK_THROWS_MATCHES(allocator.AllocateHuge(SIZE), std::exception,
 		                     ExceptionMatches(ExceptionType::OUT_OF_MEMORY, Catch::Contains("allocate")));
 		second.Reset();
 		auto fallback_huge = allocator.AllocateHuge(SIZE);
-		CHECK_FALSE(fallback_huge.GetAllocationShard().IsValid());
-		CHECK(manager.GetUsedMemory() == initial_memory + CAPACITY + SIZE);
+		CHECK(fallback_huge.GetAllocationShard().IsValid() == (BACKING == SIZE));
+		CHECK(manager.GetUsedMemory() == initial_memory + BACKING + SIZE);
 		fallback_huge.Reset();
-		CHECK(manager.GetUsedMemory() == initial_memory + CAPACITY);
+		CHECK(manager.GetUsedMemory() == initial_memory + BACKING);
 		owned.Reset();
 		manager.SetMemoryLimit(initial_memory + 3 * CAPACITY);
 		auto huge = allocator.AllocateHuge(SIZE);
 		REQUIRE(huge.GetAllocationShard().IsValid());
 		CHECK(huge.GetSize() == SIZE);
-		CHECK(manager.GetUsedMemory() == initial_memory + CAPACITY);
+		CHECK(manager.GetUsedMemory() == initial_memory + BACKING);
 #ifndef DUCKDB_NO_THREADS
 		std::thread freer([owned = std::move(huge)]() mutable { owned.Reset(); });
 		freer.join();
@@ -1446,7 +1458,8 @@ TEST_CASE("Rounded buffer allocations retain their full live charge", "[api][all
 #endif
 		CHECK(manager.GetUsedMemory() == initial_memory);
 	}
-	SECTION("Replacement reallocation does not require optional padding") {
+	SECTION("Disabled pooling preserves native reallocation under pressure") {
+		blocks.SetEnabled(false);
 		manager.SetMemoryLimit(initial_memory + SIZE);
 		idx_t size = 4096;
 		auto free_allocation = [&](data_ptr_t pointer) {
@@ -1478,23 +1491,78 @@ TEST_CASE("Rounded buffer allocations retain their full live charge", "[api][all
 		CHECK(manager.GetUsedMemory() == initial_memory);
 		CHECK(live_bytes.load() == 0);
 	}
-	SECTION("Small padding charges respect the memory limit") {
-		constexpr idx_t near_boundary = CAPACITY - 4096;
-		manager.SetMemoryLimit(initial_memory + 3 * CAPACITY);
-		// Leave the small charge cached: flushing it must decide whether optional padding preserves headroom.
+	SECTION("Page padding respects small charges in memory counter caches") {
+		constexpr idx_t near_boundary = CAPACITY - 1;
+		manager.SetMemoryLimit(initial_memory + CAPACITY + 4095);
 		auto small = allocator.Allocate(4096);
 		auto owned = allocator.Allocate(near_boundary);
 		CHECK_FALSE(blocks.GetAllocationShard(owned.get(), near_boundary).IsValid());
-		CHECK(manager.GetUsedMemory() == initial_memory + CAPACITY);
+		CHECK(manager.GetUsedMemory() == initial_memory + CAPACITY + 4095);
+	}
+#if defined(__linux__) && defined(MADV_NOHUGEPAGE)
+	SECTION("Sparse growth admits new page padding before resizing in place") {
+		AllocationCacheTestAffinity affinity;
+		const auto cpus = affinity.CPUs();
+		REQUIRE_FALSE(cpus.empty());
+		REQUIRE(affinity.Pin(cpus.front()));
+		const auto page_size = idx_t(sysconf(_SC_PAGESIZE));
+		const auto original_size = AlignValue<idx_t>(600 * 1024, page_size);
+		const bool admit_padding = GENERATE(false, true);
+		manager.SetMemoryLimit(initial_memory + 3 * CAPACITY);
+		idx_t size = original_size;
+		auto free_allocation = [&](data_ptr_t pointer) {
+			allocator.FreeData(pointer, size);
+		};
+		unique_ptr<data_t, decltype(free_allocation)> owned(allocator.AllocateData(size), free_allocation);
+		const auto original = owned.get();
+		REQUIRE(blocks.GetAllocationShard(original, size).IsValid());
+		memset(original, 42, size);
+		manager.SetMemoryLimit(initial_memory + original_size + (admit_padding ? page_size : 1));
+		if (!admit_padding) {
+			control.fail_allocate = true;
+			CHECK_THROWS(allocator.ReallocateData(original, size, original_size + 1));
+			CHECK(manager.GetUsedMemory() == initial_memory + original_size);
+			CHECK(original[original_size - 1] == 42);
+			control.fail_allocate = false;
+		}
+		auto pointer = allocator.ReallocateData(original, size, original_size + 1);
+		owned.release();
+		size = original_size + 1;
+		owned.reset(pointer);
+		CHECK((pointer == original) == admit_padding);
+		CHECK(blocks.GetAllocationShard(pointer, size).IsValid() == admit_padding);
+		CHECK(pointer[0] == 42);
+		CHECK(pointer[original_size - 1] == 42);
+		CHECK(manager.GetUsedMemory() == initial_memory + original_size + (admit_padding ? page_size : 1));
+		owned.reset();
+		CHECK(manager.GetUsedMemory() == initial_memory);
+	}
+#endif
+	SECTION("Pressure trimming retains a bounded freed cache") {
+		manager.SetMemoryLimit(64 * CAPACITY);
+		vector<HugeAllocation> buffers;
+		for (idx_t i = 0; i < 3; i++) {
+			buffers.push_back(allocator.AllocateHuge(CAPACITY));
+			REQUIRE(buffers.back().GetAllocationShard().IsValid());
+		}
+		buffers.clear();
+		REQUIRE(blocks.GetCachedMemory() == 3 * CAPACITY);
+		blocks.FlushForAllocation(0, CAPACITY);
+		CHECK(blocks.GetCachedMemory() == 2 * CAPACITY);
+		blocks.FlushForAllocation(0, 0);
+		CHECK(blocks.GetCachedMemory() == CAPACITY);
+		blocks.FlushAll();
+		CHECK(blocks.GetCachedMemory() == 0);
+		CHECK(manager.GetUsedMemory() == initial_memory);
 	}
 	SECTION("Disabling pooling preserves existing padding charges") {
 		auto owned = allocator.Allocate(SIZE);
 		REQUIRE(blocks.GetAllocationShard(owned.get(), SIZE).IsValid());
 		blocks.SetEnabled(false);
-		CHECK(manager.GetUsedMemory() == initial_memory + CAPACITY);
+		CHECK(manager.GetUsedMemory() == initial_memory + BACKING);
 		auto second = allocator.Allocate(SIZE);
 		CHECK_FALSE(blocks.GetAllocationShard(second.get(), SIZE).IsValid());
-		CHECK(manager.GetUsedMemory() == initial_memory + CAPACITY + SIZE);
+		CHECK(manager.GetUsedMemory() == initial_memory + BACKING + SIZE);
 		owned.Reset();
 		CHECK(manager.GetUsedMemory() == initial_memory + SIZE);
 		blocks.SetEnabled(true);
@@ -1506,9 +1574,118 @@ TEST_CASE("Rounded buffer allocations retain their full live charge", "[api][all
 	CHECK(manager.GetUsedMemory() == initial_memory);
 }
 
+#if defined(__linux__) && defined(MADV_NOHUGEPAGE)
+TEST_CASE("Sparse size-class backing discards reused tails without discarding the prefix",
+          "[api][allocation_cache][sparse_backing]") {
+	const auto capacity = GENERATE(idx_t(512 * 1024), idx_t(16 * 1024 * 1024));
+	const auto page_size = idx_t(sysconf(_SC_PAGESIZE));
+	const auto size = capacity / 2 + page_size + 17;
+	const auto backing = SizeClassBacking(size, capacity);
+	AllocationCacheTestAffinity affinity;
+	const auto cpus = affinity.CPUs();
+	REQUIRE_FALSE(cpus.empty());
+	REQUIRE(affinity.Pin(cpus.front()));
+	atomic<idx_t> fallback_bytes {0};
+	Allocator fallback(CacheTestAllocate, CacheTestFree, CacheTestReallocate,
+	                   make_uniq<AllocationCacheTestData>(fallback_bytes));
+	auto &control = fallback.GetPrivateData()->Cast<AllocationCacheTestData>();
+	// Virtual reservation only: retain the 16 MiB class even with the maximum 256 ownership shards.
+	BlockAllocator allocator(fallback, DEFAULT_BLOCK_ALLOC_SIZE, 1024ULL * 1024 * 1024 * 1024);
+	idx_t current_size = capacity;
+	auto release = [&](data_ptr_t pointer) {
+		allocator.FreeData(pointer, current_size);
+	};
+	unique_ptr<data_t, decltype(release)> owned(BlockAllocatorTestHelper::AllocateHuge(allocator, capacity), release);
+	REQUIRE(allocator.GetAllocationShard(owned.get(), capacity).IsValid());
+	memset(owned.get(), 42, capacity);
+	const auto first = owned.get();
+	const auto resident = [&](data_ptr_t pointer) {
+		vector<unsigned char> pages(capacity / page_size);
+		REQUIRE(mincore(pointer, capacity, pages.data()) == 0);
+		idx_t bytes = 0;
+		for (auto page : pages) {
+			bytes += (page & 1) ? page_size : 0;
+		}
+		return bytes;
+	};
+	REQUIRE(resident(first) == capacity);
+	SECTION("Reuse preserves the prefix and drops only whole tail pages") {
+		owned.reset();
+		REQUIRE(allocator.GetCachedMemory() == capacity);
+		current_size = size;
+		owned.reset(BlockAllocatorTestHelper::AllocateHuge(allocator, size));
+		REQUIRE(owned.get() == first);
+		CHECK(resident(owned.get()) == backing);
+		CHECK(owned.get()[0] == 42);
+		CHECK(owned.get()[size - 1] == 42);
+		// The page containing the requested end must not be discarded.
+		CHECK(owned.get()[backing - 1] == 42);
+		// AllocateHuge must not override the sparse pool's no-huge-page policy.
+		std::ifstream maps("/proc/self/smaps");
+		std::string line;
+		bool in_mapping = false;
+		bool no_huge_pages = false;
+		while (std::getline(maps, line)) {
+			unsigned long start, end;
+			if (sscanf(line.c_str(), "%lx-%lx", &start, &end) == 2) {
+				in_mapping = uintptr_t(owned.get()) >= start && uintptr_t(owned.get()) < end;
+			} else if (in_mapping && line.find("VmFlags:") == 0) {
+				no_huge_pages = line.find(" nh") != std::string::npos;
+				break;
+			}
+		}
+		CHECK(no_huge_pages);
+	}
+	SECTION("Failed trimming retains cached ownership and accounting") {
+		owned.reset();
+		REQUIRE(allocator.GetCachedMemory() == capacity);
+		auto locked = first + backing;
+		// Sanitizers replace mlock with a no-op, so exercise the kernel directly.
+		if (syscall(SYS_mlock, locked, page_size) != 0) {
+			WARN("Cannot lock a page to inject a discard failure");
+			return;
+		}
+		auto unlock = [&](data_ptr_t pointer) {
+			syscall(SYS_munlock, pointer, page_size);
+		};
+		unique_ptr<data_t, decltype(unlock)> lock(locked, unlock);
+		current_size = size;
+		owned.reset(allocator.AllocateData(size));
+		CHECK_FALSE(allocator.GetAllocationShard(owned.get(), size).IsValid());
+		CHECK(allocator.GetCachedMemory() == capacity);
+		owned.reset();
+		lock.reset();
+		owned.reset(allocator.AllocateData(size));
+		REQUIRE(owned.get() == first);
+		CHECK(resident(owned.get()) <= backing);
+		CHECK(allocator.GetCachedMemory() == 0);
+	}
+	SECTION("Live shrink releases tail backing") {
+		auto pointer = allocator.ReallocateData(owned.get(), capacity, size);
+		owned.release();
+		current_size = size;
+		owned.reset(pointer);
+		REQUIRE(allocator.GetAllocationShard(pointer, size).IsValid());
+		CHECK(resident(pointer) == backing);
+		CHECK(pointer[0] == 42);
+		CHECK(pointer[size - 1] == 42);
+	}
+	SECTION("Failed shrink preserves the original requested tail") {
+		allocator.SetEnabled(false);
+		control.fail_allocate = true;
+		CHECK_THROWS_MATCHES(allocator.ReallocateData(owned.get(), capacity, size), std::exception,
+		                     ExceptionMatches(ExceptionType::OUT_OF_MEMORY, Catch::Contains("allocate")));
+		CHECK(resident(owned.get()) == capacity);
+		CHECK(owned.get()[0] == 42);
+		CHECK(owned.get()[capacity - 1] == 42);
+	}
+}
+#endif
+
 TEST_CASE("Rounded FileBuffer capacity does not change spill lengths", "[api][allocation_cache][buffer_pool]") {
 	constexpr idx_t CAPACITY = 1024 * 1024;
 	constexpr idx_t IO_SIZE = CAPACITY / 2 + 4096;
+	const auto BACKING = SizeClassBacking(IO_SIZE, CAPACITY);
 	constexpr idx_t SIZE = IO_SIZE - Storage::DEFAULT_BLOCK_HEADER_SIZE;
 	DBConfig config;
 	Settings::Set<ThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(1));
@@ -1526,22 +1703,23 @@ TEST_CASE("Rounded FileBuffer capacity does not change spill lengths", "[api][al
 	REQUIRE(allocator.GetAllocationShard(pin.GetFileBuffer().InternalBuffer(), IO_SIZE).IsValid());
 	REQUIRE(pin.GetFileBuffer().AllocSize() == IO_SIZE);
 	REQUIRE(block->GetMemory().GetMemoryUsage() == IO_SIZE);
-	REQUIRE(manager.GetUsedMemory() == initial_memory + CAPACITY);
+	REQUIRE(manager.GetUsedMemory() == initial_memory + BACKING);
 	memset(pin.GetDataMutable(), 42, SIZE);
 	pin.Destroy();
 	SECTION("Optional rounding does not spill another buffer") {
-		manager.SetMemoryLimit(initial_memory + CAPACITY + IO_SIZE);
+		manager.SetMemoryLimit(initial_memory + BACKING + IO_SIZE);
 		manager.SetSwapLimit(optional_idx(0));
 		auto second = manager.Allocate(MemoryTag::EXTENSION, SIZE, false);
 		CHECK_FALSE(block->GetMemory().IsUnloaded());
-		CHECK_FALSE(allocator.GetAllocationShard(second.GetFileBuffer().InternalBuffer(), IO_SIZE).IsValid());
-		CHECK(manager.GetUsedMemory() == initial_memory + CAPACITY + IO_SIZE);
+		CHECK(allocator.GetAllocationShard(second.GetFileBuffer().InternalBuffer(), IO_SIZE).IsValid() ==
+		      (BACKING == IO_SIZE));
+		CHECK(manager.GetUsedMemory() == initial_memory + BACKING + IO_SIZE);
 		CHECK(manager.GetUsedSwap() == 0);
 		return;
 	}
 	SECTION("Spill and reload preserve lengths across backing transitions") {
-		// Requested bytes would fit; the live capacity requires eviction.
-		manager.SetMemoryLimit(initial_memory + IO_SIZE);
+		// Force eviction below even the requested size.
+		manager.SetMemoryLimit(initial_memory + IO_SIZE - 1);
 		REQUIRE(block->GetMemory().IsUnloaded());
 		REQUIRE(manager.GetUsedMemory() == initial_memory);
 		REQUIRE(manager.GetUsedSwap() == IO_SIZE + 2 * sizeof(idx_t));
@@ -1559,7 +1737,7 @@ TEST_CASE("Rounded FileBuffer capacity does not change spill lengths", "[api][al
 			pin = manager.Pin(block);
 			CHECK(pin.GetFileBuffer().AllocSize() == IO_SIZE);
 			CHECK(block->GetMemory().GetMemoryUsage() == IO_SIZE);
-			CHECK(manager.GetUsedMemory() == initial_memory + (round == 2 ? CAPACITY : IO_SIZE));
+			CHECK(manager.GetUsedMemory() == initial_memory + (round == 2 ? BACKING : IO_SIZE));
 			CHECK(manager.GetUsedSwap() == 0);
 			for (const auto &info : manager.GetMemoryUsageInfo()) {
 				CHECK(info.evicted_data == 0);
@@ -1586,7 +1764,8 @@ TEST_CASE("Rounded FileBuffer capacity does not change spill lengths", "[api][al
 TEST_CASE("BlockAllocator padding follows the selected shared BufferPool lifetime",
           "[api][allocation_cache][buffer_pool]") {
 	constexpr idx_t CAPACITY = 1024 * 1024;
-	constexpr idx_t SIZE = CAPACITY / 2 + 4096;
+	constexpr idx_t SIZE = CAPACITY / 2 + 4097;
+	const auto BACKING = SizeClassBacking(SIZE, CAPACITY);
 	Allocator fallback;
 	BlockAllocator pool_allocator(fallback, DEFAULT_BLOCK_ALLOC_SIZE, 0);
 	auto shared_pool = make_shared_ptr<BufferPool>(pool_allocator, 64 * CAPACITY, false, 0);
@@ -1606,10 +1785,10 @@ TEST_CASE("BlockAllocator padding follows the selected shared BufferPool lifetim
 		auto &manager = BufferManager::GetBufferManager(*db.instance);
 		REQUIRE(&manager.GetBufferPool() == shared_pool.get());
 		const auto initial_memory = shared_pool->GetUsedMemory();
-		REQUIRE(initial_memory >= CAPACITY - SIZE);
+		REQUIRE(initial_memory >= BACKING - SIZE);
 		SECTION("Freeing a pre-existing slot balances its adopted padding") {
 			blocks.FreeData(pointer, SIZE);
-			CHECK(shared_pool->GetUsedMemory() == initial_memory - (CAPACITY - SIZE));
+			CHECK(shared_pool->GetUsedMemory() == initial_memory - (BACKING - SIZE));
 			CHECK(blocks.GetCachedMemory() == 0);
 			shared_pool->SetLimit(db.instance->GetContext(), shared_pool->GetUsedMemory(), "test");
 			CHECK(blocks.GetCachedMemory() == 0);
