@@ -61,6 +61,7 @@ static optional<CardinalityValue> EstimateUnionGroups(LogicalOperator &input, ve
                                                       CardinalityValue maximum, RelationStatsExtractor &extractor) {
 	static constexpr idx_t MAX_VISITED_OPERATORS = 1024;
 	vector<pair<reference<LogicalOperator>, vector<idx_t>>> pending;
+	unordered_map<TableIndex, reference<LogicalOperator>> local_definitions;
 	pending.emplace_back(input, std::move(groups));
 	idx_t visited = 0;
 	CardinalityValue result(0);
@@ -80,8 +81,9 @@ static optional<CardinalityValue> EstimateUnionGroups(LogicalOperator &input, ve
 		}
 		if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
 			auto &ref = op.Cast<LogicalCTERef>();
-			// Only use the extractor's CTE scope; an unresolved arm abandons the refinement.
-			auto definition = extractor.GetCTEDefinition(ref);
+			// An unresolved arm abandons the refinement.
+			auto local = local_definitions.find(ref.cte_index);
+			auto definition = local == local_definitions.end() ? extractor.GetCTEDefinition(ref) : local->second.get();
 			if (!definition || definition->GetColumnBindings().size() != ref.chunk_types.size()) {
 				return {};
 			}
@@ -92,6 +94,7 @@ static optional<CardinalityValue> EstimateUnionGroups(LogicalOperator &input, ve
 			if (op.children.size() != 2) {
 				return {};
 			}
+			local_definitions.emplace(op.Cast<LogicalMaterializedCTE>().table_index, *op.children[0]);
 			pending.emplace_back(*op.children[1], std::move(entry.second));
 			continue;
 		}
