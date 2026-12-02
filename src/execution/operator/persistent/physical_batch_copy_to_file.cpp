@@ -462,6 +462,7 @@ void PhysicalBatchCopyToFile::RepartitionBatches(ClientContext &context, GlobalS
 					// the collection is full - move it to the result
 					append_state.current_chunk_state.handles.clear();
 					schedule_batch(std::move(append_batch));
+					append_batch.reset();
 				}
 			}
 			auto memory_usage = current_batch->memory_usage;
@@ -471,6 +472,7 @@ void PhysicalBatchCopyToFile::RepartitionBatches(ClientContext &context, GlobalS
 		if (final && append_batch && append_batch->collection->Count() > 0) {
 			append_state.current_chunk_state.handles.clear();
 			schedule_batch(std::move(append_batch));
+			append_batch.reset();
 		}
 		executor.WorkOnTasks();
 		FlushBatchData(context, gstate);
