@@ -4,6 +4,7 @@
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/scalar_macro_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry/sequence_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/trigger_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/type_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/view_catalog_entry.hpp"
@@ -263,6 +264,21 @@ void WALWriteState::WriteUpdate(UpdateInfo &info) {
 	log.WriteUpdate(*update_chunk, column_indexes);
 }
 
+//! Whether the sequence was dropped by a committed transaction or by this one, so the WAL holds its DROP and
+//! replaying a value of it would fail or apply to a new sequence of the same name
+static bool SequenceIsDropped(DuckTransaction &transaction, SequenceCatalogEntry &sequence) {
+	if (!sequence.HasParent()) {
+		return false;
+	}
+	auto &parent = sequence.Parent();
+	if (parent.type != CatalogType::DELETED_ENTRY) {
+		return false;
+	}
+	// a drop of another transaction that has not committed yet may still roll back
+	const transaction_t drop_id = parent.timestamp;
+	return drop_id < TRANSACTION_ID_START || drop_id == transaction.GetTransactionId();
+}
+
 void WALWriteState::CommitEntry(UndoFlags type, data_ptr_t data) {
 	switch (type) {
 	case UndoFlags::CATALOG_ENTRY: {
@@ -303,7 +319,9 @@ void WALWriteState::CommitEntry(UndoFlags type, data_ptr_t data) {
 		break;
 	case UndoFlags::SEQUENCE_VALUE: {
 		auto info = reinterpret_cast<SequenceValue *>(data);
-		log.WriteSequenceValue(*info);
+		if (!SequenceIsDropped(transaction, *info->entry)) {
+			log.WriteSequenceValue(*info);
+		}
 		break;
 	}
 	default:
