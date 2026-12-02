@@ -408,6 +408,10 @@ bool DataTable::HasUniqueIndexes() const {
 	return info->indexes.HasUniqueIndexes();
 }
 
+bool DataTable::HasConstraintIndexes() const {
+	return info->indexes.HasConstraintIndexes();
+}
+
 unique_lock<mutex> DataTable::LockMainTableForIndex(unique_lock<mutex> &table_lock) {
 	while (true) {
 		auto commit_lock = db.GetStorageManager().GetCommitLock();

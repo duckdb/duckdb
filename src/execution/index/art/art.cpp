@@ -999,8 +999,71 @@ string ART::GenerateConstraintErrorMessage(VerifyExistenceType verify_type, cons
 	}
 }
 
+bool ART::AllRowIdsDeleted(const NodePtr &leaf_ptr, const ARTKey &key, DeleteIndexInfo delete_index_info) const {
+	if (!delete_index_info.delete_indexes) {
+		return false;
+	}
+	// Find the leaves holding the deleted row IDs of this key.
+	vector<pair<reference<const ART>, NodePtr>> deleted_leaves;
+	for (auto &index : *delete_index_info.delete_indexes) {
+		auto &delete_art = index.get().Cast<ART>();
+		auto deleted_leaf_ptr = ARTOperator::Lookup(delete_art, delete_art.root_ptr, key, 0);
+		if (deleted_leaf_ptr) {
+			deleted_leaves.emplace_back(delete_art, deleted_leaf_ptr.Get());
+		}
+	}
+	if (deleted_leaves.empty()) {
+		return false;
+	}
+
+	ArenaAllocator arena(BufferAllocator::Get(db));
+	auto is_deleted = [&](const row_t row_id) {
+		auto row_id_key = ARTKey::CreateARTKey<row_t>(arena, row_id);
+		for (auto &deleted_leaf : deleted_leaves) {
+			if (ARTOperator::LookupInLeaf(deleted_leaf.first.get(), deleted_leaf.second, row_id_key)) {
+				return true;
+			}
+		}
+		return false;
+	};
+
+	if (leaf_ptr.GetType() == NType::LEAF_INLINED) {
+		return is_deleted(leaf_ptr.GetRowId());
+	}
+	// Check the row IDs in batches, so that a key with many rows does not keep all of them in memory.
+	Iterator it(*this);
+	it.FindMinimum(leaf_ptr);
+	ARTKey empty_key = ARTKey();
+	RowIdVectorOutput output(STANDARD_VECTOR_SIZE);
+	ARTScanProgress progress;
+	do {
+		output.Reset();
+		arena.Reset();
+		progress = it.Scan(empty_key, output, false);
+		for (const auto row_id : output.TakeRows()) {
+			if (!is_deleted(row_id)) {
+				return false;
+			}
+		}
+	} while (progress == ARTScanProgress::PAUSED);
+	return true;
+}
+
 void ART::VerifyLeaf(const NodePtr &leaf_ptr, const ARTKey &key, DeleteIndexInfo delete_index_info,
                      ConflictManager &manager, optional_idx &conflict_idx, idx_t i) const {
+	if (index_constraint_type == IndexConstraintType::FOREIGN) {
+		// The key is still referenced, unless the delete indexes contain every row holding it.
+		if (AllRowIdsDeleted(leaf_ptr, key, delete_index_info)) {
+			return;
+		}
+		// We don't handle FK conflicts in UPSERT, so the row ID should not matter.
+		auto row_id = leaf_ptr.GetType() == NType::LEAF_INLINED ? leaf_ptr.GetRowId() : MAX_ROW_ID;
+		if (manager.AddHit(i, row_id)) {
+			conflict_idx = i;
+		}
+		return;
+	}
+
 	// Get the set of deleted row ids for this value if we have any delete indexes
 	vector<row_t> deleted_row_ids;
 	if (delete_index_info.delete_indexes) {
@@ -1032,18 +1095,6 @@ void ART::VerifyLeaf(const NodePtr &leaf_ptr, const ARTKey &key, DeleteIndexInfo
 		}
 
 		if (manager.AddHit(i, this_row_id)) {
-			conflict_idx = i;
-		}
-		return;
-	}
-
-	// Fast path for FOREIGN KEY constraints.
-	// Up to here, the above code paths work implicitly for FKs, as the leaf is inlined.
-	// FIXME: proper foreign key + delete ART support.
-	if (index_constraint_type == IndexConstraintType::FOREIGN) {
-		D_ASSERT(deleted_row_ids.empty());
-		// We don't handle FK conflicts in UPSERT, so the row ID should not matter.
-		if (manager.AddHit(i, MAX_ROW_ID)) {
 			conflict_idx = i;
 		}
 		return;

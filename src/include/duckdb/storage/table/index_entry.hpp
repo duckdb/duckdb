@@ -134,13 +134,15 @@ public:
 	                 IndexAppendMode append_mode, optional_idx active_checkpoint);
 	//! Reverts an append to the physical index or its delta.
 	void RevertAppend(DataChunk &chunk, Vector &row_ids);
-	//! Appends deleted rows to the bound physical index if it enforces uniqueness.
+	//! Appends deleted rows to the bound physical index if it enforces a unique or foreign key constraint.
 	void AppendToDeleteIndexes(DataChunk &chunk, Vector &row_ids);
 	//! Applies a removal or removal rollback to the physical index and its deltas.
 	void RemoveFromIndex(DataChunk &chunk, Vector &row_ids, IndexRemovalType removal_type,
 	                     optional_idx active_checkpoint);
 	//! Returns whether the physical index enforces a unique constraint.
 	bool IsUnique() const;
+	//! Returns whether the physical index enforces a unique or foreign key constraint.
+	bool IsConstraintIndex() const;
 	//! Returns whether the constraint enforced by the physical index is only checked when committing.
 	bool IsDeferred() const;
 	//! Returns whether the physical index matches the foreign key columns and role.

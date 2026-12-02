@@ -129,9 +129,10 @@ public:
 		if (index_update) {
 			delete_chunk.InitializeEmpty(table_types);
 
-			// Only unique indexes keep delete entries, so only their key columns are fetched; the rest are NULL.
-			auto unique_columns = table.GetDataTableInfo()->GetIndexes().GetUniqueIndexColumns();
-			vector<column_t> sorted_columns(unique_columns.begin(), unique_columns.end());
+			// Only unique and foreign key indexes keep delete entries, so only their key columns are fetched; the
+			// rest are NULL.
+			auto constraint_columns = table.GetDataTableInfo()->GetIndexes().GetConstraintIndexColumns();
+			vector<column_t> sorted_columns(constraint_columns.begin(), constraint_columns.end());
 			std::sort(sorted_columns.begin(), sorted_columns.end());
 			vector<LogicalType> fetch_types;
 			fetch_column_ids.reserve(sorted_columns.size());
@@ -157,7 +158,7 @@ public:
 	DataChunk update_chunk;
 	DataChunk mock_chunk;
 	DataChunk delete_chunk;
-	//! Sorted unique-index key columns fetched into fetch_chunk for the delete indexes
+	//! Sorted unique and foreign key index columns fetched into fetch_chunk for the delete indexes
 	vector<StorageIndex> fetch_column_ids;
 	DataChunk fetch_chunk;
 	DataChunk combined_chunk;
@@ -287,7 +288,7 @@ SinkResultType PhysicalUpdate::Sink(ExecutionContext &context, DataChunk &chunk,
 	auto &delete_chunk = index_update ? l_state.delete_chunk : l_state.mock_chunk;
 	delete_chunk.Reset();
 
-	// Without unique indexes the delete chunk stays empty, so no delete index entries are added.
+	// Without unique or foreign key indexes the delete chunk stays empty, so no delete index entries are added.
 	if (index_update && !l_state.fetch_column_ids.empty()) {
 		auto &column_ids = l_state.fetch_column_ids;
 		auto &fetch_chunk = l_state.fetch_chunk;

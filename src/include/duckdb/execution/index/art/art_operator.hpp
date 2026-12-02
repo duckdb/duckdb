@@ -157,6 +157,11 @@ public:
 			// In that case, we have not adjusted the reference.
 			if (status == GateStatus::GATE_NOT_SET && active_node_ptr.IsGate(art)) {
 				if (!art.IsUnique()) {
+					if (append_mode == IndexAppendMode::IGNORE_DUPLICATES &&
+					    LookupInLeaf(art, active_node_ptr, row_id)) {
+						// The key already holds this row ID.
+						return ARTConflictType::NO_CONFLICT;
+					}
 					// Enter a gate.
 					active_key_ref = row_id;
 					depth = 0;
@@ -413,6 +418,10 @@ private:
 		Leaf::New(row_id_node_ptr, row_id.GetRowId());
 
 		if (!art.IsUnique() || append_mode == IndexAppendMode::INSERT_DUPLICATES) {
+			if (append_mode == IndexAppendMode::IGNORE_DUPLICATES && node_ptr.GetRowId() == row_id.GetRowId()) {
+				// The key already holds this row ID.
+				return ARTConflictType::NO_CONFLICT;
+			}
 			Leaf::MergeInlined(arena, art, node_ptr, row_id_node_ptr, status, depth);
 			return ARTConflictType::NO_CONFLICT;
 		}

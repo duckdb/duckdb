@@ -1,0 +1,294 @@
+# name: test/sql/constraints/foreignkey/test_fk_transaction_delete.test
+# description: Delete referencing rows and then the referenced row in the same transaction
+# group: [foreignkey]
+
+statement ok
+CREATE TABLE pkt (i INTEGER PRIMARY KEY);
+
+statement ok
+CREATE TABLE fkt (j INTEGER REFERENCES pkt(i));
+
+statement ok
+INSERT INTO pkt VALUES (1), (2), (3);
+
+statement ok
+INSERT INTO fkt VALUES (1), (1), (2), (NULL);
+
+# Deleting one of two referencing rows keeps the key referenced.
+
+statement ok
+BEGIN;
+
+statement ok
+DELETE FROM fkt WHERE rowid = 0;
+
+statement error
+DELETE FROM pkt WHERE i = 1;
+----
+<REGEX>:Constraint Error.*still referenced.*
+
+statement ok
+ROLLBACK;
+
+# Deleting every referencing row, one statement at a time, frees the key.
+
+statement ok
+BEGIN;
+
+statement ok
+DELETE FROM fkt WHERE rowid = 0;
+
+statement ok
+DELETE FROM fkt WHERE rowid = 1;
+
+statement ok
+DELETE FROM pkt WHERE i = 1;
+
+statement ok
+ROLLBACK;
+
+# A rolled back delete of the referencing rows does not free the key.
+
+statement ok
+BEGIN;
+
+statement ok
+DELETE FROM fkt WHERE j = 2;
+
+statement ok
+ROLLBACK;
+
+statement error
+DELETE FROM pkt WHERE i = 2;
+----
+<REGEX>:Constraint Error.*still referenced.*
+
+# Re-inserting a referencing row after deleting the old one keeps the key referenced.
+
+statement ok
+BEGIN;
+
+statement ok
+DELETE FROM fkt WHERE j = 2;
+
+statement ok
+INSERT INTO fkt VALUES (2);
+
+statement error
+DELETE FROM pkt WHERE i = 2;
+----
+<REGEX>:Constraint Error.*still referenced.*
+
+statement ok
+ROLLBACK;
+
+# Updating the referencing row to another key frees the old key.
+
+statement ok
+BEGIN;
+
+statement ok
+UPDATE fkt SET j = 3 WHERE j = 2;
+
+statement ok
+DELETE FROM pkt WHERE i = 2;
+
+statement error
+DELETE FROM pkt WHERE i = 3;
+----
+<REGEX>:Constraint Error.*still referenced.*
+
+statement ok
+ROLLBACK;
+
+# Deleting the referencing row with MERGE INTO frees the key.
+
+statement ok
+BEGIN;
+
+statement ok
+MERGE INTO fkt USING (SELECT 2 AS x) src ON fkt.j = src.x WHEN MATCHED THEN DELETE;
+
+statement ok
+DELETE FROM pkt WHERE i = 2;
+
+statement ok
+ROLLBACK;
+
+# A join can produce the same referencing row more than once.
+
+statement ok
+CREATE TABLE dup (x INTEGER);
+
+statement ok
+INSERT INTO dup VALUES (1), (1), (1);
+
+statement ok
+BEGIN;
+
+query I
+DELETE FROM fkt USING dup WHERE fkt.j = dup.x;
+----
+2
+
+statement ok
+DELETE FROM pkt WHERE i = 1;
+
+statement error
+DELETE FROM pkt WHERE i = 2;
+----
+<REGEX>:Constraint Error.*still referenced.*
+
+statement ok
+ROLLBACK;
+
+statement ok
+BEGIN;
+
+statement ok
+DELETE FROM fkt USING dup WHERE fkt.j = dup.x;
+
+statement ok
+DELETE FROM fkt USING dup WHERE fkt.j = dup.x + 1;
+
+statement ok
+DELETE FROM pkt WHERE i <= 2;
+
+statement ok
+COMMIT;
+
+query I
+SELECT j FROM fkt;
+----
+NULL
+
+query I
+SELECT i FROM pkt;
+----
+3
+
+# The referencing table also has a primary key.
+
+statement ok
+CREATE TABLE fk_pk (id INTEGER PRIMARY KEY, j INTEGER REFERENCES pkt(i));
+
+statement ok
+INSERT INTO fk_pk VALUES (10, 3), (11, 3);
+
+statement ok
+BEGIN;
+
+statement ok
+DELETE FROM fk_pk WHERE id = 10;
+
+statement error
+DELETE FROM pkt WHERE i = 3;
+----
+<REGEX>:Constraint Error.*still referenced.*
+
+statement ok
+ROLLBACK;
+
+statement ok
+BEGIN;
+
+statement ok
+DELETE FROM fk_pk;
+
+statement ok
+DELETE FROM pkt WHERE i = 3;
+
+statement ok
+COMMIT;
+
+query II
+SELECT (SELECT count(*) FROM fk_pk), (SELECT count(*) FROM pkt);
+----
+0	0
+
+# Composite keys.
+
+statement ok
+CREATE TABLE pk_multi (a INTEGER, b VARCHAR, PRIMARY KEY (a, b));
+
+statement ok
+CREATE TABLE fk_multi (x INTEGER, y VARCHAR, FOREIGN KEY (x, y) REFERENCES pk_multi (a, b));
+
+statement ok
+INSERT INTO pk_multi VALUES (1, 'one'), (2, 'two');
+
+statement ok
+INSERT INTO fk_multi VALUES (1, 'one'), (2, 'two');
+
+statement ok
+BEGIN;
+
+statement ok
+DELETE FROM fk_multi WHERE x = 1;
+
+statement ok
+DELETE FROM pk_multi WHERE a = 1;
+
+statement error
+DELETE FROM pk_multi WHERE a = 2;
+----
+<REGEX>:Constraint Error.*still referenced.*
+
+statement ok
+ROLLBACK;
+
+# Many referencing rows share one key.
+
+statement ok
+CREATE TABLE pk_big (i INTEGER PRIMARY KEY);
+
+statement ok
+CREATE TABLE fk_big (j INTEGER REFERENCES pk_big(i));
+
+statement ok
+INSERT INTO pk_big VALUES (1), (2);
+
+statement ok
+INSERT INTO fk_big SELECT 1 FROM range(5000);
+
+statement ok
+INSERT INTO fk_big VALUES (2);
+
+statement ok
+BEGIN;
+
+statement ok
+DELETE FROM fk_big WHERE rowid < 4999;
+
+statement error
+DELETE FROM pk_big WHERE i = 1;
+----
+<REGEX>:Constraint Error.*still referenced.*
+
+statement ok
+ROLLBACK;
+
+statement ok
+BEGIN;
+
+statement ok
+DELETE FROM fk_big WHERE rowid < 4999;
+
+statement ok
+DELETE FROM fk_big WHERE rowid = 4999;
+
+statement ok
+DELETE FROM pk_big WHERE i = 1;
+
+statement ok
+COMMIT;
+
+query II
+SELECT count(*), sum(j) FROM fk_big;
+----
+1	2
+
+query I
+SELECT i FROM pk_big;
+----
+2

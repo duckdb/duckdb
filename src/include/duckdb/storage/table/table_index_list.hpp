@@ -65,7 +65,7 @@ public:
 	void RevertAppend(DataChunk &chunk, Vector &row_ids);
 	//! Reverts an append with generated row IDs starting at row_start.
 	void RevertAppend(DataChunk &chunk, row_t row_start);
-	//! Appends deleted rows to all unique indexes.
+	//! Appends deleted rows to all unique and foreign key indexes.
 	void AppendToDeleteIndexes(DataChunk &chunk, Vector &row_ids);
 	//! Applies a removal or removal rollback to the index entries added before the bound.
 	void RemoveFromIndexes(DataChunk &chunk, Vector &row_ids, IndexRemovalType removal_type,
@@ -98,6 +98,8 @@ public:
 	bool HasBufferedReplays() const;
 	//! Returns true, if there are unique indexes.
 	bool HasUniqueIndexes() const;
+	//! Returns true, if there are unique or foreign key indexes.
+	bool HasConstraintIndexes() const;
 	//! Verifies all unique ART indexes that are not deferred, optionally recording conflicts.
 	void VerifyUniqueIndexes(optional_ptr<const TableIndexList> delete_indexes, DataChunk &chunk,
 	                         optional_ptr<ConflictManager> manager) const;
@@ -142,8 +144,8 @@ public:
 	unordered_set<column_t> GetIndexedColumns(VisibilityBound bound = VisibilityBound::IncludingUncommitted()) const;
 	//! Returns the column sets of unique indexes matching the conflict target.
 	vector<unordered_set<column_t>> GetConflictTargetColumns(const ConflictInfo &conflict_info) const;
-	//! Get the combined column ids of the unique indexes.
-	unordered_set<column_t> GetUniqueIndexColumns() const;
+	//! Get the combined column ids of the unique and foreign key indexes.
+	unordered_set<column_t> GetConstraintIndexColumns() const;
 	//! Serializes the index matching the OID for the write-ahead log, if it exists.
 	unique_ptr<IndexStorageInfo> SerializeToWAL(idx_t index_oid, const StorageVersion version);
 

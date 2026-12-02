@@ -32,12 +32,12 @@ class DeleteGlobalState : public GlobalSinkState {
 public:
 	explicit DeleteGlobalState(ClientContext &context, const vector<LogicalType> &return_types, DuckTableEntry &table,
 	                           const vector<unique_ptr<BoundConstraint>> &bound_constraints, bool return_chunk)
-	    : deleted_count(0), return_collection(context, return_types), has_unique_indexes(false) {
+	    : deleted_count(0), return_collection(context, return_types), has_constraint_indexes(false) {
 		// We need to append deletes to the local delete-ART.
 		auto &storage = table.GetStorage();
-		if (storage.HasUniqueIndexes()) {
+		if (storage.HasConstraintIndexes()) {
 			storage.InitializeLocalStorage(delete_index_append_state, table, context, bound_constraints);
-			has_unique_indexes = true;
+			has_constraint_indexes = true;
 		}
 		if (return_chunk) {
 			deleted_rows = make_uniq<RowIdDeduplicator>(context, vector<LogicalType> {LogicalType::ROW_TYPE});
@@ -46,7 +46,7 @@ public:
 
 	//! Protects deleted_rows and return_collection Combine()
 	annotated_mutex return_lock;
-	//! Conservatively protect delete-index maintenance (unique indexes)
+	//! Conservatively protect delete-index maintenance (unique and foreign key indexes)
 	annotated_mutex index_lock;
 
 	atomic<idx_t> deleted_count;
@@ -54,7 +54,7 @@ public:
 	//! Global deleted row_ids (for cross-thread dedup in Sink; only accessed under return_lock)
 	unique_ptr<RowIdDeduplicator> deleted_rows DUCKDB_GUARDED_BY(return_lock);
 	LocalAppendState delete_index_append_state;
-	bool has_unique_indexes;
+	bool has_constraint_indexes;
 };
 
 class DeleteLocalState : public LocalSinkState {
@@ -99,8 +99,8 @@ SinkResultType PhysicalDelete::Sink(ExecutionContext &context, DataChunk &chunk,
 	auto &row_ids = chunk.data[row_id_index];
 	row_ids.Flatten();
 
-	// Fast path: no RETURNING and no unique indexes
-	if (!return_chunk && !g_state.has_unique_indexes) {
+	// Fast path: no RETURNING and no unique or foreign key indexes
+	if (!return_chunk && !g_state.has_constraint_indexes) {
 		auto deleted = table.Delete(*l_state.delete_state, context.client, tableref, row_ids, chunk.size());
 		g_state.deleted_count.fetch_add(deleted);
 		return SinkResultType::NEED_MORE_INPUT;
@@ -158,7 +158,7 @@ SinkResultType PhysicalDelete::Sink(ExecutionContext &context, DataChunk &chunk,
 				column_ids.emplace_back(i);
 			}
 		} else {
-			auto indexed_columns = table.GetDataTableInfo()->GetIndexes().GetUniqueIndexColumns();
+			auto indexed_columns = table.GetDataTableInfo()->GetIndexes().GetConstraintIndexColumns();
 			vector<column_t> sorted_columns(indexed_columns.begin(), indexed_columns.end());
 			std::sort(sorted_columns.begin(), sorted_columns.end());
 			for (auto col : sorted_columns) {
@@ -218,7 +218,7 @@ SinkResultType PhysicalDelete::Sink(ExecutionContext &context, DataChunk &chunk,
 	}
 
 	// Append the deleted row IDs to the delete indexes.
-	if (g_state.has_unique_indexes && l_state.delete_chunk.size() != 0) {
+	if (g_state.has_constraint_indexes && l_state.delete_chunk.size() != 0) {
 		annotated_lock_guard<annotated_mutex> index_guard(g_state.index_lock);
 		auto &local_storage = LocalStorage::Get(context.client, table.db);
 		auto storage = local_storage.GetStorage(table);

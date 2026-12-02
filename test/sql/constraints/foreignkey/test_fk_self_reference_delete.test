@@ -1,0 +1,49 @@
+# name: test/sql/constraints/foreignkey/test_fk_self_reference_delete.test
+# description: Delete referenced and referencing rows of a self-referencing table in one statement
+# group: [foreignkey]
+
+# Deletes within one statement are checked chunk by chunk, so these results depend on the vector size.
+require vector_size 2048
+
+statement ok
+CREATE TABLE t (id INT PRIMARY KEY, parent INT REFERENCES t (id));
+
+statement ok
+INSERT INTO t VALUES (1, NULL);
+
+statement ok
+INSERT INTO t VALUES (2, 1), (3, 1);
+
+# Row 3 still references id 1.
+statement error
+DELETE FROM t WHERE id IN (1, 2);
+----
+<REGEX>:Constraint Error.*still referenced.*
+
+statement ok
+TRUNCATE t;
+
+query I
+SELECT count(*) FROM t;
+----
+0
+
+# The referenced row is checked before the referencing rows in later chunks are deleted.
+statement ok
+CREATE TABLE t2 (id INT PRIMARY KEY, parent INT REFERENCES t2 (id));
+
+statement ok
+INSERT INTO t2 VALUES (0, NULL);
+
+statement ok
+INSERT INTO t2 SELECT range, 0 FROM range(1, 5000);
+
+statement error
+DELETE FROM t2;
+----
+<REGEX>:Constraint Error.*still referenced.*
+
+query I
+SELECT count(*) FROM t2;
+----
+5000

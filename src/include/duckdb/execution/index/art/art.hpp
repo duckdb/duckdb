@@ -211,6 +211,8 @@ private:
 	string GenerateConstraintErrorMessage(VerifyExistenceType verify_type, const string &key_name) const;
 	void VerifyLeaf(const NodePtr &leaf_ptr, const ARTKey &key, DeleteIndexInfo delete_index_info,
 	                ConflictManager &manager, optional_idx &conflict_idx, idx_t i) const;
+	//! Returns true, if the delete indexes contain every row ID of the leaf.
+	bool AllRowIdsDeleted(const NodePtr &leaf_ptr, const ARTKey &key, DeleteIndexInfo delete_index_info) const;
 	void VerifyConstraint(DataChunk &chunk, IndexAppendInfo &info, ConflictManager &manager) override
 	    DUCKDB_EXCLUDES(lock);
 	string GetConstraintViolationMessage(VerifyExistenceType verify_type, idx_t failed_index,
