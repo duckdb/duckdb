@@ -27,11 +27,10 @@ add_library_unity(
   common_subplan_optimizer.cpp
   compressed_materialization.cpp
   cse_optimizer.cpp
-  cte_filter_pusher.cpp
+  cte_filter_helpers.cpp
   cte_join_filter_collector.cpp
   cte_join_filter_pusher.cpp
   cte_runtime_filter_pushdown.cpp
-  cte_semi_join_filter_transfer.cpp
   cte_inlining.cpp
   deliminator.cpp
   distinctness.cpp

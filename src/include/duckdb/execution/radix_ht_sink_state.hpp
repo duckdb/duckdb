@@ -17,6 +17,7 @@
 namespace duckdb {
 
 class RadixHTGlobalSinkState;
+class RadixHTLocalSinkState;
 
 //! How aggregate state spilling and native row combining are allowed to interleave
 enum class SpillPhase {
@@ -83,7 +84,7 @@ public:
 	static constexpr idx_t REPARTITION_RADIX_BITS = 2;
 	//! Thread-limit divisor for state export and exported partition sizing
 	static constexpr idx_t AGGREGATE_STATE_SPILL_DIVISOR = 8;
-	//! Arena-only pressure that forces external aggregation
+	//! Arena share of the thread limit once the thread spills
 	static constexpr idx_t AGGREGATE_STATE_PRESSURE_DIVISOR = 2;
 	//! Estimated memory amplification when importing exported states
 	static constexpr idx_t EXPORTED_STATE_MEMORY_MULTIPLIER = 2;
@@ -109,8 +110,8 @@ public:
 	idx_t GetThreadLimit() const {
 		return temporary_memory_state->GetReservation() / number_of_threads / 10 * 8;
 	}
-	//! Whether the aggregate arena alone approaches the thread memory limit
-	bool StatePressureExceeded(GroupedAggregateHashTable &ht) const;
+	//! Whether the aggregate arena may exceed the thread memory limit before the next check
+	bool StatePressureExceeded(const RadixHTLocalSinkState &lstate) const;
 	//! HT size without the arena when there is no spill plan: the arena then stays in memory whatever the sink does
 	idx_t SpillableSize(GroupedAggregateHashTable &ht) const;
 
