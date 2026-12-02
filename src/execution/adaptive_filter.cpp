@@ -120,7 +120,8 @@ void AdaptiveFilter::AdaptRuntimeStatistics(double duration) {
 	D_ASSERT(!disable_permutations);
 	if (!warmup) {
 		// Stop once the trial cannot beat the previous mean, even if its remaining chunks were free.
-		if (observe && (iteration_count == observe_interval || runtime_sum >= prev_mean * observe_interval)) {
+		if (observe &&
+		    (iteration_count == observe_interval || runtime_sum >= prev_mean * static_cast<double>(observe_interval))) {
 			// keep swap if runtime decreased, else reverse swap
 			auto trial_mean = runtime_sum / static_cast<double>(iteration_count);
 			const char *action;
