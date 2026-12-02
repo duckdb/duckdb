@@ -12,6 +12,7 @@
 #include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
+#include "duckdb/planner/operator/logical_set_operation.hpp"
 
 namespace duckdb {
 
@@ -116,7 +117,33 @@ static bool MapCTEJoinKey(CTEJoinFilterCollector::CTEJoinKey &key, const Express
 	return true;
 }
 
+static bool ContainsCTEJoinKeys(TableIndex table_index, idx_t column_count,
+                                const vector<CTEJoinFilterCollector::CTEJoinKey> &keys) {
+	for (auto &key : keys) {
+		if (key.binding.table_index != table_index || key.binding.column_index >= ProjectionIndex(column_count)) {
+			return false;
+		}
+	}
+	return true;
+}
+
 static bool ContainsCTEJoinKeys(LogicalOperator &op, const vector<CTEJoinFilterCollector::CTEJoinKey> &keys) {
+	switch (op.type) {
+	case LogicalOperatorType::LOGICAL_CTE_REF: {
+		auto &ref = op.Cast<LogicalCTERef>();
+		return ContainsCTEJoinKeys(ref.table_index, ref.chunk_types.size(), keys);
+	}
+	case LogicalOperatorType::LOGICAL_PROJECTION: {
+		auto &projection = op.Cast<LogicalProjection>();
+		return ContainsCTEJoinKeys(projection.table_index, projection.expressions.size(), keys);
+	}
+	case LogicalOperatorType::LOGICAL_UNION: {
+		auto &setop = op.Cast<LogicalSetOperation>();
+		return ContainsCTEJoinKeys(setop.table_index, setop.column_count, keys);
+	}
+	default:
+		break;
+	}
 	auto bindings = op.GetColumnBindings();
 	for (auto &key : keys) {
 		if (std::find(bindings.begin(), bindings.end(), key.binding) == bindings.end()) {
@@ -320,14 +347,11 @@ void CTEJoinFilterCollector::PushFilter(LogicalOperator &op, const CTEJoinSource
 		}
 		break;
 	case LogicalOperatorType::LOGICAL_UNION: {
-		auto bindings = op.GetColumnBindings();
 		for (auto &child : op.children) {
 			auto child_bindings = child->GetColumnBindings();
 			auto child_keys = CopyCTEJoinKeys(target_keys);
 			for (auto &key : child_keys) {
-				auto position =
-				    NumericCast<idx_t>(std::find(bindings.begin(), bindings.end(), key.binding) - bindings.begin());
-				key.binding = child_bindings[position];
+				key.binding = child_bindings[key.binding.column_index];
 			}
 			PushFilter(*child, source, source_keys, std::move(child_keys), comparisons);
 		}
