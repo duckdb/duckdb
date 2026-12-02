@@ -195,7 +195,10 @@ struct ScanFilter {
 struct ScanFilterPruningState {
 	ScanFilterPruningState(const ExpressionFilter &filter, const vector<StorageIndex> &scan_columns);
 
-	unique_ptr<Expression> expression;
+	static shared_ptr<const vector<ScanFilterPruningState>> Create(const TableFilterSet &filters,
+	                                                               const vector<StorageIndex> &scan_columns);
+
+	unique_ptr<const Expression> expression;
 	vector<StorageIndex> column_ids;
 };
 
@@ -203,13 +206,16 @@ class ScanFilterInfo {
 public:
 	~ScanFilterInfo();
 
-	void Initialize(ClientContext &context, TableFilterSet &filters, const vector<StorageIndex> &column_ids);
+	void Initialize(optional_ptr<ClientContext> context, optional_ptr<TableFilterSet> filters,
+	                const vector<StorageIndex> &column_ids,
+	                shared_ptr<const vector<ScanFilterPruningState>> pruning_filters = nullptr);
 
 	const vector<ScanFilter> &GetFilterList() const {
 		return filter_list;
 	}
+	//! This view is valid until the scan is reinitialized.
 	const vector<ScanFilterPruningState> &GetPruningFilters() const {
-		return pruning_filters;
+		return pruning_filters ? *pruning_filters : EMPTY_PRUNING_FILTERS;
 	}
 
 	optional_ptr<AdaptiveFilter> GetAdaptiveFilter();
@@ -229,10 +235,11 @@ public:
 	void SetFilterAlwaysTrue(idx_t filter_idx);
 
 private:
+	static const vector<ScanFilterPruningState> EMPTY_PRUNING_FILTERS;
 	//! The table filters (if any)
 	optional_ptr<TableFilterSet> table_filters;
-	//! Statistics predicates and their storage inputs, prepared once for each scan state
-	vector<ScanFilterPruningState> pruning_filters;
+	//! Immutable statistics predicates and storage inputs, shared by states of one scan execution
+	shared_ptr<const vector<ScanFilterPruningState>> pruning_filters;
 	//! Adaptive filter info (if any)
 	unique_ptr<AdaptiveFilter> adaptive_filter;
 	//! The set of filters
@@ -432,7 +439,8 @@ public:
 public:
 	void Initialize(vector<StorageIndex> column_ids, optional_ptr<ClientContext> context = nullptr,
 	                optional_ptr<TableFilterSet> table_filters = nullptr,
-	                optional_ptr<SampleOptions> table_sampling = nullptr, idx_t estimated_table_row_count = 0);
+	                optional_ptr<SampleOptions> table_sampling = nullptr, idx_t estimated_table_row_count = 0,
+	                shared_ptr<const vector<ScanFilterPruningState>> pruning_filters = nullptr);
 
 	const vector<StorageIndex> &GetColumnIds();
 

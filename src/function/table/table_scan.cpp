@@ -420,6 +420,8 @@ private:
 	//! Scan initialization info retained for creating scan states
 	vector<StorageIndex> storage_ids;
 	optional_ptr<TableFilterSet> filters;
+	//! Prepared after dynamic-filter merging and shared with worker and read-ahead scan states
+	shared_ptr<const vector<ScanFilterPruningState>> pruning_filters;
 	optional_ptr<SampleOptions> sample_options;
 	//! Guards scheduling setup and ordered batch index assignment
 	mutex read_ahead_lock;
@@ -469,6 +471,9 @@ public:
 			storage_ids.push_back(bind_data.table.GetStorageIndex(col));
 		}
 		filters = input.filters;
+		if (filters) {
+			pruning_filters = ScanFilterPruningState::Create(*filters, storage_ids);
+		}
 		sample_options = input.sample_options;
 	}
 
@@ -480,7 +485,7 @@ public:
 			scan_state.local_state.reorderer =
 			    make_uniq<RowGroupReorderer>(*bind_data.order_options, TransactionData(tx));
 		}
-		scan_state.Initialize(storage_ids, context, filters, sample_options, total_rows);
+		scan_state.Initialize(storage_ids, context, filters, sample_options, total_rows, pruning_filters);
 		scan_state.options.force_fetch_row = Settings::Get<DebugForceFetchRowSetting>(context);
 	}
 

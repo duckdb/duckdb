@@ -183,11 +183,45 @@ TEST_CASE("Mapped optional predicates prune but do not filter rows", "[optimizer
 	replacement.PushMultiColumnFilter(make_uniq<ExpressionFilter>(
 	    reordered->Copy(), vector<ProjectionIndex> {ProjectionIndex(0), ProjectionIndex(1)}));
 	scan_filters.Initialize(*con.context, replacement, scan_columns);
-	REQUIRE(prepared.size() == 1);
-	REQUIRE(prepared[0].column_ids == scan_columns);
-	REQUIRE(ExpressionFilter::CheckExpressionStatistics(*prepared[0].expression,
+	auto &replaced = scan_filters.GetPruningFilters();
+	REQUIRE(replaced.size() == 1);
+	REQUIRE(replaced[0].column_ids == scan_columns);
+	REQUIRE(ExpressionFilter::CheckExpressionStatistics(*replaced[0].expression,
 	                                                    array_ptr<const BaseStatistics>(stats.data(), stats.size())) ==
 	        FilterPropagateResult::FILTER_ALWAYS_TRUE);
+
+	// Execution-owned preparation is shared, while each reader keeps independent mutable filter state.
+	filters.PushFilter(ProjectionIndex(0), ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_GREATERTHAN,
+	                                                                                Value::INTEGER(0)));
+	auto execution_filters = ScanFilterPruningState::Create(filters, scan_columns);
+	TableScanState first;
+	TableScanState second;
+	first.Initialize(scan_columns, *con.context, filters, nullptr, 0, execution_filters);
+	second.Initialize(scan_columns, *con.context, filters, nullptr, 0, execution_filters);
+	auto &first_filters = first.GetFilterInfo();
+	auto &second_filters = second.GetFilterInfo();
+	REQUIRE(&first_filters.GetPruningFilters() == &second_filters.GetPruningFilters());
+	REQUIRE(first_filters.GetPruningFilters()[0].expression.get() == (*execution_filters)[0].expression.get());
+	first_filters.SetFilterAlwaysTrue(0);
+	REQUIRE_FALSE(first_filters.HasFilters());
+	REQUIRE(second_filters.HasFilters());
+	execution_filters.reset();
+	REQUIRE(second_filters.GetPruningFilters().size() == 2);
+	// A new execution has its own final filter set. Reinitializing one reader must not change another.
+	first.Initialize(scan_columns, *con.context, replacement);
+	REQUIRE(first_filters.GetPruningFilters().size() == 1);
+	REQUIRE(second_filters.GetPruningFilters().size() == 2);
+	REQUIRE(ExpressionFilter::CheckExpressionStatistics(*first_filters.GetPruningFilters()[0].expression,
+	                                                    array_ptr<const BaseStatistics>(stats.data(), stats.size())) ==
+	        FilterPropagateResult::FILTER_ALWAYS_TRUE);
+	first.Initialize(scan_columns);
+	REQUIRE(first_filters.GetPruningFilters().empty());
+	REQUIRE(first_filters.GetFilterList().empty());
+	REQUIRE_FALSE(first_filters.HasFilters());
+	REQUIRE_FALSE(first_filters.ColumnHasFilters(0));
+	REQUIRE_FALSE(first_filters.GetAdaptiveFilter());
+	REQUIRE(second_filters.HasFilters());
+	REQUIRE(second_filters.GetPruningFilters().size() == 2);
 	REQUIRE_FALSE(con.Query("CREATE TABLE mapped_hint_types(a DOUBLE, unused INTEGER)")->HasError());
 	for (bool mismatched_type : {false, true}) {
 		Parser parser(*con.context);
