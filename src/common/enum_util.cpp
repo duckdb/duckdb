@@ -242,7 +242,6 @@
 #include "duckdb/planner/logical_plan_verification_result.hpp"
 #include "duckdb/planner/planner.hpp"
 #include "duckdb/planner/table_filter.hpp"
-#include "duckdb/planner/table_filter_set.hpp"
 #include "duckdb/storage/buffer/block_handle.hpp"
 #include "duckdb/storage/buffer/buffer_pool_reservation.hpp"
 #include "duckdb/storage/caching_mode.hpp"
@@ -7129,24 +7128,6 @@ const char* EnumUtil::ToChars<TableColumnType>(TableColumnType value) {
 template<>
 TableColumnType EnumUtil::FromString<TableColumnType>(const char *value) {
 	return static_cast<TableColumnType>(StringUtil::StringToEnum(GetTableColumnTypeValues(), 2, "TableColumnType", value));
-}
-
-const StringUtil::EnumStringLiteral *GetTableFilterEvaluationValues() {
-	static constexpr StringUtil::EnumStringLiteral values[] {
-		{ static_cast<uint32_t>(TableFilterEvaluation::ROWS), "ROWS" },
-		{ static_cast<uint32_t>(TableFilterEvaluation::STATISTICS_ONLY), "STATISTICS_ONLY" }
-	};
-	return values;
-}
-
-template<>
-const char* EnumUtil::ToChars<TableFilterEvaluation>(TableFilterEvaluation value) {
-	return StringUtil::EnumToString(GetTableFilterEvaluationValues(), 2, "TableFilterEvaluation", static_cast<uint32_t>(value));
-}
-
-template<>
-TableFilterEvaluation EnumUtil::FromString<TableFilterEvaluation>(const char *value) {
-	return static_cast<TableFilterEvaluation>(StringUtil::StringToEnum(GetTableFilterEvaluationValues(), 2, "TableFilterEvaluation", value));
 }
 
 const StringUtil::EnumStringLiteral *GetTableFilterTypeValues() {

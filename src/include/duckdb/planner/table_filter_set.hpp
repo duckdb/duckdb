@@ -19,7 +19,7 @@
 
 namespace duckdb {
 
-enum class TableFilterEvaluation : uint8_t { ROWS, STATISTICS_ONLY };
+enum class TableFilterEvaluation { ROWS, STATISTICS_ONLY };
 
 class TableFilterSet {
 public:

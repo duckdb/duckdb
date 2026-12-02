@@ -646,8 +646,6 @@ enum class SystemFile : uint8_t;
 
 enum class TableColumnType : uint8_t;
 
-enum class TableFilterEvaluation : uint8_t;
-
 enum class TableFilterType : uint8_t;
 
 enum class TableFunctionIdentifierConversion : uint8_t;
@@ -1655,9 +1653,6 @@ const char* EnumUtil::ToChars<SystemFile>(SystemFile value);
 
 template<>
 const char* EnumUtil::ToChars<TableColumnType>(TableColumnType value);
-
-template<>
-const char* EnumUtil::ToChars<TableFilterEvaluation>(TableFilterEvaluation value);
 
 template<>
 const char* EnumUtil::ToChars<TableFilterType>(TableFilterType value);
@@ -2709,9 +2704,6 @@ SystemFile EnumUtil::FromString<SystemFile>(const char *value);
 
 template<>
 TableColumnType EnumUtil::FromString<TableColumnType>(const char *value);
-
-template<>
-TableFilterEvaluation EnumUtil::FromString<TableFilterEvaluation>(const char *value);
 
 template<>
 TableFilterType EnumUtil::FromString<TableFilterType>(const char *value);

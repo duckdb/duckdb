@@ -83,3 +83,28 @@ query I
 SELECT sum(s.y) FROM separate_filter_dependencies WHERE s.x > 0 AND a < b;
 ----
 30
+
+# Result checks alone cannot detect the loss of a statistics-only predicate.
+# The dynamic filter covers every e value, so only a < b can prune row groups.
+statement ok
+ATTACH '{TEST_DIR}/filter_dependencies_pruned.duckdb' AS filter_dependencies_pruned (ROW_GROUP_SIZE 2048);
+
+statement ok
+CREATE TABLE filter_dependencies_pruned.t AS
+SELECT i AS a, i % 100 + 1 AS b, i % 5 AS e FROM range(8192) r(i);
+
+statement ok
+CHECKPOINT filter_dependencies_pruned;
+
+query II
+EXPLAIN ANALYZE
+SELECT count(*) FROM filter_dependencies_pruned.t
+JOIN (VALUES (0), (1), (2), (3), (4)) keys(e) USING (e) WHERE a < b;
+----
+analyzed_plan	<REGEX>:.*Dynamic Filters:.*Row Groups Scanned: 1 / 4.*
+
+query I
+SELECT count(*) FROM filter_dependencies_pruned.t
+JOIN (VALUES (0), (1), (2), (3), (4)) keys(e) USING (e) WHERE a < b;
+----
+100

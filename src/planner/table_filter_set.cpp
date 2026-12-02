@@ -448,12 +448,12 @@ void TableFilterSet::RemapColumns(const std::function<ProjectionIndex(Projection
 	for (auto &entry : filters) {
 		result.PushFilter(remap(entry.first), std::move(entry.second));
 	}
-	for (const auto &filter : multi_column_filters) {
-		auto copy = ExpressionFilter::GetExpressionFilter(*filter, "TableFilterSet::RemapColumns").Copy();
-		for (auto &column : copy->column_indexes) {
+	for (auto &filter : multi_column_filters) {
+		auto &expression_filter = ExpressionFilter::GetExpressionFilter(*filter, "TableFilterSet::RemapColumns");
+		for (auto &column : expression_filter.column_indexes) {
 			column = remap(column);
 		}
-		result.PushMultiColumnFilter(std::move(copy));
+		result.PushMultiColumnFilter(std::move(filter));
 	}
 	*this = std::move(result);
 }
