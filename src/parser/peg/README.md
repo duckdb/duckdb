@@ -412,9 +412,11 @@ Hints are tried in this order:
 2. the regular recovery rules,
 3. the generic repairs of `syntax_error.cpp` (quoting a keyword, correcting a misspelled keyword, a missing or stray
    token, a misplaced clause, ...),
-4. text that is not SQL: a first word that no statement starts with, several names in a row,
+4. a statement without the keyword it starts with (`a AS (...) SELECT ...` lacks `WITH`),
 5. the `fallback` recovery rules,
-6. the list of what the grammar expected; at the end of the input, that the statement is incomplete and which
+6. a comma that makes the statement parse behind a word that may be an alias (`SELECT a b c`): the comma is named,
+   without a suggested statement,
+7. the list of what the grammar expected; at the end of the input, that the statement is incomplete and which
    bracket is still open.
 
 A recovery rule provides the hint line of the syntax error and its location, and its name is added to the extra info

@@ -60,14 +60,3 @@ SELECT a FROM t WHERE a > 1 # only the large ones
 ----
 # does not start a comment: use -- for a comment to the end of the line, or /* ... */
 
-# a list bullet in front of a statement is not a missing semicolon
-statement error
-- SELECT a FROM t
-----
-a statement cannot start with -: it looks like a list bullet or a diff marker, remove it
-
-statement error
-* SELECT a FROM t
-----
-a statement cannot start with *: it looks like a list bullet or a diff marker, remove it
-

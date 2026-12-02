@@ -147,16 +147,17 @@ SELECT a FROM t WHERE a =
 ----
 The statement is incomplete. Expected one of: "ALL", "ANY", "NOT", "SOME", an expression
 
-# a comma is missing in front of an item, not after a word that may be an alias
+# a comma is missing in front of an item; after a word that may be an alias the comma is named, but no statement is
+# suggested, since the comma may also belong in front of that word
 statement error
 SELECT a b c FROM t
 ----
-"a b c": several names in a row are not SQL. If they are items of a list, separate them with commas; if this is prose around the query, remove it
+Missing ","
 
 statement error
 SELECT a b, c d e FROM t
 ----
-"c d e": several names in a row are not SQL. If they are items of a list, separate them with commas; if this is prose around the query, remove it
+Missing ","
 
 statement error
 SELECT a count(*) FROM t
@@ -296,53 +297,24 @@ SELECT a FROM t OR DER BY a
 ----
 Did you mean "ORDER"?
 
-# characters that are not SQL
-statement error
-SELECT a FROM t WHERE d >= DATE ‘1994-01-01’
-----
-"‘" is a typographic (curly) quote: write a straight single quote (') around strings and a straight double quote (") around names
-
-statement error
-SELECT a − b FROM t
-----
-"−" is a mathematical symbol outside ASCII: write the operator in ASCII (- for minus, <> for not equal, <= and >=, * and /)
-
-statement error
-SELECT a FROM t WHERE a ≠ 1
-----
-"≠" is a mathematical symbol outside ASCII: write the operator in ASCII (- for minus, <> for not equal, <= and >=, * and /)
-
-statement error
-SELECT a FROM t WHERE a = \'x\'
-----
-A backslash is not SQL: remove it. Quotes and line breaks are not escaped with a backslash (a single quote inside a string is written twice: ''), and client commands such as \d or \g are not SQL either
-
-statement error
-SELECT a,\n b FROM t
-----
-A backslash is not SQL: remove it. Quotes and line breaks are not escaped with a backslash (a single quote inside a string is written twice: ''), and client commands such as \d or \g are not SQL either
-
+# letters of any script are names
 statement error
 SELECT größe FROM t WHERE
 ----
 The statement is incomplete. Expected an expression
 
-# text that is not SQL
+# a token in front of a statement that no statement starts with is named; no statement is suggested for an operator
 statement error
-Sure! Here is the query: SELECT a FROM t
+- SELECT a FROM t
 ----
-"Sure" does not start a SQL statement. If this is prose or a label in front of the query, remove it: only SQL can be run
+Unexpected "-"
 
 statement error
-Action: SELECT a FROM t
+>>> SELECT a FROM t
 ----
-"Action" does not start a SQL statement. If this is prose or a label in front of the query, remove it: only SQL can be run
+Unexpected ">>>"
 
-statement error
-SELECT a FROM t GROUP BY a Let me know if you need anything else
-----
-"a Let me know": several names in a row are not SQL. If they are items of a list, separate them with commas; if this is prose around the query, remove it
-
+# a statement without the keyword it starts with
 statement error
 a AS (SELECT 1) SELECT * FROM a
 ----

@@ -1074,10 +1074,10 @@ TEST_CASE("What a syntax error hint says to write parses and binds on a schema",
 	}
 	vector<string> files;
 	for (auto &name :
-	     {"recovery_rules/artefacts", "recovery_rules/behaviour", "recovery_rules/case", "recovery_rules/clause_order",
-	      "recovery_rules/copy", "recovery_rules/cte", "recovery_rules/ddl", "recovery_rules/dml",
-	      "recovery_rules/expressions", "recovery_rules/fallback", "recovery_rules/joins", "recovery_rules/statements",
-	      "recovery_rules/subqueries", "syntax_error_hints", "syntax_error_repairs", "syntax_error_safety"}) {
+	     {"recovery_rules/behaviour", "recovery_rules/case", "recovery_rules/clause_order", "recovery_rules/copy",
+	      "recovery_rules/cte", "recovery_rules/ddl", "recovery_rules/dml", "recovery_rules/expressions",
+	      "recovery_rules/fallback", "recovery_rules/joins", "recovery_rules/statements", "recovery_rules/subqueries",
+	      "syntax_error_hints", "syntax_error_repairs", "syntax_error_safety"}) {
 		files.push_back(string("test/sql/parser/") + name + ".test");
 	}
 	// The statements whose suggestion parses but does not bind here, with the binder's reason. None is the hint's
@@ -1885,10 +1885,7 @@ TEST_CASE("Recovery rules name themselves and stay silent on statements that onl
 
 	// text in front of a statement is named for what it is, not as a missing semicolon
 	vector<pair<string, string>> covered {{"# 2 queries follow\nSELECT count(*) FROM t", "HashCommentAtStart"},
-	                                      {"# count the rows\nSELECT count(*) FROM t", "HashComment"},
-	                                      {"- SELECT a FROM t", "ListBullet"},
-	                                      {">>> SELECT a FROM t", "PromptEcho"},
-	                                      {"SELECT a FROM t </s>", "ClosingTag"}};
+	                                      {"# count the rows\nSELECT count(*) FROM t", "HashComment"}};
 	for (auto &entry : covered) {
 		INFO(entry.first);
 		result = con.Query(entry.first);
@@ -1942,7 +1939,7 @@ static string SyntaxErrorOf(const ParserOptions &options, const string &sql) {
 
 TEST_CASE("Recovery rules are built on demand, also by statements that fail at the same time",
           "[api][grammar_extension]") {
-	// statements that need different rules: other dialects, clause order, artefacts, and some that need none
+	// statements that need different rules: other dialects, clause order, and some that need none
 	vector<string> statements {"SELECT TOP 5 a FROM t",
 	                           "SELECT a FROM t LIMIT 5, 10",
 	                           "SELECT a FROM t MINUS SELECT a FROM u",
@@ -1951,7 +1948,6 @@ TEST_CASE("Recovery rules are built on demand, also by statements that fail at t
 	                           "SELECT a FROM t WHERE b = 1 SELECT a FROM u",
 	                           "CREATE TABLE x (a INT AUTO_INCREMENT)",
 	                           "SELECT CASE WHEN a = 1 THEN 2 ELSIF a = 2 THEN 3 END FROM t",
-	                           "SELECT a FROM t </s>",
 	                           "UPSERT INTO t VALUES (1)",
 	                           "SELECT a FRO t",
 	                           "SELECT (((a FROM t"};

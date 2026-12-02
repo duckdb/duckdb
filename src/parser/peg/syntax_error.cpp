@@ -10,8 +10,6 @@
 #include "duckdb/parser/peg/tokenizer/parser_tokenizer.hpp"
 #include "duckdb/parser/peg/transformer/peg_transformer.hpp"
 #include "duckdb/common/exception.hpp"
-#include "utf8proc.hpp"
-#include "utf8proc_wrapper.hpp"
 
 #include <algorithm>
 #include <utility>
@@ -1244,96 +1242,8 @@ string KeywordSubstitutionHint(const vector<MatcherToken> &statement, idx_t erro
 	return "Did you mean \"" + repairs[0] + "\" instead of \"" + statement[error_index].text + "\"?";
 }
 
-//! A token that starts with a typographic character: a curly quote, a dash or a mathematical operator that a word
-//! processor or a language model wrote in place of the plain character. Letters and digits of any script are names.
-string TypographicCharacterHint(const MatcherToken &token) {
-	if (token.type == TokenType::OPERATOR && token.text == "\\") {
-		// not typographic, but just as foreign to SQL: what a program leaves when it escapes a string twice
-		return "A backslash is not SQL: remove it. Quotes and line breaks are not escaped with a backslash (a single "
-		       "quote inside a string is written twice: ''), and client commands such as \\d or \\g are not SQL "
-		       "either";
-	}
-	if (token.text.empty() || token.type == TokenType::STRING_LITERAL || token.type == TokenType::COMMENT ||
-	    token.text[0] == '"' || token.text[0] == '`') {
-		return string();
-	}
-	// an invisible character inside a word: a line separator, a zero-width space, a byte order mark
-	for (idx_t position = 0; position < token.text.size();) {
-		if (static_cast<unsigned char>(token.text[position]) < 0x80) {
-			position++;
-			continue;
-		}
-		int length = 0;
-		auto character = Utf8Proc::UTF8ToCodepoint(token.text.c_str() + position, length, token.text.size() - position);
-		if (character < 0 || length <= 0) {
-			break;
-		}
-		const char *kind = nullptr;
-		switch (utf8proc_category(character)) {
-		case UTF8PROC_CATEGORY_ZL:
-			kind = "a line separator";
-			break;
-		case UTF8PROC_CATEGORY_ZP:
-			kind = "a paragraph separator";
-			break;
-		case UTF8PROC_CATEGORY_CF:
-			kind = "a formatting character such as a zero-width space or a byte order mark";
-			break;
-		case UTF8PROC_CATEGORY_ZS:
-			kind = "a space that is not the ASCII space";
-			break;
-		default:
-			break;
-		}
-		if (kind) {
-			return "There is an invisible character here (U+" +
-			       StringUtil::Upper(StringUtil::Format("%04x", character)) + ", " + kind +
-			       "): replace it with a plain space or line break";
-		}
-		position += NumericCast<idx_t>(length);
-	}
-	if (static_cast<unsigned char>(token.text[0]) < 0x80) {
-		return string();
-	}
-	int size = 0;
-	auto codepoint = Utf8Proc::UTF8ToCodepoint(token.text.c_str(), size, token.text.size());
-	if (codepoint < 0 || size <= 0) {
-		return string();
-	}
-	string plain;
-	switch (utf8proc_category(codepoint)) {
-	case UTF8PROC_CATEGORY_PI:
-	case UTF8PROC_CATEGORY_PF:
-		plain = "a typographic (curly) quote: write a straight single quote (') around strings and a straight double "
-		        "quote (\") around names";
-		break;
-	case UTF8PROC_CATEGORY_PD:
-		plain = "a typographic dash: write the ASCII minus sign (-)";
-		break;
-	case UTF8PROC_CATEGORY_SM:
-		plain = "a mathematical symbol outside ASCII: write the operator in ASCII (- for minus, <> for not equal, "
-		        "<= and >=, * and /)";
-		break;
-	case UTF8PROC_CATEGORY_PS:
-	case UTF8PROC_CATEGORY_PE:
-	case UTF8PROC_CATEGORY_PO:
-		plain = "punctuation outside ASCII: write the plain ASCII character";
-		break;
-	default:
-		return string();
-	}
-	return "\"" + token.text.substr(0, NumericCast<idx_t>(size)) + "\" is " + plain;
-}
-
-//! A word that the grammar does not know and that is not quoted: neither a keyword nor a word that some rule matches
-//! literally (MEASURES and PATTERN in MATCH_RECOGNIZE)
-bool IsPlainWord(const MatcherToken &token, const PEGKeywordHelper &keyword_helper) {
-	return IsWordToken(token) && !keyword_helper.IsKeyword(token.text) && !keyword_helper.IsGrammarWord(token.text);
-}
-
 //! The statement does not begin with anything a statement can begin with, and fails right there. If exactly one
 //! of the keywords that start a statement makes it parse, that keyword is missing (a AS (...) SELECT ... lacks WITH).
-//! Otherwise it is text or a label in front of the query ("Sure! Here is the query: SELECT ...", "Action: SELECT").
 string NotAStatementHint(const vector<MatcherToken> &statement, idx_t error_index, const CompiledGrammar &grammar,
                          const ParserOptions &options, const ExpectedTokens &statement_starts) {
 	static constexpr idx_t MAX_FAILURE_DISTANCE = 3;
@@ -1365,38 +1275,7 @@ string NotAStatementHint(const vector<MatcherToken> &statement, idx_t error_inde
 	if (repairs.size() == 1) {
 		return "Missing \"" + repairs[0] + "\"";
 	}
-	return "\"" + statement[0].text +
-	       "\" does not start a SQL statement. If this is prose or a label in front of the query, remove it: only "
-	       "SQL can be run";
-}
-
-//! Three or more plain words in a row around the failure: SQL has no such sequence (a name is followed by at most
-//! an alias), so this is prose around the query or a list without its commas. Returns the range of the words.
-bool FindWordRun(const vector<MatcherToken> &statement, idx_t error_index, const PEGKeywordHelper &keyword_helper,
-                 idx_t &run_start, idx_t &run_end) {
-	static constexpr idx_t MIN_WORDS = 3;
-	static constexpr idx_t MAX_SHOWN_WORDS = 6;
-	// the run the failing token is part of, or the one that starts right after it
-	idx_t anchor = error_index;
-	if (anchor < statement.size() && !IsPlainWord(statement[anchor], keyword_helper)) {
-		anchor++;
-	}
-	if (anchor >= statement.size() || !IsPlainWord(statement[anchor], keyword_helper)) {
-		return false;
-	}
-	run_start = anchor;
-	while (run_start > 0 && IsPlainWord(statement[run_start - 1], keyword_helper)) {
-		run_start--;
-	}
-	run_end = anchor;
-	while (run_end < statement.size() && IsPlainWord(statement[run_end], keyword_helper)) {
-		run_end++;
-	}
-	if (run_end - run_start < MIN_WORDS) {
-		return false;
-	}
-	run_end = MinValue<idx_t>(run_end, run_start + MAX_SHOWN_WORDS);
-	return true;
+	return string();
 }
 
 //! The text between the first pair of double quotes: what a Did you mean "X"? or Missing "X" hint names
@@ -1945,13 +1824,6 @@ SyntaxHint FindHint(const TokenIterator &tokens, idx_t statement_start, idx_t er
 	if (recovery_rules.Find(false, recovery_hint)) {
 		return recovery_hint;
 	}
-	// a character that only looks like the one SQL uses
-	for (idx_t back = 0; back < 2 && back <= relative_error && !at_end; back++) {
-		auto typographic = TypographicCharacterHint(tokens.GetToken(error_index - back));
-		if (!typographic.empty()) {
-			return {typographic, error_index - back};
-		}
-	}
 	auto expected = ComputeExpectedTokens(tokens, statement_start, error_index, grammar, options);
 	vector<idx_t> quoted;
 	if (!FindKeywordsToQuote(statement, relative_error, grammar, options, quoted)) {
@@ -2173,46 +2045,19 @@ SyntaxHint FindRepairHint(const TokenIterator &tokens, idx_t statement_start, id
 		return {IncompleteStatementHint(tokens, statement_start, error_index, expected, grammar.GetKeywordHelper()),
 		        error_index};
 	}
-	idx_t run_start, run_end;
-	if (FindWordRun(statement, relative_error, grammar.GetKeywordHelper(), run_start, run_end)) {
-		SyntaxHint hint("\"" + TokenRangeText(statement, run_start, run_end, tokens.Source()) +
-		                    "\": several names in a row are not SQL. If they are items of a list, separate them "
-		                    "with commas; if this is prose around the query, remove it",
-		                statement_start + run_start);
-		hint.last_index = statement_start + run_end - 1;
-		return hint;
+	// A comma makes the statement parse, but the word in front of it may be an alias, so the comma may as well
+	// belong one word earlier (SELECT a b c): the comma is named and no statement is suggested
+	if (expected.HasKeyword(",") &&
+	    EditRepairs(tokens, statement_start, error_index, EditKind::INSERT, grammar, options, ",")) {
+		return {"Missing \",\"", error_index};
+	}
+	// The statement starts with a token that no statement starts with and parses without it. The token is named and
+	// no statement is suggested: an operator may be what is left of something that is missing in front of it
+	if (relative_error == 0 && !expected.AcceptsIdentifiers() && IsDroppable(error_token, grammar.GetKeywordHelper()) &&
+	    EditRepairs(tokens, statement_start, error_index, EditKind::DELETE, grammar, options)) {
+		return {"Unexpected \"" + error_token.text + "\"", error_index};
 	}
 	return {DescribeExpected(expected, grammar.GetKeywordHelper()), error_index};
-}
-
-//! The text with characters that cannot be seen written as <U+XXXX>
-string VisibleText(const string &text) {
-	string result;
-	for (idx_t position = 0; position < text.size();) {
-		if (static_cast<unsigned char>(text[position]) < 0x80) {
-			result += text[position++];
-			continue;
-		}
-		int length = 0;
-		auto character = Utf8Proc::UTF8ToCodepoint(text.c_str() + position, length, text.size() - position);
-		if (character < 0 || length <= 0) {
-			result += text.substr(position);
-			break;
-		}
-		switch (utf8proc_category(character)) {
-		case UTF8PROC_CATEGORY_ZL:
-		case UTF8PROC_CATEGORY_ZP:
-		case UTF8PROC_CATEGORY_CF:
-		case UTF8PROC_CATEGORY_ZS:
-			result += "<U+" + StringUtil::Upper(StringUtil::Format("%04x", character)) + ">";
-			break;
-		default:
-			result += text.substr(position, NumericCast<idx_t>(length));
-			break;
-		}
-		position += NumericCast<idx_t>(length);
-	}
-	return result;
 }
 
 //! The token behind the last token of the statement at `statement_start`: its terminator, or the end of the input
@@ -2647,7 +2492,7 @@ SyntaxErrorMessage BuildMessage(const TokenIterator &tokens, idx_t statement_sta
 			report_index--;
 		}
 	} else {
-		result.message = "syntax error at or near \"" + VisibleText(tokens.GetToken(report_index).text) + "\"";
+		result.message = "syntax error at or near \"" + tokens.GetToken(report_index).text + "\"";
 	}
 	if (!hint.text.empty()) {
 		result.message += "\n" + hint.text;

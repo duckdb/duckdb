@@ -150,12 +150,11 @@ SELECT * FROM t GROUP x
 ----
 Missing "BY"
 
-# b may be an alias of a or a column of its own: no comma is suggested
 statement error
 SELECT a b c FROM t
 ----
-syntax error at or near "a"
-"a b c": several names in a row are not SQL. If they are items of a list, separate them with commas; if this is prose around the query, remove it
+syntax error at or near "c"
+Missing ","
 
 # LIMIT ALL would parse, but an expression is what the user most likely forgot
 statement error
