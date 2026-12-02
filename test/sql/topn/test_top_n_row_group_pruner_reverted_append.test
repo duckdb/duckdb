@@ -1,0 +1,185 @@
+# name: test/sql/topn/test_top_n_row_group_pruner_reverted_append.test
+# description: Limit pruning must not trust min/max bounds left behind by a reverted append
+# group: [topn]
+
+# forced commit failures are incompatible with alternative verification and reload configs
+require no_alternative_verify
+
+require skip_reload
+
+load {TEST_DIR}/top_n_pruner_reverted_append.db
+
+statement ok
+SET wal_autocheckpoint = '1TB';
+
+statement ok
+ATTACH '{TEST_DIR}/top_n_pruner_reverted_append_data.db' AS d (STORAGE_VERSION 'latest', ROW_GROUP_SIZE 2048);
+
+foreach dtype BIGINT DECIMAL(18,0) DECIMAL(40,0)
+
+# RG 0 has one non-NULL (0) and 2046 NULLs; a reverted append widens its bounds to [0, 1]
+statement ok
+CREATE OR REPLACE TABLE d.t (v {dtype});
+
+statement ok
+INSERT INTO d.t VALUES (0);
+
+statement ok
+INSERT INTO d.t SELECT NULL FROM range(2046);
+
+statement ok
+SET debug_force_commit_failure = true;
+
+statement error
+INSERT INTO d.t VALUES (1);
+----
+Forced commit failure
+
+statement ok
+SET debug_force_commit_failure = false;
+
+statement ok
+INSERT INTO d.t VALUES (NULL);
+
+statement ok
+INSERT INTO d.t SELECT (range + 200000)::{dtype} FROM range(2048);
+
+# the reverted value 1 must not satisfy the limit and prune RG 1
+query I
+SELECT v FROM d.t ORDER BY v LIMIT 2;
+----
+0
+200000
+
+# all-NULL RG 0 whose stats gain a non-NULL bound from a reverted append
+statement ok
+CREATE OR REPLACE TABLE d.t_null (v {dtype});
+
+statement ok
+INSERT INTO d.t_null SELECT NULL FROM range(2047);
+
+statement ok
+SET debug_force_commit_failure = true;
+
+statement error
+INSERT INTO d.t_null VALUES (1);
+----
+Forced commit failure
+
+statement ok
+SET debug_force_commit_failure = false;
+
+statement ok
+INSERT INTO d.t_null VALUES (NULL);
+
+statement ok
+INSERT INTO d.t_null SELECT (range + 200000)::{dtype} FROM range(2048);
+
+query I
+SELECT v FROM d.t_null ORDER BY v LIMIT 1;
+----
+200000
+
+query I
+SELECT v FROM d.t_null ORDER BY v DESC LIMIT 1;
+----
+202047
+
+# descending order: RG 0 has one non-NULL (9), reverted append widens its bounds to [8, 9]
+statement ok
+CREATE OR REPLACE TABLE d.t_desc (v {dtype});
+
+statement ok
+INSERT INTO d.t_desc VALUES (9);
+
+statement ok
+INSERT INTO d.t_desc SELECT NULL FROM range(2046);
+
+statement ok
+SET debug_force_commit_failure = true;
+
+statement error
+INSERT INTO d.t_desc VALUES (8);
+----
+Forced commit failure
+
+statement ok
+SET debug_force_commit_failure = false;
+
+statement ok
+INSERT INTO d.t_desc VALUES (NULL);
+
+statement ok
+INSERT INTO d.t_desc SELECT 2::{dtype} FROM range(2048);
+
+query I
+SELECT v FROM d.t_desc ORDER BY v DESC LIMIT 2;
+----
+9
+2
+
+# overlapping bounds: reverted [1, 100] in all-NULL RG 0 overlaps [50, 150] in RG 1
+statement ok
+CREATE OR REPLACE TABLE d.t_ovl (v {dtype});
+
+statement ok
+INSERT INTO d.t_ovl SELECT NULL FROM range(2046);
+
+statement ok
+SET debug_force_commit_failure = true;
+
+statement error
+INSERT INTO d.t_ovl VALUES (1), (100);
+----
+Forced commit failure
+
+statement ok
+SET debug_force_commit_failure = false;
+
+statement ok
+INSERT INTO d.t_ovl VALUES (NULL), (NULL);
+
+statement ok
+INSERT INTO d.t_ovl SELECT (50 + (range % 101))::{dtype} FROM range(2048);
+
+query I
+SELECT v FROM d.t_ovl ORDER BY v LIMIT 1;
+----
+50
+
+endloop
+
+# ALTER TABLE ADD COLUMN copies the row group and must preserve the reverted-append flag
+statement ok
+ALTER TABLE d.t ADD COLUMN extra INTEGER DEFAULT 0;
+
+query I
+SELECT v FROM d.t ORDER BY v LIMIT 2;
+----
+0
+200000
+
+# checkpointing rewrites the row groups and keeps exact results across a restart
+statement ok
+CHECKPOINT d;
+
+restart
+
+statement ok
+ATTACH '{TEST_DIR}/top_n_pruner_reverted_append_data.db' AS d;
+
+query I
+SELECT v FROM d.t ORDER BY v LIMIT 2;
+----
+0
+200000
+
+query I
+SELECT v FROM d.t_null ORDER BY v LIMIT 1;
+----
+200000
+
+query I
+SELECT v FROM d.t_ovl ORDER BY v LIMIT 1;
+----
+50

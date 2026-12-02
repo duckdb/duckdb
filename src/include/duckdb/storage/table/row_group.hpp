@@ -280,7 +280,7 @@ public:
 	                          const ColumnSegmentInfoScanOptions &options = ColumnSegmentInfoScanOptions {});
 	static PartitionStatistics GetPartitionStats(SegmentNode<RowGroup> &row_group, TransactionData transaction);
 	//! Whether the statistics of the given column describe exactly the rows visible to the transaction.
-	//! Deleted, updated, or invisible rows leave the statistics as a superset of the visible values, so a
+	//! Deleted, updated, reverted, or invisible rows leave the statistics as a superset of the visible values, so a
 	//! statistics bound is then not necessarily attained by any row visible to the transaction.
 	bool ColumnStatsReflectVisibleRows(const StorageIndex &column_idx, TransactionData transaction);
 
@@ -368,6 +368,8 @@ private:
 	//! Whether or not `row_number_column_data` is loaded (mutable because `const` can lazy load)
 	mutable atomic<bool> row_number_is_loaded;
 	atomic<bool> has_changes;
+	//! Whether an append into this row group was reverted, which can leave column statistics broader than its rows
+	atomic<bool> has_reverted_appends;
 };
 
 } // namespace duckdb
