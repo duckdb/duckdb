@@ -218,6 +218,7 @@ idx_t ChunkVectorInfo::TemplatedGetSelVector(const SnapshotView &view, optional_
 				}
 				return count;
 			}
+			// deleted rows are often scattered, so a branch per row mispredicts
 			for (idx_t i = 0; i < max_count; i++) {
 				sel_vector->AppendIf(count, i, !DELETE_OP::IsDeleted(view, deleted[i]));
 			}
