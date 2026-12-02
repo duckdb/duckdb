@@ -17,7 +17,6 @@
 
 namespace duckdb {
 class ExpressionExecutor;
-class LogicalGet;
 struct DynamicFilterData;
 
 class BoundFunctionExpression;
@@ -119,10 +118,6 @@ public:
 	bool Equals(const ExpressionFilter &other) const;
 	unique_ptr<ExpressionFilter> Copy() const;
 	unique_ptr<Expression> ToExpression(const Expression &column) const override;
-	//! Bind dense filter inputs to their logical scan columns for projection rewriting.
-	unique_ptr<Expression> ToExpression(const LogicalGet &get, array_ptr<const ProjectionIndex> columns) const;
-	//! Bind a logical scan expression back to dense inputs in first-reference order.
-	static unique_ptr<ExpressionFilter> TryBindMapped(const LogicalGet &get, unique_ptr<Expression> expr);
 	void Serialize(Serializer &serializer) const override;
 	static unique_ptr<TableFilter> Deserialize(Deserializer &deserializer);
 	static void ReplaceExpressionRecursive(unique_ptr<Expression> &expr, const Expression &column,

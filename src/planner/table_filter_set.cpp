@@ -415,6 +415,14 @@ void TableFilterSet::PushMultiColumnFilter(unique_ptr<TableFilter> filter) {
 			throw InternalException("Cannot push a multi-column filter over an invalid ProjectionIndex");
 		}
 	}
+	// Visible references address the declared scan inputs; the optional predicate has its own argument positions.
+	ExpressionIterator::EnumerateExpression(*expression_filter.expr, [&](const Expression &expression) {
+		if (expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF ||
+		    (expression.GetExpressionClass() == ExpressionClass::BOUND_REF &&
+		     expression.Cast<BoundReferenceExpression>().Index() >= expression_filter.column_indexes.size())) {
+			throw InternalException("Multi-column filter reference does not match its scan inputs");
+		}
+	});
 	for (const auto &existing_filter : multi_column_filters) {
 		if (ExpressionFilter::GetExpressionFilter(*existing_filter, "TableFilterSet::PushMultiColumnFilter")
 		        .Equals(expression_filter)) {

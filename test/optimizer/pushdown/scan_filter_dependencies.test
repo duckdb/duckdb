@@ -132,7 +132,7 @@ JOIN (VALUES (0), (1), (2), (3), (4)) keys(e) USING (e) WHERE s.x > 0 AND a < b;
 ----
 50
 
-# A pruning expression over a nested field participates in extract pushdown too.
+# A pruning expression over a nested field retains its whole-column dependency.
 statement ok
 CREATE TABLE filter_dependencies_pruned.nested_hint AS
 SELECT {'x': i, 'unused': repeat('wide', 100)} AS s, i % 100 + 1 AS b, i % 5 AS e
@@ -146,7 +146,7 @@ EXPLAIN ANALYZE
 SELECT count(*) FROM filter_dependencies_pruned.nested_hint
 JOIN (VALUES (0), (1), (2), (3), (4)) keys(e) USING (e) WHERE s.x < b;
 ----
-analyzed_plan	<REGEX>:.*Projections:[^\n]*s\.x.*Row Groups Scanned: 1 / 4.*
+analyzed_plan	<REGEX>:.*Row Groups Scanned: 1 / 4.*
 
 query I
 SELECT count(*) FROM filter_dependencies_pruned.nested_hint
