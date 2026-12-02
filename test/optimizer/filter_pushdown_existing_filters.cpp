@@ -1,4 +1,5 @@
 #include "catch.hpp"
+#include "test_exception_matcher.hpp"
 #include "test_helpers.hpp"
 
 #include "duckdb/common/numeric_utils.hpp"
@@ -252,9 +253,13 @@ TEST_CASE("Optional STRUCT filters retain the unary column contract", "[optimize
 		                                                   make_uniq<BoundConstantExpression>(Value::INTEGER(0)));
 		auto mapped = ExpressionFilter::CreateOptionalFilter(
 		    predicate->Copy(), vector<ProjectionIndex> {ProjectionIndex(0), ProjectionIndex(1)});
-		REQUIRE_THROWS_AS(get.table_filters.SetFilterByColumnIndex(ProjectionIndex(0), mapped->Copy()),
-		                  InternalException);
-		REQUIRE_THROWS_AS(get.table_filters.PushFilter(ProjectionIndex(0), std::move(mapped)), InternalException);
+		REQUIRE_THROWS_MATCHES(get.table_filters.SetFilterByColumnIndex(ProjectionIndex(0), mapped->Copy()),
+		                       std::exception,
+		                       ExceptionMatches(ExceptionType::INTERNAL,
+		                                        Catch::Contains("multi-column filter as a single-column filter")));
+		REQUIRE_THROWS_MATCHES(get.table_filters.PushFilter(ProjectionIndex(0), std::move(mapped)), std::exception,
+		                       ExceptionMatches(ExceptionType::INTERNAL,
+		                                        Catch::Contains("multi-column filter as a single-column filter")));
 		get.table_filters.PushFilter(ProjectionIndex(0), make_uniq<ExpressionFilter>(CreateOptionalFilterExpression(
 		                                                     std::move(predicate), column_type)));
 	}
