@@ -101,6 +101,58 @@ SELECT f_two();
 ----
 <REGEX>:.*must be exactly one expression.*
 
+# a FROM or a named WINDOW clause after the expression is rejected instead of dropped: a missing table would be ignored,
+# and a column of the dropped FROM would bind to the caller
+statement ok
+CREATE FUNCTION f_from_missing(x) LANGUAGE testlang AS 'sql:x + 1 FROM table_that_does_not_exist';
+
+statement error
+SELECT f_from_missing(1);
+----
+<REGEX>:.*The replacement for "f_from_missing" returned by language "testlang" must be exactly one expression, with nothing after it.*
+
+statement ok
+CREATE FUNCTION captured_column() LANGUAGE testlang AS 'sql:x FROM (VALUES (99)) AS generated(x)';
+
+statement error
+SELECT captured_column() FROM (VALUES (7)) AS caller(x);
+----
+<REGEX>:.*must be exactly one expression, with nothing after it.*
+
+statement ok
+CREATE FUNCTION f_window() LANGUAGE testlang AS 'sql:42 WINDOW w AS (ORDER BY 1)';
+
+statement error
+SELECT f_window();
+----
+<REGEX>:.*must be exactly one expression, with nothing after it.*
+
+# ... and so is an alias, which a macro body does not take either
+statement ok
+CREATE FUNCTION f_alias(x) LANGUAGE testlang AS 'sql:x + 1 AS y';
+
+statement error
+SELECT f_alias(1);
+----
+<REGEX>:.*The replacement for "f_alias" returned by language "testlang" must be exactly one expression, with nothing after it.*
+
+# FROM inside an expression, and a subquery with its own FROM and WINDOW, are part of the one expression
+statement ok
+CREATE FUNCTION f_from_inside(x) LANGUAGE testlang AS 'sql:CASE WHEN x IS DISTINCT FROM 1 THEN extract(year FROM DATE ''2024-01-02'') ELSE 0 END';
+
+query II
+SELECT f_from_inside(1), f_from_inside(2);
+----
+0	2024
+
+statement ok
+CREATE FUNCTION f_window_inside() LANGUAGE testlang AS 'sql:(SELECT sum(i) OVER w FROM range(3) t(i) WINDOW w AS (ORDER BY i) ORDER BY i DESC LIMIT 1)';
+
+query I
+SELECT f_window_inside();
+----
+3
+
 # a replacement is parsed with the builtin parser options, not the session's
 statement ok
 CREATE FUNCTION f_div(x) LANGUAGE testlang AS 'sql:x / 2';
