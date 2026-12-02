@@ -178,7 +178,6 @@ struct ICUStrptime : public ICUDateFunc {
 	static void Parse(DataChunk &args, ExpressionState &state, Vector &result) {
 		D_ASSERT(args.ColumnCount() == 2);
 		const auto &str_arg = args.data[0];
-		const auto &fmt_arg = args.data[1];
 
 		auto &func_expr = state.expr.Cast<BoundFunctionExpression>();
 		auto &info = func_expr.BindInfo()->Cast<ICUStrptimeBindData>();
@@ -186,7 +185,7 @@ struct ICUStrptime : public ICUDateFunc {
 		CalendarPtr calendar_ptr(info.calendar->Copy());
 		auto calendar = calendar_ptr.get();
 
-		D_ASSERT(fmt_arg.GetVectorType() == VectorType::CONSTANT_VECTOR);
+		D_ASSERT(args.data[1].GetVectorType() == VectorType::CONSTANT_VECTOR);
 		UnaryExecutor::Execute<string_t, T>(str_arg, result, [&](string_t input) {
 			T parsed;
 			ParseOne(calendar, cache, input, info.formats, parsed);
