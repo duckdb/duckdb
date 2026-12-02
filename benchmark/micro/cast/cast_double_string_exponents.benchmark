@@ -1,0 +1,15 @@
+# name: benchmark/micro/cast/cast_double_string_exponents.benchmark
+# description: Cast double values with a wide range of exponents to string
+# group: [cast]
+
+name Cast DOUBLE -> VARCHAR (wide exponent range)
+group cast
+
+load
+CREATE TABLE doubles AS SELECT ((hash(i) % 1000000)::DOUBLE / 7) * pow(10, (i % 600) - 300) d FROM range(0, 10000000) tbl(i);
+
+run
+SELECT SUM(LENGTH(CAST(d AS VARCHAR))) FROM doubles
+
+result I
+207945543

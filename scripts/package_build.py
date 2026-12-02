@@ -21,6 +21,7 @@ def third_party_includes():
     includes += [os.path.join('third_party', 'concurrentqueue')]
     includes += [os.path.join('third_party', 'fast_float')]
     includes += [os.path.join('third_party', 'fastpforlib')]
+    includes += [os.path.join('third_party', 'fpfmt')]
     includes += [os.path.join('third_party', 'fmt', 'include')]
     includes += [os.path.join('third_party', 'fsst')]
     includes += [os.path.join('third_party', 'httplib')]

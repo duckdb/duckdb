@@ -1,0 +1,15 @@
+# name: benchmark/micro/cast/cast_double_string_full_precision.benchmark
+# description: Cast double values that need 16-17 significant digits to string
+# group: [cast]
+
+name Cast DOUBLE -> VARCHAR (full precision)
+group cast
+
+load
+CREATE TABLE doubles AS SELECT (hash(i) / 18446744073709551615)::DOUBLE d FROM range(0, 10000000) tbl(i);
+
+run
+SELECT SUM(LENGTH(CAST(d AS VARCHAR))) FROM doubles
+
+result I
+182696378

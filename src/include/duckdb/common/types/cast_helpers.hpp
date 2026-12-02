@@ -190,6 +190,15 @@ struct UhugeintToStringCast {
 	static string_t Format(uhugeint_t value, StringHeap &heap);
 };
 
+struct FloatToStringCast {
+	//! Enough for any float or double, e.g. "-2.2250738585072014e-308"
+	static constexpr idx_t MAX_LENGTH = 32;
+
+	//! Writes the shortest representation that round-trips, in the same layout that fmt's "{}" uses
+	template <class T>
+	static idx_t Format(T value, char *buffer);
+};
+
 struct DateToStringCast {
 	static idx_t YearLength(int32_t &year, idx_t &year_length, bool &add_bc) {
 		// format is YYYY-MM-DD with optional (BC) at the end

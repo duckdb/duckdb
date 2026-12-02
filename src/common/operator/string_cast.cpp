@@ -7,7 +7,96 @@
 #include "duckdb/common/types/time.hpp"
 #include "duckdb/common/types/timestamp.hpp"
 
+#include "fpfmt.hpp"
+
 namespace duckdb {
+
+//===--------------------------------------------------------------------===//
+// Format Float/Double
+//===--------------------------------------------------------------------===//
+static char *WriteExponent(int exponent, char *ptr) {
+	if (exponent < 0) {
+		*ptr++ = '-';
+		exponent = -exponent;
+	} else {
+		*ptr++ = '+';
+	}
+	if (exponent >= 100) {
+		*ptr++ = static_cast<char>('0' + exponent / 100);
+		exponent %= 100;
+	}
+	*ptr++ = static_cast<char>('0' + exponent / 10);
+	*ptr++ = static_cast<char>('0' + exponent % 10);
+	return ptr;
+}
+
+// The layout deliberately matches what duckdb_fmt::format("{}", value) produces (the general format without a
+// precision), since that is what was used before and changing it would change query results.
+template <class T>
+idx_t FloatToStringCast::Format(T value, char *buffer) {
+	auto ptr = buffer;
+	if (std::signbit(value)) {
+		*ptr++ = '-';
+		value = -value;
+	}
+	if (!std::isfinite(value)) {
+		memcpy(ptr, std::isnan(value) ? "nan" : "inf", 3);
+		return NumericCast<idx_t>(ptr + 3 - buffer);
+	}
+	if (value == 0) {
+		memcpy(ptr, "0.0", 3);
+		return NumericCast<idx_t>(ptr + 3 - buffer);
+	}
+
+	uint64_t mantissa;
+	int exponent;
+	duckdb_fpfmt::ShortestDecimal(value, mantissa, exponent);
+	char digit_buffer[20];
+	auto digits_end = digit_buffer + sizeof(digit_buffer);
+	auto digits = NumericHelper::FormatUnsigned<uint64_t>(mantissa, digits_end);
+	auto digit_count = NumericCast<int>(digits_end - digits);
+	// the decimal exponent of the first digit
+	int leading_exponent = digit_count + exponent - 1;
+
+	if (leading_exponent < -4 || leading_exponent >= 16) {
+		*ptr++ = digits[0];
+		if (digit_count > 1) {
+			*ptr++ = '.';
+			memcpy(ptr, digits + 1, NumericCast<idx_t>(digit_count - 1));
+			ptr += digit_count - 1;
+		}
+		*ptr++ = 'e';
+		ptr = WriteExponent(leading_exponent, ptr);
+	} else if (exponent >= 0) {
+		memcpy(ptr, digits, NumericCast<idx_t>(digit_count));
+		ptr += digit_count;
+		memset(ptr, '0', NumericCast<idx_t>(exponent));
+		ptr += exponent;
+		memcpy(ptr, ".0", 2);
+		ptr += 2;
+	} else if (leading_exponent >= 0) {
+		auto integer_digits = leading_exponent + 1;
+		memcpy(ptr, digits, NumericCast<idx_t>(integer_digits));
+		ptr += integer_digits;
+		*ptr++ = '.';
+		memcpy(ptr, digits + integer_digits, NumericCast<idx_t>(digit_count - integer_digits));
+		ptr += digit_count - integer_digits;
+	} else {
+		*ptr++ = '0';
+		*ptr++ = '.';
+		auto zeros = -leading_exponent - 1;
+		memset(ptr, '0', NumericCast<idx_t>(zeros));
+		ptr += zeros;
+		memcpy(ptr, digits, NumericCast<idx_t>(digit_count));
+		ptr += digit_count;
+	}
+	auto length = NumericCast<idx_t>(ptr - buffer);
+	D_ASSERT(length <= MAX_LENGTH);
+	return length;
+}
+
+template idx_t FloatToStringCast::Format(float value, char *buffer);
+template idx_t FloatToStringCast::Format(double value, char *buffer);
 
 //===--------------------------------------------------------------------===//
 // Cast Numeric -> String
@@ -62,14 +151,16 @@ duckdb::string_t StringCast::Operation(hugeint_t input, StringHeap &heap) {
 
 template <>
 string_t StringCast::Operation(float input, StringHeap &heap) {
-	std::string s = duckdb_fmt::format("{}", input);
-	return heap.AddString(s);
+	char buffer[FloatToStringCast::MAX_LENGTH];
+	auto length = FloatToStringCast::Format(input, buffer);
+	return heap.AddString(buffer, length);
 }
 
 template <>
 string_t StringCast::Operation(double input, StringHeap &heap) {
-	std::string s = duckdb_fmt::format("{}", input);
-	return heap.AddString(s);
+	char buffer[FloatToStringCast::MAX_LENGTH];
+	auto length = FloatToStringCast::Format(input, buffer);
+	return heap.AddString(buffer, length);
 }
 
 template <>
