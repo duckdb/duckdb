@@ -63,7 +63,7 @@ void TableScanState::Initialize(vector<StorageIndex> column_ids_p, optional_ptr<
 }
 
 const vector<StorageIndex> &TableScanState::GetColumnIds() {
-	D_ASSERT(!column_ids.empty());
+	// a scan can be initialized without columns - it then only produces the cardinality
 	return column_ids;
 }
 
@@ -400,7 +400,7 @@ bool CollectionScanState::InitializeRowGroupScan(SegmentNode<RowGroup> &node, sh
 	if (max_row_group_row == 0) {
 		return false;
 	}
-	D_ASSERT(!column_scans.empty());
+	D_ASSERT(column_scans.size() == GetColumnIds().size());
 	return true;
 }
 

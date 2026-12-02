@@ -396,6 +396,8 @@ public:
 
 	idx_t left_tuple;
 	idx_t right_tuple;
+	SelectionVector left_matches;
+	SelectionVector right_matches;
 
 	OuterJoinMarker left_outer;
 
@@ -609,18 +611,24 @@ void PhysicalNestedLoopJoin::ResolveRightSemiJoin(ExecutionContext &context, Dat
 
 OperatorResultType PhysicalNestedLoopJoin::ResolveComplexJoin(ExecutionContext &context, DataChunk &input,
                                                               DataChunk &chunk, OperatorState &state_p) const {
+	enum class RHSScanMode : uint8_t { SCAN, REUSE };
 	auto &state = state_p.Cast<PhysicalNestedLoopJoinState>();
 	auto &gstate = sink_state->Cast<NestedLoopJoinGlobalState>();
 
 	idx_t match_count;
 	do {
+		// Keep a complete single-chunk RHS pinned instead of rescanning it for every input chunk.
+		const auto rhs_scan_mode = state.right_condition.size() == gstate.right_condition_data.Count()
+		                               ? RHSScanMode::REUSE
+		                               : RHSScanMode::SCAN;
 		if (state.fetch_next_right) {
 			// we exhausted the chunk on the right: move to the next chunk on the right
 			state.left_tuple = 0;
 			state.right_tuple = 0;
 			state.fetch_next_right = false;
 			// check if we exhausted all chunks on the RHS
-			if (gstate.right_condition_data.Scan(state.condition_scan_state, state.right_condition)) {
+			if (rhs_scan_mode == RHSScanMode::SCAN &&
+			    gstate.right_condition_data.Scan(state.condition_scan_state, state.right_condition)) {
 				if (!gstate.right_payload_data.Scan(state.payload_scan_state, state.right_payload)) {
 					throw InternalException("Nested loop join: payload and conditions are unaligned!?");
 				}
@@ -646,11 +654,13 @@ OperatorResultType PhysicalNestedLoopJoin::ResolveComplexJoin(ExecutionContext &
 
 			state.left_tuple = 0;
 			state.right_tuple = 0;
-			gstate.right_condition_data.InitializeScan(state.condition_scan_state);
-			gstate.right_condition_data.Scan(state.condition_scan_state, state.right_condition);
+			if (rhs_scan_mode == RHSScanMode::SCAN) {
+				gstate.right_condition_data.InitializeScan(state.condition_scan_state);
+				gstate.right_condition_data.Scan(state.condition_scan_state, state.right_condition);
 
-			gstate.right_payload_data.InitializeScan(state.payload_scan_state);
-			gstate.right_payload_data.Scan(state.payload_scan_state, state.right_payload);
+				gstate.right_payload_data.InitializeScan(state.payload_scan_state);
+				gstate.right_payload_data.Scan(state.payload_scan_state, state.right_payload);
+			}
 			state.fetch_next_left = false;
 		}
 		// now we have a left and a right chunk that we can join together
@@ -665,11 +675,17 @@ OperatorResultType PhysicalNestedLoopJoin::ResolveComplexJoin(ExecutionContext &
 		right_payload.Verify(context.client.db);
 
 		// now perform the join
-		SelectionVector lvector(STANDARD_VECTOR_SIZE), rvector(STANDARD_VECTOR_SIZE);
-		match_count = NestedLoopJoinInner::Perform(state.left_tuple, state.right_tuple, state.left_condition,
-		                                           right_condition, lvector, rvector, conditions);
+		if (!state.left_matches.IsSet()) {
+			state.left_matches.Initialize(STANDARD_VECTOR_SIZE);
+			state.right_matches.Initialize(STANDARD_VECTOR_SIZE);
+		}
+		match_count =
+		    NestedLoopJoinInner::Perform(state.left_tuple, state.right_tuple, state.left_condition, right_condition,
+		                                 state.left_matches, state.right_matches, conditions);
 		// we have finished resolving the join conditions
 		if (match_count > 0) {
+			auto &lvector = state.left_matches;
+			auto &rvector = state.right_matches;
 			// we have matching tuples!
 			// construct the result
 			chunk.Slice(input, lvector, match_count);

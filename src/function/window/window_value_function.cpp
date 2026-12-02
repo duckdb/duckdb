@@ -743,8 +743,9 @@ void WindowLeadLagExecutor::GetData(ExecutionContext &context, DataChunk &eval_c
 			// (3) adjust the value index by adding or subtracting an offset
 			const auto val_offset = LeadLagIndex(wexpr.GetExpressionType(), val_idx, offset);
 			// (4) find the value at that index
+			const auto frame_width = NumericCast<int64_t>(frame.end - frame.start);
 			pair<idx_t, idx_t> nth_index(0, 1);
-			if (val_offset >= 0) {
+			if (val_offset >= 0 && val_offset < frame_width) {
 				nth_index = glstate.value_tree->SelectNth(frames, NumericCast<idx_t>(val_offset));
 			}
 			if (nth_index.second) {

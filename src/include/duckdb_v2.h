@@ -745,6 +745,35 @@ typedef enum DUCKDB_V2_FUNCTION_PROPERTY_VALUE {
 	DUCKDB_V2_FUNCTION_PROPERTY_VALUE_MAX_ENUM = 0x7FFFFFFF,
 } DUCKDB_V2_FUNCTION_PROPERTY_VALUE;
 
+/*!
+ * How the result of a scalar function changes with one of its arguments while the other arguments stay the same. The
+ * optimizer uses it, for example, to turn a filter on the result into a filter on the argument that can skip row groups
+ * by their statistics, or to keep an order through the function. Declared per argument with
+ * `duckdb_v2_scalar_function_set_argument_monotonicity()`, and changed for one call with
+ * `duckdb_v2_scalar_function_bind_set_argument_monotonicity()`. Declaring a monotonicity the function does not have
+ * produces wrong query results. A NULL argument or result is outside the claim.
+ */
+typedef enum DUCKDB_V2_FUNCTION_MONOTONICITY {
+	//! Nothing is known about how the result changes with the argument (default).
+	DUCKDB_V2_FUNCTION_MONOTONICITY_UNKNOWN = 0,
+
+	//! The result does not change with the argument.
+	DUCKDB_V2_FUNCTION_MONOTONICITY_CONSTANT = 1,
+
+	//! A greater argument never gives a smaller result.
+	DUCKDB_V2_FUNCTION_MONOTONICITY_NON_DECREASING = 2,
+
+	//! A greater argument always gives a greater result.
+	DUCKDB_V2_FUNCTION_MONOTONICITY_STRICTLY_INCREASING = 3,
+
+	//! A greater argument never gives a greater result.
+	DUCKDB_V2_FUNCTION_MONOTONICITY_NON_INCREASING = 4,
+
+	//! A greater argument always gives a smaller result.
+	DUCKDB_V2_FUNCTION_MONOTONICITY_STRICTLY_DECREASING = 5,
+	DUCKDB_V2_FUNCTION_MONOTONICITY_MAX_ENUM = 0x7FFFFFFF,
+} DUCKDB_V2_FUNCTION_MONOTONICITY;
+
 /* --- Struct forward declarations for function properties --- */
 
 /* --- Types for function properties --- */
@@ -2065,6 +2094,402 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_connection_progress_get(duckdb_v2_connect
 #endif
 
 /* --- Struct definitions for connection --- */
+
+/* ============================================================================
+ * MODULE: context state
+ * ============================================================================ */
+
+/* --- Enums for context state --- */
+
+/* --- Struct forward declarations for context state --- */
+
+/* --- Types for context state --- */
+
+/*!
+ * A borrowed opaque handle to connection state being set up, received by the init callback of
+ * `duckdb_v2_context_get_or_create_state()` or `duckdb_v2_connection_get_or_create_state()` and valid only for the
+ * duration of that call. Configure it with `duckdb_v2_context_state_set_user_data()` and the callback setters; whatever
+ * is not set stays inert.
+ */
+typedef struct _duckdb_v2_context_state {
+	void *internal_ptr;
+} * duckdb_v2_context_state_handle;
+
+/*!
+ * A borrowed opaque handle to the profile of the query that just ended, received by a connection state's profiling
+ * callback and valid only for the duration of that call. Add text to it with `duckdb_v2_context_state_profile_write()`.
+ */
+typedef struct _duckdb_v2_context_state_profile {
+	void *internal_ptr;
+} * duckdb_v2_context_state_profile_handle;
+
+/* --- Constants for context state --- */
+
+/* --- Function pointer typedefs for context state --- */
+
+/*!
+ * Sets up the connection state of a key that has none yet.
+ *
+ * Runs outside the lock of the connection's registered states, so it may use the context, state functions included.
+ * When the key gets registered while the init runs, by another thread or by the init itself, the state registered first
+ * is kept, and the one this init set up is released as if the init had failed. A failure reported through `err` leaves
+ * the key unregistered and fails the call that triggered the init.
+ */
+typedef void (*duckdb_v2_context_state_init_callback_fn)(duckdb_v2_context_handle context, void *user_data,
+                                                         duckdb_v2_context_state_handle state,
+                                                         duckdb_v2_error_info_handle *err);
+
+/*!
+ * Called when a query starts on the connection, before any of it runs. Called at most once per query, also for the
+ * queries DuckDB runs on behalf of another. No transaction is guaranteed to be active.
+ *
+ * An error reported through `err` fails the query. The query still ends: the query end callbacks of all states, the
+ * rejecting one included, receive the error, and a transaction the query started is rolled back. Inside an explicit
+ * transaction the failure aborts the transaction, as any failed query does.
+ */
+typedef void (*duckdb_v2_context_state_query_begin_callback_fn)(duckdb_v2_context_handle context, void *user_data,
+                                                                duckdb_v2_error_info_handle *err);
+
+/*!
+ * Called when a query ends on the connection, whether it succeeded, failed or was cancelled. The place to drop what was
+ * only meant to last for one query. No transaction is guaranteed to be active.
+ *
+ * The callback cannot fail: there is nothing left to fail.
+ */
+typedef void (*duckdb_v2_context_state_query_end_callback_fn)(duckdb_v2_context_handle context, void *user_data,
+                                                              const char *error, idx_t error_length);
+
+/*!
+ * Called when a transaction starts on the connection, explicitly or automatically. The transaction is active.
+ *
+ * An error reported through `err` fails the statement starting the transaction and rolls the transaction back: the
+ * transaction rollback callbacks of all states run. A query whose transaction is rejected this way does not begin, and
+ * its query begin and end callbacks do not run.
+ */
+typedef void (*duckdb_v2_context_state_transaction_begin_callback_fn)(duckdb_v2_context_handle context, void *user_data,
+                                                                      duckdb_v2_error_info_handle *err);
+
+/*!
+ * Called when a transaction ends on the connection: after it committed, or after it was rolled back, either explicitly
+ * or because its statement failed. A transaction whose commit fails is reported as rolled back. No transaction is
+ * active any longer.
+ *
+ * The callback cannot fail: the transaction has already ended, and its fate does not depend on the callback.
+ */
+typedef void (*duckdb_v2_context_state_transaction_end_callback_fn)(duckdb_v2_context_handle context, void *user_data);
+
+/*!
+ * Called when the text rendering of the profile of a query is written, as `EXPLAIN ANALYZE` does, to let the state add
+ * to it. What the state writes comes out next to what other connection states wrote.
+ */
+typedef void (*duckdb_v2_context_state_profiling_callback_fn)(duckdb_v2_context_state_profile_handle profile,
+                                                              void *user_data, duckdb_v2_error_info_handle *err);
+
+/* --- Functions for context state --- */
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Gets the state registered under a key on the connection of a context, creating it first if there is none.
+ *
+ * The init callback sets up a new state. When several threads race to get the same key, each may run its init, but only
+ * one state is registered, and all of them receive it. The state lives until `duckdb_v2_context_remove_state()` or
+ * until the connection is destroyed, and then releases its user data through the destructor bundled with it. The data
+ * pointer received is the state's user data, valid for as long as the state is.
+ *
+ * Keys are case-sensitive and shared by everything that registers state on the connection, DuckDB's extensions
+ * included: prefix them with the name of the extension. A key held by something that is not state of this API fails the
+ * call.
+ *
+ * history:
+ * - unstable: v2.0.0
+ *
+ * @param context The context whose connection to take the state from.
+ * @param key The key of the state. Borrowed and copied.
+ * @param key_length The length of `key` in bytes. `key` need not be null-terminated and may be NULL only when this is
+ * 0.
+ * @param init Sets up the state if the key has none yet.
+ * @param init_user_data Handed to the init callback. Borrowed for the duration of the call.
+ * @param data Receives the user data of the state, or null if it set none. Optional.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_context_get_or_create_state(duckdb_v2_context_handle context, const char *key,
+                                                                   idx_t key_length,
+                                                                   duckdb_v2_context_state_init_callback_fn init,
+                                                                   void *init_user_data, void **data,
+                                                                   duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Gets the state registered under a key on a connection, creating it first if there is none. The same as
+ * `duckdb_v2_context_get_or_create_state()`, for a connection that is not seen from inside DuckDB.
+ *
+ * history:
+ * - unstable: v2.0.0
+ *
+ * @param conn The connection to take the state from.
+ * @param key The key of the state. Borrowed and copied.
+ * @param key_length The length of `key` in bytes. `key` need not be null-terminated and may be NULL only when this is
+ * 0.
+ * @param init Sets up the state if the key has none yet.
+ * @param init_user_data Handed to the init callback. Borrowed for the duration of the call.
+ * @param data Receives the user data of the state, or null if it set none. Optional.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_connection_get_or_create_state(duckdb_v2_connection_handle conn, const char *key,
+                                                                      idx_t key_length,
+                                                                      duckdb_v2_context_state_init_callback_fn init,
+                                                                      void *init_user_data, void **data,
+                                                                      duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Looks up the state registered under a key on the connection of a context, without creating it.
+ *
+ * `found` receives false if there is no state under the key, and `data` is then left untouched. The data pointer is
+ * valid until the state is removed or the connection is destroyed.
+ *
+ * history:
+ * - unstable: v2.0.0
+ *
+ * @param context The context whose connection to look the state up on.
+ * @param key The key of the state. Borrowed for the duration of the call.
+ * @param key_length The length of `key` in bytes. `key` need not be null-terminated and may be NULL only when this is
+ * 0.
+ * @param found Receives whether the key has state.
+ * @param data Receives the user data of the state, or null if it set none. Optional.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_context_get_state(duckdb_v2_context_handle context, const char *key,
+                                                         idx_t key_length, bool *found, void **data,
+                                                         duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Looks up the state registered under a key on a connection. The same as `duckdb_v2_context_get_state()`.
+ *
+ * history:
+ * - unstable: v2.0.0
+ *
+ * @param conn The connection to look the state up on.
+ * @param key The key of the state. Borrowed for the duration of the call.
+ * @param key_length The length of `key` in bytes. `key` need not be null-terminated and may be NULL only when this is
+ * 0.
+ * @param found Receives whether the key has state.
+ * @param data Receives the user data of the state, or null if it set none. Optional.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_connection_get_state(duckdb_v2_connection_handle conn, const char *key,
+                                                            idx_t key_length, bool *found, void **data,
+                                                            duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Removes the state registered under a key on the connection of a context, destroying its user data. Removing a key
+ * that has no state is not an error.
+ *
+ * The callbacks of the state do not run for any later step of the query or transaction that is under way, and the data
+ * pointer handed out earlier must not be used any longer. A step already in progress, such as a query begin whose
+ * callback of another state removes this one, may still run the callback of this state; the user data is then released
+ * when that step is over. The destructor of the user data runs outside the lock of the connection's registered states,
+ * so it may use the connection.
+ *
+ * history:
+ * - unstable: v2.0.0
+ *
+ * @param context The context whose connection to remove the state from.
+ * @param key The key of the state. Borrowed for the duration of the call.
+ * @param key_length The length of `key` in bytes. `key` need not be null-terminated and may be NULL only when this is
+ * 0.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_context_remove_state(duckdb_v2_context_handle context, const char *key,
+                                                            idx_t key_length, duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Removes the state registered under a key on a connection. The same as `duckdb_v2_context_remove_state()`.
+ *
+ * history:
+ * - unstable: v2.0.0
+ *
+ * @param conn The connection to remove the state from.
+ * @param key The key of the state. Borrowed for the duration of the call.
+ * @param key_length The length of `key` in bytes. `key` need not be null-terminated and may be NULL only when this is
+ * 0.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_connection_remove_state(duckdb_v2_connection_handle conn, const char *key,
+                                                               idx_t key_length, duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Sets the user data of the state, handed to all of its callbacks.
+ *
+ * The opaque handle bundles the pointer with an optional destructor, invoked when the state is removed or its
+ * connection is destroyed. If the state could not be created after all, because its init callback reported an error or
+ * the key got registered meanwhile, the destructor is invoked right away.
+ *
+ * history:
+ * - unstable: v2.0.0
+ *
+ * @param state The state to set the user data of.
+ * @param data Opaque handle bundling the user data pointer plus an optional destructor.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_context_state_set_user_data(duckdb_v2_context_state_handle state,
+                                                                   duckdb_v2_opaque *data,
+                                                                   duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Sets the callback called when a query starts on the connection.
+ *
+ * history:
+ * - unstable: v2.0.0
+ *
+ * @param state The state to set the callback of.
+ * @param callback The callback.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_context_state_set_query_begin_callback(
+    duckdb_v2_context_state_handle state, duckdb_v2_context_state_query_begin_callback_fn callback,
+    duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Sets the callback called when a query ends on the connection.
+ *
+ * history:
+ * - unstable: v2.0.0
+ *
+ * @param state The state to set the callback of.
+ * @param callback The callback.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_context_state_set_query_end_callback(
+    duckdb_v2_context_state_handle state, duckdb_v2_context_state_query_end_callback_fn callback,
+    duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Sets the callback called when a transaction starts on the connection.
+ *
+ * history:
+ * - unstable: v2.0.0
+ *
+ * @param state The state to set the callback of.
+ * @param callback The callback.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_context_state_set_transaction_begin_callback(
+    duckdb_v2_context_state_handle state, duckdb_v2_context_state_transaction_begin_callback_fn callback,
+    duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Sets the callback called when a transaction on the connection committed.
+ *
+ * history:
+ * - unstable: v2.0.0
+ *
+ * @param state The state to set the callback of.
+ * @param callback The callback.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_context_state_set_transaction_commit_callback(
+    duckdb_v2_context_state_handle state, duckdb_v2_context_state_transaction_end_callback_fn callback,
+    duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Sets the callback called when a transaction on the connection was rolled back.
+ *
+ * history:
+ * - unstable: v2.0.0
+ *
+ * @param state The state to set the callback of.
+ * @param callback The callback.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_context_state_set_transaction_rollback_callback(
+    duckdb_v2_context_state_handle state, duckdb_v2_context_state_transaction_end_callback_fn callback,
+    duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Sets the callback called when the profile of a query is written, to let the state add to it.
+ *
+ * history:
+ * - unstable: v2.0.0
+ *
+ * @param state The state to set the callback of.
+ * @param callback The callback.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_context_state_set_profiling_callback(
+    duckdb_v2_context_state_handle state, duckdb_v2_context_state_profiling_callback_fn callback,
+    duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Adds text to the profile being written. The text is borrowed and copied.
+ *
+ * history:
+ * - unstable: v2.0.0
+ *
+ * @param profile The profile to add to.
+ * @param text The text to add.
+ * @param text_length The length of `text` in bytes. `text` need not be null-terminated and may be NULL only when this
+ * is 0.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_context_state_profile_write(duckdb_v2_context_state_profile_handle profile,
+                                                                   const char *text, idx_t text_length,
+                                                                   duckdb_v2_error_info_handle *err);
+#endif
+
+/* --- Struct definitions for context state --- */
 
 /* ============================================================================
  * MODULE: crypto
@@ -11982,6 +12407,31 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_scalar_function_get_generic_property(duck
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 /*!
+ * Declares how the function's result changes with one of its arguments, see `DUCKDB_V2_FUNCTION_MONOTONICITY`.
+ *
+ * The optimizer relies on the declaration: a filter on the result of a non-decreasing function of a column, for
+ * example, can skip the row groups whose statistics rule the argument out. Declaring a monotonicity the function does
+ * not have produces wrong query results. A call can withdraw or change the declaration for itself from the bind
+ * callback with `duckdb_v2_scalar_function_bind_set_argument_monotonicity()`. Defaults to
+ * `FUNCTION_MONOTONICITY_UNKNOWN` for every argument.
+ *
+ * history:
+ * - unstable: v2.0.0
+ *
+ * @param function The function to declare the monotonicity of.
+ * @param index The index of the argument, in the order the arguments are passed.
+ * @param monotonicity How the result changes with the argument.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_scalar_function_set_argument_monotonicity(
+    duckdb_v2_scalar_function_handle function, idx_t index, DUCKDB_V2_FUNCTION_MONOTONICITY monotonicity,
+    duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
  * Sets the optional resolve types callback of the scalar function.
  *
  * The resolve types callback is invoked during query planning for each call site of the function, before the arguments
@@ -12136,6 +12586,85 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_scalar_function_resolve_types_set_return_
  */
 DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_scalar_function_bind_set_bind_data(
     duckdb_v2_scalar_function_bind_info_handle info, duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Sets a property of the call being bound, overriding the one the function was registered with
+ * (`duckdb_v2_scalar_function_set_property()`) for this call only.
+ *
+ * Only `FUNCTION_PROPERTY_STABILITY` can be set: a function whose result depends on a setting for some arguments only,
+ * e.g. on the time zone for some formats, declares `FUNCTION_PROPERTY_STABILITY_CONSISTENT` at registration and
+ * `FUNCTION_PROPERTY_STABILITY_CONSISTENT_WITHIN_QUERY` for the calls that read the setting, or the other way around.
+ * Any other key, or a value that does not belong to the key, results in an error.
+ *
+ * history:
+ * - unstable: v2.0.0
+ *
+ * @param info The bind info handle.
+ * @param key The property to set. Must be `FUNCTION_PROPERTY_STABILITY`.
+ * @param value The value to set for the property. Must belong to `key`.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_scalar_function_bind_set_property(
+    duckdb_v2_scalar_function_bind_info_handle info, DUCKDB_V2_FUNCTION_PROPERTY_KEY key,
+    DUCKDB_V2_FUNCTION_PROPERTY_VALUE value, duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Changes the monotonicity of the call being bound in one of its arguments, overriding the declaration of
+ * `duckdb_v2_scalar_function_set_argument_monotonicity()` for this call only.
+ *
+ * A function that is monotone for most of its constant arguments declares the monotonicity at registration, and
+ * withdraws it with `FUNCTION_MONOTONICITY_UNKNOWN` for the calls whose constant arguments make it not monotone.
+ *
+ * history:
+ * - unstable: v2.0.0
+ *
+ * @param info The bind info handle.
+ * @param index The index of the argument, in the order the arguments are passed.
+ * @param monotonicity How the result changes with the argument in this call.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_scalar_function_bind_set_argument_monotonicity(
+    duckdb_v2_scalar_function_bind_info_handle info, idx_t index, DUCKDB_V2_FUNCTION_MONOTONICITY monotonicity,
+    duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Replaces the call being bound with a call of another scalar function, on some of its arguments.
+ *
+ * Once the bind callback returns, the engine binds the function named `name`, from the schema the function being bound
+ * was registered in, to the arguments at `arg_indices`, in that order, and the query runs that call in place of this
+ * one: its return type, bind data, properties and statistics are the replacement's. A function with one constant
+ * argument that selects a cheaper or better described function uses it, e.g. `date_part` with a constant part replacing
+ * itself with the function of that part. The bind data the callback set is discarded.
+ *
+ * The replacement is bound like a call written in SQL, so its overload is chosen by the types of the arguments, and it
+ * may itself replace its call. Binding it fails like such a call when no function of that name takes those arguments.
+ *
+ * history:
+ * - unstable: v2.0.0
+ *
+ * @param info The bind info handle.
+ * @param name The name of the function to call instead. Not necessarily null-terminated.
+ * @param name_length The length of `name` in bytes.
+ * @param arg_indices The indices of the arguments of the call being bound to pass to the replacement, in order. May be
+ * null when `arg_count` is 0.
+ * @param arg_count The number of entries in `arg_indices`.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_scalar_function_bind_replace_call(
+    duckdb_v2_scalar_function_bind_info_handle info, const char *name, idx_t name_length, const idx_t *arg_indices,
+    idx_t arg_count, duckdb_v2_error_info_handle *err);
 #endif
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
