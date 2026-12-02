@@ -803,54 +803,32 @@ bool HasAmbiguousOccurrences(const vector<MatcherToken> &statement, const vector
 	return false;
 }
 
-//! Other keywords of the statement that would also parse as quoted names once the statement is repaired. If one of
-//! them is a name as well, quoting only `quoted` gives a statement that runs and means something else
-//! (WHERE NOT not AND null IS NULL with columns "not" and "null") - only the catalog can tell.
-vector<string> OtherQuotableKeywords(const vector<MatcherToken> &statement, const vector<idx_t> &quoted,
-                                     const CompiledGrammar &grammar, const ParserOptions &options) {
-	static constexpr idx_t MAX_KEYWORDS = 24;
-	auto &keyword_helper = grammar.GetKeywordHelper();
-	auto column_mask = keyword_helper.GetIdentifierMask(SuggestionState::SUGGEST_COLUMN_NAME);
-	auto repaired = QuotedStatement(statement, quoted);
-	vector<string> result;
-	idx_t attempts = 0;
-	for (idx_t i = 0; i < statement.size() && attempts < MAX_KEYWORDS; i++) {
-		if (!IsKeywordToken(statement[i], keyword_helper) ||
-		    std::find(quoted.begin(), quoted.end(), i) != quoted.end()) {
-			continue;
-		}
-		if (keyword_helper.LookupKeyword(statement[i].text).HasAnyFlags(column_mask)) {
-			// a keyword that is a valid column name is read as a name already: quoting it changes nothing
-			continue;
-		}
-		bool known = false;
-		for (auto &name : result) {
-			known = known || StringUtil::CIEquals(name, statement[i].text);
-		}
-		for (auto index : quoted) {
-			known = known || StringUtil::CIEquals(statement[index].text, statement[i].text);
-		}
-		if (known) {
-			continue;
-		}
-		// only a keyword that is a value on its own (NULL, TRUE) reads as an operand where a name would
-		vector<MatcherToken> probe {MatcherToken("SELECT", statement[i].offset, TokenType::KEYWORD), statement[i],
-		                            MatcherToken("", statement[i].offset, TokenType::END_OF_INPUT)};
-		idx_t furthest;
-		if (!Recognize(probe, grammar, options, furthest)) {
-			continue;
-		}
-		attempts++;
-		auto attempt = repaired;
-		attempt[i] = QuotedIdentifierToken(statement[i]);
-		if (Recognize(attempt, grammar, options, furthest)) {
-			result.push_back(statement[i].text);
-		}
-	}
-	return result;
+//! Whether the keyword at `index` stands where the statement can only have a plain name: the name of a column that is
+//! defined, of an alias or of a CTE. Nothing has to exist for the quoted keyword to be what the statement needs
+//! there. Where a qualified name fits as well, the position refers to a column or a table, and whether one of that
+//! name exists is not for the parser to say. `repaired` is the statement with its keywords quoted, which parses.
+bool IsPlainNamePosition(const vector<MatcherToken> &repaired, idx_t index, const CompiledGrammar &grammar,
+                         const ParserOptions &options) {
+	auto &token = repaired[index];
+	auto attempt = repaired;
+	attempt.insert(attempt.begin() + NumericCast<int64_t>(index),
+	               {MatcherToken(token.text, token.offset, TokenType::IDENTIFIER),
+	                MatcherToken(".", token.offset, TokenType::OPERATOR)});
+	idx_t furthest;
+	return !Recognize(attempt, grammar, options, furthest);
 }
 
-string QuoteKeywordsHint(const vector<MatcherToken> &statement, const vector<idx_t> &quoted, bool ambiguous) {
+//! How the hint for keywords that parse as quoted names is worded
+enum class QuotingKind : uint8_t {
+	//! The keywords can only be names where they stand: quoting them is the repair
+	NAME,
+	//! The keywords may be meant as names of columns or tables, which the parser cannot know
+	REFERENCE,
+	//! A keyword occurs elsewhere in the statement where both readings parse
+	AMBIGUOUS
+};
+
+string QuoteKeywordsHint(const vector<MatcherToken> &statement, const vector<idx_t> &quoted, QuotingKind kind) {
 	vector<string> names;
 	vector<string> quoted_names;
 	for (auto index : quoted) {
@@ -861,16 +839,23 @@ string QuoteKeywordsHint(const vector<MatcherToken> &statement, const vector<idx
 		names.push_back(name);
 		quoted_names.push_back("\"" + statement[index].text + "\"");
 	}
-	if (ambiguous) {
+	const bool one = names.size() == 1;
+	auto keywords = StringUtil::Join(names, ", ") + (one ? " is a keyword" : " are keywords");
+	auto quoted_list = StringUtil::Join(quoted_names, ", ");
+	switch (kind) {
+	case QuotingKind::AMBIGUOUS:
 		// which occurrences are names is not for the parser to say
-		return StringUtil::Join(names, ", ") + (names.size() == 1 ? " is a keyword" : " are keywords") +
-		       ". Wherever a name is meant, it must be quoted: " + StringUtil::Join(quoted_names, ", ");
+		return keywords + ". Wherever a name is meant, it must be quoted: " + quoted_list;
+	case QuotingKind::REFERENCE:
+		if (one) {
+			return keywords + "; if " + quoted_names[0] +
+			       " is meant as a column or table name, quote it: " + quoted_list;
+		}
+		return keywords + "; if they are meant as column or table names, quote them: " + quoted_list;
+	default:
+		return keywords + (one ? ". To use it as a name, quote it: " : ". To use them as names, quote them: ") +
+		       quoted_list;
 	}
-	if (names.size() == 1) {
-		return names[0] + " is a keyword. To use it as a name, quote it: " + quoted_names[0];
-	}
-	return StringUtil::Join(names, ", ") +
-	       " are keywords. To use them as names, quote them: " + StringUtil::Join(quoted_names, ", ");
 }
 
 //! The innermost bracket group around `index`: [first token inside, closing bracket or end of the statement)
@@ -1459,8 +1444,6 @@ struct SyntaxHint {
 	//! The token the error is reported at, and the last token of the reported range
 	idx_t index;
 	idx_t last_index;
-	//! For the keyword quoting hint: the keywords to quote
-	vector<idx_t> quoted;
 	//! The recovery rule that provided the hint, if one did
 	string recovery_rule;
 	//! The repairs the hint proposes: alternatives, each a list of edits. A hint without repairs describes the error.
@@ -1477,6 +1460,8 @@ struct SyntaxHint {
 	vector<QueryClause> query_clauses;
 	//! Why repairs were not shown, if they were not
 	string suppressed;
+	//! Whether the repairs have been parsed (see VerifyHint)
+	bool verified = false;
 	//! The keyword at which the one repair of the hint adds, replaces or removes a token: the repair is only shown if
 	//! the statement has no other reading there (see ResolveKeywordChoice)
 	optional_idx keyword_choice;
@@ -1970,12 +1955,17 @@ SyntaxHint CorrectionHint(const string &correction, idx_t index, const TokenIter
 	return hint;
 }
 
+void VerifyHint(SyntaxHint &hint, const TokenIterator &tokens, idx_t statement_start, const CompiledGrammar &grammar,
+                const ParserOptions &options);
+
+SyntaxHint FindRepairHint(const TokenIterator &tokens, idx_t statement_start, idx_t error_index,
+                          const CompiledGrammar &grammar, const ParserOptions &options,
+                          const vector<MatcherToken> &statement, const ExpectedTokens &expected,
+                          RecoveryRuleSearch &recovery_rules, bool keyword_may_be_name);
+
 //! The most specific hint for the failure at `error_index`, tried from the most to the least confident kind.
 SyntaxHint FindHint(const TokenIterator &tokens, idx_t statement_start, idx_t error_index,
-                    const CompiledGrammar &grammar, const ParserOptions &options, bool allow_quoting = true) {
-	// Without the quoting hint only the most certain repairs are tried: the statement has a keyword where a name
-	// would fit, so moving or replacing keywords around it is guesswork.
-	const bool conservative = !allow_quoting;
+                    const CompiledGrammar &grammar, const ParserOptions &options) {
 	// token-level repairs work on a copy of the statement's tokens, indexed from its start
 	auto statement = StatementTokens(tokens, statement_start);
 	const idx_t relative_error = error_index - statement_start;
@@ -1990,10 +1980,9 @@ SyntaxHint FindHint(const TokenIterator &tokens, idx_t statement_start, idx_t er
 		}
 	}
 	// a recovery rule of the grammar knows this mistake: its message beats any other repair
-	// (without the quoting hint this is the second pass over the statement, and no rule applied in the first)
 	RecoveryRuleSearch recovery_rules(statement, relative_error, grammar, options, statement_start, tokens.Source());
 	SyntaxHint recovery_hint(string(), error_index);
-	if (allow_quoting && recovery_rules.Find(false, recovery_hint)) {
+	if (recovery_rules.Find(false, recovery_hint)) {
 		return recovery_hint;
 	}
 	// a character that only looks like the one SQL uses
@@ -2005,21 +1994,82 @@ SyntaxHint FindHint(const TokenIterator &tokens, idx_t statement_start, idx_t er
 	}
 	auto expected = ComputeExpectedTokens(tokens, statement_start, error_index, grammar, options);
 	vector<idx_t> quoted;
-	if (allow_quoting && FindKeywordsToQuote(statement, relative_error, grammar, options, quoted)) {
-		auto first = *std::min_element(quoted.begin(), quoted.end());
-		bool ambiguous = HasAmbiguousOccurrences(statement, quoted, grammar, options);
-		SyntaxHint hint(QuoteKeywordsHint(statement, quoted, ambiguous), statement_start + first);
-		vector<TokenEdit> edits;
-		for (auto index : quoted) {
-			hint.quoted.push_back(statement_start + index);
-			edits.push_back(
-			    {statement_start + index, statement_start + index + 1, "\"" + statement[index].text + "\"", false});
-		}
-		if (!ambiguous) {
-			hint.repairs.push_back(std::move(edits));
-		}
-		return hint;
+	if (!FindKeywordsToQuote(statement, relative_error, grammar, options, quoted)) {
+		return FindRepairHint(tokens, statement_start, error_index, grammar, options, statement, expected,
+		                      recovery_rules, false);
 	}
+	// The statement is recognized with keywords written as quoted names. That is only a repair if the statement
+	// parses in full that way: the gate every suggestion passes decides.
+	auto first = *std::min_element(quoted.begin(), quoted.end());
+	SyntaxHint quoting(string(), statement_start + first);
+	vector<TokenEdit> edits;
+	for (auto index : quoted) {
+		edits.push_back(
+		    {statement_start + index, statement_start + index + 1, "\"" + statement[index].text + "\"", false});
+	}
+	quoting.repairs.push_back(std::move(edits));
+	VerifyHint(quoting, tokens, statement_start, grammar, options);
+	if (quoting.suggested_statements.empty()) {
+		return FindRepairHint(tokens, statement_start, error_index, grammar, options, statement, expected,
+		                      recovery_rules, false);
+	}
+	// Whether a name is what was meant, the parser can only tell where nothing but a plain name fits (a column that
+	// is defined, an alias, a CTE), or for a name that the statement introduces itself in such a place.
+	auto repaired = QuotedStatement(statement, quoted);
+	vector<idx_t> plain_names;
+	for (auto index : quoted) {
+		if (IsPlainNamePosition(repaired, index, grammar, options)) {
+			plain_names.push_back(index);
+		}
+	}
+	bool names_only = true;
+	for (auto index : quoted) {
+		bool introduced = false;
+		for (auto name : plain_names) {
+			introduced = introduced || StringUtil::CIEquals(statement[name].text, statement[index].text);
+		}
+		names_only = names_only && introduced;
+	}
+	if (names_only) {
+		if (HasAmbiguousOccurrences(statement, quoted, grammar, options)) {
+			return SyntaxHint(QuoteKeywordsHint(statement, quoted, QuotingKind::AMBIGUOUS), statement_start + first);
+		}
+		quoting.text = QuoteKeywordsHint(statement, quoted, QuotingKind::NAME);
+		return quoting;
+	}
+	// A column or a table may be meant, or the keyword is one and the statement is broken around it. Nothing is
+	// suggested then. A repair that parses and a recovery rule explain the failure without assuming a name, and so
+	// does a statement that parses with a name put in front of the failing token: an operand is missing there, which
+	// the expected tokens say. Otherwise quoting is named as what to do if a name is meant.
+	auto other = FindRepairHint(tokens, statement_start, error_index, grammar, options, statement, expected,
+	                            recovery_rules, true);
+	VerifyHint(other, tokens, statement_start, grammar, options);
+	if (!other.suggested_statements.empty() || !other.recovery_rule.empty()) {
+		return other;
+	}
+	auto with_operand = statement;
+	with_operand.insert(with_operand.begin() + NumericCast<int64_t>(relative_error),
+	                    MatcherToken("\"operand\"", error_token.offset, TokenType::IDENTIFIER));
+	idx_t furthest;
+	if (Recognize(with_operand, grammar, options, furthest)) {
+		return other;
+	}
+	bool ambiguous = HasAmbiguousOccurrences(statement, quoted, grammar, options);
+	return SyntaxHint(QuoteKeywordsHint(statement, quoted, ambiguous ? QuotingKind::AMBIGUOUS : QuotingKind::REFERENCE),
+	                  statement_start + first);
+}
+
+//! The repairs that are tried once no recovery rule knows the mistake and no keyword is plainly meant as a name.
+//! `keyword_may_be_name`: the statement parses with a keyword written as a quoted name. Only the most certain repairs
+//! are tried then, since moving or replacing keywords around it is guesswork.
+SyntaxHint FindRepairHint(const TokenIterator &tokens, idx_t statement_start, idx_t error_index,
+                          const CompiledGrammar &grammar, const ParserOptions &options,
+                          const vector<MatcherToken> &statement, const ExpectedTokens &expected,
+                          RecoveryRuleSearch &recovery_rules, bool keyword_may_be_name) {
+	const bool conservative = keyword_may_be_name;
+	const idx_t relative_error = error_index - statement_start;
+	auto &error_token = tokens.GetToken(error_index);
+	const bool at_end = IsEndOfInput(error_token);
 	// lexer-level repairs: two words run together, one operator written as two. They only respell what was
 	// written, so they come before corrections that replace a word (ISNOT -> IS NOT, not NOT)
 	for (idx_t back = 0; back < 2 && back <= relative_error; back++) {
@@ -2155,7 +2205,8 @@ SyntaxHint FindHint(const TokenIterator &tokens, idx_t statement_start, idx_t er
 
 	// the general recovery rules, for failures that no repair explains: they are only searched here, since most
 	// failures are explained before
-	if (allow_quoting && recovery_rules.Find(true, recovery_hint)) {
+	SyntaxHint recovery_hint(string(), error_index);
+	if (recovery_rules.Find(true, recovery_hint)) {
 		return recovery_hint;
 	}
 
@@ -2856,6 +2907,10 @@ bool PlaceQueryClause(const QueryClause &clause, const vector<TokenEdit> &span_e
 //! hint falls back to its description of the error, which names nothing to write.
 void VerifyHint(SyntaxHint &hint, const TokenIterator &tokens, idx_t statement_start, const CompiledGrammar &grammar,
                 const ParserOptions &options) {
+	if (hint.verified) {
+		return;
+	}
+	hint.verified = true;
 	ResolveKeywordChoice(hint, tokens, statement_start, grammar, options);
 	if (hint.repairs.empty()) {
 		return;
@@ -2955,12 +3010,6 @@ string ToJSONArray(const vector<string> &values) {
 	return result + "]";
 }
 
-void AddSuggestions(unordered_map<string, string> &extra_info, const SyntaxHint &hint, const char *statements_key) {
-	if (!hint.suggested_statements.empty()) {
-		extra_info[statements_key] = ToJSONArray(hint.suggested_statements);
-	}
-}
-
 struct SyntaxErrorMessage {
 	string message;
 	QueryLocation location;
@@ -2998,36 +3047,6 @@ SyntaxErrorMessage BuildMessage(const TokenIterator &tokens, idx_t statement_sta
 	return result;
 }
 
-//! The text of the statement with the given tokens written as quoted identifiers
-string QuotedStatementText(const TokenIterator &tokens, idx_t statement_start, const vector<idx_t> &quoted) {
-	auto source = tokens.Source();
-	if (!source) {
-		return string();
-	}
-	idx_t statement_end = statement_start;
-	while (statement_end < tokens.Size() && tokens.GetToken(statement_end).type != TokenType::TERMINATOR &&
-	       !IsEndOfInput(tokens.GetToken(statement_end))) {
-		statement_end++;
-	}
-	string result;
-	idx_t offset = tokens.GetToken(statement_start).offset;
-	for (idx_t i = statement_start; i < statement_end; i++) {
-		auto &token = tokens.GetToken(i);
-		if (std::find(quoted.begin(), quoted.end(), i) == quoted.end()) {
-			continue;
-		}
-		result += source->substr(offset, token.offset - offset);
-		result += "\"" + token.text + "\"";
-		offset = token.offset + token.length;
-	}
-	idx_t end_offset = statement_end < tokens.Size() ? tokens.GetToken(statement_end).offset : source->size();
-	end_offset = MinValue<idx_t>(end_offset, source->size());
-	if (end_offset > offset) {
-		result += source->substr(offset, end_offset - offset);
-	}
-	return result;
-}
-
 } // namespace
 
 ParserException PEGSyntaxError::Create(const TokenIterator &tokens, idx_t statement_start, idx_t failure_index,
@@ -3045,51 +3064,16 @@ ParserException PEGSyntaxError::Create(const TokenIterator &tokens, idx_t statem
 		VerifyHint(hint, tokens, statement_start, grammar, options);
 	}
 	auto error = BuildMessage(tokens, statement_start, error_index, hint);
-	if (!hint.quoted.empty() && !options.confirm_syntax_repairs) {
-		// nobody confirms the repair: quoting is not suggested, since it may not be what the statement means
-		hint = FindHint(tokens, statement_start, error_index, grammar, options, false);
-		VerifyHint(hint, tokens, statement_start, grammar, options);
-		error = BuildMessage(tokens, statement_start, error_index, hint);
-	}
 	auto extra_info = Exception::InitializeExtraInfo("SYNTAX_ERROR", error.location);
 	if (!hint.recovery_rule.empty()) {
-		extra_info["recovery_rule"] = hint.recovery_rule;
+		extra_info[SyntaxErrorInfo::RECOVERY_RULE] = hint.recovery_rule;
 	}
 	// what the hint proposes, as full statements that parsed: for tools and agents to apply
-	AddSuggestions(extra_info, hint, SyntaxRepair::SUGGESTED_STATEMENTS);
 	if (!hint.suggested_statements.empty()) {
-		extra_info[SyntaxRepair::SUGGESTION_VERIFIED] = "parse";
+		extra_info[SyntaxErrorInfo::SUGGESTED_STATEMENTS] = ToJSONArray(hint.suggested_statements);
+		extra_info[SyntaxErrorInfo::SUGGESTION_VERIFIED] = "parse";
 	} else if (!hint.suppressed.empty()) {
-		extra_info[SyntaxRepair::SUGGESTION_SUPPRESSED] = hint.suppressed;
-	}
-	if (!hint.quoted.empty()) {
-		// Whether quoting is what the statement needs depends on what the names refer to, which only the catalog
-		// knows. The repair is attached to the error for the client context to confirm (see ConfirmSyntaxRepair),
-		// together with the error to report if it does not hold up.
-		auto repaired = QuotedStatementText(tokens, statement_start, hint.quoted);
-		if (!repaired.empty()) {
-			auto fallback_hint = FindHint(tokens, statement_start, error_index, grammar, options, false);
-			VerifyHint(fallback_hint, tokens, statement_start, grammar, options);
-			auto fallback = BuildMessage(tokens, statement_start, error_index, fallback_hint);
-			AddSuggestions(extra_info, fallback_hint, SyntaxRepair::FALLBACK_SUGGESTED_STATEMENTS);
-			vector<string> names;
-			for (auto index : hint.quoted) {
-				names.push_back(tokens.GetToken(index).text);
-			}
-			extra_info[SyntaxRepair::KIND] = SyntaxRepair::QUOTE_IDENTIFIER;
-			extra_info[SyntaxRepair::NAMES] = StringUtil::Join(names, ",");
-			vector<idx_t> relative_quoted;
-			for (auto index : hint.quoted) {
-				relative_quoted.push_back(index - statement_start);
-			}
-			extra_info[SyntaxRepair::OTHER_KEYWORDS] = StringUtil::Join(
-			    OtherQuotableKeywords(StatementTokens(tokens, statement_start), relative_quoted, grammar, options),
-			    ",");
-			extra_info[SyntaxRepair::STATEMENT] = repaired;
-			extra_info[SyntaxRepair::FALLBACK_MESSAGE] = fallback.message;
-			extra_info[SyntaxRepair::FALLBACK_OFFSET] = to_string(fallback.location.offset);
-			extra_info[SyntaxRepair::FALLBACK_LENGTH] = to_string(fallback.location.length);
-		}
+		extra_info[SyntaxErrorInfo::SUGGESTION_SUPPRESSED] = hint.suppressed;
 	}
 	return ParserException(extra_info, error.message);
 }

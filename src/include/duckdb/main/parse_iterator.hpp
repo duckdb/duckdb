@@ -71,9 +71,6 @@ public:
 private:
 	bool PeekInternal();
 	void ApplyInvalidationPolicy(const ErrorData &error);
-	//! Settles the repair attached to a syntax error, if any (see SyntaxRepair): on true `extra_info` and `message`
-	//! describe the error to report instead
-	bool ConfirmSyntaxRepair(const ErrorData &error, unordered_map<string, string> &extra_info, string &message);
 	//! Tokenize the full input once (grammar-free); no-op if already tokenized.
 	void EnsureTokenized();
 

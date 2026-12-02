@@ -463,14 +463,15 @@ the grammar and none of which lists SQL keywords:
   missing in front of a keyword (`CREATE REPLACE TABLE` lacks `OR`) is still suggested unless both keywords can go.
 - A misspelled word is corrected to the closest keyword that fits. If several are equally close (`DSC`: `ASC` or
   `DESC`), they are listed and none is chosen.
-- A keyword is suggested for quoting only if no other keyword of the statement could be a name as well, which the
-  catalog decides; if the keyword occurs again where it parses both ways, the hint says to quote it wherever a name
-  is meant. The catalog is asked per query (`ConfirmQuotedNames` in `parse_iterator.cpp`): a quoted name has to be a
-  column of a table that the query it is used in can name - a table of its own `FROM` clause or of a query around
-  it, not one of a subquery, and the table a qualifier names if it has one. Tables are looked up without the binder,
-  in DuckDB's own catalogs only, a qualified table by its schema or catalog. The walk visits every expression, table
-  and query of the repaired statement once and is bounded (100000 visits, nesting depth 1000); a statement beyond
-  that is not confirmed and gets no quoting suggestion.
+- A keyword that parses as a quoted name is suggested for quoting only where nothing but a plain name fits (a column
+  that is defined, the columns of `INSERT`, an alias, the name of a CTE), which is decided by parsing: the statement
+  does not parse with a qualified name in that place. Where a column or a table may be meant (the select list,
+  `WHERE`, `FROM`, an argument), the parser cannot know whether one of that name exists. The hint then names quoting
+  as what to do if a name is meant (`ORDER is a keyword; if "order" is meant as a column or table name, quote it:
+  "order"`) and suggests no statement, and it is not given at all if a repair that parses or a recovery rule
+  explains the failure, or if the statement parses with a name in front of the failing token (`SELECT a:: FROM t`
+  lacks a type). Nothing is looked up in the catalog. If the keyword occurs again where it parses both ways, the
+  hint says to quote it wherever a name is meant.
 
 A recovery rule is the place for a mistake whose correction is known but does not follow from the grammar
 (`DSC` means `DESC`, `x NULL` means `x IS NULL`).

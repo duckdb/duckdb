@@ -1969,20 +1969,41 @@ TEST_CASE("Recovery rules are built on demand, also by statements that fail at t
 	REQUIRE(options.compiled_grammar->RecoveryGrammarError().empty());
 }
 
-TEST_CASE("A parser that is not asked to confirm repairs does not suggest quoting", "[api][grammar_extension]") {
-	// the statement would parse with ORDER quoted, but nothing here can tell whether that is what it means
+TEST_CASE("Quoting a keyword is only suggested where nothing but a name fits", "[api][grammar_extension]") {
 	Parser parser(ParserOptions::Builtin());
-	string message;
-	try {
-		parser.ParseQuery("SELECT a, order FROM t");
-	} catch (std::exception &ex) {
-		ErrorData error(ex);
-		message = error.RawMessage();
-		REQUIRE(error.ExtraInfo().count("syntax_repair") == 0);
-		REQUIRE(error.ExtraInfo().count("syntax_repair_statement") == 0);
+	auto fail = [&](const string &sql) {
+		try {
+			parser.ParseQuery(sql);
+		} catch (std::exception &ex) {
+			return ErrorData(ex);
+		}
+		FAIL("the statement parses: " + sql);
+		return ErrorData();
+	};
+	// a column that is defined, an alias: the keyword can only be a name, and the quoted statement is suggested
+	for (auto &sql :
+	     {"CREATE TABLE t (order INTEGER)", "SELECT a FROM t AS order", "INSERT INTO t (order) VALUES (1)"}) {
+		INFO(sql);
+		auto error = fail(sql);
+		REQUIRE(StringUtil::Contains(error.RawMessage(), "To use it as a name, quote it: \"order\""));
+		REQUIRE(error.ExtraInfo().count("suggested_statements") == 1);
+		REQUIRE(StringUtil::Contains(error.ExtraInfo().at("suggested_statements"), "\\\"order\\\""));
 	}
-	REQUIRE(StringUtil::Contains(message, "syntax error"));
-	REQUIRE(!StringUtil::Contains(message, "quote it"));
+	// a column or a table may be meant, in any kind of statement: the parser cannot know, and suggests no statement
+	for (auto &sql : {"SELECT a, order FROM t", "SELECT a FROM order", "EXPLAIN SELECT order FROM t",
+	                  "DELETE FROM t WHERE order = 1", "COPY (SELECT order FROM t) TO 'f.csv'"}) {
+		INFO(sql);
+		auto error = fail(sql);
+		REQUIRE(StringUtil::Contains(error.RawMessage(), "if \"order\" is meant as a column or table name, quote it"));
+		REQUIRE(error.ExtraInfo().count("suggested_statements") == 0);
+	}
+	// the keyword is one and an operand is missing in front of it: quoting is not mentioned
+	for (auto &sql : {"SELECT a:: FROM t", "SELECT count(*) OVER FROM t", "SELECT a + FROM t"}) {
+		INFO(sql);
+		auto error = fail(sql);
+		REQUIRE(!StringUtil::Contains(error.RawMessage(), "quote"));
+		REQUIRE(error.ExtraInfo().count("suggested_statements") == 0);
+	}
 }
 
 namespace {
@@ -2028,23 +2049,10 @@ TEST_CASE("The error of a deeply nested statement costs time in proportion to it
 	const double limit_seconds = 20;
 	for (idx_t depth : {30, 100, 200}) {
 		INFO("depth " << depth);
-		// the quoting confirmation walks the repaired statement: every query of it once
-		vector<string> quoted;
-		quoted.push_back(NestStatement("SELECT 1 ORDER BY (", "SELECT order FROM t", ")", depth));
-		quoted.push_back(NestStatement("SELECT (", "SELECT order FROM t", ")", depth));
-		quoted.push_back(NestStatement("SELECT * FROM (", "SELECT order FROM t", ") AS q", depth));
-		quoted.push_back(NestStatement("SELECT 1 WHERE EXISTS (", "SELECT order FROM t", ")", depth));
-		quoted.push_back(NestStatement("SELECT 1 UNION ALL (", "SELECT order FROM t", ")", depth));
-		for (auto &sql : quoted) {
-			INFO(sql);
-			auto error = FailNestedStatement(con, sql);
-			REQUIRE(StringUtil::Contains(error.message, "To use it as a name, quote it: \"order\""));
-			REQUIRE(StringUtil::Contains(error.message, "\"order\" is a column of \"t\""));
-			REQUIRE(error.seconds < limit_seconds);
-		}
-
-		// the other paths of a syntax error
 		vector<string> failing;
+		// a keyword that may be meant as a name, in the innermost query
+		failing.push_back(NestStatement("SELECT 1 ORDER BY (", "SELECT order FROM t", ")", depth));
+		failing.push_back(NestStatement("SELECT * FROM (", "SELECT order FROM t", ") AS q", depth));
 		// parentheses: an operand is missing, one is not closed, one is closed too often
 		failing.push_back("SELECT " + NestStatement("(", "1 +", ")", depth) + " FROM t");
 		failing.push_back("SELECT " + NestStatement("(", "a", "", depth) + " FROM t");
@@ -2081,21 +2089,6 @@ TEST_CASE("The error of a deeply nested statement costs time in proportion to it
 			REQUIRE(error.seconds < limit_seconds);
 		}
 	}
-}
-
-TEST_CASE("A statement nested deeper than the confirmation walks gets no quoting suggestion",
-          "[api][grammar_extension]") {
-	DuckDB db(nullptr);
-	Connection con(db);
-	REQUIRE_NO_FAIL(*con.Query("CREATE TABLE t(\"order\" INTEGER, a INTEGER, b INTEGER)"));
-	// within the limit the repair is confirmed against the catalog and suggested
-	auto confirmed = FailNestedStatement(con, NestStatement("SELECT (", "SELECT order FROM t", ")", 100));
-	REQUIRE(StringUtil::Contains(confirmed.message, "quote it: \"order\""));
-	// beyond it the walk stops, nothing is confirmed and the error says what the parser expected
-	auto unconfirmed = FailNestedStatement(con, NestStatement("SELECT (", "SELECT order FROM t", ")", 600));
-	REQUIRE(StringUtil::Contains(unconfirmed.message, "syntax error at or near \"FROM\""));
-	REQUIRE(!StringUtil::Contains(unconfirmed.message, "quote it"));
-	REQUIRE(unconfirmed.seconds < 20);
 }
 
 TEST_CASE("Grammar changes expose their flags and whether they depend on code", "[api][grammar_extension]") {

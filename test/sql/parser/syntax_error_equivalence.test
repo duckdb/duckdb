@@ -374,11 +374,11 @@ SELECT c FROM t WHERE a = 1 AND AND c > 2
 ----
 Unexpected "AND"
 
-# intended: SELECT "order", c FROM t
+# intended: SELECT c FROM t AS "order"
 statement error
-SELECT order, c FROM t
+SELECT c FROM t AS order
 ----
-ORDER is a keyword. To use it as a name, quote it: "order" ("order" is a column of "t")
+ORDER is a keyword. To use it as a name, quote it: "order"
 
 # intended: SELECT a, count(*) FROM t GROUP BY a
 statement error
@@ -567,37 +567,26 @@ SELECT c FROM t2 UNION ALL SELECT c WHERE c > 1 FROM t
 ----
 FROM must come before WHERE
 
-# A keyword is a name only if a table that its own query can name has such a column
+# A keyword where a column or a table may be meant: whether one of that name exists is not for the parser to say,
+# so quoting is named as what to do if a name is meant, and no statement is suggested
 
 # intended: none
 statement error
-SELECT order FROM t2 WHERE EXISTS (SELECT 1 FROM t)
+SELECT order, c FROM t
 ----
-Expected "BY"
+ORDER is a keyword; if "order" is meant as a column or table name, quote it: "order"
 
-# intended: SELECT c FROM t2 WHERE EXISTS (SELECT "order" FROM t)
-statement error
-SELECT c FROM t2 WHERE EXISTS (SELECT order FROM t)
-----
-ORDER is a keyword. To use it as a name, quote it: "order" ("order" is a column of "t")
-
-# intended: SELECT c FROM t2 WHERE EXISTS (SELECT 1 FROM t WHERE "order" = t2.a)
+# intended: none
 statement error
 SELECT c FROM t2 WHERE EXISTS (SELECT 1 FROM t WHERE order = t2.a)
 ----
-ORDER is a keyword. To use it as a name, quote it: "order" ("order" is a column of "t")
+ORDER is a keyword; if "order" is meant as a column or table name, quote it: "order"
 
-# intended: SELECT "order", c FROM sch.w
+# intended: none
 statement error
-SELECT order, c FROM sch.w
+SELECT c FROM order
 ----
-ORDER is a keyword. To use it as a name, quote it: "order" ("order" is a column of "w")
-
-# intended: SELECT t2.c, "order" FROM t2, sch.w AS w
-statement error
-SELECT t2.c, order FROM t2, sch.w AS w
-----
-ORDER is a keyword. To use it as a name, quote it: "order" ("order" is a column of "w")
+ORDER is a keyword; if "order" is meant as a column or table name, quote it: "order"
 
 
 # Keywords that do not go together: the statement parses with one keyword replaced, with it removed, or with the

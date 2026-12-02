@@ -65,75 +65,91 @@ SELECT count(*) OVER FROM t
 ----
 Expected one of: "(", an identifier
 
-# a keyword used as a column name that a table of the query has
+# A keyword where a column or a table may be meant. Whether one of that name exists is not for the parser to say:
+# quoting is named as what to do if a name is meant, and no statement is suggested
 statement error
 SELECT order, "group" FROM t
 ----
-ORDER is a keyword. To use it as a name, quote it: "order" ("order" is a column of "t")
+<REGEX>:(?s).*syntax error at or near "order"\nORDER is a keyword; if "order" is meant as a column or table name, quote it: "order"\n\nLINE 1:.*
 
 statement error
 SELECT order, group FROM t
 ----
-ORDER, GROUP are keywords. To use them as names, quote them: "order", "group" ("order" is a column of "t", "group" is a column of "t")
+ORDER, GROUP are keywords; if they are meant as column or table names, quote them: "order", "group"
 
 statement error
 SELECT max(order) FROM t WHERE a = 1
 ----
-"order" is a column of "t"
+ORDER is a keyword; if "order" is meant as a column or table name, quote it: "order"
 
 statement error
 SELECT a FROM t WHERE order = 1
 ----
-"order" is a column of "t"
+ORDER is a keyword; if "order" is meant as a column or table name, quote it: "order"
 
 statement error
 SELECT a FROM t ORDER BY order
 ----
-"order" is a column of "t"
+ORDER is a keyword; if "order" is meant as a column or table name, quote it: "order"
 
 statement error
 SELECT * FROM (SELECT order FROM t) x
 ----
-"order" is a column of "t"
+ORDER is a keyword; if "order" is meant as a column or table name, quote it: "order"
 
-# a keyword used as the name of an existing table
+statement error
+EXPLAIN SELECT order FROM t
+----
+ORDER is a keyword; if "order" is meant as a column or table name, quote it: "order"
+
+statement error
+DELETE FROM t WHERE order = 1
+----
+ORDER is a keyword; if "order" is meant as a column or table name, quote it: "order"
+
 statement error
 SELECT a FROM order
 ----
-ORDER is a keyword. To use it as a name, quote it: "order" ("order" is a table)
+ORDER is a keyword; if "order" is meant as a column or table name, quote it: "order"
 
-# no table of the query has such a column: quoting is not what is missing
+# the name of a table that is created can be qualified, like one that is read
 statement error
-SELECT a, order FROM t2
+CREATE TABLE table(a INTEGER)
 ----
-Expected "BY"
+TABLE is a keyword; if "table" is meant as a column or table name, quote it: "table"
 
+# The keyword is one, and an operand is missing: the statement parses with a name in front of the failing token
 statement error
 SELECT a FROM t2 ORDER BY DESC
 ----
 Expected one of: "ALL", an expression
 
 statement error
-SELECT a FROM table
-----
-Expected one of
-
-# the quoted word would be a type or a window name, not a column or a table
-statement error
 SELECT a:: FROM t
 ----
 Expected a type
 
-# names that the statement defines need no lookup
+statement error
+SELECT a FROM t WHERE NOT ORDER BY a
+----
+Expected one of: "NOT", an expression
+
+statement error
+SELECT a FROM t GROUP BY ORDER BY a
+----
+Expected one of: "(", "ALL", an expression
+
+# the statement ends after the keyword: it is incomplete
+statement error
+SELECT a FROM t ORDER
+----
+The statement is incomplete. Expected "BY"
+
+# Where nothing but a plain name fits, the keyword can only be a name: quoting it is the repair
 statement error
 CREATE TABLE t3(order INTEGER, group VARCHAR)
 ----
 ORDER, GROUP are keywords. To use them as names, quote them: "order", "group"
-
-statement error
-CREATE TABLE table(a INTEGER)
-----
-TABLE is a keyword. To use it as a name, quote it: "table"
 
 statement error
 INSERT INTO t (order, a) VALUES (1, 2)
@@ -141,15 +157,11 @@ INSERT INTO t (order, a) VALUES (1, 2)
 ORDER is a keyword. To use it as a name, quote it: "order"
 
 statement error
-ALTER TABLE t ADD COLUMN default INTEGER
-----
-DEFAULT is a keyword. To use it as a name, quote it: "default"
-
-statement error
 SELECT a AS b FROM t2 AS order
 ----
 ORDER is a keyword. To use it as a name, quote it: "order"
 
+# a name that the statement introduces is the same name where it is used
 statement error
 WITH order AS (SELECT 1) SELECT * FROM order
 ----
