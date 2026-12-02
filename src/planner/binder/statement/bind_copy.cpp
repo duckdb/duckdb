@@ -443,12 +443,13 @@ BoundStatement Binder::BindCopyTo(CopyStatement &stmt, const CopyFunction &funct
 			if (option_values.empty()) {
 				throw IOException("FILENAME_PATTERN cannot be empty");
 			}
-			parsed_options.SetFilenamePattern(option_values[0].GetValue<string>());
+			parsed_options.SetFilenamePattern(
+			    option_values[0].CastAs(context, LogicalType::VARCHAR).GetValue<string>());
 		} else if (option_name == "file_extension") {
 			if (option_values.empty()) {
 				throw IOException("FILE_EXTENSION cannot be empty");
 			}
-			bind_input.file_extension = option_values[0].GetValue<string>();
+			bind_input.file_extension = option_values[0].CastAs(context, LogicalType::VARCHAR).GetValue<string>();
 		} else if (option_name == "per_thread_output") {
 			parsed_options.per_thread_output = GetBooleanArg(context, option_values);
 		} else if (option_name == "batch_size" || option_name == "row_group_size") {
