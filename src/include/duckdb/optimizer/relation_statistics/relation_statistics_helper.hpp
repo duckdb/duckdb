@@ -94,6 +94,18 @@ public:
 	                                                    CardinalityValue input_cardinality);
 	static CardinalityValue EstimateGroupCardinality(LogicalOperator &input, const RelationStats &input_stats,
 	                                                 vector<idx_t> groups, RelationStatsExtractor &extractor);
+	//! Whether the expression and its children have fully resolved types. Unresolved prepared parameters can leave
+	//! UNKNOWN types in a plan, which the statistics callbacks' input contract does not cover. Such plans are
+	//! re-optimized once the parameters are bound.
+	static bool ExpressionTypesResolved(const Expression &expr);
+	//! Rescale carried list statistics' element count when the rows holding the lists are duplicated.
+	//! Derive the list statistics of an expression from the carried column statistics. Statistics callbacks of
+	//! LIST-returning functions run on the recursively derived child statistics. Null when unknown.
+	static shared_ptr<BaseStatistics> DeriveListStats(Expression &expr, const RelationColumnStatsLookup &columns,
+	                                                  ClientContext &context);
+	static shared_ptr<BaseStatistics> ScaleListStats(const shared_ptr<BaseStatistics> &list_stats,
+	                                                 CardinalityValue source_cardinality,
+	                                                 CardinalityValue result_cardinality);
 	static DistinctCount EstimateCurrentDomain(const DistinctCount &current_domain, CardinalityValue input_cardinality,
 	                                           CardinalityValue output_cardinality);
 	static void ApplyCardinality(RelationStats &stats, CardinalityValue output_cardinality);

@@ -580,6 +580,10 @@ bool RelationManager::AddRelationWithChildren(JoinOrderOptimizer &optimizer, Log
 		stats_complete = false;
 		return false;
 	}
+	if (op.type == LogicalOperatorType::LOGICAL_UNNEST) {
+		// a LogicalGet keeps its own source estimate, which can be better than the child cardinality
+		op.SetEstimatedCardinality(operator_stats->GetCardinalityForPlan());
+	}
 	return AddRelation(input_op, parent, *operator_stats);
 }
 

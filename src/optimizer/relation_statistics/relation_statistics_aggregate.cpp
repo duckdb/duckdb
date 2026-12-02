@@ -386,6 +386,7 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
 	for (auto &expression : aggregate.expressions) {
 		DistinctCount total_domain(result.cardinality, DistinctCountSource::CARDINALITY);
 		DistinctCount current_domain = total_domain;
+		bool forwards_input_domain = false;
 		if (has_unique_groups && expression->GetExpressionClass() == ExpressionClass::BOUND_AGGREGATE) {
 			auto &bound_aggregate = expression->Cast<BoundAggregateExpression>();
 			auto &agg_children = bound_aggregate.GetChildren();
@@ -395,20 +396,101 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
 				auto binding = agg_children[0]->Cast<BoundColumnRefExpression>().Binding();
 				auto child_column = child_columns.Find(binding);
 				if (child_column) {
-					result.columns.emplace_back(bindings[result.columns.size()], child_column->total_domain,
-					                            child_column->current_domain, Identifier());
-					continue;
+					total_domain = child_column->total_domain;
+					current_domain = child_column->current_domain;
+					forwards_input_domain = true;
 				}
 			}
 		}
 		// A selector can bias which values survive. Only the total domain keeps the
 		// source confidence; the common cardinality cap below bounds the current domain.
-		if (auto source = GetSelectedValueStats(*expression, child_columns)) {
-			total_domain = source->total_domain;
-			current_domain.distinct_count =
-			    MinValue(source->current_domain.distinct_count, total_domain.distinct_count);
+		if (!forwards_input_domain) {
+			if (auto source = GetSelectedValueStats(*expression, child_columns)) {
+				total_domain = source->total_domain;
+				current_domain.distinct_count =
+				    MinValue(source->current_domain.distinct_count, total_domain.distinct_count);
+			}
 		}
 		result.columns.emplace_back(bindings[result.columns.size()], total_domain, current_domain, Identifier());
+		if (expression->GetExpressionClass() != ExpressionClass::BOUND_AGGREGATE) {
+			continue;
+		}
+		auto &bound_aggr = expression->Cast<BoundAggregateExpression>();
+		auto &aggr_function = bound_aggr.Function();
+		if (expression->GetReturnType().id() != LogicalTypeId::LIST || !aggr_function.HasStatisticsCallback() ||
+		    !RelationStatisticsHelper::ExpressionTypesResolved(*expression)) {
+			continue;
+		}
+		// invoke the aggregate's statistics callback with the extraction's cardinality estimate
+		vector<BaseStatistics> callback_child_stats;
+		for (auto &aggr_child : bound_aggr.GetChildren()) {
+			optional_ptr<const RelationColumnStats> child_column;
+			if (aggr_child->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+				child_column = child_columns.Find(aggr_child->Cast<BoundColumnRefExpression>().Binding());
+			}
+			auto derived_stats =
+			    RelationStatisticsHelper::DeriveListStats(*aggr_child, child_columns, extractor.GetContext());
+			if (derived_stats) {
+				callback_child_stats.push_back(derived_stats->Copy());
+			} else {
+				auto unknown_stats = BaseStatistics::CreateUnknown(aggr_child->GetReturnType());
+				if (child_column && (child_column->total_domain.source == DistinctCountSource::HLL ||
+				                     child_column->total_domain.source == DistinctCountSource::EXACT)) {
+					// the input domain bounds the distinct list elements
+					unknown_stats.SetDistinctCount(child_column->total_domain.distinct_count.GetIndex());
+				}
+				callback_child_stats.push_back(std::move(unknown_stats));
+			}
+		}
+		auto input_cardinality = child_stats.GetCardinality();
+		NodeStatistics node_stats(input_cardinality.GetIndex());
+		// a shared copy: a callback that writes its bind data detaches it instead of mutating the plan
+		auto callback_bind_data = bound_aggr.BindInfo();
+		AggregateStatisticsInput callback_input(callback_bind_data, callback_child_stats, &node_stats);
+		auto callback_stats = aggr_function.GetStatisticsCallback()(extractor.GetContext(), bound_aggr, callback_input);
+		if (!callback_stats || callback_stats->GetStatsType() != StatisticsType::LIST_STATS) {
+			continue;
+		}
+		auto element_count = ListStats::TotalListLength(*callback_stats);
+		if (aggr_function.HasSingleValueIdentity()) {
+			// identity aggregates forward one input value: the input total only describes
+			// the output when a single row reaches a single group. A point estimate below one
+			// does not establish that, so require the structural bound. An aggregate FILTER can
+			// reject the row. The callback resets additive statistics, so restore the total
+			// from the carried input statistics.
+			element_count = optional_idx();
+			auto &input_bound = child_stats.max_cardinality;
+			if (input_bound.IsValid() && input_bound.GetIndex() <= 1 && !bound_aggr.GetFilter() &&
+			    aggregate.grouping_sets.size() <= 1 && !callback_child_stats.empty() &&
+			    callback_child_stats[0].GetStatsType() == StatisticsType::LIST_STATS) {
+				element_count = ListStats::TotalListLength(callback_child_stats[0]);
+			}
+		}
+		if (element_count.IsValid()) {
+			if (aggr_function.HasSingleValueIdentity()) {
+				// restored from the single-row input above: no adjustment
+			} else {
+				// assumed callback contract: the returned total counts one element per input row
+				// (list/array_agg), so grouping-set replication and FILTER selectivity apply here
+				CardinalityValue total(element_count.GetIndex());
+				total *= CardinalityValue(MaxValue<idx_t>(aggregate.grouping_sets.size(), 1));
+				if (bound_aggr.GetFilter()) {
+					// an aggregate FILTER keeps only part of the input in the lists
+					total *= CardinalityValue(RelationStatisticsHelper::DEFAULT_SELECTIVITY);
+				}
+				element_count = MaxValue<idx_t>(total.GetIndex(), 1);
+			}
+		}
+		if (element_count.IsValid()) {
+			auto length_data = ListStats::GetLengthData(*callback_stats);
+			length_data.has_total_list_length = true;
+			length_data.total_list_length = element_count.GetIndex();
+			ListStats::SetLengthData(*callback_stats, length_data);
+		} else if (callback_stats->GetStatsType() == StatisticsType::LIST_STATS) {
+			// no reliable total for this column: keep the value statistics and length bounds
+			ListStats::ResetTotalListLength(*callback_stats);
+		}
+		result.columns.back().list_stats = shared_ptr<BaseStatistics>(callback_stats.release());
 	}
 	for (idx_t grouping_idx = 0; grouping_idx < aggregate.grouping_functions.size(); grouping_idx++) {
 		auto grouping_count =
