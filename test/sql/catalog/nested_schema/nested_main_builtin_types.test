@@ -1,0 +1,59 @@
+# name: test/sql/catalog/nested_schema/nested_main_builtin_types.test
+# description: A nested schema named main does not reserve the built-in type names
+# group: [nested_schema]
+
+statement ok
+CREATE SCHEMA s1;
+
+statement ok
+CREATE SCHEMA s1.main;
+
+statement ok
+CREATE SCHEMA s1.other;
+
+statement ok
+CREATE TYPE s1.other.integer AS VARCHAR;
+
+statement ok
+CREATE TYPE s1.main.integer AS VARCHAR;
+
+# the nested main schema only holds the user-defined type
+query II
+SELECT t.logical_type, t.internal FROM duckdb_types() t JOIN duckdb_schemas() s ON t.schema_oid = s.oid
+WHERE s.parent_schema = 's1' AND s.schema_name = 'main'
+----
+VARCHAR	false
+
+# the top-level main schema still reserves the built-in names
+statement error
+CREATE TYPE main.integer AS VARCHAR;
+----
+<REGEX>:Catalog Error:.*Type with name "integer" already exists.*
+
+statement ok
+CREATE TABLE s1.main.t (a s1.main.integer, b INTEGER);
+
+query II
+SELECT column_name, data_type FROM duckdb_columns() WHERE table_name = 't' ORDER BY column_index
+----
+a	VARCHAR
+b	INTEGER
+
+statement ok
+INSERT INTO s1.main.t VALUES ('hello', 42);
+
+query II
+FROM s1.main.t
+----
+hello	42
+
+statement ok
+DROP TABLE s1.main.t;
+
+statement ok
+DROP TYPE s1.main.integer;
+
+statement error
+CREATE TABLE s1.main.t2 (a s1.main.integer);
+----
+<REGEX>:Catalog Error:.*Type with name.*integer.*does not exist.*

@@ -139,7 +139,8 @@ shared_ptr<AttachedDatabase> DatabaseManager::AttachDatabase(ClientContext &cont
 				                      info.name, existing_mode_str, attached_mode);
 			}
 			if (!options.default_table.Name().empty()) {
-				existing_db->GetCatalog().SetDefaultTable(options.default_table.Schema(), options.default_table.Name());
+				existing_db->GetCatalog().SetDefaultTable(options.default_table.Parent().Path(),
+				                                          options.default_table.Name());
 			}
 			if (info.on_conflict == OnCreateConflict::REPLACE_ON_CONFLICT) {
 				// we require the vacuuming threshold for indexed tables to be the same as the already attached db
@@ -216,7 +217,8 @@ shared_ptr<AttachedDatabase> DatabaseManager::AttachDatabase(ClientContext &cont
 	} else {
 		attached_db->Initialize(context);
 		if (!options.default_table.Name().empty()) {
-			attached_db->GetCatalog().SetDefaultTable(options.default_table.Schema(), options.default_table.Name());
+			attached_db->GetCatalog().SetDefaultTable(options.default_table.Parent().Path(),
+			                                          options.default_table.Name());
 		}
 		attached_db->FinalizeLoad(context);
 	}
