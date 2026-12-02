@@ -49,6 +49,7 @@ private:
 
 private:
 	Optimizer &optimizer;
+	bool use_scan_statistics = false;
 	reference_map_t<LogicalComparisonJoin, vector<JoinFilterPushdownFilter>> cte_filters;
 };
 } // namespace duckdb
