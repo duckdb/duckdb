@@ -8,6 +8,7 @@
 #include "duckdb/common/serializer/binary_serializer.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/optimizer/filter_pushdown.hpp"
 #include "duckdb/common/in_clause.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
@@ -187,6 +188,29 @@ TEST_CASE("Mapped optional predicates prune but do not filter rows", "[optimizer
 	REQUIRE(ExpressionFilter::CheckExpressionStatistics(*prepared[0].expression,
 	                                                    array_ptr<const BaseStatistics>(stats.data(), stats.size())) ==
 	        FilterPropagateResult::FILTER_ALWAYS_TRUE);
+	REQUIRE_FALSE(con.Query("CREATE TABLE mapped_hint_types(a DOUBLE, unused INTEGER)")->HasError());
+	for (bool mismatched_type : {false, true}) {
+		Parser parser(*con.context);
+		parser.ParseQuery("SELECT a, unused FROM mapped_hint_types");
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		auto &get = planner.plan->children[0]->Cast<LogicalGet>();
+		auto type = mismatched_type ? LogicalType::INTEGER : LogicalType::DOUBLE;
+		auto value = mismatched_type ? Value::INTEGER(42) : Value::DOUBLE(42);
+		auto predicate = BoundComparisonExpression::Create(ExpressionType::COMPARE_GREATERTHAN,
+		                                                   make_uniq<BoundReferenceExpression>(type, 0ULL),
+		                                                   make_uniq<BoundConstantExpression>(std::move(value)));
+		get.table_filters.PushMultiColumnFilter(ExpressionFilter::CreateOptionalFilter(
+		    std::move(predicate), vector<ProjectionIndex> {ProjectionIndex(0), ProjectionIndex(1)}));
+		PhysicalPlanGenerator generator(*con.context);
+		if (mismatched_type) {
+			REQUIRE_THROWS_MATCHES(generator.Plan(std::move(planner.plan)), std::exception,
+			                       ExceptionMatches(ExceptionType::INTERNAL,
+			                                        Catch::Contains("input type does not match its scan column")));
+		} else {
+			REQUIRE(generator.Plan(std::move(planner.plan)));
+		}
+	}
 	con.Rollback();
 }
 
