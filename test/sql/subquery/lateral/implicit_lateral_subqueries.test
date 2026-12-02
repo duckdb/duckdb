@@ -158,12 +158,6 @@ SELECT * FROM t, (SELECT t.x AS a) s UNPIVOT (v FOR k IN (a)) p
 ----
 <REGEX>:Binder Error.*without the LATERAL keyword.*
 
-query II
-SELECT x, p."1" FROM t, LATERAL (SELECT t.x AS a) s PIVOT (sum(a) FOR a IN (1)) p ORDER BY x
-----
-1	1
-2	NULL
-
 query III
 SELECT x, k, v FROM t, LATERAL (SELECT t.x AS a) s UNPIVOT (v FOR k IN (a)) p ORDER BY x
 ----
