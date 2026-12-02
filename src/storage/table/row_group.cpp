@@ -743,7 +743,7 @@ bool RowGroup::CheckZonemap(optional_ptr<ClientContext> context, ScanFilterInfo 
 					supported = false;
 					break;
 				}
-				input_stats.push_back(column_stats->Copy());
+				input_stats.push_back(std::move(*column_stats));
 			}
 			if (!supported) {
 				continue;
