@@ -63,7 +63,7 @@ statement ok
 ATTACH '{TEST_DIR}/struct_empty_key_v2.db' AS v2 (STORAGE_VERSION 'v2.0.0');
 
 statement ok
-CREATE TABLE v2.tbl AS SELECT {'': 42} AS s, (42,) AS t;
+CREATE OR REPLACE TABLE v2.tbl AS SELECT {'': 42} AS s, (42,) AS t;
 
 statement ok
 DETACH v2;
