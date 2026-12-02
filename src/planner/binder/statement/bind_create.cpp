@@ -590,6 +590,20 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 			} else {
 				storage_manager.CheckQueryDecimalsAreSupported(*function->Cast<TableMacroFunction>().query_node);
 			}
+			for (const auto &type : function->types) {
+				storage_manager.CheckEmptyMemberNamesAreSupported(type, "macro parameters");
+			}
+			storage_manager.CheckEmptyMemberNamesAreSupported(function->return_type, "macro return types");
+			for (auto &default_parameter : function->default_parameters) {
+				storage_manager.CheckExpressionEmptyMemberNamesAreSupported(*default_parameter.second);
+			}
+			if (info.type == CatalogType::MACRO_ENTRY) {
+				storage_manager.CheckExpressionEmptyMemberNamesAreSupported(
+				    *function->Cast<ScalarMacroFunction>().expression);
+			} else {
+				storage_manager.CheckQueryEmptyMemberNamesAreSupported(
+				    *function->Cast<TableMacroFunction>().query_node);
+			}
 		}
 
 		vector<LogicalType> dummy_types;
@@ -963,6 +977,7 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 			auto &attached = schema.ParentCatalog().GetAttached();
 			if (!attached.IsTemporary() && attached.HasStorageManager()) {
 				attached.GetStorageManager().CheckQueryDecimalsAreSupported(*base.query->node);
+				attached.GetStorageManager().CheckQueryEmptyMemberNamesAreSupported(*base.query->node);
 			}
 		}
 		BindCreateViewInfo(base);
@@ -1092,6 +1107,7 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 			auto &attached = catalog.GetAttached();
 			if (!create_type_info.temporary && attached.HasStorageManager()) {
 				attached.GetStorageManager().CheckDecimalWidthIsSupported(create_type_info.type);
+				attached.GetStorageManager().CheckEmptyMemberNamesAreSupported(create_type_info.type, "types");
 			}
 		}
 		break;

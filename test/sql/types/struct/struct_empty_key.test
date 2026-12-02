@@ -4,8 +4,6 @@
 
 require json
 
-load {TEST_DIR}/struct_empty_key.db
-
 query IIII
 SELECT typeof({'': 42}), typeof((42,)), typeof(row(42)), typeof({'': 1, 'a': 2});
 ----
@@ -58,80 +56,92 @@ SELECT {'': {'': 12}};
 ----
 {'': {'': 12}}
 
-# the types survive storage
+# the types, views and macros survive storage
 statement ok
-ATTACH '{TEST_DIR}/struct_empty_key_v2.db' AS v2 (STORAGE_VERSION 'v2.0.0');
+ATTACH '{TEST_DIR}/struct_empty_key_v21.db' AS v21 (STORAGE_VERSION 'v2.1.0');
 
 statement ok
-CREATE OR REPLACE TABLE v2.tbl AS SELECT {'': 42} AS s, (42,) AS t;
+CREATE OR REPLACE TABLE v21.tbl AS SELECT {'': 42} AS s, (42,) AS t;
 
 statement ok
-DETACH v2;
+CREATE OR REPLACE VIEW v21.v AS SELECT {'': 42, 'a': 1} AS s, struct_pack(x := 1) AS p, row(1, 2) AS r, sum(1) OVER () AS w;
 
 statement ok
-ATTACH '{TEST_DIR}/struct_empty_key_v2.db' AS v2 (READ_ONLY);
+CREATE OR REPLACE MACRO v21.m(x) AS {'': x};
+
+statement ok
+DETACH v21;
+
+statement ok
+ATTACH '{TEST_DIR}/struct_empty_key_v21.db' AS v21 (READ_ONLY);
 
 query IIII
-SELECT typeof(s), typeof(t), s, t FROM v2.tbl;
+SELECT typeof(s), typeof(t), s, t FROM v21.tbl;
 ----
 STRUCT("" INTEGER)	TUPLE(INTEGER)	{'': 42}	(42,)
 
-statement ok
-DETACH v2;
+query IIIII
+SELECT typeof(s), typeof(p), typeof(r), s, w FROM v21.v;
+----
+STRUCT("" INTEGER, a INTEGER)	STRUCT(x INTEGER)	TUPLE(INTEGER, INTEGER)	{'': 42, 'a': 1}	1
 
-# older storage versions cannot store them
+query II
+SELECT v21.main.m(42), typeof(v21.main.m(42));
+----
+{'': 42}	STRUCT("" INTEGER)
+
 statement ok
-ATTACH '{TEST_DIR}/struct_empty_key_v15.db' AS v15 (STORAGE_VERSION 'v1.5.0');
+DETACH v21;
+
+# older storage versions cannot store them: their engines read the STRUCT as a TUPLE and do not know empty names
+foreach version v1.5.0 v2.0.0
+
+statement ok
+ATTACH '{TEST_DIR}/struct_empty_key_{version}.db' AS old (STORAGE_VERSION '{version}');
 
 statement error
-CREATE TABLE v15.tbl AS SELECT {'': 42} AS s;
+CREATE OR REPLACE TABLE old.tbl AS SELECT {'': 42} AS s;
 ----
-STRUCT columns with only empty member names are not supported in storage versions prior to v2.0.0
+STRUCT columns with only empty member names are not supported in storage versions prior to v2.1.0
 
-# but their views and macros keep the empty member name
-statement ok
-CREATE OR REPLACE VIEW v15.v AS SELECT {'': 42, 'a': 1} AS s, sum(1) OVER () AS w;
-
-statement ok
-CREATE OR REPLACE MACRO v15.m(x) AS {'': x};
-
-statement ok
-DETACH v15;
-
-statement ok
-ATTACH '{TEST_DIR}/struct_empty_key_v15.db' AS v15 (READ_ONLY);
-
-query III
-SELECT typeof(s), s, w FROM v15.v;
+statement error
+CREATE OR REPLACE TABLE old.tbl (i INTEGER DEFAULT {'': 1}['']);
 ----
-STRUCT("" INTEGER, a INTEGER)	{'': 42, 'a': 1}	1
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
 
-query II
-SELECT v15.main.m(42), typeof(v15.main.m(42));
+statement error
+CREATE OR REPLACE VIEW old.v AS SELECT {'': 42, 'a': 1} AS s;
 ----
-{'': 42}	STRUCT("" INTEGER)
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE OR REPLACE VIEW old.v AS SELECT (SELECT {'': 42}) AS s;
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE OR REPLACE MACRO old.m(x) AS {'': x};
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE OR REPLACE MACRO old.t() AS TABLE SELECT {'': 1} AS s;
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+# temporary entries are not stored
+statement ok
+CREATE OR REPLACE TEMP MACRO m_temp(x) AS {'': x};
+
+query I
+SELECT m_temp(1);
+----
+{'': 1}
 
 statement ok
-DETACH v15;
+DETACH old;
 
-# views, macros and serialized SQL keep the empty member name
-statement ok
-CREATE VIEW v AS SELECT {'': 42, 'a': 1} AS s, struct_pack(x := 1) AS p, row(1, 2) AS r;
-
-statement ok
-CREATE MACRO m(x) AS {'': x};
-
-restart
-
-query III
-SELECT typeof(s), typeof(p), typeof(r) FROM v;
-----
-STRUCT("" INTEGER, a INTEGER)	STRUCT(x INTEGER)	TUPLE(INTEGER, INTEGER)
-
-query II
-SELECT m(42), typeof(m(42));
-----
-{'': 42}	STRUCT("" INTEGER)
+endloop
 
 query I
 SELECT json_deserialize_sql(json_serialize_sql('SELECT {'''': 42} AS s, struct_pack(x := 1) AS p'));

@@ -1589,8 +1589,10 @@ void LogicalType::Serialize(Serializer &serializer) const {
 		type_info = type_info_.get();
 	}
 	serializer.WritePropertyWithDefault<optional_ptr<const LogicalTypeInfo>>(101, "type_info", type_info);
-	// a STRUCT with only empty member names is read back as a TUPLE (see Deserialize), unless it is marked otherwise
-	if (id() == LogicalTypeId::STRUCT && type_info && type_info->type == LogicalTypeInfoType::STRUCT_TYPE_INFO &&
+	// a STRUCT with only empty member names is read back as a TUPLE (see Deserialize), unless it is marked otherwise;
+	// readers before v2.1.0 do not skip the marker, such STRUCTs are not stored for them (see StorageManager)
+	if (serializer.ShouldSerialize(StorageVersion::V2_1_0) && id() == LogicalTypeId::STRUCT && type_info &&
+	    type_info->type == LogicalTypeInfoType::STRUCT_TYPE_INFO &&
 	    StructType::AllUnnamed(type_info->Cast<StructTypeInfo>().child_types)) {
 		serializer.WriteProperty<bool>(102, "is_tuple", false);
 	}

@@ -110,14 +110,19 @@ DuckTableEntry::DuckTableEntry(Catalog &catalog, SchemaCatalogEntry &schema, Bou
 		if (col_def.Generated()) {
 			storage_manager.CheckDecimalWidthIsSupported(col_def.Type());
 			storage_manager.CheckExpressionDecimalsAreSupported(col_def.GeneratedExpression());
+			storage_manager.CheckEmptyMemberNamesAreSupported(col_def.Type(), "columns");
+			storage_manager.CheckExpressionEmptyMemberNamesAreSupported(col_def.GeneratedExpression());
 		}
 		if (col_def.HasDefaultValue()) {
 			storage_manager.CheckExpressionDecimalsAreSupported(col_def.DefaultValue());
+			storage_manager.CheckExpressionEmptyMemberNamesAreSupported(col_def.DefaultValue());
 		}
 	}
 	for (auto &constraint : constraints) {
 		if (constraint->type == ConstraintType::CHECK) {
 			storage_manager.CheckExpressionDecimalsAreSupported(*constraint->Cast<CheckConstraint>().expression);
+			storage_manager.CheckExpressionEmptyMemberNamesAreSupported(
+			    *constraint->Cast<CheckConstraint>().expression);
 		}
 	}
 
