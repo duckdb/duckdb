@@ -220,6 +220,9 @@ static void RequireRebindOfDataDependentPrepares(LogicalOperator &op) {
 		auto &prepared = op.Cast<LogicalPrepare>().prepared;
 		if (!prepared->properties.read_databases.empty() && ContainsDataSource(op)) {
 			prepared->properties.always_require_rebind = true;
+			// every EXECUTE binds and optimizes the statement again, so the plan is never used
+			op.children.clear();
+			return;
 		}
 	}
 	for (auto &child : op.children) {
@@ -597,6 +600,9 @@ unique_ptr<LogicalOperator> Optimizer::Optimize(unique_ptr<LogicalOperator> plan
 
 	this->plan = std::move(plan_p);
 	RequireRebindOfDataDependentPrepares(*plan);
+	if (plan->type == LogicalOperatorType::LOGICAL_PREPARE && plan->children.empty()) {
+		return std::move(plan);
+	}
 
 	for (auto &pre_optimizer_extension : OptimizerExtension::Iterate(context)) {
 		RunOptimizer(OptimizerType::EXTENSION, [&]() {

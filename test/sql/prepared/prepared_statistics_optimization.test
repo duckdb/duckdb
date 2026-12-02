@@ -230,3 +230,31 @@ SELECT i FROM row_group_t ORDER BY i LIMIT 1 OFFSET 122880;
 
 statement ok
 SET disabled_optimizers = '';
+
+# A plan that is kept is optimized at PREPARE, a plan that is rebound only at each EXECUTE.
+statement ok
+SET debug_force_no_cross_product = true;
+
+statement error
+PREPARE cross_constant AS SELECT * FROM (SELECT 1) a, (SELECT 2) b;
+----
+Query requires a cross-product
+
+statement ok
+CREATE TABLE cross_t AS SELECT 42 AS i;
+
+statement ok
+PREPARE cross_scan AS SELECT a.i FROM cross_t a, cross_t b;
+
+statement error
+EXECUTE cross_scan;
+----
+Query requires a cross-product
+
+statement ok
+SET debug_force_no_cross_product = false;
+
+query I
+EXECUTE cross_scan;
+----
+42
