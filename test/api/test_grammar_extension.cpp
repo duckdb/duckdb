@@ -1151,10 +1151,8 @@ TEST_CASE("What a syntax error hint says to write parses and binds on a schema",
 
 	// every rule that declares a replacement has a test case in which the replacement is suggested
 	auto grammar = CompiledGrammar::Create();
-	auto recovery = grammar->GetRecoveryGrammar();
-	REQUIRE(recovery);
 	vector<string> untested;
-	for (auto &rule : recovery->rules) {
+	for (auto &rule : grammar->GetRecoveryGrammar().rules) {
 		if (!rule.replacements.empty() && !verified_rules.count(rule.name)) {
 			untested.push_back(rule.name);
 		}
@@ -1673,10 +1671,8 @@ TEST_CASE("What a syntax error hint says to write returns what the intended stat
 
 	// every recovery rule that proposes a replacement has a case here whose suggestion ran
 	auto grammar = CompiledGrammar::Create();
-	auto recovery = grammar->GetRecoveryGrammar();
-	REQUIRE(recovery);
 	vector<string> untested;
-	for (auto &rule : recovery->rules) {
+	for (auto &rule : grammar->GetRecoveryGrammar().rules) {
 		if (!rule.replacements.empty() && !verified_rules.count(rule.name)) {
 			untested.push_back(rule.name);
 		}
@@ -1746,26 +1742,25 @@ TEST_CASE("A replacement leaves the semicolon of the statement where it is", "[a
 
 TEST_CASE("All built-in recovery rules compile", "[api][grammar_extension]") {
 	auto grammar = CompiledGrammar::Create();
-	auto recovery = grammar->GetRecoveryGrammar();
-	INFO(grammar->RecoveryGrammarError());
-	REQUIRE(recovery);
+	auto &recovery = grammar->GetRecoveryGrammar();
 	// the matchers of a rule are built when a statement needs them: here all of them are
-	REQUIRE(grammar->CompileRecoveryRules());
-	INFO(grammar->RecoveryGrammarError());
-	REQUIRE(grammar->RecoveryGrammarError().empty());
-	REQUIRE(!recovery->rules.empty());
-	for (idx_t i = 0; i < recovery->rules.size(); i++) {
-		auto &rule = recovery->rules[i];
+	auto errors = recovery.CompileAllRules();
+	INFO(errors);
+	REQUIRE(errors.empty());
+	REQUIRE(!recovery.rules.empty());
+	idx_t tried_at_every_token = 0;
+	for (idx_t i = 0; i < recovery.rules.size(); i++) {
+		auto &rule = recovery.rules[i];
 		INFO(rule.name);
-		auto matchers = recovery->GetMatchers(i);
+		auto matchers = recovery.GetMatchers(i);
 		REQUIRE(matchers);
-		REQUIRE(!matchers->elements.empty());
-		REQUIRE(matchers->elements.size() == rule.elements.size());
-		REQUIRE(rule.span_begin < rule.elements.size());
+		REQUIRE(matchers->elements.size() == matchers->element_starts.size());
+		REQUIRE(rule.span_begin < matchers->elements.size());
 		REQUIRE(!rule.message.empty());
+		tried_at_every_token += !rule.at_statement_start && rule.first_literals.empty() ? 1 : 0;
 	}
 	// most rules are found through the literal their pattern starts with
-	REQUIRE(recovery->unindexed_rules.size() * 10 < recovery->rules.size());
+	REQUIRE(tried_at_every_token * 10 < recovery.rules.size());
 }
 
 TEST_CASE("Recovery rules name themselves and stay silent on statements that only look close",
@@ -1869,18 +1864,15 @@ TEST_CASE("A recovery rule that a grammar extension leaves without the rule it r
 
 	// exactly that rule is left out, and the grammar says why
 	auto grammar = CompiledGrammar::Get(*con.context);
-	auto recovery = grammar->GetRecoveryGrammar();
-	REQUIRE(recovery);
-	REQUIRE(!grammar->CompileRecoveryRules());
-	REQUIRE(StringUtil::Contains(grammar->RecoveryGrammarError(), "OrderByInsideSetOperation"));
-	idx_t compiled = 0;
-	for (idx_t i = 0; i < recovery->rules.size(); i++) {
-		auto matchers = recovery->GetMatchers(i);
-		INFO(recovery->rules[i].name);
-		REQUIRE((matchers != nullptr) == (recovery->rules[i].name != "OrderByInsideSetOperation"));
-		compiled += matchers ? 1 : 0;
+	auto &recovery = grammar->GetRecoveryGrammar();
+	auto errors = recovery.CompileAllRules();
+	INFO(errors);
+	REQUIRE(StringUtil::StartsWith(errors, "Recovery rule OrderByInsideSetOperation: "));
+	REQUIRE(!StringUtil::Contains(errors, "\n"));
+	for (idx_t i = 0; i < recovery.rules.size(); i++) {
+		INFO(recovery.rules[i].name);
+		REQUIRE((recovery.GetMatchers(i) != nullptr) == (recovery.rules[i].name != "OrderByInsideSetOperation"));
 	}
-	REQUIRE(compiled + 1 == recovery->rules.size());
 }
 
 static string SyntaxErrorOf(const ParserOptions &options, const string &sql) {
@@ -1944,8 +1936,8 @@ TEST_CASE("Recovery rules are built on demand, also by statements that fail at t
 		thread.join();
 	}
 	REQUIRE(mismatches.load() == 0);
-	// only the rules those statements had the literals of were built
-	REQUIRE(options.compiled_grammar->RecoveryGrammarError().empty());
+	// the rules those statements did not need are built here: none was left out
+	REQUIRE(options.compiled_grammar->GetRecoveryGrammar().CompileAllRules().empty());
 }
 
 TEST_CASE("Quoting a keyword is only suggested where nothing but a name fits", "[api][grammar_extension]") {

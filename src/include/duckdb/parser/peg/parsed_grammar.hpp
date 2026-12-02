@@ -102,7 +102,6 @@ private:
 	friend struct CompiledGrammar;
 	friend class PEGTransformerFactory;
 	friend class GrammarChange;
-	friend class RecoveryMatcherBuilder;
 
 	void AddParsedRule(ParsedGrammarRule rule);
 	void InsertChoice(const string &rule_name, const string &choice, const grammar_cursor_function_t &find_cursor,

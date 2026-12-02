@@ -5,6 +5,7 @@
 #include "duckdb/parser/grammar_change.hpp"
 #include "duckdb/parser/peg/matcher.hpp"
 #include "duckdb/parser/peg/parsed_grammar.hpp"
+#include "duckdb/parser/peg/recovery_rule_data.hpp"
 
 namespace duckdb {
 
@@ -15,11 +16,10 @@ class PassthroughDialect;
 
 using compiled_rules_map_t = case_insensitive_map_t<unique_ptr<CompiledGrammarRule>>;
 
-//! What a recovery rule proposes to write: `-> "text"` replaces the offending span, `->* "text"` the whole match
-//! (context and span). An empty text removes what it replaces.
+//! What a recovery rule proposes to write (see RecoveryReplacementData)
 struct RecoveryReplacement {
 	bool whole_match = false;
-	string text;
+	vector<RecoveryTextPiece> text;
 };
 
 //! The tokens an element of a recovery rule can start with, as far as they are known: the element then matches at
@@ -34,16 +34,13 @@ struct RecoveryElementStart {
 	vector<uint64_t> literals;
 };
 
-//! A recovery rule (see "Recovery Rules" in src/parser/peg/README.md): what the search for a rule needs to know before
-//! it matches anything. The matchers of the rule are built when a statement needs them (see
-//! RecoveryGrammar::GetMatchers).
+//! A recovery rule (see "Recovery Rules" in src/parser/peg/README.md, and RecoveryRuleData for the rule as it is
+//! declared): what the search for a rule needs to know before it matches anything. The matchers of the rule are built
+//! when a statement needs them (see RecoveryGrammar::GetMatchers).
 struct RecoveryRule {
 	string name;
-	//! The message, with {n} standing for the text matched by the n-th element of the pattern
-	string message;
-	//! The elements of the pattern as they are written, matched one after the other. A rule without placeholders in
-	//! its message has at most two: the context and the span.
-	vector<string> elements;
+	//! The message: {n} of the rule is a piece that ends with the text matched by the n-th element of the pattern
+	vector<RecoveryTextPiece> message;
 	//! The first element of the offending span
 	idx_t span_begin = 0;
 	//! The first element is a literal or a choice of literals: it matches exactly one token
@@ -64,78 +61,14 @@ struct RecoveryRule {
 	vector<RecoveryReplacement> replacements;
 };
 
-//! The matchers of a recovery rule: one per element of its pattern, with the tokens each can start with
+//! The matchers of a recovery rule: one per element of its pattern (see RecoveryRuleData::elements), with the tokens
+//! each can start with
 struct RecoveryRuleMatchers {
 	vector<reference<const Matcher>> elements;
 	vector<RecoveryElementStart> element_starts;
 };
 
-struct CompiledGrammar;
-class RecoveryMatcherBuilder;
-
-//! The recovery rules of a grammar. They are never used to parse statements.
-//! The first statement that fails to parse only gets the rules indexed by the literals they need. The matchers of a
-//! rule are built the first time a statement has those literals, on top of the matchers of the grammar: an element
-//! that refers to a rule of the grammar uses the matcher statements are parsed with, which is not changed.
-struct RecoveryGrammar {
-	RecoveryGrammar();
-	~RecoveryGrammar();
-
-	//! In order of declaration
-	vector<RecoveryRule> rules;
-	//! Rules by a literal their pattern cannot match without (by literal id): a rule is filed under the literals of
-	//! one of its groups of required literals, and a statement that has none of them does not consider the rule
-	vector<vector<idx_t>> rules_by_required_literal;
-	//! Rules whose pattern names no literal it cannot match without: every statement considers them
-	vector<idx_t> rules_without_required_literal;
-	//! Rules that only match at the start of the statement
-	vector<idx_t> statement_start_rules;
-	//! Rules whose pattern starts with neither: tried at every token their first element can start with
-	vector<idx_t> unindexed_rules;
-
-	//! The id of a literal of the grammar or of the recovery rules, 0 for any other text. The literals of the
-	//! recovery rules are not literals of the grammar (they must not become keywords): they are numbered behind them.
-	uint16_t LiteralId(const string &text) const {
-		auto literal_id = grammar_literals->Lookup(text).LiteralId();
-		if (literal_id) {
-			return literal_id;
-		}
-		literal_id = rule_literals->Lookup(text).LiteralId();
-		return literal_id ? UnsafeNumericCast<uint16_t>(literal_id + grammar_literal_count) : 0;
-	}
-	//! One more than the largest literal id
-	idx_t LiteralCount() const {
-		return literal_count;
-	}
-	//! The matchers of a rule, built the first time they are asked for. Returns nullptr for a rule that does not
-	//! compile (see CompiledGrammar::RecoveryGrammarError).
-	optional_ptr<const RecoveryRuleMatchers> GetMatchers(idx_t rule_index) const;
-
-private:
-	friend struct CompiledGrammar;
-	//! The grammar the rules belong to
-	optional_ptr<const CompiledGrammar> grammar;
-	optional_ptr<const GrammarLiteralTable> grammar_literals;
-	idx_t grammar_literal_count = 0;
-	idx_t literal_count = 0;
-	//! The literals of the recovery rules that the grammar does not have
-	unique_ptr<GrammarLiteralTable> rule_literals;
-	//! The helper rules the recovery rules can refer to
-	vector<string> helper_rules;
-	//! Guards what follows
-	mutable mutex lock;
-	//! Per rule: its matchers, once built
-	mutable vector<unique_ptr<RecoveryRuleMatchers>> matchers;
-	mutable vector<bool> attempted;
-	//! Builds matchers that refer to the matchers of the grammar, and - for the rules that need more than that - one
-	//! that has the rules of the grammar
-	mutable unique_ptr<RecoveryMatcherBuilder> builder;
-	mutable bool builder_failed = false;
-	mutable unique_ptr<RecoveryMatcherBuilder> grammar_builder;
-	mutable vector<unique_ptr<RecoveryMatcherBuilder>> retired_builders;
-	//! Why rules did not compile
-	mutable string error;
-};
+struct RecoveryGrammar;
 
 //! What a syntax error needs to know about the clauses of the grammar (see CompiledGrammar::IsClauseKeyword)
 struct GrammarClauses {
@@ -174,12 +107,8 @@ public:
 	}
 	optional_ptr<const CompiledGrammarRule> GetRule(const string &rule_name) const;
 	optional_ptr<const CompiledGrammarRule> GetRule(PEGRuleId rule_id) const;
-	//! The recovery rules of this grammar, indexed on first use: only a statement that failed to parse gets here.
-	//! Returns nullptr if the grammar has no recovery rules, or if they cannot be read.
-	optional_ptr<const RecoveryGrammar> GetRecoveryGrammar() const;
-	//! Builds the matchers of all recovery rules, which are otherwise built as statements need them. Returns whether
-	//! every rule compiled.
-	bool CompileRecoveryRules() const;
+	//! The recovery rules of this grammar, indexed on first use: only a statement that failed to parse gets here
+	const RecoveryGrammar &GetRecoveryGrammar() const;
 	//! Whether `keyword` starts a clause of a statement that begins with `scope_start`, or with `in_brackets` of what a
 	//! pair of brackets encloses (a subquery, a window definition) that begins with it: the keyword is the first
 	//! literal of a rule that is an optional element of a sequence in that part of the grammar (WhereClause? in
@@ -192,8 +121,6 @@ public:
 	bool IsStatementStart(const string &text) const;
 	//! Whether the rules of an expression use the keyword outside of brackets (AND, BETWEEN, IS, CASE, ...)
 	bool IsExpressionKeyword(const string &keyword) const;
-	//! Why recovery rules could not be read or compiled, if any could not (empty otherwise)
-	string RecoveryGrammarError() const;
 
 public:
 	static shared_ptr<CompiledGrammar> Get(ClientContext &context);
@@ -209,9 +136,9 @@ public:
 	                                                         const vector<string> &extension_names);
 
 private:
-	//! Compiles the grammar. `matcher_names` are rules whose matchers are returned in `named_matchers`.
-	static shared_ptr<CompiledGrammar> Compile(ParsedGrammar &grammar, const vector<string> &matcher_names,
-	                                           vector<reference<const Matcher>> &named_matchers);
+	friend struct RecoveryGrammar;
+	//! Builds the matchers of recovery rules on top of this grammar
+	class RecoveryMatcherBuilder;
 
 private:
 	MatcherAllocator allocator;
@@ -222,19 +149,80 @@ private:
 	vector<optional_ptr<const CompiledGrammarRule>> rules_by_id;
 	const Matcher &program_matcher;
 	const Matcher &top_level_statement_matcher;
-	friend struct RecoveryGrammar;
 	//! What is known about the clauses, with the clause keywords of the scopes that begin with `scope_start` if one is
 	//! given. Called with recovery_lock held.
 	const GrammarClauses &GetClauses(optional_ptr<const string> scope_start = nullptr) const;
 	mutable unique_ptr<GrammarClauses> clauses;
-	//! The changes this grammar was created with on top of the built-in grammar, to rebuild its rules for a syntax
-	//! error
+	//! The changes this grammar was created with on top of the built-in grammar: a syntax error derives the clauses
+	//! from the rules of the grammar, and recovery rules that call a rule with parameters are built from them
 	vector<GrammarChange> grammar_changes;
-	bool has_recovery_rules = false;
 	mutable mutex recovery_lock;
-	mutable bool recovery_initialized = false;
 	mutable unique_ptr<RecoveryGrammar> recovery_grammar;
-	mutable string recovery_error;
+};
+
+//! The recovery rules of a grammar: the built-in rules, compiled against that grammar. They are never used to parse
+//! statements.
+//! The first statement that fails to parse only gets the rules indexed by the literals they need. The matchers of a
+//! rule are built the first time a statement has those literals, on top of the matchers of the grammar: an element
+//! that refers to a rule of the grammar uses the matcher statements are parsed with, which is not changed.
+struct RecoveryGrammar {
+	RecoveryGrammar();
+	~RecoveryGrammar();
+
+	//! In order of declaration
+	vector<RecoveryRule> rules;
+	//! Rules by a literal their pattern cannot match without (by literal id): a rule is filed under the literals of
+	//! one of its groups of required literals, and a statement that has none of them does not consider the rule
+	vector<vector<idx_t>> rules_by_required_literal;
+	//! Rules whose pattern names no literal it cannot match without: every statement considers them
+	vector<idx_t> rules_without_required_literal;
+
+	//! The id of a literal of the grammar or of the recovery rules, 0 for any other text. The literals of the
+	//! recovery rules are not literals of the grammar (they must not become keywords): they are numbered behind them.
+	uint16_t LiteralId(const string &text) const {
+		auto literal_id = grammar_literals->Lookup(text).LiteralId();
+		if (literal_id) {
+			return literal_id;
+		}
+		literal_id = rule_literals->Lookup(text).LiteralId();
+		return literal_id ? UnsafeNumericCast<uint16_t>(literal_id + grammar_literal_count) : 0;
+	}
+	//! One more than the largest literal id
+	idx_t LiteralCount() const {
+		return literal_count;
+	}
+	//! The matchers of a rule, built the first time they are asked for. Returns nullptr for a rule that does not
+	//! compile against the grammar: a grammar extension can change a rule that the recovery rule refers to. Such a
+	//! rule is left out, the other rules are not affected.
+	optional_ptr<const RecoveryRuleMatchers> GetMatchers(idx_t rule_index) const;
+	//! Builds the matchers of every rule, which are otherwise only built as failing statements need them, and returns
+	//! why rules did not compile against the grammar, one line per rule (empty: all of them compiled). This is how a
+	//! test asserts that every built-in rule compiles; a syntax error never needs all rules.
+	string CompileAllRules() const;
+
+private:
+	friend struct CompiledGrammar;
+	//! The grammar the rules belong to
+	optional_ptr<const CompiledGrammar> grammar;
+	optional_ptr<const GrammarLiteralTable> grammar_literals;
+	idx_t grammar_literal_count = 0;
+	idx_t literal_count = 0;
+	//! The literals of the recovery rules that the grammar does not have
+	unique_ptr<GrammarLiteralTable> rule_literals;
+	//! Guards what follows
+	mutable mutex lock;
+	//! Per rule: its matchers, once built
+	mutable vector<unique_ptr<RecoveryRuleMatchers>> matchers;
+	mutable vector<bool> attempted;
+	//! Builds matchers that refer to the matchers of the grammar, and - for the rules that need more than that - one
+	//! that has the rules of the grammar
+	mutable unique_ptr<CompiledGrammar::RecoveryMatcherBuilder> builder;
+	mutable bool builder_failed = false;
+	mutable unique_ptr<CompiledGrammar::RecoveryMatcherBuilder> grammar_builder;
+	//! Builders that failed while they built matchers: the matchers they built before stay in use
+	mutable vector<unique_ptr<CompiledGrammar::RecoveryMatcherBuilder>> retired_builders;
+	//! Why rules did not compile
+	mutable string error;
 };
 
 //! Per-database holder for the compiled base grammar and the grammars compiled for active grammar extensions.

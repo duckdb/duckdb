@@ -178,7 +178,7 @@ regenerating. Without `--write` it prints what would be generated instead of mod
 |------|--------------|-------------|
 | `src/include/duckdb/parser/peg/inlined_grammar.gram` | `inline_grammar.py` | Complete merged grammar (all `.gram` files + keywords) |
 | `src/include/duckdb/parser/peg/inlined_grammar.hpp` | `inline_grammar.py` | C++ header: `const unsigned char INLINED_PEG_GRAMMAR[]` |
-| `src/include/duckdb/parser/peg/inlined_recovery_grammar.hpp` | `inline_grammar.py` | C++ header: the recovery rules, `INLINED_PEG_RECOVERY_GRAMMAR[]` |
+| `src/include/duckdb/parser/peg/inlined_recovery_grammar.hpp` | `inline_grammar.py` | C++ header: the recovery rules, parsed and checked, as constant tables (`INLINED_RECOVERY_RULES[]`, ...) |
 | `src/parser/peg/keyword_map.cpp` | `inline_grammar.py` | C++ keyword category lookup maps |
 | `src/parser/peg/transformer/transform_generated_trampoline.cpp` | `generate_transformer_trampoline.py` | `Initialize*`/`Finalize*` transform processes and the frame-ops registration table |
 | `src/include/duckdb/parser/peg/transformer/peg_transformer.hpp` | `generate_transformer_trampoline.py` | Declarations between the `GENERATED TRANSFORM RESULT TYPES` and `GENERATED TRAMPOLINE RULES` markers |
@@ -314,7 +314,8 @@ A recovery rule describes a mistake the grammar knows about and the message to g
 `dml.gram`, `ddl.gram`, `statements.gram`, ...):
 
 ```
-Name <- context @ offending span => "message"
+[fallback] Name <- [^] [context @] offending span => "message" [-> "replacement" | ->* "replacement" ...]
+Name <- pattern
 ```
 
 ```
@@ -328,9 +329,12 @@ CteWithoutStatement <- ^ WithClause @ RecoveryEnd => "a WITH clause must be foll
   Without `@` the whole pattern is the span.
 - `^` at the start of the pattern anchors it to the start of the statement. Such a rule recognises a statement by
   how it begins and applies wherever the parser failed later (`^ 'DROP' @ 'COLUMN'`).
-- `{n}` in the message is replaced by the text that the n-th element of the pattern matched. Elements are the parts
-  of the pattern separated by spaces at the top level, counted over context and span (`^` and `@` do not count).
-  A pattern with a choice at the top level is one element: put the choice in parentheses.
+- The elements of the pattern are the literals, rule references and expressions in parentheses that follow one
+  another at the top level, each with its `?`, `*` or `+`. They are matched one after the other. A context or a span
+  with a choice at the top level is one element: put the choice in parentheses.
+- `{n}` in the message is replaced by the text that the n-th element of the pattern matched, counted over context
+  and span (`^` and `@` do not count). Any other brace is text.
+- The message is a double-quoted text without escapes, so it cannot contain a double quote.
 - A line without `=> "message"` is a helper rule: recovery rules can reference it, and it is never part of the
   grammar that statements are parsed with (see `helpers.gram`).
 - A rule prefixed with `fallback` only applies when neither a regular recovery rule nor a generic repair does (see
@@ -339,7 +343,8 @@ CteWithoutStatement <- ^ WithClause @ RecoveryEnd => "a WITH clause must be foll
 ### What to write: replacements
 
 The message of a rule says what is wrong. What to write instead is declared separately, as a replacement of the
-matched text, and is never part of the message (`make parser-grammar` rejects a message that contains "write"):
+matched text, and is never part of the message (`make parser-grammar` rejects a message that contains the text of
+one of its replacements):
 
 ```
 LimitOffsetComma <- 'LIMIT' @ NumberLiteral ',' NumberLiteral => "LIMIT offset, count is not supported" ->* "LIMIT {4} OFFSET {2}"
@@ -359,10 +364,10 @@ The replacement becomes an edit of the statement. Before the hint is worded, the
 the grammar of the connection (tokenizer, grammar with its extensions, transformer). Only if it parses is the
 replacement shown, as `message, write <replacement>` (`remove <text>` for a deletion, further alternatives as `(or write <replacement>)`), so the text that is shown and the text that was checked cannot differ. If it does not
 parse - the statement has a second error, or the user's text does not fit the replacement - the message is shown on
-its own, with `suggestion_suppressed` in the extra info of the error, in every build type: a rule can come from an
-extension, and its replacement may not fit one particular statement. For the built-in rules a replacement that
-fails to parse where it was applied is a bug of the rule; the test that runs the cases of all rules
-(`test/api/test_grammar_extension.cpp`) asserts that none is suppressed that way.
+its own, with `suggestion_suppressed` in the extra info of the error, in every build type: a replacement may not
+fit one particular statement. A replacement that fails to parse where it was meant to apply is a bug of the rule;
+the test that runs the cases of all rules (`test/api/test_grammar_extension.cpp`) asserts that none is suppressed
+that way.
 
 Edits are positioned by the tokens of the statement and not by its text (`ApplyEdits`): inserted text follows the
 token in front of it, so a comment behind that token stays behind the insertion, and text added at the end of the
@@ -503,11 +508,11 @@ no generic repair explains the failure.
 - Name a literal in the pattern, and start the pattern with one where possible. A statement without the literal
   does not look at the rule, and the rule is only tried at tokens that are a literal its pattern starts with; a
   pattern that starts with a rule reference is tried at every token that rule can start with.
-- `make parser-grammar` embeds the rules in `inlined_recovery_grammar.hpp` and fails if a rule references a rule
-  that does not exist, uses `@`, `^` or `{n}` wrongly, or defines a name twice. A rule that fails to compile at run
-  time (a grammar extension changed a rule it refers to) never raises an error of its own: the rule is left out,
-  the other rules still apply, and `CompiledGrammar::RecoveryGrammarError()` reports why;
-  `test/api/test_grammar_extension.cpp` compiles all built-in rules (`CompiledGrammar::CompileRecoveryRules`).
+- Run `make parser-grammar` (or `scripts/parser/inline_grammar.py`). The script is the parser of the rule syntax:
+  it writes every rule in parts (flags, elements, message, replacements) to `inlined_recovery_grammar.hpp`, and at
+  run time only the PEG expressions of the elements are parsed, by the PEG parser. It fails if a line is not a rule,
+  if a rule references a rule that does not exist (a helper rule: one that is not defined before it), calls a rule
+  that has no parameter, uses `@`, `^` or `{n}` wrongly, or defines a name twice.
 - Add a case to `test/sql/parser/recovery_rules/` for each rule. For a rule with a replacement, use tables and
   columns of the schema in `test/api/test_grammar_extension.cpp`, so that the suggested statement binds. Add a case with
   the statement that is meant to `test/sql/parser/syntax_error_equivalence.test`; a replacement that is not what
@@ -515,7 +520,10 @@ no generic repair explains the failure.
 
 Recovery rules are built in: a grammar extension cannot add any. The rules are compiled against the grammar of the
 connection, so they keep working while grammar extensions are active, and a rule that refers to a grammar rule an
-extension replaced uses the replacement. Grammars built by a `DialectExtension` do not get recovery rules yet.
+extension replaced uses the replacement. A rule that does not compile against that grammar (an extension gave a
+rule it refers to a parameter) never raises an error of its own: that rule is left out and the other rules still
+apply. `test/api/test_grammar_extension.cpp` compiles all rules against the built-in grammar
+(`RecoveryGrammar::CompileAllRules`). Grammars built by a `DialectExtension` do not get recovery rules yet.
 
 ## Extending the Grammar from Extensions
 

@@ -1453,9 +1453,7 @@ public:
 
 	//! The best regular or fallback rule that applies, as a hint. Returns false if none does.
 	bool Find(bool fallback, SyntaxHint &result) {
-		if (!Initialize()) {
-			return false;
-		}
+		Initialize();
 		// In which order rules and tokens are tried does not matter: of two matches the longer one wins, then the
 		// rule declared first, then the one that starts first, and no two matches tie in all three.
 		RecoveryMatch best;
@@ -1521,15 +1519,12 @@ private:
 		MatchContext context;
 	};
 
-	bool Initialize() {
+	void Initialize() {
 		if (initialized) {
-			return recovery != nullptr;
+			return;
 		}
 		initialized = true;
 		recovery = grammar.GetRecoveryGrammar();
-		if (!recovery) {
-			return false;
-		}
 		// One pass over the tokens: which literal of the grammar or of the recovery rules each is, where each
 		// literal and token class occurs last (in the statement, and up to the token the parser failed on), and
 		// which rules have a literal they need
@@ -1560,7 +1555,6 @@ private:
 		// (a rule is filed under each literal of a group)
 		std::sort(considered.begin(), considered.end());
 		considered.erase(std::unique(considered.begin(), considered.end()), considered.end());
-		return true;
 	}
 
 	//! The last token the rule can start at (negative: nowhere in this statement), going by the literals its pattern
@@ -1693,29 +1687,16 @@ private:
 		best = std::move(match);
 	}
 
-	//! {n} in a text of the rule is what the n-th element of the pattern matched
-	string Expand(const string &text, const RecoveryMatch &best) const {
+	//! A message or replacement of the rule: a piece of it can be followed by what an element of the pattern matched
+	string Expand(const vector<RecoveryTextPiece> &text, const RecoveryMatch &best) const {
 		string expanded;
-		for (idx_t i = 0; i < text.size(); i++) {
-			auto close = text[i] == '{' ? text.find('}', i) : string::npos;
-			if (close == string::npos) {
-				expanded += text[i];
+		for (auto &piece : text) {
+			expanded += piece.text;
+			if (piece.element == 0) {
 				continue;
 			}
-			auto number = text.substr(i + 1, close - i - 1);
-			idx_t element = 0;
-			bool is_number = !number.empty() && number.size() <= 3;
-			for (idx_t k = 0; is_number && k < number.size(); k++) {
-				is_number = StringUtil::CharacterIsDigit(number[k]);
-				if (is_number) {
-					element = element * 10 + NumericCast<idx_t>(number[k] - '0');
-				}
-			}
-			if (!is_number || element == 0 || element > best.elements.size()) {
-				expanded += text[i];
-				continue;
-			}
-			auto &range = best.elements[element - 1];
+			D_ASSERT(piece.element <= best.elements.size());
+			auto &range = best.elements[piece.element - 1];
 			// an element that matched the end of the statement did not match text to write: the semicolon stays
 			// where it is
 			idx_t last = range.second;
@@ -1724,7 +1705,6 @@ private:
 				last--;
 			}
 			expanded += TokenRangeText(statement, range.first, last, source);
-			i = close;
 		}
 		return expanded;
 	}

@@ -1,4 +1,5 @@
 import argparse
+import re
 from dataclasses import dataclass
 from enum import Enum, auto
 from pathlib import Path
@@ -405,42 +406,313 @@ def load_all_rules():
     return rules, contents, keyword_sets
 
 
-def recovery_pattern_elements(pattern):
-    """The top-level elements of a recovery pattern, as the C++ side splits them (see SplitPatternElements)."""
-    elements = []
-    current = ''
+# The kinds of token of a line in recovery/*.gram
+RECOVERY_NAME = 'name'
+RECOVERY_LITERAL = 'literal'
+RECOVERY_OPERATOR = 'operator'
+RECOVERY_TEXT = 'text'
+RECOVERY_MARKERS = ('->*', '->', '<-', '=>', '@', '^', '|')
+RECOVERY_PATTERN_TOKENS = (RECOVERY_NAME, RECOVERY_LITERAL, RECOVERY_OPERATOR)
+RECOVERY_SUFFIXES = ('?', '*', '+')
+
+
+@dataclass
+class RecoveryToken:
+    kind: str
+    # the name, the literal or the text without its quotes, or the operator or marker itself
+    text: str
+    # the position of the token in its line
+    start: int
+    end: int
+
+
+@dataclass
+class RecoveryReplacement:
+    whole_match: bool
+    text: str
+
+
+@dataclass
+class RecoveryDefinition:
+    location: str
+    line: str
+    name: str
+    fallback: bool
+    # the tokens of the pattern: of a helper rule all of it, of a recovery rule without ^ and @
+    pattern: list
+    # what follows is None or empty for a helper rule
+    message: str = None
+    at_statement_start: bool = False
+    context: list = None
+    span: list = None
+    replacements: list = None
+
+
+class RecoveryRuleError(Exception):
+    pass
+
+
+def tokenize_recovery_rule(line):
+    """The tokens of a line in recovery/*.gram: those of a PEG expression, the markers of a recovery rule and
+    double-quoted texts."""
+    tokens = []
+    position = 0
+    while position < len(line):
+        c = line[position]
+        start = position
+        if c.isspace():
+            position += 1
+        elif c == "'":
+            position += 1
+            while position < len(line) and line[position] != "'":
+                position += 2 if line[position] == '\\' else 1
+            if position >= len(line):
+                raise RecoveryRuleError(f"the literal that starts at column {start + 1} is not closed")
+            position += 1
+            tokens.append(RecoveryToken(RECOVERY_LITERAL, line[start + 1 : position - 1], start, position))
+        elif c == '"':
+            # a text has no escapes: it ends at the next double quote
+            position = line.find('"', start + 1) + 1
+            if position == 0:
+                raise RecoveryRuleError(f"the text that starts at column {start + 1} is not closed")
+            tokens.append(RecoveryToken(RECOVERY_TEXT, line[start + 1 : position - 1], start, position))
+        elif c.isascii() and c.isalnum():
+            while position < len(line) and line[position].isascii() and line[position].isalnum():
+                position += 1
+            tokens.append(RecoveryToken(RECOVERY_NAME, line[start:position], start, position))
+        else:
+            marker = next((m for m in RECOVERY_MARKERS if line.startswith(m, position)), None)
+            if marker is not None:
+                position += len(marker)
+                tokens.append(RecoveryToken(marker, marker, start, position))
+            elif c in '/?*+()':
+                position += 1
+                tokens.append(RecoveryToken(RECOVERY_OPERATOR, c, start, position))
+            else:
+                raise RecoveryRuleError(f"unexpected {c} at column {start + 1}")
+    return tokens
+
+
+def is_recovery_operator(token, text):
+    return token.kind == RECOVERY_OPERATOR and token.text == text
+
+
+def is_recovery_call(tokens, index):
+    """Whether the token is the name of a rule that is called with a parameter: Name(...)"""
+    return (
+        tokens[index].kind == RECOVERY_NAME
+        and index + 1 < len(tokens)
+        and is_recovery_operator(tokens[index + 1], '(')
+        and tokens[index + 1].start == tokens[index].end
+    )
+
+
+def recovery_token_text(line, tokens):
+    """The tokens as they are written"""
+    return line[tokens[0].start : tokens[-1].end] if tokens else ''
+
+
+def recovery_pattern_elements(tokens):
+    """The elements of a pattern: the literals, rule references and expressions in parentheses that follow one another
+    at the top level, each with its ?, * or +. A pattern with a choice at the top level is one element."""
     depth = 0
-    quoted = False
-    for c in pattern:
-        if c == "'":
-            quoted = not quoted
-        elif not quoted and c == '(':
-            depth += 1
-        elif not quoted and c == ')' and depth > 0:
-            depth -= 1
-        if not quoted and depth == 0 and c.isspace():
-            if current:
-                elements.append(current)
-                current = ''
+    for token in tokens:
+        depth += 1 if is_recovery_operator(token, '(') else -1 if is_recovery_operator(token, ')') else 0
+        if depth < 0:
+            raise RecoveryRuleError(f"the ) at column {token.start + 1} closes nothing")
+    if depth != 0:
+        raise RecoveryRuleError("a ( is not closed")
+    elements = []
+    for index, token in enumerate(tokens):
+        if depth == 0 and is_recovery_operator(token, '/'):
+            return [tokens]
+        if depth == 0 and token.kind == RECOVERY_OPERATOR and token.text in RECOVERY_SUFFIXES:
+            if not elements or elements[-1][-1].kind == RECOVERY_OPERATOR and elements[-1][-1].text != ')':
+                raise RecoveryRuleError(f"{token.text} at column {token.start + 1} does not follow an element")
+            elements[-1].append(token)
             continue
-        if not quoted and depth == 0 and c == '/':
-            return [pattern]
-        current += c
-    if current:
-        elements.append(current)
+        if is_recovery_operator(token, '('):
+            if depth == 0 and not (index > 0 and is_recovery_call(tokens, index - 1)):
+                elements.append([])
+            depth += 1
+        elif is_recovery_operator(token, ')'):
+            depth -= 1
+        elif depth == 0:
+            elements.append([])
+        elements[-1].append(token)
     return elements
 
 
-def load_recovery_rules(rules):
-    """Load the recovery rules from recovery/*.gram, one per line:
-    Name <- context @ offending span => "message"    a recovery rule ({n} in the message: text of the n-th element)
-    Name <- pattern                                  a helper rule, only visible to recovery rules
-    A pattern that starts with ^ only matches at the start of a statement.
-    A rule prefixed with `fallback` only applies when no other recovery rule does."""
-    import re
+def recovery_alternatives(element):
+    """The alternatives of an element that is a choice, written with or without parentheses around all of it"""
+    if len(element) > 2 and is_recovery_operator(element[0], '(') and is_recovery_operator(element[-1], ')'):
+        depth = 0
+        for token in element[:-1]:
+            depth += 1 if is_recovery_operator(token, '(') else -1 if is_recovery_operator(token, ')') else 0
+            if depth == 0:
+                break
+        else:
+            # the first ( is closed by the last )
+            element = element[1:-1]
+    alternatives = [[]]
+    depth = 0
+    for token in element:
+        depth += 1 if is_recovery_operator(token, '(') else -1 if is_recovery_operator(token, ')') else 0
+        if depth == 0 and is_recovery_operator(token, '/'):
+            alternatives.append([])
+        else:
+            alternatives[-1].append(token)
+    return alternatives
 
-    parsed = []
-    names = set()
+
+def recovery_literal_choice(element):
+    """The literals of an element that is a literal or a choice of literals and nothing else: it matches exactly one
+    token, which is one of them. Empty for any other element."""
+    alternatives = recovery_alternatives(element)
+    if any(len(a) != 1 or a[0].kind != RECOVERY_LITERAL or not a[0].text for a in alternatives):
+        return []
+    return [a[0].text for a in alternatives]
+
+
+def recovery_first_literals(element):
+    """The literals an element starts with, if every alternative of it starts with a literal that has to be there.
+    Empty otherwise."""
+    alternatives = recovery_alternatives(element)
+    for alternative in alternatives:
+        if not alternative or alternative[0].kind != RECOVERY_LITERAL or not alternative[0].text:
+            return []
+        if (
+            len(alternative) > 1
+            and alternative[1].kind == RECOVERY_OPERATOR
+            and alternative[1].text in RECOVERY_SUFFIXES
+        ):
+            return []
+    return [a[0].text for a in alternatives]
+
+
+def recovery_text_pieces(text, element_count):
+    """A message or a replacement as pieces (text, n): the text, followed by what the n-th element of the pattern
+    matched if n is not 0. {n} is the only thing with a meaning in a text; any other brace is text."""
+    pieces = []
+    position = 0
+    for placeholder in re.finditer(r'\{(\d+)\}', text):
+        element = int(placeholder.group(1))
+        if element < 1 or element > element_count:
+            raise RecoveryRuleError(
+                f"{placeholder.group(0)} does not name one of the {element_count} elements of the pattern"
+            )
+        pieces.append((text[position : placeholder.start()], element))
+        position = placeholder.end()
+    if position < len(text) or not pieces:
+        pieces.append((text[position:], 0))
+    return pieces
+
+
+def parse_recovery_rule(line, location):
+    """Parses a line of recovery/*.gram:
+    [fallback] Name <- [^] [context @] offending span => "message" [-> "replacement" | ->* "replacement" ...]
+    Name <- pattern                                      a helper rule, only visible to recovery rules"""
+    tokens = tokenize_recovery_rule(line)
+    position = 0
+
+    def take(kind, expected):
+        nonlocal position
+        if position >= len(tokens) or tokens[position].kind != kind:
+            found = f"{tokens[position].text} at column {tokens[position].start + 1}" if position < len(tokens) else ''
+            raise RecoveryRuleError(
+                f"expected {expected}" + (f", found {found}" if found else " at the end of the line")
+            )
+        position += 1
+        return tokens[position - 1]
+
+    fallback = len(tokens) > 1 and tokens[0].kind == tokens[1].kind == RECOVERY_NAME and tokens[0].text == 'fallback'
+    position = 1 if fallback else 0
+    name = take(RECOVERY_NAME, 'the name of the rule').text
+    if not name[0].isalpha():
+        raise RecoveryRuleError(f"the name {name} does not start with a letter")
+    take('<-', '<- after the name of the rule')
+    result = RecoveryDefinition(location, line, name, fallback, [])
+    if position < len(tokens) and tokens[position].kind == '^':
+        result.at_statement_start = True
+        position += 1
+    while position < len(tokens) and tokens[position].kind != '=>':
+        token = tokens[position]
+        if token.kind == '@' and result.context is None:
+            result.context = result.pattern
+            result.pattern = []
+        elif token.kind not in RECOVERY_PATTERN_TOKENS:
+            raise RecoveryRuleError(f"unexpected {token.text} at column {token.start + 1} of the pattern")
+        else:
+            result.pattern.append(token)
+        position += 1
+    if position >= len(tokens):
+        # a helper rule
+        if fallback or result.at_statement_start or result.context is not None:
+            raise RecoveryRuleError(f'helper rule {name} (a rule without => "message") cannot use fallback, ^ or @')
+        if not result.pattern:
+            raise RecoveryRuleError(f"helper rule {name} has no pattern")
+        recovery_pattern_elements(result.pattern)
+        return result
+    position += 1
+    result.span = result.pattern
+    result.context = result.context or []
+    result.pattern = result.context + result.span
+    if not result.span:
+        raise RecoveryRuleError(f"recovery rule {name} has no offending span" + (" after @" if result.context else ""))
+    result.message = take(RECOVERY_TEXT, 'the message in double quotes after =>').text
+    if not result.message:
+        raise RecoveryRuleError(f"recovery rule {name} has an empty message")
+    result.replacements = []
+    while position < len(tokens):
+        if result.replacements:
+            take('|', '| between replacements')
+        if position >= len(tokens) or tokens[position].kind not in ('->', '->*'):
+            raise RecoveryRuleError('expected -> "replacement" (->* to replace the whole match) after the message')
+        whole_match = tokens[position].kind == '->*'
+        position += 1
+        text = take(RECOVERY_TEXT, 'the replacement in double quotes').text
+        result.replacements.append(RecoveryReplacement(whole_match, text))
+    return result
+
+
+class RecoveryTables:
+    """The recovery rules as the tables of the generated header (see recovery_rule_data.hpp): entries of a rule that
+    vary in number are a range of a table they share."""
+
+    def __init__(self):
+        self.elements = []
+        self.literals = []
+        self.literal_groups = []
+        self.text_pieces = []
+        self.replacements = []
+        self.rules = []
+        self.helper_rules = []
+        self.pattern_literals = []
+
+    @staticmethod
+    def extend(table, entries):
+        table.extend(entries)
+        if len(table) >= 65536:
+            raise Exception("the recovery rules have more entries than a range can address")
+        return f"{{{len(table) - len(entries)}, {len(entries)}}}"
+
+    def add_text(self, text, element_count):
+        pieces = recovery_text_pieces(text, element_count)
+        return RecoveryTables.extend(self.text_pieces, [f"{{{cpp_string(t)}, {n}}}" for t, n in pieces])
+
+
+def cpp_string(text):
+    result = text.replace('\\', '\\\\').replace('"', '\\"')
+    # two question marks in a row start a trigraph
+    return '"' + re.sub(r'\?(?=\?)', r'?\\', result) + '"'
+
+
+def load_recovery_rules(rules):
+    """Parses and checks the recovery rules of recovery/*.gram, one per line. This is the only parser of their syntax:
+    the generated header holds every rule in parts, and the PEG expressions of its pattern as text for the PEG parser.
+    """
+    definitions = []
+    names = {}
     for filepath in sorted(recovery_dir.iterdir()):
         if filepath.suffix != '.gram':
             raise Exception(f"File {filepath.name} does not end with .gram")
@@ -449,73 +721,177 @@ def load_recovery_rules(rules):
             if not line or line.startswith('#'):
                 continue
             location = f"{filepath.name}:{line_number}"
-            match = re.fullmatch(r'(fallback\s+)?([A-Za-z][A-Za-z0-9]*)\s*<-\s*(.+?)(?:\s*=>\s*"([^"]+)"(.*))?', line)
-            if not match or ('=>' in match.group(3) and "'=>'" not in match.group(3)):
-                raise Exception(f'{location}: expected Name <- pattern => "message"')
-            fallback, name, pattern, message, replacements = match.groups()
-            replacements = (replacements or '').strip()
-            if replacements and not re.fullmatch(r'->\*?\s*"[^"]*"(\s*\|\s*->\*?\s*"[^"]*")*', replacements):
-                raise Exception(
-                    f'{location}: after the message expected -> "replacement" (->* for the whole match, '
-                    f'| between alternatives)'
-                )
-            if message is not None and re.search(r'\bwrite\b', message):
-                # what to write is generated from the replacement, which is verified before it is shown
-                raise Exception(f'{location}: the message must not say what to write: declare it with -> "replacement"')
-            if message is not None:
-                message = message + ' ' + ' '.join(re.findall(r'"([^"]*)"', replacements))
-            if fallback and message is None:
-                raise Exception(f"{location}: helper rule {name} cannot be a fallback rule")
-            if name in rules or name in names:
-                raise Exception(f"{location}: recovery rule {name} is already defined")
-            names.add(name)
-            parsed.append((location, name, pattern, message, line))
-    lines = []
-    for location, name, pattern, message, line in parsed:
-        unquoted = re.sub(r"'[^']*'", "''", pattern)
-        if message is None:
-            if '@' in unquoted or '^' in unquoted:
-                raise Exception(f"{location}: helper rule {name} cannot use @ or ^")
-        else:
-            if unquoted.count('@') > 1:
-                raise Exception(f"{location}: recovery rule {name} has more than one @")
-            if '^' in unquoted[1:]:
-                raise Exception(f"{location}: recovery rule {name}: ^ is only allowed at the start of the pattern")
-            body = pattern[1:] if pattern.startswith('^') else pattern
-            context, _, span = body.partition('@') if '@' in unquoted else ('', '', body)
-            if not span.strip():
-                raise Exception(f"{location}: recovery rule {name} has no offending span after @")
-            element_count = len(recovery_pattern_elements(context.strip())) + len(
-                recovery_pattern_elements(span.strip())
-            )
-            for placeholder in re.findall(r"\{(\d+)\}", message):
-                if int(placeholder) < 1 or int(placeholder) > element_count:
-                    raise Exception(
-                        f"{location}: recovery rule {name}: {{{placeholder}}} does not name one of the "
-                        f"{element_count} elements of the pattern"
-                    )
-        for reference in re.findall(r"[A-Za-z][A-Za-z0-9]*", re.sub(r"'[^']*'", "", pattern)):
-            if reference not in rules and reference not in names and reference not in IMPLICIT_RULES:
-                raise Exception(f"{location}: recovery rule {name} references undefined rule {reference}")
-        lines.append(line)
-    return "\n".join(lines) + "\n"
+            try:
+                definition = parse_recovery_rule(line, location)
+                if definition.name in rules or definition.name in names or definition.name in IMPLICIT_RULES:
+                    raise RecoveryRuleError(f"rule {definition.name} is already defined")
+            except RecoveryRuleError as e:
+                raise Exception(f"{location}: {e}\n  {line}") from None
+            names[definition.name] = definition
+            definitions.append(definition)
+
+    tables = RecoveryTables()
+    pattern_literals = set()
+    # the helper rules that are defined so far: a helper rule can only refer to those before it, the order they are
+    # added in
+    helpers = set()
+    for definition in definitions:
+        try:
+            add_recovery_rule(tables, definition, rules, names, helpers, pattern_literals)
+        except RecoveryRuleError as e:
+            raise Exception(f"{definition.location}: {e}\n  {definition.line}") from None
+    return tables
+
+
+def add_recovery_rule(tables, definition, rules, names, helpers, pattern_literals):
+    name = definition.name
+    pattern = definition.pattern
+    for index, token in enumerate(pattern):
+        if token.kind != RECOVERY_NAME:
+            continue
+        if is_recovery_call(pattern, index):
+            if token.text not in rules or not rules[token.text].parameters:
+                raise RecoveryRuleError(f"{token.text}(...) does not call a rule of the grammar that has a parameter")
+        elif token.text in names:
+            if names[token.text].message is not None:
+                raise RecoveryRuleError(f"{token.text} is a recovery rule: only helper rules can be referenced")
+            if definition.message is None and token.text not in helpers:
+                raise RecoveryRuleError(f"helper rule {token.text} has to be defined before {name}, which refers to it")
+        elif token.text in rules:
+            if rules[token.text].parameters:
+                raise RecoveryRuleError(f"rule {token.text} needs a parameter")
+        elif token.text != 'EndOfInput':
+            raise RecoveryRuleError(f"{name} references undefined rule {token.text}")
+
+    if definition.message is None:
+        helpers.add(name)
+        tables.helper_rules.append(
+            f"{{{cpp_string(name)}, {cpp_string(recovery_token_text(definition.line, pattern))}}}"
+        )
+        return
+
+    context_elements = recovery_pattern_elements(definition.context) if definition.context else []
+    span_elements = recovery_pattern_elements(definition.span)
+    elements = context_elements + span_elements
+    # the rule can only match a statement that has one literal of each of these groups, and only start at one of
+    # the literals its first element starts with
+    required_literals = [literals for literals in map(recovery_literal_choice, elements) if literals]
+    first_literals = [] if definition.at_statement_start else recovery_first_literals(elements[0])
+
+    for replacement in definition.replacements:
+        if replacement.text and replacement.text in definition.message:
+            # what to write is worded from the replacement, which is only shown once the statement it gives parses
+            raise RecoveryRuleError(f'the message repeats the replacement "{replacement.text}"')
+    for index in range(len(elements)):
+        element_name = f"{name}RecoveryElement{index}"
+        if element_name in rules or element_name in names:
+            raise RecoveryRuleError(f"{element_name}, the name of an element of {name}, is a rule")
+    for token in pattern:
+        # the literals of the patterns get an id next to those of the grammar (a literal that only a helper rule has
+        # gets none: an element that starts with it is not ruled out by the tokens of a statement)
+        if token.kind == RECOVERY_LITERAL and '\\' not in token.text and token.text.upper() not in pattern_literals:
+            pattern_literals.add(token.text.upper())
+            tables.pattern_literals.append(cpp_string(token.text))
+
+    fields = [
+        cpp_string(name),
+        'true' if definition.fallback else 'false',
+        'true' if definition.at_statement_start else 'false',
+        'true' if recovery_literal_choice(elements[0]) else 'false',
+        str(len(context_elements)),
+        RecoveryTables.extend(tables.elements, [cpp_string(recovery_token_text(definition.line, e)) for e in elements]),
+        RecoveryTables.extend(
+            tables.literal_groups,
+            [RecoveryTables.extend(tables.literals, [cpp_string(l) for l in group]) for group in required_literals],
+        ),
+        RecoveryTables.extend(tables.literals, [cpp_string(l) for l in first_literals]),
+        tables.add_text(definition.message, len(elements)),
+        RecoveryTables.extend(
+            tables.replacements,
+            [
+                f"{{{'true' if r.whole_match else 'false'}, {tables.add_text(r.text, len(elements))}}}"
+                for r in definition.replacements
+            ],
+        ),
+    ]
+    tables.rules.append('{' + ', '.join(fields) + '}')
+
+
+def write_recovery_table(f, comment, declaration, entries):
+    f.write(f"//! {comment}\n")
+    f.write(f"static constexpr {declaration}[] = {{\n")
+    row = ''
+    for entry in entries:
+        if row and len(row) + len(entry) > 114:
+            f.write(f"    {row}\n")
+            row = ''
+        row += (' ' if row else '') + entry + ','
+    f.write(f"    {row}\n}};\n\n")
 
 
 def write_recovery_grammar(rules):
+    tables = load_recovery_rules(rules)
     with open(recovery_target_file, 'w+') as f:
         f.write(
             '''/* THIS FILE WAS AUTOMATICALLY GENERATED BY inline_grammar.py */
 #pragma once
 
+#include "duckdb/parser/peg/recovery_rule_data.hpp"
+
 namespace duckdb {
 
+// The recovery rules of grammar/recovery/*.gram, parsed and checked by inline_grammar.py
+
 // clang-format off
-const unsigned char INLINED_PEG_RECOVERY_GRAMMAR[] = {
 '''
-            + get_grammar_bytes(load_recovery_rules(rules))
-            + '''
-};
-// clang-format on
+        )
+        write_recovery_table(
+            f,
+            "The elements of the patterns, as PEG expressions",
+            "const char *INLINED_RECOVERY_ELEMENTS",
+            tables.elements,
+        )
+        write_recovery_table(
+            f,
+            "The literals that rules cannot match without and that they start with",
+            "const char *INLINED_RECOVERY_LITERALS",
+            tables.literals,
+        )
+        write_recovery_table(
+            f,
+            "The groups of literals that rules cannot match without, as ranges of INLINED_RECOVERY_LITERALS",
+            "RecoveryRuleRange INLINED_RECOVERY_LITERAL_GROUPS",
+            tables.literal_groups,
+        )
+        write_recovery_table(
+            f,
+            "The pieces of the messages and replacements",
+            "RecoveryTextPiece INLINED_RECOVERY_TEXT_PIECES",
+            tables.text_pieces,
+        )
+        write_recovery_table(
+            f,
+            "The replacements, their texts as ranges of INLINED_RECOVERY_TEXT_PIECES",
+            "RecoveryReplacementData INLINED_RECOVERY_REPLACEMENTS",
+            tables.replacements,
+        )
+        write_recovery_table(
+            f, "The recovery rules, in order of declaration", "RecoveryRuleData INLINED_RECOVERY_RULES", tables.rules
+        )
+        write_recovery_table(
+            f,
+            "The helper rules, in order of declaration: name and PEG expression",
+            "RecoveryHelperRuleData INLINED_RECOVERY_HELPER_RULES",
+            tables.helper_rules,
+        )
+        write_recovery_table(
+            f,
+            "The literals of the patterns, each once",
+            "const char *INLINED_RECOVERY_PATTERN_LITERALS",
+            tables.pattern_literals,
+        )
+        f.write(
+            '''// clang-format on
 
 } // namespace duckdb
 '''
