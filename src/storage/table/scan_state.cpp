@@ -106,6 +106,7 @@ void ScanFilterInfo::Initialize(ClientContext &context, TableFilterSet &filters,
                                 const vector<StorageIndex> &column_ids) {
 	D_ASSERT(filters.HasAnyFilters());
 	table_filters = &filters;
+	pruning_filters.clear();
 	pruning_filters.reserve(filters.GetMultiColumnFilters().size());
 	for (const auto &filter : filters.GetMultiColumnFilters()) {
 		pruning_filters.emplace_back(ExpressionFilter::GetExpressionFilter(*filter, "ScanFilterInfo::Initialize"),

@@ -79,21 +79,63 @@ TEST_CASE("Mapped optional predicates prune but do not filter rows", "[optimizer
 	// Repeated actual inputs must preserve the wrapper layout and explicit unused dependencies across serialization.
 	filters.PushMultiColumnFilter(make_uniq<ExpressionFilter>(
 	    std::move(repeated), vector<ProjectionIndex> {ProjectionIndex(0), ProjectionIndex(1)}));
-	auto wire_filters = filters.GetMultiColumnFiltersForSerialization();
-	REQUIRE(wire_filters.size() == 2);
-	REQUIRE(wire_filters[0]->Cast<ExpressionFilter>().expr->Equals(*comparison));
-	MemoryStream stream(Allocator::Get(*con.context));
-	BinarySerializer::Serialize(filters, stream);
-	stream.Rewind();
+	// Unary optional construction can reuse one argument multiple times inside its predicate.
+	auto reused = BoundComparisonExpression::Create(ExpressionType::COMPARE_LESSTHAN,
+	                                                make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL),
+	                                                make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL));
+	TableFilterSet reused_filter;
+	reused_filter.PushMultiColumnFilter(
+	    make_uniq<ExpressionFilter>(CreateOptionalFilterExpression(std::move(reused), LogicalType::INTEGER),
+	                                vector<ProjectionIndex> {ProjectionIndex(0), ProjectionIndex(1)}));
 	bound_parameter_map_t parameters;
-	BinaryDeserializer deserializer(stream);
-	deserializer.Set<ClientContext &>(*con.context);
-	deserializer.Set<bound_parameter_map_t &>(parameters);
-	deserializer.Begin();
-	auto copy = TableFilterSet::Deserialize(deserializer);
-	deserializer.End();
+	auto roundtrip = [&](const auto &original) {
+		MemoryStream stream(Allocator::Get(*con.context));
+		BinarySerializer::Serialize(original, stream);
+		stream.Rewind();
+		BinaryDeserializer deserializer(stream);
+		deserializer.Set<ClientContext &>(*con.context);
+		deserializer.Set<bound_parameter_map_t &>(parameters);
+		deserializer.Begin();
+		auto result = TableFilterSet::Deserialize(deserializer);
+		deserializer.End();
+		return result;
+	};
+	auto copy = roundtrip(filters);
 	REQUIRE(filters.Equals(copy));
+	auto reused_copy = roundtrip(reused_filter);
+	REQUIRE(reused_filter.Equals(reused_copy));
 	REQUIRE(ExpressionFilter::IsRootNonSelectivityOptionalFilter(*copy.GetMultiColumnFilters()[0]));
+
+	// The old property stores raw predicates; normalize those to optional filters on read.
+	struct LegacyMappedFilters {
+		vector<unique_ptr<TableFilter>> filters;
+		void Serialize(Serializer &serializer) const {
+			serializer.WritePropertyWithDefault<map<ProjectionIndex, unique_ptr<TableFilter>>>(100, "filters", {});
+			serializer.WritePropertyWithDefault(101, "multi_column_filters", filters);
+		}
+	};
+	LegacyMappedFilters legacy;
+	legacy.filters.push_back(make_uniq<ExpressionFilter>(
+	    comparison->Copy(), vector<ProjectionIndex> {ProjectionIndex(1), ProjectionIndex(0)}));
+	auto legacy_copy = roundtrip(legacy);
+	REQUIRE(legacy_copy.GetMultiColumnFilters().size() == 1);
+	REQUIRE(legacy_copy.GetMultiColumnFilters()[0]->Cast<ExpressionFilter>().Equals(
+	    filters.GetMultiColumnFilters()[0]->Cast<ExpressionFilter>()));
+
+	for (bool has_input : {false, true}) {
+		TableFilterSet empty_filters;
+		auto empty = has_input ? CreateOptionalFilterExpression(nullptr, LogicalType::INTEGER)
+		                       : CreateOptionalFilterExpression(nullptr);
+		empty_filters.PushMultiColumnFilter(make_uniq<ExpressionFilter>(
+		    std::move(empty), vector<ProjectionIndex> {ProjectionIndex(1), ProjectionIndex(0)}));
+		auto empty_copy = roundtrip(empty_filters);
+		REQUIRE(empty_filters.Equals(empty_copy));
+		auto &empty_expression = *empty_copy.GetMultiColumnFilters()[0]->Cast<ExpressionFilter>().expr;
+		REQUIRE_FALSE(ExpressionFilter::GetOptionalFilterChild(empty_expression.Cast<BoundFunctionExpression>()));
+		REQUIRE(ExpressionFilter::CheckExpressionStatistics(
+		            empty_expression, array_ptr<const BaseStatistics>(stats.data(), stats.size())) ==
+		        FilterPropagateResult::NO_PRUNING_POSSIBLE);
+	}
 
 	// The scalar function's own serialization must also retain multiple argument types and positions.
 	auto &expression = *filters.GetMultiColumnFilters()[0]->Cast<ExpressionFilter>().expr;
@@ -120,6 +162,16 @@ TEST_CASE("Mapped optional predicates prune but do not filter rows", "[optimizer
 	                                                    array_ptr<const BaseStatistics>(stats.data(), stats.size())) ==
 	        FilterPropagateResult::FILTER_ALWAYS_FALSE);
 	REQUIRE(filters.Equals(copy));
+	// Reusing the scan with new hints must not retain a predicate from its previous initialization.
+	TableFilterSet replacement;
+	replacement.PushMultiColumnFilter(make_uniq<ExpressionFilter>(
+	    reordered->Copy(), vector<ProjectionIndex> {ProjectionIndex(0), ProjectionIndex(1)}));
+	scan_filters.Initialize(*con.context, replacement, scan_columns);
+	REQUIRE(prepared.size() == 1);
+	REQUIRE(prepared[0].column_ids == scan_columns);
+	REQUIRE(ExpressionFilter::CheckExpressionStatistics(*prepared[0].expression,
+	                                                    array_ptr<const BaseStatistics>(stats.data(), stats.size())) ==
+	        FilterPropagateResult::FILTER_ALWAYS_TRUE);
 	con.Rollback();
 }
 

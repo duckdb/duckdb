@@ -56,7 +56,6 @@ public:
 
 	map<ProjectionIndex, unique_ptr<TableFilter>> GetTableFiltersForSerialization(Serializer &serializer) const;
 	map<ProjectionIndex, unique_ptr<TableFilter>> &GetTableFiltersForDeserialization(Deserializer &deserializer);
-	vector<unique_ptr<TableFilter>> GetMultiColumnFiltersForSerialization() const;
 	void SetMultiColumnFiltersFromSerialization(vector<unique_ptr<TableFilter>> filters);
 
 public:

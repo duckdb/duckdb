@@ -760,7 +760,6 @@
         "id": 101,
         "name": "multi_column_filters",
         "type": "vector<TableFilter*>",
-        "serialize_property": "GetMultiColumnFiltersForSerialization()",
         "default": "vector<unique_ptr<TableFilter>>()"
       }
     ],

@@ -444,22 +444,13 @@ void TableFilterSet::VisitColumns(const std::function<void(ProjectionIndex)> &ca
 	});
 }
 
-vector<unique_ptr<TableFilter>> TableFilterSet::GetMultiColumnFiltersForSerialization() const {
-	vector<unique_ptr<TableFilter>> result;
-	for (const auto &filter : multi_column_filters) {
-		auto &expression_filter = ExpressionFilter::GetExpressionFilter(*filter, "Serialize multi-column filters");
-		// Preserve the historical wire format: this property contains unwrapped pruning predicates.
-		result.push_back(make_uniq<ExpressionFilter>(
-		    ExpandOptionalFilterExpression(expression_filter.expr->Cast<BoundFunctionExpression>()),
-		    expression_filter.column_indexes));
-	}
-	return result;
-}
-
 void TableFilterSet::SetMultiColumnFiltersFromSerialization(vector<unique_ptr<TableFilter>> filters) {
 	for (auto &filter : filters) {
 		auto &expression_filter = ExpressionFilter::GetExpressionFilter(*filter, "Deserialize multi-column filters");
-		expression_filter.expr = CreateOptionalFilterExpression(std::move(expression_filter.expr));
+		// Older plans store raw pruning predicates; current plans retain the optional expression and its inputs.
+		if (!expression_filter.expr || !ExpressionFilter::IsRootNonSelectivityOptionalFilter(expression_filter)) {
+			expression_filter.expr = CreateOptionalFilterExpression(std::move(expression_filter.expr));
+		}
 		PushMultiColumnFilter(std::move(filter));
 	}
 }
