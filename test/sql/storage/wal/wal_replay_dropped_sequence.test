@@ -112,9 +112,16 @@ onlyif threadid=0
 statement ok
 DROP SEQUENCE seq_shared
 
+# a bind after the drop fails, which must not abort the shared transaction
 onlyif threadid=1
 statement ok
+SET current_transaction_invalidation_policy='SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
+
+onlyif threadid=1
+statement maybe
 SELECT nextval('seq_shared') + s FROM (SELECT sum(range) s FROM range(40000000))
+----
+does not exist
 
 statement ok
 COMMIT
