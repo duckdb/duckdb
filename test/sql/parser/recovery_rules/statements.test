@@ -20,14 +20,14 @@ TOP ... PERCENT is not supported: LIMIT 10% at the end of the query limits the s
 statement error
 SELECT TOP 10 * FROM t
 ----
-TOP is not supported: the number of rows is limited with LIMIT at the end of the query, remove TOP 10 and write LIMIT 10 at the end of the statement
+<REGEX>:(?s).*TOP is not supported: LIMIT at the end of the query limits the number of rows; a branch of a set operation such as UNION needs parentheses around it to have a LIMIT of its own\n\nLINE 1:.*
 
 
 # SelectTopParentheses
 statement error
 SELECT TOP (10) * FROM t
 ----
-TOP is not supported: the number of rows is limited with LIMIT at the end of the query, write * FROM, and LIMIT (10) at the end of the statement
+<REGEX>:(?s).*TOP is not supported: LIMIT at the end of the query limits the number of rows; a branch of a set operation such as UNION needs parentheses around it to have a LIMIT of its own\n\nLINE 1:.*
 
 
 # LimitOffsetComma

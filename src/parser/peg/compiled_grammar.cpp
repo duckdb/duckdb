@@ -790,7 +790,7 @@ bool ReadQuotedText(const string &definition, idx_t &position, string &result) {
 	return true;
 }
 
-//! Reads what follows the message of a recovery rule: -> "text" | ->* "text" +> "text" ...
+//! Reads what follows the message of a recovery rule: -> "text" | ->* "text" ...
 void ParseRecoveryReplacements(const string &definition, idx_t position, RecoveryRuleDefinition &result) {
 	auto skip_spaces = [&]() {
 		while (position < definition.size() && StringUtil::CharacterIsSpace(definition[position])) {
@@ -812,14 +812,6 @@ void ParseRecoveryReplacements(const string &definition, idx_t position, Recover
 			throw InvalidInputException("Recovery rule \"%s\": a replacement must be double-quoted", result.name);
 		}
 		skip_spaces();
-		if (definition.compare(position, 2, "+>") == 0) {
-			position += 2;
-			replacement.has_append = true;
-			if (!ReadQuotedText(definition, position, replacement.append)) {
-				throw InvalidInputException("Recovery rule \"%s\": a replacement must be double-quoted", result.name);
-			}
-			skip_spaces();
-		}
 		result.replacements.push_back(std::move(replacement));
 		if (position < definition.size()) {
 			if (definition[position] != '|') {
@@ -969,8 +961,7 @@ RecoveryRuleDefinition ParseRecoveryRule(const string &definition) {
 	result.first_literals = ElementLiterals(first_element);
 	bool has_placeholders = result.message.find('{') != string::npos;
 	for (auto &replacement : result.replacements) {
-		has_placeholders = has_placeholders || replacement.text.find('{') != string::npos ||
-		                   replacement.append.find('{') != string::npos;
+		has_placeholders = has_placeholders || replacement.text.find('{') != string::npos;
 	}
 	if (!has_placeholders) {
 		// nothing refers to the parts: the context and the span are matched as a whole

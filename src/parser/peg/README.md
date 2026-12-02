@@ -345,22 +345,20 @@ matched text, and is never part of the message (`make parser-grammar` rejects a 
 ```
 LimitOffsetComma <- 'LIMIT' @ NumberLiteral ',' NumberLiteral => "LIMIT offset, count is not supported" ->* "LIMIT {4} OFFSET {2}"
 SortDescending <- @ 'DSC' => "DSC is not a sort direction" -> "DESC"
-SelectTop <- 'SELECT' DistinctClause? @ 'TOP' NumberLiteral => "TOP is not supported: ..." -> "" +> "LIMIT {4}"
 MisplacedWhereAfterGroupBy <- GroupByClause HavingClause? @ 'WHERE' Expression => "WHERE filters rows ..." ->* "WHERE {4} {1} {2}" | -> "HAVING {4}"
 ```
 
 - `-> "text"` replaces the offending span, `->* "text"` the whole match (context and span). An empty text removes
   what it replaces.
-- `+> "text"` after a replacement adds a clause at the end of the query that the match is in, which is not always
-  the end of the statement (see below).
 - `|` separates alternatives, for mistakes where the user has to choose; each is checked on its own.
 - `{n}` works as in the message. A replacement is built from the user's own text: a rule that can only give a
-  schematic example (`use DESCRIBE table_name`) has no replacement and is descriptive.
+  schematic example (`use DESCRIBE table_name`) has no replacement and is descriptive. So is a rule whose fix is
+  not an edit of the matched text: `SELECT TOP n` needs a `LIMIT` at the end of the query the `TOP` is in, which the
+  match does not cover, and the rule only says so.
 
 The replacement becomes an edit of the statement. Before the hint is worded, the edited statement is parsed with
 the grammar of the connection (tokenizer, grammar with its extensions, transformer). Only if it parses is the
-replacement shown, as `message, write <replacement>` (`remove <text>` for a deletion, `write <text> at the end of the
-statement` or `of the query` for `+>`, further alternatives as `(or write <replacement>)`), so the text that is shown and the text that was checked cannot differ. If it does not
+replacement shown, as `message, write <replacement>` (`remove <text>` for a deletion, further alternatives as `(or write <replacement>)`), so the text that is shown and the text that was checked cannot differ. If it does not
 parse - the statement has a second error, or the user's text does not fit the replacement - the message is shown on
 its own, with `suggestion_suppressed` in the extra info of the error, in every build type: a rule can come from an
 extension, and its replacement may not fit one particular statement. For the built-in rules a replacement that
@@ -368,21 +366,10 @@ fails to parse where it was applied is a bug of the rule; the test that runs the
 (`test/api/test_grammar_extension.cpp`) asserts that none is suppressed that way.
 
 Edits are positioned by the tokens of the statement and not by its text (`ApplyEdits`): inserted text follows the
-token in front of it, so a comment behind that token stays behind the insertion, and an appended clause comes before
-a trailing `-- comment` instead of inside it. A space is added where an edit would join two words or start a comment
+token in front of it, so a comment behind that token stays behind the insertion, and text added at the end of the
+statement comes before a trailing `-- comment` instead of inside it. A space is added where an edit would join two words or start a comment
 (`--`, `/*`). As a last check the suggested statement is tokenized again and has to consist of the tokens of the
 original statement with the tokens of the edit in place (`EditedTokensMatch`); otherwise it is not suggested.
-
-Where the clause of `+>` goes is decided by the parsed statement and not by its text (`PlaceQueryClause`). The
-statement is parsed with a marker in the first place of the select list of the matched `SELECT`, which identifies
-that query in the parse tree. The clause is then tried at the end of the bracketed part the match is in (or of the
-statement), and, if it parses there, also at the end of the query with the query put in parentheses
-(`(SELECT ... LIMIT 1) UNION ALL ...`), for a query that is followed by a set operation or by a clause of another
-query. A place is accepted only if the parse tree
-of the result is the parse tree of the original with exactly one more modifier on the marked query. So the `LIMIT`
-of `SELECT count(*) FROM (SELECT TOP 1 * FROM r) AS q` lands inside the subquery, the one of
-`SELECT 1 UNION ALL SELECT TOP 2 * FROM r` needs parentheses around the second branch, and if no place qualifies the
-rule only describes (`suggestion_suppressed`: `the end of the query could not be determined`).
 
 The generic repairs go through the same gate: `Did you mean "X"?`, `Missing "X"`, `Unexpected "X"`, quoting a
 keyword, a moved clause, split and joined words are edits of the statement, and each is only worded as a repair if
@@ -396,7 +383,7 @@ The statements that parsed are attached to the error for tools and agents:
 |---|---|
 | `suggested_statements` | JSON array of query texts: the text that was sent, with the failing statement repaired (statements before and after it are kept, and those after it are parsed as well); one entry per alternative, in the order the hint names them; absent if the hint only describes the error |
 | `suggestion_verified` | `parse`: each suggested statement was parsed before it was shown |
-| `suggestion_suppressed` | why a repair was found but not suggested (`the statement has another error`, `the suggestion does not parse`, `the end of the query could not be determined`, `the statement has more than one repair`) |
+| `suggestion_suppressed` | why a repair was found but not suggested (`the statement has another error`, `the suggestion does not parse`, `the statement has more than one repair`) |
 | `recovery_rule` | the name of the recovery rule that gave the hint |
 
 The CLI prints them with the error in JSON mode. `test/api/test_grammar_extension.cpp` runs the statements of all

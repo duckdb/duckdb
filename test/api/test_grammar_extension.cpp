@@ -1713,8 +1713,8 @@ TEST_CASE("What a syntax error hint says to write returns what the intended stat
 	INFO(StringUtil::Join(failures, "\n\n"));
 	REQUIRE(failures.empty());
 	INFO("compared by running: " << compared << ", same statement as the case: " << same_statement);
-	REQUIRE(compared > 300);
-	REQUIRE(same_statement > 500);
+	REQUIRE(compared > 250);
+	REQUIRE(same_statement > 400);
 
 	// every recovery rule that proposes a replacement has a case here whose suggestion ran
 	auto grammar = CompiledGrammar::Create();
@@ -1738,14 +1738,39 @@ TEST_CASE("What a syntax error hint says to write returns what the intended stat
 		INFO(marker);
 		REQUIRE(StringUtil::Contains(verified_hints, marker));
 	}
-	// A clause that a rule adds at the end of a query (LIMIT in place of TOP) is placed in every nested position
-	// that was tried; the other hints may withhold what they suggest when the statement is nested
+	// a hint may withhold what it suggests when the statement is nested; most do not
 	INFO(StringUtil::Join(nested_withheld, "\n"));
-	for (auto &entry : nested_withheld) {
-		REQUIRE(!StringUtil::StartsWith(entry, "SELECT TOP 3 a, c FROM t  ["));
-		REQUIRE(!StringUtil::StartsWith(entry, "SELECT TOP (3) * FROM t  ["));
-	}
 	REQUIRE(nested_suggested > nested_withheld.size());
+}
+
+TEST_CASE("TOP is described and no statement is suggested for it", "[api][grammar_extension]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(*con.Query("CREATE TABLE t(a INTEGER, c INTEGER)"));
+	// The LIMIT that stands for TOP goes to the end of the query that TOP is in, which the match of the rule does
+	// not cover: on its own, in parentheses, in a subquery, in a branch of a set operation, in a CTE, in an INSERT
+	const string prose = "TOP is not supported: LIMIT at the end of the query limits the number of rows; a branch of a "
+	                     "set operation such as UNION needs parentheses around it to have a LIMIT of its own";
+	for (auto &sql : {"SELECT TOP 3 a FROM t", "SELECT TOP (3) * FROM t", "SELECT DISTINCT TOP 2 a FROM t ORDER BY a",
+	                  "SELECT count(*) FROM (SELECT TOP 1 * FROM t) AS q", "SELECT 100 UNION ALL SELECT TOP 2 a FROM t",
+	                  "SELECT TOP 2 a FROM t UNION ALL SELECT 100", "SELECT TOP (2) * FROM t UNION ALL SELECT 100, 100",
+	                  "WITH q AS (SELECT TOP 1 c FROM t ORDER BY c) SELECT count(*) FROM q",
+	                  "SELECT c FROM t WHERE c IN (SELECT TOP 1 c FROM t ORDER BY c)",
+	                  "INSERT INTO t SELECT TOP 1 a, c FROM t ORDER BY c DESC", "SELECT TOP 1 * FROM t LIMIT 5"}) {
+		INFO(sql);
+		auto result = con.Query(sql);
+		REQUIRE(result->HasError());
+		REQUIRE(result->GetErrorObject().Type() == ExceptionType::PARSER);
+		auto info = result->GetErrorObject().ExtraInfo();
+		REQUIRE(StringUtil::StartsWith(info["recovery_rule"], "SelectTop"));
+		REQUIRE(info.count("suggested_statements") == 0);
+		REQUIRE(info.count("suggestion_verified") == 0);
+		// nothing was found and withheld either: the rule has no replacement
+		REQUIRE(info.count("suggestion_suppressed") == 0);
+		// the prose is the whole hint
+		REQUIRE(StringUtil::StartsWith(result->GetErrorObject().RawMessage(),
+		                               "syntax error at or near \"TOP\"\n" + prose + "\n\nLINE 1:"));
+	}
 }
 
 class AddBrokenReplacementRule final : public GrammarExtension {

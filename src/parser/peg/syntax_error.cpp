@@ -8,24 +8,6 @@
 #include "duckdb/parser/token_iterator.hpp"
 #include "duckdb/main/context.hpp"
 #include "duckdb/parser/peg/tokenizer/parser_tokenizer.hpp"
-#include "duckdb/parser/expression/columnref_expression.hpp"
-#include "duckdb/parser/expression/subquery_expression.hpp"
-#include "duckdb/parser/parsed_data/copy_info.hpp"
-#include "duckdb/parser/parsed_data/create_table_info.hpp"
-#include "duckdb/parser/parsed_data/create_view_info.hpp"
-#include "duckdb/parser/parsed_expression_iterator.hpp"
-#include "duckdb/parser/query_node/insert_query_node.hpp"
-#include "duckdb/parser/query_node/recursive_cte_node.hpp"
-#include "duckdb/parser/query_node/select_node.hpp"
-#include "duckdb/parser/query_node/set_operation_node.hpp"
-#include "duckdb/parser/result_modifier.hpp"
-#include "duckdb/parser/statement/copy_statement.hpp"
-#include "duckdb/parser/statement/create_statement.hpp"
-#include "duckdb/parser/statement/explain_statement.hpp"
-#include "duckdb/parser/statement/insert_statement.hpp"
-#include "duckdb/parser/statement/select_statement.hpp"
-#include "duckdb/parser/tableref/joinref.hpp"
-#include "duckdb/parser/tableref/subqueryref.hpp"
 #include "duckdb/parser/peg/transformer/peg_transformer.hpp"
 #include "duckdb/common/exception.hpp"
 #include "utf8proc.hpp"
@@ -934,15 +916,13 @@ vector<MatcherToken> MoveSpan(const vector<MatcherToken> &statement, idx_t span_
 }
 
 //! An edit of the statement: the tokens [first, last) are replaced by `text` (first == last inserts in front of the
-//! token, an empty text removes). With `append` the text is added behind the token in front of `first` instead, so
-//! that a comment between the two tokens stays behind the text; a `first` past the statement adds it behind the last
-//! token of the statement. Token indexes are absolute. An edit is placed by the tokens around it, never by the text
-//! between them: text that is added cannot end up inside a comment.
+//! token, an empty text removes). A `first` past the statement adds the text behind the last token of the statement,
+//! so that a comment behind that token stays behind the text. Token indexes are absolute. An edit is placed by the
+//! tokens around it, never by the text between them: text that is added cannot end up inside a comment.
 struct TokenEdit {
 	idx_t first;
 	idx_t last;
 	string text;
-	bool append;
 };
 
 string TokenRangeText(const vector<MatcherToken> &statement, idx_t first, idx_t last,
@@ -1065,8 +1045,8 @@ string MisplacedClauseHint(const vector<MatcherToken> &statement, idx_t error_in
 			                       NumericCast<int64_t>(span_end - error_index), grammar, options)) {
 				continue;
 			}
-			edits.push_back({error_index, span_end, string(), false});
-			edits.push_back({target, target, TokenRangeText(statement, error_index, span_end, source), false});
+			edits.push_back({error_index, span_end, string()});
+			edits.push_back({target, target, TokenRangeText(statement, error_index, span_end, source)});
 			return ClauseName(statement, error_index) + " must come before " + ClauseName(statement, target);
 		}
 	}
@@ -1076,9 +1056,8 @@ string MisplacedClauseHint(const vector<MatcherToken> &statement, idx_t error_in
 		if (Recognize(repaired, grammar, options, furthest) &&
 		    !StartsQueryBetween(statement, span_ends[i] - 1, group_end, repaired,
 		                        -NumericCast<int64_t>(span_ends[i] - error_index), grammar, options)) {
-			edits.push_back({error_index, span_ends[i], string(), false});
-			edits.push_back(
-			    {group_end, group_end, TokenRangeText(statement, error_index, span_ends[i], source), false});
+			edits.push_back({error_index, span_ends[i], string()});
+			edits.push_back({group_end, group_end, TokenRangeText(statement, error_index, span_ends[i], source)});
 			return ClauseName(statement, error_index) + " must come after " + ClauseName(statement, span_ends[i]);
 		}
 	}
@@ -1427,14 +1406,6 @@ string NamedText(const string &hint) {
 	return close == string::npos ? string() : hint.substr(open + 1, close - open - 1);
 }
 
-//! A clause that a repair adds at the end of the query it is about (LIMIT in place of TOP)
-struct QueryClause {
-	bool present = false;
-	//! The first token of the query (absolute index)
-	idx_t query_start = 0;
-	string text;
-};
-
 //! A hint for the syntax error and the tokens it is about.
 struct SyntaxHint {
 	SyntaxHint(string text_p, idx_t index_p) : text(std::move(text_p)), index(index_p), last_index(index_p) {
@@ -1455,9 +1426,6 @@ struct SyntaxHint {
 	string description;
 	//! The repaired statements that parsed, in the order of the repairs
 	vector<string> suggested_statements;
-	//! Per repair: the clause it adds at the end of a query, if it adds one. Where that is, is settled when the repair
-	//! is verified (see PlaceQueryClause); the edits of the repair are then those of its span only.
-	vector<QueryClause> query_clauses;
 	//! Why repairs were not shown, if they were not
 	string suppressed;
 	//! Whether the repairs have been parsed (see VerifyHint)
@@ -1467,7 +1435,7 @@ struct SyntaxHint {
 	optional_idx keyword_choice;
 
 	SyntaxHint &Replace(idx_t first, idx_t last, string replacement) {
-		repairs.push_back({TokenEdit {first, last, std::move(replacement), false}});
+		repairs.push_back({TokenEdit {first, last, std::move(replacement)}});
 		return *this;
 	}
 };
@@ -1897,7 +1865,7 @@ private:
 			// an element that matched nothing leaves a space behind
 			StringUtil::Trim(text);
 			vector<TokenEdit> edits;
-			edits.push_back({statement_start + first, statement_start + best.span_end, text, false});
+			edits.push_back({statement_start + first, statement_start + best.span_end, text});
 			string phrase;
 			if (!text.empty()) {
 				phrase = "write " + text;
@@ -1905,14 +1873,6 @@ private:
 			if (text.empty()) {
 				phrase = "remove " + TokenRangeText(statement, first, best.span_end, source);
 			}
-			QueryClause clause;
-			if (replacement.has_append) {
-				// the clause belongs at the end of the query that the match starts: the gate finds out where that is
-				clause.present = true;
-				clause.query_start = statement_start + best.start;
-				clause.text = Expand(replacement.append, best);
-			}
-			result.query_clauses.push_back(std::move(clause));
 			result.repairs.push_back(std::move(edits));
 			result.repair_phrases.push_back(std::move(phrase));
 		}
@@ -2004,8 +1964,7 @@ SyntaxHint FindHint(const TokenIterator &tokens, idx_t statement_start, idx_t er
 	SyntaxHint quoting(string(), statement_start + first);
 	vector<TokenEdit> edits;
 	for (auto index : quoted) {
-		edits.push_back(
-		    {statement_start + index, statement_start + index + 1, "\"" + statement[index].text + "\"", false});
+		edits.push_back({statement_start + index, statement_start + index + 1, "\"" + statement[index].text + "\""});
 	}
 	quoting.repairs.push_back(std::move(edits));
 	VerifyHint(quoting, tokens, statement_start, grammar, options);
@@ -2312,7 +2271,7 @@ EditedText ApplyEdits(const TokenIterator &tokens, idx_t statement_start, const 
 		if (first >= tokens.Size()) {
 			return edited;
 		}
-		if ((edit.append || edit.first >= statement_end) && first > statement_start) {
+		if (edit.first >= statement_end && first > statement_start) {
 			// behind the token in front of it: whatever follows that token, a comment included, stays behind the text
 			auto &previous = tokens.GetToken(first - 1);
 			idx_t offset = previous.offset + previous.length;
@@ -2371,12 +2330,12 @@ EditedText ApplyEdits(const TokenIterator &tokens, idx_t statement_start, const 
 			}
 		}
 		if (!edit.append) {
-			// what is added at the end of a query can clash with anything in it: only an edit that replaces or
-			// inserts in place marks where the replacement itself ends
+			// what is added at the end of the statement can clash with anything in it: only an edit that replaces
+			// or inserts in place marks where the replacement itself ends
 			edited.edited_until = result.size();
 		}
 		position = edit.end;
-		edited.applied.push_back({edit.first, edit.last, std::move(edit.text), edit.append});
+		edited.applied.push_back({edit.first, edit.last, std::move(edit.text)});
 	}
 	result += source->substr(position, end - position);
 	edited.prefix = source->substr(0, begin);
@@ -2549,11 +2508,11 @@ void ResolveKeywordChoice(SyntaxHint &hint, const TokenIterator &tokens, idx_t s
 	const bool removes_keyword = repair.text.empty() && repair.first == index && repair.last == index + 1;
 	string other;
 	const bool without_keyword =
-	    !removes_keyword && meaning({TokenEdit {index, index + 1, string(), false}}, other) && other != suggested;
+	    !removes_keyword && meaning({TokenEdit {index, index + 1, string()}}, other) && other != suggested;
 	bool without_previous = false;
 	if (index > statement_start && IsKeywordToken(tokens.GetToken(index - 1), keyword_helper) &&
 	    !StringUtil::CIEquals(tokens.GetToken(index - 1).text, keyword.text)) {
-		without_previous = meaning({TokenEdit {index - 1, index, string(), false}}, other) && other != suggested;
+		without_previous = meaning({TokenEdit {index - 1, index, string()}}, other) && other != suggested;
 	}
 	if (!without_keyword && !without_previous) {
 		return;
@@ -2575,333 +2534,6 @@ void ResolveKeywordChoice(SyntaxHint &hint, const TokenIterator &tokens, idx_t s
 	hint.suppressed = "the statement has more than one repair";
 }
 
-//! The queries of a parsed statement, in a fixed order: the statement's own query first, then the queries nested in
-//! it. Bounded like every walk over a statement the user sent.
-class StatementQueries {
-public:
-	static constexpr idx_t MAX_VISITS = 100000;
-	static constexpr idx_t MAX_DEPTH = 1000;
-
-	vector<reference<QueryNode>> nodes;
-	//! The statement is too large or nested too deep, or is not one whose queries are known
-	bool unknown = false;
-
-	//! The query of a statement that has one: a SELECT, an INSERT, CREATE TABLE AS, CREATE VIEW, COPY, and EXPLAIN
-	//! of one of them
-	static optional_ptr<QueryNode> Root(SQLStatement &statement) {
-		switch (statement.type) {
-		case StatementType::SELECT_STATEMENT:
-			return statement.Cast<SelectStatement>().node.get();
-		case StatementType::INSERT_STATEMENT:
-			return statement.Cast<InsertStatement>().node.get();
-		case StatementType::CREATE_STATEMENT: {
-			auto &info = *statement.Cast<CreateStatement>().info;
-			if (info.type == CatalogType::TABLE_ENTRY && info.Cast<CreateTableInfo>().query) {
-				return info.Cast<CreateTableInfo>().query->node.get();
-			}
-			if (info.type == CatalogType::VIEW_ENTRY && info.Cast<CreateViewInfo>().query) {
-				return info.Cast<CreateViewInfo>().query->node.get();
-			}
-			return nullptr;
-		}
-		case StatementType::COPY_STATEMENT:
-			return statement.Cast<CopyStatement>().info->select_statement.get();
-		case StatementType::EXPLAIN_STATEMENT: {
-			auto &inner = statement.Cast<ExplainStatement>().stmt;
-			return inner && inner->type != StatementType::EXPLAIN_STATEMENT ? Root(*inner) : nullptr;
-		}
-		default:
-			return nullptr;
-		}
-	}
-
-	explicit StatementQueries(SQLStatement &statement) {
-		auto root = Root(statement);
-		if (!root) {
-			unknown = true;
-			return;
-		}
-		try {
-			VisitNode(*root);
-		} catch (std::exception &) { // NOLINT
-			// a part of the statement that cannot be walked
-			unknown = true;
-		}
-	}
-
-private:
-	bool Enter() {
-		if (unknown || visits >= MAX_VISITS || depth >= MAX_DEPTH) {
-			unknown = true;
-			return false;
-		}
-		visits++;
-		depth++;
-		return true;
-	}
-
-	void VisitExpression(ParsedExpression &expr) {
-		if (!Enter()) {
-			return;
-		}
-		if (expr.GetExpressionClass() == ExpressionClass::SUBQUERY) {
-			auto &subquery = expr.Cast<SubqueryExpression>();
-			if (subquery.Subquery() && subquery.Subquery()->node) {
-				VisitNode(*subquery.Subquery()->node);
-			}
-		}
-		ParsedExpressionIterator::EnumerateChildren(expr, [&](ParsedExpression &child) { VisitExpression(child); });
-		depth--;
-	}
-
-	void VisitTableRef(TableRef &ref) {
-		if (!Enter()) {
-			return;
-		}
-		auto visit_expression = [&](unique_ptr<ParsedExpression> &child) {
-			if (child) {
-				VisitExpression(*child);
-			}
-		};
-		switch (ref.type) {
-		case TableReferenceType::JOIN: {
-			auto &join = ref.Cast<JoinRef>();
-			if (join.left) {
-				VisitTableRef(*join.left);
-			}
-			if (join.right) {
-				VisitTableRef(*join.right);
-			}
-			visit_expression(join.condition);
-			break;
-		}
-		case TableReferenceType::SUBQUERY: {
-			auto &subquery = ref.Cast<SubqueryRef>();
-			if (subquery.subquery && subquery.subquery->node) {
-				VisitNode(*subquery.subquery->node);
-			}
-			break;
-		}
-		default:
-			ParsedExpressionIterator::EnumerateTableRefChildren(ref, visit_expression);
-			break;
-		}
-		depth--;
-	}
-
-	void VisitNode(QueryNode &node) {
-		if (!Enter()) {
-			return;
-		}
-		nodes.push_back(node);
-		auto visit_expression = [&](unique_ptr<ParsedExpression> &child) {
-			if (child) {
-				VisitExpression(*child);
-			}
-		};
-		for (auto &cte : node.cte_map.map) {
-			if (cte.second->query_node) {
-				VisitNode(*cte.second->query_node);
-			}
-		}
-		switch (node.type) {
-		case QueryNodeType::SELECT_NODE: {
-			auto &select = node.Cast<SelectNode>();
-			for (auto &expr : select.select_list) {
-				visit_expression(expr);
-			}
-			if (select.from_table) {
-				VisitTableRef(*select.from_table);
-			}
-			visit_expression(select.where_clause);
-			for (auto &expr : select.groups.group_expressions) {
-				visit_expression(expr);
-			}
-			visit_expression(select.having);
-			visit_expression(select.qualify);
-			break;
-		}
-		case QueryNodeType::SET_OPERATION_NODE:
-			for (auto &child : node.Cast<SetOperationNode>().children) {
-				if (child) {
-					VisitNode(*child);
-				}
-			}
-			break;
-		case QueryNodeType::RECURSIVE_CTE_NODE: {
-			auto &recursive = node.Cast<RecursiveCTENode>();
-			if (recursive.left) {
-				VisitNode(*recursive.left);
-			}
-			if (recursive.right) {
-				VisitNode(*recursive.right);
-			}
-			break;
-		}
-		case QueryNodeType::INSERT_QUERY_NODE: {
-			auto &insert = node.Cast<InsertQueryNode>();
-			if (insert.select_statement && insert.select_statement->node) {
-				VisitNode(*insert.select_statement->node);
-			}
-			break;
-		}
-		default:
-			// the queries inside other kinds of statements are not listed
-			break;
-		}
-		ParsedExpressionIterator::EnumerateQueryNodeModifiers(node, visit_expression);
-		depth--;
-	}
-
-private:
-	idx_t visits = 0;
-	idx_t depth = 0;
-};
-
-//! The first select list item of a query is the column `marker`
-bool StartsWithMarker(QueryNode &node, const string &marker) {
-	if (node.type != QueryNodeType::SELECT_NODE) {
-		return false;
-	}
-	auto &select_list = node.Cast<SelectNode>().select_list;
-	if (select_list.empty() || select_list[0]->GetExpressionClass() != ExpressionClass::COLUMN_REF ||
-	    select_list[0]->HasAlias()) {
-		return false;
-	}
-	auto &names = select_list[0]->Cast<ColumnRefExpression>().ColumnNames();
-	return names.size() == 1 && names[0].GetIdentifierName() == marker;
-}
-
-//! Places the clause a repair adds to a query (`+>` of a recovery rule: LIMIT in place of TOP) and verifies where it
-//! ends up. The query is the one whose select list starts at the span of the rule. Where its text ends is not guessed:
-//! the clause is tried at the end of the statement or of the brackets the query is in, and then with the query in
-//! parentheses, ending in front of each keyword that follows it. A place counts only if the statement that the parser
-//! builds from it is the statement without the span, with one more result modifier at the end of exactly that query,
-//! which the parser is asked for by parsing the statement once more with a marker column at the start of the select
-//! list. Otherwise - a TOP in a branch of a set operation whose ORDER BY belongs to the whole set operation - nothing
-//! is suggested. On success `edits` and `phrase` are the repair; else `another_error` tells whether the statement
-//! does not parse even without the clause.
-bool PlaceQueryClause(const QueryClause &clause, const vector<TokenEdit> &span_edits, const string &span_phrase,
-                      const TokenIterator &tokens, idx_t statement_start, const CompiledGrammar &grammar,
-                      const ParserOptions &options, vector<TokenEdit> &edits, string &phrase, bool &another_error) {
-	static constexpr idx_t MAX_MARKER_ATTEMPTS = 4;
-	static constexpr idx_t MAX_QUERY_ENDS = 8;
-	another_error = false;
-	auto source = tokens.Source();
-	const idx_t statement_end = StatementEnd(tokens, statement_start);
-	if (!source || span_edits.size() != 1 || clause.query_start >= statement_end) {
-		return false;
-	}
-	// a name the statement does not have
-	string marker = "syntax_repair_marker";
-	for (idx_t attempt = 0; StringUtil::Contains(StringUtil::Lower(*source), marker); attempt++) {
-		if (attempt >= MAX_MARKER_ATTEMPTS) {
-			return false;
-		}
-		marker += "_" + to_string(source->size() + attempt);
-	}
-	// the statement without the span, and with the marker at the start of the select list
-	auto marked_edits = span_edits;
-	marked_edits[0].text = marker + ", " + marked_edits[0].text;
-	unique_ptr<SQLStatement> marked;
-	auto marked_outcome = ParseSuggestion(ApplyEdits(tokens, statement_start, marked_edits), tokens, statement_start,
-	                                      grammar, options, &marked);
-	if (marked_outcome != ParseOutcome::PARSES || !marked) {
-		another_error = marked_outcome == ParseOutcome::FAILS_LATER;
-		return false;
-	}
-	StatementQueries marked_queries(*marked);
-	optional_idx query;
-	for (idx_t i = 0; i < marked_queries.nodes.size() && !marked_queries.unknown; i++) {
-		if (!StartsWithMarker(marked_queries.nodes[i].get(), marker)) {
-			continue;
-		}
-		if (query.IsValid()) {
-			return false;
-		}
-		query = i;
-	}
-	if (marked_queries.unknown || !query.IsValid()) {
-		return false;
-	}
-	auto &marked_select = marked_queries.nodes[query.GetIndex()].get().Cast<SelectNode>();
-	marked_select.select_list.erase(marked_select.select_list.begin());
-	const idx_t modifier_count = marked_select.modifiers.size();
-	auto marked_root = StatementQueries::Root(*marked);
-
-	// where the brackets end that the query is in, and the keywords that follow the span inside them
-	idx_t group_end = clause.query_start;
-	vector<idx_t> query_ends;
-	idx_t depth = 0;
-	for (; group_end < statement_end; group_end++) {
-		auto &token = tokens.GetToken(group_end);
-		if (token.type == TokenType::OPERATOR) {
-			if (token.text == "(" || token.text == "[" || token.text == "{") {
-				depth++;
-			} else if (token.text == ")" || token.text == "]" || token.text == "}") {
-				if (depth == 0) {
-					break;
-				}
-				depth--;
-			}
-			continue;
-		}
-		if (depth == 0 && group_end >= span_edits[0].last && query_ends.size() < MAX_QUERY_ENDS &&
-		    IsKeywordToken(token, grammar.GetKeywordHelper())) {
-			query_ends.push_back(group_end);
-		}
-	}
-	query_ends.push_back(group_end);
-	auto &query_token = tokens.GetToken(clause.query_start);
-	auto query_keyword = source->substr(query_token.offset, query_token.length);
-	for (idx_t candidate = 0; candidate <= query_ends.size(); candidate++) {
-		// First without parentheses, at the end of the brackets. If the statement does not even parse with the clause
-		// there, it has another error (a LIMIT of its own): parentheses would only hide it.
-		const bool parentheses = candidate > 0;
-		const idx_t query_end = parentheses ? query_ends[candidate - 1] : group_end;
-		vector<TokenEdit> candidate_edits;
-		if (parentheses) {
-			candidate_edits.push_back({clause.query_start, clause.query_start + 1, "(" + query_keyword, false});
-		}
-		candidate_edits.push_back(span_edits[0]);
-		candidate_edits.push_back({query_end, query_end, parentheses ? clause.text + ")" : clause.text, true});
-		unique_ptr<SQLStatement> repaired;
-		auto outcome = ParseSuggestion(ApplyEdits(tokens, statement_start, candidate_edits), tokens, statement_start,
-		                               grammar, options, &repaired);
-		if (outcome != ParseOutcome::PARSES && !parentheses) {
-			another_error = true;
-			return false;
-		}
-		if (outcome != ParseOutcome::PARSES || !repaired || repaired->type != marked->type) {
-			continue;
-		}
-		StatementQueries repaired_queries(*repaired);
-		if (repaired_queries.unknown || repaired_queries.nodes.size() != marked_queries.nodes.size()) {
-			continue;
-		}
-		auto &repaired_query = repaired_queries.nodes[query.GetIndex()].get();
-		if (repaired_query.type != QueryNodeType::SELECT_NODE ||
-		    repaired_query.modifiers.size() != modifier_count + 1) {
-			continue;
-		}
-		// without the modifier that was added, it is the statement without the span
-		repaired_query.modifiers.pop_back();
-		auto repaired_root = StatementQueries::Root(*repaired);
-		if (!marked_root || !repaired_root || !marked_root->Equals(repaired_root.get())) {
-			continue;
-		}
-		edits = std::move(candidate_edits);
-		if (parentheses) {
-			phrase = span_phrase + ", put the query in parentheses and write " + clause.text + " at its end";
-		} else {
-			phrase = span_phrase + (span_edits[0].text.empty() ? " and write " : ", and ") + clause.text +
-			         (group_end == statement_end ? " at the end of the statement" : " at the end of the query");
-		}
-		return true;
-	}
-	return false;
-}
-
 //! The gate every concrete suggestion passes: each repair of the hint is applied to the text of the statement and
 //! the result is parsed. Only repairs that parse are shown and reported as suggested statements. If none does, the
 //! hint falls back to its description of the error, which names nothing to write.
@@ -2917,22 +2549,7 @@ void VerifyHint(SyntaxHint &hint, const TokenIterator &tokens, idx_t statement_s
 	}
 	vector<string> phrases;
 	bool invalid = false;
-	bool unplaced = false;
 	for (idx_t i = 0; i < hint.repairs.size(); i++) {
-		string phrase = i < hint.repair_phrases.size() ? hint.repair_phrases[i] : string();
-		if (i < hint.query_clauses.size() && hint.query_clauses[i].present) {
-			// a clause for the end of a query: where that is, the parser has to confirm
-			vector<TokenEdit> placed;
-			string placed_phrase;
-			bool another_error = false;
-			if (!PlaceQueryClause(hint.query_clauses[i], hint.repairs[i], phrase, tokens, statement_start, grammar,
-			                      options, placed, placed_phrase, another_error)) {
-				unplaced = unplaced || !another_error;
-				continue;
-			}
-			hint.repairs[i] = std::move(placed);
-			phrase = std::move(placed_phrase);
-		}
 		auto edited = ApplyEdits(tokens, statement_start, hint.repairs[i]);
 		// The suggestion is the whole query text with the statement repaired, so that it can replace what was sent.
 		// The statements in front of this one have parsed already; the repaired one and what follows are checked.
@@ -2943,7 +2560,7 @@ void VerifyHint(SyntaxHint &hint, const TokenIterator &tokens, idx_t statement_s
 			    hint.suggested_statements.end()) {
 				hint.suggested_statements.push_back(std::move(repaired));
 				if (i < hint.repair_phrases.size()) {
-					phrases.push_back(std::move(phrase));
+					phrases.push_back(hint.repair_phrases[i]);
 				}
 			}
 			continue;
@@ -2965,9 +2582,7 @@ void VerifyHint(SyntaxHint &hint, const TokenIterator &tokens, idx_t statement_s
 	// statement (an extension can register rules, and deleting the only token of a statement leaves nothing to
 	// parse), and that must not become a different error for the user. The tests of the built-in rules assert that
 	// none of their replacements is suppressed this way.
-	hint.suppressed = invalid    ? "the suggestion does not parse"
-	                  : unplaced ? "the end of the query could not be determined"
-	                             : "the statement has another error";
+	hint.suppressed = invalid ? "the suggestion does not parse" : "the statement has another error";
 	if (!is_rule) {
 		// a generic repair reads as a fix: without one that parses, only its description is left
 		hint.text = hint.description;

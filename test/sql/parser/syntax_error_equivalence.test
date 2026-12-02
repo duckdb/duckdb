@@ -49,18 +49,6 @@ INSERT INTO sch.w VALUES (1, 10), (2, 20), (2, 20);
 
 # Recovery rules with a replacement: statements.gram
 
-# intended: SELECT a, c FROM t LIMIT 3
-statement error
-SELECT TOP 3 a, c FROM t
-----
-TOP is not supported: the number of rows is limited with LIMIT at the end of the query, remove TOP 3 and write LIMIT 3 at the end of the statement
-
-# intended: SELECT * FROM t LIMIT (3)
-statement error
-SELECT TOP (3) * FROM t
-----
-TOP is not supported: the number of rows is limited with LIMIT at the end of the query, write * FROM, and LIMIT (3) at the end of the statement
-
 # intended: SELECT c FROM t ORDER BY c LIMIT 10 OFFSET 5
 statement error
 SELECT c FROM t ORDER BY c LIMIT 5, 10
@@ -440,100 +428,46 @@ SELECT count(a FROM t
 ----
 Missing ")"
 
-# A clause for the end of a query (TOP) goes to the end of that query, wherever the query is
+# TOP is described, wherever the query is: the LIMIT that replaces it belongs at the end of that query, which is not
+# an edit of the text the rule matched, so nothing is suggested
 
-# intended: SELECT count(*) FROM (SELECT * FROM range(10) LIMIT 1) AS q
+# intended: none
+statement error
+SELECT TOP 3 a FROM t
+----
+<REGEX>:(?s).*TOP is not supported: LIMIT at the end of the query limits the number of rows; a branch of a set operation such as UNION needs parentheses around it to have a LIMIT of its own\n\nLINE 1:.*
+
+# intended: none
+statement error
+SELECT TOP (3) * FROM t
+----
+<REGEX>:(?s).*TOP is not supported: LIMIT at the end of the query limits the number of rows; a branch of a set operation such as UNION needs parentheses around it to have a LIMIT of its own\n\nLINE 1:.*
+
+# intended: none
 statement error
 SELECT count(*) FROM (SELECT TOP 1 * FROM range(10)) AS q
 ----
-TOP is not supported: the number of rows is limited with LIMIT at the end of the query, remove TOP 1 and write LIMIT 1 at the end of the query
+<REGEX>:(?s).*TOP is not supported: LIMIT at the end of the query limits the number of rows; a branch of a set operation such as UNION needs parentheses around it to have a LIMIT of its own\n\nLINE 1:.*
 
-# intended: SELECT 100 UNION ALL (SELECT * FROM range(10) LIMIT 2)
+# intended: none
 statement error
 SELECT 100 UNION ALL SELECT TOP 2 * FROM range(10)
 ----
-TOP is not supported: the number of rows is limited with LIMIT at the end of the query, remove TOP 2, put the query in parentheses and write LIMIT 2 at its end
+<REGEX>:(?s).*TOP is not supported: LIMIT at the end of the query limits the number of rows; a branch of a set operation such as UNION needs parentheses around it to have a LIMIT of its own\n\nLINE 1:.*
 
-# intended: (SELECT * FROM range(10) LIMIT 2) UNION ALL SELECT 100
+# intended: none
 statement error
 SELECT TOP 2 * FROM range(10) UNION ALL SELECT 100
 ----
-TOP is not supported: the number of rows is limited with LIMIT at the end of the query, remove TOP 2, put the query in parentheses and write LIMIT 2 at its end
+<REGEX>:(?s).*TOP is not supported: LIMIT at the end of the query limits the number of rows; a branch of a set operation such as UNION needs parentheses around it to have a LIMIT of its own\n\nLINE 1:.*
 
-# intended: SELECT 100 UNION ALL (SELECT * FROM range(10) LIMIT 2) ORDER BY 1 DESC
-statement error
-SELECT 100 UNION ALL SELECT TOP 2 * FROM range(10) ORDER BY 1 DESC
-----
-TOP is not supported: the number of rows is limited with LIMIT at the end of the query, remove TOP 2, put the query in parentheses and write LIMIT 2 at its end
-
-# intended: SELECT c FROM t ORDER BY c DESC LIMIT 3
-statement error
-SELECT TOP 3 c FROM t ORDER BY c DESC
-----
-TOP is not supported: the number of rows is limited with LIMIT at the end of the query, remove TOP 3 and write LIMIT 3 at the end of the statement
-
-# intended: SELECT DISTINCT a FROM t ORDER BY a LIMIT 2
-statement error
-SELECT DISTINCT TOP 2 a FROM t ORDER BY a
-----
-TOP is not supported: the number of rows is limited with LIMIT at the end of the query, remove TOP 2 and write LIMIT 2 at the end of the statement
-
-# intended: WITH q AS (SELECT c FROM t ORDER BY c LIMIT 1) SELECT count(*) FROM q
+# intended: none
 statement error
 WITH q AS (SELECT TOP 1 c FROM t ORDER BY c) SELECT count(*) FROM q
 ----
-TOP is not supported: the number of rows is limited with LIMIT at the end of the query, remove TOP 1 and write LIMIT 1 at the end of the query
+<REGEX>:(?s).*TOP is not supported: LIMIT at the end of the query limits the number of rows; a branch of a set operation such as UNION needs parentheses around it to have a LIMIT of its own\n\nLINE 1:.*
 
-# intended: SELECT c FROM t2 WHERE c IN (SELECT c FROM t WHERE t.a = t2.a ORDER BY c LIMIT 1)
-statement error
-SELECT c FROM t2 WHERE c IN (SELECT TOP 1 c FROM t WHERE t.a = t2.a ORDER BY c)
-----
-TOP is not supported: the number of rows is limited with LIMIT at the end of the query, remove TOP 1 and write LIMIT 1 at the end of the query
-
-# intended: SELECT t2.c, l.c FROM t2, LATERAL (SELECT c FROM t WHERE t.a = t2.a ORDER BY c LIMIT 1) AS l
-statement error
-SELECT t2.c, l.c FROM t2, LATERAL (SELECT TOP 1 c FROM t WHERE t.a = t2.a ORDER BY c) AS l
-----
-TOP is not supported: the number of rows is limited with LIMIT at the end of the query, remove TOP 1 and write LIMIT 1 at the end of the query
-
-# intended: INSERT INTO t1 SELECT a, b FROM t2 ORDER BY c DESC LIMIT 1
-statement error
-INSERT INTO t1 SELECT TOP 1 a, b FROM t2 ORDER BY c DESC
-----
-TOP is not supported: the number of rows is limited with LIMIT at the end of the query, remove TOP 1 and write LIMIT 1 at the end of the statement
-
-# intended: CREATE TABLE x AS SELECT c FROM t ORDER BY c LIMIT 2
-statement error
-CREATE TABLE x AS SELECT TOP 2 c FROM t ORDER BY c
-----
-TOP is not supported: the number of rows is limited with LIMIT at the end of the query, remove TOP 2 and write LIMIT 2 at the end of the statement
-
-# intended: SELECT * FROM range(10) LIMIT 1
-statement error
-SELECT TOP 1 * FROM range(10) -- trailing comment
-;
-----
-TOP is not supported: the number of rows is limited with LIMIT at the end of the query, remove TOP 1 and write LIMIT 1 at the end of the statement
-
-# intended: SELECT * FROM range(10) LIMIT 1; SELECT 42
-statement error
-SELECT TOP 1 * FROM range(10) /* a comment */ ; SELECT 42
-----
-TOP is not supported: the number of rows is limited with LIMIT at the end of the query, remove TOP 1 and write LIMIT 1 at the end of the statement
-
-# Where the query ends cannot be told, or the statement has an error of its own: nothing is suggested
-
-# intended: none
-statement error
-SELECT TOP 1 * FROM t LIMIT 5
-----
-TOP is not supported: the number of rows is limited with LIMIT at the end of the query
-
-# intended: none
-statement error
-SELECT TOP 1 c FROM t OFFSET 2
-----
-TOP is not supported: the number of rows is limited with LIMIT at the end of the query
+# Rules that only describe suggest nothing
 
 # intended: none
 statement error

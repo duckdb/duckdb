@@ -2,8 +2,8 @@
 
 SelectTopWithTies <- 'SELECT' DistinctClause? @ 'TOP' NumberLiteral 'WITH' 'TIES' => "TOP ... WITH TIES is not supported: LIMIT {4} at the end of the query returns exactly {4} rows; to keep ties, filter on rank() instead, e.g. QUALIFY rank() OVER (ORDER BY ...) <= {4}"
 SelectTopPercent <- 'SELECT' DistinctClause? @ 'TOP' NumberLiteral 'PERCENT' => "TOP ... PERCENT is not supported: LIMIT {4}% at the end of the query limits the share of rows, and rounds a fraction of a row down where TOP ... PERCENT rounds it up"
-SelectTop <- 'SELECT' DistinctClause? @ 'TOP' NumberLiteral => "TOP is not supported: the number of rows is limited with LIMIT at the end of the query" -> "" +> "LIMIT {4}"
-SelectTopParentheses <- 'SELECT' DistinctClause? @ 'TOP' Parens(NumberLiteral) '*' 'FROM' => "TOP is not supported: the number of rows is limited with LIMIT at the end of the query" -> "* FROM" +> "LIMIT {4}"
+SelectTop <- 'SELECT' DistinctClause? @ 'TOP' NumberLiteral => "TOP is not supported: LIMIT at the end of the query limits the number of rows; a branch of a set operation such as UNION needs parentheses around it to have a LIMIT of its own"
+SelectTopParentheses <- 'SELECT' DistinctClause? @ 'TOP' Parens(NumberLiteral) '*' 'FROM' => "TOP is not supported: LIMIT at the end of the query limits the number of rows; a branch of a set operation such as UNION needs parentheses around it to have a LIMIT of its own"
 LimitOffsetComma <- 'LIMIT' @ NumberLiteral ',' NumberLiteral => "LIMIT offset, count is not supported" ->* "LIMIT {4} OFFSET {2}"
 FetchPercent <- 'FETCH' ('FIRST' / 'NEXT') NumberLiteral @ 'PERCENT' => "FETCH ... PERCENT is not supported: use LIMIT with a percentage, e.g. LIMIT 10%"
 MinusSetOperation <- @ 'MINUS' DistinctOrAll? '('? RecoveryQueryStart => "MINUS is not supported" -> "EXCEPT {2} {3} {4}"

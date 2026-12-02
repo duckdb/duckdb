@@ -454,12 +454,10 @@ def load_recovery_rules(rules):
                 raise Exception(f'{location}: expected Name <- pattern => "message"')
             fallback, name, pattern, message, replacements = match.groups()
             replacements = (replacements or '').strip()
-            if replacements and not re.fullmatch(
-                r'->\*?\s*"[^"]*"(\s*\+>\s*"[^"]*")?(\s*\|\s*->\*?\s*"[^"]*"(\s*\+>\s*"[^"]*")?)*', replacements
-            ):
+            if replacements and not re.fullmatch(r'->\*?\s*"[^"]*"(\s*\|\s*->\*?\s*"[^"]*")*', replacements):
                 raise Exception(
                     f'{location}: after the message expected -> "replacement" (->* for the whole match, '
-                    f'+> "text" for the end of the statement, | between alternatives)'
+                    f'| between alternatives)'
                 )
             if message is not None and re.search(r'\bwrite\b', message):
                 # what to write is generated from the replacement, which is verified before it is shown
