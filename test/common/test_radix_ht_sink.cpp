@@ -1,6 +1,7 @@
 #include "catch.hpp"
 #include "duckdb.hpp"
 #include "duckdb/common/limits.hpp"
+#include "duckdb/common/thread.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/common/types/hash.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
@@ -16,7 +17,8 @@ namespace duckdb {
 class RadixSinkFixture {
 public:
 	RadixSinkFixture(const string &memory_limit, bool aggregate = false,
-	                 const LogicalType &group_type = LogicalType::VARCHAR, idx_t workers = 4)
+	                 const LogicalType &group_type = LogicalType::VARCHAR, idx_t workers = 4,
+	                 const string &aggregate_expression = "string_agg(i::VARCHAR)")
 	    : db(nullptr), con(db), thread(*con.context), context(*con.context, thread, nullptr) {
 		REQUIRE_NO_FAIL(
 		    con.Query("SET threads=" + std::to_string(workers) + "; SET memory_limit='" + memory_limit + "';"));
@@ -26,8 +28,8 @@ public:
 		groups.push_back(make_uniq<BoundReferenceExpression>(group_type, 0));
 		vector<unique_ptr<Expression>> aggregates;
 		if (aggregate) {
-			auto plan =
-			    TestExtractPlan(con, "SELECT i::VARCHAR k, string_agg(i::VARCHAR) FROM range(10) t(i) GROUP BY k");
+			auto plan = TestExtractPlan(con, "SELECT i::VARCHAR k, " + aggregate_expression +
+			                                     " FROM range(10) t(i) GROUP BY k");
 			optional_ptr<LogicalOperator> aggr = plan.get();
 			while (aggr->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
 				aggr = aggr->children[0].get();
@@ -850,5 +852,86 @@ TEST_CASE("Intermediate partition growth preserves the size-driven minimum", "[r
 	fixture.Combine(0);
 	REQUIRE(fixture.ScanGroupCount() == 32768);
 }
+
+#ifndef DUCKDB_NO_THREADS
+TEST_CASE("Concurrent aggregate sinks preserve results after partition growth", "[radix_ht_sink]") {
+	const idx_t worker_count = 64;
+	RadixSinkFixture fixture("8GB", true, LogicalType::BIGINT, worker_count, "count(*)");
+	auto &global = fixture.Global();
+	const auto initial_bits = global.config.GetRadixBits();
+	const auto fill_count = (GroupedAggregateHashTable::ResizeThreshold(global.config.sink_capacity) - 1) /
+	                        STANDARD_VECTOR_SIZE * STANDARD_VECTOR_SIZE;
+	const auto group_count = 3 * fill_count;
+	vector<idx_t> combined_bits(worker_count);
+	const auto sink = [&](idx_t begin, idx_t end, bool combine) {
+		atomic<bool> start {false};
+		vector<string> errors(worker_count);
+		vector<thread> workers;
+		for (idx_t worker = 0; worker < worker_count; worker++) {
+			workers.emplace_back([&, worker] {
+				while (!start.load()) {
+					std::this_thread::yield();
+				}
+				try {
+					ThreadContext thread_context(*fixture.con.context);
+					ExecutionContext context(*fixture.con.context, thread_context, nullptr);
+					InterruptState interrupt;
+					OperatorSinkInput input {*fixture.global, *fixture.locals[worker], interrupt};
+					DataChunk chunk;
+					chunk.Initialize(Allocator::Get(*fixture.con.context), {LogicalType::BIGINT});
+					DataChunk payload;
+					for (idx_t offset = begin; offset < end; offset += STANDARD_VECTOR_SIZE) {
+						chunk.Reset();
+						{
+							auto writer = FlatVector::Writer<int64_t>(chunk.data[0], STANDARD_VECTOR_SIZE);
+							for (idx_t i = 0; i < STANDARD_VECTOR_SIZE; i++) {
+								writer.WriteValue(offset + i);
+							}
+						}
+						chunk.CheckCardinality(STANDARD_VECTOR_SIZE);
+						fixture.radix->Sink(context, chunk, input, payload, fixture.filter);
+					}
+					if (combine) {
+						fixture.radix->Combine(context, *fixture.global, *fixture.locals[worker]);
+						combined_bits[worker] = global.config.GetRadixBits();
+					}
+				} catch (std::exception &ex) {
+					errors[worker] = ex.what();
+				}
+			});
+		}
+		start = true;
+		for (auto &worker : workers) {
+			worker.join();
+		}
+		for (const auto &error : errors) {
+			INFO(error);
+			REQUIRE(error.empty());
+		}
+	};
+
+	sink(0, group_count, false);
+	REQUIRE_FALSE(global.external);
+	REQUIRE(global.config.GetRadixBits() > initial_bits);
+	for (idx_t worker = 0; worker < worker_count; worker++) {
+		const auto &ht = *fixture.Local(worker).ht;
+		// Local rows cannot trigger size-based growth.
+		REQUIRE(ht.GetMaterializedSize() < (idx_t(1) << initial_bits) * global.block_alloc_size / 2);
+	}
+
+	SECTION("In memory") {
+	}
+	SECTION("External mode after growth") {
+		REQUIRE(global.config.SetRadixBitsToExternal());
+		REQUIRE(global.external);
+	}
+	sink(0, group_count, true);
+	for (const auto bits : combined_bits) {
+		REQUIRE(bits == global.config.GetRadixBits());
+	}
+	const auto expected_count = Value::BIGINT(2 * worker_count);
+	REQUIRE(fixture.ScanGroupCount(expected_count) == group_count);
+}
+#endif
 
 } // namespace duckdb

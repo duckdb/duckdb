@@ -298,8 +298,9 @@ void RadixHTConfig::GrowForParallelism() {
 	const auto rows = materialized_rows.load(std::memory_order_relaxed);
 	const auto workers = MaxValue<idx_t>(MinValue(sink.number_of_threads, sink.active_threads.load()), 1);
 	const auto limit = MinValue(GetMaximumSinkRadixBits(), RadixPartitioning::RadixBits(workers) - 1);
-	const auto bytes = static_cast<double>(rows) * row_width;
-	const auto source_workers = MinValue<double>(workers, MaxValue<double>(bytes / MINIMUM_SOURCE_BYTES_PER_THREAD, 1));
+	const auto bytes = static_cast<double>(rows) * static_cast<double>(row_width);
+	const auto source_workers =
+	    MinValue<double>(static_cast<double>(workers), MaxValue<double>(bytes / MINIMUM_SOURCE_BYTES_PER_THREAD, 1));
 	while (target < limit) {
 		const idx_t partitions = idx_t(1) << target;
 		const idx_t next = 2 * partitions;
@@ -307,10 +308,12 @@ void RadixHTConfig::GrowForParallelism() {
 			break;
 		}
 		// Compare shorter parallel combining with row copies and additional output buffers.
-		const auto saved = FINALIZE_TO_COPY_COST_RATIO * (bytes / partitions - bytes / next);
-		const auto copy = bytes / workers;
-		const auto buffers =
-		    static_cast<double>(next - partitions) * PartitioningBytesPerPartition() / (2 * sink.number_of_threads);
+		const auto saved =
+		    FINALIZE_TO_COPY_COST_RATIO * (bytes / static_cast<double>(partitions) - bytes / static_cast<double>(next));
+		const auto copy = bytes / static_cast<double>(workers);
+		const auto buffers = static_cast<double>(next - partitions) *
+		                     static_cast<double>(PartitioningBytesPerPartition()) /
+		                     static_cast<double>(2 * sink.number_of_threads);
 		if (saved <= copy + buffers) {
 			break;
 		}
