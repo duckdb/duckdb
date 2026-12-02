@@ -1588,18 +1588,21 @@ ParquetReader::ParquetReader(ClientContext &context_p, OpenFileInfo file_p, Parq
 	// read the extended file open info (if any)
 	optional_idx footer_size;
 	if (file.extended_info) {
-		auto &extended_info = *file.extended_info;
+		auto extended_info = make_shared_ptr<ExtendedOpenFileInfo>(*file.extended_info);
 		string encryption_key;
-		if (extended_info.TryGetOption("encryption_key", encryption_key)) {
+		if (extended_info->TryGetOption("encryption_key", encryption_key)) {
 			parquet_options.encryption_config = make_shared_ptr<ParquetEncryptionConfig>(std::move(encryption_key));
 		}
 		idx_t footer_size_option;
-		if (extended_info.TryGetOption("footer_size", footer_size_option)) {
+		if (extended_info->TryGetOption("footer_size", footer_size_option)) {
 			if (footer_size_option > NumericLimits<uint32_t>::Maximum()) {
 				throw InvalidInputException("Invalid footer length provided for file '%s'", file.path);
 			}
 			footer_size = footer_size_option;
 		}
+		extended_info->options.erase("encryption_key");
+		extended_info->options.erase("footer_size");
+		file.extended_info = std::move(extended_info);
 	}
 	if (!footer_size.IsValid() && FileSystem::IsRemoteFile(file.path)) {
 		auto extended_info = make_shared_ptr<ExtendedOpenFileInfo>();

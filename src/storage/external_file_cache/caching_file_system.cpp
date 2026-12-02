@@ -498,7 +498,8 @@ shared_ptr<FileHandle> CachingFileHandle::TryOpenFileHandle(shared_ptr<CachedFil
 }
 
 CachingFileHandle::CachePublication CachingFileHandle::InitializeFileMetadata(const shared_ptr<FileHandle> &handle,
-                                                                              FileMetadata metadata, bool from_suffix,
+                                                                              FileMetadata metadata,
+                                                                              bool reconcile_snapshot,
                                                                               shared_ptr<CachedFile> target) {
 	if (!target) {
 		target = cached_file;
@@ -511,13 +512,14 @@ CachingFileHandle::CachePublication CachingFileHandle::InitializeFileMetadata(co
 	const bool first_access = !target->metadata_initialized;
 	const bool refresh_expired_cache = !Validate() && target->validation_info.IsExpired();
 	const bool supplied_snapshot_change =
-	    defer_file_info &&
+	    (defer_file_info || reconcile_snapshot) &&
 	    !MatchesSuppliedFileMetadata(path, target->file_metadata ? *target->file_metadata : FileMetadata());
-	if (first_access || Validate() || refresh_expired_cache || from_suffix || supplied_snapshot_change) {
+	if (first_access || Validate() || refresh_expired_cache || reconcile_snapshot || supplied_snapshot_change) {
 		const bool cache_is_valid =
 		    !refresh_expired_cache && !supplied_snapshot_change &&
-		    (!from_suffix || target->validation_info.file_size == current_validation_info.file_size) &&
-		    ExternalFileCache::IsValid(Validate() || from_suffix, target->validation_info, current_validation_info);
+		    (!reconcile_snapshot || target->validation_info.file_size == current_validation_info.file_size) &&
+		    ExternalFileCache::IsValid(Validate() || reconcile_snapshot, target->validation_info,
+		                               current_validation_info);
 		if (!cache_is_valid) {
 			external_file_cache.DropBlocks(*target);
 		}
@@ -839,16 +841,16 @@ bool CachingFileHandle::TryReadSuffix(idx_t min_bytes, FileBufferHandleGroup &da
 }
 
 void CachingFileHandle::SetFileMetadata(FileMetadata metadata) {
-	{
-		annotated_lock_guard<annotated_mutex> guard(file_handle_mutex);
-		SetFileMetadataOptions(path, metadata);
-		if (!validation_info) {
-			file_handle.reset();
-		}
-	}
-	auto handle = GetFileHandle();
 	annotated_lock_guard<annotated_mutex> guard(file_handle_mutex);
-	InitializeFileMetadata(handle, std::move(metadata));
+	SetFileMetadataOptions(path, metadata);
+	file_handle.reset();
+	validation_info.reset();
+	source_metadata.reset();
+	file_handle = file_system.OpenFile(path, flags | FileFlags::FILE_FLAGS_PARALLEL_ACCESS);
+	if (!file_handle) {
+		throw IOException("Cannot open file \"%s\": file does not exist", path.path);
+	}
+	InitializeFileMetadata(file_handle, std::move(metadata), true);
 }
 
 FileBufferHandleGroup CachingFileHandle::Read(const idx_t nr_bytes, const idx_t location) {

@@ -137,7 +137,7 @@ private:
 	CacheValidationInfo GetValidationInfo();
 	//! Initialize validation and shared cache metadata from one file snapshot.
 	CachePublication InitializeFileMetadata(const shared_ptr<FileHandle> &handle, FileMetadata metadata,
-	                                        bool from_suffix = false, shared_ptr<CachedFile> target = nullptr);
+	                                        bool reconcile_snapshot = false, shared_ptr<CachedFile> target = nullptr);
 	//! Try to serve a suffix from blocks belonging to one cache generation.
 	bool TryReadCachedSuffix(idx_t request_size, const shared_ptr<CachedFile> &cached_file, FileBufferHandleGroup &data,
 	                         SuffixReadResult &result);

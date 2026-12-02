@@ -865,6 +865,38 @@ TEST_CASE("Suffix publication OOM preserves ordinary range fallback", "[external
 	REQUIRE(recording_fs.stats_count == 0);
 }
 
+TEST_CASE("Seeding a different snapshot invalidates existing cached bytes", "[external_file_cache][snapshot-seeding]") {
+	const auto same_version_tag = GENERATE(false, true);
+	for (const bool validate : {false, true}) {
+		CAPTURE(validate, same_version_tag);
+		DuckDB db(nullptr);
+		const string content_a(8192, 'A');
+		const string content_b(8192, 'B');
+		EFCTestFileGuard test_file("test_efc_seeded_snapshot.bin", content_b);
+		const auto remote_path = CACHING_TEST_REMOTE_PREFIX + test_file.GetPath();
+		SuffixTrackingFileSystem recording_fs;
+		recording_fs.stats_version_tag = same_version_tag ? "opaque-version" : "version-b";
+		recording_fs.extended_file_info["etag"] = "version-b";
+		recording_fs.last_modified = timestamp_t(1000000);
+		BoundFileSystem bound_fs(recording_fs, db.instance->GetContext());
+		CachingFileSystem cfs(bound_fs, *db.instance);
+		auto info = MakeTestOpenFileInfo(remote_path);
+		info.extended_info->options["validate_external_file_cache"] = Value::BOOLEAN(validate);
+		auto handle = cfs.OpenFile(db.instance->GetContext(), info, ReaderSizedFlags());
+		REQUIRE(ReadFull(*handle, 8) == string(8, 'B'));
+		REQUIRE(handle->IsCached(0, 8));
+
+		WriteTestContent(test_file.GetPath(), content_a);
+		recording_fs.stats_version_tag = same_version_tag ? "opaque-version" : "version-a";
+		recording_fs.extended_file_info["etag"] = "version-a";
+		auto metadata = recording_fs.Stats(*handle->GetFileHandle());
+		handle->SetFileMetadata(metadata);
+		REQUIRE_FALSE(handle->IsCached(0, 8));
+		REQUIRE(handle->GetFileMetadata().version_tag == recording_fs.stats_version_tag);
+		REQUIRE(ReadFull(*handle, 8) == string(8, 'A'));
+	}
+}
+
 TEST_CASE("Suffix publication rejects an invalidated metadata snapshot", "[external_file_cache]") {
 	for (const bool acquire_before_invalidation : {false, true}) {
 		CAPTURE(acquire_before_invalidation);
