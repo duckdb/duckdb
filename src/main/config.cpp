@@ -1187,7 +1187,7 @@ static bool HasRemotePathTraversal(const string &path) {
 		return false;
 	}
 
-	// Replace all separator variants with a literal /
+	// Replace all separator variants with a literal /, escaped ones only where the backend can decode them
 	auto scheme = path_to_check.substr(0, scheme_end);
 	path_to_check = path_to_check.substr(path_start);
 	path_to_check = StringUtil::Replace(path_to_check, "\\", "/");
