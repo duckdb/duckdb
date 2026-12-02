@@ -42,8 +42,8 @@ BoundStatement Binder::BindNode(CopyQueryNode &node) {
 	return Bind(statement, CopyToType::COPY_TO_FILE);
 }
 
-static bool GetBooleanArg(const vector<Value> &arg) {
-	return arg.empty() || arg[0].GetValue<bool>();
+static bool GetBooleanArg(ClientContext &context, const vector<Value> &arg) {
+	return arg.empty() || arg[0].CastAs(context, LogicalType::BOOLEAN).GetValue<bool>();
 }
 
 void IsFormatExtensionKnown(const string &format) {
@@ -418,13 +418,13 @@ BoundStatement Binder::BindCopyTo(CopyStatement &stmt, const CopyFunction &funct
 	stmt.info->options.clear();
 	for (auto &[option_name, option_values] : original_options) {
 		if (option_name == "use_tmp_file") {
-			parsed_options.use_tmp_file = GetBooleanArg(option_values);
+			parsed_options.use_tmp_file = GetBooleanArg(context, option_values);
 		} else if (option_name == "overwrite_or_ignore" || option_name == "overwrite" || option_name == "append") {
 			if (parsed_options.overwrite_mode.has_value()) {
 				throw BinderException("Can only set one of OVERWRITE_OR_IGNORE, OVERWRITE or APPEND");
 			}
 
-			auto boolean = GetBooleanArg(option_values);
+			auto boolean = GetBooleanArg(context, option_values);
 			if (boolean) {
 				if (option_name == "overwrite_or_ignore") {
 					parsed_options.overwrite_mode = CopyOverwriteMode::COPY_OVERWRITE_OR_IGNORE;
@@ -450,7 +450,7 @@ BoundStatement Binder::BindCopyTo(CopyStatement &stmt, const CopyFunction &funct
 			}
 			bind_input.file_extension = option_values[0].GetValue<string>();
 		} else if (option_name == "per_thread_output") {
-			parsed_options.per_thread_output = GetBooleanArg(option_values);
+			parsed_options.per_thread_output = GetBooleanArg(context, option_values);
 		} else if (option_name == "batch_size" || option_name == "row_group_size") {
 			if (option_values.empty()) {
 				throw BinderException("BATCH_SIZE/ROW_GROUP_SIZE cannot be empty");
@@ -488,27 +488,27 @@ BoundStatement Binder::BindCopyTo(CopyStatement &stmt, const CopyFunction &funct
 		} else if (option_name == "order_by") {
 			parsed_options.order_columns = ParseOrderByColumns(*this, option_values, select_node, option_name);
 		} else if (option_name == "return_files") {
-			if (GetBooleanArg(option_values)) {
+			if (GetBooleanArg(context, option_values)) {
 				parsed_options.SetReturnType(CopyFunctionReturnType::CHANGED_ROWS_AND_FILE_LIST);
 			}
 		} else if (option_name == "preserve_order") {
-			if (GetBooleanArg(option_values)) {
+			if (GetBooleanArg(context, option_values)) {
 				parsed_options.preserve_order = PreserveOrderType::PRESERVE_ORDER;
 			} else {
 				parsed_options.preserve_order = PreserveOrderType::DONT_PRESERVE_ORDER;
 			}
 		} else if (option_name == "return_stats") {
-			if (GetBooleanArg(option_values)) {
+			if (GetBooleanArg(context, option_values)) {
 				parsed_options.SetReturnType(CopyFunctionReturnType::WRITTEN_FILE_STATISTICS);
 			}
 		} else if (option_name == "return_column_types") {
-			parsed_options.return_column_types = GetBooleanArg(option_values);
+			parsed_options.return_column_types = GetBooleanArg(context, option_values);
 		} else if (option_name == "write_partition_columns") {
-			parsed_options.write_partition_columns = GetBooleanArg(option_values);
+			parsed_options.write_partition_columns = GetBooleanArg(context, option_values);
 		} else if (option_name == "write_empty_file") {
-			parsed_options.write_empty_file = GetBooleanArg(option_values);
+			parsed_options.write_empty_file = GetBooleanArg(context, option_values);
 		} else if (option_name == "hive_file_pattern") {
-			parsed_options.hive_file_pattern = GetBooleanArg(option_values);
+			parsed_options.hive_file_pattern = GetBooleanArg(context, option_values);
 		} else {
 			stmt.info->options[option_name] = option_values;
 		}
