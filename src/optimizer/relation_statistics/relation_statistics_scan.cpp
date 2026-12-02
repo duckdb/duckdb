@@ -6,6 +6,7 @@
 #include "duckdb/common/operator/subtract.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/hugeint.hpp"
+#include "duckdb/common/types/value_map.hpp"
 #include "duckdb/function/partition_stats.hpp"
 #include "duckdb/function/table/table_scan.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
@@ -223,6 +224,98 @@ static optional_ptr<const RelationColumnStats> FilterColumn(const Expression &ex
 	return nullptr;
 }
 
+//! Literal alternatives for one direct column; this is local to one filter, not retained statistics.
+struct ConstantFilterValues {
+public:
+	bool Extract(const Expression &expression) {
+		vector<reference<const Expression>> pending {expression};
+		while (!pending.empty()) {
+			auto &expr = pending.back().get();
+			pending.pop_back();
+			if (expr.GetExpressionType() == ExpressionType::CONJUNCTION_OR) {
+				for (auto &child : expr.Cast<BoundConjunctionExpression>().GetChildren()) {
+					pending.emplace_back(*child);
+				}
+			} else if (expr.GetExpressionType() == ExpressionType::COMPARE_IN &&
+			           expr.GetExpressionClass() == ExpressionClass::BOUND_OPERATOR) {
+				auto &children = expr.Cast<BoundOperatorExpression>().GetChildren();
+				if (children.size() < 2) {
+					return false;
+				}
+				for (idx_t i = 1; i < children.size(); i++) {
+					if (!Add(*children[0], *children[i])) {
+						return false;
+					}
+				}
+			} else if (BoundComparisonExpression::IsComparison(expr) &&
+			           expr.GetExpressionType() == ExpressionType::COMPARE_EQUAL) {
+				auto &comparison = expr.Cast<BoundFunctionExpression>();
+				auto &left = BoundComparisonExpression::Left(comparison);
+				auto &right = BoundComparisonExpression::Right(comparison);
+				if (ExpressionFilter::IsSimpleFilterColumnRef(left) ? !Add(left, right) : !Add(right, left)) {
+					return false;
+				}
+			} else {
+				return false;
+			}
+		}
+		return column;
+	}
+
+private:
+	bool Add(const Expression &ref, const Expression &constant) {
+		if (!ExpressionFilter::IsSimpleFilterColumnRef(ref) ||
+		    constant.GetExpressionClass() != ExpressionClass::BOUND_CONSTANT ||
+		    (ref.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF &&
+		     ref.Cast<BoundColumnRefExpression>().Depth() != 0) ||
+		    (column && !column->Equals(ref))) {
+			return false;
+		}
+		auto &value = constant.Cast<BoundConstantExpression>().GetValue();
+		if (!ref.GetReturnType().EqualsIncludingCollation(value.type()) ||
+		    (value.type().id() == LogicalTypeId::VARCHAR && !StringType::GetCollation(value.type()).empty())) {
+			return false;
+		}
+		column = ref;
+		if (!value.IsNull()) {
+			values.insert(value);
+		}
+		return true;
+	}
+
+public:
+	optional_ptr<const Expression> column;
+	value_set_t values;
+};
+
+static FilterEstimate EstimateConstantFilterRows(CardinalityValue cardinality, const Expression &expression,
+                                                 const RelationColumnStatsLookup &columns,
+                                                 const vector<ColumnBinding> &positional_bindings) {
+	ConstantFilterValues filter;
+	if (!filter.Extract(expression)) {
+		return {cardinality, false};
+	}
+	auto column = FilterColumn(*filter.column, columns, positional_bindings);
+	if (!column) {
+		return {cardinality, false};
+	}
+	if (filter.values.empty()) {
+		return {0, true, true};
+	}
+	if (!column->total_domain.CanEstimateCoverage()) {
+		return {cardinality, false};
+	}
+	auto domain = MinValue(cardinality, column->current_domain.distinct_count);
+	if (domain == 0) {
+		return {cardinality, false};
+	}
+	auto fraction = MinValue(CardinalityValue(1), CardinalityValue(filter.values.size()) / domain);
+	// Distinct counts do not describe literal frequencies; retain the existing fallback for selective lists.
+	return {
+	    MaxValue(cardinality * fraction, FilterFraction(cardinality, RelationStatisticsHelper::DEFAULT_SELECTIVITY)),
+	    true};
+}
+
 static FilterEstimate EstimateNullCheckRows(CardinalityValue cardinality, const BoundOperatorExpression &expr,
                                             const RelationColumnStatsLookup &columns,
                                             const vector<ColumnBinding> &positional_bindings) {
@@ -372,6 +465,10 @@ static FilterEstimate EstimateFilterRows(CardinalityValue cardinality, const Exp
 		return EstimateComparisonRows(cardinality, expr.Cast<BoundFunctionExpression>(), columns, positional_bindings,
 		                              pruning, range, !scan_statistics || scan_statistics->CanHaveNull());
 	}
+	if (expr.GetExpressionType() == ExpressionType::COMPARE_IN ||
+	    expr.GetExpressionType() == ExpressionType::CONJUNCTION_OR) {
+		return EstimateConstantFilterRows(cardinality, expr, columns, positional_bindings);
+	}
 	return {cardinality, false};
 }
 
@@ -397,12 +494,33 @@ static void ApplyFilterDomainCap(RelationColumnStats &column, optional_idx cap) 
 	column.semi_anti_join_domain_evidence.TightenDomainBound(cap.GetIndex());
 }
 
-static void ApplyDirectFilterDomain(RelationColumnStats &column, const Expression &expression,
-                                    optional<ColumnBinding> binding) {
-	auto bound = column.semi_anti_join_domain_evidence.GetDomainBound();
-	ApplyFilterDomainCap(
-	    column, RelationStatisticsHelper::EstimateDirectFilterDomain(
-	                expression, binding, bound.IsValid() ? bound.GetIndex() : NumericLimits<idx_t>::Maximum()));
+static void ApplyDirectFilterDomains(RelationStats &stats, const Expression &expression,
+                                     optional<ColumnBinding> scan_binding = {}) {
+	// Collect literals once, rather than once per output column.
+	ConstantFilterValues filter;
+	if ((expression.GetExpressionType() == ExpressionType::COMPARE_IN ||
+	     expression.GetExpressionType() == ExpressionType::CONJUNCTION_OR) &&
+	    filter.Extract(expression)) {
+		if (!scan_binding && filter.column->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+			return;
+		}
+		auto binding = scan_binding ? *scan_binding : filter.column->Cast<BoundColumnRefExpression>().Binding();
+		auto index = stats.FindColumn(binding);
+		if (index.IsValid()) {
+			ApplyFilterDomainCap(stats.columns[index.GetIndex()], optional_idx(filter.values.size()));
+		}
+		return;
+	}
+	// A conservative bound admits more expressions than a finite row estimate, including bounded conjunctions.
+	for (auto &column : stats.columns) {
+		if (scan_binding && column.binding != *scan_binding) {
+			continue;
+		}
+		auto bound = column.semi_anti_join_domain_evidence.GetDomainBound();
+		ApplyFilterDomainCap(column, RelationStatisticsHelper::EstimateDirectFilterDomain(
+		                                 expression, scan_binding ? optional<ColumnBinding>() : column.binding,
+		                                 bound.IsValid() ? bound.GetIndex() : NumericLimits<idx_t>::Maximum()));
+	}
 }
 
 //===--------------------------------------------------------------------===//
@@ -590,14 +708,12 @@ RelationStats RelationStatisticsHelper::ExtractGetStats(LogicalGet &get, ClientC
 		}
 	}
 	ApplyFilterEstimate(result, estimate);
-	for (auto &column : result.columns) {
-		for (auto &entry : get.table_filters) {
-			if (ExpressionFilter::IsOptionalFilter(entry.Filter()) || entry.GetIndex() != column.binding.column_index) {
-				continue;
-			}
-			auto &filter = ExpressionFilter::GetExpressionFilter(entry.Filter(), "ExtractGetStats");
-			ApplyDirectFilterDomain(column, *filter.expr, {});
+	for (auto &entry : get.table_filters) {
+		if (ExpressionFilter::IsOptionalFilter(entry.Filter())) {
+			continue;
 		}
+		auto &filter = ExpressionFilter::GetExpressionFilter(entry.Filter(), "ExtractGetStats");
+		ApplyDirectFilterDomains(result, *filter.expr, ColumnBinding(get.table_index, entry.GetIndex()));
 	}
 	vector<RelationColumnStats> output_columns;
 	for (auto binding : get.GetColumnBindings()) {
@@ -633,10 +749,8 @@ RelationStats RelationStatisticsHelper::ConditionFilterStats(const RelationStats
 		estimate.Combine(EstimateFilterRows(child_stats.cardinality, *expression, columns, bindings));
 	}
 	ApplyFilterEstimate(result, estimate);
-	for (auto &column : result.columns) {
-		for (auto &expression : expressions) {
-			ApplyDirectFilterDomain(column, *expression, column.binding);
-		}
+	for (auto &expression : expressions) {
+		ApplyDirectFilterDomains(result, *expression);
 	}
 	return result;
 }
