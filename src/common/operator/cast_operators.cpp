@@ -1171,8 +1171,9 @@ static DST CastTimestampPrecisionOperation(const SRC &input) {
 
 template <typename SRC, typename DST>
 static DST CastTimestampTargetOperation(const SRC &input) {
-	return CastTimestampOperation<SRC, DST>(input, [] { return 
-		StringUtil::Format("Could not convert Timestamp to %s.", TypeIdToString(GetTypeId<DST>())); });
+	return CastTimestampOperation<SRC, DST>(input, [] {
+		return StringUtil::Format("Could not convert Timestamp to %s.", TypeIdToString(GetTypeId<DST>()));
+	});
 }
 
 template <typename SRC>
