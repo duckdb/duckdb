@@ -17,6 +17,7 @@ namespace {
 constexpr uint8_t XOR_KEY = 0x2A;
 
 struct XorState {
+	idx_t streams = 0;
 	idx_t decoded = 0;
 };
 
@@ -35,46 +36,66 @@ void XorCodecInit(duckdb_v2_scalar_function_init_info_handle info, duckdb_v2_con
 	duckdb_v2_scalar_function_init_set_init_data(info, &init_data, err);
 }
 
-// xor_decompress(data BLOB, is_last BOOLEAN, max_output UBIGINT) -> STRUCT(decompressed BLOB, consumed UBIGINT)
+// xor_decompress(data BLOB, is_first BOOLEAN, is_last BOOLEAN, max_output UBIGINT)
+//   -> STRUCT(decompressed BLOB, consumed UBIGINT, finished BOOLEAN)
 void XorDecompressExec(duckdb_v2_scalar_function_exec_info_handle info, duckdb_v2_context_handle,
                        duckdb_v2_error_info_handle *err) {
 	void *state_ptr = nullptr;
 	duckdb_v2_vector_handle data = nullptr;
+	duckdb_v2_vector_handle is_first = nullptr;
+	duckdb_v2_vector_handle is_last = nullptr;
 	duckdb_v2_vector_handle max_output = nullptr;
 	duckdb_v2_vector_handle result = nullptr;
+	duckdb_v2_vector_handle finished = nullptr;
 	duckdb_v2_vector_handle decompressed = nullptr;
 	duckdb_v2_vector_handle consumed = nullptr;
 	duckdb_v2_arena_handle arena = nullptr;
 	idx_t count = 0;
 	if (duckdb_v2_scalar_function_exec_get_init_data(info, &state_ptr, err) != DUCKDB_V2_ERROR_NONE ||
 	    duckdb_v2_scalar_function_exec_get_arg(info, 0, &data, err) != DUCKDB_V2_ERROR_NONE ||
-	    duckdb_v2_scalar_function_exec_get_arg(info, 2, &max_output, err) != DUCKDB_V2_ERROR_NONE ||
+	    duckdb_v2_scalar_function_exec_get_arg(info, 1, &is_first, err) != DUCKDB_V2_ERROR_NONE ||
+	    duckdb_v2_scalar_function_exec_get_arg(info, 2, &is_last, err) != DUCKDB_V2_ERROR_NONE ||
+	    duckdb_v2_scalar_function_exec_get_arg(info, 3, &max_output, err) != DUCKDB_V2_ERROR_NONE ||
 	    duckdb_v2_scalar_function_exec_get_result(info, &result, err) != DUCKDB_V2_ERROR_NONE ||
 	    duckdb_v2_scalar_function_exec_get_row_count(info, &count, err) != DUCKDB_V2_ERROR_NONE ||
 	    duckdb_v2_vector_get_child(result, 0, &decompressed, err) != DUCKDB_V2_ERROR_NONE ||
 	    duckdb_v2_vector_get_child(result, 1, &consumed, err) != DUCKDB_V2_ERROR_NONE ||
+	    duckdb_v2_vector_get_child(result, 2, &finished, err) != DUCKDB_V2_ERROR_NONE ||
 	    duckdb_v2_vector_get_arena(decompressed, &arena, err) != DUCKDB_V2_ERROR_NONE) {
 		return;
 	}
 	auto &state = *static_cast<XorState *>(state_ptr);
 	duckdb_v2_vector_view data_view {};
+	duckdb_v2_vector_view is_first_view {};
+	duckdb_v2_vector_view is_last_view {};
 	duckdb_v2_vector_view max_output_view {};
 	void *decompressed_raw = nullptr;
 	void *consumed_raw = nullptr;
+	void *finished_raw = nullptr;
 	if (duckdb_v2_vector_get_view(data, &data_view, err) != DUCKDB_V2_ERROR_NONE ||
+	    duckdb_v2_vector_get_view(is_first, &is_first_view, err) != DUCKDB_V2_ERROR_NONE ||
+	    duckdb_v2_vector_get_view(is_last, &is_last_view, err) != DUCKDB_V2_ERROR_NONE ||
 	    duckdb_v2_vector_get_view(max_output, &max_output_view, err) != DUCKDB_V2_ERROR_NONE ||
 	    duckdb_v2_vector_get_data_mutable(decompressed, &decompressed_raw, err) != DUCKDB_V2_ERROR_NONE ||
-	    duckdb_v2_vector_get_data_mutable(consumed, &consumed_raw, err) != DUCKDB_V2_ERROR_NONE) {
+	    duckdb_v2_vector_get_data_mutable(consumed, &consumed_raw, err) != DUCKDB_V2_ERROR_NONE ||
+	    duckdb_v2_vector_get_data_mutable(finished, &finished_raw, err) != DUCKDB_V2_ERROR_NONE) {
 		return;
 	}
 	auto inputs = static_cast<const duckdb_v2_bytes *>(data_view.data);
 	auto capacities = static_cast<const uint64_t *>(max_output_view.data);
 	auto outputs = static_cast<duckdb_v2_bytes *>(decompressed_raw);
 	auto consumed_out = static_cast<uint64_t *>(consumed_raw);
+	auto firsts = static_cast<const bool *>(is_first_view.data);
+	auto lasts = static_cast<const bool *>(is_last_view.data);
+	auto finished_out = static_cast<bool *>(finished_raw);
 	std::string buffer;
 	for (idx_t row = 0; row < count; row++) {
+		if (firsts[SelAt(is_first_view.sel, row)]) {
+			state.streams++;
+		}
 		auto input = Convert(inputs[SelAt(data_view.sel, row)]);
-		auto size = std::min<idx_t>(input.size(), capacities[SelAt(max_output_view.sel, row)]);
+		auto capacity = capacities[SelAt(max_output_view.sel, row)];
+		auto size = std::min<idx_t>(input.size(), capacity);
 		buffer.assign(input.data(), size);
 		for (auto &c : buffer) {
 			c = static_cast<char>(static_cast<uint8_t>(c) ^ XOR_KEY);
@@ -85,6 +106,8 @@ void XorDecompressExec(duckdb_v2_scalar_function_exec_info_handle info, duckdb_v
 			return;
 		}
 		consumed_out[row] = size;
+		// xor holds back no output: the stream ends with its last input
+		finished_out[row] = lasts[SelAt(is_last_view.sel, row)] && size == input.size() && size < capacity;
 		state.decoded += size;
 	}
 }
@@ -94,7 +117,7 @@ void RegisterXorCodec(EnvFixture &fx) {
 	auto boolean = MakeType(fx.factory, DUCKDB_V2_LOGICAL_TYPE_ID_BOOLEAN);
 	auto ubigint = MakeType(fx.factory, DUCKDB_V2_LOGICAL_TYPE_ID_UBIGINT);
 	auto varchar = MakeType(fx.factory, DUCKDB_V2_LOGICAL_TYPE_ID_VARCHAR);
-	const std::string result_type_text = "STRUCT(decompressed BLOB, consumed UBIGINT)";
+	const std::string result_type_text = "STRUCT(decompressed BLOB, consumed UBIGINT, finished BOOLEAN)";
 	duckdb_v2_logical_type_handle result_type = nullptr;
 	REQUIRE(duckdb_v2_factory_create_type_from_text(fx.factory, result_type_text.data(), result_type_text.size(),
 	                                                &result_type, nullptr) == DUCKDB_V2_ERROR_NONE);
@@ -108,9 +131,9 @@ void RegisterXorCodec(EnvFixture &fx) {
 	        DUCKDB_V2_ERROR_NONE);
 	duckdb_v2_function_signature_handle sig = nullptr;
 	REQUIRE(duckdb_v2_scalar_function_get_signature(function, &sig, nullptr) == DUCKDB_V2_ERROR_NONE);
-	const char *param_names[] = {"data", "is_last", "max_output"};
-	duckdb_v2_logical_type_handle param_types[] = {blob, boolean, ubigint};
-	for (idx_t i = 0; i < 3; i++) {
+	const char *param_names[] = {"data", "is_first", "is_last", "max_output"};
+	duckdb_v2_logical_type_handle param_types[] = {blob, boolean, boolean, ubigint};
+	for (idx_t i = 0; i < 4; i++) {
 		REQUIRE(duckdb_v2_function_signature_add_parameter(sig, param_names[i], strlen(param_names[i]), param_types[i],
 		                                                   nullptr, DUCKDB_V2_FUNCTION_PARAMETER_KIND_STANDARD,
 		                                                   nullptr) == DUCKDB_V2_ERROR_NONE);

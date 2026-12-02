@@ -24,16 +24,18 @@ struct CreateFunctionInfo;
 //! A file compression codec is a set of scalar functions in the system "compression" schema, so extensions and the C
 //! API can add codecs. For a codec <name>:
 //! * <name>_decompress(data BLOB) -> BLOB decompresses a complete stream.
-//! * <name>_decompress(data BLOB, is_last BOOLEAN, max_output UBIGINT) -> STRUCT(decompressed BLOB, consumed UBIGINT)
-//!   decompresses a stream that is passed in pieces, one row after the other, keeping the decoder in the local state
-//!   of the function. A row consumes a prefix of data and decompresses at most max_output bytes. Once a row with
-//!   is_last consumes all of its data with room left in the output, the stream must be complete, and the next row
-//!   starts a new stream.
-//! * <name>_frames(data BLOB) -> STRUCT(frames STRUCT(compressed_end UBIGINT, decompressed_size UBIGINT)[], recognized
-//!   BOOLEAN) (optional) finds the frames of a stream passed in pieces, without decompressing it: the frames that end
-//!   in the piece, with their end offset in the stream and their decompressed size (NULL if the frame does not store
-//!   it). recognized is false once the stream is not made of frames the function knows. Readers decompress frames
-//!   with known sizes in parallel.
+//! * <name>_decompress(data BLOB, is_first BOOLEAN, is_last BOOLEAN, max_output UBIGINT)
+//!   -> STRUCT(decompressed BLOB, consumed UBIGINT, finished BOOLEAN) decompresses a stream that is passed in pieces,
+//!   in consecutive rows: like nextval, it runs in order (ordered execution) and keeps the decoder in its local state.
+//!   A row with is_first starts a new stream. A row consumes a prefix of data and decompresses at most max_output
+//!   bytes. is_last marks the last piece of the stream: finished is set once its input is consumed and all output
+//!   produced, after the function verified that the stream is complete.
+//! * <name>_frames(data BLOB, is_first BOOLEAN) -> STRUCT(frames STRUCT(compressed_end UBIGINT, decompressed_size
+//!   UBIGINT)[], recognized BOOLEAN) (optional) finds the frames of a stream passed in pieces in consecutive rows,
+//!   without decompressing it: the frames that end in the piece, with their end offset in the stream (which a row
+//!   with is_first starts) and their decompressed size (NULL if the frame does not store it). recognized is false
+//!   once the stream is not made of frames the function knows. Readers decompress frames with known sizes in
+//!   parallel.
 //! * <name>_compress(data BLOB [, level INTEGER]) -> BLOB (optional) compresses a complete stream.
 //! The decompress functions have a LIST(VARCHAR) property FILE_EXTENSIONS_PROPERTY: the file extensions (e.g. ".gz")
 //! a compressed file is detected by.
@@ -46,7 +48,11 @@ struct FileCompressionFunction {
 	DUCKDB_API static string CompressName(const string &codec);
 	//! Places a function in the system compression schema
 	DUCKDB_API static void SetSchema(CreateFunctionInfo &info);
+	//! The arguments of the streaming decompress function: (data, is_first, is_last, max_output)
+	DUCKDB_API static vector<LogicalType> StreamArguments();
 	DUCKDB_API static LogicalType StreamResultType();
+	//! The arguments of the frames function: (data, is_first)
+	DUCKDB_API static vector<LogicalType> FramesArguments();
 	DUCKDB_API static LogicalType FramesResultType();
 	//! Whether there are functions to decompress the codec
 	DUCKDB_API static bool Exists(ClientContext &context, const string &codec);
@@ -127,12 +133,14 @@ public:
 	FileDecompressionExecutor(ClientContext &context, const ScalarFunction &function, string path);
 	~FileDecompressionExecutor();
 
+	//! The next Decode call starts a new stream
+	void StartStream();
 	//! Decompress from [in, in_end) into [out, out + capacity), advancing in past the consumed input. Returns the
-	//! number of bytes written. With is_last, the stream ends with the input: Complete() tells once it was verified
+	//! number of bytes written. With is_last, the stream ends with the input
 	idx_t Decode(const_data_ptr_t &in, const_data_ptr_t in_end, data_ptr_t out, idx_t capacity, bool is_last);
-	//! Whether the stream was completed by the last Decode call, the next call starts a new stream
-	bool Complete() const {
-		return complete;
+	//! Whether the function reported the stream as finished (and verified it)
+	bool Finished() const {
+		return finished;
 	}
 
 private:
@@ -141,7 +149,8 @@ private:
 	unique_ptr<ExpressionExecutor> executor;
 	DataChunk input;
 	DataChunk output;
-	bool complete = false;
+	bool start_stream = false;
+	bool finished = false;
 };
 
 //! Finds the frames of a stream fed in order by running the frames function of a codec
@@ -150,7 +159,8 @@ public:
 	FileFrameScanExecutor(ClientContext &context, const ScalarFunction &function);
 	~FileFrameScanExecutor();
 
-	//! Returns false if the stream is not made of frames the codec knows
+	//! Scan the next piece of the stream, the first call starts it. Returns false if the stream is not made of frames
+	//! the codec knows
 	bool Scan(const_data_ptr_t data, idx_t size, vector<FileCompressionFrame> &frames);
 
 private:
@@ -158,6 +168,7 @@ private:
 	unique_ptr<ExpressionExecutor> executor;
 	DataChunk input;
 	DataChunk output;
+	bool start_stream = true;
 };
 
 } // namespace duckdb

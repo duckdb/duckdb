@@ -36,7 +36,16 @@ LogicalType FileCompressionFunction::StreamResultType() {
 	child_list_t<LogicalType> children;
 	children.emplace_back("decompressed", LogicalType::BLOB);
 	children.emplace_back("consumed", LogicalType::UBIGINT);
+	children.emplace_back("finished", LogicalType::BOOLEAN);
 	return LogicalType::STRUCT(std::move(children));
+}
+
+vector<LogicalType> FileCompressionFunction::StreamArguments() {
+	return {LogicalType::BLOB, LogicalType::BOOLEAN, LogicalType::BOOLEAN, LogicalType::UBIGINT};
+}
+
+vector<LogicalType> FileCompressionFunction::FramesArguments() {
+	return {LogicalType::BLOB, LogicalType::BOOLEAN};
 }
 
 LogicalType FileCompressionFunction::FramesResultType() {
@@ -111,17 +120,29 @@ const FileCompressionFunctionInfo &GetInfo(ExpressionState &state) {
 	return GetInfo(state.expr.Cast<BoundFunctionExpression>());
 }
 
-//! The decoder of the stream the rows of a streaming decompress function belong to
+//! The decoder of the stream that the last row with is_first started
 struct DecoderLocalState : public FunctionLocalState {
-	explicit DecoderLocalState(create_file_decoder_t create_p) : create(create_p), decoder(create()) {
+	explicit DecoderLocalState(create_file_decoder_t create_p) : create(create_p) {
 	}
 	create_file_decoder_t create;
+	//! nullptr until a stream is started, and once it finished
 	unique_ptr<FileDecoder> decoder;
+	//! Whether the decoder decoded nothing yet, so it can start the next stream as it is
+	bool fresh = false;
+
+	void StartStream() {
+		if (!decoder || !fresh) {
+			decoder = create();
+			fresh = true;
+		}
+	}
 };
 
+//! The frame scanner of the stream that the last row with is_first started
 struct FrameScannerLocalState : public FunctionLocalState {
-	explicit FrameScannerLocalState(create_file_frame_scanner_t create) : scanner(create()) {
+	explicit FrameScannerLocalState(create_file_frame_scanner_t create_p) : create(create_p) {
 	}
+	create_file_frame_scanner_t create;
 	unique_ptr<FileFrameScanner> scanner;
 	bool recognized = true;
 	vector<FileCompressionFrame> frames;
@@ -193,31 +214,43 @@ void DecompressAll(DataChunk &args, ExpressionState &state, Vector &result) {
 void DecompressStream(DataChunk &args, ExpressionState &state, Vector &result) {
 	auto &local_state = ExecuteFunctionState::GetFunctionState(state)->Cast<DecoderLocalState>();
 	auto inputs = args.data[0].Values<string_t>();
-	auto is_last_values = args.data[1].Values<bool>();
-	auto max_output_values = args.data[2].Values<uint64_t>();
-	auto writer = FlatVector::Writer<VectorStructType<string_t, uint64_t>>(result, args.size());
+	auto is_first_values = args.data[1].Values<bool>();
+	auto is_last_values = args.data[2].Values<bool>();
+	auto max_output_values = args.data[3].Values<uint64_t>();
+	auto writer = FlatVector::Writer<VectorStructType<string_t, uint64_t, bool>>(result, args.size());
 	for (auto entry : inputs) {
+		auto is_first = is_first_values[entry.GetIndex()];
 		auto is_last = is_last_values[entry.GetIndex()];
 		auto max_output = max_output_values[entry.GetIndex()];
-		if (!entry.IsValid() || !is_last.IsValid() || !max_output.IsValid()) {
+		if (!entry.IsValid() || !is_first.IsValid() || !is_last.IsValid() || !max_output.IsValid()) {
 			writer.WriteNull();
 			continue;
 		}
+		if (is_first.GetValue()) {
+			local_state.StartStream();
+		} else if (!local_state.decoder) {
+			throw InvalidInputException("Failed to decompress: a stream starts with a row with is_first set");
+		}
+		auto &decoder = *local_state.decoder;
 		auto input = entry.GetValue();
 		const idx_t capacity = max_output.GetValue();
-		writer.WriteValue([&](auto &decompressed_writer, auto &consumed_writer) {
+		writer.WriteValue([&](auto &decompressed_writer, auto &consumed_writer, auto &finished_writer) {
 			auto &output = decompressed_writer.WriteEmptyString(capacity);
 			const_data_ptr_t in = const_data_ptr_cast(input.GetData());
 			const_data_ptr_t in_end = in + input.GetSize();
-			auto written =
-			    DecodeAvailable(*local_state.decoder, in, in_end, data_ptr_cast(output.GetDataWriteable()), capacity);
-			if (is_last.GetValue() && in == in_end && written < capacity) {
-				// the decoder is drained: the stream ends here, the next row starts a new one
-				local_state.decoder->Finish();
-				local_state.decoder = local_state.create();
+			auto written = DecodeAvailable(decoder, in, in_end, data_ptr_cast(output.GetDataWriteable()), capacity);
+			if (in != const_data_ptr_cast(input.GetData()) || written > 0) {
+				local_state.fresh = false;
+			}
+			// the input ends the stream and the decoder is drained: the stream must be complete
+			const bool finished = is_last.GetValue() && in == in_end && written < capacity;
+			if (finished) {
+				decoder.Finish();
+				local_state.decoder.reset();
 			}
 			output.SetSizeAndFinalize(UnsafeNumericCast<uint32_t>(written), capacity);
 			consumed_writer.WriteValue(NumericCast<uint64_t>(in - const_data_ptr_cast(input.GetData())));
+			finished_writer.WriteValue(finished);
 		});
 	}
 }
@@ -225,12 +258,20 @@ void DecompressStream(DataChunk &args, ExpressionState &state, Vector &result) {
 void ScanFrames(DataChunk &args, ExpressionState &state, Vector &result) {
 	auto &local_state = ExecuteFunctionState::GetFunctionState(state)->Cast<FrameScannerLocalState>();
 	auto inputs = args.data[0].Values<string_t>();
+	auto is_first_values = args.data[1].Values<bool>();
 	auto writer = FlatVector::Writer<VectorStructType<VectorListType<VectorStructType<uint64_t, uint64_t>>, bool>>(
 	    result, args.size());
 	for (auto entry : inputs) {
-		if (!entry.IsValid()) {
+		auto is_first = is_first_values[entry.GetIndex()];
+		if (!entry.IsValid() || !is_first.IsValid()) {
 			writer.WriteNull();
 			continue;
+		}
+		if (is_first.GetValue()) {
+			local_state.scanner = local_state.create();
+			local_state.recognized = true;
+		} else if (!local_state.scanner) {
+			throw InvalidInputException("Failed to scan frames: a stream starts with a row with is_first set");
 		}
 		auto input = entry.GetValue();
 		local_state.frames.clear();
@@ -311,11 +352,12 @@ vector<ScalarFunctionSet> FileCompressionCodecFunctions::CreateFunctions() const
 	ScalarFunction decompress_all(decompress_name, {LogicalType::BLOB}, LogicalType::BLOB, DecompressAll);
 	decompress_all.GetSignature().GetParameter(0).SetName(Identifier("data"));
 
-	ScalarFunction decompress_stream(decompress_name, {LogicalType::BLOB, LogicalType::BOOLEAN, LogicalType::UBIGINT},
+	ScalarFunction decompress_stream(decompress_name, FileCompressionFunction::StreamArguments(),
 	                                 FileCompressionFunction::StreamResultType(), DecompressStream);
 	decompress_stream.GetSignature().GetParameter(0).SetName(Identifier("data"));
-	decompress_stream.GetSignature().GetParameter(1).SetName(Identifier("is_last"));
-	decompress_stream.GetSignature().GetParameter(2).SetName(Identifier("max_output"));
+	decompress_stream.GetSignature().GetParameter(1).SetName(Identifier("is_first"));
+	decompress_stream.GetSignature().GetParameter(2).SetName(Identifier("is_last"));
+	decompress_stream.GetSignature().GetParameter(3).SetName(Identifier("max_output"));
 	decompress_stream.SetInitStateCallback(InitDecoder);
 	// the rows are consecutive pieces of a stream
 	decompress_stream.SetVolatile();
@@ -332,9 +374,10 @@ vector<ScalarFunctionSet> FileCompressionCodecFunctions::CreateFunctions() const
 
 	if (create_frame_scanner) {
 		const Identifier frames_name(FileCompressionFunction::FramesName(name));
-		ScalarFunction frames(frames_name, {LogicalType::BLOB}, FileCompressionFunction::FramesResultType(),
-		                      ScanFrames);
+		ScalarFunction frames(frames_name, FileCompressionFunction::FramesArguments(),
+		                      FileCompressionFunction::FramesResultType(), ScanFrames);
 		frames.GetSignature().GetParameter(0).SetName(Identifier("data"));
+		frames.GetSignature().GetParameter(1).SetName(Identifier("is_first"));
 		frames.SetInitStateCallback(InitFrameScanner);
 		frames.SetVolatile();
 		frames.SetRequiresOrderedExecution(true);
@@ -384,8 +427,7 @@ shared_ptr<const ScalarFunction> FileCompressionFunction::GetStreamDecompress(Cl
 	if (!entry) {
 		throw InvalidInputException("There is no compression function \"%s\"", DecompressName(codec));
 	}
-	return entry->functions.GetFunctionByArguments(context,
-	                                               {LogicalType::BLOB, LogicalType::BOOLEAN, LogicalType::UBIGINT});
+	return entry->functions.GetFunctionByArguments(context, StreamArguments());
 }
 
 shared_ptr<const ScalarFunction> FileCompressionFunction::GetFrames(ClientContext &context, const string &codec) {
@@ -393,7 +435,7 @@ shared_ptr<const ScalarFunction> FileCompressionFunction::GetFrames(ClientContex
 	if (!entry) {
 		return nullptr;
 	}
-	return entry->functions.GetFunctionByArguments(context, {LogicalType::BLOB});
+	return entry->functions.GetFunctionByArguments(context, FramesArguments());
 }
 
 namespace {
@@ -417,7 +459,7 @@ unique_ptr<Expression> BindCodecFunction(ClientContext &context, const ScalarFun
 FileDecompressionExecutor::FileDecompressionExecutor(ClientContext &context, const ScalarFunction &function,
                                                      string path_p)
     : path(std::move(path_p)) {
-	const vector<LogicalType> arguments {LogicalType::BLOB, LogicalType::BOOLEAN, LogicalType::UBIGINT};
+	const auto arguments = FileCompressionFunction::StreamArguments();
 	expression = BindCodecFunction(context, function, arguments, FileCompressionFunction::StreamResultType());
 	executor = make_uniq<ExpressionExecutor>(context, *expression);
 	input.Initialize(context, arguments, 1);
@@ -427,35 +469,41 @@ FileDecompressionExecutor::FileDecompressionExecutor(ClientContext &context, con
 FileDecompressionExecutor::~FileDecompressionExecutor() {
 }
 
+void FileDecompressionExecutor::StartStream() {
+	start_stream = true;
+	finished = false;
+}
+
 idx_t FileDecompressionExecutor::Decode(const_data_ptr_t &in, const_data_ptr_t in_end, data_ptr_t out, idx_t capacity,
                                         bool is_last) {
-	complete = false;
+	D_ASSERT(!finished);
 	if (capacity == 0) {
 		return 0;
 	}
 	const auto input_size = NumericCast<idx_t>(in_end - in);
 	const auto max_output = MinValue<idx_t>(capacity, MAX_OUTPUT_SLICE);
 	input.Reset();
-	input.SetChildCardinality(1);
-	FlatVector::GetDataMutable<string_t>(input.data[0])[0] =
-	    string_t(const_char_ptr_cast(in), UnsafeNumericCast<uint32_t>(input_size));
-	FlatVector::GetDataMutable<bool>(input.data[1])[0] = is_last;
-	FlatVector::GetDataMutable<uint64_t>(input.data[2])[0] = max_output;
+	FlatVector::Writer<string_t>(input.data[0], 1)
+	    .WriteStringRef(string_t(const_char_ptr_cast(in), UnsafeNumericCast<uint32_t>(input_size)));
+	FlatVector::Writer<bool>(input.data[1], 1).WriteValue(start_stream);
+	FlatVector::Writer<bool>(input.data[2], 1).WriteValue(is_last);
+	FlatVector::Writer<uint64_t>(input.data[3], 1).WriteValue(max_output);
+	input.CheckCardinality(1);
 	output.Reset();
 	try {
 		executor->ExecuteExpression(input, output.data[0]);
 	} catch (std::exception &ex) {
+		// the function does not know which file it decompresses
 		ErrorData error(ex);
-		if (error.Type() == ExceptionType::IO) {
-			throw IOException("%s: %s", error.RawMessage(), path);
-		}
-		throw;
+		ErrorData(error.Type(), error.RawMessage() + ": " + path).Throw();
 	}
-	auto values = output.data[0].Values<VectorStructType<string_t, uint64_t>>();
+	start_stream = false;
+	auto values = output.data[0].Values<VectorStructType<string_t, uint64_t, bool>>();
 	auto entry = values[0];
 	auto decompressed = entry.GetChildValue<0>();
 	auto consumed = entry.GetChildValue<1>();
-	if (!entry.IsValid() || !decompressed.IsValid() || !consumed.IsValid()) {
+	auto finished_entry = entry.GetChildValue<2>();
+	if (!entry.IsValid() || !decompressed.IsValid() || !consumed.IsValid() || !finished_entry.IsValid()) {
 		throw InvalidInputException("Failed to decompress \"%s\": the decompress function returned NULL", path);
 	}
 	auto decompressed_data = decompressed.GetValue();
@@ -464,16 +512,21 @@ idx_t FileDecompressionExecutor::Decode(const_data_ptr_t &in, const_data_ptr_t i
 		throw InvalidInputException("Failed to decompress \"%s\": the decompress function returned more than asked",
 		                            path);
 	}
+	finished = finished_entry.GetValue();
+	if (finished && (!is_last || consumed_size != input_size)) {
+		throw InvalidInputException(
+		    "Failed to decompress \"%s\": the decompress function finished the stream before its last input", path);
+	}
 	memcpy(out, decompressed_data.GetData(), decompressed_data.GetSize());
 	in += consumed_size;
-	complete = is_last && consumed_size == input_size && decompressed_data.GetSize() < max_output;
 	return decompressed_data.GetSize();
 }
 
 FileFrameScanExecutor::FileFrameScanExecutor(ClientContext &context, const ScalarFunction &function) {
-	expression = BindCodecFunction(context, function, {LogicalType::BLOB}, FileCompressionFunction::FramesResultType());
+	const auto arguments = FileCompressionFunction::FramesArguments();
+	expression = BindCodecFunction(context, function, arguments, FileCompressionFunction::FramesResultType());
 	executor = make_uniq<ExpressionExecutor>(context, *expression);
-	input.Initialize(context, {LogicalType::BLOB}, 1);
+	input.Initialize(context, arguments, 1);
 	output.Initialize(context, {FileCompressionFunction::FramesResultType()}, 1);
 }
 
@@ -482,11 +535,13 @@ FileFrameScanExecutor::~FileFrameScanExecutor() {
 
 bool FileFrameScanExecutor::Scan(const_data_ptr_t data, idx_t size, vector<FileCompressionFrame> &frames) {
 	input.Reset();
-	input.SetChildCardinality(1);
-	FlatVector::GetDataMutable<string_t>(input.data[0])[0] =
-	    string_t(const_char_ptr_cast(data), UnsafeNumericCast<uint32_t>(size));
+	FlatVector::Writer<string_t>(input.data[0], 1)
+	    .WriteStringRef(string_t(const_char_ptr_cast(data), UnsafeNumericCast<uint32_t>(size)));
+	FlatVector::Writer<bool>(input.data[1], 1).WriteValue(start_stream);
+	input.CheckCardinality(1);
 	output.Reset();
 	executor->ExecuteExpression(input, output.data[0]);
+	start_stream = false;
 	auto values = output.data[0].Values<VectorStructType<VectorListType<VectorStructType<uint64_t, uint64_t>>, bool>>();
 	auto entry = values[0];
 	auto frame_list = entry.GetChildValue<0>();
