@@ -178,6 +178,51 @@ TEST_DIR/fsync_rotate_sorted
 statement ok
 CALL truncate_duckdb_logs()
 
+# an ordered UNION ALL sinks one pipeline per branch into the batch writer, here replacing a file
+query II
+EXPLAIN COPY (FROM fsync_tbl UNION ALL FROM fsync_tbl) TO '{TEST_DIR}/fsync_batch.parquet' (FSYNC)
+----
+physical_plan	<REGEX>:.*Batch Copy To File.*
+
+statement ok
+COPY (FROM fsync_tbl UNION ALL FROM fsync_tbl) TO '{TEST_DIR}/fsync_batch.parquet' (FSYNC)
+
+# the temporary file is synced, its directory is opened before the rename and synced after it
+query II
+SELECT list(replace(path, '{TEST_DIR}', 'TEST_DIR') ORDER BY timestamp) FILTER (WHERE op = 'SYNC'),
+	count(*) FILTER (WHERE op = 'OPEN' AND path = '{TEST_DIR}')
+FROM duckdb_logs_parsed('FileSystem')
+----
+[TEST_DIR/tmp_fsync_batch.parquet, TEST_DIR]	2
+
+query I
+SELECT count(*) FROM '{TEST_DIR}/fsync_batch.parquet'
+----
+200000
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# with one thread the sequential writer sinks the branches one after another
+statement ok
+SET threads = 1
+
+statement ok
+COPY (FROM fsync_tbl UNION ALL FROM fsync_tbl) TO '{TEST_DIR}/fsync_batch.parquet' (FSYNC)
+
+query II
+SELECT list(replace(path, '{TEST_DIR}', 'TEST_DIR') ORDER BY timestamp) FILTER (WHERE op = 'SYNC'),
+	count(*) FILTER (WHERE op = 'OPEN' AND path = '{TEST_DIR}')
+FROM duckdb_logs_parsed('FileSystem')
+----
+[TEST_DIR/tmp_fsync_batch.parquet, TEST_DIR]	2
+
+statement ok
+SET threads = 8
+
+statement ok
+CALL truncate_duckdb_logs()
+
 # a device has no stable storage to sync to
 statement ok
 COPY (SELECT 42 AS i) TO '/dev/null' (FORMAT csv, FSYNC)
