@@ -1,8 +1,11 @@
 // A minimal extension built against the V2 C API through the stable C++ API. It exists to exercise the V2 loader
 // end-to-end: the entrypoint, the vtable handed out by get_api, and the context DuckDB lends for the duration of the
-// load. It reads through the context, logs, and registers macro functions, which only an extension can register.
+// load. It reads through the context, logs, and registers macro functions, which only an extension can register, and
+// a custom type with a cast function.
 
 #include "duckdb_cpp_extension.hpp"
+
+#include <string>
 
 static constexpr const char *LOG_TYPE = "CppApiDemo";
 
@@ -22,6 +25,68 @@ static void RegisterRefusedMacro(Extension &extension, Context &context, const s
 	} catch (const Exception &ex) {
 		context.Log(LogLevel::LOG_INFO, name + " refused: " + ex.what(), LOG_TYPE);
 	}
+}
+
+// VARCHAR -> CPP_DEMO_CELSIUS: '21 C' is 21. A row that does not parse is left NULL and reported by throwing: a
+// normal cast aborts on the exception, a try cast keeps the NULL.
+static void TextToCelsius(ScalarFunction::ExecInput &input) {
+	auto view = input.GetArg(0).GetView();
+	auto out = input.GetResult();
+	auto validity = out.GetValidityMutable();
+	auto *values = out.GetDataMutable<int32_t>();
+
+	std::string failure;
+	for (idx_t i = 0; i < input.GetRowCount(); i++) {
+		if (!view.IsValid(i)) {
+			validity.SetInvalid(i);
+			continue;
+		}
+		const auto text = std::string(view.Data<varchar_t>()[view.SelAt(i)].view());
+		try {
+			size_t parsed = 0;
+			values[i] = std::stoi(text, &parsed);
+			if (text.compare(parsed, std::string::npos, " C") == 0) {
+				continue;
+			}
+		} catch (const std::exception &) {
+			// reported below
+		}
+		validity.SetInvalid(i);
+		failure = text;
+	}
+	if (!failure.empty()) {
+		throw InvalidInputException("could not convert '" + failure + "' to CPP_DEMO_CELSIUS");
+	}
+}
+
+// Registers the type CPP_DEMO_CELSIUS, an INTEGER, and the cast function from VARCHAR to it.
+static void RegisterCelsius(Extension &extension, Factory &factory) {
+	const auto varchar = factory.ParseType("VARCHAR");
+	const auto integer = factory.ParseType("INTEGER");
+
+	auto type = CustomType::Create(factory);
+	type.SetName("CPP_DEMO_CELSIUS").SetBaseType(integer);
+	extension.Register(type);
+	const auto celsius = integer.WithAlias(factory, "CPP_DEMO_CELSIUS");
+
+	// a cast is a pair of scalar functions of one parameter, one for CAST and one for TRY_CAST
+	auto make_function = [&]() {
+		auto function = ScalarFunction::Create(factory);
+		function.SetName("cpp_demo_text_to_celsius");
+		function.WithSignature([&](FunctionSignature &sig) {
+			sig.AddParameter("value", varchar);
+			sig.SetReturnType(celsius);
+		});
+		function.SetExecCallback(TextToCelsius);
+		return function;
+	};
+	auto function = make_function();
+	auto try_function = make_function();
+
+	auto cast = CastFunction::Create(factory);
+	cast.SetSourceType(varchar).SetTargetType(celsius);
+	cast.SetFunction(function).SetTryFunction(try_function);
+	extension.Register(cast);
 }
 
 DUCKDB_CPP_EXTENSION_ENTRYPOINT(Extension &extension, Context &context) {
@@ -72,4 +137,6 @@ DUCKDB_CPP_EXTENSION_ENTRYPOINT(Extension &extension, Context &context) {
 	RegisterRefusedMacro(extension, context, "cpp_demo_no_body", false, [&](MacroFunction &) {});
 	RegisterRefusedMacro(extension, context, "cpp_demo_scale", false,
 	                     [&](MacroFunction &macro) { macro.SetBody("1"); });
+
+	RegisterCelsius(extension, factory);
 }

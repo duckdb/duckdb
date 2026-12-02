@@ -1,0 +1,200 @@
+# name: test/extension/capi_v2_cast_index.test
+# description: A cast function registered through the V2 C API in the key of an index
+# group: [extension]
+
+require notmingw
+
+require skip_reload
+
+require allow_unsigned_extensions
+
+load {TEST_DIR}/capi_v2_cast_index.db
+
+statement ok
+LOAD '{BUILD_DIRECTORY}/test/extension/cpp_api_demo.duckdb_extension';
+
+# the cast function of the extension: '21 C' is 21
+query III
+SELECT CAST('21 C' AS CPP_DEMO_CELSIUS)::INTEGER, TRY_CAST('21 C' AS CPP_DEMO_CELSIUS)::INTEGER, TRY_CAST('warm' AS CPP_DEMO_CELSIUS)::INTEGER;
+----
+21	21	NULL
+
+statement error
+SELECT CAST('warm' AS CPP_DEMO_CELSIUS);
+----
+could not convert 'warm' to CPP_DEMO_CELSIUS
+
+# a unique index on the cast of a column
+statement ok
+CREATE TABLE readings (label VARCHAR);
+
+statement ok
+INSERT INTO readings VALUES ('21 C'), ('25 C');
+
+statement ok
+CREATE UNIQUE INDEX readings_celsius ON readings ((CAST(label AS CPP_DEMO_CELSIUS)));
+
+# the index is maintained for every row: these are other strings, but the same keys
+statement error
+INSERT INTO readings VALUES ('+21 C');
+----
+Constraint Error: Duplicate key
+
+statement error
+INSERT INTO readings VALUES ('18 C'), ('025 C');
+----
+Constraint Error: Duplicate key
+
+statement ok
+INSERT INTO readings VALUES ('18 C'), ('30 C');
+
+# the cast of a key can fail
+statement error
+INSERT INTO readings VALUES ('warm');
+----
+could not convert 'warm' to CPP_DEMO_CELSIUS
+
+statement ok
+DELETE FROM readings WHERE label = '18 C';
+
+statement ok
+INSERT INTO readings VALUES ('+18 C');
+
+statement ok
+UPDATE readings SET label = '31 C' WHERE label = '30 C';
+
+statement error
+UPDATE readings SET label = '21 C' WHERE label = '31 C';
+----
+Constraint Error: Duplicate key
+
+query I
+SELECT label FROM readings WHERE CAST(label AS CPP_DEMO_CELSIUS) = CAST('25 C' AS CPP_DEMO_CELSIUS);
+----
+25 C
+
+# an index on a try cast: a label that does not convert has a NULL key
+statement ok
+CREATE TABLE notes (label VARCHAR);
+
+statement ok
+INSERT INTO notes VALUES ('21 C'), ('warm');
+
+statement ok
+CREATE UNIQUE INDEX notes_celsius ON notes ((TRY_CAST(label AS CPP_DEMO_CELSIUS)));
+
+statement ok
+INSERT INTO notes VALUES ('cold'), (NULL), ('25 C');
+
+statement error
+INSERT INTO notes VALUES ('hot'), ('+25 C');
+----
+Constraint Error: Duplicate key
+
+# the indexes are bound again after a restart, once the extension is loaded
+restart
+
+statement ok
+LOAD '{BUILD_DIRECTORY}/test/extension/cpp_api_demo.duckdb_extension';
+
+statement error
+INSERT INTO readings VALUES ('021 C');
+----
+Constraint Error: Duplicate key
+
+statement ok
+INSERT INTO readings VALUES ('22 C');
+
+statement error
+INSERT INTO notes VALUES ('+21 C');
+----
+Constraint Error: Duplicate key
+
+statement ok
+INSERT INTO notes VALUES ('22 C'), ('lukewarm');
+
+query I
+SELECT label FROM readings ORDER BY CAST(label AS CPP_DEMO_CELSIUS)::INTEGER;
+----
++18 C
+21 C
+22 C
+25 C
+31 C
+
+query I
+SELECT label FROM notes ORDER BY TRY_CAST(label AS CPP_DEMO_CELSIUS)::INTEGER, label;
+----
+21 C
+22 C
+25 C
+cold
+lukewarm
+warm
+NULL
+
+# changes to the indexes that are replayed from the write-ahead log
+statement ok
+PRAGMA disable_checkpoint_on_shutdown;
+
+statement ok
+INSERT INTO readings VALUES ('23 C');
+
+statement ok
+DELETE FROM readings WHERE label = '31 C';
+
+statement ok
+CREATE TABLE replayed (label VARCHAR);
+
+statement ok
+INSERT INTO replayed VALUES ('21 C');
+
+statement ok
+CREATE UNIQUE INDEX replayed_celsius ON replayed ((CAST(label AS CPP_DEMO_CELSIUS)));
+
+statement ok
+INSERT INTO replayed VALUES ('25 C');
+
+restart
+
+statement ok
+LOAD '{BUILD_DIRECTORY}/test/extension/cpp_api_demo.duckdb_extension';
+
+statement error
+INSERT INTO readings VALUES ('+23 C');
+----
+Constraint Error: Duplicate key
+
+statement ok
+INSERT INTO readings VALUES ('+31 C');
+
+statement error
+INSERT INTO replayed VALUES ('+25 C');
+----
+Constraint Error: Duplicate key
+
+statement ok
+INSERT INTO replayed VALUES ('26 C');
+
+# for contrast: a CHECK constraint and a generated column run the same cast with a client context
+statement ok
+CREATE TABLE checked (
+	label VARCHAR CHECK (CAST(label AS CPP_DEMO_CELSIUS)::INTEGER < 50),
+	celsius INTEGER GENERATED ALWAYS AS (CAST(label AS CPP_DEMO_CELSIUS)::INTEGER)
+);
+
+statement ok
+INSERT INTO checked VALUES ('21 C');
+
+statement error
+INSERT INTO checked VALUES ('60 C');
+----
+CHECK constraint failed
+
+query II
+SELECT label, celsius FROM checked;
+----
+21 C	21
+
+statement ok
+DROP TABLE checked;
