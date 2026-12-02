@@ -13,7 +13,7 @@ using Filter = FilterPushdown::Filter;
 unique_ptr<LogicalOperator> FilterPushdown::PushdownFilterJoin(unique_ptr<LogicalOperator> op) {
 	auto &join = op->Cast<LogicalJoin>();
 
-	FilterPushdown right_pushdown(optimizer, projection_mode);
+	FilterPushdown right_pushdown(optimizer, projection_mode, inside_secure_view);
 	bool has_volatile_filter = false;
 	if (op->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN && !filters.empty()) {
 		// a right row that matches a left row passes what the filters imply for the right side
@@ -23,9 +23,11 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownFilterJoin(unique_ptr<Logica
 			has_volatile_filter = has_volatile_filter || filter->filter->IsVolatile();
 		}
 		vector<unique_ptr<Expression>> right_filters;
-		FilterCombiner::GenerateJoinFilters(
-		    op->Cast<LogicalComparisonJoin>().conditions, left_filters, JoinSide::RIGHT,
-		    [&](unique_ptr<Expression> right_filter) { right_filters.push_back(std::move(right_filter)); });
+		FilterCombiner::GenerateJoinFilters(op->Cast<LogicalComparisonJoin>().conditions, left_filters, JoinSide::RIGHT,
+		                                    [&](unique_ptr<Expression> right_filter) {
+			                                    right_filters.push_back(
+			                                        BarForChild(std::move(right_filter), *op->children[1]));
+		                                    });
 		// The filtering MARK path must not prune the input to volatile right-side expressions.
 		if (!right_filters.empty() &&
 		    (join.join_type != JoinType::MARK || !HasVolatileExpressionsIgnoringError(*op->children[1]))) {
@@ -43,10 +45,13 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownFilterJoin(unique_ptr<Logica
 		auto left_filters = GenerateJoinFilters(op->Cast<LogicalComparisonJoin>(), input_is_nonvolatile);
 		// Only a nonempty result certifies that inference checked the entire left input.
 		left_is_nonvolatile = left_is_nonvolatile || !left_filters.empty();
+		for (auto &left_filter : left_filters) {
+			left_filter = BarForChild(std::move(left_filter), *op->children[0]);
+		}
 		op->children[0] = AddLogicalFilter(std::move(op->children[0]), std::move(left_filters));
 	}
 	D_ASSERT(!combiner.HasFilters());
-	FilterPushdown left_pushdown(optimizer, projection_mode);
+	FilterPushdown left_pushdown(optimizer, projection_mode, inside_secure_view);
 	left_pushdown.filters = std::move(filters);
 	left_pushdown.input_is_nonvolatile = left_is_nonvolatile;
 	left_pushdown.RewriteChild(*op, 0);
