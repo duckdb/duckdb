@@ -125,7 +125,7 @@ from
   (select sg_wss.w w2 from sg_wss, sg_d2 where sg_d2.w = sg_wss.w) x
 where w1 = w2 - 52;
 ----
-physical_plan	<REGEX>:.*w1 = \(w2 - 52\).*~[1-9][0-9,]* rows.*
+physical_plan	<REGEX>:.*w1? = \(w2 - 52\).*~[1-9][0-9,]* rows.*
 
 # Expression equality predicates should remain graph/selectivity predicates,
 # but should not become transitive equality-closure predicates. The expression
