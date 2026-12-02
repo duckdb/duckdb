@@ -29,7 +29,7 @@ TEST_CASE("Adaptive filter trials stop when they cannot improve the previous ord
 	SECTION("Several chunks exhaust the trial budget") {
 		filter.AdaptRuntimeStatistics(6);
 		REQUIRE(filter.GetPermutation()[0] == 1);
-		filter.AdaptRuntimeStatistics(5);
+		filter.AdaptRuntimeStatistics(4);
 		REQUIRE(filter.GetPermutation()[0] == 0);
 	}
 	SECTION("An initially slower trial can still improve overall") {
