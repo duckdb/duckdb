@@ -194,6 +194,7 @@ TEST_CASE("Mapped optional predicates prune but do not filter rows", "[optimizer
 	filters.PushFilter(ProjectionIndex(0), ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_GREATERTHAN,
 	                                                                                Value::INTEGER(0)));
 	auto execution_filters = ScanFilterPruningState::Create(filters, scan_columns);
+	weak_ptr<const vector<ScanFilterPruningState>> preparation_lifetime(execution_filters);
 	TableScanState first;
 	TableScanState second;
 	first.Initialize(scan_columns, *con.context, filters, nullptr, 0, execution_filters);
@@ -206,9 +207,11 @@ TEST_CASE("Mapped optional predicates prune but do not filter rows", "[optimizer
 	REQUIRE_FALSE(first_filters.HasFilters());
 	REQUIRE(second_filters.HasFilters());
 	execution_filters.reset();
+	REQUIRE_FALSE(preparation_lifetime.expired());
 	REQUIRE(second_filters.GetPruningFilters().size() == 2);
 	// A new execution has its own final filter set. Reinitializing one reader must not change another.
 	first.Initialize(scan_columns, *con.context, replacement);
+	REQUIRE_FALSE(preparation_lifetime.expired());
 	REQUIRE(first_filters.GetPruningFilters().size() == 1);
 	REQUIRE(second_filters.GetPruningFilters().size() == 2);
 	REQUIRE(ExpressionFilter::CheckExpressionStatistics(*first_filters.GetPruningFilters()[0].expression,
@@ -222,6 +225,8 @@ TEST_CASE("Mapped optional predicates prune but do not filter rows", "[optimizer
 	REQUIRE_FALSE(first_filters.GetAdaptiveFilter());
 	REQUIRE(second_filters.HasFilters());
 	REQUIRE(second_filters.GetPruningFilters().size() == 2);
+	second.Initialize(scan_columns);
+	REQUIRE(preparation_lifetime.expired());
 	REQUIRE_FALSE(con.Query("CREATE TABLE mapped_hint_types(a DOUBLE, unused INTEGER)")->HasError());
 	for (bool mismatched_type : {false, true}) {
 		Parser parser(*con.context);
