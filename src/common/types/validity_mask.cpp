@@ -203,6 +203,8 @@ void ValidityMask::SliceInPlace(const ValidityMask &other, idx_t target_offset, 
 		}
 		return;
 	}
+	D_ASSERT(target_offset + count <= capacity);
+	D_ASSERT(other.CannotHaveNull() || source_offset + count <= other.capacity);
 	// shift the source into the target one target entry at a time, only the first and last entries can be partial
 	auto source_validity = other.GetData();
 	auto target_validity = GetData();
