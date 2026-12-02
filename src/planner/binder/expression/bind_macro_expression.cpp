@@ -86,7 +86,11 @@ void ExpressionBinder::ReplaceMacroParameters(unique_ptr<ParsedExpression> &expr
 		// Special-handling for lambdas, which are inside function expressions.
 		auto &function = expr->Cast<FunctionExpression>();
 		if (function.IsLambdaFunction()) {
-			return ReplaceMacroParametersInLambda(function, lambda_params);
+			EntryLookupInfo function_lookup(CatalogType::SCALAR_FUNCTION_ENTRY, function.GetQualifiedName());
+			auto entry = GetCatalogEntry(function_lookup, OnEntryNotFound::RETURN_NULL);
+			if (!entry || entry->type != CatalogType::AGGREGATE_FUNCTION_ENTRY) {
+				return ReplaceMacroParametersInLambda(function, lambda_params);
+			}
 		}
 		break;
 	}
