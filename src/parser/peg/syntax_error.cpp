@@ -429,6 +429,11 @@ optional_idx UnclosedBracket(const TokenIterator &tokens, idx_t index) {
 	return openers.empty() ? optional_idx() : optional_idx(openers.back());
 }
 
+//! Whether the token at `index` is a closing bracket that no bracket before it opens
+bool ClosesNoBracket(const TokenIterator &tokens, idx_t index) {
+	return IsClosingBracket(tokens.GetToken(index)) && !UnclosedBracket(tokens, index).IsValid();
+}
+
 //! "The "(" at line 1, column 8 is not closed", if a bracket is open at `index`
 string UnclosedBracketText(const TokenIterator &tokens, idx_t index) {
 	auto opener = UnclosedBracket(tokens, index);
@@ -677,7 +682,7 @@ Repair MissingTokenHint(const TokenIterator &tokens, idx_t error_index, const Ex
 //! The repair for a token whose removal makes the statement parse
 Repair UnexpectedToken(const TokenIterator &tokens, idx_t index) {
 	auto &token = tokens.GetToken(index);
-	if (IsClosingBracket(token) && !UnclosedBracket(tokens, index).IsValid()) {
+	if (ClosesNoBracket(tokens, index)) {
 		// removing it is one repair; the bracket it was meant to close may be what is missing
 		string opener = token.text == ")" ? "(" : token.text == "]" ? "[" : "{";
 		return Repair::Describe("This closing " + string(BracketName(token.text)) + " \"" + token.text +
@@ -2096,10 +2101,14 @@ SyntaxHint FindHint(const TokenIterator &tokens, idx_t error_index, const Compil
 			return RepairHint(repeated, statement, tokens.Source());
 		}
 	}
-	// a recovery rule of the grammar knows this mistake: its message beats any other repair
+	// a recovery rule of the grammar knows this mistake: its message beats any other repair. A closing bracket that
+	// closes nothing, and without which the statement parses, is the mistake itself: a rule would read it as the end
+	// of a clause or of a query in brackets, and describe as missing there what follows the bracket.
+	const bool rules_apply =
+	    !ClosesNoBracket(tokens, error_index) || !EditRepairs(tokens, error_index, EditKind::DELETE, grammar, options);
 	RecoveryRuleSearch recovery_rules(statement, error_index, grammar, options, tokens.Source());
 	SyntaxHint recovery_hint(string(), error_index);
-	if (recovery_rules.Find(false, recovery_hint)) {
+	if (rules_apply && recovery_rules.Find(false, recovery_hint)) {
 		return recovery_hint;
 	}
 	auto expected = ComputeExpectedTokens(tokens, error_index, grammar, options);

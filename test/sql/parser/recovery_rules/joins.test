@@ -18,12 +18,82 @@ SELECT t1.a FROM t1 LEFT JOIN t2 GROUP BY t1.a
 ----
 a join needs a condition after the table: ON condition or USING (columns); for every combination of rows, use CROSS JOIN
 
+# a join in parentheses is a table: the join around it needs its condition
+statement error
+SELECT * FROM t1 JOIN (t2 JOIN t3 ON t2.a = t3.a)
+----
+a join needs a condition after the table: ON condition or USING (columns); for every combination of rows, use CROSS JOIN
+
+statement error
+SELECT * FROM t1 JOIN (t2 JOIN (t3 JOIN t4 USING (a)) ON t2.a = t3.a) WHERE t1.a = 1
+----
+a join needs a condition after the table: ON condition or USING (columns); for every combination of rows, use CROSS JOIN
+
+statement error
+SELECT * FROM (SELECT * FROM t1 JOIN (t2 JOIN t3 ON t2.a = t3.a)) AS q
+----
+a join needs a condition after the table: ON condition or USING (columns); for every combination of rows, use CROSS JOIN
+
+statement error
+SELECT * FROM t1 JOIN (t2 JOIN t3 ON t2.a = t3.a) NEAREST 1 BY DISTANCE abs(t1.a - t2.a) JOIN t4
+----
+a join needs a condition after the table: ON condition or USING (columns); for every combination of rows, use CROSS JOIN
+
+statement error
+SELECT - @ a FROM t1 JOIN t2 WHERE - - - a > 1
+----
+a join needs a condition after the table: ON condition or USING (columns); for every combination of rows, use CROSS JOIN
+
+# the joins have their conditions: the statement parses
+statement error
+SELECT * FROM t1 JOIN (t2 JOIN (t3 JOIN t4 USING (a)) ON t2.a = t3.a) ON t1.a = t2.a
+----
+Table with name t1 does not exist
+
+statement error
+SELECT * FROM t1 JOIN (t2 JOIN t3 ON t2.a = t3.a) NEAREST 1 BY DISTANCE abs(t1.a - t2.a)
+----
+Table with name t1 does not exist
+
+# a closing parenthesis that closes nothing is the mistake: the condition follows it
+statement error
+SELECT * FROM t1 JOIN (t2 JOIN t3 ON t2.a = t3.a)) ON t1.a = t2.a
+----
+This closing parenthesis ")" has no opening "(" before it
+
+# an incomplete NEAREST clause is not a join without a condition
+statement error
+SELECT * FROM t1 JOIN (t2 JOIN t3 ON t2.a = t3.a) NEAREST BY abs(t1.a - t2.a)
+----
+Expected one of: "DISTANCE", "SIMILARITY"
+
 
 # CommaJoinWithOn
 statement error
 SELECT * FROM t1, t2 ON t1.a = t2.a
 ----
 a comma join takes no ON clause: use JOIN ... ON condition, or keep the comma and put the condition in WHERE
+
+statement error
+SELECT * FROM (t1 JOIN t2 ON t1.a = t2.a), t3 ON t1.a = t3.a
+----
+a comma join takes no ON clause: use JOIN ... ON condition, or keep the comma and put the condition in WHERE
+
+statement error
+SELECT * FROM t1, (t2 JOIN (t3 JOIN t4 USING (a)) ON t2.a = t3.a) ON t1.a = t2.a
+----
+a comma join takes no ON clause: use JOIN ... ON condition, or keep the comma and put the condition in WHERE
+
+statement error
+SELECT * FROM (WITH c AS (WITH d AS (SELECT 1 AS a) SELECT a FROM d) SELECT a FROM c) AS q, (t2 JOIN t3 USING (a)) ON q.a = t2.a
+----
+a comma join takes no ON clause: use JOIN ... ON condition, or keep the comma and put the condition in WHERE
+
+# ON belongs to the join in the parentheses
+statement error
+SELECT * FROM t1, (t2 JOIN t3 ON t2.a = t3.a)
+----
+Table with name t1 does not exist
 
 
 # OuterJoinWithoutSide
@@ -46,10 +116,20 @@ SELECT * FROM t1 JOIN t2 USING a
 ----
 USING takes its columns in parentheses, write (a)
 
+statement error
+SELECT * FROM t1 JOIN (t2 JOIN s USING a) USING (a)
+----
+USING takes its columns in parentheses, write (a)
+
 
 # CrossJoinWithCondition
 statement error
 SELECT * FROM t1 CROSS JOIN t2 ON t1.a = t2.a
+----
+CROSS JOIN takes no condition; for a join with a condition use JOIN ... ON ...
+
+statement error
+SELECT * FROM t1 CROSS JOIN (t2 JOIN t3 ON t2.a = t3.a) ON t1.a = t2.a
 ----
 CROSS JOIN takes no condition; for a join with a condition use JOIN ... ON ...
 

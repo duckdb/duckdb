@@ -15,6 +15,17 @@ WITH c AS SELECT 1 SELECT * FROM c
 ----
 the query of a CTE goes in parentheses: c AS (SELECT ...)
 
+# in a WITH clause of a query of a WITH clause, and in front of a statement that changes data
+statement error
+WITH a AS (WITH b AS SELECT 1 SELECT * FROM b) SELECT * FROM a
+----
+the query of a CTE goes in parentheses: b AS (SELECT ...)
+
+statement error
+WITH c AS SELECT 1 DELETE FROM t
+----
+the query of a CTE goes in parentheses: c AS (SELECT ...)
+
 
 # CteWithEquals
 statement error
@@ -43,6 +54,11 @@ WITH c AS (SELECT 1), WITH d AS (SELECT 2) SELECT * FROM c
 ----
 WITH is written once; further CTEs follow after a comma: WITH a AS (...), b AS (...)
 
+statement error
+WITH a AS (WITH b AS (SELECT 1), WITH c AS (SELECT 2) SELECT * FROM b) SELECT * FROM a
+----
+WITH is written once; further CTEs follow after a comma: WITH a AS (...), b AS (...)
+
 
 # CteWithoutStatement
 statement error
@@ -55,12 +71,44 @@ WITH a AS (SELECT 1), b AS (SELECT 2);
 ----
 a WITH clause must be followed by the statement that uses it, e.g. SELECT ... FROM cte_name
 
+statement error
+WITH a AS (WITH b AS (WITH c AS (SELECT 1) SELECT * FROM c) SELECT * FROM b)
+----
+a WITH clause must be followed by the statement that uses it, e.g. SELECT ... FROM cte_name
+
+# the statement is missing in the query of a CTE: the WITH clause there is not at the start of the statement
+statement error
+WITH a AS (WITH b AS (SELECT 1)) SELECT * FROM a
+----
+<REGEX>:Parser Error: syntax error at or near "\)"\n\nLINE 1.*
+
 
 # CteBeforeOtherStatement
 statement error
 WITH c AS (SELECT 1) COPY (SELECT * FROM c) TO 'x.csv'
 ----
 a WITH clause belongs to a query and cannot come before COPY: put it inside, e.g. COPY (WITH ... SELECT ...) TO 'file', CREATE TABLE name AS WITH ... SELECT ..., EXPLAIN WITH ... SELECT ...
+
+statement error
+WITH a AS (WITH b AS (WITH c AS (SELECT 1) SELECT * FROM c) SELECT * FROM b) COPY (SELECT * FROM a) TO 'x.csv'
+----
+a WITH clause belongs to a query and cannot come before COPY: put it inside, e.g. COPY (WITH ... SELECT ...) TO 'file', CREATE TABLE name AS WITH ... SELECT ..., EXPLAIN WITH ... SELECT ...
+
+# statements that take a WITH clause parse
+statement error
+WITH a AS (WITH b AS (SELECT 1) SELECT * FROM b) INSERT INTO t SELECT * FROM a
+----
+Table with name t does not exist
+
+statement error
+WITH a AS (WITH b AS (SELECT 1) SELECT * FROM b) DELETE FROM t
+----
+Table with name t does not exist
+
+statement error
+WITH a AS (WITH b AS (SELECT 1) SELECT * FROM b) UPDATE t SET a = 1
+----
+Table with name t does not exist
 
 statement error
 WITH c AS (SELECT 1) CREATE TABLE x AS SELECT * FROM c
