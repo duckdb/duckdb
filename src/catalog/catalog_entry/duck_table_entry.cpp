@@ -1204,8 +1204,11 @@ unique_ptr<CatalogEntry> DuckTableEntry::ChangeColumnType(ClientContext &context
 	create_info->comment = comment;
 	create_info->tags = tags;
 
-	// Bind the USING expression.
-	CheckAlterExpressionIsSupported(info, *info.expression, catalog.GetAttached());
+	// Bind the USING expression. Only a user's USING expression is checked: ADD/REMOVE/RENAME_FIELD build an
+	// internal remap expression that is not stored.
+	if (alter_table_type == AlterTableType::ALTER_COLUMN_TYPE) {
+		CheckAlterExpressionIsSupported(info, *info.expression, catalog.GetAttached());
+	}
 	auto binder = Binder::CreateBinder(context);
 	vector<LogicalIndex> bound_columns;
 	AlterBinder expr_binder(*binder, context, *this, bound_columns, info.target_type);

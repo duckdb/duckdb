@@ -299,3 +299,21 @@ query I
 SELECT {'': 'A' COLLATE nocase, 'b': 'X'} = {'': 'a', 'b': 'X'};
 ----
 true
+
+# nested-field ALTERs of a STRUCT with empty and named members are not stored expressions, so v2.0.0 allows them
+statement ok
+ATTACH '{TEST_DIR}/struct_empty_key_mixed_v2_0.db' AS mixed (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+CREATE OR REPLACE TABLE mixed.t AS SELECT {'': 1, 'a': 2} AS s;
+
+statement ok
+ALTER TABLE mixed.t RENAME COLUMN s.a TO b;
+
+query I
+SELECT typeof(s) FROM mixed.t;
+----
+STRUCT("" INTEGER, b INTEGER)
+
+statement ok
+DETACH mixed;
