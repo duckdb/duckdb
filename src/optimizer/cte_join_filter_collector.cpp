@@ -1,5 +1,7 @@
 #include "duckdb/optimizer/cte_join_filter_collector.hpp"
 #include "duckdb/common/numeric_utils.hpp"
+#include "duckdb/common/reference_map.hpp"
+#include "duckdb/common/types/hash.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/expression_barrier.hpp"
@@ -14,13 +16,14 @@
 namespace duckdb {
 
 CTEJoinFilterCollector::CTEJoinFilterCollector(const unordered_map<TableIndex, TableIndex> &targets)
-    : join_targets(targets) {
+    : join_targets(targets), filter_index(0, FilterIdentity {join_filters}, FilterIdentity {join_filters}) {
 }
 
 vector<CTEJoinFilter> CTEJoinFilterCollector::Collect(LogicalOperator &op,
                                                       const unordered_map<TableIndex, TableIndex> &targets) {
 	CTEJoinFilterCollector collector(targets);
 	collector.VisitOperator(op);
+	collector.filter_index.clear();
 	return std::move(collector.join_filters);
 }
 
@@ -54,6 +57,36 @@ static void ReplaceCTEJoinKeyColumnRef(unique_ptr<Expression> &expr, unique_ptr<
 
 CTEJoinFilterKey CTEJoinFilterKey::Copy() const {
 	return CTEJoinFilterKey {expression->Copy(), column};
+}
+
+hash_t CTEJoinFilterKey::Hash() const {
+	return CombineHash(duckdb::Hash(column), duckdb::Hash(expression->Hash()));
+}
+
+bool CTEJoinFilterKey::operator==(const CTEJoinFilterKey &other) const {
+	return column == other.column && expression->Equals(*other.expression);
+}
+
+hash_t CTEJoinFilter::Hash() const {
+	auto source_hash = source_parent ? CombineHash(ReferenceHashFunction<const LogicalOperator>()(*source_parent),
+	                                               duckdb::Hash(source_child))
+	                                 : duckdb::Hash(source);
+	auto result = CombineHash(duckdb::Hash(source_hash), duckdb::Hash(target));
+	result = CombineHash(duckdb::Hash(result), duckdb::Hash(target_scan));
+	D_ASSERT(source_keys.size() == comparisons.size() && target_keys.size() == comparisons.size());
+	for (idx_t i = 0; i < comparisons.size(); i++) {
+		result = CombineHash(duckdb::Hash(result), duckdb::Hash(comparisons[i]));
+		result = CombineHash(duckdb::Hash(result), source_keys[i].Hash());
+		result = CombineHash(duckdb::Hash(result), target_keys[i].Hash());
+	}
+	return result;
+}
+
+bool CTEJoinFilter::operator==(const CTEJoinFilter &other) const {
+	return (source_parent ? other.source_parent == source_parent && other.source_child == source_child
+	                      : !other.source_parent && other.source == source) &&
+	       target == other.target && target_scan == other.target_scan && comparisons == other.comparisons &&
+	       source_keys == other.source_keys && target_keys == other.target_keys;
 }
 
 unique_ptr<Expression> CTEJoinFilterKey::BindExpression(const LogicalType &type, ColumnBinding binding) const {
@@ -350,26 +383,10 @@ void CTEJoinFilterCollector::AddFilter(const CTEJoinSource &source, const Logica
 		filter.target_keys.push_back(
 		    CTEJoinFilterKey {target_keys[i].expression->Copy(), ProjectionIndex(target_keys[i].binding.column_index)});
 	}
-	auto keys_match = [](const vector<CTEJoinFilterKey> &left, const vector<CTEJoinFilterKey> &right) {
-		for (idx_t i = 0; i < left.size(); i++) {
-			if (left[i].column != right[i].column || !left[i].expression->Equals(*right[i].expression)) {
-				return false;
-			}
-		}
-		return true;
-	};
-	for (auto &existing : join_filters) {
-		if ((filter.source_parent
-		         ? existing.source_parent == filter.source_parent && existing.source_child == filter.source_child
-		         : !existing.source_parent && existing.source == filter.source) &&
-		    existing.target == filter.target && existing.target_scan == filter.target_scan &&
-		    existing.comparisons == filter.comparisons && existing.source_keys.size() == filter.source_keys.size() &&
-		    keys_match(existing.source_keys, filter.source_keys) &&
-		    keys_match(existing.target_keys, filter.target_keys)) {
-			return;
-		}
-	}
 	join_filters.push_back(std::move(filter));
+	if (!filter_index.insert(join_filters.size() - 1).second) {
+		join_filters.pop_back();
+	}
 }
 
 } // namespace duckdb

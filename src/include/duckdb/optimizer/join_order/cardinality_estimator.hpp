@@ -18,9 +18,8 @@ namespace duckdb {
 
 class FilterInfo;
 class JoinPredicateModel;
+enum class JoinSelectivityModel;
 struct CardinalityEstimatorState;
-struct CompositeJoinPairStats;
-struct SelectivityState;
 struct FilterInfoWithTotalDomains;
 struct SelectivitySubgraph;
 struct LogicalJoinStats;
@@ -42,13 +41,17 @@ public:
 	optional<RelationStats> ProjectStats(JoinRelationSet &set, const vector<ColumnBinding> &bindings);
 
 private:
+	class ColumnProjection;
+	class CompositeJoinPairCaps;
+	struct SelectivityState;
+
 	optional_ptr<const LogicalJoinStats> FindBoundary(JoinRelationSet &set, optional_ptr<JoinRelationSet> &region);
 	optional<RelationColumnStats> ProjectColumn(JoinRelationSet &set, ColumnBinding binding);
-	optional<RelationColumnStats> ProjectInputColumn(JoinRelationSet &set, ColumnBinding binding,
-	                                                 optional_ptr<const LogicalJoinStats> boundary,
-	                                                 optional_ptr<JoinRelationSet> region);
 	SemiAntiJoinCardinalityEstimate EstimateMembership(const LogicalJoinStats &boundary, JoinRelationSet &left,
-	                                                   JoinRelationSet &right, vector<SemiAntiJoinDomain> &domains);
+	                                                   JoinRelationSet &right, JoinType join_type,
+	                                                   vector<SemiAntiJoinDomain> &domains);
+	CardinalityValue EstimateLeftJoinCardinality(const LogicalJoinStats &boundary, JoinRelationSet &left,
+	                                             JoinRelationSet &right);
 	void InitEquivalentRelations();
 	void UpdateTotalDomains(RelationIndex relation, const RelationStats &stats, const join_column_sources_t &sources);
 	void RestrictFilterDomains(const vector<RelationStats> &relation_stats);
@@ -57,6 +60,7 @@ private:
 	CardinalityValue GetInnerSelectivity(JoinRelationSet &set);
 	CardinalityValue GetJoinSelectivity(JoinRelationSet &set, JoinRelationSet &left, JoinRelationSet &right);
 	CardinalityValue GetSelectivity(JoinRelationSet &set);
+	JoinSelectivityModel ChooseSelectivityModel();
 	void ProcessSelectivityEdge(FilterInfoWithTotalDomains &edge, JoinRelationSet &requested_set,
 	                            SelectivityState &state);
 	void CreateSelectivitySubgraph(FilterInfoWithTotalDomains &edge, JoinRelationSet &edge_left_set,
@@ -73,16 +77,6 @@ private:
 	CardinalityValue CalculateInnerJoinSelectivity(CardinalityValue base_selectivity,
 	                                               FilterInfoWithTotalDomains &filter);
 	CardinalityValue GetLeftJoinSelectivity(const JoinOrderOperator &join_operator);
-	bool ApplyJoinIncrement(CardinalityValue &target_selectivity, FilterInfoWithTotalDomains &edge,
-	                        reference_map_t<JoinRelationSet, CompositeJoinPairStats> &inner_join_pair_stats,
-	                        reference_set_t<JoinRelationSet> &capped_join_pairs, JoinRelationSet &scope,
-	                        optional_ptr<JoinRelationSet> join_pair = nullptr);
-	bool ApplyJoinPairCap(CardinalityValue &target_selectivity, JoinRelationSet &join_pair,
-	                      reference_map_t<JoinRelationSet, CompositeJoinPairStats> &inner_join_pair_stats,
-	                      reference_set_t<JoinRelationSet> &capped_join_pairs);
-	bool ApplyCompositeJoinPairCaps(CardinalityValue &target_selectivity, JoinRelationSet &scope,
-	                                reference_map_t<JoinRelationSet, CompositeJoinPairStats> &inner_join_pair_stats,
-	                                reference_set_t<JoinRelationSet> &capped_join_pairs);
 	CardinalityValue GetJoinPairCap(JoinRelationSet &join_pair);
 	//! The number of key combinations of a join pair whose equalities cover a unique key of one of its relations,
 	//! or 0 if they cover neither relation's key.

@@ -12,6 +12,7 @@ add_library_unity(
   test_dictionary_hash_cache.cpp
   test_vector_hash.cpp
   test_column_data_allocator.cpp
+  test_column_data_append.cpp
   test_cow_ptr.cpp
   test_encode_truncated_utf8.cpp
   test_buffer_ptr.cpp
@@ -39,6 +40,7 @@ add_library_unity(
   test_numeric_utils.cpp
   test_optional_idx.cpp
   test_time_point.cpp
+  test_test_runner.cpp
   test_parse_expression.cpp
   test_parse_load_statement.cpp
   test_parse_external_resource_source.cpp
@@ -75,6 +77,7 @@ add_library_unity(
   test_variant_cast.cpp
   test_variant_size.cpp
   test_variant_writer.cpp
+  test_validity_mask_slice_in_place.cpp
   test_vector_buffer_validity.cpp
   test_wide_decimal_cast.cpp
   test_lazy_vector.cpp
