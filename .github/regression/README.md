@@ -4,10 +4,10 @@ The regular runtime checks run as two parallel jobs:
 
 | Job | Manifest | Threads |
 | --- | --- | --- |
-| execution | `pr_tpch.csv` | 4 |
-| execution | `pr_execution.csv` | 2 |
-| parser | `pr_parser.csv` | 2 |
-| parser | `pr_local_io.csv` | 2 |
+| Execution | `pr_tpch.csv` | 4 |
+| Execution | `pr_execution.csv` | 2 |
+| Parser | `pr_parser.csv` | 2 |
+| Parser | `pr_local_io.csv` | 2 |
 
 Each manifest has its own regression decision. Both manifests in a job run even
 when the first fails. Sampling and thresholds come from the existing regression

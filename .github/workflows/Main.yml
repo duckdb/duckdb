@@ -383,6 +383,7 @@ jobs:
     secrets: inherit
     needs:
       - prepare
+      - linux-relassert
       - linux-release
     with:
       duckdb_commit: ${{ needs.prepare.outputs.duckdb_commit }}

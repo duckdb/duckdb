@@ -141,12 +141,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: execution
+          - name: Execution
             benchmark: .github/regression/pr_tpch.csv
             threads: 4
             arguments: --benchmark-argument sf=10
             additional_benchmark: .github/regression/pr_execution.csv
-          - name: parser
+          - name: Parser
             benchmark: .github/regression/pr_parser.csv
             threads: 2
             arguments: ''
