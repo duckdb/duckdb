@@ -79,12 +79,67 @@ static void FillString(Vector &vector, idx_t count, const string &value) {
 	FillString(vector, count, StringVector::AddStringOrBlob(vector, value.data(), value.size()));
 }
 
+//! Sets `count` rows of a vector to NULL, including the children of a nested type
+static void SetAllNull(Vector &vector, idx_t count) {
+	for (idx_t row = 0; row < count; row++) {
+		FlatVector::SetNull(vector, row, true);
+	}
+}
+
 //! Sets `count` rows of a new vector to the zero value of its type, recursively: zero, an empty string or list, the
-//! first member of an ENUM or UNION, an empty point, a VARIANT holding 0. An ENUM without members has no value: its
-//! rows are NULL.
+//! first member of an ENUM or UNION, an empty point, a VARIANT holding 0. A type without a listed zero value, such as
+//! a wide DECIMAL, GEOGRAPHY or an ENUM without members, gets NULL rows.
 static void ZeroInitialize(ClientContext &context, Vector &vector, idx_t count) {
 	const auto &type = vector.GetType();
 	switch (type.id()) {
+	case LogicalTypeId::BOOLEAN:
+	case LogicalTypeId::TINYINT:
+	case LogicalTypeId::SMALLINT:
+	case LogicalTypeId::INTEGER:
+	case LogicalTypeId::BIGINT:
+	case LogicalTypeId::HUGEINT:
+	case LogicalTypeId::UTINYINT:
+	case LogicalTypeId::USMALLINT:
+	case LogicalTypeId::UINTEGER:
+	case LogicalTypeId::UBIGINT:
+	case LogicalTypeId::UHUGEINT:
+	case LogicalTypeId::FLOAT:
+	case LogicalTypeId::DOUBLE:
+	case LogicalTypeId::DATE:
+	case LogicalTypeId::TIME:
+	case LogicalTypeId::TIME_NS:
+	case LogicalTypeId::TIME_TZ:
+	case LogicalTypeId::TIMESTAMP_SEC:
+	case LogicalTypeId::TIMESTAMP_MS:
+	case LogicalTypeId::TIMESTAMP:
+	case LogicalTypeId::TIMESTAMP_NS:
+	case LogicalTypeId::TIMESTAMP_TZ:
+	case LogicalTypeId::TIMESTAMP_TZ_NS:
+	case LogicalTypeId::INTERVAL:
+	case LogicalTypeId::UUID:
+	case LogicalTypeId::VARCHAR:
+	case LogicalTypeId::BLOB:
+		// zero bytes are zero, or an empty string
+		memset(FlatVector::GetDataMutable(vector), 0, count * GetTypeIdSize(type.InternalType()));
+		return;
+	case LogicalTypeId::DECIMAL:
+		switch (type.InternalType()) {
+		case PhysicalType::INT16:
+		case PhysicalType::INT32:
+		case PhysicalType::INT64:
+		case PhysicalType::INT128:
+			memset(FlatVector::GetDataMutable(vector), 0, count * GetTypeIdSize(type.InternalType()));
+			return;
+		default:
+			break;
+		}
+		break;
+	case LogicalTypeId::ENUM:
+		if (EnumType::GetSize(type) > 0) {
+			memset(FlatVector::GetDataMutable(vector), 0, count * GetTypeIdSize(type.InternalType()));
+			return;
+		}
+		break;
 	case LogicalTypeId::BIT:
 		FillString(vector, count, Bit::ToBit(string_t("0")));
 		return;
@@ -114,43 +169,37 @@ static void ZeroInitialize(ClientContext &context, Vector &vector, idx_t count) 
 		vector.Flatten();
 		return;
 	}
-	case LogicalTypeId::ENUM:
-		if (EnumType::GetSize(type) == 0) {
-			FlatVector::ValidityMutable(vector).SetAllInvalid(count);
-			return;
+	case LogicalTypeId::STRUCT:
+		for (auto &child : StructVector::GetEntries(vector)) {
+			ZeroInitialize(context, child, count);
 		}
-		break;
+		return;
 	case LogicalTypeId::UNION: {
-		// the tag selects the first member, which holds its zero value; the other members are NULL
+		// the tag selects the first member, which holds its zero value; the other members are NULL, with their children
 		auto &entries = StructVector::GetEntries(vector);
 		for (idx_t member = 0; member < entries.size(); member++) {
-			if (member < 2) {
+			if (member == 0) {
+				memset(FlatVector::GetDataMutable(entries[member]), 0, count * sizeof(union_tag_t));
+			} else if (member == 1) {
 				ZeroInitialize(context, entries[member], count);
 			} else {
-				FlatVector::ValidityMutable(entries[member]).SetAllInvalid(count);
+				SetAllNull(entries[member], count);
 			}
 		}
 		return;
 	}
-	default:
-		break;
-	}
-	switch (type.InternalType()) {
-	case PhysicalType::STRUCT:
-		for (auto &child : StructVector::GetEntries(vector)) {
-			ZeroInitialize(context, child, count);
-		}
-		break;
-	case PhysicalType::ARRAY:
+	case LogicalTypeId::ARRAY:
 		ZeroInitialize(context, ArrayVector::GetChildMutable(vector), count * ArrayType::GetSize(type));
-		break;
-	case PhysicalType::LIST:
+		return;
+	case LogicalTypeId::LIST:
+	case LogicalTypeId::MAP:
 		memset(FlatVector::GetDataMutable(vector), 0, count * sizeof(list_entry_t));
-		break;
+		return;
 	default:
-		memset(FlatVector::GetDataMutable(vector), 0, count * GetTypeIdSize(type.InternalType()));
 		break;
 	}
+	// no zero value is known to be valid for the type
+	SetAllNull(vector, count);
 }
 
 static auto CV2CastExec(Vector &input, Vector &output, idx_t count, CastParameters &parameters) -> bool {

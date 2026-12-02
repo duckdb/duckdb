@@ -6604,9 +6604,10 @@ public:
 	/// may share its exec callback with. It writes NULL for each row that does not convert and throws once the batch
 	/// is written: the exception is swallowed, the rows written stay, and the cast reports that not every row
 	/// converted. It runs once per batch, also when it throws: a row not yet written when it throws holds the zero
-	/// value of the result type, not NULL: zero, an empty string or list, a BIT or BIGNUM of 0, the first member of an
-	/// ENUM, an empty point, a VARIANT holding 0, or a UNION holding the zero value of its first member. Only an ENUM
-	/// without members leaves the row NULL.
+	/// value of the result type: zero, an empty string or list, a BIT or BIGNUM of 0, the first member of a non-empty
+	/// ENUM, an empty point, a VARIANT holding 0, or a UNION holding the zero value of its first member. Every other
+	/// type, such as a DECIMAL wider than 38 digits, GEOGRAPHY, TYPE or an ENUM without members, starts out NULL: the
+	/// function marks each row of it it writes valid.
 	/// @throws InvalidInputException When the scalar function does not have the shape of a cast.
 	auto SetTryFunction(ScalarFunction &function) & -> CastFunction &;
 

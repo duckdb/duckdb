@@ -794,7 +794,8 @@ TEST_CASE("Stable C++API: a try cast that fails before writing leaves valid valu
 		RegisterPair(conn, pair, integer, type);
 	};
 	for (auto target : {"VARIANT", "GEOMETRY", "BIGNUM", "BIT", "empty_enum", "mood", "UNION(a INTEGER, b INTEGER)",
-	                    "STRUCT(u UNION(a VARCHAR, b BIT), n BIGNUM)[2]"}) {
+	                    "STRUCT(u UNION(a VARCHAR, b BIT), n BIGNUM)[2]", "DECIMAL(39,0)", "DECIMAL(18,3)", "GEOGRAPHY",
+	                    "TYPE", "UNION(a INTEGER, b STRUCT(x INTEGER), c INTEGER[2])"}) {
 		zero_probe(target);
 	}
 	auto strings = [&](const char *query) {
@@ -826,6 +827,27 @@ TEST_CASE("Stable C++API: a try cast that fails before writing leaves valid valu
 	                "FROM input") == std::vector<std::string> {"INT32 0", "INT32 0"});
 	REQUIRE(strings("SELECT ST_AsText(TRY_CAST(value AS GEOMETRY)) FROM input") ==
 	        std::vector<std::string> {"POINT EMPTY", "POINT EMPTY"});
+	REQUIRE(strings("SELECT CAST(TRY_CAST(value AS DECIMAL(18,3)) AS VARCHAR) FROM input") ==
+	        std::vector<std::string> {"0.000", "0.000"});
+	// a type without a known zero value is NULL
+	for (auto query : {"SELECT CAST(TRY_CAST(value AS DECIMAL(39,0)) AS VARCHAR) FROM input",
+	                   "SELECT ST_AsText(TRY_CAST(value AS GEOGRAPHY)) FROM input",
+	                   "SELECT CAST(TRY_CAST(value AS TYPE) AS VARCHAR) FROM input"}) {
+		REQUIRE(strings((std::string("SELECT count(*)::VARCHAR FROM (") + query + ") t(v) WHERE v IS NULL").c_str()) ==
+		        std::vector<std::string> {"2"});
+	}
+	// the inactive members of a UNION are NULL down to their children, over more than one vector
+	conn.Execute("CREATE TABLE many AS SELECT range::INTEGER AS value FROM range(5000)").Drain();
+	conn.Execute("SET debug_verification_mode = 'verify_vectors'").Drain();
+	REQUIRE(strings("SELECT count(*) FILTER (WHERE struct_extract(union_extract(u, 'b'), 'x') IS NOT NULL OR "
+	                "union_extract(u, 'c') IS NOT NULL OR union_extract(u, 'a') IS DISTINCT FROM 0)::VARCHAR FROM "
+	                "(SELECT TRY_CAST(value AS UNION(a INTEGER, b STRUCT(x INTEGER), c INTEGER[2])) AS u FROM many)") ==
+	        std::vector<std::string> {"0"});
+	for (auto target : {"BIGNUM", "BIT", "GEOMETRY", "VARIANT", "DECIMAL(39,0)", "GEOGRAPHY",
+	                    "STRUCT(u UNION(a VARCHAR, b BIT), n BIGNUM)[2]"}) {
+		conn.Execute(std::string("SELECT CAST(TRY_CAST(value AS ") + target + ") AS VARCHAR) FROM many").Drain();
+	}
+	conn.Execute("RESET debug_verification_mode").Drain();
 }
 
 void ToHexBind(ScalarFunction::BindInput &input) {
