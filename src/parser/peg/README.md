@@ -361,8 +361,10 @@ the grammar of the connection (tokenizer, grammar with its extensions, transform
 replacement shown, as `message, write <replacement>` (`remove <text>` for a deletion, `write <text> at the end of the
 statement` for `+>`, further alternatives as `(or write <replacement>)`), so the text that is shown and the text that was checked cannot differ. If it does not
 parse - the statement has a second error, or the user's text does not fit the replacement - the message is shown on
-its own. A replacement that fails to parse where it was applied is a bug of the rule: debug builds throw an
-`InternalException`.
+its own, with `suggestion_suppressed` in the extra info of the error, in every build type: a rule can come from an
+extension, and its replacement may not fit one particular statement. For the built-in rules a replacement that
+fails to parse where it was applied is a bug of the rule; the test that runs the cases of all rules
+(`test/api/test_grammar_extension.cpp`) asserts that none is suppressed that way.
 
 The generic repairs go through the same gate: `Did you mean "X"?`, `Missing "X"`, `Unexpected "X"`, quoting a
 keyword, a moved clause, split and joined words are edits of the statement, and each is only worded as a repair if
@@ -455,7 +457,8 @@ Recovery rules are not part of the grammar that statements are parsed with:
   at every token.
 - `make parser-grammar` embeds the rules in `inlined_recovery_grammar.hpp` and fails if a rule references a rule
   that does not exist, uses `@`, `^` or `{n}` wrongly, or defines a name twice. A rule that fails to compile at run
-  time throws in debug builds and is reported by `CompiledGrammar::RecoveryGrammarError()`;
+  time (one added by an extension) never raises an error of its own: the statement gets its syntax error without
+  recovery rules, and `CompiledGrammar::RecoveryGrammarError()` reports why;
   `test/api/test_grammar_extension.cpp` compiles all built-in rules.
 - Add a case to `test/sql/parser/recovery_rules/` for each rule. For a rule with a replacement, use tables and
   columns of the schema in `test/api/test_grammar_extension.cpp`, so that the suggested statement binds.

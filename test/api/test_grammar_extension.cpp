@@ -1124,6 +1124,7 @@ TEST_CASE("What a syntax error hint says to write parses and binds on a schema",
 	};
 	set<string> verified_rules;
 	set<string> unexpected;
+	set<string> suppressed;
 	idx_t checked = 0;
 	idx_t bound = 0;
 	for (auto &path : files) {
@@ -1133,6 +1134,15 @@ TEST_CASE("What a syntax error hint says to write parses and binds on a schema",
 				continue;
 			}
 			auto info = result->GetErrorObject().ExtraInfo();
+			// A replacement that does not parse where it was applied is a bug of the rule or of the repair: the parser
+			// only withholds it, so it is caught here. (A misspelled keyword is the exception: its correction is found
+			// by getting past the word, not by a full parse, and it is then worded as a description.)
+			auto suppressed_entry = info.find("suggestion_suppressed");
+			if (suppressed_entry != info.end() && suppressed_entry->second == "the suggestion does not parse" &&
+			    (info.count("recovery_rule") ||
+			     !StringUtil::Contains(result->GetError(), "is not a keyword here, expected"))) {
+				suppressed.insert(sql + "  =>  " + result->GetError());
+			}
 			auto suggested = info.find("suggested_statements");
 			if (suggested == info.end()) {
 				continue;
@@ -1172,6 +1182,12 @@ TEST_CASE("What a syntax error hint says to write parses and binds on a schema",
 	}
 	INFO(unexpected_list);
 	REQUIRE(unexpected.empty());
+	string suppressed_list;
+	for (auto &entry : suppressed) {
+		suppressed_list += entry + "\n";
+	}
+	INFO(suppressed_list);
+	REQUIRE(suppressed.empty());
 	REQUIRE(checked > 150);
 	// most suggestions bind
 	REQUIRE(bound * 10 > checked * 8);
@@ -1211,10 +1227,8 @@ TEST_CASE("A replacement that does not parse is never suggested", "[api][grammar
 	REQUIRE_NO_FAIL(*con.Query("SET active_grammar_extensions = ['broken_replacement_rule']"));
 	auto result = con.Query("SELECT a FROM t FROBNICATE 5");
 	REQUIRE(result->HasError());
-#ifdef DEBUG
-	// a rule bug: debug builds raise it
-	REQUIRE(result->GetErrorObject().Type() == ExceptionType::INTERNAL);
-#else
+	// in every build type: a replacement that does not fit this statement must never be more than a missing suggestion
+	REQUIRE(result->GetErrorObject().Type() == ExceptionType::PARSER);
 	auto info = result->GetErrorObject().ExtraInfo();
 	REQUIRE(info["recovery_rule"] == "FrobnicateRows");
 	REQUIRE(info.count("suggested_statements") == 0);
@@ -1224,7 +1238,6 @@ TEST_CASE("A replacement that does not parse is never suggested", "[api][grammar
 	REQUIRE(StringUtil::Contains(result->GetError(), "FROBNICATE is not supported"));
 	REQUIRE(!StringUtil::Contains(result->GetError(), "write"));
 	REQUIRE(!StringUtil::Contains(result->GetError(), "LIMIT )"));
-#endif
 }
 
 TEST_CASE("All built-in recovery rules compile", "[api][grammar_extension]") {
@@ -1310,11 +1323,8 @@ TEST_CASE("A recovery rule that does not compile is reported", "[api][grammar_ex
 	vector<reference<GrammarExtension>> extensions;
 	extensions.push_back(extension);
 	auto grammar = CompiledGrammar::Create(extensions);
-#ifdef DEBUG
-	REQUIRE_THROWS(grammar->GetRecoveryGrammar());
-#else
+	// in every build type: the statement still gets its syntax error, without recovery rules
 	REQUIRE(!grammar->GetRecoveryGrammar());
-#endif
 	REQUIRE(StringUtil::Contains(grammar->RecoveryGrammarError(), "NoSuchRule"));
 }
 

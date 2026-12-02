@@ -2035,15 +2035,11 @@ void VerifyHint(SyntaxHint &hint, const TokenIterator &tokens, idx_t statement_s
 		}
 		return;
 	}
+	// A repair that does not parse is never shown, in any build: the rule or the repair may be wrong for this one
+	// statement (an extension can register rules, and deleting the only token of a statement leaves nothing to
+	// parse), and that must not become a different error for the user. The tests of the built-in rules assert that
+	// none of their replacements is suppressed this way.
 	hint.suppressed = invalid ? "the suggestion does not parse" : "the statement has another error";
-#ifdef DEBUG
-	// A replacement that does not parse where it was applied is a bug of the rule or of the repair. (A misspelled
-	// keyword is the exception: its correction is found by getting past the word, not by a full parse.)
-	if (invalid && (is_rule || hint.description.empty())) {
-		throw InternalException("Syntax error hint \"%s\"%s proposes a statement that does not parse", hint.text,
-		                        is_rule ? " of recovery rule " + hint.recovery_rule : string());
-	}
-#endif
 	if (!is_rule) {
 		// a generic repair reads as a fix: without one that parses, only its description is left
 		hint.text = hint.description;

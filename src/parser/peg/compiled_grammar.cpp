@@ -1030,13 +1030,11 @@ optional_ptr<const RecoveryGrammar> CompiledGrammar::GetRecoveryGrammar() const 
 		}
 		recovery_grammar = std::move(result);
 	} catch (std::exception &ex) {
-		// A recovery rule that does not compile must not turn a syntax error into a different error for users, but
-		// it must not go unnoticed either: debug builds throw, and RecoveryGrammarError() reports it.
+		// A recovery rule that does not compile must not turn a syntax error into a different error for users, in
+		// any build: an extension can add rules. It does not go unnoticed either: RecoveryGrammarError() reports
+		// it, and the built-in rules are compiled by inline_grammar.py and by a test.
 		recovery_grammar.reset();
 		recovery_error = ErrorData(ex).Message();
-#ifdef DEBUG
-		throw InternalException("The recovery rules of the grammar do not compile: %s", recovery_error);
-#endif
 	}
 	return recovery_grammar.get();
 }
