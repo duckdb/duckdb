@@ -723,28 +723,6 @@ vector<SimilarCatalogEntry> Catalog::SimilarEntriesInSchemas(ClientContext &cont
 	return results;
 }
 
-static bool IsFunctionLookup(CatalogType lookup_type) {
-	switch (lookup_type) {
-	case CatalogType::SCALAR_FUNCTION_ENTRY:
-	case CatalogType::AGGREGATE_FUNCTION_ENTRY:
-	case CatalogType::TABLE_FUNCTION_ENTRY:
-	case CatalogType::MACRO_ENTRY:
-	case CatalogType::TABLE_MACRO_ENTRY:
-		return true;
-	default:
-		return false;
-	}
-}
-
-static bool IsSystemCatalogIn(const vector<CatalogSearchEntry> &entries) {
-	for (auto &entry : entries) {
-		if (entry.GetCatalog() == Identifier::SystemCatalog()) {
-			return true;
-		}
-	}
-	return false;
-}
-
 vector<CatalogSearchEntry> GetCatalogEntries(CatalogEntryRetriever &retriever, const Identifier &catalog,
                                              const Identifier &schema, CatalogType lookup_type = CatalogType::INVALID) {
 	auto &context = retriever.GetContext();
@@ -772,13 +750,6 @@ vector<CatalogSearchEntry> GetCatalogEntries(CatalogEntryRetriever &retriever, c
 			           !IsInvalidCatalog(default_database)) {
 				entries.emplace_back(std::move(default_database), schema);
 			}
-		}
-		// functions in a schema of the system catalog (e.g. compression.gzip_decompress) are found without naming
-		// the system catalog, after the schemas of the same name on the search path
-		if (IsFunctionLookup(lookup_type) && !IsSystemCatalogIn(entries) &&
-		    Catalog::GetSystemCatalog(context).GetSchema(CatalogTransaction::GetSystemCatalogTransaction(context),
-		                                                 schema, OnEntryNotFound::RETURN_NULL)) {
-			entries.emplace_back(Identifier::SystemCatalog(), schema);
 		}
 	} else if (IsInvalidSchema(schema)) {
 		entries = search_path.GetEntriesForCatalog(catalog);
