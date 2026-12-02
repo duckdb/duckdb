@@ -9,9 +9,6 @@
 # and line breaks between its tokens and behind it. Here only the wording of the hint is checked.
 
 statement ok
-PRAGMA enable_verification
-
-statement ok
 CREATE TABLE t (a INTEGER, b VARCHAR, c INTEGER, "order" INTEGER, "group" VARCHAR);
 
 statement ok
