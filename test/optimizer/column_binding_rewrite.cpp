@@ -4,6 +4,7 @@
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
+#include "duckdb/planner/operator/logical_cross_product.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 
@@ -110,6 +111,80 @@ static unique_ptr<LogicalOperator> CreateBoundaryTestPlan(TableIndex child_index
 	filter->projection_map.emplace_back(ProjectionIndex(0));
 	filter->children.push_back(std::move(child));
 	return std::move(filter);
+}
+
+TEST_CASE("Output binding replacement preserves repeated identities", "[optimizer][bindings]") {
+	auto a = ColumnBinding(TableIndex(0), ProjectionIndex(0));
+	auto b = ColumnBinding(TableIndex(0), ProjectionIndex(1));
+	auto x = ColumnBinding(TableIndex(1), ProjectionIndex(0));
+	auto y = ColumnBinding(TableIndex(1), ProjectionIndex(1));
+	vector<unique_ptr<Expression>> expressions;
+	expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(10)));
+	expressions.push_back(make_uniq<BoundConstantExpression>(Value::BIGINT(20)));
+	expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(10)));
+	unique_ptr<LogicalOperator> plan = make_uniq<LogicalProjection>(TableIndex(1), std::move(expressions));
+	plan->ResolveOperatorTypesFromChildren();
+
+	BindingReplacementGraph replacements;
+	ColumnBindingRewrite::ReplaceOutputBindings(plan, {a, b, a}, replacements);
+
+	REQUIRE(plan->type == LogicalOperatorType::LOGICAL_FILTER);
+	vector<ProjectionIndex> selection {ProjectionIndex(0), ProjectionIndex(1), ProjectionIndex(0)};
+	REQUIRE(plan->Cast<LogicalFilter>().projection_map == selection);
+	vector<ColumnBinding> expected_bindings {x, y, x};
+	REQUIRE(plan->GetColumnBindings() == expected_bindings);
+	vector<LogicalType> expected_types {LogicalType::INTEGER, LogicalType::BIGINT, LogicalType::INTEGER};
+	REQUIRE(plan->types == expected_types);
+	REQUIRE(replacements.Resolve(a) == x);
+	REQUIRE(replacements.Resolve(b) == y);
+
+	// Already repeated output identities need no additional selection.
+	reference<LogicalOperator> selected = *plan;
+	BindingReplacementGraph repeated;
+	ColumnBindingRewrite::ReplaceOutputBindings(plan, {a, b, a}, repeated);
+	REQUIRE(RefersToSameObject(selected.get(), *plan));
+	REQUIRE(plan->GetColumnBindings() == expected_bindings);
+}
+
+class RecordingLayoutRewriter : public LayoutPreservingRewriter {
+public:
+	vector<reference<LogicalOperator>> entered;
+	vector<reference<LogicalOperator>> rewritten;
+
+protected:
+	bool EnterOperator(LogicalOperator &op) override {
+		entered.push_back(op);
+		return true;
+	}
+
+	void RewriteOperator(unique_ptr<LogicalOperator> &op, BindingReplacementGraph &replacements) override {
+		rewritten.push_back(*op);
+		REQUIRE(!op->types.empty());
+		auto filter = make_uniq<LogicalFilter>();
+		filter->children.push_back(std::move(op));
+		filter->ResolveOperatorTypesFromChildren();
+		op = std::move(filter);
+	}
+};
+
+TEST_CASE("Layout rewrites visit original operators once in postorder", "[optimizer][bindings]") {
+	auto left = CreateBoundaryTestPlan(TableIndex(0), ColumnBinding(TableIndex(0), ProjectionIndex(0)));
+	auto right = CreateBoundaryTestPlan(TableIndex(1), ColumnBinding(TableIndex(1), ProjectionIndex(0)));
+	auto plan = LogicalCrossProduct::Create(std::move(left), std::move(right));
+	vector<reference<LogicalOperator>> preorder {*plan, *plan->children[0], *plan->children[0]->children[0],
+	                                             *plan->children[1], *plan->children[1]->children[0]};
+	vector<reference<LogicalOperator>> postorder {preorder[2], preorder[1], preorder[4], preorder[3], preorder[0]};
+	auto expected_bindings = plan->GetColumnBindings();
+	RecordingLayoutRewriter rewriter;
+	rewriter.RewritePlan(plan);
+
+	REQUIRE(rewriter.entered.size() == preorder.size());
+	REQUIRE(rewriter.rewritten.size() == postorder.size());
+	for (idx_t index = 0; index < preorder.size(); index++) {
+		REQUIRE(RefersToSameObject(rewriter.entered[index], preorder[index]));
+		REQUIRE(RefersToSameObject(rewriter.rewritten[index], postorder[index]));
+	}
+	REQUIRE(plan->GetColumnBindings() == expected_bindings);
 }
 
 TEST_CASE("Binding rewrites stop at child output boundaries", "[optimizer][bindings]") {

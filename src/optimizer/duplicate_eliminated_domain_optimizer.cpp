@@ -1512,7 +1512,7 @@ static bool ProjectionOnlyPassesKey(LogicalOperator &op, idx_t passthrough, Colu
 	return true;
 }
 
-static bool HasDomainProjection(LogicalOperator &input, vector<ProjectionIndex> &projection_map) {
+static bool HasDomainProjection(LogicalOperator &input, const vector<ProjectionIndex> &projection_map) {
 	if (projection_map.empty()) {
 		return false;
 	}
@@ -1524,7 +1524,6 @@ static bool HasDomainProjection(LogicalOperator &input, vector<ProjectionIndex> 
 		identity &= projection_map[index] == ProjectionIndex(index);
 	}
 	if (identity) {
-		projection_map.clear();
 		return false;
 	}
 	auto bindings = input.GetColumnBindings();
@@ -1533,7 +1532,6 @@ static bool HasDomainProjection(LogicalOperator &input, vector<ProjectionIndex> 
 			return true;
 		}
 	}
-	projection_map.clear();
 	return false;
 }
 
@@ -1955,6 +1953,7 @@ bool DuplicateEliminatedDomainOptimizer::TryPullUpOuterDomainJoin(unique_ptr<Log
 	auto left_types = join.children[0]->types;
 	auto left_bindings = join.children[0]->GetColumnBindings();
 	auto right_projection_map = std::move(join.right_projection_map);
+	join.left_projection_map.clear();
 	join.right_projection_map.clear();
 
 	// The join takes the place of the LEFT join against the key domain.
@@ -1983,6 +1982,9 @@ bool DuplicateEliminatedDomainOptimizer::TryPullUpOuterDomainJoin(unique_ptr<Log
 	for (idx_t depth = chain.size(); depth-- > 0;) {
 		auto &node = chain[depth].get();
 		if (node.type != LogicalOperatorType::LOGICAL_PROJECTION) {
+			auto &inner = node.Cast<LogicalComparisonJoin>();
+			inner.left_projection_map.clear();
+			inner.right_projection_map.clear();
 			node.ResolveOperatorTypesFromChildren();
 			continue;
 		}
