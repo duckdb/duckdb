@@ -263,6 +263,8 @@ TEST_CASE("Optional STRUCT filters retain the unary column contract", "[optimize
 		                                    Value::STRUCT({{"x", Value::INTEGER(1)}, {"y", Value::INTEGER(2)}})));
 		REQUIRE_FALSE(filter.EvaluateWithConstant(
 		    *con.context, Value::STRUCT({{"x", Value::INTEGER(-1)}, {"y", Value::INTEGER(2)}})));
+		REQUIRE_FALSE(filter.EvaluateWithConstant(
+		    *con.context, Value::STRUCT({{"x", Value::INTEGER(1)}, {"y", Value::INTEGER(-2)}})));
 	};
 	check_predicates(get.table_filters.GetFilterByColumnIndex(ProjectionIndex(0)).Cast<ExpressionFilter>());
 	Optimizer optimizer(*planner.binder, *con.context);
@@ -285,7 +287,9 @@ TEST_CASE("Optional STRUCT filters retain the unary column contract", "[optimize
 	deserializer.Begin();
 	auto copy = TableFilterSet::Deserialize(deserializer);
 	deserializer.End();
-	check_predicates(copy.GetFilterByColumnIndex(ProjectionIndex(0)).Cast<ExpressionFilter>());
+	auto copied_filter =
+	    ExpressionFilter::FromTableFilter(copy.GetFilterByColumnIndex(ProjectionIndex(0)), column_type);
+	check_predicates(*copied_filter);
 	con.Rollback();
 }
 
