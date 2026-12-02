@@ -202,7 +202,11 @@ static void DeduplicateGroupingAliases(LogicalOperator &input, const RelationSta
 	static constexpr idx_t MAX_VISITED_OPERATORS = 1024;
 	for (idx_t visited = 0; visited < MAX_VISITED_OPERATORS; visited++) {
 		auto &op = *current;
-		if (aliases.size() < 2) {
+		idx_t mapped_count = 0;
+		for (auto &alias : aliases) {
+			mapped_count += alias.mapped_index.IsValid();
+		}
+		if (mapped_count < 2) {
 			break;
 		}
 		if (op.type == LogicalOperatorType::LOGICAL_PROJECTION && op.children.size() == 1) {
