@@ -46,6 +46,7 @@
 #include "duckdb/storage/table_io_manager.hpp"
 #include "duckdb/storage/table/column_segment.hpp"
 #include "duckdb/storage/table/data_table_info.hpp"
+#include "duckdb/storage/table/row_group_collection.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/parser/tableref/basetableref.hpp"
@@ -140,8 +141,6 @@ struct IndexScanLocalState : public LocalTableFunctionState {
 	ColumnFetchState fetch_state;
 	//! The current position in the local storage scan.
 	TableScanState scan_state;
-	//! The column IDs of the local storage scan.
-	vector<StorageIndex> column_ids;
 	bool in_charge_of_final_stretch {false};
 	idx_t rows_scanned = 0;
 };
@@ -223,17 +222,14 @@ public:
 		}
 		l_state->scan_state.options.force_fetch_row = Settings::Get<DebugForceFetchRowSetting>(context.client);
 
-		// Initialize the local storage scan.
+		// Capture the local scan bounds before fetching persistent rows.
 		auto &bind_data = input.bind_data->Cast<TableScanBindData>();
 		auto &duck_table = bind_data.table.Cast<DuckTableEntry>();
 		auto &storage = duck_table.GetStorage();
 		auto &local_storage = LocalStorage::Get(context.client, duck_table.catalog);
 
-		for (const auto &col_idx : input.column_indexes) {
-			l_state->column_ids.push_back(bind_data.table.GetStorageIndex(col_idx));
-		}
-		l_state->scan_state.Initialize(l_state->column_ids, context.client, input.filters.get());
-		local_storage.InitializeScan(context.client, storage, l_state->scan_state.local_state, input.filters);
+		l_state->scan_state.Initialize(column_ids, context.client, input.filters.get());
+		local_storage.InitializeScanState(context.client, storage, l_state->scan_state.local_state);
 		return std::move(l_state);
 	}
 
@@ -280,7 +276,7 @@ public:
 			auto phase_to_be_performed = ExecutionPhase::NONE;
 			{
 				// Synchronize changes to the shared global state.
-				lock_guard<mutex> l(index_scan_lock);
+				unique_lock<mutex> l(index_scan_lock);
 				if (!finished_first_phase) {
 					l_state.batch_index = next_batch_index;
 					next_batch_index++;
@@ -298,6 +294,9 @@ public:
 					// The local rows form their own batch after all row ID batches.
 					l_state.batch_index = next_batch_index;
 					phase_to_be_performed = ExecutionPhase::LOCAL_STORAGE;
+					l.unlock();
+					// Derive the local filter flags after this worker's last persistent fetch.
+					RowGroupCollection::InitializeFirstRowGroup(l_state.scan_state.local_state);
 				} else if (l_state.in_charge_of_final_stretch) {
 					phase_to_be_performed = ExecutionPhase::LOCAL_STORAGE;
 				}
@@ -312,15 +311,21 @@ public:
 				// Scan (in parallel) storage
 				auto row_id_data = reinterpret_cast<data_ptr_t>(row_ids.data() + offset);
 				Vector local_vector(LogicalType::ROW_TYPE, row_id_data, scan_count);
+				auto &filters = l_state.scan_state.GetFilterInfo();
+				optional_ptr<ScanFilterInfo> pruning_filters;
+				if (filters.GetFilterList().size() > 1) {
+					pruning_filters = filters;
+				}
 
-				if (CanRemoveFilterColumns()) {
-					l_state.all_columns.Reset();
-					storage.Fetch(tx, l_state.all_columns, column_ids, local_vector, scan_count, l_state.fetch_state);
-					FilterFetchedRows(l_state.scan_state.GetFilterInfo(), l_state.all_columns);
-					output.ReferenceColumns(l_state.all_columns, projection_ids);
-				} else {
-					storage.Fetch(tx, output, column_ids, local_vector, scan_count, l_state.fetch_state);
-					FilterFetchedRows(l_state.scan_state.GetFilterInfo(), output);
+				const bool remove_filter_columns = CanRemoveFilterColumns();
+				auto &result = remove_filter_columns ? l_state.all_columns : output;
+				if (remove_filter_columns) {
+					result.Reset();
+				}
+				storage.Fetch(tx, result, column_ids, local_vector, scan_count, l_state.fetch_state, pruning_filters);
+				FilterFetchedRows(filters, result);
+				if (remove_filter_columns) {
+					output.ReferenceColumns(result, projection_ids);
 				}
 
 				l_state.rows_scanned += scan_count;

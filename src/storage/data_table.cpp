@@ -596,7 +596,8 @@ TableStorageInfo DataTable::GetStorageInfo() const {
 // Fetch
 //===--------------------------------------------------------------------===//
 void DataTable::Fetch(DuckTransaction &transaction, DataChunk &result, const vector<StorageIndex> &column_ids,
-                      const Vector &row_identifiers, idx_t fetch_count, ColumnFetchState &state) {
+                      const Vector &row_identifiers, idx_t fetch_count, ColumnFetchState &state,
+                      optional_ptr<ScanFilterInfo> pruning_filters) {
 	D_ASSERT(row_identifiers.GetVectorType() == VectorType::FLAT_VECTOR);
 	auto row_ids = FlatVector::GetData<row_t>(row_identifiers);
 
@@ -611,7 +612,7 @@ void DataTable::Fetch(DuckTransaction &transaction, DataChunk &result, const vec
 
 	if (!has_local) {
 		// All committed rows — fast path (common case).
-		row_groups->Fetch(transaction, result, column_ids, row_identifiers, fetch_count, state);
+		row_groups->Fetch(transaction, result, column_ids, row_identifiers, fetch_count, state, pruning_filters);
 		return;
 	}
 
