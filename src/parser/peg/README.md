@@ -378,8 +378,8 @@ original statement with the tokens of the edit in place (`EditedTokensMatch`); o
 The generic repairs go through the same gate: `Did you mean "X"?`, `Missing "X"`, `Unexpected "X"`, quoting a
 keyword, a moved clause, split and joined words are edits of the statement, and each is only worded as a repair if
 the edited statement parses. A clause is not moved across the start of another query: the second `FROM` of
-`SELECT 1 UNION ALL SELECT c FROM t2 WHERE c > 1 FROM t` is not moved in front of `UNION`, into the first branch. A misspelled keyword whose correction gets the parser further but leaves another error
-is described instead (`"SELCT" is not a keyword here, expected "SELECT"`).
+`SELECT 1 UNION ALL SELECT c FROM t2 WHERE c > 1 FROM t` is not moved in front of `UNION`, into the first branch. A repair that is found and does not parse leaves nothing in the message: the tokens the grammar expects are listed
+instead.
 
 The statements that parsed are attached to the error for tools and agents:
 
@@ -388,7 +388,7 @@ The statements that parsed are attached to the error for tools and agents:
 | `suggested_statements` | JSON array of statement texts: the failing statement, repaired; one entry per alternative, in the order the hint names them; absent if the hint only describes the error |
 | `failing_statement_offset`, `failing_statement_length` | the byte range of the failing statement in the query text, from its first token up to its semicolon or the end of the text (a comment behind its last token is part of it); present whenever `suggested_statements` is |
 | `suggestion_verified` | `parse`: each suggested statement was parsed before it was shown |
-| `suggestion_suppressed` | why a repair was found but not suggested (`the statement has another error`, `the suggestion does not parse`, `the statement has more than one repair`) |
+| `suggestion_suppressed` | why a repair was found but not suggested (`the statement has another error`, `the suggestion does not parse`, `the statement has more than one repair`, `the repair may not be what was meant`) |
 | `recovery_rule` | the name of the recovery rule that gave the hint |
 
 A query text can hold several statements. A hint is computed from the failing statement only: its tokens are cut out
@@ -420,7 +420,7 @@ wins (files in alphabetical order, lines from top to bottom).
 
 Hints are tried in this order:
 
-1. a token that is written twice (`WHERE WHERE`), the one repair that cannot change what a statement means,
+1. a word that is written twice (`WHERE WHERE`),
 2. the regular recovery rules,
 3. the generic repairs of `syntax_error.cpp` (quoting a keyword, correcting a misspelled keyword, a missing or stray
    token, a misplaced clause, ...),
@@ -434,36 +434,43 @@ Hints are tried in this order:
 A recovery rule provides the hint line of the syntax error and its location, and its name is added to the extra info
 of the error as `recovery_rule`.
 
-### Repairs must not change what a statement means
+### When a repair is suggested
 
-A hint that names a concrete repair (`Missing "X"`, `Unexpected "X"`, `Did you mean "X"?`, `X must come before Y`,
-quoting) is only given when following it cannot silently turn the statement into a different one. A repair that
-parses is not enough: where more than one repair parses and they mean different things, the hint describes the
-problem instead, or the list of expected tokens is shown. The generic repairs follow these rules, all of which ask
-the grammar and none of which lists SQL keywords:
+What is verified for every suggested statement is that it parses. That it means what was meant is a goal, not a
+guarantee: the rules below serve it, and the tests pin them. A statement is only suggested for a repair that is the
+only one of its kind that parses and for which none of these rules finds a way to change what the statement means.
+Every other repair is named without a statement (`Missing "X"`, `Unexpected "X"`, `X must come before Y`,
+`suggestion_suppressed` says why), or the tokens the grammar expects are listed. Every bound on the number of
+parses that a rule spends means "not known" when it is reached, which is no suggestion. The rules ask the grammar,
+and none of them lists SQL keywords:
 
 - A clause is only moved if its keyword starts a clause of the statement, or of the bracketed part it is in.
   `CompiledGrammar::IsClauseKeyword` derives this from the grammar: the keyword is the first literal of a rule that
   is an optional element of a sequence (`WhereClause?` in `SimpleSelect`), outside of expressions, of nested
   brackets and of repeated items. Operators, aliases and sort directions (`AND`, `AS`, `DESC`) are never moved.
+  A clause that may belong to a set operation as a whole (`... UNION SELECT ... LIMIT 3 WHERE ...`) is not moved
+  into its last branch: the order of the clauses is named and no statement is suggested.
 - A closing bracket is only suggested where it is the only place that parses. Otherwise the open bracket is named
   with its position, and a closing bracket without an opening one is reported as such instead of as stray.
-- At the end of the input nothing is inserted: the statement is incomplete, and closing a bracket or adding a
-  keyword there would run the part that was written.
-- A comma is suggested in front of something that starts an item, and not after a word that was read as an alias
-  (`SELECT a b c`: is `b` a column or an alias?). There the missing comma is named and no statement is suggested.
-- A token is not called stray if it is a value or an operator by itself (`x NULL` is more likely `x IS NULL` than
-  `x`), or if a keyword the grammar expects fits in its place (`UNION BOTH`).
-- A repair that replaces or removes a keyword is only suggested if the statement has no other reading there
-  (`ResolveKeywordChoice`): the statement is also parsed without that keyword and without the keyword in front of
-  it, and if one of these parses to a different statement, the hint names what does not go together and suggests
-  nothing. `FULL LEFT JOIN` parses as `FULL OUTER JOIN`, as `FULL JOIN` and as `LEFT JOIN`:
-  `FULL and LEFT cannot be combined here: use only one of them`. The same holds for `LEFT SEMI JOIN`,
-  `ORDER BY a ASC DESC` and `NULLS FIRST LAST`. Two readings that parse to the same statement
-  are one (`CREATE TEMP TEMPORARY TABLE`), and a word that is written twice is removed as before. A token that is
-  missing in front of a keyword (`CREATE REPLACE TABLE` lacks `OR`) is still suggested unless both keywords can go.
-- A misspelled word is corrected to the closest keyword that fits. If several are equally close (`DSC`: `ASC` or
-  `DESC`), they are listed and none is chosen.
+- At the end of the input and in front of a semicolon nothing is inserted: the statement is incomplete, and closing
+  a bracket or adding a keyword there would run the part that was written.
+- A missing comma or keyword is inserted only if no other repair of one token parses at the failing token: another
+  token inserted, the failing token or the word in front of it removed or replaced by a keyword the grammar
+  expects. `SELECT 1 2` parses with a comma and with an operator, `CREATE REPLACE TABLE` with `OR` and without
+  `REPLACE`: the token is named (`Missing ","`, `Missing "OR"`) and no statement is suggested.
+- A token is only removed if it is the token in front of it written again and says nothing the second time: a
+  keyword that is no value and no operator where only an expression fits (`SELECT SELECT`, `FROM FROM`), or a
+  comma. Any other token the statement parses without is named and stays (`NULLS NOT FIRST`, `x AND AND y`,
+  `FROM t WITH (NOLOCK)`), and it is not called stray if it is an operator by itself or if a keyword the grammar
+  expects fits in its place (`UNION BOTH`).
+- A keyword is never replaced by another keyword: it was written on purpose (`BETWEEN 1 OR 5`, `GROUP WITH a`).
+  The tokens the grammar expects are listed.
+- A word that is no keyword is corrected to a keyword that is spelled like it only if that is the one such keyword
+  that makes the statement parse. If several do (`DSC`: `ASC` or `DESC`), they are listed and none is chosen. A
+  keyword of two letters has to start like the word or be the word with its letters swapped (`XOR` is not `OR`).
+- Two keywords of which each fits where the other stands and of which either can go exclude each other, and the
+  hint says so: `FULL and LEFT cannot be combined here: use only one of them` (`ORDER BY a ASC DESC`,
+  `NULLS FIRST LAST`).
 - A keyword that parses as a quoted name is suggested for quoting only where nothing but a plain name fits (a column
   that is defined, the columns of `INSERT`, an alias, the name of a CTE), which is decided by parsing: the statement
   does not parse with a qualified name in that place. Where a column or a table may be meant (the select list,
