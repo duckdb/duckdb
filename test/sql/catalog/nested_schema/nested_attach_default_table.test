@@ -3,7 +3,7 @@
 # group: [nested_schema]
 
 statement ok
-ATTACH '{TEST_DIR}/nested_attach_default_table.db' AS dt;
+ATTACH '{TEST_DIR}/nested_attach_default_table.db' AS dt (STORAGE_VERSION 'v2.0.0');
 
 statement ok
 CREATE SCHEMA dt.child;

@@ -3,6 +3,12 @@
 # group: [nested_schema]
 
 statement ok
+ATTACH ':memory:' AS mem;
+
+statement ok
+USE mem;
+
+statement ok
 CREATE SCHEMA s1;
 
 statement ok
