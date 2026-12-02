@@ -57,6 +57,20 @@ TEST_CASE("SliceInPlace matches a per-row copy at any offsets", "[validity]") {
 	}
 }
 
+TEST_CASE("SliceInPlace from a mask onto itself at the same offset", "[validity]") {
+	constexpr idx_t MASK_ROWS = 2 * ValidityMask::BITS_PER_VALUE + 9;
+	std::mt19937_64 rng(42);
+	const auto initial = MakeMask(MASK_ROWS, rng);
+	const idx_t offsets[] = {0, 1, 64, 65};
+	for (const auto offset : offsets) {
+		ValidityMask mask(initial, MASK_ROWS);
+		mask.SliceInPlace(mask, offset, offset, MASK_ROWS - offset);
+		for (idx_t row = 0; row < MASK_ROWS; row++) {
+			REQUIRE(mask.RowIsValid(row) == initial.RowIsValid(row));
+		}
+	}
+}
+
 TEST_CASE("SliceInPlace up to the end of the source and target buffers", "[validity]") {
 	std::mt19937_64 rng(42);
 	const idx_t capacities[] = {1, 63, 64, 128, 129};

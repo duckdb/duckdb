@@ -181,6 +181,10 @@ void ValidityMask::SliceInPlace(const ValidityMask &other, idx_t target_offset, 
 	EnsureWritable();
 	auto target_validity = GetData();
 	auto source_validity = other.GetData();
+	if (target_validity == source_validity && target_offset == source_offset) {
+		// slicing a buffer onto itself
+		return;
+	}
 	D_ASSERT(!source_validity || target_validity != source_validity || target_offset + count <= source_offset ||
 	         source_offset + count <= target_offset);
 	if (IsAligned(source_offset) && IsAligned(target_offset)) {
