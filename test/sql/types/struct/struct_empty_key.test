@@ -120,6 +120,23 @@ SELECT i, j FROM v21.t;
 ----
 1	{'': 1}
 
+# EXPORT DATABASE cannot write the type of a column with an empty member name: "" does not parse
+statement error
+EXPORT DATABASE v21 TO '{TEST_DIR}/struct_empty_key_export';
+----
+<REGEX>:.*Binder Error: Failed to export database: column "s" of table "tbl" has the type STRUCT\("" INTEGER\).*
+
+statement ok
+DROP TABLE v21.tbl;
+
+statement ok
+CREATE TABLE v21.tbl AS SELECT {'': 1, 'a': 2} AS s;
+
+statement error
+EXPORT DATABASE v21 TO '{TEST_DIR}/struct_empty_key_export';
+----
+<REGEX>:.*Binder Error: Failed to export database: column "s" of table "tbl" has the type STRUCT\("" INTEGER, a INTEGER\).*
+
 statement ok
 DETACH v21;
 
