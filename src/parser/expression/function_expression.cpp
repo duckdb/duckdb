@@ -206,6 +206,7 @@ unique_ptr<ParsedExpression> FunctionExpression::Deserialize(Deserializer &deser
 		result->arguments.reserve(children.size());
 		for (auto &child : children) {
 			auto name = Identifier::FromSerializedName(child->GetAlias().GetIdentifierName());
+			child->SetAlias(name);
 			result->arguments.emplace_back(std::move(name), std::move(child));
 		}
 

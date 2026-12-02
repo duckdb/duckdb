@@ -28,7 +28,7 @@ bool TypeExpression::IsSQLType(LogicalTypeId id) {
 
 bool TypeExpression::HasEmptyStructMemberName(const LogicalType &type) {
 	return TypeVisitor::Contains(type, [](const LogicalType &child) {
-		if (child.id() != LogicalTypeId::STRUCT) {
+		if (child.id() != LogicalTypeId::STRUCT || !child.HasParameters()) {
 			return false;
 		}
 		for (auto &entry : StructType::GetChildTypes(child)) {

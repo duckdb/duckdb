@@ -88,6 +88,29 @@ CREATE TABLE v15.tbl AS SELECT {'': 42} AS s;
 ----
 STRUCT columns with only empty member names are not supported in storage versions prior to v2.0.0
 
+# but their views and macros keep the empty member name
+statement ok
+CREATE OR REPLACE VIEW v15.v AS SELECT {'': 42, 'a': 1} AS s, sum(1) OVER () AS w;
+
+statement ok
+CREATE OR REPLACE MACRO v15.m(x) AS {'': x};
+
+statement ok
+DETACH v15;
+
+statement ok
+ATTACH '{TEST_DIR}/struct_empty_key_v15.db' AS v15 (READ_ONLY);
+
+query III
+SELECT typeof(s), s, w FROM v15.v;
+----
+STRUCT("" INTEGER, a INTEGER)	{'': 42, 'a': 1}	1
+
+query II
+SELECT v15.main.m(42), typeof(v15.main.m(42));
+----
+{'': 42}	STRUCT("" INTEGER)
+
 statement ok
 DETACH v15;
 

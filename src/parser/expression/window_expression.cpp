@@ -161,6 +161,7 @@ unique_ptr<ParsedExpression> WindowExpression::Deserialize(Deserializer &deseria
 		result->arguments.reserve(children.size());
 		for (auto &child : children) {
 			auto name = Identifier::FromSerializedName(child->GetAlias().GetIdentifierName());
+			child->SetAlias(name);
 			result->arguments.emplace_back(std::move(name), std::move(child));
 		}
 		// Mark this function expression as a legacy function call, so that the binder can handle it accordingly.
