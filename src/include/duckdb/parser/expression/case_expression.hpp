@@ -52,7 +52,7 @@ public:
 	const vector<CaseCheck> &CaseChecks() const {
 		return case_checks;
 	}
-	//! Expand the simple operand into each comparison for pre-v2.1 storage.
+	//! Expand a simple CASE into its searched WHEN predicates.
 	void ConvertToSearched();
 	bool UseLegacySerialization() const {
 		return case_operand != nullptr;

@@ -1,4 +1,5 @@
 #include "duckdb/parser/expression/case_expression.hpp"
+#include "duckdb/parser/expression/conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_case_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
@@ -12,17 +13,44 @@ BindResult ExpressionBinder::BindExpression(CaseExpression &expr, idx_t depth) {
 	unique_ptr<Expression> operand;
 	bool share_operand = false;
 	vector<pair<unique_ptr<Expression>, unique_ptr<Expression>>> checks;
-	if (expr.CaseOperand()) {
-		operand = BindChild(expr.CaseOperandMutable(), depth, error);
-		if (error.HasError()) {
-			return BindResult(std::move(error));
-		}
-		// Even without a volatile scalar call, a subquery can sample or choose an unordered row.
-		share_operand = operand->IsVolatile() || operand->HasSubquery();
+	// A grouped predicate can be NULL when the operand is present in a different grouping set.
+	// Try the complete WHEN condition first, then its individual alternatives.
+	unique_ptr<ParsedExpression> searched;
+	if (expr.CaseOperand() && HasCompoundGroups()) {
+		searched = expr.Copy();
+		searched->Cast<CaseExpression>().ConvertToSearched();
 	}
-	for (auto &arm : expr.SimpleChecksMutable()) {
+	for (idx_t arm_idx = 0; arm_idx < expr.SimpleChecks().size(); arm_idx++) {
+		auto &arm = expr.SimpleChecksMutable()[arm_idx];
+		optional_ptr<ParsedExpression> predicate;
+		if (searched) {
+			predicate = searched->Cast<CaseExpression>().CaseChecks()[arm_idx].when_expr.get();
+			auto group = TryBindCasePredicate(*predicate, depth);
+			if (group) {
+				checks.emplace_back(std::move(group), BindChild(arm.then_expr, depth, error));
+				continue;
+			}
+		}
 		vector<unique_ptr<Expression>> conditions;
-		for (auto &test : arm.when) {
+		for (idx_t i = 0; i < arm.when.size(); i++) {
+			if (predicate && arm.when.size() > 1) {
+				auto &alternative = predicate->Cast<ConjunctionExpression>().GetChildren()[i];
+				auto group = TryBindCasePredicate(*alternative, depth);
+				if (group) {
+					conditions.push_back(std::move(group));
+					continue;
+				}
+			}
+			// Bind the bare operand only if a comparison needs it. It need not be a grouping key itself.
+			if (!operand) {
+				operand = BindChild(expr.CaseOperandMutable(), depth, error);
+				if (!operand) {
+					return BindResult(std::move(error));
+				}
+				// A subquery can sample or choose an unordered row even without a volatile scalar call.
+				share_operand = operand->IsVolatile() || operand->HasSubquery();
+			}
+			auto &test = arm.when[i];
 			auto rhs = BindChild(test.expression, depth, error);
 			if (!rhs) {
 				return BindResult(std::move(error));

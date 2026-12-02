@@ -167,6 +167,10 @@ public:
 	virtual bool MatchesGroupWithoutSubquery(ParsedExpression &expr);
 	//! Whether this scope groups by an expression other than a plain column reference
 	virtual bool HasCompoundGroups();
+	//! Resolve a simple CASE predicate supplied by a repeatable grouping key in this scope.
+	virtual unique_ptr<Expression> TryBindCasePredicate(ParsedExpression &predicate, idx_t depth) {
+		return nullptr;
+	}
 
 	//! Whether the name matches a select-list alias of this scope. Such a scope owns the name even
 	//! though qualification cannot resolve it, and it is the one that reports any error.
