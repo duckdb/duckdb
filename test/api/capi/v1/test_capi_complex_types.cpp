@@ -1178,7 +1178,7 @@ TEST_CASE("C API struct with empty member names cannot bypass the storage versio
 	REQUIRE(duckdb_execute_prepared(stmt, &result) == DuckDBError);
 	REQUIRE(StringUtil::Contains(
 	    string(duckdb_result_error(&result)),
-	    "STRUCT columns with only empty member names are not supported in storage versions prior to v2.0.0"));
+	    "STRUCT columns with only empty member names are not supported in storage versions prior to v2.1.0"));
 
 	duckdb_destroy_result(&result);
 	duckdb_destroy_prepare(&stmt);
