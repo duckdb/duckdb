@@ -376,7 +376,7 @@ void Binder::BindView(ClientContext &context, const SelectStatement &stmt, const
 }
 
 void Binder::BindCreateViewInfo(Catalog &catalog, CreateViewInfo &base) {
-	NormalizeLegacyCase(catalog, base);
+	LegacyCase::Normalize(catalog, base);
 	// references to the view's own catalog are resolved through the view's search path anyway - drop the qualifier so
 	// the view keeps working when the database is attached under a different alias
 	auto &view_catalog = base.GetQualifiedName().Catalog();
@@ -482,7 +482,7 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 	vector_of_logical_type_set_t type_overloads;
 	auto &base = info.Cast<CreateMacroInfo>();
 	CheckMacroStorageVersion(catalog, base);
-	NormalizeLegacyCase(catalog, base);
+	LegacyCase::Normalize(catalog, base);
 	for (auto &function : base.macros) {
 		if (!store_types) {
 			for (const auto &type : function->types) {
@@ -763,7 +763,7 @@ SchemaCatalogEntry &Binder::BindCreateTriggerInfo(CreateTriggerInfo &create_trig
 	create_trigger_info.temporary = table.temporary;
 
 	auto &schema = BindCreateSchema(create_trigger_info);
-	NormalizeLegacyCase(schema.ParentCatalog(), create_trigger_info);
+	LegacyCase::Normalize(schema.ParentCatalog(), create_trigger_info);
 
 	// Block trigger creation on databases with an older storage version
 	auto &catalog = Catalog::GetCatalog(context, create_trigger_info.GetQualifiedName().Catalog());
@@ -1037,7 +1037,7 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 			stmt.info->temporary = true;
 		}
 		properties.RegisterDBModify(table.catalog, context, DatabaseModificationType::CREATE_INDEX);
-		NormalizeLegacyCase(table.catalog, create_index_info);
+		LegacyCase::Normalize(table.catalog, create_index_info);
 		result.plan = table.catalog.BindCreateIndex(*this, stmt, table, std::move(plan));
 		break;
 	}

@@ -52,13 +52,13 @@ static bool RequiresLegacyCase(Catalog &catalog, bool temporary) {
 	return !storage.InMemory() && storage.GetStorageVersion() < StorageVersion::V2_1_0;
 }
 
-void NormalizeLegacyCase(CatalogEntry &entry, ParsedExpression &expression) {
+void LegacyCase::Normalize(CatalogEntry &entry, ParsedExpression &expression) {
 	if (RequiresLegacyCase(entry.ParentCatalog(), entry.temporary)) {
 		RewriteSimpleCases(expression);
 	}
 }
 
-void NormalizeLegacyCase(Catalog &catalog, CreateInfo &info) {
+void LegacyCase::Normalize(Catalog &catalog, CreateInfo &info) {
 	if (!RequiresLegacyCase(catalog, info.temporary)) {
 		return;
 	}
