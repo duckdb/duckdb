@@ -89,17 +89,26 @@ void CTEJoinFilterPusher::Optimize(LogicalOperator &op) {
 		return;
 	}
 
-	cte_info_map.clear();
-	FindCandidates(op);
+	unordered_map<TableIndex, vector<reference<CTEJoinFilter>>> filters_by_target;
+	for (auto &filter : join_filters) {
+		filters_by_target[filter.target].push_back(filter);
+	}
 	vector<TableIndex> targets;
 	for (auto &entry : cte_info_map) {
-		targets.push_back(entry.second->materialized_cte.Cast<LogicalMaterializedCTE>().table_index);
+		auto target = entry.second->materialized_cte.Cast<LogicalMaterializedCTE>().table_index;
+		if (filters_by_target.count(target)) {
+			targets.push_back(target);
+		}
 	}
 	unordered_map<TableIndex, RelationStats> restricted_stats;
+	bool refresh_candidates = false;
 	for (auto target : targets) {
-		// Producer rewrites invalidate operator references and cached statistics.
-		cte_info_map.clear();
-		FindCandidates(op);
+		if (refresh_candidates) {
+			// Producer rewrites invalidate operator references and consumer dependencies.
+			cte_info_map.clear();
+			FindCandidates(op);
+			refresh_candidates = false;
+		}
 		auto target_entry = cte_info_map.find(to_string(target.index));
 		if (target_entry == cte_info_map.end() || !HasValidDependency(*target_entry->second)) {
 			continue;
@@ -117,8 +126,9 @@ void CTEJoinFilterPusher::Optimize(LogicalOperator &op) {
 		optional_ptr<CTEJoinFilter> best;
 		CardinalityValue best_fraction(1);
 		CardinalityValue best_source_count(0);
-		for (auto &filter : join_filters) {
-			if (filter.target != target || filter.target_scan != cte.filter_dependency->row_scan) {
+		for (auto &filter_ref : filters_by_target.at(target)) {
+			auto &filter = filter_ref.get();
+			if (filter.target_scan != cte.filter_dependency->row_scan) {
 				continue;
 			}
 			optional_ptr<const RelationStats> source_stats;
@@ -218,6 +228,7 @@ void CTEJoinFilterPusher::Optimize(LogicalOperator &op) {
 		join->children.push_back(std::move(cte.children[0]));
 		join->children.push_back(std::move(source_plan));
 		cte.children[0] = std::move(join);
+		refresh_candidates = true;
 	}
 	return;
 }
