@@ -10,29 +10,48 @@
 
 namespace duckdb {
 
-static bool TryMapProjectionGroups(LogicalOperator &op, vector<idx_t> &groups) {
-	auto child_bindings = op.children[0]->GetColumnBindings();
-	column_binding_map_t<idx_t> child_indexes;
-	child_indexes.reserve(child_bindings.size());
-	for (idx_t i = 0; i < child_bindings.size(); i++) {
-		child_indexes.emplace(child_bindings[i], i);
-	}
-	vector<idx_t> mapped;
-	mapped.reserve(groups.size());
-	for (auto index : groups) {
-		if (index >= op.expressions.size()) {
-			return false;
+class ProjectionGroupMapper {
+public:
+	explicit ProjectionGroupMapper(LogicalOperator &projection) : projection(projection) {
+		auto child_bindings = projection.children[0]->GetColumnBindings();
+		child_indexes.reserve(child_bindings.size());
+		for (idx_t i = 0; i < child_bindings.size(); i++) {
+			child_indexes.emplace(child_bindings[i], i);
 		}
-		auto &expr = *op.expressions[index];
+	}
+
+public:
+	optional_idx GetChildIndex(idx_t index) const {
+		if (index >= projection.expressions.size()) {
+			return {};
+		}
+		auto &expr = *projection.expressions[index];
 		if (expr.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
-			return false;
+			return {};
 		}
 		auto &column = expr.Cast<BoundColumnRefExpression>();
 		auto match = child_indexes.find(column.Binding());
 		if (column.Depth() != 0 || match == child_indexes.end()) {
+			return {};
+		}
+		return match->second;
+	}
+
+private:
+	LogicalOperator &projection;
+	column_binding_map_t<idx_t> child_indexes;
+};
+
+static bool TryMapProjectionGroups(LogicalOperator &op, vector<idx_t> &groups) {
+	ProjectionGroupMapper mapper(op);
+	vector<idx_t> mapped;
+	mapped.reserve(groups.size());
+	for (auto index : groups) {
+		auto child_index = mapper.GetChildIndex(index);
+		if (!child_index.IsValid()) {
 			return false;
 		}
-		mapped.push_back(match->second);
+		mapped.push_back(child_index.GetIndex());
 	}
 	groups = std::move(mapped);
 	return true;
@@ -135,20 +154,66 @@ CardinalityValue RelationStatisticsHelper::EstimateGroupCardinality(LogicalOpera
 	return estimate;
 }
 
+struct GroupingAlias {
+	idx_t group_index;
+	optional_idx mapped_index;
+};
+
+static void MergeGroupingAliases(vector<GroupingAlias> &aliases, const RelationStats &input_stats) {
+	unordered_map<idx_t, idx_t> factors;
+	factors.reserve(aliases.size());
+	auto domain = [&](idx_t index) {
+		auto count = input_stats.columns[index].current_domain.distinct_count;
+		return count.IsZero() ? CardinalityValue(1) : count;
+	};
+	idx_t distinct_count = 0;
+	for (auto &alias : aliases) {
+		if (!alias.mapped_index.IsValid()) {
+			aliases[distinct_count++] = alias;
+			continue;
+		}
+		auto entry = factors.emplace(alias.mapped_index.GetIndex(), distinct_count);
+		if (entry.second) {
+			aliases[distinct_count++] = alias;
+		} else {
+			auto &existing = aliases[entry.first->second].group_index;
+			if (domain(existing) > domain(alias.group_index)) {
+				existing = alias.group_index;
+			}
+		}
+	}
+	aliases.resize(distinct_count);
+}
+
 static void DeduplicateGroupingAliases(LogicalOperator &input, const RelationStats &input_stats, vector<idx_t> &groups,
                                        RelationStatsExtractor &extractor) {
 	if (groups.size() < 2) {
 		return;
 	}
 	// Keep aliases proved along this row stream, even if traversal stops; retain the filtered input's domains.
-	auto mapped = groups;
+	vector<GroupingAlias> aliases;
+	aliases.reserve(groups.size());
+	for (auto index : groups) {
+		aliases.push_back({index, optional_idx(index)});
+	}
+	MergeGroupingAliases(aliases, input_stats);
 	optional_ptr<LogicalOperator> current = input;
 	unordered_map<TableIndex, reference<LogicalOperator>> local_definitions;
 	static constexpr idx_t MAX_VISITED_OPERATORS = 1024;
 	for (idx_t visited = 0; visited < MAX_VISITED_OPERATORS; visited++) {
 		auto &op = *current;
-		if (op.type == LogicalOperatorType::LOGICAL_PROJECTION && op.children.size() == 1 &&
-		    TryMapProjectionGroups(op, mapped)) {
+		if (aliases.size() < 2) {
+			break;
+		}
+		if (op.type == LogicalOperatorType::LOGICAL_PROJECTION && op.children.size() == 1) {
+			ProjectionGroupMapper mapper(op);
+			for (auto &alias : aliases) {
+				if (alias.mapped_index.IsValid()) {
+					alias.mapped_index = mapper.GetChildIndex(alias.mapped_index.GetIndex());
+				}
+			}
+			// Unresolved expressions remain independent; keep aliases proved before they became unresolved.
+			MergeGroupingAliases(aliases, input_stats);
 			current = *op.children[0];
 			continue;
 		}
@@ -169,35 +234,22 @@ static void DeduplicateGroupingAliases(LogicalOperator &input, const RelationSta
 		if (op.type == LogicalOperatorType::LOGICAL_FILTER && op.children.size() == 1) {
 			auto &filter = op.Cast<LogicalFilter>();
 			if (!filter.projection_map.empty()) {
-				for (auto &index : mapped) {
-					index = filter.projection_map[index];
+				for (auto &alias : aliases) {
+					if (alias.mapped_index.IsValid()) {
+						alias.mapped_index = filter.projection_map[alias.mapped_index.GetIndex()];
+					}
 				}
+				MergeGroupingAliases(aliases, input_stats);
 			}
 			current = *op.children[0];
 			continue;
 		}
 		break;
 	}
-	vector<idx_t> distinct_groups;
-	distinct_groups.reserve(groups.size());
-	unordered_map<idx_t, idx_t> factors;
-	factors.reserve(groups.size());
-	auto domain = [&](idx_t index) {
-		auto count = input_stats.columns[index].current_domain.distinct_count;
-		return count.IsZero() ? CardinalityValue(1) : count;
-	};
-	for (idx_t i = 0; i < mapped.size(); i++) {
-		auto entry = factors.emplace(mapped[i], distinct_groups.size());
-		if (entry.second) {
-			distinct_groups.push_back(groups[i]);
-		} else {
-			auto &existing = distinct_groups[entry.first->second];
-			if (domain(existing) > domain(groups[i])) {
-				existing = groups[i];
-			}
-		}
+	groups.clear();
+	for (auto &alias : aliases) {
+		groups.push_back(alias.group_index);
 	}
-	groups = std::move(distinct_groups);
 }
 
 static optional_ptr<const RelationColumnStats> GetSelectedValueStats(const Expression &expression,
