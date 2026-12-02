@@ -18,6 +18,7 @@
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/secret/secret_manager.hpp"
 #include "duckdb/logging/log_manager.hpp"
+#include "duckdb/logging/log_type.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/profiler/metrics_manager.hpp"
 
@@ -366,7 +367,8 @@ void ExtensionLoader::RegisterSecretType(SecretType secret_type) {
 }
 
 void ExtensionLoader::RegisterLogType(unique_ptr<LogType> type) {
-	db.GetLogManager().RegisterLogType(std::move(type), *this);
+	type->extension_name = GetRegisteredExtensionName().GetIdentifierName();
+	db.GetLogManager().RegisterLogType(std::move(type));
 }
 
 void ExtensionLoader::RegisterCastFunction(const LogicalType &source, const LogicalType &target,

@@ -8,7 +8,7 @@
 namespace duckdb {
 
 void DuckDBLogTypesFun::RegisterFunction(BuiltinFunctions &set) {
-	set.AddFunction(SimpleTableFunction::Create(
+	auto function = SimpleTableFunction::Create(
 	    "duckdb_log_types",
 	    {{"name", LogicalType::VARCHAR},
 	     {"level", LogicalType::VARCHAR},
@@ -19,7 +19,10 @@ void DuckDBLogTypesFun::RegisterFunction(BuiltinFunctions &set) {
 			    rows.Append(type.name, EnumUtil::ToString(type.level), Value::BOOLEAN(type.is_structured),
 			                type.extension_name.empty() ? Value() : Value(type.extension_name));
 		    }
-	    }));
+	    });
+	// another connection can register a log type between two scans
+	function.stability = FunctionStability::VOLATILE;
+	set.AddFunction(std::move(function));
 }
 
 } // namespace duckdb

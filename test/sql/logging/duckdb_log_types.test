@@ -31,6 +31,8 @@ require skip_reload
 
 require allow_unsigned_extensions
 
+require notmingw
+
 statement ok
 LOAD '{BUILD_DIRECTORY}/test/extension/loadable_extension_demo.duckdb_extension';
 
@@ -42,6 +44,13 @@ DemoLog	DEBUG	false	loadable_extension_demo
 
 statement ok
 CALL enable_logging('DemoLog');
+
+statement ok
+CALL disable_logging();
+
+# the attributed type is usable, case-insensitively like the built-in types
+statement ok
+CALL enable_logging('demolog');
 
 statement ok
 CALL disable_logging();

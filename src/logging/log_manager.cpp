@@ -1,7 +1,6 @@
 #include "duckdb/logging/log_type.hpp"
 #include "duckdb/logging/log_manager.hpp"
 #include "duckdb/common/algorithm.hpp"
-#include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/logging/log_sink.hpp"
 #include "duckdb/logging/file_system_logger.hpp"
 #include "duckdb/main/database.hpp"
@@ -321,7 +320,7 @@ void LogManager::SetConfigInternal(LogConfig new_config) {
 	global_logger->UpdateConfig(*config);
 }
 
-void LogManager::RegisterLogType(unique_ptr<LogType> type, optional_ptr<ExtensionLoader> loader) {
+void LogManager::RegisterLogType(unique_ptr<LogType> type) {
 	annotated_unique_lock<annotated_mutex> lck(lock);
 
 	auto lookup = registered_log_types.find(type->name);
@@ -329,10 +328,6 @@ void LogManager::RegisterLogType(unique_ptr<LogType> type, optional_ptr<Extensio
 		throw InvalidInputException("Registered log type '%s' already exists", type->name);
 	}
 
-	if (loader) {
-		// copy the name: the loader only lives for the duration of the load
-		type->extension_name = loader->GetRegisteredExtensionName().GetIdentifierName();
-	}
 	registered_log_types[type->name] = std::move(type);
 }
 
