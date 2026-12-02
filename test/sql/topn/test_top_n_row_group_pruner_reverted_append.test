@@ -81,7 +81,7 @@ INSERT INTO d.u SELECT range + 2048, CASE WHEN range = 0 THEN 0 END, 0 FROM rang
 statement ok
 CHECKPOINT d;
 
-# the reverted append goes into persisted RG 1, widens v to [-1, 0] and leaves v without changes
+# the reverted append goes into persisted RG 1, widens v to [-1, 0] and leaves v with only its persisted segments
 statement ok
 SET debug_force_commit_failure = true;
 

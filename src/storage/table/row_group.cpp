@@ -41,15 +41,14 @@ namespace duckdb {
 
 RowGroup::RowGroup(RowGroupCollection &collection_p, idx_t count)
     : SegmentBase<RowGroup>(count), collection(collection_p), version_info(make_shared_ptr<RowGroupVersionInfo>()),
-      allocation_size(0), row_id_is_loaded(false), row_number_is_loaded(false), has_changes(false),
-      has_reverted_appends(false) {
+      allocation_size(0), row_id_is_loaded(false), row_number_is_loaded(false), has_changes(false) {
 	Verify();
 }
 
 RowGroup::RowGroup(RowGroupCollection &collection_p, RowGroupPointer pointer)
     : SegmentBase<RowGroup>(pointer.tuple_count), collection(collection_p),
       version_info(make_shared_ptr<RowGroupVersionInfo>(std::move(pointer.deletes_pointers))), allocation_size(0),
-      row_id_is_loaded(false), row_number_is_loaded(false), has_changes(false), has_reverted_appends(false) {
+      row_id_is_loaded(false), row_number_is_loaded(false), has_changes(false) {
 	// deserialize the columns
 	if (pointer.data_pointers.size() != collection_p.GetTypes().size()) {
 		throw DataCorruptionException("Row group column count is unaligned with table column count. Corrupt file?");
@@ -70,8 +69,7 @@ RowGroup::RowGroup(RowGroupCollection &collection_p, RowGroupPointer pointer)
 
 RowGroup::RowGroup(RowGroupCollection &collection_p, PersistentRowGroupData &data)
     : SegmentBase<RowGroup>(data.count), collection(collection_p), version_info(make_shared_ptr<RowGroupVersionInfo>()),
-      allocation_size(0), row_id_is_loaded(false), row_number_is_loaded(false), has_changes(false),
-      has_reverted_appends(false) {
+      allocation_size(0), row_id_is_loaded(false), row_number_is_loaded(false), has_changes(false) {
 	auto &block_manager = GetBlockManager();
 	auto &info = GetTableInfo();
 	auto &types = collection.get().GetTypes();
@@ -440,7 +438,6 @@ unique_ptr<RowGroup> RowGroup::CreateNewRowGroupCopy(RowGroupCollection &new_col
 	}
 	row_group->has_per_column_metadata_blocks = has_per_column_metadata_blocks;
 	row_group->has_changes = true;
-	row_group->has_reverted_appends = has_reverted_appends.load();
 	return row_group;
 }
 
@@ -1145,7 +1142,8 @@ void RowGroup::Scan(CollectionScanState &state, DataChunk &result, TableScanType
 // RowGroupVersionInfo
 //===--------------------------------------------------------------------===//
 RowGroupVersionInfo::RowGroupVersionInfo(vector<MetaBlockPointer> deletes_pointers_p)
-    : deletes_pointers(std::move(deletes_pointers_p)), deletes_is_loaded(false), version_info(nullptr) {
+    : deletes_pointers(std::move(deletes_pointers_p)), deletes_is_loaded(false), has_reverted_appends(false),
+      version_info(nullptr) {
 }
 
 bool RowGroupVersionInfo::HasUnloadedDeletes() const {
@@ -1277,7 +1275,8 @@ void RowGroup::RevertAppend(idx_t new_count) {
 	if (new_count > this->count) {
 		throw InternalException("RowGroup::RevertAppend new_count out of range");
 	}
-	has_reverted_appends = true;
+	// set before reverting: once the reverted rows look visible, readers must already see the flag
+	version_info->MarkRevertedAppend();
 	// version info or columns that are not loaded hold no appended rows
 	auto vinfo = GetVersionInfoIfLoaded();
 	if (vinfo) {
@@ -1717,10 +1716,8 @@ RowGroupWriteData RowGroup::WriteToDisk(RowGroupWriter &writer) {
 	auto result_row_group = make_shared_ptr<RowGroup>(GetCollection(), this->count);
 	result_row_group->columns.resize(GetColumnCount());
 	result_row_group->column_pointers.resize(GetColumnCount());
-	// the rewritten row group shares the version info: deletes stay visible through both
+	// the rewritten row group shares the version info: deletes and reverted appends stay visible through both
 	result_row_group->version_info = version_info;
-	// unchanged columns are carried over with their in-memory statistics, even in a full rewrite
-	result_row_group->has_reverted_appends = has_reverted_appends.load();
 	if (is_loaded) {
 		result_row_group->is_loaded = unique_ptr<atomic<bool>[]>(new atomic<bool>[GetColumnCount()]);
 		for (idx_t c = 0; c < GetColumnCount(); c++) {
@@ -2120,15 +2117,15 @@ PartitionStatistics RowGroup::GetPartitionStats(SegmentNode<RowGroup> &row_group
 		result.count = row_group_ref.count;
 	}
 	result.count_type = has_uncommitted_changes ? CountType::COUNT_APPROXIMATE : CountType::COUNT_EXACT;
-	const bool is_exact =
-	    result.count == row_group_ref.count && (!vinfo || !vinfo->HasDeletes()) && !row_group_ref.has_reverted_appends;
+	const bool is_exact = result.count == row_group_ref.count && (!vinfo || !vinfo->HasDeletes()) &&
+	                      !row_group_ref.version_info->HasRevertedAppends();
 	result.partition_row_group = make_shared_ptr<DuckDBPartitionRowGroup>(row_group.ReferenceNode(), is_exact);
 
 	return result;
 }
 
 bool RowGroup::ColumnStatsReflectVisibleRows(const StorageIndex &column_idx, TransactionData transaction) {
-	if (HasUnloadedDeletes() || has_reverted_appends) {
+	if (HasUnloadedDeletes()) {
 		return false;
 	}
 	auto vinfo = GetVersionInfoIfLoaded();
@@ -2139,6 +2136,9 @@ bool RowGroup::ColumnStatsReflectVisibleRows(const StorageIndex &column_idx, Tra
 		if (GetVisibleRowCount(transaction) != count) {
 			return false;
 		}
+	}
+	if (version_info->HasRevertedAppends()) {
+		return false;
 	}
 	auto primary_idx = column_idx.GetPrimaryIndex();
 	if (ColumnIsLoaded(primary_idx) && GetColumn(primary_idx).HasAnyUpdates()) {

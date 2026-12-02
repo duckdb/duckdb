@@ -114,11 +114,19 @@ public:
 	const vector<MetaBlockPointer> &GetDeletesPointers() const {
 		return deletes_pointers;
 	}
+	//! Whether an append was reverted, which can leave column statistics broader than the rows
+	bool HasRevertedAppends() const {
+		return has_reverted_appends;
+	}
+	void MarkRevertedAppend() {
+		has_reverted_appends = true;
+	}
 
 private:
 	mutex lock;
 	vector<MetaBlockPointer> deletes_pointers;
 	atomic<bool> deletes_is_loaded;
+	atomic<bool> has_reverted_appends;
 	shared_ptr<RowVersionManager> owned_version_info;
 	atomic<optional_ptr<RowVersionManager>> version_info;
 };
@@ -368,8 +376,6 @@ private:
 	//! Whether or not `row_number_column_data` is loaded (mutable because `const` can lazy load)
 	mutable atomic<bool> row_number_is_loaded;
 	atomic<bool> has_changes;
-	//! Whether an append into this row group was reverted, which can leave column statistics broader than its rows
-	atomic<bool> has_reverted_appends;
 };
 
 } // namespace duckdb
