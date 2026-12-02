@@ -63,7 +63,7 @@ void TableScanState::Initialize(vector<StorageIndex> column_ids_p, optional_ptr<
 }
 
 const vector<StorageIndex> &TableScanState::GetColumnIds() {
-	D_ASSERT(!column_ids.empty());
+	// a scan can be initialized without columns - it then only produces the cardinality
 	return column_ids;
 }
 
@@ -90,7 +90,7 @@ ScanFilter::ScanFilter(ClientContext &context, ProjectionIndex index, const vect
 
 void ScanFilterInfo::Initialize(ClientContext &context, TableFilterSet &filters,
                                 const vector<StorageIndex> &column_ids) {
-	D_ASSERT(filters.HasFilters() || filters.HasMultiColumnFilters());
+	D_ASSERT(filters.HasAnyFilters());
 	table_filters = &filters;
 	this->column_ids = &column_ids;
 	if (filters.HasFilters()) {
@@ -387,7 +387,7 @@ void CollectionScanState::InitializeColumnScans() {
 
 bool CollectionScanState::InitializeRowGroupScan(SegmentNode<RowGroup> &node, shared_ptr<RowGroup> payload,
                                                  idx_t vector_offset, idx_t end_row) {
-	if (!payload->CheckZonemap(context.GetClientContext(), GetFilterInfo(), node.GetRowStart())) {
+	if (!payload->CheckZonemap(Context::TryGetClientContext(context), GetFilterInfo(), node.GetRowStart())) {
 		return false;
 	}
 	D_ASSERT(prepared_vector.prepare_state == VectorPrepareState::NONE);
@@ -400,7 +400,7 @@ bool CollectionScanState::InitializeRowGroupScan(SegmentNode<RowGroup> &node, sh
 	if (max_row_group_row == 0) {
 		return false;
 	}
-	D_ASSERT(!column_scans.empty());
+	D_ASSERT(column_scans.size() == GetColumnIds().size());
 	return true;
 }
 
@@ -432,7 +432,7 @@ bool CollectionScanState::SetAssignment(const RowGroupScanAssignment &assignment
 	D_ASSERT(assignment.pinned_row_group);
 	ReleasePins();
 	if (column_scans.empty()) {
-		Initialize(assignment.context, assignment.pinned_row_group->GetCollection().GetTypes());
+		Initialize(*assignment.context, assignment.pinned_row_group->GetCollection().GetTypes());
 	}
 	AssignSharedPointer(row_groups, assignment.row_groups);
 	auto node = assignment.row_group;
@@ -468,7 +468,7 @@ void CollectionScanState::PrepareAssignmentBlocks(PrefetchState &blocks, vector<
 	InitializeColumnScans();
 	pinned_row_group->CollectAssignmentBlocks(*this, blocks);
 	if (prefetch) {
-		tasks = pinned_row_group->GetBlockManager().buffer_manager.CreatePrefetchTasks(context, blocks.blocks);
+		tasks = pinned_row_group->GetBlockManager().buffer_manager.CreatePrefetchTasks(*context, blocks.blocks);
 	}
 }
 
@@ -556,7 +556,8 @@ bool CollectionScanState::RecheckPreparedRowGroup() {
 	if (!row_group || prepared_vector.prepare_state == VectorPrepareState::NONE) {
 		return true;
 	}
-	if (pinned_row_group->CheckZonemap(context.GetClientContext(), GetFilterInfo(), row_group->GetRowStart())) {
+	if (pinned_row_group->CheckZonemap(Context::TryGetClientContext(context), GetFilterInfo(),
+	                                   row_group->GetRowStart())) {
 		return true;
 	}
 	// the prepared vector was counted as scanned when it was prepared, it is never decoded

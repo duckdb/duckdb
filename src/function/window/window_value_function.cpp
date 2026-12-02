@@ -16,6 +16,8 @@
 #include "duckdb/planner/expression/bound_window_expression.hpp"
 #include "duckdb/main/settings.hpp"
 
+#include <algorithm>
+
 namespace duckdb {
 
 //===--------------------------------------------------------------------===//
@@ -25,12 +27,13 @@ class WindowValueGlobalState : public WindowExecutorGlobalState {
 public:
 	using WindowCollectionPtr = unique_ptr<WindowCollection>;
 	WindowValueGlobalState(ClientContext &client, const WindowExecutor &executor, const idx_t payload_count,
-	                       const ValidityMask &partition_mask, const ValidityMask &order_mask)
+	                       const ValidityMask &partition_mask, const ValidityMask &order_mask,
+	                       const bool unique_value_tree = false)
 	    : WindowExecutorGlobalState(client, executor, payload_count, partition_mask, order_mask),
 	      value_idx(executor.child_idx[0]) {
 		if (!executor.arg_order_idx.empty()) {
-			value_tree =
-			    make_uniq<WindowIndexTree>(client, executor.wexpr.ArgOrders(), executor.arg_order_idx, payload_count);
+			value_tree = make_uniq<WindowIndexTree>(client, executor.wexpr.ArgOrders(), executor.arg_order_idx,
+			                                        payload_count, unique_value_tree);
 		}
 	}
 
@@ -251,23 +254,20 @@ unique_ptr<LocalSinkState> WindowValueExecutor::GetLocal(ExecutionContext &conte
 // The functions LEAD and LAG can be extended to a windowed version with
 // two independent ORDER BY clauses just like first_value and other value
 // functions.
-// To evaluate a windowed LEAD/LAG, one has to (1) compute the ROW_NUMBER
-// of the own row, (2) adjust the row number by adding or subtracting an
-// offset, (3) find the row at that offset, and (4) evaluate the expression
-// provided to LEAD/LAG on this row. One can use the algorithm from Section
-// 4.4 to determine the row number of the own row (step 1) and the
-// algorithm from Section 4.5 to find the row with the adjusted position
-// (step 3). Both algorithms are in O(𝑛 log𝑛), so the overall algorithm
-// for LEAD/LAG is also O(𝑛 log𝑛).
-//
-// 4.4: unique WindowTokenTree
-// 4.5: WindowIndexTree
+// To evaluate a windowed LEAD/LAG, one has to (1) compute the position
+// of the own row in the value tree, (2) adjust the position by adding or
+// subtracting an offset, (3) find the value at that position, and
+// (4) evaluate the expression provided to LEAD/LAG on this row.
+// The position is the number of frame values before the own row in the secondary order.
+// For IGNORE NULLS, the value tree omits NULL rows. The row tree still gives the
+// current row a token, so we can find its insertion point even when its value is NULL.
 
 class WindowLeadLagGlobalState : public WindowValueGlobalState {
 public:
 	WindowLeadLagGlobalState(ClientContext &client, const WindowExecutor &executor, const idx_t payload_count,
 	                         const ValidityMask &partition_mask, const ValidityMask &order_mask)
-	    : WindowValueGlobalState(client, executor, payload_count, partition_mask, order_mask) {
+	    // The value tree must share the row tree's total ordering
+	    : WindowValueGlobalState(client, executor, payload_count, partition_mask, order_mask, true) {
 		if (value_tree) {
 			use_framing = true;
 
@@ -636,6 +636,43 @@ unique_ptr<LocalSinkState> WindowLeadLagExecutor::GetLocal(ExecutionContext &con
 	return make_uniq<WindowLeadLagLocalState>(context, glstate);
 }
 
+template <class TREE>
+static idx_t CountValuesBefore(const TREE &values, const WindowTokenTree &tokens, const FrameBounds &frame,
+                               idx_t row_idx, idx_t payload_count) {
+	using Element = typename TREE::ElementType;
+	const auto &rows = values.LowestLevel();
+	if (rows.empty() || frame.start == frame.end) {
+		return 0;
+	}
+
+	// The leaves hold non-NULL row indices in the same secondary order as the tokens.
+	const auto token = tokens.Token(row_idx);
+	const auto pos = std::lower_bound(rows.begin(), rows.end(), token,
+	                                  [&](Element row, idx_t needle) { return tokens.Token(row) < needle; });
+	const auto prefix = NumericCast<idx_t>(pos - rows.begin());
+	if (!prefix || (frame.start == 0 && frame.end == payload_count)) {
+		return prefix;
+	}
+
+	// Count row indices in [frame.start, frame.end) within that prefix.
+	auto count_before = [&](idx_t bound) {
+		idx_t count = 0;
+		values.AggregateLowerBound(0, prefix, NumericCast<Element>(bound),
+		                           [&](idx_t, idx_t begin, idx_t end) { count += end - begin; });
+		return count;
+	};
+	const auto upper = count_before(frame.end);
+	return frame.start ? upper - count_before(frame.start) : upper;
+}
+
+static idx_t CountValuesBefore(const WindowLeadLagGlobalState &state, const FrameBounds &frame, idx_t row_idx) {
+	const auto &values = *state.value_tree;
+	if (values.mst32) {
+		return CountValuesBefore(*values.mst32, *state.row_tree, frame, row_idx, state.payload_count);
+	}
+	return CountValuesBefore(*values.mst64, *state.row_tree, frame, row_idx, state.payload_count);
+}
+
 //! The index of the row at the offset - saturated if it does not fit, as it is outside the partition anyway
 static int64_t LeadLagIndex(ExpressionType type, int64_t row_idx, int64_t offset) {
 	int64_t result;
@@ -671,10 +708,13 @@ void WindowLeadLagExecutor::GetData(ExecutionContext &context, DataChunk &eval_c
 	auto frame_end = FlatVector::GetData<const idx_t>(bounds.data[FRAME_END]);
 
 	if (glstate.row_tree) {
-		// TODO: Handle subframes (SelectNth can handle it but Rank can't)
+		// TODO: Handle excluded rows when ranking within the frame.
 		auto &frames = llstate.frames;
 		frames.resize(1);
 		auto &frame = frames[0];
+		const auto is_lead = (wexpr.GetExpressionType() == ExpressionType::WINDOW_LEAD);
+		const auto &ignore_nulls = *llstate.ignore_nulls;
+		const auto all_valid = ignore_nulls.CannotHaveNull();
 		for (idx_t i = 0; i < count; ++i, ++row_idx) {
 			int64_t offset = 1;
 			if (has_offset) {
@@ -685,39 +725,38 @@ void WindowLeadLagExecutor::GetData(ExecutionContext &context, DataChunk &eval_c
 				offset = leadlag_offset.GetCell<int64_t>(i);
 			}
 
-			// (1) compute the ROW_NUMBER of the own row
 			frame = FrameBounds(frame_begin[i], MaxValue(frame_end[i], frame_begin[i]));
-			const auto own_row = glstate.row_tree->Rank(frame.start, frame.end, row_idx) - 1;
-			// (2) adjust the row number by adding or subtracting an offset
-			auto val_idx = LeadLagIndex(wexpr.GetExpressionType(), NumericCast<int64_t>(own_row), offset);
-			const auto is_lead = (wexpr.GetExpressionType() == ExpressionType::WINDOW_LEAD);
-			if (row_idx < frame.start || frame.end <= row_idx) {
-				//	An own row outside the frame ranks just before own_row instead of at it,
-				//	so a zero shift is the own row itself and a forward shift lands one row earlier.
-				if (!offset) {
-					cursor.CopyCell(0, row_idx, result, i);
-					continue;
-				}
-				if (is_lead == (offset > 0)) {
-					--val_idx;
-				}
+			if (!offset) {
+				//	A zero shift is always the own row
+				cursor.CopyCell(0, row_idx, result, i);
+				continue;
 			}
+			// (1) count the values in the frame that sort before the own row
+			// (the own row may be NULL, so it is not counted in the value tree)
+			const auto val_count = all_valid ? glstate.row_tree->Rank(frame.start, frame.end, row_idx) - 1
+			                                 : CountValuesBefore(glstate, frame, row_idx);
+			// (2) an own row without a value ranks just before val_count instead of at it,
+			// so a forward shift lands one value earlier.
+			const auto has_value =
+			    frame.start <= row_idx && row_idx < frame.end && (all_valid || ignore_nulls.RowIsValid(row_idx));
+			const auto val_idx = (is_lead == (offset > 0)) && !has_value ? int64_t(val_count) - 1 : int64_t(val_count);
+			// (3) adjust the value index by adding or subtracting an offset
+			const auto val_offset = LeadLagIndex(wexpr.GetExpressionType(), val_idx, offset);
+			// (4) find the value at that index
 			const auto frame_width = NumericCast<int64_t>(frame.end - frame.start);
-			if (val_idx >= 0 && val_idx < frame_width) {
-				// (3) find the row at that offset
-				const auto n = NumericCast<idx_t>(val_idx);
-				const auto nth_index = glstate.value_tree->SelectNth(frames, n);
-				// (4) evaluate the expression provided to LEAD/LAG on this row.
-				if (nth_index.second) {
-					//	Overflow
-					FlatVector::SetNull(result, i, true);
+			pair<idx_t, idx_t> nth_index(0, 1);
+			if (val_offset >= 0 && val_offset < frame_width) {
+				nth_index = glstate.value_tree->SelectNth(frames, NumericCast<idx_t>(val_offset));
+			}
+			if (nth_index.second) {
+				//	Overflow
+				if (has_default) {
+					leadlag_default.CopyCell(result, i);
 				} else {
-					cursor.CopyCell(0, nth_index.first, result, i);
+					FlatVector::SetNull(result, i, true);
 				}
-			} else if (has_default) {
-				leadlag_default.CopyCell(result, i);
 			} else {
-				FlatVector::SetNull(result, i, true);
+				cursor.CopyCell(0, nth_index.first, result, i);
 			}
 		}
 		return;
@@ -1838,6 +1877,8 @@ WindowFunction FillFun::GetFunction() {
 
 	//! Never ignore nulls (that's the point!)
 	fun.SetCanIgnoreNulls(false);
+	//! The ORDER BY values are the X axis of the interpolation
+	fun.SetRequiresOrdering(true);
 
 	return fun;
 }

@@ -1,0 +1,124 @@
+# name: test/sql/topn/test_top_n_row_group_pruner_reverted_append.test
+# description: Limit pruning must not trust min/max bounds left behind by a reverted append
+# group: [topn]
+
+# forced commit failures are incompatible with alternative verification and reload configs
+require no_alternative_verify
+
+require skip_reload
+
+load {TEST_DIR}/top_n_pruner_reverted_append.db
+
+statement ok
+SET wal_autocheckpoint = '1TB';
+
+# pre-v2.0 storage fully rewrites changed row groups, and an index that can be neither remapped nor rebuilt makes
+# appends after a checkpoint go into the last persisted row group
+statement ok
+ATTACH '{TEST_DIR}/top_n_pruner_reverted_append_data.db' AS d (STORAGE_VERSION 'v1.0.0', ROW_GROUP_SIZE 2048, vacuum_rebuild_indexes 0);
+
+# RG 0: a has one non-NULL (0) and b is all NULL; the reverted append widens a to [0, 1] and b to [1, 100]
+statement ok
+CREATE TABLE d.t (a BIGINT, b BIGINT);
+
+statement ok
+INSERT INTO d.t SELECT CASE WHEN range = 0 THEN 0 END, NULL FROM range(2046);
+
+statement ok
+SET debug_force_commit_failure = true;
+
+statement error
+INSERT INTO d.t VALUES (1, 1), (1, 100);
+----
+Forced commit failure
+
+statement ok
+SET debug_force_commit_failure = false;
+
+statement ok
+INSERT INTO d.t VALUES (NULL, NULL), (NULL, NULL);
+
+statement ok
+INSERT INTO d.t SELECT range + 200000, 50 + range % 101 FROM range(2048);
+
+# disjoint bounds: the reverted value 1 must not satisfy the limit and prune RG 1
+query I
+SELECT a FROM d.t ORDER BY a LIMIT 2;
+----
+0
+200000
+
+# overlapping bounds: the reverted value 1 must not count as a row preceding RG 1
+query I
+SELECT b FROM d.t ORDER BY b LIMIT 1;
+----
+50
+
+# ALTER TABLE copies the row groups and must keep the flag
+statement ok
+ALTER TABLE d.t ADD COLUMN c INTEGER;
+
+query I
+SELECT a FROM d.t ORDER BY a LIMIT 2;
+----
+0
+200000
+
+# a full rewrite keeps unchanged columns, with their widened in-memory stats, and must keep the flag
+statement ok
+CREATE TABLE d.u (k INTEGER, v BIGINT, w INTEGER);
+
+statement ok
+CREATE INDEX u_k_idx ON d.u(k);
+
+statement ok
+INSERT INTO d.u SELECT range, range + 200000, 0 FROM range(2048);
+
+# RG 1 has one non-NULL (0) and 2046 NULLs
+statement ok
+INSERT INTO d.u SELECT range + 2048, CASE WHEN range = 0 THEN 0 END, 0 FROM range(2047);
+
+statement ok
+CHECKPOINT d;
+
+# the reverted append goes into persisted RG 1, widens v to [-1, 0] and leaves v with only its persisted segments
+statement ok
+SET debug_force_commit_failure = true;
+
+statement error
+INSERT INTO d.u VALUES (-1, -1, 0);
+----
+Forced commit failure
+
+statement ok
+SET debug_force_commit_failure = false;
+
+# updating another column forces RG 1 to be rewritten
+statement ok
+UPDATE d.u SET w = 1 WHERE k = 2048;
+
+statement ok
+CHECKPOINT d;
+
+query I
+SELECT v FROM d.u ORDER BY v LIMIT 2;
+----
+0
+200000
+
+query I
+SELECT min(v) FROM d.u;
+----
+0
+
+# the stats on disk were never widened, so results stay exact without persisting the flag
+restart
+
+statement ok
+ATTACH '{TEST_DIR}/top_n_pruner_reverted_append_data.db' AS d;
+
+query I
+SELECT v FROM d.u ORDER BY v LIMIT 2;
+----
+0
+200000

@@ -8,7 +8,6 @@
 
 #pragma once
 
-#include "duckdb/common/array.hpp"
 #include "duckdb/common/atomic.hpp"
 #include "duckdb/common/hugeint.hpp"
 #include "duckdb/common/mutex.hpp"
@@ -17,17 +16,17 @@
 #include "duckdb/common/shared_ptr.hpp"
 #include "duckdb/common/typedefs.hpp"
 #include "duckdb/common/unique_ptr.hpp"
-#include "duckdb/storage/allocator_cache_retention.hpp"
+#include "duckdb/storage/block_allocator/block_allocator_pool.hpp"
 
 namespace duckdb {
 
 class Allocator;
 class AllocationCache;
 class AttachedDatabase;
+class BufferPool;
 class DatabaseInstance;
 class TaskScheduler;
 struct ProducerToken;
-struct BlockQueue;
 struct BlockAllocatorLifetimeState;
 class BlockAllocator;
 class BlockAllocatorThreadLocalState;
@@ -60,6 +59,7 @@ class BlockAllocator {
 	friend class BlockAllocatorFlushTask;
 	friend class BlockAllocatorTestHelper;
 	friend class BufferAllocator;
+	friend class DatabaseInstance;
 	friend class TaskScheduler;
 
 public:
@@ -84,6 +84,8 @@ public:
 
 	//! Approximate locality of fixed-pool backing, unknown for other allocations
 	optional_idx GetAllocationShard(const_data_ptr_t pointer) const;
+	//! Common-domain locality of an owned allocation base; unknown for fallback allocator backing.
+	optional_idx GetAllocationShard(const_data_ptr_t pointer, idx_t size) const;
 	idx_t GetPoolShardCount() const;
 	idx_t GetLocalPoolShard() const;
 	idx_t GetFallbackShardCount() const;
@@ -113,39 +115,20 @@ private:
 	//! Explicit pool geometry for tests; production construction uses the CPU-count heuristic.
 	BlockAllocator(Allocator &allocator, idx_t block_size, idx_t pool_size, idx_t shard_count);
 
-	//! The buffer allocator's huge-page backend keeps matching allocation and release ownership.
-	data_ptr_t AllocateHugeData(idx_t size, optional_idx &home) const;
-	void FreeHugeData(data_ptr_t pointer, idx_t size, optional_idx home) const;
+	//! Allocate ordinary backing and advise huge pages where supported.
+	data_ptr_t AllocateHugeData(idx_t size) const;
 	data_ptr_t AllocateFallbackData(idx_t size) const;
-	void FreeFallbackData(data_ptr_t pointer, idx_t size, optional_idx home) const;
+	void FreeFallbackData(data_ptr_t pointer, idx_t size) const;
 
 	enum class FlushState : uint8_t { IDLE, SCHEDULED, RESCHEDULE_REQUESTED };
-	enum class ReclaimMode : uint8_t { FORCE, DECAY, OPPORTUNISTIC };
-	enum class PoolState : uint8_t { UNINITIALIZED, READY, UNAVAILABLE };
+	using ReclaimMode = BlockAllocatorPool::ReclaimMode;
 
-	bool TryUsePool() const DUCKDB_EXCLUDES(pool_init_lock);
-	bool InitializePool() const DUCKDB_EXCLUDES(pool_init_lock);
-	bool ProtectPoolGuards(data_ptr_t pointer) const;
-	bool IsInitialized() const;
-	bool IsInPool(data_ptr_t pointer) const;
-	bool IsGuardBlock(uint32_t block_id) const;
-	idx_t GetGuardBlockCount() const;
-	idx_t GetUsableBlockCount() const;
-
-	idx_t ModuloBlockSize(idx_t n) const;
-	idx_t DivBlockSize(idx_t n) const;
-
-	uint32_t GetBlockID(data_ptr_t pointer) const;
-	data_ptr_t GetPointer(uint32_t block_id) const;
-
-	void VerifyBlockID(uint32_t block_id) const;
-
-	void UpdateCachedBlocks(int64_t count, idx_t slot) const;
-	idx_t GetCachedPoolMemory() const;
 	void ReturnThreadLocalBlocks() const;
 	void FlushFallbackAllocator(idx_t deallocated) const noexcept;
-	//! Return bytes released to the fallback allocator, which may still need a purge.
-	idx_t TrimCachedMemory(idx_t memory_headroom, optional_idx pool_block_limit = optional_idx()) const noexcept
+	//! Purge the fallback allocator if frees are waiting for it. Idle threads do this without pressure.
+	void FlushDeallocated() const noexcept;
+	//! Trim cached backing to the headroom. Bytes released to the fallback allocator join the unflushed estimate.
+	void TrimCachedMemory(idx_t memory_headroom, optional_idx pool_block_limit = optional_idx()) const noexcept
 	    DUCKDB_EXCLUDES(flush_lock);
 	idx_t FlushAllocationCache(idx_t byte_limit, ReclaimMode mode = ReclaimMode::FORCE) const noexcept
 	    DUCKDB_EXCLUDES(flush_lock);
@@ -154,64 +137,31 @@ private:
 
 	void SetScheduler(TaskScheduler &scheduler);
 	void ClearScheduler();
+	//! Bind the selected database pool before workers start, adopting any existing live padding.
+	void SetBufferPool(shared_ptr<BufferPool> buffer_pool);
 
 	bool TryScheduleFlush(TaskScheduler &scheduler) const DUCKDB_EXCLUDES(flush_lock);
-	idx_t GetFreeBlockCount() const DUCKDB_REQUIRES(flush_lock);
-	idx_t GetReclaimableBlockCount(ReclaimMode mode, optional_idx cache_limit = optional_idx()) const
-	    DUCKDB_REQUIRES(flush_lock);
 	//! Return the unprocessed portion of the initial free-block budget.
 	idx_t FlushPool(optional_idx block_limit = optional_idx(), optional_idx task_limit = optional_idx(),
 	                ReclaimMode mode = ReclaimMode::FORCE, optional_idx cache_limit = optional_idx()) const noexcept
 	    DUCKDB_EXCLUDES(flush_lock);
-	idx_t FreeInternal(optional_idx block_limit, optional_idx task_limit, ReclaimMode mode,
-	                   optional_idx cache_limit = optional_idx()) const DUCKDB_EXCLUDES(flush_lock);
-	bool FreeContiguousBlocks(uint32_t block_id_start, uint32_t block_id_end_including) const;
 
 private:
 	//! Identifier
 	const hugeint_t uuid;
 	//! Fallback allocator
 	Allocator &allocator;
-	//! Cache of whole power-of-two fallback allocations, with preferred CPU-local reuse.
-	unique_ptr<AllocationCache> allocation_cache;
-
-	//! Block size (power of two)
+	//! Shared pool implementation for fixed blocks and larger size classes.
+	unique_ptr<BlockAllocatorPool> pool;
 	const idx_t block_size;
-	//! Shift for dividing by block size
-	const idx_t block_size_div_shift;
-
-	//! Virtual reservation, including guards, rounded down to whole blocks; zero on 32-bit.
-	const idx_t pool_size;
-	//! Allocation permission is independent of the lifetime of the mapping.
+	//! Larger pools and the existing whole-allocation fallback cache.
+	unique_ptr<AllocationCache> allocation_cache;
+	//! Allocation permission is independent of the lifetime of all mappings.
 	atomic<bool> enabled {true};
-	//! READY publishes the mapping and queues; UNAVAILABLE prevents retrying a failed reservation.
-	mutable atomic<PoolState> pool_state;
-	mutable annotated_mutex pool_init_lock;
-	//! Immutable after publication through pool_state.
-	mutable data_ptr_t pool_base = nullptr;
-
-	//! Untouched block IDs
-	mutable unsafe_unique_ptr<BlockQueue> untouched;
-	//! Touched by block IDs
-	unsafe_unique_ptr<BlockQueue> touched;
-	//! Rotates maintenance across the immutable pool ranges.
-	mutable idx_t reclaim_shard DUCKDB_GUARDED_BY(flush_lock) = 0;
-
-	struct alignas(64) CachedBlockCount {
-		//! Cross-thread reuse can make individual balances negative.
-		atomic<int64_t> count {0};
-	};
-	//! Separate writers so each block reuse does not contend on a single counter.
-	mutable array<CachedBlockCount, 64> cached_blocks;
-	mutable atomic<idx_t> next_cache_slot {0};
-	//! Still charged to cached_blocks until discard succeeds.
-	mutable idx_t reclaiming_blocks DUCKDB_GUARDED_BY(flush_lock) = 0;
 
 	//! Synchronizes returning cached blocks with allocator destruction.
 	shared_ptr<BlockAllocatorLifetimeState> lifetime_state;
 
-	//! Recently returned volume retained for reuse before gradual decay.
-	mutable AllocatorCacheRetention retention;
 	//! Protect maintenance decisions and background scheduling.
 	mutable annotated_mutex flush_lock;
 	//! Scheduler queue destruction invalidates this token before allocator destruction.
