@@ -52,6 +52,13 @@ TEST_CASE("Mapped optional predicates prune but do not filter rows", "[optimizer
 	auto repeated = CreateOptionalFilterExpression(BoundComparisonExpression::Create(
 	    ExpressionType::COMPARE_GREATERTHAN, make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL),
 	    make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL)));
+	REQUIRE(repeated->Cast<BoundFunctionExpression>().GetChildren().size() == 1);
+	// Rewriting may also coalesce actual inputs after the wrapper was constructed.
+	repeated = CreateOptionalFilterExpression(BoundComparisonExpression::Create(
+	    ExpressionType::COMPARE_GREATERTHAN, make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL),
+	    make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 1ULL)));
+	repeated->Cast<BoundFunctionExpression>().GetChildrenMutable()[1] =
+	    make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL);
 	REQUIRE(ExpressionFilter::CheckExpressionStatistics(*repeated,
 	                                                    array_ptr<const BaseStatistics>(stats.data(), stats.size())) ==
 	        FilterPropagateResult::FILTER_ALWAYS_FALSE);

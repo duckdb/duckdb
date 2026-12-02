@@ -776,8 +776,10 @@ static FilterPropagateResult CheckFunctionStatistics(optional_ptr<ClientContext>
 		}
 		return CheckBoolStatistics(*function_stats, /*negated=*/false);
 	}
-	if (func_expr.Function().GetName() == OptionalFilterScalarFun::NAME) {
-		auto predicate = ExpressionFilter::GetOptionalFilterChild(func_expr);
+	if (func_expr.Function().GetFilterPruneCallback() == OptionalFilterScalarFun::FilterPrune) {
+		auto predicate = func_expr.BindInfo()
+		                     ? func_expr.BindInfo()->Cast<OptionalFilterFunctionData>().child_filter_expr.get()
+		                     : nullptr;
 		if (!predicate) {
 			return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 		}
