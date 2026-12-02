@@ -70,12 +70,15 @@ unique_ptr<ParsedExpression> ScalarFunctionCallReplaceInput::TakeReplacement() {
 	if (replacement_expression) {
 		return std::move(replacement_expression);
 	}
-	D_ASSERT(replacement_sql.has_value());
+	if (!replacement_sql.has_value()) {
+		throw InternalException("TakeReplacement called without a replacement");
+	}
+	auto &sql = replacement_sql.value();
 	// generated code must not depend on the session's parser settings
 	Parser parser(ParserOptions::Builtin());
 	vector<unique_ptr<ParsedExpression>> expressions;
 	try {
-		expressions = parser.ParseExpressionList(*replacement_sql);
+		expressions = parser.ParseExpressionList(sql);
 	} catch (std::exception &ex) {
 		ErrorData error(ex);
 		throw BinderException("The replacement for %s returned by language \"%s\" does not parse: %s",
@@ -191,10 +194,11 @@ void ScalarFunctionCreateValidateInput::AddDescription(idx_t member_idx, Functio
 }
 
 optional_ptr<const string> ScalarFunctionCreateValidateInput::GetMemberSource(idx_t member_idx) const {
-	if (!member_sources[member_idx].has_value()) {
+	auto &source = member_sources[member_idx];
+	if (!source.has_value()) {
 		return nullptr;
 	}
-	return &member_sources[member_idx].value();
+	return &source.value();
 }
 
 vector<FunctionDescription> ScalarFunctionCreateValidateInput::TakeDescriptions() {
