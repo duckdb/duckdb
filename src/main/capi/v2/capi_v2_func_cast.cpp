@@ -162,6 +162,9 @@ static auto CV2CastExec(Vector &input, Vector &output, idx_t count, CastParamete
 	// A try cast is exactly the case where the engine handed us a slot to write a message into instead of aborting.
 	const auto is_try_cast = parameters.error_message != nullptr;
 	const auto &call = is_try_cast ? *bound_data.try_call : *bound_data.call;
+	if (!call.Function().HasExtraFunctionInfo()) {
+		throw InternalException("A cast can only execute the extension scalar function it was registered with");
+	}
 
 	if (!parameters.local_state) {
 		throw InvalidInputException("Cannot run an extension cast function without a context");
@@ -210,8 +213,10 @@ static auto BindCall(BindCastInput &input, const ScalarFunction &function, const
 		throw InvalidInputException("Cannot bind extension cast function %s without a context", function.GetName());
 	}
 	auto call = FunctionBinder(*input.context).BindScalarFunction(function, std::move(children));
-	if (call->GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
-		throw InternalException("Cast function %s did not bind to a function call", function.GetName());
+	// the cast executes the function it was registered with, so a bind callback cannot replace the call
+	if (call->GetExpressionClass() != ExpressionClass::BOUND_FUNCTION ||
+	    call->Cast<BoundFunctionExpression>().Function().GetFunctionInfo() != function.GetFunctionInfo()) {
+		throw BinderException("Cast function %s cannot replace its call", function.GetName());
 	}
 	if (call->GetReturnType() != target) {
 		throw InvalidInputException("Cast function %s returns %s, not the %s it casts to", function.GetName(),

@@ -6595,7 +6595,8 @@ public:
 	/// the target type, and have no resolve types callback. Throwing for a row that does not convert aborts the query.
 	/// The scalar function is copied: it may be adjusted or destroyed afterwards without affecting the cast, but user
 	/// data set via its `SetUserData` is consumed by an accepted function, so give CAST and TRY_CAST an object each.
-	/// Neither can declare a collation handling other than the default. A refused function is left as it was.
+	/// Neither can declare a collation handling other than the default. A refused function is left as it was. Their
+	/// bind callbacks cannot call `BindInput::ReplaceCall`: binding the cast then fails.
 	/// @throws InvalidInputException When the scalar function does not have the shape of a cast.
 	auto SetFunction(ScalarFunction &function) & -> CastFunction &;
 

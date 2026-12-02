@@ -828,6 +828,34 @@ TEST_CASE("Stable C++API: a try cast that fails before writing leaves valid valu
 	        std::vector<std::string> {"POINT EMPTY", "POINT EMPTY"});
 }
 
+void ToHexBind(ScalarFunction::BindInput &input) {
+	input.ReplaceCall("to_hex", {0});
+}
+
+void TypeofBind(ScalarFunction::BindInput &input) {
+	input.ReplaceCall("typeof", {0});
+}
+
+TEST_CASE("Stable C++API: a cast function cannot replace its call", "[cpp_api]") {
+	// a replacement by a built-in function, and by an expression that is not a function call
+	for (auto bind : {ToHexBind, TypeofBind}) {
+		auto db = Instance(":memory:");
+		auto conn = db.Connect();
+		auto &factory = conn.GetFactory();
+		const auto bigint = factory.ParseType("BIGINT");
+		const auto varchar = factory.ParseType("VARCHAR");
+		auto pair = MakeCastPair(conn, "rep_cast", bigint, varchar, NoopCast, NoopCast);
+		ForBoth(pair, [&](ScalarFunction &function) { function.SetBindCallback(bind); });
+		RegisterPair(conn, pair, bigint, varchar);
+		for (auto query : {"SELECT CAST(i AS VARCHAR) FROM (VALUES (10::BIGINT), (255)) t(i)",
+		                   "SELECT TRY_CAST(i AS VARCHAR) FROM (VALUES (10::BIGINT), (255)) t(i)"}) {
+			REQUIRE_THROWS_WITH(conn.Execute(query).Drain(), Catch::Matchers::Contains("Binder Error") &&
+			                                                     Catch::Matchers::Contains("cannot replace its call"));
+			REQUIRE(CollectMaybeInts(conn.Execute("SELECT 42")) == std::vector<std::optional<int32_t>> {42});
+		}
+	}
+}
+
 TEST_CASE("Stable C++API: a cast through VARIANT to a failing registered cast reports an ordinary error", "[cpp_api]") {
 	auto db = Instance(":memory:");
 	auto conn = db.Connect();

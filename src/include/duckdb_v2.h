@@ -15404,11 +15404,12 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_cast_function_set_implicit_cast_cost(duck
  * standard parameter whose type is the source type of the cast, and return the target type of the cast; it must have no
  * resolve types callback, and it cannot declare a collation handling other than the default
  * `FUNCTION_PROPERTY_COLLATION_HANDLING_PROPAGATE`, as a cast converts its input as it is. The function reports a row
- * it cannot convert as an error, which aborts the query. It is copied: the caller still owns the handle and later
- * changes to it do not affect the cast. The scalar function must have been created through a factory of the same
- * database as the cast function. Its name is only used in messages. A cast needs a client context to be bound and run:
- * converting without one, for example while an index key is evaluated, fails. A scalar function is required before
- * registration.
+ * it cannot convert as an error, which aborts the query. Its bind callback cannot replace the call with
+ * `duckdb_v2_scalar_function_bind_replace_call()`: binding the cast then fails. It is copied: the caller still owns the
+ * handle and later changes to it do not affect the cast. The scalar function must have been created through a factory
+ * of the same database as the cast function. Its name is only used in messages. A cast needs a client context to be
+ * bound and run: converting without one, for example while an index key is evaluated, fails. A scalar function is
+ * required before registration.
  *
  * history:
  * - unstable: v2.0.0
