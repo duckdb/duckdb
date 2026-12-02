@@ -2057,6 +2057,22 @@ struct ImmediateTransactionModeSetting {
 	static constexpr idx_t SettingIndex = NEXT_SETTING_INDEX();
 };
 
+struct ImplicitLateralSubqueriesSetting {
+	using RETURN_TYPE = ImplicitLateralSubqueries;
+	static constexpr const char *Name = "implicit_lateral_subqueries";
+	static constexpr const char *Description =
+	    "How to handle a FROM-clause subquery that references an earlier FROM item without the LATERAL keyword. "
+	    "'allow' binds it as a lateral join, 'warn' does the same but logs a deprecation warning, and 'error' throws. "
+	    "'default' currently behaves as 'warn'.";
+	static constexpr const char *InputType = "VARCHAR";
+	static constexpr bool IsDebug = false;
+	static constexpr bool IsDeprecated = false;
+	static constexpr const char *DefaultValue = "DEFAULT";
+	static constexpr SettingScopeTarget Scope = SettingScopeTarget::LOCAL_DEFAULT;
+	static constexpr idx_t SettingIndex = NEXT_SETTING_INDEX();
+	static void OnSet(SettingCallbackInfo &info, Value &input);
+};
+
 struct IndexScanMaxCountSetting {
 	using RETURN_TYPE = idx_t;
 	static constexpr const char *Name = "index_scan_max_count";
