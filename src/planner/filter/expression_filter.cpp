@@ -289,6 +289,9 @@ public:
 	FilterStatistics(const vector<optional_ptr<const BaseStatistics>> &stats)
 	    : contiguous(nullptr), references(stats.data()), count(stats.size()) {
 	}
+	idx_t Size() const {
+		return count;
+	}
 	optional_ptr<const BaseStatistics> Get(idx_t index) const {
 		if (index >= count) {
 			return nullptr;
@@ -772,6 +775,23 @@ static FilterPropagateResult CheckFunctionStatistics(optional_ptr<ClientContext>
 			return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 		}
 		return CheckBoolStatistics(*function_stats, /*negated=*/false);
+	}
+	if (func_expr.Function().GetName() == OptionalFilterScalarFun::NAME) {
+		auto predicate = ExpressionFilter::GetOptionalFilterChild(func_expr);
+		if (!predicate) {
+			return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+		}
+		// When arguments preserve the input layout, the predicate can borrow the incoming statistics directly.
+		// Reordered, repeated and computed arguments still use the callback's derived argument statistics below.
+		auto &arguments = func_expr.GetChildren();
+		bool identity = arguments.size() == input_stats.Size();
+		for (idx_t i = 0; identity && i < arguments.size(); i++) {
+			identity = arguments[i]->GetExpressionClass() == ExpressionClass::BOUND_REF &&
+			           arguments[i]->Cast<BoundReferenceExpression>().Index() == i;
+		}
+		if (identity) {
+			return CheckExpressionStatisticsInternal(context_p, *predicate, input_stats);
+		}
 	}
 	// Derive the statistics of each argument. This lets a callback prune regardless of which argument is the column and
 	// which is the constant (e.g. `foo(col, const)` vs `foo(const, col`).

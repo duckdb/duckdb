@@ -43,6 +43,18 @@ TEST_CASE("Mapped optional predicates prune but do not filter rows", "[optimizer
 	REQUIRE(ExpressionFilter::CheckExpressionStatistics(*optional,
 	                                                    array_ptr<const BaseStatistics>(stats.data(), stats.size())) ==
 	        FilterPropagateResult::FILTER_ALWAYS_FALSE);
+	auto reordered = CreateOptionalFilterExpression(BoundComparisonExpression::Create(
+	    ExpressionType::COMPARE_LESSTHAN, make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 1ULL),
+	    make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL)));
+	REQUIRE(ExpressionFilter::CheckExpressionStatistics(*reordered,
+	                                                    array_ptr<const BaseStatistics>(stats.data(), stats.size())) ==
+	        FilterPropagateResult::FILTER_ALWAYS_TRUE);
+	auto repeated = CreateOptionalFilterExpression(BoundComparisonExpression::Create(
+	    ExpressionType::COMPARE_LESSTHAN, make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL),
+	    make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL)));
+	REQUIRE(ExpressionFilter::CheckExpressionStatistics(*repeated,
+	                                                    array_ptr<const BaseStatistics>(stats.data(), stats.size())) ==
+	        FilterPropagateResult::FILTER_ALWAYS_FALSE);
 	vector<optional_ptr<const BaseStatistics>> borrowed_stats {&stats[0], nullptr};
 	REQUIRE(ExpressionFilter::CheckExpressionStatistics(nullptr, *optional, borrowed_stats) ==
 	        FilterPropagateResult::NO_PRUNING_POSSIBLE);
