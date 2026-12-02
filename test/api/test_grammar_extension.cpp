@@ -1684,8 +1684,8 @@ TEST_CASE("What a syntax error hint says to write returns what the intended stat
 	INFO(StringUtil::Join(failures, "\n\n"));
 	REQUIRE(failures.empty());
 	INFO("compared by running: " << compared << ", same statement as the case: " << same_statement);
-	REQUIRE(compared > 220);
-	REQUIRE(same_statement > 330);
+	REQUIRE(compared > 200);
+	REQUIRE(same_statement > 315);
 
 	// every recovery rule that proposes a replacement has a case here whose suggestion ran
 	auto grammar = CompiledGrammar::Create();
@@ -1697,15 +1697,15 @@ TEST_CASE("What a syntax error hint says to write returns what the intended stat
 	}
 	INFO(StringUtil::Join(untested, ", "));
 	REQUIRE(untested.empty());
-	// and so has every kind of generic repair that suggests a statement: a repeated keyword, a repeated comma,
-	// a word split in two, two words joined, two operators merged, a corrected keyword, a missing keyword,
-	// a missing bracket, a moved clause, a missing first keyword. (A keyword that parses as a quoted name, a repeated
-	// operator, a stray token and a keyword in place of another keyword are described and suggest nothing: whether a
-	// name was meant is not known, and removing or replacing a token that was written on purpose can change what
-	// the statement means. Their cases above require that nothing is suggested.)
-	for (auto &marker : {"Unexpected \"WHERE\"", "Unexpected \",\"", "Did you mean \"GROUP BY\"?",
-	                     "Did you mean \"ORDER\"?", "Did you mean \"<>\"?", "Did you mean \"FROM\"?", "Missing \"BY\"",
-	                     "Missing \")\"", "must come before", "Missing \"SELECT\""}) {
+	// and so has every kind of generic repair that suggests a statement: a repeated keyword, a word split in two,
+	// two words joined, a corrected keyword, a missing keyword, a missing bracket, a moved clause, a missing first
+	// keyword. (A keyword that parses as a quoted name, a repeated comma or operator, two operators written apart, a
+	// stray token and a keyword in place of another keyword are described and suggest nothing: whether a name was
+	// meant or an operand is missing is not known, and removing or replacing a token that was written on purpose
+	// can change what the statement means. Their cases above require that nothing is suggested.)
+	for (auto &marker :
+	     {"Unexpected \"WHERE\"", "Did you mean \"GROUP BY\"?", "Did you mean \"ORDER\"?", "Did you mean \"FROM\"?",
+	      "Missing \"BY\"", "Missing \")\"", "must come before", "Missing \"SELECT\""}) {
 		INFO(marker);
 		REQUIRE(StringUtil::Contains(verified_hints, marker));
 	}
@@ -2285,6 +2285,34 @@ TEST_CASE("A repair that is one of several or may change what the statement mean
 	    {"SELECT a FROM t WHERE d >= DATE \\'2024-01-01\\' AND a = 1", "Unexpected \"\\\""},
 	    {"\\dt", ""},
 	    {"SELECT a, upper upper(b) FROM t", "Unexpected \"upper\""},
+	    // a repeated token is not removed either if something may be missing between its two copies - an item
+	    // between two commas, a query between two UNION, a table between two JOIN - or if one copy may be a name
+	    {"SELECT a,, b FROM t", "Unexpected \",\""},
+	    {"INSERT INTO t VALUES (1,,3)", "Unexpected \",\""},
+	    {"SELECT 1 UNION UNION SELECT 2", "Unexpected \"UNION\""},
+	    {"SELECT * FROM a JOIN b JOIN JOIN c ON b.x = c.x ON a.x = b.x", "Unexpected \"JOIN\""},
+	    {"SELECT a FROM FROM t", "Unexpected \"FROM\""},
+	    {"SELECT DISTINCT DISTINCT a FROM t", "Unexpected \"DISTINCT\""},
+	    // two operators that form one when written together may lack the operand between them
+	    {"SELECT a FROM t WHERE a < > 1", "Did you mean \"<>\"?"},
+	    {"SELECT a - > 'k' FROM t", "Did you mean \"->\"?"},
+	    {"SELECT f(a = > 1) FROM t", "Did you mean \"=>\"?"},
+	    // two words that spell a keyword may be two names with a comma missing between them
+	    {"SELECT a un ion FROM t", "Did you mean \"UNION\"?"},
+	    {"SELECT a FR OM t", "Did you mean \"FROM\"?"},
+	    // a word that the statement has elsewhere is a name, not a keyword misspelled or run together
+	    {"WITH form AS (SELECT 1 a) SELECT a form t", "Did you mean \"FROM\"?"},
+	    {"WITH q(des) AS (SELECT 1) SELECT des FROM q ORDER BY des des", "Did you mean \"DESC\"?"},
+	    {"SELECT \"GROUPBY\" FROM t GROUPBY a", "Did you mean \"GROUP BY\"?"},
+	    {"WITH un AS (SELECT 1 a) SELECT a FROM t UN ION SELECT a FROM un", "Did you mean \"UNION\"?"},
+	    // a word with a digit in it is not a keyword, and a word that differs from a keyword in its first letter only
+	    // may be another keyword that starts with that letter
+	    {"SELECT a FROM t LIMIT10 5", ""},
+	    {"SELECT a FROM t AS2 x", "Missing \",\""},
+	    {"SELECT a FROM t ORDER BY a NULLS FAST",
+	     "\"FAST\" is not a keyword here; \"LAST\" and \"FIRST\" are spelled alike"},
+	    {"SELECT a FROM t WHERE a = 1 OND b = 2",
+	     "\"OND\" is not a keyword here; \"AND\" and \"OR\" are spelled alike"},
 	    // a keyword is not replaced by another keyword, and a word is not corrected into a keyword of two letters it
 	    // only ends with
 	    {"CREATE TABLE q (a INT GENERATED ALWAYS AS (1) NOT STORED)", "Expected \"NULL\""},
@@ -2319,6 +2347,8 @@ TEST_CASE("A repair that is one of several or may change what the statement mean
 	    {"SELECT a FROM t1 UNION ALL SELECT a FROM t2 ORDER BY a WHERE a > 1", "WHERE must come before ORDER BY"},
 	    {"SELECT * FROM (SELECT a FROM t1 UNION SELECT a FROM t2 LIMIT 3 WHERE a > 1) q",
 	     "WHERE must come before LIMIT"},
+	    // a clause that fits in two places and means something else in each is not moved
+	    {"INSERT INTO t SELECT a FROM u ON CONFLICT (a) DO NOTHING WHERE a > 1", "WHERE must come before DO"},
 	    // the value of an option is not a column or a table: quoting is not mentioned
 	    {"SET x = on", "Expected an expression"},
 	    {"SET threads TO all", "Expected an expression"},
@@ -2341,23 +2371,46 @@ TEST_CASE("A repair that is one of several or may change what the statement mean
 	};
 	vector<Suggested> suggested {
 	    {"SELECT SELECT 1", "Unexpected \"SELECT\"", "SELECT 1"},
-	    {"SELECT a FROM FROM t", "Unexpected \"FROM\"", "SELECT a FROM t"},
 	    {"SELECT a FROM t WHERE WHERE a = 1", "Unexpected \"WHERE\"", "SELECT a FROM t WHERE a = 1"},
-	    {"SELECT a,, b FROM t", "Unexpected \",\"", "SELECT a, b FROM t"},
+	    {"SELECT a FROM t GROUP GROUP BY a", "Unexpected \"GROUP\"", "SELECT a FROM t GROUP BY a"},
+	    {"SELECT a FROM t ORDER BY a DESC DESC", "Unexpected \"DESC\"", "SELECT a FROM t ORDER BY a DESC"},
+	    {"SELECT * FROM a LEFT LEFT JOIN b ON a.x = b.x", "Unexpected \"LEFT\"",
+	     "SELECT * FROM a LEFT JOIN b ON a.x = b.x"},
 	    {"SELECT count(a FROM t", "Missing \")\"", "SELECT count(a ) FROM t"},
+	    {"SELECT a FROM t WHERE a IN (1, 2 ORDER BY a", "Missing \")\"",
+	     "SELECT a FROM t WHERE a IN (1, 2 ) ORDER BY a"},
 	    {"SELECT CASE WHEN a THEN 1 FROM t", "Missing \"END\"", "SELECT CASE WHEN a THEN 1 END FROM t"},
 	    {"SELECT a FROM t ORDER a", "Missing \"BY\"", "SELECT a FROM t ORDER BY a"},
+	    {"SELECT a FROM t WHERE a BETWEEN 1 5", "Missing \"AND\"", "SELECT a FROM t WHERE a BETWEEN 1 AND 5"},
 	    {"SELECT a FORM t", "Did you mean \"FROM\"?", "SELECT a FROM t"},
 	    {"SELECT a FROM t ORDER BBY a", "Did you mean \"BY\"?", "SELECT a FROM t ORDER BY a"},
 	    {"SELECT 'x' AAS s", "Did you mean \"AS\"?", "SELECT 'x' AS s"},
+	    {"SELECT a FROM t GROUPBY a", "Did you mean \"GROUP BY\"?", "SELECT a FROM t GROUP BY a"},
+	    {"SELECT a FROM t GR OUP BY a", "Did you mean \"GROUP\"?", "SELECT a FROM t GROUP BY a"},
+	    {"a, b FROM t", "Missing \"SELECT\"", "SELECT a, b FROM t"},
+	    // what a string or a comment says and what the statements around the failing one are has no say
+	    {"SELECT 'GROUP a' FROM t GROUP a -- GROUP a", "Missing \"BY\"",
+	     "SELECT 'GROUP a' FROM t GROUP BY a -- GROUP a"},
+	    {"SELECT 'form'; SELECT a FORM t /* form */; SELECT form", "Did you mean \"FROM\"?",
+	     "SELECT a FROM t /* form */"},
 	    // a clause of a query that is not a set operation is moved, also behind a keyword a statement can start with
-	    {"SELECT a FROM t LIMIT 3 WHERE a > 1", "WHERE must come before LIMIT", "SELECT a FROM t WHERE a > 1 LIMIT 3 "},
+	    {"SELECT a FROM t LIMIT 3 WHERE a > 1", "WHERE must come before LIMIT", "SELECT a FROM t WHERE a > 1 LIMIT 3"},
 	    {"CREATE TABLE x AS SELECT a FROM t LIMIT 3 WHERE a > 1", "WHERE must come before LIMIT",
-	     "CREATE TABLE x AS SELECT a FROM t WHERE a > 1 LIMIT 3 "},
+	     "CREATE TABLE x AS SELECT a FROM t WHERE a > 1 LIMIT 3"},
 	    {"SELECT a FROM (SELECT 1 AS a UNION SELECT 2) q LIMIT 3 WHERE a > 1", "WHERE must come before LIMIT",
-	     "SELECT a FROM (SELECT 1 AS a UNION SELECT 2) q WHERE a > 1 LIMIT 3 "},
+	     "SELECT a FROM (SELECT 1 AS a UNION SELECT 2) q WHERE a > 1 LIMIT 3"},
 	    {"WITH q AS (SELECT 1 AS a) SELECT a FROM q LIMIT 3 WHERE a > 1", "WHERE must come before LIMIT",
-	     "WITH q AS (SELECT 1 AS a) SELECT a FROM q WHERE a > 1 LIMIT 3 "},
+	     "WITH q AS (SELECT 1 AS a) SELECT a FROM q WHERE a > 1 LIMIT 3"},
+	    // a clause that fits in two places which give the same statement is moved to the nearest one
+	    {"SELECT a WHERE b > 1 FROM t", "FROM must come before WHERE", "SELECT a FROM t WHERE b > 1"},
+	    // in front of a keyword that starts no clause (the AS of an alias) a clause has no second place
+	    {"SELECT a, count(*) AS n GROUP BY a FROM t", "FROM must come before GROUP BY",
+	     "SELECT a, count(*) AS n FROM t GROUP BY a"},
+	    // a word that differs from a keyword in its first letter is that keyword if no other one starts like it
+	    {"MELECT a FROM t", "Did you mean \"SELECT\"?", "SELECT a FROM t"},
+	    {"SELECT a AROM t", "Did you mean \"FROM\"?", "SELECT a FROM t"},
+	    {"INSERT INTO t SELECT a FROM u ON CONFLICT DO NOTHING WHERE a > 1", "WHERE must come before ON",
+	     "INSERT INTO t SELECT a FROM u WHERE a > 1 ON CONFLICT DO NOTHING"},
 	};
 	for (auto &test_case : suggested) {
 		INFO(test_case.sql);

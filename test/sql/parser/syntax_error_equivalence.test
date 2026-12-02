@@ -322,7 +322,8 @@ SELECT c FROM t OR DER BY c
 ----
 Did you mean "ORDER"?
 
-# intended: SELECT c FROM t WHERE a <> 1
+# two operators in a row may be one operator written apart or lack the operand between them: the operator is named
+# intended: none
 statement error
 SELECT c FROM t WHERE a < > 1
 ----
@@ -340,7 +341,8 @@ SELECT c FROM t ORDER c
 ----
 Missing "BY"
 
-# intended: SELECT a, c FROM t
+# between two commas an item may be missing: the comma is named and not removed
+# intended: none
 statement error
 SELECT a,, c FROM t
 ----

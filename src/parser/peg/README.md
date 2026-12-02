@@ -449,7 +449,10 @@ and none of them lists SQL keywords:
   is an optional element of a sequence (`WhereClause?` in `SimpleSelect`), outside of expressions, of nested
   brackets and of repeated items. Operators, aliases and sort directions (`AND`, `AS`, `DESC`) are never moved.
   A clause that may belong to a set operation as a whole (`... UNION SELECT ... LIMIT 3 WHERE ...`) is not moved
-  into its last branch: the order of the clauses is named and no statement is suggested.
+  into its last branch: the order of the clauses is named and no statement is suggested. The same holds for a
+  clause that fits in more than one place, unless every place gives the same statement (the `WHERE` of
+  `INSERT ... SELECT ... ON CONFLICT (a) DO NOTHING WHERE ...` filters the rows that are inserted or belongs to the
+  conflict target). What is suggested is the one order the grammar has for the clauses that were written.
 - A closing bracket is only suggested where it is the only place that parses. Otherwise the open bracket is named
   with its position, and a closing bracket without an opening one is reported as such instead of as stray.
 - At the end of the input and in front of a semicolon nothing is inserted: the statement is incomplete, and closing
@@ -458,16 +461,31 @@ and none of them lists SQL keywords:
   token inserted, the failing token or the word in front of it removed or replaced by a keyword the grammar
   expects. `SELECT 1 2` parses with a comma and with an operator, `CREATE REPLACE TABLE` with `OR` and without
   `REPLACE`: the token is named (`Missing ","`, `Missing "OR"`) and no statement is suggested.
-- A token is only removed if it is the token in front of it written again and says nothing the second time: a
-  keyword that is no value and no operator where only an expression fits (`SELECT SELECT`, `FROM FROM`), or a
-  comma. Any other token the statement parses without is named and stays (`NULLS NOT FIRST`, `x AND AND y`,
-  `FROM t WITH (NOLOCK)`), and it is not called stray if it is an operator by itself or if a keyword the grammar
-  expects fits in its place (`UNION BOTH`).
+- A token is only removed if it is a keyword, the token in front of it written again, and says nothing the second
+  time (`SELECT SELECT`, `WHERE WHERE`, `GROUP GROUP BY`): it is no value and no operator where only an expression
+  fits, the statement does not parse with a name or a query in parentheses between the two copies (something may
+  be missing there: `a JOIN b JOIN JOIN c ...`, `SELECT 1 UNION UNION SELECT 2`), and it does not parse with one
+  copy as a quoted name that is more than an alias (`FROM FROM t`). A repeated comma is not removed: an item may be
+  missing between the two (`VALUES (1,,3)`). Any other token the statement parses without is named and stays
+  (`NULLS NOT FIRST`, `x AND AND y`, `FROM t WITH (NOLOCK)`), and it is not called stray if it is an operator by
+  itself or if a keyword the grammar expects fits in its place (`UNION BOTH`).
 - A keyword is never replaced by another keyword: it was written on purpose (`BETWEEN 1 OR 5`, `GROUP WITH a`).
   The tokens the grammar expects are listed.
 - A word that is no keyword is corrected to a keyword that is spelled like it only if that is the one such keyword
   that makes the statement parse. If several do (`DSC`: `ASC` or `DESC`), they are listed and none is chosen. A
-  keyword of two letters has to start like the word or be the word with its letters swapped (`XOR` is not `OR`).
+  keyword of two letters has to start like the word or be the word with its letters swapped (`XOR` is not `OR`), a
+  word with a digit in it is not corrected (`LIMIT10` is not `LIMIT`), and a word that differs from the keyword
+  in its first letter only is not corrected if another keyword that starts with the letter that was written
+  fits as well (`NULLS FAST`: `LAST` or `FIRST`).
+- A word that is two words run together is split (`GROUPBY`, `FROMlineitem`) if exactly one split parses, and two
+  words that spell a keyword are joined (`GR OUP BY`) unless the statement parses with a comma between them
+  (`SELECT a un ion FROM t`: two names, or `UNION`).
+- A word that is corrected, split or joined must not occur elsewhere in the statement, quoted or not: a word the
+  statement uses twice is a name (`WITH form AS (...) SELECT a form t`). The keyword is then named
+  (`Did you mean "FROM"?`) and no statement is suggested. The scope of the other occurrence is not looked at; the
+  check only ever withholds a suggestion.
+- Two operators that form one when written together (`< >`, `- >`) are named as that operator and no statement is
+  suggested: the operand between them may be missing as well (`a - > b` is `a -> b` or `a - x > b`).
 - Two keywords of which each fits where the other stands and of which either can go exclude each other, and the
   hint says so: `FULL and LEFT cannot be combined here: use only one of them` (`ORDER BY a ASC DESC`,
   `NULLS FIRST LAST`).
