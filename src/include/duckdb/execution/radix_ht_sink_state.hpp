@@ -107,9 +107,8 @@ public:
 	void ResetConfigForNewIteration(ClientContext &context, idx_t scheduled_workers);
 
 public:
-	idx_t GetThreadLimit() const {
-		return temporary_memory_state->GetReservation() / number_of_threads / 10 * 8;
-	}
+	//! Memory limit of a sinking thread
+	idx_t GetThreadLimit() const;
 	//! Whether the aggregate arena may exceed the thread memory limit before the next check
 	bool StatePressureExceeded(const RadixHTLocalSinkState &lstate) const;
 	//! HT size without the arena when there is no spill plan: the arena then stays in memory whatever the sink does
