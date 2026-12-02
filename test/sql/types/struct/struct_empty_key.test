@@ -93,6 +93,36 @@ SELECT v21.main.m(42), typeof(v21.main.m(42));
 statement ok
 DETACH v21;
 
+# so do the expressions of ALTER TABLE and indexes
+statement ok
+ATTACH '{TEST_DIR}/struct_empty_key_v21.db' AS v21;
+
+statement ok
+CREATE OR REPLACE TABLE v21.t (i INTEGER, j VARCHAR);
+
+statement ok
+ALTER TABLE v21.t ALTER j SET DEFAULT CAST({'': 1} AS VARCHAR);
+
+statement ok
+CREATE INDEX ix ON v21.t ((CAST({'': i} AS VARCHAR)));
+
+statement ok
+DETACH v21;
+
+statement ok
+ATTACH '{TEST_DIR}/struct_empty_key_v21.db' AS v21;
+
+statement ok
+INSERT INTO v21.t (i) VALUES (1);
+
+query II
+SELECT i, j FROM v21.t;
+----
+1	{'': 1}
+
+statement ok
+DETACH v21;
+
 # older storage versions cannot store them: their engines read the STRUCT as a TUPLE and do not know empty names
 foreach version v1.5.0 v2.0.0
 
@@ -128,6 +158,47 @@ statement error
 CREATE OR REPLACE MACRO old.t() AS TABLE SELECT {'': 1} AS s;
 ----
 Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+# the expressions of ALTER TABLE, indexes and triggers are stored too
+statement ok
+CREATE OR REPLACE TABLE old.t (i INTEGER, j VARCHAR);
+
+statement ok
+CREATE OR REPLACE TABLE old.audit (v VARCHAR);
+
+statement error
+ALTER TABLE old.t ALTER j SET DEFAULT CAST({'': 1} AS VARCHAR);
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+ALTER TABLE old.t ADD COLUMN k VARCHAR DEFAULT CAST({'': 1} AS VARCHAR);
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+ALTER TABLE old.t ALTER i TYPE BIGINT USING struct_extract({'': i}, '');
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE INDEX ix ON old.t ((CAST({'': i} AS VARCHAR)));
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE TRIGGER tr AFTER INSERT ON old.t FOR EACH STATEMENT INSERT INTO old.audit VALUES (CAST({'': 42} AS VARCHAR));
+----
+<REGEX>:.*(Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2\.1\.0|CREATE TRIGGER is only supported for storage versions v2\.0\.0 and higher).*
+
+# the table is unchanged and still usable
+statement ok
+INSERT INTO old.t VALUES (1, 'a');
+
+query II
+SELECT i, j FROM old.t;
+----
+1	a
 
 # temporary entries are not stored
 statement ok

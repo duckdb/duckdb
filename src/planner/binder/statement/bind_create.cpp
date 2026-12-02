@@ -773,6 +773,10 @@ SchemaCatalogEntry &Binder::BindCreateTriggerInfo(CreateTriggerInfo &create_trig
 			msg += "Use an in-memory database, ATTACH with (STORAGE_VERSION v2.0.0)";
 			throw BinderException(msg);
 		}
+		if (!create_trigger_info.temporary && !attached.IsTemporary() && create_trigger_info.trigger_action) {
+			// the trigger action is stored
+			storage_manager.CheckQueryEmptyMemberNamesAreSupported(*create_trigger_info.trigger_action);
+		}
 	}
 
 	if (create_trigger_info.timing == TriggerTiming::INSTEAD_OF) {

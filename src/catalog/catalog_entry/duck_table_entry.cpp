@@ -53,6 +53,16 @@ IndexStorageInfo GetIndexInfo(const IndexConstraintType type, const bool v1_0_0_
 	return index_info;
 }
 
+//! Throws when an expression an ALTER stores (in the catalog and the WAL) holds an empty member name that the storage
+//! version of the database cannot store; a replayed ALTER was checked when it was issued
+static void CheckAlterExpressionIsSupported(const AlterInfo &info, const ParsedExpression &expression,
+                                            AttachedDatabase &db) {
+	if (info.bind_mode == AlterBindMode::SKIP_BINDING) {
+		return;
+	}
+	db.GetStorageManager().CheckExpressionEmptyMemberNamesAreSupported(expression);
+}
+
 static void CheckTypeIsSupported(const LogicalType &logical_type, AttachedDatabase &db) {
 	if (TypeVisitor::Contains(logical_type, LogicalTypeId::TYPE)) {
 		throw InvalidInputException("A table cannot be created with a 'TYPE' column");
@@ -564,6 +574,12 @@ unique_ptr<CatalogEntry> DuckTableEntry::AddColumn(ClientContext &context, AddCo
 
 	// Check if type is supported in this database version
 	CheckTypeIsSupported(info.new_column.GetType(), catalog.GetAttached());
+	if (info.new_column.HasDefaultValue()) {
+		CheckAlterExpressionIsSupported(info, info.new_column.DefaultValue(), catalog.GetAttached());
+	}
+	if (info.new_column.Generated()) {
+		CheckAlterExpressionIsSupported(info, info.new_column.GeneratedExpression(), catalog.GetAttached());
+	}
 
 	info.new_column.SetOid(columns.LogicalColumnCount());
 	info.new_column.SetStorageOid(columns.PhysicalColumnCount());
@@ -1097,6 +1113,9 @@ unique_ptr<CatalogEntry> DuckTableEntry::SetDefault(ClientContext &context, SetD
 	if (col.Generated()) {
 		throw BinderException("Cannot SET DEFAULT for generated column %s", col.Name());
 	}
+	if (info.expression) {
+		CheckAlterExpressionIsSupported(info, *info.expression, catalog.GetAttached());
+	}
 	col.SetDefaultValue(info.expression ? info.expression->Copy() : nullptr);
 
 	auto binder = Binder::CreateBinder(context);
@@ -1186,6 +1205,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::ChangeColumnType(ClientContext &context
 	create_info->tags = tags;
 
 	// Bind the USING expression.
+	CheckAlterExpressionIsSupported(info, *info.expression, catalog.GetAttached());
 	auto binder = Binder::CreateBinder(context);
 	vector<LogicalIndex> bound_columns;
 	AlterBinder expr_binder(*binder, context, *this, bound_columns, info.target_type);
