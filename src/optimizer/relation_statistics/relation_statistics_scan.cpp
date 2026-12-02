@@ -237,21 +237,29 @@ static FilterEstimate EstimateNullCheckRows(CardinalityValue cardinality, const 
 }
 
 static FilterEstimate EstimateEqualityRows(CardinalityValue cardinality, ExpressionType type,
-                                           const RelationColumnStats &column) {
+                                           const RelationColumnStats &column, bool can_have_null) {
 	const auto selectivity = RelationStatisticsHelper::DEFAULT_SELECTIVITY;
 	bool equal = type == ExpressionType::COMPARE_EQUAL || type == ExpressionType::COMPARE_NOT_DISTINCT_FROM;
 	if (cardinality == 0) {
 		return {0, true};
 	}
-	if (column.total_domain.source == DistinctCountSource::CARDINALITY) {
+	if (!column.total_domain.CanEstimateCoverage()) {
 		return {FilterFraction(cardinality, equal ? selectivity : 1 - selectivity), true};
 	}
 	auto domain = MinValue(cardinality, column.current_domain.distinct_count);
 	if (domain == 0) {
 		return {cardinality, false};
 	}
+	CardinalityValue null_rows(0);
+	if (can_have_null &&
+	    (type == ExpressionType::COMPARE_DISTINCT_FROM || type == ExpressionType::COMPARE_NOT_DISTINCT_FROM)) {
+		null_rows = cardinality * CardinalityValue(selectivity);
+	}
 	auto fraction = MinValue(CardinalityValue(1), CardinalityValue(1) / domain);
-	auto rows = cardinality * (equal ? fraction : CardinalityValue(1) - fraction);
+	auto rows = (cardinality - null_rows) * (equal ? fraction : CardinalityValue(1) - fraction);
+	if (type == ExpressionType::COMPARE_DISTINCT_FROM) {
+		rows += null_rows;
+	}
 	// Retain the existing equality-filter ceiling independently of fractional join estimates.
 	// Do not inflate a fractional input or materialize a scaled estimate outside double's range.
 	if (equal && rows > 1) {
@@ -269,7 +277,8 @@ static FilterEstimate EstimateEqualityRows(CardinalityValue cardinality, Express
 static FilterEstimate EstimateComparisonRows(CardinalityValue cardinality, const BoundFunctionExpression &comparison,
                                              const RelationColumnStatsLookup &columns,
                                              const vector<ColumnBinding> &positional_bindings,
-                                             FilterPropagateResult pruning, optional_ptr<IntegerRangeEstimate> range) {
+                                             FilterPropagateResult pruning, optional_ptr<IntegerRangeEstimate> range,
+                                             bool can_have_null) {
 	const auto selectivity = RelationStatisticsHelper::DEFAULT_SELECTIVITY;
 	auto &children = comparison.GetChildren();
 	auto type = comparison.GetExpressionType();
@@ -302,7 +311,7 @@ static FilterEstimate EstimateComparisonRows(CardinalityValue cardinality, const
 	case ExpressionType::COMPARE_NOTEQUAL:
 	case ExpressionType::COMPARE_DISTINCT_FROM:
 	case ExpressionType::COMPARE_NOT_DISTINCT_FROM:
-		return EstimateEqualityRows(cardinality, type, *column);
+		return EstimateEqualityRows(cardinality, type, *column, can_have_null);
 	case ExpressionType::COMPARE_LESSTHAN:
 	case ExpressionType::COMPARE_LESSTHANOREQUALTO:
 	case ExpressionType::COMPARE_GREATERTHAN:
@@ -361,7 +370,7 @@ static FilterEstimate EstimateFilterRows(CardinalityValue cardinality, const Exp
 	}
 	if (BoundComparisonExpression::IsComparison(expr)) {
 		return EstimateComparisonRows(cardinality, expr.Cast<BoundFunctionExpression>(), columns, positional_bindings,
-		                              pruning, range);
+		                              pruning, range, !scan_statistics || scan_statistics->CanHaveNull());
 	}
 	return {cardinality, false};
 }

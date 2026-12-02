@@ -48,7 +48,10 @@ private:
 	optional_ptr<const LogicalJoinStats> FindBoundary(JoinRelationSet &set, optional_ptr<JoinRelationSet> &region);
 	optional<RelationColumnStats> ProjectColumn(JoinRelationSet &set, ColumnBinding binding);
 	SemiAntiJoinCardinalityEstimate EstimateMembership(const LogicalJoinStats &boundary, JoinRelationSet &left,
-	                                                   JoinRelationSet &right, vector<SemiAntiJoinDomain> &domains);
+	                                                   JoinRelationSet &right, JoinType join_type,
+	                                                   vector<SemiAntiJoinDomain> &domains);
+	CardinalityValue EstimateLeftJoinCardinality(const LogicalJoinStats &boundary, JoinRelationSet &left,
+	                                             JoinRelationSet &right);
 	void InitEquivalentRelations();
 	void UpdateTotalDomains(RelationIndex relation, const RelationStats &stats, const join_column_sources_t &sources);
 	void RestrictFilterDomains(const vector<RelationStats> &relation_stats);

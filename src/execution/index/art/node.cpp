@@ -13,7 +13,6 @@
 #include "duckdb/execution/index/art/node256_leaf.hpp"
 #include "duckdb/execution/index/art/node48.hpp"
 #include "duckdb/execution/index/art/const_prefix_handle.hpp"
-#include "duckdb/execution/index/art/prefix.hpp"
 #include "duckdb/execution/index/art/prefix_handle.hpp"
 #include "duckdb/storage/table_io_manager.hpp"
 
@@ -227,10 +226,6 @@ static unsafe_optional_ptr<NodePtr> GetChildInternal(ART &art, NODE &node_ptr, c
 }
 
 const unsafe_optional_ptr<NodePtr> NodePtr::GetChild(ART &art, const uint8_t byte) const {
-	return GetChildInternal(art, *this, byte, false);
-}
-
-unsafe_optional_ptr<NodePtr> NodePtr::GetChildMutableUnsafe(ART &art, const uint8_t byte) const {
 	return GetChildInternal(art, *this, byte, false);
 }
 
