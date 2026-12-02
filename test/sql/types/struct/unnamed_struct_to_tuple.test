@@ -6,8 +6,6 @@ require parquet
 
 require json
 
-load {TEST_DIR}/unnamed_struct_to_tuple.db
-
 # a parquet group whose only field has an empty name is read as a STRUCT
 query IIII
 SELECT s, m, typeof(s), typeof(m) FROM 'data/parquet-testing/empty_field_names.parquet' ORDER BY ALL
@@ -50,19 +48,29 @@ SELECT * FROM 'data/parquet-testing/empty_root_column_name.parquet'
 
 # the types survive storage
 statement ok
-CREATE TABLE tbl AS FROM 'data/parquet-testing/empty_field_names.parquet'
+ATTACH '{TEST_DIR}/unnamed_struct_to_tuple_v2.db' AS v2 (STORAGE_VERSION 'v2.0.0');
 
-restart
+statement ok
+CREATE TABLE v2.tbl AS FROM 'data/parquet-testing/empty_field_names.parquet'
+
+statement ok
+DETACH v2;
+
+statement ok
+ATTACH '{TEST_DIR}/unnamed_struct_to_tuple_v2.db' AS v2 (READ_ONLY);
 
 query II
-SELECT typeof(s), typeof(m) FROM tbl LIMIT 1
+SELECT typeof(s), typeof(m) FROM v2.tbl LIMIT 1
 ----
 STRUCT("" INTEGER)	STRUCT("" INTEGER, x VARCHAR)
 
 query II
-SELECT s::JSON, m::JSON FROM tbl ORDER BY ALL LIMIT 1
+SELECT s::JSON, m::JSON FROM v2.tbl ORDER BY ALL LIMIT 1
 ----
 {"":1}	{"":1,"x":"a"}
+
+statement ok
+DETACH v2;
 
 # json_transform rejects empty keys in the structure
 statement error

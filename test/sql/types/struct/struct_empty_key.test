@@ -60,14 +60,36 @@ SELECT {'': {'': 12}};
 
 # the types survive storage
 statement ok
-CREATE TABLE tbl AS SELECT {'': 42} AS s, (42,) AS t;
+ATTACH '{TEST_DIR}/struct_empty_key_v2.db' AS v2 (STORAGE_VERSION 'v2.0.0');
 
-restart
+statement ok
+CREATE TABLE v2.tbl AS SELECT {'': 42} AS s, (42,) AS t;
+
+statement ok
+DETACH v2;
+
+statement ok
+ATTACH '{TEST_DIR}/struct_empty_key_v2.db' AS v2 (READ_ONLY);
 
 query IIII
-SELECT typeof(s), typeof(t), s, t FROM tbl;
+SELECT typeof(s), typeof(t), s, t FROM v2.tbl;
 ----
 STRUCT("" INTEGER)	TUPLE(INTEGER)	{'': 42}	(42,)
+
+statement ok
+DETACH v2;
+
+# older storage versions cannot store them
+statement ok
+ATTACH '{TEST_DIR}/struct_empty_key_v15.db' AS v15 (STORAGE_VERSION 'v1.5.0');
+
+statement error
+CREATE TABLE v15.tbl AS SELECT {'': 42} AS s;
+----
+STRUCT columns with only empty member names are not supported in storage versions prior to v2.0.0
+
+statement ok
+DETACH v15;
 
 # views, macros and serialized SQL keep the empty member name
 statement ok

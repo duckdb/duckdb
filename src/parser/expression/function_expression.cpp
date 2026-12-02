@@ -59,9 +59,11 @@ FunctionExpression::FunctionExpression(const Identifier &function_name, vector<F
 }
 
 bool FunctionExpression::RendersAsStructLiteral() const {
-	auto qualification = qualified_name.QualificationToString();
-	if (qualified_name.Name() != Identifier("struct_pack") ||
-	    (!qualification.empty() && qualification != "system.main.") || distinct || filter ||
+	auto &catalog = qualified_name.Catalog();
+	auto &schema = qualified_name.Schema();
+	if (qualified_name.Name() != Identifier("struct_pack") || qualified_name.Path().size() > 3 ||
+	    (!catalog.empty() && catalog != Identifier(SYSTEM_CATALOG)) ||
+	    (!schema.empty() && schema != Identifier(DEFAULT_SCHEMA)) || distinct || filter ||
 	    (order_bys && !order_bys->orders.empty()) || export_state) {
 		return false;
 	}
