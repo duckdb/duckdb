@@ -80,8 +80,8 @@ struct CastParameters {
 	      nullify_parent(nullify_parent_p) {
 	}
 	//! The parameters of a cast with an initialized local state (see CastLocalState::Initialize)
-	CastParameters(const BoundCastInfo &cast, bool strict, string *error_message,
-	               optional_ptr<CastLocalState> cast_state, bool nullify_parent = false);
+	DUCKDB_API CastParameters(const BoundCastInfo &cast, bool strict, string *error_message,
+	                          optional_ptr<CastLocalState> cast_state, bool nullify_parent = false);
 	CastParameters(CastParameters &parent, optional_ptr<BoundCastData> cast_data,
 	               optional_ptr<FunctionLocalState> local_state)
 	    : cast_data(cast_data), strict(parent.strict), error_message(parent.error_message), local_state(local_state),
