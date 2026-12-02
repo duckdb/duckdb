@@ -240,7 +240,7 @@ static void DeduplicateGroupingAliases(LogicalOperator &input, const RelationSta
 			if (!filter.projection_map.empty()) {
 				for (auto &alias : aliases) {
 					if (alias.mapped_index.IsValid()) {
-						alias.mapped_index = filter.projection_map[alias.mapped_index.GetIndex()];
+						alias.mapped_index = filter.projection_map[alias.mapped_index.GetIndex()].GetIndex();
 					}
 				}
 				MergeGroupingAliases(aliases, input_stats);
