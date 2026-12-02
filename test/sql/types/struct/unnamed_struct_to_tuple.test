@@ -98,6 +98,15 @@ STRUCT("" INTEGER)	STRUCT("" INTEGER, x VARCHAR)
 statement ok
 DETACH v20;
 
+# Parquet keeps empty member names, and names only the members of a TUPLE
+statement ok
+COPY (SELECT {'': 42} AS s, {'a': 1, '': 2} AS r, (3, 4) AS t) TO '{TEST_DIR}/empty_member_names.parquet';
+
+query IIIIII
+SELECT s, r, t, typeof(s), typeof(r), typeof(t) FROM '{TEST_DIR}/empty_member_names.parquet'
+----
+{'': 42}	{'a': 1, '': 2}	{'element1': 3, 'element2': 4}	STRUCT("" INTEGER)	STRUCT(a INTEGER, "" INTEGER)	STRUCT(element1 INTEGER, element2 INTEGER)
+
 # json_transform rejects empty keys in the structure
 statement error
 SELECT json_transform('{"": "a"}', '{"": "VARCHAR"}')
