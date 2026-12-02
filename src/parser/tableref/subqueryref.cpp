@@ -1,10 +1,18 @@
 #include "duckdb/parser/tableref/subqueryref.hpp"
 
 #include "duckdb/common/limits.hpp"
+#include "duckdb/parser/query_node/select_node.hpp"
 
 namespace duckdb {
 
 string SubqueryRef::ToString() const {
+	if (lateral == SubqueryLateralType::FROM_CLAUSE_WRAPPER && subquery->node->type == QueryNodeType::SELECT_NODE) {
+		// print the parenthesized FROM item this wrapper was created for, so that it re-parses to the same wrapper
+		auto &node = subquery->node->Cast<SelectNode>();
+		if (node.from_table && !node.where_clause && node.modifiers.empty()) {
+			return BaseToString("(" + node.from_table->ToString() + ")", column_name_alias);
+		}
+	}
 	string result =
 	    string(lateral == SubqueryLateralType::EXPLICIT ? "LATERAL " : "") + "(" + subquery->ToString() + ")";
 	return BaseToString(result, column_name_alias);

@@ -117,6 +117,42 @@ SELECT * FROM t, ((SELECT 1 AS z) a CROSS JOIN (SELECT (SELECT t.x) AS w) b)
 ----
 <REGEX>:Binder Error.*without the LATERAL keyword.*
 
+# a subquery on the left side of a join nested on the right side of the comma
+statement error
+SELECT * FROM t, (SELECT t.x AS y) s JOIN (VALUES (2)) u(z) ON true
+----
+<REGEX>:Binder Error.*without the LATERAL keyword.*
+
+# the parentheses of an aliased join group do not hide an implicit lateral subquery inside it
+statement error
+SELECT * FROM t, ((SELECT t.x AS y) s CROSS JOIN (VALUES (2)) u(z)) g
+----
+<REGEX>:Binder Error.*without the LATERAL keyword.*
+
+query III
+SELECT x, y, z FROM t, (LATERAL (SELECT t.x AS y) s CROSS JOIN (VALUES (2)) u(z)) g ORDER BY x
+----
+1	1	2
+2	2	2
+
+# the target of NEAREST BY
+statement error
+SELECT * FROM t JOIN (SELECT t.x AS y) s NEAREST BY DISTANCE abs(t.x - s.y)
+----
+<REGEX>:Binder Error.*without the LATERAL keyword.*
+
+query II
+SELECT x, y FROM t JOIN (SELECT y FROM u) s NEAREST BY DISTANCE abs(t.x - s.y) ORDER BY x
+----
+1	1
+2	2
+
+query II
+SELECT x, y FROM t JOIN LATERAL (SELECT t.x AS y) s NEAREST BY DISTANCE abs(t.x - s.y) ORDER BY x
+----
+1	1
+2	2
+
 query IIII
 SELECT x, z, w, f FROM t, (SELECT 1 AS z) a JOIN LATERAL (SELECT t.x AS w) b ON true, LATERAL (VALUES (t.x)) v(f) ORDER BY x
 ----
@@ -189,6 +225,9 @@ statement ok
 CREATE MACRO d.m() AS TABLE SELECT * FROM d.t, LATERAL (SELECT t.x + 1 AS y)
 
 statement ok
+CREATE VIEW d.g AS SELECT * FROM d.t, (LATERAL (SELECT t.x AS y) s CROSS JOIN (VALUES (2)) u(z)) g
+
+statement ok
 DETACH d
 
 statement ok
@@ -203,6 +242,11 @@ query II
 SELECT * FROM d.m()
 ----
 1	2
+
+query III
+SELECT * FROM d.g
+----
+1	1	2
 
 statement ok
 DETACH d

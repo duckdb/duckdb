@@ -715,6 +715,7 @@ PEGTransformerFactory::TransformNearestParensTableRef(PEGTransformer &transforme
 	select_node->from_table = std::move(table_ref);
 	select_statement->node = std::move(select_node);
 	auto subquery = make_uniq<SubqueryRef>(std::move(select_statement));
+	subquery->lateral = SubqueryLateralType::FROM_CLAUSE_WRAPPER;
 	subquery->sample = std::move(*sample_clause);
 	return std::move(subquery);
 }
@@ -1482,6 +1483,7 @@ unique_ptr<TableRef> PEGTransformerFactory::TransformParensTableRef(PEGTransform
 	select_node->from_table = std::move(table_ref);
 	select_statement->node = std::move(select_node);
 	auto subquery = make_uniq<SubqueryRef>(std::move(select_statement));
+	subquery->lateral = SubqueryLateralType::FROM_CLAUSE_WRAPPER;
 	if (table_alias_colon) {
 		subquery->alias = *table_alias_colon;
 	}

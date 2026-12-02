@@ -19,7 +19,9 @@ enum class SubqueryLateralType : uint8_t {
 	//! Written without the LATERAL keyword
 	IMPLICIT = 1,
 	//! Written with the LATERAL keyword
-	EXPLICIT = 2
+	EXPLICIT = 2,
+	//! Generated wrapper whose FROM clause is part of the enclosing one (aliased parenthesized join, NEAREST BY target)
+	FROM_CLAUSE_WRAPPER = 3
 };
 
 } // namespace duckdb

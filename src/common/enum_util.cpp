@@ -7063,19 +7063,20 @@ const StringUtil::EnumStringLiteral *GetSubqueryLateralTypeValues() {
 	static constexpr StringUtil::EnumStringLiteral values[] {
 		{ static_cast<uint32_t>(SubqueryLateralType::UNKNOWN), "UNKNOWN" },
 		{ static_cast<uint32_t>(SubqueryLateralType::IMPLICIT), "IMPLICIT" },
-		{ static_cast<uint32_t>(SubqueryLateralType::EXPLICIT), "EXPLICIT" }
+		{ static_cast<uint32_t>(SubqueryLateralType::EXPLICIT), "EXPLICIT" },
+		{ static_cast<uint32_t>(SubqueryLateralType::FROM_CLAUSE_WRAPPER), "FROM_CLAUSE_WRAPPER" }
 	};
 	return values;
 }
 
 template<>
 const char* EnumUtil::ToChars<SubqueryLateralType>(SubqueryLateralType value) {
-	return StringUtil::EnumToString(GetSubqueryLateralTypeValues(), 3, "SubqueryLateralType", static_cast<uint32_t>(value));
+	return StringUtil::EnumToString(GetSubqueryLateralTypeValues(), 4, "SubqueryLateralType", static_cast<uint32_t>(value));
 }
 
 template<>
 SubqueryLateralType EnumUtil::FromString<SubqueryLateralType>(const char *value) {
-	return static_cast<SubqueryLateralType>(StringUtil::StringToEnum(GetSubqueryLateralTypeValues(), 3, "SubqueryLateralType", value));
+	return static_cast<SubqueryLateralType>(StringUtil::StringToEnum(GetSubqueryLateralTypeValues(), 4, "SubqueryLateralType", value));
 }
 
 const StringUtil::EnumStringLiteral *GetSubqueryTypeValues() {
