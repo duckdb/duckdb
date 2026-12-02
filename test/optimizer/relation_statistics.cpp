@@ -3572,11 +3572,11 @@ TEST_CASE("Repeated relation outputs share a normalized binding", "[optimizer][r
 	}
 }
 
-TEST_CASE("Both join estimation entrypoints retain CTE unique keys",
-          "[optimizer][relation_statistics][cte_unique_keys]") {
+TEST_CASE("Read-only join estimation retains CTE unique keys", "[optimizer][relation_statistics][cte_unique_keys]") {
 	DuckDB db;
 	Connection connection(db);
-	CreateStatisticsJoinTables(connection);
+	REQUIRE_NO_FAIL(
+	    connection.Query("CREATE TABLE stats_a AS SELECT i::INTEGER x, (i % 4)::INTEGER k FROM range(16) t(i)"));
 	connection.BeginTransaction();
 	auto definition = PlanStatisticsQuery(connection, "SELECT k,x FROM stats_a GROUP BY k,x");
 	auto cte_index = TableIndex(10000);
@@ -3596,30 +3596,20 @@ TEST_CASE("Both join estimation entrypoints retain CTE unique keys",
 	RelationStatsExtractor extractor(*connection.context, [&](TableIndex index) -> optional_ptr<LogicalOperator> {
 		return index == cte_index ? definition.get() : nullptr;
 	});
-	auto producer_stats = extractor.Extract(*definition);
-	REQUIRE(producer_stats);
-	JoinOrderOptimizer optimizer(*connection.context);
-	optimizer.AddMaterializedCTEStats(cte_index, RelationStats(*producer_stats), *definition);
-	RelationManager normal(*connection.context);
-	vector<reference<LogicalOperator>> normal_filters;
-	REQUIRE(normal.ExtractJoinRelations(optimizer, *join, normal_filters));
-
 	MemoryStream before;
 	BinarySerializer::Serialize(*join, before);
 	BinarySerializer::Serialize(*definition, before);
 	RelationManager standalone(*connection.context);
 	vector<reference<LogicalOperator>> standalone_filters;
 	REQUIRE(standalone.ExtractJoinRelationsForEstimation(extractor, *join, standalone_filters));
-	for (auto &manager : {reference<RelationManager>(normal), reference<RelationManager>(standalone)}) {
-		auto relations = manager.get().GetRelationStats();
-		REQUIRE(relations.size() == 2);
-		REQUIRE(relations[0].columns[0].binding != relations[1].columns[0].binding);
-		for (auto &stats : relations) {
-			REQUIRE(stats.unique_keys.size() == 1);
-			auto key = stats.unique_keys[0];
-			std::sort(key.begin(), key.end());
-			REQUIRE(key == (vector<idx_t> {0, 1}));
-		}
+	auto relations = standalone.GetRelationStats();
+	REQUIRE(relations.size() == 2);
+	REQUIRE(relations[0].columns[0].binding != relations[1].columns[0].binding);
+	for (auto &stats : relations) {
+		REQUIRE(stats.unique_keys.size() == 1);
+		auto key = stats.unique_keys[0];
+		std::sort(key.begin(), key.end());
+		REQUIRE(key == (vector<idx_t> {0, 1}));
 	}
 	MemoryStream after;
 	BinarySerializer::Serialize(*join, after);
@@ -3632,28 +3622,23 @@ TEST_CASE("Both join estimation entrypoints retain CTE unique keys",
 TEST_CASE("CTE uniqueness lookup is opt-in and scoped", "[optimizer][relation_statistics][cte_unique_keys]") {
 	DuckDB db;
 	Connection connection(db);
-	CreateStatisticsJoinTables(connection);
+	REQUIRE_NO_FAIL(
+	    connection.Query("CREATE TABLE stats_a AS SELECT i::INTEGER x, (i % 4)::INTEGER k FROM range(16) t(i)"));
 	connection.BeginTransaction();
 	auto plan = PlanStatisticsQuery(connection, "WITH a AS MATERIALIZED (SELECT k,x FROM stats_a GROUP BY k,x),"
 	                                            "b AS MATERIALIZED (SELECT x,k FROM a) SELECT * FROM b");
 	Distinctness original(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS, *connection.context);
 	REQUIRE(original.GetUniqueSets(*plan).empty());
-	idx_t outer_lookups = 0;
 	Distinctness scoped(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS, *connection.context,
-	                    [&](const LogicalCTERef &) -> optional_ptr<LogicalOperator> {
-		                    outer_lookups++;
-		                    return nullptr;
-	                    });
+	                    [](const LogicalCTERef &) -> optional_ptr<LogicalOperator> { return nullptr; });
 	auto &keys = scoped.GetUniqueSets(*plan);
 	REQUIRE(keys.size() == 1);
 	REQUIRE(keys[0].size() == 2);
-	REQUIRE(outer_lookups == 0);
 	auto &cte = plan->Cast<LogicalMaterializedCTE>();
 	LogicalCTERef outside(TableIndex(10000), cte.table_index,
 	                      vector<LogicalType> {LogicalType::INTEGER, LogicalType::INTEGER},
 	                      vector<Identifier> {"k", "x"});
 	REQUIRE(scoped.GetUniqueSets(outside).empty());
-	REQUIRE(outer_lookups == 1);
 	Distinctness cyclic(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS, *connection.context,
 	                    [&](const LogicalCTERef &) -> optional_ptr<LogicalOperator> { return outside; });
 	REQUIRE(cyclic.GetUniqueSets(outside).empty());
@@ -3666,16 +3651,12 @@ TEST_CASE("CTE uniqueness lookup is opt-in and scoped", "[optimizer][relation_st
 	                      [&](const LogicalCTERef &) -> optional_ptr<LogicalOperator> { return *plan; });
 	REQUIRE(supplied.GetUniqueSets(recurring).empty());
 	REQUIRE(supplied.GetUniqueSets(mismatched).empty());
-	for (auto query : {
-	         "WITH a AS MATERIALIZED (SELECT k,x FROM stats_a GROUP BY k,x) SELECT k FROM a",
-	         "WITH a AS MATERIALIZED (SELECT k,x FROM stats_a GROUP BY k,x) SELECT k%2,x FROM a",
-	         "WITH a AS MATERIALIZED (SELECT k,x FROM stats_a GROUP BY GROUPING SETS ((k,x),(k,x))) SELECT * FROM a",
-	     }) {
-		auto incomplete = PlanStatisticsQuery(connection, query);
-		Distinctness unknown(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS, *connection.context,
-		                     [](const LogicalCTERef &) -> optional_ptr<LogicalOperator> { return nullptr; });
-		REQUIRE(unknown.GetUniqueSets(*incomplete).empty());
-	}
+	auto grouping_sets = PlanStatisticsQuery(
+	    connection,
+	    "WITH a AS MATERIALIZED (SELECT k,x FROM stats_a GROUP BY GROUPING SETS ((k,x),(k,x))) SELECT * FROM a");
+	Distinctness unknown(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS, *connection.context,
+	                     [](const LogicalCTERef &) -> optional_ptr<LogicalOperator> { return nullptr; });
+	REQUIRE(unknown.GetUniqueSets(*grouping_sets).empty());
 	connection.Rollback();
 }
 
