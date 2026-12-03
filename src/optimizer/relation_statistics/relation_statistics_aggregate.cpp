@@ -177,12 +177,15 @@ static void DeduplicateGroupingAliases(LogicalOperator &input, const RelationSta
 			current = *op.children[1];
 			continue;
 		}
-		if (op.type == LogicalOperatorType::LOGICAL_FILTER && op.children.size() == 1) {
-			auto &filter = op.Cast<LogicalFilter>();
-			if (!filter.projection_map.empty()) {
+		if ((op.type == LogicalOperatorType::LOGICAL_FILTER || op.type == LogicalOperatorType::LOGICAL_ORDER_BY) &&
+		    op.children.size() == 1) {
+			const auto &projection_map = op.type == LogicalOperatorType::LOGICAL_FILTER
+			                                 ? op.Cast<LogicalFilter>().projection_map
+			                                 : op.Cast<LogicalOrder>().projection_map;
+			if (!projection_map.empty()) {
 				for (auto &alias : aliases) {
 					if (alias.mapped_index.IsValid()) {
-						alias.mapped_index = filter.projection_map[alias.mapped_index.GetIndex()].GetIndex();
+						alias.mapped_index = projection_map[alias.mapped_index.GetIndex()].GetIndex();
 					}
 				}
 				MergeGroupingAliases(aliases, input_stats);
