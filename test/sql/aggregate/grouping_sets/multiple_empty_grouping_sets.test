@@ -58,3 +58,44 @@ statement error
 SELECT (SELECT 42 GROUP BY GROUPING SETS ((), ()));
 ----
 More than one row returned by a subquery
+
+# A streaming window must preserve rows even without payload columns.
+statement ok
+SET disabled_optimizers = 'unused_columns';
+
+query I
+SELECT row_number() OVER () FROM range(1) GROUP BY GROUPING SETS ((), ());
+----
+1
+2
+
+query I
+SELECT row_number() OVER () FROM range(0) GROUP BY GROUPING SETS ((), ());
+----
+1
+2
+
+query I
+SELECT lead(1) OVER () FROM range(1) GROUP BY GROUPING SETS ((), ());
+----
+1
+NULL
+
+query I
+SELECT lead(1) OVER () FROM range(0) GROUP BY GROUPING SETS ((), ());
+----
+1
+NULL
+
+# Exercise the delayed-input path across several empty grouping sets.
+query I
+SELECT lead(1, 3) OVER () FROM range(1) GROUP BY GROUPING SETS ((), (), (), (), ());
+----
+1
+1
+NULL
+NULL
+NULL
+
+statement ok
+RESET disabled_optimizers;
