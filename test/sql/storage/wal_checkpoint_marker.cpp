@@ -105,12 +105,13 @@ TEST_CASE("Truncate a failed checkpoint marker before making its WAL writable", 
 	RemoveCheckpointRecoveryFiles(fs, database_path);
 }
 
-TEST_CASE("Replay deletes once into an unbound index after an unsuccessful checkpoint", "[storage][wal]") {
+// Replay the statements as a crash during a checkpoint leaves them, then check the indexed table
+static void ReplayAfterUnsuccessfulCheckpoint(const string &name, const duckdb::vector<string> &wal_statements) {
 	auto config = GetTestConfig();
 	config->options.checkpoint_wal_size = idx_t(-1);
 	config->SetOption(CheckpointOnShutdownSetting::SettingIndex, Value::BOOLEAN(false));
 
-	auto database_path = TestCreatePath("unsuccessful_checkpoint_index_delete");
+	auto database_path = TestCreatePath(name);
 	auto checkpoint_wal_path = database_path + ".wal.checkpoint";
 	auto &fs = TestLocalFileSystem();
 	DeleteDatabase(database_path);
@@ -123,10 +124,11 @@ TEST_CASE("Replay deletes once into an unbound index after an unsuccessful check
 		REQUIRE_NO_FAIL(con.Query("CREATE INDEX idx ON tbl(k)"));
 		REQUIRE_NO_FAIL(con.Query("INSERT INTO tbl SELECT i, 'k' || i FROM range(1000) t(i)"));
 		REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
-		REQUIRE_NO_FAIL(con.Query("DELETE FROM tbl WHERE i < 10"));
+		for (auto &statement : wal_statements) {
+			REQUIRE_NO_FAIL(con.Query(statement));
+		}
 		WriteCheckpointMarkers(db, con, 1);
 	}
-	// a crash during a checkpoint leaves the checkpoint WAL behind, even if nothing was written to it yet
 	{
 		auto checkpoint_handle =
 		    fs.OpenFile(checkpoint_wal_path, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
@@ -134,8 +136,6 @@ TEST_CASE("Replay deletes once into an unbound index after an unsuccessful check
 	}
 
 	{
-		// the merged WAL is replayed while the replayer holds a transaction, so the replayed delete is also cleaned
-		// up from deleted_rows_in_use; the index is still unbound and must not buffer that cleanup as a second delete
 		DuckDB db(database_path, config.get());
 		Connection con(db);
 		auto result = con.Query("DELETE FROM tbl WHERE i = 20");
@@ -149,11 +149,23 @@ TEST_CASE("Replay deletes once into an unbound index after an unsuccessful check
 		REQUIRE(CHECK_COLUMN(result, 0, {1}));
 		result = con.Query("SELECT count(*) FROM tbl");
 		REQUIRE_FALSE(result->HasError());
-		REQUIRE(CHECK_COLUMN(result, 0, {989}));
+		REQUIRE(CHECK_COLUMN(result, 0, {979}));
 	}
 
 	DeleteDatabase(database_path);
 	RemoveCheckpointRecoveryFiles(fs, database_path);
+}
+
+TEST_CASE("Replay deletes once into an unbound index after an unsuccessful checkpoint", "[storage][wal]") {
+	ReplayAfterUnsuccessfulCheckpoint("unsuccessful_checkpoint_index_delete",
+	                                  {"DELETE FROM tbl WHERE i < 10", "DELETE FROM tbl WHERE i BETWEEN 100 AND 109"});
+}
+
+TEST_CASE("Replay deletes around an index-binding ALTER after an unsuccessful checkpoint", "[storage][wal]") {
+	// the ALTER binds the index in the middle of the replay
+	ReplayAfterUnsuccessfulCheckpoint("unsuccessful_checkpoint_index_delete_alter",
+	                                  {"DELETE FROM tbl WHERE i < 10", "ALTER TABLE tbl ADD COLUMN extra INTEGER",
+	                                   "DELETE FROM tbl WHERE i BETWEEN 100 AND 109"});
 }
 
 TEST_CASE("Reject a checkpoint marker that is not at the end of the WAL", "[storage][wal]") {
