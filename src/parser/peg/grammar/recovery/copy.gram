@@ -2,46 +2,38 @@
 
 # fires: COPY t 'x.csv'
 # valid: COPY t TO 'x.csv'
-CopyWithoutDirection <- 'COPY' table:BaseTableName @ file:StringLiteral => "COPY needs a direction: COPY {table} TO {file} writes the table to the file, COPY {table} FROM {file} loads the file into the table"
+CopyWithoutDirection <- 'COPY' BaseTableName @ StringLiteral => "COPY needs a direction: COPY table TO 'file' writes the table to the file, COPY table FROM 'file' loads the file into the table"
 
 # fires: COPY t INTO 'x.csv'
 # valid: COPY t TO 'x.csv'
-CopyTableInto <- 'COPY' BaseTableName @ 'INTO' => "COPY writes a table with TO and loads one with FROM"
-
-# fires: COPY t TO 'x.csv' WITH FORMAT csv, HEADER
-# valid: COPY t TO 'x.csv' WITH (FORMAT csv, HEADER)
-# overlaps: COPY t TO 'x.csv' WITH HEADER -- pending: options without parentheses are valid after WITH
-# overlaps: COPY t TO 'x.csv' WITH DELIMITER '|' -- pending: options without parentheses are valid after WITH
-CopyOptionsAfterWith <- 'WITH' @ ('FORMAT' / 'HEADER' / 'DELIMITER' / 'DELIM' / 'COMPRESSION' / 'PARTITION_BY') => "the options of COPY go in parentheses: (FORMAT csv, HEADER)"
+CopyTableInto <- 'COPY' BaseTableName @ 'INTO' => "COPY takes TO or FROM, not INTO: COPY table TO 'file' writes the table to the file, COPY table FROM 'file' loads the file into the table"
 
 # fires: COPY t TO 'x.csv' FORMAT csv
-# valid: COPY t TO 'x.csv' (FORMAT csv)
-# overlaps: * -- pending: the options of COPY and EXPORT DATABASE are valid without parentheses
-# overlaps: COPY t FROM 'x.csv' DELIMITER '|' HEADER -- pending: the options of COPY and EXPORT DATABASE are valid without parentheses
-CopyOptionsWithoutParentheses <- ('TO' / 'FROM' / 'DATABASE') file:StringLiteral @ option:('FORMAT' / 'HEADER' / 'DELIMITER' / 'DELIM' / 'COMPRESSION' / 'PARTITION_BY') => "options go in parentheses: {file} ({option} ...)"
+# fires: COPY t TO 'x.csv' WITH FORMAT csv, HEADER
+# fires: COPY (SELECT 1) TO 'x.csv' COMPRESSION gzip
+# valid: COPY t TO 'x.csv' (FORMAT csv, HEADER)
+CopyOptionsWithoutParentheses <- ('COPY' BaseTableName InsertColumnList? ('TO' / 'FROM') / ')' 'TO' / 'EXPORT' 'DATABASE') StringLiteral 'WITH'? @ option:('FORMAT' / 'DELIM' / 'COMPRESSION' / 'PARTITION_BY') => "{option} is an option that goes in parentheses: (FORMAT csv, HEADER)"
 
 # fires: COPY t TO 'x.csv' (FORMAT = csv)
 # valid: COPY t TO 'x.csv' (FORMAT csv)
-CopyOptionWithEquals <- ('TO' / 'FROM') StringLiteral 'WITH'? '(' option:Identifier @ '=' => "COPY options are written without =: ({option} value, ...)"
+CopyOptionWithEquals <- ('TO' / 'FROM') StringLiteral 'WITH'? '(' Identifier @ '=' => "COPY options are written without =: (FORMAT csv, HEADER true)"
 
 # fires: EXPORT DATABASE TO 'd'
 # valid: EXPORT DATABASE 'd'
-ExportDatabaseTo <- statement:('EXPORT' / 'IMPORT') 'DATABASE' @ keyword:('TO' / 'FROM') => "use {statement} DATABASE 'directory', without {keyword}"
+ExportDatabaseTo <- statement:('EXPORT' / 'IMPORT') 'DATABASE' @ ('TO' / 'FROM') => "the directory follows DATABASE directly: {statement} DATABASE 'directory'; EXPORT DATABASE name TO 'directory' exports the database of that name"
 
 # fires: ATTACH 'x.db' AS y READ_ONLY
 # valid: ATTACH 'x.db' AS y (READ_ONLY)
-AttachOptionWithoutParentheses <- 'AS' Identifier @ option:('READ_ONLY' / 'READ_WRITE') => "the options of ATTACH go in parentheses" -> "({option})"
+AttachOptionWithoutParentheses <- 'ATTACH' OrReplace? IfNotExists? Database? DatabasePath AttachAlias @ option:('READ_ONLY' / 'READ_WRITE') => "the options of ATTACH go in parentheses" -> "({option})"
 
 # fires: SELECT * FROM t PIVOT (sum(c) FOR a (1, 2))
 # valid: SELECT * FROM t PIVOT (sum(c) FOR a IN (1, 2))
-PivotForWithoutIn <- 'FOR' @ column:Identifier values:Parens(List(Expression)) ')' => "the values of a pivot column follow IN" -> "{column} IN {values})"
+PivotForWithoutIn <- 'PIVOT' '(' TargetList 'FOR' @ Identifier Parens(List(Expression)) ')' => "the values of a pivot column follow IN: FOR column IN (value, ...)"
 
 # fires: PIVOT t ON a GROUP BY b USING sum(c)
 # valid: PIVOT t ON a USING sum(c) GROUP BY b
-PivotGroupByBeforeUsing <- 'GROUP' 'BY' Identifier @ 'USING' => "in PIVOT, USING comes before GROUP BY: PIVOT ... ON ... USING ... GROUP BY ..."
+PivotGroupByBeforeUsing <- ('PIVOT' / 'PIVOT_WIDER') TableRef PivotOn? PivotGroupByList @ 'USING' => "in PIVOT, USING comes before GROUP BY: PIVOT ... ON ... USING ... GROUP BY ..."
 
 # fires: UNPIVOT t ON a, c NAME n VALUE v
 # valid: UNPIVOT t ON a, c INTO NAME n VALUE v
-# overlaps: UNPIVOT t ON a, c INTO NAME n VALUE v -- pending: the valid INTO NAME ... VALUE ..., the rule does not look at what is in front of NAME
-# overlaps: UNPIVOT t ON a, c INTO NAME name VALUE v -- pending: the valid INTO NAME ... VALUE ..., the rule does not look at what is in front of NAME
-UnpivotWithoutInto <- @ 'NAME' name:Identifier 'VALUE' => "the output columns of UNPIVOT follow INTO: INTO NAME {name} VALUE ..."
+UnpivotWithoutInto <- (Identifier / ')' / '*') @ 'NAME' Identifier ('VALUE' / 'VALUES') => "the output columns of UNPIVOT follow INTO: INTO NAME name_column VALUE value_column"

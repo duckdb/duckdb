@@ -19,7 +19,7 @@ AngleBracketList: -
 AngleBracketMap: -
 AngleBracketStruct: -
 AssignmentOperator: -
-AttachOptionWithoutParentheses: Identifier=de5e09028c
+AttachOptionWithoutParentheses: AttachAlias=4fd998693d Database=574d641041 DatabasePath=f452603322 IfNotExists=1a95b221ba OrReplace=80b8e89aa0
 AttachWithoutAs: Identifier=de5e09028c StringLiteral=14130fce25
 BetweenWithComma: OtherOperatorExpression=943cf9f1ff
 BetweenWithTo: OtherOperatorExpression=943cf9f1ff
@@ -39,8 +39,7 @@ ColumnPrimaryKeyWithColumnList: Identifier=de5e09028c
 CommaJoinWithOn: List=575cabf866 TableRef=8fa029bc6e
 ConstraintWithoutName: -
 CopyOptionWithEquals: Identifier=de5e09028c StringLiteral=14130fce25
-CopyOptionsAfterWith: -
-CopyOptionsWithoutParentheses: StringLiteral=14130fce25
+CopyOptionsWithoutParentheses: BaseTableName=a6eaa179a5 InsertColumnList=0b86bdd948 StringLiteral=14130fce25
 CopyQueryWithoutParentheses: -
 CopyTableInto: BaseTableName=a6eaa179a5
 CopyWithoutDirection: BaseTableName=a6eaa179a5 StringLiteral=14130fce25
@@ -121,8 +120,8 @@ OuterAndInnerJoin: -
 OuterJoinWithoutSide: -
 OverWithoutParentheses: -
 ParenthesizedArrayType: -
-PivotForWithoutIn: Expression=3628388a21 Identifier=de5e09028c List=575cabf866 Parens=2181f672fa
-PivotGroupByBeforeUsing: Identifier=de5e09028c
+PivotForWithoutIn: Expression=3628388a21 Identifier=de5e09028c List=575cabf866 Parens=2181f672fa TargetList=b98bcc2148
+PivotGroupByBeforeUsing: PivotGroupByList=6960f9d349 PivotOn=600f5ee290 TableRef=8fa029bc6e
 PositionWithComma: Expression=3628388a21
 PositionalJoinWithCondition: InnerTableRef=d50044263d
 PragmaOnOff: Identifier=de5e09028c
@@ -158,14 +157,17 @@ ValuesWithoutParentheses: InsertColumnList=0b86bdd948 InsertTarget=267c9a178e Nu
 
 [referenced by]
 AlterStatement (1): MissingSemicolon
+AttachAlias (1): AttachOptionWithoutParentheses
 AttachStatement (1): MissingSemicolon
-BaseTableName (6): CopyTableInto CopyWithoutDirection DeleteWithJoin DropIndexOnTable UpdateFromBeforeSet UpdateWithJoin
+BaseTableName (7): CopyOptionsWithoutParentheses CopyTableInto CopyWithoutDirection DeleteWithJoin DropIndexOnTable UpdateFromBeforeSet UpdateWithJoin
 BaseWindowName (3): FrameCurrentWithoutRow FrameUnboundedWithoutDirection FrameUnboundedWithoutDirectionAtEnd
 ColIdOrString (5): CteRecursiveAfterName CteWithEquals CteWithoutAs CteWithoutParentheses StructFieldWithEquals
 ColumnAliases (1): CteWithoutParentheses
 ColumnDefinition (3): AlterAddColumns AlterAddInParentheses DefaultWithEquals
 CopyStatement (1): MissingSemicolon
 CreateStatement (1): MissingSemicolon
+Database (1): AttachOptionWithoutParentheses
+DatabasePath (1): AttachOptionWithoutParentheses
 DeleteStatement (1): MissingSemicolon
 DeleteUsingClause (1): DeleteLimit
 DistinctClause (5): MissingSemicolon SelectTop SelectTopParentheses SelectTopPercent SelectTopWithTies
@@ -179,10 +181,10 @@ FromClause (2): MissingSemicolon UpdateOrderByOrLimit
 GroupByClause (2): MisplacedWhereAfterGroupBy MissingSemicolon
 GroupByExpressions (1): GroupByWithAlias
 HavingClause (2): MisplacedWhereAfterGroupBy MissingSemicolon
-Identifier (34): AliasMissingAfterAs AttachOptionWithoutParentheses AttachWithoutAs CallWithoutParentheses ColumnPrimaryKeyWithColumnList CopyOptionWithEquals CreateCompositeType CreateTableAsColumns DefaultWithEquals DeleteColumnList DeleteTableFrom DistinctOnWithoutParentheses DropIndexOnTable ExecuteUsing ExplainFormatEquals ExtractWithComma GroupByAllWithExpressions InsertColumnListAfterValues IsWithValue KeyColumnsWithoutParentheses LambdaWithoutColon ListComprehensionWhere NamedBindParameter PivotForWithoutIn PivotGroupByBeforeUsing PragmaOnOff PrepareFrom SetDottedName SetOnOff UnpivotWithoutInto UpdateRepeatedSet UpdateSetInParentheses UseObjectKind UsingWithoutParentheses
-IfNotExists (3): CreateTableAsColumns CreateViewWithoutAs DefaultWithEquals
+Identifier (32): AliasMissingAfterAs AttachWithoutAs CallWithoutParentheses ColumnPrimaryKeyWithColumnList CopyOptionWithEquals CreateCompositeType CreateTableAsColumns DefaultWithEquals DeleteColumnList DeleteTableFrom DistinctOnWithoutParentheses DropIndexOnTable ExecuteUsing ExplainFormatEquals ExtractWithComma GroupByAllWithExpressions InsertColumnListAfterValues IsWithValue KeyColumnsWithoutParentheses LambdaWithoutColon ListComprehensionWhere NamedBindParameter PivotForWithoutIn PragmaOnOff PrepareFrom SetDottedName SetOnOff UnpivotWithoutInto UpdateRepeatedSet UpdateSetInParentheses UseObjectKind UsingWithoutParentheses
+IfNotExists (4): AttachOptionWithoutParentheses CreateTableAsColumns CreateViewWithoutAs DefaultWithEquals
 InnerTableRef (4): CrossJoinWithCondition JoinWithoutCondition PositionalJoinWithCondition UsingWithoutParentheses
-InsertColumnList (2): InsertValuesWithoutKeyword ValuesWithoutParentheses
+InsertColumnList (3): CopyOptionsWithoutParentheses InsertValuesWithoutKeyword ValuesWithoutParentheses
 InsertStatement (1): MissingSemicolon
 InsertTarget (2): InsertValuesWithoutKeyword ValuesWithoutParentheses
 JoinClause (1): JoinWithoutCondition
@@ -193,10 +195,13 @@ List (4): CommaJoinWithOn InsertColumnListAfterValues InsertValuesWhere PivotFor
 Materialized (1): CteWithoutParentheses
 NumberLiteral (13): InWithoutParentheses InsertValuesWithoutKeyword InsertWithoutTable IsWithValue LimitOffsetComma ListLiteralWithArray ListLiteralWithBraces SelectTop SelectTopParentheses SelectTopPercent SelectTopWithTies ValuesStatementWithoutParentheses ValuesWithoutParentheses
 OffsetClause (1): LimitInsideSetOperation
+OrReplace (1): AttachOptionWithoutParentheses
 OrderByClause (4): FrameCurrentWithoutRow FrameUnboundedWithoutDirection FrameUnboundedWithoutDirectionAtEnd FrameWithoutUnit
 OrderByExpressions (1): OrderByInsideSetOperation
 OtherOperatorExpression (6): BetweenWithComma BetweenWithTo FrameWithoutUnit IsNone IsWithValue ValueThenNull
 Parens (3): InsertColumnListAfterValues PivotForWithoutIn SelectTopParentheses
+PivotGroupByList (1): PivotGroupByBeforeUsing
+PivotOn (1): PivotGroupByBeforeUsing
 PragmaStatement (1): MissingSemicolon
 QualifiedName (5): CreateTableAsColumns CreateViewWithoutAs DefaultWithEquals IfExistsAfterName IfNotExistsAfterName
 QualifyClause (1): MissingSemicolon
@@ -210,8 +215,8 @@ SetopClause (1): MissingSemicolon
 SimpleSelect (1): MissingSemicolon
 Statement (1): MissingSemicolon
 StringLiteral (13): AttachWithoutAs CopyOptionWithEquals CopyOptionsWithoutParentheses CopyWithoutDirection InWithoutParentheses InsertValuesWithoutKeyword InsertWithoutTable IsWithValue LikeBeforeNot ListLiteralWithArray ListLiteralWithBraces ValuesStatementWithoutParentheses ValuesWithoutParentheses
-TableRef (1): CommaJoinWithOn
-TargetList (2): DistinctAfterSelectList MissingSemicolon
+TableRef (2): CommaJoinWithOn PivotGroupByBeforeUsing
+TargetList (3): DistinctAfterSelectList MissingSemicolon PivotForWithoutIn
 TargetOptAlias (2): DeleteLimit DeleteUsingAfterWhere
 Type (5): CastTypeInParentheses CastWithComma CreateTableAsColumns DefaultWithEquals TypeAfterNotNull
 UpdateSetClauseList (1): UpdateOrderByOrLimit
