@@ -27,7 +27,7 @@ CallWithoutParentheses: Identifier=de5e09028c
 CaseCommaBetweenBranches: Expression=3628388a21
 CaseElseAfterEnd: -
 CaseElseIf: Expression=3628388a21
-CaseElsif: -
+CaseElsif: Expression=3628388a21
 CaseEndCase: -
 CaseIf: Expression=3628388a21
 CaseTwoElse: Expression=3628388a21
@@ -173,7 +173,7 @@ DistinctClause (5): MissingSemicolon SelectTop SelectTopParentheses SelectTopPer
 DistinctOrAll (1): MinusSetOperation
 DropStatement (1): MissingSemicolon
 ExplainStatement (1): MissingSemicolon
-Expression (17): CaseCommaBetweenBranches CaseElseIf CaseIf CaseTwoElse CaseWhenWithoutThen CaseWithoutWhen CastTypeInParentheses CastWithComma DeleteUsingAfterWhere DistinctAfterArgument JoinAfterWhere ListComprehensionWhere MisplacedWhereAfterGroupBy PivotForWithoutIn PositionWithComma ReplaceWithoutAs SubstringFromTo
+Expression (18): CaseCommaBetweenBranches CaseElseIf CaseElsif CaseIf CaseTwoElse CaseWhenWithoutThen CaseWithoutWhen CastTypeInParentheses CastWithComma DeleteUsingAfterWhere DistinctAfterArgument JoinAfterWhere ListComprehensionWhere MisplacedWhereAfterGroupBy PivotForWithoutIn PositionWithComma ReplaceWithoutAs SubstringFromTo
 FromClause (2): MissingSemicolon UpdateOrderByOrLimit
 GroupByClause (2): MisplacedWhereAfterGroupBy MissingSemicolon
 GroupByExpressions (1): GroupByWithAlias
