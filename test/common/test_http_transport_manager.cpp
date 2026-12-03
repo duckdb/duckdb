@@ -1187,7 +1187,7 @@ TEST_CASE("Core extension downloads use managed HTTP transports", "[http_transpo
 		CHECK(second->state->live == 1);
 	}
 
-	SECTION("returned failures retry and client exceptions are terminal") {
+	SECTION("returned failures retry and exceptions or null responses are terminal") {
 		auto provider = make_shared_ptr<MockHTTPUtil>(HTTPTransportReusePolicy::SHARED);
 		provider->state->response_body = extension_body;
 		provider->state->retries = 1;
@@ -1203,11 +1203,14 @@ TEST_CASE("Core extension downloads use managed HTTP transports", "[http_transpo
 		CHECK(provider->state->high_water == 1);
 
 		provider->state->response_attempt = 0;
-		provider->state->response_sequence = {MockResponseMode::CLIENT_THROW, MockResponseMode::SUCCESS};
+		auto failure_mode = GENERATE(MockResponseMode::CLIENT_THROW, MockResponseMode::NULL_RESPONSE);
+		provider->state->response_sequence = {failure_mode, MockResponseMode::SUCCESS};
 		auto client_error = CaptureExceptionMessage(
 		    [&]() { ExtensionHelper::InstallExtension(*connection.context, extension_url, options); });
 		CHECK(StringUtil::Contains(client_error, "\"exception_type\":\"IO\""));
-		CHECK(StringUtil::Contains(client_error, "mock client request failure"));
+		CHECK(StringUtil::Contains(client_error, failure_mode == MockResponseMode::CLIENT_THROW
+		                                             ? "mock client request failure"
+		                                             : "HTTP provider returned no response"));
 		CHECK(provider->state->response_attempt == 1);
 		CHECK(provider->state->created == 2);
 		CHECK(provider->state->destroyed == 2);
@@ -1355,7 +1358,7 @@ TEST_CASE("UPDATE EXTENSIONS does not send an etag to a moved repository", "[htt
 	TestDeleteDirectory(repository_directory);
 }
 
-TEST_CASE("HTTP request exceptions propagate unchanged without retrying", "[http_transport_manager]") {
+TEST_CASE("HTTP request exceptions and null responses are terminal", "[http_transport_manager]") {
 	HTTPUtil http;
 	HTTPParams params(http);
 	params.retries = 1;
@@ -1403,6 +1406,9 @@ TEST_CASE("HTTP request exceptions propagate unchanged without retrying", "[http
 		HTTPResponse response(HTTPStatusCode::ServiceUnavailable_503);
 		set_error(std::runtime_error(HTTPException(response, "serialized HTTP failure").what()));
 	}
+	SECTION("null responses are terminal") {
+		message = IOException("HTTP provider returned no response for HTTP GET to '%s'", request.url).what();
+	}
 
 	idx_t attempts = 0;
 	idx_t retries = 0;
@@ -1410,7 +1416,10 @@ TEST_CASE("HTTP request exceptions propagate unchanged without retrying", "[http
 	CHECK_THROWS_WITH(HTTPUtil::RunRequestWithRetry(
 	                      [&]() -> unique_ptr<HTTPResponse> {
 		                      attempts++;
-		                      std::rethrow_exception(error);
+		                      if (error) {
+			                      std::rethrow_exception(error);
+		                      }
+		                      return nullptr;
 	                      },
 	                      request, [&]() { retries++; }),
 	                  message);

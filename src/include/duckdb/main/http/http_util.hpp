@@ -358,6 +358,8 @@ public:
 	//! Must account for connection-affecting state not represented by HTTPTransportConfig.
 	DUCKDB_API virtual bool CanReuse(const HTTPParams &http_params) const;
 
+	//! Request methods must return a response or throw, never null.
+	//! Report transport failures through HTTPResponse::request_error.
 	virtual unique_ptr<HTTPResponse> Get(GetRequestInfo &info) = 0;
 	virtual unique_ptr<HTTPResponse> Put(PutRequestInfo &info) = 0;
 	virtual unique_ptr<HTTPResponse> Head(HeadRequestInfo &info) = 0;
@@ -473,6 +475,7 @@ private:
 	unordered_map<string, shared_ptr<HTTPRetryQuota>> retry_quotas;
 
 public:
+	//! Exceptions and null responses from attempts are terminal, even with try_request.
 	static duckdb::unique_ptr<HTTPResponse>
 	RunRequestWithRetry(const std::function<unique_ptr<HTTPResponse>(void)> &on_request, BaseRequest &request,
 	                    const std::function<void(void)> &retry_cb);

@@ -466,25 +466,22 @@ HTTPUtil::RunRequestWithRetry(const std::function<unique_ptr<HTTPResponse>(void)
 		    const auto attempt = retry_budget->BeginAttempt();
 		    params.http_util.PrepareAttempt(request, attempt, retry_budget->MaxAttempts());
 		    response = on_request();
-		    if (response) {
-			    response->url = request.url;
-			    should_retry = params.http_util.ShouldRetry(request, *response);
-		    } else {
-			    // Without a status the transport failed and nothing is known about the server.
-			    should_retry = true;
+		    if (!response) {
+			    auto method = EnumUtil::ToString(request.type);
+			    throw IOException("HTTP provider returned no response for HTTP %s to '%s'", method, request.url);
 		    }
+		    response->url = request.url;
+		    should_retry = params.http_util.ShouldRetry(request, *response);
 		    if (!should_retry) {
-			    if (response) {
-				    auto response_code = static_cast<uint16_t>(response->status);
-				    response->success = (response_code >= 200 && response_code < 300) ||
-				                        response->status == HTTPStatusCode::NotModified_304;
-			    }
+			    auto response_code = static_cast<uint16_t>(response->status);
+			    response->success = (response_code >= 200 && response_code < 300) ||
+			                        response->status == HTTPStatusCode::NotModified_304;
 			    return HTTPRetryDecision::Finish();
 		    }
 		    if (!HTTPUtil::IsIdempotent(request.type)) {
 			    return HTTPRetryDecision::Finish();
 		    }
-		    if (!response || response->HasRequestError()) {
+		    if (response->HasRequestError()) {
 			    return HTTPRetryDecision::Transient();
 		    }
 		    if (response->status == HTTPStatusCode::TooManyRequests_429 ||
@@ -499,7 +496,7 @@ HTTPUtil::RunRequestWithRetry(const std::function<unique_ptr<HTTPResponse>(void)
 
 	// With a coordinator-owned budget the outcome is settled by the coordinator once it has validated the response:
 	// an error document behind HTTP 200 is a failure or a retry there and must not refund the retry it consumed.
-	if (!should_retry && response) {
+	if (!should_retry) {
 		retry_budget->RecordStatusOutcome(response->success);
 		return response;
 	}
@@ -511,10 +508,6 @@ HTTPUtil::RunRequestWithRetry(const std::function<unique_ptr<HTTPResponse>(void)
 		                                request.proto_host_port);
 	}
 	if (request.try_request) {
-		if (!response) {
-			response = make_uniq<HTTPResponse>(HTTPStatusCode::INVALID);
-			response->request_error.type = HTTPRequestErrorType::UNKNOWN;
-		}
 		if (!quota_note.empty()) {
 			// A received error keeps its status; the note goes to the field GetError() reports.
 			if (response->HasRequestError()) {
@@ -527,11 +520,11 @@ HTTPUtil::RunRequestWithRetry(const std::function<unique_ptr<HTTPResponse>(void)
 		return response;
 	}
 	auto method = EnumUtil::ToString(request.type);
-	if (response && !response->HasRequestError()) {
+	if (!response->HasRequestError()) {
 		throw HTTPException(*response, "Request returned HTTP %d for HTTP %s to '%s'%s",
 		                    static_cast<int>(response->status), method, request.url, quota_note);
 	}
-	string error = response ? response->GetError() : "Unknown error";
+	string error = response->GetError();
 	throw IOException("%s error for HTTP %s to '%s'%s", error, method, request.url, quota_note);
 }
 
