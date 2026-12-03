@@ -235,6 +235,8 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
                                                                RelationStatsExtractor &extractor) {
 	RelationColumnStatsLookup child_columns(child_stats);
 	vector<DistinctCount> cardinality_counts;
+	const auto has_multiple_grouping_sets = aggregate.grouping_sets.size() > 1;
+	CardinalityValue grouping_sets_cardinality(0);
 	auto add_group = [&](const Expression &group, vector<DistinctCount> &counts) {
 		if (group.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
 			return true;
@@ -265,7 +267,12 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
 				return {};
 			}
 		}
-		if (set_counts.size() > cardinality_counts.size()) {
+		if (has_multiple_grouping_sets) {
+			grouping_sets_cardinality +=
+			    grouping_set.empty()
+			        ? CardinalityValue(1)
+			        : RelationStatisticsHelper::EstimateDistinctCardinality(set_counts, child_stats.cardinality);
+		} else {
 			cardinality_counts = std::move(set_counts);
 		}
 	}
@@ -286,8 +293,10 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
 	auto preserves_group_evidence =
 	    aggregate.grouping_sets.empty() ||
 	    (aggregate.grouping_sets.size() == 1 && aggregate.grouping_sets[0].size() == aggregate.groups.size());
-	if (preserves_group_evidence && !aggregate.groups.empty() && aggregate.children.size() == 1 &&
-	    cardinality_counts.size() == aggregate.groups.size()) {
+	if (has_multiple_grouping_sets) {
+		result.cardinality = grouping_sets_cardinality;
+	} else if (preserves_group_evidence && !aggregate.groups.empty() && aggregate.children.size() == 1 &&
+	           cardinality_counts.size() == aggregate.groups.size()) {
 		column_binding_map_t<idx_t> positions;
 		for (idx_t index = 0; index < child_stats.columns.size(); index++) {
 			positions.emplace(child_stats.columns[index].binding, index);
