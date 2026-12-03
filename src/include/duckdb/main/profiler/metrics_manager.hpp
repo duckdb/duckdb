@@ -29,7 +29,7 @@ class MetricsManager;
 //! A thread's copy of the indexes of the metrics a database registered, so that a lookup by name takes no lock
 struct CachedMetricIndexes {
 	idx_t manager_id = 0;
-	idx_t version = 0;
+	idx_t registered_count = 0;
 	unordered_map<string, idx_t> indexes;
 };
 #endif
@@ -84,9 +84,8 @@ private:
 	mutable mutex registered_metrics_lock;
 	vector<MetricInfo> registered_metrics;
 	unordered_map<string, idx_t> registered_indexes;
-	//! The number of registered metrics, which changes when the version does
+	//! The number of registered metrics. It only grows, so a thread's copy of the indexes is current at this count
 	atomic<idx_t> registered_count {0};
-	atomic<idx_t> version {0};
 	//! Unique in the process, so that a cache of a destroyed manager is never taken for a new one at its address
 	idx_t manager_id;
 };

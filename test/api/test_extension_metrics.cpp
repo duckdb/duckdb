@@ -253,6 +253,9 @@ TEST_CASE("Registering a metric returns its index in the database", "[api]") {
 	REQUIRE(metrics_manager.TryGetMetricIndex("test.second").GetIndex() == second);
 	// registering a name again returns the index it already has, and its type must stay the same
 	REQUIRE(metrics_manager.RegisterMetric({"test.first", "uint64", "First", "rows"}) == first);
+	// a second registration of the name keeps what the first one declared
+	REQUIRE(metrics_manager.RegisterMetric({"test.first", "uint64", "Another description", "bytes"}) == first);
+	REQUIRE(metrics_manager.GetMetric(first).description == "First");
 	REQUIRE_THROWS_WITH(metrics_manager.RegisterMetric({"test.first", "double", "First", "seconds"}),
 	                    Catch::Contains("already registered"));
 	// another database has its own metrics and indexes
@@ -269,6 +272,38 @@ TEST_CASE("Registering a metric returns its index in the database", "[api]") {
 	                    Catch::Contains("one of the profiler's own"));
 	REQUIRE(metrics_manager.GetMetricCount() == count + 2);
 	REQUIRE(!metrics_manager.IsRegisteredMetric("optimizer.join_order"));
+}
+
+TEST_CASE("A metric type that is not one of the metric types is refused", "[api]") {
+	DuckDB db(nullptr);
+	auto &metrics_manager = MetricsManager::Get(*db.instance);
+	auto count = metrics_manager.GetMetricCount();
+	for (auto type : {"int64", "float", "UINT64", ""}) {
+		REQUIRE_THROWS_WITH(metrics_manager.RegisterMetric({"test.bad_type", type, "Not a metric type", "rows"}),
+		                    Catch::Contains("not one of"));
+	}
+	REQUIRE(metrics_manager.GetMetricCount() == count);
+	REQUIRE(!metrics_manager.IsRegisteredMetric("test.bad_type"));
+	// the types of the profiler's own metrics are accepted
+	for (auto type : {"uint64", "double", "string", "map"}) {
+		MetricInfo info {string("test.type_") + type, type, "A metric type", "values"};
+		REQUIRE_NOTHROW(metrics_manager.RegisterMetric(info));
+	}
+	REQUIRE(metrics_manager.GetMetricCount() == count + 4);
+}
+
+TEST_CASE("A metric slot has bounds only when its start and end agree", "[api]") {
+	MetricSlot slot;
+	REQUIRE(!slot.HasBounds());
+	// a late update and a reset can leave one end set and the other not
+	slot.start.store(5);
+	REQUIRE(!slot.HasBounds());
+	slot.end.store(3);
+	REQUIRE(!slot.HasBounds());
+	slot.end.store(9);
+	REQUIRE(slot.HasBounds());
+	slot.Reset();
+	REQUIRE(!slot.HasBounds());
 }
 
 // The indexes of the metrics the next test registers, for the scalar function to update.
@@ -340,14 +375,14 @@ TEST_CASE("A metric updated both by name and by index adds up", "[api][intraquer
 
 // Registers a metric the first time it runs, while the query is running, and counts by its index.
 static atomic<bool> registered_while_running {false};
-static idx_t late_index;
+static atomic<idx_t> late_index {0};
 static void RegisterWhileRunningExec(DataChunk &args, ExpressionState &state, Vector &result) {
 	auto &context = state.GetClientContext();
 	if (!registered_while_running.exchange(true)) {
 		late_index = MetricsManager::Get(context).RegisterMetric(
 		    {"test.registered_while_running", "uint64", "Registered while a query ran", "rows"});
 	}
-	QueryProfiler::Get(context).AddToMetricCounter(late_index, args.size());
+	QueryProfiler::Get(context).AddToMetricCounter(late_index.load(), args.size());
 	result.Reference(args.data[0]);
 }
 
@@ -431,6 +466,32 @@ TEST_CASE("Updates by an index that does not fit are left out", "[api]") {
 	// and the connection keeps working
 	REQUIRE_NO_FAIL(con.Query("SELECT 42"));
 	REQUIRE_NO_FAIL(con.Query("SELECT max(update_bad_indexes(i)) FROM numbers"));
+}
+
+// Updates by an index that another database gave a metric.
+static idx_t stray_index;
+static void UpdateStrayIndexExec(DataChunk &args, ExpressionState &state, Vector &result) {
+	QueryProfiler::Get(state.GetContext()).AddToMetricCounter(stray_index, args.size());
+	result.Reference(args.data[0]);
+}
+
+TEST_CASE("An index beyond the metrics of a database is left out", "[api]") {
+	DuckDB first_db(nullptr);
+	DuckDB second_db(nullptr);
+	// the first database has two metrics and the second has none, so the last index is beyond the second one's
+	MetricsManager::Get(*first_db.instance).RegisterMetric({"test.only_first", "uint64", "Only the first", "rows"});
+	stray_index =
+	    MetricsManager::Get(*first_db.instance).RegisterMetric({"test.only_first_too", "uint64", "And this", "rows"});
+	Connection con(second_db);
+	ScalarFunction fn("update_stray_index", {LogicalType::BIGINT}, LogicalType::BIGINT, UpdateStrayIndexExec);
+	fn.SetStability(FunctionStability::VOLATILE);
+	RegisterFunction(con, std::move(fn));
+	SetUpParallelScan(con, "test_stray_index_output.txt");
+
+	REQUIRE_NO_FAIL(con.Query("SELECT max(update_stray_index(i)) FROM numbers"));
+	REQUIRE(GetProfiledMetric(con, "test.only_first_too").IsNull());
+	// and the connection keeps working
+	REQUIRE_NO_FAIL(con.Query("SELECT 42"));
 }
 
 // Counts by name, as an extension loaded into several databases can without keeping an index for each.

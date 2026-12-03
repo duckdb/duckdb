@@ -174,6 +174,10 @@ static MetricSlotKind KindOfType(const string &metric_type) {
 	return MetricSlotKind::NONE;
 }
 
+static bool IsMetricType(const string &metric_type) {
+	return metric_type == "uint64" || metric_type == "double" || metric_type == "string" || metric_type == "map";
+}
+
 static atomic<idx_t> next_manager_id {1};
 
 MetricsManager::MetricsManager() : manager_id(next_manager_id++) {
@@ -224,6 +228,11 @@ vector<MetricSlotKind> MetricsManager::GetMetricKinds(idx_t begin, idx_t end) co
 }
 
 idx_t MetricsManager::RegisterMetric(MetricInfo info) {
+	if (!IsMetricType(info.metric_type)) {
+		throw InvalidInputException(
+		    "Metric \"%s\" has the type \"%s\", which is not one of \"uint64\", \"double\", \"string\" and \"map\"",
+		    info.name, info.metric_type);
+	}
 	auto internal_index = TryGetInternalMetricIndex(info.name);
 	if (internal_index.IsValid()) {
 		auto &existing = GetInternalMetric(internal_index.GetIndex());
@@ -247,7 +256,6 @@ idx_t MetricsManager::RegisterMetric(MetricInfo info) {
 	registered_indexes[info.name] = index;
 	registered_metrics.push_back(std::move(info));
 	registered_count.store(registered_metrics.size(), std::memory_order_release);
-	version.fetch_add(1, std::memory_order_release);
 	return index;
 }
 
@@ -260,11 +268,11 @@ const CachedMetricIndexes &MetricsManager::GetCachedIndexes() const {
 #else
 	thread_local CachedMetricIndexes current_cache;
 #endif
-	auto current_version = version.load(std::memory_order_acquire);
-	if (current_cache.manager_id != manager_id || current_cache.version != current_version) {
+	auto current_count = registered_count.load(std::memory_order_acquire);
+	if (current_cache.manager_id != manager_id || current_cache.registered_count != current_count) {
 		lock_guard<mutex> guard(registered_metrics_lock);
 		current_cache.manager_id = manager_id;
-		current_cache.version = version.load(std::memory_order_relaxed);
+		current_cache.registered_count = registered_metrics.size();
 		current_cache.indexes = registered_indexes;
 	}
 	return current_cache;

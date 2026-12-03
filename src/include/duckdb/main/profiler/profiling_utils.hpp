@@ -49,8 +49,12 @@ struct MetricSlot {
 	}
 	DUCKDB_API void Add(idx_t amount);
 	DUCKDB_API void AddTiming(idx_t elapsed_ns, timestamp_t start_time, timestamp_t end_time);
+	//! A reset and a late update can leave one end set and the other not, which is no bounds
 	bool HasBounds() const {
-		return start.load(std::memory_order_relaxed) != NumericLimits<int64_t>::Maximum();
+		auto start_time = start.load(std::memory_order_relaxed);
+		auto end_time = end.load(std::memory_order_relaxed);
+		return start_time != NumericLimits<int64_t>::Maximum() && end_time != NumericLimits<int64_t>::Minimum() &&
+		       start_time <= end_time;
 	}
 };
 
