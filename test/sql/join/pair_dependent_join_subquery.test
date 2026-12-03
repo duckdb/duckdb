@@ -604,6 +604,35 @@ NULL	NULL	40
 query III
 SELECT l.a, l.x, r.b
 FROM pair_l l
+RIGHT JOIN pair_r r ON l.x + r.b IN (SELECT s.b FROM pair_s s)
+ORDER BY r.b, l.x NULLS LAST;
+----
+1	10	10
+2	20	10
+1	10	20
+NULL	NULL	30
+NULL	NULL	40
+
+query IIII
+SELECT l.a, l.x, r.b, s2.a
+FROM pair_s s2
+RIGHT JOIN (pair_l l RIGHT JOIN pair_r r ON l.x + r.b IN (SELECT s.b FROM pair_s s))
+  ON s2.a + r.b IN (SELECT s.b + 1 FROM pair_s s)
+ORDER BY ALL;
+----
+1	10	10	1
+1	10	10	1
+1	10	20	1
+1	10	20	1
+2	20	10	1
+2	20	10	1
+NULL	NULL	30	1
+NULL	NULL	30	1
+NULL	NULL	40	NULL
+
+query III
+SELECT l.a, l.x, r.b
+FROM pair_l l
 RIGHT JOIN pair_r r ON EXISTS (
 	SELECT 1
 	FROM pair_left_nested_t t
