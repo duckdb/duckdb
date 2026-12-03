@@ -46,7 +46,6 @@ CopyTableInto: BaseTableName=a6eaa179a5
 CopyWithoutDirection: BaseTableName=a6eaa179a5 StringLiteral=14130fce25
 CreateCompositeType: Identifier=de5e09028c
 CreateTableAsColumns: Identifier=de5e09028c IfNotExists=1a95b221ba QualifiedName=57e83b7691 Type=4021beb03d
-CreateTableWithoutParentheses: Identifier=de5e09028c IfNotExists=1a95b221ba OrReplace=80b8e89aa0 QualifiedName=57e83b7691 Temporary=3b81217dc5 Type=4021beb03d
 CreateViewWithoutAs: IfNotExists=1a95b221ba QualifiedName=57e83b7691
 CrossJoinWithCondition: InnerTableRef=d50044263d
 CteBeforeOtherStatement: WithClause=ea837620dc
@@ -112,7 +111,7 @@ ListLiteralWithArray: NumberLiteral=634a601f8d StringLiteral=14130fce25
 ListLiteralWithBraces: NumberLiteral=634a601f8d StringLiteral=14130fce25
 MinusSetOperation: DistinctOrAll=1ae3a4191d
 MisplacedWhereAfterGroupBy: Expression=3628388a21 GroupByClause=1cd9d1f81e HavingClause=03acf7038d
-MissingSemicolon: BaseTableName=a6eaa179a5 DistinctClause=b800444cdf ReservedIdentifier=9e28f86f4d Statement=7db2a015fc StringLiteral=14130fce25 TargetList=b98bcc2148
+MissingSemicolon: AlterStatement=b0af287a01 AttachStatement=af84d361c0 CopyStatement=40c0cb69be CreateStatement=5622c2c092 DeleteStatement=33df5482c6 DistinctClause=b800444cdf DropStatement=99a6af2dc3 ExplainStatement=31d7bea9e6 FromClause=a79400eaf1 GroupByClause=1cd9d1f81e HavingClause=03acf7038d InsertStatement=6cd184dc73 PragmaStatement=7a74182c7c QualifyClause=7ee2bf2fa3 ResultModifiers=e91c2023d8 SelectAtom=90621c4233 SelectSampleClause=2f785d82b7 SetIntersectClause=bc162deda4 SetStatement=aafc1a4023 SetopClause=edf235aac7 SimpleSelect=9cf0487ca6 Statement=7db2a015fc TargetList=b98bcc2148 UpdateStatement=95451cff68 UseStatement=2e8cf7f12e WhereClause=8ca0753fd9 WindowClause=1c8b368ce5
 NamedBindParameter: Identifier=de5e09028c
 NotBeforeComparison: -
 NotBeforeIs: -
@@ -160,22 +159,30 @@ ValuesStatementWithoutParentheses: NumberLiteral=634a601f8d StringLiteral=14130f
 ValuesWithoutParentheses: InsertColumnList=0b86bdd948 InsertTarget=267c9a178e NumberLiteral=634a601f8d StringLiteral=14130fce25
 
 [referenced by]
-BaseTableName (7): CopyTableInto CopyWithoutDirection DeleteWithJoin DropIndexOnTable MissingSemicolon UpdateFromBeforeSet UpdateWithJoin
+AlterStatement (1): MissingSemicolon
+AttachStatement (1): MissingSemicolon
+BaseTableName (6): CopyTableInto CopyWithoutDirection DeleteWithJoin DropIndexOnTable UpdateFromBeforeSet UpdateWithJoin
 ColIdOrString (5): CteRecursiveAfterName CteWithEquals CteWithoutAs CteWithoutParentheses StructFieldWithEquals
 ColumnAliases (1): CteWithoutParentheses
 ColumnDefinition (3): AlterAddColumns AlterAddInParentheses DefaultWithEquals
+CopyStatement (1): MissingSemicolon
+CreateStatement (1): MissingSemicolon
+DeleteStatement (1): MissingSemicolon
 DeleteUsingClause (1): DeleteLimit
 DistinctClause (5): MissingSemicolon SelectTop SelectTopParentheses SelectTopPercent SelectTopWithTies
 DistinctOrAll (1): MinusSetOperation
+DropStatement (1): MissingSemicolon
+ExplainStatement (1): MissingSemicolon
 Expression (17): CaseCommaBetweenBranches CaseElseIf CaseIf CaseTwoElse CaseWhenWithoutThen CaseWithoutWhen CastTypeInParentheses CastWithComma DeleteUsingAfterWhere DistinctAfterArgument JoinAfterWhere ListComprehensionWhere MisplacedWhereAfterGroupBy PivotForWithoutIn PositionWithComma ReplaceWithoutAs SubstringFromTo
-FromClause (1): UpdateOrderByOrLimit
-GroupByClause (1): MisplacedWhereAfterGroupBy
+FromClause (2): MissingSemicolon UpdateOrderByOrLimit
+GroupByClause (2): MisplacedWhereAfterGroupBy MissingSemicolon
 GroupByExpressions (1): GroupByWithAlias
-HavingClause (1): MisplacedWhereAfterGroupBy
-Identifier (35): AliasMissingAfterAs AttachOptionWithoutParentheses AttachWithoutAs CallWithoutParentheses ColumnPrimaryKeyWithColumnList CopyOptionWithEquals CreateCompositeType CreateTableAsColumns CreateTableWithoutParentheses DefaultWithEquals DeleteColumnList DeleteTableFrom DistinctOnWithoutParentheses DropIndexOnTable ExecuteUsing ExplainFormatEquals ExtractWithComma GroupByAllWithExpressions InsertColumnListAfterValues IsWithValue KeyColumnsWithoutParentheses LambdaWithoutColon ListComprehensionWhere NamedBindParameter PivotForWithoutIn PivotGroupByBeforeUsing PragmaOnOff PrepareFrom SetDottedName SetOnOff UnpivotWithoutInto UpdateRepeatedSet UpdateSetInParentheses UseObjectKind UsingWithoutParentheses
-IfNotExists (4): CreateTableAsColumns CreateTableWithoutParentheses CreateViewWithoutAs DefaultWithEquals
+HavingClause (2): MisplacedWhereAfterGroupBy MissingSemicolon
+Identifier (34): AliasMissingAfterAs AttachOptionWithoutParentheses AttachWithoutAs CallWithoutParentheses ColumnPrimaryKeyWithColumnList CopyOptionWithEquals CreateCompositeType CreateTableAsColumns DefaultWithEquals DeleteColumnList DeleteTableFrom DistinctOnWithoutParentheses DropIndexOnTable ExecuteUsing ExplainFormatEquals ExtractWithComma GroupByAllWithExpressions InsertColumnListAfterValues IsWithValue KeyColumnsWithoutParentheses LambdaWithoutColon ListComprehensionWhere NamedBindParameter PivotForWithoutIn PivotGroupByBeforeUsing PragmaOnOff PrepareFrom SetDottedName SetOnOff UnpivotWithoutInto UpdateRepeatedSet UpdateSetInParentheses UseObjectKind UsingWithoutParentheses
+IfNotExists (3): CreateTableAsColumns CreateViewWithoutAs DefaultWithEquals
 InnerTableRef (4): CrossJoinWithCondition JoinWithoutCondition PositionalJoinWithCondition UsingWithoutParentheses
 InsertColumnList (2): InsertValuesWithoutKeyword ValuesWithoutParentheses
+InsertStatement (1): MissingSemicolon
 InsertTarget (2): InsertValuesWithoutKeyword ValuesWithoutParentheses
 JoinClause (1): JoinWithoutCondition
 JoinType (2): JoinAfterWhere JoinWithoutCondition
@@ -185,22 +192,32 @@ List (4): CommaJoinWithOn InsertColumnListAfterValues InsertValuesWhere PivotFor
 Materialized (1): CteWithoutParentheses
 NumberLiteral (13): InWithoutParentheses InsertValuesWithoutKeyword InsertWithoutTable IsWithValue LimitOffsetComma ListLiteralWithArray ListLiteralWithBraces SelectTop SelectTopParentheses SelectTopPercent SelectTopWithTies ValuesStatementWithoutParentheses ValuesWithoutParentheses
 OffsetClause (1): LimitInsideSetOperation
-OrReplace (1): CreateTableWithoutParentheses
 OrderByExpressions (1): OrderByInsideSetOperation
 OtherOperatorExpression (6): BetweenWithComma BetweenWithTo FrameWithoutUnit IsNone IsWithValue ValueThenNull
 Parens (3): InsertColumnListAfterValues PivotForWithoutIn SelectTopParentheses
-QualifiedName (6): CreateTableAsColumns CreateTableWithoutParentheses CreateViewWithoutAs DefaultWithEquals IfExistsAfterName IfNotExistsAfterName
-ReservedIdentifier (2): GroupByWithAlias MissingSemicolon
+PragmaStatement (1): MissingSemicolon
+QualifiedName (5): CreateTableAsColumns CreateViewWithoutAs DefaultWithEquals IfExistsAfterName IfNotExistsAfterName
+QualifyClause (1): MissingSemicolon
+ReservedIdentifier (1): GroupByWithAlias
+ResultModifiers (1): MissingSemicolon
+SelectAtom (1): MissingSemicolon
+SelectSampleClause (1): MissingSemicolon
+SetIntersectClause (1): MissingSemicolon
+SetStatement (1): MissingSemicolon
+SetopClause (1): MissingSemicolon
+SimpleSelect (1): MissingSemicolon
 Statement (1): MissingSemicolon
-StringLiteral (14): AttachWithoutAs CopyOptionWithEquals CopyOptionsWithoutParentheses CopyWithoutDirection InWithoutParentheses InsertValuesWithoutKeyword InsertWithoutTable IsWithValue LikeBeforeNot ListLiteralWithArray ListLiteralWithBraces MissingSemicolon ValuesStatementWithoutParentheses ValuesWithoutParentheses
+StringLiteral (13): AttachWithoutAs CopyOptionWithEquals CopyOptionsWithoutParentheses CopyWithoutDirection InWithoutParentheses InsertValuesWithoutKeyword InsertWithoutTable IsWithValue LikeBeforeNot ListLiteralWithArray ListLiteralWithBraces ValuesStatementWithoutParentheses ValuesWithoutParentheses
 TableRef (1): CommaJoinWithOn
 TargetList (3): DistinctAfterSelectList MissingSemicolon ReturningBeforeWhere
 TargetOptAlias (2): DeleteLimit DeleteUsingAfterWhere
-Temporary (1): CreateTableWithoutParentheses
-Type (6): CastTypeInParentheses CastWithComma CreateTableAsColumns CreateTableWithoutParentheses DefaultWithEquals TypeAfterNotNull
+Type (5): CastTypeInParentheses CastWithComma CreateTableAsColumns DefaultWithEquals TypeAfterNotNull
 UpdateSetClauseList (1): UpdateOrderByOrLimit
+UpdateStatement (1): MissingSemicolon
 UpdateTarget (1): UpdateOrderByOrLimit
+UseStatement (1): MissingSemicolon
 ValuesExpressions (2): InsertColumnListAfterValues InsertValuesWhere
-WhereClause (2): DeleteLimit UpdateOrderByOrLimit
+WhereClause (3): DeleteLimit MissingSemicolon UpdateOrderByOrLimit
+WindowClause (1): MissingSemicolon
 WindowFrame (1): FilterAfterOver
 WithClause (2): CteBeforeOtherStatement CteWithoutStatement
