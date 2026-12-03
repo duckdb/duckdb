@@ -391,6 +391,36 @@ SELECT sum(c1),sum(c2),sum(c3),count(*),count(c1),count(c2),count(c3) FROM (
 ----
 4504	4061	5862	1714	1714	1714	1714
 
+# Rewritten bindings stay inside the producer; the consumer has its own aliases.
+query IIII
+WITH recovered AS MATERIALIZED (
+    SELECT id, k, (SELECT count(*) FROM s WHERE s.k = o.k) AS c FROM o
+)
+SELECT sum(a), sum(b), sum(d), count(*) FROM (
+    SELECT c AS a, c AS b, (SELECT count(*) FROM s WHERE s.k = recovered.k AND s.q > 3) AS d
+    FROM recovered
+) WHERE a = b;
+----
+6844	6844	4739	2000
+
+# Repeated output columns and their order survive recovery and prepared execution.
+statement ok
+PREPARE recovery_aliases AS
+SELECT sum(b), sum(a), count(*) FROM (
+    SELECT c AS a, c AS b, id
+    FROM (SELECT id, (SELECT count(*) FROM s WHERE s.k = o.k) AS c FROM o)
+) WHERE id >= $1;
+
+query III
+EXECUTE recovery_aliases(0);
+----
+6844	6844	2000
+
+query III
+EXECUTE recovery_aliases(1999);
+----
+4	4	1
+
 # must keep the keys: a selective outer side restricts the aggregate to the keys it reads
 query II
 SELECT o.id, (SELECT count(*) FROM s WHERE s.k = o.k) AS c FROM o WHERE o.id = 1234;

@@ -262,11 +262,11 @@ struct ICUDatePart : public ICUDateFunc {
 		if (mm == 12) {
 			return "Undecimber";
 		}
-		return Date::MONTH_NAMES[mm];
+		return Date::MonthNames()[mm];
 	}
 
 	static string_t DayName(Calendar *calendar, const uint64_t micros) {
-		return Date::DAY_NAMES[ExtractDayOfWeek(calendar, micros)];
+		return Date::DayNames()[ExtractDayOfWeek(calendar, micros)];
 	}
 
 	template <typename RESULT_TYPE>
@@ -521,7 +521,6 @@ struct ICUDatePart : public ICUDateFunc {
 	static duckdb::unique_ptr<FunctionData> BindStruct(BindScalarFunctionInput &input) {
 		auto &bound_function = input.GetBoundFunction();
 		auto &context = input.GetClientContext();
-		auto &arguments = input.GetArguments();
 
 		// collect names and deconflict, construct return type
 		auto parts_list = input.GetConstant(0);

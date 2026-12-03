@@ -4,13 +4,16 @@
 #include "duckdb/common/operator/multiply.hpp"
 #include "duckdb/optimizer/column_origin.hpp"
 #include "duckdb/optimizer/join_order/join_predicate.hpp"
+#include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/bound_unnest_expression.hpp"
 #include "duckdb/planner/operator/list.hpp"
 
 namespace duckdb {
 
 static optional<RelationStats> ProjectChildStats(LogicalOperator &op,
                                                  const vector<reference<const RelationStats>> &children,
-                                                 CardinalityValue cardinality, optional_idx maximum = {}) {
+                                                 CardinalityValue cardinality, optional_idx maximum = {},
+                                                 const vector<bool> &null_extended_children = {}) {
 	RelationStats result;
 	result.cardinality = cardinality;
 	result.max_cardinality = maximum;
@@ -26,6 +29,28 @@ static optional<RelationStats> ProjectChildStats(LogicalOperator &op,
 			return {};
 		}
 		result.columns.emplace_back(binding, source->total_domain, source->current_domain, source->name);
+		CardinalityValue source_cardinality = 0;
+		bool null_extended = false;
+		for (idx_t child_idx = 0; child_idx < children.size(); child_idx++) {
+			if (children[child_idx].get().GetColumnStats(binding)) {
+				source_cardinality = children[child_idx].get().cardinality;
+				null_extended = child_idx < null_extended_children.size() && null_extended_children[child_idx];
+				break;
+			}
+		}
+		// base stats do not account for NULLs added by an outer join
+		if (!null_extended) {
+			result.columns.back().base_stats = source->base_stats;
+		}
+		if (source->list_stats) {
+			if (null_extended) {
+				// null-extended join sides grow through rows that hold no lists: keep the source total
+				result.columns.back().list_stats = source->list_stats;
+			} else {
+				result.columns.back().list_stats =
+				    RelationStatisticsHelper::ScaleListStats(source->list_stats, source_cardinality, cardinality);
+			}
+		}
 	}
 	result.CapCurrentDomainsToCardinality();
 	result.Verify(op.GetColumnBindings());
@@ -199,21 +224,54 @@ static optional<RelationStats> ExtractGetWithChildStats(LogicalGet &get, ClientC
 	return result;
 }
 
-static optional<RelationStats> ExtractUnnestStats(LogicalOperator &op, const RelationStats &child_stats) {
+static optional<RelationStats> ExtractUnnestStats(LogicalOperator &op, const RelationStats &child_stats,
+                                                  ClientContext &context) {
 	auto &unnest = op.Cast<LogicalUnnest>();
+	RelationColumnStatsLookup child_columns(child_stats);
+	// UNNEST multiplies its input by the list lengths, which plain child cardinality cannot capture:
+	// unnest((SELECT list(x) FROM tbl)) collapses to a single-row estimate and derails join ordering.
+	// When the unnested column carries list statistics with an element count, use it as the estimate.
+	CardinalityValue element_cardinality = 0;
+	// distinct element counts of the unnested lists, zero when unknown
+	vector<idx_t> element_domains(op.expressions.size(), 0);
+	for (idx_t expr_idx = 0; expr_idx < op.expressions.size(); expr_idx++) {
+		auto &expr = op.expressions[expr_idx];
+		if (expr->GetExpressionClass() != ExpressionClass::BOUND_UNNEST) {
+			continue;
+		}
+		auto &unnest_child = *expr->Cast<BoundUnnestExpression>().Child();
+		auto list_stats = RelationStatisticsHelper::DeriveListStats(unnest_child, child_columns, context);
+		if (!list_stats) {
+			continue;
+		}
+		auto element_count = ListStats::TotalListLength(*list_stats);
+		if (element_count.IsValid()) {
+			element_cardinality = MaxValue(element_cardinality, CardinalityValue(element_count.GetIndex()));
+		}
+		auto element_stats = ListStats::GetChildStats(*list_stats).Copy();
+		element_domains[expr_idx] = element_stats.GetDistinctCount();
+	}
 	RelationStats result;
-	result.cardinality = child_stats.cardinality;
+	result.cardinality = MaxValue(child_stats.cardinality, element_cardinality);
 	result.stats_initialized = true;
 	result.table_name = Identifier(op.GetName());
-	RelationColumnStatsLookup child_columns(child_stats);
 	for (auto &binding : op.GetColumnBindings()) {
 		auto child_column = child_columns.Find(binding);
 		if (child_column) {
 			result.columns.emplace_back(binding, child_column->total_domain, child_column->current_domain,
 			                            child_column->name);
+			result.columns.back().list_stats = RelationStatisticsHelper::ScaleListStats(
+			    child_column->list_stats, child_stats.cardinality, result.cardinality);
 		} else if (binding.table_index == unnest.unnest_index) {
-			result.columns.emplace_back(binding, DistinctCount(result.cardinality, DistinctCountSource::CARDINALITY),
-			                            Identifier("unnest"));
+			auto element_domain = element_domains[binding.column_index.GetIndex()];
+			if (element_domain > 0) {
+				DistinctCount domain(MinValue(CardinalityValue(element_domain), result.cardinality),
+				                     DistinctCountSource::HLL);
+				result.columns.emplace_back(binding, domain, Identifier("unnest"));
+			} else {
+				result.columns.emplace_back(
+				    binding, DistinctCount(result.cardinality, DistinctCountSource::CARDINALITY), Identifier("unnest"));
+			}
 		} else {
 			return {};
 		}
@@ -243,7 +301,24 @@ static optional<RelationStats> ExtractComparisonJoinStats(LogicalComparisonJoin 
 	auto maximum = RelationStatisticsHelper::JoinCardinalityBound(join.join_type, child_stats[0].get().max_cardinality,
 	                                                              child_stats[1].get().max_cardinality);
 	if (join.join_type != JoinType::MARK) {
-		return ProjectChildStats(join, child_stats, cardinality, maximum);
+		// join sides that can be null-extended must not scale their list element counts
+		vector<bool> null_extended_children(2, false);
+		switch (join.join_type) {
+		case JoinType::LEFT:
+		case JoinType::SINGLE:
+			null_extended_children[1] = true;
+			break;
+		case JoinType::RIGHT:
+			null_extended_children[0] = true;
+			break;
+		case JoinType::OUTER:
+			null_extended_children[0] = true;
+			null_extended_children[1] = true;
+			break;
+		default:
+			break;
+		}
+		return ProjectChildStats(join, child_stats, cardinality, maximum, null_extended_children);
 	}
 
 	RelationStats mark_result;
@@ -257,6 +332,8 @@ static optional<RelationStats> ExtractComparisonJoinStats(LogicalComparisonJoin 
 		auto column = left_columns.Find(binding);
 		if (column) {
 			mark_result.columns.push_back(*column);
+			mark_result.columns.back().list_stats = RelationStatisticsHelper::ScaleListStats(
+			    column->list_stats, child_stats[0].get().cardinality, cardinality);
 		} else if (binding.table_index == join.mark_index) {
 			mark_result.columns.emplace_back(binding, DistinctCount(3, DistinctCountSource::CARDINALITY),
 			                                 Identifier("mark"));
@@ -445,7 +522,7 @@ RelationStatisticsHelper::ExtractOperatorStats(LogicalOperator &op, ClientContex
 	case LogicalOperatorType::LOGICAL_CHUNK_GET:
 		return ExtractColumnDataGetStats(op.Cast<LogicalColumnDataGet>(), context);
 	case LogicalOperatorType::LOGICAL_PROJECTION:
-		return ExtractProjectionStats(op.Cast<LogicalProjection>(), child_stats[0].get());
+		return ExtractProjectionStats(op.Cast<LogicalProjection>(), child_stats[0].get(), context);
 	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
 		return ExtractAggregationStats(op.Cast<LogicalAggregate>(), child_stats[0].get(), context);
 	case LogicalOperatorType::LOGICAL_WINDOW:
@@ -461,7 +538,7 @@ RelationStatisticsHelper::ExtractOperatorStats(LogicalOperator &op, ClientContex
 	case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE:
 		return child_stats.size() == 2 ? ProjectOutputStats(child_stats[1].get(), op) : optional<RelationStats>();
 	case LogicalOperatorType::LOGICAL_UNNEST:
-		return ExtractUnnestStats(op, child_stats[0].get());
+		return ExtractUnnestStats(op, child_stats[0].get(), context);
 	case LogicalOperatorType::LOGICAL_LIMIT: {
 		if (child_stats.size() != 1) {
 			return {};
