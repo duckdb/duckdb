@@ -360,7 +360,9 @@ optional_ptr<const RelationStats> RelationStatsExtractor::Extract(LogicalOperato
 }
 
 shared_ptr<const JoinOrderSourceStats> RelationStatsExtractor::GetSourceStats(LogicalOperator &root) {
-	D_ASSERT(!lookup);
+	if (lookup) {
+		return nullptr;
+	}
 	if (inherited_source_stats) {
 		return inherited_source_stats;
 	}

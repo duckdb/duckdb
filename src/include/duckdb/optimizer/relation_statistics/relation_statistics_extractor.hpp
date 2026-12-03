@@ -42,12 +42,17 @@ public:
 	}
 
 	optional_ptr<const RelationStats> Extract(LogicalOperator &op);
+	//! Estimate a join region using this extractor's leaf statistics.
+	optional<RelationStats> ExtractJoinStats(LogicalOperator &op);
 	optional_ptr<LogicalOperator> GetCTEDefinition(const LogicalCTERef &cte_ref) const;
 	const CTEDefinitionScope &GetCTEScope() const;
 	//! Operator extraction counts and source capture apply to walking extractors.
 	idx_t ExtractedOperatorCount() const;
 	shared_ptr<const JoinOrderSourceStats> GetSourceStats(LogicalOperator &root);
 	Distinctness &GetDistinctness();
+	optional_ptr<Distinctness> GetPublishedDistinctness() const {
+		return lookup ? distinctness : nullptr;
+	}
 	//! Refine a grouping estimate using the domains of individual UNION arms.
 	optional<CardinalityValue> EstimateUnionGroups(LogicalOperator &input, vector<idx_t> groups);
 	//! Discard a changed node and call for its affected ancestors before reusing this view.
@@ -78,7 +83,6 @@ private:
 	bool MapProjectionGroups(LogicalOperator &op, vector<idx_t> &groups);
 	vector<group_input_t> PrepareGroupEstimate(LogicalOperator &op, vector<idx_t> groups, GroupEstimate &estimate);
 	optional<RelationStats> ExtractInternal(LogicalOperator &op);
-	optional<RelationStats> ExtractJoinStats(LogicalOperator &op);
 	optional<RelationStats> ExtractCTERef(LogicalCTERef &cte_ref);
 
 private:

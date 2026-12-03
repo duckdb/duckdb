@@ -94,7 +94,8 @@ const SingleJoinRelation &RelationManager::GetRelation(RelationIndex index) cons
 	return *relations.at(index.index);
 }
 
-bool RelationManager::RegisterRelation(LogicalOperator &op, optional_ptr<LogicalOperator> parent, RelationStats stats) {
+bool RelationManager::RegisterRelation(LogicalOperator &op, optional_ptr<LogicalOperator> parent, RelationStats stats,
+                                       optional_ptr<Distinctness> published_distinctness) {
 	D_ASSERT(!parent || parent->children.size() >= 2);
 	if (!stats.stats_initialized || !stats.MatchesBindings(op.GetColumnBindings())) {
 		stats_complete = false;
@@ -108,7 +109,8 @@ bool RelationManager::RegisterRelation(LogicalOperator &op, optional_ptr<Logical
 	RelationIndex relation_id(relations.size());
 	Distinctness distinctness(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS, context,
 	                          cte_scope ? &*cte_scope : nullptr);
-	auto &unique_sets = distinctness.GetUniqueSets(op);
+	auto &unique_sets =
+	    published_distinctness ? published_distinctness->GetUniqueSets(op) : distinctness.GetUniqueSets(op);
 	auto &unique_keys = relation->stats.unique_keys;
 	unique_keys.clear();
 	unique_keys.reserve(MinValue<idx_t>(unique_sets.size(), Distinctness::MAX_UNIQUE_SETS));
@@ -223,44 +225,51 @@ static bool HasVisibleEstimationInputs(LogicalOperator &op) {
 }
 
 bool RelationManager::ExtractJoinRelationsForEstimation(RelationStatsExtractor &extractor, LogicalOperator &op,
-                                                        vector<reference<LogicalOperator>> &filter_operators,
-                                                        optional_ptr<LogicalOperator> parent) {
+                                                        vector<reference<LogicalOperator>> &filter_operators) {
+	struct PendingEstimation {
+	public:
+		//! A LEFT join's RHS is one leaf even when it contains further joins.
+		reference<LogicalOperator> op;
+		optional_ptr<LogicalOperator> parent;
+		bool leaf;
+	};
 	cte_scope.emplace(&extractor.GetCTEScope());
-	// Filters within a region remain part of their leaf's statistics. Root filters can supply join predicates.
-	if (!parent && op.type == LogicalOperatorType::LOGICAL_FILTER) {
-		if (!HasVisibleEstimationInputs(op)) {
+	vector<PendingEstimation> pending {{op, nullptr, false}};
+	while (!pending.empty()) {
+		auto item = pending.back();
+		pending.pop_back();
+		auto &current = item.op.get();
+		// Filters within a region remain part of their leaf's statistics.
+		if (!item.leaf && !item.parent && current.type == LogicalOperatorType::LOGICAL_FILTER) {
+			if (!HasVisibleEstimationInputs(current)) {
+				return false;
+			}
+			filter_operators.push_back(current);
+			pending.push_back({*current.children[0], nullptr, false});
+			continue;
+		}
+		auto is_inner = current.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
+		                current.Cast<LogicalComparisonJoin>().join_type == JoinType::INNER;
+		auto is_left = current.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
+		               current.Cast<LogicalComparisonJoin>().join_type == JoinType::LEFT;
+		if (!item.leaf && (is_inner || is_left || current.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT)) {
+			if (!HasVisibleEstimationInputs(current) ||
+			    (is_left && !HasStableJoinInputs(current.Cast<LogicalComparisonJoin>()))) {
+				return false;
+			}
+			if (is_inner || is_left) {
+				filter_operators.push_back(current);
+			}
+			pending.push_back({*current.children[1], &current, is_left});
+			pending.push_back({*current.children[0], &current, false});
+			continue;
+		}
+		auto stats = extractor.Extract(current);
+		if (!stats || !RegisterRelation(current, item.parent, *stats, extractor.GetPublishedDistinctness())) {
 			return false;
 		}
-		filter_operators.push_back(op);
-		return ExtractJoinRelationsForEstimation(extractor, *op.children[0], filter_operators);
 	}
-	auto is_inner = op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
-	                op.Cast<LogicalComparisonJoin>().join_type == JoinType::INNER;
-	auto is_left = op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
-	               op.Cast<LogicalComparisonJoin>().join_type == JoinType::LEFT;
-	if (is_inner || is_left || op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT) {
-		if (!HasVisibleEstimationInputs(op)) {
-			return false;
-		}
-		if (is_left && !HasStableJoinInputs(op.Cast<LogicalComparisonJoin>())) {
-			return false;
-		}
-		if (is_inner || is_left) {
-			filter_operators.push_back(op);
-		}
-		if (!ExtractJoinRelationsForEstimation(extractor, *op.children[0], filter_operators, op)) {
-			return false;
-		}
-		if (is_left) {
-			// A non-inner boundary owns its entire RHS, including any joins within that subtree.
-			auto &right = *op.children[1];
-			auto stats = extractor.Extract(right);
-			return stats && RegisterRelation(right, op, *stats);
-		}
-		return ExtractJoinRelationsForEstimation(extractor, *op.children[1], filter_operators, op);
-	}
-	auto stats = extractor.Extract(op);
-	return stats && RegisterRelation(op, parent, *stats);
+	return true;
 }
 
 optional<RelationStats> RelationManager::AlignStatsWithRelationRoot(LogicalOperator &op, const RelationStats &stats) {

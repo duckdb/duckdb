@@ -399,9 +399,30 @@ RelationStatsExtractor &DomainAnalysis::Statistics() {
 	return statistics;
 }
 
-optional<RelationStats> DomainAnalysis::EstimateStats(LogicalOperator &op, const DomainInput &input_layout) {
+optional<RelationStats> DomainAnalysis::EstimateStats(LogicalOperator &op, DomainInput &input_layout) {
+	static constexpr idx_t MAX_ESTIMATION_NODES = 64;
+	for (auto &child : op.children) {
+		input_layout.estimation_nodes =
+		    MinValue(MAX_ESTIMATION_NODES + 1, input_layout.estimation_nodes + Get(*child).estimation_nodes);
+	}
+	input_layout.join_region = op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT ||
+	                           (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
+	                            (op.Cast<LogicalComparisonJoin>().join_type == JoinType::INNER ||
+	                             op.Cast<LogicalComparisonJoin>().join_type == JoinType::LEFT)) ||
+	                           (op.type == LogicalOperatorType::LOGICAL_FILTER && Get(*op.children[0]).join_region);
 	if (!input_layout.layout) {
 		return {};
+	}
+	if (input_layout.join_region) {
+		// Do not substitute generic join estimates when a region exceeds the work budget.
+		if (input_layout.estimation_nodes > MAX_ESTIMATION_NODES) {
+			return {};
+		}
+		auto stats = statistics.ExtractJoinStats(op);
+		if (stats) {
+			return stats;
+		}
+		// Retain operator-specific estimates for boundaries the join model cannot represent.
 	}
 	if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
 		auto &reference = op.Cast<LogicalCTERef>();

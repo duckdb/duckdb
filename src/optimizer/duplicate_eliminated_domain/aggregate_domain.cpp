@@ -282,6 +282,11 @@ public:
 		DomainChoice best;
 		if (contains_demand) {
 			best = costs.ChooseRestriction(existing, domain, keys, DomainKeyContainment::EXACT);
+			// Replacement applies these keys without retaining the redundant restriction.
+			if (best.restriction == RestrictionAction::REPLACE &&
+			    existing.GetCondition(0).GetComparisonType() == comparison) {
+				return best;
+			}
 		}
 		LogicalComparisonJoin restriction(JoinType::SEMI);
 		restriction.conditions.emplace_back(aggregate.groups[0]->Copy(), DomainAggregate::GroupKey(domain), comparison);

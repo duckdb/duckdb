@@ -81,6 +81,10 @@ public:
 	double key_production_work = 0;
 	double indexed_scan_work = 0;
 
+	//! Bound repeated join estimation, including work within its physical leaves.
+	idx_t estimation_nodes = 1;
+	bool join_region = false;
+
 	//! Published output snapshots, shared by estimates and binding lookups.
 	shared_ptr<const RelationStats> stats;
 	shared_ptr<const ColumnBindingLayout> layout;
@@ -143,7 +147,7 @@ private:
 
 	bool RegisterOwner(LogicalCTE &cte);
 
-	optional<RelationStats> EstimateStats(LogicalOperator &op, const DomainInput &input);
+	optional<RelationStats> EstimateStats(LogicalOperator &op, DomainInput &input);
 
 	void CaptureColumns(LogicalOperator &op, DomainInput &result);
 	void CaptureKeys(LogicalOperator &op, const DomainInput &input);

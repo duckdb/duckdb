@@ -4146,6 +4146,60 @@ static void SummarizeDomainTestPlan(LogicalOperator &root, DomainAnalysis &analy
 	}
 }
 
+TEST_CASE("Domain costing retains join predicate estimates", "[optimizer][relation_statistics]") {
+	DuckDB db;
+	Connection connection(db);
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE domain_ce_a AS SELECT i FROM range(1000) t(i)"));
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE domain_ce_b AS SELECT i FROM range(1000) t(i)"));
+	connection.BeginTransaction();
+	for (auto query : {
+	         "SELECT a.i FROM domain_ce_a a, domain_ce_b b WHERE a.i=b.i AND b.i<10",
+	         "SELECT a.i FROM domain_ce_a a JOIN domain_ce_b b ON a.i=b.i WHERE b.i<10",
+	         "SELECT a.i FROM domain_ce_a a LEFT JOIN domain_ce_b b ON a.i=b.i WHERE a.i<10",
+	     }) {
+		CAPTURE(query);
+		auto plan = PlanStatisticsQuery(connection, query);
+		RelationStatsExtractor extractor(*connection.context);
+		auto expected = extractor.Extract(*plan);
+		REQUIRE(expected);
+		DomainAnalysis analysis(*connection.context);
+		SummarizeDomainTestPlan(*plan, analysis);
+		auto actual = analysis.Stats(*plan);
+		REQUIRE(actual);
+		REQUIRE(actual->cardinality.GetDouble() == Approx(expected->cardinality.GetDouble()));
+		REQUIRE(actual->cardinality < 1000);
+	}
+	connection.Rollback();
+}
+
+TEST_CASE("Domain join estimates reuse scans and bound overlapping work", "[optimizer][relation_statistics]") {
+	DuckDB db;
+	Connection connection(db);
+	for (idx_t depth : {idx_t(4), idx_t(80)}) {
+		CAPTURE(depth);
+		auto scan = CreateCardinalityProvider(100, 100);
+		auto calls = scan->bind_data->Cast<CardinalityProviderData>().calls;
+		unique_ptr<LogicalOperator> plan = std::move(scan);
+		for (idx_t index = 0; index < depth; index++) {
+			plan =
+			    make_uniq<LogicalCrossProduct>(std::move(plan), make_uniq<LogicalDummyScan>(TableIndex(100 + index)));
+		}
+		DomainAnalysis analysis(*connection.context);
+		SummarizeDomainTestPlan(*plan, analysis);
+		REQUIRE(*calls == 1);
+		auto stats = analysis.Stats(*plan);
+		if (depth == 4) {
+			REQUIRE(stats);
+			REQUIRE(stats->cardinality == 100);
+		} else {
+			REQUIRE_FALSE(stats);
+		}
+		analysis.Invalidate(*plan);
+		analysis.Refresh(*plan);
+		REQUIRE(*calls == 1);
+	}
+}
+
 TEST_CASE("Domain binding lookup preserves the first occurrence", "[optimizer][relation_statistics]") {
 	DuckDB db;
 	Connection connection(db);
