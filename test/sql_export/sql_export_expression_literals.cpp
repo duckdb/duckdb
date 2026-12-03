@@ -15,15 +15,6 @@ using namespace duckdb;
 
 namespace bound_expression_sql_export_test {
 
-static const Value &GetIssueFact(const LogicalPlanVerificationIssue &issue, const string &name) {
-	for (auto &fact : issue.facts) {
-		if (fact.first == name) {
-			return fact.second;
-		}
-	}
-	throw InternalException("Missing logical plan SQL export issue fact");
-}
-
 TEST_CASE("Bound constant SQL export discards display metadata", "[sql_export][bound_expression_sql_export]") {
 	BoundExpressionSQLExportContext context;
 	BoundConstantExpression metadata_expression(Value::INTEGER(1), Identifier("display_only"), optional_idx(17));
