@@ -968,8 +968,8 @@ void JoinFilterPushdownInfo::FinalizeRuntimeFilters(Pipeline &pipeline, Event &e
                                                     JoinHashTable &ht, optional_ptr<JoinFilterGlobalState> filter_state,
                                                     idx_t num_threads) {
 	auto &context = pipeline.GetClientContext();
+	ht.SealBloomFilters();
 	if (filter_state) {
-		ht.SealBloomFilters();
 		auto &gstate = *filter_state;
 		const auto shard_count = BlockAllocator::Get(*context.db).GetFallbackShardCount();
 		const auto force = Settings::Get<DebugForceBloomFilterReplicationSetting>(context);
