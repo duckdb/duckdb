@@ -19,7 +19,8 @@ typedef struct mbedtls_cipher_info_t mbedtls_cipher_info_t;
 
 namespace duckdb_mbedtls {
 
-
+//! The SLH-DSA (FIPS 205) parameter sets that signatures can be verified for
+enum class SlhDsaParameterSet : uint8_t { SHA2_128S, SHA2_192S, SHA2_256S };
 
 class MbedTlsWrapper {
 public:
@@ -28,6 +29,13 @@ public:
 	static bool IsValidRSA2048PublicKey(const std::string &pubkey);
 	static bool IsValidSha256Signature(const std::string &pubkey, const std::string &signature,
 	                                   const std::string &sha256_hash);
+	//! Verifies a pure (not pre-hashed) SLH-DSA signature of a message. The public key is the raw key (PK.seed ||
+	//! PK.root), the context is the context string that the message was signed with, which may be empty
+	static bool IsValidSlhDsaSignature(SlhDsaParameterSet parameter_set, const std::string &public_key,
+	                                   const std::string &message, const std::string &context,
+	                                   const std::string &signature);
+	static size_t SlhDsaPublicKeySize(SlhDsaParameterSet parameter_set);
+	static size_t SlhDsaSignatureSize(SlhDsaParameterSet parameter_set);
 	static void Hmac256(const char *key, size_t key_len, const char *message, size_t message_len, char *out);
 	static void ToBase16(char *in, char *out, size_t len);
 

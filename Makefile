@@ -463,7 +463,7 @@ upload-extensions:
 
 .PHONY: verify-extension-signing
 verify-extension-signing:
-	CI_CPU_COUNT="$(CI_CPU_COUNT)" ./scripts/verify-extension-signing.sh "$(SIGNED_EXTENSIONS_DIR)" "$(EXTENSION_SIGNING_PUBLIC_KEY_FILE)"
+	CI_CPU_COUNT="$(CI_CPU_COUNT)" ./scripts/verify-extension-signing.sh "$(SIGNED_EXTENSIONS_DIR)" "$(EXTENSION_SIGNING_PUBLIC_KEY_FILE)" $(if $(EXTENSION_SIGNING_PQ_PUBLIC_KEY_FILE),"$(EXTENSION_SIGNING_PQ_PUBLIC_KEY_FILE)")
 
 define cmake_build
 	mkdir -p ./$(1) && \
