@@ -13,6 +13,18 @@
 
 namespace duckdb {
 
+//! State of a FOR vector: the first count rows of a flat buffer are stored at a narrower unsigned width
+struct ForPayload {
+	//! Width the rows are stored at; INVALID while the vector is not FOR
+	PhysicalType stored_type = PhysicalType::INVALID;
+	//! Upper bound of every stored value
+	uint64_t max = 0;
+	//! Rows stored narrow
+	idx_t count = 0;
+	//! Vectors a producer lets pass before narrowing again, set when a payload had to be widened in full
+	uint16_t cooldown = 0;
+};
+
 class StandardVectorBuffer : public VectorBuffer {
 public:
 	StandardVectorBuffer(Allocator &allocator, capacity_t capacity, idx_t type_size);
@@ -38,6 +50,8 @@ public:
 		return validity;
 	}
 	void SetVectorType(VectorType vector_type) override;
+	//! The narrow payload while the vector is FOR, and its producer's cooldown in between
+	ForPayload for_payload;
 
 	optional_ptr<Allocator> GetAllocator() const override {
 		return allocated_data.GetAllocator();
@@ -83,11 +97,24 @@ template <class T>
 struct VectorScatterWriter;
 
 struct FlatVector {
+	//! A FOR vector is a flat allocation: it passes the flat checks, and the data accessors widen it first
+	static inline bool IsFlatOrFor(const Vector &vector) {
+		const auto type = vector.GetVectorType();
+		return type == VectorType::FLAT_VECTOR || type == VectorType::FOR_VECTOR;
+	}
+	//! Widen a FOR payload to the logical width in place; a no-op for every other vector. Generic code reaches a FOR
+	//! vector through Flatten or ToUnifiedFormat, which widen; the data accessors below do not, so a reader that
+	//! takes the FOR case itself calls this first.
+	static inline void Widen(const Vector &vector) {
+		if (vector.GetVectorType() == VectorType::FOR_VECTOR) {
+			vector.Flatten();
+		}
+	}
 	static void VerifyFlatVector(const Vector &vector) {
 #ifdef DUCKDB_DEBUG_NO_SAFETY
-		D_ASSERT(vector.GetVectorType() == VectorType::FLAT_VECTOR);
+		D_ASSERT(IsFlatOrFor(vector));
 #else
-		if (vector.GetVectorType() != VectorType::FLAT_VECTOR) {
+		if (!IsFlatOrFor(vector)) {
 			throw InternalException("Operation requires a flat vector but a non-flat vector was encountered");
 		}
 #endif
@@ -125,11 +152,13 @@ struct FlatVector {
 	template <class T>
 	static inline const T *GetData(const Vector &vector) {
 		ConstantVector::VerifyVectorType<T>(vector);
+		D_ASSERT(vector.GetVectorType() != VectorType::FOR_VECTOR);
 		return GetDataUnsafe<T>(vector);
 	}
 	template <class T>
 	static inline T *GetDataMutable(Vector &vector) {
 		ConstantVector::VerifyVectorType<T>(vector);
+		D_ASSERT(vector.GetVectorType() != VectorType::FOR_VECTOR);
 		return GetDataMutableUnsafe<T>(vector);
 	}
 	static inline idx_t GetCapacity(const Vector &vector) {
@@ -138,7 +167,7 @@ struct FlatVector {
 			return 0;
 		}
 		auto &buffer = *buffer_ref;
-		if (buffer.GetVectorType() != VectorType::FLAT_VECTOR) {
+		if (!IsFlatOrFor(vector)) {
 			throw InternalException("FlatVector::GetCapacity requires a flat vector buffer");
 		}
 		return buffer.Capacity();
@@ -190,7 +219,7 @@ struct FlatVector {
 	DUCKDB_API static void PrepareForOverwrite(Vector &vector, idx_t capacity);
 	DUCKDB_API static void SetNull(Vector &vector, idx_t idx, bool is_null);
 	static inline bool IsNull(const Vector &vector, idx_t idx) {
-		D_ASSERT(vector.GetVectorType() == VectorType::FLAT_VECTOR);
+		D_ASSERT(IsFlatOrFor(vector));
 		auto &validity = vector.Buffer().GetValidityMask();
 		return !validity.RowIsValid(idx);
 	}

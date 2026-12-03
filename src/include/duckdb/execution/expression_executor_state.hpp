@@ -77,8 +77,8 @@ public:
 	                                    Vector &result);
 	//! Run a value-only kernel over all entries when the inputs share a dense dictionary selection.
 	//! The kernel must be defined and may not fail for any input value, including filtered-out rows.
-	using dense_kernel_t = void (*)(const Vector &, optional_ptr<const Vector>, Vector &, idx_t);
-	DUCKDB_API static bool TryExecuteDenseFunction(const DataChunk &args, ExpressionState &state, Vector &result,
+	using dense_kernel_t = void (*)(Vector &, optional_ptr<Vector>, Vector &, idx_t);
+	DUCKDB_API static bool TryExecuteDenseFunction(DataChunk &args, ExpressionState &state, Vector &result,
 	                                               dense_kernel_t kernel);
 
 	void ResetDictionaryStates() override;

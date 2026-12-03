@@ -1,4 +1,5 @@
 #include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/common/vector/for_vector.hpp"
 #include "duckdb/common/vector/array_vector.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
 #include "duckdb/common/vector/string_vector.hpp"
@@ -70,7 +71,8 @@ idx_t StandardVectorBuffer::GetAllocationSize() const {
 }
 
 void StandardVectorBuffer::VerifyInternal(const LogicalType &type, const SelectionVector &sel, idx_t count) const {
-	D_ASSERT(vector_type == VectorType::FLAT_VECTOR || vector_type == VectorType::CONSTANT_VECTOR);
+	D_ASSERT(vector_type == VectorType::FLAT_VECTOR || vector_type == VectorType::CONSTANT_VECTOR ||
+	         vector_type == VectorType::FOR_VECTOR);
 	if (type_size != GetTypeIdSize(type.InternalType())) {
 		throw InternalException("Type size mismatch in flat vector buffer");
 	}
@@ -87,7 +89,7 @@ void StandardVectorBuffer::VerifyInternal(const LogicalType &type, const Selecti
 				                        Capacity());
 			}
 		}
-	} else if (vector_type == VectorType::FLAT_VECTOR) {
+	} else if (vector_type != VectorType::CONSTANT_VECTOR) {
 		if (count > validity.Capacity()) {
 			throw InternalException("Count %d out of range for validity capacity %d", count, validity.Capacity());
 		}
@@ -111,6 +113,9 @@ void StandardVectorBuffer::VerifyInternal(const LogicalType &type, const Selecti
 
 buffer_ptr<VectorBuffer> StandardVectorBuffer::SliceInternal(const LogicalType &type, idx_t offset, idx_t end) {
 	D_ASSERT(end <= capacity);
+	if (vector_type == VectorType::FOR_VECTOR) {
+		ForVector::WidenInPlace(type, *this); // the view reads at the logical stride
+	}
 	auto count = count_t(end - offset);
 	auto offset_ptr = data_ptr ? data_ptr + type_size * offset : nullptr;
 	auto result = make_buffer<StandardVectorBuffer>(offset_ptr, count, type_size);
@@ -244,7 +249,11 @@ buffer_ptr<VectorBuffer> StandardVectorBuffer::FlattenSliceInternal(const Logica
 	auto &allocator = stored_allocator ? *stored_allocator : Allocator::DefaultAllocator();
 	auto new_data = allocator.Allocate(target_byte_count);
 	// copy data using sel
-	FlattenVectorBuffer(new_data.get(), data_ptr, sel, count, type_size);
+	if (vector_type == VectorType::FOR_VECTOR) {
+		ForVector::WidenGather(data_ptr, for_payload.stored_type, new_data.get(), type.InternalType(), sel, count);
+	} else {
+		FlattenVectorBuffer(new_data.get(), data_ptr, sel, count, type_size);
+	}
 
 	auto result = CreateBuffer(std::move(new_data), count_t(count));
 	// copy validity using sel
@@ -310,6 +319,11 @@ void StandardVectorBuffer::CopyInternal(const Vector &source, const SelectionVec
 	const_data_ptr_t source_data;
 	if (source.GetVectorType() == VectorType::CONSTANT_VECTOR) {
 		source_data = ConstantVector::GetData(source);
+	} else if (ForVector::IsFor(source)) {
+		ForVector::WidenGather(FlatVector::GetDataUnsafe(source), ForVector::StoredType(source),
+		                       data_ptr + target_offset * type_size, ForVector::UnsignedType(type_size), source_sel,
+		                       copy_count, source_offset);
+		return;
 	} else {
 		source_data = FlatVector::GetData(source);
 	}

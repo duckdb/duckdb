@@ -34,12 +34,12 @@ private:
 	}
 
 	template <class TA, class TR>
-	static void UnaryKernel(const Vector &input, optional_ptr<const Vector>, Vector &result, idx_t count) {
+	static void UnaryKernel(Vector &input, optional_ptr<Vector>, Vector &result, idx_t count) {
 		UnaryExecutor::Execute<TA, TR, OP>(input, result, count);
 	}
 
 	template <class TA, class TB, class TR>
-	static void BinaryKernel(const Vector &left, optional_ptr<const Vector> right, Vector &result, idx_t count) {
+	static void BinaryKernel(Vector &left, optional_ptr<Vector> right, Vector &result, idx_t count) {
 		BinaryExecutor::ExecuteStandard<TA, TB, TR, OP>(left, *right, result, count);
 	}
 

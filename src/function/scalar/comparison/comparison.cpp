@@ -42,7 +42,7 @@ static void ComparisonKernel(const Vector &left, const Vector &right, Vector &re
 }
 
 template <ExpressionType TYPE>
-static void DenseComparisonKernel(const Vector &left, optional_ptr<const Vector> right, Vector &result, idx_t count) {
+static void DenseComparisonKernel(Vector &left, optional_ptr<Vector> right, Vector &result, idx_t count) {
 	// The comparison vector operations infer the count from their inputs.
 	if (left.size() != count) {
 		Vector constant(left, 0, count);

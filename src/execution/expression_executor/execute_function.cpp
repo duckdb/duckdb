@@ -1,4 +1,5 @@
 #include "duckdb/common/autovec.hpp"
+#include "duckdb/common/vector/for_vector.hpp"
 #include "duckdb/common/enums/debug_verification_mode.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/execution/expression_executor.hpp"
@@ -146,18 +147,19 @@ static void RestoreArgumentBufferSizes(vector<buffer_ptr<VectorBuffer>> &buffers
 	buffers.clear();
 }
 
-bool ExecuteFunctionState::TryExecuteDenseFunction(const DataChunk &args, ExpressionState &state, Vector &result,
+bool ExecuteFunctionState::TryExecuteDenseFunction(DataChunk &args, ExpressionState &state, Vector &result,
                                                    dense_kernel_t kernel) {
 	const auto column_count = args.ColumnCount();
 	if (!CpuBenefitsFromAutoVec() || column_count == 0 || column_count > 2) {
 		return false;
 	}
 	idx_t lane_width = GetTypeIdSize(result.GetType().InternalType());
+	idx_t stored_width = lane_width;
 	idx_t dictionary_size = 0;
 	optional_ptr<const SelectionVector> input_sel;
-	std::array<optional_ptr<const Vector>, 2> dense_inputs;
+	std::array<optional_ptr<Vector>, 2> dense_inputs;
 	for (idx_t col = 0; col < column_count; col++) {
-		const auto &input = args.data[col];
+		auto &input = args.data[col];
 		if (input.GetVectorType() == VectorType::CONSTANT_VECTOR) {
 			if (ConstantVector::IsNull(input)) {
 				return false;
@@ -169,11 +171,14 @@ bool ExecuteFunctionState::TryExecuteDenseFunction(const DataChunk &args, Expres
 			return false;
 		}
 		const auto size = DictionaryVector::DictionarySize(input);
-		const auto &child = DictionaryVector::Child(input);
-		if (!size.IsValid() || child.GetVectorType() != VectorType::FLAT_VECTOR || child.size() != size.GetIndex()) {
+		auto &child = DictionaryVector::Child(input);
+		if (!size.IsValid() || !FlatVector::IsFlatOrFor(child) || child.size() != size.GetIndex()) {
 			return false;
 		}
 		dense_inputs[col] = child;
+		if (ForVector::IsFor(child)) { // read narrow: pays off like the slice that made it
+			stored_width = MinValue(stored_width, ForVector::StoredWidth(child));
+		}
 		const auto &selection = DictionaryVector::SelVector(input);
 		if (!input_sel) {
 			input_sel = selection;
@@ -184,7 +189,7 @@ bool ExecuteFunctionState::TryExecuteDenseFunction(const DataChunk &args, Expres
 		lane_width = MaxValue(lane_width, GetTypeIdSize(input.GetType().InternalType()));
 	}
 	if (!input_sel || dictionary_size > STANDARD_VECTOR_SIZE ||
-	    !DenseAutoVecPaysOff(args.size(), dictionary_size, lane_width)) {
+	    !DenseAutoVecPaysOff(args.size(), dictionary_size, MinValue(lane_width, stored_width))) {
 		return false;
 	}
 
