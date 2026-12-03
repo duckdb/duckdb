@@ -85,10 +85,13 @@ TEST_CASE("Partition filter statistics bind used projected inputs", "[optimizer]
 	REQUIRE(reversed.CheckRows(*con.context, partition, Policy::ALLOW_BOUNDS) ==
 	        FilterPropagateResult::FILTER_ALWAYS_FALSE);
 	columns[1] = columns[0];
-	auto equal = InputComparison(ExpressionType::COMPARE_EQUAL, 0, 1);
-	PartitionFilterStatistics repeated(*equal, get, array_ptr<const ProjectionIndex>(columns.data(), columns.size()));
+	auto not_equal = InputComparison(ExpressionType::COMPARE_NOTEQUAL, 0, 1);
+	PartitionFilterStatistics repeated(*not_equal, get,
+	                                   array_ptr<const ProjectionIndex>(columns.data(), columns.size()));
+	partition.requested.clear();
 	REQUIRE(repeated.CheckRows(*con.context, partition, Policy::ALLOW_BOUNDS) ==
-	        FilterPropagateResult::FILTER_ALWAYS_TRUE);
+	        FilterPropagateResult::FILTER_ALWAYS_FALSE);
+	REQUIRE(partition.requested == vector<idx_t> {1, 1});
 
 	// A unary predicate uses the same binding and one statistics request.
 	auto unary = BoundComparisonExpression::Create(ExpressionType::COMPARE_GREATERTHAN,

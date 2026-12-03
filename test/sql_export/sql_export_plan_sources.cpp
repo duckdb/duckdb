@@ -501,6 +501,7 @@ TEST_CASE("Table SQL export preserves required predicates mixed with pruning hin
 	connection.BeginTransaction();
 	for (bool adaptive : {false, true}) {
 		for (bool binary : {false, true}) {
+			INFO("adaptive=" << adaptive << ", binary=" << binary);
 			auto plan = OptimizeLogicalPlanExportQuery(connection, adaptive ? "SELECT i FROM mixed_hints"
 			                                                                : "SELECT i FROM mixed_hints WHERE i>50");
 			auto &get = FindLogicalPlanExportOperator(*plan, LogicalOperatorType::LOGICAL_GET)->Cast<LogicalGet>();
@@ -516,14 +517,21 @@ TEST_CASE("Table SQL export preserves required predicates mixed with pruning hin
 				plan = plan->Copy(*connection.context);
 				plan->ResolveOperatorTypes();
 			}
+			auto &copied_get =
+			    FindLogicalPlanExportOperator(*plan, LogicalOperatorType::LOGICAL_GET)->Cast<LogicalGet>();
+			const auto &filter =
+			    copied_get.table_filters.GetFilterByColumnIndex(ProjectionIndex(0)).Cast<ExpressionFilter>();
+			// The legacy wire format turns adaptive filters into plain pruning hints.
+			REQUIRE(ExpressionFilter::IsPruningOnlyExpression(*filter.expr) == (adaptive && binary));
 			auto exported = LogicalPlanSQLExporter::Export(*connection.context, *plan);
-			if (adaptive) {
+			if (adaptive && !binary) {
 				REQUIRE(exported.HasError());
 				REQUIRE(exported.GetIssues()[0].code == LogicalPlanVerificationIssueCode::UNSUPPORTED_FUNCTION);
 			} else {
 				REQUIRE(exported.IsSuccess());
 				auto generated = connection.Query(exported.GetValue().query->ToString());
-				auto expected = connection.Query("SELECT i FROM mixed_hints WHERE i>50");
+				auto expected =
+				    connection.Query(adaptive ? "SELECT i FROM mixed_hints" : "SELECT i FROM mixed_hints WHERE i>50");
 				REQUIRE_NO_FAIL(*generated);
 				REQUIRE_NO_FAIL(*expected);
 				REQUIRE(SQLExportRows(*generated, false) == SQLExportRows(*expected, false));
