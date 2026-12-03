@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/common.hpp"
+#include "duckdb/common/no_destructor.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/storage/buffer/buffer_handle.hpp"
 #include "duckdb/storage/storage_lock.hpp"
@@ -205,6 +206,10 @@ public:
 	TableScanInput() = default;
 	explicit TableScanInput(vector<StorageIndex> column_ids, optional_ptr<TableFilterSet> filters = nullptr);
 
+	const vector<StorageIndex> &GetColumnIds() const {
+		return column_ids;
+	}
+
 	const shared_ptr<const vector<ScanFilterPruningState>> &GetPruningFilters() const {
 		return pruning_filters;
 	}
@@ -228,7 +233,11 @@ public:
 	}
 	//! This view is valid until the scan is reinitialized.
 	const vector<ScanFilterPruningState> &GetPruningFilters() const {
-		return pruning_filters ? *pruning_filters : EMPTY_PRUNING_FILTERS;
+		if (pruning_filters) {
+			return *pruning_filters;
+		}
+		static const NoDestructor<vector<ScanFilterPruningState>> empty;
+		return *empty;
 	}
 
 	optional_ptr<AdaptiveFilter> GetAdaptiveFilter();
@@ -251,7 +260,6 @@ private:
 	friend class TableScanState;
 	void Initialize(optional_ptr<ClientContext> context, TableScanInput &input);
 
-	static const vector<ScanFilterPruningState> EMPTY_PRUNING_FILTERS;
 	//! Immutable statistics predicates and storage inputs, shared by states of one scan execution
 	shared_ptr<const vector<ScanFilterPruningState>> pruning_filters;
 	//! Adaptive filter info (if any)

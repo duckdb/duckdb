@@ -77,8 +77,6 @@ const vector<StorageIndex> &TableScanState::GetColumnIds() {
 ScanFilterInfo::~ScanFilterInfo() {
 }
 
-const vector<ScanFilterPruningState> ScanFilterInfo::EMPTY_PRUNING_FILTERS;
-
 ScanFilterInfo &TableScanState::GetFilterInfo() {
 	return filters;
 }
