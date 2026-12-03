@@ -332,3 +332,30 @@ def test_levels_of_the_default_sink_in_the_cli_are_the_ones_of_2_0_0(shell):
     assert "both print" not in result.stdout
 
 # fmt: on
+
+
+def test_reopening_a_file_sink_checks_access_to_its_directory(shell, tmp_path):
+    # the file is allowed and its directory '.' is not: the delimiter, which opens the file again, is refused
+    sql = "\n".join(
+        [
+            ".bail off",
+            "CALL enable_log_sink('audit', type := 'file', log_types := [''], config := {path: './audit.csv'});",
+            "SELECT write_log('before');",
+            "SET allowed_paths = ['audit.csv'];",
+            "SET enable_external_access = false;",
+            "CALL enable_log_sink('audit', config := {delim: ','});",
+            "SELECT 'still running';",
+            "CALL disable_log_sink('audit');",
+            "SELECT 'disabled';",
+        ]
+    )
+    res = subprocess.run(
+        [os.path.abspath(shell), "-no-init", "-batch"],
+        input=sql.encode(),
+        cwd=tmp_path,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    stdout, stderr = res.stdout.decode(), res.stderr.decode()
+    assert stderr.count("Cannot access directory") == 1, stderr
+    assert "still running" in stdout and "disabled" in stdout, stdout + stderr
