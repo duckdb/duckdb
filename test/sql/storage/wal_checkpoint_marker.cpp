@@ -105,6 +105,57 @@ TEST_CASE("Truncate a failed checkpoint marker before making its WAL writable", 
 	RemoveCheckpointRecoveryFiles(fs, database_path);
 }
 
+TEST_CASE("Replay deletes once into an unbound index after an unsuccessful checkpoint", "[storage][wal]") {
+	auto config = GetTestConfig();
+	config->options.checkpoint_wal_size = idx_t(-1);
+	config->SetOption(CheckpointOnShutdownSetting::SettingIndex, Value::BOOLEAN(false));
+
+	auto database_path = TestCreatePath("unsuccessful_checkpoint_index_delete");
+	auto checkpoint_wal_path = database_path + ".wal.checkpoint";
+	auto &fs = TestLocalFileSystem();
+	DeleteDatabase(database_path);
+	RemoveCheckpointRecoveryFiles(fs, database_path);
+
+	{
+		DuckDB db(database_path, config.get());
+		Connection con(db);
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE tbl(i INTEGER, k VARCHAR)"));
+		REQUIRE_NO_FAIL(con.Query("CREATE INDEX idx ON tbl(k)"));
+		REQUIRE_NO_FAIL(con.Query("INSERT INTO tbl SELECT i, 'k' || i FROM range(1000) t(i)"));
+		REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
+		REQUIRE_NO_FAIL(con.Query("DELETE FROM tbl WHERE i < 10"));
+		WriteCheckpointMarkers(db, con, 1);
+	}
+	// a crash during a checkpoint leaves the checkpoint WAL behind, even if nothing was written to it yet
+	{
+		auto checkpoint_handle =
+		    fs.OpenFile(checkpoint_wal_path, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+		checkpoint_handle->Sync();
+	}
+
+	{
+		// the merged WAL is replayed while the replayer holds a transaction, so the replayed delete is also cleaned
+		// up from deleted_rows_in_use; the index is still unbound and must not buffer that cleanup as a second delete
+		DuckDB db(database_path, config.get());
+		Connection con(db);
+		auto result = con.Query("DELETE FROM tbl WHERE i = 20");
+		REQUIRE_FALSE(result->HasError());
+		REQUIRE(CHECK_COLUMN(result, 0, {1}));
+		result = con.Query("SELECT count(*) FROM tbl WHERE k = 'k5'");
+		REQUIRE_FALSE(result->HasError());
+		REQUIRE(CHECK_COLUMN(result, 0, {0}));
+		result = con.Query("SELECT count(*) FROM tbl WHERE k = 'k500'");
+		REQUIRE_FALSE(result->HasError());
+		REQUIRE(CHECK_COLUMN(result, 0, {1}));
+		result = con.Query("SELECT count(*) FROM tbl");
+		REQUIRE_FALSE(result->HasError());
+		REQUIRE(CHECK_COLUMN(result, 0, {989}));
+	}
+
+	DeleteDatabase(database_path);
+	RemoveCheckpointRecoveryFiles(fs, database_path);
+}
+
 TEST_CASE("Reject a checkpoint marker that is not at the end of the WAL", "[storage][wal]") {
 	auto config = GetTestConfig();
 	config->options.checkpoint_wal_size = idx_t(-1);
