@@ -122,6 +122,11 @@ void ParsedExpression::VerifyDeserialized() {
 		if (Cast<ColumnRefExpression>().ColumnNames().empty()) {
 			throw invalid("no column names");
 		}
+		for (auto &column_name : Cast<ColumnRefExpression>().ColumnNames()) {
+			if (column_name.empty()) {
+				throw invalid("empty column name");
+			}
+		}
 		break;
 	case ExpressionClass::COMPARISON:
 		if (!IsComparisonType(GetExpressionType())) {
