@@ -10,10 +10,10 @@
 
 namespace duckdb {
 
-class ProjectionGroupMapper {
+class GroupingColumnMapper {
 public:
-	explicit ProjectionGroupMapper(LogicalOperator &projection) : projection(projection) {
-		auto child_bindings = projection.children[0]->GetColumnBindings();
+	explicit GroupingColumnMapper(LogicalOperator &child) {
+		auto child_bindings = child.GetColumnBindings();
 		child_indexes.reserve(child_bindings.size());
 		for (idx_t i = 0; i < child_bindings.size(); i++) {
 			child_indexes.emplace(child_bindings[i], i);
@@ -21,7 +21,7 @@ public:
 	}
 
 public:
-	optional_idx GetChildIndex(idx_t index) const {
+	optional_idx GetChildIndex(LogicalOperator &projection, idx_t index) const {
 		if (index >= projection.expressions.size()) {
 			return {};
 		}
@@ -30,24 +30,30 @@ public:
 			return {};
 		}
 		auto &column = expr.Cast<BoundColumnRefExpression>();
-		auto match = child_indexes.find(column.Binding());
-		if (column.Depth() != 0 || match == child_indexes.end()) {
+		if (column.Depth() != 0) {
+			return {};
+		}
+		return GetChildIndex(column.Binding());
+	}
+
+	optional_idx GetChildIndex(const ColumnBinding &binding) const {
+		auto match = child_indexes.find(binding);
+		if (match == child_indexes.end()) {
 			return {};
 		}
 		return match->second;
 	}
 
 private:
-	LogicalOperator &projection;
 	column_binding_map_t<idx_t> child_indexes;
 };
 
 static bool TryMapProjectionGroups(LogicalOperator &op, vector<idx_t> &groups) {
-	ProjectionGroupMapper mapper(op);
+	GroupingColumnMapper mapper(*op.children[0]);
 	vector<idx_t> mapped;
 	mapped.reserve(groups.size());
 	for (auto index : groups) {
-		auto child_index = mapper.GetChildIndex(index);
+		auto child_index = mapper.GetChildIndex(op, index);
 		if (!child_index.IsValid()) {
 			return false;
 		}
@@ -162,6 +168,33 @@ struct GroupingAlias {
 	optional_idx mapped_index;
 };
 
+static optional_ptr<LogicalOperator> TryMapJoinAliases(LogicalOperator &join, vector<GroupingAlias> &aliases) {
+	auto bindings = join.GetColumnBindings();
+	for (auto &child : join.children) {
+		GroupingColumnMapper mapper(*child);
+		vector<GroupingAlias> mapped;
+		mapped.reserve(aliases.size());
+		for (auto alias : aliases) {
+			if (alias.mapped_index.IsValid()) {
+				if (alias.mapped_index.GetIndex() >= bindings.size()) {
+					return nullptr;
+				}
+				alias.mapped_index = mapper.GetChildIndex(bindings[alias.mapped_index.GetIndex()]);
+				if (!alias.mapped_index.IsValid()) {
+					break;
+				}
+			}
+			mapped.push_back(alias);
+		}
+		if (mapped.size() == aliases.size()) {
+			// Stay on one input: separate references to the same CTE are separate row streams.
+			aliases = std::move(mapped);
+			return child.get();
+		}
+	}
+	return nullptr;
+}
+
 static void MergeGroupingAliases(vector<GroupingAlias> &aliases, const RelationStats &input_stats) {
 	unordered_map<idx_t, idx_t> factors;
 	factors.reserve(aliases.size());
@@ -213,10 +246,10 @@ static void DeduplicateGroupingAliases(LogicalOperator &input, const RelationSta
 			break;
 		}
 		if (op.type == LogicalOperatorType::LOGICAL_PROJECTION && op.children.size() == 1) {
-			ProjectionGroupMapper mapper(op);
+			GroupingColumnMapper mapper(*op.children[0]);
 			for (auto &alias : aliases) {
 				if (alias.mapped_index.IsValid()) {
-					alias.mapped_index = mapper.GetChildIndex(alias.mapped_index.GetIndex());
+					alias.mapped_index = mapper.GetChildIndex(op, alias.mapped_index.GetIndex());
 				}
 			}
 			// Unresolved expressions remain independent; keep aliases proved before they became unresolved.
@@ -250,6 +283,15 @@ static void DeduplicateGroupingAliases(LogicalOperator &input, const RelationSta
 			}
 			current = *op.children[0];
 			continue;
+		}
+		if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
+		    op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT) {
+			auto child = TryMapJoinAliases(op, aliases);
+			if (child) {
+				MergeGroupingAliases(aliases, input_stats);
+				current = child;
+				continue;
+			}
 		}
 		break;
 	}
