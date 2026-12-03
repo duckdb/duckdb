@@ -2205,7 +2205,7 @@ bool IntegerLiteral::FitsInType(const LogicalType &type, const LogicalType &targ
 	if (value.IsNull()) {
 		return true;
 	}
-	// every integral minimum fits in a hugeint and every maximum in a uhugeint
+	// GetValue cannot overflow: every integral minimum fits in a hugeint and every maximum in a uhugeint
 	if (value.type().IsSigned() && value.GetValue<hugeint_t>() < hugeint_t(0)) {
 		return Value::MinimumValue(target).GetValue<hugeint_t>() <= value.GetValue<hugeint_t>();
 	}
