@@ -559,6 +559,11 @@ static void VerifyVarcharSerialization(FromVariantConversionData &conversion_dat
 }
 #endif
 
+//! Whether the type holds an alias, which VARIANT does not preserve (including JSON in nested types)
+static bool ContainsAlias(const LogicalType &type) {
+	return TypeVisitor::Contains(type, [](const LogicalType &child) { return child.HasAlias(); });
+}
+
 static bool HasVarcharCastOverride(FromVariantConversionData &conversion_data) {
 	if (conversion_data.varchar_cast_override) {
 		return *conversion_data.varchar_cast_override;
@@ -569,8 +574,7 @@ static bool HasVarcharCastOverride(FromVariantConversionData &conversion_data) {
 	}
 	auto &casts = CastFunctionSet::Get(*conversion_data.client);
 	for (auto &type : casts.GetRegisteredCastSourceTypes(LogicalType::VARCHAR)) {
-		// VARIANT does not preserve aliases, including JSON in nested types.
-		if (TypeVisitor::Contains(type, [](const LogicalType &child) { return child.HasAlias(); })) {
+		if (ContainsAlias(type)) {
 			continue;
 		}
 		switch (type.id()) {
@@ -1356,15 +1360,38 @@ static void CopyToVariantArray(const VectorIterator<VectorVariantType> &variants
 	}
 }
 
+//! Whether a cast registered on the connection may convert the elements to the target, which a copy would skip
+static bool HasElementCastOverride(optional_ptr<ClientContext> client, const LogicalType &target_type,
+                                   const LogicalType &element_type) {
+	if (!client) {
+		return false;
+	}
+	auto &casts = CastFunctionSet::Get(*client);
+	auto has_cast_to = [&](const LogicalType &type) {
+		for (auto &source : casts.GetRegisteredCastSourceTypes(type)) {
+			if (!ContainsAlias(source)) {
+				return true;
+			}
+		}
+		return false;
+	};
+	return has_cast_to(target_type) || has_cast_to(element_type);
+}
+
 //! Casts to VARIANT[] or VARIANT[N] by copying each element, when every row is NULL or an ARRAY that fits
-static bool TryCopyVariantElements(Vector &variant_vec, Vector &result, idx_t count) {
+static bool TryCopyVariantElements(Vector &variant_vec, Vector &result, idx_t count,
+                                   optional_ptr<ClientContext> client) {
 	auto &target_type = result.GetType();
 	optional_idx array_size;
-	if (target_type.id() == LogicalTypeId::ARRAY &&
-	    ArrayType::GetChildType(target_type).id() == LogicalTypeId::VARIANT) {
+	optional_ptr<const LogicalType> element_type;
+	if (target_type.id() == LogicalTypeId::ARRAY) {
 		array_size = ArrayType::GetSize(target_type);
-	} else if (target_type.id() != LogicalTypeId::LIST ||
-	           ListType::GetChildType(target_type).id() != LogicalTypeId::VARIANT) {
+		element_type = &ArrayType::GetChildType(target_type);
+	} else if (target_type.id() == LogicalTypeId::LIST) {
+		element_type = &ListType::GetChildType(target_type);
+	}
+	if (!element_type || element_type->id() != LogicalTypeId::VARIANT ||
+	    HasElementCastOverride(client, target_type, *element_type)) {
 		return false;
 	}
 	VectorIterator<VectorVariantType> variants(variant_vec);
@@ -1393,17 +1420,17 @@ static bool CastFromVARIANT(Vector &variant_vec, Vector &result, idx_t count, Ca
 	if (TryFromShreddedCast(variant_vec, result)) {
 		return true;
 	}
-	if (TryCopyVariantElements(variant_vec, result, count)) {
+	optional_ptr<ClientContext> client;
+	if (parameters.cast_data) {
+		client = parameters.cast_data->Cast<ToVariantCastData>().client;
+	}
+	if (TryCopyVariantElements(variant_vec, result, count, client)) {
 		return true;
 	}
 	// fallback to conversion
 	D_ASSERT(variant_vec.GetType().id() == LogicalTypeId::VARIANT);
 	RecursiveUnifiedVectorFormat variant_format;
 	Vector::RecursiveToUnifiedFormat(variant_vec, variant_format);
-	optional_ptr<ClientContext> client;
-	if (parameters.cast_data) {
-		client = parameters.cast_data->Cast<ToVariantCastData>().client;
-	}
 	FromVariantConversionData conversion_data(variant_format, client);
 
 	reference<const SelectionVector> sel(*ConstantVector::ZeroSelectionVector());
