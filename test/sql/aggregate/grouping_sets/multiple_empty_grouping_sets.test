@@ -8,3 +8,53 @@ group by grouping sets ((), ())
 ----
 1
 1
+
+# Empty grouping sets retain their multiplicity without an aggregate payload.
+query I
+SELECT 42 GROUP BY GROUPING SETS ((), ());
+----
+42
+42
+
+query I
+SELECT 42 FROM range(16) GROUP BY GROUPING SETS ((), (), ());
+----
+42
+42
+42
+
+# Each empty set emits a row even when there are no input rows.
+query I
+SELECT 42 FROM range(0) GROUP BY GROUPING SETS ((), ());
+----
+42
+42
+
+# The single empty grouping set still produces exactly one row.
+query I
+SELECT 42 FROM range(0) GROUP BY ();
+----
+42
+
+# Pruning an unused aggregate must preserve the same rows.
+query I
+SELECT v FROM (
+    SELECT 42 AS v, count(*) FROM range(16) GROUP BY GROUPING SETS ((), ())
+);
+----
+42
+42
+
+query I
+WITH g AS MATERIALIZED (
+    SELECT 42 AS v FROM range(0) GROUP BY GROUPING SETS ((), ())
+)
+SELECT count(*) FROM g CROSS JOIN range(3);
+----
+6
+
+# Repeated sets make this scalar subquery return more than one row.
+statement error
+SELECT (SELECT 42 GROUP BY GROUPING SETS ((), ()));
+----
+More than one row returned by a subquery
