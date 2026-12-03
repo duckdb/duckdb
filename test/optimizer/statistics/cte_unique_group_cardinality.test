@@ -74,18 +74,18 @@ SELECT a,b,count(*) n FROM g GROUP BY a,b;
 ----
 logical_opt	<REGEX>:(?s).*"CTE Name": "g"[^}]*"Estimated Cardinality": "13".*
 
-# A proven singleton group also uses the existing aggregate-domain forwarding.
+# A proven singleton group forwards the payload domain; the RHS has no stored statistics.
 query II
 EXPLAIN (FORMAT JSON)
 WITH g AS MATERIALIZED (SELECT * FROM group_keys),
 h AS MATERIALIZED (SELECT a,b,max(v) v FROM g GROUP BY a,b)
-SELECT count(*) FROM h JOIN group_keys USING(v);
+SELECT count(*) FROM h JOIN (SELECT (i%4)::INTEGER v FROM range(16) r(i)) refs USING(v);
 ----
 logical_opt	<REGEX>:(?s).*"Join Type": "INNER"[^}]*"Estimated Cardinality": "64".*
 
 query I
 WITH g AS MATERIALIZED (SELECT * FROM group_keys),
 h AS MATERIALIZED (SELECT a,b,max(v) v FROM g GROUP BY a,b)
-SELECT count(*) FROM h JOIN group_keys USING(v);
+SELECT count(*) FROM h JOIN (SELECT (i%4)::INTEGER v FROM range(16) r(i)) refs USING(v);
 ----
 64
