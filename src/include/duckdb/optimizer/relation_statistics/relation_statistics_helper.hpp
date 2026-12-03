@@ -66,6 +66,10 @@ public:
 	static RelationStats ExtractExplainStats(LogicalOperator &op);
 	static optional<RelationStats> ExtractOperatorStats(LogicalOperator &op, ClientContext &context,
 	                                                    const vector<reference<const RelationStats>> &child_stats);
+	//! The caller has already validated the child snapshots and resolved the output layout.
+	static optional<RelationStats> ExtractOperatorStats(LogicalOperator &op, ClientContext &context,
+	                                                    const vector<reference<const RelationStats>> &child_stats,
+	                                                    const vector<ColumnBinding> &bindings);
 	static optional<RelationStats> ExtractProjectionStats(LogicalProjection &projection,
 	                                                      const RelationStats &child_stats, ClientContext &context);
 	static optional<RelationStats> ExtractAggregationStats(LogicalAggregate &aggregate,
@@ -78,6 +82,11 @@ public:
 	static optional<RelationStats> ExtractFilterStats(LogicalFilter &filter, const RelationStats &child_stats);
 	static optional<RelationStats> ExtractFilterStats(LogicalFilter &filter, const RelationStats &child_stats,
 	                                                  const vector<unique_ptr<Expression>> &expressions);
+	//! Resolve positional predicates against the input and project the conditioned columns to the output.
+	static optional<RelationStats> ExtractFilterStats(const RelationStats &child_stats,
+	                                                  const vector<unique_ptr<Expression>> &expressions,
+	                                                  const vector<ColumnBinding> &input_bindings,
+	                                                  const vector<ColumnBinding> &output_bindings);
 	//! Condition an input snapshot without requiring an attached logical operator or changing its layout.
 	static RelationStats ConditionFilterStats(const RelationStats &input,
 	                                          const vector<unique_ptr<Expression>> &expressions,
@@ -85,7 +94,11 @@ public:
 	static optional<RelationStats> ExtractLimitStats(LogicalLimit &limit, const RelationStats &child_stats);
 	static RelationStats ExtractEmptyResultStats(LogicalEmptyResult &empty);
 	static optional<RelationStats> ProjectOutputStats(const RelationStats &stats, LogicalOperator &op);
+	static optional<RelationStats> ProjectOutputStats(const RelationStats &stats,
+	                                                  const vector<ColumnBinding> &bindings);
 	static optional<RelationStats> RebindOutputStats(const RelationStats &stats, LogicalOperator &op);
+	//! A frontier row estimate carries no value-domain, uniqueness or cardinality-bound evidence from its seed.
+	static RelationStats RecursiveReferenceStats(const RelationStats &input, CardinalityValue rows);
 	static optional<DistinctCount> SelectTotalDomain(const vector<DistinctCount> &domains);
 	static void ApplySemiAntiJoinStats(LogicalComparisonJoin &join, const RelationStats &left,
 	                                   const RelationStats &right, RelationStats &result);
@@ -138,8 +151,14 @@ public:
 	                                                                               RelationStatsExtractor &extractor);
 	static optional_idx EstimateDirectFilterDomain(const Expression &expression, optional<ColumnBinding> target_binding,
 	                                               idx_t maximum_domain);
+	//! max - min + 1 of an integer or temporal min/max range, invalid if unknown or overflowing
+	static optional_idx NumericStatsDistinctCount(const BaseStatistics &stats);
 
 private:
+	template <class GET_BINDINGS>
+	static optional<RelationStats>
+	ExtractValidatedOperatorStats(LogicalOperator &op, ClientContext &context,
+	                              const vector<reference<const RelationStats>> &child_stats, GET_BINDINGS get_bindings);
 	static unique_ptr<BaseStatistics> GetColumnStatistics(LogicalGet &get, ClientContext &context,
 	                                                      const ColumnIndex &column_id);
 };

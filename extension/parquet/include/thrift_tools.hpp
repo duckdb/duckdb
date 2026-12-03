@@ -34,7 +34,7 @@ struct ReadHead {
 	bool data_isset = false;
 	mutex fetch_lock;
 	// Sub-ranges whose smaller cached blocks are re-fetched with the gaps around them (see CachingFileHandle::Read)
-	vector<pair<idx_t, idx_t>> absorb_ranges;
+	vector<FileRange> absorb_ranges;
 
 	idx_t GetEnd() const {
 		return size + location;
@@ -124,7 +124,7 @@ struct ReadAheadBuffer {
 				existing_head->location = new_start;
 				existing_head->size = new_length;
 				if (absorb_cached_blocks) {
-					existing_head->absorb_ranges.emplace_back(pos, pos + len);
+					existing_head->absorb_ranges.emplace_back(pos, len);
 				}
 				return;
 			}
@@ -134,7 +134,7 @@ struct ReadAheadBuffer {
 		total_size += len;
 		auto &read_head = *read_heads.front();
 		if (absorb_cached_blocks) {
-			read_head.absorb_ranges.emplace_back(pos, pos + len);
+			read_head.absorb_ranges.emplace_back(pos, len);
 		}
 
 		if (merge_buffers) {
