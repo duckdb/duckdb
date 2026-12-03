@@ -10,7 +10,6 @@
 
 #include "duckdb/common/array.hpp"
 #include "duckdb/common/enums/collation_type.hpp"
-#include "duckdb/common/enums/optimizer_type.hpp"
 #include "duckdb/common/vector_operations/aggregate_executor.hpp"
 #include "duckdb/function/aggregate_state.hpp"
 #include "duckdb/function/aggregate_state_layout.hpp"
@@ -18,6 +17,8 @@
 #include "duckdb/planner/expression.hpp"
 
 namespace duckdb {
+
+enum class OptimizerType : uint32_t;
 
 class BufferManager;
 class FunctionBinder;
@@ -210,6 +211,9 @@ enum class AggregateDestructorType {
 
 class AggregateFunctionCallbacks {
 public:
+	DUCKDB_API AggregateFunctionCallbacks();
+
+public:
 	// clang-format off
 	bool HasBindCallback() const { return bind != nullptr; }
 	bind_aggregate_function_t GetBindCallback() const { return bind; }
@@ -287,17 +291,9 @@ public:
 	AggregateRewritePolicy GetRewritePolicy() const { return rewrite_policy; }
 	OptimizerType GetRewriteOptimizerType() const { return rewrite_optimizer_type; }
 	aggregate_rewrite_cost_t GetRewriteCostCallback() const { return rewrite_cost; }
-	void SetRewriteCallback(aggregate_rewrite_t callback, AggregateRewritePolicy policy,
-	                        OptimizerType optimizer_type = OptimizerType::INVALID,
-	                        aggregate_rewrite_cost_t cost = nullptr) {
-		D_ASSERT(callback);
-		D_ASSERT((policy == AggregateRewritePolicy::MANDATORY) == (optimizer_type == OptimizerType::INVALID));
-		D_ASSERT((policy == AggregateRewritePolicy::COST_BASED) == (cost != nullptr));
-		rewrite = callback;
-		rewrite_policy = policy;
-		rewrite_optimizer_type = optimizer_type;
-		rewrite_cost = cost;
-	}
+	DUCKDB_API void SetRewriteCallback(aggregate_rewrite_t callback, AggregateRewritePolicy policy);
+	DUCKDB_API void SetRewriteCallback(aggregate_rewrite_t callback, AggregateRewritePolicy policy,
+	                                   OptimizerType optimizer_type, aggregate_rewrite_cost_t cost = nullptr);
 
 public:
 	//! The hashed aggregate state sizing function
@@ -343,7 +339,7 @@ public:
 	//! Optional logical-plan rewrite for aggregates represented by multiple aggregate stages.
 	aggregate_rewrite_t rewrite = nullptr;
 	AggregateRewritePolicy rewrite_policy = AggregateRewritePolicy::UNCONDITIONAL;
-	OptimizerType rewrite_optimizer_type = OptimizerType::INVALID;
+	OptimizerType rewrite_optimizer_type;
 	aggregate_rewrite_cost_t rewrite_cost = nullptr;
 
 	aggregate_get_state_type_t get_state_type = nullptr;
@@ -522,8 +518,10 @@ public: // Callbacks
 	auto GetRewritePolicy() const -> AggregateRewritePolicy { return callbacks.rewrite_policy; }
 	auto GetRewriteOptimizerType() const -> OptimizerType { return callbacks.rewrite_optimizer_type; }
 	auto GetRewriteCostCallback() const -> aggregate_rewrite_cost_t { return callbacks.rewrite_cost; }
-	auto SetRewriteCallback(aggregate_rewrite_t callback, AggregateRewritePolicy policy,
-	                        OptimizerType optimizer_type = OptimizerType::INVALID,
+	auto SetRewriteCallback(aggregate_rewrite_t callback, AggregateRewritePolicy policy) -> void {
+		callbacks.SetRewriteCallback(callback, policy);
+	}
+	auto SetRewriteCallback(aggregate_rewrite_t callback, AggregateRewritePolicy policy, OptimizerType optimizer_type,
 	                        aggregate_rewrite_cost_t cost = nullptr) -> void {
 		callbacks.SetRewriteCallback(callback, policy, optimizer_type, cost);
 	}

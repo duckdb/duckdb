@@ -1,5 +1,6 @@
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/function/aggregate_function.hpp"
+#include "duckdb/common/enums/optimizer_type.hpp"
 
 #include "duckdb/execution/operator/aggregate/aggregate_object.hpp"
 #include "duckdb/function/cast/cast_statistics.hpp"
@@ -8,6 +9,24 @@
 #include "duckdb/storage/statistics/base_statistics.hpp"
 
 namespace duckdb {
+
+AggregateFunctionCallbacks::AggregateFunctionCallbacks() : rewrite_optimizer_type(OptimizerType::INVALID) {
+}
+
+void AggregateFunctionCallbacks::SetRewriteCallback(aggregate_rewrite_t callback, AggregateRewritePolicy policy) {
+	SetRewriteCallback(callback, policy, OptimizerType::INVALID);
+}
+
+void AggregateFunctionCallbacks::SetRewriteCallback(aggregate_rewrite_t callback, AggregateRewritePolicy policy,
+                                                   OptimizerType optimizer_type, aggregate_rewrite_cost_t cost) {
+	D_ASSERT(callback);
+	D_ASSERT((policy == AggregateRewritePolicy::MANDATORY) == (optimizer_type == OptimizerType::INVALID));
+	D_ASSERT((policy == AggregateRewritePolicy::COST_BASED) == (cost != nullptr));
+	rewrite = callback;
+	rewrite_policy = policy;
+	rewrite_optimizer_type = optimizer_type;
+	rewrite_cost = cost;
+}
 
 AggregateFunctionUnbindInput::AggregateFunctionUnbindInput(const BoundAggregateExpression &expression_p,
                                                            vector<unique_ptr<ParsedExpression>> children_p)
