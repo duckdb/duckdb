@@ -421,16 +421,37 @@ static unique_ptr<ParsedExpression> ListSortUnbind(FunctionUnbindInput &input) {
 		return nullptr;
 	}
 	auto &data = input.expression.BindInfo()->Cast<ListSortBindData>();
-	if (!data.default_collation ||
-	    TypeVisitor::Contains(data.child_type, [](const LogicalType &type) { return type.HasAlias(); })) {
+	if (!data.default_collation) {
+		return nullptr;
+	}
+	// The cast of the argument states the default collation the sort key was bound under. An aliased VARCHAR such as
+	// JSON has no spelling with a collation: it stays as it is, which is the same key under a binary default.
+	const auto is_unstated = [](const LogicalType &child) {
+		return child.id() == LogicalTypeId::VARCHAR && StringType::GetCollation(child).empty();
+	};
+	const auto count_aliases = [](const LogicalType &type) {
+		idx_t count = 0;
+		TypeVisitor::Contains(type, [&](const LogicalType &child) {
+			count += child.HasAlias() ? 1 : 0;
+			return false;
+		});
+		return count;
+	};
+	if (!data.default_collation->empty() && TypeVisitor::Contains(data.child_type, [&](const LogicalType &child) {
+		    return child.HasAlias() && is_unstated(child);
+	    })) {
 		return nullptr;
 	}
 	auto type = TypeVisitor::VisitReplace(data.child_type, [&](const LogicalType &child) {
-		if (child.id() == LogicalTypeId::VARCHAR && StringType::GetCollation(child).empty()) {
+		if (!child.HasAlias() && is_unstated(child)) {
 			return LogicalType::VARCHAR_COLLATION(data.default_collation->empty() ? "binary" : *data.default_collation);
 		}
 		return child;
 	});
+	// a nested type rebuilt around a stated collation has lost its alias
+	if (count_aliases(type) != count_aliases(data.child_type)) {
+		return nullptr;
+	}
 	auto witness = BoundExpressionSQLExporter::Export(BoundConstantExpression(Value(LogicalType::LIST(type))), {});
 	if (witness.HasError()) {
 		return nullptr;
