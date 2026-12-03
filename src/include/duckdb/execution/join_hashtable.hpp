@@ -586,8 +586,9 @@ private:
 	                    Vector &pointers_result_v, SelectionVector &match_sel, bool has_sel);
 
 private:
-	//! Return the candidate count using existing hashes. On a partial pass, probe_filter_sel contains original
-	//! probe-row indices; a full pass or pause leaves the incoming selection unchanged.
+	//! Return the candidate count using keys for PRFs or existing hashes for BFs. PRFs do not read hashes.
+	//! On a partial pass, probe_filter_sel contains original probe-row indices; a full pass or pause leaves the
+	//! incoming selection unchanged.
 	idx_t SelectProbeCandidates(ProbeState &state, Vector &first_key, const Vector &hashes,
 	                            optional_ptr<const SelectionVector> sel, idx_t count) const;
 	//! Insert the given set of locations into the HT with the given set of hashes_v
