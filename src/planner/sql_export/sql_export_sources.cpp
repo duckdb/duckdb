@@ -4,6 +4,7 @@
 #include "duckdb/planner/logical_plan_sql_exporter.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
+#include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/main/settings.hpp"
@@ -178,9 +179,9 @@ static LogicalType StateCollation(const LogicalType &type, const string &collati
 //! the reference to the column from the column again, and a function that is bound once more after that (plan
 //! deserialization) refuses a sibling that names another collation.
 //!
-//! A collation is only asked about where the text depends on the answer, and one the session cannot resolve (its
-//! extension is not loaded) is taken to push a key function: the operands are then stated as binary, which needs no
-//! knowledge of it. The export loads no extension.
+//! A collation is only asked about where the text depends on the answer. One the session cannot resolve (its
+//! extension is not loaded) is taken to push a key function, and so is one the binder refuses: the operands are then
+//! stated as binary, which needs no knowledge of it. The export loads no extension.
 class ScanFilterCollation {
 public:
 	ScanFilterCollation(ClientContext &context_p, const LogicalType &column_type) : context(context_p) {
@@ -210,13 +211,22 @@ public:
 			// no strings are combined
 			return;
 		}
-		// the default collation is pushed, and never propagated
-		const bool state_default = !propagates && stated.has_default && PushesKeyFunctions(string(), pushed);
+		// The default collation is pushed, and never propagated. It is asked about once, and not before the text
+		// depends on it.
+		bool state_default = false;
+		bool default_is_known = propagates || !stated.has_default;
+		auto pushes_default = [&]() {
+			if (!default_is_known) {
+				state_default = PushesKeyFunctions(string(), pushed);
+				default_is_known = true;
+			}
+			return state_default;
+		};
 		if (!stated.differ) {
 			// A leaf that states no collation takes the one a leaf it is combined with states. Only the leaves of a
 			// struct field are combined apart from the others: there a leaf can take the default collation beside a
 			// stated one.
-			const bool takes_default = state_default && (stated.collation.empty() || stated.has_fields);
+			const bool takes_default = (stated.collation.empty() || stated.has_fields) && pushes_default();
 			const bool pushes_key_functions = takes_default || (!propagates && !stated.collation.empty() &&
 			                                                    PushesKeyFunctions(stated.collation, pushed));
 			if (!pushes_key_functions) {
@@ -231,7 +241,7 @@ public:
 		                                    (propagates || !PushesKeyFunctions(column_collation, pushed));
 		const string collation = keeps_column_collation ? column_collation : "binary";
 		StatedCollations nested;
-		if (StateOperands(expr, propagates, collation, state_default, nested)) {
+		if (StateOperands(expr, propagates, collation, pushes_default(), nested)) {
 			return;
 		}
 		// Only a VARCHAR expression or a constant can be stated under another type than its own. A nested column and
@@ -242,7 +252,7 @@ public:
 			return;
 		}
 		StatedCollations unused;
-		StateOperands(expr, propagates, nested.collation, state_default, unused);
+		StateOperands(expr, propagates, nested.collation, pushes_default(), unused);
 	}
 
 private:
@@ -272,14 +282,19 @@ private:
 	}
 
 	//! Whether the binder pushes a key function into an operand that states the collation, or none if it is empty.
-	//! A collation the session cannot resolve is taken to push one.
+	//! A collation the session cannot resolve is taken to push one, and so is one the binder refuses: the names of
+	//! a default collation set when the database was opened can resolve and not combine.
 	bool PushesKeyFunctions(const string &collation, CollationType pushed) {
 		if (!IsResolvable(collation)) {
 			return true;
 		}
 		auto type = collation.empty() ? LogicalType::VARCHAR : LogicalType::VARCHAR_COLLATION(collation);
 		unique_ptr<Expression> operand = make_uniq<BoundConstantExpression>(Value(type));
-		return ExpressionBinder::PushCollation(context, operand, type, pushed);
+		try {
+			return ExpressionBinder::PushCollation(context, operand, type, pushed);
+		} catch (const BinderException &) {
+			return true;
+		}
 	}
 
 	//! States the operands of the expression under the collation. States none and returns false if that takes
