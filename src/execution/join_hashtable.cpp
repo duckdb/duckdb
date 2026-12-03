@@ -3012,11 +3012,12 @@ void JoinHashTable::Unpartition() {
 }
 
 void JoinHashTable::SetRepartitionRadixBits(const idx_t max_ht_size, const idx_t max_partition_size,
-                                            const idx_t max_partition_count) {
+                                            const idx_t max_partition_count, const idx_t min_radix_bits) {
 	D_ASSERT(max_partition_size + PointerTableSize(max_partition_count) > max_ht_size);
 
 	const auto max_added_bits = RadixPartitioning::MAX_RADIX_BITS - radix_bits;
-	idx_t added_bits = 1;
+	const idx_t min_added_bits = min_radix_bits > radix_bits ? min_radix_bits - radix_bits : 0;
+	idx_t added_bits = MaxValue<idx_t>(min_added_bits, 1);
 	for (; added_bits < max_added_bits; added_bits++) {
 		double partition_multiplier = static_cast<double>(RadixPartitioning::NumberOfPartitions(added_bits));
 
@@ -3025,6 +3026,10 @@ void JoinHashTable::SetRepartitionRadixBits(const idx_t max_ht_size, const idx_t
 		auto new_estimated_ht_size =
 		    new_estimated_size + static_cast<double>(PointerTableSize(LossyNumericCast<idx_t>(new_estimated_count)));
 
+		if (added_bits == min_added_bits && new_estimated_ht_size <= static_cast<double>(max_ht_size)) {
+			// Reaching the minimum number of radix bits is enough
+			break;
+		}
 		if (new_estimated_ht_size <= static_cast<double>(max_ht_size) / 4) {
 			// Aim for an estimated partition size of max_ht_size / 4
 			break;

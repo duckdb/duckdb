@@ -1,0 +1,40 @@
+# name: test/sql/cte/recursive_cte_hash_join_spill.test
+# description: A hash join build that does not fit in memory spills in every recursive CTE iteration
+# group: [cte]
+
+require vector_size 2048
+
+statement ok
+SET threads=4;
+
+statement ok
+SET memory_limit='150MB';
+
+# the build is a static table that does not fit, so it is rebuilt (and spilled) in every iteration
+statement ok
+CREATE TABLE edges AS SELECT i AS src, i + 1 AS dst, repeat('x', 200) || i AS pad FROM range(1000000) t(i);
+
+query II
+WITH RECURSIVE r(n, pad) AS (
+	SELECT 0, ''
+	UNION ALL
+	SELECT e.dst, e.pad FROM r JOIN edges e ON e.src = r.n WHERE r.n < 3
+)
+SELECT count(*), sum(length(pad)) FROM r;
+----
+4	603
+
+# a self-join builds on the frontier, which outgrows memory in the second iteration
+query III
+WITH RECURSIVE r(id, g, d, pad) AS (
+	SELECT i, 0, 0, repeat('x', 200) FROM range(1000) t(i)
+	UNION ALL
+	SELECT a.id * 1000 + b.id, a.id * 1000 + b.id, a.d + 1, a.pad || b.id
+	FROM r a JOIN r b ON a.g = b.g
+	WHERE a.d < 2
+)
+SELECT d, count(*), sum(length(pad)) FROM r GROUP BY d ORDER BY d;
+----
+0	1000	200000
+1	1000000	202890000
+2	1000000	208778890

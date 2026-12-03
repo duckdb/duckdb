@@ -903,10 +903,14 @@ void PhysicalHashJoin::PrepareFinalize(ClientContext &context, GlobalSinkState &
 	ht.MergePerfectHashBounds(gstate.local_hash_tables);
 	gstate.total_size =
 	    ht.GetTotalSize(gstate.local_hash_tables, gstate.max_partition_size, gstate.max_partition_count);
+	// Built with fewer partitions (recursive CTE iteration): if it does not fit, Finalize repartitions it to at least
+	// the initial radix bits, so size the reservation for those
+	const auto radix_bits = MaxValue(ht.GetRadixBits(), gstate.initial_radix_bits);
 	gstate.probe_side_requirement =
-	    GetPartitioningSpaceRequirement(context, gstate.probe_types, ht.GetRadixBits(), gstate.num_threads);
-	const auto max_partition_ht_size =
-	    gstate.max_partition_size + gstate.hash_table->PointerTableSize(gstate.max_partition_count);
+	    GetPartitioningSpaceRequirement(context, gstate.probe_types, radix_bits, gstate.num_threads);
+	const auto partitions = RadixPartitioning::NumberOfPartitions(radix_bits - ht.GetRadixBits());
+	const auto max_partition_ht_size = gstate.max_partition_size / partitions +
+	                                   gstate.hash_table->PointerTableSize(gstate.max_partition_count / partitions);
 	gstate.temporary_memory_state->SetMinimumReservation(max_partition_ht_size + gstate.probe_side_requirement +
 	                                                     ht.GetRetainedDictionarySize());
 
@@ -1295,17 +1299,20 @@ private:
 class HashJoinRepartitionEvent : public BasePipelineEvent {
 public:
 	HashJoinRepartitionEvent(Pipeline &pipeline_p, const PhysicalHashJoin &op_p, HashJoinGlobalSinkState &sink,
-	                         vector<reference<JoinHashTable>> &local_hts)
-	    : BasePipelineEvent(pipeline_p), op(op_p), sink(sink), local_hts(local_hts) {
+	                         vector<reference<JoinHashTable>> &local_hts, idx_t radix_bits_before)
+	    : BasePipelineEvent(pipeline_p), op(op_p), sink(sink), local_hts(local_hts),
+	      radix_bits_before(radix_bits_before) {
 	}
 
 	const PhysicalHashJoin &op;
 	HashJoinGlobalSinkState &sink;
 	vector<reference<JoinHashTable>> &local_hts;
+	//! Radix bits of the local HTs being repartitioned
+	const idx_t radix_bits_before;
 
 public:
 	void Schedule() override {
-		D_ASSERT(sink.hash_table->GetRadixBits() > sink.initial_radix_bits);
+		D_ASSERT(sink.hash_table->GetRadixBits() > radix_bits_before);
 		auto block_size = sink.hash_table->buffer_manager.GetBlockSize();
 
 		idx_t total_size = 0;
@@ -1321,7 +1328,7 @@ public:
 
 		// Assume 8 blocks per partition per thread (4 input, 4 output)
 		auto partition_multiplier =
-		    RadixPartitioning::NumberOfPartitions(sink.hash_table->GetRadixBits() - sink.initial_radix_bits);
+		    RadixPartitioning::NumberOfPartitions(sink.hash_table->GetRadixBits() - radix_bits_before);
 		auto thread_memory = 2 * blocks_per_vector * partition_multiplier * block_size;
 		auto repartition_threads = MaxValue<idx_t>(sink.temporary_memory_state->GetReservation() / thread_memory, 1);
 
@@ -1420,16 +1427,20 @@ SinkFinalizeType PhysicalHashJoin::Finalize(Pipeline &pipeline, Event &event, Cl
 		sink.temporary_memory_state->SetRemainingSizeAndUpdateReservation(context.GetContext(), sink.total_size);
 
 		const auto max_partition_ht_size = sink.max_partition_size + ht.PointerTableSize(sink.max_partition_count);
-		const auto very_very_skewed = // No point in repartitioning if it's this skewed
+		// No point in repartitioning if it's this skewed (only measurable with the initial number of partitions)
+		const auto very_very_skewed =
+		    ht.GetRadixBits() >= sink.initial_radix_bits &&
 		    static_cast<double>(max_partition_ht_size) >= 0.8 * static_cast<double>(sink.total_size);
 		if (!very_very_skewed && max_partition_ht_size > sink.GetMaxExternalHTSize()) {
 			// We have to repartition
 			const auto radix_bits_before = ht.GetRadixBits();
-			ht.SetRepartitionRadixBits(sink.GetMaxExternalHTSize(), sink.max_partition_size, sink.max_partition_count);
+			ht.SetRepartitionRadixBits(sink.GetMaxExternalHTSize(), sink.max_partition_size, sink.max_partition_count,
+			                           sink.initial_radix_bits);
 			DUCKDB_LOG(context, PhysicalOperatorLogType, *this, "PhysicalHashJoin", "Repartition",
 			           {{"partitions_before", to_string(RadixPartitioning::NumberOfPartitions(radix_bits_before))},
 			            {"partitions_after", to_string(RadixPartitioning::NumberOfPartitions(ht.GetRadixBits()))}});
-			auto new_event = make_shared_ptr<HashJoinRepartitionEvent>(pipeline, *this, sink, sink.local_hash_tables);
+			auto new_event = make_shared_ptr<HashJoinRepartitionEvent>(pipeline, *this, sink, sink.local_hash_tables,
+			                                                           radix_bits_before);
 			event.InsertEvent(std::move(new_event));
 		} else {
 			// No repartitioning!
@@ -1527,7 +1538,17 @@ public:
 		return true;
 	}
 
+	//! Prepares spilling the probe side of an external join
+	void InitializeExternal(HashJoinGlobalSinkState &sink) {
+		if (spill_chunk.ColumnCount() == 0) {
+			spill_chunk.Initialize(BufferAllocator::Get(sink.context), sink.probe_types,
+			                       vector<bool>(sink.probe_types.size(), false));
+		}
+		sink.InitializeProbeSpill();
+	}
+
 	void Reset() override {
+		auto &sink = op.sink_state->Cast<HashJoinGlobalSinkState>();
 		ResetCachingState();
 		lhs_join_keys.Reset();
 		lhs_probe_data.Reset();
@@ -1538,8 +1559,11 @@ public:
 		if (spill_chunk.ColumnCount() != 0) {
 			spill_chunk.Reset();
 		}
+		if (sink.external) {
+			InitializeExternal(sink);
+		}
 		probe_state.dict_state.reset();
-		if (CanUseCompressedProbe(op.sink_state->Cast<HashJoinGlobalSinkState>(), op.conditions)) {
+		if (CanUseCompressedProbe(sink, op.conditions)) {
 			probe_state.dict_state = make_uniq<JoinHashTable::ProbeDictionaryState>();
 		}
 	}
@@ -1565,8 +1589,7 @@ unique_ptr<OperatorState> PhysicalHashJoin::GetOperatorState(ExecutionContext &c
 	TupleDataCollection::InitializeChunkState(state->join_key_state, condition_types);
 
 	if (sink.external) {
-		state->spill_chunk.Initialize(allocator, sink.probe_types, vector<bool>(sink.probe_types.size(), false));
-		sink.InitializeProbeSpill();
+		state->InitializeExternal(sink);
 	}
 
 	if (CanUseCompressedProbe(sink, conditions)) {

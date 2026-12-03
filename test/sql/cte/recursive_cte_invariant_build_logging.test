@@ -220,6 +220,10 @@ statement ok
 CREATE TABLE parallel_build_edges AS
 SELECT i AS src, i + 1 AS dst FROM range(491520) t(i);
 
+# only an in-memory build is retained across iterations
+statement ok
+SET debug_force_external=false;
+
 foreach threads 1 4
 
 statement ok

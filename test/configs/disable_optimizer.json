@@ -210,6 +210,12 @@
       ]
     },
     {
+      "reason": "Without filter pushdown the recursive self-join builds on the unfiltered side, so an extra iteration builds a 1M-row frontier that exceeds the memory limit.",
+      "paths": [
+        "test/sql/cte/recursive_cte_hash_join_spill.test"
+      ]
+    },
+    {
       "reason": "Without the window self-join the window operator evaluates the aggregates, which fit in the memory limit.",
       "paths": [
         "test/sql/aggregate/aggregates/arena_states_memory_limit.test"
