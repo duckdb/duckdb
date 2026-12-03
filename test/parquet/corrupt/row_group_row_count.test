@@ -15,12 +15,18 @@ column chunk is missing its metadata
 statement error
 SELECT * FROM read_parquet('data/parquet-testing/corrupt/row_group_without_column_chunks.parquet');
 ----
-row group does not have enough columns
+Parquet row group 2 column count mismatch (expected 2, found 0)
 
 statement error
 SELECT file_row_number FROM read_parquet('data/parquet-testing/corrupt/row_group_without_column_chunks.parquet', file_row_number = true) WHERE file_row_number % 3 = 1;
 ----
-row group does not have enough columns
+Parquet row group 2 column count mismatch (expected 2, found 0)
+
+# the second row group has one column chunk for the two columns of the file
+statement error
+SELECT * FROM read_parquet('data/parquet-testing/corrupt/metadata_column_count_mismatch.parquet');
+----
+Parquet row group 1 column count mismatch (expected 2, found 1)
 
 # the row group has 9223372036854775807 rows and column chunks with a single value
 statement error

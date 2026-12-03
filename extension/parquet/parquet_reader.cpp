@@ -2887,11 +2887,6 @@ ParquetPrefetchStrategy ParquetReader::ColumnWisePrefetch(ParquetReaderScanState
 //! Rows that are produced without reading a column chunk come from the row count of the row group alone. Every
 //! column chunk has a value (or NULL) per row, so a row group cannot have more rows than its chunks have values
 static void ValidateRowGroupRowCount(const ParquetReader &reader, const duckdb_parquet::RowGroup &group) {
-	auto &row_groups = reader.GetFileMetadata()->row_groups;
-	if (group.columns.size() < row_groups[0].columns.size()) {
-		throw InvalidInputException("Failed to read file \"%s\": row group does not have enough columns",
-		                            reader.GetFileName());
-	}
 	for (auto &column : group.columns) {
 		if (!column.__isset.meta_data) {
 			// only the metadata of an encrypted column is not part of the footer
@@ -2927,6 +2922,13 @@ ParquetPrefetchStrategy ParquetReader::RegisterRowGroupReads(ClientContext &cont
 	state.group_offset = GetRowGroupOffset(*this, state.group_index);
 
 	auto &group = GetGroup(state);
+	// the schema is checked against the column chunks of the first row group: the others must have the same chunks
+	auto expected_column_count = GetFileMetadata()->row_groups[0].columns.size();
+	if (group.columns.size() != expected_column_count) {
+		throw DataCorruptionException(
+		    "Failed to read file \"%s\": Parquet row group %llu column count mismatch (expected %llu, found %llu)",
+		    GetFileName(), state.group_index, expected_column_count, group.columns.size());
+	}
 	// rule the row group out on the statistics of all filters before any column reads a Bloom filter
 	if (filters && group.num_rows > 0 && FiltersExcludeRowGroup(context, state, false)) {
 		rows_read += NumericCast<idx_t>(group.num_rows);
