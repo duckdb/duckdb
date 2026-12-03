@@ -1,0 +1,157 @@
+# name: test/sql/tpcds/dsdgen_arguments.test
+# description: dsdgen options of other types than VARCHAR, and how catalog and schema arguments resolve
+# group: [tpcds]
+
+require tpcds
+
+# Options cast to a string longer than an inlined value
+statement ok
+CALL dsdgen(sf=0, suffix=1234567890123456789);
+
+query I
+SELECT count(*) FROM call_center1234567890123456789;
+----
+0
+
+# Schema resolution runs in a database that supports nested schemas, whatever the test configuration
+statement ok
+ATTACH ':memory:' AS dsdgen_args (STORAGE_VERSION 'latest');
+
+statement ok
+USE dsdgen_args;
+
+# The current schema "a.b" is not the nested schema a.b
+statement ok
+CREATE SCHEMA a;
+
+statement ok
+CREATE SCHEMA a.b;
+
+statement ok
+CREATE SCHEMA "a.b";
+
+statement ok
+USE dsdgen_args."a.b";
+
+statement ok
+CALL dsdgen(sf=0);
+
+query I
+SELECT count(*) FROM (SHOW TABLES FROM dsdgen_args."a.b");
+----
+24
+
+query I
+SELECT count(*) FROM (SHOW TABLES FROM dsdgen_args.a.b);
+----
+0
+
+# With only catalog=, the current schema's path, resolved where it is, applies to the other catalog
+statement ok
+ATTACH ':memory:' AS dsdgen_other (STORAGE_VERSION 'latest');
+
+statement ok
+CREATE SCHEMA dsdgen_other.a;
+
+statement ok
+CREATE SCHEMA dsdgen_other.a.b;
+
+statement ok
+CREATE SCHEMA dsdgen_other."a.b";
+
+statement ok
+CALL dsdgen(sf=0, catalog='dsdgen_other');
+
+query I
+SELECT count(*) FROM (SHOW TABLES FROM dsdgen_other."a.b");
+----
+24
+
+query I
+SELECT count(*) FROM (SHOW TABLES FROM dsdgen_other.a.b);
+----
+0
+
+# ...and the nested schema a.b is not "a.b"
+statement ok
+USE dsdgen_args.a.b;
+
+statement ok
+CALL dsdgen(sf=0, suffix='_nested');
+
+query I
+SELECT count(*) FROM (SHOW TABLES FROM dsdgen_args.a.b);
+----
+24
+
+query I
+SELECT count(*) FROM (SHOW TABLES FROM dsdgen_args."a.b") WHERE name LIKE '%_nested';
+----
+0
+
+statement ok
+USE dsdgen_args.main;
+
+# A quote inside an unquoted component makes the whole argument a literal schema name
+statement ok
+CREATE SCHEMA "a""b""";
+
+statement ok
+CREATE SCHEMA ab;
+
+statement ok
+CALL dsdgen(sf=0, schema='a"b"');
+
+query I
+SELECT count(*) FROM (SHOW TABLES FROM dsdgen_args."a""b""");
+----
+24
+
+query I
+SELECT count(*) FROM (SHOW TABLES FROM dsdgen_args.ab);
+----
+0
+
+# Catalog names compare case-insensitively
+statement ok
+ATTACH ':memory:' AS db1;
+
+statement ok
+CREATE SCHEMA db1."x.y";
+
+statement ok
+CALL dsdgen(sf=0, catalog='DB1', schema='x.y');
+
+query I
+SELECT count(*) FROM (SHOW TABLES FROM db1."x.y");
+----
+24
+
+# ...folding ASCII letters only, as DuckDB compares identifiers
+statement ok
+ATTACH ':memory:' AS "Ä" (STORAGE_VERSION 'latest');
+
+statement ok
+ATTACH ':memory:' AS "ä" (STORAGE_VERSION 'latest');
+
+statement ok
+CREATE SCHEMA "Ä"."x.y";
+
+statement ok
+CREATE SCHEMA "ä".x;
+
+statement ok
+CREATE SCHEMA "ä".x.y;
+
+statement ok
+CALL dsdgen(sf=0, catalog='Ä', schema='x.y');
+
+query I
+SELECT count(*) FROM (SHOW TABLES FROM "Ä"."x.y");
+----
+24
+
+statement error
+CALL dsdgen(sf=0, catalog='nodb');
+----
+Catalog Error: Catalog "nodb" does not exist!

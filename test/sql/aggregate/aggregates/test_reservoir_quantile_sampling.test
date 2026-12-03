@@ -28,7 +28,23 @@ SELECT reservoir_quantile(x, 0.5) FROM range(10) t(x);
 query I
 SELECT reservoir_quantile(x, 0.5, 20) FROM range(100000) t(x);
 ----
-47533
+47368
+
+# the first row after the sample fills is kept with chance k/(k+1), so about 96 times over k = 1..100
+statement ok
+CREATE TABLE first_row_after_fill (kept INTEGER);
+
+loop k 1 101
+
+statement ok
+INSERT INTO first_row_after_fill SELECT reservoir_quantile((x = {k})::INT, 1.0, {k}) FROM range({k} + 1) t(x);
+
+endloop
+
+query I
+SELECT sum(kept) >= 80 FROM first_row_after_fill;
+----
+true
 
 # finalizing does not reorder the sample: a running window streams, and equals the aggregate over the whole prefix
 query II

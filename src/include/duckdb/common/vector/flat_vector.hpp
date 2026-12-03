@@ -181,6 +181,9 @@ struct FlatVector {
 		validity.Initialize(new_validity);
 	}
 	static void CopyValidity(Vector &vector, const Vector &source, idx_t count);
+	//! Drops the validity masks of the vector and its nested children that mark every row valid. Leaves non-flat
+	//! vectors alone.
+	DUCKDB_API static void DropAllValidMasks(Vector &vector);
 	DUCKDB_API static void SetNull(Vector &vector, idx_t idx, bool is_null);
 	static inline bool IsNull(const Vector &vector, idx_t idx) {
 		D_ASSERT(vector.GetVectorType() == VectorType::FLAT_VECTOR);

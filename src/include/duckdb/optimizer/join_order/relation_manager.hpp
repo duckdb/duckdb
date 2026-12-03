@@ -8,9 +8,11 @@
 
 #pragma once
 
+#include "duckdb/common/optional.hpp"
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/common/reference_map.hpp"
+#include "duckdb/optimizer/cte_definition_scope.hpp"
 #include "duckdb/optimizer/recursive_join_planning.hpp"
 #include "duckdb/optimizer/join_order/cardinality_estimator.hpp"
 #include "duckdb/optimizer/join_order/join_relation_set.hpp"
@@ -31,6 +33,8 @@ class RelationStatsExtractor;
 struct JoinOrderExtraction {
 	vector<unique_ptr<FilterInfo>> filters;
 	vector<unique_ptr<JoinOrderOperator>> join_operators;
+	//! Original FILTER expressions owned by reconstruction, including duplicate predicates.
+	expression_set_t extracted_filter_expressions;
 };
 
 //! Represents a single relation and any metadata accompanying that relation
@@ -94,6 +98,7 @@ private:
 		LogicalOperator &op;
 		optional_ptr<LogicalOperator> parent;
 		bool optimize_as_leaf;
+		bool has_throwing_predicate;
 	};
 
 	bool ExtractJoinRelation(JoinOrderOptimizer &optimizer, PendingRelation relation,
@@ -109,10 +114,12 @@ private:
 
 private:
 	ClientContext &context;
+	optional<CTEDefinitionScope> cte_scope;
 	//! Set of all relations considered in the join optimizer
 	vector<unique_ptr<SingleJoinRelation>> relations;
 	reference_map_t<LogicalOperator, RelationIndex> operator_relations;
 	column_binding_map_t<ColumnBinding> normalized_bindings;
+	unordered_map<TableIndex, unordered_set<RelationIndex>> marker_dependencies;
 	unordered_set<TableIndex> active_recursive_ctes;
 	bool has_recursive_relations = false;
 	bool stats_complete = true;

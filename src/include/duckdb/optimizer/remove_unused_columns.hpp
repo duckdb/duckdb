@@ -27,6 +27,7 @@ class LogicalCTE;
 class LogicalRecursiveCTE;
 class LogicalSecureView;
 class LogicalTrampoline;
+class LogicalUnnest;
 class Optimizer;
 
 struct ReferencedExtractComponent {
@@ -171,6 +172,8 @@ private:
 	void RemoveColumnsFromLogicalColumnDataGet(LogicalColumnDataGet &get);
 	void RemoveColumnsFromLogicalGet(LogicalGet &get, unique_ptr<LogicalOperator> &op_ref);
 	void VisitSecureView(LogicalSecureView &view);
+	//! Marks the expressions of the UNNEST that cannot be removed without changing its row count as referenced
+	void MarkRequiredUnnestExpressions(LogicalUnnest &unnest);
 	void CheckPushdownExtract(LogicalOperator &op);
 	void RewriteExpressions(LogicalProjection &proj, idx_t expression_count);
 	void GatherRecursiveDependencies(unique_ptr<LogicalOperator> &bottom, TableIndex cte_index,
