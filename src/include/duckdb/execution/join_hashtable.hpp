@@ -296,6 +296,8 @@ public:
 
 	struct ProbeState : SharedState {
 		ProbeState();
+		//! Discard per-iteration state while retaining scratch allocations.
+		void Reset();
 
 		Vector hashes;
 		Vector ht_offsets_and_salts_v;
@@ -311,6 +313,8 @@ public:
 		unique_ptr<ExpressionExecutor> hash_executor;
 		unique_ptr<DataChunk> spill_hashes;
 		SelectionVector spill_false_sel;
+		SelectionVector probe_filter_sel;
+		unique_ptr<SelectivityOptionalFilterState::SelectivityStats> probe_filter_stats;
 		//! Allocated only when the operator gates the compressed-probe paths on; null otherwise
 		unique_ptr<ProbeDictionaryState> dict_state;
 	};
@@ -582,6 +586,10 @@ private:
 	                    Vector &pointers_result_v, SelectionVector &match_sel, bool has_sel);
 
 private:
+	//! Return the candidate count using existing hashes. On a partial pass, probe_filter_sel contains original
+	//! probe-row indices; a full pass or pause leaves the incoming selection unchanged.
+	idx_t SelectProbeCandidates(ProbeState &state, Vector &first_key, const Vector &hashes,
+	                            optional_ptr<const SelectionVector> sel, idx_t count) const;
 	//! Insert the given set of locations into the HT with the given set of hashes_v
 	void InsertHashes(Vector &hashes_v, TupleDataChunkState &chunk_state, InsertState &insert_state, bool parallel);
 	//! Prepares keys by filtering NULLs
@@ -652,6 +660,10 @@ private:
 	//! Prefix-range filters, indexed by key column
 	vector<unique_ptr<PrefixRangeFilter>> prefix_range_filters;
 	bool should_build_prefix_range_filter = false;
+	enum class ProbeFilterType { NONE, BF, PRF };
+	ProbeFilterType probe_filter_type = ProbeFilterType::NONE;
+	//! Uses the stored combined join hash, unlike the per-key filters published to scans.
+	unique_ptr<BloomFilter> probe_bloom_filter;
 
 	//! Copying not allowed
 	JoinHashTable(const JoinHashTable &) = delete;
@@ -733,6 +745,10 @@ public:
 	idx_t PointerTableSize(idx_t count) const {
 		return PointerTableCapacity(count) * sizeof(data_ptr_t);
 	}
+
+	//! Choose and configure a local probe filter before finalization. The caller excludes scan pushdown,
+	//! external joins and perfect-hash joins; the hash table owns filter construction and probe state.
+	void InitializeProbeFilter(idx_t estimated_probe_count, const Value &min, const Value &max);
 
 	void SetBloomFilter(idx_t key_idx, shared_ptr<BloomFilter> filter) {
 		D_ASSERT(key_idx < equality_predicate_columns.size());

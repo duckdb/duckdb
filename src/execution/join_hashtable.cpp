@@ -13,6 +13,7 @@
 #include "duckdb/logging/log_manager.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/execution/mark_join_row_comparison.hpp"
+#include "duckdb/execution/operator/join/join_filter_pushdown.hpp"
 #include "duckdb/execution/operator/join/physical_hash_join.hpp"
 #include "duckdb/execution/perfect_hash_join_table.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -96,6 +97,11 @@ JoinHashTable::ProbeState::ProbeState()
       hashes_dense_v(LogicalType::HASH), rows_to_probe_sel(STANDARD_VECTOR_SIZE), rows_found_sel(STANDARD_VECTOR_SIZE),
       dense_entries(make_unsafe_uniq_array_uninitialized<ht_entry_t>(STANDARD_VECTOR_SIZE)),
       is_match_v(LogicalType::BOOLEAN), needs_next_v(LogicalType::BOOLEAN) {
+}
+
+void JoinHashTable::ProbeState::Reset() {
+	probe_filter_stats.reset();
+	dict_state.reset();
 }
 
 JoinHashTable::ProbeDictionaryState::ProbeDictionaryState() : unique_entries(STANDARD_VECTOR_SIZE) {
@@ -570,6 +576,49 @@ static void GetRowPointersInternal(DataChunk &keys, TupleDataChunkState &key_sta
 	count = match_count;
 }
 
+idx_t JoinHashTable::SelectProbeCandidates(ProbeState &state, Vector &first_key, const Vector &hashes,
+                                           optional_ptr<const SelectionVector> sel, idx_t count) const {
+	D_ASSERT(probe_filter_type != ProbeFilterType::NONE);
+	if (!state.probe_filter_stats) {
+		float threshold;
+		idx_t vectors_to_check;
+		GetThresholdAndVectorsToCheck(probe_filter_type == ProbeFilterType::PRF ? SelectivityOptionalFilterType::PRF
+		                                                                        : SelectivityOptionalFilterType::BF,
+		                              threshold, vectors_to_check);
+		state.probe_filter_stats =
+		    make_uniq<SelectivityOptionalFilterState::SelectivityStats>(vectors_to_check, threshold);
+		if (!state.probe_filter_sel.IsSet()) {
+			state.probe_filter_sel.Initialize(STANDARD_VECTOR_SIZE);
+		}
+	}
+	auto &stats = *state.probe_filter_stats;
+	if (!stats.IsActive()) {
+		stats.Update(0, 0);
+		return count;
+	}
+
+	auto &filter_sel = state.probe_filter_sel;
+	D_ASSERT(!sel || sel.get() != &filter_sel);
+	idx_t approved;
+	if (probe_filter_type == ProbeFilterType::PRF) {
+		auto &filter = *prefix_range_filters[0];
+		approved = sel ? filter.LookupKeys(first_key, *sel, filter_sel, count)
+		               : filter.LookupKeys(first_key, filter_sel, count);
+	} else if (hashes.GetVectorType() == VectorType::CONSTANT_VECTOR) {
+		approved = probe_bloom_filter->LookupOne(*ConstantVector::GetData<hash_t>(hashes)) ? count : 0;
+	} else {
+		approved = sel ? probe_bloom_filter->LookupHashes(hashes, *sel, filter_sel, count)
+		               : probe_bloom_filter->LookupHashes(hashes, filter_sel, count);
+	}
+	stats.Update(approved, count);
+	if (approved < count && sel) {
+		for (idx_t i = 0; i < approved; i++) {
+			filter_sel.set_index(i, sel->get_index(filter_sel.get_index(i)));
+		}
+	}
+	return approved;
+}
+
 inline bool JoinHashTable::UseSalt() const {
 	// only use salt for large hash tables
 	return this->capacity > USE_SALT_THRESHOLD;
@@ -577,8 +626,7 @@ inline bool JoinHashTable::UseSalt() const {
 
 void JoinHashTable::GetRowPointers(DataChunk &keys, TupleDataChunkState &key_state, ProbeState &state,
                                    optional_ptr<Vector> precomputed_hashes, optional_ptr<const SelectionVector> sel,
-                                   idx_t &count, Vector &pointers_result_v, SelectionVector &match_sel,
-                                   const bool has_sel) {
+                                   idx_t &count, Vector &pointers_result_v, SelectionVector &match_sel, bool has_sel) {
 	if (perfect_hash_table) {
 		perfect_hash_table->GetRowPointers(keys.data[0], sel, count, pointers_result_v, match_sel);
 		return;
@@ -586,6 +634,17 @@ void JoinHashTable::GetRowPointers(DataChunk &keys, TupleDataChunkState &key_sta
 	auto &hashes = precomputed_hashes ? *precomputed_hashes : state.hashes;
 	if (!precomputed_hashes) {
 		Hash(keys, state.hash_executor, hashes);
+	}
+	if (probe_filter_type != ProbeFilterType::NONE && count > 0) {
+		const auto approved = SelectProbeCandidates(state, keys.data[0], hashes, has_sel ? sel : nullptr, count);
+		if (approved < count) {
+			sel = state.probe_filter_sel;
+			has_sel = true;
+			count = approved;
+			if (count == 0) {
+				return;
+			}
+		}
 	}
 	auto entries = GetEntries();
 	if (UseSalt()) {
@@ -1246,6 +1305,10 @@ static void InsertHashesLoop(unsafe_optional_ptr<atomic<ht_entry_t>> entries, Ve
 
 void JoinHashTable::InsertHashes(Vector &hashes_v, TupleDataChunkState &chunk_state, InsertState &insert_state,
                                  bool parallel) {
+	// Consume the combined hashes before insertion replaces them with bucket offsets.
+	if (probe_bloom_filter) {
+		probe_bloom_filter->InsertHashes(hashes_v);
+	}
 	// a sealed filter was accumulated during Sink and is already complete; only a finalize-built one fills here
 	if (!bloom_filters.empty() && HasSingleEqualityKey()) {
 		auto &filter = bloom_filters[0];
@@ -1290,6 +1353,32 @@ void JoinHashTable::SetBuildBloomFilter(idx_t key_idx) {
 	should_build_bloom_filters[key_idx] = true;
 }
 
+void JoinHashTable::InitializeProbeFilter(idx_t estimated_probe_count, const Value &min, const Value &max) {
+	D_ASSERT(!perfect_hash_table);
+	if (!JoinFilterPushdownUtil::CanBuildProbeFilter(Count(), estimated_probe_count)) {
+		return;
+	}
+	const auto &condition = conditions[0];
+	uhugeint_t span;
+	static constexpr idx_t MAX_PROBE_PRF_SPAN = 1ULL << 26;
+	// Saving only bucket lookups needs a small bitmap, even if prefixes introduce false positives.
+	static constexpr idx_t MAX_PROBE_PRF_BITS = 1ULL << 20;
+	if (!min.IsNull() && !max.IsNull() && HasSingleEqualityKey() &&
+	    condition.GetComparisonType() == ExpressionType::COMPARE_EQUAL &&
+	    PrefixRangeFilter::SupportedType(condition.GetRHS().GetReturnType()) &&
+	    PrefixRangeFilter::TryComputeSpan(min, max, span) && span < MAX_PROBE_PRF_SPAN) {
+		auto filter = PrefixRangeFilter::CreatePrefixRangeFilter(condition.GetRHS().GetReturnType());
+		filter->Initialize(context, Count(), min, max, MAX_PROBE_PRF_BITS);
+		SetPrefixRangeFilter(0, std::move(filter));
+		should_build_prefix_range_filter = true;
+		probe_filter_type = ProbeFilterType::PRF;
+	} else {
+		probe_bloom_filter = make_uniq<BloomFilter>();
+		probe_bloom_filter->Initialize(context, Count(), JoinFilterPushdownInfo::GetMemoryBudget(context));
+		probe_filter_type = ProbeFilterType::BF;
+	}
+}
+
 void JoinHashTable::InitializeBloomFilters(const vector<idx_t> &key_idxs, idx_t build_estimate, idx_t memory_budget) {
 	bloom_filters.clear();
 	if (key_idxs.empty()) {
@@ -1314,6 +1403,9 @@ void JoinHashTable::SealBloomFilters() {
 		if (filter && !filter->IsSealed()) {
 			filter->Seal(context);
 		}
+	}
+	if (probe_bloom_filter && !probe_bloom_filter->IsSealed()) {
+		probe_bloom_filter->Seal(context);
 	}
 }
 
@@ -1725,7 +1817,8 @@ bool JoinHashTable::TryProbeDictionary(ScanStructure &scan_structure, DataChunk 
 	auto &unique_entries = dict_state.unique_entries;
 	idx_t unique_count = 0;
 	if (dict_state.resolved_count < dict_size) {
-		for (idx_t i = 0; i < keys.size(); i++) {
+		const auto row_count = keys.size();
+		for (idx_t i = 0; i < row_count; i++) {
 			const auto dict_idx = offsets.get_index(i);
 			unique_entries.set_index(unique_count, dict_idx);
 			unique_count += !found_entry[dict_idx];
@@ -2522,13 +2615,15 @@ void ScanStructure::NextRightSemiOrAntiJoin(DataChunk &keys, DataChunk &probe_da
 
 static bool MarkJoinChunkHasUnknown(DataChunk &left, idx_t left_row, DataChunk &right) {
 	D_ASSERT(left.ColumnCount() == right.ColumnCount());
+	const auto left_count = left.size();
+	const auto right_count = right.size();
 	bool row_is_false[STANDARD_VECTOR_SIZE] = {false};
 	bool row_is_unknown[STANDARD_VECTOR_SIZE] = {false};
 	for (idx_t col_idx = 0; col_idx < left.ColumnCount(); col_idx++) {
-		MarkJoinRowComparison::CompareEquality(left.data[col_idx], left_row, left.size(), right.data[col_idx],
-		                                       right.size(), row_is_false, row_is_unknown);
+		MarkJoinRowComparison::CompareEquality(left.data[col_idx], left_row, left_count, right.data[col_idx],
+		                                       right_count, row_is_false, row_is_unknown);
 	}
-	for (idx_t right_row = 0; right_row < right.size(); right_row++) {
+	for (idx_t right_row = 0; right_row < right_count; right_row++) {
 		if (!row_is_false[right_row] && row_is_unknown[right_row]) {
 			return true;
 		}
@@ -2554,9 +2649,10 @@ void JoinHashTable::ConstructMarkJoinResult(DataChunk &join_keys, DataChunk &pro
 
 	// first we set the NULL values from the join keys
 	// if there is any NULL in the keys, the result is NULL
+	const auto row_count = probe_data.size();
 	auto bool_result = FlatVector::GetDataMutable<bool>(mark_vector);
 	auto &mask = FlatVector::ValidityMutable(mark_vector);
-	mask.SetAllValid(probe_data.size());
+	mask.SetAllValid(row_count);
 	if (!HasUncorrelatedMarkJoin()) {
 		for (idx_t col_idx = 0; col_idx < join_keys.ColumnCount(); col_idx++) {
 			if (null_values_are_equal[col_idx]) {
@@ -2565,7 +2661,8 @@ void JoinHashTable::ConstructMarkJoinResult(DataChunk &join_keys, DataChunk &pro
 			UnifiedVectorFormat jdata;
 			join_keys.data[col_idx].ToUnifiedFormat(jdata);
 			if (jdata.validity.CanHaveNull()) {
-				for (idx_t i = 0; i < join_keys.size(); i++) {
+				const auto key_count = join_keys.size();
+				for (idx_t i = 0; i < key_count; i++) {
 					auto jidx = jdata.sel->get_index(i);
 					if (!jdata.validity.RowIsValidUnsafe(jidx)) {
 						mask.SetInvalid(i);
@@ -2576,13 +2673,13 @@ void JoinHashTable::ConstructMarkJoinResult(DataChunk &join_keys, DataChunk &pro
 	}
 
 	// now set the remaining entries to either true or false based on whether a match was found
-	for (idx_t i = 0; i < probe_data.size(); i++) {
+	for (idx_t i = 0; i < row_count; i++) {
 		bool_result[i] = found_match && found_match.get()[i];
 	}
 
 	// if the right side contains NULL values, the result of any FALSE becomes NULL
 	if (!HasUncorrelatedMarkJoin() && has_null) {
-		for (idx_t i = 0; i < probe_data.size(); i++) {
+		for (idx_t i = 0; i < row_count; i++) {
 			if (!bool_result[i]) {
 				mask.SetInvalid(i);
 			}
@@ -2599,7 +2696,8 @@ void JoinHashTable::ConstructMarkJoinResult(DataChunk &join_keys, DataChunk &pro
 
 	SelectionVector refinement_sel(STANDARD_VECTOR_SIZE);
 	idx_t refinement_count = 0;
-	for (idx_t probe_idx = 0; probe_idx < join_keys.size(); probe_idx++) {
+	const auto key_count = join_keys.size();
+	for (idx_t probe_idx = 0; probe_idx < key_count; probe_idx++) {
 		if ((mark_join_info.uncorrelated_has_null || requires_refinement[probe_idx]) && !bool_result[probe_idx] &&
 		    mask.RowIsValid(probe_idx)) {
 			refinement_sel.set_index(refinement_count++, probe_idx);
@@ -3075,6 +3173,8 @@ void JoinHashTable::Repartition(JoinHashTable &global_ht) {
 }
 
 void JoinHashTable::Reset() {
+	probe_filter_type = ProbeFilterType::NONE;
+	probe_bloom_filter.reset();
 	materialized_dictionary.reset();
 	bucket_shift = 0;
 	data_collection->Reset();
@@ -3111,6 +3211,8 @@ static void ResetMarkJoinInfo(JoinHashTable &ht) {
 }
 
 void JoinHashTable::ResetForNewIterationSinglePartition() {
+	probe_filter_type = ProbeFilterType::NONE;
+	probe_bloom_filter.reset();
 	// Always use a single partition (radix_bits=0) to avoid per-iteration overhead of resetting
 	// and re-creating many radix partitions when only one thread builds the hash table. This also
 	// keeps an unpublished shell consistent with the global radix bits when it is recycled.

@@ -440,6 +440,7 @@ Expression:
     - AtTimeZoneExpressionTail
     - UnaryExpression
     - PrefixExpression
+    - PrefixedCustomExpression
     - ConstantLiteral
     - ColumnReference
     - Parameter
@@ -1131,6 +1132,7 @@ String:
     - MinusPrefixOperator
     - PlusPrefixOperator
     - TildePrefixOperator
+    - CustomPrefixOperator
     - Framing
     - RowsFraming
     - RangeFraming
@@ -1981,6 +1983,7 @@ expression_depth_chain_rules:
   - CollateExpression
   - AtTimeZoneExpression
   - PrefixExpression
+  - PrefixedCustomExpression
   - IndirectionList
 
 # collapsible_rules: see ParsedGrammar::SetTransformProcess. Every rule below has a transformer that returns its
@@ -2024,6 +2027,8 @@ packrat_memoized_rules:
   - SchemaQualification
   - ReservedSchemaQualification
   - SelectParens
+  - WithClause
+  - JoinedTableRef
 
 # rule_labels: see Matcher::SetLabel. When a syntax error lists what the parser expected at the failure point,
 # every alternative inside a labelled rule is summarised by the label instead of being spelled out. Only label
@@ -2047,6 +2052,7 @@ rule_labels:
     - CollateExpression
     - AtTimeZoneExpression
     - PrefixExpression
+    - PrefixedCustomExpression
     - BaseExpression
     - SingleExpression
   a type:

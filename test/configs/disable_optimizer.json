@@ -5,6 +5,12 @@
   "inherit_skip_tests": "test/configs/stats_dependent_tests.json",
   "skip_tests": [
     {
+      "reason": "Checks scan filters and join plans produced by constant propagation.",
+      "paths": [
+        "test/optimizer/pushdown/pushdown_constant_row_plan.test"
+      ]
+    },
+    {
       "reason": "Relies on the optimizer folding a BETWEEN on a constant NULL input before its bounds overflow.",
       "paths": [
         "test/optimizer/between_null_input.test"
@@ -199,7 +205,8 @@
         "test/sql/limit/test_limit0.test",
         "test/sql/optimizer/plan/test_filter_pushdown_large.test",
         "test/optimizer/joins/denominator_cardinality_estimation.test",
-        "test/sql/update/update_unordered_row_ids.test"
+        "test/sql/update/update_unordered_row_ids.test",
+        "test/optimizer/joins/unnest_list_aggregate_estimate.test"
       ]
     },
     {
