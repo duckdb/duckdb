@@ -107,31 +107,19 @@ TEST_CASE("SQL export distinguishes inherited and unrepresented collations",
 			REQUIRE(replacement.IsSuccess());
 			REQUIRE(replacement.GetValue()->GetExpressionClass() == ExpressionClass::COLLATE);
 		} else {
-			RequireIssue(replacement, LogicalPlanVerificationIssueCode::UNSUPPORTED_EXPORT_FEATURE, path);
-			REQUIRE(replacement.GetIssues()[0].construct ==
-			        LogicalPlanVerificationConstructIdentity::ExportFeature("nested_result_collation"));
-			auto &replacement_issue = replacement.GetIssues()[0];
-			REQUIRE(GetIssueFact(replacement_issue, "logical_type") == Value(type.ToString()));
-			REQUIRE(GetIssueFact(replacement_issue, "input_logical_type") == Value(plain.ToString()));
-			REQUIRE(GetIssueFact(replacement_issue, "varchar_collations") ==
-			        Value(SQLExportHelpers::TypeCollationSignature(type)));
-			REQUIRE(GetIssueFact(replacement_issue, "input_varchar_collations") ==
-			        Value(SQLExportHelpers::TypeCollationSignature(plain)));
+			// a nested type takes its collations from the witness of a cast_to_type call
+			REQUIRE(replacement.IsSuccess());
+			REQUIRE(replacement.GetValue()->GetExpressionClass() == ExpressionClass::FUNCTION);
 		}
 		BoundColumnRefExpression reset(plain, binding);
 		auto reset_result = BoundExpressionSQLExporter::Export(reset, matching);
-		RequireIssue(reset_result, LogicalPlanVerificationIssueCode::UNSUPPORTED_EXPORT_FEATURE, path);
-		REQUIRE(reset_result.GetIssues()[0].construct ==
-		        LogicalPlanVerificationConstructIdentity::ExportFeature(
-		            type.id() == LogicalTypeId::VARCHAR ? "column_collation_reset" : "nested_result_collation"));
-		if (type.id() != LogicalTypeId::VARCHAR) {
-			auto &reset_issue = reset_result.GetIssues()[0];
-			REQUIRE(GetIssueFact(reset_issue, "logical_type") == Value(plain.ToString()));
-			REQUIRE(GetIssueFact(reset_issue, "input_logical_type") == Value(type.ToString()));
-			REQUIRE(GetIssueFact(reset_issue, "varchar_collations") ==
-			        Value(SQLExportHelpers::TypeCollationSignature(plain)));
-			REQUIRE(GetIssueFact(reset_issue, "input_varchar_collations") ==
-			        Value(SQLExportHelpers::TypeCollationSignature(type)));
+		if (type.id() == LogicalTypeId::VARCHAR) {
+			RequireIssue(reset_result, LogicalPlanVerificationIssueCode::UNSUPPORTED_EXPORT_FEATURE, path);
+			REQUIRE(reset_result.GetIssues()[0].construct ==
+			        LogicalPlanVerificationConstructIdentity::ExportFeature("column_collation_reset"));
+		} else {
+			REQUIRE(reset_result.IsSuccess());
+			REQUIRE(reset_result.GetValue()->GetExpressionClass() == ExpressionClass::FUNCTION);
 		}
 	}
 }
