@@ -1459,6 +1459,9 @@ void ParquetMetaDataOperator::Function(ClientContext &context, TableFunctionInpu
 		}
 		output_count += rows_to_output;
 		local_state.row_idx += rows_to_output;
+		if (local_state.file_exhausted) {
+			local_state.reader->ReleaseFileHandle();
+		}
 
 		if (local_state.processor->ForceFlush()) {
 			break;

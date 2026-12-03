@@ -1,4 +1,5 @@
 #include "parquet_reader.hpp"
+#include "parquet_statement_files.hpp"
 #include "duckdb/common/types/decimal.hpp"
 
 #include <string.h>
@@ -969,7 +970,7 @@ unique_ptr<ColumnReader> ParquetReader::CreateReaderRecursive(ClientContext &con
 					    BoundCastExpression::AddCastToType(context, std::move(input), child.GetType());
 					auto expr_schema = make_uniq<ParquetColumnSchema>(
 					    ParquetColumnSchema::FromParentSchema(column_reader->Schema(), cast_expression->GetReturnType(),
-					                                          ParquetColumnSchemaType::EXPRESSION));
+						                                      ParquetColumnSchemaType::EXPRESSION));
 
 					vector<unique_ptr<ColumnReader>> expression_children;
 					expression_children.push_back(std::move(column_reader));
@@ -1536,7 +1537,14 @@ ParquetReader::ParquetReader(ClientContext &context_p, OpenFileInfo file_p, Parq
       parquet_options(std::move(parquet_options_p)), projection_expressions(std::move(projection_expressions_p)) {
 	auto flags = FileFlags::FILE_FLAGS_READ;
 	flags.SetRequestSizing(RequestSizing::BY_READER);
-	file_handle = fs.OpenFile(context_p, file, flags);
+	if (FileSystem::IsRemoteFile(file.path)) {
+		bool disable_prefetch = false;
+		context_p.TryGetCurrentSetting("disable_parquet_prefetching", disable_prefetch);
+		if (!disable_prefetch) {
+			flags |= FileFlags::FILE_FLAGS_DIRECT_IO;
+		}
+	}
+	file_handle = ParquetStatementFiles::Get(context_p)->Open(context_p, fs, file, flags);
 	if (!file_handle->CanSeek()) {
 		throw NotImplementedException(
 		    "Reading parquet files from a FIFO stream is not supported and cannot be efficiently supported since "
@@ -2546,40 +2554,14 @@ ParquetScanFilter::ParquetScanFilter(ProjectionIndex filter_idx, TableFilter &fi
 ParquetScanFilter::~ParquetScanFilter() {
 }
 
-unique_ptr<CachingFileHandle> ParquetReader::OpenScanHandle(ClientContext &context) const {
-	auto flags = FileFlags::FILE_FLAGS_READ;
-	flags.SetRequestSizing(RequestSizing::BY_READER);
-	if (ShouldAndCanPrefetch(context, *file_handle)) {
-		flags |= FileFlags::FILE_FLAGS_PARALLEL_ACCESS;
-		if (file_handle->IsRemoteFile()) {
-			flags |= FileFlags::FILE_FLAGS_DIRECT_IO;
-		}
-	}
-	return fs.OpenFile(context, file, flags);
-}
-
-void ParquetReader::PrepareReadAhead(ClientContext &context, GlobalTableFunctionState &) {
-	// pre-open the scan handle while the file is opened, so the first InitializeScan skips its file-open
-	InitializeScanHandle(context);
-}
-
-void ParquetReader::InitializeScanHandle(ClientContext &context) const {
-	CallOnce(scan_handle_initialized, [&] { shared_scan_handle = OpenScanHandle(context); });
-}
-
 void ParquetReader::InitializeScan(ClientContext &context, ParquetReaderScanState &state, idx_t group_to_read) const {
 	state.resuming_payload = false;
 	state.offset_in_group = 0;
 	state.filter_count = 0;
 	state.group_index = group_to_read;
 	state.sel.Initialize(STANDARD_VECTOR_SIZE);
-	if (!state.file_handle || state.file_handle->GetPath() != file_handle->GetPath()) {
-		state.prefetch_mode = ShouldAndCanPrefetch(context, *file_handle);
-		// all scan states share one handle (opened with parallel access), so open handles and
-		// connections scale with the number of readers instead of the number of row-group jobs
-		InitializeScanHandle(context);
-		state.file_handle = shared_scan_handle;
-	}
+	state.file_handle = file_handle;
+	state.prefetch_mode = ShouldAndCanPrefetch(context, *file_handle);
 	state.scan_filters.clear();
 	state.use_page_index = true;
 	context.TryGetCurrentSetting("parquet_use_page_index", state.use_page_index);
@@ -3035,6 +3017,9 @@ void ParquetReader::FinishRowGroup(ClientContext &context, ParquetReaderScanStat
 	state.prefetch_metrics.FinalizeRowGroupSelectivity();
 	auto &trans = reinterpret_cast<ThriftFileTransport &>(*state.thrift_file_proto->getTransport());
 	trans.ClearPrefetch();
+	state.column_readers.clear();
+	state.thrift_file_proto.reset();
+	state.file_handle.reset();
 }
 
 idx_t ParquetReader::EvaluateFilters(ParquetReaderScanState &state, DataChunk &result, idx_t scan_count,

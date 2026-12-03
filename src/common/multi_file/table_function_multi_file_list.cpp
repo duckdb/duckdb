@@ -193,7 +193,13 @@ bool TableFunctionMultiFileList::ExpandNextPath() const {
 	input.async_result = AsyncResultType::IMPLICIT;
 	input.results_execution_mode = AsyncResultsExecutionMode::SYNCHRONOUS;
 	chunk.Reset();
+	auto previous_size = expanded_files.size();
+	input.file_list_output = expanded_files;
 	function.function(context, input, chunk);
+	if (expanded_files.size() != previous_size) {
+		D_ASSERT(chunk.size() == 0);
+		return true;
+	}
 	if (chunk.size() == 0) {
 		return false;
 	}

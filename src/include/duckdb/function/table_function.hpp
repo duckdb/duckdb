@@ -28,6 +28,7 @@ enum class TablePartitionInfo : uint8_t;
 struct PartitionStatistics;
 struct TableFunctionFileBindInput;
 struct TableFunctionFileInitInput;
+struct OpenFileInfo;
 
 //! Controls how a table function manages parallelism.
 enum class TableFunctionParallelism : uint8_t {
@@ -207,6 +208,8 @@ public:
 	AsyncResultsExecutionMode results_execution_mode {AsyncResultsExecutionMode::SYNCHRONOUS};
 	//! Interrupt state of the calling task, so the function might park and wake-up by returning a taskless Blocked res
 	optional_ptr<const InterruptState> interrupt_state;
+	//! A native file-list consumer. A file-producing function can append here instead of materializing SQL rows.
+	optional_ptr<vector<OpenFileInfo>> file_list_output;
 };
 
 struct TableFunctionPartitionInput {
