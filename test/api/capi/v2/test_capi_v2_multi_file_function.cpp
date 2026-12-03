@@ -270,6 +270,19 @@ TEST_CASE("V2 multi-file function: named-only parameters clashing with multi-fil
 	REQUIRE(message.find("multi-file function \"read_mf_union\": its named-only parameter \"union_by_name\"") !=
 	        std::string::npos);
 
+	// Options the multi-file reader parses without declaring them clash as well, aliases included.
+	RegisterRowsFile(fx, "mf_sample_file", "maximum_sample_files");
+	REQUIRE(RegisterMultiFile(fx, "read_mf_sample", "mf_sample_file", message) != DUCKDB_V2_ERROR_NONE);
+	INFO(message);
+	REQUIRE(message.find("multi-file function \"read_mf_sample\": its named-only parameter \"maximum_sample_files\"") !=
+	        std::string::npos);
+
+	RegisterRowsFile(fx, "mf_hive_type_file", "hive_type");
+	REQUIRE(RegisterMultiFile(fx, "read_mf_hive_type", "mf_hive_type_file", message) != DUCKDB_V2_ERROR_NONE);
+	INFO(message);
+	REQUIRE(message.find("multi-file function \"read_mf_hive_type\": its named-only parameter \"hive_type\"") !=
+	        std::string::npos);
+
 	// A name that is not a multi-file option still registers, and reaches the bind.
 	RegisterRowsFile(fx, "mf_count_file", "rows");
 	auto rc = RegisterMultiFile(fx, "read_mf_count", "mf_count_file", message);
