@@ -1,0 +1,80 @@
+# name: test/sql/storage/vacuum/vacuum_statement_row_ids.test_slow
+# description: Statements that carry row ids from one scan of a table to the next, with a checkpoint that merges row groups in between
+# group: [vacuum]
+
+load {TEST_DIR}/vacuum_statement_row_ids.db readwrite v2.0.0
+
+statement ok
+SET checkpoint_threshold='1TB'
+
+# five row groups, the order by k is unrelated to the order of the rows
+statement ok
+CREATE TABLE test (i BIGINT PRIMARY KEY, k BIGINT, s VARCHAR);
+
+statement ok
+INSERT INTO test SELECT i, (i * 7919) % 614400, 'row_' || i FROM range(614400) t(i);
+
+statement ok
+CHECKPOINT
+
+# every row group keeps one row in ten
+statement ok
+DELETE FROM test WHERE i % 10 <> 0
+
+# the top-N query finds the row ids of its rows in one scan and fetches the rows by them in a second one
+query II
+EXPLAIN SELECT i, k, s FROM test WHERE CASE WHEN i = 614390 THEN sleep_ms(0) IS NULL ELSE true END ORDER BY k LIMIT 10
+----
+physical_plan	<REGEX>:.*SEMI.*rowid.*
+
+# this query computes a row id in one scan and then looks the row up in the primary key index
+query II
+EXPLAIN ANALYZE SELECT i, s FROM test WHERE i = 614390 AND rowid = (SELECT max(rowid) FROM test WHERE CASE WHEN i = 614390 THEN sleep_ms(0) IS NULL ELSE true END)
+----
+analyzed_plan	<REGEX>:.*Index Scan.*
+
+concurrentloop threadid 0 3
+
+# the first scan of each query waits for four seconds at one row, the second scan starts after that
+onlyif threadid=1
+query III
+SELECT i, k, s FROM test WHERE CASE WHEN i = 614390 THEN sleep_ms(4000) IS NULL ELSE true END ORDER BY k LIMIT 10
+----
+0	0	row_0
+573590	10	row_573590
+532780	20	row_532780
+491970	30	row_491970
+451160	40	row_451160
+410350	50	row_410350
+369540	60	row_369540
+328730	70	row_328730
+287920	80	row_287920
+247110	90	row_247110
+
+onlyif threadid=2
+query II
+SELECT i, s FROM test WHERE i = 614390 AND rowid = (SELECT max(rowid) FROM test WHERE CASE WHEN i = 614390 THEN sleep_ms(4000) IS NULL ELSE true END)
+----
+614390	row_614390
+
+sleep 1000 millisecond
+
+# meanwhile the checkpoint merges the five row groups into one
+onlyif threadid=0
+statement ok
+CHECKPOINT
+
+endloop
+
+query I
+SELECT COUNT(DISTINCT row_group_id) FROM pragma_storage_info('test')
+----
+1
+
+# the next statement reads the merged row groups
+query III
+SELECT i, k, s FROM test ORDER BY k LIMIT 3
+----
+0	0	row_0
+573590	10	row_573590
+532780	20	row_532780

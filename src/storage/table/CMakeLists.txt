@@ -23,6 +23,7 @@ add_library_unity(
   row_version_manager.cpp
   scan_state.cpp
   standard_column_data.cpp
+  statement_table_snapshots.cpp
   struct_column_data.cpp
   table_statistics.cpp
   validity_column_data.cpp

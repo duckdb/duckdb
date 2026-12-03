@@ -266,6 +266,10 @@ Executor &ClientContext::GetExecutor() {
 	return *active_query->executor;
 }
 
+optional_ptr<StatementTableSnapshots> ClientContext::TryGetStatementTableSnapshots() {
+	return active_query ? &active_query->table_snapshots : nullptr;
+}
+
 const string &ClientContext::GetCurrentQuery() {
 	D_ASSERT(active_query);
 	return active_query->query;
@@ -628,6 +632,7 @@ ErrorData ClientContext::EndStatementInternal(ClientContextLock &lock, optional_
 		active_query->executor.reset();
 	}
 	active_query->progress_bar.reset();
+	active_query->table_snapshots.Clear();
 	// The plan outlives the executor
 	active_query->prepared.reset();
 	ErrorData end_error;

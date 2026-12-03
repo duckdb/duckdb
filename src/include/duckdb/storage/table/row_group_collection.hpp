@@ -85,6 +85,17 @@ struct CollectionCheckpointResult {
 	idx_t next_row_id = 0;
 	//! The live row groups past this count were appended while the checkpoint ran
 	idx_t checkpointed_row_group_count = 0;
+	//! Whether rows get new row ids when these row groups are installed
+	bool row_ids_changed = false;
+};
+
+//! What a scan reads of a collection: its row groups and the version of their row ids
+struct CollectionScanSnapshot {
+	shared_ptr<RowGroupSegmentTree> row_groups;
+	//! Counts the checkpoints that gave rows of the table new row ids
+	idx_t row_id_version = 0;
+	//! Whether such a checkpoint ran since the snapshot was taken: the row groups are from before it, not the live ones
+	bool stale = false;
 };
 
 class RowGroupCollection {
@@ -123,7 +134,9 @@ public:
 	static bool InitializeScanInRowGroup(ClientContext &context, CollectionScanState &state,
 	                                     RowGroupCollection &collection, SegmentNode<RowGroup> &row_group,
 	                                     idx_t vector_index, idx_t max_row, bool initialize_columns = true);
-	void InitializeParallelScan(ParallelCollectionScanState &state);
+	//! Without a snapshot, the scan takes one of the live row groups
+	void InitializeParallelScan(ParallelCollectionScanState &state,
+	                            optional_ptr<const CollectionScanSnapshot> snapshot = nullptr);
 	//! Claims the next assignment and returns its rows, invalid once none is left, deferring column setup when asked
 	optional_idx NextParallelScan(ClientContext &context, ParallelCollectionScanState &state,
 	                              CollectionScanState &scan_state, bool initialize_columns = true);
@@ -253,6 +266,8 @@ public:
 
 	//! Get a ptr to the raw segment tree. This can be useful for some extensions to have directly exposed.
 	shared_ptr<RowGroupSegmentTree> GetRowGroups() const;
+	//! The live row groups together with the version of their row ids
+	CollectionScanSnapshot SnapshotForScan() const;
 
 	//! The metadata blocks of the table data of this collection, as read from disk or written by the last checkpoint
 	const vector<MetaBlockPointer> &GetMetadataPointers() const {
@@ -268,7 +283,9 @@ private:
 	optional_ptr<SegmentNode<RowGroup>> NextUpdateRowGroup(RowGroupSegmentTree &row_groups, row_t *ids, idx_t &pos,
 	                                                       idx_t count) const;
 
-	void SetRowGroups(shared_ptr<RowGroupSegmentTree> row_groups);
+	void SetRowGroups(shared_ptr<RowGroupSegmentTree> row_groups, bool row_ids_changed = false);
+	//! The end of the rows that a scan of the row groups reads
+	idx_t GetScanEnd(RowGroupSegmentTree &row_groups, bool stale) const;
 
 private:
 	//! BlockManager
@@ -288,6 +305,8 @@ private:
 	mutable mutex row_group_pointer_lock;
 	//! The owning pointer of the segment tree
 	shared_ptr<RowGroupSegmentTree> owned_row_groups;
+	//! Counts the checkpoints that gave rows new row ids, guarded by the lock above
+	idx_t row_id_version = 0;
 	//! Table statistics
 	TableStatistics stats;
 	//! Allocation size, only tracked for appends

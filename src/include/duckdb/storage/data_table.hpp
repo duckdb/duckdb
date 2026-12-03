@@ -108,8 +108,12 @@ public:
 
 	//! Returns the maximum amount of threads that should be assigned to scan this data table
 	idx_t MaxThreads(ClientContext &context) const;
+	//! The snapshot the running statement scans the table from - its first scan of the table takes it
+	CollectionScanSnapshot GetScanSnapshot(ClientContext &context);
+	//! Without a snapshot, the scan takes one of the live row groups
 	void InitializeParallelScan(ClientContext &context, ParallelTableScanState &state,
-	                            const vector<ColumnIndex> &column_indexes);
+	                            const vector<ColumnIndex> &column_indexes,
+	                            optional_ptr<const CollectionScanSnapshot> snapshot = nullptr);
 	optional_idx NextParallelScan(ClientContext &context, ParallelTableScanState &state, TableScanState &scan_state,
 	                              bool initialize_columns = true);
 	//! Claims a range without column initialization and retains it for another worker

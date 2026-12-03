@@ -55,6 +55,7 @@ class ClientContextLock;
 struct CreateScalarFunctionInfo;
 class ScalarFunctionCatalogEntry;
 struct ActiveQueryContext;
+class StatementTableSnapshots;
 struct ParserOptions;
 class SimpleBufferedData;
 class BufferedData;
@@ -283,6 +284,8 @@ public:
 
 	//! Returns the current executor
 	Executor &GetExecutor();
+	//! Returns the table snapshots of the running statement, if a statement is running
+	optional_ptr<StatementTableSnapshots> TryGetStatementTableSnapshots();
 	//! Counts a write of the statement that is running, which stays in the transaction when the statement fails
 	DUCKDB_API void CountWrite();
 

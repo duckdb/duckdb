@@ -878,7 +878,9 @@ unique_ptr<GlobalTableFunctionState> DuckTableScanInitGlobal(ClientContext &cont
 	}
 	g_state->state.scan_state.claim_mode = claim_mode;
 	g_state->state.local_state.claim_mode = claim_mode;
-	storage.InitializeParallelScan(context, g_state->state, input.column_indexes);
+	// the scans of a statement all read the same version of the table's row ids
+	const auto scan_snapshot = storage.GetScanSnapshot(context);
+	storage.InitializeParallelScan(context, g_state->state, input.column_indexes, scan_snapshot);
 	g_state->InitializeScanInfo(input);
 	if (!input.CanRemoveFilterColumns()) {
 		return std::move(g_state);
@@ -997,6 +999,10 @@ unique_ptr<GlobalTableFunctionState> TableScanInitGlobal(ClientContext &context,
 	                                            StorageCompatibility::FromDatabase(attached).CanPersistRowIdGaps();
 	if (indexed_vacuum_may_move_rowids) {
 		vacuum_lock = DuckTransactionManager::Get(attached).SharedVacuumLock();
+	}
+	if (storage.GetScanSnapshot(context).stale) {
+		// the indexes hold the row ids of the live row groups, this statement reads the ones from before a merge
+		return DuckTableScanInitGlobal(context, input, storage, bind_data);
 	}
 
 	auto &transaction = DuckTransaction::Get(context, storage.GetAttached());
