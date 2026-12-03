@@ -38,6 +38,9 @@ SELECT sum(n) FROM selected UNION ALL SELECT sum(n) FROM selected;
 40
 
 statement ok
+DROP VIEW selected;
+
+statement ok
 CREATE VIEW matched AS
 SELECT t.n FROM range(10) t(n) JOIN BY (TYPE MARK) excluded e
 ON t.n IS NOT DISTINCT FROM e.n
@@ -58,6 +61,9 @@ SELECT sum(n) FROM matched UNION ALL SELECT sum(n) FROM matched;
 ----
 5
 5
+
+statement ok
+DROP VIEW matched;
 
 # Genuine MARK joins still expose their marker, including UNKNOWN results.
 statement ok
