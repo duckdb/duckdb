@@ -417,11 +417,8 @@ private:
 	DuckTransaction &tx;
 	DataTable &storage;
 	const idx_t total_rows;
-	//! Scan initialization info retained for creating scan states
-	vector<StorageIndex> storage_ids;
-	optional_ptr<TableFilterSet> filters;
 	//! Prepared after dynamic-filter merging and shared with worker and read-ahead scan states
-	shared_ptr<const vector<ScanFilterPruningState>> pruning_filters;
+	TableScanInput scan_input;
 	optional_ptr<SampleOptions> sample_options;
 	//! Guards scheduling setup and ordered batch index assignment
 	mutex read_ahead_lock;
@@ -467,13 +464,12 @@ private:
 public:
 	//! Retains the scan initialization info shared by all scan states of this scan
 	void InitializeScanInfo(TableFunctionInitInput &input) {
+		vector<StorageIndex> storage_ids;
+		storage_ids.reserve(input.column_indexes.size());
 		for (auto &col : input.column_indexes) {
 			storage_ids.push_back(bind_data.table.GetStorageIndex(col));
 		}
-		filters = input.filters;
-		if (filters) {
-			pruning_filters = ScanFilterPruningState::Create(*filters, storage_ids);
-		}
+		scan_input = TableScanInput(std::move(storage_ids), input.filters);
 		sample_options = input.sample_options;
 	}
 
@@ -485,7 +481,7 @@ public:
 			scan_state.local_state.reorderer =
 			    make_uniq<RowGroupReorderer>(*bind_data.order_options, TransactionData(tx));
 		}
-		scan_state.Initialize(storage_ids, context, filters, sample_options, total_rows, pruning_filters);
+		scan_state.Initialize(scan_input, context, sample_options, total_rows);
 		scan_state.options.force_fetch_row = Settings::Get<DebugForceFetchRowSetting>(context);
 	}
 

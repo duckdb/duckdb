@@ -56,7 +56,6 @@ public:
 
 	map<ProjectionIndex, unique_ptr<TableFilter>> GetTableFiltersForSerialization(Serializer &serializer) const;
 	map<ProjectionIndex, unique_ptr<TableFilter>> &GetTableFiltersForDeserialization(Deserializer &deserializer);
-	void SetMultiColumnFiltersFromSerialization(vector<unique_ptr<TableFilter>> filters);
 
 public:
 	class TableFilterIteratorEntry {
@@ -123,6 +122,8 @@ public:
 	}
 
 private:
+	void LoadSerializedPruningFilters(vector<unique_ptr<TableFilter>> filters);
+
 	map<ProjectionIndex, unique_ptr<TableFilter>> filters;
 	vector<unique_ptr<TableFilter>> multi_column_filters;
 };

@@ -24,6 +24,7 @@
 #include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
+#include "duckdb/planner/filter/constant_filter.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
@@ -167,6 +168,20 @@ TEST_CASE("Mapped optional predicates prune but do not filter rows", "[optimizer
 	REQUIRE(legacy_copy.GetMultiColumnFilters()[0]->Cast<ExpressionFilter>().Equals(
 	    filters.GetMultiColumnFilters()[0]->Cast<ExpressionFilter>()));
 
+	LegacyMappedFilters invalid;
+	invalid.filters.push_back(nullptr);
+	REQUIRE_THROWS_MATCHES(
+	    roundtrip(invalid), std::exception,
+	    ExceptionMatches(ExceptionType::SERIALIZATION, Catch::Contains("Expected an expression filter")));
+	invalid.filters[0] = make_uniq<LegacyConstantFilter>(ExpressionType::COMPARE_EQUAL, Value::INTEGER(1));
+	REQUIRE_THROWS_MATCHES(
+	    roundtrip(invalid), std::exception,
+	    ExceptionMatches(ExceptionType::SERIALIZATION, Catch::Contains("Expected an expression filter")));
+	invalid.filters[0] =
+	    make_uniq<ExpressionFilter>(nullptr, vector<ProjectionIndex> {ProjectionIndex(0), ProjectionIndex(1)});
+	REQUIRE_THROWS_MATCHES(roundtrip(invalid), std::exception,
+	                       ExceptionMatches(ExceptionType::SERIALIZATION, Catch::Contains("Missing expression")));
+
 	for (bool has_input : {false, true}) {
 		TableFilterSet empty_filters;
 		auto empty =
@@ -197,7 +212,7 @@ TEST_CASE("Mapped optional predicates prune but do not filter rows", "[optimizer
 	vector<StorageIndex> scan_columns {StorageIndex(11), StorageIndex(7)};
 	TableScanState scan_state;
 	auto &scan_filters = scan_state.GetFilterInfo();
-	scan_filters.Initialize(*con.context, filters, scan_columns);
+	scan_state.Initialize(scan_columns, *con.context, filters);
 	auto &prepared = scan_filters.GetPruningFilters();
 	REQUIRE(prepared.size() == 2);
 	REQUIRE(prepared[0].column_ids == vector<StorageIndex> {StorageIndex(7), StorageIndex(11)});
@@ -211,7 +226,7 @@ TEST_CASE("Mapped optional predicates prune but do not filter rows", "[optimizer
 	TableFilterSet replacement;
 	replacement.PushMultiColumnFilter(make_uniq<ExpressionFilter>(
 	    reordered->Copy(), vector<ProjectionIndex> {ProjectionIndex(0), ProjectionIndex(1)}));
-	scan_filters.Initialize(*con.context, replacement, scan_columns);
+	scan_state.Initialize(scan_columns, *con.context, replacement);
 	auto &replaced = scan_filters.GetPruningFilters();
 	REQUIRE(replaced.size() == 1);
 	REQUIRE(replaced[0].column_ids == scan_columns);
@@ -222,20 +237,24 @@ TEST_CASE("Mapped optional predicates prune but do not filter rows", "[optimizer
 	// Execution-owned preparation is shared, while each reader keeps independent mutable filter state.
 	filters.PushFilter(ProjectionIndex(0), ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_GREATERTHAN,
 	                                                                                Value::INTEGER(0)));
-	auto execution_filters = ScanFilterPruningState::Create(filters, scan_columns);
-	weak_ptr<const vector<ScanFilterPruningState>> preparation_lifetime(execution_filters);
+	TableScanInput execution_input(scan_columns, filters);
+	weak_ptr<const vector<ScanFilterPruningState>> preparation_lifetime(execution_input.GetPruningFilters());
 	TableScanState first;
 	TableScanState second;
-	first.Initialize(scan_columns, *con.context, filters, nullptr, 0, execution_filters);
-	second.Initialize(scan_columns, *con.context, filters, nullptr, 0, execution_filters);
+	first.Initialize(execution_input, *con.context);
+	second.Initialize(execution_input, *con.context);
 	auto &first_filters = first.GetFilterInfo();
 	auto &second_filters = second.GetFilterInfo();
 	REQUIRE(&first_filters.GetPruningFilters() == &second_filters.GetPruningFilters());
-	REQUIRE(first_filters.GetPruningFilters()[0].expression.get() == (*execution_filters)[0].expression.get());
+	REQUIRE(first.GetColumnIds() == scan_columns);
+	REQUIRE(second.GetColumnIds() == scan_columns);
+	REQUIRE(first_filters.GetPruningFilters()[0].expression.get() ==
+	        (*execution_input.GetPruningFilters())[0].expression.get());
+	REQUIRE(execution_input.GetPruningFilters().use_count() == 3);
 	first_filters.SetFilterAlwaysTrue(0);
 	REQUIRE_FALSE(first_filters.HasFilters());
 	REQUIRE(second_filters.HasFilters());
-	execution_filters.reset();
+	execution_input = TableScanInput();
 	REQUIRE_FALSE(preparation_lifetime.expired());
 	REQUIRE(second_filters.GetPruningFilters().size() == 2);
 	// A new execution has its own final filter set. Reinitializing one reader must not change another.
@@ -256,6 +275,11 @@ TEST_CASE("Mapped optional predicates prune but do not filter rows", "[optimizer
 	REQUIRE(second_filters.GetPruningFilters().size() == 2);
 	second.Initialize(scan_columns);
 	REQUIRE(preparation_lifetime.expired());
+	// The same predicates with a different projection must receive their own storage binding.
+	vector<StorageIndex> reversed_columns {StorageIndex(7), StorageIndex(11)};
+	first.Initialize(TableScanInput(reversed_columns, filters), *con.context);
+	REQUIRE(first.GetColumnIds() == reversed_columns);
+	REQUIRE(first.GetFilterInfo().GetPruningFilters()[0].column_ids == scan_columns);
 	REQUIRE_FALSE(con.Query("CREATE TABLE mapped_hint_types(a DOUBLE, unused INTEGER)")->HasError());
 	for (bool mismatched_type : {false, true}) {
 		Parser parser(*con.context);

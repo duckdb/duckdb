@@ -28,10 +28,15 @@ TableScanState::~TableScanState() {
 
 void TableScanState::Initialize(vector<StorageIndex> column_ids_p, optional_ptr<ClientContext> context,
                                 optional_ptr<TableFilterSet> table_filters, optional_ptr<SampleOptions> table_sampling,
-                                idx_t estimated_table_row_count,
-                                shared_ptr<const vector<ScanFilterPruningState>> pruning_filters) {
-	this->column_ids = std::move(column_ids_p);
-	filters.Initialize(context, table_filters, column_ids, std::move(pruning_filters));
+                                idx_t estimated_table_row_count) {
+	Initialize(TableScanInput(std::move(column_ids_p), table_filters), context, table_sampling,
+	           estimated_table_row_count);
+}
+
+void TableScanState::Initialize(TableScanInput input, optional_ptr<ClientContext> context,
+                                optional_ptr<SampleOptions> table_sampling, idx_t estimated_table_row_count) {
+	filters.Initialize(context, input);
+	column_ids = std::move(input.column_ids);
 	if (table_sampling) {
 		sampling_info.do_system_sample = table_sampling->method == SampleMethod::SYSTEM_SAMPLE;
 		if (table_sampling->is_percentage) {
@@ -103,27 +108,23 @@ ScanFilterPruningState::ScanFilterPruningState(const ExpressionFilter &filter, c
 	}
 }
 
-shared_ptr<const vector<ScanFilterPruningState>>
-ScanFilterPruningState::Create(const TableFilterSet &filters, const vector<StorageIndex> &scan_columns) {
-	if (!filters.HasMultiColumnFilters()) {
-		return nullptr;
+TableScanInput::TableScanInput(vector<StorageIndex> column_ids_p, optional_ptr<TableFilterSet> filters_p)
+    : column_ids(std::move(column_ids_p)), filters(filters_p) {
+	if (!filters || !filters->HasMultiColumnFilters()) {
+		return;
 	}
 	auto result = make_shared_ptr<vector<ScanFilterPruningState>>();
-	result->reserve(filters.GetMultiColumnFilters().size());
-	for (const auto &filter : filters.GetMultiColumnFilters()) {
-		result->emplace_back(ExpressionFilter::GetExpressionFilter(*filter, "ScanFilterPruningState::Create"),
-		                     scan_columns);
+	result->reserve(filters->GetMultiColumnFilters().size());
+	for (const auto &filter : filters->GetMultiColumnFilters()) {
+		result->emplace_back(ExpressionFilter::GetExpressionFilter(*filter, "TableScanInput"), column_ids);
 	}
-	return result;
+	pruning_filters = std::move(result);
 }
 
-void ScanFilterInfo::Initialize(optional_ptr<ClientContext> context, optional_ptr<TableFilterSet> filters,
-                                const vector<StorageIndex> &column_ids,
-                                shared_ptr<const vector<ScanFilterPruningState>> pruning_filters_p) {
-	table_filters = filters;
-	pruning_filters = filters ? (pruning_filters_p ? std::move(pruning_filters_p)
-	                                               : ScanFilterPruningState::Create(*filters, column_ids))
-	                          : nullptr;
+void ScanFilterInfo::Initialize(optional_ptr<ClientContext> context, TableScanInput &input) {
+	auto filters = input.filters;
+	const auto &column_ids = input.column_ids;
+	pruning_filters = std::move(input.pruning_filters);
 	adaptive_filter.reset();
 	filter_list.clear();
 	column_has_filter.clear();
@@ -144,7 +145,7 @@ void ScanFilterInfo::Initialize(optional_ptr<ClientContext> context, optional_pt
 	}
 	column_has_filter.reserve(column_ids.size());
 	for (auto col_idx : ProjectionIndex::GetIndexes(column_ids.size())) {
-		bool has_filter = table_filters->HasFilter(col_idx);
+		bool has_filter = filters->HasFilter(col_idx);
 		column_has_filter.push_back(has_filter);
 	}
 	base_column_has_filter = column_has_filter;
@@ -159,10 +160,6 @@ bool ScanFilterInfo::ColumnHasFilters(idx_t column_idx) {
 }
 
 bool ScanFilterInfo::HasFilters() const {
-	if (!table_filters) {
-		// no filters
-		return false;
-	}
 	// if we have filters - check if we need to check any of them
 	return always_true_filters < filter_list.size();
 }

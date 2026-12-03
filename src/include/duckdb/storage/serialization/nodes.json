@@ -765,7 +765,7 @@
     ],
     "pointer_type": "none",
     "methods": {
-      "SetMultiColumnFiltersFromSerialization": ["multi_column_filters"]
+      "LoadSerializedPruningFilters": ["multi_column_filters"]
     }
   },
   {

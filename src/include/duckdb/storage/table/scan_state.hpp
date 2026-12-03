@@ -195,20 +195,33 @@ struct ScanFilter {
 struct ScanFilterPruningState {
 	ScanFilterPruningState(const ExpressionFilter &filter, const vector<StorageIndex> &scan_columns);
 
-	static shared_ptr<const vector<ScanFilterPruningState>> Create(const TableFilterSet &filters,
-	                                                               const vector<StorageIndex> &scan_columns);
-
 	unique_ptr<const Expression> expression;
 	vector<StorageIndex> column_ids;
+};
+
+//! Final scan filters and the storage projection to which their pruning predicates are bound.
+class TableScanInput {
+public:
+	TableScanInput() = default;
+	explicit TableScanInput(vector<StorageIndex> column_ids, optional_ptr<TableFilterSet> filters = nullptr);
+
+	const shared_ptr<const vector<ScanFilterPruningState>> &GetPruningFilters() const {
+		return pruning_filters;
+	}
+
+private:
+	friend class TableScanState;
+	friend class ScanFilterInfo;
+
+	vector<StorageIndex> column_ids;
+	//! The physical scan owns these definitions for the lifetime of its readers.
+	optional_ptr<TableFilterSet> filters;
+	shared_ptr<const vector<ScanFilterPruningState>> pruning_filters;
 };
 
 class ScanFilterInfo {
 public:
 	~ScanFilterInfo();
-
-	void Initialize(optional_ptr<ClientContext> context, optional_ptr<TableFilterSet> filters,
-	                const vector<StorageIndex> &column_ids,
-	                shared_ptr<const vector<ScanFilterPruningState>> pruning_filters = nullptr);
 
 	const vector<ScanFilter> &GetFilterList() const {
 		return filter_list;
@@ -235,9 +248,10 @@ public:
 	void SetFilterAlwaysTrue(idx_t filter_idx);
 
 private:
+	friend class TableScanState;
+	void Initialize(optional_ptr<ClientContext> context, TableScanInput &input);
+
 	static const vector<ScanFilterPruningState> EMPTY_PRUNING_FILTERS;
-	//! The table filters (if any)
-	optional_ptr<TableFilterSet> table_filters;
 	//! Immutable statistics predicates and storage inputs, shared by states of one scan execution
 	shared_ptr<const vector<ScanFilterPruningState>> pruning_filters;
 	//! Adaptive filter info (if any)
@@ -439,8 +453,9 @@ public:
 public:
 	void Initialize(vector<StorageIndex> column_ids, optional_ptr<ClientContext> context = nullptr,
 	                optional_ptr<TableFilterSet> table_filters = nullptr,
-	                optional_ptr<SampleOptions> table_sampling = nullptr, idx_t estimated_table_row_count = 0,
-	                shared_ptr<const vector<ScanFilterPruningState>> pruning_filters = nullptr);
+	                optional_ptr<SampleOptions> table_sampling = nullptr, idx_t estimated_table_row_count = 0);
+	void Initialize(TableScanInput input, optional_ptr<ClientContext> context = nullptr,
+	                optional_ptr<SampleOptions> table_sampling = nullptr, idx_t estimated_table_row_count = 0);
 
 	const vector<StorageIndex> &GetColumnIds();
 

@@ -455,11 +455,17 @@ void TableFilterSet::VisitColumns(const std::function<void(ProjectionIndex)> &ca
 	});
 }
 
-void TableFilterSet::SetMultiColumnFiltersFromSerialization(vector<unique_ptr<TableFilter>> filters) {
+void TableFilterSet::LoadSerializedPruningFilters(vector<unique_ptr<TableFilter>> filters) {
 	for (auto &filter : filters) {
+		if (!filter || filter->filter_type != TableFilterType::EXPRESSION_FILTER) {
+			throw SerializationException("Expected an expression filter in serialized multi-column filters");
+		}
 		auto &expression_filter = ExpressionFilter::GetExpressionFilter(*filter, "Deserialize multi-column filters");
+		if (!expression_filter.expr) {
+			throw SerializationException("Missing expression in serialized multi-column filter");
+		}
 		// Older plans store raw pruning predicates; current plans retain the optional expression and its inputs.
-		if (!expression_filter.expr || !ExpressionFilter::IsRootNonSelectivityOptionalFilter(expression_filter)) {
+		if (!ExpressionFilter::IsRootNonSelectivityOptionalFilter(expression_filter)) {
 			filter = ExpressionFilter::CreateOptionalFilter(std::move(expression_filter.expr),
 			                                                std::move(expression_filter.column_indexes));
 		}

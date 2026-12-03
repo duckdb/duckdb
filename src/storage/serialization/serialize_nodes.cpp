@@ -896,7 +896,7 @@ TableFilterSet TableFilterSet::Deserialize(Deserializer &deserializer) {
 	TableFilterSet result;
 	deserializer.ReadPropertyWithDefault<map<ProjectionIndex, unique_ptr<TableFilter>>>(100, "filters", result.GetTableFiltersForDeserialization(deserializer));
 	auto multi_column_filters = deserializer.ReadPropertyWithExplicitDefault<vector<unique_ptr<TableFilter>>>(101, "multi_column_filters", vector<unique_ptr<TableFilter>>());
-	result.SetMultiColumnFiltersFromSerialization(std::move(multi_column_filters));
+	result.LoadSerializedPruningFilters(std::move(multi_column_filters));
 	return result;
 }
 
