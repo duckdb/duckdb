@@ -93,6 +93,7 @@ struct BindResult {
 
 class ExpressionBinder {
 	friend class StackChecker<ExpressionBinder>;
+	class OwnershipColumnCollector;
 
 public:
 	ExpressionBinder(Binder &binder, ClientContext &context);
@@ -201,8 +202,6 @@ public:
 	optional_idx ResolveAggregateOwner(FunctionExpression &aggregate, idx_t start);
 	//! The innermost scope at or beyond `start` in which any column of the expression resolves
 	optional_idx ResolveExpressionOwner(ParsedExpression &expr, idx_t start);
-	//! The innermost scope at or beyond `start` in which any of the columns resolves
-	optional_idx ResolveOwner(vector<reference<ColumnRefExpression>> &columns, idx_t start);
 	//! The enclosing scope that owns all of the expression's columns and groups by the expression, if any
 	optional_idx ResolveOuterGroupOwner(ParsedExpression &expr);
 	//! Bind an expression as a reference to the group of the enclosing scope `owner`
@@ -249,6 +248,9 @@ public:
 	virtual BindResult BindExpression(unique_ptr<ParsedExpression> &expr_ptr, idx_t depth,
 	                                  bool root_expression = false);
 
+	//! Discover an argument type without keeping columns or aggregates registered in an enclosing query.
+	LogicalType BindExpressionType(const ParsedExpression &expr, idx_t depth, ErrorData &error);
+
 	//! FIXME: Generalise this for extensibility.
 	//! Recursively replaces macro parameters with the provided input parameters.
 	void ReplaceMacroParameters(unique_ptr<ParsedExpression> &expr, vector<identifier_set_t> &lambda_params);
@@ -281,6 +283,14 @@ private:
 	StackChecker<ExpressionBinder> StackCheck(const ParsedExpression &expr, idx_t extra_stack = 1);
 
 protected:
+	struct BindingCheckpoint {
+		idx_t column_count;
+		idx_t aggregate_count = 0;
+		bool bound_aggregate = false;
+	};
+	virtual BindingCheckpoint SaveBindings() const;
+	virtual void RestoreBindings(const BindingCheckpoint &checkpoint);
+
 	BindResult BindExpression(BetweenExpression &expr, idx_t depth);
 	BindResult BindExpression(CaseExpression &expr, idx_t depth);
 	BindResult BindExpression(CollateExpression &expr, idx_t depth);

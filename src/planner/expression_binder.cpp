@@ -49,6 +49,41 @@ StackChecker<ExpressionBinder> ExpressionBinder::StackCheck(const ParsedExpressi
 	return StackChecker<ExpressionBinder>(*this, extra_stack);
 }
 
+ExpressionBinder::BindingCheckpoint ExpressionBinder::SaveBindings() const {
+	return {bound_columns.size()};
+}
+
+void ExpressionBinder::RestoreBindings(const BindingCheckpoint &checkpoint) {
+	TruncateBoundColumns(checkpoint.column_count);
+}
+
+LogicalType ExpressionBinder::BindExpressionType(const ParsedExpression &expr, idx_t depth, ErrorData &error) {
+	struct RestoreScopes {
+		Binder &binder;
+		CorrelatedColumns correlations;
+		optional_ptr<vector<DummyBinding>> lambdas;
+		vector<pair<reference<ExpressionBinder>, BindingCheckpoint>> scopes;
+		~RestoreScopes() {
+			for (auto &entry : scopes) {
+				entry.first.get().RestoreBindings(entry.second);
+			}
+			binder.correlated_columns = std::move(correlations);
+			binder.lambda_bindings = lambdas;
+		}
+	} restore {binder, binder.correlated_columns, binder.lambda_bindings, {}};
+	for (idx_t i = 0; i < ScopeCount(); i++) {
+		auto &scope = ScopeAt(i);
+		restore.scopes.emplace_back(scope, scope.SaveBindings());
+	}
+	auto copy = expr.Copy();
+	auto result = BindExpression(copy, depth);
+	if (result.HasError()) {
+		error = std::move(result.error);
+		return LogicalType::UNKNOWN;
+	}
+	return result.expression->GetReturnType();
+}
+
 BindResult ExpressionBinder::BindExpression(unique_ptr<ParsedExpression> &expr, idx_t depth, bool root_expression) {
 	auto stack_checker = StackCheck(*expr);
 

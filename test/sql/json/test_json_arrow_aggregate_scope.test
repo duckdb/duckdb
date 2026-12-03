@@ -104,3 +104,101 @@ statement error
 SELECT (SELECT max(id)) + (SELECT keep_first(j -> 'a', 1)::INTEGER) FROM t;
 ----
 column "j" must appear in the GROUP BY clause
+
+# typeof folds to a constant after binding; its argument still determines aggregate ownership.
+statement ok
+CREATE MACRO type_macro(x) AS typeof(x);
+
+query T
+SELECT (SELECT max(list_transform([0], lambda p: type_macro(i))[1])) FROM range(3) t(i);
+----
+BIGINT
+
+statement ok
+CREATE TABLE generated(i INTEGER, k INTEGER GENERATED ALWAYS AS (42));
+
+statement ok
+INSERT INTO generated(i) VALUES (1), (2), (3);
+
+statement ok
+CREATE MACRO ident(x) AS x;
+
+query I
+SELECT (SELECT max(list_transform([1], lambda p: ident(k))[1])) FROM generated;
+----
+42
+
+# An outer column and a lambda parameter with the same name have different owners.
+query I
+SELECT (SELECT max(list_transform([1], lambda k: ident(k))[1])) FROM generated;
+----
+1
+1
+1
+
+statement ok
+CREATE MACRO selected_type(z INTEGER, a) AS typeof(z), (z VARCHAR, a) AS typeof(a);
+
+query T
+SELECT (SELECT max(list_transform([5], lambda p: selected_type(p, i))[1])) FROM range(3) t(i);
+----
+INTEGER
+INTEGER
+INTEGER
+
+query T
+SELECT (SELECT max(list_transform(['s'], lambda p: selected_type(p, i))[1])) FROM range(3) t(i);
+----
+BIGINT
+
+# An untyped wrapper can introduce a typed macro after expansion.
+statement ok
+CREATE MACRO forward_type(z, a) AS selected_type(z::INTEGER, a);
+
+query T
+SELECT (SELECT max(list_transform([5], lambda p: forward_type(p, i))[1])) FROM range(3) t(i);
+----
+INTEGER
+INTEGER
+INTEGER
+
+statement ok
+CREATE MACRO pick_value(z INTEGER, a) AS z, (z VARCHAR, a) AS a;
+
+# Returning from the inner lambda restores the outer lambda's overload context.
+query I
+SELECT (SELECT max(list_transform([5], lambda p:
+    list_transform(['s'], lambda s: pick_value(s, i))[1] + pick_value(p, i))[1])) FROM range(3) t(i);
+----
+7
+
+# list_reduce rebinds the accumulator to BIGINT, selecting the overload that reads i.
+statement ok
+CREATE MACRO reduce_pick(a INTEGER, x) AS 8::BIGINT, (a BIGINT, x) AS x::BIGINT;
+
+query I
+SELECT (SELECT max(list_reduce([0::INTEGER, 0::INTEGER], lambda a, b: reduce_pick(a, i)))) FROM range(3) t(i);
+----
+2
+
+# Binding a discarded argument for its type must not register its aggregate in the outer SELECT.
+statement ok
+CREATE MACRO typed_drop(z INTEGER, x BIGINT) AS z;
+
+query I
+SELECT (SELECT max(list_transform([1], lambda p: typed_drop(p, (SELECT max(i))))[1])) FROM range(3) t(i);
+----
+1
+1
+1
+
+# An untyped, unused named argument supplies no overload information.
+statement ok
+CREATE MACRO held(z INTEGER, a) AS z;
+
+query I
+SELECT (SELECT max(list_transform([5], lambda p: held(a := (SELECT [1] + 2), z := p))[1])) FROM range(3) t(i);
+----
+5
+5
+5

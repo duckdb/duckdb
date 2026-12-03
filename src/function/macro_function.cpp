@@ -2,6 +2,7 @@
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression_binder.hpp"
 
+#include "duckdb/common/reference_map.hpp"
 #include "duckdb/common/sql_identifier.hpp"
 
 #include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
@@ -46,29 +47,16 @@ string FormatMacroFunction(const MacroFunction &function, const Identifier &name
 	return result;
 }
 
-namespace {
-
-//! Discard outer-column registrations made while discovering a macro argument's type.
-class BoundColumnCheckpoint {
-public:
-	explicit BoundColumnCheckpoint(const vector<reference<ExpressionBinder>> &scopes) {
-		for (auto &scope : scopes) {
-			counts.emplace_back(scope, scope.get().GetBoundColumns().size());
+bool MacroFunction::RequiresArgumentTypes(const vector<unique_ptr<MacroFunction>> &functions) {
+	for (auto &function : functions) {
+		for (const auto &type : function->types) {
+			if (type.id() != LogicalTypeId::UNKNOWN) {
+				return true;
+			}
 		}
 	}
-	~BoundColumnCheckpoint() {
-		for (auto &entry : counts) {
-			entry.first.get().TruncateBoundColumns(entry.second);
-		}
-	}
-	BoundColumnCheckpoint(const BoundColumnCheckpoint &) = delete;
-	BoundColumnCheckpoint &operator=(const BoundColumnCheckpoint &) = delete;
-
-private:
-	vector<pair<reference<ExpressionBinder>, idx_t>> counts;
-};
-
-} // namespace
+	return false;
+}
 
 MacroBindResult MacroFunction::BindMacroFunction(
     Binder &binder, const vector<unique_ptr<MacroFunction>> &functions, const Identifier &name,
@@ -79,45 +67,18 @@ MacroBindResult MacroFunction::BindMacroFunction(
 	if (calling_binder) {
 		// binding an argument can expand the macro again: continue the expression depth of the call
 		expr_binder.ContinueStackDepth(*calling_binder);
+		expr_binder.inaccessible_lambda_binding_count = calling_binder->inaccessible_lambda_binding_count;
 	}
 	expr_binder.lambda_bindings = binder.lambda_bindings;
 
-	// Figure out whether we even need to bind arguments
-	bool requires_bind = false;
-	for (auto &function : functions) {
-		for (const auto &type : function->types) {
-			if (type.id() != LogicalTypeId::UNKNOWN) {
-				requires_bind = true;
-				break;
-			}
-		}
-		if (requires_bind) {
-			break;
-		}
-	}
-
-	// Find argument types and separate positional and default arguments
-	vector<LogicalType> positional_arg_types;
-	InsertionOrderPreservingMap<LogicalType, Identifier, identifier_map_t<idx_t>> named_arg_types;
-	// the speculative binds below may register correlated columns referenced by the arguments: restore the binder's
-	// correlated columns afterwards, binding the expanded macro body re-registers those that are actually used
-	auto saved_correlated_columns = binder.correlated_columns;
+	// Separate positional and named arguments before matching the overloads.
 	for (auto &arg : function_expr.GetArgumentsMutable()) {
-		LogicalType arg_type = LogicalType::UNKNOWN;
-		if (requires_bind) {
-			auto arg_copy = arg.GetExpression().Copy();
-			BoundColumnCheckpoint checkpoint(binder.GetEnclosingScopes());
-			// bind at the same scope depth as the macro call: "depth" counts subquery scopes, not expression nesting
-			const auto arg_bind_result = expr_binder.BindExpression(arg_copy, depth);
-			arg_type = arg_bind_result.HasError() ? LogicalType::UNKNOWN : arg_bind_result.expression->GetReturnType();
-		}
 		if (arg.HasName()) {
 			// Default argument
 			if (named_arguments.find(arg.GetName()) != named_arguments.end()) {
 				return MacroBindResult(
 				    StringUtil::Format("Macro %s() has named argument repeated %s", name, arg.GetName()));
 			}
-			named_arg_types.insert(arg.GetName(), std::move(arg_type));
 			named_arguments[arg.GetName()] = std::move(arg.GetExpressionMutable());
 		} else if (!named_arguments.empty()) {
 			return MacroBindResult(
@@ -125,10 +86,20 @@ MacroBindResult MacroFunction::BindMacroFunction(
 		} else {
 			// Positional argument
 			positional_arguments.push_back(std::move(arg.GetExpressionMutable()));
-			positional_arg_types.push_back(std::move(arg_type));
 		}
 	}
-	binder.correlated_columns = std::move(saved_correlated_columns);
+
+	// Only typed parameters participate in cast scoring. Reuse each argument type across matching overloads.
+	reference_map_t<const ParsedExpression, LogicalType> argument_types;
+	auto argument_type = [&](const ParsedExpression &arg) -> const LogicalType & {
+		auto entry = argument_types.find(arg);
+		if (entry != argument_types.end()) {
+			return entry->second;
+		}
+		ErrorData error;
+		auto type = expr_binder.BindExpressionType(arg, depth, error);
+		return argument_types.emplace(arg, std::move(type)).first->second;
+	};
 
 	// Check for each macro function if it matches the number of positional arguments
 	auto lowest_cost = NumericLimits<idx_t>::Maximum();
@@ -180,8 +151,8 @@ MacroBindResult MacroFunction::BindMacroFunction(
 			if (param_type == LogicalType::UNKNOWN) {
 				macro_cost += 1000000;
 			} else {
-				const auto cast_cost =
-				    CastFunctionSet::ImplicitCastCost(binder.context, positional_arg_types[param_idx], param_type);
+				const auto cast_cost = CastFunctionSet::ImplicitCastCost(
+				    binder.context, argument_type(*positional_arguments[param_idx]), param_type);
 				if (cast_cost < 0) {
 					bail = true;
 					break;
@@ -211,7 +182,7 @@ MacroBindResult MacroFunction::BindMacroFunction(
 				macro_cost += 1000000;
 			} else {
 				const auto cast_cost =
-				    CastFunctionSet::ImplicitCastCost(binder.context, named_arg_types[param_name], param_type);
+				    CastFunctionSet::ImplicitCastCost(binder.context, argument_type(*arg_it->second), param_type);
 				if (cast_cost < 0) {
 					break; // No cast possible
 				}
