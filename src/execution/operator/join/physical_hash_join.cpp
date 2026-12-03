@@ -1,4 +1,5 @@
 #include "duckdb/execution/operator/join/physical_hash_join.hpp"
+#include "duckdb/parallel/parallel_destroy_task.hpp"
 #include "duckdb/function/builtin_function_lookup.hpp"
 #include "duckdb/logging/log_manager.hpp"
 
@@ -1464,6 +1465,14 @@ SinkFinalizeType PhysicalHashJoin::Finalize(Pipeline &pipeline, Event &event, Cl
 		ht.Merge(local_ht.get());
 	}
 	sink.local_hash_tables.clear();
+	if (sink.owned_local_hash_tables.size() >= 64) {
+		auto &scheduler = TaskScheduler::GetScheduler(context);
+		const auto task_count = MinValue<idx_t>(4, scheduler.NumberOfThreads());
+		if (task_count > 1) {
+			ParallelDestroyTask<decltype(sink.owned_local_hash_tables)>::Schedule(
+			    scheduler, sink.owned_local_hash_tables.begin(), sink.owned_local_hash_tables.end(), task_count);
+		}
+	}
 	sink.owned_local_hash_tables.clear();
 	ht.Unpartition();
 
