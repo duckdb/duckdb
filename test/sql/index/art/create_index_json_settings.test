@@ -6,6 +6,9 @@ require json
 
 require icu
 
+# the test reconnects: use a database file, so that configurations that set up their own database skip the test
+load {TEST_DIR}/create_index_json_settings.db
+
 statement ok
 SET TimeZone = 'UTC';
 
