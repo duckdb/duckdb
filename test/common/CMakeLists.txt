@@ -12,6 +12,7 @@ add_library_unity(
   test_expression_executor.cpp
   test_vector_hash.cpp
   test_column_data_allocator.cpp
+  test_column_data_append.cpp
   test_file_buffer_handle_group.cpp
   test_file_system.cpp
   test_fsst.cpp
