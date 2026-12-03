@@ -1910,6 +1910,10 @@ TEST_CASE("Every recovery rule fires on its statement and the valid form of it p
 			count.no_valid_form++;
 			rules_without_valid_form++;
 			break;
+		case RecoveryRuleCaseKind::OVERLAPS:
+		case RecoveryRuleCaseKind::OVERLAPS_ANY:
+			// (statements that parse and that the rule matches in: see test_recovery_rule_overlap.cpp)
+			break;
 		default:
 			FAIL("unknown kind of case");
 		}

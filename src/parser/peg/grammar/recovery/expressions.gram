@@ -2,6 +2,7 @@
 
 # fires: SELECT a FROM t WHERE a BETWEEN 1, 5
 # valid: SELECT a FROM t WHERE a BETWEEN 1 AND 5
+# overlaps: SELECT NULL::UNION(between INTEGER, b INTEGER) -- pending: a member named between in a list of typed members
 BetweenWithComma <- 'BETWEEN' lower:OtherOperatorExpression @ ',' upper:OtherOperatorExpression => "the bounds of BETWEEN are joined by AND" ->* "BETWEEN {lower} AND {upper}"
 
 # fires: SELECT a FROM t WHERE a BETWEEN 1 TO 5
@@ -10,6 +11,8 @@ BetweenWithTo <- 'BETWEEN' lower:OtherOperatorExpression @ 'TO' upper:OtherOpera
 
 # fires: SELECT CAST(a, INTEGER) FROM t
 # valid: SELECT CAST(a AS INTEGER) FROM t
+# overlaps: * -- pending: TRY_CAST is not reserved, TRY_CAST(a, b) is a function call with two arguments
+# overlaps: SELECT TRY_CAST(a, b) FROM t -- pending: TRY_CAST is not reserved, TRY_CAST(a, b) is a function call with two arguments
 CastWithComma <- ('CAST' / 'TRY_CAST') '(' Expression @ ',' type:Type => "the type of a cast follows AS" -> "AS {type}"
 
 # fires: SELECT CAST(a AS (INTEGER)) FROM t
@@ -34,6 +37,8 @@ StructFieldWithEquals <- '{' ColIdOrString @ ('=' / '=>') => "in a struct litera
 
 # fires: SELECT {1, 2, 3}
 # valid: SELECT [1, 2, 3]
+# overlaps: SELECT * FROM t MATCH_RECOGNIZE (PATTERN (A{2}) DEFINE A AS true) -- pending: a quantifier of a MATCH_RECOGNIZE pattern
+# overlaps: SELECT * FROM t MATCH_RECOGNIZE (PATTERN (A{2,3}) DEFINE A AS true) -- pending: a quantifier of a MATCH_RECOGNIZE pattern
 ListLiteralWithBraces <- @ '{' RecoveryLiteral (',' RecoveryLiteral / '}') => "a list literal is written with square brackets: [1, 2, 3]; braces make a struct: {'name': value}"
 
 # fires: SELECT ARRAY(1, 2, 3)
@@ -66,6 +71,7 @@ InWithoutParentheses <- 'IN' value:RecoveryLiteral @ ',' => "the values of IN go
 
 # fires: SELECT count DISTINCT (a) FROM t
 # valid: SELECT count(DISTINCT a) FROM t
+# overlaps: SELECT DISTINCT (a) FROM t -- pending: DISTINCT in front of an expression or a query in parentheses
 DistinctBeforeParentheses <- @ 'DISTINCT' '(' => "DISTINCT goes inside the parentheses of the aggregate: count(DISTINCT x)"
 
 # fires: SELECT count(a DISTINCT) FROM t
@@ -86,18 +92,26 @@ ReplaceWithoutAs <- 'REPLACE' @ '(' expression:Expression ')' 'FROM' => "REPLACE
 
 # fires: SELECT a AS FROM t
 # valid: SELECT a AS x FROM t
+# overlaps: CREATE TABLE b AS FROM a -- pending: a query that starts with FROM is valid after AS
 AliasMissingAfterAs <- 'AS' @ 'FROM' Identifier => "the alias after AS is missing"
 
 # fires: SELECT @x := 1
 # valid: SET VARIABLE x = 1
+# overlaps: SELECT f(a := 1) -- pending: every named argument
 AssignmentOperator <- @ ':=' => ":= is only used for named arguments (name := value); to compare use =, and to set a variable use SET VARIABLE name = value"
 
 # fires: SELECT a FROM t WHERE a = :x
 # valid: SELECT a FROM t WHERE a = $x
+# overlaps: FROM between : t -- pending: a prefix alias (name : table) named like a keyword of the rule
+# overlaps: FROM between : VALUES (1) -- pending: a prefix alias (name : table) named like a keyword of the rule
+# overlaps: FROM values : t -- pending: a prefix alias (name : table) named like a keyword of the rule
+# overlaps: FROM values : VALUES (1) -- pending: a prefix alias (name : table) named like a keyword of the rule
+# overlaps: SELECT list_transform(l, lambda x, : x + 1) -- pending: a lambda with a comma behind its last parameter
 NamedBindParameter <- ('=' / '<>' / '!=' / '<' / '>' / '<=' / '>=' / 'IN' / '(' / ',' / 'AND' / 'OR' / 'THEN' / 'ELSE' / 'BETWEEN' / 'LIKE' / 'SELECT' / 'WHERE' / 'VALUES' / 'LIMIT') @ ':' name:Identifier => "named parameters are written with $" -> "${name}"
 
 # fires: CREATE TABLE x (a INT UNSIGNED)
 # valid: CREATE TABLE x (a UINTEGER)
+# overlaps: SELECT * FROM unsigned -- pending: a name unsigned
 UnsignedModifier <- @ 'UNSIGNED' => "UNSIGNED is not a type modifier: use an unsigned type, UTINYINT, USMALLINT, UINTEGER or UBIGINT"
 
 # fires: CREATE TABLE x (a array<int>)
@@ -114,6 +128,7 @@ AngleBracketMap <- @ 'MAP' '<' => "a map type is written with parentheses: MAP(k
 
 # fires: CREATE TABLE x (a array(integer))
 # valid: CREATE TABLE x (a integer[])
+# overlaps: SELECT ARRAY(SELECT a FROM t) -- pending: the list of a subquery, ARRAY(SELECT ...)
 ParenthesizedArrayType <- @ 'ARRAY' '(' => "a list type is written type[], e.g. INTEGER[]"
 
 # fires: SELECT max(d).* FROM t
@@ -142,4 +157,5 @@ ValueThenNull <- ('WHERE' / 'AND' / 'OR' / 'WHEN' / 'ON' / 'HAVING' / 'QUALIFY')
 
 # fires: SELECT a FROM t ORDER BY a DSC
 # valid: SELECT a FROM t ORDER BY a DESC
+# overlaps: SELECT dsc FROM t -- pending: a name dsc
 SortDescending <- @ 'DSC' => "DSC is not a sort direction" -> "DESC"

@@ -10,10 +10,14 @@ CopyTableInto <- 'COPY' BaseTableName @ 'INTO' => "COPY writes a table with TO a
 
 # fires: COPY t TO 'x.csv' WITH FORMAT csv, HEADER
 # valid: COPY t TO 'x.csv' WITH (FORMAT csv, HEADER)
+# overlaps: COPY t TO 'x.csv' WITH HEADER -- pending: options without parentheses are valid after WITH
+# overlaps: COPY t TO 'x.csv' WITH DELIMITER '|' -- pending: options without parentheses are valid after WITH
 CopyOptionsAfterWith <- 'WITH' @ ('FORMAT' / 'HEADER' / 'DELIMITER' / 'DELIM' / 'COMPRESSION' / 'PARTITION_BY') => "the options of COPY go in parentheses: (FORMAT csv, HEADER)"
 
 # fires: COPY t TO 'x.csv' FORMAT csv
 # valid: COPY t TO 'x.csv' (FORMAT csv)
+# overlaps: * -- pending: the options of COPY and EXPORT DATABASE are valid without parentheses
+# overlaps: COPY t FROM 'x.csv' DELIMITER '|' HEADER -- pending: the options of COPY and EXPORT DATABASE are valid without parentheses
 CopyOptionsWithoutParentheses <- ('TO' / 'FROM' / 'DATABASE') file:StringLiteral @ option:('FORMAT' / 'HEADER' / 'DELIMITER' / 'DELIM' / 'COMPRESSION' / 'PARTITION_BY') => "options go in parentheses: {file} ({option} ...)"
 
 # fires: COPY t TO 'x.csv' (FORMAT = csv)
@@ -38,4 +42,6 @@ PivotGroupByBeforeUsing <- 'GROUP' 'BY' Identifier @ 'USING' => "in PIVOT, USING
 
 # fires: UNPIVOT t ON a, c NAME n VALUE v
 # valid: UNPIVOT t ON a, c INTO NAME n VALUE v
+# overlaps: UNPIVOT t ON a, c INTO NAME n VALUE v -- pending: the valid INTO NAME ... VALUE ..., the rule does not look at what is in front of NAME
+# overlaps: UNPIVOT t ON a, c INTO NAME name VALUE v -- pending: the valid INTO NAME ... VALUE ..., the rule does not look at what is in front of NAME
 UnpivotWithoutInto <- @ 'NAME' name:Identifier 'VALUE' => "the output columns of UNPIVOT follow INTO: INTO NAME {name} VALUE ..."

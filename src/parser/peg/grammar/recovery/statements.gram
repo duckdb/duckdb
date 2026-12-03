@@ -22,6 +22,7 @@ LimitOffsetComma <- 'LIMIT' @ offset:NumberLiteral ',' count:NumberLiteral => "L
 
 # fires: SELECT a FROM t MINUS SELECT a FROM t2
 # valid: SELECT a FROM t EXCEPT SELECT a FROM t2
+# overlaps: SELECT a FROM t MINUS (values) -- pending: MINUS is read as a table alias with a column list
 MinusSetOperation <- @ 'MINUS' quantifier:DistinctOrAll? parenthesis:'('? query:RecoveryQueryStart => "MINUS is not supported" -> "EXCEPT {quantifier} {parenthesis} {query}"
 
 # fires: SELECT DISTINCT ON a, b FROM t
@@ -38,6 +39,7 @@ SetDottedName <- ^ 'SET' Identifier @ '.' => "setting names have no dots; duckdb
 
 # fires: PRAGMA foreign_keys = ON
 # valid: PRAGMA foreign_keys = true
+# overlaps: PRAGMA t = OFF -- pending: OFF parses as a value, only ON does not
 PragmaOnOff <- 'PRAGMA' Identifier '=' @ ('ON' / 'OFF') => "use true or false"
 
 # fires: USE SCHEMA s

@@ -18,6 +18,7 @@ CreateViewWithoutAs <- 'VIEW' IfNotExists? view:QualifiedName @ '(' 'SELECT' => 
 
 # fires: CREATE TABLE x (a NOT NULL INTEGER)
 # valid: CREATE TABLE x (a INTEGER NOT NULL)
+# overlaps: COPY t FROM 'x.csv' FORCE NOT NULL a, b -- pending: the column list of the FORCE NOT NULL option
 TypeAfterNotNull <- 'NOT' 'NULL' @ type:Type (',' / ')') => "the type comes right after the column name: column {type} NOT NULL"
 
 # fires: CREATE TABLE x (a INT = 5)
@@ -26,6 +27,8 @@ DefaultWithEquals <- 'TABLE' IfNotExists? QualifiedName '(' (ColumnDefinition ',
 
 # fires: CREATE TABLE x (a INT NOTNULL)
 # valid: CREATE TABLE x (a INT NOT NULL)
+# overlaps: SELECT * EXCLUDE (t.notnull) FROM t -- pending: a name notnull behind a dot or in a list of options
+# overlaps: ALTER TABLE t RESET (a, notnull, b) -- pending: a name notnull behind a dot or in a list of options
 NotNullAsOneWord <- @ 'NOTNULL' next:(',' / ')') => "NOT NULL is two words" -> "NOT NULL{next}"
 
 # fires: CREATE TABLE x (a INT, CONSTRAINT PRIMARY KEY (a))
@@ -54,6 +57,7 @@ DropColumnStatement <- ^ 'DROP' @ 'COLUMN' => "a column is dropped with ALTER TA
 
 # fires: ALTER TABLE t ADD (x INT)
 # valid: ALTER TABLE t ADD COLUMN x INT
+# overlaps: SELECT add(a, a) FROM test -- pending: a call of a function named add
 AlterAddInParentheses <- 'ADD' @ '(' ColumnDefinition => "ADD takes one column, without parentheses: ADD COLUMN name type"
 
 # fires: ALTER TABLE t ADD COLUMNS (x INT)
@@ -66,4 +70,5 @@ AlterRenameAs <- 'RENAME' @ 'AS' => "RENAME is followed by TO" ->* "RENAME TO"
 
 # fires: CREATE TABLE x (a INTEGER, b INTEGER PRIMARY KEY (a))
 # valid: CREATE TABLE x (a INTEGER, b INTEGER, PRIMARY KEY (a))
+# overlaps: CREATE TABLE t (a INTEGER, PRIMARY KEY (a)) -- pending: every PRIMARY KEY table constraint
 ColumnPrimaryKeyWithColumnList <- 'PRIMARY' 'KEY' @ '(' Identifier ')' => "a comma is missing before PRIMARY KEY (...): a table constraint is its own entry in the column list; for a single column, use PRIMARY KEY after its type, without a column list"

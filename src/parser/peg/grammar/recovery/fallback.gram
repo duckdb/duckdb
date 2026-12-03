@@ -14,6 +14,8 @@ fallback CreateTableWithoutParentheses <- 'CREATE' OrReplace? Temporary? 'TABLE'
 
 # fires: SELECT a FROM t WHERE a IS 5
 # valid: SELECT a FROM t WHERE a IS NOT DISTINCT FROM 5
+# overlaps: * -- pending: IS UNKNOWN is valid, and so is COMMENT ON ... IS 'text'
+# overlaps: SELECT 42 IS UNKNOWN -- pending: IS UNKNOWN is valid, and so is COMMENT ON ... IS 'text'
 fallback IsWithValue <- ('WHERE' / 'AND' / 'OR' / 'ON' / 'WHEN' / 'HAVING' / 'QUALIFY' / 'SELECT' / ',' / '(' / 'THEN' / 'ELSE' / 'NOT') OtherOperatorExpression 'IS' 'NOT'? @ RecoveryValue => "IS only tests for NULL, TRUE, FALSE and UNKNOWN; to compare two values use = or <>, or IS [NOT] DISTINCT FROM to treat NULL as a value"
 
 # fires: ATTACH 'x.db' y

@@ -34,4 +34,5 @@ CaseTwoElse <- 'ELSE' Expression @ 'ELSE' => "a CASE expression has one ELSE; us
 
 # fires: SELECT CASE WHEN a > 1 THEN 1 END ELSE 2 FROM t
 # valid: SELECT CASE WHEN a > 1 THEN 1 ELSE 2 END FROM t
+# overlaps: SELECT CASE WHEN a THEN CASE WHEN b THEN 1 END ELSE 2 END FROM t -- pending: the END of a nested CASE in front of the ELSE of the outer one
 CaseElseAfterEnd <- 'END' @ 'ELSE' => "ELSE must come before END: CASE WHEN ... THEN ... ELSE ... END"

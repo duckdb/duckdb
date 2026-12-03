@@ -228,6 +228,55 @@ class RecoveryRuleAlignmentTest(unittest.TestCase):
         self.rules_file.write_text(RECOVERY_RULES.replace('# valid: SELECT a\n', '# valid: SELECT a\n\n'))
         self.assert_fails("'# fires:' has to stand directly above the recovery rule it is about")
 
+    def test_a_statement_that_parses_and_that_the_rule_matches_in_is_listed_with_a_reason(self):
+        above = '# valid: SELECT a\n'
+        self.replace(
+            self.rules_file, above, above + '# overlaps: SELECT a b -- an alias\n# overlaps: * -- everywhere\n'
+        )
+        self.assert_generates()
+        cases = self.cases_file.read_text()
+        self.assertIn('{"ExpressionTwice", RecoveryRuleCaseKind::OVERLAPS, "SELECT a b"}', cases)
+        self.assertIn('{"ExpressionTwice", RecoveryRuleCaseKind::OVERLAPS_ANY, "everywhere"}', cases)
+        for lines, message in (
+            ('# overlaps: SELECT a b\n', "write '# overlaps: <statement> -- <reason>'"),
+            ('# overlaps: SELECT a b -- pending:\n', "write '# overlaps: <statement> -- <reason>'"),
+            ('# overlaps: * -- everywhere\n', "has '# overlaps: *' and no statement"),
+            ('# overlaps: SELECT a b -- an alias\n# overlaps: SELECT a b -- again\n', 'twice'),
+        ):
+            with self.subTest(lines=lines):
+                self.rules_file.write_text(RECOVERY_RULES.replace(above, above + lines))
+                self.assert_fails(message)
+
+    def test_pending_overlaps_are_refused_on_request(self):
+        above = '# valid: SELECT a\n'
+        self.replace(self.rules_file, above, above + '# overlaps: SELECT a b -- pending: tell the alias apart\n')
+        self.assert_generates()
+        self.assert_fails('ExpressionTwice (rules.gram:12): 1', arguments=('--no-pending-overlaps',))
+        self.replace(self.rules_file, 'pending: tell the alias apart', 'the alias is what the message is about')
+        self.assert_generates('--no-pending-overlaps')
+
+    def test_a_pattern_of_literals_that_a_grammar_rule_has_is_flagged(self):
+        rule = (
+            '# fires: SELECT a LIMIT LIMIT\n# valid: SELECT a LIMIT 1\n'
+            'LimitSelect <- @ (\'select\' / \'LIMIT\') => "no LIMIT here"\n\n'
+        )
+        self.rules_file.write_text(rule + RECOVERY_RULES)
+        self.assert_fails("LimitSelect matches 'SELECT' and nothing else, and the grammar rule SelectStatement")
+        # the rule says so itself, a literal of the pattern is no literal of the grammar, or the rule has more than
+        # literals: nothing to flag
+        for old, new in (
+            (
+                '# valid: SELECT a LIMIT 1\nLimitSelect',
+                '# valid: SELECT a LIMIT 1\n# overlaps: SELECT a -- x\nLimitSelect',
+            ),
+            ("('select' / 'LIMIT')", "('OFFSET' / 'FETCH')"),
+            ("('select' / 'LIMIT')", "('select' / 'LIMIT') Expression"),
+            ("<- @ ('select' / 'LIMIT')", "<- ^ @ ('select' / 'LIMIT')"),
+        ):
+            with self.subTest(new=new):
+                self.rules_file.write_text((rule + RECOVERY_RULES).replace(old, new))
+                self.assert_generates()
+
 
 if __name__ == '__main__':
     unittest.main()

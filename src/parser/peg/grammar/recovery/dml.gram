@@ -18,10 +18,12 @@ InsertWithoutTable <- 'INSERT' 'INTO' @ 'VALUES' '(' RecoveryLiteral => "the tab
 
 # fires: INSERT INTO t VALUES (1, 'x') WHERE a = 1
 # valid: INSERT INTO t SELECT 1, 'x' WHERE a = 1
+# overlaps: SELECT * FROM t CROSS JOIN unnest(a) AS values(v) WHERE true -- pending: an alias named values with a column list
 InsertValuesWhere <- 'VALUES' List(ValuesExpressions) @ 'WHERE' => "INSERT ... VALUES takes no WHERE: to insert only under a condition use INSERT INTO ... SELECT ... WHERE; to change existing rows use UPDATE"
 
 # fires: INSERT TO t VALUES (1, 'x')
 # valid: INSERT INTO t VALUES (1, 'x')
+# overlaps: SELECT [x FOR insert IN [1]] -- pending: a list comprehension variable named insert
 InsertInOrTo <- 'INSERT' @ ('IN' / 'TO') => "INSERT is followed by INTO" ->* "INSERT INTO"
 
 # fires: INSERT INTO TABLE t VALUES (1, 'x')
@@ -38,6 +40,7 @@ UpdateRepeatedSet <- ',' @ 'SET' Identifier '=' => "SET is written once in UPDAT
 
 # fires: UPDATE t SET (a = 1, b = 'x')
 # valid: UPDATE t SET a = 1, b = 'x'
+# overlaps: ALTER TABLE t SET (opt = 1) -- pending: the options of ALTER ... SET (name = value)
 UpdateSetInParentheses <- 'SET' @ '(' Identifier '=' => "the assignments of SET are written without parentheses: SET a = 1, b = 2"
 
 # fires: UPDATE t FROM t2 SET a = t2.a WHERE t.a = t2.a

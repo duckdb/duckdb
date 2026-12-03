@@ -38,6 +38,8 @@ OverWithoutParentheses <- 'OVER' @ keyword:('PARTITION' / 'ORDER') 'BY' => "a wi
 
 # fires: SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN 1 PRECEDING AND CURRENT) FROM t
 # valid: SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM t
+# overlaps: SELECT (SELECT current.a FROM t AS current) -- pending: a name current
+# overlaps: SELECT current AND true FROM t -- pending: a name current
 FrameCurrentWithoutRow <- @ 'CURRENT' next:(')' / 'AND' / 'EXCLUDE') => "CURRENT is followed by ROW" -> "CURRENT ROW {next}"
 
 # fires: SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN UNBOUNDED AND CURRENT ROW) FROM t
@@ -50,10 +52,17 @@ FrameUnboundedWithoutDirectionAtEnd <- 'AND' @ 'UNBOUNDED' ')' => "UNBOUNDED nee
 
 # fires: SELECT sum(a) OVER (ORDER BY a BETWEEN 1 PRECEDING AND CURRENT ROW) FROM t
 # valid: SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM t
+# overlaps: * -- pending: every frame with BETWEEN, the rule does not look at what is in front of BETWEEN
+# overlaps: SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM t -- pending: every frame with BETWEEN, the rule does not look at what is in front of BETWEEN
 FrameWithoutUnit <- 'BETWEEN' bound:OtherOperatorExpression @ direction:('PRECEDING' / 'FOLLOWING') => "a window frame starts with ROWS, RANGE or GROUPS, e.g. ROWS BETWEEN {bound} {direction} AND CURRENT ROW"
 
 # fires: SELECT a FROM t ORDER BY a NULLS
 # valid: SELECT a FROM t ORDER BY a NULLS LAST
+# overlaps: SELECT first_value(a IGNORE NULLS) OVER () FROM t -- pending: IGNORE NULLS and RESPECT NULLS end with NULLS
+# overlaps: SELECT a nulls, b FROM t -- pending: a name nulls
+# overlaps: DROP TABLE nulls; -- pending: a name nulls
+# overlaps: DROP TABLE nulls -- pending: a name nulls
+# overlaps: SELECT * FROM nulls LIMIT 1 -- pending: a name nulls
 NullsWithoutFirstOrLast <- 'NULLS' @ (',' / ')' / 'LIMIT' / RecoveryEnd) => "use NULLS FIRST or NULLS LAST"
 
 # fires: SELECT a FROM t WHERE a > 1 JOIN u ON t.a = u.a

@@ -458,8 +458,11 @@ RECOVERY_TEXT = 'text'
 RECOVERY_MARKERS = ('->*', '->', '<-', '=>', '@', '^', '|', ':')
 RECOVERY_PATTERN_TOKENS = (RECOVERY_NAME, RECOVERY_LITERAL, RECOVERY_OPERATOR)
 RECOVERY_SUFFIXES = ('?', '*', '+')
-# The comments directly above a recovery rule that say something about it: "# fires: <statement>"
-RECOVERY_DIRECTIVES = ('fires', 'valid', 'depends')
+# The comments directly above a recovery rule that say something about it: "# fires: <statement>",
+# "# overlaps: <statement> -- <reason>"
+RECOVERY_DIRECTIVES = ('fires', 'valid', 'depends', 'overlaps')
+# The reason of an '# overlaps:' line that is still to be resolved starts with this
+RECOVERY_PENDING_OVERLAP = 'pending:'
 
 
 @dataclass
@@ -500,6 +503,10 @@ class RecoveryDefinition:
     valid: list = field(default_factory=list)
     no_valid_form: str = None
     depends: list = field(default_factory=list)
+    # statements that parse and in which the pattern of the rule matches all the same, each with the reason why that
+    # is accepted: (statement, reason). overlaps_any is the reason if any such statement is accepted (# overlaps: *).
+    overlaps: list = field(default_factory=list)
+    overlaps_any: str = None
     # the grammar rules the rule is stamped against in recovery.lock
     references: list = field(default_factory=list)
 
@@ -882,6 +889,8 @@ def add_recovery_directives(definition, directives):
             definition.fires.append(text)
         elif kind == 'depends':
             definition.depends += [rule_name for rule_name in re.split(r'[\s,]+', text) if rule_name]
+        elif kind == 'overlaps':
+            add_recovery_overlap(definition, text)
         elif re.fullmatch(r'none\b.*', text):
             reason = re.fullmatch(r'none \((.+)\)', text)
             if not reason or definition.no_valid_form is not None:
@@ -900,6 +909,135 @@ def add_recovery_directives(definition, directives):
         )
     if definition.valid and definition.no_valid_form is not None:
         raise RecoveryRuleError(f"recovery rule {name} has a valid form and '# valid: none'")
+    if definition.overlaps_any is not None and not definition.overlaps:
+        raise RecoveryRuleError(
+            f"recovery rule {name} has '# overlaps: *' and no statement: add one line '# overlaps: <statement that "
+            f"parses and that the rule matches in> -- <reason>', so that it shows when the rule no longer overlaps"
+        )
+
+
+def add_recovery_overlap(definition, text):
+    """'# overlaps: <statement> -- <reason>': the pattern of the rule matches in a statement that parses, which is a
+    defect of the rule unless the reason says why it is not. test/api/test_recovery_rule_overlap.cpp takes these
+    lines as the complete list of what the rule may match in statements that parse: it fails on a match that has no
+    line, and on a line whose statement the rule no longer matches in. '# overlaps: * -- <reason>' accepts every
+    match of the rule, for a rule that overlaps in more ways than can be listed."""
+    statement, separator, reason = text.rpartition(' -- ')
+    statement = statement.strip()
+    reason = reason.strip()
+    if not separator or not statement or not reason or reason == RECOVERY_PENDING_OVERLAP:
+        raise RecoveryRuleError(
+            f"'# overlaps: {text}': write '# overlaps: <statement> -- <reason>' (or * for the statement); the "
+            f"reason says why the rule may match in a statement that parses, or starts with "
+            f"'{RECOVERY_PENDING_OVERLAP}' and says what is to be done about it"
+        )
+    if statement == '*':
+        if definition.overlaps_any is not None:
+            raise RecoveryRuleError(f"recovery rule {definition.name} has '# overlaps: *' twice")
+        definition.overlaps_any = reason
+        return
+    if statement in [listed for listed, _ in definition.overlaps]:
+        raise RecoveryRuleError(f"recovery rule {definition.name} lists '# overlaps: {statement}' twice")
+    definition.overlaps.append((statement, reason))
+
+
+def check_pending_overlaps(definitions):
+    """--no-pending-overlaps: no '# overlaps:' line is left that is still to be resolved"""
+    pending = []
+    for definition in definitions:
+        reasons = [reason for _, reason in definition.overlaps]
+        if definition.overlaps_any is not None:
+            reasons.append(definition.overlaps_any)
+        count = len([reason for reason in reasons if reason.startswith(RECOVERY_PENDING_OVERLAP)])
+        if count:
+            pending.append(f"  {definition.name} ({definition.location}): {count}")
+    if pending:
+        print(
+            f"Error: recovery rules with '# overlaps:' lines that are '{RECOVERY_PENDING_OVERLAP}' "
+            f"(src/parser/peg/grammar/recovery/*.gram):\n"
+            + '\n'.join(pending)
+            + "\n  Change each rule so that it no longer matches in the statement and remove the line, or give the "
+            "reason why the match is not a defect of the rule."
+        )
+        exit(1)
+
+
+# A pattern of literals is looked up in the grammar for at most this many sequences of literals
+RECOVERY_LITERAL_SEQUENCE_LIMIT = 64
+
+
+def recovery_literal_sequences(definition):
+    """The sequences of literals a recovery rule matches, if its pattern is literals and choices of literals and
+    nothing else (no rule reference, no ?, * or +). Empty for any other rule."""
+    choices = []
+    for element in recovery_pattern_elements(definition.pattern):
+        if element[-1].kind == RECOVERY_OPERATOR and element[-1].text in RECOVERY_SUFFIXES:
+            return []
+        literals = recovery_literal_choice(element)
+        if not literals:
+            return []
+        choices.append([literal.upper() for literal in literals])
+    sequences = [[]]
+    for literals in choices:
+        sequences = [sequence + [literal] for sequence in sequences for literal in literals]
+        if len(sequences) > RECOVERY_LITERAL_SEQUENCE_LIMIT:
+            return []
+    return [sequence for sequence in sequences if sequence]
+
+
+def grammar_literal_runs(rule):
+    """The literals of a grammar rule that stand directly next to one another in one alternative: what is between
+    them is at most a ?, * or + (the literal can be there), nothing else. A literal behind ! is not part of a run."""
+    runs = [[]]
+    negated = False
+    for token in rule.tokens:
+        if token.type == PEGTokenType.LITERAL and not negated:
+            runs[-1].append(token.text.upper())
+            continue
+        negated = token.type == PEGTokenType.OPERATOR and token.text == '!'
+        if token.type == PEGTokenType.OPERATOR and token.text in RECOVERY_SUFFIXES:
+            continue
+        runs.append([])
+    return [run for run in runs if run]
+
+
+def check_literal_overlaps(definitions, rules):
+    """A recovery rule whose pattern is only literals matches wherever these literals follow one another. If a grammar
+    rule has them next to one another in one alternative, valid statements have them too, and the recovery rule calls
+    them a mistake wherever the parser fails on them for another reason. Such a rule has to say so itself, with an
+    '# overlaps:' line. (This sees literal patterns only; test/api/test_recovery_rule_overlap.cpp searches statements
+    that parse for matches of every rule.)"""
+    runs = [(name, run) for name, rule in rules.items() for run in grammar_literal_runs(rule)]
+    flagged = []
+    for definition in definitions:
+        # a rule that only matches at the start of a statement (^) is not looked at: where in a statement the
+        # literals of a grammar rule can stand is not known here
+        if definition.overlaps or definition.at_statement_start:
+            continue
+        for sequence in recovery_literal_sequences(definition):
+            length = len(sequence)
+            found = next(
+                (
+                    name
+                    for name, run in runs
+                    if any(run[start : start + length] == sequence for start in range(len(run) - length + 1))
+                ),
+                None,
+            )
+            if found:
+                literals = ' '.join(f"'{literal}'" for literal in sequence)
+                flagged.append(
+                    f"{definition.location}: recovery rule {definition.name} matches {literals} and nothing else, "
+                    f"and the grammar rule {found} has these literals next to one another\n  {definition.line}"
+                )
+                break
+    if flagged:
+        raise Exception(
+            '\n'.join(flagged)
+            + "\nA recovery rule like that matches in statements that parse. Give the pattern the context that "
+            "tells the mistake from the valid form, or add a line '# overlaps: <statement that parses and that the "
+            "rule matches in> -- <reason>' above the rule."
+        )
 
 
 def recovery_references(definition, rules, names):
@@ -1124,7 +1262,7 @@ def update_recovery_lock(definitions, rules, restamp):
 
 
 def write_recovery_cases(definitions):
-    """The '# fires:' and '# valid:' statements of the recovery rules, for the test that runs them"""
+    """The '# fires:', '# valid:' and '# overlaps:' statements of the recovery rules, for the tests that run them"""
     entries = []
     for definition in definitions:
         name = cpp_string(definition.name)
@@ -1132,6 +1270,9 @@ def write_recovery_cases(definitions):
         entries += [f"{{{name}, RecoveryRuleCaseKind::VALID, {cpp_string(sql)}}}" for sql in definition.valid]
         if definition.no_valid_form is not None:
             entries.append(f"{{{name}, RecoveryRuleCaseKind::NO_VALID_FORM, {cpp_string(definition.no_valid_form)}}}")
+        entries += [f"{{{name}, RecoveryRuleCaseKind::OVERLAPS, {cpp_string(sql)}}}" for sql, _ in definition.overlaps]
+        if definition.overlaps_any is not None:
+            entries.append(f"{{{name}, RecoveryRuleCaseKind::OVERLAPS_ANY, {cpp_string(definition.overlaps_any)}}}")
     with open(recovery_cases_file, 'w+') as f:
         f.write(
             '''/* THIS FILE WAS AUTOMATICALLY GENERATED BY inline_grammar.py */
@@ -1150,7 +1291,11 @@ enum class RecoveryRuleCaseKind : uint8_t {
 	//! `# valid:` a statement that parses: the valid form of what the rule is about
 	VALID,
 	//! `# valid: none (reason)` there is no valid form; the text is the reason
-	NO_VALID_FORM
+	NO_VALID_FORM,
+	//! `# overlaps: <statement> -- <reason>` a statement that parses and that the pattern of the rule matches in
+	OVERLAPS,
+	//! `# overlaps: * -- <reason>` the rule may match in any statement that parses; the text is the reason
+	OVERLAPS_ANY
 };
 
 struct RecoveryRuleCase {
@@ -1186,8 +1331,11 @@ def write_recovery_table(f, comment, declaration, entries):
     f.write(f"    {row}\n}};\n\n")
 
 
-def write_recovery_grammar(rules, restamp):
+def write_recovery_grammar(rules, restamp, no_pending_overlaps):
     tables, definitions = load_recovery_rules(rules)
+    check_literal_overlaps(definitions, rules)
+    if no_pending_overlaps:
+        check_pending_overlaps(definitions)
     update_recovery_lock(definitions, rules, restamp)
     write_recovery_cases(definitions)
     with open(recovery_target_file, 'w+') as f:
@@ -1289,6 +1437,12 @@ def main():
         help='Record in recovery.lock that the named recovery rules (without a name: all of them) were checked '
         'against the grammar rules they refer to, as these are now',
     )
+    arg_parser.add_argument(
+        '--no-pending-overlaps',
+        action='store_true',
+        default=False,
+        help="Fail if a recovery rule has an '# overlaps:' line whose reason starts with 'pending:'",
+    )
     args = arg_parser.parse_args()
     if args.restamp_recovery is not None and (args.print or args.grammar_file):
         arg_parser.error('--restamp-recovery is part of the generation of the headers: use it without other options')
@@ -1306,7 +1460,7 @@ def main():
             f.write(contents)
         return
 
-    write_recovery_grammar(rules, args.restamp_recovery)
+    write_recovery_grammar(rules, args.restamp_recovery, args.no_pending_overlaps)
 
     with open(target_file, 'w+') as f:
         f.write(

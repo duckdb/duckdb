@@ -10,6 +10,7 @@ CommaJoinWithOn <- 'FROM' TableRef ',' List(TableRef) @ 'ON' => "a comma join ta
 
 # fires: SELECT * FROM t1 OUTER JOIN t2 ON t1.a = t2.a
 # valid: SELECT * FROM t1 LEFT OUTER JOIN t2 ON t1.a = t2.a
+# overlaps: SELECT * FROM t1 LEFT OUTER JOIN t2 ON t1.a = t2.a -- pending: every LEFT, RIGHT and FULL OUTER JOIN
 OuterJoinWithoutSide <- @ 'OUTER' 'JOIN' => "OUTER JOIN needs a side: LEFT JOIN, RIGHT JOIN or FULL JOIN"
 
 # fires: SELECT * FROM t LEFT INNER JOIN t2 ON t.a = t2.a
@@ -22,8 +23,12 @@ UsingWithoutParentheses <- 'JOIN' InnerTableRef 'USING' @ column:Identifier => "
 
 # fires: SELECT * FROM t1 CROSS JOIN t2 ON t1.a = t2.a
 # valid: SELECT * FROM t1 CROSS JOIN t2
+# overlaps: * -- pending: the ON of an enclosing PIVOT; USING after the table is read as its alias
+# overlaps: SELECT * FROM (PIVOT t1 CROSS JOIN t2 ON a USING sum(b)) -- pending: the ON of an enclosing PIVOT; USING after the table is read as its alias
 CrossJoinWithCondition <- 'CROSS' 'JOIN' InnerTableRef @ keyword:('ON' / 'USING') => "CROSS JOIN takes no condition; for a join with a condition use JOIN ... {keyword} ..."
 
 # fires: SELECT * FROM t POSITIONAL JOIN t2 ON t.a = t2.a
 # valid: SELECT * FROM t POSITIONAL JOIN t2
+# overlaps: * -- pending: the ON of an enclosing PIVOT; USING after the table is read as its alias
+# overlaps: SELECT * FROM (PIVOT t1 POSITIONAL JOIN t2 ON a USING sum(b)) -- pending: the ON of an enclosing PIVOT; USING after the table is read as its alias
 PositionalJoinWithCondition <- 'POSITIONAL' 'JOIN' InnerTableRef @ ('ON' / 'USING') => "POSITIONAL JOIN pairs rows by their position and takes no condition"

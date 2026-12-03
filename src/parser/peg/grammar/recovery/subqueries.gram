@@ -2,6 +2,8 @@
 
 # fires: SELECT * FROM SELECT a FROM t
 # valid: SELECT * FROM (SELECT a FROM t)
+# overlaps: SELECT 1 UNION ALL SELECT 2 -- pending: the SELECT after UNION ALL
+# overlaps: FROM t, SELECT * -- pending: the SELECT of a query that starts with FROM, after a comma join
 SubqueryWithoutParentheses <- keyword:('IN' / 'EXISTS' / 'ANY' / 'ALL' / 'FROM' / 'JOIN' / ',' / '=' / '<>' / '!=' / '<' / '>' / '<=' / '>=') @ 'SELECT' => "a subquery goes in parentheses: {keyword} (SELECT ...)"
 
 # fires: COPY SELECT * FROM t TO 'x.csv'

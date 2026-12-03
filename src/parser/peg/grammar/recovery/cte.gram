@@ -2,10 +2,14 @@
 
 # fires: WITH c (SELECT 1) SELECT * FROM c
 # valid: WITH c AS (SELECT 1) SELECT * FROM c
+# overlaps: WITH c (values) AS (SELECT 1) SELECT * FROM c -- pending: VALUES is read as a column alias of the CTE
+# overlaps: WITH RECURSIVE c (values) AS (SELECT 1) SELECT * FROM c -- pending: VALUES is read as a column alias of the CTE
+# overlaps: WITH 'c' (values) AS (SELECT 1) SELECT * FROM c -- pending: VALUES is read as a column alias of the CTE
 CteWithoutAs <- 'WITH' 'RECURSIVE'? name:ColIdOrString @ '(' RecoveryQueryStart => "a CTE is written name AS (query): {name} AS (...)"
 
 # fires: WITH c AS SELECT 1 DELETE FROM t
 # valid: WITH c AS (SELECT 1) DELETE FROM t
+# overlaps: SELECT * FROM t CROSS JOIN unnest(a) WITH ORDINALITY AS values(v, o) -- pending: WITH ORDINALITY AS in front of an alias named values
 CteWithoutParentheses <- 'WITH' 'RECURSIVE'? name:ColIdOrString ColumnAliases? 'AS' Materialized? @ RecoveryQueryStart => "the query of a CTE goes in parentheses: {name} AS (SELECT ...)"
 
 # fires: WITH c = (SELECT 1) SELECT * FROM c
