@@ -897,7 +897,7 @@ TEST_CASE("Intermediate partition growth preserves the size-driven minimum", "[r
 
 #ifndef DUCKDB_NO_THREADS
 TEST_CASE("Concurrent aggregate sinks preserve results after partition growth", "[radix_ht_sink]") {
-	// 64 hash tables filled to their resize threshold do not fit in a 32-bit address space
+	// Growing 64 hash tables without going external needs a memory limit above 2GB, out of reach for 32-bit
 	if (sizeof(void *) != 8) {
 		return;
 	}
