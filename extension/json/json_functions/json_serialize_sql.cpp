@@ -162,6 +162,8 @@ ScalarFunctionSet JSONFunctions::GetSerializeSqlFunction() {
 	ScalarFunction func({}, LogicalType::JSON(), JsonSerializeFunction, JsonSerializeBind, nullptr,
 	                    JSONFunctionLocalState::Init);
 	func.GetProperties().SetRequiresExpressionNames(true);
+	// the statement is parsed with the parser options of the session
+	func.SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY);
 
 	func.GetSignature()
 	    .AddParameter("sql", LogicalType::VARCHAR)
