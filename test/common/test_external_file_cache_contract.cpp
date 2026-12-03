@@ -366,7 +366,16 @@ TEST_CASE("Named secret cache identity follows resolved settings", "[external_fi
 	type.name = "s3";
 	type.deserializer = KeyValueSecret::Deserialize<KeyValueSecret>;
 	type.default_provider = "config";
-	manager.RegisterSecretType(type);
+	bool registered = false;
+	for (const auto &existing : manager.AllSecretTypes()) {
+		if (existing.name == type.name) {
+			registered = true;
+			break;
+		}
+	}
+	if (!registered) {
+		manager.RegisterSecretType(type);
+	}
 	auto install = [&](const string &name, const string &endpoint,
 	                   const string &credential = "cache-contract-private-credential") {
 		auto secret = make_uniq<KeyValueSecret>(vector<string> {"s3://"}, type.name, "config", Identifier(name));
