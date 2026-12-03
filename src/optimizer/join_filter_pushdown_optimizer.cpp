@@ -636,13 +636,11 @@ void FilterTargetFinder::FindJoinFilterTargets(LogicalOperator &op, const Filter
 	if (!inner) {
 		const auto join_type = op.Cast<LogicalComparisonJoin>().join_type;
 		if (FilterTargetPreservesRightInput(join_type)) {
-			vector<FilterTarget> right_targets;
+			FilterTargets right_targets(targets.collect);
 			FindTargets(*op.children[1], state, right_targets);
 			// An empty build can skip the probe input, including expressions outside the filtered branch.
-			if (!right_targets.empty() && CanSkipSubtree(*op.children[0])) {
-				for (auto &target : right_targets) {
-					targets.push_back(std::move(target));
-				}
+			if (right_targets.found && CanSkipSubtree(*op.children[0])) {
+				targets.Merge(right_targets);
 			}
 			return;
 		}
