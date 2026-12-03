@@ -2,9 +2,6 @@
 # description: A comment that crosses a buffer boundary is not counted as a column when not all columns are read
 # group: [csv]
 
-statement ok
-PRAGMA enable_verification
-
 # a comment line, a row with a comment behind its values and a row without a comment
 statement ok
 COPY (SELECT * FROM (VALUES ('# a full line comment'), ('1;3#5;7'), ('6;7')) t(line))

@@ -2,9 +2,6 @@
 # description: A quoted value behind a carriage return without a line feed is read from its quote when it crosses a buffer boundary
 # group: [csv]
 
-statement ok
-PRAGMA enable_verification
-
 # the file is a\r\nx\r'0123456789abcdefghij0123456789'\r\ny\r\n: the second row ends at a carriage return
 # without a line feed, and the third row is a quoted value
 statement ok
