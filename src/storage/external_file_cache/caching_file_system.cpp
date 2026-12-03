@@ -453,7 +453,9 @@ FileBufferHandleGroup CachingFileHandle::Read(const idx_t nr_bytes, const idx_t 
 FileBufferHandleGroup CachingFileHandle::Read(const idx_t nr_bytes, const idx_t location,
                                               const vector<FileRange> &absorb_ranges) {
 	auto result = ReadInternal(nr_bytes, location, absorb_ranges, ReadMode::ALLOW_IO);
-	D_ASSERT(result);
+	if (!result) {
+		throw InternalException("CachingFileHandle::Read did not acquire the requested blocks");
+	}
 	return std::move(*result);
 }
 
