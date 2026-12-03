@@ -1,15 +1,163 @@
-#include "duckdb/function/variant/variant_structure.hpp"
-
 #include "duckdb/common/array.hpp"
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/helper.hpp"
 #include "duckdb/common/limits.hpp"
+#include "duckdb/common/optional.hpp"
+#include "duckdb/common/optional_idx.hpp"
+#include "duckdb/common/string_map_set.hpp"
 #include "duckdb/common/types/variant/variant_builder.hpp"
+#include "duckdb/common/types/variant_iterator.hpp"
+#include "duckdb/common/unique_ptr.hpp"
 #include "duckdb/function/scalar/variant_functions.hpp"
 
 #include <algorithm>
 
 namespace duckdb {
+
+namespace {
+//! The union of the domains of the numeric types merged at one position of a structure
+struct VariantNumericDomain {
+	//! The widest signed and unsigned integer types, in bits (0 if there are none)
+	uint8_t signed_bits = 0;
+	uint8_t unsigned_bits = 0;
+	//! The widest integral part (width - scale) and scale of the DECIMALs
+	uint32_t decimal_digits = 0;
+	uint32_t decimal_scale = 0;
+	bool has_decimal = false;
+	bool has_float = false;
+	bool has_double = false;
+
+	//! Adds the domain of a numeric type other than DECIMAL, returns false if the type is not one
+	bool TryAddType(LogicalTypeId type);
+	void AddDecimal(uint32_t width, uint32_t scale);
+	void Merge(const VariantNumericDomain &other);
+	//! Gets the narrowest type that represents the domain exactly, returns false if there is none
+	bool TryGetType(LogicalTypeId &type, uint32_t &width, uint32_t &scale) const;
+};
+
+//! The kind of a position in a VariantStructure
+enum class VariantStructureKind : uint8_t { NULL_VALUE, PRIMITIVE, NUMERIC, OBJECT, ARRAY, INCOMPATIBLE };
+
+//! Accumulates the structure of VARIANT values, as returned by variant_structure.
+//! Merging is commutative and associative, so the result does not depend on the order of the merged values. Both
+//! merging and emitting use an explicit stack, so the nesting depth is not bounded by the thread stack.
+class VariantStructure {
+public:
+	//! Clears the structure, keeping its allocations
+	void Reset();
+	//! Whether nothing has been merged since the last reset
+	bool IsEmpty() const {
+		return node_count == 0;
+	}
+	//! Merges the structure of 'value', its object keys must outlive the structure
+	void Merge(const VariantNode &value);
+	//! Emits the structure as a VARIANT value, the structure must not be empty
+	void Emit(VariantBuilder &builder);
+
+private:
+	//! A field of an OBJECT structure node
+	struct StructureChild {
+		string_t key;
+		idx_t node_idx;
+	};
+
+	//! A structure node represents a subtree of the structure
+	struct StructureNode {
+	public:
+		VariantStructureKind kind = VariantStructureKind::NULL_VALUE;
+		//! PRIMITIVE: the type (never DECIMAL)
+		LogicalTypeId type = LogicalTypeId::SQLNULL;
+		//! NUMERIC: the union of the merged numeric domains
+		VariantNumericDomain numeric;
+		//! ARRAY: the structure shared by all elements
+		optional_idx array_child;
+		//! OBJECT: the structure of each field
+		vector<StructureChild> object_children;
+
+	public:
+		void Reset();
+		//! Returns whether the children of the container must be merged
+		bool MergeContainer(VariantStructureKind kind_p);
+		//! Merges a non-container type other than DECIMAL, numeric types are widened to one that holds all values
+		void MergePrimitive(LogicalTypeId type_p);
+		void MergeDecimal(uint32_t width, uint32_t scale);
+		//! Returns whether the field exists, 'pos' is set to its position or to where it must be added
+		bool FindField(const string_t &key, idx_t cursor, idx_t &pos) const;
+		//! Adds a field at the position found by FindField, returns its final position
+		idx_t AddField(const string_t &key, idx_t node_idx, idx_t pos);
+		void SortFields();
+
+	private:
+		void MergeNumeric(const VariantNumericDomain &domain);
+		void MarkIncompatible();
+		void ResetChildren();
+
+	private:
+		//! Whether 'object_children' is sorted by key, otherwise 'field_map' indexes it
+		bool fields_sorted = true;
+		//! The number of fields moved by inserting fields in place
+		idx_t moved_fields = 0;
+		//! Maps a key to its position in 'object_children', kept across resets to reuse its allocation
+		unique_ptr<string_map_t<idx_t>> field_map;
+	};
+
+	//! Tracks one input container (OBJECT or ARRAY) whose children are merged into a structure node
+	struct MergeFrame {
+		void Initialize(const VariantNode &value, idx_t node_idx_p);
+
+		idx_t node_idx = 0;
+		idx_t child_idx = 0;
+		//! OBJECT: the position in the children of the structure node after the last merged key
+		idx_t cursor = 0;
+		vector<VariantObjectEntry> object_children;
+		optional<VariantArrayIterator> array_children;
+	};
+	//! Tracks one output container whose children are being emitted
+	struct EmitFrame {
+		idx_t block;
+		idx_t child_idx;
+		idx_t node_idx;
+		bool is_array;
+	};
+
+private:
+	//! The returned reference is invalidated by CreateNode
+	StructureNode &Node(idx_t node_idx) {
+		D_ASSERT(node_idx < node_count);
+		return nodes[node_idx];
+	}
+	//! May reallocate 'nodes', invalidating references into it
+	idx_t CreateNode();
+	idx_t GetOrCreateRoot();
+	idx_t GetOrCreateArrayChild(idx_t node_idx);
+	//! Returns the structure node of 'key' in the object node of the frame
+	idx_t GetOrCreateField(MergeFrame &frame, const string_t &key);
+	MergeFrame &TopMergeFrame() {
+		D_ASSERT(merge_depth > 0);
+		return merge_stack[merge_depth - 1];
+	}
+	void PushMergeFrame(const VariantNode &value, idx_t node_idx);
+	void PopMergeFrame() {
+		D_ASSERT(merge_depth > 0);
+		merge_depth--;
+	}
+	bool MergeValue(idx_t node_idx, const VariantNode &value);
+	//! Merges a value of a known type, 'value' is only read for containers and DECIMALs
+	bool MergeValue(idx_t node_idx, LogicalTypeId type, const VariantNode &value);
+	bool NextChild(MergeFrame &frame, VariantNode &child_value, idx_t &child_idx);
+	void EmitNode(idx_t node_idx, VariantBuilder &builder);
+
+private:
+	//! The nodes [0, node_count) hold the structure, the root is node 0
+	vector<StructureNode> nodes;
+	idx_t node_count = 0;
+	//! The frames [0, merge_depth) are the containers being traversed
+	vector<MergeFrame> merge_stack;
+	idx_t merge_depth = 0;
+	vector<EmitFrame> emit_stack;
+};
+
+} // namespace
 
 //===--------------------------------------------------------------------===//
 // Numeric domains
@@ -44,88 +192,83 @@ uint32_t UnsignedDigits(idx_t bits) {
 	return bits == 64 ? 20 : SignedDigits(bits);
 }
 
-VariantLogicalType SignedType(idx_t bits) {
+LogicalTypeId SignedType(idx_t bits) {
 	switch (bits) {
 	case 8:
-		return VariantLogicalType::INT8;
+		return LogicalTypeId::TINYINT;
 	case 16:
-		return VariantLogicalType::INT16;
+		return LogicalTypeId::SMALLINT;
 	case 32:
-		return VariantLogicalType::INT32;
+		return LogicalTypeId::INTEGER;
 	case 64:
-		return VariantLogicalType::INT64;
+		return LogicalTypeId::BIGINT;
 	default:
 		D_ASSERT(bits == 128);
-		return VariantLogicalType::INT128;
+		return LogicalTypeId::HUGEINT;
 	}
 }
 
-VariantLogicalType UnsignedType(idx_t bits) {
+LogicalTypeId UnsignedType(idx_t bits) {
 	switch (bits) {
 	case 8:
-		return VariantLogicalType::UINT8;
+		return LogicalTypeId::UTINYINT;
 	case 16:
-		return VariantLogicalType::UINT16;
+		return LogicalTypeId::USMALLINT;
 	case 32:
-		return VariantLogicalType::UINT32;
+		return LogicalTypeId::UINTEGER;
 	case 64:
-		return VariantLogicalType::UINT64;
+		return LogicalTypeId::UBIGINT;
 	default:
 		D_ASSERT(bits == 128);
-		return VariantLogicalType::UINT128;
+		return LogicalTypeId::UHUGEINT;
 	}
 }
 
 } // namespace
 
-bool VariantNumericDomain::TryAdd(VariantLogicalType type, const VariantNode &value) {
-	if (type != VariantLogicalType::DECIMAL) {
-		return TryAddType(type);
-	}
-	const auto properties = value.GetDecimalProperties();
-	D_ASSERT(properties.scale <= properties.width);
+void VariantNumericDomain::AddDecimal(uint32_t width, uint32_t scale) {
+	D_ASSERT(scale <= width);
 	has_decimal = true;
-	Widen(decimal_digits, properties.width - properties.scale);
-	Widen(decimal_scale, properties.scale);
-	return true;
+	Widen(decimal_digits, width - scale);
+	Widen(decimal_scale, scale);
 }
 
-bool VariantNumericDomain::TryAddType(VariantLogicalType type) {
+bool VariantNumericDomain::TryAddType(LogicalTypeId type) {
 	switch (type) {
-	case VariantLogicalType::INT8:
+	case LogicalTypeId::TINYINT:
 		Widen<uint8_t>(signed_bits, 8);
 		return true;
-	case VariantLogicalType::INT16:
+	case LogicalTypeId::SMALLINT:
 		Widen<uint8_t>(signed_bits, 16);
 		return true;
-	case VariantLogicalType::INT32:
+	case LogicalTypeId::INTEGER:
 		Widen<uint8_t>(signed_bits, 32);
 		return true;
-	case VariantLogicalType::INT64:
+	case LogicalTypeId::BIGINT:
 		Widen<uint8_t>(signed_bits, 64);
 		return true;
-	case VariantLogicalType::INT128:
+	case LogicalTypeId::HUGEINT:
 		Widen<uint8_t>(signed_bits, 128);
 		return true;
-	case VariantLogicalType::UINT8:
+	case LogicalTypeId::UTINYINT:
 		Widen<uint8_t>(unsigned_bits, 8);
 		return true;
-	case VariantLogicalType::UINT16:
+	case LogicalTypeId::USMALLINT:
 		Widen<uint8_t>(unsigned_bits, 16);
 		return true;
-	case VariantLogicalType::UINT32:
+	case LogicalTypeId::UINTEGER:
 		Widen<uint8_t>(unsigned_bits, 32);
 		return true;
-	case VariantLogicalType::UINT64:
+	case LogicalTypeId::UBIGINT:
 		Widen<uint8_t>(unsigned_bits, 64);
 		return true;
-	case VariantLogicalType::UINT128:
+	case LogicalTypeId::UHUGEINT:
 		Widen<uint8_t>(unsigned_bits, 128);
 		return true;
-	case VariantLogicalType::FLOAT:
+	case LogicalTypeId::FLOAT:
 		has_float = true;
 		return true;
-	case VariantLogicalType::DOUBLE:
+	case LogicalTypeId::DOUBLE:
 		has_double = true;
 		return true;
 	default:
@@ -143,18 +286,18 @@ void VariantNumericDomain::Merge(const VariantNumericDomain &other) {
 	has_double = has_double || other.has_double;
 }
 
-bool VariantNumericDomain::TryGetType(VariantLogicalType &type, uint32_t &width, uint32_t &scale) const {
+bool VariantNumericDomain::TryGetType(LogicalTypeId &type, uint32_t &width, uint32_t &scale) const {
 	if (has_float || has_double) {
 		// floating point types represent integers exactly up to 2^24 (FLOAT) and 2^53 (DOUBLE), but no fractions
 		if (decimal_scale > 0) {
 			return false;
 		}
 		if (!has_double && signed_bits <= 16 && unsigned_bits <= 16 && decimal_digits <= 7) {
-			type = VariantLogicalType::FLOAT;
+			type = LogicalTypeId::FLOAT;
 			return true;
 		}
 		if (signed_bits <= 32 && unsigned_bits <= 32 && decimal_digits <= 15) {
-			type = VariantLogicalType::DOUBLE;
+			type = LogicalTypeId::DOUBLE;
 			return true;
 		}
 		return false;
@@ -165,7 +308,7 @@ bool VariantNumericDomain::TryGetType(VariantLogicalType &type, uint32_t &width,
 		if (decimal_width > NumericLimits<uint32_t>::Maximum()) {
 			return false;
 		}
-		type = VariantLogicalType::DECIMAL;
+		type = LogicalTypeId::DECIMAL;
 		width = NumericCast<uint32_t>(decimal_width);
 		scale = decimal_scale;
 		return true;
@@ -179,7 +322,7 @@ bool VariantNumericDomain::TryGetType(VariantLogicalType &type, uint32_t &width,
 	const auto bits = MaxValue<idx_t>(signed_bits, 2 * idx_t(unsigned_bits));
 	if (bits > 128) {
 		// a UINT128 and a signed integer, which only a DECIMAL holds
-		type = VariantLogicalType::DECIMAL;
+		type = LogicalTypeId::DECIMAL;
 		width = integer_digits;
 		scale = 0;
 		return true;
@@ -194,13 +337,13 @@ bool VariantNumericDomain::TryGetType(VariantLogicalType &type, uint32_t &width,
 namespace {
 
 //! Fields are inserted in place, keeping them sorted, while the inserts moved at most this many fields per field
-constexpr idx_t MAX_MOVES_PER_FIELD = 8;
+constexpr idx_t MAX_MOVES_PER_FIELD = 256;
 
 } // namespace
 
 void VariantStructure::StructureNode::Reset() {
 	kind = VariantStructureKind::NULL_VALUE;
-	type = VariantLogicalType::VARIANT_NULL;
+	type = LogicalTypeId::SQLNULL;
 	numeric = VariantNumericDomain();
 	ResetChildren();
 }
@@ -232,9 +375,10 @@ bool VariantStructure::StructureNode::MergeContainer(VariantStructureKind kind_p
 	return false;
 }
 
-void VariantStructure::StructureNode::MergePrimitive(VariantLogicalType type_p, const VariantNode &value) {
+void VariantStructure::StructureNode::MergePrimitive(LogicalTypeId type_p) {
+	D_ASSERT(type_p != LogicalTypeId::DECIMAL);
 	// one type is kept as is, numeric domains are only merged once different numeric types (or DECIMALs) meet
-	if (kind == VariantStructureKind::NULL_VALUE && type_p != VariantLogicalType::DECIMAL) {
+	if (kind == VariantStructureKind::NULL_VALUE) {
 		kind = VariantStructureKind::PRIMITIVE;
 		type = type_p;
 		return;
@@ -243,10 +387,20 @@ void VariantStructure::StructureNode::MergePrimitive(VariantLogicalType type_p, 
 		return;
 	}
 	VariantNumericDomain domain;
-	if (!domain.TryAdd(type_p, value)) {
+	if (!domain.TryAddType(type_p)) {
 		MarkIncompatible();
 		return;
 	}
+	MergeNumeric(domain);
+}
+
+void VariantStructure::StructureNode::MergeDecimal(uint32_t width, uint32_t scale) {
+	VariantNumericDomain domain;
+	domain.AddDecimal(width, scale);
+	MergeNumeric(domain);
+}
+
+void VariantStructure::StructureNode::MergeNumeric(const VariantNumericDomain &domain) {
 	if (kind == VariantStructureKind::PRIMITIVE) {
 		// a PRIMITIVE is never a DECIMAL, so its domain does not depend on its values
 		if (!numeric.TryAddType(type)) {
@@ -324,7 +478,7 @@ void VariantStructure::MergeFrame::Initialize(const VariantNode &value, idx_t no
 	child_idx = 0;
 	cursor = 0;
 	object_children.clear();
-	if (value.GetTypeId() == VariantLogicalType::OBJECT) {
+	if (value.GetTypeId() == LogicalTypeId::STRUCT) {
 		array_children.reset();
 		for (const auto &entry : value.GetObjectChildren()) {
 			object_children.push_back(entry);
@@ -339,13 +493,17 @@ void VariantStructure::MergeFrame::Initialize(const VariantNode &value, idx_t no
 //===--------------------------------------------------------------------===//
 namespace {
 
-const string_t &GetTypeName(VariantLogicalType type) {
+//! The name of the VARIANT encoding of a type, as returned by variant_typeof
+const string_t &GetTypeName(LogicalTypeId type) {
 	static const auto names = [] {
-		array<string_t, static_cast<idx_t>(VariantLogicalType::ENUM_SIZE)> result;
+		array<string_t, static_cast<idx_t>(NumericLimits<uint8_t>::Maximum()) + 1> result;
 		for (idx_t i = 0; i < result.size(); i++) {
-			result[i] = string_t(EnumUtil::ToChars(static_cast<VariantLogicalType>(i)));
+			VariantLogicalType variant_type;
+			if (TryVariantTypeFromLogicalTypeId(static_cast<LogicalTypeId>(i), variant_type)) {
+				result[i] = string_t(EnumUtil::ToChars(variant_type));
+			}
 		}
-		result[static_cast<idx_t>(VariantLogicalType::BOOL_TRUE)] = string_t("BOOLEAN");
+		result[static_cast<idx_t>(LogicalTypeId::BOOLEAN)] = string_t("BOOLEAN");
 		return result;
 	}();
 	return names[static_cast<idx_t>(type)];
@@ -439,27 +597,35 @@ void VariantStructure::PushMergeFrame(const VariantNode &value, idx_t node_idx) 
 
 //! Merges 'value' into the structure node, returns whether 'value' is a container that must be traversed
 bool VariantStructure::MergeValue(idx_t node_idx, const VariantNode &value) {
-	auto &node = Node(node_idx);
-	if (node.kind == VariantStructureKind::INCOMPATIBLE || value.IsNull() || value.IsMissing()) {
+	if (value.IsNull() || value.IsMissing()) {
 		return false;
 	}
-	const auto type = value.GetTypeId();
-	switch (type) {
-	case VariantLogicalType::VARIANT_NULL:
+	return MergeValue(node_idx, value.GetTypeId(), value);
+}
+
+bool VariantStructure::MergeValue(idx_t node_idx, LogicalTypeId type, const VariantNode &value) {
+	auto &node = Node(node_idx);
+	if (node.kind == VariantStructureKind::INCOMPATIBLE) {
 		return false;
-	case VariantLogicalType::OBJECT:
+	}
+	switch (type) {
+	case LogicalTypeId::SQLNULL:
+		return false;
+	case LogicalTypeId::STRUCT:
 		return node.MergeContainer(VariantStructureKind::OBJECT);
-	case VariantLogicalType::ARRAY:
+	case LogicalTypeId::LIST:
 		if (!node.MergeContainer(VariantStructureKind::ARRAY)) {
 			return false;
 		}
 		GetOrCreateArrayChild(node_idx);
 		return true;
-	case VariantLogicalType::BOOL_FALSE:
-		node.MergePrimitive(VariantLogicalType::BOOL_TRUE, value);
+	case LogicalTypeId::DECIMAL: {
+		const auto properties = value.GetDecimalProperties();
+		node.MergeDecimal(properties.width, properties.scale);
 		return false;
+	}
 	default:
-		node.MergePrimitive(type, value);
+		node.MergePrimitive(type);
 		return false;
 	}
 }
@@ -472,8 +638,18 @@ bool VariantStructure::NextChild(MergeFrame &frame, VariantNode &child_value, id
 			if (Node(child_idx).kind == VariantStructureKind::INCOMPATIBLE) {
 				return false;
 			}
-			child_value = (*frame.array_children)[frame.child_idx++];
-			if (MergeValue(child_idx, child_value)) {
+			const auto i = frame.child_idx++;
+			// only containers and DECIMALs need a cursor for the element
+			const auto type = frame.array_children->GetTypeId(i);
+			if (type == LogicalTypeId::SQLNULL) {
+				continue;
+			}
+			if (type != LogicalTypeId::STRUCT && type != LogicalTypeId::LIST && type != LogicalTypeId::DECIMAL) {
+				Node(child_idx).MergePrimitive(type);
+				continue;
+			}
+			child_value = (*frame.array_children)[i];
+			if (MergeValue(child_idx, type, child_value)) {
 				return true;
 			}
 		}
@@ -548,12 +724,12 @@ void VariantStructure::EmitNode(idx_t node_idx, VariantBuilder &builder) {
 		builder.EmitString(GetTypeName(node.type));
 		return;
 	case VariantStructureKind::NUMERIC: {
-		VariantLogicalType type;
+		LogicalTypeId type;
 		uint32_t width = 0;
 		uint32_t scale = 0;
 		if (!node.numeric.TryGetType(type, width, scale)) {
 			builder.EmitString(VariantTypeName());
-		} else if (type == VariantLogicalType::DECIMAL) {
+		} else if (type == LogicalTypeId::DECIMAL) {
 			EmitDecimalTypeName(builder, width, scale);
 		} else {
 			builder.EmitString(GetTypeName(type));
@@ -594,7 +770,7 @@ public:
 	//! Returns whether the row is a SQL NULL
 	bool Emit(idx_t row, VariantBuilder &builder) {
 		const auto root = variants[row];
-		if (root.IsNull() || root.GetTypeId() == VariantLogicalType::VARIANT_NULL) {
+		if (root.IsNull() || root.GetTypeId() == LogicalTypeId::SQLNULL) {
 			return true;
 		}
 		structure.Reset();

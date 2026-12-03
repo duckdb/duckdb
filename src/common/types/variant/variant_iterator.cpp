@@ -443,6 +443,16 @@ VariantNode VariantArrayIterator::operator[](idx_t i) const {
 	return VariantNode::MakeUnshredded(state_ref, row, state_ref.unshredded.GetValuesIndex(row, base + i));
 }
 
+LogicalTypeId VariantArrayIterator::GetTypeId(idx_t i) const {
+	auto &state_ref = state.get();
+	if (shredded) {
+		const auto element = (*this)[i];
+		return element.IsNull() || element.IsMissing() ? LogicalTypeId::SQLNULL : element.GetTypeId();
+	}
+	auto &unshredded = state_ref.unshredded;
+	return VariantTypeToLogicalTypeId(unshredded.GetTypeId(row, unshredded.GetValuesIndex(row, base + i)));
+}
+
 //===--------------------------------------------------------------------===//
 // VariantObjectIterator
 //===--------------------------------------------------------------------===//
