@@ -420,14 +420,15 @@ physical_plan	<REGEX>:.*Union.*
 
 # nothing at or below the aggregate of a merged branch may be able to fail: the scan of the merged plan returns the rows
 # of all branches, and here the statistics show that the first branch is empty (amount = 21 AND amount * amount < 10),
-# so that on its own it never evaluates the cast that fails for its rows
+# so that on its own it never evaluates the cast that fails for its rows (the statistics stop at a predicate that can
+# fail, so the predicates that prove the branch empty come before the cast)
 query II
-EXPLAIN SELECT amount, count(*) FROM sales WHERE amount = 21 AND (amount * 100)::TINYINT >= 0 AND amount * amount < 10 GROUP BY amount UNION ALL SELECT amount, count(*) FROM sales WHERE amount = 1 AND (amount * 100)::TINYINT >= 0 AND amount * amount < 10 GROUP BY amount ORDER BY ALL;
+EXPLAIN SELECT amount, count(*) FROM sales WHERE amount = 21 AND amount * amount < 10 AND (amount * 100)::TINYINT >= 0 GROUP BY amount UNION ALL SELECT amount, count(*) FROM sales WHERE amount = 1 AND amount * amount < 10 AND (amount * 100)::TINYINT >= 0 GROUP BY amount ORDER BY ALL;
 ----
 physical_plan	<REGEX>:.*Union.*
 
 query II
-SELECT amount, count(*) FROM sales WHERE amount = 21 AND (amount * 100)::TINYINT >= 0 AND amount * amount < 10 GROUP BY amount UNION ALL SELECT amount, count(*) FROM sales WHERE amount = 1 AND (amount * 100)::TINYINT >= 0 AND amount * amount < 10 GROUP BY amount ORDER BY ALL;
+SELECT amount, count(*) FROM sales WHERE amount = 21 AND amount * amount < 10 AND (amount * 100)::TINYINT >= 0 GROUP BY amount UNION ALL SELECT amount, count(*) FROM sales WHERE amount = 1 AND amount * amount < 10 AND (amount * 100)::TINYINT >= 0 GROUP BY amount ORDER BY ALL;
 ----
 1	20
 
