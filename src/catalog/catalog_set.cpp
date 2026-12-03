@@ -380,9 +380,13 @@ bool CatalogSet::AlterEntry(CatalogTransaction transaction, const Identifier &na
 	// push the old entry in the undo buffer for this transaction
 	unique_ptr<CatalogEntry> entry_to_destroy;
 	if (transaction.transaction) {
-		// serialize the AlterInfo into a temporary buffer
+		// serialize the AlterInfo into a temporary buffer: it is read back in memory and written to the WAL with the
+		// database's own options, so it must round-trip everything an alter can carry. This copy no longer rejects
+		// content the database's storage version cannot represent: such feature gates belong in AlterEntry
 		MemoryStream stream(Allocator::Get(transaction.db));
-		BinarySerializer serializer(stream);
+		SerializationOptions options;
+		options.storage_compatibility = StorageCompatibility::Latest();
+		BinarySerializer serializer(stream, options);
 		serializer.Begin();
 		serializer.WriteProperty(100, "column_name", alter_info.GetColumnName());
 		serializer.WriteProperty(101, "alter_info", &alter_info);
@@ -814,6 +818,22 @@ void CatalogSet::Scan(VisibilityBound bound, const std::function<void(CatalogEnt
 
 void CatalogSet::SetDefaultGenerator(unique_ptr<DefaultGenerator> defaults_p) {
 	lock_guard<mutex> lock(catalog_lock);
+	if (defaults && !defaults->created_all_entries) {
+		// Materialize the current generator's entries before replacing it, so that built-in default entries
+		// (e.g. the default coordinate systems) remain resolvable regardless of extension load order
+		auto transaction = CatalogTransaction::GetSystemTransaction(catalog.GetDatabase());
+		for (auto &default_entry : defaults->GetDefaultEntries()) {
+			if (map.GetEntry(default_entry)) {
+				continue;
+			}
+			auto entry = defaults->CreateDefaultEntry(transaction, default_entry);
+			if (!entry) {
+				// this generator requires a client context to create its entries - we cannot materialize them here
+				continue;
+			}
+			CreateCommittedEntry(std::move(entry));
+		}
+	}
 	defaults = std::move(defaults_p);
 }
 

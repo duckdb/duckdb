@@ -8,9 +8,11 @@
 #pragma once
 
 namespace duckdb {
+class Expression;
 class LogicalOperator;
 
-//! Check subquery volatility, excluding the built-in error() but including its arguments.
+//! Check volatility, excluding the built-in error() but including its arguments.
+bool HasVolatileExpressionsIgnoringError(const Expression &expr);
 bool HasVolatileExpressionsIgnoringError(const LogicalOperator &op);
 
 } // namespace duckdb

@@ -1282,7 +1282,7 @@ public:
 			// we try to postpone expanding the glob by only expanding it once we have scanned 1% of the files
 			// check if we have reached AT LEAST 1% of progress
 			idx_t one_percent_min = count_info.count / 100;
-			if (gstate.completed_file_index < one_percent_min) {
+			if (gstate.completed_file_index.load(std::memory_order_relaxed) < one_percent_min) {
 				// we have not - just report 0%
 				return 0.0;
 			}
@@ -1295,9 +1295,10 @@ public:
 			return 100.0;
 		}
 		unique_lock<mutex> parallel_lock(gstate.lock);
-		double total_progress = 100.0 * static_cast<double>(gstate.completed_file_index);
+		auto completed_file_index = gstate.completed_file_index.load(std::memory_order_relaxed);
+		double total_progress = 100.0 * static_cast<double>(completed_file_index);
 		// iterate over the files we haven't completed yet
-		for (idx_t i = gstate.completed_file_index; i <= gstate.file_index && i < gstate.readers.size(); i++) {
+		for (idx_t i = completed_file_index; i <= gstate.file_index && i < gstate.readers.size(); i++) {
 			auto &reader_data_ptr = gstate.readers[i];
 			if (!reader_data_ptr) {
 				continue;
@@ -1324,12 +1325,13 @@ public:
 			}
 			progress_in_file = MaxValue<double>(0.0, MinValue<double>(100.0, progress_in_file));
 			total_progress += progress_in_file;
-			if (i == gstate.completed_file_index && progress_in_file >= 100) {
+			if (i == completed_file_index && progress_in_file >= 100) {
 				// if the progress in this file is 100, we have completed the file
 				// we don't need to check anymore in the next iteration
-				gstate.completed_file_index++;
+				completed_file_index++;
 			}
 		}
+		gstate.completed_file_index.store(completed_file_index, std::memory_order_relaxed);
 		return total_progress / static_cast<double>(total_count);
 	}
 
