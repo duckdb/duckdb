@@ -114,6 +114,12 @@ partial	3	NULL
 
 # Wide decimals use BIGNUM statistics, including keys propagated through a CTE.
 statement ok
+ATTACH '{TEST_DIR}/domain_lineage_wide.db' AS wide (STORAGE_VERSION 'latest');
+
+statement ok
+USE wide;
+
+statement ok
 CREATE TABLE wide_keys AS SELECT i::DECIMAL(50, 0) k FROM range(4) t(i);
 
 statement ok
