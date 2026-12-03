@@ -1,6 +1,7 @@
 #include "catch.hpp"
 #include "duckdb/execution/executor.hpp"
 #include "duckdb/main/query_result.hpp"
+#include "duckdb/parallel/callback_async_task.hpp"
 #include "duckdb/parallel/scan_affinity_queue.hpp"
 #include "duckdb/parallel/scan_read_ahead.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
@@ -240,7 +241,7 @@ TEST_CASE("Scan affinity schedules bounded cached work without async workers", "
 	auto scan = ScanReadAhead::Create(*con.context, ScanReadAheadPolicy::AFFINITY, false, 3);
 	idx_t produced = 0;
 	const idx_t count = 513;
-	auto produce = [&](duckdb::vector<duckdb::unique_ptr<AsyncTask>> &) -> duckdb::unique_ptr<ScanReadAheadJob> {
+	auto produce = [&](AsyncResult &) -> duckdb::unique_ptr<ScanReadAheadJob> {
 		if (produced == count) {
 			return nullptr;
 		}
@@ -277,7 +278,8 @@ TEST_CASE("Scan affinity executes pending reads when no worker is available", "[
 	bool read = false;
 	bool discovered = false;
 	auto scan = ScanReadAhead::Create(*con.context, ScanReadAheadPolicy::AFFINITY, false, 2);
-	auto produce = [&](duckdb::vector<duckdb::unique_ptr<AsyncTask>> &tasks) -> duckdb::unique_ptr<ScanReadAheadJob> {
+	auto produce = [&](AsyncResult &io) -> duckdb::unique_ptr<ScanReadAheadJob> {
+		duckdb::vector<duckdb::unique_ptr<AsyncTask>> tasks;
 		if (produced) {
 			return nullptr;
 		}
@@ -288,6 +290,7 @@ TEST_CASE("Scan affinity executes pending reads when no worker is available", "[
 			return optional_idx(1);
 		};
 		tasks.push_back(make_uniq<TestScanRead>([&]() { read = true; }));
+		io = AsyncResult::FromTasks(std::move(tasks), TaskSchedulerType::ASYNC);
 		return std::move(job);
 	};
 	TableFunctionInput input(nullptr, nullptr, nullptr);
@@ -302,7 +305,7 @@ TEST_CASE("Scan affinity propagates readiness errors and releases reservations",
 	Connection con(db);
 	idx_t destroyed = 0;
 	auto scan = ScanReadAhead::Create(*con.context, ScanReadAheadPolicy::AFFINITY, false, 2);
-	auto produce = [&](duckdb::vector<duckdb::unique_ptr<AsyncTask>> &) -> duckdb::unique_ptr<ScanReadAheadJob> {
+	auto produce = [&](AsyncResult &) -> duckdb::unique_ptr<ScanReadAheadJob> {
 		auto job = make_uniq<ReadyTestJob>(0);
 		job->on_ready = []() -> optional_idx {
 			throw InvalidInputException("readiness failed");
@@ -331,7 +334,8 @@ TEST_CASE("Scan affinity retires pending reads after cancellation or an I/O erro
 	idx_t destroyed = 0;
 	idx_t executed = 0;
 	auto scan = ScanReadAhead::Create(*con.context, ScanReadAheadPolicy::AFFINITY, false, 2);
-	auto produce = [&](duckdb::vector<duckdb::unique_ptr<AsyncTask>> &tasks) -> duckdb::unique_ptr<ScanReadAheadJob> {
+	auto produce = [&](AsyncResult &io) -> duckdb::unique_ptr<ScanReadAheadJob> {
+		duckdb::vector<duckdb::unique_ptr<AsyncTask>> tasks;
 		if (produced == 3) {
 			return nullptr;
 		}
@@ -345,6 +349,7 @@ TEST_CASE("Scan affinity retires pending reads after cancellation or an I/O erro
 				throw IOException("injected pending read failure");
 			}));
 		}
+		io = AsyncResult::FromTasks(std::move(tasks), TaskSchedulerType::ASYNC);
 		return std::move(job);
 	};
 	TableFunctionInput input(nullptr, nullptr, nullptr);
@@ -390,7 +395,7 @@ TEST_CASE("Scan affinity scheduling does not enable prefetch", "[api][storage]")
 	REQUIRE_FALSE(scan->CanScheduleOpen(0));
 	REQUIRE_FALSE(ScanReadAhead::Create(*con.context, ScanReadAheadPolicy::ORDERED, prefetch));
 	idx_t produced = 0;
-	auto produce = [&](duckdb::vector<duckdb::unique_ptr<AsyncTask>> &) -> duckdb::unique_ptr<ScanReadAheadJob> {
+	auto produce = [&](AsyncResult &) -> duckdb::unique_ptr<ScanReadAheadJob> {
 		return produced++ == 0 ? make_uniq<ReadyTestJob>(42) : nullptr;
 	};
 	TableFunctionInput input(nullptr, nullptr, nullptr);
@@ -413,7 +418,8 @@ TEST_CASE("Scan affinity preserves worker demand with shallow read-ahead", "[api
 	idx_t executed = 0;
 	// This pipeline has only three useful workers, independent of the database's thread count.
 	ScanReadAhead scan(*con.context, ScanReadAheadPolicy::AFFINITY, depth, nullptr, true, 2, 3);
-	auto produce = [&](duckdb::vector<duckdb::unique_ptr<AsyncTask>> &tasks) -> duckdb::unique_ptr<ScanReadAheadJob> {
+	auto produce = [&](AsyncResult &io) -> duckdb::unique_ptr<ScanReadAheadJob> {
+		duckdb::vector<duckdb::unique_ptr<AsyncTask>> tasks;
 		auto job = make_uniq<ReadyTestJob>(produced++);
 		job->on_destroy = [&]() {
 			destroyed++;
@@ -421,6 +427,7 @@ TEST_CASE("Scan affinity preserves worker demand with shallow read-ahead", "[api
 		if (job->batch_index != 0) {
 			tasks.push_back(make_uniq<TestScanRead>([&]() { executed++; }));
 		}
+		io = AsyncResult::FromTasks(std::move(tasks), TaskSchedulerType::ASYNC);
 		return std::move(job);
 	};
 	TableFunctionInput input(nullptr, nullptr, nullptr);
@@ -445,7 +452,7 @@ TEST_CASE("Scan affinity releases its memory charge before producing more work",
 	auto scan = ScanReadAhead::Create(*con.context, ScanReadAheadPolicy::AFFINITY, true, 2, 2);
 	REQUIRE(scan);
 	idx_t produced = 0;
-	auto produce = [&](duckdb::vector<duckdb::unique_ptr<AsyncTask>> &) -> duckdb::unique_ptr<ScanReadAheadJob> {
+	auto produce = [&](AsyncResult &) -> duckdb::unique_ptr<ScanReadAheadJob> {
 		if (produced == 17) {
 			return nullptr;
 		}
@@ -479,7 +486,7 @@ TEST_CASE("Read-ahead keeps ordered jobs in batch order", "[api][storage]") {
 	Connection con(db);
 	ScanReadAhead scan(*con.context, ScanReadAheadPolicy::ORDERED, 4, nullptr);
 	idx_t produced = 0;
-	auto produce = [&](duckdb::vector<duckdb::unique_ptr<AsyncTask>> &) -> duckdb::unique_ptr<ScanReadAheadJob> {
+	auto produce = [&](AsyncResult &) -> duckdb::unique_ptr<ScanReadAheadJob> {
 		if (produced == 19) {
 			return nullptr;
 		}
@@ -497,6 +504,45 @@ TEST_CASE("Read-ahead keeps ordered jobs in batch order", "[api][storage]") {
 	}
 }
 
+TEST_CASE("Read-ahead charges resident and pending reads at admission", "[api][storage]") {
+	const auto policy = GENERATE(ScanReadAheadPolicy::ORDERED, ScanReadAheadPolicy::AFFINITY);
+	const idx_t mib = 1024 * 1024;
+	const auto prepared_bytes = GENERATE(idx_t(8), idx_t(32)) * mib;
+	const auto pending_bytes = 4 * mib;
+	const auto metadata_bytes = 2 * mib;
+	DuckDB db(nullptr);
+	Connection con(db);
+	ScanReadAhead scan(*con.context, policy, 4, make_uniq<ManagedAsyncMemoryGovernor>(con.context->GetContext()), true,
+	                   2, 1);
+	bool produced = false;
+	idx_t observed_charge = 0;
+	auto produce = [&](AsyncResult &io) -> duckdb::unique_ptr<ScanReadAheadJob> {
+		if (produced) {
+			return nullptr;
+		}
+		produced = true;
+		auto job = make_uniq<ReadyTestJob>(0);
+		job->memory_usage = metadata_bytes;
+		auto job_ptr = job.get();
+		duckdb::vector<duckdb::unique_ptr<AsyncTask>> tasks;
+		tasks.push_back(
+		    make_uniq<CallbackAsyncTask>([&, job_ptr]() { observed_charge = job_ptr->budget_charge; }, pending_bytes));
+		io = AsyncResult::FromTasks(std::move(tasks), TaskSchedulerType::ASYNC, prepared_bytes);
+		return std::move(job);
+	};
+	TableFunctionInput input(nullptr, nullptr, nullptr);
+	duckdb::unique_ptr<ScanReadAheadJob> job;
+	const auto result = policy == ScanReadAheadPolicy::ORDERED
+	                        ? scan.AcquireJob(*con.context, input, produce, job)
+	                        : scan.AcquireReadyJob(*con.context, input, produce, job, 0);
+	REQUIRE(result == ScanReadAheadAcquire::ACQUIRED);
+	const auto expected = policy == ScanReadAheadPolicy::ORDERED
+	                          ? MaxValue<idx_t>(16 * mib, prepared_bytes + pending_bytes)
+	                          : metadata_bytes + prepared_bytes + pending_bytes;
+	REQUIRE(observed_charge == expected);
+	REQUIRE(job->budget_charge == 0);
+}
+
 #ifndef DUCKDB_NO_THREADS
 TEST_CASE("Scan affinity wakes every parked consumer without another fetch", "[api][storage]") {
 	DuckDB db(nullptr);
@@ -512,7 +558,8 @@ TEST_CASE("Scan affinity wakes every parked consumer without another fetch", "[a
 	idx_t produced = 0;
 	auto scan = ScanReadAhead::Create(*con.context, ScanReadAheadPolicy::AFFINITY, false, 2);
 	ScanReadyReadGuard release_on_exit(con, gate);
-	auto produce = [&](duckdb::vector<duckdb::unique_ptr<AsyncTask>> &reads) -> duckdb::unique_ptr<ScanReadAheadJob> {
+	auto produce = [&](AsyncResult &io) -> duckdb::unique_ptr<ScanReadAheadJob> {
+		duckdb::vector<duckdb::unique_ptr<AsyncTask>> reads;
 		if (produced == 2) {
 			return nullptr;
 		}
@@ -520,6 +567,7 @@ TEST_CASE("Scan affinity wakes every parked consumer without another fetch", "[a
 		if (job->batch_index == 0) {
 			reads.push_back(make_uniq<TestScanRead>([&]() { gate.Read(); }));
 		}
+		io = AsyncResult::FromTasks(std::move(reads), TaskSchedulerType::ASYNC);
 		return std::move(job);
 	};
 	TableFunctionInput synchronous(nullptr, nullptr, nullptr);
@@ -583,7 +631,8 @@ TEST_CASE("Scan affinity resumes queued reads inline after the last running read
 	std::thread::id first_reader, second_reader;
 	idx_t produced = 0;
 	auto scan = ScanReadAhead::Create(*con.context, ScanReadAheadPolicy::AFFINITY, false, 2);
-	auto produce = [&](duckdb::vector<duckdb::unique_ptr<AsyncTask>> &reads) -> duckdb::unique_ptr<ScanReadAheadJob> {
+	auto produce = [&](AsyncResult &io) -> duckdb::unique_ptr<ScanReadAheadJob> {
+		duckdb::vector<duckdb::unique_ptr<AsyncTask>> reads;
 		if (produced == 2) {
 			return nullptr;
 		}
@@ -600,6 +649,7 @@ TEST_CASE("Scan affinity resumes queued reads inline after the last running read
 				++second_reads;
 			}));
 		}
+		io = AsyncResult::FromTasks(std::move(reads), TaskSchedulerType::ASYNC);
 		return std::move(job);
 	};
 	duckdb::unique_ptr<ScanReadAheadJob> first_job;
@@ -674,7 +724,8 @@ TEST_CASE("Scan affinity reschedule errors reach the active submitted query", "[
 	idx_t produced = 0;
 	auto scan = ScanReadAhead::Create(*con.context, ScanReadAheadPolicy::AFFINITY, false, 2);
 	ScanReadyReadGuard release_on_exit(con, gate);
-	auto produce = [&](duckdb::vector<duckdb::unique_ptr<AsyncTask>> &reads) -> duckdb::unique_ptr<ScanReadAheadJob> {
+	auto produce = [&](AsyncResult &io) -> duckdb::unique_ptr<ScanReadAheadJob> {
+		duckdb::vector<duckdb::unique_ptr<AsyncTask>> reads;
 		if (produced == 2) {
 			return nullptr;
 		}
@@ -685,6 +736,7 @@ TEST_CASE("Scan affinity reschedule errors reach the active submitted query", "[
 		if (job->batch_index == 0) {
 			reads.push_back(make_uniq<TestScanRead>([&]() { gate.Read(); }));
 		}
+		io = AsyncResult::FromTasks(std::move(reads), TaskSchedulerType::ASYNC);
 		return std::move(job);
 	};
 	TableFunctionInput synchronous(nullptr, nullptr, nullptr);
@@ -753,7 +805,8 @@ TEST_CASE("Scan affinity consumes cached work while a read is pending", "[api][s
 	std::atomic<bool> read_done {false};
 	idx_t produced = 0;
 	auto scan = ScanReadAhead::Create(*con.context, ScanReadAheadPolicy::AFFINITY, false, 2);
-	auto produce = [&](duckdb::vector<duckdb::unique_ptr<AsyncTask>> &tasks) -> duckdb::unique_ptr<ScanReadAheadJob> {
+	auto produce = [&](AsyncResult &io) -> duckdb::unique_ptr<ScanReadAheadJob> {
+		duckdb::vector<duckdb::unique_ptr<AsyncTask>> tasks;
 		if (produced == 2) {
 			return nullptr;
 		}
@@ -772,6 +825,7 @@ TEST_CASE("Scan affinity consumes cached work while a read is pending", "[api][s
 				return read_done ? optional_idx(1) : optional_idx();
 			};
 		}
+		io = AsyncResult::FromTasks(std::move(tasks), TaskSchedulerType::ASYNC);
 		return std::move(job);
 	};
 	TableFunctionInput input(nullptr, nullptr, nullptr);
@@ -843,7 +897,8 @@ TEST_CASE("Scan affinity teardown joins readiness publication", "[api][storage]"
 	std::atomic<bool> drained {false};
 	idx_t produced = 0;
 	auto scan = ScanReadAhead::Create(*con.context, ScanReadAheadPolicy::AFFINITY, false, 2);
-	auto produce = [&](duckdb::vector<duckdb::unique_ptr<AsyncTask>> &tasks) -> duckdb::unique_ptr<ScanReadAheadJob> {
+	auto produce = [&](AsyncResult &io) -> duckdb::unique_ptr<ScanReadAheadJob> {
+		duckdb::vector<duckdb::unique_ptr<AsyncTask>> tasks;
 		if (produced == 2) {
 			return nullptr;
 		}
@@ -865,6 +920,7 @@ TEST_CASE("Scan affinity teardown joins readiness publication", "[api][storage]"
 				return optional_idx(1);
 			};
 		}
+		io = AsyncResult::FromTasks(std::move(tasks), TaskSchedulerType::ASYNC);
 		return std::move(job);
 	};
 	TableFunctionInput input(nullptr, nullptr, nullptr);
@@ -915,8 +971,8 @@ TEST_CASE("Scan affinity delivers every assignment from concurrent producers", "
 	for (idx_t worker = 0; worker < workers.size(); worker++) {
 		workers[worker] = std::thread([&, worker]() {
 			TableFunctionInput input(nullptr, nullptr, nullptr);
-			auto produce =
-			    [&](duckdb::vector<duckdb::unique_ptr<AsyncTask>> &tasks) -> duckdb::unique_ptr<ScanReadAheadJob> {
+			auto produce = [&](AsyncResult &io) -> duckdb::unique_ptr<ScanReadAheadJob> {
+				duckdb::vector<duckdb::unique_ptr<AsyncTask>> tasks;
 				auto id = next.fetch_add(1);
 				if (id >= 1001) {
 					return nullptr;
@@ -932,6 +988,7 @@ TEST_CASE("Scan affinity delivers every assignment from concurrent producers", "
 				if (reads) {
 					tasks.push_back(make_uniq<TestScanRead>([ready]() { *ready = true; }));
 				}
+				io = AsyncResult::FromTasks(std::move(tasks), TaskSchedulerType::ASYNC);
 				return std::move(job);
 			};
 			while (true) {

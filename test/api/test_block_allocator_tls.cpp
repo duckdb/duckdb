@@ -3318,7 +3318,7 @@ TEST_CASE("Native scan affinity routes jobs by distinct loaded pool blocks", "[a
 
 	auto scan = ScanReadAhead::Create(*con.context, ScanReadAheadPolicy::AFFINITY, false, 2);
 	idx_t produced = 0;
-	auto produce = [&](vector<unique_ptr<AsyncTask>> &) -> unique_ptr<ScanReadAheadJob> {
+	auto produce = [&](AsyncResult &) -> unique_ptr<ScanReadAheadJob> {
 		if (produced == 3) {
 			return nullptr;
 		}

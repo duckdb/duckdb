@@ -1007,11 +1007,12 @@ public:
 		return MultiFileDecodeResult::JOB_FINISHED;
 	}
 
-	//! Claims the next job and schedules its I/O, filling io_tasks when the I/O was detached to the pool.
+	//! Claims the next job and prepares its I/O for read-ahead admission.
 	//! Returns null when there are no more jobs to produce.
-	static unique_ptr<ScanReadAheadJobWrapper<MultiFileScanJobState>>
-	ProduceJob(ClientContext &context, const MultiFileBindData &bind_data, MultiFileGlobalState &gstate,
-	           vector<unique_ptr<AsyncTask>> &io_tasks) {
+	static unique_ptr<ScanReadAheadJobWrapper<MultiFileScanJobState>> ProduceJob(ClientContext &context,
+	                                                                             const MultiFileBindData &bind_data,
+	                                                                             MultiFileGlobalState &gstate,
+	                                                                             AsyncResult &io) {
 		auto job = make_uniq<ScanReadAheadJobWrapper<MultiFileScanJobState>>();
 		// jobs recycle finished scan states, create a fresh one when none was available
 		job->scan_state = gstate.state_pool.TryPop();
@@ -1021,11 +1022,7 @@ public:
 		if (!ClaimNextJob(context, bind_data, gstate, *job)) {
 			return nullptr;
 		}
-		auto scheduled = job->reader->ScheduleIO(context, *gstate.global_state, *job->scan_state);
-		if (scheduled.GetResultType() == AsyncResultType::BLOCKED) {
-			// if we got blocked, we have tasks for the pool
-			io_tasks = scheduled.ExtractAsyncTasks();
-		}
+		io = job->reader->ScheduleIO(context, *gstate.global_state, *job->scan_state);
 		return job;
 	}
 
@@ -1065,9 +1062,7 @@ public:
 		}
 		unique_ptr<ScanReadAheadJob> claimed;
 		auto acquired = read_ahead.AcquireJob(
-		    context, data_p,
-		    [&](vector<unique_ptr<AsyncTask>> &io_tasks) { return ProduceJob(context, bind_data, gstate, io_tasks); },
-		    claimed);
+		    context, data_p, [&](AsyncResult &io) { return ProduceJob(context, bind_data, gstate, io); }, claimed);
 		if (acquired == ScanReadAheadAcquire::EXHAUSTED) {
 			// finish scan states left in the recycle pool so per-file accounting completes
 			auto pooled_states = gstate.state_pool.TakeAll();
