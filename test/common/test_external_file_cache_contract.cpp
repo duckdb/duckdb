@@ -98,6 +98,9 @@ public:
 		memcpy(buffer, bytes.data() + offset, NumericCast<idx_t>(amount));
 		read_operations++;
 		read_bytes += NumericCast<idx_t>(amount);
+		if (after_read) {
+			after_read();
+		}
 	}
 	int64_t Read(FileHandle &handle, void *buffer, int64_t amount) override {
 		auto &h = handle.Cast<ContractFileHandle>();
@@ -127,6 +130,7 @@ public:
 	bool suffix_supported = true;
 	bool track_io = true;
 	std::function<void()> after_suffix;
+	std::function<void()> after_read;
 	atomic<idx_t> stats {0};
 	atomic<idx_t> read_operations {0};
 	atomic<idx_t> read_bytes {0};
@@ -167,9 +171,14 @@ public:
 		auto entry =
 		    context.GetDatabase().GetSecretManager().GetSecretByName(context.GetSystemCatalogTransaction(), name);
 		REQUIRE(entry);
-		const auto endpoint = entry->secret->Cast<KeyValueSecret>().TryGetValue("endpoint").GetValue<string>();
+		const auto endpoint =
+		    entry->secret->Cast<KeyValueSecret>().TryGetValue(Identifier(route_option)).GetValue<string>();
+		opens++;
 		return make_uniq<ContractFileHandle>(*this, info.path, flags, snapshots.at(endpoint));
 	}
+
+	string route_option = "endpoint";
+	idx_t opens = 0;
 };
 
 unique_ptr<const BaseSecret> ContractSecret(const string &endpoint) {
@@ -534,6 +543,138 @@ TEST_CASE("Parquet publishes metadata under its handle's captured secret identit
 	REQUIRE_FALSE(secrets.replacement);
 	require_count(99);
 	require_count(99);
+}
+
+TEST_CASE("Deferred handles bind their first open to the captured credentials",
+          "[external_file_cache][cache-contract][cache-credential-policy]") {
+	for (const bool database_context : {false, true}) {
+		for (const string mode : {"NO_VALIDATION", "VALIDATE_REMOTE", "VALIDATE_ALL"}) {
+			for (const string operation : {"suffix", "range", "seed"}) {
+				for (const string type : {"http", "gcs"}) {
+					for (const bool replace_during_check : {false, true}) {
+						if (type == "gcs" && replace_during_check) {
+							continue;
+						}
+						CAPTURE(database_context, mode, operation, type, replace_during_check);
+						DuckDB db(nullptr);
+						Connection con(db);
+						REQUIRE_NO_FAIL(con.Query("SET GLOBAL validate_external_file_cache='" + mode + "'"));
+						REQUIRE_NO_FAIL(con.Query("SET GLOBAL external_file_cache_remote_max_block_size=64"));
+						auto storage = make_uniq<ReplacingSecretStorage>(*db.instance);
+						auto &secrets = *storage;
+						db.instance->GetSecretManager().LoadSecretStorage(std::move(storage));
+						con.BeginTransaction();
+						auto &context = database_context ? db.instance->GetContext() : con.context->GetContext();
+						auto transaction = context.GetSystemCatalogTransaction();
+						auto make_secret = [&](const string &token) -> unique_ptr<const BaseSecret> {
+							auto secret =
+							    make_uniq<KeyValueSecret>(vector<string> {""}, Identifier(type), "config", "identity");
+							secret->secret_map["bearer_token"] = token;
+							secret->redact_keys.insert("bearer_token");
+							return std::move(secret);
+						};
+						auto install = [&](const string &token) {
+							secrets.StoreSecret(make_secret(token), OnCreateConflict::REPLACE_ON_CONFLICT,
+							                    &transaction);
+						};
+						RoutedContractFileSystem backend;
+						backend.route_option = "bearer_token";
+						auto a = backend.AddSnapshot("a", 80, 'A', true, timestamp_t::infinity());
+						auto b = backend.AddSnapshot("b", 80, 'B', true, timestamp_t::infinity());
+						b->metadata = a->metadata;
+						BoundFileSystem bound(backend, context);
+						CachingFileSystem fs(bound, *db.instance);
+						auto info = ContractInfo("http://cache-contract/credential-replacement", true);
+						info.extended_info->options["secret"] = "identity";
+						install("a");
+						auto handle = fs.OpenFile(context, info, FileFlags::FILE_FLAGS_READ);
+						if (replace_during_check) {
+							secrets.replacement = make_secret("b");
+						} else {
+							install("b");
+						}
+						bool rejected = false;
+						try {
+							if (operation == "suffix") {
+								FileBufferHandleGroup suffix;
+								SuffixReadResult result;
+								handle->TryReadSuffix(8, suffix, result);
+							} else {
+								if (operation == "seed") {
+									handle->SetFileMetadata(a->metadata);
+								}
+								handle->Read(8, 0);
+							}
+						} catch (const IOException &) {
+							rejected = true;
+						}
+						const auto replacement_opens = backend.opens;
+						install("a");
+						auto restored = fs.OpenFile(context, info, FileFlags::FILE_FLAGS_READ);
+						RequireSnapshot(*restored, *a);
+						REQUIRE(rejected);
+						REQUIRE_FALSE(secrets.replacement);
+						if (!replace_during_check) {
+							REQUIRE(replacement_opens == 0);
+						}
+						const auto before = backend.read_operations.load();
+						auto warm = fs.OpenFile(context, info, FileFlags::FILE_FLAGS_READ);
+						RequireSnapshot(*warm, *a);
+						REQUIRE(backend.read_operations.load() == before);
+					}
+				}
+			}
+		}
+	}
+}
+
+TEST_CASE("Borrowed metadata retains response cache prohibitions",
+          "[external_file_cache][cache-contract][cache-credential-policy]") {
+	for (const bool deferred : {true, false}) {
+		for (const bool metadata_accessor : {false, true}) {
+			for (const bool prohibited : {false, true}) {
+				CAPTURE(deferred, metadata_accessor, prohibited);
+				DuckDB db(nullptr);
+				Connection con(db);
+				REQUIRE_NO_FAIL(con.Query("SET validate_external_file_cache='NO_VALIDATION'"));
+				REQUIRE_NO_FAIL(con.Query("SET GLOBAL external_file_cache_remote_max_block_size=64"));
+				ContractFileSystem backend;
+				auto snapshot = backend.AddSnapshot("a", 128, 'A', true, timestamp_t::infinity());
+				BoundFileSystem bound(backend, *con.context);
+				CachingFileSystem fs(bound, *db.instance);
+				auto info = ContractInfo("http://cache-contract/response-policy", false);
+				{
+					auto warmer = fs.OpenFile(*con.context, info, FileFlags::FILE_FLAGS_READ);
+					warmer->Read(8, 0);
+				}
+				info = ContractInfo(info.path, deferred);
+				auto handle = fs.OpenFile(*con.context, info, FileFlags::FILE_FLAGS_READ);
+				if (metadata_accessor) {
+					REQUIRE(handle->GetFileMetadata().file_size == 128);
+				} else {
+					REQUIRE(handle->GetFileSize() == 128);
+				}
+				const auto stats_before = backend.stats.load();
+				backend.after_read = [&]() {
+					if (prohibited) {
+						snapshot->metadata.cache_valid_until = timestamp_t::ninfinity();
+					}
+				};
+				auto data = handle->Read(8, 64);
+				string bytes(8, '\0');
+				data.CopyTo(data_ptr_cast(&bytes[0]), bytes.size());
+				REQUIRE(bytes == string(8, 'A'));
+				if (deferred) {
+					REQUIRE(backend.stats.load() == stats_before);
+				}
+				CHECK(handle->IsCacheReuseProhibited() == prohibited);
+				const auto before = backend.read_operations.load();
+				auto next = fs.OpenFile(*con.context, info, FileFlags::FILE_FLAGS_READ);
+				next->Read(8, 64);
+				REQUIRE((backend.read_operations.load() > before) == prohibited);
+			}
+		}
+	}
 }
 
 } // namespace duckdb

@@ -28,7 +28,8 @@ struct ExternalFileCacheUtil {
 	DUCKDB_API static ExternalFileCacheKeys GetCacheKeys(const OpenFileInfo &info, Context &context);
 	//! Cache identity includes the resolved named secret, whose settings can select a different backend.
 	DUCKDB_API static string GetCacheKey(const OpenFileInfo &info, Context &context);
-	//! Backend identity permits authentication refresh during metadata handoff.
+	DUCKDB_API static bool IsCacheKeyCurrent(const OpenFileInfo &info, Context &context, const string &cache_key);
+	//! Backend identity permits object-store authentication refresh during metadata handoff.
 	DUCKDB_API static string GetBackendKey(const OpenFileInfo &info, Context &context);
 	DUCKDB_API static bool IsBackendKeyCurrent(const OpenFileInfo &info, Context &context, const string &cache_key);
 	//! Get the cache validation mode in order of file open info, execution context (for client-local settings), or

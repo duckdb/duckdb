@@ -45,9 +45,9 @@ static string HashSecret(const OpenFileInfo &info, Context &context, const BaseS
 
 static string CreateCacheKey(const OpenFileInfo &info, Context &context, const BaseSecret &secret,
                              bool include_credentials) {
-	// These filesystem secret types use KeyValueSecret and may rotate authentication during a read.
+	// Object-store credentials may refresh without changing the object snapshot.
 	const auto &type = secret.GetType();
-	if (!include_credentials && (type == "s3" || type == "r2" || type == "gcs" || type == "http")) {
+	if (!include_credentials && (type == "s3" || type == "r2" || type == "gcs")) {
 		const auto &key_value = secret.Cast<KeyValueSecret>();
 		auto routing = make_uniq<KeyValueSecret>(key_value);
 		for (const auto &key : {"key_id", "secret", "session_token", "token", "bearer_token", "refresh_info"}) {
@@ -99,6 +99,11 @@ ExternalFileCacheKeys ExternalFileCacheUtil::GetCacheKeys(const OpenFileInfo &in
 
 string ExternalFileCacheUtil::GetCacheKey(const OpenFileInfo &info, Context &context) {
 	return GetKey(info, context, true);
+}
+
+bool ExternalFileCacheUtil::IsCacheKeyCurrent(const OpenFileInfo &info, Context &context, const string &cache_key) {
+	auto key = TryGetCacheKey(info, context, true);
+	return !key.has_value() || *key == cache_key;
 }
 
 string ExternalFileCacheUtil::GetBackendKey(const OpenFileInfo &info, Context &context) {

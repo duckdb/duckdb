@@ -510,10 +510,6 @@ shared_ptr<FileHandle> CachingFileHandle::TryGetFileHandle() {
 	if (file_handle) {
 		return file_handle;
 	}
-	if (!ExternalFileCacheUtil::IsBackendKeyCurrent(path, context, backend_key)) {
-		throw IOException("The named secret for '%s' changed while the file was open; reopen the file", path.path);
-	}
-
 	return TryOpenFileHandle(cached_file);
 }
 
@@ -540,8 +536,7 @@ shared_ptr<FileHandle> CachingFileHandle::TryOpenFileHandle(shared_ptr<CachedFil
 	// The caching file handle can service parallel block fetch tasks against a single shared FileHandle.
 	// Request parallel access on the underlying filesystem handle to avoid races in implementations that
 	// require explicit opt-in for concurrent pread-style access (e.g., HTTPFS).
-	auto internal_flags = flags | FileFlags::FILE_FLAGS_PARALLEL_ACCESS;
-	auto handle = file_system.OpenFile(path, internal_flags);
+	auto handle = OpenFileHandle();
 	if (!handle) {
 		return nullptr;
 	}
@@ -554,6 +549,20 @@ shared_ptr<FileHandle> CachingFileHandle::TryOpenFileHandle(shared_ptr<CachedFil
 	file_handle = std::move(handle);
 	cached_file = std::move(target);
 	return file_handle;
+}
+
+shared_ptr<FileHandle> CachingFileHandle::OpenFileHandle() {
+	const auto identity_current = has_opened_file
+	                                  ? ExternalFileCacheUtil::IsBackendKeyCurrent(path, context, backend_key)
+	                                  : ExternalFileCacheUtil::IsCacheKeyCurrent(path, context, cache_key);
+	if (!identity_current) {
+		throw IOException("The named secret for '%s' changed while the file was open; reopen the file", path.path);
+	}
+	auto handle = file_system.OpenFile(path, flags | FileFlags::FILE_FLAGS_PARALLEL_ACCESS);
+	if (handle) {
+		has_opened_file = true;
+	}
+	return handle;
 }
 
 CachingFileHandle::CachePublication CachingFileHandle::InitializeFileMetadata(const shared_ptr<FileHandle> &handle,
@@ -624,6 +633,9 @@ CacheValidationInfo CachingFileHandle::GetValidationInfo() {
 		annotated_lock_guard<annotated_shared_mutex> guard(current_cached_file->meta_lock);
 		if (current_cached_file->file_metadata && !current_cached_file->validation_info.IsExpired() &&
 		    (!defer_file_info || MatchesSuppliedFileMetadata(path, *current_cached_file->file_metadata))) {
+			if (defer_file_info || IsRemoteFile()) {
+				InitializeFromCachedMetadata(current_cached_file->validation_info, *current_cached_file->file_metadata);
+			}
 			return current_cached_file->validation_info;
 		}
 	}
@@ -648,6 +660,10 @@ FileMetadata CachingFileHandle::GetFileMetadata() {
 		annotated_lock_guard<annotated_shared_mutex> guard(current_cached_file->meta_lock);
 		if (current_cached_file->file_metadata && !current_cached_file->validation_info.IsExpired() &&
 		    (!defer_file_info || MatchesSuppliedFileMetadata(path, *current_cached_file->file_metadata))) {
+			if (defer_file_info || IsRemoteFile()) {
+				return InitializeFromCachedMetadata(current_cached_file->validation_info,
+				                                    *current_cached_file->file_metadata);
+			}
 			auto metadata = *current_cached_file->file_metadata;
 			metadata.cache_valid_until = current_cached_file->validation_info.cache_valid_until;
 			return metadata;
@@ -660,6 +676,16 @@ FileMetadata CachingFileHandle::GetFileMetadata() {
 	}
 	auto metadata = *source_metadata;
 	metadata.cache_valid_until = validation_info->cache_valid_until;
+	return metadata;
+}
+
+FileMetadata CachingFileHandle::InitializeFromCachedMetadata(const CacheValidationInfo &validation,
+                                                             FileMetadata metadata) {
+	metadata.cache_valid_until = validation.cache_valid_until;
+	SetFileMetadataOptions(path, metadata);
+	file_handle.reset();
+	validation_info = validation;
+	source_metadata = metadata;
 	return metadata;
 }
 
@@ -756,10 +782,7 @@ bool CachingFileHandle::TryReadCachedSuffix(idx_t request_size, const shared_ptr
 			return false;
 		}
 		// Pin subsequent range reads to the snapshot that supplied these bytes.
-		SetFileMetadataOptions(path, cached_metadata);
-		file_handle.reset();
-		validation_info = cached_validation_info;
-		source_metadata = cached_metadata;
+		InitializeFromCachedMetadata(cached_validation_info, cached_metadata);
 	}
 	result.bytes_read = bytes_read;
 	result.metadata = std::move(cached_metadata);
@@ -938,7 +961,7 @@ void CachingFileHandle::SetFileMetadata(FileMetadata metadata, bool preserve_cac
 	file_handle.reset();
 	validation_info.reset();
 	source_metadata.reset();
-	file_handle = file_system.OpenFile(path, flags | FileFlags::FILE_FLAGS_PARALLEL_ACCESS);
+	file_handle = OpenFileHandle();
 	if (!file_handle) {
 		throw IOException("Cannot open file \"%s\": file does not exist", path.path);
 	}
@@ -1127,6 +1150,9 @@ optional<FileBufferHandleGroup> CachingFileHandle::ReadInternal(const idx_t nr_b
 }
 
 void CachingFileHandle::ReadUncached(data_ptr_t buffer, idx_t nr_bytes, idx_t location) {
+	if (defer_file_info) {
+		EnsureFileMetadata();
+	}
 	const idx_t max_block_size = external_file_cache.GetCacheMaxBlockSize(path.path);
 	auto &scheduler = TaskScheduler::GetScheduler(db);
 	// idle worker threads also run async tasks, so the pieces are only sure to run serially without any other thread
