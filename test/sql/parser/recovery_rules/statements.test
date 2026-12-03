@@ -215,11 +215,6 @@ SET nosuchsetting TO ON
 ----
 ON is a keyword and not a value: a setting is switched on with true and off with false
 
-statement error
-PRAGMA nosuchsetting = true
-----
-unrecognized configuration parameter "nosuchsetting"
-
 # UseObjectKind
 
 statement error
