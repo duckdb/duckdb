@@ -1124,9 +1124,9 @@ TEST_CASE("Scan filter SQL export does not bind a default collation that the ses
 	auto extension_directory = TestJoinPath(TestDirectoryPath(), "sql_export_default_collation_extensions");
 	TestDeleteDirectory(extension_directory);
 	TestCreateDirectory(extension_directory);
-	// A collation of an extension that is not loaded, two collations that are not combinable, and a combination with
-	// a part that does not exist.
-	for (auto default_collation : {"de", "sql_export_first.sql_export_second", "nocase.sql_export_missing"}) {
+	// A collation of an extension that is not loaded, one that shares its name with a function of another extension,
+	// two collations that are not combinable, and a combination with a part that does not exist.
+	for (auto default_collation : {"de", "chr", "sql_export_first.sql_export_second", "nocase.sql_export_missing"}) {
 		CAPTURE(default_collation);
 		DBConfig config;
 		config.options.load_extensions = false;
@@ -1170,6 +1170,7 @@ TEST_CASE("Scan filter SQL export does not bind a default collation that the ses
 
 		// the export has loaded no extension
 		REQUIRE_FALSE(db.instance->ExtensionIsLoaded("icu"));
+		REQUIRE_FALSE(db.instance->ExtensionIsLoaded("core_functions"));
 	}
 }
 

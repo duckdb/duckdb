@@ -3,7 +3,7 @@
 #include "duckdb/planner/sql_export/logical_plan_sql_exporter_internal.hpp"
 #include "duckdb/planner/logical_plan_sql_exporter.hpp"
 #include "duckdb/catalog/catalog.hpp"
-#include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -273,10 +273,16 @@ private:
 			// no function is looked up
 			return true;
 		}
+		// The functions are looked up in their schema. A lookup through the catalog loads the extension that registers
+		// a function of a missing name in any schema, and collations share names with functions (chr, ln).
 		auto &catalog = Catalog::GetSystemCatalog(context);
+		auto schema = catalog.GetSchema(context, CollationFunctions::GetSchema(), OnEntryNotFound::RETURN_NULL);
+		if (!schema) {
+			return false;
+		}
+		auto transaction = catalog.GetCatalogTransaction(context);
 		for (auto &part : StringUtil::Split(name, ".")) {
-			QualifiedName function(catalog.GetName(), CollationFunctions::GetSchema(), Identifier(part));
-			if (!catalog.GetEntry<ScalarFunctionCatalogEntry>(context, function, OnEntryNotFound::RETURN_NULL)) {
+			if (!schema->GetEntry(transaction, CatalogType::SCALAR_FUNCTION_ENTRY, Identifier(part))) {
 				return false;
 			}
 		}
