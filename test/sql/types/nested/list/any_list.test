@@ -41,7 +41,7 @@ NULL
 query I
 SELECT 1=ANY(NULL);
 ----
-false
+NULL
 
 # non-scalar list
 statement ok

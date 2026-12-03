@@ -3,14 +3,17 @@
 
 namespace duckdb {
 
-static thread_local bool rendering_sql = false;
+static bool &RenderingSQL() {
+	static thread_local bool rendering_sql = false;
+	return rendering_sql;
+}
 
-SQLRenderScope::SQLRenderScope(bool render_sql) : previous(rendering_sql) {
-	rendering_sql = render_sql;
+SQLRenderScope::SQLRenderScope(bool render_sql) : previous(RenderingSQL()) {
+	RenderingSQL() = render_sql;
 }
 
 SQLRenderScope::~SQLRenderScope() {
-	rendering_sql = previous;
+	RenderingSQL() = previous;
 }
 
 SelectStatement::SelectStatement(const SelectStatement &other) : SQLStatement(other), node(other.node->Copy()) {
@@ -38,7 +41,7 @@ string SelectStatement::ToSQL() const {
 }
 
 bool SelectStatement::IsRenderingSQL() {
-	return rendering_sql;
+	return RenderingSQL();
 }
 
 } // namespace duckdb

@@ -82,7 +82,7 @@ unique_ptr<SubqueryExpression> SubqueryExpression::FromArraySubquery(unique_ptr<
 				}
 			} else if (sub_select) {
 				// if we have a SELECT we can push the ORDER BY clause into the SELECT list and reference it
-				auto alias = Identifier("__array_internal_idx_" + to_string(++array_idx));
+				auto alias = Identifier("__array_internal_idx_" + std::to_string(++array_idx));
 				order.expression->SetAlias(alias);
 				sub_select->select_list.push_back(std::move(order.expression));
 				order.expression = make_uniq<ColumnRefExpression>(std::move(alias));

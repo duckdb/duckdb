@@ -60,8 +60,12 @@ SELECT (SELECT count(*) FROM (SELECT unnest(NULL::BIGINT[]))),
 ----
 0	0	1
 
+statement ok
+CREATE VIEW quantified_list_column_names AS
+SELECT 5 = ANY(NULL::BIGINT[]), 5 <> ALL(NULL::BIGINT[])
+
 query T
-SELECT column_name FROM (DESCRIBE SELECT 5 = ANY(NULL::BIGINT[]), 5 <> ALL(NULL::BIGINT[]))
+SELECT column_name FROM (DESCRIBE quantified_list_column_names)
 ----
 (5 = ANY(SELECT unnest(CAST(NULL AS BIGINT[]))))
 (NOT (5 = ANY(SELECT unnest(CAST(NULL AS BIGINT[])))))
