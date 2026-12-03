@@ -2,6 +2,9 @@
 # description: A join retains grouping aliases from one CTE input without equating separate references
 # group: [statistics]
 
+# Exact plan estimates depend on sampled distinct counts.
+require vector_size 2048
+
 statement ok
 CREATE TABLE alias_keys(k INTEGER,m INTEGER);
 

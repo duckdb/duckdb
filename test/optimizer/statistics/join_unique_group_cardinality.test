@@ -2,6 +2,9 @@
 # description: Grouping a key preserved by a join retains the input cardinality and payload domain
 # group: [statistics]
 
+# Exact plan estimates depend on sampled distinct counts.
+require vector_size 2048
+
 statement ok
 CREATE TABLE group_keys(a INTEGER,b INTEGER,v INTEGER,PRIMARY KEY(a,b));
 
