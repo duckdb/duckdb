@@ -43,6 +43,8 @@ struct RecoveryRule {
 	vector<RecoveryTextPiece> message;
 	//! The first element of the offending span
 	idx_t span_begin = 0;
+	//! The element behind the last one that a replacement replaces (see RecoveryRuleData::replace_end)
+	idx_t replace_end = 0;
 	//! The first element is a literal or a choice of literals: it matches exactly one token
 	bool starts_with_token = false;
 	//! The pattern starts with ^: it only matches at the start of the statement

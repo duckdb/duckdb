@@ -1083,6 +1083,7 @@ const RecoveryGrammar &CompiledGrammar::GetRecoveryGrammar() const {
 		rule.name = data.name;
 		rule.message = RecoveryText(data.message);
 		rule.span_begin = data.span_begin;
+		rule.replace_end = data.replace_end;
 		rule.starts_with_token = data.starts_with_token;
 		rule.at_statement_start = data.at_statement_start;
 		rule.fallback = data.fallback;

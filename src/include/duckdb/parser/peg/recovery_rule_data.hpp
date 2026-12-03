@@ -24,7 +24,7 @@ struct RecoveryTextPiece {
 };
 
 //! What a rule proposes to write: `-> "text"` replaces the offending span, `->* "text"` the whole match (context
-//! and span). An empty text removes what it replaces.
+//! and span), in both cases up to the & of the span if it has one. An empty text removes what it replaces.
 struct RecoveryReplacementData {
 	bool whole_match;
 	//! Pieces of INLINED_RECOVERY_TEXT_PIECES
@@ -41,6 +41,9 @@ struct RecoveryRuleData {
 	bool starts_with_token;
 	//! The first element of the offending span
 	uint16_t span_begin;
+	//! The element behind the last one that a replacement replaces: the elements from here on (behind & in the rule)
+	//! belong to the span, have to match and stay as they are. The number of elements for a rule without &.
+	uint16_t replace_end;
 	//! The elements of the pattern, context and span, which are matched one after the other (PEG expressions of
 	//! INLINED_RECOVERY_ELEMENTS)
 	RecoveryRuleRange elements;

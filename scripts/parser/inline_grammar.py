@@ -455,7 +455,7 @@ RECOVERY_NAME = 'name'
 RECOVERY_LITERAL = 'literal'
 RECOVERY_OPERATOR = 'operator'
 RECOVERY_TEXT = 'text'
-RECOVERY_MARKERS = ('->*', '->', '<-', '=>', '@', '^', '|', ':')
+RECOVERY_MARKERS = ('->*', '->', '<-', '=>', '@', '^', '|', ':', '&')
 RECOVERY_PATTERN_TOKENS = (RECOVERY_NAME, RECOVERY_LITERAL, RECOVERY_OPERATOR)
 RECOVERY_SUFFIXES = ('?', '*', '+')
 # The comments directly above a recovery rule that say something about it: "# fires: <statement>",
@@ -494,6 +494,8 @@ class RecoveryDefinition:
     at_statement_start: bool = False
     context: list = None
     span: list = None
+    # the tokens of the span in front of &: what a replacement replaces (None without &: all of the span)
+    replaced: list = None
     replacements: list = None
     # name -> the first token of the element of the pattern that the name is bound to (name:Element)
     bindings: dict = field(default_factory=dict)
@@ -727,8 +729,21 @@ def parse_recovery_rule(line, location):
     while position < len(tokens) and tokens[position].kind != '=>':
         token = tokens[position]
         if token.kind == '@' and result.context is None:
+            if result.replaced is not None:
+                raise RecoveryRuleError("& stands in the offending span, behind @")
             result.context = result.pattern
             result.pattern = []
+        elif token.kind == '&':
+            # what follows & has to be there and stays as it is: a replacement ends in front of it
+            if result.replaced is not None:
+                raise RecoveryRuleError("the pattern has & twice")
+            if not result.pattern:
+                raise RecoveryRuleError("& follows the part of the offending span that is replaced")
+            if sum(
+                1 if t.text == '(' else -1 for t in result.pattern if t.kind == RECOVERY_OPERATOR and t.text in '()'
+            ):
+                raise RecoveryRuleError("& stands between two elements of the offending span, not inside parentheses")
+            result.replaced = list(result.pattern)
         elif token.kind == RECOVERY_NAME and position + 1 < len(tokens) and tokens[position + 1].kind == ':':
             # name:Element binds the name to what the element matches
             element_start = tokens[position + 2] if position + 2 < len(tokens) else None
@@ -755,8 +770,8 @@ def parse_recovery_rule(line, location):
         position += 1
     if position >= len(tokens):
         # a helper rule
-        if fallback or result.at_statement_start or result.context is not None:
-            raise RecoveryRuleError(f'helper rule {name} (a rule without => "message") cannot use fallback, ^ or @')
+        if fallback or result.at_statement_start or result.context is not None or result.replaced is not None:
+            raise RecoveryRuleError(f'helper rule {name} (a rule without => "message") cannot use fallback, ^, @ or &')
         if not result.pattern:
             raise RecoveryRuleError(f"helper rule {name} has no pattern")
         if result.bindings:
@@ -782,6 +797,11 @@ def parse_recovery_rule(line, location):
         position += 1
         text = take(RECOVERY_TEXT, 'the replacement in double quotes').text
         result.replacements.append(RecoveryReplacement(whole_match, text))
+    if result.replaced is not None:
+        if len(result.replaced) == len(result.span):
+            raise RecoveryRuleError("& is followed by nothing")
+        if not result.replacements:
+            raise RecoveryRuleError("& says where a replacement ends, and the rule has no replacement")
     return result
 
 
@@ -1096,6 +1116,12 @@ def add_recovery_rule(tables, definition, rules, names, helpers, pattern_literal
     context_elements = recovery_pattern_elements(definition.context) if definition.context else []
     span_elements = recovery_pattern_elements(definition.span)
     elements = context_elements + span_elements
+    replaced_elements = span_elements
+    if definition.replaced is not None:
+        replaced_elements = recovery_pattern_elements(definition.replaced)
+        following = span_elements[len(replaced_elements) :]
+        if any(a[0] is not b[0] or len(a) != len(b) for a, b in zip(replaced_elements, span_elements)) or not following:
+            raise RecoveryRuleError("& stands between two elements of the offending span")
     # the rule can only match a statement that has one literal of each of these groups, and only start at one of
     # the literals its first element starts with
     required_literals = [literals for literals in map(recovery_literal_choice, elements) if literals]
@@ -1125,6 +1151,7 @@ def add_recovery_rule(tables, definition, rules, names, helpers, pattern_literal
         'true' if definition.at_statement_start else 'false',
         'true' if recovery_literal_choice(elements[0]) else 'false',
         str(len(context_elements)),
+        str(len(context_elements) + len(replaced_elements)),
         RecoveryTables.extend(tables.elements, [cpp_string(recovery_token_text(definition.line, e)) for e in elements]),
         RecoveryTables.extend(
             tables.literal_groups,

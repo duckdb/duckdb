@@ -1739,6 +1739,9 @@ struct RecoveryMatch {
 	idx_t start = 0;
 	idx_t span_start = 0;
 	idx_t span_end = 0;
+	//! Where the tokens end that a replacement of the rule replaces: span_end, or the start of what follows & in the
+	//! span
+	idx_t replace_end = 0;
 	//! Token range per element of the rule
 	vector<std::pair<idx_t, idx_t>> elements;
 };
@@ -2038,6 +2041,9 @@ private:
 				}
 				match.span_start = position;
 			}
+			if (i == rule.replace_end) {
+				match.replace_end = position;
+			}
 			idx_t element_start = position;
 			if (position >= statement.size() ||
 			    !MatchAt(rule_matchers.elements[i].get(), match_state.iterator, position, match_state.context)) {
@@ -2046,6 +2052,9 @@ private:
 			match.elements.emplace_back(element_start, position);
 		}
 		match.span_end = position;
+		if (rule.replace_end >= rule_matchers.elements.size()) {
+			match.replace_end = position;
+		}
 		if (all_matches) {
 			// the match applies to a failure on one of the tokens of its span, if it has any
 			if (match.span_end > match.span_start || rule.at_statement_start) {
@@ -2107,7 +2116,8 @@ private:
 		}
 		auto &rule = recovery->rules[best.rule.GetIndex()];
 		result = SyntaxHint(Expand(rule.message, best), best.span_start);
-		result.last_index = best.span_end - 1;
+		// what follows & in the span is not part of the mistake
+		result.last_index = best.replace_end - 1;
 		// What the rule proposes to write is not part of its message: the replacements become edits of the statement,
 		// and each is only shown once the statement it gives has parsed.
 		for (auto &replacement : rule.replacements) {
@@ -2116,13 +2126,13 @@ private:
 			// an element that matched nothing leaves a space behind
 			StringUtil::Trim(text);
 			vector<TokenEdit> edits;
-			edits.push_back({first, best.span_end, text});
+			edits.push_back({first, best.replace_end, text});
 			string phrase;
 			if (!text.empty()) {
 				phrase = "write " + text;
 			}
 			if (text.empty()) {
-				phrase = "remove " + TokenRangeText(statement, first, best.span_end, source);
+				phrase = "remove " + TokenRangeText(statement, first, best.replace_end, source);
 			}
 			result.repairs.push_back(std::move(edits));
 			result.repair_phrases.push_back(std::move(phrase));
