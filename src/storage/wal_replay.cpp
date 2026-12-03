@@ -999,6 +999,10 @@ void WriteAheadLogDeserializer::ReplayAlter() {
 		    !table_info.Cast<AddFieldInfo>().new_field.Type().HasPhysicalType()) {
 			throw DataCorruptionException("Corrupt WAL file: add field entry with a type that no column can have");
 		}
+		if (table_info.alter_table_type == AlterTableType::ALTER_COLUMN_TYPE &&
+		    !table_info.Cast<ChangeColumnTypeInfo>().target_type.HasPhysicalType()) {
+			throw DataCorruptionException("Corrupt WAL file: alter type entry with a type that no column can have");
+		}
 	}
 	alter_info.bind_mode = AlterBindMode::SKIP_BINDING;
 	if (!alter_info.IsAddUniqueConstraint()) {
