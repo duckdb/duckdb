@@ -150,10 +150,8 @@ struct FilterPushdownEcho {
 	struct GlobalState : public GlobalTableFunctionState {
 		GlobalState(optional_ptr<TableFilterSet> filters_p, vector<column_t> column_ids_p,
 		            vector<idx_t> projection_ids_p)
-		    : filters(filters_p && (filters_p->HasFilters() || filters_p->HasMultiColumnFilters()) ? filters_p
-		                                                                                           : nullptr),
-		      column_ids(std::move(column_ids_p)), projection_ids(std::move(projection_ids_p)),
-		      received_filters(filters != nullptr) {
+		    : filters(filters_p && filters_p->HasFilters() ? filters_p : nullptr), column_ids(std::move(column_ids_p)),
+		      projection_ids(std::move(projection_ids_p)), received_filters(filters != nullptr) {
 		}
 
 		optional_ptr<TableFilterSet> filters;
@@ -184,8 +182,7 @@ struct FilterPushdownEcho {
 
 	static unique_ptr<LocalTableFunctionState> LocalInit(ExecutionContext &context, TableFunctionInitInput &input,
 	                                                     GlobalTableFunctionState *global_state) {
-		return make_uniq<LocalState>(input.filters &&
-		                             (input.filters->HasFilters() || input.filters->HasMultiColumnFilters()));
+		return make_uniq<LocalState>(input.filters && input.filters->HasFilters());
 	}
 
 	static OperatorResultType Function(ExecutionContext &context, TableFunctionInput &data, DataChunk &input,
@@ -215,7 +212,7 @@ struct FilterPushdownEcho {
 
 		if (global_state.filters) {
 			D_ASSERT(!global_state.filters->HasMultiColumnFilters());
-			for (const auto &entry : *global_state.filters) {
+			for (const auto &entry : global_state.filters->ColumnFilters()) {
 				auto filter_idx = entry.GetIndex().GetIndex();
 				auto column = make_uniq<BoundReferenceExpression>(candidates.data[filter_idx].GetType(), filter_idx);
 				auto expression = entry.Filter().ToExpression(*column);

@@ -125,7 +125,6 @@ LogicalPlanSQLExportResult LogicalGet::ExportSQLSource(LogicalPlanSQLExportConte
 	}
 	auto binding_context =
 	    LogicalPlanSQLExportHelpers::CreateBindingContext(export_context.GetClientContext(), {source}, {plain});
-	binding_context.discard_optimizer_metadata = false;
 	auto select = export_context.ForwardFields(source, fields.GetValue(), plain);
 	vector<unique_ptr<Expression>> predicates;
 	get.table_filters.VisitFilters([&](const TableFilter &entry, array_ptr<const ProjectionIndex> columns) {

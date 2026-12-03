@@ -11,6 +11,13 @@
 #include "duckdb/planner/filter/table_filter_functions.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 
+#include "duckdb/optimizer/optimizer.hpp"
+#include "duckdb/optimizer/statistics_propagator.hpp"
+#include "duckdb/parser/parser.hpp"
+#include "duckdb/planner/planner.hpp"
+#include "duckdb/planner/expression/bound_conjunction_expression.hpp"
+#include "duckdb/storage/statistics/numeric_stats.hpp"
+
 using namespace duckdb;
 
 namespace {
@@ -146,4 +153,71 @@ TEST_CASE("Complete scan filter traversal includes mapped hints", "[optimizer][p
 	                           vector<ProjectionIndex> {ProjectionIndex(0), ProjectionIndex(1)})),
 	                       std::exception, ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("optional")));
 #endif
+}
+
+TEST_CASE("GET statistics do not use optional pruning evidence as row truth",
+          "[optimizer][partition_filter_statistics]") {
+	DuckDB db;
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE hint_input(a INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO hint_input VALUES (1), (2), (3)"));
+	con.BeginTransaction();
+	for (const string kind :
+	     {"pruning_false", "adaptive_false", "pruning_true", "required_false", "mixed", "redundant_required"}) {
+		INFO(kind);
+		Parser parser(*con.context);
+		parser.ParseQuery("SELECT a FROM hint_input");
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		while (planner.plan->type != LogicalOperatorType::LOGICAL_GET) {
+			REQUIRE(planner.plan->children.size() == 1);
+			auto child = std::move(planner.plan->children[0]);
+			planner.plan = std::move(child);
+		}
+		auto &get = planner.plan->Cast<LogicalGet>();
+		REQUIRE(get.GetColumnIds().size() == 1);
+		auto stats =
+		    StatisticsPropagator::GetColumnStatistics(*con.context, get, get.GetColumnIndex(ProjectionIndex(0)));
+		REQUIRE(stats);
+		REQUIRE(NumericStats::Min(*stats) == Value::INTEGER(1));
+		REQUIRE(NumericStats::Max(*stats) == Value::INTEGER(3));
+		auto predicate = BoundComparisonExpression::Create(
+		    kind == "pruning_true" ? ExpressionType::COMPARE_GREATERTHANOREQUALTO : ExpressionType::COMPARE_LESSTHAN,
+		    make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL),
+		    make_uniq<BoundConstantExpression>(Value::INTEGER(0)));
+		if (kind == "adaptive_false") {
+			predicate = CreateSelectivityOptionalFilterExpression(std::move(predicate), LogicalType::INTEGER, 0.9f, 6);
+		} else if (kind != "required_false") {
+			predicate = CreateOptionalFilterExpression(std::move(predicate), LogicalType::INTEGER);
+		}
+		auto original = predicate->Copy();
+		if (kind == "mixed" || kind == "redundant_required") {
+			auto conjunction = make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_AND);
+			conjunction->GetChildrenMutable().push_back(std::move(predicate));
+			conjunction->GetChildrenMutable().push_back(BoundComparisonExpression::Create(
+			    kind == "mixed" ? ExpressionType::COMPARE_LESSTHAN : ExpressionType::COMPARE_GREATERTHANOREQUALTO,
+			    make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL),
+			    make_uniq<BoundConstantExpression>(Value::INTEGER(kind == "mixed" ? 3 : 0))));
+			predicate = std::move(conjunction);
+			if (kind == "mixed") {
+				original = predicate->Copy();
+			}
+		}
+		get.table_filters.PushFilter(ProjectionIndex(0), make_uniq<ExpressionFilter>(std::move(predicate)));
+		Optimizer optimizer(*planner.binder, *con.context);
+		StatisticsPropagator propagator(optimizer, planner.plan);
+		propagator.PropagateStatistics(planner.plan);
+		if (kind == "required_false") {
+			REQUIRE(planner.plan->type == LogicalOperatorType::LOGICAL_EMPTY_RESULT);
+			continue;
+		}
+		REQUIRE(planner.plan->type == LogicalOperatorType::LOGICAL_GET);
+		const auto &filters = planner.plan->Cast<LogicalGet>().table_filters;
+		REQUIRE(filters.HasFilters() == (kind != "pruning_true"));
+		if (filters.HasFilters()) {
+			const auto &retained = filters.GetFilterByColumnIndex(ProjectionIndex(0)).Cast<ExpressionFilter>();
+			REQUIRE(retained.expr->Equals(*original));
+		}
+	}
+	con.Rollback();
 }
