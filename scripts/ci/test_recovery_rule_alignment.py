@@ -1,0 +1,233 @@
+#!/usr/bin/env python3
+
+# Tests what scripts/parser/inline_grammar.py checks about the recovery rules of the PEG parser: that a grammar rule
+# cannot change under a recovery rule that refers to it without the generation failing (recovery.lock), and that the
+# names a rule uses in its message, its '# fires:' / '# valid:' statements and the rules that are looked up by name
+# are there. The generator finds its files relative to itself, so it is copied into a small tree with a grammar of a
+# few rules and run there, as it is run in the repository.
+
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+GENERATOR = Path('scripts') / 'parser' / 'inline_grammar.py'
+
+GRAMMAR = '''Statement <- SelectStatement
+SelectStatement <- 'SELECT' Expression LimitClause?
+LimitClause <- 'LIMIT' NumberLiteral
+Expression <- Identifier
+Identifier <- [a-z]+
+NumberLiteral <- [0-9]+
+'''
+
+RECOVERY_RULES = '''# fires: SELECT a LIMIT
+# valid: SELECT a LIMIT 1
+LimitWithoutCount <- 'LIMIT' @ RecoveryEnd => "LIMIT needs a count"
+
+# fires: SELECT a LIMIT 1 LIMIT 2
+# valid: SELECT a LIMIT 1
+LimitTwice <- limit:LimitClause @ 'LIMIT' => "{limit} is followed by a second LIMIT"
+
+# fires: SELECT a a
+# valid: SELECT a
+ExpressionTwice <- 'SELECT' Expression @ RecoveryOperand => "one expression is selected"
+
+RecoveryEnd <- ';' / EndOfInput
+RecoveryOperand <- Expression
+'''
+
+
+class RecoveryRuleAlignmentTest(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        grammar_dir = self.root / 'src' / 'parser' / 'peg' / 'grammar'
+        self.generated_dir = self.root / 'src' / 'include' / 'duckdb' / 'parser' / 'peg'
+        self.cases_file = self.root / 'test' / 'include' / 'recovery_rule_cases.hpp'
+        for directory in (
+            self.root / GENERATOR.parent,
+            grammar_dir / 'statements',
+            grammar_dir / 'keywords',
+            grammar_dir / 'recovery',
+            self.generated_dir,
+            self.cases_file.parent,
+        ):
+            directory.mkdir(parents=True)
+        shutil.copy(REPO_ROOT / GENERATOR, self.root / GENERATOR)
+        self.grammar_file = grammar_dir / 'statements' / 'common.gram'
+        self.rules_file = grammar_dir / 'recovery' / 'rules.gram'
+        self.lock_file = grammar_dir / 'recovery' / 'recovery.lock'
+        self.grammar_file.write_text(GRAMMAR)
+        self.rules_file.write_text(RECOVERY_RULES)
+
+    def generate(self, *arguments):
+        result = subprocess.run(
+            [sys.executable, str(self.root / GENERATOR)] + list(arguments),
+            cwd=self.root,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        return result.returncode, result.stdout
+
+    def assert_generates(self, *arguments):
+        returncode, output = self.generate(*arguments)
+        self.assertEqual(returncode, 0, output)
+
+    def assert_fails(self, *expected, arguments=()):
+        returncode, output = self.generate(*arguments)
+        self.assertNotEqual(returncode, 0, output)
+        for text in expected:
+            self.assertIn(text, output)
+        return output
+
+    def replace(self, path, old, new):
+        contents = path.read_text()
+        self.assertIn(old, contents)
+        path.write_text(contents.replace(old, new))
+
+    def generated(self):
+        files = [self.lock_file, self.cases_file, self.generated_dir / 'inlined_recovery_grammar.hpp']
+        return [path.read_text() for path in files]
+
+    def test_generation_writes_the_lock_and_is_idempotent(self):
+        self.assert_generates()
+        lock = self.lock_file.read_text()
+        self.assertRegex(lock, r'(?m)^LimitTwice: LimitClause=[0-9a-f]{10}$')
+        self.assertRegex(lock, r'(?m)^ExpressionTwice: Expression=[0-9a-f]{10}$')
+        # a rule that only has literals refers to no rule of the grammar
+        self.assertRegex(lock, r'(?m)^LimitWithoutCount: -$')
+        # the reverse index: who refers to a grammar rule
+        self.assertRegex(lock, r'(?m)^LimitClause \(1\): LimitTwice$')
+        first = self.generated()
+        self.assert_generates()
+        self.assertEqual(first, self.generated())
+
+    def test_a_changed_grammar_rule_fails_until_the_recovery_rule_is_restamped(self):
+        self.assert_generates()
+        self.replace(self.grammar_file, "LimitClause <- 'LIMIT' NumberLiteral", "LimitClause <- 'LIMIT' Expression")
+        output = self.assert_fails(
+            'Error: the grammar changed under recovery rules',
+            'LimitClause changed, check: LimitTwice',
+            'inline_grammar.py --restamp-recovery LimitTwice ',
+        )
+        # only the rules that refer to the changed rule are named
+        self.assertNotIn('ExpressionTwice', output)
+        self.assertNotIn('LimitWithoutCount', output)
+        # it keeps failing: the stamp is only replaced on request
+        self.assert_fails('LimitClause changed, check: LimitTwice')
+        self.assert_generates('--restamp-recovery', 'LimitTwice')
+        self.assert_generates()
+
+    def test_spacing_and_comments_are_no_change(self):
+        self.assert_generates()
+        self.replace(
+            self.grammar_file,
+            "LimitClause <- 'LIMIT' NumberLiteral",
+            "# the number of rows\nLimitClause   <-   'LIMIT'     NumberLiteral # a count",
+        )
+        self.replace(self.grammar_file, 'Statement <- SelectStatement', 'Statement <- (\n    SelectStatement\n)')
+        self.assert_generates()
+
+    def test_a_rule_reached_through_a_helper_rule_is_referenced(self):
+        self.assert_generates()
+        self.replace(self.grammar_file, 'Expression <- Identifier', 'Expression <- Identifier / NumberLiteral')
+        self.assert_fails('Expression changed, check: ExpressionTwice')
+
+    def test_restamping_one_rule_leaves_the_others_stale(self):
+        self.replace(
+            self.rules_file,
+            'RecoveryEnd <-',
+            '# fires: SELECT LIMIT\n# valid: SELECT a LIMIT 1\n'
+            'LimitWithoutExpression <- \'SELECT\' @ LimitClause => "nothing is selected"\n\nRecoveryEnd <-',
+        )
+        self.assert_generates()
+        self.replace(self.grammar_file, "LimitClause <- 'LIMIT' NumberLiteral", "LimitClause <- 'LIMIT' Expression")
+        self.assert_fails('LimitClause changed, check: LimitTwice LimitWithoutExpression')
+        output = self.assert_fails(
+            'LimitClause changed, check: LimitWithoutExpression', arguments=('--restamp-recovery', 'LimitTwice')
+        )
+        self.assertNotIn('LimitTwice', output.replace('--restamp-recovery LimitTwice', ''))
+        # without a name every rule is restamped
+        self.assert_generates('--restamp-recovery')
+        self.assert_generates()
+        self.assert_fails('there is no recovery rule Nothing', arguments=('--restamp-recovery', 'Nothing'))
+
+    def test_a_new_reference_is_stamped_and_a_dropped_one_forgotten(self):
+        self.assert_generates()
+        self.replace(self.rules_file, "@ 'LIMIT' =>", "@ 'LIMIT' NumberLiteral =>")
+        self.assert_generates()
+        self.assertRegex(
+            self.lock_file.read_text(), r'(?m)^LimitTwice: LimitClause=[0-9a-f]{10} NumberLiteral=[0-9a-f]{10}$'
+        )
+        self.replace(self.rules_file, "@ 'LIMIT' NumberLiteral =>", "@ 'LIMIT' =>")
+        self.assert_generates()
+        self.assertRegex(self.lock_file.read_text(), r'(?m)^LimitTwice: LimitClause=[0-9a-f]{10}$')
+
+    def test_depends_names_a_rule_the_pattern_does_not_refer_to(self):
+        self.replace(
+            self.rules_file, '# fires: SELECT a LIMIT\n', '# depends: SelectStatement\n# fires: SELECT a LIMIT\n'
+        )
+        self.assert_generates()
+        self.assertRegex(self.lock_file.read_text(), r'(?m)^LimitWithoutCount: SelectStatement=[0-9a-f]{10}$')
+        self.replace(self.grammar_file, 'Expression LimitClause?', 'Expression+ LimitClause?')
+        self.assert_fails('SelectStatement changed, check: LimitWithoutCount')
+        self.replace(self.rules_file, '# depends: SelectStatement', '# depends: NoSuchRule')
+        self.assert_fails("'# depends: NoSuchRule' names no rule of the grammar")
+
+    def test_a_renamed_grammar_rule_is_an_undefined_reference(self):
+        self.assert_generates()
+        self.replace(self.grammar_file, 'LimitClause', 'LimitCount')
+        self.assert_fails('LimitTwice references undefined rule LimitClause')
+
+    def test_a_renamed_rule_that_is_looked_up_by_name_fails(self):
+        self.replace(self.grammar_file, 'Expression', 'Operand')
+        self.replace(self.rules_file, 'Expression', 'Operand')
+        self.assert_fails("Error: the grammar has no rule 'Expression'", 'SPECIAL_RULES', 'INLINED_EXPRESSION_RULE')
+
+    def test_names_of_elements_are_checked(self):
+        rule = 'LimitTwice <- limit:LimitClause @ \'LIMIT\' => "{limit} is followed by a second LIMIT"'
+        cases = {
+            # a name the pattern does not bind
+            rule.replace('{limit}', '{count}'): '{count} names no element of the pattern',
+            # a name that is bound and not used
+            rule.replace('{limit}', 'this'): 'the name limit is bound in the pattern and used neither',
+            # a name that is bound twice
+            rule.replace("@ 'LIMIT'", "@ limit:'LIMIT'"): 'the name limit is bound twice',
+            # an element by its position
+            rule.replace('{limit}', '{1}'): 'and not by its position',
+            # a name in front of something that is no element
+            rule.replace("@ 'LIMIT'", "@ ('LIMIT' second:NumberLiteral)").replace(
+                '{limit}', '{limit} {second}'
+            ): 'second: is not in front of an element of the pattern',
+        }
+        for changed, message in cases.items():
+            with self.subTest(changed):
+                self.rules_file.write_text(RECOVERY_RULES.replace(rule, changed))
+                self.assert_fails(message)
+
+    def test_every_rule_states_what_it_fires_on_and_the_valid_form(self):
+        self.replace(self.rules_file, '# fires: SELECT a LIMIT\n', '')
+        self.assert_fails("recovery rule LimitWithoutCount needs a line '# fires:")
+        self.rules_file.write_text(RECOVERY_RULES.replace('# valid: SELECT a\n', ''))
+        self.assert_fails("recovery rule ExpressionTwice needs a line '# valid:")
+        self.rules_file.write_text(RECOVERY_RULES.replace('# valid: SELECT a\n', '# valid: none\n'))
+        self.assert_fails('none (reason)')
+        self.rules_file.write_text(RECOVERY_RULES.replace('# valid: SELECT a\n', '# valid: none (no such form)\n'))
+        self.assert_generates()
+        cases = self.cases_file.read_text()
+        self.assertIn('{"ExpressionTwice", RecoveryRuleCaseKind::NO_VALID_FORM, "no such form"}', cases)
+        self.assertIn('{"LimitTwice", RecoveryRuleCaseKind::FIRES, "SELECT a LIMIT 1 LIMIT 2"}', cases)
+        self.assertIn('{"LimitTwice", RecoveryRuleCaseKind::VALID, "SELECT a LIMIT 1"}', cases)
+        # a directive stands directly above its rule
+        self.rules_file.write_text(RECOVERY_RULES.replace('# valid: SELECT a\n', '# valid: SELECT a\n\n'))
+        self.assert_fails("'# fires:' has to stand directly above the recovery rule it is about")
+
+
+if __name__ == '__main__':
+    unittest.main()
