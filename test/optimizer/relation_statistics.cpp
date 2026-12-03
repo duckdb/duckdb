@@ -3164,6 +3164,68 @@ TEST_CASE("UNION group refinement memoizes shared CTE expansion", "[optimizer][r
 	}
 }
 
+TEST_CASE("UNION group refinement bounds distinct key sets through shared CTEs", "[optimizer][relation_statistics]") {
+	DuckDB db;
+	Connection connection(db);
+	const idx_t depth = 16;
+	const idx_t width = 2 * depth;
+	idx_t table_index = 100;
+	vector<LogicalType> types(width, LogicalType::INTEGER);
+	vector<Identifier> names(width, "k");
+	vector<unique_ptr<LogicalOperator>> definitions;
+	definitions.push_back(
+	    make_uniq<LogicalExpressionGet>(TableIndex(table_index++), types, vector<vector<unique_ptr<Expression>>> {}));
+	auto leaf_stats = CreateStats(definitions[0]->GetColumnBindings(), vector<idx_t>(width, 1), 1);
+	for (idx_t level = 0; level < depth; level++) {
+		auto arm = [&](bool swap) {
+			auto ref_index = TableIndex(table_index++);
+			auto ref = make_uniq<LogicalCTERef>(ref_index, TableIndex(level), types, names);
+			vector<unique_ptr<Expression>> expressions;
+			for (idx_t column = 0; column < width; column++) {
+				auto source = swap && column / 2 == level ? column ^ 1 : column;
+				expressions.push_back(make_uniq<BoundColumnRefExpression>(
+				    LogicalType::INTEGER, ColumnBinding(ref_index, ProjectionIndex(source))));
+			}
+			auto projection = make_uniq<LogicalProjection>(TableIndex(table_index++), std::move(expressions));
+			projection->children.push_back(std::move(ref));
+			return projection;
+		};
+		auto left = arm(false);
+		auto right = arm(true);
+		definitions.push_back(make_uniq<LogicalSetOperation>(TableIndex(table_index++), width, std::move(left),
+		                                                     std::move(right), LogicalOperatorType::LOGICAL_UNION,
+		                                                     true));
+	}
+	vector<idx_t> groups;
+	for (idx_t column = 0; column < width; column += 2) {
+		groups.push_back(column);
+	}
+	for (auto level : {idx_t(3), depth}) {
+		CAPTURE(level);
+		idx_t lookups = 0;
+		RelationStatsExtractor extractor(
+		    *connection.context,
+		    [&](LogicalOperator &op) -> optional_ptr<const RelationStats> {
+			    REQUIRE(&op == definitions[0].get());
+			    return leaf_stats;
+		    },
+		    [&](TableIndex index) -> optional_ptr<LogicalOperator> {
+			    lookups++;
+			    return *definitions[index.index];
+		    });
+		auto estimate = extractor.EstimateUnionGroups(*definitions[level], groups);
+		if (level == 3) {
+			REQUIRE(estimate);
+			REQUIRE(*estimate == 8);
+		} else {
+			REQUIRE_FALSE(estimate);
+			auto first_lookups = lookups;
+			REQUIRE_FALSE(extractor.EstimateUnionGroups(*definitions[level], groups));
+			REQUIRE(lookups == first_lookups);
+		}
+	}
+}
+
 TEST_CASE("UNION group refinement memoizes projection and CTE reference chains", "[optimizer][relation_statistics]") {
 	DuckDB db;
 	Connection connection(db);

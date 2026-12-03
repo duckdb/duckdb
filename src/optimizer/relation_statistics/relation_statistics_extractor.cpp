@@ -222,13 +222,25 @@ optional<CardinalityValue> RelationStatsExtractor::EstimateUnionGroups(LogicalOp
 		vector<group_input_t> inputs;
 		idx_t child = 0;
 	};
-	auto find_estimate = [&](LogicalOperator &op, vector<idx_t> &keys) {
+	auto find_estimate = [&](LogicalOperator &op, vector<idx_t> &keys) -> pair<optional_ptr<GroupEstimate>, bool> {
 		std::sort(keys.begin(), keys.end());
 		keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
-		return group_estimates[op].emplace(keys, GroupEstimate());
+		auto &estimates = group_estimates[op];
+		auto entry = estimates.find(keys);
+		if (entry != estimates.end()) {
+			return {entry->second, false};
+		}
+		// Different projections through shared CTEs can generate exponentially many key sets.
+		if (estimates.size() >= 64) {
+			return {nullptr, false};
+		}
+		return {estimates.emplace(keys, GroupEstimate()).first->second, true};
 	};
 	auto root = find_estimate(input, groups);
-	auto &root_estimate = root.first->second;
+	if (!root.first) {
+		return {};
+	}
+	auto &root_estimate = *root.first;
 	vector<Frame> stack;
 	if (root.second) {
 		stack.emplace_back(root_estimate, PrepareGroupEstimate(input, std::move(groups), root_estimate));
@@ -243,7 +255,11 @@ optional<CardinalityValue> RelationStatsExtractor::EstimateUnionGroups(LogicalOp
 		}
 		auto &child = frame.inputs[frame.child];
 		auto entry = find_estimate(child.first, child.second);
-		auto &child_estimate = entry.first->second;
+		if (!entry.first) {
+			estimate.cardinality = {};
+			continue;
+		}
+		auto &child_estimate = *entry.first;
 		if (entry.second) {
 			stack.emplace_back(child_estimate, PrepareGroupEstimate(child.first, child.second, child_estimate));
 			continue;
