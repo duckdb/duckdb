@@ -29,13 +29,9 @@ class JoinFilterPushdownOptimizer::CTEFilterCollector {
 
 	struct Producer {
 		explicit Producer(unique_ptr<CTEFilterInfo> info_p) : info(std::move(info_p)) {
-			for (auto &consumer : info->consumers) {
-				consumer_indexes.emplace(consumer.ref.table_index, consumer_indexes.size());
-			}
 		}
 
 		unique_ptr<CTEFilterInfo> info;
-		unordered_map<TableIndex, idx_t> consumer_indexes;
 		reference_map_t<LogicalGet, map<ProjectionIndex, vector<Contribution>>> contributions;
 	};
 
@@ -122,8 +118,8 @@ private:
 				continue;
 			}
 			auto &producer = *entry->second;
-			auto consumer = producer.consumer_indexes.find(ref.table_index);
-			if (consumer != producer.consumer_indexes.end()) {
+			auto consumer = producer.info->consumer_indexes.find(ref.table_index);
+			if (consumer != producer.info->consumer_indexes.end()) {
 				CollectTargets(join, producer, consumer->second, target.second);
 			}
 		}

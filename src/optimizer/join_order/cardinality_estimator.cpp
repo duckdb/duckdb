@@ -1213,6 +1213,9 @@ optional<RelationColumnStats> CardinalityEstimator::ColumnProjection::ProjectInp
 	if (op.type == JoinOrderOperatorType::LEFT) {
 		join_rows = estimator.EstimateLeftJoinCardinality(*boundary, left, right);
 		result->semi_anti_join_domain_evidence.Invalidate();
+		if (!on_left) {
+			result->base_stats = nullptr;
+		}
 	} else if (op.type == JoinOrderOperatorType::MARK) {
 		join_rows = left_rows;
 	} else {
