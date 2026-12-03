@@ -4,6 +4,7 @@
 #include "duckdb/common/vector/map_vector.hpp"
 #include "duckdb/common/vector/union_vector.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
+#include "duckdb/common/type_visitor.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/function/cast/default_casts.hpp"
@@ -1635,6 +1636,11 @@ static bool AnyToJSONCast(Vector &source, Vector &result, idx_t count, CastParam
 }
 
 static BoundCastInfo AnyToJSONCastBind(BindCastInput &input, const LogicalType &source, const LogicalType &target) {
+	if (TypeVisitor::Contains(source, LogicalTypeId::TYPE)) {
+		// there is no cast from TYPE to JSON, so a TYPE nested in another type cannot be cast either
+		throw ConversionException(input.query_location,
+		                          TryCast::UnimplementedCastMessage(LogicalType::TYPE(), LogicalType::JSON()));
+	}
 	auto cast_data = make_uniq<NestedToJSONCastData>(input.GetContext());
 	GetJSONType(cast_data->const_struct_names, source);
 	return BoundCastInfo(AnyToJSONCast, std::move(cast_data), JSONFunctionLocalState::InitCastLocalState);
