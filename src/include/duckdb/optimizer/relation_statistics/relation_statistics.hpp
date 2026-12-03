@@ -11,6 +11,7 @@
 #include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/optional.hpp"
 #include "duckdb/common/optional_ptr.hpp"
+#include "duckdb/common/shared_ptr.hpp"
 #include "duckdb/common/types.hpp"
 #include "duckdb/planner/column_binding.hpp"
 #include "duckdb/planner/column_binding_map.hpp"
@@ -83,6 +84,8 @@ public:
 	//! UNNEST estimation. Shared, treated as immutable: rescaling replaces the pointer.
 	shared_ptr<BaseStatistics> list_stats;
 	Identifier name;
+	//! Base column statistics from the scan, used to bound keys derived from this column
+	shared_ptr<BaseStatistics> base_stats;
 };
 
 struct RelationStats {

@@ -1663,7 +1663,7 @@ TEST_CASE("Owned INNER residuals wait for their complete operator", "[optimizer]
 }
 
 TEST_CASE("Projection and window preserve the statistics source", "[optimizer][relation_statistics]") {
-	DuckDB db(nullptr);
+	DuckDB db;
 	Connection connection(db);
 	auto input = ColumnBinding(TableIndex(10), ProjectionIndex(0));
 	auto child_stats = CreateStats({input}, {10}, 100);
