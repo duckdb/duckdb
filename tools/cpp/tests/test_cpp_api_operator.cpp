@@ -556,8 +556,10 @@ TEST_CASE("Stable C++API: Operator finalize resumes through SetHaveMoreOutput", 
 	                                 std::to_string(rows) + ") t(i)))"));
 	REQUIRE(row[0] == static_cast<int64_t>(rows));
 	REQUIRE(row[1] == static_cast<int64_t>(rows * (rows - 1) / 2));
-	REQUIRE(hold_finalize_calls == 3);
-	REQUIRE(hold_empty_outputs == 3);
+	// each finalize call emits at most one vector of the held-back rows
+	const auto expected_calls = static_cast<int64_t>((rows + STANDARD_VECTOR_SIZE - 1) / STANDARD_VECTOR_SIZE);
+	REQUIRE(hold_finalize_calls == expected_calls);
+	REQUIRE(hold_empty_outputs == expected_calls);
 
 	// A thread whose input turned out empty still runs finalize once.
 	hold_finalize_calls = 0;
