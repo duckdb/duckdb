@@ -18,6 +18,20 @@ BaseSelectBinder::BaseSelectBinder(Binder &binder, ClientContext &context, Bound
     : ExpressionBinder(binder, context), node(node) {
 }
 
+ExpressionBinder::BindingCheckpoint BaseSelectBinder::SaveBindings() const {
+	return {bound_columns.size(), node.aggregates.size(), bound_aggregate};
+}
+
+void BaseSelectBinder::RestoreBindings(const BindingCheckpoint &checkpoint) {
+	ExpressionBinder::RestoreBindings(checkpoint);
+	bound_aggregate = checkpoint.bound_aggregate;
+	while (node.aggregates.size() > checkpoint.aggregate_count) {
+		// The map key refers to the expression in the aggregate list.
+		node.aggregate_map.erase(*node.aggregates.back());
+		node.aggregates.pop_back();
+	}
+}
+
 BindResult BaseSelectBinder::BindExpression(unique_ptr<ParsedExpression> &expr_ptr, idx_t depth, bool root_expression) {
 	auto &expr = *expr_ptr;
 	// check if the expression binds to one of the groups

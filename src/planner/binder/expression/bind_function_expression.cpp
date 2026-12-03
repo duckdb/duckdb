@@ -1,3 +1,4 @@
+#include "duckdb/planner/expression_binder/lambda_binding.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/logging/log_manager.hpp"
 #include "duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp"
@@ -126,6 +127,19 @@ static void CastDecimalLambdaToAccumulatorType(ClientContext &context, BindResul
 	rebound_lambda_expr.LambdaExprMutable() = std::move(cast_expr);
 }
 
+static LogicalType ListReduceAccumulatorType(ClientContext &context, const DecimalWidthLimit &decimal_width_limit,
+                                             const LogicalType &initial_type, const LogicalType &lambda_return_type,
+                                             bool has_initial) {
+	LogicalType accumulator_type;
+	if (!LogicalType::TryGetMaxLogicalType(context, initial_type, lambda_return_type, accumulator_type,
+	                                       decimal_width_limit)) {
+		throw BinderException("No common super type between %s type %s and lambda return type %s",
+		                      has_initial ? "initial value" : "list element", initial_type.ToString(),
+		                      lambda_return_type.ToString());
+	}
+	return accumulator_type;
+}
+
 ListReduceRebindResult MaybeRebindListReduceLambda(ClientContext &context, const DecimalWidthLimit &decimal_width_limit,
                                                    idx_t depth, const vector<LogicalType> &function_child_types,
                                                    bind_lambda_function_t bind_lambda_function,
@@ -151,21 +165,9 @@ ListReduceRebindResult MaybeRebindListReduceLambda(ClientContext &context, const
 		}
 	}
 
-	LogicalType accumulator_type;
-	if (has_initial) {
-		const auto &initial_type = function_child_types[2];
-		if (!LogicalType::TryGetMaxLogicalType(context, initial_type, lambda_return_type, accumulator_type,
-		                                       decimal_width_limit)) {
-			throw BinderException("No common super type between initial value type %s and lambda return type %s",
-			                      initial_type.ToString(), lambda_return_type.ToString());
-		}
-	} else {
-		if (!LogicalType::TryGetMaxLogicalType(context, list_child_type, lambda_return_type, accumulator_type,
-		                                       decimal_width_limit)) {
-			throw BinderException("No common super type between list element type %s and lambda return type %s",
-			                      list_child_type.ToString(), lambda_return_type.ToString());
-		}
-	}
+	const auto &initial_type = has_initial ? function_child_types[2] : list_child_type;
+	auto accumulator_type =
+	    ListReduceAccumulatorType(context, decimal_width_limit, initial_type, lambda_return_type, has_initial);
 
 	if (has_initial) {
 		D_ASSERT(lambda_expr_copy);
@@ -465,6 +467,59 @@ BindResult ExpressionBinder::BindFunction(FunctionExpression &function, ScalarFu
 	return BindResult(std::move(result));
 }
 
+static bool IsListReduce(const ScalarFunctionCatalogEntry &function) {
+	return function.name == "list_reduce" || function.alias_of == "list_reduce";
+}
+
+static bool IsValidLambdaListType(const LogicalType &type) {
+	return type.id() == LogicalTypeId::LIST || type.id() == LogicalTypeId::ARRAY ||
+	       type.id() == LogicalTypeId::SQLNULL || type.id() == LogicalTypeId::UNKNOWN;
+}
+
+DummyBinding BindOwnershipLambdaParameters(ExpressionBinder &scope, FunctionExpression &call,
+                                           ScalarFunctionCatalogEntry &scalar, idx_t slot,
+                                           optional_ptr<vector<DummyBinding>> outer_bindings) {
+	auto &binder = scope.GetBinder();
+	auto &context = binder.context;
+	ExpressionBinder type_binder(binder, context);
+	type_binder.ContinueStackDepth(scope);
+	type_binder.lambda_bindings = outer_bindings;
+	type_binder.inaccessible_lambda_binding_count = scope.inaccessible_lambda_binding_count;
+	auto bind_type = [&](const ParsedExpression &expr) {
+		ErrorData error;
+		auto type = type_binder.BindExpressionType(expr, 0, error);
+		if (error.HasError()) {
+			error.Throw();
+		}
+		return type;
+	};
+
+	vector<LogicalType> inputs;
+	for (idx_t i = 0; i < call.GetArguments().size(); i++) {
+		inputs.push_back(i == slot ? LogicalType::LAMBDA : bind_type(call.GetArguments()[i].GetExpression()));
+	}
+	if (slot == 1 && !IsValidLambdaListType(inputs[0])) {
+		throw BinderException(call, "Invalid LIST argument during lambda function binding!");
+	}
+	auto &lambda = call.GetArgumentsMutable()[slot].GetExpressionMutable()->Cast<LambdaExpression>();
+	auto binding = CreateLambdaBinding(context, lambda, inputs,
+	                                   scalar.functions.functions.front()->GetBindLambdaCallback(), nullptr);
+	if (IsListReduce(scalar)) {
+		// Overload selection in a reduction sees the accumulator type after the initial body bind.
+		vector<DummyBinding> bindings;
+		if (outer_bindings) {
+			bindings = *outer_bindings;
+		}
+		bindings.push_back(binding);
+		type_binder.lambda_bindings = &bindings;
+		auto return_type = bind_type(lambda.Right());
+		auto accumulator = ListReduceAccumulatorType(context, binder.GetDecimalWidthLimit(),
+		                                             binding.GetColumnTypes()[0], return_type, inputs.size() == 3);
+		binding.SetColumnType(0, std::move(accumulator));
+	}
+	return binding;
+}
+
 idx_t ExpressionBinder::LambdaArgumentIndex(const ScalarFunctionCatalogEntry &function) {
 	// List functions take the list first; invoke takes the lambda first.
 	return function.name == "invoke" ? 0 : 1;
@@ -513,10 +568,7 @@ BindResult ExpressionBinder::BindLambdaFunction(FunctionExpression &function, Sc
 	if (lambda_expr_idx == 1) {
 		// get the logical type of the children of the list
 		auto &list_child = *bound_children[0];
-		if (list_child.GetReturnType().id() != LogicalTypeId::LIST &&
-		    list_child.GetReturnType().id() != LogicalTypeId::ARRAY &&
-		    list_child.GetReturnType().id() != LogicalTypeId::SQLNULL &&
-		    list_child.GetReturnType().id() != LogicalTypeId::UNKNOWN) {
+		if (!IsValidLambdaListType(list_child.GetReturnType())) {
 			return BindResult("Invalid LIST argument during lambda function binding!");
 		}
 	}
@@ -526,7 +578,7 @@ BindResult ExpressionBinder::BindLambdaFunction(FunctionExpression &function, Sc
 
 	unique_ptr<ParsedExpression> lambda_expr_copy;
 	// the aliases of list_reduce (e.g. reduce) are separate catalog entries
-	const bool is_list_reduce = func.name == "list_reduce" || func.alias_of == "list_reduce";
+	const bool is_list_reduce = IsListReduce(func);
 	if (is_list_reduce) {
 		// We have to make this copy before binding in case we have to double-bind
 		lambda_expr_copy = lambda_expr.Copy();
