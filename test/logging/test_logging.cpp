@@ -1430,7 +1430,8 @@ TEST_CASE("Test checking a file sink keeps an existing file on a file system tha
 	                    Catch::Matchers::Contains("Log sink 'checked' cannot write to"));
 }
 
-#ifndef _WIN32
+// a child forked from a process with threads hangs under the thread sanitizer
+#if !defined(_WIN32) && !defined(DUCKDB_THREAD_SANITIZER)
 //! Whether another process can take the write lock on this file
 static bool OtherProcessCanLockFile(const string &path) {
 	auto pid = fork();
