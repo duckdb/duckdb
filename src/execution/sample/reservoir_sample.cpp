@@ -640,8 +640,8 @@ SelectionVectorHelper ReservoirSample::GetReplacementIndexesFast(idx_t sample_ch
 SelectionVectorHelper ReservoirSample::GetReplacementIndexesSlow(const idx_t sample_chunk_offset,
                                                                  const idx_t chunk_length) {
 	idx_t remaining = chunk_length;
-	// selected input offsets are strictly increasing, so they are written to the selection vector directly
-	SelectionVector ret_sel(MinValue<idx_t>(chunk_length, sample_count + 1));
+	// allocated on the first replacement, with room for every input row
+	SelectionVector ret_sel;
 	idx_t sample_chunk_index = 0;
 
 	idx_t base_offset = 0;
@@ -655,6 +655,9 @@ SelectionVectorHelper ReservoirSample::GetReplacementIndexesSlow(const idx_t sam
 			break;
 		}
 		// in this chunk! replace the element
+		if (!ret_sel.IsSet()) {
+			ret_sel.Initialize(chunk_length);
+		}
 		ret_sel.set_index(sample_chunk_index, base_offset + offset);
 		double r2 = base_reservoir_sample->random.NextRandom32(base_reservoir_sample->min_weight_threshold, 1);
 		// replace element in our max_heap
