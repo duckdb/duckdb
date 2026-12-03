@@ -78,6 +78,8 @@ TEST_CASE("Mapped optional predicates prune but do not filter rows", "[optimizer
 	REQUIRE(ExpressionFilter::CheckExpressionStatistics(*shared_filter->expr,
 	                                                    array_ptr<const BaseStatistics>(stats.data(), stats.size())) ==
 	        FilterPropagateResult::FILTER_ALWAYS_TRUE);
+#ifndef DUCKDB_CRASH_ON_ASSERT
+	// InternalException aborts instead of throwing in crash-on-assert builds.
 	auto conflicting = make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_AND);
 	for (const auto &value : {Value::INTEGER(0), Value::BIGINT(0)}) {
 		conflicting->GetChildrenMutable().push_back(BoundComparisonExpression::Create(
@@ -87,6 +89,7 @@ TEST_CASE("Mapped optional predicates prune but do not filter rows", "[optimizer
 	REQUIRE_THROWS_MATCHES(
 	    optional_expression(std::move(conflicting)), std::exception,
 	    ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("references have conflicting types")));
+#endif
 	auto repeated = optional_expression(BoundComparisonExpression::Create(
 	    ExpressionType::COMPARE_GREATERTHAN, make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL),
 	    make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 1ULL)));
@@ -137,6 +140,7 @@ TEST_CASE("Mapped optional predicates prune but do not filter rows", "[optimizer
 		deserializer.End();
 		return result;
 	};
+#ifndef DUCKDB_CRASH_ON_ASSERT
 	REQUIRE_THROWS_MATCHES(optional_expression(make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 2ULL)),
 	                       std::exception,
 	                       ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("reference is out of range")));
@@ -146,6 +150,7 @@ TEST_CASE("Mapped optional predicates prune but do not filter rows", "[optimizer
 	REQUIRE_THROWS_MATCHES(
 	    filters.PushMultiColumnFilter(std::move(malformed)), std::exception,
 	    ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("reference does not match its scan inputs")));
+#endif
 	auto copy = roundtrip(filters);
 	REQUIRE(filters.Equals(copy));
 	auto reused_copy = roundtrip(reused_filter);
@@ -281,28 +286,26 @@ TEST_CASE("Mapped optional predicates prune but do not filter rows", "[optimizer
 	REQUIRE(first.GetColumnIds() == reversed_columns);
 	REQUIRE(first.GetFilterInfo().GetPruningFilters()[0].column_ids == scan_columns);
 	REQUIRE_FALSE(con.Query("CREATE TABLE mapped_hint_types(a DOUBLE, unused INTEGER)")->HasError());
-	for (bool mismatched_type : {false, true}) {
+	auto plan_mapped_hint = [&](const LogicalType &type, Value value) {
 		Parser parser(*con.context);
 		parser.ParseQuery("SELECT a, unused FROM mapped_hint_types");
 		Planner planner(*con.context);
 		planner.CreatePlan(std::move(parser.statements[0]));
 		auto &get = planner.plan->children[0]->Cast<LogicalGet>();
-		auto type = mismatched_type ? LogicalType::INTEGER : LogicalType::DOUBLE;
-		auto value = mismatched_type ? Value::INTEGER(42) : Value::DOUBLE(42);
 		auto predicate = BoundComparisonExpression::Create(ExpressionType::COMPARE_GREATERTHAN,
 		                                                   make_uniq<BoundReferenceExpression>(type, 0ULL),
 		                                                   make_uniq<BoundConstantExpression>(std::move(value)));
 		get.table_filters.PushMultiColumnFilter(ExpressionFilter::CreateOptionalFilter(
 		    std::move(predicate), vector<ProjectionIndex> {ProjectionIndex(0), ProjectionIndex(1)}));
 		PhysicalPlanGenerator generator(*con.context);
-		if (mismatched_type) {
-			REQUIRE_THROWS_MATCHES(generator.Plan(std::move(planner.plan)), std::exception,
-			                       ExceptionMatches(ExceptionType::INTERNAL,
-			                                        Catch::Contains("input type does not match its scan column")));
-		} else {
-			REQUIRE(generator.Plan(std::move(planner.plan)));
-		}
-	}
+		return generator.Plan(std::move(planner.plan));
+	};
+	REQUIRE(plan_mapped_hint(LogicalType::DOUBLE, Value::DOUBLE(42)));
+#ifndef DUCKDB_CRASH_ON_ASSERT
+	REQUIRE_THROWS_MATCHES(
+	    plan_mapped_hint(LogicalType::INTEGER, Value::INTEGER(42)), std::exception,
+	    ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("input type does not match its scan column")));
+#endif
 	con.Rollback();
 }
 
@@ -357,6 +360,7 @@ TEST_CASE("Optional STRUCT filters retain the unary column contract", "[optimize
 		    });
 		auto predicate = BoundComparisonExpression::Create(ExpressionType::COMPARE_GREATERTHAN, std::move(field),
 		                                                   make_uniq<BoundConstantExpression>(Value::INTEGER(0)));
+#ifndef DUCKDB_CRASH_ON_ASSERT
 		auto mapped = ExpressionFilter::CreateOptionalFilter(
 		    predicate->Copy(), vector<ProjectionIndex> {ProjectionIndex(0), ProjectionIndex(1)});
 		REQUIRE_THROWS_MATCHES(get.table_filters.SetFilterByColumnIndex(ProjectionIndex(0), mapped->Copy()),
@@ -366,6 +370,7 @@ TEST_CASE("Optional STRUCT filters retain the unary column contract", "[optimize
 		REQUIRE_THROWS_MATCHES(get.table_filters.PushFilter(ProjectionIndex(0), std::move(mapped)), std::exception,
 		                       ExceptionMatches(ExceptionType::INTERNAL,
 		                                        Catch::Contains("multi-column filter as a single-column filter")));
+#endif
 		get.table_filters.PushFilter(ProjectionIndex(0), make_uniq<ExpressionFilter>(CreateOptionalFilterExpression(
 		                                                     std::move(predicate), column_type)));
 	}
