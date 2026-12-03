@@ -132,6 +132,8 @@ private:
 	bool TryAdoptCachedFile(shared_ptr<CachedFile> target) DUCKDB_REQUIRES(file_handle_mutex);
 	//! Open and initialize a cached file before publishing the new handle state.
 	shared_ptr<FileHandle> TryOpenFileHandle(shared_ptr<CachedFile> target) DUCKDB_REQUIRES(file_handle_mutex);
+	//! Check the captured identity before opening or reopening the underlying file.
+	shared_ptr<FileHandle> OpenFileHandle() DUCKDB_REQUIRES(file_handle_mutex);
 	//! Remove the 'force_full_download' option from the file handle if present, and return whether it was present
 	bool StripForceFullDownloadIfPresent();
 	//! Refresh the cached file if the global cache state has changed.
@@ -140,6 +142,9 @@ private:
 	void EnsureFileMetadata();
 	//! Get the validation metadata for the file snapshot this handle currently uses.
 	CacheValidationInfo GetValidationInfo();
+	//! Pin this handle to a reusable cached snapshot.
+	FileMetadata InitializeFromCachedMetadata(const CacheValidationInfo &validation, FileMetadata metadata)
+	    DUCKDB_REQUIRES(file_handle_mutex);
 	//! Initialize validation and shared cache metadata from one file snapshot.
 	CachePublication InitializeFileMetadata(const shared_ptr<FileHandle> &handle, FileMetadata metadata,
 	                                        bool reconcile_snapshot = false, shared_ptr<CachedFile> target = nullptr);
@@ -184,6 +189,7 @@ private:
 	annotated_mutex file_handle_mutex;
 	//! File handle for the internal filesystem.
 	shared_ptr<FileHandle> file_handle;
+	bool has_opened_file = false;
 	//! Metadata snapshot taken with a single Stats call when the file handle is opened.
 	optional<CacheValidationInfo> validation_info;
 	optional<FileMetadata> source_metadata;
