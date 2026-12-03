@@ -171,10 +171,9 @@ idx_t ChunkVectorInfo::TemplatedGetSelVector(const SnapshotView &view, optional_
 					}
 					continue;
 				}
+				// deleted rows are often scattered, so a branch per row mispredicts
 				for (idx_t i = base; i < entry_end; i++) {
-					if (!ValidityMask::RowIsValid(entry, i - base)) {
-						sel_vector->set_index(count++, i);
-					}
+					sel_vector->AppendIf(count, i, !ValidityMask::RowIsValid(entry, i - base));
 				}
 			}
 			return count;
@@ -208,14 +207,15 @@ idx_t ChunkVectorInfo::TemplatedGetSelVector(const SnapshotView &view, optional_
 			idx_t count = 0;
 			auto segment = allocator.GetHandle(GetDeletedPointer());
 			auto deleted = segment.GetPtr<transaction_t>();
+			if (!sel_vector) {
+				for (idx_t i = 0; i < max_count; i++) {
+					count += !DELETE_OP::IsDeleted(view, deleted[i]);
+				}
+				return count;
+			}
+			// deleted rows are often scattered, so a branch per row mispredicts
 			for (idx_t i = 0; i < max_count; i++) {
-				if (DELETE_OP::IsDeleted(view, deleted[i])) {
-					continue;
-				}
-				if (sel_vector) {
-					sel_vector->set_index(count, i);
-				}
-				count++;
+				sel_vector->AppendIf(count, i, !DELETE_OP::IsDeleted(view, deleted[i]));
 			}
 			return count;
 		}

@@ -15,6 +15,7 @@
 #include "duckdb/parser/group_by_node.hpp"
 #include "duckdb/planner/expression_binder/select_bind_state.hpp"
 #include "duckdb/common/index_vector.hpp"
+#include "duckdb/common/reference_map.hpp"
 
 namespace duckdb {
 
@@ -64,6 +65,8 @@ public:
 	vector<unique_ptr<Expression>> select_list;
 	//! The FROM clause
 	BoundStatement from_table;
+	//! Presence columns requested by qualified COUNT, shared by bindings on the same nullable input
+	reference_map_t<LogicalOperator, ColumnBinding> row_presence;
 	//! list of groups
 	BoundGroupByNode groups;
 	//! HAVING clause
