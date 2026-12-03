@@ -529,9 +529,9 @@ TEST_CASE("Stable C++API: Operator thread cap", "[cpp_api][operator]") {
 	// A cap of zero fails the query.
 	auto op = Operator::Create(factory);
 	op.SetUserData<DoubleUser>(DoubleUser {0});
-	op.SetInitGlobalCallback(CappedInitGlobal).SetExecCallback(DoubleExec);
+	op.SetInitGlobalCallback(CappedInitGlobal).SetInitLocalCallback(DoubleInitLocal).SetExecCallback(DoubleExec);
 	RegisterOperator(conn, op, "cpp_capped_0");
-	REQUIRE_THROWS(query("cpp_capped_0"));
+	REQUIRE_THROWS_WITH(query("cpp_capped_0"), Catch::Contains("must be at least 1"));
 }
 
 TEST_CASE("Stable C++API: Operator finalize resumes through SetHaveMoreOutput", "[cpp_api][operator]") {

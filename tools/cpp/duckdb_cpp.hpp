@@ -5705,7 +5705,8 @@ public:
 /// state of its own, next to a global state all threads share. Between them, the callbacks run in this order: init
 /// global once, init local once per thread, execute once per input chunk (or more, with `Result::HAVE_MORE_OUTPUT`),
 /// and finalize on every thread once its input is exhausted, even if it received none, and again for as long as it
-/// reports more output with `FinalizeInput::SetHaveMoreOutput`. A callback reports failure by throwing. Unstable API.
+/// reports more output with `FinalizeInput::SetHaveMoreOutput`. A thread whose execute returns `Result::FINISHED` gets
+/// no finalize call. A callback reports failure by throwing. Unstable API.
 class Operator final : public detail::Handle<Operator> {
 	friend detail::HandleFactory;
 	friend class TableFunction;
@@ -5723,7 +5724,8 @@ public:
 		/// The output chunk is full but the operator is not done with the input chunk: the next call gets the same
 		/// input chunk again, once the output is consumed.
 		HAVE_MORE_OUTPUT = 1,
-		/// The operator needs no more input at all. The engine stops feeding it, and calls the finalize callback.
+		/// The operator needs no more input at all. The engine stops feeding it, and does not call the finalize
+		/// callback on this thread.
 		FINISHED = 2,
 	};
 
