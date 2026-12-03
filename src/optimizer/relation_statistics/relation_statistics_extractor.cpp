@@ -18,21 +18,20 @@ namespace duckdb {
 RelationStatsExtractor::RelationStatsExtractor(ClientContext &context) : context(context) {
 }
 
-RelationStatsExtractor::RelationStatsExtractor(ClientContext &context, relation_stats_cte_callback_t cte_callback)
-    : context(context), cte_callback(std::move(cte_callback)) {
+RelationStatsExtractor::RelationStatsExtractor(ClientContext &context, CTEDefinitionScope::lookup_t cte_lookup)
+    : context(context), cte_scope(std::move(cte_lookup)) {
 }
 
 RelationStatsExtractor::RelationStatsExtractor(ClientContext &context,
                                                shared_ptr<const JoinOrderSourceStats> source_stats,
-                                               relation_stats_cte_callback_t cte_callback)
-    : context(context), cte_callback(std::move(cte_callback)), inherited_source_stats(std::move(source_stats)) {
+                                               CTEDefinitionScope::lookup_t cte_lookup)
+    : context(context), cte_scope(std::move(cte_lookup)), inherited_source_stats(std::move(source_stats)) {
 }
 
 RelationStatsExtractor::RelationStatsExtractor(ClientContext &context, relation_stats_lookup_t lookup_p,
-                                               relation_stats_cte_callback_t cte_callback,
+                                               CTEDefinitionScope::lookup_t cte_lookup,
                                                optional_ptr<Distinctness> distinctness_p)
-    : context(context), cte_callback(std::move(cte_callback)), lookup(std::move(lookup_p)),
-      distinctness(distinctness_p) {
+    : context(context), cte_scope(std::move(cte_lookup)), lookup(std::move(lookup_p)), distinctness(distinctness_p) {
 	D_ASSERT(lookup);
 }
 
@@ -351,20 +350,16 @@ optional<RelationStats> RelationStatsExtractor::ExtractInternal(LogicalOperator 
 			return {};
 		}
 		auto &cte = op.Cast<LogicalMaterializedCTE>();
-		// An extraction exception invalidates this extractor; restore the outer lookup on normal return.
-		auto outer_callback = cte_callback;
-		cte_callback = [&cte, outer_callback](TableIndex index) -> optional_ptr<LogicalOperator> {
-			if (index == cte.table_index) {
-				return cte.children[0].get();
-			}
-			return outer_callback ? outer_callback(index) : nullptr;
-		};
+		// An extraction exception invalidates this extractor; restore the outer scope on normal return.
+		auto outer = local_cte_scope;
+		CTEDefinitionScope local(GetCTEScope(), cte.table_index, *cte.children[0]);
+		local_cte_scope = local;
 		optional<RelationStats> result;
 		auto stats = Extract(*cte.children[1]);
 		if (stats) {
 			result = RelationStatisticsHelper::ProjectOutputStats(*stats, cte);
 		}
-		cte_callback = std::move(outer_callback);
+		local_cte_scope = outer;
 		return result;
 	}
 	if (op.type == LogicalOperatorType::LOGICAL_EXPLAIN) {
@@ -409,15 +404,17 @@ optional<RelationStats> RelationStatsExtractor::ExtractJoinStats(LogicalOperator
 	return graph.ProjectRetainedStats(estimator, set, op);
 }
 
+const CTEDefinitionScope &RelationStatsExtractor::GetCTEScope() const {
+	return local_cte_scope ? *local_cte_scope : cte_scope;
+}
+
 optional_ptr<LogicalOperator> RelationStatsExtractor::GetCTEDefinition(const LogicalCTERef &cte_ref) const {
 	if (cte_ref.is_recurring) {
 		return nullptr;
 	}
-	if (cte_callback) {
-		auto definition = cte_callback(cte_ref.cte_index);
-		if (definition) {
-			return definition;
-		}
+	auto scoped_definition = GetCTEScope().Find(cte_ref.cte_index);
+	if (scoped_definition) {
+		return scoped_definition;
 	}
 	auto definition = group_definitions.find(cte_ref.cte_index);
 	return definition == group_definitions.end() ? nullptr : optional_ptr<LogicalOperator>(definition->second);

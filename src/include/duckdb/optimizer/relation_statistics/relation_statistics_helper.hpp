@@ -151,6 +151,8 @@ public:
 	                                                                               RelationStatsExtractor &extractor);
 	static optional_idx EstimateDirectFilterDomain(const Expression &expression, optional<ColumnBinding> target_binding,
 	                                               idx_t maximum_domain);
+	//! max - min + 1 of an integer or temporal min/max range, invalid if unknown or overflowing
+	static optional_idx NumericStatsDistinctCount(const BaseStatistics &stats);
 
 private:
 	template <class GET_BINDINGS>

@@ -8,9 +8,11 @@
 
 #pragma once
 
+#include "duckdb/common/optional.hpp"
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/common/reference_map.hpp"
+#include "duckdb/optimizer/cte_definition_scope.hpp"
 #include "duckdb/optimizer/recursive_join_planning.hpp"
 #include "duckdb/optimizer/join_order/cardinality_estimator.hpp"
 #include "duckdb/optimizer/join_order/join_relation_set.hpp"
@@ -112,6 +114,7 @@ private:
 
 private:
 	ClientContext &context;
+	optional<CTEDefinitionScope> cte_scope;
 	//! Set of all relations considered in the join optimizer
 	vector<unique_ptr<SingleJoinRelation>> relations;
 	reference_map_t<LogicalOperator, RelationIndex> operator_relations;

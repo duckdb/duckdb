@@ -11,10 +11,9 @@
 #include "duckdb/common/optional.hpp"
 #include "duckdb/common/pair.hpp"
 #include "duckdb/common/reference_map.hpp"
+#include "duckdb/optimizer/cte_definition_scope.hpp"
 #include "duckdb/optimizer/distinctness.hpp"
 #include "duckdb/optimizer/relation_statistics/relation_statistics.hpp"
-
-#include <functional>
 
 namespace duckdb {
 
@@ -24,20 +23,18 @@ class LogicalOperator;
 class JoinOrderSourceStats;
 struct ColumnBindingLayout;
 
-using relation_stats_cte_callback_t = std::function<optional_ptr<LogicalOperator>(TableIndex)>;
 using relation_stats_lookup_t = std::function<optional_ptr<const RelationStats>(LogicalOperator &)>;
 
 //! Cached estimates require unchanged operators and CTE definitions unless invalidated after rewriting them.
 class RelationStatsExtractor {
 public:
 	explicit RelationStatsExtractor(ClientContext &context);
-	RelationStatsExtractor(ClientContext &context, relation_stats_cte_callback_t cte_callback);
+	RelationStatsExtractor(ClientContext &context, CTEDefinitionScope::lookup_t cte_lookup);
 	RelationStatsExtractor(ClientContext &context, shared_ptr<const JoinOrderSourceStats> source_stats,
-	                       relation_stats_cte_callback_t cte_callback = {});
+	                       CTEDefinitionScope::lookup_t cte_lookup = {});
 	//! Extract reads caller-owned facts and leaves missing entries unknown.
 	RelationStatsExtractor(ClientContext &context, relation_stats_lookup_t lookup,
-	                       relation_stats_cte_callback_t cte_callback,
-	                       optional_ptr<Distinctness> distinctness = nullptr);
+	                       CTEDefinitionScope::lookup_t cte_lookup, optional_ptr<Distinctness> distinctness = nullptr);
 
 public:
 	ClientContext &GetContext() const {
@@ -46,6 +43,7 @@ public:
 
 	optional_ptr<const RelationStats> Extract(LogicalOperator &op);
 	optional_ptr<LogicalOperator> GetCTEDefinition(const LogicalCTERef &cte_ref) const;
+	const CTEDefinitionScope &GetCTEScope() const;
 	//! Operator extraction counts and source capture apply to walking extractors.
 	idx_t ExtractedOperatorCount() const;
 	shared_ptr<const JoinOrderSourceStats> GetSourceStats(LogicalOperator &root);
@@ -86,7 +84,8 @@ private:
 private:
 	//! Query context and caller-provided lookups for visible CTEs and published statistics.
 	ClientContext &context;
-	relation_stats_cte_callback_t cte_callback;
+	CTEDefinitionScope cte_scope;
+	optional_ptr<const CTEDefinitionScope> local_cte_scope;
 	relation_stats_lookup_t lookup;
 
 	//! Walking extraction caches successful, active and failed operators.

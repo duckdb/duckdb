@@ -10,6 +10,7 @@
 
 #include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/common/reference_map.hpp"
+#include "duckdb/optimizer/cte_definition_scope.hpp"
 #include "duckdb/common/unique_ptr.hpp"
 #include "duckdb/common/vector.hpp"
 #include "duckdb/planner/column_binding_map.hpp"
@@ -20,6 +21,7 @@ class ClientContext;
 class Expression;
 class LogicalAggregate;
 class LogicalComparisonJoin;
+class LogicalCTERef;
 class LogicalGet;
 class LogicalOperator;
 class LogicalProjection;
@@ -41,7 +43,8 @@ enum class DistinctnessPropagation : uint8_t {
 //! DistinctnessPropagation). Statistics (distinct counts) are estimates and are never used.
 //! The unique sets of an operator are computed once and cached by the identity of the operator, so that a
 //! bottom-up pass over a plan stays linear. After changing scanned columns, groups, projections or joins, discard
-//! the affected cached nodes and their ancestors with Invalidate before reusing the instance.
+//! the affected cached nodes and their ancestors with Invalidate before reusing the instance. Changing a resolved
+//! CTE definition also invalidates cached proofs for its references and their ancestors.
 class Distinctness {
 public:
 	//! The maximum number of unique sets that a join forwards
@@ -49,8 +52,10 @@ public:
 
 public:
 	//! A context allows cast proofs that account for registered overrides.
-	explicit Distinctness(DistinctnessPropagation propagation, optional_ptr<ClientContext> context = nullptr)
-	    : propagation(propagation), context(context) {
+	//! Supplying a CTE scope enables proofs through non-recursive CTE references.
+	explicit Distinctness(DistinctnessPropagation propagation, optional_ptr<ClientContext> context = nullptr,
+	                      optional_ptr<const CTEDefinitionScope> cte_scope = nullptr)
+	    : propagation(propagation), context(context), cte_scope(cte_scope) {
 	}
 
 	//! Whether the output of the operator has at most one row per value of the keys
@@ -71,12 +76,16 @@ private:
 	static vector<column_binding_set_t> ComputeScanUniqueSets(LogicalGet &get);
 	static vector<column_binding_set_t> ComputeAggregateUniqueSets(LogicalAggregate &aggr);
 	vector<column_binding_set_t> ComputeProjectionUniqueSets(LogicalProjection &projection);
+	vector<column_binding_set_t> ComputeCTEUniqueSets(LogicalCTERef &cte_ref);
+	static vector<column_binding_set_t> RemapUniqueSets(const vector<column_binding_set_t> &sets,
+	                                                    const column_binding_map_t<ColumnBinding> &bindings);
 	vector<column_binding_set_t> ComputeJoinUniqueSets(LogicalComparisonJoin &join);
 	bool IsDistinctOnJoinKeys(LogicalComparisonJoin &join, idx_t child_idx);
 
 private:
 	const DistinctnessPropagation propagation;
 	const optional_ptr<ClientContext> context;
+	optional_ptr<const CTEDefinitionScope> cte_scope;
 	reference_map_t<LogicalOperator, vector<column_binding_set_t>> unique_sets;
 };
 

@@ -30,16 +30,20 @@ static optional<RelationStats> ProjectChildStats(LogicalOperator &op,
 			return {};
 		}
 		result.columns.emplace_back(binding, source->total_domain, source->current_domain, source->name);
-		if (source->list_stats) {
-			CardinalityValue source_cardinality = 0;
-			bool null_extended = false;
-			for (idx_t child_idx = 0; child_idx < children.size(); child_idx++) {
-				if (children[child_idx].get().GetColumnStats(binding)) {
-					source_cardinality = children[child_idx].get().cardinality;
-					null_extended = child_idx < null_extended_children.size() && null_extended_children[child_idx];
-					break;
-				}
+		CardinalityValue source_cardinality = 0;
+		bool null_extended = false;
+		for (idx_t child_idx = 0; child_idx < children.size(); child_idx++) {
+			if (children[child_idx].get().GetColumnStats(binding)) {
+				source_cardinality = children[child_idx].get().cardinality;
+				null_extended = child_idx < null_extended_children.size() && null_extended_children[child_idx];
+				break;
 			}
+		}
+		// base stats do not account for NULLs added by an outer join
+		if (!null_extended) {
+			result.columns.back().base_stats = source->base_stats;
+		}
+		if (source->list_stats) {
 			if (null_extended) {
 				// null-extended join sides grow through rows that hold no lists: keep the source total
 				result.columns.back().list_stats = source->list_stats;
