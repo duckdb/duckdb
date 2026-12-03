@@ -1,3 +1,4 @@
+#include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/planner/constraints/bound_not_null_constraint.hpp"
 #include "duckdb/planner/constraints/bound_unique_constraint.hpp"

@@ -1,3 +1,7 @@
+#include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/common/vector_operations/unary_executor.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
+#include "duckdb/execution/expression_executor_state.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/context.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"

@@ -1,3 +1,5 @@
+#include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/function/window_function_input.hpp"
 #include "duckdb/function/window/window_match_recognize.hpp"
 
 #include "duckdb/function/window/window_aggregate_states.hpp"

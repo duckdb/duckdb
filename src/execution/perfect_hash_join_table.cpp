@@ -1,3 +1,4 @@
+#include "duckdb/common/vector/flat_vector.hpp"
 #include <new>
 
 #include "duckdb/execution/perfect_hash_join_table.hpp"

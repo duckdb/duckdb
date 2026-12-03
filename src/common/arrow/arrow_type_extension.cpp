@@ -1,3 +1,4 @@
+#include "duckdb/common/vector/string_vector.hpp"
 #include "duckdb/common/arrow/arrow_type_extension.hpp"
 #include "duckdb/common/types/hash.hpp"
 #include "duckdb/main/config.hpp"

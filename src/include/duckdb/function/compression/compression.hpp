@@ -9,7 +9,7 @@
 #pragma once
 
 #include "duckdb/function/compression_function.hpp"
-#include "duckdb/function/function_set.hpp"
+#include "duckdb/function/function_set_base.hpp"
 
 namespace duckdb {
 

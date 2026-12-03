@@ -1,3 +1,7 @@
+#include "duckdb/common/vector_operations/ternary_executor.hpp"
+#include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/common/vector_operations/binary_executor.hpp"
+#include "duckdb/common/vector_operations/unary_executor.hpp"
 #include "jaro_winkler.hpp"
 
 #include "core_functions/scalar/string_functions.hpp"

@@ -1,3 +1,4 @@
+#include "duckdb/planner/bound_result_modifier.hpp"
 #include "duckdb/common/types/row/tuple_data_layout.hpp"
 
 #include "duckdb/common/smaller_binary.hpp"

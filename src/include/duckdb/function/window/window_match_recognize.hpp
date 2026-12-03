@@ -8,8 +8,9 @@
 
 #pragma once
 
+#include "duckdb/function/window_function_input.hpp"
 #include "duckdb/function/window/window_executor.hpp"
-#include "duckdb/function/window_function.hpp"
+#include "duckdb/function/window_function_decl.hpp"
 
 namespace duckdb {
 

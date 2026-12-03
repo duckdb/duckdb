@@ -1,3 +1,4 @@
+#include "duckdb/function/aggregate_function_input.hpp"
 #include "duckdb/function/aggregate_state_serialization.hpp"
 
 #include "duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp"

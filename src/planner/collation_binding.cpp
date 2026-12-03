@@ -1,3 +1,4 @@
+#include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/planner/collation_binding.hpp"
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"

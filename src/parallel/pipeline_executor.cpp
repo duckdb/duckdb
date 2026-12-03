@@ -1,3 +1,4 @@
+#include "duckdb/execution/executor.hpp"
 #include "duckdb/parallel/pipeline_executor.hpp"
 
 #include "duckdb/common/limits.hpp"

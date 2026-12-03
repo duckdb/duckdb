@@ -1,3 +1,6 @@
+#include "duckdb/function/scalar_function_input.hpp"
+#include "duckdb/function/aggregate_function_input.hpp"
+#include "duckdb/function/window_function_input.hpp"
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/parser/parsed_data/bound_pragma_info.hpp"
 

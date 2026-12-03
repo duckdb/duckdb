@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/optional.hpp"
 #include "duckdb/common/stack_checker.hpp"
@@ -20,7 +21,7 @@
 #include "duckdb/planner/expression.hpp"
 #include "duckdb/catalog/catalog_entry_retriever.hpp"
 #include "duckdb/planner/expression/bound_lambda_expression.hpp"
-#include "duckdb/function/scalar_function.hpp"
+#include "duckdb/function/scalar_function_decl.hpp"
 #include "duckdb/planner/column_binding.hpp"
 #include "duckdb/common/enums/collation_type.hpp"
 

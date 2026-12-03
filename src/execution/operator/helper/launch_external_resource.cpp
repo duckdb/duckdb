@@ -1,3 +1,4 @@
+#include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/execution/operator/helper/launch_external_resource.hpp"
 
 #include "duckdb/common/exception.hpp"

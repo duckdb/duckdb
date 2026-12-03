@@ -1,3 +1,4 @@
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/common/helper.hpp"
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/optimizer/statistics_propagator.hpp"
