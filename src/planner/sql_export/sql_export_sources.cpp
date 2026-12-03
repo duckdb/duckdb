@@ -11,6 +11,7 @@
 #include "duckdb/planner/bound_expression_sql_exporter.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
+#include "duckdb/main/settings.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
@@ -30,36 +31,25 @@ static LogicalPlanVerificationIssue ExtensionIssue(LogicalPlanVerificationIssueC
 	                                   std::move(message));
 }
 
-//! The type under which the predicate of a pushed filter reads its column. The filter is evaluated on the stored
-//! values, so it compares bytes, and its predicate has to rebind to a comparison of bytes. The binder decides that by
-//! the collations of the operands. A constant keeps the collation of the predicate it was pushed from
-//! (`c COLLATE "C" = 'a'`), and the column is read under it. Where no constant states one, the declared collation
-//! of the column must not apply (a range derived from prefix(c, 'a')), and the column is read as binary.
-static LogicalType PushedFilterColumnType(const Expression &filter, const LogicalType &column_type) {
-	if (column_type.id() != LogicalTypeId::VARCHAR || column_type.HasAlias()) {
-		return column_type;
+//! A pushed filter is evaluated on the stored values. The collation functions its predicate was bound with are part
+//! of the expression, and nothing in it collates beyond them, whatever collations its types still name. Rebound, a
+//! comparison or a function takes the collation its operands state, or the default collation where they state none.
+//! Every VARCHAR expression of the filter that either would apply to is therefore stated as binary.
+static void StateBinaryCollation(unique_ptr<Expression> &expr, bool has_default_collation) {
+	ExpressionIterator::EnumerateChildren(
+	    *expr, [&](unique_ptr<Expression> &child) { StateBinaryCollation(child, has_default_collation); });
+	auto &type = expr->GetReturnType();
+	if (type.id() != LogicalTypeId::VARCHAR || type.HasAlias() ||
+	    (!has_default_collation && StringType::GetCollation(type).empty())) {
+		return;
 	}
-	bool compares_constant = false;
-	string collation;
-	ExpressionIterator::VisitExpression<BoundConstantExpression>(filter, [&](const BoundConstantExpression &constant) {
-		if (constant.GetReturnType().id() != LogicalTypeId::VARCHAR) {
-			return;
-		}
-		compares_constant = true;
-		if (collation.empty()) {
-			collation = StringType::GetCollation(constant.GetReturnType());
-		}
-	});
-	if (!compares_constant) {
-		return column_type;
+	auto binary = LogicalType::VARCHAR_COLLATION("binary");
+	if (expr->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
+		// a constant is exported under the type of its value
+		expr = make_uniq<BoundConstantExpression>(expr->Cast<BoundConstantExpression>().GetValue().WithType(binary));
+	} else {
+		expr->SetReturnType(std::move(binary));
 	}
-	if (collation.empty()) {
-		if (StringType::GetCollation(column_type).empty()) {
-			return column_type;
-		}
-		collation = "binary";
-	}
-	return LogicalType::VARCHAR_COLLATION(std::move(collation));
 }
 
 LogicalPlanSQLExportResult LogicalGet::ExportSQLSource(LogicalPlanSQLExportContext &export_context,
@@ -161,14 +151,16 @@ LogicalPlanSQLExportResult LogicalGet::ExportSQLSource(LogicalPlanSQLExportConte
 	    LogicalPlanSQLExportHelpers::CreateBindingContext(export_context.GetClientContext(), {source}, {plain});
 	auto select = export_context.ForwardFields(source, fields.GetValue(), plain);
 	vector<unique_ptr<Expression>> predicates;
+	const bool has_default_collation =
+	    !Settings::Get<DefaultCollationSetting>(export_context.GetClientContext()).empty();
 	for (auto &entry : get.table_filters) {
 		if (ExpressionFilter::IsOptionalFilter(entry.Filter())) {
 			continue;
 		}
 		auto &field = source.relation.fields[entry.GetIndex().GetIndex()];
-		auto &filter = ExpressionFilter::GetExpressionFilter(entry.Filter(), "LogicalGet::ToSQL");
-		BoundColumnRefExpression column(PushedFilterColumnType(*filter.expr, field.type), field.source_binding);
-		predicates.push_back(filter.ToExpression(column));
+		BoundColumnRefExpression column(field.type, field.source_binding);
+		predicates.push_back(entry.Filter().ToExpression(column));
+		StateBinaryCollation(predicates.back(), has_default_collation);
 	}
 	auto conjunction = make_uniq<ConjunctionExpression>(ExpressionType::CONJUNCTION_AND);
 	auto ordinal = LogicalPlanSQLExportHelpers::CollectExpressions(get).size();
