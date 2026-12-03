@@ -80,6 +80,7 @@ add_library_unity(
   test_variant_writer.cpp
   test_validity_mask_slice_in_place.cpp
   test_vector_buffer_validity.cpp
+  test_vector_to_string.cpp
   test_wide_decimal_cast.cpp
   test_lazy_vector.cpp
   test_musl_stack_size.cpp)
