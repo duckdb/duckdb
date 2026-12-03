@@ -289,7 +289,6 @@ void TrampolineState::CombineLocal(TrampolineLocalSinkState &local_state) {
 					collection_pool.pop_back();
 				}
 			}
-			local_staged.reset();
 		}
 	}
 	// resetting buffers can do real work; keep it outside the shared lock
@@ -434,9 +433,7 @@ void TrampolineState::CloseExecution() {
 	if (emitted && emitted->Count() > 0 && op.emit_distinct) {
 		auto filtered = FilterSeenRows(0, *emitted);
 		Recycle(std::move(emitted));
-		if (filtered->Count() > 0) {
-			emitted = std::move(filtered);
-		}
+		emitted = filtered->Count() > 0 ? std::move(filtered) : nullptr;
 	}
 	if (emitted && emitted->Count() > 0) {
 		// GetData drains the backlog before it invokes another branch, so a completed
@@ -444,8 +441,9 @@ void TrampolineState::CloseExecution() {
 		// were already combined in CombineLocal
 		D_ASSERT(!emit_backlog);
 		emit_backlog = std::move(emitted);
+	} else {
+		emitted.reset();
 	}
-	emitted.reset();
 }
 
 bool TrampolineState::NextWave(idx_t &branch_idx, unique_ptr<ColumnDataCollection> &wave) {
