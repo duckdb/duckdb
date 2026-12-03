@@ -51,6 +51,8 @@
         "test/optimizer/runtime_key_domain_plan.test",
         "test/optimizer/shared_key_domain_plan.test",
         "test/optimizer/sum_rewrite_subtract_grouped.test",
+        "test/optimizer/statistics/cte_unique_group_cardinality.test",
+        "test/optimizer/statistics/join_unique_group_cardinality.test",
         "test/optimizer/statistics/statistics_count_not_null_join_pruning.test",
         "test/optimizer/statistics/statistics_count_not_null_pruning.test",
         "test/optimizer/statistics/statistics_join_aggregate_bounds.test",
