@@ -592,7 +592,6 @@ void GrowExportedData(ClientContext &context, RadixHTGlobalSinkState &gstate,
 		source.InitializeScan(scan_state, ColumnDataScanProperties::DISALLOW_ZERO_COPY);
 		SelectionVector sel(STANDARD_VECTOR_SIZE);
 		while (source.Scan(scan_state, chunk)) {
-			// Check for interrupts with each chunk
 			context.FastInterruptCheck();
 			const auto count = chunk.size();
 			const auto hashes = FlatVector::GetData<hash_t>(chunk.data[hash_col_idx]);
