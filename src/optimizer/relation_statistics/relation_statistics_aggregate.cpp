@@ -284,6 +284,10 @@ static void DeduplicateGroupingAliases(LogicalOperator &input, const RelationSta
 			current = *op.children[0];
 			continue;
 		}
+		if (op.type == LogicalOperatorType::LOGICAL_LIMIT && op.children.size() == 1) {
+			current = *op.children[0];
+			continue;
+		}
 		if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
 		    op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT) {
 			auto child = TryMapJoinAliases(op, aliases);
