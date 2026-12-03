@@ -988,9 +988,19 @@ void IEJoinLocalSourceState::ResolveSimpleJoin(ExecutionContext &context) {
 
 			//	Apply any tail conditions
 			if (conditions.size() > 2) {
-				//	Strip out remaining left side duplicates
 				auto sel = ApplyTailConditions();
-				result_count = FilterSemiJoin(sel);
+				if (op.predicate) {
+					//	Keep every pair that passed the tail conditions:
+					//	a later pair of the same left row can still pass the arbitrary predicate
+					result_count = lpayload.size();
+					for (idx_t i = 0; i < result_count; ++i) {
+						lsel[i] = lsel[sel->get_index(i)];
+					}
+					lsel.resize(result_count);
+				} else {
+					//	Strip out remaining left side duplicates
+					result_count = FilterSemiJoin(sel);
+				}
 
 				//	If we filtered out everything, go back for more
 				if (result_count == 0) {
