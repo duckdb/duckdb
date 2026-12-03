@@ -53,6 +53,16 @@ void ParsedExpressionIterator::EnumerateQueryNodeModifiers(
 				callback(limit_modifier.offset);
 			}
 		} break;
+		case ResultModifierType::LIMIT_BY_MODIFIER: {
+			auto &limit_by_modifier = modifier->Cast<LimitByModifier>();
+			callback(limit_by_modifier.limit);
+			if (limit_by_modifier.offset) {
+				callback(limit_by_modifier.offset);
+			}
+			for (auto &target : limit_by_modifier.targets) {
+				callback(target);
+			}
+		} break;
 		case ResultModifierType::ORDER_MODIFIER: {
 			auto &order_modifier = modifier->Cast<OrderModifier>();
 			for (auto &order : order_modifier.orders) {

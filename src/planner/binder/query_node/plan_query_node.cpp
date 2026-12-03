@@ -154,6 +154,26 @@ unique_ptr<LogicalOperator> Binder::PlanDistinct(BoundDistinctModifier &distinct
 	return std::move(projection);
 }
 
+unique_ptr<LogicalOperator> Binder::PlanLimitBy(BoundLimitByModifier &limit_by, const BoundOrderModifier &order,
+                                                unique_ptr<LogicalOperator> root) {
+	vector<BoundOrderByNode> orders;
+	for (auto &order_node : order.orders) {
+		// a sort key that is also a target has a single value within a group
+		bool is_target = false;
+		for (auto &target : limit_by.targets) {
+			if (order_node.expression->Equals(*target)) {
+				is_target = true;
+				break;
+			}
+		}
+		if (!is_target) {
+			orders.push_back(order_node.Copy());
+		}
+	}
+	return LogicalLimit::CreatePartitionedLimit(*this, limit_by.limit_val, limit_by.offset_val,
+	                                            std::move(limit_by.targets), std::move(orders), std::move(root));
+}
+
 unique_ptr<LogicalOperator> Binder::VisitQueryNode(BoundQueryNode &node, unique_ptr<LogicalOperator> root) {
 	D_ASSERT(root);
 	for (idx_t mod_idx = 0; mod_idx < node.modifiers.size(); mod_idx++) {
@@ -175,11 +195,22 @@ unique_ptr<LogicalOperator> Binder::VisitQueryNode(BoundQueryNode &node, unique_
 		}
 		case ResultModifierType::ORDER_MODIFIER: {
 			auto &bound = mod->Cast<BoundOrderModifier>();
+			// LIMIT BY takes the first rows of every group according to the ORDER BY that directly precedes it
+			if (mod_idx + 1 < node.modifiers.size() &&
+			    node.modifiers[mod_idx + 1]->type == ResultModifierType::LIMIT_BY_MODIFIER) {
+				root = PlanLimitBy(node.modifiers[mod_idx + 1]->Cast<BoundLimitByModifier>(), bound, std::move(root));
+			}
 			auto order = make_uniq<LogicalOrder>(std::move(bound.orders));
 			order->AddChild(std::move(root));
 			root = std::move(order);
 			break;
 		}
+		case ResultModifierType::LIMIT_BY_MODIFIER:
+			// planned below the ORDER BY that precedes it
+			if (mod_idx == 0 || node.modifiers[mod_idx - 1]->type != ResultModifierType::ORDER_MODIFIER) {
+				throw InternalException("LIMIT BY without ORDER BY");
+			}
+			break;
 		case ResultModifierType::LIMIT_MODIFIER: {
 			auto &bound = mod->Cast<BoundLimitModifier>();
 			auto limit = make_uniq<LogicalLimit>(std::move(bound.limit_val), std::move(bound.offset_val));

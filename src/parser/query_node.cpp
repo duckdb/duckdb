@@ -108,6 +108,8 @@ string QueryNode::ResultModifiersToString() const {
 			if (limit_modifier.offset) {
 				result += " OFFSET " + limit_modifier.offset->ToString();
 			}
+		} else if (modifier.type == ResultModifierType::LIMIT_BY_MODIFIER) {
+			result += modifier.Cast<LimitByModifier>().ToString();
 		}
 	}
 	return result;
@@ -187,6 +189,16 @@ void QueryNode::VerifyDeserialized(const unique_ptr<QueryNode> &node) {
 			for (auto &target : modifier->Cast<DistinctModifier>().distinct_on_targets) {
 				if (!target) {
 					throw SerializationException("Failed to deserialize query node: missing DISTINCT ON expression");
+				}
+			}
+		} else if (modifier->type == ResultModifierType::LIMIT_BY_MODIFIER) {
+			auto &limit_by = modifier->Cast<LimitByModifier>();
+			if (!limit_by.limit) {
+				throw SerializationException("Failed to deserialize query node: missing LIMIT BY limit");
+			}
+			for (auto &target : limit_by.targets) {
+				if (!target) {
+					throw SerializationException("Failed to deserialize query node: missing LIMIT BY expression");
 				}
 			}
 		}
