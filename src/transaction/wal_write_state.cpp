@@ -9,6 +9,7 @@
 #include "duckdb/catalog/catalog_entry/type_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/view_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_set.hpp"
+#include "duckdb/catalog/catalog_transaction.hpp"
 #include "duckdb/catalog/duck_catalog.hpp"
 #include "duckdb/common/serializer/binary_deserializer.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
@@ -23,7 +24,6 @@
 #include "duckdb/storage/write_ahead_log.hpp"
 #include "duckdb/transaction/append_info.hpp"
 #include "duckdb/transaction/delete_info.hpp"
-#include "duckdb/transaction/transaction_data.hpp"
 #include "duckdb/transaction/update_info.hpp"
 
 namespace duckdb {
@@ -267,20 +267,12 @@ void WALWriteState::WriteUpdate(UpdateInfo &info) {
 
 //! Whether the sequence was dropped by a committed transaction or by this one, so the WAL holds its DROP and
 //! replaying a value of it would fail or apply to a new sequence of the same name
-static bool SequenceIsDropped(DuckTransaction &transaction, SequenceCatalogEntry &sequence) {
-	reference<CatalogEntry> entry = sequence;
-	while (entry.get().HasParent()) {
-		entry = entry.get().Parent();
-		const transaction_t timestamp = entry.get().timestamp;
-		if (!IsCommitted(timestamp) && timestamp != transaction.GetTransactionId()) {
-			// a change of another transaction that has not committed yet may still roll back
-			return false;
-		}
-		if (entry.get().type == CatalogType::DELETED_ENTRY) {
-			return true;
-		}
-	}
-	return false;
+static bool SequenceIsDropped(const DuckTransaction &transaction, SequenceCatalogEntry &sequence) {
+	D_ASSERT(sequence.set);
+	CatalogTransaction commit_txn(sequence.catalog.GetDatabase(), transaction.GetTransactionId(),
+	                              VisibilityBound::AllCommitted());
+	auto current = sequence.set->GetEntry(commit_txn, sequence.name);
+	return !current || current->oid != sequence.oid;
 }
 
 void WALWriteState::CommitEntry(UndoFlags type, data_ptr_t data) {
