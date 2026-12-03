@@ -426,6 +426,19 @@ SELECT s FROM binary_strings WHERE hash(s COLLATE "POSIX", array_value('A' COLLA
 ----
 A
 
+# Read under a collation with a key function, the reference to the column is inside the key function and no
+# operand of the comparison: the operands are stated as binary, not under the collation the column declares.
+query II
+EXPLAIN (SQL) SELECT s FROM binary_strings WHERE s COLLATE nocase = 'a';
+----
+sql	<REGEX>:(?s).*nocase\(r0\.column0\) COLLATE "binary" = CAST\('a' COLLATE "binary" AS VARCHAR\).*
+
+query I
+SELECT s FROM binary_strings WHERE s COLLATE nocase = 'a' ORDER BY s;
+----
+A
+a
+
 # a struct field under a collation with a key function
 query II
 EXPLAIN (SQL) SELECT s FROM binary_strings WHERE hash(s, {'v': 'A' COLLATE nocase}) = hash('A', {'v': 'a'});
