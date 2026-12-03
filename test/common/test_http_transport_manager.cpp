@@ -59,6 +59,23 @@ TEST_CASE("HTTP logs keep the first field line per header name", "[http_transpor
 	CHECK(CHECK_COLUMN(result, 3, {"redacted"}));
 }
 
+TEST_CASE("HTTP requests without a client context are logged", "[http_transport_manager]") {
+	DuckDB db(nullptr);
+	Connection connection(db);
+	REQUIRE_NO_FAIL(connection.Query("CALL enable_logging('HTTP', storage = 'memory')"));
+
+	HTTPUtil http;
+	const string url = "http://mock.test/no_client_context";
+	auto params = http.InitializeParameters(*db.instance, url);
+	GetRequestInfo request(url, HTTPHeaders(), *params, nullptr, nullptr);
+	HTTPResponse response(HTTPStatusCode::OK_200);
+	http.LogRequest(request, &response);
+
+	auto result = connection.Query("SELECT count(*) FROM duckdb_logs_parsed('HTTP')");
+	REQUIRE_NO_FAIL(*result);
+	CHECK(CHECK_COLUMN(result, 0, {1}));
+}
+
 enum class MockResponseMode : uint8_t {
 	SUCCESS,
 	NULL_RESPONSE,
