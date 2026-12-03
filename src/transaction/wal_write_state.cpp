@@ -302,7 +302,7 @@ void WALWriteState::CommitEntry(UndoFlags type, data_ptr_t data) {
 	case UndoFlags::UPDATE_ROWS:
 		break;
 	case UndoFlags::SEQUENCE_VALUE: {
-		auto info = reinterpret_cast<SequenceValue *>(data);
+		auto info = Load<SequenceValue *>(data);
 		log.WriteSequenceValue(*info);
 		break;
 	}
