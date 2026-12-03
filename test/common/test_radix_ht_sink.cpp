@@ -897,6 +897,10 @@ TEST_CASE("Intermediate partition growth preserves the size-driven minimum", "[r
 
 #ifndef DUCKDB_NO_THREADS
 TEST_CASE("Concurrent aggregate sinks preserve results after partition growth", "[radix_ht_sink]") {
+	// 64 hash tables filled to their resize threshold do not fit in a 32-bit address space
+	if (sizeof(void *) != 8) {
+		return;
+	}
 	const idx_t worker_count = 64;
 	RadixSinkFixture fixture("8GB", true, LogicalType::BIGINT, worker_count, "count(*)");
 	auto &global = fixture.Global();
