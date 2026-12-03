@@ -1,6 +1,17 @@
 #include "duckdb/parser/statement/select_statement.hpp"
+#include "duckdb/parser/sql_render_scope.hpp"
 
 namespace duckdb {
+
+static thread_local bool rendering_sql = false;
+
+SQLRenderScope::SQLRenderScope(bool render_sql) : previous(rendering_sql) {
+	rendering_sql = render_sql;
+}
+
+SQLRenderScope::~SQLRenderScope() {
+	rendering_sql = previous;
+}
 
 SelectStatement::SelectStatement(const SelectStatement &other) : SQLStatement(other), node(other.node->Copy()) {
 }
@@ -19,6 +30,15 @@ bool SelectStatement::Equals(const SQLStatement &other_p) const {
 
 string SelectStatement::ToString() const {
 	return node->ToString();
+}
+
+string SelectStatement::ToSQL() const {
+	SQLRenderScope scope(true);
+	return ToString();
+}
+
+bool SelectStatement::IsRenderingSQL() {
+	return rendering_sql;
 }
 
 } // namespace duckdb

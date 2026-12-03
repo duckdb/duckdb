@@ -9,3 +9,74 @@ SELECT * FROM json_execute_serialized_sql(json_serialize_sql(
     'SELECT 5 = ANY(NULL::BIGINT[]) AS a, 5 = ANY(SELECT unnest(NULL::BIGINT[])) AS b, 5 = ANY(ARRAY(SELECT 5)) AS c'))
 ----
 NULL	false	true
+
+query TTTTT
+SELECT * FROM query(json_deserialize_sql(json_serialize_sql(
+    'SELECT 5 = ANY(NULL::BIGINT[2]) AS array_any,
+            (5 <> ALL(NULL::BIGINT[])) IS NULL AS nested_all,
+            5 = ANY(SELECT unnest(NULL::BIGINT[])) AS subquery_any,
+            5 = ANY(ARRAY(SELECT 5)) AS built_array,
+            5 = ANY(CAST((SELECT NULL::BIGINT[]) AS BIGINT[])) AS scalar_array')))
+----
+NULL	true	false	true	NULL
+
+# ARRAY(SELECT ...) has a scalar-subquery AST, but must keep its list-form meaning on reparse.
+statement ok
+CREATE MACRO list_value() AS NULL::BIGINT[]
+
+query T
+SELECT * FROM query(json_deserialize_sql(json_serialize_sql(
+    'SELECT 5 = ANY(ARRAY(SELECT 5 WHERE false))')))
+----
+NULL
+
+query T
+SELECT column_name FROM (DESCRIBE SELECT * FROM query(json_deserialize_sql(json_serialize_sql(
+    'SELECT 5 = ANY(ARRAY(SELECT 5 WHERE false))'))))
+----
+(5 = ANY(SELECT unnest((SELECT CASE  WHEN ((array_agg(#1) IS NULL)) THEN (list_value()) ELSE array_agg(#1) END FROM (SELECT 5 WHERE false)))))
+
+statement ok
+DROP MACRO list_value
+
+query T
+SELECT * FROM query(json_deserialize_sql(json_serialize_sql(
+    'SELECT 2 = ANY(ARRAY(SELECT i FROM range(3) t(i) ORDER BY i + 1 DESC LIMIT 1))')))
+----
+true
+
+statement ok
+SET VARIABLE edited_array_alias = regexp_replace(
+    json_serialize_sql(
+        'SELECT 5 = ANY(ARRAY(SELECT x AS __array_internal_idx_1
+             FROM (VALUES (6,0,2),(5,0,1)) t(x,z,y) ORDER BY z, y LIMIT 1)) AS answer'
+    )::VARCHAR,
+    '"alias":"__array_internal_idx_1"(,[^}]*"column_names":\["z"\])',
+    '"alias":"y"\1'
+)::JSON
+
+query T
+SELECT * FROM json_execute_serialized_sql(getvariable('edited_array_alias'))
+----
+false
+
+query T
+SELECT * FROM query(json_deserialize_sql(getvariable('edited_array_alias')))
+----
+false
+
+# Reparse the edited AST without restoring the source query's original aggregate column.
+statement ok
+SET VARIABLE edited_quantifier_ast = replace(json_serialize_sql(
+    'SELECT 5 = ANY(ARRAY(SELECT x FROM (VALUES (5, 6)) t(x, y) ORDER BY y)) AS result')::VARCHAR,
+    '"index":1', '"index":2')::JSON
+
+query T
+SELECT * FROM json_execute_serialized_sql(getvariable('edited_quantifier_ast'))
+----
+false
+
+query T
+SELECT * FROM query(json_deserialize_sql(getvariable('edited_quantifier_ast')))
+----
+false

@@ -32,7 +32,7 @@ string CreateViewInfo::ToString() const {
 		result += " WITH (DEFER_BINDING)";
 	}
 	result += " AS ";
-	result += query->ToString();
+	result += query->ToSQL();
 	result += ";";
 	return result;
 }

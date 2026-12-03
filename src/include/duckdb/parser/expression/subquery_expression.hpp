@@ -21,6 +21,8 @@ public:
 
 public:
 	SubqueryExpression();
+	//! Lower ARRAY(SELECT ...) to a scalar subquery that returns a list.
+	static unique_ptr<SubqueryExpression> FromArraySubquery(unique_ptr<SelectStatement> query);
 
 public:
 	const unique_ptr<SelectStatement> &Subquery() const {

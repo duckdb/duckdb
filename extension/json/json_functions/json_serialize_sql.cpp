@@ -254,7 +254,7 @@ static void JsonDeserializeFunction(DataChunk &args, ExpressionState &state, Vec
 			if (i > 0) {
 				str += "; ";
 			}
-			str += stmts[i]->ToString();
+			str += stmts[i]->ToSQL();
 		}
 
 		return heap.AddString(str);
