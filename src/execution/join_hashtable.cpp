@@ -632,7 +632,8 @@ void JoinHashTable::GetRowPointers(DataChunk &keys, TupleDataChunkState &key_sta
 		return;
 	}
 	auto &hashes = precomputed_hashes ? *precomputed_hashes : state.hashes;
-	if (!precomputed_hashes) {
+	const auto filter_before_hash = !precomputed_hashes && probe_filter_type == ProbeFilterType::PRF;
+	if (!precomputed_hashes && !filter_before_hash) {
 		Hash(keys, state.hash_executor, hashes);
 	}
 	if (probe_filter_type != ProbeFilterType::NONE && count > 0) {
@@ -644,6 +645,16 @@ void JoinHashTable::GetRowPointers(DataChunk &keys, TupleDataChunkState &key_sta
 			if (count == 0) {
 				return;
 			}
+		}
+	}
+	if (filter_before_hash) {
+		if (has_sel && count < keys.size()) {
+			D_ASSERT(HasSingleEqualityKey());
+			VectorOperations::Hash(keys.data[0], hashes, *sel, count);
+			// Selected hashing writes at original row indices; preserve that logical index domain.
+			FlatVector::SetSize(hashes, count_t(keys.size()));
+		} else {
+			Hash(keys, state.hash_executor, hashes);
 		}
 	}
 	auto entries = GetEntries();
@@ -1361,7 +1372,7 @@ void JoinHashTable::InitializeProbeFilter(idx_t estimated_probe_count, const Val
 	const auto &condition = conditions[0];
 	uhugeint_t span;
 	static constexpr idx_t MAX_PROBE_PRF_SPAN = 1ULL << 26;
-	// Saving only bucket lookups needs a small bitmap, even if prefixes introduce false positives.
+	// Keep the bitmap small, even if prefixes introduce false positives.
 	static constexpr idx_t MAX_PROBE_PRF_BITS = 1ULL << 20;
 	if (!min.IsNull() && !max.IsNull() && HasSingleEqualityKey() &&
 	    condition.GetComparisonType() == ExpressionType::COMPARE_EQUAL &&
