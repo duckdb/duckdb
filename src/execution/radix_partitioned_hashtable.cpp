@@ -1024,17 +1024,9 @@ void RadixPartitionedHashTable::Combine(ExecutionContext &context, GlobalSinkSta
 	}
 }
 
-//! The memory an arena allocates to import the exported states of a partition: the arena is not sized to its
-//! content, its blocks double (see ArenaAllocator::AllocateNewBlock) until they reach the maximum capacity
+//! The memory an arena allocates to import the exported states of a partition
 static idx_t ImportedStateSize(const idx_t exported_size) {
-	const auto imported_size = RadixHTConfig::EXPORTED_STATE_MEMORY_MULTIPLIER * exported_size;
-	idx_t block_size = 2 * ArenaAllocator::ARENA_ALLOCATOR_INITIAL_CAPACITY;
-	idx_t allocation_size = 0;
-	while (allocation_size < imported_size) {
-		allocation_size += block_size;
-		block_size = MinValue<idx_t>(2 * block_size, ArenaAllocator::ARENA_ALLOCATOR_MAX_CAPACITY);
-	}
-	return allocation_size;
+	return ArenaAllocator::EstimateAllocationSize(RadixHTConfig::EXPORTED_STATE_MEMORY_MULTIPLIER * exported_size);
 }
 
 void RadixPartitionedHashTable::Finalize(ClientContext &context, GlobalSinkState &gstate_p) const {

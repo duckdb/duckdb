@@ -61,14 +61,7 @@ ArenaAllocator::ArenaAllocator(Allocator &allocator, idx_t initial_capacity)
 ArenaAllocator::~ArenaAllocator() {
 }
 
-void ArenaAllocator::AllocateNewBlock(idx_t min_size) {
-	idx_t capacity;
-	// start off with either (1) initial capacity (if we have no block) or (2) capacity of the previous block
-	if (!head) {
-		capacity = initial_capacity;
-	} else {
-		capacity = head->maximum_size;
-	}
+idx_t ArenaAllocator::NextBlockCapacity(idx_t capacity) {
 	// capacity of the previous block can be bigger than the max capacity if we allocate len > max capacity
 	// for new blocks - try to set it back to the max capacity
 	if (capacity > ARENA_ALLOCATOR_MAX_CAPACITY) {
@@ -78,6 +71,22 @@ void ArenaAllocator::AllocateNewBlock(idx_t min_size) {
 	if (capacity < ARENA_ALLOCATOR_MAX_CAPACITY) {
 		capacity *= 2;
 	}
+	return capacity;
+}
+
+idx_t ArenaAllocator::EstimateAllocationSize(idx_t size) {
+	idx_t capacity = ARENA_ALLOCATOR_INITIAL_CAPACITY;
+	idx_t allocation_size = 0;
+	while (allocation_size < size) {
+		capacity = NextBlockCapacity(capacity);
+		allocation_size += capacity;
+	}
+	return allocation_size;
+}
+
+void ArenaAllocator::AllocateNewBlock(idx_t min_size) {
+	// start off with either (1) initial capacity (if we have no block) or (2) capacity of the previous block
+	auto capacity = NextBlockCapacity(head ? head->maximum_size : initial_capacity);
 	// we double the size until we can fit `len`
 	// this is generally only relevant if len is very large
 	while (capacity < min_size) {
