@@ -37,12 +37,31 @@ struct SyntaxErrorInfo {
 	static constexpr const char *RECOVERY_RULE = "recovery_rule";
 };
 
+//! Where the pattern of a recovery rule matches the tokens of a statement (see PEGSyntaxError::MatchRecoveryRules).
+//! Tokens are counted from the first token of the statement.
+struct RecoveryRuleMatch {
+	//! The rule, as an index of RecoveryGrammar::rules
+	idx_t rule;
+	//! The first token of the match: of the context of the rule, or of its offending span if it has no context
+	idx_t start;
+	//! The tokens of the offending span: [span_start, span_end)
+	idx_t span_start;
+	idx_t span_end;
+};
+
 //! Builds the ParserException for a statement the PEG matcher rejected.
 class PEGSyntaxError {
 public:
 	//! `failure_index` is the furthest token the matcher reached for the statement at `statement_start`.
 	static ParserException Create(const TokenIterator &tokens, idx_t statement_start, idx_t failure_index,
 	                              const CompiledGrammar &grammar, const ParserOptions &options);
+	//! For tests of the recovery rules: every place where the pattern of a recovery rule matches the statement at
+	//! `statement_start`, found by the search a syntax error runs, for every token the parser could have failed on
+	//! instead of one. A syntax error considers the matches whose offending span contains the failing token (any
+	//! match of a rule that is anchored to the start of the statement), and reports the best of them. This is how a
+	//! test asserts that no rule matches inside a statement that parses; no statement that is parsed gets here.
+	static vector<RecoveryRuleMatch> MatchRecoveryRules(const TokenIterator &tokens, idx_t statement_start,
+	                                                    const CompiledGrammar &grammar, const ParserOptions &options);
 };
 
 } // namespace duckdb

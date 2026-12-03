@@ -1819,10 +1819,30 @@ public:
 
 	//! The best regular or fallback rule that applies, as a hint. Returns false if none does.
 	bool Find(bool fallback, SyntaxHint &result) {
+		RecoveryMatch best;
+		Search(fallback, best);
+		return BuildHint(best, result);
+	}
+
+	//! Every match of a rule, for a search that was created with the last token of the statement as the failing
+	//! token: what Find considers when the parser fails on a token of the offending span of the match (on any token
+	//! from there on, for a rule that is anchored to the start of the statement). See
+	//! PEGSyntaxError::MatchRecoveryRules.
+	void FindAll(vector<RecoveryMatch> &result) {
+		D_ASSERT(error_index + 1 == statement.size());
+		all_matches = result;
+		RecoveryMatch best;
+		Search(false, best);
+		Search(true, best);
+		all_matches = nullptr;
+	}
+
+private:
+	//! Tries the regular or the fallback rules at the tokens they can start at
+	void Search(bool fallback, RecoveryMatch &best) {
 		Initialize();
 		// In which order rules and tokens are tried does not matter: of two matches the longer one wins, then the
 		// rule declared first, then the one that starts first, and no two matches tie in all three.
-		RecoveryMatch best;
 		for (auto rule_index : considered) {
 			auto &rule = recovery->rules[rule_index];
 			if (rule.fallback != fallback) {
@@ -1860,10 +1880,8 @@ public:
 				}
 			}
 		}
-		return BuildHint(best, result);
 	}
 
-private:
 	//! What matching needs: a copy of the tokens (a matcher can change the type of a token it matches), and the arenas
 	//! and the packrat cache that all rules share
 	struct Matching {
@@ -2028,6 +2046,14 @@ private:
 			match.elements.emplace_back(element_start, position);
 		}
 		match.span_end = position;
+		if (all_matches) {
+			// the match applies to a failure on one of the tokens of its span, if it has any
+			if (match.span_end > match.span_start || rule.at_statement_start) {
+				match.rule = rule_index;
+				all_matches->push_back(std::move(match));
+			}
+			return;
+		}
 		// The span has to contain the token the parser failed on. A rule that is anchored to the start of the
 		// statement is exempt: it recognises the statement by how it begins, wherever the parser gave up later.
 		if (match.span_end <= error_index && !rule.at_statement_start) {
@@ -2123,6 +2149,8 @@ private:
 	//! The rules that have a literal they need in the statement (and those that need none)
 	vector<idx_t> considered;
 	unique_ptr<Matching> matching;
+	//! Set while every match is collected (see FindAll)
+	optional_ptr<vector<RecoveryMatch>> all_matches;
 };
 
 void VerifyHint(SyntaxHint &hint, const TokenIterator &tokens, const CompiledGrammar &grammar,
@@ -2915,15 +2943,11 @@ ParserException StatementSyntaxError(const TokenIterator &tokens, idx_t error_in
 	return ParserException(extra_info, error.message);
 }
 
-} // namespace
-
-ParserException PEGSyntaxError::Create(const TokenIterator &tokens, idx_t statement_start, idx_t failure_index,
-                                       const CompiledGrammar &grammar, const ParserOptions &options) {
+//! The tokens of the statement that starts at `statement_start`, cut out of the query text: the statement keeps its
+//! terminator and ends with the end of the input, like a query text of its own; the offsets of its tokens stay
+//! offsets into the query text.
+vector<MatcherToken> CutOutStatement(const TokenIterator &tokens, idx_t statement_start) {
 	D_ASSERT(statement_start < tokens.Size());
-	// The hint is about the statement that failed and nothing else: its tokens are cut out here, and everything else
-	// in this file sees only them. What follows the statement in the query text cannot change the hint, what is
-	// suggested, or what it costs to find. The statement keeps its terminator and ends with the end of the input,
-	// like a query text of its own; the offsets of its tokens stay offsets into the query text.
 	const idx_t statement_end = MinValue<idx_t>(StatementEnd(tokens, statement_start), tokens.Size() - 1);
 	vector<MatcherToken> statement;
 	statement.reserve(statement_end - statement_start + 2);
@@ -2934,6 +2958,35 @@ ParserException PEGSyntaxError::Create(const TokenIterator &tokens, idx_t statem
 		auto &terminator = statement.back();
 		statement.emplace_back("", terminator.offset + terminator.length, TokenType::END_OF_INPUT);
 	}
+	return statement;
+}
+
+} // namespace
+
+vector<RecoveryRuleMatch> PEGSyntaxError::MatchRecoveryRules(const TokenIterator &tokens, idx_t statement_start,
+                                                             const CompiledGrammar &grammar,
+                                                             const ParserOptions &options) {
+	// the statement as a syntax error sees it, searched as if the parser had failed on its last token: no rule is
+	// left out for starting, or for having its span, behind the failing token
+	auto statement = CutOutStatement(tokens, statement_start);
+	RecoveryRuleSearch search(statement, statement.size() - 1, grammar, options, tokens.Source());
+	vector<RecoveryMatch> matches;
+	search.FindAll(matches);
+	vector<RecoveryRuleMatch> result;
+	result.reserve(matches.size());
+	for (auto &match : matches) {
+		result.push_back(RecoveryRuleMatch {match.rule.GetIndex(), match.start, match.span_start, match.span_end});
+	}
+	return result;
+}
+
+ParserException PEGSyntaxError::Create(const TokenIterator &tokens, idx_t statement_start, idx_t failure_index,
+                                       const CompiledGrammar &grammar, const ParserOptions &options) {
+	// The hint is about the statement that failed and nothing else: its tokens are cut out here, and everything else
+	// in this file sees only them. What follows the statement in the query text cannot change the hint, what is
+	// suggested, or what it costs to find.
+	auto statement = CutOutStatement(tokens, statement_start);
+	const idx_t statement_end = MinValue<idx_t>(StatementEnd(tokens, statement_start), tokens.Size() - 1);
 	idx_t error_index = MaxValue<idx_t>(failure_index, statement_start) - statement_start;
 	error_index = MinValue<idx_t>(error_index, statement_end - statement_start);
 	auto source = tokens.Source();
