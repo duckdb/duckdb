@@ -4,6 +4,7 @@
 #include "duckdb/common/atomic.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/common/virtual_file_system.hpp"
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/query_profiler.hpp"
@@ -132,6 +133,52 @@ public:
 	shared_ptr<ContractSnapshot> current;
 	unordered_map<string, shared_ptr<ContractSnapshot>> snapshots;
 };
+
+class ReplacingSecretStorage : public CatalogSetSecretStorage {
+public:
+	explicit ReplacingSecretStorage(DatabaseInstance &db) : CatalogSetSecretStorage(db, "cache_contract", 1) {
+		secrets = make_uniq<CatalogSet>(Catalog::GetSystemCatalog(db));
+	}
+
+	unique_ptr<SecretEntry> GetSecretByName(const string &name, optional_ptr<CatalogTransaction> transaction) override {
+		auto entry = CatalogSetSecretStorage::GetSecretByName(name, transaction);
+		lookups++;
+		if (entry && replacement) {
+			StoreSecret(std::move(replacement), OnCreateConflict::REPLACE_ON_CONFLICT, transaction);
+		}
+		return entry;
+	}
+
+	unique_ptr<const BaseSecret> replacement;
+	idx_t lookups = 0;
+};
+
+class RoutedContractFileSystem : public ContractFileSystem {
+public:
+	bool CanHandleFile(const string &path) override {
+		return StringUtil::StartsWith(path, "s3://cache-contract/");
+	}
+	vector<OpenFileInfo> Glob(Context &, const string &path) override {
+		return {OpenFileInfo(path)};
+	}
+	unique_ptr<FileHandle> OpenFileExtended(Context &context, const OpenFileInfo &info, FileOpenFlags flags) override {
+		string name;
+		REQUIRE(info.extended_info->TryGetSecretName(name));
+		auto entry =
+		    context.GetDatabase().GetSecretManager().GetSecretByName(context.GetSystemCatalogTransaction(), name);
+		REQUIRE(entry);
+		const auto endpoint = entry->secret->Cast<KeyValueSecret>().TryGetValue("endpoint").GetValue<string>();
+		return make_uniq<ContractFileHandle>(*this, info.path, flags, snapshots.at(endpoint));
+	}
+};
+
+unique_ptr<const BaseSecret> ContractSecret(const string &endpoint) {
+	auto secret = make_uniq<KeyValueSecret>(vector<string> {"s3://"}, "s3", "config", "route");
+	secret->secret_map["endpoint"] = endpoint;
+	secret->secret_map["secret"] = "cache-contract-private-credential";
+	secret->redact_keys.insert("secret");
+	return std::move(secret);
+}
 
 OpenFileInfo ContractInfo(const string &path, bool deferred, const string &snapshot = string()) {
 	OpenFileInfo info(path);
@@ -326,6 +373,9 @@ TEST_CASE("Named secret cache identity follows resolved settings", "[external_fi
 	REQUIRE(a != b);
 	REQUIRE(ExternalFileCacheUtil::GetCacheKey(named("route_a"), context) == a);
 	const auto backend_a = ExternalFileCacheUtil::GetBackendKey(named("route_a"), context);
+	const auto keys_a = ExternalFileCacheUtil::GetCacheKeys(named("route_a"), context);
+	REQUIRE(keys_a.cache_key == a);
+	REQUIRE(keys_a.backend_key == backend_a);
 	install("route_a", "endpoint-a", "refreshed-credential");
 	REQUIRE(ExternalFileCacheUtil::GetCacheKey(named("route_a"), context) != a);
 	REQUIRE(ExternalFileCacheUtil::GetBackendKey(named("route_a"), context) == backend_a);
@@ -378,6 +428,112 @@ TEST_CASE("Opaque named secrets can hand off metadata without sharing cached sna
 	auto second = fs.OpenFile(*con.context, info, FileFlags::FILE_FLAGS_READ);
 	second->SetFileMetadata(first->GetFileMetadata());
 	RequireSnapshot(*second, *snapshot);
+}
+
+TEST_CASE("Cache identities retain one secret snapshot across replacement",
+          "[external_file_cache][cache-contract][cache-identity-replacement]") {
+	for (const bool database_context : {false, true}) {
+		for (const string mode : {"NO_VALIDATION", "VALIDATE_REMOTE", "VALIDATE_ALL"}) {
+			for (const bool suffix_supported : {false, true}) {
+				CAPTURE(database_context, mode, suffix_supported);
+				DuckDB db(nullptr);
+				Connection con(db);
+				REQUIRE_NO_FAIL(con.Query("SET GLOBAL validate_external_file_cache='" + mode + "'"));
+				REQUIRE_NO_FAIL(con.Query("SET GLOBAL external_file_cache_remote_max_block_size=64"));
+				auto storage = make_uniq<ReplacingSecretStorage>(*db.instance);
+				auto &secrets = *storage;
+				db.instance->GetSecretManager().LoadSecretStorage(std::move(storage));
+				con.BeginTransaction();
+				auto &context = database_context ? db.instance->GetContext() : con.context->GetContext();
+				auto transaction = context.GetSystemCatalogTransaction();
+				secrets.StoreSecret(ContractSecret("a"), OnCreateConflict::REPLACE_ON_CONFLICT, &transaction);
+				RoutedContractFileSystem backend;
+				backend.suffix_supported = suffix_supported;
+				auto a = backend.AddSnapshot("a", 80, 'A', true, timestamp_t::infinity());
+				auto b = backend.AddSnapshot("b", 80, 'B', true, timestamp_t::infinity());
+				b->metadata = a->metadata;
+				BoundFileSystem bound(backend, context);
+				CachingFileSystem fs(bound, *db.instance);
+				auto info = ContractInfo("s3://cache-contract/secret-replacement", true);
+				info.extended_info->options[ExtendedOpenFileInfo::SECRET_OPTION] = "route";
+				const auto original_key = ExternalFileCacheUtil::GetCacheKey(info, context);
+				secrets.replacement = ContractSecret("b");
+				secrets.lookups = 0;
+				auto handle = fs.OpenFile(context, info, FileFlags::FILE_FLAGS_READ);
+				const auto constructor_lookups = secrets.lookups;
+				bool rejected = false;
+				try {
+					FileBufferHandleGroup suffix;
+					SuffixReadResult result;
+					if (!handle->TryReadSuffix(8, suffix, result)) {
+						handle->Read(8, 0);
+					}
+				} catch (const IOException &) {
+					rejected = true;
+				}
+				secrets.StoreSecret(ContractSecret("a"), OnCreateConflict::REPLACE_ON_CONFLICT, &transaction);
+				auto restored = fs.OpenFile(context, info, FileFlags::FILE_FLAGS_READ);
+				RequireSnapshot(*restored, *a);
+				REQUIRE(handle->GetCacheKey() == original_key);
+				REQUIRE(restored->GetCacheKey() == original_key);
+				REQUIRE(rejected);
+				REQUIRE(constructor_lookups == 1);
+				const auto before = backend.read_operations.load();
+				auto warm = fs.OpenFile(context, info, FileFlags::FILE_FLAGS_READ);
+				RequireSnapshot(*warm, *a);
+				REQUIRE(backend.read_operations.load() == before);
+			}
+		}
+	}
+}
+
+TEST_CASE("Parquet publishes metadata under its handle's captured secret identity",
+          "[external_file_cache][cache-contract][cache-identity-replacement]") {
+	DuckDB db(nullptr);
+	if (!db.ExtensionIsLoaded("parquet")) {
+		return;
+	}
+	Connection con(db);
+	auto storage = make_uniq<ReplacingSecretStorage>(*db.instance);
+	auto &secrets = *storage;
+	db.instance->GetSecretManager().LoadSecretStorage(std::move(storage));
+	auto backend = make_uniq<RoutedContractFileSystem>();
+	auto make_parquet = [&](idx_t rows, const string &name) {
+		const auto path = TestCreatePath("cache_contract_secret_" + name + ".parquet");
+		TestDeleteFile(path);
+		REQUIRE_NO_FAIL(
+		    con.Query("COPY (SELECT i FROM range(" + to_string(rows) + ") t(i)) TO '" + path + "' (FORMAT parquet)"));
+		auto result = con.Query("SELECT content FROM read_blob('" + path + "')");
+		REQUIRE_NO_FAIL(*result);
+		auto data = StringValue::Get(result->Collection().GetValue(0, 0));
+		TestDeleteFile(path);
+		auto snapshot = backend->AddSnapshot(name, data.size(), ' ', true, timestamp_t::infinity());
+		snapshot->bytes = std::move(data);
+	};
+	make_parquet(42, "a");
+	make_parquet(99, "b");
+	VirtualFileSystem::Get(*con.context).RegisterSubSystem(std::move(backend));
+	REQUIRE_NO_FAIL(con.Query("SET validate_external_file_cache='NO_VALIDATION'"));
+	REQUIRE_NO_FAIL(con.Query("SET parquet_metadata_cache=false"));
+	con.BeginTransaction();
+	auto transaction = con.context->GetContext().GetSystemCatalogTransaction();
+	secrets.StoreSecret(ContractSecret("a"), OnCreateConflict::REPLACE_ON_CONFLICT, &transaction);
+	const string query = "SELECT count(*) FROM read_parquet({'filename':'s3://cache-contract/metadata.parquet', "
+	                     "'secret':'route'}::VARIANT)";
+	auto require_count = [&](int64_t rows) {
+		auto result = con.Query(query);
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(CHECK_COLUMN(result, 0, {Value::BIGINT(rows)}));
+	};
+	require_count(42);
+	REQUIRE_NO_FAIL(con.Query("SET parquet_metadata_cache=true"));
+	secrets.lookups = 0;
+	secrets.replacement = ContractSecret("b");
+	require_count(42);
+	CAPTURE(secrets.lookups);
+	REQUIRE_FALSE(secrets.replacement);
+	require_count(99);
+	require_count(99);
 }
 
 } // namespace duckdb

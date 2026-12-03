@@ -18,7 +18,14 @@ struct OpenFileInfo;
 class DatabaseInstance;
 class Context;
 
+struct ExternalFileCacheKeys {
+	string cache_key;
+	string backend_key;
+};
+
 struct ExternalFileCacheUtil {
+	//! Derive both identities from one resolved secret snapshot.
+	DUCKDB_API static ExternalFileCacheKeys GetCacheKeys(const OpenFileInfo &info, Context &context);
 	//! Cache identity includes the resolved named secret, whose settings can select a different backend.
 	DUCKDB_API static string GetCacheKey(const OpenFileInfo &info, Context &context);
 	//! Backend identity permits authentication refresh during metadata handoff.
