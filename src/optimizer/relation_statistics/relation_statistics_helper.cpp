@@ -419,6 +419,10 @@ optional<RelationStats> RelationStatisticsHelper::ExtractProjectionStats(Logical
 			result.columns.back().base_stats = child_column->base_stats;
 		}
 		result.columns.back().list_stats = DeriveListStats(expression, child_columns, context);
+		if (child_column && expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF &&
+		    expression.Cast<BoundColumnRefExpression>().Depth() == 0) {
+			result.columns.back().value_bounds = child_column->value_bounds;
+		}
 	}
 	result.Verify(bindings);
 	return result;
