@@ -29,11 +29,13 @@ void BuiltinFunctions::RegisterSQLiteFunctions() {
 	DuckDBPreparedStatementsFun::RegisterFunction(*this);
 	DuckDBLogFun::RegisterFunction(*this);
 	DuckDBLogContextFun::RegisterFunction(*this);
+	DuckDBLogTypesFun::RegisterFunction(*this);
 	DuckDBIndexesFun::RegisterFunction(*this);
 	DuckDBSchemasFun::RegisterFunction(*this);
 	DuckDBDependenciesFun::RegisterFunction(*this);
 	DuckDBDialectsFun::RegisterFunction(*this);
 	DuckDBGrammarExtensionsFun::RegisterFunction(*this);
+	DuckDBGrammarChangesFun::RegisterFunction(*this);
 	ActiveGrammarExtensionFun::RegisterFunction(*this);
 	DuckDBExtensionsFun::RegisterFunction(*this);
 	DuckDBExtensionRepositoriesFun::RegisterFunction(*this);

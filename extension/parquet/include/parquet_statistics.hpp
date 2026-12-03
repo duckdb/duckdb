@@ -41,6 +41,7 @@ class Statistics;
 
 namespace duckdb {
 class Allocator;
+class ParquetReader;
 class TableFilter;
 enum class LogicalTypeId : uint8_t;
 
@@ -49,6 +50,7 @@ using duckdb_parquet::SchemaElement;
 
 struct LogicalType;
 struct ParquetColumnSchema;
+struct ParquetOptions;
 class ResizeableBuffer;
 
 enum class ParquetIntervalBloomFilterVersion : uint8_t { NONE, NORMALIZED_V1 };
@@ -61,12 +63,13 @@ struct ParquetStatisticsUtils {
 
 	static unique_ptr<BaseStatistics> TransformColumnStatistics(const ParquetColumnSchema &reader,
 	                                                            const duckdb_parquet::ColumnChunkList &columns,
-	                                                            bool can_have_nan);
+	                                                            const ParquetOptions &parquet_options);
 
+	//! can_have_nan is not taken from the options, as page statistics allow NaN whatever the option says
 	static unique_ptr<BaseStatistics>
 	TransformParquetStatistics(const LogicalType &type, const ParquetColumnSchema &schema,
-	                           const duckdb_parquet::Statistics &parquet_stats, bool can_have_nan,
-	                           optional_ptr<const ColumnChunk> column_chunk = nullptr);
+	                           const duckdb_parquet::Statistics &parquet_stats, const ParquetOptions &parquet_options,
+	                           bool can_have_nan, optional_ptr<const ColumnChunk> column_chunk = nullptr);
 
 	//! Whether the column can contain NaN values - uses nan_count if present, otherwise the can_have_nan option
 	static bool CanHaveNaN(const duckdb_parquet::Statistics &parquet_stats, bool can_have_nan);
@@ -80,9 +83,12 @@ struct ParquetStatisticsUtils {
 	GetBloomFilterHashStrategy(const ParquetColumnSchema &schema,
 	                           ParquetIntervalBloomFilterVersion interval_bloom_filter_version);
 
+	static bool HasBloomFilterConstants(const TableFilter &filter, ParquetBloomFilterHashStrategy hash_strategy);
+	//! The reader plus the row group and column ordinals are needed to decrypt the bloom filter of an encrypted file
 	static bool BloomFilterExcludes(const TableFilter &filter, const duckdb_parquet::ColumnMetaData &column_meta_data,
 	                                duckdb_apache::thrift::protocol::TProtocol &file_proto, Allocator &allocator,
-	                                const ParquetColumnSchema &schema, ParquetBloomFilterHashStrategy hash_strategy);
+	                                const ParquetColumnSchema &schema, ParquetBloomFilterHashStrategy hash_strategy,
+	                                const ParquetReader &reader, int16_t row_group_ordinal, idx_t column_ordinal);
 
 	static unique_ptr<BaseStatistics> CreateNumericStats(const LogicalType &type, const ParquetColumnSchema &schema_ele,
 	                                                     const duckdb_parquet::Statistics &parquet_stats);
@@ -122,7 +128,7 @@ public:
 	static unique_ptr<ParquetBloomFilter> Create(Allocator &allocator, idx_t num_entries, double target);
 	static optional_idx EstimateSize(idx_t num_entries, double target);
 	static unique_ptr<ParquetBloomFilter> TryCreate(Allocator &allocator, idx_t num_entries, double target,
-	                                                shared_ptr<ParquetBloomFilterMemory> memory);
+	                                                const shared_ptr<ParquetBloomFilterMemory> &memory);
 	void FilterInsert(uint64_t x);
 	bool FilterCheck(uint64_t x);
 	void Shrink(Allocator &allocator, idx_t new_block_count);

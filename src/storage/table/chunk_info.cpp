@@ -68,7 +68,8 @@ static bool IsDeleteId(transaction_t id) {
 	return id < UPDATE_MARKER_BIT;
 }
 
-//! Whether writing new_id into a row conflicts with its id: a write by a transaction that the writer does not see
+//! Whether writing new_id into a row conflicts with its id: a write by a transaction that the writer does not see,
+//! or a delete that it sees
 static bool IsConflictingId(TransactionData transaction, transaction_t id, transaction_t new_id) {
 	if (id == NOT_DELETED_ID || id == new_id) {
 		return false;
@@ -76,11 +77,9 @@ static bool IsConflictingId(TransactionData transaction, transaction_t id, trans
 	if (!transaction.view.Sees(GetWriter(id))) {
 		return true;
 	}
-	if (IsDeleteId(id)) {
-		// a transaction cannot see a row whose delete it sees, so it never writes it
-		throw InternalException("ChunkVectorInfo: write of a row whose delete the transaction sees");
-	}
-	return false;
+	// a delete the writer sees: a concurrent statement of this transaction that deleted the row after this write
+	// found it, a MERGE that matches the row twice, or the replay of a WAL that deletes it twice
+	return IsDeleteId(id);
 }
 
 ChunkVectorInfo::ChunkVectorInfo(FixedSizeAllocator &allocator_p, idx_t start, transaction_t insert_id_p)
@@ -172,10 +171,9 @@ idx_t ChunkVectorInfo::TemplatedGetSelVector(const SnapshotView &view, optional_
 					}
 					continue;
 				}
+				// deleted rows are often scattered, so a branch per row mispredicts
 				for (idx_t i = base; i < entry_end; i++) {
-					if (!ValidityMask::RowIsValid(entry, i - base)) {
-						sel_vector->set_index(count++, i);
-					}
+					sel_vector->AppendIf(count, i, !ValidityMask::RowIsValid(entry, i - base));
 				}
 			}
 			return count;
@@ -209,14 +207,15 @@ idx_t ChunkVectorInfo::TemplatedGetSelVector(const SnapshotView &view, optional_
 			idx_t count = 0;
 			auto segment = allocator.GetHandle(GetDeletedPointer());
 			auto deleted = segment.GetPtr<transaction_t>();
+			if (!sel_vector) {
+				for (idx_t i = 0; i < max_count; i++) {
+					count += !DELETE_OP::IsDeleted(view, deleted[i]);
+				}
+				return count;
+			}
+			// deleted rows are often scattered, so a branch per row mispredicts
 			for (idx_t i = 0; i < max_count; i++) {
-				if (DELETE_OP::IsDeleted(view, deleted[i])) {
-					continue;
-				}
-				if (sel_vector) {
-					sel_vector->set_index(count, i);
-				}
-				count++;
+				sel_vector->AppendIf(count, i, !DELETE_OP::IsDeleted(view, deleted[i]));
 			}
 			return count;
 		}
@@ -986,9 +985,25 @@ transaction_t ChunkVectorInfo::ConstantDeleteId() const {
 
 void ChunkVectorInfo::Write(WriteStream &writer, VisibilityBound visibility_bound, idx_t row_count) const {
 	D_ASSERT(row_count > 0 && row_count <= STANDARD_VECTOR_SIZE);
-	SelectionVector sel(STANDARD_VECTOR_SIZE);
-	transaction_t transaction_id = DConstants::INVALID_INDEX;
-	idx_t count = GetSelVector(TransactionData(transaction_id, visibility_bound), sel, row_count);
+	TransactionData transaction(DConstants::INVALID_INDEX, visibility_bound);
+	// all rows are inserted and the rows in deleted_mask are exactly the deleted rows
+	const bool use_deleted_mask = delete_state == DeleteIdState::MASKED && HasConstantInsertionId() &&
+	                              transaction.view.Sees(ConstantInsertId()) && transaction.view.Sees(mask_delete_id);
+	SelectionVector sel;
+	idx_t count;
+	if (use_deleted_mask) {
+		count = row_count - deleted_mask.CountValid(row_count);
+#ifdef DEBUG
+		SelectionVector verify_sel(STANDARD_VECTOR_SIZE);
+		D_ASSERT(GetSelVector(transaction, verify_sel, row_count) == count);
+		for (idx_t i = 0; i < count; i++) {
+			D_ASSERT(!deleted_mask.RowIsValid(verify_sel.get_index(i)));
+		}
+#endif
+	} else {
+		sel.Initialize(STANDARD_VECTOR_SIZE);
+		count = GetSelVector(transaction, sel, row_count);
+	}
 	if (count == row_count) {
 		// nothing is deleted: skip writing anything
 		writer.Write<ChunkInfoType>(ChunkInfoType::EMPTY_INFO);
@@ -1004,12 +1019,27 @@ void ChunkVectorInfo::Write(WriteStream &writer, VisibilityBound visibility_boun
 	writer.Write<ChunkInfoType>(ChunkInfoType::VECTOR_INFO);
 	writer.Write<idx_t>(start);
 	ValidityMask mask(STANDARD_VECTOR_SIZE);
-	mask.Initialize(STANDARD_VECTOR_SIZE);
-	for (idx_t i = 0; i < count; i++) {
-		mask.SetInvalid(sel.get_index(i));
-	}
-	for (idx_t i = row_count; i < STANDARD_VECTOR_SIZE; i++) {
-		mask.SetInvalid(i);
+	if (use_deleted_mask) {
+		mask.Copy(deleted_mask, STANDARD_VECTOR_SIZE);
+		mask.EnsureWritable();
+		for (idx_t i = row_count; i < STANDARD_VECTOR_SIZE; i++) {
+			mask.SetInvalidUnsafe(i);
+		}
+	} else {
+		// sel holds the visible rows in ascending order: only the rows in between are deleted
+		mask.SetAllInvalid(STANDARD_VECTOR_SIZE);
+		idx_t row_idx = 0;
+		for (idx_t i = 0; i < count; i++) {
+			auto visible_idx = sel.get_index(i);
+			D_ASSERT(visible_idx >= row_idx);
+			for (; row_idx < visible_idx; row_idx++) {
+				mask.SetValidUnsafe(row_idx);
+			}
+			row_idx = visible_idx + 1;
+		}
+		for (; row_idx < row_count; row_idx++) {
+			mask.SetValidUnsafe(row_idx);
+		}
 	}
 	mask.Write(writer, STANDARD_VECTOR_SIZE);
 }
