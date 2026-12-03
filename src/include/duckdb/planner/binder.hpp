@@ -210,6 +210,8 @@ private:
 struct GlobalBinderState {
 	//! Set by the outermost expression bind and cleared when it exits.
 	optional_ptr<TypeProbeCache> type_probe_cache;
+	//! Allocates distinct resolution versions for bind contexts in this query.
+	idx_t bind_context_version = 0;
 	//! The count of bound_tables
 	idx_t bound_tables = 0;
 	//! Statement properties
@@ -249,6 +251,7 @@ struct GlobalBinderState {
 */
 class Binder : public enable_shared_from_this<Binder> {
 	friend class ColumnQualifier;
+	friend class BindContext;
 	friend class ExpressionBinder;
 	friend class RecursiveDependentJoinPlanner;
 
