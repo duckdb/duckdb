@@ -179,6 +179,8 @@ regenerating. Without `--write` it prints what would be generated instead of mod
 | `src/include/duckdb/parser/peg/inlined_grammar.gram` | `inline_grammar.py` | Complete merged grammar (all `.gram` files + keywords) |
 | `src/include/duckdb/parser/peg/inlined_grammar.hpp` | `inline_grammar.py` | C++ header: `const unsigned char INLINED_PEG_GRAMMAR[]` |
 | `src/include/duckdb/parser/peg/inlined_recovery_grammar.hpp` | `inline_grammar.py` | C++ header: the recovery rules, parsed and checked, as constant tables (`INLINED_RECOVERY_RULES[]`, ...) |
+| `src/parser/peg/grammar/recovery/recovery.lock` | `inline_grammar.py` | The grammar rules each recovery rule refers to, with the fingerprints they were checked against, and the reverse index (see "Changing the grammar") |
+| `test/include/recovery_rule_cases.hpp` | `inline_grammar.py` | The `# fires:` / `# valid:` statements of the recovery rules, for `test/api/test_grammar_extension.cpp` |
 | `src/parser/peg/keyword_map.cpp` | `inline_grammar.py` | C++ keyword category lookup maps |
 | `src/parser/peg/transformer/transform_generated_trampoline.cpp` | `generate_transformer_trampoline.py` | `Initialize*`/`Finalize*` transform processes and the frame-ops registration table |
 | `src/include/duckdb/parser/peg/transformer/peg_transformer.hpp` | `generate_transformer_trampoline.py` | Declarations between the `GENERATED TRANSFORM RESULT TYPES` and `GENERATED TRAMPOLINE RULES` markers |
@@ -320,8 +322,17 @@ Name <- pattern
 
 ```
 OuterJoinWithoutSide <- @ 'OUTER' 'JOIN' => "OUTER JOIN needs a side: LEFT JOIN, RIGHT JOIN or FULL JOIN"
-CteRecursiveAfterName <- 'WITH' ColIdOrString @ 'RECURSIVE' => "RECURSIVE comes right after WITH: WITH RECURSIVE {2} AS (...)"
+CteRecursiveAfterName <- 'WITH' name:ColIdOrString @ 'RECURSIVE' => "RECURSIVE comes right after WITH: WITH RECURSIVE {name} AS (...)"
 CteWithoutStatement <- ^ WithClause @ RecoveryEnd => "a WITH clause must be followed by the statement that uses it, e.g. SELECT ... FROM cte_name"
+```
+
+Above every rule stand a statement it gives its message for and the valid way to write the same thing (see
+"Changing the grammar" below):
+
+```
+# fires: SELECT * FROM t1 OUTER JOIN t2 ON t1.a = t2.a
+# valid: SELECT * FROM t1 LEFT OUTER JOIN t2 ON t1.a = t2.a
+OuterJoinWithoutSide <- @ 'OUTER' 'JOIN' => "OUTER JOIN needs a side: LEFT JOIN, RIGHT JOIN or FULL JOIN"
 ```
 
 - The pattern is an ordinary PEG expression and can reference any rule of the grammar.
@@ -332,8 +343,11 @@ CteWithoutStatement <- ^ WithClause @ RecoveryEnd => "a WITH clause must be foll
 - The elements of the pattern are the literals, rule references and expressions in parentheses that follow one
   another at the top level, each with its `?`, `*` or `+`. They are matched one after the other. A context or a span
   with a choice at the top level is one element: put the choice in parentheses.
-- `{n}` in the message is replaced by the text that the n-th element of the pattern matched, counted over context
-  and span (`^` and `@` do not count). Any other brace is text.
+- `name:Element` binds a name to an element (`table:BaseTableName`, `keyword:('TO' / 'FROM')`, without spaces around
+  the colon), and `{name}` in the message is replaced by the text that the element matched. The name starts in
+  lower case. A name that is used and not bound, bound and not used, or bound twice is an error, and so is `{1}`:
+  elements are not referred to by position, so a pattern can be edited without renumbering its message. Any other
+  brace is text.
 - The message is a double-quoted text without escapes, so it cannot contain a double quote.
 - A line without `=> "message"` is a helper rule: recovery rules can reference it, and it is never part of the
   grammar that statements are parsed with (see `helpers.gram`).
@@ -347,15 +361,15 @@ matched text, and is never part of the message (`make parser-grammar` rejects a 
 one of its replacements):
 
 ```
-LimitOffsetComma <- 'LIMIT' @ NumberLiteral ',' NumberLiteral => "LIMIT offset, count is not supported" ->* "LIMIT {4} OFFSET {2}"
+LimitOffsetComma <- 'LIMIT' @ offset:NumberLiteral ',' count:NumberLiteral => "LIMIT offset, count is not supported" ->* "LIMIT {count} OFFSET {offset}"
 SortDescending <- @ 'DSC' => "DSC is not a sort direction" -> "DESC"
-MisplacedWhereAfterGroupBy <- GroupByClause HavingClause? @ 'WHERE' Expression => "WHERE filters rows ..." ->* "WHERE {4} {1} {2}" | -> "HAVING {4}"
+MisplacedWhereAfterGroupBy <- groupBy:GroupByClause having:HavingClause? @ 'WHERE' condition:Expression => "WHERE filters rows ..." ->* "WHERE {condition} {groupBy} {having}" | -> "HAVING {condition}"
 ```
 
 - `-> "text"` replaces the offending span, `->* "text"` the whole match (context and span). An empty text removes
   what it replaces.
 - `|` separates alternatives, for mistakes where the user has to choose; each is checked on its own.
-- `{n}` works as in the message. A replacement is built from the user's own text: a rule that can only give a
+- `{name}` works as in the message. A replacement is built from the user's own text: a rule that can only give a
   schematic example (`use CASE WHEN condition THEN result`) has no replacement and is descriptive. So is a rule whose fix is
   not an edit of the matched text: `SELECT TOP n` needs a `LIMIT` at the end of the query the `TOP` is in, which the
   match does not cover, and the rule only says so.
@@ -549,7 +563,9 @@ no generic repair explains the failure.
   it writes every rule in parts (flags, elements, message, replacements) to `inlined_recovery_grammar.hpp`, and at
   run time only the PEG expressions of the elements are parsed, by the PEG parser. It fails if a line is not a rule,
   if a rule references a rule that does not exist (a helper rule: one that is not defined before it), calls a rule
-  that has no parameter, uses `@`, `^` or `{n}` wrongly, or defines a name twice.
+  that has no parameter, uses `@`, `^`, `name:` or `{name}` wrongly, defines a name twice, or lacks its `# fires:`
+  or `# valid:` line. It adds the rule to `recovery.lock` (see "Changing the grammar").
+- Write `# fires:` and `# valid:` above the rule: the statement the rule is for, and the valid way to write it.
 - Add a case to `test/sql/parser/recovery_rules/` for each rule. For a rule with a replacement, use tables and
   columns of the schema in `test/api/test_grammar_extension.cpp`, so that the suggested statement binds. Add a case with
   the statement that is meant to `test/sql/parser/syntax_error_equivalence.test`; a replacement that is not what
@@ -561,6 +577,88 @@ extension replaced uses the replacement. A rule that does not compile against th
 rule it refers to a parameter) never raises an error of its own: that rule is left out and the other rules still
 apply. `test/api/test_grammar_extension.cpp` compiles all rules against the built-in grammar
 (`RecoveryGrammar::CompileAllRules`). Grammars built by a `DialectExtension` do not get recovery rules yet.
+
+### Changing the grammar
+
+A recovery rule is written against the grammar: `'LIMIT' LimitValue OffsetClause?` in a pattern means what
+`LimitValue` and `OffsetClause` mean in `select.gram`, and the message says what is valid and what is not. When the
+grammar changes, the recovery rules that depend on the change have to be looked at again. `inline_grammar.py`, which
+`make parser-grammar` and the generated-files check of CI run, and the tests make sure that this happens:
+
+| What changed | What fails | What to do |
+|---|---|---|
+| A grammar rule that a recovery rule refers to was renamed or removed | Generation: `X references undefined rule Y` | Change the recovery rule |
+| The definition of a grammar rule that recovery rules refer to changed | Generation: `Y changed, check: X1 X2`, with the command to run afterwards | Check the recovery rules that are named, then restamp them (below) |
+| `Statement` or `Expression` was renamed | Generation: `the grammar has no rule 'Statement'` | Change the name in `SPECIAL_RULES` of `inline_grammar.py` |
+| The grammar now accepts what a recovery rule calls a mistake | Test: `` `...` parses: the rule describes a statement that is valid `` | Remove the rule, or change it and its `# fires:` statement to what is still a mistake |
+| A recovery rule no longer gives its message for its statement, or the valid form no longer parses | Test: `does not get the message of the rule`, `the valid form ... does not parse` | Change the rule or its statements |
+
+**The lock file.** `grammar/recovery/recovery.lock` has one line per recovery rule under `[stamps]`: the grammar rules
+it refers to, each with a fingerprint of its definition as of the last time the recovery rule was checked against
+it.
+
+```
+LimitInsideSetOperation: LimitValue=2a5d2136c1 OffsetClause=1b18e12d0b
+SortDescending: -
+```
+
+The fingerprint is a hash of the tokens of the definition, so spacing, line breaks and comments do not change it.
+Generation fails as long as a grammar rule differs from a stamp, before it writes the headers of the recovery rules:
+
+```
+Error: the grammar changed under recovery rules (src/parser/peg/grammar/recovery/*.gram):
+  DistinctClause changed, check: MissingSemicolon SelectTop SelectTopParentheses SelectTopPercent SelectTopWithTies
+  1. Check that the pattern, the message and the '# fires:' / '# valid:' statements of each of these recovery rules still hold with the changed grammar, and fix the rule if not.
+  2. Then record that: python3 scripts/parser/inline_grammar.py --restamp-recovery MissingSemicolon SelectTop SelectTopParentheses SelectTopPercent SelectTopWithTies   (without names: every rule)
+```
+
+`--restamp-recovery` with names stamps those rules and leaves the others failing; without a name it stamps all of
+them. Commit `recovery.lock` with the change of the grammar. Only a changed definition needs the command. What
+follows from editing a recovery rule is written to the lock by any generation: a new rule and a reference that a
+pattern gains are stamped with the grammar as it is (whoever writes the pattern looks at the rule it refers to), and
+a reference that a pattern lost and a rule that was removed are dropped.
+
+**What a rule refers to.** The grammar rules in its pattern, those in the helper rules it uses (`RecoveryClauseEnd`),
+and the rules a pattern calls (`Parens`, `List`). Not what those rules refer to in turn: nearly every rule reaches
+`Expression`, and `Expression` reaches most of the grammar, so every rule would be stale after every change and the
+check would be restamped without a look. A rule that depends on a rule deeper down says so, in a line above it, and
+is stamped against that rule as well:
+
+```
+# depends: SetopClause
+OrderByInsideSetOperation <- ...
+```
+
+**Who refers to a rule.** The second part of `recovery.lock`, `[referenced by]`, is the reverse index: one line per
+grammar rule with the number and the names of the recovery rules that refer to it. Look a rule up there before
+changing it:
+
+```
+LimitValue (1): LimitInsideSetOperation
+```
+
+**Rules that are looked up by name.** The C++ code of the hints looks two grammar rules up by name: `Statement` and
+`Expression` (`ClauseKeywordFinder` in `compiled_grammar.cpp`). The names are declared once, in `SPECIAL_RULES` of
+`inline_grammar.py`, which fails if the grammar has no such rule and writes them to `inlined_recovery_grammar.hpp`
+as constants (`INLINED_STATEMENT_RULE`, `INLINED_EXPRESSION_RULE`); the C++ code uses the constants.
+
+**What a rule does.** Whether a rule still does what it says cannot be seen from the grammar files, so every rule
+states it in two comments directly above it, and generation fails if one of them is missing:
+
+- `# fires: <statement>`: a statement with the mistake. It does not parse and the rule gives its message for it.
+- `# valid: <statement>`: the valid way to write the same thing. It parses. A rule about something that has no valid
+  form says why instead: `# valid: none (reason)`.
+
+A rule can have more than one line of each. The statements are written to `test/include/recovery_rule_cases.hpp`,
+and the test "Every recovery rule fires on its statement and the valid form of it parses"
+(`test/api/test_grammar_extension.cpp`) runs them for all rules. It fails if a rule has no statements, if a `# fires:`
+statement parses (the grammar accepts it now: the rule is dead and its message is wrong), if it gets the message of
+another rule or of none, or if a `# valid:` statement does not parse. The statements are only parsed, so their
+tables do not have to exist.
+
+The checks of the generator are tested by `scripts/ci/test_recovery_rule_alignment.py`, which runs the generator on
+a grammar of a few rules and changes a rule under a recovery rule; `make test_ci` runs it with the other tests of
+the scripts.
 
 ## Extending the Grammar from Extensions
 
