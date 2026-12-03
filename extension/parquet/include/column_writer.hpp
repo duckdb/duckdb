@@ -215,11 +215,9 @@ public:
 	virtual vector<idx_t> RollCdcChunk(Vector &vector, idx_t count) {
 		return {};
 	}
-	//! Hand this column's write state the cuts rolled for it, one list of value indices per input chunk, borrowed
-	//! for the duration of preparing one row group. Nothing outside a writer that cuts by content looks at them,
-	//! so the base does nothing with them.
-	virtual void SetContentDefinedCuts(ColumnWriterState &state,
-	                                   const vector<vector<idx_t>> *cuts_per_chunk) const {
+	//! Hand this column's write state the row-group-relative cut positions, borrowed for the duration of
+	//! preparing one row group. Nothing outside a writer that cuts by content looks at them.
+	virtual void SetContentDefinedCuts(ColumnWriterState &state, const vector<idx_t> *cut_positions) const {
 	}
 
 	virtual void BeginWrite(ColumnWriterState &state) = 0;

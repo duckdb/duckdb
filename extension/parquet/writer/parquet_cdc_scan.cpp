@@ -40,13 +40,16 @@ unique_ptr<ParquetCdcBoundaries> ParquetCdcScan::Scan(const vector<unique_ptr<Co
 		if (col_writers.empty()) {
 			continue;
 		}
+		idx_t row_offset = 0;
 		for (auto &chunk : buffer.Chunks(column_ids)) {
 			context.InterruptCheck();
 			for (idx_t i = 0; i < col_writers.size(); i++) {
 				auto &cuts = result->columns[cut_result_ids[i]];
-				cuts.cuts_per_chunk.push_back(
-				    col_writers[i].get().RollCdcChunk(chunk.data[cut_column_ids[i]], chunk.size()));
+				for (auto cut : col_writers[i].get().RollCdcChunk(chunk.data[cut_column_ids[i]], chunk.size())) {
+					cuts.cut_positions.push_back(row_offset + cut);
+				}
 			}
+			row_offset += chunk.size();
 		}
 	}
 	return result;

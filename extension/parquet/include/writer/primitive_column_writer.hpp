@@ -70,12 +70,10 @@ public:
 	vector<PageWriteInformation> write_info;
 	unique_ptr<ColumnWriterStatistics> stats_state;
 	idx_t current_page = 0;
-	//! This column's content-defined page cuts, borrowed from the row group being prepared: the value indices
-	//! opening a new page, per input chunk, consumed in the order Prepare is called. ParquetWriter::PrepareRowGroup
-	//! hands them over and takes them back again, so nothing past preparation can read them (see
-	//! SetContentDefinedCuts)
-	const vector<vector<idx_t>> *cdc_cuts_per_chunk = nullptr;
-	idx_t cdc_cut_chunk_idx = 0;
+	//! Borrowed row-group-relative cut positions; consumed by Prepare through a running row offset
+	const vector<idx_t> *cdc_cut_positions = nullptr;
+	idx_t cdc_cut_idx = 0;
+	idx_t cdc_row_offset = 0;
 
 	unique_ptr<ParquetBloomFilter> bloom_filter;
 };
@@ -110,10 +108,11 @@ public:
 		// reads them cannot disagree about whether a column is cut
 		return cdc_cut_pages && ParquetCdcSupportedType(Type());
 	}
-	void SetContentDefinedCuts(ColumnWriterState &state_p, const vector<vector<idx_t>> *cuts_per_chunk) const override {
+	void SetContentDefinedCuts(ColumnWriterState &state_p, const vector<idx_t> *cut_positions) const override {
 		auto &state = state_p.Cast<PrimitiveColumnWriterState>();
-		state.cdc_cuts_per_chunk = cuts_per_chunk;
-		state.cdc_cut_chunk_idx = 0;
+		state.cdc_cut_positions = cut_positions;
+		state.cdc_cut_idx = 0;
+		state.cdc_row_offset = 0;
 	}
 
 protected:

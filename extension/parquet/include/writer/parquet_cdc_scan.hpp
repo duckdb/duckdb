@@ -16,13 +16,13 @@ class ClientContext;
 class ColumnDataCollection;
 class ColumnWriter;
 
-//! Content-defined page boundaries for one row group: the value indices opening a new page, per CDC-cut top-level
-//! column, per input chunk of that column. ParquetCdcScan produces them; page preparation only reads them.
+//! Content-defined page boundaries for one row group: the row-group-relative value indices opening a new page,
+//! per CDC-cut top-level column. ParquetCdcScan produces them; page preparation only reads them.
 class ParquetCdcBoundaries {
 public:
 	struct ColumnCuts {
 		idx_t column_index = 0;
-		vector<vector<idx_t>> cuts_per_chunk;
+		vector<idx_t> cut_positions;
 	};
 
 	const ColumnCuts *FindColumn(idx_t column_index) const {

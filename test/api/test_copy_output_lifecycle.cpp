@@ -31,6 +31,9 @@ struct LifecycleCopyInfo : CopyFunctionInfo {
 	vector<string> finalized_paths;
 	vector<idx_t> scan_batches;
 	vector<idx_t> prepared_batches;
+	bool block_second_scan = false;
+	bool first_prepared = false;
+	std::condition_variable scan_cv;
 };
 
 struct LifecycleCopyBindData : FunctionData {
@@ -187,6 +190,12 @@ unique_ptr<PreparedBatchData> LifecycleCopyPrepareBatch(ClientContext &, Functio
 unique_ptr<PreparedBatchData> LifecycleCopyScanBatch(ClientContext &, FunctionData &bind_data, GlobalFunctionData &,
                                                      ColumnDataCollection &, idx_t batch_index) {
 	auto &info = bind_data.Cast<LifecycleCopyBindData>().GetInfo();
+	if (info.block_second_scan && batch_index == 1) {
+		unique_lock<mutex> guard(info.lock);
+		if (!info.scan_cv.wait_for(guard, std::chrono::seconds(10), [&]() { return info.first_prepared; })) {
+			throw IOException("prepare of batch 0 did not run while batch 1 scan was active");
+		}
+	}
 	lock_guard<mutex> guard(info.lock);
 	info.scan_batches.push_back(batch_index);
 	return make_uniq<LifecycleScanData>(batch_index);
@@ -197,6 +206,11 @@ unique_ptr<PreparedBatchData> LifecycleCopyPrepareBatchScanned(ClientContext &, 
                                                                unique_ptr<PreparedBatchData> scan_data) {
 	auto &scan = scan_data->Cast<LifecycleScanData>();
 	auto &info = bind_data.Cast<LifecycleCopyBindData>().GetInfo();
+	if (info.block_second_scan && scan.batch_index == 0) {
+		lock_guard<mutex> guard(info.lock);
+		info.first_prepared = true;
+		info.scan_cv.notify_all();
+	}
 	lock_guard<mutex> guard(info.lock);
 	info.prepared_batches.push_back(scan.batch_index);
 	return make_uniq<LifecycleCopyPreparedData>();
@@ -344,11 +358,12 @@ TEST_CASE("Batch COPY scans batches in order and prepares their scan results", "
 	DuckDB db(nullptr);
 	Connection connection(db);
 	auto info = make_shared_ptr<LifecycleCopyInfo>();
+	info->block_second_scan = true;
 	RegisterLifecycleCopyFunction(db, "copy_scan_order", info, true, true);
 	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE copy_scan_order_input AS FROM range(20000)"));
 	auto output = TestCreatePath("copy_scan_order");
-	REQUIRE_NO_FAIL(
-	    connection.Query(StringUtil::Format("COPY copy_scan_order_input TO '%s' (FORMAT copy_scan_order)", output)));
+	REQUIRE_NO_FAIL(connection.Query(StringUtil::Format(
+	    "COPY copy_scan_order_input TO '%s' (FORMAT copy_scan_order, ROW_GROUP_SIZE 2048)", output)));
 
 	lock_guard<mutex> guard(info->lock);
 	REQUIRE(!info->scan_batches.empty());

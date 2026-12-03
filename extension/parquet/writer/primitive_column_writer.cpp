@@ -133,6 +133,9 @@ void PrimitiveColumnWriter::Prepare(ColumnWriterState &state_p, ColumnWriterStat
 	// page membership entangled with the parent's level/`is_empty` bookkeeping, and Arrow cuts those at record
 	// boundaries (repetition level 0) rather than per value, which this loop does not track.
 	const bool cut_by_content = CutsByContent() && parent == nullptr;
+	const duckdb::vector<idx_t> *cuts = nullptr;
+	idx_t cut_pos = 0;
+	idx_t row_offset = 0;
 	if (!cut_by_content && !check_parent_empty && validity.CannotHaveNull() &&
 	    TypeIsConstantSize(vector.GetType().InternalType()) &&
 	    page_info_ref.get().estimated_page_size + GetRowSize(vector, vector_index, state) * vcount < page_size_limit) {
@@ -146,15 +149,15 @@ void PrimitiveColumnWriter::Prepare(ColumnWriterState &state_p, ColumnWriterStat
 		// which means a null moves the hash, so null density shifts boundaries - and a non-nullable column has no
 		// levels to feed, in Arrow either. The chunker is never rolled here: ParquetCdcScan rolled it through this
 		// chunk in file order and the cut positions below are its answers.
-		const duckdb::vector<idx_t> *cuts = nullptr;
-		idx_t cut_pos = 0;
 		if (cut_by_content) {
-			if (!state.cdc_cuts_per_chunk || state.cdc_cut_chunk_idx >= state.cdc_cuts_per_chunk->size()) {
-				// preparation only ever happens from the cuts taken for this row group, so this is a bug rather
-				// than a case to fall back on - falling back would write pages the chunker never asked for
+			if (!state.cdc_cut_positions) {
+				// preparation only ever happens from the cuts taken for this row group
 				throw InternalException("Preparing a content-defined column without its page cuts");
 			}
-			cuts = &(*state.cdc_cuts_per_chunk)[state.cdc_cut_chunk_idx];
+			cuts = state.cdc_cut_positions;
+			cut_pos = state.cdc_cut_idx;
+			row_offset = state.cdc_row_offset;
+			D_ASSERT(cut_pos <= cuts->size());
 		}
 		for (idx_t i = 0; i < vcount; i++) {
 			if (check_parent_empty && parent->is_empty[parent_index + i]) {
@@ -170,7 +173,7 @@ void PrimitiveColumnWriter::Prepare(ColumnWriterState &state_p, ColumnWriterStat
 			// following page's first value, which is the whole thing this is trying to keep still.
 			bool cut_before = false;
 			if (cuts) {
-				cut_before = cut_pos < cuts->size() && (*cuts)[cut_pos] == i;
+				cut_before = cut_pos < cuts->size() && (*cuts)[cut_pos] == row_offset + i;
 				if (cut_before) {
 					cut_pos++;
 				}
@@ -207,8 +210,9 @@ void PrimitiveColumnWriter::Prepare(ColumnWriterState &state_p, ColumnWriterStat
 			vector_index++;
 		}
 	}
-	if (parent == nullptr && state.cdc_cuts_per_chunk) {
-		state.cdc_cut_chunk_idx++;
+	if (parent == nullptr && state.cdc_cut_positions) {
+		state.cdc_cut_idx = cut_pos;
+		state.cdc_row_offset = row_offset + vcount;
 	}
 }
 

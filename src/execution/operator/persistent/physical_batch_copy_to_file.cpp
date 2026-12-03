@@ -18,6 +18,7 @@
 #include "duckdb/logging/log_type.hpp"
 
 #include <algorithm>
+#include <deque>
 
 namespace duckdb {
 
@@ -79,6 +80,7 @@ struct FixedRawBatchData {
 
 	idx_t memory_usage;
 	unique_ptr<ColumnDataCollection> collection;
+	idx_t batch_index = 0;
 	//! Opaque result of the optional ordered scan, consumed by the prepare task
 	unique_ptr<PreparedBatchData> scan_data;
 };
@@ -120,6 +122,9 @@ public:
 	atomic<idx_t> scheduled_batch_index;
 	//! The index of the latest batch index that has been flushed
 	atomic<idx_t> flushed_batch_index;
+	//! Raw batches waiting for their order-dependent scan, and whether a scan task is active
+	std::deque<unique_ptr<FixedRawBatchData>> scan_queue;
+	bool scan_in_progress = false;
 	//! Whether or not any thread is flushing
 	atomic<bool> any_flushing;
 	//! Whether or not any threads are finished
@@ -422,6 +427,37 @@ public:
 	}
 };
 
+class ScanBatchTask : public BatchCopyTask {
+public:
+	void Execute(const PhysicalBatchCopyToFile &op, ClientContext &context, GlobalSinkState &gstate_p) override {
+		auto &gstate = gstate_p.Cast<FixedBatchCopyGlobalState>();
+		unique_ptr<FixedRawBatchData> batch;
+		{
+			lock_guard<mutex> guard(gstate.lock);
+			D_ASSERT(!gstate.scan_queue.empty());
+			batch = std::move(gstate.scan_queue.front());
+			gstate.scan_queue.pop_front();
+		}
+		unique_ptr<PreparedBatchData> scan_data;
+		if (op.function.scan_batch) {
+			D_ASSERT(gstate.global_state);
+			scan_data = op.function.scan_batch(context, *op.bind_data, *gstate.global_state, *batch->collection,
+			                                   batch->batch_index);
+		}
+		{
+			lock_guard<mutex> guard(gstate.lock);
+			batch->scan_data = std::move(scan_data);
+			auto batch_index = batch->batch_index;
+			gstate.task_manager.AddTask(make_uniq<PrepareBatchTask>(batch_index, std::move(batch)));
+			if (gstate.scan_queue.empty()) {
+				gstate.scan_in_progress = false;
+			} else {
+				gstate.task_manager.AddTask(make_uniq<ScanBatchTask>());
+			}
+		}
+	}
+};
+
 //===--------------------------------------------------------------------===//
 // Batch Data Handling
 //===--------------------------------------------------------------------===//
@@ -472,12 +508,16 @@ void PhysicalBatchCopyToFile::SchedulePrepareBatchTask(ClientContext &context, G
                                                        unique_ptr<FixedRawBatchData> batch) const {
 	auto &gstate = gstate_p.Cast<FixedBatchCopyGlobalState>();
 	auto batch_index = gstate.scheduled_batch_index++;
-	if (function.scan_batch) {
-		D_ASSERT(gstate.global_state);
-		batch->scan_data =
-		    function.scan_batch(context, *bind_data, *gstate.global_state, *batch->collection, batch_index);
+	batch->batch_index = batch_index;
+	if (!function.scan_batch) {
+		gstate.task_manager.AddTask(make_uniq<PrepareBatchTask>(batch_index, std::move(batch)));
+		return;
 	}
-	gstate.task_manager.AddTask(make_uniq<PrepareBatchTask>(batch_index, std::move(batch)));
+	gstate.scan_queue.push_back(std::move(batch));
+	if (!gstate.scan_in_progress) {
+		gstate.scan_in_progress = true;
+		gstate.task_manager.AddTask(make_uniq<ScanBatchTask>());
+	}
 }
 
 void PhysicalBatchCopyToFile::RepartitionBatches(ClientContext &context, GlobalSinkState &gstate_p, idx_t min_index,

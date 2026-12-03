@@ -764,9 +764,8 @@ void ParquetWriter::PrepareRowGroup(ColumnDataCollection &raw_buffer, PreparedRo
 				if (col_writer.CutsByContent() && !cuts) {
 					throw InternalException("No content-defined page cuts taken for column %llu", column_ids.back());
 				}
-				// ParquetCdcScan rolled these cuts in file order, so Prepare page-cuts from them without
-				// touching the chunker
-				col_writer.SetContentDefinedCuts(*write_states.back(), cuts ? &cuts->cuts_per_chunk : nullptr);
+				// cuts are row-group-relative, so Prepare can apply them independent of its input chunks
+				col_writer.SetContentDefinedCuts(*write_states.back(), cuts ? &cuts->cut_positions : nullptr);
 			}
 		}
 

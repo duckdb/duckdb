@@ -222,6 +222,28 @@ select length(s) = 4000000 from '{TEST_DIR}/oversized_value.parquet';
 ----
 true
 
+
+# A VARIANT transform rewrites the whole row group collection, which can repack the input chunks of the
+# scalar columns. Cuts are stored row-group-relative, so the scalar column's pages stay the same.
+statement ok
+copy (select i from range(20_000) t(i)) to '{TEST_DIR}/scalar_partial.parquet' (format parquet, compression uncompressed, row_group_size 1000, content_defined_chunking {min_chunk_size: 65536, max_chunk_size: 131072});
+
+statement ok
+copy (select i, case when i % 3 = 0 then {'a': i} else {'a': -i, 'b': 'x'} end::variant v from range(20_000) t(i)) to '{TEST_DIR}/variant_partial.parquet' (format parquet, compression uncompressed, row_group_size 1000, content_defined_chunking {min_chunk_size: 65536, max_chunk_size: 131072}, shredding {v: 'STRUCT(a INTEGER, b VARCHAR)'});
+
+query I
+select count(*) from (
+	select row_group_id, sum(s.count) pages from (select row_group_id, unnest(encoding_stats) s from parquet_metadata('{TEST_DIR}/scalar_partial.parquet') where path_in_schema = 'i') where s.page_type = 'DATA_PAGE' group by row_group_id
+	except all
+	select row_group_id, sum(s.count) from (select row_group_id, unnest(encoding_stats) s from parquet_metadata('{TEST_DIR}/variant_partial.parquet') where path_in_schema = 'i') where s.page_type = 'DATA_PAGE' group by row_group_id);
+----
+0
+
+query I
+select count(*) from '{TEST_DIR}/variant_partial.parquet';
+----
+20000
+
 # a value bigger than the page size still lands on a page of its own, and pages stay under the 100MB
 # ceiling
 query I
