@@ -250,6 +250,8 @@ public:
 
 	//! Discover an argument type without keeping columns or aggregates registered in an enclosing query.
 	LogicalType BindExpressionType(const ParsedExpression &expr, idx_t depth, ErrorData &error);
+	//! Whether this binder can be shared across copies of an otherwise identical lexical scope.
+	virtual bool CanShareTypeProbeScope() const;
 
 	//! FIXME: Generalise this for extensibility.
 	//! Recursively replaces macro parameters with the provided input parameters.
@@ -381,6 +383,7 @@ protected:
 	bool bind_try_subquery = false;
 	//! Set while binding the select item of a TRY subquery, see SetTransportTryErrors
 	bool transport_try_errors = false;
+	bool binding_expression_type = false;
 
 	BindResult TryBindLambdaOrJson(FunctionExpression &function, idx_t depth, CatalogEntry &func,
 	                               const LambdaSyntaxType syntax_type);

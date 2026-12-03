@@ -202,3 +202,116 @@ SELECT (SELECT max(list_transform([5], lambda p: held(a := (SELECT [1] + 2), z :
 5
 5
 5
+
+statement ok
+CREATE MACRO type_tag(x INTEGER) AS 'I', (x VARCHAR) AS 'S';
+
+statement ok
+CREATE TABLE typing_input AS SELECT 1::INTEGER AS n;
+
+statement ok
+CREATE MACRO tag_input() AS type_tag((SELECT n FROM typing_input));
+
+# Each subquery resolves the macro's relation name in its own CTE scope.
+query T
+SELECT (WITH typing_input(n) AS (SELECT 5) SELECT tag_input()) ||
+       (WITH typing_input(n) AS (SELECT 'x') SELECT tag_input());
+----
+IS
+
+query T
+SELECT (WITH typing_input(n) AS (SELECT 'x') SELECT tag_input()) ||
+       (WITH typing_input(n) AS (SELECT 5) SELECT tag_input());
+----
+SI
+
+# A CTE can shadow the table read by the same macro expansion.
+query T
+SELECT (SELECT tag_input()) ||
+       (WITH typing_input(n) AS (SELECT 'x') SELECT tag_input());
+----
+IS
+
+statement ok
+CREATE SCHEMA typing_integer;
+
+statement ok
+CREATE SCHEMA typing_string;
+
+statement ok
+CREATE TABLE typing_integer.typing_input(n INTEGER);
+
+statement ok
+CREATE TABLE typing_string.typing_input(n VARCHAR);
+
+statement ok
+CREATE VIEW typing_integer.tag AS SELECT main.tag_input() AS label;
+
+statement ok
+CREATE VIEW typing_string.tag AS SELECT main.tag_input() AS label;
+
+# The same macro resolves table names in each view's search path.
+query T
+SELECT (SELECT label FROM typing_integer.tag) ||
+       (SELECT label FROM typing_string.tag);
+----
+IS
+
+# Typing a discarded subquery still checks grouping in the query that owns the aggregate.
+statement error
+SELECT type_tag((SELECT i::VARCHAR ||
+                       (SELECT max(list_transform([0], lambda p: typeof(i))[1]))
+                 FROM range(3) t(i)));
+----
+column "i" must appear in the GROUP BY clause
+
+statement ok
+CREATE MACRO nested_overload(x INTEGER) AS x, (x BIGINT) AS x + 1::BIGINT;
+
+statement ok
+CREATE MACRO nested_discard(x INTEGER, y INTEGER) AS x, (x BIGINT, y BIGINT) AS x + 1::BIGINT;
+
+# Nested receiver subqueries carry the element type that selects the macro overload.
+query I
+SELECT (SELECT max(list_transform([
+    (SELECT max(list_transform([
+        (SELECT n FROM typing_input)
+    ], lambda p: nested_overload(p))[1]))
+], lambda p: nested_overload(p))[1]));
+----
+1
+
+# The discarded selector argument still needs a type even when the receiver is constant.
+query I
+SELECT (SELECT max(list_transform([1], lambda p: nested_discard(p,
+    (SELECT max(list_transform([1], lambda q: nested_discard(q,
+        (SELECT n FROM typing_input)
+    ))[1]))
+))[1]));
+----
+1
+
+statement ok
+CREATE MACRO integer_result(x INTEGER) AS 1;
+
+statement ok
+CREATE MACRO deeply_typed() AS integer_result((
+    SELECT abs(abs(abs(abs(abs(abs(
+           abs(abs(abs(abs(abs(abs(
+           abs(abs(abs(abs(abs(abs(1))))))))))))))))))
+));
+
+statement ok
+SET max_expression_depth = 40;
+
+# Type discovery at a shallower nesting level cannot bypass the expression depth limit.
+statement error
+SELECT deeply_typed() +
+       abs(abs(abs(abs(abs(abs(
+       abs(abs(abs(abs(abs(abs(
+       abs(abs(abs(abs(abs(abs(deeply_typed()))))))))))))))))));
+----
+Max expression depth limit of 40 exceeded
+
+statement ok
+RESET max_expression_depth;

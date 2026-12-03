@@ -16,6 +16,7 @@ namespace duckdb {
 class SelectBinder : public BaseSelectBinder {
 public:
 	SelectBinder(Binder &binder, ClientContext &context, BoundSelectNode &node);
+	bool CanShareTypeProbeScope() const override;
 
 	bool TryResolveAliasReference(ColumnRefExpression &colref, idx_t depth, bool root_expression, BindResult &result,
 	                              unique_ptr<ParsedExpression> &expr_ptr) override;

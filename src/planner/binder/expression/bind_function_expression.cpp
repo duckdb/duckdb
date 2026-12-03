@@ -324,6 +324,11 @@ BindResult ExpressionBinder::BindExpression(FunctionExpression &function, idx_t 
 		break;
 	}
 
+	if ((func.type == CatalogType::SCALAR_FUNCTION_ENTRY || func.type == CatalogType::AGGREGATE_FUNCTION_ENTRY) &&
+	    (!func.internal || !func.ParentCatalog().IsSystemCatalog() ||
+	     (!func.extension_name.empty() && func.extension_name != "core_functions"))) {
+		binder.InvalidateTypeProbeCache();
+	}
 	switch (func.type) {
 	case CatalogType::SCALAR_FUNCTION_ENTRY: {
 		if (func.internal && func.name == "has_error" && func.ParentCatalog().IsSystemCatalog()) {
