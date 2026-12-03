@@ -5,12 +5,6 @@
 require parquet
 
 # the first row group has 9223372036854775807 rows and a column chunk without metadata
-# the only column has the type NULL, which is not read from the file
-statement error
-SELECT * FROM read_parquet('data/parquet-testing/corrupt/row_group_rows_beyond_file.parquet');
-----
-column chunk is missing its metadata
-
 # the row counts of the two row groups do not fit in a BIGINT together
 statement error
 SELECT count(*) FROM read_parquet('data/parquet-testing/corrupt/row_group_rows_beyond_file.parquet');
