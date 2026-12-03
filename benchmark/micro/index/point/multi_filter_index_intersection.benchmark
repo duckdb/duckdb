@@ -1,0 +1,28 @@
+# name: benchmark/micro/index/point/multi_filter_index_intersection.benchmark
+# description: Point query over two indexed columns, intersecting both ARTs against one ART and a residual filter.
+# group: [point]
+
+name Multi-Filter Index Intersection
+group art
+
+load
+SET index_scan_percentage = 1.0;
+CREATE TABLE integers AS
+	SELECT (i // 3000)::INTEGER AS a,
+	       (i % 3000)::INTEGER AS b,
+	       (i % 3000)::INTEGER AS b_plain
+	FROM range(0, 9000000) t(i) ORDER BY random();
+CREATE INDEX i_a ON integers(a);
+CREATE INDEX i_b ON integers(b);
+
+run
+SELECT COUNT(*) FROM integers WHERE a = 1000 AND b = 1000;
+
+result I
+1
+
+run
+SELECT COUNT(*) FROM integers WHERE a = 1000 AND b_plain = 1000;
+
+result I
+1
