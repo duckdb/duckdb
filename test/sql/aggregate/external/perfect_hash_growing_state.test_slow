@@ -185,7 +185,7 @@ SET memory_limit = '64MB'
 statement ok
 CREATE TABLE grouped AS
 SELECT g, list(hash(i)) AS xs
-FROM range(4000000) t(i), (SELECT i % {groups} AS g)
+FROM range(4000000) t(i), LATERAL (SELECT i % {groups} AS g)
 GROUP BY g
 
 statement ok

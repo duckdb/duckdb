@@ -147,12 +147,9 @@ bool MarkJoinSimplifier::TrySimplifyConstantInput(unique_ptr<LogicalOperator> &o
 	                                                        std::move(comparison_right)));
 	auto projection = make_uniq<LogicalProjection>(optimizer.binder.GenerateTableIndex(), std::move(expressions));
 	projection->children.push_back(std::move(join.children[0]));
-	projection->ResolveOperatorTypes();
-	const auto new_bindings = projection->GetColumnBindings();
-	for (idx_t i = 0; i < old_bindings.size(); ++i) {
-		replacements.Add(old_bindings[i], new_bindings[i]);
-	}
+	projection->ResolveOperatorTypesFromChildren();
 	op = std::move(projection);
+	ColumnBindingRewrite::ReplaceOutputBindings(op, old_bindings, replacements);
 	return true;
 }
 
@@ -287,7 +284,6 @@ static void ApplyMarkJoinConversion(Optimizer &optimizer, unique_ptr<LogicalOper
                                     const std::function<void(unique_ptr<LogicalOperator> &)> &rewrite_join) {
 	auto &filter = op->Cast<LogicalFilter>();
 	auto &original = *filter.children[0];
-	original.ResolveOperatorTypes();
 	const auto old_bindings = original.GetColumnBindings();
 	vector<unique_ptr<Expression>> expressions;
 	for (idx_t i = 0; i < old_bindings.size(); i++) {
@@ -300,26 +296,22 @@ static void ApplyMarkJoinConversion(Optimizer &optimizer, unique_ptr<LogicalOper
 	}
 	auto projection = make_uniq<LogicalProjection>(optimizer.binder.GenerateTableIndex(), std::move(expressions));
 	BindingReplacementGraph local_replacements;
-	auto new_bindings = projection->GetColumnBindings();
-	for (idx_t i = 0; i < old_bindings.size(); i++) {
-		if (!local_replacements.Find(old_bindings[i])) {
-			local_replacements.Add(old_bindings[i], new_bindings[i]);
-		}
-	}
 	filter.expressions.erase_at(predicate_index);
-	ColumnBindingRewrite::RewriteChild(
-	    op, 0, [&](unique_ptr<LogicalOperator> &child, BindingReplacementGraph &child_replacements) {
-		    rewrite_join(child);
-		    auto &join = child->Cast<LogicalComparisonJoin>();
-		    D_ASSERT(join.join_type == JoinType::SEMI || join.join_type == JoinType::ANTI);
-		    projection->children.push_back(std::move(child));
-		    child = std::move(projection);
-		    child_replacements.Merge(local_replacements);
-		    // CTE nullability analysis needs the replacement attached to the complete plan.
-		    if (join.join_type == JoinType::SEMI) {
-			    SimplifyNullSafeSemiJoinConditions(nullability, join);
-		    }
-	    });
+	auto &child = filter.children[0];
+	rewrite_join(child);
+	auto &join = child->Cast<LogicalComparisonJoin>();
+	D_ASSERT(join.join_type == JoinType::SEMI || join.join_type == JoinType::ANTI);
+	join.ResolveOperatorTypesFromChildren();
+	projection->children.push_back(std::move(child));
+	projection->ResolveOperatorTypesFromChildren();
+	child = std::move(projection);
+	ColumnBindingRewrite::ReplaceOutputBindings(child, old_bindings, local_replacements);
+	ColumnBindingRewrite::ApplyToOperatorBindings(filter, local_replacements);
+	filter.ResolveOperatorTypesFromChildren();
+	// CTE nullability analysis needs the replacement attached to the complete plan.
+	if (join.join_type == JoinType::SEMI) {
+		SimplifyNullSafeSemiJoinConditions(nullability, join);
+	}
 	replacements.Merge(local_replacements);
 }
 
@@ -557,10 +549,12 @@ bool MarkJoinSimplifier::TrySimplifyDisjunction(unique_ptr<LogicalOperator> &op,
 				    }
 				    auto build = make_uniq<LogicalProjection>(optimizer.binder.GenerateTableIndex(), std::move(keys));
 				    build->children.push_back(std::move(join.children[1]));
+				    build->ResolveOperatorTypesFromChildren();
 				    builds.push_back(std::move(build));
 			    }
 			    auto union_op = make_uniq<LogicalSetOperation>(union_index, semi->conditions.size(), std::move(builds),
 			                                                   LogicalOperatorType::LOGICAL_UNION, true);
+			    union_op->ResolveOperatorTypesFromChildren();
 			    semi->children.push_back(std::move(joins.back().get().children[0]));
 			    semi->children.push_back(std::move(union_op));
 			    child = std::move(semi);
@@ -570,47 +564,48 @@ bool MarkJoinSimplifier::TrySimplifyDisjunction(unique_ptr<LogicalOperator> &op,
 	return false;
 }
 
-void MarkJoinSimplifier::Rewrite(unique_ptr<LogicalOperator> &op, NotNullExpressionAnalyzer &nullability,
-                                 BindingReplacementGraph &replacements, vector<reference<LogicalOperator>> &ancestors,
-                                 bool constant_input_only) {
-	ancestors.push_back(*op);
-	for (idx_t child_idx = 0; child_idx < op->children.size(); ++child_idx) {
-		ColumnBindingRewrite::RewriteChild(
-		    op, child_idx,
-		    [this, &nullability, &replacements, &ancestors,
-		     constant_input_only](unique_ptr<LogicalOperator> &child, BindingReplacementGraph &child_replacements) {
-			    Rewrite(child, nullability, child_replacements, ancestors, constant_input_only);
-			    replacements.Merge(child_replacements);
-		    });
+class MarkJoinSimplifier::RewriteState : public LayoutPreservingRewriter {
+public:
+	RewriteState(MarkJoinSimplifier &simplifier_p, LogicalOperator &plan, bool constant_input_only_p)
+	    : simplifier(simplifier_p), nullability(simplifier.optimizer.context, plan),
+	      constant_input_only(constant_input_only_p) {
 	}
-	ancestors.pop_back();
-	// Visit original consumers before adding their enclosing conversion's replacement edges.
-	ColumnBindingRewrite::ApplyToOperatorBindings(*op, replacements);
-	if (constant_input_only) {
-		TrySimplifyConstantInput(op, replacements);
-	} else if (op->type == LogicalOperatorType::LOGICAL_FILTER &&
-	           (TrySimplify(op, nullability, replacements) ||
-	            TrySimplifyDisjunction(op, nullability, ancestors, replacements))) {
-		auto &filter = op->Cast<LogicalFilter>();
-		if (filter.expressions.empty() && !filter.HasProjectionMap()) {
-			op = std::move(filter.children[0]);
+
+private:
+	bool EnterOperator(LogicalOperator &op) override {
+		ancestors.push_back(op);
+		return true;
+	}
+
+	void RewriteOperator(unique_ptr<LogicalOperator> &op, BindingReplacementGraph &replacements) override {
+		ancestors.pop_back();
+		if (constant_input_only) {
+			simplifier.TrySimplifyConstantInput(op, replacements);
+		} else if (op->type == LogicalOperatorType::LOGICAL_FILTER &&
+		           (simplifier.TrySimplify(op, nullability, replacements) ||
+		            simplifier.TrySimplifyDisjunction(op, nullability, ancestors, replacements))) {
+			auto &filter = op->Cast<LogicalFilter>();
+			if (filter.expressions.empty() && !filter.HasProjectionMap()) {
+				op = std::move(filter.children[0]);
+			}
 		}
 	}
-}
+
+private:
+	MarkJoinSimplifier &simplifier;
+	NotNullExpressionAnalyzer nullability;
+	const bool constant_input_only;
+	vector<reference<LogicalOperator>> ancestors;
+};
 
 void MarkJoinSimplifier::OptimizeConstantInput(unique_ptr<LogicalOperator> &plan) {
-	plan->ResolveOperatorTypes();
-	NotNullExpressionAnalyzer nullability(optimizer.context, *plan);
-	BindingReplacementGraph replacements;
-	vector<reference<LogicalOperator>> ancestors;
-	Rewrite(plan, nullability, replacements, ancestors, true);
+	RewriteState state(*this, *plan, true);
+	state.RewritePlan(plan);
 }
 
 void MarkJoinSimplifier::Optimize(unique_ptr<LogicalOperator> &plan) {
-	NotNullExpressionAnalyzer nullability(optimizer.context, *plan);
-	BindingReplacementGraph replacements;
-	vector<reference<LogicalOperator>> ancestors;
-	Rewrite(plan, nullability, replacements, ancestors, false);
+	RewriteState state(*this, *plan, false);
+	state.RewritePlan(plan);
 }
 
 } // namespace duckdb
