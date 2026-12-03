@@ -102,14 +102,18 @@ void MultiFileRowsExecCb(duckdb_v2_data_source_exec_info_handle info, duckdb_v2_
 	auto &global = *static_cast<MultiFileRowsGlobal *>(global_ptr);
 	duckdb_v2_vector_handle vec = nullptr;
 	void *raw = nullptr;
+	idx_t capacity = 0;
 	if (duckdb_v2_data_chunk_get_vector(chunk, 0, &vec, err) != DUCKDB_V2_ERROR_NONE ||
-	    duckdb_v2_vector_get_data_mutable(vec, &raw, err) != DUCKDB_V2_ERROR_NONE) {
+	    duckdb_v2_vector_get_data_mutable(vec, &raw, err) != DUCKDB_V2_ERROR_NONE ||
+	    duckdb_v2_data_chunk_get_capacity(chunk, &capacity, err) != DUCKDB_V2_ERROR_NONE) {
 		return;
 	}
-	// The values are small, so a single batch holds them all.
 	auto produced = bind.rows - global.position;
 	if (produced < 0) {
 		produced = 0;
+	}
+	if (produced > static_cast<int64_t>(capacity)) {
+		produced = static_cast<int64_t>(capacity);
 	}
 	auto *out = static_cast<int64_t *>(raw);
 	for (int64_t i = 0; i < produced; i++) {
