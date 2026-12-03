@@ -32,6 +32,7 @@ struct FileMetadata;
 struct NetworkThroughputEstimate;
 class Context;
 struct SuffixReadResult;
+struct ExternalFileCacheKeys;
 class CachingFileSystem;
 
 struct ReadThroughputEstimator {
@@ -66,6 +67,8 @@ private:
 
 	CachingFileHandle(Context &context, CachingFileSystem &caching_file_system, const OpenFileInfo &path,
 	                  FileOpenFlags flags);
+	CachingFileHandle(Context &context, CachingFileSystem &caching_file_system, const OpenFileInfo &path,
+	                  FileOpenFlags flags, ExternalFileCacheKeys keys);
 
 public:
 	DUCKDB_API ~CachingFileHandle();
@@ -97,6 +100,8 @@ public:
 	DUCKDB_API bool IsCacheReuseProhibited();
 	//! Get some properties of the file
 	DUCKDB_API string GetPath() const;
+	//! Cache identity captured when this handle was opened.
+	DUCKDB_API const string &GetCacheKey() const;
 
 	DUCKDB_API idx_t GetFileSize();
 	DUCKDB_API timestamp_t GetLastModifiedTime();

@@ -22,22 +22,33 @@
 
 namespace duckdb {
 
-static optional<string> TryGetCacheKey(const OpenFileInfo &info, Context &context, bool include_credentials) {
+static unique_ptr<SecretEntry> GetNamedSecret(const OpenFileInfo &info, Context &context) {
 	string name;
 	if (!info.extended_info || !info.extended_info->TryGetSecretName(name)) {
-		return info.path;
+		return nullptr;
 	}
 	auto entry = context.GetDatabase().GetSecretManager().GetSecretByName(context.GetSystemCatalogTransaction(), name);
 	if (!entry) {
 		throw InvalidConfigurationException("Secret '%s' named by '%s' not found", name, info.path);
 	}
-	if (!entry->secret->IsSerializable()) {
-		return nullopt;
-	}
+	return entry;
+}
+
+static string HashSecret(const OpenFileInfo &info, Context &context, const BaseSecret &secret) {
+	MemoryStream serialized;
+	BinarySerializer::Serialize(secret, serialized);
+	string identity(CryptoHash::GetHexDigestSize(CryptoHashFunction::SHA256), '\0');
+	context.GetDatabase().GetMbedTLSUtil(false)->HashHex(CryptoHashFunction::SHA256, serialized.GetData(),
+	                                                     serialized.GetPosition(), &identity[0]);
+	return string(1, '\0') + identity + info.path;
+}
+
+static string CreateCacheKey(const OpenFileInfo &info, Context &context, const BaseSecret &secret,
+                             bool include_credentials) {
 	// These filesystem secret types use KeyValueSecret and may rotate authentication during a read.
-	const auto &type = entry->secret->GetType();
+	const auto &type = secret.GetType();
 	if (!include_credentials && (type == "s3" || type == "r2" || type == "gcs" || type == "http")) {
-		const auto &key_value = entry->secret->Cast<KeyValueSecret>();
+		const auto &key_value = secret.Cast<KeyValueSecret>();
 		auto routing = make_uniq<KeyValueSecret>(key_value);
 		for (const auto &key : {"key_id", "secret", "session_token", "token", "bearer_token", "refresh_info"}) {
 			routing->secret_map.erase(Identifier(key));
@@ -45,14 +56,24 @@ static optional<string> TryGetCacheKey(const OpenFileInfo &info, Context &contex
 		if (key_value.secret_map.count("refresh_info") && key_value.redact_keys.count("extra_http_headers")) {
 			routing->secret_map.erase("extra_http_headers");
 		}
-		entry->secret = std::move(routing);
+		return HashSecret(info, context, *routing);
 	}
-	MemoryStream serialized;
-	BinarySerializer::Serialize(*entry->secret, serialized);
-	string identity(CryptoHash::GetHexDigestSize(CryptoHashFunction::SHA256), '\0');
-	context.GetDatabase().GetMbedTLSUtil(false)->HashHex(CryptoHashFunction::SHA256, serialized.GetData(),
-	                                                     serialized.GetPosition(), &identity[0]);
-	return string(1, '\0') + identity + info.path;
+	return HashSecret(info, context, secret);
+}
+
+static optional<string> TryGetCacheKey(const OpenFileInfo &info, Context &context, bool include_credentials) {
+	auto entry = GetNamedSecret(info, context);
+	if (!entry) {
+		return info.path;
+	}
+	if (!entry->secret->IsSerializable()) {
+		return nullopt;
+	}
+	return CreateCacheKey(info, context, *entry->secret, include_credentials);
+}
+
+static string CreatePrivateCacheKey(const OpenFileInfo &info) {
+	return string(1, '\0') + UUID::ToString(UUID::GenerateRandomUUID()) + info.path;
 }
 
 static string GetKey(const OpenFileInfo &info, Context &context, bool include_credentials) {
@@ -61,7 +82,19 @@ static string GetKey(const OpenFileInfo &info, Context &context, bool include_cr
 		return *key;
 	}
 	// An opaque secret cannot establish a reusable backend identity.
-	return string(1, '\0') + UUID::ToString(UUID::GenerateRandomUUID()) + info.path;
+	return CreatePrivateCacheKey(info);
+}
+
+ExternalFileCacheKeys ExternalFileCacheUtil::GetCacheKeys(const OpenFileInfo &info, Context &context) {
+	auto entry = GetNamedSecret(info, context);
+	if (!entry) {
+		return {info.path, info.path};
+	}
+	if (!entry->secret->IsSerializable()) {
+		const auto key = CreatePrivateCacheKey(info);
+		return {key, key};
+	}
+	return {CreateCacheKey(info, context, *entry->secret, true), CreateCacheKey(info, context, *entry->secret, false)};
 }
 
 string ExternalFileCacheUtil::GetCacheKey(const OpenFileInfo &info, Context &context) {

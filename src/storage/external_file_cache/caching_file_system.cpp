@@ -427,10 +427,15 @@ void CachingFileHandle::ReconcileCacheAfterRead(CachedFile &cached_file) {
 
 CachingFileHandle::CachingFileHandle(Context &context, CachingFileSystem &caching_file_system_p,
                                      const OpenFileInfo &path_p, FileOpenFlags flags_p)
+    : CachingFileHandle(context, caching_file_system_p, path_p, flags_p,
+                        ExternalFileCacheUtil::GetCacheKeys(path_p, context)) {
+}
+
+CachingFileHandle::CachingFileHandle(Context &context, CachingFileSystem &caching_file_system_p,
+                                     const OpenFileInfo &path_p, FileOpenFlags flags_p, ExternalFileCacheKeys keys)
     : context(context), file_system(caching_file_system_p.file_system), db(caching_file_system_p.db),
       external_file_cache(caching_file_system_p.external_file_cache), path(path_p),
-      cache_key(ExternalFileCacheUtil::GetCacheKey(path_p, context)),
-      backend_key(ExternalFileCacheUtil::GetBackendKey(path_p, context)), flags(flags_p),
+      cache_key(std::move(keys.cache_key)), backend_key(std::move(keys.backend_key)), flags(flags_p),
       validate(ExternalFileCacheUtil::GetCacheValidationMode(path_p, context, caching_file_system_p.db)),
       cached_file(external_file_cache.GetOrCreateCachedFile(path_p.path, cache_key)),
       defer_file_info(ShouldDeferFileInfo(path_p)), position(0) {
@@ -458,6 +463,10 @@ bool CachingFileHandle::Initialize() {
 }
 
 CachingFileHandle::~CachingFileHandle() {
+}
+
+const string &CachingFileHandle::GetCacheKey() const {
+	return cache_key;
 }
 
 shared_ptr<FileHandle> CachingFileHandle::GetFileHandle() {
