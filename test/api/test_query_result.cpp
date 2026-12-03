@@ -781,6 +781,33 @@ TEST_CASE("An insert whose worker failed unobserved leaves no rows when closed",
 }
 #endif
 
+TEST_CASE("A worker error does not leave the connection interrupted", "[api][query_result]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=2"));
+	REQUIRE_NO_FAIL(con.Query("CREATE VIEW v AS SELECT 42 AS i"));
+	REQUIRE_NO_FAIL(con.Query("BEGIN TRANSACTION"));
+
+	auto handle = Submit(con, "SELECT sum(CASE WHEN i = 5000 THEN error('boom') ELSE i END) FROM range(10000) t(i)");
+	auto &executor = Executor::Get(*con.context);
+	Deadline deadline;
+	while (!executor.HasError()) {
+		REQUIRE(!deadline.Passed());
+		std::this_thread::sleep_for(std::chrono::microseconds(100));
+	}
+	SECTION("closed without observing the error") {
+		handle->Close();
+		// Extracting table names is not a statement, so it does not reset the interrupt
+		REQUIRE_NOTHROW(con.GetTableNames("SELECT i FROM v"));
+		REQUIRE_NO_FAIL(con.Query("COMMIT"));
+	}
+	SECTION("observed") {
+		REQUIRE(StepToEnd(*handle) == QueryResultState::EXECUTION_ERROR);
+		REQUIRE(StringUtil::Contains(handle->GetError(), "boom"));
+	}
+	REQUIRE(!con.context->IsInterrupted());
+}
+
 TEST_CASE("An unfinished insert closed inside a transaction invalidates it", "[api][query_result]") {
 	DuckDB db(nullptr);
 	Connection con(db);

@@ -329,11 +329,11 @@ void Executor::CancelTasks() {
 	}
 	to_destroy.clear();
 	// Running tasks only stop at an interrupt check, so the client stays interrupted until they are drained
-	bool interrupted_tasks = false;
 	if (!ExecutionIsFinished()) {
 		auto expected = ClientInterruptState::NOT_INTERRUPTED;
-		interrupted_tasks =
-		    context.interrupt_state.compare_exchange_strong(expected, ClientInterruptState::INTERRUPTED);
+		if (context.interrupt_state.compare_exchange_strong(expected, ClientInterruptState::INTERRUPTED)) {
+			interrupted_client = true;
+		}
 	}
 	// Drain all tasks first — they hold references to pipelines/events/states,
 	// so those must stay alive until all tasks have completed
@@ -362,7 +362,7 @@ void Executor::CancelTasks() {
 		WorkOnTasks();
 	}
 #endif
-	if (interrupted_tasks) {
+	if (interrupted_client.exchange(false)) {
 		// A commit that completed in the meantime suppresses interrupts, which must stay in place
 		auto expected = ClientInterruptState::INTERRUPTED;
 		context.interrupt_state.compare_exchange_strong(expected, ClientInterruptState::NOT_INTERRUPTED);
@@ -658,7 +658,9 @@ void Executor::TryInterruptPipelines() {
 
 void Executor::InterruptPipelines() {
 	// interrupt execution of any other pipelines that belong to this executor
-	context.interrupt_state = ClientInterruptState::INTERRUPTED;
+	if (context.interrupt_state.exchange(ClientInterruptState::INTERRUPTED) != ClientInterruptState::INTERRUPTED) {
+		interrupted_client = true;
+	}
 	for (auto &pipeline : pipelines) {
 		pipeline->FinishSourceAndPreventBlocking(context);
 		pipeline->PreventSinkBlocking();
