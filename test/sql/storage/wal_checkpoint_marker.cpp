@@ -136,9 +136,9 @@ static void CheckIndexedTable(Connection &con, bool read_only) {
 static const duckdb::vector<string> DELETES = {"DELETE FROM tbl WHERE i < 10",
                                                "DELETE FROM tbl WHERE i BETWEEN 100 AND 109"};
 // the ALTER binds the index in the middle of the replay
-static const duckdb::vector<string> DELETES_AROUND_ALTER = {
-    "DELETE FROM tbl WHERE i < 10", "ALTER TABLE tbl ADD COLUMN extra INTEGER",
-    "DELETE FROM tbl WHERE i BETWEEN 100 AND 109"};
+static const duckdb::vector<string> DELETES_AROUND_ALTER = {"DELETE FROM tbl WHERE i < 10",
+                                                            "ALTER TABLE tbl ADD COLUMN extra INTEGER",
+                                                            "DELETE FROM tbl WHERE i BETWEEN 100 AND 109"};
 
 // Replay the statements as a crash during a checkpoint leaves them, then check the indexed table
 static void ReplayAfterUnsuccessfulCheckpoint(const string &name, const duckdb::vector<string> &wal_statements) {
