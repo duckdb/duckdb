@@ -1024,7 +1024,9 @@ void RadixPartitionedHashTable::Combine(ExecutionContext &context, GlobalSinkSta
 	}
 }
 
-//! The memory an arena allocates to import the exported states of a partition
+//! The memory an arena allocates to import the exported states of a partition.
+//! This is deliberately conservative: under a binding memory limit, fewer finalize tasks are admitted than
+//! could sometimes fit, trading time for not running out of memory.
 static idx_t ImportedStateSize(const idx_t exported_size) {
 	return ArenaAllocator::EstimateAllocationSize(RadixHTConfig::EXPORTED_STATE_MEMORY_MULTIPLIER * exported_size);
 }
