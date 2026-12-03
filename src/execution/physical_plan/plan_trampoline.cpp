@@ -225,12 +225,12 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalTrampoline &op) {
 		branch_volatile[branch_idx - 1] = LogicalSubtreeIsVolatile(*op.children[branch_idx]);
 	}
 
-	auto &seed = CreatePlan(*op.children[0]);
+	auto &seed = CreatePlanRecursive(*op.children[0]);
 
 	vector<reference<PhysicalOperator>> branches;
 	planning_recursive_cte_depth++;
 	for (idx_t branch_idx = 1; branch_idx < op.children.size(); branch_idx++) {
-		branches.push_back(CreatePlan(*op.children[branch_idx]));
+		branches.push_back(CreatePlanRecursive(*op.children[branch_idx]));
 	}
 	planning_recursive_cte_depth--;
 
