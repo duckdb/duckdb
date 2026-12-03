@@ -216,6 +216,9 @@ protected:
 	//! sink moves from it to the default log sink
 	void VerifyLogFilesInternal(const string &sink_name, const LogSink &sink, const vector<LogSinkFile> &files)
 	    DUCKDB_REQUIRES(lock);
+	//! Throws if the sink cannot open one of these files that it does not keep open
+	void VerifyLogFilesWritableInternal(const string &sink_name, const LogSink &sink, const vector<LogSinkFile> &files)
+	    DUCKDB_REQUIRES(lock);
 	//! Throws unless UpdateDefaultLogSinkConfig can apply this config. Returns whether the sink writes to files
 	bool VerifyDefaultLogSinkConfigInternal(const case_insensitive_map_t<Value> &config_value) DUCKDB_REQUIRES(lock);
 	//! Throws if the sink of this entry cannot be enabled as it is, because another sink took over its files

@@ -391,6 +391,19 @@ static void VerifyDefaultLogSinkHasPath(const string &sink_type, LogSink &sink) 
 	}
 }
 
+//! Throws if two tables of a normalized sink would go to one file, e.g. through a link
+static void VerifyDistinctLogFiles(const string &sink_name, const vector<LogSinkFile> &files) {
+	unordered_set<string> own_identities;
+	unordered_set<string> own_file_ids;
+	for (auto &file : files) {
+		if (!own_identities.insert(file.identity).second ||
+		    (!file.file_id.empty() && !own_file_ids.insert(file.file_id).second)) {
+			throw InvalidInputException("Log sink '%s' would write two of its tables to '%s', choose another path",
+			                            sink_name, file.path);
+		}
+	}
+}
+
 void LogManager::SetConfig(DatabaseInstance &db, const LogConfig &config_p) {
 	auto sink_type = StringUtil::Lower(GetCurrentLogSinkName(config_p.storage));
 	// the change is verified before warning about a deprecated name
@@ -450,6 +463,19 @@ void LogManager::RestoreConfig(LogConfigAndSinks previous) {
 			throw InvalidInputException("Cannot restore the log sinks: log sinks '%s' and '%s' both write to '%s'",
 			                            entry.first, writer_name, writer_path);
 		}
+	}
+	// the snapshot shares the sinks, whose config may have changed since: an enabled sink is verified as when enabled
+	for (auto &entry : previous_entries) {
+		auto &restored = entry.second.get();
+		if (!restored.filter.enabled) {
+			continue;
+		}
+		if (entry.first == LogConfig::DEFAULT_LOG_SINK_NAME) {
+			VerifyDefaultLogSinkHasPath(restored.type, *restored.sink);
+		}
+		auto files = GetLogFilesInternal(restored, case_insensitive_map_t<Value>());
+		VerifyDistinctLogFiles(entry.first, files);
+		VerifyLogFilesWritableInternal(entry.first, *restored.sink, files);
 	}
 	// a sink that no longer receives log entries is flushed, and closes its files
 	for (auto &entry : GetLogSinkEntriesInternal()) {
@@ -800,6 +826,8 @@ static void VerifyLogFileWritable(DatabaseInstance &db, const string &sink_name,
 	}
 	auto &fs = db.GetFileSystem();
 	vector<string> created_directories;
+	// only a file that did not exist is removed again, even if the file system ignores the exclusive flag
+	bool file_existed = false;
 	bool created_file = false;
 	auto remove_created = [&]() {
 		// only what this created, a directory only once it is empty
@@ -815,6 +843,7 @@ static void VerifyLogFileWritable(DatabaseInstance &db, const string &sink_name,
 		}
 	};
 	try {
+		file_existed = fs.FileExists(path);
 		// the missing directories, created one at a time as the sink creates them
 		auto pos = path.find_last_of("/\\");
 		if (pos != string::npos) {
@@ -833,16 +862,19 @@ static void VerifyLogFileWritable(DatabaseInstance &db, const string &sink_name,
 				}
 			}
 		}
-		// an exclusive create does not follow a link, so it creates a file only where there is nothing
-		auto handle = fs.OpenFile(path, FileFlags::FILE_FLAGS_DISABLE_LOGGING | FileFlags::FILE_FLAGS_WRITE |
-		                                    FileFlags::FILE_FLAGS_FILE_CREATE | FileFlags::FILE_FLAGS_EXCLUSIVE_CREATE |
-		                                    FileFlags::FILE_FLAGS_NULL_IF_EXISTS | FileLockType::WRITE_LOCK);
+		unique_ptr<FileHandle> handle;
+		if (!file_existed) {
+			// an exclusive create does not follow a link, so it creates a file only where there is nothing
+			handle = fs.OpenFile(path, FileFlags::FILE_FLAGS_DISABLE_LOGGING | FileFlags::FILE_FLAGS_WRITE |
+			                               FileFlags::FILE_FLAGS_FILE_CREATE | FileFlags::FILE_FLAGS_EXCLUSIVE_CREATE |
+			                               FileFlags::FILE_FLAGS_NULL_IF_EXISTS | FileLockType::WRITE_LOCK);
+		}
 		if (handle) {
 			created_file = true;
 			handle->Close();
 		} else if (fs.DirectoryExists(path)) {
 			throw IOException("\"%s\" is a directory", path);
-		} else if (fs.FileExists(path)) {
+		} else if (file_existed || fs.FileExists(path)) {
 			// a regular file, also behind a link
 			handle = fs.OpenFile(path, FileFlags::FILE_FLAGS_DISABLE_LOGGING | FileFlags::FILE_FLAGS_WRITE |
 			                               FileFlags::FILE_FLAGS_APPEND | FileLockType::WRITE_LOCK);
@@ -877,35 +909,53 @@ static void VerifyLogFileWritable(DatabaseInstance &db, const string &sink_name,
 
 void LogManager::VerifyLogFilesInternal(const string &sink_name, const LogSink &sink,
                                         const vector<LogSinkFile> &files) {
-	// the tables of a normalized sink go to files of their own, not to one file through a link
-	unordered_set<string> own_identities;
-	unordered_set<string> own_file_ids;
-	for (auto &file : files) {
-		if (!own_identities.insert(file.identity).second ||
-		    (!file.file_id.empty() && !own_file_ids.insert(file.file_id).second)) {
-			throw InvalidInputException("Log sink '%s' would write two of its tables to '%s', choose another path",
-			                            sink_name, file.path);
-		}
-	}
+	VerifyDistinctLogFiles(sink_name, files);
 	string writer_name, writer_path;
 	if (FindLogFileWriterInternal(sink_name, sink, files, GetLogSinkEntriesInternal(), writer_name, writer_path)) {
 		throw InvalidInputException("Log sink '%s' already writes to '%s', choose another path", writer_name,
 		                            writer_path);
 	}
-	// the files the sink writes already are open, or opened as before
-	unordered_set<string> written;
+	VerifyLogFilesWritableInternal(sink_name, sink, files);
+}
+
+void LogManager::VerifyLogFilesWritableInternal(const string &sink_name, const LogSink &sink,
+                                                const vector<LogSinkFile> &files) {
+	// a file an enabled sink has open is not opened here: closing it would release the lock that sink holds on it
+	unordered_set<string> open_identities;
+	unordered_set<string> open_file_ids;
+	unordered_set<string> own_identities;
+	unordered_set<string> own_file_ids;
 	for (auto &entry : GetLogSinkEntriesInternal()) {
 		auto &other = entry.second.get();
-		if (other.filter.enabled && other.sink.get() == &sink) {
-			for (auto &file : GetLogFilesInternal(other, case_insensitive_map_t<Value>())) {
-				written.insert(file.identity);
+		if (!other.filter.enabled) {
+			continue;
+		}
+		bool own = other.sink.get() == &sink;
+		for (auto &file : GetLogFilesInternal(other, case_insensitive_map_t<Value>())) {
+			if (file.open) {
+				(own ? own_identities : open_identities).insert(file.identity);
+				if (!file.file_id.empty()) {
+					(own ? own_file_ids : open_file_ids).insert(file.file_id);
+				}
 			}
 		}
 	}
+	auto contains = [](const unordered_set<string> &identities, const unordered_set<string> &file_ids,
+	                   const LogSinkFile &file) {
+		return identities.find(file.identity) != identities.end() ||
+		       (!file.file_id.empty() && file_ids.find(file.file_id) != file_ids.end());
+	};
 	for (auto &file : files) {
-		if (written.find(file.identity) == written.end()) {
-			VerifyLogFileWritable(db_instance, sink_name, file.path);
+		// a file the sink keeps open needs no check
+		if (file.open || contains(open_identities, open_file_ids, file)) {
+			continue;
 		}
+		if (contains(own_identities, own_file_ids, file)) {
+			// the sink opens its own file again, here only the access to it is checked
+			db_instance.GetFileSystem().VerifyCanAccessFile(file.path);
+			continue;
+		}
+		VerifyLogFileWritable(db_instance, sink_name, file.path);
 	}
 }
 
@@ -1272,10 +1322,17 @@ void LogManager::SetEnableStructuredLoggers(vector<string> &enabled_logger_types
 	auto filter = default_log_sink.filter;
 	// as in 2.0.0, the log types decide the level
 	filter.level_is_set = false;
-	LogSinkFilterUpdate filter_update;
-	filter_update.set_log_types = true;
-	filter_update.log_types = enabled_logger_types;
-	UpdateLogSinkFilterInternal(filter, filter_update, GetDefaultLogLevelInternal(default_log_sink.type));
+	if (enabled_logger_types.empty()) {
+		// as in 2.0.0, no log type is selected, where log_types := [] in SQL selects them all
+		filter.enabled_log_types.clear();
+		filter.mode = LogMode::ENABLE_SELECTED;
+		filter.level = LogLevel::LOG_FATAL;
+	} else {
+		LogSinkFilterUpdate filter_update;
+		filter_update.set_log_types = true;
+		filter_update.log_types = enabled_logger_types;
+		UpdateLogSinkFilterInternal(filter, filter_update, GetDefaultLogLevelInternal(default_log_sink.type));
+	}
 	filter.enabled = true;
 	default_log_sink.filter = std::move(filter);
 	UpdateLoggerConfigInternal();

@@ -173,11 +173,10 @@ CSVLogSink::~CSVLogSink() {
 CSVLogSink::CSVLogSink(DatabaseInstance &db, bool normalize, idx_t buffer_size)
     : BufferingLogSink(db, buffer_size, normalize) {
 	reader_options = make_uniq<CSVReaderOptions>();
-	writer_options = make_uniq<CSVWriterOptions>(*reader_options);
-
 	reader_options->dialect_options.state_machine_options.escape = '\"';
 	reader_options->dialect_options.state_machine_options.quote = '\"';
-	reader_options->dialect_options.state_machine_options.delimiter = CSVOption<string>("\t");
+	writer_options = make_uniq<CSVWriterOptions>(*reader_options);
+	SetDelimiter("\t");
 
 	ResetCastChunk();
 }
@@ -375,7 +374,7 @@ void CSVLogSink::UpdateConfigInternal(DatabaseInstance &db, case_insensitive_map
 	BufferingLogSink::UpdateConfigInternal(db, config_copy);
 
 	if (changed_writer_settings) {
-		reader_options->dialect_options.state_machine_options.delimiter = CSVOption<string>(new_delimiter);
+		SetDelimiter(new_delimiter);
 		for (auto &writer : writers) {
 			SetWriterConfigs(*writer.second, GetColumnNames(writer.first));
 		}
@@ -414,6 +413,14 @@ void CSVLogSink::SetWriterConfigs(CSVWriter &writer, vector<Identifier> column_n
 	// Update the config with the column names since that is different per schema
 	writer.options.name_list = std::move(column_names);
 	writer.options.force_quote = vector<bool>(writer.options.name_list.size(), false);
+}
+
+void CSVLogSink::SetDelimiter(const string &delimiter) {
+	reader_options->dialect_options.state_machine_options.delimiter = CSVOption<string>(delimiter);
+	// the quoting depends on the delimiter
+	auto newline_writing_mode = writer_options->newline_writing_mode;
+	writer_options = make_uniq<CSVWriterOptions>(*reader_options);
+	writer_options->newline_writing_mode = newline_writing_mode;
 }
 
 CSVReaderOptions &CSVLogSink::GetCSVReaderOptions() {
@@ -474,7 +481,7 @@ StdOutLogSink::StdOutLogSink(DatabaseInstance &db) : CSVLogSink(db, false, 1) {
 
 	// Set sink specific defaults
 	GetCSVWriterOptions().newline_writing_mode = CSVNewLineMode::WRITE_AFTER;
-	GetCSVReaderOptions().dialect_options.state_machine_options.delimiter = CSVOption<string>("\t");
+	SetDelimiter("\t");
 
 	// Create and configure writer
 	auto writer = make_uniq<CSVWriter>(stdout_stream, GetColumnNames(target_table), false);
@@ -493,7 +500,7 @@ FileLogSink::FileLogSink(DatabaseInstance &db_p) : CSVLogSink(db_p, true, STANDA
 
 	// Set sink specific defaults
 	GetCSVWriterOptions().newline_writing_mode = CSVNewLineMode::WRITE_BEFORE;
-	GetCSVReaderOptions().dialect_options.state_machine_options.delimiter = CSVOption<string>(",");
+	SetDelimiter(",");
 }
 
 FileLogSink::~FileLogSink() {
@@ -801,7 +808,7 @@ vector<LogSinkFile> FileLogSink::GetFiles(const case_insensitive_map_t<Value> &c
 				file_id = GetLogFileId(table_writer.file_writer->handle->Stats());
 			} catch (std::exception &) {
 			}
-			result.push_back(LogSinkFile {it.second, table_writer.file_identity, file_id});
+			result.push_back(LogSinkFile {it.second, table_writer.file_identity, file_id, true});
 		} else {
 			result.push_back(
 			    LogSinkFile {it.second, GetLogFilePathIdentity(db, it.second), GetLogFileId(db, it.second)});
@@ -879,8 +886,9 @@ void FileLogSink::UpdateConfigInternal(DatabaseInstance &db, case_insensitive_ma
 unique_ptr<TableRef> FileLogSink::BindReplaceInternal(ClientContext &context, TableFunctionBindInput &input,
                                                       const string &path, const string &select_clause,
                                                       const string &csv_columns) {
-	string sub_query_string =
-	    StringUtil::Format("%s FROM read_csv_auto(%s, columns={%s})", select_clause, SQLString(path), csv_columns);
+	string sub_query_string = StringUtil::Format(
+	    "%s FROM read_csv_auto(%s, columns={%s}, delim=%s)", select_clause, SQLString(path), csv_columns,
+	    SQLString(GetCSVReaderOptions().dialect_options.state_machine_options.delimiter.GetValue()));
 
 	Parser parser(context);
 	parser.ParseQuery(sub_query_string);

@@ -200,7 +200,8 @@ CALL enable_logging(['QueryLog'], sink='file', sink_config={'path': '{TEMP_DIR}/
 statement ok
 SELECT 1;
 
+# the message holds the delimiter, so it is quoted
 query I
 SELECT message FROM read_csv('{TEMP_DIR}/logging_csv_log_delim.csv', delim=';');
 ----
-SELECT 1
+SELECT 1;

@@ -76,6 +76,8 @@ struct LogSinkFile {
 	string identity;
 	//! The device and file id of the file once it exists, e.g. the same for its hard links, or empty if unknown
 	string file_id;
+	//! Whether the sink has this file open and keeps it open with the config
+	bool open = false;
 };
 
 // Interface for Log Sink
@@ -314,6 +316,8 @@ protected:
 	CSVWriter &GetWriter(LoggingTargetTable table);
 	//! Configure a CSV writer by initializing its settings with the `writer_options` and `reader_options` settings
 	void SetWriterConfigs(CSVWriter &Writer, vector<Identifier> column_names);
+	//! Sets the delimiter of the files, and quotes the values that contain it
+	void SetDelimiter(const string &delimiter);
 	//! Allows child classes to manipulate options
 	CSVWriterOptions &GetCSVWriterOptions();
 	//! Allows child classes to manipulate options

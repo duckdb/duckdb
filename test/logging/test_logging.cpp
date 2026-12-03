@@ -14,7 +14,10 @@
 #include "duckdb/common/base_file_system.hpp"
 
 #ifndef _WIN32
+#include <cerrno>
+#include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -1330,5 +1333,147 @@ TEST_CASE("Test a file sink that opens its files again for a delimiter checks th
 	auto result = con.Query("CALL enable_log_sink('audit', config := {delim: ','})");
 	REQUIRE(result->HasError());
 	REQUIRE(StringUtil::Contains(result->GetError(), "Log sink 'flat' already writes to"));
+}
+#endif
+
+TEST_CASE("Test RestoreConfig verifies that an enabled file sink can write its files", "[logging]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &log_manager = db.instance->GetLogManager();
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	REQUIRE_NO_FAIL(con.Query("CALL enable_logging(type := 'file', config := {path: '" +
+	                          TestCreatePath("restore_good.csv") + "'})"));
+	auto saved = log_manager.GetConfigAndSinks();
+	log_manager.SetEnableLogging(false);
+
+	// the snapshot shares the sink, which takes a path under a regular file while it is disabled
+	auto not_a_directory = TestCreatePath("restore_not_a_directory");
+	REQUIRE_NO_FAIL(con.Query("COPY (SELECT 1 AS i) TO '" + not_a_directory + "' (FORMAT csv)"));
+	case_insensitive_map_t<Value> options {{"path", Value(fs.JoinPath(not_a_directory, "logs.csv"))}};
+	log_manager.UpdateLogStorageConfig(*db.instance, options);
+	REQUIRE_THROWS_WITH(log_manager.SetEnableLogging(true), Catch::Matchers::Contains("cannot write to"));
+	REQUIRE_THROWS_WITH(log_manager.RestoreConfig(saved), Catch::Matchers::Contains("cannot write to"));
+	REQUIRE(!log_manager.IsLogSinkEnabled("default"));
+	REQUIRE_NO_FAIL(con.Query("SELECT 1"));
+}
+
+TEST_CASE("Test SetEnableStructuredLoggers without log types selects none as in 2.0.0", "[logging]") {
+	DuckDB db(nullptr);
+	auto &log_manager = db.instance->GetLogManager();
+	vector<string> no_log_types;
+	log_manager.SetEnableStructuredLoggers(no_log_types);
+	REQUIRE(log_manager.IsLogSinkEnabled("default"));
+	REQUIRE(!log_manager.GlobalLogger().ShouldLog("QueryLog", LogLevel::LOG_INFO));
+	REQUIRE(!log_manager.GlobalLogger().ShouldLog("QueryLog", LogLevel::LOG_FATAL));
+
+	vector<string> query_log {"QueryLog"};
+	log_manager.SetEnableStructuredLoggers(query_log);
+	REQUIRE(log_manager.GlobalLogger().ShouldLog("QueryLog", LogLevel::LOG_INFO));
+	REQUIRE(!log_manager.GlobalLogger().ShouldLog("FileSystem", LogLevel::LOG_FATAL));
+}
+
+//! Serves the paths under non_exclusive_fs as if every csv file existed, and ignores FILE_FLAGS_EXCLUSIVE_CREATE
+class NonExclusiveFileSystem : public BaseFileSystem {
+public:
+	struct Handle : FileHandle {
+		Handle(NonExclusiveFileSystem &fs, const string &path, FileOpenFlags flags) : FileHandle(fs, path, flags) {
+		}
+		void Close() override {
+		}
+	};
+
+	string GetName() const override {
+		return "NonExclusiveFileSystem";
+	}
+	bool CanHandleFile(const string &path) override {
+		return StringUtil::Contains(path, "non_exclusive_fs");
+	}
+	bool IsManuallySet() override {
+		return true;
+	}
+	bool FileExists(Context &, const string &path) override {
+		return StringUtil::EndsWith(path, ".csv");
+	}
+	bool DirectoryExists(Context &, const string &path) override {
+		return !StringUtil::EndsWith(path, ".csv");
+	}
+	unique_ptr<FileHandle> OpenFile(Context &, const string &path, FileOpenFlags flags) override {
+		if (fail_open) {
+			throw IOException("Cannot open file \"%s\": Permission denied", path);
+		}
+		return make_uniq<Handle>(*this, path, flags);
+	}
+	void RemoveFile(Context &, const string &path) override {
+		removed.push_back(path);
+	}
+
+	vector<string> removed;
+	bool fail_open = false;
+};
+
+TEST_CASE("Test checking a file sink keeps an existing file on a file system that ignores the exclusive flag",
+          "[logging]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto non_exclusive_fs = make_uniq<NonExclusiveFileSystem>();
+	auto &non_exclusive = *non_exclusive_fs;
+	VirtualFileSystem::Get(*con.context).RegisterSubSystem(std::move(non_exclusive_fs));
+
+	db.instance->GetLogManager().VerifyEnableLogSink(*db.instance, "checked", "file",
+	                                                 {{"path", Value("non_exclusive_fs/logs.csv")}});
+	REQUIRE(non_exclusive.removed.empty());
+
+	// an existing file the sink cannot open is refused
+	non_exclusive.fail_open = true;
+	REQUIRE_THROWS_WITH(db.instance->GetLogManager().VerifyEnableLogSink(
+	                        *db.instance, "checked", "file", {{"path", Value("non_exclusive_fs/logs.csv")}}),
+	                    Catch::Matchers::Contains("Log sink 'checked' cannot write to"));
+}
+
+#ifndef _WIN32
+//! Whether another process can take the write lock on this file
+static bool OtherProcessCanLockFile(const string &path) {
+	auto pid = fork();
+	if (pid == 0) {
+		auto fd = open(path.c_str(), O_RDWR);
+		struct flock lock_info;
+		memset(&lock_info, 0, sizeof(lock_info));
+		lock_info.l_type = F_WRLCK;
+		lock_info.l_whence = SEEK_SET;
+		_exit(fd >= 0 && fcntl(fd, F_SETLK, &lock_info) == 0 ? 0 : 1);
+	}
+	REQUIRE(pid > 0);
+	int status = 0;
+	pid_t waited;
+	do {
+		waited = waitpid(pid, &status, 0);
+	} while (waited < 0 && errno == EINTR);
+	REQUIRE(waited == pid);
+	return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+TEST_CASE("Test checking a file sink keeps the lock of the sink that writes the file", "[logging]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &log_manager = db.instance->GetLogManager();
+	auto path = TestCreatePath("locked_audit.csv");
+	REQUIRE_NO_FAIL(con.Query("CALL enable_logging(type := 'file', config := {path: '" + path + "'})"));
+	REQUIRE_NO_FAIL(con.Query("SELECT write_log('before the check')"));
+	log_manager.Flush();
+	REQUIRE(!OtherProcessCanLockFile(path));
+
+	// a registered sink on the same file may replace the default log sink, which is checked without opening the file
+	auto sink = make_shared_ptr<FileLogSink>(*db.instance);
+	case_insensitive_map_t<Value> sink_config {{"path", Value(path)}};
+	sink->UpdateConfig(*db.instance, sink_config);
+	duckdb::shared_ptr<LogSink> registered = sink;
+	REQUIRE(log_manager.RegisterLogSink("audit_backend", registered));
+	log_manager.VerifyEnableLogSink(*db.instance, "default", "audit_backend", {});
+	REQUIRE(!OtherProcessCanLockFile(path));
+	REQUIRE(log_manager.IsLogSinkEnabled("default"));
+
+	// a change that opens the files again checks only the access to the files the sink has open
+	log_manager.VerifyEnableLogSink(*db.instance, "default", "file", {{"delim", Value(";")}});
+	REQUIRE(!OtherProcessCanLockFile(path));
 }
 #endif

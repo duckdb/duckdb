@@ -65,9 +65,28 @@ SELECT type FROM duckdb_log_sinks() WHERE name = 'default'
 ----
 memory
 
+# a change that opens the files of a sink again checks them as well
+statement ok
+CALL enable_log_sink('reopened', type := 'file', config := {path: '{TEST_DIR}/unwritable_reopened.csv'})
+
+statement ok
+SELECT write_log('before the change')
+
 # a path the database may not access is a Permission Error, as in 2.0.0
 statement ok
 SET enable_external_access = false
+
+statement error
+CALL enable_log_sink('reopened', config := {delim: ';'})
+----
+<REGEX>:.*Permission Error.*
+
+# the sink keeps writing to the file it has open, and can be disabled
+statement ok
+SELECT write_log('after the change')
+
+statement ok
+CALL disable_log_sink('reopened')
 
 statement error
 CALL enable_log_sink('locked', type := 'file', config := {path: '{TEST_DIR}/unwritable_locked.csv'})
