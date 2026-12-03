@@ -181,6 +181,29 @@ private:
 	header_map_t headers;
 };
 
+enum class HTTPRequestErrorType : uint8_t {
+	//! No request failure
+	NONE,
+	//! Unclassified request failure, not necessarily a transport failure
+	UNKNOWN,
+	//! Connecting or transferring took too long
+	TIMEOUT,
+	//! Resolving or connecting to the host or proxy failed
+	CONNECT,
+	//! The TLS handshake or peer certificate verification failed
+	TLS,
+	//! Known transport failure not classified as TIMEOUT, CONNECT or TLS
+	TRANSPORT
+};
+
+struct HTTPRequestError {
+	HTTPRequestErrorType type = HTTPRequestErrorType::NONE;
+	string message;
+
+public:
+	DUCKDB_API string ToString() const;
+};
+
 struct HTTPResponse {
 	explicit HTTPResponse(HTTPStatusCode code);
 	// Out-of-line so the symbol is emitted/exported for loadable (WASM side-module) extensions.
@@ -189,7 +212,7 @@ struct HTTPResponse {
 	HTTPStatusCode status;
 	string url;
 	string body;
-	string request_error;
+	HTTPRequestError request_error;
 	string reason;
 	HTTPHeaders headers;
 	bool success = true;
@@ -201,8 +224,8 @@ public:
 	bool Success() const;
 
 	bool HasRequestError() const;
-	const string &GetRequestError() const;
-	const string &GetError() const;
+	const HTTPRequestError &GetRequestError() const;
+	string GetError() const;
 
 	bool ShouldRetry() const;
 };

@@ -3299,6 +3299,28 @@ HTTPClientCachePolicy EnumUtil::FromString<HTTPClientCachePolicy>(const char *va
 	return static_cast<HTTPClientCachePolicy>(StringUtil::StringToEnum(GetHTTPClientCachePolicyValues(), 2, "HTTPClientCachePolicy", value));
 }
 
+const StringUtil::EnumStringLiteral *GetHTTPRequestErrorTypeValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(HTTPRequestErrorType::NONE), "NONE" },
+		{ static_cast<uint32_t>(HTTPRequestErrorType::UNKNOWN), "UNKNOWN" },
+		{ static_cast<uint32_t>(HTTPRequestErrorType::TIMEOUT), "TIMEOUT" },
+		{ static_cast<uint32_t>(HTTPRequestErrorType::CONNECT), "CONNECT" },
+		{ static_cast<uint32_t>(HTTPRequestErrorType::TLS), "TLS" },
+		{ static_cast<uint32_t>(HTTPRequestErrorType::TRANSPORT), "TRANSPORT" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<HTTPRequestErrorType>(HTTPRequestErrorType value) {
+	return StringUtil::EnumToString(GetHTTPRequestErrorTypeValues(), 6, "HTTPRequestErrorType", static_cast<uint32_t>(value));
+}
+
+template<>
+HTTPRequestErrorType EnumUtil::FromString<HTTPRequestErrorType>(const char *value) {
+	return static_cast<HTTPRequestErrorType>(StringUtil::StringToEnum(GetHTTPRequestErrorTypeValues(), 6, "HTTPRequestErrorType", value));
+}
+
 const StringUtil::EnumStringLiteral *GetHTTPRetryOutcomeOwnerValues() {
 	static constexpr StringUtil::EnumStringLiteral values[] {
 		{ static_cast<uint32_t>(HTTPRetryOutcomeOwner::STATUS), "STATUS" },

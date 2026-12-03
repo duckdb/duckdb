@@ -91,6 +91,14 @@ HTTPHeaders::header_values_t HTTPHeaders::GetHeaderValues(const string &key) con
 	return values;
 }
 
+string HTTPRequestError::ToString() const {
+	if (type == HTTPRequestErrorType::NONE) {
+		return string();
+	}
+	auto name = EnumUtil::ToString(type);
+	return message.empty() ? name : name + ": " + message;
+}
+
 HTTPResponse::HTTPResponse(HTTPStatusCode code) : status(code) {
 }
 
@@ -109,15 +117,15 @@ bool HTTPResponse::Success() const {
 }
 
 bool HTTPResponse::HasRequestError() const {
-	return !request_error.empty();
+	return request_error.type != HTTPRequestErrorType::NONE;
 }
 
-const string &HTTPResponse::GetRequestError() const {
+const HTTPRequestError &HTTPResponse::GetRequestError() const {
 	return request_error;
 }
 
-const string &HTTPResponse::GetError() const {
-	return request_error.empty() ? reason : request_error;
+string HTTPResponse::GetError() const {
+	return HasRequestError() ? request_error.ToString() : reason;
 }
 
 HTTPUtil::HTTPUtil() {
@@ -556,12 +564,12 @@ HTTPUtil::RunRequestWithRetry(const std::function<unique_ptr<HTTPResponse>(void)
 	if (request.try_request) {
 		if (!response) {
 			response = make_uniq<HTTPResponse>(HTTPStatusCode::INVALID);
-			response->request_error = exception_error.empty() ? "Unknown error" : std::move(exception_error);
+			response->request_error = {HTTPRequestErrorType::UNKNOWN, std::move(exception_error)};
 		}
 		if (!quota_note.empty()) {
 			// A received error keeps its status; the note goes to the field GetError() reports.
 			if (response->HasRequestError()) {
-				response->request_error = AppendToRequestError(response->request_error, quota_note);
+				response->request_error.message = AppendToRequestError(response->request_error.message, quota_note);
 			} else {
 				response->reason += quota_note;
 			}

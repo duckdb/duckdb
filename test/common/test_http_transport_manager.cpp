@@ -272,7 +272,7 @@ public:
 		}
 		case MockResponseMode::REQUEST_ERROR: {
 			auto response = make_uniq<HTTPResponse>(HTTPStatusCode::INVALID);
-			response->request_error = "mock request error";
+			response->request_error = {HTTPRequestErrorType::UNKNOWN, "mock request error"};
 			return response;
 		}
 		case MockResponseMode::HTTP_ERROR:
