@@ -217,8 +217,7 @@ void AllowPersistentSecretsSetting::SetGlobal(DatabaseInstance *db, DBConfig &co
 	if (input.IsNull()) {
 		throw InvalidInputException("%s setting cannot be NULL", AllowPersistentSecretsSetting::Name);
 	}
-	auto value = input.DefaultCastAs(LogicalType::BOOLEAN);
-	config.secret_manager->SetEnablePersistentSecrets(value.GetValue<bool>());
+	config.secret_manager->SetEnablePersistentSecrets(input.GetValue<bool>());
 }
 
 void AllowPersistentSecretsSetting::ResetGlobal(DatabaseInstance *db, DBConfig &config) {

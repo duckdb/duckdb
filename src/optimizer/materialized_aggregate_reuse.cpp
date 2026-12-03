@@ -6,6 +6,7 @@
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
@@ -130,22 +131,29 @@ static bool CollectInnerGraph(LogicalOperator &op, optional_ptr<LogicalCompariso
 	return true;
 }
 
-static optional_ptr<LogicalCTERef> GetDomainCTERef(LogicalOperator &op) {
+static optional_ptr<LogicalCTERef> GetDomainCTERef(LogicalOperator &op, optional_ptr<LogicalAggregate> grouped,
+                                                   vector<reference<LogicalFilter>> &filters) {
 	reference<LogicalOperator> current(op);
-	while (current.get().type == LogicalOperatorType::LOGICAL_PROJECTION && current.get().children.size() == 1) {
-		auto &projection = current.get().Cast<LogicalProjection>();
-		for (auto &expression : projection.expressions) {
-			if (expression->IsVolatile()) {
-				return nullptr;
+	while (current.get().children.size() == 1) {
+		if (current.get().type == LogicalOperatorType::LOGICAL_PROJECTION) {
+			for (auto &expression : current.get().expressions) {
+				if (expression->IsVolatile()) {
+					return nullptr;
+				}
 			}
+		} else if (current.get().type == LogicalOperatorType::LOGICAL_FILTER) {
+			filters.push_back(current.get().Cast<LogicalFilter>());
+		} else if (!grouped || !RefersToSameObject(current.get(), *grouped)) {
+			return nullptr;
 		}
-		current = *projection.children[0];
+		current = *current.get().children[0];
 	}
 	return current.get().type == LogicalOperatorType::LOGICAL_CTE_REF ? current.get().Cast<LogicalCTERef>()
 	                                                                  : optional_ptr<LogicalCTERef>();
 }
 
-static optional_idx TraceDomainOutput(LogicalOperator &op, idx_t output_idx, TableIndex cte_index) {
+static optional_idx TraceDomainOutput(LogicalOperator &op, idx_t output_idx, TableIndex cte_index,
+                                      bool allow_casts = true) {
 	if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
 		auto &ref = op.Cast<LogicalCTERef>();
 		return ref.cte_index == cte_index ? optional_idx(output_idx) : optional_idx();
@@ -153,14 +161,26 @@ static optional_idx TraceDomainOutput(LogicalOperator &op, idx_t output_idx, Tab
 	if (op.children.size() != 1) {
 		return optional_idx();
 	}
+	if (op.type == LogicalOperatorType::LOGICAL_FILTER) {
+		auto &projection_map = op.Cast<LogicalFilter>().projection_map;
+		if (!projection_map.empty()) {
+			if (output_idx >= projection_map.size()) {
+				return optional_idx();
+			}
+			output_idx = projection_map[output_idx].GetIndex();
+		}
+		return TraceDomainOutput(*op.children[0], output_idx, cte_index, allow_casts);
+	}
 	if (op.type == LogicalOperatorType::LOGICAL_PROJECTION) {
 		auto &projection = op.Cast<LogicalProjection>();
 		if (output_idx >= projection.expressions.size()) {
 			return optional_idx();
 		}
 		auto child_idx =
-		    ColumnOriginHelper::GetInvertibleReferenceIndex(*projection.expressions[output_idx], *op.children[0]);
-		return child_idx.IsValid() ? TraceDomainOutput(*op.children[0], child_idx.GetIndex(), cte_index)
+		    allow_casts
+		        ? ColumnOriginHelper::GetInvertibleReferenceIndex(*projection.expressions[output_idx], *op.children[0])
+		        : ColumnOriginHelper::GetDirectReferenceIndex(*projection.expressions[output_idx], *op.children[0]);
+		return child_idx.IsValid() ? TraceDomainOutput(*op.children[0], child_idx.GetIndex(), cte_index, allow_casts)
 		                           : optional_idx();
 	}
 	if (op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
@@ -169,8 +189,10 @@ static optional_idx TraceDomainOutput(LogicalOperator &op, idx_t output_idx, Tab
 			return optional_idx();
 		}
 		auto child_idx =
-		    ColumnOriginHelper::GetInvertibleReferenceIndex(*aggregate.groups[output_idx], *op.children[0]);
-		return child_idx.IsValid() ? TraceDomainOutput(*op.children[0], child_idx.GetIndex(), cte_index)
+		    allow_casts
+		        ? ColumnOriginHelper::GetInvertibleReferenceIndex(*aggregate.groups[output_idx], *op.children[0])
+		        : ColumnOriginHelper::GetDirectReferenceIndex(*aggregate.groups[output_idx], *op.children[0]);
+		return child_idx.IsValid() ? TraceDomainOutput(*op.children[0], child_idx.GetIndex(), cte_index, allow_casts)
 		                           : optional_idx();
 	}
 	return optional_idx();
@@ -182,6 +204,37 @@ struct DomainSemiInfo {
 	vector<TableColumnOrigin> core_keys;
 	vector<idx_t> cte_columns;
 };
+
+static optional_ptr<const Expression> GetNotNullSubject(const Expression &expression) {
+	if (expression.GetExpressionType() != ExpressionType::OPERATOR_IS_NOT_NULL ||
+	    expression.GetExpressionClass() != ExpressionClass::BOUND_OPERATOR) {
+		return nullptr;
+	}
+	auto &children = expression.Cast<BoundOperatorExpression>().GetChildren();
+	return children.size() == 1 ? children[0].get() : nullptr;
+}
+
+static bool IsRedundantDomainFilter(LogicalFilter &filter, const DomainSemiInfo &domain) {
+	for (auto &expression : filter.expressions) {
+		auto subject = GetNotNullSubject(*expression);
+		if (!subject) {
+			return false;
+		}
+		auto child_idx = ColumnOriginHelper::GetDirectReferenceIndex(*subject, *filter.children[0]);
+		if (!child_idx.IsValid()) {
+			return false;
+		}
+		// A cast may throw or produce NULL even when its input key is non-NULL.
+		auto cte_col =
+		    TraceDomainOutput(*filter.children[0], child_idx.GetIndex(), domain.cte_ref.get().cte_index, false);
+		// Ordinary equality already rejects NULL values in each domain key.
+		if (!cte_col.IsValid() || std::find(domain.cte_columns.begin(), domain.cte_columns.end(), cte_col.GetIndex()) ==
+		                              domain.cte_columns.end()) {
+			return false;
+		}
+	}
+	return true;
+}
 
 static optional<DomainSemiInfo> FindDomainSemi(LogicalOperator &op) {
 	if (op.type == LogicalOperatorType::LOGICAL_PROJECTION || op.type == LogicalOperatorType::LOGICAL_FILTER) {
@@ -203,18 +256,15 @@ static optional<DomainSemiInfo> FindDomainSemi(LogicalOperator &op) {
 	const auto core_child = join.join_type == JoinType::RIGHT_SEMI ? idx_t(1) : idx_t(0);
 	const auto domain_child = 1 - core_child;
 	auto grouped = FindUnaryAggregate(*join.children[domain_child]);
-	optional_ptr<LogicalOperator> domain_input;
 	if (grouped) {
 		if (!grouped->expressions.empty() || grouped->groups.size() != join.conditions.size() ||
 		    grouped->children.size() != 1 || grouped->grouping_sets.size() > 1 ||
 		    !grouped->grouping_functions.empty()) {
 			return nullopt;
 		}
-		domain_input = grouped->children[0].get();
-	} else {
-		domain_input = join.children[domain_child].get();
 	}
-	auto cte_ref = GetDomainCTERef(*domain_input);
+	vector<reference<LogicalFilter>> filters;
+	auto cte_ref = GetDomainCTERef(*join.children[domain_child], grouped, filters);
 	if (!cte_ref) {
 		return nullopt;
 	}
@@ -236,6 +286,11 @@ static optional<DomainSemiInfo> FindDomainSemi(LogicalOperator &op) {
 		}
 		result.core_keys.push_back(*core_key);
 		result.cte_columns.push_back(cte_col.GetIndex());
+	}
+	for (auto &filter : filters) {
+		if (!IsRedundantDomainFilter(filter, result)) {
+			return nullopt;
+		}
 	}
 	return result;
 }
@@ -276,16 +331,16 @@ static bool IsDomainCorrelationFilter(const TableFilter &filter, const TableColu
 	if (expression.IsVolatile()) {
 		return false;
 	}
-	vector<reference<const Expression>> children;
-	ExpressionIterator::EnumerateChildren(expression, [&](const Expression &child) { children.push_back(child); });
 	// The ordinary equality in the domain SEMI already rejects NULL core keys.
-	if (expression.GetExpressionType() == ExpressionType::OPERATOR_IS_NOT_NULL && children.size() == 1 &&
-	    children[0].get().GetExpressionClass() == ExpressionClass::BOUND_REF) {
+	auto subject_expression = GetNotNullSubject(expression);
+	if (subject_expression && subject_expression->GetExpressionClass() == ExpressionClass::BOUND_REF) {
 		return true;
 	}
 	if (expression.GetExpressionType() != ExpressionType::COMPARE_NOT_DISTINCT_FROM) {
 		return false;
 	}
+	vector<reference<const Expression>> children;
+	ExpressionIterator::EnumerateChildren(expression, [&](const Expression &child) { children.push_back(child); });
 	if (children.size() == 2 && Expression::Equals(children[0].get(), children[1].get())) {
 		return true;
 	}

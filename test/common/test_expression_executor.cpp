@@ -2,12 +2,52 @@
 #include "duckdb.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
+#include "duckdb/execution/adaptive_filter.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
 
 using namespace duckdb; // NOLINT
+
+TEST_CASE("Adaptive filter trials stop when they cannot improve the previous order", "[adaptive_filter]") {
+	BoundConjunctionExpression expression(ExpressionType::CONJUNCTION_AND,
+	                                      make_uniq<BoundReferenceExpression>(LogicalType::BOOLEAN, 0),
+	                                      make_uniq<BoundReferenceExpression>(LogicalType::BOOLEAN, 1));
+	AdaptiveFilter filter(expression);
+	// Warm up and measure the original order before the first (guaranteed) swap.
+	for (idx_t i = 0; i < 25; i++) {
+		filter.AdaptRuntimeStatistics(1);
+	}
+	REQUIRE(filter.GetPermutation()[0] == 1);
+
+	SECTION("One expensive chunk exhausts the trial budget") {
+		filter.AdaptRuntimeStatistics(11);
+		REQUIRE(filter.GetPermutation()[0] == 0);
+	}
+	SECTION("Several chunks exhaust the trial budget") {
+		filter.AdaptRuntimeStatistics(6);
+		REQUIRE(filter.GetPermutation()[0] == 1);
+		filter.AdaptRuntimeStatistics(4);
+		REQUIRE(filter.GetPermutation()[0] == 0);
+	}
+	SECTION("An initially slower trial can still improve overall") {
+		filter.AdaptRuntimeStatistics(2);
+		for (idx_t i = 0; i < 9; i++) {
+			filter.AdaptRuntimeStatistics(0.5);
+		}
+		REQUIRE(filter.GetPermutation()[0] == 1);
+	}
+	SECTION("A tie is rejected only when its budget is exhausted") {
+		for (idx_t i = 0; i < 9; i++) {
+			filter.AdaptRuntimeStatistics(1);
+			REQUIRE(filter.GetPermutation()[0] == 1);
+		}
+		filter.AdaptRuntimeStatistics(1);
+		REQUIRE(filter.GetPermutation()[0] == 0);
+	}
+}
 
 static void VerifyBooleanSelection(ExpressionExecutor &executor, DataChunk &input) {
 	auto values = input.data[0].Values<bool>();

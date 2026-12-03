@@ -649,7 +649,10 @@ void TupleDataCollection::Combine(TupleDataCollection &other) {
 	if (this->layout.GetTypes() != other.GetLayout().GetTypes()) {
 		throw InternalException("Attempting to combine TupleDataCollection with mismatching types");
 	}
-	this->segments.reserve(this->segments.size() + other.segments.size());
+	const auto required_capacity = segments.size() + other.segments.size();
+	if (required_capacity > segments.capacity()) {
+		segments.reserve(MaxValue(required_capacity, 2 * segments.capacity()));
+	}
 	for (auto &other_seg : other.segments) {
 		AddSegment(std::move(other_seg));
 	}

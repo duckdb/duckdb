@@ -168,6 +168,10 @@ struct HandleTraits<TableFunction> {
 	using handle = duckdb_v2_table_function_handle;
 };
 template <>
+struct HandleTraits<Operator> {
+	using handle = duckdb_v2_operator_handle;
+};
+template <>
 struct HandleTraits<CopyFunction> {
 	using handle = duckdb_v2_copy_function_handle;
 };
@@ -1340,12 +1344,10 @@ auto Extension::Register(CopyFunction &copy_function) -> void {
 }
 
 auto Connection::Register(CastFunction &cast_function) -> void {
-	cast_function.PrepareRegistration();
 	CheckedAPICall(duckdb_v2_connection_register_cast_function, handle(), cast_function.handle());
 }
 
 auto Extension::Register(CastFunction &cast_function) -> void {
-	cast_function.PrepareRegistration();
 	CheckedAPICall(duckdb_v2_extension_register_cast_function, handle(), cast_function.handle());
 }
 
@@ -2403,8 +2405,8 @@ static_assert(offsetof(blob_t, value.pointer.length) == offsetof(duckdb_v2_bytes
                   offsetof(blob_t, value.pointer.ptr) == offsetof(duckdb_v2_bytes, value.pointer.ptr) &&
                   offsetof(blob_t, value.inlined.inlined) == offsetof(duckdb_v2_bytes, value.inlined.inlined),
               "blob_t field offsets must match duckdb_v2_bytes");
-static_assert(blob_t::INLINE_LENGTH == DUCKDB_V2_BYTES_INLINE_LENGTH,
-              "blob_t::INLINE_LENGTH must match DUCKDB_V2_BYTES_INLINE_LENGTH");
+static_assert(blob_t::INLINE_CAPACITY == DUCKDB_V2_BYTES_INLINE_LENGTH,
+              "blob_t::INLINE_CAPACITY must match DUCKDB_V2_BYTES_INLINE_LENGTH");
 
 Arena::Arena(void *impl) : detail::Handle<Arena>(impl) {
 }
@@ -3563,6 +3565,46 @@ auto ScalarFunction::SetStatsCallback(StatsCallback callback) & -> ScalarFunctio
 	return *this;
 }
 
+static_assert(static_cast<int>(FunctionMonotonicity::UNKNOWN) == DUCKDB_V2_FUNCTION_MONOTONICITY_UNKNOWN &&
+                  static_cast<int>(FunctionMonotonicity::CONSTANT) == DUCKDB_V2_FUNCTION_MONOTONICITY_CONSTANT &&
+                  static_cast<int>(FunctionMonotonicity::NON_DECREASING) ==
+                      DUCKDB_V2_FUNCTION_MONOTONICITY_NON_DECREASING &&
+                  static_cast<int>(FunctionMonotonicity::STRICTLY_INCREASING) ==
+                      DUCKDB_V2_FUNCTION_MONOTONICITY_STRICTLY_INCREASING &&
+                  static_cast<int>(FunctionMonotonicity::NON_INCREASING) ==
+                      DUCKDB_V2_FUNCTION_MONOTONICITY_NON_INCREASING &&
+                  static_cast<int>(FunctionMonotonicity::STRICTLY_DECREASING) ==
+                      DUCKDB_V2_FUNCTION_MONOTONICITY_STRICTLY_DECREASING,
+              "FunctionMonotonicity must match DUCKDB_V2_FUNCTION_MONOTONICITY");
+
+namespace {
+auto ToCValue(FunctionMonotonicity value) -> DUCKDB_V2_FUNCTION_MONOTONICITY {
+	return static_cast<DUCKDB_V2_FUNCTION_MONOTONICITY>(value);
+}
+} // namespace
+
+auto ScalarFunction::SetArgumentMonotonicity(idx_t index, FunctionMonotonicity value) & -> ScalarFunction & {
+	CheckedAPICall(duckdb_v2_scalar_function_set_argument_monotonicity, handle(), index, ToCValue(value));
+	return *this;
+}
+
+auto ScalarFunction::BindInput::SetStability(FunctionStability value) -> void {
+	CheckedAPICall(duckdb_v2_scalar_function_bind_set_property,
+	               static_cast<duckdb_v2_scalar_function_bind_info_handle>(result),
+	               DUCKDB_V2_FUNCTION_PROPERTY_STABILITY, ToCValue(value));
+}
+
+auto ScalarFunction::BindInput::SetArgumentMonotonicity(idx_t index, FunctionMonotonicity value) -> void {
+	CheckedAPICall(duckdb_v2_scalar_function_bind_set_argument_monotonicity,
+	               static_cast<duckdb_v2_scalar_function_bind_info_handle>(result), index, ToCValue(value));
+}
+
+auto ScalarFunction::BindInput::ReplaceCall(const std::string &name, const std::vector<idx_t> &arg_indices) -> void {
+	CheckedAPICall(duckdb_v2_scalar_function_bind_replace_call,
+	               static_cast<duckdb_v2_scalar_function_bind_info_handle>(result), name.data(), name.size(),
+	               arg_indices.data(), arg_indices.size());
+}
+
 auto ScalarFunction::SetStability(FunctionStability value) & -> ScalarFunction & {
 	CheckedAPICall(duckdb_v2_scalar_function_set_property, handle(), DUCKDB_V2_FUNCTION_PROPERTY_STABILITY,
 	               ToCValue(value));
@@ -3596,7 +3638,13 @@ auto ScalarFunction::PrepareRegistration() -> void {
 	                         detail::TypedEquals<ScalarFunctionInfo>};
 	CheckedAPICall(duckdb_v2_scalar_function_set_user_data, handle(), &opaque);
 	// The function owns the table now.
-	info.release(); // NOLINT(bugprone-unused-return-value)
+	prepared_info = info.release();
+}
+
+auto ScalarFunction::RestoreUserData() -> void {
+	if (prepared_info) {
+		user_data = std::move(static_cast<ScalarFunctionInfo *>(prepared_info)->user_data);
+	}
 }
 
 void *ScalarFunction::ResolveTypesInput::GetUserDataInternal() const {
@@ -3642,8 +3690,17 @@ void *ScalarFunction::InitInput::GetUserDataInternal() const {
 	return RequireUserData(function.user_data);
 }
 
+ScalarFunction::InitInput::InitInput(void *args, void *context) : args(args) {
+	if (context) {
+		this->context.emplace(detail::HandleFactory::Make<Context>(context));
+	}
+}
+
 auto ScalarFunction::InitInput::GetContext() -> Context & {
-	return context;
+	if (!context) {
+		throw InvalidInputException("the function runs without a context");
+	}
+	return *context;
 }
 
 void *ScalarFunction::ExecInput::GetBindDataInternal() const {
@@ -3701,8 +3758,17 @@ auto ScalarFunction::ExecInput::GetResult() const -> Vector {
 	return detail::HandleFactory::Make<Vector>(vector);
 }
 
+ScalarFunction::ExecInput::ExecInput(void *args, void *context) : args(args) {
+	if (context) {
+		this->context.emplace(detail::HandleFactory::Make<Context>(context));
+	}
+}
+
 auto ScalarFunction::ExecInput::GetContext() -> Context & {
-	return context;
+	if (!context) {
+		throw InvalidInputException("the function runs without a context");
+	}
+	return *context;
 }
 
 void *ScalarFunction::StatsInput::GetBindDataInternal() const {
@@ -4868,6 +4934,21 @@ auto TableFunction::SetToStringCallback(ToStringCallback callback) & -> TableFun
 }
 
 auto TableFunction::PrepareRegistration() -> void {
+	if (has_operator) {
+		const char *scanning = init_global_callback       ? "an init global callback"
+		                       : init_local_callback      ? "an init local callback"
+		                       : exec_callback            ? "an exec callback"
+		                       : progress_callback        ? "a progress callback"
+		                       : filter_pushdown_callback ? "a filter pushdown callback"
+		                       : partition_data_callback  ? "a partition data callback"
+		                       : partitioning_callback    ? "a partitioning callback"
+		                       : claim_batch_callback     ? "a claim batch callback"
+		                       : metrics_callback         ? "a metrics callback"
+		                                                  : nullptr;
+		if (scanning) {
+			throw InvalidInputException(std::string("A table function with an operator cannot have ") + scanning);
+		}
+	}
 	// The callback table rides the C user_data slot so the trampolines can find
 	// it; the user's own data (SetUserData, moved out here) rides inside it.
 	auto info = std::unique_ptr<TableFunctionInfo>(new TableFunctionInfo(
@@ -4879,8 +4960,10 @@ auto TableFunction::PrepareRegistration() -> void {
 	CheckedAPICall(duckdb_v2_table_function_set_user_data, handle(), &opaque);
 	// The function owns the table now.
 	info.release(); // NOLINT(bugprone-unused-return-value)
-	CheckedAPICall(duckdb_v2_table_function_set_data_source, handle(),
-	               static_cast<duckdb_v2_data_source_handle>(DataSourceHandle()));
+	if (!has_operator) {
+		CheckedAPICall(duckdb_v2_table_function_set_data_source, handle(),
+		               static_cast<duckdb_v2_data_source_handle>(DataSourceHandle()));
+	}
 }
 
 auto TableFunction::BindInput::AddResultColumn(const std::string &name, const LogicalType &type) -> void {
@@ -4893,6 +4976,28 @@ auto TableFunction::BindInput::AddResultColumn(const std::string &name, const Lo
 void *TableFunction::BindInput::GetUserDataInternal() const {
 	const auto &function = *static_cast<const TableFunctionInfo *>(GetFunctionInfo());
 	return RequireUserData(function.user_data);
+}
+
+auto TableFunction::BindInput::GetInputColumnCount() const -> idx_t {
+	idx_t count = 0;
+	CheckedAPICall(duckdb_v2_table_function_bind_get_input_column_count,
+	               static_cast<duckdb_v2_table_function_bind_info_handle>(result), &count);
+	return count;
+}
+
+auto TableFunction::BindInput::GetInputColumnType(idx_t index) const -> LogicalType {
+	duckdb_v2_logical_type_handle type = nullptr;
+	CheckedAPICall(duckdb_v2_table_function_bind_get_input_column_type,
+	               static_cast<duckdb_v2_table_function_bind_info_handle>(result), index, &type);
+	return detail::HandleFactory::Make<LogicalType>(type);
+}
+
+auto TableFunction::BindInput::GetInputColumnName(idx_t index) const -> std::string {
+	const char *name = nullptr;
+	idx_t length = 0;
+	CheckedAPICall(duckdb_v2_table_function_bind_get_input_column_name,
+	               static_cast<duckdb_v2_table_function_bind_info_handle>(result), index, &name, &length);
+	return std::string(name, length);
 }
 
 auto TableFunction::BindInput::SetCardinality(idx_t cardinality, bool is_exact) -> void {
@@ -5437,6 +5542,357 @@ auto TableFunction::ToStringInput::Set(std::string_view key, std::string_view va
 	CheckedAPICall(duckdb_v2_table_function_to_string_set,
 	               static_cast<duckdb_v2_table_function_to_string_info_handle>(args), key.data(),
 	               static_cast<idx_t>(key.size()), value.data(), static_cast<idx_t>(value.size()));
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+// Operator
+//----------------------------------------------------------------------------------------------------------------------
+
+namespace {
+
+// The callback table and user data of one operator, shared with every function the operator is handed to. It rides the
+// C user_data slot of the operator, as a heap-allocated shared_ptr, so the trampolines can find it.
+struct OperatorInfo {
+	Operator::InitGlobalCallback init_global_callback = nullptr;
+	Operator::InitLocalCallback init_local_callback = nullptr;
+	Operator::ExecCallback exec_callback = nullptr;
+	Operator::FinalizeCallback finalize_callback = nullptr;
+	detail::UserData user_data;
+};
+
+auto GetOperatorInfo(void *ptr) -> OperatorInfo & {
+	return **static_cast<std::shared_ptr<OperatorInfo> *>(ptr);
+}
+
+void *RequireOperatorUserData(void *ptr) {
+	auto &info = GetOperatorInfo(ptr);
+	if (!info.user_data.get()) {
+		throw InvalidInputException(
+		    "no user data was set; call Operator::SetUserData before handing the operator over");
+	}
+	return info.user_data.get();
+}
+
+void *RequireOperatorBindData(void *ptr) {
+	if (!ptr) {
+		throw InvalidInputException("no bind data was set; call BindInput::SetBindData in the bind callback");
+	}
+	return ptr;
+}
+
+void *RequireOperatorGlobalState(void *ptr) {
+	if (!ptr) {
+		throw InvalidInputException(
+		    "no global state was set; call InitGlobalInput::SetGlobalState in the global init callback");
+	}
+	return ptr;
+}
+
+void *RequireOperatorLocalState(void *ptr) {
+	if (!ptr) {
+		throw InvalidInputException(
+		    "no local state was set; call InitLocalInput::SetLocalState in the local init callback");
+	}
+	return ptr;
+}
+
+auto &AsOperatorInfo(const std::shared_ptr<void> &info) {
+	return *static_cast<OperatorInfo *>(info.get());
+}
+
+} // namespace
+
+Operator::Operator(void *impl) : detail::Handle<Operator>(impl) {
+}
+
+Operator::~Operator() {
+	auto _h = handle();
+	duckdb_v2_operator_destroy(&_h);
+}
+
+auto Operator::Create(Factory &factory) -> Operator {
+	duckdb_v2_operator_handle _h = nullptr;
+	CheckedAPICall(duckdb_v2_operator_create, factory.handle(), &_h);
+	auto result = detail::HandleFactory::Make<Operator>(_h);
+	result.info = std::make_shared<OperatorInfo>();
+	return result;
+}
+
+auto Operator::SetUserDataInternal(void *data, void (*destructor)(void *)) -> void {
+	AsOperatorInfo(info).user_data = detail::UserData(data, destructor);
+}
+
+auto Operator::PrepareHandover() const -> void {
+	// Every handover gets its own owner of the shared table, so the C operator's copy can be freed on its own.
+	auto *owner = new std::shared_ptr<OperatorInfo>(std::static_pointer_cast<OperatorInfo>(info));
+	duckdb_v2_opaque opaque {owner, detail::TypedDelete<std::shared_ptr<OperatorInfo>>, nullptr};
+	CheckedAPICall(duckdb_v2_operator_set_user_data, handle(), &opaque);
+}
+
+auto Operator::SetInitGlobalCallback(InitGlobalCallback callback) & -> Operator & {
+	if (!callback) {
+		CheckedAPICall(duckdb_v2_operator_set_init_global_callback, handle(), nullptr);
+		AsOperatorInfo(info).init_global_callback = nullptr;
+		return *this;
+	}
+
+	static auto trampoline = [](duckdb_v2_operator_init_global_info_handle info, duckdb_v2_context_handle context,
+	                            duckdb_v2_error_info_handle *err) {
+		WithExceptionGuard(err, [&]() {
+			void *user_data = nullptr;
+			CheckedAPICall(duckdb_v2_operator_init_global_get_user_data, info, &user_data);
+			auto input =
+			    detail::HandleFactory::Make<InitGlobalInput>(static_cast<void *>(info), static_cast<void *>(context));
+			GetOperatorInfo(user_data).init_global_callback(input);
+		});
+	};
+
+	CheckedAPICall(duckdb_v2_operator_set_init_global_callback, handle(), trampoline);
+	AsOperatorInfo(info).init_global_callback = callback;
+	return *this;
+}
+
+auto Operator::SetInitLocalCallback(InitLocalCallback callback) & -> Operator & {
+	if (!callback) {
+		CheckedAPICall(duckdb_v2_operator_set_init_local_callback, handle(), nullptr);
+		AsOperatorInfo(info).init_local_callback = nullptr;
+		return *this;
+	}
+
+	static auto trampoline = [](duckdb_v2_operator_init_local_info_handle info, duckdb_v2_context_handle context,
+	                            duckdb_v2_error_info_handle *err) {
+		WithExceptionGuard(err, [&]() {
+			void *user_data = nullptr;
+			CheckedAPICall(duckdb_v2_operator_init_local_get_user_data, info, &user_data);
+			auto input =
+			    detail::HandleFactory::Make<InitLocalInput>(static_cast<void *>(info), static_cast<void *>(context));
+			GetOperatorInfo(user_data).init_local_callback(input);
+		});
+	};
+
+	CheckedAPICall(duckdb_v2_operator_set_init_local_callback, handle(), trampoline);
+	AsOperatorInfo(info).init_local_callback = callback;
+	return *this;
+}
+
+auto Operator::SetExecCallback(ExecCallback callback) & -> Operator & {
+	if (!callback) {
+		CheckedAPICall(duckdb_v2_operator_set_execute_callback, handle(), nullptr);
+		AsOperatorInfo(info).exec_callback = nullptr;
+		return *this;
+	}
+
+	static auto trampoline = [](duckdb_v2_operator_execute_info_handle info, duckdb_v2_context_handle context,
+	                            duckdb_v2_error_info_handle *err) {
+		WithExceptionGuard(err, [&]() {
+			void *user_data = nullptr;
+			CheckedAPICall(duckdb_v2_operator_execute_get_user_data, info, &user_data);
+			auto input =
+			    detail::HandleFactory::Make<ExecInput>(static_cast<void *>(info), static_cast<void *>(context));
+			GetOperatorInfo(user_data).exec_callback(input);
+		});
+	};
+
+	CheckedAPICall(duckdb_v2_operator_set_execute_callback, handle(), trampoline);
+	AsOperatorInfo(info).exec_callback = callback;
+	return *this;
+}
+
+auto Operator::SetFinalizeCallback(FinalizeCallback callback) & -> Operator & {
+	if (!callback) {
+		CheckedAPICall(duckdb_v2_operator_set_finalize_callback, handle(), nullptr);
+		AsOperatorInfo(info).finalize_callback = nullptr;
+		return *this;
+	}
+
+	static auto trampoline = [](duckdb_v2_operator_finalize_info_handle info, duckdb_v2_context_handle context,
+	                            duckdb_v2_error_info_handle *err) {
+		WithExceptionGuard(err, [&]() {
+			void *user_data = nullptr;
+			CheckedAPICall(duckdb_v2_operator_finalize_get_user_data, info, &user_data);
+			auto input =
+			    detail::HandleFactory::Make<FinalizeInput>(static_cast<void *>(info), static_cast<void *>(context));
+			GetOperatorInfo(user_data).finalize_callback(input);
+		});
+	};
+
+	CheckedAPICall(duckdb_v2_operator_set_finalize_callback, handle(), trampoline);
+	AsOperatorInfo(info).finalize_callback = callback;
+	return *this;
+}
+
+static_assert(static_cast<uint8_t>(Operator::Result::NEED_MORE_INPUT) == DUCKDB_V2_OPERATOR_RESULT_NEED_MORE_INPUT,
+              "Operator::Result::NEED_MORE_INPUT mismatch");
+static_assert(static_cast<uint8_t>(Operator::Result::HAVE_MORE_OUTPUT) == DUCKDB_V2_OPERATOR_RESULT_HAVE_MORE_OUTPUT,
+              "Operator::Result::HAVE_MORE_OUTPUT mismatch");
+static_assert(static_cast<uint8_t>(Operator::Result::FINISHED) == DUCKDB_V2_OPERATOR_RESULT_FINISHED,
+              "Operator::Result::FINISHED mismatch");
+static_assert(static_cast<uint8_t>(TableFunction::OperatorInput::ARGUMENTS) == DUCKDB_V2_TABLE_OPERATOR_INPUT_ARGUMENTS,
+              "TableFunction::OperatorInput::ARGUMENTS mismatch");
+static_assert(static_cast<uint8_t>(TableFunction::OperatorInput::TABLE) == DUCKDB_V2_TABLE_OPERATOR_INPUT_TABLE,
+              "TableFunction::OperatorInput::TABLE mismatch");
+
+auto TableFunction::SetOperator(const Operator &op, OperatorInput input) & -> TableFunction & {
+	op.PrepareHandover();
+	CheckedAPICall(duckdb_v2_table_function_set_operator, handle(), op.handle(),
+	               static_cast<DUCKDB_V2_TABLE_OPERATOR_INPUT>(input));
+	has_operator = true;
+	return *this;
+}
+
+void Operator::InitGlobalInput::SetGlobalStateInternal(void *data, void (*destructor)(void *)) {
+	duckdb_v2_opaque opaque {data, destructor, nullptr};
+	CheckedAPICall(duckdb_v2_operator_init_global_set_global_state,
+	               static_cast<duckdb_v2_operator_init_global_info_handle>(args), &opaque);
+}
+
+void *Operator::InitGlobalInput::GetBindDataInternal() const {
+	void *bind_data = nullptr;
+	CheckedAPICall(duckdb_v2_operator_init_global_get_bind_data,
+	               static_cast<duckdb_v2_operator_init_global_info_handle>(args), &bind_data);
+	return RequireOperatorBindData(bind_data);
+}
+
+void *Operator::InitGlobalInput::GetUserDataInternal() const {
+	void *user_data = nullptr;
+	CheckedAPICall(duckdb_v2_operator_init_global_get_user_data,
+	               static_cast<duckdb_v2_operator_init_global_info_handle>(args), &user_data);
+	return RequireOperatorUserData(user_data);
+}
+
+auto Operator::InitGlobalInput::SetMaxThreads(idx_t max_threads) -> void {
+	CheckedAPICall(duckdb_v2_operator_init_global_set_max_threads,
+	               static_cast<duckdb_v2_operator_init_global_info_handle>(args), max_threads);
+}
+
+auto Operator::InitGlobalInput::GetContext() -> Context & {
+	return context;
+}
+
+void Operator::InitLocalInput::SetLocalStateInternal(void *data, void (*destructor)(void *)) {
+	duckdb_v2_opaque opaque {data, destructor, nullptr};
+	CheckedAPICall(duckdb_v2_operator_init_local_set_local_state,
+	               static_cast<duckdb_v2_operator_init_local_info_handle>(args), &opaque);
+}
+
+void *Operator::InitLocalInput::GetBindDataInternal() const {
+	void *bind_data = nullptr;
+	CheckedAPICall(duckdb_v2_operator_init_local_get_bind_data,
+	               static_cast<duckdb_v2_operator_init_local_info_handle>(args), &bind_data);
+	return RequireOperatorBindData(bind_data);
+}
+
+void *Operator::InitLocalInput::GetGlobalStateInternal() const {
+	void *global_state = nullptr;
+	CheckedAPICall(duckdb_v2_operator_init_local_get_global_state,
+	               static_cast<duckdb_v2_operator_init_local_info_handle>(args), &global_state);
+	return RequireOperatorGlobalState(global_state);
+}
+
+void *Operator::InitLocalInput::GetUserDataInternal() const {
+	void *user_data = nullptr;
+	CheckedAPICall(duckdb_v2_operator_init_local_get_user_data,
+	               static_cast<duckdb_v2_operator_init_local_info_handle>(args), &user_data);
+	return RequireOperatorUserData(user_data);
+}
+
+auto Operator::InitLocalInput::GetContext() -> Context & {
+	return context;
+}
+
+void *Operator::ExecInput::GetBindDataInternal() const {
+	void *bind_data = nullptr;
+	CheckedAPICall(duckdb_v2_operator_execute_get_bind_data, static_cast<duckdb_v2_operator_execute_info_handle>(args),
+	               &bind_data);
+	return RequireOperatorBindData(bind_data);
+}
+
+void *Operator::ExecInput::GetGlobalStateInternal() const {
+	void *global_state = nullptr;
+	CheckedAPICall(duckdb_v2_operator_execute_get_global_state,
+	               static_cast<duckdb_v2_operator_execute_info_handle>(args), &global_state);
+	return RequireOperatorGlobalState(global_state);
+}
+
+void *Operator::ExecInput::GetLocalStateInternal() const {
+	void *local_state = nullptr;
+	CheckedAPICall(duckdb_v2_operator_execute_get_local_state,
+	               static_cast<duckdb_v2_operator_execute_info_handle>(args), &local_state);
+	return RequireOperatorLocalState(local_state);
+}
+
+void *Operator::ExecInput::GetUserDataInternal() const {
+	void *user_data = nullptr;
+	CheckedAPICall(duckdb_v2_operator_execute_get_user_data, static_cast<duckdb_v2_operator_execute_info_handle>(args),
+	               &user_data);
+	return RequireOperatorUserData(user_data);
+}
+
+auto Operator::ExecInput::GetInputChunk() const -> DataChunk {
+	duckdb_v2_data_chunk_handle chunk = nullptr;
+	CheckedAPICall(duckdb_v2_operator_execute_get_input_chunk,
+	               static_cast<duckdb_v2_operator_execute_info_handle>(args), &chunk);
+	return detail::HandleFactory::Make<DataChunk>(chunk, false);
+}
+
+auto Operator::ExecInput::GetOutputChunk() const -> DataChunk {
+	duckdb_v2_data_chunk_handle chunk = nullptr;
+	CheckedAPICall(duckdb_v2_operator_execute_get_output_chunk,
+	               static_cast<duckdb_v2_operator_execute_info_handle>(args), &chunk);
+	return detail::HandleFactory::Make<DataChunk>(chunk, false);
+}
+
+auto Operator::ExecInput::SetResult(Result result) -> void {
+	CheckedAPICall(duckdb_v2_operator_execute_set_result, static_cast<duckdb_v2_operator_execute_info_handle>(args),
+	               static_cast<DUCKDB_V2_OPERATOR_RESULT>(result));
+}
+
+auto Operator::ExecInput::GetContext() -> Context & {
+	return context;
+}
+
+void *Operator::FinalizeInput::GetBindDataInternal() const {
+	void *bind_data = nullptr;
+	CheckedAPICall(duckdb_v2_operator_finalize_get_bind_data,
+	               static_cast<duckdb_v2_operator_finalize_info_handle>(args), &bind_data);
+	return RequireOperatorBindData(bind_data);
+}
+
+void *Operator::FinalizeInput::GetGlobalStateInternal() const {
+	void *global_state = nullptr;
+	CheckedAPICall(duckdb_v2_operator_finalize_get_global_state,
+	               static_cast<duckdb_v2_operator_finalize_info_handle>(args), &global_state);
+	return RequireOperatorGlobalState(global_state);
+}
+
+void *Operator::FinalizeInput::GetLocalStateInternal() const {
+	void *local_state = nullptr;
+	CheckedAPICall(duckdb_v2_operator_finalize_get_local_state,
+	               static_cast<duckdb_v2_operator_finalize_info_handle>(args), &local_state);
+	return RequireOperatorLocalState(local_state);
+}
+
+void *Operator::FinalizeInput::GetUserDataInternal() const {
+	void *user_data = nullptr;
+	CheckedAPICall(duckdb_v2_operator_finalize_get_user_data,
+	               static_cast<duckdb_v2_operator_finalize_info_handle>(args), &user_data);
+	return RequireOperatorUserData(user_data);
+}
+
+auto Operator::FinalizeInput::GetOutputChunk() const -> DataChunk {
+	duckdb_v2_data_chunk_handle chunk = nullptr;
+	CheckedAPICall(duckdb_v2_operator_finalize_get_output_chunk,
+	               static_cast<duckdb_v2_operator_finalize_info_handle>(args), &chunk);
+	return detail::HandleFactory::Make<DataChunk>(chunk, false);
+}
+
+auto Operator::FinalizeInput::SetHaveMoreOutput(bool have_more_output) -> void {
+	CheckedAPICall(duckdb_v2_operator_finalize_set_have_more_output,
+	               static_cast<duckdb_v2_operator_finalize_info_handle>(args), have_more_output);
+}
+
+auto Operator::FinalizeInput::GetContext() -> Context & {
+	return context;
 }
 
 //----------------------------------------------------------------------------------------------------------------------
@@ -6574,35 +7030,6 @@ auto CopyFunction::CopyFromProgressInput::GetContext() -> Context & {
 // Cast Function
 //----------------------------------------------------------------------------------------------------------------------
 
-namespace {
-
-// The callback table for one registered cast: rides the C user_data slot so
-// the trampoline can find it; the user's own slot (SetUserData) rides inside
-// it. Owned by the registered cast, freed at engine teardown.
-struct CastFunctionInfo {
-	CastFunction::ExecCallback exec_callback = nullptr;
-	detail::UserData user_data;
-
-	CastFunctionInfo(CastFunction::ExecCallback exec_callback, detail::UserData user_data)
-	    : exec_callback(exec_callback), user_data(std::move(user_data)) {
-	}
-
-	bool operator==(const CastFunctionInfo &other) const {
-		return exec_callback == other.exec_callback && user_data.get() == other.user_data.get();
-	}
-};
-
-// Guard for ExecInput::GetUserData: a clear error instead of a null deref.
-void *RequireCastUserData(const detail::UserData &user_data) {
-	auto ptr = user_data.get();
-	if (!ptr) {
-		throw InvalidInputException("no user data was set; call CastFunction::SetUserData before Register");
-	}
-	return ptr;
-}
-
-} // namespace
-
 CastFunction::CastFunction(void *impl) : detail::Handle<CastFunction>(impl) {
 }
 
@@ -6632,85 +7059,28 @@ auto CastFunction::SetImplicitCastCost(int64_t cost) & -> CastFunction & {
 	return *this;
 }
 
-auto CastFunction::SetUserDataInternal(void *data, void (*destructor)(void *)) -> void {
-	user_data = detail::UserData(data, destructor);
-}
-
-auto CastFunction::SetExecCallback(ExecCallback callback) & -> CastFunction & {
-	if (!callback) {
-		CheckedAPICall(duckdb_v2_cast_function_set_exec_callback, handle(), nullptr);
-		exec_callback = nullptr;
-		return *this;
+auto CastFunction::SetFunction(ScalarFunction &function) & -> CastFunction & {
+	function.PrepareRegistration();
+	try {
+		CheckedAPICall(duckdb_v2_cast_function_set_function, handle(), function.handle());
+	} catch (...) {
+		// a refused function is left as it was, user data included
+		function.RestoreUserData();
+		throw;
 	}
-
-	// The C-side callback is one shared trampoline; the user's callback is looked
-	// up through the info table riding the user_data slot (set by Register).
-	static auto trampoline = [](duckdb_v2_cast_function_exec_info_handle info, duckdb_v2_context_handle context,
-	                            duckdb_v2_error_info_handle *err) {
-		WithExceptionGuard(err, [&]() {
-			void *user_data = nullptr;
-			CheckedAPICall(duckdb_v2_cast_function_exec_get_user_data, info, &user_data);
-			const auto &function = *static_cast<CastFunctionInfo *>(user_data);
-
-			auto input =
-			    detail::HandleFactory::Make<ExecInput>(static_cast<void *>(info), static_cast<void *>(context));
-			function.exec_callback(input);
-		});
-	};
-
-	CheckedAPICall(duckdb_v2_cast_function_set_exec_callback, handle(), trampoline);
-	exec_callback = callback;
 	return *this;
 }
 
-auto CastFunction::PrepareRegistration() -> void {
-	// The callback table rides the C user_data slot so the trampoline can find
-	// it; the user's own data (SetUserData, moved out here) rides inside it.
-	auto info = std::unique_ptr<CastFunctionInfo>(new CastFunctionInfo(exec_callback, std::move(user_data)));
-	duckdb_v2_opaque opaque {info.get(), detail::TypedDelete<CastFunctionInfo>, detail::TypedEquals<CastFunctionInfo>};
-	CheckedAPICall(duckdb_v2_cast_function_set_user_data, handle(), &opaque);
-	// The cast owns the table now.
-	info.release(); // NOLINT(bugprone-unused-return-value)
-}
-
-void *CastFunction::ExecInput::GetUserDataInternal() const {
-	void *user_data = nullptr;
-	CheckedAPICall(duckdb_v2_cast_function_exec_get_user_data,
-	               static_cast<duckdb_v2_cast_function_exec_info_handle>(args), &user_data);
-	const auto &function = *static_cast<const CastFunctionInfo *>(user_data);
-	return RequireCastUserData(function.user_data);
-}
-
-auto CastFunction::ExecInput::GetRowCount() const -> idx_t {
-	idx_t count = 0;
-	CheckedAPICall(duckdb_v2_cast_function_exec_get_row_count,
-	               static_cast<duckdb_v2_cast_function_exec_info_handle>(args), &count);
-	return count;
-}
-
-auto CastFunction::ExecInput::GetInput() const -> Vector {
-	duckdb_v2_vector_handle vector = nullptr;
-	CheckedAPICall(duckdb_v2_cast_function_exec_get_input, static_cast<duckdb_v2_cast_function_exec_info_handle>(args),
-	               &vector);
-	return detail::HandleFactory::Make<Vector>(vector);
-}
-
-auto CastFunction::ExecInput::GetOutput() const -> Vector {
-	duckdb_v2_vector_handle vector = nullptr;
-	CheckedAPICall(duckdb_v2_cast_function_exec_get_output, static_cast<duckdb_v2_cast_function_exec_info_handle>(args),
-	               &vector);
-	return detail::HandleFactory::Make<Vector>(vector);
-}
-
-auto CastFunction::ExecInput::GetMode() const -> CastMode {
-	auto mode = DUCKDB_V2_CAST_MODE_NORMAL;
-	CheckedAPICall(duckdb_v2_cast_function_exec_get_mode, static_cast<duckdb_v2_cast_function_exec_info_handle>(args),
-	               &mode);
-	return static_cast<CastMode>(mode);
-}
-
-auto CastFunction::ExecInput::GetContext() -> Context & {
-	return context;
+auto CastFunction::SetTryFunction(ScalarFunction &function) & -> CastFunction & {
+	function.PrepareRegistration();
+	try {
+		CheckedAPICall(duckdb_v2_cast_function_set_try_function, handle(), function.handle());
+	} catch (...) {
+		// a refused function is left as it was, user data included
+		function.RestoreUserData();
+		throw;
+	}
+	return *this;
 }
 
 //----------------------------------------------------------------------------------------------------------------------

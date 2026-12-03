@@ -49,6 +49,7 @@ add_library_unity(
   test_parse_memory_limit_slurm.cpp
   test_pipeline_broadcast_exchange.cpp
   test_recursive_cte_metrics.cpp
+  test_reservoir_sample.cpp
   test_scan_affinity.cpp
   test_scalar_executor.cpp
   test_shared_ptr.cpp
@@ -77,6 +78,7 @@ add_library_unity(
   test_variant_cast.cpp
   test_variant_size.cpp
   test_variant_writer.cpp
+  test_validity_mask_slice_in_place.cpp
   test_vector_buffer_validity.cpp
   test_wide_decimal_cast.cpp
   test_lazy_vector.cpp

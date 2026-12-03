@@ -70,10 +70,9 @@ public:
 	//! Read [nr_bytes] bytes at the requested [location].
 	//! Returns a buffer handle group that keeps the data pinned in memory.
 	DUCKDB_API FileBufferHandleGroup Read(idx_t nr_bytes, idx_t location);
-	//! Read [nr_bytes] bytes at [location]; within absorb_ranges ([begin, end) pairs), smaller cached blocks are
+	//! Read [nr_bytes] bytes at [location]; within absorb_ranges, smaller cached blocks are
 	//! re-fetched with the gaps around them when that saves a request (see ExternalFileCache::AcquireBlocks)
-	DUCKDB_API FileBufferHandleGroup Read(idx_t nr_bytes, idx_t location,
-	                                      const vector<pair<idx_t, idx_t>> &absorb_ranges);
+	DUCKDB_API FileBufferHandleGroup Read(idx_t nr_bytes, idx_t location, const vector<FileRange> &absorb_ranges);
 	//! Read [nr_bytes] bytes and sets [nr_bytes] to the actually read bytes.
 	DUCKDB_API FileBufferHandleGroup Read(idx_t &nr_bytes);
 	//! Read and record time
@@ -108,6 +107,10 @@ private:
 	bool Initialize();
 	//! Open the underlying FileHandle if not yet open; returns nullptr if the file system returned no handle
 	shared_ptr<FileHandle> TryGetFileHandle();
+	//! Adopt populated cache metadata if this handle can continue without opening the file.
+	bool TryAdoptCachedFile(shared_ptr<CachedFile> target) DUCKDB_REQUIRES(file_handle_mutex);
+	//! Open and initialize a cached file before publishing the new handle state.
+	shared_ptr<FileHandle> TryOpenFileHandle(shared_ptr<CachedFile> target) DUCKDB_REQUIRES(file_handle_mutex);
 	//! Remove the 'force_full_download' option from the file handle if present, and return whether it was present
 	bool StripForceFullDownloadIfPresent();
 	//! Refresh the cached file if the global cache state has changed.

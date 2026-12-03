@@ -9,6 +9,9 @@
 #include "duckdb/parser/statement/insert_statement.hpp"
 #include "duckdb/parser/statement/update_statement.hpp"
 #include "duckdb/parser/statement/transaction_statement.hpp"
+#include "duckdb/parser/query_node/delete_query_node.hpp"
+#include "duckdb/parser/query_node/insert_query_node.hpp"
+#include "duckdb/parser/query_node/merge_query_node.hpp"
 #include "duckdb/parser/query_node/update_query_node.hpp"
 #include "duckdb/common/serializer/binary_deserializer.hpp"
 #include "duckdb/common/serializer/binary_serializer.hpp"
@@ -19,7 +22,9 @@
 #include "duckdb/parser/expression/subquery_expression.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/parser/statement/execute_statement.hpp"
+#include "duckdb/parser/statement/merge_into_statement.hpp"
 #include "duckdb/parser/statement/prepare_statement.hpp"
+#include "duckdb/parser/statement/select_statement.hpp"
 
 namespace duckdb {
 
@@ -98,6 +103,38 @@ static void ReplaceStatement(unique_ptr<SQLStatement> &statement, unique_ptr<SQL
 	statement = std::move(replacement);
 }
 
+//! Whether the statement scans a bound collection, whose ToString() is not SQL that can be parsed back
+static bool ScansColumnData(SQLStatement &statement) {
+	optional_ptr<QueryNode> node;
+	switch (statement.type) {
+	case StatementType::SELECT_STATEMENT:
+		node = statement.Cast<SelectStatement>().node.get();
+		break;
+	case StatementType::INSERT_STATEMENT:
+		node = statement.Cast<InsertStatement>().node.get();
+		break;
+	case StatementType::DELETE_STATEMENT:
+		node = statement.Cast<DeleteStatement>().node.get();
+		break;
+	case StatementType::UPDATE_STATEMENT:
+		node = statement.Cast<UpdateStatement>().node.get();
+		break;
+	case StatementType::MERGE_INTO_STATEMENT:
+		node = statement.Cast<MergeIntoStatement>().node.get();
+		break;
+	default:
+		return false;
+	}
+	if (!node) {
+		return false;
+	}
+	bool scans_column_data = false;
+	ParsedExpressionIterator::EnumerateQueryNodeChildren(
+	    *node, [](unique_ptr<ParsedExpression> &) {},
+	    [&](TableRef &ref) { scans_column_data |= ref.type == TableReferenceType::COLUMN_DATA; });
+	return scans_column_data;
+}
+
 void ClientContext::StatementVerification(ClientContextLock &lock, unique_ptr<SQLStatement> &statement,
                                           QueryParameters query_parameters, bool allow_nested_statements) {
 	auto verification = Settings::Get<DebugVerifyStatementSetting>(*this);
@@ -108,6 +145,9 @@ void ClientContext::StatementVerification(ClientContextLock &lock, unique_ptr<SQ
 		}
 		ReplaceStatement(statement, statement->Copy());
 	} else if (verification == DebugStatementVerification::REPARSE_STATEMENT) {
+		if (ScansColumnData(*statement)) {
+			return;
+		}
 		// ToString() writes identifiers as they were folded when the statement was first parsed, so folding
 		// them a second time would corrupt any identifier that was quoted in the original statement
 		Parser parser(*this, IdentifierCaseMode::PRESERVE_CASE);

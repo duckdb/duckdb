@@ -8,7 +8,7 @@
 
 namespace duckdb {
 
-static bool IsVolatileIgnoringError(const Expression &expr) {
+bool HasVolatileExpressionsIgnoringError(const Expression &expr) {
 	switch (expr.GetExpressionClass()) {
 	case ExpressionClass::BOUND_FUNCTION: {
 		auto &function = expr.Cast<BoundFunctionExpression>().Function();
@@ -26,15 +26,16 @@ static bool IsVolatileIgnoringError(const Expression &expr) {
 		return expr.IsVolatile();
 	}
 	bool is_volatile = false;
-	ExpressionIterator::EnumerateChildren(
-	    expr, [&](const Expression &child) { is_volatile = is_volatile || IsVolatileIgnoringError(child); });
+	ExpressionIterator::EnumerateChildren(expr, [&](const Expression &child) {
+		is_volatile = is_volatile || HasVolatileExpressionsIgnoringError(child);
+	});
 	return is_volatile;
 }
 
 bool HasVolatileExpressionsIgnoringError(const LogicalOperator &op) {
 	bool is_volatile = false;
 	LogicalOperatorVisitor::EnumerateExpressions(op, [&](const unique_ptr<Expression> *expression) {
-		if (IsVolatileIgnoringError(**expression)) {
+		if (HasVolatileExpressionsIgnoringError(**expression)) {
 			is_volatile = true;
 		}
 	});

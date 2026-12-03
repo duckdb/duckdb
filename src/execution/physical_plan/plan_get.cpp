@@ -68,7 +68,7 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalGet &op) {
 		}
 
 		unique_ptr<TableFilterSet> table_filters;
-		if (op.table_filters.HasFilters() || op.table_filters.HasMultiColumnFilters()) {
+		if (op.table_filters.HasAnyFilters()) {
 			table_filters = MoveTableFilters(op.table_filters);
 		}
 		vector<idx_t> projection_indices;
@@ -117,7 +117,7 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalGet &op) {
 	}
 
 	unique_ptr<TableFilterSet> table_filters;
-	if (op.table_filters.HasFilters() || op.table_filters.HasMultiColumnFilters()) {
+	if (op.table_filters.HasAnyFilters()) {
 		table_filters = MoveTableFilters(op.table_filters);
 	}
 
