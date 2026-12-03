@@ -35,10 +35,10 @@ JSONPathType JSONReadFunctionData::CheckPath(Context &context, const Value &path
 			path = string(ptr, len);
 		} else if (path_val.type().IsIntegral()) {
 			path = "$[" + string(ptr, len) + "]";
-		} else if (memchr(ptr, '"', len)) {
-			path = "/" + string(ptr, len);
 		} else {
-			path = "$.\"" + string(ptr, len) + "\"";
+			auto key = StringUtil::Replace(string(ptr, len), "\\", "\\\\");
+			key = StringUtil::Replace(key, "\"", "\\\"");
+			path = "$.\"" + key + "\"";
 		}
 		len = path.length();
 		if (*path.c_str() == '$') {
