@@ -118,7 +118,8 @@ bool RelationManager::RegisterRelation(LogicalOperator &op, optional_ptr<Logical
 		has_recursive_relations |= relation->recursive_properties.depends_on_recursive_input;
 	}
 	RelationIndex relation_id(relations.size());
-	Distinctness distinctness(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS, context);
+	Distinctness distinctness(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS, context,
+	                          cte_scope ? &*cte_scope : nullptr);
 	auto &unique_sets = distinctness.GetUniqueSets(op);
 	auto &unique_keys = relation->stats.unique_keys;
 	unique_keys.clear();
@@ -236,6 +237,7 @@ static bool HasVisibleEstimationInputs(LogicalOperator &op) {
 bool RelationManager::ExtractJoinRelationsForEstimation(RelationStatsExtractor &extractor, LogicalOperator &op,
                                                         vector<reference<LogicalOperator>> &filter_operators,
                                                         optional_ptr<LogicalOperator> parent) {
+	cte_scope.emplace(&extractor.GetCTEScope());
 	// Filters within a region remain part of their leaf's statistics. Root filters can supply join predicates.
 	if (!parent && op.type == LogicalOperatorType::LOGICAL_FILTER) {
 		if (!HasVisibleEstimationInputs(op)) {
@@ -591,6 +593,7 @@ bool RelationManager::ExtractJoinRelations(JoinOrderOptimizer &optimizer, Logica
                                            vector<reference<LogicalOperator>> &filter_operators,
                                            optional_ptr<LogicalOperator> parent) {
 	active_recursive_ctes = optimizer.recursive_cte_indexes;
+	cte_scope.emplace([&optimizer](TableIndex index) { return optimizer.GetMaterializedCTEDefinition(index); });
 	// Keep the join-region walk off the call stack: leaf extraction has a substantial frame, and generated
 	// plans (e.g. many DISTINCT aggregates) can contain hundreds of nested binary joins.
 	vector<PendingRelation> pending_relations {{input_op, parent, false, false}};
