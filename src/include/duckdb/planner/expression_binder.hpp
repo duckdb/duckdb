@@ -36,7 +36,6 @@ class AggregateFunctionCatalogEntry;
 class WindowFunctionCatalogEntry;
 class ScalarMacroCatalogEntry;
 class MacroFunction;
-class ScalarMacroFunction;
 class CatalogEntry;
 class SimpleFunction;
 class HavingBinder;
@@ -140,7 +139,9 @@ public:
 
 	void SetCatalogLookupCallback(catalog_entry_callback_t callback);
 	//! Bind the expression at the given depth, returning the bound expression or the error
-	[[nodiscard]] BindResult Bind(unique_ptr<ParsedExpression> &expr, idx_t depth, bool root_expression = false);
+	//! Binds the expression - the bound expression gets the given alias, or that of the parsed expression if empty
+	[[nodiscard]] BindResult Bind(unique_ptr<ParsedExpression> &expr, idx_t depth, bool root_expression = false,
+	                              const Identifier &alias = Identifier());
 
 	//! Returns the STRUCT_EXTRACT operator expression
 	unique_ptr<ParsedExpression> CreateStructExtract(unique_ptr<ParsedExpression> base, const Identifier &field_name);
@@ -227,7 +228,8 @@ public:
 
 	//! Bind a child expression, returning it. A null child, or one that fails to bind, returns null;
 	//! the first error encountered is recorded in the accumulator.
-	[[nodiscard]] unique_ptr<Expression> BindChild(unique_ptr<ParsedExpression> &expr, idx_t depth, ErrorData &error);
+	[[nodiscard]] unique_ptr<Expression> BindChild(unique_ptr<ParsedExpression> &expr, idx_t depth, ErrorData &error,
+	                                               const Identifier &alias = Identifier());
 	static void ExtractCorrelatedExpressions(Binder &binder, Expression &expr);
 
 	static bool ContainsNullType(const LogicalType &type);
@@ -246,6 +248,8 @@ public:
 	//! Enables special-handling of lambda parameters during macro replacement by tracking them in the lambda_params
 	//! vector.
 	void ReplaceMacroParametersInLambda(FunctionExpression &function, vector<identifier_set_t> &lambda_params);
+	//! Replace the parameters of a macro body with the arguments the binding carries
+	void SubstituteMacroParameters(unique_ptr<ParsedExpression> &expr, DummyBinding &binding);
 
 	static LogicalType GetExpressionReturnType(const Expression &expr);
 
@@ -341,8 +345,7 @@ protected:
 	virtual BindResult BindUnnest(FunctionExpression &expr, idx_t depth, bool root_expression);
 	virtual BindResult BindMacro(FunctionExpression &expr, ScalarMacroCatalogEntry &macro, idx_t depth,
 	                             unique_ptr<ParsedExpression> &expr_ptr);
-	void FindAggregateExprs(unique_ptr<ParsedExpression> &expr, vector<reference<unique_ptr<ParsedExpression>>> &exprs);
-	void UnfoldWindowMacroExpression(unique_ptr<ParsedExpression> &expr, ScalarMacroFunction &macro_def);
+	void FindAggregateExprs(ParsedExpression &expr, vector<reference<FunctionExpression>> &exprs);
 	MacroFunction &UnfoldMacroExpression(FunctionExpression &function, ScalarMacroCatalogEntry &macro_func,
 	                                     unique_ptr<ParsedExpression> &expr, idx_t depth);
 

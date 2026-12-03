@@ -256,7 +256,8 @@
       {
         "id": 100,
         "name": "name",
-        "type": "Identifier"
+        "type": "string",
+        "serialize_property": "GetSerializedName()"
       },
       {
         "id": 101,
@@ -302,7 +303,6 @@
         "name": "repeatable",
         "type": "bool",
         "version": "v2.0.0",
-        "default": "seed.IsValid()",
         "deserialize_default": "result->seed.IsValid()"
       },
       {

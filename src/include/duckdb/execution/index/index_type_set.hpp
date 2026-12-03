@@ -16,6 +16,14 @@
 
 namespace duckdb {
 
+struct RegisteredIndexType {
+	string name;
+	//! Extension that registered the index type through its loader, else empty
+	string registered_by;
+	//! True for the index types DuckDB provides (ART)
+	bool internal;
+};
+
 class IndexTypeSet {
 	mutex lock;
 	identifier_tree_t<IndexType> functions;
@@ -23,7 +31,11 @@ class IndexTypeSet {
 public:
 	IndexTypeSet();
 	DUCKDB_API optional_ptr<IndexType> FindByName(const string &name);
+	//! Registers an index type (CREATE INDEX ... USING name). ExtensionLoader::RegisterIndexType sets the type's
+	//! registered_by before calling this, attributing the type to that extension.
 	DUCKDB_API void RegisterIndexType(const IndexType &index_type);
+	//! All registered index types (CREATE INDEX ... USING name) with the extension that registered them
+	DUCKDB_API vector<RegisteredIndexType> GetIndexTypes();
 };
 
 } // namespace duckdb
