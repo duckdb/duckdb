@@ -17,7 +17,6 @@
 #include "duckdb/planner/expression/bound_parameter_expression.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
-#include "duckdb/common/type_visitor.hpp"
 #include "json_common.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/context.hpp"
