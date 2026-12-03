@@ -89,9 +89,11 @@ struct CollectionCheckpointResult {
 	bool row_ids_changed = false;
 };
 
-//! What a scan reads of a collection: its row groups and the version of their row ids
+//! What a scan reads of a collection: its row groups with their end and the version of their row ids
 struct CollectionScanSnapshot {
 	shared_ptr<RowGroupSegmentTree> row_groups;
+	//! The end of the rows that a scan of the row groups reads
+	idx_t max_row = 0;
 	//! Counts the checkpoints that gave rows of the table new row ids
 	idx_t row_id_version = 0;
 	//! Whether such a checkpoint ran since the snapshot was taken: the row groups are from before it, not the live ones
@@ -266,7 +268,7 @@ public:
 
 	//! Get a ptr to the raw segment tree. This can be useful for some extensions to have directly exposed.
 	shared_ptr<RowGroupSegmentTree> GetRowGroups() const;
-	//! The live row groups together with the version of their row ids
+	//! The live row groups together with their end and the version of their row ids
 	CollectionScanSnapshot SnapshotForScan() const;
 
 	//! The metadata blocks of the table data of this collection, as read from disk or written by the last checkpoint
@@ -283,9 +285,9 @@ private:
 	optional_ptr<SegmentNode<RowGroup>> NextUpdateRowGroup(RowGroupSegmentTree &row_groups, row_t *ids, idx_t &pos,
 	                                                       idx_t count) const;
 
-	void SetRowGroups(shared_ptr<RowGroupSegmentTree> row_groups, bool row_ids_changed = false);
-	//! The end of the rows that a scan of the row groups reads
-	idx_t GetScanEnd(RowGroupSegmentTree &row_groups, bool stale) const;
+	//! With a next row id, the end of the table changes together with its row groups
+	void SetRowGroups(shared_ptr<RowGroupSegmentTree> row_groups, bool row_ids_changed = false,
+	                  optional_idx new_next_row_id = optional_idx());
 
 private:
 	//! BlockManager
