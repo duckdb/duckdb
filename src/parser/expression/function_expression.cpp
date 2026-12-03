@@ -175,6 +175,9 @@ unique_ptr<ParsedExpression> FunctionExpression::Deserialize(Deserializer &deser
 	if (!children.empty()) {
 		result->arguments.reserve(children.size());
 		for (auto &child : children) {
+			if (!child) {
+				throw SerializationException("Failed to deserialize FUNCTION expression: missing child expression");
+			}
 			auto alias = child->GetAlias();
 			result->arguments.emplace_back(alias, std::move(child));
 		}
