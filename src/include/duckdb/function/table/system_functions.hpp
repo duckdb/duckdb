@@ -207,6 +207,10 @@ struct DuckDBSequencesFun {
 	static void RegisterFunction(BuiltinFunctions &set);
 };
 
+struct DuckDBStorageExtensionsFun {
+	static void RegisterFunction(BuiltinFunctions &set);
+};
+
 struct DuckDBTriggersFun {
 	static void RegisterFunction(BuiltinFunctions &set);
 };
