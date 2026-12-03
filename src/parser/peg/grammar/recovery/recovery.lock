@@ -11,9 +11,8 @@
 
 [stamps]
 AliasMissingAfterAs: Identifier=de5e09028c
-AlterAddColumns: ColumnDefinition=d57e257954
-AlterAddInParentheses: ColumnDefinition=d57e257954
-AlterRenameAs: -
+AlterAddInParentheses: BaseTableName=a6eaa179a5 ColumnDefinition=d57e257954 IfExists=ebba197b03
+AlterRenameAs: BaseTableName=a6eaa179a5 IfExists=ebba197b03
 AnalyzeTable: -
 AngleBracketList: -
 AngleBracketMap: -
@@ -35,7 +34,7 @@ CaseWhenWithoutThen: Expression=3628388a21
 CaseWithoutWhen: Expression=3628388a21
 CastTypeInParentheses: Expression=3628388a21 Type=4021beb03d
 CastWithComma: Expression=3628388a21 Type=4021beb03d
-ColumnPrimaryKeyWithColumnList: Identifier=de5e09028c
+ColumnPrimaryKeyWithColumnList: ColumnDefinition=d57e257954 Identifier=de5e09028c IfNotExists=1a95b221ba QualifiedName=57e83b7691 Type=4021beb03d
 CommaJoinWithOn: List=575cabf866 TableRef=8fa029bc6e
 ConstraintWithoutName: -
 CopyOptionWithEquals: Identifier=de5e09028c StringLiteral=14130fce25
@@ -43,7 +42,7 @@ CopyOptionsWithoutParentheses: BaseTableName=a6eaa179a5 InsertColumnList=0b86bdd
 CopyQueryWithoutParentheses: -
 CopyTableInto: BaseTableName=a6eaa179a5
 CopyWithoutDirection: BaseTableName=a6eaa179a5 StringLiteral=14130fce25
-CreateCompositeType: Identifier=de5e09028c
+CreateCompositeType: Identifier=de5e09028c Type=4021beb03d
 CreateTableAsColumns: Identifier=de5e09028c IfNotExists=1a95b221ba QualifiedName=57e83b7691 Type=4021beb03d
 CreateViewWithoutAs: IfNotExists=1a95b221ba QualifiedName=57e83b7691
 CrossJoinWithCondition: InnerTableRef=d50044263d
@@ -68,7 +67,7 @@ DistinctAfterSelectList: TargetList=b98bcc2148
 DistinctBeforeParentheses: -
 DistinctOnWithoutParentheses: Identifier=de5e09028c
 DropColumnStatement: -
-DropIndexOnTable: BaseTableName=a6eaa179a5 Identifier=de5e09028c
+DropIndexOnTable: BaseTableName=a6eaa179a5 Identifier=de5e09028c IfExists=ebba197b03
 ExecuteUsing: Identifier=de5e09028c
 ExplainFormatEquals: Identifier=de5e09028c
 ExplainPlanFor: -
@@ -114,7 +113,7 @@ MissingSemicolon: AlterStatement=b0af287a01 AttachStatement=af84d361c0 CopyState
 NamedBindParameter: Identifier=de5e09028c
 NotBeforeComparison: -
 NotBeforeIs: -
-NotNullAsOneWord: -
+NotNullAsOneWord: ColumnDefinition=d57e257954 Identifier=de5e09028c IfNotExists=1a95b221ba QualifiedName=57e83b7691 Type=4021beb03d
 OrderByInsideSetOperation: LimitOffset=97be0abd8b OrderByExpressions=01dc54c0e5
 OuterAndInnerJoin: -
 OuterJoinWithoutSide: -
@@ -140,7 +139,7 @@ StructFieldWithEquals: ColIdOrString=680c93c451
 SubqueryWithoutParentheses: -
 SubstringFromTo: Expression=3628388a21
 TransactionAbbreviation: -
-TypeAfterNotNull: Type=4021beb03d
+TypeAfterNotNull: ColumnDefinition=d57e257954 Identifier=de5e09028c IfNotExists=1a95b221ba QualifiedName=57e83b7691 Type=4021beb03d
 UniqueKey: -
 UnpivotWithoutInto: Identifier=de5e09028c
 UnsignedModifier: -
@@ -159,11 +158,11 @@ ValuesWithoutParentheses: InsertColumnList=0b86bdd948 InsertTarget=267c9a178e Nu
 AlterStatement (1): MissingSemicolon
 AttachAlias (1): AttachOptionWithoutParentheses
 AttachStatement (1): MissingSemicolon
-BaseTableName (7): CopyOptionsWithoutParentheses CopyTableInto CopyWithoutDirection DeleteWithJoin DropIndexOnTable UpdateFromBeforeSet UpdateWithJoin
+BaseTableName (9): AlterAddInParentheses AlterRenameAs CopyOptionsWithoutParentheses CopyTableInto CopyWithoutDirection DeleteWithJoin DropIndexOnTable UpdateFromBeforeSet UpdateWithJoin
 BaseWindowName (3): FrameCurrentWithoutRow FrameUnboundedWithoutDirection FrameUnboundedWithoutDirectionAtEnd
 ColIdOrString (5): CteRecursiveAfterName CteWithEquals CteWithoutAs CteWithoutParentheses StructFieldWithEquals
 ColumnAliases (1): CteWithoutParentheses
-ColumnDefinition (3): AlterAddColumns AlterAddInParentheses DefaultWithEquals
+ColumnDefinition (5): AlterAddInParentheses ColumnPrimaryKeyWithColumnList DefaultWithEquals NotNullAsOneWord TypeAfterNotNull
 CopyStatement (1): MissingSemicolon
 CreateStatement (1): MissingSemicolon
 Database (1): AttachOptionWithoutParentheses
@@ -181,8 +180,9 @@ FromClause (2): MissingSemicolon UpdateOrderByOrLimit
 GroupByClause (2): MisplacedWhereAfterGroupBy MissingSemicolon
 GroupByExpressions (1): GroupByWithAlias
 HavingClause (2): MisplacedWhereAfterGroupBy MissingSemicolon
-Identifier (32): AliasMissingAfterAs AttachWithoutAs CallWithoutParentheses ColumnPrimaryKeyWithColumnList CopyOptionWithEquals CreateCompositeType CreateTableAsColumns DefaultWithEquals DeleteColumnList DeleteTableFrom DistinctOnWithoutParentheses DropIndexOnTable ExecuteUsing ExplainFormatEquals ExtractWithComma GroupByAllWithExpressions InsertColumnListAfterValues IsWithValue KeyColumnsWithoutParentheses LambdaWithoutColon ListComprehensionWhere NamedBindParameter PivotForWithoutIn PragmaOnOff PrepareFrom SetDottedName SetOnOff UnpivotWithoutInto UpdateRepeatedSet UpdateSetInParentheses UseObjectKind UsingWithoutParentheses
-IfNotExists (4): AttachOptionWithoutParentheses CreateTableAsColumns CreateViewWithoutAs DefaultWithEquals
+Identifier (34): AliasMissingAfterAs AttachWithoutAs CallWithoutParentheses ColumnPrimaryKeyWithColumnList CopyOptionWithEquals CreateCompositeType CreateTableAsColumns DefaultWithEquals DeleteColumnList DeleteTableFrom DistinctOnWithoutParentheses DropIndexOnTable ExecuteUsing ExplainFormatEquals ExtractWithComma GroupByAllWithExpressions InsertColumnListAfterValues IsWithValue KeyColumnsWithoutParentheses LambdaWithoutColon ListComprehensionWhere NamedBindParameter NotNullAsOneWord PivotForWithoutIn PragmaOnOff PrepareFrom SetDottedName SetOnOff TypeAfterNotNull UnpivotWithoutInto UpdateRepeatedSet UpdateSetInParentheses UseObjectKind UsingWithoutParentheses
+IfExists (3): AlterAddInParentheses AlterRenameAs DropIndexOnTable
+IfNotExists (7): AttachOptionWithoutParentheses ColumnPrimaryKeyWithColumnList CreateTableAsColumns CreateViewWithoutAs DefaultWithEquals NotNullAsOneWord TypeAfterNotNull
 InnerTableRef (4): CrossJoinWithCondition JoinWithoutCondition PositionalJoinWithCondition UsingWithoutParentheses
 InsertColumnList (3): CopyOptionsWithoutParentheses InsertValuesWithoutKeyword ValuesWithoutParentheses
 InsertStatement (1): MissingSemicolon
@@ -203,7 +203,7 @@ Parens (3): InsertColumnListAfterValues PivotForWithoutIn SelectTopParentheses
 PivotGroupByList (1): PivotGroupByBeforeUsing
 PivotOn (1): PivotGroupByBeforeUsing
 PragmaStatement (1): MissingSemicolon
-QualifiedName (5): CreateTableAsColumns CreateViewWithoutAs DefaultWithEquals IfExistsAfterName IfNotExistsAfterName
+QualifiedName (8): ColumnPrimaryKeyWithColumnList CreateTableAsColumns CreateViewWithoutAs DefaultWithEquals IfExistsAfterName IfNotExistsAfterName NotNullAsOneWord TypeAfterNotNull
 QualifyClause (1): MissingSemicolon
 ReservedIdentifier (1): GroupByWithAlias
 ResultModifiers (1): MissingSemicolon
@@ -218,7 +218,7 @@ StringLiteral (13): AttachWithoutAs CopyOptionWithEquals CopyOptionsWithoutParen
 TableRef (2): CommaJoinWithOn PivotGroupByBeforeUsing
 TargetList (3): DistinctAfterSelectList MissingSemicolon PivotForWithoutIn
 TargetOptAlias (2): DeleteLimit DeleteUsingAfterWhere
-Type (5): CastTypeInParentheses CastWithComma CreateTableAsColumns DefaultWithEquals TypeAfterNotNull
+Type (8): CastTypeInParentheses CastWithComma ColumnPrimaryKeyWithColumnList CreateCompositeType CreateTableAsColumns DefaultWithEquals NotNullAsOneWord TypeAfterNotNull
 UpdateSetClauseList (1): UpdateOrderByOrLimit
 UpdateStatement (1): MissingSemicolon
 UpdateTarget (1): UpdateOrderByOrLimit

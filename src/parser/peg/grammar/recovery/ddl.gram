@@ -2,11 +2,11 @@
 
 # fires: CREATE TABLE x AS (a INT, b INT)
 # valid: CREATE TABLE x (a INT, b INT)
-CreateTableAsColumns <- 'TABLE' IfNotExists? table:QualifiedName @ 'AS' '(' column:Identifier type:Type => "AS is followed by a query; column definitions follow the table name directly: CREATE TABLE {table} ({column} {type}, ...)"
+CreateTableAsColumns <- 'TABLE' IfNotExists? QualifiedName @ 'AS' '(' Identifier Type (',' / ')') => "AS is followed by a query; column definitions follow the table name directly: CREATE TABLE name (column type, ...)"
 
 # fires: CREATE TABLE x IF NOT EXISTS (a INT)
 # valid: CREATE TABLE IF NOT EXISTS x (a INT)
-IfNotExistsAfterName <- kind:('TABLE' / 'VIEW' / 'SCHEMA' / 'SEQUENCE' / 'TYPE' / 'MACRO' / 'FUNCTION' / 'INDEX') name:QualifiedName @ 'IF' 'NOT' 'EXISTS' => "IF NOT EXISTS comes before the name" ->* "{kind} IF NOT EXISTS {name}"
+IfNotExistsAfterName <- before:('CREATE' / 'REPLACE' / 'TEMP' / 'TEMPORARY' / 'UNIQUE') kind:('TABLE' / 'VIEW' / 'SCHEMA' / 'SEQUENCE' / 'TYPE' / 'MACRO' / 'FUNCTION' / 'INDEX') name:QualifiedName @ 'IF' 'NOT' 'EXISTS' => "IF NOT EXISTS comes before the name" ->* "{before} {kind} IF NOT EXISTS {name}"
 
 # fires: DROP TABLE t IF EXISTS
 # valid: DROP TABLE IF EXISTS t
@@ -14,22 +14,19 @@ IfExistsAfterName <- 'DROP' kind:('TABLE' / 'VIEW' / 'SCHEMA' / 'SEQUENCE' / 'TY
 
 # fires: CREATE VIEW v (SELECT 1)
 # valid: CREATE VIEW v AS (SELECT 1)
-CreateViewWithoutAs <- 'VIEW' IfNotExists? view:QualifiedName @ '(' 'SELECT' => "the query of a view follows AS: CREATE VIEW {view} AS SELECT ..."
+CreateViewWithoutAs <- 'VIEW' IfNotExists? QualifiedName @ '(' 'SELECT' => "the query of a view follows AS: CREATE VIEW name AS SELECT ..."
 
 # fires: CREATE TABLE x (a NOT NULL INTEGER)
 # valid: CREATE TABLE x (a INTEGER NOT NULL)
-# overlaps: COPY t FROM 'x.csv' FORCE NOT NULL a, b -- pending: the column list of the FORCE NOT NULL option
-TypeAfterNotNull <- 'NOT' 'NULL' @ type:Type (',' / ')') => "the type comes right after the column name: column {type} NOT NULL"
+TypeAfterNotNull <- 'TABLE' IfNotExists? QualifiedName '(' (ColumnDefinition ',')* Identifier 'NOT' 'NULL' @ Type (',' / ')') => "the type comes right after the column name, in front of NOT NULL"
 
 # fires: CREATE TABLE x (a INT = 5)
 # valid: CREATE TABLE x (a INT DEFAULT 5)
-DefaultWithEquals <- 'TABLE' IfNotExists? QualifiedName '(' (ColumnDefinition ',')* column:Identifier type:Type @ '=' => "a default value is written DEFAULT: {column} {type} DEFAULT value"
+DefaultWithEquals <- 'TABLE' IfNotExists? QualifiedName '(' (ColumnDefinition ',')* Identifier Type @ '=' => "the default value of a column is written with DEFAULT, not =: column type DEFAULT value"
 
 # fires: CREATE TABLE x (a INT NOTNULL)
 # valid: CREATE TABLE x (a INT NOT NULL)
-# overlaps: SELECT * EXCLUDE (t.notnull) FROM t -- pending: a name notnull behind a dot or in a list of options
-# overlaps: ALTER TABLE t RESET (a, notnull, b) -- pending: a name notnull behind a dot or in a list of options
-NotNullAsOneWord <- @ 'NOTNULL' next:(',' / ')') => "NOT NULL is two words" -> "NOT NULL{next}"
+NotNullAsOneWord <- 'TABLE' IfNotExists? QualifiedName '(' (ColumnDefinition ',')* Identifier Type @ 'NOTNULL' & (',' / ')') => "NOTNULL is not a column constraint: it is written as two words" -> "NOT NULL"
 
 # fires: CREATE TABLE x (a INT, CONSTRAINT PRIMARY KEY (a))
 # valid: CREATE TABLE x (a INT, CONSTRAINT pk PRIMARY KEY (a))
@@ -37,38 +34,33 @@ ConstraintWithoutName <- 'CONSTRAINT' @ constraint:('PRIMARY' / 'UNIQUE' / 'FORE
 
 # fires: CREATE TABLE x (a INT, FOREIGN KEY a REFERENCES t (a))
 # valid: CREATE TABLE x (a INT, FOREIGN KEY (a) REFERENCES t (a))
-KeyColumnsWithoutParentheses <- ',' ('PRIMARY' / 'FOREIGN') 'KEY' @ column:Identifier => "the columns of a key go in parentheses" -> "({column})"
+KeyColumnsWithoutParentheses <- ',' ('PRIMARY' / 'FOREIGN') 'KEY' @ column:Identifier & (')' / 'REFERENCES') => "the columns of a key go in parentheses" -> "({column})"
 
 # fires: CREATE TABLE x (a INT, UNIQUE KEY u (a))
 # valid: CREATE TABLE x (a INT, UNIQUE (a))
-UniqueKey <- 'UNIQUE' @ 'KEY' => "use UNIQUE (columns), without KEY and without a name"
+UniqueKey <- 'UNIQUE' @ 'KEY' => "a unique constraint is written UNIQUE (columns), without KEY; to give it a name, write CONSTRAINT name UNIQUE (columns)"
 
 # fires: CREATE TYPE x AS (a int, b text)
 # valid: CREATE TYPE x AS STRUCT(a int, b text)
-CreateCompositeType <- 'CREATE' 'TYPE' name:Identifier 'AS' @ '(' => "a composite type is written CREATE TYPE {name} AS STRUCT(field type, ...)"
+CreateCompositeType <- 'CREATE' 'TYPE' Identifier 'AS' @ '(' Identifier Type (',' / ')') => "a composite type is written with STRUCT: CREATE TYPE name AS STRUCT(field type, ...)"
 
 # fires: DROP INDEX i ON t
 # valid: DROP INDEX i
-DropIndexOnTable <- 'DROP' 'INDEX' index:Identifier @ 'ON' BaseTableName => "DROP INDEX takes only the name of the index" ->* "DROP INDEX {index}"
+DropIndexOnTable <- 'DROP' 'INDEX' IfExists? Identifier @ 'ON' BaseTableName => "DROP INDEX takes the name of the index and no table: DROP INDEX name; an index in another schema is named schema.name"
 
 # fires: DROP COLUMN t.a
 # valid: ALTER TABLE t DROP COLUMN a
 DropColumnStatement <- ^ 'DROP' @ 'COLUMN' => "a column is dropped with ALTER TABLE table_name DROP COLUMN column_name"
 
 # fires: ALTER TABLE t ADD (x INT)
-# valid: ALTER TABLE t ADD COLUMN x INT
-# overlaps: SELECT add(a, a) FROM test -- pending: a call of a function named add
-AlterAddInParentheses <- 'ADD' @ '(' ColumnDefinition => "ADD takes one column, without parentheses: ADD COLUMN name type"
-
-# fires: ALTER TABLE t ADD COLUMNS (x INT)
-# valid: ALTER TABLE t ADD COLUMN x INT
-AlterAddColumns <- 'ADD' @ 'COLUMNS' '(' ColumnDefinition => "ADD takes one column per statement, without parentheses: ADD COLUMN name type"
+# fires: ALTER TABLE t ADD COLUMNS (x INT, y INT)
+# valid: ALTER TABLE t ADD COLUMN x INT -- instead: ADD has no form with several columns
+AlterAddInParentheses <- 'ALTER' 'TABLE' IfExists? BaseTableName 'ADD' 'COLUMN'? @ ('COLUMNS' '(' / '(') ColumnDefinition => "ADD takes one column, without parentheses: ADD COLUMN name type; each further column needs its own ALTER TABLE statement"
 
 # fires: ALTER TABLE t RENAME AS u
 # valid: ALTER TABLE t RENAME TO u
-AlterRenameAs <- 'RENAME' @ 'AS' => "RENAME is followed by TO" ->* "RENAME TO"
+AlterRenameAs <- 'ALTER' ('TABLE' / 'VIEW') IfExists? BaseTableName 'RENAME' @ 'AS' => "the new name is not introduced by AS" -> "TO"
 
 # fires: CREATE TABLE x (a INTEGER, b INTEGER PRIMARY KEY (a))
 # valid: CREATE TABLE x (a INTEGER, b INTEGER, PRIMARY KEY (a))
-# overlaps: CREATE TABLE t (a INTEGER, PRIMARY KEY (a)) -- pending: every PRIMARY KEY table constraint
-ColumnPrimaryKeyWithColumnList <- 'PRIMARY' 'KEY' @ '(' Identifier ')' => "a comma is missing before PRIMARY KEY (...): a table constraint is its own entry in the column list; for a single column, use PRIMARY KEY after its type, without a column list"
+ColumnPrimaryKeyWithColumnList <- 'TABLE' IfNotExists? QualifiedName '(' (ColumnDefinition ',')* Identifier Type ('NOT' 'NULL')? 'PRIMARY' 'KEY' @ '(' Identifier ')' => "a comma is missing before PRIMARY KEY (...): a table constraint is its own entry in the column list; for a single column, PRIMARY KEY follows its type, without a column list"
