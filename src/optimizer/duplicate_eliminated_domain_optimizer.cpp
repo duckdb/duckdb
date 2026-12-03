@@ -1066,10 +1066,10 @@ static bool CanChangeRuntimeKeyReaders(LogicalOperator &op, const vector<referen
 	    op, [&](unique_ptr<Expression> *expression) { can_throw |= (*expression)->CanThrow(); });
 	// Pushed-down scan predicates are not enumerated by the logical operator visitor.
 	if (op.type == LogicalOperatorType::LOGICAL_GET) {
-		for (auto &entry : op.Cast<LogicalGet>().table_filters) {
-			can_throw |=
-			    ExpressionFilter::GetExpressionFilter(entry.Filter(), "CanChangeRuntimeKeyReaders").expr->CanThrow();
-		}
+		op.Cast<LogicalGet>().table_filters.VisitFilters([&](const TableFilter &filter,
+		                                                     array_ptr<const ProjectionIndex>) {
+			can_throw |= ExpressionFilter::GetExpressionFilter(filter, "CanChangeRuntimeKeyReaders").expr->CanThrow();
+		});
 	}
 	if (can_throw) {
 		return false;

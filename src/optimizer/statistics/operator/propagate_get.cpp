@@ -197,8 +197,8 @@ unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalGet 
 	}
 	// push table filters into the statistics
 	vector<ProjectionIndex> filter_columns;
-	filter_columns.reserve(get.table_filters.FilterCount());
-	for (auto &kv : get.table_filters) {
+	filter_columns.reserve(get.table_filters.ColumnFilterCount());
+	for (auto &kv : get.table_filters.ColumnFilters()) {
 		filter_columns.push_back(kv.GetIndex());
 	}
 

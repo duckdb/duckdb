@@ -1,0 +1,149 @@
+#include "catch.hpp"
+#include "test_helpers.hpp"
+#include "test_exception_matcher.hpp"
+
+#include "duckdb/function/partition_stats.hpp"
+#include "duckdb/optimizer/partition_filter_statistics.hpp"
+#include "duckdb/planner/expression/bound_comparison_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/planner/filter/expression_filter.hpp"
+#include "duckdb/planner/filter/table_filter_functions.hpp"
+#include "duckdb/planner/operator/logical_get.hpp"
+
+using namespace duckdb;
+
+namespace {
+
+struct FilterTestPartition : PartitionRowGroup {
+	vector<BaseStatistics> statistics;
+	vector<idx_t> requested;
+	bool exact = true;
+	bool available = true;
+
+	unique_ptr<BaseStatistics> GetColumnStatistics(const StorageIndex &column) override {
+		requested.push_back(column.GetPrimaryIndex());
+		return available ? statistics[column.GetPrimaryIndex()].ToUnique() : nullptr;
+	}
+	bool MinMaxIsExact(const StorageIndex &) override {
+		return exact;
+	}
+	bool HasPendingWrites() override {
+		return false;
+	}
+};
+
+unique_ptr<Expression> InputComparison(ExpressionType type, idx_t left, idx_t right) {
+	return BoundComparisonExpression::Create(type, make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, left),
+	                                         make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, right));
+}
+
+} // namespace
+
+TEST_CASE("Partition filter statistics bind used projected inputs", "[optimizer][partition_filter_statistics]") {
+	DuckDB db;
+	Connection con(db);
+	TableFunction function("partition_filter_test", {}, nullptr);
+	LogicalGet get(TableIndex(42), BoundTableFunction(function), nullptr,
+	               {LogicalType::INTEGER, LogicalType::INTEGER, LogicalType::VARCHAR}, {"a", "b", "unused"});
+	get.SetColumnIds({ColumnIndex(1), ColumnIndex(0), ColumnIndex(2)});
+	FilterTestPartition partition;
+	partition.statistics.push_back(BaseStatistics::FromConstant(Value::INTEGER(3)));
+	partition.statistics.push_back(BaseStatistics::FromConstant(Value::INTEGER(1)));
+	partition.statistics.push_back(BaseStatistics::FromConstant(Value("unused")));
+	vector<ProjectionIndex> columns {ProjectionIndex(0), ProjectionIndex(1), ProjectionIndex(2)};
+	auto predicate = InputComparison(ExpressionType::COMPARE_LESSTHAN, 0, 1);
+	PartitionFilterStatistics binding(*predicate, get,
+	                                  array_ptr<const ProjectionIndex>(columns.data(), columns.size()));
+	using Policy = PartitionFilterStatistics::MinMaxPolicy;
+	REQUIRE(binding.CheckRows(*con.context, partition, Policy::REQUIRE_EXACT) ==
+	        FilterPropagateResult::FILTER_ALWAYS_TRUE);
+	REQUIRE(partition.requested == vector<idx_t> {1, 0});
+
+	partition.exact = false;
+	partition.requested.clear();
+	REQUIRE(binding.CheckRows(*con.context, partition, Policy::REQUIRE_EXACT) ==
+	        FilterPropagateResult::NO_PRUNING_POSSIBLE);
+	REQUIRE(partition.requested.empty());
+	REQUIRE(binding.CheckRows(*con.context, partition, Policy::ALLOW_BOUNDS) ==
+	        FilterPropagateResult::FILTER_ALWAYS_TRUE);
+	REQUIRE(partition.requested == vector<idx_t> {1, 0});
+	partition.available = false;
+	REQUIRE(binding.CheckRows(*con.context, partition, Policy::ALLOW_BOUNDS) ==
+	        FilterPropagateResult::NO_PRUNING_POSSIBLE);
+
+	partition.available = true;
+	auto reverse = InputComparison(ExpressionType::COMPARE_LESSTHAN, 1, 0);
+	PartitionFilterStatistics reversed(*reverse, get, array_ptr<const ProjectionIndex>(columns.data(), columns.size()));
+	REQUIRE(reversed.CheckRows(*con.context, partition, Policy::ALLOW_BOUNDS) ==
+	        FilterPropagateResult::FILTER_ALWAYS_FALSE);
+	columns[1] = columns[0];
+	auto equal = InputComparison(ExpressionType::COMPARE_EQUAL, 0, 1);
+	PartitionFilterStatistics repeated(*equal, get, array_ptr<const ProjectionIndex>(columns.data(), columns.size()));
+	REQUIRE(repeated.CheckRows(*con.context, partition, Policy::ALLOW_BOUNDS) ==
+	        FilterPropagateResult::FILTER_ALWAYS_TRUE);
+
+	// A unary predicate uses the same binding and one statistics request.
+	auto unary = BoundComparisonExpression::Create(ExpressionType::COMPARE_GREATERTHAN,
+	                                               make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL),
+	                                               make_uniq<BoundConstantExpression>(Value::INTEGER(0)));
+	vector<ProjectionIndex> one_column {ProjectionIndex(0)};
+	PartitionFilterStatistics one(*unary, get, array_ptr<const ProjectionIndex>(one_column.data(), one_column.size()));
+	partition.requested.clear();
+	REQUIRE(one.CheckRows(*con.context, partition, Policy::ALLOW_BOUNDS) == FilterPropagateResult::FILTER_ALWAYS_TRUE);
+	REQUIRE(partition.requested == vector<idx_t> {1});
+}
+
+TEST_CASE("Optional filter statistics separate pruning evidence from row truth",
+          "[optimizer][partition_filter_statistics]") {
+	DuckDB db;
+	Connection con(db);
+	auto stats = BaseStatistics::FromConstant(Value::INTEGER(3));
+	auto predicate = BoundComparisonExpression::Create(ExpressionType::COMPARE_LESSTHAN,
+	                                                   make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL),
+	                                                   make_uniq<BoundConstantExpression>(Value::INTEGER(0)));
+	auto hint = CreateOptionalFilterExpression(predicate->Copy(), LogicalType::INTEGER);
+	REQUIRE(ExpressionFilter::CheckExpressionStatistics(*hint, stats) == FilterPropagateResult::FILTER_ALWAYS_FALSE);
+	REQUIRE(ExpressionFilter::CheckRowStatistics(*con.context, *hint, stats) ==
+	        FilterPropagateResult::FILTER_ALWAYS_TRUE);
+	auto adaptive = CreateSelectivityOptionalFilterExpression(std::move(predicate), LogicalType::INTEGER, 0.9f, 6);
+	REQUIRE(ExpressionFilter::CheckRowStatistics(*con.context, *adaptive, stats) ==
+	        FilterPropagateResult::NO_PRUNING_POSSIBLE);
+}
+
+TEST_CASE("Complete scan filter traversal includes mapped hints", "[optimizer][partition_filter_statistics]") {
+	TableFilterSet filters;
+	filters.PushMultiColumnFilter(
+	    ExpressionFilter::CreateOptionalFilter(InputComparison(ExpressionType::COMPARE_LESSTHAN, 0, 1),
+	                                           vector<ProjectionIndex> {ProjectionIndex(2), ProjectionIndex(0)}));
+	REQUIRE(filters.HasFilters());
+	REQUIRE(filters.ColumnFilterCount() == 0);
+	idx_t column_entries = 0;
+	for (const auto &entry : filters.ColumnFilters()) {
+		(void)entry;
+		column_entries++;
+	}
+	REQUIRE(column_entries == 0);
+	idx_t all_entries = 0;
+	filters.VisitFilters([&](const TableFilter &, array_ptr<const ProjectionIndex> inputs) {
+		all_entries++;
+		REQUIRE(inputs.size() == 2);
+		REQUIRE(inputs[0] == ProjectionIndex(2));
+		REQUIRE(inputs[1] == ProjectionIndex(0));
+	});
+	REQUIRE(all_entries == 1);
+	const auto &constant_filters = filters;
+	REQUIRE_FALSE(constant_filters.ColumnFilters().begin() != constant_filters.ColumnFilters().end());
+	auto copy = filters.Copy();
+	REQUIRE(copy->Equals(filters));
+	filters.ClearFilters();
+	REQUIRE_FALSE(filters.HasFilters());
+	REQUIRE(copy->HasFilters());
+#ifndef DUCKDB_CRASH_ON_ASSERT
+	// This prerequisite still admits mapped pruning hints only.
+	REQUIRE_THROWS_MATCHES(filters.PushMultiColumnFilter(make_uniq<ExpressionFilter>(
+	                           InputComparison(ExpressionType::COMPARE_LESSTHAN, 0, 1),
+	                           vector<ProjectionIndex> {ProjectionIndex(0), ProjectionIndex(1)})),
+	                       std::exception, ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("optional")));
+#endif
+}

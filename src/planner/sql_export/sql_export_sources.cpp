@@ -125,16 +125,15 @@ LogicalPlanSQLExportResult LogicalGet::ExportSQLSource(LogicalPlanSQLExportConte
 	}
 	auto binding_context =
 	    LogicalPlanSQLExportHelpers::CreateBindingContext(export_context.GetClientContext(), {source}, {plain});
+	binding_context.discard_optimizer_metadata = false;
 	auto select = export_context.ForwardFields(source, fields.GetValue(), plain);
 	vector<unique_ptr<Expression>> predicates;
-	for (auto &entry : get.table_filters) {
-		if (ExpressionFilter::IsOptionalFilter(entry.Filter())) {
-			continue;
+	get.table_filters.VisitFilters([&](const TableFilter &entry, array_ptr<const ProjectionIndex> columns) {
+		const auto &filter = ExpressionFilter::GetExpressionFilter(entry, "LogicalGet::ToSQL");
+		if (!ExpressionFilter::IsPruningOnlyExpression(*filter.expr)) {
+			predicates.push_back(filter.ToExpression(get, columns));
 		}
-		auto &field = source.relation.fields[entry.GetIndex().GetIndex()];
-		BoundColumnRefExpression column(field.type, field.source_binding);
-		predicates.push_back(entry.Filter().ToExpression(column));
-	}
+	});
 	auto conjunction = make_uniq<ConjunctionExpression>(ExpressionType::CONJUNCTION_AND);
 	auto ordinal = LogicalPlanSQLExportHelpers::CollectExpressions(get).size();
 	for (auto &predicate : predicates) {

@@ -2586,7 +2586,7 @@ void ParquetReader::InitializeScan(ClientContext &context, ParquetReaderScanStat
 	if (filters) {
 		state.adaptive_filter_cache.InitializeAdaptiveFilter(*filters, filter_global_indices,
 		                                                     context.GetContext().GetLoggerPtr(), file.path);
-		for (auto &entry : *filters) {
+		for (auto &entry : filters->ColumnFilters()) {
 			state.scan_filters.emplace_back(entry.GetIndex(), entry.Filter());
 		}
 	}
@@ -2813,7 +2813,7 @@ ParquetPrefetchStrategy ParquetReader::ColumnWisePrefetch(ParquetReaderScanState
                                                           bool filters_look_unselective, bool log_prefetch) const {
 	bool has_non_optional_filter = false;
 	if (filters) {
-		for (auto &entry : *filters) {
+		for (auto &entry : filters->ColumnFilters()) {
 			if (!ExpressionFilter::IsRootOptionalFilter(entry.Filter())) {
 				has_non_optional_filter = true;
 			}
@@ -3043,7 +3043,7 @@ idx_t ParquetReader::EvaluateFilters(ParquetReaderScanState &state, DataChunk &r
 	D_ASSERT(filter_count == scan_count);
 
 	state.sel.Initialize(nullptr);
-	D_ASSERT(!filters || state.scan_filters.size() == filters->FilterCount());
+	D_ASSERT(!filters || state.scan_filters.size() == filters->ColumnFilterCount());
 
 	bool is_first_filter = true;
 	if (deletion_filter) {

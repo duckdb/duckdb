@@ -20,7 +20,7 @@ static unique_ptr<TableFilterSet> MoveTableFilters(LogicalGet &get) {
 	auto &table_filters = get.table_filters;
 	// create the table filter map
 	auto table_filter_set = make_uniq<TableFilterSet>();
-	for (auto &entry : table_filters) {
+	for (auto &entry : table_filters.ColumnFilters()) {
 		table_filter_set->SetFilterByColumnIndex(entry.GetIndex(), entry.TakeFilter());
 	}
 	for (const auto &filter : table_filters.GetMultiColumnFilters()) {
@@ -84,7 +84,7 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalGet &op) {
 		}
 
 		unique_ptr<TableFilterSet> table_filters;
-		if (op.table_filters.HasAnyFilters()) {
+		if (op.table_filters.HasFilters()) {
 			table_filters = MoveTableFilters(op);
 		}
 		vector<idx_t> projection_indices;
@@ -133,7 +133,7 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalGet &op) {
 	}
 
 	unique_ptr<TableFilterSet> table_filters;
-	if (op.table_filters.HasAnyFilters()) {
+	if (op.table_filters.HasFilters()) {
 		table_filters = MoveTableFilters(op);
 	}
 
@@ -156,7 +156,7 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalGet &op) {
 		unique_ptr<Expression> unsupported_filter;
 		unordered_set<ProjectionIndex> to_remove;
 
-		for (auto &entry : *table_filters) {
+		for (auto &entry : table_filters->ColumnFilters()) {
 			auto filter_idx = entry.GetIndex();
 			auto &filter_expr = entry.Filter();
 			auto &column_idx = op.GetColumnIndex(filter_idx);
