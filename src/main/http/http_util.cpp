@@ -439,28 +439,6 @@ static string AppendToRequestError(const string &request_error, const string &no
 	return Exception::ToJSON(error.ExtraInfo(), error.Type(), error.RawMessage() + note);
 }
 
-// Handlers turn error statuses into exceptions; rebuild the response they saw so it can be judged like a received one.
-static unique_ptr<HTTPResponse> ResponseFromError(const ErrorData &error) {
-	auto &extra_info = error.ExtraInfo();
-	auto status_entry = extra_info.find("status_code");
-	int32_t status_code = 0;
-	if (status_entry == extra_info.end() ||
-	    !TryCast::Operation<string_t, int32_t>(string_t(status_entry->second), status_code)) {
-		return nullptr;
-	}
-	auto response = make_uniq<HTTPResponse>(HTTPUtil::ToStatusCode(status_code));
-	for (auto &entry : extra_info) {
-		if (entry.first == "response_body") {
-			response->body = entry.second;
-		} else if (entry.first == "reason") {
-			response->reason = entry.second;
-		} else if (StringUtil::StartsWith(entry.first, "header_")) {
-			response->headers.InsertIfAbsent(entry.first.substr(7), entry.second);
-		}
-	}
-	return response;
-}
-
 // Retry eligible requests using an operation-local budget, the host's retry quota and the transport retry hook.
 // This loop is not the operation's coordinator: it judges statuses (with the provider's ShouldRetry), returns Finish()
 // once it stops and records what the status says. A coordinator-owned budget shared by a provider loop
@@ -479,43 +457,18 @@ HTTPUtil::RunRequestWithRetry(const std::function<unique_ptr<HTTPResponse>(void)
 	retry_budget->BindQuota(params.http_util.GetRetryQuota(request.proto_host_port));
 
 	unique_ptr<HTTPResponse> response;
-	std::exception_ptr caught_e;
-	ErrorData caught_error;
-	string exception_error;
 	bool should_retry = false;
 	retry_budget->Run(
 	    [&]() {
 		    response.reset();
-		    caught_e = nullptr;
-		    caught_error = ErrorData();
-		    exception_error.clear();
-		    unique_ptr<HTTPResponse> caught_response;
 		    // Attempts are numbered per operation, so a re-send after a correction counts as the attempt it is; the
 		    // bound grows with such re-sends, which do not consume retries.
 		    const auto attempt = retry_budget->BeginAttempt();
 		    params.http_util.PrepareAttempt(request, attempt, retry_budget->MaxAttempts());
-		    try {
-			    response = on_request();
-			    if (response) {
-				    response->url = request.url;
-			    }
-		    } catch (const std::exception &e) {
-			    caught_error = ErrorData(e);
-			    if (caught_error.Type() != ExceptionType::IO && caught_error.Type() != ExceptionType::HTTP) {
-				    throw;
-			    }
-			    exception_error = e.what();
-			    caught_e = std::current_exception();
-			    if (caught_error.Type() == ExceptionType::HTTP) {
-				    caught_response = ResponseFromError(caught_error);
-			    }
-		    }
-
+		    response = on_request();
 		    if (response) {
+			    response->url = request.url;
 			    should_retry = params.http_util.ShouldRetry(request, *response);
-		    } else if (caught_response) {
-			    // A thrown status is judged like a received one, provider rules included.
-			    should_retry = params.http_util.ShouldRetry(request, *caught_response);
 		    } else {
 			    // Without a status the transport failed and nothing is known about the server.
 			    should_retry = true;
@@ -531,18 +484,14 @@ HTTPUtil::RunRequestWithRetry(const std::function<unique_ptr<HTTPResponse>(void)
 		    if (!HTTPUtil::IsIdempotent(request.type)) {
 			    return HTTPRetryDecision::Finish();
 		    }
-		    if (!response && !caught_response) {
-			    // The transport failed before any status arrived: nothing is known about the server.
+		    if (!response || response->HasRequestError()) {
 			    return HTTPRetryDecision::Transient();
 		    }
-		    auto &judged = response ? *response : *caught_response;
-		    if (judged.HasRequestError()) {
-			    return HTTPRetryDecision::Transient();
-		    }
-		    if (judged.status == HTTPStatusCode::TooManyRequests_429 ||
-		        judged.status == HTTPStatusCode::ServiceUnavailable_503) {
-			    return HTTPRetryDecision::Throttled(
-			        judged.headers.HasHeader("Retry-After") ? judged.headers.GetHeaderValue("Retry-After") : string());
+		    if (response->status == HTTPStatusCode::TooManyRequests_429 ||
+		        response->status == HTTPStatusCode::ServiceUnavailable_503) {
+			    return HTTPRetryDecision::Throttled(response->headers.HasHeader("Retry-After")
+			                                            ? response->headers.GetHeaderValue("Retry-After")
+			                                            : string());
 		    }
 		    return HTTPRetryDecision::Retry();
 	    },
@@ -554,7 +503,7 @@ HTTPUtil::RunRequestWithRetry(const std::function<unique_ptr<HTTPResponse>(void)
 		retry_budget->RecordStatusOutcome(response->success);
 		return response;
 	}
-	// The request failed: it threw, could not be retried any further, or is not replay-safe.
+	// The request failed: it could not be retried any further or is not replay-safe.
 	retry_budget->RecordStatusOutcome(false);
 	string quota_note;
 	if (retry_budget->QuotaExhausted()) {
@@ -564,7 +513,7 @@ HTTPUtil::RunRequestWithRetry(const std::function<unique_ptr<HTTPResponse>(void)
 	if (request.try_request) {
 		if (!response) {
 			response = make_uniq<HTTPResponse>(HTTPStatusCode::INVALID);
-			response->request_error = {HTTPRequestErrorType::UNKNOWN, std::move(exception_error)};
+			response->request_error.type = HTTPRequestErrorType::UNKNOWN;
 		}
 		if (!quota_note.empty()) {
 			// A received error keeps its status; the note goes to the field GetError() reports.
@@ -578,16 +527,6 @@ HTTPUtil::RunRequestWithRetry(const std::function<unique_ptr<HTTPResponse>(void)
 		return response;
 	}
 	auto method = EnumUtil::ToString(request.type);
-	if (caught_e) {
-		if (quota_note.empty()) {
-			std::rethrow_exception(caught_e);
-		}
-		// Same type and extra info as the caught exception, with the quota note appended.
-		if (caught_error.Type() == ExceptionType::HTTP) {
-			throw HTTPException(caught_error.ExtraInfo(), caught_error.RawMessage() + quota_note);
-		}
-		throw IOException(caught_error.ExtraInfo(), caught_error.RawMessage() + quota_note);
-	}
 	if (response && !response->HasRequestError()) {
 		throw HTTPException(*response, "Request returned HTTP %d for HTTP %s to '%s'%s",
 		                    static_cast<int>(response->status), method, request.url, quota_note);

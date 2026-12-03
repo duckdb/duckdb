@@ -453,7 +453,7 @@ TEST_CASE("Core retries a final-looking status only when the provider says so", 
 	REQUIRE_FALSE(timeout.ShouldRetry());
 	REQUIRE_FALSE(HTTPUtil::IsRetryableStatus(HTTPStatusCode::BadRequest_400));
 
-	auto run_sends = [&](HTTPUtil &http_util, const string &body, bool thrown) {
+	auto run_sends = [&](HTTPUtil &http_util, const string &body) {
 		HTTPParams params(http_util);
 		params.retries = 2;
 		params.retry_wait_ms = 0;
@@ -465,28 +465,20 @@ TEST_CASE("Core retries a final-looking status only when the provider says so", 
 		auto response = HTTPUtil::RunRequestWithRetry(
 		    [&]() -> unique_ptr<HTTPResponse> {
 			    sends++;
-			    auto failed = MakeResponse(HTTPStatusCode::BadRequest_400, body);
-			    if (thrown) {
-				    // Handlers turn error statuses into exceptions before the loop sees the response
-				    throw HTTPException(*failed, "HTTP GET error reading '%s' (HTTP 400 Bad Request)", url);
-			    }
-			    return failed;
+			    return MakeResponse(HTTPStatusCode::BadRequest_400, body);
 		    },
 		    request, {});
 		REQUIRE_FALSE(response->Success());
 		return sends;
 	};
 
-	// Without a provider classification the request fails after one send, received or thrown
-	REQUIRE(run_sends(core_util, S3_REQUEST_TIMEOUT_BODY, false) == 1);
-	REQUIRE(run_sends(core_util, S3_REQUEST_TIMEOUT_BODY, true) == 1);
+	// Without a provider classification the request fails after one send
+	REQUIRE(run_sends(core_util, S3_REQUEST_TIMEOUT_BODY) == 1);
 	// The provider's ShouldRetry reads the error document, in the forms its own parser accepts
-	REQUIRE(run_sends(provider_util, S3_REQUEST_TIMEOUT_BODY, false) == 3);
-	REQUIRE(run_sends(provider_util, S3_REQUEST_TIMEOUT_BODY, true) == 3);
-	REQUIRE(run_sends(provider_util, S3_NAMESPACED_REQUEST_TIMEOUT_BODY, true) == 3);
+	REQUIRE(run_sends(provider_util, S3_REQUEST_TIMEOUT_BODY) == 3);
+	REQUIRE(run_sends(provider_util, S3_NAMESPACED_REQUEST_TIMEOUT_BODY) == 3);
 	// A different error code behind the same status stays final
-	REQUIRE(run_sends(provider_util, S3_INVALID_PART_BODY, false) == 1);
-	REQUIRE(run_sends(provider_util, S3_INVALID_PART_BODY, true) == 1);
+	REQUIRE(run_sends(provider_util, S3_INVALID_PART_BODY) == 1);
 }
 
 TEST_CASE("The coordinator's explicit outcome settles the host quota", "[http]") {
@@ -842,23 +834,15 @@ TEST_CASE("A returned HTTP error with the quota exhaustion note still parses as 
 	throttled.headers.InsertIfAbsent("ETag", "W/\"bf-0ojpck62M0d8\"");
 	HTTPException error_sent(throttled, "HTTP HEAD error on '%s' (HTTP 429 Too Many Requests)", request.url);
 
-	unique_ptr<HTTPResponse> response;
-	SECTION("The request throws the error") {
-		// Room for exactly one throttled retry
-		REQUIRE(quota->TryAcquire(HTTPRetryQuota::INITIAL_CAPACITY - HTTPRetryQuota::RETRY_COST));
-		response = HTTPUtil::RunRequestWithRetry([&]() -> unique_ptr<HTTPResponse> { throw error_sent; }, request, {});
-	}
-	SECTION("The request returns the error") {
-		// Room for exactly one transport-failure retry
-		REQUIRE(quota->TryAcquire(HTTPRetryQuota::INITIAL_CAPACITY - HTTPRetryQuota::TRANSIENT_RETRY_COST));
-		response = HTTPUtil::RunRequestWithRetry(
-		    [&]() {
-			    auto failed = make_uniq<HTTPResponse>(HTTPStatusCode::INVALID);
-			    failed->request_error = {HTTPRequestErrorType::UNKNOWN, error_sent.what()};
-			    return failed;
-		    },
-		    request, {});
-	}
+	// Room for exactly one transport-failure retry
+	REQUIRE(quota->TryAcquire(HTTPRetryQuota::INITIAL_CAPACITY - HTTPRetryQuota::TRANSIENT_RETRY_COST));
+	auto response = HTTPUtil::RunRequestWithRetry(
+	    [&]() {
+		    auto failed = make_uniq<HTTPResponse>(HTTPStatusCode::INVALID);
+		    failed->request_error = {HTTPRequestErrorType::UNKNOWN, error_sent.what()};
+		    return failed;
+	    },
+	    request, {});
 	REQUIRE(response->HasRequestError());
 	ErrorData error(response->GetRequestError().message);
 	REQUIRE(error.Type() == ExceptionType::HTTP);

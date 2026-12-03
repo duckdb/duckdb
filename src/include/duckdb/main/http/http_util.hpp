@@ -243,7 +243,7 @@ struct BaseRequest {
 	string proto_host_port;
 	HTTPHeaders headers;
 	HTTPParams &params;
-	//! Whether or not to return failed requests (instead of throwing)
+	//! Whether to return failed request results instead of throwing. Exceptions from attempts still propagate.
 	bool try_request = false;
 	//! Borrowed operation-local budget; it must outlive all participating requests.
 	optional_ptr<HTTPRetryBudget> retry_budget;
@@ -436,8 +436,8 @@ public:
 	virtual unique_ptr<HTTPResponse> SendRequest(BaseRequest &request, unique_ptr<HTTPClient> &client);
 	virtual void LogRequest(BaseRequest &request, optional_ptr<HTTPResponse> response);
 
-	//! Whether a failed request should be retried. Judges received responses and statuses a handler turned into an
-	//! exception alike; core knows only the generic statuses (IsRetryableStatus), a provider adds what its service
+	//! Whether a returned response or request error should be retried. Exceptions from attempts are terminal.
+	//! Core knows only request errors and generic statuses (IsRetryableStatus), a provider adds what its service
 	//! says in the body (e.g. an S3 error document whose code is retryable behind a final-looking status).
 	DUCKDB_API virtual bool ShouldRetry(const BaseRequest &request, const HTTPResponse &response);
 	//! Runs before every attempt with the 1-based attempt number and the configured maximum, e.g. to tag headers.
