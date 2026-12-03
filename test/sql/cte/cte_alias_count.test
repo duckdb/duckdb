@@ -1,0 +1,125 @@
+# name: test/sql/cte/cte_alias_count.test
+# description: Validate CTE column alias counts without rejecting partial alias lists
+# group: [cte]
+
+statement error
+WITH t(a, b, c) AS (SELECT 1) SELECT * FROM t;
+----
+WITH query "t" has 1 columns available but 3 columns specified
+
+statement error
+WITH t(a, b, c) AS MATERIALIZED (SELECT 1) SELECT * FROM t;
+----
+WITH query "t" has 1 columns available but 3 columns specified
+
+statement error
+WITH t(a, b, c) AS NOT MATERIALIZED (SELECT 1) SELECT * FROM t;
+----
+WITH query "t" has 1 columns available but 3 columns specified
+
+# Report the alias count instead of a missing column in the outer query.
+statement error
+WITH t(a, b, c) AS (SELECT 1) SELECT c FROM t;
+----
+WITH query "t" has 1 columns available but 3 columns specified
+
+statement error
+WITH RECURSIVE r(a, b) AS (
+    SELECT 1 UNION ALL SELECT a + 1 FROM r WHERE a < 3
+) SELECT * FROM r;
+----
+WITH query "r" has 1 columns available but 2 columns specified
+
+statement error
+WITH RECURSIVE r(a, b) AS MATERIALIZED (
+    SELECT 1 UNION ALL SELECT a + 1 FROM r WHERE a < 3
+) SELECT * FROM r;
+----
+WITH query "r" has 1 columns available but 2 columns specified
+
+statement error
+WITH RECURSIVE r(a, b) AS NOT MATERIALIZED (
+    SELECT 1 UNION ALL SELECT a + 1 FROM r WHERE a < 3
+) SELECT * FROM r;
+----
+WITH query "r" has 1 columns available but 2 columns specified
+
+# Validate aliases before binding a recursive term that references an excess alias.
+statement error
+WITH RECURSIVE r(a, b) AS (
+    SELECT 1 UNION ALL SELECT b + 1 FROM r WHERE a < 3
+) SELECT * FROM r;
+----
+WITH query "r" has 1 columns available but 2 columns specified
+
+statement error
+WITH RECURSIVE r(a, b) AS (
+    SELECT 1 UNION SELECT a + 1 FROM r WHERE a < 3
+) SELECT * FROM r;
+----
+WITH query "r" has 1 columns available but 2 columns specified
+
+statement error
+WITH RECURSIVE r(a, b) USING KEY (a) AS (
+    SELECT 1 UNION SELECT a + 1 FROM r WHERE a < 3
+) SELECT * FROM r;
+----
+WITH query "r" has 1 columns available but 2 columns specified
+
+# WITH RECURSIVE does not require a recursive UNION body.
+statement error
+WITH RECURSIVE t(a, b, c) AS (SELECT 1) SELECT * FROM t;
+----
+WITH query "t" has 1 columns available but 3 columns specified
+
+query II
+WITH t(a, b) AS (SELECT 1, 2) SELECT a, b FROM t;
+----
+1	2
+
+query IT
+WITH t(a) AS (SELECT 1, 'value' AS original) SELECT a, original FROM t;
+----
+1	value
+
+query IT
+WITH t(a) AS MATERIALIZED (SELECT 1, 'value' AS original) SELECT a, original FROM t;
+----
+1	value
+
+query IT
+WITH t(a) AS NOT MATERIALIZED (SELECT 1, 'value' AS original) SELECT a, original FROM t;
+----
+1	value
+
+query II rowsort
+WITH RECURSIVE r(a) AS (
+    SELECT 1, 10 AS payload
+    UNION ALL
+    SELECT a + 1, payload FROM r WHERE a < 3
+) SELECT a, payload FROM r;
+----
+1	10
+2	10
+3	10
+
+query II
+WITH t(a, a) AS (SELECT 1, 2) SELECT a, a_1 FROM t;
+----
+1	2
+
+# Unreferenced CTEs remain lazily bound.
+query I
+WITH t(a, b, c) AS (SELECT 1) SELECT 42;
+----
+42
+
+query I
+WITH t(a, b, c) AS MATERIALIZED (SELECT 1) SELECT 42;
+----
+42
+
+query I
+WITH t(a, b, c) AS NOT MATERIALIZED (SELECT 1) SELECT 42;
+----
+42
