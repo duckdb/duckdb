@@ -130,6 +130,18 @@ void SequenceCatalogEntry::ReplayValue(uint64_t v_usage_count, int64_t v_counter
 	}
 }
 
+bool SequenceCatalogEntry::IsDroppedOrReplaced() {
+	D_ASSERT(set);
+	lock_guard<mutex> lock(set->GetCatalogLock());
+	// committed versions come first in the version chain, a version of a running transaction can only be on top
+	const CatalogEntry *latest = this;
+	while (latest->HasParent() && latest->Parent().timestamp < TRANSACTION_ID_START) {
+		latest = &latest->Parent();
+	}
+	// a drop adds a DELETED_ENTRY, an altered version shares the state of this one, a replacement brings its own
+	return latest->type != CatalogType::SEQUENCE_ENTRY || latest->Cast<SequenceCatalogEntry>().state != state;
+}
+
 optional<int64_t> SequenceCatalogEntry::GetExhaustedCounter() const {
 	if (!temporary) {
 		// storage versions prior to v2.0.0 derive the last value from the counter, which this counter does not allow
