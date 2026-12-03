@@ -1,3 +1,4 @@
+#include "duckdb/common/types/string.hpp"
 #include "duckdb/main/client_config.hpp"
 
 #include "duckdb/common/file_system.hpp"

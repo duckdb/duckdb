@@ -1,3 +1,6 @@
+#include "duckdb/common/vector_operations/ternary_executor.hpp"
+#include "duckdb/common/vector_operations/binary_executor.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
 #include "include/icu-datesub.hpp"
 #include "include/icu-datefunc.hpp"
 

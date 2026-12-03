@@ -1,3 +1,4 @@
+#include "duckdb/common/types/geometry.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/map_vector.hpp"
 #include "duckdb/common/vector/variant_vector.hpp"

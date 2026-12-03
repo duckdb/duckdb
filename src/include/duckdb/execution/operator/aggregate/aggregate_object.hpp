@@ -9,7 +9,7 @@
 #pragma once
 
 #include "duckdb/execution/expression_executor.hpp"
-#include "duckdb/function/aggregate_function.hpp"
+#include "duckdb/function/aggregate_function_decl.hpp"
 
 namespace duckdb {
 

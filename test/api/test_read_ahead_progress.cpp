@@ -1,3 +1,4 @@
+#include "duckdb/function/table_function_input.hpp"
 #include "catch.hpp"
 #include "duckdb/common/multi_file/table_function_multi_file.hpp"
 #include "duckdb/parallel/scan_read_ahead.hpp"

@@ -1,3 +1,4 @@
+#include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/optimizer/statistics_propagator.hpp"
 
 #include "duckdb/execution/expression_executor.hpp"

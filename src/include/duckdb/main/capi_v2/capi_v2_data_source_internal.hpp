@@ -8,8 +8,9 @@
 
 #pragma once
 
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/main/capi_v2/capi_v2_internal.hpp"
-#include "duckdb/function/table_function.hpp"
+#include "duckdb/function/table_function_decl.hpp"
 #include "duckdb/planner/expression.hpp"
 
 namespace duckdb::capiv2 {

@@ -1,3 +1,4 @@
+#include "duckdb/common/vector/string_vector.hpp"
 #include "duckdb/main/capi/capi_internal.hpp"
 #include "duckdb/parser/parsed_data/create_type_info.hpp"
 #include "duckdb/common/type_visitor.hpp"

@@ -1,3 +1,7 @@
+#include "duckdb/common/array.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
+#include "duckdb/function/table_function_input.hpp"
+#include "duckdb/execution/expression_executor_state.hpp"
 #include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/common/string_util.hpp"

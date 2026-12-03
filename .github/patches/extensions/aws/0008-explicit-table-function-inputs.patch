@@ -1,0 +1,60 @@
+--- a/src/cloudformation_stack_resource.cpp
++++ b/src/cloudformation_stack_resource.cpp
+@@ -8,6 +8,7 @@
+ #include "duckdb/common/types/value.hpp"
+ #include "duckdb/common/vector_operations/unary_executor.hpp"
+ #include "duckdb/function/scalar_function.hpp"
++#include "duckdb/function/table_function_input.hpp"
+ #include "duckdb/main/connection.hpp"
+ #include "duckdb/main/database.hpp"
+ #include "duckdb/main/query_result.hpp"
+--- a/src/s3_metadata_functions.cpp
++++ b/src/s3_metadata_functions.cpp
+@@ -6,6 +6,7 @@
+
+ #include "duckdb/common/exception.hpp"
+ #include "duckdb/common/string_util.hpp"
++#include "duckdb/function/table_function_input.hpp"
+ #include "duckdb/main/database.hpp"
+ #include "duckdb/main/extension/extension_loader.hpp"
+
+--- a/src/s3_resource.cpp
++++ b/src/s3_resource.cpp
+@@ -3,6 +3,7 @@
+ #include "duckdb/common/exception.hpp"
+ #include "duckdb/common/types/uuid.hpp"
+ #include "duckdb/common/types/value.hpp"
++#include "duckdb/function/table_function_input.hpp"
+ #include "duckdb/main/connection.hpp"
+ #include "duckdb/main/database.hpp"
+ #include "duckdb/main/extension/extension_loader.hpp"
+--- a/src/s3tables_resource.cpp
++++ b/src/s3tables_resource.cpp
+@@ -6,6 +6,7 @@
+ #include "duckdb/common/string_util.hpp"
+ #include "duckdb/common/types/uuid.hpp"
+ #include "duckdb/common/types/value.hpp"
++#include "duckdb/function/table_function_input.hpp"
+ #include "duckdb/main/connection.hpp"
+ #include "duckdb/main/database.hpp"
+ #include "duckdb/main/extension/extension_loader.hpp"
+--- a/src/system_tables_functions.cpp
++++ b/src/system_tables_functions.cpp
+@@ -5,6 +5,7 @@
+ #include "duckdb/common/exception.hpp"
+ #include "duckdb/common/string_util.hpp"
+ #include "duckdb/common/types/value.hpp"
++#include "duckdb/function/table_function_input.hpp"
+ #include "duckdb/main/connection.hpp"
+ #include "duckdb/main/database.hpp"
+ #include "duckdb/main/extension/extension_loader.hpp"
+--- a/src/system_tables_resource.cpp
++++ b/src/system_tables_resource.cpp
+@@ -3,6 +3,7 @@
+ #include "duckdb/common/exception.hpp"
+ #include "duckdb/common/string_util.hpp"
+ #include "duckdb/common/types/value.hpp"
++#include "duckdb/function/table_function_input.hpp"
+ #include "duckdb/main/connection.hpp"
+ #include "duckdb/main/database.hpp"
+ #include "duckdb/main/extension/extension_loader.hpp"

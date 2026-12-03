@@ -15,7 +15,7 @@
 #include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/common/unique_ptr.hpp"
 #include "duckdb/common/helper.hpp"
-#include "duckdb/function/scalar_function.hpp"
+#include "duckdb/function/scalar_function_decl.hpp"
 #include "duckdb/common/types/variant/variant_binary_decoder.hpp"
 
 namespace duckdb {

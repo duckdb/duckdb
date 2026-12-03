@@ -1,3 +1,4 @@
+#include "duckdb/function/scalar_function_helpers.hpp"
 #include "core_functions/scalar/date_functions.hpp"
 #include "duckdb/common/types/interval.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"

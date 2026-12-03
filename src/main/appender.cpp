@@ -1,3 +1,4 @@
+#include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/main/appender.hpp"
 
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"

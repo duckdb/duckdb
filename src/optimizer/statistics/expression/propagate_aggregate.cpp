@@ -1,3 +1,4 @@
+#include "duckdb/function/aggregate_state.hpp"
 #include "duckdb/optimizer/statistics_propagator.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"

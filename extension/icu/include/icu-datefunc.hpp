@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/common/enums/date_part_specifier.hpp"
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/execution/expression_executor_state.hpp"

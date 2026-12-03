@@ -1,3 +1,5 @@
+#include "duckdb/common/vector_operations/unary_executor.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
 #include "include/icu-datetrunc.hpp"
 #include "include/icu-datefunc.hpp"
 

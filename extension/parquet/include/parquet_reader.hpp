@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/function/table_function_input.hpp"
 #include <stdint.h>
 #include <exception>
 #include <atomic>

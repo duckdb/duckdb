@@ -1,3 +1,4 @@
+#include "duckdb/function/table_function_decl.hpp"
 #include "catch.hpp"
 #include "logical_plan_sql_export_test_helpers.hpp"
 #include "duckdb/catalog/catalog.hpp"

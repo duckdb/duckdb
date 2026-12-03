@@ -1,3 +1,4 @@
+#include "duckdb/function/aggregate_function_input.hpp"
 #include "duckdb/function/window/window_segment_tree.hpp"
 
 #include "duckdb/common/error_data.hpp"

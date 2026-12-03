@@ -1,3 +1,4 @@
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/common/multi_file/base_file_reader.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
 #include "duckdb/parallel/async_result.hpp"

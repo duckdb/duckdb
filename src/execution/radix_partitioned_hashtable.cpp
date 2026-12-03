@@ -1,3 +1,4 @@
+#include "duckdb/function/aggregate_state.hpp"
 #include "duckdb/execution/radix_partitioned_hashtable.hpp"
 #include "duckdb/execution/radix_ht_sink_state.hpp"
 #include "duckdb/execution/radix_ht_adaptivity.hpp"

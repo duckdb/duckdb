@@ -1,3 +1,4 @@
+#include "duckdb/execution/expression_executor_state.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"

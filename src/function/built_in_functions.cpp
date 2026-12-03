@@ -1,3 +1,5 @@
+#include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/function/built_in_functions.hpp"
 
 #include "duckdb/catalog/catalog.hpp"

@@ -1,3 +1,4 @@
+#include "duckdb/common/vector_operations/unary_executor.hpp"
 #include "core_functions/scalar/blob_functions.hpp"
 #include "duckdb/common/types/blob.hpp"
 

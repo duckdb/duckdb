@@ -1,3 +1,4 @@
+#include "duckdb/function/aggregate_function_helpers.hpp"
 #include "sql_export_test_helpers.hpp"
 #include "catch.hpp"
 #include "test_helpers.hpp"

@@ -1,3 +1,4 @@
+#include "duckdb/function/scalar_function_set.hpp"
 #include "duckdb/function/scalar/variant_path_function.hpp"
 
 namespace duckdb {

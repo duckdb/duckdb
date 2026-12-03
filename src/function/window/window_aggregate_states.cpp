@@ -1,3 +1,5 @@
+#include "duckdb/function/aggregate_state.hpp"
+#include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/function/window/window_aggregate_states.hpp"
 
 namespace duckdb {

@@ -1,3 +1,4 @@
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/function/table/system_functions.hpp"
 #include "duckdb/common/atomic.hpp"
 #include "duckdb/storage/external_file_cache/external_file_cache.hpp"
