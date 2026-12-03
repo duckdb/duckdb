@@ -1401,7 +1401,7 @@ TEST_CASE("Disabling external file cache clears ObjectCache sentinels", "[extern
 	}
 	SECTION("replacement metadata is uninitialized despite having block placeholders") {
 		auto replacement = cache.GetOrCreateCachedFile(test_file.GetPath());
-		cache.AcquireBlocks(*replacement, 0, block_size, block_size);
+		cache.AcquireBlocks(*replacement, 0, block_size, block_size, block_size);
 	}
 	if (!handle) {
 		handle = cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(test_file.GetPath()),
