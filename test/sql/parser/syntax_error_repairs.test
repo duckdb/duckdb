@@ -53,11 +53,11 @@ SELECT * FROM (SELECT a FROM t ORDER BY a WHERE b > 1) x
 ----
 WHERE must come before ORDER BY
 
-# no move makes these parse, so none is suggested
+# no move makes this parse: it is two statements, which a recovery rule says
 statement error
 SELECT 1 SELECT 2
 ----
-syntax error at or near "SELECT"
+<REGEX>:(?s).*syntax error at or near "SELECT"\ntwo statements must be separated by a semicolon \(;\)\n\nLINE \d+:.*
 
 # the keyword a clause would be moved in front of has to stay a keyword: here OVER would become an alias
 statement error
@@ -158,29 +158,29 @@ CREATE TABLE t3(order INTEGER, group VARCHAR)
 ----
 <REGEX>:(?s).*\nORDER is a keyword; if it is meant as a name here, quote it: "order"\n\nLINE 1:.*
 
-# ... not about the same word where it parses as the keyword (array[1] is a list, or the first element of a column) ...
+# ... and about the same word only that it is quoted wherever else it is a name, not where that is (array[1] is a list, or the first element of a column) ...
 statement error
 WITH q(order, "array") AS (VALUES (1, [9])) SELECT order, array[1] FROM q
 ----
-<REGEX>:(?s).*syntax error at or near "order"\nORDER is a keyword; if it is meant as a name here, quote it: "order"\n\nLINE 1:.*
+<REGEX>:(?s).*syntax error at or near "order"\nORDER is a keyword; if it is meant as a name here, quote it: "order" \(and wherever else it is used as a name\)\n\nLINE 1:.*
 
 statement error
 WITH q(array) AS (VALUES ([9])) SELECT len(array), CAST(NULL AS INTEGER ARRAY), array[1] FROM q
 ----
-<REGEX>:(?s).*\nARRAY is a keyword; if it is meant as a name here, quote it: "array"\n\nLINE 1:.*
+<REGEX>:(?s).*\nARRAY is a keyword; if it is meant as a name here, quote it: "array" \(and wherever else it is used as a name\)\n\nLINE 1:.*
 
 # ... however often it occurs ...
 statement error
 WITH q(array) AS (VALUES ([9])) SELECT len(array), CAST(NULL AS INTEGER ARRAY), CAST(NULL AS INTEGER ARRAY), CAST(NULL AS INTEGER ARRAY), CAST(NULL AS INTEGER ARRAY), CAST(NULL AS INTEGER ARRAY), CAST(NULL AS INTEGER ARRAY), CAST(NULL AS INTEGER ARRAY), CAST(NULL AS INTEGER ARRAY), CAST(NULL AS INTEGER ARRAY), CAST(NULL AS INTEGER ARRAY), CAST(NULL AS INTEGER ARRAY), CAST(NULL AS INTEGER ARRAY), CAST(NULL AS INTEGER ARRAY), CAST(NULL AS INTEGER ARRAY), CAST(NULL AS INTEGER ARRAY), CAST(NULL AS INTEGER ARRAY), array[1] FROM q
 ----
-<REGEX>:(?s).*\nARRAY is a keyword; if it is meant as a name here, quote it: "array"\n\nLINE 1:.*
+<REGEX>:(?s).*\nARRAY is a keyword; if it is meant as a name here, quote it: "array" \(and wherever else it is used as a name\)\n\nLINE 1:.*
 
-# ... and not about a name that is declared in another scope: the first keyword is named, the DESC of the ORDER BY is
+# ... and no more about a name that is declared in another scope: the first keyword is named, the DESC of the ORDER BY is
 # an error of its own once that one is quoted
 statement error
 WITH q(desc) AS (VALUES (0)) SELECT x FROM (VALUES (1), (2)) AS t(x) ORDER BY DESC
 ----
-<REGEX>:(?s).*syntax error at or near "desc"\nDESC is a keyword; if it is meant as a name here, quote it: "desc"\n\nLINE 1:.*
+<REGEX>:(?s).*syntax error at or near "desc"\nDESC is a keyword; if it is meant as a name here, quote it: "desc" \(and wherever else it is used as a name\)\n\nLINE 1:.*
 
 statement error
 WITH q("desc") AS (VALUES (0)) SELECT x FROM (VALUES (1), (2)) AS t(x) ORDER BY DESC
@@ -230,7 +230,7 @@ Expected an expression
 statement error
 SELECT a end FROM t
 ----
-syntax error at or near "end"
+<REGEX>:(?s).*syntax error at or near "end"\n\nLINE \d+:.*
 
 # A keyword is a word that was written on purpose: it is not replaced by the keyword the grammar accepts in its
 # place. What the grammar expects is listed.

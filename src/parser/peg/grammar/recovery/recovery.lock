@@ -38,7 +38,7 @@ ColumnPrimaryKeyWithColumnList: ColumnDefinition=d57e257954 Identifier=de5e09028
 CommaJoinWithOn: List=575cabf866 TableRef=8fa029bc6e
 ConstraintWithoutName: -
 CopyOptionWithEquals: Identifier=de5e09028c StringLiteral=14130fce25
-CopyOptionsWithoutParentheses: BaseTableName=a6eaa179a5 InsertColumnList=0b86bdd948 StringLiteral=14130fce25
+CopyOptionsWithoutParentheses: BaseTableName=a6eaa179a5 InsertColumnList=0b86bdd948 SpecializedOption=ecd14a205c StringLiteral=14130fce25
 CopyQueryWithoutParentheses: -
 CopyTableInto: BaseTableName=a6eaa179a5
 CopyWithoutDirection: BaseTableName=a6eaa179a5 StringLiteral=14130fce25
@@ -218,6 +218,7 @@ SetIntersectClause (1): MissingSemicolon
 SetStatement (1): MissingSemicolon
 SetopClause (1): MissingSemicolon
 SimpleSelect (1): MissingSemicolon
+SpecializedOption (1): CopyOptionsWithoutParentheses
 Statement (1): MissingSemicolon
 StringLiteral (14): AttachWithoutAs CopyOptionWithEquals CopyOptionsWithoutParentheses CopyWithoutDirection InWithoutParentheses InsertValuesWithoutKeyword InsertWithoutTable IsWithValue LikeBeforeNot ListLiteralWithArray ListLiteralWithBraces NamedBindParameter ValuesStatementWithoutParentheses ValuesWithoutParentheses
 TableRef (2): CommaJoinWithOn PivotGroupByBeforeUsing

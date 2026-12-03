@@ -573,13 +573,13 @@ TOP ... PERCENT is not supported: LIMIT n% at the end of the query limits the sh
 statement error
 SELECT 1 AS a WHERE a > 1 UNION ALL SELECT c FROM t2 FROM t
 ----
-syntax error at or near
+<REGEX>:(?s).*syntax error at or near "FROM"\n\nLINE \d+:.*
 
 # intended: none
 statement error
 SELECT 1 UNION ALL SELECT c FROM t2 WHERE c > 1 FROM t
 ----
-syntax error at or near
+<REGEX>:(?s).*syntax error at or near "FROM"\n\nLINE \d+:.*
 
 # intended: SELECT c FROM t2 UNION ALL SELECT c FROM t WHERE c > 1
 statement error
@@ -684,7 +684,7 @@ FIRST and LAST cannot be combined here: use only one of them
 statement error
 SELECT a FROM t WHERE c BETWEEN 1 OR 5
 ----
-syntax error at or near "OR"
+<REGEX>:(?s).*syntax error at or near "OR"\n\nLINE \d+:.*
 
 # intended: none
 statement error

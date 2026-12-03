@@ -139,7 +139,7 @@ a WITH clause must be followed by the statement that uses it, e.g. SELECT ... FR
 statement error
 WITH a AS (WITH b AS (SELECT 1)) SELECT * FROM a
 ----
-syntax error at or near ")"
+<REGEX>:(?s).*syntax error at or near "\)"\n\nLINE \d+:.*
 
 # CteBeforeOtherStatement
 

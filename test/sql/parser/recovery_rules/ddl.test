@@ -164,7 +164,7 @@ the columns of a key go in parentheses, write (a)
 statement error
 CREATE TABLE x (a INT, b INT, PRIMARY KEY a, b)
 ----
-syntax error at or near "a"
+<REGEX>:(?s).*syntax error at or near "a"\nExpected "\("\n\nLINE \d+:.*
 
 statement error
 CREATE TABLE nothere.x (a INT, PRIMARY KEY (a))

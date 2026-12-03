@@ -284,7 +284,7 @@ NOT comes before ILIKE, write NOT ILIKE
 statement error
 SELECT a FROM t WHERE b LIKE NOT c
 ----
-syntax error at or near "c"
+<REGEX>:(?s).*syntax error at or near "c"\nExpected one of: "\(", "EXISTS"\n\nLINE \d+:.*
 
 statement error
 SELECT a FROM t WHERE b NOT LIKE 'x'
@@ -354,7 +354,7 @@ DISTINCT comes before the argument, write (DISTINCT c + 1)
 statement error
 SELECT string_agg(a, b DISTINCT) FROM t
 ----
-syntax error at or near "DISTINCT"
+<REGEX>:(?s).*syntax error at or near "DISTINCT"\n\nLINE \d+:.*
 
 statement error
 SELECT count(DISTINCT a) FROM t

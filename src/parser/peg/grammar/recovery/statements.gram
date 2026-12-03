@@ -15,8 +15,11 @@ SelectTop <- 'SELECT' DistinctClause? @ 'TOP' NumberLiteral => "TOP is not suppo
 # With the number in parentheses the parser reads a call of a function top; what follows it here cannot follow a call.
 # fires: SELECT TOP (3) * FROM t
 # fires: SELECT TOP (3) t.a FROM t
+# fires: SELECT TOP (3) a + 1 FROM t
+# fires: SELECT TOP (3) count(*) FROM t
+# fires: SELECT TOP (3) a AS x FROM t
 # valid: SELECT * FROM t LIMIT 3 -- instead: there is no TOP
-SelectTopParentheses <- 'SELECT' DistinctClause? @ 'TOP' '(' NumberLiteral ')' ('*' ('FROM' / ',') / Identifier '.') => "TOP is not supported: LIMIT at the end of the query limits the number of rows; a branch of a set operation such as UNION needs parentheses around it to have a LIMIT of its own"
+SelectTopParentheses <- 'SELECT' DistinctClause? @ 'TOP' '(' NumberLiteral ')' ('*' ('FROM' / ',') / Identifier ('.' / '(' / 'AS' / '+' / '-' / '*' / '/' / '||')) => "TOP is not supported: LIMIT at the end of the query limits the number of rows; a branch of a set operation such as UNION needs parentheses around it to have a LIMIT of its own"
 
 # fires: SELECT * FROM t LIMIT 5, 10
 # valid: SELECT * FROM t LIMIT 10 OFFSET 5

@@ -1087,16 +1087,23 @@ TEST_CASE("What a syntax error hint says to write parses and binds on a schema",
 	idx_t bound = 0;
 	for (auto &path : files) {
 		for (auto &sql : ReadErrorStatements(path)) {
-			auto result = con.Query(sql);
-			if (!result->HasError()) {
+			// The statement is only parsed. Nothing of a test file is run here: a statement that fails in its own
+			// test for another reason than its syntax (a file or a table that is not there) may run on this schema.
+			ErrorData error;
+			try {
+				con.ExtractStatements(sql);
+			} catch (std::exception &ex) {
+				error = ErrorData(ex);
+			}
+			if (!error.HasError()) {
 				continue;
 			}
-			auto info = result->GetErrorObject().ExtraInfo();
+			auto info = error.ExtraInfo();
 			// A replacement that does not parse where it was applied is a bug of the rule or of the repair: the parser
 			// only withholds it, so it is caught here.
 			auto suppressed_entry = info.find("suggestion_suppressed");
 			if (suppressed_entry != info.end() && suppressed_entry->second == "the suggestion does not parse") {
-				suppressed.insert(sql + "  =>  " + result->GetError());
+				suppressed.insert(sql + "  =>  " + error.Message());
 			}
 			auto suggested = info.find("suggested_statements");
 			if (suggested == info.end()) {
@@ -2429,6 +2436,17 @@ TEST_CASE("A repair that is one of several or may change what the statement mean
 	    {"CREATE REPLACE VIEW v AS SELECT 1", "Missing \"OR\""},
 	    {"SELECT * FROM a STRAIGHT_JOIN orders ON a.x = orders.x", "Missing \"JOIN\""},
 	    {"DELETE FROM orders OUTPUT deleted.x", "Expected one of: \";\", \"RETURNING\", \"USING\", \"WHERE\""},
+	    // a keyword that is missing between two keywords, of which the statement parses without the first one as well
+	    {"CREATE OR TABLE x (a INT)", "Missing \"REPLACE\""},
+	    {"CREATE OR VIEW v AS SELECT 1", "Missing \"REPLACE\""},
+	    // a misspelled keyword of an item that may be an alias in front of a forgotten comma: 'x' AS s, or 'x' AS aas,
+	    // s
+	    {"SELECT 'x' AAS s", "Did you mean \"AS\"?"},
+	    {"SELECT a ASS b, c FROM t", "Did you mean \"AS\"?"},
+	    {"SELECT count(*) OVEER () FROM t", "Did you mean \"OVER\"?"},
+	    // a closing bracket that closes nothing is named where a name would fit as well
+	    {"SELECT 1)", "This closing parenthesis \")\" has no opening \"(\" before it"},
+	    {"SELECT a FROM t) WHERE a > 1", "This closing parenthesis \")\" has no opening \"(\" before it"},
 	    // a clause that may belong to a set operation as a whole is not moved into its last branch
 	    {"SELECT a FROM t1 UNION SELECT a FROM t2 LIMIT 3 WHERE a > 1", "WHERE must come before LIMIT"},
 	    {"SELECT a FROM t1 UNION ALL SELECT a FROM t2 ORDER BY a WHERE a > 1", "WHERE must come before ORDER BY"},
@@ -2471,7 +2489,10 @@ TEST_CASE("A repair that is one of several or may change what the statement mean
 	    {"SELECT a FROM t WHERE a BETWEEN 1 5", "Missing \"AND\"", "SELECT a FROM t WHERE a BETWEEN 1 AND 5"},
 	    {"SELECT a FORM t", "Did you mean \"FROM\"?", "SELECT a FROM t"},
 	    {"SELECT a FROM t ORDER BBY a", "Did you mean \"BY\"?", "SELECT a FROM t ORDER BY a"},
-	    {"SELECT 'x' AAS s", "Did you mean \"AS\"?", "SELECT 'x' AS s"},
+	    {"WITH c AAS (SELECT 1) SELECT * FROM c", "Did you mean \"AS\"?", "WITH c AS (SELECT 1) SELECT * FROM c"},
+	    // a misspelled keyword that starts a clause is no alias in front of a forgotten comma: the statement would
+	    // lack the clause that the tokens behind it are written for
+	    {"SELECT a, b form t", "Did you mean \"FROM\"?", "SELECT a, b FROM t"},
 	    {"SELECT a FROM t GROUPBY a", "Did you mean \"GROUP BY\"?", "SELECT a FROM t GROUP BY a"},
 	    {"SELECT a FROM t GR OUP BY a", "Did you mean \"GROUP\"?", "SELECT a FROM t GROUP BY a"},
 	    {"a, b FROM t", "Missing \"SELECT\"", "SELECT a, b FROM t"},
@@ -2508,6 +2529,19 @@ TEST_CASE("A repair that is one of several or may change what the statement mean
 		REQUIRE(statements.size() == 1);
 		REQUIRE(statements[0] == test_case.statement);
 	}
+
+	// The search for the place of a misplaced clause parses a bounded number of tokens. In a statement of thousands
+	// of tokens it stops before every place is tried: the move it found is named and not suggested.
+	string items;
+	for (idx_t i = 0; i < 700; i++) {
+		items += "a + " + to_string(i) + " AS c" + to_string(i) + ", ";
+	}
+	auto short_error = fail("SELECT a + 1 AS c1, b FROM t LIMIT 3 ORDER BY 1");
+	CHECK(hint_of(short_error) == "ORDER BY must come before LIMIT");
+	CHECK(short_error.ExtraInfo().count("suggested_statements") == 1);
+	auto long_error = fail("SELECT " + items + "b FROM t LIMIT 3 ORDER BY 1");
+	CHECK(hint_of(long_error) == "ORDER BY must come before LIMIT");
+	CHECK(long_error.ExtraInfo().count("suggested_statements") == 0);
 }
 
 namespace {
@@ -2525,32 +2559,24 @@ string NestStatement(const string &open, const string &core, const string &close
 	return sql;
 }
 
-struct NestedError {
-	string message;
-	double seconds = 0;
-};
-
-NestedError FailNestedStatement(Connection &con, const string &sql) {
-	NestedError result;
-	auto start = std::chrono::steady_clock::now();
+//! The message of the syntax error of a statement
+string FailNestedStatement(Connection &con, const string &sql) {
 	auto query_result = con.Query(sql);
-	result.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
 	REQUIRE(query_result->HasError());
 	REQUIRE(query_result->GetErrorObject().Type() == ExceptionType::PARSER);
-	result.message = query_result->GetError();
-	return result;
+	return query_result->GetError();
 }
 
 } // namespace
 
-TEST_CASE("The error of a deeply nested statement costs time in proportion to its length", "[api][grammar_extension]") {
+TEST_CASE("The error of a deeply nested statement is found at any depth", "[api][grammar_extension]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(*con.Query("CREATE TABLE t(\"order\" INTEGER, a INTEGER, b INTEGER)"));
-	// These statements fail in milliseconds (0.1 to 13 ms each in a release build at depth 200). A walk that visits a
-	// nested query twice per level doubles its time with every level: at depth 30 it would take minutes, so the
-	// generous limit only has to tell milliseconds from that, also in a sanitizer build on a busy machine.
-	const double limit_seconds = 20;
+	// A walk that visits a nested query twice per level doubles its work with every level, and one that parses the
+	// statement once per level multiplies it by the depth. With the first, none of these statements returns at depth
+	// 100 or 200: the test does not end. No time is measured, so the test says the same on every machine and in
+	// every build type.
 	for (idx_t depth : {30, 100, 200}) {
 		INFO("depth " << depth);
 		vector<string> failing;
@@ -2612,9 +2638,8 @@ TEST_CASE("The error of a deeply nested statement costs time in proportion to it
 		failing.push_back("SELECT a FROM t WHERE " + condition + " AND");
 		for (auto &sql : failing) {
 			INFO(sql);
-			auto error = FailNestedStatement(con, sql);
-			REQUIRE(StringUtil::Contains(error.message, "syntax error"));
-			REQUIRE(error.seconds < limit_seconds);
+			auto message = FailNestedStatement(con, sql);
+			REQUIRE(StringUtil::Contains(message, "syntax error"));
 		}
 	}
 }

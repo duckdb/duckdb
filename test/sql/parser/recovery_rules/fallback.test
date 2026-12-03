@@ -34,7 +34,7 @@ two statements must be separated by a semicolon (;)
 statement error
 SELECT 1 SELECT 2 FROM
 ----
-syntax error at or near "SELECT"
+<REGEX>:(?s).*syntax error at or near "SELECT"\n\nLINE \d+:.*
 
 statement error
 SELECT a FROM t GO
@@ -44,7 +44,7 @@ Table with name t does not exist
 statement error
 SHOW CREATE TABLE x
 ----
-syntax error at or near "CREATE"
+<REGEX>:(?s).*syntax error at or near "CREATE"\n\nLINE \d+:.*
 
 statement ok
 SELECT 1; SELECT 2

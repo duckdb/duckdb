@@ -63,6 +63,18 @@ COPY s.t (a, b) FROM 'x.csv' DELIM '|'
 ----
 DELIM is an option that goes in parentheses: (FORMAT csv, HEADER)
 
+# behind options that are valid without parentheses
+
+statement error
+COPY t TO 'x.csv' WITH HEADER FORMAT csv
+----
+FORMAT is an option that goes in parentheses: (FORMAT csv, HEADER)
+
+statement error
+COPY t FROM 'x.csv' CSV, HEADER DELIM '|'
+----
+DELIM is an option that goes in parentheses: (FORMAT csv, HEADER)
+
 # the options are in parentheses; the older form of a few options is valid without them
 
 statement error
@@ -130,6 +142,9 @@ the options of ATTACH go in parentheses, write (READ_WRITE)
 
 statement ok
 ATTACH ':memory:' AS read_only
+
+statement ok
+DETACH read_only
 
 # PivotForWithoutIn
 

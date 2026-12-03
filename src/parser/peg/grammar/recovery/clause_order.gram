@@ -35,12 +35,14 @@ OverWithoutParentheses <- 'OVER' @ ('PARTITION' / 'ORDER') 'BY' => "a window def
 # fires: SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN 1 PRECEDING AND CURRENT) FROM t
 # fires: SELECT sum(a) OVER (ORDER BY a ROWS CURRENT) FROM t
 # fires: SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN CURRENT AND 1 FOLLOWING) FROM t
+# fires: SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN CURRENT AND CURRENT) FROM t
 # valid: SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM t
-FrameCurrentWithoutRow <- RecoveryFrameStart ('BETWEEN' (FrameBound 'AND')?)? @ 'CURRENT' & ('AND' FrameBound (')' / 'EXCLUDE') / ')' / 'EXCLUDE') => "CURRENT is followed by ROW" -> "CURRENT ROW"
+FrameCurrentWithoutRow <- RecoveryFrameStart ('BETWEEN' (FrameBound 'AND')?)? @ 'CURRENT' & ('AND' (FrameBound / 'CURRENT' / 'UNBOUNDED') (')' / 'EXCLUDE') / ')' / 'EXCLUDE') => "CURRENT is followed by ROW" -> "CURRENT ROW"
 
 # fires: SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN UNBOUNDED AND CURRENT ROW) FROM t
+# fires: SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN UNBOUNDED AND UNBOUNDED) FROM t
 # valid: SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM t
-FrameUnboundedWithoutDirection <- RecoveryFrameStart 'BETWEEN' @ 'UNBOUNDED' & 'AND' FrameBound (')' / 'EXCLUDE') => "UNBOUNDED needs a direction" -> "UNBOUNDED PRECEDING"
+FrameUnboundedWithoutDirection <- RecoveryFrameStart 'BETWEEN' @ 'UNBOUNDED' & 'AND' (FrameBound / 'CURRENT' / 'UNBOUNDED') (')' / 'EXCLUDE') => "UNBOUNDED needs a direction" -> "UNBOUNDED PRECEDING"
 
 # fires: SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN CURRENT ROW AND UNBOUNDED) FROM t
 # valid: SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) FROM t

@@ -11,8 +11,9 @@ CopyTableInto <- 'COPY' BaseTableName @ 'INTO' => "COPY takes TO or FROM, not IN
 # fires: COPY t TO 'x.csv' FORMAT csv
 # fires: COPY t TO 'x.csv' WITH FORMAT csv, HEADER
 # fires: COPY (SELECT 1) TO 'x.csv' COMPRESSION gzip
+# fires: COPY t TO 'x.csv' WITH HEADER FORMAT csv
 # valid: COPY t TO 'x.csv' (FORMAT csv, HEADER)
-CopyOptionsWithoutParentheses <- ('COPY' BaseTableName InsertColumnList? ('TO' / 'FROM') / ')' 'TO' / 'EXPORT' 'DATABASE') StringLiteral 'WITH'? @ option:('FORMAT' / 'DELIM' / 'COMPRESSION' / 'PARTITION_BY') => "{option} is an option that goes in parentheses: (FORMAT csv, HEADER)"
+CopyOptionsWithoutParentheses <- ('COPY' BaseTableName InsertColumnList? ('TO' / 'FROM') / ')' 'TO' / 'EXPORT' 'DATABASE') StringLiteral 'WITH'? (SpecializedOption ','?)* @ option:('FORMAT' / 'DELIM' / 'COMPRESSION' / 'PARTITION_BY') => "{option} is an option that goes in parentheses: (FORMAT csv, HEADER)"
 
 # fires: COPY t TO 'x.csv' (FORMAT = csv)
 # valid: COPY t TO 'x.csv' (FORMAT csv)

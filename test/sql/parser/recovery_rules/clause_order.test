@@ -137,7 +137,7 @@ Table with name t does not exist
 statement error
 SELECT sum(a) OVER () filter FROM t
 ----
-syntax error at or near "filter"
+<REGEX>:(?s).*syntax error at or near "filter"\nMissing ","\n\nLINE \d+:.*
 
 # OverWithoutParentheses
 
@@ -190,7 +190,24 @@ SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM t
 ----
 Table with name t does not exist
 
+# the same mistake twice: the rule gives its message, and what to write is not said for a statement that has another error
+
+statement error
+SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN CURRENT AND CURRENT) FROM t
+----
+<REGEX>:(?s).*syntax error at or near "CURRENT"\nCURRENT is followed by ROW\n\nLINE 1:.*
+
 # FrameUnboundedWithoutDirection
+
+statement error
+SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN UNBOUNDED AND UNBOUNDED) FROM t
+----
+<REGEX>:(?s).*syntax error at or near "UNBOUNDED"\nUNBOUNDED needs a direction\n\nLINE 1:.*
+
+statement error
+SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN UNBOUNDED AND CURRENT) FROM t
+----
+<REGEX>:(?s).*syntax error at or near "UNBOUNDED"\nUNBOUNDED needs a direction\n\nLINE 1:.*
 
 statement error
 SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN UNBOUNDED AND CURRENT ROW) FROM t

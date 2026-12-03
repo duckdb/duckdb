@@ -19,7 +19,7 @@ SELECT top.minus, dsc, tran FROM top
 statement error
 SELECT TOP 10 * FROM t
 ----
-syntax error at or near "TOP"
+<REGEX>:(?s).*syntax error at or near "TOP"\nTOP is not supported: LIMIT at the end of the query limits the number of rows; .*\n\nLINE \d+:.*
 
 # {name} in a replacement is the text that the element of that name matched
 statement error
@@ -48,7 +48,7 @@ TOP ... WITH TIES is not supported
 statement error
 SELECT a FROM t GROUP BY a HAVING count(*) > 1 ORDER BY
 ----
-syntax error at end of input
+<REGEX>:(?s).*syntax error at end of input\nThe statement is incomplete\. Expected one of: "ALL", an expression\n\nLINE \d+:.*
 
 # a token that is written twice is reported before any recovery rule
 statement error
@@ -100,7 +100,7 @@ Expected "NULL"
 statement error
 SELECT a FROM t ORDER BY a, b ON
 ----
-syntax error at or near "ON"
+<REGEX>:(?s).*syntax error at or near "ON"\n\nLINE \d+:.*
 
 # a misspelled keyword is named, not split into a keyword and a name
 statement error

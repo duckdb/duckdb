@@ -47,12 +47,12 @@ Expected one of: "(", ";", "FROM", "RETURNING", "WHERE", a column name
 statement error
 SELECT a, b desc FROM t
 ----
-syntax error at or near "desc"
+<REGEX>:(?s).*syntax error at or near "desc"\n\nLINE \d+:.*
 
 statement error
 SELECT a FROM t b LIKE 'x%'
 ----
-syntax error at or near "LIKE"
+<REGEX>:(?s).*syntax error at or near "LIKE"\n\nLINE \d+:.*
 
 statement error
 SELECT a AS FROM t x
@@ -187,12 +187,12 @@ Missing ","
 statement error
 SELECT a, *b* FROM t
 ----
-syntax error at or near "*"
+<REGEX>:(?s).*syntax error at or near "\*"\n\nLINE \d+:.*
 
 statement error
 SELECT a ? AS x FROM t
 ----
-syntax error at or near "?"
+<REGEX>:(?s).*syntax error at or near "\?"\n\nLINE \d+:.*
 
 statement error
 INSERT INTO t VALUES (1, 2) (3, 4)
@@ -203,17 +203,17 @@ Missing ","
 statement error
 SELECT a FROM t WHERE a NOT NULL b
 ----
-syntax error at or near "b"
+<REGEX>:(?s).*syntax error at or near "b"\n\nLINE \d+:.*
 
 statement error
 SELECT a AS x %, b FROM t
 ----
-syntax error at or near "%"
+<REGEX>:(?s).*syntax error at or near "\%"\n\nLINE \d+:.*
 
 statement error
 SELECT a FROM t UNION BOTH SELECT a FROM u
 ----
-syntax error at or near "BOTH"
+<REGEX>:(?s).*syntax error at or near "BOTH"\n\nLINE \d+:.*
 
 statement error
 DROP TABLE IF NOT EXISTS t
@@ -286,7 +286,7 @@ Did you mean "ORDER"?
 statement error
 SELECT a FROM t WHERE x order_id > 5
 ----
-syntax error at or near "order_id"
+<REGEX>:(?s).*syntax error at or near "order_id"\n\nLINE \d+:.*
 
 statement error
 SELECT a FROM t GR OUP BY a
@@ -512,3 +512,40 @@ statement error
 SET x = on
 ----
 <REGEX>:(?s).*syntax error at or near "on"\nON is a keyword and not a value: a setting is switched on with true and off with false\n\nLINE 1:.*
+
+# A keyword that is missing between two keywords is named and not inserted if the statement parses without the first
+# of them as well: CREATE OR REPLACE TABLE replaces a table, CREATE TABLE does not
+statement error
+CREATE OR TABLE x (a INT)
+----
+<REGEX>:(?s).*syntax error at or near "TABLE"\nMissing "REPLACE"\n\nLINE 1:.*
+
+# A misspelled keyword of an item may be an alias in front of a forgotten comma (a AS b, or a AS ass, b): the keyword
+# is named. A keyword that starts a clause is not such an alias (the statement is suggested, see the test in
+# test/api/test_grammar_extension.cpp)
+statement error
+SELECT a ASS b FROM t
+----
+<REGEX>:(?s).*syntax error at or near "ASS"\nDid you mean "AS"\?\n\nLINE 1:.*
+
+statement error
+SELECT a, b form t
+----
+<REGEX>:(?s).*syntax error at or near "form"\nDid you mean "FROM"\?\n\nLINE 1:.*
+
+# A closing bracket that closes nothing is named, also where a name would fit
+statement error
+SELECT 1)
+----
+<REGEX>:(?s).*syntax error at or near "\)"\nThis closing parenthesis "\)" has no opening "\(" before it\n\nLINE 1:.*
+
+# The hint to quote a keyword mentions its other occurrences if the statement only parses with them quoted as well
+statement error
+SELECT order, count(*) FROM t GROUP BY order
+----
+<REGEX>:(?s).*syntax error at or near "order"\nORDER is a keyword \(expected after it: "BY"\); if it is meant as a name here, quote it: "order" \(and wherever else it is used as a name\)\n\nLINE 1:.*
+
+statement error
+SELECT order, count(*) FROM t GROUP BY 1 ORDER BY 2
+----
+<REGEX>:(?s).*syntax error at or near "order"\nORDER is a keyword \(expected after it: "BY"\); if it is meant as a name here, quote it: "order"\n\nLINE 1:.*

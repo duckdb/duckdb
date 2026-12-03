@@ -92,7 +92,7 @@ Table with name t1 does not exist
 statement error
 SELECT * FROM t1 JOIN (t2 JOIN t3 ON t2.a = t3.a)) ON t1.a = t2.a
 ----
-syntax error at or near ")"
+<REGEX>:(?s).*syntax error at or near "\)"\nThis closing parenthesis "\)" has no opening "\(" before it\n\nLINE \d+:.*
 
 # joins that take no condition
 
@@ -201,7 +201,7 @@ USING takes its columns in parentheses, write (a)
 statement error
 SELECT * FROM t1 JOIN t2 USING a, b
 ----
-syntax error at or near "a"
+<REGEX>:(?s).*syntax error at or near "a"\nExpected "\("\n\nLINE \d+:.*
 
 statement error
 SELECT * FROM t1 JOIN t2 USING (a)
