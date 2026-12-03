@@ -1,0 +1,64 @@
+# name: test/sql/optimizer/projection_bypass.test
+# description: Auto-vectorized functions evaluate densely over dictionary inputs that share one selection
+# group: [optimizer]
+
+# the scan filters below leave at least a quarter of every vector, which is where the dense evaluation starts
+statement ok
+CREATE TABLE t AS SELECT i::INTEGER AS a, (i * 2)::INTEGER AS b FROM range(20000) tbl(i);
+
+statement ok
+INSERT INTO t VALUES (NULL, NULL);
+
+# arithmetic and comparisons between dictionary siblings, with constants mixed in and a NULL in the dictionary
+query IIIII
+SELECT (SELECT count(*) FROM t WHERE a > 100 AND (a + 1) > 200),
+       (SELECT count(*) FROM t WHERE a > 100 AND (a - 1) < 1000),
+       (SELECT sum(a + b) FROM t WHERE a > 5000 AND a < 6000),
+       (SELECT count(*) FROM t WHERE a > 100 AND b > a),
+       (SELECT count(*) FROM t WHERE a > 0 AND b - 100 > a);
+----
+19800	900	16483500	19899	19899
+
+# below the row threshold the per-row path runs: 100 surviving rows, then a single one
+query II
+SELECT (SELECT sum(a + b) FROM t WHERE a < 100), (SELECT sum(a + 1) FROM t WHERE a = 12345);
+----
+14850	12346
+
+# +, -, * for every width the dense arithmetic supports; the filter on k leaves x and y as dictionaries sharing one selection
+foreach type TINYINT SMALLINT INTEGER BIGINT FLOAT DOUBLE
+
+statement ok
+CREATE OR REPLACE TABLE arith AS SELECT (i % 11)::{type} x, (i % 7)::{type} y, i::INTEGER k FROM range(20000) tbl(i);
+
+query III
+SELECT sum(x + y)::BIGINT, sum(x - y)::BIGINT, sum(x * y)::BIGINT FROM arith WHERE k >= 3000 AND k < 17000;
+----
+111997	27997	210019
+
+endloop
+
+# DECIMAL (INT64 physical): price * (1 - disc) and price - disc run densely over the shared dictionary
+statement ok
+CREATE TABLE u AS SELECT ((i % 10) / 100.0)::DECIMAL(15,4) AS disc, (i * 100)::DECIMAL(15,2) AS price FROM range(20000) tbl(i);
+
+query III
+SELECT count(*), sum(price * (1 - disc))::BIGINT, sum(price - disc)::BIGINT FROM u WHERE price > 100 AND disc < 0.05;
+----
+9998	9797039901	9996999700
+
+# one expression state alternating between the id-cached dictionary path (RLE row groups with few runs scan as id'd
+# dictionaries) and the dense path (the later row groups scan flat and the filter wraps them in id-less dictionaries)
+statement ok
+CREATE TABLE mixed(i INTEGER, k BIGINT USING COMPRESSION RLE);
+
+statement ok
+INSERT INTO mixed SELECT i, CASE WHEN i < 122880 THEN (i // 4096) % 8 ELSE i % 1000 END FROM range(245760) t(i);
+
+statement ok
+CHECKPOINT;
+
+query III
+SELECT sum(k + 1), sum(k * 2), sum(k - i) FROM mixed WHERE i >= 0;
+----
+61991424	123491328	-30137120256
