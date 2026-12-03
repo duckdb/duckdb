@@ -35,6 +35,8 @@ struct VariantNumericDomain {
 
 	//! Adds the domain of a numeric value, returns false if the value is not numeric
 	bool TryAdd(VariantLogicalType type, const VariantNode &value);
+	//! Adds the domain of a numeric type other than DECIMAL, returns false if the type is not one
+	bool TryAddType(VariantLogicalType type);
 	void Merge(const VariantNumericDomain &other);
 	//! Gets the narrowest type that represents the domain exactly, returns false if there is none
 	bool TryGetType(VariantLogicalType &type, uint32_t &width, uint32_t &scale) const;
@@ -70,7 +72,7 @@ private:
 	struct StructureNode {
 	public:
 		VariantStructureKind kind = VariantStructureKind::NULL_VALUE;
-		//! PRIMITIVE: the type, BOOL_TRUE for booleans
+		//! PRIMITIVE: the type (never DECIMAL), BOOL_TRUE for booleans
 		VariantLogicalType type = VariantLogicalType::VARIANT_NULL;
 		//! NUMERIC: the union of the merged numeric domains
 		VariantNumericDomain numeric;
@@ -83,8 +85,8 @@ private:
 		void Reset();
 		//! Returns whether the children of the container must be merged
 		bool MergeContainer(VariantStructureKind kind_p);
-		void MergePrimitive(VariantLogicalType type_p);
-		void MergeNumeric(const VariantNumericDomain &domain);
+		//! Merges a non-container value, numeric values are widened to a type that holds all of them
+		void MergePrimitive(VariantLogicalType type_p, const VariantNode &value);
 		//! Returns whether the field exists, 'pos' is set to its position or to where it must be added
 		bool FindField(const string_t &key, idx_t cursor, idx_t &pos) const;
 		//! Adds a field at the position found by FindField, returns its final position
@@ -98,6 +100,8 @@ private:
 	private:
 		//! Whether 'object_children' is sorted by key, otherwise 'field_map' indexes it
 		bool fields_sorted = true;
+		//! The number of fields moved by inserting fields in place
+		idx_t moved_fields = 0;
 		//! Maps a key to its position in 'object_children', kept across resets to reuse its allocation
 		unique_ptr<string_map_t<idx_t>> field_map;
 	};

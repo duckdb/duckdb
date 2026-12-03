@@ -79,6 +79,18 @@ VariantLogicalType UnsignedType(idx_t bits) {
 } // namespace
 
 bool VariantNumericDomain::TryAdd(VariantLogicalType type, const VariantNode &value) {
+	if (type != VariantLogicalType::DECIMAL) {
+		return TryAddType(type);
+	}
+	const auto properties = value.GetDecimalProperties();
+	D_ASSERT(properties.scale <= properties.width);
+	has_decimal = true;
+	Widen(decimal_digits, properties.width - properties.scale);
+	Widen(decimal_scale, properties.scale);
+	return true;
+}
+
+bool VariantNumericDomain::TryAddType(VariantLogicalType type) {
 	switch (type) {
 	case VariantLogicalType::INT8:
 		Widen<uint8_t>(signed_bits, 8);
@@ -116,14 +128,6 @@ bool VariantNumericDomain::TryAdd(VariantLogicalType type, const VariantNode &va
 	case VariantLogicalType::DOUBLE:
 		has_double = true;
 		return true;
-	case VariantLogicalType::DECIMAL: {
-		const auto properties = value.GetDecimalProperties();
-		D_ASSERT(properties.scale <= properties.width);
-		has_decimal = true;
-		Widen(decimal_digits, properties.width - properties.scale);
-		Widen(decimal_scale, properties.scale);
-		return true;
-	}
 	default:
 		return false;
 	}
@@ -189,8 +193,8 @@ bool VariantNumericDomain::TryGetType(VariantLogicalType &type, uint32_t &width,
 //===--------------------------------------------------------------------===//
 namespace {
 
-//! Up to this many fields, a field that arrives out of order is inserted in place, keeping the fields sorted
-constexpr idx_t MAX_SORTED_INSERT_FIELDS = 32;
+//! Fields are inserted in place, keeping them sorted, while the inserts moved at most this many fields per field
+constexpr idx_t MAX_MOVES_PER_FIELD = 8;
 
 } // namespace
 
@@ -205,6 +209,7 @@ void VariantStructure::StructureNode::ResetChildren() {
 	array_child = optional_idx();
 	object_children.clear();
 	fields_sorted = true;
+	moved_fields = 0;
 	if (field_map) {
 		field_map->clear();
 	}
@@ -227,24 +232,31 @@ bool VariantStructure::StructureNode::MergeContainer(VariantStructureKind kind_p
 	return false;
 }
 
-void VariantStructure::StructureNode::MergePrimitive(VariantLogicalType type_p) {
-	if (kind == VariantStructureKind::NULL_VALUE) {
+void VariantStructure::StructureNode::MergePrimitive(VariantLogicalType type_p, const VariantNode &value) {
+	// one type is kept as is, numeric domains are only merged once different numeric types (or DECIMALs) meet
+	if (kind == VariantStructureKind::NULL_VALUE && type_p != VariantLogicalType::DECIMAL) {
 		kind = VariantStructureKind::PRIMITIVE;
 		type = type_p;
 		return;
 	}
-	if (kind != VariantStructureKind::PRIMITIVE || type != type_p) {
-		MarkIncompatible();
-	}
-}
-
-void VariantStructure::StructureNode::MergeNumeric(const VariantNumericDomain &domain) {
-	if (kind == VariantStructureKind::NULL_VALUE) {
-		kind = VariantStructureKind::NUMERIC;
-		numeric = domain;
+	if (kind == VariantStructureKind::PRIMITIVE && type == type_p) {
 		return;
 	}
-	if (kind != VariantStructureKind::NUMERIC) {
+	VariantNumericDomain domain;
+	if (!domain.TryAdd(type_p, value)) {
+		MarkIncompatible();
+		return;
+	}
+	if (kind == VariantStructureKind::PRIMITIVE) {
+		// a PRIMITIVE is never a DECIMAL, so its domain does not depend on its values
+		if (!numeric.TryAddType(type)) {
+			MarkIncompatible();
+			return;
+		}
+		kind = VariantStructureKind::NUMERIC;
+	} else if (kind == VariantStructureKind::NULL_VALUE) {
+		kind = VariantStructureKind::NUMERIC;
+	} else if (kind != VariantStructureKind::NUMERIC) {
 		MarkIncompatible();
 		return;
 	}
@@ -274,7 +286,9 @@ bool VariantStructure::StructureNode::FindField(const string_t &key, idx_t curso
 }
 
 idx_t VariantStructure::StructureNode::AddField(const string_t &key, idx_t node_idx, idx_t pos) {
-	if (fields_sorted && (pos == object_children.size() || object_children.size() < MAX_SORTED_INSERT_FIELDS)) {
+	const auto moves = object_children.size() - pos;
+	if (fields_sorted && moved_fields + moves <= MAX_MOVES_PER_FIELD * (object_children.size() + 1)) {
+		moved_fields += moves;
 		object_children.insert(object_children.begin() + NumericCast<int64_t>(pos), StructureChild {key, node_idx});
 		return pos;
 	}
@@ -302,6 +316,7 @@ void VariantStructure::StructureNode::SortFields() {
 	          [](const StructureChild &a, const StructureChild &b) { return a.key < b.key; });
 	field_map->clear();
 	fields_sorted = true;
+	moved_fields = 0;
 }
 
 void VariantStructure::MergeFrame::Initialize(const VariantNode &value, idx_t node_idx_p) {
@@ -441,17 +456,11 @@ bool VariantStructure::MergeValue(idx_t node_idx, const VariantNode &value) {
 		GetOrCreateArrayChild(node_idx);
 		return true;
 	case VariantLogicalType::BOOL_FALSE:
-		node.MergePrimitive(VariantLogicalType::BOOL_TRUE);
+		node.MergePrimitive(VariantLogicalType::BOOL_TRUE, value);
 		return false;
-	default: {
-		VariantNumericDomain domain;
-		if (domain.TryAdd(type, value)) {
-			node.MergeNumeric(domain);
-		} else {
-			node.MergePrimitive(type);
-		}
+	default:
+		node.MergePrimitive(type, value);
 		return false;
-	}
 	}
 }
 
