@@ -463,6 +463,54 @@ SELECT count(st.*) FROM l LEFT JOIN (SELECT 2 AS id, {'x': NULL} AS st) t ON l.i
 ----
 1
 
+# The marker projection includes scan columns requested after the qualified COUNT.
+query TT
+EXPLAIN (FORMAT JSON)
+SELECT count(b.*), sum(b.j)
+FROM range(4) a(i) LEFT JOIN range(2) b(j) ON a.i = b.j;
+----
+physical_plan	<REGEX>:.*"Projections":\s*\[\s*"#0",\s*"true"\s*\].*
+
+statement ok
+CREATE TABLE late_payload(rowid INT, k INT, late INT);
+INSERT INTO late_payload VALUES (NULL, 1, 40), (NULL, 2, 90);
+
+query IIII
+SELECT count(b.*), count(b.*) FILTER (WHERE a.i >= 2), max((SELECT b.late)), sum(b.k)
+FROM range(4) a(i) LEFT JOIN late_payload b ON a.i = b.k;
+----
+2	1	90	3
+
+# The inner input has its own earlier padding boundary.
+query IIIII
+SELECT count(a.*), count(b.*), count(c.*), sum(b.j), max((SELECT a.i))
+FROM (range(2) a(i) LEFT JOIN range(1) b(j) ON a.i = b.j)
+FULL JOIN range(5) c(k) ON a.i = c.k;
+----
+2	1	5	0	1
+
+# Count real rows across CTE scopes and lateral evaluation.
+query III
+WITH b AS MATERIALIZED (SELECT NULL::INT x FROM range(2))
+SELECT count(b.*), count(b.x), count(*)
+FROM range(4) a(i) LEFT JOIN b ON a.i = 0;
+----
+2	0	5
+
+query III
+WITH b AS NOT MATERIALIZED (SELECT NULL::INT x FROM range(2))
+SELECT count(b.*), count(b.x), count(*)
+FROM range(4) a(i) LEFT JOIN b ON a.i = 0;
+----
+2	0	5
+
+query III
+SELECT count(b.*), count(b.x), max(b.late)
+FROM range(4) a(i) LEFT JOIN LATERAL
+(SELECT NULL::INT x, a.i + 11 AS late WHERE a.i % 2 = 0) b ON true;
+----
+2	0	13
+
 # ---- statements that re-bind the expression ----
 
 statement ok

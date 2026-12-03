@@ -13,8 +13,6 @@
 #include "duckdb/planner/expression_binder/base_select_binder.hpp"
 #include "duckdb/planner/query_node/bound_select_node.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
-#include "duckdb/planner/operator/logical_unnest.hpp"
-#include "duckdb/planner/expression/bound_unnest_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/parser/expression/case_expression.hpp"
 #include "duckdb/parser/expression/conjunction_expression.hpp"
@@ -376,7 +374,7 @@ bool Binder::IsQualifiedCountStar(const ParsedExpression &expr) {
 	return arguments.size() == 1 && IsQualifiedStar(arguments[0].GetExpression());
 }
 
-static ColumnBinding AddRowPresence(Binder &binder, unique_ptr<LogicalOperator> &root, LogicalOperator &input) {
+static ColumnBinding BindRowPresence(Binder &binder, LogicalOperator &input) {
 	// Append to an existing projection without changing its other column bindings.
 	if (input.type == LogicalOperatorType::LOGICAL_PROJECTION) {
 		auto &projection = input.Cast<LogicalProjection>();
@@ -384,27 +382,8 @@ static ColumnBinding AddRowPresence(Binder &binder, unique_ptr<LogicalOperator> 
 		                                            make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
 		return ColumnBinding(projection.table_index, column);
 	}
-	vector<reference<unique_ptr<LogicalOperator>>> pending {root};
-	while (!pending.empty()) {
-		auto &op = pending.back().get();
-		pending.pop_back();
-		if (op.get() == &input) {
-			// UNNEST of a singleton adds one constant per row and preserves input order and column bindings.
-			auto index = binder.GenerateTableIndex();
-			auto unnest = make_uniq<LogicalUnnest>(index);
-			auto marker = make_uniq<BoundUnnestExpression>(LogicalType::BOOLEAN);
-			marker->ChildMutable() =
-			    make_uniq<BoundConstantExpression>(Value::LIST(LogicalType::BOOLEAN, {Value::BOOLEAN(true)}));
-			unnest->expressions.push_back(std::move(marker));
-			unnest->AddChild(std::move(op));
-			op = std::move(unnest);
-			return ColumnBinding(index, ProjectionIndex(0));
-		}
-		for (auto &child : op->children) {
-			pending.emplace_back(child);
-		}
-	}
-	throw InternalException("Could not locate the nullable input for qualified COUNT");
+	// Reserve a binding until all references to this input have been bound.
+	return ColumnBinding(binder.GenerateTableIndex(), ProjectionIndex(0));
 }
 
 static unique_ptr<ParsedExpression> GetRowIdColumn(Binding &binding) {
@@ -490,7 +469,7 @@ unique_ptr<ParsedExpression> BaseSelectBinder::TryRewriteQualifiedCountStar(cons
 	if (input) {
 		auto entry = node.row_presence.find(*input);
 		if (entry == node.row_presence.end()) {
-			auto column = AddRowPresence(binder, node.from_table.plan, *input);
+			auto column = BindRowPresence(binder, *input);
 			entry = node.row_presence.emplace(*input, column).first;
 		}
 		presence = make_uniq<BoundColumnRefExpression>(LogicalType::BOOLEAN, entry->second);
