@@ -4,6 +4,9 @@
 
 require parquet
 
+# Resident blocks and in-memory logs must survive between statements.
+require skip_reload
+
 statement ok
 SET threads=1
 
