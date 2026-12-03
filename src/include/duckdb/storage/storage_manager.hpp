@@ -18,6 +18,7 @@
 
 namespace duckdb {
 struct AttachOptions;
+struct BoundCreateTableInfo;
 class ActiveCheckpointWrapper;
 class ParsedExpression;
 class QueryNode;
