@@ -12,6 +12,8 @@
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/operator/logical_limit.hpp"
 #include "duckdb/planner/operator/logical_top_n.hpp"
 #include "duckdb/planner/operator/logical_extension_operator.hpp"
@@ -26,6 +28,38 @@ static LogicalPlanVerificationIssue ExtensionIssue(LogicalPlanVerificationIssueC
 	return SQLExportHelpers::MakeIssue(code, LogicalPlanVerificationPhase::PLAN_EXPORT, path,
 	                                   LogicalPlanVerificationConstructIdentity::Extension(identifier),
 	                                   std::move(message));
+}
+
+//! The type under which the predicate of a pushed filter reads its column. The filter is evaluated on the stored
+//! values, so it compares bytes, and its predicate has to rebind to a comparison of bytes. The binder decides that by
+//! the collations of the operands. A constant keeps the collation of the predicate it was pushed from
+//! (`c COLLATE "C" = 'a'`), and the column is read under it. Where no constant states one, the declared collation
+//! of the column must not apply (a range derived from prefix(c, 'a')), and the column is read as binary.
+static LogicalType PushedFilterColumnType(const Expression &filter, const LogicalType &column_type) {
+	if (column_type.id() != LogicalTypeId::VARCHAR || column_type.HasAlias()) {
+		return column_type;
+	}
+	bool compares_constant = false;
+	string collation;
+	ExpressionIterator::VisitExpression<BoundConstantExpression>(filter, [&](const BoundConstantExpression &constant) {
+		if (constant.GetReturnType().id() != LogicalTypeId::VARCHAR) {
+			return;
+		}
+		compares_constant = true;
+		if (collation.empty()) {
+			collation = StringType::GetCollation(constant.GetReturnType());
+		}
+	});
+	if (!compares_constant) {
+		return column_type;
+	}
+	if (collation.empty()) {
+		if (StringType::GetCollation(column_type).empty()) {
+			return column_type;
+		}
+		collation = "binary";
+	}
+	return LogicalType::VARCHAR_COLLATION(std::move(collation));
 }
 
 LogicalPlanSQLExportResult LogicalGet::ExportSQLSource(LogicalPlanSQLExportContext &export_context,
@@ -132,8 +166,9 @@ LogicalPlanSQLExportResult LogicalGet::ExportSQLSource(LogicalPlanSQLExportConte
 			continue;
 		}
 		auto &field = source.relation.fields[entry.GetIndex().GetIndex()];
-		BoundColumnRefExpression column(field.type, field.source_binding);
-		predicates.push_back(entry.Filter().ToExpression(column));
+		auto &filter = ExpressionFilter::GetExpressionFilter(entry.Filter(), "LogicalGet::ToSQL");
+		BoundColumnRefExpression column(PushedFilterColumnType(*filter.expr, field.type), field.source_binding);
+		predicates.push_back(filter.ToExpression(column));
 	}
 	auto conjunction = make_uniq<ConjunctionExpression>(ExpressionType::CONJUNCTION_AND);
 	auto ordinal = LogicalPlanSQLExportHelpers::CollectExpressions(get).size();
