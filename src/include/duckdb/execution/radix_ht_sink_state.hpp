@@ -111,7 +111,7 @@ public:
 	//! Arena share of the thread limit once the thread spills
 	static constexpr idx_t AGGREGATE_STATE_PRESSURE_DIVISOR = 2;
 	//! Estimated memory amplification when importing exported states
-	static constexpr idx_t EXPORTED_STATE_MEMORY_MULTIPLIER = 2;
+	static constexpr idx_t EXPORTED_STATE_MEMORY_MULTIPLIER = 3;
 	//! Minimum amount of data to combine and scan per thread in the Source phase
 	static constexpr idx_t MINIMUM_SOURCE_BYTES_PER_THREAD = 262144;
 };

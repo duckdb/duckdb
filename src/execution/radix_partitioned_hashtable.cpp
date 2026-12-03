@@ -1024,6 +1024,19 @@ void RadixPartitionedHashTable::Combine(ExecutionContext &context, GlobalSinkSta
 	}
 }
 
+//! The memory an arena allocates to import the exported states of a partition: the arena is not sized to its
+//! content, its blocks double (see ArenaAllocator::AllocateNewBlock) until they reach the maximum capacity
+static idx_t ImportedStateSize(const idx_t exported_size) {
+	const auto imported_size = RadixHTConfig::EXPORTED_STATE_MEMORY_MULTIPLIER * exported_size;
+	idx_t block_size = 2 * ArenaAllocator::ARENA_ALLOCATOR_INITIAL_CAPACITY;
+	idx_t allocation_size = 0;
+	while (allocation_size < imported_size) {
+		allocation_size += block_size;
+		block_size = MinValue<idx_t>(2 * block_size, ArenaAllocator::ARENA_ALLOCATOR_MAX_CAPACITY);
+	}
+	return allocation_size;
+}
+
 void RadixPartitionedHashTable::Finalize(ClientContext &context, GlobalSinkState &gstate_p) const {
 	auto &gstate = gstate_p.Cast<RadixHTGlobalSinkState>();
 	const annotated_lock_guard<annotated_mutex> guard {gstate.lock};
@@ -1051,8 +1064,7 @@ void RadixPartitionedHashTable::Finalize(ClientContext &context, GlobalSinkState
 				gstate.count_before_combining += partition.exported_data->Count();
 				gstate.size_before_combining += partition.exported_data->SizeInBytes();
 				gstate.max_partition_size =
-				    MaxValue(gstate.max_partition_size,
-				             RadixHTConfig::EXPORTED_STATE_MEMORY_MULTIPLIER * partition.exported_data->SizeInBytes());
+				    MaxValue(gstate.max_partition_size, ImportedStateSize(partition.exported_data->SizeInBytes()));
 			}
 		}
 		gstate.uncombined_exported_data.clear();
@@ -1083,8 +1095,7 @@ void RadixPartitionedHashTable::Finalize(ClientContext &context, GlobalSinkState
 				if (gstate.partitions.back()->exported_data) {
 					gstate.count_before_combining += gstate.partitions.back()->exported_data->Count();
 					gstate.size_before_combining += gstate.partitions.back()->exported_data->SizeInBytes();
-					partition_size += RadixHTConfig::EXPORTED_STATE_MEMORY_MULTIPLIER *
-					                  gstate.partitions.back()->exported_data->SizeInBytes();
+					partition_size += ImportedStateSize(gstate.partitions.back()->exported_data->SizeInBytes());
 				}
 			}
 			gstate.max_partition_size = MaxValue(gstate.max_partition_size, partition_size);
