@@ -60,7 +60,8 @@ OperatorResultType PhysicalPivot::Execute(ExecutionContext &context, DataChunk &
 	}
 
 	// move the pivots to the given columns
-	for (idx_t r = 0; r < input.size(); r++) {
+	const auto row_count = input.size();
+	for (idx_t r = 0; r < row_count; r++) {
 		auto list = pivot_column_lists[r];
 		for (idx_t l = 0; l < list.length; l++) {
 			// figure out the column value number of this list

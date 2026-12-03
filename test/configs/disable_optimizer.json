@@ -41,6 +41,13 @@
       ]
     },
     {
+      "reason": "Checks input-filter extraction and placement for ungrouped aggregates.",
+      "paths": [
+        "test/sql/aggregate/distinct/rewrite/distinct_ungrouped_filter_plan.test",
+        "test/sql/optimizer/aggregate_filter_pushdown_plan.test"
+      ]
+    },
+    {
       "reason": "Rejecting corrupt Parquet geometry statistics requires optimizer statistics propagation.",
       "paths": [
         "test/parquet/corrupt/geometry_add_wkb_type_oob.test"
@@ -192,7 +199,8 @@
         "test/sql/limit/test_limit0.test",
         "test/sql/optimizer/plan/test_filter_pushdown_large.test",
         "test/optimizer/joins/denominator_cardinality_estimation.test",
-        "test/sql/update/update_unordered_row_ids.test"
+        "test/sql/update/update_unordered_row_ids.test",
+        "test/optimizer/joins/unnest_list_aggregate_estimate.test"
       ]
     },
     {

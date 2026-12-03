@@ -47,6 +47,8 @@ private:
 
 	optional_ptr<const LogicalJoinStats> FindBoundary(JoinRelationSet &set, optional_ptr<JoinRelationSet> &region);
 	optional<RelationColumnStats> ProjectColumn(JoinRelationSet &set, ColumnBinding binding);
+	//! Estimated rows of the set that hold values of the binding, i.e. excluding NULL-extended rows
+	CardinalityValue EstimateValueRows(JoinRelationSet &set, ColumnBinding binding);
 	SemiAntiJoinCardinalityEstimate EstimateMembership(const LogicalJoinStats &boundary, JoinRelationSet &left,
 	                                                   JoinRelationSet &right, JoinType join_type,
 	                                                   vector<SemiAntiJoinDomain> &domains);

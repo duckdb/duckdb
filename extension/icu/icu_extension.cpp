@@ -84,21 +84,19 @@ struct IcuBindData : public FunctionData {
 
 	//! The prefix of the collation functions that are kept for backwards compatibility, which return the sort key in
 	//! hexadecimal instead of as a blob. The collation functions themselves are named after the collation.
-	static const string HEX_FUNCTION_PREFIX;
+	static constexpr const char HEX_FUNCTION_PREFIX[] = "icu_collate_";
 
 	static string EncodeHexFunctionName(const string &collation) {
-		return HEX_FUNCTION_PREFIX + collation;
+		return string(HEX_FUNCTION_PREFIX) + collation;
 	}
 	static string DecodeFunctionName(const Identifier &fname) {
 		auto &name = fname.GetIdentifierName();
 		if (StringUtil::StartsWith(name, HEX_FUNCTION_PREFIX)) {
-			return name.substr(HEX_FUNCTION_PREFIX.size());
+			return name.substr(sizeof(HEX_FUNCTION_PREFIX) - 1);
 		}
 		return name;
 	}
 };
-
-const string IcuBindData::HEX_FUNCTION_PREFIX = "icu_collate_";
 
 //! The two hexadecimal characters of every byte value
 static const uint16_t &HexDigits(uint8_t byte) {
