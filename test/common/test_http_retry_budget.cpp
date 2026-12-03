@@ -1013,3 +1013,9 @@ TEST_CASE("HTTP params take the throttled retry settings of the session", "[http
 	Connection third(db);
 	REQUIRE_FALSE(params(third)->retry_quota_throttled);
 }
+
+TEST_CASE("HTTP params have a logger without a client context", "[http]") {
+	DuckDB db(nullptr);
+	auto params = HTTPUtil::Get(*db.instance).InitializeParameters(*db.instance, "http://localhost/");
+	REQUIRE(params->logger);
+}
