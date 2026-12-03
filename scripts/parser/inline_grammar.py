@@ -962,7 +962,7 @@ def add_recovery_overlap(definition, text):
 
 
 def check_pending_overlaps(definitions):
-    """--no-pending-overlaps: no '# overlaps:' line is left that is still to be resolved"""
+    """No '# overlaps:' line is left that is still to be resolved (--allow-pending-overlaps skips this check)"""
     pending = []
     for definition in definitions:
         reasons = [reason for _, reason in definition.overlaps]
@@ -977,7 +977,8 @@ def check_pending_overlaps(definitions):
             f"(src/parser/peg/grammar/recovery/*.gram):\n"
             + '\n'.join(pending)
             + "\n  Change each rule so that it no longer matches in the statement and remove the line, or give the "
-            "reason why the match is not a defect of the rule."
+            "reason why the match is not a defect of the rule. While the rules are being worked on, "
+            "--allow-pending-overlaps generates all the same."
         )
         exit(1)
 
@@ -1358,10 +1359,10 @@ def write_recovery_table(f, comment, declaration, entries):
     f.write(f"    {row}\n}};\n\n")
 
 
-def write_recovery_grammar(rules, restamp, no_pending_overlaps):
+def write_recovery_grammar(rules, restamp, allow_pending_overlaps):
     tables, definitions = load_recovery_rules(rules)
     check_literal_overlaps(definitions, rules)
-    if no_pending_overlaps:
+    if not allow_pending_overlaps:
         check_pending_overlaps(definitions)
     update_recovery_lock(definitions, rules, restamp)
     write_recovery_cases(definitions)
@@ -1465,10 +1466,11 @@ def main():
         'against the grammar rules they refer to, as these are now',
     )
     arg_parser.add_argument(
-        '--no-pending-overlaps',
+        '--allow-pending-overlaps',
         action='store_true',
         default=False,
-        help="Fail if a recovery rule has an '# overlaps:' line whose reason starts with 'pending:'",
+        help="Generate although a recovery rule has an '# overlaps:' line whose reason starts with 'pending:' "
+        "(a match in valid syntax that is still to be resolved); without this option that is an error",
     )
     args = arg_parser.parse_args()
     if args.restamp_recovery is not None and (args.print or args.grammar_file):
@@ -1487,7 +1489,7 @@ def main():
             f.write(contents)
         return
 
-    write_recovery_grammar(rules, args.restamp_recovery, args.no_pending_overlaps)
+    write_recovery_grammar(rules, args.restamp_recovery, args.allow_pending_overlaps)
 
     with open(target_file, 'w+') as f:
         f.write(

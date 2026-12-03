@@ -247,13 +247,36 @@ class RecoveryRuleAlignmentTest(unittest.TestCase):
                 self.rules_file.write_text(RECOVERY_RULES.replace(above, above + lines))
                 self.assert_fails(message)
 
-    def test_pending_overlaps_are_refused_on_request(self):
+    def test_pending_overlaps_are_refused_unless_they_are_allowed(self):
         above = '# valid: SELECT a\n'
         self.replace(self.rules_file, above, above + '# overlaps: SELECT a b -- pending: tell the alias apart\n')
-        self.assert_generates()
-        self.assert_fails('ExpressionTwice (rules.gram:12): 1', arguments=('--no-pending-overlaps',))
+        self.assert_fails('ExpressionTwice (rules.gram:12): 1', '--allow-pending-overlaps')
+        self.assert_generates('--allow-pending-overlaps')
         self.replace(self.rules_file, 'pending: tell the alias apart', 'the alias is what the message is about')
-        self.assert_generates('--no-pending-overlaps')
+        self.assert_generates()
+
+    def test_what_follows_the_replaced_part_of_a_span_is_marked(self):
+        rule = 'LimitTwice <- limit:LimitClause @ \'LIMIT\' => "{limit} is followed by a second LIMIT"'
+        marked = 'LimitTwice <- LimitClause @ \'LIMIT\' & NumberLiteral => "a second LIMIT" -> ""'
+        self.replace(self.rules_file, rule, marked)
+        self.assert_generates()
+        header = (self.generated_dir / 'inlined_recovery_grammar.hpp').read_text()
+        # the span starts at the second element and a replacement ends in front of the third
+        self.assertIn('{"LimitTwice", false, false, false, 1, 2, ', header)
+        self.assertIn('{"LimitWithoutCount", false, false, true, 1, 2, ', header)
+        cases = {
+            # & in the context
+            marked.replace("LimitClause @ 'LIMIT' &", "LimitClause & @ 'LIMIT'"): '& stands in the offending span',
+            marked.replace('& NumberLiteral', '& NumberLiteral & RecoveryEnd'): 'the pattern has & twice',
+            marked.replace("@ 'LIMIT' &", "@ & 'LIMIT'"): '& follows the part of the offending span that is replaced',
+            marked.replace('& NumberLiteral', '&'): '& is followed by nothing',
+            marked.replace(' -> ""', ''): 'the rule has no replacement',
+            marked.replace("'LIMIT' & NumberLiteral", "('LIMIT' & NumberLiteral)"): 'not inside parentheses',
+        }
+        for changed, message in cases.items():
+            with self.subTest(changed):
+                self.rules_file.write_text(RECOVERY_RULES.replace(rule, changed))
+                self.assert_fails(message)
 
     def test_a_pattern_of_literals_that_a_grammar_rule_has_is_flagged(self):
         rule = (
