@@ -316,13 +316,13 @@ A recovery rule describes a mistake the grammar knows about and the message to g
 `dml.gram`, `ddl.gram`, `statements.gram`, ...):
 
 ```
-[fallback] Name <- [^] [context @] offending span => "message" [-> "replacement" | ->* "replacement" ...]
+[fallback] Name <- [^] [context @] offending span [& what follows] => "message" [-> "replacement" | ->* "replacement" ...]
 Name <- pattern
 ```
 
 ```
-OuterJoinWithoutSide <- @ 'OUTER' 'JOIN' => "OUTER JOIN needs a side: LEFT JOIN, RIGHT JOIN or FULL JOIN"
-CteRecursiveAfterName <- 'WITH' name:ColIdOrString @ 'RECURSIVE' => "RECURSIVE comes right after WITH: WITH RECURSIVE {name} AS (...)"
+OuterJoinWithoutSide <- 'FROM' InnerTableRef JoinClause* @ 'OUTER' 'JOIN' => "OUTER JOIN needs a side: LEFT JOIN, RIGHT JOIN or FULL JOIN"
+CaseElsif <- 'THEN' Expression @ keyword:('ELSIF' / 'ELSEIF' / 'ELIF') => "CASE has no {keyword}: a further branch is written WHEN condition THEN result"
 CteWithoutStatement <- ^ WithClause @ RecoveryEnd => "a WITH clause must be followed by the statement that uses it, e.g. SELECT ... FROM cte_name"
 ```
 
@@ -332,7 +332,7 @@ Above every rule stand a statement it gives its message for and the valid way to
 ```
 # fires: SELECT * FROM t1 OUTER JOIN t2 ON t1.a = t2.a
 # valid: SELECT * FROM t1 LEFT OUTER JOIN t2 ON t1.a = t2.a
-OuterJoinWithoutSide <- @ 'OUTER' 'JOIN' => "OUTER JOIN needs a side: LEFT JOIN, RIGHT JOIN or FULL JOIN"
+OuterJoinWithoutSide <- 'FROM' InnerTableRef JoinClause* @ 'OUTER' 'JOIN' => "OUTER JOIN needs a side: LEFT JOIN, RIGHT JOIN or FULL JOIN"
 ```
 
 - The pattern is an ordinary PEG expression and can reference any rule of the grammar.
@@ -343,8 +343,10 @@ OuterJoinWithoutSide <- @ 'OUTER' 'JOIN' => "OUTER JOIN needs a side: LEFT JOIN,
 - The elements of the pattern are the literals, rule references and expressions in parentheses that follow one
   another at the top level, each with its `?`, `*` or `+`. They are matched one after the other. A context or a span
   with a choice at the top level is one element: put the choice in parentheses.
-- `name:Element` binds a name to an element (`table:BaseTableName`, `keyword:('TO' / 'FROM')`, without spaces around
-  the colon), and `{name}` in the message is replaced by the text that the element matched. The name starts in
+- `name:Element` binds a name to an element (`column:Identifier`, `keyword:('ELSIF' / 'ELSEIF' / 'ELIF')`, without
+  spaces around the colon), and `{name}` in the message is replaced by the text that the element matched. A message
+  only repeats a keyword or one name that way: an expression or a statement of the user is not quoted in a message,
+  it would be shown without the rest of what it belongs to. The name starts in
   lower case. A name that is used and not bound, bound and not used, or bound twice is an error, and so is `{1}`:
   elements are not referred to by position, so a pattern can be edited without renumbering its message. Any other
   brace is text.
@@ -361,14 +363,24 @@ matched text, and is never part of the message (`make parser-grammar` rejects a 
 one of its replacements):
 
 ```
-LimitOffsetComma <- 'LIMIT' @ offset:NumberLiteral ',' count:NumberLiteral => "LIMIT offset, count is not supported" ->* "LIMIT {count} OFFSET {offset}"
-SortDescending <- @ 'DSC' => "DSC is not a sort direction" -> "DESC"
-MisplacedWhereAfterGroupBy <- groupBy:GroupByClause having:HavingClause? @ 'WHERE' condition:Expression => "WHERE filters rows ..." ->* "WHERE {condition} {groupBy} {having}" | -> "HAVING {condition}"
+LimitOffsetComma <- 'LIMIT' @ offset:NumberLiteral ',' count:NumberLiteral => "LIMIT offset, count is not supported: the offset follows the count, after OFFSET" ->* "LIMIT {count} OFFSET {offset}"
+SortDescending <- 'ORDER' 'BY' (OrderByExpression ',')* Expression @ 'DSC' => "DSC is not a sort direction" -> "DESC"
+NotNullAsOneWord <- 'TABLE' IfNotExists? QualifiedName '(' (ColumnDefinition ',')* Identifier Type @ 'NOTNULL' & (',' / ')') => "NOTNULL is not a column constraint: it is written as two words" -> "NOT NULL"
 ```
 
 - `-> "text"` replaces the offending span, `->* "text"` the whole match (context and span). An empty text removes
   what it replaces.
-- `|` separates alternatives, for mistakes where the user has to choose; each is checked on its own.
+- `&` in the span ends the part that `->` replaces: `@ 'NOTNULL' & (',' / ')')` replaces `NOTNULL` and requires
+  that a comma or a closing parenthesis follows it. What stands behind `&` is part of the span - the parser may have
+  failed there, and the rule does not match without it - but it is neither replaced nor underlined. Use it for
+  what tells the mistake from valid syntax and has to stay as it is. `&` needs a replacement, stands between two
+  elements of the span and not inside parentheses, and `->*` replaces the match up to it.
+- `|` separates alternatives, for mistakes where the user has to choose; each is checked on its own. No rule has
+  alternatives at present: where the user has to choose, the rules describe the choice and suggest nothing.
+- A replacement must be the one thing that was meant wherever the pattern matches. A rule that would drop or change
+  something the user wrote (a table name, a condition, an option), or that fits only some of the statements its
+  pattern matches (one column where a list may stand), is descriptive, or its pattern is narrowed until the
+  replacement is right for every match.
 - `{name}` works as in the message. A replacement is built from the user's own text: a rule that can only give a
   schematic example (`use CASE WHEN condition THEN result`) has no replacement and is descriptive. So is a rule whose fix is
   not an edit of the matched text: `SELECT TOP n` needs a `LIMIT` at the end of the query the `TOP` is in, which the
@@ -603,7 +615,7 @@ it.
 
 ```
 LimitInsideSetOperation: LimitValue=2a5d2136c1 OffsetClause=1b18e12d0b
-SortDescending: -
+CaseEndCase: -
 ```
 
 The fingerprint is a hash of the tokens of the definition, so spacing, line breaks and comments do not change it.
@@ -611,9 +623,9 @@ Generation fails as long as a grammar rule differs from a stamp, before it write
 
 ```
 Error: the grammar changed under recovery rules (src/parser/peg/grammar/recovery/*.gram):
-  DistinctClause changed, check: MissingSemicolon SelectTop SelectTopParentheses SelectTopPercent SelectTopWithTies
+  DistinctClause changed, check: AliasMissingAfterAs MissingSemicolon SelectTop SelectTopParentheses SelectTopPercent SelectTopWithTies
   1. Check that the pattern, the message and the '# fires:' / '# valid:' statements of each of these recovery rules still hold with the changed grammar, and fix the rule if not.
-  2. Then record that: python3 scripts/parser/inline_grammar.py --restamp-recovery MissingSemicolon SelectTop SelectTopParentheses SelectTopPercent SelectTopWithTies   (without names: every rule)
+  2. Then record that: python3 scripts/parser/inline_grammar.py --restamp-recovery AliasMissingAfterAs MissingSemicolon SelectTop SelectTopParentheses SelectTopPercent SelectTopWithTies   (without names: every rule)
 ```
 
 `--restamp-recovery` with names stamps those rules and leaves the others failing; without a name it stamps all of
@@ -629,8 +641,8 @@ check would be restamped without a look. A rule that depends on a rule deeper do
 is stamped against that rule as well:
 
 ```
-# depends: SetopClause
-OrderByInsideSetOperation <- ...
+# depends: SimpleSelect
+fallback MissingSemicolon <- ...
 ```
 
 **Who refers to a rule.** The second part of `recovery.lock`, `[referenced by]`, is the reverse index: one line per
@@ -651,7 +663,10 @@ states it in two comments directly above it, and generation fails if one of them
 
 - `# fires: <statement>`: a statement with the mistake. It does not parse and the rule gives its message for it.
 - `# valid: <statement>`: the valid way to write the same thing. It parses. A rule about something that has no valid
-  form says why instead: `# valid: none (reason)`.
+  form says why instead: `# valid: none (reason)`. Where DuckDB has no form of the construct at all (`TOP`,
+  `UPDATE ... LIMIT`), the statement is what to write instead and says so in a comment at its end:
+  `# valid: SELECT a FROM t LIMIT 3 -- instead: there is no TOP`. Where the construct exists, the valid statement is
+  the same construct written correctly, not another way to get the result.
 
 A rule can have more than one line of each. The statements are written to `test/include/recovery_rule_cases.hpp`,
 and the test "Every recovery rule fires on its statement and the valid form of it parses"
@@ -686,8 +701,8 @@ the match is no defect - the rule is right to match there, because the valid for
 what follows - the rule says so in a line directly above it:
 
 ```
-# overlaps: SELECT 42 IS UNKNOWN -- <why the rule may match here>
-IsWithValue <- ...
+# overlaps: SELECT CASE WHEN a THEN CASE WHEN b THEN 1 END ELSE 2 END FROM t -- <why the rule may match here>
+CaseElseAfterEnd <- 'END' @ 'ELSE' => ...
 ```
 
 The statement has to parse and the rule has to match in it. The `# overlaps:` lines of a rule are the complete list
@@ -698,8 +713,9 @@ another shape fails the test, and so does a line that the rule no longer matches
 matches in more ways than can be listed, which says that the pattern is too wide.
 
 A reason that starts with `pending:` marks a match that is a known defect of the rule and still has to be resolved;
-the rest of the reason says what the rule matches. `inline_grammar.py --no-pending-overlaps` fails as long as there
-is such a line and lists the rules. New rules should not add any.
+the rest of the reason says what the rule matches. Generation fails as long as there is such a line and lists the
+rules; `inline_grammar.py --allow-pending-overlaps` generates all the same, to work on a rule while its overlap is
+open. No rule has one, and a change that adds one cannot pass the generated-files check.
 
 The generator has a small check of its own that needs no build: a rule whose pattern is only literals (`@ ':='`),
 where a rule of the grammar has the same literals next to one another in one alternative, fails generation unless it
