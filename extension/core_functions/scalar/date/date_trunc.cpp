@@ -467,11 +467,7 @@ void DateTruncUnaryExecutor(DatePartSpecifier type, const Vector &left, Vector &
 }
 
 template <typename TA, typename TR>
-void DateTruncFunction(DataChunk &args, ExpressionState &state, Vector &result) {
-	D_ASSERT(args.ColumnCount() == 2);
-	const auto &part_arg = args.data[0];
-	const auto &date_arg = args.data[1];
-
+void DateTruncExecute(const Vector &part_arg, const Vector &date_arg, Vector &result) {
 	if (part_arg.GetVectorType() == VectorType::CONSTANT_VECTOR) {
 		// Common case of constant part.
 		if (ConstantVector::IsNull(part_arg)) {
@@ -482,6 +478,21 @@ void DateTruncFunction(DataChunk &args, ExpressionState &state, Vector &result) 
 	} else {
 		BinaryExecutor::ExecuteStandard<string_t, TA, TR, DateTruncBinaryOperator>(part_arg, date_arg, result);
 	}
+}
+
+template <typename TA, typename TR>
+void DateTruncFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+	D_ASSERT(args.ColumnCount() == 2);
+	DateTruncExecute<TA, TR>(args.data[0], args.data[1], result);
+}
+
+// TIMESTAMP_NS: every truncation unit is a whole number of microseconds, so flooring to microseconds first (instead of
+// the rounding TIMESTAMP_NS -> TIMESTAMP cast) leaves the result exact and cannot carry into the next unit.
+void DateTruncTimestampNsFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+	D_ASSERT(args.ColumnCount() == 2);
+	Vector micros(LogicalType::TIMESTAMP, args.size());
+	UnaryExecutor::Execute<timestamp_ns_t, timestamp_t>(args.data[1], micros, args.size(), Timestamp::FloorToMicros);
+	DateTruncExecute<timestamp_t, timestamp_t>(args.data[0], micros, result);
 }
 
 template <class TA, class TR, class OP>
@@ -584,6 +595,9 @@ unique_ptr<FunctionData> DateTruncBind(BindScalarFunctionInput &input) {
 	case LogicalType::DATE:
 		bound_function.SetStatisticsCallback(DateTruncStats<date_t, timestamp_t>(part_code));
 		break;
+	case LogicalType::TIMESTAMP_NS:
+		// no statistics propagation for nanosecond timestamps
+		break;
 	default:
 		throw NotImplementedException("Temporal argument type for DATETRUNC");
 	}
@@ -607,6 +621,9 @@ ScalarFunctionSet DateTruncFun::GetFunctions() {
 	date_trunc.AddFunction(NamePartTimestampArguments(
 	    ScalarFunction({}, LogicalType::TIMESTAMP, DateTruncFunction<date_t, timestamp_t>, DateTruncBind),
 	    LogicalType::DATE));
+	date_trunc.AddFunction(NamePartTimestampArguments(
+	    ScalarFunction({}, LogicalType::TIMESTAMP, DateTruncTimestampNsFunction, DateTruncBind),
+	    LogicalType::TIMESTAMP_NS));
 	date_trunc.AddFunction(NamePartTimestampArguments(
 	    ScalarFunction({}, LogicalType::INTERVAL, DateTruncFunction<interval_t, interval_t>), LogicalType::INTERVAL));
 	date_trunc.ApplyToFunctions([](ScalarFunction &func) {

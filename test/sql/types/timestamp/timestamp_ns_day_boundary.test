@@ -1,0 +1,112 @@
+# name: test/sql/types/timestamp/timestamp_ns_day_boundary.test
+# description: DATE/TIME casts and date_trunc of TIMESTAMP_NS must floor, not round into the next day
+# group: [timestamp]
+
+statement ok
+PRAGMA enable_verification
+
+# within half a microsecond of midnight: the date and time of day come from the floored value
+query IIII
+SELECT t::DATE, t::TIME, date_trunc('day', t), date_trunc('second', t)
+FROM (VALUES (TIMESTAMP_NS '1999-12-31 23:59:59.9999996'),
+             (TIMESTAMP_NS '1999-12-31 23:59:59.9999994')) v(t);
+----
+1999-12-31	23:59:59.999999	1999-12-31 00:00:00	1999-12-31 23:59:59
+1999-12-31	23:59:59.999999	1999-12-31 00:00:00	1999-12-31 23:59:59
+
+# coarser units do not carry either
+query IIIII
+SELECT date_trunc('hour', t), date_trunc('millisecond', t), date_trunc('microseconds', t),
+       date_trunc('month', t), date_trunc('year', t)
+FROM (VALUES (TIMESTAMP_NS '1999-12-31 23:59:59.9999996')) v(t);
+----
+1999-12-31 23:00:00	1999-12-31 23:59:59.999	1999-12-31 23:59:59.999999	1999-12-01 00:00:00	1999-01-01 00:00:00
+
+# the date, date_trunc and day() agree
+query I
+SELECT bool_and(t::DATE = date_trunc('day', t)::DATE AND day(t) = day(t::DATE))
+FROM (VALUES (TIMESTAMP_NS '1999-12-31 23:59:59.9999996'),
+             (TIMESTAMP_NS '1999-12-31 23:59:59.9999994'),
+             (TIMESTAMP_NS '2000-01-01 00:00:00.000000001')) v(t);
+----
+true
+
+# before the epoch the value is floored (towards negative infinity), not truncated towards zero
+query IIII
+SELECT t::DATE, t::TIME, date_trunc('day', t), date_trunc('second', t)
+FROM (VALUES (TIMESTAMP_NS '1969-12-31 23:59:59.9999996'),
+             (TIMESTAMP_NS '1969-12-31 23:59:59.999999999'),
+             (TIMESTAMP_NS '1970-01-01 00:00:00.000000001')) v(t);
+----
+1969-12-31	23:59:59.999999	1969-12-31 00:00:00	1969-12-31 23:59:59
+1969-12-31	23:59:59.999999	1969-12-31 00:00:00	1969-12-31 23:59:59
+1970-01-01	00:00:00	1970-01-01 00:00:00	1970-01-01 00:00:00
+
+# the part is not a constant
+query I
+SELECT date_trunc(p, TIMESTAMP_NS '1999-12-31 23:59:59.9999996')
+FROM (VALUES ('day'), ('hour')) v(p);
+----
+1999-12-31 00:00:00
+1999-12-31 23:00:00
+
+# infinities and NULLs are preserved
+query III
+SELECT 'infinity'::TIMESTAMP_NS::DATE, date_trunc('day', 'infinity'::TIMESTAMP_NS), date_trunc('day', '-infinity'::TIMESTAMP_NS);
+----
+infinity	infinity	-infinity
+
+query II
+SELECT NULL::TIMESTAMP_NS::DATE, date_trunc('day', NULL::TIMESTAMP_NS);
+----
+NULL	NULL
+
+# TIME of an infinite timestamp is an error, as it is for TIMESTAMP
+statement error
+SELECT 'infinity'::TIMESTAMP_NS::TIME;
+----
+<REGEX>:.*Can't get TIME.*
+
+query I
+SELECT TRY_CAST('infinity'::TIMESTAMP_NS AS TIME);
+----
+NULL
+
+# date_trunc on a column
+statement ok
+CREATE TABLE ns AS SELECT t::TIMESTAMP_NS AS t FROM (VALUES ('1999-12-31 23:59:59.9999996'), ('2000-01-01 00:00:00.0000001')) v(t);
+
+query I
+SELECT date_trunc('day', t) FROM ns ORDER BY t;
+----
+1999-12-31 00:00:00
+2000-01-01 00:00:00
+
+# the expression rewriter turns date_trunc(part, col) = const into a range on col.
+# That rewrite is only valid because the truncation floors, so the preimage of a
+# truncated value is exactly the half-open interval - check it against the unoptimized plan.
+query I
+SELECT count(*) FROM ns WHERE date_trunc('day', t) = TIMESTAMP '1999-12-31';
+----
+1
+
+statement ok
+SET disabled_optimizers = 'expression_rewriter';
+
+query I
+SELECT count(*) FROM ns WHERE date_trunc('day', t) = TIMESTAMP '1999-12-31';
+----
+1
+
+query I
+SELECT count(*) FROM ns WHERE date_trunc('hour', t) = TIMESTAMP '1999-12-31 23:00:00';
+----
+1
+
+statement ok
+RESET disabled_optimizers;
+
+query I
+SELECT count(*) FROM ns WHERE date_trunc('hour', t) = TIMESTAMP '1999-12-31 23:00:00';
+----
+1

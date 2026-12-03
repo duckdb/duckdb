@@ -1180,6 +1180,11 @@ static dtime_t CastTimestampTimeOperation(const SRC &input) {
 	return Timestamp::GetTime(CastTimestampPrecisionOperation<SRC, timestamp_t>(input));
 }
 
+static dtime_t CastTimestampTimeOperation(timestamp_ns_t input) {
+	// the time of day must not round up into the next day
+	return Timestamp::GetTime(Timestamp::FloorToMicros(input));
+}
+
 static dtime_ns_t CastTimestampNsTimeNsOperation(timestamp_ns_t input) {
 	dtime_ns_t result;
 	if (TryCast::Operation(input, result)) {
@@ -1285,11 +1290,8 @@ bool TryCast::Operation(timestamp_t input, timestamp_ms_t &result, bool strict) 
 
 template <>
 bool TryCast::Operation(timestamp_ns_t input, date_t &result, bool strict) {
-	timestamp_t us;
-	if (!TryCast::Operation<timestamp_ns_t, timestamp_t>(input, us, strict)) {
-		return false;
-	}
-	result = Timestamp::GetDate(us);
+	// the date must not round up into the next day
+	result = Timestamp::GetDateNS(input);
 	return true;
 }
 
@@ -1298,11 +1300,7 @@ bool TryCast::Operation(timestamp_ns_t input, dtime_t &result, bool strict) {
 	if (!input.IsFinite()) {
 		return false;
 	}
-	timestamp_t us;
-	if (!TryCast::Operation<timestamp_ns_t, timestamp_t>(input, us, strict)) {
-		return false;
-	}
-	result = Timestamp::GetTime(us);
+	result = CastTimestampTimeOperation(input);
 	return true;
 }
 

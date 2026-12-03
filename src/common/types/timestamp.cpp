@@ -375,6 +375,16 @@ dtime_ns_t Timestamp::GetTimeNs(timestamp_ns_t input) {
 	return dtime_ns_t(nanos);
 }
 
+timestamp_t Timestamp::FloorToMicros(timestamp_ns_t input) {
+	if (!input.IsFinite()) {
+		return timestamp_t(input.value);
+	}
+	int64_t micros;
+	int64_t nanos;
+	SplitTime(input.value, Interval::NANOS_PER_MICRO, micros, nanos);
+	return timestamp_t(micros);
+}
+
 bool Timestamp::TryCombineUnits(int64_t whole, int64_t part, int64_t unit, int64_t &result) {
 	int64_t whole_units;
 	if (TryMultiplyOperator::Operation<int64_t, int64_t, int64_t>(whole, unit, whole_units)) {
