@@ -113,6 +113,25 @@ static unique_ptr<TableRef> QueryBindReplace(ClientContext &context, TableFuncti
 	return std::move(subquery_ref);
 }
 
+bool QueryTableFunction::IsQueryFunction(const TableFunction &function) {
+	return function.bind_replace == QueryBindReplace;
+}
+
+unique_ptr<SubqueryRef> QueryTableFunction::TryParseQuery(ClientContext &context, const string &query) {
+	Parser parser(context);
+	try {
+		parser.ParseQuery(query);
+	} catch (std::exception &) {
+		// leave the error to the binder, which parses the argument again
+		return nullptr;
+	}
+	if (parser.statements.size() != 1 || parser.statements[0]->type != StatementType::SELECT_STATEMENT) {
+		return nullptr;
+	}
+	auto select_stmt = unique_ptr_cast<SQLStatement, SelectStatement>(std::move(parser.statements[0]));
+	return make_uniq<SubqueryRef>(std::move(select_stmt));
+}
+
 static unique_ptr<TableRef> TableBindReplace(ClientContext &context, TableFunctionBindInput &input) {
 	auto query = UnionTablesQuery(input);
 	auto subquery_ref = ParseSubquery(query, input, context, "Expected a table or a list with tables as input");

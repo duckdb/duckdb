@@ -184,6 +184,11 @@ private:
 
 	CatalogPushdownResult CheckCatalogQualification(const ParsedExpression &expr, const QualifiedName &name);
 	CatalogPushdownResult RewriteTableFunctionOnly(TableFunctionRef &ref);
+	//! Whether the function expression resolves to the built-in query() table function
+	bool ResolvesToQueryFunction(const FunctionExpression &func_expr);
+	//! Replace a query('<constant>') call with the subquery the binder would replace it with, so that the tables
+	//! it references are visible to the pushdown analysis. Leaves the reference untouched when it cannot do so
+	void TryInlineQueryFunction(unique_ptr<TableRef> &ref);
 
 	//! Records a BaseTableRef's name, alias and columns as local for correlated subquery detection
 	void TrackLocalTable(const TableRef &ref);

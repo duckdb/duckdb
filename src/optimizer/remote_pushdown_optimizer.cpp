@@ -52,6 +52,7 @@
 #include "duckdb/parser/tableref/table_function_ref.hpp"
 #include "duckdb/common/logical_type_info.hpp"
 #include "duckdb/function/table_function.hpp"
+#include "duckdb/function/table/range.hpp"
 #include "duckdb/parser/query_node/recursive_cte_node.hpp"
 #include "duckdb/planner/expression_binder/constant_binder.hpp"
 #include "duckdb/execution/expression_executor.hpp"
@@ -805,7 +806,86 @@ void RemotePushdownOptimizer::TrackLocalTable(const TableRef &ref) {
 	}
 }
 
+bool RemotePushdownOptimizer::ResolvesToQueryFunction(const FunctionExpression &func_expr) {
+	Identifier catalog_name;
+	vector<Identifier> schema_path;
+	if (!ResolveQualification(func_expr.GetQualifiedName(), catalog_name, schema_path)) {
+		return false;
+	}
+	EntryLookupInfo func_lookup(CatalogType::TABLE_FUNCTION_ENTRY, QualifiedName(func_expr.FunctionName()));
+	optional_ptr<CatalogEntry> entry;
+	if (!catalog_name.empty()) {
+		entry = LookupEntry(catalog_name, func_lookup, schema_path);
+	} else {
+		// the first match in the search path wins, so a user-defined "query" shadows the built-in one
+		FindRemoteCatalogsInSearchPath();
+		for (auto &local_entry : pushdown_state.local_catalogs_in_search_path) {
+			auto schema = schema_path.empty() ? local_entry.GetSchemaPath() : schema_path;
+			entry = LookupEntry(local_entry.GetCatalog(), func_lookup, schema);
+			if (entry) {
+				break;
+			}
+		}
+	}
+	if (!entry || entry->type != CatalogType::TABLE_FUNCTION_ENTRY) {
+		return false;
+	}
+	auto &functions = entry->Cast<TableFunctionCatalogEntry>().functions.functions;
+	if (functions.empty()) {
+		return false;
+	}
+	for (auto &function : functions) {
+		if (!QueryTableFunction::IsQueryFunction(*function)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+void RemotePushdownOptimizer::TryInlineQueryFunction(unique_ptr<TableRef> &ref) {
+	auto &table_function = ref->Cast<TableFunctionRef>();
+	// the binder does not apply these to the subquery that replaces query()
+	if (table_function.with_ordinality == OrdinalityType::WITH_ORDINALITY || table_function.sample) {
+		return;
+	}
+	if (!table_function.function || table_function.function->GetExpressionClass() != ExpressionClass::FUNCTION) {
+		return;
+	}
+	auto &func_expr = table_function.function->Cast<FunctionExpression>();
+	auto &arguments = func_expr.GetArgumentsMutable();
+	if (arguments.size() != 1 || arguments[0].HasName() || !ResolvesToQueryFunction(func_expr)) {
+		return;
+	}
+	auto &argument = arguments[0].GetExpressionMutable();
+	if (argument->GetExpressionClass() != ExpressionClass::CONSTANT) {
+		// fold e.g. 'SELECT ...'::VARCHAR into a constant
+		RewriteTableFunctionArgument(argument);
+		if (argument->GetExpressionClass() != ExpressionClass::CONSTANT) {
+			return;
+		}
+	}
+	auto &literal = argument->Cast<ConstantExpression>().GetLiteral();
+	if (literal.kind != LiteralKind::STRING) {
+		return;
+	}
+	auto subquery = QueryTableFunction::TryParseQuery(binder.context, literal.text);
+	if (!subquery || !subquery->subquery->named_param_map.empty()) {
+		// parameters only appearing inside the string are rejected by the binder
+		return;
+	}
+	if (!table_function.alias.empty()) {
+		subquery->alias = table_function.alias;
+	}
+	if (!table_function.column_name_alias.empty()) {
+		subquery->column_name_alias = std::move(table_function.column_name_alias);
+	}
+	ref = std::move(subquery);
+}
+
 CatalogPushdownResult RemotePushdownOptimizer::Rewrite(unique_ptr<TableRef> &ref) {
+	if (ref->type == TableReferenceType::TABLE_FUNCTION) {
+		TryInlineQueryFunction(ref);
+	}
 	CatalogPushdownResult result;
 	switch (ref->type) {
 	case TableReferenceType::BASE_TABLE:
