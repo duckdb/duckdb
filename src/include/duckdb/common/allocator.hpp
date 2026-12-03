@@ -19,6 +19,7 @@ class Allocator;
 class AttachedDatabase;
 class ClientContext;
 class DatabaseInstance;
+class Context;
 class ExecutionContext;
 class ThreadContext;
 
@@ -161,7 +162,7 @@ void DeleteArray(T *ptr, idx_t size) {
 }
 
 template <typename T, typename... ARGS>
-T *AllocateObject(ARGS &&... args) {
+T *AllocateObject(ARGS &&...args) {
 	auto data = Allocator::DefaultAllocator().AllocateData(sizeof(T));
 	return new (data) T(std::forward<ARGS>(args)...);
 }
@@ -196,6 +197,8 @@ public:
 	idx_t GetSize() const {
 		return allocated_size;
 	}
+	//! Approximate backing locality derived from the allocation.
+	DUCKDB_API optional_idx GetAllocationShard() const;
 	bool IsSet() const {
 		return pointer;
 	}
@@ -222,13 +225,12 @@ public:
 	//! Allocate with a huge-page hint, retaining the matching release path.
 	DUCKDB_API HugeAllocation AllocateHuge(idx_t size);
 	DUCKDB_API static BufferAllocator &Get(ClientContext &context);
+	DUCKDB_API static BufferAllocator &Get(Context &context);
 	DUCKDB_API static BufferAllocator &Get(DatabaseInstance &db);
 	DUCKDB_API static BufferAllocator &Get(AttachedDatabase &db);
 
 private:
 	explicit BufferAllocator(StandardBufferManager &manager);
-
-	void FreeHuge(data_ptr_t pointer, idx_t size);
 };
 
 } // namespace duckdb

@@ -48,7 +48,11 @@ public:
 		return !parent_schemas.empty();
 	}
 	//! The names of the schemas from the top level down to this schema
-	vector<Identifier> GetSchemaPath() const;
+	DUCKDB_API vector<Identifier> GetSchemaPath() const;
+	//! The schema name, including its parent path for nested schemas
+	string GetSchemaName() const;
+	//! The schema path rendered with quotes where required, so that it can be parsed back
+	string SchemaToString() const;
 
 	string ToString() const;
 	static string ListToString(const vector<CatalogSearchEntry> &input);
