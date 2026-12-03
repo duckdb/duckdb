@@ -104,6 +104,11 @@ def run_extension_tests(
     test_flags: str = TEST_FLAGS,
 ):
     extension = test_extension or run_tests.resolve_test_extension_path(duckdb.parent)
+    test_env = os.environ.copy()
+    # Unavailable GitHub secrets become empty variables, which still satisfy require-env.
+    for credential in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"):
+        if test_env.get(credential) == "":
+            test_env.pop(credential)
     subprocess.run(
         [
             *run_tests.test_protocol_command(str(duckdb), jsonlines=False),
@@ -112,6 +117,7 @@ def run_extension_tests(
             f"LOAD {run_tests.sql_string(extension)};",
         ],
         cwd=repo_root,
+        env=test_env,
         check=True,
         capture_output=True,
         text=True,
@@ -129,7 +135,9 @@ def run_extension_tests(
     ]
     for root in roots:
         command.extend(["--test-root", str(root)])
-    listing = subprocess.run([*command, "--list-tests"], cwd=repo_root, capture_output=True, text=True, check=True)
+    listing = subprocess.run(
+        [*command, "--list-tests"], cwd=repo_root, env=test_env, capture_output=True, text=True, check=True
+    )
     lines = listing.stdout.splitlines()
     if not lines or lines[0] != "name\tgroup" or len(lines) == 1:
         raise RuntimeError(f"No extension SQL tests selected\n{listing.stdout}\n{listing.stderr}".rstrip())
@@ -137,7 +145,7 @@ def run_extension_tests(
     if list_tests:
         print(listing.stdout, end="")
         return 0
-    return subprocess.run(command, cwd=repo_root).returncode
+    return subprocess.run(command, cwd=repo_root, env=test_env).returncode
 
 
 def main(argv=None):
