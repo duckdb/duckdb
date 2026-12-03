@@ -13,13 +13,14 @@ namespace duckdb {
 RelationStatsExtractor::RelationStatsExtractor(ClientContext &context) : context(context) {
 }
 
-RelationStatsExtractor::RelationStatsExtractor(ClientContext &context, relation_stats_cte_callback_t cte_callback)
-    : context(context), cte_callback(std::move(cte_callback)) {
+RelationStatsExtractor::RelationStatsExtractor(ClientContext &context, CTEDefinitionScope::lookup_t cte_lookup)
+    : context(context), cte_scope(std::move(cte_lookup)) {
 }
 
 RelationStatsExtractor::RelationStatsExtractor(ClientContext &context,
-                                               shared_ptr<const JoinOrderSourceStats> source_stats)
-    : context(context), inherited_source_stats(std::move(source_stats)) {
+                                               shared_ptr<const JoinOrderSourceStats> source_stats,
+                                               CTEDefinitionScope::lookup_t cte_lookup)
+    : context(context), cte_scope(std::move(cte_lookup)), inherited_source_stats(std::move(source_stats)) {
 }
 
 optional_ptr<const RelationStats> RelationStatsExtractor::Extract(LogicalOperator &op) {
@@ -89,20 +90,16 @@ optional<RelationStats> RelationStatsExtractor::ExtractInternal(LogicalOperator 
 			return {};
 		}
 		auto &cte = op.Cast<LogicalMaterializedCTE>();
-		// An extraction exception invalidates this extractor; restore the outer lookup on normal return.
-		auto outer_callback = cte_callback;
-		cte_callback = [&cte, outer_callback](TableIndex index) -> optional_ptr<LogicalOperator> {
-			if (index == cte.table_index) {
-				return cte.children[0].get();
-			}
-			return outer_callback ? outer_callback(index) : nullptr;
-		};
+		// An extraction exception invalidates this extractor; restore the outer scope on normal return.
+		auto outer = local_cte_scope;
+		CTEDefinitionScope local(GetCTEScope(), cte.table_index, *cte.children[0]);
+		local_cte_scope = local;
 		optional<RelationStats> result;
 		auto stats = Extract(*cte.children[1]);
 		if (stats) {
 			result = RelationStatisticsHelper::ProjectOutputStats(*stats, cte);
 		}
-		cte_callback = std::move(outer_callback);
+		local_cte_scope = outer;
 		return result;
 	}
 	if (op.type == LogicalOperatorType::LOGICAL_EXPLAIN) {
@@ -147,11 +144,12 @@ optional<RelationStats> RelationStatsExtractor::ExtractJoinStats(LogicalOperator
 	return graph.ProjectRetainedStats(estimator, set, op);
 }
 
+const CTEDefinitionScope &RelationStatsExtractor::GetCTEScope() const {
+	return local_cte_scope ? *local_cte_scope : cte_scope;
+}
+
 optional_ptr<LogicalOperator> RelationStatsExtractor::GetCTEDefinition(const LogicalCTERef &cte_ref) const {
-	if (cte_ref.is_recurring || !cte_callback) {
-		return nullptr;
-	}
-	return cte_callback(cte_ref.cte_index);
+	return cte_ref.is_recurring ? nullptr : GetCTEScope().Find(cte_ref.cte_index);
 }
 
 optional<RelationStats> RelationStatsExtractor::ExtractCTERef(LogicalCTERef &cte_ref) {

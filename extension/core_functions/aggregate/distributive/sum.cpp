@@ -869,7 +869,7 @@ void BignumSumExportState(Vector &state_vector, AggregateFinalizeInputData &, Ve
 
 void BignumSumImportState(AggregateImportInputData &input) {
 	auto entries = input.input_vec.Values<string_t>();
-	for (idx_t i = 0; i < input.input_vec.size(); i++) {
+	for (idx_t i = 0; i < entries.size(); i++) {
 		auto &state = *reinterpret_cast<BignumState *>(input.dest_buffer + i * input.layout.total_state_size);
 		const auto entry = entries[i];
 		state.is_set = entry.IsValid();

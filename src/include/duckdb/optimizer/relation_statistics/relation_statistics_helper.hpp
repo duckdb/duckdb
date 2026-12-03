@@ -67,7 +67,7 @@ public:
 	static optional<RelationStats> ExtractOperatorStats(LogicalOperator &op, ClientContext &context,
 	                                                    const vector<reference<const RelationStats>> &child_stats);
 	static optional<RelationStats> ExtractProjectionStats(LogicalProjection &projection,
-	                                                      const RelationStats &child_stats);
+	                                                      const RelationStats &child_stats, ClientContext &context);
 	static optional<RelationStats> ExtractAggregationStats(LogicalAggregate &aggregate,
 	                                                       const RelationStats &child_stats, ClientContext &context);
 	//! Reuse the caller snapshot for aggregate input refinements.
@@ -94,6 +94,18 @@ public:
 	                                                    CardinalityValue input_cardinality);
 	static CardinalityValue EstimateGroupCardinality(LogicalOperator &input, const RelationStats &input_stats,
 	                                                 vector<idx_t> groups, RelationStatsExtractor &extractor);
+	//! Whether the expression and its children have fully resolved types. Unresolved prepared parameters can leave
+	//! UNKNOWN types in a plan, which the statistics callbacks' input contract does not cover. Such plans are
+	//! re-optimized once the parameters are bound.
+	static bool ExpressionTypesResolved(const Expression &expr);
+	//! Rescale carried list statistics' element count when the rows holding the lists are duplicated.
+	//! Derive the list statistics of an expression from the carried column statistics. Statistics callbacks of
+	//! LIST-returning functions run on the recursively derived child statistics. Null when unknown.
+	static shared_ptr<BaseStatistics> DeriveListStats(Expression &expr, const RelationColumnStatsLookup &columns,
+	                                                  ClientContext &context);
+	static shared_ptr<BaseStatistics> ScaleListStats(const shared_ptr<BaseStatistics> &list_stats,
+	                                                 CardinalityValue source_cardinality,
+	                                                 CardinalityValue result_cardinality);
 	static DistinctCount EstimateCurrentDomain(const DistinctCount &current_domain, CardinalityValue input_cardinality,
 	                                           CardinalityValue output_cardinality);
 	static void ApplyCardinality(RelationStats &stats, CardinalityValue output_cardinality);
@@ -126,6 +138,8 @@ public:
 	                                                                               RelationStatsExtractor &extractor);
 	static optional_idx EstimateDirectFilterDomain(const Expression &expression, optional<ColumnBinding> target_binding,
 	                                               idx_t maximum_domain);
+	//! max - min + 1 of an integer or temporal min/max range, invalid if unknown or overflowing
+	static optional_idx NumericStatsDistinctCount(const BaseStatistics &stats);
 
 private:
 	static unique_ptr<BaseStatistics> GetColumnStatistics(LogicalGet &get, ClientContext &context,

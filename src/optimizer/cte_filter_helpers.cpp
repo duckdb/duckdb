@@ -1,11 +1,16 @@
 #include "duckdb/optimizer/cte_filter_helpers.hpp"
 
-#include "duckdb/common/unordered_set.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 
 namespace duckdb {
+
+CTEFilterInfo::Consumer::Consumer(LogicalCTERef &ref, optional_ptr<LogicalOperator> parent) : ref(ref) {
+	if (parent && parent->type == LogicalOperatorType::LOGICAL_FILTER) {
+		filter = parent->Cast<LogicalFilter>();
+	}
+}
 
 CTEFilterInfo::CTEFilterInfo(LogicalMaterializedCTE &cte) : cte(cte) {
 }
@@ -32,11 +37,7 @@ void CTEFilterInfo::Collect(LogicalOperator &op, optional_ptr<LogicalOperator> p
 		auto &ref = op.Cast<LogicalCTERef>();
 		auto entry = ctes.find(ref.cte_index);
 		if (entry != ctes.end()) {
-			optional_ptr<LogicalFilter> filter;
-			if (parent && parent->type == LogicalOperatorType::LOGICAL_FILTER) {
-				filter = parent->Cast<LogicalFilter>();
-			}
-			entry->second->consumers.push_back({ref, filter});
+			entry->second->consumers.emplace_back(ref, parent);
 		}
 	}
 	for (auto &child : op.children) {
@@ -52,14 +53,14 @@ unordered_map<TableIndex, unique_ptr<CTEFilterInfo>> CTEFilterInfo::Collect(Logi
 
 bool CTEFilterInfo::ValidateProducerBindings() {
 	auto &producer = *cte.children[0];
+	consumer_indexes.clear();
 	producer_bindings = producer.GetColumnBindings();
 	if (producer_bindings.size() != producer.types.size()) {
 		return false;
 	}
-	unordered_set<TableIndex> scan_indexes;
-	for (auto &consumer : consumers) {
-		auto &ref = consumer.ref;
-		if (ref.chunk_types != producer.types || !scan_indexes.insert(ref.table_index).second) {
+	for (idx_t i = 0; i < consumers.size(); i++) {
+		auto &ref = consumers[i].ref;
+		if (ref.chunk_types != producer.types || !consumer_indexes.emplace(ref.table_index, i).second) {
 			return false;
 		}
 	}

@@ -29,7 +29,7 @@ select (select MIN(val) from unnest(a) t(val)) from (select ARRAY[1, 2, 3, NULL]
 
 # simplest lateral joins
 query II
-select * from (select 42) t(a), (select t.a + 1);
+select * from (select 42) t(a), lateral (select t.a + 1);
 ----
 42	43
 
@@ -40,7 +40,7 @@ select * from (select 42) t(a) cross join lateral (select t.a + 1);
 
 # more rows
 query II
-select * from (select 42 union all select 84) t(a), (select t.a + 1) ORDER BY ALL;
+select * from (select 42 union all select 84) t(a), lateral (select t.a + 1) ORDER BY ALL;
 ----
 42	43
 84	85
@@ -52,19 +52,19 @@ select (select MIN(val) from unnest(a) t(val)) from (select ARRAY[1, 2, 3, NULL]
 
 # unnest
 query II
-select * from (select [42, 43, 44]) t(a), (select unnest(t.a)) order by all;
+select * from (select [42, 43, 44]) t(a), lateral (select unnest(t.a)) order by all;
 ----
 [42, 43, 44]	42
 [42, 43, 44]	43
 [42, 43, 44]	44
 
 query II
-select * from (select [42, 43, 44]) t(a), (select unnest(t.a)) t2(b) where b=43;
+select * from (select [42, 43, 44]) t(a), lateral (select unnest(t.a)) t2(b) where b=43;
 ----
 [42, 43, 44]	43
 
 query II
-select * from (select [42, 43, 44] union all select [45, NULL, 46]) t(a), (select unnest(t.a)) t2(b) order by all;
+select * from (select [42, 43, 44] union all select [45, NULL, 46]) t(a), lateral (select unnest(t.a)) t2(b) order by all;
 ----
 [42, 43, 44]	42
 [42, 43, 44]	43
@@ -74,19 +74,19 @@ select * from (select [42, 43, 44] union all select [45, NULL, 46]) t(a), (selec
 [45, NULL, 46]	46
 
 query I
-select sum(b) from (select [42, 43, 44] union all select [45, NULL, 46]) t(a), (select unnest(t.a)) t2(b);
+select sum(b) from (select [42, 43, 44] union all select [45, NULL, 46]) t(a), lateral (select unnest(t.a)) t2(b);
 ----
 220
 
 query II
-select a, sum(b) from (select [42, 43, 44] union all select [45, NULL, 46]) t(a), (select unnest(t.a)) t2(b) group by a order by a;
+select a, sum(b) from (select [42, 43, 44] union all select [45, NULL, 46]) t(a), lateral (select unnest(t.a)) t2(b) group by a order by a;
 ----
 [42, 43, 44]	129
 [45, NULL, 46]	91
 
 # join syntax
 query II
-select * from (select array[42, 43, 44]) t(a) join (select unnest(t.a)) t2(b) on (true) order by all;
+select * from (select array[42, 43, 44]) t(a) join lateral (select unnest(t.a)) t2(b) on (true) order by all;
 ----
 [42, 43, 44]	42
 [42, 43, 44]	43
@@ -199,9 +199,9 @@ SELECT name, total FROM students JOIN LATERAL (SELECT SUM(grade) AS total FROM e
 Mark	19
 Dirk	14
 
-# lateral join without explicit LATERAL
+# lateral join with a comma join
 query II
-SELECT name, total FROM students, (SELECT SUM(grade) AS total FROM exams WHERE exams.sid=students.id) grades ORDER BY total DESC;
+SELECT name, total FROM students, LATERAL (SELECT SUM(grade) AS total FROM exams WHERE exams.sid=students.id) grades ORDER BY total DESC;
 ----
 Mark	19
 Dirk	14
