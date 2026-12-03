@@ -1580,7 +1580,10 @@ void StringValueScanner::ProcessOverBufferValue() {
 	bool skip_value = false;
 	if (result.projecting_columns) {
 		if (result.cur_col_id < result.number_of_columns && !result.projected_columns[result.cur_col_id]) {
-			result.cur_col_id++;
+			// only count a skipped column if we would have added a value, the text of a comment is not a value
+			if (single_column_empty_line || (!states.IsNotSet() && (!result.comment || !over_buffer_string.empty()))) {
+				result.cur_col_id++;
+			}
 			skip_value = true;
 		}
 	}
