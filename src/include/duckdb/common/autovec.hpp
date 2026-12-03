@@ -44,6 +44,21 @@
 #define DUCKDB_BITPACKING_RESTRICT __restrict // MSVC cannot parse dependent __restrict pointers
 #define DUCKDB_NOINLINE            __attribute__((noinline))
 #endif
+// Pin the unroll of hot dense loops: ops with no vector instruction compile to a placement-sensitive scalar loop.
+#if defined(__clang__)
+#define DUCKDB_UNROLL_LOOP _Pragma("clang loop unroll_count(4)")
+#elif defined(__GNUC__)
+#define DUCKDB_UNROLL_LOOP _Pragma("GCC unroll 8")
+#else
+#define DUCKDB_UNROLL_LOOP
+#endif
+// Executor flat loops: unroll only on aarch64. The x86 avx2 vectorizer already unrolls, and the
+// pragma multiplies the per-instantiation code size of the widest-instantiated templates.
+#if defined(__aarch64__)
+#define DUCKDB_UNROLL_FLAT_LOOP DUCKDB_UNROLL_LOOP
+#else
+#define DUCKDB_UNROLL_FLAT_LOOP
+#endif
 
 namespace duckdb {
 #if DUCKDB_AUTOVEC && defined(__x86_64__)
@@ -99,6 +114,19 @@ inline bool CpuBenefitsFromAutoVec() {
 template <class T>
 static constexpr bool UseShuffleUnpack(uint32_t width) {
 	return DUCKDB_AUTOVEC && std::is_integral<T>::value && width > 0 && width <= 32 && width < sizeof(T) * 8;
+}
+//! Whether kernels compiled for the widened ISA may run at all. Only x86 can lack it at runtime (pre-AVX2);
+//! elsewhere the flat loops are plain code and are always reachable.
+inline bool CpuCanRunAutoVecKernels() {
+#if DUCKDB_AUTOVEC && defined(__x86_64__)
+	return CpuBenefitsFromAutoVec();
+#else
+	return true;
+#endif
+}
+//! Whether evaluating all `span` rows densely beats evaluating the `selected` rows one by one
+inline bool DenseAutoVecPaysOff(idx_t selected, idx_t span, idx_t type_width) {
+	return type_width && (selected * (32 / type_width) >= span); // 0-width (nested) payloads => no autovec
 }
 #if DUCKDB_AUTOVEC
 typedef uint8_t UInt8x16 __attribute__((vector_size(16)));
