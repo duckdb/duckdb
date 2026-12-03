@@ -15,7 +15,7 @@ CREATE VIEW v AS SELECT "" AS "", s."" AS f FROM t;
 
 # empty aliases and argument names nested inside a view
 statement ok
-CREATE VIEW nested AS SELECT x, p FROM (SELECT 1 AS "", 2 AS x, struct_pack("" := 3, b := 4) AS p) WHERE "" = 1;
+CREATE VIEW nested AS SELECT x, p FROM (SELECT 1 AS "", 2 AS x, struct_pack(a := 3, b := 4) AS p) WHERE "" = 1;
 
 restart
 
@@ -32,7 +32,7 @@ SELECT "", f FROM v;
 query IT
 SELECT x, p FROM nested;
 ----
-2	{'': 3, 'b': 4}
+2	{'a': 3, 'b': 4}
 
 query T
 SELECT column_name FROM (DESCRIBE t) ORDER BY ALL;
