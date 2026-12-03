@@ -239,8 +239,8 @@ void WriteTestContent(const string &path, const string &content) {
 }
 
 //! The reads that split [nr_bytes] at [location] into blocks of [block_size]
-vector<pair<idx_t, idx_t>> SplitReads(idx_t location, idx_t nr_bytes, idx_t block_size) {
-	vector<pair<idx_t, idx_t>> result;
+vector<FileRange> SplitReads(idx_t location, idx_t nr_bytes, idx_t block_size) {
+	vector<FileRange> result;
 	for (idx_t offset = 0; offset < nr_bytes; offset += block_size) {
 		result.emplace_back(location + offset, MinValue(block_size, nr_bytes - offset));
 	}
@@ -491,7 +491,7 @@ TEST_CASE("Large reads of remote files are split into blocks sized from the netw
 		auto handle = cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(remote_path), ReaderSizedFlags());
 		const idx_t SHORT_READ = 8 * BLOCK_SIZE;
 		REQUIRE(ReadFull(*handle, SHORT_READ) == content.substr(0, SHORT_READ));
-		REQUIRE(remote_fs->TakeReads() == vector<pair<idx_t, idx_t>> {{0, SHORT_READ}});
+		REQUIRE(remote_fs->TakeReads() == vector<FileRange> {{0, SHORT_READ}});
 	}
 	SECTION("reads of readers that do not size their own reads keep 8 requests") {
 		const idx_t SHORT_READ = 8 * BLOCK_SIZE;
@@ -715,7 +715,7 @@ TEST_CASE("An estimate measured during a file's only read sizes the reads of the
 		                          MakeTestOpenFileInfo(CACHING_TEST_REMOTE_PREFIX + first_file.GetPath()),
 		                          FileFlags::FILE_FLAGS_READ);
 		REQUIRE(ReadSequential(*first, FILE_SIZE) == content);
-		REQUIRE(remote_fs->TakeReads() == vector<pair<idx_t, idx_t>> {{0, FILE_SIZE}});
+		REQUIRE(remote_fs->TakeReads() == vector<FileRange> {{0, FILE_SIZE}});
 		cache.SetEnabled(true);
 	}
 
@@ -755,9 +755,9 @@ TEST_CASE("A read split into larger blocks keeps the full blocks cached by earli
 	REQUIRE(ReadFull(*handle, BLOCK_SIZE, 5 * BLOCK_SIZE) == content.substr(5 * BLOCK_SIZE, BLOCK_SIZE));
 	REQUIRE(ReadFull(*handle, MIN_BLOCK_SIZE, 14 * BLOCK_SIZE) == content.substr(14 * BLOCK_SIZE, MIN_BLOCK_SIZE));
 	REQUIRE(ReadFull(*handle, BLOCK_SIZE, 22 * BLOCK_SIZE) == content.substr(22 * BLOCK_SIZE, BLOCK_SIZE));
-	REQUIRE(recording_fs->TakeReads() == vector<pair<idx_t, idx_t>> {{5 * BLOCK_SIZE, BLOCK_SIZE},
-	                                                                 {14 * BLOCK_SIZE, MIN_BLOCK_SIZE},
-	                                                                 {22 * BLOCK_SIZE, BLOCK_SIZE}});
+	REQUIRE(recording_fs->TakeReads() == vector<FileRange> {{5 * BLOCK_SIZE, BLOCK_SIZE},
+	                                                        {14 * BLOCK_SIZE, MIN_BLOCK_SIZE},
+	                                                        {22 * BLOCK_SIZE, BLOCK_SIZE}});
 	REQUIRE(CountCachedBlocks(cache) == 3);
 
 	// 10 ms at 1.6 MB/s splits the next read into blocks of 16 times the configured size, which keep the full blocks
@@ -765,9 +765,8 @@ TEST_CASE("A read split into larger blocks keeps the full blocks cached by earli
 	const idx_t SPLIT_SIZE = 16 * BLOCK_SIZE;
 	REQUIRE(!con.Query("SET debug_network_throughput_estimate='0.01,1600000'")->HasError());
 	REQUIRE(ReadFull(*handle, FILE_SIZE) == content);
-	REQUIRE(recording_fs->TakeReads() == vector<pair<idx_t, idx_t>> {{0, 5 * BLOCK_SIZE},
-	                                                                 {6 * BLOCK_SIZE, SPLIT_SIZE},
-	                                                                 {23 * BLOCK_SIZE, SPLIT_SIZE}});
+	REQUIRE(recording_fs->TakeReads() ==
+	        vector<FileRange> {{0, 5 * BLOCK_SIZE}, {6 * BLOCK_SIZE, SPLIT_SIZE}, {23 * BLOCK_SIZE, SPLIT_SIZE}});
 	REQUIRE(CountCachedBlocks(cache) == 5);
 	REQUIRE(TotalCachedBytes(cache) == FILE_SIZE);
 
