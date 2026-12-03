@@ -46,6 +46,12 @@ BindResult AlterBinder::BindColumnReference(ColumnRefExpression &col_ref, idx_t 
 		}
 	}
 
+	if (lambda_bindings && !lambda_bindings->empty()) {
+		// FIXME: the columns are bound as references into the scanned chunk, which a lambda cannot capture
+		throw NotImplementedException(
+		    "Lambda functions that capture a column of the table are currently not supported in alter statement");
+	}
+
 	if (col_ref.ColumnNames().size() > 1) {
 		return BindQualifiedColumnName(col_ref, table.name);
 	}
