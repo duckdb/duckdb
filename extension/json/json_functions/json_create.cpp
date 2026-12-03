@@ -673,7 +673,7 @@ static void CreateValuesStruct(const StructNames &names, yyjson_mut_doc *doc, yy
 }
 
 static void CreateValuesTuple(const StructNames &names, yyjson_mut_doc *doc, yyjson_mut_val *vals[], Vector &value_v,
-                              idx_t count) {
+                              idx_t count, const JSONCopyFormatOptions &options) {
 	// a TUPLE becomes a JSON array (matching how Python serializes tuples)
 	for (idx_t i = 0; i < count; i++) {
 		vals[i] = yyjson_mut_arr(doc);
@@ -681,7 +681,7 @@ static void CreateValuesTuple(const StructNames &names, yyjson_mut_doc *doc, yyj
 	auto nested_vals = JSONCommon::AllocateArray<yyjson_mut_val *>(doc, count);
 	auto &entries = StructVector::GetEntries(value_v);
 	for (idx_t entry_i = 0; entry_i < entries.size(); entry_i++) {
-		CreateValues(names, doc, nested_vals, entries[entry_i], count);
+		CreateValues(names, doc, nested_vals, entries[entry_i], count, options);
 		for (idx_t i = 0; i < count; i++) {
 			yyjson_mut_arr_append(vals[i], nested_vals[i]);
 		}
@@ -1022,7 +1022,7 @@ static void CreateValues(const StructNames &names, yyjson_mut_doc *doc, yyjson_m
 		CreateValuesStruct(names, doc, vals, value_v, count, options);
 		break;
 	case LogicalTypeId::TUPLE:
-		CreateValuesTuple(names, doc, vals, value_v, count);
+		CreateValuesTuple(names, doc, vals, value_v, count, options);
 		break;
 	case LogicalTypeId::MAP:
 		CreateValuesMap(names, doc, vals, value_v, count, options);
