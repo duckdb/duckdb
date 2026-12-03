@@ -1,6 +1,7 @@
 import argparse
+import hashlib
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum, auto
 from pathlib import Path
 
@@ -11,8 +12,32 @@ keywords_dir = peg_dir / 'grammar' / 'keywords'
 target_file = scripts_dir.parent / 'src' / 'include' / 'duckdb' / 'parser' / 'peg' / 'inlined_grammar.hpp'
 recovery_dir = peg_dir / 'grammar' / 'recovery'
 recovery_target_file = target_file.with_name('inlined_recovery_grammar.hpp')
+recovery_lock_file = recovery_dir / 'recovery.lock'
+recovery_cases_file = scripts_dir.parent / 'test' / 'include' / 'recovery_rule_cases.hpp'
 
 IMPLICIT_RULES = {'%whitespace', 'EndOfInput'}
+
+# The rules that C++ code outside of the generated transformer looks up by name. They are checked to exist and written
+# to inlined_recovery_grammar.hpp as constants, which is where the C++ code takes the names from: a rule that is
+# renamed in the grammar fails here and not silently at run time. Each entry: the constant, the name of the rule and
+# what depends on it.
+STATEMENT_RULE = 'Statement'
+SPECIAL_RULES = [
+    (
+        'INLINED_STATEMENT_RULE',
+        STATEMENT_RULE,
+        'the rule that every kind of statement is an alternative of (ClauseKeywordFinder, compiled_grammar.cpp)',
+    ),
+    (
+        'INLINED_EXPRESSION_RULE',
+        'Expression',
+        'the rule of an expression, which is not searched for clauses (ClauseKeywordFinder, compiled_grammar.cpp)',
+    ),
+]
+# The rule that matches the end of the input has no definition in the grammar: it is provided at run time
+END_OF_INPUT_RULE = 'EndOfInput'
+# The name of the n-th element of the pattern of a recovery rule is <rule>RecoveryElement<n>
+RECOVERY_ELEMENT_INFIX = 'RecoveryElement'
 
 # Maps filenames to string categories.
 # typefunc_keyword_map is the union of type name and func name keywords.
@@ -291,7 +316,7 @@ def parse_peg_grammar(contents):
 
 def check_unused_rules(all_rules):
     reachable = set()
-    stack = ['Statement']
+    stack = [STATEMENT_RULE]
 
     while stack:
         rule_name = stack.pop()
@@ -317,6 +342,24 @@ def check_undefined_rules(all_rules):
             if ref not in all_rules:
                 print(f"Error: rule '{rule_name}' references undefined rule '{ref}'")
                 found = True
+    if found:
+        exit(1)
+
+
+def check_special_rules(all_rules):
+    found = False
+    for constant, rule_name, purpose in SPECIAL_RULES:
+        if rule_name in all_rules and not all_rules[rule_name].parameters:
+            continue
+        print(f"Error: the grammar has no rule '{rule_name}' without parameters. It is looked up by name as {purpose}.")
+        print(
+            f"  If the rule was renamed, change its name in SPECIAL_RULES of scripts/parser/inline_grammar.py "
+            f"({constant}) and regenerate."
+        )
+        found = True
+    if END_OF_INPUT_RULE not in IMPLICIT_RULES or END_OF_INPUT_RULE in all_rules:
+        print(f"Error: '{END_OF_INPUT_RULE}' has to be a rule that is provided at run time (IMPLICIT_RULES)")
+        found = True
     if found:
         exit(1)
 
@@ -402,6 +445,7 @@ def load_all_rules():
 
     check_unused_rules(rules)
     check_undefined_rules(rules)
+    check_special_rules(rules)
 
     return rules, contents, keyword_sets
 
@@ -411,9 +455,11 @@ RECOVERY_NAME = 'name'
 RECOVERY_LITERAL = 'literal'
 RECOVERY_OPERATOR = 'operator'
 RECOVERY_TEXT = 'text'
-RECOVERY_MARKERS = ('->*', '->', '<-', '=>', '@', '^', '|')
+RECOVERY_MARKERS = ('->*', '->', '<-', '=>', '@', '^', '|', ':')
 RECOVERY_PATTERN_TOKENS = (RECOVERY_NAME, RECOVERY_LITERAL, RECOVERY_OPERATOR)
 RECOVERY_SUFFIXES = ('?', '*', '+')
+# The comments directly above a recovery rule that say something about it: "# fires: <statement>"
+RECOVERY_DIRECTIVES = ('fires', 'valid', 'depends')
 
 
 @dataclass
@@ -446,6 +492,16 @@ class RecoveryDefinition:
     context: list = None
     span: list = None
     replacements: list = None
+    # name -> the first token of the element of the pattern that the name is bound to (name:Element)
+    bindings: dict = field(default_factory=dict)
+    # the directives above the rule: statements the rule gives its message for, statements with the valid form of
+    # the same construct (or the reason why there is none), and further grammar rules the rule depends on
+    fires: list = field(default_factory=list)
+    valid: list = field(default_factory=list)
+    no_valid_form: str = None
+    depends: list = field(default_factory=list)
+    # the grammar rules the rule is stamped against in recovery.lock
+    references: list = field(default_factory=list)
 
 
 class RecoveryRuleError(Exception):
@@ -590,22 +646,48 @@ def recovery_first_literals(element):
     return [a[0].text for a in alternatives]
 
 
-def recovery_text_pieces(text, element_count):
+def recovery_text_pieces(text, placeholders, used):
     """A message or a replacement as pieces (text, n): the text, followed by what the n-th element of the pattern
-    matched if n is not 0. {n} is the only thing with a meaning in a text; any other brace is text."""
+    matched if n is not 0. {name} stands for what the element matched that the pattern binds the name to
+    (name:Element); the names that occur are added to `used`. Any other brace is text."""
     pieces = []
     position = 0
-    for placeholder in re.finditer(r'\{(\d+)\}', text):
-        element = int(placeholder.group(1))
-        if element < 1 or element > element_count:
+    for placeholder in re.finditer(r'\{([A-Za-z0-9]+)\}', text):
+        name = placeholder.group(1)
+        if name.isdigit():
             raise RecoveryRuleError(
-                f"{placeholder.group(0)} does not name one of the {element_count} elements of the pattern"
+                f"{placeholder.group(0)}: an element is referred to by a name that the pattern binds to it, "
+                f"name:Element, and not by its position"
             )
-        pieces.append((text[position : placeholder.start()], element))
+        if name not in placeholders:
+            raise RecoveryRuleError(
+                f"{placeholder.group(0)} names no element of the pattern: bind the name in the pattern, {name}:Element"
+            )
+        used.add(name)
+        pieces.append((text[position : placeholder.start()], placeholders[name]))
         position = placeholder.end()
     if position < len(text) or not pieces:
         pieces.append((text[position:], 0))
     return pieces
+
+
+def recovery_placeholders(definition, elements):
+    """The names the pattern binds, each with the number of its element (from 1, counted over context and span)"""
+    placeholders = {}
+    for name, first_token in definition.bindings.items():
+        index = next((i for i, element in enumerate(elements) if element[0] is first_token), None)
+        if index is None:
+            raise RecoveryRuleError(
+                f"{name}: is not in front of an element of the pattern: a name is bound to a literal, a rule "
+                f"reference or an expression in parentheses at the top level of the pattern"
+            )
+        depth = 0
+        for token in elements[index]:
+            depth += 1 if is_recovery_operator(token, '(') else -1 if is_recovery_operator(token, ')') else 0
+            if depth == 0 and is_recovery_operator(token, '/'):
+                raise RecoveryRuleError(f"{name}: is in front of a choice: put the choice in parentheses")
+        placeholders[name] = index + 1
+    return placeholders
 
 
 def parse_recovery_rule(line, location):
@@ -640,6 +722,25 @@ def parse_recovery_rule(line, location):
         if token.kind == '@' and result.context is None:
             result.context = result.pattern
             result.pattern = []
+        elif token.kind == RECOVERY_NAME and position + 1 < len(tokens) and tokens[position + 1].kind == ':':
+            # name:Element binds the name to what the element matches
+            element_start = tokens[position + 2] if position + 2 < len(tokens) else None
+            if (
+                tokens[position + 1].start != token.end
+                or element_start is None
+                or element_start.start != tokens[position + 1].end
+                or element_start.kind not in RECOVERY_PATTERN_TOKENS
+            ):
+                raise RecoveryRuleError(
+                    f"{token.text}: at column {token.start + 1} is not followed by an element: a name is bound "
+                    f"as name:Element, without spaces"
+                )
+            if not token.text[0].islower():
+                raise RecoveryRuleError(f"the name {token.text} that is bound to an element has to start in lower case")
+            if token.text in result.bindings:
+                raise RecoveryRuleError(f"the name {token.text} is bound twice")
+            result.bindings[token.text] = element_start
+            position += 1
         elif token.kind not in RECOVERY_PATTERN_TOKENS:
             raise RecoveryRuleError(f"unexpected {token.text} at column {token.start + 1} of the pattern")
         else:
@@ -651,6 +752,8 @@ def parse_recovery_rule(line, location):
             raise RecoveryRuleError(f'helper rule {name} (a rule without => "message") cannot use fallback, ^ or @')
         if not result.pattern:
             raise RecoveryRuleError(f"helper rule {name} has no pattern")
+        if result.bindings:
+            raise RecoveryRuleError(f"helper rule {name} has no message that a name could be used in")
         recovery_pattern_elements(result.pattern)
         return result
     position += 1
@@ -696,8 +799,8 @@ class RecoveryTables:
             raise Exception("the recovery rules have more entries than a range can address")
         return f"{{{len(table) - len(entries)}, {len(entries)}}}"
 
-    def add_text(self, text, element_count):
-        pieces = recovery_text_pieces(text, element_count)
+    def add_text(self, text, placeholders, used):
+        pieces = recovery_text_pieces(text, placeholders, used)
         return RecoveryTables.extend(self.text_pieces, [f"{{{cpp_string(t)}, {n}}}" for t, n in pieces])
 
 
@@ -714,21 +817,43 @@ def load_recovery_rules(rules):
     definitions = []
     names = {}
     for filepath in sorted(recovery_dir.iterdir()):
+        if filepath == recovery_lock_file:
+            continue
         if filepath.suffix != '.gram':
             raise Exception(f"File {filepath.name} does not end with .gram")
+        # the directives that wait for the rule below them: (kind, text, location)
+        directives = []
         for line_number, line in enumerate(filepath.read_text().split('\n'), 1):
             line = line.strip()
-            if not line or line.startswith('#'):
-                continue
             location = f"{filepath.name}:{line_number}"
+            directive = re.match(r'#\s*(\w+):\s*(.*)$', line)
+            if directive and directive.group(1) in RECOVERY_DIRECTIVES:
+                if not directive.group(2):
+                    raise Exception(f"{location}: '# {directive.group(1)}:' is followed by nothing\n  {line}")
+                directives.append((directive.group(1), directive.group(2), location))
+                continue
+            if not line or line.startswith('#'):
+                if directives:
+                    kind, _, directive_location = directives[0]
+                    raise Exception(
+                        f"{directive_location}: '# {kind}:' has to stand directly above the recovery rule it is about"
+                    )
+                continue
             try:
                 definition = parse_recovery_rule(line, location)
                 if definition.name in rules or definition.name in names or definition.name in IMPLICIT_RULES:
                     raise RecoveryRuleError(f"rule {definition.name} is already defined")
+                add_recovery_directives(definition, directives)
             except RecoveryRuleError as e:
                 raise Exception(f"{location}: {e}\n  {line}") from None
+            directives = []
             names[definition.name] = definition
             definitions.append(definition)
+        if directives:
+            kind, _, directive_location = directives[0]
+            raise Exception(
+                f"{directive_location}: '# {kind}:' has to stand directly above the recovery rule it is about"
+            )
 
     tables = RecoveryTables()
     pattern_literals = set()
@@ -740,7 +865,67 @@ def load_recovery_rules(rules):
             add_recovery_rule(tables, definition, rules, names, helpers, pattern_literals)
         except RecoveryRuleError as e:
             raise Exception(f"{definition.location}: {e}\n  {definition.line}") from None
-    return tables
+    return tables, [definition for definition in definitions if definition.message is not None]
+
+
+def add_recovery_directives(definition, directives):
+    """Attaches the directives above a recovery rule to it. Every recovery rule states a statement it gives its
+    message for (# fires:) and the valid form of the same construct (# valid:): the generator checks that they are
+    there, test/api/test_grammar_extension.cpp that they do what they say."""
+    name = definition.name
+    if definition.message is None:
+        if directives:
+            raise RecoveryRuleError(f"'# {directives[0][0]}:' is above helper rule {name}: it is for recovery rules")
+        return
+    for kind, text, _ in directives:
+        if kind == 'fires':
+            definition.fires.append(text)
+        elif kind == 'depends':
+            definition.depends += [rule_name for rule_name in re.split(r'[\s,]+', text) if rule_name]
+        elif re.fullmatch(r'none\b.*', text):
+            reason = re.fullmatch(r'none \((.+)\)', text)
+            if not reason or definition.no_valid_form is not None:
+                raise RecoveryRuleError(f"'# valid: {text}': a rule without a valid form says once why, none (reason)")
+            definition.no_valid_form = reason.group(1)
+        else:
+            definition.valid.append(text)
+    if not definition.fires:
+        raise RecoveryRuleError(
+            f"recovery rule {name} needs a line '# fires: <statement the rule gives its message for>' directly above it"
+        )
+    if not definition.valid and definition.no_valid_form is None:
+        raise RecoveryRuleError(
+            f"recovery rule {name} needs a line '# valid: <statement with the valid form of the same construct>' "
+            f"directly above it, or '# valid: none (reason)' if DuckDB has no such form"
+        )
+    if definition.valid and definition.no_valid_form is not None:
+        raise RecoveryRuleError(f"recovery rule {name} has a valid form and '# valid: none'")
+
+
+def recovery_references(definition, rules, names):
+    """The rules of the grammar that a recovery rule depends on directly: those its pattern refers to, by itself or
+    through a helper rule, and those of its '# depends:' lines"""
+    references = set()
+    visited = set()
+    stack = [definition]
+    while stack:
+        current = stack.pop()
+        for token in current.pattern:
+            if token.kind != RECOVERY_NAME:
+                continue
+            if token.text in names:
+                if token.text not in visited:
+                    visited.add(token.text)
+                    stack.append(names[token.text])
+            elif token.text in rules:
+                references.add(token.text)
+    for rule_name in definition.depends:
+        if rule_name not in rules:
+            raise RecoveryRuleError(f"'# depends: {rule_name}' names no rule of the grammar")
+        if rule_name in references:
+            raise RecoveryRuleError(f"'# depends: {rule_name}': the pattern refers to {rule_name} already")
+        references.add(rule_name)
+    return sorted(references)
 
 
 def add_recovery_rule(tables, definition, rules, names, helpers, pattern_literals):
@@ -760,7 +945,7 @@ def add_recovery_rule(tables, definition, rules, names, helpers, pattern_literal
         elif token.text in rules:
             if rules[token.text].parameters:
                 raise RecoveryRuleError(f"rule {token.text} needs a parameter")
-        elif token.text != 'EndOfInput':
+        elif token.text != END_OF_INPUT_RULE:
             raise RecoveryRuleError(f"{name} references undefined rule {token.text}")
 
     if definition.message is None:
@@ -777,13 +962,16 @@ def add_recovery_rule(tables, definition, rules, names, helpers, pattern_literal
     # the literals its first element starts with
     required_literals = [literals for literals in map(recovery_literal_choice, elements) if literals]
     first_literals = [] if definition.at_statement_start else recovery_first_literals(elements[0])
+    definition.references = recovery_references(definition, rules, names)
+    placeholders = recovery_placeholders(definition, elements)
+    used_placeholders = set()
 
     for replacement in definition.replacements:
         if replacement.text and replacement.text in definition.message:
             # what to write is worded from the replacement, which is only shown once the statement it gives parses
             raise RecoveryRuleError(f'the message repeats the replacement "{replacement.text}"')
     for index in range(len(elements)):
-        element_name = f"{name}RecoveryElement{index}"
+        element_name = f"{name}{RECOVERY_ELEMENT_INFIX}{index}"
         if element_name in rules or element_name in names:
             raise RecoveryRuleError(f"{element_name}, the name of an element of {name}, is a rule")
     for token in pattern:
@@ -805,16 +993,185 @@ def add_recovery_rule(tables, definition, rules, names, helpers, pattern_literal
             [RecoveryTables.extend(tables.literals, [cpp_string(l) for l in group]) for group in required_literals],
         ),
         RecoveryTables.extend(tables.literals, [cpp_string(l) for l in first_literals]),
-        tables.add_text(definition.message, len(elements)),
+        tables.add_text(definition.message, placeholders, used_placeholders),
         RecoveryTables.extend(
             tables.replacements,
             [
-                f"{{{'true' if r.whole_match else 'false'}, {tables.add_text(r.text, len(elements))}}}"
+                f"{{{'true' if r.whole_match else 'false'}, "
+                f"{tables.add_text(r.text, placeholders, used_placeholders)}}}"
                 for r in definition.replacements
             ],
         ),
     ]
+    unused = sorted(set(placeholders) - used_placeholders)
+    if unused:
+        raise RecoveryRuleError(
+            f"the name {unused[0]} is bound in the pattern and used neither in the message nor in a replacement"
+        )
     tables.rules.append('{' + ', '.join(fields) + '}')
+
+
+def grammar_rule_fingerprint(rule):
+    """A short hash of the definition of a grammar rule: of its tokens, so neither spacing, line breaks nor comments
+    change it"""
+    parts = []
+    for token in rule.tokens:
+        if token.type == PEGTokenType.LITERAL:
+            parts.append("'" + token.text + "'")
+        elif token.type == PEGTokenType.FUNCTION_CALL:
+            parts.append(token.text + '(')
+        else:
+            parts.append(token.text)
+    parameters = ''.join(f"({parameter})" for parameter in rule.parameters)
+    text = f"{rule.rule_name}{parameters} <- {' '.join(parts)}"
+    return hashlib.sha256(text.encode('utf-8')).hexdigest()[:10]
+
+
+RECOVERY_LOCK_STAMPS = '[stamps]'
+RECOVERY_LOCK_REFERENCED_BY = '[referenced by]'
+RECOVERY_LOCK_HEADER = '''# THIS FILE WAS AUTOMATICALLY GENERATED BY inline_grammar.py
+# See "Changing the grammar" under "Recovery Rules" in src/parser/peg/README.md.
+#
+# [stamps]: one line per recovery rule of this directory, with the grammar rules it refers to directly and the
+# fingerprint of the definition of each as of the last time the recovery rule was checked against it. Generation
+# fails while a grammar rule differs from its stamp, and names the recovery rules to check again.
+# After checking them: python3 scripts/parser/inline_grammar.py --restamp-recovery [RuleName ...]
+#
+# [referenced by]: one line per grammar rule, with the number and the names of the recovery rules that refer to it.
+# Look your rule up here before changing it.
+'''
+
+
+def read_recovery_lock():
+    """The stamps of recovery.lock: recovery rule -> {grammar rule: fingerprint}"""
+    stamps = {}
+    if not recovery_lock_file.exists():
+        return stamps
+    section = None
+    for line in recovery_lock_file.read_text().split('\n'):
+        line = line.strip()
+        if not line or line.startswith('#'):
+            continue
+        if line.startswith('['):
+            section = line
+        elif section == RECOVERY_LOCK_STAMPS:
+            name, _, references = line.partition(':')
+            stamps[name.strip()] = dict(entry.split('=', 1) for entry in references.split() if '=' in entry)
+    return stamps
+
+
+def recovery_lock_contents(stamps):
+    lines = [RECOVERY_LOCK_HEADER, RECOVERY_LOCK_STAMPS]
+    referenced_by = {}
+    for name in sorted(stamps):
+        references = ' '.join(f"{rule_name}={stamps[name][rule_name]}" for rule_name in sorted(stamps[name]))
+        lines.append(f"{name}: {references or '-'}")
+        for rule_name in stamps[name]:
+            referenced_by.setdefault(rule_name, []).append(name)
+    lines += ['', RECOVERY_LOCK_REFERENCED_BY]
+    for rule_name in sorted(referenced_by):
+        lines.append(f"{rule_name} ({len(referenced_by[rule_name])}): {' '.join(referenced_by[rule_name])}")
+    return '\n'.join(lines) + '\n'
+
+
+def update_recovery_lock(definitions, rules, restamp):
+    """Brings recovery.lock up to date and fails if a grammar rule changed under a recovery rule.
+    A reference that has no stamp yet (a new recovery rule, a rule that refers to one more grammar rule) is stamped
+    with the grammar as it is, and what is no longer referenced is dropped: whoever edits a recovery rule looks at
+    the grammar. A reference that has a stamp keeps it until the recovery rule is restamped: `restamp` is None, or
+    the names of the recovery rules to restamp (none: all of them)."""
+    current = {
+        definition.name: {rule_name: grammar_rule_fingerprint(rules[rule_name]) for rule_name in definition.references}
+        for definition in definitions
+    }
+    for name in restamp or []:
+        if name not in current:
+            print(f"Error: --restamp-recovery {name}: there is no recovery rule {name}")
+            exit(1)
+    locked = read_recovery_lock()
+    stamps = {}
+    # grammar rule -> the recovery rules that were checked against another definition of it
+    stale = {}
+    for name in sorted(current):
+        restamped = restamp is not None and (not restamp or name in restamp)
+        stamps[name] = {}
+        for rule_name, fingerprint in current[name].items():
+            stamp = locked.get(name, {}).get(rule_name)
+            if stamp is None or stamp == fingerprint or restamped:
+                stamps[name][rule_name] = fingerprint
+            else:
+                stamps[name][rule_name] = stamp
+                stale.setdefault(rule_name, []).append(name)
+    contents = recovery_lock_contents(stamps)
+    if not recovery_lock_file.exists() or recovery_lock_file.read_text() != contents:
+        recovery_lock_file.write_text(contents)
+    if not stale:
+        return
+    to_check = sorted({name for names in stale.values() for name in names})
+    print("Error: the grammar changed under recovery rules (src/parser/peg/grammar/recovery/*.gram):")
+    for rule_name in sorted(stale):
+        print(f"  {rule_name} changed, check: {' '.join(stale[rule_name])}")
+    print(
+        "  1. Check that the pattern, the message and the '# fires:' / '# valid:' statements of each of these "
+        "recovery rules still hold with the changed grammar, and fix the rule if not."
+    )
+    print(
+        "  2. Then record that: python3 scripts/parser/inline_grammar.py --restamp-recovery "
+        + ' '.join(to_check)
+        + "   (without names: every rule)"
+    )
+    exit(1)
+
+
+def write_recovery_cases(definitions):
+    """The '# fires:' and '# valid:' statements of the recovery rules, for the test that runs them"""
+    entries = []
+    for definition in definitions:
+        name = cpp_string(definition.name)
+        entries += [f"{{{name}, RecoveryRuleCaseKind::FIRES, {cpp_string(sql)}}}" for sql in definition.fires]
+        entries += [f"{{{name}, RecoveryRuleCaseKind::VALID, {cpp_string(sql)}}}" for sql in definition.valid]
+        if definition.no_valid_form is not None:
+            entries.append(f"{{{name}, RecoveryRuleCaseKind::NO_VALID_FORM, {cpp_string(definition.no_valid_form)}}}")
+    with open(recovery_cases_file, 'w+') as f:
+        f.write(
+            '''/* THIS FILE WAS AUTOMATICALLY GENERATED BY inline_grammar.py */
+#pragma once
+
+#include <cstdint>
+
+namespace duckdb {
+
+// What the recovery rules of src/parser/peg/grammar/recovery/*.gram say about themselves in the comments above
+// them (see "Recovery Rules" in src/parser/peg/README.md)
+
+enum class RecoveryRuleCaseKind : uint8_t {
+	//! `# fires:` a statement that does not parse and that the rule gives its message for
+	FIRES,
+	//! `# valid:` a statement that parses: the valid form of what the rule is about
+	VALID,
+	//! `# valid: none (reason)` there is no valid form; the text is the reason
+	NO_VALID_FORM
+};
+
+struct RecoveryRuleCase {
+	const char *rule;
+	RecoveryRuleCaseKind kind;
+	const char *text;
+};
+
+// clang-format off
+static constexpr RecoveryRuleCase RECOVERY_RULE_CASES[] = {
+'''
+        )
+        for entry in entries:
+            f.write(f"    {entry},\n")
+        f.write(
+            '''};
+// clang-format on
+
+} // namespace duckdb
+'''
+        )
 
 
 def write_recovery_table(f, comment, declaration, entries):
@@ -829,8 +1186,10 @@ def write_recovery_table(f, comment, declaration, entries):
     f.write(f"    {row}\n}};\n\n")
 
 
-def write_recovery_grammar(rules):
-    tables = load_recovery_rules(rules)
+def write_recovery_grammar(rules, restamp):
+    tables, definitions = load_recovery_rules(rules)
+    update_recovery_lock(definitions, rules, restamp)
+    write_recovery_cases(definitions)
     with open(recovery_target_file, 'w+') as f:
         f.write(
             '''/* THIS FILE WAS AUTOMATICALLY GENERATED BY inline_grammar.py */
@@ -839,6 +1198,19 @@ def write_recovery_grammar(rules):
 #include "duckdb/parser/peg/recovery_rule_data.hpp"
 
 namespace duckdb {
+
+// The rules that are looked up by name, checked to be rules of the grammar by inline_grammar.py
+
+'''
+        )
+        for constant, rule_name, purpose in SPECIAL_RULES:
+            f.write(f"//! {purpose[0].upper()}{purpose[1:]}\n")
+            f.write(f"static constexpr const char *{constant} = {cpp_string(rule_name)};\n")
+        f.write(
+            f'''//! The rule that matches the end of the input: it has no definition in the grammar
+static constexpr const char *INLINED_END_OF_INPUT_RULE = {cpp_string(END_OF_INPUT_RULE)};
+//! The n-th element of the pattern of a recovery rule is compiled as the rule <name>RecoveryElement<n>
+static constexpr const char *INLINED_RECOVERY_ELEMENT_INFIX = {cpp_string(RECOVERY_ELEMENT_INFIX)};
 
 // The recovery rules of grammar/recovery/*.gram, parsed and checked by inline_grammar.py
 
@@ -909,7 +1281,17 @@ def main():
         default=False,
         help='Write the grammar to a .gram file instead of a C++ header',
     )
+    arg_parser.add_argument(
+        '--restamp-recovery',
+        nargs='*',
+        default=None,
+        metavar='RuleName',
+        help='Record in recovery.lock that the named recovery rules (without a name: all of them) were checked '
+        'against the grammar rules they refer to, as these are now',
+    )
     args = arg_parser.parse_args()
+    if args.restamp_recovery is not None and (args.print or args.grammar_file):
+        arg_parser.error('--restamp-recovery is part of the generation of the headers: use it without other options')
 
     rules, contents, keyword_sets = load_all_rules()
     write_keyword_map(keyword_sets)
@@ -924,7 +1306,7 @@ def main():
             f.write(contents)
         return
 
-    write_recovery_grammar(rules)
+    write_recovery_grammar(rules, args.restamp_recovery)
 
     with open(target_file, 'w+') as f:
         f.write(

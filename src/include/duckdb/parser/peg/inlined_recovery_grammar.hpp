@@ -5,6 +5,17 @@
 
 namespace duckdb {
 
+// The rules that are looked up by name, checked to be rules of the grammar by inline_grammar.py
+
+//! The rule that every kind of statement is an alternative of (ClauseKeywordFinder, compiled_grammar.cpp)
+static constexpr const char *INLINED_STATEMENT_RULE = "Statement";
+//! The rule of an expression, which is not searched for clauses (ClauseKeywordFinder, compiled_grammar.cpp)
+static constexpr const char *INLINED_EXPRESSION_RULE = "Expression";
+//! The rule that matches the end of the input: it has no definition in the grammar
+static constexpr const char *INLINED_END_OF_INPUT_RULE = "EndOfInput";
+//! The n-th element of the pattern of a recovery rule is compiled as the rule <name>RecoveryElement<n>
+static constexpr const char *INLINED_RECOVERY_ELEMENT_INFIX = "RecoveryElement";
+
 // The recovery rules of grammar/recovery/*.gram, parsed and checked by inline_grammar.py
 
 // clang-format off

@@ -39,7 +39,7 @@ struct RecoveryElementStart {
 //! when a statement needs them (see RecoveryGrammar::GetMatchers).
 struct RecoveryRule {
 	string name;
-	//! The message: {n} of the rule is a piece that ends with the text matched by the n-th element of the pattern
+	//! The message: {name} of the rule is a piece that ends with the text matched by the element the name is bound to
 	vector<RecoveryTextPiece> message;
 	//! The first element of the offending span
 	idx_t span_begin = 0;

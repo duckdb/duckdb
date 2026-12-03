@@ -1,38 +1,145 @@
 # Expressions
 
-BetweenWithComma <- 'BETWEEN' OtherOperatorExpression @ ',' OtherOperatorExpression => "the bounds of BETWEEN are joined by AND" ->* "BETWEEN {2} AND {4}"
-BetweenWithTo <- 'BETWEEN' OtherOperatorExpression @ 'TO' OtherOperatorExpression => "the bounds of BETWEEN are joined by AND" ->* "BETWEEN {2} AND {4}"
-CastWithComma <- ('CAST' / 'TRY_CAST') '(' Expression @ ',' Type => "the type of a cast follows AS" -> "AS {5}"
-CastTypeInParentheses <- ('CAST' / 'TRY_CAST') '(' Expression 'AS' @ '(' Type ')' => "the type is written without parentheses" -> "{6}"
-ExtractWithComma <- 'EXTRACT' '(' Identifier @ ',' => "use EXTRACT({3} FROM value), or date_part('{3}', value)"
+# fires: SELECT a FROM t WHERE a BETWEEN 1, 5
+# valid: SELECT a FROM t WHERE a BETWEEN 1 AND 5
+BetweenWithComma <- 'BETWEEN' lower:OtherOperatorExpression @ ',' upper:OtherOperatorExpression => "the bounds of BETWEEN are joined by AND" ->* "BETWEEN {lower} AND {upper}"
+
+# fires: SELECT a FROM t WHERE a BETWEEN 1 TO 5
+# valid: SELECT a FROM t WHERE a BETWEEN 1 AND 5
+BetweenWithTo <- 'BETWEEN' lower:OtherOperatorExpression @ 'TO' upper:OtherOperatorExpression => "the bounds of BETWEEN are joined by AND" ->* "BETWEEN {lower} AND {upper}"
+
+# fires: SELECT CAST(a, INTEGER) FROM t
+# valid: SELECT CAST(a AS INTEGER) FROM t
+CastWithComma <- ('CAST' / 'TRY_CAST') '(' Expression @ ',' type:Type => "the type of a cast follows AS" -> "AS {type}"
+
+# fires: SELECT CAST(a AS (INTEGER)) FROM t
+# valid: SELECT CAST(a AS INTEGER) FROM t
+CastTypeInParentheses <- ('CAST' / 'TRY_CAST') '(' Expression 'AS' @ '(' type:Type ')' => "the type is written without parentheses" -> "{type}"
+
+# fires: SELECT EXTRACT(year, d) FROM t
+# valid: SELECT EXTRACT(year FROM d) FROM t
+ExtractWithComma <- 'EXTRACT' '(' part:Identifier @ ',' => "use EXTRACT({part} FROM value), or date_part('{part}', value)"
+
+# fires: SELECT POSITION('a', b) FROM t
+# valid: SELECT POSITION('a' IN b) FROM t
 PositionWithComma <- 'POSITION' '(' Expression @ ',' => "POSITION takes IN: POSITION(substring IN string); with commas, use strpos(string, substring)"
-SubstringFromTo <- 'SUBSTRING' '(' Expression 'FROM' Expression @ 'TO' => "SUBSTRING takes FOR and a length, not TO and an end position: SUBSTRING({3} FROM {5} FOR length)"
+
+# fires: SELECT SUBSTRING(b FROM 1 TO 2) FROM t
+# valid: SELECT SUBSTRING(b FROM 1 FOR 2) FROM t
+SubstringFromTo <- 'SUBSTRING' '(' string:Expression 'FROM' start:Expression @ 'TO' => "SUBSTRING takes FOR and a length, not TO and an end position: SUBSTRING({string} FROM {start} FOR length)"
+
+# fires: SELECT {'a' => 1}
+# valid: SELECT {'a': 1}
 StructFieldWithEquals <- '{' ColIdOrString @ ('=' / '=>') => "in a struct literal a field is written name: value, e.g. {'name': value}"
+
+# fires: SELECT {1, 2, 3}
+# valid: SELECT [1, 2, 3]
 ListLiteralWithBraces <- @ '{' RecoveryLiteral (',' RecoveryLiteral / '}') => "a list literal is written with square brackets: [1, 2, 3]; braces make a struct: {'name': value}"
+
+# fires: SELECT ARRAY(1, 2, 3)
+# valid: SELECT [1, 2, 3]
 ListLiteralWithArray <- 'ARRAY' '(' @ RecoveryLiteral => "a list literal is written with square brackets: [1, 2, 3]"
+
+# fires: SELECT a FROM t WHERE a IS NOT NONE
+# valid: SELECT a FROM t WHERE a IS NOT NULL
 IsNone <- ('WHERE' / 'AND' / 'OR' / 'ON' / 'WHEN' / 'HAVING' / 'QUALIFY' / 'SELECT' / ',' / '(' / 'THEN' / 'ELSE' / 'NOT') OtherOperatorExpression 'IS' 'NOT'? @ ('NONE' / 'NIL' / 'NAN' / 'UNDEFINED') => "use IS NULL or IS NOT NULL"
+
+# fires: SELECT a FROM t WHERE a IS NOT IN (1, 2)
+# valid: SELECT a FROM t WHERE a NOT IN (1, 2)
 IsNotIn <- 'IS' @ 'NOT' 'IN' => "IS is not used with IN" ->* "NOT IN"
+
+# fires: SELECT a FROM t WHERE a NOT IS NULL
+# valid: SELECT a FROM t WHERE a IS NOT NULL
 NotBeforeIs <- @ 'NOT' 'IS' => "NOT comes after IS" -> "IS NOT"
-NotBeforeComparison <- @ 'NOT' RecoveryComparison => "NOT cannot stand before {2}: use NOT (a {2} b), or use the opposite comparison"
-LikeBeforeNot <- ('LIKE' / 'ILIKE') @ 'NOT' StringLiteral => "NOT comes before {1}" ->* "NOT {1} {3}"
-InWithoutParentheses <- 'IN' RecoveryLiteral @ ',' => "the values of IN go in parentheses: IN ({2}, ...)"
+
+# fires: SELECT a FROM t WHERE a NOT = 1
+# valid: SELECT a FROM t WHERE NOT (a = 1)
+NotBeforeComparison <- @ 'NOT' comparison:RecoveryComparison => "NOT cannot stand before {comparison}: use NOT (a {comparison} b), or use the opposite comparison"
+
+# fires: SELECT a FROM t WHERE b LIKE NOT 'x'
+# valid: SELECT a FROM t WHERE b NOT LIKE 'x'
+LikeBeforeNot <- operator:('LIKE' / 'ILIKE') @ 'NOT' pattern:StringLiteral => "NOT comes before {operator}" ->* "NOT {operator} {pattern}"
+
+# fires: SELECT a FROM t WHERE a IN 1, 2
+# valid: SELECT a FROM t WHERE a IN (1, 2)
+InWithoutParentheses <- 'IN' value:RecoveryLiteral @ ',' => "the values of IN go in parentheses: IN ({value}, ...)"
+
+# fires: SELECT count DISTINCT (a) FROM t
+# valid: SELECT count(DISTINCT a) FROM t
 DistinctBeforeParentheses <- @ 'DISTINCT' '(' => "DISTINCT goes inside the parentheses of the aggregate: count(DISTINCT x)"
-DistinctAfterArgument <- '(' Expression @ 'DISTINCT' ')' => "DISTINCT comes before the argument" ->* "(DISTINCT {2})"
-LambdaWithoutColon <- 'LAMBDA' Identifier @ Identifier => "a lambda is written lambda {2}: expression"
-ListComprehensionWhere <- 'FOR' Identifier 'IN' Expression @ 'WHERE' => "a list comprehension filters with IF: [... FOR {2} IN {4} IF condition]"
-ReplaceWithoutAs <- 'REPLACE' @ '(' Expression ')' 'FROM' => "REPLACE needs the column that each expression replaces: REPLACE ({3} AS column)"
+
+# fires: SELECT count(a DISTINCT) FROM t
+# valid: SELECT count(DISTINCT a) FROM t
+DistinctAfterArgument <- '(' argument:Expression @ 'DISTINCT' ')' => "DISTINCT comes before the argument" ->* "(DISTINCT {argument})"
+
+# fires: SELECT list_transform(l, lambda x x + 1) FROM t
+# valid: SELECT list_transform(l, lambda x: x + 1) FROM t
+LambdaWithoutColon <- 'LAMBDA' parameter:Identifier @ Identifier => "a lambda is written lambda {parameter}: expression"
+
+# fires: SELECT [x + 1 FOR x IN l WHERE x > 1] FROM t
+# valid: SELECT [x + 1 FOR x IN l IF x > 1] FROM t
+ListComprehensionWhere <- 'FOR' variable:Identifier 'IN' list:Expression @ 'WHERE' => "a list comprehension filters with IF: [... FOR {variable} IN {list} IF condition]"
+
+# fires: SELECT * REPLACE (a + 1) FROM t
+# valid: SELECT * REPLACE (a + 1 AS a) FROM t
+ReplaceWithoutAs <- 'REPLACE' @ '(' expression:Expression ')' 'FROM' => "REPLACE needs the column that each expression replaces: REPLACE ({expression} AS column)"
+
+# fires: SELECT a AS FROM t
+# valid: SELECT a AS x FROM t
 AliasMissingAfterAs <- 'AS' @ 'FROM' Identifier => "the alias after AS is missing"
+
+# fires: SELECT @x := 1
+# valid: SET VARIABLE x = 1
 AssignmentOperator <- @ ':=' => ":= is only used for named arguments (name := value); to compare use =, and to set a variable use SET VARIABLE name = value"
-NamedBindParameter <- ('=' / '<>' / '!=' / '<' / '>' / '<=' / '>=' / 'IN' / '(' / ',' / 'AND' / 'OR' / 'THEN' / 'ELSE' / 'BETWEEN' / 'LIKE' / 'SELECT' / 'WHERE' / 'VALUES' / 'LIMIT') @ ':' Identifier => "named parameters are written with $" -> "${3}"
+
+# fires: SELECT a FROM t WHERE a = :x
+# valid: SELECT a FROM t WHERE a = $x
+NamedBindParameter <- ('=' / '<>' / '!=' / '<' / '>' / '<=' / '>=' / 'IN' / '(' / ',' / 'AND' / 'OR' / 'THEN' / 'ELSE' / 'BETWEEN' / 'LIKE' / 'SELECT' / 'WHERE' / 'VALUES' / 'LIMIT') @ ':' name:Identifier => "named parameters are written with $" -> "${name}"
+
+# fires: CREATE TABLE x (a INT UNSIGNED)
+# valid: CREATE TABLE x (a UINTEGER)
 UnsignedModifier <- @ 'UNSIGNED' => "UNSIGNED is not a type modifier: use an unsigned type, UTINYINT, USMALLINT, UINTEGER or UBIGINT"
+
+# fires: CREATE TABLE x (a array<int>)
+# valid: CREATE TABLE x (a int[])
 AngleBracketList <- @ ('ARRAY' / 'LIST') '<' => "element types are not written in angle brackets: a list type is written type[], e.g. INTEGER[]"
+
+# fires: CREATE TABLE x (a struct<b:int>)
+# valid: CREATE TABLE x (a struct(b int))
 AngleBracketStruct <- @ 'STRUCT' '<' => "a struct type is written with parentheses: STRUCT(name type, ...)"
+
+# fires: CREATE TABLE x (a map<string,int>)
+# valid: CREATE TABLE x (a map(string, int))
 AngleBracketMap <- @ 'MAP' '<' => "a map type is written with parentheses: MAP(key_type, value_type)"
+
+# fires: CREATE TABLE x (a array(integer))
+# valid: CREATE TABLE x (a integer[])
 ParenthesizedArrayType <- @ 'ARRAY' '(' => "a list type is written type[], e.g. INTEGER[]"
+
+# fires: SELECT max(d).* FROM t
+# valid: SELECT unnest(max(d)) FROM t
 StarAfterFunctionCall <- ')' @ '.' '*' => "to expand a struct that a function returns into columns, use unnest(function(...))"
-IsNullNot <- 'IS' @ 'NULL' 'NOT' RecoveryPredicateEnd => "NOT goes before NULL" ->* "IS NOT NULL {4}"
+
+# fires: SELECT a FROM t WHERE a IS NULL NOT
+# valid: SELECT a FROM t WHERE a IS NOT NULL
+IsNullNot <- 'IS' @ 'NULL' 'NOT' next:RecoveryPredicateEnd => "NOT goes before NULL" ->* "IS NOT NULL {next}"
+
+# fires: SELECT a FROM t WHERE a IS ! NULL
+# valid: SELECT a FROM t WHERE a IS NOT NULL
 IsBangNull <- 'IS' @ '!' 'NULL' => "! is not NOT here" ->* "IS NOT NULL"
+
+# fires: SELECT a FROM t WHERE a IS = NULL
+# valid: SELECT a FROM t WHERE a IS NULL
 IsEqualsNull <- 'IS' @ '=' 'NULL' => "IS and = cannot be combined" ->* "IS NULL"
-IsNotEqualsNull <- 'IS' @ ('<>' / '!=') 'NULL' => "IS and {2} cannot be combined" ->* "IS NOT NULL"
+
+# fires: SELECT a FROM t WHERE a IS <> NULL
+# valid: SELECT a FROM t WHERE a IS NOT NULL
+IsNotEqualsNull <- 'IS' @ operator:('<>' / '!=') 'NULL' => "IS and {operator} cannot be combined" ->* "IS NOT NULL"
+
+# fires: SELECT a FROM t WHERE a NULL
+# valid: SELECT a FROM t WHERE a IS NULL
 ValueThenNull <- ('WHERE' / 'AND' / 'OR' / 'WHEN' / 'ON' / 'HAVING' / 'QUALIFY') OtherOperatorExpression @ 'NULL' => "a value followed by NULL is not a condition (IS NOT NULL tests the opposite)" -> "IS NULL"
+
+# fires: SELECT a FROM t ORDER BY a DSC
+# valid: SELECT a FROM t ORDER BY a DESC
 SortDescending <- @ 'DSC' => "DSC is not a sort direction" -> "DESC"

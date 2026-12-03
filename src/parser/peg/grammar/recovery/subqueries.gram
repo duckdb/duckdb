@@ -1,4 +1,9 @@
 # Subqueries without parentheses
 
-SubqueryWithoutParentheses <- ('IN' / 'EXISTS' / 'ANY' / 'ALL' / 'FROM' / 'JOIN' / ',' / '=' / '<>' / '!=' / '<' / '>' / '<=' / '>=') @ 'SELECT' => "a subquery goes in parentheses: {1} (SELECT ...)"
+# fires: SELECT * FROM SELECT a FROM t
+# valid: SELECT * FROM (SELECT a FROM t)
+SubqueryWithoutParentheses <- keyword:('IN' / 'EXISTS' / 'ANY' / 'ALL' / 'FROM' / 'JOIN' / ',' / '=' / '<>' / '!=' / '<' / '>' / '<=' / '>=') @ 'SELECT' => "a subquery goes in parentheses: {keyword} (SELECT ...)"
+
+# fires: COPY SELECT * FROM t TO 'x.csv'
+# valid: COPY (SELECT * FROM t) TO 'x.csv'
 CopyQueryWithoutParentheses <- 'COPY' @ 'SELECT' => "the query goes in parentheses: COPY (SELECT ...) TO 'file'"

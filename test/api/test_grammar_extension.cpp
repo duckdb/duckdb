@@ -33,6 +33,7 @@
 #include "duckdb/parser/result_modifier.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
 #include "duckdb/parser/tableref/emptytableref.hpp"
+#include "recovery_rule_cases.hpp"
 
 using namespace duckdb;
 
@@ -1849,6 +1850,88 @@ TEST_CASE("All built-in recovery rules compile", "[api][grammar_extension]") {
 	}
 	// most rules are found through the literal their pattern starts with
 	REQUIRE(tried_at_every_token * 10 < recovery.rules.size());
+}
+
+TEST_CASE("Every recovery rule fires on its statement and the valid form of it parses", "[api][grammar_extension]") {
+	// Above every rule of grammar/recovery/*.gram stand a statement the rule gives its message for (# fires:) and the
+	// valid way to write the same thing (# valid:), which inline_grammar.py writes to recovery_rule_cases.hpp. That
+	// they are there is checked when the grammar is generated; that they do what they say is checked here. A
+	// statement of `# fires:` that parses means that the grammar accepts what the rule calls a mistake: the rule is
+	// dead and its message is wrong.
+	DuckDB db(nullptr);
+	Connection con(db);
+	struct CaseCounts {
+		idx_t fires = 0;
+		idx_t valid = 0;
+		idx_t no_valid_form = 0;
+	};
+	unordered_map<string, CaseCounts> counts;
+	vector<string> failures;
+	idx_t rules_without_valid_form = 0;
+	for (auto &rule_case : RECOVERY_RULE_CASES) {
+		string rule = rule_case.rule;
+		string text = rule_case.text;
+		REQUIRE(!text.empty());
+		auto &count = counts[rule];
+		switch (rule_case.kind) {
+		case RecoveryRuleCaseKind::FIRES: {
+			count.fires++;
+			string parse_error;
+			try {
+				con.ExtractStatements(text);
+			} catch (std::exception &ex) {
+				ErrorData error(ex);
+				if (error.Type() != ExceptionType::PARSER) {
+					failures.push_back(rule + ": `" + text +
+					                   "` fails with an error that is no syntax error: " + error.Message());
+					break;
+				}
+				auto info = error.ExtraInfo();
+				if (info["recovery_rule"] != rule) {
+					failures.push_back(rule + ": `" + text + "` does not get the message of the rule but " +
+					                   (info["recovery_rule"].empty() ? "of no rule" : "of " + info["recovery_rule"]) +
+					                   ": " + error.RawMessage());
+				}
+				break;
+			}
+			failures.push_back(rule + ": `" + text + "` parses: the rule describes a statement that is valid");
+			break;
+		}
+		case RecoveryRuleCaseKind::VALID:
+			count.valid++;
+			try {
+				con.ExtractStatements(text);
+			} catch (std::exception &ex) {
+				ErrorData error(ex);
+				failures.push_back(rule + ": the valid form `" + text + "` does not parse: " + error.RawMessage());
+			}
+			break;
+		case RecoveryRuleCaseKind::NO_VALID_FORM:
+			count.no_valid_form++;
+			rules_without_valid_form++;
+			break;
+		default:
+			FAIL("unknown kind of case");
+		}
+	}
+	// every rule has a statement it fires on, and a valid form or the reason why there is none
+	auto grammar = CompiledGrammar::Create();
+	auto &rules = grammar->GetRecoveryGrammar().rules;
+	for (auto &rule : rules) {
+		auto entry = counts.find(rule.name);
+		if (entry == counts.end() || entry->second.fires == 0) {
+			failures.push_back(rule.name + " has no `# fires:` statement");
+		}
+		if (entry == counts.end() || (entry->second.valid == 0) == (entry->second.no_valid_form == 0)) {
+			failures.push_back(rule.name + " needs a `# valid:` statement or `# valid: none (reason)`");
+		}
+	}
+	INFO(StringUtil::Join(failures, "\n"));
+	REQUIRE(failures.empty());
+	// the cases are those of the rules that exist
+	REQUIRE(counts.size() == rules.size());
+	// a rule about something that cannot be written in a valid way is the exception
+	REQUIRE(rules_without_valid_form * 10 <= rules.size());
 }
 
 namespace {

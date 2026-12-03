@@ -156,17 +156,17 @@ namespace {
 class ClauseKeywordFinder {
 public:
 	explicit ClauseKeywordFinder(const ParsedGrammar &grammar_p) : grammar(grammar_p) {
-		auto statement = grammar.GetRule("Statement");
+		auto statement = grammar.GetRule(INLINED_STATEMENT_RULE);
 		if (statement) {
 			// every rule the statement rule refers to directly is a kind of statement
 			CollectReferences(statement->recipe.expression, roots);
 		}
 		// the rules of an expression: what Expression refers to outside of brackets, up to a statement (a subquery)
-		statement_rules.insert("Statement");
+		statement_rules.insert(INLINED_STATEMENT_RULE);
 		statement_rules.insert(roots.begin(), roots.end());
-		auto expression = grammar.GetRule("Expression");
+		auto expression = grammar.GetRule(INLINED_EXPRESSION_RULE);
 		if (expression) {
-			expression_rules.insert("Expression");
+			expression_rules.insert(INLINED_EXPRESSION_RULE);
 			CollectExpressionRules(*expression, expression->recipe.expression);
 		}
 	}
@@ -534,7 +534,7 @@ private:
 		// what is inside an expression is not a clause of the statement, and a statement inside a statement
 		// (EXPLAIN ..., PREPARE ... AS ...) has its own clauses
 		auto &visited = in_repetition ? clauses.visited_items : clauses.visited;
-		if (expression_rules.count(rule_name) || StringUtil::CIEquals(rule_name, "Statement") ||
+		if (expression_rules.count(rule_name) || StringUtil::CIEquals(rule_name, INLINED_STATEMENT_RULE) ||
 		    !visited.insert(rule_name).second) {
 			return;
 		}
@@ -742,7 +742,7 @@ public:
 			}
 			terminal_rules = grammar.BuildTerminalRuleOverrides(keyword_helper);
 		} else {
-			terminal_rules.emplace("EndOfInput", make_uniq<EndOfInputMatcher>());
+			terminal_rules.emplace(INLINED_END_OF_INPUT_RULE, make_uniq<EndOfInputMatcher>());
 		}
 		CollectRuleMatchers(compiled.ProgramMatcher(), existing);
 		for (auto &entry : grammar.rules) {
@@ -766,7 +766,7 @@ public:
 	vector<reference<Matcher>> Build(const RecoveryRuleData &rule) {
 		vector<string> names;
 		for (idx_t i = 0; i < rule.elements.count; i++) {
-			names.push_back(string(rule.name) + "RecoveryElement" + to_string(i));
+			names.push_back(string(rule.name) + INLINED_RECOVERY_ELEMENT_INFIX + to_string(i));
 			AddRule(names.back(), INLINED_RECOVERY_ELEMENTS[rule.elements.begin + i]);
 		}
 		auto result = factory->CreateMatchers(names);
@@ -872,7 +872,7 @@ private:
 				throw InvalidInputException("Grammar rule '%s' calls rule '%s'", rule.name, name);
 			}
 			if (!with_grammar_rules && !existing.count(name) && !grammar.GetRule(name) &&
-			    !StringUtil::CIEquals(name, "EndOfInput")) {
+			    !StringUtil::CIEquals(name, INLINED_END_OF_INPUT_RULE)) {
 				throw InvalidInputException("Grammar rule '%s' references rule '%s', which has no matcher", rule.name,
 				                            name);
 			}

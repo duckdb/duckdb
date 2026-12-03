@@ -1,7 +1,21 @@
 # General rules that only apply when no other recovery rule does (see "Recovery Rules" in the README).
 
+# fires: SELECT 1 SELECT 2
+# valid: SELECT 1; SELECT 2
 fallback MissingSemicolon <- ^ Statement @ RecoveryStatementBeginning => "two statements must be separated by a semicolon (;)"
-fallback StatementStartsWithClause <- ^ @ ('WHERE' / 'GROUP' / 'HAVING' / 'ORDER' / 'LIMIT' / 'AND' / 'OR') => "a statement cannot start with {1}; if it continues the statement before it, remove the semicolon between them"
-fallback CreateTableWithoutParentheses <- 'CREATE' OrReplace? Temporary? 'TABLE' IfNotExists? QualifiedName @ Identifier Type => "column definitions go in parentheses" ->* "CREATE TABLE {6} ({7} {8})"
+
+# fires: WHERE a = 1
+# valid: SELECT a FROM t WHERE a = 1
+fallback StatementStartsWithClause <- ^ @ keyword:('WHERE' / 'GROUP' / 'HAVING' / 'ORDER' / 'LIMIT' / 'AND' / 'OR') => "a statement cannot start with {keyword}; if it continues the statement before it, remove the semicolon between them"
+
+# fires: CREATE TABLE x a INTEGER
+# valid: CREATE TABLE x (a INTEGER)
+fallback CreateTableWithoutParentheses <- 'CREATE' OrReplace? Temporary? 'TABLE' IfNotExists? table:QualifiedName @ column:Identifier type:Type => "column definitions go in parentheses" ->* "CREATE TABLE {table} ({column} {type})"
+
+# fires: SELECT a FROM t WHERE a IS 5
+# valid: SELECT a FROM t WHERE a IS NOT DISTINCT FROM 5
 fallback IsWithValue <- ('WHERE' / 'AND' / 'OR' / 'ON' / 'WHEN' / 'HAVING' / 'QUALIFY' / 'SELECT' / ',' / '(' / 'THEN' / 'ELSE' / 'NOT') OtherOperatorExpression 'IS' 'NOT'? @ RecoveryValue => "IS only tests for NULL, TRUE, FALSE and UNKNOWN; to compare two values use = or <>, or IS [NOT] DISTINCT FROM to treat NULL as a value"
-fallback AttachWithoutAs <- 'ATTACH' StringLiteral @ Identifier => "the name of an attached database follows AS" ->* "ATTACH {2} AS {3}"
+
+# fires: ATTACH 'x.db' y
+# valid: ATTACH 'x.db' AS y
+fallback AttachWithoutAs <- 'ATTACH' file:StringLiteral @ name:Identifier => "the name of an attached database follows AS" ->* "ATTACH {file} AS {name}"

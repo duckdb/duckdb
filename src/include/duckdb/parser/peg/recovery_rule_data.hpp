@@ -17,7 +17,7 @@ struct RecoveryRuleRange {
 };
 
 //! A piece of a message or of a replacement: the text, followed by what the `element`-th element of the pattern
-//! matched ({n} in the rule; 0: followed by nothing)
+//! matched (which {name} in the rule refers to; 0: followed by nothing)
 struct RecoveryTextPiece {
 	const char *text;
 	uint16_t element;

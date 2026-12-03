@@ -1,9 +1,29 @@
 # Join mistakes
 
+# fires: SELECT * FROM t1 JOIN t2
+# valid: SELECT * FROM t1 JOIN t2 ON t1.a = t2.a
 JoinWithoutCondition <- 'FROM' InnerTableRef JoinClause* JoinType? 'JOIN' InnerTableRef @ RecoveryClauseEnd => "a join needs a condition after the table: ON condition or USING (columns); for every combination of rows, use CROSS JOIN"
+
+# fires: SELECT * FROM t1, t2 ON t1.a = t2.a
+# valid: SELECT * FROM t1, t2 WHERE t1.a = t2.a
 CommaJoinWithOn <- 'FROM' TableRef ',' List(TableRef) @ 'ON' => "a comma join takes no ON clause: use JOIN ... ON condition, or keep the comma and put the condition in WHERE"
+
+# fires: SELECT * FROM t1 OUTER JOIN t2 ON t1.a = t2.a
+# valid: SELECT * FROM t1 LEFT OUTER JOIN t2 ON t1.a = t2.a
 OuterJoinWithoutSide <- @ 'OUTER' 'JOIN' => "OUTER JOIN needs a side: LEFT JOIN, RIGHT JOIN or FULL JOIN"
-OuterAndInnerJoin <- ('LEFT' / 'RIGHT' / 'FULL') 'OUTER'? @ 'INNER' => "{1} and INNER contradict each other: use {1} JOIN or INNER JOIN"
-UsingWithoutParentheses <- 'JOIN' InnerTableRef 'USING' @ Identifier => "USING takes its columns in parentheses" -> "({4})"
-CrossJoinWithCondition <- 'CROSS' 'JOIN' InnerTableRef @ ('ON' / 'USING') => "CROSS JOIN takes no condition; for a join with a condition use JOIN ... {4} ..."
+
+# fires: SELECT * FROM t LEFT INNER JOIN t2 ON t.a = t2.a
+# valid: SELECT * FROM t LEFT JOIN t2 ON t.a = t2.a
+OuterAndInnerJoin <- side:('LEFT' / 'RIGHT' / 'FULL') 'OUTER'? @ 'INNER' => "{side} and INNER contradict each other: use {side} JOIN or INNER JOIN"
+
+# fires: SELECT * FROM t JOIN t2 USING a
+# valid: SELECT * FROM t JOIN t2 USING (a)
+UsingWithoutParentheses <- 'JOIN' InnerTableRef 'USING' @ column:Identifier => "USING takes its columns in parentheses" -> "({column})"
+
+# fires: SELECT * FROM t1 CROSS JOIN t2 ON t1.a = t2.a
+# valid: SELECT * FROM t1 CROSS JOIN t2
+CrossJoinWithCondition <- 'CROSS' 'JOIN' InnerTableRef @ keyword:('ON' / 'USING') => "CROSS JOIN takes no condition; for a join with a condition use JOIN ... {keyword} ..."
+
+# fires: SELECT * FROM t POSITIONAL JOIN t2 ON t.a = t2.a
+# valid: SELECT * FROM t POSITIONAL JOIN t2
 PositionalJoinWithCondition <- 'POSITIONAL' 'JOIN' InnerTableRef @ ('ON' / 'USING') => "POSITIONAL JOIN pairs rows by their position and takes no condition"
