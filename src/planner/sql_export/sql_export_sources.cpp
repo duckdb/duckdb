@@ -172,9 +172,10 @@ static LogicalType StateCollation(const LogicalType &type, const string &collati
 //!
 //! An expression whose operands, as they are written, bind without a key function being pushed is left as it is.
 //! The operands of any other are stated under one collation that pushes none, down to the VARCHAR leaves of a nested
-//! constant. That collation is the one the column declares where it pushes none into the expression, and binary
-//! otherwise. Planning the generated statement types the reference to the column from the column again, and a
-//! function that is bound once more after that (plan deserialization) refuses a sibling that names another collation.
+//! constant. That collation is the one the column declares where the reference to the column is one of the operands
+//! and its collation pushes none into the expression, and binary otherwise. Planning the generated statement types
+//! the reference to the column from the column again, and a function that is bound once more after that (plan
+//! deserialization) refuses a sibling that names another collation.
 //!
 //! A collation is only asked about where the text depends on the answer, and one the session cannot resolve (its
 //! extension is not loaded) is taken to push a key function: the operands are then stated as binary, which needs no
