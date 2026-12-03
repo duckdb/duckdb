@@ -3,7 +3,6 @@
 #include <set>
 #include <algorithm>
 #include <atomic>
-#include <chrono>
 #include <thread>
 #include <type_traits>
 #include "test_helpers.hpp"

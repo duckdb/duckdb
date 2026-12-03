@@ -1123,7 +1123,8 @@ void CheckTestStatements(OverlapChecker &checker, idx_t one_in) {
 	}
 }
 
-void CheckQueryFiles(OverlapChecker &checker) {
+//! The TPC-H and TPC-DS queries: one in `one_in` of them
+void CheckQueryFiles(OverlapChecker &checker, idx_t one_in) {
 	auto &fs = TestLocalFileSystem();
 	vector<string> files;
 	CollectFiles(fs, "extension/tpch/dbgen/queries", {".sql"}, files);
@@ -1131,6 +1132,9 @@ void CheckQueryFiles(OverlapChecker &checker) {
 	std::sort(files.begin(), files.end());
 	REQUIRE(files.size() > 100);
 	for (auto &path : files) {
+		if (one_in > 1 && StableHash(path) % one_in != 0) {
+			continue;
+		}
 		checker.CheckText(ReadFile(path), "tpc");
 	}
 }
@@ -1446,29 +1450,30 @@ void RequireNoFindings(OverlapChecker &checker) {
 } // namespace
 
 TEST_CASE("No recovery rule matches inside a statement that parses", "[api][grammar_extension]") {
-	// one in FAST_SHARE of the test files, and fewer derivations: the test below has all of them
-	static constexpr idx_t FAST_SHARE = 16;
+	// a share of the query files and of the test files, and fewer derivations: the test below has all of them
+	static constexpr idx_t FAST_QUERY_SHARE = 4;
+	static constexpr idx_t FAST_TEST_SHARE = 48;
 	OverlapChecker checker;
 	CheckValidStatements(checker);
-	CheckQueryFiles(checker);
-	CheckTestStatements(checker, FAST_SHARE);
-	CheckDerivedStatements(checker, 1000);
+	CheckQueryFiles(checker, FAST_QUERY_SHARE);
+	CheckTestStatements(checker, FAST_TEST_SHARE);
+	CheckDerivedStatements(checker, 300);
 	checker.CheckRuleSentences(3);
 	RequireNoFindings(checker);
 	// what was searched is there: the files were found, and derivations parse
 	REQUIRE(checker.source_counts["valid"].accepted >= checker.recovery.rules.size() * 9 / 10);
-	REQUIRE(checker.source_counts["tpc"].accepted > 100);
-	REQUIRE(checker.source_counts["tests"].accepted > 1000);
-	REQUIRE(checker.source_counts["derived: statements"].accepted > 100);
-	REQUIRE(checker.source_counts["derived: queries"].accepted > 100);
-	REQUIRE(checker.source_counts["derived: expressions"].accepted > 100);
+	REQUIRE(checker.source_counts["tpc"].accepted > 10);
+	REQUIRE(checker.source_counts["tests"].accepted > 500);
+	REQUIRE(checker.source_counts["derived: statements"].accepted > 30);
+	REQUIRE(checker.source_counts["derived: queries"].accepted > 30);
+	REQUIRE(checker.source_counts["derived: expressions"].accepted > 30);
 	REQUIRE(checker.sample_results.size() >= checker.recovery.rules.size());
 }
 
 TEST_CASE("No recovery rule matches inside any statement of the tests", "[api][grammar_extension][.]") {
 	OverlapChecker checker;
 	CheckValidStatements(checker);
-	CheckQueryFiles(checker);
+	CheckQueryFiles(checker, 1);
 	CheckTestStatements(checker, 1);
 	CheckDerivedStatements(checker, 30000);
 	checker.CheckRuleSentences(20);
