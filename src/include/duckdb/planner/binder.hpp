@@ -372,6 +372,10 @@ public:
 
 	//! The scopes enclosing this binder, stored outermost first
 	const vector<reference<ExpressionBinder>> &GetEnclosingScopes() const;
+	//! Temporarily exchange the complete enclosing-scope chain without allocating.
+	void SwapEnclosingScopes(vector<reference<ExpressionBinder>> &scopes) {
+		active_binders.swap(scopes);
+	}
 	//! Add an enclosing scope that expressions bound by this binder can resolve against
 	void PushScope(ExpressionBinder &binder);
 	//! Remove the innermost enclosing scope

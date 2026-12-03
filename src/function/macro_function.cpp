@@ -46,6 +46,30 @@ string FormatMacroFunction(const MacroFunction &function, const Identifier &name
 	return result;
 }
 
+namespace {
+
+//! Discard outer-column registrations made while discovering a macro argument's type.
+class BoundColumnCheckpoint {
+public:
+	explicit BoundColumnCheckpoint(const vector<reference<ExpressionBinder>> &scopes) {
+		for (auto &scope : scopes) {
+			counts.emplace_back(scope, scope.get().GetBoundColumns().size());
+		}
+	}
+	~BoundColumnCheckpoint() {
+		for (auto &entry : counts) {
+			entry.first.get().TruncateBoundColumns(entry.second);
+		}
+	}
+	BoundColumnCheckpoint(const BoundColumnCheckpoint &) = delete;
+	BoundColumnCheckpoint &operator=(const BoundColumnCheckpoint &) = delete;
+
+private:
+	vector<pair<reference<ExpressionBinder>, idx_t>> counts;
+};
+
+} // namespace
+
 MacroBindResult MacroFunction::BindMacroFunction(
     Binder &binder, const vector<unique_ptr<MacroFunction>> &functions, const Identifier &name,
     FunctionExpression &function_expr, vector<unique_ptr<ParsedExpression>> &positional_arguments,
@@ -79,9 +103,10 @@ MacroBindResult MacroFunction::BindMacroFunction(
 	// correlated columns afterwards, binding the expanded macro body re-registers those that are actually used
 	auto saved_correlated_columns = binder.correlated_columns;
 	for (auto &arg : function_expr.GetArgumentsMutable()) {
-		auto arg_copy = arg.GetExpression().Copy();
 		LogicalType arg_type = LogicalType::UNKNOWN;
 		if (requires_bind) {
+			auto arg_copy = arg.GetExpression().Copy();
+			BoundColumnCheckpoint checkpoint(binder.GetEnclosingScopes());
 			// bind at the same scope depth as the macro call: "depth" counts subquery scopes, not expression nesting
 			const auto arg_bind_result = expr_binder.BindExpression(arg_copy, depth);
 			arg_type = arg_bind_result.HasError() ? LogicalType::UNKNOWN : arg_bind_result.expression->GetReturnType();

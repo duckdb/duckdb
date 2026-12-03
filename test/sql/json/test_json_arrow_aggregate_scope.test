@@ -1,0 +1,106 @@
+# name: test/sql/json/test_json_arrow_aggregate_scope.test
+# description: Correlated aggregates distinguish JSON arrows, lambda parameters and macro argument probes
+# group: [json]
+
+require json
+
+statement ok
+CREATE TABLE t(id INTEGER, j JSON);
+
+statement ok
+INSERT INTO t VALUES (1, '{"a":1}'), (2, '{"a":1}'), (3, '{"a":2}');
+
+query T
+SELECT (SELECT max(j -> 'a')) FROM t;
+----
+2
+
+# A reference in an aggregate modifier also determines its owner.
+query I
+SELECT (SELECT count(*) FILTER (WHERE (j -> 'a') = '1')) FROM t;
+----
+2
+
+statement ok
+CREATE MACRO in_scalar(x) AS (x IN (SELECT '1'::JSON WHERE x IS NOT NULL));
+
+# Keep the same ownership as the expanded IN subquery.
+query T rowsort
+SELECT (SELECT max(in_scalar(j -> 'a'))) FROM t;
+----
+false
+true
+true
+
+statement ok
+CREATE MACRO apply_one(xs, f) AS list_extract(list_transform(xs, f), 1);
+
+# The forwarded lambda parameter shadows the outer column with the same name.
+query I
+SELECT (SELECT max(apply_one([4], lambda j: j + 1))) FROM t;
+----
+5
+5
+5
+
+# The lambda body still captures a different outer column.
+query I
+SELECT (SELECT max(apply_one([4], lambda j: j + id))) FROM t;
+----
+7
+
+statement ok
+CREATE TEMP MACRO choose(z INTEGER, a) AS z, (z VARCHAR, a) AS a::INTEGER;
+
+# The integer overload discards the outer argument and only uses the lambda parameter.
+query I
+SELECT (SELECT max(list_transform([5], lambda p: choose(p, j -> 'a'))[1])) FROM t;
+----
+5
+5
+5
+
+# The string overload retains the outer argument, so the outer query owns the aggregate.
+query I
+SELECT (SELECT max(list_transform(['x'], lambda p: choose(p, j -> 'a'))[1])) FROM t;
+----
+2
+
+# Infer the lambda parameter type from a scalar subquery with its own projection and relation.
+query I
+SELECT (SELECT max(list_transform((SELECT [n] FROM (VALUES (5)) input(n)), lambda p: choose(p, j -> 'a'))[1]))
+FROM t;
+----
+5
+5
+5
+
+query I
+SELECT (SELECT max(list_transform((SELECT [s] FROM (VALUES ('x')) input(s)), lambda p: choose(p, j -> 'a'))[1]))
+FROM t;
+----
+2
+
+statement ok
+CREATE TEMP MACRO keep_first(x JSON, y INTEGER) AS x;
+
+# Type discovery for both arguments can reach through two subqueries.
+query T
+SELECT (SELECT (SELECT max(keep_first(j -> 'a', id)))) FROM t;
+----
+2
+
+statement ok
+CREATE TEMP MACRO discard_json(x JSON) AS 7;
+
+# The discarded argument is inspected for its type in a sibling subquery.
+query I
+SELECT (SELECT max(id)) + (SELECT discard_json(j -> 'a')) FROM t;
+----
+10
+
+# An actual reference retained by macro expansion is subject to grouping rules.
+statement error
+SELECT (SELECT max(id)) + (SELECT keep_first(j -> 'a', 1)::INTEGER) FROM t;
+----
+column "j" must appear in the GROUP BY clause
