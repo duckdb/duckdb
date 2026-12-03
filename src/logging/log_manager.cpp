@@ -907,6 +907,19 @@ static void VerifyLogFileWritable(DatabaseInstance &db, const string &sink_name,
 	remove_created();
 }
 
+//! Throws unless the database may access this file and its directory, as the file sink checks when it opens the file
+static void VerifyLogFileAccess(DatabaseInstance &db, const string &path) {
+	auto &fs = db.GetFileSystem();
+	auto pos = path.find_last_of("/\\");
+	if (pos != string::npos) {
+		auto directory = Path::FromString(path.substr(0, pos));
+		if (!directory.GetPathSegments().empty()) {
+			fs.VerifyCanAccessDirectory(directory.ToString());
+		}
+	}
+	fs.VerifyCanAccessFile(path);
+}
+
 void LogManager::VerifyLogFilesInternal(const string &sink_name, const LogSink &sink,
                                         const vector<LogSinkFile> &files) {
 	VerifyDistinctLogFiles(sink_name, files);
@@ -952,7 +965,7 @@ void LogManager::VerifyLogFilesWritableInternal(const string &sink_name, const L
 		}
 		if (contains(open_identities, open_file_ids, file) || contains(own_identities, own_file_ids, file)) {
 			// the sink opens a file an enabled sink has open, here only the access to it is checked
-			db_instance.GetFileSystem().VerifyCanAccessFile(file.path);
+			VerifyLogFileAccess(db_instance, file.path);
 			continue;
 		}
 		VerifyLogFileWritable(db_instance, sink_name, file.path);
