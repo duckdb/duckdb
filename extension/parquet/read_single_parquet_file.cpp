@@ -578,7 +578,8 @@ TableFunction ParquetScanFunction::GetSingleFileFunction() {
 	read_parquet.late_materialization = true;
 	read_parquet.get_row_id_columns = ReadSingleParquetFileRowIdColumns;
 	read_parquet.filter_pushdown = true;
-	read_parquet.filter_prune = true;
+	// the scan emits every column it reads: the columns that are only used in filters are not pruned here
+	read_parquet.filter_prune = false;
 	ParquetScanFunction::AddNamedParameters(read_parquet);
 	return read_parquet;
 }
