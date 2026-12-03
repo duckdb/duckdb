@@ -237,6 +237,8 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
                                                                const RelationStats &child_stats,
                                                                RelationStatsExtractor &extractor) {
 	RelationColumnStatsLookup child_columns(child_stats);
+	Distinctness distinctness(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS, extractor.GetContext(),
+	                          &extractor.GetCTEScope());
 	vector<DistinctCount> cardinality_counts;
 	const auto has_multiple_grouping_sets = aggregate.grouping_sets.size() > 1;
 	CardinalityValue grouping_sets_cardinality(0);
@@ -265,16 +267,25 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
 	}
 	for (auto &grouping_set : aggregate.grouping_sets) {
 		vector<DistinctCount> set_counts;
+		column_binding_set_t set_keys;
 		for (auto group_idx : grouping_set) {
-			if (!add_group(aggregate.GetGroupExpression(group_idx), set_counts)) {
+			auto &group = aggregate.GetGroupExpression(group_idx);
+			if (!add_group(group, set_counts)) {
 				return {};
+			}
+			if (has_multiple_grouping_sets && group.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+				set_keys.insert(group.Cast<BoundColumnRefExpression>().Binding());
 			}
 		}
 		if (has_multiple_grouping_sets) {
-			grouping_sets_cardinality +=
-			    grouping_set.empty()
-			        ? CardinalityValue(1)
-			        : RelationStatisticsHelper::EstimateDistinctCardinality(set_counts, child_stats.cardinality);
+			if (grouping_set.empty()) {
+				grouping_sets_cardinality += CardinalityValue(1);
+			} else if (aggregate.children.size() == 1 && distinctness.IsDistinctOn(*aggregate.children[0], set_keys)) {
+				grouping_sets_cardinality += child_stats.cardinality;
+			} else {
+				grouping_sets_cardinality +=
+				    RelationStatisticsHelper::EstimateDistinctCardinality(set_counts, child_stats.cardinality);
+			}
 		} else {
 			cardinality_counts = std::move(set_counts);
 		}
@@ -319,8 +330,6 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
 	}
 	bool has_unique_groups = false;
 	if (preserves_group_evidence && !aggregate.groups.empty() && aggregate.children.size() == 1) {
-		Distinctness distinctness(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS, extractor.GetContext(),
-		                          &extractor.GetCTEScope());
 		has_unique_groups = distinctness.IsDistinctOn(*aggregate.children[0], aggregate.groups);
 		if (has_unique_groups) {
 			result.cardinality = child_stats.cardinality;
