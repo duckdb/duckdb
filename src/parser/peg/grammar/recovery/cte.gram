@@ -1,24 +1,21 @@
 # Common table expressions
 
 # fires: WITH c (SELECT 1) SELECT * FROM c
+# fires: WITH c (VALUES (1)) SELECT * FROM c
 # valid: WITH c AS (SELECT 1) SELECT * FROM c
-# overlaps: WITH c (values) AS (SELECT 1) SELECT * FROM c -- pending: VALUES is read as a column alias of the CTE
-# overlaps: WITH RECURSIVE c (values) AS (SELECT 1) SELECT * FROM c -- pending: VALUES is read as a column alias of the CTE
-# overlaps: WITH 'c' (values) AS (SELECT 1) SELECT * FROM c -- pending: VALUES is read as a column alias of the CTE
-CteWithoutAs <- 'WITH' 'RECURSIVE'? name:ColIdOrString @ '(' RecoveryQueryStart => "a CTE is written name AS (query): {name} AS (...)"
+CteWithoutAs <- 'WITH' 'RECURSIVE'? ColIdOrString @ '(' ('SELECT' / 'FROM' / 'VALUES' '(') => "AS is missing: a CTE is written name AS (query)"
 
 # fires: WITH c AS SELECT 1 DELETE FROM t
 # valid: WITH c AS (SELECT 1) DELETE FROM t
-# overlaps: SELECT * FROM t CROSS JOIN unnest(a) WITH ORDINALITY AS values(v, o) -- pending: WITH ORDINALITY AS in front of an alias named values
-CteWithoutParentheses <- 'WITH' 'RECURSIVE'? name:ColIdOrString ColumnAliases? 'AS' Materialized? @ RecoveryQueryStart => "the query of a CTE goes in parentheses: {name} AS (SELECT ...)"
+CteWithoutParentheses <- 'WITH' 'RECURSIVE'? ColIdOrString ColumnAliases? 'AS' Materialized? @ ('SELECT' / 'FROM') => "the query of a CTE goes in parentheses: name AS (SELECT ...)"
 
 # fires: WITH c = (SELECT 1) SELECT * FROM c
 # valid: WITH c AS (SELECT 1) SELECT * FROM c
-CteWithEquals <- 'WITH' 'RECURSIVE'? name:ColIdOrString @ '=' => "a CTE is written name AS (query): {name} AS (...)"
+CteWithEquals <- 'WITH' 'RECURSIVE'? ColIdOrString @ '=' => "a CTE is written name AS (query), with AS and not ="
 
 # fires: WITH c RECURSIVE AS (SELECT 1) SELECT * FROM c
 # valid: WITH RECURSIVE c AS (SELECT 1) SELECT * FROM c
-CteRecursiveAfterName <- 'WITH' name:ColIdOrString @ 'RECURSIVE' => "RECURSIVE comes right after WITH: WITH RECURSIVE {name} AS (...)"
+CteRecursiveAfterName <- 'WITH' ColIdOrString @ 'RECURSIVE' => "RECURSIVE comes right after WITH: WITH RECURSIVE name AS (...)"
 
 # fires: RECURSIVE WITH c AS (SELECT 1) SELECT * FROM c
 # valid: WITH RECURSIVE c AS (SELECT 1) SELECT * FROM c
