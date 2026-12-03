@@ -917,15 +917,14 @@ void CachingFileHandle::SetFileMetadata(FileMetadata metadata, bool preserve_cac
 	}
 	if (preserve_cache_freshness && !CreateValidationInfo(metadata).IsCacheReuseProhibited()) {
 		annotated_lock_guard<annotated_mutex> meta_guard(cached_file->meta_lock);
-		const auto &cached_validation = cached_file->validation_info;
-		if (cached_file->file_metadata && !cached_validation.IsExpired() &&
-		    ExternalFileCache::HasValidationMetadata(cached_validation)) {
+		if (cached_file->file_metadata && !cached_file->validation_info.IsExpired() &&
+		    ExternalFileCache::HasValidationMetadata(cached_file->validation_info)) {
 			const auto &cached_metadata = *cached_file->file_metadata;
 			if (cached_metadata.file_size == metadata.file_size &&
 			    cached_metadata.extended_file_info == metadata.extended_file_info &&
 			    ExternalFileCache::IsValid(true, cached_metadata.version_tag, cached_metadata.last_modification_time,
 			                               metadata.version_tag, metadata.last_modification_time)) {
-				metadata.cache_valid_until = cached_validation.cache_valid_until;
+				metadata.cache_valid_until = cached_file->validation_info.cache_valid_until;
 			}
 		}
 	}

@@ -177,10 +177,10 @@ static bool WithinRanges(optional_ptr<const vector<FileRange>> ranges, FileRange
 	return false;
 }
 
-vector<shared_ptr<CacheBlock>>
-ExternalFileCache::AcquireBlocks(CachedFile &cached_file, idx_t location, idx_t nr_bytes, idx_t max_block_size,
-                                 optional_ptr<const vector<FileRange>> absorb_ranges,
-                                 optional_idx expected_content_generation) {
+vector<shared_ptr<CacheBlock>> ExternalFileCache::AcquireBlocks(CachedFile &cached_file, idx_t location, idx_t nr_bytes,
+                                                                idx_t max_block_size,
+                                                                optional_ptr<const vector<FileRange>> absorb_ranges,
+                                                                optional_idx expected_content_generation) {
 	D_ASSERT(nr_bytes > 0);
 	D_ASSERT(max_block_size > 0);
 	const idx_t end = location + nr_bytes;
