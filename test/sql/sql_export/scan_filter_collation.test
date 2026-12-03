@@ -244,6 +244,24 @@ SELECT k FROM strings WHERE s COLLATE "C" = 'A';
 ----
 2
 
+# a collation stated on one operand is the one the other is combined under, not the default collation: the
+# comparison binds as it is written
+query II
+EXPLAIN (SQL) SELECT k FROM strings WHERE s COLLATE "C" = 'A';
+----
+sql	<REGEX>:(?s).*column1 = CAST\('A' COLLATE C AS VARCHAR\).*
+
+query II
+EXPLAIN (SQL) SELECT k FROM strings WHERE contains(s, 'A' COLLATE "C");
+----
+sql	<REGEX>:(?s).*contains\(r0\.column1, CAST\('A' COLLATE C AS VARCHAR\)\).*
+
+query I
+SELECT k FROM strings WHERE contains(s, 'A' COLLATE "C") ORDER BY k;
+----
+2
+6
+
 # the default collation still applies where the predicate was bound under it
 query I
 SELECT k FROM strings WHERE s = 'A' ORDER BY k;
@@ -430,14 +448,26 @@ SELECT s FROM binary_strings WHERE hash(s COLLATE "POSIX", [['A' COLLATE "POSIX"
 ----
 A
 
-# under a default collation, the collation of the column is stated on the operands that name none
+# under a default collation, a constant that names no collation is combined under the one the column states: the
+# call binds as it is written
 statement ok
 SET default_collation='nocase';
 
 query II
 EXPLAIN (SQL) SELECT s FROM binary_strings WHERE s LIKE '%A%';
 ----
-sql	<REGEX>:(?s).*contains\(r0\.column0, CAST\('A' COLLATE C AS VARCHAR\)\).*
+sql	<!REGEX>:(?s).*COLLATE.*
+
+# a struct field is combined on its own and takes the default collation beside the column
+query II
+EXPLAIN (SQL) SELECT s FROM binary_strings WHERE hash(s, {'v': 'A'}) = hash('A', {'v': 'a'});
+----
+sql	<REGEX>:(?s).*hash\(r0\.column0, .*struct_pack\(v := 'a' COLLATE C\)\).*
+
+query I
+SELECT s FROM binary_strings WHERE hash(s, {'v': 'A'}) = hash('A', {'v': 'a'});
+----
+a
 
 query I
 SELECT s FROM binary_strings WHERE s LIKE '%A%' ORDER BY s;

@@ -2,13 +2,17 @@
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/sql_export/logical_plan_sql_exporter_internal.hpp"
 #include "duckdb/planner/logical_plan_sql_exporter.hpp"
+#include "duckdb/catalog/catalog.hpp"
+#include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
 #include "duckdb/common/limits.hpp"
+#include "duckdb/common/string_util.hpp"
 #include "duckdb/parser/expression/conjunction_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/tableref/basetableref.hpp"
 #include "duckdb/parser/tableref/at_clause.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/planner/bound_expression_sql_exporter.hpp"
+#include "duckdb/planner/collation_binding.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
@@ -86,10 +90,13 @@ static OperandCollations GetOperandCollations(const Expression &expr) {
 struct StatedCollations {
 	//! The first collation stated, empty if no leaf states one
 	string collation;
-	//! Whether two leaves state different collations, which the binder refuses
+	//! Whether two leaves state different collations. The binder refuses that for leaves it combines. It combines
+	//! the leaves of each struct field apart from the others, which is not told apart here.
 	bool differ = false;
 	//! Whether a leaf states none: the default collation applies to it unless a leaf it is combined with states one
 	bool has_default = false;
+	//! Whether a leaf is in a struct field, so that not all leaves are combined with each other
+	bool has_fields = false;
 
 	void Add(const LogicalType &type) {
 		if (type.HasAlias()) {
@@ -115,6 +122,7 @@ struct StatedCollations {
 		case LogicalTypeId::STRUCT:
 		case LogicalTypeId::TUPLE:
 			for (auto &child : StructType::GetChildTypes(type)) {
+				has_fields = true;
 				Add(child.second);
 			}
 			break;
@@ -167,6 +175,10 @@ static LogicalType StateCollation(const LogicalType &type, const string &collati
 //! constant. That collation is the one the column declares where it pushes none into the expression, and binary
 //! otherwise. Planning the generated statement types the reference to the column from the column again, and a
 //! function that is bound once more after that (plan deserialization) refuses a sibling that names another collation.
+//!
+//! A collation is only asked about where the text depends on the answer, and one the session cannot resolve (its
+//! extension is not loaded) is taken to push a key function: the operands are then stated as binary, which needs no
+//! knowledge of it. The export loads no extension.
 class ScanFilterCollation {
 public:
 	ScanFilterCollation(ClientContext &context_p, const LogicalType &column_type) : context(context_p) {
@@ -185,9 +197,11 @@ public:
 		const auto pushed = combination == OperandCollations::PUSHED_COMBINABLE ? CollationType::COMBINABLE_COLLATIONS
 		                                                                        : CollationType::ALL_COLLATIONS;
 		StatedCollations stated;
+		bool combines_column = false;
 		ExpressionIterator::EnumerateChildren(expr, [&](Expression &child) {
 			if (Combines(child, propagates)) {
 				stated.Add(child.GetReturnType());
+				combines_column |= child.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF;
 			}
 		});
 		if (stated.collation.empty() && !stated.has_default) {
@@ -195,17 +209,24 @@ public:
 			return;
 		}
 		// the default collation is pushed, and never propagated
-		const bool state_default = !propagates && PushesKeyFunctions(string(), pushed);
-		const bool pushes_key_functions =
-		    !propagates && ((stated.has_default && state_default) ||
-		                    (!stated.collation.empty() && PushesKeyFunctions(stated.collation, pushed)));
-		if (!stated.differ && !pushes_key_functions) {
-			// binds to the expression it is
-			return;
+		const bool state_default = !propagates && stated.has_default && PushesKeyFunctions(string(), pushed);
+		if (!stated.differ) {
+			// A leaf that states no collation takes the one a leaf it is combined with states. Only the leaves of a
+			// struct field are combined apart from the others: there a leaf can take the default collation beside a
+			// stated one.
+			const bool takes_default = state_default && (stated.collation.empty() || stated.has_fields);
+			const bool pushes_key_functions = takes_default || (!propagates && !stated.collation.empty() &&
+			                                                    PushesKeyFunctions(stated.collation, pushed));
+			if (!pushes_key_functions) {
+				// binds to the expression it is
+				return;
+			}
 		}
-		// a collation that is propagated pushes nothing
-		const bool keeps_column_collation =
-		    !column_collation.empty() && (propagates || !PushesKeyFunctions(column_collation, pushed));
+		// The collation of the column matters where the reference to the column is an operand itself: that reference
+		// is what planning the generated statement types from the column again. A collation that is propagated pushes
+		// nothing.
+		const bool keeps_column_collation = combines_column && !column_collation.empty() &&
+		                                    (propagates || !PushesKeyFunctions(column_collation, pushed));
 		const string collation = keeps_column_collation ? column_collation : "binary";
 		StatedCollations nested;
 		if (StateOperands(expr, propagates, collation, state_default, nested)) {
@@ -229,8 +250,30 @@ private:
 		return !propagates || (type.id() == LogicalTypeId::VARCHAR && !type.HasAlias());
 	}
 
-	//! Whether the binder pushes a key function into an operand that states the collation, or none if it is empty
+	//! Whether the session has the functions of the collation. The binder resolves the names as
+	//! GetVarcharCollationFunctions in collation_binding.cpp does, and loads the extension of one that is missing.
+	bool IsResolvable(const string &collation) {
+		auto name = StringUtil::Lower(collation);
+		if (name.empty() || name == "binary" || name == "c" || name == "posix") {
+			// the default collation was resolved when it was set, the binary ones have no function
+			return true;
+		}
+		auto &catalog = Catalog::GetSystemCatalog(context);
+		for (auto &part : StringUtil::Split(name, ".")) {
+			QualifiedName function(catalog.GetName(), CollationFunctions::GetSchema(), Identifier(part));
+			if (!catalog.GetEntry<ScalarFunctionCatalogEntry>(context, function, OnEntryNotFound::RETURN_NULL)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	//! Whether the binder pushes a key function into an operand that states the collation, or none if it is empty.
+	//! A collation the session cannot resolve is taken to push one.
 	bool PushesKeyFunctions(const string &collation, CollationType pushed) {
+		if (!IsResolvable(collation)) {
+			return true;
+		}
 		auto type = collation.empty() ? LogicalType::VARCHAR : LogicalType::VARCHAR_COLLATION(collation);
 		unique_ptr<Expression> operand = make_uniq<BoundConstantExpression>(Value(type));
 		return ExpressionBinder::PushCollation(context, operand, type, pushed);
