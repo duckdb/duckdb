@@ -1,0 +1,10 @@
+diff --git a/src/include/storage/uc_transaction.hpp b/src/include/storage/uc_transaction.hpp
+index 3feac3d..0719dbc 100644
+--- a/src/include/storage/uc_transaction.hpp
++++ b/src/include/storage/uc_transaction.hpp
+@@ -10,4 +10,5 @@
+ 
+ #include "duckdb/catalog/catalog_entry.hpp"
++#include "duckdb/common/enums/access_mode.hpp"
+ #include "duckdb/transaction/transaction.hpp"
+ #include "uc_mutex_protected.hpp"
