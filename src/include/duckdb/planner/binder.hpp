@@ -47,6 +47,7 @@ struct PreparedExecution;
 class BoundSelectNode;
 class ClientContext;
 class ExpressionBinder;
+class TypeProbeCache;
 struct ExternalResourceOptions;
 class LimitModifier;
 class OrderBinder;
@@ -207,6 +208,8 @@ private:
 
 //! GlobalBinderState is state shared over the ENTIRE query, including subqueries, views, etc
 struct GlobalBinderState {
+	//! Set by the outermost expression bind and cleared when it exits.
+	optional_ptr<TypeProbeCache> type_probe_cache;
 	//! The count of bound_tables
 	idx_t bound_tables = 0;
 	//! Statement properties
@@ -359,6 +362,8 @@ public:
 
 	//! Find all candidate common table expression by name; returns empty vector if none exists
 	optional_ptr<CTEBinding> GetCTEBinding(const BindingAlias &name);
+	//! Prevent reuse across binding work with context-dependent effects.
+	void InvalidateTypeProbeCache();
 
 	//! Add the view to the set of currently bound views - used for detecting recursive view definitions
 	void AddBoundView(ViewCatalogEntry &view);
