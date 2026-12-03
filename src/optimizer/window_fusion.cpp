@@ -69,6 +69,11 @@ bool CanRank(const BoundWindowExpression &wexpr, LogicalOperator &op) {
 	return false;
 }
 
+bool IsCompatible(const BoundWindowExpression &wexpr0, const Expression &expr) {
+	const auto &wexpr = expr.Cast<BoundWindowExpression>();
+	return wexpr0.Equals(wexpr);
+}
+
 }; // namespace
 
 WindowFusion::WindowFusion(ClientContext &client, optional_ptr<column_binding_map_t<unique_ptr<BaseStatistics>>> stats)
@@ -184,16 +189,14 @@ optional_idx WindowFusion::CanOptimize(LogicalOperator &op) {
 	if (window.window_index != filter_ref.table_index) {
 		return cant_optimize;
 	}
-	auto &window_expr = window.expressions[0]->Cast<BoundWindowExpression>();
+	auto &window_expr = window.expressions[filter_ref.column_index]->Cast<BoundWindowExpression>();
 	if (!CanRank(window_expr, *window.children[0])) {
 		return cant_optimize;
 	}
 
-	if (window.expressions.size() != 1) {
-		for (idx_t i = 1; i < window.expressions.size(); ++i) {
-			if (!window.expressions[i]->Equals(window_expr)) {
-				return cant_optimize;
-			}
+	for (const auto &wexpr : window.expressions) {
+		if (!IsCompatible(window_expr, *wexpr)) {
+			return cant_optimize;
 		}
 	}
 
