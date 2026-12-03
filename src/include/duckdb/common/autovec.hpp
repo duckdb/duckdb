@@ -27,6 +27,11 @@
 #else
 #define DUCKDB_AUTOVEC 0
 #endif
+#if DUCKDB_AUTOVEC
+#define DUCKDB_AUTOVEC_INLINE __attribute__((always_inline)) // kernel bodies must land inside their caller's copy
+#else
+#define DUCKDB_AUTOVEC_INLINE
+#endif
 #if DUCKDB_AUTOVEC && defined(__x86_64__)
 #define DUCKDB_AUTOVEC_TARGET __attribute__((target("avx2"))) // widened x86 kernels
 #define DUCKDB_AUTOVEC_X86    1 // x86: AVX2 has no per-lane 8/16-bit shifts, high-align via multiply
@@ -119,6 +124,44 @@ inline bool CpuCanRunAutoVecKernels() {
 inline bool DenseAutoVecPaysOff(size_t selected, size_t span, size_t type_width) {
 	return type_width && (selected * (32 / type_width) >= span); // 0-width (nested) payloads => no autovec
 }
+//! Run a kernel body in its widened-ISA copy when the CPU has it, else at baseline. The body is a lambda taking a
+//! std::bool_constant that says which copy it is; it is written once and compiled into both.
+template <class FN>
+DUCKDB_AUTOVEC_TARGET static inline auto RunWideKernel(FN &fn) {
+	return fn(std::true_type {});
+}
+template <class FN>
+static inline auto RunAutoVecKernel(FN &&fn) {
+	if (CpuCanRunAutoVecKernels()) {
+		return RunWideKernel(fn);
+	}
+	return fn(std::false_type {});
+}
+//! Pack 64 bytes, each 0 or 1, into a bitmap word: byte j becomes bit j
+template <class WIDE>
+DUCKDB_AUTOVEC_INLINE static inline uint64_t BoolsToBits(const uint8_t *bytes, WIDE) {
+	uint64_t word = 0; // the multiply lands byte j on bit 56+j, so the product's top byte is that group's mask
+	for (size_t g = 0; g < 8; g++) {
+		uint64_t chunk;
+		std::memcpy(&chunk, bytes + g * 8, 8);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+		chunk = __builtin_bswap64(chunk);
+#endif
+		word |= uint64_t(uint8_t((chunk * 0x0102040810204080ULL) >> 56)) << (g * 8);
+	}
+	return word;
+}
+#if DUCKDB_AUTOVEC_X86
+// not always_inline: the body lambda is parsed at baseline, this folds in once the lambda sits in the wide copy
+DUCKDB_AUTOVEC_TARGET static inline uint64_t BoolsToBits(const uint8_t *bytes, std::true_type) {
+	typedef char duckdb_av_c8x32 __attribute__((vector_size(32))); // vpmovmskb takes 32 bytes to 32 bits
+	duckdb_av_c8x32 lo, hi;
+	std::memcpy(&lo, bytes, 32);
+	std::memcpy(&hi, bytes + 32, 32);
+	return uint32_t(__builtin_ia32_pmovmskb256((duckdb_av_c8x32)(lo == 1))) |
+	       uint64_t(uint32_t(__builtin_ia32_pmovmskb256((duckdb_av_c8x32)(hi == 1)))) << 32;
+}
+#endif
 #if DUCKDB_AUTOVEC
 typedef uint8_t duckdb_av_u8x16 __attribute__((vector_size(16)));
 typedef uint16_t duckdb_av_u16x8 __attribute__((vector_size(16)));

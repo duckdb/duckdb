@@ -1,0 +1,187 @@
+# name: test/sql/filter/bitmap_filters.test
+# description: Scan filters evaluated as bitmaps: comparisons, AND, OR and IN over flat columns, and dictionary codes when few codes match
+# group: [filter]
+
+# The bitmap path takes flat vectors whose selected rows are still dense, so the tables here have 3000 rows:
+# not a multiple of 64 and crossing a vector boundary, so ragged last words and the word loops are exercised.
+
+# ---- Every width x every operator; HUGEINT/UHUGEINT must decline and give identical results ----
+foreach type <numeric>
+
+statement ok
+CREATE OR REPLACE TABLE av AS SELECT (i % 101)::{type} v, (i % 7)::{type} w FROM range(3000) tbl(i);
+
+statement ok
+INSERT INTO av VALUES (NULL, NULL);
+
+query IIIIIIIIII
+SELECT (SELECT count(*) FROM av WHERE v = 50),   (SELECT count(*) FROM av WHERE v <> 50),
+       (SELECT count(*) FROM av WHERE v > 50),   (SELECT count(*) FROM av WHERE v >= 50),
+       (SELECT count(*) FROM av WHERE 50 > v),   (SELECT count(*) FROM av WHERE v <= 50),
+       (SELECT count(*) FROM av WHERE v > 100),  (SELECT count(*) FROM av WHERE v >= 0),
+       (SELECT count(*) FROM av WHERE v IS NOT DISTINCT FROM 50),
+       (SELECT count(*) FROM av WHERE v IS DISTINCT FROM 50)
+----
+30	2970	1470	1500	1500	1530	0	3000	30	2971
+
+# AND on one column stays a bitmap between the children; across columns the dense selection is promoted again
+query IIIII
+SELECT (SELECT count(*) FROM av WHERE v BETWEEN 50 AND 60),
+       (SELECT count(*) FROM av WHERE v > 10 AND v < 90),
+       (SELECT count(*) FROM av WHERE v <> 50 AND v <> 51),
+       (SELECT count(*) FROM av WHERE v > 10 AND w < 5),
+       (SELECT count(*) FROM av WHERE v >= 50 AND w <> 3 AND v <= 60)
+----
+330	2351	2940	1908	283
+
+# OR and IN union the children's bitmaps
+query IIII
+SELECT (SELECT count(*) FROM av WHERE v IN (1, 2, 3)),
+       (SELECT count(*) FROM av WHERE v < 5 OR v > 95),
+       (SELECT count(*) FROM av WHERE (v < 5 OR v > 95) AND w = 0),
+       (SELECT count(*) FROM av WHERE v IN (1, 2, 3) AND w IN (0, 1))
+----
+90	295	43	25
+
+endloop
+
+# ---- Negative values: the compare lanes must stay signed ----
+foreach type <signed> FLOAT DOUBLE
+
+statement ok
+CREATE OR REPLACE TABLE sv AS SELECT ((i % 101) - 50)::{type} v FROM range(3000) tbl(i);
+
+query IIIIII
+SELECT (SELECT count(*) FROM sv WHERE v < 0),   (SELECT count(*) FROM sv WHERE v > 0),
+       (SELECT count(*) FROM sv WHERE v = -50), (SELECT count(*) FROM sv WHERE v >= -50),
+       (SELECT count(*) FROM sv WHERE v <= -1), (SELECT count(*) FROM sv WHERE -50 < v)
+----
+1500	1470	30	3000	1500	2970
+
+endloop
+
+# ---- FLOAT/DOUBLE in DuckDB's total order: NaN equals NaN and is larger than everything, -0.0 equals 0.0 ----
+foreach type FLOAT DOUBLE
+
+statement ok
+CREATE OR REPLACE TABLE fl AS SELECT CASE i % 8
+	WHEN 0 THEN '-inf' WHEN 1 THEN '-1' WHEN 2 THEN '-0.0' WHEN 3 THEN '0'
+	WHEN 4 THEN '1' WHEN 5 THEN 'inf' WHEN 6 THEN 'nan' END::{type} f
+FROM range(3000) tbl(i);
+
+query IIIIIIIII
+SELECT (SELECT count(*) FROM fl WHERE f > 1),  (SELECT count(*) FROM fl WHERE f >= 1),
+       (SELECT count(*) FROM fl WHERE f < 1),  (SELECT count(*) FROM fl WHERE f = 0),
+       (SELECT count(*) FROM fl WHERE f <> 0),
+       (SELECT count(*) FROM fl WHERE f > 'nan'::{type}),
+       (SELECT count(*) FROM fl WHERE f = 'nan'::{type}),
+       (SELECT count(*) FROM fl WHERE f < 'nan'::{type}),
+       (SELECT count(*) FROM fl WHERE f >= 'nan'::{type})
+----
+750	1125	1500	750	1875	0	375	2250	375
+
+endloop
+
+# ---- Mixed chains with a predicate the bitmap cannot take (VARCHAR LIKE) ----
+# The adaptive reordering can run either child first, so the comparison sees an identity input, a dense index
+# selection (promoted to a bitmap) or a sparse one (the per-row loop); the counts must not depend on it.
+statement ok
+CREATE TABLE mixed_t AS SELECT i a, CASE WHEN i % 5 = 0 THEN 'xyz' ELSE 'abc' END b FROM range(10000) tbl(i);
+
+query IIIII
+SELECT (SELECT count(*) FROM mixed_t WHERE b LIKE '%b%' AND a < 5000),
+       (SELECT count(*) FROM mixed_t WHERE b LIKE '%y%' AND a < 5000),
+       (SELECT count(*) FROM mixed_t WHERE b LIKE '%b%' AND a >= 9990),
+       (SELECT count(*) FROM mixed_t WHERE a < 5000 AND b LIKE '%b%'),
+       (SELECT count(*) FROM mixed_t WHERE (a < 100 OR a >= 9990) AND b LIKE '%b%')
+----
+4000	1000	8	4000	88
+
+# ---- RLE segments scan as dictionaries, which the bitmap declines ----
+load {TEST_DIR}/selection_result_rle.db
+
+statement ok
+SET force_compression='rle'
+
+statement ok
+CREATE TABLE runs AS SELECT (i // 100)::INTEGER r, i::INTEGER i FROM range(3000) tbl(i);
+
+statement ok
+CHECKPOINT
+
+query III
+SELECT (SELECT count(*) FROM runs WHERE r > 10 AND r < 20),
+       (SELECT count(*) FROM runs WHERE r > 10 AND r < 20 AND i > 1500),
+       (SELECT count(*) FROM runs WHERE r IN (3, 7))
+----
+900	499	200
+
+# ---- Dictionary scans: at most four matching (or non-matching) codes compare into a bitmap, more look up ----
+statement ok
+SET threads=1
+
+# plain Dictionary is only written by the old storage format and DICT_FSST only by the new one
+statement ok
+ATTACH '{TEST_DIR}/few_codes_old.db' AS old (STORAGE_VERSION 'v1.0.0')
+
+statement ok
+ATTACH '{TEST_DIR}/few_codes_new.db' AS new
+
+foreach compression dictionary dict_fsst
+
+foreach db old new
+
+statement ok
+SET force_compression='{compression}'
+
+# 100 codes fit a byte, 1000 need two; the NULL column mixes validity into the dictionary
+statement ok
+CREATE OR REPLACE TABLE {db}.narrow AS SELECT i, 'v' || lpad((i%100)::VARCHAR, 3, '0') AS s, 'w' || (i%7)::VARCHAR AS t FROM range(300000) t(i)
+
+statement ok
+CREATE OR REPLACE TABLE {db}.wide16 AS SELECT i, 'v' || lpad((i%1000)::VARCHAR, 4, '0') AS s FROM range(300000) t(i)
+
+statement ok
+CREATE OR REPLACE TABLE {db}.nulls AS SELECT i, CASE WHEN i%1000=99 THEN NULL ELSE 'v' || lpad((i%100)::VARCHAR, 3, '0') END AS s FROM range(300000) t(i)
+
+statement ok
+CHECKPOINT {db}
+
+# one to four matching codes compare, more look up, and a few non-matching codes compare inverted
+query IIIIIII
+SELECT (SELECT sum(i) FROM {db}.narrow WHERE s='v042'),
+       (SELECT sum(i) FROM {db}.narrow WHERE s IN ('v001','v050','v099')),
+       (SELECT count(*) FROM {db}.narrow WHERE s IN ('v001','v002','v003','v004','v005','v006')),
+       (SELECT sum(i) FROM {db}.narrow WHERE s<>'v042'),
+       (SELECT sum(i) FROM {db}.narrow WHERE s NOT IN ('v001','v050','v099')),
+       (SELECT count(*) FROM {db}.narrow WHERE s<'v003' OR s>='v098'),
+       (SELECT sum(i) FROM {db}.wide16 WHERE s IN ('v0001','v0500','v0999'))
+----
+449976000	1350000000	18000	44549874000	43649850000	15000	135000000
+
+# a second filter column reads the codes of the survivors; the filtered column is sliced and read downstream
+query IIII
+SELECT (SELECT sum(i) FROM {db}.narrow WHERE s='v042' AND t='w3'),
+       (SELECT sum(i) FROM {db}.narrow WHERE t='w3' AND s='v042'),
+       (SELECT count(*) FROM {db}.narrow WHERE s IN ('v001','v050','v099') AND i%2=0),
+       (SELECT count(DISTINCT s) FROM {db}.narrow WHERE s<>'v042' AND i%3=0)
+----
+64196576	64196576	3000	99
+
+query III
+SELECT s, count(*), sum(i) FROM {db}.narrow WHERE s IN ('v001','v050','v099') GROUP BY s ORDER BY s
+----
+v001	3000	449853000
+v050	3000	450000000
+v099	3000	450147000
+
+query IIII
+SELECT (SELECT sum(i) FROM {db}.nulls WHERE s='v099'), (SELECT sum(i) FROM {db}.nulls WHERE s<>'v099'),
+       (SELECT sum(i) FROM {db}.nulls WHERE s IS NULL),
+       (SELECT count(*) FROM {db}.nulls WHERE s IN ('v098','v099') OR s IS NULL)
+----
+405267300	44549703000	44879700	6000
+
+endloop
+
+endloop

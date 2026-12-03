@@ -323,12 +323,12 @@ const SelectionVector &CompressedStringScanState::GetSelVec(idx_t start, idx_t s
 
 		sel_vec->ShiftLeft(start_offset, scan_count);
 
-		// Validate the requested rows, not the leading values or final unpacking padding.
-		bool has_invalid_index = false;
+		// Validate the requested rows, not the leading values or final unpacking padding; reduced at code width
+		sel_t max_code = 0;
 		for (idx_t i = 0; i < scan_count; i++) {
-			has_invalid_index |= sel_vec->get_index_unsafe(i) >= layout.dict_count;
+			max_code = MaxValue(max_code, sel_vec_ptr[i]);
 		}
-		if (has_invalid_index) {
+		if (max_code >= layout.dict_count) {
 			ThrowDictionaryIndexOutOfBounds();
 		}
 
