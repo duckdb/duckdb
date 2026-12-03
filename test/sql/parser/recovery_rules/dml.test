@@ -103,12 +103,12 @@ Table with name t does not exist
 # InsertInOrTo
 
 statement error
-INSERT IN t VALUES (1, 'x')
+INSERT IN t1 VALUES (1, 'x')
 ----
 INSERT is followed by INTO, write INSERT INTO
 
 statement error
-INSERT TO t VALUES (1, 'x')
+INSERT TO t1 VALUES (1, 'x')
 ----
 INSERT is followed by INTO, write INSERT INTO
 

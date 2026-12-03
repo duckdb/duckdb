@@ -121,7 +121,7 @@ Table with name t does not exist
 # MinusSetOperation
 
 statement error
-SELECT * FROM t MINUS SELECT * FROM t2
+SELECT a FROM t MINUS SELECT a FROM t2
 ----
 the set operation that removes the rows of the second query from the first is not called MINUS, write EXCEPT
 

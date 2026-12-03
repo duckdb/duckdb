@@ -228,9 +228,9 @@ SELECT count(a DISTINCT) FROM t
 ----
 DISTINCT comes before the argument, write (DISTINCT a)
 
-# intended: SELECT c FROM t WHERE a = $x
+# intended: PREPARE q AS SELECT c FROM t WHERE a = $x
 statement error
-SELECT c FROM t WHERE a = :x
+PREPARE q AS SELECT c FROM t WHERE a = :x
 ----
 named parameters are written with $, write $x
 

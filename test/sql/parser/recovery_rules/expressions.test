@@ -270,12 +270,12 @@ Table with name t does not exist
 # LikeBeforeNot
 
 statement error
-SELECT a FROM t WHERE b LIKE NOT 'x'
+SELECT a FROM t WHERE name LIKE NOT 'x'
 ----
 NOT comes before LIKE, write NOT LIKE
 
 statement error
-SELECT CASE WHEN b ILIKE NOT '%x%' THEN 1 END FROM t
+SELECT CASE WHEN name ILIKE NOT '%x%' THEN 1 END FROM t
 ----
 NOT comes before ILIKE, write NOT ILIKE
 

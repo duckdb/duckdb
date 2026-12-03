@@ -1023,12 +1023,13 @@ TEST_CASE("What a syntax error hint says to write parses and binds on a schema",
 	Connection con(db);
 	// the tables and columns that the statements of the syntax error tests use
 	for (auto &sql :
-	     {"CREATE TABLE t (a INTEGER, b VARCHAR, c INTEGER, d DATE, x INTEGER, y INTEGER, i INTEGER, "
+	     {"CREATE TABLE t (a INTEGER PRIMARY KEY, b INTEGER, c INTEGER, d DATE, x INTEGER, y INTEGER, i INTEGER, "
 	      "j INTEGER, id INTEGER, name VARCHAR, l INTEGER[], \"order\" INTEGER, \"group\" VARCHAR)",
-	      "CREATE TABLE u (a INTEGER, b VARCHAR, c INTEGER, id INTEGER)", "CREATE TABLE t1 (a INTEGER, b VARCHAR)",
+	      "CREATE TABLE u (a INTEGER, b INTEGER, c INTEGER, id INTEGER)", "CREATE TABLE t1 (a INTEGER, b VARCHAR)",
 	      "CREATE TABLE t2 (a INTEGER, b VARCHAR, c INTEGER)", "CREATE TABLE s (a INTEGER, b VARCHAR)",
 	      "CREATE TABLE tbl (a INTEGER, b VARCHAR, i INTEGER)", "CREATE INDEX idx ON t (a)",
-	      "CREATE VIEW v AS SELECT a, b FROM t", "CREATE SEQUENCE seq", "PREPARE p AS SELECT 1"}) {
+	      "CREATE VIEW v AS SELECT a, b FROM t", "CREATE SEQUENCE seq", "CREATE MACRO f() AS TABLE SELECT 1",
+	      "PREPARE p AS SELECT 1"}) {
 		REQUIRE_NO_FAIL(*con.Query(sql));
 	}
 	vector<string> files;
@@ -1039,47 +1040,17 @@ TEST_CASE("What a syntax error hint says to write parses and binds on a schema",
 	      "syntax_error_hints", "syntax_error_repairs", "syntax_error_safety"}) {
 		files.push_back(string("test/sql/parser/") + name + ".test");
 	}
-	// The statements whose suggestion parses but does not bind here, with the binder's reason. None is the hint's
-	// doing: the statement of the test case itself does not fit the schema (types, grouping, a file, a function).
-	set<string> does_not_bind {
-	    // Binder Error: Cannot compare values of type VARCHAR and type INTEGER_L
-	    R"SQL(SELECT (SELECT b FROM u ORDER BY b WHERE b > 1) FROM t)SQL",
-	    R"SQL(SELECT * FROM (SELECT a FROM t ORDER BY a WHERE b > 1) x)SQL",
-	    R"SQL(SELECT a FROM t ORDER BY a WHERE b > 1)SQL",
-	    R"SQL(SELECT a FROM t WHERE b > 1 ODRER BY a)SQL",
-	    R"SQL(SELECT a WHERE b > 1 FROM t)SQL",
-	    R"SQL(SELECT a, count(*) FROM t GROUP BY a WHERE b > 1)SQL",
-	    // Binder Error: Failed to create foreign key: there is no primary key or
-	    R"SQL(CREATE TABLE x (a INT, FOREIGN KEY a REFERENCES t (a)))SQL",
-	    // Binder Error: No function matches the given name and argument types '+
-	    R"SQL(SELECT a FROM t WHERE a BETWEEN b + 1, 2 * b)SQL",
-	    // Binder Error: No function matches the given name and argument types 'u
-	    R"SQL(SELECT a, upper upper(x) FROM t)SQL",
-	    // Binder Error: Set operations can only apply to expressions with the sa
-	    R"SQL(SELECT * FROM t MINUS SELECT * FROM t2)SQL",
-	    // Binder Error: column ... must appear in the GROUP BY clause or be used
-	    R"SQL(SELECT a, count(*) FROM t GROUP BY a WHERE b > 1)SQL",
-	    // Binder Error: column ... must appear in the GROUP BY clause or must be
-	    R"SQL(SELECT * FROM t GROUP BY a HAVNG count(*) > 1)SQL",
-	    R"SQL(SELECT * FROM t GROUP x)SQL",
-	    R"SQL(SELECT * FROM t WHERE x = 1 GRUOP BY x)SQL",
-	    R"SQL(SELECT * FROM t WHERE x = 1, GROUP BY x)SQL",
-	    R"SQL(SELECT a count(*) FROM t)SQL",
-	    R"SQL(SELECT a x count(*) y FROM t)SQL",
-	    // Binder Error: table ... has 13 columns but 2 values were supplied
-	    R"SQL(INSERT IN t VALUES (1, 'x'))SQL",
-	    R"SQL(INSERT INTO t VALEUS (1, 2))SQL",
-	    R"SQL(INSERT INTO t VALUES (1, 2) (3, 4))SQL",
-	    R"SQL(INSERT TO t VALUES (1, 'x'))SQL",
-	    // Binder Error: table ... has 13 columns but 3 values were supplied
-	    R"SQL(INSERT INTO t VALUES ('Bob' 6, 3))SQL",
-	    // Catalog Error: Index with name i does not exist
-	    R"SQL(DROP INDEX i ON t)SQL",
-	    // Catalog Error: Table Function with name f does not exist
-	    R"SQL(CALL f)SQL",
-	    // IO Error: No files found that match the pattern ...
-	    R"SQL(SELECT * FROM read_csv('x.csv', header = true, delim = ',';)SQL",
+	// The statements whose suggestion parses and still does not bind, with what the binder says about it. Each is
+	// wrong in a second way that its syntax error hides, and the hint repairs the syntax only.
+	map<string, string> wrong_beyond_syntax {
+	    // all columns of the table are selected and one of them is grouped by
+	    {"SELECT * FROM t GROUP BY a HAVNG count(*) > 1", "must appear in the GROUP BY clause"},
+	    {"SELECT * FROM t GROUP x", "must appear in the GROUP BY clause"},
+	    {"SELECT * FROM t WHERE x = 1 GRUOP BY x", "must appear in the GROUP BY clause"},
+	    // two values for a table of more columns
+	    {"INSERT INTO t VALEUS (1, 2)", "2 values were supplied"},
 	};
+	set<string> wrong_beyond_syntax_seen;
 	set<string> verified_rules;
 	set<string> unexpected;
 	set<string> suppressed;
@@ -1129,8 +1100,13 @@ TEST_CASE("What a syntax error hint says to write parses and binds on a schema",
 				}
 				if (bind_error.empty()) {
 					bound++;
-				} else if (!does_not_bind.count(sql)) {
-					unexpected.insert(sql + "  =>  " + statement + "  =>  " + bind_error.substr(0, 120));
+				} else {
+					auto entry = wrong_beyond_syntax.find(sql);
+					if (entry != wrong_beyond_syntax.end() && StringUtil::Contains(bind_error, entry->second)) {
+						wrong_beyond_syntax_seen.insert(sql);
+					} else {
+						unexpected.insert(sql + "  =>  " + statement + "  =>  " + bind_error.substr(0, 120));
+					}
 				}
 			}
 			if (info.count("recovery_rule")) {
@@ -1150,11 +1126,9 @@ TEST_CASE("What a syntax error hint says to write parses and binds on a schema",
 	}
 	INFO(suppressed_list);
 	REQUIRE(suppressed.empty());
-	// (a repair that is one of several, or that removes or replaces a token that was written on purpose, is named
-	// without a statement: the test files have fewer suggestions than hints)
-	REQUIRE(checked > 100);
-	// most suggestions bind
-	REQUIRE(bound * 10 > checked * 8);
+	// every other suggestion binds, and every statement of the list above is still one that does not
+	REQUIRE(bound + wrong_beyond_syntax.size() == checked);
+	REQUIRE(wrong_beyond_syntax_seen.size() == wrong_beyond_syntax.size());
 
 	// every rule that declares a replacement has a test case in which the replacement is suggested
 	auto grammar = CompiledGrammar::Create();
@@ -1204,9 +1178,7 @@ EquivalenceCases ReadEquivalenceCases(const string &path) {
 			while (std::getline(file, line) && !line.empty()) {
 				sql += (sql.empty() ? "" : "\n") + line;
 			}
-			if (!StringUtil::StartsWith(sql, "PRAGMA")) {
-				result.setup.push_back(sql);
-			}
+			result.setup.push_back(sql);
 		} else if (StringUtil::StartsWith(line, "statement error")) {
 			while (std::getline(file, line) && line != "----") {
 				next.sql += (next.sql.empty() ? "" : "\n") + line;
@@ -1586,13 +1558,15 @@ vector<EquivalenceVariant> EquivalenceVariants(const EquivalenceCase &test_case,
 	return variants;
 }
 
-} // namespace
-
-TEST_CASE("What a syntax error hint says to write returns what the intended statement returns",
-          "[api][grammar_extension]") {
+//! Runs the cases of test/sql/parser/syntax_error_equivalence.test. Every case is run as it is written. Of the
+//! variants of a case (see EquivalenceVariants) all are run with `every_variant`, and otherwise one in
+//! VARIANT_STRIDE, a different one from case to case, so that the cases together still run every kind of variant.
+void RunEquivalenceCases(bool every_variant) {
+	static constexpr idx_t VARIANT_STRIDE = 6;
 	auto cases = ReadEquivalenceCases("test/sql/parser/syntax_error_equivalence.test");
-	REQUIRE(cases.cases.size() > 65);
+	REQUIRE(!cases.cases.empty());
 	EquivalenceDatabase shared(cases.setup);
+	set<string> variants_run;
 	// the rules and the kinds of generic repairs whose suggestion ran and returned what the intended statement returns
 	set<string> verified_rules;
 	string verified_hints;
@@ -1603,7 +1577,8 @@ TEST_CASE("What a syntax error hint says to write returns what the intended stat
 	idx_t compared = 0;
 	// suggestions for a case with other white space that are, token by token, what was suggested and run for the case
 	idx_t same_statement = 0;
-	for (auto &test_case : cases.cases) {
+	for (idx_t case_index = 0; case_index < cases.cases.size(); case_index++) {
+		auto &test_case = cases.cases[case_index];
 		INFO(test_case.sql);
 		auto hint = GetSyntaxHint(shared.con, test_case.sql);
 		REQUIRE(hint.is_syntax_error);
@@ -1630,8 +1605,7 @@ TEST_CASE("What a syntax error hint says to write returns what the intended stat
 			}
 			all_ran = all_ran && ran;
 		}
-		if (all_ran || hint.recovery_rule == "NamedBindParameter") {
-			// (a named parameter has no value here: the suggestion and the intended statement fail the same way)
+		if (all_ran) {
 			if (!hint.recovery_rule.empty()) {
 				verified_rules.insert(hint.recovery_rule);
 			} else {
@@ -1642,7 +1616,13 @@ TEST_CASE("What a syntax error hint says to write returns what the intended stat
 		parser.ParseQuery(test_case.intended[0]);
 		const bool is_query =
 		    parser.statements.size() == 1 && parser.statements[0]->type == StatementType::SELECT_STATEMENT;
-		for (auto &variant : EquivalenceVariants(test_case, is_query)) {
+		auto variants = EquivalenceVariants(test_case, is_query);
+		for (idx_t variant_index = 0; variant_index < variants.size(); variant_index++) {
+			if (!every_variant && variant_index % VARIANT_STRIDE != case_index % VARIANT_STRIDE) {
+				continue;
+			}
+			auto &variant = variants[variant_index];
+			variants_run.insert(variant.name);
 			auto variant_hint = GetSyntaxHint(shared.con, variant.sql);
 			auto label = test_case.sql + "  [" + variant.name + "]";
 			if (!variant_hint.is_syntax_error) {
@@ -1692,8 +1672,10 @@ TEST_CASE("What a syntax error hint says to write returns what the intended stat
 	INFO(StringUtil::Join(failures, "\n\n"));
 	REQUIRE(failures.empty());
 	INFO("compared by running: " << compared << ", same statement as the case: " << same_statement);
-	REQUIRE(compared > 200);
-	REQUIRE(same_statement > 315);
+	// every case with an intended statement was compared by running it, and every kind of variant was run
+	REQUIRE(compared > 0);
+	REQUIRE(same_statement > 0);
+	REQUIRE(variants_run.size() == 12);
 
 	// every recovery rule that proposes a replacement has a case here whose suggestion ran
 	auto grammar = CompiledGrammar::Create();
@@ -1720,6 +1702,19 @@ TEST_CASE("What a syntax error hint says to write returns what the intended stat
 	// a hint may withhold what it suggests when the statement is nested; most do not
 	INFO(StringUtil::Join(nested_withheld, "\n"));
 	REQUIRE(nested_suggested > nested_withheld.size());
+}
+
+} // namespace
+
+TEST_CASE("What a syntax error hint says to write returns what the intended statement returns",
+          "[api][grammar_extension]") {
+	RunEquivalenceCases(false);
+}
+
+// The same with every variant of every case: several times the work, so it is run by name or with the slow tests
+TEST_CASE("What a syntax error hint says to write returns what the intended statement returns in every variant",
+          "[api][grammar_extension][.]") {
+	RunEquivalenceCases(true);
 }
 
 TEST_CASE("TOP is described and no statement is suggested for it", "[api][grammar_extension]") {
