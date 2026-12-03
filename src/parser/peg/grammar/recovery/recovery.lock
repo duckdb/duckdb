@@ -77,10 +77,10 @@ ExplainQueryPlan: -
 ExportDatabaseTo: -
 ExtractWithComma: Identifier=de5e09028c
 FilterAfterOver: WindowFrame=36a1493379
-FrameCurrentWithoutRow: -
-FrameUnboundedWithoutDirection: -
-FrameUnboundedWithoutDirectionAtEnd: -
-FrameWithoutUnit: OtherOperatorExpression=943cf9f1ff
+FrameCurrentWithoutRow: BaseWindowName=a1a9e39323 FrameBound=5e7a3f5670 Framing=4002ecbb11 OrderByClause=131e6f54a5 WindowPartition=7c149602a0
+FrameUnboundedWithoutDirection: BaseWindowName=a1a9e39323 FrameBound=5e7a3f5670 Framing=4002ecbb11 OrderByClause=131e6f54a5 WindowPartition=7c149602a0
+FrameUnboundedWithoutDirectionAtEnd: BaseWindowName=a1a9e39323 FrameBound=5e7a3f5670 Framing=4002ecbb11 OrderByClause=131e6f54a5 WindowPartition=7c149602a0
+FrameWithoutUnit: OrderByClause=131e6f54a5 OtherOperatorExpression=943cf9f1ff WindowPartition=7c149602a0
 GroupByAllWithExpressions: Identifier=de5e09028c
 GroupByWithAlias: GroupByExpressions=949716a336 ReservedIdentifier=9e28f86f4d
 IfExistsAfterName: QualifiedName=57e83b7691
@@ -116,7 +116,6 @@ NamedBindParameter: Identifier=de5e09028c
 NotBeforeComparison: -
 NotBeforeIs: -
 NotNullAsOneWord: -
-NullsWithoutFirstOrLast: -
 OrderByInsideSetOperation: LimitOffset=97be0abd8b OrderByExpressions=01dc54c0e5
 OuterAndInnerJoin: -
 OuterJoinWithoutSide: -
@@ -129,7 +128,6 @@ PositionalJoinWithCondition: InnerTableRef=d50044263d
 PragmaOnOff: Identifier=de5e09028c
 PrepareFrom: Identifier=de5e09028c
 ReplaceWithoutAs: Expression=3628388a21
-ReturningBeforeWhere: TargetList=b98bcc2148
 SelectTop: DistinctClause=b800444cdf NumberLiteral=634a601f8d
 SelectTopParentheses: DistinctClause=b800444cdf NumberLiteral=634a601f8d Parens=2181f672fa
 SelectTopPercent: DistinctClause=b800444cdf NumberLiteral=634a601f8d
@@ -162,6 +160,7 @@ ValuesWithoutParentheses: InsertColumnList=0b86bdd948 InsertTarget=267c9a178e Nu
 AlterStatement (1): MissingSemicolon
 AttachStatement (1): MissingSemicolon
 BaseTableName (6): CopyTableInto CopyWithoutDirection DeleteWithJoin DropIndexOnTable UpdateFromBeforeSet UpdateWithJoin
+BaseWindowName (3): FrameCurrentWithoutRow FrameUnboundedWithoutDirection FrameUnboundedWithoutDirectionAtEnd
 ColIdOrString (5): CteRecursiveAfterName CteWithEquals CteWithoutAs CteWithoutParentheses StructFieldWithEquals
 ColumnAliases (1): CteWithoutParentheses
 ColumnDefinition (3): AlterAddColumns AlterAddInParentheses DefaultWithEquals
@@ -174,6 +173,8 @@ DistinctOrAll (1): MinusSetOperation
 DropStatement (1): MissingSemicolon
 ExplainStatement (1): MissingSemicolon
 Expression (18): CaseCommaBetweenBranches CaseElseIf CaseElsif CaseIf CaseTwoElse CaseWhenWithoutThen CaseWithoutWhen CastTypeInParentheses CastWithComma DeleteUsingAfterWhere DistinctAfterArgument JoinAfterWhere ListComprehensionWhere MisplacedWhereAfterGroupBy PivotForWithoutIn PositionWithComma ReplaceWithoutAs SubstringFromTo
+FrameBound (3): FrameCurrentWithoutRow FrameUnboundedWithoutDirection FrameUnboundedWithoutDirectionAtEnd
+Framing (3): FrameCurrentWithoutRow FrameUnboundedWithoutDirection FrameUnboundedWithoutDirectionAtEnd
 FromClause (2): MissingSemicolon UpdateOrderByOrLimit
 GroupByClause (2): MisplacedWhereAfterGroupBy MissingSemicolon
 GroupByExpressions (1): GroupByWithAlias
@@ -192,6 +193,7 @@ List (4): CommaJoinWithOn InsertColumnListAfterValues InsertValuesWhere PivotFor
 Materialized (1): CteWithoutParentheses
 NumberLiteral (13): InWithoutParentheses InsertValuesWithoutKeyword InsertWithoutTable IsWithValue LimitOffsetComma ListLiteralWithArray ListLiteralWithBraces SelectTop SelectTopParentheses SelectTopPercent SelectTopWithTies ValuesStatementWithoutParentheses ValuesWithoutParentheses
 OffsetClause (1): LimitInsideSetOperation
+OrderByClause (4): FrameCurrentWithoutRow FrameUnboundedWithoutDirection FrameUnboundedWithoutDirectionAtEnd FrameWithoutUnit
 OrderByExpressions (1): OrderByInsideSetOperation
 OtherOperatorExpression (6): BetweenWithComma BetweenWithTo FrameWithoutUnit IsNone IsWithValue ValueThenNull
 Parens (3): InsertColumnListAfterValues PivotForWithoutIn SelectTopParentheses
@@ -209,7 +211,7 @@ SimpleSelect (1): MissingSemicolon
 Statement (1): MissingSemicolon
 StringLiteral (13): AttachWithoutAs CopyOptionWithEquals CopyOptionsWithoutParentheses CopyWithoutDirection InWithoutParentheses InsertValuesWithoutKeyword InsertWithoutTable IsWithValue LikeBeforeNot ListLiteralWithArray ListLiteralWithBraces ValuesStatementWithoutParentheses ValuesWithoutParentheses
 TableRef (1): CommaJoinWithOn
-TargetList (3): DistinctAfterSelectList MissingSemicolon ReturningBeforeWhere
+TargetList (2): DistinctAfterSelectList MissingSemicolon
 TargetOptAlias (2): DeleteLimit DeleteUsingAfterWhere
 Type (5): CastTypeInParentheses CastWithComma CreateTableAsColumns DefaultWithEquals TypeAfterNotNull
 UpdateSetClauseList (1): UpdateOrderByOrLimit
@@ -220,4 +222,5 @@ ValuesExpressions (2): InsertColumnListAfterValues InsertValuesWhere
 WhereClause (3): DeleteLimit MissingSemicolon UpdateOrderByOrLimit
 WindowClause (1): MissingSemicolon
 WindowFrame (1): FilterAfterOver
+WindowPartition (4): FrameCurrentWithoutRow FrameUnboundedWithoutDirection FrameUnboundedWithoutDirectionAtEnd FrameWithoutUnit
 WithClause (2): CteBeforeOtherStatement CteWithoutStatement

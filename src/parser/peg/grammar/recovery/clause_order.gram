@@ -2,7 +2,7 @@
 
 # fires: SELECT a, count(*) FROM t GROUP BY a WHERE a > 1
 # valid: SELECT a, count(*) FROM t WHERE a > 1 GROUP BY a
-MisplacedWhereAfterGroupBy <- groupBy:GroupByClause having:HavingClause? @ 'WHERE' condition:Expression => "WHERE filters rows and must come before GROUP BY; HAVING filters groups after aggregation" ->* "WHERE {condition} {groupBy} {having}" | -> "HAVING {condition}"
+MisplacedWhereAfterGroupBy <- GroupByClause HavingClause? @ 'WHERE' Expression => "WHERE filters rows and comes before GROUP BY; a condition on the groups, such as one on an aggregate, goes in HAVING, after GROUP BY"
 
 # fires: SELECT a FROM t ORDER BY a UNION SELECT a FROM t2
 # valid: SELECT a FROM t UNION SELECT a FROM t2 ORDER BY a
@@ -14,19 +14,15 @@ LimitInsideSetOperation <- 'LIMIT' LimitValue OffsetClause? @ ('UNION' / 'EXCEPT
 
 # fires: SELECT a DISTINCT FROM t
 # valid: SELECT DISTINCT a FROM t
-DistinctAfterSelectList <- 'SELECT' targets:TargetList @ 'DISTINCT' next:('FROM' / RecoveryEnd) => "DISTINCT comes right after SELECT" ->* "SELECT DISTINCT {targets} {next}"
+DistinctAfterSelectList <- 'SELECT' TargetList @ 'DISTINCT' ('FROM' / RecoveryEnd) => "DISTINCT comes right after SELECT: SELECT DISTINCT ...; in an aggregate it comes before the argument: count(DISTINCT x)"
 
 # fires: SELECT a FROM t GROUP BY a AS x
 # valid: SELECT a AS x FROM t GROUP BY x
-GroupByWithAlias <- 'GROUP' 'BY' GroupByExpressions @ 'AS' ReservedIdentifier (',' / RecoveryClauseEnd) => "expressions in GROUP BY cannot be given an alias; give the alias in the select list"
+GroupByWithAlias <- 'GROUP' 'BY' GroupByExpressions @ 'AS' ReservedIdentifier (',' / RecoveryClauseEnd) => "an expression in GROUP BY takes no alias: give the alias in the select list, GROUP BY can refer to it"
 
 # fires: SELECT a FROM t GROUP BY ALL a
 # valid: SELECT a FROM t GROUP BY ALL
-GroupByAllWithExpressions <- 'GROUP' 'BY' 'ALL' @ (Identifier / ',') => "GROUP BY ALL groups by every non-aggregated expression of the select list and takes no further expressions"
-
-# fires: DELETE FROM t RETURNING a WHERE a = 1
-# valid: DELETE FROM t WHERE a = 1 RETURNING a
-ReturningBeforeWhere <- 'RETURNING' targets:TargetList @ 'WHERE' => "RETURNING comes last: ... WHERE ... RETURNING {targets}"
+GroupByAllWithExpressions <- 'GROUP' 'BY' 'ALL' @ (Identifier / ',') => "GROUP BY ALL groups by every expression of the select list that is not an aggregate and takes no further expressions"
 
 # fires: SELECT sum(a) OVER () FILTER (WHERE a > 1) FROM t
 # valid: SELECT sum(a) FILTER (WHERE a > 1) OVER () FROM t
@@ -34,36 +30,25 @@ FilterAfterOver <- 'OVER' WindowFrame @ 'FILTER' '(' => "FILTER comes before OVE
 
 # fires: SELECT count(*) OVER PARTITION BY a FROM t
 # valid: SELECT count(*) OVER (PARTITION BY a) FROM t
-OverWithoutParentheses <- 'OVER' @ keyword:('PARTITION' / 'ORDER') 'BY' => "a window definition goes in parentheses: OVER ({keyword} BY ...)"
+OverWithoutParentheses <- 'OVER' @ ('PARTITION' / 'ORDER') 'BY' => "a window definition goes in parentheses: OVER (PARTITION BY ... ORDER BY ...)"
 
 # fires: SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN 1 PRECEDING AND CURRENT) FROM t
+# fires: SELECT sum(a) OVER (ORDER BY a ROWS CURRENT) FROM t
+# fires: SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN CURRENT AND 1 FOLLOWING) FROM t
 # valid: SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM t
-# overlaps: SELECT (SELECT current.a FROM t AS current) -- pending: a name current
-# overlaps: SELECT current AND true FROM t -- pending: a name current
-FrameCurrentWithoutRow <- @ 'CURRENT' next:(')' / 'AND' / 'EXCLUDE') => "CURRENT is followed by ROW" -> "CURRENT ROW {next}"
+FrameCurrentWithoutRow <- RecoveryFrameStart ('BETWEEN' (FrameBound 'AND')?)? @ 'CURRENT' & ('AND' FrameBound (')' / 'EXCLUDE') / ')' / 'EXCLUDE') => "CURRENT is followed by ROW" -> "CURRENT ROW"
 
 # fires: SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN UNBOUNDED AND CURRENT ROW) FROM t
 # valid: SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM t
-FrameUnboundedWithoutDirection <- 'BETWEEN' @ 'UNBOUNDED' 'AND' 'CURRENT' 'ROW' => "UNBOUNDED needs a direction" -> "UNBOUNDED PRECEDING AND CURRENT ROW"
+FrameUnboundedWithoutDirection <- RecoveryFrameStart 'BETWEEN' @ 'UNBOUNDED' & 'AND' FrameBound (')' / 'EXCLUDE') => "UNBOUNDED needs a direction" -> "UNBOUNDED PRECEDING"
 
 # fires: SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN CURRENT ROW AND UNBOUNDED) FROM t
 # valid: SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) FROM t
-FrameUnboundedWithoutDirectionAtEnd <- 'AND' @ 'UNBOUNDED' ')' => "UNBOUNDED needs a direction" -> "UNBOUNDED FOLLOWING)"
+FrameUnboundedWithoutDirectionAtEnd <- RecoveryFrameStart 'BETWEEN' FrameBound 'AND' @ 'UNBOUNDED' & (')' / 'EXCLUDE') => "UNBOUNDED needs a direction" -> "UNBOUNDED FOLLOWING"
 
 # fires: SELECT sum(a) OVER (ORDER BY a BETWEEN 1 PRECEDING AND CURRENT ROW) FROM t
 # valid: SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM t
-# overlaps: * -- pending: every frame with BETWEEN, the rule does not look at what is in front of BETWEEN
-# overlaps: SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM t -- pending: every frame with BETWEEN, the rule does not look at what is in front of BETWEEN
-FrameWithoutUnit <- 'BETWEEN' bound:OtherOperatorExpression @ direction:('PRECEDING' / 'FOLLOWING') => "a window frame starts with ROWS, RANGE or GROUPS, e.g. ROWS BETWEEN {bound} {direction} AND CURRENT ROW"
-
-# fires: SELECT a FROM t ORDER BY a NULLS
-# valid: SELECT a FROM t ORDER BY a NULLS LAST
-# overlaps: SELECT first_value(a IGNORE NULLS) OVER () FROM t -- pending: IGNORE NULLS and RESPECT NULLS end with NULLS
-# overlaps: SELECT a nulls, b FROM t -- pending: a name nulls
-# overlaps: DROP TABLE nulls; -- pending: a name nulls
-# overlaps: DROP TABLE nulls -- pending: a name nulls
-# overlaps: SELECT * FROM nulls LIMIT 1 -- pending: a name nulls
-NullsWithoutFirstOrLast <- 'NULLS' @ (',' / ')' / 'LIMIT' / RecoveryEnd) => "use NULLS FIRST or NULLS LAST"
+FrameWithoutUnit <- '(' WindowPartition? OrderByClause? 'BETWEEN' OtherOperatorExpression @ ('PRECEDING' / 'FOLLOWING') => "a window frame starts with ROWS, RANGE or GROUPS: ROWS BETWEEN ... AND ..."
 
 # fires: SELECT a FROM t WHERE a > 1 JOIN u ON t.a = u.a
 # valid: SELECT a FROM t JOIN u ON t.a = u.a WHERE a > 1
@@ -71,4 +56,4 @@ JoinAfterWhere <- 'WHERE' Expression @ ('NATURAL'? 'ASOF'? JoinType? 'JOIN') => 
 
 # fires: DELETE FROM t WHERE t.a = u.a USING u
 # valid: DELETE FROM t USING u WHERE t.a = u.a
-DeleteUsingAfterWhere <- 'DELETE' 'FROM' table:TargetOptAlias 'WHERE' Expression @ 'USING' => "USING must come before WHERE: DELETE FROM {table} USING ... WHERE ..."
+DeleteUsingAfterWhere <- 'DELETE' 'FROM' TargetOptAlias 'WHERE' Expression @ 'USING' => "USING must come before WHERE in DELETE: DELETE FROM table USING other_table WHERE ..."

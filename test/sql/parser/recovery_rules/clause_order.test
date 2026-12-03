@@ -3,109 +3,253 @@
 # group: [recovery_rules]
 
 # MisplacedWhereAfterGroupBy
+
 statement error
 SELECT a, count(*) FROM t GROUP BY a WHERE b > 1
 ----
-WHERE filters rows and must come before GROUP BY; HAVING filters groups after aggregation, write WHERE b > 1 GROUP BY a (or write HAVING b > 1)
+WHERE filters rows and comes before GROUP BY; a condition on the groups, such as one on an aggregate, goes in HAVING, after GROUP BY
 
+statement error
+SELECT a FROM (SELECT a, count(*) AS n FROM t GROUP BY a HAVING count(*) > 1 WHERE a > 0) AS q
+----
+WHERE filters rows and comes before GROUP BY; a condition on the groups, such as one on an aggregate, goes in HAVING, after GROUP BY
+
+statement error
+SELECT a, count(*) FROM t GROUP BY a WHERE count(*) > 1 ORDER BY a
+----
+WHERE filters rows and comes before GROUP BY; a condition on the groups, such as one on an aggregate, goes in HAVING, after GROUP BY
+
+statement error
+SELECT a, count(*) FROM t WHERE b > 1 GROUP BY a HAVING count(*) > 1
+----
+Table with name t does not exist
 
 # OrderByInsideSetOperation
+
 statement error
 SELECT a FROM t ORDER BY a UNION SELECT a FROM t2
 ----
 ORDER BY and LIMIT apply to the whole set operation and come after its last query; to apply them to one branch, put that branch in parentheses
 
+statement error
+SELECT * FROM (SELECT a FROM t ORDER BY a DESC LIMIT 5 EXCEPT SELECT a FROM t2) AS q
+----
+ORDER BY and LIMIT apply to the whole set operation and come after its last query; to apply them to one branch, put that branch in parentheses
+
+# the branch is in parentheses
+
+statement error
+(SELECT a FROM t ORDER BY a) UNION SELECT a FROM t2
+----
+Table with name t does not exist
 
 # LimitInsideSetOperation
+
 statement error
 SELECT a FROM t LIMIT 1 UNION ALL SELECT a FROM t2
 ----
 ORDER BY and LIMIT apply to the whole set operation and come after its last query; to apply them to one branch, put that branch in parentheses
 
+statement error
+SELECT a FROM t WHERE a IN (SELECT a FROM u LIMIT 3 OFFSET 1 INTERSECT SELECT a FROM v)
+----
+ORDER BY and LIMIT apply to the whole set operation and come after its last query; to apply them to one branch, put that branch in parentheses
+
+statement error
+SELECT a FROM t UNION ALL SELECT a FROM t2 LIMIT 1
+----
+Table with name t does not exist
 
 # DistinctAfterSelectList
+
 statement error
 SELECT a DISTINCT FROM t
 ----
-DISTINCT comes right after SELECT, write SELECT DISTINCT a FROM
+DISTINCT comes right after SELECT: SELECT DISTINCT ...; in an aggregate it comes before the argument: count(DISTINCT x)
 
+statement error
+SELECT * FROM (SELECT a, b DISTINCT FROM t) AS q
+----
+DISTINCT comes right after SELECT: SELECT DISTINCT ...; in an aggregate it comes before the argument: count(DISTINCT x)
+
+# DISTINCT ON and IS DISTINCT FROM have their own places
+
+statement error
+SELECT a IS DISTINCT FROM b FROM t
+----
+Table with name t does not exist
 
 # GroupByWithAlias
+
 statement error
 SELECT a FROM t GROUP BY a AS x
 ----
-expressions in GROUP BY cannot be given an alias; give the alias in the select list
+an expression in GROUP BY takes no alias: give the alias in the select list, GROUP BY can refer to it
 
+statement error
+SELECT a FROM t WHERE a IN (SELECT b FROM u GROUP BY b + 1 AS y, c)
+----
+an expression in GROUP BY takes no alias: give the alias in the select list, GROUP BY can refer to it
+
+# a cast is written with AS inside the parentheses of CAST
+
+statement error
+SELECT a FROM t GROUP BY CAST(a AS INTEGER)
+----
+Table with name t does not exist
 
 # GroupByAllWithExpressions
+
 statement error
 SELECT a FROM t GROUP BY ALL a
 ----
-GROUP BY ALL groups by every non-aggregated expression of the select list and takes no further expressions
+GROUP BY ALL groups by every expression of the select list that is not an aggregate and takes no further expressions
 
-
-# ReturningBeforeWhere
 statement error
-DELETE FROM t RETURNING a WHERE a = 1
+SELECT * FROM (SELECT a, b, count(*) FROM t GROUP BY ALL, b) AS q
 ----
-RETURNING comes last: ... WHERE ... RETURNING a
+GROUP BY ALL groups by every expression of the select list that is not an aggregate and takes no further expressions
 
+statement error
+SELECT a, count(*) FROM t GROUP BY ALL ORDER BY a
+----
+Table with name t does not exist
 
 # FilterAfterOver
+
 statement error
 SELECT sum(a) OVER () FILTER (WHERE a > 1) FROM t
 ----
 FILTER comes before OVER: aggregate(...) FILTER (WHERE ...) OVER (...)
 
+statement error
+SELECT a FROM (SELECT count(*) OVER (PARTITION BY a ORDER BY b) FILTER (WHERE b) AS a FROM t) AS q
+----
+FILTER comes before OVER: aggregate(...) FILTER (WHERE ...) OVER (...)
+
+# FILTER before OVER is the valid order; filter is also a name
+
+statement error
+SELECT sum(a) FILTER (WHERE a > 1) OVER () FROM t
+----
+Table with name t does not exist
+
+statement error
+SELECT sum(a) OVER () filter FROM t
+----
+syntax error at or near "filter"
 
 # OverWithoutParentheses
+
 statement error
 SELECT count(*) OVER PARTITION BY a FROM t
 ----
-a window definition goes in parentheses: OVER (PARTITION BY ...)
+a window definition goes in parentheses: OVER (PARTITION BY ... ORDER BY ...)
 
 statement error
 SELECT row_number() OVER ORDER BY a FROM t
 ----
-a window definition goes in parentheses: OVER (ORDER BY ...)
+a window definition goes in parentheses: OVER (PARTITION BY ... ORDER BY ...)
 
+statement error
+SELECT a FROM t QUALIFY row_number() OVER PARTITION BY a ORDER BY b = 1
+----
+a window definition goes in parentheses: OVER (PARTITION BY ... ORDER BY ...)
+
+# OVER with the name of a window
+
+statement error
+SELECT count(*) OVER w FROM t WINDOW w AS (PARTITION BY a)
+----
+Table with name t does not exist
 
 # FrameCurrentWithoutRow
+
 statement error
 SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN 1 PRECEDING AND CURRENT) FROM t
 ----
-write CURRENT ROW
+CURRENT is followed by ROW, write CURRENT ROW
 
+statement error
+SELECT sum(a) OVER (ORDER BY a ROWS CURRENT) FROM t
+----
+CURRENT is followed by ROW, write CURRENT ROW
+
+statement error
+SELECT a FROM t WINDOW w AS (PARTITION BY a ORDER BY b RANGE BETWEEN CURRENT AND 1 FOLLOWING)
+----
+CURRENT is followed by ROW, write CURRENT ROW
+
+statement error
+SELECT * FROM (SELECT sum(a) OVER (ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT EXCLUDE TIES) FROM t) AS q
+----
+CURRENT is followed by ROW, write CURRENT ROW
+
+statement error
+SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM t
+----
+Table with name t does not exist
 
 # FrameUnboundedWithoutDirection
+
 statement error
 SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN UNBOUNDED AND CURRENT ROW) FROM t
 ----
-write UNBOUNDED PRECEDING
+UNBOUNDED needs a direction, write UNBOUNDED PRECEDING
 
+statement error
+SELECT a FROM (SELECT sum(a) OVER (PARTITION BY b ORDER BY a RANGE BETWEEN UNBOUNDED AND 1 FOLLOWING) AS a FROM t) AS q
+----
+UNBOUNDED needs a direction, write UNBOUNDED PRECEDING
+
+# a column named unbounded in a bound of the frame
+
+statement error
+SELECT sum(a) OVER (ORDER BY a ROWS unbounded AND 1 PRECEDING) FROM t
+----
+Table with name t does not exist
 
 # FrameUnboundedWithoutDirectionAtEnd
+
 statement error
 SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN CURRENT ROW AND UNBOUNDED) FROM t
 ----
-write UNBOUNDED FOLLOWING
+UNBOUNDED needs a direction, write UNBOUNDED FOLLOWING
 
+statement error
+SELECT a FROM t WINDOW w AS (ORDER BY a GROUPS BETWEEN 1 PRECEDING AND UNBOUNDED EXCLUDE CURRENT ROW)
+----
+UNBOUNDED needs a direction, write UNBOUNDED FOLLOWING
+
+statement error
+SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) FROM t
+----
+Table with name t does not exist
 
 # FrameWithoutUnit
+
 statement error
 SELECT sum(a) OVER (ORDER BY a BETWEEN 1 PRECEDING AND CURRENT ROW) FROM t
 ----
-a window frame starts with ROWS, RANGE or GROUPS, e.g. ROWS BETWEEN 1 PRECEDING AND CURRENT ROW
+a window frame starts with ROWS, RANGE or GROUPS: ROWS BETWEEN ... AND ...
 
-
-# NullsWithoutFirstOrLast
 statement error
-SELECT a FROM t ORDER BY a NULLS
+SELECT a FROM t WINDOW w AS (PARTITION BY a BETWEEN 2 FOLLOWING AND 3 FOLLOWING)
 ----
-use NULLS FIRST or NULLS LAST
+a window frame starts with ROWS, RANGE or GROUPS: ROWS BETWEEN ... AND ...
 
+statement error
+SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM t
+----
+Table with name t does not exist
+
+statement error
+SELECT sum(a) OVER (ORDER BY a BETWEEN 1 AND 2) FROM t
+----
+Table with name t does not exist
 
 # JoinAfterWhere
+
 statement error
 SELECT a FROM t WHERE a > 1 JOIN u ON t.a = u.a
 ----
@@ -116,8 +260,29 @@ SELECT a FROM t WHERE a > 1 LEFT JOIN u ON t.a = u.a
 ----
 JOIN must come before WHERE: joins are part of the FROM clause
 
+statement error
+SELECT * FROM (SELECT a FROM t WHERE a > 1 NATURAL JOIN u) AS q
+----
+JOIN must come before WHERE: joins are part of the FROM clause
+
+statement error
+SELECT a FROM t JOIN u ON t.a = u.a WHERE a > 1
+----
+Table with name t does not exist
+
 # DeleteUsingAfterWhere
+
 statement error
 DELETE FROM t WHERE t.a = u.a USING u
 ----
-USING must come before WHERE: DELETE FROM t USING ... WHERE ...
+USING must come before WHERE in DELETE: DELETE FROM table USING other_table WHERE ...
+
+statement error
+DELETE FROM s.t AS x WHERE x.a = u.a AND x.b > 1 USING u
+----
+USING must come before WHERE in DELETE: DELETE FROM table USING other_table WHERE ...
+
+statement error
+DELETE FROM t USING u WHERE t.a = u.a
+----
+Table with name t does not exist
