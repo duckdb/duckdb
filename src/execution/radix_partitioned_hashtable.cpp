@@ -18,6 +18,9 @@
 #include "duckdb/storage/temporary_memory_manager.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/settings.hpp"
+#include "duckdb/parallel/pipeline.hpp"
+
+#include <cmath>
 
 namespace duckdb {
 
@@ -267,7 +270,7 @@ void RadixHTConfig::ObserveMaterializedRows(LocalState &state, const GroupedAggr
 	state.reported_materialized_rows = rows;
 }
 
-void RadixHTConfig::AdaptToData(const GroupedAggregateHashTable &ht) {
+void RadixHTConfig::AdaptToData(const GroupedAggregateHashTable &ht, optional_ptr<Pipeline> pipeline) {
 	const auto &layout = ht.GetPartitionedData().GetLayout();
 	auto data_size = ht.GetMaterializedCount() * layout.GetRowWidth();
 	if (!layout.AllConstant() && ht.GetPartitionedData().PartitionCount() < sink.number_of_threads) {
@@ -276,7 +279,7 @@ void RadixHTConfig::AdaptToData(const GroupedAggregateHashTable &ht) {
 	}
 	GrowForSize(data_size);
 	if (!sink.external && !sink.any_combined) {
-		GrowForParallelism();
+		GrowForParallelism(ht.GetRadixBits(), pipeline);
 	}
 }
 
@@ -293,12 +296,30 @@ void RadixHTConfig::GrowForSize(const idx_t data_size) {
 	}
 }
 
-void RadixHTConfig::GrowForParallelism() {
-	auto target = GetRadixBits();
+void RadixHTConfig::GrowForParallelism(const idx_t local_radix_bits, optional_ptr<Pipeline> pipeline) {
 	const auto rows = materialized_rows.load(std::memory_order_relaxed);
 	const auto workers = MaxValue<idx_t>(MinValue(sink.number_of_threads, sink.active_threads.load()), 1);
-	const auto limit = MinValue(GetMaximumSinkRadixBits(), RadixPartitioning::RadixBits(workers) - 1);
 	const auto bytes = static_cast<double>(rows) * static_cast<double>(row_width);
+	auto target = RadixBitsForWork(bytes, GetRadixBits(), workers);
+	if (pipeline && target > local_radix_bits &&
+	    RadixBitsForWork(bytes * MAXIMUM_WORK_ESTIMATE_MULTIPLIER, target, workers) > target) {
+		// Forecast only before a pending repartition, when it can avoid another copy later.
+		// Source progress can lead or lag this sink, so bound the extrapolation.
+		PipelineProgress progress;
+		pipeline->GetDetailedProgress(progress);
+		const auto &source = progress.source;
+		if (source.IsValid() && source.total > 0 && source.done > 0 && std::isfinite(source.total)) {
+			const auto estimated_bytes = bytes * MinValue(source.total / source.done, MAXIMUM_WORK_ESTIMATE_MULTIPLIER);
+			target = RadixBitsForWork(estimated_bytes, target, workers);
+		}
+	}
+	if (target > GetRadixBits()) {
+		SetRadixBits(target);
+	}
+}
+
+idx_t RadixHTConfig::RadixBitsForWork(const double bytes, idx_t target, const idx_t workers) const {
+	const auto limit = MinValue(GetMaximumSinkRadixBits(), RadixPartitioning::RadixBits(workers) - 1);
 	const auto source_workers =
 	    MinValue<double>(static_cast<double>(workers), MaxValue<double>(bytes / MINIMUM_SOURCE_BYTES_PER_THREAD, 1));
 	while (target < limit) {
@@ -319,9 +340,7 @@ void RadixHTConfig::GrowForParallelism() {
 		}
 		target++;
 	}
-	if (target > GetRadixBits()) {
-		SetRadixBits(target);
-	}
+	return target;
 }
 
 bool RadixHTConfig::SetRadixBitsToExternal() {
@@ -777,7 +796,7 @@ void UpdateSinkReservation(ClientContext &context, RadixHTGlobalSinkState &gstat
 }
 
 void MaybeRepartition(ClientContext &context, RadixHTGlobalSinkState &gstate, RadixHTLocalSinkState &lstate,
-                      const bool combine) {
+                      const bool combine, optional_ptr<Pipeline> pipeline = nullptr) {
 	auto &config = gstate.config;
 	auto &ht = *lstate.ht;
 	const auto total_size = ht.GetSizeInBytes();
@@ -810,7 +829,7 @@ void MaybeRepartition(ClientContext &context, RadixHTGlobalSinkState &gstate, Ra
 	const auto current_radix_bits = RadixPartitioning::RadixBitsOfPowerOfTwo(partition_count);
 	D_ASSERT(current_radix_bits <= config.GetRadixBits());
 
-	config.AdaptToData(ht);
+	config.AdaptToData(ht, pipeline);
 	const auto global_radix_bits = config.GetRadixBits();
 	if (current_radix_bits == global_radix_bits) {
 		return; // We're already on the right number of radix bits
@@ -863,7 +882,7 @@ void RadixPartitionedHashTable::Sink(ExecutionContext &context, DataChunk &chunk
 
 	// Check if we need to repartition
 	const auto radix_bits_before = ht.GetRadixBits();
-	MaybeRepartition(context.client, gstate, lstate, false);
+	MaybeRepartition(context.client, gstate, lstate, false, context.pipeline);
 	const auto repartitioned = radix_bits_before != ht.GetRadixBits();
 
 	if (repartitioned && ht.Count() != 0) {
