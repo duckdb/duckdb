@@ -202,7 +202,9 @@ private:
 			}
 		}
 		for (idx_t i = op.children.size(); i > 0; i--) {
-			const bool recursive_step = op.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE && i == 2;
+			// a trampoline branch, like a recursive member, runs only on a nonempty input
+			const bool recursive_step = (op.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE && i == 2) ||
+			                            (op.type == LogicalOperatorType::LOGICAL_TRAMPOLINE && i >= 2);
 			recursive_depth += recursive_step;
 			Visit(*op.children[i - 1], op);
 			recursive_depth -= recursive_step;
