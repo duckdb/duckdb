@@ -1475,5 +1475,12 @@ TEST_CASE("Test checking a file sink keeps the lock of the sink that writes the 
 	// a change that opens the files again checks only the access to the files the sink has open
 	log_manager.VerifyEnableLogSink(*db.instance, "default", "file", {{"delim", Value(";")}});
 	REQUIRE(!OtherProcessCanLockFile(path));
+
+	// the registered sink would open the file itself, which the database may no longer access
+	REQUIRE_NO_FAIL(con.Query("SET enable_external_access = false"));
+	REQUIRE_THROWS_WITH(log_manager.VerifyEnableLogSink(*db.instance, "default", "audit_backend", {}),
+	                    Catch::Matchers::Contains("Permission"));
+	REQUIRE(!OtherProcessCanLockFile(path));
+	REQUIRE_NO_FAIL(con.Query("SELECT 1"));
 }
 #endif

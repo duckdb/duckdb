@@ -886,9 +886,8 @@ void FileLogSink::UpdateConfigInternal(DatabaseInstance &db, case_insensitive_ma
 unique_ptr<TableRef> FileLogSink::BindReplaceInternal(ClientContext &context, TableFunctionBindInput &input,
                                                       const string &path, const string &select_clause,
                                                       const string &csv_columns) {
-	string sub_query_string = StringUtil::Format(
-	    "%s FROM read_csv_auto(%s, columns={%s}, delim=%s)", select_clause, SQLString(path), csv_columns,
-	    SQLString(GetCSVReaderOptions().dialect_options.state_machine_options.delimiter.GetValue()));
+	string sub_query_string =
+	    StringUtil::Format("%s FROM read_csv_auto(%s, columns={%s})", select_clause, SQLString(path), csv_columns);
 
 	Parser parser(context);
 	parser.ParseQuery(sub_query_string);

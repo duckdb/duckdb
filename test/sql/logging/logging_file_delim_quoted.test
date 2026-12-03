@@ -28,3 +28,21 @@ query I
 SELECT message = 'tab' || chr(9) || 'only' FROM duckdb_logs('tab') WHERE message LIKE 'tab%'
 ----
 true
+
+# the file is read as it was written: a delimiter change before any new entry keeps the file as it is
+statement ok
+CALL enable_log_sink('changed', type := 'file', log_types := [''], config := {path: '{TEMP_DIR}/delim_changed.csv'})
+
+statement ok
+SELECT write_log('before')
+
+statement ok
+CALL enable_log_sink('changed', config := {delim: ';'})
+
+statement ok
+CALL disable_log_sink('changed')
+
+query I
+SELECT message FROM duckdb_logs('changed', denormalized_table := true)
+----
+before

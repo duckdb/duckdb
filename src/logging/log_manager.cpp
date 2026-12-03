@@ -947,11 +947,11 @@ void LogManager::VerifyLogFilesWritableInternal(const string &sink_name, const L
 	};
 	for (auto &file : files) {
 		// a file the sink keeps open needs no check
-		if (file.open || contains(open_identities, open_file_ids, file)) {
+		if (file.open) {
 			continue;
 		}
-		if (contains(own_identities, own_file_ids, file)) {
-			// the sink opens its own file again, here only the access to it is checked
+		if (contains(open_identities, open_file_ids, file) || contains(own_identities, own_file_ids, file)) {
+			// the sink opens a file an enabled sink has open, here only the access to it is checked
 			db_instance.GetFileSystem().VerifyCanAccessFile(file.path);
 			continue;
 		}
