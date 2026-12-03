@@ -1,5 +1,7 @@
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/gzip/deflate.hpp"
+#include "duckdb/common/gzip/gzip_stream.hpp"
 #include "duckdb/common/gzip_file_system.hpp"
 #include "duckdb/common/helper.hpp"
 #include "duckdb/common/limits.hpp"
@@ -9,8 +11,7 @@
 #include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
 #include "duckdb/parser/parsed_data/create_schema_info.hpp"
 
-#include "miniz.hpp"
-#include "miniz_wrapper.hpp"
+#include "zstd.h"
 
 namespace duckdb {
 
@@ -21,13 +22,7 @@ enum class GZipDecodeState : uint8_t { HEADER, EXTRA_LENGTH, EXTRA_DATA, FILE_NA
 //! Decodes a gzip stream of one or more members, parsing the member headers in the stream
 class GZipDecoder : public FileDecoder {
 public:
-	GZipDecoder() {
-		memset(&stream, 0, sizeof(stream));
-	}
-	~GZipDecoder() override {
-		if (inflating) {
-			duckdb_miniz::mz_inflateEnd(&stream);
-		}
+	GZipDecoder() : inflater(true) {
 	}
 
 	void Decode(FileDecodeBuffers &buffers) override;
@@ -37,11 +32,10 @@ private:
 	//! Consume member header (or footer) bytes, returns true once the deflate data of a member starts
 	bool ConsumeHeader(FileDecodeBuffers &buffers);
 	void VerifyHeader() const;
-	void StartInflate();
 
 private:
-	duckdb_miniz::mz_stream stream;
-	bool inflating = false;
+	//! Streaming, as consecutive calls write to different buffers
+	DeflateDecompressor inflater;
 	GZipDecodeState state = GZipDecodeState::HEADER;
 	idx_t state_bytes_remaining = 0;
 	idx_t header_size = 0;
@@ -63,19 +57,6 @@ void GZipDecoder::VerifyHeader() const {
 	if (header[3] & GZIP_FLAG_UNSUPPORTED) {
 		throw IOException("Unsupported GZIP archive");
 	}
-}
-
-void GZipDecoder::StartInflate() {
-	if (inflating) {
-		duckdb_miniz::mz_inflateEnd(&stream);
-		inflating = false;
-	}
-	memset(&stream, 0, sizeof(stream));
-	auto ret = duckdb_miniz::mz_inflateInit2(&stream, -MZ_DEFAULT_WINDOW_BITS);
-	if (ret != duckdb_miniz::MZ_OK) {
-		throw InternalException("Failed to initialize miniz");
-	}
-	inflating = true;
 }
 
 bool GZipDecoder::ConsumeHeader(FileDecodeBuffers &buffers) {
@@ -176,38 +157,22 @@ void GZipDecoder::Decode(FileDecodeBuffers &buffers) {
 			if (!ConsumeHeader(buffers)) {
 				return;
 			}
-			StartInflate();
+			inflater.Reset();
 		}
 		if (buffers.out == buffers.out_end) {
 			return;
 		}
-		const auto in_size =
-		    MinValue<idx_t>(NumericCast<idx_t>(buffers.in_end - buffers.in), NumericLimits<uint32_t>::Maximum());
-		const auto out_size =
-		    MinValue<idx_t>(NumericCast<idx_t>(buffers.out_end - buffers.out), NumericLimits<uint32_t>::Maximum());
-		stream.next_in = buffers.in;
-		stream.avail_in = UnsafeNumericCast<uint32_t>(in_size);
-		stream.next_out = buffers.out;
-		stream.avail_out = UnsafeNumericCast<uint32_t>(out_size);
-		auto ret = duckdb_miniz::mz_inflate(&stream, duckdb_miniz::MZ_NO_FLUSH);
-		const bool progress = stream.avail_in != in_size || stream.avail_out != out_size;
-		buffers.in = stream.next_in;
-		buffers.out = stream.next_out;
-		if (ret == duckdb_miniz::MZ_STREAM_END) {
+		switch (inflater.Inflate(buffers.in, buffers.in_end, buffers.out, buffers.out_end)) {
+		case InflateStatus::STREAM_END:
 			// the member ended: its footer follows, then possibly another member
 			state = GZipDecodeState::FOOTER;
 			state_bytes_remaining = GZIP_FOOTER_SIZE;
-			continue;
-		}
-		if (ret == duckdb_miniz::MZ_BUF_ERROR) {
-			// needs more input, possibly after flushing output it held back
+			break;
+		case InflateStatus::NEED_INPUT:
+		case InflateStatus::NEED_OUTPUT:
 			return;
-		}
-		if (ret != duckdb_miniz::MZ_OK) {
-			throw IOException("Failed to decode gzip stream: %s", duckdb_miniz::mz_error(ret));
-		}
-		if (!progress) {
-			return;
+		case InflateStatus::DATA_ERROR:
+			throw IOException("Failed to decode gzip stream: %s", inflater.ErrorMessage());
 		}
 	}
 }
@@ -292,36 +257,250 @@ private:
 	uint32_t isize = 0;
 };
 
+constexpr int32_t GZIP_DEFAULT_LEVEL = 6;
+
 void GZipCompress(const_data_ptr_t input, idx_t input_size, int32_t level, string &output) {
-	if (level < 0 || level > 10) {
-		throw InvalidInputException("gzip_compress: the level must be between 0 and 10, not %d", level);
-	}
-	duckdb_miniz::mz_stream stream;
-	memset(&stream, 0, sizeof(stream));
-	auto ret = duckdb_miniz::mz_deflateInit2(&stream, level, MZ_DEFLATED, -MZ_DEFAULT_WINDOW_BITS, 9, 0);
-	if (ret != duckdb_miniz::MZ_OK) {
-		throw InternalException("Failed to initialize miniz");
+	if (level < 1 || level > 9) {
+		throw InvalidInputException("gzip_compress: the level must be between 1 and 9, not %d", level);
 	}
 	const auto start = output.size();
-	output.resize(start + MiniZStream::MaxCompressedLength(input_size));
+	output.resize(start + GZipStream::MaxCompressedLength(input_size));
 	auto header = reinterpret_cast<unsigned char *>(&output[start]);
-	MiniZStream::InitializeGZIPHeader(header);
-	stream.next_in = input;
-	stream.avail_in = NumericCast<unsigned int>(input_size);
-	stream.next_out = header + GZIP_HEADER_MINSIZE;
-	stream.avail_out = NumericCast<unsigned int>(output.size() - start - GZIP_HEADER_MINSIZE - GZIP_FOOTER_SIZE);
-	ret = duckdb_miniz::mz_deflate(&stream, duckdb_miniz::MZ_FINISH);
-	const auto compressed_size = NumericCast<idx_t>(stream.total_out);
-	duckdb_miniz::mz_deflateEnd(&stream);
-	if (ret != duckdb_miniz::MZ_STREAM_END) {
-		throw IOException("Failed to compress gzip stream: %s", duckdb_miniz::mz_error(ret));
-	}
+	GZipStream::InitializeGZIPHeader(header);
+	DeflateCompressor compressor(level);
+	const auto compressed_size = compressor.Compress(input, input_size, header + GZIP_HEADER_MINSIZE);
 	auto footer = header + GZIP_HEADER_MINSIZE + compressed_size;
-	MiniZStream::InitializeGZIPFooter(footer, duckdb_miniz::mz_crc32(MZ_CRC32_INIT, input, input_size), input_size);
+	GZipStream::InitializeGZIPFooter(footer, GZipCRC32(0, input, input_size), input_size);
 	output.resize(start + GZIP_HEADER_MINSIZE + compressed_size + GZIP_FOOTER_SIZE);
 }
 
+//! Decodes a zstd stream of one or more frames
+class ZstdDecoder : public FileDecoder {
+public:
+	ZstdDecoder() {
+		stream = duckdb_zstd::ZSTD_createDStream();
+		if (!stream) {
+			throw InternalException("Failed to create zstd decompression stream");
+		}
+	}
+	~ZstdDecoder() override {
+		duckdb_zstd::ZSTD_freeDStream(stream);
+	}
+
+	void Decode(FileDecodeBuffers &buffers) override {
+		duckdb_zstd::ZSTD_inBuffer in_buffer;
+		in_buffer.src = buffers.in;
+		in_buffer.size = NumericCast<size_t>(buffers.in_end - buffers.in);
+		in_buffer.pos = 0;
+		duckdb_zstd::ZSTD_outBuffer out_buffer;
+		out_buffer.dst = buffers.out;
+		out_buffer.size = NumericCast<size_t>(buffers.out_end - buffers.out);
+		out_buffer.pos = 0;
+		auto res = duckdb_zstd::ZSTD_decompressStream(stream, &out_buffer, &in_buffer);
+		if (duckdb_zstd::ZSTD_isError(res)) {
+			throw IOException(duckdb_zstd::ZSTD_getErrorName(res));
+		}
+		if (in_buffer.pos > 0 || out_buffer.pos > 0) {
+			// zero once a frame is fully decoded and flushed
+			frame_remaining = res;
+		}
+		buffers.in += in_buffer.pos;
+		buffers.out += out_buffer.pos;
+	}
+
+	void Finish() override {
+		if (frame_remaining != 0) {
+			throw IOException("Unexpected end of zstd stream");
+		}
+	}
+
+private:
+	duckdb_zstd::ZSTD_DStream *stream;
+	size_t frame_remaining = 0;
+};
+
+//! Finds the frames of a zstd stream by walking the frame and block headers, without decompressing. The content size
+//! of a frame is stored in its header if the writer knew it
+class ZstdFrameScanner : public FileFrameScanner {
+public:
+	bool Scan(const_data_ptr_t data, idx_t size, vector<FileCompressionFrame> &frames) override {
+		idx_t position = 0;
+		while (true) {
+			if (state == ScanState::SKIP) {
+				auto skip_count = MinValue<idx_t>(skip_remaining, size - position);
+				position += skip_count;
+				skip_remaining -= skip_count;
+				if (skip_remaining > 0) {
+					break;
+				}
+				if (frame_ends_after_skip) {
+					FileCompressionFrame frame;
+					frame.compressed_end = stream_offset + position;
+					frame.decompressed_size = content_size;
+					frames.push_back(frame);
+					state = ScanState::MAGIC;
+				} else {
+					state = ScanState::BLOCK_HEADER;
+				}
+				continue;
+			}
+			while (buffer_size < needed && position < size) {
+				buffer[buffer_size++] = data[position++];
+			}
+			if (buffer_size < needed) {
+				break;
+			}
+			buffer_size = 0;
+			if (!ProcessHeader()) {
+				return false;
+			}
+		}
+		stream_offset += size;
+		return true;
+	}
+
+private:
+	enum class ScanState : uint8_t { MAGIC, FRAME_HEADER_DESCRIPTOR, FRAME_HEADER, SKIPPABLE_SIZE, BLOCK_HEADER, SKIP };
+
+	void SetState(ScanState new_state, idx_t new_needed) {
+		state = new_state;
+		needed = new_needed;
+	}
+
+	void Skip(idx_t count, bool frame_ends) {
+		state = ScanState::SKIP;
+		skip_remaining = count;
+		frame_ends_after_skip = frame_ends;
+	}
+
+	//! Process the header bytes in buffer, returns false if the stream is not a sequence of zstd frames
+	bool ProcessHeader() {
+		switch (state) {
+		case ScanState::MAGIC: {
+			auto magic = Load<uint32_t>(buffer);
+			if (magic == ZSTD_MAGICNUMBER) {
+				SetState(ScanState::FRAME_HEADER_DESCRIPTOR, 1);
+			} else if ((magic & ZSTD_MAGIC_SKIPPABLE_MASK) == ZSTD_MAGIC_SKIPPABLE_START) {
+				SetState(ScanState::SKIPPABLE_SIZE, 4);
+			} else {
+				return false;
+			}
+			return true;
+		}
+		case ScanState::FRAME_HEADER_DESCRIPTOR: {
+			const uint8_t descriptor = buffer[0];
+			if (descriptor & 0x08) {
+				// reserved bit
+				return false;
+			}
+			const idx_t content_size_flag = descriptor >> 6;
+			const bool single_segment = descriptor & 0x20;
+			has_checksum = descriptor & 0x04;
+			static constexpr idx_t DICTIONARY_ID_SIZES[] = {0, 1, 2, 4};
+			static constexpr idx_t CONTENT_SIZE_SIZES[] = {0, 2, 4, 8};
+			content_size_bytes = CONTENT_SIZE_SIZES[content_size_flag];
+			if (single_segment && content_size_flag == 0) {
+				content_size_bytes = 1;
+			}
+			// the window descriptor and the dictionary id precede the content size
+			const idx_t header_rest =
+			    (single_segment ? 0 : 1) + DICTIONARY_ID_SIZES[descriptor & 0x03] + content_size_bytes;
+			content_size = optional_idx();
+			if (header_rest == 0) {
+				SetState(ScanState::BLOCK_HEADER, 3);
+			} else {
+				SetState(ScanState::FRAME_HEADER, header_rest);
+			}
+			return true;
+		}
+		case ScanState::FRAME_HEADER: {
+			auto content_size_field = buffer + needed - content_size_bytes;
+			switch (content_size_bytes) {
+			case 1:
+				content_size = content_size_field[0];
+				break;
+			case 2:
+				content_size = NumericCast<idx_t>(Load<uint16_t>(content_size_field)) + 256;
+				break;
+			case 4:
+				content_size = Load<uint32_t>(content_size_field);
+				break;
+			case 8:
+				content_size = Load<uint64_t>(content_size_field);
+				break;
+			default:
+				break;
+			}
+			SetState(ScanState::BLOCK_HEADER, 3);
+			return true;
+		}
+		case ScanState::SKIPPABLE_SIZE:
+			// a skippable frame decompresses to nothing
+			content_size = 0;
+			Skip(Load<uint32_t>(buffer), true);
+			needed = 4;
+			return true;
+		case ScanState::BLOCK_HEADER: {
+			const idx_t block_header = buffer[0] | buffer[1] << 8 | buffer[2] << 16;
+			const bool last_block = block_header & 1;
+			const idx_t block_type = (block_header >> 1) & 3;
+			const idx_t block_size = block_header >> 3;
+			if (block_type == 3) {
+				// reserved block type
+				return false;
+			}
+			// an RLE block holds one byte, repeated block_size times
+			idx_t content_bytes = block_type == 1 ? 1 : block_size;
+			if (last_block && has_checksum) {
+				content_bytes += 4;
+			}
+			Skip(content_bytes, last_block);
+			needed = last_block ? 4 : 3;
+			return true;
+		}
+		default:
+			throw InternalException("ZstdFrameScanner: unexpected state");
+		}
+	}
+
+private:
+	ScanState state = ScanState::MAGIC;
+	//! The header bytes the current state needs
+	idx_t needed = 4;
+	data_t buffer[16];
+	idx_t buffer_size = 0;
+	idx_t skip_remaining = 0;
+	bool frame_ends_after_skip = false;
+	bool has_checksum = false;
+	idx_t content_size_bytes = 0;
+	optional_idx content_size;
+	idx_t stream_offset = 0;
+};
+
+void ZstdCompress(const_data_ptr_t input, idx_t input_size, int32_t level, string &output) {
+	if (level < duckdb_zstd::ZSTD_minCLevel() || level > duckdb_zstd::ZSTD_maxCLevel()) {
+		throw InvalidInputException("zstd_compress: the level must be between %d and %d, not %d",
+		                            duckdb_zstd::ZSTD_minCLevel(), duckdb_zstd::ZSTD_maxCLevel(), level);
+	}
+	const auto start = output.size();
+	output.resize(start + duckdb_zstd::ZSTD_compressBound(input_size));
+	auto res = duckdb_zstd::ZSTD_compress(&output[start], output.size() - start, input, input_size, level);
+	if (duckdb_zstd::ZSTD_isError(res)) {
+		throw IOException("Failed to compress zstd stream: %s", duckdb_zstd::ZSTD_getErrorName(res));
+	}
+	output.resize(start + res);
+}
+
 } // namespace
+
+void BuiltinFunctions::RegisterFileCompressionCodec(FileCompressionCodecFunctions &codec) {
+	for (auto &set : codec.CreateFunctions()) {
+		CreateScalarFunctionInfo info(std::move(set));
+		FileCompressionFunction::SetSchema(info);
+		info.internal = true;
+		catalog.CreateFunction(transaction, info);
+	}
+}
 
 void BuiltinFunctions::RegisterFileCompressionFunctions() {
 	CreateSchemaInfo schema;
@@ -340,13 +519,21 @@ void BuiltinFunctions::RegisterFileCompressionFunctions() {
 		return make_uniq<BGZFFrameScanner>();
 	};
 	gzip.compress = GZipCompress;
-	gzip.default_level = duckdb_miniz::MZ_DEFAULT_LEVEL;
-	for (auto &set : gzip.CreateFunctions()) {
-		CreateScalarFunctionInfo info(std::move(set));
-		FileCompressionFunction::SetSchema(info);
-		info.internal = true;
-		catalog.CreateFunction(transaction, info);
-	}
+	gzip.default_level = GZIP_DEFAULT_LEVEL;
+	RegisterFileCompressionCodec(gzip);
+
+	FileCompressionCodecFunctions zstd;
+	zstd.name = "zstd";
+	zstd.file_extensions = {".zst"};
+	zstd.create_decoder = []() -> unique_ptr<FileDecoder> {
+		return make_uniq<ZstdDecoder>();
+	};
+	zstd.create_frame_scanner = []() -> unique_ptr<FileFrameScanner> {
+		return make_uniq<ZstdFrameScanner>();
+	};
+	zstd.compress = ZstdCompress;
+	zstd.default_level = ZSTD_CLEVEL_DEFAULT;
+	RegisterFileCompressionCodec(zstd);
 }
 
 } // namespace duckdb

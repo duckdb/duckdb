@@ -37,7 +37,6 @@ set(PARQUET_EXTENSION_FILES
     parquet_geometry.cpp
     parquet_int96.cpp
     serialize_parquet.cpp
-    zstd_codec.cpp
     zstd_file_system.cpp)
 
 if(NOT CLANG_TIDY)

@@ -42,7 +42,7 @@ Unexpected end of GZIP stream
 statement error
 SELECT system.compression.gzip_compress('x'::BLOB, 42)
 ----
-the level must be between 0 and 10
+the level must be between 1 and 9
 
 # the streaming overload, with room for 4 bytes
 query III
@@ -95,7 +95,11 @@ WHERE schema_name = 'compression' AND function_name LIKE 'gzip%'
 ----
 [gzip_compress, gzip_decompress, gzip_frames]
 
-require parquet
+query I
+SELECT list(DISTINCT function_name ORDER BY function_name) FROM duckdb_functions()
+WHERE schema_name = 'compression' AND function_name LIKE 'zstd%'
+----
+[zstd_compress, zstd_decompress, zstd_frames]
 
 query I
 SELECT system.compression.zstd_decompress(system.compression.zstd_compress(repeat('hello', 1000)::BLOB, 19)) = repeat('hello', 1000)::BLOB
