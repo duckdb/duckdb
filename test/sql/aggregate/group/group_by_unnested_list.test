@@ -1,0 +1,74 @@
+# name: test/sql/aggregate/group/group_by_unnested_list.test
+# description: Grouping by a list taken from the unnested elements of a list of structs, whose child is much larger than the entries a chunk references
+# group: [group]
+
+statement ok
+CREATE TABLE t AS SELECT i AS id,
+	[{'calls': CASE WHEN s % 7 = 0 THEN NULL::INTEGER[] WHEN s % 11 = 0 THEN []::INTEGER[] ELSE [(i + s) % 2, (i * s) % 3] END, 'name': 'S' || s} FOR s IN range(50)] AS g
+FROM range(500) r(i);
+
+query II
+SELECT count(*), sum(n) FROM (SELECT x.calls AS c, count(*) AS n FROM (SELECT UNNEST(g) AS x FROM t) GROUP BY ALL);
+----
+8	25000
+
+# the same groups from lists that are built from the elements, which reference all of their child
+query I
+SELECT count(*) FROM (SELECT x.calls AS c, count(*) AS n FROM (SELECT UNNEST(g) AS x FROM t) GROUP BY ALL) a
+JOIN (SELECT CASE WHEN x.calls IS NULL THEN NULL WHEN len(x.calls) = 0 THEN []::INTEGER[] ELSE [x.calls[1], x.calls[2]] END AS c, count(*) AS n FROM (SELECT UNNEST(g) AS x FROM t) GROUP BY ALL) b
+ON (a.c IS NOT DISTINCT FROM b.c AND a.n = b.n);
+----
+8
+
+query II
+SELECT x.calls, count(*) FROM (SELECT UNNEST(g) AS x FROM t WHERE id < 3) GROUP BY ALL ORDER BY ALL;
+----
+[]	12
+[0, 0]	32
+[0, 1]	13
+[0, 2]	12
+[1, 0]	32
+[1, 1]	12
+[1, 2]	13
+NULL	24
+
+query I
+SELECT count(DISTINCT x.calls) FROM (SELECT UNNEST(g) AS x FROM t);
+----
+7
+
+# a selection on the unnested elements before the grouping
+query II
+SELECT x.calls, count(*) FROM (SELECT UNNEST(g) AS x FROM t WHERE id < 3) WHERE x.name <> 'S3' GROUP BY ALL ORDER BY ALL;
+----
+[]	12
+[0, 0]	31
+[0, 1]	13
+[0, 2]	12
+[1, 0]	30
+[1, 1]	12
+[1, 2]	13
+NULL	24
+
+# a list of strings, and a list of lists
+statement ok
+CREATE TABLE t2 AS SELECT i AS id,
+	[{'tags': ['a' || (i + s) % 3, 'b' || (i * s) % 2], 'nested': [[(i + s) % 2], [(i * s) % 2, 1]]} FOR s IN range(2500)] AS g
+FROM range(20) r(i);
+
+query II
+SELECT x.tags, count(*) FROM (SELECT UNNEST(g) AS x FROM t2) GROUP BY ALL ORDER BY ALL;
+----
+[a0, b0]	12501
+[a0, b1]	4166
+[a1, b0]	12500
+[a1, b1]	4167
+[a2, b0]	12499
+[a2, b1]	4167
+
+query II
+SELECT x.nested, count(*) FROM (SELECT UNNEST(g) AS x FROM t2) GROUP BY ALL ORDER BY ALL;
+----
+[[0], [0, 1]]	12500
+[[0], [1, 1]]	12500
+[[1], [0, 1]]	25000

@@ -66,13 +66,15 @@ void Binding::SetColumnType(idx_t col_idx, LogicalType type_p) {
 	resolution_version++;
 }
 
-void Binding::SetNullExtended() {
-	null_extended = true;
-	resolution_version++;
+void Binding::SetNullExtended(LogicalOperator &input) {
+	if (!null_extended_input) {
+		null_extended_input = input;
+		resolution_version++;
+	}
 }
 
-bool Binding::IsNullExtended() const {
-	return null_extended;
+optional_ptr<LogicalOperator> Binding::GetNullExtendedInput() const {
+	return null_extended_input;
 }
 
 idx_t Binding::GetResolutionVersion() const {

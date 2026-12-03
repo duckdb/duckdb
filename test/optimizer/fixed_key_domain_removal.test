@@ -143,3 +143,37 @@ LEFT JOIN (SELECT f.k,sum(v)s FROM decimal_domain f
 ----
 0.00	249500
 1.00	250000
+
+# UNION equality rejects an active NULL member even though the union itself is not NULL.
+statement ok
+CREATE TABLE union_domain AS
+SELECT union_value(i := CASE WHEN i % 2 = 0 THEN NULL ELSE 1 END) k FROM range(10000) t(i);
+
+query II
+SELECT union_extract(d.k, 'i'), a.n
+FROM (VALUES (union_value(i := NULL::INTEGER)), (union_value(i := 1))) d(k)
+LEFT JOIN (
+    SELECT f.k, count(*) n FROM union_domain f
+    SEMI JOIN (
+        SELECT DISTINCT k FROM (VALUES (union_value(i := NULL::INTEGER)), (union_value(i := 1))) keys(k)
+    ) old ON f.k = old.k GROUP BY f.k
+) a ON d.k IS NOT DISTINCT FROM a.k
+ORDER BY union_extract(d.k, 'i') NULLS FIRST;
+----
+NULL	NULL
+1	5000
+
+# A null-safe restriction still permits the active NULL member to match.
+query II
+SELECT union_extract(d.k, 'i'), a.n
+FROM (VALUES (union_value(i := NULL::INTEGER)), (union_value(i := 1))) d(k)
+LEFT JOIN (
+    SELECT f.k, count(*) n FROM union_domain f
+    SEMI JOIN (
+        SELECT DISTINCT k FROM (VALUES (union_value(i := NULL::INTEGER)), (union_value(i := 1))) keys(k)
+    ) old ON f.k IS NOT DISTINCT FROM old.k GROUP BY f.k
+) a ON d.k IS NOT DISTINCT FROM a.k
+ORDER BY union_extract(d.k, 'i') NULLS FIRST;
+----
+NULL	5000
+1	5000

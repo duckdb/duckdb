@@ -60,8 +60,8 @@ public:
 	idx_t GetColumnCount();
 	void SetColumnType(idx_t col_idx, LogicalType type);
 	//! Marks this binding as the NULL-producing side of an outer join
-	void SetNullExtended();
-	bool IsNullExtended() const;
+	void SetNullExtended(LogicalOperator &input);
+	optional_ptr<LogicalOperator> GetNullExtendedInput() const;
 	//! Changes when an existing column's name resolution or type can change.
 	idx_t GetResolutionVersion() const;
 
@@ -103,8 +103,8 @@ protected:
 	vector<Identifier> names;
 	//! Name -> index for the names
 	identifier_map_t<column_t> name_map;
-	//! Whether rows of this binding can be NULL-extended by an outer join
-	bool null_extended = false;
+	//! Input of the first join that can NULL-extend this binding
+	optional_ptr<LogicalOperator> null_extended_input;
 
 private:
 	idx_t resolution_version = 0;
