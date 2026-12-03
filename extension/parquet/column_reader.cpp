@@ -142,6 +142,14 @@ ColumnReader::ColumnReader(const ParquetReader &reader, const ParquetColumnSchem
       delta_binary_packed_decoder(*this), rle_decoder(*this), delta_length_byte_array_decoder(*this),
       delta_byte_array_decoder(*this), byte_stream_split_decoder(*this), aad_crypto_metadata(reader.allocator),
       page_header_arena(reader.allocator) {
+	// the definition and repetition levels of a page are read into bytes
+	const idx_t max_level = NumericLimits<uint8_t>::Maximum();
+	if (column_schema.max_define > max_level || column_schema.max_repeat > max_level) {
+		throw NotImplementedException(
+		    "Failed to read file \"%s\": column \"%s\" is nested too deeply, it has definition level %llu and "
+		    "repetition level %llu and levels above %llu are not supported",
+		    reader.GetFileName(), column_schema.name, column_schema.max_define, column_schema.max_repeat, max_level);
+	}
 }
 
 ColumnReader::~ColumnReader() {
