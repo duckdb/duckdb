@@ -272,8 +272,6 @@ public:
 public:
 	//! Whether the expression is COUNT(tbl.*)
 	static bool IsQualifiedCountStar(const ParsedExpression &expr);
-	//! Rewrites COUNT(tbl.*) into a COUNT that skips the rows NULL-extended by an outer join, or returns nullptr
-	unique_ptr<ParsedExpression> TryRewriteQualifiedCountStar(const ParsedExpression &expr);
 
 public:
 	DUCKDB_API BoundStatement Bind(SQLStatement &statement);

@@ -162,22 +162,22 @@ bool ExternalFileCache::IsRangeAvailable(CachedFile &cached_file, idx_t location
 	return IsRangeAvailableLocked(cached_file.blocks, location, location + nr_bytes);
 }
 
-//! Whether [begin, end) lies within one of the ranges
-static bool WithinRanges(optional_ptr<const vector<pair<idx_t, idx_t>>> ranges, idx_t begin, idx_t end) {
+//! Whether the requested byte range lies within one of the ranges
+static bool WithinRanges(optional_ptr<const vector<FileRange>> ranges, FileRange requested) {
 	if (!ranges) {
 		return false;
 	}
 	for (auto &range : *ranges) {
-		if (range.first <= begin && end <= range.second) {
+		if (range.Contains(requested)) {
 			return true;
 		}
 	}
 	return false;
 }
 
-vector<shared_ptr<CacheBlock>>
-ExternalFileCache::AcquireBlocks(CachedFile &cached_file, idx_t location, idx_t nr_bytes, idx_t max_block_size,
-                                 optional_ptr<const vector<pair<idx_t, idx_t>>> absorb_ranges) {
+vector<shared_ptr<CacheBlock>> ExternalFileCache::AcquireBlocks(CachedFile &cached_file, idx_t location, idx_t nr_bytes,
+                                                                idx_t max_block_size,
+                                                                optional_ptr<const vector<FileRange>> absorb_ranges) {
 	D_ASSERT(nr_bytes > 0);
 	D_ASSERT(max_block_size > 0);
 	const idx_t end = location + nr_bytes;
@@ -191,7 +191,7 @@ ExternalFileCache::AcquireBlocks(CachedFile &cached_file, idx_t location, idx_t 
 		if (block.size < max_block_size / 8) {
 			return true;
 		}
-		return block.size < max_block_size && WithinRanges(absorb_ranges, block_start, block_start + block.size);
+		return block.size < max_block_size && WithinRanges(absorb_ranges, {block_start, block.size});
 	};
 	// start at the block that covers `location`, if any
 	auto it = blocks.upper_bound(location);

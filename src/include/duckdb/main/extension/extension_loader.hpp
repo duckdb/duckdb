@@ -22,6 +22,7 @@ struct CreateCoordinateSystemInfo;
 class TableFunctionCatalogEntry;
 
 class DatabaseInstance;
+class LogType;
 struct CreateMacroInfo;
 struct CreateAggregateFunctionInfo;
 struct CreateScalarFunctionInfo;
@@ -124,6 +125,9 @@ public:
 
 	//! Registers a new secret type
 	DUCKDB_API void RegisterSecretType(SecretType secret_type);
+
+	//! Registers a log type (CALL enable_logging(name)), attributed to this extension
+	DUCKDB_API void RegisterLogType(unique_ptr<LogType> type);
 
 	//! Registers a cast between two types
 	DUCKDB_API void RegisterCastFunction(const LogicalType &source, const LogicalType &target,
