@@ -1311,7 +1311,7 @@ static bool TryFromShreddedCast(Vector &variant_vec, Vector &result) {
 
 //! Whether the row is a SQL NULL or a VARIANT null
 static bool IsNullVariant(const VectorIterator<VectorVariantType> &variants, idx_t row) {
-	return !variants.RowIsValid(row) || variants[row].GetTypeId() == LogicalTypeId::SQLNULL;
+	return variants[row].GetTypeId() == LogicalTypeId::SQLNULL;
 }
 
 //! Writes the element, a VARIANT null as a SQL NULL

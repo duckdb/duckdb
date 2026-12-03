@@ -74,7 +74,9 @@ statement ok
 SET force_variant_shredding = 'BIGINT[]';
 
 statement ok
-CREATE TABLE shredded AS SELECT i, ('[' || i || ', ' || (i * 2) || ']')::JSON::VARIANT AS v FROM range(4000) t(i);
+CREATE TABLE shredded AS
+SELECT i, ('[' || i || ', ' || CASE WHEN i % 4 = 0 THEN '"x' || i || '"' ELSE (i * 2)::VARCHAR END || ']')::JSON::VARIANT AS v
+FROM range(4000) t(i);
 
 statement ok
 CHECKPOINT;
@@ -86,7 +88,10 @@ SELECT DISTINCT vector_type(v) FROM shredded;
 ----
 SHREDDED_VECTOR
 
-query II
-SELECT sum((v::VARIANT[])[2]::BIGINT), sum((v::VARIANT[2])[1]::BIGINT) FROM shredded;
+# every fourth row has a string element, which is not shredded
+query IIII
+SELECT sum((v::VARIANT[])[1]::BIGINT), sum(TRY_CAST((v::VARIANT[2])[2] AS BIGINT)),
+	count(*) FILTER (WHERE (v::VARIANT[])[2]::VARCHAR = 'x' || i), count(*) FILTER (WHERE (v::VARIANT[2])[2]::VARCHAR = 'x' || i)
+FROM shredded;
 ----
-15996000	7998000
+7998000	12000000	1000	1000
