@@ -12,7 +12,8 @@ namespace duckdb {
 
 static optional<RelationStats> ProjectChildStats(LogicalOperator &op,
                                                  const vector<reference<const RelationStats>> &children,
-                                                 CardinalityValue cardinality, optional_idx maximum = {},
+                                                 const vector<ColumnBinding> &bindings, CardinalityValue cardinality,
+                                                 optional_idx maximum = {},
                                                  const vector<bool> &null_extended_children = {}) {
 	RelationStats result;
 	result.cardinality = cardinality;
@@ -23,7 +24,7 @@ static optional<RelationStats> ProjectChildStats(LogicalOperator &op,
 	for (auto &child : children) {
 		child_columns.AddRelation(child.get());
 	}
-	for (auto &binding : op.GetColumnBindings()) {
+	for (auto &binding : bindings) {
 		auto source = child_columns.Find(binding);
 		if (!source) {
 			return {};
@@ -53,7 +54,7 @@ static optional<RelationStats> ProjectChildStats(LogicalOperator &op,
 		}
 	}
 	result.CapCurrentDomainsToCardinality();
-	result.Verify(op.GetColumnBindings());
+	result.Verify(bindings);
 	return result;
 }
 
@@ -281,20 +282,18 @@ static optional<RelationStats> ExtractUnnestStats(LogicalOperator &op, const Rel
 }
 
 static optional<RelationStats> ExtractComparisonJoinStats(LogicalComparisonJoin &join,
-                                                          const vector<reference<const RelationStats>> &child_stats) {
-	if (child_stats.size() != 2) {
-		return {};
-	}
+                                                          const vector<reference<const RelationStats>> &child_stats,
+                                                          const vector<ColumnBinding> &bindings) {
 	if (join.join_type == JoinType::SEMI || join.join_type == JoinType::ANTI ||
 	    join.join_type == JoinType::RIGHT_SEMI || join.join_type == JoinType::RIGHT_ANTI) {
 		auto preserve_right = join.join_type == JoinType::RIGHT_SEMI || join.join_type == JoinType::RIGHT_ANTI;
 		auto &preserved = child_stats[preserve_right ? 1 : 0].get();
-		auto result = ProjectChildStats(join, child_stats, preserved.cardinality);
+		auto result = ProjectChildStats(join, child_stats, bindings, preserved.cardinality);
 		if (!result) {
 			return {};
 		}
 		RelationStatisticsHelper::ApplySemiAntiJoinStats(join, child_stats[0], child_stats[1], *result);
-		result->Verify(join.GetColumnBindings());
+		result->Verify(bindings);
 		return result;
 	}
 	auto cardinality = JoinCardinality(join, child_stats[0], child_stats[1]);
@@ -318,7 +317,7 @@ static optional<RelationStats> ExtractComparisonJoinStats(LogicalComparisonJoin 
 		default:
 			break;
 		}
-		return ProjectChildStats(join, child_stats, cardinality, maximum, null_extended_children);
+		return ProjectChildStats(join, child_stats, bindings, cardinality, maximum, null_extended_children);
 	}
 
 	RelationStats mark_result;
@@ -328,7 +327,7 @@ static optional<RelationStats> ExtractComparisonJoinStats(LogicalComparisonJoin 
 	mark_result.stats_initialized = true;
 	mark_result.table_name = Identifier(join.GetName());
 	RelationColumnStatsLookup left_columns(child_stats[0].get());
-	for (auto &binding : join.GetColumnBindings()) {
+	for (auto &binding : bindings) {
 		auto column = left_columns.Find(binding);
 		if (column) {
 			mark_result.columns.push_back(*column);
@@ -342,20 +341,18 @@ static optional<RelationStats> ExtractComparisonJoinStats(LogicalComparisonJoin 
 		}
 	}
 	mark_result.CapCurrentDomainsToCardinality();
-	mark_result.Verify(join.GetColumnBindings());
+	mark_result.Verify(bindings);
 	return mark_result;
 }
 
 static optional<RelationStats> ExtractCrossProductStats(LogicalOperator &op,
-                                                        const vector<reference<const RelationStats>> &child_stats) {
-	if (child_stats.size() != 2) {
-		return {};
-	}
+                                                        const vector<reference<const RelationStats>> &child_stats,
+                                                        const vector<ColumnBinding> &bindings) {
 	auto &left = child_stats[0].get();
 	auto &right = child_stats[1].get();
 	auto cardinality = left.GetCardinality() * right.GetCardinality();
 	auto maximum = RelationStatisticsHelper::MultiplyCardinalityBounds(left.max_cardinality, right.max_cardinality);
-	return ProjectChildStats(op, child_stats, cardinality, maximum);
+	return ProjectChildStats(op, child_stats, bindings, cardinality, maximum);
 }
 
 static optional<RelationColumnStats>
@@ -506,6 +503,25 @@ RelationStatisticsHelper::ExtractOperatorStats(LogicalOperator &op, ClientContex
 			return {};
 		}
 	}
+	return ExtractValidatedOperatorStats(op, context, child_stats, [&] { return op.GetColumnBindings(); });
+}
+
+optional<RelationStats>
+RelationStatisticsHelper::ExtractOperatorStats(LogicalOperator &op, ClientContext &context,
+                                               const vector<reference<const RelationStats>> &child_stats,
+                                               const vector<ColumnBinding> &bindings) {
+	if (child_stats.size() != op.children.size()) {
+		return {};
+	}
+	return ExtractValidatedOperatorStats(op, context, child_stats,
+	                                     [&]() -> const vector<ColumnBinding> & { return bindings; });
+}
+
+template <class GET_BINDINGS>
+optional<RelationStats>
+RelationStatisticsHelper::ExtractValidatedOperatorStats(LogicalOperator &op, ClientContext &context,
+                                                        const vector<reference<const RelationStats>> &child_stats,
+                                                        GET_BINDINGS get_bindings) {
 	switch (op.type) {
 	case LogicalOperatorType::LOGICAL_GET:
 		if (child_stats.empty()) {
@@ -531,12 +547,19 @@ RelationStatisticsHelper::ExtractOperatorStats(LogicalOperator &op, ClientContex
 		if (child_stats.size() != 1) {
 			return {};
 		}
-		return ExtractFilterStats(op.Cast<LogicalFilter>(), child_stats[0].get());
+		vector<ColumnBinding> child_bindings;
+		child_bindings.reserve(child_stats[0].get().columns.size());
+		for (auto &column : child_stats[0].get().columns) {
+			child_bindings.push_back(column.binding);
+		}
+		return ExtractFilterStats(child_stats[0], op.expressions, child_bindings, get_bindings());
 	}
 	case LogicalOperatorType::LOGICAL_ORDER_BY:
-		return child_stats.size() == 1 ? ProjectOutputStats(child_stats[0].get(), op) : optional<RelationStats>();
+		return child_stats.size() == 1 ? ProjectOutputStats(child_stats[0].get(), get_bindings())
+		                               : optional<RelationStats>();
 	case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE:
-		return child_stats.size() == 2 ? ProjectOutputStats(child_stats[1].get(), op) : optional<RelationStats>();
+		return child_stats.size() == 2 ? ProjectOutputStats(child_stats[1].get(), get_bindings())
+		                               : optional<RelationStats>();
 	case LogicalOperatorType::LOGICAL_UNNEST:
 		return ExtractUnnestStats(op, child_stats[0].get(), context);
 	case LogicalOperatorType::LOGICAL_LIMIT: {
@@ -546,9 +569,15 @@ RelationStatisticsHelper::ExtractOperatorStats(LogicalOperator &op, ClientContex
 		return ExtractLimitStats(op.Cast<LogicalLimit>(), child_stats[0].get());
 	}
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
-		return ExtractComparisonJoinStats(op.Cast<LogicalComparisonJoin>(), child_stats);
+		if (child_stats.size() != 2) {
+			return {};
+		}
+		return ExtractComparisonJoinStats(op.Cast<LogicalComparisonJoin>(), child_stats, get_bindings());
 	case LogicalOperatorType::LOGICAL_CROSS_PRODUCT:
-		return ExtractCrossProductStats(op, child_stats);
+		if (child_stats.size() != 2) {
+			return {};
+		}
+		return ExtractCrossProductStats(op, child_stats, get_bindings());
 	case LogicalOperatorType::LOGICAL_UNION:
 	case LogicalOperatorType::LOGICAL_INTERSECT:
 	case LogicalOperatorType::LOGICAL_EXCEPT:

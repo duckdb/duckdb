@@ -15,10 +15,17 @@
 namespace duckdb {
 
 struct ColumnBindingLayout {
-	explicit ColumnBindingLayout(vector<ColumnBinding> bindings_p, string error_context_p = "output layout")
+	enum class DuplicatePosition { FIRST, LAST };
+
+	explicit ColumnBindingLayout(vector<ColumnBinding> bindings_p, string error_context_p = "output layout",
+	                             DuplicatePosition duplicate_position = DuplicatePosition::LAST)
 	    : bindings(std::move(bindings_p)), error_context(std::move(error_context_p)) {
 		for (idx_t i = 0; i < bindings.size(); i++) {
-			positions[bindings[i]] = i;
+			if (duplicate_position == DuplicatePosition::FIRST) {
+				positions.emplace(bindings[i], i);
+			} else {
+				positions[bindings[i]] = i;
+			}
 		}
 	}
 

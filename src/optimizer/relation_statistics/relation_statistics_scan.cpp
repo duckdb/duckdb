@@ -699,8 +699,16 @@ optional<RelationStats> RelationStatisticsHelper::ExtractFilterStats(LogicalFilt
 optional<RelationStats>
 RelationStatisticsHelper::ExtractFilterStats(LogicalFilter &filter, const RelationStats &child_stats,
                                              const vector<unique_ptr<Expression>> &expressions) {
-	auto result = ConditionFilterStats(child_stats, expressions, filter.children[0]->GetColumnBindings());
-	return ProjectOutputStats(result, filter);
+	return ExtractFilterStats(child_stats, expressions, filter.children[0]->GetColumnBindings(),
+	                          filter.GetColumnBindings());
+}
+
+optional<RelationStats> RelationStatisticsHelper::ExtractFilterStats(const RelationStats &child_stats,
+                                                                     const vector<unique_ptr<Expression>> &expressions,
+                                                                     const vector<ColumnBinding> &input_bindings,
+                                                                     const vector<ColumnBinding> &output_bindings) {
+	auto conditioned = ConditionFilterStats(child_stats, expressions, input_bindings);
+	return ProjectOutputStats(conditioned, output_bindings);
 }
 
 RelationStats RelationStatisticsHelper::ConditionFilterStats(const RelationStats &child_stats,

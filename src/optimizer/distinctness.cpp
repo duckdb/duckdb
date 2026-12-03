@@ -66,30 +66,36 @@ bool Distinctness::IsDistinctOn(LogicalOperator &op, const vector<unique_ptr<Exp
 }
 
 bool Distinctness::IsDistinctOnProjectedKeys(LogicalOperator &op, const column_binding_set_t &keys) {
-	if (keys.empty()) {
-		return false;
-	}
-	if (IsDistinctOn(op, keys)) {
-		return true;
-	}
-	if (ForwardsChildUniqueSets(op.type, propagation)) {
-		return IsDistinctOnProjectedKeys(*op.children[0], keys);
-	}
-	if (op.type != LogicalOperatorType::LOGICAL_PROJECTION) {
-		return false;
-	}
-	auto &projection = op.Cast<LogicalProjection>();
-	column_binding_set_t child_keys;
-	for (auto expr_idx : ProjectionIndex::GetIndexes(projection.expressions.size())) {
-		if (!keys.count(ColumnBinding(projection.table_index, expr_idx))) {
-			continue;
+	optional_ptr<LogicalOperator> current = op;
+	auto current_keys = keys;
+	while (!current_keys.empty()) {
+		if (IsDistinctOn(*current, current_keys)) {
+			return true;
 		}
-		auto binding = GetInjectiveColumnBinding(*projection.expressions[expr_idx], context);
-		if (binding) {
-			child_keys.insert(*binding);
+		if (!ForwardsChildUniqueSets(current->type, propagation)) {
+			if (current->type != LogicalOperatorType::LOGICAL_PROJECTION) {
+				return false;
+			}
+			auto &projection = current->Cast<LogicalProjection>();
+			column_binding_set_t child_keys;
+			for (auto expr_idx : ProjectionIndex::GetIndexes(projection.expressions.size())) {
+				if (!current_keys.count(ColumnBinding(projection.table_index, expr_idx))) {
+					continue;
+				}
+				auto binding = GetInjectiveColumnBinding(*projection.expressions[expr_idx], context);
+				if (binding) {
+					child_keys.insert(*binding);
+				}
+			}
+			current_keys = std::move(child_keys);
 		}
+		current = *current->children[0];
 	}
-	return IsDistinctOnProjectedKeys(*projection.children[0], child_keys);
+	return false;
+}
+
+void Distinctness::Invalidate(LogicalOperator &op) {
+	unique_sets.erase(op);
 }
 
 bool Distinctness::IsDistinctOn(LogicalOperator &op, const column_binding_set_t &keys) {

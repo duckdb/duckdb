@@ -42,100 +42,6 @@ private:
 	column_binding_map_t<idx_t> child_indexes;
 };
 
-static bool TryMapProjectionGroups(LogicalOperator &op, vector<idx_t> &groups) {
-	ProjectionGroupMapper mapper(op);
-	vector<idx_t> mapped;
-	mapped.reserve(groups.size());
-	for (auto index : groups) {
-		auto child_index = mapper.GetChildIndex(index);
-		if (!child_index.IsValid()) {
-			return false;
-		}
-		mapped.push_back(child_index.GetIndex());
-	}
-	groups = std::move(mapped);
-	return true;
-}
-
-static optional<CardinalityValue> EstimateUnionGroups(LogicalOperator &input, vector<idx_t> groups,
-                                                      CardinalityValue maximum, RelationStatsExtractor &extractor) {
-	static constexpr idx_t MAX_VISITED_OPERATORS = 1024;
-	vector<pair<reference<LogicalOperator>, vector<idx_t>>> pending;
-	unordered_map<TableIndex, reference<LogicalOperator>> local_definitions;
-	pending.emplace_back(input, std::move(groups));
-	idx_t visited = 0;
-	CardinalityValue result(0);
-	bool found_union = false;
-	while (!pending.empty()) {
-		if (visited++ == MAX_VISITED_OPERATORS) {
-			// Abandon the whole refinement when shared CTE expansion exceeds the work budget.
-			return {};
-		}
-		auto entry = std::move(pending.back());
-		pending.pop_back();
-		auto &op = entry.first.get();
-		if (op.type == LogicalOperatorType::LOGICAL_PROJECTION && op.children.size() == 1 &&
-		    TryMapProjectionGroups(op, entry.second)) {
-			pending.emplace_back(*op.children[0], std::move(entry.second));
-			continue;
-		}
-		if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
-			auto &ref = op.Cast<LogicalCTERef>();
-			// An unresolved arm abandons the refinement.
-			auto local = local_definitions.find(ref.cte_index);
-			auto definition = local == local_definitions.end() ? extractor.GetCTEDefinition(ref) : local->second.get();
-			if (!definition || definition->GetColumnBindings().size() != ref.chunk_types.size()) {
-				return {};
-			}
-			pending.emplace_back(*definition, std::move(entry.second));
-			continue;
-		}
-		if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
-			if (op.children.size() != 2) {
-				return {};
-			}
-			local_definitions.emplace(op.Cast<LogicalMaterializedCTE>().table_index, *op.children[0]);
-			pending.emplace_back(*op.children[1], std::move(entry.second));
-			continue;
-		}
-		if (op.type == LogicalOperatorType::LOGICAL_UNION) {
-			found_union = true;
-			for (auto &child : op.children) {
-				if (child->GetColumnBindings().size() != op.Cast<LogicalSetOperation>().column_count) {
-					return {};
-				}
-				pending.emplace_back(*child, entry.second);
-			}
-			continue;
-		}
-		if (!found_union) {
-			return {};
-		}
-		auto stats = extractor.Extract(op);
-		if (!stats) {
-			return {};
-		}
-		auto cardinality = stats->cardinality;
-		auto estimate = MinValue(cardinality, CardinalityValue(1));
-		for (auto index : entry.second) {
-			if (index >= stats->columns.size()) {
-				return {};
-			}
-			auto domain = stats->columns[index].current_domain.distinct_count;
-			if (domain.IsZero()) {
-				domain = CardinalityValue(1);
-			}
-			if (estimate > cardinality / domain) {
-				estimate = cardinality;
-				break;
-			}
-			estimate *= domain;
-		}
-		result += MinValue(estimate, maximum - result);
-	}
-	return result;
-}
-
 CardinalityValue RelationStatisticsHelper::EstimateGroupCardinality(LogicalOperator &input,
                                                                     const RelationStats &input_stats,
                                                                     vector<idx_t> groups,
@@ -149,7 +55,7 @@ CardinalityValue RelationStatisticsHelper::EstimateGroupCardinality(LogicalOpera
 		counts.push_back(count);
 	}
 	auto estimate = EstimateDistinctCardinality(counts, input_stats.cardinality);
-	auto union_groups = EstimateUnionGroups(input, std::move(groups), input_stats.cardinality, extractor);
+	auto union_groups = extractor.EstimateUnionGroups(input, std::move(groups));
 	if (union_groups) {
 		// Per-arm domain products avoid inventing cross-arm combinations of grouping keys.
 		estimate = MinValue(estimate, *union_groups);
@@ -336,9 +242,13 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
 	    (aggregate.grouping_sets.size() == 1 && aggregate.grouping_sets[0].size() == aggregate.groups.size());
 	if (preserves_group_evidence && !aggregate.groups.empty() && aggregate.children.size() == 1 &&
 	    cardinality_counts.size() == aggregate.groups.size()) {
+		column_binding_map_t<idx_t> positions;
+		for (idx_t index = 0; index < child_stats.columns.size(); index++) {
+			positions.emplace(child_stats.columns[index].binding, index);
+		}
 		vector<idx_t> groups;
 		for (auto &group : aggregate.groups) {
-			groups.push_back(child_stats.FindColumn(group->Cast<BoundColumnRefExpression>().Binding()).GetIndex());
+			groups.push_back(positions.at(group->Cast<BoundColumnRefExpression>().Binding()));
 		}
 		DeduplicateGroupingAliases(*aggregate.children[0], child_stats, groups, extractor);
 		result.cardinality = RelationStatisticsHelper::EstimateGroupCardinality(*aggregate.children[0], child_stats,
@@ -351,8 +261,7 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
 	}
 	bool has_unique_groups = false;
 	if (preserves_group_evidence && !aggregate.groups.empty() && aggregate.children.size() == 1) {
-		Distinctness distinctness(DistinctnessPropagation::UNARY_OPERATORS, extractor.GetContext());
-		has_unique_groups = distinctness.IsDistinctOn(*aggregate.children[0], aggregate.groups);
+		has_unique_groups = extractor.GetDistinctness().IsDistinctOn(*aggregate.children[0], aggregate.groups);
 		if (has_unique_groups) {
 			result.cardinality = child_stats.cardinality;
 		}
@@ -360,6 +269,7 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
 	for (idx_t group_idx = 0; group_idx < aggregate.groups.size(); group_idx++) {
 		auto &group = *aggregate.groups[group_idx];
 		DistinctCount distinct_count(result.cardinality, DistinctCountSource::CARDINALITY);
+		auto current_domain = distinct_count;
 		SemiAntiJoinDomainEvidence semi_anti_join_domain_evidence;
 		if (group.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
 			auto child_column = child_columns.Find(group.Cast<BoundColumnRefExpression>().Binding());
@@ -367,14 +277,10 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
 				return {};
 			}
 			distinct_count = child_column->total_domain;
+			current_domain = child_column->current_domain;
 			if (preserves_group_evidence) {
 				semi_anti_join_domain_evidence = child_column->semi_anti_join_domain_evidence;
 			}
-		}
-		auto current_domain = distinct_count;
-		if (group.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
-			current_domain =
-			    child_stats.GetColumnStats(group.Cast<BoundColumnRefExpression>().Binding())->current_domain;
 		}
 		if (aggregate.groups.size() == 1 && preserves_group_evidence) {
 			semi_anti_join_domain_evidence.MarkUnique();
