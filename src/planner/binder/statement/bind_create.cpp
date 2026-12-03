@@ -762,6 +762,10 @@ SchemaCatalogEntry &Binder::BindCreateTriggerInfo(CreateTriggerInfo &create_trig
 	create_trigger_info.SetQualifiedName(table.schema.GetQualifiedName(create_trigger_info.GetQualifiedName().Name()));
 	// ... and its temporariness, so that a trigger on a temporary table lands in the temp catalog
 	create_trigger_info.temporary = table.temporary;
+	// the base table is always in the trigger's own catalog - drop the qualifier, as for references in the body below
+	auto base_table_name = table.schema.GetQualifiedName(table.name);
+	base_table_name.StripCatalog();
+	create_trigger_info.base_table->SetQualifiedName(std::move(base_table_name));
 
 	auto &schema = BindCreateSchema(create_trigger_info);
 	LegacyCase::Normalize(schema.ParentCatalog(), create_trigger_info);

@@ -64,20 +64,20 @@ CREATE TRIGGER trg_delete AFTER DELETE ON db1.t DELETE FROM db1.log WHERE db1.lo
 statement ok
 CREATE TRIGGER trg_schema AFTER INSERT ON db1.s1.t INSERT INTO log VALUES ('schema');
 
-# the catalog qualifier is dropped from the stored body
+# the catalog qualifier is dropped from the stored base table and body
 query II
 SELECT trigger_name, sql FROM duckdb_triggers() WHERE database_name='db1' ORDER BY trigger_name;
 ----
-trg_before	CREATE TRIGGER trg_before BEFORE INSERT ON db1.t FOR EACH STATEMENT INSERT INTO log (VALUES ('before'));
-trg_delete	CREATE TRIGGER trg_delete AFTER DELETE ON db1.t FOR EACH STATEMENT DELETE FROM log WHERE (log."name" = 'three_part');
-trg_row	CREATE TRIGGER trg_row AFTER INSERT ON db1.r FOR EACH ROW INSERT INTO log (VALUES (('row ' || "NEW".i)));
-trg_row_qualified	CREATE TRIGGER trg_row_qualified AFTER INSERT ON db1.r FOR EACH ROW INSERT INTO log (VALUES (('row_qualified ' || "NEW".i)));
-trg_schema	CREATE TRIGGER trg_schema AFTER INSERT ON db1.s1.t FOR EACH STATEMENT INSERT INTO log (VALUES ('schema'));
-trg_subquery	CREATE TRIGGER trg_subquery AFTER INSERT ON db1.t FOR EACH STATEMENT INSERT INTO log SELECT 'subquery' FROM t WHERE (t.i = (SELECT max(i) FROM t));
-trg_three_part	CREATE TRIGGER trg_three_part AFTER INSERT ON db1.t FOR EACH STATEMENT INSERT INTO main.log (VALUES ('three_part'));
-trg_two_part	CREATE TRIGGER trg_two_part AFTER INSERT ON db1.t FOR EACH STATEMENT INSERT INTO log (VALUES ('two_part'));
-trg_unqualified	CREATE TRIGGER trg_unqualified AFTER INSERT ON db1.t FOR EACH STATEMENT INSERT INTO log (VALUES ('unqualified'));
-trg_update	CREATE TRIGGER trg_update AFTER UPDATE ON db1.t FOR EACH STATEMENT UPDATE log SET "name" = 'updated' WHERE (log."name" = 'two_part');
+trg_before	CREATE TRIGGER trg_before BEFORE INSERT ON t FOR EACH STATEMENT INSERT INTO log (VALUES ('before'));
+trg_delete	CREATE TRIGGER trg_delete AFTER DELETE ON t FOR EACH STATEMENT DELETE FROM log WHERE (log."name" = 'three_part');
+trg_row	CREATE TRIGGER trg_row AFTER INSERT ON r FOR EACH ROW INSERT INTO log (VALUES (('row ' || "NEW".i)));
+trg_row_qualified	CREATE TRIGGER trg_row_qualified AFTER INSERT ON r FOR EACH ROW INSERT INTO log (VALUES (('row_qualified ' || "NEW".i)));
+trg_schema	CREATE TRIGGER trg_schema AFTER INSERT ON s1.t FOR EACH STATEMENT INSERT INTO log (VALUES ('schema'));
+trg_subquery	CREATE TRIGGER trg_subquery AFTER INSERT ON t FOR EACH STATEMENT INSERT INTO log SELECT 'subquery' FROM t WHERE (t.i = (SELECT max(i) FROM t));
+trg_three_part	CREATE TRIGGER trg_three_part AFTER INSERT ON t FOR EACH STATEMENT INSERT INTO main.log (VALUES ('three_part'));
+trg_two_part	CREATE TRIGGER trg_two_part AFTER INSERT ON t FOR EACH STATEMENT INSERT INTO log (VALUES ('two_part'));
+trg_unqualified	CREATE TRIGGER trg_unqualified AFTER INSERT ON t FOR EACH STATEMENT INSERT INTO log (VALUES ('unqualified'));
+trg_update	CREATE TRIGGER trg_update AFTER UPDATE ON t FOR EACH STATEMENT UPDATE log SET "name" = 'updated' WHERE (log."name" = 'two_part');
 
 statement ok
 INSERT INTO db1.t VALUES (1);

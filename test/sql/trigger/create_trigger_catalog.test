@@ -231,11 +231,11 @@ statement ok
 CREATE TRIGGER cat_qualified_trigger AFTER INSERT ON trig_cat.t_base FOR EACH STATEMENT
     INSERT INTO trig_cat.t_audit VALUES ('fired');
 
-# The base table reference is preserved exactly as written, the body drops the qualifier of its own catalog
+# The base table and the body drop the qualifier of the trigger's own catalog
 query TT
 SELECT trigger_name, sql FROM duckdb_triggers() WHERE trigger_name = 'cat_qualified_trigger';
 ----
-cat_qualified_trigger	CREATE TRIGGER cat_qualified_trigger AFTER INSERT ON trig_cat.t_base FOR EACH STATEMENT INSERT INTO t_audit (VALUES ('fired'));
+cat_qualified_trigger	CREATE TRIGGER cat_qualified_trigger AFTER INSERT ON t_base FOR EACH STATEMENT INSERT INTO t_audit (VALUES ('fired'));
 
 # The trigger fires
 statement ok
