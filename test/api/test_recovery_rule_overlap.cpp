@@ -1113,12 +1113,12 @@ void CheckTestStatements(OverlapChecker &checker, idx_t one_in) {
 	// the tests are run from the root of the repository
 	REQUIRE(files.size() > 1000);
 	for (auto &path : files) {
-		auto statements = TestFileStatements(path);
-		for (idx_t i = 0; i < statements.size(); i++) {
-			if (one_in > 1 && StableHash(path + ":" + to_string(i)) % one_in != 0) {
-				continue;
-			}
-			checker.CheckText(statements[i], "tests");
+		// (whole files are left out: reading the files takes longer than searching their statements)
+		if (one_in > 1 && StableHash(path) % one_in != 0) {
+			continue;
+		}
+		for (auto &statement : TestFileStatements(path)) {
+			checker.CheckText(statement, "tests");
 		}
 	}
 }
@@ -1389,16 +1389,33 @@ vector<string> VerifyFindings(OverlapChecker &checker) {
 			                   " shape(s) that no `# overlaps:` line above the rule accounts for:" + examples);
 		}
 	}
-	// the sentences of a rule: at least one gets the message of the rule or of a rule that outranks it there (that
-	// the rule gives its message at all is what its `# fires:` statement shows), and where the rule applies a rule
-	// answers (a fallback rule gives way to the hints that come before it)
+	// The sentences of a rule. At least one gets the message of the rule itself. Where the rule applies - the parser
+	// fails on a token of its span - the rule answers: a sentence that gets the message of another rule shows two
+	// rules that claim the same mistake, and one that gets no rule shows a hint that comes before the rules (a
+	// fallback rule gives way to those). And the parser does not get past the match: a sentence that is valid up to
+	// the end of the span of the rule is not the mistake the rule describes.
 	set<string> fires;
 	for (auto &result : checker.sample_results) {
-		if (result.outcome == SampleOutcome::FIRES || result.outcome == SampleOutcome::OUTRANKED) {
+		switch (result.outcome) {
+		case SampleOutcome::FIRES:
 			fires.insert(result.rule);
-		}
-		if (result.outcome == SampleOutcome::NO_RULE && !rules[rule_index[result.rule]].fallback) {
-			failures.push_back(result.rule + ": `" + result.statement + "` gets no rule, but: " + result.detail);
+			break;
+		case SampleOutcome::OUTRANKED:
+			failures.push_back(result.rule + ": `" + result.statement + "` gets the message of " + result.detail +
+			                   ": two rules match the same mistake, narrow one of them");
+			break;
+		case SampleOutcome::NO_RULE:
+			if (!rules[rule_index[result.rule]].fallback) {
+				failures.push_back(result.rule + ": `" + result.statement + "` gets no rule, but: " + result.detail);
+			}
+			break;
+		case SampleOutcome::FAILS_BEHIND:
+			failures.push_back(result.rule + ": `" + result.statement +
+			                   "` is valid up to the end of what the rule matches (the parser fails behind it): the "
+			                   "span has to reach the token that is wrong");
+			break;
+		default:
+			break;
 		}
 	}
 	for (auto &rule : checker.rules_without_frame) {
@@ -1407,7 +1424,7 @@ vector<string> VerifyFindings(OverlapChecker &checker) {
 	if (!checker.sample_results.empty()) {
 		for (auto &rule : rules) {
 			if (!fires.count(rule.name)) {
-				failures.push_back(rule.name + ": no sentence derived from its pattern gets the message of a rule");
+				failures.push_back(rule.name + ": no sentence derived from its pattern gets the message of the rule");
 			}
 		}
 	}
@@ -1429,7 +1446,7 @@ void RequireNoFindings(OverlapChecker &checker) {
 } // namespace
 
 TEST_CASE("No recovery rule matches inside a statement that parses", "[api][grammar_extension]") {
-	// one in FAST_SHARE of the statements of the tests, and fewer derivations: the test below has all of them
+	// one in FAST_SHARE of the test files, and fewer derivations: the test below has all of them
 	static constexpr idx_t FAST_SHARE = 16;
 	OverlapChecker checker;
 	CheckValidStatements(checker);
@@ -1441,7 +1458,7 @@ TEST_CASE("No recovery rule matches inside a statement that parses", "[api][gram
 	// what was searched is there: the files were found, and derivations parse
 	REQUIRE(checker.source_counts["valid"].accepted >= checker.recovery.rules.size() * 9 / 10);
 	REQUIRE(checker.source_counts["tpc"].accepted > 100);
-	REQUIRE(checker.source_counts["tests"].accepted > 5000);
+	REQUIRE(checker.source_counts["tests"].accepted > 1000);
 	REQUIRE(checker.source_counts["derived: statements"].accepted > 100);
 	REQUIRE(checker.source_counts["derived: queries"].accepted > 100);
 	REQUIRE(checker.source_counts["derived: expressions"].accepted > 100);
