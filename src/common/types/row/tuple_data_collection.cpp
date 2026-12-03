@@ -1,6 +1,7 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/common/vector/array_vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/common/vector/for_vector.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
 #include "duckdb/common/vector/map_vector.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
@@ -410,8 +411,10 @@ void TupleDataCollection::AppendUnified(TupleDataPinState &pin_state, TupleDataC
 	Scatter(chunk_state, new_chunk, append_sel, actual_append_count);
 }
 
-static inline void ToUnifiedFormatInternal(TupleDataVectorFormat &format, const Vector &vector) {
-	vector.ToUnifiedFormat(format.unified);
+static inline void ToUnifiedFormatInternal(TupleDataVectorFormat &format, const Vector &vector, bool narrow_keys) {
+	if (!narrow_keys || !ForVector::TryToUnifiedFormat(vector, format.unified)) {
+		vector.ToUnifiedFormat(format.unified);
+	}
 	format.original_sel = format.unified.sel;
 	format.original_owned_sel.Initialize(format.unified.owned_sel);
 	switch (vector.GetType().InternalType()) {
@@ -419,13 +422,13 @@ static inline void ToUnifiedFormatInternal(TupleDataVectorFormat &format, const 
 		auto &entries = StructVector::GetEntries(vector);
 		D_ASSERT(format.children.size() == entries.size());
 		for (idx_t struct_col_idx = 0; struct_col_idx < entries.size(); struct_col_idx++) {
-			ToUnifiedFormatInternal(format.children[struct_col_idx], entries[struct_col_idx]);
+			ToUnifiedFormatInternal(format.children[struct_col_idx], entries[struct_col_idx], narrow_keys);
 		}
 		break;
 	}
 	case PhysicalType::LIST:
 		D_ASSERT(format.children.size() == 1);
-		ToUnifiedFormatInternal(format.children[0], ListVector::GetChild(vector));
+		ToUnifiedFormatInternal(format.children[0], ListVector::GetChild(vector), narrow_keys);
 		break;
 	case PhysicalType::ARRAY: {
 		D_ASSERT(format.children.size() == 1);
@@ -448,7 +451,7 @@ static inline void ToUnifiedFormatInternal(TupleDataVectorFormat &format, const 
 		}
 		format.unified.data = reinterpret_cast<data_ptr_t>(format.array_list_entries.get());
 
-		ToUnifiedFormatInternal(format.children[0], ArrayVector::GetChild(vector));
+		ToUnifiedFormatInternal(format.children[0], ArrayVector::GetChild(vector), narrow_keys);
 		break;
 	}
 	default:
@@ -456,10 +459,10 @@ static inline void ToUnifiedFormatInternal(TupleDataVectorFormat &format, const 
 	}
 }
 
-void TupleDataCollection::ToUnifiedFormat(TupleDataChunkState &chunk_state, DataChunk &new_chunk) {
+void TupleDataCollection::ToUnifiedFormat(TupleDataChunkState &chunk_state, DataChunk &new_chunk, bool narrow_keys) {
 	D_ASSERT(chunk_state.vector_data.size() >= chunk_state.column_ids.size()); // Needs InitializeAppend
 	for (const auto &col_idx : chunk_state.column_ids) {
-		ToUnifiedFormatInternal(chunk_state.vector_data[col_idx], new_chunk.data[col_idx]);
+		ToUnifiedFormatInternal(chunk_state.vector_data[col_idx], new_chunk.data[col_idx], narrow_keys);
 	}
 }
 

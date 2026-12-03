@@ -1,0 +1,228 @@
+# name: test/sql/storage/compression/bitpacking/for_vectors.test
+# description: Bitpacked integer scans emit FOR vectors, narrow payloads that filters and aggregates read in place
+# group: [bitpacking]
+
+require block_size 262144
+
+load {TEST_DIR}/for_vectors.db
+
+statement ok
+SET force_compression='bitpacking'
+
+# every stored width in BIGINT, INTEGER, SMALLINT, DECIMAL and DATE columns; a NULL column; a sorted column that
+# decodes as deltas; a negative column that never narrows; columns whose metadata groups disagree, so a vector
+# starts narrow and has to widen what it decoded when the next group cannot follow
+statement ok
+CREATE TABLE t AS SELECT
+    (i * 3 + i % 2)::BIGINT AS seq,
+    (i % 200)::BIGINT AS b8,
+    (i % 60000)::BIGINT AS b16,
+    ((i * 7919) % 3000000)::BIGINT AS b32,
+    (i % 200)::INTEGER AS i8,
+    (i % 60000)::INTEGER AS i16,
+    (i % 200)::SMALLINT AS s8,
+    ((i % 50000) / 100.0)::DECIMAL(15,2) AS dec,
+    DATE '2000-01-01' + (i % 1000)::INTEGER AS d,
+    CASE WHEN i % 7 = 0 THEN NULL ELSE (i % 250)::BIGINT END AS n8,
+    (i % 200 - 100)::BIGINT AS neg,
+    CASE WHEN (i // 1024) % 3 = 0 THEN 5 ELSE i % 200 END::BIGINT AS mixc,
+    CASE WHEN (i // 1024) % 2 = 0 THEN i % 200 ELSE i % 60000 END::BIGINT AS mixw
+FROM range(100000) tbl(i);
+
+statement ok
+CREATE TEMP TABLE m AS SELECT * FROM t
+
+statement ok
+CHECKPOINT
+
+query I
+SELECT DISTINCT compression FROM pragma_storage_info('t') WHERE segment_type <> 'VALIDITY'
+----
+BitPacking
+
+# ---- Every comparison against constants inside, at and beyond the payload's range, dense and sparse ----
+foreach col seq b8 b16 b32 i8 i16 s8 n8 neg mixc mixw
+
+foreach op < <= = <> > >=
+
+foreach c -1 0 5 199 200 256 65536 3000000
+
+query I
+SELECT (SELECT count(*) FROM t WHERE {col} {op} {c}) - (SELECT count(*) FROM m WHERE {col} {op} {c})
+----
+0
+
+endloop
+
+endloop
+
+endloop
+
+foreach c 0.00 1.23 123.45 499.99 500.00
+
+query I
+SELECT (SELECT count(*) FROM t WHERE dec < {c}) - (SELECT count(*) FROM m WHERE dec < {c})
+----
+0
+
+endloop
+
+query I
+SELECT (SELECT count(*) FROM t WHERE d >= DATE '2001-01-01' AND d < DATE '2002-01-01') -
+       (SELECT count(*) FROM m WHERE d >= DATE '2001-01-01' AND d < DATE '2002-01-01')
+----
+0
+
+# ---- Conjunctions carry the narrow payload between filters, and IN unions comparisons ----
+query IIII
+SELECT count(*), sum(b8), min(seq), max(seq) FROM t WHERE b8 < 100
+----
+50000	2475000	0	299698
+
+query IIII
+SELECT count(*), sum(b16), min(b32), max(mixw) FROM t WHERE b8 BETWEEN 10 AND 20 AND b16 > 30000 AND seq <> 7
+----
+2200	93313000	342	59220
+
+query I
+SELECT count(*) FROM t WHERE b8 IN (1, 2, 3) AND n8 IN (1, 2, 3, 251)
+----
+257
+
+query I
+SELECT count(*) FROM t WHERE b8 = 7 AND b16 = 7
+----
+2
+
+query I
+SELECT count(*) FROM t WHERE n8 IS NULL AND b8 > 100
+----
+7072
+
+# ---- Aggregates read the payload narrow: ungrouped, grouped, after a dense filter and after a sparse one ----
+query IIIIIII
+SELECT sum(seq), sum(b8), min(b32), max(b32), count(n8), sum(n8), avg(i16) FROM t
+----
+14999900000	9950000	0	2999948	85714	10671465	25999.5
+
+query I
+SELECT count(*) FROM (
+    (SELECT b8 % 4, sum(b16), min(b32), max(seq), count(n8), sum(n8), avg(i16), sum(dec), max(d) FROM t GROUP BY 1
+     EXCEPT ALL
+     SELECT b8 % 4, sum(b16), min(b32), max(seq), count(n8), sum(n8), avg(i16), sum(dec), max(d) FROM m GROUP BY 1)
+    UNION ALL
+    (SELECT b8 % 4, sum(b16), min(b32), max(seq), count(n8), sum(n8), avg(i16), sum(dec), max(d) FROM m GROUP BY 1
+     EXCEPT ALL
+     SELECT b8 % 4, sum(b16), min(b32), max(seq), count(n8), sum(n8), avg(i16), sum(dec), max(d) FROM t GROUP BY 1))
+----
+0
+
+query IIII
+SELECT sum(b16), max(seq), sum(mixc), sum(mixw) FROM t WHERE b8 < 150
+----
+1948087500	299848	3826827	976428300
+
+query IIII
+SELECT sum(b16), max(seq), sum(mixc), sum(mixw) FROM t WHERE b8 = 7
+----
+12953500	299422	3162	6520700
+
+query II
+SELECT sum(b16), sum(b32) FROM t WHERE seq > 150000 AND n8 < 100
+----
+461465779	25686463901
+
+# ---- Arithmetic that cannot overflow reads the payloads narrow; its result is narrow when the bound allows ----
+query IIIIIII
+SELECT sum(b8 + 7), sum(1000 - b16), sum(b8 * b16), sum(b32 * 3), sum(seq + b32), sum(n8 + 1), sum(neg * 2) FROM t
+----
+10650000	-2499950000	259028350000	449940150000	164979950000	10757179	-100000
+
+query III
+SELECT sum((100 - b8) * (b16 + 1)), sum((b8 + b16) * (b8 + 1)), max(seq - b8) FROM t
+----
+966700000	262961600000	299799
+
+query III
+SELECT sum(dec * 2), sum(1 - dec), sum(dec + dec) FROM t
+----
+49999000.00	-24899500.00	49999000.00
+
+query III
+SELECT b8 % 3, sum(b16 * 2), sum(3000 - b8) FROM t WHERE b8 < 180 GROUP BY 1 ORDER BY 1
+----
+0	1559310000	87345000
+1	1559370000	87315000
+2	1559430000	87285000
+
+# ---- Integer casts copy the payload when the target holds it, and fail like any cast when it does not ----
+query IIIIII
+SELECT sum(b8::INTEGER), sum(i8::BIGINT), max(b16::INTEGER), max(b8::SMALLINT), sum(b8::UTINYINT), sum(i16::UBIGINT) FROM t
+----
+9950000	9950000	59999	199	9950000	2599950000
+
+query II
+SELECT sum(i8::BIGINT * (300 - b8)), sum((b8::INTEGER + i8) * 2) FROM t WHERE i16 < 50000
+----
+1495485000	35820000
+
+query I
+SELECT count(*) FROM t WHERE b8::INTEGER + 1 > 100 AND (b16 * 2)::BIGINT < 50000
+----
+25000
+
+statement error
+SELECT b16::UTINYINT FROM t
+----
+<REGEX>:Conversion Error.*out of range.*
+
+# ---- Code that does not know FOR widens the payload: joins, sorting, output ----
+query I
+SELECT count(*) FROM t JOIN m USING (seq, b32)
+----
+100000
+
+# multi-key probes hash and match every key at its stored width; the formats a probe holds on its keys stay valid
+query III
+SELECT (SELECT count(*) FROM t a JOIN t b ON a.b8 = b.b8 AND a.i16 = b.i16),
+       (SELECT count(*) FROM t a JOIN m b ON a.b8 = b.b8 AND a.n8 = b.n8),
+       (SELECT count(*) FROM m a JOIN t b ON a.s8 = b.s8 AND a.n8 = b.n8 AND a.mixw = b.mixw)
+----
+180000	7347094	1904648
+
+query III
+SELECT b16, b8, seq FROM t ORDER BY seq DESC LIMIT 2
+----
+39999	199	299998
+39998	198	299994
+
+query I
+SELECT count(*) FROM ((SELECT * FROM t) EXCEPT ALL (SELECT * FROM m) UNION ALL ((SELECT * FROM m) EXCEPT ALL (SELECT * FROM t)))
+----
+0
+
+# ---- Updates and deletes merge into flat vectors; after a checkpoint the column is narrow again ----
+statement ok
+UPDATE t SET b8 = b8 + 1, b16 = b16 - 1 WHERE seq % 3000 = 0
+
+statement ok
+UPDATE m SET b8 = b8 + 1, b16 = b16 - 1 WHERE seq % 3000 = 0
+
+statement ok
+DELETE FROM t WHERE b32 % 5 = 0
+
+statement ok
+DELETE FROM m WHERE b32 % 5 = 0
+
+query I
+SELECT count(*) FROM ((SELECT * FROM t) EXCEPT ALL (SELECT * FROM m) UNION ALL ((SELECT * FROM m) EXCEPT ALL (SELECT * FROM t)))
+----
+0
+
+statement ok
+CHECKPOINT
+
+query IIII
+SELECT count(*), sum(b8), sum(b16), max(seq) FROM t WHERE b8 > 50
+----
+60000	7500000	1561500000	299998

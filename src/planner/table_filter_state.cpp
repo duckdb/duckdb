@@ -10,6 +10,7 @@
 #include "duckdb/common/vector/constant_vector.hpp"
 #include "duckdb/common/vector/dictionary_vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/common/vector/for_vector.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
@@ -506,17 +507,33 @@ public:
 	ComparisonFilterExecutor(ExpressionType comparison_type_p, Value constant_p)
 	    : comparison_type(comparison_type_p), constant(std::move(constant_p)),
 	      bitmap_width(BitmapComparisonWidth(constant.type().InternalType())) {
+		if (bitmap_width && !constant.IsNull() && TypeIsInteger(constant.type().InternalType())) {
+			const auto value = IntegralValue::Get(constant);
+			has_stored_constant = value.upper >= 0;
+			stored_constant = value.upper > 0 ? NumericLimits<uint64_t>::Maximum() : value.lower;
+		}
 	}
 
 	idx_t BitmapLaneWidth(const Vector &vector) const override {
-		return bitmap_width;
+		return ForVector::IsFor(vector) ? ForVector::StoredWidth(vector) : bitmap_width;
 	}
 	bool TryFilterBitmap(Vector &vector, idx_t span, validity_t *bitmap) override {
-		if (!bitmap_width || constant.IsNull() || span > SelectionResult::MAX_SPAN ||
-		    vector.GetVectorType() != VectorType::FLAT_VECTOR) {
+		if (!bitmap_width || constant.IsNull() || span > SelectionResult::MAX_SPAN) {
 			return false;
 		}
-		CompareFlat(FlatVector::GetData(vector), span, bitmap);
+		uint64_t stored = stored_constant;
+		if (has_stored_constant && ForVector::IsFor(vector) && ForVector::TryStoredConstant(vector, stored)) {
+			// compare the narrow payload in its stored domain
+			ForVector::DispatchStored(ForVector::StoredType(vector), [&](auto s) {
+				using S = decltype(s);
+				CompareStored<S>(reinterpret_cast<const S *>(FlatVector::GetDataUnsafe(vector)), static_cast<S>(stored),
+				                 span, bitmap);
+			});
+		} else if (vector.GetVectorType() == VectorType::FLAT_VECTOR) {
+			CompareFlat(FlatVector::GetData(vector), span, bitmap);
+		} else {
+			return false;
+		}
 		auto &validity = FlatVector::Validity(vector);
 		if (validity.CanHaveNull()) {
 			SelectionResult::Combine<false>(validity.GetData(), span, bitmap);
@@ -532,12 +549,19 @@ public:
 		}
 		PrepareCapacity(approved_tuple_count);
 		const auto before_count = approved_tuple_count;
+		auto &current_sel = sel.IsSet() ? sel : *FlatVector::IncrementalSelectionVector();
+		uint64_t stored = stored_constant;
+		UnifiedVectorFormat vdata;
 		if (constant.IsNull()) {
 			approved_tuple_count = 0;
+		} else if (has_stored_constant && ForVector::IsFor(vector) && ForVector::TryStoredConstant(vector, stored)) {
+			// compare the narrow payload in its stored domain
+			ForVector::TryToUnifiedFormat(vector, vdata);
+			approved_tuple_count = ForVector::DispatchStored(vdata.physical_type, [&](auto s) {
+				return SelectStored(vdata, current_sel, approved_tuple_count, static_cast<decltype(s)>(stored));
+			});
 		} else {
-			UnifiedVectorFormat vdata;
 			vector.ToUnifiedFormat(vdata);
-			auto &current_sel = sel.IsSet() ? sel : *FlatVector::IncrementalSelectionVector();
 			approved_tuple_count = Select(vdata, current_sel, approved_tuple_count);
 		}
 		if (approved_tuple_count != before_count) {
@@ -614,6 +638,18 @@ private:
 		}
 	}
 
+	//! Compare a narrow payload against the constant in its stored domain
+	template <class S>
+	void CompareStored(const S *data, S predicate, idx_t span, validity_t *bitmap) {
+		DispatchComparison([&](auto op) { CompareToBitmap<S, decltype(op)>(data, predicate, span, bitmap); });
+	}
+	template <class S>
+	idx_t SelectStored(const UnifiedVectorFormat &vdata, const SelectionVector &sel, idx_t approved_tuple_count,
+	                   S predicate) {
+		return DispatchComparison(
+		    [&](auto op) { return SelectOperation<S, decltype(op)>(vdata, sel, approved_tuple_count, predicate); });
+	}
+
 	void CompareFlat(const_data_ptr_t data, idx_t span, validity_t *bitmap) {
 		DispatchType([&](auto t) {
 			using T = decltype(t);
@@ -664,12 +700,17 @@ private:
 	}
 
 	template <class T, class OP>
-	idx_t SelectOperation(const UnifiedVectorFormat &vdata, const SelectionVector &sel, idx_t approved_tuple_count) {
-		auto predicate = constant.GetValueUnsafe<T>();
+	idx_t SelectOperation(const UnifiedVectorFormat &vdata, const SelectionVector &sel, idx_t approved_tuple_count,
+	                      T predicate) {
 		if (vdata.validity.CannotHaveNull()) {
 			return TemplatedSelect<T, OP, false>(vdata, predicate, sel, approved_tuple_count);
 		}
 		return TemplatedSelect<T, OP, true>(vdata, predicate, sel, approved_tuple_count);
+	}
+
+	template <class T, class OP>
+	idx_t SelectOperation(const UnifiedVectorFormat &vdata, const SelectionVector &sel, idx_t approved_tuple_count) {
+		return SelectOperation<T, OP>(vdata, sel, approved_tuple_count, constant.GetValueUnsafe<T>());
 	}
 
 	template <class T, class OP>
@@ -723,6 +764,9 @@ private:
 	SelectionVector result_sel;
 	idx_t current_capacity = 0;
 	idx_t bitmap_width;
+	//! The constant as an unsigned stored value, absent for non-integers and for negatives (below every stored value)
+	uint64_t stored_constant = 0;
+	bool has_stored_constant = false;
 };
 
 class InFilterExecutor final : public ExpressionFilterExecutor {

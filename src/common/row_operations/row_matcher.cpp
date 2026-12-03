@@ -1,4 +1,5 @@
 #include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/common/vector/for_vector.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
 #include "duckdb/common/row_operations/row_matcher.hpp"
 
@@ -21,18 +22,19 @@ namespace duckdb {
 using ValidityBytes = TupleDataLayout::ValidityBytes;
 
 #if DUCKDB_SMALLER_BINARY(row_matcher_validity)
-template <bool NO_MATCH_SEL, class T, class OP>
+template <bool NO_MATCH_SEL, class T, class OP, class READ_T>
 #else
-template <bool NO_MATCH_SEL, class T, class OP, bool LHS_ALL_VALID, bool RHS_ALL_VALID>
+template <bool NO_MATCH_SEL, class T, class OP, class READ_T, bool LHS_ALL_VALID, bool RHS_ALL_VALID>
 #endif
 static idx_t TemplatedMatchLoop(const TupleDataVectorFormat &lhs_format, SelectionVector &sel, const idx_t count,
                                 const TupleDataLayout &rhs_layout, Vector &rhs_row_locations, const idx_t col_idx,
                                 SelectionVector *no_match_sel, idx_t &no_match_count) {
 	using COMPARISON_OP = ComparisonOperationWrapper<OP>;
 
-	// LHS
+	// LHS; a bool key loads as a byte: the byte under a NULL row is unset, and only valid rows are compared
+	using LOAD_T = typename std::conditional<std::is_same<T, bool>::value, uint8_t, READ_T>::type;
 	const auto &lhs_sel = *lhs_format.unified.sel;
-	const auto lhs_data = UnifiedVectorFormat::GetData<T>(lhs_format.unified);
+	const auto lhs_data = UnifiedVectorFormat::GetData<LOAD_T>(lhs_format.unified);
 	const auto &lhs_validity = lhs_format.unified.validity;
 
 #if DUCKDB_SMALLER_BINARY(row_matcher_validity)
@@ -56,7 +58,7 @@ static idx_t TemplatedMatchLoop(const TupleDataVectorFormat &lhs_format, Selecti
 		const auto &rhs_location = rhs_locations[idx];
 
 		if (COMPARISON_OP::template Operation<T>(
-		        lhs_data[lhs_idx], Load<T>(rhs_location + rhs_offset_in_row),
+		        static_cast<T>(lhs_data[lhs_idx]), Load<T>(rhs_location + rhs_offset_in_row),
 		        LHS_ALL_VALID ? false : !lhs_validity.RowIsValidUnsafe(lhs_idx),
 		        RHS_ALL_VALID ? false
 		                      : !ValidityBytes::RowIsValid(
@@ -70,7 +72,8 @@ static idx_t TemplatedMatchLoop(const TupleDataVectorFormat &lhs_format, Selecti
 	return match_count;
 }
 
-template <bool NO_MATCH_SEL, class T, class OP>
+//! READ_T is the type the probe key is loaded as: a FOR key passes its narrow stored type
+template <bool NO_MATCH_SEL, class T, class OP, class READ_T = T>
 static idx_t TemplatedMatch(Vector &lhs, const TupleDataVectorFormat &lhs_format, SelectionVector &sel,
                             const idx_t count, const TupleDataLayout &rhs_layout, Vector &rhs_row_locations,
                             const idx_t col_idx, const vector<MatchFunction> &child_functions,
@@ -80,24 +83,33 @@ static idx_t TemplatedMatch(Vector &lhs, const TupleDataVectorFormat &lhs_format
 		return TemplatedMatch<NO_MATCH_SEL, T, WIDE_OP>(lhs, lhs_format, sel, count, rhs_layout, rhs_row_locations,
 		                                                col_idx, child_functions, no_match_sel, no_match_count);
 	}
+	if constexpr (std::is_integral<T>::value && std::is_same<READ_T, T>::value) {
+		if (!StorageTypeCompatible<T>(lhs_format.unified.physical_type)) { // a FOR key, at its stored width
+			return ForVector::DispatchStored(lhs_format.unified.physical_type, [&](auto s) {
+				return TemplatedMatch<NO_MATCH_SEL, T, OP, decltype(s)>(lhs, lhs_format, sel, count, rhs_layout,
+				                                                        rhs_row_locations, col_idx, child_functions,
+				                                                        no_match_sel, no_match_count);
+			});
+		}
+	}
 #if DUCKDB_SMALLER_BINARY(row_matcher_validity)
-	return TemplatedMatchLoop<NO_MATCH_SEL, T, OP>(lhs_format, sel, count, rhs_layout, rhs_row_locations, col_idx,
-	                                               no_match_sel, no_match_count);
+	return TemplatedMatchLoop<NO_MATCH_SEL, T, OP, READ_T>(lhs_format, sel, count, rhs_layout, rhs_row_locations,
+	                                                       col_idx, no_match_sel, no_match_count);
 #else
 	if (lhs_format.unified.validity.CannotHaveNull()) {
 		if (rhs_layout.CannotHaveNull()) {
-			return TemplatedMatchLoop<NO_MATCH_SEL, T, OP, true, true>(
+			return TemplatedMatchLoop<NO_MATCH_SEL, T, OP, READ_T, true, true>(
 			    lhs_format, sel, count, rhs_layout, rhs_row_locations, col_idx, no_match_sel, no_match_count);
 		} else {
-			return TemplatedMatchLoop<NO_MATCH_SEL, T, OP, true, false>(
+			return TemplatedMatchLoop<NO_MATCH_SEL, T, OP, READ_T, true, false>(
 			    lhs_format, sel, count, rhs_layout, rhs_row_locations, col_idx, no_match_sel, no_match_count);
 		}
 	} else {
 		if (rhs_layout.CannotHaveNull()) {
-			return TemplatedMatchLoop<NO_MATCH_SEL, T, OP, false, true>(
+			return TemplatedMatchLoop<NO_MATCH_SEL, T, OP, READ_T, false, true>(
 			    lhs_format, sel, count, rhs_layout, rhs_row_locations, col_idx, no_match_sel, no_match_count);
 		} else {
-			return TemplatedMatchLoop<NO_MATCH_SEL, T, OP, false, false>(
+			return TemplatedMatchLoop<NO_MATCH_SEL, T, OP, READ_T, false, false>(
 			    lhs_format, sel, count, rhs_layout, rhs_row_locations, col_idx, no_match_sel, no_match_count);
 		}
 	}
