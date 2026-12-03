@@ -1,5 +1,5 @@
 diff --git a/src/hffs.cpp b/src/hffs.cpp
-index e3b3aec..12dc359 100644
+index 4bc59b6..73edb4b 100644
 --- a/src/hffs.cpp
 +++ b/src/hffs.cpp
 @@ -1,7 +1,9 @@
@@ -13,7 +13,7 @@ index e3b3aec..12dc359 100644
  #include "duckdb/common/path.hpp"
  #include "duckdb/main/secret/secret_manager.hpp"
  #include "duckdb/function/scalar/string_common.hpp"
-@@ -230,7 +232,7 @@ void HuggingFaceFileSystem::ParseListResult(const string &input, vector<string>
+@@ -214,7 +216,7 @@ void HuggingFaceFileSystem::ParseListResult(const string &input, vector<string>
  // - hf://datasets/lhoestq/demo1/**/train/*.parquet
  // - hf://buckets/my-user/my-bucket/train-00000-of-00002.parquet
  // - hf://buckets/my-user/my-bucket/train-*.parquet
@@ -22,7 +22,7 @@ index e3b3aec..12dc359 100644
  	// Ensure the glob pattern is a valid HF url
  	auto parsed_glob_url = HFUrlParse(path);
  	auto first_wildcard_pos = parsed_glob_url.path.find_first_of("*[\\");
-@@ -250,12 +252,12 @@ vector<OpenFileInfo> HuggingFaceFileSystem::Glob(const string &path, FileOpener
+@@ -234,12 +236,12 @@ vector<OpenFileInfo> HuggingFaceFileSystem::Glob(const string &path, FileOpener
  		shared_path = shared_path.substr(0, last_path_slash);
  	}
  
@@ -38,7 +38,7 @@ index e3b3aec..12dc359 100644
  	request_session->TryPublish(captured.snapshot, make_shared_ptr<HTTPRequestSnapshot>(http_params));
  	ParsedHFUrl curr_hf_path = parsed_glob_url;
  	curr_hf_path.path = shared_path;
-@@ -323,35 +325,32 @@ unique_ptr<HTTPResponse> HuggingFaceFileSystem::GetRangeRequest(FileHandle &hand
+@@ -286,35 +288,32 @@ HTTPRequestTarget HuggingFaceFileSystem::ResolveRequestTarget(FileHandle &handle
  }
  
  unique_ptr<HTTPFileHandle> HuggingFaceFileSystem::CreateHandle(const OpenFileInfo &file, FileOpenFlags flags,
@@ -155,7 +155,7 @@ index 6e5a880..2659396 100644
  	return nullptr;
  }
 diff --git a/src/http/httpfs.cpp b/src/http/httpfs.cpp
-index a7fca9a..18ad5f4 100644
+index 2bdd4b6..07eddf9 100644
 --- a/src/http/httpfs.cpp
 +++ b/src/http/httpfs.cpp
 @@ -6,7 +6,8 @@
@@ -168,8 +168,8 @@ index a7fca9a..18ad5f4 100644
  #include "duckdb/common/helper.hpp"
  #include "duckdb/main/http/http_util.hpp"
  #include "duckdb/common/operator/add.hpp"
-@@ -36,11 +37,8 @@ void RangeRequestNotSupportedException::Throw() {
- 	throw HTTPException(MESSAGE);
+@@ -40,11 +41,8 @@ void RangeRequestNotSupportedException::Throw(const string &display_url) {
+ 	throw HTTPException(Exception::ConstructMessage("%s error for HTTP GET to '%s'", MESSAGE, display_url));
  }
  
 -HTTPUtil &HTTPFSUtil::GetHTTPUtil(optional_ptr<FileOpener> opener) {
@@ -182,7 +182,7 @@ index a7fca9a..18ad5f4 100644
  }
  
  void HTTPFSUtil::LogRequest(BaseRequest &request, optional_ptr<HTTPResponse> response) {
-@@ -64,25 +62,20 @@ bool HTTPFSUtil::ShouldRetry(const BaseRequest &request, const HTTPResponse &res
+@@ -80,25 +78,20 @@ void HTTPFSUtil::PrepareAttempt(BaseRequest &request, idx_t attempt, idx_t max_a
  
  struct HTTPParametersInitializer {
  private:
@@ -214,7 +214,7 @@ index a7fca9a..18ad5f4 100644
  		ReadSettings();
  		SetUserAgent();
  		auto settings_reader = CreateSettingsReader();
-@@ -91,28 +84,24 @@ private:
+@@ -107,28 +100,24 @@ private:
  	}
  
  	void ReadSettings() {
@@ -260,7 +260,7 @@ index a7fca9a..18ad5f4 100644
  		    external_cache_enabled.GetValue<bool>()) {
  			result->override_response_cache_policy = true;
  		}
-@@ -126,9 +115,9 @@ private:
+@@ -142,9 +131,9 @@ private:
  
  	SettingLookupResult TryGetSetting(const Identifier &key, Value &value) {
  		if (info) {
@@ -272,7 +272,7 @@ index a7fca9a..18ad5f4 100644
  	}
  
  	void MergeExtraHeaders(const Value &headers) {
-@@ -150,7 +139,7 @@ private:
+@@ -166,7 +155,7 @@ private:
  	}
  
  	void SetUserAgent() {
@@ -281,7 +281,7 @@ index a7fca9a..18ad5f4 100644
  		if (db) {
  			result->user_agent = StringUtil::Format("%s %s", db->config.UserAgent(), DuckDB::SourceID());
  		}
-@@ -160,7 +149,7 @@ private:
+@@ -176,7 +165,7 @@ private:
  		if (!info) {
  			return false;
  		}
@@ -290,7 +290,7 @@ index a7fca9a..18ad5f4 100644
  		auto aliases = db ? S3UrlScheme::GetAliasPrefixes(db->config) : vector<string>();
  		return S3UrlScheme::TryMatch(info->file.path, aliases).has_value();
  	}
-@@ -172,14 +161,13 @@ private:
+@@ -188,14 +177,13 @@ private:
  			s3_secret_types.push_back("http");
  			idx_t secret_type_count = s3_secret_types.size();
  			Value merge_http_secret_into_s3_request;
@@ -308,7 +308,7 @@ index a7fca9a..18ad5f4 100644
  	}
  
  	void ReadSecrets(KeyValueSecretReader &settings_reader) {
-@@ -203,23 +191,22 @@ private:
+@@ -219,23 +207,22 @@ private:
  	}
  
  private:
@@ -339,7 +339,7 @@ index a7fca9a..18ad5f4 100644
  }
  
  unique_ptr<HTTPParams> HTTPFSParams::Clone() const {
-@@ -310,18 +297,18 @@ HTTPObjectVersion HTTPFileHandle::ReadObjectVersion(const HTTPHeaders &headers)
+@@ -326,18 +313,18 @@ HTTPObjectVersion HTTPFileHandle::ReadObjectVersion(const HTTPHeaders &headers)
  }
  
  unique_ptr<HTTPFileHandle> HTTPFileSystem::CreateHandle(const OpenFileInfo &file, FileOpenFlags flags,
@@ -365,7 +365,7 @@ index a7fca9a..18ad5f4 100644
  
  		if (secret_match.HasMatch()) {
  			const auto &kv_secret = secret_match.secret_entry->secret->Cast<KeyValueSecret>();
-@@ -334,17 +321,17 @@ unique_ptr<HTTPFileHandle> HTTPFileSystem::CreateHandle(const OpenFileInfo &file
+@@ -350,17 +337,17 @@ unique_ptr<HTTPFileHandle> HTTPFileSystem::CreateHandle(const OpenFileInfo &file
  	return make_uniq<HTTPFileHandle>(*this, file, flags, std::move(request_session));
  }
  
@@ -387,7 +387,7 @@ index a7fca9a..18ad5f4 100644
  	if (handle->file_not_found) {
  		return nullptr;
  	}
-@@ -570,9 +557,9 @@ FileMetadata HTTPFileSystem::Stats(FileHandle &handle) {
+@@ -595,9 +582,9 @@ FileMetadata HTTPFileSystem::Stats(FileHandle &handle) {
  	return metadata;
  }
  
@@ -399,7 +399,7 @@ index a7fca9a..18ad5f4 100644
  		(void)handle; // suppress warning
  		return true;
  	} catch (...) {
-@@ -584,10 +571,10 @@ bool HTTPFileSystem::CanHandleFile(const string &fpath) {
+@@ -609,10 +596,10 @@ bool HTTPFileSystem::CanHandleFile(const string &fpath) {
  	return fpath.rfind("https://", 0) == 0 || fpath.rfind("http://", 0) == 0;
  }
  
@@ -413,7 +413,7 @@ index a7fca9a..18ad5f4 100644
  		    !setting_val.GetValue<bool>()) {
  			throw InvalidInputException("Globs (`*`) for generic HTTP file is are not supported.\nConsider `SET "
  			                            "allow_asterisks_in_http_paths = true;` to allow this behaviour");
-@@ -608,7 +595,7 @@ bool HTTPFileSystem::TryGetNetworkThroughput(FileHandle &handle, NetworkThroughp
+@@ -633,7 +620,7 @@ bool HTTPFileSystem::TryGetNetworkThroughput(FileHandle &handle, NetworkThroughp
  	return handle.Cast<HTTPFileHandle>().GetNetworkThroughputEstimate(result);
  }
  
@@ -422,7 +422,7 @@ index a7fca9a..18ad5f4 100644
  	return false;
  }
  
-@@ -648,25 +635,19 @@ void HTTPFileSystem::EraseGlobalCacheEntry(const string &path) {
+@@ -673,25 +660,19 @@ void HTTPFileSystem::EraseGlobalCacheEntry(const string &path) {
  }
  
  // Get either the local, global, or no cache depending on settings
@@ -446,14 +446,14 @@ index a7fca9a..18ad5f4 100644
  		return httpfs.GetGlobalCache();
 -	} else if (context && context->IsClient()) {
 -		return context->GetRegisteredState().GetOrCreate<HTTPMetadataCache>("http_cache",
--		                                                                     HTTPMetadataCacheMode::QUERY_LOCAL);
+-		                                                                    HTTPMetadataCacheMode::QUERY_LOCAL);
 +	} else if (context.IsClient()) {
 +		return context.GetRegisteredState().GetOrCreate<HTTPMetadataCache>("http_cache",
 +		                                                                   HTTPMetadataCacheMode::QUERY_LOCAL);
  	}
  	return nullptr;
  }
-@@ -1113,16 +1094,12 @@ void HTTPFileHandle::LoadFileInfo() {
+@@ -1160,16 +1141,12 @@ void HTTPFileHandle::LoadFileInfo() {
  	}
  }
  
@@ -472,7 +472,7 @@ index a7fca9a..18ad5f4 100644
  }
  
  void HTTPFileHandle::InitializeFromCacheEntry(const HTTPMetadataCacheEntry &cache_entry) {
-@@ -1152,26 +1129,21 @@ HTTPMetadataCacheEntry HTTPFileHandle::GetCacheEntry() const {
+@@ -1199,26 +1176,21 @@ HTTPMetadataCacheEntry HTTPFileHandle::GetCacheEntry() const {
  	return result;
  }
  
@@ -507,7 +507,7 @@ index a7fca9a..18ad5f4 100644
  	if (!snapshot_params.state) {
  		snapshot_params.state = make_shared_ptr<HTTPState>();
  	}
-@@ -1179,9 +1151,7 @@ void HTTPFileHandle::InitializeRequestState(const OpenFileInfo &file, optional_p
+@@ -1226,9 +1198,7 @@ void HTTPFileHandle::InitializeRequestState(const OpenFileInfo &file, optional_p
  	auto &http_state = *publication.current.snapshot->Params().state;
  	file_state = http_state.GetFileState(path);
  
@@ -518,7 +518,7 @@ index a7fca9a..18ad5f4 100644
  }
  
  bool HTTPFileHandle::TryInitializeRead(HTTPFileSystem &hfs, optional_ptr<HTTPMetadataCache> cache,
-@@ -1241,10 +1211,10 @@ void HTTPFileHandle::InitializeFileInfo(HTTPFileSystem &hfs, optional_ptr<HTTPMe
+@@ -1288,10 +1258,10 @@ void HTTPFileHandle::InitializeFileInfo(HTTPFileSystem &hfs, optional_ptr<HTTPMe
  	}
  }
  
@@ -533,7 +533,7 @@ index a7fca9a..18ad5f4 100644
  	if (TryInitializeRead(hfs, current_cache, should_write_cache)) {
  		return;
 diff --git a/src/include/hffs.hpp b/src/include/hffs.hpp
-index 11b1e91..6b9f0f4 100644
+index 824874c..1731131 100644
 --- a/src/include/hffs.hpp
 +++ b/src/include/hffs.hpp
 @@ -26,7 +26,7 @@ public:
@@ -545,17 +545,17 @@ index 11b1e91..6b9f0f4 100644
  	bool CanHandleFile(const string &fpath) override {
  		return fpath.rfind("hf://", 0) == 0;
  	}
-@@ -46,8 +46,7 @@ public:
- 	static void ParseListResult(const string &input, vector<string> &files, vector<string> &directories);
+@@ -39,8 +39,7 @@ public:
  
  protected:
+ 	HTTPRequestTarget ResolveRequestTarget(FileHandle &handle, const string &url) override;
 -	unique_ptr<HTTPFileHandle> CreateHandle(const OpenFileInfo &file, FileOpenFlags flags,
 -	                                        optional_ptr<FileOpener> opener) override;
 +	unique_ptr<HTTPFileHandle> CreateHandle(const OpenFileInfo &file, FileOpenFlags flags, Context &context) override;
  
  	static string ListHFRequest(const ParsedHFUrl &url, HTTPRequestSession &session, string &next_page_url);
  
-@@ -56,7 +55,7 @@ private:
+@@ -49,7 +48,7 @@ private:
  	static string GetHFUrl(const ParsedHFUrl &url);
  	static string GetTreeUrl(const ParsedHFUrl &url, idx_t limit);
  	static string GetFileUrl(const ParsedHFUrl &url);
@@ -600,10 +600,10 @@ index 9f71e29..26e563b 100644
  	//! Called by the ClientContext when the current query ends
  	void QueryEnd(ClientContext &context) override {
 diff --git a/src/include/http/httpfs.hpp b/src/include/http/httpfs.hpp
-index 57cc9d6..abcc6bf 100644
+index 459b172..04b7dfe 100644
 --- a/src/include/http/httpfs.hpp
 +++ b/src/include/http/httpfs.hpp
-@@ -61,7 +61,7 @@ public:
+@@ -75,7 +75,7 @@ public:
  
  public:
  	//! Two-phase construction allows subclasses to customize setup
@@ -612,7 +612,7 @@ index 57cc9d6..abcc6bf 100644
  	const HTTPReadConfig &GetReadConfig() const;
  	const HTTPObjectVersion &GetObjectVersion() const;
  
-@@ -82,7 +82,7 @@ protected:
+@@ -96,7 +96,7 @@ protected:
  	virtual HTTPObjectVersion ReadObjectVersion(const HTTPHeaders &headers) const;
  	//! Perform a HEAD request to get the file info (if not yet loaded)
  	void LoadFileInfo();
@@ -621,7 +621,7 @@ index 57cc9d6..abcc6bf 100644
  
  	virtual void InitializeFromCacheEntry(const HTTPMetadataCacheEntry &cache_entry) DUCKDB_EXCLUDES(cache_policy_lock);
  	virtual HTTPMetadataCacheEntry GetCacheEntry() const;
-@@ -96,7 +96,7 @@ private:
+@@ -110,7 +110,7 @@ private:
  	                                                timestamp_t &response_time);
  	HTTPMetadataCacheEntry ReadFileInfo(const HTTPResponse &response, timestamp_t request_time,
  	                                    timestamp_t response_time);
@@ -630,7 +630,7 @@ index 57cc9d6..abcc6bf 100644
  	bool TryInitializeRead(HTTPFileSystem &file_system, optional_ptr<HTTPMetadataCache> cache,
  	                       bool &should_write_cache);
  	void InitializeFileInfo(HTTPFileSystem &file_system, optional_ptr<HTTPMetadataCache> cache,
-@@ -155,7 +155,7 @@ public:
+@@ -169,7 +169,7 @@ public:
  	                                                    timestamp_t response_time);
  
  	//! FileSystem overrides.
@@ -639,7 +639,7 @@ index 57cc9d6..abcc6bf 100644
  
  	void Read(FileHandle &handle, void *buffer, int64_t nr_bytes, idx_t location) override;
  	int64_t Read(FileHandle &handle, void *buffer, int64_t nr_bytes) override;
-@@ -167,14 +167,14 @@ public:
+@@ -181,14 +181,14 @@ public:
  	string GetVersionTag(FileHandle &handle) override;
  	optional<timestamp_t> GetCacheValidUntil(FileHandle &handle) override;
  	FileMetadata Stats(FileHandle &handle) override;
@@ -656,8 +656,8 @@ index 57cc9d6..abcc6bf 100644
  	string GetName() const override;
  	string PathSeparator(const string &path) override;
  
-@@ -201,11 +201,9 @@ protected:
- 	using HTTPErrorCallback = std::function<HTTPException(const HTTPResponse &)>;
+@@ -216,11 +216,9 @@ protected:
+ 	using HTTPSendCallback = std::function<unique_ptr<HTTPResponse>(BaseRequest &)>;
  
  	//! FileSystem extension points used by HTTP handle setup.
 -	unique_ptr<FileHandle> OpenFileExtended(const OpenFileInfo &file, FileOpenFlags flags,
@@ -671,7 +671,7 @@ index 57cc9d6..abcc6bf 100644
  	//! Internal read helpers.
  	bool TryRangeRequest(FileHandle &handle, const string &url, const HTTPHeaders &header_map,
 diff --git a/src/include/http/httpfs_client.hpp b/src/include/http/httpfs_client.hpp
-index 5de576d..afc04b0 100644
+index 9ca3f8a..3a67beb 100644
 --- a/src/include/http/httpfs_client.hpp
 +++ b/src/include/http/httpfs_client.hpp
 @@ -26,8 +26,8 @@ public:
@@ -685,7 +685,7 @@ index 5de576d..afc04b0 100644
  class HTTPState;
  class HTTPFSUtil;
  class HTTPException;
-@@ -100,18 +100,17 @@ public:
+@@ -100,11 +100,10 @@ public:
  	explicit HTTPFSUtil(optional_ptr<DatabaseInstance> db = nullptr);
  
  public:
@@ -700,14 +700,15 @@ index 5de576d..afc04b0 100644
  	unique_ptr<HTTPClient> InitializeClient(HTTPParams &http_params, const string &proto_host_port) override;
  	void LogRequest(BaseRequest &request, optional_ptr<HTTPResponse> response) override;
  	//! S3's 400 RequestTimeout is retryable; core only knows the generic statuses.
- 	bool ShouldRetry(const BaseRequest &request, const HTTPResponse &response) override;
+@@ -113,7 +112,7 @@ public:
+ 	void PrepareAttempt(BaseRequest &request, idx_t attempt, idx_t max_attempts) override;
  	HTTPTransportReusePolicy GetTransportReusePolicy() const override;
  
 -	static HTTPUtil &GetHTTPUtil(optional_ptr<FileOpener> opener);
 +	static HTTPUtil &GetHTTPUtil(Context &context);
  	static const char *GetRequestMethod(RequestType request_type);
- 	static HTTPException GetHTTPStatusError(const HTTPResponse &response, RequestType request_type,
- 	                                        const string &operation, const string &display_url,
+ 	//! Preserve serialized exceptions and report plain request errors as IO errors.
+ 	static void ThrowIfRequestError(const HTTPResponse &response, RequestType request_type, const string &display_url);
 diff --git a/src/include/http/httpfs_curl_client.hpp b/src/include/http/httpfs_curl_client.hpp
 index 4ed5d33..9387565 100644
 --- a/src/include/http/httpfs_curl_client.hpp
@@ -724,7 +725,7 @@ index 4ed5d33..9387565 100644
  class HTTPFSCurlClient;
  
 diff --git a/src/include/s3/s3_auth.hpp b/src/include/s3/s3_auth.hpp
-index e8f5227..cb2c667 100644
+index d6978fc..884b767 100644
 --- a/src/include/s3/s3_auth.hpp
 +++ b/src/include/s3/s3_auth.hpp
 @@ -3,7 +3,8 @@
@@ -766,10 +767,10 @@ index e8f5227..cb2c667 100644
  	                            const S3AuthResolveOptions &options = {});
  	static S3AuthParams Resolve(S3AuthConfig config, const string &file_path);
 diff --git a/src/include/s3/s3_request.hpp b/src/include/s3/s3_request.hpp
-index 7f35bf4..b136251 100644
+index cb12abf..b04f6c7 100644
 --- a/src/include/s3/s3_request.hpp
 +++ b/src/include/s3/s3_request.hpp
-@@ -206,10 +206,10 @@ struct S3RequestExecutor {
+@@ -204,10 +204,10 @@ struct S3RequestExecutor {
  	                                 const RequestCallback &request);
  
  	static bool SetSessionRegion(HTTPRequestSession &session, const string &correct_region, string &previous_region);
@@ -812,7 +813,7 @@ index 62e2c4e..e0cae81 100644
  	static string LegacyURLBehaviorHint();
  };
 diff --git a/src/include/s3/s3fs.hpp b/src/include/s3/s3fs.hpp
-index 2b4bdd6..a5504dd 100644
+index 1b37ddd..bd191de 100644
 --- a/src/include/s3/s3fs.hpp
 +++ b/src/include/s3/s3fs.hpp
 @@ -1,7 +1,8 @@
@@ -854,11 +855,11 @@ index 2b4bdd6..a5504dd 100644
 +	bool DirectoryExists(Context &context, const string &directory) override;
  
  	//! HTTP request overrides.
- 	unique_ptr<HTTPResponse> HeadRequest(FileHandle &handle, const string &s3_url, HTTPHeaders header_map) override;
-@@ -141,19 +142,18 @@ protected:
+ 	HTTPRequestResult HeadRequest(FileHandle &handle, const string &s3_url, HTTPHeaders header_map) override;
+@@ -140,19 +141,18 @@ protected:
  	//! FileSystem extension points for S3 reads, open/list/glob.
- 	void ValidateResponseVersion(HTTPFileHandle &handle, const HTTPReadConfig &read_config,
- 	                             const HTTPResponse &response) override;
+ 	void ValidateResponseVersion(HTTPFileHandle &handle, const HTTPRequestTarget &target,
+ 	                             const HTTPReadConfig &read_config, const HTTPResponse &response) override;
 -	bool ListFilesExtended(const string &directory, const std::function<void(OpenFileInfo &info)> &callback,
 -	                       optional_ptr<FileOpener> opener) override;
 +	bool ListFilesExtended(Context &context, const string &directory,
@@ -883,10 +884,10 @@ index 2b4bdd6..a5504dd 100644
  	                                       const string &body, idx_t key_count, string &result);
  
 diff --git a/src/s3/s3_auth.cpp b/src/s3/s3_auth.cpp
-index bc72f9b..00b0a70 100644
+index 99d5a1b..53994f0 100644
 --- a/src/s3/s3_auth.cpp
 +++ b/src/s3/s3_auth.cpp
-@@ -83,9 +83,9 @@ bool S3AuthRequestOptions::operator==(const S3AuthRequestOptions &other) const {
+@@ -84,9 +84,9 @@ bool S3AuthRequestOptions::operator==(const S3AuthRequestOptions &other) const {
  	       requester_pays == other.requester_pays && user_project == other.user_project;
  }
  
@@ -898,7 +899,7 @@ index bc72f9b..00b0a70 100644
  	return options;
  }
  
-@@ -103,29 +103,14 @@ void S3AuthResolveOptions::ApplyTo(S3AuthConfig &config) const {
+@@ -104,29 +104,14 @@ void S3AuthResolveOptions::ApplyTo(S3AuthConfig &config) const {
  	}
  }
  
@@ -932,7 +933,7 @@ index bc72f9b..00b0a70 100644
  	return Resolve(secret_reader, info.file.path, options);
  }
  
-@@ -322,9 +307,9 @@ bool S3AuthParams::operator==(const S3AuthParams &other) const {
+@@ -323,9 +308,9 @@ bool S3AuthParams::operator==(const S3AuthParams &other) const {
  	       request_options == other.request_options;
  }
  
@@ -945,7 +946,7 @@ index bc72f9b..00b0a70 100644
  
  S3KeyValueReader::S3KeyValueReader(const KeyValueSecretReader &_reader) : reader(_reader) {
 diff --git a/src/s3/s3_delete.cpp b/src/s3/s3_delete.cpp
-index 8c86722..caadbf8 100644
+index a7b080e..220ccfa 100644
 --- a/src/s3/s3_delete.cpp
 +++ b/src/s3/s3_delete.cpp
 @@ -8,6 +8,7 @@
@@ -970,8 +971,8 @@ index 8c86722..caadbf8 100644
 +	auto session = S3RequestExecutor::CreateSession(context, info.file, auth_params);
  	auto request_result = DeleteRequest(*session, S3RequestOperation::DELETE_OBJECT, path, {});
  	auto &res = request_result.response;
- 	if (res->HasRequestError()) {
-@@ -203,16 +204,13 @@ static S3DeleteSecretIdentity GetDeleteSecretIdentity(const string &lookup_type,
+ 	HTTPFSUtil::ThrowIfRequestError(*res, RequestType::DELETE_REQUEST, request_result.context.display_url);
+@@ -200,16 +201,13 @@ static S3DeleteSecretIdentity GetDeleteSecretIdentity(const string &lookup_type,
  	        score};
  }
  
@@ -992,7 +993,7 @@ index 8c86722..caadbf8 100644
  		if (!match.HasMatch()) {
  			result.push_back({type, {}});
  			continue;
-@@ -230,23 +228,20 @@ static string GetDeleteBatchLookupDirectory(const string &path) {
+@@ -227,23 +225,20 @@ static string GetDeleteBatchLookupDirectory(const string &path) {
  	return path.substr(0, slash_pos + 1);
  }
  
@@ -1024,7 +1025,7 @@ index 8c86722..caadbf8 100644
  	string refresh_lookup_directory;
  	optional<S3AuthRefreshIdentity> refresh_identity;
  	if (credential_refresh_enabled && has_refreshable_secret) {
-@@ -299,12 +294,11 @@ S3RequestResult S3FileSystem::RunS3BulkDeleteRequest(HTTPRequestSession &session
+@@ -293,12 +288,11 @@ S3RequestResult S3FileSystem::RunS3BulkDeleteRequest(HTTPRequestSession &session
  	    });
  }
  
@@ -1040,7 +1041,7 @@ index 8c86722..caadbf8 100644
  	if (paths.empty()) {
  		return;
  	}
-@@ -312,8 +306,8 @@ void S3FileSystem::RemoveFiles(const vector<string> &paths, optional_ptr<FileOpe
+@@ -306,8 +300,8 @@ void S3FileSystem::RemoveFiles(const vector<string> &paths, optional_ptr<FileOpe
  	unordered_map<S3DeleteBatchIdentity, vector<S3DeleteBatchEntry>, S3DeleteBatchIdentityHash> delete_batches;
  
  	for (auto &path : paths) {
@@ -1051,7 +1052,7 @@ index 8c86722..caadbf8 100644
  		auto parsed_url = S3Url::Parse(path, auth_params);
  		if (parsed_url.GetObjectVersion().IsSet()) {
  			throw NotImplementedException("%s is only supported for reading",
-@@ -322,9 +316,9 @@ void S3FileSystem::RemoveFiles(const vector<string> &paths, optional_ptr<FileOpe
+@@ -316,9 +310,9 @@ void S3FileSystem::RemoveFiles(const vector<string> &paths, optional_ptr<FileOpe
  
  		S3DeleteBatchUrlInfo url_info = {parsed_url.GetPrefix(), parsed_url.GetBucketHTTPUrl(), auth_params};
  		auto refreshable_http_params = S3RequestExecutor::ReadRefreshableHTTPParams(
@@ -1063,7 +1064,7 @@ index 8c86722..caadbf8 100644
  		auto entry = delete_batches.find(identity);
  		if (entry == delete_batches.end()) {
  			entry = delete_batches.emplace(std::move(identity), vector<S3DeleteBatchEntry>()).first;
-@@ -337,7 +331,7 @@ void S3FileSystem::RemoveFiles(const vector<string> &paths, optional_ptr<FileOpe
+@@ -331,7 +325,7 @@ void S3FileSystem::RemoveFiles(const vector<string> &paths, optional_ptr<FileOpe
  		auto &entries = batch.second;
  		auto maximum_key_count = url_info.auth_params.GetProvider().GetBulkDeleteMaxBatchSize();
  		auto delete_session =
@@ -1072,7 +1073,7 @@ index 8c86722..caadbf8 100644
  		vector<string> keys;
  		keys.reserve(entries.size());
  		for (auto &entry : entries) {
-@@ -381,13 +375,13 @@ void S3FileSystem::RemoveFiles(const vector<string> &paths, optional_ptr<FileOpe
+@@ -372,13 +366,13 @@ void S3FileSystem::RemoveFiles(const vector<string> &paths, optional_ptr<FileOpe
  	}
  }
  
@@ -1091,10 +1092,10 @@ index 8c86722..caadbf8 100644
  
  } // namespace duckdb
 diff --git a/src/s3/s3_list.cpp b/src/s3/s3_list.cpp
-index 317a8b3..5a9191e 100644
+index f7a1e90..84febd7 100644
 --- a/src/s3/s3_list.cpp
 +++ b/src/s3/s3_list.cpp
-@@ -61,8 +61,7 @@ enum GlobType { HIERARCHICAL, LISTING, UNKNOWN };
+@@ -87,8 +87,7 @@ static S3ListRequestResult RequestS3List(EncryptionUtil &encryption_util, HTTPRe
  
  struct S3GlobResult : public LazyMultiFileList {
  public:
@@ -1104,7 +1105,7 @@ index 317a8b3..5a9191e 100644
  
  protected:
  	bool ExpandNextPath() const override;
-@@ -100,11 +99,11 @@ private:
+@@ -125,11 +124,11 @@ private:
  	void AppendMatchingFiles(idx_t count) const;
  
  private:
@@ -1119,7 +1120,7 @@ index 317a8b3..5a9191e 100644
  	mutable bool finished = false;
  	shared_ptr<HTTPRequestSession> request_session;
  	string shared_path;
-@@ -139,22 +138,18 @@ private:
+@@ -164,22 +163,18 @@ private:
  	PrefixResult &result;
  };
  
@@ -1127,8 +1128,8 @@ index 317a8b3..5a9191e 100644
 +S3GlobResult::S3GlobResult(S3FileSystem &fs_p, const string &glob_pattern_p, Context &context,
                             const S3AuthResolveOptions &options)
 -    : LazyMultiFileList(FileOpener::TryGetContext(opener)),
--      context(Context::TryGetClientContext(FileOpener::TryGetContext(opener))), fs(fs_p),
--      glob_pattern(glob_pattern_p), opener(opener) {
+-      context(Context::TryGetClientContext(FileOpener::TryGetContext(opener))), fs(fs_p), glob_pattern(glob_pattern_p),
+-      opener(opener) {
 -	if (!opener) {
 -		throw InternalException("Cannot S3 Glob without FileOpener");
 -	}
@@ -1148,7 +1149,7 @@ index 317a8b3..5a9191e 100644
  
  	// In url compatibility mode, we ignore globs allowing users to query files with the glob chars
  	if (s3_auth_params.GetURLParams().compatibility_mode) {
-@@ -180,7 +175,7 @@ S3GlobResult::S3GlobResult(S3FileSystem &fs_p, const string &glob_pattern_p, opt
+@@ -205,7 +200,7 @@ S3GlobResult::S3GlobResult(S3FileSystem &fs_p, const string &glob_pattern_p, opt
  
  	shared_path = parsed_glob_url.substr(0, first_wildcard_pos);
  
@@ -1157,16 +1158,16 @@ index 317a8b3..5a9191e 100644
  }
  
  bool S3GlobResult::ExpandNextPath() const {
-@@ -209,7 +204,7 @@ bool S3GlobResult::ExpandNextPath() const {
+@@ -234,7 +229,7 @@ bool S3GlobResult::ExpandNextPath() const {
  
- S3ListObjectsV2Result S3GlobResult::Request(const string &path, const string &continuation_token, S3ListMode mode,
-                                             optional_ptr<const string> prefix) const {
+ S3ListRequestResult S3GlobResult::Request(const string &path, const string &continuation_token, S3ListMode mode,
+                                           optional_ptr<const string> prefix) const {
 -	if (context && context->IsInterrupted()) {
 +	if (context.IsInterrupted()) {
  		throw InterruptException();
  	}
- 	return AWSListObjectV2::Request(fs.GetEncryptionUtil(), *request_session, path, continuation_token, mode, {},
-@@ -247,8 +242,7 @@ vector<S3GlobResult::Entry> S3GlobResult::ConvertPage(const S3ListObjectsV2Resul
+ 	return RequestS3List(fs.GetEncryptionUtil(), *request_session, path, continuation_token, mode, {}, prefix);
+@@ -271,8 +266,7 @@ vector<S3GlobResult::Entry> S3GlobResult::ConvertPage(const S3ListObjectsV2Resul
  }
  
  idx_t S3GlobResult::GetConcurrency() const {
@@ -1176,7 +1177,7 @@ index 317a8b3..5a9191e 100644
  	return MinValue<idx_t>(threads, max_list_concurrency);
  }
  
-@@ -273,8 +267,8 @@ void S3GlobResult::AdaptListWindow(const vector<PrefixResult> &results) const {
+@@ -289,8 +283,8 @@ void S3GlobResult::AdaptListWindow(const vector<PrefixResult> &results) const {
  	} else {
  		list_window = MinValue<idx_t>(list_window + 1, GetConcurrency());
  	}
@@ -1187,15 +1188,15 @@ index 317a8b3..5a9191e 100644
  		                   "S3 throttled listing requests for glob \"%s\" - reducing concurrent list requests from "
  		                   "%llu to %llu",
  		                   glob_pattern, static_cast<unsigned long long>(previous_window),
-@@ -301,7 +295,6 @@ void S3GlobResult::PrefetchPrefixes(idx_t limit) const {
- 	if (count == 1) {
- 		results[0].response = ListPrefix(entries[pending[0]]);
+@@ -319,7 +313,6 @@ void S3GlobResult::PrefetchPrefixes(idx_t limit) const {
+ 		// Serial failures do not get the extra reissue reserved for parallel requests.
+ 		results[0].listing.ThrowIfError();
  	} else {
 -		auto client_context = context;
  		TaskExecutor executor(*client_context, TaskSchedulerType::ASYNC);
  		for (idx_t i = 0; i < count; i++) {
  			executor.ScheduleTask(make_uniq<ListPrefixTask>(executor, *this, entries[pending[i]], results[i]));
-@@ -383,7 +376,7 @@ bool S3GlobResult::ShouldInvestigateRecursiveGlob() const {
+@@ -400,7 +393,7 @@ bool S3GlobResult::ShouldInvestigateRecursiveGlob() const {
  		return false;
  	}
  	Value value;
@@ -1204,7 +1205,7 @@ index 317a8b3..5a9191e 100644
  		return true;
  	}
  	return value.GetValue<bool>();
-@@ -442,18 +435,18 @@ void S3GlobResult::AppendMatchingFiles(idx_t count) const {
+@@ -461,18 +454,18 @@ void S3GlobResult::AppendMatchingFiles(idx_t count) const {
  	                      std::make_move_iterator(matched.end()));
  }
  
@@ -1230,7 +1231,7 @@ index 317a8b3..5a9191e 100644
  	string trimmed_dir = directory;
  	auto sep = PathSeparator(trimmed_dir);
  	StringUtil::RTrim(trimmed_dir, sep);
-@@ -464,7 +457,7 @@ bool S3FileSystem::ListFilesExtended(const string &directory, const std::functio
+@@ -483,7 +476,7 @@ bool S3FileSystem::ListFilesExtended(const string &directory, const std::functio
  		                  "use a directory without '?' or path normalization%s",
  		                  hint);
  	}
@@ -1240,7 +1241,7 @@ index 317a8b3..5a9191e 100644
  	if (glob_res->GetExpandResult() == FileExpandResult::NO_FILES) {
  		return false;
 diff --git a/src/s3/s3_request.cpp b/src/s3/s3_request.cpp
-index 2b6fff6..ac73aef 100644
+index a1355c7..d7e0d35 100644
 --- a/src/s3/s3_request.cpp
 +++ b/src/s3/s3_request.cpp
 @@ -16,7 +16,6 @@
@@ -1260,7 +1261,7 @@ index 2b6fff6..ac73aef 100644
  			throw PermissionException(
  			    "Cannot access S3 copy source \"%s\" - file system operations are disabled by configuration",
  			    source_path);
-@@ -475,11 +474,10 @@ static bool IsAuthRefreshStatus(const HTTPResponse &response) {
+@@ -459,11 +458,10 @@ static bool IsAuthRefreshStatus(const HTTPResponse &response) {
  	return response.status == HTTPStatusCode::BadRequest_400 && IsAuthRefreshErrorBody(response.body);
  }
  
@@ -1275,7 +1276,7 @@ index 2b6fff6..ac73aef 100644
  	return S3RefreshableHTTPParams(*params);
  }
  
-@@ -495,30 +493,26 @@ static bool TryRefreshS3SecretForPath(ClientContext &context, const string &path
+@@ -479,30 +477,26 @@ static bool TryRefreshS3SecretForPath(ClientContext &context, const string &path
  	return refreshed_secret;
  }
  
@@ -1312,7 +1313,7 @@ index 2b6fff6..ac73aef 100644
  
  	if (reloaded_auth_params == auth_params && reloaded_http_params == S3RefreshableHTTPParams(http_params)) {
  		return false;
-@@ -529,35 +523,35 @@ static bool ReloadS3AuthMaterial(optional_ptr<FileOpener> opener, const OpenFile
+@@ -513,35 +507,35 @@ static bool ReloadS3AuthMaterial(optional_ptr<FileOpener> opener, const OpenFile
  	return true;
  }
  
@@ -1358,7 +1359,7 @@ index 2b6fff6..ac73aef 100644
  	});
  }
  
-@@ -821,15 +815,16 @@ bool S3RequestExecutor::TryRefreshSession(HTTPRequestSession &session, const S3R
+@@ -766,15 +760,16 @@ bool S3RequestExecutor::TryRefreshSession(HTTPRequestSession &session, const S3R
  		return false;
  	}
  
@@ -1380,8 +1381,8 @@ index 2b6fff6..ac73aef 100644
  		return session.Capture().snapshot->Cast<S3RequestSnapshot>().credential_generation !=
  		       failed_snapshot.credential_generation;
  	}
-@@ -1221,16 +1216,15 @@ HTTPException S3FileSystem::GetHTTPError(FileHandle &handle, const HTTPResponse
- 	                               S3Url::GetDisplayUrl(url, auth_params));
+@@ -1141,16 +1136,15 @@ HTTPException S3RequestUtil::GetError(const S3AuthParams &s3_auth_params, const
+ 	return HTTPFSUtil::GetHTTPStatusError(response, request_type, operation, display_url, extra_text);
  }
  
 -shared_ptr<HTTPRequestSession> S3RequestExecutor::CreateSession(optional_ptr<FileOpener> opener,
@@ -1568,21 +1569,40 @@ index 5a0f329..2d62573 100644
  		REQUIRE(params->GetTransportReuseDomain() == 0);
  	}
 diff --git a/test/unittest/http/hffs_test.cpp b/test/unittest/http/hffs_test.cpp
-index 8e8990a..a87e2e2 100644
+index 2cba6c9..732f291 100644
 --- a/test/unittest/http/hffs_test.cpp
 +++ b/test/unittest/http/hffs_test.cpp
-@@ -4,6 +4,7 @@
+@@ -5,6 +5,7 @@
  #include "http/httpfs_client.hpp"
  #include "s3/mock_s3_server.hpp"
  
 +#include "duckdb.hpp"
  #include "duckdb/common/error_data.hpp"
  
- namespace duckdb {
-@@ -51,7 +52,8 @@ TEST_CASE("Hugging Face list status errors preserve HTTP metadata", "[httpfs][hf
+ #define CPPHTTPLIB_OPENSSL_SUPPORT
+@@ -116,7 +117,8 @@ TEST_CASE("Hugging Face HEAD transport failures retain their logical path withou
+ 		idx_t get_attempts = 0;
+ 	};
+ 	CountingHTTPUtil http_util;
+-	auto params = http_util.InitializeParameters(nullptr, nullptr);
++	DuckDB db(nullptr);
++	auto params = http_util.InitializeParameters(db.instance->GetContext(), nullptr);
+ 	auto &httpfs_params = params->Cast<HTTPFSParams>();
+ 	httpfs_params.retries = 2;
+ 	httpfs_params.retry_wait_ms = 0;
+@@ -130,7 +132,7 @@ TEST_CASE("Hugging Face HEAD transport failures retain their logical path withou
+ 	HuggingFaceFileSystem fs;
+ 	HFFileHandle handle(fs, std::move(url), file, FileFlags::FILE_FLAGS_READ, std::move(session));
+ 	REQUIRE_THROWS_MATCHES(
+-	    handle.Initialize(file, nullptr), std::exception,
++	    handle.Initialize(file, db.instance->GetContext()), std::exception,
+ 	    ExceptionMatches(ExceptionType::IO,
+ 	                     Catch::Contains("error for HTTP HEAD to 'hf://datasets/test/repo/file.bin'")));
+ 	CHECK(http_util.head_attempts == 3);
+@@ -142,7 +144,8 @@ TEST_CASE("Hugging Face list status errors preserve HTTP metadata", "[httpfs][hf
  	config.failures.transient_get_failures = 1;
  	MockS3Server server(std::move(config));
- 	HTTPFSUtil http_util;
+ 	HFListHTTPUtil http_util;
 -	auto params = http_util.InitializeParameters(nullptr, nullptr);
 +	DuckDB db(nullptr);
 +	auto params = http_util.InitializeParameters(db.instance->GetContext(), nullptr);
@@ -1619,7 +1639,7 @@ index 639ca00..b1f50d9 100644
  	return buffer;
  }
 diff --git a/test/unittest/http/positional_read_test.cpp b/test/unittest/http/positional_read_test.cpp
-index 3e3c15f..f83d635 100644
+index 3f4f620..eb94c1e 100644
 --- a/test/unittest/http/positional_read_test.cpp
 +++ b/test/unittest/http/positional_read_test.cpp
 @@ -76,7 +76,7 @@ static ReadOutcome TryReadHandle(Connection &con, FileHandle &handle, idx_t offs
@@ -1640,26 +1660,47 @@ index 3e3c15f..f83d635 100644
  	result.resize(NumericCast<idx_t>(read_count));
  	return result;
  }
-@@ -620,11 +620,10 @@ TEST_CASE("explicit S3 versions reject writes deletes and wildcard globs before
- 	REQUIRE_THROWS_WITH(fs.RemoveFile(path), Catch::Contains("s3_version_id is only supported for reading"));
- 	REQUIRE_THROWS_WITH(fs.RemoveFiles({server.S3Path(), path}),
- 	                    Catch::Contains("s3_version_id is only supported for reading"));
--	REQUIRE_THROWS_WITH(
--	    fs.Glob("s3://refresh-bucket/*.bin?s3_version_id=user-version", FileGlobOptions::ALLOW_EMPTY, nullptr),
--	    Catch::Contains("s3_version_id parameter cannot be used with glob patterns"));
-+	REQUIRE_THROWS_WITH(fs.Glob("s3://refresh-bucket/*.bin?s3_version_id=user-version", FileGlobOptions::ALLOW_EMPTY),
-+	                    Catch::Contains("s3_version_id parameter cannot be used with glob patterns"));
- 	REQUIRE(server.Observations().empty());
--	auto files = fs.Glob(path, FileGlobOptions::ALLOW_EMPTY, nullptr)->GetAllFiles();
-+	auto files = fs.Glob(path, FileGlobOptions::ALLOW_EMPTY)->GetAllFiles();
- 	REQUIRE(files.size() == 1);
- 	REQUIRE(files[0].path == path);
- 	REQUIRE(server.Observations().empty());
 diff --git a/test/unittest/http/range_read_test.cpp b/test/unittest/http/range_read_test.cpp
-index 6c9b4d6..3e7c90f 100644
+index 7ab4b3f..b28111c 100644
 --- a/test/unittest/http/range_read_test.cpp
 +++ b/test/unittest/http/range_read_test.cpp
-@@ -295,11 +295,11 @@ TEST_CASE("HTTP cached downloads retain an existing handle's ETag condition", "[
+@@ -6,7 +6,7 @@
+ #include "http/httpfs.hpp"
+ #include "duckdb/common/error_data.hpp"
+ #include "duckdb/common/string_util.hpp"
+-#include "duckdb/main/client_context_file_opener.hpp"
++#include "duckdb/common/file_lookup_info.hpp"
+ #include "duckdb/main/config.hpp"
+ #include "duckdb/main/http/http_retry_budget.hpp"
+ #include "duckdb/main/secret/secret_manager.hpp"
+@@ -201,13 +201,13 @@ static void RunSuccessfulShortResponse(const string &scheme) {
+ 		url.endpoint = "http://" + server.Endpoint();
+ 		url.repository = "test/repo";
+ 		url.path = "/file.bin";
+-		ClientContextFileOpener opener(con.context->GetContext());
+-		FileOpenerInfo info = {display_url};
+-		auto session = HTTPRequestSession::Create(&opener, &info);
++		auto &context = con.context->GetContext();
++		FileLookupInfo info = {display_url};
++		auto session = HTTPRequestSession::Create(context, &info);
+ 		HuggingFaceFileSystem fs;
+ 		HFFileHandle handle(fs, std::move(url), info.file, FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_DIRECT_IO,
+ 		                    std::move(session));
+-		handle.Initialize(info.file, &opener);
++		handle.Initialize(info.file, context);
+ 		outcome = HTTPTestHelper::TryReadHandle(con, handle, READ_OFFSET, READ_LENGTH);
+ 	} else {
+ 		display_url = scheme == "s3" ? server.S3Path() : server.HTTPPath();
+@@ -647,7 +647,7 @@ TEST_CASE("HTTP GET request errors take precedence over precondition failures",
+ 			handle->file_system.Cast<HTTPFileSystem>().FullDownload(hfh, hfh.GetReadConfig(), write_cache);
+ 		} else {
+ 			char buffer;
+-			handle->Read(QueryContext(*con.context), &buffer, 1, 0);
++			handle->Read(*con.context, &buffer, 1, 0);
+ 		}
+ 	};
+ 	auto type = request_error ? ExceptionType::IO : ExceptionType::HTTP;
+@@ -718,11 +718,11 @@ TEST_CASE("HTTP cached downloads retain an existing handle's ETag condition", "[
  		bool write_cache = false;
  		new_handle->file_system.Cast<HTTPFileSystem>().FullDownload(new_http, new_http.GetReadConfig(), write_cache);
  		string data(5, '?');
@@ -1810,7 +1851,7 @@ index ebc98ed..a84d9be 100644
  				auto buffer = handle->Read(16, 0);
  				buffer.CopyTo(data_ptr_cast(&data[0]), data.size());
 diff --git a/test/unittest/s3/s3_file_credentials_test.cpp b/test/unittest/s3/s3_file_credentials_test.cpp
-index c4be336..6ef575e 100644
+index 3e42089..0f7cf7d 100644
 --- a/test/unittest/s3/s3_file_credentials_test.cpp
 +++ b/test/unittest/s3/s3_file_credentials_test.cpp
 @@ -21,7 +21,6 @@
@@ -1953,7 +1994,7 @@ index c4be336..6ef575e 100644
  		GovernedHost::Get().Apply(table_credentials, file);
  		REQUIRE_THROWS(FileSystem::GetFileSystem(*other.context).OpenFile(file, FileFlags::FILE_FLAGS_READ));
 diff --git a/test/unittest/s3/s3_refresh_test.cpp b/test/unittest/s3/s3_refresh_test.cpp
-index 864ca42..a22587a 100644
+index 864ca42..0ba55c0 100644
 --- a/test/unittest/s3/s3_refresh_test.cpp
 +++ b/test/unittest/s3/s3_refresh_test.cpp
 @@ -13,7 +13,6 @@
@@ -1973,22 +2014,51 @@ index 864ca42..a22587a 100644
  		                                       REQUIRE(buffer == object_data.substr(0, buffer.size()));
  	                                       });
  	REQUIRE(MockS3HasObservation(observations, "GET", S3TestHelper::STALE_KEY_ID, 403));
-@@ -92,13 +91,13 @@ static void RunRangeRefreshScenario(const string &client_implementation, bool co
- 		    const idx_t first_offset = 7;
- 		    const idx_t first_read_size = 9;
- 		    string first_buffer(first_read_size, '\0');
--		    handle->Read(QueryContext(*con.context), &first_buffer[0], first_read_size, first_offset);
-+		    handle->Read(*con.context, &first_buffer[0], first_read_size, first_offset);
- 		    REQUIRE(first_buffer == object_data.substr(first_offset, first_read_size));
+@@ -82,25 +81,25 @@ static void RunFullGetRefreshScenario(const string &client_implementation, bool
+ }
  
- 		    const idx_t second_offset = 20;
- 		    const idx_t second_read_size = 5;
- 		    string second_buffer(second_read_size, '\0');
+ static void RunRangeRefreshScenario(const string &client_implementation, bool connection_caching) {
+-	auto observations = RunRefreshScenario(
+-	    MockS3RefreshTarget::RANGE_GET, client_implementation, connection_caching,
+-	    [](Connection &con, const string &object_data) {
+-		    auto &fs = FileSystem::GetFileSystem(*con.context);
+-		    auto handle =
+-		        fs.OpenFile(S3TestHelper::S3_PATH, FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_DIRECT_IO);
+-
+-		    const idx_t first_offset = 7;
+-		    const idx_t first_read_size = 9;
+-		    string first_buffer(first_read_size, '\0');
+-		    handle->Read(QueryContext(*con.context), &first_buffer[0], first_read_size, first_offset);
+-		    REQUIRE(first_buffer == object_data.substr(first_offset, first_read_size));
+-
+-		    const idx_t second_offset = 20;
+-		    const idx_t second_read_size = 5;
+-		    string second_buffer(second_read_size, '\0');
 -		    handle->Read(QueryContext(*con.context), &second_buffer[0], second_read_size, second_offset);
-+		    handle->Read(*con.context, &second_buffer[0], second_read_size, second_offset);
- 		    REQUIRE(second_buffer == object_data.substr(second_offset, second_read_size));
- 	    });
+-		    REQUIRE(second_buffer == object_data.substr(second_offset, second_read_size));
+-	    });
++	auto observations =
++	    RunRefreshScenario(MockS3RefreshTarget::RANGE_GET, client_implementation, connection_caching,
++	                       [](Connection &con, const string &object_data) {
++		                       auto &fs = FileSystem::GetFileSystem(*con.context);
++		                       auto handle = fs.OpenFile(S3TestHelper::S3_PATH,
++		                                                 FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_DIRECT_IO);
++
++		                       const idx_t first_offset = 7;
++		                       const idx_t first_read_size = 9;
++		                       string first_buffer(first_read_size, '\0');
++		                       handle->Read(*con.context, &first_buffer[0], first_read_size, first_offset);
++		                       REQUIRE(first_buffer == object_data.substr(first_offset, first_read_size));
++
++		                       const idx_t second_offset = 20;
++		                       const idx_t second_read_size = 5;
++		                       string second_buffer(second_read_size, '\0');
++		                       handle->Read(*con.context, &second_buffer[0], second_read_size, second_offset);
++		                       REQUIRE(second_buffer == object_data.substr(second_offset, second_read_size));
++	                       });
  	REQUIRE(MockS3HasObservation(observations, "GET", S3TestHelper::STALE_KEY_ID, 403, "bytes=7-15"));
+ 	REQUIRE(MockS3HasObservation(observations, "GET", S3TestHelper::FRESH_KEY_ID, 206, "bytes=7-15"));
+ 	REQUIRE(MockS3HasObservation(observations, "GET", S3TestHelper::FRESH_KEY_ID, 206, "bytes=20-24"));
 @@ -114,7 +113,7 @@ static void RunPutRefreshScenario(const string &client_implementation, bool conn
  		    auto handle =
  		        fs.OpenFile(S3TestHelper::S3_PATH, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
@@ -2051,10 +2121,10 @@ index 864ca42..a22587a 100644
  				    });
  				REQUIRE(observations.size() >= 2);
 diff --git a/test/unittest/s3/s3_request_test.cpp b/test/unittest/s3/s3_request_test.cpp
-index bc4b437..f15e565 100644
+index a06e01b..b7cfcd9 100644
 --- a/test/unittest/s3/s3_request_test.cpp
 +++ b/test/unittest/s3/s3_request_test.cpp
-@@ -21,7 +21,6 @@
+@@ -22,7 +22,6 @@
  #include "duckdb/common/multi_file/multi_file_list.hpp"
  #include "duckdb/common/string_util.hpp"
  #include "duckdb/main/client_context.hpp"
@@ -2062,7 +2132,7 @@ index bc4b437..f15e565 100644
  #include "duckdb/main/secret/secret.hpp"
  
  #include <new>
-@@ -112,7 +111,7 @@ static void RunChunkedFullGetScenario(const string &client_implementation) {
+@@ -113,7 +112,7 @@ static void RunChunkedFullGetScenario(const string &client_implementation) {
  	auto &fs = FileSystem::GetFileSystem(*con.context);
  	auto handle = fs.OpenFile(S3TestHelper::S3_PATH, FileFlags::FILE_FLAGS_READ);
  	string result(object_data.size(), '\0');
@@ -2071,7 +2141,7 @@ index bc4b437..f15e565 100644
  	REQUIRE(result == object_data);
  	S3TestHelper::RequireQueryOk(con, "COMMIT");
  
-@@ -224,10 +223,10 @@ CREATE SECRET normalized_endpoint (
+@@ -225,7 +224,7 @@ CREATE SECRET normalized_endpoint (
  	{
  		auto handle = fs.OpenFile(S3TestHelper::S3_PATH, FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_DIRECT_IO);
  		char result;
@@ -2079,12 +2149,8 @@ index bc4b437..f15e565 100644
 +		handle->Read(*con.context, &result, 1, 0);
  		REQUIRE(result == server.ObjectData()[0]);
  	}
--	auto glob_result = fs.Glob("s3://refresh-bucket/*.bin", FileGlobOptions::ALLOW_EMPTY, nullptr);
-+	auto glob_result = fs.Glob("s3://refresh-bucket/*.bin", FileGlobOptions::ALLOW_EMPTY);
- 	REQUIRE(glob_result->GetAllFiles().size() == 2);
- 	S3TestHelper::WriteSinglePutPayload(con);
- 	auto legacy_endpoint = server.Endpoint() + "//gateway/base/";
-@@ -413,7 +412,7 @@ CREATE SECRET s3_region_redirect (
+ 	auto glob_result = fs.Glob("s3://refresh-bucket/*.bin", FileGlobOptions::ALLOW_EMPTY);
+@@ -414,7 +413,7 @@ CREATE SECRET s3_region_redirect (
  		// the whole object, not just its start: a size taken from the region probe's range would truncate it
  		REQUIRE(handle->GetFileSize() == server.ObjectData().size());
  		string result(server.ObjectData().size(), '\0');
@@ -2093,16 +2159,7 @@ index bc4b437..f15e565 100644
  		REQUIRE(result == server.ObjectData());
  		S3TestHelper::RequireQueryOk(con, "COMMIT");
  	}
-@@ -504,7 +503,7 @@ CREATE SECRET gcs_hmac (
- 	const string gcs_path = "gcs://refresh-bucket/object.bin";
- 	auto &fs = FileSystem::GetFileSystem(*con.context);
- 	S3TestHelper::RequireQueryOk(con, "BEGIN TRANSACTION");
--	auto glob_result = fs.Glob("gcs://refresh-bucket/*.bin", FileGlobOptions::ALLOW_EMPTY, nullptr);
-+	auto glob_result = fs.Glob("gcs://refresh-bucket/*.bin", FileGlobOptions::ALLOW_EMPTY);
- 	auto listed_files = glob_result->GetAllFiles();
- 	REQUIRE(listed_files.size() == 1);
- 	REQUIRE(listed_files[0].extended_info);
-@@ -516,7 +515,7 @@ CREATE SECRET gcs_hmac (
+@@ -517,7 +516,7 @@ CREATE SECRET gcs_hmac (
  		auto handle = fs.OpenFile(file, FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_DIRECT_IO);
  		REQUIRE(handle);
  		char result;
@@ -2111,7 +2168,7 @@ index bc4b437..f15e565 100644
  		REQUIRE(result == server.ObjectData()[offset]);
  		S3TestHelper::RequireQueryOk(con, "COMMIT");
  	};
-@@ -581,7 +580,7 @@ static void RunGCSBearerRequestScenario(const string &client_implementation) {
+@@ -582,7 +581,7 @@ static void RunGCSBearerRequestScenario(const string &client_implementation) {
  	auto handle = fs.OpenFile(gcs_path, FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_DIRECT_IO);
  	REQUIRE(handle);
  	char result;
@@ -2120,7 +2177,7 @@ index bc4b437..f15e565 100644
  	REQUIRE(result == server.ObjectData()[0]);
  	handle.reset();
  
-@@ -947,8 +946,8 @@ static void RunDirectDeleteErrorScenario(const string &client_implementation) {
+@@ -960,8 +959,8 @@ static void RunDirectDeleteErrorScenario(const string &client_implementation, bo
  
  static S3AuthParams ReadSecretAuthParams(Connection &con, KeyValueSecret &secret,
                                           const string &path = "s3://bucket/key") {
@@ -2131,7 +2188,20 @@ index bc4b437..f15e565 100644
  	S3AuthResolveOptions options;
  	options.enable_deprecated_url_parameters = true;
  	return S3AuthResolver::Resolve(secret_reader, path, options);
-@@ -2275,8 +2274,8 @@ TEST_CASE("S3 malformed response cleanup does not require retry admission", "[ht
+@@ -2352,9 +2351,9 @@ TEST_CASE("S3 repairs returned authentication failures but not exceptions", "[ht
+ 	S3TestHelper::RequireQueryOk(con, "SET http_retries=2");
+ 	S3TestHelper::RequireQueryOk(con, "SET http_retry_wait_ms=0");
+ 	S3TestHelper::RequireQueryOk(con, "BEGIN TRANSACTION");
+-	ClientContextFileOpener opener(con.context->GetContext());
+-	FileOpenerInfo info {S3TestHelper::S3_PATH};
+-	auto session = S3RequestExecutor::CreateSession(opener, info.file, S3AuthResolver::Resolve(opener, info));
++	auto &context = con.context->GetContext();
++	FileLookupInfo info {S3TestHelper::S3_PATH};
++	auto session = S3RequestExecutor::CreateSession(context, info.file, S3AuthResolver::Resolve(context, info));
+ 	auto initial = session->Capture().snapshot;
+ 	::AESStateSSLFactory encryption_util;
+ 	S3RequestSpec spec {S3TestHelper::S3_PATH, S3RequestOperation::GET_OBJECT, {}, "", "", ""};
+@@ -2414,8 +2413,8 @@ TEST_CASE("S3 malformed response cleanup does not require retry admission", "[ht
  			Connection con(db);
  			HTTPTestHelper::Configure(db, con, retries, client, true);
  			HTTPTestHelper::RequireQueryOk(con, "BEGIN TRANSACTION");
@@ -2142,19 +2212,37 @@ index bc4b437..f15e565 100644
  			                                                ResolveTestAuth(TestAuthConfig()));
  			::AESStateSSLFactory encryption_util;
  			S3RequestSpec spec {"s3://bucket/key", S3RequestOperation::LIST_OBJECTS, {}, "", "", ""};
+@@ -2999,7 +2998,7 @@ TEST_CASE("S3 range failures do not fall back or expose URL credentials", "[http
+ 		auto path = string(S3TestHelper::S3_PATH) + "?s3_secret_access_key=private-parameter";
+ 		auto handle = fs.OpenFile(path, FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_DIRECT_IO);
+ 		char buffer;
+-		handle->Read(QueryContext(*con.context), &buffer, 1, 0);
++		handle->Read(*con.context, &buffer, 1, 0);
+ 	};
+ 	auto expected = StringUtil::Format("%s error for HTTP GET to '%s'", RangeRequestNotSupportedException::MESSAGE,
+ 	                                   S3TestHelper::S3_PATH);
+@@ -3032,7 +3031,7 @@ TEST_CASE("S3 response validation uses the sanitized display path", "[httpfs][s3
+ 			handle->file_system.Cast<HTTPFileSystem>().FullDownload(hfh, hfh.GetReadConfig(), write_cache);
+ 		} else {
+ 			char buffer;
+-			handle->Read(QueryContext(*con.context), &buffer, 1, 0);
++			handle->Read(*con.context, &buffer, 1, 0);
+ 		}
+ 	};
+ 	REQUIRE_THROWS_MATCHES(
 diff --git a/test/unittest/s3/s3_retry_test.cpp b/test/unittest/s3/s3_retry_test.cpp
-index c21eb4a..f69a0de 100644
+index 3cf2733..65c5346 100644
 --- a/test/unittest/s3/s3_retry_test.cpp
 +++ b/test/unittest/s3/s3_retry_test.cpp
-@@ -11,7 +11,6 @@
+@@ -13,7 +13,6 @@
  #include "duckdb/common/file_system.hpp"
  #include "duckdb/common/multi_file/multi_file_list.hpp"
  #include "duckdb/common/string_util.hpp"
 -#include "duckdb/main/client_context_file_opener.hpp"
+ #include "duckdb/main/config.hpp"
  #include "duckdb/main/http/http_retry_budget.hpp"
  
- namespace duckdb {
-@@ -192,7 +191,7 @@ static void RunRecoveringCompletionFaultScenario(const string &client_implementa
+@@ -197,7 +196,7 @@ static void RunRecoveringCompletionFaultScenario(const string &client_implementa
  	S3TestHelper::RequireQueryOk(con, "BEGIN TRANSACTION");
  	auto handle = OpenWriter(con);
  	auto payload = MultipartPayload();
@@ -2163,7 +2251,7 @@ index c21eb4a..f69a0de 100644
  	handle->Close();
  	handle.reset();
  	S3TestHelper::RequireQueryOk(con, "COMMIT");
-@@ -230,7 +229,7 @@ static void RunFailedCompletionFaultScenario(const string &client_implementation
+@@ -235,7 +234,7 @@ static void RunFailedCompletionFaultScenario(const string &client_implementation
  	S3TestHelper::RequireQueryOk(con, "BEGIN TRANSACTION");
  	auto handle = OpenWriter(con);
  	auto payload = MultipartPayload();
@@ -2172,7 +2260,7 @@ index c21eb4a..f69a0de 100644
  	ErrorData error;
  	auto first_error = RequireError([&]() { handle->Sync(); }, error);
  	auto second_error = RequireError([&]() { handle->Close(); });
-@@ -428,7 +427,7 @@ static void RunTransientGetRetryScenario(const string &client_implementation) {
+@@ -433,7 +432,7 @@ static void RunTransientGetRetryScenario(const string &client_implementation) {
  	auto &fs = FileSystem::GetFileSystem(*con.context);
  	auto handle = fs.OpenFile(S3TestHelper::S3_PATH, FileFlags::FILE_FLAGS_READ);
  	string buffer(8, '\0');
@@ -2181,7 +2269,7 @@ index c21eb4a..f69a0de 100644
  	REQUIRE(buffer == object_data.substr(0, buffer.size()));
  	S3TestHelper::RequireQueryOk(con, "COMMIT");
  
-@@ -462,7 +461,7 @@ static void RunSharedReadBudgetScenario(const string &client, bool range, bool c
+@@ -467,7 +466,7 @@ static void RunSharedReadBudgetScenario(const string &client, bool range, bool c
  		auto flags = range ? FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_DIRECT_IO : FileFlags::FILE_FLAGS_READ;
  		auto handle = fs.OpenFile(S3TestHelper::S3_PATH, flags);
  		string buffer(8, '\0');
@@ -2190,7 +2278,7 @@ index c21eb4a..f69a0de 100644
  		REQUIRE(buffer == data.substr(7, buffer.size()));
  	};
  	if (failures > retries) {
-@@ -641,7 +640,7 @@ static void RunMultipartInitializationThrottleScenario(const string &client_impl
+@@ -646,7 +645,7 @@ static void RunMultipartInitializationThrottleScenario(const string &client_impl
  	S3TestHelper::RequireQueryOk(con, "BEGIN TRANSACTION");
  	auto handle = OpenWriter(con);
  	auto payload = MultipartPayload();
@@ -2199,7 +2287,7 @@ index c21eb4a..f69a0de 100644
  	handle->Close();
  	handle.reset();
  	S3TestHelper::RequireQueryOk(con, "COMMIT");
-@@ -667,8 +666,8 @@ static void RunMultipartInitializationThrottleExhaustedScenario(const string &cl
+@@ -672,8 +671,8 @@ static void RunMultipartInitializationThrottleExhaustedScenario(const string &cl
  	S3TestHelper::RequireQueryOk(con, "BEGIN TRANSACTION");
  	auto handle = OpenWriter(con);
  	auto payload = MultipartPayload();
@@ -2210,7 +2298,7 @@ index c21eb4a..f69a0de 100644
  	auto second_error = RequireError([&]() { handle->Close(); });
  	REQUIRE(second_error == first_error);
  	handle.reset();
-@@ -694,7 +693,7 @@ static void RunMultipartInitFailureNotRetriedScenario(const string &client_imple
+@@ -699,7 +698,7 @@ static void RunMultipartInitFailureNotRetriedScenario(const string &client_imple
  	S3TestHelper::RequireQueryOk(con, "BEGIN TRANSACTION");
  	auto handle = OpenWriter(con);
  	auto payload = MultipartPayload();
@@ -2219,7 +2307,7 @@ index c21eb4a..f69a0de 100644
  	handle.reset();
  	S3TestHelper::RequireQueryOk(con, "ROLLBACK");
  
-@@ -777,7 +776,7 @@ static void RunCompletionRefreshThenRetryScenario(const string &client_implement
+@@ -782,7 +781,7 @@ static void RunCompletionRefreshThenRetryScenario(const string &client_implement
  	S3TestHelper::RequireQueryOk(con, "BEGIN TRANSACTION");
  	auto handle = OpenWriter(con);
  	auto payload = MultipartPayload();
@@ -2228,7 +2316,7 @@ index c21eb4a..f69a0de 100644
  	handle->Close();
  	handle.reset();
  	S3TestHelper::RequireQueryOk(con, "COMMIT");
-@@ -1138,10 +1137,10 @@ static void RunThrottledListSignalTest(const string &client_implementation, idx_
+@@ -1151,10 +1150,10 @@ static void RunThrottledListSignalTest(const string &client_implementation, idx_
  	ConfigureListRetryTest(db, con, server, client_implementation, 2);
  
  	S3TestHelper::RequireQueryOk(con, "BEGIN TRANSACTION");
@@ -2244,7 +2332,7 @@ index c21eb4a..f69a0de 100644
  	auto result = AWSListObjectV2::Request(encryption_util, *session, "s3://refresh-bucket/", "", S3ListMode::FLAT);
  
 diff --git a/test/unittest/s3/s3_sse_test.cpp b/test/unittest/s3/s3_sse_test.cpp
-index 1e6d948..4c28106 100644
+index fa45f93..4c28106 100644
 --- a/test/unittest/s3/s3_sse_test.cpp
 +++ b/test/unittest/s3/s3_sse_test.cpp
 @@ -11,7 +11,6 @@
@@ -2273,15 +2361,6 @@ index 1e6d948..4c28106 100644
  	handle->Close();
  }
  
-@@ -212,7 +211,7 @@ static void RunSSECustomerMatrix(const string &client_implementation) {
- 	WriteObject(con, S3TestHelper::S3_PATH, 32);
- 	S3TestHelper::RequireQueryOk(con, "SET s3_uploader_max_filesize='50GB'");
- 	WriteObject(con, S3TestHelper::S3_PATH, 10ULL * 1024ULL * 1024ULL + 1);
--	auto glob_result = fs.Glob("s3://refresh-bucket/*.bin", FileGlobOptions::ALLOW_EMPTY, nullptr);
-+	auto glob_result = fs.Glob("s3://refresh-bucket/*.bin", FileGlobOptions::ALLOW_EMPTY);
- 	REQUIRE(glob_result->GetAllFiles().size() == 1);
- 	fs.RemoveFile(S3TestHelper::S3_PATH);
- 	fs.RemoveFiles({S3TestHelper::S3_PATH, "s3://refresh-bucket/another.bin"});
 @@ -220,7 +219,7 @@ static void RunSSECustomerMatrix(const string &client_implementation) {
  		auto handle =
  		    fs.OpenFile(S3TestHelper::S3_PATH, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
@@ -2325,10 +2404,10 @@ index 67ea199..eda1483 100644
  }
  
 diff --git a/test/unittest/s3/s3_upload_lifecycle_test.cpp b/test/unittest/s3/s3_upload_lifecycle_test.cpp
-index 7bb6c28..bb584ed 100644
+index 0d43361..b6260b6 100644
 --- a/test/unittest/s3/s3_upload_lifecycle_test.cpp
 +++ b/test/unittest/s3/s3_upload_lifecycle_test.cpp
-@@ -83,8 +83,7 @@ struct S3UploadLifecycleTest {
+@@ -86,8 +86,7 @@ struct S3UploadLifecycleTest {
  		auto payload = MultipartPayload();
  		ErrorData primary_error;
  		auto first_error = RequireError(
@@ -2338,7 +2417,7 @@ index 7bb6c28..bb584ed 100644
  		RequireStableError(*handle, first_error);
  		auto abort_error = RequireError([&]() { handle->AbortWrite(); });
  		REQUIRE(abort_error == first_error);
-@@ -120,7 +119,7 @@ struct S3UploadLifecycleTest {
+@@ -123,7 +122,7 @@ struct S3UploadLifecycleTest {
  		S3TestHelper::RequireQueryOk(con, "BEGIN TRANSACTION");
  		auto handle = OpenWriter(con);
  		auto payload = MultipartPayload();
@@ -2347,7 +2426,7 @@ index 7bb6c28..bb584ed 100644
  		auto first_error = RequireError([&]() { handle->Sync(); });
  		RequireStableError(*handle, first_error);
  		REQUIRE(StringUtil::Contains(first_error, "InternalError"));
-@@ -155,7 +154,7 @@ struct S3UploadLifecycleTest {
+@@ -159,7 +158,7 @@ struct S3UploadLifecycleTest {
  		S3TestHelper::RequireQueryOk(con, "BEGIN TRANSACTION");
  		auto handle = OpenWriter(con);
  		auto payload = MultipartPayload();
@@ -2356,7 +2435,7 @@ index 7bb6c28..bb584ed 100644
  		auto first_error = RequireError([&]() { handle->Sync(); });
  		RequireStableError(*handle, first_error);
  		auto abort_error = RequireError([&]() { handle->AbortWrite(); });
-@@ -199,8 +198,8 @@ struct S3UploadLifecycleTest {
+@@ -207,8 +206,8 @@ struct S3UploadLifecycleTest {
  		S3TestHelper::RequireQueryOk(con, "BEGIN TRANSACTION");
  		auto handle = OpenWriter(con);
  		auto payload = MultipartPayload();
@@ -2366,8 +2445,8 @@ index 7bb6c28..bb584ed 100644
 +		    RequireError([&]() { handle->Write(*con.context, data_ptr_cast(payload.data()), payload.size()); });
  		RequireStableError(*handle, first_error);
  		REQUIRE(StringUtil::Contains(first_error, error_fragment));
- 		handle.reset();
-@@ -227,7 +226,7 @@ struct S3UploadLifecycleTest {
+ 		REQUIRE(StringUtil::Contains(first_error, "upload may have been created"));
+@@ -238,7 +237,7 @@ struct S3UploadLifecycleTest {
  		S3TestHelper::RequireQueryOk(con, "BEGIN TRANSACTION");
  		auto handle = OpenWriter(con);
  		string payload = "small encrypted object";
@@ -2376,7 +2455,7 @@ index 7bb6c28..bb584ed 100644
  		handle->Close();
  		handle->AbortWrite();
  		handle->Close();
-@@ -261,7 +260,7 @@ struct S3UploadLifecycleTest {
+@@ -272,7 +271,7 @@ struct S3UploadLifecycleTest {
  		{
  			auto handle = OpenWriter(con);
  			auto payload = MultipartPayload();
@@ -2385,7 +2464,7 @@ index 7bb6c28..bb584ed 100644
  		}
  		S3TestHelper::RequireQueryOk(con, "ROLLBACK");
  
-@@ -290,8 +289,8 @@ struct S3UploadLifecycleTest {
+@@ -301,8 +300,8 @@ struct S3UploadLifecycleTest {
  		handle->AbortWrite();
  		handle->AbortWrite();
  		string payload = "not published";
@@ -2396,7 +2475,7 @@ index 7bb6c28..bb584ed 100644
  		auto close_error = RequireError([&]() { handle->Close(); });
  		REQUIRE(StringUtil::Contains(write_error, "Cannot write to an aborted S3 upload"));
  		REQUIRE(StringUtil::Contains(close_error, "Cannot finalize an aborted S3 upload"));
-@@ -320,7 +319,7 @@ struct S3UploadLifecycleTest {
+@@ -331,7 +330,7 @@ struct S3UploadLifecycleTest {
  		S3TestHelper::RequireQueryOk(con, "BEGIN TRANSACTION");
  		auto handle = OpenWriter(con);
  		string payload = "buffered replacement";
@@ -2405,7 +2484,7 @@ index 7bb6c28..bb584ed 100644
  		handle->AbortWrite();
  		handle->AbortWrite();
  		handle.reset();
-@@ -349,7 +348,7 @@ struct S3UploadLifecycleTest {
+@@ -360,7 +359,7 @@ struct S3UploadLifecycleTest {
  		S3TestHelper::RequireQueryOk(con, "BEGIN TRANSACTION");
  		auto handle = OpenWriter(con);
  		auto payload = MultipartPayload();
@@ -2414,7 +2493,7 @@ index 7bb6c28..bb584ed 100644
  		handle->AbortWrite();
  		handle->AbortWrite();
  		handle.reset();
-@@ -384,7 +383,7 @@ struct S3UploadLifecycleTest {
+@@ -395,7 +394,7 @@ struct S3UploadLifecycleTest {
  		S3TestHelper::RequireQueryOk(con, "BEGIN TRANSACTION");
  		auto handle = OpenWriter(con);
  		auto payload = MultipartPayload();
@@ -2423,7 +2502,7 @@ index 7bb6c28..bb584ed 100644
  		auto abort_error = RequireError([&]() { handle->AbortWrite(); });
  		REQUIRE(StringUtil::Contains(abort_error, "Failed to abort S3 multipart upload"));
  		handle->AbortWrite();
-@@ -420,7 +419,7 @@ struct S3UploadLifecycleTest {
+@@ -431,7 +430,7 @@ struct S3UploadLifecycleTest {
  
  		std::thread writer([&]() {
  			try {
@@ -2432,7 +2511,7 @@ index 7bb6c28..bb584ed 100644
  			} catch (std::exception &ex) {
  				write_error = ex.what();
  			}
-@@ -466,7 +465,7 @@ struct S3UploadLifecycleTest {
+@@ -477,7 +476,7 @@ struct S3UploadLifecycleTest {
  		auto payload = MultipartPayload();
  		try {
  			auto handle = OpenWriter(con);
@@ -2441,7 +2520,7 @@ index 7bb6c28..bb584ed 100644
  			throw IOException("Trigger stack unwinding");
  		} catch (IOException &) {
  		}
-@@ -493,11 +492,10 @@ struct S3UploadLifecycleTest {
+@@ -504,11 +503,10 @@ struct S3UploadLifecycleTest {
  		S3TestHelper::RequireQueryOk(con, "BEGIN TRANSACTION");
  		auto handle = OpenWriter(con);
  		auto payload = MultipartPayload();
@@ -2456,7 +2535,7 @@ index 7bb6c28..bb584ed 100644
  		RequireStableError(*handle, first_error);
  		REQUIRE(StringUtil::Contains(first_error, "S3 writes must be sequential"));
  		handle.reset();
-@@ -532,7 +530,7 @@ struct S3UploadLifecycleTest {
+@@ -543,7 +541,7 @@ struct S3UploadLifecycleTest {
  
  		std::thread first([&]() {
  			try {
@@ -2465,7 +2544,7 @@ index 7bb6c28..bb584ed 100644
  			} catch (std::exception &ex) {
  				first_error = ex.what();
  			}
-@@ -542,7 +540,7 @@ struct S3UploadLifecycleTest {
+@@ -553,7 +551,7 @@ struct S3UploadLifecycleTest {
  		std::thread second([&]() {
  			second_started.store(true);
  			try {
@@ -2474,7 +2553,7 @@ index 7bb6c28..bb584ed 100644
  			} catch (std::exception &ex) {
  				second_error = ex.what();
  			}
-@@ -591,7 +589,7 @@ struct S3UploadLifecycleTest {
+@@ -603,7 +601,7 @@ struct S3UploadLifecycleTest {
  		S3TestHelper::RequireQueryOk(con, "BEGIN TRANSACTION");
  		auto handle = OpenWriter(con);
  		auto payload = MultipartPayload();
@@ -2483,6 +2562,33 @@ index 7bb6c28..bb584ed 100644
  		handle->Close();
  		handle.reset();
  		S3TestHelper::RequireQueryOk(con, "COMMIT");
+@@ -753,7 +751,7 @@ TEST_CASE("S3 upload-part request errors survive failure cleanup", "[httpfs][s3]
+ 	string first_error;
+ 	auto write = [&]() {
+ 		try {
+-			handle->Write(QueryContext(*con.context), data_ptr_cast(payload.data()), payload.size());
++			handle->Write(*con.context, data_ptr_cast(payload.data()), payload.size());
+ 		} catch (const std::exception &ex) {
+ 			first_error = ex.what();
+ 			CHECK(ErrorData(ex).ExtraInfo() == extra_info);
+@@ -831,7 +829,7 @@ TEST_CASE("S3 multipart processing errors preserve their cause without aborting"
+ 	ErrorData error;
+ 	auto first_error = S3UploadLifecycleTest::RequireError(
+ 	    [&]() {
+-		    handle->Write(QueryContext(*con.context), data_ptr_cast(payload.data()), payload.size());
++		    handle->Write(*con.context, data_ptr_cast(payload.data()), payload.size());
+ 		    handle->Sync();
+ 	    },
+ 	    error);
+@@ -902,7 +900,7 @@ TEST_CASE("S3 multipart abort rejects returned request errors", "[httpfs][s3][up
+ 	con.BeginTransaction();
+ 	auto handle = S3UploadLifecycleTest::OpenWriter(con);
+ 	auto payload = S3UploadLifecycleTest::MultipartPayload();
+-	handle->Write(QueryContext(*con.context), data_ptr_cast(payload.data()), payload.size());
++	handle->Write(*con.context, data_ptr_cast(payload.data()), payload.size());
+ 	ErrorData error;
+ 	S3UploadLifecycleTest::RequireError([&]() { handle->AbortWrite(); }, error);
+ 	CHECK(error.Type() == expected_type);
 diff --git a/test/unittest/s3/s3_upload_test.cpp b/test/unittest/s3/s3_upload_test.cpp
 index d5b9c9e..a1b4669 100644
 --- a/test/unittest/s3/s3_upload_test.cpp
@@ -2780,7 +2886,7 @@ index b9d0087..6ca3379 100644
  namespace duckdb {
  
 diff --git a/test/unittest/s3/s3_url_parameters_test.cpp b/test/unittest/s3/s3_url_parameters_test.cpp
-index 99959c9..3adf8ec 100644
+index 21f8787..0d19a3b 100644
 --- a/test/unittest/s3/s3_url_parameters_test.cpp
 +++ b/test/unittest/s3/s3_url_parameters_test.cpp
 @@ -7,7 +7,6 @@
