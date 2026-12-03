@@ -120,7 +120,8 @@ static void NegatePercentileFractions(ClientContext &context, unique_ptr<Express
 }
 
 BindResult BaseSelectBinder::BindAggregate(FunctionExpression &aggr, AggregateFunctionCatalogEntry &func, idx_t depth) {
-	auto count_star = binder.TryRewriteQualifiedCountStar(aggr);
+	unique_ptr<Expression> presence;
+	auto count_star = TryRewriteQualifiedCountStar(aggr, presence);
 	if (count_star) {
 		return BindAggregate(count_star->Cast<FunctionExpression>(), func, depth);
 	}
@@ -188,13 +189,18 @@ BindResult BaseSelectBinder::BindAggregate(FunctionExpression &aggr, AggregateFu
 	}
 
 	vector<unique_ptr<Expression>> bound_arguments;
-	for (idx_t i = 0; i < aggr.GetArguments().size(); ++i) {
-		auto &child = aggr.GetArgumentsMutable()[i];
-		// arguments are aliased by their name, if any (see BindFunction for the rationale)
-		bound_arguments.push_back(BindChild(child.GetExpressionMutable(), 0, error, child.GetName()));
-		// We have to negate the fractions for PERCENTILE_XXXX DESC
-		if (!error.HasError() && ordered_set_agg && i == aggr.GetArguments().size() - 1) {
-			NegatePercentileFractions(context, bound_arguments.back(), negate_fractions);
+	if (presence) {
+		D_ASSERT(aggr.GetArguments().size() == 1 && !ordered_set_agg);
+		bound_arguments.push_back(std::move(presence));
+	} else {
+		for (idx_t i = 0; i < aggr.GetArguments().size(); ++i) {
+			auto &child = aggr.GetArgumentsMutable()[i];
+			// arguments are aliased by their name, if any (see BindFunction for the rationale)
+			bound_arguments.push_back(BindChild(child.GetExpressionMutable(), 0, error, child.GetName()));
+			// We have to negate the fractions for PERCENTILE_XXXX DESC
+			if (!error.HasError() && ordered_set_agg && i == aggr.GetArguments().size() - 1) {
+				NegatePercentileFractions(context, bound_arguments.back(), negate_fractions);
+			}
 		}
 	}
 
