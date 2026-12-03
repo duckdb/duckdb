@@ -1,4 +1,5 @@
-add_library_unity(test_catalog OBJECT test_catalog_version.cpp)
+add_library_unity(test_catalog OBJECT test_catalog_version.cpp
+                  test_default_generator_replacement.cpp)
 
 set(UNITTEST_OBJECT_FILES
     ${UNITTEST_OBJECT_FILES} $<TARGET_OBJECTS:test_catalog>

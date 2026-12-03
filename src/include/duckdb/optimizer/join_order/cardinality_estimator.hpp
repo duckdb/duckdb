@@ -8,22 +8,21 @@
 #pragma once
 
 #include "duckdb/common/reference_map.hpp"
+#include "duckdb/optimizer/relation_statistics/cardinality_value.hpp"
+#include "duckdb/optimizer/join_order/join_order_operator.hpp"
 #include "duckdb/optimizer/join_order/join_relation_set.hpp"
+#include "duckdb/optimizer/join_order/join_order_source_stats.hpp"
 #include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
 
 namespace duckdb {
 
-class CardinalityValue;
 class FilterInfo;
 class JoinPredicateModel;
+enum class JoinSelectivityModel;
 struct CardinalityEstimatorState;
-struct CardinalityHelper;
-struct CompositeJoinPairStats;
-struct SelectivityInfo;
-struct SelectivityState;
 struct FilterInfoWithTotalDomains;
-struct LeftJoinSelectivity;
 struct SelectivitySubgraph;
+struct LogicalJoinStats;
 
 class CardinalityEstimator {
 public:
@@ -31,28 +30,39 @@ public:
 	~CardinalityEstimator();
 
 public:
-	void RemoveEmptyTotalDomains();
-	void UpdateTotalDomains(optional_ptr<JoinRelationSet> set, RelationStats &stats);
-	void InitEquivalentRelations();
-
-	void InitCardinalityEstimatorProps(optional_ptr<JoinRelationSet> set, RelationStats &stats);
-	void RestrictFilterDomains(const vector<RelationStats> &relation_stats);
-
-	//! cost model needs estimated cardinalities to the fraction since the formula captures
-	//! distinct count selectivities and multiplicities. Hence the template
-	template <class T>
-	T EstimateCardinalityWithSet(JoinRelationSet &new_set);
-
-	//! used for debugging.
-	void AddRelationNamesToRelationStats(vector<RelationStats> &stats);
-	void PrintRelationStats();
+	//! Initialize immutable logical statistics before estimating any relation set.
+	void Initialize(vector<RelationStats> relations, const vector<unique_ptr<JoinOrderOperator>> &operators = {},
+	                const join_column_sources_t &sources = {});
+	//! All equivalent plans in a memo group share this estimate.
+	CardinalityValue EstimateCardinality(JoinRelationSet &set);
+	//! Cost adaptation never changes the memoized raw point.
+	CardinalityValue EstimateCardinalityForCost(JoinRelationSet &set);
+	//! Project immutable region statistics, independently of the selected physical split.
+	optional<RelationStats> ProjectStats(JoinRelationSet &set, const vector<ColumnBinding> &bindings);
 
 private:
+	class ColumnProjection;
+	class CompositeJoinPairCaps;
+	struct SelectivityState;
+
+	optional_ptr<const LogicalJoinStats> FindBoundary(JoinRelationSet &set, optional_ptr<JoinRelationSet> &region);
+	optional<RelationColumnStats> ProjectColumn(JoinRelationSet &set, ColumnBinding binding);
+	//! Estimated rows of the set that hold values of the binding, i.e. excluding NULL-extended rows
+	CardinalityValue EstimateValueRows(JoinRelationSet &set, ColumnBinding binding);
+	SemiAntiJoinCardinalityEstimate EstimateMembership(const LogicalJoinStats &boundary, JoinRelationSet &left,
+	                                                   JoinRelationSet &right, JoinType join_type,
+	                                                   vector<SemiAntiJoinDomain> &domains);
+	CardinalityValue EstimateLeftJoinCardinality(const LogicalJoinStats &boundary, JoinRelationSet &left,
+	                                             JoinRelationSet &right);
+	void InitEquivalentRelations();
+	void UpdateTotalDomains(RelationIndex relation, const RelationStats &stats, const join_column_sources_t &sources);
+	void RestrictFilterDomains(const vector<RelationStats> &relation_stats);
+	bool IsFilterApplicable(const FilterInfo &filter, JoinRelationSet &set) const;
 	CardinalityValue GetNumerator(JoinRelationSet &set);
-	CardinalityValue GetSubgraphCardinality(const SelectivitySubgraph &subgraph);
-	const CardinalityHelper &GetCardinalityBeforeFilters(JoinRelationSet &set);
-	optional<CardinalityValue> EstimateTopLevelSemiAnti(JoinRelationSet &set);
-	SelectivityInfo GetSelectivity(JoinRelationSet &set);
+	CardinalityValue GetInnerSelectivity(JoinRelationSet &set);
+	CardinalityValue GetJoinSelectivity(JoinRelationSet &set, JoinRelationSet &left, JoinRelationSet &right);
+	CardinalityValue GetSelectivity(JoinRelationSet &set);
+	JoinSelectivityModel ChooseSelectivityModel();
 	void ProcessSelectivityEdge(FilterInfoWithTotalDomains &edge, JoinRelationSet &requested_set,
 	                            SelectivityState &state);
 	void CreateSelectivitySubgraph(FilterInfoWithTotalDomains &edge, JoinRelationSet &edge_left_set,
@@ -63,38 +73,16 @@ private:
 	void MergeSelectivitySubgraphs(const vector<idx_t> &subgraph_connections, FilterInfoWithTotalDomains &edge,
 	                               SelectivityState &state);
 	void MergeDisconnectedSelectivitySubgraphs(SelectivityState &state);
-	void AddCrossProductRelations(JoinRelationSet &set, SelectivityState &state);
-	SelectivityInfo CreateSelectivityResult(JoinRelationSet &set, SelectivityState &state);
-	//! Applied outside the cardinality cache so stored values stay pre-OR.
-	CardinalityValue ApplyOrFilterSelectivities(JoinRelationSet &new_set, CardinalityValue cardinality) const;
-
 	bool SingleColumnFilter(const FilterInfo &filter_info);
 
 	//! Selectivity calculation
-	CardinalityValue CalculateUpdatedSelectivity(SelectivitySubgraph left, SelectivitySubgraph right,
-	                                             FilterInfoWithTotalDomains &filter);
 	CardinalityValue CalculateInnerJoinSelectivity(CardinalityValue base_selectivity,
 	                                               FilterInfoWithTotalDomains &filter);
-	LeftJoinSelectivity CalculateLeftJoinSelectivityInfo(SelectivitySubgraph &left, SelectivitySubgraph &right,
-	                                                     FilterInfoWithTotalDomains &filter);
-	CardinalityValue CalculateLeftJoinSelectivity(SelectivitySubgraph &left, SelectivitySubgraph &right,
-	                                              FilterInfoWithTotalDomains &filter);
-	CardinalityValue CalculateSemiAntiJoinSelectivity(SelectivitySubgraph &left, SelectivitySubgraph &right,
-	                                                  FilterInfoWithTotalDomains &filter);
-	bool ApplyJoinIncrement(CardinalityValue &target_selectivity, FilterInfoWithTotalDomains &edge,
-	                        reference_map_t<JoinRelationSet, CompositeJoinPairStats> &inner_join_pair_stats,
-	                        reference_set_t<JoinRelationSet> &capped_join_pairs, JoinRelationSet &scope,
-	                        optional_ptr<JoinRelationSet> join_pair = nullptr);
-	bool ApplyJoinPairCap(CardinalityValue &target_selectivity, JoinRelationSet &join_pair,
-	                      reference_map_t<JoinRelationSet, CompositeJoinPairStats> &inner_join_pair_stats,
-	                      reference_set_t<JoinRelationSet> &capped_join_pairs);
-	bool ApplyCompositeJoinPairCaps(CardinalityValue &target_selectivity, JoinRelationSet &scope,
-	                                reference_map_t<JoinRelationSet, CompositeJoinPairStats> &inner_join_pair_stats,
-	                                reference_set_t<JoinRelationSet> &capped_join_pairs);
-	double GetJoinPairCap(JoinRelationSet &join_pair);
-
-	JoinRelationSet &UpdateNumeratorRelations(SelectivitySubgraph left, SelectivitySubgraph right,
-	                                          FilterInfoWithTotalDomains &filter);
+	CardinalityValue GetLeftJoinSelectivity(const JoinOrderOperator &join_operator);
+	CardinalityValue GetJoinPairCap(JoinRelationSet &join_pair);
+	//! The number of key combinations of a join pair whose equalities cover a unique key of one of its relations,
+	//! or 0 if they cover neither relation's key.
+	CardinalityValue GetUniqueJoinPairDomain(JoinRelationSet &join_pair);
 
 	void AddRelationStats(const FilterInfo &filter_info);
 	bool EmptyFilter(const FilterInfo &filter_info);

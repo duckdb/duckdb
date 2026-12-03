@@ -23,7 +23,6 @@ class TableFunctionCatalogEntry;
 
 class DatabaseInstance;
 struct CreateMacroInfo;
-struct CreateCollationInfo;
 struct CreateAggregateFunctionInfo;
 struct CreateScalarFunctionInfo;
 struct CreateTableFunctionInfo;
@@ -103,9 +102,6 @@ public:
 	//! Register a new macro function - throw an exception if the function already exists
 	DUCKDB_API void RegisterFunction(CreateMacroInfo &info);
 
-	//! Register a new collation
-	DUCKDB_API void RegisterCollation(CreateCollationInfo &info);
-
 	//! Register a new coordinate system
 	DUCKDB_API void RegisterCoordinateSystem(CreateCoordinateSystemInfo &info);
 
@@ -132,6 +128,9 @@ public:
 	//! Registers a cast between two types
 	DUCKDB_API void RegisterCastFunction(const LogicalType &source, const LogicalType &target,
 	                                     bind_cast_function_t function, int64_t implicit_cast_cost = -1);
+	DUCKDB_API void RegisterCastFunction(const LogicalType &source, const LogicalType &target,
+	                                     bind_cast_function_t function, shared_ptr<BindCastInfo> bind_info,
+	                                     int64_t implicit_cast_cost = -1);
 	DUCKDB_API void RegisterCastFunction(const LogicalType &source, const LogicalType &target, BoundCastInfo function,
 	                                     int64_t implicit_cast_cost = -1);
 

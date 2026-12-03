@@ -262,11 +262,11 @@ struct ICUDatePart : public ICUDateFunc {
 		if (mm == 12) {
 			return "Undecimber";
 		}
-		return Date::MONTH_NAMES[mm];
+		return Date::MonthNames()[mm];
 	}
 
 	static string_t DayName(Calendar *calendar, const uint64_t micros) {
-		return Date::DAY_NAMES[ExtractDayOfWeek(calendar, micros)];
+		return Date::DayNames()[ExtractDayOfWeek(calendar, micros)];
 	}
 
 	template <typename RESULT_TYPE>
@@ -495,7 +495,7 @@ struct ICUDatePart : public ICUDateFunc {
 			auto &unary = unary_expression->Cast<BoundFunctionExpression>();
 			bound_function = std::move(unary.FunctionMutable());
 			arguments = std::move(unary.GetChildrenMutable());
-			return std::move(unary.BindInfoMutable());
+			return unary.BindInfo() ? unary.BindInfo()->Copy() : nullptr;
 		} while (false);
 
 		using data_t = BindAdapterData<double>;
@@ -521,7 +521,6 @@ struct ICUDatePart : public ICUDateFunc {
 	static duckdb::unique_ptr<FunctionData> BindStruct(BindScalarFunctionInput &input) {
 		auto &bound_function = input.GetBoundFunction();
 		auto &context = input.GetClientContext();
-		auto &arguments = input.GetArguments();
 
 		// collect names and deconflict, construct return type
 		auto parts_list = input.GetConstant(0);
@@ -563,7 +562,7 @@ struct ICUDatePart : public ICUDateFunc {
 		return make_uniq<BindStructData>(context, std::move(part_codes));
 	}
 
-	static void SerializeStructFunction(Serializer &serializer, const optional_ptr<FunctionData> bind_data,
+	static void SerializeStructFunction(Serializer &serializer, const optional_ptr<const FunctionData> bind_data,
 	                                    const BoundScalarFunction &function) {
 		D_ASSERT(bind_data);
 		auto &info = bind_data->Cast<BindStructData>();
