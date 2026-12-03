@@ -59,6 +59,13 @@ TEST_CASE("HTTP logs keep the first field line per header name", "[http_transpor
 	CHECK(CHECK_COLUMN(result, 3, {"redacted"}));
 }
 
+TEST_CASE("HTTP params have a logger without a client context", "[http_transport_manager]") {
+	DuckDB db(nullptr);
+	HTTPUtil http;
+	auto params = http.InitializeParameters(*db.instance, "http://mock.test/no_client_context");
+	REQUIRE(params->logger);
+}
+
 TEST_CASE("HTTP requests without a client context are logged", "[http_transport_manager]") {
 	DuckDB db(nullptr);
 	Connection connection(db);
