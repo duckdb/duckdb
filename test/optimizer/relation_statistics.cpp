@@ -26,6 +26,9 @@
 #include "duckdb/optimizer/join_order/join_order_operator.hpp"
 #include "duckdb/optimizer/join_order/relation_manager.hpp"
 #include "duckdb/optimizer/relation_statistics/relation_statistics_extractor.hpp"
+#include "duckdb/optimizer/duplicate_eliminated_domain/domain_analysis.hpp"
+#include "duckdb/optimizer/duplicate_eliminated_domain/domain_expression.hpp"
+#include "duckdb/optimizer/duplicate_eliminated_domain/domain_scan_source.hpp"
 #include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
@@ -1193,6 +1196,11 @@ TEST_CASE("Only uniquely owned column collections establish closed cardinality p
 		REQUIRE(bound.IsValid());
 		REQUIRE(bound.GetIndex() == rows);
 		REQUIRE(semi_bound(stats).GetIndex() == (empty ? 0 : 100));
+		get.ResolveOperatorTypesFromChildren();
+		DomainAnalysis analysis(context);
+		analysis.Summarize(get);
+		REQUIRE(analysis.Get(get).fixed_rows.GetIndex() == rows);
+		REQUIRE(analysis.Get(get).maximum_rows.GetIndex() == rows);
 	}
 
 	for (bool shared : {false, true}) {
@@ -1218,6 +1226,11 @@ TEST_CASE("Only uniquely owned column collections establish closed cardinality p
 		REQUIRE_FALSE(empty_stats.columns[0].semi_anti_join_domain_evidence.GetDomainBound().IsValid());
 		REQUIRE_FALSE(empty_stats.columns[0].GetSupportedSemiAntiDomainSize());
 		REQUIRE(semi_bound(empty_stats).GetIndex() == 100);
+		get.ResolveOperatorTypesFromChildren();
+		DomainAnalysis analysis(context);
+		analysis.Summarize(get);
+		REQUIRE_FALSE(analysis.Get(get).fixed_rows.IsValid());
+		REQUIRE_FALSE(analysis.Get(get).maximum_rows.IsValid());
 
 		// Unary extraction consumes the raw snapshot; display floors are not row observations.
 		LogicalLimit limit(BoundLimitNode::ConstantPercentage(50), BoundLimitNode());
@@ -1231,6 +1244,10 @@ TEST_CASE("Only uniquely owned column collections establish closed cardinality p
 		// Another owner can populate this collection after its planning snapshot was taken.
 		append(*collection);
 		REQUIRE(get.collection->Count() == 2);
+		analysis.Invalidate(get);
+		analysis.Summarize(get);
+		REQUIRE_FALSE(analysis.Get(get).fixed_rows.IsValid());
+		REQUIRE_FALSE(analysis.Get(get).maximum_rows.IsValid());
 		REQUIRE(empty_stats.cardinality == 0);
 		REQUIRE_FALSE(empty_stats.IsEmpty());
 		REQUIRE(semi_bound(empty_stats).GetIndex() == 100);
@@ -2090,6 +2107,7 @@ TEST_CASE("Implicit full grouping sets preserve complete group statistics", "[op
 }
 
 struct CardinalityProviderData : public TableFunctionData {
+	optional_ptr<TableCatalogEntry> table;
 	NodeStatistics statistics {0, 0};
 	shared_ptr<idx_t> calls = make_shared_ptr<idx_t>(0);
 	shared_ptr<idx_t> column_calls = make_shared_ptr<idx_t>(0);
@@ -3091,7 +3109,7 @@ TEST_CASE("UNION grouping refinement shares the CTE extraction snapshot", "[opti
 	REQUIRE(extractor.ExtractedOperatorCount() == 6);
 }
 
-TEST_CASE("UNION group refinement bounds shared CTE expansion", "[optimizer][relation_statistics]") {
+TEST_CASE("UNION group refinement memoizes shared CTE expansion", "[optimizer][relation_statistics]") {
 	DuckDB db;
 	Connection connection(db);
 	idx_t table_index = 100;
@@ -3131,15 +3149,22 @@ TEST_CASE("UNION group refinement bounds shared CTE expansion", "[optimizer][rel
 			return *definitions[index.index];
 		});
 		auto estimate = RelationStatisticsHelper::EstimateGroupCardinality(*input, stats, {0, 1}, extractor);
-		// Exhausting the budget discards the partial sum and uses the ordinary estimate.
-		REQUIRE(estimate == (depth == 4 ? expected : stats.cardinality));
-		REQUIRE(lookups <= 1024);
+		REQUIRE(estimate == expected);
+		REQUIRE(lookups <= 2 * (depth + 1));
 		// Source extraction stays in the four shared leaf operators.
+		REQUIRE(extractor.ExtractedOperatorCount() == 4);
+		auto first_lookups = lookups;
+		REQUIRE(RelationStatisticsHelper::EstimateGroupCardinality(*input, stats, {1, 0}, extractor) == expected);
+		REQUIRE(lookups == first_lookups);
+		REQUIRE(extractor.ExtractedOperatorCount() == 4);
+		extractor.Invalidate(*input);
+		REQUIRE(RelationStatisticsHelper::EstimateGroupCardinality(*input, stats, {0, 1}, extractor) == expected);
+		REQUIRE(lookups <= first_lookups + 2);
 		REQUIRE(extractor.ExtractedOperatorCount() == 4);
 	}
 }
 
-TEST_CASE("UNION group refinement bounds projection and CTE reference chains", "[optimizer][relation_statistics]") {
+TEST_CASE("UNION group refinement memoizes projection and CTE reference chains", "[optimizer][relation_statistics]") {
 	DuckDB db;
 	Connection connection(db);
 	vector<unique_ptr<LogicalOperator>> definitions;
@@ -3166,10 +3191,75 @@ TEST_CASE("UNION group refinement bounds projection and CTE reference chains", "
 			lookups++;
 			return *definitions[index.index];
 		});
-		REQUIRE(RelationStatisticsHelper::EstimateGroupCardinality(input, stats, {0}, extractor) ==
-		        (depth == 4 ? 2 : 100));
-		REQUIRE(lookups <= 512);
+		REQUIRE(RelationStatisticsHelper::EstimateGroupCardinality(input, stats, {0}, extractor) == 2);
+		REQUIRE(lookups <= 2 * depth);
+		REQUIRE(extractor.ExtractedOperatorCount() == 2);
+		auto first_lookups = lookups;
+		REQUIRE(RelationStatisticsHelper::EstimateGroupCardinality(input, stats, {0}, extractor) == 2);
+		REQUIRE(lookups == first_lookups);
+		REQUIRE(extractor.ExtractedOperatorCount() == 2);
 	}
+}
+
+TEST_CASE("UNION group refinement shares layouts across materialized output chains",
+          "[optimizer][relation_statistics]") {
+	DuckDB db;
+	Connection connection(db);
+	auto left = make_uniq<LogicalDummyScan>(TableIndex(10));
+	auto right = make_uniq<LogicalDummyScan>(TableIndex(11));
+	reference_map_t<LogicalOperator, RelationStats> leaf_stats;
+	leaf_stats.emplace(*left, CreateStats(left->GetColumnBindings(), {1}, 1));
+	leaf_stats.emplace(*right, CreateStats(right->GetColumnBindings(), {1}, 1));
+	auto input = make_uniq<LogicalSetOperation>(TableIndex(20), 1, std::move(left), std::move(right),
+	                                            LogicalOperatorType::LOGICAL_UNION, true);
+	vector<unique_ptr<Expression>> expressions;
+	expressions.push_back(
+	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(20), ProjectionIndex(0))));
+	auto projection = make_uniq<SourceCountingProjection>(TableIndex(30), std::move(expressions));
+	auto &counted_projection = *projection;
+	projection->children.push_back(std::move(input));
+	unique_ptr<LogicalOperator> plan = std::move(projection);
+	vector<reference<LogicalOperator>> definitions;
+	vector<unique_ptr<LogicalCTERef>> readers;
+	for (idx_t depth = 0; depth < 64; depth++) {
+		plan = make_uniq<LogicalMaterializedCTE>(Identifier("unused"), TableIndex(100 + depth), 1,
+		                                         make_uniq<LogicalDummyScan>(TableIndex(200 + depth)), std::move(plan),
+		                                         CTEMaterialize::CTE_MATERIALIZE_ALWAYS);
+		definitions.push_back(*plan);
+		readers.push_back(make_uniq<LogicalCTERef>(TableIndex(300 + depth), TableIndex(depth),
+		                                           vector<LogicalType> {LogicalType::INTEGER},
+		                                           vector<Identifier> {"k"}));
+	}
+	idx_t leaf_lookups = 0;
+	idx_t cte_lookups = 0;
+	RelationStatsExtractor extractor(
+	    *connection.context,
+	    [&](LogicalOperator &op) -> optional_ptr<const RelationStats> {
+		    auto entry = leaf_stats.find(op);
+		    REQUIRE(entry != leaf_stats.end());
+		    leaf_lookups++;
+		    return entry->second;
+	    },
+	    [&](TableIndex index) -> optional_ptr<LogicalOperator> {
+		    cte_lookups++;
+		    return definitions[index.index].get();
+	    });
+	for (idx_t depth = readers.size(); depth-- > 0;) {
+		auto &reader = *readers[depth];
+		auto stats = CreateStats(reader.GetColumnBindings(), {100}, 100);
+		REQUIRE(RelationStatisticsHelper::EstimateGroupCardinality(reader, stats, {0}, extractor) == 2);
+	}
+	REQUIRE(leaf_lookups == 2);
+	REQUIRE(cte_lookups <= 2 * readers.size());
+	REQUIRE(counted_projection.binding_calls == 1);
+	auto first_lookups = cte_lookups;
+	for (auto &reader : readers) {
+		auto stats = CreateStats(reader->GetColumnBindings(), {100}, 100);
+		REQUIRE(RelationStatisticsHelper::EstimateGroupCardinality(*reader, stats, {0}, extractor) == 2);
+	}
+	REQUIRE(leaf_lookups == 2);
+	REQUIRE(cte_lookups == first_lookups);
+	REQUIRE(counted_projection.binding_calls == 1);
 }
 
 TEST_CASE("UNION group refinement rejects unresolved and cyclic CTE layouts", "[optimizer][relation_statistics]") {
@@ -3244,12 +3334,67 @@ TEST_CASE("Shared CTE grouping estimates distinguish requested output positions"
 	REQUIRE(RelationStatisticsHelper::EstimateGroupCardinality(input, stats, {0}, extractor) == 4);
 }
 
+TEST_CASE("UNION grouping cache refreshes changed projection layouts and duplicate keys",
+          "[optimizer][relation_statistics]") {
+	DuckDB db;
+	Connection connection(db);
+	reference_map_t<LogicalOperator, RelationStats> leaf_stats;
+	auto arm = [&](idx_t index) {
+		auto result = make_uniq<LogicalExpressionGet>(TableIndex(index),
+		                                              vector<LogicalType> {LogicalType::INTEGER, LogicalType::INTEGER},
+		                                              vector<vector<unique_ptr<Expression>>> {});
+		leaf_stats.emplace(*result, CreateStats(result->GetColumnBindings(), {2, 5}, 100));
+		return result;
+	};
+	auto input =
+	    make_uniq<LogicalSetOperation>(TableIndex(20), 2, arm(10), arm(11), LogicalOperatorType::LOGICAL_UNION, true);
+	auto columns = [](idx_t table, const vector<idx_t> &indices) {
+		vector<unique_ptr<Expression>> result;
+		for (auto index : indices) {
+			result.push_back(make_uniq<BoundColumnRefExpression>(
+			    LogicalType::INTEGER, ColumnBinding(TableIndex(table), ProjectionIndex(index))));
+		}
+		return result;
+	};
+	auto projection = make_uniq<LogicalProjection>(TableIndex(30), columns(20, {0, 1, 0}));
+	auto &changed = *projection;
+	projection->children.push_back(std::move(input));
+	LogicalProjection outer(TableIndex(40), columns(30, {0, 1, 2}));
+	outer.children.push_back(std::move(projection));
+	auto stats = CreateStats(outer.GetColumnBindings(), {100, 100, 100}, 200);
+	idx_t lookups = 0;
+	RelationStatsExtractor extractor(*connection.context,
+	                                 [&](LogicalOperator &op) -> optional_ptr<const RelationStats> {
+		                                 auto entry = leaf_stats.find(op);
+		                                 REQUIRE(entry != leaf_stats.end());
+		                                 lookups++;
+		                                 return entry->second;
+	                                 },
+	                                 {});
+	REQUIRE(RelationStatisticsHelper::EstimateGroupCardinality(outer, stats, {0, 1, 2, 0}, extractor) == 20);
+	REQUIRE(lookups == 2);
+	REQUIRE(RelationStatisticsHelper::EstimateGroupCardinality(outer, stats, {2, 1, 0}, extractor) == 20);
+	REQUIRE(lookups == 2);
+
+	changed.table_index = TableIndex(31);
+	changed.expressions = columns(20, {1, 1});
+	outer.expressions = columns(31, {0, 1, 0});
+	extractor.Invalidate(changed);
+	extractor.Invalidate(outer);
+	REQUIRE(RelationStatisticsHelper::EstimateGroupCardinality(outer, stats, {0, 1, 2}, extractor) == 10);
+	REQUIRE(lookups == 4);
+	REQUIRE(RelationStatisticsHelper::EstimateGroupCardinality(outer, stats, {2, 0, 1, 1}, extractor) == 10);
+	REQUIRE(lookups == 4);
+}
+
 TEST_CASE("Group estimates without a UNION do not extract their input again", "[optimizer][relation_statistics]") {
 	DuckDB db;
 	Connection connection(db);
 	auto input = CreateProjectedDummy(TableIndex(10), TableIndex(20));
 	auto stats = CreateStats(input->GetColumnBindings(), {10}, 100);
 	RelationStatsExtractor extractor(*connection.context);
+	REQUIRE(RelationStatisticsHelper::EstimateGroupCardinality(*input, stats, {0}, extractor) == 10);
+	REQUIRE(extractor.ExtractedOperatorCount() == 0);
 	REQUIRE(RelationStatisticsHelper::EstimateGroupCardinality(*input, stats, {0}, extractor) == 10);
 	REQUIRE(extractor.ExtractedOperatorCount() == 0);
 }
@@ -3789,5 +3934,125 @@ TEST_CASE("Selected aggregate domain propagation falls back without a proven sou
 		        (selected ? DistinctCountSource::EXACT : DistinctCountSource::CARDINALITY));
 		REQUIRE(result->columns[0].current_domain.source == DistinctCountSource::CARDINALITY);
 	}
+	connection.Rollback();
+}
+
+static void SummarizeDomainTestPlan(LogicalOperator &root, DomainAnalysis &analysis) {
+	vector<reference<LogicalOperator>> operators {root};
+	for (idx_t index = 0; index < operators.size(); index++) {
+		for (auto &child : operators[index].get().children) {
+			operators.push_back(*child);
+		}
+	}
+	for (auto entry = operators.rbegin(); entry != operators.rend(); ++entry) {
+		entry->get().ResolveOperatorTypesFromChildren();
+		analysis.Summarize(entry->get());
+	}
+}
+
+TEST_CASE("Domain binding lookup preserves the first occurrence", "[optimizer][relation_statistics]") {
+	DuckDB db;
+	Connection connection(db);
+	auto binding = ColumnBinding(TableIndex(10), ProjectionIndex(0));
+	LogicalFilter filter;
+	filter.projection_map = {ProjectionIndex(0), ProjectionIndex(0)};
+	filter.children.push_back(make_uniq<LogicalDummyScan>(binding.table_index));
+	DomainAnalysis analysis(*connection.context);
+	SummarizeDomainTestPlan(filter, analysis);
+	REQUIRE((analysis.Bindings(filter) == vector<ColumnBinding> {binding, binding}));
+	REQUIRE(analysis.BindingIndex(filter, binding).GetIndex() == 0);
+	ColumnBindingLayout default_layout(analysis.Bindings(filter));
+	REQUIRE(default_layout.GetPosition(binding) == 1);
+}
+
+TEST_CASE("Domain scan discovery shares source estimates for converging keys", "[optimizer][relation_statistics]") {
+	DuckDB db;
+	Connection connection(db);
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE domain_scan_support(i INTEGER)"));
+	connection.BeginTransaction();
+	auto table_plan = PlanStatisticsQuery(connection, "SELECT i FROM domain_scan_support");
+	auto table = table_plan->children[0]->Cast<LogicalGet>().GetTable();
+	REQUIRE(table);
+	for (idx_t width : {idx_t(8), idx_t(64)}) {
+		auto scan = CreateCardinalityProvider(100, 100);
+		auto &data = scan->bind_data.write().Cast<CardinalityProviderData>();
+		data.table = table;
+		auto calls = data.calls;
+		scan->function.get_table_entry = [](auto bind_data) -> optional_ptr<TableCatalogEntry> {
+			return bind_data->template Cast<CardinalityProviderData>().table;
+		};
+		auto &original_scan = *scan;
+		unique_ptr<LogicalOperator> chain = std::move(scan);
+		for (idx_t depth = 0; depth < width; depth++) {
+			auto join = make_uniq<LogicalComparisonJoin>(JoinType::INNER);
+			join->children.push_back(std::move(chain));
+			auto empty = make_uniq<LogicalProjection>(TableIndex(2000 + depth), vector<unique_ptr<Expression>> {});
+			empty->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(100 + depth)));
+			join->children.push_back(std::move(empty));
+			chain = std::move(join);
+		}
+		vector<unique_ptr<Expression>> keys;
+		for (idx_t index = 0; index < width; index++) {
+			keys.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(0)));
+		}
+		auto left = make_uniq<LogicalProjection>(TableIndex(1000), std::move(keys));
+		left->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(1001)));
+		auto join = make_uniq<LogicalComparisonJoin>(JoinType::INNER);
+		for (idx_t index = 0; index < width; index++) {
+			join->conditions.emplace_back(
+			    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER,
+			                                        ColumnBinding(TableIndex(1000), ProjectionIndex(index))),
+			    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER,
+			                                        ColumnBinding(TableIndex(10), ProjectionIndex(0))),
+			    ExpressionType::COMPARE_EQUAL);
+		}
+		join->children.push_back(std::move(left));
+		join->children.push_back(std::move(chain));
+		unique_ptr<LogicalOperator> plan = std::move(join);
+		DomainAnalysis analysis(*connection.context);
+		SummarizeDomainTestPlan(*plan, analysis);
+		auto before = *calls;
+		DomainScanSourceFinder finder(*connection.context, analysis, plan);
+		for (idx_t round = 0; round < 2; round++) {
+			for (idx_t key = 0; key < width; key++) {
+				auto source = finder.Find(key);
+				REQUIRE(source.input);
+				REQUIRE(source.input->get() == &original_scan);
+				REQUIRE(source.key == 0);
+				REQUIRE(source.scan_rows == 100);
+			}
+			REQUIRE_FALSE(finder.Find(width + 1).input);
+		}
+		REQUIRE(*calls == before + 1);
+	}
+	connection.Commit();
+}
+
+TEST_CASE("Moved domain expressions require named local references", "[optimizer][relation_statistics]") {
+	auto named = DomainExpressionScope::NAMED_COLUMNS_ONLY;
+	BoundConstantExpression constant(Value::INTEGER(1));
+	BoundColumnRefExpression column(LogicalType::INTEGER, ColumnBinding(TableIndex(10), ProjectionIndex(0)));
+	BoundReferenceExpression positional(LogicalType::INTEGER, 1);
+	REQUIRE(DomainExpression::IsSafe(constant, named));
+	REQUIRE(DomainExpression::IsSafe(column, named));
+	REQUIRE(DomainExpression::IsSafe(positional));
+	REQUIRE_FALSE(DomainExpression::IsSafe(positional, named));
+	auto predicate =
+	    BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL, positional.Copy(), constant.Copy());
+	REQUIRE_FALSE(DomainExpression::IsSafe(*predicate, named));
+
+	auto ordered = BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL, constant.Copy(), constant.Copy());
+	ordered->Cast<BoundFunctionExpression>().FunctionMutable().SetRequiresOrderedExecution(true);
+	auto nested = BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL, std::move(ordered),
+	                                                make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
+	REQUIRE_FALSE(DomainExpression::IsSafe(*nested));
+
+	DuckDB db;
+	Connection connection(db);
+	connection.BeginTransaction();
+	auto plan = PlanStatisticsQuery(connection, "SELECT list_transform([i], lambda x: x) FROM range(1) t(i)");
+	auto &lambda = *plan->expressions[0];
+	REQUIRE(lambda.Cast<BoundFunctionExpression>().Function().HasBindLambdaCallback());
+	REQUIRE_FALSE(DomainExpression::IsSafe(lambda));
 	connection.Rollback();
 }

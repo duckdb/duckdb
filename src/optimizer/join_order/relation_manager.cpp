@@ -43,18 +43,6 @@ const join_column_sources_t &RelationManager::GetColumnSources() const {
 static bool OperatorNeedsRelation(LogicalOperatorType op_type);
 static bool OperatorIsNonReorderable(const LogicalOperator &op);
 
-static RelationStats RecursiveReferenceStats(const RelationStats &input, CardinalityValue rows) {
-	// The seed and one term do not constrain values, keys or NULLs in later iterations.
-	RelationStats result;
-	result.cardinality = rows;
-	result.stats_initialized = input.stats_initialized;
-	result.table_name = input.table_name;
-	for (auto &column : input.columns) {
-		result.columns.emplace_back(column.binding, DistinctCount(rows, DistinctCountSource::CARDINALITY), column.name);
-	}
-	return result;
-}
-
 static bool CanReuseAlignedStats(const LogicalOperator &op) {
 	if (OperatorNeedsRelation(op.type) || OperatorIsNonReorderable(op)) {
 		return true;
@@ -856,7 +844,7 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 
 		auto child_1_card = lhs_stats.stats_initialized ? lhs_stats.cardinality : 0;
 		if (op->type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE) {
-			lhs_stats = RecursiveReferenceStats(lhs_stats, child_1_card);
+			lhs_stats = RelationStatisticsHelper::RecursiveReferenceStats(lhs_stats, child_1_card);
 		}
 		optional_ptr<LogicalOperator> definition;
 		if (op->type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
@@ -889,7 +877,7 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 			output_stats = RelationStatisticsHelper::RebindOutputStats(rhs_stats, input_op);
 		}
 		if (output_stats && op->type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE) {
-			output_stats = RecursiveReferenceStats(*output_stats, cte_cardinality);
+			output_stats = RelationStatisticsHelper::RecursiveReferenceStats(*output_stats, cte_cardinality);
 		}
 		op->SetEstimatedCardinality(output_stats ? output_stats->GetCardinalityForPlan() : cte_cardinality.GetIndex());
 		if (!output_stats || !AddRelation(input_op, parent, *output_stats)) {
