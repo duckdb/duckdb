@@ -30,16 +30,21 @@ SELECT reservoir_quantile(x, 0.5, 20) FROM range(100000) t(x);
 ----
 47368
 
-# the first row after the sample fills can be sampled: with n = k+1 rows it is kept with chance k/(k+1)
+# the first row after the sample fills is kept with chance k/(k+1), so about 96 times over k = 1..100
 statement ok
-SET threads=1;
+CREATE TABLE first_row_after_fill (kept INTEGER);
 
-query III
-SELECT (SELECT reservoir_quantile((x = 4)::INT, 1.0, 4) FROM range(5) t(x)),
-       (SELECT reservoir_quantile((x = 8)::INT, 1.0, 8) FROM range(9) t(x)),
-       (SELECT reservoir_quantile((x = 16)::INT, 1.0, 16) FROM range(17) t(x));
+loop k 1 101
+
+statement ok
+INSERT INTO first_row_after_fill SELECT reservoir_quantile((x = ${k})::INT, 1.0, ${k}) FROM range(${k} + 1) t(x);
+
+endloop
+
+query I
+SELECT sum(kept) >= 80 FROM first_row_after_fill;
 ----
-1	1	1
+true
 
 # finalizing does not reorder the sample: a running window streams, and equals the aggregate over the whole prefix
 query II
