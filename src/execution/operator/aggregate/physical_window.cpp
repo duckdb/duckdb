@@ -352,7 +352,7 @@ WindowGlobalSinkState::WindowGlobalSinkState(const PhysicalWindow &op, ClientCon
 
 	sort_strategy = SortStrategy::Factory(client, wexpr.Partitions(), wexpr.OrderBy(), op.children[0].get().GetTypes(),
 	                                      wexpr.PartitionsStats(), op.partition_info, op.estimated_cardinality, false,
-	                                      op.partition_limit);
+	                                      op.partition_limit, true);
 	strategy_sink = sort_strategy->GetGlobalSinkState(client);
 }
 

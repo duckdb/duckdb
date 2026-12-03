@@ -1,0 +1,91 @@
+# name: test/sql/window/test_hashed_sort_partition_keys.test
+# description: Windows partitioned by several or VARCHAR keys sort each partition by its hash first
+# group: [window]
+
+statement ok
+PRAGMA enable_verification
+
+statement ok
+CREATE TABLE t AS
+SELECT
+	CASE WHEN i % 17 = 0 THEN NULL ELSE 'region_' || (i % 3) END AS a,
+	CASE WHEN i % 19 = 0 THEN NULL WHEN i % 7 = 0 THEN '' ELSE 'account_' || (i % 41) END AS b,
+	i % 5 AS c,
+	(i * 7919) % 1009 AS ts,
+	i AS id
+FROM range(5000) r(i);
+
+# several VARCHAR partition keys with an ORDER BY, including NULL and empty keys
+query I
+SELECT count(*) FROM (
+	SELECT id,
+		row_number() OVER (PARTITION BY a, b, c ORDER BY ts, id) AS rn,
+		sum(ts) OVER (PARTITION BY a, b, c ORDER BY ts, id) AS running
+	FROM t
+) w
+JOIN (
+	SELECT t1.id, count(*) AS rn, sum(t2.ts) AS running
+	FROM t t1 JOIN t t2
+		ON t1.a IS NOT DISTINCT FROM t2.a AND t1.b IS NOT DISTINCT FROM t2.b AND t1.c = t2.c
+		AND (t2.ts < t1.ts OR (t2.ts = t1.ts AND t2.id <= t1.id))
+	GROUP BY t1.id
+) r USING (id)
+WHERE w.rn = r.rn AND w.running = r.running
+----
+5000
+
+# a single VARCHAR partition key
+query I
+SELECT count(*) FROM (
+	SELECT id, row_number() OVER (PARTITION BY b ORDER BY ts, id) AS rn FROM t
+) w
+JOIN (
+	SELECT t1.id, count(*) AS rn
+	FROM t t1 JOIN t t2
+		ON t1.b IS NOT DISTINCT FROM t2.b AND (t2.ts < t1.ts OR (t2.ts = t1.ts AND t2.id <= t1.id))
+	GROUP BY t1.id
+) r USING (id)
+WHERE w.rn = r.rn
+----
+5000
+
+# several fixed-size partition keys
+query I
+SELECT count(*) FROM (
+	SELECT id, count(*) OVER (PARTITION BY c, ts % 7 ORDER BY ts RANGE BETWEEN 100 PRECEDING AND CURRENT ROW) AS n FROM t
+) w
+JOIN (
+	SELECT t1.id, count(*) AS n
+	FROM t t1 JOIN t t2
+		ON t1.c = t2.c AND t1.ts % 7 = t2.ts % 7 AND t2.ts BETWEEN t1.ts - 100 AND t1.ts
+	GROUP BY t1.id
+) r USING (id)
+WHERE w.n = r.n
+----
+5000
+
+# no ORDER BY
+query I
+SELECT bool_and(w.n = r.n) FROM (
+	SELECT id, a, b, c, count(*) OVER (PARTITION BY a, b, c) AS n FROM t
+) w
+JOIN (
+	SELECT a, b, c, count(*) AS n FROM t GROUP BY a, b, c
+) r ON w.a IS NOT DISTINCT FROM r.a AND w.b IS NOT DISTINCT FROM r.b AND w.c = r.c
+----
+true
+
+# ASOF joins read the sorted partition keys directly and have several VARCHAR equality keys
+query I
+SELECT bool_and(m.rts IS NOT DISTINCT FROM ref.rts) FROM (
+	SELECT l.id, r.ts AS rts
+	FROM (SELECT * FROM t WHERE id % 2 = 0) l
+	ASOF LEFT JOIN (SELECT * FROM t WHERE id % 2 = 1) r
+	ON l.a = r.a AND l.b = r.b AND l.ts >= r.ts
+) m
+JOIN (
+	SELECT l.id, (SELECT max(r.ts) FROM t r WHERE r.id % 2 = 1 AND r.a = l.a AND r.b = l.b AND r.ts <= l.ts) AS rts
+	FROM t l WHERE l.id % 2 = 0
+) ref USING (id)
+----
+true
