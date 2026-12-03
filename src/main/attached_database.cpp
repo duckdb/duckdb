@@ -450,6 +450,11 @@ void AttachedDatabase::SetReadOnlyDatabase() {
 	type = AttachedDatabaseType::READ_ONLY_DATABASE;
 }
 
+void AttachedDatabase::SetTemporaryDatabase() {
+	D_ASSERT(!IsSystem());
+	type = AttachedDatabaseType::TEMP_DATABASE;
+}
+
 void AttachedDatabase::OnDetach(ClientContext &context) {
 	if (catalog) {
 		catalog->OnDetach(context);

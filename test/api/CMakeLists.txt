@@ -53,6 +53,7 @@ set(TEST_API_OBJECTS
     test_metadata_chain_old_readers.cpp
     test_storage_extension_alias.cpp
     test_storage_extension_remote_path.cpp
+    test_storage_extension_temp_database.cpp
     test_static_database_callback.cpp
     test_result_unit.cpp
     test_results.cpp
