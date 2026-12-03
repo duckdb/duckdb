@@ -610,6 +610,7 @@ void DatabaseInstance::Configure(DBConfig &new_config, const char *database_path
 		    Settings::Get<BufferManagerTrackEvictionTimestampsSetting>(config),
 		    DBConfig::ParseMemoryLimitOrMaximum(Settings::Get<AllocatorBulkDeallocationFlushThresholdSetting>(config)));
 	}
+	config.block_allocator->SetBufferPool(config.buffer_pool);
 	config.db_cache_entry = std::move(new_config.db_cache_entry);
 	config.path_manager = std::move(new_config.path_manager);
 }

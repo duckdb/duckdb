@@ -58,6 +58,15 @@ void GeoColumnData::InitializeScanWithOffset(ColumnScanState &state, idx_t row_i
 	return base_column->InitializeScanWithOffset(state, row_idx);
 }
 
+FilterPropagateResult GeoColumnData::CheckZonemap(ColumnScanState &state, const ScanFilter &filter,
+                                                  optional_idx &checked_end) {
+	// Only the outer validity of an encoded geometry describes the logical rows.
+	if (storage_type != GeometryStorageType::WKB && !IsDirectNullCheckFilter(filter.filter)) {
+		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+	}
+	return base_column->CheckZonemap(state, filter, checked_end);
+}
+
 idx_t GeoColumnData::Scan(TransactionData transaction, idx_t vector_index, ColumnScanState &state, Vector &result,
                           idx_t target_count) {
 	// Not a shredded column, so just emit the binary format immediately

@@ -89,6 +89,10 @@ public:
 	                                                const BaseStatistics &stats);
 	static FilterPropagateResult CheckRowStatistics(optional_ptr<ClientContext> context, const Expression &expression,
 	                                                const vector<optional_ptr<const BaseStatistics>> &input_stats);
+	//! Check comparisons against non-NULL constants of the statistics' type.
+	static FilterPropagateResult CheckZonemapAgainstConstants(const BaseStatistics &stats,
+	                                                          ExpressionType comparison_type,
+	                                                          array_ptr<const Value> values);
 	//! Whether statistics can be propagated through this filter expression
 	static bool CanPropagateExpressionStatistics(const Expression &expr);
 	//! Derive statistics for an expression over one or more input columns

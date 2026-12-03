@@ -1,4 +1,5 @@
 #include "duckdb/optimizer/expression_heuristics.hpp"
+#include "duckdb/common/no_destructor.hpp"
 #include "duckdb/planner/table_filter_set.hpp"
 #include "duckdb/planner/expression/bound_between_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
@@ -139,23 +140,33 @@ idx_t ExpressionHeuristics::ExpressionCost(const BoundFunctionExpression &expr) 
 		auto child = ExpressionFilter::GetOptionalFilterChild(expr);
 		return child ? Cost(*child) : 0;
 	}
-	identifier_map_t<idx_t> function_costs = {{"+", 5},          {"-", 5},
-	                                          {"&", 5},          {"#", 5},
-	                                          {">>", 5},         {"<<", 5},
-	                                          {"abs", 5},        {"*", 10},
-	                                          {"%", 10},         {"/", 15},
-	                                          {"date_part", 20}, {"year", 20},
-	                                          {"round", 100},    {"~~", 200},
-	                                          {"!~~", 200},      {"regexp_matches", 200},
-	                                          {"||", 200},       {PrefixRangeScalarFun::NAME, 20}};
+	static const NoDestructor<identifier_map_t<idx_t>> function_costs(
+	    identifier_map_t<idx_t> {{"+", 5},
+	                             {"-", 5},
+	                             {"&", 5},
+	                             {"#", 5},
+	                             {">>", 5},
+	                             {"<<", 5},
+	                             {"abs", 5},
+	                             {"*", 10},
+	                             {"%", 10},
+	                             {"/", 15},
+	                             {"date_part", 20},
+	                             {"year", 20},
+	                             {"round", 100},
+	                             {"~~", 200},
+	                             {"!~~", 200},
+	                             {"regexp_matches", 200},
+	                             {"||", 200},
+	                             {PrefixRangeScalarFun::NAME, 20}});
 
 	idx_t cost_children = 0;
 	for (auto &child : expr.GetChildren()) {
 		cost_children += Cost(*child);
 	}
 
-	auto cost_function = function_costs.find(expr.Function().GetName());
-	if (cost_function != function_costs.end()) {
+	auto cost_function = function_costs->find(expr.Function().GetName());
+	if (cost_function != function_costs->end()) {
 		return cost_children + cost_function->second;
 	} else {
 		return cost_children + 1000;
