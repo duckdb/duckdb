@@ -317,22 +317,8 @@ void IndexEntry::RemoveFromIndex(DataChunk &chunk, Vector &row_ids, const IndexR
                                  const optional_idx active_checkpoint) {
 	auto entry_lock = lock.GetExclusiveLock();
 	if (!owned_index->IsBound()) {
-		// Buffer the change: chunk is in table layout with all indexed columns populated.
-		auto &unbound_index = owned_index->Cast<UnboundIndex>();
-		switch (removal_type) {
-		case IndexRemovalType::MAIN_INDEX:
-		case IndexRemovalType::MAIN_INDEX_ONLY:
-			unbound_index.BufferChunk(chunk, row_ids, BufferedIndexReplay::DEL_ENTRY);
-			break;
-		case IndexRemovalType::REVERT_MAIN_INDEX:
-		case IndexRemovalType::REVERT_MAIN_INDEX_ONLY:
-			// The revert adds back the rows that the removal buffered as a delete
-			unbound_index.BufferChunk(chunk, row_ids, BufferedIndexReplay::INSERT_ENTRY);
-			break;
-		case IndexRemovalType::DELETED_ROWS_IN_USE:
-			// The rows were already buffered as a delete, and an unbound index has no deleted_rows_in_use delta
-			break;
-		}
+		// Buffer the delete: chunk is in table layout with all indexed columns populated.
+		owned_index->Cast<UnboundIndex>().BufferChunk(chunk, row_ids, BufferedIndexReplay::DEL_ENTRY);
 		return;
 	}
 
