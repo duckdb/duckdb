@@ -15,6 +15,54 @@
 
 namespace duckdb {
 
+class GroupingCTEScope {
+public:
+	GroupingCTEScope(optional_ptr<const CTEDefinitionScope> &active_scope, const CTEDefinitionScope &outer)
+	    : active_scope(active_scope), previous_scope(active_scope), outer(outer), scope([this](TableIndex index) {
+		      auto entry = definitions.find(index);
+		      return entry == definitions.end() ? this->outer.Find(index)
+		                                        : optional_ptr<LogicalOperator>(entry->second);
+	      }) {
+		active_scope = scope;
+	}
+	~GroupingCTEScope() {
+		active_scope = previous_scope;
+	}
+
+public:
+	optional_ptr<LogicalOperator> Push(LogicalOperator &op) {
+		if (op.type != LogicalOperatorType::LOGICAL_MATERIALIZED_CTE || op.children.size() != 2) {
+			return nullptr;
+		}
+		auto index = op.Cast<LogicalMaterializedCTE>().table_index;
+		auto entry = definitions.find(index);
+		optional_ptr<LogicalOperator> previous = entry == definitions.end() ? nullptr : &entry->second.get();
+		definitions.insert_or_assign(index, *op.children[0]);
+		return previous;
+	}
+	void Pop(LogicalOperator &op, optional_ptr<LogicalOperator> previous) {
+		if (op.type != LogicalOperatorType::LOGICAL_MATERIALIZED_CTE || op.children.size() != 2) {
+			return;
+		}
+		auto index = op.Cast<LogicalMaterializedCTE>().table_index;
+		if (previous) {
+			definitions.insert_or_assign(index, *previous);
+		} else {
+			definitions.erase(index);
+		}
+	}
+
+private:
+	//! Restore the caller's scope after this grouping walk, including on failure.
+	optional_ptr<const CTEDefinitionScope> &active_scope;
+	optional_ptr<const CTEDefinitionScope> previous_scope;
+	const CTEDefinitionScope &outer;
+	CTEDefinitionScope scope;
+
+	//! A flat map keeps local lookups independent of materialized CTE nesting depth.
+	unordered_map<TableIndex, reference<LogicalOperator>> definitions;
+};
+
 RelationStatsExtractor::RelationStatsExtractor(ClientContext &context) : context(context) {
 }
 
@@ -50,9 +98,6 @@ void RelationStatsExtractor::Invalidate(LogicalOperator &op) {
 	union_group_inputs.erase(op);
 	group_input_layouts.erase(op);
 	projection_groups.erase(op);
-	if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
-		group_definitions.erase(op.Cast<LogicalMaterializedCTE>().table_index);
-	}
 	if (distinctness) {
 		distinctness->Invalidate(op);
 	}
@@ -67,6 +112,7 @@ uint64_t RelationStatsExtractor::GroupHash::operator()(const vector<idx_t> &grou
 }
 
 bool RelationStatsExtractor::CanRefineUnionGroups(LogicalOperator &op) {
+	GroupingCTEScope scope(local_cte_scope, GetCTEScope());
 	vector<reference<LogicalOperator>> path;
 	optional_ptr<LogicalOperator> current = op;
 	bool result = false;
@@ -84,8 +130,7 @@ bool RelationStatsExtractor::CanRefineUnionGroups(LogicalOperator &op) {
 		if (current->type == LogicalOperatorType::LOGICAL_PROJECTION && current->children.size() == 1) {
 			current = *current->children[0];
 		} else if (current->type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE && current->children.size() == 2) {
-			group_definitions.insert_or_assign(current->Cast<LogicalMaterializedCTE>().table_index,
-			                                   *current->children[0]);
+			scope.Push(*current);
 			current = *current->children[1];
 		} else if (current->type == LogicalOperatorType::LOGICAL_CTE_REF) {
 			current = GetCTEDefinition(current->Cast<LogicalCTERef>());
@@ -186,7 +231,6 @@ RelationStatsExtractor::PrepareGroupEstimate(LogicalOperator &op, vector<idx_t> 
 			inputs.emplace_back(*definition, std::move(groups));
 		}
 	} else if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE && op.children.size() == 2) {
-		group_definitions.insert_or_assign(op.Cast<LogicalMaterializedCTE>().table_index, *op.children[0]);
 		inputs.emplace_back(*op.children[1], std::move(groups));
 	} else if (op.type == LogicalOperatorType::LOGICAL_UNION) {
 		estimate.has_union = true;
@@ -211,15 +255,20 @@ optional<CardinalityValue> RelationStatsExtractor::EstimateUnionGroups(LogicalOp
 	}
 	struct Frame {
 	public:
-		Frame(GroupEstimate &estimate_p, vector<group_input_t> inputs_p)
-		    : estimate(estimate_p), inputs(std::move(inputs_p)) {
+		Frame(LogicalOperator &op_p, GroupEstimate &estimate_p, vector<group_input_t> inputs_p,
+		      optional_ptr<LogicalOperator> previous_definition_p)
+		    : op(op_p), estimate(estimate_p), inputs(std::move(inputs_p)), previous_definition(previous_definition_p) {
 		}
 
 	public:
 		//! The cached estimate and the next input that contributes to it.
+		reference<LogicalOperator> op;
 		reference<GroupEstimate> estimate;
 		vector<group_input_t> inputs;
 		idx_t child = 0;
+
+		//! Restore a shadowed local CTE definition when leaving this frame.
+		optional_ptr<LogicalOperator> previous_definition;
 	};
 	auto find_estimate = [&](LogicalOperator &op, vector<idx_t> &keys) -> pair<optional_ptr<GroupEstimate>, bool> {
 		std::sort(keys.begin(), keys.end());
@@ -240,15 +289,22 @@ optional<CardinalityValue> RelationStatsExtractor::EstimateUnionGroups(LogicalOp
 		return {};
 	}
 	auto &root_estimate = *root.first;
+	GroupingCTEScope scope(local_cte_scope, GetCTEScope());
 	vector<Frame> stack;
+	auto push_frame = [&](LogicalOperator &op, vector<idx_t> keys, GroupEstimate &estimate) {
+		auto previous = scope.Push(op);
+		auto inputs = PrepareGroupEstimate(op, std::move(keys), estimate);
+		stack.emplace_back(op, estimate, std::move(inputs), previous);
+	};
 	if (root.second) {
-		stack.emplace_back(root_estimate, PrepareGroupEstimate(input, std::move(groups), root_estimate));
+		push_frame(input, std::move(groups), root_estimate);
 	}
 	while (!stack.empty()) {
 		auto &frame = stack.back();
 		auto &estimate = frame.estimate.get();
 		if (!estimate.cardinality || frame.child == frame.inputs.size()) {
 			estimate.state = GroupEstimateState::COMPLETE;
+			scope.Pop(frame.op, frame.previous_definition);
 			stack.pop_back();
 			continue;
 		}
@@ -260,7 +316,7 @@ optional<CardinalityValue> RelationStatsExtractor::EstimateUnionGroups(LogicalOp
 		}
 		auto &child_estimate = *entry.first;
 		if (entry.second) {
-			stack.emplace_back(child_estimate, PrepareGroupEstimate(child.first, child.second, child_estimate));
+			push_frame(child.first, child.second, child_estimate);
 			continue;
 		}
 		// Recursive definitions do not provide finite per-arm domain evidence.
@@ -409,15 +465,7 @@ const CTEDefinitionScope &RelationStatsExtractor::GetCTEScope() const {
 }
 
 optional_ptr<LogicalOperator> RelationStatsExtractor::GetCTEDefinition(const LogicalCTERef &cte_ref) const {
-	if (cte_ref.is_recurring) {
-		return nullptr;
-	}
-	auto scoped_definition = GetCTEScope().Find(cte_ref.cte_index);
-	if (scoped_definition) {
-		return scoped_definition;
-	}
-	auto definition = group_definitions.find(cte_ref.cte_index);
-	return definition == group_definitions.end() ? nullptr : optional_ptr<LogicalOperator>(definition->second);
+	return cte_ref.is_recurring ? nullptr : GetCTEScope().Find(cte_ref.cte_index);
 }
 
 optional<RelationStats> RelationStatsExtractor::ExtractCTERef(LogicalCTERef &cte_ref) {

@@ -107,7 +107,6 @@ private:
 	reference_map_t<LogicalOperator, bool> union_group_inputs;
 	reference_map_t<LogicalOperator, shared_ptr<const ColumnBindingLayout>> group_input_layouts;
 	reference_map_t<LogicalOperator, vector<optional_idx>> projection_groups;
-	unordered_map<TableIndex, reference<LogicalOperator>> group_definitions;
 };
 
 } // namespace duckdb

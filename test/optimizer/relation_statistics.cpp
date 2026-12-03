@@ -3325,6 +3325,52 @@ TEST_CASE("UNION group refinement shares layouts across materialized output chai
 	REQUIRE(counted_projection.binding_calls == 1);
 }
 
+TEST_CASE("UNION grouping keeps local CTE definitions scoped to their consumers", "[optimizer][relation_statistics]") {
+	DuckDB db;
+	Connection connection(db);
+	idx_t next_index = 10;
+	auto arm = [&]() {
+		return make_uniq<LogicalDummyScan>(TableIndex(next_index++));
+	};
+	auto left = arm();
+	auto right = arm();
+	auto definition = make_uniq<LogicalSetOperation>(TableIndex(next_index++), 1, std::move(left), std::move(right),
+	                                                 LogicalOperatorType::LOGICAL_UNION, true);
+	auto cte_index = TableIndex(next_index++);
+	auto reader = [&]() {
+		return make_uniq<LogicalCTERef>(TableIndex(next_index++), cte_index, vector<LogicalType> {LogicalType::INTEGER},
+		                                vector<Identifier> {"k"});
+	};
+	auto local = make_uniq<LogicalMaterializedCTE>(Identifier("local"), cte_index, 1, std::move(definition), reader(),
+	                                               CTEMaterialize::CTE_MATERIALIZE_ALWAYS);
+	auto outside = reader();
+	LogicalDummyScan outer(TableIndex(next_index++));
+	optional_ptr<LogicalOperator> outer_definition;
+	bool sibling = false;
+	SECTION("Local definitions do not escape into subsequent lookups") {
+	}
+	SECTION("Local definitions shadow the enclosing lookup") {
+		outer_definition = outer;
+	}
+	SECTION("Leaving a local definition restores the enclosing lookup for a sibling") {
+		outer_definition = outer;
+		sibling = true;
+	}
+	RelationStatsExtractor extractor(*connection.context,
+	                                 [&](TableIndex) -> optional_ptr<LogicalOperator> { return outer_definition; });
+	unique_ptr<LogicalOperator> input = std::move(local);
+	if (sibling) {
+		auto sibling_reader = reader();
+		input = make_uniq<LogicalSetOperation>(TableIndex(next_index++), 1, std::move(input), std::move(sibling_reader),
+		                                       LogicalOperatorType::LOGICAL_UNION, true);
+	}
+	auto estimate = extractor.EstimateUnionGroups(*input, {0});
+	REQUIRE(estimate);
+	REQUIRE(*estimate == CardinalityValue(sibling ? 3 : 2));
+	REQUIRE(extractor.GetCTEDefinition(*outside).get() == outer_definition.get());
+	REQUIRE(extractor.GetCTEScope().Find(cte_index).get() == outer_definition.get());
+}
+
 TEST_CASE("UNION group refinement rejects unresolved and cyclic CTE layouts", "[optimizer][relation_statistics]") {
 	DuckDB db;
 	Connection connection(db);
