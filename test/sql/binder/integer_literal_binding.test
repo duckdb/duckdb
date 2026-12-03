@@ -39,3 +39,19 @@ query I
 SELECT typeof(1 + 1);
 ----
 INTEGER
+
+# integer literals at the bounds of the type
+query IIII
+SELECT typeof(1::TINYINT + 127), typeof(1::TINYINT + 128), typeof(1::TINYINT + -128), typeof(1::TINYINT + -129);
+----
+TINYINT	INTEGER	TINYINT	INTEGER
+
+query IIII
+SELECT typeof(1::UTINYINT + 255), typeof(1::UTINYINT + -1), typeof(1::UBIGINT + 18446744073709551615), typeof(1::UBIGINT + -1);
+----
+UTINYINT	INTEGER	UBIGINT	HUGEINT
+
+query II
+SELECT typeof(1::UHUGEINT + 340282366920938463463374607431768211455), typeof(1::UHUGEINT + -1);
+----
+UHUGEINT	DOUBLE

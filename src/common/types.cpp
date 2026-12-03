@@ -2202,7 +2202,21 @@ bool IntegerLiteral::FitsInType(const LogicalType &type, const LogicalType &targ
 	auto &info = type.GetTypeInfo();
 	D_ASSERT(info.type == LogicalTypeInfoType::INTEGER_LITERAL_TYPE_INFO);
 	auto &literal_info = info.Cast<IntegerLiteralTypeInfo>();
-	return literal_info.constant_value.DefaultTryCastAs(target).has_value();
+	auto &value = literal_info.constant_value;
+	if (value.IsNull()) {
+		return true;
+	}
+	if (value.type().id() == LogicalTypeId::UHUGEINT) {
+		// can exceed the hugeint range used below
+		return value.DefaultTryCastAs(target).has_value();
+	}
+	auto literal = value.GetValue<hugeint_t>();
+	if (target.id() == LogicalTypeId::UHUGEINT) {
+		// the UHUGEINT maximum exceeds the hugeint range
+		return literal >= hugeint_t(0);
+	}
+	return Value::MinimumValue(target).GetValue<hugeint_t>() <= literal &&
+	       literal <= Value::MaximumValue(target).GetValue<hugeint_t>();
 }
 
 LogicalType LogicalType::INTEGER_LITERAL(const Value &constant) { // NOLINT
