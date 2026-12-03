@@ -6,6 +6,7 @@
 #include "duckdb/common/operator/multiply.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "duckdb/common/set.hpp"
+#include "duckdb/common/virtual_file_system.hpp"
 #include "duckdb/parser/keyword_helper.hpp"
 
 namespace duckdb {
@@ -111,8 +112,8 @@ void CSVReaderOptions::SetHeader(bool input) {
 	this->dialect_options.header.Set(input);
 }
 
-void CSVReaderOptions::SetCompression(const string &compression_p) {
-	this->compression = FileCompressionType(compression_p);
+void CSVReaderOptions::SetCompression(Context &context, const string &compression_p) {
+	this->compression = VirtualFileSystem::Get(context.GetDatabase()).ParseCompression(compression_p);
 }
 
 void CSVReaderOptions::SetEscape(const string &input) {
@@ -447,7 +448,7 @@ bool CSVReaderOptions::SetBaseOption(Context &context, const Identifier &loption
 		}
 
 	} else if (loption == "compression") {
-		SetCompression(ParseString(value, loption));
+		SetCompression(context, ParseString(value, loption));
 	} else if (loption == "strict_mode") {
 		SetRFC4180(ParseBoolean(context, value, loption));
 	} else {

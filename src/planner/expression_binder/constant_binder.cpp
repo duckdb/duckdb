@@ -21,6 +21,8 @@ BindResult ConstantBinder::BindExpression(unique_ptr<ParsedExpression> &expr_ptr
 		}
 		throw BinderException::Unsupported(expr, clause + " cannot contain column names");
 	}
+	case ExpressionClass::POSITIONAL_REFERENCE:
+		throw BinderException::Unsupported(expr, clause + " cannot contain positional references");
 	case ExpressionClass::SUBQUERY:
 		throw BinderException(clause + " cannot contain subqueries");
 	case ExpressionClass::DEFAULT:
