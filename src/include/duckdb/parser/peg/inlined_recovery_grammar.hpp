@@ -114,8 +114,8 @@ static constexpr const char *INLINED_RECOVERY_ELEMENTS[] = {
     "Identifier", "'EXECUTE'", "Identifier", "'USING'", "'PREPARE'", "Identifier", "'FROM'", "'CALL'", "Identifier",
     "RecoveryEnd", "('BEGIN' / 'COMMIT' / 'ROLLBACK')", "'TRAN'", "'EXPLAIN'", "'PLAN'", "'FOR'", "'EXPLAIN'",
     "'QUERY'", "'PLAN'", "'EXPLAIN'", "'FORMAT'", "'='", "Identifier", "'ANALYZE'", "'TABLE'",
-    "('IN' / 'EXISTS' / 'ANY' / 'ALL' / 'FROM' / 'JOIN' / ',' / '=' / '<>' / '!=' / '<' / '>' / '<=' / '>=')",
-    "'SELECT'", "'COPY'", "'SELECT'",
+    "('IN' / 'EXISTS' / 'FROM' / 'JOIN' / ',' / RecoveryComparison ('ANY' / 'ALL' / 'SOME')?)", "'SELECT'", "'COPY'",
+    "'SELECT'",
 };
 
 //! The literals that rules cannot match without and that they start with
@@ -166,9 +166,7 @@ static constexpr const char *INLINED_RECOVERY_LITERALS[] = {
     "SET", "=", "TO", "ON", "PRAGMA", "SET", "USE", "DATABASE", "SCHEMA", "CATALOG", "EXECUTE", "USING", "EXECUTE",
     "PREPARE", "FROM", "PREPARE", "CALL", "CALL", "BEGIN", "COMMIT", "ROLLBACK", "TRAN", "BEGIN", "COMMIT", "ROLLBACK",
     "EXPLAIN", "PLAN", "FOR", "EXPLAIN", "EXPLAIN", "QUERY", "PLAN", "EXPLAIN", "EXPLAIN", "FORMAT", "=", "EXPLAIN",
-    "ANALYZE", "TABLE", "IN", "EXISTS", "ANY", "ALL", "FROM", "JOIN", ",", "=", "<>", "!=", "<", ">", "<=", ">=",
-    "SELECT", "IN", "EXISTS", "ANY", "ALL", "FROM", "JOIN", ",", "=", "<>", "!=", "<", ">", "<=", ">=", "COPY",
-    "SELECT", "COPY",
+    "ANALYZE", "TABLE", "SELECT", "COPY", "SELECT", "COPY",
 };
 
 //! The groups of literals that rules cannot match without, as ranges of INLINED_RECOVERY_LITERALS
@@ -204,7 +202,7 @@ static constexpr RecoveryRuleRange INLINED_RECOVERY_LITERAL_GROUPS[] = {
     {582, 1}, {583, 1}, {584, 1}, {586, 1}, {587, 1}, {589, 1}, {591, 1}, {592, 1}, {594, 1}, {595, 2}, {597, 1},
     {598, 1}, {599, 2}, {601, 2}, {603, 1}, {606, 1}, {607, 3}, {610, 1}, {611, 1}, {613, 1}, {614, 1}, {616, 1},
     {618, 3}, {621, 1}, {625, 1}, {626, 1}, {627, 1}, {629, 1}, {630, 1}, {631, 1}, {633, 1}, {634, 1}, {635, 1},
-    {637, 1}, {638, 1}, {639, 14}, {653, 1}, {668, 1}, {669, 1},
+    {637, 1}, {638, 1}, {639, 1}, {640, 1}, {641, 1},
 };
 
 //! The pieces of the messages and replacements
@@ -346,8 +344,8 @@ static constexpr RecoveryTextPiece INLINED_RECOVERY_TEXT_PIECES[] = {
     {"EXPLAIN is followed by the statement, without PLAN FOR", 0},
     {"EXPLAIN is followed by the statement, without QUERY PLAN", 0},
     {"the format of EXPLAIN goes in parentheses, without =: EXPLAIN (FORMAT json) ...", 0},
-    {"ANALYZE is followed by the table name, without TABLE", 0}, {"a subquery goes in parentheses: ", 1},
-    {" (SELECT ...)", 0}, {"the query goes in parentheses: COPY (SELECT ...) TO 'file'", 0},
+    {"ANALYZE is followed by the table name, without TABLE", 0}, {"a subquery goes in parentheses: (SELECT ...)", 0},
+    {"the query goes in parentheses: COPY (SELECT ...) TO 'file'", 0},
 };
 
 //! The replacements, their texts as ranges of INLINED_RECOVERY_TEXT_PIECES
@@ -502,8 +500,8 @@ static constexpr RecoveryRuleData INLINED_RECOVERY_RULES[] = {
     {"ExplainQueryPlan", false, false, true, 1, 3, {596, 3}, {344, 3}, {632, 1}, {187, 1}, {28, 0}},
     {"ExplainFormatEquals", false, false, true, 1, 4, {599, 4}, {347, 3}, {636, 1}, {188, 1}, {28, 0}},
     {"AnalyzeTable", false, true, true, 1, 2, {603, 2}, {350, 2}, {639, 0}, {189, 1}, {28, 0}},
-    {"SubqueryWithoutParentheses", false, false, true, 1, 2, {605, 2}, {352, 2}, {654, 14}, {190, 2}, {28, 0}},
-    {"CopyQueryWithoutParentheses", false, false, true, 1, 2, {607, 2}, {354, 2}, {670, 1}, {192, 1}, {28, 0}},
+    {"SubqueryWithoutParentheses", false, false, false, 1, 2, {605, 2}, {352, 1}, {640, 0}, {190, 1}, {28, 0}},
+    {"CopyQueryWithoutParentheses", false, false, true, 1, 2, {607, 2}, {353, 2}, {642, 1}, {191, 1}, {28, 0}},
 };
 
 //! The helper rules, in order of declaration: name and PEG expression
@@ -533,7 +531,7 @@ static constexpr const char *INLINED_RECOVERY_PATTERN_LITERALS[] = {
     "EXTRACT", "POSITION", "SUBSTRING", "{", "=>", "}", "ARRAY", "IS", "NONE", "NIL", "UNDEFINED", "LIKE", "ILIKE",
     "HAVING", "QUALIFY", "OR", "LAMBDA", ".", ":=", "<>", "!=", "<", ">", "<=", ">=", "UNSIGNED", "LIST", "STRUCT",
     "MAP", "!", "DSC", "NEAREST", "OUTER", "POSITIONAL", "TIES", "PERCENT", "MINUS", "OFF", "PRAGMA", "USE", "CATALOG",
-    "EXECUTE", "PREPARE", "CALL", "BEGIN", "COMMIT", "ROLLBACK", "TRAN", "PLAN", "QUERY", "ANALYZE", "ANY",
+    "EXECUTE", "PREPARE", "CALL", "BEGIN", "COMMIT", "ROLLBACK", "TRAN", "PLAN", "QUERY", "ANALYZE", "ANY", "SOME",
 };
 
 // clang-format on
