@@ -399,8 +399,8 @@ struct WriteCSVBatchData : public PreparedBatchData {
 };
 
 unique_ptr<PreparedBatchData> WriteCSVPrepareBatch(ClientContext &context, FunctionData &bind_data,
-                                                   GlobalFunctionData &gstate,
-                                                   unique_ptr<ColumnDataCollection> collection) {
+                                                   GlobalFunctionData &gstate, CopyBatch batch_input) {
+	auto collection = std::move(batch_input.collection);
 	auto &csv_data = bind_data.Cast<WriteCSVData>();
 
 	// create the cast chunk with VARCHAR types

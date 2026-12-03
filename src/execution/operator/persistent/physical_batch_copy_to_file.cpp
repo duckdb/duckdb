@@ -43,13 +43,6 @@ PhysicalBatchCopyToFile::PhysicalBatchCopyToFile(PhysicalPlan &physical_plan, ve
 		throw InternalException("PhysicalFixedBatchCopy created for copy function that does not have "
 		                        "prepare_batch/flush_batch defined");
 	}
-	if (function.scan_batch != nullptr) {
-		if (!function.prepare_batch_scanned) {
-			throw InternalException("Copy function has scan_batch but no prepare_batch_scanned");
-		}
-	} else if (function.prepare_batch_scanned) {
-		throw InternalException("Copy function has prepare_batch_scanned but no scan_batch");
-	}
 }
 
 InsertionOrderPreservingMap<string> PhysicalBatchCopyToFile::ParamsToString() const {
@@ -81,8 +74,8 @@ struct FixedRawBatchData {
 	idx_t memory_usage;
 	unique_ptr<ColumnDataCollection> collection;
 	idx_t batch_index = 0;
-	//! Opaque result of the optional ordered scan, consumed by the prepare task
-	unique_ptr<PreparedBatchData> scan_data;
+	//! Opaque result of the optional ordered planning, consumed by the prepare task
+	unique_ptr<CopyBatchPlan> plan;
 };
 
 struct FixedPreparedBatchData {
@@ -122,9 +115,9 @@ public:
 	atomic<idx_t> scheduled_batch_index;
 	//! The index of the latest batch index that has been flushed
 	atomic<idx_t> flushed_batch_index;
-	//! Raw batches waiting for their order-dependent scan, and whether a scan task is active
-	std::deque<unique_ptr<FixedRawBatchData>> scan_queue;
-	bool scan_in_progress = false;
+	//! Raw batches waiting for their order-dependent planning, and whether a plan task is active
+	std::deque<unique_ptr<FixedRawBatchData>> plan_queue;
+	bool plan_in_progress = false;
 	//! Whether or not any thread is flushing
 	atomic<bool> any_flushing;
 	//! Whether or not any threads are finished
@@ -410,16 +403,8 @@ public:
 		auto &gstate = gstate_p.Cast<FixedBatchCopyGlobalState>();
 		auto memory_usage = batch_data->memory_usage;
 		const CopyFunctionBatchAnalyzer batch_analyzer(*batch_data->collection, op.batch_size, op.batch_size_bytes);
-		auto scan_data = std::move(batch_data->scan_data);
-		auto collection = std::move(batch_data->collection);
-		unique_ptr<PreparedBatchData> prepared_batch;
-		if (scan_data) {
-			prepared_batch = op.function.prepare_batch_scanned(context, *op.bind_data, *gstate.global_state,
-			                                                   std::move(collection), std::move(scan_data));
-		} else {
-			prepared_batch =
-			    op.function.prepare_batch(context, *op.bind_data, *gstate.global_state, std::move(collection));
-		}
+		CopyBatch batch(std::move(batch_data->collection), std::move(batch_data->plan));
+		auto prepared_batch = op.function.prepare_batch(context, *op.bind_data, *gstate.global_state, std::move(batch));
 		gstate.AddBatchData(batch_index, std::move(prepared_batch), memory_usage, batch_analyzer);
 		if (batch_index == gstate.flushed_batch_index) {
 			gstate.task_manager.AddTask(make_uniq<RepartitionedFlushTask>());
@@ -427,32 +412,32 @@ public:
 	}
 };
 
-class ScanBatchTask : public BatchCopyTask {
+//! Runs the optional ordered planning phase for one fixed-destination batch, outside COPY's bookkeeping lock.
+class PlanBatchTask : public BatchCopyTask {
 public:
 	void Execute(const PhysicalBatchCopyToFile &op, ClientContext &context, GlobalSinkState &gstate_p) override {
 		auto &gstate = gstate_p.Cast<FixedBatchCopyGlobalState>();
 		unique_ptr<FixedRawBatchData> batch;
 		{
 			lock_guard<mutex> guard(gstate.lock);
-			D_ASSERT(!gstate.scan_queue.empty());
-			batch = std::move(gstate.scan_queue.front());
-			gstate.scan_queue.pop_front();
+			D_ASSERT(!gstate.plan_queue.empty());
+			batch = std::move(gstate.plan_queue.front());
+			gstate.plan_queue.pop_front();
 		}
-		unique_ptr<PreparedBatchData> scan_data;
-		if (op.function.scan_batch) {
-			D_ASSERT(gstate.global_state);
-			scan_data = op.function.scan_batch(context, *op.bind_data, *gstate.global_state, *batch->collection,
-			                                   batch->batch_index);
-		}
+		// planning runs outside COPY's bookkeeping lock, in the order the batches were scheduled
+		unique_ptr<CopyBatchPlan> plan;
+		D_ASSERT(gstate.global_state);
+		plan = op.function.plan_batch(context, *op.bind_data, *gstate.global_state, *batch->collection,
+		                              batch->batch_index);
 		{
 			lock_guard<mutex> guard(gstate.lock);
-			batch->scan_data = std::move(scan_data);
+			batch->plan = std::move(plan);
 			auto batch_index = batch->batch_index;
 			gstate.task_manager.AddTask(make_uniq<PrepareBatchTask>(batch_index, std::move(batch)));
-			if (gstate.scan_queue.empty()) {
-				gstate.scan_in_progress = false;
+			if (gstate.plan_queue.empty()) {
+				gstate.plan_in_progress = false;
 			} else {
-				gstate.task_manager.AddTask(make_uniq<ScanBatchTask>());
+				gstate.task_manager.AddTask(make_uniq<PlanBatchTask>());
 			}
 		}
 	}
@@ -509,14 +494,14 @@ void PhysicalBatchCopyToFile::SchedulePrepareBatchTask(ClientContext &context, G
 	auto &gstate = gstate_p.Cast<FixedBatchCopyGlobalState>();
 	auto batch_index = gstate.scheduled_batch_index++;
 	batch->batch_index = batch_index;
-	if (!function.scan_batch) {
+	if (!function.plan_batch) {
 		gstate.task_manager.AddTask(make_uniq<PrepareBatchTask>(batch_index, std::move(batch)));
 		return;
 	}
-	gstate.scan_queue.push_back(std::move(batch));
-	if (!gstate.scan_in_progress) {
-		gstate.scan_in_progress = true;
-		gstate.task_manager.AddTask(make_uniq<ScanBatchTask>());
+	gstate.plan_queue.push_back(std::move(batch));
+	if (!gstate.plan_in_progress) {
+		gstate.plan_in_progress = true;
+		gstate.task_manager.AddTask(make_uniq<PlanBatchTask>());
 	}
 }
 

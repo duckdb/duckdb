@@ -1020,51 +1020,44 @@ static void ParquetWriteInitializeOperator(GlobalFunctionData &gstate, const Phy
 //===--------------------------------------------------------------------===//
 struct ParquetWriteBatchData : public PreparedBatchData {
 	PreparedRowGroup prepared_row_group;
-	//! A copy without an ordered scan (partitioned or non-batched output) prepares at flush time
+	//! A copy without an ordered plan (partitioned or non-batched output) prepares at flush time
 	unique_ptr<ColumnDataCollection> deferred_collection;
 };
 
-struct ParquetCdcScanData : public PreparedBatchData {
-	explicit ParquetCdcScanData(unique_ptr<ParquetCdcBoundaries> boundaries_p) : boundaries(std::move(boundaries_p)) {
+struct ParquetCdcPlan : public CopyBatchPlan {
+	explicit ParquetCdcPlan(unique_ptr<ParquetCdcBoundaries> boundaries_p) : boundaries(std::move(boundaries_p)) {
 	}
 
 	unique_ptr<ParquetCdcBoundaries> boundaries;
 };
 
-static unique_ptr<PreparedBatchData> ParquetWriteScanBatch(ClientContext &, FunctionData &, GlobalFunctionData &gstate,
-                                                           ColumnDataCollection &collection, idx_t) {
+static unique_ptr<CopyBatchPlan> ParquetWritePlanBatch(ClientContext &, FunctionData &, GlobalFunctionData &gstate,
+                                                       ColumnDataCollection &collection, idx_t) {
 	auto &global_state = gstate.Cast<ParquetWriteGlobalState>();
 	if (!global_state.writer->ContentDefinedChunking()) {
 		return nullptr;
 	}
-	return make_uniq<ParquetCdcScanData>(global_state.writer->ScanRowGroup(collection));
+	return make_uniq<ParquetCdcPlan>(global_state.writer->ScanRowGroup(collection));
 }
 
 static unique_ptr<PreparedBatchData> ParquetWritePrepareBatch(ClientContext &context, FunctionData &bind_data,
-                                                              GlobalFunctionData &gstate,
-                                                              unique_ptr<ColumnDataCollection> collection) {
+                                                              GlobalFunctionData &gstate, CopyBatch batch) {
 	auto &global_state = gstate.Cast<ParquetWriteGlobalState>();
+	auto collection = std::move(batch.collection);
 	auto result = make_uniq<ParquetWriteBatchData>();
 	unique_ptr<ParquetWriteTransformData> transform_data;
 	if (!global_state.writer->ContentDefinedChunking()) {
 		global_state.writer->PrepareRowGroup(*collection, result->prepared_row_group, transform_data);
 		return std::move(result);
 	}
-	// the chunkers need file order, which this path does not track - prepare on the flushing thread instead
-	result->deferred_collection = std::move(collection);
-	return std::move(result);
-}
-
-static unique_ptr<PreparedBatchData> ParquetWritePrepareBatchScanned(ClientContext &, FunctionData &,
-                                                                     GlobalFunctionData &gstate,
-                                                                     unique_ptr<ColumnDataCollection> collection,
-                                                                     unique_ptr<PreparedBatchData> scan_data) {
-	auto &global_state = gstate.Cast<ParquetWriteGlobalState>();
-	auto &scan = scan_data->Cast<ParquetCdcScanData>();
-	auto result = make_uniq<ParquetWriteBatchData>();
-	unique_ptr<ParquetWriteTransformData> transform_data;
+	if (!batch.plan) {
+		// the chunkers need file order, which this path does not track - prepare on the flushing thread instead
+		result->deferred_collection = std::move(collection);
+		return std::move(result);
+	}
+	auto &plan = batch.plan->Cast<ParquetCdcPlan>();
 	global_state.writer->PrepareRowGroup(*collection, result->prepared_row_group, transform_data,
-	                                     scan.boundaries.get());
+	                                     plan.boundaries.get());
 	return std::move(result);
 }
 
@@ -1287,9 +1280,8 @@ static void LoadInternal(ExtensionLoader &loader) {
 	function.copy_from_bind = ParquetCopyFromBind;
 	function.copy_from_function = *scan_fun.functions[0];
 
+	function.plan_batch = ParquetWritePlanBatch;
 	function.prepare_batch = ParquetWritePrepareBatch;
-	function.scan_batch = ParquetWriteScanBatch;
-	function.prepare_batch_scanned = ParquetWritePrepareBatchScanned;
 	function.flush_batch = ParquetWriteFlushBatch;
 	function.file_size_bytes = ParquetWriteFileSizeBytes;
 

@@ -1812,7 +1812,7 @@ PendingFileState CopyOutputFileRegistry::ReserveFile(string output_path,
 		}
 		result.written_file_info->partition_keys =
 		    Value::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR, std::move(partition_keys),
-		               std::move(partition_values_as_varchar));
+			           std::move(partition_values_as_varchar));
 	}
 	return result;
 }
@@ -3794,7 +3794,7 @@ void CopyToFileGlobalState::FinalizeFileState(FileStateHandle file_state) {
 			lifecycle_executor.Schedule(finalize_job, CopyFileLifecycleWaitMode::DRAIN,
 			                            [finalize, &context_ref, &bind_data, state_holder]() mutable {
 				                            FinalizeLifecycleFileState(context_ref, finalize, bind_data,
-				                                                       std::move(*state_holder));
+											                           std::move(*state_holder));
 			                            });
 		} catch (...) {
 			if (!finalize_job->IsFinished() && state_holder && *state_holder) {
@@ -4220,7 +4220,8 @@ PhysicalCopyToFile::PrepareBatch(ClientContext &context, GlobalSinkState &gstate
 	}
 
 	// Prepare the batch
-	return {batch_analyzer, function.prepare_batch(context, *bind_data, *prepare_global_state->data, std::move(batch))};
+	return {batch_analyzer,
+	        function.prepare_batch(context, *bind_data, *prepare_global_state->data, CopyBatch(std::move(batch)))};
 }
 
 void PhysicalCopyToFile::FlushBatch(ClientContext &context, GlobalSinkState &gstate_p, FileStateHandle &file_state,

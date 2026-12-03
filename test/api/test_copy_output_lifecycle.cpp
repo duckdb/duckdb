@@ -29,11 +29,11 @@ struct LifecycleCopyInfo : CopyFunctionInfo {
 	mutex lock;
 	vector<string> initialized_paths;
 	vector<string> finalized_paths;
-	vector<idx_t> scan_batches;
+	vector<idx_t> plan_batches;
 	vector<idx_t> prepared_batches;
-	bool block_second_scan = false;
+	bool block_second_plan = false;
 	bool first_prepared = false;
-	std::condition_variable scan_cv;
+	std::condition_variable plan_cv;
 };
 
 struct LifecycleCopyBindData : FunctionData {
@@ -59,8 +59,8 @@ struct LifecycleCopyLocalData : LocalFunctionData {};
 
 struct LifecycleCopyPreparedData : PreparedBatchData {};
 
-struct LifecycleScanData : PreparedBatchData {
-	explicit LifecycleScanData(idx_t batch_index_p) : batch_index(batch_index_p) {
+struct LifecyclePlanData : CopyBatchPlan {
+	explicit LifecyclePlanData(idx_t batch_index_p) : batch_index(batch_index_p) {
 	}
 
 	idx_t batch_index;
@@ -182,37 +182,33 @@ CopyFunctionExecutionMode LifecycleBatchExecutionMode(bool, bool) {
 	return CopyFunctionExecutionMode::BATCH_COPY_TO_FILE;
 }
 
-unique_ptr<PreparedBatchData> LifecycleCopyPrepareBatch(ClientContext &, FunctionData &, GlobalFunctionData &,
-                                                        unique_ptr<ColumnDataCollection>) {
-	return make_uniq<LifecycleCopyPreparedData>();
-}
-
-unique_ptr<PreparedBatchData> LifecycleCopyScanBatch(ClientContext &, FunctionData &bind_data, GlobalFunctionData &,
-                                                     ColumnDataCollection &, idx_t batch_index) {
+unique_ptr<CopyBatchPlan> LifecycleCopyPlanBatch(ClientContext &, FunctionData &bind_data, GlobalFunctionData &,
+                                                 ColumnDataCollection &, idx_t batch_index) {
 	auto &info = bind_data.Cast<LifecycleCopyBindData>().GetInfo();
-	if (info.block_second_scan && batch_index == 1) {
+	if (info.block_second_plan && batch_index == 1) {
 		unique_lock<mutex> guard(info.lock);
-		if (!info.scan_cv.wait_for(guard, std::chrono::seconds(10), [&]() { return info.first_prepared; })) {
-			throw IOException("prepare of batch 0 did not run while batch 1 scan was active");
+		if (!info.plan_cv.wait_for(guard, std::chrono::seconds(10), [&]() { return info.first_prepared; })) {
+			throw IOException("prepare of batch 0 did not run while batch 1 plan was active");
 		}
 	}
 	lock_guard<mutex> guard(info.lock);
-	info.scan_batches.push_back(batch_index);
-	return make_uniq<LifecycleScanData>(batch_index);
+	info.plan_batches.push_back(batch_index);
+	return make_uniq<LifecyclePlanData>(batch_index);
 }
 
-unique_ptr<PreparedBatchData> LifecycleCopyPrepareBatchScanned(ClientContext &, FunctionData &bind_data,
-                                                               GlobalFunctionData &, unique_ptr<ColumnDataCollection>,
-                                                               unique_ptr<PreparedBatchData> scan_data) {
-	auto &scan = scan_data->Cast<LifecycleScanData>();
-	auto &info = bind_data.Cast<LifecycleCopyBindData>().GetInfo();
-	if (info.block_second_scan && scan.batch_index == 0) {
+unique_ptr<PreparedBatchData> LifecycleCopyPrepareBatch(ClientContext &, FunctionData &bind_data, GlobalFunctionData &,
+                                                        CopyBatch batch) {
+	if (batch.plan) {
+		auto &plan = batch.plan->Cast<LifecyclePlanData>();
+		auto &info = bind_data.Cast<LifecycleCopyBindData>().GetInfo();
+		if (info.block_second_plan && plan.batch_index == 0) {
+			lock_guard<mutex> guard(info.lock);
+			info.first_prepared = true;
+			info.plan_cv.notify_all();
+		}
 		lock_guard<mutex> guard(info.lock);
-		info.first_prepared = true;
-		info.scan_cv.notify_all();
+		info.prepared_batches.push_back(plan.batch_index);
 	}
-	lock_guard<mutex> guard(info.lock);
-	info.prepared_batches.push_back(scan.batch_index);
 	return make_uniq<LifecycleCopyPreparedData>();
 }
 
@@ -237,8 +233,7 @@ CopyFunction CreateLifecycleCopyFunction(const string &name, const shared_ptr<Li
 	function.execution_mode = batch_mode ? LifecycleBatchExecutionMode : LifecycleRegularExecutionMode;
 	function.prepare_batch = LifecycleCopyPrepareBatch;
 	if (scan_mode) {
-		function.scan_batch = LifecycleCopyScanBatch;
-		function.prepare_batch_scanned = LifecycleCopyPrepareBatchScanned;
+		function.plan_batch = LifecycleCopyPlanBatch;
 	}
 	function.flush_batch = LifecycleCopyFlushBatch;
 	function.file_size_bytes = LifecycleCopyFileSize;
@@ -289,7 +284,8 @@ struct BackpressurePreparedData : PreparedBatchData {
 };
 
 unique_ptr<PreparedBatchData> BackpressurePrepare(ClientContext &, FunctionData &bind_data, GlobalFunctionData &,
-                                                  unique_ptr<ColumnDataCollection> collection) {
+                                                  CopyBatch batch_input) {
+	auto collection = std::move(batch_input.collection);
 	auto &info = bind_data.Cast<LifecycleCopyBindData>().info->Cast<BackpressureCopyInfo>();
 	{
 		unique_lock<mutex> guard(info.lock);
@@ -354,11 +350,11 @@ struct BackpressureFlushGuard {
 
 } // namespace
 
-TEST_CASE("Batch COPY scans batches in order and prepares their scan results", "[api][copy]") {
+TEST_CASE("Batch COPY plans batches in order and prepares their plans", "[api][copy]") {
 	DuckDB db(nullptr);
 	Connection connection(db);
 	auto info = make_shared_ptr<LifecycleCopyInfo>();
-	info->block_second_scan = true;
+	info->block_second_plan = true;
 	RegisterLifecycleCopyFunction(db, "copy_scan_order", info, true, true);
 	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE copy_scan_order_input AS FROM range(20000)"));
 	auto output = TestCreatePath("copy_scan_order");
@@ -366,11 +362,11 @@ TEST_CASE("Batch COPY scans batches in order and prepares their scan results", "
 	    "COPY copy_scan_order_input TO '%s' (FORMAT copy_scan_order, ROW_GROUP_SIZE 2048)", output)));
 
 	lock_guard<mutex> guard(info->lock);
-	REQUIRE(!info->scan_batches.empty());
-	for (idx_t i = 0; i < info->scan_batches.size(); i++) {
-		REQUIRE(info->scan_batches[i] == i);
+	REQUIRE(!info->plan_batches.empty());
+	for (idx_t i = 0; i < info->plan_batches.size(); i++) {
+		REQUIRE(info->plan_batches[i] == i);
 	}
-	REQUIRE(info->prepared_batches.size() == info->scan_batches.size());
+	REQUIRE(info->prepared_batches.size() == info->plan_batches.size());
 	auto prepared = info->prepared_batches;
 	std::sort(prepared.begin(), prepared.end());
 	for (idx_t i = 0; i < prepared.size(); i++) {

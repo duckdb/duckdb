@@ -121,7 +121,7 @@ static auto CV2CopyCollectOptions(const identifier_map_t<vector<Value>> &options
 	std::sort(result.begin(), result.end(),
 	          [](const CV2CopyOptionList::value_type &a, const CV2CopyOptionList::value_type &b) {
 		          return StringUtil::Lower(a.first->GetIdentifierName()) <
-		                 StringUtil::Lower(b.first->GetIdentifierName());
+				         StringUtil::Lower(b.first->GetIdentifierName());
 	          });
 	return result;
 }
@@ -444,14 +444,17 @@ static auto CV2CopyToInitGlobal(ClientContext &context, FunctionData &bind_data,
 }
 
 static auto CV2CopyToPrepareBatch(ClientContext &context, FunctionData &bind_data, GlobalFunctionData &gstate,
-                                  unique_ptr<ColumnDataCollection> collection) -> unique_ptr<PreparedBatchData> {
+                                  CopyBatch batch) -> unique_ptr<PreparedBatchData> {
 	const auto &info = GetFunctionInfo(bind_data);
+	if (batch.plan) {
+		throw InternalException("C API copy function received a batch plan");
+	}
 
 	CV2CopyToBatchInfo args = {};
 	args.in_user_data = GetUserData(info);
 	args.in_bind_data = GetUserBindData(bind_data);
 	args.in_init_data = gstate.Cast<CV2CopyToGlobalState>().handle.GetData();
-	args.in_collection = std::move(collection);
+	args.in_collection = std::move(batch.collection);
 
 	CV2ErrorInfo err = {};
 	auto err_ptr = Convert(&err);
@@ -560,7 +563,7 @@ static auto CV2CopyToSink(ExecutionContext &context, FunctionData &bind_data, Gl
 	}
 	auto batch = make_uniq<ColumnDataCollection>(context.client, input.GetTypes());
 	batch->Append(input);
-	auto prepared = CV2CopyToPrepareBatch(context.client, bind_data, gstate, std::move(batch));
+	auto prepared = CV2CopyToPrepareBatch(context.client, bind_data, gstate, CopyBatch(std::move(batch)));
 	// batches are never flushed concurrently for the same file
 	lock_guard<mutex> guard(gstate.Cast<CV2CopyToGlobalState>().flush_lock);
 	CV2CopyToFlushBatch(context.client, bind_data, gstate, *prepared);
