@@ -2201,22 +2201,15 @@ bool IntegerLiteral::FitsInType(const LogicalType &type, const LogicalType &targ
 	// we can cast to integral types if the constant value fits within that type
 	auto &info = type.GetTypeInfo();
 	D_ASSERT(info.type == LogicalTypeInfoType::INTEGER_LITERAL_TYPE_INFO);
-	auto &literal_info = info.Cast<IntegerLiteralTypeInfo>();
-	auto &value = literal_info.constant_value;
+	auto &value = info.Cast<IntegerLiteralTypeInfo>().constant_value;
 	if (value.IsNull()) {
 		return true;
 	}
-	if (value.type().id() == LogicalTypeId::UHUGEINT) {
-		// can exceed the hugeint range used below
-		return value.DefaultTryCastAs(target).has_value();
+	// every integral minimum fits in a hugeint and every maximum in a uhugeint
+	if (value.type().IsSigned() && value.GetValue<hugeint_t>() < hugeint_t(0)) {
+		return Value::MinimumValue(target).GetValue<hugeint_t>() <= value.GetValue<hugeint_t>();
 	}
-	auto literal = value.GetValue<hugeint_t>();
-	if (target.id() == LogicalTypeId::UHUGEINT) {
-		// the UHUGEINT maximum exceeds the hugeint range
-		return literal >= hugeint_t(0);
-	}
-	return Value::MinimumValue(target).GetValue<hugeint_t>() <= literal &&
-	       literal <= Value::MaximumValue(target).GetValue<hugeint_t>();
+	return value.GetValue<uhugeint_t>() <= Value::MaximumValue(target).GetValue<uhugeint_t>();
 }
 
 LogicalType LogicalType::INTEGER_LITERAL(const Value &constant) { // NOLINT
