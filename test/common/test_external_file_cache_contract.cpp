@@ -68,7 +68,11 @@ public:
 		}
 		auto snapshot = current;
 		string requested;
-		if (info.extended_info && info.extended_info->TryGetOption("provider_snapshot", requested)) {
+		if (honor_snapshot_options && info.extended_info &&
+		    info.extended_info->TryGetOption("provider_snapshot", requested)) {
+			snapshot = snapshots.at(requested);
+		} else if (honor_version_tag && info.extended_info &&
+		           info.extended_info->TryGetOption("version_tag", requested)) {
 			snapshot = snapshots.at(requested);
 		}
 		auto handle = make_uniq<ContractFileHandle>(*this, info.path, flags, snapshot);
@@ -133,6 +137,8 @@ public:
 
 	bool suffix_supported = true;
 	bool track_io = true;
+	bool honor_snapshot_options = true;
+	bool honor_version_tag = false;
 	std::function<void()> after_suffix;
 	std::function<void()> after_read;
 	atomic<idx_t> stats {0};
@@ -679,9 +685,7 @@ TEST_CASE("Borrowed metadata retains response cache prohibitions",
 				string bytes(8, '\0');
 				data.CopyTo(data_ptr_cast(&bytes[0]), bytes.size());
 				REQUIRE(bytes == string(8, 'A'));
-				if (deferred) {
-					REQUIRE(backend.stats.load() == stats_before);
-				}
+				REQUIRE(backend.stats.load() == stats_before + 1);
 				CHECK(handle->IsCacheReuseProhibited() == prohibited);
 				const auto before = backend.read_operations.load();
 				auto next = fs.OpenFile(*con.context, info, FileFlags::FILE_FLAGS_READ);
@@ -731,6 +735,172 @@ TEST_CASE("Freshness preservation cannot erase an explicit cache prohibition",
 					REQUIRE_FALSE(handle->IsCached(0, 128));
 				}
 			}
+		}
+	}
+}
+
+TEST_CASE("Metadata handoff verifies the reopened backend snapshot",
+          "[external_file_cache][cache-contract][snapshot-seeding]") {
+	for (const string backend_type : {"unversioned", "version_tag", "extended"}) {
+		for (const string mode : {"NO_VALIDATION", "VALIDATE_REMOTE", "VALIDATE_ALL"}) {
+			for (const bool deferred : {false, true}) {
+				for (const bool warm : {false, true}) {
+					for (const bool preserve : {false, true}) {
+						CAPTURE(backend_type, mode, deferred, warm, preserve);
+						DuckDB db(nullptr);
+						Connection con(db);
+						REQUIRE_NO_FAIL(con.Query("SET validate_external_file_cache='" + mode + "'"));
+						REQUIRE_NO_FAIL(con.Query("SET GLOBAL external_file_cache_remote_max_block_size=64"));
+						ContractFileSystem backend;
+						auto a = backend.AddSnapshot("a", 128, 'A', true, timestamp_t::infinity());
+						auto b = backend.AddSnapshot("b", 128, 'B', true, timestamp_t::infinity());
+						if (backend_type != "extended") {
+							a->metadata.extended_file_info.clear();
+							b->metadata.extended_file_info.clear();
+							backend.honor_snapshot_options = false;
+							backend.honor_version_tag = backend_type == "version_tag";
+						}
+						BoundFileSystem bound(backend, *con.context);
+						CachingFileSystem fs(bound, *db.instance);
+						auto info = ContractInfo("http://cache-contract/seeded-reopen", deferred);
+						if (warm) {
+							auto warmer = fs.OpenFile(*con.context, info, FileFlags::FILE_FLAGS_READ);
+							RequireSnapshot(*warmer, *b);
+						}
+						auto handle = fs.OpenFile(*con.context, info, FileFlags::FILE_FLAGS_READ);
+						REQUIRE(handle->GetFileMetadata().version_tag == "b");
+						auto previous_handle = handle->GetFileHandle();
+						if (backend_type == "unversioned") {
+							CHECK_THROWS_WITH(handle->SetFileMetadata(a->metadata, preserve),
+							                  Catch::Contains("snapshot"));
+							CHECK(handle->GetFileHandle() == previous_handle);
+							CHECK(handle->GetFileMetadata().version_tag == "b");
+							auto data = handle->Read(8, 0);
+							string bytes(8, '\0');
+							data.CopyTo(data_ptr_cast(&bytes[0]), bytes.size());
+							REQUIRE(bytes == string(8, 'B'));
+						} else {
+							handle->SetFileMetadata(a->metadata, preserve);
+							REQUIRE(handle->GetFileHandle()->Stats().version_tag == "a");
+							RequireSnapshot(*handle, *a);
+						}
+						backend.current = a;
+						auto restored = fs.OpenFile(*con.context, info, FileFlags::FILE_FLAGS_READ);
+						restored->SetFileMetadata(a->metadata);
+						RequireSnapshot(*restored, *a);
+						const auto reads = backend.read_operations.load();
+						RequireSnapshot(*restored, *a);
+						REQUIRE(backend.read_operations.load() == reads);
+					}
+				}
+			}
+		}
+	}
+}
+
+TEST_CASE("Cached snapshots verify backend reopens before reading missing ranges",
+          "[external_file_cache][cache-contract][snapshot-seeding]") {
+	for (const string mode : {"NO_VALIDATION", "VALIDATE_REMOTE", "VALIDATE_ALL"}) {
+		for (const bool deferred : {false, true}) {
+			CAPTURE(mode, deferred);
+			DuckDB db(nullptr);
+			Connection con(db);
+			REQUIRE_NO_FAIL(con.Query("SET validate_external_file_cache='" + mode + "'"));
+			REQUIRE_NO_FAIL(con.Query("SET GLOBAL external_file_cache_remote_max_block_size=64"));
+			ContractFileSystem backend;
+			backend.honor_snapshot_options = false;
+			auto b = backend.AddSnapshot("b", 128, 'B', true, timestamp_t::infinity());
+			auto a = backend.AddSnapshot("a", 128, 'A', true, timestamp_t::infinity());
+			a->metadata.extended_file_info.clear();
+			b->metadata.extended_file_info.clear();
+			BoundFileSystem bound(backend, *con.context);
+			CachingFileSystem fs(bound, *db.instance);
+			auto info = ContractInfo("http://cache-contract/borrowed-reopen", deferred);
+			FileBufferHandleGroup suffix;
+			SuffixReadResult result;
+			{
+				auto warmer = fs.OpenFile(*con.context, info, FileFlags::FILE_FLAGS_READ);
+				REQUIRE(warmer->TryReadSuffix(8, suffix, result));
+			}
+			auto handle = fs.OpenFile(*con.context, info, FileFlags::FILE_FLAGS_READ);
+			REQUIRE(handle->TryReadSuffix(8, suffix, result));
+			backend.current = b;
+			const auto reads = backend.read_operations.load();
+			CHECK_THROWS_WITH(handle->GetFileHandle(), Catch::Contains("snapshot"));
+			CHECK(handle->GetFileMetadata().version_tag == "a");
+			CHECK_THROWS_WITH(handle->Read(8, 0), Catch::Contains("snapshot"));
+			REQUIRE(backend.read_operations.load() == reads);
+			backend.current = a;
+			RequireSnapshot(*handle, *a);
+			auto restored = fs.OpenFile(*con.context, info, FileFlags::FILE_FLAGS_READ);
+			RequireSnapshot(*restored, *a);
+		}
+	}
+}
+
+TEST_CASE("Metadata handoff checks each supplied snapshot validator",
+          "[external_file_cache][cache-contract][snapshot-seeding]") {
+	for (const string difference : {"file_size", "last_modified", "etag", "gcs_generation", "s3_version_id"}) {
+		for (const string mode : {"NO_VALIDATION", "VALIDATE_ALL"}) {
+			CAPTURE(difference, mode);
+			DuckDB db(nullptr);
+			Connection con(db);
+			REQUIRE_NO_FAIL(con.Query("SET validate_external_file_cache='" + mode + "'"));
+			ContractFileSystem backend;
+			backend.honor_snapshot_options = false;
+			auto a = backend.AddSnapshot("a", 128, 'A', true, timestamp_t::infinity());
+			auto b =
+			    backend.AddSnapshot("b", difference == "file_size" ? 192 : 128, 'B', true, timestamp_t::infinity());
+			a->metadata.version_tag = b->metadata.version_tag = "opaque";
+			a->metadata.extended_file_info.clear();
+			b->metadata.extended_file_info.clear();
+			if (difference == "last_modified") {
+				a->metadata.last_modification_time = timestamp_t(1000000);
+				b->metadata.last_modification_time = timestamp_t(2000000);
+			} else if (difference != "file_size") {
+				a->metadata.extended_file_info[difference] = "a";
+				b->metadata.extended_file_info[difference] = "b";
+			}
+			BoundFileSystem bound(backend, *con.context);
+			CachingFileSystem fs(bound, *db.instance);
+			auto info = ContractInfo("http://cache-contract/seeded-validator", true);
+			auto handle = fs.OpenFile(*con.context, info, FileFlags::FILE_FLAGS_READ);
+			CHECK_THROWS_WITH(handle->SetFileMetadata(a->metadata), Catch::Contains("snapshot"));
+			RequireSnapshot(*handle, *b);
+			backend.current = a;
+			auto restored = fs.OpenFile(*con.context, info, FileFlags::FILE_FLAGS_READ);
+			restored->SetFileMetadata(a->metadata);
+			RequireSnapshot(*restored, *a);
+		}
+	}
+}
+
+TEST_CASE("Metadata handoff retains cache prohibitions observed during reopen",
+          "[external_file_cache][cache-contract][snapshot-seeding]") {
+	for (const string mode : {"NO_VALIDATION", "VALIDATE_REMOTE", "VALIDATE_ALL"}) {
+		for (const bool preserve : {false, true}) {
+			CAPTURE(mode, preserve);
+			DuckDB db(nullptr);
+			Connection con(db);
+			REQUIRE_NO_FAIL(con.Query("SET validate_external_file_cache='" + mode + "'"));
+			ContractFileSystem backend;
+			auto snapshot = backend.AddSnapshot("a", 128, 'A', true, timestamp_t::infinity());
+			BoundFileSystem bound(backend, *con.context);
+			CachingFileSystem fs(bound, *db.instance);
+			auto info = ContractInfo("http://cache-contract/reopened-prohibition", true);
+			auto handle = fs.OpenFile(*con.context, info, FileFlags::FILE_FLAGS_READ);
+			RequireSnapshot(*handle, *snapshot);
+			auto supplied = handle->GetFileMetadata();
+			snapshot->metadata.cache_valid_until = timestamp_t::ninfinity();
+			handle->SetFileMetadata(supplied, preserve);
+			REQUIRE(handle->IsCacheReuseProhibited());
+			const auto reads = backend.read_operations.load();
+			auto data = handle->Read(8, 0);
+			string bytes(8, '\0');
+			data.CopyTo(data_ptr_cast(&bytes[0]), bytes.size());
+			REQUIRE(bytes == string(8, 'A'));
+			REQUIRE(backend.read_operations.load() > reads);
+			REQUIRE_FALSE(handle->IsCached(0, snapshot->bytes.size()));
 		}
 	}
 }

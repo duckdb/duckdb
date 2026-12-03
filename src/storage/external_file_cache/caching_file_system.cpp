@@ -147,6 +147,7 @@ void SetFileMetadataOptions(OpenFileInfo &path, const FileMetadata &metadata) {
 		options["file_size"] = Value::UBIGINT(NumericCast<idx_t>(metadata.file_size));
 	}
 	options["last_modified"] = Value::TIMESTAMP(metadata.last_modification_time);
+	options["version_tag"] = metadata.version_tag;
 	for (auto &entry : metadata.extended_file_info) {
 		options[entry.first] = entry.second;
 	}
@@ -157,6 +158,17 @@ void TightenCacheDeadline(optional<timestamp_t> &cached, const optional<timestam
 	if (current && (!cached || *current < *cached)) {
 		cached = current;
 	}
+}
+
+FileMetadata GetVerifiedFileMetadata(FileSystem &file_system, FileHandle &handle, const OpenFileInfo &path,
+                                     const string &backend_key) {
+	auto metadata = file_system.Stats(handle);
+	SetCacheIdentity(metadata, path, backend_key);
+	if (path.extended_info && path.extended_info->options.count("version_tag") &&
+	    !MatchesSuppliedFileMetadata(path, metadata)) {
+		throw IOException("The reopened file snapshot for '%s' does not match its supplied metadata", path.path);
+	}
+	return metadata;
 }
 
 void LogCacheEvent(Context &context, const CachingFileHandle &handle, const char *event, idx_t bytes, idx_t location) {
@@ -508,12 +520,18 @@ shared_ptr<FileHandle> CachingFileHandle::TryOpenFileHandle(shared_ptr<CachedFil
 	// The caching file handle can service parallel block fetch tasks against a single shared FileHandle.
 	// Request parallel access on the underlying filesystem handle to avoid races in implementations that
 	// require explicit opt-in for concurrent pread-style access (e.g., HTTPFS).
-	auto handle = OpenFileHandle();
+	auto handle = OpenFileHandle(path);
 	if (!handle) {
 		return nullptr;
 	}
-	if (!defer_file_info) {
-		InitializeFileMetadata(handle, file_system.Stats(*handle), false, target);
+	if (!defer_file_info || has_seeded_metadata) {
+		auto metadata = GetVerifiedFileMetadata(file_system, *handle, path, backend_key);
+		if (has_seeded_metadata && source_metadata) {
+			auto seeded_metadata = *source_metadata;
+			TightenCacheDeadline(seeded_metadata.cache_valid_until, metadata.cache_valid_until);
+			metadata = std::move(seeded_metadata);
+		}
+		InitializeFileMetadata(handle, std::move(metadata), has_seeded_metadata, target);
 	} else if (cached_file != target) {
 		validation_info.reset();
 		source_metadata.reset();
@@ -523,14 +541,14 @@ shared_ptr<FileHandle> CachingFileHandle::TryOpenFileHandle(shared_ptr<CachedFil
 	return file_handle;
 }
 
-shared_ptr<FileHandle> CachingFileHandle::OpenFileHandle() {
+shared_ptr<FileHandle> CachingFileHandle::OpenFileHandle(const OpenFileInfo &open_path) {
 	const auto identity_current = has_opened_file
-	                                  ? ExternalFileCacheUtil::IsBackendKeyCurrent(path, context, backend_key)
-	                                  : ExternalFileCacheUtil::IsCacheKeyCurrent(path, context, cache_key);
+	                                  ? ExternalFileCacheUtil::IsBackendKeyCurrent(open_path, context, backend_key)
+	                                  : ExternalFileCacheUtil::IsCacheKeyCurrent(open_path, context, cache_key);
 	if (!identity_current) {
 		throw IOException("The named secret for '%s' changed while the file was open; reopen the file", path.path);
 	}
-	auto handle = file_system.OpenFile(path, flags | FileFlags::FILE_FLAGS_PARALLEL_ACCESS);
+	auto handle = file_system.OpenFile(open_path, flags | FileFlags::FILE_FLAGS_PARALLEL_ACCESS);
 	if (handle) {
 		has_opened_file = true;
 	}
@@ -587,6 +605,12 @@ CachingFileHandle::CachePublication CachingFileHandle::InitializeFileMetadata(co
 }
 
 void CachingFileHandle::EnsureFileMetadata() {
+	{
+		annotated_lock_guard<annotated_mutex> guard(file_handle_mutex);
+		if (validation_info) {
+			return;
+		}
+	}
 	auto handle = GetFileHandle();
 	annotated_lock_guard<annotated_mutex> guard(file_handle_mutex);
 	if (validation_info) {
@@ -655,6 +679,7 @@ FileMetadata CachingFileHandle::InitializeFromCachedMetadata(const CacheValidati
                                                              FileMetadata metadata) {
 	metadata.cache_valid_until = validation.cache_valid_until;
 	SetFileMetadataOptions(path, metadata);
+	has_seeded_metadata = true;
 	file_handle.reset();
 	validation_info = validation;
 	source_metadata = metadata;
@@ -928,15 +953,25 @@ void CachingFileHandle::SetFileMetadata(FileMetadata metadata, bool preserve_cac
 			}
 		}
 	}
-	SetFileMetadataOptions(path, metadata);
-	file_handle.reset();
-	validation_info.reset();
-	source_metadata.reset();
-	file_handle = OpenFileHandle();
-	if (!file_handle) {
+	SetCacheIdentity(metadata, path, backend_key);
+	auto seeded_path = path;
+	SetFileMetadataOptions(seeded_path, metadata);
+	auto handle = OpenFileHandle(seeded_path);
+	if (!handle) {
 		throw IOException("Cannot open file \"%s\": file does not exist", path.path);
 	}
-	InitializeFileMetadata(file_handle, std::move(metadata), true);
+	auto observed = GetVerifiedFileMetadata(file_system, *handle, seeded_path, backend_key);
+	TightenCacheDeadline(metadata.cache_valid_until, observed.cache_valid_until);
+	auto previous_info = path.extended_info;
+	path.extended_info = std::move(seeded_path.extended_info);
+	try {
+		InitializeFileMetadata(handle, std::move(metadata), true);
+	} catch (...) {
+		path.extended_info = std::move(previous_info);
+		throw;
+	}
+	file_handle = std::move(handle);
+	has_seeded_metadata = true;
 }
 
 FileBufferHandleGroup CachingFileHandle::Read(const idx_t nr_bytes, const idx_t location) {

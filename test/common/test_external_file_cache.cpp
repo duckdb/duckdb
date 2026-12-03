@@ -750,6 +750,7 @@ TEST_CASE("Cache resets clear metadata on handles served only by cached suffixes
 	EFCTestFileGuard test_file("test_efc_suffix_cache_only_reset.bin", content);
 	const auto remote_path = CACHING_TEST_REMOTE_PREFIX + test_file.GetPath();
 	SuffixTrackingFileSystem recording_fs;
+	recording_fs.stats_version_tag = recording_fs.suffix_version_tag;
 	BoundFileSystem bound_fs(recording_fs, db.instance->GetContext());
 	CachingFileSystem cfs(bound_fs, *db.instance);
 	{
@@ -1304,7 +1305,7 @@ TEST_CASE("Parquet reuses cached footer bytes without metadata caching", "[exter
 	REQUIRE(versioned_fs_ptr->GetReadRequests() == 0);
 }
 
-TEST_CASE("Parquet execution reader reuses suffix metadata without a file info request", "[external_file_cache]") {
+TEST_CASE("Parquet execution reader verifies suffix metadata before data reads", "[external_file_cache]") {
 	DuckDB db(nullptr);
 	if (!db.ExtensionIsLoaded("parquet")) {
 		return;
@@ -1327,7 +1328,7 @@ TEST_CASE("Parquet execution reader reuses suffix metadata without a file info r
 	REQUIRE_NO_FAIL(*result);
 	REQUIRE(CHECK_COLUMN(result, 0, {Value::BIGINT(4999950000)}));
 	REQUIRE(versioned_fs_ptr->GetSuffixRequests() == 1);
-	REQUIRE(versioned_fs_ptr->GetStatsRequests() == 0);
+	REQUIRE(versioned_fs_ptr->GetStatsRequests() == 2);
 	REQUIRE(versioned_fs_ptr->GetFileSizeRequests() == 0);
 	REQUIRE(versioned_fs_ptr->GetLastModifiedRequests() == 0);
 	REQUIRE(versioned_fs_ptr->GetVersionTagRequests() == 0);
@@ -1360,7 +1361,7 @@ TEST_CASE("Cached Parquet suffix metadata initializes later data reads", "[exter
 	REQUIRE_NO_FAIL(*data_result);
 	REQUIRE(CHECK_COLUMN(data_result, 0, {Value::BIGINT(4999950000)}));
 	REQUIRE(versioned_fs_ptr->GetSuffixRequests() == 1);
-	REQUIRE(versioned_fs_ptr->GetStatsRequests() == 0);
+	REQUIRE(versioned_fs_ptr->GetStatsRequests() == 2);
 	REQUIRE(versioned_fs_ptr->GetFileSizeRequests() == 0);
 	REQUIRE(versioned_fs_ptr->GetLastModifiedRequests() == 0);
 	REQUIRE(versioned_fs_ptr->GetVersionTagRequests() == 0);
