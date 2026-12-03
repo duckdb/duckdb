@@ -13,7 +13,8 @@
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
-#include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_comparison_expression.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/operator/logical_limit.hpp"
 #include "duckdb/planner/operator/logical_top_n.hpp"
@@ -31,24 +32,112 @@ static LogicalPlanVerificationIssue ExtensionIssue(LogicalPlanVerificationIssueC
 	                                   std::move(message));
 }
 
+//! The type with its VARCHAR leaves stated as binary: those that name a collation, and with state_default those
+//! that name none as well. A leaf is what the binder combines and pushes collations into (ExtractCollationFromType
+//! in function_binder.cpp): the VARCHARs of lists, arrays and structs, not those of an aliased type.
+static LogicalType BinaryCollationType(const LogicalType &type, bool state_default) {
+	if (type.HasAlias()) {
+		return type;
+	}
+	switch (type.id()) {
+	case LogicalTypeId::VARCHAR:
+		if (!state_default && StringType::GetCollation(type).empty()) {
+			return type;
+		}
+		return LogicalType::VARCHAR_COLLATION("binary");
+	case LogicalTypeId::LIST:
+		return LogicalType::LIST(BinaryCollationType(ListType::GetChildType(type), state_default));
+	case LogicalTypeId::ARRAY:
+		return LogicalType::ARRAY(BinaryCollationType(ArrayType::GetChildType(type), state_default),
+		                          ArrayType::GetSize(type));
+	case LogicalTypeId::STRUCT:
+	case LogicalTypeId::TUPLE: {
+		auto children = StructType::GetChildTypes(type);
+		for (auto &child : children) {
+			child.second = BinaryCollationType(child.second, state_default);
+		}
+		return type.id() == LogicalTypeId::TUPLE ? LogicalType::TUPLE(std::move(children))
+		                                         : LogicalType::STRUCT(std::move(children));
+	}
+	default:
+		return type;
+	}
+}
+
+//! Whether binding the expression again pushes the collations of its operands into them: a comparison, BETWEEN, IN,
+//! or a function that pushes collations
+static bool PushesCollations(const Expression &expr) {
+	switch (expr.GetExpressionClass()) {
+	case ExpressionClass::BOUND_OPERATOR:
+		return expr.GetExpressionType() == ExpressionType::COMPARE_IN ||
+		       expr.GetExpressionType() == ExpressionType::COMPARE_NOT_IN;
+	case ExpressionClass::BOUND_FUNCTION:
+		if (expr.GetExpressionType() == ExpressionType::BOUND_FUNCTION) {
+			return expr.Cast<BoundFunctionExpression>().Function().GetCollationHandling() ==
+			       FunctionCollationHandling::PUSH_COMBINABLE_COLLATIONS;
+		}
+		return expr.GetExpressionType() == ExpressionType::COMPARE_BETWEEN ||
+		       BoundComparisonExpression::IsComparison(expr.GetExpressionType());
+	default:
+		return false;
+	}
+}
+
+//! Whether binding the expression again combines the collations of its VARCHAR arguments into that of its result,
+//! which fails if two of them state different ones
+static bool PropagatesCollations(const Expression &expr) {
+	auto &type = expr.GetReturnType();
+	return expr.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION &&
+	       expr.GetExpressionType() == ExpressionType::BOUND_FUNCTION && type.id() == LogicalTypeId::VARCHAR &&
+	       !type.HasAlias() &&
+	       expr.Cast<BoundFunctionExpression>().Function().GetCollationHandling() ==
+	           FunctionCollationHandling::PROPAGATE_COLLATIONS;
+}
+
 //! A pushed filter is evaluated on the stored values. The collation functions its predicate was bound with are part
-//! of the expression, and nothing in it collates beyond them, whatever collations its types still name. Rebound, a
-//! comparison or a function takes the collation its operands state, or the default collation where they state none.
-//! Every VARCHAR expression of the filter that either would apply to is therefore stated as binary.
-static void StateBinaryCollation(unique_ptr<Expression> &expr, bool has_default_collation) {
+//! of the expression, and nothing in it collates beyond them, whatever collations the types of its operands still
+//! name. The reference to a VARCHAR column does not even carry the type it was bound with. Bound again, an
+//! expression that pushes collations takes the one its operands state, or the default collation where they state
+//! none, and one that propagates them refuses operands that state different ones. The operands of both are
+//! therefore stated as binary, down to the VARCHAR leaves of a nested constant.
+//!
+//! Only a VARCHAR expression or a constant can be stated under another type than its own. A nested column and a
+//! nested function result are written under the type they were bound with, which is the one their expression
+//! combined them under: such an expression is left as it is.
+static void StateBinaryCollation(Expression &expr, bool has_default_collation) {
 	ExpressionIterator::EnumerateChildren(
-	    *expr, [&](unique_ptr<Expression> &child) { StateBinaryCollation(child, has_default_collation); });
-	auto &type = expr->GetReturnType();
-	if (type.id() != LogicalTypeId::VARCHAR || type.HasAlias() ||
-	    (!has_default_collation && StringType::GetCollation(type).empty())) {
+	    expr, [&](Expression &child) { StateBinaryCollation(child, has_default_collation); });
+	const bool pushes_collations = PushesCollations(expr);
+	if (!pushes_collations && !PropagatesCollations(expr)) {
 		return;
 	}
-	auto binary = LogicalType::VARCHAR_COLLATION("binary");
-	if (expr->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
-		// a constant is exported under the type of its value
-		expr = make_uniq<BoundConstantExpression>(expr->Cast<BoundConstantExpression>().GetValue().WithType(binary));
-	} else {
-		expr->SetReturnType(std::move(binary));
+	vector<reference<Expression>> operands;
+	vector<LogicalType> types;
+	bool has_nested_operand = false;
+	ExpressionIterator::EnumerateChildren(expr, [&](Expression &child) {
+		auto &type = child.GetReturnType();
+		if (!pushes_collations && type.id() != LogicalTypeId::VARCHAR) {
+			// only the collations of VARCHAR arguments are propagated
+			return;
+		}
+		// the default collation is pushed, and never propagated
+		auto binary = BinaryCollationType(type, pushes_collations && has_default_collation);
+		if (type.EqualsIncludingCollation(binary)) {
+			return;
+		}
+		if (type.id() != LogicalTypeId::VARCHAR && child.GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
+			has_nested_operand = true;
+			return;
+		}
+		operands.push_back(child);
+		types.push_back(std::move(binary));
+	});
+	if (has_nested_operand) {
+		return;
+	}
+	for (idx_t i = 0; i < operands.size(); i++) {
+		// the setter of a constant states the type of its value as well, which is what a constant is exported under
+		operands[i].get().SetReturnType(std::move(types[i]));
 	}
 }
 
@@ -160,7 +249,7 @@ LogicalPlanSQLExportResult LogicalGet::ExportSQLSource(LogicalPlanSQLExportConte
 		auto &field = source.relation.fields[entry.GetIndex().GetIndex()];
 		BoundColumnRefExpression column(field.type, field.source_binding);
 		predicates.push_back(entry.Filter().ToExpression(column));
-		StateBinaryCollation(predicates.back(), has_default_collation);
+		StateBinaryCollation(*predicates.back(), has_default_collation);
 	}
 	auto conjunction = make_uniq<ConjunctionExpression>(ExpressionType::CONJUNCTION_AND);
 	auto ordinal = LogicalPlanSQLExportHelpers::CollectExpressions(get).size();

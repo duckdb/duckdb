@@ -130,6 +130,66 @@ SELECT k FROM strings WHERE length(concat(s, 'x' COLLATE "C")) > 1 AND length(co
 5
 6
 
+# A nested column and a nested function result are written under the type they were bound with.
+# An expression that combines one with other operands is left as it was bound.
+statement ok
+CREATE TABLE nested AS SELECT k, [c] AS l, [c COLLATE "C"] AS b, {'v': c} AS r FROM collated;
+
+query II
+EXPLAIN (SQL) SELECT k FROM nested WHERE list_contains(b, 'A');
+----
+sql	<REGEX>:(?s).*list_contains\(r0\.column2, CAST\('A' COLLATE C AS VARCHAR\)\).*
+
+query I
+SELECT k FROM nested WHERE list_contains(b, 'A');
+----
+2
+
+query I
+SELECT k FROM nested WHERE list_position(b, 'A') = 1 AND b = ['A'];
+----
+2
+
+query I
+SELECT k FROM nested WHERE list_contains(l, 'A') ORDER BY k;
+----
+1
+2
+
+query I
+SELECT k FROM nested WHERE l = ['A'] ORDER BY k;
+----
+1
+2
+
+query I
+SELECT k FROM nested WHERE r = {'v': 'A'} ORDER BY k;
+----
+1
+2
+
+query I
+SELECT k FROM collated WHERE list_position(list_sort([c, 'B']), 'b') = 1 ORDER BY k;
+----
+3
+4
+5
+
+# a function that orders or aggregates the elements of a list under their collation keeps it
+query I
+SELECT k FROM collated WHERE list_sort([c, 'B'])[1] = 'B' ORDER BY k;
+----
+3
+4
+5
+
+query I
+SELECT k FROM collated WHERE list_min([c, 'B']) = 'B' ORDER BY k;
+----
+3
+4
+5
+
 # no collation applies to a plain column: the filter is exported as before
 query II
 EXPLAIN (SQL) SELECT k FROM strings WHERE s = 'A';
@@ -185,8 +245,9 @@ SELECT k FROM strings WHERE starts_with(s, 'a') ORDER BY k;
 statement ok
 RESET default_collation;
 
-# A function call over the column, bound under another collation than the column declares.
-# Plan serialization binds such a call again under the declared collation, so its verification is off here.
+# A function call over the column, bound under another collation than the column declares or stated under binary
+# by the export. Plan serialization binds such a call again under the declared collation, so its verification is
+# off here.
 statement ok
 SET debug_verify_serializer=false;
 
@@ -214,6 +275,58 @@ SELECT k FROM collated WHERE contains(c, 'A') ORDER BY k;
 1
 2
 
+# a function that pushes collations combines the column with the elements of a list constant:
+# both are stated as binary, the elements inside the constant
+statement ok
+CREATE TABLE binary_strings(s VARCHAR COLLATE "C");
+
+statement ok
+INSERT INTO binary_strings VALUES ('A'), ('a');
+
+query II
+EXPLAIN (SQL) SELECT s FROM binary_strings WHERE list_position(['A' COLLATE "C"], s) = 1;
+----
+sql	<REGEX>:(?s).*list_value\('A' COLLATE "binary"\), r0\.column0 COLLATE "binary"\).*
+
+query I
+SELECT s FROM binary_strings WHERE list_position(['A' COLLATE "C"], s) = 1;
+----
+A
+
+query I
+SELECT k FROM collated WHERE list_position(['A' COLLATE "C"], c COLLATE "C") = 1;
+----
+2
+
+query I
+SELECT k FROM strings WHERE list_position(['A' COLLATE "C"], s) = 1;
+----
+2
+
+# a list constant under a collation with a key function, and under the column's own collation
+query I
+SELECT k FROM strings WHERE list_position(['A' COLLATE nocase], s) = 1 ORDER BY k;
+----
+1
+2
+
+query I
+SELECT k FROM collated WHERE list_position(['A'], c) = 1 ORDER BY k;
+----
+1
+2
+
+# the containers of a nested constant stay as they are
+query II
+EXPLAIN (SQL) SELECT s FROM binary_strings WHERE hash(s, [['A' COLLATE "C"]], {'v': 'A' COLLATE "C"}, array_value('A' COLLATE "C")) = hash('A', [['A']], {'v': 'A'}, array_value('A'));
+----
+sql	<REGEX>:(?s).*list_value\(.*list_value\('A' COLLATE "binary"\)\).*struct_pack\(v := 'A' COLLATE "binary"\).*array_value\('A' COLLATE "binary"\).*
+
+query I
+SELECT s FROM binary_strings WHERE hash(s, [['A' COLLATE "C"]], {'v': 'A' COLLATE "C"}, array_value('A' COLLATE "C")) = hash('A', [['A']], {'v': 'A'}, array_value('A'));
+----
+A
+
 statement ok
 SET default_collation='nocase';
 
@@ -222,6 +335,17 @@ SELECT k FROM strings WHERE s COLLATE "C" LIKE '%A%' ORDER BY k;
 ----
 2
 6
+
+query I
+SELECT k FROM strings WHERE list_position(['A' COLLATE "C"], s) = 1;
+----
+2
+
+query I
+SELECT k FROM strings WHERE list_position(['A'], s) = 1 ORDER BY k;
+----
+1
+2
 
 statement ok
 RESET default_collation;
