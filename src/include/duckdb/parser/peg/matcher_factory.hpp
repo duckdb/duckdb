@@ -31,7 +31,7 @@ private:
 
 public:
 	MatcherFactory(MatcherAllocator &allocator, const ParsedGrammar &grammar_p, const compiled_rules_map_t &rules,
-	               terminal_rule_overrides_t terminal_rule_overrides_p);
+	               const PEGKeywordHelper &keyword_helper, terminal_rule_overrides_t terminal_rule_overrides_p);
 	virtual ~MatcherFactory() = default;
 
 public:
@@ -58,6 +58,7 @@ protected:
 	void AddRuleOverride(const char *name, unique_ptr<Matcher> &&matcher_p);
 	void AddPackratMemoizedRule(const char *name);
 	void SuppressSuggestions(const char *name);
+	void LabelRule(const char *name, const char *label);
 	Matcher &CreateMatcher(string_t rule_name);
 	Matcher &CreateMatcher(string_t rule_name, vector<reference<Matcher>> &parameters);
 	Matcher &CreateMatcher(const PEGExpression &expression, const string_map_t<idx_t> &parameter_map,
@@ -70,6 +71,7 @@ private:
 	MatcherAllocator &allocator;
 	const ParsedGrammar &grammar;
 	const compiled_rules_map_t &rules;
+	const PEGKeywordHelper &keyword_helper;
 	//! Keeps terminal rule names alive while the matcher graph is constructed.
 	terminal_rule_overrides_t terminal_rule_overrides;
 	string_map_t<reference<Matcher>> matchers;
@@ -78,6 +80,7 @@ private:
 	case_insensitive_map_t<KeywordInfo> keyword_overrides;
 	string_set_t no_suggestion_rules;
 	string_set_t packrat_memoized_rules;
+	string_map_t<string> rule_labels;
 };
 
 } // namespace duckdb

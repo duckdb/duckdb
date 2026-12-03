@@ -21,6 +21,7 @@ struct DynamicFilterData;
 
 class BoundFunctionExpression;
 class ClientContext;
+enum class SelectivityOptionalFilterType : uint8_t;
 
 class ExpressionFilter : public TableFilter {
 public:
@@ -50,6 +51,20 @@ public:
 	//! Build an IS NULL/IS NOT NULL expression over a single-column filter subject.
 	static unique_ptr<Expression> CreateNullCheckExpression(unique_ptr<Expression> column,
 	                                                        ExpressionType expression_type);
+	//! Build a single-column filter comparing against a constant.
+	static unique_ptr<ExpressionFilter> CreateComparisonFilter(ExpressionType comparison_type, Value constant);
+	static unique_ptr<ExpressionFilter> CreateSelectivityOptionalFilter(unique_ptr<Expression> child_expr,
+	                                                                    const LogicalType &column_type,
+	                                                                    SelectivityOptionalFilterType type);
+	static bool IsSimpleFilterColumnRef(const Expression &expr);
+	//! Whether a literal IN can use the native single-column scan executor.
+	static bool IsNativeInFilter(const Expression &expr);
+	//! Whether a native IN is small enough to evaluate using the shared IN-list cutoff.
+	static bool IsSmallNativeInFilter(const Expression &expr);
+	static bool SupportsConstantFilterPushdown(const LogicalType &type);
+	//! Flips comparison_type for a constant on the left
+	static optional_ptr<const BoundConstantExpression>
+	TryGetColumnConstantComparison(const BoundFunctionExpression &comparison, ExpressionType &comparison_type);
 
 	//! Enhanced CheckStatistics that recognizes standard expression patterns
 	static FilterPropagateResult CheckExpressionStatistics(const Expression &expr, const BaseStatistics &stats);
@@ -60,6 +75,10 @@ public:
 	static FilterPropagateResult CheckExpressionStatistics(optional_ptr<ClientContext> context_p,
 	                                                       const Expression &expr,
 	                                                       array_ptr<const BaseStatistics> input_stats);
+	//! Check comparisons against non-NULL constants of the statistics' type.
+	static FilterPropagateResult CheckZonemapAgainstConstants(const BaseStatistics &stats,
+	                                                          ExpressionType comparison_type,
+	                                                          array_ptr<const Value> values);
 	//! Whether statistics can be propagated through this filter expression
 	static bool CanPropagateExpressionStatistics(const Expression &expr);
 	//! Derive statistics for an expression over one or more input columns
@@ -67,10 +86,16 @@ public:
 	                                                             array_ptr<const BaseStatistics> input_stats);
 	//! Check if an expression tree contains an internal function with the given name
 	static bool ContainsInternalFunction(const Expression &expr, const string &func_name);
+	//! Check the full expression tree, including optional bind data, for any internal table-filter function
+	static bool ContainsInternalTableFilterFunction(const Expression &expr);
 	//! Check if an expression tree is entirely optional filter semantics
 	static bool IsOptionalExpression(const Expression &expr);
+	//! Whether all conjuncts are pruning-only hints with no row-filtering work.
+	static bool IsPruningOnlyExpression(const Expression &expr);
 	//! Check if the root of an expression tree is an optional filter wrapper
 	static bool IsRootOptionalExpression(const Expression &expr);
+	//! Child of a root optional filter wrapper
+	static optional_ptr<const Expression> GetOptionalFilterChild(const Expression &expr);
 	//! Check if a table filter tree is entirely optional filter semantics
 	static bool IsOptionalFilter(const TableFilter &filter);
 	//! Check if the root of a table filter tree is an optional filter wrapper
@@ -80,6 +105,8 @@ public:
 	//! If this is an optional/selectivity-optional wrapper around a root dynamic filter,
 	//! return the shared dynamic filter state.
 	static shared_ptr<DynamicFilterData> GetRootOptionalDynamicFilterData(const TableFilter &filter);
+	//! Dynamic filter data under optional wrappers or ANDs
+	static shared_ptr<DynamicFilterData> GetOptionalDynamicFilterData(const TableFilter &filter);
 
 	FilterPropagateResult CheckStatistics(const BaseStatistics &stats) const;
 	FilterPropagateResult CheckStatistics(ClientContext &context, const BaseStatistics &stats) const;

@@ -166,7 +166,13 @@ void SetArrowFormat(DuckDBArrowSchemaHolder &root_holder, ArrowSchema &child, co
 	case LogicalTypeId::HUGEINT: {
 		if (options.arrow_lossless_conversion) {
 			SetArrowExtension(root_holder, child, type, context);
+		} else if (type.id() == LogicalTypeId::UHUGEINT && options.arrow_output_version >= ArrowFormatVersion::V1_1) {
+			// a decimal128 is signed, so it reads a UHUGEINT of 2^127 or more as a negative number. The full range
+			// needs the 39 digits of a decimal256 (format version 1.1)
+			child.format = "d:39,0,256";
 		} else {
+			// HUGEINT is the raw 16 bytes of a decimal128. For a UHUGEINT at format version 1.0 the appender rejects
+			// the values that do not fit in one
 			child.format = "d:38,0";
 		}
 		break;
@@ -242,8 +248,22 @@ void SetArrowFormat(DuckDBArrowSchemaHolder &root_holder, ArrowSchema &child, co
 		child.format = "tin";
 		break;
 	case LogicalTypeId::DECIMAL: {
-		uint8_t width, scale, bit_width;
-		if (options.arrow_output_version <= ArrowFormatVersion::V1_4) {
+		uint32_t width, scale;
+		idx_t bit_width;
+		if (type.InternalType() == PhysicalType::VARCHAR) {
+			// wide decimals become Arrow decimal256 (format version 1.1), which holds up to 76 digits
+			if (options.arrow_output_version < ArrowFormatVersion::V1_1) {
+				throw NotImplementedException("Cannot convert %s to Arrow format version 1.0: decimals wider than 38 "
+				                              "digits require decimal256, SET arrow_output_version to 1.1 or later",
+				                              type.ToString());
+			}
+			if (DecimalType::GetWidth(type) > 76) {
+				throw NotImplementedException(
+				    "Cannot convert %s to Arrow: Arrow decimals support at most 76 digits (decimal256)",
+				    type.ToString());
+			}
+			bit_width = 256;
+		} else if (options.arrow_output_version <= ArrowFormatVersion::V1_4) {
 			// Before version 1.4 all decimals were int128
 			bit_width = 128;
 		} else {

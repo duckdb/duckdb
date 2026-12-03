@@ -1,5 +1,7 @@
+#include "duckdb/optimizer/column_binding_replacer.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/operator/list.hpp"
 #include "duckdb/planner/operator/logical_dummy_scan.hpp"
@@ -26,6 +28,11 @@ bool Binder::DebugAggregateStateExportVerify(BoundSelectNode &statement, unique_
 	if (!Settings::Get<DebugVerifyAggregateStateExportSetting>(context)) {
 		return false;
 	}
+	if (IsBindingTrySubquery()) {
+		// TRY is lowered onto these aggregates after planning; the verification rewrite would hide
+		// them behind an aggregate-state export, so the error capture could no longer reach them
+		return false;
+	}
 	if (statement.groups.grouping_sets.size() > 1 || !statement.grouping_functions.empty()) {
 		// verification is not supported with multiple grouping sets / grouping functions (yet?)
 		return false;
@@ -39,6 +46,10 @@ bool Binder::DebugAggregateStateExportVerify(BoundSelectNode &statement, unique_
 		auto &res_type = aggr->GetReturnType();
 		if (res_type.IsAggregateState()) {
 			// already an aggregate state export - skip verification
+			return false;
+		}
+		if (aggr->Cast<BoundAggregateExpression>().IsDistinct()) {
+			// the exported state of a DISTINCT aggregate cannot be re-bound: EXPORT_STATE rejects DISTINCT
 			return false;
 		}
 	}
@@ -126,8 +137,55 @@ bool Binder::DebugAggregateStateExportVerify(BoundSelectNode &statement, unique_
 	return true;
 }
 
+static idx_t PlanRowPresence(Binder &binder, LogicalOperator &root, unique_ptr<LogicalOperator> &input,
+                             const reference_map_t<LogicalOperator, ColumnBinding> &row_presence) {
+	idx_t found = 0;
+	for (auto &child : input->children) {
+		found += PlanRowPresence(binder, root, child, row_presence);
+	}
+	auto marker = row_presence.find(*input);
+	if (marker == row_presence.end()) {
+		return found;
+	}
+	if (input->type == LogicalOperatorType::LOGICAL_PROJECTION) {
+		return found + 1;
+	}
+
+	auto index = binder.GenerateTableIndex();
+	auto projection = LogicalProjection::CreateIdentity(index, std::move(input));
+	auto input_bindings = projection->children[0]->GetColumnBindings();
+	auto marker_column = ColumnBinding::PushExpression(projection->expressions,
+	                                                   make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
+
+	CorrelatedColumnBindingReplacer replacer;
+	replacer.AddReplacements(input_bindings, LogicalOperator::GenerateColumnBindings(index, input_bindings.size()));
+	replacer.replacement_bindings.emplace_back(marker->second, ColumnBinding(index, marker_column));
+	replacer.BuildIndex();
+	replacer.stop_operator = *projection;
+	input = std::move(projection);
+	replacer.VisitOperator(root);
+	return found + 1;
+}
+
 unique_ptr<LogicalOperator> Binder::CreatePlan(BoundSelectNode &statement) {
 	D_ASSERT(statement.from_table.plan);
+	if (IsBindingTrySubquery()) {
+		// record the indexes of this node, so TRY can be lowered onto exactly this node's projection
+		auto &try_indexes = GetTrySubqueryPlanIndexesMutable();
+		try_indexes.recorded = true;
+		try_indexes.projection_index = statement.projection_index;
+		if (statement.need_prune) {
+			try_indexes.prune_index = statement.prune_index;
+		}
+		try_indexes.aggregate_index = statement.aggregate_index;
+		try_indexes.window_index = statement.window_index;
+		for (auto &entry : statement.unnests.SelectList()) {
+			try_indexes.unnest_indexes.push_back(entry.second.index);
+		}
+		for (auto &entry : statement.unnests.GroupBy()) {
+			try_indexes.unnest_indexes.push_back(entry.second.index);
+		}
+	}
 	auto root = std::move(statement.from_table.plan);
 
 	auto plan_unnests = [&](BoundUnnestMap &unnests) {
@@ -192,7 +250,7 @@ unique_ptr<LogicalOperator> Binder::CreatePlan(BoundSelectNode &statement) {
 	}
 
 	if (!statement.windows.empty()) {
-		auto win = make_uniq<LogicalWindow>(statement.window_index);
+		auto win = make_uniq<LogicalWindow>(statement.window_index, optional_idx());
 		win->expressions = std::move(statement.windows);
 		// visit the window expressions
 		for (auto &expr : win->expressions) {
@@ -237,6 +295,15 @@ unique_ptr<LogicalOperator> Binder::CreatePlan(BoundSelectNode &statement) {
 		auto prune = make_uniq<LogicalProjection>(statement.prune_index, std::move(prune_expressions));
 		prune->AddChild(std::move(root));
 		root = std::move(prune);
+	}
+	if (!statement.row_presence.empty()) {
+		idx_t found = 0;
+		for (auto &child : root->children) {
+			found += PlanRowPresence(*this, *root, child, statement.row_presence);
+		}
+		if (found != statement.row_presence.size()) {
+			throw InternalException("Could not locate all inputs for qualified COUNT in the completed plan");
+		}
 	}
 	return root;
 }

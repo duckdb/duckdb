@@ -11,6 +11,8 @@
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/enums/index_removal_type.hpp"
 #include "duckdb/common/optional_ptr.hpp"
+#include "duckdb/common/shared_ptr_ipp.hpp"
+#include "duckdb/common/vector.hpp"
 #include "duckdb/storage/table/index_entry.hpp"
 #include "duckdb/execution/index/bound_index.hpp"
 #include "duckdb/storage/index.hpp"
@@ -28,20 +30,10 @@ class IndexWriteHandle;
 class IndexBinder;
 struct IndexStorageInfo;
 struct DataTableInfo;
+struct IndexCheckpointResult;
 template <class T>
 class TableIndexIterationHelper;
-
-struct IndexSerializationInfo {
-	case_insensitive_map_t<Value> options;
-};
-
-// IndexStorageInfo is move-only. Keep every serialized info in owned_infos and expose stable ordered references.
-struct IndexSerializationResult {
-	//! The ordered list of references to serialize - preserves iteration order of index_entries
-	vector<reference<const IndexStorageInfo>> ordered_infos;
-	//! Storage for index infos to keep the references in ordered_infos alive.
-	vector<IndexStorageInfo> owned_infos;
-};
+class TableIndexWriter;
 
 class TableIndexList {
 public:
@@ -49,8 +41,19 @@ public:
 
 	//! Iterates over shared ownership of stable index entries while holding the entry-list lock.
 	TableIndexIterationHelper<shared_ptr<IndexEntry>> IndexEntries() const;
-	//! Adds an index entry to the list of index entries.
-	void AddIndex(unique_ptr<Index> index);
+	//! Same as IndexEntries(), skipping the entries of indexes that are being built.
+	TableIndexIterationHelper<shared_ptr<IndexEntry>> BuiltIndexEntries() const;
+	//! Adds an index entry to the list of index entries, and returns it.
+	shared_ptr<IndexEntry> AddIndex(unique_ptr<Index> index, idx_t index_oid, ConstraintCheckMode check_mode);
+	//! Adds the entry of an index being built (requires the commit lock)
+	shared_ptr<IndexEntry> AddBuildingIndex(const BoundIndex &index_template, transaction_t build_commit,
+	                                        transaction_t build_transaction);
+	//! Returns the entry being built by the transaction, if any
+	shared_ptr<IndexEntry> FindBuildingIndex(transaction_t build_transaction) const;
+	//! Removes the entry if it is still being built
+	void RemoveBuildingIndex(const IndexEntry &entry);
+	//! Returns the number of indexes that are not being built
+	idx_t CountBuiltIndexes() const;
 	//! Initializes the transaction-local delete and append indexes.
 	void InitializeLocalIndexes(TableIndexList &delete_indexes, TableIndexList &append_indexes) const;
 	//! Appends a chunk to all index entries.
@@ -64,19 +67,19 @@ public:
 	void RevertAppend(DataChunk &chunk, row_t row_start);
 	//! Appends deleted rows to all unique indexes.
 	void AppendToDeleteIndexes(DataChunk &chunk, Vector &row_ids);
-	//! Applies a removal or removal rollback to all index entries.
+	//! Applies a removal or removal rollback to the index entries added before the bound.
 	void RemoveFromIndexes(DataChunk &chunk, Vector &row_ids, IndexRemovalType removal_type,
-	                       optional_idx active_checkpoint = optional_idx());
+	                       optional_idx active_checkpoint = optional_idx(),
+	                       VisibilityBound bound = VisibilityBound::IncludingUncommitted());
 	//! Removes an index entry from the list of index entries and release any storage the index owns.
-	void RemoveIndex(const Identifier &name);
-	//! Returns true, if the index name does not exist.
-	bool NameIsUnique(const string &name) const;
-	//! Returns true if an index with the given name exists.
-	bool Contains(const Identifier &name) const;
-	//! Returns shared ownership of the stable logical index entry matching the name.
-	shared_ptr<IndexEntry> FindEntry(const Identifier &name) const;
-	//! Binds unbound indexes possibly present after loading an extension.
-	void Bind(ClientContext &context, DataTableInfo &table_info, const optional<string> &index_type = {});
+	void RemoveIndex(idx_t index_oid);
+	//! Returns the entry matching the index OID.
+	shared_ptr<IndexEntry> FindEntry(const IndexEntry &index) const;
+	shared_ptr<IndexEntry> FindEntry(idx_t index_oid) const;
+	//! Binds unbound indexes possibly present after loading an extension. An index whose stored keys bind to other
+	//! types here is refused, or left unbound when skip_mismatched_keys is set, for a read that can do without it.
+	void Bind(ClientContext &context, DataTableInfo &table_info, const optional<string> &index_type = {},
+	          bool skip_mismatched_keys = false);
 	//! Returns true, if there are no index entries.
 	bool Empty() const {
 		return Count() == 0;
@@ -91,9 +94,11 @@ public:
 		annotated_lock_guard lock(index_entries_lock);
 		return unbound_count != 0;
 	}
+	//! Returns true if an unbound index has buffered WAL operations.
+	bool HasBufferedReplays() const;
 	//! Returns true, if there are unique indexes.
 	bool HasUniqueIndexes() const;
-	//! Verifies all unique ART indexes, optionally recording conflicts.
+	//! Verifies all unique ART indexes that are not deferred, optionally recording conflicts.
 	void VerifyUniqueIndexes(optional_ptr<const TableIndexList> delete_indexes, DataChunk &chunk,
 	                         optional_ptr<ConflictManager> manager) const;
 	//! Vacuums all bound indexes.
@@ -131,16 +136,16 @@ public:
 	//! Verify a foreign key constraint.
 	void VerifyForeignKey(optional_ptr<const TableIndexList> delete_indexes, const vector<PhysicalIndex> &fk_keys,
 	                      DataChunk &chunk, ConflictManager &conflict_manager);
-	//! Returns the physical table columns referenced by any index.
-	unordered_set<column_t> GetIndexedColumns() const;
+	//! Persist index buffers and install replacements before returning their metadata.
+	vector<shared_ptr<const IndexStorageInfo>> Checkpoint(TableIndexWriter &writer);
+	//! Returns the physical table columns of the indexes added before the bound (by default all).
+	unordered_set<column_t> GetIndexedColumns(VisibilityBound bound = VisibilityBound::IncludingUncommitted()) const;
 	//! Returns the column sets of unique indexes matching the conflict target.
 	vector<unordered_set<column_t>> GetConflictTargetColumns(const ConflictInfo &conflict_info) const;
 	//! Get the combined column ids of the unique indexes.
 	unordered_set<column_t> GetUniqueIndexColumns() const;
-	//! Serialize all indexes of the table.
-	IndexSerializationResult SerializeToDisk(QueryContext context, const IndexSerializationInfo &info);
-	//! Serializes the index matching the name for the write-ahead log, if it exists.
-	unique_ptr<IndexStorageInfo> SerializeToWAL(const Identifier &name, const case_insensitive_map_t<Value> &options);
+	//! Serializes the index matching the OID for the write-ahead log, if it exists.
+	unique_ptr<IndexStorageInfo> SerializeToWAL(idx_t index_oid, const StorageVersion version);
 
 public:
 	//! Initialize an index_chunk from a table.
@@ -165,32 +170,38 @@ private:
 template <class T>
 class TableIndexIterationHelper {
 public:
-	explicit TableIndexIterationHelper(const TableIndexList &index_list);
+	TableIndexIterationHelper(const TableIndexList &index_list, bool skip_building_p);
 
 private:
 	annotated_unique_lock<annotated_mutex> lock;
 	const vector<shared_ptr<IndexEntry>> &index_entries;
+	bool skip_building;
 
 private:
 	class TableIndexIterator {
 	public:
-		explicit TableIndexIterator(optional_ptr<const vector<shared_ptr<IndexEntry>>> index_entries);
+		TableIndexIterator(optional_ptr<const vector<shared_ptr<IndexEntry>>> index_entries, bool skip_building_p);
 
 		optional_ptr<const vector<shared_ptr<IndexEntry>>> index_entries;
 		optional_idx index;
+		bool skip_building;
 
 	public:
 		TableIndexIterator &operator++();
 		bool operator!=(const TableIndexIterator &other) const;
 		T operator*() const;
+
+	private:
+		void Advance();
+		void SkipBuilding();
 	};
 
 public:
 	TableIndexIterator begin() { // NOLINT: match stl API
-		return TableIndexIterator(&index_entries);
+		return TableIndexIterator(&index_entries, skip_building);
 	}
 	TableIndexIterator end() { // NOLINT: match stl API
-		return TableIndexIterator(nullptr);
+		return TableIndexIterator(nullptr, skip_building);
 	}
 };
 

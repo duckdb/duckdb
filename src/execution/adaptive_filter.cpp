@@ -119,8 +119,9 @@ void AdaptiveFilter::AdaptRuntimeStatistics(double duration) {
 
 	D_ASSERT(!disable_permutations);
 	if (!warmup) {
-		// the last swap was observed
-		if (observe && iteration_count == observe_interval) {
+		// Stop once the trial cannot beat the previous mean, even if its remaining chunks were free.
+		if (observe &&
+		    (iteration_count == observe_interval || runtime_sum >= prev_mean * static_cast<double>(observe_interval))) {
 			// keep swap if runtime decreased, else reverse swap
 			auto trial_mean = runtime_sum / static_cast<double>(iteration_count);
 			const char *action;
@@ -157,7 +158,10 @@ void AdaptiveFilter::AdaptRuntimeStatistics(double duration) {
 
 			// get swap index and swap likeliness
 			// a <= i <= b
-			auto random_number = generator.NextRandomInteger(1, NumericCast<uint32_t>(right_random_border));
+			if (!generator) {
+				generator = make_uniq<RandomEngine>();
+			}
+			auto random_number = generator->NextRandomInteger(1, NumericCast<uint32_t>(right_random_border));
 
 			swap_idx = random_number / 100;                    // index to be swapped
 			idx_t likeliness = random_number - 100 * swap_idx; // random number between [0, 100)

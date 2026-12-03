@@ -16,6 +16,7 @@
 namespace duckdb {
 class BufferManager;
 class ClientContext;
+class DatabaseInstance;
 class CommitDropState;
 class DuckTransaction;
 class StorageCommitState;
@@ -27,7 +28,6 @@ struct UndoBufferProperties {
 	idx_t estimated_size = 0;
 	bool has_updates = false;
 	bool has_deletes = false;
-	bool has_index_deletes = false;
 	bool has_catalog_changes = false;
 	bool has_dropped_entries = false;
 };
@@ -46,7 +46,7 @@ public:
 	};
 
 public:
-	explicit UndoBuffer(DuckTransaction &transaction, ClientContext &context);
+	explicit UndoBuffer(DuckTransaction &transaction, DatabaseInstance &db);
 
 	//! Write a specified entry to the undo buffer
 	UndoBufferReference CreateEntry(UndoFlags type, idx_t len);
@@ -71,12 +71,14 @@ private:
 	DuckTransaction &transaction;
 	UndoBufferAllocator allocator;
 	ActiveTransactionState active_transaction_state = ActiveTransactionState::UNSET;
+	//! Number of entries already cleaned up, so that a cleanup that threw part-way can be resumed
+	idx_t cleaned_up_entries = 0;
 
 private:
 	template <class T>
 	void IterateEntries(UndoBuffer::IteratorState &state, T &&callback);
 	template <class T>
-	void IterateEntries(UndoBuffer::IteratorState &state, UndoBuffer::IteratorState &end_state, T &&callback);
+	void ReverseIterateEntries(UndoBuffer::IteratorState &end_state, T &&callback);
 	template <class T>
 	void ReverseIterateEntries(T &&callback);
 };

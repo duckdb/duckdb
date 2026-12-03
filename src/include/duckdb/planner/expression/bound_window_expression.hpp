@@ -11,6 +11,8 @@
 #include "duckdb/parser/expression/window_expression.hpp"
 #include "duckdb/function/function.hpp"
 #include "duckdb/planner/expression.hpp"
+#include "duckdb/planner/expression/window_range_info.hpp"
+#include "duckdb/parser/parsed_expression.hpp"
 #include "duckdb/planner/bound_result_modifier.hpp"
 
 namespace duckdb {
@@ -24,7 +26,7 @@ public:
 
 public:
 	BoundWindowExpression(LogicalType return_type, unique_ptr<BoundAggregateFunction> aggregate,
-	                      unique_ptr<BoundWindowFunction> window, unique_ptr<FunctionData> bind_info);
+	                      unique_ptr<BoundWindowFunction> window, cow_ptr<FunctionData> bind_info);
 
 public:
 	const unique_ptr<BoundAggregateFunction> &AggregateFunction() const {
@@ -39,10 +41,10 @@ public:
 	unique_ptr<BoundWindowFunction> &WindowFunctionMutable() {
 		return window;
 	}
-	const unique_ptr<FunctionData> &BindInfo() const {
+	const cow_ptr<FunctionData> &BindInfo() const {
 		return bind_info;
 	}
-	unique_ptr<FunctionData> &BindInfoMutable() {
+	cow_ptr<FunctionData> &BindInfoMutable() {
 		return bind_info;
 	}
 	const vector<unique_ptr<Expression>> &GetChildren() const {
@@ -111,6 +113,28 @@ public:
 	unique_ptr<Expression> &EndExprMutable() {
 		return end_expr;
 	}
+	void RetainSQLRange(const LogicalType &order_type);
+	const LogicalType &SQLRangeOrderType() const {
+		return sql_range_order_type;
+	}
+	const unique_ptr<WindowRangeBoundary> &SQLRangeStartBoundary() const {
+		return sql_range_start_boundary;
+	}
+	unique_ptr<WindowRangeBoundary> &SQLRangeStartBoundaryMutable() {
+		return sql_range_start_boundary;
+	}
+	const unique_ptr<WindowRangeBoundary> &SQLRangeEndBoundary() const {
+		return sql_range_end_boundary;
+	}
+	unique_ptr<WindowRangeBoundary> &SQLRangeEndBoundaryMutable() {
+		return sql_range_end_boundary;
+	}
+	const vector<WindowRangeCast> &SQLRangeOrderCasts() const {
+		return sql_range_order_casts;
+	}
+	vector<WindowRangeCast> &SQLRangeOrderCastsMutable() {
+		return sql_range_order_casts;
+	}
 	const vector<BoundOrderByNode> &ArgOrders() const {
 		return arg_orders;
 	}
@@ -137,6 +161,7 @@ public:
 		return false;
 	}
 	bool IsVolatile() const override;
+	bool CanThrow() const override;
 
 	string ToString() const override;
 
@@ -165,7 +190,7 @@ private:
 	//! The bound window function
 	unique_ptr<BoundWindowFunction> window;
 	//! The bound function info
-	unique_ptr<FunctionData> bind_info;
+	cow_ptr<FunctionData> bind_info;
 	//! The child expressions of the main window function
 	vector<unique_ptr<Expression>> children;
 	//! The set of expressions to partition by
@@ -188,6 +213,13 @@ private:
 
 	unique_ptr<Expression> start_expr;
 	unique_ptr<Expression> end_expr;
+
+	//! The type of the RANGE ordering operand before endpoint arithmetic
+	LogicalType sql_range_order_type = LogicalType::INVALID;
+
+	unique_ptr<WindowRangeBoundary> sql_range_start_boundary;
+	unique_ptr<WindowRangeBoundary> sql_range_end_boundary;
+	vector<WindowRangeCast> sql_range_order_casts;
 
 	//! The set of argument ordering clauses
 	//! These are distinct from the frame ordering clauses e.g., the "x" in

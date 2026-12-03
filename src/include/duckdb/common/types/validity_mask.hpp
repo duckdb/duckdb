@@ -107,6 +107,26 @@ public:
 		}
 		return true;
 	}
+	//! Drops a mask that marks its whole capacity valid, so that readers take their no-NULL paths
+	inline void ResetIfAllValid() {
+		if (!validity_mask) {
+			return;
+		}
+		const auto full_entries = capacity / BITS_PER_VALUE;
+		for (idx_t entry_idx = 0; entry_idx < full_entries; entry_idx++) {
+			if (!AllValid(validity_mask[entry_idx])) {
+				return;
+			}
+		}
+		const auto ragged = capacity % BITS_PER_VALUE;
+		if (ragged != 0) {
+			const auto ragged_mask = EntryWithValidBits(ragged);
+			if ((validity_mask[full_entries] & ragged_mask) != ragged_mask) {
+				return;
+			}
+		}
+		Reset(capacity);
+	}
 
 	idx_t CountValid(const idx_t count) const {
 		if (CannotHaveNull() || count == 0) {
@@ -418,6 +438,13 @@ struct ValidityArray {
 		validity_data = make_unsafe_uniq_array<bool>(count);
 		validity_mask = validity_data.get();
 		memset(validity_mask, initial, sizeof(bool) * count);
+	}
+	//! Points the array at storage of `count` entries owned by the caller (e.g. a buffer-allocated block, so that an
+	//! O(rows) array counts against the memory limit); the storage must outlive the array
+	inline void Initialize(bool *validity, idx_t count) {
+		validity_data.reset();
+		validity_mask = validity;
+		capacity = count;
 	}
 	inline void InitializeEmpty(idx_t count) {
 		capacity = count;

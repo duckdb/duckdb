@@ -1,3 +1,4 @@
+#include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/function/aggregate_function.hpp"
 
 #include "duckdb/execution/operator/aggregate/aggregate_object.hpp"
@@ -7,6 +8,14 @@
 #include "duckdb/storage/statistics/base_statistics.hpp"
 
 namespace duckdb {
+
+AggregateFunctionUnbindInput::AggregateFunctionUnbindInput(const BoundAggregateExpression &expression_p,
+                                                           vector<unique_ptr<ParsedExpression>> children_p)
+    : expression(expression_p), children(std::move(children_p)) {
+}
+
+AggregateFunctionUnbindInput::~AggregateFunctionUnbindInput() {
+}
 
 unique_ptr<BaseStatistics> AggregateFunction::PropagateInputValueStats(ClientContext &context,
                                                                        BoundAggregateExpression &expr,
@@ -39,8 +48,12 @@ AggregateInputData::AggregateInputData(const AggregateObject &aggr, ArenaAllocat
                          allocator_p, combine_type_p) {
 }
 
+bool AggregateExecutor::CombineNeverRetainsSource(const AggregateInputData &aggr_input_data) {
+	return aggr_input_data.function.GetCombineSourceRetention() == AggregateCombineSourceRetention::NEVER_RETAINS;
+}
+
 AggregateFinalizeInputData::AggregateFinalizeInputData(const BoundAggregateFunction &function_p,
-                                                       optional_ptr<FunctionData> bind_data_p,
+                                                       optional_ptr<const FunctionData> bind_data_p,
                                                        ArenaAllocator &allocator_p,
                                                        optional_ptr<FunctionLocalState> local_state_p)
     : AggregateInputData(function_p, bind_data_p, allocator_p), local_state(local_state_p) {
@@ -74,7 +87,9 @@ void AggregateFinalizeInputData::InitializeLocalState() {
 
 bool AggregateFunctionProperties::operator==(const AggregateFunctionProperties &rhs) const {
 	return FunctionProperties::operator==(rhs) && order_dependent == rhs.order_dependent &&
-	       distinct_dependent == rhs.distinct_dependent && single_value_identity == rhs.single_value_identity;
+	       distinct_dependent == rhs.distinct_dependent && single_value_identity == rhs.single_value_identity &&
+	       is_holistic == rhs.is_holistic && allow_window_trees == rhs.allow_window_trees &&
+	       combine_source_retention == rhs.combine_source_retention && can_stream == rhs.can_stream;
 }
 bool AggregateFunctionProperties::operator!=(const AggregateFunctionProperties &rhs) const {
 	return !(*this == rhs);
@@ -85,12 +100,12 @@ bool AggregateFunctionCallbacks::operator==(const AggregateFunctionCallbacks &rh
 	       combine == rhs.combine && finalize == rhs.finalize &&
 	       init_local_state_finalize == rhs.init_local_state_finalize && cluster_update == rhs.cluster_update &&
 	       window == rhs.window && window_init == rhs.window_init && window_batch == rhs.window_batch &&
-	       bind == rhs.bind && destructor == rhs.destructor && statistics == rhs.statistics &&
+	       bind == rhs.bind && unbind == rhs.unbind && destructor == rhs.destructor && statistics == rhs.statistics &&
 	       serialize == rhs.serialize && deserialize == rhs.deserialize && direct_rewrite == rhs.direct_rewrite &&
 	       rewrite == rhs.rewrite && rewrite_policy == rhs.rewrite_policy &&
 	       rewrite_optimizer_type == rhs.rewrite_optimizer_type && rewrite_cost == rhs.rewrite_cost &&
 	       get_state_type == rhs.get_state_type && export_aggregate_state == rhs.export_aggregate_state &&
-	       import_aggregate_state == rhs.import_aggregate_state;
+	       import_aggregate_state == rhs.import_aggregate_state && init_window_state == rhs.init_window_state;
 }
 
 bool AggregateFunctionCallbacks::operator!=(const AggregateFunctionCallbacks &rhs) const {
@@ -114,9 +129,7 @@ BoundAggregateFunction::BoundAggregateFunction(const AggregateFunction &function
 BoundAggregateFunction::BoundAggregateFunction(shared_ptr<const AggregateFunction> function_p)
     : definition(std::move(function_p)) {
 	auto &function = *definition;
-	name = function.name;
-	schema_name = function.GetSchemaName();
-	catalog_name = function.GetCatalogName();
+	qualified_name = function.GetQualifiedName();
 	extra_info = function.extra_info;
 	return_type = function.GetReturnType();
 	properties = function.GetProperties();
@@ -126,14 +139,18 @@ BoundAggregateFunction::BoundAggregateFunction(shared_ptr<const AggregateFunctio
 	// Try to default bind the function, to fill in any missing information in the BoundScalarFunction (e.g. from the
 	// "bind" callback)
 	for (auto &param : function.GetSignature().GetParameters()) {
-		arguments.push_back(param.GetType());
+		if (!param.IsVariadic()) {
+			arguments.push_back(param.GetType());
+		}
 	}
+	positional_arguments = arguments.size();
 	logical_arguments = arguments;
 	logical_return_type = return_type;
 }
 
 bool BoundAggregateFunction::operator==(const BoundAggregateFunction &rhs) const {
 	return callbacks == rhs.callbacks && properties == rhs.properties && arguments == rhs.arguments &&
+	       positional_arguments == rhs.positional_arguments && named_arguments == rhs.named_arguments &&
 	       return_type == rhs.return_type;
 }
 bool BoundAggregateFunction::operator!=(const BoundAggregateFunction &rhs) const {
@@ -147,13 +164,12 @@ void BoundAggregateFunction::ReplaceImplementation(const BoundAggregateFunction 
 }
 
 void BoundAggregateFunction::ReplaceImplementation(const AggregateFunction &function) {
-	this->name = function.name;
+	SetName(function.GetName());
 	// The replacement is a specialized implementation of the function we were bound from, and is usually built by
 	// a factory rather than handed out by a catalog entry. Only take its qualification when it has one, so that
 	// specializing an implementation does not drop the catalog and schema name of the definition.
 	if (!function.GetCatalogName().empty() || !function.GetSchemaName().empty()) {
-		this->schema_name = function.GetSchemaName();
-		this->catalog_name = function.GetCatalogName();
+		qualified_name = function.GetQualifiedName();
 	}
 	this->return_type = function.GetReturnType();
 	this->properties = function.GetProperties();
@@ -164,21 +180,21 @@ void BoundAggregateFunction::ReplaceImplementation(const AggregateFunction &func
 	// "bind" callback)
 	arguments.clear();
 	for (auto &param : function.GetSignature().GetParameters()) {
-		arguments.push_back(param.GetType());
+		if (!param.IsVariadic()) {
+			arguments.push_back(param.GetType());
+		}
 	}
 }
 
 BindAggregateFunctionInput::BindAggregateFunctionInput(ClientContext &context_p,
                                                        BoundAggregateFunction &bound_function_p,
                                                        vector<unique_ptr<Expression>> &arguments_p,
-                                                       const vector<Identifier> &argument_names_p)
-    : BindFunctionInput(context_p, bound_function_p, arguments_p, &argument_names_p), bound_function(bound_function_p) {
-}
-
-BindAggregateFunctionInput::BindAggregateFunctionInput(ClientContext &context_p,
-                                                       BoundAggregateFunction &bound_function_p,
-                                                       vector<unique_ptr<Expression>> &arguments_p)
-    : BindFunctionInput(context_p, bound_function_p, arguments_p, nullptr), bound_function(bound_function_p) {
+                                                       optional_ptr<Binder> binder_p,
+                                                       optional_ptr<const DecimalWidthLimit> decimal_width_limit_p,
+                                                       bool arguments_collated_p)
+    : BindFunctionInput(context_p, bound_function_p, bound_function_p.GetDefinition()->GetSignature(), arguments_p,
+                        binder_p, decimal_width_limit_p),
+      bound_function(bound_function_p), arguments_collated(arguments_collated_p) {
 }
 
 } // namespace duckdb

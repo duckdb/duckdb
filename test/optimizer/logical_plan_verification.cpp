@@ -7,14 +7,81 @@
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/operator/logical_cross_product.hpp"
 #include "duckdb/planner/operator/logical_dummy_scan.hpp"
+#include "duckdb/planner/operator/logical_expression_get.hpp"
 #include "duckdb/planner/operator/logical_extension_operator.hpp"
+#include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/main/database.hpp"
 #include "test_helpers.hpp"
+#include "test_exception_matcher.hpp"
 
 using namespace duckdb;
+
+TEST_CASE("Maintained operator types are verified before they can be repaired",
+          "[optimizer][logical_plan_verification]") {
+	vector<unique_ptr<Expression>> expressions;
+	expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(42)));
+	auto projection = make_uniq<LogicalProjection>(TableIndex(1), std::move(expressions));
+	projection->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(2)));
+	projection->ResolveOperatorTypes();
+
+	SECTION("Resolved types pass without changes") {
+		auto types = projection->types;
+		auto child_types = projection->children[0]->types;
+		REQUIRE_NOTHROW(projection->VerifyOperatorTypes());
+		REQUIRE(projection->types == types);
+		REQUIRE(projection->children[0]->types == child_types);
+	}
+	SECTION("An expression replacement can change the type without changing the column count") {
+		projection->expressions[0] = make_uniq<BoundConstantExpression>(Value::BIGINT(42));
+#ifndef DUCKDB_CRASH_ON_ASSERT
+		// InternalException aborts instead of throwing in crash-on-assert builds.
+		REQUIRE_THROWS_MATCHES(projection->VerifyOperatorTypes(), std::exception,
+		                       ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("Stale output types")));
+		REQUIRE(projection->types == vector<LogicalType> {LogicalType::INTEGER});
+		// Repeated verification must still fail: the first check must not repair the stale metadata.
+		REQUIRE_THROWS_MATCHES(projection->VerifyOperatorTypes(), std::exception,
+		                       ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("Stale output types")));
+#endif
+		projection->ResolveOperatorTypesFromChildren();
+		REQUIRE_NOTHROW(projection->VerifyOperatorTypes());
+	}
+	SECTION("Collation changes invalidate maintained types") {
+		LogicalType original_type = LogicalType::VARCHAR;
+		auto replacement_type = LogicalType::VARCHAR_COLLATION("nocase");
+		SECTION("Direct string") {
+		}
+		SECTION("Nested string") {
+			original_type = LogicalType::LIST(original_type);
+			replacement_type = LogicalType::LIST(replacement_type);
+		}
+		projection->expressions[0] = make_uniq<BoundConstantExpression>(Value(original_type));
+		projection->ResolveOperatorTypes();
+		projection->expressions[0] = make_uniq<BoundConstantExpression>(Value(replacement_type));
+#ifndef DUCKDB_CRASH_ON_ASSERT
+		REQUIRE_THROWS_MATCHES(projection->VerifyOperatorTypes(), std::exception,
+		                       ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("Stale output types")));
+		REQUIRE(projection->types[0].EqualsIncludingCollation(original_type));
+		REQUIRE_THROWS_MATCHES(projection->VerifyOperatorTypes(), std::exception,
+		                       ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("Stale output types")));
+#endif
+		projection->ResolveOperatorTypesFromChildren();
+		REQUIRE_NOTHROW(projection->VerifyOperatorTypes());
+	}
+	SECTION("A replacement child must be resolved even when the parent types do not depend on it") {
+		projection->children[0] = make_uniq<LogicalDummyScan>(TableIndex(3));
+#ifndef DUCKDB_CRASH_ON_ASSERT
+		REQUIRE_THROWS_MATCHES(projection->VerifyOperatorTypes(), std::exception,
+		                       ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("Stale output types")));
+		REQUIRE(projection->children[0]->types.empty());
+#endif
+		projection->children[0]->ResolveOperatorTypesFromChildren();
+		REQUIRE_NOTHROW(projection->VerifyOperatorTypes());
+	}
+}
 
 class VerificationExtensionOperator : public LogicalExtensionOperator {
 public:
@@ -183,6 +250,65 @@ static const Value &GetFact(const LogicalPlanVerificationIssue &issue, const str
 		}
 	}
 	throw InternalException("Missing logical plan verification issue fact");
+}
+
+static void RequireInvariant(const LogicalPlanVerificationIssue &issue, const string &invariant,
+                             const LogicalPlanVerificationPath &path) {
+	REQUIRE(issue.code == LogicalPlanVerificationIssueCode::INTERNAL_INVARIANT);
+	REQUIRE(issue.phase == LogicalPlanVerificationPhase::VERIFY);
+	REQUIRE(issue.path == path);
+	REQUIRE(GetFact(issue, "invariant") == Value(invariant));
+}
+
+static unique_ptr<LogicalExpressionGet> IntegerExpressionGet(TableIndex table_index) {
+	vector<vector<unique_ptr<Expression>>> rows;
+	vector<unique_ptr<Expression>> row;
+	row.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(42)));
+	rows.push_back(std::move(row));
+	return make_uniq<LogicalExpressionGet>(table_index, vector<LogicalType> {LogicalType::INTEGER}, std::move(rows));
+}
+
+TEST_CASE("Logical plan verification rejects unsafe logical operator slots", "[logical_plan_verification]") {
+	SECTION("null child slot") {
+		vector<unique_ptr<Expression>> expressions;
+		expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(42)));
+		auto plan = make_uniq<LogicalProjection>(TableIndex(1), std::move(expressions));
+		plan->children.push_back(nullptr);
+
+		auto result = LogicalPlanVerifier::VerifyAlways(*plan);
+		REQUIRE(result.IsValid());
+		REQUIRE(result.GetIssues().size() == 1);
+		RequireInvariant(result.GetIssues()[0], "null_operator_child",
+		                 LogicalPlanVerificationPath {LogicalPlanVerificationPathRoot::LOGICAL_PLAN,
+		                                              {{LogicalPlanVerificationPathComponentType::OPERATOR_CHILD, 0}}});
+		REQUIRE(GetFact(result.GetIssues()[0], "child_index") == Value::UBIGINT(0));
+	}
+
+	SECTION("null operator expression slot") {
+		vector<unique_ptr<Expression>> expressions;
+		expressions.push_back(nullptr);
+		auto plan = make_uniq<LogicalProjection>(TableIndex(2), std::move(expressions));
+		plan->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(3)));
+
+		auto result = LogicalPlanVerifier::VerifyAlways(*plan);
+		REQUIRE(result.IsValid());
+		REQUIRE(result.GetIssues().size() == 1);
+		RequireInvariant(
+		    result.GetIssues()[0], "null_operator_expression",
+		    LogicalPlanVerificationPath {LogicalPlanVerificationPathRoot::LOGICAL_PLAN,
+		                                 {{LogicalPlanVerificationPathComponentType::OPERATOR_EXPRESSION, 0}}});
+		REQUIRE(GetFact(result.GetIssues()[0], "expression_index") == Value::UBIGINT(0));
+	}
+}
+
+TEST_CASE("Logical plan verification retains valid values and filter projection", "[logical_plan_verification]") {
+	auto values = IntegerExpressionGet(TableIndex(19));
+	values->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(20)));
+	auto filter = make_uniq<LogicalFilter>(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
+	filter->projection_map.push_back(ProjectionIndex(0));
+	filter->children.push_back(std::move(values));
+	REQUIRE(LogicalPlanVerifier::VerifyAlways(*filter).IsSuccess());
+	REQUIRE(filter->types == vector<LogicalType> {LogicalType::INTEGER});
 }
 
 TEST_CASE("Logical plan verification accepts typed extension operators", "[logical_plan_verification]") {
@@ -780,12 +906,25 @@ TEST_CASE("Logical plan verification preserves setting and legacy extension beha
 
 	REQUIRE_NO_FAIL(connection.Query("SET debug_verify_column_bindings=true"));
 #ifndef DUCKDB_CRASH_ON_ASSERT
-	REQUIRE_THROWS_AS(LogicalPlanVerifier::Verify(*connection.context, *invalid_plan), InternalException);
+	REQUIRE_THROWS_WITH(LogicalPlanVerifier::Verify(*connection.context, *invalid_plan),
+	                    Catch::Contains("Failed to bind column reference"));
 #endif
 
 	auto valid_plan = ReferenceProjection(TableIndex(82), ColumnBinding(child_index, ProjectionIndex(0)),
 	                                      LogicalType::INTEGER, TypedLeaf(child_index, LogicalType::INTEGER));
 	REQUIRE_NOTHROW(LogicalPlanVerifier::Verify(*connection.context, *valid_plan));
+
+	vector<unique_ptr<Expression>> malformed_expressions;
+	malformed_expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(42)));
+	auto malformed_plan = make_uniq<LogicalProjection>(TableIndex(83), std::move(malformed_expressions));
+	malformed_plan->children.push_back(nullptr);
+	REQUIRE_NO_FAIL(connection.Query("SET debug_verify_column_bindings=false"));
+	REQUIRE_NOTHROW(LogicalPlanVerifier::Verify(*connection.context, *malformed_plan));
+	REQUIRE_NO_FAIL(connection.Query("SET debug_verify_column_bindings=true"));
+#ifndef DUCKDB_CRASH_ON_ASSERT
+	REQUIRE_THROWS_WITH(LogicalPlanVerifier::Verify(*connection.context, *malformed_plan),
+	                    Catch::Contains("Logical operator child 0 is null"));
+#endif
 
 	auto legacy_index = TableIndex(90);
 	auto legacy_plan = ReferenceProjection(TableIndex(91), ColumnBinding(legacy_index, ProjectionIndex(0)),
@@ -816,13 +955,9 @@ TEST_CASE("Logical plan verification preserves setting and legacy extension beha
 	auto child_failure = InvalidPassThrough(TableIndex(92), TableIndex(920), "legacy_child_first");
 	auto mixed_failure = ReferenceProjection(TableIndex(93), ColumnBinding(TableIndex(930), ProjectionIndex(0)),
 	                                         LogicalType::INTEGER, std::move(child_failure), "canonical_parent_first");
-	try {
-		LogicalPlanVerifier::Verify(*connection.context, *mixed_failure);
-		FAIL("Expected enabled verification to reject invalid bindings");
-	} catch (InternalException &exception) {
-		REQUIRE(StringUtil::Contains(exception.what(), "legacy_child_first"));
-		REQUIRE_FALSE(StringUtil::Contains(exception.what(), "canonical_parent_first"));
-	}
+	REQUIRE_THROWS_MATCHES(LogicalPlanVerifier::Verify(*connection.context, *mixed_failure), std::exception,
+	                       ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("legacy_child_first") &&
+	                                                                     !Catch::Contains("canonical_parent_first")));
 #endif
 }
 
