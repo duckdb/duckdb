@@ -905,8 +905,8 @@ void IEJoinLocalSourceState::SplitPayloads(DataChunk &chunk) {
 	//	Extract the payloads from a merged chunk
 	auto &op = gsource.op;
 	const auto left_cols = op.children[0].get().GetTypes().size();
-	lpayload.Reset();
-	rpayload.Reset();
+	//	Do not reset the payloads: the merged chunk still references their buffers,
+	//	and resetting them would clear the validity masks and auxiliary data that the columns read.
 	for (column_t col_idx = 0; col_idx < chunk.ColumnCount(); ++col_idx) {
 		if (col_idx < left_cols) {
 			lpayload.data[col_idx].Reference(chunk.data[col_idx]);
@@ -914,6 +914,8 @@ void IEJoinLocalSourceState::SplitPayloads(DataChunk &chunk) {
 			rpayload.data[col_idx - left_cols].Reference(chunk.data[col_idx]);
 		}
 	}
+	lpayload.SetCardinalityUnsafe(chunk.size());
+	rpayload.SetCardinalityUnsafe(chunk.size());
 }
 
 const SelectionVector *IEJoinLocalSourceState::ApplyArbitraryPredicate(DataChunk &chunk) {
