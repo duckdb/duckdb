@@ -1389,7 +1389,10 @@ void RadixHTLocalSourceState::Scan(RadixHTGlobalSinkState &sink, RadixHTGlobalSo
 
 	if (!data_collection.Scan(scan_state, scan_chunk)) {
 		if (sink.scan_pin_properties == TupleDataPinProperties::DESTROY_AFTER_DONE) {
-			data_collection.Reset();
+			// This partition will not be scanned again. Release its metadata here instead of
+			// retaining reusable capacity until the global state is destroyed.
+			scan_state.Reset();
+			partition.data.reset();
 			partition.allocator.reset();
 			partition.import_allocator.reset();
 		}

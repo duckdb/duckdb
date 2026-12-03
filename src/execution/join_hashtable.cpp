@@ -1725,7 +1725,8 @@ bool JoinHashTable::TryProbeDictionary(ScanStructure &scan_structure, DataChunk 
 	auto &unique_entries = dict_state.unique_entries;
 	idx_t unique_count = 0;
 	if (dict_state.resolved_count < dict_size) {
-		for (idx_t i = 0; i < keys.size(); i++) {
+		const auto row_count = keys.size();
+		for (idx_t i = 0; i < row_count; i++) {
 			const auto dict_idx = offsets.get_index(i);
 			unique_entries.set_index(unique_count, dict_idx);
 			unique_count += !found_entry[dict_idx];
@@ -2522,13 +2523,15 @@ void ScanStructure::NextRightSemiOrAntiJoin(DataChunk &keys, DataChunk &probe_da
 
 static bool MarkJoinChunkHasUnknown(DataChunk &left, idx_t left_row, DataChunk &right) {
 	D_ASSERT(left.ColumnCount() == right.ColumnCount());
+	const auto left_count = left.size();
+	const auto right_count = right.size();
 	bool row_is_false[STANDARD_VECTOR_SIZE] = {false};
 	bool row_is_unknown[STANDARD_VECTOR_SIZE] = {false};
 	for (idx_t col_idx = 0; col_idx < left.ColumnCount(); col_idx++) {
-		MarkJoinRowComparison::CompareEquality(left.data[col_idx], left_row, left.size(), right.data[col_idx],
-		                                       right.size(), row_is_false, row_is_unknown);
+		MarkJoinRowComparison::CompareEquality(left.data[col_idx], left_row, left_count, right.data[col_idx],
+		                                       right_count, row_is_false, row_is_unknown);
 	}
-	for (idx_t right_row = 0; right_row < right.size(); right_row++) {
+	for (idx_t right_row = 0; right_row < right_count; right_row++) {
 		if (!row_is_false[right_row] && row_is_unknown[right_row]) {
 			return true;
 		}
@@ -2554,9 +2557,10 @@ void JoinHashTable::ConstructMarkJoinResult(DataChunk &join_keys, DataChunk &pro
 
 	// first we set the NULL values from the join keys
 	// if there is any NULL in the keys, the result is NULL
+	const auto row_count = probe_data.size();
 	auto bool_result = FlatVector::GetDataMutable<bool>(mark_vector);
 	auto &mask = FlatVector::ValidityMutable(mark_vector);
-	mask.SetAllValid(probe_data.size());
+	mask.SetAllValid(row_count);
 	if (!HasUncorrelatedMarkJoin()) {
 		for (idx_t col_idx = 0; col_idx < join_keys.ColumnCount(); col_idx++) {
 			if (null_values_are_equal[col_idx]) {
@@ -2565,7 +2569,8 @@ void JoinHashTable::ConstructMarkJoinResult(DataChunk &join_keys, DataChunk &pro
 			UnifiedVectorFormat jdata;
 			join_keys.data[col_idx].ToUnifiedFormat(jdata);
 			if (jdata.validity.CanHaveNull()) {
-				for (idx_t i = 0; i < join_keys.size(); i++) {
+				const auto key_count = join_keys.size();
+				for (idx_t i = 0; i < key_count; i++) {
 					auto jidx = jdata.sel->get_index(i);
 					if (!jdata.validity.RowIsValidUnsafe(jidx)) {
 						mask.SetInvalid(i);
@@ -2576,13 +2581,13 @@ void JoinHashTable::ConstructMarkJoinResult(DataChunk &join_keys, DataChunk &pro
 	}
 
 	// now set the remaining entries to either true or false based on whether a match was found
-	for (idx_t i = 0; i < probe_data.size(); i++) {
+	for (idx_t i = 0; i < row_count; i++) {
 		bool_result[i] = found_match && found_match.get()[i];
 	}
 
 	// if the right side contains NULL values, the result of any FALSE becomes NULL
 	if (!HasUncorrelatedMarkJoin() && has_null) {
-		for (idx_t i = 0; i < probe_data.size(); i++) {
+		for (idx_t i = 0; i < row_count; i++) {
 			if (!bool_result[i]) {
 				mask.SetInvalid(i);
 			}
@@ -2599,7 +2604,8 @@ void JoinHashTable::ConstructMarkJoinResult(DataChunk &join_keys, DataChunk &pro
 
 	SelectionVector refinement_sel(STANDARD_VECTOR_SIZE);
 	idx_t refinement_count = 0;
-	for (idx_t probe_idx = 0; probe_idx < join_keys.size(); probe_idx++) {
+	const auto key_count = join_keys.size();
+	for (idx_t probe_idx = 0; probe_idx < key_count; probe_idx++) {
 		if ((mark_join_info.uncorrelated_has_null || requires_refinement[probe_idx]) && !bool_result[probe_idx] &&
 		    mask.RowIsValid(probe_idx)) {
 			refinement_sel.set_index(refinement_count++, probe_idx);

@@ -231,8 +231,9 @@ BindResult ExpressionBinder::BindExpression(OperatorExpression &op, idx_t depth)
 					children[1] = const_exp.WithValue(Value(StringUtil::Format("$[%lld]", index)));
 				} else if (const_exp.GetReturnType().id() == LogicalType::VARCHAR) {
 					// Field extraction
-					children[1] =
-					    const_exp.WithValue(Value(StringUtil::Format("$.\"%s\"", const_exp.GetValue().ToString())));
+					auto key = StringUtil::Replace(const_exp.GetValue().ToString(), "\\", "\\\\");
+					key = StringUtil::Replace(key, "\"", "\\\"");
+					children[1] = const_exp.WithValue(Value("$.\"" + key + "\""));
 				}
 			}
 		} else if (b_exp_type.id() == LogicalTypeId::VARIANT && children.size() == 2) {
@@ -288,8 +289,9 @@ BindResult ExpressionBinder::BindExpression(OperatorExpression &op, idx_t depth)
 			if (name_exp.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
 				auto &const_exp = name_exp.Cast<BoundConstantExpression>();
 				if (!const_exp.GetValue().IsNull()) {
-					children[1] =
-					    const_exp.WithValue(Value(StringUtil::Format("$.\"%s\"", const_exp.GetValue().ToString())));
+					auto key = StringUtil::Replace(const_exp.GetValue().ToString(), "\\", "\\\\");
+					key = StringUtil::Replace(key, "\"", "\\\"");
+					children[1] = const_exp.WithValue(Value("$.\"" + key + "\""));
 				}
 			}
 		} else if (extract_expr_type.id() == LogicalTypeId::GEOMETRY ||
