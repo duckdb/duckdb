@@ -330,7 +330,8 @@ private:
 		}
 		auto children = MatcherChildren(matcher);
 		auto &taken = coverage.taken[matcher];
-		if (matcher.Type() == MatcherType::OPTIONAL && taken.size() < 2 && heights[children[0].get()] != NO_DERIVATION) {
+		if (matcher.Type() == MatcherType::OPTIONAL && taken.size() < 2 &&
+		    heights[children[0].get()] != NO_DERIVATION) {
 			return true;
 		}
 		for (idx_t i = 0; i < children.size(); i++) {
@@ -586,7 +587,8 @@ public:
 			bool accepted = false;
 			try {
 				optional_idx failure;
-				auto statement = PEGTransformerFactory::TransformTopLevelStatement(iterator, options, *grammar, failure);
+				auto statement =
+				    PEGTransformerFactory::TransformTopLevelStatement(iterator, options, *grammar, failure);
 				accepted = statement && !failure.IsValid();
 			} catch (std::exception &) {
 				accepted = false;
@@ -741,8 +743,7 @@ public:
 		finding.span_start = match.span_start;
 		finding.span_end = match.span_end;
 		finding.matched = TokenText(tokens, statement_start + match.start, statement_start + match.span_end);
-		finding.shape =
-		    TokenShape(match.rule, tokens, statement_start + match.start, statement_start + match.span_end);
+		finding.shape = TokenShape(match.rule, tokens, statement_start + match.start, statement_start + match.span_end);
 		auto &rule_findings = findings[finding.rule];
 		rule_findings.count++;
 		rule_findings.statements.insert(StableHash(sql));
@@ -916,7 +917,8 @@ public:
 			for (idx_t i = 0; i < MAX_BRANCH_SENTENCES; i++) {
 				coverage.progress = false;
 				SentenceSampler::Sentence sentence;
-				bool derived = sampler.Derive(elements, DERIVATION_SEED, 0, 0, optional_ptr<BranchCoverage>(coverage), sentence);
+				bool derived =
+				    sampler.Derive(elements, DERIVATION_SEED, 0, 0, optional_ptr<BranchCoverage>(coverage), sentence);
 				if (!coverage.progress) {
 					break;
 				}
@@ -928,8 +930,8 @@ public:
 				SentenceSampler::Sentence sentence;
 				auto seed = DERIVATION_SEED + StableHash(rule.name) + i;
 				SampleRandom budget(seed);
-				if (sampler.Derive(elements, seed, 2 + budget.Below(MAX_RULE_DERIVATION_BUDGET), budget.Below(4), nullptr,
-				                   sentence)) {
+				if (sampler.Derive(elements, seed, 2 + budget.Below(MAX_RULE_DERIVATION_BUDGET), budget.Below(4),
+				                   nullptr, sentence)) {
 					check(sentence);
 				}
 			}
@@ -1267,8 +1269,7 @@ void WriteReport(OverlapChecker &checker, const string &path, bool with_sentence
 			if (any && listed++ >= 1) {
 				break;
 			}
-			out << entry.first << "\t# overlaps: "
-			    << OneLine(shape.second.shortest, 2000) << " -- \n";
+			out << entry.first << "\t# overlaps: " << OneLine(shape.second.shortest, 2000) << " -- \n";
 		}
 	}
 	if (!with_sentences) {
@@ -1379,7 +1380,8 @@ vector<string> VerifyFindings(OverlapChecker &checker) {
 			}
 			if (unexpected++ < MAX_REPORTED_SHAPES) {
 				auto &example = shape.second.examples[0];
-				examples += "\n    `" + example.matched + "` (" + example.source + ") in: " + OneLine(example.statement);
+				examples +=
+				    "\n    `" + example.matched + "` (" + example.source + ") in: " + OneLine(example.statement);
 			}
 		}
 		if (unexpected > 0) {
