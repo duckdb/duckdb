@@ -251,3 +251,40 @@ FROM (SELECT remap_struct(
 ) AS mapped);
 ----
 true	{'renamed': NULL}
+
+# a scalar field is cast to a nested target type as a whole
+query I
+SELECT remap_struct({'src': v}, NULL::STRUCT(dst STRUCT(n INTEGER)), {'dst': 'src'}, NULL)
+FROM (VALUES ('{''n'': 3}'), (NULL::VARCHAR)) t(v) ORDER BY v NULLS LAST;
+----
+{'dst': {'n': 3}}
+{'dst': NULL}
+
+query I
+SELECT remap_struct({'src': v}, NULL::STRUCT(dst VARCHAR[]), {'dst': 'src'}, NULL)
+FROM (VALUES ('[a, b]'), (NULL::VARCHAR)) t(v) ORDER BY v NULLS LAST;
+----
+{'dst': [a, b]}
+{'dst': NULL}
+
+query I
+SELECT remap_struct({'src': v}, NULL::STRUCT(dst MAP(VARCHAR, VARCHAR)), {'dst': 'src'}, NULL)
+FROM (VALUES ('{a=b}'), (NULL::VARCHAR)) t(v) ORDER BY v NULLS LAST;
+----
+{'dst': {a=b}}
+{'dst': NULL}
+
+query I
+SELECT remap_struct({'src': NULL::INTEGER}, NULL::STRUCT(dst STRUCT(n INTEGER)), {'dst': 'src'}, NULL);
+----
+{'dst': NULL}
+
+statement error
+SELECT remap_struct({'src': 'oops'}, NULL::STRUCT(dst STRUCT(n INTEGER)), {'dst': 'src'}, NULL);
+----
+Type VARCHAR with value 'oops' can't be cast to the destination type STRUCT(n INTEGER)
+
+statement error
+SELECT remap_struct({'src': 1::INTEGER}, NULL::STRUCT(dst STRUCT(n INTEGER)), {'dst': 'src'}, NULL);
+----
+Unimplemented type for cast (INTEGER -> STRUCT(n INTEGER))
