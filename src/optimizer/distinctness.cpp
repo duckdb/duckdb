@@ -306,12 +306,10 @@ vector<column_binding_set_t> Distinctness::RemapUniqueSets(const vector<column_b
 }
 
 vector<column_binding_set_t> Distinctness::ComputeCTEUniqueSets(LogicalCTERef &cte_ref) {
-	if (!cte_callback || cte_ref.is_recurring) {
+	if (!cte_scope || cte_ref.is_recurring) {
 		return {};
 	}
-	auto entry = cte_definitions.find(cte_ref.cte_index);
-	auto definition =
-	    entry == cte_definitions.end() ? cte_callback(cte_ref) : optional_ptr<LogicalOperator>(entry->second.get());
+	auto definition = cte_scope->Find(cte_ref.cte_index);
 	if (!definition) {
 		return {};
 	}
@@ -353,13 +351,13 @@ vector<column_binding_set_t> Distinctness::ComputeUniqueSets(LogicalOperator &op
 			break;
 		}
 		// the output of a materialized CTE is the output of the query that reads it (the second child)
-		if (cte_callback) {
+		if (cte_scope) {
 			auto &cte = op.Cast<LogicalMaterializedCTE>();
-			auto inserted = cte_definitions.emplace(cte.table_index, *cte.children[0]).second;
+			auto outer = cte_scope;
+			CTEDefinitionScope local(*outer, cte.table_index, *cte.children[0]);
+			cte_scope = local;
 			auto result = GetUniqueSets(*cte.children[1]);
-			if (inserted) {
-				cte_definitions.erase(cte.table_index);
-			}
+			cte_scope = outer;
 			return result;
 		}
 		return GetUniqueSets(*op.children[1]);

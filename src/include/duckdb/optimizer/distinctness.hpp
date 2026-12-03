@@ -10,12 +10,10 @@
 
 #include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/common/reference_map.hpp"
-#include "duckdb/common/unordered_map.hpp"
+#include "duckdb/optimizer/cte_definition_scope.hpp"
 #include "duckdb/common/unique_ptr.hpp"
 #include "duckdb/common/vector.hpp"
 #include "duckdb/planner/column_binding_map.hpp"
-
-#include <functional>
 
 namespace duckdb {
 
@@ -52,17 +50,15 @@ enum class DistinctnessPropagation : uint8_t {
 //! asked about keep it valid.
 class Distinctness {
 public:
-	//! Lookup of visible, non-recursive CTE definitions; absent means CTE references remain unknown.
-	using cte_definition_callback_t = std::function<optional_ptr<LogicalOperator>(const LogicalCTERef &)>;
-
 	//! The maximum number of unique sets that a join forwards
 	static constexpr idx_t MAX_UNIQUE_SETS = 32;
 
 public:
 	//! A context allows cast proofs that account for registered overrides.
+	//! Supplying a CTE scope enables proofs through non-recursive CTE references.
 	explicit Distinctness(DistinctnessPropagation propagation, optional_ptr<ClientContext> context = nullptr,
-	                      cte_definition_callback_t cte_callback = {})
-	    : propagation(propagation), context(context), cte_callback(std::move(cte_callback)) {
+	                      optional_ptr<const CTEDefinitionScope> cte_scope = nullptr)
+	    : propagation(propagation), context(context), cte_scope(cte_scope) {
 	}
 
 	//! Whether the output of the operator has at most one row per value of the keys
@@ -90,8 +86,7 @@ private:
 private:
 	const DistinctnessPropagation propagation;
 	const optional_ptr<ClientContext> context;
-	const cte_definition_callback_t cte_callback;
-	unordered_map<TableIndex, reference<LogicalOperator>> cte_definitions;
+	optional_ptr<const CTEDefinitionScope> cte_scope;
 	reference_map_t<LogicalOperator, vector<column_binding_set_t>> unique_sets;
 };
 

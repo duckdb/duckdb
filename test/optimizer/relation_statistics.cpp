@@ -3629,8 +3629,8 @@ TEST_CASE("CTE uniqueness lookup is opt-in and scoped", "[optimizer][relation_st
 	                                            "b AS MATERIALIZED (SELECT x,k FROM a) SELECT * FROM b");
 	Distinctness original(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS, *connection.context);
 	REQUIRE(original.GetUniqueSets(*plan).empty());
-	Distinctness scoped(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS, *connection.context,
-	                    [](const LogicalCTERef &) -> optional_ptr<LogicalOperator> { return nullptr; });
+	CTEDefinitionScope scope;
+	Distinctness scoped(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS, *connection.context, scope);
 	auto &keys = scoped.GetUniqueSets(*plan);
 	REQUIRE(keys.size() == 1);
 	REQUIRE(keys[0].size() == 2);
@@ -3639,23 +3639,22 @@ TEST_CASE("CTE uniqueness lookup is opt-in and scoped", "[optimizer][relation_st
 	                      vector<LogicalType> {LogicalType::INTEGER, LogicalType::INTEGER},
 	                      vector<Identifier> {"k", "x"});
 	REQUIRE(scoped.GetUniqueSets(outside).empty());
-	Distinctness cyclic(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS, *connection.context,
-	                    [&](const LogicalCTERef &) -> optional_ptr<LogicalOperator> { return outside; });
+	CTEDefinitionScope cycle(scope, cte.table_index, outside);
+	Distinctness cyclic(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS, *connection.context, cycle);
 	REQUIRE(cyclic.GetUniqueSets(outside).empty());
 	LogicalCTERef recurring(TableIndex(10001), cte.table_index,
 	                        vector<LogicalType> {LogicalType::INTEGER, LogicalType::INTEGER},
 	                        vector<Identifier> {"k", "x"}, true);
 	LogicalCTERef mismatched(TableIndex(10002), cte.table_index, vector<LogicalType> {LogicalType::INTEGER},
 	                         vector<Identifier> {"k"});
-	Distinctness supplied(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS, *connection.context,
-	                      [&](const LogicalCTERef &) -> optional_ptr<LogicalOperator> { return *plan; });
+	CTEDefinitionScope definition(scope, cte.table_index, *plan);
+	Distinctness supplied(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS, *connection.context, definition);
 	REQUIRE(supplied.GetUniqueSets(recurring).empty());
 	REQUIRE(supplied.GetUniqueSets(mismatched).empty());
 	auto grouping_sets = PlanStatisticsQuery(
 	    connection,
 	    "WITH a AS MATERIALIZED (SELECT k,x FROM stats_a GROUP BY GROUPING SETS ((k,x),(k,x))) SELECT * FROM a");
-	Distinctness unknown(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS, *connection.context,
-	                     [](const LogicalCTERef &) -> optional_ptr<LogicalOperator> { return nullptr; });
+	Distinctness unknown(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS, *connection.context, scope);
 	REQUIRE(unknown.GetUniqueSets(*grouping_sets).empty());
 	connection.Rollback();
 }
