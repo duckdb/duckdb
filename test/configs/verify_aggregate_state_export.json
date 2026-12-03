@@ -24,6 +24,7 @@
         "test/optimizer/group_by_top_key_limit_guards.test",
         "test/optimizer/group_by_top_key_partitioned.test",
         "test/optimizer/generated_domain_plan.test",
+        "test/optimizer/domain_lineage_plan.test",
         "test/optimizer/join_to_semi_join.test",
         "test/optimizer/join_to_semi_join_adversarial.test",
         "test/optimizer/deliminator.test",

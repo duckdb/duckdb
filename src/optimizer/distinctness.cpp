@@ -116,6 +116,10 @@ bool Distinctness::IsDistinctOnProjectedKeys(LogicalOperator &op, column_binding
 	return false;
 }
 
+void Distinctness::Invalidate(LogicalOperator &op) {
+	unique_sets.erase(op);
+}
+
 bool Distinctness::IsDistinctOn(LogicalOperator &op, const column_binding_set_t &keys) {
 	if (keys.empty()) {
 		return false;
