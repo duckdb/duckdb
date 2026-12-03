@@ -233,6 +233,44 @@ void AggregateStateCombine(DataChunk &input, ExpressionState &state_p, Vector &r
 	}
 }
 
+// A parameter that is bound to a constant is given as a VARIANT, which holds the constant under the type the aggregate
+// was first bound with: the DECIMAL fraction of a quantile whose signature says DOUBLE. The bind callback has to see
+// that argument again, not its cast to the declared argument type. That holds for a constant a call can pass to this
+// overload:
+// - the overload declares the parameter under the type of the signature, so the bind callback does not derive the
+//   type of the argument from the constant
+// - a call with an argument of the constant's type selects this overload
+// Any other constant, and a constant that is not given as a VARIANT, is cast to the declared argument type.
+Value BindConstantParameter(FunctionBinder &function_binder, const AggregateFunctionSet &functions,
+                            const FunctionBinding &binding, vector<LogicalType> argument_types, idx_t arg_idx,
+                            const Value &constant) {
+	auto &context = function_binder.context;
+	const auto declared_type = argument_types[arg_idx];
+	if (constant.type().id() != LogicalTypeId::VARIANT) {
+		return constant.CastAs(context, declared_type);
+	}
+	auto held = VariantValue::GetValue(constant);
+	auto &held_type = held.type();
+	if (held_type.EqualsIncludingCollation(declared_type)) {
+		return held;
+	}
+	auto &signature = binding.GetFunction().GetSignature();
+	auto parameter = arg_idx < signature.GetPositionalParameterCount()
+	                     ? optional_ptr<const FunctionParameter>(signature.GetParameter(arg_idx))
+	                     : signature.GetArgs();
+	// a VARIANT that is left in the constant was not decoded into a type an argument can have
+	if (parameter && parameter->GetType() == declared_type &&
+	    !TypeVisitor::Contains(held_type, LogicalTypeId::VARIANT)) {
+		argument_types[arg_idx] = held_type;
+		auto call = FunctionBinder::SelectFunction(context, functions, argument_types, false,
+		                                           function_binder.FixedDecimalWidthLimit());
+		if (call.IsSuccess() && call.GetBinding().GetOverloadIndex() == binding.GetOverloadIndex()) {
+			return held;
+		}
+	}
+	return constant.CastAs(context, declared_type);
+}
+
 // looks up the aggregate function with the given name in the catalog and binds it with the given argument types,
 // within the decimal width of the function binder (the expression that rebinds the aggregate binds within it)
 // constant_parameters holds the values of arguments that must be re-bound with a specific constant
@@ -280,7 +318,9 @@ unique_ptr<ExportAggregateBindData> BindExportedAggregate(FunctionBinder &functi
 	for (idx_t arg_idx = 0; arg_idx < argument_types.size(); arg_idx++) {
 		auto constant_entry = constant_parameters.find(arg_idx);
 		if (constant_entry != constant_parameters.end()) {
-			args.push_back(make_uniq<BoundConstantExpression>(constant_entry->second));
+			args.push_back(make_uniq<BoundConstantExpression>(
+			    BindConstantParameter(function_binder, aggr_entry.functions, best_function.GetBinding(), argument_types,
+			                          arg_idx, constant_entry->second)));
 		} else {
 			args.push_back(make_uniq<BoundConstantExpression>(Value(argument_types[arg_idx])));
 		}
@@ -338,10 +378,9 @@ void ParseStateParameters(const Value &parameters, vector<LogicalType> &argument
 			}
 			argument_types.push_back(TypeValue::GetType(children[0]));
 			if (!children[1].IsNull()) {
-				// the parameter is bound to a constant - decode it as-is, without casting it to the declared
-				// argument type, so that re-binding sees the same (pre-cast) constant as the original bind
-				// (e.g. a DECIMAL quantile parameter must stay DECIMAL even though the signature says DOUBLE)
-				constant_parameters.emplace(arg_idx, VariantValue::GetValue(children[1]));
+				// the parameter is bound to a constant - the VARIANT holds it under the type of the original bind
+				// (e.g. a DECIMAL quantile parameter stays DECIMAL even though the signature says DOUBLE)
+				constant_parameters.emplace(arg_idx, children[1]);
 			}
 			continue;
 		}
@@ -796,10 +835,6 @@ unique_ptr<FunctionData> BindToAggregateState(INPUT &input) {
 		auto constants_val = input.GetConstant(3);
 		ParseConstantParameters(constants_val, argument_types.size(), constant_parameters);
 	}
-	for (auto &entry : constant_parameters) {
-		// cast each constant to the argument type declared in the signature
-		entry.second = entry.second.CastAs(context, argument_types[entry.first]);
-	}
 
 	auto function_binder = input.NestedFunctionBinder();
 	auto bind_data = BindExportedAggregate(function_binder, function_name, argument_types, constant_parameters);
@@ -907,7 +942,8 @@ unique_ptr<ParsedExpression> ExportAggregateFunction::StateToSQL(const LogicalTy
 		auto entry = constants.find(i);
 		unique_ptr<ParsedExpression> constant;
 		try {
-			constant = ConstantExpression::FromValue(entry == constants.end() ? Value() : entry->second);
+			constant = ConstantExpression::FromValue(entry == constants.end() ? Value()
+			                                                                  : VariantValue::GetValue(entry->second));
 		} catch (const NotImplementedException &) {
 			return nullptr;
 		}

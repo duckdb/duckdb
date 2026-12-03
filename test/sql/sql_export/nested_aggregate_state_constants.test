@@ -1,0 +1,68 @@
+# name: test/sql/sql_export/nested_aggregate_state_constants.test
+# description: SQL export retains the constant parameters of an aggregate state type nested in another type
+# group: [sql_export]
+
+statement ok
+CREATE TABLE numbers AS SELECT i, i % 5 AS g FROM range(40) r(i);
+
+# the DECIMAL fraction is another quantile than the same fraction as a DOUBLE
+statement ok
+CREATE TABLE packed AS
+SELECT g, {'st': quantile_disc(i, 0.5000000000000001) EXPORT_STATE} AS w, [quantile_disc(i, 0.5000000000000001) EXPORT_STATE] AS l
+FROM numbers GROUP BY g;
+
+# a list of fractions holds the DECIMAL too
+statement ok
+CREATE TABLE packed_lists AS
+SELECT g, {'st': quantile_disc(i, [0.5000000000000001, 0.25]) EXPORT_STATE} AS w FROM numbers GROUP BY g;
+
+foreach mode none explain_sql_strict
+
+statement ok
+SET debug_verify_statement='{mode}';
+
+# the ELSE of the CASE is a NULL constant of the STRUCT type
+query II
+SELECT g, finalize((CASE WHEN g >= 0 THEN w END).st) AS r FROM packed ORDER BY g;
+----
+0	20
+1	21
+2	22
+3	23
+4	24
+
+query II
+SELECT g, finalize((CASE WHEN g >= 0 THEN l END)[1]) AS r FROM packed ORDER BY g;
+----
+0	20
+1	21
+2	22
+3	23
+4	24
+
+query II
+SELECT g, finalize((CASE WHEN g >= 0 THEN w END).st) AS r FROM packed_lists ORDER BY g;
+----
+0	[20, 5]
+1	[21, 6]
+2	[22, 7]
+3	[23, 8]
+4	[24, 9]
+
+# a constant that holds the NULL of the state takes its type from the other side of the UNION ALL
+query II
+SELECT g, finalize(w.st) AS r
+FROM (SELECT g, {'st': NULL} AS w FROM numbers WHERE i < 2 UNION ALL SELECT g, w FROM packed) ORDER BY ALL;
+----
+0	20
+0	NULL
+1	21
+1	NULL
+2	22
+3	23
+4	24
+
+endloop
+
+statement ok
+RESET debug_verify_statement;
