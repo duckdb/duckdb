@@ -658,7 +658,7 @@ FunctionBinder::SelectFunctionFromArguments(const BaseFunctionSet &functions,
 	if (implicit_names) {
 		// Attempt to salvage the call by implicitly naming the positional arguments and retrying again
 		for (auto &[name, expr] : arguments) {
-			if (!name.IsSet()) {
+			if (!name.IsSet() && expr->GetAlias().IsSet()) {
 				name = expr->GetAlias();
 			}
 		}
