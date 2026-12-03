@@ -124,22 +124,30 @@ unique_ptr<ExpressionFilter> ExpressionFilter::CreateComparisonFilter(Expression
 }
 
 static void ExtractOptionalFilterInputs(unique_ptr<Expression> &expression, vector<unique_ptr<Expression>> &arguments,
-                                        idx_t input_count) {
+                                        vector<idx_t> &argument_indexes) {
 	if (expression->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
 		throw InternalException("Mapped optional filters require bound scan references");
 	}
 	if (expression->GetExpressionClass() == ExpressionClass::BOUND_REF) {
-		if (expression->Cast<BoundReferenceExpression>().Index() >= input_count) {
+		const auto &ref = expression->Cast<BoundReferenceExpression>();
+		if (ref.Index() >= argument_indexes.size()) {
 			throw InternalException("Mapped optional filter reference is out of range");
 		}
 		// Keep whole scan inputs visible; the predicate retains any field extraction applied to them.
-		auto reference = make_uniq<BoundReferenceExpression>(expression->GetReturnType(), arguments.size());
-		arguments.push_back(std::move(expression));
-		expression = std::move(reference);
+		auto &argument_index = argument_indexes[ref.Index()];
+		if (argument_index == DConstants::INVALID_INDEX) {
+			argument_index = arguments.size();
+			arguments.push_back(ref.Copy());
+		} else if (arguments[argument_index]->GetReturnType() != ref.GetReturnType()) {
+			throw InternalException("Mapped optional filter references have conflicting types");
+		}
+		if (ref.Index() != argument_index) {
+			expression = ref.WithIndex(argument_index);
+		}
 		return;
 	}
 	ExpressionIterator::EnumerateChildren(*expression, [&](unique_ptr<Expression> &child) {
-		ExtractOptionalFilterInputs(child, arguments, input_count);
+		ExtractOptionalFilterInputs(child, arguments, argument_indexes);
 	});
 }
 
@@ -150,7 +158,8 @@ unique_ptr<ExpressionFilter> ExpressionFilter::CreateOptionalFilter(unique_ptr<E
 	}
 	vector<unique_ptr<Expression>> arguments;
 	if (predicate) {
-		ExtractOptionalFilterInputs(predicate, arguments, column_indexes.size());
+		vector<idx_t> argument_indexes(column_indexes.size(), DConstants::INVALID_INDEX);
+		ExtractOptionalFilterInputs(predicate, arguments, argument_indexes);
 	}
 	vector<LogicalType> types;
 	for (auto &argument : arguments) {

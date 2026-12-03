@@ -57,6 +57,35 @@ TEST_CASE("Mapped optional predicates prune but do not filter rows", "[optimizer
 	REQUIRE(ExpressionFilter::CheckExpressionStatistics(*reordered,
 	                                                    array_ptr<const BaseStatistics>(stats.data(), stats.size())) ==
 	        FilterPropagateResult::FILTER_ALWAYS_TRUE);
+	// Fresh construction shares repeated inputs, preserving first-use order and unused declared columns.
+	auto shared_input = make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_AND);
+	shared_input->GetChildrenMutable().push_back(BoundComparisonExpression::Create(
+	    ExpressionType::COMPARE_LESSTHAN, make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 1ULL),
+	    make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL)));
+	shared_input->GetChildrenMutable().push_back(BoundComparisonExpression::Create(
+	    ExpressionType::COMPARE_GREATERTHAN, make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 1ULL),
+	    make_uniq<BoundConstantExpression>(Value::INTEGER(0))));
+	auto expected = shared_input->Copy();
+	auto shared_filter = ExpressionFilter::CreateOptionalFilter(
+	    std::move(shared_input), vector<ProjectionIndex> {ProjectionIndex(2), ProjectionIndex(0), ProjectionIndex(1)});
+	auto &shared_function = shared_filter->expr->Cast<BoundFunctionExpression>();
+	REQUIRE(shared_function.GetChildren().size() == 2);
+	REQUIRE(shared_function.GetChildren()[0]->Cast<BoundReferenceExpression>().Index() == 1);
+	REQUIRE(shared_function.GetChildren()[1]->Cast<BoundReferenceExpression>().Index() == 0);
+	REQUIRE(shared_filter->column_indexes.size() == 3);
+	REQUIRE(ExpandOptionalFilterExpression(shared_function)->Equals(*expected));
+	REQUIRE(ExpressionFilter::CheckExpressionStatistics(*shared_filter->expr,
+	                                                    array_ptr<const BaseStatistics>(stats.data(), stats.size())) ==
+	        FilterPropagateResult::FILTER_ALWAYS_TRUE);
+	auto conflicting = make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_AND);
+	for (const auto &value : {Value::INTEGER(0), Value::BIGINT(0)}) {
+		conflicting->GetChildrenMutable().push_back(BoundComparisonExpression::Create(
+		    ExpressionType::COMPARE_EQUAL, make_uniq<BoundReferenceExpression>(value.type(), 0ULL),
+		    make_uniq<BoundConstantExpression>(value)));
+	}
+	REQUIRE_THROWS_MATCHES(
+	    optional_expression(std::move(conflicting)), std::exception,
+	    ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("references have conflicting types")));
 	auto repeated = optional_expression(BoundComparisonExpression::Create(
 	    ExpressionType::COMPARE_GREATERTHAN, make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL),
 	    make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 1ULL)));
