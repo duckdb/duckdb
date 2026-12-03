@@ -177,6 +177,11 @@ void ProjectionPullup::PullUpNonColrefProjection(unique_ptr<LogicalOperator> &op
 	next.VisitOperator(op);
 }
 
+static bool IsComputedExpression(const Expression &expr) {
+	auto type = expr.GetExpressionType();
+	return type != ExpressionType::BOUND_COLUMN_REF && type != ExpressionType::VALUE_CONSTANT;
+}
+
 static bool HasJoinBelow(const LogicalOperator &op) {
 	reference<const LogicalOperator> current = op;
 	while (current.get().children.size() == 1) {
@@ -223,8 +228,7 @@ void ProjectionPullup::CanPullThrough(column_binding_map_t<unique_ptr<Expression
 			}
 			// Keep computations below a cross product to avoid multiplying their evaluation.
 			for (auto &entry : projection_map) {
-				auto type = entry.second->GetExpressionType();
-				if (type != ExpressionType::BOUND_COLUMN_REF && type != ExpressionType::VALUE_CONSTANT) {
+				if (IsComputedExpression(*entry.second)) {
 					can_pull_through = false;
 					return;
 				}
@@ -354,17 +358,26 @@ void ProjectionPullup::VisitOperator(unique_ptr<LogicalOperator> &op) {
 		// Check if all expressions are simple column refs
 		// Cannot pull this projection up safely if any expression is not a column ref
 		bool all_column_refs = true;
+		bool has_computed_expressions = false;
 		column_binding_map_t<unique_ptr<Expression>> projection_map;
 		for (idx_t i = 0; i < proj.expressions.size(); i++) {
 			projection_map[proj_bindings[i]] = proj.expressions[i]->Copy();
 			if (proj.expressions[i]->GetExpressionType() != ExpressionType::BOUND_COLUMN_REF) {
 				all_column_refs = false;
 			}
+			has_computed_expressions |= IsComputedExpression(*proj.expressions[i]);
 			if (proj.expressions[i]->IsVolatile() || proj.expressions[i]->CanThrow()) {
 				ProjectionPullup next(optimizer, root, replacements);
 				next.VisitOperator(proj.children[0]);
 				return; // bail
 			}
+		}
+		// Without a join below, the projection is already a single join-order relation. Pulling it up only moves its
+		// computations away from their inputs. Projection placement can still lift them.
+		if (has_computed_expressions && !HasJoinBelow(proj)) {
+			ProjectionPullup next(optimizer, root, replacements);
+			next.VisitOperator(proj.children[0]);
+			return;
 		}
 
 		bool can_pull_through = true;
