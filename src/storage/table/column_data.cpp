@@ -33,6 +33,7 @@
 #include "duckdb/storage/table/data_table_info.hpp"
 #include "duckdb/storage/table/append_state.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
+#include "duckdb/main/database.hpp"
 
 namespace duckdb {
 
@@ -89,6 +90,10 @@ StorageManager &ColumnData::GetStorageManager() const {
 }
 
 bool ColumnData::HasUpdates() const {
+	if (!updates_may_exist.load(std::memory_order_acquire)) {
+		return false;
+	}
+	// Also synchronizes callers with the writer; the guard does not publish a constructed segment.
 	lock_guard<mutex> update_guard(update_lock);
 	return updates.get();
 }
@@ -123,6 +128,10 @@ bool ColumnData::HasChanges() const {
 
 bool ColumnData::HasAnyChanges() const {
 	return HasChanges();
+}
+
+bool ColumnData::HasAnyUpdates() const {
+	return HasUpdates();
 }
 
 idx_t ColumnData::GetMaxEntry() {
@@ -360,6 +369,8 @@ void ColumnData::UpdateInternal(TransactionData transaction, DuckTableEntry &tab
                                 idx_t row_group_start) {
 	lock_guard<mutex> update_guard(update_lock);
 	if (!updates) {
+		// Publish before construction so readers synchronize through update_lock.
+		updates_may_exist.store(true, std::memory_order_release);
 		updates = make_uniq<UpdateSegment>(*this);
 	}
 	updates->Update(transaction, table_entry, column_index, update_vector, row_ids, update_count, base_vector,
@@ -398,7 +409,7 @@ idx_t ColumnData::GetVectorCount(idx_t vector_index) const {
 }
 
 void ColumnData::ScanCommittedRange(idx_t row_group_start, idx_t offset_in_row_group, idx_t s_count, Vector &result) {
-	ColumnScanState child_state(nullptr);
+	ColumnScanState child_state(nullptr, GetDatabase().GetContext());
 	InitializeScanWithOffset(child_state, offset_in_row_group);
 	bool has_updates = HasUpdates();
 	ScanVector(child_state, result, s_count, ScanVectorType::SCAN_FLAT_VECTOR);
@@ -488,7 +499,7 @@ FilterPropagateResult ColumnData::CheckZonemap(ColumnScanState &state, const Sca
 	        : *state.current;
 	// segment rows are relative to the row group
 	checked_end = checked_segment.GetRowStart() + checked_segment.GetNode().count;
-	return CheckSegmentStatistics(state.context.GetClientContext(), checked_segment, expr_filter);
+	return CheckSegmentStatistics(state.context.get().TryGetClientContext(), checked_segment, expr_filter);
 }
 
 FilterPropagateResult ColumnData::CheckZonemapAt(ColumnScanState &state, const ScanFilter &filter, idx_t row,
@@ -501,7 +512,7 @@ FilterPropagateResult ColumnData::CheckZonemapAt(ColumnScanState &state, const S
 	auto &expr_filter = ExpressionFilter::GetExpressionFilter(filter.filter, "ColumnData::CheckZonemapAt");
 	auto segment = data.GetSegment(row);
 	checked_end = segment->GetRowStart() + segment->GetNode().count;
-	return CheckSegmentStatistics(state.context.GetClientContext(), *segment, expr_filter);
+	return CheckSegmentStatistics(state.context.get().TryGetClientContext(), *segment, expr_filter);
 }
 
 FilterPropagateResult ColumnData::CheckSegmentStatistics(optional_ptr<ClientContext> context,
@@ -795,13 +806,12 @@ void ColumnData::FetchScannedRows(ColumnScanState &state, const SelectionVector 
 	              result_offset);
 }
 
-void ColumnData::FetchBaseRows(const QueryContext &context, const idx_t *offsets, const SelectionVector &sel,
-                               idx_t fetch_count, Vector &result, idx_t result_offset) {
+void ColumnData::FetchBaseRows(Context &context, const idx_t *offsets, const SelectionVector &sel, idx_t fetch_count,
+                               Vector &result, idx_t result_offset) {
 	optional_ptr<SegmentNode<ColumnSegment>> current_segment;
 	idx_t segment_start = 0;
 	idx_t segment_end = 0;
-	ColumnScanState scan_state(nullptr);
-	scan_state.context = context;
+	ColumnScanState scan_state(nullptr, context);
 	scan_state.string_scan_type = StringScanType::COPY_STRINGS;
 	SelectionVector window_sel;
 	idx_t idx = 0;
@@ -873,7 +883,8 @@ void ColumnData::FetchBaseRows(const row_t *row_ids, idx_t count, Vector &result
 		}
 		offsets[i] = UnsafeNumericCast<idx_t>(row_ids[i]) - row_group_start;
 	}
-	FetchBaseRows(QueryContext(), offsets.data(), *FlatVector::IncrementalSelectionVector(), count, result, 0);
+	FetchBaseRows(GetDatabase().GetContext(), offsets.data(), *FlatVector::IncrementalSelectionVector(), count, result,
+	              0);
 }
 
 void ColumnData::Update(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index,
@@ -967,9 +978,9 @@ void ColumnData::VisitBlockIds(BlockIdVisitor &visitor) const {
 	}
 }
 
-unique_ptr<ColumnCheckpointState> ColumnData::CreateCheckpointState(const RowGroup &row_group,
+unique_ptr<ColumnCheckpointState> ColumnData::CreateCheckpointState(const RowGroup &row_group, Context &context,
                                                                     PartialBlockManager &partial_block_manager) {
-	return make_uniq<ColumnCheckpointState>(row_group, *this, partial_block_manager);
+	return make_uniq<ColumnCheckpointState>(row_group, *this, context, partial_block_manager);
 }
 
 void ColumnData::CheckpointScan(ColumnSegment &segment, ColumnScanState &state, idx_t count,
@@ -995,7 +1006,8 @@ ColumnData::Checkpoint(const RowGroup &row_group, ColumnCheckpointInfo &checkpoi
 	// scan the segments of the column data
 	// set up the checkpoint state
 	auto &partial_block_manager = checkpoint_info.GetPartialBlockManager();
-	auto checkpoint_state = CreateCheckpointState(row_group, partial_block_manager);
+	auto &context = checkpoint_info.GetContext();
+	auto checkpoint_state = CreateCheckpointState(row_group, context, partial_block_manager);
 	checkpoint_state->global_stats = BaseStatistics::CreateEmpty(type).ToUnique();
 
 	if (!data.GetRootSegment()) {
@@ -1148,7 +1160,7 @@ static PersistentColumnData GetPersistentColumnDataType(Deserializer &deserializ
 		return result;
 	}
 	case ExtraPersistentColumnDataType::GEOMETRY: {
-		if (column_type.id() != LogicalTypeId::GEOMETRY) {
+		if (column_type.id() != LogicalTypeId::GEOMETRY && column_type.id() != LogicalTypeId::GEOGRAPHY) {
 			throw DataCorruptionException("GEOMETRY column data found for a column of type %s", column_type);
 		}
 		const auto &geometry_data = extra_data->Cast<GeometryPersistentColumnData>();
@@ -1387,7 +1399,7 @@ unique_ptr<ExtraPersistentColumnData> ExtraPersistentColumnData::Deserialize(Des
 	case ExtraPersistentColumnDataType::LIST:
 		return ListPersistentColumnData::Deserialize(deserializer);
 	default:
-		throw InternalException("Unknown PersistentColumnData type");
+		throw DataCorruptionException("Column data with extra data of an unknown type");
 	}
 }
 
@@ -1436,7 +1448,7 @@ struct ListBlockIds : public BlockIdVisitor {
 	vector<block_id_t> &block_ids;
 };
 
-void ColumnData::GetColumnSegmentInfo(const QueryContext &context, idx_t row_group_index, vector<idx_t> col_path,
+void ColumnData::GetColumnSegmentInfo(Context &context, idx_t row_group_index, vector<idx_t> col_path,
                                       vector<ColumnSegmentInfo> &result, const ColumnSegmentInfoScanOptions &options) {
 	D_ASSERT(!col_path.empty());
 
@@ -1511,14 +1523,17 @@ void ColumnData::Verify(RowGroup &parent) {
 #ifdef DEBUG
 	data.Verify();
 
+	const auto is_geo_type = [](LogicalTypeId id) {
+		return id == LogicalTypeId::GEOMETRY || id == LogicalTypeId::GEOGRAPHY;
+	};
 	bool is_geometry_child_column = false;
-	if (type.id() == LogicalTypeId::GEOMETRY && this->parent && this->parent->type.id() == LogicalTypeId::GEOMETRY) {
-		// Geometry child column
+	if (is_geo_type(type.id()) && this->parent && is_geo_type(this->parent->type.id())) {
+		// Geometry/geography child column
 		is_geometry_child_column = true;
 	}
 
 	if (type.InternalType() == PhysicalType::STRUCT || type.InternalType() == PhysicalType::ARRAY ||
-	    (type.id() == LogicalTypeId::GEOMETRY && !is_geometry_child_column)) {
+	    (is_geo_type(type.id()) && !is_geometry_child_column)) {
 		// structs and fixed size lists don't have segments
 		D_ASSERT(!data.GetRootSegment());
 		return;
@@ -1541,7 +1556,7 @@ void ColumnData::Verify(RowGroup &parent) {
 shared_ptr<ColumnData> ColumnData::CreateColumn(BlockManager &block_manager, DataTableInfo &info, idx_t column_index,
                                                 const LogicalType &type, ColumnDataType data_type,
                                                 optional_ptr<ColumnData> parent) {
-	if (type.id() == LogicalTypeId::GEOMETRY) {
+	if (type.id() == LogicalTypeId::GEOMETRY || type.id() == LogicalTypeId::GEOGRAPHY) {
 		return make_shared_ptr<GeoColumnData>(block_manager, info, column_index, type, data_type, parent);
 	}
 	if (type.id() == LogicalTypeId::VARIANT) {

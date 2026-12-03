@@ -26,6 +26,8 @@
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/function/window/window_executor.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
+#include "duckdb/logging/log_manager.hpp"
+#include "duckdb/logging/log_type.hpp"
 #include "duckdb/common/exception/conversion_exception.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/common/extension_type_info.hpp"
@@ -778,7 +780,7 @@ struct RowIdFilterBindData : public FunctionData {
 struct RowIdFilterState : public FunctionLocalState {};
 
 static unique_ptr<FunctionLocalState> RowIdFilterInit(ExpressionState &, const BoundFunctionExpression &,
-                                                      FunctionData *) {
+                                                      optional_ptr<const FunctionData>) {
 	return make_uniq<RowIdFilterState>();
 }
 
@@ -1457,7 +1459,8 @@ DUCKDB_CPP_EXTENSION_ENTRY(loadable_extension_demo, loader) {
 		con.BeginTransaction();
 		auto default_db_name = DatabaseManager::GetDefaultDatabase(client_context);
 		auto &default_catalog = Catalog::GetCatalog(client_context, default_db_name);
-		MetaTransaction::Get(client_context).ModifyDatabase(default_catalog.GetAttached(), DatabaseModificationType());
+		MetaTransaction::Get(client_context)
+		    .ModifyDatabase(client_context, default_catalog.GetAttached(), DatabaseModificationType());
 		default_catalog.CreateTable(client_context, std::move(tagged_table_info));
 		con.Commit();
 	}
@@ -1523,5 +1526,8 @@ DUCKDB_CPP_EXTENSION_ENTRY(loadable_extension_demo, loader) {
 
 	// Register the RowId optimizer extension (extensible table filter demo)
 	config.GetCallbackManager().Register(RowIdOptimizerExtension());
+
+	// Register a log type, so system table functions can attribute it to this extension
+	loader.RegisterLogType(make_uniq<LogType>("DemoLog", LogLevel::LOG_DEBUG));
 }
 }

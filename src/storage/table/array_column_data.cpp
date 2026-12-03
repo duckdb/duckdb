@@ -248,7 +248,7 @@ void ArrayColumnData::FetchRows(TransactionData transaction, ColumnFetchState &s
                                 idx_t result_offset) {
 	// Create state for validity & child column
 	if (state.child_states.empty()) {
-		state.child_states.push_back(make_uniq<ColumnFetchState>());
+		state.child_states.push_back(make_uniq<ColumnFetchState>(state.context));
 	}
 
 	// Fetch validity
@@ -262,7 +262,7 @@ void ArrayColumnData::FetchRows(TransactionData transaction, ColumnFetchState &s
 
 	for (idx_t idx = 0; idx < fetch_count; idx++) {
 		// We need to fetch between [row_id * array_size, (row_id + 1) * array_size)
-		ColumnScanState child_state(nullptr);
+		ColumnScanState child_state(nullptr, state.context);
 		child_state.Initialize(state.context, child_type, nullptr);
 
 		const auto row_id = offsets[sel.get_index(idx)];
@@ -305,9 +305,9 @@ void ArrayColumnData::SetChildData(shared_ptr<ColumnData> child_column_p) {
 }
 
 struct ArrayColumnCheckpointState : public ColumnCheckpointState {
-	ArrayColumnCheckpointState(const RowGroup &row_group, ColumnData &column_data,
+	ArrayColumnCheckpointState(const RowGroup &row_group, ColumnData &column_data, Context &context,
 	                           PartialBlockManager &partial_block_manager)
-	    : ColumnCheckpointState(row_group, column_data, partial_block_manager) {
+	    : ColumnCheckpointState(row_group, column_data, context, partial_block_manager) {
 		global_stats = ArrayStats::CreateEmpty(column_data.type).ToUnique();
 	}
 
@@ -347,16 +347,17 @@ public:
 	}
 };
 
-unique_ptr<ColumnCheckpointState> ArrayColumnData::CreateCheckpointState(const RowGroup &row_group,
+unique_ptr<ColumnCheckpointState> ArrayColumnData::CreateCheckpointState(const RowGroup &row_group, Context &context,
                                                                          PartialBlockManager &partial_block_manager) {
-	return make_uniq<ArrayColumnCheckpointState>(row_group, *this, partial_block_manager);
+	return make_uniq<ArrayColumnCheckpointState>(row_group, *this, context, partial_block_manager);
 }
 
 unique_ptr<ColumnCheckpointState> ArrayColumnData::Checkpoint(const RowGroup &row_group,
                                                               ColumnCheckpointInfo &checkpoint_info,
                                                               const BaseStatistics &old_stats) {
 	auto &partial_block_manager = checkpoint_info.GetPartialBlockManager();
-	auto checkpoint_state = make_uniq<ArrayColumnCheckpointState>(row_group, *this, partial_block_manager);
+	auto &context = checkpoint_info.GetContext();
+	auto checkpoint_state = make_uniq<ArrayColumnCheckpointState>(row_group, *this, context, partial_block_manager);
 	checkpoint_state->validity_state = validity->Checkpoint(row_group, checkpoint_info, old_stats);
 	checkpoint_state->child_state =
 	    child_column->Checkpoint(row_group, checkpoint_info, ArrayStats::GetChildStats(old_stats));
@@ -369,6 +370,10 @@ bool ArrayColumnData::IsPersistent() {
 
 bool ArrayColumnData::HasAnyChanges() const {
 	return child_column->HasAnyChanges() || validity->HasAnyChanges();
+}
+
+bool ArrayColumnData::HasAnyUpdates() const {
+	return child_column->HasAnyUpdates() || validity->HasAnyUpdates();
 }
 
 PersistentColumnData ArrayColumnData::Serialize() {
@@ -386,7 +391,7 @@ void ArrayColumnData::InitializeColumn(PersistentColumnData &column_data, BaseSt
 	this->count = validity->count.load();
 }
 
-void ArrayColumnData::GetColumnSegmentInfo(const QueryContext &context, idx_t row_group_index, vector<idx_t> col_path,
+void ArrayColumnData::GetColumnSegmentInfo(Context &context, idx_t row_group_index, vector<idx_t> col_path,
                                            vector<ColumnSegmentInfo> &result,
                                            const ColumnSegmentInfoScanOptions &options) {
 	col_path.push_back(0);

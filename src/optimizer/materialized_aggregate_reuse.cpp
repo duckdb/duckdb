@@ -6,6 +6,7 @@
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
@@ -42,7 +43,7 @@ static optional<TableColumnOrigin> FindBindingOrigin(LogicalOperator &op, const 
 	auto bindings = op.GetColumnBindings();
 	auto entry = std::find(bindings.begin(), bindings.end(), binding);
 	if (entry != bindings.end()) {
-		auto result = GetTableColumnOrigin(op, NumericCast<idx_t>(entry - bindings.begin()), true);
+		auto result = ColumnOriginHelper::GetTableColumnOrigin(op, NumericCast<idx_t>(entry - bindings.begin()), true);
 		if (result) {
 			return result;
 		}
@@ -60,8 +61,10 @@ static bool SameEdge(const RelationEdge &left, const RelationEdge &right) {
 	if (left.comparison != right.comparison) {
 		return false;
 	}
-	return (SameOrigin(left.left, right.left) && SameOrigin(left.right, right.right)) ||
-	       (SameOrigin(left.left, right.right) && SameOrigin(left.right, right.left));
+	return (ColumnOriginHelper::SameOrigin(left.left, right.left) &&
+	        ColumnOriginHelper::SameOrigin(left.right, right.right)) ||
+	       (ColumnOriginHelper::SameOrigin(left.left, right.right) &&
+	        ColumnOriginHelper::SameOrigin(left.right, right.left));
 }
 
 static bool CollectInnerGraph(LogicalOperator &op, optional_ptr<LogicalComparisonJoin> domain_semi,
@@ -106,8 +109,8 @@ static bool CollectInnerGraph(LogicalOperator &op, optional_ptr<LogicalCompariso
 			if (!condition.IsComparison() || condition.GetComparisonType() != ExpressionType::COMPARE_EQUAL) {
 				return false;
 			}
-			auto left = GetTableColumnOrigin(*join.children[0], condition.GetLHS(), true);
-			auto right = GetTableColumnOrigin(*join.children[1], condition.GetRHS(), true);
+			auto left = ColumnOriginHelper::GetTableColumnOrigin(*join.children[0], condition.GetLHS(), true);
+			auto right = ColumnOriginHelper::GetTableColumnOrigin(*join.children[1], condition.GetRHS(), true);
 			if (!left || !right) {
 				return false;
 			}
@@ -128,22 +131,29 @@ static bool CollectInnerGraph(LogicalOperator &op, optional_ptr<LogicalCompariso
 	return true;
 }
 
-static optional_ptr<LogicalCTERef> GetDomainCTERef(LogicalOperator &op) {
+static optional_ptr<LogicalCTERef> GetDomainCTERef(LogicalOperator &op, optional_ptr<LogicalAggregate> grouped,
+                                                   vector<reference<LogicalFilter>> &filters) {
 	reference<LogicalOperator> current(op);
-	while (current.get().type == LogicalOperatorType::LOGICAL_PROJECTION && current.get().children.size() == 1) {
-		auto &projection = current.get().Cast<LogicalProjection>();
-		for (auto &expression : projection.expressions) {
-			if (expression->IsVolatile()) {
-				return nullptr;
+	while (current.get().children.size() == 1) {
+		if (current.get().type == LogicalOperatorType::LOGICAL_PROJECTION) {
+			for (auto &expression : current.get().expressions) {
+				if (expression->IsVolatile()) {
+					return nullptr;
+				}
 			}
+		} else if (current.get().type == LogicalOperatorType::LOGICAL_FILTER) {
+			filters.push_back(current.get().Cast<LogicalFilter>());
+		} else if (!grouped || !RefersToSameObject(current.get(), *grouped)) {
+			return nullptr;
 		}
-		current = *projection.children[0];
+		current = *current.get().children[0];
 	}
 	return current.get().type == LogicalOperatorType::LOGICAL_CTE_REF ? current.get().Cast<LogicalCTERef>()
 	                                                                  : optional_ptr<LogicalCTERef>();
 }
 
-static optional_idx TraceDomainOutput(LogicalOperator &op, idx_t output_idx, TableIndex cte_index) {
+static optional_idx TraceDomainOutput(LogicalOperator &op, idx_t output_idx, TableIndex cte_index,
+                                      bool allow_casts = true) {
 	if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
 		auto &ref = op.Cast<LogicalCTERef>();
 		return ref.cte_index == cte_index ? optional_idx(output_idx) : optional_idx();
@@ -151,13 +161,26 @@ static optional_idx TraceDomainOutput(LogicalOperator &op, idx_t output_idx, Tab
 	if (op.children.size() != 1) {
 		return optional_idx();
 	}
+	if (op.type == LogicalOperatorType::LOGICAL_FILTER) {
+		auto &projection_map = op.Cast<LogicalFilter>().projection_map;
+		if (!projection_map.empty()) {
+			if (output_idx >= projection_map.size()) {
+				return optional_idx();
+			}
+			output_idx = projection_map[output_idx].GetIndex();
+		}
+		return TraceDomainOutput(*op.children[0], output_idx, cte_index, allow_casts);
+	}
 	if (op.type == LogicalOperatorType::LOGICAL_PROJECTION) {
 		auto &projection = op.Cast<LogicalProjection>();
 		if (output_idx >= projection.expressions.size()) {
 			return optional_idx();
 		}
-		auto child_idx = GetInvertibleReferenceIndex(*projection.expressions[output_idx], *op.children[0]);
-		return child_idx.IsValid() ? TraceDomainOutput(*op.children[0], child_idx.GetIndex(), cte_index)
+		auto child_idx =
+		    allow_casts
+		        ? ColumnOriginHelper::GetInvertibleReferenceIndex(*projection.expressions[output_idx], *op.children[0])
+		        : ColumnOriginHelper::GetDirectReferenceIndex(*projection.expressions[output_idx], *op.children[0]);
+		return child_idx.IsValid() ? TraceDomainOutput(*op.children[0], child_idx.GetIndex(), cte_index, allow_casts)
 		                           : optional_idx();
 	}
 	if (op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
@@ -165,8 +188,11 @@ static optional_idx TraceDomainOutput(LogicalOperator &op, idx_t output_idx, Tab
 		if (output_idx >= aggregate.groups.size()) {
 			return optional_idx();
 		}
-		auto child_idx = GetInvertibleReferenceIndex(*aggregate.groups[output_idx], *op.children[0]);
-		return child_idx.IsValid() ? TraceDomainOutput(*op.children[0], child_idx.GetIndex(), cte_index)
+		auto child_idx =
+		    allow_casts
+		        ? ColumnOriginHelper::GetInvertibleReferenceIndex(*aggregate.groups[output_idx], *op.children[0])
+		        : ColumnOriginHelper::GetDirectReferenceIndex(*aggregate.groups[output_idx], *op.children[0]);
+		return child_idx.IsValid() ? TraceDomainOutput(*op.children[0], child_idx.GetIndex(), cte_index, allow_casts)
 		                           : optional_idx();
 	}
 	return optional_idx();
@@ -178,6 +204,37 @@ struct DomainSemiInfo {
 	vector<TableColumnOrigin> core_keys;
 	vector<idx_t> cte_columns;
 };
+
+static optional_ptr<const Expression> GetNotNullSubject(const Expression &expression) {
+	if (expression.GetExpressionType() != ExpressionType::OPERATOR_IS_NOT_NULL ||
+	    expression.GetExpressionClass() != ExpressionClass::BOUND_OPERATOR) {
+		return nullptr;
+	}
+	auto &children = expression.Cast<BoundOperatorExpression>().GetChildren();
+	return children.size() == 1 ? children[0].get() : nullptr;
+}
+
+static bool IsRedundantDomainFilter(LogicalFilter &filter, const DomainSemiInfo &domain) {
+	for (auto &expression : filter.expressions) {
+		auto subject = GetNotNullSubject(*expression);
+		if (!subject) {
+			return false;
+		}
+		auto child_idx = ColumnOriginHelper::GetDirectReferenceIndex(*subject, *filter.children[0]);
+		if (!child_idx.IsValid()) {
+			return false;
+		}
+		// A cast may throw or produce NULL even when its input key is non-NULL.
+		auto cte_col =
+		    TraceDomainOutput(*filter.children[0], child_idx.GetIndex(), domain.cte_ref.get().cte_index, false);
+		// Ordinary equality already rejects NULL values in each domain key.
+		if (!cte_col.IsValid() || std::find(domain.cte_columns.begin(), domain.cte_columns.end(), cte_col.GetIndex()) ==
+		                              domain.cte_columns.end()) {
+			return false;
+		}
+	}
+	return true;
+}
 
 static optional<DomainSemiInfo> FindDomainSemi(LogicalOperator &op) {
 	if (op.type == LogicalOperatorType::LOGICAL_PROJECTION || op.type == LogicalOperatorType::LOGICAL_FILTER) {
@@ -199,18 +256,15 @@ static optional<DomainSemiInfo> FindDomainSemi(LogicalOperator &op) {
 	const auto core_child = join.join_type == JoinType::RIGHT_SEMI ? idx_t(1) : idx_t(0);
 	const auto domain_child = 1 - core_child;
 	auto grouped = FindUnaryAggregate(*join.children[domain_child]);
-	optional_ptr<LogicalOperator> domain_input;
 	if (grouped) {
 		if (!grouped->expressions.empty() || grouped->groups.size() != join.conditions.size() ||
 		    grouped->children.size() != 1 || grouped->grouping_sets.size() > 1 ||
 		    !grouped->grouping_functions.empty()) {
 			return nullopt;
 		}
-		domain_input = grouped->children[0].get();
-	} else {
-		domain_input = join.children[domain_child].get();
 	}
-	auto cte_ref = GetDomainCTERef(*domain_input);
+	vector<reference<LogicalFilter>> filters;
+	auto cte_ref = GetDomainCTERef(*join.children[domain_child], grouped, filters);
 	if (!cte_ref) {
 		return nullopt;
 	}
@@ -221,8 +275,8 @@ static optional<DomainSemiInfo> FindDomainSemi(LogicalOperator &op) {
 		}
 		auto &core_expression = core_child == 0 ? condition.GetLHS() : condition.GetRHS();
 		auto &domain_expression = domain_child == 0 ? condition.GetLHS() : condition.GetRHS();
-		auto core_key = GetTableColumnOrigin(*join.children[core_child], core_expression, true);
-		auto domain_idx = GetDirectReferenceIndex(domain_expression, *join.children[domain_child]);
+		auto core_key = ColumnOriginHelper::GetTableColumnOrigin(*join.children[core_child], core_expression, true);
+		auto domain_idx = ColumnOriginHelper::GetDirectReferenceIndex(domain_expression, *join.children[domain_child]);
 		if (!core_key || !domain_idx.IsValid()) {
 			return nullopt;
 		}
@@ -232,6 +286,11 @@ static optional<DomainSemiInfo> FindDomainSemi(LogicalOperator &op) {
 		}
 		result.core_keys.push_back(*core_key);
 		result.cte_columns.push_back(cte_col.GetIndex());
+	}
+	for (auto &filter : filters) {
+		if (!IsRedundantDomainFilter(filter, result)) {
+			return nullopt;
+		}
 	}
 	return result;
 }
@@ -272,16 +331,16 @@ static bool IsDomainCorrelationFilter(const TableFilter &filter, const TableColu
 	if (expression.IsVolatile()) {
 		return false;
 	}
-	vector<reference<const Expression>> children;
-	ExpressionIterator::EnumerateChildren(expression, [&](const Expression &child) { children.push_back(child); });
 	// The ordinary equality in the domain SEMI already rejects NULL core keys.
-	if (expression.GetExpressionType() == ExpressionType::OPERATOR_IS_NOT_NULL && children.size() == 1 &&
-	    children[0].get().GetExpressionClass() == ExpressionClass::BOUND_REF) {
+	auto subject_expression = GetNotNullSubject(expression);
+	if (subject_expression && subject_expression->GetExpressionClass() == ExpressionClass::BOUND_REF) {
 		return true;
 	}
 	if (expression.GetExpressionType() != ExpressionType::COMPARE_NOT_DISTINCT_FROM) {
 		return false;
 	}
+	vector<reference<const Expression>> children;
+	ExpressionIterator::EnumerateChildren(expression, [&](const Expression &child) { children.push_back(child); });
 	if (children.size() == 2 && Expression::Equals(children[0].get(), children[1].get())) {
 		return true;
 	}
@@ -305,7 +364,8 @@ static bool IsDomainCorrelationFilter(const TableFilter &filter, const TableColu
 		return false;
 	}
 	for (idx_t idx = 0; idx < domain_keys.size(); idx++) {
-		if (SameOrigin(subject, core_keys[idx]) && SameOrigin(*external, domain_keys[idx])) {
+		if (ColumnOriginHelper::SameOrigin(subject, core_keys[idx]) &&
+		    ColumnOriginHelper::SameOrigin(*external, domain_keys[idx])) {
 			return true;
 		}
 	}
@@ -337,7 +397,7 @@ static bool SourceFiltersMatch(const RelationGraph &core, const RelationGraph &p
 			}
 			TableColumnOrigin subject {*table, column};
 			bool is_core_key = std::find_if(core_keys.begin(), core_keys.end(), [&](const TableColumnOrigin &key) {
-				                   return SameOrigin(subject, key);
+				                   return ColumnOriginHelper::SameOrigin(subject, key);
 			                   }) != core_keys.end();
 			if (!is_core_key ||
 			    !IsDomainCorrelationFilter(entry.Filter(), subject, producer_op, core_keys, domain_keys)) {
@@ -351,8 +411,8 @@ static bool SourceFiltersMatch(const RelationGraph &core, const RelationGraph &p
 static optional_idx FindProducerOutput(LogicalOperator &producer, const TableColumnOrigin &origin) {
 	auto bindings = producer.GetColumnBindings();
 	for (idx_t idx = 0; idx < bindings.size(); idx++) {
-		auto candidate = GetTableColumnOrigin(producer, idx, true);
-		if (candidate && SameOrigin(*candidate, origin)) {
+		auto candidate = ColumnOriginHelper::GetTableColumnOrigin(producer, idx, true);
+		if (candidate && ColumnOriginHelper::SameOrigin(*candidate, origin)) {
 			return optional_idx(idx);
 		}
 	}
@@ -365,7 +425,7 @@ static unique_ptr<Expression> RewriteToCTE(const Expression &expression, Logical
                                            bool &success) {
 	if (expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF ||
 	    expression.GetExpressionClass() == ExpressionClass::BOUND_REF) {
-		auto output_idx = GetDirectReferenceIndex(expression, scope);
+		auto output_idx = ColumnOriginHelper::GetDirectReferenceIndex(expression, scope);
 		if (!output_idx.IsValid()) {
 			success = false;
 			return nullptr;
@@ -379,13 +439,13 @@ static unique_ptr<Expression> RewriteToCTE(const Expression &expression, Logical
 			return RewriteToCTE(*projection.expressions[output_idx.GetIndex()], *projection.children[0], producer,
 			                    cte_ref, key_map, success);
 		}
-		auto origin = GetTableColumnOrigin(scope, output_idx.GetIndex(), true);
+		auto origin = ColumnOriginHelper::GetTableColumnOrigin(scope, output_idx.GetIndex(), true);
 		if (!origin) {
 			success = false;
 			return nullptr;
 		}
 		for (auto &entry : key_map) {
-			if (SameOrigin(*origin, entry.first)) {
+			if (ColumnOriginHelper::SameOrigin(*origin, entry.first)) {
 				origin = entry.second;
 				break;
 			}
@@ -506,9 +566,10 @@ bool AggregateReuseOptimizer::TryReuseMaterializedAggregate(unique_ptr<LogicalOp
 		if (domain->cte_columns[key_idx] >= producer_op.GetColumnBindings().size()) {
 			return false;
 		}
-		auto domain_key = GetTableColumnOrigin(producer_op, domain->cte_columns[key_idx], true);
-		auto group_key = GetTableColumnOrigin(*aggregate.children[0], *aggregate.groups[key_idx], true);
-		if (!domain_key || !group_key || !SameOrigin(*group_key, domain->core_keys[key_idx]) ||
+		auto domain_key = ColumnOriginHelper::GetTableColumnOrigin(producer_op, domain->cte_columns[key_idx], true);
+		auto group_key =
+		    ColumnOriginHelper::GetTableColumnOrigin(*aggregate.children[0], *aggregate.groups[key_idx], true);
+		if (!domain_key || !group_key || !ColumnOriginHelper::SameOrigin(*group_key, domain->core_keys[key_idx]) ||
 		    &domain_key->table.get() != extra_source->GetTable().get()) {
 			return false;
 		}
@@ -518,8 +579,10 @@ bool AggregateReuseOptimizer::TryReuseMaterializedAggregate(unique_ptr<LogicalOp
 				continue;
 			}
 			auto &edge = cross_edges[edge_idx];
-			if ((SameOrigin(edge.left, domain->core_keys[key_idx]) && SameOrigin(edge.right, *domain_key)) ||
-			    (SameOrigin(edge.right, domain->core_keys[key_idx]) && SameOrigin(edge.left, *domain_key))) {
+			if ((ColumnOriginHelper::SameOrigin(edge.left, domain->core_keys[key_idx]) &&
+			     ColumnOriginHelper::SameOrigin(edge.right, *domain_key)) ||
+			    (ColumnOriginHelper::SameOrigin(edge.right, domain->core_keys[key_idx]) &&
+			     ColumnOriginHelper::SameOrigin(edge.left, *domain_key))) {
 				matched_cross = true;
 				matched_cross_edges[edge_idx] = true;
 				break;

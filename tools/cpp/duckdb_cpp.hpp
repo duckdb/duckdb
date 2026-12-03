@@ -48,6 +48,19 @@ struct ArrowSchema;
 struct ArrowArray;
 struct ArrowArrayStream;
 
+// <windows.h> defines DELETE and IGNORE, which StatementType and FunctionCollationHandling name: keep the macros out of
+// this header, whatever the include order.
+#ifdef DELETE
+#pragma push_macro("DELETE")
+#undef DELETE
+#define DUCKDB_CPP_RESTORE_DELETE_MACRO
+#endif
+#ifdef IGNORE
+#pragma push_macro("IGNORE")
+#undef IGNORE
+#define DUCKDB_CPP_RESTORE_IGNORE_MACRO
+#endif
+
 namespace duckdb {
 namespace cxx {
 
@@ -109,6 +122,7 @@ class MultiFileFunction;
 class ScalarFunction;
 class AggregateFunction;
 class TableFunction;
+class Operator;
 class CopyFunction;
 class Factory;
 class Extension;
@@ -182,7 +196,7 @@ private:
 /// ownership release from inside a member of the consuming wrapper.
 struct HandleFactory {
 	template <class T, class... ARGS>
-	static auto Make(ARGS &&... args) -> T {
+	static auto Make(ARGS &&...args) -> T {
 		return T(std::forward<ARGS>(args)...);
 	}
 };
@@ -538,6 +552,15 @@ public:
 		return factory;
 	}
 
+	/// Opens a connection that runs in the transaction of this context, to run SQL from inside a callback, e.g. to read
+	/// a table in a bind callback. It sees the transaction's uncommitted changes and this context's temporary objects;
+	/// a failing statement invalidates the transaction as one of this context would. It starts with the search path of
+	/// this context, so unqualified names resolve as they do here. It cannot start, commit or roll
+	/// back a transaction, and destroying it does neither. Destroy it before the transaction ends, usually before the
+	/// callback returns: a commit while it is still open rolls the transaction back.
+	/// @throws Exception When the context has no active transaction or the transaction was aborted.
+	auto ConnectInTransaction() const -> Connection;
+
 	/// Writes a message to DuckDB's log, readable through `SELECT * FROM duckdb_logs`.
 	/// Whether the entry is recorded is up to the database's log configuration; a message it filters out is dropped
 	/// without error.
@@ -607,7 +630,7 @@ public:
 	/// the update callback via `UpdateInput::GetUserData<T>`. Consumed by registration: set it again before
 	/// re-registering.
 	template <class T, class... ARGS>
-	auto SetUserData(ARGS &&... args) & -> CustomOption & {
+	auto SetUserData(ARGS &&...args) & -> CustomOption & {
 		auto ptr = new T(std::forward<ARGS>(args)...);
 		SetUserDataInternal(ptr, detail::TypedDelete<T>);
 		return *this;
@@ -948,11 +971,10 @@ public:
 	/// `COPY ... TO` side lacks its batch or flush callback, or a configured `COPY ... FROM` side lacks its bind or
 	/// exec callback.
 	auto Register(CopyFunction &copy_function) -> void;
-	/// Registers the cast, replacing whatever cast was registered for the same type pair. The function object remains
-	/// valid and may be adjusted and registered again; user data set via `SetUserData` is consumed by the first
-	/// registration.
-	/// @throws InvalidInputException When the source type, target type, or exec callback is missing, or either type is
-	/// not concrete.
+	/// Registers the cast. A type pair keeps the first cast registered for it. The function object remains valid and
+	/// may be adjusted and registered again.
+	/// @throws InvalidInputException When the source type, target type, or one of the scalar functions is missing,
+	/// either type is not concrete, or a scalar function does not convert from the source to the target type.
 	auto Register(CastFunction &cast_function) -> void;
 	/// Registers the pragma. The function object remains valid; user data set via `SetUserData` is consumed by the
 	/// first registration.
@@ -1082,10 +1104,23 @@ public:
 	/// metrics. Unstable API.
 	auto EnableProfiling(bool enabled = true) -> void;
 
-	/// Takes a snapshot of the metrics of the last query this connection finished. What it holds is decided by the
-	/// profiling configuration, e.g. `SET enable_profiling = 'no_output'`. Unstable API.
-	/// @throws Exception While a result on this connection is still live.
+	/// Takes a snapshot of the metrics of the last query this connection profiled, which is not necessarily the last
+	/// query it ran: see GetProfilingInformation. What it holds is decided by the profiling configuration, e.g.
+	/// `SET enable_profiling = 'no_output'`. Unstable API.
+	/// @throws Exception While a result on this connection has not been drained or destroyed.
 	auto GetQueryMetrics() const -> QueryMetrics;
+
+	/// Renders the profile of the last query this connection profiled, as the text the profiler prints for it. The
+	/// profiler keeps that profile while profiling is disabled, so after profiling is enabled again it describes the
+	/// last query run while profiling was enabled until the next query finishes. What it holds is decided by the
+	/// profiling configuration, e.g. `SET enable_profiling = 'json'`; without profiling it is the profiler's note that
+	/// profiling is disabled. Unstable API.
+	/// @param format The profiler format name: "json", "text", "query_tree", "query_tree_optimizer", "html",
+	/// "graphviz", "yaml", "mermaid" or "no_output", which renders nothing. Empty selects the configured format, or a
+	/// query tree when that is "no_output".
+	/// @throws Exception For an unknown format, or while a result on this connection has not been drained or
+	/// destroyed.
+	auto GetProfilingInformation(std::string_view format = {}) const -> std::string;
 
 	/// Prepares a statement into a handle that can be executed repeatedly, borrowing it rather than consuming it.
 	/// @param statement The statement to prepare.
@@ -1190,12 +1225,24 @@ public:
 		return *this;
 	}
 
+	/// Sets any option by name, for options without a dedicated setter above, e.g. `duckdb_api` or `access_mode`.
+	/// Options are applied in the order they are set, after the dedicated setters, so a later value wins. An option
+	/// that needs a running instance (such as `allowed_directories`) makes `Instance` construction throw: write it
+	/// through `Instance::GetConfig` instead.
+	/// @param name The option's canonical name or one of its aliases.
+	/// @param value The value, in the textual form SQL `SET` accepts.
+	auto Set(std::string_view name, std::string_view value) -> StartupOptions & {
+		options.emplace_back(std::string(name), std::string(value));
+		return *this;
+	}
+
 private:
 	std::optional<bool> allow_community_extensions;
 	std::optional<bool> allow_unsigned_extensions;
 	std::optional<bool> allow_unredacted_secrets;
 	std::optional<bool> disable_database_invalidation;
 	std::optional<std::string> custom_user_agent;
+	std::vector<std::pair<std::string, std::string>> options;
 };
 
 class Instance final : public detail::Handle<Instance> {
@@ -1225,6 +1272,38 @@ public:
 	/// @param path The database file, or ":memory:" / the empty string for an in-memory database.
 	/// @param options The options that can only be chosen at startup.
 	Instance(Environment &env, const std::string &path, const StartupOptions &options = {});
+
+	/// Opens the database file `path` in an instance shared through the default environment: a new handle to the
+	/// instance that already has the file open, or else to a new instance with the file attached as its default
+	/// database. Every handle for the same file sees the same database; it is closed once the last handle and the last
+	/// connection on it are destroyed, and opening it meanwhile waits for that rather than opening it twice. See
+	/// `duckdb_v2_instance_open_shared` for the details.
+	/// @param path The database file, or ":memory:" / the empty string for a new in-memory database, which is never
+	/// shared.
+	/// @param options The options that can only be chosen at startup. An instance that is already open is shared only
+	/// when it was created with options that give the same settings: an alias counts as its option, and a value
+	/// counts as equal once converted to the option's type, text regardless of case.
+	/// @throws Exception When the file is open in an instance created with other options, or attached to an instance
+	/// that is not shared.
+	static auto OpenShared(const std::string &path, const StartupOptions &options = {}) -> Instance;
+
+	/// `OpenShared` through `env`, which must outlive the instance.
+	static auto OpenShared(Environment &env, const std::string &path, const StartupOptions &options = {}) -> Instance;
+
+	/// Initializes an instance that `OpenShared` has just created. The instance is borrowed for the duration of the
+	/// call, and must not be moved from: configure it, or connect to it and run SQL.
+	using InitCallback = std::function<void(Instance &instance)>;
+
+	/// `OpenShared`, calling `init` when this call creates the instance, before another call can share it: calls for
+	/// the same file wait for `init` to return. When `init` throws, the instance is destroyed and the exception
+	/// propagates; the next call for the file creates an instance again. `init` is not called when the call shares
+	/// an existing instance, and must not open the same file with `OpenShared`.
+	static auto OpenShared(const std::string &path, const StartupOptions &options, const InitCallback &init)
+	    -> Instance;
+
+	/// `OpenShared` through `env`, which must outlive the instance, calling `init` when this call creates it.
+	static auto OpenShared(Environment &env, const std::string &path, const StartupOptions &options,
+	                       const InitCallback &init) -> Instance;
 
 	~Instance() override;
 	Instance(Instance &&) noexcept = default;
@@ -1358,11 +1437,10 @@ public:
 	/// `COPY ... TO` side lacks its batch or flush callback, or a configured `COPY ... FROM` side lacks its bind or
 	/// exec callback.
 	auto Register(CopyFunction &copy_function) -> void;
-	/// Registers the cast, replacing whatever cast was registered for the same type pair. The function object remains
-	/// valid and may be adjusted and registered again; user data set via `SetUserData` is consumed by the first
-	/// registration.
-	/// @throws InvalidInputException When the source type, target type, or exec callback is missing, or either type is
-	/// not concrete.
+	/// Registers the cast. A type pair keeps the first cast registered for it. The function object remains valid and
+	/// may be adjusted and registered again.
+	/// @throws InvalidInputException When the source type, target type, or one of the scalar functions is missing,
+	/// either type is not concrete, or a scalar function does not convert from the source to the target type.
 	auto Register(CastFunction &cast_function) -> void;
 	/// Registers the pragma. The function object remains valid; user data set via `SetUserData` is consumed by the
 	/// first registration.
@@ -1529,11 +1607,11 @@ public:
 	// kind they misread that type's parameters or throw, so check the kind first. Names and dictionary entries come
 	// back as owned strings.
 
-	/// The total number of digits a DECIMAL holds.
-	auto GetDecimalWidth() const -> uint8_t;
+	/// The total number of digits a DECIMAL holds; any `uint32_t`, widths above 38 are BIGNUM-backed.
+	auto GetDecimalWidth() const -> uint32_t;
 
 	/// The number of digits a DECIMAL keeps after the point.
-	auto GetDecimalScale() const -> uint8_t;
+	auto GetDecimalScale() const -> uint32_t;
 
 	/// How many entries an ENUM's dictionary holds.
 	auto GetEnumSize() const -> idx_t;
@@ -1579,8 +1657,8 @@ public:
 	/// @param index Member index in [0, GetUnionMemberCount()).
 	auto GetUnionMemberType(idx_t index) const -> LogicalType;
 
-	/// The integer type a DECIMAL's digits are stored in, which is what its vector elements are; determined by the
-	/// width.
+	/// The type a DECIMAL's digits are stored in, which is what its vector elements are; determined by the width:
+	/// SMALLINT, INTEGER, BIGINT or HUGEINT up to 38 digits, BIGNUM (`bignum_t` elements) beyond.
 	auto GetDecimalInternalTypeId() const -> LogicalTypeId;
 
 	/// The unsigned integer type an ENUM's dictionary indices are stored in, which is what its vector elements are;
@@ -1764,10 +1842,11 @@ struct list_entry_t {
 
 /// DECIMAL(WIDTH, SCALE): an exact number, kept as an integer of WIDTH digits with the point SCALE digits from the
 /// right. The width picks the storage integer, so DECIMAL(9, 2) and DECIMAL(18, 2) are different C++ types and their
-/// payloads are not interchangeable.
+/// payloads are not interchangeable. This covers the fixed-size decimals of up to 38 digits; a wider DECIMAL stores
+/// its digits as a `bignum_t`, see `LogicalType::GetDecimalInternalTypeId`.
 template <int8_t WIDTH, uint8_t SCALE>
 struct decimal_t {
-	static_assert(WIDTH >= 1 && WIDTH <= 38, "DECIMAL type width must be between 1 and 38");
+	static_assert(WIDTH >= 1 && WIDTH <= 38, "decimal_t covers fixed-size decimals, with a width between 1 and 38");
 	static_assert(SCALE <= WIDTH, "DECIMAL scale must be less than or equal to width");
 	using storage_type = std::conditional_t<
 	    (WIDTH <= 4), int16_t,
@@ -1783,8 +1862,15 @@ struct decimal_t {
 /// so a long blob is only valid while whatever holds the bytes is: use `Arena::AddBlob` / `Vector::AssignString` to
 /// put bytes somewhere that lives as long as the vector.
 struct blob_t {
+	/// The bytes a vector element has room for next to the length.
+	static constexpr uint32_t INLINE_CAPACITY = 12;
+#ifdef DUCKDB_DEBUG_NO_INLINE
+	/// The engine this is built with stores every non-empty string elsewhere.
+	static constexpr uint32_t INLINE_LENGTH = 0;
+#else
 	/// The longest byte string that fits in a vector element without being stored elsewhere.
-	static constexpr uint32_t INLINE_LENGTH = 12;
+	static constexpr uint32_t INLINE_LENGTH = INLINE_CAPACITY;
+#endif
 	/// How many leading bytes a non-inlined blob keeps alongside the pointer, for comparisons.
 	static constexpr uint32_t PREFIX_LENGTH = 4;
 
@@ -1796,7 +1882,7 @@ struct blob_t {
 		} pointer;
 		struct {
 			uint32_t length;
-			char inlined[INLINE_LENGTH];
+			char inlined[INLINE_CAPACITY];
 		} inlined;
 	} value;
 
@@ -1825,7 +1911,9 @@ struct blob_t {
 			std::memset(&value, 0, sizeof(value));
 			value.pointer.length = size;
 			value.pointer.ptr = const_cast<char *>(data); // NOLINT
+#ifndef DUCKDB_DEBUG_NO_INLINE
 			std::memcpy(value.pointer.prefix, data, PREFIX_LENGTH);
+#endif
 		}
 	}
 
@@ -2023,6 +2111,20 @@ public:
 		}
 	}
 
+	/// A DECIMAL of a width and scale that are only known at runtime, by its backing integer.
+	struct RuntimeDecimal {
+		/// The unscaled value: the DECIMAL is `value / 10^scale`, e.g. 12345 for 123.45 at scale 2.
+		int128_t value;
+		uint32_t width;
+		uint32_t scale;
+	};
+
+	/// Reads a DECIMAL of any width and scale, for when they are not known at compile time; `Get<WIDTH, SCALE>` is the
+	/// typed alternative.
+	/// @throws Exception When the value is NULL or not a DECIMAL, or when the backing integer of a DECIMAL wider than
+	/// 38 digits does not fit in 128 bits; `Get<bignum_t>()` reads the backing integer of any wide DECIMAL exactly.
+	auto GetDecimal() const -> RuntimeDecimal;
+
 	/// A NULL of the given type.
 	/// @param factory The factory to create the value with.
 	/// @param type The type the NULL carries.
@@ -2067,6 +2169,16 @@ public:
 	static auto Create(Factory &factory, decimal_t<WIDTH, SCALE> value) -> Value {
 		return CreateDecimal(factory, WidenDecimal(value.value), WIDTH, SCALE);
 	}
+
+	/// Creates a DECIMAL of a width and scale chosen at runtime; `Create(factory, decimal_t<WIDTH, SCALE>)` is the
+	/// typed alternative.
+	/// @param factory The factory to create the value with.
+	/// @param value The unscaled value, e.g. 12345 for 123.45 at scale 2.
+	/// @param width The number of digits, at least 1 and at most the `max_decimal_width` setting of the factory's
+	/// connection (its default, 1000000, for the factory of an instance); widths above 38 are stored as BIGNUM.
+	/// @param scale The number of digits after the decimal point, at most `width`.
+	/// @throws Exception When the width or scale is out of range, or the value does not fit in `width` digits.
+	static auto CreateDecimal(Factory &factory, int128_t value, uint32_t width, uint32_t scale) -> Value;
 
 	static auto Create(Factory &factory, bit_t value) -> Value;
 	static auto Create(Factory &factory, bignum_t value) -> Value;
@@ -2135,6 +2247,13 @@ public:
 	/// @param index Child index in [0, GetChildCount()).
 	auto GetChild(idx_t index) const -> Value;
 
+	/// The value that a VARIANT value holds, with the type that it was stored with: a TINYINT, a VARCHAR, a LIST of
+	/// STRUCTs, ... A stored list gives a LIST of its elements, a stored object a STRUCT of its fields; elements that
+	/// were stored with different types stay VARIANT values (a LIST of VARIANT), convert those in turn. A NULL VARIANT
+	/// gives a NULL value. The inverse is `Cast` to the VARIANT type, `factory.ParseType("VARIANT")`.
+	/// @throws InvalidInputException When the value is not a VARIANT.
+	auto VariantToValue() const -> Value;
+
 	/// Shorthand for `GetChild`.
 	auto operator[](idx_t index) const -> Value {
 		return GetChild(index);
@@ -2142,11 +2261,7 @@ public:
 
 private:
 	/// @internal Reads the backing integer, throwing unless the value's own width and scale are the ones asked for.
-	void GetDecimal(int128_t &out, uint8_t width, uint8_t scale) const;
-
-	/// @internal The runtime forwarder behind the templated DECIMAL constructors, so those can be defined in the header
-	/// without naming a C type.
-	static auto CreateDecimal(Factory &factory, int128_t value, uint8_t width, uint8_t scale) -> Value;
+	void GetDecimal(int128_t &out, uint32_t width, uint32_t scale) const;
 
 	/// @internal Sign-extends a DECIMAL's backing integer to the widest storage tier, so one entry point can carry
 	/// every tier.
@@ -2407,7 +2522,7 @@ public:
 	/// Place it in the vector owning this heap with `Vector::SetString`.
 	/// @throws Exception On malformed UTF-8 or when the data exceeds the 4 GiB an element can describe.
 	auto AddString(std::string_view data) -> varchar_t {
-		if (data.size() > std::numeric_limits<uint32_t>::max()) {
+		if (data.size() > (std::numeric_limits<uint32_t>::max)()) {
 			ThrowStringTooLong(data.size());
 		}
 		ValidateUTF8(data);
@@ -2422,7 +2537,7 @@ public:
 
 	/// `AddString` for arbitrary bytes rather than text.
 	auto AddBlob(std::string_view data) -> blob_t {
-		if (data.size() > std::numeric_limits<uint32_t>::max()) {
+		if (data.size() > (std::numeric_limits<uint32_t>::max)()) {
 			ThrowStringTooLong(data.size());
 		}
 		const auto size = static_cast<uint32_t>(data.size());
@@ -3449,7 +3564,7 @@ public:
 	/// `GetBindData<T>`. The engine compares bind data when it compares expressions: by `operator==` when `T` has one,
 	/// by identity otherwise.
 	template <class T, class... ARGS>
-	void SetBindData(ARGS &&... args) {
+	void SetBindData(ARGS &&...args) {
 		auto ptr = new T(std::forward<ARGS>(args)...);
 		SetBindDataInternal(ptr, detail::SelectEquals<T>(), detail::TypedDelete<T>);
 	}
@@ -3552,6 +3667,24 @@ enum class FunctionCollationHandling : uint8_t {
 	IGNORE = 2,
 };
 
+/// How the result of a scalar function changes with one of its arguments while the others stay the same. The optimizer
+/// relies on it, e.g. to filter row groups by the statistics of the argument: declaring a monotonicity the function
+/// does not have produces wrong query results.
+enum class FunctionMonotonicity : uint8_t {
+	/// Nothing is known (default).
+	UNKNOWN = 0,
+	/// The result does not change with the argument.
+	CONSTANT = 1,
+	/// A greater argument never gives a smaller result.
+	NON_DECREASING = 2,
+	/// A greater argument always gives a greater result.
+	STRICTLY_INCREASING = 3,
+	/// A greater argument never gives a greater result.
+	NON_INCREASING = 4,
+	/// A greater argument always gives a smaller result.
+	STRICTLY_DECREASING = 5,
+};
+
 /// The order guarantee a producer of rows makes about its output.
 enum class OrderPreservation : uint8_t {
 	/// The rows have no meaningful order and may be reordered freely.
@@ -3562,6 +3695,27 @@ enum class OrderPreservation : uint8_t {
 	/// `preserve_insertion_order` setting is disabled.
 	FIXED_ORDER = 2,
 };
+
+/// What an invocation of a scan's exec callback leaves the scan in. Mirrors the result of a table function in the
+/// engine: by default the size of the batch decides.
+enum class ScanResult : uint8_t {
+	/// The default. A batch with rows means the scan goes on, an empty batch that it is finished.
+	IMPLICIT = 0,
+	/// The scan goes on. The batch must have rows.
+	HAVE_MORE_OUTPUT = 1,
+	/// The scan is finished on this thread. The batch must be empty. For a scan that claims its batches this also ends
+	/// the claiming, where an empty batch only ends the claimed batch, except when a multi-file scan claims them.
+	FINISHED = 2,
+	/// The scan cannot go on until the tasks added with `AddTask` have run, after which the exec callback is invoked
+	/// again. The batch must be empty, and at least one task must have been added.
+	BLOCKED = 3,
+};
+
+namespace detail {
+//! Backs `SetResult`, `AddTask` and `Yield` of the exec inputs of the scans: the handle is the exec info
+auto SetScanResult(void *exec_info, ScanResult result) -> void;
+auto AddScanTask(void *exec_info, std::function<void()> task) -> void;
+} // namespace detail
 
 //----------------------------------------------------------------------------------------------------------------------
 // Statistics
@@ -3631,6 +3785,7 @@ private:
 class ScalarFunction final : public detail::Handle<ScalarFunction> {
 	friend detail::HandleFactory;
 	friend class Connection;
+	friend class CastFunction;
 	friend class Extension;
 
 public:
@@ -3665,6 +3820,9 @@ public:
 
 	/// Sets the function's name, as SQL will call it.
 	auto SetName(const std::string &name) & -> ScalarFunction &;
+	/// Sets the schema of the system catalog the function is registered in, for example `encodings`. Without it the
+	/// function is registered in the default schema. The schema must exist when the function is registered.
+	auto SetSchema(const std::string &schema) & -> ScalarFunction &;
 	/// The documentation of this overload, borrowed for in-place mutation.
 	auto GetDocs() -> FunctionDocs;
 
@@ -3694,7 +3852,7 @@ public:
 	/// any callback via the inputs' `GetUserData<T>`. Consumed by registration: set it again before
 	/// re-registering.
 	template <class T, class... ARGS>
-	auto SetUserData(ARGS &&... args) & -> ScalarFunction & {
+	auto SetUserData(ARGS &&...args) & -> ScalarFunction & {
 		auto ptr = new T(std::forward<ARGS>(args)...);
 		SetUserDataInternal(ptr, detail::TypedDelete<T>);
 		return *this;
@@ -3715,11 +3873,16 @@ public:
 	auto SetFallibility(FunctionFallibility value) & -> ScalarFunction &;
 	/// How the function interacts with collations on its arguments. Defaults to `PROPAGATE`.
 	auto SetCollationHandling(FunctionCollationHandling value) & -> ScalarFunction &;
+	/// How the result changes with the argument at `index`. Defaults to `UNKNOWN`; a call can change it from the bind
+	/// callback with `BindInput::SetArgumentMonotonicity`.
+	auto SetArgumentMonotonicity(idx_t index, FunctionMonotonicity value) & -> ScalarFunction &;
 
 private:
 	explicit ScalarFunction(void *impl);
 	//! Moves what the callbacks need into the C handle, right before it is registered.
 	auto PrepareRegistration() -> void;
+	//! Takes the user data back from the C handle after a refused registration, which leaves the handle as it was.
+	auto RestoreUserData() -> void;
 
 	auto SetUserDataInternal(void *data, void (*destructor)(void *)) -> void;
 
@@ -3729,6 +3892,8 @@ private:
 	ExecCallback exec_callback = nullptr;
 	StatsCallback stats_callback = nullptr;
 	detail::UserData user_data;
+	//! The callback table the last registration attempt handed the C handle, which owns it
+	void *prepared_info = nullptr;
 
 public:
 	/// What the resolve types callback works with. The argument types are the types the caller passed, before they
@@ -3770,7 +3935,7 @@ public:
 		/// callbacks via `GetBindData<T>`. The engine compares bind data when it compares expressions: by
 		/// `operator==` when `T` has one, by identity otherwise.
 		template <class T, class... ARGS>
-		void SetBindData(ARGS &&... args) {
+		void SetBindData(ARGS &&...args) {
 			auto ptr = new T(std::forward<ARGS>(args)...);
 			SetBindDataInternal(ptr, detail::SelectEquals<T>(), detail::TypedDelete<T>);
 		}
@@ -3781,6 +3946,18 @@ public:
 		auto GetUserData() const -> T & {
 			return *static_cast<T *>(GetUserDataInternal());
 		}
+
+		/// Overrides the stability the function was registered with, for this call: e.g. a call whose constant
+		/// arguments make it read a setting is `CONSISTENT_WITHIN_QUERY`.
+		auto SetStability(FunctionStability value) -> void;
+		/// Overrides the monotonicity the function was registered with in the argument at `index`, for this call.
+		auto SetArgumentMonotonicity(idx_t index, FunctionMonotonicity value) -> void;
+
+		/// Replaces this call, once the callback returns, with a call of the function `name` of the function's schema
+		/// on the arguments at `arg_indices`, in that order. The replacement's overload is chosen by the argument
+		/// types, and its return type, bind data and properties replace this call's. The bind data set here is
+		/// discarded.
+		auto ReplaceCall(const std::string &name, const std::vector<idx_t> &arg_indices) -> void;
 
 	private:
 		BindInput(void *args, void *result, void *context) : FunctionBindInput(args, context), result(result) {
@@ -3800,7 +3977,7 @@ public:
 		/// Constructs init data of type `T`, owned by this execution thread's function state and readable from the
 		/// exec callback via `GetInitData<T>`.
 		template <class T, class... ARGS>
-		void SetInitData(ARGS &&... args) {
+		void SetInitData(ARGS &&...args) {
 			auto ptr = new T(std::forward<ARGS>(args)...);
 			SetInitDataInternal(ptr, detail::TypedDelete<T>);
 		}
@@ -3819,15 +3996,19 @@ public:
 			return *static_cast<T *>(GetUserDataInternal());
 		}
 
+		/// Whether the function runs with a context. It runs without one e.g. to maintain the keys of an index.
+		auto HasContext() const -> bool {
+			return context.has_value();
+		}
 		/// The context the function is initialized in. Borrowed, valid only for the callback duration.
+		/// @throws InvalidInputException When the function runs without a context, see `HasContext`.
 		auto GetContext() -> Context &;
 
 	private:
-		InitInput(void *args, void *context) : args(args), context(detail::HandleFactory::Make<Context>(context)) {
-		}
+		InitInput(void *args, void *context);
 
 		void *args;
-		Context context;
+		std::optional<Context> context;
 
 		void SetInitDataInternal(void *data, void (*destructor)(void *));
 		void *GetBindDataInternal() const;
@@ -3879,15 +4060,19 @@ public:
 		/// The result vector to fill.
 		auto GetResult() const -> Vector;
 
+		/// Whether the function runs with a context. It runs without one e.g. to maintain the keys of an index.
+		auto HasContext() const -> bool {
+			return context.has_value();
+		}
 		/// The execution context. Borrowed, valid only for the callback duration.
+		/// @throws InvalidInputException When the function runs without a context, see `HasContext`.
 		auto GetContext() -> Context &;
 
 	private:
-		ExecInput(void *args, void *context) : args(args), context(detail::HandleFactory::Make<Context>(context)) {
-		}
+		ExecInput(void *args, void *context);
 
 		void *args;
-		Context context;
+		std::optional<Context> context;
 
 		void *GetBindDataInternal() const;
 		void *GetInitDataInternal() const;
@@ -4051,7 +4236,7 @@ public:
 	/// any callback via the inputs' `GetUserData<T>`. Consumed by registration: set it again before
 	/// re-registering.
 	template <class T, class... ARGS>
-	auto SetUserData(ARGS &&... args) & -> AggregateFunction & {
+	auto SetUserData(ARGS &&...args) & -> AggregateFunction & {
 		auto ptr = new T(std::forward<ARGS>(args)...);
 		SetUserDataInternal(ptr, detail::TypedDelete<T>);
 		return *this;
@@ -4553,6 +4738,7 @@ public:
 	class GetBindInfoInput;
 	class StatsInput;
 	class MetricsInput;
+	class ToStringInput;
 
 	/// Whether, and how, the scan is partitioned by a set of columns. Reported from the partitioning callback.
 	enum class PartitionInfo : uint8_t {
@@ -4602,6 +4788,13 @@ public:
 	/// Called when the engine collects the metrics of the scan, possibly while the scan is still running, to report
 	/// what the scan did. Optional; unstable API.
 	using MetricsCallback = void (*)(MetricsInput &input);
+	/// Called with the bind data of a bound call when the engine renders a query plan that scans the function, e.g.
+	/// for `EXPLAIN`, possibly more than once; reports the key-value pairs the plan shows for the scan. They replace
+	/// the `Function` entry the physical plan shows by default. With profiling enabled (including `EXPLAIN ANALYZE`)
+	/// it is also called while the query executes, once per worker thread and possibly concurrently, so it must not
+	/// modify shared state without synchronization, and an error it throws there fails the query. Optional; unstable
+	/// API.
+	using ToStringCallback = void (*)(ToStringInput &input);
 
 	/// A column a function can produce next to the columns it declares in bind: a query asks for it by name.
 	enum class VirtualColumn : uint8_t {
@@ -4634,6 +4827,9 @@ public:
 
 	/// Sets the function's name, as SQL will call it.
 	auto SetName(const std::string &name) & -> TableFunction &;
+	/// How stable the function's results are within and across queries. Defaults to `VOLATILE`; declare
+	/// `CONSISTENT_WITHIN_QUERY` to let the optimizer share identical scans.
+	auto SetStability(FunctionStability value) & -> TableFunction &;
 	/// The documentation of this overload, borrowed for in-place mutation.
 	auto GetDocs() -> FunctionDocs;
 
@@ -4662,7 +4858,7 @@ public:
 	/// any callback via the inputs' `GetUserData<T>`. Consumed by registration: set it again before
 	/// re-registering.
 	template <class T, class... ARGS>
-	auto SetUserData(ARGS &&... args) & -> TableFunction & {
+	auto SetUserData(ARGS &&...args) & -> TableFunction & {
 		auto ptr = new T(std::forward<ARGS>(args)...);
 		SetUserDataInternal(ptr, detail::TypedDelete<T>);
 		return *this;
@@ -4699,10 +4895,36 @@ public:
 	/// Lets the function report what the scan did: see `MetricsCallback`. Unstable API.
 	auto SetMetricsCallback(MetricsCallback callback) & -> TableFunction &;
 
+	/// Lets the function describe a bound call in query plans: see `ToStringCallback`. Unstable API.
+	auto SetToStringCallback(ToStringCallback callback) & -> TableFunction &;
+
+	/// Where the input of the function's operator comes from; see `SetOperator`.
+	enum class OperatorInput : uint8_t {
+		/// The positional arguments of a call are the columns of the input, one row per set of arguments.
+		ARGUMENTS = 0,
+		/// The function takes a table as its only positional argument, e.g. `f((SELECT * FROM t))`, and the operator
+		/// receives the rows of that table chunk by chunk, possibly on several threads.
+		TABLE = 1,
+	};
+
+	/// Makes the function a table in-out function: instead of scanning a data source, it transforms an input into its
+	/// rows with `op`. The bind callback still runs first and declares the result columns, and may inspect the input
+	/// columns with `BindInput::GetInputColumnCount` and its siblings; the operator reaches the bind data via its
+	/// inputs' `GetBindData`. The operator's configuration is copied, so `op` may be destroyed, or handed to another
+	/// function. Calling this again replaces the operator. Registration rejects the callbacks that are part of
+	/// scanning (init, exec, progress, metrics, filter pushdown, partition data, partitioning and claim batch
+	/// callbacks, projection pushdown and virtual columns); the operator carries its own init and finalize callbacks.
+	/// With `OperatorInput::TABLE` the signature must not declare positional parameters, the table is the only one.
+	/// Unstable API.
+	/// @param op The operator producing the function's rows.
+	/// @param input Where the operator's input comes from.
+	auto SetOperator(const Operator &op, OperatorInput input) & -> TableFunction &;
+
 private:
 	explicit TableFunction(void *impl);
 	//! Moves what the callbacks need into the C handle, right before it is registered.
 	auto PrepareRegistration() -> void;
+	auto DataSourceHandle() -> void *;
 
 	auto SetUserDataInternal(void *data, void (*destructor)(void *)) -> void;
 
@@ -4718,7 +4940,12 @@ private:
 	GetBindInfoCallback get_bind_info_callback = nullptr;
 	StatsCallback stats_callback = nullptr;
 	MetricsCallback metrics_callback = nullptr;
+	ToStringCallback to_string_callback = nullptr;
 	detail::UserData user_data;
+	//! The data source the function scans with, which holds the callbacks of the scan
+	std::shared_ptr<void> data_source;
+	//! Whether the function transforms an input with an operator instead of scanning a data source
+	bool has_operator = false;
 
 public:
 	/// What the bind callback works with. Borrowed, valid only for the callback duration.
@@ -4738,6 +4965,20 @@ public:
 		auto GetUserData() const -> T & {
 			return *static_cast<T *>(GetUserDataInternal());
 		}
+
+		/// How many columns the input of the function's operator has (see `TableFunction::SetOperator`): the vectors of
+		/// the input chunks the operator receives. Unlike `GetArgType`, this also describes arguments that are not
+		/// constant. 0 for a function without an operator. Unstable API.
+		auto GetInputColumnCount() const -> idx_t;
+
+		/// The type of the operator's input column at `index`. Unstable API.
+		/// @throws InvalidInputException When the index is out of bounds.
+		auto GetInputColumnType(idx_t index) const -> LogicalType;
+
+		/// The name of the operator's input column at `index`: the column of the table argument for
+		/// `OperatorInput::TABLE`, empty for the arguments of `OperatorInput::ARGUMENTS`. Unstable API.
+		/// @throws InvalidInputException When the index is out of bounds.
+		auto GetInputColumnName(idx_t index) const -> std::string;
 
 		/// Hints how many rows the scan will produce, for the optimizer. Producing a different number of rows is not
 		/// an error.
@@ -4770,7 +5011,7 @@ public:
 		/// local init, exec and progress callbacks. Since every thread sees the same object, the function must
 		/// synchronize its own access to it.
 		template <class T, class... ARGS>
-		void SetGlobalState(ARGS &&... args) {
+		void SetGlobalState(ARGS &&...args) {
 			auto ptr = new T(std::forward<ARGS>(args)...);
 			SetGlobalStateInternal(ptr, detail::TypedDelete<T>);
 		}
@@ -4826,7 +5067,7 @@ public:
 		/// Constructs local state of type `T`, owned by this scanning thread and readable from the exec callback via
 		/// `ExecInput::GetLocalState<T>`. No other thread observes it, so it needs no synchronization.
 		template <class T, class... ARGS>
-		void SetLocalState(ARGS &&... args) {
+		void SetLocalState(ARGS &&...args) {
 			auto ptr = new T(std::forward<ARGS>(args)...);
 			SetLocalStateInternal(ptr, detail::TypedDelete<T>);
 		}
@@ -4911,9 +5152,32 @@ public:
 
 		/// The chunk to write the next batch of rows into, with one vector per column declared in bind. It starts out
 		/// empty on every invocation: write the rows, then give the batch its row count with `Vector::SetSize` on the
-		/// chunk's first vector, which the engine propagates to the others. Leaving it empty ends the scan.
+		/// chunk's first vector, which the engine propagates to the others. Leaving it empty ends the scan, unless
+		/// the invocation declares otherwise with `SetResult` or `AddTask`.
 		/// @return A borrowed chunk, valid only for the callback duration.
 		auto GetOutputChunk() const -> DataChunk;
+
+		/// Declares what this invocation leaves the scan in, see `ScanResult`. Checked when the callback returns:
+		/// a result that does not fit the batch fails the query. Unstable API.
+		auto SetResult(ScanResult result) -> void {
+			detail::SetScanResult(args, result);
+		}
+
+		/// Adds a task to run before the scan goes on, and makes the result of this invocation `ScanResult::BLOCKED`.
+		/// The engine runs the tasks on its scheduler, or one after the other on the calling thread when the scan runs
+		/// synchronously, then invokes the exec callback again, possibly on another thread. A task runs once, cannot
+		/// reach this input, and must not touch the state of the scan that other threads write unsynchronized. An
+		/// exception it throws fails the query. Unstable API.
+		auto AddTask(std::function<void()> task) -> void {
+			detail::AddScanTask(args, std::move(task));
+		}
+
+		/// Ends this invocation without ending the scan, by blocking it on a task that does nothing: for a callback
+		/// that works long without producing rows, e.g. one generating data into tables, which hands the thread back
+		/// to the engine between steps and so keeps the progress observable. Unstable API.
+		auto Yield() -> void {
+			AddTask([] {});
+		}
 
 		/// How many vectors the output chunk holds; see `InitGlobalInput::GetColumnCount`.
 		auto GetColumnCount() const -> idx_t;
@@ -5369,7 +5633,7 @@ public:
 		}
 
 		/// Reports an operator metric of the scan by its profiler name, e.g. "operator.row_groups_scanned" or
-		/// "operator.total_row_groups_to_scan". See `duckdb_v2_table_function_metrics_set` for the accepted names.
+		/// "operator.total_row_groups_to_scan". See `duckdb_v2_data_source_metrics_set` for the accepted names.
 		/// @param name The name of the metric.
 		/// @param value The value since the metrics were last collected ("operator.total_row_groups_to_scan": in all).
 		/// @throws InvalidInputException When the name is not a metric a table function can report.
@@ -5387,6 +5651,334 @@ public:
 
 		void *GetBindDataInternal() const;
 		void *GetGlobalStateInternal() const;
+		void *GetUserDataInternal() const;
+	};
+
+	/// What the to string callback works with. Borrowed, valid only for the callback duration. Unstable API.
+	class ToStringInput {
+		friend detail::HandleFactory;
+
+	public:
+		/// The bind data set via `BindInput::SetBindData` for the bound call being described.
+		/// @throws InvalidInputException When none was set.
+		template <class T>
+		auto GetBindData() const -> const T & {
+			return *static_cast<const T *>(GetBindDataInternal());
+		}
+
+		/// The user data set via `TableFunction::SetUserData`.
+		/// @throws InvalidInputException When none was set.
+		template <class T>
+		auto GetUserData() const -> T & {
+			return *static_cast<T *>(GetUserDataInternal());
+		}
+
+		/// Reports a key-value pair the plan shows for the scan. The pairs are shown in the order they were first
+		/// reported; setting a key again replaces its value.
+		/// @throws InvalidInputException When the key is empty.
+		auto Set(std::string_view key, std::string_view value) -> void;
+
+	private:
+		explicit ToStringInput(void *args) : args(args) {
+		}
+
+		void *args;
+
+		void *GetBindDataInternal() const;
+		void *GetUserDataInternal() const;
+	};
+};
+
+//----------------------------------------------------------------------------------------------------------------------
+// Operator
+//----------------------------------------------------------------------------------------------------------------------
+
+/// A custom streaming operator: it receives its input as a stream of chunks and produces chunks of output, the way
+/// the engine's own physical operators do. Create one through a `Factory`, set its callbacks, and hand it to the
+/// object that places it in a query plan: today `TableFunction::SetOperator`, which makes a table in-out function. The
+/// operator object may be destroyed after that; the function keeps a copy of its configuration.
+///
+/// The engine may run an operator on several threads at once: every thread processes a part of the input with a local
+/// state of its own, next to a global state all threads share. Between them, the callbacks run in this order: init
+/// global once, init local once per thread, execute once per input chunk (or more, with `Result::HAVE_MORE_OUTPUT`),
+/// and finalize once per thread when its input is exhausted. A callback reports failure by throwing. Unstable API.
+class Operator final : public detail::Handle<Operator> {
+	friend detail::HandleFactory;
+	friend class TableFunction;
+
+public:
+	class InitGlobalInput;
+	class InitLocalInput;
+	class ExecInput;
+	class FinalizeInput;
+
+	/// What an execute callback reports about the input chunk it was given.
+	enum class Result : uint8_t {
+		/// The operator is done with the input chunk: the next call gets the next one. The default.
+		NEED_MORE_INPUT = 0,
+		/// The output chunk is full but the operator is not done with the input chunk: the next call gets the same
+		/// input chunk again, once the output is consumed.
+		HAVE_MORE_OUTPUT = 1,
+		/// The operator needs no more input at all. The engine stops feeding it, and calls the finalize callback.
+		FINISHED = 2,
+	};
+
+	/// Called once per operator in a query plan, before any input reaches it. Optional.
+	using InitGlobalCallback = void (*)(InitGlobalInput &input);
+	/// Called once per thread running the operator, before its first execute call. Optional.
+	using InitLocalCallback = void (*)(InitLocalInput &input);
+	/// Called for every input chunk: reads the input and writes the output. Required.
+	using ExecCallback = void (*)(ExecInput &input);
+	/// Called on a thread whose input is exhausted, to write the output the operator held back. Optional.
+	using FinalizeCallback = void (*)(FinalizeInput &input);
+
+	Operator(Operator &&) noexcept = default;
+	Operator &operator=(Operator &&) noexcept = default;
+
+	~Operator() override;
+
+	/// Creates an empty operator through `factory`. It can only be handed to functions of the factory's database.
+	static auto Create(Factory &factory) -> Operator;
+
+	/// Constructs user data of type `T`, kept alive by every function the operator is handed to, and readable from
+	/// every callback via the inputs' `GetUserData<T>`. Set it before handing the operator over.
+	template <class T, class... ARGS>
+	auto SetUserData(ARGS &&...args) & -> Operator & {
+		auto ptr = new T(std::forward<ARGS>(args)...);
+		SetUserDataInternal(ptr, detail::TypedDelete<T>);
+		return *this;
+	}
+
+	auto SetInitGlobalCallback(InitGlobalCallback callback) & -> Operator &;
+	auto SetInitLocalCallback(InitLocalCallback callback) & -> Operator &;
+	auto SetExecCallback(ExecCallback callback) & -> Operator &;
+	auto SetFinalizeCallback(FinalizeCallback callback) & -> Operator &;
+
+private:
+	explicit Operator(void *impl);
+
+	//! Moves what the callbacks need into the C handle, right before it is handed over.
+	auto PrepareHandover() const -> void;
+	auto SetUserDataInternal(void *data, void (*destructor)(void *)) -> void;
+
+	//! The callback table and user data of the operator, shared with the functions it is handed to
+	std::shared_ptr<void> info;
+
+public:
+	/// What the global init callback works with. Borrowed, valid only for the callback duration.
+	class InitGlobalInput {
+		friend detail::HandleFactory;
+
+	public:
+		/// Constructs global state of type `T`, shared by every thread running the operator and readable from the
+		/// other callbacks. Since every thread sees the same object, the operator must synchronize its own access.
+		template <class T, class... ARGS>
+		void SetGlobalState(ARGS &&...args) {
+			auto ptr = new T(std::forward<ARGS>(args)...);
+			SetGlobalStateInternal(ptr, detail::TypedDelete<T>);
+		}
+
+		/// The bind data set via `TableFunction::BindInput::SetBindData`.
+		/// @throws InvalidInputException When none was set.
+		template <class T>
+		auto GetBindData() const -> const T & {
+			return *static_cast<const T *>(GetBindDataInternal());
+		}
+
+		/// The user data set via `Operator::SetUserData`.
+		/// @throws InvalidInputException When none was set.
+		template <class T>
+		auto GetUserData() const -> T & {
+			return *static_cast<T *>(GetUserDataInternal());
+		}
+
+		/// Caps how many threads may run the operator in parallel; by default as many as feed it. It is an upper
+		/// bound, not a request.
+		/// @param max_threads The maximum thread count. Must be at least 1.
+		auto SetMaxThreads(idx_t max_threads) -> void;
+
+		/// The execution context. Borrowed, valid only for the callback duration.
+		auto GetContext() -> Context &;
+
+	private:
+		InitGlobalInput(void *args, void *context)
+		    : args(args), context(detail::HandleFactory::Make<Context>(context)) {
+		}
+
+		void *args;
+		Context context;
+
+		void SetGlobalStateInternal(void *data, void (*destructor)(void *));
+		void *GetBindDataInternal() const;
+		void *GetUserDataInternal() const;
+	};
+
+	/// What the local init callback works with. Borrowed, valid only for the callback duration.
+	class InitLocalInput {
+		friend detail::HandleFactory;
+
+	public:
+		/// Constructs local state of type `T`, owned by this thread and readable from its execute and finalize calls.
+		template <class T, class... ARGS>
+		void SetLocalState(ARGS &&...args) {
+			auto ptr = new T(std::forward<ARGS>(args)...);
+			SetLocalStateInternal(ptr, detail::TypedDelete<T>);
+		}
+
+		/// The bind data set via `TableFunction::BindInput::SetBindData`.
+		/// @throws InvalidInputException When none was set.
+		template <class T>
+		auto GetBindData() const -> const T & {
+			return *static_cast<const T *>(GetBindDataInternal());
+		}
+
+		/// The global state set via `InitGlobalInput::SetGlobalState`. Shared with every other thread.
+		/// @throws InvalidInputException When none was set.
+		template <class T>
+		auto GetGlobalState() const -> T & {
+			return *static_cast<T *>(GetGlobalStateInternal());
+		}
+
+		/// The user data set via `Operator::SetUserData`.
+		/// @throws InvalidInputException When none was set.
+		template <class T>
+		auto GetUserData() const -> T & {
+			return *static_cast<T *>(GetUserDataInternal());
+		}
+
+		/// The execution context. Borrowed, valid only for the callback duration.
+		auto GetContext() -> Context &;
+
+	private:
+		InitLocalInput(void *args, void *context) : args(args), context(detail::HandleFactory::Make<Context>(context)) {
+		}
+
+		void *args;
+		Context context;
+
+		void SetLocalStateInternal(void *data, void (*destructor)(void *));
+		void *GetBindDataInternal() const;
+		void *GetGlobalStateInternal() const;
+		void *GetUserDataInternal() const;
+	};
+
+	/// What the execute callback works with. Borrowed, valid only for the callback duration.
+	class ExecInput {
+		friend detail::HandleFactory;
+
+	public:
+		/// The bind data set via `TableFunction::BindInput::SetBindData`.
+		/// @throws InvalidInputException When none was set.
+		template <class T>
+		auto GetBindData() const -> const T & {
+			return *static_cast<const T *>(GetBindDataInternal());
+		}
+
+		/// The global state set via `InitGlobalInput::SetGlobalState`. Shared with every other thread.
+		/// @throws InvalidInputException When none was set.
+		template <class T>
+		auto GetGlobalState() const -> T & {
+			return *static_cast<T *>(GetGlobalStateInternal());
+		}
+
+		/// The local state set via `InitLocalInput::SetLocalState`, private to this thread.
+		/// @throws InvalidInputException When none was set.
+		template <class T>
+		auto GetLocalState() const -> T & {
+			return *static_cast<T *>(GetLocalStateInternal());
+		}
+
+		/// The user data set via `Operator::SetUserData`.
+		/// @throws InvalidInputException When none was set.
+		template <class T>
+		auto GetUserData() const -> T & {
+			return *static_cast<T *>(GetUserDataInternal());
+		}
+
+		/// The input chunk. After a `Result::HAVE_MORE_OUTPUT` it is the same chunk as before. Its vectors may be in
+		/// any layout: `Vector::Flatten` one before reading it through `Vector::GetView` if needed.
+		/// @return A borrowed chunk the callback must not modify, valid only for the callback duration.
+		auto GetInputChunk() const -> DataChunk;
+
+		/// The chunk to write the rows this call produces into, with one vector per result column the function
+		/// declared. It starts out empty on every call: write the rows, then give the chunk its row count with
+		/// `Vector::SetSize` on its first vector. It holds at most as many rows as the engine's vector size.
+		/// @return A borrowed chunk, valid only for the callback duration.
+		auto GetOutputChunk() const -> DataChunk;
+
+		/// Reports whether the operator is done with the input chunk. Defaults to `Result::NEED_MORE_INPUT`.
+		auto SetResult(Result result) -> void;
+
+		/// The execution context. Borrowed, valid only for the callback duration.
+		auto GetContext() -> Context &;
+
+	private:
+		ExecInput(void *args, void *context) : args(args), context(detail::HandleFactory::Make<Context>(context)) {
+		}
+
+		void *args;
+		Context context;
+
+		void *GetBindDataInternal() const;
+		void *GetGlobalStateInternal() const;
+		void *GetLocalStateInternal() const;
+		void *GetUserDataInternal() const;
+	};
+
+	/// What the finalize callback works with. Borrowed, valid only for the callback duration.
+	class FinalizeInput {
+		friend detail::HandleFactory;
+
+	public:
+		/// The bind data set via `TableFunction::BindInput::SetBindData`.
+		/// @throws InvalidInputException When none was set.
+		template <class T>
+		auto GetBindData() const -> const T & {
+			return *static_cast<const T *>(GetBindDataInternal());
+		}
+
+		/// The global state set via `InitGlobalInput::SetGlobalState`. Shared with every other thread.
+		/// @throws InvalidInputException When none was set.
+		template <class T>
+		auto GetGlobalState() const -> T & {
+			return *static_cast<T *>(GetGlobalStateInternal());
+		}
+
+		/// The local state set via `InitLocalInput::SetLocalState`, private to this thread.
+		/// @throws InvalidInputException When none was set.
+		template <class T>
+		auto GetLocalState() const -> T & {
+			return *static_cast<T *>(GetLocalStateInternal());
+		}
+
+		/// The user data set via `Operator::SetUserData`.
+		/// @throws InvalidInputException When none was set.
+		template <class T>
+		auto GetUserData() const -> T & {
+			return *static_cast<T *>(GetUserDataInternal());
+		}
+
+		/// The chunk to write the held-back rows into; laid out like `ExecInput::GetOutputChunk`.
+		/// @return A borrowed chunk, valid only for the callback duration.
+		auto GetOutputChunk() const -> DataChunk;
+
+		/// Reports whether the callback has more output after this call. Defaults to false: the operator is done on
+		/// this thread. With true, the engine calls the finalize callback again once it consumed the output.
+		auto SetHaveMoreOutput(bool have_more_output) -> void;
+
+		/// The execution context. Borrowed, valid only for the callback duration.
+		auto GetContext() -> Context &;
+
+	private:
+		FinalizeInput(void *args, void *context) : args(args), context(detail::HandleFactory::Make<Context>(context)) {
+		}
+
+		void *args;
+		Context context;
+
+		void *GetBindDataInternal() const;
+		void *GetGlobalStateInternal() const;
+		void *GetLocalStateInternal() const;
 		void *GetUserDataInternal() const;
 	};
 };
@@ -5575,7 +6167,7 @@ public:
 	/// any callback via the inputs' `GetUserData<T>`. Consumed by registration: set it again before
 	/// re-registering.
 	template <class T, class... ARGS>
-	auto SetUserData(ARGS &&... args) & -> CopyFunction & {
+	auto SetUserData(ARGS &&...args) & -> CopyFunction & {
 		auto ptr = new T(std::forward<ARGS>(args)...);
 		SetUserDataInternal(ptr, detail::TypedDelete<T>);
 		return *this;
@@ -5600,6 +6192,8 @@ private:
 	//! Moves what the callbacks need into the C handle, right before it is registered.
 	auto PrepareRegistration() -> void;
 
+	auto DataSourceHandle() -> void *;
+
 	auto SetUserDataInternal(void *data, void (*destructor)(void *)) -> void;
 
 	CopyToBindCallback copy_to_bind_callback = nullptr;
@@ -5615,6 +6209,8 @@ private:
 	CopyFromExecCallback copy_from_exec_callback = nullptr;
 	CopyFromProgressCallback copy_from_progress_callback = nullptr;
 	detail::UserData user_data;
+	//! The data source the COPY FROM side scans with, which holds the callbacks of the scan
+	std::shared_ptr<void> data_source;
 
 public:
 	/// What the `COPY ... TO` bind callback works with. Borrowed, valid only for the callback duration.
@@ -5626,7 +6222,7 @@ public:
 		/// callback via `GetBindData<T>`. The engine compares bind data when it compares statements: by `operator==`
 		/// when `T` has one, by identity otherwise.
 		template <class T, class... ARGS>
-		void SetBindData(ARGS &&... args) {
+		void SetBindData(ARGS &&...args) {
 			auto ptr = new T(std::forward<ARGS>(args)...);
 			SetBindDataInternal(ptr, detail::SelectEquals<T>(), detail::TypedDelete<T>);
 		}
@@ -5735,7 +6331,7 @@ public:
 		/// finalize callbacks of that file via `GetInitData<T>`. Batches may be prepared on several threads at once, so
 		/// the batch callback must synchronize its own access to it.
 		template <class T, class... ARGS>
-		void SetInitData(ARGS &&... args) {
+		void SetInitData(ARGS &&...args) {
 			auto ptr = new T(std::forward<ARGS>(args)...);
 			SetInitDataInternal(ptr, detail::TypedDelete<T>);
 		}
@@ -5782,7 +6378,7 @@ public:
 		/// Constructs batch data of type `T`: the prepared form of the batch, handed to the flush callback via
 		/// `CopyToFlushInput::GetBatchData<T>` and freed once the batch has been flushed.
 		template <class T, class... ARGS>
-		void SetBatchData(ARGS &&... args) {
+		void SetBatchData(ARGS &&...args) {
 			auto ptr = new T(std::forward<ARGS>(args)...);
 			SetBatchDataInternal(ptr, detail::TypedDelete<T>);
 		}
@@ -5982,7 +6578,7 @@ public:
 		/// `COPY ... FROM` callback via `GetBindData<T>`. The engine compares bind data when it compares statements:
 		/// by `operator==` when `T` has one, by identity otherwise.
 		template <class T, class... ARGS>
-		void SetBindData(ARGS &&... args) {
+		void SetBindData(ARGS &&...args) {
 			auto ptr = new T(std::forward<ARGS>(args)...);
 			SetBindDataInternal(ptr, detail::SelectEquals<T>(), detail::TypedDelete<T>);
 		}
@@ -6057,7 +6653,7 @@ public:
 		/// init, exec and progress callbacks. Since every thread sees the same object, the function must synchronize
 		/// its own access to it.
 		template <class T, class... ARGS>
-		void SetGlobalState(ARGS &&... args) {
+		void SetGlobalState(ARGS &&...args) {
 			auto ptr = new T(std::forward<ARGS>(args)...);
 			SetGlobalStateInternal(ptr, detail::TypedDelete<T>);
 		}
@@ -6105,7 +6701,7 @@ public:
 		/// Constructs local state of type `T`, owned by this reading thread and readable from the exec callback via
 		/// `CopyFromExecInput::GetLocalState<T>`. No other thread observes it, so it needs no synchronization.
 		template <class T, class... ARGS>
-		void SetLocalState(ARGS &&... args) {
+		void SetLocalState(ARGS &&...args) {
 			auto ptr = new T(std::forward<ARGS>(args)...);
 			SetLocalStateInternal(ptr, detail::TypedDelete<T>);
 		}
@@ -6186,9 +6782,32 @@ public:
 		/// The chunk to write the next batch of rows into, with one vector per column reported by
 		/// `CopyFromBindInput::GetColumnCount`. It starts out empty on every invocation: write the rows, then give the
 		/// batch its row count with `Vector::SetSize` on the chunk's first vector, which the engine propagates to the
-		/// others. Leaving it empty ends the read.
+		/// others. Leaving it empty ends the read, unless the invocation declares otherwise with `SetResult` or
+		/// `AddTask`.
 		/// @return A borrowed chunk, valid only for the callback duration.
 		auto GetOutputChunk() const -> DataChunk;
+
+		/// Declares what this invocation leaves the scan in, see `ScanResult`. Checked when the callback returns:
+		/// a result that does not fit the batch fails the query. Unstable API.
+		auto SetResult(ScanResult result) -> void {
+			detail::SetScanResult(args, result);
+		}
+
+		/// Adds a task to run before the scan goes on, and makes the result of this invocation `ScanResult::BLOCKED`.
+		/// The engine runs the tasks on its scheduler, or one after the other on the calling thread when the scan runs
+		/// synchronously, then invokes the exec callback again, possibly on another thread. A task runs once, cannot
+		/// reach this input, and must not touch the state of the scan that other threads write unsynchronized. An
+		/// exception it throws fails the query. Unstable API.
+		auto AddTask(std::function<void()> task) -> void {
+			detail::AddScanTask(args, std::move(task));
+		}
+
+		/// Ends this invocation without ending the scan, by blocking it on a task that does nothing: for a callback
+		/// that works long without producing rows, e.g. one generating data into tables, which hands the thread back
+		/// to the engine between steps and so keeps the progress observable. Unstable API.
+		auto Yield() -> void {
+			AddTask([] {});
+		}
 
 		/// The execution context. Borrowed, valid only for the callback duration.
 		auto GetContext() -> Context &;
@@ -6257,7 +6876,7 @@ public:
 };
 
 //----------------------------------------------------------------------------------------------------------------------
-// Cast Function
+// Cast Mode
 //----------------------------------------------------------------------------------------------------------------------
 
 /// The mode a cast runs in, which decides what a conversion failure means.
@@ -6271,24 +6890,18 @@ enum class CastMode : uint8_t {
 
 /// A user-defined cast between two types, built up with the setters and made live with `Connection::Register` or
 /// `Extension::Register`. Create one through a `Factory` of the database it will be registered in, describe it (source
-/// type, target type, exec callback), then register it with `Connection::Register` or `Extension::Register`. The
-/// function object may be destroyed after registration; the registered cast lives on.
+/// type, target type, the scalar functions), then register it. The function object may be destroyed after
+/// registration; the registered cast lives on.
 ///
 /// A cast is keyed by its (source, target) type pair rather than by a name, and is reached from SQL through CAST and
 /// TRY_CAST -- and, when it declares a non-negative implicit cast cost, through the binder converting argument types
-/// on its own. The exec callback converts a whole batch at a time; whether a per-row failure aborts the query or
-/// becomes a NULL follows from `ExecInput::GetMode`.
+/// on its own. A cast has no callbacks of its own: it is executed by two scalar functions of one parameter, one for
+/// CAST and one for TRY_CAST, so their bind, init and exec callbacks, bind and init data, user data and stability all
+/// apply to the cast.
 class CastFunction final : public detail::Handle<CastFunction> {
 	friend detail::HandleFactory;
-	friend class Connection;
-	friend class Extension;
 
 public:
-	class ExecInput;
-
-	/// Called for every batch of values; must fill the output vector. Required.
-	using ExecCallback = void (*)(ExecInput &input);
-
 	CastFunction(CastFunction &&) noexcept = default;
 	CastFunction &operator=(CastFunction &&) noexcept = default;
 
@@ -6311,68 +6924,28 @@ public:
 	/// @param cost The cost, or a negative value to disable implicit casting.
 	auto SetImplicitCastCost(int64_t cost) & -> CastFunction &;
 
-	/// Constructs user data of type `T`, carried by the registered cast and freed at engine teardown; read it from the
-	/// exec callback via `ExecInput::GetUserData<T>`. Consumed by registration: set it again before
-	/// re-registering.
-	template <class T, class... ARGS>
-	auto SetUserData(ARGS &&... args) & -> CastFunction & {
-		auto ptr = new T(std::forward<ARGS>(args)...);
-		SetUserDataInternal(ptr, detail::TypedDelete<T>);
-		return *this;
-	}
+	/// Sets the scalar function that implements CAST. It must take exactly one parameter, of the source type, return
+	/// the target type, and have no resolve types callback. Throwing for a row that does not convert aborts the query.
+	/// The scalar function is copied: it may be adjusted or destroyed afterwards without affecting the cast, but user
+	/// data set via its `SetUserData` is consumed by an accepted function, so give CAST and TRY_CAST an object each.
+	/// Neither can declare a collation handling other than the default. A refused function is left as it was. Their
+	/// bind callbacks cannot call `BindInput::ReplaceCall`: binding the cast then fails.
+	/// @throws InvalidInputException When the scalar function does not have the shape of a cast.
+	auto SetFunction(ScalarFunction &function) & -> CastFunction &;
 
-	auto SetExecCallback(ExecCallback callback) & -> CastFunction &;
+	/// Sets the scalar function that implements TRY_CAST, with the same shape as the one of `SetFunction`, which it
+	/// may share its exec callback with. It writes NULL for each row that does not convert and throws once the batch
+	/// is written: the exception is swallowed, the rows written stay, and the cast reports that not every row
+	/// converted. It runs once per batch, also when it throws: a row not yet written when it throws holds the zero
+	/// value of the result type: zero, an empty string or list, a BIT or BIGNUM of 0, the first member of a non-empty
+	/// ENUM, an empty point, a VARIANT holding 0, or a UNION holding the zero value of its first member. Every other
+	/// type, such as a DECIMAL wider than 38 digits, GEOGRAPHY, TYPE or an ENUM without members, starts out NULL: the
+	/// function marks each row of it it writes valid.
+	/// @throws InvalidInputException When the scalar function does not have the shape of a cast.
+	auto SetTryFunction(ScalarFunction &function) & -> CastFunction &;
 
 private:
 	explicit CastFunction(void *impl);
-	//! Moves what the callbacks need into the C handle, right before it is registered.
-	auto PrepareRegistration() -> void;
-
-	auto SetUserDataInternal(void *data, void (*destructor)(void *)) -> void;
-
-	ExecCallback exec_callback = nullptr;
-	detail::UserData user_data;
-
-public:
-	/// What the exec callback works with. Borrowed, valid only for the callback duration.
-	class ExecInput {
-		friend detail::HandleFactory;
-
-	public:
-		/// The user data set via `CastFunction::SetUserData`.
-		/// @throws InvalidInputException When none was set.
-		template <class T>
-		auto GetUserData() const -> T & {
-			return *static_cast<T *>(GetUserDataInternal());
-		}
-
-		/// How many rows this execution must convert: the callback writes exactly this many entries to the output
-		/// vector. May be less than a full vector; a constant input is converted as a single row and the engine
-		/// expands the result.
-		auto GetRowCount() const -> idx_t;
-
-		/// The input vector holding the values to convert.
-		auto GetInput() const -> Vector;
-
-		/// The output vector to fill.
-		auto GetOutput() const -> Vector;
-
-		/// The mode this cast runs in. In `CastMode::TRY` a failed row should be left NULL rather than reported by
-		/// throwing.
-		auto GetMode() const -> CastMode;
-
-		/// The execution context. Borrowed, valid only for the callback duration.
-		auto GetContext() -> Context &;
-
-	private:
-		ExecInput(void *args, void *context) : args(args), context(detail::HandleFactory::Make<Context>(context)) {
-		}
-
-		void *args;
-		Context context;
-
-		void *GetUserDataInternal() const;
-	};
 };
 
 //----------------------------------------------------------------------------------------------------------------------
@@ -6441,7 +7014,7 @@ public:
 	/// Constructs user data of type `T`, carried by the registered pragma and freed at engine teardown; read it from
 	/// the callback via the input's `GetUserData<T>`. Consumed by registration: set it again before re-registering.
 	template <class T, class... ARGS>
-	auto SetUserData(ARGS &&... args) & -> PragmaFunction & {
+	auto SetUserData(ARGS &&...args) & -> PragmaFunction & {
 		auto ptr = new T(std::forward<ARGS>(args)...);
 		SetUserDataInternal(ptr, detail::TypedDelete<T>);
 		return *this;
@@ -6625,7 +7198,7 @@ public:
 	/// Constructs user data of type `T`, carried by the registered sink and freed at database teardown; read it
 	/// from the callbacks via `GetUserData<T>`. Consumed by registration.
 	template <class T, class... ARGS>
-	auto SetUserData(ARGS &&... args) & -> LogSink & {
+	auto SetUserData(ARGS &&...args) & -> LogSink & {
 		auto ptr = new T(std::forward<ARGS>(args)...);
 		SetUserDataInternal(ptr, detail::TypedDelete<T>);
 		return *this;
@@ -7130,7 +7703,7 @@ public:
 	/// Constructs user data of type `T`, carried by the registered scan and freed when its scope ends; read it from
 	/// the callback via `Input::GetUserData<T>`. Consumed by registration.
 	template <class T, class... ARGS>
-	auto SetUserData(ARGS &&... args) & -> ReplacementScan & {
+	auto SetUserData(ARGS &&...args) & -> ReplacementScan & {
 		auto ptr = new T(std::forward<ARGS>(args)...);
 		SetUserDataInternal(ptr, detail::TypedDelete<T>);
 		return *this;
@@ -7571,3 +8144,12 @@ inline auto PreparedStatement::Execute(const std::vector<NamedParam> &parameters
 
 } // namespace cxx
 } // namespace duckdb
+
+#ifdef DUCKDB_CPP_RESTORE_DELETE_MACRO
+#pragma pop_macro("DELETE")
+#undef DUCKDB_CPP_RESTORE_DELETE_MACRO
+#endif
+#ifdef DUCKDB_CPP_RESTORE_IGNORE_MACRO
+#pragma pop_macro("IGNORE")
+#undef DUCKDB_CPP_RESTORE_IGNORE_MACRO
+#endif
