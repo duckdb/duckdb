@@ -505,6 +505,24 @@ SELECT bool_and(bloom_filter_excludes) FROM parquet_bloom_probe('{TEST_DIR}/disj
 ----
 true
 
+# Folding a much larger first filter leaves it nearly full, so the overlap can't be measured and the filters stay.
+statement ok
+COPY (
+ SELECT CASE WHEN i < 16384 THEN md5(i::VARCHAR) ELSE md5((1000000 + (i // 16384) * 100000 + i % 1024)::VARCHAR) END AS k
+ FROM range(16384 * 9) t(i)
+) TO '{TEST_DIR}/disjoint-small.parquet' (FORMAT PARQUET, ROW_GROUP_SIZE 16384, DICTIONARY_SIZE_LIMIT 0)
+
+query I
+SELECT count(bloom_filter_length) FROM parquet_metadata('{TEST_DIR}/disjoint-small.parquet')
+----
+9
+
+query I
+SELECT count(*) FILTER (bloom_filter_excludes)
+FROM parquet_bloom_probe('{TEST_DIR}/disjoint-small.parquet', 'k', md5('-1'))
+----
+9
+
 statement ok
 COPY (SELECT md5((i % 16384)::VARCHAR) AS k FROM range(32768) t(i)) TO '{TEST_DIR}/identical.parquet'
 (FORMAT PARQUET, ROW_GROUP_SIZE 16384, DICTIONARY_SIZE_LIMIT 0)

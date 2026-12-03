@@ -1360,6 +1360,13 @@ double ParquetBloomFilter::SharedValueRatio(const ParquetBloomFilter &other) con
 	if (our_bits == 0 || union_bits == bits) {
 		return 0;
 	}
+	// with too few unset bits left in the other filter, disjoint values look shared; treat them as not shared
+	static constexpr double MIN_EXPECTED_NEW_BITS = 64;
+	const auto expected_new_bits = LossyNumericCast<double>(bits - their_bits) * LossyNumericCast<double>(our_bits) /
+	                               LossyNumericCast<double>(bits);
+	if (expected_new_bits < MIN_EXPECTED_NEW_BITS) {
+		return 0;
+	}
 	const auto values = EstimateValueCount(our_bits, bits);
 	const auto shared = values + EstimateValueCount(their_bits, bits) - EstimateValueCount(union_bits, bits);
 	return MaxValue<double>(shared / values, 0);
