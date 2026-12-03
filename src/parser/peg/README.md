@@ -180,7 +180,7 @@ regenerating. Without `--write` it prints what would be generated instead of mod
 | `src/include/duckdb/parser/peg/inlined_grammar.hpp` | `inline_grammar.py` | C++ header: `const unsigned char INLINED_PEG_GRAMMAR[]` |
 | `src/include/duckdb/parser/peg/inlined_recovery_grammar.hpp` | `inline_grammar.py` | C++ header: the recovery rules, parsed and checked, as constant tables (`INLINED_RECOVERY_RULES[]`, ...) |
 | `src/parser/peg/grammar/recovery/recovery.lock` | `inline_grammar.py` | The grammar rules each recovery rule refers to, with the fingerprints they were checked against, and the reverse index (see "Changing the grammar") |
-| `test/include/recovery_rule_cases.hpp` | `inline_grammar.py` | The `# fires:` / `# valid:` statements of the recovery rules, for `test/api/test_grammar_extension.cpp` |
+| `test/include/recovery_rule_cases.hpp` | `inline_grammar.py` | The `# fires:` / `# valid:` / `# overlaps:` statements of the recovery rules, for `test/api/test_grammar_extension.cpp` and `test/api/test_recovery_rule_overlap.cpp` |
 | `src/parser/peg/keyword_map.cpp` | `inline_grammar.py` | C++ keyword category lookup maps |
 | `src/parser/peg/transformer/transform_generated_trampoline.cpp` | `generate_transformer_trampoline.py` | `Initialize*`/`Finalize*` transform processes and the frame-ops registration table |
 | `src/include/duckdb/parser/peg/transformer/peg_transformer.hpp` | `generate_transformer_trampoline.py` | Declarations between the `GENERATED TRANSFORM RESULT TYPES` and `GENERATED TRAMPOLINE RULES` markers |
@@ -566,6 +566,8 @@ no generic repair explains the failure.
   that has no parameter, uses `@`, `^`, `name:` or `{name}` wrongly, defines a name twice, or lacks its `# fires:`
   or `# valid:` line. It adds the rule to `recovery.lock` (see "Changing the grammar").
 - Write `# fires:` and `# valid:` above the rule: the statement the rule is for, and the valid way to write it.
+- Run the test "No recovery rule matches inside any statement of the tests": the pattern must not match inside a
+  statement that parses (see "What a rule must not match" under "Changing the grammar").
 - Add a case to `test/sql/parser/recovery_rules/` for each rule. For a rule with a replacement, use tables and
   columns of the schema in `test/api/test_grammar_extension.cpp`, so that the suggested statement binds. Add a case with
   the statement that is meant to `test/sql/parser/syntax_error_equivalence.test`; a replacement that is not what
@@ -592,6 +594,8 @@ grammar changes, the recovery rules that depend on the change have to be looked 
 | `Statement` or `Expression` was renamed | Generation: `the grammar has no rule 'Statement'` | Change the name in `SPECIAL_RULES` of `inline_grammar.py` |
 | The grammar now accepts what a recovery rule calls a mistake | Test: `` `...` parses: the rule describes a statement that is valid `` | Remove the rule, or change it and its `# fires:` statement to what is still a mistake |
 | A recovery rule no longer gives its message for its statement, or the valid form no longer parses | Test: `does not get the message of the rule`, `the valid form ... does not parse` | Change the rule or its statements |
+| The pattern of a recovery rule matches inside a statement that parses (a new rule, a changed pattern, or new syntax in the grammar) | Test: `X matches in statements that parse: 1 shape(s) that no '# overlaps:' line above the rule accounts for`, with the tokens and the statement | Give the pattern the context that tells the mistake from the valid form (see "What a rule must not match") |
+| A rule no longer matches in a statement it lists as `# overlaps:` | Test: `the rule does not match in the statement of '# overlaps: ...': remove the line` | Remove the line |
 
 **The lock file.** `grammar/recovery/recovery.lock` has one line per recovery rule under `[stamps]`: the grammar rules
 it refers to, each with a fingerprint of its definition as of the last time the recovery rule was checked against
@@ -655,6 +659,65 @@ and the test "Every recovery rule fires on its statement and the valid form of i
 statement parses (the grammar accepts it now: the rule is dead and its message is wrong), if it gets the message of
 another rule or of none, or if a `# valid:` statement does not parse. The statements are only parsed, so their
 tables do not have to exist.
+
+**What a rule must not match.** The grammar and the recovery rules are two descriptions of the same language: what
+the grammar accepts, no recovery rule may call a mistake. A recovery rule is only asked when a statement fails, so a
+rule whose pattern also matches valid syntax is silent as long as the statement parses, and wrong as soon as a
+statement fails for another reason on a token of that match: the user is then told that a valid part of the
+statement is the mistake. `# fires:` and `# valid:` cannot show that, they are one statement each. Two tests in
+`test/api/test_recovery_rule_overlap.cpp` search for it, in both directions:
+
+- *From the grammar.* Statements that parse are searched for matches of every rule, with the search a syntax error
+  runs (`PEGSyntaxError::MatchRecoveryRules`: the same matchers, for every token as the failing one). A rule
+  *matches* when its whole pattern - context, then span - matches a range of tokens of the statement and the span is
+  not empty (a `^` rule: when it matches at all). The statements are the `# valid:` statements of all rules, the
+  TPC-H and TPC-DS queries, the `statement ok` and `query` statements of the tests under `test/`, and statements
+  derived from the grammar itself: random derivations of `Statement`, `SimpleSelect` and `Expression` with a fixed
+  seed, of which those that the parser accepts are kept. The derivations reach syntax no test uses.
+- *From the rule.* Sentences are derived from the pattern of each rule - the smallest, one for every branch of the
+  pattern, and random ones - and put where the rule matches in its `# fires:` statement. A sentence that makes the
+  statement parse is a match in valid syntax. Otherwise a recovery rule has to answer: the rule itself, or one that
+  outranks it. What else happened is in the report (below), for instance that the parser only failed behind the
+  match, so that the rule did not get to answer.
+
+A match that is found fails the test, with the rule, the matched tokens and the statement. Change the pattern so
+that it needs what tells the mistake from the valid form: more context in front of the span, or a narrower span. If
+the match is no defect - the rule is right to match there, because the valid form and the mistake only differ in
+what follows - the rule says so in a line directly above it:
+
+```
+# overlaps: SELECT 42 IS UNKNOWN -- <why the rule may match here>
+IsWithValue <- ...
+```
+
+The statement has to parse and the rule has to match in it. The `# overlaps:` lines of a rule are the complete list
+of the ways it may match in statements that parse. The ways are told apart by the *shape* of the matched tokens
+(names, numbers and strings count as the same), so one line stands for every statement with that shape. A match of
+another shape fails the test, and so does a line that the rule no longer matches in: the list cannot grow stale.
+`# overlaps: * -- <reason>` next to at least one such line accepts every match of the rule; it is for a rule that
+matches in more ways than can be listed, which says that the pattern is too wide.
+
+A reason that starts with `pending:` marks a match that is a known defect of the rule and still has to be resolved;
+the rest of the reason says what the rule matches. `inline_grammar.py --no-pending-overlaps` fails as long as there
+is such a line and lists the rules. New rules should not add any.
+
+The generator has a small check of its own that needs no build: a rule whose pattern is only literals (`@ ':='`),
+where a rule of the grammar has the same literals next to one another in one alternative, fails generation unless it
+has an `# overlaps:` line. Rules that start with `^` are not looked at.
+
+"No recovery rule matches inside a statement that parses" runs with the other tests of the parser
+(`"[grammar_extension]"`) and takes about a second: one in sixteen statements of the tests, 1000 derivations of each
+kind, three random sentences per rule. "No recovery rule matches inside any statement of the tests" is the same
+with all statements, 30000 derivations and 20 sentences per rule; it is a hidden test (`[.]`), run by name or with
+the slow tests (`make alltest_release_tag`). After a change of the grammar or of a recovery rule, run it once:
+
+```
+RECOVERY_RULE_OVERLAP_REPORT=overlap.txt build/release/test/run "No recovery rule matches inside any statement of the tests"
+```
+
+With `RECOVERY_RULE_OVERLAP_REPORT` the tests write everything they found to that file: what was searched, every
+rule that matches with its shapes and examples, the matches as `# overlaps:` lines, and what became of the
+sentences of each rule.
 
 The checks of the generator are tested by `scripts/ci/test_recovery_rule_alignment.py`, which runs the generator on
 a grammar of a few rules and changes a rule under a recovery rule; `make test_ci` runs it with the other tests of
