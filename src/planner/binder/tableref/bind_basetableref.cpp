@@ -143,6 +143,20 @@ void Binder::SetSearchPath(Catalog &catalog, const vector<Identifier> &schema_pa
 	entry_retriever.SetSearchPath(std::move(search_path));
 }
 
+void Binder::SetTriggerBodySearchPath(const TableCatalogEntry &table) {
+	auto &catalog = Catalog::GetCatalog(context, table.ParentCatalog().GetName());
+	auto search_path = GetSearchPath(catalog, table.ParentSchema().GetSchemaPath(), true);
+	entry_retriever.SetSearchPath(std::move(search_path));
+}
+
+void Binder::SetTriggerBodySearchPath(QueryNode &node) {
+	auto &body_tables = global_binder_state->trigger_body_tables;
+	auto entry = body_tables.find(node);
+	if (entry != body_tables.end()) {
+		SetTriggerBodySearchPath(entry->second.get());
+	}
+}
+
 BoundStatement Binder::Bind(BaseTableRef &ref) {
 	QueryErrorContext error_context(ref.query_location);
 	// CTEs and views are also referred to using BaseTableRefs, hence need to distinguish here

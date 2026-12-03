@@ -232,6 +232,9 @@ struct GlobalBinderState {
 	//! table order, under which the captured OLD image is exposed via SQL aliases. Only populated for capture
 	//! requests presented through a CTE; a consumer that reads the OLD image directly leaves it absent.
 	reference_map_t<QueryNode, vector<Identifier>> trigger_old_capture_cte_names;
+	//! Generated statement-trigger body nodes and the table their trigger is on, keyed by node identity. A body binds
+	//! with the search path of that table, like a view does with the one it is stored in.
+	reference_map_t<QueryNode, const_reference<TableCatalogEntry>> trigger_body_tables;
 	//! Set during CREATE TRIGGER body validation to detect self-recursive writes
 	optional_ptr<TableCatalogEntry> trigger_creation_table;
 	//! Name of the trigger being created (for error messages)
@@ -461,6 +464,10 @@ public:
 
 	void SetSearchPath(Catalog &catalog, const vector<Identifier> &schema_path);
 	void SetSearchPath(Catalog &catalog, const Identifier &schema);
+	//! Look into the catalog and schema of the trigger's table first when binding the trigger body
+	void SetTriggerBodySearchPath(const TableCatalogEntry &table);
+	//! Same, if the node is a generated statement-trigger body
+	void SetTriggerBodySearchPath(QueryNode &node);
 
 	void BindDefaultValue(const ColumnDefinition &column, vector<unique_ptr<Expression>> &bound_defaults,
 	                      const string &catalog = "", const vector<Identifier> &schema_path = {});

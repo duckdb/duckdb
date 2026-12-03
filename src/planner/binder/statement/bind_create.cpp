@@ -842,10 +842,17 @@ SchemaCatalogEntry &Binder::BindCreateTriggerInfo(CreateTriggerInfo &create_trig
 		    "Mixing FOR EACH STATEMENT and FOR EACH ROW triggers on the same table is not yet supported");
 	}
 
+	// references to the table's own catalog are resolved through the body's search path anyway - drop the qualifier
+	// so the trigger keeps working when the database is attached under a different alias
+	if (!create_trigger_info.temporary) {
+		RemotePushdownOptimizer::StripCatalogName(*create_trigger_info.trigger_action, catalog.GetName());
+	}
+
 	// Validate the trigger body using an isolated binder (own GlobalBinderState).
 	// Set up trigger_expanded_tables to match runtime behavior.
 	// Set up trigger_creation_table to detect recursive triggers during the validation.
 	auto validation_binder = Binder::CreateBinder(context);
+	validation_binder->SetTriggerBodySearchPath(table);
 	validation_binder->global_binder_state->trigger_expanded_tables.insert(table);
 	validation_binder->global_binder_state->trigger_creation_table = &table;
 	validation_binder->global_binder_state->trigger_creation_name = create_trigger_info.GetTriggerName();

@@ -452,10 +452,19 @@ BoundStatement Binder::ExpandTriggers(QueryNode &node, TableCatalogEntry &table,
 		global_binder_state->trigger_old_capture.insert(*capture_base);
 		global_binder_state->trigger_old_capture_cte_names[*capture_base] = old_capture_names;
 	}
+	// Every other CTE of the chain is a trigger body
+	for (auto &cte : outer->cte_map.map) {
+		if (cte.first != base_cte_name) {
+			global_binder_state->trigger_body_tables.emplace(*cte.second->query_node, table);
+		}
+	}
 	auto chain = Bind(*outer);
 	if (capture_base) {
 		global_binder_state->trigger_old_capture.erase(*capture_base);
 		global_binder_state->trigger_old_capture_cte_names.erase(*capture_base);
+	}
+	for (auto &cte : outer->cte_map.map) {
+		global_binder_state->trigger_body_tables.erase(*cte.second->query_node);
 	}
 
 	if (!has_returning) {
@@ -673,6 +682,7 @@ BoundStatement Binder::ExpandRowTriggers(QueryNode &node, vector<unique_ptr<Pars
 		auto &trigger = triggers[i].get();
 
 		auto child_binder = Binder::CreateBinder(context, this);
+		child_binder->SetTriggerBodySearchPath(table);
 		auto body_copy = trigger.trigger_action->Copy();
 		auto bound_body = child_binder->Bind(*body_copy);
 
