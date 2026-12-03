@@ -1749,7 +1749,7 @@ TEST_CASE("A replacement leaves the semicolon of the statement where it is", "[a
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(*con.Query("CREATE TABLE t(a INTEGER, b INTEGER)"));
-	// the last element of the rule (the end of the predicate) matches the semicolon, which is not text to write
+	// the rule requires the end of the predicate behind the part it replaces: the semicolon matches it and stays
 	auto hint = GetSyntaxHint(con, "SELECT a FROM t WHERE a IS NULL NOT;");
 	REQUIRE(hint.recovery_rule == "IsNullNot");
 	// the suggested statement is the statement without its semicolon, which stays in the query text
@@ -2011,7 +2011,7 @@ TEST_CASE("The matchers of recovery rules share no packrat id with the matchers 
 	    {nested_with + " SELECT * FROM c JOIN " + joined + " USING (a) JOIN c AS c2", "JoinWithoutCondition"},
 	    {nested_with + " COPY (SELECT * FROM c JOIN " + joined + " USING (a)) TO 'file'", "CteBeforeOtherStatement"},
 	    {nested_with + ", e AS (SELECT * FROM c JOIN " + joined + " USING (a))", "CteWithoutStatement"},
-	    {"SELECT * FROM c JOIN " + joined + " USING (a) CROSS JOIN (" + nested_with + " SELECT a FROM c) ON true",
+	    {"SELECT * FROM " + joined + " CROSS JOIN (" + nested_with + " SELECT a FROM c) ON true",
 	     "CrossJoinWithCondition"},
 	};
 	auto check_cases = [&]() {
@@ -2437,7 +2437,7 @@ TEST_CASE("A repair that is one of several or may change what the statement mean
 	    // a clause that fits in two places and means something else in each is not moved
 	    {"INSERT INTO t SELECT a FROM u ON CONFLICT (a) DO NOTHING WHERE a > 1", "WHERE must come before DO"},
 	    // the value of an option is not a column or a table: quoting is not mentioned
-	    {"SET x = on", "Expected an expression"},
+	    {"SET x = on", "ON is a keyword and not a value: a setting is switched on with true and off with false"},
 	    {"SET threads TO all", "Expected an expression"},
 	};
 	for (auto &test_case : described) {

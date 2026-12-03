@@ -21,7 +21,7 @@ ORDER BY must come before LIMIT
 statement error
 SELECT a FROM t GROUP BY a HAVING count(*) > 1 WHERE a > 1
 ----
-WHERE filters rows and must come before GROUP BY; HAVING filters groups after aggregation, write WHERE a > 1 GROUP BY a HAVING count(*) > 1
+WHERE filters rows and comes before GROUP BY; a condition on the groups, such as one on an aggregate, goes in HAVING, after GROUP BY
 
 statement error
 SELECT (SELECT b FROM u ORDER BY b WHERE b > 1) FROM t
@@ -511,4 +511,4 @@ SELECT a FROM t UNION SELECT a FROM t LIMIT 3 WHERE a > 1
 statement error
 SET x = on
 ----
-<REGEX>:(?s).*syntax error at or near "on"\nExpected an expression\n\nLINE 1:.*
+<REGEX>:(?s).*syntax error at or near "on"\nON is a keyword and not a value: a setting is switched on with true and off with false\n\nLINE 1:.*

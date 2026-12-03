@@ -21,22 +21,23 @@ SELECT TOP 10 * FROM t
 ----
 syntax error at or near "TOP"
 
-# {n} in a message is the text that the n-th element of the pattern matched
+# {name} in a replacement is the text that the element of that name matched
 statement error
 SELECT * FROM t LIMIT 5, 10
 ----
-LIMIT offset, count is not supported, write LIMIT 10 OFFSET 5
+LIMIT offset, count is not supported: the offset follows the count, after OFFSET, write LIMIT 10 OFFSET 5
 
+# a rule without a replacement describes the mistake: no text of the statement is repeated in the message
 statement error
 SELECT a FROM t WHERE a BETWEEN b + 1, 2 * b
 ----
-the bounds of BETWEEN are joined by AND, write BETWEEN b + 1 AND 2 * b
+the bounds of BETWEEN are joined by AND: BETWEEN lower AND upper
 
 # of the rules that apply, the one that matched the most tokens wins
 statement error
 SELECT TOP 10 PERCENT a FROM t
 ----
-TOP ... PERCENT is not supported: LIMIT 10% at the end of the query limits the share of rows, and rounds a fraction of a row down where TOP ... PERCENT rounds it up
+TOP ... PERCENT is not supported: LIMIT n% at the end of the query limits the share of rows, and rounds a fraction of a row down where TOP ... PERCENT rounds it up
 
 statement error
 SELECT TOP 10 WITH TIES a FROM t ORDER BY a
@@ -71,11 +72,11 @@ SELECT 1 SELECT 2
 ----
 two statements must be separated by a semicolon (;)
 
-# where a replacement is not equivalent, the message says so instead of naming a single fix
+# where the user has to choose between two meanings, the message names both and no fix is suggested
 statement error
 SELECT a, count(*) FROM t GROUP BY a WHERE b > 1
 ----
-WHERE filters rows and must come before GROUP BY; HAVING filters groups after aggregation, write WHERE b > 1 GROUP BY a (or write HAVING b > 1)
+WHERE filters rows and comes before GROUP BY; a condition on the groups, such as one on an aggregate, goes in HAVING, after GROUP BY
 
 statement error
 INSERT INTO t VALUES 1, 2
@@ -107,14 +108,14 @@ SELECT * FROM t WHERE a = 1 ORDR
 ----
 "ORDR" is not a keyword here; "ORDER" is spelled alike
 
-# an element of a rule that matches the end of the statement matches its semicolon, which is not text to write: the
-# replacement ends in front of it (the suggested statement is checked in test/api/test_grammar_extension.cpp)
+# what a rule requires behind the part it replaces (`&` in its span), here the end of the statement or its semicolon,
+# is not replaced (the suggested statement is checked in test/api/test_grammar_extension.cpp)
 statement error
 SELECT a FROM t WHERE a IS NULL NOT;
 ----
-<REGEX>:(?s).*NOT goes before NULL, write IS NOT NULL\n\nLINE 1:.*
+<REGEX>:(?s).*in a test for NULL the negation comes before NULL, write NOT NULL\n\nLINE 1:.*
 
 statement error
 SELECT a FROM t WHERE a IS NULL NOT ; SELECT 2
 ----
-<REGEX>:(?s).*NOT goes before NULL, write IS NOT NULL\n\nLINE 1:.*
+<REGEX>:(?s).*in a test for NULL the negation comes before NULL, write NOT NULL\n\nLINE 1:.*
