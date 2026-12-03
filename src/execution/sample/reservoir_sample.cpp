@@ -640,7 +640,8 @@ SelectionVectorHelper ReservoirSample::GetReplacementIndexesFast(idx_t sample_ch
 SelectionVectorHelper ReservoirSample::GetReplacementIndexesSlow(const idx_t sample_chunk_offset,
                                                                  const idx_t chunk_length) {
 	idx_t remaining = chunk_length;
-	std::unordered_map<idx_t, idx_t> ret_map;
+	// allocated on the first replacement, with room for every input row
+	SelectionVector ret_sel;
 	idx_t sample_chunk_index = 0;
 
 	idx_t base_offset = 0;
@@ -654,9 +655,10 @@ SelectionVectorHelper ReservoirSample::GetReplacementIndexesSlow(const idx_t sam
 			break;
 		}
 		// in this chunk! replace the element
-		// ret[index_in_new_chunk] = index_in_sample_chunk (the sample chunk offset will be applied later)
-		// D_ASSERT(sample_chunk_index == ret.size());
-		ret_map[base_offset + offset] = sample_chunk_index;
+		if (!ret_sel.IsSet()) {
+			ret_sel.Initialize(chunk_length);
+		}
+		ret_sel.set_index(sample_chunk_index, base_offset + offset);
 		double r2 = base_reservoir_sample->random.NextRandom32(base_reservoir_sample->min_weight_threshold, 1);
 		// replace element in our max_heap
 		// first get the top most pair
@@ -667,20 +669,15 @@ SelectionVectorHelper ReservoirSample::GetReplacementIndexesSlow(const idx_t sam
 		base_reservoir_sample->ReplaceElementWithIndex(index, r2, false);
 
 		sample_chunk_index += 1;
-		// shift the chunk forward
-		remaining -= offset;
-		base_offset += offset;
+		// resume after the replaced element, so the next gap starts at the following row
+		remaining -= offset + 1;
+		base_offset += offset + 1;
 	}
 
-	// create selection vector to return
-	SelectionVector ret_sel(ret_map.size());
 	D_ASSERT(sel_size == sample_count);
-	for (auto &kv : ret_map) {
-		ret_sel.set_index(kv.second, kv.first);
-	}
 	SelectionVectorHelper ret;
 	ret.sel = SelectionVector(ret_sel);
-	ret.size = static_cast<uint32_t>(ret_map.size());
+	ret.size = static_cast<uint32_t>(sample_chunk_index);
 	return ret;
 }
 

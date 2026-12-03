@@ -785,13 +785,19 @@ ParquetStatisticsUtils::TransformColumnStatistics(const ParquetColumnSchema &sch
 
 	// Otherwise, its a standard column with stats
 	auto &column_chunk = columns[schema.column_index];
-	if (!column_chunk.__isset.meta_data || !column_chunk.meta_data.__isset.statistics) {
-		// no stats present for row group
+	if (!column_chunk.__isset.meta_data) {
+		return nullptr;
+	}
+	const auto &metadata = column_chunk.meta_data;
+	const bool has_statistics = metadata.__isset.statistics ||
+	                            (type.id() == LogicalTypeId::GEOMETRY && metadata.__isset.geospatial_statistics &&
+	                             metadata.geospatial_statistics.__isset.bbox);
+	if (!has_statistics) {
 		return nullptr;
 	}
 	// every column whose chunk statistics become statistics of the scan gets here, whatever it is nested in
 	schema.ValidateNullCount(column_chunk);
-	auto &parquet_stats = column_chunk.meta_data.statistics;
+	auto &parquet_stats = metadata.statistics;
 	row_group_stats = TransformParquetStatistics(type, schema, parquet_stats, parquet_options,
 	                                             parquet_options.can_have_nan, &column_chunk);
 
@@ -801,7 +807,7 @@ ParquetStatisticsUtils::TransformColumnStatistics(const ParquetColumnSchema &sch
 		if (parquet_stats.__isset.null_count && parquet_stats.null_count == 0) {
 			row_group_stats->Set(StatsInfo::CANNOT_HAVE_NULL_VALUES);
 		}
-		if (parquet_stats.__isset.null_count && parquet_stats.null_count == column_chunk.meta_data.num_values) {
+		if (parquet_stats.__isset.null_count && parquet_stats.null_count == metadata.num_values) {
 			row_group_stats = BaseStatistics::CreateEmpty(type).ToUnique();
 			if (parquet_stats.null_count > 0) {
 				row_group_stats->Set(StatsInfo::CAN_HAVE_NULL_VALUES);
