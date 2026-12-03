@@ -245,8 +245,9 @@ FilterPropagateResult ExpressionFilter::CheckStatistics(ClientContext &context, 
 	return CheckExpressionStatistics(&context, *expr, stats);
 }
 
-static FilterPropagateResult CheckZonemapAgainstConstants(const BaseStatistics &stats, ExpressionType comparison_type,
-                                                          array_ptr<const Value> values) {
+FilterPropagateResult ExpressionFilter::CheckZonemapAgainstConstants(const BaseStatistics &stats,
+                                                                     ExpressionType comparison_type,
+                                                                     array_ptr<const Value> values) {
 	D_ASSERT(values.size() > 0);
 	switch (values[0].type().InternalType()) {
 	case PhysicalType::BOOL:
@@ -641,8 +642,8 @@ static FilterPropagateResult CheckComparisonStatistics(optional_ptr<ClientContex
 		return comparison_type == ExpressionType::COMPARE_DISTINCT_FROM ? FilterPropagateResult::FILTER_ALWAYS_TRUE
 		                                                                : FilterPropagateResult::FILTER_ALWAYS_FALSE;
 	}
-	auto result =
-	    CheckZonemapAgainstConstants(*filter_stats, comparison_type, array_ptr<const Value>(&comparison_constant, 1));
+	auto result = ExpressionFilter::CheckZonemapAgainstConstants(*filter_stats, comparison_type,
+	                                                             array_ptr<const Value>(&comparison_constant, 1));
 	if (filter_stats->CanHaveNull()) {
 		if (result == FilterPropagateResult::FILTER_ALWAYS_FALSE &&
 		    comparison_type != ExpressionType::COMPARE_DISTINCT_FROM) {
@@ -678,10 +679,10 @@ static FilterPropagateResult CheckBetweenStatistics(optional_ptr<ClientContext> 
 	if (!between_stats->CanHaveNoNull()) {
 		return FilterPropagateResult::FILTER_ALWAYS_FALSE;
 	}
-	auto lower_res = CheckZonemapAgainstConstants(*between_stats, BoundBetweenExpression::LowerComparisonType(between),
-	                                              array_ptr<const Value>(&lower_val, 1));
-	auto upper_res = CheckZonemapAgainstConstants(*between_stats, BoundBetweenExpression::UpperComparisonType(between),
-	                                              array_ptr<const Value>(&upper_val, 1));
+	auto lower_res = ExpressionFilter::CheckZonemapAgainstConstants(
+	    *between_stats, BoundBetweenExpression::LowerComparisonType(between), array_ptr<const Value>(&lower_val, 1));
+	auto upper_res = ExpressionFilter::CheckZonemapAgainstConstants(
+	    *between_stats, BoundBetweenExpression::UpperComparisonType(between), array_ptr<const Value>(&upper_val, 1));
 	if (between_stats->CanHaveNull()) {
 		if (lower_res == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
 		    upper_res == FilterPropagateResult::FILTER_ALWAYS_FALSE) {
@@ -819,7 +820,8 @@ static FilterPropagateResult CheckInOperatorStatistics(optional_ptr<ClientContex
 		return FilterPropagateResult::FILTER_ALWAYS_FALSE;
 	}
 	array_ptr<const Value> constants(values.data(), values.size());
-	auto result = CheckZonemapAgainstConstants(*filter_stats, ExpressionType::COMPARE_EQUAL, constants);
+	auto result =
+	    ExpressionFilter::CheckZonemapAgainstConstants(*filter_stats, ExpressionType::COMPARE_EQUAL, constants);
 	if (result == FilterPropagateResult::NO_PRUNING_POSSIBLE &&
 	    NumericStats::ConstantsCoverRange(*filter_stats, constants)) {
 		// an integral column whose whole [min, max] range is listed always matches

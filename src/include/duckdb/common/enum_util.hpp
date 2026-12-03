@@ -324,6 +324,8 @@ enum class HTTPTransportReusePolicy : uint8_t;
 
 enum class IdentifierCaseMode : uint8_t;
 
+enum class ImplicitLateralSubqueries : uint8_t;
+
 enum class IndexAppendMode : uint8_t;
 
 enum class IndexBindState : uint8_t;
@@ -639,6 +641,8 @@ enum class StorageIndexType : uint8_t;
 enum class StorageVersion : uint64_t;
 
 enum class StrTimeSpecifier : uint8_t;
+
+enum class SubqueryLateralType : uint8_t;
 
 enum class SubqueryType : uint8_t;
 
@@ -1174,6 +1178,9 @@ template<>
 const char* EnumUtil::ToChars<IdentifierCaseMode>(IdentifierCaseMode value);
 
 template<>
+const char* EnumUtil::ToChars<ImplicitLateralSubqueries>(ImplicitLateralSubqueries value);
+
+template<>
 const char* EnumUtil::ToChars<IndexAppendMode>(IndexAppendMode value);
 
 template<>
@@ -1646,6 +1653,9 @@ const char* EnumUtil::ToChars<StorageVersion>(StorageVersion value);
 
 template<>
 const char* EnumUtil::ToChars<StrTimeSpecifier>(StrTimeSpecifier value);
+
+template<>
+const char* EnumUtil::ToChars<SubqueryLateralType>(SubqueryLateralType value);
 
 template<>
 const char* EnumUtil::ToChars<SubqueryType>(SubqueryType value);
@@ -2228,6 +2238,9 @@ template<>
 IdentifierCaseMode EnumUtil::FromString<IdentifierCaseMode>(const char *value);
 
 template<>
+ImplicitLateralSubqueries EnumUtil::FromString<ImplicitLateralSubqueries>(const char *value);
+
+template<>
 IndexAppendMode EnumUtil::FromString<IndexAppendMode>(const char *value);
 
 template<>
@@ -2700,6 +2713,9 @@ StorageVersion EnumUtil::FromString<StorageVersion>(const char *value);
 
 template<>
 StrTimeSpecifier EnumUtil::FromString<StrTimeSpecifier>(const char *value);
+
+template<>
+SubqueryLateralType EnumUtil::FromString<SubqueryLateralType>(const char *value);
 
 template<>
 SubqueryType EnumUtil::FromString<SubqueryType>(const char *value);

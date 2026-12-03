@@ -118,6 +118,7 @@ static unique_ptr<BoundCastData> BindToUnionMemberCast(BindCastInput &input, con
 
 	// otherwise, return the selected cast, which is the only member cast that is applied
 	input.stability = candidates[0].member_casts[0].GetStability();
+	input.fallible = candidates[0].member_casts[0].IsFallible();
 	return make_uniq<UnionMemberBoundCastData>(std::move(candidates[0]));
 }
 

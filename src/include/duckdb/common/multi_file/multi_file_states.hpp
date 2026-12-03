@@ -190,7 +190,7 @@ struct MultiFileGlobalState : public GlobalTableFunctionState {
 	//! Number of files that were actually opened by the scan
 	atomic<idx_t> files_opened = 0;
 	//! Index of the lowest file we know we have completely read
-	mutable idx_t completed_file_index = 0;
+	mutable atomic<idx_t> completed_file_index {0};
 	//! The current set of readers
 	vector<unique_ptr<MultiFileReaderData>> readers;
 

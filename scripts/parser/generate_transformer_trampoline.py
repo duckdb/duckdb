@@ -952,7 +952,8 @@ class UseGramPreviewEmitter:
         lines.append(
             '\n#include "duckdb/parser/peg/transformer/peg_transformer.hpp"\n'
             '#include "duckdb/parser/expression/star_expression.hpp"\n'
-            '#include "duckdb/parser/expression/columnref_expression.hpp"\n\n'
+            '#include "duckdb/parser/expression/columnref_expression.hpp"\n'
+            '#include "duckdb/common/no_destructor.hpp"\n\n'
         )
         lines.append("namespace duckdb {\n\n")
         lines.append("")
@@ -1018,9 +1019,10 @@ class UseGramPreviewEmitter:
             "const case_insensitive_map_t<const TransformFrameOps *> &PEGTransformerFactory::GeneratedTransformFrameOps() {"
         )
         lines.append(
-            "\tstatic const case_insensitive_map_t<const TransformFrameOps *> result = BuildGeneratedTransformFrameOps();"
+            "\tstatic const NoDestructor<case_insensitive_map_t<const TransformFrameOps *>> result("
+            "BuildGeneratedTransformFrameOps());"
         )
-        lines.append("\treturn result;")
+        lines.append("\treturn *result;")
         lines.append("}")
         return lines
 
@@ -1700,6 +1702,7 @@ def write_rule_ids(all_rules):
     print(f"Updated {rule_id_hpp_path}")
 
     cpp = [GENERATED_HEADER, '\n#include "duckdb/parser/peg/peg_rule_id.hpp"\n']
+    cpp.append('#include "duckdb/common/no_destructor.hpp"\n')
     cpp.append('#include "duckdb/common/case_insensitive_map.hpp"\n\n')
     cpp.append("namespace duckdb {\n\n")
     cpp.append("static const char *const PEG_RULE_NAMES[] = {\n")
@@ -1715,13 +1718,14 @@ def write_rule_ids(all_rules):
     cpp.append("\treturn PEG_RULE_NAMES[index];\n")
     cpp.append("}\n\n")
     cpp.append("PEGRuleId PEGRuleIdFromString(const string &rule_name) {\n")
-    cpp.append("\tstatic const case_insensitive_map_t<PEGRuleId> lookup = [] {\n")
+    cpp.append("\tstatic const NoDestructor<case_insensitive_map_t<PEGRuleId>> lookup_storage([] {\n")
     cpp.append("\t\tcase_insensitive_map_t<PEGRuleId> result;\n")
     cpp.append("\t\tfor (uint32_t i = 1; i < static_cast<uint32_t>(PEGRuleId::BUILTIN_COUNT); i++) {\n")
     cpp.append("\t\t\tresult.emplace(PEG_RULE_NAMES[i], static_cast<PEGRuleId>(i));\n")
     cpp.append("\t\t}\n")
     cpp.append("\t\treturn result;\n")
-    cpp.append("\t}();\n")
+    cpp.append("\t}());\n")
+    cpp.append("\tconst auto &lookup = *lookup_storage;\n")
     cpp.append("\tauto entry = lookup.find(rule_name);\n")
     cpp.append("\treturn entry == lookup.end() ? PEGRuleId::INVALID : entry->second;\n")
     cpp.append("}\n\n")

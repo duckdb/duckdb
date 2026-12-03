@@ -63,7 +63,7 @@ void TableScanState::Initialize(vector<StorageIndex> column_ids_p, optional_ptr<
 }
 
 const vector<StorageIndex> &TableScanState::GetColumnIds() {
-	D_ASSERT(!column_ids.empty());
+	// a scan can be initialized without columns - it then only produces the cardinality
 	return column_ids;
 }
 
@@ -90,7 +90,7 @@ ScanFilter::ScanFilter(ClientContext &context, ProjectionIndex index, const vect
 
 void ScanFilterInfo::Initialize(ClientContext &context, TableFilterSet &filters,
                                 const vector<StorageIndex> &column_ids) {
-	D_ASSERT(filters.HasFilters() || filters.HasMultiColumnFilters());
+	D_ASSERT(filters.HasAnyFilters());
 	table_filters = &filters;
 	this->column_ids = &column_ids;
 	if (filters.HasFilters()) {
@@ -400,7 +400,7 @@ bool CollectionScanState::InitializeRowGroupScan(SegmentNode<RowGroup> &node, sh
 	if (max_row_group_row == 0) {
 		return false;
 	}
-	D_ASSERT(!column_scans.empty());
+	D_ASSERT(column_scans.size() == GetColumnIds().size());
 	return true;
 }
 

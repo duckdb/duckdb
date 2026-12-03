@@ -43,18 +43,6 @@ const join_column_sources_t &RelationManager::GetColumnSources() const {
 static bool OperatorNeedsRelation(LogicalOperatorType op_type);
 static bool OperatorIsNonReorderable(const LogicalOperator &op);
 
-static RelationStats RecursiveReferenceStats(const RelationStats &input, CardinalityValue rows) {
-	// The seed and one term do not constrain values, keys or NULLs in later iterations.
-	RelationStats result;
-	result.cardinality = rows;
-	result.stats_initialized = input.stats_initialized;
-	result.table_name = input.table_name;
-	for (auto &column : input.columns) {
-		result.columns.emplace_back(column.binding, DistinctCount(rows, DistinctCountSource::CARDINALITY), column.name);
-	}
-	return result;
-}
-
 static bool CanReuseAlignedStats(const LogicalOperator &op) {
 	if (OperatorNeedsRelation(op.type) || OperatorIsNonReorderable(op)) {
 		return true;
@@ -106,7 +94,8 @@ const SingleJoinRelation &RelationManager::GetRelation(RelationIndex index) cons
 	return *relations.at(index.index);
 }
 
-bool RelationManager::RegisterRelation(LogicalOperator &op, optional_ptr<LogicalOperator> parent, RelationStats stats) {
+bool RelationManager::RegisterRelation(LogicalOperator &op, optional_ptr<LogicalOperator> parent, RelationStats stats,
+                                       optional_ptr<Distinctness> published_distinctness) {
 	D_ASSERT(!parent || parent->children.size() >= 2);
 	if (!stats.stats_initialized || !stats.MatchesBindings(op.GetColumnBindings())) {
 		stats_complete = false;
@@ -118,8 +107,10 @@ bool RelationManager::RegisterRelation(LogicalOperator &op, optional_ptr<Logical
 		has_recursive_relations |= relation->recursive_properties.depends_on_recursive_input;
 	}
 	RelationIndex relation_id(relations.size());
-	Distinctness distinctness(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS, context);
-	auto &unique_sets = distinctness.GetUniqueSets(op);
+	Distinctness distinctness(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS, context,
+	                          cte_scope ? &*cte_scope : nullptr);
+	auto &unique_sets =
+	    published_distinctness ? published_distinctness->GetUniqueSets(op) : distinctness.GetUniqueSets(op);
 	auto &unique_keys = relation->stats.unique_keys;
 	unique_keys.clear();
 	unique_keys.reserve(MinValue<idx_t>(unique_sets.size(), Distinctness::MAX_UNIQUE_SETS));
@@ -234,43 +225,51 @@ static bool HasVisibleEstimationInputs(LogicalOperator &op) {
 }
 
 bool RelationManager::ExtractJoinRelationsForEstimation(RelationStatsExtractor &extractor, LogicalOperator &op,
-                                                        vector<reference<LogicalOperator>> &filter_operators,
-                                                        optional_ptr<LogicalOperator> parent) {
-	// Filters within a region remain part of their leaf's statistics. Root filters can supply join predicates.
-	if (!parent && op.type == LogicalOperatorType::LOGICAL_FILTER) {
-		if (!HasVisibleEstimationInputs(op)) {
+                                                        vector<reference<LogicalOperator>> &filter_operators) {
+	struct PendingEstimation {
+	public:
+		//! A LEFT join's RHS is one leaf even when it contains further joins.
+		reference<LogicalOperator> op;
+		optional_ptr<LogicalOperator> parent;
+		bool leaf;
+	};
+	cte_scope.emplace(&extractor.GetCTEScope());
+	vector<PendingEstimation> pending {{op, nullptr, false}};
+	while (!pending.empty()) {
+		auto item = pending.back();
+		pending.pop_back();
+		auto &current = item.op.get();
+		// Filters within a region remain part of their leaf's statistics.
+		if (!item.leaf && !item.parent && current.type == LogicalOperatorType::LOGICAL_FILTER) {
+			if (!HasVisibleEstimationInputs(current)) {
+				return false;
+			}
+			filter_operators.push_back(current);
+			pending.push_back({*current.children[0], nullptr, false});
+			continue;
+		}
+		auto is_inner = current.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
+		                current.Cast<LogicalComparisonJoin>().join_type == JoinType::INNER;
+		auto is_left = current.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
+		               current.Cast<LogicalComparisonJoin>().join_type == JoinType::LEFT;
+		if (!item.leaf && (is_inner || is_left || current.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT)) {
+			if (!HasVisibleEstimationInputs(current) ||
+			    (is_left && !HasStableJoinInputs(current.Cast<LogicalComparisonJoin>()))) {
+				return false;
+			}
+			if (is_inner || is_left) {
+				filter_operators.push_back(current);
+			}
+			pending.push_back({*current.children[1], &current, is_left});
+			pending.push_back({*current.children[0], &current, false});
+			continue;
+		}
+		auto stats = extractor.Extract(current);
+		if (!stats || !RegisterRelation(current, item.parent, *stats, extractor.GetPublishedDistinctness())) {
 			return false;
 		}
-		filter_operators.push_back(op);
-		return ExtractJoinRelationsForEstimation(extractor, *op.children[0], filter_operators);
 	}
-	auto is_inner = op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
-	                op.Cast<LogicalComparisonJoin>().join_type == JoinType::INNER;
-	auto is_left = op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
-	               op.Cast<LogicalComparisonJoin>().join_type == JoinType::LEFT;
-	if (is_inner || is_left || op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT) {
-		if (!HasVisibleEstimationInputs(op)) {
-			return false;
-		}
-		if (is_left && !HasStableJoinInputs(op.Cast<LogicalComparisonJoin>())) {
-			return false;
-		}
-		if (is_inner || is_left) {
-			filter_operators.push_back(op);
-		}
-		if (!ExtractJoinRelationsForEstimation(extractor, *op.children[0], filter_operators, op)) {
-			return false;
-		}
-		if (is_left) {
-			// A non-inner boundary owns its entire RHS, including any joins within that subtree.
-			auto &right = *op.children[1];
-			auto stats = extractor.Extract(right);
-			return stats && RegisterRelation(right, op, *stats);
-		}
-		return ExtractJoinRelationsForEstimation(extractor, *op.children[1], filter_operators, op);
-	}
-	auto stats = extractor.Extract(op);
-	return stats && RegisterRelation(op, parent, *stats);
+	return true;
 }
 
 optional<RelationStats> RelationManager::AlignStatsWithRelationRoot(LogicalOperator &op, const RelationStats &stats) {
@@ -580,6 +579,10 @@ bool RelationManager::AddRelationWithChildren(JoinOrderOptimizer &optimizer, Log
 		stats_complete = false;
 		return false;
 	}
+	if (op.type == LogicalOperatorType::LOGICAL_UNNEST) {
+		// a LogicalGet keeps its own source estimate, which can be better than the child cardinality
+		op.SetEstimatedCardinality(operator_stats->GetCardinalityForPlan());
+	}
 	return AddRelation(input_op, parent, *operator_stats);
 }
 
@@ -587,6 +590,7 @@ bool RelationManager::ExtractJoinRelations(JoinOrderOptimizer &optimizer, Logica
                                            vector<reference<LogicalOperator>> &filter_operators,
                                            optional_ptr<LogicalOperator> parent) {
 	active_recursive_ctes = optimizer.recursive_cte_indexes;
+	cte_scope.emplace([&optimizer](TableIndex index) { return optimizer.GetMaterializedCTEDefinition(index); });
 	// Keep the join-region walk off the call stack: leaf extraction has a substantial frame, and generated
 	// plans (e.g. many DISTINCT aggregates) can contain hundreds of nested binary joins.
 	vector<PendingRelation> pending_relations {{input_op, parent, false, false}};
@@ -693,7 +697,9 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 		auto child_optimizer = optimizer.CreateChildOptimizer();
 		OptimizeChild(child_optimizer, *op, 0, &child_stats);
 		auto &aggr = op->Cast<LogicalAggregate>();
-		RelationStatsExtractor extractor(context, optimizer.GetSourceStats());
+		RelationStatsExtractor extractor(context, optimizer.GetSourceStats(), [&optimizer](TableIndex index) {
+			return optimizer.GetMaterializedCTEDefinition(index);
+		});
 		auto operator_stats = RelationStatisticsHelper::ExtractAggregationStats(aggr, child_stats, extractor);
 		if (!operator_stats) {
 			stats_complete = false;
@@ -815,7 +821,7 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 		OptimizeChild(child_optimizer, *op, 0, &child_stats);
 		auto &proj = op->Cast<LogicalProjection>();
 		// Projection can create columns so we need to add them here
-		auto proj_stats = RelationStatisticsHelper::ExtractProjectionStats(proj, child_stats);
+		auto proj_stats = RelationStatisticsHelper::ExtractProjectionStats(proj, child_stats, context);
 		if (!proj_stats) {
 			stats_complete = false;
 			return false;
@@ -850,9 +856,13 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 
 		auto child_1_card = lhs_stats.stats_initialized ? lhs_stats.cardinality : 0;
 		if (op->type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE) {
-			lhs_stats = RecursiveReferenceStats(lhs_stats, child_1_card);
+			lhs_stats = RelationStatisticsHelper::RecursiveReferenceStats(lhs_stats, child_1_card);
 		}
-		rhs_optimizer.AddMaterializedCTEStats(table_index, std::move(lhs_stats));
+		optional_ptr<LogicalOperator> definition;
+		if (op->type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
+			definition = *op->children[0];
+		}
+		rhs_optimizer.AddMaterializedCTEStats(table_index, std::move(lhs_stats), definition);
 		if (op->type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE) {
 			rhs_optimizer.recursive_cte_indexes.insert(op->Cast<LogicalCTE>().table_index);
 		}
@@ -879,7 +889,7 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 			output_stats = RelationStatisticsHelper::RebindOutputStats(rhs_stats, input_op);
 		}
 		if (output_stats && op->type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE) {
-			output_stats = RecursiveReferenceStats(*output_stats, cte_cardinality);
+			output_stats = RelationStatisticsHelper::RecursiveReferenceStats(*output_stats, cte_cardinality);
 		}
 		op->SetEstimatedCardinality(output_stats ? output_stats->GetCardinalityForPlan() : cte_cardinality.GetIndex());
 		if (!output_stats || !AddRelation(input_op, parent, *output_stats)) {
@@ -966,6 +976,9 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 		} else {
 			for (auto &column : dj_stats.columns) {
 				column.semi_anti_join_domain_evidence.Invalidate();
+				if (delim_join.join_type == JoinType::OUTER) {
+					column.base_stats = nullptr;
+				}
 			}
 		}
 

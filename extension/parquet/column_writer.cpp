@@ -402,8 +402,9 @@ unique_ptr<ColumnWriter> ColumnWriter::CreateWriterRecursive(ClientContext &cont
 		}
 
 		// construct the child schemas recursively
-		// TUPLE children have empty names - NamedChildren synthesizes positional ones for a valid Parquet schema
-		auto child_types = TupleType::NamedChildren(type);
+		// only STRUCT members keep their names (an empty name included) - TUPLE and UNION members get positional ones
+		auto child_types =
+		    type.id() == LogicalTypeId::STRUCT ? StructType::GetChildTypes(type) : TupleType::NamedChildren(type);
 		vector<unique_ptr<ColumnWriter>> child_writers;
 		child_writers.reserve(child_types.size());
 		for (idx_t child_idx = 0; child_idx < child_types.size(); child_idx++) {

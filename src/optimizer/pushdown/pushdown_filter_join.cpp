@@ -13,7 +13,7 @@ using Filter = FilterPushdown::Filter;
 unique_ptr<LogicalOperator> FilterPushdown::PushdownFilterJoin(unique_ptr<LogicalOperator> op) {
 	auto &join = op->Cast<LogicalJoin>();
 
-	FilterPushdown right_pushdown(optimizer, projection_mode);
+	auto right_pushdown = CreateChildPushdown();
 	bool has_volatile_filter = false;
 	if (op->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN && !filters.empty()) {
 		// a right row that matches a left row passes what the filters imply for the right side
@@ -40,13 +40,13 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownFilterJoin(unique_ptr<Logica
 	// Pending left filters are not yet part of the child inspected by GenerateJoinFilters.
 	if (op->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN && join.join_type != JoinType::ANTI &&
 	    !has_volatile_filter) {
-		auto left_filters = GenerateJoinFilters(op->Cast<LogicalComparisonJoin>(), input_is_nonvolatile);
+		auto left_filters = GenerateJoinFilters(op->Cast<LogicalComparisonJoin>());
 		// Only a nonempty result certifies that inference checked the entire left input.
 		left_is_nonvolatile = left_is_nonvolatile || !left_filters.empty();
 		op->children[0] = AddLogicalFilter(std::move(op->children[0]), std::move(left_filters));
 	}
 	D_ASSERT(!combiner.HasFilters());
-	FilterPushdown left_pushdown(optimizer, projection_mode);
+	auto left_pushdown = CreateChildPushdown();
 	left_pushdown.filters = std::move(filters);
 	left_pushdown.input_is_nonvolatile = left_is_nonvolatile;
 	left_pushdown.RewriteChild(*op, 0);
