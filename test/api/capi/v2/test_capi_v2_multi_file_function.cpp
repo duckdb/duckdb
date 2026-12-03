@@ -150,32 +150,22 @@ int64_t MultiFileQueryI64(duckdb_v2_connection_handle conn, const std::string &s
 	return out;
 }
 
-} // namespace
-
-// ===========================================================================
-// The named-only parameters of the wrapped function are named parameters of the multi-file function.
-// ===========================================================================
-
-TEST_CASE("V2 multi-file function: named-only parameters reach the wrapped function",
-          "[capi_v2][multi_file_function]") {
-	EnvFixture fx;
+// Register mf_rows_file under `name`, its named-only parameter called `param_name`.
+void RegisterRowsFile(EnvFixture &fx, std::string_view name, std::string_view param_name) {
 	auto any = MakeType(fx.factory, DUCKDB_V2_LOGICAL_TYPE_ID_ANY);
 	auto bigint = MakeType(fx.factory, DUCKDB_V2_LOGICAL_TYPE_ID_BIGINT);
 	auto two = MakeInt64Value(fx.factory, 2);
 
 	duckdb_v2_table_function_handle single = nullptr;
 	REQUIRE(TestCreateTable(fx.factory, &single, nullptr) == DUCKDB_V2_ERROR_NONE);
-	std::string_view single_name = "mf_rows_file";
-	REQUIRE(duckdb_v2_table_function_set_name(single, single_name.data(), single_name.size(), nullptr) ==
-	        DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_table_function_set_name(single, name.data(), name.size(), nullptr) == DUCKDB_V2_ERROR_NONE);
 	duckdb_v2_function_signature_handle sig = nullptr;
 	REQUIRE(duckdb_v2_table_function_get_signature(single, &sig, nullptr) == DUCKDB_V2_ERROR_NONE);
 	std::string_view file_ident = "file";
 	REQUIRE(duckdb_v2_function_signature_add_parameter(sig, file_ident.data(), file_ident.size(), any, nullptr,
 	                                                   DUCKDB_V2_FUNCTION_PARAMETER_KIND_STANDARD,
 	                                                   nullptr) == DUCKDB_V2_ERROR_NONE);
-	std::string_view rows_ident = "rows";
-	REQUIRE(duckdb_v2_function_signature_add_parameter(sig, rows_ident.data(), rows_ident.size(), bigint, two,
+	REQUIRE(duckdb_v2_function_signature_add_parameter(sig, param_name.data(), param_name.size(), bigint, two,
 	                                                   DUCKDB_V2_FUNCTION_PARAMETER_KIND_NAMED_ONLY,
 	                                                   nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_table_function_set_bind_callback(single, MultiFileRowsBindCb, nullptr) == DUCKDB_V2_ERROR_NONE);
@@ -190,16 +180,44 @@ TEST_CASE("V2 multi-file function: named-only parameters reach the wrapped funct
 	duckdb_v2_value_destroy(&two);
 	duckdb_v2_logical_type_destroy(&bigint);
 	duckdb_v2_logical_type_destroy(&any);
+}
 
+// Register a multi-file function `name` wrapping `single_name`; `message` receives the error text on failure.
+DUCKDB_V2_ERROR RegisterMultiFile(EnvFixture &fx, std::string_view name, std::string_view single_name,
+                                  std::string &message) {
 	duckdb_v2_multi_file_function_handle multi = nullptr;
 	REQUIRE(duckdb_v2_multi_file_function_create(fx.factory, &multi, nullptr) == DUCKDB_V2_ERROR_NONE);
-	std::string_view multi_name = "read_mf_rows";
-	REQUIRE(duckdb_v2_multi_file_function_set_name(multi, multi_name.data(), multi_name.size(), nullptr) ==
-	        DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_multi_file_function_set_name(multi, name.data(), name.size(), nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_multi_file_function_set_single_file_function(multi, single_name.data(), single_name.size(),
 	                                                               nullptr) == DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_connection_register_multi_file_function(fx.conn, multi, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_error_info_handle err = nullptr;
+	auto rc = duckdb_v2_connection_register_multi_file_function(fx.conn, multi, &err);
 	duckdb_v2_multi_file_function_destroy(&multi);
+	message.clear();
+	if (rc != DUCKDB_V2_ERROR_NONE && err) {
+		const char *text = nullptr;
+		idx_t text_length = 0;
+		duckdb_v2_error_info_get_text(err, &text, &text_length);
+		message = std::string(text, text_length);
+		duckdb_v2_error_info_destroy(&err);
+	}
+	return rc;
+}
+
+} // namespace
+
+// ===========================================================================
+// The named-only parameters of the wrapped function are named parameters of the multi-file function.
+// ===========================================================================
+
+TEST_CASE("V2 multi-file function: named-only parameters reach the wrapped function",
+          "[capi_v2][multi_file_function]") {
+	EnvFixture fx;
+	RegisterRowsFile(fx, "mf_rows_file", "rows");
+	std::string message;
+	auto rc = RegisterMultiFile(fx, "read_mf_rows", "mf_rows_file", message);
+	INFO(message);
+	REQUIRE(rc == DUCKDB_V2_ERROR_NONE);
 
 	auto path = duckdb::TestCreatePath("v2_multi_file_rows.txt");
 	{
@@ -228,6 +246,42 @@ TEST_CASE("V2 multi-file function: named-only parameters reach the wrapped funct
 	duckdb_v2_result_destroy(&result);
 	REQUIRE(Query(fx.conn, "SELECT * FROM " + call + ", no_such_option := 1)", &result) != DUCKDB_V2_ERROR_NONE);
 	duckdb_v2_result_destroy(&result);
+}
+
+// ===========================================================================
+// A named-only parameter cannot share its name with an option of the multi-file reader, which would take its value.
+// ===========================================================================
+
+TEST_CASE("V2 multi-file function: named-only parameters clashing with multi-file options are rejected",
+          "[capi_v2][multi_file_function]") {
+	EnvFixture fx;
+	std::string message;
+	// Names match case-insensitively, like the names of named parameters.
+	RegisterRowsFile(fx, "mf_filename_file", "FileName");
+	REQUIRE(RegisterMultiFile(fx, "read_mf_filename", "mf_filename_file", message) != DUCKDB_V2_ERROR_NONE);
+	INFO(message);
+	REQUIRE(message.find("Table function \"mf_filename_file\" cannot be wrapped in multi-file function "
+	                     "\"read_mf_filename\": its named-only parameter \"FileName\" clashes with the multi-file "
+	                     "option of that name") != std::string::npos);
+
+	RegisterRowsFile(fx, "mf_union_file", "union_by_name");
+	REQUIRE(RegisterMultiFile(fx, "read_mf_union", "mf_union_file", message) != DUCKDB_V2_ERROR_NONE);
+	INFO(message);
+	REQUIRE(message.find("multi-file function \"read_mf_union\": its named-only parameter \"union_by_name\"") !=
+	        std::string::npos);
+
+	// A name that is not a multi-file option still registers, and reaches the bind.
+	RegisterRowsFile(fx, "mf_count_file", "rows");
+	auto rc = RegisterMultiFile(fx, "read_mf_count", "mf_count_file", message);
+	INFO(message);
+	REQUIRE(rc == DUCKDB_V2_ERROR_NONE);
+	auto path = duckdb::TestCreatePath("v2_multi_file_clash.txt");
+	{
+		std::ofstream file(path);
+		file << "contents\n";
+	}
+	REQUIRE(MultiFileQueryI64(fx.conn, "SELECT sum(v)::BIGINT FROM read_mf_count('" + path + "', rows := 3)") == 9);
+	REQUIRE(multi_file_rows_probe.rows == 3);
 }
 
 } // namespace test_capi_v2
