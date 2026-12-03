@@ -37,7 +37,7 @@ CREATE TABLE first_row_after_fill (kept INTEGER);
 loop k 1 101
 
 statement ok
-INSERT INTO first_row_after_fill SELECT reservoir_quantile((x = ${k})::INT, 1.0, ${k}) FROM range(${k} + 1) t(x);
+INSERT INTO first_row_after_fill SELECT reservoir_quantile((x = {k})::INT, 1.0, {k}) FROM range({k} + 1) t(x);
 
 endloop
 
