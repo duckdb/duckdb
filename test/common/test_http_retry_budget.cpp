@@ -2,8 +2,6 @@
 
 #include "duckdb/main/http/http_retry_budget.hpp"
 #include "duckdb/main/http/http_util.hpp"
-#include "duckdb/common/error_data.hpp"
-#include "duckdb/common/exception/http_exception.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb.hpp"
 #include "test_helpers.hpp"
@@ -801,13 +799,15 @@ TEST_CASE("A returned transport error carries the quota exhaustion note where Ge
 	auto quota = http_util.GetRetryQuota("http://flaky.example.com");
 	// Room for exactly one transport-failure retry
 	REQUIRE(quota->TryAcquire(HTTPRetryQuota::INITIAL_CAPACITY - HTTPRetryQuota::TRANSIENT_RETRY_COST));
+	const string message = GENERATE("Connection reset by peer",
+	                                R"({"exception_type":"IO","exception_message":"Connection reset by peer"})");
 
 	idx_t sends = 0;
 	auto response = HTTPUtil::RunRequestWithRetry(
 	    [&]() {
 		    sends++;
 		    auto failed = make_uniq<HTTPResponse>(HTTPStatusCode::INVALID);
-		    failed->request_error = {HTTPRequestErrorType::TRANSPORT, "Connection reset by peer"};
+		    failed->request_error = {HTTPRequestErrorType::TRANSPORT, message};
 		    return failed;
 	    },
 	    request, {});
@@ -815,12 +815,14 @@ TEST_CASE("A returned transport error carries the quota exhaustion note where Ge
 	REQUIRE_FALSE(response->Success());
 	REQUIRE(response->HasRequestError());
 	REQUIRE(response->GetRequestError().type == HTTPRequestErrorType::TRANSPORT);
-	REQUIRE(StringUtil::Contains(response->GetError(), "Connection reset by peer"));
-	REQUIRE(StringUtil::Contains(response->GetError(), "retry quota for 'http://flaky.example.com' exhausted"));
+	const string quota_note =
+	    " (retry quota for 'http://flaky.example.com' exhausted: requests to this host keep failing)";
+	REQUIRE(response->GetRequestError().message == message + quota_note);
+	REQUIRE(response->GetError() == "TRANSPORT: " + message + quota_note);
 	REQUIRE(quota->Available() == 0);
 }
 
-TEST_CASE("A returned HTTP error with the quota exhaustion note still parses as the HTTP error", "[http]") {
+TEST_CASE("A received HTTP error retains its details when the retry quota is exhausted", "[http]") {
 	HTTPUtil http_util;
 	HTTPParams params(http_util);
 	params.retries = 10;
@@ -832,24 +834,26 @@ TEST_CASE("A returned HTTP error with the quota exhaustion note still parses as 
 	HTTPResponse throttled(HTTPStatusCode::TooManyRequests_429);
 	throttled.reason = "Too Many Requests";
 	throttled.headers.InsertIfAbsent("ETag", "W/\"bf-0ojpck62M0d8\"");
-	HTTPException error_sent(throttled, "HTTP HEAD error on '%s' (HTTP 429 Too Many Requests)", request.url);
+	throttled.body = "Request rate exceeded";
 
-	// Room for exactly one transport-failure retry
-	REQUIRE(quota->TryAcquire(HTTPRetryQuota::INITIAL_CAPACITY - HTTPRetryQuota::TRANSIENT_RETRY_COST));
+	// Room for exactly one throttled retry
+	REQUIRE(quota->TryAcquire(HTTPRetryQuota::INITIAL_CAPACITY - HTTPRetryQuota::RETRY_COST));
+	idx_t sends = 0;
 	auto response = HTTPUtil::RunRequestWithRetry(
 	    [&]() {
-		    auto failed = make_uniq<HTTPResponse>(HTTPStatusCode::INVALID);
-		    failed->request_error = {HTTPRequestErrorType::UNKNOWN, error_sent.what()};
-		    return failed;
+		    sends++;
+		    return make_uniq<HTTPResponse>(throttled);
 	    },
 	    request, {});
-	REQUIRE(response->HasRequestError());
-	ErrorData error(response->GetRequestError().message);
-	REQUIRE(error.Type() == ExceptionType::HTTP);
-	REQUIRE(error.ExtraInfo().at("status_code") == "429");
-	REQUIRE(error.ExtraInfo().at("header_ETag") == "W/\"bf-0ojpck62M0d8\"");
-	REQUIRE(StringUtil::Contains(error.RawMessage(), "(HTTP 429 Too Many Requests)"));
-	REQUIRE(StringUtil::Contains(error.RawMessage(), "retry quota for 'http://throttled.example.com' exhausted"));
+	REQUIRE(sends == 2);
+	REQUIRE_FALSE(response->Success());
+	REQUIRE_FALSE(response->HasRequestError());
+	REQUIRE(response->status == HTTPStatusCode::TooManyRequests_429);
+	REQUIRE(response->GetHeaderValue("ETag") == "W/\"bf-0ojpck62M0d8\"");
+	REQUIRE(response->body == throttled.body);
+	REQUIRE(response->reason == "Too Many Requests (retry quota for 'http://throttled.example.com' exhausted: requests "
+	                            "to this host keep failing)");
+	REQUIRE(response->GetError() == response->reason);
 	REQUIRE(quota->Available() == 0);
 }
 

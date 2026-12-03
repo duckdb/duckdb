@@ -1,6 +1,5 @@
 #include "duckdb/main/context.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
-#include "duckdb/common/error_data.hpp"
 #include "duckdb/common/exception/http_exception.hpp"
 #include "duckdb/common/hash_functions.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
@@ -430,15 +429,6 @@ void HTTPUtil::DecomposeURL(const string &input, string &path_out, string &proto
 	}
 }
 
-// A request error can be a serialized exception that callers parse back with ErrorData, so it has to stay valid JSON.
-static string AppendToRequestError(const string &request_error, const string &note) {
-	if (request_error.empty() || request_error[0] != '{') {
-		return request_error + note;
-	}
-	ErrorData error(request_error);
-	return Exception::ToJSON(error.ExtraInfo(), error.Type(), error.RawMessage() + note);
-}
-
 // Retry eligible requests using an operation-local budget, the host's retry quota and the transport retry hook.
 // This loop is not the operation's coordinator: it judges statuses (with the provider's ShouldRetry), returns Finish()
 // once it stops and records what the status says. A coordinator-owned budget shared by a provider loop
@@ -511,7 +501,7 @@ HTTPUtil::RunRequestWithRetry(const std::function<unique_ptr<HTTPResponse>(void)
 		if (!quota_note.empty()) {
 			// A received error keeps its status; the note goes to the field GetError() reports.
 			if (response->HasRequestError()) {
-				response->request_error.message = AppendToRequestError(response->request_error.message, quota_note);
+				response->request_error.message += quota_note;
 			} else {
 				response->reason += quota_note;
 			}
