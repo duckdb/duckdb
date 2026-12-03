@@ -63,14 +63,20 @@ idx_t Binding::GetColumnCount() {
 
 void Binding::SetColumnType(idx_t col_idx, LogicalType type_p) {
 	types[col_idx] = std::move(type_p);
+	resolution_version++;
 }
 
 void Binding::SetNullExtended() {
 	null_extended = true;
+	resolution_version++;
 }
 
 bool Binding::IsNullExtended() const {
 	return null_extended;
+}
+
+idx_t Binding::GetResolutionVersion() const {
+	return resolution_version;
 }
 
 const Identifier &Binding::GetAlias() const {
@@ -107,6 +113,7 @@ void Binding::AddColumnAlias(const Identifier &column_alias, column_t column_ind
 		return;
 	}
 	name_map[column_alias] = column_index;
+	resolution_version++;
 }
 
 const Identifier &Binding::GetRegisteredColumnName(const Identifier &column_name) {

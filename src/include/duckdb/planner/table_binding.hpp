@@ -62,6 +62,8 @@ public:
 	//! Marks this binding as the NULL-producing side of an outer join
 	void SetNullExtended();
 	bool IsNullExtended() const;
+	//! Changes when an existing column's name resolution or type can change.
+	idx_t GetResolutionVersion() const;
 
 	static BindingAlias GetAlias(const Identifier &explicit_alias, const StandardEntry &entry);
 	static BindingAlias GetAlias(const Identifier &explicit_alias, optional_ptr<StandardEntry> entry);
@@ -103,6 +105,9 @@ protected:
 	identifier_map_t<column_t> name_map;
 	//! Whether rows of this binding can be NULL-extended by an outer join
 	bool null_extended = false;
+
+private:
+	idx_t resolution_version = 0;
 };
 
 struct EntryBinding : public Binding {

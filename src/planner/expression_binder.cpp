@@ -60,6 +60,16 @@ static string TypeProbeKey(ExpressionBinder &binder, const ParsedExpression &exp
 	}
 	serializer.WriteProperty(103, "lambda_names", lambda_names);
 	serializer.WriteProperty(104, "lambda_types", lambda_types);
+	vector<vector<idx_t>> scope_versions;
+	for (idx_t i = 0; i < binder.ScopeCount(); i++) {
+		auto &context = binder.ScopeAt(i).GetBinder().bind_context;
+		auto &versions = scope_versions.emplace_back();
+		versions.push_back(context.GetResolutionVersion());
+		for (const auto &binding : context.GetBindingsList()) {
+			versions.push_back(binding->GetResolutionVersion());
+		}
+	}
+	serializer.WriteProperty(105, "scope_versions", scope_versions);
 	serializer.End();
 	return string(const_char_ptr_cast(stream.GetData()), stream.GetPosition());
 }
@@ -121,13 +131,13 @@ LogicalType ExpressionBinder::BindExpressionType(const ParsedExpression &expr, i
 	string key;
 	if (cache && binder.GetBindingMode() == BindingMode::STANDARD_BINDING && expr.HasSubquery() &&
 	    !expr.HasParameter() && binder.global_binder_state->statement_parameters.empty()) {
-		// Enclosing SELECT aliases, groups, and table bindings can change how a copied expression resolves.
+		// Enclosing SELECT aliases and groups can change how a copied expression resolves.
 		bool share = !inside_try && !bind_try_subquery && !transport_try_errors;
 		for (idx_t i = 0; share && i < ScopeCount(); i++) {
 			auto &scope = ScopeAt(i);
 			auto &query = scope.GetBinder();
 			share = (i == 0 || scope.CanShareTypeProbeScope()) && !scope.macro_binding && !query.macro_binding &&
-			        query.bind_context.GetBindingsList().empty() && query.binder_type == BinderType::REGULAR_BINDER &&
+			        query.binder_type == BinderType::REGULAR_BINDER &&
 			        !query.EntryRetriever().HasLocalCatalogContext() && !query.IsBindingTrySubquery() &&
 			        !query.IsBindingIndexKey() && !query.GetFixedDecimalWidthLimit();
 		}

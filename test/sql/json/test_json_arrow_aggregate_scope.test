@@ -291,6 +291,50 @@ SELECT (SELECT max(list_transform([1], lambda p: nested_discard(p,
 ----
 1
 
+# The receiver type still resolves with an outer FROM clause.
+query I
+SELECT (SELECT max(list_transform([
+    (SELECT max(list_transform([
+        (SELECT n FROM typing_input)
+    ], lambda p: nested_overload(p))[1]))
+], lambda p: nested_overload(p))[1]))
+FROM range(1);
+----
+1
+
+statement ok
+CREATE MACRO select_by_type(x INTEGER, y INTEGER) AS x, (x INTEGER, y BIGINT) AS x::BIGINT + 1;
+
+# The nested selector determines the overload even though the selected body discards it.
+query I
+SELECT (SELECT max(list_transform([1], lambda p: select_by_type(p,
+    (SELECT max(list_transform([1], lambda q: select_by_type(q,
+        (SELECT n::BIGINT FROM typing_input)
+    ))[1]))
+))[1]))
+FROM range(1);
+----
+2
+
+statement ok
+CREATE MACRO tag_visible(arg) AS type_tag((SELECT arg));
+
+statement ok
+CREATE MACRO tag_values(v) AS (SELECT tag_visible(n) FROM (VALUES (v)) s(n));
+
+# The same subquery in a macro can see different column types in sibling scopes.
+query TT
+SELECT tag_values(1) || tag_values('x'), tag_values('x') || tag_values(1);
+----
+IS	SI
+
+# USING merges the visible name in the first scope; the second scope has two matches.
+statement error
+SELECT (SELECT tag_visible(n) FROM (VALUES (1)) a(n) JOIN (VALUES (1)) b(n) USING (n)) ||
+       (SELECT tag_visible(n) FROM (VALUES (1)) a(n) JOIN (VALUES (1)) b(n) ON a.n = b.n);
+----
+Ambiguous reference to column name "n"
+
 statement ok
 CREATE MACRO integer_result(x INTEGER) AS 1;
 

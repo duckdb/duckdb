@@ -87,6 +87,8 @@ public:
 	const vector<unique_ptr<Binding>> &GetBindingsList() {
 		return bindings_list;
 	}
+	//! Identifies this revision of the table and USING bindings within the query.
+	idx_t GetResolutionVersion() const;
 	vector<BindingAlias> GetBindingAliases();
 
 	void GetTypesAndNames(vector<Identifier> &result_names, vector<LogicalType> &result_types);
@@ -173,11 +175,13 @@ public:
 	vector<reference<Binding>> GetBindings(const BindingAlias &alias, ErrorData &out_error);
 
 private:
+	void AdvanceResolutionVersion();
 	void AddBinding(unique_ptr<Binding> binding);
 	static string AmbiguityException(const BindingAlias &alias, const vector<reference<Binding>> &bindings);
 
 private:
 	Binder &binder;
+	idx_t resolution_version = 0;
 	//! The list of bindings in insertion order
 	vector<unique_ptr<Binding>> bindings_list;
 	//! The set of columns used in USING join conditions
