@@ -1,0 +1,78 @@
+# name: test/sql/cast/string_to_double_underscores.test
+# description: Casting underscore-grouped numbers with many digits to DOUBLE/FLOAT
+# group: [cast]
+
+statement ok
+CREATE TEMP TABLE t(id INT, s VARCHAR);
+
+statement ok
+INSERT INTO t VALUES
+  (1, 'XXXXXXXXXXXXXXXXX'),
+  (2, '+51_41_288031_50_9_75'),
+  (3, 'X9999999999999999'),
+  (4, '+51_41_288031_50_9_75'),
+  (5, 'X1234567890123456'),
+  (6, '+51_41_288031_50_9_75'),
+  (7, 'X1_Z0000000000000'),
+  (8, '+51_41_288031_50_9_75');
+
+query IIR
+SELECT id, s, TRY_CAST(s AS DOUBLE) FROM t ORDER BY id
+----
+1	XXXXXXXXXXXXXXXXX	NULL
+2	+51_41_288031_50_9_75	514128803150975.0
+3	X9999999999999999	NULL
+4	+51_41_288031_50_9_75	514128803150975.0
+5	X1234567890123456	NULL
+6	+51_41_288031_50_9_75	514128803150975.0
+7	X1_Z0000000000000	NULL
+8	+51_41_288031_50_9_75	514128803150975.0
+
+query R
+SELECT '1_2_3_4_5_6_7_8_9_0_1e2'::DOUBLE
+----
+1234567890100.0
+
+# every underscore spelling must equal the same number without underscores
+statement ok
+CREATE TEMP TABLE nums AS SELECT * FROM (VALUES
+  ('+51_41_288031_50_9_75'),
+  ('-51_41_288031_50_9_75'),
+  ('1_2_3_4_5_6_7_8_9_0_1e2'),
+  ('1_2_3_4_5_6_7_8_9_0_1e-2_0'),
+  ('1_000_000_000_000_000_000_000'),
+  ('12_345_678_901_234_567_890_123'),
+  ('12_345_678_901_234_567_890_123e1_0'),
+  ('1_2_3_4_5_6_7_8_9_0.1_2_3_4_5_6_7_8_9'),
+  ('1_2_3_4_5_6_7_8_9_0_1_2.3_4_5_6_7_8_9e5'),
+  ('0_0_0_0_0_0_0_0_0_0_0_1.5'),
+  ('0_0_0_0_0_0_0_0_0_0_0_0.0_0_0_0_0_0_0_0_0_0_1'),
+  ('9_007_199_254_740_993.000_000_000_000_1'),
+  ('9_007_199_254_740_993_000_000.000_000_000_000_1'),
+  ('-9_007_199_254_740_993.000_000_000_000_1'),
+  ('1.000_000_000_000_000_000_000_000_000_1'),
+  ('2.225_073_858_507_201_136_057_409_796_709_131_975_934_819_546_351_645_648e-3_08')
+) v(s);
+
+query II
+SELECT s, s::DOUBLE = replace(s, '_', '')::DOUBLE FROM nums WHERE s::DOUBLE <> replace(s, '_', '')::DOUBLE
+----
+
+query II
+SELECT s, s::FLOAT = replace(s, '_', '')::FLOAT FROM nums WHERE s::FLOAT <> replace(s, '_', '')::FLOAT
+----
+
+query I
+SELECT count(*) FROM nums WHERE TRY_CAST(s AS DOUBLE) IS NULL OR TRY_CAST(s AS FLOAT) IS NULL
+----
+0
+
+# invalid underscore placements are still rejected
+foreach str 1__2 _1 1_ 1_.5 1._5 1.5_ 1_e5 1e_5 1e5_ 1_000_000_000_000_000_000_ 1_000_000_000_000_000_000_.5
+
+query I
+SELECT TRY_CAST('${str}' AS DOUBLE)
+----
+NULL
+
+endloop
