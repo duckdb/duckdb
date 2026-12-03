@@ -10,6 +10,7 @@
 #include "duckdb/optimizer/column_lifetime_analyzer.hpp"
 #include "duckdb/optimizer/common_aggregate_optimizer.hpp"
 #include "duckdb/optimizer/constant_or_null_simplification.hpp"
+#include "duckdb/optimizer/constant_propagation.hpp"
 #include "duckdb/optimizer/cse_optimizer.hpp"
 #include "duckdb/optimizer/cte_inlining.hpp"
 #include "duckdb/optimizer/cte_join_filter_pusher.hpp"
@@ -149,6 +150,9 @@ static void RequireRebindOfDataDependentPrepares(LogicalOperator &op) {
 		auto &prepared = op.Cast<LogicalPrepare>().prepared;
 		if (!prepared->properties.read_databases.empty() && ContainsDataSource(op)) {
 			prepared->properties.always_require_rebind = true;
+			// every EXECUTE binds and optimizes the statement again, so the plan is never used
+			op.children.clear();
+			return;
 		}
 	}
 	for (auto &child : op.children) {
@@ -250,6 +254,11 @@ void Optimizer::RunBuiltInOptimizers() {
 		remove_redundant_order.Optimize(plan);
 	});
 
+	RunOptimizer(OptimizerType::CONSTANT_PROPAGATION, [&]() {
+		ConstantPropagation constant_propagation(context);
+		constant_propagation.Optimize(*plan);
+	});
+
 	// perform filter pullup
 	RunOptimizer(OptimizerType::FILTER_PULLUP, [&]() {
 		FilterPullup filter_pullup(context);
@@ -323,6 +332,17 @@ void Optimizer::RunBuiltInOptimizers() {
 	MultiStageAggregateRewriter aggregate_rewriter(*this, AggregateRewritePolicy::UNCONDITIONAL,
 	                                               !OptimizerDisabled(OptimizerType::DISTINCT_AGGREGATE_REWRITE));
 	aggregate_rewriter.VisitOperator(plan);
+
+	if (aggregate_rewriter.HasNewFilters()) {
+		// Branching exposes filters shared by all aggregates in each branch.
+		RunOptimizer(OptimizerType::FILTER_PUSHDOWN,
+		             [&]() { plan = FilterPushdown::RewriteAndRestrictCTEs(*this, std::move(plan)); });
+		RunOptimizer(OptimizerType::CTE_FILTER_PUSHER, [&]() {
+			CTEJoinFilterPusher cte_join_filter_pusher(*this);
+			cte_join_filter_pusher.Optimize(*plan);
+		});
+		CTEFilterDependency::Clear(*plan);
+	}
 
 	RunOptimizer(OptimizerType::DISJUNCTIVE_JOIN_REWRITER, [&]() {
 		DisjunctiveJoinRewriter disjunctive_join_rewriter(binder);
@@ -652,6 +672,9 @@ unique_ptr<LogicalOperator> Optimizer::Optimize(unique_ptr<LogicalOperator> plan
 
 	this->plan = std::move(plan_p);
 	RequireRebindOfDataDependentPrepares(*plan);
+	if (plan->type == LogicalOperatorType::LOGICAL_PREPARE && plan->children.empty()) {
+		return std::move(plan);
+	}
 
 	for (auto &pre_optimizer_extension : OptimizerExtension::Iterate(context)) {
 		RunOptimizer(OptimizerType::EXTENSION, [&]() {

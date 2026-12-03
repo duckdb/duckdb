@@ -167,8 +167,7 @@ static void ScheduleRuntimeFiltersInternal(PipelineSchedule &schedule, bool clea
 			continue;
 		}
 		const auto small_build_only =
-		    join_build_stages[stage_idx] ||
-		    (scan.table_filters && (scan.table_filters->HasFilters() || scan.table_filters->HasMultiColumnFilters()));
+		    join_build_stages[stage_idx] || (scan.table_filters && scan.table_filters->HasAnyFilters());
 		sources[*scan.dynamic_filters].push_back({stage_idx, small_build_only});
 		for (auto &filters : scan.dynamic_filters->GetDisjunctionFilters()) {
 			sources[filters.get()].push_back({stage_idx, false});

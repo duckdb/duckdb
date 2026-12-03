@@ -3,6 +3,7 @@
 #include "duckdb/common/multi_file/multi_file_data.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "duckdb/common/multi_file/table_function_multi_file.hpp"
+#include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/execution/partition_info.hpp"
 #include "duckdb/function/partition_stats.hpp"
@@ -804,6 +805,9 @@ static auto CV2TableExecBatchOnce(ClientContext &context, TableFunctionInput &in
 		return;
 	}
 	output.SetChildCardinality(row_count);
+	for (auto &column : output.data) {
+		FlatVector::DropAllValidMasks(column);
+	}
 }
 
 static auto CV2DataSourceProgress(ClientContext &context, const FunctionData *bind_data,

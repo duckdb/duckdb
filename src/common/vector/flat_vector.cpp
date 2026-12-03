@@ -609,4 +609,29 @@ void FlatVector::CopyValidity(Vector &target, const Vector &source, idx_t count)
 	}
 }
 
+void FlatVector::DropAllValidMasks(Vector &vector) {
+	if (!vector.GetBufferRef() || vector.GetVectorType() != VectorType::FLAT_VECTOR) {
+		return;
+	}
+	if (Validity(vector).CanHaveNull()) {
+		ValidityMutable(vector).ResetIfAllValid();
+	}
+	auto &buffer = vector.BufferMutable();
+	switch (buffer.GetBufferType()) {
+	case VectorBufferType::STRUCT_BUFFER:
+		for (auto &child : buffer.Cast<VectorStructBuffer>().GetChildren()) {
+			DropAllValidMasks(child);
+		}
+		break;
+	case VectorBufferType::LIST_BUFFER:
+		DropAllValidMasks(buffer.Cast<VectorListBuffer>().GetChild());
+		break;
+	case VectorBufferType::ARRAY_BUFFER:
+		DropAllValidMasks(buffer.Cast<VectorArrayBuffer>().GetChild());
+		break;
+	default:
+		break;
+	}
+}
+
 } // namespace duckdb
