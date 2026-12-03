@@ -154,33 +154,11 @@ SELECT path_in_schema, count(bloom_filter_length)
 FROM parquet_metadata('{TEST_DIR}/sizes.parquet')
 GROUP BY ALL ORDER BY ALL
 ----
-repeated_int	1
+repeated_int	2
 unique_bigint	0
 unique_int	0
 unique_string	2
 unique_uuid	2
-
-# A fallback filter is dropped when most of its values are in the first one of the file.
-statement ok
-COPY (
- SELECT (hash(i) % 50000)::INTEGER AS repeated, md5(i::VARCHAR) AS unique_string, md5((i // 4)::VARCHAR) AS clustered
- FROM range(491520) t(i)
-) TO '{TEST_DIR}/repeats.parquet' (FORMAT PARQUET)
-
-query TI
-SELECT path_in_schema, count(bloom_filter_length)
-FROM parquet_metadata('{TEST_DIR}/repeats.parquet')
-GROUP BY ALL ORDER BY ALL
-----
-clustered	4
-repeated	1
-unique_string	4
-
-query I
-SELECT count(*) = (SELECT count(*) FROM range(491520) t(i) WHERE hash(i) % 50000 = 4242)
-FROM '{TEST_DIR}/repeats.parquet' WHERE repeated = 4242
-----
-true
 
 # A higher false positive ratio makes smaller filters, which can fit.
 statement ok
@@ -458,7 +436,7 @@ ORDER BY ALL
 c0	true
 c8	false
 
-# Repeated values keep only the first filter, so a missing key is only excluded from the first row group.
+# Repeated values across row groups keep their filters, so a missing key is excluded from every row group.
 statement ok
 COPY (SELECT md5((i % 1024)::VARCHAR) AS k FROM range(8192) t(i)) TO '{TEST_DIR}/repeated-keys.parquet'
 (FORMAT PARQUET, ROW_GROUP_SIZE 2048)
@@ -466,78 +444,18 @@ COPY (SELECT md5((i % 1024)::VARCHAR) AS k FROM range(8192) t(i)) TO '{TEST_DIR}
 query I
 SELECT count(bloom_filter_length) FROM parquet_metadata('{TEST_DIR}/repeated-keys.parquet')
 ----
-1
+4
 
 query I
 SELECT count(*) FILTER (bloom_filter_excludes)
 FROM parquet_bloom_probe('{TEST_DIR}/repeated-keys.parquet', 'k', md5('-1'))
 ----
-1
+4
 
 query I
 SELECT count(*) FROM '{TEST_DIR}/repeated-keys.parquet' WHERE k = md5('42')
 ----
 8
-
-# Disjoint filters of different sizes are compared by folding the larger one.
-statement ok
-COPY (
- SELECT CASE WHEN i < 16384 THEN md5(i::VARCHAR) ELSE md5((100000 + (i - 16384) // 2)::VARCHAR) END AS k
- FROM range(32768) t(i)
-) TO '{TEST_DIR}/disjoint.parquet' (FORMAT PARQUET, ROW_GROUP_SIZE 16384, DICTIONARY_SIZE_LIMIT 0)
-
-query II
-SELECT row_group_id, bloom_filter_length > 32768
-FROM parquet_metadata('{TEST_DIR}/disjoint.parquet') ORDER BY ALL
-----
-0	true
-1	false
-
-query II
-SELECT row_group_id, bloom_filter_excludes
-FROM parquet_bloom_probe('{TEST_DIR}/disjoint.parquet', 'k', md5('100042')) ORDER BY ALL
-----
-0	true
-1	false
-
-query I
-SELECT bool_and(bloom_filter_excludes) FROM parquet_bloom_probe('{TEST_DIR}/disjoint.parquet', 'k', md5('-1'))
-----
-true
-
-# Folding a much larger first filter leaves it nearly full, so the overlap can't be measured and the filters stay.
-statement ok
-COPY (
- SELECT CASE WHEN i < 16384 THEN md5(i::VARCHAR) ELSE md5((1000000 + (i // 16384) * 100000 + i % 1024)::VARCHAR) END AS k
- FROM range(16384 * 9) t(i)
-) TO '{TEST_DIR}/disjoint-small.parquet' (FORMAT PARQUET, ROW_GROUP_SIZE 16384, DICTIONARY_SIZE_LIMIT 0)
-
-query I
-SELECT count(bloom_filter_length) FROM parquet_metadata('{TEST_DIR}/disjoint-small.parquet')
-----
-9
-
-query I
-SELECT count(*) FILTER (bloom_filter_excludes)
-FROM parquet_bloom_probe('{TEST_DIR}/disjoint-small.parquet', 'k', md5('-1'))
-----
-9
-
-statement ok
-COPY (SELECT md5((i % 16384)::VARCHAR) AS k FROM range(32768) t(i)) TO '{TEST_DIR}/identical.parquet'
-(FORMAT PARQUET, ROW_GROUP_SIZE 16384, DICTIONARY_SIZE_LIMIT 0)
-
-query II
-SELECT row_group_id, bloom_filter_length IS NOT NULL
-FROM parquet_metadata('{TEST_DIR}/identical.parquet') ORDER BY ALL
-----
-0	true
-1	false
-
-query I
-SELECT count(*) FROM '{TEST_DIR}/identical.parquet' WHERE k IN (md5('42'), md5('-1'))
-----
-2
 
 # Filters kept in a row group stay charged, so only the first of nine columns fits in each row group.
 statement ok

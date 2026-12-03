@@ -109,8 +109,6 @@ public:
 	void Shrink(Allocator &allocator, idx_t new_block_count);
 	void FoldToTarget(Allocator &allocator, double target);
 	double OneRatio();
-	//! The estimated share of the values in this filter that are also in other
-	double SharedValueRatio(const ParquetBloomFilter &other) const;
 	ResizeableBuffer *Get();
 
 private:

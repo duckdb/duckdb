@@ -1456,57 +1456,6 @@ double ParquetBloomFilter::OneRatio() {
 	return LossyNumericCast<double>(one_count) / (LossyNumericCast<double>(data->GetLength()) * 8.0);
 }
 
-static uint32_t FoldedWord(const ParquetBloomBlock *blocks, idx_t factor, idx_t block_idx, idx_t word) {
-	uint32_t result = 0;
-	for (idx_t i = block_idx * factor; i < (block_idx + 1) * factor; i++) {
-		result |= blocks[i].block[word];
-	}
-	return result;
-}
-
-// each value sets 8 of the bits, so n values leave about exp(-8n / bits) of them unset
-static double EstimateValueCount(idx_t set_bits, idx_t bits) {
-	return -LossyNumericCast<double>(bits) / 8.0 *
-	       std::log1p(-LossyNumericCast<double>(set_bits) / LossyNumericCast<double>(bits));
-}
-
-double ParquetBloomFilter::SharedValueRatio(const ParquetBloomFilter &other) const {
-	// the hash picks the block, so the first blocks are a sample of the values
-	static constexpr idx_t SAMPLE_BLOCK_COUNT = 256;
-	const auto blocks = MinValue(block_count, other.block_count);
-	const auto our_factor = block_count / blocks;
-	const auto their_factor = other.block_count / blocks;
-	const auto sampled_blocks = MinValue(blocks, SAMPLE_BLOCK_COUNT);
-	const auto ours = reinterpret_cast<const ParquetBloomBlock *>(data->GetCurrentLoc());
-	const auto theirs = reinterpret_cast<const ParquetBloomBlock *>(other.data->GetCurrentLoc());
-	idx_t our_bits = 0;
-	idx_t their_bits = 0;
-	idx_t union_bits = 0;
-	for (idx_t block_idx = 0; block_idx < sampled_blocks; block_idx++) {
-		for (idx_t word = 0; word < 8; word++) {
-			const auto our_word = FoldedWord(ours, our_factor, block_idx, word);
-			const auto their_word = FoldedWord(theirs, their_factor, block_idx, word);
-			our_bits += PopCnt64(our_word);
-			their_bits += PopCnt64(their_word);
-			union_bits += PopCnt64(our_word | their_word);
-		}
-	}
-	const auto bits = sampled_blocks * sizeof(ParquetBloomBlock) * 8;
-	if (our_bits == 0 || union_bits == bits) {
-		return 0;
-	}
-	// with too few unset bits left in the other filter, disjoint values look shared; treat them as not shared
-	static constexpr double MIN_EXPECTED_NEW_BITS = 64;
-	const auto expected_new_bits = LossyNumericCast<double>(bits - their_bits) * LossyNumericCast<double>(our_bits) /
-	                               LossyNumericCast<double>(bits);
-	if (expected_new_bits < MIN_EXPECTED_NEW_BITS) {
-		return 0;
-	}
-	const auto values = EstimateValueCount(our_bits, bits);
-	const auto shared = values + EstimateValueCount(their_bits, bits) - EstimateValueCount(union_bits, bits);
-	return MaxValue<double>(shared / values, 0);
-}
-
 void ParquetBloomFilter::Shrink(Allocator &allocator, idx_t new_block_count) {
 	D_ASSERT(new_block_count > 0 && block_count % new_block_count == 0);
 	auto folded = AllocateBloomFilter(allocator, new_block_count * sizeof(ParquetBloomBlock));

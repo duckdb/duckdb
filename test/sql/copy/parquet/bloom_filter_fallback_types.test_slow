@@ -22,7 +22,7 @@ query II
 SELECT count(bloom_filter_length), bool_and(bloom_filter_length < 512)
 FROM parquet_metadata('{TEST_DIR}/numbers.parquet')
 ----
-1	true
+2	true
 
 foreach value 0 24 98
 

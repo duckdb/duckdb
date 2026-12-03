@@ -558,7 +558,8 @@ void PrimitiveColumnWriter::FinalizeWrite(ColumnWriterState &state_p) {
 		writer.BufferPageIndex(state.col_idx, std::move(page_index));
 	}
 	const bool fallback = state.bloom_filter && !HasDictionary(state);
-	if (fallback && !KeepFallbackFilter(*state.bloom_filter, column_chunk)) {
+	if (fallback && state.bloom_filter->Get()->GetLength() * MIN_COMPRESSED_TO_FILTER_RATIO >
+	                    NumericCast<idx_t>(column_chunk.meta_data.total_compressed_size)) {
 		state.bloom_filter.reset();
 	}
 	if (state.bloom_filter) {
@@ -566,22 +567,6 @@ void PrimitiveColumnWriter::FinalizeWrite(ColumnWriterState &state_p) {
 	}
 	// finalize the stats
 	writer.FlushColumnStats(state.col_idx, column_chunk, state.stats_state.get());
-}
-
-bool PrimitiveColumnWriter::KeepFallbackFilter(ParquetBloomFilter &filter,
-                                               const duckdb_parquet::ColumnChunk &column_chunk) {
-	if (filter.Get()->GetLength() * MIN_COMPRESSED_TO_FILTER_RATIO >
-	    NumericCast<idx_t>(column_chunk.meta_data.total_compressed_size)) {
-		return false;
-	}
-	if (first_fallback_filter) {
-		return filter.SharedValueRatio(*first_fallback_filter) <= MAX_SHARED_VALUE_RATIO;
-	}
-	auto &source = *filter.Get();
-	auto copy = make_uniq<ResizeableBuffer>(BufferAllocator::Get(writer.GetContext()), source.GetLength());
-	memcpy(copy->GetCurrentLoc(), source.GetCurrentLoc(), source.GetLength());
-	first_fallback_filter = make_uniq<ParquetBloomFilter>(std::move(copy));
-	return true;
 }
 
 void PrimitiveColumnWriter::AddPageToPageIndex(PrimitiveColumnWriterState &state,
