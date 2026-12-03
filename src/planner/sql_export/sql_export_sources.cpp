@@ -6,6 +6,7 @@
 #include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/main/settings.hpp"
 #include "duckdb/parser/expression/conjunction_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/tableref/basetableref.hpp"
@@ -251,12 +252,13 @@ private:
 		return !propagates || (type.id() == LogicalTypeId::VARCHAR && !type.HasAlias());
 	}
 
-	//! Whether the session has the functions of the collation. The binder resolves the names as
-	//! GetVarcharCollationFunctions in collation_binding.cpp does, and loads the extension of one that is missing.
+	//! Whether the session has the functions of the collation, or of the default collation if it is empty. The binder
+	//! resolves the names as GetVarcharCollationFunctions in collation_binding.cpp does, and loads the extension of
+	//! one that is missing. A default collation set when the database was opened has not been resolved yet.
 	bool IsResolvable(const string &collation) {
-		auto name = StringUtil::Lower(collation);
+		auto name = StringUtil::Lower(collation.empty() ? Settings::Get<DefaultCollationSetting>(context) : collation);
 		if (name.empty() || name == "binary" || name == "c" || name == "posix") {
-			// the default collation was resolved when it was set, the binary ones have no function
+			// no function is looked up
 			return true;
 		}
 		auto &catalog = Catalog::GetSystemCatalog(context);
