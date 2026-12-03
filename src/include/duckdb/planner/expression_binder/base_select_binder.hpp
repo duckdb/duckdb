@@ -47,6 +47,10 @@ protected:
 	virtual BindResult BindWindowExpression(WindowExpression &expr, idx_t depth);
 	virtual BindResult BindColumnRef(unique_ptr<ParsedExpression> &expr_ptr, idx_t depth, bool root_expression);
 
+	//! Rewrites a qualified COUNT or supplies its already-bound row-presence argument
+	unique_ptr<ParsedExpression> TryRewriteQualifiedCountStar(const ParsedExpression &expr,
+	                                                          unique_ptr<Expression> &presence);
+
 	ProjectionIndex TryBindGroup(ParsedExpression &expr);
 	ProjectionIndex FindGroup(ParsedExpression &expr);
 	bool MatchesGroup(ParsedExpression &expr) override;
