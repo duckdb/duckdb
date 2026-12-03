@@ -1001,10 +1001,27 @@ static void MakeRedundantProbeFiltersAdaptive(LogicalComparisonJoin &join) {
 }
 
 void JoinFilterPushdownOptimizer::GenerateJoinFilters(LogicalComparisonJoin &join) {
-	if (!CanGenerateJoinFilters(join)) {
+	const auto can_pushdown = CanGenerateJoinFilters(join);
+	const auto collect_probe_filter_min_max =
+	    !can_pushdown && join.conditions.size() == 1 && join.conditions[0].IsComparison() &&
+	    join.conditions[0].GetComparisonType() == ExpressionType::COMPARE_EQUAL &&
+	    !join.conditions[0].GetLHS().IsVolatile() &&
+	    PrefixRangeFilter::SupportedType(join.conditions[0].GetRHS().GetReturnType());
+	if (!can_pushdown && !collect_probe_filter_min_max) {
 		return;
 	}
-	MakeRedundantProbeFiltersAdaptive(join);
+	if (collect_probe_filter_min_max) {
+		// Avoid min/max collection when estimates already rule out a join-local filter.
+		// Finalize checks the same cost guards again using the actual build count.
+		const auto build_estimate = join.children[1]->EstimateCardinality(optimizer.GetContext());
+		const auto probe_estimate = join.children[0]->EstimateCardinality(optimizer.GetContext());
+		if (!JoinFilterPushdownUtil::CanBuildProbeFilter(build_estimate, probe_estimate)) {
+			return;
+		}
+	}
+	if (can_pushdown) {
+		MakeRedundantProbeFiltersAdaptive(join);
+	}
 	// re-order conditions here - otherwise this will happen later on and invalidate the indexes we generate
 	PhysicalComparisonJoin::ReorderConditions(join.conditions);
 	auto pushdown_info = make_uniq<JoinFilterPushdownInfo>();
@@ -1027,23 +1044,26 @@ void JoinFilterPushdownOptimizer::GenerateJoinFilters(LogicalComparisonJoin &joi
 			continue;
 		}
 
-		JoinFilterPushdownColumn pushdown_col;
-		if (!JoinFilterPushdownUtil::PushdownJoinFilterExpression(cond.GetLHS(), pushdown_col)) {
-			continue;
+		if (can_pushdown) {
+			JoinFilterPushdownColumn pushdown_col;
+			if (!JoinFilterPushdownUtil::PushdownJoinFilterExpression(cond.GetLHS(), pushdown_col)) {
+				continue;
+			}
+			pushdown_col.join_filter_idx = pushdown_info->join_condition.size();
+			pushdown_columns.push_back(std::move(pushdown_col));
 		}
-
-		pushdown_col.join_filter_idx = pushdown_info->join_condition.size();
-		pushdown_columns.push_back(std::move(pushdown_col));
 		pushdown_info->join_condition.push_back(cond_idx);
 	}
-	if (pushdown_columns.empty()) {
+	if (pushdown_info->join_condition.empty()) {
 		// could not generate any filters - bail-out
 		return;
 	}
 	// recurse the query tree to find the LogicalGets in which we can push the filter info
 	vector<PushdownFilterTarget> pushdown_filter_targets;
-	GetPushdownFilterTargets(*join.children[0], pushdown_columns, pushdown_filter_targets, EqualityPropagation::ENABLED,
-	                         true);
+	if (can_pushdown) {
+		GetPushdownFilterTargets(*join.children[0], pushdown_columns, pushdown_filter_targets,
+		                         EqualityPropagation::ENABLED, true);
+	}
 	for (auto &target : pushdown_filter_targets) {
 		vector<JoinFilterPushdownColumn> get_columns;
 		for (auto &column : target.columns) {
@@ -1092,7 +1112,7 @@ void JoinFilterPushdownOptimizer::GenerateJoinFilters(LogicalComparisonJoin &joi
 		}
 	}
 
-	if (pushdown_info->probe_info.empty()) {
+	if (pushdown_info->probe_info.empty() && !collect_probe_filter_min_max) {
 		// no table sources found in which we can push down filters
 		return;
 	}
