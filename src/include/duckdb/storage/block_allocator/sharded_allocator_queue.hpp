@@ -1,7 +1,7 @@
 //===----------------------------------------------------------------------===//
 //                         DuckDB
 //
-// duckdb/storage/sharded_allocator_queue.hpp
+// duckdb/storage/block_allocator/sharded_allocator_queue.hpp
 //
 //
 //===----------------------------------------------------------------------===//

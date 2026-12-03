@@ -929,9 +929,11 @@ TEST_CASE("Uncached read rounding leaves headroom for concurrent readers", "[cac
 	string content(size, 'x');
 	TestFileGuard test_file("uncached_read_rounding.bin", content);
 	auto handle = cfs.OpenFile(*con.context, OpenFileInfo(test_file.GetPath()), FileFlags::FILE_FLAGS_READ);
+	const auto initial_memory = manager.GetUsedMemory();
 	auto group = handle->Read(size, 0);
 	REQUIRE(group.GetHandles().size() == 1);
 	REQUIRE(group.GetHandles()[0].handle.GetBlockHandle()->GetMemory().GetMemoryUsage() == expected_capacity);
+	REQUIRE(manager.GetUsedMemory() == initial_memory + expected_capacity);
 	REQUIRE(group.GetHandles()[0].length == size);
 	REQUIRE(memcmp(group.Ptr(), content.data(), size) == 0);
 }

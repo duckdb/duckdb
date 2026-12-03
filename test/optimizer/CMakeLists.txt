@@ -10,6 +10,7 @@ add_library_unity(
   common_subplan_nonserializable.cpp
   dynamic_filter_groups.cpp
   expression_type_serialization.cpp
+  filter_combiner.cpp
   filter_pushdown_alias.cpp
   filter_pushdown_existing_filters.cpp
   filter_pushdown_join_projection.cpp

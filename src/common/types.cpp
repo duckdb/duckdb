@@ -238,8 +238,9 @@ const LogicalTypeInfo &LogicalType::GetBuiltinTypeInfo(LogicalTypeId id) {
 		throw InternalException("Invalid LogicalType %d", static_cast<uint8_t>(id));
 	}
 	if (id == LogicalTypeId::VARIANT) {
-		static const auto variant_type = CreateImmortal(LogicalTypeId::VARIANT, CreateVariantTypeInfo());
-		return variant_type.GetTypeInfo();
+		static const NoDestructor<LogicalType> variant_type(
+		    CreateImmortal(LogicalTypeId::VARIANT, CreateVariantTypeInfo()));
+		return variant_type->GetTypeInfo();
 	}
 	return *info;
 }
@@ -254,6 +255,15 @@ const LogicalTypeInfo &LogicalType::AdoptNewTypeInfo(LogicalTypeId id, unique_pt
 	// Only resolve built-in info when none was supplied, to avoid recursive initialization.
 	if (!type_info) {
 		return GetBuiltinTypeInfo(id);
+	}
+	if (type_info->type == LogicalTypeInfoType::INVALID_TYPE_INFO &&
+	    (!type_info->alias.empty() || type_info->extension_info)) {
+		// serialization drops a parameterless info entirely, losing its metadata: adopt the
+		// serializable representation the stock factories produce instead
+		auto generic_info =
+		    make_uniq<LogicalTypeInfo>(LogicalTypeInfoType::GENERIC_TYPE_INFO, std::move(type_info->alias));
+		generic_info->extension_info = std::move(type_info->extension_info);
+		type_info = std::move(generic_info);
 	}
 	if (!TryGetPhysicalType(id, *type_info, type_info->physical_type)) {
 		throw InternalException("Invalid LogicalType %d", static_cast<uint8_t>(id));
@@ -2057,9 +2067,9 @@ PhysicalType EnumType::GetPhysicalType(const LogicalType &type) {
 // JSON Type
 //===--------------------------------------------------------------------===//
 LogicalType LogicalType::JSON() {
-	static const auto json_type = CreateImmortal(
-	    LogicalTypeId::VARCHAR, make_uniq<LogicalTypeInfo>(LogicalTypeInfoType::GENERIC_TYPE_INFO, JSON_TYPE_NAME));
-	return json_type;
+	static const NoDestructor<LogicalType> json_type(CreateImmortal(
+	    LogicalTypeId::VARCHAR, make_uniq<LogicalTypeInfo>(LogicalTypeInfoType::GENERIC_TYPE_INFO, JSON_TYPE_NAME)));
+	return *json_type;
 }
 
 bool LogicalType::IsJSONType() const {

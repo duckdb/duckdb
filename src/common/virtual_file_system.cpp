@@ -155,6 +155,12 @@ static FileCompressionType CompressionFromExtension(const string &lower_path) {
 	return FileCompressionType::UNCOMPRESSED;
 }
 
+static NotImplementedException UnsupportedCompression(const string &compression, const string &hint) {
+	return NotImplementedException(
+	    "Attempting to open a compressed file, but the compression type is not supported (compression type \"%s\")%s",
+	    compression, hint);
+}
+
 optional_ptr<BaseFileSystem> VirtualFileSystem::FindCompressionFileSystem(FileSystemRegistry &registry,
                                                                           const FileCompressionType &compression,
                                                                           const string &filepath, bool for_writing) {
@@ -203,9 +209,20 @@ optional_ptr<BaseFileSystem> VirtualFileSystem::FindCompressionFileSystem(FileSy
 		                       "treat it as uncompressed",
 		                       filepath);
 	}
-	throw NotImplementedException(
-	    "Attempting to open a compressed file, but the compression type is not supported (compression type \"%s\")%s",
-	    resolved.ToString(), hint);
+	throw UnsupportedCompression(resolved.ToString(), hint);
+}
+
+FileCompressionType VirtualFileSystem::ParseCompression(const string &compression) {
+	if (FileCompressionType::IsBuiltIn(compression)) {
+		return FileCompressionType(compression);
+	}
+	// an unsupported name is not interned, as interned names are never freed
+	auto lower_compression = StringUtil::Lower(compression);
+	auto registry = file_system_registry.atomic_load();
+	if (registry->compressed_fs.find(lower_compression) == registry->compressed_fs.end()) {
+		throw UnsupportedCompression(lower_compression, string());
+	}
+	return FileCompressionType(lower_compression);
 }
 
 unique_ptr<FileHandle> VirtualFileSystem::OpenFile(Context &context, const OpenFileInfo &file, FileOpenFlags flags) {
