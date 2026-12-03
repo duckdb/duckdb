@@ -318,8 +318,7 @@ void IndexEntry::RemoveFromIndex(DataChunk &chunk, Vector &row_ids, const IndexR
 	auto entry_lock = lock.GetExclusiveLock();
 	if (!owned_index->IsBound()) {
 		if (removal_type == IndexRemovalType::DELETED_ROWS_IN_USE) {
-			// An unbound index has no deleted_rows_in_use delta: the rows were buffered as a delete when they were
-			// removed from the main index, and buffering them again would delete them twice when the index is bound.
+			// The rows were already buffered as a delete, and an unbound index has no deleted_rows_in_use delta
 			return;
 		}
 		// Buffer the delete: chunk is in table layout with all indexed columns populated.
