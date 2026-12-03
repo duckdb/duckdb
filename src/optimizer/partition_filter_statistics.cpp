@@ -22,7 +22,8 @@ PartitionFilterStatistics::PartitionFilterStatistics(const Expression &expressio
 			    throw InternalException("Table filter reference does not match its scan inputs");
 		    }
 		    const auto &column = get.GetColumnIndex(columns[index]);
-		    if (!reference.GetReturnType().EqualsIncludingCollation(get.GetColumnType(column))) {
+		    // Collation is applied by the bound expression, not by the raw scan input.
+		    if (reference.GetReturnType() != get.GetColumnType(column)) {
 			    throw InternalException("Table filter input type does not match its scan column");
 		    }
 		    auto &input = inputs[index];
@@ -44,7 +45,7 @@ unique_ptr<BaseStatistics> PartitionFilterStatistics::GetStatistics(PartitionRow
 		return nullptr;
 	}
 	auto stats = partition.GetColumnStatistics(*input.storage_column);
-	if (!stats || !stats->GetType().EqualsIncludingCollation(input.type)) {
+	if (!stats || stats->GetType() != input.type) {
 		return nullptr;
 	}
 	return stats;

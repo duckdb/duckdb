@@ -121,6 +121,36 @@ TEST_CASE("Optional filter statistics separate pruning evidence from row truth",
 	        FilterPropagateResult::NO_PRUNING_POSSIBLE);
 }
 
+TEST_CASE("Partition filter statistics validate value types independently of collation",
+          "[optimizer][partition_filter_statistics]") {
+	DuckDB db;
+	Connection con(db);
+	TableFunction function("partition_filter_test", {}, nullptr);
+	LogicalGet get(TableIndex(42), BoundTableFunction(function), nullptr, {LogicalType::VARCHAR}, {"s"});
+	get.SetColumnIds({ColumnIndex(0)});
+	vector<ProjectionIndex> columns {ProjectionIndex(0)};
+	auto predicate = ExpressionFilter::CreateNullCheckExpression(
+	    make_uniq<BoundReferenceExpression>(LogicalType::VARCHAR_COLLATION("nocase"), 0ULL),
+	    ExpressionType::OPERATOR_IS_NOT_NULL);
+	PartitionFilterStatistics binding(*predicate, get,
+	                                  array_ptr<const ProjectionIndex>(columns.data(), columns.size()));
+	FilterTestPartition partition;
+	partition.statistics.push_back(BaseStatistics::FromConstant(Value("A")));
+	REQUIRE(binding.CheckRows(*con.context, partition, PartitionFilterStatistics::MinMaxPolicy::ALLOW_BOUNDS) ==
+	        FilterPropagateResult::FILTER_ALWAYS_TRUE);
+	// A provider returning statistics for a different value type cannot prove row truth.
+	partition.statistics[0] = BaseStatistics::FromConstant(Value::INTEGER(1));
+	REQUIRE(binding.CheckRows(*con.context, partition, PartitionFilterStatistics::MinMaxPolicy::ALLOW_BOUNDS) ==
+	        FilterPropagateResult::NO_PRUNING_POSSIBLE);
+#ifndef DUCKDB_CRASH_ON_ASSERT
+	auto wrong_type = ExpressionFilter::CreateNullCheckExpression(
+	    make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL), ExpressionType::OPERATOR_IS_NOT_NULL);
+	REQUIRE_THROWS_MATCHES(
+	    PartitionFilterStatistics(*wrong_type, get, array_ptr<const ProjectionIndex>(columns.data(), columns.size())),
+	    std::exception, ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("input type")));
+#endif
+}
+
 TEST_CASE("Complete scan filter traversal includes mapped hints", "[optimizer][partition_filter_statistics]") {
 	TableFilterSet filters;
 	filters.PushMultiColumnFilter(
