@@ -64,6 +64,18 @@ SELECT k FROM german WHERE contains(d COLLATE "C", 'A') ORDER BY k;
 3
 5
 
+# a function that propagates collations pushes nothing either: its arguments are stated under de as well
+query II
+EXPLAIN (SQL) SELECT k FROM german WHERE length(concat(d COLLATE "C", 'x' COLLATE "C")) > 2;
+----
+sql	<REGEX>:(?s).*concat\(r0\.column1, CAST\('x' COLLATE de AS VARCHAR\)\).*
+
+query I
+SELECT k FROM german WHERE length(concat(d COLLATE "C", 'x' COLLATE "C")) > 2 ORDER BY k;
+----
+3
+5
+
 # a comparison pushes the key function of de: its operands are stated as binary where it compares bytes
 query II
 EXPLAIN (SQL) SELECT k FROM german WHERE d COLLATE "C" > 'a';

@@ -181,7 +181,8 @@ static LogicalType StateCollation(const LogicalType &type, const string &collati
 //!
 //! A collation is only asked about where the text depends on the answer. One the session cannot resolve (its
 //! extension is not loaded) is taken to push a key function, and so is one the binder refuses: the operands are then
-//! stated as binary, which needs no knowledge of it. The export loads no extension.
+//! stated as binary, which needs no knowledge of it. The export loads no extension, and it adds no collation to an
+//! operand that the session cannot resolve.
 class ScanFilterCollation {
 public:
 	ScanFilterCollation(ClientContext &context_p, const LogicalType &column_type) : context(context_p) {
@@ -236,9 +237,10 @@ public:
 		}
 		// The collation of the column matters where the reference to the column is an operand itself: that reference
 		// is what planning the generated statement types from the column again. A collation that is propagated pushes
-		// nothing.
-		const bool keeps_column_collation = combines_column && !column_collation.empty() &&
-		                                    (propagates || !PushesKeyFunctions(column_collation, pushed));
+		// nothing, and the generated statement still has to resolve it.
+		const bool keeps_column_collation =
+		    combines_column && !column_collation.empty() &&
+		    (propagates ? IsResolvable(column_collation) : !PushesKeyFunctions(column_collation, pushed));
 		const string collation = keeps_column_collation ? column_collation : "binary";
 		StatedCollations nested;
 		if (StateOperands(expr, propagates, collation, pushes_default(), nested)) {

@@ -71,10 +71,17 @@ EXPLAIN (SQL) SELECT k FROM german WHERE contains(d COLLATE "C", 'A');
 ----
 sql	<REGEX>:(?s).*contains\(r0\.column1 COLLATE "binary", CAST\('A' COLLATE "binary" AS VARCHAR\)\).*
 
+# A function that propagates collations pushes no key function of de, and the generated statement would still
+# have to resolve de to state it on the constant: the arguments are stated as binary.
+query II
+EXPLAIN (SQL) SELECT k FROM german WHERE length(concat(d COLLATE "C", 'x' COLLATE "C")) > 1;
+----
+sql	<REGEX>:(?s).*concat\(r0\.column1 COLLATE "binary", CAST\('x' COLLATE "binary" AS VARCHAR\)\).*
+
 endloop
 
-# With the reference typed de again and no knowledge of de, plan deserialization refuses the call beside a binary
-# constant. The statement itself fails that verification as well.
+# With the reference typed de again and no knowledge of de, plan deserialization refuses a call beside a binary
+# constant. The statements themselves fail that verification as well.
 statement ok
 SET debug_verify_serializer=false;
 
@@ -82,6 +89,15 @@ query I
 SELECT k FROM german WHERE contains(d COLLATE "C", 'A');
 ----
 2
+
+query I
+SELECT k FROM german WHERE length(concat(d COLLATE "C", 'x' COLLATE "C")) > 1 ORDER BY k;
+----
+1
+2
+3
+5
+6
 
 # the export has not loaded the extension
 statement ok
