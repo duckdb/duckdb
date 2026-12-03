@@ -143,6 +143,10 @@ private:
 	//! Look an entry up in a catalog, defaulting to the main schema when the name carries no schema
 	optional_ptr<CatalogEntry> LookupEntry(const Identifier &catalog_name, const EntryLookupInfo &lookup,
 	                                       const vector<Identifier> &schema_path);
+	//! The first entry in the non-remote catalogs of the search path - of "required_type", unless that is INVALID
+	optional_ptr<CatalogEntry> LookupEntryInLocalCatalogs(const EntryLookupInfo &lookup,
+	                                                      const vector<Identifier> &schema_path,
+	                                                      CatalogType required_type = CatalogType::INVALID);
 	//! Whether any non-remote catalog in the search path holds this entry
 	bool EntryExistsInLocalCatalog(const EntryLookupInfo &lookup, const vector<Identifier> &schema_path);
 	CatalogPushdownResult Rewrite(unique_ptr<TableRef> &ref);

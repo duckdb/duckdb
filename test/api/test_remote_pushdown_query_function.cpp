@@ -106,6 +106,19 @@ TEST_CASE("A query() call over a remote catalog is pushed down", "[api]") {
 	RequirePushed(con, "SELECT a FROM query('SELECT i FROM s.tbl') t(a)");
 	REQUIRE_THAT(pushed_nodes[0], Catch::Matchers::Contains("t(a)"));
 
+	// an argument that reads a variable folds to a constant as well
+	REQUIRE_NO_FAIL(con.Query("SET VARIABLE q = 'SELECT i, count(*) FROM s.tbl GROUP BY i'"));
+	RequirePushed(con, "FROM query(getvariable('q'))");
+
+	// a CTE of the outer query is visible inside the string, like it is to the binder
+	RequirePushed(con, "WITH c AS (SELECT * FROM s.tbl) FROM query('SELECT i, count(*) FROM c GROUP BY i')");
+	RequireNotPushed(con, "WITH tbl AS (SELECT 42 AS i) FROM query('SELECT i FROM tbl')", {42});
+
+	// TABLESAMPLE moves to the subquery, where the remote catalog decides whether it is pushed down
+	RequirePushed(con, "SELECT * FROM query('SELECT i FROM s.tbl') TABLESAMPLE 2 ROWS");
+	REQUIRE_THAT(pushed_nodes[0], Catch::Matchers::Contains("TABLESAMPLE"));
+	RequireNotPushed(con, "SELECT count(*) FROM query('SELECT i FROM local_tbl') TABLESAMPLE 2 ROWS", {2});
+
 	// nested query() calls
 	RequirePushed(con, "FROM query('FROM query(''SELECT count(*) FROM s.tbl'')')");
 

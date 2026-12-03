@@ -149,16 +149,24 @@ optional_ptr<CatalogEntry> RemotePushdownOptimizer::LookupEntry(const Identifier
 	    OnEntryNotFound::RETURN_NULL);
 }
 
-bool RemotePushdownOptimizer::EntryExistsInLocalCatalog(const EntryLookupInfo &lookup,
-                                                        const vector<Identifier> &schema_path) {
+optional_ptr<CatalogEntry> RemotePushdownOptimizer::LookupEntryInLocalCatalogs(const EntryLookupInfo &lookup,
+                                                                               const vector<Identifier> &schema_path,
+                                                                               CatalogType required_type) {
+	FindRemoteCatalogsInSearchPath();
 	for (auto &local_entry : pushdown_state.local_catalogs_in_search_path) {
 		// if the name specifies a schema use it, otherwise use the search path schema
 		auto schema = schema_path.empty() ? local_entry.GetSchemaPath() : schema_path;
-		if (LookupEntry(local_entry.GetCatalog(), lookup, schema)) {
-			return true;
+		auto entry = LookupEntry(local_entry.GetCatalog(), lookup, schema);
+		if (entry && (required_type == CatalogType::INVALID || entry->type == required_type)) {
+			return entry;
 		}
 	}
-	return false;
+	return nullptr;
+}
+
+bool RemotePushdownOptimizer::EntryExistsInLocalCatalog(const EntryLookupInfo &lookup,
+                                                        const vector<Identifier> &schema_path) {
+	return LookupEntryInLocalCatalogs(lookup, schema_path) != nullptr;
 }
 
 CatalogPushdownResult RemotePushdownOptimizer::ResolveRemoteCatalog(const Identifier &catalog_name,
@@ -813,20 +821,9 @@ bool RemotePushdownOptimizer::ResolvesToQueryFunction(const FunctionExpression &
 		return false;
 	}
 	EntryLookupInfo func_lookup(CatalogType::TABLE_FUNCTION_ENTRY, QualifiedName(func_expr.FunctionName()));
-	optional_ptr<CatalogEntry> entry;
-	if (!catalog_name.empty()) {
-		entry = LookupEntry(catalog_name, func_lookup, schema_path);
-	} else {
-		// the first match in the search path wins, so a user-defined "query" shadows the built-in one
-		FindRemoteCatalogsInSearchPath();
-		for (auto &local_entry : pushdown_state.local_catalogs_in_search_path) {
-			auto schema = schema_path.empty() ? local_entry.GetSchemaPath() : schema_path;
-			entry = LookupEntry(local_entry.GetCatalog(), func_lookup, schema);
-			if (entry) {
-				break;
-			}
-		}
-	}
+	// without a catalog the first match in the search path wins, so a user-defined "query" shadows the built-in one
+	auto entry = catalog_name.empty() ? LookupEntryInLocalCatalogs(func_lookup, schema_path)
+	                                  : LookupEntry(catalog_name, func_lookup, schema_path);
 	if (!entry || entry->type != CatalogType::TABLE_FUNCTION_ENTRY) {
 		return false;
 	}
@@ -844,8 +841,8 @@ bool RemotePushdownOptimizer::ResolvesToQueryFunction(const FunctionExpression &
 
 void RemotePushdownOptimizer::TryInlineQueryFunction(unique_ptr<TableRef> &ref) {
 	auto &table_function = ref->Cast<TableFunctionRef>();
-	// the binder does not apply these to the subquery that replaces query()
-	if (table_function.with_ordinality == OrdinalityType::WITH_ORDINALITY || table_function.sample) {
+	// the binder ignores WITH ORDINALITY on a call that is replaced, but a subquery cannot carry it
+	if (table_function.with_ordinality == OrdinalityType::WITH_ORDINALITY) {
 		return;
 	}
 	if (!table_function.function || table_function.function->GetExpressionClass() != ExpressionClass::FUNCTION) {
@@ -870,15 +867,17 @@ void RemotePushdownOptimizer::TryInlineQueryFunction(unique_ptr<TableRef> &ref) 
 	}
 	auto subquery = QueryTableFunction::TryParseQuery(binder.context, literal.text);
 	if (!subquery || !subquery->subquery->named_param_map.empty()) {
-		// parameters only appearing inside the string are rejected by the binder
+		// the binder checks parameters inside the string against those of the outer statement
 		return;
 	}
+	// like the binder, apply the alias, column aliases and TABLESAMPLE of the call to the subquery
 	if (!table_function.alias.empty()) {
 		subquery->alias = table_function.alias;
 	}
 	if (!table_function.column_name_alias.empty()) {
 		subquery->column_name_alias = std::move(table_function.column_name_alias);
 	}
+	subquery->sample = std::move(table_function.sample);
 	ref = std::move(subquery);
 }
 
@@ -972,34 +971,30 @@ CatalogPushdownResult RemotePushdownOptimizer::RewriteTableFunctionOnly(TableFun
 	// we have an unqualified table function
 	// this function can either live in a local / system catalog, or in a remote (if it is in the search path)
 	// check the search path
-	FindRemoteCatalogsInSearchPath();
 	EntryLookupInfo func_lookup(CatalogType::TABLE_FUNCTION_ENTRY, QualifiedName(func_expr.FunctionName()));
-	for (auto &local_entry : pushdown_state.local_catalogs_in_search_path) {
-		auto schema = schema_path.empty() ? local_entry.GetSchemaPath() : schema_path;
-		auto entry = LookupEntry(local_entry.GetCatalog(), func_lookup, schema);
-		if (entry && entry->type == CatalogType::TABLE_FUNCTION_ENTRY) {
-			auto &tf_entry = entry->Cast<TableFunctionCatalogEntry>();
-			bool is_set_returning = false;
-			for (auto &func : tf_entry.functions.functions) {
-				if (func->return_type == TableFunctionReturnType::SET_RETURNING_FUNCTION) {
-					is_set_returning = true;
-					break;
-				}
+	auto entry = LookupEntryInLocalCatalogs(func_lookup, schema_path, CatalogType::TABLE_FUNCTION_ENTRY);
+	if (entry) {
+		auto &tf_entry = entry->Cast<TableFunctionCatalogEntry>();
+		bool is_set_returning = false;
+		for (auto &func : tf_entry.functions.functions) {
+			if (func->return_type == TableFunctionReturnType::SET_RETURNING_FUNCTION) {
+				is_set_returning = true;
+				break;
 			}
-			if (!is_set_returning) {
-				// TABLE_RETURNING_FUNCTION - blocks pushdown; track alias so correlated
-				// refs from nested lateral subqueries are detected
-				TrackLocalTable(ref);
-				return CatalogPushdownResult::Unknown();
-			}
-			// SET_RETURNING_FUNCTION: neutral, recurse into args
-			// the generic TableRef dispatch records the function so a remote catalog can veto it
-			auto result = CatalogPushdownResult::NoCatalogReference();
-			for (auto &arg : func_expr.GetArgumentsMutable()) {
-				result = Merge(std::move(result), RewriteTableFunctionArgument(arg.GetExpressionMutable()));
-			}
-			return result;
 		}
+		if (!is_set_returning) {
+			// TABLE_RETURNING_FUNCTION - blocks pushdown; track alias so correlated
+			// refs from nested lateral subqueries are detected
+			TrackLocalTable(ref);
+			return CatalogPushdownResult::Unknown();
+		}
+		// SET_RETURNING_FUNCTION: neutral, recurse into args
+		// the generic TableRef dispatch records the function so a remote catalog can veto it
+		auto result = CatalogPushdownResult::NoCatalogReference();
+		for (auto &arg : func_expr.GetArgumentsMutable()) {
+			result = Merge(std::move(result), RewriteTableFunctionArgument(arg.GetExpressionMutable()));
+		}
+		return result;
 	}
 	// we did not find the table function in a local catalog
 	if (pushdown_state.remote_catalogs_in_search_path.size() == 1) {
