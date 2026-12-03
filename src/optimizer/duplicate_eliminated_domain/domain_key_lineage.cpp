@@ -28,7 +28,8 @@ void DomainKeyLineage::Publish(TableIndex producer, optional<TableIndex> parent_
 	producer_lineage.emplace(producer, lineage);
 	for (idx_t index = 0; index < sources.size(); index++) {
 		KeyLineage key(ColumnBinding(producer, ProjectionIndex(index)), lineage.depth);
-		auto parent = sources[index] ? producer_keys.find(*sources[index]) : producer_keys.end();
+		auto &source = sources[index];
+		auto parent = source ? producer_keys.find(*source) : producer_keys.end();
 		if (parent != producer_keys.end() && key_lineage[parent->second].depth + 1 == lineage.depth) {
 			key.ancestors.push_back(parent->second);
 			for (idx_t level = 0; level < key.ancestors.size(); level++) {

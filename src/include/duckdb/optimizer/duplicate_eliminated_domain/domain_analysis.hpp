@@ -159,6 +159,7 @@ private:
 	column_binding_map_t<ColumnBinding> origins;
 	column_binding_map_t<unique_ptr<BaseStatistics>> value_bounds;
 	DomainKeyLineage lineage;
+	const vector<ColumnBinding> empty_bindings;
 
 	//! Shared estimators and lazy discovery caches use the same invalidation boundary.
 	Distinctness distinctness;

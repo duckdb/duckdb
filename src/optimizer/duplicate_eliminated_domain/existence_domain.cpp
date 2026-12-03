@@ -21,7 +21,7 @@ namespace duckdb {
 struct ExistenceMatch {
 public:
 	void AddCondition(JoinCondition condition, idx_t domain_index, idx_t base_index) {
-		expression_work += ExpressionHeuristics::Cost(condition.GetLHS());
+		expression_work += static_cast<double>(ExpressionHeuristics::Cost(condition.GetLHS()));
 		key_columns.emplace_back(domain_index, base_index);
 		conditions.push_back(std::move(condition));
 	}
@@ -29,7 +29,7 @@ public:
 	double FilterWork() const {
 		double work = 0;
 		for (auto &filter : filters) {
-			work += ExpressionHeuristics::Cost(*filter);
+			work += static_cast<double>(ExpressionHeuristics::Cost(*filter));
 		}
 		return work;
 	}
@@ -118,12 +118,19 @@ bool ExistenceDomainUse::MatchRestriction(LogicalOperator &input, ExistenceMatch
 	}
 	auto &left = analysis.Get(*current->children[0]);
 	auto &right = analysis.Get(*current->children[1]);
-	if (bool(left.domain) == bool(right.domain)) {
+	if (left.domain) {
+		if (right.domain) {
+			return false;
+		}
+		match.base_side = 1;
+		match.domain = left.domain->aggregate.get();
+	} else if (right.domain) {
+		match.base_side = 0;
+		match.domain = right.domain->aggregate.get();
+	} else {
 		return false;
 	}
 	match.restriction = current;
-	match.base_side = left.domain ? 1 : 0;
-	match.domain = (left.domain ? left.domain : right.domain)->aggregate.get();
 	auto &base = analysis.Get(*current->children[match.base_side]);
 	return base.safe && base.repeatable;
 }

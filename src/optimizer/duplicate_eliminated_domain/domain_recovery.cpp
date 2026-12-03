@@ -246,7 +246,7 @@ static bool TraceProjectedKeys(const vector<reference<LogicalOperator>> &chain, 
 		}
 		for (auto &key : keys) {
 			auto column = ForwardedColumn(node, key.binding, analysis);
-			if (!column || (key.sensitive && uses->observations.at(column->Binding()) != 1)) {
+			if (!column || (key.sensitive && (!uses || uses->observations.at(column->Binding()) != 1))) {
 				return false;
 			}
 			key.binding = column->Binding();
@@ -509,13 +509,13 @@ static unique_ptr<LogicalOperator> RestoreRecoveryLayout(Optimizer &optimizer, u
 	auto projection = make_uniq<LogicalProjection>(optimizer.binder.GenerateTableIndex(), std::move(expressions));
 	projection->children.push_back(std::move(top));
 	projection->ResolveOperatorTypesFromChildren();
-	return projection;
+	return std::move(projection);
 }
 
 void DomainRecovery::Apply(Optimizer &optimizer, unique_ptr<LogicalOperator> &op, const DomainChoice &choice,
                            BindingReplacementGraph &replacements) {
 	D_ASSERT(choice.restriction == RestrictionAction::KEEP || choice.restriction == RestrictionAction::REMOVE);
-	if (choice.restriction == RestrictionAction::REMOVE) {
+	if (restriction && choice.restriction == RestrictionAction::REMOVE) {
 		analysis.InvalidateProjectionPath(*domain_join.children[1], restriction->aggregate);
 		restriction->input.Remove();
 	}

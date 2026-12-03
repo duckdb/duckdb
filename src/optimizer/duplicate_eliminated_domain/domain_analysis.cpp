@@ -370,7 +370,8 @@ void DomainAnalysis::Summarize(LogicalOperator &op) {
 			result.indexed_scan_work += result.stats->cardinality.GetDouble();
 		}
 		if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
-			result.key_production_work = result.stats->cardinality.GetDouble() * result.stats->columns.size();
+			result.key_production_work =
+			    result.stats->cardinality.GetDouble() * static_cast<double>(result.stats->columns.size());
 		} else if (op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
 			auto &child = inputs.at(*op.children[0]);
 			if (child.stats) {
@@ -559,9 +560,8 @@ bool DomainAnalysis::ContainsKeys(LogicalOperator &original, const vector<idx_t>
 }
 
 const vector<ColumnBinding> &DomainAnalysis::Bindings(LogicalOperator &op) const {
-	static const vector<ColumnBinding> unknown;
 	auto &input = Get(op);
-	return input.layout ? input.layout->bindings : unknown;
+	return input.layout ? input.layout->bindings : empty_bindings;
 }
 
 optional_idx DomainAnalysis::BindingIndex(LogicalOperator &op, ColumnBinding binding) const {
