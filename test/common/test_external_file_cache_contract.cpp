@@ -62,6 +62,10 @@ public:
 		return true;
 	}
 	unique_ptr<FileHandle> OpenFileExtended(Context &, const OpenFileInfo &info, FileOpenFlags flags) override {
+		open_operations++;
+		if (info.extended_info && info.extended_info->options.count("force_full_download")) {
+			full_download_options_seen++;
+		}
 		auto snapshot = current;
 		string requested;
 		if (info.extended_info && info.extended_info->TryGetOption("provider_snapshot", requested)) {
@@ -134,6 +138,8 @@ public:
 	atomic<idx_t> stats {0};
 	atomic<idx_t> read_operations {0};
 	atomic<idx_t> read_bytes {0};
+	atomic<idx_t> open_operations {0};
+	idx_t full_download_options_seen = 0;
 	shared_ptr<ContractSnapshot> current;
 	unordered_map<string, shared_ptr<ContractSnapshot>> snapshots;
 };
@@ -672,6 +678,102 @@ TEST_CASE("Borrowed metadata retains response cache prohibitions",
 				auto next = fs.OpenFile(*con.context, info, FileFlags::FILE_FLAGS_READ);
 				next->Read(8, 64);
 				REQUIRE((backend.read_operations.load() > before) == prohibited);
+			}
+		}
+	}
+}
+
+TEST_CASE("Freshness preservation cannot erase an explicit cache prohibition",
+          "[external_file_cache][cache-contract][cache-handoff-full-download]") {
+	for (const string mode : {"NO_VALIDATION", "VALIDATE_REMOTE", "VALIDATE_ALL"}) {
+		for (const bool preserve : {true, false}) {
+			for (const bool prohibited : {true, false}) {
+				CAPTURE(mode, preserve, prohibited);
+				DuckDB db(nullptr);
+				Connection con(db);
+				REQUIRE_NO_FAIL(con.Query("SET validate_external_file_cache='" + mode + "'"));
+				REQUIRE_NO_FAIL(con.Query("SET GLOBAL external_file_cache_remote_max_block_size=64"));
+				ContractFileSystem backend;
+				auto snapshot = backend.AddSnapshot("a", 128, 'A', true, timestamp_t::infinity());
+				BoundFileSystem bound(backend, *con.context);
+				CachingFileSystem fs(bound, *db.instance);
+				auto info = ContractInfo("http://cache-contract/preserved-prohibition", true);
+				FileMetadata metadata;
+				{
+					auto warmer = fs.OpenFile(*con.context, info, FileFlags::FILE_FLAGS_READ);
+					RequireSnapshot(*warmer, *snapshot);
+					metadata = warmer->GetFileMetadata();
+				}
+				metadata.cache_valid_until = prohibited ? timestamp_t::ninfinity() : timestamp_t(1);
+				auto handle = fs.OpenFile(*con.context, info, FileFlags::FILE_FLAGS_READ);
+				handle->SetFileMetadata(metadata, preserve);
+				CHECK(handle->IsCacheReuseProhibited() == prohibited);
+				const auto expected = !prohibited && preserve ? timestamp_t::infinity() : *metadata.cache_valid_until;
+				auto actual = handle->GetFileMetadata().cache_valid_until;
+				REQUIRE(actual);
+				CHECK(*actual == expected);
+				const auto before = backend.read_operations.load();
+				auto data = handle->Read(8, 0);
+				string bytes(8, '\0');
+				data.CopyTo(data_ptr_cast(&bytes[0]), bytes.size());
+				REQUIRE(bytes == string(8, 'A'));
+				CHECK((backend.read_operations.load() > before) == (prohibited || !preserve));
+				if (prohibited) {
+					REQUIRE_FALSE(handle->IsCached(0, 128));
+				}
+			}
+		}
+	}
+}
+
+TEST_CASE("Full-download requests populate the cache before deferred opens return",
+          "[external_file_cache][cache-contract][cache-handoff-full-download]") {
+	for (const string mode : {"NO_VALIDATION", "VALIDATE_REMOTE", "VALIDATE_ALL"}) {
+		for (const bool deferred : {true, false}) {
+			for (const string request : {"full", "false", "absent"}) {
+				for (const string warm : {"cold", "suffix", "full"}) {
+					CAPTURE(mode, deferred, request, warm);
+					DuckDB db(nullptr);
+					Connection con(db);
+					REQUIRE_NO_FAIL(con.Query("SET validate_external_file_cache='" + mode + "'"));
+					REQUIRE_NO_FAIL(con.Query("SET GLOBAL external_file_cache_remote_max_block_size=64"));
+					ContractFileSystem backend;
+					auto snapshot = backend.AddSnapshot("a", 128, 'A', true, timestamp_t::infinity());
+					BoundFileSystem bound(backend, *con.context);
+					CachingFileSystem fs(bound, *db.instance);
+					auto info = ContractInfo("http://cache-contract/full-download", deferred);
+					if (warm != "cold") {
+						auto warmer = fs.OpenFile(*con.context, info, FileFlags::FILE_FLAGS_READ);
+						if (warm == "suffix") {
+							FileBufferHandleGroup suffix;
+							SuffixReadResult result;
+							REQUIRE(warmer->TryReadSuffix(8, suffix, result));
+						} else {
+							RequireSnapshot(*warmer, *snapshot);
+						}
+					}
+					if (request != "absent") {
+						info.extended_info->options["force_full_download"] = Value::BOOLEAN(request == "full");
+					}
+					const auto reads_before = backend.read_operations.load();
+					const auto opens_before = backend.open_operations.load();
+					auto handle = fs.OpenFile(*con.context, info, FileFlags::FILE_FLAGS_READ);
+					REQUIRE(handle);
+					if (request == "full") {
+						CHECK(handle->IsCached(0, 128));
+						const idx_t expected_reads = warm == "cold" ? 2 : warm == "suffix" ? 1 : 0;
+						CHECK(backend.read_operations.load() - reads_before == expected_reads);
+						const auto before = backend.read_operations.load();
+						RequireSnapshot(*handle, *snapshot);
+						REQUIRE(backend.read_operations.load() == before);
+					} else if (deferred) {
+						REQUIRE(backend.open_operations.load() == opens_before);
+						REQUIRE(backend.read_operations.load() == reads_before);
+						REQUIRE(handle->GetFileSize() == 128);
+					}
+					REQUIRE(backend.full_download_options_seen == 0);
+					REQUIRE(info.extended_info->options.count("force_full_download") == (request == "absent" ? 0 : 1));
+				}
 			}
 		}
 	}

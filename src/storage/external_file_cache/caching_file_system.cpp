@@ -356,9 +356,6 @@ bool CachingFileHandle::StripForceFullDownloadIfPresent() {
 	auto new_extended_info = make_shared_ptr<ExtendedOpenFileInfo>();
 	*new_extended_info = extended_info;
 	new_extended_info->options.erase("force_full_download");
-	if (!new_extended_info->options.count("file_size")) {
-		new_extended_info->options["file_size"] = Value::UBIGINT(GetFileSize());
-	}
 	path.extended_info = new_extended_info;
 	return force_full_download;
 }
@@ -442,22 +439,25 @@ CachingFileHandle::CachingFileHandle(Context &context, CachingFileSystem &cachin
 }
 
 bool CachingFileHandle::Initialize() {
-	if (defer_file_info) {
+	const auto needs_full_download = StripForceFullDownloadIfPresent();
+	if (defer_file_info && !needs_full_download) {
 		return true;
 	}
 	if (!external_file_cache.IsEnabled() || Validate()) {
 		// If caching is disabled, or if we must validate cache entries, we always have to open the file
-		return TryGetFileHandle() != nullptr;
-	}
-	{
+		if (!TryGetFileHandle()) {
+			return false;
+		}
+	} else {
 		annotated_lock_guard<annotated_mutex> guard(file_handle_mutex);
 		if (!TryAdoptCachedFile(cached_file) && !TryOpenFileHandle(cached_file)) {
 			return false;
 		}
 	}
-	auto needs_full_download = StripForceFullDownloadIfPresent();
 	if (needs_full_download) {
-		Read(GetFileSize(), 0);
+		const auto file_size = GetFileSize();
+		path.extended_info->options.emplace("file_size", Value::UBIGINT(file_size));
+		Read(file_size, 0);
 	}
 	return true;
 }
@@ -915,7 +915,7 @@ void CachingFileHandle::SetFileMetadata(FileMetadata metadata, bool preserve_cac
 	if (!ExternalFileCacheUtil::IsBackendKeyCurrent(path, context, backend_key)) {
 		throw IOException("The named secret for '%s' changed while the file was open; reopen the file", path.path);
 	}
-	if (preserve_cache_freshness) {
+	if (preserve_cache_freshness && !CreateValidationInfo(metadata).IsCacheReuseProhibited()) {
 		annotated_lock_guard<annotated_mutex> meta_guard(cached_file->meta_lock);
 		const auto &cached_validation = cached_file->validation_info;
 		if (cached_file->file_metadata && !cached_validation.IsExpired() &&
