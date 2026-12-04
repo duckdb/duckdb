@@ -155,7 +155,7 @@ index 6e5a880..2659396 100644
  	return nullptr;
  }
 diff --git a/src/http/httpfs.cpp b/src/http/httpfs.cpp
-index 2bdd4b6..07eddf9 100644
+index 093fbef..3e165d5 100644
 --- a/src/http/httpfs.cpp
 +++ b/src/http/httpfs.cpp
 @@ -6,7 +6,8 @@
@@ -168,7 +168,7 @@ index 2bdd4b6..07eddf9 100644
  #include "duckdb/common/helper.hpp"
  #include "duckdb/main/http/http_util.hpp"
  #include "duckdb/common/operator/add.hpp"
-@@ -40,11 +41,8 @@ void RangeRequestNotSupportedException::Throw(const string &display_url) {
+@@ -36,11 +37,8 @@ void RangeRequestNotSupportedException::Throw(const string &display_url) {
  	throw HTTPException(Exception::ConstructMessage("%s error for HTTP GET to '%s'", MESSAGE, display_url));
  }
  
@@ -182,7 +182,7 @@ index 2bdd4b6..07eddf9 100644
  }
  
  void HTTPFSUtil::LogRequest(BaseRequest &request, optional_ptr<HTTPResponse> response) {
-@@ -80,25 +78,20 @@ void HTTPFSUtil::PrepareAttempt(BaseRequest &request, idx_t attempt, idx_t max_a
+@@ -76,25 +74,20 @@ void HTTPFSUtil::PrepareAttempt(BaseRequest &request, idx_t attempt, idx_t max_a
  
  struct HTTPParametersInitializer {
  private:
@@ -214,7 +214,7 @@ index 2bdd4b6..07eddf9 100644
  		ReadSettings();
  		SetUserAgent();
  		auto settings_reader = CreateSettingsReader();
-@@ -107,28 +100,24 @@ private:
+@@ -103,28 +96,24 @@ private:
  	}
  
  	void ReadSettings() {
@@ -260,7 +260,7 @@ index 2bdd4b6..07eddf9 100644
  		    external_cache_enabled.GetValue<bool>()) {
  			result->override_response_cache_policy = true;
  		}
-@@ -142,9 +131,9 @@ private:
+@@ -138,9 +127,9 @@ private:
  
  	SettingLookupResult TryGetSetting(const Identifier &key, Value &value) {
  		if (info) {
@@ -272,7 +272,7 @@ index 2bdd4b6..07eddf9 100644
  	}
  
  	void MergeExtraHeaders(const Value &headers) {
-@@ -166,7 +155,7 @@ private:
+@@ -162,7 +151,7 @@ private:
  	}
  
  	void SetUserAgent() {
@@ -281,7 +281,7 @@ index 2bdd4b6..07eddf9 100644
  		if (db) {
  			result->user_agent = StringUtil::Format("%s %s", db->config.UserAgent(), DuckDB::SourceID());
  		}
-@@ -176,7 +165,7 @@ private:
+@@ -172,7 +161,7 @@ private:
  		if (!info) {
  			return false;
  		}
@@ -290,7 +290,7 @@ index 2bdd4b6..07eddf9 100644
  		auto aliases = db ? S3UrlScheme::GetAliasPrefixes(db->config) : vector<string>();
  		return S3UrlScheme::TryMatch(info->file.path, aliases).has_value();
  	}
-@@ -188,14 +177,13 @@ private:
+@@ -184,14 +173,13 @@ private:
  			s3_secret_types.push_back("http");
  			idx_t secret_type_count = s3_secret_types.size();
  			Value merge_http_secret_into_s3_request;
@@ -308,7 +308,7 @@ index 2bdd4b6..07eddf9 100644
  	}
  
  	void ReadSecrets(KeyValueSecretReader &settings_reader) {
-@@ -219,23 +207,22 @@ private:
+@@ -215,23 +203,22 @@ private:
  	}
  
  private:
@@ -339,7 +339,7 @@ index 2bdd4b6..07eddf9 100644
  }
  
  unique_ptr<HTTPParams> HTTPFSParams::Clone() const {
-@@ -326,18 +313,18 @@ HTTPObjectVersion HTTPFileHandle::ReadObjectVersion(const HTTPHeaders &headers)
+@@ -322,18 +309,18 @@ HTTPObjectVersion HTTPFileHandle::ReadObjectVersion(const HTTPHeaders &headers)
  }
  
  unique_ptr<HTTPFileHandle> HTTPFileSystem::CreateHandle(const OpenFileInfo &file, FileOpenFlags flags,
@@ -365,7 +365,7 @@ index 2bdd4b6..07eddf9 100644
  
  		if (secret_match.HasMatch()) {
  			const auto &kv_secret = secret_match.secret_entry->secret->Cast<KeyValueSecret>();
-@@ -350,17 +337,17 @@ unique_ptr<HTTPFileHandle> HTTPFileSystem::CreateHandle(const OpenFileInfo &file
+@@ -346,17 +333,17 @@ unique_ptr<HTTPFileHandle> HTTPFileSystem::CreateHandle(const OpenFileInfo &file
  	return make_uniq<HTTPFileHandle>(*this, file, flags, std::move(request_session));
  }
  
@@ -387,7 +387,7 @@ index 2bdd4b6..07eddf9 100644
  	if (handle->file_not_found) {
  		return nullptr;
  	}
-@@ -595,9 +582,9 @@ FileMetadata HTTPFileSystem::Stats(FileHandle &handle) {
+@@ -585,9 +572,9 @@ FileMetadata HTTPFileSystem::Stats(FileHandle &handle) {
  	return metadata;
  }
  
@@ -399,7 +399,7 @@ index 2bdd4b6..07eddf9 100644
  		(void)handle; // suppress warning
  		return true;
  	} catch (...) {
-@@ -609,10 +596,10 @@ bool HTTPFileSystem::CanHandleFile(const string &fpath) {
+@@ -599,10 +586,10 @@ bool HTTPFileSystem::CanHandleFile(const string &fpath) {
  	return fpath.rfind("https://", 0) == 0 || fpath.rfind("http://", 0) == 0;
  }
  
@@ -413,7 +413,7 @@ index 2bdd4b6..07eddf9 100644
  		    !setting_val.GetValue<bool>()) {
  			throw InvalidInputException("Globs (`*`) for generic HTTP file is are not supported.\nConsider `SET "
  			                            "allow_asterisks_in_http_paths = true;` to allow this behaviour");
-@@ -633,7 +620,7 @@ bool HTTPFileSystem::TryGetNetworkThroughput(FileHandle &handle, NetworkThroughp
+@@ -623,7 +610,7 @@ bool HTTPFileSystem::TryGetNetworkThroughput(FileHandle &handle, NetworkThroughp
  	return handle.Cast<HTTPFileHandle>().GetNetworkThroughputEstimate(result);
  }
  
@@ -422,7 +422,7 @@ index 2bdd4b6..07eddf9 100644
  	return false;
  }
  
-@@ -673,25 +660,19 @@ void HTTPFileSystem::EraseGlobalCacheEntry(const string &path) {
+@@ -663,25 +650,19 @@ void HTTPFileSystem::EraseGlobalCacheEntry(const string &path) {
  }
  
  // Get either the local, global, or no cache depending on settings
@@ -453,8 +453,8 @@ index 2bdd4b6..07eddf9 100644
  	}
  	return nullptr;
  }
-@@ -1160,16 +1141,12 @@ void HTTPFileHandle::LoadFileInfo() {
- 	}
+@@ -1152,16 +1133,12 @@ HTTPRequestResult HTTPFileHandle::LoadFileInfo() {
+ 	return result;
  }
  
 -void HTTPFileHandle::InitializeLogger(FileOpener &opener) {
@@ -472,7 +472,7 @@ index 2bdd4b6..07eddf9 100644
  }
  
  void HTTPFileHandle::InitializeFromCacheEntry(const HTTPMetadataCacheEntry &cache_entry) {
-@@ -1199,26 +1176,21 @@ HTTPMetadataCacheEntry HTTPFileHandle::GetCacheEntry() const {
+@@ -1191,26 +1168,21 @@ HTTPMetadataCacheEntry HTTPFileHandle::GetCacheEntry() const {
  	return result;
  }
  
@@ -507,7 +507,7 @@ index 2bdd4b6..07eddf9 100644
  	if (!snapshot_params.state) {
  		snapshot_params.state = make_shared_ptr<HTTPState>();
  	}
-@@ -1226,9 +1198,7 @@ void HTTPFileHandle::InitializeRequestState(const OpenFileInfo &file, optional_p
+@@ -1218,9 +1190,7 @@ void HTTPFileHandle::InitializeRequestState(const OpenFileInfo &file, optional_p
  	auto &http_state = *publication.current.snapshot->Params().state;
  	file_state = http_state.GetFileState(path);
  
@@ -518,7 +518,7 @@ index 2bdd4b6..07eddf9 100644
  }
  
  bool HTTPFileHandle::TryInitializeRead(HTTPFileSystem &hfs, optional_ptr<HTTPMetadataCache> cache,
-@@ -1288,10 +1258,10 @@ void HTTPFileHandle::InitializeFileInfo(HTTPFileSystem &hfs, optional_ptr<HTTPMe
+@@ -1284,10 +1254,10 @@ void HTTPFileHandle::InitializeFileInfo(HTTPFileSystem &hfs, optional_ptr<HTTPMe
  	}
  }
  
@@ -600,10 +600,10 @@ index 9f71e29..26e563b 100644
  	//! Called by the ClientContext when the current query ends
  	void QueryEnd(ClientContext &context) override {
 diff --git a/src/include/http/httpfs.hpp b/src/include/http/httpfs.hpp
-index 459b172..04b7dfe 100644
+index 4e0762b..33a2fbd 100644
 --- a/src/include/http/httpfs.hpp
 +++ b/src/include/http/httpfs.hpp
-@@ -75,7 +75,7 @@ public:
+@@ -79,7 +79,7 @@ public:
  
  public:
  	//! Two-phase construction allows subclasses to customize setup
@@ -612,17 +612,17 @@ index 459b172..04b7dfe 100644
  	const HTTPReadConfig &GetReadConfig() const;
  	const HTTPObjectVersion &GetObjectVersion() const;
  
-@@ -96,7 +96,7 @@ protected:
+@@ -100,7 +100,7 @@ protected:
  	virtual HTTPObjectVersion ReadObjectVersion(const HTTPHeaders &headers) const;
- 	//! Perform a HEAD request to get the file info (if not yet loaded)
- 	void LoadFileInfo();
+ 	//! Discover file metadata, retaining the request outcome if a full download is needed.
+ 	HTTPRequestResult LoadFileInfo();
 -	void InitializeLogger(FileOpener &opener);
 +	void InitializeLogger(Context &context);
  
  	virtual void InitializeFromCacheEntry(const HTTPMetadataCacheEntry &cache_entry) DUCKDB_EXCLUDES(cache_policy_lock);
  	virtual HTTPMetadataCacheEntry GetCacheEntry() const;
-@@ -110,7 +110,7 @@ private:
- 	                                                timestamp_t &response_time);
+@@ -114,7 +114,7 @@ private:
+ 	                                         timestamp_t &response_time);
  	HTTPMetadataCacheEntry ReadFileInfo(const HTTPResponse &response, timestamp_t request_time,
  	                                    timestamp_t response_time);
 -	void InitializeRequestState(const OpenFileInfo &file, optional_ptr<FileOpener> opener);
@@ -630,7 +630,7 @@ index 459b172..04b7dfe 100644
  	bool TryInitializeRead(HTTPFileSystem &file_system, optional_ptr<HTTPMetadataCache> cache,
  	                       bool &should_write_cache);
  	void InitializeFileInfo(HTTPFileSystem &file_system, optional_ptr<HTTPMetadataCache> cache,
-@@ -169,7 +169,7 @@ public:
+@@ -173,7 +173,7 @@ public:
  	                                                    timestamp_t response_time);
  
  	//! FileSystem overrides.
@@ -639,7 +639,7 @@ index 459b172..04b7dfe 100644
  
  	void Read(FileHandle &handle, void *buffer, int64_t nr_bytes, idx_t location) override;
  	int64_t Read(FileHandle &handle, void *buffer, int64_t nr_bytes) override;
-@@ -181,14 +181,14 @@ public:
+@@ -185,14 +185,14 @@ public:
  	string GetVersionTag(FileHandle &handle) override;
  	optional<timestamp_t> GetCacheValidUntil(FileHandle &handle) override;
  	FileMetadata Stats(FileHandle &handle) override;
@@ -656,7 +656,7 @@ index 459b172..04b7dfe 100644
  	string GetName() const override;
  	string PathSeparator(const string &path) override;
  
-@@ -216,11 +216,9 @@ protected:
+@@ -220,11 +220,9 @@ protected:
  	using HTTPSendCallback = std::function<unique_ptr<HTTPResponse>(BaseRequest &)>;
  
  	//! FileSystem extension points used by HTTP handle setup.
@@ -767,10 +767,10 @@ index d6978fc..884b767 100644
  	                            const S3AuthResolveOptions &options = {});
  	static S3AuthParams Resolve(S3AuthConfig config, const string &file_path);
 diff --git a/src/include/s3/s3_request.hpp b/src/include/s3/s3_request.hpp
-index cb12abf..b04f6c7 100644
+index a09b6de..1ccd31c 100644
 --- a/src/include/s3/s3_request.hpp
 +++ b/src/include/s3/s3_request.hpp
-@@ -204,10 +204,10 @@ struct S3RequestExecutor {
+@@ -203,10 +203,10 @@ struct S3RequestExecutor {
  	                                 const RequestCallback &request);
  
  	static bool SetSessionRegion(HTTPRequestSession &session, const string &correct_region, string &previous_region);
@@ -946,7 +946,7 @@ index 99d5a1b..53994f0 100644
  
  S3KeyValueReader::S3KeyValueReader(const KeyValueSecretReader &_reader) : reader(_reader) {
 diff --git a/src/s3/s3_delete.cpp b/src/s3/s3_delete.cpp
-index a7b080e..220ccfa 100644
+index c3d01fc..140501f 100644
 --- a/src/s3/s3_delete.cpp
 +++ b/src/s3/s3_delete.cpp
 @@ -8,6 +8,7 @@
@@ -1025,7 +1025,7 @@ index a7b080e..220ccfa 100644
  	string refresh_lookup_directory;
  	optional<S3AuthRefreshIdentity> refresh_identity;
  	if (credential_refresh_enabled && has_refreshable_secret) {
-@@ -293,12 +288,11 @@ S3RequestResult S3FileSystem::RunS3BulkDeleteRequest(HTTPRequestSession &session
+@@ -295,12 +290,11 @@ S3RequestResult S3FileSystem::RunS3BulkDeleteRequest(HTTPRequestSession &session
  	    });
  }
  
@@ -1041,7 +1041,7 @@ index a7b080e..220ccfa 100644
  	if (paths.empty()) {
  		return;
  	}
-@@ -306,8 +300,8 @@ void S3FileSystem::RemoveFiles(const vector<string> &paths, optional_ptr<FileOpe
+@@ -308,8 +302,8 @@ void S3FileSystem::RemoveFiles(const vector<string> &paths, optional_ptr<FileOpe
  	unordered_map<S3DeleteBatchIdentity, vector<S3DeleteBatchEntry>, S3DeleteBatchIdentityHash> delete_batches;
  
  	for (auto &path : paths) {
@@ -1052,7 +1052,7 @@ index a7b080e..220ccfa 100644
  		auto parsed_url = S3Url::Parse(path, auth_params);
  		if (parsed_url.GetObjectVersion().IsSet()) {
  			throw NotImplementedException("%s is only supported for reading",
-@@ -316,9 +310,9 @@ void S3FileSystem::RemoveFiles(const vector<string> &paths, optional_ptr<FileOpe
+@@ -318,9 +312,9 @@ void S3FileSystem::RemoveFiles(const vector<string> &paths, optional_ptr<FileOpe
  
  		S3DeleteBatchUrlInfo url_info = {parsed_url.GetPrefix(), parsed_url.GetBucketHTTPUrl(), auth_params};
  		auto refreshable_http_params = S3RequestExecutor::ReadRefreshableHTTPParams(
@@ -1064,7 +1064,7 @@ index a7b080e..220ccfa 100644
  		auto entry = delete_batches.find(identity);
  		if (entry == delete_batches.end()) {
  			entry = delete_batches.emplace(std::move(identity), vector<S3DeleteBatchEntry>()).first;
-@@ -331,7 +325,7 @@ void S3FileSystem::RemoveFiles(const vector<string> &paths, optional_ptr<FileOpe
+@@ -333,7 +327,7 @@ void S3FileSystem::RemoveFiles(const vector<string> &paths, optional_ptr<FileOpe
  		auto &entries = batch.second;
  		auto maximum_key_count = url_info.auth_params.GetProvider().GetBulkDeleteMaxBatchSize();
  		auto delete_session =
@@ -1073,7 +1073,7 @@ index a7b080e..220ccfa 100644
  		vector<string> keys;
  		keys.reserve(entries.size());
  		for (auto &entry : entries) {
-@@ -372,13 +366,13 @@ void S3FileSystem::RemoveFiles(const vector<string> &paths, optional_ptr<FileOpe
+@@ -374,13 +368,13 @@ void S3FileSystem::RemoveFiles(const vector<string> &paths, optional_ptr<FileOpe
  	}
  }
  
@@ -1092,7 +1092,7 @@ index a7b080e..220ccfa 100644
  
  } // namespace duckdb
 diff --git a/src/s3/s3_list.cpp b/src/s3/s3_list.cpp
-index f7a1e90..84febd7 100644
+index 076a60b..43b3e8d 100644
 --- a/src/s3/s3_list.cpp
 +++ b/src/s3/s3_list.cpp
 @@ -87,8 +87,7 @@ static S3ListRequestResult RequestS3List(EncryptionUtil &encryption_util, HTTPRe
@@ -1241,7 +1241,7 @@ index f7a1e90..84febd7 100644
  	if (glob_res->GetExpandResult() == FileExpandResult::NO_FILES) {
  		return false;
 diff --git a/src/s3/s3_request.cpp b/src/s3/s3_request.cpp
-index a1355c7..d7e0d35 100644
+index c62b8be..a23da11 100644
 --- a/src/s3/s3_request.cpp
 +++ b/src/s3/s3_request.cpp
 @@ -16,7 +16,6 @@
@@ -1359,7 +1359,7 @@ index a1355c7..d7e0d35 100644
  	});
  }
  
-@@ -766,15 +760,16 @@ bool S3RequestExecutor::TryRefreshSession(HTTPRequestSession &session, const S3R
+@@ -767,15 +761,16 @@ bool S3RequestExecutor::TryRefreshSession(HTTPRequestSession &session, const S3R
  		return false;
  	}
  
@@ -1381,7 +1381,7 @@ index a1355c7..d7e0d35 100644
  		return session.Capture().snapshot->Cast<S3RequestSnapshot>().credential_generation !=
  		       failed_snapshot.credential_generation;
  	}
-@@ -1141,16 +1136,15 @@ HTTPException S3RequestUtil::GetError(const S3AuthParams &s3_auth_params, const
+@@ -1157,16 +1152,15 @@ HTTPException S3RequestUtil::GetError(const S3AuthParams &s3_auth_params, const
  	return HTTPFSUtil::GetHTTPStatusError(response, request_type, operation, display_url, extra_text);
  }
  
@@ -1661,7 +1661,7 @@ index 3f4f620..eb94c1e 100644
  	return result;
  }
 diff --git a/test/unittest/http/range_read_test.cpp b/test/unittest/http/range_read_test.cpp
-index 7ab4b3f..b28111c 100644
+index 6868c6a..24f57fc 100644
 --- a/test/unittest/http/range_read_test.cpp
 +++ b/test/unittest/http/range_read_test.cpp
 @@ -6,7 +6,7 @@
@@ -1691,7 +1691,7 @@ index 7ab4b3f..b28111c 100644
  		outcome = HTTPTestHelper::TryReadHandle(con, handle, READ_OFFSET, READ_LENGTH);
  	} else {
  		display_url = scheme == "s3" ? server.S3Path() : server.HTTPPath();
-@@ -647,7 +647,7 @@ TEST_CASE("HTTP GET request errors take precedence over precondition failures",
+@@ -712,7 +712,7 @@ TEST_CASE("HTTP GET request errors take precedence over precondition failures",
  			handle->file_system.Cast<HTTPFileSystem>().FullDownload(hfh, hfh.GetReadConfig(), write_cache);
  		} else {
  			char buffer;
@@ -1700,7 +1700,7 @@ index 7ab4b3f..b28111c 100644
  		}
  	};
  	auto type = request_error ? ExceptionType::IO : ExceptionType::HTTP;
-@@ -718,11 +718,11 @@ TEST_CASE("HTTP cached downloads retain an existing handle's ETag condition", "[
+@@ -783,11 +783,11 @@ TEST_CASE("HTTP cached downloads retain an existing handle's ETag condition", "[
  		bool write_cache = false;
  		new_handle->file_system.Cast<HTTPFileSystem>().FullDownload(new_http, new_http.GetReadConfig(), write_cache);
  		string data(5, '?');
@@ -1851,7 +1851,7 @@ index ebc98ed..a84d9be 100644
  				auto buffer = handle->Read(16, 0);
  				buffer.CopyTo(data_ptr_cast(&data[0]), data.size());
 diff --git a/test/unittest/s3/s3_file_credentials_test.cpp b/test/unittest/s3/s3_file_credentials_test.cpp
-index 3e42089..0f7cf7d 100644
+index 1d5ffaf..1845b3f 100644
 --- a/test/unittest/s3/s3_file_credentials_test.cpp
 +++ b/test/unittest/s3/s3_file_credentials_test.cpp
 @@ -21,7 +21,6 @@
@@ -1994,7 +1994,7 @@ index 3e42089..0f7cf7d 100644
  		GovernedHost::Get().Apply(table_credentials, file);
  		REQUIRE_THROWS(FileSystem::GetFileSystem(*other.context).OpenFile(file, FileFlags::FILE_FLAGS_READ));
 diff --git a/test/unittest/s3/s3_refresh_test.cpp b/test/unittest/s3/s3_refresh_test.cpp
-index 864ca42..0ba55c0 100644
+index 9873772..f10b72f 100644
 --- a/test/unittest/s3/s3_refresh_test.cpp
 +++ b/test/unittest/s3/s3_refresh_test.cpp
 @@ -13,7 +13,6 @@
@@ -2121,7 +2121,7 @@ index 864ca42..0ba55c0 100644
  				    });
  				REQUIRE(observations.size() >= 2);
 diff --git a/test/unittest/s3/s3_request_test.cpp b/test/unittest/s3/s3_request_test.cpp
-index a06e01b..b7cfcd9 100644
+index 87dd5a4..e24b319 100644
 --- a/test/unittest/s3/s3_request_test.cpp
 +++ b/test/unittest/s3/s3_request_test.cpp
 @@ -22,7 +22,6 @@
@@ -2212,16 +2212,16 @@ index a06e01b..b7cfcd9 100644
  			                                                ResolveTestAuth(TestAuthConfig()));
  			::AESStateSSLFactory encryption_util;
  			S3RequestSpec spec {"s3://bucket/key", S3RequestOperation::LIST_OBJECTS, {}, "", "", ""};
-@@ -2999,7 +2998,7 @@ TEST_CASE("S3 range failures do not fall back or expose URL credentials", "[http
- 		auto path = string(S3TestHelper::S3_PATH) + "?s3_secret_access_key=private-parameter";
- 		auto handle = fs.OpenFile(path, FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_DIRECT_IO);
- 		char buffer;
+@@ -3014,7 +3013,7 @@ TEST_CASE("S3 range failures do not fall back or expose URL credentials", "[http
+ 		      S3TestHelper::FRESH_KEY_ID);
+ 		CHECK(result.display_url == S3TestHelper::S3_PATH);
+ 		CHECK(buffer == '\0');
 -		handle->Read(QueryContext(*con.context), &buffer, 1, 0);
 +		handle->Read(*con.context, &buffer, 1, 0);
  	};
  	auto expected = StringUtil::Format("%s error for HTTP GET to '%s'", RangeRequestNotSupportedException::MESSAGE,
  	                                   S3TestHelper::S3_PATH);
-@@ -3032,7 +3031,7 @@ TEST_CASE("S3 response validation uses the sanitized display path", "[httpfs][s3
+@@ -3050,7 +3049,7 @@ TEST_CASE("S3 response validation uses the sanitized display path", "[httpfs][s3
  			handle->file_system.Cast<HTTPFileSystem>().FullDownload(hfh, hfh.GetReadConfig(), write_cache);
  		} else {
  			char buffer;
@@ -2886,7 +2886,7 @@ index b9d0087..6ca3379 100644
  namespace duckdb {
  
 diff --git a/test/unittest/s3/s3_url_parameters_test.cpp b/test/unittest/s3/s3_url_parameters_test.cpp
-index 21f8787..0d19a3b 100644
+index 5491c5d..7cfeee3 100644
 --- a/test/unittest/s3/s3_url_parameters_test.cpp
 +++ b/test/unittest/s3/s3_url_parameters_test.cpp
 @@ -7,7 +7,6 @@
