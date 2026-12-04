@@ -30,10 +30,14 @@ fi
 
 script_dir="$(dirname "$(readlink -f "$0")")"
 private_key_file=""
+pq_private_key_file=""
 
 cleanup() {
 	if [ -n "$private_key_file" ]; then
 		rm -f "$private_key_file"
+	fi
+	if [ -n "$pq_private_key_file" ]; then
+		rm -f "$pq_private_key_file"
 	fi
 	rm -f "$ext.append" "$ext.hash" "$ext.sign" "$ext.compressed"
 }
@@ -45,6 +49,15 @@ cat "$ext" > "$ext.append"
 
 ( command -v truncate >/dev/null 2>&1 && truncate -s -256 "$ext.append" ) || \
 	( command -v gtruncate >/dev/null 2>&1 && gtruncate -s -256 "$ext.append" ) || exit 1
+
+# (Optionally) Add a signature block that holds a post-quantum (SLH-DSA) signature. This comes first: the signature
+# below signs the signature block as well. WebAssembly extensions are not signed this way (yet): there the footer is a
+# custom section of the module, and so the signature block would have to be one as well
+if [ -n "${DUCKDB_EXTENSION_SIGNING_PQ_PK:-}" ] && [[ $4 != wasm* ]]; then
+	pq_private_key_file=$(mktemp "${TMPDIR:-/tmp}/duckdb-extension-signing-pq.XXXXXX.pem")
+	printf '%s\n' "$DUCKDB_EXTENSION_SIGNING_PQ_PK" > "$pq_private_key_file"
+	"$script_dir/extension-add-signature-block.sh" "$ext.append" "$pq_private_key_file"
+fi
 
 # (Optionally) Sign binary
 if [ -n "${DUCKDB_EXTENSION_SIGNING_PK:-}" ]; then
