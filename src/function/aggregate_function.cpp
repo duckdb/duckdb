@@ -1,3 +1,4 @@
+#include "duckdb/function/aggregate_function_input.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/function/aggregate_function.hpp"
 #include "duckdb/common/enums/optimizer_type.hpp"
@@ -9,6 +10,10 @@
 #include "duckdb/storage/statistics/base_statistics.hpp"
 
 namespace duckdb {
+
+bool BaseAggregateFunction::HasStateLayoutFinalize() const {
+	return callbacks.state_value_read && callbacks.finalize == callbacks.state_value_read->finalize;
+}
 
 AggregateStateLayout BoundAggregateFunction::GetStateType(optional_ptr<const FunctionData> bind_data) const {
 	D_ASSERT(callbacks.get_state_type);
