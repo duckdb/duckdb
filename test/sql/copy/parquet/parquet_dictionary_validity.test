@@ -1,0 +1,137 @@
+# name: test/sql/copy/parquet/parquet_dictionary_validity.test
+# description: Test two-pass SWAR dictionary validity decoding across flat, nested, all-valid, all-null, and partial batches
+# group: [parquet]
+
+require parquet
+
+statement ok
+SET threads=1;
+
+statement ok
+CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy');
+
+statement ok
+CREATE TABLE expected AS
+SELECT
+    i,
+    CASE
+        WHEN (i // 8) % 4 = 0 AND i % 8 IN (2, 7) THEN NULL
+        WHEN (i // 8) % 4 = 2 THEN NULL
+        ELSE 'val_' || lpad((i % 32)::VARCHAR, 2, '0')
+    END AS flat_s,
+    CASE
+        WHEN i < 2048 OR (i >= 4096 AND i < 4200) THEN 'mn_' || lpad((i % 16)::VARCHAR, 2, '0')
+        ELSE NULL
+    END AS flat_mostly_null,
+    CASE
+        WHEN (i // 8) % 4 = 2 AND i % 8 < 4 THEN NULL
+        WHEN (i // 8) % 4 = 2 THEN {'s': NULL::VARCHAR, 'id': i::INTEGER}
+        WHEN (i // 8) % 4 = 0 AND i % 8 IN (2, 7) THEN {'s': NULL::VARCHAR, 'id': i::INTEGER}
+        ELSE {'s': 'st_' || lpad((i % 24)::VARCHAR, 2, '0'), 'id': i::INTEGER}
+    END AS nested_struct,
+    CASE
+        WHEN (i // 8) % 4 = 2 AND i % 8 < 4 THEN NULL
+        WHEN (i // 8) % 4 = 2 THEN [NULL::VARCHAR]
+        WHEN (i // 8) % 4 = 0 AND i % 8 = 7 THEN ['lm_' || lpad((i % 17)::VARCHAR, 2, '0'), NULL::VARCHAR]
+        WHEN (i // 8) % 4 = 0 AND i % 8 = 2 THEN [NULL::VARCHAR, 'lm_' || lpad((i % 17)::VARCHAR, 2, '0')]
+        ELSE ['lm_' || lpad((i % 17)::VARCHAR, 2, '0')]
+    END AS list_mixed,
+    ['la_' || lpad((i % 19)::VARCHAR, 2, '0'), 'la_' || lpad(((i + 1) % 19)::VARCHAR, 2, '0')] AS list_all_valid
+FROM range(6605) t(i);
+
+statement ok
+CREATE TABLE expected_small AS
+SELECT
+    i,
+    CASE WHEN i IN (1, 4) THEN NULL ELSE (['sad', 'ok', 'happy'])[1 + (i % 3)]::mood END AS enum_col,
+    CASE
+        WHEN i = 0 THEN NULL
+        WHEN i = 2 THEN {'s': NULL::mood, 'id': i::INTEGER}
+        ELSE {'s': (['sad', 'ok', 'happy'])[1 + (i % 3)]::mood, 'id': i::INTEGER}
+    END AS nested_struct,
+    CASE
+        WHEN i = 0 THEN NULL
+        WHEN i = 1 THEN [NULL::mood, 'ok'::mood]
+        ELSE ['happy'::mood]
+    END AS list_mixed
+FROM range(5) t(i);
+
+foreach parquet_version v1 v2
+
+statement ok
+COPY expected TO '{TEST_DIR}/validity_{parquet_version}.parquet'
+(PARQUET_VERSION '{parquet_version}', ROW_GROUP_SIZE 4096, DICTIONARY_COMPRESSION_RATIO_THRESHOLD 0);
+
+query II
+SELECT count(*), count(*) FILTER (WHERE encodings NOT LIKE '%DICTIONARY%')
+FROM parquet_metadata('{TEST_DIR}/validity_{parquet_version}.parquet')
+WHERE path_in_schema IN ('flat_s', 'flat_mostly_null', 'nested_struct, s', 'list_mixed, list, element', 'list_all_valid, list, element');
+----
+10	0
+
+query I
+SELECT count(*) FROM (
+    SELECT * FROM '{TEST_DIR}/validity_{parquet_version}.parquet'
+    EXCEPT ALL
+    SELECT * FROM expected
+);
+----
+0
+
+query I
+SELECT count(*) FROM (
+    SELECT * FROM expected
+    EXCEPT ALL
+    SELECT * FROM '{TEST_DIR}/validity_{parquet_version}.parquet'
+);
+----
+0
+
+query I
+SELECT count(*) FROM (
+    SELECT * FROM '{TEST_DIR}/validity_{parquet_version}.parquet' WHERE flat_s = 'val_03'
+    EXCEPT ALL
+    SELECT * FROM expected WHERE flat_s = 'val_03'
+);
+----
+0
+
+query I
+SELECT count(*) FROM (
+    SELECT * FROM expected WHERE flat_s = 'val_03'
+    EXCEPT ALL
+    SELECT * FROM '{TEST_DIR}/validity_{parquet_version}.parquet' WHERE flat_s = 'val_03'
+);
+----
+0
+
+statement ok
+COPY expected_small TO '{TEST_DIR}/validity_small_{parquet_version}.parquet'
+(PARQUET_VERSION '{parquet_version}', DICTIONARY_COMPRESSION_RATIO_THRESHOLD 0);
+
+query II
+SELECT count(*), count(*) FILTER (WHERE encodings NOT LIKE '%DICTIONARY%')
+FROM parquet_metadata('{TEST_DIR}/validity_small_{parquet_version}.parquet')
+WHERE path_in_schema IN ('enum_col', 'nested_struct, s', 'list_mixed, list, element');
+----
+3	0
+
+query I
+SELECT count(*) FROM (
+    SELECT * FROM '{TEST_DIR}/validity_small_{parquet_version}.parquet'
+    EXCEPT ALL
+    SELECT * FROM expected_small
+);
+----
+0
+
+query I
+SELECT count(*) FROM (
+    SELECT * FROM expected_small
+    EXCEPT ALL
+    SELECT * FROM '{TEST_DIR}/validity_small_{parquet_version}.parquet'
+);
+----
+0
+
+endloop
