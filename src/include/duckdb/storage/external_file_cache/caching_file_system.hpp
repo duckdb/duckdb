@@ -28,8 +28,11 @@ class DatabaseInstance;
 class FileOpenFlags;
 class FileSystem;
 struct FileHandle;
+struct FileMetadata;
 struct NetworkThroughputEstimate;
 class Context;
+struct SuffixReadResult;
+struct ExternalFileCacheKeys;
 class CachingFileSystem;
 
 struct ReadThroughputEstimator {
@@ -51,13 +54,21 @@ private:
 
 struct CachingFileHandle {
 	friend class CachingFileSystem;
+	friend class CachingFileHandleTestHelper;
 
 public:
 	using CachedFile = ExternalFileCache::CachedFile;
 
 private:
+	struct CachePublication {
+		shared_ptr<CachedFile> cached_file;
+		idx_t content_generation;
+	};
+
 	CachingFileHandle(Context &context, CachingFileSystem &caching_file_system, const OpenFileInfo &path,
 	                  FileOpenFlags flags);
+	CachingFileHandle(Context &context, CachingFileSystem &caching_file_system, const OpenFileInfo &path,
+	                  FileOpenFlags flags, ExternalFileCacheKeys keys);
 
 public:
 	DUCKDB_API ~CachingFileHandle();
@@ -77,10 +88,20 @@ public:
 	DUCKDB_API FileBufferHandleGroup Read(idx_t &nr_bytes);
 	//! Read and record time
 	DUCKDB_API void ReadAndRecord(Context &context, data_ptr_t buffer, idx_t nr_bytes, idx_t location);
+	//! Try to read a suffix of at least min_bytes into a buffer-manager allocation.
+	DUCKDB_API bool TryReadSuffix(idx_t min_bytes, FileBufferHandleGroup &data, SuffixReadResult &result);
+	//! Seed this handle with metadata obtained from the same file snapshot as externally supplied data.
+	DUCKDB_API void SetFileMetadata(FileMetadata metadata, bool preserve_cache_freshness = false);
+	//! Get the full metadata for the snapshot used by this handle.
+	DUCKDB_API FileMetadata GetFileMetadata();
+	//! Maximum cache block size configured for this file.
+	DUCKDB_API idx_t GetCacheMaxBlockSize() const;
 	//! Whether responses observed by this handle prohibit sharing cached data (e.g., HTTP no-store/Vary)
 	DUCKDB_API bool IsCacheReuseProhibited();
 	//! Get some properties of the file
 	DUCKDB_API string GetPath() const;
+	//! Cache identity captured when this handle was opened.
+	DUCKDB_API const string &GetCacheKey() const;
 
 	DUCKDB_API idx_t GetFileSize();
 	DUCKDB_API timestamp_t GetLastModifiedTime();
@@ -111,10 +132,29 @@ private:
 	bool TryAdoptCachedFile(shared_ptr<CachedFile> target) DUCKDB_REQUIRES(file_handle_mutex);
 	//! Open and initialize a cached file before publishing the new handle state.
 	shared_ptr<FileHandle> TryOpenFileHandle(shared_ptr<CachedFile> target) DUCKDB_REQUIRES(file_handle_mutex);
+	//! Check the captured identity before opening or reopening the underlying file.
+	shared_ptr<FileHandle> OpenFileHandle(const OpenFileInfo &open_path) DUCKDB_REQUIRES(file_handle_mutex);
 	//! Remove the 'force_full_download' option from the file handle if present, and return whether it was present
 	bool StripForceFullDownloadIfPresent();
 	//! Refresh the cached file if the global cache state has changed.
 	shared_ptr<CachedFile> EnsureCachedFileCurrent();
+	//! Ensure validation metadata has been initialized.
+	void EnsureFileMetadata();
+	//! Get the validation metadata for the file snapshot this handle currently uses.
+	CacheValidationInfo GetValidationInfo();
+	//! Pin this handle to a reusable cached snapshot.
+	FileMetadata InitializeFromCachedMetadata(const CacheValidationInfo &validation, FileMetadata metadata)
+	    DUCKDB_REQUIRES(file_handle_mutex);
+	//! Initialize validation and shared cache metadata from one file snapshot.
+	CachePublication InitializeFileMetadata(const shared_ptr<FileHandle> &handle, FileMetadata metadata,
+	                                        bool reconcile_snapshot = false, shared_ptr<CachedFile> target = nullptr);
+	//! Try to serve a suffix from blocks belonging to one cache generation.
+	bool TryReadCachedSuffix(idx_t request_size, const shared_ptr<CachedFile> &cached_file, FileBufferHandleGroup &data,
+	                         SuffixReadResult &result);
+	//! Copy a suffix read into ordinary zero-offset cache blocks.
+	bool TryCacheSuffix(const_data_ptr_t data, const SuffixReadResult &result, const CachePublication &publication);
+	bool CacheSuffixBlocks(const_data_ptr_t data, const SuffixReadResult &result, const CachePublication &publication,
+	                       const vector<shared_ptr<CacheBlock>> &blocks);
 	//! Whether validation metadata permits using cached blocks.
 	bool CanUseCache();
 	//! Read without caching, splitting large reads of cacheable files into parallel reads of at most a block.
@@ -135,6 +175,9 @@ private:
 	ExternalFileCache &external_file_cache;
 	//! For opening the file (possibly with extra info)
 	OpenFileInfo path;
+	//! Backend-sensitive object-cache key, kept separate from the displayed file path.
+	string cache_key;
+	string backend_key;
 	//! Flags used to open the file
 	FileOpenFlags flags;
 	//! Cache validation mode for this file
@@ -146,8 +189,14 @@ private:
 	annotated_mutex file_handle_mutex;
 	//! File handle for the internal filesystem.
 	shared_ptr<FileHandle> file_handle;
+	bool has_opened_file = false;
 	//! Metadata snapshot taken with a single Stats call when the file handle is opened.
-	CacheValidationInfo validation_info;
+	optional<CacheValidationInfo> validation_info;
+	optional<FileMetadata> source_metadata;
+	//! Whether Stats was intentionally deferred until the first metadata-producing operation.
+	bool defer_file_info;
+	//! Whether backend opens must match the snapshot metadata seeded into path.
+	bool has_seeded_metadata = false;
 
 	//! Current position (if non-seeking reads)
 	idx_t position;

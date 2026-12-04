@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/atomic.hpp"
+#include "duckdb/common/base_file_system.hpp"
 #include "duckdb/common/map.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/optional.hpp"
@@ -91,6 +92,9 @@ public:
 		mutable annotated_mutex meta_lock;
 		//! Metadata for validating the cached blocks against the current file.
 		CacheValidationInfo validation_info DUCKDB_GUARDED_BY(meta_lock);
+		//! Full metadata for reopening the snapshot that supplied the cached bytes.
+		optional<FileMetadata> file_metadata DUCKDB_GUARDED_BY(meta_lock);
+		bool metadata_initialized DUCKDB_GUARDED_BY(meta_lock) = false;
 		bool can_seek DUCKDB_GUARDED_BY(meta_lock) = false;
 		bool on_disk_file DUCKDB_GUARDED_BY(meta_lock) = false;
 	};
@@ -114,7 +118,8 @@ public:
 	//! when that saves a request; elsewhere only blocks below an eighth of max_block_size are
 	vector<shared_ptr<CacheBlock>> AcquireBlocks(CachedFile &cached_file, idx_t location, idx_t nr_bytes,
 	                                             idx_t max_block_size,
-	                                             optional_ptr<const vector<FileRange>> absorb_ranges = nullptr);
+	                                             optional_ptr<const vector<FileRange>> absorb_ranges = nullptr,
+	                                             optional_idx expected_content_generation = optional_idx());
 	//! Drop all blocks of a file, e.g. because the file changed. Readers keep the blocks they hold.
 	void DropBlocks(CachedFile &cached_file);
 	idx_t GetContentGeneration(CachedFile &cached_file);
@@ -129,6 +134,7 @@ public:
 	//! Gets the shared cached file for the given path, creating it if not yet present.
 	//! When caching is disabled, returns a transient CachedFile that is not tracked in the cached file map.
 	shared_ptr<CachedFile> GetOrCreateCachedFile(const string &path);
+	shared_ptr<CachedFile> GetOrCreateCachedFile(const string &path, const string &cache_key);
 
 	//! Allocate a buffer holding a cache block of the given file. Blocks of remote files spill to the
 	//! temporary directory when they are evicted, instead of being dropped and re-fetched from the

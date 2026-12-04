@@ -88,6 +88,7 @@ add_library_unity(
 
 # Keep platform semaphore headers separate from DuckDB using-directives.
 target_sources(test_common PRIVATE test_concurrentqueue.cpp)
+target_sources(test_common PRIVATE test_external_file_cache_contract.cpp)
 
 set(UNITTEST_OBJECT_FILES
     ${UNITTEST_OBJECT_FILES} $<TARGET_OBJECTS:test_common>
