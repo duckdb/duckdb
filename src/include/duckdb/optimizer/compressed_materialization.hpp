@@ -21,6 +21,7 @@ class LogicalOperator;
 class Expression;
 class BoundColumnRefExpression;
 class BoundFunctionExpression;
+class NodeStatistics;
 struct JoinCondition;
 
 enum class CompressedMaterializationType : uint8_t {
@@ -103,6 +104,8 @@ private:
 	static constexpr idx_t JOIN_BUILD_COLUMN_COUNT_THRESHOLD = 20;
 	//! If not, we perform compressed materialization if join result cardinality > build cardinality * this threshold
 	static constexpr double JOIN_CARDINALITY_RATIO_THRESHOLD = 8;
+	//! We only consider compressed materialization for aggregates and orders when max cardinality exceeds this
+	static constexpr idx_t MATERIALIZATION_CARDINALITY_THRESHOLD = 2048;
 
 public:
 	CompressedMaterialization(Optimizer &optimizer, LogicalOperator &root,
@@ -110,7 +113,7 @@ public:
 	                          statistics_map_t &statistics_map);
 
 	//! Compress an operator after statistics propagation has resolved its input and output types.
-	void Compress(unique_ptr<LogicalOperator> &op);
+	void Compress(unique_ptr<LogicalOperator> &op, optional_ptr<const NodeStatistics> node_stats = nullptr);
 
 private:
 	//! Compress materializing operators
@@ -125,6 +128,7 @@ private:
 
 	//! Adds bindings referenced in expression to referenced_bindings
 	static void GetReferencedBindings(const Expression &expression, column_binding_set_t &referenced_bindings);
+	static bool HasVariantType(const LogicalOperator &op);
 	static bool IsVariantWrapperFunction(const BoundFunctionExpression &expr);
 	static optional_ptr<const BoundColumnRefExpression> TryGetVariantWrapperColumnRef(const Expression &expr);
 	//! Updates CMBindingInfo in the binding_map in info
@@ -181,6 +185,8 @@ private:
 	const vector<reference<unique_ptr<LogicalOperator>>> &ancestors;
 	//! The map of ColumnBinding -> statistics for the various nodes
 	statistics_map_t &statistics_map;
+	//! For small inputs that contain VARIANT columns, only compress VARIANT columns
+	bool only_compress_variant = false;
 };
 
 } // namespace duckdb

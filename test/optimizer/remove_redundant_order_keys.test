@@ -39,7 +39,7 @@ SELECT id, payload FROM t ORDER BY id DESC NULLS FIRST, payload ASC NULLS LAST, 
 query II
 EXPLAIN SELECT id FROM t ORDER BY payload, id, grp;
 ----
-physical_plan	<REGEX>:.*Order By: [^\n]*id ASC +│.*
+physical_plan	<REGEX>:(?s).*Order By:.*id ASC +│.*
 
 query II
 SELECT payload, id FROM t ORDER BY payload NULLS FIRST, id DESC, grp;
@@ -179,7 +179,7 @@ physical_plan	<REGEX>:.*Order By: [^\n]*, [^\n]*│.*
 query II
 EXPLAIN SELECT k1 FROM c ORDER BY k2, k1, tiebreak;
 ----
-physical_plan	<REGEX>:.*Order By: [^\n]*, k1 ASC +│.*
+physical_plan	<REGEX>:(?s).*Order By:.*,.*k1 ASC +│.*
 
 query II
 EXPLAIN 
@@ -272,7 +272,7 @@ EXPLAIN
 FROM d
 ORDER BY id, v;
 ----
-physical_plan	<REGEX>:.*Order By:[^\n]*v.*
+physical_plan	<REGEX>:(?s).*Order By:.*v ASC +│.*
 
 query II
 FROM d
