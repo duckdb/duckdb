@@ -132,16 +132,15 @@ idx_t StandardBufferManager::GetOperatorMemoryLimit() const {
 	return GetBufferPool().GetOperatorMemoryLimit();
 }
 
-template <typename... ARGS>
 TempBufferPoolReservation StandardBufferManager::EvictBlocksOrThrow(Context &context, MemoryTag tag, idx_t memory_delta,
                                                                     unique_ptr<FileBuffer> *buffer,
-                                                                    const ARGS &...args) {
+                                                                    const char *error_format) {
 	auto r = buffer_pool.EvictBlocks(context, tag, memory_delta, buffer_pool.maximum_memory, buffer);
 	if (!r.success) {
 		string extra_text = StringUtil::Format(" (%s/%s used)", StringUtil::BytesToHumanReadableString(GetUsedMemory()),
 		                                       StringUtil::BytesToHumanReadableString(GetMaxMemory()));
 		extra_text += InMemoryWarning();
-		throw OutOfMemoryException(args..., extra_text);
+		throw OutOfMemoryException(error_format, StringUtil::BytesToHumanReadableString(memory_delta), extra_text);
 	}
 	return std::move(r.reservation);
 }
@@ -162,8 +161,7 @@ shared_ptr<BlockHandle> StandardBufferManager::RegisterTransientMemory(const idx
 
 shared_ptr<BlockHandle> StandardBufferManager::RegisterSmallMemory(MemoryTag tag, const idx_t size) {
 	D_ASSERT(size < GetBlockSize());
-	auto reservation = EvictBlocksOrThrow(db.GetContext(), tag, size, nullptr, "could not allocate block of size %s%s",
-	                                      StringUtil::BytesToHumanReadableString(size));
+	auto reservation = EvictBlocksOrThrow(db.GetContext(), tag, size, nullptr, "could not allocate block of size %s%s");
 
 	auto buffer = ConstructManagedBuffer(size, DEFAULT_BLOCK_HEADER_STORAGE_SIZE, nullptr, FileBufferType::TINY_BUFFER);
 
@@ -183,8 +181,7 @@ shared_ptr<BlockHandle> StandardBufferManager::RegisterMemory(MemoryTag tag, idx
 
 	// Evict blocks until there is enough memory to store the buffer.
 	unique_ptr<FileBuffer> reusable_buffer;
-	auto res = EvictBlocksOrThrow(context, tag, alloc_size, &reusable_buffer, "could not allocate block of size %s%s",
-	                              StringUtil::BytesToHumanReadableString(alloc_size));
+	auto res = EvictBlocksOrThrow(context, tag, alloc_size, &reusable_buffer, "could not allocate block of size %s%s");
 
 	// Create a new buffer and a block to hold the buffer.
 	const auto file_buffer_type =
@@ -403,9 +400,8 @@ BufferHandle StandardBufferManager::Pin(Context &context, shared_ptr<BlockHandle
 
 	// evict blocks until we have space for the current block
 	unique_ptr<FileBuffer> reusable_buffer;
-	auto reservation =
-	    EvictBlocksOrThrow(context, block_memory.GetMemoryTag(), required_memory, &reusable_buffer,
-	                       "failed to pin block of size %s%s", StringUtil::BytesToHumanReadableString(required_memory));
+	auto reservation = EvictBlocksOrThrow(context, block_memory.GetMemoryTag(), required_memory, &reusable_buffer,
+	                                      "failed to pin block of size %s%s");
 
 	// lock the handle again and repeat the check (in case anybody loaded in the meantime)
 	auto lock = block_memory.GetLock();
@@ -806,9 +802,8 @@ void StandardBufferManager::ReserveMemory(idx_t size) {
 	if (size == 0) {
 		return;
 	}
-	auto reservation =
-	    EvictBlocksOrThrow(db.GetContext(), MemoryTag::EXTENSION, size, nullptr,
-	                       "failed to reserve memory data of size %s%s", StringUtil::BytesToHumanReadableString(size));
+	auto reservation = EvictBlocksOrThrow(db.GetContext(), MemoryTag::EXTENSION, size, nullptr,
+	                                      "failed to reserve memory data of size %s%s");
 	reservation.size = 0;
 }
 
@@ -824,8 +819,7 @@ void StandardBufferManager::FreeReservedMemory(idx_t size) {
 //===--------------------------------------------------------------------===//
 TempBufferPoolReservation BufferAllocatorData::Reserve(idx_t size) {
 	return manager.EvictBlocksOrThrow(manager.GetDatabase().GetContext(), MemoryTag::ALLOCATOR, size, nullptr,
-	                                  "failed to allocate data of size %s%s",
-	                                  StringUtil::BytesToHumanReadableString(size));
+	                                  "failed to allocate data of size %s%s");
 }
 
 void BufferAllocatorData::Release(idx_t size) {
