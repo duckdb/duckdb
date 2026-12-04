@@ -1,3 +1,4 @@
+#include "duckdb/execution/index/index_type_set.hpp"
 #include "duckdb/planner/expression_binder/index_binder.hpp"
 #include "duckdb/common/types/numeric_type.hpp"
 #include "duckdb/catalog/catalog.hpp"

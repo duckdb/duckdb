@@ -19,6 +19,8 @@
 #include "duckdb/storage/index.hpp"
 
 namespace duckdb {
+
+enum class VerifyExistenceType : uint8_t;
 class BoundIndex;
 
 class ClientContext;
