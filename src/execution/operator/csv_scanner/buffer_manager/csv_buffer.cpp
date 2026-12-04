@@ -89,7 +89,12 @@ bool CSVBuffer::TryPin(shared_ptr<CSVBufferHandle> &pinned) {
 	if (!guard.owns_lock() || !IsInMemory()) {
 		return false;
 	}
-	pinned = CreatePin();
+	auto result = CreatePin();
+	if (!result->handle.IsValid()) {
+		// the block was evicted after IsInMemory() returned true; report a miss so the caller reloads it via Pin()
+		return false;
+	}
+	pinned = std::move(result);
 	return true;
 }
 
