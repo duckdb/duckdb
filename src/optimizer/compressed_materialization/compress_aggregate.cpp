@@ -5,7 +5,11 @@
 
 namespace duckdb {
 
-void CompressedMaterialization::CompressAggregate(unique_ptr<LogicalOperator> &op) {
+void CompressedMaterialization::CompressAggregate(unique_ptr<LogicalOperator> &op,
+                                                  optional_ptr<NodeStatistics> node_stats) {
+	if (ShouldSkipSmallInput(*op->children[0], node_stats)) {
+		return;
+	}
 	auto &aggregate = op->Cast<LogicalAggregate>();
 	auto &groups = aggregate.groups;
 	column_binding_set_t group_binding_set;

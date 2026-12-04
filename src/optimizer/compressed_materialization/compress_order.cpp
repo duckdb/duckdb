@@ -4,7 +4,11 @@
 
 namespace duckdb {
 
-void CompressedMaterialization::CompressOrder(unique_ptr<LogicalOperator> &op) {
+void CompressedMaterialization::CompressOrder(unique_ptr<LogicalOperator> &op,
+                                              optional_ptr<NodeStatistics> node_stats) {
+	if (ShouldSkipSmallInput(*op->children[0], node_stats)) {
+		return;
+	}
 	auto &order = op->Cast<LogicalOrder>();
 
 	// Find all bindings referenced by non-colref expressions in the order nodes

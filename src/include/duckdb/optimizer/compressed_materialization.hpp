@@ -18,6 +18,7 @@ class Optimizer;
 class ClientContext;
 class ColumnBindingReplacer;
 class LogicalOperator;
+class NodeStatistics;
 class Expression;
 class BoundColumnRefExpression;
 class BoundFunctionExpression;
@@ -103,7 +104,7 @@ private:
 	static constexpr idx_t JOIN_BUILD_COLUMN_COUNT_THRESHOLD = 20;
 	//! If not, we perform compressed materialization if join result cardinality > build cardinality * this threshold
 	static constexpr double JOIN_CARDINALITY_RATIO_THRESHOLD = 8;
-	//! We only consider compressed materialization for aggregates and orders when the input exceeds one vector
+	//! We only consider compressed materialization for aggregates and orders when max cardinality exceeds one vector
 	static constexpr idx_t MATERIALIZATION_CARDINALITY_THRESHOLD = STANDARD_VECTOR_SIZE;
 
 public:
@@ -112,13 +113,13 @@ public:
 	                          statistics_map_t &statistics_map);
 
 	//! Compress an operator after statistics propagation has resolved its input and output types.
-	void Compress(unique_ptr<LogicalOperator> &op);
+	void Compress(unique_ptr<LogicalOperator> &op, optional_ptr<NodeStatistics> node_stats = nullptr);
 
 private:
 	//! Compress materializing operators
-	void CompressAggregate(unique_ptr<LogicalOperator> &op);
+	void CompressAggregate(unique_ptr<LogicalOperator> &op, optional_ptr<NodeStatistics> node_stats);
 	void CompressComparisonJoin(unique_ptr<LogicalOperator> &op);
-	void CompressOrder(unique_ptr<LogicalOperator> &op);
+	void CompressOrder(unique_ptr<LogicalOperator> &op, optional_ptr<NodeStatistics> node_stats);
 
 	//! Update statistics after compressing
 	void UpdateAggregateStats(unique_ptr<LogicalOperator> &op);
@@ -127,6 +128,8 @@ private:
 
 	//! Adds bindings referenced in expression to referenced_bindings
 	static void GetReferencedBindings(const Expression &expression, column_binding_set_t &referenced_bindings);
+	static bool HasVariantType(const LogicalOperator &op);
+	static bool ShouldSkipSmallInput(const LogicalOperator &child, optional_ptr<NodeStatistics> node_stats);
 	static bool IsVariantWrapperFunction(const BoundFunctionExpression &expr);
 	static optional_ptr<const BoundColumnRefExpression> TryGetVariantWrapperColumnRef(const Expression &expr);
 	//! Updates CMBindingInfo in the binding_map in info

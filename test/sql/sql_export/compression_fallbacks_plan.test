@@ -3,13 +3,13 @@
 # group: [sql_export]
 
 statement ok
-CREATE TABLE materialized_source AS SELECT (i+100000)::INTEGER id, printf('v%02d', i) s, printf('POINT(%d %d)', i, i)::GEOMETRY g FROM range(100)t(i);
+CREATE TABLE materialized_source AS SELECT (i+100000)::INTEGER id, printf('v%02d', i % 100) s, printf('POINT(%d %d)', i, i)::GEOMETRY g FROM range(3000)t(i);
 
 statement ok
 ANALYZE materialized_source;
 
 statement ok
-CREATE TABLE cast_source AS SELECT i::INTEGER id FROM range(100)t(i);
+CREATE TABLE cast_source AS SELECT (i % 100)::INTEGER id FROM range(3000)t(i);
 
 statement ok
 ANALYZE cast_source;
