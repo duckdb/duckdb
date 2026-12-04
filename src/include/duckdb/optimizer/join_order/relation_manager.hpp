@@ -58,6 +58,7 @@ public:
 public:
 	idx_t NumRelations();
 
+	//! Collect relations and prepare graph metadata for complete multi-input regions.
 	bool ExtractJoinRelations(JoinOrderOptimizer &optimizer, LogicalOperator &input_op,
 	                          vector<reference<LogicalOperator>> &filter_operators,
 	                          optional_ptr<LogicalOperator> parent = nullptr);
@@ -77,12 +78,8 @@ public:
 	bool ExtractFilterBindings(const Expression &expression, unordered_set<RelationIndex> &bindings);
 	bool TryNormalizeBinding(ColumnBinding binding, ColumnBinding &normalized) const;
 	bool HasCompleteStats() const;
-	bool AddRelation(LogicalOperator &op, optional_ptr<LogicalOperator> parent, const RelationStats &stats);
 	bool HasRecursiveRelations() const;
 	const SingleJoinRelation &GetRelation(RelationIndex index) const;
-	//! Add an unnest relation which can come from a logical unnest or a logical get which has an unnest function
-	bool AddRelationWithChildren(JoinOrderOptimizer &optimizer, LogicalOperator &op, LogicalOperator &input_op,
-	                             optional_ptr<LogicalOperator> parent, RelationStats &child_stats);
 	vector<unique_ptr<SingleJoinRelation>> GetRelations();
 
 	const vector<RelationStats> GetRelationStats();
@@ -104,18 +101,27 @@ private:
 	bool ExtractJoinRelation(JoinOrderOptimizer &optimizer, PendingRelation relation,
 	                         vector<reference<LogicalOperator>> &filter_operators,
 	                         vector<PendingRelation> &pending_relations);
-	bool RegisterRelation(LogicalOperator &op, optional_ptr<LogicalOperator> parent, RelationStats stats,
-	                      optional_ptr<RelationProperties> published_properties = nullptr);
+	bool AddRelation(LogicalOperator &op, optional_ptr<LogicalOperator> parent, RelationStats stats);
+	bool AddRelationWithChildren(JoinOrderOptimizer &optimizer, LogicalOperator &op, LogicalOperator &input_op,
+	                             optional_ptr<LogicalOperator> parent, RelationStats &child_stats);
+	bool RegisterRelation(LogicalOperator &op, optional_ptr<LogicalOperator> parent, RelationStats stats);
+	optional<RelationStats> AlignStatsWithRelationRoot(LogicalOperator &op, RelationStats stats);
+
+	void PrepareRelations();
+	void PrepareUniqueKeys(SingleJoinRelation &relation, RelationProperties &properties);
+	void PrepareRelationBindings(SingleJoinRelation &relation, RelationIndex relation_id);
+	void RegisterRelationBindings(LogicalOperator &op, RelationIndex relation_id, const RelationStats &stats);
+
 	optional_ptr<JoinRelationSet> GetJoinRelations(column_binding_set_t &column_bindings,
 	                                               JoinRelationSetManager &set_manager);
 	void GetColumnBindingsFromExpression(const Expression &expression, column_binding_set_t &column_bindings);
 	void GetColumnBindingsFromOperator(LogicalOperator &op, column_binding_set_t &column_bindings);
-	void RegisterRelationBindings(LogicalOperator &op, RelationIndex relation_id, const RelationStats &stats);
-	optional<RelationStats> AlignStatsWithRelationRoot(LogicalOperator &op, const RelationStats &stats);
 
 private:
 	ClientContext &context;
 	optional<CTEDefinitionScope> cte_scope;
+	//! Borrow the caller's proof policy and scope when extracting published statistics.
+	optional_ptr<RelationProperties> published_properties;
 	//! Set of all relations considered in the join optimizer
 	vector<unique_ptr<SingleJoinRelation>> relations;
 	reference_map_t<LogicalOperator, RelationIndex> operator_relations;

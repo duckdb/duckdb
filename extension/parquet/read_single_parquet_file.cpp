@@ -324,6 +324,12 @@ static AsyncResult ReadSingleParquetFileScheduleIO(ClientContext &context, Table
 	return gstate.reader->ScheduleIO(context, gstate.state, lstate.state);
 }
 
+static optional_idx ReadSingleParquetFileGetScanAffinity(TableFunctionInput &input) {
+	auto &gstate = input.global_state->Cast<ReadSingleParquetFileGlobalState>();
+	auto &lstate = input.local_state->Cast<ReadSingleParquetFileLocalState>();
+	return gstate.reader->GetScanAffinity(lstate.state);
+}
+
 //! Release the row group this thread was reading
 static void ReadSingleParquetFileFinishBatch(ClientContext &context, TableFunctionInput &input) {
 	auto &lstate = input.local_state->Cast<ReadSingleParquetFileLocalState>();
@@ -592,6 +598,7 @@ TableFunctionMultiFileSettings ParquetScanFunction::GetMultiFileSettings() {
 	settings.finish_batch = ReadSingleParquetFileFinishBatch;
 	settings.supports_read_ahead = ReadSingleParquetFileSupportsReadAhead;
 	settings.schedule_io = ReadSingleParquetFileScheduleIO;
+	settings.get_scan_affinity = ReadSingleParquetFileGetScanAffinity;
 	settings.prepare_read_ahead = ReadSingleParquetFilePrepareReadAhead;
 	settings.get_file_columns = ReadSingleParquetFileColumns;
 	// the order the filters are best applied in is learned while reading, and carries over to the next file

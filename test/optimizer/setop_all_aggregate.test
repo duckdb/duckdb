@@ -376,6 +376,10 @@ EXPLAIN SELECT s COLLATE NOCASE FROM l INTERSECT ALL SELECT s FROM r
 physical_plan	<!REGEX>:.*Unnest.*
 
 # a filter that compares the collated column reaches both inputs, in either direction for INTERSECT ALL
+# Keep the filter visible even when it is redundant for the single row in rc.
+statement ok
+SET disabled_optimizers = 'statistics_propagation';
+
 query II
 EXPLAIN SELECT * FROM (SELECT * FROM lc EXCEPT ALL SELECT * FROM rc) WHERE s = 'b'
 ----
@@ -390,6 +394,9 @@ query II
 EXPLAIN SELECT * FROM lc EXCEPT ALL SELECT * FROM rc WHERE s = 'b'
 ----
 physical_plan	<!REGEX>:.*Filters: nocase\(s\) = 'b'.*Filters: nocase\(s\) = 'b'.*
+
+statement ok
+SET disabled_optimizers = '';
 
 # a filter that tells 'a' and 'A' apart, which the set operation treats as equal, runs after it has chosen its rows
 query II

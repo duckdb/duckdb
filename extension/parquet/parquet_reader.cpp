@@ -8,6 +8,7 @@
 #include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/parallel/callback_async_task.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
+#include "duckdb/storage/block_allocator.hpp"
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/function/partition_stats.hpp"
 #include "parquet_types.h"
@@ -2582,7 +2583,7 @@ void ParquetReader::InitializeScan(ClientContext &context, ParquetReaderScanStat
 	if (filters) {
 		state.adaptive_filter_cache.InitializeAdaptiveFilter(*filters, filter_global_indices,
 		                                                     context.GetContext().GetLoggerPtr(), file.path);
-		for (auto &entry : *filters) {
+		for (auto &entry : filters->ColumnFilters()) {
 			state.scan_filters.emplace_back(entry.GetIndex(), entry.Filter());
 		}
 	}
@@ -2749,6 +2750,24 @@ void ParquetReader::GetPartitionStats(const duckdb_parquet::FileMetaData &metada
 	}
 }
 
+optional_idx ParquetReader::GetScanAffinity(ParquetReaderScanState &state) {
+	auto &allocator = BlockAllocator::Get(buffer_manager.GetDatabase());
+	auto &transport = reinterpret_cast<ThriftFileTransport &>(*state.thrift_file_proto->getTransport());
+	vector<idx_t> weights(allocator.GetFallbackShardCount(), 0);
+	for (auto &head : transport.GetReadHeads()) {
+		head->AccumulateScanAffinity(allocator, weights);
+	}
+	optional_idx best;
+	idx_t best_weight = 0;
+	for (idx_t shard = 0; shard < weights.size(); shard++) {
+		if (weights[shard] > best_weight) {
+			best = shard;
+			best_weight = weights[shard];
+		}
+	}
+	return best;
+}
+
 // Pin resident read heads in [from, to), leaving other reads as async tasks.
 static AsyncResult PrepareReadHeads(ThriftFileTransport &trans, const shared_ptr<CachingFileHandle> &file_handle,
                                     idx_t from, idx_t to) {
@@ -2815,7 +2834,7 @@ ParquetPrefetchStrategy ParquetReader::ColumnWisePrefetch(ParquetReaderScanState
                                                           bool filters_look_unselective, bool log_prefetch) const {
 	bool has_non_optional_filter = false;
 	if (filters) {
-		for (auto &entry : *filters) {
+		for (auto &entry : filters->ColumnFilters()) {
 			if (!ExpressionFilter::IsRootOptionalFilter(entry.Filter())) {
 				has_non_optional_filter = true;
 			}
@@ -3041,7 +3060,7 @@ idx_t ParquetReader::EvaluateFilters(ParquetReaderScanState &state, DataChunk &r
 	D_ASSERT(filter_count == scan_count);
 
 	state.sel.Initialize(nullptr);
-	D_ASSERT(!filters || state.scan_filters.size() == filters->FilterCount());
+	D_ASSERT(!filters || state.scan_filters.size() == filters->ColumnFilterCount());
 
 	bool is_first_filter = true;
 	if (deletion_filter) {
