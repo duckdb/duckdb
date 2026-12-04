@@ -69,6 +69,7 @@ DuckTransactionManager &DuckTransaction::GetTransactionManager() {
 }
 
 LocalStorage &DuckTransaction::GetLocalStorage() {
+	D_ASSERT(storage);
 	return *storage;
 }
 
@@ -159,7 +160,7 @@ void DuckTransaction::PushSequenceUsage(SequenceCatalogEntry &sequence, const Se
 }
 
 bool DuckTransaction::ChangesMade() {
-	return undo_buffer.ChangesMade() || storage->ChangesMade();
+	return undo_buffer.ChangesMade() || (storage && storage->ChangesMade());
 }
 
 UndoBufferProperties DuckTransaction::GetUndoProperties() {
@@ -250,8 +251,8 @@ ErrorData DuckTransaction::AppendLocalStorage(ClientContext &context, AttachedDa
 	return error_data;
 }
 
-vector<shared_ptr<LocalTableStorage>> DuckTransaction::TakeRetiredLocalStorage() {
-	return storage->TakeRetiredStorage();
+unique_ptr<LocalStorage> DuckTransaction::TakeLocalStorage() {
+	return std::move(storage);
 }
 
 ErrorData DuckTransaction::WriteToWAL(ClientContext &context, AttachedDatabase &db,
@@ -280,7 +281,7 @@ ErrorData DuckTransaction::WriteToWAL(ClientContext &context, AttachedDatabase &
 }
 
 ErrorData DuckTransaction::Commit(ClientContext &context, AttachedDatabase &db, CommitInfo &commit_info,
-                                  unique_ptr<StorageCommitState> commit_state) noexcept {
+                                  optional_ptr<StorageCommitState> commit_state) noexcept {
 	this->commit_id = commit_info.commit_id;
 	if (!ChangesMade()) {
 		// no need to flush anything if we made no changes
@@ -298,7 +299,7 @@ ErrorData DuckTransaction::Commit(ClientContext &context, AttachedDatabase &db, 
 
 	ErrorData error_data;
 	try {
-		storage->Commit(context.GetContext(), commit_state.get());
+		storage->Commit(context.GetContext(), commit_state);
 		undo_buffer.Commit(iterator_state, commit_info);
 		if (!db.IsSystem() && !db.IsTemporary() && Settings::Get<DebugForceCommitFailureSetting>(db.GetDatabase())) {
 			throw InvalidInputException("Forced commit failure (debug_force_commit_failure)");

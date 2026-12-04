@@ -18,7 +18,6 @@
 namespace duckdb {
 class CommitDropState;
 class DuckTableEntry;
-class LocalTableStorage;
 class RowGroupCollection;
 class RowVersionManager;
 class DuckTransactionManager;
@@ -79,14 +78,15 @@ public:
 	//! Appends the local storage to the tables; with a WAL, the commit state records the optimistically written blocks
 	ErrorData AppendLocalStorage(ClientContext &context, AttachedDatabase &db,
 	                             unique_ptr<StorageCommitState> &commit_state) noexcept;
-	vector<shared_ptr<LocalTableStorage>> TakeRetiredLocalStorage();
+	//! Transfers ownership of local storage so it can be destroyed outside transaction/commit locks
+	unique_ptr<LocalStorage> TakeLocalStorage();
 	//! Writes the undo buffer to the WAL, with the commit state of AppendLocalStorage
 	ErrorData WriteToWAL(ClientContext &context, AttachedDatabase &db,
 	                     unique_ptr<StorageCommitState> &commit_state) noexcept;
 	//! Commit the current transaction with the given commit identifier. Returns an error message if the transaction
 	//! commit failed, or an empty string if the commit was successful
 	ErrorData Commit(ClientContext &context, AttachedDatabase &db, CommitInfo &commit_info,
-	                 unique_ptr<StorageCommitState> commit_state) noexcept;
+	                 optional_ptr<StorageCommitState> commit_state) noexcept;
 	//! Returns whether or not a commit of this transaction should trigger an automatic checkpoint
 	bool AutomaticCheckpoint(AttachedDatabase &db, const UndoBufferProperties &properties);
 

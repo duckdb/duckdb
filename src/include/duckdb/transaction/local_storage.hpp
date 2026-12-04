@@ -161,6 +161,9 @@ public:
 	//! Replaces the storage of a table by the storage of its altered version
 	void ReplaceEntry(DataTable &old_table, DataTable &new_table, shared_ptr<LocalTableStorage> entry);
 	reference_map_t<const DataTable, shared_ptr<LocalTableStorage>> MoveEntries();
+	const reference_map_t<const DataTable, shared_ptr<LocalTableStorage>> &GetTableStorage() const {
+		return table_storage;
+	}
 	vector<shared_ptr<LocalTableStorage>> GetEntries() const;
 	shared_ptr<LocalTableStorage> GetStorage(const DataTable &table) const;
 	shared_ptr<LocalTableStorage> GetOrCreateStorage(Context &context, DataTable &table);
@@ -234,8 +237,6 @@ public:
 
 	//! Commits the local storage, writing it to the WAL and completing the commit
 	void Commit(Context &context, optional_ptr<StorageCommitState> commit_state);
-	//! Returns committed table storages whose destruction was deferred past the commit locks
-	vector<shared_ptr<LocalTableStorage>> TakeRetiredStorage();
 	//! Rollback the local storage
 	void Rollback();
 
@@ -282,8 +283,8 @@ private:
 
 	DuckTransaction &transaction;
 	LocalTableManager table_manager;
-	vector<shared_ptr<LocalTableStorage>> retired_storage;
 	bool synced_flushed_blocks = false;
+	bool finalized = false;
 
 private:
 	//! Takes the locks of the storage of the table that an ALTER replaces. Throws if other statements use it

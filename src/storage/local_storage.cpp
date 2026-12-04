@@ -646,7 +646,7 @@ OptimisticDataWriter &LocalStorage::GetOptimisticWriter(Context &context, DataTa
 }
 
 bool LocalStorage::ChangesMade() noexcept {
-	return !table_manager.IsEmpty();
+	return !finalized && !table_manager.IsEmpty();
 }
 
 bool LocalStorage::Find(DataTable &table) {
@@ -654,7 +654,7 @@ bool LocalStorage::Find(DataTable &table) {
 }
 
 idx_t LocalStorage::EstimatedSize() {
-	return table_manager.EstimatedSize();
+	return finalized ? 0 : table_manager.EstimatedSize();
 }
 
 idx_t LocalStorage::Delete(Context &context, DataTable &table, DuckTableEntry &table_entry, Vector &row_ids,
@@ -801,34 +801,29 @@ void LocalStorage::FlushBulkAppendBlocksAndSync(Context &context, AttachedDataba
 }
 
 void LocalStorage::Commit(Context &context, optional_ptr<StorageCommitState> commit_state) {
-	// commit local storage
-	// iterate over all entries in the table storage map and commit them
-	// after this, the local storage is no longer required and can be cleared
-	auto table_storage = table_manager.MoveEntries();
-	retired_storage.reserve(retired_storage.size() + table_storage.size());
-	for (auto &entry : table_storage) {
+	if (finalized) {
+		return;
+	}
+	finalized = true;
+	// Entries remain in table_manager so they are destroyed with LocalStorage after commit locks are released.
+	for (auto &entry : table_manager.GetTableStorage()) {
 		auto storage = entry.second.get();
 		D_ASSERT(RefersToSameObject(entry.first, storage->table_ref));
 		Flush(context, storage->table_ref, *storage, commit_state);
-		retired_storage.push_back(std::move(entry.second));
 	}
 }
 
-vector<shared_ptr<LocalTableStorage>> LocalStorage::TakeRetiredStorage() {
-	return std::move(retired_storage);
-}
-
 void LocalStorage::Rollback() {
-	// rollback local storage
-	// after this, the local storage is no longer required and can be cleared
-	auto table_storage = table_manager.MoveEntries();
-	for (auto &entry : table_storage) {
+	if (finalized) {
+		return;
+	}
+	finalized = true;
+	for (auto &entry : table_manager.GetTableStorage()) {
 		auto storage = entry.second.get();
 		if (!storage) {
 			continue;
 		}
 		storage->Rollback();
-		entry.second.reset();
 	}
 }
 
