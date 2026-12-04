@@ -54,6 +54,8 @@ public:
 	vector<ProjectionIndex> projection_ids;
 	//! Filters pushed down for table scan
 	TableFilterSet table_filters;
+	//! Optional planner estimate for runtime filters evaluated before the mapped row predicates.
+	optional_idx estimated_rows_before_mapped_filters;
 	//! The set of input parameters for the table function
 	vector<Value> parameters;
 	//! The set of named input parameters for the table function
@@ -110,6 +112,7 @@ public:
 	vector<ColumnIndex> &GetMutableColumnIds();
 	vector<ColumnBinding> GetColumnBindings() override;
 	idx_t EstimateCardinality(ClientContext &context) override;
+	idx_t EstimateRuntimeFilterInput() const;
 	//! Estimate cardinality from the source without using this operator's cached estimate.
 	idx_t EstimateSourceCardinality(ClientContext &context);
 	//! Capture the source point and bound with one callback, before consuming bind data.

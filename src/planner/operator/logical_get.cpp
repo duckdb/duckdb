@@ -386,6 +386,13 @@ bool LogicalGet::TryGetStorageIndex(const ColumnIndex &column_index, StorageInde
 	return true;
 }
 
+idx_t LogicalGet::EstimateRuntimeFilterInput() const {
+	if (table_filters.HasMultiColumnFilters() && estimated_rows_before_mapped_filters.IsValid()) {
+		return estimated_rows_before_mapped_filters.GetIndex();
+	}
+	return has_estimated_cardinality ? estimated_cardinality : 0;
+}
+
 idx_t LogicalGet::EstimateCardinality(ClientContext &context) {
 	// join order optimizer does better cardinality estimation.
 	if (has_estimated_cardinality) {
