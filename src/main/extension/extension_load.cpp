@@ -577,41 +577,16 @@ bool ExtensionHelper::TryInitialLoad(DatabaseInstance &db, FileSystem &fs, const
 		filename = address;
 #else
 
-		// Local function to process local path
-		auto ComputeLocalExtensionPath = [&](const string &base_path, const string &extension_name,
+		auto ComputeLocalExtensionPath = [&](const string &extension_directory, const string &extension_name,
 		                                     const string &user_repository) -> string {
-			// convert random separators to platform-canonic
-			string local_path = fs.ConvertSeparators(base_path);
-			// expand ~ in extension directory
-			local_path = fs.ExpandPath(local_path);
-			auto path_components = PathComponents();
-			for (auto &path_ele : path_components) {
-				local_path = fs.JoinPath(local_path, path_ele);
-			}
+			string local_path = extension_directory;
 			if (!user_repository.empty()) {
 				local_path = fs.JoinPath(fs.JoinPath(local_path, "repositories"), user_repository);
 			}
 			return fs.JoinPath(local_path, extension_name + ".duckdb_extension");
 		};
 
-		// Collect all directories to search for extensions
-		vector<string> search_directories;
-		auto custom_extension_directory = Settings::Get<ExtensionDirectorySetting>(db);
-		if (!custom_extension_directory.empty()) {
-			search_directories.push_back(custom_extension_directory);
-		}
-
-		// Add all configured extension directories
-		for (auto &dir : db.config.GetExtensionDirectories()) {
-			search_directories.push_back(std::move(dir));
-		}
-
-		// Add default extension directory if no custom directories configured
-		if (search_directories.empty()) {
-			for (const auto &path : ExtensionHelper::DefaultExtensionFolders(fs)) {
-				search_directories.push_back(path);
-			}
-		}
+		auto search_directories = ExtensionHelper::GetExtensionDirectoryPath(db, fs);
 
 		// Try each directory in sequence until extension is found
 		const string user_repository = expect_user_repo ? repository_name : string();
@@ -648,6 +623,9 @@ bool ExtensionHelper::TryInitialLoad(DatabaseInstance &db, FileSystem &fs, const
 		    "DuckDB extensions are files ending with '.duckdb_extension', loading different "
 		    "files is not possible, error while loading from '%s', consider 'INSTALL <path>; LOAD <name>;'",
 		    filename);
+	}
+	if (direct_load) {
+		filename = MakeAbsolutePath(fs, filename);
 	}
 	if (!fs.FileExists(filename)) {
 		string message;

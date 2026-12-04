@@ -96,6 +96,29 @@ SELECT contains(loaded_extensions(), 'loadable_extension_demo_double')
 ----
 true
 
+# Relative extension directories are resolved against the working directory.
+statement ok
+SET extension_directory = './{TEST_DIR}/relative_install'
+
+statement ok
+INSTALL '{BUILD_DIRECTORY}/test/extension/explicit_extension_schema.duckdb_extension'
+
+statement ok
+SET extension_directory = ''
+
+statement ok
+SET extension_directories = ['./{TEST_DIR}/relative_missing', './{TEST_DIR}/relative_install']
+
+statement ok
+LOAD explicit_extension_schema
+
+query II
+SELECT loaded, install_path LIKE '{WORKING_DIRECTORY}%relative_install%'
+FROM duckdb_extensions()
+WHERE extension_name = 'explicit_extension_schema'
+----
+true	true
+
 # Test extensions are unsigned. Rejecting one exercises the complete buffer-signature path without installing it.
 statement ok
 SET extension_directory = '{TEST_DIR}/signature_check'
