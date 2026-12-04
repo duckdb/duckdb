@@ -1336,7 +1336,7 @@ string DatabaseState(Connection &con, bool only_rows) {
 	for (auto &row : tables.rows) {
 		auto name = row.substr(0, row.size() - 1);
 		contents_query += contents_query.empty() ? "" : " UNION ALL ";
-		contents_query += "SELECT '" + name + "', count(*), bit_xor(hash(tbl)) FROM " + name + " AS tbl";
+		contents_query += "SELECT '" + name + "', tbl::VARCHAR FROM " + name + " AS tbl";
 	}
 	if (!contents_query.empty()) {
 		auto contents = RunQuery(con, contents_query + " ORDER BY ALL");
