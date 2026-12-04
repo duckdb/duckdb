@@ -149,6 +149,8 @@ AdaptiveSnifferResult CSVSniffer::MinimalSniff() {
 
 SnifferResult CSVSniffer::AdaptiveSniff(const CSVSchema &file_schema) {
 	auto min_sniff_res = MinimalSniff();
+	// the minimal sniff is over - the scan must not see this buffer manager as sniffing, and a full sniff sets it again
+	buffer_manager->sniffing = false;
 	bool run_full = error_handler->AnyErrors() || detection_error_handler->AnyErrors();
 	// Check if we are happy with the result or if we need to do more sniffing
 	if (!error_handler->AnyErrors() && !detection_error_handler->AnyErrors()) {

@@ -61,7 +61,7 @@ CSVBufferResidency CSVRandomAccessBufferManager::GetBufferResidency(const idx_t 
 	return buffer->TryPin(handle) ? CSVBufferResidency::IN_MEMORY : CSVBufferResidency::NEEDS_LOAD;
 }
 
-void CSVRandomAccessBufferManager::ResetBuffer(const idx_t buffer_idx) {
+void CSVRandomAccessBufferManager::ResetBuffer(const idx_t buffer_idx, const idx_t) {
 	lock_guard<mutex> parallel_lock(main_mutex);
 	if (buffer_idx >= cached_buffers.size()) {
 		// Nothing to reset

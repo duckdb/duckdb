@@ -204,8 +204,13 @@ vector<unique_ptr<AsyncTask>> CSVCompressedBufferManager::ScheduleBufferLoad(con
 	return reader.ScheduleIO(buffer_idx);
 }
 
-void CSVCompressedBufferManager::ResetBuffer(const idx_t buffer_idx) {
+void CSVCompressedBufferManager::ResetBuffer(const idx_t buffer_idx, const idx_t scan_generation_p) {
 	lock_guard<mutex> guard(main_mutex);
+	if (scan_generation_p != scan_generation) {
+		// a scan that was abandoned returns a buffer after the next scan of the file has started, which decodes the
+		// buffers it needs itself
+		return;
+	}
 	if (buffer_idx >= cached_buffers.size() || !cached_buffers[buffer_idx]) {
 		// Nothing to reset
 		return;

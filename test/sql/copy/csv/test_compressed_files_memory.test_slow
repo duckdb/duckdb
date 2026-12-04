@@ -1,0 +1,97 @@
+# name: test/sql/copy/csv/test_compressed_files_memory.test_slow
+# description: A thread that reads a whole compressed CSV file releases the buffers it has read
+# group: [csv]
+
+# 24 MB of CSV per file, more than the memory limit below
+statement ok
+COPY (SELECT i, md5(i::VARCHAR) AS h FROM range(0, 600000) t(i)) TO '{TEST_DIR}/mem_0.csv.gz' (COMPRESSION gzip)
+
+statement ok
+COPY (SELECT i, md5(i::VARCHAR) AS h FROM range(600000, 1200000) t(i)) TO '{TEST_DIR}/mem_1.csv.gz' (COMPRESSION gzip)
+
+statement ok
+COPY (SELECT i, md5(i::VARCHAR) AS h FROM range(1200000, 1800000) t(i)) TO '{TEST_DIR}/mem_2.csv.gz' (COMPRESSION gzip)
+
+# 64 MB of values with escaped quotes per file: these are copied when their escapes are removed
+statement ok
+COPY (SELECT repeat('a"', 16) AS s FROM range(2000000)) TO '{TEST_DIR}/escaped_0.csv.gz'
+(COMPRESSION gzip, HEADER false)
+
+# the same values in rows that are rejected, with one valid row at the end
+statement ok
+COPY (SELECT repeat('a"', 16) AS s, 'bad' AS i FROM range(2000000) UNION ALL SELECT 'ok', '7')
+TO '{TEST_DIR}/escaped_bad_0.csv.gz' (COMPRESSION gzip, HEADER false)
+
+# rows of 40 KB: a chunk of 2048 rows spans 80 buffers
+statement ok
+COPY (SELECT i, repeat('x', 40000) AS h FROM range(0, 600) t(i)) TO '{TEST_DIR}/wide_0.csv.gz' (COMPRESSION gzip)
+
+statement ok
+COPY (SELECT i, repeat('x', 40000) AS h FROM range(600, 1200) t(i)) TO '{TEST_DIR}/wide_1.csv.gz' (COMPRESSION gzip)
+
+# 20 rows with 30 MB of comments between them: many buffers without any row
+statement ok
+COPY (SELECT CASE WHEN i < 10 OR i >= 1499990 THEN i::VARCHAR || ',x' ELSE '# comment line ' || i END AS line
+      FROM range(1500000) t(i)) TO '{TEST_DIR}/comments_0.csv.gz' (COMPRESSION gzip, HEADER false, QUOTE '', DELIMITER E'\t')
+
+statement ok
+COPY (SELECT CASE WHEN i < 10 OR i >= 1499990 THEN i::VARCHAR || ',x' ELSE '# comment line ' || i END AS line
+      FROM range(1500000) t(i)) TO '{TEST_DIR}/comments_1.csv.gz' (COMPRESSION gzip, HEADER false, QUOTE '', DELIMITER E'\t')
+
+# the buffers of a compressed file cannot be read from the file again: without a temporary directory they are
+# either released or they stay in memory
+statement ok
+SET temp_directory=''
+
+statement ok
+SET memory_limit='16MB'
+
+# with more than twice as many files as threads every file is read by one thread
+statement ok
+SET threads=1
+
+query II
+SELECT count(*), sum(i)
+FROM read_csv(['{TEST_DIR}/mem_0.csv.gz', '{TEST_DIR}/mem_1.csv.gz', '{TEST_DIR}/mem_2.csv.gz'], buffer_size=1000000)
+----
+1800000	1619999100000
+
+# without sniffing the files are opened when they are scanned
+query II
+SELECT count(*), sum(i)
+FROM read_csv(['{TEST_DIR}/mem_0.csv.gz', '{TEST_DIR}/mem_1.csv.gz', '{TEST_DIR}/mem_2.csv.gz'], buffer_size=1000000,
+              auto_detect=false, header=true, columns={'i': 'BIGINT', 'h': 'VARCHAR'})
+----
+1800000	1619999100000
+
+query II
+SELECT sum(length(s)), count(DISTINCT s)
+FROM read_csv(['{TEST_DIR}/escaped_0.csv.gz', '{TEST_DIR}/escaped_0.csv.gz', '{TEST_DIR}/escaped_0.csv.gz'],
+              buffer_size=1000000, auto_detect=false, header=false, columns={'s': 'VARCHAR'})
+----
+192000000	1
+
+# no chunk is completed while every row is rejected: the copied values of the rejected rows are released too
+query III
+SELECT count(*), sum(length(s)), sum(i)
+FROM read_csv(['{TEST_DIR}/escaped_bad_0.csv.gz', '{TEST_DIR}/escaped_bad_0.csv.gz', '{TEST_DIR}/escaped_bad_0.csv.gz'],
+              buffer_size=1000000, auto_detect=false, header=false, columns={'s': 'VARCHAR', 'i': 'INTEGER'},
+              ignore_errors=true)
+----
+3	6	21
+
+query II
+SELECT count(*), sum(i)
+FROM read_csv(['{TEST_DIR}/wide_0.csv.gz', '{TEST_DIR}/wide_1.csv.gz', '{TEST_DIR}/wide_0.csv.gz'],
+              buffer_size=1000000, max_line_size=100000,
+              auto_detect=false, header=true, columns={'i': 'BIGINT', 'h': 'VARCHAR'})
+----
+1800	899100
+
+query II
+SELECT count(*), sum(i)
+FROM read_csv(['{TEST_DIR}/comments_0.csv.gz', '{TEST_DIR}/comments_1.csv.gz', '{TEST_DIR}/comments_0.csv.gz'],
+              buffer_size=1000000, comment='#',
+              auto_detect=false, header=false, columns={'i': 'BIGINT', 'h': 'VARCHAR'})
+----
+60	44999970
