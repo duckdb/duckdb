@@ -417,10 +417,11 @@ void CSVLogSink::SetWriterConfigs(CSVWriter &writer, vector<Identifier> column_n
 
 void CSVLogSink::SetDelimiter(const string &delimiter) {
 	reader_options->dialect_options.state_machine_options.delimiter = CSVOption<string>(delimiter);
-	// the quoting depends on the delimiter
-	auto newline_writing_mode = writer_options->newline_writing_mode;
-	writer_options = make_uniq<CSVWriterOptions>(*reader_options);
-	writer_options->newline_writing_mode = newline_writing_mode;
+	// only the quoting depends on the delimiter, the other writer options stay as they are
+	writer_options->requires_quotes = CSVWriterOptions(*reader_options).requires_quotes;
+	if (!writer_options->newline.empty()) {
+		writer_options->requires_quotes[static_cast<uint8_t>(writer_options->newline[0])] = true;
+	}
 }
 
 CSVReaderOptions &CSVLogSink::GetCSVReaderOptions() {

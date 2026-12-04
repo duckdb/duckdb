@@ -12,6 +12,10 @@
 #include "duckdb/logging/log_type.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/base_file_system.hpp"
+#include "duckdb/common/csv_writer.hpp"
+
+#include <fstream>
+#include <iterator>
 
 #ifndef _WIN32
 #include <cerrno>
@@ -1512,3 +1516,39 @@ TEST_CASE("Test a file sink that reopens its file checks the directories the wri
 	REQUIRE_NO_FAIL(con.Query("CALL disable_log_sink('walk')"));
 }
 #endif
+
+//! A file sink with a newline of its own, as a CSVLogSink subclass may set
+class CRLFFileLogSink : public FileLogSink {
+public:
+	explicit CRLFFileLogSink(DatabaseInstance &db) : FileLogSink(db) {
+		GetCSVWriterOptions().newline = "\r\n";
+	}
+};
+
+TEST_CASE("Test a delimiter change keeps the other CSV writer options of a file sink", "[logging]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto path = TestCreatePath("crlf_logs.csv");
+	auto sink = make_shared_ptr<CRLFFileLogSink>(*db.instance);
+	case_insensitive_map_t<Value> config {{"path", Value(path)}};
+	sink->UpdateConfig(*db.instance, config);
+	duckdb::shared_ptr<LogSink> registered = sink;
+	REQUIRE(db.instance->GetLogManager().RegisterLogSink("crlf", registered));
+	REQUIRE_NO_FAIL(con.Query("CALL enable_log_sink('crlf', log_types := [''])"));
+	REQUIRE_NO_FAIL(con.Query("SELECT write_log('one')"));
+	REQUIRE_NO_FAIL(con.Query("CALL enable_log_sink('crlf', config := {delim: ','})"));
+	REQUIRE_NO_FAIL(con.Query("SELECT write_log('two')"));
+	REQUIRE_NO_FAIL(con.Query("CALL disable_log_sink('crlf')"));
+
+	std::ifstream file(path, std::ios::binary);
+	string contents((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+	idx_t newlines = 0;
+	for (idx_t i = 0; i < contents.size(); i++) {
+		if (contents[i] == '\n') {
+			newlines++;
+			REQUIRE(i > 0);
+			REQUIRE(contents[i - 1] == '\r');
+		}
+	}
+	REQUIRE(newlines >= 2);
+}
