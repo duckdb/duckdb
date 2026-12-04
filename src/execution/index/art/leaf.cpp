@@ -1,6 +1,5 @@
 #include "duckdb/execution/index/art/leaf.hpp"
 
-#include "duckdb/common/optional.hpp"
 #include "duckdb/common/types.hpp"
 #include "duckdb/execution/index/art/art.hpp"
 #include "duckdb/execution/index/art/art_key.hpp"
@@ -134,14 +133,13 @@ void Leaf::TransformToDeprecated(ART &art, NodePtr &node_ptr) {
 	// Create the deprecated leaves.
 	idx_t remaining = row_ids.size();
 	auto row_ids_it = row_ids.begin();
-	reference<NodePtr> leaf_ptr_ref(node_ptr);
-	// The previous leaf stays pinned while we set its next_leaf_ptr.
-	optional<NodeHandle> prev_handle;
-	while (remaining) {
-		leaf_ptr_ref.get() = NodePtr::GetAllocator(art, LEAF).New();
-		leaf_ptr_ref.get().SetMetadata(static_cast<uint8_t>(LEAF));
+	auto &allocator = NodePtr::GetAllocator(art, LEAF);
+	node_ptr = allocator.New();
+	node_ptr.SetMetadata(static_cast<uint8_t>(LEAF));
 
-		NodeHandle handle(art, leaf_ptr_ref);
+	NodePtr leaf_ptr = node_ptr;
+	while (remaining) {
+		NodeHandle handle(art, leaf_ptr);
 		auto &leaf = handle.Get<Leaf>();
 		auto min = MinValue(UnsafeNumericCast<idx_t>(LEAF_SIZE), remaining);
 		leaf.count = UnsafeNumericCast<uint8_t>(min);
@@ -152,9 +150,12 @@ void Leaf::TransformToDeprecated(ART &art, NodePtr &node_ptr) {
 		}
 		remaining -= leaf.count;
 
-		leaf_ptr_ref = leaf.next_leaf_ptr;
 		leaf.next_leaf_ptr.Clear();
-		prev_handle = std::move(handle);
+		if (remaining) {
+			leaf.next_leaf_ptr = allocator.New();
+			leaf.next_leaf_ptr.SetMetadata(static_cast<uint8_t>(LEAF));
+		}
+		leaf_ptr = leaf.next_leaf_ptr;
 	}
 }
 
