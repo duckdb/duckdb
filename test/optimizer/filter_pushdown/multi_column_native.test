@@ -112,6 +112,10 @@ SELECT count(*), sum(a) FROM membership WHERE a IN (2, 5, 8, 11, 14, 17) OR b = 
 11	160
 
 # Failed scan predicates retain the query location and source column names.
+# The caret refers to the original query text.
+statement ok
+SET debug_verify_statement='none';
+
 statement ok
 CREATE TABLE scan_errors(a INTEGER, b INTEGER, d VARCHAR);
 

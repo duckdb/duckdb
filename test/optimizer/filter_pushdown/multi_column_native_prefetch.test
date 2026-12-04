@@ -2,6 +2,9 @@
 # description: Exact mapped row filtering survives native scan I/O scheduling
 # group: [filter_pushdown]
 
+# The in-memory scheduling events must survive from each scan to its following assertion.
+require skip_reload
+
 load {TEST_DIR}/multi_column_native_prefetch.db
 
 statement ok
