@@ -132,7 +132,8 @@ struct ReadHeadComparator {
 struct ReadAheadBuffer {
 	explicit ReadAheadBuffer(CachingFileHandle &file_handle_p,
 	                         uint64_t accepted_column_gap = ReadHeadComparator::DEFAULT_ACCEPTED_COLUMN_GAP)
-	    : merge_set(ReadHeadComparator(accepted_column_gap)), file_handle(file_handle_p) {
+	    : merge_set(ReadHeadComparator(accepted_column_gap)), file_handle(file_handle_p),
+	      file_size(file_handle.GetFileSize()) {
 	}
 
 	// The list of read heads.
@@ -141,6 +142,7 @@ struct ReadAheadBuffer {
 	std::set<ReadHead *, ReadHeadComparator> merge_set;
 
 	CachingFileHandle &file_handle;
+	const idx_t file_size;
 
 	idx_t total_size = 0;
 
@@ -179,11 +181,10 @@ struct ReadAheadBuffer {
 			merge_set.insert(&read_head);
 		}
 
-		if (read_head.GetEnd() > file_handle.GetFileSize()) {
+		if (read_head.GetEnd() > file_size) {
 			throw std::runtime_error("Prefetch registered for bytes outside file: " + file_handle.GetPath() +
 			                         ", attempted range: [" + std::to_string(pos) + ", " +
-			                         std::to_string(read_head.GetEnd()) +
-			                         "), file size: " + std::to_string(file_handle.GetFileSize()));
+			                         std::to_string(read_head.GetEnd()) + "), file size: " + std::to_string(file_size));
 		}
 	}
 
@@ -225,7 +226,7 @@ public:
 
 	ThriftFileTransport(Context &context_p, CachingFileHandle &file_handle_p, bool prefetch_mode_p,
 	                    uint64_t accepted_column_gap = ReadHeadComparator::DEFAULT_ACCEPTED_COLUMN_GAP)
-	    : context(context_p), file_handle(file_handle_p), location(0), size(file_handle.GetFileSize()),
+	    : context(context_p), file_handle(file_handle_p), location(0),
 	      ra_buffer(ReadAheadBuffer(file_handle, accepted_column_gap)), prefetch_mode(prefetch_mode_p) {
 	}
 
@@ -248,7 +249,8 @@ public:
 			}
 			memcpy(buf, prefetch_buffer->GetData() + location - prefetch_buffer->location, len);
 		} else if (prefetch_mode && len < PREFETCH_FALLBACK_BUFFERSIZE && len > 0) {
-			auto file_size = file_handle.GetFileSize();
+			// Speculative prefetch must fit both the transport snapshot and the current file.
+			const auto file_size = MinValue(GetSize(), file_handle.GetFileSize());
 			if (location >= file_size) {
 				file_handle.GetFileHandle()->Read(context, buf, len, location);
 				location += len;
@@ -340,7 +342,7 @@ public:
 	}
 
 	idx_t GetSize() const {
-		return size;
+		return ra_buffer.file_size;
 	}
 
 private:
@@ -348,7 +350,6 @@ private:
 
 	CachingFileHandle &file_handle;
 	idx_t location;
-	idx_t size;
 
 	// Multi-buffer prefetch
 	ReadAheadBuffer ra_buffer;
