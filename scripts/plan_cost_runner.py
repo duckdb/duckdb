@@ -1,18 +1,16 @@
 import argparse
-import glob
 import json
 import os
 import re
 import statistics
 import subprocess
-import sys
 
 if __package__:
     from .regression.comparison import benchmark_measurement, confirmation_run_count, sampling_batch_sizes
-    from .regression.local_extensions import extension_loading_args
+    from .regression.sql_benchmarks import BENCHMARKS
 else:
     from regression.comparison import benchmark_measurement, confirmation_run_count, sampling_batch_sizes
-    from regression.local_extensions import extension_loading_args
+    from regression.sql_benchmarks import BENCHMARKS
 
 
 DB_NAME = "plan_cost.duckdb"
@@ -36,36 +34,22 @@ def run_command(command, **kwargs):
     )
 
 
-def run_sql_file(cli, dbname, sql_file, extensions=None, **kwargs):
-    command = [cli, *extension_loading_args(cli, extensions or []), dbname]
-    with open(sql_file, 'rb') as sql_input:
-        return run_command(command, stdin=sql_input, **kwargs)
-
-
-def init_db(cli, dbname, benchmark_dir, extensions=None):
+def init_db(cli, dbname, benchmark):
     print(f"INITIALIZING {dbname} ...")
     attempts = RETRIES + 1
     if os.path.exists(dbname):
         os.remove(dbname)
 
     for attempt in range(1, attempts + 1):
-        completed = run_sql_file(
+        completed = benchmark.initialize(
             cli,
             dbname,
-            f"{benchmark_dir}/init/schema.sql",
+            check=False,
             stdout=subprocess.DEVNULL,
         )
         if completed.returncode == 0:
-            completed = run_sql_file(
-                cli,
-                dbname,
-                f"{benchmark_dir}/init/load.sql",
-                extensions,
-                stdout=subprocess.DEVNULL,
-            )
-            if completed.returncode == 0:
-                print("INITIALIZATION DONE")
-                return
+            print("INITIALIZATION DONE")
+            return
 
         if attempt < attempts:
             if os.path.exists(dbname):
@@ -357,31 +341,29 @@ def main():
 
     parser.add_argument("--old", type=str, help="Path to the old runner.", required=True)
     parser.add_argument("--new", type=str, help="Path to the new runner.", required=True)
-    parser.add_argument("--dir", type=str, help="Path to the benchmark directory.", required=True)
-    parser.add_argument("--extension", action="append", default=[], help="Extension required to initialize the data.")
+    parser.add_argument("--benchmark", choices=BENCHMARKS, help="Benchmark workload to compare.", required=True)
 
     args = parser.parse_args()
 
     old = args.old
     new = args.new
-    benchmark_dir = args.dir
+    benchmark = BENCHMARKS[args.benchmark]
+    try:
+        files = benchmark.query_files()
+    except ValueError as exc:
+        parser.error(str(exc))
 
     # Compare both readers on the same persisted data and statistics.
-    init_db(old, DB_NAME, benchmark_dir, args.extension)
+    init_db(old, DB_NAME, benchmark)
 
     improvements = []
     regressions = []
 
-    files = glob.glob(f"{benchmark_dir}/queries/*.sql")
-    files.sort()
-
     print("")
     print("RUNNING BENCHMARK QUERIES")
     for f in files:
-        query_name = f.split("/")[-1].replace(".sql", "")
-
-        with open(f, "r") as file:
-            query = file.read()
+        query_name = f.stem
+        query = f.read_text(encoding="utf-8")
 
         old_cost, new_cost = query_plan_costs(old, new, DB_NAME, query, query_name)
 
