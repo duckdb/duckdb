@@ -151,6 +151,9 @@ void CTEBindState::Bind(CTEBinding &binding) {
 	types = query.types;
 	// names are picked from the LHS, unless aliases are explicitly specified
 	names = query.names;
+	if (aliases.size() > names.size()) {
+		throw BinderException("More CTE aliases than columns in query result");
+	}
 	for (idx_t i = 0; i < aliases.size() && i < names.size(); i++) {
 		if (aliases[i].empty()) {
 			throw BinderException("column alias cannot be empty");

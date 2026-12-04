@@ -1,0 +1,47 @@
+# name: test/sql/cte/cte_alias_count.test
+# description: Reject a CTE alias list that is longer than the columns of its query
+# group: [cte]
+
+# more aliases than columns is rejected, like CREATE VIEW and like PostgreSQL
+statement error
+WITH t(a, b, c) AS (SELECT 1, 2) SELECT * FROM t
+----
+More CTE aliases than columns in query result
+
+statement error
+WITH t(a, b, c) AS (SELECT 1, 2 UNION ALL SELECT 3, 4) SELECT * FROM t
+----
+More CTE aliases than columns in query result
+
+statement error
+WITH RECURSIVE t(a, b, c) AS (SELECT 1, 2 UNION ALL SELECT 3, 4) SELECT * FROM t
+----
+More CTE aliases than columns in query result
+
+statement error
+WITH t(a, b, c) AS MATERIALIZED (SELECT 1, 2) SELECT * FROM t
+----
+More CTE aliases than columns in query result
+
+# fewer aliases than columns is allowed, the remaining columns keep their names
+query II
+WITH t(a) AS (SELECT 1 AS x, 2 AS y) SELECT * FROM t
+----
+1	2
+
+query II
+WITH t(a, b) AS (SELECT 1, 2) SELECT * FROM t
+----
+1	2
+
+# an unreferenced CTE is never bound, so its aliases are not checked
+query I
+WITH t(a, b, c) AS (SELECT 1, 2) SELECT 42
+----
+42
+
+# the equivalent VIEW mismatch was already an error
+statement error
+CREATE VIEW v(a, b, c) AS SELECT 1, 2
+----
+More VIEW aliases than columns in query result
