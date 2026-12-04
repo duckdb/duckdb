@@ -107,7 +107,7 @@ static void NormalizeFunction(DataChunk &args, ExpressionState &state, Vector &r
 ScalarFunctionSet JSONFunctions::GetNormalizeFunction() {
 	ScalarFunctionSet set("json_normalize");
 
-	ScalarFunction func({}, LogicalType::VARCHAR, NormalizeFunction, nullptr, nullptr, JSONFunctionLocalState::Init);
+	ScalarFunction func({}, LogicalType::JSON(), NormalizeFunction, nullptr, nullptr, JSONFunctionLocalState::Init);
 
 	func.GetSignature().AddParameter("json", LogicalType::JSON());
 

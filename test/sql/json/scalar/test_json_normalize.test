@@ -166,6 +166,21 @@ SELECT json_normalize('{"z":1,"a":2}'::JSON)
 ----
 {"a":2,"z":1}
 
+# Constructors embed normalized JSON as a document.
+query TTT
+SELECT json_array(json_normalize('[1]')), json_array(json_strip_nulls('[1]')), json_array('[1]'::VARCHAR)
+----
+[[1]]	[[1]]	["[1]"]
+
+# Materialized results retain their JSON type.
+statement ok
+CREATE TABLE normalized AS SELECT json_normalize('[1]') AS doc;
+
+query TT
+SELECT typeof(doc), json_object('doc', doc) FROM normalized
+----
+JSON	{"doc":[1]}
+
 # Table-based test
 statement ok
 CREATE TABLE json_data (id INTEGER, data JSON);
