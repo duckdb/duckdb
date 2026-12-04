@@ -880,6 +880,42 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 		empty_result.SetEstimatedCardinality(stats.GetCardinalityForPlan());
 		return AddRelation(input_op, parent, std::move(stats));
 	}
+	case LogicalOperatorType::LOGICAL_TRAMPOLINE: {
+		RelationStats seed_stats;
+		auto seed_optimizer = optimizer.CreateChildOptimizer();
+		op->children[0] = seed_optimizer.Optimize(std::move(op->children[0]), &seed_stats);
+		const auto table_index = op->Cast<LogicalCTE>().table_index;
+		const CardinalityValue seed_card = seed_stats.stats_initialized ? seed_stats.cardinality : CardinalityValue(0);
+
+		CardinalityValue branch_card_sum(0);
+		for (idx_t child_idx = 1; child_idx < op->children.size(); child_idx++) {
+			auto branch_optimizer = optimizer.CreateChildOptimizer();
+			// like a recursive member, a wave is not constrained by the seed's values, keys or NULLs
+			branch_optimizer.AddMaterializedCTEStats(
+			    table_index, RelationStatisticsHelper::RecursiveReferenceStats(seed_stats, seed_card));
+			branch_optimizer.recursive_cte_indexes.insert(table_index);
+			RelationStats branch_stats;
+			op->children[child_idx] = branch_optimizer.Optimize(std::move(op->children[child_idx]), &branch_stats);
+			if (branch_stats.stats_initialized) {
+				branch_card_sum = branch_card_sum + branch_stats.cardinality;
+			}
+		}
+
+		// like a recursive CTE, the number of iterations is unknown; assume 1000
+		const CardinalityValue cte_cardinality = seed_card + branch_card_sum * 1000;
+		auto output_stats = RelationStatisticsHelper::ProjectOutputStats(seed_stats, input_op);
+		if (!output_stats) {
+			output_stats = RelationStatisticsHelper::RebindOutputStats(seed_stats, input_op);
+		}
+		if (output_stats) {
+			output_stats = RelationStatisticsHelper::RecursiveReferenceStats(*output_stats, cte_cardinality);
+		}
+		op->SetEstimatedCardinality(output_stats ? output_stats->GetCardinalityForPlan() : cte_cardinality.GetIndex());
+		if (!output_stats || !AddRelation(input_op, parent, std::move(*output_stats))) {
+			stats_complete = false;
+		}
+		return false;
+	}
 	case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE:
 	case LogicalOperatorType::LOGICAL_RECURSIVE_CTE: {
 		RelationStats lhs_stats;

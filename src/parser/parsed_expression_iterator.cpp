@@ -3,6 +3,7 @@
 #include "duckdb/parser/expression/list.hpp"
 #include "duckdb/parser/query_node.hpp"
 #include "duckdb/parser/query_node/recursive_cte_node.hpp"
+#include "duckdb/parser/query_node/trampoline_cte_node.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/parser/query_node/set_operation_node.hpp"
 #include "duckdb/parser/query_node/update_query_node.hpp"
@@ -205,6 +206,15 @@ void QueryExpressionIterator::Visit(QueryNode &node) {
 		}
 		Visit(*rcte_node.left);
 		Visit(*rcte_node.right);
+		break;
+	}
+	case QueryNodeType::TRAMPOLINE_CTE_NODE: {
+		// the trampoline node owns no expressions of its own, only the seed and branch query nodes
+		auto &tramp_node = node.Cast<TrampolineCTENode>();
+		Visit(*tramp_node.seed);
+		for (auto &branch : tramp_node.branches) {
+			Visit(*branch);
+		}
 		break;
 	}
 	case QueryNodeType::SELECT_NODE: {
