@@ -147,7 +147,7 @@ AggregateStateValueRead::finalize_t StateLayoutFinalizeLoopFor(idx_t width, idx_
 
 } // namespace
 
-AggregateStateValueRead AggregateStateValueRead::FromField(const AggregateStateField &root) {
+AggregateStateValueRead AggregateStateValueRead::FromField(const AggregateStateField &root, idx_t state_size) {
 	AggregateStateValueRead result;
 	// Optional wrappers share their parent's base, struct members are relative to the struct's base
 	idx_t base = 0;
@@ -175,6 +175,17 @@ AggregateStateValueRead AggregateStateValueRead::FromField(const AggregateStateF
 			result.finalize = StateLayoutFinalizeLoopFor(result.value_width, result.flag_count);
 			if (!result.finalize) {
 				throw InternalException("AggregateStateValueRead: unsupported value width %llu", result.value_width);
+			}
+			if (result.value_offset + result.value_width > state_size) {
+				throw InternalException("AggregateStateValueRead: the value at offset %llu exceeds the %llu-byte state",
+				                        result.value_offset, state_size);
+			}
+			for (idx_t flag_idx = 0; flag_idx < result.flag_count; flag_idx++) {
+				if (result.flag_offsets[flag_idx] >= state_size) {
+					throw InternalException(
+					    "AggregateStateValueRead: the flag at offset %llu exceeds the %llu-byte state",
+					    result.flag_offsets[flag_idx], state_size);
+				}
 			}
 			return result;
 		default:

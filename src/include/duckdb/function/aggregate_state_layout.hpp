@@ -423,6 +423,47 @@ struct IsStructStateType : std::false_type {};
 template <class... Ts>
 struct IsStructStateType<StructStateType<Ts...>> : std::true_type {};
 
+//! The C++ type of the single value a state layout holds: optionals and single-field structs are unwrapped, and a
+//! StateTypedValue yields its physical type. void when the layout holds no single value (several fields, sort keys,
+//! lists).
+template <class T, class = void>
+struct StateLayoutValue {
+	using type = T;
+};
+template <class T>
+struct StateLayoutValue<T, std::enable_if_t<HasStructStateType<T>::value>> {
+	using type = typename StateLayoutValue<typename T::STATE_TYPE>::type;
+};
+template <class T>
+struct StateLayoutValue<OptionalStateType<T>> {
+	using type = typename StateLayoutValue<T>::type;
+};
+template <class T>
+struct StateLayoutValue<StructStateType<T>> {
+	using type = typename StateLayoutValue<T>::type;
+};
+template <class... Ts>
+struct StateLayoutValue<StructStateType<Ts...>, std::enable_if_t<sizeof...(Ts) != 1>> {
+	using type = void;
+};
+template <class T, class SOURCE>
+struct StateLayoutValue<StateTypedValue<T, SOURCE>> {
+	using type = T;
+};
+template <class SOURCE, OrderType ORDER>
+struct StateLayoutValue<StateSortKey<SOURCE, ORDER>> {
+	using type = void;
+};
+template <class SOURCE>
+struct StateLayoutValue<StateListType<SOURCE>> {
+	using type = void;
+};
+
+//! Detection trait: true when the layout of STATE holds a single scalar value that a plain copy finalizes - strings,
+//! pointers, sort keys and lists are excluded, their values need more than a copy of the state bytes.
+template <class STATE>
+struct HasScalarStateLayoutValue : HasPrimitiveLogicalType<typename StateLayoutValue<STATE>::type> {};
+
 //! Build an AggregateStateField for a compile-time state type T, with field_offset=0.
 //! field_size is always set to the physical byte size of T's data (see kind docs for details).
 //!
@@ -558,7 +599,9 @@ struct AggregateStateValueRead {
 	bool IsValid() const {
 		return value_width != 0;
 	}
-	DUCKDB_API static AggregateStateValueRead FromField(const AggregateStateField &field);
+	//! Derives the read of a state of state_size bytes from its layout; throws when the layout describes no single
+	//! constant-size value or a value or flag outside the state.
+	DUCKDB_API static AggregateStateValueRead FromField(const AggregateStateField &field, idx_t state_size);
 
 	//! Copies the value of the state at state_ptr to target; returns false when the value is NULL
 	template <idx_t WIDTH, idx_t FLAG_COUNT>

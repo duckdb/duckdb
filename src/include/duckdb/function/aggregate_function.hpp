@@ -724,10 +724,11 @@ public:
 		}
 	}
 
-	//! Finalizes a function by the plain read its STATE layout describes; the layout must describe the finalized
-	//! value. Used for operations that define no Finalize.
+	//! Finalizes a function by the plain read its STATE layout describes; the layout must hold a single scalar value
+	//! stored like the function's return type. Used for operations that define no Finalize.
 	template <class STATE>
 	static void UseStateLayoutFinalize(AggregateFunction &function) {
+		CheckStateLayoutResult<STATE>(function.GetReturnType().InternalType());
 		auto &read = StateValueRead<STATE>();
 		function.callbacks.state_value_read = &read;
 		function.callbacks.finalize = read.finalize;
@@ -735,14 +736,26 @@ public:
 	//! The read of STATE, derived from its layout once
 	template <class STATE>
 	static const AggregateStateValueRead &StateValueRead() {
-		static_assert(HasStructStateType<STATE>::value || HasPrimitiveLogicalType<STATE>::value,
-		              "UseStateLayoutFinalize needs a state layout describing the finalized value");
+		static_assert(HasScalarStateLayoutValue<STATE>::value,
+		              "UseStateLayoutFinalize needs a state layout holding a single scalar value");
 		if constexpr (HasStructStateType<STATE>::value) {
-			static const auto read = AggregateStateValueRead::FromField(BuildStateField<typename STATE::STATE_TYPE>());
+			static const auto read =
+			    AggregateStateValueRead::FromField(BuildStateField<typename STATE::STATE_TYPE>(), sizeof(STATE));
 			return read;
 		} else {
-			static const auto read = AggregateStateValueRead::FromField(BuildStateField<STATE>());
+			static const auto read = AggregateStateValueRead::FromField(BuildStateField<STATE>(), sizeof(STATE));
 			return read;
+		}
+	}
+	//! Throws when the scalar value of the STATE layout is not stored as result_type
+	template <class STATE>
+	static void CheckStateLayoutResult(PhysicalType result_type) {
+		static_assert(HasScalarStateLayoutValue<STATE>::value,
+		              "UseStateLayoutFinalize needs a state layout holding a single scalar value");
+		using VALUE_TYPE = typename StateLayoutValue<STATE>::type;
+		if (!StorageTypeCompatible<VALUE_TYPE>(result_type)) {
+			throw InternalException("UseStateLayoutFinalize: a state value stored as %s cannot finalize to %s",
+			                        TypeIdToString(GetTypeId<VALUE_TYPE>()), TypeIdToString(result_type));
 		}
 	}
 
@@ -751,6 +764,11 @@ public:
 		if constexpr (OperationHasFinalize<STATE, RESULT_TYPE, OP>::value) {
 			result.callbacks.finalize = AggregateFunction::StateFinalize<STATE, RESULT_TYPE, OP>;
 		} else {
+			if constexpr (HasScalarStateLayoutValue<STATE>::value) {
+				static_assert(sizeof(typename StateLayoutValue<STATE>::type) == sizeof(RESULT_TYPE),
+				              "the state value of an operation without Finalize must have the width of RESULT_TYPE");
+			}
+			CheckStateLayoutResult<STATE>(GetTypeId<RESULT_TYPE>());
 			UseStateLayoutFinalize<STATE>(result);
 		}
 	}
