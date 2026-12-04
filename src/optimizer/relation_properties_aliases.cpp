@@ -34,32 +34,36 @@ static void MergeColumnAliases(vector<MappedAlias> &aliases, vector<ColumnAlias>
 	aliases.resize(count);
 }
 
-static optional_ptr<LogicalOperator> MapJoinAliases(LogicalOperator &join, vector<MappedAlias> &aliases,
-                                                    ColumnBindingLayoutCache &layouts) {
+enum class AliasRequestType { TRACE, RESTORE_SCOPE };
+
+struct AliasRequest {
+	reference<LogicalOperator> op;
+	vector<MappedAlias> aliases;
+	AliasRequestType type = AliasRequestType::TRACE;
+	optional_ptr<LogicalOperator> previous_definition;
+};
+
+static void AddJoinAliasRequests(LogicalOperator &join, const vector<MappedAlias> &aliases,
+                                 ColumnBindingLayoutCache &layouts, vector<AliasRequest> &pending) {
 	auto output = layouts.Get(join);
-	const auto &bindings = output->bindings;
-	for (auto &child : join.children) {
-		auto layout = layouts.Get(*child);
+	// Each input is a separate row stream. Visit the left one first to preserve discovery order.
+	for (idx_t child_index = join.children.size(); child_index-- > 0;) {
+		auto &child = *join.children[child_index];
+		auto layout = layouts.Get(child);
 		vector<MappedAlias> mapped;
-		mapped.reserve(aliases.size());
 		for (auto alias : aliases) {
-			if (alias.position.IsValid()) {
-				if (alias.position.GetIndex() >= bindings.size()) {
-					return nullptr;
-				}
-				alias.position = layout->TryGetPosition(bindings[alias.position.GetIndex()]);
-				if (!alias.position.IsValid()) {
-					break;
-				}
+			if (!alias.position.IsValid() || alias.position.GetIndex() >= output->bindings.size()) {
+				continue;
 			}
-			mapped.push_back(alias);
+			alias.position = layout->TryGetPosition(output->bindings[alias.position.GetIndex()]);
+			if (alias.position.IsValid()) {
+				mapped.push_back(alias);
+			}
 		}
-		if (mapped.size() == aliases.size()) {
-			aliases = std::move(mapped);
-			return child.get();
+		if (mapped.size() > 1) {
+			pending.push_back({child, std::move(mapped)});
 		}
 	}
-	return nullptr;
 }
 
 vector<ColumnAlias> RelationProperties::GetColumnAliases(LogicalOperator &input, const vector<idx_t> &columns) {
@@ -71,18 +75,29 @@ vector<ColumnAlias> RelationProperties::GetColumnAliases(LogicalOperator &input,
 		aliases.push_back({i, optional_idx(columns[i])});
 	}
 	MergeColumnAliases(aliases, equivalences);
-	optional_ptr<LogicalOperator> current = input;
+	vector<AliasRequest> pending;
+	pending.push_back({input, std::move(aliases)});
 	auto active_scope = cte_scope;
 	ScopedCTEDefinitions definitions(active_scope, cte_scope);
 	static constexpr idx_t MAX_VISITED_OPERATORS = 1024;
-	for (idx_t visited = 0; visited < MAX_VISITED_OPERATORS; visited++) {
-		auto &op = *current;
+	idx_t visited = 0;
+	while (!pending.empty() && visited < MAX_VISITED_OPERATORS) {
+		auto request = std::move(pending.back());
+		pending.pop_back();
+		auto &op = request.op.get();
+		if (request.type == AliasRequestType::RESTORE_SCOPE) {
+			definitions.Pop(op, request.previous_definition);
+			continue;
+		}
+		visited++;
+		auto &aliases = request.aliases;
+		MergeColumnAliases(aliases, equivalences);
 		idx_t mapped_count = 0;
 		for (auto &alias : aliases) {
 			mapped_count += alias.position.IsValid();
 		}
 		if (mapped_count < 2) {
-			break;
+			continue;
 		}
 		if (op.type == LogicalOperatorType::LOGICAL_PROJECTION && op.children.size() == 1) {
 			auto layout = layouts.Get(*op.children[0]);
@@ -96,20 +111,21 @@ vector<ColumnAlias> RelationProperties::GetColumnAliases(LogicalOperator &input,
 			}
 			// Unsupported expressions stop independently; already-proven aliases remain equal.
 			MergeColumnAliases(aliases, equivalences);
-			current = *op.children[0];
+			pending.push_back({*op.children[0], std::move(aliases)});
 			continue;
 		}
 		if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
 			auto &ref = op.Cast<LogicalCTERef>();
 			auto definition = ref.is_recurring ? nullptr : active_scope->Find(ref.cte_index);
 			if (definition && layouts.Get(*definition)->bindings.size() == ref.chunk_types.size()) {
-				current = definition;
+				pending.push_back({*definition, std::move(aliases)});
 				continue;
 			}
 		}
 		if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE && op.children.size() == 2) {
-			definitions.Push(op);
-			current = *op.children[1];
+			auto previous = definitions.Push(op);
+			pending.push_back({op, {}, AliasRequestType::RESTORE_SCOPE, previous});
+			pending.push_back({*op.children[1], std::move(aliases)});
 			continue;
 		}
 		if ((op.type == LogicalOperatorType::LOGICAL_FILTER || op.type == LogicalOperatorType::LOGICAL_ORDER_BY) &&
@@ -127,23 +143,17 @@ vector<ColumnAlias> RelationProperties::GetColumnAliases(LogicalOperator &input,
 				}
 				MergeColumnAliases(aliases, equivalences);
 			}
-			current = *op.children[0];
+			pending.push_back({*op.children[0], std::move(aliases)});
 			continue;
 		}
 		if (op.type == LogicalOperatorType::LOGICAL_LIMIT && op.children.size() == 1) {
-			current = *op.children[0];
+			pending.push_back({*op.children[0], std::move(aliases)});
 			continue;
 		}
 		if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
 		    op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT) {
-			auto child = MapJoinAliases(op, aliases, layouts);
-			if (child) {
-				MergeColumnAliases(aliases, equivalences);
-				current = child;
-				continue;
-			}
+			AddJoinAliasRequests(op, aliases, layouts, pending);
 		}
-		break;
 	}
 	return equivalences;
 }
