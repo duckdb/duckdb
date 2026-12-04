@@ -137,6 +137,8 @@ BoundStatement Binder::Bind(CopyDatabaseStatement &stmt) {
 
 	auto &properties = GetStatementProperties();
 	properties.return_type = StatementReturnType::NOTHING;
+	// the plan holds the entries of the source catalog
+	properties.RegisterDBRead(source_catalog, context);
 
 	DatabaseModificationType modification;
 	modification |= DatabaseModificationType::INSERT_DATA;
