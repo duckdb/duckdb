@@ -201,6 +201,48 @@ class TestReadFromStdin(object):
         result.check_stdout('100,true')
 
 
+    def test_read_stdin_csv_prepared_again(self, shell):
+        # a pipe cannot be read a second time: executing the scan again is an error, not an empty result
+        input_data = 'i\n' + '1\n' * 32
+        test = (
+            ShellTest(shell)
+            .add_argument(
+                '-csv',
+                '-c',
+                """
+                SET threads = 1;
+                PREPARE q AS SELECT count(*), sum(i) FROM read_single_csv_file('/dev/stdin', header = true,
+                    columns = {'i': 'BIGINT'}, buffer_size = 16, parallel = true);
+                EXECUTE q;
+                EXECUTE q;
+                """
+            )
+        )
+        result = test.run_raw(input_data)
+        assert '32,32' in result.stdout
+        result.check_stderr('Recursive CTEs are not allowed when using piped csv files')
+
+
+    @pytest.mark.parametrize("scan,expected", [
+        ("(SELECT * FROM read_single_csv_file('/dev/stdin', buffer_size = 4096) LIMIT 5)", '5'),
+        ("read_single_csv_file('/dev/stdin', buffer_size = 4096, parallel = false)", '30000')
+    ])
+    def test_read_stdin_csv_prepared_again_released(self, shell, scan, expected):
+        # a scan that stopped early, or that one thread ran, has released buffers of the pipe behind it
+        input_data = 'i\n' + ''.join(f'{i}\n' for i in range(30000))
+        test = (
+            ShellTest(shell)
+            .add_argument(
+                '-csv',
+                '-c',
+                f"PREPARE q AS SELECT count(*) FROM {scan}; EXECUTE q; EXECUTE q;"
+            )
+        )
+        result = test.run_raw(input_data)
+        assert result.stdout.split() == ['count_star()', expected]
+        result.check_stderr('Recursive CTEs are not allowed when using piped csv files')
+
+
     def test_read_stdin_ndjson(self, shell, json_extension):
         test = (
             ShellTest(shell)
