@@ -725,8 +725,8 @@ public:
 	}
 
 	//! Hands the next scan of a file to a job. Parallel lock should be locked when calling.
-	static void AssignJob(MultiFileGlobalState &gstate, MultiFileScanJob &job,
-	                      MultiFileReaderData &reader_data, idx_t file_index) {
+	static void AssignJob(MultiFileGlobalState &gstate, MultiFileScanJob &job, MultiFileReaderData &reader_data,
+	                      idx_t file_index) {
 		job.reader = reader_data.reader;
 		if (!job.reader) {
 			InternalException::Throw("MultiFileReader was moved");
@@ -741,8 +741,7 @@ public:
 	//! parked scans, which takes the lock of the executor. The executor holds that lock while it asks for the
 	//! progress of the scan, which takes the parallel lock.
 	//! Parallel lock should be locked when calling.
-	static void FinishJob(MultiFileScanJob &job,
-	                      vector<shared_ptr<MultiFileInputHold>> &released) {
+	static void FinishJob(MultiFileScanJob &job, vector<shared_ptr<MultiFileInputHold>> &released) {
 		if (job.input_hold) {
 			released.push_back(std::move(job.input_hold));
 			job.input_hold = nullptr;
@@ -784,10 +783,11 @@ public:
 	//! Reading input ahead of the scans of a file needs an admission, which the file keeps until its scans are done.
 	//! A thread that finds nothing to scan reads the input of an admitted file that no other thread is reading. When
 	//! there is none, its task is parked until input was read, a file was opened or an admission was returned
-	static MultiFileClaimResult
-	ClaimNextJobConcurrent(ClientContext &context, const MultiFileBindData &bind_data, MultiFileGlobalState &gstate,
-	                       MultiFileScanJob &job, unique_lock<mutex> &parallel_lock,
-	                       vector<shared_ptr<MultiFileInputHold>> &released, optional_ptr<TableFunctionInput> input) {
+	static MultiFileClaimResult ClaimNextJobConcurrent(ClientContext &context, const MultiFileBindData &bind_data,
+	                                                   MultiFileGlobalState &gstate, MultiFileScanJob &job,
+	                                                   unique_lock<mutex> &parallel_lock,
+	                                                   vector<shared_ptr<MultiFileInputHold>> &released,
+	                                                   optional_ptr<TableFunctionInput> input) {
 		D_ASSERT(parallel_lock.owns_lock());
 		struct PendingReader {
 			shared_ptr<BaseFileReader> reader;
