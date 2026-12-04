@@ -67,7 +67,7 @@ query II
 EXPLAIN (FORMAT JSON) SELECT DISTINCT p.id, r.payload FROM key_probe p LEFT JOIN key_grid r
 ON p.k = r.k AND p.m = r.m AND p.id::BIGINT = r.payload::BIGINT;
 ----
-physical_plan	<!REGEX>:(?s).*"name": "HASH_GROUP_BY".*
+physical_plan	<!REGEX>:(?s).*"name": "(PERFECT_)?HASH_GROUP_BY".*
 
 query II
 EXPLAIN (FORMAT JSON) SELECT p.id FROM key_probe p LEFT JOIN key_grid r
@@ -111,7 +111,7 @@ query II
 EXPLAIN (FORMAT JSON) SELECT DISTINCT p.id FROM key_probe p LEFT JOIN key_grid r
 ON p.k + CAST(random() AS INTEGER) = r.k AND p.m = r.m;
 ----
-physical_plan	<REGEX>:(?s).*"name": "HASH_GROUP_BY".*
+physical_plan	<REGEX>:(?s).*"name": "(PERFECT_)?HASH_GROUP_BY".*
 
 # Extra ON conditions affect matching, but each preserved row still produces one row.
 query II
