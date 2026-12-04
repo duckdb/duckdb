@@ -100,7 +100,8 @@ private:
 	vector<idx_t> state_offsets;
 	//! The identity mapping, for scattering finalized chunks in aggregate order
 	vector<idx_t> identity_source_columns;
-	//! Per aggregate, the column of its first input in the evaluated payload chunk
+	//! Per aggregate, the column of its first input in the evaluated payload chunk; empty unless the candidate-reuse
+	//! paths are eligible
 	vector<idx_t> candidate_source_columns;
 	bool has_materialized_varchar = false;
 	//! Shared-ownership storage for non-inlined finalized strings; emitted vectors hold references to it

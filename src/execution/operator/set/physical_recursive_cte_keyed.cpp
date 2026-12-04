@@ -98,19 +98,6 @@ RecursiveCTEKeyedProperties RecursiveCTEKeyedProperties::Derive(const PhysicalRe
 			}
 		}
 	}
-	// The candidate-reuse paths skip the commit finalization, so the candidates themselves must be scatterable
-	// into the finalized values through each materialized aggregate's first input.
-	if (result.materialize_finalized_values && result.can_reuse_new_group_candidates) {
-		for (idx_t payload_idx = 0; payload_idx < op.payload_aggregates.size(); payload_idx++) {
-			if (result.state_projections[payload_idx].IsValid()) {
-				continue;
-			}
-			if (op.payload_aggregates[payload_idx]->Cast<BoundAggregateExpression>().GetChildren().empty()) {
-				result.materialize_finalized_values = false;
-				break;
-			}
-		}
-	}
 	return result;
 }
 
@@ -164,21 +151,16 @@ RecursiveCTEFinalizedValues::RecursiveCTEFinalizedValues(ClientContext &context,
 		string_arena = make_buffer<AuxiliaryDataSet>();
 		string_arena->data.push_back(std::move(heap_holder));
 	}
-	idx_t child_offset = 0;
-	for (idx_t agg_idx = 0; agg_idx < op.payload_aggregates.size(); agg_idx++) {
-		auto &children = op.payload_aggregates[agg_idx]->Cast<BoundAggregateExpression>().GetChildren();
-		if (children.empty()) {
-			// A projected aggregate without inputs never scatters candidates; a materialized one disables the
-			// candidate paths at plan time before this constructor runs.
-			if (!projections[agg_idx].IsValid()) {
-				candidate_source_columns.clear();
-				break;
-			}
-			candidate_source_columns.push_back(DConstants::INVALID_INDEX);
-			continue;
+	// The candidate-reuse paths skip the commit finalization and scatter each aggregate's first input instead.
+	// Their eligibility requires a first input of every payload aggregate, and key representatives have one.
+	if (op.keyed.can_reuse_new_group_candidates) {
+		idx_t child_offset = 0;
+		for (auto &payload_aggregate : op.payload_aggregates) {
+			auto &children = payload_aggregate->Cast<BoundAggregateExpression>().GetChildren();
+			D_ASSERT(!children.empty());
+			candidate_source_columns.push_back(child_offset);
+			child_offset += children.size();
 		}
-		candidate_source_columns.push_back(child_offset);
-		child_offset += children.size();
 	}
 }
 
@@ -334,12 +316,7 @@ void RecursiveCTEFinalizedValues::Scatter(const Vector &addresses, const Selecti
 
 void RecursiveCTEFinalizedValues::ScatterCandidates(const Vector &addresses, const SelectionVector &sel, idx_t count,
                                                     DataChunk &payload) {
-	D_ASSERT(enabled);
-	if (candidate_source_columns.empty()) {
-		// Every column projects from its state, so the candidates have nothing to publish
-		D_ASSERT(region_width == 0);
-		return;
-	}
+	D_ASSERT(enabled && candidate_source_columns.size() == value_types.size());
 	ScatterColumns(addresses, sel, count, payload, candidate_source_columns);
 }
 
