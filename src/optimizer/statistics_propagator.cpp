@@ -78,10 +78,9 @@ unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalOper
                                                                      unique_ptr<LogicalOperator> &node_ptr) {
 	propagation_path.emplace_back(node_ptr);
 	unique_ptr<NodeStatistics> result;
-	optional_idx input_max_cardinality;
 	switch (node.type) {
 	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
-		result = PropagateStatistics(node.Cast<LogicalAggregate>(), node_ptr, input_max_cardinality);
+		result = PropagateStatistics(node.Cast<LogicalAggregate>(), node_ptr);
 		break;
 	case LogicalOperatorType::LOGICAL_COPY_TO_FILE:
 		result = PropagateStatistics(node.Cast<LogicalCopyToFile>(), node_ptr);
@@ -127,9 +126,6 @@ unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalOper
 		break;
 	case LogicalOperatorType::LOGICAL_ORDER_BY:
 		result = PropagateStatistics(node.Cast<LogicalOrder>(), node_ptr);
-		if (result && result->has_max_cardinality) {
-			input_max_cardinality = result->max_cardinality;
-		}
 		break;
 	case LogicalOperatorType::LOGICAL_WINDOW:
 		result = PropagateStatistics(node.Cast<LogicalWindow>(), node_ptr);
@@ -147,7 +143,7 @@ unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalOper
 	    !optimizer.OptimizerDisabled(OptimizerType::COMPRESSED_MATERIALIZATION)) {
 		// compress data based on statistics for materializing operators
 		CompressedMaterialization compressed_materialization(optimizer, *root, propagation_path, statistics_map);
-		compressed_materialization.Compress(node_ptr, input_max_cardinality);
+		compressed_materialization.Compress(node_ptr, result.get());
 	}
 
 	propagation_path.pop_back();

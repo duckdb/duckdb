@@ -19,6 +19,7 @@
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/storage/statistics/geometry_stats.hpp"
+#include "duckdb/storage/statistics/node_statistics.hpp"
 #include "duckdb/storage/statistics/variant_stats.hpp"
 
 namespace duckdb {
@@ -449,7 +450,8 @@ void CompressedMaterialization::UpdateBindingInfo(CompressedMaterializationInfo 
 	}
 }
 
-void CompressedMaterialization::Compress(unique_ptr<LogicalOperator> &op, optional_idx input_max_cardinality) {
+void CompressedMaterialization::Compress(unique_ptr<LogicalOperator> &op,
+                                         optional_ptr<const NodeStatistics> node_stats) {
 	if (TopN::CanOptimize(*op)) { // Let's not mess with the TopN optimizer
 		return;
 	}
@@ -461,15 +463,15 @@ void CompressedMaterialization::Compress(unique_ptr<LogicalOperator> &op, option
 #ifndef DEBUG
 		// In debug mode, we always apply compressed materialization so that it is well-tested.
 		// For small inputs, skip compressing non-VARIANT columns: the extra projections outweigh any savings.
-		if (input_max_cardinality.IsValid() &&
-		    input_max_cardinality.GetIndex() <= MATERIALIZATION_CARDINALITY_THRESHOLD) {
+		if (node_stats && node_stats->has_max_cardinality &&
+		    node_stats->max_cardinality <= MATERIALIZATION_CARDINALITY_THRESHOLD) {
 			if (!HasVariantType(*op->children[0])) {
 				return;
 			}
 			only_compress_variant = true;
 		}
 #else
-		(void)input_max_cardinality;
+		(void)node_stats;
 #endif
 		if (op->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
 			CompressAggregate(op);

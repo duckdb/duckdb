@@ -332,6 +332,8 @@ TEST_CASE("Compressed materialization skips small inputs", "[optimizer][compress
 	REQUIRE_NO_FAIL(
 	    connection.Query("CREATE TABLE small_tbl AS SELECT (i % 10)::BIGINT a, (i % 5)::BIGINT b, (i % 3)::BIGINT c "
 	                     "FROM range(1000) t(i)"));
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE tiny_tbl AS SELECT (i % 10)::BIGINT a, (i % 5)::BIGINT b, "
+	                                 "(i % 3)::BIGINT c FROM range(500) t(i)"));
 
 	connection.BeginTransaction();
 	auto small_order = CountPlanCasts(*OptimizeQuery(connection, "SELECT a FROM small_tbl ORDER BY a"));
@@ -340,10 +342,15 @@ TEST_CASE("Compressed materialization skips small inputs", "[optimizer][compress
 	auto small_group = CountPlanCasts(*OptimizeQuery(connection, "SELECT a, count(*) FROM small_tbl GROUP BY a"));
 	REQUIRE(small_group.specialized + small_group.checked == 0);
 
-	// Input is 1000 rows even though ROLLUP has 4 grouping sets (output max cardinality > 2048)
-	auto small_rollup =
+	// 500 rows with 4 ROLLUP grouping sets has max cardinality 1501 <= 2048 -> skipped
+	auto tiny_rollup =
+	    CountPlanCasts(*OptimizeQuery(connection, "SELECT a, b, c, count(*) FROM tiny_tbl GROUP BY ROLLUP(a, b, c)"));
+	REQUIRE(tiny_rollup.specialized + tiny_rollup.checked == 0);
+
+	// 1000 rows with 4 ROLLUP grouping sets has max cardinality 3001 > 2048 -> compressed
+	auto large_rollup =
 	    CountPlanCasts(*OptimizeQuery(connection, "SELECT a, b, c, count(*) FROM small_tbl GROUP BY ROLLUP(a, b, c)"));
-	REQUIRE(small_rollup.specialized + small_rollup.checked == 0);
+	REQUIRE(large_rollup.specialized + large_rollup.checked > 0);
 	connection.Rollback();
 }
 #endif
