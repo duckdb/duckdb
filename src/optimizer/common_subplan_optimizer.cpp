@@ -2053,7 +2053,7 @@ private:
 		LogicalOperatorVisitor::EnumerateExpressions(
 		    op, [&](unique_ptr<Expression> *expr) { result = result || (*expr)->CanThrow() || (*expr)->IsVolatile(); });
 		if (op.type == LogicalOperatorType::LOGICAL_GET) {
-			for (auto &entry : op.Cast<LogicalGet>().table_filters) {
+			for (auto &entry : op.Cast<LogicalGet>().table_filters.ColumnFilters()) {
 				auto &filter = ExpressionFilter::GetExpressionFilter(entry.Filter(), "UnionAggregateMerge");
 				result = result || filter.expr->CanThrow() || filter.expr->IsVolatile();
 			}
@@ -2137,7 +2137,7 @@ private:
 		    get.extra_info.sample_options || get.has_pushed_projection || !get.projection_ids.empty()) {
 			return create();
 		}
-		for (auto &entry : get.table_filters) {
+		for (auto &entry : get.table_filters.ColumnFilters()) {
 			auto &filter = ExpressionFilter::GetExpressionFilter(entry.Filter(), "UnionAggregateMerge");
 			if (ExpressionFilter::IsOptionalFilter(filter) || filter.expr->HasParameter() ||
 			    ExpressionBarrier::Contains(*filter.expr)) {
@@ -2278,11 +2278,11 @@ private:
 
 	//! Whether two scans of the same columns have the same table filters
 	static bool IdenticalTableFilters(LogicalGet &left, LogicalGet &right) {
-		if (left.table_filters.FilterCount() != right.table_filters.FilterCount()) {
+		if (left.table_filters.ColumnFilterCount() != right.table_filters.ColumnFilterCount()) {
 			return false;
 		}
-		auto right_entry = right.table_filters.begin();
-		for (auto &entry : left.table_filters) {
+		auto right_entry = right.table_filters.ColumnFilters().begin();
+		for (auto &entry : left.table_filters.ColumnFilters()) {
 			if (entry.GetIndex() != (*right_entry).GetIndex()) {
 				return false;
 			}
@@ -2305,7 +2305,7 @@ private:
 	//! The table filters of a scan, over the columns of the scan `target` of the same table with the same column ids
 	static bool GetScanFilters(LogicalGet &get, LogicalGet &target, ScanFilters &result) {
 		vector<unique_ptr<Expression>> conjuncts;
-		for (auto &entry : get.table_filters) {
+		for (auto &entry : get.table_filters.ColumnFilters()) {
 			const auto index = entry.GetIndex();
 			if (index.GetIndex() >= target.GetColumnIds().size()) {
 				return false;
