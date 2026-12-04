@@ -28,106 +28,9 @@ struct ScalarFunctionInfo;
 //! create_validate callback that checks the members of a CREATE. Register the declared set before any other overload
 //! of the language: see DeclareLanguage for the registration rules the catalog applies
 
-//! One argument of a call to a language member, in parameter declaration order. Core binds an untyped argument on
-//! its own only when it is read, so an argument the callback does not read costs nothing
-struct LanguageCallArgument {
-	//! The bound type: the declared type of a typed parameter, UNKNOWN when the argument is not bound on its own
-	LogicalType type = LogicalType::UNKNOWN;
-	//! The argument as SQL text (before the parameter cast), for diagnostics and lambda detection only. It does
-	//! not round-trip in every case and must not be re-parsed: the substitution carries the real expression
-	string sql;
-	//! The argument is the parameter's default
-	bool is_default = false;
-	//! The argument folds to value
-	bool is_constant = false;
-	Value value;
-	//! Why the argument does not bind on its own (e.g. a lambda or a bare table name), empty otherwise
-	string bind_error;
-	//! Properties of the bound argument. Arguments with an aggregate or a window call are not bound on their own.
-	//! Aggregates are found by name: an aggregate behind a macro call makes the argument fail to bind instead
-	bool references_columns = false;
-	bool is_volatile = false;
-	bool has_aggregate = false;
-	bool has_window = false;
-	bool has_subquery = false;
-};
-
-//! The input of a language's call_replace callback: a call of a member written in the language. Every input is a
-//! plain value owned by core and valid for the duration of the callback.
-//! The callback returns a replacement expression written in terms of the parameter names, like a macro body. Core
-//! substitutes the arguments for the parameter references and binds the result in the caller's scope. Without a
-//! replacement, the call expands to <language>('<source>', <arguments>...).
-//! The replacement binds in the caller's scope, so its unqualified names resolve there like a macro body's: a language
-//! that wants its relations isolated from call-site CTEs qualifies them. The callback itself observes call-site CTEs
-//! only through the arguments it reads.
-//! The callback runs on every bind of a call. A language that caches its output keys it on every input it reads:
-//! the source and the member's signature, the names it emits for parameters, the search path, and each argument it
-//! reads. The expected pattern compiles per (source, argument types, search path) and specializes on constant
-//! argument values separately.
-class ScalarFunctionCallReplaceInput {
-public:
-	ScalarFunctionCallReplaceInput(ClientContext &context, optional_ptr<ScalarFunctionInfo> function_info,
-	                               const QualifiedName &function_name, idx_t member_index, const string &language,
-	                               const string &source, const vector<Identifier> &parameter_names,
-	                               const vector<LogicalType> &parameter_types, const LogicalType &return_type,
-	                               idx_t argument_count,
-	                               std::function<const LanguageCallArgument &(idx_t)> argument_reader,
-	                               const vector<CatalogSearchEntry> &search_path);
-
-	ClientContext &context;
-	//! The extra info of the language function's selected overload. This is how a callback reaches its own state:
-	//! call_replace takes no user data, so a binding stores it, for example a C callback and its data, in the
-	//! overload's function info
-	optional_ptr<ScalarFunctionInfo> function_info;
-	//! The called function, catalog-qualified
-	const QualifiedName &function_name;
-	//! The index of the called member in the function's overload set
-	idx_t member_index;
-	const string &language;
-	const string &source;
-	const vector<Identifier> &parameter_names;
-	//! The declared parameter types, UNKNOWN for an untyped parameter
-	const vector<LogicalType> &parameter_types;
-	//! The declared RETURNS type, UNKNOWN when none is declared. Core casts the replacement's result to it
-	const LogicalType &return_type;
-	//! The effective search path at the call site, where the replacement binds
-	const vector<CatalogSearchEntry> &search_path;
-
-public:
-	//! The number of arguments, one per parameter
-	idx_t ArgumentCount() const;
-	//! One argument. Reading an argument binds it on its own, once per call, which may bind the call-site CTEs it
-	//! references. A read argument the replacement uses is bound again with the replacement, the cost model of a
-	//! typed macro, whose member selection binds each argument too: nested reading calls grow exponentially with the
-	//! nesting depth, so a callback reads only the arguments it depends on
-	const LanguageCallArgument &GetArgument(idx_t argument_idx);
-	//! Set the replacement as SQL text of one expression, parsed with the builtin parser options
-	void SetReplacement(string sql);
-	//! Set the replacement as a parsed expression
-	void SetReplacement(unique_ptr<ParsedExpression> expression);
-	//! Rename the parameters as the replacement references them, one name per parameter
-	void SetParameterNames(vector<Identifier> names);
-	//! A note core appends to a binder, conversion or catalog error raised while binding the replacement
-	void SetErrorNote(string note);
-
-	bool HasReplacement() const;
-	//! The replacement as set by the callback, parsed if it was set as SQL text
-	unique_ptr<ParsedExpression> TakeReplacement();
-	const vector<Identifier> &GetReplacementParameterNames() const;
-	const string &GetErrorNote() const;
-
-private:
-	idx_t argument_count;
-	std::function<const LanguageCallArgument &(idx_t)> argument_reader;
-	optional<string> replacement_sql;
-	unique_ptr<ParsedExpression> replacement_expression;
-	vector<Identifier> replacement_parameter_names;
-	string error_note;
-};
-
-//! A read-only view of a member type under CREATE-time validation. It exposes the rendered type and the parts of it a
-//! validator inspects, but no handle to the stored type, so a validator cannot change a stored signature. Each
-//! accessor maps onto a function over an opaque type handle
+//! A read-only view of a type a language callback inspects: a member's declared type or an argument's bound type. It
+//! exposes the rendered type and its parts, but no handle to the type, so a callback cannot change the metadata a
+//! stored signature or a bound expression shares. Each accessor maps onto a function over an opaque type handle
 class LanguageTypeView {
 public:
 	explicit LanguageTypeView(LogicalType type = LogicalType::UNKNOWN);
@@ -145,6 +48,138 @@ public:
 
 private:
 	LogicalType type;
+};
+
+//! A read-only view of a constant argument: its rendering, its scalar content and a view of its type. A value's type
+//! is the bound expression's, so the view hands out neither
+class LanguageValueView {
+public:
+	explicit LanguageValueView(Value value);
+
+	bool IsNull() const;
+	LanguageTypeView GetType() const;
+	string ToString() const;
+	//! The value as a SQL literal
+	string ToSQLString() const;
+	//! The value as a C++ scalar, e.g. int64_t, double or string
+	template <class T>
+	T GetValue() const {
+		static_assert(!std::is_same<T, Value>::value, "a value view does not hand out the value");
+		return value.GetValue<T>();
+	}
+
+private:
+	Value value;
+};
+
+//! The syntax of one argument of a call to a language member. Reading it does not bind the argument
+struct LanguageArgumentSyntax {
+	//! The argument as SQL text (before the parameter cast), for diagnostics and lambda detection only. It does
+	//! not round-trip in every case and must not be re-parsed: the substitution carries the real expression
+	string sql;
+	//! The argument is the parameter's default
+	bool is_default = false;
+	//! Aggregates are found by name: an aggregate behind a macro call makes the argument fail to bind instead
+	bool has_aggregate = false;
+	bool has_window = false;
+	bool has_subquery = false;
+};
+
+//! One argument bound on its own, like macro member selection binds it. Arguments with an aggregate or a window call
+//! are not bound on their own
+struct LanguageArgumentProbe {
+	//! The bound type: the declared type of a typed parameter, UNKNOWN when the argument is not bound on its own
+	LanguageTypeView type;
+	//! Why the argument does not bind on its own (e.g. a lambda or a bare table name), empty otherwise
+	string bind_error;
+	bool references_columns = false;
+	bool is_volatile = false;
+	//! The argument can be evaluated to a constant
+	bool is_foldable = false;
+};
+
+//! How core answers a callback's reads of an argument, each at most once per call
+struct LanguageCallArgumentReader {
+	std::function<const LanguageArgumentSyntax &(idx_t)> syntax;
+	std::function<const LanguageArgumentProbe &(idx_t)> probe;
+	std::function<optional_ptr<const LanguageValueView>(idx_t)> evaluate;
+};
+
+//! The input of a language's call_replace callback: a call of a member written in the language. Every input is a
+//! plain value or a read-only view owned by core, valid for the duration of the callback.
+//! The callback returns a replacement expression written in terms of the parameter names, like a macro body. Core
+//! substitutes the arguments for the parameter references and binds the result in the caller's scope. Without a
+//! replacement, the call expands to <language>('<source>', <arguments>...).
+//! The replacement binds in the caller's scope, so its unqualified names resolve there like a macro body's: a language
+//! that wants its relations isolated from call-site CTEs qualifies them. The callback itself observes call-site CTEs
+//! only through the arguments it reads.
+//! The callback runs on every bind of a call. A language that caches its output keys it on every input it reads:
+//! the source and the member's signature, the names it emits for parameters, the search path, and each argument it
+//! reads. The expected pattern compiles per (source, argument types, search path) and specializes on constant
+//! argument values separately.
+class ScalarFunctionCallReplaceInput {
+public:
+	ScalarFunctionCallReplaceInput(ClientContext &context, optional_ptr<ScalarFunctionInfo> function_info,
+	                               const QualifiedName &function_name, idx_t member_index, const string &language,
+	                               const string &source, const vector<Identifier> &parameter_names,
+	                               vector<LanguageTypeView> parameter_types, LanguageTypeView return_type,
+	                               idx_t argument_count, LanguageCallArgumentReader argument_reader,
+	                               const vector<CatalogSearchEntry> &search_path);
+
+	ClientContext &context;
+	//! The extra info of the language function's selected overload. This is how a callback reaches its own state:
+	//! call_replace takes no user data, so a binding stores it, for example a C callback and its data, in the
+	//! overload's function info
+	optional_ptr<ScalarFunctionInfo> function_info;
+	//! The called function, catalog-qualified
+	const QualifiedName &function_name;
+	//! The index of the called member in the function's overload set
+	idx_t member_index;
+	const string &language;
+	const string &source;
+	const vector<Identifier> &parameter_names;
+	//! The declared parameter types, UNKNOWN for an untyped parameter
+	const vector<LanguageTypeView> parameter_types;
+	//! The declared RETURNS type, UNKNOWN when none is declared. Core casts the replacement's result to it
+	const LanguageTypeView return_type;
+	//! The effective search path at the call site, where the replacement binds
+	const vector<CatalogSearchEntry> &search_path;
+
+public:
+	//! The number of arguments, one per parameter
+	idx_t ArgumentCount() const;
+	//! The syntax of an argument, without binding it
+	const LanguageArgumentSyntax &GetArgumentSyntax(idx_t argument_idx);
+	//! Bind an argument on its own, once per call, which may bind the call-site CTEs it references. A probed argument
+	//! the replacement uses is bound again with the replacement, the cost model of a typed macro, whose member
+	//! selection binds each argument too: nested probing calls grow exponentially with the nesting depth, so a callback
+	//! probes only the arguments it depends on. An argument member selection probed is not bound again
+	const LanguageArgumentProbe &ProbeArgument(idx_t argument_idx);
+	//! Evaluate an argument to a constant, once per call. Probes the argument first. Null when the argument is not
+	//! foldable or its evaluation fails
+	optional_ptr<const LanguageValueView> EvaluateArgument(idx_t argument_idx);
+	//! Set the replacement as SQL text of one expression, parsed with the builtin parser options
+	void SetReplacement(string sql);
+	//! Set the replacement as a parsed expression
+	void SetReplacement(unique_ptr<ParsedExpression> expression);
+	//! Rename the parameters as the replacement references them, one name per parameter
+	void SetParameterNames(vector<Identifier> names);
+	//! A note core appends to a binder, conversion or catalog error raised while binding the replacement
+	void SetErrorNote(string note);
+
+	bool HasReplacement() const;
+	//! The replacement as set by the callback, parsed if it was set as SQL text
+	unique_ptr<ParsedExpression> TakeReplacement();
+	const vector<Identifier> &GetReplacementParameterNames() const;
+	const string &GetErrorNote() const;
+
+private:
+	idx_t argument_count;
+	LanguageCallArgumentReader argument_reader;
+	optional<string> replacement_sql;
+	unique_ptr<ParsedExpression> replacement_expression;
+	vector<Identifier> replacement_parameter_names;
+	string error_note;
 };
 
 //! One member of a definition under CREATE-time validation, as copies and read-only type views

@@ -367,6 +367,9 @@ protected:
 	//! UnfoldMacroExpression, so its locals stay off the stack of nested expansions
 	MacroFunction &UnfoldLanguageMacro(FunctionExpression &function, ScalarMacroCatalogEntry &macro_func,
 	                                   unique_ptr<ParsedExpression> &expr, idx_t depth, string &error_note);
+	//! The syntax of a language member call's argument, without binding it
+	void ReadLanguageArgumentSyntax(ParsedExpression &argument, const LogicalType &parameter_type,
+	                                LanguageArgumentState &state);
 	//! Bind a language member call's argument on its own, for its callback inputs
 	void ProbeLanguageArgument(ParsedExpression &argument, const LogicalType &parameter_type, idx_t depth,
 	                           LanguageArgumentState &state);

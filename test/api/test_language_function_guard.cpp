@@ -317,6 +317,28 @@ TEST_CASE("Metadata on an undeclared RETURNS type is rejected at the catalog bou
 
 //! Build a type the way only the raw C++ constructor can: a parameterless (INVALID) info carrying
 //! extension metadata
+TEST_CASE("The catalog API creates a language member in a database that needs legacy CASE normalization", "[api]") {
+	// SQL rejects a language member for this storage version before normalization: CREATE, the overload add and COPY
+	// FROM DATABASE gate it first. The catalog API creates entries without that gate
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto path = TestCreatePath("language_legacy_case.db");
+	REQUIRE_NO_FAIL(con.Query("ATTACH '" + path + "' AS legacy (STORAGE_VERSION 'v2.0.0')"));
+	REQUIRE_NO_FAIL(con.Query("BEGIN"));
+	// marks the database modified, as a statement creating the entry would
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE legacy.main.marker(i INTEGER)"));
+	CreateMacroInfo info(CatalogType::MACRO_ENTRY);
+	info.SetQualifiedName(QualifiedName(Identifier("legacy"), Identifier::DefaultSchema(), Identifier("legacy_fun")));
+	auto member = make_uniq<LanguageMacroFunction>("legacylang", "body");
+	member->parameters.push_back(make_uniq<ColumnRefExpression>(Identifier("x")));
+	info.macros.push_back(std::move(member));
+	auto &catalog = Catalog::GetCatalog(*con.context, "legacy");
+	auto &schema = catalog.GetSchema(*con.context, Identifier::DefaultSchema());
+	// legacy CASE normalization rewrites macro bodies, a language member has a source instead of one
+	REQUIRE(schema.CreateFunction(catalog.GetCatalogTransaction(*con.context), info));
+	REQUIRE_NO_FAIL(con.Query("ROLLBACK"));
+}
+
 static void CreateMembers(Connection &con, const string &name, vector<unique_ptr<LanguageMacroFunction>> members) {
 	auto info = make_uniq<CreateMacroInfo>(CatalogType::MACRO_ENTRY);
 	info->SetFunctionName(Identifier(name));
@@ -337,6 +359,19 @@ static_assert(std::is_same<decltype(std::declval<const LanguageTypeView &>().ToS
 static_assert(
     std::is_same<decltype(std::declval<const LanguageMemberView &>().parameter_types), vector<LanguageTypeView>>::value,
     "parameter types are views");
+
+// the call inputs are views too, so are a probed argument's type and an evaluated argument's value
+static_assert(std::is_same<decltype(std::declval<const ScalarFunctionCallReplaceInput &>().parameter_types),
+                           const vector<LanguageTypeView>>::value,
+              "declared parameter types are views");
+static_assert(std::is_same<decltype(std::declval<const ScalarFunctionCallReplaceInput &>().return_type),
+                           const LanguageTypeView>::value,
+              "the declared return type is a view");
+static_assert(std::is_same<decltype(std::declval<const LanguageArgumentProbe &>().type), LanguageTypeView>::value,
+              "a probed type is a view");
+static_assert(!std::is_convertible<LanguageValueView, Value>::value, "a value view must not convert to a value");
+static_assert(std::is_same<decltype(std::declval<const LanguageValueView &>().GetType()), LanguageTypeView>::value,
+              "a value's type is a view");
 
 // a validator publishes descriptions and sources but cannot read them back: they carry the stored signature types
 template <class T, class = void>
@@ -408,6 +443,62 @@ TEST_CASE("A validator reads member types through read-only views", "[api]") {
 	REQUIRE(stored.GetTypeInfo().extension_info->modifiers.size() == 1);
 	con.Rollback();
 	received_rendering.clear();
+}
+
+static string received_call_rendering;
+
+static void RecordCallViews(ScalarFunctionCallReplaceInput &input) {
+	received_call_rendering = RenderView(input.parameter_types[0]) + "\n" + RenderView(input.return_type) + "\n" +
+	                          RenderView(input.ProbeArgument(0).type) + "\n";
+	auto value = input.EvaluateArgument(0);
+	REQUIRE(value);
+	received_call_rendering += RenderView(value->GetType()) + "|" + value->ToString();
+	input.SetReplacement(ConstantExpression::FromValue(Value(input.source)));
+}
+
+TEST_CASE("A call_replace callback reads declared, probed and folded types through read-only views", "[api]") {
+	// only programmatic types carry extension metadata, and the views are a C++ interface
+	DuckDB db(nullptr);
+	Connection con(db);
+	ScalarFunction function(Identifier("callviewlang"), vector<LogicalType> {LogicalType::VARCHAR},
+	                        LogicalType::VARCHAR, DirectCallUnsupported, nullptr, nullptr, nullptr, LogicalType::ANY);
+	function.SetCallReplaceCallback(RecordCallViews);
+	ScalarFunctionSet set {Identifier("callviewlang")};
+	set.AddFunction(std::move(function));
+	set.DeclareLanguage();
+	CreateScalarFunctionInfo info(std::move(set));
+	Catalog::GetSystemCatalog(*db.instance)
+	    .CreateFunction(CatalogTransaction::GetSystemTransaction(*db.instance), info);
+
+	// the declared RETURNS type keeps the stored identity, a BLOB aliased as GEOMETRY with its metadata. A call cannot
+	// pass an argument of a type only programmatic types carry, so the parameter is a plain INTEGER
+	auto metadata = make_uniq<ExtensionTypeInfo>();
+	metadata->modifiers.emplace_back(Value::INTEGER(1));
+	auto geometry_alias = LogicalType(LogicalTypeId::BLOB).WithAlias("GEOMETRY").WithExtensionInfo(std::move(metadata));
+	auto member = make_uniq<LanguageMacroFunction>("callviewlang", "called");
+	member->parameters.push_back(make_uniq<ColumnRefExpression>(Identifier("g")));
+	member->types.push_back(LogicalType::INTEGER);
+	member->return_type = geometry_alias;
+	vector<unique_ptr<LanguageMacroFunction>> members;
+	members.push_back(std::move(member));
+	CreateMembers(con, "call_view_fun", std::move(members));
+	auto result = con.Query("SELECT call_view_fun(42)::VARCHAR");
+	REQUIRE(CHECK_COLUMN(result, 0, {"called"}));
+	REQUIRE(received_call_rendering == "INTEGER|INTEGER|\n"
+	                                   "GEOMETRY(1)|BLOB|GEOMETRY\n"
+	                                   "INTEGER|INTEGER|\n"
+	                                   "INTEGER|INTEGER||42");
+
+	// the stored type is unchanged, metadata included
+	con.BeginTransaction();
+	auto &entry = Catalog::GetEntry(
+	    *con.context, CatalogType::MACRO_ENTRY,
+	    QualifiedName(Identifier("memory"), Identifier::DefaultSchema(), Identifier("call_view_fun")));
+	auto &stored = entry.Cast<ScalarMacroCatalogEntry>().macros[0]->return_type;
+	REQUIRE(stored.id() == LogicalTypeId::BLOB);
+	REQUIRE(stored.GetAlias() == "GEOMETRY");
+	REQUIRE(stored.GetTypeInfo().extension_info->modifiers.size() == 1);
+	con.Rollback();
 }
 
 static void NoDirectCall(DataChunk &args, ExpressionState &state, Vector &result) {

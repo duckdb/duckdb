@@ -275,32 +275,52 @@ static ErrorData AppendErrorNote(const ErrorData &error, const string &note) {
 	return result;
 }
 
-//! The probe state of one argument of a language member call
+//! The per-call state of one argument of a language member call: each read is answered once
 struct LanguageArgumentState {
+	bool has_syntax = false;
 	bool probed = false;
-	bool folded = false;
-	LanguageCallArgument argument;
+	bool evaluated = false;
+	LanguageArgumentSyntax syntax;
+	LanguageArgumentProbe probe;
+	//! The probed type, for member selection
+	LogicalType type = LogicalType::UNKNOWN;
 	unique_ptr<Expression> bound;
+	unique_ptr<LanguageValueView> value;
 };
+
+//! The caller's expression as SQL text, without the parameter cast selection added
+static string OriginalArgumentSQL(const ParsedExpression &parsed, const LogicalType &parameter_type) {
+	const bool is_typed = parameter_type.id() != LogicalTypeId::UNKNOWN;
+	if (is_typed && parsed.GetExpressionClass() == ExpressionClass::CAST) {
+		return parsed.Cast<CastExpression>().Child().ToString();
+	}
+	return parsed.ToString();
+}
+
+void ExpressionBinder::ReadLanguageArgumentSyntax(ParsedExpression &parsed, const LogicalType &parameter_type,
+                                                  LanguageArgumentState &state) {
+	if (state.has_syntax) {
+		return;
+	}
+	state.has_syntax = true;
+	auto &syntax = state.syntax;
+	syntax.sql = OriginalArgumentSQL(parsed, parameter_type);
+	syntax.has_subquery = parsed.HasSubquery();
+	syntax.has_window = parsed.IsWindow();
+	vector<reference<FunctionExpression>> aggregates;
+	FindAggregateExprs(parsed, aggregates);
+	syntax.has_aggregate = !aggregates.empty();
+}
 
 void ExpressionBinder::ProbeLanguageArgument(ParsedExpression &parsed, const LogicalType &parameter_type, idx_t depth,
                                              LanguageArgumentState &state) {
 	D_ASSERT(!state.probed);
 	state.probed = true;
-	auto &argument = state.argument;
-	// the caller's expression, without the parameter cast selection added
-	const bool is_typed = parameter_type.id() != LogicalTypeId::UNKNOWN;
-	auto &original = is_typed && parsed.GetExpressionClass() == ExpressionClass::CAST
-	                     ? parsed.Cast<CastExpression>().Child()
-	                     : parsed;
-	argument.sql = original.ToString();
-	argument.has_subquery = parsed.HasSubquery();
-	argument.has_window = parsed.IsWindow();
-	vector<reference<FunctionExpression>> aggregates;
-	FindAggregateExprs(parsed, aggregates);
-	argument.has_aggregate = !aggregates.empty();
-	argument.type = parameter_type;
-	if (argument.has_aggregate || argument.has_window) {
+	ReadLanguageArgumentSyntax(parsed, parameter_type, state);
+	auto &probe = state.probe;
+	state.type = parameter_type;
+	probe.type = LanguageTypeView(parameter_type);
+	if (state.syntax.has_aggregate || state.syntax.has_window) {
 		// binding them in the caller's binder would register them even when the replacement drops the argument
 		return;
 	}
@@ -313,7 +333,7 @@ void ExpressionBinder::ProbeLanguageArgument(ParsedExpression &parsed, const Log
 	try {
 		auto bind_result = probe_binder.BindExpression(copy, depth);
 		if (bind_result.HasError()) {
-			argument.bind_error = bind_result.error.RawMessage();
+			probe.bind_error = bind_result.error.RawMessage();
 		} else {
 			state.bound = std::move(bind_result.expression);
 		}
@@ -331,24 +351,25 @@ void ExpressionBinder::ProbeLanguageArgument(ParsedExpression &parsed, const Log
 		// an unresolved prepared statement parameter: re-bind once its type is known
 		throw ParameterNotResolvedException();
 	}
-	argument.type = state.bound->GetReturnType();
-	argument.references_columns = ReferencesColumns(*state.bound);
-	argument.is_volatile = state.bound->IsVolatile();
+	state.type = state.bound->GetReturnType();
+	probe.type = LanguageTypeView(state.type);
+	probe.references_columns = ReferencesColumns(*state.bound);
+	probe.is_volatile = state.bound->IsVolatile();
+	probe.is_foldable = state.bound->IsFoldable();
 }
 
-//! Fold a probed argument, once it is read
-static void FoldLanguageArgument(ClientContext &context, LanguageArgumentState &state) {
-	if (state.folded) {
+//! Evaluate a probed argument, once it is asked for
+static void EvaluateLanguageArgument(ClientContext &context, LanguageArgumentState &state) {
+	if (state.evaluated) {
 		return;
 	}
-	state.folded = true;
-	if (!state.bound || !state.bound->IsFoldable()) {
+	state.evaluated = true;
+	if (!state.bound || !state.probe.is_foldable) {
 		return;
 	}
 	Value value;
 	if (ExpressionExecutor::TryEvaluateScalar(context, *state.bound, value)) {
-		state.argument.is_constant = true;
-		state.argument.value = std::move(value);
+		state.value = make_uniq<LanguageValueView>(std::move(value));
 	}
 }
 
@@ -431,7 +452,7 @@ MacroFunction &ExpressionBinder::UnfoldLanguageMacro(FunctionExpression &functio
 	// is bound for its type only when an overload's parameter for it is not ANY
 	vector<LanguageArgumentState> argument_states(parameter_count);
 	for (idx_t i = 0; i < parameter_count; i++) {
-		argument_states[i].argument.is_default = is_default[i];
+		argument_states[i].syntax.is_default = is_default[i];
 	}
 	vector<LogicalType> call_types {LogicalType::VARCHAR};
 	for (idx_t i = 0; i < parameter_count; i++) {
@@ -440,7 +461,7 @@ MacroFunction &ExpressionBinder::UnfoldLanguageMacro(FunctionExpression &functio
 			// a bare prepared parameter: an unresolved one defers the call to EXECUTE before the callback runs
 			ProbeLanguageArgument(*arguments[i], parameter_types[i], depth, argument_states[i]);
 		}
-		call_types.push_back(argument_states[i].probed ? argument_states[i].argument.type : parameter_types[i]);
+		call_types.push_back(argument_states[i].probed ? argument_states[i].type : parameter_types[i]);
 	}
 	optional<FunctionBindResult> selection;
 	try {
@@ -452,7 +473,7 @@ MacroFunction &ExpressionBinder::UnfoldLanguageMacro(FunctionExpression &functio
 		for (idx_t i = 0; i < parameter_count; i++) {
 			if (call_types[i + 1].id() == LogicalTypeId::UNKNOWN && !argument_states[i].probed) {
 				ProbeLanguageArgument(*arguments[i], parameter_types[i], depth, argument_states[i]);
-				call_types[i + 1] = argument_states[i].argument.type;
+				call_types[i + 1] = argument_states[i].type;
 			}
 		}
 		try {
@@ -475,22 +496,40 @@ MacroFunction &ExpressionBinder::UnfoldLanguageMacro(FunctionExpression &functio
 		error.Throw(StringUtil::Format("Function %s: ", macro_func.name));
 	}
 	auto language_function = selection->GetBinding().GetFunction<ScalarFunction>();
-	auto read_argument = [&](idx_t argument_idx) -> const LanguageCallArgument & {
+	LanguageCallArgumentReader reader;
+	reader.syntax = [&](idx_t argument_idx) -> const LanguageArgumentSyntax & {
+		auto &state = argument_states[argument_idx];
+		ReadLanguageArgumentSyntax(*arguments[argument_idx], parameter_types[argument_idx], state);
+		return state.syntax;
+	};
+	reader.probe = [&](idx_t argument_idx) -> const LanguageArgumentProbe & {
 		auto &state = argument_states[argument_idx];
 		if (!state.probed) {
 			ProbeLanguageArgument(*arguments[argument_idx], parameter_types[argument_idx], depth, state);
 		}
-		FoldLanguageArgument(context, state);
-		return state.argument;
+		return state.probe;
+	};
+	reader.evaluate = [&](idx_t argument_idx) -> optional_ptr<const LanguageValueView> {
+		auto &state = argument_states[argument_idx];
+		if (!state.probed) {
+			ProbeLanguageArgument(*arguments[argument_idx], parameter_types[argument_idx], depth, state);
+		}
+		EvaluateLanguageArgument(context, state);
+		return state.value.get();
 	};
 
 	// ask the language for the replacement
 	auto function_name = macro_func.ParentSchema().GetQualifiedName(macro_func.name);
 	auto search_path = binder.EntryRetriever().GetSearchPath().Get();
 	auto function_info = language_function->GetFunctionInfo();
-	ScalarFunctionCallReplaceInput input(
-	    context, function_info.get(), function_name, member_index, language_member.language, language_member.source,
-	    parameter_names, parameter_types, member.return_type, parameter_count, read_argument, search_path);
+	vector<LanguageTypeView> parameter_type_views;
+	for (auto &type : parameter_types) {
+		parameter_type_views.emplace_back(type);
+	}
+	ScalarFunctionCallReplaceInput input(context, function_info.get(), function_name, member_index,
+	                                     language_member.language, language_member.source, parameter_names,
+	                                     std::move(parameter_type_views), LanguageTypeView(member.return_type),
+	                                     parameter_count, std::move(reader), search_path);
 	if (language_function->HasCallReplaceCallback()) {
 		language_function->GetCallReplaceCallback()(input);
 	}

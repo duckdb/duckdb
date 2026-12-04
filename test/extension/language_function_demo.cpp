@@ -22,6 +22,8 @@ using namespace duckdb;
 //   countdown             x + f(x - 1), and 0 once x folds to a constant <= 0
 //   types, values, props, sqltext, path, name
 //                         a string rendering the corresponding callback input
+//   reads                 how many testlang_counted executions reading the first argument's syntax, its probe and
+//                         its value (asked for twice) cost
 // At CREATE, a source "rewrite:<x>" is stored as <x>, "invalid" is rejected, and "describe" publishes a description
 // rendering the validation inputs.
 // testinterp declares itself a language without a callback: every call expands to testinterp('<source>', args...).
@@ -34,17 +36,28 @@ static string RenderArguments(ScalarFunctionCallReplaceInput &input, const std::
 	return StringUtil::Join(parts, ",");
 }
 
-static string RenderProperties(const LanguageCallArgument &argument) {
+static string RenderProperties(ScalarFunctionCallReplaceInput &input, idx_t argument_idx) {
+	auto &syntax = input.GetArgumentSyntax(argument_idx);
+	auto &probe = input.ProbeArgument(argument_idx);
+	auto value = input.EvaluateArgument(argument_idx);
 	string result;
-	result += argument.is_default ? "d" : "";
-	result += argument.is_constant ? "k" : "";
-	result += argument.references_columns ? "c" : "";
-	result += argument.is_volatile ? "v" : "";
-	result += argument.has_aggregate ? "a" : "";
-	result += argument.has_window ? "w" : "";
-	result += argument.has_subquery ? "s" : "";
-	result += argument.bind_error.empty() ? "" : "e";
+	result += syntax.is_default ? "d" : "";
+	result += value ? "k" : "";
+	result += probe.references_columns ? "c" : "";
+	result += probe.is_volatile ? "v" : "";
+	result += syntax.has_aggregate ? "a" : "";
+	result += syntax.has_window ? "w" : "";
+	result += syntax.has_subquery ? "s" : "";
+	result += probe.bind_error.empty() ? "" : "e";
 	return result.empty() ? "-" : result;
+}
+
+//! Executions of testlang_counted, which the "reads" source observes
+static atomic<idx_t> counted_executions {0};
+
+static void CountedFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+	counted_executions += args.size();
+	result.Reference(args.data[0]);
 }
 
 static void SetStringReplacement(ScalarFunctionCallReplaceInput &input, const string &text) {
@@ -102,7 +115,8 @@ static void TestLangCallReplace(ScalarFunctionCallReplaceInput &input) {
 	if (StringUtil::StartsWith(source, "probe:")) {
 		// read every argument input before returning <expr>
 		for (idx_t i = 0; i < input.ArgumentCount(); i++) {
-			input.GetArgument(i);
+			input.GetArgumentSyntax(i);
+			input.EvaluateArgument(i);
 		}
 		input.SetReplacement(source.substr(6));
 		return;
@@ -112,8 +126,8 @@ static void TestLangCallReplace(ScalarFunctionCallReplaceInput &input) {
 	}
 	if (source == "countdown") {
 		// expands to x + f(x - 1) until the first argument folds to a constant <= 0
-		auto &first = input.GetArgument(0);
-		if (first.is_constant && !first.value.IsNull() && first.value.GetValue<int64_t>() <= 0) {
+		auto first = input.EvaluateArgument(0);
+		if (first && !first->IsNull() && first->GetValue<int64_t>() <= 0) {
 			input.SetReplacement("0");
 			return;
 		}
@@ -126,25 +140,38 @@ static void TestLangCallReplace(ScalarFunctionCallReplaceInput &input) {
 		for (auto &type : input.parameter_types) {
 			parameter_types.push_back(type.ToString());
 		}
-		auto argument_types = RenderArguments(input, [&](idx_t i) { return input.GetArgument(i).type.ToString(); });
+		auto argument_types = RenderArguments(input, [&](idx_t i) { return input.ProbeArgument(i).type.ToString(); });
 		SetStringReplacement(input, argument_types + "|" + StringUtil::Join(parameter_types, ",") + "|" +
 		                                input.return_type.ToString());
 		return;
 	}
 	if (source == "values") {
 		SetStringReplacement(input, RenderArguments(input, [&](idx_t i) {
-			                     auto &argument = input.GetArgument(i);
-			                     return argument.is_constant ? argument.value.ToSQLString() : string("?");
+			                     auto value = input.EvaluateArgument(i);
+			                     return value ? value->ToSQLString() : string("?");
 		                     }));
 		return;
 	}
 	if (source == "props") {
-		SetStringReplacement(input,
-		                     RenderArguments(input, [&](idx_t i) { return RenderProperties(input.GetArgument(i)); }));
+		SetStringReplacement(input, RenderArguments(input, [&](idx_t i) { return RenderProperties(input, i); }));
 		return;
 	}
 	if (source == "sqltext") {
-		SetStringReplacement(input, RenderArguments(input, [&](idx_t i) { return input.GetArgument(i).sql; }));
+		SetStringReplacement(input, RenderArguments(input, [&](idx_t i) { return input.GetArgumentSyntax(i).sql; }));
+		return;
+	}
+	if (source == "reads") {
+		auto start = counted_executions.load();
+		input.GetArgumentSyntax(0);
+		auto after_syntax = counted_executions.load();
+		input.ProbeArgument(0);
+		auto after_probe = counted_executions.load();
+		input.EvaluateArgument(0);
+		input.EvaluateArgument(0);
+		auto after_value = counted_executions.load();
+		SetStringReplacement(input, "syntax " + to_string(after_syntax - start) + ", probe " +
+		                                to_string(after_probe - after_syntax) + ", value " +
+		                                to_string(after_value - after_probe));
 		return;
 	}
 	if (source == "path") {
@@ -162,9 +189,9 @@ static void TestLangCallReplace(ScalarFunctionCallReplaceInput &input) {
 	}
 	// a constant ignores its arguments, but an argument that does not bind still surfaces
 	for (idx_t i = 0; i < input.ArgumentCount(); i++) {
-		auto &argument = input.GetArgument(i);
-		if (!argument.bind_error.empty()) {
-			throw BinderException(argument.bind_error);
+		auto &probe = input.ProbeArgument(i);
+		if (!probe.bind_error.empty()) {
+			throw BinderException(probe.bind_error);
 		}
 	}
 	SetStringReplacement(input, source);
@@ -323,6 +350,10 @@ DUCKDB_CPP_EXTENSION_ENTRY(language_function_demo, loader) {
 	plang.AddFunction(std::move(plang_function));
 	plang.DeclareLanguage();
 	loader.RegisterFunction(std::move(plang));
+
+	// a foldable function counting its executions, for the "reads" source
+	loader.RegisterFunction(ScalarFunction("testlang_counted", vector<LogicalType> {LogicalType::BIGINT},
+	                                       LogicalType::BIGINT, CountedFunction));
 
 	// an aliased collated type, so tests pin that signature rendering preserves type identity
 	loader.RegisterType("ci_text", LogicalType::VARCHAR_COLLATION("nocase").WithAlias("ci_text"));

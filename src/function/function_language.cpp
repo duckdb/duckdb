@@ -12,23 +12,37 @@ namespace duckdb {
 ScalarFunctionCallReplaceInput::ScalarFunctionCallReplaceInput(
     ClientContext &context, optional_ptr<ScalarFunctionInfo> function_info, const QualifiedName &function_name,
     idx_t member_index, const string &language, const string &source, const vector<Identifier> &parameter_names,
-    const vector<LogicalType> &parameter_types, const LogicalType &return_type, idx_t argument_count,
-    std::function<const LanguageCallArgument &(idx_t)> argument_reader, const vector<CatalogSearchEntry> &search_path)
+    vector<LanguageTypeView> parameter_types_p, LanguageTypeView return_type_p, idx_t argument_count,
+    LanguageCallArgumentReader argument_reader, const vector<CatalogSearchEntry> &search_path)
     : context(context), function_info(function_info), function_name(function_name), member_index(member_index),
-      language(language), source(source), parameter_names(parameter_names), parameter_types(parameter_types),
-      return_type(return_type), search_path(search_path), argument_count(argument_count),
-      argument_reader(std::move(argument_reader)) {
+      language(language), source(source), parameter_names(parameter_names),
+      parameter_types(std::move(parameter_types_p)), return_type(std::move(return_type_p)), search_path(search_path),
+      argument_count(argument_count), argument_reader(std::move(argument_reader)) {
 }
 
 idx_t ScalarFunctionCallReplaceInput::ArgumentCount() const {
 	return argument_count;
 }
 
-const LanguageCallArgument &ScalarFunctionCallReplaceInput::GetArgument(idx_t argument_idx) {
+static void CheckArgumentIndex(const char *accessor, idx_t argument_idx, idx_t argument_count) {
 	if (argument_idx >= argument_count) {
-		throw InvalidInputException("GetArgument: argument index %llu is out of range", argument_idx);
+		throw InvalidInputException("%s: argument index %llu is out of range", accessor, argument_idx);
 	}
-	return argument_reader(argument_idx);
+}
+
+const LanguageArgumentSyntax &ScalarFunctionCallReplaceInput::GetArgumentSyntax(idx_t argument_idx) {
+	CheckArgumentIndex("GetArgumentSyntax", argument_idx, argument_count);
+	return argument_reader.syntax(argument_idx);
+}
+
+const LanguageArgumentProbe &ScalarFunctionCallReplaceInput::ProbeArgument(idx_t argument_idx) {
+	CheckArgumentIndex("ProbeArgument", argument_idx, argument_count);
+	return argument_reader.probe(argument_idx);
+}
+
+optional_ptr<const LanguageValueView> ScalarFunctionCallReplaceInput::EvaluateArgument(idx_t argument_idx) {
+	CheckArgumentIndex("EvaluateArgument", argument_idx, argument_count);
+	return argument_reader.evaluate(argument_idx);
 }
 
 void ScalarFunctionCallReplaceInput::SetReplacement(string sql) {
@@ -161,6 +175,25 @@ LanguageTypeView LanguageTypeView::GetChild(idx_t child_idx) const {
 	default:
 		return LanguageTypeView(ArrayType::GetChildType(type));
 	}
+}
+
+LanguageValueView::LanguageValueView(Value value_p) : value(std::move(value_p)) {
+}
+
+bool LanguageValueView::IsNull() const {
+	return value.IsNull();
+}
+
+LanguageTypeView LanguageValueView::GetType() const {
+	return LanguageTypeView(value.type());
+}
+
+string LanguageValueView::ToString() const {
+	return value.ToString();
+}
+
+string LanguageValueView::ToSQLString() const {
+	return value.ToSQLString();
 }
 
 ScalarFunctionCreateValidateInput::ScalarFunctionCreateValidateInput(ClientContext &context,

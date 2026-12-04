@@ -196,3 +196,24 @@ query T
 EXECUTE p_typed(4);
 ----
 ?
+
+# reading an argument's syntax or probing it does not execute it: only asking for its value evaluates it, once per
+# call however often the callback asks
+statement ok
+CREATE FUNCTION f_reads(x) LANGUAGE testlang AS 'reads';
+
+query T
+SELECT f_reads(testlang_counted(1));
+----
+syntax 0, probe 0, value 1
+
+query TT
+SELECT f_reads(testlang_counted(1)), f_reads(testlang_counted(2));
+----
+syntax 0, probe 0, value 1	syntax 0, probe 0, value 1
+
+# an argument that is not foldable is never evaluated
+query T
+SELECT f_reads(testlang_counted(i)) FROM t;
+----
+syntax 0, probe 0, value 0

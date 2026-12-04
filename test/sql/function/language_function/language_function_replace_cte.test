@@ -59,6 +59,16 @@ WITH c AS MATERIALIZED (SELECT * FROM no_such_table) SELECT m_drop((SELECT * FRO
 ----
 1	1
 
+# ... and so is a CTE that only an argument the callback reads the syntax of references: reading the syntax does not
+# bind the argument
+statement ok
+CREATE FUNCTION f_syntax(x) LANGUAGE testlang AS 'sqltext';
+
+query T
+WITH c AS MATERIALIZED (SELECT * FROM no_such_table) SELECT f_syntax((SELECT * FROM c));
+----
+(SELECT * FROM c)
+
 # a soft bind error of a read argument is still reported to the callback
 query T
 SELECT inspect_arg(no_such_column);
