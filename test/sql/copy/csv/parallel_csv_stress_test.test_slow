@@ -72,8 +72,9 @@ FROM read_csv_auto('{file}', header=false, auto_detect=true, names=getvariable('
 statement ok
 set variable max_line_size=(SELECT COALESCE(MAX(strlen(csv_line)), 0) FROM reject_errors)
 
+# csv_line does not hold the line break of the line, which is up to two bytes
 statement ok
-set variable potential_buffer_sizes=(SELECT range(getvariable('max_line_size') + 3, getvariable('max_line_size') + 8))
+set variable potential_buffer_sizes=(SELECT range(getvariable('max_line_size') + 4, getvariable('max_line_size') + 9))
 
 statement ok
 create or replace table ground_truth as SELECT * FROM read_csv_auto('{file}') ORDER BY ALL;
