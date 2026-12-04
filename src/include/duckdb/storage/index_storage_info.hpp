@@ -20,7 +20,6 @@
 namespace duckdb {
 
 class FixedSizeBuffer;
-class SegmentHandle;
 
 //! Information to serialize a FixedSizeAllocator, which holds the index data
 struct FixedSizeAllocatorInfo {
@@ -43,9 +42,6 @@ struct IndexBufferInfo {
 	IndexBufferInfo(shared_ptr<FixedSizeBuffer> buffer_p, const idx_t allocation_size)
 	    : buffer(std::move(buffer_p)), allocation_size(allocation_size) {
 	}
-
-	//! Pins the buffer and returns a handle to its memory (offset 0).
-	SegmentHandle Pin() const;
 
 	shared_ptr<FixedSizeBuffer> buffer;
 	idx_t allocation_size;

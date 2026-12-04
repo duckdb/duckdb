@@ -390,10 +390,10 @@ void SerializeIndex(AttachedDatabase &db, WriteAheadLogSerializer &serializer, T
 	serializer.WriteProperty(102, "index_storage_info", *info);
 	serializer.WriteList(103, "index_storage", info->buffers.size(), [&](Serializer::List &list, idx_t i) {
 		auto &buffers = info->buffers[i];
-		for (auto &buffer : buffers) {
+		for (auto &buffer_info : buffers) {
 			// Pin the buffer while writing it.
-			auto handle = buffer.Pin();
-			list.WriteElement(handle.GetPtr(), buffer.allocation_size);
+			SegmentHandle handle(*buffer_info.buffer, 0);
+			list.WriteElement(handle.GetPtr(), buffer_info.allocation_size);
 		}
 	});
 }
