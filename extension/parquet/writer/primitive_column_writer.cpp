@@ -557,13 +557,13 @@ void PrimitiveColumnWriter::FinalizeWrite(ColumnWriterState &state_p) {
 		FinalizePageIndex(state, page_index);
 		writer.BufferPageIndex(state.col_idx, std::move(page_index));
 	}
-	if (state.bloom_filter && !HasDictionary(state) &&
-	    state.bloom_filter->Get()->GetLength() * MIN_COMPRESSED_TO_FILTER_RATIO >
-	        NumericCast<idx_t>(column_chunk.meta_data.total_compressed_size)) {
+	const bool fallback = state.bloom_filter && !HasDictionary(state);
+	if (fallback && state.bloom_filter->Get()->GetLength() * MIN_COMPRESSED_TO_FILTER_RATIO >
+	                    NumericCast<idx_t>(column_chunk.meta_data.total_compressed_size)) {
 		state.bloom_filter.reset();
 	}
 	if (state.bloom_filter) {
-		writer.BufferBloomFilter(state.col_idx, std::move(state.bloom_filter));
+		writer.BufferBloomFilter(state.col_idx, std::move(state.bloom_filter), fallback);
 	}
 	// finalize the stats
 	writer.FlushColumnStats(state.col_idx, column_chunk, state.stats_state.get());
