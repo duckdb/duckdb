@@ -14,10 +14,11 @@ namespace duckdb {
 
 bool TypeExpression::IsSQLType(LogicalTypeId id) {
 	static const std::bitset<256> admitted_ids = [] {
-		// TYPE has SQL syntax but is not included in AllTypes.
+		// TYPE and NUMERIC have SQL syntax but are not included in AllTypes.
 		std::bitset<256> ids;
 		ids.set(static_cast<uint8_t>(LogicalTypeId::SQLNULL));
 		ids.set(static_cast<uint8_t>(LogicalTypeId::TYPE));
+		ids.set(static_cast<uint8_t>(LogicalTypeId::NUMERIC));
 		for (auto &type : LogicalType::AllTypes()) {
 			ids.set(static_cast<uint8_t>(type.id()));
 		}
@@ -276,6 +277,8 @@ const char *BuiltinTypeName(LogicalTypeId id) {
 		return "MAP";
 	case LogicalTypeId::UNION:
 		return "UNION";
+	case LogicalTypeId::NUMERIC:
+		return "NUMERIC";
 	default:
 		return nullptr;
 	}
