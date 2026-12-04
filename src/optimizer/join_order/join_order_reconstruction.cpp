@@ -31,16 +31,24 @@ static unique_ptr<LogicalOperator> PushFilter(unique_ptr<LogicalOperator> node, 
 enum class JoinFilterTarget { RESIDUAL_ON, RESIDUAL_FILTER, FILTER, CONDITION, INVERTED_CONDITION };
 
 struct JoinFilterPlacement {
+public:
 	reference<FilterInfo> filter;
 	JoinFilterTarget target;
 };
 
 struct QueryGraphManager::JoinReconstructionStep {
+public:
 	explicit JoinReconstructionStep(DPJoinNode &node) : node(node) {
 	}
 
+public:
+	unique_ptr<LogicalOperator> ApplyFilters(unique_ptr<LogicalOperator> result_operator);
+
+public:
+	//! Selected node and its ordered, already-decided predicate placements.
 	reference<DPJoinNode> node;
 	vector<JoinFilterPlacement> filters;
+
 	//! Present only when a separate FILTER needs the underlying operator's earlier estimate.
 	optional_idx before_filters;
 };
@@ -49,7 +57,7 @@ static unique_ptr<LogicalOperator> ExtractJoinRelation(unique_ptr<SingleJoinRela
 	auto &children = rel->parent->children;
 	for (idx_t i = 0; i < children.size(); i++) {
 		if (children[i].get() == &rel->op) {
-			// found it! take ownership o/**/f it from the parent
+			// found it! take ownership of it from the parent
 			auto result = std::move(children[i]);
 			children.erase_at(i);
 			return result;
@@ -83,23 +91,11 @@ void QueryGraphManager::ClearExtractedExpressions() {
 	inner_predicate_occurrences.clear();
 }
 
-vector<reference<FilterInfo>> QueryGraphManager::GetPendingFilters(JoinRelationSet &root) const {
+vector<reference<FilterInfo>> QueryGraphManager::GetPendingFilters(const vector<JoinReconstructionStep> &steps) const {
 	vector<bool> assigned(filters_and_bindings.size(), false);
-	vector<reference<JoinRelationSet>> pending {root};
-	while (!pending.empty()) {
-		auto &set = pending.back().get();
-		pending.pop_back();
-		auto entry = plans->find(set);
-		if (entry == plans->end()) {
-			throw InternalException("Join Order Optimizer Error: No full plan was created");
-		}
-		auto &node = *entry->second;
-		for (auto &predicate : node.predicates) {
+	for (auto &step : steps) {
+		for (auto &predicate : step.node.get().predicates) {
 			assigned[predicate.get().GetIndex()] = true;
-		}
-		if (!node.is_leaf) {
-			pending.push_back(node.left_set);
-			pending.push_back(node.right_set);
 		}
 	}
 	vector<reference<FilterInfo>> result;
@@ -155,30 +151,41 @@ RelationStats QueryGraphManager::ApplyAncestorStats(const vector<reference<Logic
 	return stats;
 }
 
-void QueryGraphManager::UpdateRetainedEstimates(CardinalityEstimator &estimator, LogicalOperator &plan,
-                                                const vector<reference<LogicalOperator>> &ancestors) {
-	struct RetainedStep {
+struct QueryGraphManager::RetainedPlan {
+public:
+	struct Step {
 		reference<LogicalOperator> op;
 		reference<JoinRelationSet> set;
+		//! This subtree occupies [subtree_begin, this step] in postorder.
 		idx_t subtree_begin;
 	};
-	struct Traversal {
-		reference<LogicalOperator> op;
-		optional_idx subtree_begin;
-	};
+
 	struct PredicateOwner {
 		idx_t predicate;
 		idx_t step;
+	};
+
+public:
+	//! Postorder steps and the original occurrences of normalized predicates.
+	vector<Step> steps;
+	vector<PredicateOwner> owners;
+};
+
+QueryGraphManager::RetainedPlan QueryGraphManager::CollectRetainedPlan(LogicalOperator &plan) {
+	struct Traversal {
+		reference<LogicalOperator> op;
+		optional_idx subtree_begin;
 	};
 	reference_map_t<LogicalOperator, reference<JoinRelationSet>> inputs;
 	for (idx_t i = 0; i < relation_manager.NumRelations(); i++) {
 		auto relation = RelationIndex(i);
 		inputs.emplace(relation_manager.GetRelation(relation).op, set_manager.GetJoinRelation(relation));
 	}
-	vector<RetainedStep> steps;
+	RetainedPlan result;
+	auto &steps = result.steps;
+	auto &owners = result.owners;
 	vector<Traversal> pending {{plan, {}}};
 	vector<reference<JoinRelationSet>> child_sets;
-	vector<PredicateOwner> owners;
 	while (!pending.empty()) {
 		auto &frame = pending.back();
 		auto &op = frame.op.get();
@@ -227,8 +234,49 @@ void QueryGraphManager::UpdateRetainedEstimates(CardinalityEstimator &estimator,
 		steps.push_back({op, *set, begin});
 	}
 	D_ASSERT(child_sets.size() == 1);
+	return result;
+}
+
+CardinalityStage QueryGraphManager::GetRetainedStage(const RetainedPlan &retained, idx_t step_index,
+                                                     CardinalityEstimator &estimator) {
+	auto &steps = retained.steps;
+	auto &owners = retained.owners;
+	auto &step = steps[step_index];
+	CardinalityStage stage;
+	unordered_set<idx_t> applied;
+	for (auto &owner : owners) {
+		auto &filter = *filters_and_bindings[owner.predicate];
+		if (owner.step >= step.subtree_begin && owner.step <= step_index) {
+			applied.insert(owner.predicate);
+			if ((filter.must_remain_at_root || filter.set.get().Empty()) &&
+			    steps[owner.step].set.get().count < relation_manager.NumRelations()) {
+				stage.predicate_scopes[owner.predicate].push_back(steps[owner.step].set);
+			}
+			continue;
+		}
+		// An ancestor ON condition can reference only a subset of that join's inputs.
+		// Defer it where it would otherwise apply; unrelated future join predicates
+		// retain the canonical region's domain policy.
+		if (owner.step > step_index && steps[owner.step].subtree_begin <= step_index &&
+		    !operator_costing_predicates.count(owner.predicate) &&
+		    (steps[owner.step].op.get().type == LogicalOperatorType::LOGICAL_FILTER ||
+		     estimator.IsFilterApplicable(filter, step.set))) {
+			stage.deferred_filters.insert(owner.predicate);
+		}
+	}
+	// An outer duplicate cannot defer an occurrence already evaluated in this subtree.
+	for (auto index : applied) {
+		stage.deferred_filters.erase(index);
+	}
+	return stage;
+}
+
+void QueryGraphManager::UpdateRetainedEstimates(CardinalityEstimator &estimator, LogicalOperator &plan,
+                                                const vector<reference<LogicalOperator>> &ancestors) {
+	auto retained = CollectRetainedPlan(plan);
+	auto &steps = retained.steps;
 	optional<vector<RelationStats>> original_inputs;
-	optional_ptr<RetainedStep> join_root;
+	optional_ptr<RetainedPlan::Step> join_root;
 	reference_set_t<LogicalOperator> ancestor_set;
 	for (auto &op : ancestors) {
 		ancestor_set.insert(op);
@@ -236,32 +284,7 @@ void QueryGraphManager::UpdateRetainedEstimates(CardinalityEstimator &estimator,
 	for (idx_t step_index = 0; step_index < steps.size(); step_index++) {
 		auto &step = steps[step_index];
 		auto &op = step.op.get();
-		CardinalityStage stage;
-		unordered_set<idx_t> applied;
-		for (auto &owner : owners) {
-			auto &filter = *filters_and_bindings[owner.predicate];
-			if (owner.step >= step.subtree_begin && owner.step <= step_index) {
-				applied.insert(owner.predicate);
-				if ((filter.must_remain_at_root || filter.set.get().Empty()) &&
-				    steps[owner.step].set.get().count < relation_manager.NumRelations()) {
-					stage.predicate_scopes[owner.predicate].push_back(steps[owner.step].set);
-				}
-				continue;
-			}
-			// An ancestor ON condition can reference only a subset of that join's inputs.
-			// Defer it where it would otherwise apply; unrelated future join predicates
-			// retain the canonical region's domain policy.
-			if (owner.step > step_index && steps[owner.step].subtree_begin <= step_index &&
-			    !operator_costing_predicates.count(owner.predicate) &&
-			    (steps[owner.step].op.get().type == LogicalOperatorType::LOGICAL_FILTER ||
-			     estimator.IsFilterApplicable(filter, step.set))) {
-				stage.deferred_filters.insert(owner.predicate);
-			}
-		}
-		// An outer duplicate cannot defer an occurrence already evaluated in this subtree.
-		for (auto index : applied) {
-			stage.deferred_filters.erase(index);
-		}
+		auto stage = GetRetainedStage(retained, step_index, estimator);
 		if (!stage.Empty() && !original_inputs) {
 			original_inputs = relation_manager.GetRelationStats();
 		}
@@ -443,6 +466,14 @@ static void OrientInnerConditions(RelationManager &relation_manager, JoinRelatio
 
 vector<QueryGraphManager::JoinReconstructionStep>
 QueryGraphManager::PlanReconstruction(JoinRelationSet &set, CardinalityEstimator &estimator) {
+	auto steps = CollectReconstructionSteps(set);
+	AssignPendingFilters(steps);
+	EstimateReconstructionStages(steps, estimator);
+	return steps;
+}
+
+vector<QueryGraphManager::JoinReconstructionStep>
+QueryGraphManager::CollectReconstructionSteps(JoinRelationSet &set) const {
 	enum class TraversalStage { CHILDREN, NODE };
 	struct JoinTraversal {
 		reference<DPJoinNode> node;
@@ -470,7 +501,11 @@ QueryGraphManager::PlanReconstruction(JoinRelationSet &set, CardinalityEstimator
 		pending.pop_back();
 		steps.emplace_back(node);
 	}
-	auto pending_filters = GetPendingFilters(set);
+	return steps;
+}
+
+void QueryGraphManager::AssignPendingFilters(vector<JoinReconstructionStep> &steps) {
+	auto pending_filters = GetPendingFilters(steps);
 	unordered_set<idx_t> placed;
 	for (auto &step : steps) {
 		auto &node = step.node.get();
@@ -526,6 +561,10 @@ QueryGraphManager::PlanReconstruction(JoinRelationSet &set, CardinalityEstimator
 			steps.back().filters.push_back({filter, JoinFilterTarget::FILTER});
 		}
 	}
+}
+
+void QueryGraphManager::EstimateReconstructionStages(vector<JoinReconstructionStep> &steps,
+                                                     CardinalityEstimator &estimator) {
 	optional<vector<RelationStats>> original_inputs;
 	for (auto &step : steps) {
 		CardinalityStage stage;
@@ -545,7 +584,6 @@ QueryGraphManager::PlanReconstruction(JoinRelationSet &set, CardinalityEstimator
 		D_ASSERT(stats);
 		step.before_filters = optional_idx(stats->GetCardinalityForPlan());
 	}
-	return steps;
 }
 
 GenerateJoinRelation QueryGraphManager::GenerateJoins(vector<unique_ptr<LogicalOperator>> &extracted_relations,
@@ -560,143 +598,124 @@ GenerateJoinRelation QueryGraphManager::GenerateJoins(vector<unique_ptr<LogicalO
 	return std::move(children.back());
 }
 
-GenerateJoinRelation QueryGraphManager::ReconstructJoinNode(JoinReconstructionStep &step,
-                                                            vector<unique_ptr<LogicalOperator>> &extracted_relations,
-                                                            vector<GenerateJoinRelation> &children,
-                                                            CardinalityEstimator &estimator) {
-	auto &node = step.node.get();
-	optional_ptr<JoinRelationSet> result_relation;
-	unique_ptr<LogicalOperator> result_operator;
-	optional<RelationStats> result_stats;
-
-	if (!node.is_leaf) {
-		D_ASSERT(children.size() >= 2);
-		auto right = std::move(children.back());
-		children.pop_back();
-		auto left = std::move(children.back());
-		children.pop_back();
-		auto descriptor = node.join_operator;
-		if (descriptor) {
-			D_ASSERT(descriptor->type == JoinOrderOperatorType::CROSS_PRODUCT ||
-			         JoinOrderConflictDetector::MustApplyAsOperator(*descriptor));
-			bool direct;
-			bool inverted;
-			if (descriptor->type == JoinOrderOperatorType::CROSS_PRODUCT) {
-				direct = JoinRelationSet::Intersects(*left.set, descriptor->left_relations) &&
-				         JoinRelationSet::Intersects(*right.set, descriptor->right_relations);
-				inverted = JoinRelationSet::Intersects(*left.set, descriptor->right_relations) &&
-				           JoinRelationSet::Intersects(*right.set, descriptor->left_relations);
-			} else {
-				direct = JoinRelationSet::IsSubset(*left.set, descriptor->left_total_set) &&
-				         JoinRelationSet::IsSubset(*right.set, descriptor->right_total_set);
-				inverted = JoinOrderConflictDetector::IsCommutative(descriptor->type) &&
-				           JoinRelationSet::IsSubset(*left.set, descriptor->right_total_set) &&
-				           JoinRelationSet::IsSubset(*right.set, descriptor->left_total_set);
-			}
-			if (!direct && !inverted) {
-				throw InternalException("Could not orient operator occurrence %llu in reconstructed join tree",
-				                        descriptor->index);
-			}
-			if (descriptor->type != JoinOrderOperatorType::CROSS_PRODUCT &&
-			    !reconstructed_operators.insert(descriptor->index).second) {
-				throw InternalException("Operator occurrence %llu was reconstructed more than once", descriptor->index);
-			}
-			for (auto predicate_index : descriptor->costing_predicate_indices) {
-				auto &filter = filters_and_bindings.at(predicate_index);
-				if (!filter->filter) {
-					throw InternalException("Cost predicate %llu was consumed before operator occurrence %llu",
-					                        predicate_index, descriptor->index);
-				}
-				filter->filter.reset();
-			}
-			if (descriptor->type == JoinOrderOperatorType::CROSS_PRODUCT) {
-				result_operator = LogicalCrossProduct::Create(std::move(left.op), std::move(right.op));
-			} else {
-				auto join = make_uniq<LogicalComparisonJoin>(GetJoinType(descriptor->type));
-				join->mark_index = descriptor->mark_index;
-				join->mark_types = std::move(descriptor->mark_types);
-				join->children.push_back(std::move(left.op));
-				join->children.push_back(std::move(right.op));
-				join->conditions = std::move(descriptor->conditions);
-				if (descriptor->type == JoinOrderOperatorType::INNER) {
-					OrientInnerConditions(relation_manager, set_manager, join->conditions, *left.set, *right.set);
-				}
-				if (join->conditions.empty()) {
-					throw InternalException("Operator occurrence %llu has no conditions", descriptor->index);
-				}
-				result_operator = std::move(join);
-			}
-		} else if (node.predicates.empty()) {
-			// no filters, create a cross product
-			result_operator = LogicalCrossProduct::Create(std::move(left.op), std::move(right.op));
-		} else {
-			// we have filters, create a join node
-			auto join = make_uniq<LogicalComparisonJoin>(JoinType::INNER);
-			// Here we optimize build side probe side. Our build side is the right side
-			// So the right plans should have lower cardinalities.
-			join->children.push_back(std::move(left.op));
-			join->children.push_back(std::move(right.op));
-
-			// set the join conditions from the join node
-			for (auto predicate_ref : node.predicates) {
-				auto f = &predicate_ref.get().GetFilter();
-				// extract the filter from the operator it originally belonged to
-				auto &filter_and_binding = filters_and_bindings.at(f->filter_index);
-				D_ASSERT(filter_and_binding->filter);
-				// now create the actual join condition
-				D_ASSERT((JoinRelationSet::IsSubset(*left.set, *f->left_set) &&
-				          JoinRelationSet::IsSubset(*right.set, *f->right_set)) ||
-				         (JoinRelationSet::IsSubset(*left.set, *f->right_set) &&
-				          JoinRelationSet::IsSubset(*right.set, *f->left_set)));
-
-				bool invert_children = !JoinRelationSet::IsSubset(*left.set, *f->left_set);
-
-				// If the left and right set are inverted for LEFT/SEMI/ANTI joins then swap them back
-				// and set invert = false. This is to preserve left/rightedness of relations
-				if (invert_children && (f->join_type == JoinType::LEFT || f->join_type == JoinType::SEMI ||
-				                        f->join_type == JoinType::ANTI)) {
-					std::swap(join->children[0], join->children[1]);
-					std::swap(left, right);
-					invert_children = false;
-				}
-				auto condition = std::move(filter_and_binding->filter);
-				if (BoundComparisonExpression::IsComparison(*condition)) {
-					auto invert = ShouldInvertJoinCondition(set_manager, left, right, *f, invert_children);
-					auto cond = MaybeInvertConditions(std::move(condition), invert);
-					join->conditions.push_back(std::move(cond));
-				} else if (condition->GetExpressionClass() == ExpressionClass::BOUND_CONJUNCTION) {
-					auto &conjunction = condition->Cast<BoundConjunctionExpression>();
-					for (auto &child : conjunction.GetChildrenMutable()) {
-						D_ASSERT(BoundComparisonExpression::IsComparison(*child));
-						auto cond = MaybeInvertConditions(std::move(child), invert_children);
-						join->conditions.push_back(std::move(cond));
-					}
-				}
-			}
-			D_ASSERT(!join->conditions.empty());
-			result_operator = std::move(join);
-		}
-		result_relation = &set_manager.Union(*left.set, *right.set);
+unique_ptr<LogicalOperator> QueryGraphManager::ReconstructOperatorOccurrence(JoinOrderOperator &descriptor,
+                                                                             GenerateJoinRelation &left,
+                                                                             GenerateJoinRelation &right) {
+	D_ASSERT(descriptor.type == JoinOrderOperatorType::CROSS_PRODUCT ||
+	         JoinOrderConflictDetector::MustApplyAsOperator(descriptor));
+	bool direct;
+	bool inverted;
+	if (descriptor.type == JoinOrderOperatorType::CROSS_PRODUCT) {
+		direct = JoinRelationSet::Intersects(*left.set, descriptor.left_relations) &&
+		         JoinRelationSet::Intersects(*right.set, descriptor.right_relations);
+		inverted = JoinRelationSet::Intersects(*left.set, descriptor.right_relations) &&
+		           JoinRelationSet::Intersects(*right.set, descriptor.left_relations);
 	} else {
-		// base node, get the entry from the list of extracted relations
-		D_ASSERT(node.set.count == 1);
-		D_ASSERT(extracted_relations[node.set.relations[0].index]);
-		result_relation = &node.set;
-		result_operator = std::move(extracted_relations[result_relation->relations[0].index]);
+		direct = JoinRelationSet::IsSubset(*left.set, descriptor.left_total_set) &&
+		         JoinRelationSet::IsSubset(*right.set, descriptor.right_total_set);
+		inverted = JoinOrderConflictDetector::IsCommutative(descriptor.type) &&
+		           JoinRelationSet::IsSubset(*left.set, descriptor.right_total_set) &&
+		           JoinRelationSet::IsSubset(*right.set, descriptor.left_total_set);
 	}
+	if (!direct && !inverted) {
+		throw InternalException("Could not orient operator occurrence %llu in reconstructed join tree",
+		                        descriptor.index);
+	}
+	if (descriptor.type != JoinOrderOperatorType::CROSS_PRODUCT &&
+	    !reconstructed_operators.insert(descriptor.index).second) {
+		throw InternalException("Operator occurrence %llu was reconstructed more than once", descriptor.index);
+	}
+	for (auto predicate_index : descriptor.costing_predicate_indices) {
+		auto &filter = filters_and_bindings.at(predicate_index);
+		if (!filter->filter) {
+			throw InternalException("Cost predicate %llu was consumed before operator occurrence %llu", predicate_index,
+			                        descriptor.index);
+		}
+		filter->filter.reset();
+	}
+	if (descriptor.type == JoinOrderOperatorType::CROSS_PRODUCT) {
+		return LogicalCrossProduct::Create(std::move(left.op), std::move(right.op));
+	} else {
+		auto join = make_uniq<LogicalComparisonJoin>(GetJoinType(descriptor.type));
+		join->mark_index = descriptor.mark_index;
+		join->mark_types = std::move(descriptor.mark_types);
+		join->children.push_back(std::move(left.op));
+		join->children.push_back(std::move(right.op));
+		join->conditions = std::move(descriptor.conditions);
+		if (descriptor.type == JoinOrderOperatorType::INNER) {
+			OrientInnerConditions(relation_manager, set_manager, join->conditions, *left.set, *right.set);
+		}
+		if (join->conditions.empty()) {
+			throw InternalException("Operator occurrence %llu has no conditions", descriptor.index);
+		}
+		return std::move(join);
+	}
+}
 
-	if (step.before_filters.IsValid()) {
-		result_operator->SetEstimatedCardinality(step.before_filters.GetIndex());
+unique_ptr<LogicalOperator> QueryGraphManager::ReconstructPredicateJoin(DPJoinNode &node, GenerateJoinRelation &left,
+                                                                        GenerateJoinRelation &right) {
+	// we have filters, create a join node
+	auto join = make_uniq<LogicalComparisonJoin>(JoinType::INNER);
+	// Here we optimize build side probe side. Our build side is the right side
+	// So the right plans should have lower cardinalities.
+	join->children.push_back(std::move(left.op));
+	join->children.push_back(std::move(right.op));
+
+	// set the join conditions from the join node
+	for (auto predicate_ref : node.predicates) {
+		auto f = &predicate_ref.get().GetFilter();
+		// extract the filter from the operator it originally belonged to
+		auto &filter_and_binding = filters_and_bindings.at(f->filter_index);
+		D_ASSERT(filter_and_binding->filter);
+		// now create the actual join condition
+		D_ASSERT((JoinRelationSet::IsSubset(*left.set, *f->left_set) &&
+		          JoinRelationSet::IsSubset(*right.set, *f->right_set)) ||
+		         (JoinRelationSet::IsSubset(*left.set, *f->right_set) &&
+		          JoinRelationSet::IsSubset(*right.set, *f->left_set)));
+
+		bool invert_children = !JoinRelationSet::IsSubset(*left.set, *f->left_set);
+
+		// If the left and right set are inverted for LEFT/SEMI/ANTI joins then swap them back
+		// and set invert = false. This is to preserve left/rightedness of relations
+		if (invert_children &&
+		    (f->join_type == JoinType::LEFT || f->join_type == JoinType::SEMI || f->join_type == JoinType::ANTI)) {
+			std::swap(join->children[0], join->children[1]);
+			std::swap(left, right);
+			invert_children = false;
+		}
+		auto condition = std::move(filter_and_binding->filter);
+		if (BoundComparisonExpression::IsComparison(*condition)) {
+			auto invert = ShouldInvertJoinCondition(set_manager, left, right, *f, invert_children);
+			auto cond = MaybeInvertConditions(std::move(condition), invert);
+			join->conditions.push_back(std::move(cond));
+		} else if (condition->GetExpressionClass() == ExpressionClass::BOUND_CONJUNCTION) {
+			auto &conjunction = condition->Cast<BoundConjunctionExpression>();
+			for (auto &child : conjunction.GetChildrenMutable()) {
+				D_ASSERT(BoundComparisonExpression::IsComparison(*child));
+				auto cond = MaybeInvertConditions(std::move(child), invert_children);
+				join->conditions.push_back(std::move(cond));
+			}
+		}
+	}
+	D_ASSERT(!join->conditions.empty());
+	return std::move(join);
+}
+
+unique_ptr<LogicalOperator>
+QueryGraphManager::JoinReconstructionStep::ApplyFilters(unique_ptr<LogicalOperator> result_operator) {
+	if (before_filters.IsValid()) {
+		result_operator->SetEstimatedCardinality(before_filters.GetIndex());
 	}
 	vector<unique_ptr<Expression>> residuals;
 	optional<JoinFilterTarget> residual_target;
 	idx_t placement_index = 0;
-	while (placement_index < step.filters.size()) {
-		auto &placement = step.filters[placement_index];
+	while (placement_index < filters.size()) {
+		auto &placement = filters[placement_index];
 		if (placement.target != JoinFilterTarget::RESIDUAL_ON &&
 		    placement.target != JoinFilterTarget::RESIDUAL_FILTER) {
 			break;
 		}
+		D_ASSERT(!residual_target || *residual_target == placement.target);
 		residual_target = placement.target;
 		residuals.push_back(std::move(placement.filter.get().filter));
 		placement_index++;
@@ -713,8 +732,8 @@ GenerateJoinRelation QueryGraphManager::ReconstructJoinNode(JoinReconstructionSt
 			result_operator = PushFilter(std::move(result_operator), std::move(combined));
 		}
 	}
-	for (; placement_index < step.filters.size(); placement_index++) {
-		auto &placement = step.filters[placement_index];
+	for (; placement_index < filters.size(); placement_index++) {
+		auto &placement = filters[placement_index];
 		auto expression = std::move(placement.filter.get().filter);
 		D_ASSERT(expression);
 		if (placement.target == JoinFilterTarget::FILTER) {
@@ -734,8 +753,8 @@ GenerateJoinRelation QueryGraphManager::ReconstructJoinNode(JoinReconstructionSt
 			join->children.push_back(std::move(join_node->children[0]));
 			join->children.push_back(std::move(join_node->children[1]));
 			join->conditions.push_back(std::move(condition));
-			if (step.before_filters.IsValid()) {
-				join->SetEstimatedCardinality(step.before_filters.GetIndex());
+			if (before_filters.IsValid()) {
+				join->SetEstimatedCardinality(before_filters.GetIndex());
 			}
 			if (join_node == result_operator.get()) {
 				result_operator = std::move(join);
@@ -747,6 +766,43 @@ GenerateJoinRelation QueryGraphManager::ReconstructJoinNode(JoinReconstructionSt
 			join_node->Cast<LogicalComparisonJoin>().conditions.push_back(std::move(condition));
 		}
 	}
+	return result_operator;
+}
+
+GenerateJoinRelation QueryGraphManager::ReconstructJoinNode(JoinReconstructionStep &step,
+                                                            vector<unique_ptr<LogicalOperator>> &extracted_relations,
+                                                            vector<GenerateJoinRelation> &children,
+                                                            CardinalityEstimator &estimator) {
+	auto &node = step.node.get();
+	optional_ptr<JoinRelationSet> result_relation;
+	unique_ptr<LogicalOperator> result_operator;
+	optional<RelationStats> result_stats;
+
+	if (!node.is_leaf) {
+		D_ASSERT(children.size() >= 2);
+		auto right = std::move(children.back());
+		children.pop_back();
+		auto left = std::move(children.back());
+		children.pop_back();
+		auto descriptor = node.join_operator;
+		if (descriptor) {
+			result_operator = ReconstructOperatorOccurrence(*descriptor, left, right);
+		} else if (node.predicates.empty()) {
+			// no filters, create a cross product
+			result_operator = LogicalCrossProduct::Create(std::move(left.op), std::move(right.op));
+		} else {
+			result_operator = ReconstructPredicateJoin(node, left, right);
+		}
+		result_relation = &set_manager.Union(*left.set, *right.set);
+	} else {
+		// base node, get the entry from the list of extracted relations
+		D_ASSERT(node.set.count == 1);
+		D_ASSERT(extracted_relations[node.set.relations[0].index]);
+		result_relation = &node.set;
+		result_operator = std::move(extracted_relations[result_relation->relations[0].index]);
+	}
+
+	result_operator = step.ApplyFilters(std::move(result_operator));
 	result_stats = ProjectStats(estimator, node.set, result_operator->GetColumnBindings());
 	RelationStats output_stats;
 	if (result_stats) {

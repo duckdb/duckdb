@@ -28,6 +28,7 @@ public:
 	}
 
 public:
+	//! Predicates evaluated above the operator being annotated.
 	unordered_set<idx_t> deferred_filters;
 	//! Retained plans can evaluate unscoped predicates and barriers below the canonical region root.
 	unordered_map<idx_t, vector<reference<JoinRelationSet>>> predicate_scopes;
@@ -48,6 +49,7 @@ public:
 	CardinalityValue EstimateCardinalityForCost(JoinRelationSet &set);
 	//! Project immutable region statistics, independently of the selected physical split.
 	optional<RelationStats> ProjectStats(JoinRelationSet &set, const vector<ColumnBinding> &bindings);
+
 	//! Estimate one selected stage from original inputs and its predicate placement.
 	//! Expressions and original operator conditions must remain alive for this call.
 	optional<RelationStats> ProjectStageStats(JoinRelationSet &set, const vector<ColumnBinding> &bindings,
