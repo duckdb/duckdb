@@ -177,7 +177,7 @@ SELECT json_deep_merge(NULL, '{"b":2}', '{"c":3}')
 query T
 SELECT json_deep_merge('{"a":1}', NULL, '{"c":3}')
 ----
-{"c":3}
+NULL
 
 query T
 SELECT json_deep_merge('{"a":1}', '{"b":2}', NULL)
@@ -292,11 +292,11 @@ SELECT json_deep_merge('{"a":1}', 'null', '{"b":2}')
 ----
 {"a":1,"b":2}
 
-# SQL NULL = reset to NULL, then next arg replaces
+# SQL NULL = result is NULL, even if more args follow
 query T
 SELECT json_deep_merge('{"a":1}', NULL, '{"b":2}')
 ----
-{"b":2}
+NULL
 
 # Constant vector test (verifies AllConstant path)
 query T

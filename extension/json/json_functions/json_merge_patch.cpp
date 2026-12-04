@@ -99,11 +99,17 @@ static void MergePatchFunction(DataChunk &args, ExpressionState &state, Vector &
 
 	// Read the next json args one by one and merge them into the first json arg
 	auto patches = JSONCommon::AllocateArray<yyjson_mut_val *>(alc, count);
+	// A NULL patch makes the result NULL, even if more patches follow
+	auto null_patch = JSONCommon::AllocateArray<bool>(alc, count);
+	std::fill_n(null_patch, count, false);
 	for (idx_t arg_idx = 1; arg_idx < args.data.size(); arg_idx++) {
 		ReadObjects(doc, args.data[arg_idx], patches);
 		for (idx_t i = 0; i < count; i++) {
+			if (null_patch[i]) {
+				continue;
+			}
 			if (patches[i] == nullptr) {
-				// Next json arg is NULL, obj becomes NULL
+				null_patch[i] = true;
 				origs[i] = nullptr;
 			} else if (origs[i] == nullptr) {
 				// Current obj is NULL, obj becomes next json arg
