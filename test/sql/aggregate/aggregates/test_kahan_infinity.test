@@ -1,0 +1,62 @@
+# name: test/sql/aggregate/aggregates/test_kahan_infinity.test
+# description: fsum/favg return +-inf instead of NaN for infinite inputs, including combined states
+# group: [aggregates]
+
+# a single infinite value, all aliases
+query IIII
+SELECT fsum(v), favg(v), kahan_sum(v), sumkahan(v) FROM (VALUES ('-inf'::DOUBLE)) t(v);
+----
+-inf	-inf	-inf	-inf
+
+# infinities of the same sign do not cancel
+query II
+SELECT fsum(v), favg(v) FROM (VALUES ('inf'::DOUBLE), ('inf'::DOUBLE)) t(v);
+----
+inf	inf
+
+# NULLs are skipped, an infinite value stays infinite
+query II
+SELECT fsum(v), favg(v) FROM (VALUES (NULL::DOUBLE), ('-inf'::DOUBLE), (NULL)) t(v);
+----
+-inf	-inf
+
+# grouped aggregation: an infinite value in one group does not affect the others
+query III
+SELECT g, fsum(v), favg(v) FROM (
+	VALUES (1, 'inf'::DOUBLE), (1, -5.0), (2, '-inf'::DOUBLE), (2, NULL), (2, '-inf'::DOUBLE), (3, 1.0), (3, 2.0)
+) t(g, v)
+GROUP BY g ORDER BY g;
+----
+1	inf	inf
+2	-inf	-inf
+3	3.0	1.5
+
+# combining states: window segment trees
+query II
+SELECT DISTINCT fsum(v) OVER w, favg(v) OVER w FROM (
+	SELECT i, CASE WHEN i = 999 THEN '-inf'::DOUBLE ELSE 1.0 END AS v FROM range(1000) r(i)
+) WINDOW w AS (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING);
+----
+-inf	-inf
+
+# combining states: parallel aggregation over many row groups
+statement ok
+SET threads=4;
+
+statement ok
+CREATE TABLE big AS
+SELECT i, i % 3 AS g, CASE WHEN i = 999999 THEN '-inf'::DOUBLE WHEN i = 1 THEN 'inf'::DOUBLE ELSE 1.0 END AS v
+FROM range(1000000) r(i);
+
+# exclude the +inf group
+query II
+SELECT fsum(v), favg(v) FROM big WHERE g <> 1;
+----
+-inf	-inf
+
+query III
+SELECT g, fsum(v), favg(v) FROM big GROUP BY g ORDER BY g;
+----
+0	-inf	-inf
+1	inf	inf
+2	333333.0	1.0
