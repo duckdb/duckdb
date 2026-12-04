@@ -1,3 +1,4 @@
+#include "duckdb/execution/executor.hpp"
 #include "json_reader.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/query_profiler.hpp"

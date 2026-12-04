@@ -17,6 +17,8 @@
 
 namespace duckdb {
 
+enum class ExtensionLoadResult : uint8_t;
+
 class Command;
 class LoopCommand;
 class SQLLogicParser;
