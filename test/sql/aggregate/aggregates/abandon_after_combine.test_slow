@@ -1,0 +1,31 @@
+# name: test/sql/aggregate/aggregates/abandon_after_combine.test_slow
+# description: After one input pipeline combines, the sink can't go external, so memory pressure must not make it abandon on every chunk
+# group: [aggregates]
+
+require skip_reload
+
+statement ok
+SET threads=4;
+
+statement ok
+SET memory_limit='1GB';
+
+statement ok
+SET operator_memory_limit='16MB';
+
+# the first UNION ALL branch combines at once; the second repeats 8000 groups across chunks plus a trickle of new ones
+query II
+SELECT count(*), sum(c) FROM (
+    SELECT g, count(*) AS c
+    FROM (
+        SELECT i AS g FROM range(10) t(i)
+        UNION ALL
+        SELECT CASE WHEN i % 16 = 0 THEN i ELSE i % 8000 END AS g FROM range(50000000) t(i)
+    )
+    GROUP BY g
+);
+----
+3132500	50000010
+
+statement ok
+RESET operator_memory_limit;
