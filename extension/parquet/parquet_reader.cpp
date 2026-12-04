@@ -8,6 +8,7 @@
 #include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/parallel/callback_async_task.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
+#include "duckdb/storage/block_allocator.hpp"
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/function/partition_stats.hpp"
 #include "parquet_types.h"
@@ -2747,6 +2748,24 @@ void ParquetReader::GetPartitionStats(const duckdb_parquet::FileMetaData &metada
 		offset += row_group.num_rows;
 		result.push_back(partition_stats);
 	}
+}
+
+optional_idx ParquetReader::GetScanAffinity(ParquetReaderScanState &state) {
+	auto &allocator = BlockAllocator::Get(buffer_manager.GetDatabase());
+	auto &transport = reinterpret_cast<ThriftFileTransport &>(*state.thrift_file_proto->getTransport());
+	vector<idx_t> weights(allocator.GetFallbackShardCount(), 0);
+	for (auto &head : transport.GetReadHeads()) {
+		head->AccumulateScanAffinity(allocator, weights);
+	}
+	optional_idx best;
+	idx_t best_weight = 0;
+	for (idx_t shard = 0; shard < weights.size(); shard++) {
+		if (weights[shard] > best_weight) {
+			best = shard;
+			best_weight = weights[shard];
+		}
+	}
+	return best;
 }
 
 // Pin resident read heads in [from, to), leaving other reads as async tasks.

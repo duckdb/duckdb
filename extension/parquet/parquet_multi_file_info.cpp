@@ -616,6 +616,10 @@ void ParquetReader::FinishFile(ClientContext &context, GlobalTableFunctionState 
 	gstate.row_group_index = 0;
 }
 
+optional_idx ParquetReader::GetScanAffinity(LocalTableFunctionState &lstate) {
+	return GetScanAffinity(lstate.Cast<ParquetReadLocalState>().scan_state);
+}
+
 AsyncResult ParquetReader::Scan(ClientContext &context, GlobalTableFunctionState &gstate_p,
                                 LocalTableFunctionState &local_state_p, DataChunk &chunk) {
 #ifdef DUCKDB_DEBUG_ASYNC_SINK_SOURCE

@@ -170,11 +170,14 @@ private:
 TEST_CASE("Read-ahead reports an async I/O failure instead of hanging or ending the scan early", "[api]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	const auto threads = GENERATE(1, 4);
+	REQUIRE_NO_FAIL(con.Query(StringUtil::Format("SET threads=%d", threads)));
 	REQUIRE_NO_FAIL(con.Query("SET async_threads=1"));
+	REQUIRE_NO_FAIL(con.Query("PRAGMA verify_parallelism"));
 	// a fixed depth has no memory governor, so the scan produces every job before it claims one and never parks
 	// on I/O that only the parked worker could run
 	REQUIRE_NO_FAIL(con.Query("SET read_ahead_depth=64"));
+	REQUIRE_NO_FAIL(con.Query("CALL enable_logging('ReadAheadBudget')"));
 
 	// a few MB per file, so row-group reads sit well away from the footer and cannot ride along with it
 	auto fault_fs = make_uniq<ReadAheadFaultFileSystem>();
@@ -212,4 +215,10 @@ TEST_CASE("Read-ahead reports an async I/O failure instead of hanging or ending 
 	REQUIRE(result->HasError());
 	REQUIRE(StringUtil::Contains(result->GetError(), "injected read-ahead I/O failure"));
 	blocker.Release();
+	if (threads > 1) {
+		auto budget =
+		    con.Query("SELECT count(*) > 0 AND bool_and(pending_bytes = 0) FROM duckdb_logs_parsed('ReadAheadBudget')");
+		REQUIRE_NO_FAIL(*budget);
+		CHECK(budget->GetValue(0, 0).GetValue<bool>());
+	}
 }

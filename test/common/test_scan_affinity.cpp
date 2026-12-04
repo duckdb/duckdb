@@ -451,29 +451,33 @@ TEST_CASE("Scan affinity releases its memory charge before producing more work",
 	REQUIRE_NO_FAIL(con.Query("CALL enable_logging('ReadAheadBudget')"));
 	auto scan = ScanReadAhead::Create(*con.context, ScanReadAheadPolicy::AFFINITY, true, 2, 2);
 	REQUIRE(scan);
+	const idx_t estimated_memory = GENERATE(idx_t(0), idx_t(16ULL * 1024 * 1024));
 	idx_t produced = 0;
 	auto produce = [&](AsyncResult &) -> duckdb::unique_ptr<ScanReadAheadJob> {
 		if (produced == 17) {
 			return nullptr;
 		}
 		auto job = make_uniq<ReadyTestJob>(produced++);
-		// An estimate above the memory budget must stop production until the first job is claimed.
-		job->memory_usage = job->batch_index == 0 ? 1ULL << 30 : 512;
+		// Either the completed job's charge or the prospective reader-state reservation must stop the batch.
+		// The latter must take effect even before the produced job reports its actual memory usage.
+		job->memory_usage = estimated_memory ? 0 : (job->batch_index == 0 ? 1ULL << 30 : 512);
 		return std::move(job);
 	};
 	TableFunctionInput input(nullptr, nullptr, nullptr);
 	for (idx_t i = 0; i < 17; i++) {
 		duckdb::unique_ptr<ScanReadAheadJob> job;
-		REQUIRE(scan->AcquireReadyJob(*con.context, input, produce, job, 0) == ScanReadAheadAcquire::ACQUIRED);
+		REQUIRE(scan->AcquireReadyJob(*con.context, input, produce, job, 0, estimated_memory) ==
+		        ScanReadAheadAcquire::ACQUIRED);
 		REQUIRE(job->batch_index == i);
 		if (i == 0) {
 			REQUIRE(produced == 1);
-		} else if (i == 1) {
+		} else if (i == 1 && !estimated_memory) {
 			REQUIRE(produced > 2);
 		}
 	}
 	duckdb::unique_ptr<ScanReadAheadJob> job;
-	REQUIRE(scan->AcquireReadyJob(*con.context, input, produce, job, 0) == ScanReadAheadAcquire::EXHAUSTED);
+	REQUIRE(scan->AcquireReadyJob(*con.context, input, produce, job, 0, estimated_memory) ==
+	        ScanReadAheadAcquire::EXHAUSTED);
 	scan->CancelAndDrain();
 	auto logs = con.Query("SELECT count(*) FROM duckdb_logs_parsed('ReadAheadBudget')");
 	REQUIRE_NO_FAIL(*logs);
@@ -510,6 +514,7 @@ TEST_CASE("Read-ahead charges resident and pending reads at admission", "[api][s
 	const auto prepared_bytes = GENERATE(idx_t(8), idx_t(32)) * mib;
 	const auto pending_bytes = 4 * mib;
 	const auto metadata_bytes = 2 * mib;
+	const auto estimated_memory = GENERATE(idx_t(0), idx_t(16)) * mib;
 	DuckDB db(nullptr);
 	Connection con(db);
 	ScanReadAhead scan(*con.context, policy, 4, make_uniq<ManagedAsyncMemoryGovernor>(con.context->GetContext()), true,
@@ -534,11 +539,11 @@ TEST_CASE("Read-ahead charges resident and pending reads at admission", "[api][s
 	duckdb::unique_ptr<ScanReadAheadJob> job;
 	const auto result = policy == ScanReadAheadPolicy::ORDERED
 	                        ? scan.AcquireJob(*con.context, input, produce, job)
-	                        : scan.AcquireReadyJob(*con.context, input, produce, job, 0);
+	                        : scan.AcquireReadyJob(*con.context, input, produce, job, 0, estimated_memory);
 	REQUIRE(result == ScanReadAheadAcquire::ACQUIRED);
 	const auto expected = policy == ScanReadAheadPolicy::ORDERED
 	                          ? MaxValue<idx_t>(16 * mib, prepared_bytes + pending_bytes)
-	                          : metadata_bytes + prepared_bytes + pending_bytes;
+	                          : MaxValue(metadata_bytes, estimated_memory) + prepared_bytes + pending_bytes;
 	REQUIRE(observed_charge == expected);
 	REQUIRE(job->budget_charge == 0);
 }
@@ -959,12 +964,18 @@ TEST_CASE("Scan affinity delivers every assignment from concurrent producers", "
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET async_threads=2"));
 	bool reads = false;
+	idx_t estimated_memory = 0;
 	SECTION("Cached assignments") {
 	}
 	SECTION("Immediate asynchronous completion") {
 		reads = true;
 	}
-	auto scan = ScanReadAhead::Create(*con.context, ScanReadAheadPolicy::AFFINITY, false, 3);
+	SECTION("Managed reader states") {
+		REQUIRE_NO_FAIL(con.Query("SET memory_limit='256MB'"));
+		estimated_memory = 16ULL * 1024 * 1024;
+		reads = true;
+	}
+	auto scan = ScanReadAhead::Create(*con.context, ScanReadAheadPolicy::AFFINITY, estimated_memory != 0, 3);
 	std::atomic<idx_t> next {0};
 	std::array<duckdb::vector<idx_t>, 4> received;
 	std::array<std::thread, 4> workers;
@@ -978,6 +989,7 @@ TEST_CASE("Scan affinity delivers every assignment from concurrent producers", "
 					return nullptr;
 				}
 				auto job = make_uniq<ReadyTestJob>(id);
+				job->memory_usage = estimated_memory;
 				auto ready = make_shared_ptr<std::atomic<bool>>(!reads);
 				job->on_ready = [id, ready]() {
 					if (!ready->load()) {
@@ -993,7 +1005,7 @@ TEST_CASE("Scan affinity delivers every assignment from concurrent producers", "
 			};
 			while (true) {
 				duckdb::unique_ptr<ScanReadAheadJob> job;
-				if (scan->AcquireReadyJob(*con.context, input, produce, job, worker % 3) ==
+				if (scan->AcquireReadyJob(*con.context, input, produce, job, worker % 3, estimated_memory) ==
 				    ScanReadAheadAcquire::EXHAUSTED) {
 					break;
 				}

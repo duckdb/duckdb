@@ -18,16 +18,30 @@ TEST_CASE("Test abandoning a streaming result mid-scan with read-ahead", "[api]"
 	REQUIRE_NO_FAIL(con.Query("COPY (SELECT range AS i FROM range(500000)) TO '" + file +
 	                          "' (FORMAT parquet, ROW_GROUP_SIZE 2048)"));
 	REQUIRE_NO_FAIL(con.Query("SET threads=4"));
+	REQUIRE_NO_FAIL(con.Query("SET async_threads=2"));
 	REQUIRE_NO_FAIL(con.Query("SET read_ahead_depth=1"));
+	REQUIRE_NO_FAIL(con.Query("SET cache_local_files=true"));
+	const auto unordered = GENERATE(false, true);
+	if (unordered) {
+		REQUIRE_NO_FAIL(con.Query("SET preserve_insertion_order=false"));
+	}
+	REQUIRE_NO_FAIL(con.Query("CALL enable_logging('ReadAheadBudget')"));
 
-	for (idx_t i = 0; i < 10; i++) {
+	for (idx_t i = 0; i < 5; i++) {
 		auto stream = OpenStream(con, "SELECT i FROM '" + file + "'");
 		// fetch a single chunk, then abandon the stream mid-scan
 		auto chunk = stream->Fetch();
 		REQUIRE(chunk);
 		stream.reset();
 		// cancelling the scan must not hang, and the connection must remain usable
-		auto result = con.Query("SELECT 42");
+		auto result = con.Query("SELECT sum(i) FROM '" + file + "'");
 		REQUIRE_NO_FAIL(*result);
+		CHECK(result->GetValue(0, 0).GetValue<int64_t>() == 124999750000);
+	}
+	if (unordered) {
+		auto budget =
+		    con.Query("SELECT count(*) > 0 AND bool_and(pending_bytes = 0) FROM duckdb_logs_parsed('ReadAheadBudget')");
+		REQUIRE_NO_FAIL(*budget);
+		CHECK(budget->GetValue(0, 0).GetValue<bool>());
 	}
 }
