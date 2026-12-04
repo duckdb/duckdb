@@ -1,0 +1,117 @@
+# name: test/optimizer/join_elimination_single_row_cross_product.test
+# description: Cross products with an unread single constant row are removed, and outer joins below them still are
+# group: [optimizer]
+
+statement ok
+SET profiling_renderer_settings = MAP {'operator_casing': 'upper'};
+
+statement ok
+create table a(ida int, valuea int);
+
+statement ok
+create table b(idb int, valueb int);
+
+statement ok
+insert into a values (1,1), (2,2), (1,1), (NULL, NULL), (3, NULL);
+
+statement ok
+insert into b values (1,1), (2,2), (3,3), (3,3), (NULL, NULL);
+
+# a LEFT join that never matches is planned as a cross product with a row of NULLs, which nothing reads
+query II
+explain select b.idb from b left join (select 1 as x) p on false;
+----
+physical_plan	<!REGEX>:.*CROSS_PRODUCT.*
+
+query I
+select b.idb from b left join (select 1 as x) p on false order by all;
+----
+1
+2
+3
+3
+NULL
+
+# a cross product with an unread one-row subquery
+query II
+explain select b.idb from b, (select 1 as x, 'y' as y) s;
+----
+physical_plan	<!REGEX>:.*CROSS_PRODUCT.*
+
+query I
+select count(*) from b, (select 1 as x, 'y' as y) s;
+----
+5
+
+# several of them
+query II
+explain select b.idb from b left join (select 1 as c1) j1 on false left join (select 1 as c2) j2 on false, (select 2 as c3) j3;
+----
+physical_plan	<!REGEX>:.*CROSS_PRODUCT.*
+
+# the single row is read: the cross product stays
+query II
+explain select b.idb, s.x from b, (select 1 as x) s;
+----
+physical_plan	<REGEX>:.*CROSS_PRODUCT.*
+
+query II
+select b.idb, s.x from b, (select 1 as x) s order by all;
+----
+1	1
+2	1
+3	1
+3	1
+NULL	1
+
+# the NULL column of the always-false LEFT JOIN is read: the cross product stays
+query II
+select b.idb, p.x from b left join (select 1 as x) p on false order by all;
+----
+1	NULL
+2	NULL
+3	NULL
+3	NULL
+NULL	NULL
+
+# more than one row: the cross product repeats rows and stays
+query II
+explain select b.idb from b, (select 1 as x union all select 2) s;
+----
+physical_plan	<REGEX>:.*CROSS_PRODUCT.*
+
+query I
+select count(*) from b, (select 1 as x union all select 2) s;
+----
+10
+
+# a GROUP BY that ignores duplicates still reaches an unread LEFT join below the removed cross product
+query II
+explain select b.idb from b left join a on b.idb = a.ida left join (select 1 as x) p on false group by b.idb;
+----
+physical_plan	<!REGEX>:.*(JOIN|CROSS_PRODUCT).*
+
+query I
+select b.idb from b left join a on b.idb = a.ida left join (select 1 as x) p on false group by b.idb order by all;
+----
+1
+2
+3
+NULL
+
+# with join elimination off, the plan keeps both
+statement ok
+SET disabled_optimizers = 'join_elimination';
+
+query II
+explain select b.idb from b left join a on b.idb = a.ida left join (select 1 as x) p on false group by b.idb;
+----
+physical_plan	<REGEX>:.*CROSS_PRODUCT.*
+
+query I
+select b.idb from b left join a on b.idb = a.ida left join (select 1 as x) p on false group by b.idb order by all;
+----
+1
+2
+3
+NULL
