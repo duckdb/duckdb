@@ -133,7 +133,8 @@ public:
 
 	void Fetch(TransactionData transaction, DataChunk &result, const vector<StorageIndex> &column_ids,
 	           const Vector &row_identifiers, idx_t fetch_count, ColumnFetchState &state);
-	//! Scans a contiguous row range [row_start, row_start + count) across row groups without vector alignment
+	//! Scans all physical rows in [row_start, row_start + count) across row groups without vector alignment.
+	//! Ignores insert/delete visibility; transaction is applied only to column updates.
 	void ScanRange(Context &context, TransactionData transaction, idx_t row_start, idx_t count,
 	               const vector<StorageIndex> &column_ids, const std::function<void(DataChunk &chunk)> &function);
 

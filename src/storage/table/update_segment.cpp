@@ -704,9 +704,14 @@ void UpdateSegment::FetchRangeInternal(optional_ptr<const SnapshotView> view, id
 		    vector_idx == end_vector ? end_row - end_vector * STANDARD_VECTOR_SIZE : STANDARD_VECTOR_SIZE;
 		D_ASSERT(start_in_vector < end_in_vector);
 		D_ASSERT(end_in_vector > 0 && end_in_vector <= STANDARD_VECTOR_SIZE);
+		auto &info = UpdateInfo::Get(pin);
+		auto tuples = info.GetTuples();
+		if (info.N == 0 || tuples[info.N - 1] < start_in_vector || tuples[0] >= end_in_vector) {
+			continue;
+		}
 		idx_t vector_result_offset =
 		    result_offset + ((vector_idx * STANDARD_VECTOR_SIZE) + start_in_vector) - start_row;
-		fetch_range_function(view, UpdateInfo::Get(pin), start_in_vector, end_in_vector, vector_result_offset, result);
+		fetch_range_function(view, info, start_in_vector, end_in_vector, vector_result_offset, result);
 		AddStringHeapReference(*lock_handle, vector_idx, result);
 	}
 }

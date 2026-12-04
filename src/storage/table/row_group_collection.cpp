@@ -683,6 +683,7 @@ void RowGroupCollection::ScanRange(Context &context, TransactionData transaction
 		    column_ids[i].IsPushdownExtract()) {
 			throw InternalException("RowGroupCollection::ScanRange does not support virtual or pushdown-extract columns");
 		}
+		D_ASSERT(column_ids[i].GetPrimaryIndex() < types.size());
 		auto &col_type = types[column_ids[i].GetPrimaryIndex()];
 		scan_types.push_back(col_type);
 		column_scans.emplace_back(nullptr, context);
@@ -695,7 +696,7 @@ void RowGroupCollection::ScanRange(Context &context, TransactionData transaction
 
 	auto row_groups = GetRowGroups();
 	idx_t current_row = row_start;
-	const idx_t end = row_start + count;
+	idx_t remaining = count;
 	optional_ptr<SegmentNode<RowGroup>> rg_node;
 	{
 		idx_t segment_index;
@@ -706,7 +707,7 @@ void RowGroupCollection::ScanRange(Context &context, TransactionData transaction
 		rg_node = row_groups->GetSegmentByIndex(l, UnsafeNumericCast<int64_t>(segment_index));
 	}
 	bool needs_reset = false;
-	while (current_row < end) {
+	while (remaining > 0) {
 		if (!rg_node) {
 			throw InternalException("RowGroupCollection::ScanRange: row %llu out of range", current_row);
 		}
@@ -718,8 +719,10 @@ void RowGroupCollection::ScanRange(Context &context, TransactionData transaction
 			                        rg_start);
 		}
 		idx_t rg_offset = current_row - rg_start;
-		const idx_t rg_end = MinValue<idx_t>(rg.count.load(), end - rg_start);
-		if (rg_offset < rg_end) {
+		const idx_t rg_count = rg.count.load();
+		if (rg_offset < rg_count) {
+			const idx_t rg_scan_count = MinValue<idx_t>(rg_count - rg_offset, remaining);
+			const idx_t rg_end = rg_offset + rg_scan_count;
 			for (idx_t i = 0; i < column_ids.size(); i++) {
 				auto &col_data = rg.GetColumn(column_ids[i]);
 				col_data.InitializeScanWithOffset(column_scans[i], rg_offset);
@@ -743,9 +746,10 @@ void RowGroupCollection::ScanRange(Context &context, TransactionData transaction
 				function(chunk);
 				rg_offset += scan_count;
 			}
-			current_row = rg_start + rg_end;
+			current_row += rg_scan_count;
+			remaining -= rg_scan_count;
 		}
-		if (current_row < end) {
+		if (remaining > 0) {
 			rg_node = row_groups->GetNextSegment(*rg_node);
 		}
 	}
