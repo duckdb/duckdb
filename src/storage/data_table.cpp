@@ -1240,8 +1240,7 @@ void DataTable::FinalizeAppend(DuckTransaction &transaction, TableAppendState &s
 	row_groups->FinalizeAppend(transaction, state);
 }
 
-void DataTable::ScanTableSegment(DuckTransaction &transaction, idx_t row_start, idx_t count,
-                                 const std::function<void(DataChunk &chunk)> &function) {
+void DataTable::ScanTableSegment(idx_t row_start, idx_t count, const std::function<void(DataChunk &chunk)> &function) {
 	if (count == 0) {
 		return;
 	}
@@ -1266,14 +1265,14 @@ void DataTable::WriteToLog(DuckTransaction &transaction, WriteAheadLog &log, idx
                            optional_ptr<StorageCommitState> commit_state) {
 	log.WriteSetTable(QualifiedName(info->GetSchemaPath(), info->GetTableName()));
 	if (!commit_state) {
-		ScanTableSegment(transaction, row_start, count, [&](DataChunk &chunk) { log.WriteInsert(chunk); });
+		ScanTableSegment(row_start, count, [&](DataChunk &chunk) { log.WriteInsert(chunk); });
 		return;
 	}
 
 	idx_t optimistic_count = 0;
 	auto entry = commit_state->GetRowGroupData(*this, row_start, optimistic_count);
 	if (!entry) {
-		ScanTableSegment(transaction, row_start, count, [&](DataChunk &chunk) { log.WriteInsert(chunk); });
+		ScanTableSegment(row_start, count, [&](DataChunk &chunk) { log.WriteInsert(chunk); });
 		return;
 	}
 
@@ -1293,7 +1292,7 @@ void DataTable::WriteToLog(DuckTransaction &transaction, WriteAheadLog &log, idx
 		return;
 	}
 
-	ScanTableSegment(transaction, row_start, count, [&](DataChunk &chunk) { log.WriteInsert(chunk); });
+	ScanTableSegment(row_start, count, [&](DataChunk &chunk) { log.WriteInsert(chunk); });
 }
 
 void DataTable::CommitAppend(transaction_t commit_id, idx_t row_start, idx_t count) {
@@ -1323,7 +1322,7 @@ void DataTable::RevertAppend(DuckTransaction &transaction, idx_t start_row, idx_
 		auto next_row_id = row_groups->GetNextRowId();
 		D_ASSERT(start_row <= next_row_id);
 		idx_t scan_count = MinValue<idx_t>(count, next_row_id - start_row);
-		ScanTableSegment(transaction, start_row, scan_count, [&](DataChunk &chunk) {
+		ScanTableSegment(start_row, scan_count, [&](DataChunk &chunk) {
 			auto row_id_writer = FlatVector::Writer<row_t>(row_identifiers, chunk.size());
 			for (idx_t i = 0; i < chunk.size(); i++) {
 				row_id_writer.WriteValue(NumericCast<row_t>(current_row_base + i));

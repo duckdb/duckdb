@@ -693,19 +693,25 @@ void RowGroupCollection::ScanRange(Context &context, TransactionData transaction
 	vector<ColumnScanState> column_scans;
 	column_scans.reserve(column_ids.size());
 	for (idx_t i = 0; i < column_ids.size(); i++) {
+		if (column_ids[i].IsRowIdColumn() || column_ids[i].IsRowNumberColumn() ||
+		    column_ids[i].IsPushdownExtract()) {
+			throw InternalException("RowGroupCollection::ScanRange does not support virtual or pushdown-extract columns");
+		}
 		auto &col_type = types[column_ids[i].GetPrimaryIndex()];
 		scan_types.push_back(col_type);
 		column_scans.emplace_back(nullptr, context);
 		column_scans.back().Initialize(context, col_type, column_ids[i], &scan_options);
 	}
 
+	const idx_t chunk_capacity = MinValue<idx_t>(count, STANDARD_VECTOR_SIZE);
 	DataChunk chunk;
-	chunk.Initialize(GetAllocator(), scan_types);
+	chunk.Initialize(GetAllocator(), scan_types, chunk_capacity);
 
 	auto row_groups = GetRowGroups();
 	idx_t current_row = row_start;
 	const idx_t end = row_start + count;
 	auto rg_node = row_groups->GetSegment(current_row);
+	bool needs_reset = false;
 	while (current_row < end) {
 		if (!rg_node) {
 			throw InternalException("RowGroupCollection::ScanRange: row %llu out of range", current_row);
@@ -713,6 +719,10 @@ void RowGroupCollection::ScanRange(Context &context, TransactionData transaction
 		auto rg_payload = rg_node->ReferenceNode();
 		auto &rg = *rg_payload;
 		const idx_t rg_start = rg_node->GetRowStart();
+		if (current_row < rg_start) {
+			throw InternalException("RowGroupCollection::ScanRange: row %llu before row group start %llu", current_row,
+			                        rg_start);
+		}
 		idx_t rg_offset = current_row - rg_start;
 		const idx_t rg_end = MinValue<idx_t>(rg.count.load(), end - rg_start);
 		if (rg_offset < rg_end) {
@@ -721,7 +731,11 @@ void RowGroupCollection::ScanRange(Context &context, TransactionData transaction
 				col_data.InitializeScanWithOffset(column_scans[i], rg_offset);
 			}
 			while (rg_offset < rg_end) {
-				const idx_t scan_count = MinValue<idx_t>(STANDARD_VECTOR_SIZE, rg_end - rg_offset);
+				if (needs_reset) {
+					chunk.Reset();
+				}
+				needs_reset = true;
+				const idx_t scan_count = MinValue<idx_t>(chunk_capacity, rg_end - rg_offset);
 				for (idx_t i = 0; i < column_ids.size(); i++) {
 					auto &col_data = rg.GetColumn(column_ids[i]);
 					auto scanned = col_data.ScanCount(column_scans[i], chunk.data[i], scan_count);
@@ -733,7 +747,6 @@ void RowGroupCollection::ScanRange(Context &context, TransactionData transaction
 				chunk.SetChildCardinality(scan_count);
 				chunk.Verify(GetDatabase());
 				function(chunk);
-				chunk.Reset();
 				rg_offset += scan_count;
 			}
 			current_row = rg_start + rg_end;

@@ -13,6 +13,7 @@ namespace duckdb {
 static UpdateSegment::fetch_update_function_t GetFetchUpdateFunction(PhysicalType type);
 static UpdateSegment::fetch_committed_function_t GetFetchCommittedFunction(PhysicalType type);
 static UpdateSegment::fetch_committed_range_function_t GetFetchCommittedRangeFunction(PhysicalType type);
+static UpdateSegment::fetch_range_function_t GetFetchRangeFunction(PhysicalType type);
 
 static UpdateSegment::merge_update_function_t GetMergeUpdateFunction(PhysicalType type);
 static UpdateSegment::save_undo_function_t GetSaveUndoFunction(PhysicalType type);
@@ -29,6 +30,7 @@ UpdateSegment::UpdateSegment(ColumnData &column_data) : column_data(column_data)
 	this->fetch_update_function = GetFetchUpdateFunction(physical_type);
 	this->fetch_committed_function = GetFetchCommittedFunction(physical_type);
 	this->fetch_committed_range = GetFetchCommittedRangeFunction(physical_type);
+	this->fetch_range_function = GetFetchRangeFunction(physical_type);
 	this->fetch_rows_function = GetFetchRowsFunction(physical_type);
 	this->merge_update_function = GetMergeUpdateFunction(physical_type);
 	this->save_undo_function = GetSaveUndoFunction(physical_type);
@@ -656,6 +658,131 @@ void UpdateSegment::FetchCommittedRange(idx_t start_row, idx_t count, Vector &re
 		D_ASSERT(end_in_vector > 0 && end_in_vector <= STANDARD_VECTOR_SIZE);
 		idx_t result_offset = ((vector_idx * STANDARD_VECTOR_SIZE) + start_in_vector) - start_row;
 		fetch_committed_range(UpdateInfo::Get(pin), start_in_vector, end_in_vector, result_offset, result);
+		AddStringHeapReference(*lock_handle, vector_idx, result);
+	}
+}
+
+template <class T>
+struct UpdateRangeDataResult {
+	UpdateRangeDataResult(Vector &result, idx_t start_p, idx_t end_p, idx_t result_offset_p)
+	    : data(FlatVector::GetDataMutable<T>(result)), start(start_p), end(end_p), result_offset(result_offset_p) {
+	}
+	void Set(idx_t idx, T value) {
+		if (idx >= start && idx < end) {
+			data[result_offset + idx - start] = value;
+		}
+	}
+	void Apply(UpdateInfo &info) {
+		MergeUpdateInfoRange<T>(info, start, end, result_offset, data);
+	}
+
+	T *data;
+	idx_t start;
+	idx_t end;
+	idx_t result_offset;
+};
+
+struct UpdateRangeValidityResult {
+	UpdateRangeValidityResult(Vector &result, idx_t start_p, idx_t end_p, idx_t result_offset_p)
+	    : mask(FlatVector::ValidityMutable(result)), start(start_p), end(end_p), result_offset(result_offset_p) {
+	}
+	void Set(idx_t idx, bool value) {
+		if (idx >= start && idx < end) {
+			mask.Set(result_offset + idx - start, value);
+		}
+	}
+	void Apply(UpdateInfo &info) {
+		MergeUpdateInfoRangeValidity(info, start, end, result_offset, mask);
+	}
+
+	ValidityMask &mask;
+	idx_t start;
+	idx_t end;
+	idx_t result_offset;
+};
+
+static void FetchRangeValidity(const SnapshotView &view, UpdateInfo &info, idx_t start, idx_t end, idx_t result_offset,
+                               Vector &result) {
+	UpdateRangeValidityResult validity_result(result, start, end, result_offset);
+	FetchUpdatesInternal<bool>(view, info, validity_result);
+}
+
+template <class T>
+static void TemplatedFetchRange(const SnapshotView &view, UpdateInfo &info, idx_t start, idx_t end, idx_t result_offset,
+                                Vector &result) {
+	UpdateRangeDataResult<T> data_result(result, start, end, result_offset);
+	FetchUpdatesInternal<T>(view, info, data_result);
+}
+
+static UpdateSegment::fetch_range_function_t GetFetchRangeFunction(PhysicalType type) {
+	switch (type) {
+	case PhysicalType::BIT:
+		return FetchRangeValidity;
+	case PhysicalType::BOOL:
+	case PhysicalType::INT8:
+		return TemplatedFetchRange<int8_t>;
+	case PhysicalType::INT16:
+		return TemplatedFetchRange<int16_t>;
+	case PhysicalType::INT32:
+		return TemplatedFetchRange<int32_t>;
+	case PhysicalType::INT64:
+		return TemplatedFetchRange<int64_t>;
+	case PhysicalType::UINT8:
+		return TemplatedFetchRange<uint8_t>;
+	case PhysicalType::UINT16:
+		return TemplatedFetchRange<uint16_t>;
+	case PhysicalType::UINT32:
+		return TemplatedFetchRange<uint32_t>;
+	case PhysicalType::UINT64:
+		return TemplatedFetchRange<uint64_t>;
+	case PhysicalType::INT128:
+		return TemplatedFetchRange<hugeint_t>;
+	case PhysicalType::UINT128:
+		return TemplatedFetchRange<uhugeint_t>;
+	case PhysicalType::FLOAT:
+		return TemplatedFetchRange<float>;
+	case PhysicalType::DOUBLE:
+		return TemplatedFetchRange<double>;
+	case PhysicalType::INTERVAL:
+		return TemplatedFetchRange<interval_t>;
+	case PhysicalType::VARCHAR:
+		return TemplatedFetchRange<string_t>;
+	default:
+		throw NotImplementedException("Unimplemented type for update segment fetch range");
+	}
+}
+
+void UpdateSegment::FetchRange(TransactionData transaction, idx_t start_row, idx_t count, Vector &result,
+                               idx_t result_offset) {
+	D_ASSERT(count > 0);
+	if (!root) {
+		return;
+	}
+	D_ASSERT(start_row <= column_data.count);
+	D_ASSERT(start_row + count <= column_data.count);
+	D_ASSERT(result.GetVectorType() == VectorType::FLAT_VECTOR);
+
+	idx_t end_row = start_row + count;
+	idx_t start_vector = start_row / STANDARD_VECTOR_SIZE;
+	idx_t end_vector = (end_row - 1) / STANDARD_VECTOR_SIZE;
+	D_ASSERT(start_vector <= end_vector);
+
+	auto lock_handle = lock.GetSharedLock();
+	for (idx_t vector_idx = start_vector; vector_idx <= end_vector; vector_idx++) {
+		auto entry = GetUpdateNode(*lock_handle, vector_idx);
+		if (!entry.IsSet()) {
+			continue;
+		}
+		auto pin = entry.Pin();
+		idx_t start_in_vector = vector_idx == start_vector ? start_row - start_vector * STANDARD_VECTOR_SIZE : 0;
+		idx_t end_in_vector =
+		    vector_idx == end_vector ? end_row - end_vector * STANDARD_VECTOR_SIZE : STANDARD_VECTOR_SIZE;
+		D_ASSERT(start_in_vector < end_in_vector);
+		D_ASSERT(end_in_vector > 0 && end_in_vector <= STANDARD_VECTOR_SIZE);
+		idx_t vector_result_offset =
+		    result_offset + ((vector_idx * STANDARD_VECTOR_SIZE) + start_in_vector) - start_row;
+		fetch_range_function(transaction.view, UpdateInfo::Get(pin), start_in_vector, end_in_vector,
+		                     vector_result_offset, result);
 		AddStringHeapReference(*lock_handle, vector_idx, result);
 	}
 }

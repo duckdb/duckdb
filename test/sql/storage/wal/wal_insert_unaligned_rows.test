@@ -134,6 +134,26 @@ endloop
 statement ok
 INSERT INTO t_var SELECT i, CASE WHEN i % 5 = 0 THEN NULL WHEN i % 2 = 0 THEN i::VARIANT ELSE ('variant_long_string_' || i)::VARIANT END FROM range(3010, 5200) r(i)
 
+# geometry column with unaligned appends
+statement ok
+CREATE TABLE t_geo (id INTEGER, g GEOMETRY)
+
+statement ok
+INSERT INTO t_geo SELECT i, CASE WHEN i % 5 = 0 THEN NULL ELSE ('POINT(' || i || ' ' || (i + 1) || ')')::GEOMETRY END FROM range(3000) r(i)
+
+statement ok
+CHECKPOINT
+
+loop i 3000 3010
+
+statement ok
+INSERT INTO t_geo VALUES ({i}, CASE WHEN {i} % 5 = 0 THEN NULL ELSE ('POINT(' || {i} || ' ' || ({i} + 1) || ')')::GEOMETRY END)
+
+endloop
+
+statement ok
+INSERT INTO t_geo SELECT i, CASE WHEN i % 5 = 0 THEN NULL ELSE ('POINT(' || i || ' ' || (i + 1) || ')')::GEOMETRY END FROM range(3010, 5200) r(i)
+
 # with one vector per row group, appends cross row group boundaries
 statement ok
 ATTACH '{TEST_DIR}/wal_insert_unaligned_rows_rg.db' AS rg (ROW_GROUP_SIZE 2048)
@@ -183,6 +203,11 @@ SELECT count(*), count(v) FROM t_var
 ----
 5200	4162
 
+query II
+SELECT count(*), count(g) FROM t_geo
+----
+5200	4160
+
 query I
 SELECT count(*) FROM (FROM rg.t EXCEPT ALL FROM gen(0, 8000))
 ----
@@ -223,6 +248,11 @@ query II
 SELECT count(*), count(v) FROM t_var
 ----
 5200	4162
+
+query II
+SELECT count(*), count(g) FROM t_geo
+----
+5200	4160
 
 query I
 SELECT count(*) FROM (FROM rg.t EXCEPT ALL FROM gen(0, 8000))
