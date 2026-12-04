@@ -59,6 +59,14 @@ public:
 	//! The buffer Next has to read the file for first, if any: it moves to a buffer that was not read yet. Only a
 	//! file that is read front to back has such buffers. Does not read the file and does not pin a buffer
 	optional_idx NextPendingBuffer(CSVBufferManager &buffer_manager, const CSVReaderOptions &reader_options) const;
+	//! Where the boundary after this one is, given the size of the buffer this one is in and whether the file ends
+	//! with it. Next and NextPendingBuffer both go by this
+	enum class NextBoundary : uint8_t {
+		NONE,        //! the file is done
+		SAME_BUFFER, //! further into the same buffer
+		NEXT_BUFFER  //! at the start of the next buffer, if there is one
+	};
+	NextBoundary PlanNext(idx_t buffer_actual_size, bool is_last_buffer, idx_t bytes_per_thread) const;
 	//! If boundary is set
 	bool IsBoundarySet() const;
 
