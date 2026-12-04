@@ -673,7 +673,7 @@ idx_t CachingFileHandle::GetSplitBlockSize(idx_t nr_bytes, idx_t max_block_size)
 	}
 	shared_ptr<FileHandle> handle;
 	{
-		const annotated_lock_guard<annotated_mutex> guard(file_handle_mutex);
+		const annotated_shared_lock<annotated_shared_mutex> guard(file_handle_mutex);
 		handle = file_handle;
 	}
 	// the host estimate first, it keeps the lowest latency seen, then an open handle, so that reads served from
