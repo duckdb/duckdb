@@ -62,24 +62,25 @@ bool Distinctness::IsDistinctOn(LogicalOperator &op, const vector<unique_ptr<Exp
 			bindings.insert(*binding);
 		}
 	}
-	return IsDistinctOnProjectedKeys(op, bindings);
+	return IsDistinctOnProjectedKeys(op, std::move(bindings));
 }
 
-bool Distinctness::IsDistinctOnProjectedKeys(LogicalOperator &op, const column_binding_set_t &keys) {
+bool Distinctness::IsDistinctOnProjectedKeys(LogicalOperator &op, column_binding_set_t keys) {
 	optional_ptr<LogicalOperator> current = op;
-	auto current_keys = keys;
-	while (!current_keys.empty()) {
-		if (IsDistinctOn(*current, current_keys)) {
+	reference_set_t<LogicalOperator> visited_ctes;
+	while (!keys.empty()) {
+		if (IsDistinctOn(*current, keys)) {
 			return true;
 		}
-		if (!ForwardsChildUniqueSets(current->type, propagation)) {
-			if (current->type != LogicalOperatorType::LOGICAL_PROJECTION) {
-				return false;
-			}
+		if (ForwardsChildUniqueSets(current->type, propagation)) {
+			current = *current->children[0];
+			continue;
+		}
+		column_binding_set_t child_keys;
+		if (current->type == LogicalOperatorType::LOGICAL_PROJECTION) {
 			auto &projection = current->Cast<LogicalProjection>();
-			column_binding_set_t child_keys;
 			for (auto expr_idx : ProjectionIndex::GetIndexes(projection.expressions.size())) {
-				if (!current_keys.count(ColumnBinding(projection.table_index, expr_idx))) {
+				if (!keys.count(ColumnBinding(projection.table_index, expr_idx))) {
 					continue;
 				}
 				auto binding = GetInjectiveColumnBinding(*projection.expressions[expr_idx], context);
@@ -87,9 +88,30 @@ bool Distinctness::IsDistinctOnProjectedKeys(LogicalOperator &op, const column_b
 					child_keys.insert(*binding);
 				}
 			}
-			current_keys = std::move(child_keys);
+			current = *projection.children[0];
+		} else if (current->type == LogicalOperatorType::LOGICAL_CTE_REF) {
+			auto &ref = current->Cast<LogicalCTERef>();
+			if (!cte_scope || ref.is_recurring || !visited_ctes.insert(*current).second) {
+				return false;
+			}
+			auto definition = cte_scope->Find(ref.cte_index);
+			if (!definition) {
+				return false;
+			}
+			auto bindings = definition->GetColumnBindings();
+			if (bindings.size() != ref.chunk_types.size()) {
+				return false;
+			}
+			for (auto &key : keys) {
+				if (key.table_index == ref.table_index && key.column_index.GetIndex() < bindings.size()) {
+					child_keys.insert(bindings[key.column_index.GetIndex()]);
+				}
+			}
+			current = definition;
+		} else {
+			return false;
 		}
-		current = *current->children[0];
+		keys = std::move(child_keys);
 	}
 	return false;
 }

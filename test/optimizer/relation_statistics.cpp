@@ -3899,12 +3899,24 @@ TEST_CASE("CTE uniqueness lookup is opt-in and scoped", "[optimizer][relation_st
 	LogicalCTERef recurring(TableIndex(10001), cte.table_index,
 	                        vector<LogicalType> {LogicalType::INTEGER, LogicalType::INTEGER},
 	                        vector<Identifier> {"k", "x"}, true);
-	LogicalCTERef mismatched(TableIndex(10002), cte.table_index, vector<LogicalType> {LogicalType::INTEGER},
-	                         vector<Identifier> {"k"});
+	LogicalCTERef mismatched(TableIndex(10002), cte.table_index,
+	                         vector<LogicalType> {LogicalType::INTEGER, LogicalType::INTEGER, LogicalType::INTEGER},
+	                         vector<Identifier> {"k", "x", "extra"});
 	CTEDefinitionScope definition(scope, cte.table_index, *plan);
 	Distinctness supplied(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS, *connection.context, definition);
 	REQUIRE(supplied.GetUniqueSets(recurring).empty());
 	REQUIRE(supplied.GetUniqueSets(mismatched).empty());
+	auto requested_keys = [](LogicalCTERef &ref) {
+		vector<unique_ptr<Expression>> expressions;
+		auto bindings = ref.GetColumnBindings();
+		for (idx_t i = 0; i < bindings.size(); i++) {
+			expressions.push_back(make_uniq<BoundColumnRefExpression>(ref.chunk_types[i], bindings[i]));
+		}
+		return expressions;
+	};
+	REQUIRE_FALSE(cyclic.IsDistinctOn(outside, requested_keys(outside)));
+	REQUIRE_FALSE(supplied.IsDistinctOn(recurring, requested_keys(recurring)));
+	REQUIRE_FALSE(supplied.IsDistinctOn(mismatched, requested_keys(mismatched)));
 	auto grouping_sets = PlanStatisticsQuery(
 	    connection,
 	    "WITH a AS MATERIALIZED (SELECT k,x FROM stats_a GROUP BY GROUPING SETS ((k,x),(k,x))) SELECT * FROM a");

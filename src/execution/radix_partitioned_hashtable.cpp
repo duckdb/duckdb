@@ -611,6 +611,7 @@ void GrowExportedData(ClientContext &context, RadixHTGlobalSinkState &gstate,
 		source.InitializeScan(scan_state, ColumnDataScanProperties::DISALLOW_ZERO_COPY);
 		SelectionVector sel(STANDARD_VECTOR_SIZE);
 		while (source.Scan(scan_state, chunk)) {
+			context.FastInterruptCheck();
 			const auto count = chunk.size();
 			const auto hashes = FlatVector::GetData<hash_t>(chunk.data[hash_col_idx]);
 			for (idx_t target = 0; target < fan_out; target++) {
@@ -1449,6 +1450,10 @@ void RadixHTLocalSourceState::Scan(RadixHTGlobalSinkState &sink, RadixHTGlobalSo
 	for (idx_t i = 0; i < radix_ht.op.grouping_functions.size(); i++) {
 		chunk.data[radix_ht.op.GroupCount() + radix_ht.op.aggregates.size() + i].Reference(radix_ht.grouping_values[i],
 		                                                                                   count_t(scan_chunk.size()));
+	}
+	if (chunk.ColumnCount() == 0) {
+		// Empty grouping sets can produce rows without any output vectors to carry their cardinality.
+		chunk.SetChildCardinality(scan_chunk.size());
 	}
 	D_ASSERT(chunk.size() != 0);
 }

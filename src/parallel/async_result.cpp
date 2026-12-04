@@ -100,12 +100,14 @@ AsyncResult::AsyncResult(vector<unique_ptr<AsyncTask>> &&tasks, TaskSchedulerTyp
 AsyncResult &AsyncResult::operator=(duckdb::SourceResultType t) {
 	result_type = GetAsyncResultType(t);
 	async_tasks.clear();
+	prepared_io_size = 0;
 	return *this;
 }
 
 AsyncResult &AsyncResult::operator=(duckdb::AsyncResultType t) {
 	result_type = t;
 	async_tasks.clear();
+	prepared_io_size = 0;
 	return *this;
 }
 
@@ -113,6 +115,7 @@ AsyncResult &AsyncResult::operator=(AsyncResult &&other) noexcept {
 	result_type = other.result_type;
 	async_tasks = std::move(other.async_tasks);
 	pool_type = other.pool_type;
+	prepared_io_size = other.prepared_io_size;
 	return *this;
 }
 
@@ -136,6 +139,7 @@ void AsyncResult::ScheduleTasks(InterruptState &interrupt_state, Executor &execu
 
 	async_tasks.clear();
 	result_type = AsyncResultType::INVALID;
+	prepared_io_size = 0;
 }
 
 void AsyncResult::ExecuteTasksSynchronously() {
@@ -154,6 +158,7 @@ void AsyncResult::ExecuteTasksSynchronously() {
 	async_tasks.clear();
 
 	result_type = AsyncResultType::HAVE_MORE_OUTPUT;
+	prepared_io_size = 0;
 }
 
 //! Runs one AsyncTask as a task of a TaskExecutor
@@ -196,6 +201,7 @@ void AsyncResult::ExecuteTasksSynchronously(ClientContext &context) {
 	}
 	async_tasks.clear();
 	result_type = AsyncResultType::HAVE_MORE_OUTPUT;
+	prepared_io_size = 0;
 }
 
 SourceResultType AsyncResult::ScheduleOrExecute(ExecutionContext &context, OperatorSourceInput &input,
@@ -211,11 +217,12 @@ SourceResultType AsyncResult::ScheduleOrExecute(ExecutionContext &context, Opera
 	return SourceResultType::HAVE_MORE_OUTPUT;
 }
 
-AsyncResult AsyncResult::FromTasks(vector<unique_ptr<AsyncTask>> &&tasks, TaskSchedulerType pool_type) {
-	if (tasks.empty()) {
-		return AsyncResult(SourceResultType::HAVE_MORE_OUTPUT);
-	}
-	return AsyncResult(std::move(tasks), pool_type);
+AsyncResult AsyncResult::FromTasks(vector<unique_ptr<AsyncTask>> &&tasks, TaskSchedulerType pool_type,
+                                   idx_t prepared_io_size) {
+	auto result =
+	    tasks.empty() ? AsyncResult(SourceResultType::HAVE_MORE_OUTPUT) : AsyncResult(std::move(tasks), pool_type);
+	result.prepared_io_size = prepared_io_size;
+	return result;
 }
 
 AsyncResult AsyncResult::FromChunk(const DataChunk &chunk) {
@@ -264,6 +271,7 @@ AsyncResultType AsyncResult::GetResultType() const {
 vector<unique_ptr<AsyncTask>> &&AsyncResult::ExtractAsyncTasks() {
 	D_ASSERT(result_type != AsyncResultType::INVALID);
 	result_type = AsyncResultType::INVALID;
+	prepared_io_size = 0;
 	return std::move(async_tasks);
 }
 

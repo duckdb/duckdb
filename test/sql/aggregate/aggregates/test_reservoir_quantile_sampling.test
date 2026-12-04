@@ -58,3 +58,42 @@ FROM (SELECT x, reservoir_quantile(x, 0.5, 20) OVER w r, reservoir_quantile(x, [
 WHERE x = 1999;
 ----
 true	true
+
+# a running window weights each merged sample by the rows it stands for
+statement ok
+SET threads=1;
+
+query I
+SELECT q FROM (
+	SELECT i, reservoir_quantile(x, 0.1, 50) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) q
+	FROM (SELECT i, (i < 65536)::INT x FROM range(65792) r(i))
+) WHERE i = 65791;
+----
+1
+
+# a full sample merged into an empty state keeps its row count when raw rows follow
+query I
+SELECT q FROM (
+	SELECT i, reservoir_quantile(x, 0.1, 50) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) q
+	FROM (SELECT i, (i < 4096)::INT x FROM range(4111) r(i))
+) WHERE i = 4110;
+----
+1
+
+# raw rows after a merge enter at the rate of all the rows the merged sample stands for
+query I
+SELECT q FROM (
+	SELECT i, reservoir_quantile(x, 0.3, 10) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) q
+	FROM (SELECT i, (i < 65280)::INT x FROM range(65295) r(i))
+) WHERE i = 65294;
+----
+1
+
+# raw rows after a merge still enter the sample: 15 of these 47 rows are zeros
+query I
+SELECT q FROM (
+	SELECT i, reservoir_quantile(x, 0, 15) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) q
+	FROM (SELECT i, (i < 32)::INT x FROM range(47) r(i))
+) WHERE i = 46;
+----
+0

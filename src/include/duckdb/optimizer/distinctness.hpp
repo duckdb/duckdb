@@ -71,7 +71,7 @@ public:
 	static bool GetJoinEqualityKeys(const LogicalComparisonJoin &join, idx_t child_idx, column_binding_set_t &keys);
 
 private:
-	bool IsDistinctOnProjectedKeys(LogicalOperator &op, const column_binding_set_t &keys);
+	bool IsDistinctOnProjectedKeys(LogicalOperator &op, column_binding_set_t keys);
 	vector<column_binding_set_t> ComputeUniqueSets(LogicalOperator &op);
 	static vector<column_binding_set_t> ComputeScanUniqueSets(LogicalGet &get);
 	static vector<column_binding_set_t> ComputeAggregateUniqueSets(LogicalAggregate &aggr);

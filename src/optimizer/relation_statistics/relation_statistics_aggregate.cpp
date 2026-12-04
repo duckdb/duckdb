@@ -10,10 +10,10 @@
 
 namespace duckdb {
 
-class ProjectionGroupMapper {
+class GroupingColumnMapper {
 public:
-	explicit ProjectionGroupMapper(LogicalOperator &projection) : projection(projection) {
-		auto child_bindings = projection.children[0]->GetColumnBindings();
+	explicit GroupingColumnMapper(LogicalOperator &child) {
+		auto child_bindings = child.GetColumnBindings();
 		child_indexes.reserve(child_bindings.size());
 		for (idx_t i = 0; i < child_bindings.size(); i++) {
 			child_indexes.emplace(child_bindings[i], i);
@@ -21,7 +21,7 @@ public:
 	}
 
 public:
-	optional_idx GetChildIndex(idx_t index) const {
+	optional_idx GetChildIndex(LogicalOperator &projection, idx_t index) const {
 		if (index >= projection.expressions.size()) {
 			return {};
 		}
@@ -30,15 +30,21 @@ public:
 			return {};
 		}
 		auto &column = expr.Cast<BoundColumnRefExpression>();
-		auto match = child_indexes.find(column.Binding());
-		if (column.Depth() != 0 || match == child_indexes.end()) {
+		if (column.Depth() != 0) {
+			return {};
+		}
+		return GetChildIndex(column.Binding());
+	}
+
+	optional_idx GetChildIndex(const ColumnBinding &binding) const {
+		auto match = child_indexes.find(binding);
+		if (match == child_indexes.end()) {
 			return {};
 		}
 		return match->second;
 	}
 
 private:
-	LogicalOperator &projection;
 	column_binding_map_t<idx_t> child_indexes;
 };
 
@@ -67,6 +73,33 @@ struct GroupingAlias {
 	idx_t group_index;
 	optional_idx mapped_index;
 };
+
+static optional_ptr<LogicalOperator> TryMapJoinAliases(LogicalOperator &join, vector<GroupingAlias> &aliases) {
+	auto bindings = join.GetColumnBindings();
+	for (auto &child : join.children) {
+		GroupingColumnMapper mapper(*child);
+		vector<GroupingAlias> mapped;
+		mapped.reserve(aliases.size());
+		for (auto alias : aliases) {
+			if (alias.mapped_index.IsValid()) {
+				if (alias.mapped_index.GetIndex() >= bindings.size()) {
+					return nullptr;
+				}
+				alias.mapped_index = mapper.GetChildIndex(bindings[alias.mapped_index.GetIndex()]);
+				if (!alias.mapped_index.IsValid()) {
+					break;
+				}
+			}
+			mapped.push_back(alias);
+		}
+		if (mapped.size() == aliases.size()) {
+			// Stay on one input: separate references to the same CTE are separate row streams.
+			aliases = std::move(mapped);
+			return child.get();
+		}
+	}
+	return nullptr;
+}
 
 static void MergeGroupingAliases(vector<GroupingAlias> &aliases, const RelationStats &input_stats) {
 	unordered_map<idx_t, idx_t> factors;
@@ -119,10 +152,10 @@ static void DeduplicateGroupingAliases(LogicalOperator &input, const RelationSta
 			break;
 		}
 		if (op.type == LogicalOperatorType::LOGICAL_PROJECTION && op.children.size() == 1) {
-			ProjectionGroupMapper mapper(op);
+			GroupingColumnMapper mapper(*op.children[0]);
 			for (auto &alias : aliases) {
 				if (alias.mapped_index.IsValid()) {
-					alias.mapped_index = mapper.GetChildIndex(alias.mapped_index.GetIndex());
+					alias.mapped_index = mapper.GetChildIndex(op, alias.mapped_index.GetIndex());
 				}
 			}
 			// Unresolved expressions remain independent; keep aliases proved before they became unresolved.
@@ -144,18 +177,34 @@ static void DeduplicateGroupingAliases(LogicalOperator &input, const RelationSta
 			current = *op.children[1];
 			continue;
 		}
-		if (op.type == LogicalOperatorType::LOGICAL_FILTER && op.children.size() == 1) {
-			auto &filter = op.Cast<LogicalFilter>();
-			if (!filter.projection_map.empty()) {
+		if ((op.type == LogicalOperatorType::LOGICAL_FILTER || op.type == LogicalOperatorType::LOGICAL_ORDER_BY) &&
+		    op.children.size() == 1) {
+			const auto &projection_map = op.type == LogicalOperatorType::LOGICAL_FILTER
+			                                 ? op.Cast<LogicalFilter>().projection_map
+			                                 : op.Cast<LogicalOrder>().projection_map;
+			if (!projection_map.empty()) {
 				for (auto &alias : aliases) {
 					if (alias.mapped_index.IsValid()) {
-						alias.mapped_index = filter.projection_map[alias.mapped_index.GetIndex()].GetIndex();
+						alias.mapped_index = projection_map[alias.mapped_index.GetIndex()].GetIndex();
 					}
 				}
 				MergeGroupingAliases(aliases, input_stats);
 			}
 			current = *op.children[0];
 			continue;
+		}
+		if (op.type == LogicalOperatorType::LOGICAL_LIMIT && op.children.size() == 1) {
+			current = *op.children[0];
+			continue;
+		}
+		if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
+		    op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT) {
+			auto child = TryMapJoinAliases(op, aliases);
+			if (child) {
+				MergeGroupingAliases(aliases, input_stats);
+				current = child;
+				continue;
+			}
 		}
 		break;
 	}
@@ -188,7 +237,11 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
                                                                const RelationStats &child_stats,
                                                                RelationStatsExtractor &extractor) {
 	RelationColumnStatsLookup child_columns(child_stats);
+	Distinctness distinctness(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS, extractor.GetContext(),
+	                          &extractor.GetCTEScope());
 	vector<DistinctCount> cardinality_counts;
+	const auto has_multiple_grouping_sets = aggregate.grouping_sets.size() > 1;
+	CardinalityValue grouping_sets_cardinality(0);
 	auto add_group = [&](const Expression &group, vector<DistinctCount> &counts) {
 		if (group.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
 			return true;
@@ -214,12 +267,26 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
 	}
 	for (auto &grouping_set : aggregate.grouping_sets) {
 		vector<DistinctCount> set_counts;
+		column_binding_set_t set_keys;
 		for (auto group_idx : grouping_set) {
-			if (!add_group(aggregate.GetGroupExpression(group_idx), set_counts)) {
+			auto &group = aggregate.GetGroupExpression(group_idx);
+			if (!add_group(group, set_counts)) {
 				return {};
 			}
+			if (has_multiple_grouping_sets && group.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+				set_keys.insert(group.Cast<BoundColumnRefExpression>().Binding());
+			}
 		}
-		if (set_counts.size() > cardinality_counts.size()) {
+		if (has_multiple_grouping_sets) {
+			if (grouping_set.empty()) {
+				grouping_sets_cardinality += CardinalityValue(1);
+			} else if (aggregate.children.size() == 1 && distinctness.IsDistinctOn(*aggregate.children[0], set_keys)) {
+				grouping_sets_cardinality += child_stats.cardinality;
+			} else {
+				grouping_sets_cardinality +=
+				    RelationStatisticsHelper::EstimateDistinctCardinality(set_counts, child_stats.cardinality);
+			}
+		} else {
 			cardinality_counts = std::move(set_counts);
 		}
 	}
@@ -240,8 +307,10 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
 	auto preserves_group_evidence =
 	    aggregate.grouping_sets.empty() ||
 	    (aggregate.grouping_sets.size() == 1 && aggregate.grouping_sets[0].size() == aggregate.groups.size());
-	if (preserves_group_evidence && !aggregate.groups.empty() && aggregate.children.size() == 1 &&
-	    cardinality_counts.size() == aggregate.groups.size()) {
+	if (has_multiple_grouping_sets) {
+		result.cardinality = grouping_sets_cardinality;
+	} else if (preserves_group_evidence && !aggregate.groups.empty() && aggregate.children.size() == 1 &&
+	           cardinality_counts.size() == aggregate.groups.size()) {
 		column_binding_map_t<idx_t> positions;
 		for (idx_t index = 0; index < child_stats.columns.size(); index++) {
 			positions.emplace(child_stats.columns[index].binding, index);
@@ -261,7 +330,7 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
 	}
 	bool has_unique_groups = false;
 	if (preserves_group_evidence && !aggregate.groups.empty() && aggregate.children.size() == 1) {
-		has_unique_groups = extractor.GetDistinctness().IsDistinctOn(*aggregate.children[0], aggregate.groups);
+		has_unique_groups = distinctness.IsDistinctOn(*aggregate.children[0], aggregate.groups);
 		if (has_unique_groups) {
 			result.cardinality = child_stats.cardinality;
 		}

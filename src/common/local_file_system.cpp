@@ -952,8 +952,19 @@ bool LocalFileSystem::IsPathAbsolute(const string &path) {
 }
 
 string LocalFileSystem::MakePathAbsolute(const string &path_p, const string &home_directory) {
-	auto parsed = Path::FromString(FileSystem::ExpandPathWithHome(path_p, home_directory));
-	return (parsed.IsAbsolute() ? parsed : Path::FromString(FileSystem::GetWorkingDirectory()).Join(parsed)).ToString();
+	auto path = FileSystem::ExpandPathWithHome(path_p, home_directory);
+	// the '..' are left to the OS, after a symlink 'link/..' is the parent of its target. A URI is absolute as well
+	if (Path::FromString(path).IsAbsolute()) {
+		return path;
+	}
+	auto working_directory = FileSystem::GetWorkingDirectory();
+	if (path.empty()) {
+		return working_directory;
+	}
+	if (StringUtil::EndsWith(working_directory, "/")) {
+		return working_directory + path;
+	}
+	return working_directory + "/" + path;
 }
 
 //===----------------------------------------------------------------------===//
