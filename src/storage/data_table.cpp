@@ -1257,6 +1257,27 @@ void DataTable::ScanTableSegment(DuckTransaction &transaction, idx_t row_start, 
 	DataChunk chunk;
 	chunk.Initialize(Allocator::Get(db), types);
 
+	// a scan starts at the vector boundary: fetch the rows instead of scanning and discarding the rows before them
+	if (count < STANDARD_VECTOR_SIZE) {
+		Vector row_ids(LogicalType::ROW_TYPE, count);
+		{
+			auto row_id_writer = FlatVector::Writer<row_t>(row_ids, count);
+			for (idx_t i = 0; i < count; i++) {
+				row_id_writer.WriteValue(NumericCast<row_t>(row_start + i));
+			}
+		}
+		ColumnFetchState fetch_state(db.GetContext());
+		fetch_state.fetch_type = FetchType::FORCE_FETCH;
+		auto &transaction_manager = DuckTransactionManager::Get(db);
+		TransactionData fetch_transaction(MAX_TRANSACTION_ID, transaction_manager.LowestVisibilityBound());
+		row_groups->Fetch(fetch_transaction, chunk, column_ids, row_ids, count, fetch_state);
+		if (chunk.size() != count) {
+			throw InternalException("ScanTableSegment fetched %llu rows, expected %llu", chunk.size(), count);
+		}
+		function(chunk);
+		return;
+	}
+
 	CreateIndexScanState state;
 
 	InitializeScanWithOffset(transaction, state, column_ids, row_start, row_start + count);

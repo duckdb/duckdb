@@ -1,0 +1,159 @@
+# name: test/sql/storage/wal/wal_insert_unaligned_rows.test
+# description: Rows appended at an unaligned position within a vector are written to and replayed from the WAL
+# group: [wal]
+
+require skip_reload
+
+load {TEST_DIR}/wal_insert_unaligned_rows.db
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown
+
+statement ok
+SET wal_autocheckpoint = '1TB'
+
+statement ok
+CREATE MACRO gen(lo, hi) AS TABLE
+SELECT
+	i::INTEGER AS i,
+	CASE WHEN i % 7 = 1 THEN NULL ELSE i * 1000003 END::BIGINT AS b,
+	CASE WHEN i % 7 = 2 THEN NULL ELSE i / 3 END::DOUBLE AS d,
+	CASE WHEN i % 7 = 3 THEN NULL ELSE 's' || (i % 100) END AS s,
+	CASE WHEN i % 7 = 4 THEN NULL ELSE 'a_long_string_value_' || i END AS l,
+	CASE WHEN i % 7 = 5 THEN NULL ELSE {'a': i, 'v': 'struct_string_value_' || i} END AS st,
+	CASE WHEN i % 7 = 6 THEN NULL ELSE range(i % 5)::INTEGER[] END AS li,
+	CASE WHEN i % 7 = 0 THEN NULL ELSE [i, NULL, i + 2]::INTEGER[3] END AS arr
+FROM range(lo, hi) r(i)
+
+# the last vector of the checkpointed data is not full, so the following appends start mid-vector
+statement ok
+CREATE TABLE t AS FROM gen(0, 3000)
+
+statement ok
+CHECKPOINT
+
+loop i 3000 3020
+
+statement ok
+INSERT INTO t FROM gen({i}, {i} + 1)
+
+endloop
+
+statement ok
+INSERT INTO t FROM gen(3020, 4090)
+
+# single-row appends crossing a vector boundary
+loop i 4090 4100
+
+statement ok
+INSERT INTO t FROM gen({i}, {i} + 1)
+
+endloop
+
+statement ok
+INSERT INTO t FROM gen(4100, 5600)
+
+# fewer rows than a vector, crossing a vector boundary
+statement ok
+INSERT INTO t FROM gen(5600, 7000)
+
+# more rows than a vector
+statement ok
+INSERT INTO t FROM gen(7000, 10000)
+
+# appends of different connections share a vector
+loop i 0 10
+
+statement ok con1
+INSERT INTO t FROM gen(10000 + 3 * {i}, 10000 + 3 * {i} + 1)
+
+statement ok con2
+INSERT INTO t FROM gen(10000 + 3 * {i} + 1, 10000 + 3 * {i} + 3)
+
+endloop
+
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+statement ok con1
+INSERT INTO t FROM gen(10030, 10035)
+
+statement ok con2
+INSERT INTO t FROM gen(10035, 10037)
+
+statement ok con2
+COMMIT
+
+statement ok con1
+COMMIT
+
+# with one vector per row group, appends cross row group boundaries
+statement ok
+ATTACH '{TEST_DIR}/wal_insert_unaligned_rows_rg.db' AS rg (ROW_GROUP_SIZE 2048)
+
+statement ok
+CREATE TABLE rg.t AS FROM gen(0, 3000)
+
+statement ok
+CHECKPOINT rg
+
+loop i 3000 3010
+
+statement ok
+INSERT INTO rg.t FROM gen({i}, {i} + 1)
+
+endloop
+
+statement ok
+INSERT INTO rg.t FROM gen(3010, 4500)
+
+statement ok
+INSERT INTO rg.t FROM gen(4500, 8000)
+
+query I
+SELECT count(*) FROM (FROM t EXCEPT ALL FROM gen(0, 10037))
+----
+0
+
+query I
+SELECT count(*) FROM t
+----
+10037
+
+query I
+SELECT count(*) FROM (FROM rg.t EXCEPT ALL FROM gen(0, 8000))
+----
+0
+
+query I
+SELECT count(*) FROM rg.t
+----
+8000
+
+restart
+
+statement ok
+ATTACH '{TEST_DIR}/wal_insert_unaligned_rows_rg.db' AS rg (ROW_GROUP_SIZE 2048)
+
+query I
+SELECT count(*) FROM (FROM t EXCEPT ALL FROM gen(0, 10037))
+----
+0
+
+query I
+SELECT count(*) FROM t
+----
+10037
+
+query I
+SELECT count(*) FROM (FROM rg.t EXCEPT ALL FROM gen(0, 8000))
+----
+0
+
+query I
+SELECT count(*) FROM rg.t
+----
+8000
