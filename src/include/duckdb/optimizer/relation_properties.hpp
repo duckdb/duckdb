@@ -27,8 +27,10 @@ class LogicalGet;
 class LogicalOperator;
 class LogicalProjection;
 
+//! One merge in a dependency-ordered sequence, with indices into the original requested columns.
+//! A representative can itself be merged later: {1, 2}, {0, 1} is valid. Consumers that combine
+//! numerical evidence must replay this order, rather than sort the merges or flatten representatives.
 struct ColumnAlias {
-	//! Indices into the requested columns. The alias can be replaced by its representative.
 	idx_t representative;
 	idx_t alias;
 };
@@ -73,7 +75,7 @@ public:
 	bool IsDistinctOn(LogicalOperator &op, const vector<unique_ptr<Expression>> &keys);
 	//! The sets of columns the output of the operator is distinct on (cached)
 	const vector<column_binding_set_t> &GetUniqueSets(LogicalOperator &op);
-	//! Proven equivalences in discovery order, with indices into the requested columns.
+	//! Proven alias merges in dependency order (see ColumnAlias).
 	//! Work is batched and independent of key inference; separate CTE references remain separate row streams.
 	vector<ColumnAlias> GetColumnAliases(LogicalOperator &op, const vector<idx_t> &columns);
 	//! Discard a changed node before refreshing it; callers must also discard all affected cached ancestors.
