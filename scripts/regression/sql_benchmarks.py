@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import List, Optional, Tuple
 
 from .local_extensions import extension_loading_args
-from .parallel_load import find_library
+from .parallel_load import can_load_library
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
@@ -75,7 +75,7 @@ class SQLBenchmark:
     def initialize(self, cli: str, dbname: str, **kwargs) -> subprocess.CompletedProcess:
         sql = "\n".join([self.init_sql, *(path.read_text(encoding="utf-8") for path in self.init_files)])
         if self.parallel_load_file is not None:
-            if find_library(cli) is not None:
+            if can_load_library(cli):
                 command = [
                     sys.executable,
                     str(Path(__file__).with_name("parallel_load.py")),

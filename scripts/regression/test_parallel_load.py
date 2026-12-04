@@ -8,6 +8,8 @@ import threading
 import unittest
 from unittest.mock import patch
 
+from scripts.regression.benchmark import find_extension_directory
+from scripts.regression.parallel_load import can_load_library
 from scripts.regression.sql_benchmarks import SQLBenchmark, run_sql, sql_string
 
 
@@ -27,7 +29,9 @@ class TestParallelLoadRouting(unittest.TestCase):
             library.parent.mkdir()
             library.touch()
             with patch("scripts.regression.sql_benchmarks.subprocess.run") as run:
+                run.return_value.returncode = 0
                 benchmark.initialize(str(cli), "test.db", check=True)
+            self.assertEqual(run.call_count, 2)
             command = run.call_args.args[0]
             self.assertEqual(command[command.index("--shell") + 1], str(cli))
             self.assertEqual(command[command.index("--load") + 1], str(load))
@@ -37,8 +41,76 @@ class TestParallelLoadRouting(unittest.TestCase):
             library.unlink()
             with patch("scripts.regression.sql_benchmarks.subprocess.run") as run:
                 benchmark.initialize(str(cli), "test.db", check=True)
+            run.assert_called_once()
             self.assertEqual(run.call_args.args[0][0], str(cli))
             self.assertEqual(run.call_args.kwargs["input"].strip(), schema.read_text() + "\n" + load.read_text())
+
+    def test_failed_library_probe_falls_back_before_initialization(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            load = root / "load.sql"
+            load.write_text("INSERT INTO t VALUES (42);")
+            benchmark = SQLBenchmark(
+                query_dir=root,
+                extensions=("parquet",),
+                init_sql="CREATE TABLE t(i INTEGER);",
+                parallel_load_file=load,
+            )
+            cli = root / "duckdb"
+            library = root / "src/libduckdb.so"
+            library.parent.mkdir()
+            library.touch()
+            for returncode in (1, -6):
+                with self.subTest(returncode=returncode):
+                    result = subprocess.CompletedProcess([], 0)
+                    with patch(
+                        "scripts.regression.sql_benchmarks.subprocess.run",
+                        side_effect=[subprocess.CompletedProcess([], returncode), result],
+                    ) as run:
+                        self.assertIs(benchmark.initialize(str(cli), "test.db", check=True), result)
+                    probe, fallback = run.call_args_list
+                    self.assertEqual(probe.args[0][-1], str(library.resolve()))
+                    self.assertNotIn("test.db", probe.args[0])
+                    self.assertEqual(probe.kwargs["stderr"], subprocess.DEVNULL)
+                    self.assertEqual(fallback.args[0][0], str(cli))
+                    self.assertIn("LOAD parquet", fallback.args[0][fallback.args[0].index("-cmd") + 1])
+                    self.assertEqual(fallback.kwargs["input"], benchmark.init_sql + "\n" + load.read_text())
+                    self.assertTrue(fallback.kwargs["check"])
+
+    def test_invalid_library_is_rejected_in_child_process(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            library = root / "src/libduckdb.so"
+            library.parent.mkdir()
+            library.write_bytes(b"not a shared library")
+            self.assertFalse(can_load_library(str(root / "duckdb")))
+
+    def test_parallel_load_errors_are_not_retried_through_cli(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            load = root / "load.sql"
+            load.write_text("SELECT missing_column;")
+            benchmark = SQLBenchmark(query_dir=root, extensions=(), parallel_load_file=load)
+            for check in (False, True):
+                with self.subTest(check=check):
+                    failure = subprocess.CompletedProcess([], 1, stderr="missing_column")
+                    error = subprocess.CalledProcessError(1, [], stderr=failure.stderr)
+                    with (
+                        patch("scripts.regression.sql_benchmarks.can_load_library", return_value=True),
+                        patch(
+                            "scripts.regression.sql_benchmarks.subprocess.run",
+                            side_effect=error if check else None,
+                            return_value=failure,
+                        ) as run,
+                    ):
+                        if check:
+                            with self.assertRaises(subprocess.CalledProcessError) as raised:
+                                benchmark.initialize("duckdb", "test.db", check=check)
+                            self.assertIs(raised.exception, error)
+                        else:
+                            self.assertIs(benchmark.initialize("duckdb", "test.db", check=check), failure)
+                    run.assert_called_once()
+                    self.assertIn("--load", run.call_args.args[0])
 
 
 @unittest.skipUnless(os.environ.get("DUCKDB_TEST_BINARY"), "requires a build with httpfs and the benchmark runner")
@@ -126,6 +198,10 @@ class TestParallelLoadNative(unittest.TestCase):
         extensions.mkdir()
         for name in ("core_functions", "httpfs", "parquet"):
             source = self.build / "extension" / name / f"{name}.duckdb_extension"
+            if not source.exists():
+                repository = find_extension_directory(str(self.build / "benchmark/benchmark_runner"))
+                if repository is not None:
+                    source = Path(repository) / source.name
             if source.exists():
                 (extensions / source.name).symlink_to(source)
         completed = subprocess.run(
@@ -219,6 +295,23 @@ class TestParallelLoadNative(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("missing_column", result.stderr)
         self.assertFalse(marker.exists())
+
+    def test_unloadable_library_falls_back_to_cli(self):
+        library = self.root / "libduckdb.so"
+        library.write_bytes(b"not a shared library")
+        load = self.root / "load.sql"
+        load.write_text("INSERT INTO t VALUES (42);")
+        workload = SQLBenchmark(
+            query_dir=self.root,
+            extensions=(),
+            init_sql="CREATE TABLE t(i INTEGER);",
+            parallel_load_file=load,
+        )
+        db = str(self.root / "fixture.duckdb")
+        with patch("scripts.regression.parallel_load.find_library", return_value=library):
+            workload.initialize(self.cli, db, capture_output=True, check=True, timeout=20)
+        result = run_sql(self.cli, db, "SELECT * FROM t;", capture_output=True, check=True)
+        self.assertEqual(result.stdout.splitlines(), ["i", "42"])
 
 
 if __name__ == "__main__":

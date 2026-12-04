@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import ctypes
 from pathlib import Path
+import subprocess
 import sys
 
 if __package__:
@@ -20,6 +21,24 @@ def find_library(cli):
         if path.is_file():
             return path
     return None
+
+
+def can_load_library(cli):
+    path = find_library(cli)
+    if path is None:
+        return False
+    # Sanitizer libraries can terminate Python during dlopen, so probe in a child process.
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import ctypes, sys; ctypes.CDLL(sys.argv[1], mode=ctypes.RTLD_GLOBAL)",
+            str(path),
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return result.returncode == 0
 
 
 class NativeResult(ctypes.Structure):
