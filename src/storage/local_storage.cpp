@@ -805,22 +805,13 @@ void LocalStorage::Commit(Context &context, optional_ptr<StorageCommitState> com
 	if (table_storage.empty()) {
 		return;
 	}
+	for (auto &entry : table_storage) {
+		auto storage = entry.second.get();
+		D_ASSERT(RefersToSameObject(entry.first, storage->table_ref));
+		Flush(context, storage->table_ref, *storage, commit_state);
+	}
 	D_ASSERT(retired_storage.empty());
 	retired_storage = std::move(table_storage);
-	for (auto it = retired_storage.begin(); it != retired_storage.end(); ++it) {
-		auto storage = it->second.get();
-		D_ASSERT(RefersToSameObject(it->first, storage->table_ref));
-		try {
-			Flush(context, storage->table_ref, *storage, commit_state);
-		} catch (...) {
-			for (++it; it != retired_storage.end(); ++it) {
-				if (it->second) {
-					it->second->Rollback();
-				}
-			}
-			throw;
-		}
-	}
 }
 
 void LocalStorage::Rollback() {
@@ -828,15 +819,13 @@ void LocalStorage::Rollback() {
 	if (table_storage.empty()) {
 		return;
 	}
+	for (auto &entry : table_storage) {
+		if (entry.second) {
+			entry.second->Rollback();
+		}
+	}
 	D_ASSERT(retired_storage.empty());
 	retired_storage = std::move(table_storage);
-	for (auto &entry : retired_storage) {
-		auto storage = entry.second.get();
-		if (!storage) {
-			continue;
-		}
-		storage->Rollback();
-	}
 }
 
 idx_t LocalStorage::AddedRows(DataTable &table) {
