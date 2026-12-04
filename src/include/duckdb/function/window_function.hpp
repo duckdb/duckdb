@@ -128,8 +128,8 @@ typedef void (*window_finalize_function_t)(ExecutionContext &context, optional_p
 typedef void (*window_evaluate_function_t)(ExecutionContext &context, DataChunk &eval_chunk, DataChunk &bounds,
                                            Vector &result, idx_t row_idx, OperatorSinkInput &sink);
 
-//! Does the function support streaming?
-typedef bool (*window_canstream_function_t)(ClientContext &client, const BoundWindowExpression &wexpr, idx_t max_delta);
+//! Does the function support streaming? And if so, how much buffering does it require?
+typedef bool (*window_canstream_function_t)(ClientContext &client, const BoundWindowExpression &wexpr, int64_t &delta);
 
 //! Constructs a thread local state for the streaming function
 typedef unique_ptr<WindowExecutorStreamingState> (*window_streaming_state_function_t)(
@@ -464,9 +464,9 @@ public:
 		return GetEvaluateCallback()(context, eval_chunk, bounds, result, row_idx, sink);
 	}
 
-	bool CanStream(ClientContext &client, const BoundWindowExpression &wexpr, idx_t max_delta) const {
+	bool CanStream(ClientContext &client, const BoundWindowExpression &wexpr, int64_t &delta) const {
 		D_ASSERT(HasCanStreamCallback());
-		return GetCanStreamCallback()(client, wexpr, max_delta);
+		return GetCanStreamCallback()(client, wexpr, delta);
 	}
 
 	unique_ptr<WindowExecutorStreamingState> GetStreamingState(ClientContext &client, DataChunk &input,

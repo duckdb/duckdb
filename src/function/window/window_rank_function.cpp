@@ -131,7 +131,8 @@ struct WindowPeerExecutor : public WindowExecutor {
 	                                             const ValidityMask &order_mask);
 
 	//! Streaming APIs
-	static bool CanStream(ClientContext &client, const BoundWindowExpression &wexpr, idx_t max_delta) {
+	static bool CanStream(ClientContext &client, const BoundWindowExpression &wexpr, int64_t &delta) {
+		delta = 0;
 		return true;
 	}
 	static void StreamData(ExecutionContext &context, DataChunk &input, DataChunk &delayed, idx_t delayed_capacity,

@@ -76,7 +76,49 @@ WindowFusion::WindowFusion(ClientContext &client, optional_ptr<column_binding_ma
 	D_ASSERT(stats);
 }
 
-optional_idx WindowFusion::CanOptimize(LogicalOperator &op) {
+bool WindowFusion::IsCompatible(const BoundWindowExpression &wexpr0, const Expression &expr) const {
+	const auto &wexpr = expr.Cast<BoundWindowExpression>();
+	if (wexpr0.Equals(wexpr)) {
+		return true;
+	}
+
+	//	Secondary orderings can't be used in any of the functions.
+	if (!wexpr.ArgOrders().empty()) {
+		return false;
+	}
+
+	//	We can also handle window functions that only require values up to the partition limit.
+
+	//	Do the have the same partitioning?
+	if (!wexpr0.PartitionsAreEquivalent(wexpr)) {
+		return false;
+	}
+
+	// Is there a common sort prefix?
+	const auto prefix = wexpr0.GetSharedOrders(wexpr);
+	if (prefix != MinValue<idx_t>(wexpr0.OrderBy().size(), wexpr.OrderBy().size())) {
+		return false;
+	}
+
+	// 	Aggregates are compatible if they are "running totals"
+	//	TODO: Extend the limit forward for fixed frames
+	if (wexpr.GetExpressionType() == ExpressionType::WINDOW_AGGREGATE) {
+		return wexpr.WindowStart() == WindowBoundary::UNBOUNDED_PRECEDING &&
+		       wexpr.WindowEnd() == WindowBoundary::CURRENT_ROW_ROWS;
+	}
+
+	//	Other window functions need to be streamable and not use lookahead (negative values!)
+	//	TODO: Extend the limit forward for forward LEAD/LAG
+	const auto &wfunc = wexpr.WindowFunction();
+	if (wfunc->HasCanStreamCallback()) {
+		int64_t delta = 0;
+		return wexpr.WindowFunction()->CanStream(client, wexpr, delta) && delta >= 0;
+	}
+
+	return false;
+}
+
+optional_idx WindowFusion::CanOptimize(LogicalOperator &op) const {
 	const optional_idx cant_optimize;
 	if (op.type != LogicalOperatorType::LOGICAL_FILTER) {
 		return cant_optimize;
@@ -184,21 +226,19 @@ optional_idx WindowFusion::CanOptimize(LogicalOperator &op) {
 	if (window.window_index != filter_ref.table_index) {
 		return cant_optimize;
 	}
-	auto &window_expr = window.expressions[0]->Cast<BoundWindowExpression>();
+	auto &window_expr = window.expressions[filter_ref.column_index]->Cast<BoundWindowExpression>();
 	if (!CanRank(window_expr, *window.children[0])) {
 		return cant_optimize;
 	}
 
-	if (window.expressions.size() != 1) {
-		for (idx_t i = 1; i < window.expressions.size(); ++i) {
-			if (!window.expressions[i]->Equals(window_expr)) {
-				return cant_optimize;
-			}
-		}
-	}
-
 	if (!window_expr.ArgOrders().empty()) {
 		return cant_optimize;
+	}
+
+	for (const auto &wexpr : window.expressions) {
+		if (!IsCompatible(window_expr, *wexpr)) {
+			return cant_optimize;
+		}
 	}
 
 	return can_optimize;
