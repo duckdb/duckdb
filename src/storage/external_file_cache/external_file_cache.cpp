@@ -177,12 +177,20 @@ static bool WithinRanges(optional_ptr<const vector<FileRange>> ranges, FileRange
 
 vector<shared_ptr<CacheBlock>> ExternalFileCache::AcquireBlocks(CachedFile &cached_file, idx_t location, idx_t nr_bytes,
                                                                 idx_t max_block_size,
-                                                                optional_ptr<const vector<FileRange>> absorb_ranges) {
+                                                                optional_ptr<const vector<FileRange>> absorb_ranges,
+                                                                BlockLookup lookup) {
 	D_ASSERT(nr_bytes > 0);
 	D_ASSERT(max_block_size > 0);
 	const idx_t end = location + nr_bytes;
 
-	const annotated_lock_guard<annotated_mutex> map_guard(cached_file.map_lock);
+	annotated_unique_lock<annotated_mutex> map_guard(cached_file.map_lock, std::defer_lock);
+	if (lookup == BlockLookup::EXISTING_ONLY) {
+		if (!map_guard.try_lock()) {
+			return {};
+		}
+	} else {
+		map_guard.lock();
+	}
 	auto &blocks = cached_file.blocks;
 	// smaller cached blocks between two gaps are re-fetched with them when that saves a request; within the ranges a
 	// read asks for (a column chunk read whole after point lookups left pages of it in the cache) that holds for
@@ -206,7 +214,7 @@ vector<shared_ptr<CacheBlock>> ExternalFileCache::AcquireBlocks(CachedFile &cach
 	idx_t pos = location;
 	while (pos < end) {
 		if (it != blocks.end() && it->first <= pos) {
-			if (!IsDroppedBlock(*it->second) || it->second.use_count() > 1) {
+			if (lookup == BlockLookup::EXISTING_ONLY || !IsDroppedBlock(*it->second) || it->second.use_count() > 1) {
 				result.push_back(it->second);
 				pos = it->first + it->second->size;
 				++it;
@@ -214,6 +222,9 @@ vector<shared_ptr<CacheBlock>> ExternalFileCache::AcquireBlocks(CachedFile &cach
 			}
 			// re-fetch a dropped block only as far as this read needs it
 			it = blocks.erase(it);
+		}
+		if (lookup == BlockLookup::EXISTING_ONLY) {
+			return {};
 		}
 		// create blocks for the missing bytes up to the next cached block
 		idx_t gap_end = it == blocks.end() ? end : MinValue(end, it->first);
@@ -242,7 +253,9 @@ vector<shared_ptr<CacheBlock>> ExternalFileCache::AcquireBlocks(CachedFile &cach
 			pos += size;
 		}
 	}
-	cached_file.UpdateBlockReservation();
+	if (lookup == BlockLookup::CREATE_MISSING) {
+		cached_file.UpdateBlockReservation();
+	}
 	return result;
 }
 

@@ -389,12 +389,12 @@ ExtraOperatorInfo ExtraOperatorInfo::Deserialize(Deserializer &deserializer) {
 }
 
 void FunctionArgument::Serialize(Serializer &serializer) const {
-	serializer.WritePropertyWithDefault<Identifier>(100, "name", name);
+	serializer.WritePropertyWithDefault<string>(100, "name", GetSerializedName());
 	serializer.WritePropertyWithDefault<unique_ptr<ParsedExpression>>(101, "expression", expression);
 }
 
 FunctionArgument FunctionArgument::Deserialize(Deserializer &deserializer) {
-	auto name = deserializer.ReadPropertyWithDefault<Identifier>(100, "name");
+	auto name = deserializer.ReadPropertyWithDefault<string>(100, "name");
 	auto expression = deserializer.ReadPropertyWithDefault<unique_ptr<ParsedExpression>>(101, "expression");
 	FunctionArgument result(std::move(name), std::move(expression));
 	return result;
@@ -895,7 +895,8 @@ void TableFilterSet::Serialize(Serializer &serializer) const {
 TableFilterSet TableFilterSet::Deserialize(Deserializer &deserializer) {
 	TableFilterSet result;
 	deserializer.ReadPropertyWithDefault<map<ProjectionIndex, unique_ptr<TableFilter>>>(100, "filters", result.GetTableFiltersForDeserialization(deserializer));
-	deserializer.ReadPropertyWithExplicitDefault<vector<unique_ptr<TableFilter>>>(101, "multi_column_filters", result.multi_column_filters, vector<unique_ptr<TableFilter>>());
+	auto multi_column_filters = deserializer.ReadPropertyWithExplicitDefault<vector<unique_ptr<TableFilter>>>(101, "multi_column_filters", vector<unique_ptr<TableFilter>>());
+	result.LoadSerializedPruningFilters(std::move(multi_column_filters));
 	return result;
 }
 

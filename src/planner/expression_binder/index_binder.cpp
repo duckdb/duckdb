@@ -542,6 +542,12 @@ unique_ptr<LogicalOperator> IndexBinder::BindCreateIndex(ClientContext &context,
 	IndexKeyBinding binding {key_version, false, string()};
 	auto &properties = binder.GetStatementProperties();
 	const auto statement_requires_rebind = properties.always_require_rebind;
+	if (db.HasStorageManager()) {
+		// the key expressions are stored with the index
+		for (auto &expr : create_index_info->expressions) {
+			db.GetStorageManager().CheckExpressionEmptyMemberNamesAreSupported(*expr);
+		}
+	}
 	vector<unique_ptr<Expression>> expressions;
 	{
 		IndexKeyBindingScope scope(keys, binding);

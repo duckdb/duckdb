@@ -182,10 +182,10 @@ public:
 	}
 
 public:
-	//! Claims the next job and schedules its I/O, filling io_tasks when the I/O was detached to the pool.
+	//! Claims the next job and prepares its I/O, returning pending tasks and already-prepared bytes together.
 	//! Returns null when there are no more jobs to produce.
 	//! Ordered callbacks must assign the job's batch index, densely from 0 in claim order.
-	using ProduceJobCallback = std::function<unique_ptr<ScanReadAheadJob>(vector<unique_ptr<AsyncTask>> &io_tasks)>;
+	using ProduceJobCallback = std::function<unique_ptr<ScanReadAheadJob>(AsyncResult &io)>;
 
 	//! Settle the claimed job's scheduled I/O, blocking until it completed, and release its budget charge
 	void WaitForJob(ScanReadAheadJob &job);
@@ -251,8 +251,9 @@ private:
 	idx_t MinimumJobCharge() const;
 	bool TryParkForProgress(TableFunctionInput &input, idx_t epoch);
 	void ResumeScan(const InterruptState &interrupt_state);
-	void ScheduleReadyJob(unique_ptr<ScanReadAheadJob> job, vector<unique_ptr<AsyncTask>> io_tasks,
-	                      ProducerReservation &reservation);
+	//! Consume the preparation result and establish the job's charge before scheduling any of its tasks.
+	vector<unique_ptr<AsyncTask>> TakeJobIO(ScanReadAheadJob &job, AsyncResult io);
+	void ScheduleReadyJob(unique_ptr<ScanReadAheadJob> job, AsyncResult io, ProducerReservation &reservation);
 	//! Takes ownership of a completed job's reservation, publishing or retiring it exactly once.
 	void CompleteJob(unique_ptr<ScanReadAheadJob> job);
 	void RetireJob(idx_t budget_charge);
@@ -280,7 +281,7 @@ private:
 	//! Reserve an in-flight job slot for producing a job
 	bool TryReserveSlot();
 	//! Schedule the job's I/O and admit the job to the queue
-	void PushJob(unique_ptr<ScanReadAheadJob> job, vector<unique_ptr<AsyncTask>> io_tasks);
+	void PushJob(unique_ptr<ScanReadAheadJob> job, AsyncResult io);
 	//! Release a read-ahead slot
 	void ReleaseSlot();
 	//! Wake a thread waiting for another thread to push a job, release a slot or finish producing, or all of them
