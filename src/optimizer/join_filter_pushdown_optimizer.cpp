@@ -1052,7 +1052,7 @@ static void MakeRedundantProbeFiltersAdaptive(LogicalComparisonJoin &join) {
 		}
 	}
 	// Pausing a probe filter must not expose unsafe scan expressions to additional rows.
-	for (auto &entry : probe.table_filters) {
+	for (auto &entry : probe.table_filters.ColumnFilters()) {
 		if (!IsScanKeyConstraint(probe, entry.GetIndex(), entry.Filter())) {
 			return;
 		}

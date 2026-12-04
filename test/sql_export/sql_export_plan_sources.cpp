@@ -23,6 +23,11 @@
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_secure_view.hpp"
 #include "duckdb/planner/planner.hpp"
+#include "duckdb/planner/expression/bound_comparison_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/planner/filter/expression_filter.hpp"
+#include "duckdb/planner/filter/table_filter_functions.hpp"
 #include <stdexcept>
 #include <type_traits>
 #include "logical_plan_sql_export_test_helpers.hpp"
@@ -429,7 +434,8 @@ TEST_CASE("Table SQL export distinguishes pruning hints from row filters",
 			auto &donor_get =
 			    FindLogicalPlanExportOperator(*donor, LogicalOperatorType::LOGICAL_GET)->Cast<LogicalGet>();
 			REQUIRE(donor_get.table_filters.HasMultiColumnFilters());
-			REQUIRE_FALSE(donor_get.table_filters.HasFilters());
+			REQUIRE(donor_get.table_filters.HasFilters());
+			REQUIRE(donor_get.table_filters.ColumnFilterCount() == 0);
 			get.table_filters = std::move(donor_get.table_filters);
 			if (binary) {
 				plan = plan->Copy(*connection.context);
@@ -485,6 +491,52 @@ TEST_CASE("Table SQL export distinguishes pruning hints from row filters",
 		REQUIRE_NO_FAIL(*fresh);
 		REQUIRE(generated->GetTypes() == fresh->GetTypes());
 		REQUIRE(SQLExportRows(*generated, false) == SQLExportRows(*fresh, false));
+	}
+	connection.Rollback();
+}
+
+TEST_CASE("Table SQL export preserves required predicates mixed with optional hints",
+          "[sql_export][logical_plan_sql_export]") {
+	DuckDB db;
+	Connection connection(db);
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE mixed_hints AS SELECT i FROM range(100)t(i)"));
+	connection.BeginTransaction();
+	for (bool adaptive : {false, true}) {
+		for (bool binary : {false, true}) {
+			INFO("adaptive=" << adaptive << ", binary=" << binary);
+			auto plan = OptimizeLogicalPlanExportQuery(connection, "SELECT i FROM mixed_hints WHERE i>50");
+			auto &get = FindLogicalPlanExportOperator(*plan, LogicalOperatorType::LOGICAL_GET)->Cast<LogicalGet>();
+			REQUIRE(get.table_filters.HasFilters());
+			// Both kinds of optional hint are redundant with the mandatory predicate in the complete plan.
+			auto predicate = BoundComparisonExpression::Create(
+			    ExpressionType::COMPARE_GREATERTHAN, make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0ULL),
+			    make_uniq<BoundConstantExpression>(Value::BIGINT(25)));
+			auto optional =
+			    adaptive ? CreateSelectivityOptionalFilterExpression(std::move(predicate), LogicalType::BIGINT, 0.9f, 6)
+			             : CreateOptionalFilterExpression(std::move(predicate), LogicalType::BIGINT);
+			get.table_filters.PushFilter(ProjectionIndex(0), make_uniq<ExpressionFilter>(std::move(optional)));
+			if (binary) {
+				plan = plan->Copy(*connection.context);
+				plan->ResolveOperatorTypes();
+			}
+			auto &copied_get =
+			    FindLogicalPlanExportOperator(*plan, LogicalOperatorType::LOGICAL_GET)->Cast<LogicalGet>();
+			const auto &filter =
+			    copied_get.table_filters.GetFilterByColumnIndex(ProjectionIndex(0)).Cast<ExpressionFilter>();
+			// The mandatory conjunct must survive both the optional wrapper and legacy serialization.
+			REQUIRE_FALSE(ExpressionFilter::IsPruningOnlyExpression(*filter.expr));
+			auto exported = LogicalPlanSQLExporter::Export(*connection.context, *plan);
+			REQUIRE(exported.IsSuccess());
+			REQUIRE_NO_FAIL(connection.Query("SET debug_disable_optimizer=true"));
+			auto native = connection.Query(make_uniq<LogicalPlanStatement>(std::move(plan)));
+			REQUIRE_NO_FAIL(*native);
+			REQUIRE(native->RowCount() == 49);
+			REQUIRE_NO_FAIL(connection.Query("SET debug_disable_optimizer=false"));
+			auto generated = connection.Query(exported.GetValue().query->ToString());
+			REQUIRE_NO_FAIL(*generated);
+			REQUIRE(generated->GetTypes() == native->GetTypes());
+			REQUIRE(SQLExportRows(*generated, false) == SQLExportRows(*native, false));
+		}
 	}
 	connection.Rollback();
 }
