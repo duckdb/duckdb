@@ -292,23 +292,28 @@ TEST_CASE("Queries planned before another connection of a shared transaction wri
 	Connection filtered(db);
 	Connection ordered(db);
 	Connection nulls(db);
+	Connection counted(db);
 	// no background threads: the submitted queries only run when they are completed
 	REQUIRE_NO_FAIL(con1.Query("SET threads=1"));
 	REQUIRE_NO_FAIL(con1.Query("CREATE TABLE s(a BIGINT, b VARCHAR)"));
 	REQUIRE_NO_FAIL(con1.Query("INSERT INTO s SELECT i, 'v' || i FROM range(5) t(i)"));
+	// no transaction-local changes: the row group counts are exact when the query is planned
+	REQUIRE_NO_FAIL(con1.Query("CREATE TABLE u AS SELECT 1 i"));
 	REQUIRE_NO_FAIL(con1.Query("BEGIN TRANSACTION"));
 	REQUIRE_NO_FAIL(con1.Query("INSERT INTO s SELECT i, 'v' || i FROM range(5, 10) t(i)"));
 	auto share_id = ShareTransaction(con1);
-	for (auto con : {&filtered, &ordered, &nulls}) {
+	for (auto con : {&filtered, &ordered, &nulls, &counted}) {
 		REQUIRE_NO_FAIL(con->Query("JOIN TRANSACTION '" + share_id + "'"));
 	}
 
 	auto filtered_result = filtered.Submit("SELECT count(*) FROM s WHERE a < 100");
 	auto ordered_result = ordered.Submit("SELECT a, b FROM s ORDER BY a DESC LIMIT 1");
 	auto nulls_result = nulls.Submit("SELECT count(*) FROM s WHERE a IS NULL");
+	auto counted_result = counted.Submit("SELECT count(*) FROM u");
 	REQUIRE_NO_FAIL(con1.Query("INSERT INTO s SELECT i, 'v' || i FROM range(1000, 4000) t(i)"));
 	REQUIRE_NO_FAIL(con1.Query("INSERT INTO s VALUES (NULL, NULL)"));
 	REQUIRE_NO_FAIL(con1.Query("UPDATE s SET a = a + 10000 WHERE a = 3"));
+	REQUIRE_NO_FAIL(con1.Query("INSERT INTO u VALUES (2)"));
 
 	filtered_result->Complete();
 	REQUIRE(CHECK_COLUMN(filtered_result, 0, {Value::BIGINT(9)}));
@@ -317,7 +322,9 @@ TEST_CASE("Queries planned before another connection of a shared transaction wri
 	REQUIRE(CHECK_COLUMN(ordered_result, 1, {"v3"}));
 	nulls_result->Complete();
 	REQUIRE(CHECK_COLUMN(nulls_result, 0, {Value::BIGINT(1)}));
-	for (auto con : {&nulls, &ordered, &filtered, &con1}) {
+	counted_result->Complete();
+	REQUIRE(CHECK_COLUMN(counted_result, 0, {Value::BIGINT(2)}));
+	for (auto con : {&counted, &nulls, &ordered, &filtered, &con1}) {
 		REQUIRE_NO_FAIL(con->Query("COMMIT"));
 	}
 }
