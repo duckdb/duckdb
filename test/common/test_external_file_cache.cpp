@@ -345,7 +345,7 @@ TEST_CASE("Resident reads require valid bytes throughout the requested range", "
 	// as well: summing the returned lengths alone would not detect an interior gap.
 	auto &cache = db.instance->GetExternalFileCache();
 	auto cached_file = cache.GetOrCreateCachedFile(test_file.GetPath());
-	auto blocks = cache.AcquireBlocks(*cached_file, 0, content.size(), BLOCK_SIZE);
+	auto blocks = cache.AcquireBlocks(*cached_file, 0, content.size(), BLOCK_SIZE, BLOCK_SIZE);
 	REQUIRE(blocks.size() == 3);
 	const idx_t short_block = GENERATE(0, 1);
 	{
@@ -2009,7 +2009,8 @@ TEST_CASE("An evicted block held by an in-flight read is fetched once", "[extern
 	std::thread reader_a([&]() { result_a = ReadFull(*handle_a, read_size, read_start); });
 	blocking_fs->WaitForBlockedRead();
 	auto cached_file = db.instance->GetExternalFileCache().GetOrCreateCachedFile(test_file.GetPath());
-	auto blocks = db.instance->GetExternalFileCache().AcquireBlocks(*cached_file, read_start, read_size, BLOCK_SIZE);
+	auto blocks =
+	    db.instance->GetExternalFileCache().AcquireBlocks(*cached_file, read_start, read_size, BLOCK_SIZE, BLOCK_SIZE);
 	auto prefix_readers = [&]() {
 		if (!resident_prefix) {
 			return 0;
