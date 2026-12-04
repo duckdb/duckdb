@@ -8,6 +8,9 @@
 #include "duckdb/storage/buffer_manager.hpp"
 #include "thrift_tools.hpp"
 
+// Thrift's Windows headers define macros that collide with DuckDB identifiers.
+#include "duckdb/common/windows_undefs.hpp"
+
 using namespace duckdb;
 
 TEST_CASE("Parquet read-head affinity inspects owned backing without materializing it",
