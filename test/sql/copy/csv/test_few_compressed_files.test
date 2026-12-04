@@ -411,4 +411,29 @@ FROM read_csv(['{TEST_DIR}/few_0.csv.gz', '{TEST_DIR}/few_big.csv.gz', '{TEST_DI
 
 endloop
 
+# The progress of the scan is asked for with the lock of the executor held, and looks at the files of the scan. A
+# thread that has read input wakes the scans that wait for it, which takes the lock of the executor as well
+statement ok
+SET enable_progress_bar=true
+
+statement ok
+SET enable_progress_bar_print=false
+
+statement ok
+SET progress_bar_time=0
+
+loop i 0 5
+
+query II
+SELECT count(*), sum(i)
+FROM read_csv(['{TEST_DIR}/few_0.csv.gz', '{TEST_DIR}/few_big.csv.gz', '{TEST_DIR}/few_1.csv.gz',
+               '{TEST_DIR}/few_2.csv.gz'], buffer_size=100000)
+----
+900000	404999550000
+
+endloop
+
+statement ok
+SET enable_progress_bar=false
+
 endloop

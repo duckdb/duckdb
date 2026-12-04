@@ -18,12 +18,12 @@ void CSVSequentialBufferManager::Initialize() {
 	}
 }
 
-bool CSVSequentialBufferManager::ReadNextAndCacheIt(unique_lock<mutex> &parallel_lock) {
+void CSVSequentialBufferManager::ReadNextAndCacheIt(unique_lock<mutex> &parallel_lock, const optional_idx target_pos) {
 	D_ASSERT(parallel_lock.owns_lock() && !reading);
 	D_ASSERT(last_buffer);
 	if (last_buffer->IsCSVFileLastBuffer()) {
 		done = true;
-		return false;
+		return;
 	}
 	// Reading decompresses up to a buffer of the file. The lock is not held meanwhile: the scanners of the file take
 	// it for the buffers that are cached, and so does whoever asks whether its next buffer is
@@ -36,25 +36,46 @@ bool CSVSequentialBufferManager::ReadNextAndCacheIt(unique_lock<mutex> &parallel
 		next_buffer = previous_buffer->Next(*file_handle, buffer_size);
 	} catch (...) {
 		parallel_lock.lock();
-		reading = false;
-		read_finished.notify_all();
+		FinishRead(parallel_lock);
 		throw;
 	}
 	parallel_lock.lock();
-	reading = false;
-	read_finished.notify_all();
 	if (last_buffer != previous_buffer || cached_buffers.size() != buffer_count) {
 		// the scan this buffer was read for is over, and its buffers were released
-		return false;
-	}
-	if (!next_buffer) {
+	} else if (!next_buffer) {
 		last_buffer->last_buffer = true;
 		done = true;
-		return false;
+	} else {
+		last_buffer = std::move(next_buffer);
+		cached_buffers.emplace_back(last_buffer);
+		if (target_pos.IsValid() && cached_buffers.size() <= target_pos.GetIndex()) {
+			// we are reading our way to a buffer further into the file, as after a restart: the buffers on the way
+			// are treated like the ones behind the reader
+			UnpinPrevious(cached_buffers.size() - 1);
+		}
 	}
-	last_buffer = std::move(next_buffer);
-	cached_buffers.emplace_back(last_buffer);
-	return true;
+	FinishRead(parallel_lock);
+}
+
+void CSVSequentialBufferManager::FinishRead(unique_lock<mutex> &parallel_lock) {
+	reading = false;
+	read_finished.notify_all();
+	// Every route that reads the file ends here: a scan that waits for this buffer does not have to know who read it.
+	// The listener reschedules tasks, which takes the lock of the executor. The executor holds that lock while it
+	// asks the scan for its progress, and the scan asks us while it holds its own: the listener is called without
+	// our lock
+	const auto listener = read_listener.lock();
+	if (!listener) {
+		return;
+	}
+	parallel_lock.unlock();
+	listener->InputAdvanced();
+	parallel_lock.lock();
+}
+
+void CSVSequentialBufferManager::SetReadListener(weak_ptr<InputListener> listener) {
+	lock_guard<mutex> parallel_lock(main_mutex);
+	read_listener = std::move(listener);
 }
 
 void CSVSequentialBufferManager::Restart() {
@@ -103,11 +124,8 @@ shared_ptr<CSVBufferHandle> CSVSequentialBufferManager::GetBuffer(const idx_t po
 			// from
 			return nullptr;
 		}
-		if (ReadNextAndCacheIt(parallel_lock) && cached_buffers.size() <= pos) {
-			// we are reading our way to a buffer further into the file, as after a restart: the buffers on the way
-			// are treated like the ones behind the reader
-			UnpinPrevious(cached_buffers.size() - 1);
-		}
+		// the lock was released meanwhile: look at the cache again
+		ReadNextAndCacheIt(parallel_lock, pos);
 	}
 	UnpinPrevious(pos);
 	return cached_buffers[pos]->Pin(*file_handle);
@@ -130,8 +148,12 @@ bool CSVSequentialBufferManager::IsBufferAvailable(const idx_t pos) {
 	return pos < cached_buffers.size() || cached_buffers.empty() || done;
 }
 
-bool CSVSequentialBufferManager::ReadAhead(const idx_t pos) {
+bool CSVSequentialBufferManager::ReadAhead(const idx_t pos, const idx_t scan_generation_p) {
 	unique_lock<mutex> parallel_lock(main_mutex);
+	if (scan_generation_p != scan_generation) {
+		// asked for by an earlier scan of the file
+		return true;
+	}
 	if (reading) {
 		return false;
 	}
@@ -250,6 +272,8 @@ void CSVSequentialBufferManager::StartScan(bool per_file_single_threaded_p) {
 	scan_generation++;
 	// The buffers an earlier scan asked to release are not released behind this scan: it reads them itself
 	reset_when_possible.clear();
+	// and the earlier scan is not told about what this one reads
+	read_listener.reset();
 }
 
 bool CSVSequentialBufferManager::Done() const {

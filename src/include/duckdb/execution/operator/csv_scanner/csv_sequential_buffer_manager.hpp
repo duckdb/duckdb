@@ -24,7 +24,8 @@ public:
 	void ResetBuffer(const idx_t buffer_idx, const idx_t scan_generation) override;
 	bool TryGetBufferInfo(const idx_t buffer_idx, idx_t &actual_size, bool &is_last_buffer) override;
 	bool IsBufferAvailable(const idx_t buffer_idx) override;
-	bool ReadAhead(const idx_t buffer_idx) override;
+	bool ReadAhead(const idx_t buffer_idx, const idx_t scan_generation) override;
+	void SetReadListener(weak_ptr<InputListener> listener) override;
 	bool Done() const override;
 	void ResetBufferManager() override;
 	void StartScan(bool per_file_single_threaded) override;
@@ -32,14 +33,17 @@ public:
 private:
 	void Initialize();
 	//! Reads the buffer behind the last one and caches it. The lock is released while the file is read, so the cache
-	//! can be asked for the buffers it holds in the meantime. Returns false at the end of the file
-	bool ReadNextAndCacheIt(unique_lock<mutex> &parallel_lock);
+	//! can be asked for the buffers it holds in the meantime, and again while the listener is told. A caller that reads
+	//! its way to target_pos does not keep the buffers before it
+	void ReadNextAndCacheIt(unique_lock<mutex> &parallel_lock, optional_idx target_pos = optional_idx());
 	//! Releases the chain's own pin on the predecessor of an accessed buffer
 	void UnpinPrevious(const idx_t pos);
 	//! Whether the buffers behind the one thread that reads this file are released rather than kept cached
 	bool ReleasesBehindReader() const;
 	//! Reads the file from the start again
 	void Restart();
+	//! A read is over, whatever came of it: wake the threads that wait for it and tell the listener
+	void FinishRead(unique_lock<mutex> &parallel_lock);
 
 	//! The last buffer it was accessed
 	shared_ptr<CSVBuffer> last_buffer;
@@ -51,6 +55,8 @@ private:
 	bool reading = false;
 	//! Signalled when that thread is done
 	condition_variable read_finished;
+	//! Told when a buffer was read, see SetReadListener. Belongs to the scan that was started last
+	weak_ptr<InputListener> read_listener;
 	bool is_pipe;
 };
 
