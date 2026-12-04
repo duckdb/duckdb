@@ -31,6 +31,7 @@ public:
 	                           ScanVectorType scan_type);
 
 	void AppendData(ColumnAppendState &state, UnifiedVectorFormat &vdata, idx_t count) override;
+	idx_t ScanRange(TransactionData transaction, ColumnScanState &state, Vector &result, idx_t count) override;
 	unique_ptr<ColumnCheckpointState> CreateCheckpointState(const RowGroup &row_group, Context &context,
 	                                                        PartialBlockManager &partial_block_manager) override;
 

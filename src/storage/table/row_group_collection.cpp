@@ -678,6 +678,69 @@ void RowGroupCollection::Fetch(TransactionData transaction, DataChunk &result, c
 	result.SetChildCardinality(count);
 }
 
+void RowGroupCollection::ScanRange(Context &context, TransactionData transaction, idx_t row_start, idx_t count,
+                                   const vector<StorageIndex> &column_ids,
+                                   const std::function<void(DataChunk &chunk)> &function) {
+	if (count == 0) {
+		return;
+	}
+
+	vector<LogicalType> scan_types;
+	scan_types.reserve(column_ids.size());
+	vector<ColumnScanState> column_scans;
+	column_scans.reserve(column_ids.size());
+	for (idx_t i = 0; i < column_ids.size(); i++) {
+		auto &col_type = types[column_ids[i].GetPrimaryIndex()];
+		scan_types.push_back(col_type);
+		column_scans.emplace_back(nullptr, context);
+		column_scans.back().Initialize(context, col_type, column_ids[i], nullptr);
+	}
+
+	DataChunk chunk;
+	chunk.Initialize(GetAllocator(), scan_types);
+
+	auto row_groups = GetRowGroups();
+	idx_t current_row = row_start;
+	const idx_t end = row_start + count;
+	auto rg_node = row_groups->GetSegment(current_row);
+	while (current_row < end) {
+		if (!rg_node) {
+			throw InternalException("RowGroupCollection::ScanRange: row %llu out of range", current_row);
+		}
+		auto rg_payload = rg_node->ReferenceNode();
+		auto &rg = *rg_payload;
+		const idx_t rg_start = rg_node->GetRowStart();
+		idx_t rg_offset = current_row - rg_start;
+		const idx_t rg_end = MinValue<idx_t>(rg.count.load(), end - rg_start);
+		if (rg_offset < rg_end) {
+			for (idx_t i = 0; i < column_ids.size(); i++) {
+				auto &col_data = rg.GetColumn(column_ids[i]);
+				col_data.InitializeScanWithOffset(column_scans[i], rg_offset);
+			}
+			while (rg_offset < rg_end) {
+				const idx_t scan_count = MinValue<idx_t>(STANDARD_VECTOR_SIZE, rg_end - rg_offset);
+				for (idx_t i = 0; i < column_ids.size(); i++) {
+					auto &col_data = rg.GetColumn(column_ids[i]);
+					auto scanned = col_data.ScanRange(transaction, column_scans[i], chunk.data[i], scan_count);
+					if (scanned != scan_count) {
+						throw InternalException("RowGroupCollection::ScanRange: scanned %llu rows, expected %llu",
+						                        scanned, scan_count);
+					}
+				}
+				chunk.SetChildCardinality(scan_count);
+				chunk.Verify(GetDatabase());
+				function(chunk);
+				chunk.Reset();
+				rg_offset += scan_count;
+			}
+			current_row = rg_start + rg_end;
+		}
+		if (current_row < end) {
+			rg_node = row_groups->GetNextSegment(*rg_node);
+		}
+	}
+}
+
 bool RowGroupCollection::CanFetch(TransactionData transaction, const row_t row_id) {
 	auto row_groups = GetRowGroups();
 	optional_ptr<SegmentNode<RowGroup>> row_group;

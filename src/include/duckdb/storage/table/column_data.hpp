@@ -163,6 +163,8 @@ public:
 
 	virtual void ScanCommittedRange(idx_t row_group_start, idx_t offset_in_row_group, idx_t count, Vector &result);
 	virtual idx_t ScanCount(ColumnScanState &state, Vector &result, idx_t count, idx_t result_offset = 0);
+	//! Scans count rows starting from state.offset_in_column, merging any updates visible to transaction
+	virtual idx_t ScanRange(TransactionData transaction, ColumnScanState &state, Vector &result, idx_t count);
 
 	//! Select
 	virtual void Filter(TransactionData transaction, idx_t vector_index, ColumnScanState &state, Vector &result,
@@ -269,6 +271,8 @@ protected:
 
 	void FetchUpdates(TransactionData transaction, idx_t vector_index, Vector &result, idx_t scan_count,
 	                  UpdateScanType update_type);
+	void FetchUpdatesInRange(TransactionData transaction, idx_t start_row, idx_t count, Vector &result);
+	idx_t ScanBaseRange(TransactionData transaction, ColumnScanState &state, Vector &result, idx_t scan_count);
 	void FetchUpdateRow(TransactionData transaction, row_t row_id, Vector &result, idx_t result_idx);
 	void UpdateInternal(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index,
 	                    Vector &update_vector, row_t *row_ids, idx_t update_count, const Vector &base_vector,

@@ -204,7 +204,7 @@ idx_t StructColumnData::Scan(TransactionData transaction, idx_t vector_index, Co
 }
 
 idx_t StructColumnData::ScanCount(ColumnScanState &state, Vector &result, idx_t count, idx_t result_offset) {
-	idx_t scan_count;
+	idx_t scan_count = count;
 	if (!state.storage_index.IsPushdownExtract()) {
 		// if we are scanning the entire struct we need to scan the validity
 		scan_count = validity->ScanCount(state.child_states[0], result, count);
@@ -221,6 +221,28 @@ idx_t StructColumnData::ScanCount(ColumnScanState &state, Vector &result, idx_t 
 		}
 		ScanChild(state, target_vector, [&](Vector &child_result) {
 			scan_count = child.col.ScanCount(child.state, child_result, count, result_offset);
+			return scan_count;
+		});
+	}
+	return scan_count;
+}
+
+idx_t StructColumnData::ScanRange(TransactionData transaction, ColumnScanState &state, Vector &result, idx_t count) {
+	idx_t scan_count = count;
+	if (!state.storage_index.IsPushdownExtract()) {
+		scan_count = validity->ScanRange(transaction, state.child_states[0], result, count);
+	}
+	auto struct_children = GetStructChildren(state);
+	for (auto &child : struct_children) {
+		auto &target_vector = GetFieldVectorForScan(result, child.vector_index);
+		if (!child.should_scan) {
+			target_vector.SetVectorType(VectorType::CONSTANT_VECTOR);
+			FlatVector::SetSize(target_vector, count_t(count));
+			ConstantVector::SetNull(target_vector, true);
+			continue;
+		}
+		ScanChild(state, target_vector, [&](Vector &child_result) {
+			scan_count = child.col.ScanRange(transaction, child.state, child_result, count);
 			return scan_count;
 		});
 	}

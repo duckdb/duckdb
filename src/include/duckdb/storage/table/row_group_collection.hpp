@@ -135,6 +135,9 @@ public:
 
 	void Fetch(TransactionData transaction, DataChunk &result, const vector<StorageIndex> &column_ids,
 	           const Vector &row_identifiers, idx_t fetch_count, ColumnFetchState &state);
+	//! Scans the exact row range [row_start, row_start + count) across row groups without vector alignment
+	void ScanRange(Context &context, TransactionData transaction, idx_t row_start, idx_t count,
+	               const vector<StorageIndex> &column_ids, const std::function<void(DataChunk &chunk)> &function);
 
 	//! Returns true, if the row group can fetch the row id for the transaction.
 	bool CanFetch(TransactionData, const row_t row_id);

@@ -1245,76 +1245,16 @@ void DataTable::ScanTableSegment(DuckTransaction &transaction, idx_t row_start, 
 	if (count == 0) {
 		return;
 	}
-	idx_t end = row_start + count;
 
 	vector<StorageIndex> column_ids;
-	vector<LogicalType> types;
+	column_ids.reserve(this->column_definitions.size());
 	for (idx_t i = 0; i < this->column_definitions.size(); i++) {
-		auto &col = this->column_definitions[i];
 		column_ids.emplace_back(i);
-		types.push_back(col.Type());
-	}
-	DataChunk chunk;
-	chunk.Initialize(Allocator::Get(db), types);
-
-	// a scan starts at the vector boundary: fetch the rows instead of scanning and discarding the rows before them
-	if (count < STANDARD_VECTOR_SIZE) {
-		Vector row_ids(LogicalType::ROW_TYPE, count);
-		{
-			auto row_id_writer = FlatVector::Writer<row_t>(row_ids, count);
-			for (idx_t i = 0; i < count; i++) {
-				row_id_writer.WriteValue(NumericCast<row_t>(row_start + i));
-			}
-		}
-		ColumnFetchState fetch_state(db.GetContext());
-		fetch_state.fetch_type = FetchType::FORCE_FETCH;
-		auto &transaction_manager = DuckTransactionManager::Get(db);
-		TransactionData fetch_transaction(MAX_TRANSACTION_ID, transaction_manager.LowestVisibilityBound());
-		row_groups->Fetch(fetch_transaction, chunk, column_ids, row_ids, count, fetch_state);
-		if (chunk.size() != count) {
-			throw InternalException("ScanTableSegment fetched %llu rows, expected %llu", chunk.size(), count);
-		}
-		function(chunk);
-		return;
 	}
 
-	CreateIndexScanState state;
-
-	InitializeScanWithOffset(transaction, state, column_ids, row_start, row_start + count);
-	auto row_start_aligned =
-	    state.table_state.GetRowGroup()->GetRowStart() + state.table_state.vector_index * STANDARD_VECTOR_SIZE;
-
-	idx_t current_row = row_start_aligned;
-	while (current_row < end) {
-		state.table_state.Scan(chunk, TableScanType::TABLE_SCAN_ALL_ROWS);
-		if (chunk.size() == 0) {
-			break;
-		}
-		idx_t end_row = current_row + chunk.size();
-		// start of chunk is current_row
-		// end of chunk is end_row
-		// figure out if we need to write the entire chunk or just part of it
-		idx_t chunk_start = MaxValue<idx_t>(current_row, row_start);
-		idx_t chunk_end = MinValue<idx_t>(end_row, end);
-		D_ASSERT(chunk_start < chunk_end);
-		idx_t chunk_count = chunk_end - chunk_start;
-		if (chunk_count != chunk.size()) {
-			D_ASSERT(chunk_count <= chunk.size());
-			// need to slice the chunk before insert
-			idx_t start_in_chunk;
-			if (current_row >= row_start) {
-				start_in_chunk = 0;
-			} else {
-				start_in_chunk = row_start - current_row;
-			}
-			SelectionVector sel(start_in_chunk, chunk_count);
-			chunk.Slice(sel, chunk_count);
-			chunk.Verify(GetAttached().GetDatabase());
-		}
-		function(chunk);
-		chunk.Reset();
-		current_row = end_row;
-	}
+	auto &transaction_manager = DuckTransactionManager::Get(db);
+	TransactionData scan_transaction(MAX_TRANSACTION_ID, transaction_manager.LowestVisibilityBound());
+	row_groups->ScanRange(db.GetContext(), scan_transaction, row_start, count, column_ids, function);
 }
 
 void DataTable::MergeStorage(RowGroupCollection &data, optional_ptr<StorageCommitState> commit_state) {

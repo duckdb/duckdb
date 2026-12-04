@@ -355,6 +355,33 @@ void ColumnData::FetchUpdates(TransactionData transaction, idx_t vector_index, V
 	updates->FetchUpdates(transaction, vector_index, result);
 }
 
+void ColumnData::FetchUpdatesInRange(TransactionData transaction, idx_t start_row, idx_t count, Vector &result) {
+	if (count == 0 || !updates_may_exist.load(std::memory_order_acquire)) {
+		return;
+	}
+	lock_guard<mutex> update_guard(update_lock);
+	if (!updates || !updates->HasUpdates(start_row, start_row + count - 1)) {
+		return;
+	}
+	D_ASSERT(count <= STANDARD_VECTOR_SIZE);
+	idx_t offsets[STANDARD_VECTOR_SIZE];
+	for (idx_t i = 0; i < count; i++) {
+		offsets[i] = start_row + i;
+	}
+	result.Flatten();
+	updates->FetchRows(transaction, offsets, *FlatVector::IncrementalSelectionVector(), count, result, 0);
+}
+
+idx_t ColumnData::ScanBaseRange(TransactionData transaction, ColumnScanState &state, Vector &result, idx_t scan_count) {
+	if (scan_count == 0) {
+		return 0;
+	}
+	const idx_t start_row = state.offset_in_column;
+	auto scanned = ScanVector(state, result, scan_count, ScanVectorType::SCAN_FLAT_VECTOR);
+	FetchUpdatesInRange(transaction, start_row, scanned, result);
+	return scanned;
+}
+
 void ColumnData::FetchUpdateRow(TransactionData transaction, row_t row_id, Vector &result, idx_t result_idx) {
 	lock_guard<mutex> update_guard(update_lock);
 	if (!updates) {
@@ -427,6 +454,10 @@ idx_t ColumnData::ScanCount(ColumnScanState &state, Vector &result, idx_t scan_c
 	// ScanCount can only be used if there are no updates
 	D_ASSERT(!HasUpdates());
 	return ScanVector(state, result, scan_count, ScanVectorType::SCAN_FLAT_VECTOR, result_offset);
+}
+
+idx_t ColumnData::ScanRange(TransactionData transaction, ColumnScanState &state, Vector &result, idx_t scan_count) {
+	return ScanCount(state, result, scan_count);
 }
 
 void ColumnData::Filter(TransactionData transaction, idx_t vector_index, ColumnScanState &state, Vector &result,

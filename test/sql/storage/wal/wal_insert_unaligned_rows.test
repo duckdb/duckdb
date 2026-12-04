@@ -61,14 +61,18 @@ INSERT INTO t FROM gen(5600, 7000)
 statement ok
 INSERT INTO t FROM gen(7000, 10000)
 
+# exact vector size starting mid-vector
+statement ok
+INSERT INTO t FROM gen(10000, 12048)
+
 # appends of different connections share a vector
 loop i 0 10
 
 statement ok con1
-INSERT INTO t FROM gen(10000 + 3 * {i}, 10000 + 3 * {i} + 1)
+INSERT INTO t FROM gen(12048 + 3 * {i}, 12048 + 3 * {i} + 1)
 
 statement ok con2
-INSERT INTO t FROM gen(10000 + 3 * {i} + 1, 10000 + 3 * {i} + 3)
+INSERT INTO t FROM gen(12048 + 3 * {i} + 1, 12048 + 3 * {i} + 3)
 
 endloop
 
@@ -79,16 +83,56 @@ statement ok con2
 BEGIN
 
 statement ok con1
-INSERT INTO t FROM gen(10030, 10035)
+INSERT INTO t FROM gen(12078, 12083)
 
 statement ok con2
-INSERT INTO t FROM gen(10035, 10037)
+INSERT INTO t FROM gen(12083, 12085)
 
 statement ok con2
 COMMIT
 
 statement ok con1
 COMMIT
+
+# update earlier rows in the same row group and same vector, then append unaligned rows
+statement ok
+CREATE TABLE t_upd AS FROM gen(0, 3000)
+
+statement ok
+CHECKPOINT
+
+statement ok
+UPDATE t_upd SET b = -1, l = 'updated_long_string_' || i, st = {'a': -i, 'v': 'updated_struct_' || i} WHERE i IN (10, 2500)
+
+loop i 3000 3010
+
+statement ok
+INSERT INTO t_upd FROM gen({i}, {i} + 1)
+
+endloop
+
+statement ok
+INSERT INTO t_upd FROM gen(3010, 3500)
+
+# variant column with unaligned appends
+statement ok
+CREATE TABLE t_var (id INTEGER, v VARIANT)
+
+statement ok
+INSERT INTO t_var SELECT i, CASE WHEN i % 5 = 0 THEN NULL WHEN i % 2 = 0 THEN i::VARIANT ELSE ('variant_long_string_' || i)::VARIANT END FROM range(3000) r(i)
+
+statement ok
+CHECKPOINT
+
+loop i 3000 3010
+
+statement ok
+INSERT INTO t_var VALUES ({i}, CASE WHEN {i} % 2 = 0 THEN {i}::VARIANT ELSE ('variant_long_string_' || {i})::VARIANT END)
+
+endloop
+
+statement ok
+INSERT INTO t_var SELECT i, CASE WHEN i % 5 = 0 THEN NULL WHEN i % 2 = 0 THEN i::VARIANT ELSE ('variant_long_string_' || i)::VARIANT END FROM range(3010, 5200) r(i)
 
 # with one vector per row group, appends cross row group boundaries
 statement ok
@@ -114,14 +158,30 @@ statement ok
 INSERT INTO rg.t FROM gen(4500, 8000)
 
 query I
-SELECT count(*) FROM (FROM t EXCEPT ALL FROM gen(0, 10037))
+SELECT count(*) FROM (FROM t EXCEPT ALL FROM gen(0, 12085))
 ----
 0
 
 query I
 SELECT count(*) FROM t
 ----
-10037
+12085
+
+query I
+SELECT count(*) FROM (SELECT * FROM t_upd WHERE i NOT IN (10, 2500) EXCEPT ALL SELECT * FROM gen(0, 3500) WHERE i NOT IN (10, 2500))
+----
+0
+
+query IIII
+SELECT i, b, l, st FROM t_upd WHERE i IN (10, 2500) ORDER BY i
+----
+10	-1	updated_long_string_10	{'a': -10, 'v': updated_struct_10}
+2500	-1	updated_long_string_2500	{'a': -2500, 'v': updated_struct_2500}
+
+query II
+SELECT count(*), count(v) FROM t_var
+----
+5200	4162
 
 query I
 SELECT count(*) FROM (FROM rg.t EXCEPT ALL FROM gen(0, 8000))
@@ -139,14 +199,30 @@ statement ok
 ATTACH '{TEST_DIR}/wal_insert_unaligned_rows_rg.db' AS rg (ROW_GROUP_SIZE 2048)
 
 query I
-SELECT count(*) FROM (FROM t EXCEPT ALL FROM gen(0, 10037))
+SELECT count(*) FROM (FROM t EXCEPT ALL FROM gen(0, 12085))
 ----
 0
 
 query I
 SELECT count(*) FROM t
 ----
-10037
+12085
+
+query I
+SELECT count(*) FROM (SELECT * FROM t_upd WHERE i NOT IN (10, 2500) EXCEPT ALL SELECT * FROM gen(0, 3500) WHERE i NOT IN (10, 2500))
+----
+0
+
+query IIII
+SELECT i, b, l, st FROM t_upd WHERE i IN (10, 2500) ORDER BY i
+----
+10	-1	updated_long_string_10	{'a': -10, 'v': updated_struct_10}
+2500	-1	updated_long_string_2500	{'a': -2500, 'v': updated_struct_2500}
+
+query II
+SELECT count(*), count(v) FROM t_var
+----
+5200	4162
 
 query I
 SELECT count(*) FROM (FROM rg.t EXCEPT ALL FROM gen(0, 8000))
