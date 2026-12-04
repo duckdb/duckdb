@@ -512,8 +512,12 @@ unique_ptr<BaseStatistics> ParquetReader::GetStatistics(ClientContext &context, 
 }
 
 double ParquetReader::GetProgressInFile(ClientContext &context) {
+	const auto num_rows = NumRows();
+	if (num_rows == 0) {
+		return 100.0;
+	}
 	auto read_rows = rows_read.load();
-	return 100.0 * (static_cast<double>(read_rows) / static_cast<double>(NumRows()));
+	return 100.0 * (static_cast<double>(read_rows) / static_cast<double>(num_rows));
 }
 
 void ParquetMultiFileInfo::GetVirtualColumns(ClientContext &, MultiFileBindData &, virtual_column_map_t &result) {
