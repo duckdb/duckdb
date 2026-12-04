@@ -415,10 +415,10 @@ EXECUTE p_arg_param(41);
 ----
 42
 
-# a callback that reads its argument binds it once more per call, so nested reading calls grow exponentially: an
-# untyped member binds the argument when the callback reads it and in the replacement, a typed member also for the
-# member selection, three binds per level. The depths keep these cases well inside the limit also in sanitizer builds
-# that detect stack use after return
+# nested reading calls: an argument that calls a language member is not probed, so an untyped member binds a nested
+# call only in the replacement. A typed member's member selection binds its argument like a typed macro's, so typed
+# nesting grows like the macro's. The depths keep these cases well inside the limit also in sanitizer builds that
+# detect stack use after return
 statement ok
 CREATE FUNCTION f_read(x) LANGUAGE testlang AS 'probe:x';
 

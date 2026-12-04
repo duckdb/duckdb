@@ -471,6 +471,11 @@ public:
 	optional_ptr<BoundParameterMap> GetParameters();
 	void SetParameters(BoundParameterMap &parameters);
 	void SetStatementParameters(const identifier_map_t<idx_t> &statement_parameters);
+	//! Take the statement-level bind state of another binder of the same statement, for a binder without a parent
+	//! that binds part of it apart from its query scopes: the binding mode, the prepared parameters and their
+	//! declarations, and the fixed DECIMAL width and index-key mode of index keys. Query scopes, CTEs and the bind
+	//! context are not taken
+	void InheritStatementBindState(Binder &statement_binder);
 	//! Whether the statement text declares a parameter with this identifier
 	bool StatementHasParameter(const Identifier &identifier) const;
 	//! Returns a ColumnRefExpression after it was resolved (i.e. past the STAR expression/USING clauses)

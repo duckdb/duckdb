@@ -1,0 +1,73 @@
+# name: test/sql/function/language_function/language_function_probe_extensions.test
+# description: Argument probes over types and settings of the json and icu extensions
+# group: [language_function]
+
+# Language function tests manage their own storage version (persistent entries need v2.1.0+)
+require noforcestorage
+
+require skip_reload
+
+require allow_unsigned_extensions
+
+require json
+
+require icu
+
+# language members need storage v2.1.0: the in-memory database holds them under every test config, including those
+# whose default database is persistent with an older storage version
+statement ok
+USE memory;
+
+statement ok
+LOAD '{BUILD_DIRECTORY}/test/extension/language_function_demo.duckdb_extension';
+
+statement ok
+CREATE FUNCTION f_props(a, b, c := 1) LANGUAGE testlang AS 'props';
+
+statement ok
+CREATE FUNCTION read_value(x) LANGUAGE testlang AS 'values';
+
+# an arrow without the lambda keyword is the JSON operator, whose operands are the caller's columns
+statement ok
+CREATE TABLE docs AS SELECT '{"a":1}'::JSON AS j;
+
+statement ok
+CREATE MACRO discard_sql(x) AS 'ok';
+
+statement ok
+CREATE FUNCTION discard_lang(x) LANGUAGE testlang AS 'ok';
+
+query TTT
+SELECT discard_sql(j -> 'a'), discard_lang(j -> 'a'), f_props(j -> 'a', j ->> 'a') FROM docs;
+----
+ok	ok	c,c,dk
+
+# a failed evaluation still requires the statement to bind again on every execution: the callback can turn the
+# failure into a constant the next execution must not reuse, like the identical macro
+statement ok
+CREATE MACRO m_text(x) AS x::VARCHAR || '';
+
+statement ok
+SET TimeZone = 'Etc/GMT+1';
+
+statement ok
+PREPARE p_eval_failed AS SELECT read_value(TIMESTAMP_NS '2262-04-11 23:00:00'::TIMESTAMPTZ_NS);
+
+statement ok
+PREPARE p_eval_macro AS SELECT m_text(TIMESTAMP_NS '2262-04-11 23:00:00'::TIMESTAMPTZ_NS);
+
+statement ok
+SET TimeZone = 'UTC';
+
+query T
+EXECUTE p_eval_failed;
+----
+'2262-04-11 23:00:00+00'::TIMESTAMPTZ_NS
+
+query T
+EXECUTE p_eval_macro;
+----
+2262-04-11 23:00:00+00
+
+statement ok
+RESET TimeZone;
