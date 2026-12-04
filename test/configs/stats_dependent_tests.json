@@ -76,6 +76,7 @@
         "test/sql/copy/parquet/shredded_variant_stats.test",
         "test/parquet/variant/variant_partial_stats.test",
         "test/sql/copy/parquet/corrupt_stats.test",
+        "test/parquet/corrupt/wide_decimal_reversed_statistics.test",
         "test/sql/aggregate/group/perfect_hash_corrupt_stats_range.test",
         "test/sql/aggregate/group/perfect_hash_corrupt_stats_wrapped_id.test",
         "test/sql/order/sort_key_exceeds_statistics.test",

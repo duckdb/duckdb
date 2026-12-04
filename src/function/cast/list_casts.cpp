@@ -314,6 +314,8 @@ static bool ListToArrayCast(Vector &source, Vector &result, idx_t count, CastPar
 
 				VectorOperations::Copy(source_cc, list_cast_input, list_entry.offset + array_size, list_entry.offset,
 				                       0);
+				// the copy does not set the size of the vector, but the child cast can depend on it
+				FlatVector::SetSize(list_cast_input, array_size);
 
 				bool ok =
 				    cast_data.child_cast_info.Cast(list_cast_input, list_cast_output, array_size, child_parameters);

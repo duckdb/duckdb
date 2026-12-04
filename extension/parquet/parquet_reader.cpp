@@ -2905,6 +2905,26 @@ ParquetPrefetchStrategy ParquetReader::ColumnWisePrefetch(ParquetReaderScanState
 	return strategy;
 }
 
+//! Rows that are produced without reading a column chunk come from the row count of the row group alone. Every
+//! column chunk has a value (or NULL) per row, so a row group cannot have more rows than its chunks have values
+static void ValidateRowGroupRowCount(const ParquetReader &reader, const duckdb_parquet::RowGroup &group) {
+	for (auto &column : group.columns) {
+		if (!column.__isset.meta_data) {
+			// only the metadata of an encrypted column is not part of the footer
+			if (!column.__isset.encrypted_column_metadata) {
+				throw InvalidInputException("Failed to read file \"%s\": column chunk is missing its metadata",
+				                            reader.GetFileName());
+			}
+			continue;
+		}
+		if (column.meta_data.num_values < group.num_rows) {
+			throw DataCorruptionException(
+			    "Failed to read file \"%s\": metadata is corrupt. Column has %lld values but row group has %lld rows",
+			    reader.GetFileName(), column.meta_data.num_values, group.num_rows);
+		}
+	}
+}
+
 ParquetPrefetchStrategy ParquetReader::RegisterRowGroupReads(ClientContext &context, ParquetReaderScanState &state) {
 	const bool log_prefetch =
 	    Logger::Get(context).ShouldLog(ParquetPrefetchLogType::NAME, ParquetPrefetchLogType::LEVEL);
@@ -2923,6 +2943,13 @@ ParquetPrefetchStrategy ParquetReader::RegisterRowGroupReads(ClientContext &cont
 	state.group_offset = GetRowGroupOffset(*this, state.group_index);
 
 	auto &group = GetGroup(state);
+	// the schema is checked against the column chunks of the first row group: the others must have the same chunks
+	auto expected_column_count = GetFileMetadata()->row_groups[0].columns.size();
+	if (group.columns.size() != expected_column_count) {
+		throw DataCorruptionException(
+		    "Failed to read file \"%s\": Parquet row group %llu column count mismatch (expected %llu, found %llu)",
+		    GetFileName(), state.group_index, expected_column_count, group.columns.size());
+	}
 	// rule the row group out on the statistics of all filters before any column reads a Bloom filter
 	if (filters && group.num_rows > 0 && FiltersExcludeRowGroup(context, state, false)) {
 		rows_read += NumericCast<idx_t>(group.num_rows);
@@ -2934,6 +2961,10 @@ ParquetPrefetchStrategy ParquetReader::RegisterRowGroupReads(ClientContext &cont
 		auto col_idx = MultiFileLocalIndex(i);
 		PrepareRowGroupBuffer(context, state, col_idx);
 		state.GetColumnReader(i).GatherColumnChunks(scanned_column_chunks);
+	}
+	if (scanned_column_chunks.empty() && group.num_rows > 0) {
+		// no column chunk is read: nothing else compares the row count with the contents of the row group
+		ValidateRowGroupRowCount(*this, group);
 	}
 	// the row group statistics could not rule the row group out - the page index may still rule out pages
 	PreparePageIndex(context, state);
