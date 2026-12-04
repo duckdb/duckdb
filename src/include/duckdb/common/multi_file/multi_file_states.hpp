@@ -198,6 +198,19 @@ struct MultiFileGlobalState : public GlobalTableFunctionState {
 
 	idx_t batch_index = 0;
 
+	//! The number of files that hand out scans at once, counted from file_index. More than one only when the order
+	//! of the scan does not matter and the readers report input they wait for, see BaseFileReader::InputPending:
+	//! such a file does not hold up the ones behind it while its input is read
+	idx_t concurrent_files = 1;
+	//! The most files concurrent_files is raised to, 0 when the scan reads its files one after the other
+	idx_t max_concurrent_files = 0;
+	//! Reserves the memory of the input that is read ahead of the scans, which sets concurrent_files
+	unique_ptr<ManagedAsyncMemoryGovernor> input_memory;
+	//! Signalled when input of a file was read, or a file was opened. Guarded by the lock
+	condition_variable input_progress;
+	//! Counts these signals, so that one sent before a thread waits is not lost
+	idx_t input_progress_epoch = 0;
+
 	idx_t max_threads = 1;
 	vector<idx_t> projection_ids;
 	vector<LogicalType> scanned_types;

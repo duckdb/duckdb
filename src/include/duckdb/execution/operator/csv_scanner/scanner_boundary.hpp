@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/optional_idx.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_buffer_manager.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_file_handle.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_reader_options.hpp"
@@ -55,6 +56,9 @@ public:
 	//! Moves the boundary to the next one to be scanned, if there are no next boundaries, it returns False
 	//! Otherwise, if there are boundaries, it returns True
 	bool Next(CSVBufferManager &buffer_manager, const CSVReaderOptions &reader_options);
+	//! The buffer Next has to read the file for first, if any: it moves to a buffer that was not read yet. Only a
+	//! file that is read front to back has such buffers. Does not read the file and does not pin a buffer
+	optional_idx NextPendingBuffer(CSVBufferManager &buffer_manager, const CSVReaderOptions &reader_options) const;
 	//! If boundary is set
 	bool IsBoundarySet() const;
 

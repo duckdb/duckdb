@@ -57,6 +57,8 @@ public:
 	//! Claims the next piece of the current file to be read into the local state.
 	//! Returns false when we are done reading these files.
 	bool Next(shared_ptr<CSVFileScan> &file, CSVLocalState &lstate);
+	//! The buffer Next has to read the file for before it can hand out its next part, if any
+	optional_idx NextPendingBuffer(CSVFileScan &file) const;
 	void FinishLaunchingTasks(CSVFileScan &scan);
 
 	void FillRejectsTable(CSVFileScan &scan);
