@@ -1323,6 +1323,10 @@ void ShellState::OpenDB(ShellOpenFlags flags) {
 	duckdb::shared_ptr<duckdb::LogSink> sink_ptr = shell_log_sink;
 
 	if (!db) {
+		if (safe_mode) {
+			// applied before opening: opening a database may itself install or load extensions
+			config.SetOptionByName("enable_external_access", duckdb::Value::BOOLEAN(false));
+		}
 		try {
 			db = make_uniq<duckdb::DuckDB>(zDbFilename.c_str(), &config);
 			RegisterShellLogger(*db, sink_ptr);
@@ -1360,7 +1364,7 @@ void ShellState::OpenDB(ShellOpenFlags flags) {
 			ExecuteQuery("SET errors_as_json = true");
 		}
 		if (safe_mode) {
-			ExecuteQuery("SET enable_external_access=false");
+			// enable_external_access is disabled in the config before the database opens (see above)
 			ExecuteQuery("SET lock_configuration=true");
 		}
 	}
