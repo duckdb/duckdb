@@ -160,7 +160,9 @@ public:
 	shared_ptr<LocalTableStorage> MoveEntry(DataTable &table);
 	//! Replaces the storage of a table by the storage of its altered version
 	void ReplaceEntry(DataTable &old_table, DataTable &new_table, shared_ptr<LocalTableStorage> entry);
-	reference_map_t<const DataTable, shared_ptr<LocalTableStorage>> MoveEntries();
+	const reference_map_t<const DataTable, shared_ptr<LocalTableStorage>> &GetTableStorage() const {
+		return table_storage;
+	}
 	vector<shared_ptr<LocalTableStorage>> GetEntries() const;
 	shared_ptr<LocalTableStorage> GetStorage(const DataTable &table) const;
 	shared_ptr<LocalTableStorage> GetOrCreateStorage(Context &context, DataTable &table);
@@ -236,11 +238,6 @@ public:
 	void Commit(Context &context, optional_ptr<StorageCommitState> commit_state);
 	//! Rollback the local storage
 	void Rollback();
-	//! Transfers flushed or rolled-back table storages so they can be destroyed outside transaction/commit locks
-	using TableStorageMap = reference_map_t<const DataTable, shared_ptr<LocalTableStorage>>;
-	TableStorageMap TakeRetiredStorage() {
-		return std::move(retired_storage);
-	}
 
 	bool ChangesMade() noexcept;
 	idx_t EstimatedSize();
@@ -285,7 +282,6 @@ private:
 
 	DuckTransaction &transaction;
 	LocalTableManager table_manager;
-	TableStorageMap retired_storage;
 	bool synced_flushed_blocks = false;
 
 private:
