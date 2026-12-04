@@ -140,6 +140,14 @@ bool PreparedStatementData::RequireRebind(ClientContext &context,
 			return true;
 		}
 	}
+	// a later PREPARE or DEALLOCATE may have replaced the prepared statements this statement executes
+	auto &prepared_statements = ClientData::Get(context).prepared_statements;
+	for (auto &it : properties.executed_prepared_statements) {
+		auto entry = prepared_statements.find(it.first);
+		if (entry == prepared_statements.end() || entry->second != it.second.lock()) {
+			return true;
+		}
+	}
 	return false;
 }
 

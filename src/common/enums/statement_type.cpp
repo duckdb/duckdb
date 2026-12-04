@@ -122,4 +122,8 @@ void StatementProperties::RegisterDBModify(Catalog &catalog, ClientContext &cont
 	entry.first->second.modifications |= modification;
 }
 
+void StatementProperties::RegisterExecute(const Identifier &name, const shared_ptr<PreparedStatementData> &prepared) {
+	executed_prepared_statements[name] = prepared;
+}
+
 } // namespace duckdb
