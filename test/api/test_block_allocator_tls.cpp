@@ -3142,7 +3142,10 @@ TEST_CASE("BlockAllocator peer reuse expires old allocation classes", "[api][blo
 	blocks.pop_back();
 	allocator.FreeData(peer, BLOCK_SIZE);
 	allocator.ThreadExit();
+	// Seed the fallback cache even if this host has a mapped size class for OLD_SIZE.
+	allocator.SetEnabled(false);
 	auto old = allocator.AllocateData(OLD_SIZE);
+	allocator.SetEnabled(true);
 	allocator.FreeData(old, OLD_SIZE);
 	REQUIRE(live_bytes.load() == OLD_SIZE);
 	std::this_thread::sleep_for(std::chrono::milliseconds(1100));
