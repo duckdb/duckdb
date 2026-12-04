@@ -75,12 +75,6 @@ idx_t StandardColumnData::ScanCount(ColumnScanState &state, Vector &result, idx_
 	return scan_count;
 }
 
-idx_t StandardColumnData::ScanRange(TransactionData transaction, ColumnScanState &state, Vector &result, idx_t count) {
-	auto scan_count = ScanBaseRange(transaction, state, result, count);
-	validity->ScanRange(transaction, state.child_states[0], result, count);
-	return scan_count;
-}
-
 void StandardColumnData::Filter(TransactionData transaction, idx_t vector_index, ColumnScanState &state, Vector &result,
                                 SelectionVector &sel, idx_t &count, const TableFilter &filter,
                                 TableFilterState &filter_state) {

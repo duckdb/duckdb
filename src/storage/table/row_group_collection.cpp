@@ -685,6 +685,9 @@ void RowGroupCollection::ScanRange(Context &context, TransactionData transaction
 		return;
 	}
 
+	TableScanOptions scan_options;
+	scan_options.scan_transaction = &transaction;
+
 	vector<LogicalType> scan_types;
 	scan_types.reserve(column_ids.size());
 	vector<ColumnScanState> column_scans;
@@ -693,7 +696,7 @@ void RowGroupCollection::ScanRange(Context &context, TransactionData transaction
 		auto &col_type = types[column_ids[i].GetPrimaryIndex()];
 		scan_types.push_back(col_type);
 		column_scans.emplace_back(nullptr, context);
-		column_scans.back().Initialize(context, col_type, column_ids[i], nullptr);
+		column_scans.back().Initialize(context, col_type, column_ids[i], &scan_options);
 	}
 
 	DataChunk chunk;
@@ -721,7 +724,7 @@ void RowGroupCollection::ScanRange(Context &context, TransactionData transaction
 				const idx_t scan_count = MinValue<idx_t>(STANDARD_VECTOR_SIZE, rg_end - rg_offset);
 				for (idx_t i = 0; i < column_ids.size(); i++) {
 					auto &col_data = rg.GetColumn(column_ids[i]);
-					auto scanned = col_data.ScanRange(transaction, column_scans[i], chunk.data[i], scan_count);
+					auto scanned = col_data.ScanCount(column_scans[i], chunk.data[i], scan_count);
 					if (scanned != scan_count) {
 						throw InternalException("RowGroupCollection::ScanRange: scanned %llu rows, expected %llu",
 						                        scanned, scan_count);

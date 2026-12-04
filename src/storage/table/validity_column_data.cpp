@@ -71,10 +71,6 @@ void ValidityColumnData::SelectValidity(ColumnSegment &segment, ColumnScanState 
 	});
 }
 
-idx_t ValidityColumnData::ScanRange(TransactionData transaction, ColumnScanState &state, Vector &result, idx_t count) {
-	return ScanBaseRange(transaction, state, result, count);
-}
-
 void ValidityColumnData::UpdateWithBase(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index,
                                         Vector &update_vector, row_t *row_ids, idx_t update_count, ColumnData &base,
                                         idx_t row_group_start) {
