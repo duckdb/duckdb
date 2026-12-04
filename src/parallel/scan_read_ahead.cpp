@@ -119,8 +119,8 @@ private:
 		}
 		~RunningRead() {
 			if (read_ahead && read_ahead->running_reads.fetch_sub(1) == 1) {
-				// A parked consumer must retry even when the remaining reads have not started.
-				read_ahead->SignalProgress(false);
+				// Wake every parked scan, since a resumed task may stop without fetching again
+				read_ahead->SignalProgress(true);
 			}
 		}
 
@@ -304,15 +304,15 @@ bool ScanReadAhead::TryProduceBatch(const ProduceJobCallback &produce, idx_t loc
 	try {
 		for (idx_t i = 0; i < count; i++) {
 			ThrowIfError();
-			vector<unique_ptr<AsyncTask>> io_tasks;
-			auto job = produce(io_tasks);
+			AsyncResult io(SourceResultType::HAVE_MORE_OUTPUT);
+			auto job = produce(io);
 			if (!job) {
 				ThrowIfError();
 				SetDone();
 				break;
 			}
 			job->producer_shard = local_shard;
-			ScheduleReadyJob(std::move(job), std::move(io_tasks), reservation);
+			ScheduleReadyJob(std::move(job), std::move(io), reservation);
 			if (pending_budget_charge.load() >= backlog_budget.load()) {
 				break;
 			}
@@ -329,15 +329,24 @@ bool ScanReadAhead::TryProduceBatch(const ProduceJobCallback &produce, idx_t loc
 	return true;
 }
 
-void ScanReadAhead::ScheduleReadyJob(unique_ptr<ScanReadAheadJob> job, vector<unique_ptr<AsyncTask>> io_tasks,
+vector<unique_ptr<AsyncTask>> ScanReadAhead::TakeJobIO(ScanReadAheadJob &job, AsyncResult io) {
+	auto io_size = io.GetPreparedIOSize();
+	auto io_tasks = io.ExtractAsyncTasks();
+	for (auto &task : io_tasks) {
+		io_size += task->GetIOSize();
+	}
+	if (affinity) {
+		job.budget_charge = memory_governor ? MaxValue<idx_t>(MinimumJobCharge(), job.GetMemoryUsage()) + io_size : 0;
+	} else {
+		job.budget_charge = MaxValue<idx_t>(MINIMUM_ORDERED_JOB_CHARGE, io_size);
+	}
+	return io_tasks;
+}
+
+void ScanReadAhead::ScheduleReadyJob(unique_ptr<ScanReadAheadJob> job, AsyncResult io,
                                      ProducerReservation &reservation) {
 	const auto minimum = MinimumJobCharge();
-	job->budget_charge = memory_governor ? MaxValue<idx_t>(minimum, job->GetMemoryUsage()) : 0;
-	for (auto &task : io_tasks) {
-		if (memory_governor) {
-			job->budget_charge += task->GetIOSize();
-		}
-	}
+	auto io_tasks = TakeJobIO(*job, std::move(io));
 	if (io_tasks.empty()) {
 		if (job->budget_charge > minimum) {
 			pending_budget_charge += job->budget_charge - minimum;
@@ -478,15 +487,15 @@ bool ScanReadAhead::TryProduceJob(const ProduceJobCallback &claim_and_schedule) 
 	}
 	ProducerReservation reservation(*this, 1);
 	try {
-		vector<unique_ptr<AsyncTask>> io_tasks;
-		auto job = claim_and_schedule(io_tasks);
+		AsyncResult io(SourceResultType::HAVE_MORE_OUTPUT);
+		auto job = claim_and_schedule(io);
 		if (!job) {
 			// an async open that failed while we were claiming must fail the scan, not quiet-finish it
 			ThrowIfError();
 			SetDone();
 			return false;
 		}
-		PushJob(std::move(job), std::move(io_tasks));
+		PushJob(std::move(job), std::move(io));
 		reservation.Commit();
 	} catch (std::exception &ex) {
 		PushError(ErrorData(ex));
@@ -632,17 +641,16 @@ bool ScanReadAhead::TryReserveSlot() {
 	return true;
 }
 
-void ScanReadAhead::PushJob(unique_ptr<ScanReadAheadJob> job, vector<unique_ptr<AsyncTask>> io_tasks) {
+void ScanReadAhead::PushJob(unique_ptr<ScanReadAheadJob> job, AsyncResult io) {
+	auto io_tasks = TakeJobIO(*job, std::move(io));
 	auto completion = make_shared_ptr<ReadAheadJobCompletion>(executor);
 	job->io_completion = completion;
 	// wrap all reads before scheduling any, a wrapped task settles the completion even when scheduling throws
 	vector<unique_ptr<BaseExecutorTask>> read_tasks;
 	read_tasks.reserve(io_tasks.size());
 	for (auto &task : io_tasks) {
-		job->budget_charge += task->GetIOSize();
 		read_tasks.push_back(make_uniq<ReadAheadIOTask>(*executor, std::move(task), completion));
 	}
-	job->budget_charge = MaxValue<idx_t>(job->budget_charge, MINIMUM_ORDERED_JOB_CHARGE);
 	// the minimum charge was taken by TryReserveSlot, charge the remainder
 	pending_budget_charge += job->budget_charge - MINIMUM_ORDERED_JOB_CHARGE;
 	// schedule the reads detached on the async pool right away, logged under their own label

@@ -461,6 +461,108 @@ TEST_CASE("Test file operations", "[file_system]") {
 	fs.RemoveFile(fname);
 }
 
+TEST_CASE("Truncate shrinks a file and grows it with zero-fill", "[file_system]") {
+	auto &fs = TestLocalFileSystem();
+	auto fname = TestCreatePath("truncate_semantics_file");
+	fs.TryRemoveFile(fname);
+
+	auto handle = fs.OpenFile(fname, FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_WRITE |
+	                                     FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+	vector<char> payload(4096, 'x');
+	handle->Write(FsTestContext(), payload.data(), payload.size(), 0);
+	REQUIRE(handle->GetFileSize() == 4096);
+
+	// shrinking cuts the file at exactly new_size
+	handle->Truncate(1000);
+	REQUIRE(handle->GetFileSize() == 1000);
+
+	// growing extends the file with zero bytes
+	handle->Truncate(3000);
+	REQUIRE(handle->GetFileSize() == 3000);
+	vector<char> read_back(3000);
+	handle->Read(FsTestContext(), read_back.data(), read_back.size(), 0);
+	vector<char> expected(3000, '\0');
+	std::fill(expected.begin(), expected.begin() + 1000, 'x');
+	REQUIRE(read_back == expected);
+
+	handle->Truncate(0);
+	REQUIRE(handle->GetFileSize() == 0);
+
+	handle.reset();
+	fs.RemoveFile(fname);
+}
+
+TEST_CASE("Truncate cuts at the requested size under concurrent reads", "[file_system]") {
+	auto &fs = TestLocalFileSystem();
+	auto fname = TestCreatePath("truncate_concurrent_read_file");
+	fs.TryRemoveFile(fname);
+
+	// readers only touch [0, READ_REGION), truncation oscillates between sizes well above it
+	constexpr idx_t READ_REGION = 64 * 1024;
+	constexpr idx_t SMALL_SIZE = 256 * 1024;
+	constexpr idx_t LARGE_SIZE = 512 * 1024;
+	constexpr idx_t TRUNCATE_ITERATIONS = 200;
+
+	auto handle = fs.OpenFile(fname, FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_WRITE |
+	                                     FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+	vector<char> payload(LARGE_SIZE, 'x');
+	handle->Write(FsTestContext(), payload.data(), payload.size(), 0);
+	REQUIRE(handle->GetFileSize() == NumericCast<int64_t>(LARGE_SIZE));
+
+	// positional reads on a shared handle must not perturb concurrent truncation
+	atomic<bool> done {false};
+	atomic<idx_t> reader_errors {0};
+	atomic<idx_t> reads_done {0};
+	vector<std::thread> readers;
+	for (idx_t t = 0; t < 2; t++) {
+		readers.emplace_back([&, t]() {
+			vector<char> buffer(4096);
+			const vector<char> expected(4096, 'x');
+			idx_t offset = t * 8192;
+			while (!done) {
+				try {
+					handle->Read(FsTestContext(), buffer.data(), buffer.size(), offset);
+					if (buffer != expected) {
+						reader_errors++;
+						break;
+					}
+					reads_done++;
+				} catch (...) {
+					reader_errors++;
+					break;
+				}
+				offset = (offset + 4096) % READ_REGION;
+			}
+		});
+	}
+
+	// start truncating only once the readers are actively moving the file pointer
+	while (reads_done == 0 && reader_errors == 0) {
+		std::this_thread::yield();
+	}
+
+	idx_t size_errors = 0;
+	for (idx_t i = 0; i < TRUNCATE_ITERATIONS; i++) {
+		auto new_size = i % 2 == 0 ? SMALL_SIZE : LARGE_SIZE;
+		handle->Truncate(NumericCast<int64_t>(new_size));
+		if (handle->GetFileSize() != NumericCast<int64_t>(new_size)) {
+			size_errors++;
+			break;
+		}
+	}
+	done = true;
+	for (auto &reader : readers) {
+		reader.join();
+	}
+
+	REQUIRE(size_errors == 0);
+	REQUIRE(reader_errors == 0);
+	REQUIRE(handle->GetFileSize() == NumericCast<int64_t>(LARGE_SIZE));
+
+	handle.reset();
+	fs.RemoveFile(fname);
+}
+
 TEST_CASE("GetStatsIfExists returns path metadata", "[file_system]") {
 	auto &fs = TestLocalFileSystem();
 	auto fname = TestCreatePath("stats_if_exists");
@@ -786,6 +888,11 @@ TEST_CASE("Test path canonicalization with symlinks", "[file_system]") {
 	test_cases.emplace_back("fake_dir/dangling_link", "real_dir/missing_file",
 	                        "follow dangling symlink in symlink dir");
 	test_cases.emplace_back("real_dir/dangling_chain", "real_dir/missing_file", "follow chain of dangling symlinks");
+
+	// nested/to_real -> real_dir, so nested/to_real/.. is the test dir, not nested
+	TestCreateDirectory(TestCreatePath("nested"));
+	TestCreateSymlink(fs.JoinPath(TestCreatePath("nested"), "to_real"),
+	                  fs.JoinPath(FileSystem::GetWorkingDirectory(), real_dir), true);
 #endif
 
 	// prepend everything with the test dir
@@ -794,7 +901,34 @@ TEST_CASE("Test path canonicalization with symlinks", "[file_system]") {
 		test_case.b = fs.JoinPath(test_dir, test_case.b);
 	}
 
+#ifndef _WIN32
+	// joining the paths would remove the '..' before the symlink is followed, so these are written out
+	auto absolute_test_dir = fs.JoinPath(FileSystem::GetWorkingDirectory(), test_dir);
+	test_cases.emplace_back(absolute_test_dir + "/nested/to_real/../real_dir/real_file",
+	                        absolute_test_dir + "/real_dir/real_file", "follow a symlink before the parent directory");
+	test_cases.emplace_back(absolute_test_dir + "/nested/to_real/../missing_file", absolute_test_dir + "/missing_file",
+	                        "follow a symlink before the parent directory of a missing file");
+#endif
+
 	CanonicalizationTest::Test(test_cases);
+
+#ifndef _WIN32
+	// a relative path is made absolute with its '..', which follow the symlink as well
+	auto relative_path = test_dir + "/nested/to_real/../real_dir/real_file";
+	if (!fs.IsPathAbsolute(relative_path)) {
+		REQUIRE(fs.CanonicalizePath(relative_path) == fs.CanonicalizePath(absolute_test_dir + "/real_dir/real_file"));
+	}
+#endif
+}
+
+TEST_CASE("Test path canonicalization keeps a URI as an absolute path", "[file_system]") {
+	auto &fs = TestLocalFileSystem();
+	// the local file system canonicalizes the paths of a file system that is not loaded yet
+	for (auto &path : {string("s3://bucket/dir/"), string("https://blobs.duckdb.org/databases/stations.duckdb")}) {
+		auto canonical = fs.CanonicalizePath(path);
+		REQUIRE(StringUtil::StartsWith(canonical, StringUtil::Split(path, "://")[0] + "://"));
+		REQUIRE(!StringUtil::Contains(canonical, FileSystem::GetWorkingDirectory()));
+	}
 }
 
 TEST_CASE("filesystem concurrent access and deletion", "[file_system]") {

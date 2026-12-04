@@ -108,6 +108,11 @@ static void JsonSerializeFunction(DataChunk &args, ExpressionState &state, Vecto
 
 				auto options = make_uniq<SerializationOptions>();
 				options->storage_compatibility = state.GetContext().GetDatabase().config.options.storage_compatibility;
+				if (options->storage_compatibility.Compare(StorageVersion::V2_0_0) &&
+				    !options->storage_compatibility.Compare(StorageVersion::V2_1_0)) {
+					// v2.1.0 only adds fields to statements, which JSON readers of v2.0.0 ignore
+					options->storage_compatibility.storage_version = StorageVersion::V2_1_0;
+				}
 				auto json = JsonSerializer::Serialize(select, doc, info.skip_if_null, info.skip_if_empty,
 				                                      info.skip_if_default, *options);
 

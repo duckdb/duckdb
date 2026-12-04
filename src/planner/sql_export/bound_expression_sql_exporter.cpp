@@ -300,16 +300,8 @@ BoundExpressionSQLExportState::ExportColumnRef(const BoundColumnRefExpression &e
 	}
 	if (!expression.GetReturnType().EqualsIncludingCollation(resolved->type)) {
 		if (expression.GetReturnType().id() != LogicalTypeId::VARCHAR) {
-			auto issue = BoundExpressionSQLExportState::UnsupportedFeature(
-			    path, "nested_result_collation",
-			    "Changing nested input collations requires a typed SQL representation");
-			issue.facts.emplace_back("logical_type", Value(expression.GetReturnType().ToString()));
-			issue.facts.emplace_back("input_logical_type", Value(resolved->type.ToString()));
-			issue.facts.emplace_back("input_varchar_collations",
-			                         Value(SQLExportHelpers::TypeCollationSignature(resolved->type)));
-			issue.facts.emplace_back("varchar_collations",
-			                         Value(SQLExportHelpers::TypeCollationSignature(expression.GetReturnType())));
-			return BoundExpressionSQLExportResult::Failure({std::move(issue)});
+			// cast_to_type keeps the values and takes the collations of its witness, also where that has none
+			return CastToConstructedType(expression.GetReturnType(), std::move(result.GetValue()), path);
 		}
 		if (StringType::GetCollation(expression.GetReturnType()).empty()) {
 			return BoundExpressionSQLExportResult::Failure({BoundExpressionSQLExportState::UnsupportedFeature(

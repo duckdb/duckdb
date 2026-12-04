@@ -122,21 +122,10 @@ public:
 		return nullptr;
 	}
 
-	template <class NODE>
-	static unsafe_optional_ptr<NodePtr> GetNextChild(NODE &n, uint8_t &byte) {
-		for (idx_t i = byte; i < Node256::CAPACITY; i++) {
-			if (n.child_index[i] != EMPTY_MARKER) {
-				byte = UnsafeNumericCast<uint8_t>(i);
-				return &n.children[n.child_index[i]];
-			}
-		}
-		return nullptr;
-	}
-
 	//! Extracts the bytes and their respective children.
 	//! The return value is valid as long as the arena is valid.
 	//! The node must be freed after calling into this function.
-	NodeChildren ExtractChildren(ArenaAllocator &arena) {
+	NodeChildren ExtractChildren(ArenaAllocator &arena) const {
 		auto mem_bytes = arena.AllocateAligned(sizeof(uint8_t) * count);
 		array_ptr<uint8_t> bytes(mem_bytes, count);
 		auto mem_children = arena.AllocateAligned(sizeof(NodePtr) * count);

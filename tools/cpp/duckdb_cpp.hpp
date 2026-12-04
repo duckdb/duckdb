@@ -122,6 +122,7 @@ class MultiFileFunction;
 class ScalarFunction;
 class AggregateFunction;
 class TableFunction;
+class Operator;
 class CopyFunction;
 class Factory;
 class Extension;
@@ -970,11 +971,10 @@ public:
 	/// `COPY ... TO` side lacks its batch or flush callback, or a configured `COPY ... FROM` side lacks its bind or
 	/// exec callback.
 	auto Register(CopyFunction &copy_function) -> void;
-	/// Registers the cast, replacing whatever cast was registered for the same type pair. The function object remains
-	/// valid and may be adjusted and registered again; user data set via `SetUserData` is consumed by the first
-	/// registration.
-	/// @throws InvalidInputException When the source type, target type, or exec callback is missing, or either type is
-	/// not concrete.
+	/// Registers the cast. A type pair keeps the first cast registered for it. The function object remains valid and
+	/// may be adjusted and registered again.
+	/// @throws InvalidInputException When the source type, target type, or one of the scalar functions is missing,
+	/// either type is not concrete, or a scalar function does not convert from the source to the target type.
 	auto Register(CastFunction &cast_function) -> void;
 	/// Registers the pragma. The function object remains valid; user data set via `SetUserData` is consumed by the
 	/// first registration.
@@ -1437,11 +1437,10 @@ public:
 	/// `COPY ... TO` side lacks its batch or flush callback, or a configured `COPY ... FROM` side lacks its bind or
 	/// exec callback.
 	auto Register(CopyFunction &copy_function) -> void;
-	/// Registers the cast, replacing whatever cast was registered for the same type pair. The function object remains
-	/// valid and may be adjusted and registered again; user data set via `SetUserData` is consumed by the first
-	/// registration.
-	/// @throws InvalidInputException When the source type, target type, or exec callback is missing, or either type is
-	/// not concrete.
+	/// Registers the cast. A type pair keeps the first cast registered for it. The function object remains valid and
+	/// may be adjusted and registered again.
+	/// @throws InvalidInputException When the source type, target type, or one of the scalar functions is missing,
+	/// either type is not concrete, or a scalar function does not convert from the source to the target type.
 	auto Register(CastFunction &cast_function) -> void;
 	/// Registers the pragma. The function object remains valid; user data set via `SetUserData` is consumed by the
 	/// first registration.
@@ -1863,8 +1862,15 @@ struct decimal_t {
 /// so a long blob is only valid while whatever holds the bytes is: use `Arena::AddBlob` / `Vector::AssignString` to
 /// put bytes somewhere that lives as long as the vector.
 struct blob_t {
+	/// The bytes a vector element has room for next to the length.
+	static constexpr uint32_t INLINE_CAPACITY = 12;
+#ifdef DUCKDB_DEBUG_NO_INLINE
+	/// The engine this is built with stores every non-empty string elsewhere.
+	static constexpr uint32_t INLINE_LENGTH = 0;
+#else
 	/// The longest byte string that fits in a vector element without being stored elsewhere.
-	static constexpr uint32_t INLINE_LENGTH = 12;
+	static constexpr uint32_t INLINE_LENGTH = INLINE_CAPACITY;
+#endif
 	/// How many leading bytes a non-inlined blob keeps alongside the pointer, for comparisons.
 	static constexpr uint32_t PREFIX_LENGTH = 4;
 
@@ -1876,7 +1882,7 @@ struct blob_t {
 		} pointer;
 		struct {
 			uint32_t length;
-			char inlined[INLINE_LENGTH];
+			char inlined[INLINE_CAPACITY];
 		} inlined;
 	} value;
 
@@ -1905,7 +1911,9 @@ struct blob_t {
 			std::memset(&value, 0, sizeof(value));
 			value.pointer.length = size;
 			value.pointer.ptr = const_cast<char *>(data); // NOLINT
+#ifndef DUCKDB_DEBUG_NO_INLINE
 			std::memcpy(value.pointer.prefix, data, PREFIX_LENGTH);
+#endif
 		}
 	}
 
@@ -3659,6 +3667,24 @@ enum class FunctionCollationHandling : uint8_t {
 	IGNORE = 2,
 };
 
+/// How the result of a scalar function changes with one of its arguments while the others stay the same. The optimizer
+/// relies on it, e.g. to filter row groups by the statistics of the argument: declaring a monotonicity the function
+/// does not have produces wrong query results.
+enum class FunctionMonotonicity : uint8_t {
+	/// Nothing is known (default).
+	UNKNOWN = 0,
+	/// The result does not change with the argument.
+	CONSTANT = 1,
+	/// A greater argument never gives a smaller result.
+	NON_DECREASING = 2,
+	/// A greater argument always gives a greater result.
+	STRICTLY_INCREASING = 3,
+	/// A greater argument never gives a greater result.
+	NON_INCREASING = 4,
+	/// A greater argument always gives a smaller result.
+	STRICTLY_DECREASING = 5,
+};
+
 /// The order guarantee a producer of rows makes about its output.
 enum class OrderPreservation : uint8_t {
 	/// The rows have no meaningful order and may be reordered freely.
@@ -3759,6 +3785,7 @@ private:
 class ScalarFunction final : public detail::Handle<ScalarFunction> {
 	friend detail::HandleFactory;
 	friend class Connection;
+	friend class CastFunction;
 	friend class Extension;
 
 public:
@@ -3846,11 +3873,16 @@ public:
 	auto SetFallibility(FunctionFallibility value) & -> ScalarFunction &;
 	/// How the function interacts with collations on its arguments. Defaults to `PROPAGATE`.
 	auto SetCollationHandling(FunctionCollationHandling value) & -> ScalarFunction &;
+	/// How the result changes with the argument at `index`. Defaults to `UNKNOWN`; a call can change it from the bind
+	/// callback with `BindInput::SetArgumentMonotonicity`.
+	auto SetArgumentMonotonicity(idx_t index, FunctionMonotonicity value) & -> ScalarFunction &;
 
 private:
 	explicit ScalarFunction(void *impl);
 	//! Moves what the callbacks need into the C handle, right before it is registered.
 	auto PrepareRegistration() -> void;
+	//! Takes the user data back from the C handle after a refused registration, which leaves the handle as it was.
+	auto RestoreUserData() -> void;
 
 	auto SetUserDataInternal(void *data, void (*destructor)(void *)) -> void;
 
@@ -3860,6 +3892,8 @@ private:
 	ExecCallback exec_callback = nullptr;
 	StatsCallback stats_callback = nullptr;
 	detail::UserData user_data;
+	//! The callback table the last registration attempt handed the C handle, which owns it
+	void *prepared_info = nullptr;
 
 public:
 	/// What the resolve types callback works with. The argument types are the types the caller passed, before they
@@ -3913,6 +3947,18 @@ public:
 			return *static_cast<T *>(GetUserDataInternal());
 		}
 
+		/// Overrides the stability the function was registered with, for this call: e.g. a call whose constant
+		/// arguments make it read a setting is `CONSISTENT_WITHIN_QUERY`.
+		auto SetStability(FunctionStability value) -> void;
+		/// Overrides the monotonicity the function was registered with in the argument at `index`, for this call.
+		auto SetArgumentMonotonicity(idx_t index, FunctionMonotonicity value) -> void;
+
+		/// Replaces this call, once the callback returns, with a call of the function `name` of the function's schema
+		/// on the arguments at `arg_indices`, in that order. The replacement's overload is chosen by the argument
+		/// types, and its return type, bind data and properties replace this call's. The bind data set here is
+		/// discarded.
+		auto ReplaceCall(const std::string &name, const std::vector<idx_t> &arg_indices) -> void;
+
 	private:
 		BindInput(void *args, void *result, void *context) : FunctionBindInput(args, context), result(result) {
 		}
@@ -3950,15 +3996,19 @@ public:
 			return *static_cast<T *>(GetUserDataInternal());
 		}
 
+		/// Whether the function runs with a context. It runs without one e.g. to maintain the keys of an index.
+		auto HasContext() const -> bool {
+			return context.has_value();
+		}
 		/// The context the function is initialized in. Borrowed, valid only for the callback duration.
+		/// @throws InvalidInputException When the function runs without a context, see `HasContext`.
 		auto GetContext() -> Context &;
 
 	private:
-		InitInput(void *args, void *context) : args(args), context(detail::HandleFactory::Make<Context>(context)) {
-		}
+		InitInput(void *args, void *context);
 
 		void *args;
-		Context context;
+		std::optional<Context> context;
 
 		void SetInitDataInternal(void *data, void (*destructor)(void *));
 		void *GetBindDataInternal() const;
@@ -4010,15 +4060,19 @@ public:
 		/// The result vector to fill.
 		auto GetResult() const -> Vector;
 
+		/// Whether the function runs with a context. It runs without one e.g. to maintain the keys of an index.
+		auto HasContext() const -> bool {
+			return context.has_value();
+		}
 		/// The execution context. Borrowed, valid only for the callback duration.
+		/// @throws InvalidInputException When the function runs without a context, see `HasContext`.
 		auto GetContext() -> Context &;
 
 	private:
-		ExecInput(void *args, void *context) : args(args), context(detail::HandleFactory::Make<Context>(context)) {
-		}
+		ExecInput(void *args, void *context);
 
 		void *args;
-		Context context;
+		std::optional<Context> context;
 
 		void *GetBindDataInternal() const;
 		void *GetInitDataInternal() const;
@@ -4844,6 +4898,28 @@ public:
 	/// Lets the function describe a bound call in query plans: see `ToStringCallback`. Unstable API.
 	auto SetToStringCallback(ToStringCallback callback) & -> TableFunction &;
 
+	/// Where the input of the function's operator comes from; see `SetOperator`.
+	enum class OperatorInput : uint8_t {
+		/// The positional arguments of a call are the columns of the input, one row per set of arguments.
+		ARGUMENTS = 0,
+		/// The function takes a table as its only positional argument, e.g. `f((SELECT * FROM t))`, and the operator
+		/// receives the rows of that table chunk by chunk, possibly on several threads.
+		TABLE = 1,
+	};
+
+	/// Makes the function a table in-out function: instead of scanning a data source, it transforms an input into its
+	/// rows with `op`. The bind callback still runs first and declares the result columns, and may inspect the input
+	/// columns with `BindInput::GetInputColumnCount` and its siblings; the operator reaches the bind data via its
+	/// inputs' `GetBindData`. The operator's configuration is copied, so `op` may be destroyed, or handed to another
+	/// function. Calling this again replaces the operator. Registration rejects the callbacks that are part of
+	/// scanning (init, exec, progress, metrics, filter pushdown, partition data, partitioning and claim batch
+	/// callbacks, projection pushdown and virtual columns); the operator carries its own init and finalize callbacks.
+	/// With `OperatorInput::TABLE` the signature must not declare positional parameters, the table is the only one.
+	/// Unstable API.
+	/// @param op The operator producing the function's rows.
+	/// @param input Where the operator's input comes from.
+	auto SetOperator(const Operator &op, OperatorInput input) & -> TableFunction &;
+
 private:
 	explicit TableFunction(void *impl);
 	//! Moves what the callbacks need into the C handle, right before it is registered.
@@ -4868,6 +4944,8 @@ private:
 	detail::UserData user_data;
 	//! The data source the function scans with, which holds the callbacks of the scan
 	std::shared_ptr<void> data_source;
+	//! Whether the function transforms an input with an operator instead of scanning a data source
+	bool has_operator = false;
 
 public:
 	/// What the bind callback works with. Borrowed, valid only for the callback duration.
@@ -4887,6 +4965,20 @@ public:
 		auto GetUserData() const -> T & {
 			return *static_cast<T *>(GetUserDataInternal());
 		}
+
+		/// How many columns the input of the function's operator has (see `TableFunction::SetOperator`): the vectors of
+		/// the input chunks the operator receives. Unlike `GetArgType`, this also describes arguments that are not
+		/// constant. 0 for a function without an operator. Unstable API.
+		auto GetInputColumnCount() const -> idx_t;
+
+		/// The type of the operator's input column at `index`. Unstable API.
+		/// @throws InvalidInputException When the index is out of bounds.
+		auto GetInputColumnType(idx_t index) const -> LogicalType;
+
+		/// The name of the operator's input column at `index`: the column of the table argument for
+		/// `OperatorInput::TABLE`, empty for the arguments of `OperatorInput::ARGUMENTS`. Unstable API.
+		/// @throws InvalidInputException When the index is out of bounds.
+		auto GetInputColumnName(idx_t index) const -> std::string;
 
 		/// Hints how many rows the scan will produce, for the optimizer. Producing a different number of rows is not
 		/// an error.
@@ -5593,6 +5685,300 @@ public:
 		void *args;
 
 		void *GetBindDataInternal() const;
+		void *GetUserDataInternal() const;
+	};
+};
+
+//----------------------------------------------------------------------------------------------------------------------
+// Operator
+//----------------------------------------------------------------------------------------------------------------------
+
+/// A custom streaming operator: it receives its input as a stream of chunks and produces chunks of output, the way
+/// the engine's own physical operators do. Create one through a `Factory`, set its callbacks, and hand it to the
+/// object that places it in a query plan: today `TableFunction::SetOperator`, which makes a table in-out function. The
+/// operator object may be destroyed after that; the function keeps a copy of its configuration.
+///
+/// The engine may run an operator on several threads at once: every thread processes a part of the input with a local
+/// state of its own, next to a global state all threads share. Between them, the callbacks run in this order: init
+/// global once, init local once per thread, execute once per input chunk (or more, with `Result::HAVE_MORE_OUTPUT`),
+/// and finalize once per thread when its input is exhausted. A callback reports failure by throwing. Unstable API.
+class Operator final : public detail::Handle<Operator> {
+	friend detail::HandleFactory;
+	friend class TableFunction;
+
+public:
+	class InitGlobalInput;
+	class InitLocalInput;
+	class ExecInput;
+	class FinalizeInput;
+
+	/// What an execute callback reports about the input chunk it was given.
+	enum class Result : uint8_t {
+		/// The operator is done with the input chunk: the next call gets the next one. The default.
+		NEED_MORE_INPUT = 0,
+		/// The output chunk is full but the operator is not done with the input chunk: the next call gets the same
+		/// input chunk again, once the output is consumed.
+		HAVE_MORE_OUTPUT = 1,
+		/// The operator needs no more input at all. The engine stops feeding it, and calls the finalize callback.
+		FINISHED = 2,
+	};
+
+	/// Called once per operator in a query plan, before any input reaches it. Optional.
+	using InitGlobalCallback = void (*)(InitGlobalInput &input);
+	/// Called once per thread running the operator, before its first execute call. Optional.
+	using InitLocalCallback = void (*)(InitLocalInput &input);
+	/// Called for every input chunk: reads the input and writes the output. Required.
+	using ExecCallback = void (*)(ExecInput &input);
+	/// Called on a thread whose input is exhausted, to write the output the operator held back. Optional.
+	using FinalizeCallback = void (*)(FinalizeInput &input);
+
+	Operator(Operator &&) noexcept = default;
+	Operator &operator=(Operator &&) noexcept = default;
+
+	~Operator() override;
+
+	/// Creates an empty operator through `factory`. It can only be handed to functions of the factory's database.
+	static auto Create(Factory &factory) -> Operator;
+
+	/// Constructs user data of type `T`, kept alive by every function the operator is handed to, and readable from
+	/// every callback via the inputs' `GetUserData<T>`. Set it before handing the operator over.
+	template <class T, class... ARGS>
+	auto SetUserData(ARGS &&...args) & -> Operator & {
+		auto ptr = new T(std::forward<ARGS>(args)...);
+		SetUserDataInternal(ptr, detail::TypedDelete<T>);
+		return *this;
+	}
+
+	auto SetInitGlobalCallback(InitGlobalCallback callback) & -> Operator &;
+	auto SetInitLocalCallback(InitLocalCallback callback) & -> Operator &;
+	auto SetExecCallback(ExecCallback callback) & -> Operator &;
+	auto SetFinalizeCallback(FinalizeCallback callback) & -> Operator &;
+
+private:
+	explicit Operator(void *impl);
+
+	//! Moves what the callbacks need into the C handle, right before it is handed over.
+	auto PrepareHandover() const -> void;
+	auto SetUserDataInternal(void *data, void (*destructor)(void *)) -> void;
+
+	//! The callback table and user data of the operator, shared with the functions it is handed to
+	std::shared_ptr<void> info;
+
+public:
+	/// What the global init callback works with. Borrowed, valid only for the callback duration.
+	class InitGlobalInput {
+		friend detail::HandleFactory;
+
+	public:
+		/// Constructs global state of type `T`, shared by every thread running the operator and readable from the
+		/// other callbacks. Since every thread sees the same object, the operator must synchronize its own access.
+		template <class T, class... ARGS>
+		void SetGlobalState(ARGS &&...args) {
+			auto ptr = new T(std::forward<ARGS>(args)...);
+			SetGlobalStateInternal(ptr, detail::TypedDelete<T>);
+		}
+
+		/// The bind data set via `TableFunction::BindInput::SetBindData`.
+		/// @throws InvalidInputException When none was set.
+		template <class T>
+		auto GetBindData() const -> const T & {
+			return *static_cast<const T *>(GetBindDataInternal());
+		}
+
+		/// The user data set via `Operator::SetUserData`.
+		/// @throws InvalidInputException When none was set.
+		template <class T>
+		auto GetUserData() const -> T & {
+			return *static_cast<T *>(GetUserDataInternal());
+		}
+
+		/// Caps how many threads may run the operator in parallel; by default as many as feed it. It is an upper
+		/// bound, not a request.
+		/// @param max_threads The maximum thread count. Must be at least 1.
+		auto SetMaxThreads(idx_t max_threads) -> void;
+
+		/// The execution context. Borrowed, valid only for the callback duration.
+		auto GetContext() -> Context &;
+
+	private:
+		InitGlobalInput(void *args, void *context)
+		    : args(args), context(detail::HandleFactory::Make<Context>(context)) {
+		}
+
+		void *args;
+		Context context;
+
+		void SetGlobalStateInternal(void *data, void (*destructor)(void *));
+		void *GetBindDataInternal() const;
+		void *GetUserDataInternal() const;
+	};
+
+	/// What the local init callback works with. Borrowed, valid only for the callback duration.
+	class InitLocalInput {
+		friend detail::HandleFactory;
+
+	public:
+		/// Constructs local state of type `T`, owned by this thread and readable from its execute and finalize calls.
+		template <class T, class... ARGS>
+		void SetLocalState(ARGS &&...args) {
+			auto ptr = new T(std::forward<ARGS>(args)...);
+			SetLocalStateInternal(ptr, detail::TypedDelete<T>);
+		}
+
+		/// The bind data set via `TableFunction::BindInput::SetBindData`.
+		/// @throws InvalidInputException When none was set.
+		template <class T>
+		auto GetBindData() const -> const T & {
+			return *static_cast<const T *>(GetBindDataInternal());
+		}
+
+		/// The global state set via `InitGlobalInput::SetGlobalState`. Shared with every other thread.
+		/// @throws InvalidInputException When none was set.
+		template <class T>
+		auto GetGlobalState() const -> T & {
+			return *static_cast<T *>(GetGlobalStateInternal());
+		}
+
+		/// The user data set via `Operator::SetUserData`.
+		/// @throws InvalidInputException When none was set.
+		template <class T>
+		auto GetUserData() const -> T & {
+			return *static_cast<T *>(GetUserDataInternal());
+		}
+
+		/// The execution context. Borrowed, valid only for the callback duration.
+		auto GetContext() -> Context &;
+
+	private:
+		InitLocalInput(void *args, void *context) : args(args), context(detail::HandleFactory::Make<Context>(context)) {
+		}
+
+		void *args;
+		Context context;
+
+		void SetLocalStateInternal(void *data, void (*destructor)(void *));
+		void *GetBindDataInternal() const;
+		void *GetGlobalStateInternal() const;
+		void *GetUserDataInternal() const;
+	};
+
+	/// What the execute callback works with. Borrowed, valid only for the callback duration.
+	class ExecInput {
+		friend detail::HandleFactory;
+
+	public:
+		/// The bind data set via `TableFunction::BindInput::SetBindData`.
+		/// @throws InvalidInputException When none was set.
+		template <class T>
+		auto GetBindData() const -> const T & {
+			return *static_cast<const T *>(GetBindDataInternal());
+		}
+
+		/// The global state set via `InitGlobalInput::SetGlobalState`. Shared with every other thread.
+		/// @throws InvalidInputException When none was set.
+		template <class T>
+		auto GetGlobalState() const -> T & {
+			return *static_cast<T *>(GetGlobalStateInternal());
+		}
+
+		/// The local state set via `InitLocalInput::SetLocalState`, private to this thread.
+		/// @throws InvalidInputException When none was set.
+		template <class T>
+		auto GetLocalState() const -> T & {
+			return *static_cast<T *>(GetLocalStateInternal());
+		}
+
+		/// The user data set via `Operator::SetUserData`.
+		/// @throws InvalidInputException When none was set.
+		template <class T>
+		auto GetUserData() const -> T & {
+			return *static_cast<T *>(GetUserDataInternal());
+		}
+
+		/// The input chunk. After a `Result::HAVE_MORE_OUTPUT` it is the same chunk as before. Its vectors may be in
+		/// any layout: `Vector::Flatten` one before reading it through `Vector::GetView` if needed.
+		/// @return A borrowed chunk the callback must not modify, valid only for the callback duration.
+		auto GetInputChunk() const -> DataChunk;
+
+		/// The chunk to write the rows this call produces into, with one vector per result column the function
+		/// declared. It starts out empty on every call: write the rows, then give the chunk its row count with
+		/// `Vector::SetSize` on its first vector. It holds at most as many rows as the engine's vector size.
+		/// @return A borrowed chunk, valid only for the callback duration.
+		auto GetOutputChunk() const -> DataChunk;
+
+		/// Reports whether the operator is done with the input chunk. Defaults to `Result::NEED_MORE_INPUT`.
+		auto SetResult(Result result) -> void;
+
+		/// The execution context. Borrowed, valid only for the callback duration.
+		auto GetContext() -> Context &;
+
+	private:
+		ExecInput(void *args, void *context) : args(args), context(detail::HandleFactory::Make<Context>(context)) {
+		}
+
+		void *args;
+		Context context;
+
+		void *GetBindDataInternal() const;
+		void *GetGlobalStateInternal() const;
+		void *GetLocalStateInternal() const;
+		void *GetUserDataInternal() const;
+	};
+
+	/// What the finalize callback works with. Borrowed, valid only for the callback duration.
+	class FinalizeInput {
+		friend detail::HandleFactory;
+
+	public:
+		/// The bind data set via `TableFunction::BindInput::SetBindData`.
+		/// @throws InvalidInputException When none was set.
+		template <class T>
+		auto GetBindData() const -> const T & {
+			return *static_cast<const T *>(GetBindDataInternal());
+		}
+
+		/// The global state set via `InitGlobalInput::SetGlobalState`. Shared with every other thread.
+		/// @throws InvalidInputException When none was set.
+		template <class T>
+		auto GetGlobalState() const -> T & {
+			return *static_cast<T *>(GetGlobalStateInternal());
+		}
+
+		/// The local state set via `InitLocalInput::SetLocalState`, private to this thread.
+		/// @throws InvalidInputException When none was set.
+		template <class T>
+		auto GetLocalState() const -> T & {
+			return *static_cast<T *>(GetLocalStateInternal());
+		}
+
+		/// The user data set via `Operator::SetUserData`.
+		/// @throws InvalidInputException When none was set.
+		template <class T>
+		auto GetUserData() const -> T & {
+			return *static_cast<T *>(GetUserDataInternal());
+		}
+
+		/// The chunk to write the held-back rows into; laid out like `ExecInput::GetOutputChunk`.
+		/// @return A borrowed chunk, valid only for the callback duration.
+		auto GetOutputChunk() const -> DataChunk;
+
+		/// Reports whether the callback has more output after this call. Defaults to false: the operator is done on
+		/// this thread. With true, the engine calls the finalize callback again once it consumed the output.
+		auto SetHaveMoreOutput(bool have_more_output) -> void;
+
+		/// The execution context. Borrowed, valid only for the callback duration.
+		auto GetContext() -> Context &;
+
+	private:
+		FinalizeInput(void *args, void *context) : args(args), context(detail::HandleFactory::Make<Context>(context)) {
+		}
+
+		void *args;
+		Context context;
+
+		void *GetBindDataInternal() const;
+		void *GetGlobalStateInternal() const;
+		void *GetLocalStateInternal() const;
 		void *GetUserDataInternal() const;
 	};
 };
@@ -6490,7 +6876,7 @@ public:
 };
 
 //----------------------------------------------------------------------------------------------------------------------
-// Cast Function
+// Cast Mode
 //----------------------------------------------------------------------------------------------------------------------
 
 /// The mode a cast runs in, which decides what a conversion failure means.
@@ -6504,24 +6890,18 @@ enum class CastMode : uint8_t {
 
 /// A user-defined cast between two types, built up with the setters and made live with `Connection::Register` or
 /// `Extension::Register`. Create one through a `Factory` of the database it will be registered in, describe it (source
-/// type, target type, exec callback), then register it with `Connection::Register` or `Extension::Register`. The
-/// function object may be destroyed after registration; the registered cast lives on.
+/// type, target type, the scalar functions), then register it. The function object may be destroyed after
+/// registration; the registered cast lives on.
 ///
 /// A cast is keyed by its (source, target) type pair rather than by a name, and is reached from SQL through CAST and
 /// TRY_CAST -- and, when it declares a non-negative implicit cast cost, through the binder converting argument types
-/// on its own. The exec callback converts a whole batch at a time; whether a per-row failure aborts the query or
-/// becomes a NULL follows from `ExecInput::GetMode`.
+/// on its own. A cast has no callbacks of its own: it is executed by two scalar functions of one parameter, one for
+/// CAST and one for TRY_CAST, so their bind, init and exec callbacks, bind and init data, user data and stability all
+/// apply to the cast.
 class CastFunction final : public detail::Handle<CastFunction> {
 	friend detail::HandleFactory;
-	friend class Connection;
-	friend class Extension;
 
 public:
-	class ExecInput;
-
-	/// Called for every batch of values; must fill the output vector. Required.
-	using ExecCallback = void (*)(ExecInput &input);
-
 	CastFunction(CastFunction &&) noexcept = default;
 	CastFunction &operator=(CastFunction &&) noexcept = default;
 
@@ -6544,68 +6924,28 @@ public:
 	/// @param cost The cost, or a negative value to disable implicit casting.
 	auto SetImplicitCastCost(int64_t cost) & -> CastFunction &;
 
-	/// Constructs user data of type `T`, carried by the registered cast and freed at engine teardown; read it from the
-	/// exec callback via `ExecInput::GetUserData<T>`. Consumed by registration: set it again before
-	/// re-registering.
-	template <class T, class... ARGS>
-	auto SetUserData(ARGS &&...args) & -> CastFunction & {
-		auto ptr = new T(std::forward<ARGS>(args)...);
-		SetUserDataInternal(ptr, detail::TypedDelete<T>);
-		return *this;
-	}
+	/// Sets the scalar function that implements CAST. It must take exactly one parameter, of the source type, return
+	/// the target type, and have no resolve types callback. Throwing for a row that does not convert aborts the query.
+	/// The scalar function is copied: it may be adjusted or destroyed afterwards without affecting the cast, but user
+	/// data set via its `SetUserData` is consumed by an accepted function, so give CAST and TRY_CAST an object each.
+	/// Neither can declare a collation handling other than the default. A refused function is left as it was. Their
+	/// bind callbacks cannot call `BindInput::ReplaceCall`: binding the cast then fails.
+	/// @throws InvalidInputException When the scalar function does not have the shape of a cast.
+	auto SetFunction(ScalarFunction &function) & -> CastFunction &;
 
-	auto SetExecCallback(ExecCallback callback) & -> CastFunction &;
+	/// Sets the scalar function that implements TRY_CAST, with the same shape as the one of `SetFunction`, which it
+	/// may share its exec callback with. It writes NULL for each row that does not convert and throws once the batch
+	/// is written: the exception is swallowed, the rows written stay, and the cast reports that not every row
+	/// converted. It runs once per batch, also when it throws: a row not yet written when it throws holds the zero
+	/// value of the result type: zero, an empty string or list, a BIT or BIGNUM of 0, the first member of a non-empty
+	/// ENUM, an empty point, a VARIANT holding 0, or a UNION holding the zero value of its first member. Every other
+	/// type, such as a DECIMAL wider than 38 digits, GEOGRAPHY, TYPE or an ENUM without members, starts out NULL: the
+	/// function marks each row of it it writes valid.
+	/// @throws InvalidInputException When the scalar function does not have the shape of a cast.
+	auto SetTryFunction(ScalarFunction &function) & -> CastFunction &;
 
 private:
 	explicit CastFunction(void *impl);
-	//! Moves what the callbacks need into the C handle, right before it is registered.
-	auto PrepareRegistration() -> void;
-
-	auto SetUserDataInternal(void *data, void (*destructor)(void *)) -> void;
-
-	ExecCallback exec_callback = nullptr;
-	detail::UserData user_data;
-
-public:
-	/// What the exec callback works with. Borrowed, valid only for the callback duration.
-	class ExecInput {
-		friend detail::HandleFactory;
-
-	public:
-		/// The user data set via `CastFunction::SetUserData`.
-		/// @throws InvalidInputException When none was set.
-		template <class T>
-		auto GetUserData() const -> T & {
-			return *static_cast<T *>(GetUserDataInternal());
-		}
-
-		/// How many rows this execution must convert: the callback writes exactly this many entries to the output
-		/// vector. May be less than a full vector; a constant input is converted as a single row and the engine
-		/// expands the result.
-		auto GetRowCount() const -> idx_t;
-
-		/// The input vector holding the values to convert.
-		auto GetInput() const -> Vector;
-
-		/// The output vector to fill.
-		auto GetOutput() const -> Vector;
-
-		/// The mode this cast runs in. In `CastMode::TRY` a failed row should be left NULL rather than reported by
-		/// throwing.
-		auto GetMode() const -> CastMode;
-
-		/// The execution context. Borrowed, valid only for the callback duration.
-		auto GetContext() -> Context &;
-
-	private:
-		ExecInput(void *args, void *context) : args(args), context(detail::HandleFactory::Make<Context>(context)) {
-		}
-
-		void *args;
-		Context context;
-
-		void *GetUserDataInternal() const;
-	};
 };
 
 //----------------------------------------------------------------------------------------------------------------------

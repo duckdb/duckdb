@@ -16,6 +16,7 @@
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
 #include "duckdb/planner/table_filter.hpp"
@@ -129,8 +130,8 @@ void FilterCombiner::DeduplicateFilters(vector<unique_ptr<Expression>> &filters)
 	expression_set_t seen;
 	vector<unique_ptr<Expression>> unique_filters;
 	for (auto &filter : filters) {
-		if (!filter->IsVolatile() && !filter->CanThrow() && CanMatchExpression(*filter) &&
-		    !seen.insert(*filter).second) {
+		if (!filter->IsVolatile() && !filter->CanThrow() && !ExpressionBarrier::Contains(*filter) &&
+		    CanMatchExpression(*filter) && !seen.insert(*filter).second) {
 			continue;
 		}
 		unique_filters.push_back(std::move(filter));
@@ -412,6 +413,7 @@ void FilterCombiner::GenerateEquivalentKeyFilters(const Expression &filter,
 }
 
 void FilterCombiner::GenerateFilters(const std::function<void(unique_ptr<Expression> filter)> &callback) {
+	DeduplicateFilters(remaining_filters);
 	vector<unique_ptr<Expression>> inferred;
 	{
 		expression_set_t seen;
@@ -704,8 +706,8 @@ void ReplaceWithBoundReference(unique_ptr<Expression> &root_expr) {
 	    });
 }
 
-static unique_ptr<ExpressionFilter> TryCreateMultiColumnExpressionFilter(LogicalGet &get, const Expression &expr,
-                                                                         const vector<ColumnBinding> &bindings) {
+static unique_ptr<ExpressionFilter> TryCreateMultiColumnPruningFilter(LogicalGet &get, const Expression &expr,
+                                                                      const vector<ColumnBinding> &bindings) {
 	vector<ColumnBinding> distinct_bindings;
 	distinct_bindings.reserve(bindings.size());
 	// Maps column bindings to dense BoundReference indexes.
@@ -734,19 +736,28 @@ static unique_ptr<ExpressionFilter> TryCreateMultiColumnExpressionFilter(Logical
 	}
 
 	auto filter_expr = expr.Copy();
+	bool valid = true;
 	ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
 	    filter_expr, [&](BoundColumnRefExpression &column_ref, unique_ptr<Expression> &child) {
 		    const auto entry = binding_indexes.find(column_ref.Binding());
-		    D_ASSERT(entry != binding_indexes.end());
+		    if (entry == binding_indexes.end() || column_ref.Depth() ||
+		        column_ref.GetReturnType() !=
+		            get.GetColumnType(get.GetColumnIndex(column_ref.Binding().column_index))) {
+			    valid = false;
+			    return;
+		    }
 		    child =
 		        make_uniq<BoundReferenceExpression>(column_ref.GetAlias(), column_ref.GetReturnType(), entry->second);
 	    });
+	if (!valid) {
+		return nullptr;
+	}
 	// Remove query-specific metadata so equivalent filters serialize identically for common-subplan matching.
 	ExpressionIterator::EnumerateExpression(filter_expr, [](Expression &expr) {
 		expr.ClearAlias();
 		expr.SetQueryLocation(optional_idx());
 	});
-	return make_uniq<ExpressionFilter>(std::move(filter_expr), std::move(column_indexes));
+	return ExpressionFilter::CreateOptionalFilter(std::move(filter_expr), std::move(column_indexes));
 }
 
 FilterPushdownResult FilterCombiner::TryPushdownGenericExpression(LogicalGet &get, Expression &expr) {
@@ -770,7 +781,7 @@ FilterPushdownResult FilterCombiner::TryPushdownGenericExpression(LogicalGet &ge
 	if (has_multiple_bindings) {
 		auto table = get.GetTable();
 		if (table && table->IsDuckTable() && ExpressionFilter::CanPropagateExpressionStatistics(expr)) {
-			auto filter = TryCreateMultiColumnExpressionFilter(get, expr, bindings);
+			auto filter = TryCreateMultiColumnPruningFilter(get, expr, bindings);
 			if (filter) {
 				get.table_filters.PushMultiColumnFilter(std::move(filter));
 				return FilterPushdownResult::PUSHED_DOWN_PARTIALLY;
@@ -1085,6 +1096,12 @@ FilterPushdownResult FilterCombiner::TryPushdownOrClause(TableFilterSet &table_f
 			conj_filter->GetChildrenMutable().push_back(
 			    CreateComparisonExpression(*column_ref, comparison_type, const_val->GetValue()));
 		}
+	}
+	if (conj_filter->GetChildren().empty()) {
+		// every child compares with a NULL constant - the OR can never be true: fold it to false
+		auto false_expr = make_uniq<BoundConstantExpression>(Value::BOOLEAN(false));
+		table_filters.PushFilter(proj_id, CreateOptionalExpressionFilter(std::move(false_expr), col_type));
+		return FilterPushdownResult::PUSHED_DOWN_PARTIALLY;
 	}
 	if (only_equalities && equality_column) {
 		if (TryPushdownDenseInFilter(table_filters, *equality_column, equality_values)) {

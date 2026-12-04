@@ -238,8 +238,9 @@ const LogicalTypeInfo &LogicalType::GetBuiltinTypeInfo(LogicalTypeId id) {
 		throw InternalException("Invalid LogicalType %d", static_cast<uint8_t>(id));
 	}
 	if (id == LogicalTypeId::VARIANT) {
-		static const auto variant_type = CreateImmortal(LogicalTypeId::VARIANT, CreateVariantTypeInfo());
-		return variant_type.GetTypeInfo();
+		static const NoDestructor<LogicalType> variant_type(
+		    CreateImmortal(LogicalTypeId::VARIANT, CreateVariantTypeInfo()));
+		return variant_type->GetTypeInfo();
 	}
 	return *info;
 }
@@ -254,6 +255,15 @@ const LogicalTypeInfo &LogicalType::AdoptNewTypeInfo(LogicalTypeId id, unique_pt
 	// Only resolve built-in info when none was supplied, to avoid recursive initialization.
 	if (!type_info) {
 		return GetBuiltinTypeInfo(id);
+	}
+	if (type_info->type == LogicalTypeInfoType::INVALID_TYPE_INFO &&
+	    (!type_info->alias.empty() || type_info->extension_info)) {
+		// serialization drops a parameterless info entirely, losing its metadata: adopt the
+		// serializable representation the stock factories produce instead
+		auto generic_info =
+		    make_uniq<LogicalTypeInfo>(LogicalTypeInfoType::GENERIC_TYPE_INFO, std::move(type_info->alias));
+		generic_info->extension_info = std::move(type_info->extension_info);
+		type_info = std::move(generic_info);
 	}
 	if (!TryGetPhysicalType(id, *type_info, type_info->physical_type)) {
 		throw InternalException("Invalid LogicalType %d", static_cast<uint8_t>(id));
@@ -1475,19 +1485,11 @@ void LogicalType::Verify() const {
 		D_ASSERT(Decimal::IsValidWidthScale(DecimalType::GetWidth(*this), DecimalType::GetScale(*this)));
 		break;
 	case LogicalTypeId::STRUCT: {
-		// verify child types
+		// verify child types - names (including the empty name) must be unique
 		identifier_set_t child_names;
-		bool all_empty = true;
 		for (auto &entry : StructType::GetChildTypes(*this)) {
-			if (entry.first.empty()) {
-				D_ASSERT(all_empty);
-			} else {
-				// check for duplicate struct names
-				all_empty = false;
-				auto existing_entry = child_names.find(entry.first);
-				D_ASSERT(existing_entry == child_names.end());
-				child_names.insert(entry.first);
-			}
+			D_ASSERT(child_names.find(entry.first) == child_names.end());
+			child_names.insert(entry.first);
 			entry.second.Verify();
 		}
 		break;
@@ -1588,6 +1590,13 @@ void LogicalType::Serialize(Serializer &serializer) const {
 		type_info = type_info_.get();
 	}
 	serializer.WritePropertyWithDefault<optional_ptr<const LogicalTypeInfo>>(101, "type_info", type_info);
+	// a STRUCT with only empty member names is read back as a TUPLE (see Deserialize), unless it is marked otherwise;
+	// readers before v2.1.0 do not skip the marker, such STRUCTs are not stored for them (see StorageManager)
+	if (serializer.ShouldSerialize(StorageVersion::V2_1_0) && id() == LogicalTypeId::STRUCT && type_info &&
+	    type_info->type == LogicalTypeInfoType::STRUCT_TYPE_INFO &&
+	    StructType::AllUnnamed(type_info->Cast<StructTypeInfo>().child_types)) {
+		serializer.WriteProperty<bool>(102, "is_tuple", false);
+	}
 }
 
 //! Whether a type cannot be used without its type info (the info holds the child types / members)
@@ -1614,9 +1623,10 @@ LogicalType LogicalType::Deserialize(Deserializer &deserializer) {
 		return LogicalType::BLOB;
 	}
 
-	// Convert unnamed (non-empty) STRUCTs back to TUPLE
+	// Convert STRUCTs with only empty member names back to TUPLE (older versions store a TUPLE as such a STRUCT)
 	if (id == LogicalTypeId::STRUCT && type_info && type_info->type == LogicalTypeInfoType::STRUCT_TYPE_INFO &&
-	    StructType::AllUnnamed(type_info->Cast<StructTypeInfo>().child_types)) {
+	    StructType::AllUnnamed(type_info->Cast<StructTypeInfo>().child_types) &&
+	    deserializer.ReadPropertyWithExplicitDefault<bool>(102, "is_tuple", true)) {
 		id = LogicalTypeId::TUPLE;
 	}
 
@@ -1725,17 +1735,18 @@ static constexpr idx_t DecimalTypeInfoIndex(idx_t width, idx_t scale) {
 }
 
 LogicalType LogicalType::DECIMAL(uint32_t width, uint32_t scale) {
+	static constexpr uint32_t MAX_CACHED_WIDTH = 64;
 	// width 0 and scale > width stay constructible and are reported by IsComplete
 	D_ASSERT(width >= scale);
-	// the shared infos cover the fixed-size tiers: wide decimals have too many widths to share, and are rare
-	if (!Decimal::IsValidWidthScale(width, scale) || Decimal::IsWide(width)) {
+	// Include common widened intermediates, while bounding the number of immortal infos.
+	if (!Decimal::IsValidWidthScale(width, scale) || width > MAX_CACHED_WIDTH) {
 		return LogicalType(LogicalTypeId::DECIMAL, make_uniq<DecimalTypeInfo>(width, scale));
 	}
-	static constexpr idx_t TYPE_COUNT = DecimalTypeInfoIndex(Decimal::MAX_WIDTH_INT128, Decimal::MAX_WIDTH_INT128) + 1;
+	static constexpr idx_t TYPE_COUNT = DecimalTypeInfoIndex(MAX_CACHED_WIDTH, MAX_CACHED_WIDTH) + 1;
 	static const auto decimal_types = []() {
 		// Finish allocation before immortalizing any info so failed initialization releases partial allocations.
 		array<unique_ptr<LogicalTypeInfo>, TYPE_COUNT> infos;
-		for (uint32_t width = 1; width <= Decimal::MAX_WIDTH_INT128; width++) {
+		for (uint32_t width = 1; width <= MAX_CACHED_WIDTH; width++) {
 			for (uint32_t scale = 0; scale <= width; scale++) {
 				infos[DecimalTypeInfoIndex(width, scale)] = make_uniq<DecimalTypeInfo>(width, scale);
 			}
@@ -1841,10 +1852,6 @@ bool StructType::AllUnnamed(const child_list_t<LogicalType> &children) {
 }
 
 LogicalType LogicalType::STRUCT(child_list_t<LogicalType> children) {
-	if (StructType::AllUnnamed(children)) {
-		// a struct without any member names is a TUPLE
-		return LogicalType::TUPLE(std::move(children));
-	}
 	auto info = make_uniq<StructTypeInfo>(std::move(children));
 	return LogicalType(LogicalTypeId::STRUCT, std::move(info));
 }
@@ -2056,9 +2063,9 @@ PhysicalType EnumType::GetPhysicalType(const LogicalType &type) {
 // JSON Type
 //===--------------------------------------------------------------------===//
 LogicalType LogicalType::JSON() {
-	static const auto json_type = CreateImmortal(
-	    LogicalTypeId::VARCHAR, make_uniq<LogicalTypeInfo>(LogicalTypeInfoType::GENERIC_TYPE_INFO, JSON_TYPE_NAME));
-	return json_type;
+	static const NoDestructor<LogicalType> json_type(CreateImmortal(
+	    LogicalTypeId::VARCHAR, make_uniq<LogicalTypeInfo>(LogicalTypeInfoType::GENERIC_TYPE_INFO, JSON_TYPE_NAME)));
+	return *json_type;
 }
 
 bool LogicalType::IsJSONType() const {

@@ -14,6 +14,8 @@
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/common/types.hpp"
 #include "duckdb/common/map.hpp"
+#include "duckdb/common/array_ptr.hpp"
+#include <functional>
 
 namespace duckdb {
 
@@ -25,6 +27,8 @@ public:
 	//! On contradiction, return UNSATISFIABLE without modifying the offending column's filter.
 	FilterResult Finalize();
 	bool HasFilters() const;
+	//! Includes both row filters and statistics-only predicates.
+	bool HasAnyFilters() const;
 	idx_t FilterCount() const;
 	bool HasMultiColumnFilters() const;
 	bool HasFilter(ProjectionIndex col_idx) const;
@@ -36,6 +40,11 @@ public:
 	void RemoveFilterByColumnIndex(ProjectionIndex col_idx);
 	void ClearFilters();
 	const vector<unique_ptr<TableFilter>> &GetMultiColumnFilters() const;
+	//! Dependencies map dense expression references to scan columns. Views are valid only during the callback.
+	void VisitFilters(const std::function<void(const TableFilter &, array_ptr<const ProjectionIndex>)> &callback) const;
+	//! Visits each dependency, including repeated columns shared by different filters.
+	void VisitColumns(const std::function<void(ProjectionIndex)> &callback) const;
+	void RemapColumns(const std::function<ProjectionIndex(ProjectionIndex)> &remap);
 
 	bool Equals(TableFilterSet &other);
 	static bool Equals(TableFilterSet *left, TableFilterSet *right);
@@ -113,6 +122,8 @@ public:
 	}
 
 private:
+	void LoadSerializedPruningFilters(vector<unique_ptr<TableFilter>> filters);
+
 	map<ProjectionIndex, unique_ptr<TableFilter>> filters;
 	vector<unique_ptr<TableFilter>> multi_column_filters;
 };
