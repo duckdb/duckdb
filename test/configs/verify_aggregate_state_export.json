@@ -137,6 +137,8 @@
         "test/sql/aggregate/aggregates/test_reservoir_quantile_sampling.test",
         "test/sql/types/decimal/wide_decimal_quantiles.test",
         "test/sql/aggregate/group/aggregate_combine_grow_arena.test",
+        "test/sql/aggregate/variant/variant_group_structure.test",
+        "test/sql/aggregate/variant/variant_group_structure_shredded.test",
         "test/sql/function/list/aggregates/histogram_decimal.test",
         "test/sql/pivot/pivot_operator_expression.test",
         "test/sql/prepared/prepared_statistics_optimization.test",
