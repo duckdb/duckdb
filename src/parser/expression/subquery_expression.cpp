@@ -171,6 +171,11 @@ static string TryRenderArraySubquery(const SelectStatement &statement) {
 	// Only undo the lowering when it would recreate the complete query, including ordering.
 	auto lowered =
 	    SubqueryExpression::FromArraySubquery(unique_ptr_cast<SQLStatement, SelectStatement>(original->Copy()));
+	if (ref.lateral == SubqueryLateralType::UNRECORDED) {
+		// Older storage versions omit LATERAL metadata on the generated FROM item.
+		auto &lowered_ref = lowered->Subquery()->node->Cast<SelectNode>().from_table->Cast<SubqueryRef>();
+		lowered_ref.lateral = SubqueryLateralType::UNRECORDED;
+	}
 	if (!statement.Equals(*lowered->Subquery())) {
 		return {};
 	}
