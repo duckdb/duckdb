@@ -254,6 +254,34 @@ InterruptException::InterruptException(const std::string &message, std::string r
     : Exception(DUCKDB_V2_ERROR_RUNTIME_INTERRUPT, message, std::move(raw_message)) {
 }
 
+ConversionException::ConversionException(const std::string &message, std::string raw_message)
+    : Exception(DUCKDB_V2_ERROR_TYPE_CONVERSION, message, std::move(raw_message)) {
+}
+
+OutOfRangeException::OutOfRangeException(const std::string &message, std::string raw_message)
+    : Exception(DUCKDB_V2_ERROR_INPUT_OUT_OF_RANGE, message, std::move(raw_message)) {
+}
+
+NotImplementedException::NotImplementedException(const std::string &message, std::string raw_message)
+    : Exception(DUCKDB_V2_ERROR_QUERY_NOT_IMPLEMENTED, message, std::move(raw_message)) {
+}
+
+BinderException::BinderException(const std::string &message, std::string raw_message)
+    : Exception(DUCKDB_V2_ERROR_QUERY_BINDER, message, std::move(raw_message)) {
+}
+
+OutOfMemoryException::OutOfMemoryException(const std::string &message, std::string raw_message)
+    : Exception(DUCKDB_V2_ERROR_RESOURCE_OUT_OF_MEMORY, message, std::move(raw_message)) {
+}
+
+DataCorruptionException::DataCorruptionException(const std::string &message, std::string raw_message)
+    : Exception(DUCKDB_V2_ERROR_DATABASE_CORRUPTION, message, std::move(raw_message)) {
+}
+
+InternalException::InternalException(const std::string &message, std::string raw_message)
+    : Exception(DUCKDB_V2_ERROR_RUNTIME_INTERNAL, message, std::move(raw_message)) {
+}
+
 //----------------------------------------------------------------------------------------------------------------------
 // Error Handling Helpers
 //----------------------------------------------------------------------------------------------------------------------
@@ -280,6 +308,20 @@ namespace {
 		throw InvalidInputException(message, std::move(raw));
 	case DUCKDB_V2_ERROR_RUNTIME_INTERRUPT:
 		throw InterruptException(message, std::move(raw));
+	case DUCKDB_V2_ERROR_TYPE_CONVERSION:
+		throw ConversionException(message, std::move(raw));
+	case DUCKDB_V2_ERROR_INPUT_OUT_OF_RANGE:
+		throw OutOfRangeException(message, std::move(raw));
+	case DUCKDB_V2_ERROR_QUERY_NOT_IMPLEMENTED:
+		throw NotImplementedException(message, std::move(raw));
+	case DUCKDB_V2_ERROR_QUERY_BINDER:
+		throw BinderException(message, std::move(raw));
+	case DUCKDB_V2_ERROR_RESOURCE_OUT_OF_MEMORY:
+		throw OutOfMemoryException(message, std::move(raw));
+	case DUCKDB_V2_ERROR_DATABASE_CORRUPTION:
+		throw DataCorruptionException(message, std::move(raw));
+	case DUCKDB_V2_ERROR_RUNTIME_INTERNAL:
+		throw InternalException(message, std::move(raw));
 	default:
 		throw Exception(code, message, std::move(raw));
 	}
@@ -484,6 +526,10 @@ auto WithExceptionGuard(duckdb_v2_error_info_handle *err, T callback) -> DUCKDB_
 		// An error raised by the engine carries its error-type prefix in what(); the engine adds that prefix again when
 		// it reports the error, so pass on the message without it.
 		text = ex.GetRawMessage().empty() ? ex.what() : ex.GetRawMessage();
+	} catch (const std::bad_alloc &) {
+		// as the engine reports it: an allocation failure is an out-of-memory error, not a misuse of the API
+		code = DUCKDB_V2_ERROR_RESOURCE_OUT_OF_MEMORY;
+		text = "Out of memory.";
 	} catch (const std::exception &ex) {
 		code = DUCKDB_V2_ERROR_API;
 		text = ex.what();
@@ -1276,6 +1322,10 @@ Context::~Context() {
 	// Context lifetime is managed by DuckDB, so we don't destroy the handle here
 }
 
+auto Context::InterruptCheck() const -> void {
+	CheckedAPICall(duckdb_v2_context_interrupt_check, handle());
+}
+
 //----------------------------------------------------------------------------------------------------------------------
 // Extension
 //----------------------------------------------------------------------------------------------------------------------
@@ -1417,6 +1467,12 @@ auto RunExtensionEntry(void (*body)(Extension &, Context &), void *extension, vo
 }
 
 } // namespace detail
+
+auto Factory::GetImplicitCastCost(const LogicalType &source, const LogicalType &target) const -> int64_t {
+	int64_t cost = -1;
+	CheckedAPICall(duckdb_v2_cast_get_implicit_cast_cost, handle(), source.handle(), target.handle(), &cost);
+	return cost;
+}
 
 auto Factory::ParseType(std::string_view text) const -> LogicalType {
 	duckdb_v2_logical_type_handle type = nullptr;
@@ -3812,6 +3868,13 @@ auto ScalarFunction::StatsInput::GetResultStats() const -> Stats {
 	return detail::HandleFactory::Make<Stats>(stats);
 }
 
+auto ScalarFunction::StatsInput::PropagateMonotoneBounds() -> bool {
+	bool propagated = false;
+	CheckedAPICall(duckdb_v2_scalar_function_stats_propagate_monotone_bounds,
+	               static_cast<duckdb_v2_scalar_function_stats_info_handle>(args), &propagated);
+	return propagated;
+}
+
 auto ScalarFunction::StatsInput::GetContext() -> Context & {
 	return context;
 }
@@ -4548,6 +4611,13 @@ auto TableFunction::SetStability(FunctionStability value) & -> TableFunction & {
 	return *this;
 }
 
+auto TableFunction::SetReturnType(TableFunctionReturnType value) & -> TableFunction & {
+	CheckedAPICall(duckdb_v2_table_function_set_property, handle(), DUCKDB_V2_FUNCTION_PROPERTY_TABLE_RETURN_TYPE,
+	               value == TableFunctionReturnType::SET ? DUCKDB_V2_FUNCTION_PROPERTY_TABLE_RETURN_TYPE_SET
+	                                                     : DUCKDB_V2_FUNCTION_PROPERTY_TABLE_RETURN_TYPE_TABLE);
+	return *this;
+}
+
 auto TableFunction::GetDocs() -> FunctionDocs {
 	duckdb_v2_function_docs_handle docs = nullptr;
 	CheckedAPICall(duckdb_v2_table_function_get_docs, handle(), &docs);
@@ -4938,7 +5008,6 @@ auto TableFunction::PrepareRegistration() -> void {
 		const char *scanning = init_global_callback       ? "an init global callback"
 		                       : init_local_callback      ? "an init local callback"
 		                       : exec_callback            ? "an exec callback"
-		                       : progress_callback        ? "a progress callback"
 		                       : filter_pushdown_callback ? "a filter pushdown callback"
 		                       : partition_data_callback  ? "a partition data callback"
 		                       : partitioning_callback    ? "a partitioning callback"
@@ -4960,7 +5029,8 @@ auto TableFunction::PrepareRegistration() -> void {
 	CheckedAPICall(duckdb_v2_table_function_set_user_data, handle(), &opaque);
 	// The function owns the table now.
 	info.release(); // NOLINT(bugprone-unused-return-value)
-	if (!has_operator) {
+	// an operator reads no data source, but may report progress through one
+	if (!has_operator || progress_callback) {
 		CheckedAPICall(duckdb_v2_table_function_set_data_source, handle(),
 		               static_cast<duckdb_v2_data_source_handle>(DataSourceHandle()));
 	}

@@ -343,6 +343,48 @@ public:
 	explicit InterruptException(const std::string &message, std::string raw_message = {});
 };
 
+/// A value could not be converted, e.g. a text that is not a date, or a date outside the range of a type.
+class ConversionException : public Exception {
+public:
+	explicit ConversionException(const std::string &message, std::string raw_message = {});
+};
+
+/// A value is out of the range an operation accepts or can produce.
+class OutOfRangeException : public Exception {
+public:
+	explicit OutOfRangeException(const std::string &message, std::string raw_message = {});
+};
+
+/// An operation or a value is not supported, e.g. an unknown time zone.
+class NotImplementedException : public Exception {
+public:
+	explicit NotImplementedException(const std::string &message, std::string raw_message = {});
+};
+
+/// A query cannot be bound, e.g. a function called with arguments it refuses.
+class BinderException : public Exception {
+public:
+	explicit BinderException(const std::string &message, std::string raw_message = {});
+};
+
+/// Memory could not be allocated.
+class OutOfMemoryException : public Exception {
+public:
+	explicit OutOfMemoryException(const std::string &message, std::string raw_message = {});
+};
+
+/// Data that should be valid is not, e.g. a stored string that is not valid UTF-8.
+class DataCorruptionException : public Exception {
+public:
+	explicit DataCorruptionException(const std::string &message, std::string raw_message = {});
+};
+
+/// An internal error: a state that should never be reached.
+class InternalException : public Exception {
+public:
+	explicit InternalException(const std::string &message, std::string raw_message = {});
+};
+
 //----------------------------------------------------------------------------------------------------------------------
 // Instance Option
 //----------------------------------------------------------------------------------------------------------------------
@@ -482,6 +524,12 @@ public:
 	/// @throws Exception When the text does not name a type.
 	auto ParseType(std::string_view text) const -> LogicalType;
 
+	/// The cost the binder assigns to converting `source` to `target` on its own, or -1 when it does not convert them
+	/// implicitly. A cast that implements a conversion the engine already knows, e.g. one that applies a time zone,
+	/// passes this to `CastFunction::SetImplicitCastCost` to keep the binder's choices between implicit casts as they
+	/// are. Includes the casts registered on the factory's database so far.
+	auto GetImplicitCastCost(const LogicalType &source, const LogicalType &target) const -> int64_t;
+
 	/// Builds a type from a type name plus parameters. Like a structured version of `ParseType`
 	/// @param name The type's unqualified name, e.g. "LIST" or "DECIMAL".
 	/// @param params The type's parameters, in the order SQL takes them. A `TypeParam` with an empty name is considered
@@ -560,6 +608,10 @@ public:
 	/// callback returns: a commit while it is still open rolls the transaction back.
 	/// @throws Exception When the context has no active transaction or the transaction was aborted.
 	auto ConnectInTransaction() const -> Connection;
+
+	/// Throws `InterruptException` when the query of this context was interrupted, e.g. canceled or past the
+	/// `max_execution_time` setting. A callback that runs long without returning calls it now and then. Cheap.
+	auto InterruptCheck() const -> void;
 
 	/// Writes a message to DuckDB's log, readable through `SELECT * FROM duckdb_logs`.
 	/// Whether the entry is recorded is up to the database's log configuration; a message it filters out is dropped
@@ -3640,6 +3692,15 @@ enum class FunctionStability : uint8_t {
 	CONSISTENT_WITHIN_QUERY = 2,
 };
 
+/// How the rows of a table function are named in a query.
+enum class TableFunctionReturnType : uint8_t {
+	/// The function returns a table: an alias names the table, as in `FROM f() t`.
+	TABLE = 0,
+	/// The function returns a set of values, as PostgreSQL's set-returning functions: an alias of a function with a
+	/// single column names that column, so `FROM f() t` lets `t` refer to the value.
+	SET = 1,
+};
+
 /// Whether a function handles NULL inputs itself.
 enum class FunctionNullHandling : uint8_t {
 	/// If any argument is NULL the result is NULL and the function is not invoked for that row.
@@ -4114,6 +4175,13 @@ public:
 
 		/// The statistics of the result, for the callback to narrow.
 		auto GetResultStats() const -> Stats;
+
+		/// Narrows the statistics of the result as the engine does for a function without a stats callback: from
+		/// the bounds of the arguments, through the monotonicity declared with `SetArgumentMonotonicity`. For a
+		/// callback that rules out the cases where that is wrong, then calls this.
+		/// @return Whether the statistics were narrowed: not when an argument has no bounds, its monotonicity is
+		/// unknown, or a corner of the bounds evaluates to NULL.
+		auto PropagateMonotoneBounds() -> bool;
 
 		/// The query's context. Borrowed, valid only for the callback duration.
 		auto GetContext() -> Context &;
@@ -4830,6 +4898,8 @@ public:
 	/// How stable the function's results are within and across queries. Defaults to `VOLATILE`; declare
 	/// `CONSISTENT_WITHIN_QUERY` to let the optimizer share identical scans.
 	auto SetStability(FunctionStability value) & -> TableFunction &;
+	/// How the function's rows are named in a query. Defaults to `TABLE`.
+	auto SetReturnType(TableFunctionReturnType value) & -> TableFunction &;
 	/// The documentation of this overload, borrowed for in-place mutation.
 	auto GetDocs() -> FunctionDocs;
 
@@ -4912,8 +4982,9 @@ public:
 	/// columns with `BindInput::GetInputColumnCount` and its siblings; the operator reaches the bind data via its
 	/// inputs' `GetBindData`. The operator's configuration is copied, so `op` may be destroyed, or handed to another
 	/// function. Calling this again replaces the operator. Registration rejects the callbacks that are part of
-	/// scanning (init, exec, progress, metrics, filter pushdown, partition data, partitioning and claim batch
-	/// callbacks, projection pushdown and virtual columns); the operator carries its own init and finalize callbacks.
+	/// scanning (init, exec, metrics, filter pushdown, partition data, partitioning and claim batch callbacks,
+	/// projection pushdown and virtual columns); the operator carries its own init and finalize callbacks. A progress
+	/// callback still applies, and reads the operator's global state.
 	/// With `OperatorInput::TABLE` the signature must not declare positional parameters, the table is the only one.
 	/// Unstable API.
 	/// @param op The operator producing the function's rows.
