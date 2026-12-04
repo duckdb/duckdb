@@ -1,6 +1,7 @@
 #include "duckdb/storage/table/numeric_range.hpp"
 #include "duckdb/storage/statistics/numeric_range_stats.hpp"
 
+#include "duckdb/common/bignum.hpp"
 #include "duckdb/common/operator/comparison_operators.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
