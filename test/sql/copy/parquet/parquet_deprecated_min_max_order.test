@@ -1,0 +1,82 @@
+# name: test/sql/copy/parquet/parquet_deprecated_min_max_order.test
+# description: The deprecated min/max statistics of byte array columns are not used to skip row groups
+# group: [parquet]
+
+require parquet
+
+# the files below were written by parquet-mr 1.8 and only have the deprecated min/max statistics
+# these are computed using a signed comparison of the bytes, which is not the order of the values
+# the DECIMAL(25,2) column holds 1.00 .. 24.00, but the minimum in the statistics is 2.00
+query IIII
+SELECT stats_min, stats_max, stats_min_value, stats_max_value
+FROM parquet_metadata('data/parquet-testing/decimal/fixed_length_decimal.parquet');
+----
+2.00	24.00	NULL	NULL
+
+query I
+SELECT count(*) FROM 'data/parquet-testing/decimal/fixed_length_decimal.parquet' WHERE value = 1;
+----
+1
+
+query I
+SELECT count(*) FROM 'data/parquet-testing/decimal/fixed_length_decimal.parquet' WHERE value < 2;
+----
+1
+
+query I
+SELECT count(*) FROM 'data/parquet-testing/decimal/fixed_length_decimal.parquet' WHERE value IN (1, 2);
+----
+2
+
+query I
+SELECT count(*) FROM 'data/parquet-testing/decimal/fixed_length_decimal.parquet' WHERE value <> 1;
+----
+23
+
+query I
+SELECT count(*) FROM 'data/parquet-testing/decimal/fixed_length_decimal.parquet' WHERE value > 24;
+----
+0
+
+query II
+SELECT min(value), max(value) FROM 'data/parquet-testing/decimal/fixed_length_decimal.parquet';
+----
+1.00	24.00
+
+query I
+SELECT count(*) FROM 'data/parquet-testing/decimal/fixed_length_decimal_legacy.parquet' WHERE value = 1;
+----
+1
+
+query I
+SELECT count(*) FROM 'data/parquet-testing/decimal/fixed_length_decimal_legacy.parquet' WHERE value <> 1;
+----
+23
+
+# the maximum of the "comments" column is below the values that start with a byte above 0x7F
+query I
+SELECT count(*) FROM parquet_metadata('data/parquet-testing/userdata1.parquet')
+WHERE path_in_schema = 'comments' AND stats_max < 'u' AND stats_max_value IS NULL;
+----
+1
+
+query I
+SELECT count(*) FROM 'data/parquet-testing/userdata1.parquet' WHERE comments = '𠜎𠜱𠝹𠱓𠱸𠲖𠳏';
+----
+3
+
+query I
+SELECT count(*) FROM 'data/parquet-testing/userdata1.parquet' WHERE comments > 'tf';
+----
+82
+
+# the deprecated statistics of other columns are ordered and still used
+query I
+SELECT count(*) FROM 'data/parquet-testing/userdata1.parquet' WHERE id > 1000;
+----
+0
+
+query I
+SELECT count(*) FROM 'data/parquet-testing/userdata1.parquet' WHERE first_name >= 'Amanda';
+----
+955

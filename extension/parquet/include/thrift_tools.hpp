@@ -17,6 +17,7 @@
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/allocator.hpp"
 #include "duckdb/common/mutex.hpp"
+#include "duckdb/storage/block_allocator.hpp"
 
 namespace duckdb {
 
@@ -84,6 +85,27 @@ struct ReadHead {
 			buffer_ptr = handle_group.Ptr();
 		}
 		return true;
+	}
+
+	// After preparation settles, count retained bytes by allocation shard without materializing pinned heads.
+	void AccumulateScanAffinity(BlockAllocator &allocator, vector<idx_t> &weights) const {
+		auto add = [&](const_data_ptr_t allocation, idx_t allocation_size, idx_t bytes) {
+			auto shard = allocator.GetAllocationShard(allocation, allocation_size);
+			if (shard.IsValid() && shard.GetIndex() < weights.size()) {
+				weights[shard.GetIndex()] += bytes;
+			}
+		};
+		if (local_buffer.get()) {
+			add(local_buffer.get(), local_buffer.GetSize(), size);
+		} else {
+			for (auto &entry : handle_group.GetHandles()) {
+				auto &buffer = entry.handle.GetFileBuffer();
+				if (buffer.OwnsInternalBuffer()) {
+					add(buffer.InternalBuffer(), buffer.AllocSize(), entry.length);
+				}
+			}
+		}
+		// Unfetched heads and borrowed bytes have no owned allocation to inspect.
 	}
 
 private:
