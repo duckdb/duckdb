@@ -155,6 +155,10 @@ public:
 	idx_t Capacity() const {
 		return capacity;
 	}
+	//! Whether two selections are backed by the same indices, and therefore select identically
+	static bool SameSelection(const SelectionVector &a, const SelectionVector &b) {
+		return a.sel_vector == b.sel_vector && a.capacity == b.capacity;
+	}
 	buffer_ptr<SelectionData> Slice(const SelectionVector &sel, idx_t count) const;
 	idx_t SliceInPlace(const SelectionVector &sel, idx_t count);
 
@@ -181,6 +185,9 @@ public:
 	DUCKDB_API static idx_t SelectFromBoolean(const bool *matches, optional_ptr<const SelectionVector> match_sel,
 	                                          idx_t count, optional<array_ptr<sel_t>> true_sel,
 	                                          optional<array_ptr<sel_t>> false_sel = {}, idx_t offset = 0);
+	//! Select the positions of the selected set bits of a bitmap over [0, count); bits past count must be clear.
+	DUCKDB_API static idx_t SelectFromBitmap(const uint64_t *bitmap, idx_t count, idx_t selected,
+	                                         array_ptr<sel_t> result);
 
 private:
 	sel_t *sel_vector;
