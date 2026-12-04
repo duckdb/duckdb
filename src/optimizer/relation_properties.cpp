@@ -13,6 +13,7 @@
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 
 namespace duckdb {
 
@@ -142,34 +143,36 @@ bool RelationProperties::IsDistinctOn(LogicalOperator &op, const column_binding_
 	return false;
 }
 
-bool RelationProperties::GetJoinEqualityKeys(const LogicalComparisonJoin &join, idx_t child_idx,
-                                             column_binding_set_t &keys) {
-	keys.clear();
-	for (auto &cond : join.conditions) {
-		// other conditions only filter the matches
-		if (!cond.IsComparison()) {
-			continue;
-		}
-		if (cond.GetComparisonType() != ExpressionType::COMPARE_EQUAL &&
-		    cond.GetComparisonType() != ExpressionType::COMPARE_NOT_DISTINCT_FROM) {
-			continue;
-		}
-		auto &key = child_idx == 0 ? cond.GetLHS() : cond.GetRHS();
-		if (key.GetExpressionType() != ExpressionType::BOUND_COLUMN_REF) {
-			// e.g. a cast: several values of the column can be equal to the same value of the other side
-			return false;
-		}
-		keys.insert(key.Cast<BoundColumnRefExpression>().Binding());
-	}
-	return !keys.empty();
-}
-
-bool RelationProperties::IsDistinctOnJoinKeys(LogicalComparisonJoin &join, idx_t child_idx) {
+bool RelationProperties::HasAtMostOneMatch(LogicalOperator &input, const vector<JoinCondition> &conditions,
+                                           idx_t input_index) {
+	D_ASSERT(input_index < 2);
 	column_binding_set_t keys;
-	if (!GetJoinEqualityKeys(join, child_idx, keys)) {
-		return false;
+	for (auto &condition : conditions) {
+		if (!condition.IsComparison() || (condition.GetComparisonType() != ExpressionType::COMPARE_EQUAL &&
+		                                  condition.GetComparisonType() != ExpressionType::COMPARE_NOT_DISTINCT_FROM)) {
+			continue;
+		}
+		auto &key = input_index == 0 ? condition.GetLHS() : condition.GetRHS();
+		if (key.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
+		    key.Cast<BoundColumnRefExpression>().Depth() != 0) {
+			continue;
+		}
+		auto &other = input_index == 0 ? condition.GetRHS() : condition.GetLHS();
+		// The compared value must be fixed for a row of the other input, not vary per candidate match.
+		bool fixed = !other.IsVolatile();
+		ExpressionIterator::VisitExpressionClass(other, ExpressionClass::BOUND_COLUMN_REF, [&](const Expression &expr) {
+			auto &column = expr.Cast<BoundColumnRefExpression>();
+			fixed &= column.Depth() == 0;
+		});
+		for (auto type : {ExpressionClass::BOUND_REF, ExpressionClass::BOUND_SUBQUERY}) {
+			ExpressionIterator::VisitExpressionClass(other, type, [&](const Expression &) { fixed = false; });
+		}
+		if (fixed) {
+			keys.insert(key.Cast<BoundColumnRefExpression>().Binding());
+		}
 	}
-	return IsDistinctOn(*join.children[child_idx], keys);
+	// Other ON predicates can only remove matches, including unsupported additional equalities.
+	return !keys.empty() && IsDistinctOnProjectedKeys(input, std::move(keys));
 }
 
 vector<column_binding_set_t> RelationProperties::ComputeJoinUniqueSets(LogicalComparisonJoin &join) {
@@ -183,10 +186,10 @@ vector<column_binding_set_t> RelationProperties::ComputeJoinUniqueSets(LogicalCo
 		return GetUniqueSets(*join.children[0]);
 	case JoinType::INNER:
 		// a row that is joined to a side that is distinct on its join keys finds at most one match
-		if (IsDistinctOnJoinKeys(join, 1)) {
+		if (HasAtMostOneMatch(*join.children[1], join.conditions, 1)) {
 			result = GetUniqueSets(*join.children[0]);
 		}
-		if (IsDistinctOnJoinKeys(join, 0)) {
+		if (HasAtMostOneMatch(*join.children[0], join.conditions, 0)) {
 			auto &right_sets = GetUniqueSets(*join.children[1]);
 			result.insert(result.end(), right_sets.begin(), right_sets.end());
 		}
@@ -197,7 +200,7 @@ vector<column_binding_set_t> RelationProperties::ComputeJoinUniqueSets(LogicalCo
 		}
 		return result;
 	case JoinType::LEFT:
-		if (IsDistinctOnJoinKeys(join, 1)) {
+		if (HasAtMostOneMatch(*join.children[1], join.conditions, 1)) {
 			result = GetUniqueSets(*join.children[0]);
 		}
 		return result;

@@ -1641,6 +1641,43 @@ TEST_CASE("LEFT ON residuals precede preservation and post-filters follow it", "
 	}
 }
 
+TEST_CASE("Unique LEFT keys preserve fractional points and independent bounds", "[optimizer][relation_statistics]") {
+	for (auto maximum : {optional_idx(), optional_idx(5)}) {
+		JoinRelationSetManager sets;
+		auto &left = sets.GetJoinRelation(RelationIndex(0));
+		auto &right = sets.GetJoinRelation(RelationIndex(1));
+		auto &root = sets.Union(left, right);
+		auto a = ColumnBinding(TableIndex(0), ProjectionIndex(0));
+		auto b = ColumnBinding(TableIndex(1), ProjectionIndex(0));
+		FilterInfo equality(CreateJoinComparison(a, b, ExpressionType::COMPARE_EQUAL), root, 0, JoinType::LEFT);
+		equality.SetLeftSet(left);
+		equality.SetRightSet(right);
+		equality.left_binding = a;
+		equality.right_binding = b;
+		equality.source_operator_index = optional_idx(0);
+		JoinPredicateModel model;
+		model.RegisterPredicate(equality, JoinPredicateClass::LEFT_JOIN, a, b);
+		vector<unique_ptr<JoinOrderOperator>> operators;
+		AddOperator(operators, sets, left, right, JoinOrderOperatorType::LEFT);
+		auto left_stats = CreateStats({a}, {1}, 1);
+		left_stats.cardinality = 0.25;
+		left_stats.max_cardinality = maximum;
+		left_stats.row_retention = 0.5;
+		left_stats.columns[0].current_domain.distinct_count = 0.25;
+		auto right_stats = CreateStats({b}, {1}, 1000);
+		operators.back()->right_matches_at_most_one = true;
+		CardinalityEstimator estimator(sets, model);
+		estimator.Initialize({left_stats, right_stats}, operators);
+		// Reconstruction moves the original condition before output statistics are projected.
+		equality.filter.reset();
+		auto result = estimator.ProjectStats(root, {a, b});
+		REQUIRE(result);
+		REQUIRE(result->cardinality == left_stats.cardinality);
+		REQUIRE(result->max_cardinality == maximum);
+		REQUIRE(result->row_retention == 1);
+	}
+}
+
 TEST_CASE("Owned INNER residuals wait for their complete operator", "[optimizer][relation_statistics]") {
 	for (bool has_bindings : {false, true}) {
 		JoinRelationSetManager sets;
@@ -2186,6 +2223,25 @@ static unique_ptr<LogicalOperator> PlanStatisticsQuery(Connection &connection, c
 	planner.CreatePlan(std::move(parser.statements[0]));
 	planner.plan->ResolveOperatorTypes();
 	return std::move(planner.plan);
+}
+
+TEST_CASE("LEFT multiplicity capture uses normalized conditions", "[optimizer][relation_statistics]") {
+	DuckDB db;
+	Connection connection(db);
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE multiplicity_probe(k INTEGER)"));
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE multiplicity_keys(k INTEGER PRIMARY KEY)"));
+	connection.BeginTransaction();
+	auto plan = PlanStatisticsQuery(connection, "SELECT p.k,r.k FROM multiplicity_probe p "
+	                                            "LEFT JOIN multiplicity_keys r ON p.k=r.k");
+	auto &join = plan->children[0]->Cast<LogicalComparisonJoin>();
+	REQUIRE(join.conditions.size() == 1);
+	join.conditions[0].Swap();
+	RelationStatsExtractor extractor(*connection.context);
+	QueryGraphManager graph(*connection.context);
+	REQUIRE(graph.BuildForEstimation(extractor, join));
+	REQUIRE(graph.GetJoinOperators().size() == 1);
+	REQUIRE(graph.GetJoinOperators()[0]->right_matches_at_most_one);
+	connection.Rollback();
 }
 
 static void SetStatisticsTestCardinalities(LogicalOperator &op) {
