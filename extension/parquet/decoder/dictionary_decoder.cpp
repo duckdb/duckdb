@@ -74,13 +74,22 @@ void DictionaryDecoder::Rebase() {
 
 void DictionaryDecoder::ConvertDictToSelVec(uint32_t *offsets, const SelectionVector &rows, idx_t count) {
 	D_ASSERT(count <= STANDARD_VECTOR_SIZE);
+	if (count == 0) {
+		return;
+	}
+	// caller always passes materialized valid_sel
+	D_ASSERT(rows.IsSet());
+	uint32_t max_index = 0;
 	for (idx_t idx = 0; idx < count; idx++) {
-		auto row_idx = rows.get_index(idx);
+		auto row_idx = rows.get_index_unsafe(idx);
 		auto offset = offsets[idx];
-		if (offset >= dictionary_size) {
-			throw std::runtime_error("Parquet file is likely corrupted, dictionary offset out of range");
-		}
+		max_index = MaxValue(max_index, offset);
 		dictionary_selection_vector.set_index(row_idx, offset);
+	}
+	// Check bounds after the loop to match Read()'s all-valid path: corrupted offsets may be written into
+	// dictionary_selection_vector first, which is safe since row_idx is in-bounds and the throw aborts Read()
+	if (max_index >= dictionary_size) {
+		throw std::runtime_error("Parquet file is likely corrupted, dictionary offset out of range");
 	}
 }
 
