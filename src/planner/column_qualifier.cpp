@@ -88,7 +88,8 @@ unique_ptr<ParsedExpression> ColumnQualifier::CreateStructExtract(unique_ptr<Par
 }
 
 // qualify names[table_index] with the non-empty names before it, names[0] being the catalog if has_catalog is set
-static BindingAlias MakeTableQualification(const vector<Identifier> &names, idx_t table_index, bool has_catalog) {
+BindingAlias ColumnQualifier::MakeTableQualification(const vector<Identifier> &names, idx_t table_index,
+                                                     bool has_catalog) {
 	D_ASSERT(!has_catalog || table_index >= 1);
 	D_ASSERT(!names[table_index].empty());
 	const idx_t path_start = has_catalog ? 1 : 0;

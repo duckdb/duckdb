@@ -13,9 +13,9 @@
 #include "duckdb/function/language_macro_function.hpp"
 #include "duckdb/parser/expression/cast_expression.hpp"
 #include "duckdb/parser/tableref.hpp"
-#include "duckdb/planner/expression/bound_subquery_expression.hpp"
-#include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/table_binding.hpp"
+#include "duckdb/planner/column_qualifier.hpp"
+#include "duckdb/parser/tableref/basetableref.hpp"
 #include "duckdb/function/scalar_macro_function.hpp"
 #include "duckdb/function/table_macro_function.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -257,21 +257,6 @@ void ExpressionBinder::SubstituteMacroParameters(unique_ptr<ParsedExpression> &e
 	ReplaceMacroParameters(expr, lambda_params);
 }
 
-//! Whether a bound argument reads a column of the calling query
-static bool ReferencesColumns(const Expression &expr) {
-	if (expr.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
-		return true;
-	}
-	if (expr.GetExpressionClass() == ExpressionClass::BOUND_SUBQUERY &&
-	    expr.Cast<BoundSubqueryExpression>().IsCorrelated()) {
-		return true;
-	}
-	bool result = false;
-	ExpressionIterator::EnumerateChildren(
-	    expr, [&](const Expression &child) { result = result || ReferencesColumns(child); });
-	return result;
-}
-
 static bool SetCallLocation(unique_ptr<ParsedExpression> &expr, const QueryLocation &location);
 
 //! Point every node of a query node of a generated replacement at the call, the bodies and defaults of the node's WITH
@@ -333,79 +318,390 @@ static ErrorData AppendErrorNote(const ErrorData &error, const string &note) {
 	return result;
 }
 
-//! The probe state of one argument of a language member call
-struct LanguageArgumentState {
-	bool probed = false;
-	bool folded = false;
-	LanguageCallArgument argument;
-	unique_ptr<Expression> bound;
+//! The binder a self-contained argument is probed in. It has no parent: it sees the catalog through the caller's
+//! search path and takes the statement-level bind state of the caller, none of its query scopes
+struct LanguageArgumentIsolation {
+	explicit LanguageArgumentIsolation(Binder &caller)
+	    : caller(caller), binder(Binder::CreateBinder(caller.context)),
+	      caller_callback(caller.EntryRetriever().GetCallback()) {
+		auto &retriever = binder->EntryRetriever();
+		retriever.Inherit(caller.EntryRetriever());
+		retriever.SetCallback([this](CatalogEntry &entry) { RetrievedEntry(entry); });
+		binder->InheritStatementBindState(caller);
+	}
+
+	//! Hand what the probe did to the statement, whether it bound or not: the catalogs it read, so a prepared statement
+	//! binds again when one of them changes, and whether it must be bound again on every execution
+	void RegisterReads() {
+		auto &caller_reads = caller.GetStatementProperties().read_databases;
+		for (auto &entry : binder->GetStatementProperties().read_databases) {
+			caller_reads.emplace(entry.first, entry.second);
+		}
+		if (binder->GetStatementProperties().always_require_rebind) {
+			caller.SetAlwaysRequireRebind();
+		}
+	}
+	//! Hand the catalog entries a successful probe used to the caller's dependency rules
+	void RegisterDependencies() {
+		if (!caller_callback) {
+			return;
+		}
+		for (auto &entry : used_entries) {
+			caller_callback(entry.get());
+		}
+	}
+	//! Whether a failed bind looked up a name that the calling query defines and the catalog does not have: a table
+	//! named like a call-site CTE, or a function named like a call-site WITH clause macro. A missing type, or a missing
+	//! entry of another kind under that name, is missing
+	bool MissedCallSiteName(const ErrorData &error) {
+		auto &info = error.ExtraInfo();
+		auto subtype = info.find("error_subtype");
+		auto type = info.find("type");
+		auto name = info.find("name");
+		if (subtype == info.end() || subtype->second != "MISSING_ENTRY" || type == info.end() || name == info.end()) {
+			return false;
+		}
+		Identifier missing(name->second);
+		if (type->second == CatalogTypeToString(CatalogType::TABLE_ENTRY)) {
+			return caller.GetCTEBinding(BindingAlias(missing)) != nullptr;
+		}
+		for (auto function_type : {CatalogType::SCALAR_FUNCTION_ENTRY, CatalogType::AGGREGATE_FUNCTION_ENTRY,
+		                           CatalogType::TABLE_FUNCTION_ENTRY}) {
+			if (type->second == CatalogTypeToString(function_type)) {
+				return CallSiteMacro(function_type, missing);
+			}
+		}
+		return false;
+	}
+	//! Whether the call site sees a WITH clause macro that a lookup of that kind and name resolves to
+	bool CallSiteMacro(CatalogType lookup_type, const Identifier &name) {
+		return caller.FindScopedMacro(EntryLookupInfo(lookup_type, QualifiedName(name))) != nullptr;
+	}
+
+	Binder &caller;
+	shared_ptr<Binder> binder;
+	bool references_calling_query = false;
+	//! Why the probe failed: kept here rather than in the probe's frame
+	ErrorData error;
+
+private:
+	void RetrievedEntry(CatalogEntry &entry) {
+		// a built-in macro body can hold a subquery, which an index key does not probe
+		bool calls_macro = (entry.type == CatalogType::MACRO_ENTRY || entry.type == CatalogType::TABLE_MACRO_ENTRY) &&
+		                   (!entry.internal || caller.IsBindingIndexKey());
+		// a relation bound from a generated table reference, e.g. a table function's replacement, can be named like a
+		// call-site CTE, which the calling query would bind instead
+		bool shadows_cte = (entry.type == CatalogType::TABLE_ENTRY || entry.type == CatalogType::VIEW_ENTRY) &&
+		                   caller.GetCTEBinding(BindingAlias(entry.name));
+		// a function the call site would resolve to a WITH clause macro of that name, which the probe does not see
+		bool shadows_scoped_macro = false;
+		switch (entry.type) {
+		case CatalogType::SCALAR_FUNCTION_ENTRY:
+		case CatalogType::AGGREGATE_FUNCTION_ENTRY:
+		case CatalogType::WINDOW_FUNCTION_ENTRY:
+		case CatalogType::MACRO_ENTRY:
+			shadows_scoped_macro = CallSiteMacro(CatalogType::SCALAR_FUNCTION_ENTRY, entry.name);
+			break;
+		case CatalogType::TABLE_FUNCTION_ENTRY:
+		case CatalogType::TABLE_MACRO_ENTRY:
+			shadows_scoped_macro = CallSiteMacro(CatalogType::TABLE_FUNCTION_ENTRY, entry.name);
+			break;
+		default:
+			break;
+		}
+		if (calls_macro || shadows_cte || shadows_scoped_macro) {
+			// a macro or language member body can reference the calling query by name
+			references_calling_query = true;
+			throw BinderException("%s only binds in the calling query", entry.name);
+		}
+		used_entries.push_back(entry);
+	}
+
+	catalog_entry_callback_t caller_callback;
+	vector<reference<CatalogEntry>> used_entries;
 };
 
-void ExpressionBinder::ProbeLanguageArgument(ParsedExpression &parsed, const LogicalType &parameter_type, idx_t depth,
+//! The per-call state of one argument of a language member call: each read is answered once
+struct LanguageArgumentState {
+	bool has_syntax = false;
+	bool probed = false;
+	bool evaluated = false;
+	LanguageArgumentSyntax syntax;
+	LanguageArgumentProbe probe;
+	//! The probed type for member selection, with integer and string literals kept as such
+	LogicalType type = LogicalType::UNKNOWN;
+	//! Owns the binder the bound argument was bound in
+	unique_ptr<LanguageArgumentIsolation> isolation;
+	unique_ptr<Expression> bound;
+	unique_ptr<LanguageValueView> value;
+};
+
+//! The caller's expression as SQL text, without the parameter cast selection added
+static string OriginalArgumentSQL(const ParsedExpression &parsed, const LogicalType &parameter_type) {
+	const bool is_typed = parameter_type.id() != LogicalTypeId::UNKNOWN;
+	if (is_typed && parsed.GetExpressionClass() == ExpressionClass::CAST) {
+		return parsed.Cast<CastExpression>().Child().ToString();
+	}
+	return parsed.ToString();
+}
+
+void ExpressionBinder::ReadLanguageArgumentSyntax(ParsedExpression &parsed, const LogicalType &parameter_type,
+                                                  LanguageArgumentState &state) {
+	if (state.has_syntax) {
+		return;
+	}
+	state.has_syntax = true;
+	auto &syntax = state.syntax;
+	syntax.sql = OriginalArgumentSQL(parsed, parameter_type);
+	syntax.has_subquery = parsed.HasSubquery();
+	syntax.has_window = parsed.IsWindow();
+	vector<reference<FunctionExpression>> aggregates;
+	FindAggregateExprs(parsed, aggregates);
+	syntax.has_aggregate = !aggregates.empty();
+}
+
+//! Whether a language call argument references nothing of the calling query: no column, star or positional reference
+//! outside its own subqueries (a lambda's own parameters aside), and no table reference in them naming a CTE visible
+//! at the call. Its subqueries can still reference the calling query, binding them on their own then fails
+class LanguageArgumentScan {
+public:
+	explicit LanguageArgumentScan(Binder &caller) : caller(caller) {
+	}
+
+	bool self_contained = true;
+	bool references_columns = false;
+
+	void Scan(ParsedExpression &expr, bool in_subquery) {
+		switch (expr.GetExpressionClass()) {
+		case ExpressionClass::COLUMN_REF: {
+			auto &col_ref = expr.Cast<ColumnRefExpression>();
+			if (in_subquery || (!col_ref.IsQualified() &&
+			                    LambdaExpression::IsLambdaParameter(lambda_params, col_ref.GetColumnName()))) {
+				return;
+			}
+			references_columns = true;
+			self_contained = false;
+			return;
+		}
+		case ExpressionClass::STAR:
+		case ExpressionClass::POSITIONAL_REFERENCE:
+			self_contained = self_contained && in_subquery;
+			break;
+		case ExpressionClass::LAMBDA: {
+			auto &lambda = expr.Cast<LambdaExpression>();
+			string error_message;
+			auto parameters = lambda.ExtractColumnRefExpressions(error_message);
+			if (in_subquery || !error_message.empty() ||
+			    lambda.GetLambdaSyntaxType() != LambdaSyntaxType::LAMBDA_KEYWORD) {
+				// inside a subquery a column cannot reach the call, and an arrow binds no parameters: it is the JSON
+				// operator, or a deprecated lambda whose parameters the scan counts as columns, which is conservative
+				break;
+			}
+			lambda_params.emplace_back();
+			for (auto &parameter : parameters) {
+				lambda_params.back().emplace(parameter.get().Cast<ColumnRefExpression>().GetName());
+			}
+			Scan(*lambda.RightMutable(), in_subquery);
+			lambda_params.pop_back();
+			return;
+		}
+		case ExpressionClass::SUBQUERY:
+			if (caller.IsBindingIndexKey()) {
+				// an index key binds within a fixed DECIMAL width and as an index key, which the probe's own binder
+				// takes from the caller, but a subquery binds in a child binder that would not
+				self_contained = false;
+			}
+			ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
+			    *expr.Cast<SubqueryExpression>().Subquery()->node,
+			    [&](unique_ptr<ParsedExpression> &child) { Scan(*child, true); },
+			    [&](TableRef &ref) {
+				    if (ref.type != TableReferenceType::BASE_TABLE) {
+					    return;
+				    }
+				    auto &table = ref.Cast<BaseTableRef>();
+				    if (caller.GetCTEBinding(BindingAlias(table.GetQualifiedName().Schema(), table.Table()))) {
+					    self_contained = false;
+				    }
+			    },
+			    [](QueryNode &) {});
+			break;
+		default:
+			break;
+		}
+		ParsedExpressionIterator::EnumerateChildren(expr, [&](ParsedExpression &child) { Scan(child, in_subquery); });
+	}
+
+private:
+	Binder &caller;
+	vector<identifier_set_t> lambda_params;
+};
+
+// language members bind in their own frames: macro expansion recurses through BindMacro, so its frame stays main's, and
+// the probe keeps the column lookup's locals off its own
+#if defined(_MSC_VER)
+#define DUCKDB_LANGUAGE_MACRO_NOINLINE __declspec(noinline)
+#elif defined(__GNUC__)
+#define DUCKDB_LANGUAGE_MACRO_NOINLINE __attribute__((noinline))
+#else
+#define DUCKDB_LANGUAGE_MACRO_NOINLINE
+#endif
+
+//! The type of a bare column reference that names a column of the call's own query level, UNKNOWN otherwise. It only
+//! looks the column up: a bind would register the column and mark the query's scan, a probe changes nothing
+DUCKDB_LANGUAGE_MACRO_NOINLINE static LogicalType
+CallLevelColumnType(Binder &binder, optional_ptr<vector<DummyBinding>> lambda_bindings,
+                    const ColumnRefExpression &col_ref) {
+	auto &names = col_ref.ColumnNames();
+	auto &column_name = names.back();
+	if (names.size() == 1 && lambda_bindings) {
+		for (auto &lambda_binding : *lambda_bindings) {
+			if (lambda_binding.HasMatchingBinding(column_name)) {
+				return LogicalType::UNKNOWN;
+			}
+		}
+	}
+	auto &bind_context = binder.bind_context;
+	optional_ptr<Binding> binding;
+	auto macro_binding = binder.macro_binding;
+	if (macro_binding && (names.size() == 1 || (names.size() == 2 && names[0] == macro_binding->GetAlias())) &&
+	    macro_binding->HasMatchingBinding(column_name)) {
+		// a parameter of the macro whose body is bound, e.g. when it is created: its declared type, if any
+		binding = macro_binding.get();
+	} else if (names.size() == 1) {
+		if (bind_context.GetUsingBinding(column_name)) {
+			// a USING column merges the columns of both sides
+			return LogicalType::UNKNOWN;
+		}
+		// an ambiguous name raises the error a direct call raises
+		binding = bind_context.GetMatchingBinding(column_name, col_ref);
+	} else {
+		// "[catalog.][schema path.]table.column", with the candidate tables a column qualification considers
+		const idx_t table_index = names.size() - 2;
+		const idx_t candidate_count = table_index >= 1 ? 2 : 1;
+		for (idx_t candidate_idx = 0; !names[table_index].empty() && candidate_idx < candidate_count; candidate_idx++) {
+			auto alias =
+			    ColumnQualifier::MakeTableQualification(names, table_index, table_index >= 1 && candidate_idx == 0);
+			ErrorData error;
+			binding = bind_context.GetBinding(alias, column_name, error);
+			if (binding) {
+				break;
+			}
+		}
+	}
+	column_t column_index;
+	if (!binding || !binding->TryGetBindingIndex(column_name, column_index) ||
+	    column_index >= binding->GetColumnTypes().size()) {
+		// not a column of this level, a struct field path or a virtual column
+		return LogicalType::UNKNOWN;
+	}
+	return binding->GetColumnTypes()[column_index];
+}
+
+//! Whether an error of a probe's bind ends the statement rather than leaving the argument unbound
+static bool PropagatesFromProbe(const ErrorData &error) {
+	switch (error.Type()) {
+	case ExceptionType::INTERRUPT:
+	case ExceptionType::FATAL:
+	case ExceptionType::INTERNAL:
+	case ExceptionType::OUT_OF_MEMORY:
+	case ExceptionType::PARAMETER_NOT_RESOLVED:
+		return true;
+	default:
+		return false;
+	}
+}
+
+void ExpressionBinder::ProbeLanguageArgument(ParsedExpression &parsed, const LogicalType &parameter_type,
                                              LanguageArgumentState &state) {
 	D_ASSERT(!state.probed);
 	state.probed = true;
-	auto &argument = state.argument;
-	// the caller's expression, without the parameter cast selection added
-	const bool is_typed = parameter_type.id() != LogicalTypeId::UNKNOWN;
-	auto &original = is_typed && parsed.GetExpressionClass() == ExpressionClass::CAST
-	                     ? parsed.Cast<CastExpression>().Child()
-	                     : parsed;
-	argument.sql = original.ToString();
-	argument.has_subquery = parsed.HasSubquery();
-	argument.has_window = parsed.IsWindow();
-	vector<reference<FunctionExpression>> aggregates;
-	FindAggregateExprs(parsed, aggregates);
-	argument.has_aggregate = !aggregates.empty();
-	argument.type = parameter_type;
-	if (argument.has_aggregate || argument.has_window) {
-		// binding them in the caller's binder would register them even when the replacement drops the argument
+	ReadLanguageArgumentSyntax(parsed, parameter_type, state);
+	auto &probe = state.probe;
+	state.type = parameter_type;
+	probe.type = LanguageTypeView(parameter_type);
+	// only a self-contained argument is bound, in a binder of its own, so a probe never changes the calling query
+	LanguageArgumentScan scan(binder);
+	scan.Scan(parsed, false);
+	probe.references_columns = scan.references_columns;
+	if (state.syntax.has_aggregate || state.syntax.has_window) {
+		// they aggregate the calling query's rows or window over them
 		return;
 	}
-	// bind a copy on its own, like macro overload selection, continuing this binder's expression depth
-	ExpressionBinder probe_binder(binder, context);
+	if (!scan.self_contained) {
+		// like an aggregate: not bound on its own, which is no error of the argument. A bare column of the call's own
+		// level still gets its type
+		if (parameter_type.id() == LogicalTypeId::UNKNOWN &&
+		    parsed.GetExpressionClass() == ExpressionClass::COLUMN_REF) {
+			state.type = CallLevelColumnType(binder, lambda_bindings, parsed.Cast<ColumnRefExpression>());
+			probe.type = LanguageTypeView(state.type);
+		}
+		return;
+	}
+	state.isolation = make_uniq<LanguageArgumentIsolation>(binder);
+	auto &isolation = *state.isolation;
+	ExpressionBinder probe_binder(*isolation.binder, context);
 	probe_binder.ContinueStackDepth(*this);
-	probe_binder.lambda_bindings = binder.lambda_bindings;
-	auto saved_correlated_columns = binder.correlated_columns;
+	auto &error = isolation.error;
 	try {
-		auto bind_result = probe_binder.BindExpression(parsed, depth);
+		auto bind_result = probe_binder.BindExpression(parsed, 0);
 		if (bind_result.HasError()) {
-			argument.bind_error = bind_result.error.RawMessage();
+			error = std::move(bind_result.error);
 		} else {
 			state.bound = std::move(bind_result.expression);
 		}
-	} catch (...) {
-		// a thrown error has no rollback contract: the bind may have changed binder state this probe cannot undo,
-		// for example by binding a CTE the argument references. Only a soft BindResult error is recoverable
-		binder.correlated_columns = std::move(saved_correlated_columns);
-		throw;
+	} catch (std::exception &ex) {
+		error = ErrorData(ex);
+		if (!isolation.references_calling_query && PropagatesFromProbe(error)) {
+			isolation.RegisterReads();
+			throw;
+		}
 	}
-	binder.correlated_columns = std::move(saved_correlated_columns);
+	// what the probe read counts also when it failed: the callback can turn a failure into a constant
+	isolation.RegisterReads();
 	if (!state.bound) {
+		if (isolation.references_calling_query || isolation.MissedCallSiteName(error)) {
+			// the argument is not self-contained after all
+			return;
+		}
+		// a failed probe depends on what it did not find, e.g. a missing table, which registers no read: the
+		// statement binds again on every execution, and an index key, whose binding must not change, fails like the
+		// identical macro
+		if (binder.IsBindingIndexKey()) {
+			error.Throw();
+		}
+		binder.SetAlwaysRequireRebind();
+		probe.bind_error = error.RawMessage();
 		return;
 	}
+	isolation.RegisterDependencies();
 	if (state.bound->GetReturnType().id() == LogicalTypeId::UNKNOWN) {
 		// an unresolved prepared statement parameter: re-bind once its type is known
 		throw ParameterNotResolvedException();
 	}
-	argument.type = state.bound->GetReturnType();
-	argument.references_columns = ReferencesColumns(*state.bound);
-	argument.is_volatile = state.bound->IsVolatile();
+	// member selection keeps the literal types, so an untyped member takes the literals a direct call takes
+	state.type = ExpressionBinder::GetExpressionReturnType(*state.bound);
+	probe.type = LanguageTypeView(state.bound->GetReturnType());
+	probe.is_volatile = state.bound->IsVolatile();
+	probe.is_foldable = state.bound->IsFoldable();
 }
 
-//! Fold a probed argument, once it is read
-static void FoldLanguageArgument(ClientContext &context, LanguageArgumentState &state) {
-	if (state.folded) {
+//! Evaluate a probed argument, once it is asked for
+static void EvaluateLanguageArgument(ClientContext &context, Binder &binder, LanguageArgumentState &state) {
+	if (state.evaluated) {
 		return;
 	}
-	state.folded = true;
-	if (!state.bound || !state.bound->IsFoldable()) {
+	state.evaluated = true;
+	if (!state.bound || !state.probe.is_foldable) {
 		return;
+	}
+	if (state.bound->RequiresRebind()) {
+		// the value can change between executions, e.g. now(), also from failing to succeeding: the callback may emit
+		// what it got as a constant
+		binder.SetAlwaysRequireRebind();
 	}
 	Value value;
 	if (ExpressionExecutor::TryEvaluateScalar(context, *state.bound, value)) {
-		state.argument.is_constant = true;
-		state.argument.value = std::move(value);
+		state.value = make_uniq<LanguageValueView>(std::move(value));
 	}
 }
 
@@ -488,16 +784,16 @@ MacroFunction &ExpressionBinder::UnfoldLanguageMacro(const FunctionExpression &f
 	// is bound for its type only when an overload's parameter for it is not ANY
 	vector<LanguageArgumentState> argument_states(parameter_count);
 	for (idx_t i = 0; i < parameter_count; i++) {
-		argument_states[i].argument.is_default = is_default[i];
+		argument_states[i].syntax.is_default = is_default[i];
 	}
 	vector<LogicalType> call_types {LogicalType::VARCHAR};
 	for (idx_t i = 0; i < parameter_count; i++) {
 		auto is_parameter = arguments[i]->GetExpressionClass() == ExpressionClass::PARAMETER;
 		if (parameter_types[i].id() == LogicalTypeId::UNKNOWN && is_parameter) {
 			// a bare prepared parameter: an unresolved one defers the call to EXECUTE before the callback runs
-			ProbeLanguageArgument(*arguments[i], parameter_types[i], depth, argument_states[i]);
+			ProbeLanguageArgument(*arguments[i], parameter_types[i], argument_states[i]);
 		}
-		call_types.push_back(argument_states[i].probed ? argument_states[i].argument.type : parameter_types[i]);
+		call_types.push_back(argument_states[i].probed ? argument_states[i].type : parameter_types[i]);
 	}
 	optional<FunctionBindResult> selection;
 	try {
@@ -508,8 +804,8 @@ MacroFunction &ExpressionBinder::UnfoldLanguageMacro(const FunctionExpression &f
 	if (!selection.has_value() || !AcceptsUnknownArguments(*selection, call_types)) {
 		for (idx_t i = 0; i < parameter_count; i++) {
 			if (call_types[i + 1].id() == LogicalTypeId::UNKNOWN && !argument_states[i].probed) {
-				ProbeLanguageArgument(*arguments[i], parameter_types[i], depth, argument_states[i]);
-				call_types[i + 1] = argument_states[i].argument.type;
+				ProbeLanguageArgument(*arguments[i], parameter_types[i], argument_states[i]);
+				call_types[i + 1] = argument_states[i].type;
 			}
 		}
 		try {
@@ -532,22 +828,40 @@ MacroFunction &ExpressionBinder::UnfoldLanguageMacro(const FunctionExpression &f
 		error.Throw(StringUtil::Format("Function %s: ", macro_func.name));
 	}
 	auto language_function = selection->GetBinding().GetFunction<ScalarFunction>();
-	auto read_argument = [&](idx_t argument_idx) -> const LanguageCallArgument & {
+	LanguageCallArgumentReader reader;
+	reader.syntax = [&](idx_t argument_idx) -> const LanguageArgumentSyntax & {
+		auto &state = argument_states[argument_idx];
+		ReadLanguageArgumentSyntax(*arguments[argument_idx], parameter_types[argument_idx], state);
+		return state.syntax;
+	};
+	reader.probe = [&](idx_t argument_idx) -> const LanguageArgumentProbe & {
 		auto &state = argument_states[argument_idx];
 		if (!state.probed) {
-			ProbeLanguageArgument(*arguments[argument_idx], parameter_types[argument_idx], depth, state);
+			ProbeLanguageArgument(*arguments[argument_idx], parameter_types[argument_idx], state);
 		}
-		FoldLanguageArgument(context, state);
-		return state.argument;
+		return state.probe;
+	};
+	reader.evaluate = [&](idx_t argument_idx) -> optional_ptr<const LanguageValueView> {
+		auto &state = argument_states[argument_idx];
+		if (!state.probed) {
+			ProbeLanguageArgument(*arguments[argument_idx], parameter_types[argument_idx], state);
+		}
+		EvaluateLanguageArgument(context, binder, state);
+		return state.value.get();
 	};
 
 	// ask the language for the replacement
 	auto function_name = macro_func.ParentSchema().GetQualifiedName(macro_func.name);
 	auto search_path = binder.EntryRetriever().GetSearchPath().Get();
 	auto function_info = language_function->GetFunctionInfo();
-	ScalarFunctionCallReplaceInput input(
-	    context, function_info.get(), function_name, member_index, language_member.language, language_member.source,
-	    parameter_names, parameter_types, member.return_type, parameter_count, read_argument, search_path);
+	vector<LanguageTypeView> parameter_type_views;
+	for (auto &type : parameter_types) {
+		parameter_type_views.emplace_back(type);
+	}
+	ScalarFunctionCallReplaceInput input(context, function_info.get(), function_name, member_index,
+	                                     language_member.language, language_member.source, parameter_names,
+	                                     std::move(parameter_type_views), LanguageTypeView(member.return_type),
+	                                     parameter_count, std::move(reader), search_path);
 	if (language_function->HasCallReplaceCallback()) {
 		language_function->GetCallReplaceCallback()(input);
 	}
@@ -581,15 +895,6 @@ MacroFunction &ExpressionBinder::UnfoldLanguageMacro(const FunctionExpression &f
 	error_note = input.GetErrorNote();
 	return member;
 }
-
-// language members bind in their own frame: macro expansion recurses through BindMacro, so its frame stays main's
-#if defined(_MSC_VER)
-#define DUCKDB_LANGUAGE_MACRO_NOINLINE __declspec(noinline)
-#elif defined(__GNUC__)
-#define DUCKDB_LANGUAGE_MACRO_NOINLINE __attribute__((noinline))
-#else
-#define DUCKDB_LANGUAGE_MACRO_NOINLINE
-#endif
 
 DUCKDB_LANGUAGE_MACRO_NOINLINE BindResult
 ExpressionBinder::BindLanguageMacro(const FunctionExpression &function, ScalarMacroCatalogEntry &macro_func,

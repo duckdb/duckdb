@@ -49,7 +49,6 @@ class LogicalAggregate;
 
 struct TrySubqueryPlanIndexes;
 struct DummyBinding;
-struct LanguageCallArgument;
 struct LanguageArgumentState;
 struct SelectBindState;
 
@@ -381,8 +380,11 @@ protected:
 	MacroFunction &UnfoldLanguageMacro(const FunctionExpression &function, ScalarMacroCatalogEntry &macro_func,
 	                                   optional_ptr<const WindowExpression> window, idx_t depth,
 	                                   unique_ptr<ParsedExpression> &result, string &error_note);
+	//! The syntax of a language member call's argument, without binding it
+	void ReadLanguageArgumentSyntax(ParsedExpression &argument, const LogicalType &parameter_type,
+	                                LanguageArgumentState &state);
 	//! Bind a language member call's argument on its own, for its callback inputs
-	void ProbeLanguageArgument(ParsedExpression &argument, const LogicalType &parameter_type, idx_t depth,
+	void ProbeLanguageArgument(ParsedExpression &argument, const LogicalType &parameter_type,
 	                           LanguageArgumentState &state);
 
 	virtual string UnsupportedAggregateMessage();
