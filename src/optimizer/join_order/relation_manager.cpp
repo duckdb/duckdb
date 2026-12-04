@@ -94,8 +94,7 @@ const SingleJoinRelation &RelationManager::GetRelation(RelationIndex index) cons
 	return *relations.at(index.index);
 }
 
-bool RelationManager::RegisterRelation(LogicalOperator &op, optional_ptr<LogicalOperator> parent, RelationStats stats,
-                                       optional_ptr<RelationProperties> published_properties) {
+bool RelationManager::RegisterRelation(LogicalOperator &op, optional_ptr<LogicalOperator> parent, RelationStats stats) {
 	D_ASSERT(!parent || parent->children.size() >= 2);
 	if (!stats.stats_initialized || !stats.MatchesBindings(op.GetColumnBindings())) {
 		stats_complete = false;
@@ -265,7 +264,7 @@ bool RelationManager::ExtractJoinRelationsForEstimation(RelationStatsExtractor &
 			continue;
 		}
 		auto stats = extractor.Extract(current);
-		if (!stats || !RegisterRelation(current, item.parent, *stats, extractor.GetPublishedProperties())) {
+		if (!stats || !RegisterRelation(current, item.parent, *stats)) {
 			return false;
 		}
 	}
