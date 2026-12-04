@@ -1461,6 +1461,7 @@ TEST_CASE("Arithmetic specialization preserves scan admission and sibling errors
 
 TEST_CASE("Safe scan specialization retains children outside its proof", "[optimizer][statistics]") {
 	const bool verify = GENERATE(false, true);
+	const bool compound = GENERATE(false, true);
 	DuckDB db;
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE callback_inputs(a INTEGER, b INTEGER)"));
@@ -1489,7 +1490,8 @@ TEST_CASE("Safe scan specialization retains children outside its proof", "[optim
 	catalog.CreateFunction(*con.context, child_info);
 	catalog.CreateFunction(*con.context, parent_info);
 	Parser parser(*con.context);
-	parser.ParseQuery("SELECT scan_parent(scan_child(a))<b FROM callback_inputs");
+	parser.ParseQuery(compound ? "SELECT scan_parent(scan_child(a))<b OR a=2 FROM callback_inputs"
+	                           : "SELECT scan_parent(scan_child(a))<b FROM callback_inputs");
 	Planner planner(*con.context);
 	planner.CreatePlan(std::move(parser.statements[0]));
 	auto &projection = planner.plan->Cast<LogicalProjection>();
@@ -1509,7 +1511,9 @@ TEST_CASE("Safe scan specialization retains children outside its proof", "[optim
 	stats.PropagateStatistics(root);
 	REQUIRE(root->type == LogicalOperatorType::LOGICAL_GET);
 	auto &expression = *get.table_filters.GetMultiColumnFilters()[0]->Cast<ExpressionFilter>().expr;
-	REQUIRE_FALSE(expression.CanThrow());
+	if (!compound) {
+		REQUIRE_FALSE(expression.CanThrow());
+	}
 	DataChunk input;
 	input.Initialize(*con.context, vector<LogicalType>(2, LogicalType::INTEGER));
 	input.data[0].Append(Value::INTEGER(1));

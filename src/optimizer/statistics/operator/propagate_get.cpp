@@ -314,20 +314,70 @@ StatisticsPropagator::AnalyzeScanFilter(LogicalGet &get, const ExpressionFilter 
 		return result;
 	}
 	result.can_skip_evaluation = false;
-	auto logical = filter.ToExpression(get, columns);
-	if (!BoundComparisonExpression::IsComparison(*logical) || !logical->IsConsistent() ||
-	    ExpressionBarrier::Contains(*logical)) {
+	if (ExpressionFilter::IsOptionalExpression(*filter.expr)) {
 		return result;
+	}
+	auto logical = filter.ToExpression(get, columns);
+	if (!logical->IsConsistent() || ExpressionBarrier::Contains(*logical)) {
+		return result;
+	}
+	auto propagate_complete_predicate = [&]() {
+		// Reuse ordinary expression propagation on whole-table inputs. In particular, a NULL check may
+		// fold even when its child can throw. Narrower statistics cannot justify this rewrite.
+		ScanFilterAnalysis propagated;
+		propagated.can_skip_evaluation = false;
+		const bool had_removals = removed_expressions;
+		PropagateExpression(logical);
+		removed_expressions = had_removals;
+		propagated.truth = ClassifyFilter(*logical);
+		if (propagated.truth == FilterPropagateResult::FILTER_ALWAYS_TRUE ||
+		    propagated.truth == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
+		    propagated.truth == FilterPropagateResult::FILTER_FALSE_OR_NULL) {
+			propagated.can_skip_evaluation = true;
+			return propagated;
+		}
+		// Rebind only when inverse binding can recover the original dense slots.
+		auto original = filter.ToExpression(get, columns);
+		unordered_set<ProjectionIndex> unique_columns(columns.begin(), columns.end());
+		if (unique_columns.size() != columns.size() || logical->Equals(*original)) {
+			return propagated;
+		}
+		// Preserve the execution callbacks of surviving nodes. Derive each literal fold against the
+		// original statistics, independently of any surrounding callback's mutations.
+		bool changed = false;
+		auto folded = ExpressionIterator::PreorderReplace(
+		    std::move(original), [&](const Expression &expression) -> unique_ptr<Expression> {
+			    if (!expression.CanThrow()) {
+				    return nullptr;
+			    }
+			    auto scalar = expression.Copy();
+			    PropagateExpression(scalar);
+			    if (scalar->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT &&
+			        scalar->GetReturnType().EqualsIncludingCollation(expression.GetReturnType())) {
+				    changed = true;
+				    return scalar;
+			    }
+			    return nullptr;
+		    });
+		removed_expressions = had_removals;
+		if (changed) {
+			propagated.specialization = TryRewriteScanFilter(context, get, columns, std::move(folded));
+			propagated.can_skip_evaluation = propagated.specialization && IsRemovable(*propagated.specialization);
+		}
+		return propagated;
+	};
+	if (!BoundComparisonExpression::IsComparison(*logical)) {
+		return propagate_complete_predicate();
 	}
 	auto &comparison = logical->Cast<BoundFunctionExpression>();
 	if (comparison.Function().GetErrorMode() != FunctionErrors::CANNOT_ERROR) {
-		return result;
+		return propagate_complete_predicate();
 	}
 	unique_ptr<Expression> specialized_left, specialized_right;
 	auto left = TryGetSafeValueStatistics(BoundComparisonExpression::Left(comparison), specialized_left);
 	auto right = TryGetSafeValueStatistics(BoundComparisonExpression::Right(comparison), specialized_right);
 	if (!left || !right) {
-		return result;
+		return propagate_complete_predicate();
 	}
 	result.can_skip_evaluation = true;
 	result.truth = PropagateComparison(*left, *right, comparison.GetExpressionType());
@@ -358,21 +408,26 @@ bool StatisticsPropagator::PruneSafeScanFilters(LogicalGet &get, bool &can_skip_
 	can_skip_evaluation = true;
 	reference_map_t<const ExpressionFilter, unique_ptr<Expression>> specializations;
 	// Discharge checked arithmetic before sibling filters narrow the input domain.
-	get.table_filters.TransformFilters(
-	    [&](const ExpressionFilter &filter, array_ptr<const ProjectionIndex> columns, unique_ptr<Expression> &) {
-		    auto analysis = AnalyzeScanFilter(get, filter, columns);
-		    can_skip_evaluation &= analysis.can_skip_evaluation;
-		    if (analysis.truth == FilterPropagateResult::FILTER_ALWAYS_TRUE) {
-			    removed_expressions = true;
-			    return false;
-		    }
-		    impossible |= analysis.truth == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
-		                  analysis.truth == FilterPropagateResult::FILTER_FALSE_OR_NULL;
-		    if (!impossible && analysis.specialization) {
-			    specializations.emplace(filter, std::move(analysis.specialization));
-		    }
-		    return true;
-	    });
+	get.table_filters.TransformFilters([&](const ExpressionFilter &filter, array_ptr<const ProjectionIndex> columns,
+	                                       unique_ptr<Expression> &replacement) {
+		auto analysis = AnalyzeScanFilter(get, filter, columns);
+		can_skip_evaluation &= analysis.can_skip_evaluation;
+		if (analysis.truth == FilterPropagateResult::FILTER_ALWAYS_TRUE) {
+			removed_expressions = true;
+			return false;
+		}
+		impossible |= analysis.truth == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
+		              analysis.truth == FilterPropagateResult::FILTER_FALSE_OR_NULL;
+		if (analysis.specialization) {
+			if (!analysis.can_skip_evaluation) {
+				// Whole-table folds preserve the remaining effects of this filter.
+				replacement = std::move(analysis.specialization);
+			} else if (!impossible) {
+				specializations.emplace(filter, std::move(analysis.specialization));
+			}
+		}
+		return true;
+	});
 	// Specialization also enables group pruning, which must not hide a required sibling's error.
 	if (can_skip_evaluation && !impossible && !specializations.empty()) {
 		get.table_filters.TransformFilters(
