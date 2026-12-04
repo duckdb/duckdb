@@ -1,0 +1,52 @@
+# name: test/sql/cte/dml_cte_on_conflict.test
+# description: Two DML CTEs with ON CONFLICT, and two MERGE trigger bodies (issue #27631)
+# group: [cte]
+
+statement ok
+CREATE TABLE t2 (id INT PRIMARY KEY);
+
+statement ok
+CREATE TABLE t3 (id INT PRIMARY KEY);
+
+# each INSERT ... ON CONFLICT plans as a MERGE-shaped subtree; their projections must keep distinct bindings
+statement ok
+WITH a AS (INSERT INTO t2 VALUES (2) ON CONFLICT DO NOTHING),
+     b AS (INSERT INTO t3 VALUES (2) ON CONFLICT DO NOTHING)
+SELECT 1;
+
+query I
+SELECT id FROM t2;
+----
+2
+
+query I
+SELECT id FROM t3;
+----
+2
+
+# the trigger variant: two AFTER DELETE triggers whose bodies are MERGE statements
+statement ok
+CREATE TABLE t4 (id INT);
+
+statement ok
+CREATE TABLE t5 (id INT);
+
+statement ok
+INSERT INTO t4 VALUES (1), (2);
+
+statement ok
+INSERT INTO t5 VALUES (1), (2), (3);
+
+statement ok
+CREATE TRIGGER trig_x AFTER DELETE ON t4 MERGE INTO t5 USING (SELECT 1 AS id) s ON t5.id = s.id WHEN MATCHED THEN DELETE;
+
+statement ok
+CREATE TRIGGER trig_y AFTER DELETE ON t4 MERGE INTO t5 USING (SELECT 2 AS id) s ON t5.id = s.id WHEN MATCHED THEN DELETE;
+
+statement ok
+DELETE FROM t4;
+
+query I
+SELECT id FROM t5;
+----
+3
