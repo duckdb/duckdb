@@ -80,6 +80,37 @@ SELECT currval('probe_seq');
 4
 
 statement ok
+CREATE SEQUENCE cross_probe_seq;
+
+# A cross product also evaluates a volatile predicate once per output row.
+query I
+SELECT count(*)
+FROM (VALUES (1), (1)) l(i) CROSS JOIN (VALUES (1), (1)) r(j)
+WHERE nextval('cross_probe_seq') <= l.i;
+----
+1
+
+query I
+SELECT currval('cross_probe_seq');
+----
+4
+
+statement ok
+CREATE SEQUENCE input_probe_seq;
+
+# A single-sided ON predicate remains on the join input where it was bound.
+query I
+SELECT count(*)
+FROM copies l JOIN copies r ON l.k = r.k AND nextval('input_probe_seq') <= l.k;
+----
+2
+
+query I
+SELECT currval('input_probe_seq');
+----
+2
+
+statement ok
 CREATE TABLE fallible(k INTEGER, value VARCHAR);
 
 statement ok
@@ -100,3 +131,17 @@ WHERE p.value::INTEGER = 42;
 ----
 42
 42
+
+statement ok
+CREATE TABLE guarded_key(x VARCHAR);
+
+statement ok
+INSERT INTO guarded_key VALUES ('0'), ('1');
+
+# Keep the input predicate that guards a throwing computed join key.
+query I
+SELECT count(*)
+FROM guarded_key a JOIN copies b
+ON a.x::BIGINT > 0 AND CAST(1 / a.x::BIGINT AS BIGINT) = b.k;
+----
+2

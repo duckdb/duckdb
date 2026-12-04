@@ -43,6 +43,7 @@ enum class PlanEstimateUpdate { KEEP, UPDATE };
 class QueryGraphManager {
 public:
 	explicit QueryGraphManager(ClientContext &context);
+	~QueryGraphManager();
 
 public:
 	//! Region extraction and canonical statistics projection.
@@ -120,6 +121,10 @@ private:
 	void AssignPendingFilters(vector<JoinReconstructionStep> &steps);
 	void EstimateReconstructionStages(vector<JoinReconstructionStep> &steps, CardinalityEstimator &estimator);
 
+	//! Capture executable equalities before consuming the original predicates.
+	void PrepareExactEqualityClasses();
+	void AddImpliedJoinKeys(LogicalOperator &op);
+
 	//! Consume the selected plan and expressions exactly once.
 	void ClearExtractedExpressions();
 	GenerateJoinRelation GenerateJoins(vector<unique_ptr<LogicalOperator>> &extracted_relations,
@@ -156,6 +161,7 @@ private:
 	vector<reference<const JoinOrderOperator>> candidate_constraints;
 	unordered_set<idx_t> operator_costing_predicates;
 	unordered_set<idx_t> reconstructed_operators;
+	vector<vector<unique_ptr<Expression>>> exact_equality_classes;
 
 	//! Candidate connectivity and INNER companion restrictions.
 	vector<idx_t> inner_companion_roots;

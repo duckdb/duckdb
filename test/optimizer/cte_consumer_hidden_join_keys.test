@@ -1,0 +1,54 @@
+# name: test/optimizer/cte_consumer_hidden_join_keys.test
+# description: Repeated CTE consumers preserve multiplicity and reusable filters across computed joins
+# group: [optimizer]
+
+statement ok
+CREATE TABLE calendar AS
+SELECT i AS date_key, i // 7 AS week, 2000 + i // 371 AS year
+FROM range(1855) t(i);
+
+statement ok
+CREATE TABLE sales AS
+SELECT i % 1855 AS date_key, 1 + (i % 1855) // 7 AS amount
+FROM range(18550) t(i);
+
+statement ok
+INSERT INTO sales VALUES (NULL, 100);
+
+statement ok
+CREATE VIEW adjacent_years AS
+WITH totals AS MATERIALIZED (
+    SELECT week, sum(amount) AS total
+    FROM sales JOIN calendar USING (date_key)
+    GROUP BY week
+)
+SELECT x.week, x.total AS current_total, y.total AS next_total
+FROM (
+    SELECT totals.week, total
+    FROM totals JOIN calendar USING (week)
+    WHERE year = 2001
+) x
+JOIN (
+    SELECT totals.week, total
+    FROM totals JOIN calendar USING (week)
+    WHERE year = 2002
+) y ON x.week = y.week - 53;
+
+query III
+SELECT count(*), sum(current_total), sum(next_total) FROM adjacent_years;
+----
+2597	14543200	24178070
+
+statement ok
+PREPARE repeated_consumers AS
+SELECT count(*), sum(current_total), sum(next_total) FROM adjacent_years;
+
+query III
+EXECUTE repeated_consumers;
+----
+2597	14543200	24178070
+
+query III
+EXECUTE repeated_consumers;
+----
+2597	14543200	24178070
