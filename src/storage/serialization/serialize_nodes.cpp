@@ -913,14 +913,20 @@ TableColumn TableColumn::Deserialize(Deserializer &deserializer) {
 
 void TableFilterSet::Serialize(Serializer &serializer) const {
 	serializer.WritePropertyWithDefault<map<ProjectionIndex, unique_ptr<TableFilter>>>(100, "filters", GetTableFiltersForSerialization(serializer));
-	serializer.WritePropertyWithDefault<vector<unique_ptr<TableFilter>>>(101, "multi_column_filters", multi_column_filters, vector<unique_ptr<TableFilter>>());
+	if (!serializer.ShouldSerialize(StorageVersion::V2_1_0)) {
+		serializer.WritePropertyWithDefault<vector<unique_ptr<TableFilter>>>(101, "multi_column_filters", GetLegacyPruningFiltersForSerialization(), vector<unique_ptr<TableFilter>>());
+	}
+	if (serializer.ShouldSerialize(StorageVersion::V2_1_0)) {
+		serializer.WritePropertyWithDefault<vector<unique_ptr<TableFilter>>>(102, "mapped_filters", multi_column_filters, vector<unique_ptr<TableFilter>>());
+	}
 }
 
 TableFilterSet TableFilterSet::Deserialize(Deserializer &deserializer) {
 	TableFilterSet result;
 	deserializer.ReadPropertyWithDefault<map<ProjectionIndex, unique_ptr<TableFilter>>>(100, "filters", result.GetTableFiltersForDeserialization(deserializer));
 	auto multi_column_filters = deserializer.ReadPropertyWithExplicitDefault<vector<unique_ptr<TableFilter>>>(101, "multi_column_filters", vector<unique_ptr<TableFilter>>());
-	result.LoadSerializedPruningFilters(std::move(multi_column_filters));
+	auto mapped_filters = deserializer.ReadPropertyWithExplicitDefault<vector<unique_ptr<TableFilter>>>(102, "mapped_filters", vector<unique_ptr<TableFilter>>());
+	result.LoadSerializedMappedFilters(std::move(multi_column_filters), std::move(mapped_filters));
 	return result;
 }
 

@@ -62,6 +62,9 @@ public:
 	                                                                    SelectivityOptionalFilterType type);
 	bool IsColumnNotNullFilter() const;
 	static bool IsSimpleFilterColumnRef(const Expression &expr);
+	//! Copy input-domain verification to the same ordered expression tree. Only value-preserving input reindexing
+	//! may differ; callers must preserve child order, even where expression equality ignores it.
+	static void CopyVerificationStats(const Expression &source, Expression &target);
 	//! Whether a literal IN can use the native single-column scan executor.
 	static bool IsNativeInFilter(const Expression &expr);
 	//! Whether a native IN is small enough to evaluate using the shared IN-list cutoff.
@@ -125,12 +128,22 @@ public:
 	FilterPropagateResult CheckStatistics(const BaseStatistics &stats) const;
 	FilterPropagateResult CheckStatistics(ClientContext &context, const BaseStatistics &stats) const;
 	string ToString(const string &column_name) const;
+	//! Names correspond to the predicate's declared input positions.
+	string ToString(array_ptr<const string> column_names) const;
 	string DebugToString() const;
 	bool Equals(const ExpressionFilter &other) const;
 	unique_ptr<ExpressionFilter> Copy() const;
+	//! Copy for the same input domain, retaining verification on unchanged expression occurrences.
+	unique_ptr<ExpressionFilter> CopyWithVerificationStats() const;
+	//! Map declared inputs to this scan's positions, retaining input-domain verification.
+	unique_ptr<Expression> CopyForScanInput(idx_t input_count) const;
 	unique_ptr<Expression> ToExpression(const Expression &column) const override;
-	//! Convert visible input references to logical bindings using the declared scan projections.
+	//! Convert visible scan-input references to logical bindings using the declared scan projections.
 	unique_ptr<Expression> ToExpression(const LogicalGet &get, array_ptr<const ProjectionIndex> columns) const;
+	//! Bind a rewritten logical predicate to the declared scan inputs, using the first slot for repeated columns.
+	//! Callers requiring exact slot preservation must retain the original input layout.
+	static unique_ptr<Expression> ToScanExpression(unique_ptr<Expression> expression, const LogicalGet &get,
+	                                               array_ptr<const ProjectionIndex> columns);
 	void Serialize(Serializer &serializer) const override;
 	static unique_ptr<TableFilter> Deserialize(Deserializer &deserializer);
 	static void ReplaceExpressionRecursive(unique_ptr<Expression> &expr, const Expression &column,

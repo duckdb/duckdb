@@ -240,6 +240,12 @@ void StatisticsPropagator::UpdateFilterStatistics(const Expression &left, const 
 }
 
 void StatisticsPropagator::UpdateFilterStatistics(const Expression &condition) {
+	if (condition.GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
+		for (auto &child : condition.Cast<BoundConjunctionExpression>().GetChildren()) {
+			UpdateFilterStatistics(*child);
+		}
+		return;
+	}
 	// in filters, we check for constant comparisons with bound columns
 	// if we find a comparison in the form of e.g. "i=3", we can update our statistics for that column
 	if (condition.GetExpressionType() == ExpressionType::COMPARE_BETWEEN) {

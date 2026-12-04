@@ -721,11 +721,18 @@ struct PlanSignatureEquality {
 class PlanSignatureCreateState {
 public:
 	explicit PlanSignatureCreateState(ClientContext &context)
-	    : stream(DEFAULT_BLOCK_ALLOC_SIZE), serializer(stream), allocator(BufferAllocator::Get(context)),
-	      table_index_map(allocator) {
+	    : stream(DEFAULT_BLOCK_ALLOC_SIZE), serializer(stream, SignatureOptions()),
+	      allocator(BufferAllocator::Get(context)), table_index_map(allocator) {
 	}
 
 private:
+	static SerializationOptions SignatureOptions() {
+		SerializationOptions options;
+		// Signatures live only within this optimizer pass and must include every current plan field.
+		options.storage_compatibility = StorageCompatibility::Latest();
+		return options;
+	}
+
 	//! For serializing operators to a binary string
 	MemoryStream stream;
 	BinarySerializer serializer;
@@ -739,6 +746,18 @@ public:
 
 private:
 	friend class PlanSignature;
+
+	bool SerializeOperator(LogicalOperator &op) {
+		bool serializable = true;
+		serializer.Begin();
+		try {
+			op.Serialize(serializer);
+		} catch (std::exception &) {
+			serializable = false;
+		}
+		serializer.End();
+		return serializable;
+	}
 
 	const PlanSignature &Intern(PlanSignature signature) {
 		auto entry = signatures.find(signature);
@@ -771,13 +790,7 @@ optional_ptr<const PlanSignature> PlanSignature::Create(PlanSignatureCreateState
 	state.serializer.Begin();
 	state.serializer.WriteProperty(100, "positional_inputs", positional_inputs);
 	state.serializer.End();
-	state.serializer.Begin();
-	try { // Operators will throw if they cannot serialize, so we need to try/catch here
-		op.Serialize(state.serializer);
-	} catch (std::exception &) {
-		can_materialize = false;
-	}
-	state.serializer.End();
+	can_materialize = state.SerializeOperator(op) && can_materialize;
 	const auto length = state.stream.GetPosition() - offset;
 
 	// Convert back from canonical

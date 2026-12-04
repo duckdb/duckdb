@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/array_ptr.hpp"
 #include "duckdb/common/enums/operator_result_type.hpp"
 #include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/execution/execution_context.hpp"
@@ -391,7 +392,10 @@ typedef void (*table_function_get_metrics_t)(TableFunctionGetMetricsInput &input
 typedef void (*table_function_pushdown_complex_filter_t)(ClientContext &context, LogicalGet &get,
                                                          optional_ptr<const FunctionData> bind_data,
                                                          vector<unique_ptr<Expression>> &filters);
-typedef bool (*table_function_pushdown_expression_t)(ClientContext &context, const LogicalGet &get, Expression &expr);
+//! Accept exact row filtering of a logical expression using the declared scan projection inputs.
+//! The input layout includes repeated and unused slots; unary-only readers must require one slot.
+typedef bool (*table_function_pushdown_expression_t)(ClientContext &context, const LogicalGet &get, Expression &expr,
+                                                     array_ptr<const ProjectionIndex> scan_inputs);
 typedef InsertionOrderPreservingMap<string> (*table_function_to_string_t)(TableFunctionToStringInput &input);
 
 struct TableFunctionToSQLResult {

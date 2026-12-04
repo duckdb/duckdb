@@ -1,0 +1,41 @@
+diff --git a/src/include/sqlite_filter_pushdown.hpp b/src/include/sqlite_filter_pushdown.hpp
+index 3f0512e..e0a8006 100644
+--- a/src/include/sqlite_filter_pushdown.hpp
++++ b/src/include/sqlite_filter_pushdown.hpp
+@@ -8,6 +8,9 @@
+ 
+ #pragma once
+ 
++#include "duckdb/common/array_ptr.hpp"
++#include "duckdb/common/projection_index.hpp"
++
+ #include "duckdb.hpp"
+ #include "duckdb/planner/operator/logical_get.hpp"
+ #include "duckdb/planner/table_filter_set.hpp"
+@@ -26,7 +29,8 @@ struct SQLiteScanFilter {
+ 
+ class SQLiteFilterPushdown {
+ public:
+-	static bool CanPushExpressionDown(ClientContext &context, const LogicalGet &get, Expression &expr);
++	static bool CanPushExpressionDown(ClientContext &context, const LogicalGet &get, Expression &expr,
++	                                  array_ptr<const ProjectionIndex> scan_inputs);
+ 
+ 	//! The WHERE condition of the filters that SQLite can evaluate, empty if there is none. The other filters are
+ 	//! added to scan_filters.
+diff --git a/src/sqlite_filter_pushdown.cpp b/src/sqlite_filter_pushdown.cpp
+index a697629..eedec5b 100644
+--- a/src/sqlite_filter_pushdown.cpp
++++ b/src/sqlite_filter_pushdown.cpp
+@@ -108,7 +108,11 @@ static bool CanPushColumn(const SqliteBindData &bind_data, column_t column_id) {
+ 	}
+ }
+ 
+-bool SQLiteFilterPushdown::CanPushExpressionDown(ClientContext &, const LogicalGet &, Expression &expr) {
++bool SQLiteFilterPushdown::CanPushExpressionDown(ClientContext &, const LogicalGet &, Expression &expr,
++                                                 array_ptr<const ProjectionIndex> scan_inputs) {
++	if (scan_inputs.size() != 1) {
++		return false;
++	}
+ 	auto config = CreateSQLiteConfig();
+ 	return !HasNulByteConstant(expr) && !FilterPushdown::TransformFilterExpression(config, "dummy", expr).empty();
+ }

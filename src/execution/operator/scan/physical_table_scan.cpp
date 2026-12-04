@@ -327,6 +327,28 @@ string PhysicalTableScan::GetFilterInfo(const TableFilterSet &filter_set) const 
 			}
 		}
 	}
+	for (const auto &entry : filter_set.GetMultiColumnFilters()) {
+		const auto &filter = entry->Cast<ExpressionFilter>();
+		if (ExpressionFilter::IsPruningOnlyExpression(*filter.expr)) {
+			continue;
+		}
+		vector<string> input_names;
+		for (auto column : filter.column_indexes) {
+			const auto &id = column_ids[column];
+			if (!id.HasPrimaryIndex()) {
+				input_names.push_back(id.GetFieldName());
+			} else if (id.IsVirtualColumn()) {
+				input_names.push_back(virtual_columns.at(id.GetPrimaryIndex()).name.GetIdentifierName());
+			} else {
+				input_names.push_back(id.GetName(names[id.GetPrimaryIndex()]));
+			}
+		}
+		if (!first_item) {
+			filters_info += "\n";
+		}
+		first_item = false;
+		filters_info += filter.ToString(array_ptr<const string>(input_names.data(), input_names.size()));
+	}
 	return filters_info;
 }
 

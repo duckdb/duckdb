@@ -1,0 +1,41 @@
+diff --git a/src/include/mysql_filter_pushdown.hpp b/src/include/mysql_filter_pushdown.hpp
+index 5ef3e64..4490418 100644
+--- a/src/include/mysql_filter_pushdown.hpp
++++ b/src/include/mysql_filter_pushdown.hpp
+@@ -8,6 +8,9 @@
+ 
+ #pragma once
+ 
++#include "duckdb/common/array_ptr.hpp"
++#include "duckdb/common/projection_index.hpp"
++
+ #include "duckdb.hpp"
+ #include "duckdb/planner/filter/expression_filter.hpp"
+ #include "duckdb/planner/operator/logical_get.hpp"
+@@ -26,7 +29,8 @@ public:
+ 	    : attached_catalog(std::move(attached_catalog_p)) {
+ 	}
+ 
+-	static bool CanPushExpressionDown(ClientContext &context, const LogicalGet &get, Expression &expr);
++	static bool CanPushExpressionDown(ClientContext &context, const LogicalGet &get, Expression &expr,
++	                                  array_ptr<const ProjectionIndex> scan_inputs);
+ 
+ 	string TransformFilters(const vector<column_t> &column_ids, optional_ptr<TableFilterSet> filters,
+ 	                        const vector<string> &names);
+diff --git a/src/mysql_filter_pushdown.cpp b/src/mysql_filter_pushdown.cpp
+index 40aa150..84dbbbd 100644
+--- a/src/mysql_filter_pushdown.cpp
++++ b/src/mysql_filter_pushdown.cpp
+@@ -84,7 +84,11 @@ static Identifier GetCatalogName(const LogicalGet &get) {
+ 	throw InvalidInputException("Specified LogicalGet is not for MySQL");
+ }
+ 
+-bool MySQLFilterPushdown::CanPushExpressionDown(ClientContext &ctx, const LogicalGet &get, Expression &expr) {
++bool MySQLFilterPushdown::CanPushExpressionDown(ClientContext &ctx, const LogicalGet &get, Expression &expr,
++                                                array_ptr<const ProjectionIndex> scan_inputs) {
++	if (scan_inputs.size() != 1) {
++		return false;
++	}
+ 	using namespace dbconnector;
+ 
+ 	auto catalog_name = GetCatalogName(get);

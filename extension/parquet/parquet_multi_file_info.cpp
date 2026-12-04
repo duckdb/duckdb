@@ -114,8 +114,9 @@ static bool GetBooleanArgument(Context &context, const Identifier &key, const ve
 	return BooleanValue::Get(*boolean_value);
 }
 
-static bool ParquetScanPushdownExpression(ClientContext &context, const LogicalGet &get, Expression &expr) {
-	return true;
+static bool ParquetScanPushdownExpression(ClientContext &context, const LogicalGet &get, Expression &expr,
+                                          array_ptr<const ProjectionIndex> scan_inputs) {
+	return scan_inputs.size() == 1;
 }
 
 static bool ParquetScanSupportPushdownExtract(const FunctionData &bind_data_p, const LogicalIndex &col_idx) {
