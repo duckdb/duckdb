@@ -117,9 +117,9 @@ public:
 
 protected:
 	//! Helper
-	template <typename... ARGS>
+	//! error_format takes two %s: the size of memory_delta and the memory usage
 	TempBufferPoolReservation EvictBlocksOrThrow(Context &context, MemoryTag tag, idx_t memory_delta,
-	                                             unique_ptr<FileBuffer> *buffer, const ARGS &...);
+	                                             unique_ptr<FileBuffer> *buffer, const char *error_format);
 
 	//! Register an in-memory buffer of arbitrary size, as long as it is >= BLOCK_SIZE. can_destroy signifies whether or
 	//! not the buffer can be destroyed instead of evicted,
