@@ -167,10 +167,17 @@ void QueryGraphManager::BuildInnerCompanionSets() {
 			}
 		}
 	};
+	bool unconstrained_product = candidate_constraints.empty() && predicate_model.GetPredicates().empty();
 	for (auto &op : join_operators) {
+		unconstrained_product &= op->type == JoinOrderOperatorType::CROSS_PRODUCT;
 		if (op->type == JoinOrderOperatorType::INNER) {
 			merge_set(op->syntactic_set);
 		}
+	}
+	if (unconstrained_product) {
+		// Explicit products already permit every partition inside this unrestricted region.
+		std::fill(inner_companion_roots.begin(), inner_companion_roots.end(), 0);
+		return;
 	}
 	for (auto &filter : filters_and_bindings) {
 		if (!filter->source_operator_index.IsValid() && filter->join_type == JoinType::INNER) {
