@@ -10,6 +10,13 @@ SELECT json_normalize('{"z":1,"a":2,"m":3}')
 ----
 {"a":2,"m":3,"z":1}
 
+# Duplicate keys retain their relative order.
+query T
+SELECT json_normalize('{' || string_agg((CASE WHEN i % 2 = 0 THEN '"b":' ELSE '"a":' END) || i, ',' ORDER BY i) || '}')
+FROM range(24) r(i);
+----
+{"a":1,"a":3,"a":5,"a":7,"a":9,"a":11,"a":13,"a":15,"a":17,"a":19,"a":21,"a":23,"b":0,"b":2,"b":4,"b":6,"b":8,"b":10,"b":12,"b":14,"b":16,"b":18,"b":20,"b":22}
+
 # Already sorted (idempotent)
 query T
 SELECT json_normalize('{"a":1,"b":2,"c":3}')
