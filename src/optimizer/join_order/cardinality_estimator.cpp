@@ -564,7 +564,7 @@ bool CardinalityEstimation::HasScopedSingletonResidual(JoinRelationSet &set) con
 		return false;
 	}
 	for (auto &residual : residual_filters) {
-		if (stage.predicate_scopes.count(residual.filter.filter_index) && IsFilterApplicable(residual.filter, set)) {
+		if (stage.predicate_scopes.count(residual.filter.get().filter_index) && IsFilterApplicable(residual.filter, set)) {
 			return true;
 		}
 	}
