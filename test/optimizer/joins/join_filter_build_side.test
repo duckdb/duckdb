@@ -43,3 +43,35 @@ JOIN jf_build b ON p.id = b.id
 WHERE b.keep;
 ----
 physical_plan	<REGEX>:.*HASH_JOIN.*jf_probe.*jf_build.*
+
+statement ok
+CREATE TABLE jf_group_left AS
+SELECT i % 100 AS k1, i % 10 AS k2, i % 200 < 100 AS keep
+FROM range(100000) t(i);
+
+statement ok
+CREATE TABLE jf_group_right AS
+SELECT i % 10 AS k1, i % 10 AS k2 FROM range(1000000) t(i);
+
+statement ok
+ANALYZE jf_group_left;
+
+statement ok
+ANALYZE jf_group_right;
+
+# Grouping reduces row counts without necessarily restricting the join-key domain.
+# Keep the smaller group on the build side instead of rewarding an ineffective filter.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT sum(l.n), sum(r.n)
+FROM (SELECT k1, k2, count(*) n FROM jf_group_left WHERE keep GROUP BY k1, k2) l
+LEFT JOIN (SELECT k1, k2, count(*) n FROM jf_group_right GROUP BY k1, k2) r USING (k1, k2);
+----
+physical_plan	<REGEX>:.*"Join Type": "LEFT".*
+
+query II
+SELECT sum(l.n), sum(r.n)
+FROM (SELECT k1, k2, count(*) n FROM jf_group_left WHERE keep GROUP BY k1, k2) l
+LEFT JOIN (SELECT k1, k2, count(*) n FROM jf_group_right GROUP BY k1, k2) r USING (k1, k2);
+----
+50000	1000000
