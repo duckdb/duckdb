@@ -214,14 +214,13 @@ ExpressionFilter::TryGetColumnConstantComparison(const BoundFunctionExpression &
 }
 
 static bool IsOptionalInternalFunction(const BoundFunctionExpression &func) {
-	return func.Function().GetBindCallback() == TableFilterFunctions::Bind &&
-	       (func.Function().GetName() == OptionalFilterScalarFun::NAME ||
-	        func.Function().GetName() == SelectivityOptionalFilterScalarFun::NAME);
+	// Self-contained extensions have their own copy of the binder, so its address cannot identify a host filter.
+	return func.BindInfo() && (func.Function().GetName() == OptionalFilterScalarFun::NAME ||
+	                           func.Function().GetName() == SelectivityOptionalFilterScalarFun::NAME);
 }
 
 static bool IsNonSelectivityOptionalInternalFunction(const BoundFunctionExpression &func) {
-	return func.Function().GetBindCallback() == TableFilterFunctions::Bind &&
-	       func.Function().GetName() == OptionalFilterScalarFun::NAME;
+	return func.BindInfo() && func.Function().GetName() == OptionalFilterScalarFun::NAME;
 }
 
 static bool IsOptionalExpressionInternal(const Expression &expr, bool recurse_through_and,

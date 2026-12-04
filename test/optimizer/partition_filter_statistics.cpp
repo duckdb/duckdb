@@ -6,6 +6,7 @@
 #include "duckdb/optimizer/partition_filter_statistics.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
@@ -119,6 +120,36 @@ TEST_CASE("Optional filter statistics separate pruning evidence from row truth",
 	auto adaptive = CreateSelectivityOptionalFilterExpression(std::move(predicate), LogicalType::INTEGER, 0.9f, 6);
 	REQUIRE(ExpressionFilter::CheckRowStatistics(*con.context, *adaptive, stats) ==
 	        FilterPropagateResult::NO_PRUNING_POSSIBLE);
+}
+
+TEST_CASE("Optional filter recognition does not depend on binder identity",
+          "[optimizer][partition_filter_statistics]") {
+	for (bool adaptive : {false, true}) {
+		INFO(adaptive);
+		auto predicate =
+		    ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_GREATERTHAN, Value::INTEGER(42));
+		auto expression =
+		    adaptive ? CreateSelectivityOptionalFilterExpression(predicate->expr->Copy(), LogicalType::INTEGER, 0.5f, 6)
+		             : CreateOptionalFilterExpression(predicate->expr->Copy(), LogicalType::INTEGER);
+		auto &function = expression->Cast<BoundFunctionExpression>();
+		// The protected name and bind data identify the bound hint, independently of a module-local binder address.
+		function.FunctionMutable().SetBindCallback(nullptr);
+		REQUIRE(ExpressionFilter::IsRootOptionalExpression(*expression));
+		REQUIRE(ExpressionFilter::IsPruningOnlyExpression(*expression) == !adaptive);
+		auto child = ExpressionFilter::GetOptionalFilterChild(*expression);
+		REQUIRE(child);
+		REQUIRE(child->Equals(*predicate->expr));
+
+		vector<unique_ptr<Expression>> arguments;
+		arguments.push_back(make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL));
+		auto without_data = make_uniq<BoundFunctionExpression>(function.Function(), std::move(arguments), nullptr);
+		REQUIRE_FALSE(ExpressionFilter::IsRootOptionalExpression(*without_data));
+		REQUIRE_FALSE(ExpressionFilter::IsPruningOnlyExpression(*without_data));
+		REQUIRE_FALSE(ExpressionFilter::GetOptionalFilterChild(*without_data));
+	}
+	auto empty_hint = CreateOptionalFilterExpression(nullptr, LogicalType::INTEGER);
+	REQUIRE(ExpressionFilter::IsPruningOnlyExpression(*empty_hint));
+	REQUIRE_FALSE(ExpressionFilter::GetOptionalFilterChild(*empty_hint));
 }
 
 TEST_CASE("Partition filter statistics validate value types independently of collation",
