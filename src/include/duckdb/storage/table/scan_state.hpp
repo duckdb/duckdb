@@ -46,6 +46,7 @@ class TableFilter;
 class ExpressionFilter;
 struct AdaptiveFilterState;
 struct TableScanOptions;
+struct TransactionData;
 struct ScanSamplingInfo;
 struct TableFilterState;
 template <class T>
@@ -440,6 +441,8 @@ struct ScanSamplingInfo {
 struct TableScanOptions {
 	//! Read the rows of scans through the fetch by row id instead of scanning them
 	bool force_fetch_row = false;
+	//! Optional transaction for merging updates in ColumnData::ScanCount
+	optional_ptr<const TransactionData> scan_transaction;
 };
 
 class TableScanState {
