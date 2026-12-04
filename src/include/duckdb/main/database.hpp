@@ -108,17 +108,17 @@ public:
 	                                                    AttachOptions &options);
 
 private:
-	//! Initializes the instance and attaches the main database at `path` (in-memory when null).
-	void Initialize(const char *path, DBConfig *config);
 	//! Initializes the instance without attaching a database: the system catalog is the only catalog until one is
 	//! attached (ATTACH, or DatabaseManager::AttachDatabase).
 	void InitializeEmpty(DBConfig *config);
-	//! The part of initialization shared by both, up to the main database.
+	//! Initializes everything up to the main database.
 	void InitializeInstance(const char *path, DBConfig *config);
 	//! Launches the scheduler threads; last, since storage init races on the catalog otherwise.
 	void StartScheduler();
 	void LoadExtensionSettings();
 	void CreateMainDatabase();
+	//! Attaches the main database (in-memory when the path is null) and makes it the default.
+	void AttachMainDatabase();
 
 	void Configure(DBConfig &config, const char *path);
 
@@ -145,13 +145,14 @@ private:
 	unique_ptr<OSUtil> os_util;
 
 	duckdb_ext_api_v1 (*create_api_v1)();
-	//! Set in Initialize. Loading a V2 C API extension builds the C API function table and opens a connection, both of
-	//! which reach the entire engine. Naming InvokeCAPIV2Entrypoint from the extension loader - which every extension
-	//! links, and which reaches it through autoloading - would therefore keep all of DuckDB alive in extensions that
-	//! link it statically. Only Initialize names it, and nothing that fails to open a database can reach that.
+	//! Set in InitializeInstance. Loading a V2 C API extension builds the C API function table and opens a connection,
+	//! both of which reach the entire engine. Naming InvokeCAPIV2Entrypoint from the extension loader - which every
+	//! extension links, and which reaches it through autoloading - would therefore keep all of DuckDB alive in
+	//! extensions that link it statically. Only InitializeInstance names it, and nothing that fails to open a database
+	//! can reach that.
 	invoke_ext_capi_v2_fun_t invoke_capi_v2;
-	//! Set in Initialize. TableFunctionQueryFilter runs a query - naming it from the multi-file scan, which extensions
-	//! instantiate, would link the entire engine into them.
+	//! Set in InitializeInstance. TableFunctionQueryFilter runs a query - naming it from the multi-file scan, which
+	//! extensions instantiate, would link the entire engine into them.
 	create_file_filter_fun_t create_file_filter;
 };
 
