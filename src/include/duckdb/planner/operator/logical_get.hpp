@@ -72,6 +72,8 @@ public:
 	ExtraOperatorInfo extra_info;
 	//! The scan consumed a projection whose source expression is no longer retained.
 	bool has_pushed_projection = false;
+	//! Set by a table function whose bind data took over pushed down filters that are no longer retained in the plan.
+	bool has_pushed_complex_filter = false;
 	//! The effective AT clause the table was looked up with, retained for SQL reconstruction
 	unique_ptr<BoundAtClause> at_clause;
 	//! Contains a reference to dynamically generated table filters (through e.g. a join up in the tree)
@@ -120,6 +122,10 @@ public:
 		}
 		if (function.HasSerializationCallbacks()) {
 			return true;
+		}
+		if (has_pushed_complex_filter) {
+			// binding again from the parameters would drop the accepted filters
+			return false;
 		}
 		return function.bind && (!bind_data || bind_data->SupportStatementCache());
 	}

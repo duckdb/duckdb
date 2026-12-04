@@ -610,6 +610,8 @@ static auto CV2TableFilterPushdown(ClientContext &context, LogicalGet &get,
 	}
 	if (remaining.size() < filters.size()) {
 		get.bind_data.write().Cast<CV2TableFunctionData>().accepted_filters = true;
+		// the accepted filters now live only in the user's bind data
+		get.has_pushed_complex_filter = true;
 	}
 	filters = std::move(remaining);
 }

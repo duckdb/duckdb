@@ -1283,7 +1283,7 @@ void FailingPushdownCb(duckdb_v2_table_function_filter_pushdown_info_handle, duc
 
 // A claim function without parameters is CONSISTENT_WITHIN_QUERY, so identical scans of it can be shared.
 void RegisterClaim(EnvFixture &fx, std::string_view name, duckdb_v2_table_function_filter_pushdown_callback_fn pushdown,
-                   bool with_parameter = true) {
+                   bool with_parameter = true, bool consistent = false) {
 	auto bigint = MakeType(fx.factory, DUCKDB_V2_LOGICAL_TYPE_ID_BIGINT);
 	auto function = MakeTable(fx.conn, name);
 	if (with_parameter) {
@@ -1301,9 +1301,26 @@ void RegisterClaim(EnvFixture &fx, std::string_view name, duckdb_v2_table_functi
 	REQUIRE(duckdb_v2_data_source_set_exec_callback(TestSourceOf(function), ClaimExecCb, nullptr) ==
 	        DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_table_function_set_filter_pushdown_callback(function, pushdown, nullptr) == DUCKDB_V2_ERROR_NONE);
+	if (consistent) {
+		REQUIRE(duckdb_v2_table_function_set_property(function, DUCKDB_V2_FUNCTION_PROPERTY_STABILITY,
+		                                              DUCKDB_V2_FUNCTION_PROPERTY_STABILITY_CONSISTENT,
+		                                              nullptr) == DUCKDB_V2_ERROR_NONE);
+	}
 	REQUIRE(TestRegisterTable(fx.conn, function, nullptr) == DUCKDB_V2_ERROR_NONE);
 	TestDestroyTable(&function);
 	duckdb_v2_logical_type_destroy(&bigint);
+}
+
+// Runs sql (an EXPLAIN statement) and reports whether any VARCHAR cell of the output contains needle.
+bool ExplainContains(duckdb_v2_connection_handle conn, std::string_view sql, std::string_view needle) {
+	bool found = false;
+	ForEachCell(conn, sql, [&](const duckdb_v2_vector_view &view, idx_t row) {
+		auto bytes = static_cast<const duckdb_v2_bytes *>(view.data)[row];
+		if (std::string(Convert(bytes)).find(needle) != std::string::npos) {
+			found = true;
+		}
+	});
+	return found;
 }
 
 } // namespace
@@ -1366,6 +1383,55 @@ TEST_CASE("V2 table: no-argument scans are shared unless they claimed filters", 
 	REQUIRE(cells == std::vector<int64_t> {12, 22});
 }
 
+TEST_CASE("V2 table: scans that claimed filters are not shared", "[capi_v2][table_function]") {
+	EnvFixture fx;
+	// Only the scans of a stable function can be shared.
+	RegisterClaim(fx, "claim_probe", ClaimPushdownCb, true, true);
+	using Cells = std::vector<int64_t>;
+	ExecSQL(fx.conn, "PRAGMA explain_output='optimized_only'");
+	// Keep the scalar subqueries as separate scans rather than one scan with filtered aggregates.
+	ExecSQL(fx.conn, "SET disabled_optimizers='scalar_aggregate_merge'");
+
+	// Each scan keeps its own claimed bound, plus the two rows past it.
+	const std::string different = "SELECT (SELECT count(*) FROM claim_probe(100) WHERE i < 10), "
+	                              "(SELECT count(*) FROM claim_probe(100) WHERE i < 20)";
+	REQUIRE(QueryCells(fx.conn, different) == Cells {12, 22});
+	REQUIRE_FALSE(ExplainContains(fx.conn, "EXPLAIN " + different, "__common_subplan_"));
+	REQUIRE(QueryI64(fx.conn, "SELECT count(*) FROM (SELECT i FROM claim_probe(100) WHERE i < 10 UNION ALL "
+	                          "SELECT i FROM claim_probe(100) WHERE i < 20)") == 34);
+
+	// A predicate that is not claimed stays in the plan, so the scans are still shared.
+	const std::string unclaimed = "SELECT (SELECT count(*) FROM claim_probe(100) WHERE i % 2 = 0), "
+	                              "(SELECT count(*) FROM claim_probe(100) WHERE i % 2 = 0)";
+	REQUIRE(QueryCells(fx.conn, unclaimed) == Cells {50, 50});
+	REQUIRE(ExplainContains(fx.conn, "EXPLAIN " + unclaimed, "__common_subplan_"));
+}
+
+TEST_CASE("V2 table: a scan that claimed filters is not copied", "[capi_v2][table_function]") {
+	EnvFixture fx;
+	RegisterClaim(fx, "claim_probe", ClaimPushdownCb);
+
+	for (auto verify : {false, true}) {
+		ExecSQL(fx.conn, verify ? "SET debug_verify_serializer=true" : "RESET debug_verify_serializer");
+		// The window self-join rewrite copies the input of the window.
+		REQUIRE(QueryI64(fx.conn, "SELECT max(c) FROM (SELECT count(*) OVER (PARTITION BY i % 2) c FROM "
+		                          "claim_probe(100) WHERE i < 10)") == 6);
+	}
+}
+
+TEST_CASE("V2 table: a scan that claimed filters is not rendered as SQL", "[capi_v2][table_function]") {
+	EnvFixture fx;
+	RegisterClaim(fx, "claim_probe", ClaimPushdownCb);
+
+	// A predicate that is not claimed is rendered above the call.
+	REQUIRE(ExplainContains(fx.conn, "EXPLAIN (SQL) SELECT count(*) FROM claim_probe(100) WHERE i % 2 = 0", "WHERE"));
+	// A claimed predicate is only held by the bind data, which the call alone does not reproduce.
+	duckdb_v2_result_handle result = nullptr;
+	REQUIRE(Query(fx.conn, "EXPLAIN (SQL) SELECT count(*) FROM claim_probe(100) WHERE i < 10", &result) ==
+	        DUCKDB_V2_ERROR_QUERY_NOT_IMPLEMENTED);
+	duckdb_v2_result_destroy(&result);
+}
+
 TEST_CASE("V2 table: filter pushdown errors fail the query", "[capi_v2][table_function]") {
 	EnvFixture fx;
 	RegisterClaim(fx, "claim_fail", FailingPushdownCb);
@@ -1403,18 +1469,6 @@ TEST_CASE("V2 table: pushdown null arguments", "[capi_v2][table_function]") {
 // ===========================================================================
 
 namespace {
-
-// Runs sql (an EXPLAIN statement) and reports whether any VARCHAR cell of the output contains needle.
-bool ExplainContains(duckdb_v2_connection_handle conn, std::string_view sql, std::string_view needle) {
-	bool found = false;
-	ForEachCell(conn, sql, [&](const duckdb_v2_vector_view &view, idx_t row) {
-		auto bytes = static_cast<const duckdb_v2_bytes *>(view.data)[row];
-		if (std::string(Convert(bytes)).find(needle) != std::string::npos) {
-			found = true;
-		}
-	});
-	return found;
-}
 
 // ---------------------------------------------------------------------------
 // batch_order_probe(): one BIGINT column "b" over two batches raced so that batch 1 reaches the sink first;

@@ -357,6 +357,10 @@ LogicalPlanSQLExportResult LogicalGet::ExportSQLSource(LogicalPlanSQLExportConte
 		return LogicalPlanSQLExportResult::Failure({LogicalPlanSQLExportHelpers::UnsupportedSource(
 		    path, LogicalPlanSQLExportHelpers::LogicalSourceIdentity(get), "pushed_projection")});
 	}
+	if (get.has_pushed_complex_filter) {
+		return LogicalPlanSQLExportResult::Failure({LogicalPlanSQLExportHelpers::UnsupportedSource(
+		    path, LogicalPlanSQLExportHelpers::LogicalSourceIdentity(get), "pushed_complex_filter")});
+	}
 	auto fields = LogicalPlanSQLExportHelpers::CreateFields(get, path);
 	if (fields.HasError()) {
 		return LogicalPlanSQLExportResult::Failure(fields);
