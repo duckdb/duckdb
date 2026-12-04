@@ -332,7 +332,10 @@ TEST_CASE("Bound expression SQL export drops plan-local table filter hints",
 	                                      make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL),
 	                                      make_uniq<BoundConstantExpression>(Value::INTEGER(10))),
 	    LogicalType::INTEGER, 0.9f, 6);
-	REQUIRE(BoundExpressionSQLExporter::Export(*adaptive, plan_context).HasError());
+	REQUIRE(BoundExpressionSQLExporter::Export(*adaptive, standalone).HasError());
+	auto adaptive_export = BoundExpressionSQLExporter::Export(*adaptive, plan_context);
+	REQUIRE(adaptive_export.IsSuccess());
+	REQUIRE(adaptive_export.GetValue()->Equals(*ConstantExpression::Boolean(true)));
 }
 
 TEST_CASE("Bound expression SQL export rejects repeated volatile exclusive BETWEEN input",

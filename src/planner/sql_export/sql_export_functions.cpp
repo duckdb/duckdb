@@ -11,7 +11,6 @@
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_lambda_expression.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
-#include "duckdb/planner/filter/expression_filter.hpp"
 
 namespace duckdb {
 
@@ -124,9 +123,9 @@ BoundExpressionSQLExportState::ExportScalarFunction(const BoundFunctionExpressio
 	    TableFilterFunctions::IsTableFilterFunction(function.GetName())) {
 		auto identity = BoundExpressionSQLExportState::DefinitionFunctionIdentity(
 		    *definition, function.GetLogicalArguments(), function.GetLogicalReturnType());
-		if (!context.discard_optimizer_metadata || !ExpressionFilter::IsPruningOnlyExpression(expression)) {
+		if (!context.discard_optimizer_metadata) {
 			return BoundExpressionSQLExportResult::Failure({BoundExpressionSQLExportState::UnsupportedFunction(
-			    path, std::move(identity), "Only pruning hints can be discarded from a complete logical plan")});
+			    path, std::move(identity), "Internal table filters require their complete logical plan")});
 		}
 		D_ASSERT(expression.GetReturnType() == LogicalType::BOOLEAN);
 		return BoundExpressionSQLExportResult::Success(ConstantExpression::FromValue(Value::BOOLEAN(true)));

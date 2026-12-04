@@ -449,7 +449,7 @@ LogicalPlanSQLExportResult LogicalGet::ExportSQLSource(LogicalPlanSQLExportConte
 	vector<unique_ptr<Expression>> predicates;
 	get.table_filters.VisitFilters([&](const TableFilter &entry, array_ptr<const ProjectionIndex> columns) {
 		const auto &filter = ExpressionFilter::GetExpressionFilter(entry, "LogicalGet::ToSQL");
-		if (!ExpressionFilter::IsPruningOnlyExpression(*filter.expr)) {
+		if (!ExpressionFilter::IsOptionalFilter(entry)) {
 			D_ASSERT(columns.size() == 1);
 			predicates.push_back(filter.ToExpression(get, columns));
 			auto &field = source.relation.fields[columns[0].GetIndex()];
