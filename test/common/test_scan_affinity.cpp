@@ -5,6 +5,7 @@
 #include "duckdb/parallel/scan_affinity_queue.hpp"
 #include "duckdb/parallel/scan_read_ahead.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
+#include "duckdb/storage/temporary_memory_manager.hpp"
 #include "test_helpers.hpp"
 
 #ifndef DUCKDB_NO_THREADS
@@ -334,14 +335,33 @@ TEST_CASE("Scan affinity propagates readiness errors and releases reservations",
 TEST_CASE("Scan affinity retires pending reads after cancellation or an I/O error", "[api][storage]") {
 	DuckDB db(nullptr);
 	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET memory_limit='128MiB'"));
+	REQUIRE_NO_FAIL(con.Query("SET temp_directory='" + TestCreatePath("affinity_cancel_reservation") + "'"));
 #ifndef DUCKDB_NO_THREADS
 	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
-	REQUIRE_NO_FAIL(con.Query("SET async_threads=0"));
+	REQUIRE_NO_FAIL(con.Query("SET async_threads=1"));
 #endif
 	idx_t produced = 0;
 	idx_t destroyed = 0;
 	idx_t executed = 0;
-	auto scan = ScanReadAhead::Create(*con.context, ScanReadAheadPolicy::AFFINITY, false, 2);
+	auto &context = con.context->GetContext();
+	auto observer = TemporaryMemoryManager::Get(context).Register(context);
+	const idx_t observer_memory = 100ULL * 1024 * 1024;
+	observer->SetRemainingSizeAndUpdateReservation(context, observer_memory);
+	const auto full_reservation = observer->GetReservation();
+	auto governor = make_uniq<ManagedAsyncMemoryGovernor>(context);
+	const auto active_governor = governor->IsActive();
+#ifndef DUCKDB_NO_THREADS
+	REQUIRE(active_governor);
+	// Keep the active governor, but drain tasks explicitly so cancellation cannot race an I/O worker.
+	REQUIRE_NO_FAIL(con.Query("SET async_threads=0"));
+#endif
+	auto scan = make_uniq<ScanReadAhead>(*con.context, ScanReadAheadPolicy::AFFINITY, 3, std::move(governor), true, 2);
+	if (active_governor) {
+		observer->SetZero();
+		observer->SetRemainingSizeAndUpdateReservation(context, observer_memory);
+		REQUIRE(observer->GetReservation() < full_reservation);
+	}
 	auto produce = [&](AsyncResult &io) -> duckdb::unique_ptr<ScanReadAheadJob> {
 		duckdb::vector<duckdb::unique_ptr<AsyncTask>> tasks;
 		if (produced == 3) {
@@ -378,6 +398,10 @@ TEST_CASE("Scan affinity retires pending reads after cancellation or an I/O erro
 		REQUIRE(executed == 1);
 	}
 	REQUIRE(destroyed == produced);
+	// Cancelled queries destroy the driver after draining I/O; its reservation must become available again.
+	scan.reset();
+	observer->UpdateReservation(context);
+	REQUIRE(observer->GetReservation() == full_reservation);
 }
 
 #ifndef DUCKDB_NO_THREADS
