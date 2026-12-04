@@ -85,13 +85,37 @@ index d21182d..f035378 100644
  		}
  		if (include_body) {
 diff --git a/src/http/httpfs_httplib_client.cpp b/src/http/httpfs_httplib_client.cpp
-index 8534f03..73ddf9e 100644
+index 8534f03..58a5d57 100644
 --- a/src/http/httpfs_httplib_client.cpp
 +++ b/src/http/httpfs_httplib_client.cpp
-@@ -277,6 +277,28 @@ private:
+@@ -50,15 +50,19 @@ private:
+ 
+ 		unique_ptr<HTTPResponse> Finish(duckdb_httplib_openssl::Result result) {
+ 			request.bytes_received = total_bytes;
++			if (stopped_response) {
++				return std::move(stopped_response);
++			}
++			// Error headers can arrive before the body transfer fails.
++			if (result.error() != duckdb_httplib_openssl::Error::Success) {
++				return client.TransformResult(result, std::move(deferred_response));
++			}
+ 			if (deferred_response) {
+ 				if (request.response_handler) {
+ 					request.response_handler(*deferred_response);
+ 				}
+ 				return std::move(deferred_response);
+ 			}
+-			if (stopped_response) {
+-				return std::move(stopped_response);
+-			}
+ 			return client.TransformResult(result);
+ 		}
+ 
+@@ -277,15 +281,41 @@ private:
  		return result;
  	}
  
+-	static unique_ptr<HTTPResponse> TransformResult(const duckdb_httplib_openssl::Result &res) {
 +	static HTTPRequestErrorType ClassifyRequestError(duckdb_httplib_openssl::Error error) {
 +		switch (error) {
 +		case duckdb_httplib_openssl::Error::Success:
@@ -114,19 +138,27 @@ index 8534f03..73ddf9e 100644
 +		}
 +	}
 +
- 	static unique_ptr<HTTPResponse> TransformResult(const duckdb_httplib_openssl::Result &res) {
++	static unique_ptr<HTTPResponse> TransformResult(const duckdb_httplib_openssl::Result &res,
++	                                                unique_ptr<HTTPResponse> response = nullptr) {
  		const auto os_errno = errno;
  		if (res.error() == duckdb_httplib_openssl::Error::Success) {
-@@ -284,7 +306,8 @@ private:
- 			return TransformResponse(response);
+-			auto &response = res.value();
+-			return TransformResponse(response);
++			D_ASSERT(!response);
++			return TransformResponse(res.value());
  		} else {
- 			auto result = make_uniq<HTTPResponse>(HTTPStatusCode::INVALID);
+-			auto result = make_uniq<HTTPResponse>(HTTPStatusCode::INVALID);
 -			result->request_error = HTTPFSUtil::DescribeRequestError(to_string(res.error()), os_errno);
-+			result->request_error = {ClassifyRequestError(res.error()),
-+			                         HTTPFSUtil::DescribeRequestError(to_string(res.error()), os_errno)};
- 			return result;
+-			return result;
++			if (!response) {
++				response = make_uniq<HTTPResponse>(HTTPStatusCode::INVALID);
++			}
++			response->request_error = {ClassifyRequestError(res.error()),
++			                           HTTPFSUtil::DescribeRequestError(to_string(res.error()), os_errno)};
++			return response;
  		}
  	}
+ 
 diff --git a/src/http/httpfs_transport.cpp b/src/http/httpfs_transport.cpp
 index 5d7e399..13126ec 100644
 --- a/src/http/httpfs_transport.cpp
@@ -282,10 +314,18 @@ index 0a27850..ebe1b5e 100644
  endloop
  
 diff --git a/test/unittest/http/connection_reuse_test.cpp b/test/unittest/http/connection_reuse_test.cpp
-index 2d62573..42896d9 100644
+index 2d62573..e1fbae2 100644
 --- a/test/unittest/http/connection_reuse_test.cpp
 +++ b/test/unittest/http/connection_reuse_test.cpp
-@@ -56,6 +56,7 @@ static void RunCurlTerminalTransportErrorIsNotReused() {
+@@ -5,6 +5,7 @@
+ #include "http/http_request_session.hpp"
+ #include "http/http_state.hpp"
+ #include "http/httpfs_client.hpp"
++#include "duckdb/common/string_util.hpp"
+ #include "duckdb/main/config.hpp"
+ #include "duckdb/main/http/http_transport_manager.hpp"
+ 
+@@ -56,6 +57,7 @@ static void RunCurlTerminalTransportErrorIsNotReused() {
  	auto failed_response = session.Request(failed_request);
  	REQUIRE(failed_response);
  	REQUIRE(failed_response->HasRequestError());
@@ -293,6 +333,114 @@ index 2d62573..42896d9 100644
  
  	HeadRequestInfo completed_error_request(server.HTTPPath(), HTTPHeaders(), params);
  	auto completed_error_response = session.Request(completed_error_request);
+@@ -376,6 +378,107 @@ TEST_CASE("Curl terminal transport errors are not reused", "[httpfs][request-ses
+ 	RunCurlTerminalTransportErrorIsNotReused();
+ }
+ 
++TEST_CASE("HTTP GET callbacks distinguish completed errors from failed transfers", "[httpfs][get-completion]") {
++	const auto use_curl = GENERATE(false, true);
++	const auto truncate = GENERATE(false, true);
++	const idx_t retries = GENERATE(0, 1);
++	HTTPFSUtil httplib_util;
++	HTTPFSCurlUtil curl_util;
++	HTTPFSUtil &http_util = use_curl ? curl_util : httplib_util;
++	CAPTURE(http_util.GetName(), truncate, retries);
++
++	MockS3ServerConfig config;
++	config.failures.transient_get_failures = 1;
++	config.failures.failure_is_request_timeout = false;
++	config.failures.truncate_failure_transfer = truncate;
++	const auto object_data = config.object.data;
++	MockS3Server server(std::move(config));
++
++	HTTPFSParams params(http_util);
++	params.retries = retries;
++	params.retry_wait_ms = 0;
++	params.timeout = 5;
++	idx_t response_calls = 0;
++	idx_t content_calls = 0;
++	HTTPStatusCode callback_status = HTTPStatusCode::INVALID;
++	string callback_body;
++	string content;
++	GetRequestInfo request(
++	    server.HTTPPath(), HTTPHeaders(), params,
++	    [&](const HTTPResponse &response) {
++		    response_calls++;
++		    callback_status = response.status;
++		    callback_body = response.body;
++		    return true;
++	    },
++	    [&](const_data_ptr_t data, idx_t size) {
++		    content_calls++;
++		    content.append(const_char_ptr_cast(data), size);
++		    return true;
++	    });
++	request.try_request = true;
++	auto response = http_util.Request(request);
++	REQUIRE(response);
++	const bool retried = truncate && retries > 0;
++	const bool failed_transfer = truncate && !retried;
++	CHECK(response->HasRequestError() == failed_transfer);
++	CHECK(response->status == (retried ? HTTPStatusCode::OK_200 : HTTPStatusCode::BadRequest_400));
++	CHECK(response->Success() == retried);
++	CHECK(response_calls == (failed_transfer ? 0 : 1));
++	CHECK(content == (retried ? object_data : string()));
++	CHECK(server.Observations().size() == (retried ? 2 : 1));
++	if (failed_transfer) {
++		CHECK_FALSE(response->GetRequestError().message.empty());
++		if (!use_curl) {
++			CHECK(response->HasHeader("Content-Length"));
++			CHECK(response->body == "<");
++		}
++	} else {
++		CHECK(callback_status == response->status);
++		if (!retried) {
++			CHECK(StringUtil::Contains(callback_body, "InvalidRequest"));
++			CHECK(response->body == callback_body);
++		}
++	}
++	if (!retried) {
++		CHECK(content_calls == 0);
++	}
++}
++
++TEST_CASE("HTTP GET response handlers can stop before reading the body", "[httpfs][get-completion]") {
++	const auto use_curl = GENERATE(false, true);
++	HTTPFSUtil httplib_util;
++	HTTPFSCurlUtil curl_util;
++	HTTPFSUtil &http_util = use_curl ? curl_util : httplib_util;
++	CAPTURE(http_util.GetName());
++	MockS3Server server {MockS3ServerConfig()};
++	HTTPFSParams params(http_util);
++	params.retries = 1;
++	params.retry_wait_ms = 0;
++	params.timeout = 5;
++	idx_t response_calls = 0;
++	idx_t content_calls = 0;
++	GetRequestInfo request(
++	    server.HTTPPath(), HTTPHeaders(), params,
++	    [&](const HTTPResponse &) {
++		    response_calls++;
++		    return false;
++	    },
++	    [&](const_data_ptr_t, idx_t) {
++		    content_calls++;
++		    return true;
++	    });
++	request.try_request = true;
++	auto response = http_util.Request(request);
++	REQUIRE(response);
++	CHECK_FALSE(response->HasRequestError());
++	CHECK(response->Success());
++	CHECK(response->status == HTTPStatusCode::OK_200);
++	CHECK(response_calls == 1);
++	CHECK(content_calls == 0);
++	CHECK(server.Observations().size() == 1);
++}
++
+ TEST_CASE("Curl response headers accept exact empty fields", "[httpfs][curl][headers]") {
+ 	RunCurlExactEmptyResponseHeaderScenario();
+ }
 diff --git a/test/unittest/http/hffs_test.cpp b/test/unittest/http/hffs_test.cpp
 index 732f291..8fb1d04 100644
 --- a/test/unittest/http/hffs_test.cpp
@@ -433,6 +581,38 @@ index 24f57fc..be0bdab 100644
  			}
  			return response;
  		}
+diff --git a/test/unittest/s3/mock_s3_server.cpp b/test/unittest/s3/mock_s3_server.cpp
+index b1ae3cc..a505a55 100644
+--- a/test/unittest/s3/mock_s3_server.cpp
++++ b/test/unittest/s3/mock_s3_server.cpp
+@@ -722,6 +722,14 @@ public:
+ 			                     "<Error><Code>InvalidRequest</Code><Message>malformed request</Message></Error>",
+ 			                     "application/xml");
+ 		}
++		if (config.failures.truncate_failure_transfer) {
++			response.set_content_provider(response.body.size(), "application/xml",
++			                              [](size_t, size_t, httplib::DataSink &sink) {
++				                              sink.write("<", 1);
++				                              return false;
++			                              });
++			response.body.clear();
++		}
+ 		Record(request, response.status);
+ 	}
+ 
+diff --git a/test/unittest/s3/mock_s3_server.hpp b/test/unittest/s3/mock_s3_server.hpp
+index c1cbe3e..a100803 100644
+--- a/test/unittest/s3/mock_s3_server.hpp
++++ b/test/unittest/s3/mock_s3_server.hpp
+@@ -153,6 +153,8 @@ struct MockS3FailureConfig {
+ 	bool failure_is_request_timeout = true;
+ 	//! Whether injected 400 bodies are truncated mid-XML (an open <Code> with no closing tag)
+ 	bool truncated_failure_body = false;
++	//! Disconnect during an injected HTTP 400 body
++	bool truncate_failure_transfer = false;
+ };
+ 
+ struct MockS3ListConfig {
 diff --git a/test/unittest/s3/s3_request_test.cpp b/test/unittest/s3/s3_request_test.cpp
 index e24b319..63db222 100644
 --- a/test/unittest/s3/s3_request_test.cpp
