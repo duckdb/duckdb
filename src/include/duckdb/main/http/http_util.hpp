@@ -196,12 +196,23 @@ enum class HTTPRequestErrorType : uint8_t {
 	TRANSPORT
 };
 
-struct HTTPRequestError {
-	HTTPRequestErrorType type = HTTPRequestErrorType::NONE;
-	string message;
+class HTTPRequestError {
+public:
+	HTTPRequestError() = default;
+	DUCKDB_API HTTPRequestError(HTTPRequestErrorType type, string message);
 
 public:
+	HTTPRequestErrorType GetType() const {
+		return type;
+	}
+	const string &GetMessage() const {
+		return message;
+	}
 	DUCKDB_API string ToString() const;
+
+private:
+	HTTPRequestErrorType type = HTTPRequestErrorType::NONE;
+	string message;
 };
 
 struct HTTPResponse {

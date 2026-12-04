@@ -314,7 +314,7 @@ index 0a27850..ebe1b5e 100644
  endloop
  
 diff --git a/test/unittest/http/connection_reuse_test.cpp b/test/unittest/http/connection_reuse_test.cpp
-index 2d62573..e1fbae2 100644
+index 2d62573..c07e3aa 100644
 --- a/test/unittest/http/connection_reuse_test.cpp
 +++ b/test/unittest/http/connection_reuse_test.cpp
 @@ -5,6 +5,7 @@
@@ -329,7 +329,7 @@ index 2d62573..e1fbae2 100644
  	auto failed_response = session.Request(failed_request);
  	REQUIRE(failed_response);
  	REQUIRE(failed_response->HasRequestError());
-+	CHECK(failed_response->GetRequestError().type == HTTPRequestErrorType::TRANSPORT);
++	CHECK(failed_response->GetRequestError().GetType() == HTTPRequestErrorType::TRANSPORT);
  
  	HeadRequestInfo completed_error_request(server.HTTPPath(), HTTPHeaders(), params);
  	auto completed_error_response = session.Request(completed_error_request);
@@ -387,7 +387,7 @@ index 2d62573..e1fbae2 100644
 +	CHECK(content == (retried ? object_data : string()));
 +	CHECK(server.Observations().size() == (retried ? 2 : 1));
 +	if (failed_transfer) {
-+		CHECK_FALSE(response->GetRequestError().message.empty());
++		CHECK_FALSE(response->GetRequestError().GetMessage().empty());
 +		if (!use_curl) {
 +			CHECK(response->HasHeader("Content-Length"));
 +			CHECK(response->body == "<");

@@ -814,10 +814,10 @@ TEST_CASE("A returned transport error carries the quota exhaustion note where Ge
 	REQUIRE(sends == 2);
 	REQUIRE_FALSE(response->Success());
 	REQUIRE(response->HasRequestError());
-	REQUIRE(response->GetRequestError().type == HTTPRequestErrorType::TRANSPORT);
+	REQUIRE(response->GetRequestError().GetType() == HTTPRequestErrorType::TRANSPORT);
 	const string quota_note =
 	    " (retry quota for 'http://flaky.example.com' exhausted: requests to this host keep failing)";
-	REQUIRE(response->GetRequestError().message == message + quota_note);
+	REQUIRE(response->GetRequestError().GetMessage() == message + quota_note);
 	REQUIRE(response->GetError() == "TRANSPORT: " + message + quota_note);
 	REQUIRE(quota->Available() == 0);
 }

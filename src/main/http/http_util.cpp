@@ -90,6 +90,13 @@ HTTPHeaders::header_values_t HTTPHeaders::GetHeaderValues(const string &key) con
 	return values;
 }
 
+HTTPRequestError::HTTPRequestError(HTTPRequestErrorType type_p, string message_p)
+    : type(type_p), message(std::move(message_p)) {
+	if (type == HTTPRequestErrorType::NONE) {
+		throw InternalException("HTTP request errors require a non-NONE error type");
+	}
+}
+
 string HTTPRequestError::ToString() const {
 	if (type == HTTPRequestErrorType::NONE) {
 		return string();
@@ -116,7 +123,7 @@ bool HTTPResponse::Success() const {
 }
 
 bool HTTPResponse::HasRequestError() const {
-	return request_error.type != HTTPRequestErrorType::NONE;
+	return request_error.GetType() != HTTPRequestErrorType::NONE;
 }
 
 const HTTPRequestError &HTTPResponse::GetRequestError() const {
@@ -501,7 +508,8 @@ HTTPUtil::RunRequestWithRetry(const std::function<unique_ptr<HTTPResponse>(void)
 		if (!quota_note.empty()) {
 			// A received error keeps its status; the note goes to the field GetError() reports.
 			if (response->HasRequestError()) {
-				response->request_error.message += quota_note;
+				auto &error = response->request_error;
+				error = {error.GetType(), error.GetMessage() + quota_note};
 			} else {
 				response->reason += quota_note;
 			}
