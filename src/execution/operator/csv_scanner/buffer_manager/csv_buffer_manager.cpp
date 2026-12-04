@@ -28,6 +28,17 @@ shared_ptr<CSVBufferManager> CSVBufferManager::Open(ClientContext &context, cons
 	                                                   std::move(file_handle));
 }
 
+void CSVBufferManager::StartScan(bool per_file_single_threaded_p) {
+	lock_guard<mutex> parallel_lock(main_mutex);
+	per_file_single_threaded = per_file_single_threaded_p;
+	scan_generation++;
+}
+
+idx_t CSVBufferManager::ScanGeneration() const {
+	lock_guard<mutex> parallel_lock(main_mutex);
+	return scan_generation;
+}
+
 bool CSVBufferManager::HasKnownBufferRanges() const {
 	return file_handle->HasKnownBufferRanges();
 }

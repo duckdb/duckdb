@@ -20,9 +20,10 @@ public:
 
 	shared_ptr<CSVBufferHandle> GetBuffer(const idx_t buffer_idx) override;
 	CSVBufferResidency GetBufferResidency(const idx_t buffer_idx, shared_ptr<CSVBufferHandle> &handle) override;
-	void ResetBuffer(const idx_t buffer_idx) override;
+	void ResetBuffer(const idx_t buffer_idx, const idx_t scan_generation) override;
 	bool Done() const override;
 	void ResetBufferManager() override;
+	void StartScan(bool per_file_single_threaded) override;
 
 private:
 	void Initialize();
@@ -30,6 +31,8 @@ private:
 	bool ReadNextAndCacheIt();
 	//! Releases the chain's own pin on the predecessor of an accessed buffer
 	void UnpinPrevious(const idx_t pos);
+	//! Whether the buffers behind the one thread that reads this file are released rather than kept cached
+	bool ReleasesBehindReader() const;
 	//! Reads the file from the start again
 	void Restart();
 

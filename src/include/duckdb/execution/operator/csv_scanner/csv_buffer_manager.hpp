@@ -42,7 +42,8 @@ public:
 	virtual shared_ptr<CSVBufferHandle> GetBuffer(const idx_t buffer_idx) = 0;
 	//! Pins and returns the buffer if that requires no I/O, otherwise only reports the buffer's residency
 	virtual CSVBufferResidency GetBufferResidency(const idx_t buffer_idx, shared_ptr<CSVBufferHandle> &handle) = 0;
-	virtual void ResetBuffer(const idx_t buffer_idx) = 0;
+	//! Called when a scanner no longer needs a buffer. scan_generation is the scan the scanner belongs to
+	virtual void ResetBuffer(const idx_t buffer_idx, const idx_t scan_generation) = 0;
 	//! If this buffer manager is done. In the context of a buffer manager it means that it read all buffers at least
 	//! once.
 	virtual bool Done() const = 0;
@@ -68,11 +69,20 @@ public:
 
 	bool IsBlockUnloaded(idx_t block_idx);
 
+	//! Starts a scan of the file and tells the buffer manager how the file is scanned. A buffer manager that is kept
+	//! in bind data is scanned once per execution, and the scanners of the earlier scan can still be alive
+	virtual void StartScan(bool per_file_single_threaded);
+	//! The scan that was started last
+	idx_t ScanGeneration() const;
+
 	ClientContext &context;
 	bool sniffing = false;
-	const bool per_file_single_threaded;
 
 protected:
+	//! Whether one thread reads the whole file
+	bool per_file_single_threaded;
+	//! Counts the scans of the file
+	idx_t scan_generation = 0;
 	//! The file this Buffer Manager refers to
 	const OpenFileInfo file;
 	//! The cached buffers

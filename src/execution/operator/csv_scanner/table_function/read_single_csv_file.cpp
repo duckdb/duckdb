@@ -326,6 +326,11 @@ static unique_ptr<GlobalTableFunctionState> ReadSingleCSVFileInitGlobal(ClientCo
 	}
 
 	auto result = make_uniq<ReadSingleCSVFileGlobalState>(context, csv_data, input);
+	if (csv_data.buffer_manager) {
+		// Opened to sniff the file, before it was known how it is scanned - a thread that reads the whole file
+		// releases the buffers behind it. Or kept in the bind data and scanned by an earlier execution
+		csv_data.buffer_manager->StartScan(result->state.SingleThreadedRead());
+	}
 
 	// this file was sniffed during binding, so its dialect and columns are known
 	auto options = csv_data.options;
