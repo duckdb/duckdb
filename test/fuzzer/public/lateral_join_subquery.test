@@ -6,7 +6,7 @@ statement ok
 CREATE TABLE t1 (c1 INT);
 
 statement error
-FROM t1 INNER JOIN (SELECT t1.c1) ON (SELECT 42);
+FROM t1 INNER JOIN LATERAL (SELECT t1.c1) ON (SELECT 42);
 ----
 Subqueries are not supported in LATERAL join conditions
 

@@ -9,10 +9,11 @@
 #pragma once
 
 #include "duckdb/common/optional.hpp"
+#include "duckdb/common/pair.hpp"
 #include "duckdb/common/reference_map.hpp"
+#include "duckdb/optimizer/cte_definition_scope.hpp"
+#include "duckdb/optimizer/distinctness.hpp"
 #include "duckdb/optimizer/relation_statistics/relation_statistics.hpp"
-
-#include <functional>
 
 namespace duckdb {
 
@@ -20,14 +21,20 @@ class ClientContext;
 class LogicalCTERef;
 class LogicalOperator;
 class JoinOrderSourceStats;
+struct ColumnBindingLayout;
 
-using relation_stats_cte_callback_t = std::function<optional_ptr<LogicalOperator>(TableIndex)>;
+using relation_stats_lookup_t = std::function<optional_ptr<const RelationStats>(LogicalOperator &)>;
 
+//! Cached estimates require unchanged operators and CTE definitions unless invalidated after rewriting them.
 class RelationStatsExtractor {
 public:
 	explicit RelationStatsExtractor(ClientContext &context);
-	RelationStatsExtractor(ClientContext &context, relation_stats_cte_callback_t cte_callback);
-	RelationStatsExtractor(ClientContext &context, shared_ptr<const JoinOrderSourceStats> source_stats);
+	RelationStatsExtractor(ClientContext &context, CTEDefinitionScope::lookup_t cte_lookup);
+	RelationStatsExtractor(ClientContext &context, shared_ptr<const JoinOrderSourceStats> source_stats,
+	                       CTEDefinitionScope::lookup_t cte_lookup = {});
+	//! Extract reads caller-owned facts and leaves missing entries unknown.
+	RelationStatsExtractor(ClientContext &context, relation_stats_lookup_t lookup,
+	                       CTEDefinitionScope::lookup_t cte_lookup, optional_ptr<Distinctness> distinctness = nullptr);
 
 public:
 	ClientContext &GetContext() const {
@@ -35,25 +42,75 @@ public:
 	}
 
 	optional_ptr<const RelationStats> Extract(LogicalOperator &op);
+	//! Estimate a join region using this extractor's leaf statistics.
+	optional<RelationStats> ExtractJoinStats(LogicalOperator &op);
 	optional_ptr<LogicalOperator> GetCTEDefinition(const LogicalCTERef &cte_ref) const;
+	const CTEDefinitionScope &GetCTEScope() const;
+	//! Operator extraction counts and source capture apply to walking extractors.
 	idx_t ExtractedOperatorCount() const;
 	shared_ptr<const JoinOrderSourceStats> GetSourceStats(LogicalOperator &root);
+	Distinctness &GetDistinctness();
+	optional_ptr<Distinctness> GetPublishedDistinctness() const {
+		return lookup ? distinctness : nullptr;
+	}
+	//! Refine a grouping estimate using the domains of individual UNION arms.
+	optional<CardinalityValue> EstimateUnionGroups(LogicalOperator &input, vector<idx_t> groups);
+	//! Discard a changed node and call for its affected ancestors before reusing this view.
+	void Invalidate(LogicalOperator &op);
 
 private:
+	struct GroupHash {
+	public:
+		uint64_t operator()(const vector<idx_t> &groups) const;
+	};
+
+	enum class GroupEstimateState { ACTIVE, COMPLETE };
+
+	struct GroupEstimate {
+	public:
+		//! Cardinality accumulated across inputs and whether any input supplied UNION evidence.
+		optional<CardinalityValue> cardinality;
+		bool has_union = false;
+
+		//! Progress in the iterative grouping walk, including pending CTE definitions.
+		GroupEstimateState state = GroupEstimateState::ACTIVE;
+	};
+	using group_input_t = pair<reference<LogicalOperator>, vector<idx_t>>;
+
+private:
+	bool CanRefineUnionGroups(LogicalOperator &op);
+	const ColumnBindingLayout &GetGroupInputLayout(LogicalOperator &op);
+	bool MapProjectionGroups(LogicalOperator &op, vector<idx_t> &groups);
+	vector<group_input_t> PrepareGroupEstimate(LogicalOperator &op, vector<idx_t> groups, GroupEstimate &estimate);
 	optional<RelationStats> ExtractInternal(LogicalOperator &op);
-	optional<RelationStats> ExtractJoinStats(LogicalOperator &op);
 	optional<RelationStats> ExtractCTERef(LogicalCTERef &cte_ref);
 
 private:
+	//! Query context and caller-provided lookups for visible CTEs and published statistics.
 	ClientContext &context;
-	relation_stats_cte_callback_t cte_callback;
+	CTEDefinitionScope cte_scope;
+	optional_ptr<const CTEDefinitionScope> local_cte_scope;
+	relation_stats_lookup_t lookup;
+
+	//! Walking extraction caches successful, active and failed operators.
 	reference_map_t<LogicalOperator, RelationStats> cache;
 	reference_set_t<LogicalOperator> active_operators;
 	reference_set_t<LogicalOperator> failed_operators;
 	idx_t extracted_operator_count = 0;
+
+	//! Source statistics captured during extraction or inherited from join ordering.
 	shared_ptr<JoinOrderSourceStats> source_stats;
-	//! A join-order caller has already captured all sources before rewriting the plan.
 	shared_ptr<const JoinOrderSourceStats> inherited_source_stats;
+
+	//! Distinctness proofs can be shared with the caller or owned by this extractor.
+	unique_ptr<Distinctness> owned_distinctness;
+	optional_ptr<Distinctness> distinctness;
+
+	//! UNION grouping estimates by operator and key set, and their reusable input mappings.
+	reference_map_t<LogicalOperator, unordered_map<vector<idx_t>, GroupEstimate, GroupHash>> group_estimates;
+	reference_map_t<LogicalOperator, bool> union_group_inputs;
+	reference_map_t<LogicalOperator, shared_ptr<const ColumnBindingLayout>> group_input_layouts;
+	reference_map_t<LogicalOperator, vector<optional_idx>> projection_groups;
 };
 
 } // namespace duckdb

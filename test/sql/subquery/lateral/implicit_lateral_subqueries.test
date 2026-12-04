@@ -1,0 +1,441 @@
+# name: test/sql/subquery/lateral/implicit_lateral_subqueries.test
+# description: Test the implicit_lateral_subqueries setting for subqueries that reference earlier FROM items without LATERAL
+# group: [lateral]
+
+statement ok
+SET enable_logging=true;
+
+statement ok
+SET warnings_as_errors=true;
+
+statement ok
+CREATE TABLE t AS SELECT * FROM (VALUES (1, [10, 20]), (2, [30])) v(x, l)
+
+statement ok
+CREATE TABLE u AS SELECT * FROM (VALUES (1), (2)) v(y)
+
+# default: implicit lateral subqueries log a deprecation warning (escalated by warnings_as_errors)
+statement error
+SELECT x, y FROM t, (SELECT t.x + 1 AS y)
+----
+<REGEX>:.*Implicit lateral subqueries are deprecated.*
+
+# none of these log a warning
+query II
+SELECT x, y FROM t, LATERAL (SELECT t.x + 1 AS y) ORDER BY x
+----
+1	2
+2	3
+
+query II
+SELECT x, y FROM t JOIN LATERAL (SELECT t.x * 10 AS y) ON true ORDER BY x
+----
+1	10
+2	20
+
+query II
+SELECT x, y FROM t LEFT JOIN LATERAL (SELECT y FROM u WHERE u.y > t.x) s ON true ORDER BY x
+----
+1	2
+2	NULL
+
+# uncorrelated subquery
+query I
+SELECT count(*) FROM t, (SELECT y FROM u)
+----
+4
+
+# table functions may always reference earlier FROM items
+query II
+SELECT x, e FROM t, unnest(t.l) AS f(e) ORDER BY e
+----
+1	10
+1	20
+2	30
+
+# a subquery nested inside a LATERAL subquery may reference the outer FROM item
+query II
+SELECT x, z FROM t, LATERAL (SELECT * FROM (SELECT t.x + 1 AS z) s2) s1 ORDER BY x
+----
+1	2
+2	3
+
+# a FROM subquery inside a scalar subquery may reference the enclosing query
+query I
+SELECT (SELECT z FROM (SELECT t.x + 1 AS z) s) FROM t ORDER BY x
+----
+2
+3
+
+statement ok
+SET implicit_lateral_subqueries = 'error'
+
+statement error
+SELECT x, y FROM t, (SELECT t.x + 1 AS y)
+----
+<REGEX>:Binder Error.*without the LATERAL keyword.*
+
+# correlation through a nested scalar subquery
+statement error
+SELECT * FROM t, (SELECT y FROM u WHERE y IN (SELECT t.x))
+----
+<REGEX>:Binder Error.*without the LATERAL keyword.*
+
+statement error
+SELECT * FROM t JOIN (SELECT t.x AS y) ON true
+----
+<REGEX>:Binder Error.*without the LATERAL keyword.*
+
+statement error
+SELECT * FROM t, (VALUES (t.x)) v(y)
+----
+<REGEX>:Binder Error.*without the LATERAL keyword.*
+
+statement error
+SELECT * FROM t, (FROM range(t.x))
+----
+<REGEX>:Binder Error.*without the LATERAL keyword.*
+
+statement error
+SELECT * FROM t, (WITH c AS (SELECT t.x AS y) SELECT * FROM c)
+----
+<REGEX>:Binder Error.*without the LATERAL keyword.*
+
+statement error
+SELECT * FROM t, (SELECT t.x UNION ALL SELECT 2)
+----
+<REGEX>:Binder Error.*without the LATERAL keyword.*
+
+# the subquery is nested in a join tree on the right side of the comma
+statement error
+SELECT * FROM t, (SELECT 1 AS z) a JOIN (SELECT t.x AS w) b ON true
+----
+<REGEX>:Binder Error.*without the LATERAL keyword.*
+
+statement error
+SELECT * FROM t, ((SELECT 1 AS z) a CROSS JOIN (SELECT (SELECT t.x) AS w) b)
+----
+<REGEX>:Binder Error.*without the LATERAL keyword.*
+
+# a subquery on the left side of a join nested on the right side of the comma
+statement error
+SELECT * FROM t, (SELECT t.x AS y) s JOIN (VALUES (2)) u(z) ON true
+----
+<REGEX>:Binder Error.*without the LATERAL keyword.*
+
+# the parentheses of an aliased join group do not hide an implicit lateral subquery inside it
+statement error
+SELECT * FROM t, ((SELECT t.x AS y) s CROSS JOIN (VALUES (2)) u(z)) g
+----
+<REGEX>:Binder Error.*without the LATERAL keyword.*
+
+query III
+SELECT x, y, z FROM t, (LATERAL (SELECT t.x AS y) s CROSS JOIN (VALUES (2)) u(z)) g ORDER BY x
+----
+1	1	2
+2	2	2
+
+# the target of NEAREST BY
+statement error
+SELECT * FROM t JOIN (SELECT t.x AS y) s NEAREST BY DISTANCE abs(t.x - s.y)
+----
+<REGEX>:Binder Error.*without the LATERAL keyword.*
+
+query II
+SELECT x, y FROM t JOIN (SELECT y FROM u) s NEAREST BY DISTANCE abs(t.x - s.y) ORDER BY x
+----
+1	1
+2	2
+
+# the source of PIVOT and UNPIVOT
+statement error
+SELECT * FROM t, (SELECT t.x AS a) s PIVOT (sum(a) FOR a IN (1)) p
+----
+<REGEX>:Binder Error.*without the LATERAL keyword.*
+
+statement error
+SELECT * FROM t, (SELECT t.x AS a) s UNPIVOT (v FOR k IN (a)) p
+----
+<REGEX>:Binder Error.*without the LATERAL keyword.*
+
+# the input of MATCH_RECOGNIZE
+statement error
+SELECT * FROM t, (SELECT t.x AS a) s MATCH_RECOGNIZE (ORDER BY a MEASURES FIRST(a) AS v PATTERN (A) DEFINE A AS true) m
+----
+<REGEX>:Binder Error.*without the LATERAL keyword.*
+
+query II
+SELECT x, v FROM t, LATERAL (SELECT t.x AS a) s MATCH_RECOGNIZE (ORDER BY a MEASURES FIRST(a) AS v PATTERN (A) DEFINE A AS true) m ORDER BY x
+----
+1	1
+2	2
+
+query III
+SELECT x, k, v FROM t, LATERAL (SELECT t.x AS a) s UNPIVOT (v FOR k IN (a)) p ORDER BY x
+----
+1	a	1
+2	a	2
+
+query II
+SELECT x, y FROM t JOIN LATERAL (SELECT t.x AS y) s NEAREST BY DISTANCE abs(t.x - s.y) ORDER BY x
+----
+1	1
+2	2
+
+query IIII
+SELECT x, z, w, f FROM t, (SELECT 1 AS z) a JOIN LATERAL (SELECT t.x AS w) b ON true, LATERAL (VALUES (t.x)) v(f) ORDER BY x
+----
+1	1	1	1
+2	1	2	2
+
+query III
+SELECT * FROM t, LATERAL (SELECT y FROM u WHERE y IN (SELECT t.x)) ORDER BY x
+----
+1	[10, 20]	1
+2	[30]	2
+
+query II
+SELECT x, e FROM t, unnest(t.l) AS f(e) ORDER BY e
+----
+1	10
+1	20
+2	30
+
+# references to an enclosing query level do not need LATERAL
+query III
+SELECT x, y, z FROM t, LATERAL (SELECT * FROM u, (SELECT t.x * 10 AS z) s2) s1 ORDER BY x, y
+----
+1	1	10
+1	2	10
+2	1	20
+2	2	20
+
+statement error
+SELECT x, y, z FROM t, LATERAL (SELECT * FROM u, (SELECT t.x + u.y AS z) s2) s1
+----
+<REGEX>:Binder Error.*without the LATERAL keyword.*
+
+query I
+SELECT (SELECT z FROM (SELECT t.x + 1 AS z) s) FROM t ORDER BY x
+----
+2
+3
+
+# LATERAL is preserved when a view is stored and re-bound
+statement ok
+CREATE VIEW v AS SELECT x, y FROM t, LATERAL (SELECT t.x + 1 AS y)
+
+query II
+SELECT * FROM v ORDER BY x
+----
+1	2
+2	3
+
+statement ok
+CREATE MACRO m() AS TABLE SELECT x, y FROM t, LATERAL (SELECT t.x + 1 AS y)
+
+query II
+SELECT * FROM m() ORDER BY x
+----
+1	2
+2	3
+
+# LATERAL is preserved when a view or table macro is stored in a database file and loaded again
+statement ok
+ATTACH '{TEST_DIR}/implicit_lateral_default.db' AS d
+
+statement ok
+CREATE TABLE d.t AS SELECT 1 AS x
+
+statement ok
+CREATE VIEW d.v AS SELECT * FROM d.t, LATERAL (SELECT t.x + 1 AS y)
+
+statement ok
+CREATE MACRO d.m() AS TABLE SELECT * FROM d.t, LATERAL (SELECT t.x + 1 AS y)
+
+statement ok
+CREATE VIEW d.g AS SELECT * FROM d.t, (LATERAL (SELECT t.x AS y) s CROSS JOIN (VALUES (2)) u(z)) g
+
+statement ok
+DETACH d
+
+statement ok
+ATTACH '{TEST_DIR}/implicit_lateral_default.db' AS d
+
+query II
+SELECT * FROM d.v
+----
+1	2
+
+query II
+SELECT * FROM d.m()
+----
+1	2
+
+query III
+SELECT * FROM d.g
+----
+1	1	2
+
+statement ok
+DETACH d
+
+# storage that does not record LATERAL (e.g. written by an older release) is never treated as implicit
+statement ok
+ATTACH '{TEST_DIR}/implicit_lateral_v200.db' AS d (STORAGE_VERSION 'v2.0.0')
+
+statement ok
+CREATE TABLE d.t AS SELECT 1 AS x
+
+statement ok
+CREATE VIEW d.v AS SELECT * FROM d.t, LATERAL (SELECT t.x + 1 AS y)
+
+statement ok
+SET implicit_lateral_subqueries = 'allow'
+
+statement ok
+CREATE VIEW d.implicit_v AS SELECT * FROM d.t, (SELECT t.x + 1 AS y)
+
+statement ok
+SET implicit_lateral_subqueries = 'error'
+
+statement ok
+DETACH d
+
+statement ok
+ATTACH '{TEST_DIR}/implicit_lateral_v200.db' AS d
+
+query II
+SELECT * FROM d.v
+----
+1	2
+
+query II
+SELECT * FROM d.implicit_v
+----
+1	2
+
+# such subqueries are printed with LATERAL, so the SQL of the views re-parses without implicit lateral subqueries
+query II
+SELECT view_name, sql FROM duckdb_views() WHERE database_name = 'd' ORDER BY view_name
+----
+implicit_v	CREATE VIEW implicit_v AS SELECT * FROM t , LATERAL (SELECT (t.x + 1) AS y);
+v	CREATE VIEW v AS SELECT * FROM t , LATERAL (SELECT (t.x + 1) AS y);
+
+statement ok
+DETACH d
+
+# storage that records LATERAL keeps a stored implicit lateral subquery implicit
+statement ok
+ATTACH '{TEST_DIR}/implicit_lateral_latest.db' AS d (STORAGE_VERSION 'latest')
+
+statement ok
+CREATE TABLE d.t AS SELECT 1 AS x
+
+statement ok
+CREATE VIEW d.v AS SELECT * FROM d.t, LATERAL (SELECT t.x + 1 AS y)
+
+statement ok
+SET implicit_lateral_subqueries = 'allow'
+
+statement ok
+CREATE VIEW d.implicit_v AS SELECT * FROM d.t, (SELECT t.x + 1 AS y)
+
+statement ok
+SET implicit_lateral_subqueries = 'error'
+
+statement ok
+DETACH d
+
+statement ok
+ATTACH '{TEST_DIR}/implicit_lateral_latest.db' AS d
+
+query II
+SELECT * FROM d.v
+----
+1	2
+
+statement error
+SELECT * FROM d.implicit_v
+----
+<REGEX>:Binder Error.*without the LATERAL keyword.*
+
+statement ok
+DETACH d
+
+statement ok
+SET implicit_lateral_subqueries = 'allow'
+
+query II
+SELECT x, y FROM t, (SELECT t.x + 1 AS y) ORDER BY x
+----
+1	2
+2	3
+
+statement ok
+SET implicit_lateral_subqueries = 'warn'
+
+statement error
+SELECT x, y FROM t, (SELECT t.x + 1 AS y)
+----
+<REGEX>:.*Implicit lateral subqueries are deprecated.*
+
+statement ok
+RESET implicit_lateral_subqueries
+
+query I
+SELECT current_setting('implicit_lateral_subqueries')
+----
+DEFAULT
+
+statement error
+SET implicit_lateral_subqueries = 'sometimes'
+----
+<REGEX>:.*implicit_lateral_subqueries.*|.*sometimes.*
+
+# without warnings_as_errors, an implicit lateral subquery still returns its result
+statement ok
+SET warnings_as_errors=false;
+
+query II
+SELECT x, y FROM t, (SELECT t.x + 1 AS y) ORDER BY x
+----
+1	2
+2	3
+
+query I
+SELECT count(*) > 0 FROM duckdb_logs WHERE log_level = 'WARNING' AND message LIKE '%without the LATERAL keyword%'
+----
+true
+
+# the SQL of views stored without the LATERAL field is exported and imported again
+statement ok
+SET implicit_lateral_subqueries = 'error'
+
+statement ok
+ATTACH '{TEST_DIR}/implicit_lateral_v200.db' AS d
+
+statement ok
+EXPORT DATABASE d TO '{TEST_DIR}/implicit_lateral_export'
+
+statement ok
+DETACH d
+
+statement ok
+ATTACH ':memory:' AS imported
+
+statement ok
+USE imported
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/implicit_lateral_export'
+
+query II
+SELECT * FROM v
+----
+1	2
+
+query II
+SELECT * FROM implicit_v
+----
+1	2
