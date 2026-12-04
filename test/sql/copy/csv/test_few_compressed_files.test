@@ -1,8 +1,8 @@
 # name: test/sql/copy/csv/test_few_compressed_files.test
-# description: Compressed CSV files of a scan with about as many files as threads are read one file per thread
+# description: Scans of a few compressed CSV files: the files are split, and read at once when the order does not matter
 # group: [csv]
 
-# 3 files with 2 threads: below the file count at which every CSV file is read by a single thread anyway
+# 3 files with 2 threads: below the file count at which every CSV file is read by a single thread
 statement ok
 SET threads=2
 
@@ -41,7 +41,7 @@ FROM read_csv(['{TEST_DIR}/few_0.csv.gz', '{TEST_DIR}/few_1.csv.gz', '{TEST_DIR}
 ----
 300000	44999850000
 
-# a compressed file is read by one thread, an uncompressed file of the same scan is still split
+# an uncompressed file in the same scan
 query II
 SELECT count(*), sum(i)
 FROM read_csv(['{TEST_DIR}/few_0.csv.gz', '{TEST_DIR}/few_1.csv', '{TEST_DIR}/few_2.csv.gz'], buffer_size=100000)
@@ -168,8 +168,9 @@ FROM read_csv(['{DATA_DIR}/csv/encodings/all_utf16.csv', '{DATA_DIR}/csv/encodin
 ----
 190467
 
-# A quoted new line with null_padding is only supported when a file is read by one thread, which tells us how the
-# files of a scan are read
+# Whether a file is split does not depend on how many compressed files the scan has, or on how large they are: up to
+# twice as many files as threads every file is split. A quoted new line with null_padding is only supported when a
+# file is read by one thread, which tells us how the files of a scan are read
 statement ok
 COPY (SELECT i, 'a' || chr(10) || 'b' AS s FROM range(0, 1000) t(i)) TO '{TEST_DIR}/quoted_0.csv.gz' (COMPRESSION gzip)
 
@@ -179,151 +180,31 @@ COPY (SELECT i, 'a' || chr(10) || 'b' AS s FROM range(1000, 2000) t(i)) TO '{TES
 statement ok
 COPY (SELECT i, 'a' || chr(10) || 'b' AS s FROM range(2000, 3000) t(i)) TO '{TEST_DIR}/quoted_2.csv.gz' (COMPRESSION gzip)
 
-statement ok
-COPY (SELECT i, 'a' || chr(10) || 'b' AS s FROM range(1000, 2000) t(i)) TO '{TEST_DIR}/quoted_1.csv'
-
-statement ok
-COPY (SELECT i, 'a' || chr(10) || 'b' AS s FROM range(100000) t(i)) TO '{TEST_DIR}/quoted_big.csv.gz' (COMPRESSION gzip)
-
-# as many compressed files as threads, or more: one thread each
-query III
-SELECT count(*), sum(i), count(DISTINCT s)
-FROM read_csv(['{TEST_DIR}/quoted_0.csv.gz', '{TEST_DIR}/quoted_1.csv.gz', '{TEST_DIR}/quoted_2.csv.gz'],
-              null_padding=true)
-----
-3000	4498500	1
-
-query III
-SELECT count(*), sum(i), count(DISTINCT s)
-FROM read_csv(['{TEST_DIR}/quoted_0.csv.gz', '{TEST_DIR}/quoted_1.csv.gz'], null_padding=true)
-----
-2000	1999000	1
-
-# at exactly twice as many files as threads
-statement ok
-SET threads=1
-
-query III
-SELECT count(*), sum(i), count(DISTINCT s)
-FROM read_csv(['{TEST_DIR}/quoted_0.csv.gz', '{TEST_DIR}/quoted_1.csv.gz'], null_padding=true)
-----
-2000	1999000	1
-
-# fewer files than threads: reading them one per thread would leave threads idle, so they are split
-statement ok
-SET threads=4
-
 statement error
-SELECT count(*)
+SELECT count(*), sum(i), count(DISTINCT s)
 FROM read_csv(['{TEST_DIR}/quoted_0.csv.gz', '{TEST_DIR}/quoted_1.csv.gz', '{TEST_DIR}/quoted_2.csv.gz'],
               null_padding=true)
 ----
 The parallel scanner does not support null_padding in conjunction with quoted new lines
 
-statement ok
-SET threads=3
-
-query III
+statement error
 SELECT count(*), sum(i), count(DISTINCT s)
-FROM read_csv(['{TEST_DIR}/quoted_0.csv.gz', '{TEST_DIR}/quoted_1.csv.gz', '{TEST_DIR}/quoted_2.csv.gz'],
-              null_padding=true)
+FROM read_csv(['{TEST_DIR}/quoted_0.csv.gz', '{TEST_DIR}/quoted_1.csv.gz'], null_padding=true)
 ----
-3000	4498500	1
+The parallel scanner does not support null_padding in conjunction with quoted new lines
 
-statement ok
-SET threads=2
-
-# a single compressed file is split over the threads
 statement error
 SELECT count(*) FROM read_csv('{TEST_DIR}/quoted_1.csv.gz', null_padding=true)
 ----
 The parallel scanner does not support null_padding in conjunction with quoted new lines
 
-# so is the uncompressed file of a mixed scan
-statement error
-SELECT count(*)
-FROM read_csv(['{TEST_DIR}/quoted_0.csv.gz', '{TEST_DIR}/quoted_1.csv', '{TEST_DIR}/quoted_2.csv.gz'],
-              null_padding=true)
-----
-The parallel scanner does not support null_padding in conjunction with quoted new lines
-
-# and a compressed file that holds more of the scan than one thread should read (more than one and a half times the
-# share of a thread), wherever it is in the list
-statement error
-SELECT count(*) FROM read_csv(['{TEST_DIR}/quoted_big.csv.gz', '{TEST_DIR}/quoted_1.csv.gz'], null_padding=true)
-----
-The parallel scanner does not support null_padding in conjunction with quoted new lines
-
-statement error
-SELECT count(*) FROM read_csv(['{TEST_DIR}/quoted_1.csv.gz', '{TEST_DIR}/quoted_big.csv.gz'], null_padding=true)
-----
-The parallel scanner does not support null_padding in conjunction with quoted new lines
-
-statement error
-SELECT count(*)
-FROM read_csv(['{TEST_DIR}/quoted_0.csv.gz', '{TEST_DIR}/quoted_big.csv.gz', '{TEST_DIR}/quoted_2.csv.gz'],
-              null_padding=true)
-----
-The parallel scanner does not support null_padding in conjunction with quoted new lines
-
-# An uncompressed file is split and does not keep a thread to itself, so it does not count: the only compressed file
-# of a scan is split, however small it is
+# more than twice as many files as threads: every file is read by one thread
 statement ok
-COPY (SELECT i, 'ab' AS s FROM range(100000) t(i)) TO '{TEST_DIR}/plain_big.csv'
-
-statement error
-SELECT count(*) FROM read_csv(['{TEST_DIR}/quoted_1.csv.gz', '{TEST_DIR}/plain_big.csv'], null_padding=true)
-----
-The parallel scanner does not support null_padding in conjunction with quoted new lines
-
-query II
-SELECT count(*), sum(i)
-FROM read_csv(['{TEST_DIR}/quoted_0.csv.gz', '{TEST_DIR}/quoted_1.csv.gz', '{TEST_DIR}/plain_big.csv'],
-              null_padding=true)
-----
-102000	5001949000
-
-# The sizes come with the file list. Only those of the compressed files are needed: here the uncompressed file has
-# none, and the compressed file is still split
-statement error
-SELECT count(*)
-FROM read_csv([{'filename': '{TEST_DIR}/quoted_1.csv.gz', 'file_size': 100000},
-               {'filename': '{TEST_DIR}/plain_big.csv', 'file_size': NULL}], null_padding=true)
-----
-The parallel scanner does not support null_padding in conjunction with quoted new lines
-
-# without the size of a compressed file there is nothing to compare, and the files are read one per thread
-query III
-SELECT count(*), sum(i), count(DISTINCT s)
-FROM read_csv([{'filename': '{TEST_DIR}/quoted_big.csv.gz', 'file_size': NULL},
-               {'filename': '{TEST_DIR}/quoted_1.csv.gz', 'file_size': 100}], null_padding=true)
-----
-101000	5001449500	1
-
-# a compressed file is recognized as the file system recognizes it
-statement ok
-COPY (SELECT i, 'a' || chr(10) || 'b' AS s FROM range(0, 1000) t(i)) TO '{TEST_DIR}/QUOTED_0.CSV.GZ' (COMPRESSION gzip)
-
-statement ok
-COPY (SELECT i, 'a' || chr(10) || 'b' AS s FROM range(1000, 2000) t(i)) TO '{TEST_DIR}/QUOTED_1.CSV.GZ'
-(COMPRESSION gzip)
+SET threads=1
 
 query III
 SELECT count(*), sum(i), count(DISTINCT s)
-FROM read_csv(['{TEST_DIR}/QUOTED_0.CSV.GZ', '{TEST_DIR}/QUOTED_1.CSV.GZ'], null_padding=true)
+FROM read_csv(['{TEST_DIR}/quoted_0.csv.gz', '{TEST_DIR}/quoted_1.csv.gz', '{TEST_DIR}/quoted_2.csv.gz'],
+              null_padding=true)
 ----
-2000	1999000	1
-
-# the encoding is named as the reader accepts it
-statement error
-SELECT count(*)
-FROM read_csv(['{TEST_DIR}/quoted_1.csv.gz', '{TEST_DIR}/plain_big.csv'], null_padding=true, encoding='UTF-8')
-----
-The parallel scanner does not support null_padding in conjunction with quoted new lines
-
-# the whole scan in one thread
-query III
-SELECT count(*), sum(i), count(DISTINCT s)
-FROM read_csv(['{TEST_DIR}/quoted_big.csv.gz', '{TEST_DIR}/quoted_1.csv.gz'], null_padding=true, parallel=false)
-----
-101000	5001449500	1
+3000	4498500	1

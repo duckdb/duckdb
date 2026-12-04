@@ -47,9 +47,8 @@ struct CSVLocalState : public LocalTableFunctionState {
 //! CSV Global State is used in the CSV Reader Table Function, it controls what each thread
 struct CSVGlobalState : public GlobalTableFunctionState {
 public:
-	//! "single_threaded" hands the whole file to one thread instead of splitting it over the threads of the scan
 	CSVGlobalState(ClientContext &context_p, ReadCSVData &csv_data, const vector<Identifier> &column_names,
-	               bool single_threaded, optional_ptr<const PhysicalOperator> scan_op = nullptr);
+	               idx_t file_count, optional_ptr<const PhysicalOperator> scan_op = nullptr);
 
 	~CSVGlobalState() override {
 	}
