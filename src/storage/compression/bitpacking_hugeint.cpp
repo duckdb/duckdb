@@ -2,233 +2,105 @@
 
 namespace duckdb {
 
-//===--------------------------------------------------------------------===//
-// Unpacking
-//===--------------------------------------------------------------------===//
+// A group of 32 values of `width` bits is a stream of `width` 32-bit words: value i takes bits [i * width,
+// (i + 1) * width), lowest bit first.
 
-static void UnpackSingle(const uint32_t *__restrict &in, uhugeint_t *__restrict out, uint16_t delta, uint16_t shr) {
-	if (delta + shr < 32) {
-		*out = ((static_cast<uhugeint_t>(in[0])) >> shr) & ((uhugeint_t(1) << delta) - 1);
-	}
+static constexpr idx_t GROUP_SIZE = BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE;
+static constexpr uint32_t WORD_BITS = 32;
+static constexpr idx_t WORDS_PER_VALUE = sizeof(uhugeint_t) / sizeof(uint32_t);
+//! The most words a value spans, starting at a bit offset within a word.
+static constexpr idx_t MAX_SPAN_WORDS = WORDS_PER_VALUE + 1;
+static constexpr idx_t MAX_GROUP_WORDS = GROUP_SIZE * WORDS_PER_VALUE;
 
-	else if (delta + shr >= 32 && delta + shr < 64) {
-		*out = static_cast<uhugeint_t>(in[0]) >> shr;
-		++in;
+//! `word >> (WORD_BITS - shift)` for a shift below WORD_BITS, which is 0 when the shift is 0.
+static inline uint32_t ShiftRightComplement(uint32_t word, uint32_t shift) {
+	return (word >> 1) >> (WORD_BITS - 1 - shift);
+}
 
-		if (delta + shr > 32) {
-			const uint16_t NEXT_SHR = shr + delta - 32;
-			*out |= static_cast<uhugeint_t>((*in) % (1U << NEXT_SHR)) << (32 - shr);
+//! `word << (WORD_BITS - shift)` for a shift below WORD_BITS, which is 0 when the shift is 0.
+static inline uint32_t ShiftLeftComplement(uint32_t word, uint32_t shift) {
+	return (word << 1) << (WORD_BITS - 1 - shift);
+}
+
+//! The mask of the low `width` bits, as four words.
+static void WidthMask(bitpacking_width_t width, uint32_t mask[WORDS_PER_VALUE]) {
+	for (idx_t word = 0; word < WORDS_PER_VALUE; word++) {
+		const idx_t low_bit = WORD_BITS * word;
+		if (width >= low_bit + WORD_BITS) {
+			mask[word] = NumericLimits<uint32_t>::Maximum();
+		} else if (width <= low_bit) {
+			mask[word] = 0;
+		} else {
+			mask[word] = (1U << (width - low_bit)) - 1;
 		}
-	}
-
-	else if (delta + shr >= 64 && delta + shr < 96) {
-		*out = static_cast<uhugeint_t>(in[0]) >> shr;
-		*out |= static_cast<uhugeint_t>(in[1]) << (32 - shr);
-		in += 2;
-
-		if (delta + shr > 64) {
-			const uint16_t NEXT_SHR = delta + shr - 64;
-			*out |= static_cast<uhugeint_t>((*in) % (1U << NEXT_SHR)) << (64 - shr);
-		}
-	}
-
-	else if (delta + shr >= 96 && delta + shr < 128) {
-		*out = static_cast<uhugeint_t>(in[0]) >> shr;
-		*out |= static_cast<uhugeint_t>(in[1]) << (32 - shr);
-		*out |= static_cast<uhugeint_t>(in[2]) << (64 - shr);
-		in += 3;
-
-		if (delta + shr > 96) {
-			const uint16_t NEXT_SHR = delta + shr - 96;
-			*out |= static_cast<uhugeint_t>((*in) % (1U << NEXT_SHR)) << (96 - shr);
-		}
-	}
-
-	else if (delta + shr >= 128) {
-		*out = static_cast<uhugeint_t>(in[0]) >> shr;
-		*out |= static_cast<uhugeint_t>(in[1]) << (32 - shr);
-		*out |= static_cast<uhugeint_t>(in[2]) << (64 - shr);
-		*out |= static_cast<uhugeint_t>(in[3]) << (96 - shr);
-		in += 4;
-
-		if (delta + shr > 128) {
-			const uint16_t NEXT_SHR = delta + shr - 128;
-			*out |= static_cast<uhugeint_t>((*in) % (1U << NEXT_SHR)) << (128 - shr);
-		}
-	}
-}
-
-static void UnpackLast(const uint32_t *__restrict &in, uhugeint_t *__restrict out, uint16_t delta) {
-	const uint8_t LAST_IDX = 31;
-	const uint16_t SHIFT = (delta * 31) % 32;
-	out[LAST_IDX] = in[0] >> SHIFT;
-	if (delta > 32) {
-		out[LAST_IDX] |= static_cast<uhugeint_t>(in[1]) << (32 - SHIFT);
-	}
-	if (delta > 64) {
-		out[LAST_IDX] |= static_cast<uhugeint_t>(in[2]) << (64 - SHIFT);
-	}
-	if (delta > 96) {
-		out[LAST_IDX] |= static_cast<uhugeint_t>(in[3]) << (96 - SHIFT);
-	}
-}
-
-// Unpacks for specific deltas
-static void UnpackDelta0(const uint32_t *__restrict in, uhugeint_t *__restrict out) {
-	for (uint8_t i = 0; i < 32; ++i) {
-		out[i] = 0;
-	}
-}
-
-static void UnpackDelta32(const uint32_t *__restrict in, uhugeint_t *__restrict out) {
-	for (uint8_t k = 0; k < 32; ++k) {
-		out[k] = static_cast<uhugeint_t>(in[k]);
-	}
-}
-
-static void UnpackDelta64(const uint32_t *__restrict in, uhugeint_t *__restrict out) {
-	for (uint8_t i = 0; i < 32; ++i) {
-		const uint8_t OFFSET = i * 2;
-		out[i] = in[OFFSET];
-		out[i] |= static_cast<uhugeint_t>(in[OFFSET + 1]) << 32;
-	}
-}
-
-static void UnpackDelta96(const uint32_t *__restrict in, uhugeint_t *__restrict out) {
-	for (uint8_t i = 0; i < 32; ++i) {
-		const uint8_t OFFSET = i * 3;
-		out[i] = in[OFFSET];
-		out[i] |= static_cast<uhugeint_t>(in[OFFSET + 1]) << 32;
-		out[i] |= static_cast<uhugeint_t>(in[OFFSET + 2]) << 64;
-	}
-}
-
-static void UnpackDelta128(const uint32_t *__restrict in, uhugeint_t *__restrict out) {
-	for (uint8_t i = 0; i < 32; ++i) {
-		const uint8_t OFFSET = i * 4;
-		out[i] = in[OFFSET];
-		out[i] |= static_cast<uhugeint_t>(in[OFFSET + 1]) << 32;
-		out[i] |= static_cast<uhugeint_t>(in[OFFSET + 2]) << 64;
-		out[i] |= static_cast<uhugeint_t>(in[OFFSET + 3]) << 96;
 	}
 }
 
 //===--------------------------------------------------------------------===//
-// Packing
+// Up to 64 bits: a value's bits below the width are all in its lower half
 //===--------------------------------------------------------------------===//
 
-static void PackSingle(const uhugeint_t in, uint32_t *__restrict &out, uint16_t delta, uint16_t shl, uhugeint_t mask) {
-	if (delta + shl < 32) {
-		if (shl == 0) {
-			out[0] = static_cast<uint32_t>(in & mask);
-		} else {
-			out[0] |= static_cast<uint32_t>((in & mask) << shl);
-		}
-
-	} else if (delta + shl >= 32 && delta + shl < 64) {
-		if (shl == 0) {
-			out[0] = static_cast<uint32_t>(in & mask);
-		} else {
-			out[0] |= static_cast<uint32_t>((in & mask) << shl);
-		}
-		++out;
-
-		if (delta + shl > 32) {
-			*out = static_cast<uint32_t>((in & mask) >> (32 - shl));
-		}
+static void PackLowerHalves(const uhugeint_t *__restrict in, uint32_t *__restrict out, bitpacking_width_t width) {
+	uint64_t lower[GROUP_SIZE];
+	for (idx_t i = 0; i < GROUP_SIZE; i++) {
+		lower[i] = in[i].lower;
 	}
+	duckdb_fastpforlib::fastpack(lower, out, width);
+}
 
-	else if (delta + shl >= 64 && delta + shl < 96) {
-		if (shl == 0) {
-			out[0] = static_cast<uint32_t>(in & mask);
-		} else {
-			out[0] |= static_cast<uint32_t>(in << shl);
-		}
-
-		out[1] = static_cast<uint32_t>((in & mask) >> (32 - shl));
-		out += 2;
-
-		if (delta + shl > 64) {
-			*out = static_cast<uint32_t>((in & mask) >> (64 - shl));
-		}
-	}
-
-	else if (delta + shl >= 96 && delta + shl < 128) {
-		if (shl == 0) {
-			out[0] = static_cast<uint32_t>(in & mask);
-		} else {
-			out[0] |= static_cast<uint32_t>(in << shl);
-		}
-
-		out[1] = static_cast<uint32_t>((in & mask) >> (32 - shl));
-		out[2] = static_cast<uint32_t>((in & mask) >> (64 - shl));
-		out += 3;
-
-		if (delta + shl > 96) {
-			*out = static_cast<uint32_t>((in & mask) >> (96 - shl));
-		}
-	}
-
-	else if (delta + shl >= 128) {
-		// shl == 0 won't ever happen here considering a delta of 128 calls PackDelta128
-		out[0] |= static_cast<uint32_t>(in << shl);
-		out[1] = static_cast<uint32_t>((in & mask) >> (32 - shl));
-		out[2] = static_cast<uint32_t>((in & mask) >> (64 - shl));
-		out[3] = static_cast<uint32_t>((in & mask) >> (96 - shl));
-		out += 4;
-
-		if (delta + shl > 128) {
-			*out = static_cast<uint32_t>((in & mask) >> (128 - shl));
-		}
+static void UnpackLowerHalves(const uint32_t *__restrict in, uhugeint_t *__restrict out, bitpacking_width_t width) {
+	uint64_t lower[GROUP_SIZE];
+	duckdb_fastpforlib::fastunpack(in, lower, width);
+	for (idx_t i = 0; i < GROUP_SIZE; i++) {
+		out[i].lower = lower[i];
+		out[i].upper = 0;
 	}
 }
 
-static void PackLast(const uhugeint_t *__restrict in, uint32_t *__restrict out, uint16_t delta) {
-	const uint8_t LAST_IDX = 31;
-	const uint16_t SHIFT = (delta * 31) % 32;
-	out[0] |= static_cast<uint32_t>(in[LAST_IDX] << SHIFT);
-	if (delta > 32) {
-		out[1] = static_cast<uint32_t>(in[LAST_IDX] >> (32 - SHIFT));
+//===--------------------------------------------------------------------===//
+// Over 64 bits: each value is shifted into place as four 32-bit words
+//===--------------------------------------------------------------------===//
+
+static void PackWords(const uhugeint_t *__restrict in, uint32_t *__restrict out, bitpacking_width_t width) {
+	uint32_t mask[WORDS_PER_VALUE];
+	WidthMask(width, mask);
+	// Built in a buffer longer than the group, since the last value's words can extend past it.
+	uint32_t words[MAX_GROUP_WORDS + MAX_SPAN_WORDS] = {};
+	for (idx_t i = 0; i < GROUP_SIZE; i++) {
+		const idx_t first_bit = i * width;
+		const idx_t first_word = first_bit / WORD_BITS;
+		const auto shift = static_cast<uint32_t>(first_bit % WORD_BITS);
+		uint32_t value[WORDS_PER_VALUE];
+		value[0] = static_cast<uint32_t>(in[i].lower) & mask[0];
+		value[1] = static_cast<uint32_t>(in[i].lower >> WORD_BITS) & mask[1];
+		value[2] = static_cast<uint32_t>(in[i].upper) & mask[2];
+		value[3] = static_cast<uint32_t>(in[i].upper >> WORD_BITS) & mask[3];
+		auto target = words + first_word;
+		target[0] |= value[0] << shift;
+		for (idx_t word = 1; word < WORDS_PER_VALUE; word++) {
+			target[word] |= (value[word] << shift) | ShiftRightComplement(value[word - 1], shift);
+		}
+		target[WORDS_PER_VALUE] |= ShiftRightComplement(value[WORDS_PER_VALUE - 1], shift);
 	}
-	if (delta > 64) {
-		out[2] = static_cast<uint32_t>(in[LAST_IDX] >> (64 - SHIFT));
-	}
-	if (delta > 96) {
-		out[3] = static_cast<uint32_t>(in[LAST_IDX] >> (96 - SHIFT));
-	}
+	memcpy(out, words, width * sizeof(uint32_t));
 }
 
-// Packs for specific deltas
-static void PackDelta32(const uhugeint_t *__restrict in, uint32_t *__restrict out) {
-	for (uint8_t i = 0; i < 32; ++i) {
-		out[i] = static_cast<uint32_t>(in[i]);
-	}
-}
-
-static void PackDelta64(const uhugeint_t *__restrict in, uint32_t *__restrict out) {
-	for (uint8_t i = 0; i < 32; ++i) {
-		const uint8_t OFFSET = 2 * i;
-		out[OFFSET] = static_cast<uint32_t>(in[i]);
-		out[OFFSET + 1] = static_cast<uint32_t>(in[i] >> 32);
-	}
-}
-
-static void PackDelta96(const uhugeint_t *__restrict in, uint32_t *__restrict out) {
-	for (uint8_t i = 0; i < 32; ++i) {
-		const uint8_t OFFSET = 3 * i;
-		out[OFFSET] = static_cast<uint32_t>(in[i]);
-		out[OFFSET + 1] = static_cast<uint32_t>(in[i] >> 32);
-		out[OFFSET + 2] = static_cast<uint32_t>(in[i] >> 64);
-	}
-}
-
-static void PackDelta128(const uhugeint_t *__restrict in, uint32_t *__restrict out) {
-	for (uint8_t i = 0; i < 32; ++i) {
-		const uint8_t OFFSET = 4 * i;
-		out[OFFSET] = static_cast<uint32_t>(in[i]);
-		out[OFFSET + 1] = static_cast<uint32_t>(in[i] >> 32);
-		out[OFFSET + 2] = static_cast<uint32_t>(in[i] >> 64);
-		out[OFFSET + 3] = static_cast<uint32_t>(in[i] >> 96);
+static void UnpackWords(const uint32_t *__restrict in, uhugeint_t *__restrict out, bitpacking_width_t width) {
+	uint32_t mask[WORDS_PER_VALUE];
+	WidthMask(width, mask);
+	// The group's words followed by zeros, so that reading a value's last words never runs past the input.
+	uint32_t words[MAX_GROUP_WORDS + MAX_SPAN_WORDS] = {};
+	memcpy(words, in, width * sizeof(uint32_t));
+	for (idx_t i = 0; i < GROUP_SIZE; i++) {
+		const idx_t first_bit = i * width;
+		const auto shift = static_cast<uint32_t>(first_bit % WORD_BITS);
+		const auto source = words + first_bit / WORD_BITS;
+		uint32_t value[WORDS_PER_VALUE];
+		for (idx_t word = 0; word < WORDS_PER_VALUE; word++) {
+			value[word] = ((source[word] >> shift) | ShiftLeftComplement(source[word + 1], shift)) & mask[word];
+		}
+		out[i].lower = static_cast<uint64_t>(value[0]) | (static_cast<uint64_t>(value[1]) << WORD_BITS);
+		out[i].upper = static_cast<uint64_t>(value[2]) | (static_cast<uint64_t>(value[3]) << WORD_BITS);
 	}
 }
 
@@ -238,54 +110,22 @@ static void PackDelta128(const uhugeint_t *__restrict in, uint32_t *__restrict o
 
 void HugeIntPacker::Pack(const uhugeint_t *__restrict in, uint32_t *__restrict out, bitpacking_width_t width) {
 	D_ASSERT(width <= 128);
-	switch (width) {
-	case 0:
-		break;
-	case 32:
-		PackDelta32(in, out);
-		break;
-	case 64:
-		PackDelta64(in, out);
-		break;
-	case 96:
-		PackDelta96(in, out);
-		break;
-	case 128:
-		PackDelta128(in, out);
-		break;
-	default:
-		for (idx_t oindex = 0; oindex < BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE - 1; ++oindex) {
-			PackSingle(in[oindex], out, width, (width * oindex) % BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE,
-			           (uhugeint_t(1) << width) - 1);
-		}
-		PackLast(in, out, width);
+	if (width == 0) {
+		return;
+	}
+	if (width <= 64) {
+		PackLowerHalves(in, out, width);
+	} else {
+		PackWords(in, out, width);
 	}
 }
 
 void HugeIntPacker::Unpack(const uint32_t *__restrict in, uhugeint_t *__restrict out, bitpacking_width_t width) {
 	D_ASSERT(width <= 128);
-	switch (width) {
-	case 0:
-		UnpackDelta0(in, out);
-		break;
-	case 32:
-		UnpackDelta32(in, out);
-		break;
-	case 64:
-		UnpackDelta64(in, out);
-		break;
-	case 96:
-		UnpackDelta96(in, out);
-		break;
-	case 128:
-		UnpackDelta128(in, out);
-		break;
-	default:
-		for (idx_t oindex = 0; oindex < BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE - 1; ++oindex) {
-			UnpackSingle(in, out + oindex, width,
-			             (width * oindex) % BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE);
-		}
-		UnpackLast(in, out, width);
+	if (width <= 64) {
+		UnpackLowerHalves(in, out, width);
+	} else {
+		UnpackWords(in, out, width);
 	}
 }
 

@@ -1,0 +1,139 @@
+# name: test/sql/storage/compression/bitpacking/bitpacking_for_widths_hugeint.test
+# description: FOR and DELTA_FOR encoding of 128-bit integers across residual widths, frames, NULLs and tails
+# group: [bitpacking]
+
+require block_size 262144
+
+require vector_size 2048
+
+statement ok
+ATTACH '{TEST_DIR}/bitpacking_for_widths_hugeint.db' AS db;
+
+statement ok
+SET threads=1;
+
+statement ok
+CREATE OR REPLACE MACRO uhugeint_max() AS '340282366920938463463374607431768211455'::UHUGEINT;
+
+statement ok
+CREATE OR REPLACE MACRO residual_mask(width) AS CASE WHEN width = 128 THEN uhugeint_max() ELSE (1::UHUGEINT << width::UHUGEINT) - 1 END;
+
+statement ok
+CREATE OR REPLACE MACRO random_residual(i, width) AS ((hash(i)::UHUGEINT << 64::UHUGEINT) | hash(i * 7 + 1)::UHUGEINT) & residual_mask(width);
+
+# Each 2048 rows have their own residual width, with residuals of 0 and of all ones and frequent NULLs. The low frame
+# is the type's minimum, the high frame puts the largest residual at the type's maximum.
+foreach type HUGEINT UHUGEINT
+
+foreach frame low high
+
+statement ok
+CREATE OR REPLACE MACRO max_width() AS CASE WHEN '{type}' = 'HUGEINT' THEN 127 ELSE 128 END;
+
+statement ok
+CREATE OR REPLACE MACRO bit_width(i) AS least(i // 2048, max_width());
+
+statement ok
+CREATE OR REPLACE MACRO residual(i) AS CASE WHEN i % 2048 = 1 THEN 0::UHUGEINT WHEN i % 2048 = 2 THEN residual_mask(bit_width(i)) WHEN i % 3 = 0 THEN NULL ELSE random_residual(i, bit_width(i)) END;
+
+statement ok
+CREATE OR REPLACE MACRO expected(i) AS CASE
+    WHEN '{type}' = 'HUGEINT' AND '{frame}' = 'low' THEN (residual(i)::HUGEINT + '-170141183460469231731687303715884105728'::HUGEINT)::VARCHAR
+    WHEN '{type}' = 'HUGEINT' THEN ('170141183460469231731687303715884105727'::HUGEINT - residual_mask(bit_width(i))::HUGEINT + residual(i)::HUGEINT)::VARCHAR
+    WHEN '{frame}' = 'low' THEN residual(i)::VARCHAR
+    ELSE (uhugeint_max() - residual_mask(bit_width(i)) + residual(i))::VARCHAR END;
+
+statement ok
+SET force_bitpacking_mode='for';
+
+statement ok
+CREATE TABLE db.t(id BIGINT, v {type} USING COMPRESSION bitpacking);
+
+statement ok
+INSERT INTO db.t SELECT i, expected(i)::{type} FROM range(2048 * (max_width() + 1) + 5) r(i);
+
+statement ok
+CHECKPOINT db;
+
+statement ok
+DETACH db;
+
+statement ok
+ATTACH '{TEST_DIR}/bitpacking_for_widths_hugeint.db' AS db;
+
+query I
+SELECT count(*) > 0 AND bool_and(compression = 'BitPacking' AND regexp_full_match(segment_info, 'FOR: \d+')) FROM pragma_storage_info('db.t', include_segment_info=true) WHERE column_name = 'v' AND segment_type <> 'VALIDITY';
+----
+true
+
+# Frequent NULLs keep validity uncompressed so storage selection remains available.
+query I
+SELECT bool_and(compression = 'Uncompressed') FROM pragma_storage_info('db.t') WHERE column_name = 'v' AND segment_type = 'VALIDITY';
+----
+true
+
+query I
+SELECT bool_and(v::VARCHAR IS NOT DISTINCT FROM expected(id)) FROM db.t;
+----
+true
+
+foreach predicate id%97<>0 id%97=0 id%1024<16
+
+query I
+SELECT count(*) > 0 AND bool_and(v::VARCHAR IS NOT DISTINCT FROM expected(id)) FROM db.t WHERE {predicate};
+----
+true
+
+endloop
+
+statement ok
+DROP TABLE db.t;
+
+endloop
+
+# DELTA_FOR: increasing values without NULLs. Each 2048 rows step by a growing power of two plus a random residual,
+# so the packed deltas grow in width and their sums carry across the lower half.
+statement ok
+SET force_bitpacking_mode='delta_for';
+
+statement ok
+CREATE OR REPLACE MACRO delta_expected(i) AS (CASE WHEN '{type}' = 'HUGEINT' THEN '-170141183460469231731687303715884105728' ELSE '0' END)::{type} + (i::UHUGEINT * (1::UHUGEINT << (i // 2048 * 4)::UHUGEINT) + random_residual(i, i // 2048 * 4))::{type};
+
+statement ok
+CREATE TABLE db.t(id BIGINT, v {type} USING COMPRESSION bitpacking);
+
+statement ok
+INSERT INTO db.t SELECT i, delta_expected(i) FROM range(2048 * 25 + 5) r(i);
+
+statement ok
+CHECKPOINT db;
+
+statement ok
+DETACH db;
+
+statement ok
+ATTACH '{TEST_DIR}/bitpacking_for_widths_hugeint.db' AS db;
+
+query I
+SELECT count(*) > 0 AND bool_and(compression = 'BitPacking' AND segment_info LIKE '%DELTA_FOR%') FROM pragma_storage_info('db.t', include_segment_info=true) WHERE column_name = 'v' AND segment_type <> 'VALIDITY';
+----
+true
+
+query I
+SELECT bool_and(v = delta_expected(id)) FROM db.t;
+----
+true
+
+foreach predicate id%97<>0 id%97=0 id%1024<16
+
+query I
+SELECT count(*) > 0 AND bool_and(v = delta_expected(id)) FROM db.t WHERE {predicate};
+----
+true
+
+endloop
+
+statement ok
+DROP TABLE db.t;
+
+endloop
