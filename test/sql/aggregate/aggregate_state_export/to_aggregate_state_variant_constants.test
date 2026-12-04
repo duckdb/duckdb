@@ -67,6 +67,13 @@ SELECT g, finalize(combine(to_aggregate_state(st, 'quantile_disc', ['BIGINT', 'D
 3	23
 4	24
 
+# an ordered state is the buffer of its rows with the ORDER BY: the constant of its aggregate keeps its type as well
+query II
+SELECT finalize(to_aggregate_state([{'v0': i, 'v1': 0.5::DOUBLE, 'v2': -i} FOR i IN range(40)], 'quantile_disc', ['BIGINT', 'DOUBLE'], [NULL, 0.5000000000000001::VARIANT], [{'column': 2, 'order': 'ASC NULLS LAST'}])),
+       finalize(to_aggregate_state([{'v0': i, 'v1': 0.5::DOUBLE, 'v2': -i} FOR i IN range(40)], 'quantile_disc', ['BIGINT', 'DOUBLE'], [NULL, 0.5000000000000001::DOUBLE::VARIANT], [{'column': 2, 'order': 'ASC NULLS LAST'}]));
+----
+20	19
+
 # a UNION ALL takes the state type of its left side: the bytes of the right side are read as that state
 query II
 SELECT g, finalize(st)
