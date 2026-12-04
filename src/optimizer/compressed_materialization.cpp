@@ -454,6 +454,18 @@ void CompressedMaterialization::Compress(unique_ptr<LogicalOperator> &op) {
 		return;
 	}
 
+#ifndef DEBUG
+	// In debug mode, we always apply compressed materialization so that it is well-tested
+	if (op->type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+		auto &child = *op->children[0];
+		const auto input_cardinality =
+		    child.has_estimated_cardinality ? child.estimated_cardinality : child.EstimateCardinality(context);
+		if (input_cardinality <= MATERIALIZATION_CARDINALITY_THRESHOLD) {
+			return;
+		}
+	}
+#endif
+
 	switch (op->type) {
 	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
 		CompressAggregate(op);
