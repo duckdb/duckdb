@@ -167,3 +167,37 @@ WITH RECURSIVE a(x,y) AS (
 SELECT count(*) FROM (SELECT x,y FROM a GROUP BY x,y);
 ----
 4
+
+# LIMIT preserves aliases; use the limited input's domain, not the producer's.
+statement ok
+CREATE TABLE limited_grouping_keys(k INTEGER,m INTEGER);
+
+statement ok
+INSERT INTO limited_grouping_keys SELECT i%4,i//4 FROM range(16) t(i);
+
+statement ok
+ANALYZE limited_grouping_keys;
+
+statement ok
+SET explain_output='optimized_only';
+
+query II
+EXPLAIN (FORMAT compact)
+WITH a AS MATERIALIZED (SELECT k x,k y FROM limited_grouping_keys LIMIT 12)
+SELECT x,y,count(*) FROM a GROUP BY x,y;
+----
+logical_opt	<REGEX>:(?s).*AGGREGATE \(est=3\).*
+
+query II
+WITH a AS MATERIALIZED (SELECT k x,k y FROM limited_grouping_keys LIMIT 12)
+SELECT count(*),sum(n) FROM (SELECT x,y,count(*) n FROM a GROUP BY x,y);
+----
+4	12
+
+# A limited input still has independent source columns with matching domains.
+query II
+EXPLAIN (FORMAT compact)
+WITH a AS MATERIALIZED (SELECT k x,m y FROM limited_grouping_keys LIMIT 12)
+SELECT x,y,count(*) FROM a GROUP BY x,y;
+----
+logical_opt	<REGEX>:(?s).*AGGREGATE \(est=8\).*

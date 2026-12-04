@@ -256,7 +256,8 @@
       {
         "id": 100,
         "name": "name",
-        "type": "Identifier"
+        "type": "string",
+        "serialize_property": "GetSerializedName()"
       },
       {
         "id": 101,

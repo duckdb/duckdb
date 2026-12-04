@@ -62,34 +62,62 @@ bool Distinctness::IsDistinctOn(LogicalOperator &op, const vector<unique_ptr<Exp
 			bindings.insert(*binding);
 		}
 	}
-	return IsDistinctOnProjectedKeys(op, bindings);
+	return IsDistinctOnProjectedKeys(op, std::move(bindings));
 }
 
-bool Distinctness::IsDistinctOnProjectedKeys(LogicalOperator &op, const column_binding_set_t &keys) {
-	if (keys.empty()) {
-		return false;
-	}
-	if (IsDistinctOn(op, keys)) {
-		return true;
-	}
-	if (ForwardsChildUniqueSets(op.type, propagation)) {
-		return IsDistinctOnProjectedKeys(*op.children[0], keys);
-	}
-	if (op.type != LogicalOperatorType::LOGICAL_PROJECTION) {
-		return false;
-	}
-	auto &projection = op.Cast<LogicalProjection>();
-	column_binding_set_t child_keys;
-	for (auto expr_idx : ProjectionIndex::GetIndexes(projection.expressions.size())) {
-		if (!keys.count(ColumnBinding(projection.table_index, expr_idx))) {
+bool Distinctness::IsDistinctOnProjectedKeys(LogicalOperator &op, column_binding_set_t keys) {
+	optional_ptr<LogicalOperator> current = op;
+	reference_set_t<LogicalOperator> visited_ctes;
+	while (!keys.empty()) {
+		if (IsDistinctOn(*current, keys)) {
+			return true;
+		}
+		if (ForwardsChildUniqueSets(current->type, propagation)) {
+			current = *current->children[0];
 			continue;
 		}
-		auto binding = GetInjectiveColumnBinding(*projection.expressions[expr_idx], context);
-		if (binding) {
-			child_keys.insert(*binding);
+		column_binding_set_t child_keys;
+		if (current->type == LogicalOperatorType::LOGICAL_PROJECTION) {
+			auto &projection = current->Cast<LogicalProjection>();
+			for (auto expr_idx : ProjectionIndex::GetIndexes(projection.expressions.size())) {
+				if (!keys.count(ColumnBinding(projection.table_index, expr_idx))) {
+					continue;
+				}
+				auto binding = GetInjectiveColumnBinding(*projection.expressions[expr_idx], context);
+				if (binding) {
+					child_keys.insert(*binding);
+				}
+			}
+			current = *projection.children[0];
+		} else if (current->type == LogicalOperatorType::LOGICAL_CTE_REF) {
+			auto &ref = current->Cast<LogicalCTERef>();
+			if (!cte_scope || ref.is_recurring || !visited_ctes.insert(*current).second) {
+				return false;
+			}
+			auto definition = cte_scope->Find(ref.cte_index);
+			if (!definition) {
+				return false;
+			}
+			auto bindings = definition->GetColumnBindings();
+			if (bindings.size() != ref.chunk_types.size()) {
+				return false;
+			}
+			for (auto &key : keys) {
+				if (key.table_index == ref.table_index && key.column_index.GetIndex() < bindings.size()) {
+					child_keys.insert(bindings[key.column_index.GetIndex()]);
+				}
+			}
+			current = definition;
+		} else {
+			return false;
 		}
+		keys = std::move(child_keys);
 	}
-	return IsDistinctOnProjectedKeys(*projection.children[0], child_keys);
+	return false;
+}
+
+void Distinctness::Invalidate(LogicalOperator &op) {
+	unique_sets.erase(op);
 }
 
 bool Distinctness::IsDistinctOn(LogicalOperator &op, const column_binding_set_t &keys) {

@@ -171,6 +171,10 @@ struct DuckDBIndexesFun {
 	static void RegisterFunction(BuiltinFunctions &set);
 };
 
+struct DuckDBIndexTypesFun {
+	static void RegisterFunction(BuiltinFunctions &set);
+};
+
 struct DuckDBLiveQueryMetricsFun {
 	static void RegisterFunction(BuiltinFunctions &set);
 };

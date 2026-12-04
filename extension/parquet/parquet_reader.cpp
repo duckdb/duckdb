@@ -728,7 +728,8 @@ unique_ptr<BaseStatistics> ParquetReader::ReadStatistics(const Identifier &name)
 		return nullptr;
 	}
 
-	return ReadStatisticsInternal(*GetFileMetadata(), *root_schema, parquet_options, file_col_idx);
+	auto stats = GetColumnStatistics(root_schema->children[file_col_idx]);
+	return stats ? stats->ToUnique() : nullptr;
 }
 
 unique_ptr<BaseStatistics> ParquetReader::ReadStatistics(ClientContext &context, ParquetOptions parquet_options,
@@ -785,28 +786,23 @@ static bool IsFullyShredded(const BaseStatistics &variant_stats, const ColumnInd
 	return VariantStats::IsShredded(variant_stats, column_index);
 }
 
-optional_ptr<const BaseStatistics> ParquetReader::GetVariantStats(const ParquetColumnSchema &schema) const {
-	D_ASSERT(schema.schema_type == ParquetColumnSchemaType::VARIANT);
+optional_ptr<const BaseStatistics> ParquetReader::GetColumnStatistics(const ParquetColumnSchema &schema) const {
 	D_ASSERT(schema.schema_index.IsValid());
 	const auto cache_key = schema.schema_index.GetIndex();
 
 	{
-		const annotated_lock_guard<annotated_mutex> guard(variant_stats_lock);
-		auto entry = variant_stats_cache.find(cache_key);
-		if (entry != variant_stats_cache.end()) {
-			D_ASSERT(entry->second);
-			return *entry->second;
+		const annotated_lock_guard<annotated_mutex> guard(column_stats_lock);
+		auto entry = column_stats_cache.find(cache_key);
+		if (entry != column_stats_cache.end()) {
+			return entry->second.get();
 		}
 	}
 
-	auto variant_stats = ReadColumnStatistics(*GetFileMetadata(), schema, parquet_options);
-	if (!variant_stats) {
-		return nullptr;
-	}
+	auto column_stats = ReadColumnStatistics(*GetFileMetadata(), schema, parquet_options);
 
-	const annotated_lock_guard<annotated_mutex> guard(variant_stats_lock);
-	auto res = variant_stats_cache.emplace(cache_key, std::move(variant_stats));
-	return *res.first->second;
+	const annotated_lock_guard<annotated_mutex> guard(column_stats_lock);
+	auto res = column_stats_cache.emplace(cache_key, std::move(column_stats));
+	return res.first->second.get();
 }
 
 //! Whether the cast of the extracted field can be applied to its 'typed_value' instead of to the VARIANT
@@ -998,7 +994,7 @@ unique_ptr<ColumnReader> ParquetReader::CreateReaderRecursive(ClientContext &con
 				throw InvalidInputException("Variant group can only contain 'value'/'typed_value', found '%s'",
 				                            typed_value_schema.name);
 			}
-			auto variant_stats = GetVariantStats(schema);
+			auto variant_stats = GetColumnStatistics(schema);
 
 			if (variant_stats && IsFullyShredded(*variant_stats, column_id) &&
 			    TypedValueCastMatchesVariantCast(typed_value_schema, column_id)) {
