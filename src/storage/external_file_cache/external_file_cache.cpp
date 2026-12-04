@@ -184,18 +184,18 @@ vector<shared_ptr<CacheBlock>> ExternalFileCache::AcquireBlocks(CachedFile &cach
 	const idx_t end = location + nr_bytes;
 
 	if (lookup == BlockLookup::EXISTING_ONLY) {
-		annotated_shared_lock<annotated_shared_mutex> map_guard(cached_file.map_lock, std::defer_lock);
+		const auto &file = cached_file;
+		annotated_shared_lock<annotated_shared_mutex> map_guard(file.map_lock, std::defer_lock);
 		if (!map_guard.try_lock()) {
 			return {};
 		}
-		const auto &blocks = cached_file.blocks;
-		auto it = blocks.upper_bound(location);
-		if (it != blocks.begin()) {
+		auto it = file.blocks.upper_bound(location);
+		if (it != file.blocks.begin()) {
 			--it;
 		}
 		vector<shared_ptr<CacheBlock>> result;
 		idx_t pos = location;
-		for (; it != blocks.end() && pos < end; ++it) {
+		for (; it != file.blocks.end() && pos < end; ++it) {
 			const auto block_end = it->first + it->second->size;
 			if (block_end <= pos) {
 				continue;
