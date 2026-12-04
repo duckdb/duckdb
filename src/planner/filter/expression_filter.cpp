@@ -25,6 +25,7 @@
 #include "duckdb/planner/filter/prefix_range_filter.hpp"
 #include "duckdb/planner/filter/selectivity_optional_filter.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
+#include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/common/types/data_chunk.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
@@ -182,6 +183,15 @@ unique_ptr<ExpressionFilter> ExpressionFilter::CreateSelectivityOptionalFilter(u
 	    std::move(child_expr), column_type, selectivity_threshold, n_vectors_to_check));
 }
 
+bool ExpressionFilter::IsColumnNotNullFilter() const {
+	if (expr->GetExpressionClass() != ExpressionClass::BOUND_OPERATOR ||
+	    expr->GetExpressionType() != ExpressionType::OPERATOR_IS_NOT_NULL) {
+		return false;
+	}
+	const auto &children = expr->Cast<BoundOperatorExpression>().GetChildren();
+	return children.size() == 1 && children[0]->GetExpressionClass() == ExpressionClass::BOUND_REF;
+}
+
 bool ExpressionFilter::IsSimpleFilterColumnRef(const Expression &expr) {
 	return expr.GetExpressionClass() == ExpressionClass::BOUND_REF ||
 	       expr.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF;
@@ -204,12 +214,13 @@ ExpressionFilter::TryGetColumnConstantComparison(const BoundFunctionExpression &
 }
 
 static bool IsOptionalInternalFunction(const BoundFunctionExpression &func) {
-	return func.Function().GetName() == OptionalFilterScalarFun::NAME ||
-	       func.Function().GetName() == SelectivityOptionalFilterScalarFun::NAME;
+	// Self-contained extensions have their own copy of the binder, so its address cannot identify a host filter.
+	return func.BindInfo() && (func.Function().GetName() == OptionalFilterScalarFun::NAME ||
+	                           func.Function().GetName() == SelectivityOptionalFilterScalarFun::NAME);
 }
 
 static bool IsNonSelectivityOptionalInternalFunction(const BoundFunctionExpression &func) {
-	return func.Function().GetName() == OptionalFilterScalarFun::NAME;
+	return func.BindInfo() && func.Function().GetName() == OptionalFilterScalarFun::NAME;
 }
 
 static bool IsOptionalExpressionInternal(const Expression &expr, bool recurse_through_and,
@@ -978,14 +989,13 @@ static FilterPropagateResult CheckOperatorStatistics(optional_ptr<ClientContext>
 	}
 }
 
-static FilterPropagateResult CheckConjunctionStatistics(optional_ptr<ClientContext> context_p,
-                                                        const BoundConjunctionExpression &conj,
-                                                        const FilterStatisticsView &input_stats) {
+template <class CHECK>
+static FilterPropagateResult CheckConjunctionStatistics(const BoundConjunctionExpression &conj, CHECK &&check) {
 	switch (conj.GetExpressionType()) {
 	case ExpressionType::CONJUNCTION_AND: {
 		auto result = FilterPropagateResult::FILTER_ALWAYS_TRUE;
 		for (auto &child : conj.GetChildren()) {
-			auto prune_result = CheckExpressionStatisticsInternal(context_p, *child, input_stats);
+			auto prune_result = check(*child);
 			if (prune_result == FilterPropagateResult::FILTER_ALWAYS_FALSE) {
 				return FilterPropagateResult::FILTER_ALWAYS_FALSE;
 			}
@@ -1002,7 +1012,7 @@ static FilterPropagateResult CheckConjunctionStatistics(optional_ptr<ClientConte
 		D_ASSERT(!conj.GetChildren().empty());
 		auto result = FilterPropagateResult::FILTER_ALWAYS_FALSE;
 		for (auto &child : conj.GetChildren()) {
-			auto prune_result = CheckExpressionStatisticsInternal(context_p, *child, input_stats);
+			auto prune_result = check(*child);
 			if (prune_result == FilterPropagateResult::NO_PRUNING_POSSIBLE) {
 				return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 			}
@@ -1021,6 +1031,37 @@ static FilterPropagateResult CheckConjunctionStatistics(optional_ptr<ClientConte
 	default:
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 	}
+}
+
+static FilterPropagateResult CheckRowStatisticsInternal(optional_ptr<ClientContext> context,
+                                                        const Expression &expression,
+                                                        const FilterStatisticsView &input_stats) {
+	if (ExpressionFilter::IsRootOptionalExpression(expression)) {
+		return ExpressionFilter::IsPruningOnlyExpression(expression) ? FilterPropagateResult::FILTER_ALWAYS_TRUE
+		                                                             : FilterPropagateResult::NO_PRUNING_POSSIBLE;
+	}
+	if (expression.GetExpressionClass() == ExpressionClass::BOUND_CONJUNCTION) {
+		return CheckConjunctionStatistics(expression.Cast<BoundConjunctionExpression>(), [&](const Expression &child) {
+			return CheckRowStatisticsInternal(context, child, input_stats);
+		});
+	}
+	if (ExpressionFilter::ContainsInternalTableFilterFunction(expression)) {
+		// Pruning callbacks may describe a hint's private predicate rather than the row expression's result.
+		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+	}
+	return CheckExpressionStatisticsInternal(context, expression, input_stats);
+}
+
+FilterPropagateResult ExpressionFilter::CheckRowStatistics(optional_ptr<ClientContext> context,
+                                                           const Expression &expression, const BaseStatistics &stats) {
+	return CheckRowStatisticsInternal(context, expression,
+	                                  FilterStatisticsView(array_ptr<const BaseStatistics>(stats)));
+}
+
+FilterPropagateResult
+ExpressionFilter::CheckRowStatistics(optional_ptr<ClientContext> context, const Expression &expression,
+                                     const vector<optional_ptr<const BaseStatistics>> &input_stats) {
+	return CheckRowStatisticsInternal(context, expression, FilterStatisticsView(input_stats));
 }
 
 FilterPropagateResult ExpressionFilter::CheckExpressionStatistics(const Expression &expr, const BaseStatistics &stats) {
@@ -1058,7 +1099,9 @@ static FilterPropagateResult CheckExpressionStatisticsInternal(optional_ptr<Clie
 	case ExpressionClass::BOUND_OPERATOR:
 		return CheckOperatorStatistics(context_p, expr.Cast<BoundOperatorExpression>(), input_stats);
 	case ExpressionClass::BOUND_CONJUNCTION:
-		return CheckConjunctionStatistics(context_p, expr.Cast<BoundConjunctionExpression>(), input_stats);
+		return CheckConjunctionStatistics(expr.Cast<BoundConjunctionExpression>(), [&](const Expression &child) {
+			return CheckExpressionStatisticsInternal(context_p, child, input_stats);
+		});
 	case ExpressionClass::BOUND_REF:
 		return CheckBoolRefStatistics(expr, input_stats, false);
 	case ExpressionClass::BOUND_CONSTANT: {
@@ -1114,7 +1157,7 @@ optional_ptr<const Expression> ExpressionFilter::GetOptionalFilterChild(const Ex
 		return nullptr;
 	}
 	auto &func = expr.Cast<BoundFunctionExpression>();
-	if (!func.BindInfo()) {
+	if (!IsOptionalInternalFunction(func) || !func.BindInfo()) {
 		return nullptr;
 	}
 	if (func.Function().GetName() == OptionalFilterScalarFun::NAME) {
@@ -1268,6 +1311,37 @@ unique_ptr<Expression> ExpressionFilter::ToExpression(const Expression &column) 
 	auto expr_copy = expr->Copy();
 	ReplaceExpressionRecursive(expr_copy, column);
 	return expr_copy;
+}
+
+unique_ptr<Expression> ExpressionFilter::ToExpression(const LogicalGet &get,
+                                                      array_ptr<const ProjectionIndex> columns) const {
+	for (auto projection : columns) {
+		if (!projection.IsValid() || projection.GetIndex() >= get.GetColumnIds().size()) {
+			throw InternalException("Table filter projection does not match its scan inputs");
+		}
+	}
+	// Optional bind data has its own argument positions; only visible inputs belong to this scan.
+	return ExpressionIterator::PreorderReplace(
+	    expr->Copy(), [&](const Expression &expression) -> unique_ptr<Expression> {
+		    if (expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+			    throw InternalException("Table filter already contains a logical column binding");
+		    }
+		    if (expression.GetExpressionClass() != ExpressionClass::BOUND_REF) {
+			    return nullptr;
+		    }
+		    auto index = expression.Cast<BoundReferenceExpression>().Index();
+		    if (index >= columns.size()) {
+			    throw InternalException("Table filter reference does not match its scan inputs");
+		    }
+		    auto projection = columns[index];
+		    const auto &column = get.GetColumnIds()[projection];
+		    if (expression.GetReturnType() != get.GetColumnType(column)) {
+			    throw InternalException("Table filter reference type does not match its scan input");
+		    }
+		    return make_uniq<BoundColumnRefExpression>(get.GetColumnAlias(column), expression.GetReturnType(),
+		                                               ColumnBinding(get.table_index, projection), 0,
+		                                               expression.GetQueryLocation());
+	    });
 }
 
 bool ExpressionFilter::Equals(const ExpressionFilter &other_p) const {

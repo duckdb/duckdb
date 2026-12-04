@@ -305,7 +305,7 @@ vector<idx_t> ExpressionHeuristics::GetInitialOrder(const TableFilterSet &table_
 	};
 	vector<FilterCost> filter_costs;
 	idx_t filter_index = 0;
-	for (auto &entry : table_filters) {
+	for (auto &entry : table_filters.ColumnFilters()) {
 		FilterCost cost;
 		cost.index = filter_index;
 		cost.cost = Cost(entry.Filter());

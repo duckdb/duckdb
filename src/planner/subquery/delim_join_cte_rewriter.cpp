@@ -562,18 +562,21 @@ static bool IsUnrelatedNullableJoinSide(const LogicalOperator &op, idx_t child_i
 	return false;
 }
 
+static bool HasScanSelection(const LogicalGet &get) {
+	bool selected = false;
+	get.table_filters.VisitFilters([&](const TableFilter &filter, array_ptr<const ProjectionIndex>) {
+		const auto &expression_filter = ExpressionFilter::GetExpressionFilter(filter, "HasScanSelection");
+		selected |= !ExpressionFilter::IsPruningOnlyExpression(*expression_filter.expr) &&
+		            !expression_filter.IsColumnNotNullFilter();
+	});
+	return selected;
+}
+
 static bool HasSelection(const LogicalOperator &op) {
 	switch (op.type) {
 	case LogicalOperatorType::LOGICAL_GET: {
-		auto &get = op.Cast<LogicalGet>();
-		for (const auto &entry : get.table_filters) {
-			auto &expr_filter =
-			    ExpressionFilter::GetExpressionFilter(entry.Filter(), "DelimJoinCTERewriter::HasSelection");
-			auto &expr = *expr_filter.expr;
-			if (expr.GetExpressionClass() != ExpressionClass::BOUND_OPERATOR ||
-			    expr.GetExpressionType() != ExpressionType::OPERATOR_IS_NOT_NULL) {
-				return true;
-			}
+		if (HasScanSelection(op.Cast<LogicalGet>())) {
+			return true;
 		}
 		break;
 	}
@@ -603,15 +606,8 @@ static bool HasDelimiterDomainSelection(const LogicalOperator &op, const set<Tab
                                         const vector<unique_ptr<Expression>> &correlated_columns) {
 	switch (op.type) {
 	case LogicalOperatorType::LOGICAL_GET: {
-		auto &get = op.Cast<LogicalGet>();
-		for (const auto &entry : get.table_filters) {
-			auto &expr_filter = ExpressionFilter::GetExpressionFilter(
-			    entry.Filter(), "DelimJoinCTERewriter::HasDelimiterDomainSelection");
-			auto &expr = *expr_filter.expr;
-			if (expr.GetExpressionClass() != ExpressionClass::BOUND_OPERATOR ||
-			    expr.GetExpressionType() != ExpressionType::OPERATOR_IS_NOT_NULL) {
-				return true;
-			}
+		if (HasScanSelection(op.Cast<LogicalGet>())) {
+			return true;
 		}
 		break;
 	}
