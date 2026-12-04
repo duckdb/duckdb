@@ -969,18 +969,10 @@ public:
 	bool ReturnsExportedState() const {
 		return GetReturnType().IsAggregateState() && GetReturnType() != logical_return_type;
 	}
-	AggregateStateLayout GetStateType(optional_ptr<const FunctionData> bind_data) const {
-		D_ASSERT(callbacks.get_state_type);
-		AggregateLayoutInput input(*this, bind_data);
-		return callbacks.get_state_type(input);
-	}
+	DUCKDB_API AggregateStateLayout GetStateType(optional_ptr<const FunctionData> bind_data) const;
 
 	//! Sizes an aggregate state by constructing an AggregateStateInput and invoking the state-size callback
-	idx_t GetStateSize(optional_ptr<const FunctionData> bind_data) const {
-		D_ASSERT(callbacks.state_size);
-		AggregateStateInput input(*this, bind_data);
-		return callbacks.state_size(input);
-	}
+	DUCKDB_API idx_t GetStateSize(optional_ptr<const FunctionData> bind_data) const;
 
 private:
 	void SetLogicalArguments(vector<LogicalType> arguments_p) {

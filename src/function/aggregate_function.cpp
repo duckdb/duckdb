@@ -10,6 +10,18 @@
 
 namespace duckdb {
 
+AggregateStateLayout BoundAggregateFunction::GetStateType(optional_ptr<const FunctionData> bind_data) const {
+	D_ASSERT(callbacks.get_state_type);
+	AggregateLayoutInput input(*this, bind_data);
+	return callbacks.get_state_type(input);
+}
+
+idx_t BoundAggregateFunction::GetStateSize(optional_ptr<const FunctionData> bind_data) const {
+	D_ASSERT(callbacks.state_size);
+	AggregateStateInput input(*this, bind_data);
+	return callbacks.state_size(input);
+}
+
 AggregateFunctionCallbacks::AggregateFunctionCallbacks() : rewrite_optimizer_type(OptimizerType::INVALID) {
 }
 
@@ -18,7 +30,7 @@ void AggregateFunctionCallbacks::SetRewriteCallback(aggregate_rewrite_t callback
 }
 
 void AggregateFunctionCallbacks::SetRewriteCallback(aggregate_rewrite_t callback, AggregateRewritePolicy policy,
-                                                   OptimizerType optimizer_type, aggregate_rewrite_cost_t cost) {
+                                                    OptimizerType optimizer_type, aggregate_rewrite_cost_t cost) {
 	D_ASSERT(callback);
 	D_ASSERT((policy == AggregateRewritePolicy::MANDATORY) == (optimizer_type == OptimizerType::INVALID));
 	D_ASSERT((policy == AggregateRewritePolicy::COST_BASED) == (cost != nullptr));
