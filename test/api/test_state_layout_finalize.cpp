@@ -38,7 +38,6 @@ struct BigintState {
 };
 
 struct FirstIntervalState {
-	static constexpr const char *STATE_NAMES[] = {"value"};
 	using STATE_TYPE = FirstLayout<interval_t>;
 	interval_t value;
 	bool value_is_valid;
