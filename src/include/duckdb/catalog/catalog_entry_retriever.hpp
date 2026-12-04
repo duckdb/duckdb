@@ -74,9 +74,6 @@ public:
 
 	void SetCallback(catalog_entry_callback_t callback);
 	catalog_entry_callback_t GetCallback();
-	bool HasLocalCatalogContext() const {
-		return search_path || at_clause || callback;
-	}
 
 	optional_ptr<BoundAtClause> GetAtClause() const;
 	void SetAtClause(optional_ptr<BoundAtClause> at_clause);

@@ -32,20 +32,6 @@ unique_ptr<Expression> BaseSelectBinder::TryBindCasePredicate(ParsedExpression &
 	return BindGroup(predicate, depth, index).expression;
 }
 
-ExpressionBinder::BindingCheckpoint BaseSelectBinder::SaveBindings() const {
-	return {bound_columns.size(), node.aggregates.size(), bound_aggregate};
-}
-
-void BaseSelectBinder::RestoreBindings(const BindingCheckpoint &checkpoint) {
-	ExpressionBinder::RestoreBindings(checkpoint);
-	bound_aggregate = checkpoint.bound_aggregate;
-	while (node.aggregates.size() > checkpoint.aggregate_count) {
-		// The map key refers to the expression in the aggregate list.
-		node.aggregate_map.erase(*node.aggregates.back());
-		node.aggregates.pop_back();
-	}
-}
-
 BindResult BaseSelectBinder::BindExpression(unique_ptr<ParsedExpression> &expr_ptr, idx_t depth, bool root_expression) {
 	auto &expr = *expr_ptr;
 	// check if the expression binds to one of the groups
@@ -62,7 +48,6 @@ BindResult BaseSelectBinder::BindExpression(unique_ptr<ParsedExpression> &expr_p
 	case ExpressionClass::DEFAULT:
 		return BindResult(BinderException::Unsupported(expr, "SELECT clause cannot contain DEFAULT clause"));
 	case ExpressionClass::WINDOW:
-		binder.InvalidateTypeProbeCache();
 		return BindWindowExpression(expr.Cast<WindowExpression>(), depth);
 	default:
 		return ExpressionBinder::BindExpression(expr_ptr, depth, root_expression);

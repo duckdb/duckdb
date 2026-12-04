@@ -36,8 +36,6 @@ public:
 	static bool IsFunctionallyDependent(const unique_ptr<Expression> &expr, const vector<reference<Expression>> &deps);
 
 protected:
-	BindingCheckpoint SaveBindings() const override;
-	void RestoreBindings(const BindingCheckpoint &checkpoint) override;
 	BindResult BindExpression(unique_ptr<ParsedExpression> &expr_ptr, idx_t depth,
 	                          bool root_expression = false) override;
 

@@ -6,79 +6,13 @@
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/list.hpp"
-#include "duckdb/planner/expression_binder/type_probe_cache.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
-#include "duckdb/common/serializer/binary_serializer.hpp"
-#include "duckdb/common/serializer/memory_stream.hpp"
 #include "duckdb/main/client_config.hpp"
-#include "duckdb/main/client_context.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/common/string_util.hpp"
 
 namespace duckdb {
-
-namespace {
-
-class TypeProbeCacheScope {
-public:
-	explicit TypeProbeCacheScope(optional_ptr<TypeProbeCache> &active) : active(active) {
-	}
-	~TypeProbeCacheScope() {
-		if (owned) {
-			active = nullptr;
-		}
-	}
-
-	void Start() {
-		owned.emplace();
-		active = &*owned;
-	}
-
-private:
-	optional_ptr<TypeProbeCache> &active;
-	optional<TypeProbeCache> owned;
-};
-
-static string TypeProbeKey(ExpressionBinder &binder, const ParsedExpression &expr, idx_t depth) {
-	MemoryStream stream;
-	SerializationOptions options;
-	options.storage_compatibility = StorageCompatibility::Latest();
-	BinarySerializer::Serialize(expr, stream, options);
-	BinarySerializer serializer(stream, options);
-	serializer.Begin();
-	serializer.WriteProperty(100, "scope_count", binder.ScopeCount());
-	serializer.WriteProperty(101, "depth", depth);
-	serializer.WriteProperty(102, "inaccessible_lambdas", binder.inaccessible_lambda_binding_count);
-	vector<vector<Identifier>> lambda_names;
-	vector<vector<LogicalType>> lambda_types;
-	if (binder.lambda_bindings) {
-		for (auto &binding : *binder.lambda_bindings) {
-			lambda_names.push_back(binding.GetColumnNames());
-			lambda_types.push_back(binding.GetColumnTypes());
-		}
-	}
-	serializer.WriteProperty(103, "lambda_names", lambda_names);
-	serializer.WriteProperty(104, "lambda_types", lambda_types);
-	vector<vector<idx_t>> scope_versions;
-	for (idx_t i = 0; i < binder.ScopeCount(); i++) {
-		auto &context = binder.ScopeAt(i).GetBinder().bind_context;
-		auto &versions = scope_versions.emplace_back();
-		versions.push_back(context.GetResolutionVersion());
-		for (const auto &binding : context.GetBindingsList()) {
-			versions.push_back(binding->GetResolutionVersion());
-		}
-	}
-	serializer.WriteProperty(105, "scope_versions", scope_versions);
-	serializer.End();
-	return string(const_char_ptr_cast(stream.GetData()), stream.GetPosition());
-}
-
-} // namespace
-
-bool ExpressionBinder::CanShareTypeProbeScope() const {
-	return binding_expression_type;
-}
 
 void ExpressionBinder::SetCatalogLookupCallback(catalog_entry_callback_t callback) {
 	binder.SetCatalogLookupCallback(std::move(callback));
@@ -112,112 +46,11 @@ StackChecker<ExpressionBinder> ExpressionBinder::StackCheck(const ParsedExpressi
 		                      "increase the maximum expression depth.",
 		                      max_expression_depth);
 	}
-	if (auto cache = binder.global_binder_state->type_probe_cache) {
-		cache->ObserveStackDepth(stack_depth + extra_stack);
-	}
 	return StackChecker<ExpressionBinder>(*this, extra_stack);
-}
-
-ExpressionBinder::BindingCheckpoint ExpressionBinder::SaveBindings() const {
-	return {bound_columns.size()};
-}
-
-void ExpressionBinder::RestoreBindings(const BindingCheckpoint &checkpoint) {
-	TruncateBoundColumns(checkpoint.column_count);
-}
-
-LogicalType ExpressionBinder::BindExpressionType(const ParsedExpression &expr, idx_t depth, ErrorData &error) {
-	auto cache = binder.global_binder_state->type_probe_cache;
-	string key;
-	if (cache && binder.GetBindingMode() == BindingMode::STANDARD_BINDING && expr.HasSubquery() &&
-	    !expr.HasParameter() && binder.global_binder_state->statement_parameters.empty()) {
-		// Enclosing SELECT aliases and groups can change how a copied expression resolves.
-		bool share = !inside_try && !bind_try_subquery && !transport_try_errors;
-		for (idx_t i = 0; share && i < ScopeCount(); i++) {
-			auto &scope = ScopeAt(i);
-			auto &query = scope.GetBinder();
-			share = (i == 0 || scope.CanShareTypeProbeScope()) && !scope.macro_binding && !query.macro_binding &&
-			        query.binder_type == BinderType::REGULAR_BINDER &&
-			        !query.EntryRetriever().HasLocalCatalogContext() && !query.IsBindingTrySubquery() &&
-			        !query.IsBindingIndexKey() && !query.GetFixedDecimalWidthLimit();
-		}
-		if (share) {
-			context.FastInterruptCheck();
-			try {
-				key = TypeProbeKey(*this, expr, depth);
-			} catch (const NotImplementedException &) {
-				// A parsed node without serialization still uses the ordinary binder.
-			} catch (const SerializationException &) {
-			}
-		}
-	}
-	optional<TypeProbeCache::Recording> recording;
-	if (!key.empty()) {
-		auto previous = cache->results.find(key);
-		const auto binder_depth = binder.GetBinderDepth();
-		const auto limit = Settings::Get<MaxExpressionDepthSetting>(context);
-		if (previous != cache->results.end() && stack_depth < limit && binder_depth <= limit &&
-		    previous->second.additional_stack_depth < limit - stack_depth &&
-		    previous->second.additional_binder_depth <= limit - binder_depth) {
-			bool matches = true;
-			for (const auto &relation : previous->second.relations) {
-				if (!relation.Matches(binder.GetCTEBinding(relation.name))) {
-					matches = false;
-					break;
-				}
-			}
-			if (matches) {
-				// Account for the skipped work in any enclosing type probe.
-				cache->ObserveStackDepth(stack_depth + previous->second.additional_stack_depth);
-				cache->ObserveBinderDepth(binder_depth + previous->second.additional_binder_depth);
-				return previous->second.type;
-			}
-		}
-		recording.emplace(*cache, stack_depth, binder_depth);
-	}
-	struct RestoreScopes {
-		Binder &binder;
-		CorrelatedColumns correlations;
-		optional_ptr<vector<DummyBinding>> lambdas;
-		bool &binding_expression_type;
-		bool previous_binding_expression_type;
-		vector<pair<reference<ExpressionBinder>, BindingCheckpoint>> scopes;
-		~RestoreScopes() {
-			for (auto &entry : scopes) {
-				entry.first.get().RestoreBindings(entry.second);
-			}
-			binder.correlated_columns = std::move(correlations);
-			binder.lambda_bindings = lambdas;
-			binding_expression_type = previous_binding_expression_type;
-		}
-	} restore {
-	    binder, binder.correlated_columns, binder.lambda_bindings, binding_expression_type, binding_expression_type,
-	    {}};
-	binding_expression_type = true;
-	for (idx_t i = 0; i < ScopeCount(); i++) {
-		auto &scope = ScopeAt(i);
-		restore.scopes.emplace_back(scope, scope.SaveBindings());
-	}
-	auto copy = expr.Copy();
-	auto result = BindExpression(copy, depth);
-	if (result.HasError()) {
-		error = std::move(result.error);
-		return LogicalType::UNKNOWN;
-	}
-	auto type = result.expression->GetReturnType();
-	if (recording && !binder.GetStatementProperties().always_require_rebind) {
-		recording->Store(std::move(key), type);
-	}
-	return type;
 }
 
 BindResult ExpressionBinder::BindExpression(unique_ptr<ParsedExpression> &expr, idx_t depth, bool root_expression) {
 	auto stack_checker = StackCheck(*expr);
-	auto &cache = binder.global_binder_state->type_probe_cache;
-	TypeProbeCacheScope type_probes(cache);
-	if (!cache && binder.GetBindingMode() == BindingMode::STANDARD_BINDING) {
-		type_probes.Start();
-	}
 
 	if (binder.HasEnclosingScope()) {
 		// an expression an enclosing query groups by is a reference to that group, e.g. `(SELECT x::DATE)`
