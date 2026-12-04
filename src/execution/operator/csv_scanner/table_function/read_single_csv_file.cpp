@@ -400,6 +400,43 @@ static bool ReadSingleCSVFileClaimBatch(ClientContext &context, TableFunctionInp
 	return ClaimNextPart(gstate, lstate);
 }
 
+//! Whether claiming the next part of the file has to read the file first. A compressed or re-encoded file is read
+//! front to back, and its next part can only be handed out once the buffer it starts in was read
+static bool ReadSingleCSVFileInputPending(ClientContext &context, TableFunctionInput &input) {
+	auto &gstate = input.global_state->Cast<ReadSingleCSVFileGlobalState>();
+	lock_guard<mutex> guard(gstate.lock);
+	if (gstate.finished_launching || !gstate.file_scan) {
+		return false;
+	}
+	return gstate.state.NextPendingBuffer(*gstate.file_scan).IsValid();
+}
+
+//! Read the buffer the next part of the file waits for, see ReadSingleCSVFileInputPending. The lock is only held to
+//! find out which one that is: the caller asked without it, and the buffer may have been read since
+static bool ReadSingleCSVFileReadInput(ClientContext &context, TableFunctionInput &input) {
+	auto &gstate = input.global_state->Cast<ReadSingleCSVFileGlobalState>();
+	shared_ptr<CSVBufferManager> buffer_manager;
+	optional_idx pending_buffer;
+	{
+		lock_guard<mutex> guard(gstate.lock);
+		if (gstate.finished_launching || !gstate.file_scan) {
+			return true;
+		}
+		pending_buffer = gstate.state.NextPendingBuffer(*gstate.file_scan);
+		buffer_manager = gstate.file_scan->buffer_manager;
+	}
+	if (!pending_buffer.IsValid() || !buffer_manager) {
+		return true;
+	}
+	return buffer_manager->ReadAhead(pending_buffer.GetIndex());
+}
+
+//! What one call of ReadSingleCSVFileReadInput reads
+static idx_t ReadSingleCSVFileInputReadSize(ClientContext &context, TableFunctionInput &input) {
+	auto &csv_data = input.bind_data->Cast<ReadSingleCSVFileData>();
+	return csv_data.options.buffer_size_option.GetValue();
+}
+
 //! The CSV scanner can be read ahead when the buffers of the file can be addressed individually
 static bool ReadSingleCSVFileSupportsReadAhead(optional_ptr<const FunctionData> bind_data) {
 	if (!bind_data) {
@@ -536,6 +573,9 @@ TableFunction ReadCSVTableFunction::GetMultiFileFunction(Identifier name) {
 	settings.finish_batch = ReadSingleCSVFileFinishBatch;
 	settings.supports_read_ahead = ReadSingleCSVFileSupportsReadAhead;
 	settings.schedule_io = ReadSingleCSVFileScheduleIO;
+	settings.input_pending = ReadSingleCSVFileInputPending;
+	settings.read_input = ReadSingleCSVFileReadInput;
+	settings.input_read_size = ReadSingleCSVFileInputReadSize;
 	// the scanner converts to the types the scan asks for while parsing, rather than casting its output
 	settings.supports_cast_map = true;
 	settings.reports_bytes_scanned = true;

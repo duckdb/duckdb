@@ -23,6 +23,7 @@
 #include "duckdb/common/multi_file/multi_file_data.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
+#include "duckdb/storage/buffer_manager.hpp"
 #include <numeric>
 
 namespace duckdb {
@@ -73,6 +74,10 @@ struct MultiFileReaderInterface {
 
 	virtual MultiFileReadAhead GetReadAheadType(const MultiFileBindData &bind_data) const {
 		return MultiFileReadAhead::NONE;
+	}
+	//! Whether the readers report input that a scan has to wait for, see BaseFileReader::InputPending
+	virtual bool SupportsPendingInput(const MultiFileBindData &bind_data) const {
+		return false;
 	}
 	virtual shared_ptr<BaseFileReader> CreateReader(ClientContext &context, GlobalTableFunctionState &gstate,
 	                                                BaseUnionData &union_data,
@@ -711,9 +716,173 @@ public:
 		lstate.scan_chunk_file_index = job.file_index;
 	}
 
+	//! Closes a file that has no scans left to hand out. Parallel lock should be locked when calling.
+	static void CloseFile(ClientContext &context, MultiFileGlobalState &gstate, MultiFileReaderData &reader_data) {
+		reader_data.file_state = MultiFileFileState::CLOSED;
+		//! Finish processing the file
+		reader_data.reader->FinishFile(context, *gstate.global_state);
+		reader_data.closed_reader = reader_data.reader;
+		reader_data.reader = nullptr;
+	}
+
+	//! Wake the threads that wait for the input of a file. Parallel lock should be locked when calling.
+	static void SignalInputProgress(MultiFileGlobalState &gstate) {
+		gstate.input_progress_epoch++;
+		gstate.input_progress.notify_all();
+	}
+
+	//! Sets how many files hand out scans at once, when the first file reports input it waits for. A file that is
+	//! open holds its first read of input either way. One that hands out scans holds up to two more: the input its
+	//! scans have moved on to, and the input that was read ahead of them or is being read. Every file on top of the
+	//! first is charged for those two, out of what the queues of asynchronous work may hold
+	static void InitializeConcurrentFiles(ClientContext &context, MultiFileGlobalState &gstate,
+	                                      BaseFileReader &reader) {
+		if (gstate.input_memory) {
+			return;
+		}
+		gstate.input_memory = make_uniq<ManagedAsyncMemoryGovernor>(context.GetContext());
+		const idx_t file_charge = MaxValue<idx_t>(2 * reader.InputReadSize(context, *gstate.global_state), 1);
+		const idx_t extra_files = gstate.max_concurrent_files - 1;
+		idx_t budget;
+		if (gstate.input_memory->IsActive()) {
+			gstate.input_memory->UpdateReservation(extra_files * file_charge);
+			budget = gstate.input_memory->BackpressureBudget();
+		} else {
+			// Without threads for asynchronous work there is no reservation. The input is read by the threads of the
+			// scan all the same, so it gets the share of the memory limit a reservation is capped at
+			budget = BufferManager::GetBufferManager(context).GetMaxMemory() /
+			         ManagedAsyncMemoryConfig::MAX_PENDING_MEMORY_LIMIT_DIVISOR;
+		}
+		// the first file is always read: that is the scan without this
+		gstate.concurrent_files = 1 + MinValue<idx_t>(extra_files, budget / file_charge);
+	}
+
+	//! Claims the next job of a scan whose order does not matter and whose readers report input they wait for. A file
+	//! that is read front to back can only hand out its next scan once the input of that scan was read. Rather than
+	//! reading it here, with the lock held and every other thread waiting for it, the scan moves on to the files
+	//! behind it. A thread that finds nothing to scan reads the input of a file that waits for it, without the lock,
+	//! or waits for the threads that already do
+	static MultiFileClaimResult ClaimNextJobConcurrent(ClientContext &context, const MultiFileBindData &bind_data,
+	                                                   MultiFileGlobalState &gstate,
+	                                                   ScanReadAheadJobWrapper<MultiFileScanJobState> &job,
+	                                                   unique_lock<mutex> &parallel_lock) {
+		D_ASSERT(parallel_lock.owns_lock());
+		// files are opened this far ahead of the first one that is not done, as in TryOpenNextFile
+		const auto file_lookahead_limit = TaskScheduler::GetScheduler(context).NumberOfThreads();
+		vector<shared_ptr<BaseFileReader>> pending;
+		while (true) {
+			if (gstate.error_opening_file) {
+				return MultiFileClaimResult::EXHAUSTED;
+			}
+			// files are closed in any order here - move past the ones at the front that are done
+			while (HasFilesToRead(gstate, parallel_lock)) {
+				const auto file_state = gstate.readers[gstate.file_index]->file_state;
+				if (file_state != MultiFileFileState::CLOSED && file_state != MultiFileFileState::SKIPPED) {
+					break;
+				}
+				++gstate.file_index;
+			}
+			if (!HasFilesToRead(gstate, parallel_lock) && !TryGetNextFile(gstate, parallel_lock)) {
+				bind_data.interface->FinishReading(context, *gstate.global_state, *job.scan_state);
+				if (gstate.input_memory) {
+					// no input is read ahead anymore: the operators behind the scan can have the memory
+					gstate.input_memory->Release();
+				}
+				return MultiFileClaimResult::EXHAUSTED;
+			}
+
+			pending.clear();
+			bool file_opened = false;
+			bool file_opening = false;
+			//! The files that hand out scans, up to concurrent_files
+			idx_t scanned_files = 0;
+			//! The files that are open, being opened or scanned
+			idx_t active_files = 0;
+			for (idx_t file_index = gstate.file_index; active_files < file_lookahead_limit; file_index++) {
+				if (file_index >= gstate.readers.size() && !TryGetNextFile(gstate, parallel_lock)) {
+					break;
+				}
+				auto &reader_data = *gstate.readers[file_index];
+				if (reader_data.file_state == MultiFileFileState::UNOPENED) {
+					if (TrySkipFileFromFilters(context, bind_data, gstate, reader_data, file_index)) {
+						continue;
+					}
+					// the lock is released while the file is opened, so what we have seen of the files is outdated
+					OpenFile(context, bind_data, gstate, reader_data, file_index, parallel_lock);
+					SignalInputProgress(gstate);
+					file_opened = true;
+					break;
+				}
+				if (reader_data.file_state == MultiFileFileState::OPENING) {
+					// by another thread
+					file_opening = true;
+					active_files++;
+					continue;
+				}
+				if (reader_data.file_state != MultiFileFileState::OPEN) {
+					continue;
+				}
+				active_files++;
+				if (scanned_files >= gstate.concurrent_files) {
+					// open, and scanned once a file before it is done
+					continue;
+				}
+				scanned_files++;
+				auto &reader = *reader_data.reader;
+				if (reader.InputPending(context, *gstate.global_state)) {
+					InitializeConcurrentFiles(context, gstate, reader);
+					pending.push_back(reader_data.reader);
+					continue;
+				}
+				if (reader.TryInitializeScan(context, *gstate.global_state, *job.scan_state)) {
+					job.reader = reader_data.reader;
+					job.reader_data = reader_data;
+					job.batch_index = gstate.batch_index++;
+					job.file_index = file_index;
+					parallel_lock.unlock();
+					job.reader->PrepareScan(context, *gstate.global_state, *job.scan_state);
+					return MultiFileClaimResult::CLAIMED;
+				}
+				CloseFile(context, gstate, reader_data);
+				active_files--;
+				scanned_files--;
+			}
+			if (file_opened || (pending.empty() && !file_opening)) {
+				continue;
+			}
+
+			// Nothing to scan. Read the input of the first file that waits for it and that no other thread is reading
+			const auto epoch = gstate.input_progress_epoch;
+			parallel_lock.unlock();
+			bool input_read = false;
+			for (auto &reader : pending) {
+				if (reader->ReadInput(context, *gstate.global_state)) {
+					input_read = true;
+					break;
+				}
+			}
+			// the readers are released without the lock: the files may have been closed meanwhile
+			pending.clear();
+			context.InterruptCheck();
+			parallel_lock.lock();
+			if (input_read) {
+				SignalInputProgress(gstate);
+				continue;
+			}
+			// Every file that waits for input is read or opened by another thread, which signals when it is done.
+			// The scanners of a file read its input as well when they need it, and so do the tasks that load the
+			// buffers of a claimed scan. Those do not know of this scan and do not signal, hence the short timeout
+			gstate.input_progress.wait_for(parallel_lock, std::chrono::milliseconds(1),
+			                               [&]() { return gstate.input_progress_epoch != epoch; });
+		}
+	}
+
 	static MultiFileClaimResult ClaimNextJobInternal(ClientContext &context, const MultiFileBindData &bind_data,
 	                                                 MultiFileGlobalState &gstate, MultiFileScanJob &job) {
 		unique_lock<mutex> parallel_lock(gstate.lock);
+		if (gstate.max_concurrent_files > 1) {
+			return ClaimNextJobConcurrent(context, bind_data, gstate, job, parallel_lock);
+		}
 
 		while (true) {
 			if (gstate.error_opening_file) {
@@ -749,12 +918,7 @@ public:
 					++gstate.file_index;
 
 					// Close current file
-					current_reader_data.file_state = MultiFileFileState::CLOSED;
-
-					//! Finish processing the file
-					current_reader_data.reader->FinishFile(context, *gstate.global_state);
-					current_reader_data.closed_reader = current_reader_data.reader;
-					current_reader_data.reader = nullptr;
+					CloseFile(context, gstate, current_reader_data);
 					continue;
 				}
 			} else if (current_reader_data.file_state == MultiFileFileState::SKIPPED) {
@@ -798,6 +962,15 @@ public:
 
 		InitializeScheduling(context.client, bind_data, gstate, input);
 		auto result = make_uniq<MultiFileLocalState>(context.client);
+
+		if (!gstate.read_ahead && input.execution_order == PipelineExecutionOrder::UNORDERED && input.max_threads > 1 &&
+		    gstate.file_list.GetExpandResult() == FileExpandResult::MULTIPLE_FILES &&
+		    bind_data.interface->SupportsPendingInput(bind_data)) {
+			// Nothing depends on the order of this scan, so its files do not have to be handed out one after the
+			// other. Every thread of the pipeline sees the same order and the same number of threads
+			lock_guard<mutex> guard(gstate.lock);
+			gstate.max_concurrent_files = input.max_threads;
+		}
 
 		if (gstate.read_ahead) {
 			// read-ahead jobs bring their own scan state, start empty and claim a job in the first Scan() call
@@ -1327,7 +1500,10 @@ public:
 		auto completed_file_index = gstate.completed_file_index.load(std::memory_order_relaxed);
 		double total_progress = 100.0 * static_cast<double>(completed_file_index);
 		// iterate over the files we haven't completed yet
-		for (idx_t i = completed_file_index; i <= gstate.file_index && i < gstate.readers.size(); i++) {
+		// The files up to the one at file_index. When several files hand out scans at once they are closed in any
+		// order, so the files behind it are looked at as well
+		const idx_t active_end = gstate.max_concurrent_files > 1 ? gstate.readers.size() : gstate.file_index + 1;
+		for (idx_t i = completed_file_index; i < active_end && i < gstate.readers.size(); i++) {
 			auto &reader_data_ptr = gstate.readers[i];
 			if (!reader_data_ptr) {
 				continue;

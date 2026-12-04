@@ -364,6 +364,33 @@ bool TableFunctionFileReader::TryInitializeScan(ClientContext &context, GlobalTa
 	return true;
 }
 
+bool TableFunctionFileReader::InputPending(ClientContext &context, GlobalTableFunctionState &gstate) {
+	if (exhausted || !settings.input_pending || !settings.read_input) {
+		return false;
+	}
+	// as in TryInitializeScan: the initial reader obtained during binding is never prepared
+	SetScanState(gstate);
+	InitializeFunctionState(context);
+	TableFunctionInput input(bind_data.get(), nullptr, global_state.get());
+	return settings.input_pending(context, input);
+}
+
+bool TableFunctionFileReader::ReadInput(ClientContext &context, GlobalTableFunctionState &) {
+	if (!settings.read_input || !global_state) {
+		return true;
+	}
+	TableFunctionInput input(bind_data.get(), nullptr, global_state.get());
+	return settings.read_input(context, input);
+}
+
+idx_t TableFunctionFileReader::InputReadSize(ClientContext &context, GlobalTableFunctionState &) {
+	if (!settings.input_read_size) {
+		return 0;
+	}
+	TableFunctionInput input(bind_data.get(), nullptr, global_state.get());
+	return settings.input_read_size(context, input);
+}
+
 void TableFunctionFileReader::PrepareScan(ClientContext &context, GlobalTableFunctionState &,
                                           LocalTableFunctionState &lstate_p) {
 	if (!settings.prepare_batch) {
@@ -698,6 +725,10 @@ TableFunctionMultiFileWrapper::InitializeGlobalState(ClientContext &, MultiFileB
 unique_ptr<LocalTableFunctionState> TableFunctionMultiFileWrapper::InitializeLocalState(ClientContext &context,
                                                                                         GlobalTableFunctionState &) {
 	return make_uniq<TableFunctionMultiFileLocalState>(context);
+}
+
+bool TableFunctionMultiFileWrapper::SupportsPendingInput(const MultiFileBindData &bind_data) const {
+	return settings.claim_batch && settings.input_pending && settings.read_input;
 }
 
 MultiFileReadAhead TableFunctionMultiFileWrapper::GetReadAheadType(const MultiFileBindData &bind_data) const {

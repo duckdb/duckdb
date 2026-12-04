@@ -44,6 +44,23 @@ public:
 	virtual CSVBufferResidency GetBufferResidency(const idx_t buffer_idx, shared_ptr<CSVBufferHandle> &handle) = 0;
 	//! Called when a scanner no longer needs a buffer. scan_generation is the scan the scanner belongs to
 	virtual void ResetBuffer(const idx_t buffer_idx, const idx_t scan_generation) = 0;
+	//! For a file that is read front to back: whether this buffer was read, and if so its size and whether the file
+	//! ends with it. Does not pin the buffer and does not read the file. Every buffer of another file counts as read,
+	//! its scanners load it
+	virtual bool TryGetBufferInfo(const idx_t buffer_idx, idx_t &actual_size, bool &is_last_buffer) {
+		return false;
+	}
+	//! Whether GetBuffer returns this buffer without reading the file up to it first. Only a file that is read front
+	//! to back has buffers that are not
+	virtual bool IsBufferAvailable(const idx_t buffer_idx) {
+		return true;
+	}
+	//! Reads this buffer of a file that is read front to back when it is the one behind the buffers read so far,
+	//! without holding the lock of the buffer manager while it does. Does nothing when the buffer was read
+	//! meanwhile. Returns false when another thread is reading the file at the moment
+	virtual bool ReadAhead(const idx_t buffer_idx) {
+		return true;
+	}
 	//! If this buffer manager is done. In the context of a buffer manager it means that it read all buffers at least
 	//! once.
 	virtual bool Done() const = 0;

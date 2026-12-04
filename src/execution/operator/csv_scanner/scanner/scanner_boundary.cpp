@@ -99,6 +99,29 @@ bool CSVIterator::Next(CSVBufferManager &buffer_manager, const CSVReaderOptions 
 	return true;
 }
 
+optional_idx CSVIterator::NextPendingBuffer(CSVBufferManager &buffer_manager,
+                                            const CSVReaderOptions &reader_options) const {
+	if (!is_set || buffer_manager.HasKnownBufferRanges()) {
+		return optional_idx();
+	}
+	// the same steps as Next, with what is known about the buffers without pinning them
+	idx_t buffer_actual_size;
+	bool is_last_buffer;
+	if (!buffer_manager.TryGetBufferInfo(boundary.buffer_idx, buffer_actual_size, is_last_buffer)) {
+		// released by an earlier scan, or not a file that is read front to back: Next deals with it
+		return optional_idx();
+	}
+	const auto bytes_per_thread = BytesPerThread(reader_options);
+	if (is_last_buffer && boundary.buffer_pos + bytes_per_thread > buffer_actual_size) {
+		return optional_idx();
+	}
+	if (boundary.buffer_pos + bytes_per_thread >= buffer_actual_size &&
+	    !buffer_manager.IsBufferAvailable(boundary.buffer_idx + 1)) {
+		return boundary.buffer_idx + 1;
+	}
+	return optional_idx();
+}
+
 bool CSVIterator::IsBoundarySet() const {
 	return is_set;
 }

@@ -108,6 +108,21 @@ public:
 	//! Try to initialize a scan over the reader - this is done while the global lock is held
 	virtual bool TryInitializeScan(ClientContext &context, GlobalTableFunctionState &gstate,
 	                               LocalTableFunctionState &lstate) = 0;
+	//! Whether TryInitializeScan has to read input first that can only be read front to back, like the next part of a
+	//! compressed file. It would read it while the global lock is held. This is done while the global lock is held and
+	//! must not block. Only asked by scans that read several files at once, see MultiFileGlobalState::concurrent_files
+	virtual bool InputPending(ClientContext &context, GlobalTableFunctionState &gstate) {
+		return false;
+	}
+	//! Read the input the next scan waits for - this is done without any lock held. Returns false when another
+	//! thread is reading it at the moment
+	virtual bool ReadInput(ClientContext &context, GlobalTableFunctionState &gstate) {
+		return true;
+	}
+	//! The size of what one call of ReadInput reads
+	virtual idx_t InputReadSize(ClientContext &context, GlobalTableFunctionState &gstate) {
+		return 0;
+	}
 	//! Prepare a scan - called after TryInitializeScan succeeds - this is done without any lock held
 	virtual void PrepareScan(ClientContext &context, GlobalTableFunctionState &gstate, LocalTableFunctionState &lstate);
 	//! Function to schedule IO tasks, if Reader supports that

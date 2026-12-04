@@ -146,6 +146,14 @@ bool CSVGlobalState::Next(shared_ptr<CSVFileScan> &current_file_ptr, CSVLocalSta
 	return true;
 }
 
+optional_idx CSVGlobalState::NextPendingBuffer(CSVFileScan &file) const {
+	if (single_threaded || !initialized || current_boundary.done || !file.buffer_manager) {
+		// the first part starts in a buffer that was read when the file was opened
+		return optional_idx();
+	}
+	return current_boundary.NextPendingBuffer(*file.buffer_manager, file.options);
+}
+
 void CSVGlobalState::FinishLaunchingTasks(CSVFileScan &file) {
 	initialized = false;
 	current_buffer_in_use.reset();
