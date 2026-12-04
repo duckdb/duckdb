@@ -1,0 +1,61 @@
+# name: test/sql/copy/copy_keyword_option_value.test
+# description: A keyword that is not an expression can be a COPY option value, as in Postgres' FORMAT BINARY
+# group: [copy]
+
+statement ok
+CREATE TABLE t (a INT);
+
+# BINARY is a type name keyword, so these were syntax errors. They now parse, and fail to find the format.
+statement error
+COPY t TO '{TEMP_DIR}/out.bin' (FORMAT BINARY);
+----
+Copy Function with name BINARY does not exist
+
+statement error
+COPY t FROM '{TEMP_DIR}/out.bin' (FORMAT binary, HEADER);
+----
+Copy Function with name binary does not exist
+
+# A reserved keyword is read as a word too, and 'on' casts to BOOLEAN
+statement ok
+INSERT INTO t VALUES (42);
+
+statement ok
+COPY t TO '{TEMP_DIR}/header_on.csv' (FORMAT csv, HEADER on);
+
+query I
+SELECT line FROM read_csv('{TEMP_DIR}/header_on.csv', header = false, columns = {'line': 'VARCHAR'});
+----
+a
+42
+
+statement ok
+COPY t TO '{TEMP_DIR}/header_off.csv' (FORMAT csv, HEADER off);
+
+query I
+SELECT line FROM read_csv('{TEMP_DIR}/header_off.csv', header = false, columns = {'line': 'VARCHAR'});
+----
+42
+
+statement ok
+CREATE TABLE t2 (a INT);
+
+statement ok
+COPY t2 FROM '{TEMP_DIR}/header_on.csv' (FORMAT csv, HEADER on);
+
+query I
+SELECT a FROM t2;
+----
+42
+
+statement ok
+DELETE FROM t;
+
+# Keywords that are expressions are still read as expressions
+statement ok
+COPY t TO '{TEMP_DIR}/out.csv' (FORMAT csv, HEADER false);
+
+query I
+SELECT count(*) FROM read_csv('{TEMP_DIR}/out.csv', header = false, columns = {'line': 'VARCHAR'});
+----
+0
