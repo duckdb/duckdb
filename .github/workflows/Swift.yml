@@ -70,4 +70,5 @@ jobs:
           python3 scripts/ci/retry.py -- xcrun xcodebuild test \
             -workspace tools/swift/duckdb-swift/DuckDB.xcworkspace \
             -scheme DuckDB \
+            -derivedDataPath "$RUNNER_TEMP/duckdb-swift" \
             -destination platform='${{ matrix.destination }}'
