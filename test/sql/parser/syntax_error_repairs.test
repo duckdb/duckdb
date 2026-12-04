@@ -212,7 +212,7 @@ Expected one of: "NOT", an expression
 statement error
 SELECT a FROM t GROUP BY ORDER BY a
 ----
-Expected one of: "(", "ALL", an expression
+Expected one of: "(", "ALL", "CUBE", "GROUPING", "ROLLUP", an expression
 
 # the statement ends after the keyword: it is incomplete
 statement error

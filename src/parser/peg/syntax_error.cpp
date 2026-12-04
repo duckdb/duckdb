@@ -261,14 +261,18 @@ ExpectedTokens ComputeExpectedTokens(const TokenIterator &tokens, idx_t position
 	return result;
 }
 
-//! A keyword the identifier positions here accept as an identifier is no alternative worth naming.
-bool IsRedundantKeyword(const string &keyword, const ExpectedTokens &expected, const PEGKeywordHelper &keyword_helper) {
+//! Whether a name at this position may be spelled like the keyword: the identifier positions here accept it as an
+//! identifier. The grammar still expects the keyword there, and with the keyword the statement goes on differently
+//! than with a name (OVER (PARTITION BY ...) and OVER (w ...)), so it stays an alternative: it is corrected to and
+//! listed. What follows from it is only that a word found there is more likely a name than that keyword misspelled.
+bool KeywordMayBeName(const string &keyword, const ExpectedTokens &expected, const PEGKeywordHelper &keyword_helper) {
 	return IsWordKeyword(keyword) && keyword_helper.LookupKeyword(keyword).HasAnyFlags(expected.identifier_mask);
 }
 
 //! Expected keywords that `token_text` could be a misspelling of, closest first, with their edit distance.
+//! `names_too`: with the keywords that a name here may be spelled like (see KeywordMayBeName).
 vector<std::pair<idx_t, string>> SimilarKeywords(const string &token_text, const ExpectedTokens &expected,
-                                                 const PEGKeywordHelper &keyword_helper) {
+                                                 const PEGKeywordHelper &keyword_helper, bool names_too) {
 	if (token_text.size() < 2) {
 		return {};
 	}
@@ -277,7 +281,7 @@ vector<std::pair<idx_t, string>> SimilarKeywords(const string &token_text, const
 	const idx_t max_distance = token_text.size() <= 4 ? 1 : 2;
 	vector<std::pair<idx_t, string>> scored;
 	for (auto &keyword : expected.keywords) {
-		if (!IsWordKeyword(keyword) || IsRedundantKeyword(keyword, expected, keyword_helper)) {
+		if (!IsWordKeyword(keyword) || (!names_too && KeywordMayBeName(keyword, expected, keyword_helper))) {
 			continue;
 		}
 		auto word = StringUtil::Upper(token_text);
@@ -323,7 +327,9 @@ Repair KeywordCorrectionHint(const TokenIterator &tokens, idx_t index, const Exp
 	auto expanded =
 	    expected.labels.empty() ? ExpectedTokens() : ComputeExpectedTokens(tokens, index, grammar, options, true);
 	auto &accepted = expected.labels.empty() ? expected : expanded;
-	auto candidates = SimilarKeywords(word, accepted, grammar.GetKeywordHelper());
+	// (with the keywords that a name here may be spelled like: OVER (PARTITON BY a) has a window called PARTITON or
+	// PARTITION misspelled, and only the keyword makes the statement parse)
+	auto candidates = SimilarKeywords(word, accepted, grammar.GetKeywordHelper(), true);
 	if (candidates.size() > MAX_CANDIDATES) {
 		return Repair();
 	}
@@ -331,6 +337,8 @@ Repair KeywordCorrectionHint(const TokenIterator &tokens, idx_t index, const Exp
 	// one letter from both ASC and DESC), they mean different things and the choice is left to the user.
 	// A keyword that takes the statement to its end without making it parse is no correction, but it is what an
 	// incomplete statement was about to say (WHERE x = 1 ORDR): if it is the only one, it is named as a spelling.
+	// That is not said of a keyword a name may be spelled like: nothing but the spelling speaks for the keyword then,
+	// and a word where a name fits is a name (o_comment is not COMMENT misspelled).
 	vector<string> corrections;
 	vector<string> continuations;
 	for (auto &candidate : candidates) {
@@ -341,7 +349,8 @@ Repair KeywordCorrectionHint(const TokenIterator &tokens, idx_t index, const Exp
 			continue;
 		}
 		auto &stop = corrected[MinValue<idx_t>(furthest, corrected.size() - 1)];
-		if (IsEndOfInput(stop) || stop.type == TokenType::TERMINATOR) {
+		if ((IsEndOfInput(stop) || stop.type == TokenType::TERMINATOR) &&
+		    !KeywordMayBeName(candidate.second, accepted, grammar.GetKeywordHelper())) {
 			continuations.push_back(candidate.second);
 		}
 	}
@@ -362,8 +371,7 @@ Repair KeywordCorrectionHint(const TokenIterator &tokens, idx_t index, const Exp
 		// is one letter away, FIRST starts with the F), and both are listed.
 		idx_t tried = 0;
 		for (auto &keyword : accepted.keywords) {
-			if (!IsWordKeyword(keyword) || !StringUtil::CIEquals(keyword.substr(0, 1), word.substr(0, 1)) ||
-			    IsRedundantKeyword(keyword, accepted, grammar.GetKeywordHelper())) {
+			if (!IsWordKeyword(keyword) || !StringUtil::CIEquals(keyword.substr(0, 1), word.substr(0, 1))) {
 				continue;
 			}
 			if (StringUtil::DamerauLevenshteinDistance(StringUtil::Upper(word), keyword) > 2) {
@@ -933,18 +941,26 @@ string ExpectedList(const ExpectedTokens &expected, const PEGKeywordHelper &keyw
 	// Long lists (e.g. every operator that can follow an expression) tell the user nothing: this bounds what is
 	// displayed, and a longer list is left out. Nothing is concluded from it.
 	static constexpr idx_t MAX_EXPECTED = 8;
+	// Every keyword is listed if the list stays short. If it does not, the keywords that a name at this position may
+	// be spelled like are left out first: "an identifier" stands for them (the type keywords where a type name fits).
 	vector<string> items;
-	for (auto &keyword : expected.keywords) {
-		if (IsRedundantKeyword(keyword, expected, keyword_helper)) {
-			continue;
+	for (auto with_names : {true, false}) {
+		items.clear();
+		for (auto &keyword : expected.keywords) {
+			if (!with_names && KeywordMayBeName(keyword, expected, keyword_helper)) {
+				continue;
+			}
+			items.push_back("\"" + keyword + "\"");
 		}
-		items.push_back("\"" + keyword + "\"");
-	}
-	for (auto &label : expected.labels) {
-		items.push_back(label);
-	}
-	for (auto &category : expected.categories) {
-		items.push_back(category);
+		for (auto &label : expected.labels) {
+			items.push_back(label);
+		}
+		for (auto &category : expected.categories) {
+			items.push_back(category);
+		}
+		if (items.size() <= MAX_EXPECTED) {
+			break;
+		}
 	}
 	if (items.size() > MAX_EXPECTED) {
 		// too many literal alternatives - only a sub-grammar label summarises the position well enough
@@ -2850,7 +2866,7 @@ Repair KeywordChoiceHint(const TokenIterator &tokens, idx_t index, const Expecte
 	}
 	auto previous_expected = ComputeExpectedTokens(tokens, index - 1, grammar, options);
 	if (previous_expected.AcceptsIdentifiers() &&
-	    IsRedundantKeyword(StringUtil::Upper(previous.text), previous_expected, keyword_helper)) {
+	    KeywordMayBeName(StringUtil::Upper(previous.text), previous_expected, keyword_helper)) {
 		return Repair();
 	}
 	// the two are alternatives if the grammar takes the failing keyword where the one in front of it stands

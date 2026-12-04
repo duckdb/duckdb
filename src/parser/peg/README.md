@@ -458,7 +458,10 @@ Hints are tried in this order:
 6. a comma that makes the statement parse behind a word that may be an alias (`SELECT a b c`): the comma is named,
    without a suggested statement,
 7. the list of what the grammar expected, if it is short; at the end of the input, that the statement is incomplete
-   and which bracket is still open.
+   and which bracket is still open. A keyword that a name at that position may be spelled like is listed with the
+   others (`SELECT sum(a) OVER (BY b) FROM t`: `Expected one of: ")", "GROUPS", "ORDER", "PARTITION", "RANGE",
+   "ROWS", an identifier`); if the list is too long with those keywords, it is given without them (`Expected a type`
+   and not every keyword that names a type).
 
 A recovery rule provides the hint line of the syntax error and its location, and its name is added to the extra info
 of the error as `recovery_rule`.
@@ -503,7 +506,11 @@ of them lists SQL keywords:
 - **A misspelled keyword**: a word that is no keyword is corrected to a keyword that is spelled like it only if
   that is the one such keyword that makes the statement parse (`ORDR BY`). If several do, they are listed and none
   is chosen (`NULLS FAST`: `"LAST" and "FIRST" are spelled alike`). A keyword of two letters has to start like the
-  word or be the word with its letters swapped (`XOR` is not `OR`).
+  word or be the word with its letters swapped (`XOR` is not `OR`). Where a name fits as well, the keywords that a
+  name may be spelled like are corrected to like the others (`OVER (PARTITON BY a)` has a window called `PARTITON`
+  or `PARTITION` misspelled, and only the keyword makes the statement parse). A statement that is cut off behind
+  the word does not parse either way: the word is then taken for the name it may be, and no keyword is called
+  spelled alike.
 - **Words run together** are split (`GROUPBY`, `LIMIT10`) if exactly one split parses, and two words that spell a
   keyword are joined (`GR OUP BY`) unless the statement parses with a comma between them (`SELECT a un ion FROM t`:
   two names, or `UNION`).

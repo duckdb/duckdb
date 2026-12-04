@@ -377,3 +377,83 @@ SELECT 'ééé',
   '日本', (1
 ----
 The "(" at line 2, column 9 is not closed
+
+# A keyword that a name may be spelled like is still a keyword the grammar expects: where a window definition starts,
+# a name (the window it extends) fits, and so do PARTITION, ORDER and the units of a frame. They are listed
+
+statement error
+SELECT sum(b) OVER (BY a) FROM t
+----
+<REGEX>:(?s).*syntax error at or near "BY"\nExpected one of: "\)", "GROUPS", "ORDER", "PARTITION", "RANGE", "ROWS", an identifier\n\nLINE 1:.*
+
+statement error
+SELECT sum(b) OVER (
+----
+<REGEX>:(?s).*syntax error at end of input\nThe statement is incomplete. Expected one of: "\)", "GROUPS", "ORDER", "PARTITION", "RANGE", "ROWS", an identifier. The "\(" at line 1, column 20 is not closed\n\nLINE 1:.*
+
+statement error
+CREATE TABLE (a INTEGER)
+----
+<REGEX>:(?s).*syntax error at or near "\("\nExpected one of: "IF", a catalog name, a schema name, an identifier\n\nLINE 1:.*
+
+statement error
+SELECT a FROM t GROUP BY
+----
+<REGEX>:(?s).*syntax error at end of input\nThe statement is incomplete. Expected one of: "\(", "ALL", "CUBE", "GROUPING", "ROLLUP", an expression\n\nLINE 1:.*
+
+# a list that would be too long with them is given without them, as before: the names of types are keywords
+
+statement error
+SELECT CAST(a AS ) FROM t
+----
+<REGEX>:(?s).*syntax error at or near "\)"\nExpected a type\n\nLINE 1:.*
+
+# and a word that was read as a name there is corrected to such a keyword if that is the one spelling that makes the
+# statement parse
+
+statement error
+SELECT sum(b) OVER (PARTITON BY a) FROM t
+----
+<REGEX>:(?s).*syntax error at or near "PARTITON"\nDid you mean "PARTITION"\?\n\nLINE 1:.*
+
+statement error
+SELECT a FROM t WINDOW w AS (RANG BETWEEN 1 PRECEDING AND CURRENT ROW)
+----
+<REGEX>:(?s).*syntax error at or near "RANG"\nDid you mean "RANGE"\?\n\nLINE 1:.*
+
+statement error
+SELECT sum(b) OVER (ORDER BY a ROWS BETWEEN CURENT ROW AND 1 FOLLOWING) FROM t
+----
+<REGEX>:(?s).*syntax error at or near "CURENT"\nDid you mean "CURRENT"\?\n\nLINE 1:.*
+
+statement error
+SELECT d + INTERVL 1 DAY FROM t
+----
+<REGEX>:(?s).*syntax error at or near "INTERVL"\nDid you mean "INTERVAL"\?\n\nLINE 1:.*
+
+statement error
+WITH RECURSVE r AS (SELECT 1) SELECT * FROM r
+----
+<REGEX>:(?s).*syntax error at or near "RECURSVE"\nDid you mean "RECURSIVE"\?\n\nLINE 1:.*
+
+# A word where a name fits is a name unless the statement parses with the keyword: in a statement that is cut off
+# behind it nothing but the spelling speaks for the keyword, and the word is not called one that is misspelled
+
+statement error
+SELECT sum(b) OVER (partiton
+----
+<REGEX>:(?s).*syntax error at end of input\nThe statement is incomplete. Expected one of: "\)", "GROUPS", "ORDER", "PARTITION", "RANGE", "ROWS". The "\(" at line 1, column 20 is not closed\n\nLINE 1:.*
+
+# a window with the name that is written exists, or does not: the statement parses, and the parser has no hint
+
+statement error
+SELECT sum(b) OVER (partiton ORDER BY a) FROM t
+----
+<REGEX>:(?s).*window "partiton" does not exist.*
+
+# a keyword that is no name where it stands is named as before in a statement that is cut off
+
+statement error
+SELECT a FROM t1 JOIN t2 USING (a) PIVT
+----
+<REGEX>:(?s).*syntax error at or near "PIVT"\n"PIVT" is not a keyword here; "PIVOT" is spelled alike\n\nLINE 1:.*
