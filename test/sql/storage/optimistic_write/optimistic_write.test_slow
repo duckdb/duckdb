@@ -69,7 +69,8 @@ CHECKPOINT;
 
 endloop
 
-# Ensure that the blocks don't grow between iterations.
+# Ensure that the blocks don't grow between iterations, with a small allowance for relocated
+# metadata, whose block count alternates between checkpoints.
 
 query I
 WITH tbl(w) AS (
@@ -79,7 +80,7 @@ WITH tbl(w) AS (
 	 ) AS w
 	FROM total_blocks_tbl
 	LIMIT 19)
-SELECT list_filter(LIST(w), lambda x: x.total_blocks * 2.5 < x.sum) FROM tbl;
+SELECT list_filter(LIST(w), lambda x: x.total_blocks * 2.5 + 6 < x.sum) FROM tbl;
 ----
 []
 
@@ -88,7 +89,7 @@ SELECT list_filter(LIST(w), lambda x: x.total_blocks * 2.5 < x.sum) FROM tbl;
 query I
 WITH tbl(l) AS (
 	SELECT LIST(total_blocks) AS l FROM total_blocks_tbl)
-SELECT list_sum(l) < (list_count(l) * l[3] + 2 * l[3]) FROM tbl;
+SELECT list_sum(l) < (list_count(l) * (l[3] + 1) + 2 * l[3]) FROM tbl;
 ----
 true
 
