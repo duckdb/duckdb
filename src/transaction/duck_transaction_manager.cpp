@@ -421,7 +421,7 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 	auto &transaction = transaction_p.Cast<DuckTransaction>();
 	// flush the transaction-local blocks of bulk appends before taking any commit locks (see PreFlushOptimisticBlocks)
 	ErrorData error = transaction.PreFlushOptimisticBlocks(context, db);
-	unique_ptr<LocalStorage> local_storage;
+	LocalStorage::TableStorageMap retired_local_storage;
 	unique_lock<mutex> t_lock(transaction_lock);
 	if (!db.IsSystem() && !db.IsTemporary()) {
 		if (transaction.ChangesMade()) {
@@ -518,14 +518,13 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 		} else {
 			info.active_transactions = ActiveTransactionState::NO_OTHER_TRANSACTIONS;
 		}
-		error = transaction.Commit(context, db, info, commit_state.get());
+		error = transaction.Commit(context, db, info, std::move(commit_state));
 	}
 
 	if (error.HasError()) {
 		DUCKDB_LOG(context, TransactionLogType, db, "Rollback (after failed commit)", info.commit_id);
 
 		// COMMIT not successful: ROLLBACK.
-		commit_state.reset();
 		checkpoint_decision = CheckpointDecision(error.Message());
 		transaction.commit_id = 0;
 
@@ -568,8 +567,8 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 	bool store_transaction = undo_properties.has_updates || info.has_index_deletes ||
 	                         undo_properties.has_catalog_changes || error.HasError();
 
-	// take local storage before RemoveTransaction may destroy the transaction, and free it unlocked
-	local_storage = transaction.TakeLocalStorage();
+	// take retired local storage before RemoveTransaction may destroy the transaction, and free it unlocked
+	retired_local_storage = transaction.GetLocalStorage().TakeRetiredStorage();
 
 	if (!commit_wal) {
 		// Remove the transaction from the list of active transactions and gather cleanup information.
@@ -585,8 +584,6 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 	if (!skip_wal_write_due_to_checkpoint && held_commit_lock.owns_lock()) {
 		held_commit_lock.unlock();
 	}
-	local_storage.reset();
-	commit_state.reset();
 
 	if (commit_wal) {
 		// make the commit durable before acknowledging it; one fsync can cover many commits
@@ -643,6 +640,7 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 	// now perform a checkpoint if (1) we are able to checkpoint, and (2) the WAL has reached sufficient size to
 	// checkpoint
 	if (checkpoint_decision.can_checkpoint) {
+		retired_local_storage.clear();
 		if (!lock || lock->GetType() != StorageLockType::EXCLUSIVE) {
 			throw InternalException("Checkpointing requires an exclusive lock to be held");
 		}
@@ -673,17 +671,17 @@ void DuckTransactionManager::RollbackTransaction(ClientContext &, Transaction &t
 	DUCKDB_LOG(db.GetDatabase(), TransactionLogType, db, "Rollback", transaction.GetTransactionId());
 
 	ErrorData error;
-	unique_ptr<LocalStorage> local_storage;
+	LocalStorage::TableStorageMap retired_local_storage;
 	{
 		// Obtain the transaction lock and roll back.
 		lock_guard<mutex> t_lock(transaction_lock);
 		error = transaction.Rollback();
-		local_storage = transaction.TakeLocalStorage();
+		retired_local_storage = transaction.GetLocalStorage().TakeRetiredStorage();
 
 		// Remove the transaction from the list of active transactions and gather cleanup information.
 		QueueCleanup(RemoveTransaction(transaction, CreateCleanupInfo()));
 	}
-	local_storage.reset();
+	retired_local_storage.clear();
 
 	CleanupTransactions();
 

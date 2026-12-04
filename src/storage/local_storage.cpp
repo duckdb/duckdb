@@ -646,7 +646,7 @@ OptimisticDataWriter &LocalStorage::GetOptimisticWriter(Context &context, DataTa
 }
 
 bool LocalStorage::ChangesMade() noexcept {
-	return !finalized && !table_manager.IsEmpty();
+	return !table_manager.IsEmpty();
 }
 
 bool LocalStorage::Find(DataTable &table) {
@@ -654,7 +654,7 @@ bool LocalStorage::Find(DataTable &table) {
 }
 
 idx_t LocalStorage::EstimatedSize() {
-	return finalized ? 0 : table_manager.EstimatedSize();
+	return table_manager.EstimatedSize();
 }
 
 idx_t LocalStorage::Delete(Context &context, DataTable &table, DuckTableEntry &table_entry, Vector &row_ids,
@@ -801,24 +801,36 @@ void LocalStorage::FlushBulkAppendBlocksAndSync(Context &context, AttachedDataba
 }
 
 void LocalStorage::Commit(Context &context, optional_ptr<StorageCommitState> commit_state) {
-	if (finalized) {
+	auto table_storage = table_manager.MoveEntries();
+	if (table_storage.empty()) {
 		return;
 	}
-	finalized = true;
-	// Entries remain in table_manager so they are destroyed with LocalStorage after commit locks are released.
-	for (auto &entry : table_manager.GetTableStorage()) {
-		auto storage = entry.second.get();
-		D_ASSERT(RefersToSameObject(entry.first, storage->table_ref));
-		Flush(context, storage->table_ref, *storage, commit_state);
+	D_ASSERT(retired_storage.empty());
+	retired_storage = std::move(table_storage);
+	for (auto it = retired_storage.begin(); it != retired_storage.end(); ++it) {
+		auto storage = it->second.get();
+		D_ASSERT(RefersToSameObject(it->first, storage->table_ref));
+		try {
+			Flush(context, storage->table_ref, *storage, commit_state);
+		} catch (...) {
+			for (++it; it != retired_storage.end(); ++it) {
+				if (it->second) {
+					it->second->Rollback();
+				}
+			}
+			throw;
+		}
 	}
 }
 
 void LocalStorage::Rollback() {
-	if (finalized) {
+	auto table_storage = table_manager.MoveEntries();
+	if (table_storage.empty()) {
 		return;
 	}
-	finalized = true;
-	for (auto &entry : table_manager.GetTableStorage()) {
+	D_ASSERT(retired_storage.empty());
+	retired_storage = std::move(table_storage);
+	for (auto &entry : retired_storage) {
 		auto storage = entry.second.get();
 		if (!storage) {
 			continue;
