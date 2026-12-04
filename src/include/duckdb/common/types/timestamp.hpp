@@ -82,6 +82,10 @@ public:
 
 	DUCKDB_API static dtime_t GetTime(timestamp_t timestamp);
 	DUCKDB_API static dtime_ns_t GetTimeNs(timestamp_ns_t timestamp);
+	//! Convert a nanosecond timestamp to microseconds, rounding towards negative infinity (unlike the
+	//! precision-lowering cast, which rounds to nearest). Use this when extracting a date, a time of day or a truncated
+	//! value, so that a timestamp just before midnight does not carry into the next day. Infinite values are preserved.
+	DUCKDB_API static timestamp_t FloorToMicros(timestamp_ns_t timestamp);
 	//! whole * unit + part for a part in [0, unit], also when only the sum fits in an int64_t, as on the first
 	//! partial day or millisecond of the range
 	DUCKDB_API static bool TryCombineUnits(int64_t whole, int64_t part, int64_t unit, int64_t &result);
