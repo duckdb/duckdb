@@ -364,31 +364,57 @@ bool TableFunctionFileReader::TryInitializeScan(ClientContext &context, GlobalTa
 	return true;
 }
 
-bool TableFunctionFileReader::InputPending(ClientContext &context, GlobalTableFunctionState &gstate) {
-	if (exhausted || !settings.input_pending || !settings.read_input) {
-		return false;
+ScanClaimResult TableFunctionFileReader::TryClaimScan(ClientContext &context, GlobalTableFunctionState &gstate,
+                                                      LocalTableFunctionState &lstate_p, PendingInput &pending) {
+	if (!settings.try_claim_batch) {
+		return TryInitializeScan(context, gstate, lstate_p) ? ScanClaimResult::CLAIMED : ScanClaimResult::EXHAUSTED;
 	}
-	// as in TryInitializeScan: the initial reader obtained during binding is never prepared
-	SetScanState(gstate);
-	InitializeFunctionState(context);
-	TableFunctionInput input(bind_data.get(), nullptr, global_state.get());
-	return settings.input_pending(context, input);
+	if (exhausted) {
+		return ScanClaimResult::EXHAUSTED;
+	}
+	if (!function.init_local) {
+		throw InternalException("A table function that claims batches with pending input needs a local state");
+	}
+	// The global state exists: SetInputListener is called before any batch is claimed
+	D_ASSERT(global_state);
+	auto &lstate = lstate_p.Cast<TableFunctionMultiFileLocalState>();
+	lstate.batch_metrics_collected = false;
+	if (lstate.reader.get() != this && !(settings.reuses_local_state && lstate.local_state)) {
+		// we are moving to a new file - see TryInitializeScan
+		TableFunctionFileInitInput file_input;
+		auto init_input = GetInitInput(file_input);
+		ExecutionContext execution_context(context, lstate.thread_context, nullptr);
+		lstate.local_state = function.init_local(execution_context, init_input, global_state.get());
+	}
+	lstate.reader = shared_from_this();
+	TableFunctionInput input(bind_data.get(), lstate.local_state.get(), global_state.get());
+	pending = PendingInput();
+	const auto result = settings.try_claim_batch(context, input, pending);
+	if (result == ScanClaimResult::PENDING && pending.charge == 0) {
+		throw InternalException("Table function %s reported pending input without a charge", function.name);
+	}
+	return result;
 }
 
-bool TableFunctionFileReader::ReadInput(ClientContext &context, GlobalTableFunctionState &) {
+bool TableFunctionFileReader::ReadInput(ClientContext &context, GlobalTableFunctionState &,
+                                        const PendingInput &pending) {
 	if (!settings.read_input || !global_state) {
 		return true;
 	}
 	TableFunctionInput input(bind_data.get(), nullptr, global_state.get());
-	return settings.read_input(context, input);
+	return settings.read_input(context, input, pending);
 }
 
-idx_t TableFunctionFileReader::InputReadSize(ClientContext &context, GlobalTableFunctionState &) {
-	if (!settings.input_read_size) {
-		return 0;
+void TableFunctionFileReader::SetInputListener(ClientContext &context, GlobalTableFunctionState &gstate,
+                                               weak_ptr<InputListener> listener) {
+	if (!settings.set_input_listener) {
+		return;
 	}
+	// as in PrepareReader: the initial reader obtained during binding is never prepared
+	SetScanState(gstate);
+	InitializeFunctionState(context);
 	TableFunctionInput input(bind_data.get(), nullptr, global_state.get());
-	return settings.input_read_size(context, input);
+	settings.set_input_listener(context, input, std::move(listener));
 }
 
 void TableFunctionFileReader::PrepareScan(ClientContext &context, GlobalTableFunctionState &,
@@ -728,7 +754,8 @@ unique_ptr<LocalTableFunctionState> TableFunctionMultiFileWrapper::InitializeLoc
 }
 
 bool TableFunctionMultiFileWrapper::SupportsPendingInput(const MultiFileBindData &bind_data) const {
-	return settings.claim_batch && settings.input_pending && settings.read_input;
+	// CreateFunction rejects a function that implements part of it
+	return settings.try_claim_batch;
 }
 
 MultiFileReadAhead TableFunctionMultiFileWrapper::GetReadAheadType(const MultiFileBindData &bind_data) const {
@@ -977,6 +1004,16 @@ TableFunction TableFunctionMultiFileWrapper::CreateFunction(TableFunction single
 		throw InternalException("Only table functions taking a single file - an ANY file or a VARCHAR file path - can "
 		                        "be wrapped in a multi file function, %s does not",
 		                        single_file_function.name);
+	}
+	if (settings.try_claim_batch || settings.read_input || settings.set_input_listener) {
+		// The whole capability or none of it. Pending input that nothing reads, or that is read without anyone being
+		// told, leaves the scan waiting for it
+		if (!settings.try_claim_batch || !settings.read_input || !settings.set_input_listener ||
+		    !settings.claim_batch || !single_file_function.init_local) {
+			throw InternalException("Table function %s reports pending input: it has to implement try_claim_batch, "
+			                        "read_input and set_input_listener next to claim_batch, and have a local state",
+			                        single_file_function.name);
+		}
 	}
 	if (settings.reader_type.empty()) {
 		settings.reader_type = name.GetIdentifierName();

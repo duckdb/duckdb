@@ -13,6 +13,7 @@
 #include "duckdb/common/condition_variable.hpp"
 #include "duckdb/common/multi_file/multi_file_options.hpp"
 #include "duckdb/common/multi_file/base_file_reader.hpp"
+#include "duckdb/common/multi_file/multi_file_input_state.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
 #include "duckdb/common/windows_undefs.hpp"
 #include "duckdb/execution/expression_executor.hpp"
@@ -142,6 +143,13 @@ struct MultiFileReaderData {
 	weak_ptr<BaseFileReader> closed_reader;
 	//! Flag to indicate the file is being opened
 	MultiFileFileState file_state;
+	//! For a scan with an input state: whether the reader was prepared and reports the input that is read
+	bool input_prepared = false;
+	//! The admission of this file to read input ahead of its scans, taken when it first waits for input and held
+	//! until the file is closed and the last scan that was handed out for it is done
+	shared_ptr<MultiFileInputPermit> input_permit;
+	//! The scans that were handed out for this file and are not done
+	idx_t unfinished_jobs = 0;
 	//! Mutexes to wait for the file when it is being opened
 	unique_ptr<mutex> file_mutex;
 	//! Options for opening the file
@@ -198,18 +206,10 @@ struct MultiFileGlobalState : public GlobalTableFunctionState {
 
 	idx_t batch_index = 0;
 
-	//! The number of files that hand out scans at once, counted from file_index. More than one only when the order
-	//! of the scan does not matter and the readers report input they wait for, see BaseFileReader::InputPending:
-	//! such a file does not hold up the ones behind it while its input is read
-	idx_t concurrent_files = 1;
-	//! The most files concurrent_files is raised to, 0 when the scan reads its files one after the other
-	idx_t max_concurrent_files = 0;
-	//! Reserves the memory of the input that is read ahead of the scans, which sets concurrent_files
-	unique_ptr<ManagedAsyncMemoryGovernor> input_memory;
-	//! Signalled when input of a file was read, or a file was opened. Guarded by the lock
-	condition_variable input_progress;
-	//! Counts these signals, so that one sent before a thread waits is not lost
-	idx_t input_progress_epoch = 0;
+	//! Set for a scan whose order does not matter and whose readers report input they wait for, see PendingInput.
+	//! Such a file does not hold up the files behind it while its input is read: the scan hands out the scans of
+	//! several files at once. Admits the files that read input ahead of their scans and wakes the scans that wait
+	shared_ptr<MultiFileInputState> input_state;
 
 	idx_t max_threads = 1;
 	vector<idx_t> projection_ids;
@@ -254,7 +254,8 @@ enum class MultiFileDecodeResult : uint8_t {
 enum class MultiFileClaimResult : uint8_t {
 	CLAIMED,   //! the current file's next unit of work (e.g. a parquet row group)
 	EXHAUSTED, //! the scan is exhausted
-	WAIT_OPEN  //! the current file is still being opened
+	WAIT_OPEN, //! the current file is still being opened
+	PARKED     //! nothing to scan before input was read: the scan task was parked until then
 };
 
 //! A single, independently schedulable unit of scan work (e.g. one Parquet row group of one file)

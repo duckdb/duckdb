@@ -12,6 +12,8 @@
 #include "duckdb/execution/operator/csv_scanner/csv_file_handle.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_reader_options.hpp"
 
+#include "duckdb/common/multi_file/pending_input.hpp"
+
 namespace duckdb {
 class CSVBuffer;
 class CSVStateMachine;
@@ -57,9 +59,14 @@ public:
 	}
 	//! Reads this buffer of a file that is read front to back when it is the one behind the buffers read so far,
 	//! without holding the lock of the buffer manager while it does. Does nothing when the buffer was read
-	//! meanwhile. Returns false when another thread is reading the file at the moment
-	virtual bool ReadAhead(const idx_t buffer_idx) {
+	//! meanwhile, or when scan_generation is not the scan that was started last. Returns false when another thread
+	//! is reading the file at the moment
+	virtual bool ReadAhead(const idx_t buffer_idx, const idx_t scan_generation) {
 		return true;
+	}
+	//! Tells the listener whenever a buffer of a file that is read front to back was read, whoever asked for it,
+	//! until the next scan of the file starts
+	virtual void SetReadListener(weak_ptr<InputListener> listener) {
 	}
 	//! If this buffer manager is done. In the context of a buffer manager it means that it read all buffers at least
 	//! once.
