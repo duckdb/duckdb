@@ -1,0 +1,329 @@
+# name: test/sql/copy/csv/test_few_compressed_files.test
+# description: Compressed CSV files of a scan with about as many files as threads are read one file per thread
+# group: [csv]
+
+# 3 files with 2 threads: below the file count at which every CSV file is read by a single thread anyway
+statement ok
+SET threads=2
+
+statement ok
+COPY (SELECT i, md5(i::VARCHAR) AS h FROM range(0, 100000) t(i)) TO '{TEST_DIR}/few_0.csv.gz' (COMPRESSION gzip)
+
+statement ok
+COPY (SELECT i, md5(i::VARCHAR) AS h FROM range(100000, 200000) t(i)) TO '{TEST_DIR}/few_1.csv.gz' (COMPRESSION gzip)
+
+statement ok
+COPY (SELECT i, md5(i::VARCHAR) AS h FROM range(200000, 300000) t(i)) TO '{TEST_DIR}/few_2.csv.gz' (COMPRESSION gzip)
+
+statement ok
+COPY (SELECT i, md5(i::VARCHAR) AS h FROM range(100000, 200000) t(i)) TO '{TEST_DIR}/few_1.csv'
+
+query II
+SELECT count(*), sum(i)
+FROM read_csv(['{TEST_DIR}/few_0.csv.gz', '{TEST_DIR}/few_1.csv.gz', '{TEST_DIR}/few_2.csv.gz'])
+----
+300000	44999850000
+
+# every row is read as it was written
+query I
+SELECT count(*) FROM (
+	FROM read_csv(['{TEST_DIR}/few_0.csv.gz', '{TEST_DIR}/few_1.csv.gz', '{TEST_DIR}/few_2.csv.gz'], buffer_size=100000)
+	EXCEPT ALL
+	SELECT i, md5(i::VARCHAR) FROM range(300000) t(i)
+)
+----
+0
+
+# several buffers per file
+query II
+SELECT count(*), sum(i)
+FROM read_csv(['{TEST_DIR}/few_0.csv.gz', '{TEST_DIR}/few_1.csv.gz', '{TEST_DIR}/few_2.csv.gz'], buffer_size=100000)
+----
+300000	44999850000
+
+# a compressed file is read by one thread, an uncompressed file of the same scan is still split
+query II
+SELECT count(*), sum(i)
+FROM read_csv(['{TEST_DIR}/few_0.csv.gz', '{TEST_DIR}/few_1.csv', '{TEST_DIR}/few_2.csv.gz'], buffer_size=100000)
+----
+300000	44999850000
+
+query III
+SELECT parse_filename(filename), count(*), sum(i)
+FROM read_csv(['{TEST_DIR}/few_0.csv.gz', '{TEST_DIR}/few_1.csv', '{TEST_DIR}/few_2.csv.gz'], filename=true)
+GROUP BY ALL ORDER BY ALL
+----
+few_0.csv.gz	100000	4999950000
+few_1.csv	100000	14999950000
+few_2.csv.gz	100000	24999950000
+
+# the rows keep the order of the files and of the rows within them
+statement ok
+CREATE TABLE ordered AS
+FROM read_csv(['{TEST_DIR}/few_0.csv.gz', '{TEST_DIR}/few_1.csv.gz', '{TEST_DIR}/few_2.csv.gz'], buffer_size=100000)
+
+query II
+SELECT count(*), count(*) FILTER (i <> rowid) FROM ordered
+----
+300000	0
+
+# without auto detection the files are only opened when they are scanned
+query II
+SELECT count(*), sum(i)
+FROM read_csv(['{TEST_DIR}/few_0.csv.gz', '{TEST_DIR}/few_1.csv.gz', '{TEST_DIR}/few_2.csv.gz'],
+              auto_detect=false, header=true, columns={'i': 'BIGINT', 'h': 'VARCHAR'})
+----
+300000	44999850000
+
+query II
+SELECT count(*), sum(i)
+FROM read_csv(['{TEST_DIR}/few_0.csv.gz', '{TEST_DIR}/few_1.csv.gz', '{TEST_DIR}/few_2.csv.gz'], parallel=false)
+----
+300000	44999850000
+
+# a single compressed file
+query II
+SELECT count(*), sum(i) FROM read_csv('{TEST_DIR}/few_2.csv.gz', buffer_size=100000)
+----
+100000	24999950000
+
+# an error in the second file is reported with its line
+statement ok
+COPY (SELECT CASE WHEN i = 150000 THEN 'oops' ELSE i::VARCHAR END AS i, md5(i::VARCHAR) AS h
+      FROM range(100000, 200000) t(i)) TO '{TEST_DIR}/few_broken.csv.gz' (COMPRESSION gzip)
+
+statement error
+SELECT count(*), sum(i)
+FROM read_csv(['{TEST_DIR}/few_0.csv.gz', '{TEST_DIR}/few_broken.csv.gz', '{TEST_DIR}/few_2.csv.gz'],
+              columns={'i': 'BIGINT', 'h': 'VARCHAR'}, header=true)
+----
+CSV Error on Line: 50002
+
+query II
+SELECT count(*), sum(i)
+FROM read_csv(['{TEST_DIR}/few_0.csv.gz', '{TEST_DIR}/few_broken.csv.gz', '{TEST_DIR}/few_2.csv.gz'],
+              columns={'i': 'BIGINT', 'h': 'VARCHAR'}, header=true, ignore_errors=true)
+----
+299999	44999700000
+
+query II
+SELECT count(*), sum(i)
+FROM read_csv(['{TEST_DIR}/few_0.csv.gz', '{TEST_DIR}/few_broken.csv.gz', '{TEST_DIR}/few_2.csv.gz'],
+              columns={'i': 'BIGINT', 'h': 'VARCHAR'}, header=true, store_rejects=true)
+----
+299999	44999700000
+
+query IIII
+SELECT parse_filename(s.file_path), e.line, e.column_name, e.error_type
+FROM reject_errors e JOIN reject_scans s USING (scan_id, file_id)
+----
+few_broken.csv.gz	50002	i	CAST
+
+# the uncompressed file comes first
+query II
+SELECT count(*), sum(i)
+FROM read_csv(['{TEST_DIR}/few_1.csv', '{TEST_DIR}/few_0.csv.gz', '{TEST_DIR}/few_2.csv.gz'], buffer_size=100000)
+----
+300000	44999850000
+
+# the error is on a line that is far into the file, with many buffers before it
+statement error
+SELECT count(*), sum(i)
+FROM read_csv(['{TEST_DIR}/few_0.csv.gz', '{TEST_DIR}/few_broken.csv.gz', '{TEST_DIR}/few_2.csv.gz'],
+              columns={'i': 'BIGINT', 'h': 'VARCHAR'}, header=true, buffer_size=100000)
+----
+CSV Error on Line: 50002
+
+query II
+SELECT count(*), sum(i)
+FROM read_csv(['{TEST_DIR}/few_0.csv.gz', '{TEST_DIR}/few_broken.csv.gz', '{TEST_DIR}/few_2.csv.gz'],
+              columns={'i': 'BIGINT', 'h': 'VARCHAR'}, header=true, buffer_size=100000,
+              store_rejects=true, rejects_table='rejects_small', rejects_scan='scans_small')
+----
+299999	44999700000
+
+query IIIII
+SELECT parse_filename(s.file_path), e.line, e.column_name, e.error_type, e.csv_line
+FROM rejects_small e JOIN scans_small s USING (scan_id, file_id)
+----
+few_broken.csv.gz	50002	i	CAST	oops,4abbedd62b6f1a99d4153bcb3f691b96
+
+# files with different columns
+statement ok
+COPY (SELECT i, i + 1 AS extra FROM range(1000) t(i)) TO '{TEST_DIR}/few_union.csv.gz' (COMPRESSION gzip)
+
+query III
+SELECT count(*), count(h), sum(extra)
+FROM read_csv(['{TEST_DIR}/few_0.csv.gz', '{TEST_DIR}/few_union.csv.gz', '{TEST_DIR}/few_2.csv.gz'],
+              union_by_name=true)
+----
+201000	200000	500500
+
+# files in another encoding are read front to back as well
+query I
+SELECT count(*)
+FROM read_csv(['{DATA_DIR}/csv/encodings/all_utf16.csv', '{DATA_DIR}/csv/encodings/all_utf16.csv',
+               '{DATA_DIR}/csv/encodings/all_utf16.csv'],
+              encoding='utf-16', header=0, quote='', auto_detect=false, columns={'a': 'VARCHAR'}, delim='')
+----
+190467
+
+# A quoted new line with null_padding is only supported when a file is read by one thread, which tells us how the
+# files of a scan are read
+statement ok
+COPY (SELECT i, 'a' || chr(10) || 'b' AS s FROM range(0, 1000) t(i)) TO '{TEST_DIR}/quoted_0.csv.gz' (COMPRESSION gzip)
+
+statement ok
+COPY (SELECT i, 'a' || chr(10) || 'b' AS s FROM range(1000, 2000) t(i)) TO '{TEST_DIR}/quoted_1.csv.gz' (COMPRESSION gzip)
+
+statement ok
+COPY (SELECT i, 'a' || chr(10) || 'b' AS s FROM range(2000, 3000) t(i)) TO '{TEST_DIR}/quoted_2.csv.gz' (COMPRESSION gzip)
+
+statement ok
+COPY (SELECT i, 'a' || chr(10) || 'b' AS s FROM range(1000, 2000) t(i)) TO '{TEST_DIR}/quoted_1.csv'
+
+statement ok
+COPY (SELECT i, 'a' || chr(10) || 'b' AS s FROM range(100000) t(i)) TO '{TEST_DIR}/quoted_big.csv.gz' (COMPRESSION gzip)
+
+# as many compressed files as threads, or more: one thread each
+query III
+SELECT count(*), sum(i), count(DISTINCT s)
+FROM read_csv(['{TEST_DIR}/quoted_0.csv.gz', '{TEST_DIR}/quoted_1.csv.gz', '{TEST_DIR}/quoted_2.csv.gz'],
+              null_padding=true)
+----
+3000	4498500	1
+
+query III
+SELECT count(*), sum(i), count(DISTINCT s)
+FROM read_csv(['{TEST_DIR}/quoted_0.csv.gz', '{TEST_DIR}/quoted_1.csv.gz'], null_padding=true)
+----
+2000	1999000	1
+
+# at exactly twice as many files as threads
+statement ok
+SET threads=1
+
+query III
+SELECT count(*), sum(i), count(DISTINCT s)
+FROM read_csv(['{TEST_DIR}/quoted_0.csv.gz', '{TEST_DIR}/quoted_1.csv.gz'], null_padding=true)
+----
+2000	1999000	1
+
+# fewer files than threads: reading them one per thread would leave threads idle, so they are split
+statement ok
+SET threads=4
+
+statement error
+SELECT count(*)
+FROM read_csv(['{TEST_DIR}/quoted_0.csv.gz', '{TEST_DIR}/quoted_1.csv.gz', '{TEST_DIR}/quoted_2.csv.gz'],
+              null_padding=true)
+----
+The parallel scanner does not support null_padding in conjunction with quoted new lines
+
+statement ok
+SET threads=3
+
+query III
+SELECT count(*), sum(i), count(DISTINCT s)
+FROM read_csv(['{TEST_DIR}/quoted_0.csv.gz', '{TEST_DIR}/quoted_1.csv.gz', '{TEST_DIR}/quoted_2.csv.gz'],
+              null_padding=true)
+----
+3000	4498500	1
+
+statement ok
+SET threads=2
+
+# a single compressed file is split over the threads
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/quoted_1.csv.gz', null_padding=true)
+----
+The parallel scanner does not support null_padding in conjunction with quoted new lines
+
+# so is the uncompressed file of a mixed scan
+statement error
+SELECT count(*)
+FROM read_csv(['{TEST_DIR}/quoted_0.csv.gz', '{TEST_DIR}/quoted_1.csv', '{TEST_DIR}/quoted_2.csv.gz'],
+              null_padding=true)
+----
+The parallel scanner does not support null_padding in conjunction with quoted new lines
+
+# and a compressed file that holds more of the scan than one thread should read (more than one and a half times the
+# share of a thread), wherever it is in the list
+statement error
+SELECT count(*) FROM read_csv(['{TEST_DIR}/quoted_big.csv.gz', '{TEST_DIR}/quoted_1.csv.gz'], null_padding=true)
+----
+The parallel scanner does not support null_padding in conjunction with quoted new lines
+
+statement error
+SELECT count(*) FROM read_csv(['{TEST_DIR}/quoted_1.csv.gz', '{TEST_DIR}/quoted_big.csv.gz'], null_padding=true)
+----
+The parallel scanner does not support null_padding in conjunction with quoted new lines
+
+statement error
+SELECT count(*)
+FROM read_csv(['{TEST_DIR}/quoted_0.csv.gz', '{TEST_DIR}/quoted_big.csv.gz', '{TEST_DIR}/quoted_2.csv.gz'],
+              null_padding=true)
+----
+The parallel scanner does not support null_padding in conjunction with quoted new lines
+
+# An uncompressed file is split and does not keep a thread to itself, so it does not count: the only compressed file
+# of a scan is split, however small it is
+statement ok
+COPY (SELECT i, 'ab' AS s FROM range(100000) t(i)) TO '{TEST_DIR}/plain_big.csv'
+
+statement error
+SELECT count(*) FROM read_csv(['{TEST_DIR}/quoted_1.csv.gz', '{TEST_DIR}/plain_big.csv'], null_padding=true)
+----
+The parallel scanner does not support null_padding in conjunction with quoted new lines
+
+query II
+SELECT count(*), sum(i)
+FROM read_csv(['{TEST_DIR}/quoted_0.csv.gz', '{TEST_DIR}/quoted_1.csv.gz', '{TEST_DIR}/plain_big.csv'],
+              null_padding=true)
+----
+102000	5001949000
+
+# The sizes come with the file list. Only those of the compressed files are needed: here the uncompressed file has
+# none, and the compressed file is still split
+statement error
+SELECT count(*)
+FROM read_csv([{'filename': '{TEST_DIR}/quoted_1.csv.gz', 'file_size': 100000},
+               {'filename': '{TEST_DIR}/plain_big.csv', 'file_size': NULL}], null_padding=true)
+----
+The parallel scanner does not support null_padding in conjunction with quoted new lines
+
+# without the size of a compressed file there is nothing to compare, and the files are read one per thread
+query III
+SELECT count(*), sum(i), count(DISTINCT s)
+FROM read_csv([{'filename': '{TEST_DIR}/quoted_big.csv.gz', 'file_size': NULL},
+               {'filename': '{TEST_DIR}/quoted_1.csv.gz', 'file_size': 100}], null_padding=true)
+----
+101000	5001449500	1
+
+# a compressed file is recognized as the file system recognizes it
+statement ok
+COPY (SELECT i, 'a' || chr(10) || 'b' AS s FROM range(0, 1000) t(i)) TO '{TEST_DIR}/QUOTED_0.CSV.GZ' (COMPRESSION gzip)
+
+statement ok
+COPY (SELECT i, 'a' || chr(10) || 'b' AS s FROM range(1000, 2000) t(i)) TO '{TEST_DIR}/QUOTED_1.CSV.GZ'
+(COMPRESSION gzip)
+
+query III
+SELECT count(*), sum(i), count(DISTINCT s)
+FROM read_csv(['{TEST_DIR}/QUOTED_0.CSV.GZ', '{TEST_DIR}/QUOTED_1.CSV.GZ'], null_padding=true)
+----
+2000	1999000	1
+
+# the encoding is named as the reader accepts it
+statement error
+SELECT count(*)
+FROM read_csv(['{TEST_DIR}/quoted_1.csv.gz', '{TEST_DIR}/plain_big.csv'], null_padding=true, encoding='UTF-8')
+----
+The parallel scanner does not support null_padding in conjunction with quoted new lines
+
+# the whole scan in one thread
+query III
+SELECT count(*), sum(i), count(DISTINCT s)
+FROM read_csv(['{TEST_DIR}/quoted_big.csv.gz', '{TEST_DIR}/quoted_1.csv.gz'], null_padding=true, parallel=false)
+----
+101000	5001449500	1

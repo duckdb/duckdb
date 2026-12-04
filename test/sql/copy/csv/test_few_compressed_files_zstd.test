@@ -1,0 +1,50 @@
+# name: test/sql/copy/csv/test_few_compressed_files_zstd.test
+# description: Scans of a few zstd compressed CSV files read one file per thread
+# group: [csv]
+
+require parquet
+
+require no_extension_autoloading "FIXME: Autoloading on zstd compression (parquet) not yet there"
+
+# 3 files with 2 threads: at least as many files as threads, no more than twice as many
+statement ok
+SET threads=2
+
+statement ok
+COPY (SELECT i, 'a' || chr(10) || 'b' AS s FROM range(0, 100000) t(i)) TO '{TEST_DIR}/zstd_0.csv.zst' (COMPRESSION zstd)
+
+statement ok
+COPY (SELECT i, 'a' || chr(10) || 'b' AS s FROM range(100000, 200000) t(i)) TO '{TEST_DIR}/zstd_1.csv.zst' (COMPRESSION zstd)
+
+statement ok
+COPY (SELECT i, 'a' || chr(10) || 'b' AS s FROM range(200000, 300000) t(i)) TO '{TEST_DIR}/zstd_2.csv.zst' (COMPRESSION zstd)
+
+query III
+SELECT count(*), sum(i), count(DISTINCT s)
+FROM read_csv(['{TEST_DIR}/zstd_0.csv.zst', '{TEST_DIR}/zstd_1.csv.zst', '{TEST_DIR}/zstd_2.csv.zst'],
+              buffer_size=100000)
+----
+300000	44999850000	1
+
+statement ok
+CREATE TABLE ordered AS
+SELECT i FROM read_csv(['{TEST_DIR}/zstd_0.csv.zst', '{TEST_DIR}/zstd_1.csv.zst', '{TEST_DIR}/zstd_2.csv.zst'],
+                       buffer_size=100000)
+
+query II
+SELECT count(*), count(*) FILTER (i <> rowid) FROM ordered
+----
+300000	0
+
+# A quoted new line with null_padding is only supported when a file is read by one thread
+query III
+SELECT count(*), sum(i), count(DISTINCT s)
+FROM read_csv(['{TEST_DIR}/zstd_0.csv.zst', '{TEST_DIR}/zstd_1.csv.zst', '{TEST_DIR}/zstd_2.csv.zst'],
+              null_padding=true)
+----
+300000	44999850000	1
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/zstd_1.csv.zst', null_padding=true)
+----
+The parallel scanner does not support null_padding in conjunction with quoted new lines
