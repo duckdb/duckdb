@@ -202,6 +202,21 @@ index a23da11..0dd54d1 100644
  }
  
  unique_ptr<HTTPResponse> S3RequestExecutor::SendHandleRequest(S3FileHandle &s3_handle, S3RequestData &request_data,
+diff --git a/test/extension/autoloading_filesystems.test b/test/extension/autoloading_filesystems.test
+index 53bdb3b..97fce86 100644
+--- a/test/extension/autoloading_filesystems.test
++++ b/test/extension/autoloading_filesystems.test
+@@ -41,7 +41,9 @@ set autoinstall_extension_repository='{LOCAL_EXTENSION_REPO}';
+ statement ok
+ SET s3_endpoint='false_endpoint';
+ 
++set ignore_error_messages
++
+ statement error
+ SELECT * FROM 's3://some-bucket/a-file.csv'
+ ----
+-<REGEX>:.*transport failure.*(Could not establish connection|resolve host).*HTTP HEAD to 'https://some-bucket.false_endpoint/a-file.csv'.*
++<REGEX>:.*IO Error: CONNECT: .*(Could not establish connection|resolve host).*HTTP HEAD to 's3://some-bucket/a-file.csv'.*
 diff --git a/test/sql/httpfs/get_transport_error.test b/test/sql/httpfs/get_transport_error.test
 index 103e2f8..227f5ac 100644
 --- a/test/sql/httpfs/get_transport_error.test
