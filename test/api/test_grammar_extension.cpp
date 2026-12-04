@@ -1531,18 +1531,17 @@ vector<EquivalenceVariant> EquivalenceVariants(const EquivalenceCase &test_case,
 		return variants;
 	}
 	// nested: what the hint suggests has to stay inside the query it is about. The statement around the query is one
-	// whose result changes if a clause of the query ends up outside of it.
+	// that fails or returns something else if a clause of the query ends up outside of it.
 	add(
-	    "in a subquery", "SELECT count(*), bit_xor(hash(q)) FROM (" + sql + ") AS q",
-	    [](const string &intended) { return "SELECT count(*), bit_xor(hash(q)) FROM (" + intended + ") AS q"; }, false);
+	    "in a subquery", "SELECT * FROM (" + sql + ") AS q ORDER BY ALL",
+	    [](const string &intended) { return "SELECT * FROM (" + intended + ") AS q ORDER BY ALL"; }, false);
 	add(
-	    "in a CTE", "WITH q AS (" + sql + ") SELECT count(*), bit_xor(hash(q)) FROM q",
-	    [](const string &intended) { return "WITH q AS (" + intended + ") SELECT count(*), bit_xor(hash(q)) FROM q"; },
-	    false);
+	    "in a CTE", "WITH q AS (" + sql + ") SELECT * FROM q ORDER BY ALL",
+	    [](const string &intended) { return "WITH q AS (" + intended + ") SELECT * FROM q ORDER BY ALL"; }, false);
 	add(
-	    "in a LATERAL join", "SELECT count(*), bit_xor(hash(q)) FROM range(3) AS r(n), LATERAL (" + sql + ") AS q",
+	    "in a LATERAL join", "SELECT * FROM range(3) AS r(n), LATERAL (" + sql + ") AS q ORDER BY ALL",
 	    [](const string &intended) {
-		    return "SELECT count(*), bit_xor(hash(q)) FROM range(3) AS r(n), LATERAL (" + intended + ") AS q";
+		    return "SELECT * FROM range(3) AS r(n), LATERAL (" + intended + ") AS q ORDER BY ALL";
 	    },
 	    false);
 	auto &first = test_case.intended[0];
