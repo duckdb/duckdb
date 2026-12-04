@@ -39,20 +39,22 @@ enum class JoinFilterPushdownMode : uint8_t {
 
 struct JoinFilterPushdownColumn {
 	JoinFilterPushdownColumn() = default;
-	JoinFilterPushdownColumn(const JoinFilterPushdownColumn &other)
-	    : join_filter_idx(other.join_filter_idx), probe_column_index(other.probe_column_index),
-	      storage_type(other.storage_type), mode(other.mode),
-	      input_expression(other.input_expression ? other.input_expression->Copy() : nullptr) {
-	}
-	JoinFilterPushdownColumn &operator=(const JoinFilterPushdownColumn &other) {
-		if (this != &other) {
-			JoinFilterPushdownColumn copy(other);
-			*this = std::move(copy);
-		}
-		return *this;
-	}
+	JoinFilterPushdownColumn(const JoinFilterPushdownColumn &other) = delete;
+	JoinFilterPushdownColumn &operator=(const JoinFilterPushdownColumn &other) = delete;
 	JoinFilterPushdownColumn(JoinFilterPushdownColumn &&other) = default;
 	JoinFilterPushdownColumn &operator=(JoinFilterPushdownColumn &&other) = default;
+
+	//! Clone the owned expression only when changing a column or retaining it in a target.
+	JoinFilterPushdownColumn Copy() const {
+		JoinFilterPushdownColumn result;
+		result.join_filter_idx = join_filter_idx;
+		result.probe_column_index = probe_column_index;
+		result.storage_type = storage_type;
+		result.mode = mode;
+		result.input_expression = input_expression ? input_expression->Copy() : nullptr;
+		result.value_preserving_input = value_preserving_input;
+		return result;
+	}
 
 	//! Index into JoinFilterPushdownInfo::join_condition for this pushed column
 	idx_t join_filter_idx = DConstants::INVALID_INDEX;
@@ -64,6 +66,9 @@ struct JoinFilterPushdownColumn {
 	JoinFilterPushdownMode mode = JoinFilterPushdownMode::RECONSTRUCT_EXPRESSION;
 	//! Filter input over BoundReferenceExpression(0) in the existing scan projection's type.
 	unique_ptr<Expression> input_expression;
+	//! Whether the statistics of the scanned column prove that every cast in input_expression succeeds and returns
+	//! its input value on the rows the scan returns
+	bool value_preserving_input = false;
 };
 
 enum class DeferredRuntimeFilterType : uint8_t { BLOOM_FILTER, PREFIX_RANGE };
@@ -116,6 +121,12 @@ struct PushdownFilterTarget {
 struct JoinFilterPushdownUtil {
 	static bool PushdownJoinFilterExpression(const Expression &expr, JoinFilterPushdownColumn &filter);
 	static bool JoinTypeIsSupported(JoinType join_type);
+	//! Shared size guard for collecting probe-filter min/max and constructing the filter at finalization.
+	static bool CanBuildProbeFilter(idx_t build_count, idx_t probe_count) {
+		// Tiny pointer tables are cheap to probe; larger filters need enough probes to amortize construction.
+		static constexpr idx_t MIN_BUILD_COUNT = 1024;
+		return build_count >= MIN_BUILD_COUNT && build_count <= probe_count / 2;
+	}
 };
 
 struct JoinFilterPushdownInfo {

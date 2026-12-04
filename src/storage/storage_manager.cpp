@@ -8,6 +8,8 @@
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/types/decimal.hpp"
 #include "duckdb/parser/expression/cast_expression.hpp"
+#include "duckdb/parser/expression/function_expression.hpp"
+#include "duckdb/parser/expression/window_expression.hpp"
 #include "duckdb/parser/expression/subquery_expression.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/parser/query_node.hpp"
@@ -176,7 +178,7 @@ StorageManager::StorageManager(AttachedDatabase &db, string path_p, AttachOption
 	auto &fs = FileSystem::Get(db);
 	path = fs.ExpandPath(path);
 
-	auto &services = db.GetDatabase().GetContext();
+	auto &services = db.GetContext();
 	storage_options.Initialize(services, options.options);
 }
 
@@ -346,6 +348,10 @@ string StorageManager::GetUnsupportedTypeReason(const LogicalType &logical_type)
 		case LogicalTypeId::STRUCT:
 			if (storage_version < StorageVersion::V2_0_0 && StructType::GetChildCount(type) == 0) {
 				reason = unsupported("Empty STRUCT columns", StorageVersion::V2_0_0);
+			} else if (storage_version < EMPTY_MEMBER_NAMES_VERSION_ADDED && IsLoaded() &&
+			           StructType::AllUnnamed(StructType::GetChildTypes(type))) {
+				// older engines read a STRUCT with only empty member names as a TUPLE
+				reason = unsupported("STRUCT columns with only empty member names", EMPTY_MEMBER_NAMES_VERSION_ADDED);
 			}
 			break;
 		case LogicalTypeId::TUPLE:
@@ -447,6 +453,75 @@ void StorageManager::CheckQueryDecimalsAreSupported(QueryNode &node) const {
 	}
 	ParsedExpressionIterator::EnumerateQueryNodeChildren(
 	    node, [&](unique_ptr<ParsedExpression> &child) { CheckExpressionDecimalsAreSupported(*child); });
+}
+
+bool StorageManager::ContainsAllEmptyNamesStruct(const LogicalType &type) {
+	return TypeVisitor::Contains(type, [](const LogicalType &child) {
+		return child.id() == LogicalTypeId::STRUCT && child.HasParameters() &&
+		       StructType::AllUnnamed(StructType::GetChildTypes(child));
+	});
+}
+
+void StorageManager::CheckEmptyMemberNamesAreSupported(const LogicalType &type, const string &subject) const {
+	if (GetStorageVersion() >= EMPTY_MEMBER_NAMES_VERSION_ADDED || !ContainsAllEmptyNamesStruct(type)) {
+		return;
+	}
+	throw InvalidInputException(GetUnsupportedPriorToVersionReason(
+	    StringUtil::Format("STRUCT %s with only empty member names", subject), EMPTY_MEMBER_NAMES_VERSION_ADDED));
+}
+
+static bool HasEmptyArgumentName(const vector<FunctionArgument> &arguments) {
+	for (auto &argument : arguments) {
+		if (argument.HasName() && argument.GetName().empty()) {
+			return true;
+		}
+	}
+	return false;
+}
+
+void StorageManager::CheckExpressionEmptyMemberNamesAreSupported(const ParsedExpression &expression) const {
+	if (GetStorageVersion() >= EMPTY_MEMBER_NAMES_VERSION_ADDED) {
+		return;
+	}
+	// a work list instead of recursion, the expression tree is user data
+	vector<reference<const ParsedExpression>> work;
+	work.emplace_back(expression);
+	while (!work.empty()) {
+		auto &expr = work.back().get();
+		work.pop_back();
+		bool empty_argument_name = false;
+		switch (expr.GetExpressionClass()) {
+		case ExpressionClass::FUNCTION:
+			empty_argument_name = HasEmptyArgumentName(expr.Cast<FunctionExpression>().GetArguments());
+			break;
+		case ExpressionClass::WINDOW:
+			empty_argument_name = HasEmptyArgumentName(expr.Cast<WindowExpression>().GetArguments());
+			break;
+		case ExpressionClass::CAST:
+			CheckEmptyMemberNamesAreSupported(UnboundType::TryDefaultBind(expr.Cast<CastExpression>().TargetType()),
+			                                  "casts");
+			break;
+		case ExpressionClass::SUBQUERY:
+			CheckQueryEmptyMemberNamesAreSupported(*expr.Cast<SubqueryExpression>().Subquery()->node);
+			break;
+		default:
+			break;
+		}
+		if (empty_argument_name) {
+			throw InvalidInputException(GetUnsupportedPriorToVersionReason(
+			    "Empty STRUCT member names in stored expressions", EMPTY_MEMBER_NAMES_VERSION_ADDED));
+		}
+		ParsedExpressionIterator::EnumerateChildren(expr,
+		                                            [&](const ParsedExpression &child) { work.emplace_back(child); });
+	}
+}
+
+void StorageManager::CheckQueryEmptyMemberNamesAreSupported(QueryNode &node) const {
+	if (GetStorageVersion() >= EMPTY_MEMBER_NAMES_VERSION_ADDED) {
+		return;
+	}
+	ParsedExpressionIterator::EnumerateQueryNodeChildren(
+	    node, [&](unique_ptr<ParsedExpression> &child) { CheckExpressionEmptyMemberNamesAreSupported(*child); });
 }
 
 bool StorageManager::HasWAL() const {
@@ -580,7 +655,7 @@ inline void ClearUserKey(shared_ptr<string> const &encryption_key) {
 	}
 }
 
-void StorageManager::Initialize(QueryContext context) {
+void StorageManager::Initialize(Context &context) {
 	bool in_memory = InMemory();
 	if (in_memory && read_only) {
 		throw CatalogException("Cannot launch in-memory database in read-only mode!");
@@ -622,7 +697,7 @@ SingleFileStorageManager::SingleFileStorageManager(AttachedDatabase &db, string 
     : StorageManager(db, std::move(path), options) {
 }
 
-void SingleFileStorageManager::LoadDatabase(QueryContext context) {
+void SingleFileStorageManager::LoadDatabase(Context &context) {
 	if (InMemory()) {
 		block_manager = make_uniq<InMemoryBlockManager>(BufferManager::GetBufferManager(db), DEFAULT_BLOCK_ALLOC_SIZE,
 		                                                DEFAULT_BLOCK_HEADER_STORAGE_SIZE);
@@ -777,7 +852,7 @@ void SingleFileStorageManager::LoadDatabase(QueryContext context) {
 		unique_ptr<MetricsTimer> timer = nullptr;
 
 		// Start timing the storage load step.
-		auto profiler = Context::TryGetQueryProfiler(context.GetContext());
+		auto profiler = context.TryGetQueryProfiler();
 		if (profiler) {
 			timer = make_uniq<MetricsTimer>(profiler->StartTimer<MetricStorageAttachLoadStorageLatency>());
 		}
@@ -982,7 +1057,7 @@ bool SingleFileStorageManager::IsCheckpointClean(MetaBlockPointer checkpoint_id)
 }
 
 unique_ptr<CheckpointWriter>
-SingleFileStorageManager::CreateCheckpointWriter(QueryContext context, CheckpointOptions options,
+SingleFileStorageManager::CreateCheckpointWriter(Context &context, CheckpointOptions options,
                                                  optional_ptr<ClientContext> checkpoint_context) {
 	if (InMemory()) {
 		return make_uniq<InMemoryCheckpointer>(context, db, *block_manager, *this, options, checkpoint_context);
@@ -1100,7 +1175,7 @@ bool SingleFileStorageManager::BindIndexesForCheckpoint(optional_ptr<ClientConte
 	return true;
 }
 
-void SingleFileStorageManager::CreateCheckpoint(QueryContext context, CheckpointOptions options,
+void SingleFileStorageManager::CreateCheckpoint(Context &context, CheckpointOptions options,
                                                 optional_ptr<ClientContext> client_context) {
 	if (read_only || !load_complete) {
 		return;
@@ -1131,7 +1206,7 @@ void SingleFileStorageManager::CreateCheckpoint(QueryContext context, Checkpoint
 	// Shared by the index binds before the checkpoint and by the checkpoint transaction.
 	unique_ptr<Connection> checkpoint_connection;
 	optional_ptr<ClientContext> checkpoint_context;
-	if (should_checkpoint && Context::TryGetClientContext(context.GetContext())) {
+	if (should_checkpoint && context.IsClient()) {
 		checkpoint_connection = make_uniq<Connection>(Connection::CreateInternal(db.GetDatabase()));
 		checkpoint_context = checkpoint_connection->context.get();
 	}
@@ -1143,7 +1218,7 @@ void SingleFileStorageManager::CreateCheckpoint(QueryContext context, Checkpoint
 	if (should_checkpoint) {
 		try {
 			// Start timing the checkpoint.
-			auto profiler = Context::TryGetQueryProfiler(context.GetContext());
+			auto profiler = context.TryGetQueryProfiler();
 			MetricsTimer timer;
 			if (profiler) {
 				timer = profiler->StartTimer<MetricStorageCheckpointLatency>();

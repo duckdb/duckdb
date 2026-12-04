@@ -8,9 +8,11 @@
 
 #pragma once
 
+#include "duckdb/common/optional.hpp"
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/common/reference_map.hpp"
+#include "duckdb/optimizer/cte_definition_scope.hpp"
 #include "duckdb/optimizer/recursive_join_planning.hpp"
 #include "duckdb/optimizer/join_order/cardinality_estimator.hpp"
 #include "duckdb/optimizer/join_order/join_relation_set.hpp"
@@ -27,10 +29,13 @@ namespace duckdb {
 class JoinOrderOptimizer;
 class FilterInfo;
 class RelationStatsExtractor;
+class Distinctness;
 
 struct JoinOrderExtraction {
 	vector<unique_ptr<FilterInfo>> filters;
 	vector<unique_ptr<JoinOrderOperator>> join_operators;
+	//! Original FILTER expressions owned by reconstruction, including duplicate predicates.
+	expression_set_t extracted_filter_expressions;
 };
 
 //! Represents a single relation and any metadata accompanying that relation
@@ -59,8 +64,7 @@ public:
 
 	//! Collect an inner-join region without optimizing or rewriting its leaves.
 	bool ExtractJoinRelationsForEstimation(RelationStatsExtractor &extractor, LogicalOperator &op,
-	                                       vector<reference<LogicalOperator>> &filter_operators,
-	                                       optional_ptr<LogicalOperator> parent = nullptr);
+	                                       vector<reference<LogicalOperator>> &filter_operators);
 
 	//! for each join filter in the logical plan op, extract the relations that are referred to on
 	//! both sides of the join filter, along with the tables & indexes.
@@ -100,7 +104,8 @@ private:
 	bool ExtractJoinRelation(JoinOrderOptimizer &optimizer, PendingRelation relation,
 	                         vector<reference<LogicalOperator>> &filter_operators,
 	                         vector<PendingRelation> &pending_relations);
-	bool RegisterRelation(LogicalOperator &op, optional_ptr<LogicalOperator> parent, RelationStats stats);
+	bool RegisterRelation(LogicalOperator &op, optional_ptr<LogicalOperator> parent, RelationStats stats,
+	                      optional_ptr<Distinctness> published_distinctness = nullptr);
 	optional_ptr<JoinRelationSet> GetJoinRelations(column_binding_set_t &column_bindings,
 	                                               JoinRelationSetManager &set_manager);
 	void GetColumnBindingsFromExpression(const Expression &expression, column_binding_set_t &column_bindings);
@@ -110,6 +115,7 @@ private:
 
 private:
 	ClientContext &context;
+	optional<CTEDefinitionScope> cte_scope;
 	//! Set of all relations considered in the join optimizer
 	vector<unique_ptr<SingleJoinRelation>> relations;
 	reference_map_t<LogicalOperator, RelationIndex> operator_relations;

@@ -11,6 +11,7 @@
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "duckdb/function/partition_stats.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/main/database.hpp"
 #include "duckdb/main/profiler/profiling_node.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
@@ -365,8 +366,13 @@ public:
 		// 1. The MultiFileReader::Bind call
 		// 2. The 'schema' parquet option
 		auto &global_columns = bind_data.reader_bind.schema.empty() ? bind_data.columns : bind_data.reader_bind.schema;
-		return bind_data.multi_file_reader->InitializeReader(reader_data, bind_data, global_columns, global_column_ids,
-		                                                     table_filters, context, global_state);
+		auto result = bind_data.multi_file_reader->InitializeReader(
+		    reader_data, bind_data, global_columns, global_column_ids, table_filters, context, global_state);
+		if (result == ReaderInitializeType::INITIALIZED && !reader.deletion_filter) {
+			// the file list can describe the rows of a file to scan with its options
+			reader.deletion_filter = DatabaseInstance::GetDatabase(context).CreateFileFilter(context, reader);
+		}
+		return result;
 	}
 
 	static bool TrySkipFileFromFilters(ClientContext &context, const MultiFileBindData &bind_data,
@@ -889,10 +895,10 @@ public:
 				                                    context, file_idx, *result);
 				result->files_opened++;
 				if (init_result == ReaderInitializeType::SKIP_READING_FILE) {
-					//! File can be skipped entirely, close it and move on
+					//! File can be skipped entirely, close it - the scan moves past skipped files when it reaches them,
+					//! the readers before this one still have to be scanned
 					reader_data->file_state = MultiFileFileState::SKIPPED;
 					reader_data->reader = nullptr;
-					result->file_index++;
 				}
 			}
 		}
@@ -1276,7 +1282,7 @@ public:
 			// we try to postpone expanding the glob by only expanding it once we have scanned 1% of the files
 			// check if we have reached AT LEAST 1% of progress
 			idx_t one_percent_min = count_info.count / 100;
-			if (gstate.completed_file_index < one_percent_min) {
+			if (gstate.completed_file_index.load(std::memory_order_relaxed) < one_percent_min) {
 				// we have not - just report 0%
 				return 0.0;
 			}
@@ -1289,9 +1295,10 @@ public:
 			return 100.0;
 		}
 		unique_lock<mutex> parallel_lock(gstate.lock);
-		double total_progress = 100.0 * static_cast<double>(gstate.completed_file_index);
+		auto completed_file_index = gstate.completed_file_index.load(std::memory_order_relaxed);
+		double total_progress = 100.0 * static_cast<double>(completed_file_index);
 		// iterate over the files we haven't completed yet
-		for (idx_t i = gstate.completed_file_index; i <= gstate.file_index && i < gstate.readers.size(); i++) {
+		for (idx_t i = completed_file_index; i <= gstate.file_index && i < gstate.readers.size(); i++) {
 			auto &reader_data_ptr = gstate.readers[i];
 			if (!reader_data_ptr) {
 				continue;
@@ -1318,12 +1325,13 @@ public:
 			}
 			progress_in_file = MaxValue<double>(0.0, MinValue<double>(100.0, progress_in_file));
 			total_progress += progress_in_file;
-			if (i == gstate.completed_file_index && progress_in_file >= 100) {
+			if (i == completed_file_index && progress_in_file >= 100) {
 				// if the progress in this file is 100, we have completed the file
 				// we don't need to check anymore in the next iteration
-				gstate.completed_file_index++;
+				completed_file_index++;
 			}
 		}
+		gstate.completed_file_index.store(completed_file_index, std::memory_order_relaxed);
 		return total_progress / static_cast<double>(total_count);
 	}
 

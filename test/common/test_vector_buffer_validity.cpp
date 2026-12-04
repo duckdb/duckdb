@@ -4,6 +4,9 @@
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/common/vector/constant_vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/common/vector/array_vector.hpp"
+#include "duckdb/common/vector/list_vector.hpp"
+#include "duckdb/common/vector/struct_vector.hpp"
 
 using namespace duckdb; // NOLINT
 
@@ -127,5 +130,58 @@ TEST_CASE("Buffer slices retain their payload after the source is destroyed", "[
 			result.Reference(empty);
 			REQUIRE(*destroyed);
 		}
+	}
+}
+
+TEST_CASE("DropAllValidMasks drops only masks that mark every row valid", "[vector_buffer]") {
+	auto has_mask = [](const Vector &vector) {
+		return FlatVector::Validity(vector).CanHaveNull();
+	};
+
+	SECTION("flat vectors, including a ragged capacity") {
+		for (idx_t capacity : {idx_t(STANDARD_VECTOR_SIZE), idx_t(100)}) {
+			INFO(capacity);
+			Vector all_valid(LogicalType::BIGINT, capacity);
+			FlatVector::ValidityMutable(all_valid).EnsureWritable();
+			FlatVector::DropAllValidMasks(all_valid);
+			REQUIRE_FALSE(has_mask(all_valid));
+
+			Vector last_null(LogicalType::BIGINT, capacity);
+			FlatVector::ValidityMutable(last_null).SetInvalid(capacity - 1);
+			FlatVector::DropAllValidMasks(last_null);
+			REQUIRE(has_mask(last_null));
+			REQUIRE_FALSE(FlatVector::Validity(last_null).RowIsValid(capacity - 1));
+		}
+	}
+	SECTION("nested children") {
+		Vector structs(LogicalType::STRUCT({{"a", LogicalType::BIGINT}, {"b", LogicalType::VARCHAR}}));
+		FlatVector::ValidityMutable(structs).EnsureWritable();
+		auto &children = StructVector::GetEntries(structs);
+		FlatVector::ValidityMutable(children[0]).EnsureWritable();
+		FlatVector::ValidityMutable(children[1]).SetInvalid(0);
+		FlatVector::DropAllValidMasks(structs);
+		REQUIRE_FALSE(has_mask(structs));
+		REQUIRE_FALSE(has_mask(children[0]));
+		REQUIRE(has_mask(children[1]));
+
+		Vector lists(LogicalType::LIST(LogicalType::BIGINT));
+		FlatVector::ValidityMutable(ListVector::GetChildMutable(lists)).EnsureWritable();
+		FlatVector::DropAllValidMasks(lists);
+		REQUIRE_FALSE(has_mask(ListVector::GetChild(lists)));
+
+		Vector arrays(LogicalType::ARRAY(LogicalType::BIGINT, 2));
+		FlatVector::ValidityMutable(ArrayVector::GetChildMutable(arrays)).EnsureWritable();
+		FlatVector::DropAllValidMasks(arrays);
+		REQUIRE_FALSE(has_mask(ArrayVector::GetChild(arrays)));
+	}
+	SECTION("non-flat vectors are left alone") {
+		Vector source(LogicalType::BIGINT);
+		FlatVector::ValidityMutable(source).EnsureWritable();
+		SelectionVector selection(1);
+		selection.set_index(0, 0);
+		Vector dictionary(source, selection, 1);
+		REQUIRE(dictionary.GetVectorType() == VectorType::DICTIONARY_VECTOR);
+		FlatVector::DropAllValidMasks(dictionary);
+		REQUIRE(has_mask(source));
 	}
 }
