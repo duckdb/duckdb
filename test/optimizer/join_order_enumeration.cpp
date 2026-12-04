@@ -370,6 +370,69 @@ static double VerifySelectedCost(const DPJoinNode &node,
 	return cost;
 }
 
+TEST_CASE("Scalar cross-product planning matches exhaustive costs", "[optimizer][join_order]") {
+	DuckDB db;
+	Connection connection(db);
+	connection.BeginTransaction();
+	auto represented_one = CardinalityValue(10) / CardinalityValue(10);
+	vector<pair<vector<CardinalityValue>, bool>> cases {{{1, 1, 1, 1}, true},
+	                                                    {{1, 1, 1, 17}, true},
+	                                                    {{1, 1, 1, 1.25}, true},
+	                                                    {{1, 1, 1, 0}, false},
+	                                                    {{1, 1, 1, 0.25}, false},
+	                                                    {{1, 1, 2, 17}, false},
+	                                                    {{1, 1, represented_one, represented_one}, false}};
+	for (auto &test : cases) {
+		auto &cardinalities = test.first;
+		std::sort(cardinalities.begin(), cardinalities.end());
+		do {
+			Parser parser(*connection.context);
+			parser.ParseQuery("SELECT * FROM range(1000) a CROSS JOIN range(1000) b "
+			                  "CROSS JOIN range(1000) c CROSS JOIN range(1000) d");
+			Planner planner(*connection.context);
+			planner.CreatePlan(std::move(parser.statements[0]));
+			JoinOrderOptimizer optimizer(*connection.context);
+			QueryGraphManager graph(*connection.context);
+			REQUIRE(graph.Build(optimizer, *planner.plan->children[0]));
+			REQUIRE(graph.relation_manager.NumRelations() == cardinalities.size());
+			CardinalityEstimator estimator(graph.set_manager, graph.GetPredicateModel());
+			CostModel costs(estimator);
+			PlanEnumerator enumerator(graph, costs, graph.GetQueryGraphEdges());
+			enumerator.InitLeafPlans();
+			auto stats = graph.relation_manager.GetRelationStats();
+			for (idx_t i = 0; i < stats.size(); i++) {
+				stats[i].cardinality = cardinalities[i];
+				stats[i].max_cardinality = optional_idx();
+			}
+			estimator.Initialize(std::move(stats), graph.GetJoinOperators(), graph.relation_manager.GetColumnSources());
+			for (auto &entry : enumerator.GetPlans()) {
+				entry.second->cardinality = estimator.EstimateCardinality(entry.first);
+			}
+			REQUIRE(enumerator.SolveJoinOrder());
+			auto &plans = enumerator.GetPlans();
+			if (test.second) {
+				REQUIRE(plans.size() == 2 * cardinalities.size() - 1);
+			} else {
+				REQUIRE(plans.size() > 2 * cardinalities.size() - 1);
+			}
+			graph.ActivateRequiredCrossProducts();
+			auto alternatives = EnumerateAlternatives(graph, estimator, costs, 15);
+			REQUIRE(!alternatives.empty());
+			auto &root = graph.set_manager.GetJoinRelation(
+			    {RelationIndex(0), RelationIndex(1), RelationIndex(2), RelationIndex(3)});
+			double minimum = NumericLimits<double>::Maximum();
+			for (auto &alternative : alternatives) {
+				minimum = MinValue(minimum, alternative->cost);
+			}
+			REQUIRE(plans.at(root)->cost == Approx(minimum));
+			if (test.second) {
+				VerifySelectedCost(*plans.at(root), plans);
+			}
+		} while (std::next_permutation(cardinalities.begin(), cardinalities.end()));
+	}
+	connection.Rollback();
+}
+
 TEST_CASE("Equivalent mixed join plans share estimates and the cheapest plan survives", "[optimizer][join_order]") {
 	DuckDB db;
 	Connection connection(db);

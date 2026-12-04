@@ -247,8 +247,12 @@ void QueryGraphManager::PreparePredicateModel(LogicalOperator &op) {
 	JoinOrderConflictDetector::Build(join_operators, set_manager, relation_manager.relation_mapping);
 	candidate_constraints.clear();
 	for (auto &join_operator : join_operators) {
-		if (join_operator->type == JoinOrderOperatorType::CROSS_PRODUCT ||
-		    JoinOrderConflictDetector::MustApplyAsOperator(*join_operator)) {
+		// An unconstrained cross product is always applicable when first completed.
+		auto constrained_product =
+		    join_operator->type == JoinOrderOperatorType::CROSS_PRODUCT &&
+		    (!join_operator->left_total_set.get().Empty() || !join_operator->right_total_set.get().Empty() ||
+		     !join_operator->conflict_rules.empty());
+		if (constrained_product || JoinOrderConflictDetector::MustApplyAsOperator(*join_operator)) {
 			candidate_constraints.push_back(*join_operator);
 		}
 		for (auto predicate_index : join_operator->costing_predicate_indices) {
