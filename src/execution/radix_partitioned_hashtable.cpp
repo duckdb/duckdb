@@ -759,6 +759,10 @@ bool MemoryPressure(RadixHTGlobalSinkState &gstate, RadixHTLocalSinkState &lstat
 	if (total_size <= thread_limit) {
 		return false;
 	}
+	if (!gstate.external && gstate.any_combined) {
+		// after a combine the sink can't go external, so abandoning frees nothing and only duplicates rows
+		return false;
+	}
 	if (ht.GetAggregateAllocator()->AllocationSize() == 0) {
 		// abandoning duplicates nothing that cannot spill
 		return true;
