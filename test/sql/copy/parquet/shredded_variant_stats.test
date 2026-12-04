@@ -206,3 +206,11 @@ query IIII
 select s.fully_shredded.a.type, s.fully_shredded.a.stats.min, s.fully_shredded.c.type, s.fully_shredded.c.stats.min from (select stats(col) s from '{TEST_DIR}/fully_shredded_object_field_with_nulls.parquet' limit 1);
 ----
 INTEGER	42	VARCHAR	test
+
+# a shredded group may omit the 'value' column entirely (apache/parquet-testing case-088: the array
+# element group only contains 'typed_value') - the element stats are still fully usable
+
+query III
+select s.shredding_state, s.fully_shredded.child_stats.stats.min, s.fully_shredded.child_stats.stats.max from (select stats(var) s from 'data/parquet-testing/shredded_variant/case-088.parquet' limit 1);
+----
+SHREDDED	comedy	drama
