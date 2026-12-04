@@ -484,8 +484,8 @@ static auto CV2CopyToGetWrittenStatistics(ClientContext &context, const Function
 //----------------------------------------------------------------------------------------------------------------------
 // COPY TO sink interface
 //----------------------------------------------------------------------------------------------------------------------
-// COPY TO itself drives the function through its batch interface. These hooks serve callers that write a file through
-// the copy function directly, sinking chunks into it one at a time - every chunk is written as a batch of its own.
+// A COPY TO that keeps the insertion order drives the function through its batch interface. Otherwise, and for callers
+// that write a file through the copy function directly, chunks are sunk one at a time, each written as its own batch.
 
 static auto CV2CopyToInitLocal(ExecutionContext &context, const FunctionData &bind_data)
     -> unique_ptr<LocalFunctionData> {
@@ -503,6 +503,18 @@ static auto CV2CopyToSink(ExecutionContext &context, const FunctionData &bind_da
 	// batches are never flushed concurrently for the same file
 	lock_guard<mutex> guard(gstate.Cast<CV2CopyToGlobalState>().flush_lock);
 	CV2CopyToFlushBatch(context.client, bind_data, gstate, *prepared);
+}
+
+// Batches are prepared by any thread: in order when the insertion order is kept, as they come otherwise
+static auto CV2CopyToExecutionMode(bool preserve_insertion_order, bool supports_batch_index)
+    -> CopyFunctionExecutionMode {
+	if (!preserve_insertion_order) {
+		return CopyFunctionExecutionMode::PARALLEL_COPY_TO_FILE;
+	}
+	if (supports_batch_index) {
+		return CopyFunctionExecutionMode::BATCH_COPY_TO_FILE;
+	}
+	return CopyFunctionExecutionMode::REGULAR_COPY_TO_FILE;
 }
 
 static auto CV2CopyToCombine(ExecutionContext &context, const FunctionData &bind_data, GlobalFunctionData &gstate,
@@ -617,6 +629,7 @@ public:
 			function.copy_to_initialize_local = CV2CopyToInitLocal;
 			function.copy_to_sink = CV2CopyToSink;
 			function.copy_to_combine = CV2CopyToCombine;
+			function.execution_mode = CV2CopyToExecutionMode;
 			if (function_info->to_batch_size_cb) {
 				function.desired_batch_size = CV2CopyToBatchSize;
 			}
@@ -693,11 +706,7 @@ static auto GetOptionValue(INFO &args, idx_t index, const char *function) -> duc
 	if (values.size() == 1) {
 		return Convert(new Value(values[0]));
 	}
-	child_list_t<Value> elements;
-	for (auto &value : values) {
-		elements.emplace_back(string(), value);
-	}
-	return Convert(new Value(Value::STRUCT(std::move(elements))));
+	return Convert(new Value(Value::TUPLE(values)));
 }
 
 } // namespace duckdb::capiv2

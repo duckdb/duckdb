@@ -1,37 +1,16 @@
 module: cast
 #
-# Cast functions convert values of one logical type into another. A cast is
-# registered for a (source type, target type) pair rather than by name, and is
-# reached from SQL through CAST / TRY_CAST -- and, when it declares an implicit
+# Cast functions convert values of one logical type into another. A cast is registered for a (source type, target
+# type) pair rather than by name, and is reached from SQL through CAST / TRY_CAST -- and, when it declares an implicit
 # cast cost, through the binder resolving argument types on its own.
 #
-# The single exec callback is handed an input vector, an output vector and a
-# row count, and converts a whole batch at a time. Whether a per-row conversion
-# failure aborts the query or turns into a NULL is decided by the cast mode,
-# which the callback reads with `[[cast_function_exec_get_mode]]`.
+# A cast does not have callbacks of its own: it is executed by two scalar functions of one parameter, one for CAST
+# and one for TRY_CAST, assigned with `[[cast_function_set_function]]` and `[[cast_function_set_try_function]]`.
+# Their bind, init and exec callbacks, bind and init data, user data and stability are therefore available to a cast.
+# The statistics callback is not: the engine does not propagate statistics through a registered cast.
 #
-# Casts are typically registered alongside a custom type: see
-# `[[custom_type_register]]` for how a name is bound to a base type.
-
-#-----------------------------------------------------------------------------------------------------------------------
-# Enums
-#-----------------------------------------------------------------------------------------------------------------------
-enums:
-  CAST_MODE:
-    description: |
-      The mode a cast is being executed in. A normal cast must either succeed
-      for every row or report an error, which aborts the query. A "try" cast
-      (SQL TRY_CAST, and implicit casts the engine probes speculatively)
-      tolerates per-row failures: the callback writes NULL for the rows it
-      could not convert instead of aborting. Read with
-      `[[cast_function_exec_get_mode]]`, and passed to `[[vector_cast]]`.
-    values:
-      CAST_MODE_NORMAL:
-        value: 0
-        description: A regular cast. A conversion failure reported through the error slot aborts the query.
-      CAST_MODE_TRY:
-        value: 1
-        description: A "try" cast. Conversion failures should be written as NULLs into the output vector; an error reported through the slot is swallowed and the affected rows are left NULL.
+# Casts are typically registered alongside a custom type: see `[[connection_register_custom_type]]` and
+# `[[extension_register_custom_type]]` for how a name is bound to a base type.
 
 #-----------------------------------------------------------------------------------------------------------------------
 # Handles
@@ -40,32 +19,8 @@ handles:
   cast_function:
     description: |
       An owned opaque handle to a cast function being built. Created with `[[cast_function_create]]`, configured with the setter functions (e.g.
-      `[[cast_function_set_source_type]]`, `[[cast_function_set_exec_callback]]`, etc.), made available with
+      `[[cast_function_set_source_type]]`, `[[cast_function_set_function]]`, etc.), made available with
       `[[connection_register_cast_function]]` or `[[extension_register_cast_function]]`, and destroyed with `[[cast_function_destroy]]`.
-
-  cast_function_exec_info:
-    description: |
-      A borrowed opaque handle to the arguments supplied to a cast function during the execution "exec" phase.
-      The "exec" callback receives this handle and can use it to access the input vector, the output vector to
-      write into, the number of rows to convert, and the mode the cast is running in.
-
-#-----------------------------------------------------------------------------------------------------------------------
-# Callbacks
-#-----------------------------------------------------------------------------------------------------------------------
-callbacks:
-  cast_function_exec_callback:
-    parameters:
-      info:
-        type: cast_function_exec_info
-        description: Borrowed opaque handle providing access to the information available to the callback.
-      context:
-        type: context
-        description: Borrowed handle to the context of the query currently executing the callback.
-      err:
-        type: error_info
-        indirection: 1
-        description: Borrowed error info handle to use to report errors that occur during the callback.
-    return_type: void
 
 #-----------------------------------------------------------------------------------------------------------------------
 # Functions
@@ -81,7 +36,7 @@ functions:
       Creates a new cast function through a factory.
 
       The function starts out empty: configure it with the setter functions (e.g. `[[cast_function_set_source_type]]`,
-      `[[cast_function_set_exec_callback]]`, etc.), then make it available with `[[connection_register_cast_function]]` or `[[extension_register_cast_function]]`. The caller owns the returned handle and must destroy it with
+      `[[cast_function_set_function]]`, etc.), then make it available with `[[connection_register_cast_function]]` or `[[extension_register_cast_function]]`. The caller owns the returned handle and must destroy it with
       `[[cast_function_destroy]]`, also after registration.
 
       The cast function can only be registered on the database the factory belongs to.
@@ -170,161 +125,62 @@ functions:
         description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
     return_type: ERROR
 
-  cast_function_set_user_data:
+  cast_function_set_function:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-02" ]
+      - [ "unstable", "v2.0.0", "2026-11-30" ]
     description: |
-      Sets arbitrary user data on the cast function.
+      Sets the scalar function that implements CAST.
 
-      Associates an opaque pointer with the function, retrievable from the exec callback via
-      `[[cast_function_exec_get_user_data]]`. The opaque handle bundles the pointer with an optional destructor,
-      invoked when the data is no longer needed. The data is read-only during execution: the same pointer is
-      shared by every thread running the cast.
+      The cast executes by calling this scalar function, so the bind, init and exec callbacks, the bind and init data,
+      the user data and the stability of the scalar function all apply to the cast. The scalar function must take
+      exactly one standard parameter whose type is the source type of the cast, and return the target type of the
+      cast; it must have no resolve types callback, and it cannot declare a collation handling other than the default
+      `FUNCTION_PROPERTY_COLLATION_HANDLING_PROPAGATE`, as a cast converts its input as it is. The function reports a
+      row it cannot convert as an error, which aborts the query. Its bind callback cannot replace the call with
+      `[[scalar_function_bind_replace_call]]`: binding the cast then fails. It is copied: the caller still owns the handle and later changes to it do not affect the cast.
+      The scalar function must have been created through a factory of the same database as the cast function. Its name
+      is only used in messages. A cast needs a client context to be bound, but not to run: when it converts without
+      one, for example while an index key is evaluated, the init and exec callbacks of the scalar function receive no
+      context, as those of a scalar function in an index key do. A scalar function is required before registration.
     parameters:
       function:
         type: cast_function
-        description: The function to set the user data of.
-      data:
-        type: opaque
-        indirection: 1
-        description: Opaque handle bundling the user data pointer plus an optional destructor.
+        description: The cast function to set the CAST function of.
+      scalar_function:
+        type: scalar_function
+        description: The scalar function to use. Borrowed for the call only; it is copied, so later changes to it do not affect the cast.
       err:
         type: error_info
         indirection: 1
         description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
     return_type: ERROR
 
-  cast_function_set_exec_callback:
+  cast_function_set_try_function:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-02" ]
+      - [ "unstable", "v2.0.0", "2026-11-30" ]
     description: |
-      Sets the exec callback of the cast function.
+      Sets the scalar function that implements TRY_CAST.
 
-      The exec callback implements the conversion: it is invoked during query execution with a batch of input
-      values and must fill the output vector. An exec callback must be set before registration.
+      It must have the same shape as the function of `[[cast_function_set_function]]`. For each row that does not
+      convert it writes a NULL into the result vector, and it reports the error through the error slot once the batch
+      is written: the engine swallows the error, keeps the rows the callback wrote, and reports that not every row
+      converted, which callers that probe a cast, such as the CSV sniffer, rely on. The function runs once per batch, also
+      when it reports an error. A row it has not written when it reports the error holds the zero value of the result
+      type: zero for the numeric, temporal and UUID types and a DECIMAL of up to 38 digits, an empty VARCHAR, BLOB,
+      LIST or MAP, a BIT or BIGNUM of 0, the first member of a non-empty ENUM, an empty point for a GEOMETRY, a
+      VARIANT holding INTEGER 0, or a UNION holding the zero value of its first member with its other members NULL,
+      recursively for the fields of a STRUCT and the elements of an ARRAY. Every other type, such as a wider DECIMAL,
+      GEOGRAPHY, TYPE or an ENUM without members, starts out NULL, and the function marks each row of it it writes
+      valid. Write NULL into each row that does not convert. A callback that leaves a row NULL
+      without reporting an error tells the engine the row converted. The function can share its exec callback with
+      the function of CAST. A try scalar function is required before registration.
     parameters:
       function:
         type: cast_function
-        description: The function to set the exec callback of.
-      callback:
-        type: cast_function_exec_callback
-        description: The exec callback to set.
-      err:
-        type: error_info
-        indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
-    return_type: ERROR
-
-  #---------------------------------------------------------------------------------------------------------------------
-  # Exec Callback Functions
-  #---------------------------------------------------------------------------------------------------------------------
-  cast_function_exec_get_user_data:
-    lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-02" ]
-    description: Retrieves the user data set via `[[cast_function_set_user_data]]`.
-    parameters:
-      info:
-        type: cast_function_exec_info
-        description: The exec info handle.
-      data:
-        type: void
-        indirection: 2
-        kind: OUT
-        description: Receives the user data pointer, or null if none was set.
-      err:
-        type: error_info
-        indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
-    return_type: ERROR
-
-  cast_function_exec_get_row_count:
-    lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-02" ]
-    description: |
-      Returns how many rows this execution must convert.
-
-      The number of rows held by the input vector, and the number of entries the callback must write to the
-      output vector. Note that this may be less than a full vector: a constant input is converted as a single
-      row and the result is expanded by the engine.
-    parameters:
-      info:
-        type: cast_function_exec_info
-        description: The exec info handle.
-      count:
-        type: idx
-        indirection: 1
-        kind: OUT
-        description: Receives the number of rows.
-      err:
-        type: error_info
-        indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
-    return_type: ERROR
-
-  cast_function_exec_get_input:
-    lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-02" ]
-    description: |
-      Retrieves the input vector holding the values to convert.
-
-      The vector holds the source type's values for the current batch; use `[[cast_function_exec_get_row_count]]`
-      for the number of rows. Borrowed; valid only for the duration of the callback.
-    parameters:
-      info:
-        type: cast_function_exec_info
-        description: The exec info handle.
-      vector:
-        type: vector
-        indirection: 1
-        kind: OUT
-        description: Receives the borrowed input vector.
-      err:
-        type: error_info
-        indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
-    return_type: ERROR
-
-  cast_function_exec_get_output:
-    lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-02" ]
-    description: |
-      Retrieves the output vector the exec callback must write into.
-
-      The callback must write one entry per input row; use `[[cast_function_exec_get_row_count]]` for the number
-      of rows. Borrowed; valid only for the duration of the callback.
-    parameters:
-      info:
-        type: cast_function_exec_info
-        description: The exec info handle.
-      vector:
-        type: vector
-        indirection: 1
-        kind: OUT
-        description: Receives the borrowed output vector to write into.
-      err:
-        type: error_info
-        indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
-    return_type: ERROR
-
-  cast_function_exec_get_mode:
-    lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-02" ]
-    description: |
-      Returns the mode the cast is being executed in.
-
-      In `CAST_MODE_TRY` a conversion failure should be written as a NULL into the output vector rather than
-      reported through the error slot, since the engine discards the error and keeps whatever the callback left
-      in the output.
-    parameters:
-      info:
-        type: cast_function_exec_info
-        description: The exec info handle.
-      mode:
-        type: CAST_MODE
-        indirection: 1
-        kind: OUT
-        description: Receives the cast mode.
+        description: The cast function to set the TRY_CAST function of.
+      scalar_function:
+        type: scalar_function
+        description: The scalar function to use. Borrowed for the call only; it is copied, so later changes to it do not affect the cast.
       err:
         type: error_info
         indirection: 1
@@ -342,8 +198,9 @@ functions:
 
       The cast is registered on the connection's database and takes effect immediately for every connection; it is not
       part of the connection's transaction, so a rollback does not undo it. Registration requires a source type, a
-      target type and an exec callback; both types must be fully defined concrete types. Registering a cast for a pair
-      that already has one replaces it. The cast function must have been created through a factory of the same database.
+      target type, and the scalar functions of CAST and TRY_CAST; both types must be fully defined concrete types and
+      the scalar functions must convert between them. When a pair already has a cast, the first
+      registration wins and registering again changes nothing. The cast function must have been created through a factory of the same database.
       The caller still owns the handle after registration and must destroy it with `[[cast_function_destroy]]`, which
       does not affect the registered function.
     role: method
@@ -368,8 +225,8 @@ functions:
       Registers the cast function, making it available to CAST and TRY_CAST.
 
       The cast is registered on the loading extension's database. Use this from the extension's load callback.
-      Registration requires a source type, a target type and an exec callback; both types must be fully defined concrete
-      types. Registering a cast for a pair that already has one replaces it. The cast function must have been created
+      Registration requires a source type, a target type, and the scalar functions of CAST and TRY_CAST; both types must
+      be fully defined concrete types and the scalar functions must convert between them. When a pair already has a cast, the first registration wins and registering again changes nothing. The cast function must have been created
       through a factory of the same database. The caller still owns the handle after registration and must destroy it
       with `[[cast_function_destroy]]`, which does not affect the registered function.
     role: method

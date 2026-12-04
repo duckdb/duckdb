@@ -1245,7 +1245,7 @@ bool MultiFileReader::CanSkipFileFromFilters(ClientContext &context, const OpenF
 	bool hive_partitions_parsed = false;
 	Value constant;
 
-	for (auto &it : *filters) {
+	for (auto &it : filters->ColumnFilters()) {
 		auto projection_idx = it.GetIndex().GetIndex();
 		D_ASSERT(projection_idx < global_column_ids.size());
 		auto column_id = global_column_ids[projection_idx].GetPrimaryIndex();

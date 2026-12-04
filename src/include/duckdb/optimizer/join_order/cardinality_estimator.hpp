@@ -23,6 +23,7 @@ struct CardinalityEstimatorState;
 struct FilterInfoWithTotalDomains;
 struct SelectivitySubgraph;
 struct LogicalJoinStats;
+struct RegionEstimate;
 
 class CardinalityEstimator {
 public:
@@ -47,11 +48,13 @@ private:
 
 	optional_ptr<const LogicalJoinStats> FindBoundary(JoinRelationSet &set, optional_ptr<JoinRelationSet> &region);
 	optional<RelationColumnStats> ProjectColumn(JoinRelationSet &set, ColumnBinding binding);
+	//! Estimated rows of the set that hold values of the binding, i.e. excluding NULL-extended rows
+	CardinalityValue EstimateValueRows(JoinRelationSet &set, ColumnBinding binding);
 	SemiAntiJoinCardinalityEstimate EstimateMembership(const LogicalJoinStats &boundary, JoinRelationSet &left,
 	                                                   JoinRelationSet &right, JoinType join_type,
 	                                                   vector<SemiAntiJoinDomain> &domains);
-	CardinalityValue EstimateLeftJoinCardinality(const LogicalJoinStats &boundary, JoinRelationSet &left,
-	                                             JoinRelationSet &right);
+	RegionEstimate EstimateLeftJoinCardinality(const LogicalJoinStats &boundary, JoinRelationSet &left,
+	                                           JoinRelationSet &right);
 	void InitEquivalentRelations();
 	void UpdateTotalDomains(RelationIndex relation, const RelationStats &stats, const join_column_sources_t &sources);
 	void RestrictFilterDomains(const vector<RelationStats> &relation_stats);

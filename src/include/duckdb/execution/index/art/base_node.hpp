@@ -109,17 +109,6 @@ public:
 		return nullptr;
 	}
 
-	//! Get the first child greater than or equal to the byte.
-	static unsafe_optional_ptr<NodePtr> GetNextChild(BaseNode &n, uint8_t &byte) {
-		for (uint8_t i = 0; i < n.count; i++) {
-			if (n.key[i] >= byte) {
-				byte = n.key[i];
-				return &n.children[i];
-			}
-		}
-		return nullptr;
-	}
-
 	//! Extracts the bytes and their respective children.
 	//! The return value is valid as long as the arena is valid.
 	//! The node must be freed after calling into this function.
