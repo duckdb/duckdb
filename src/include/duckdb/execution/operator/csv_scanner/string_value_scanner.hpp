@@ -34,10 +34,40 @@ public:
 	LinePosition begin;
 	LinePosition end;
 	static void SanitizeError(string &value);
-	//! Reconstructs the current line to be used in error messages
+	//! The number of bytes of the line break this line starts at, which ended the row before it: 0, 1 or 2 (\r\n)
 	template <class T>
-	string ReconstructCurrentLine(bool &first_char_nl, T &buffer_handles, bool reconstruct_line) const {
-		if (!reconstruct_line || begin == end) {
+	idx_t LeadingLineBreakSize(T &buffer_handles) const {
+		auto entry = buffer_handles.find(begin.buffer_idx);
+		if (entry == buffer_handles.end() || begin.buffer_pos >= entry->second->actual_size) {
+			return 0;
+		}
+		const auto first_char = entry->second->Ptr()[begin.buffer_pos];
+		if (first_char == '\n') {
+			return 1;
+		}
+		if (first_char != '\r') {
+			return 0;
+		}
+		char second_char = '\0';
+		if (begin.buffer_pos + 1 < entry->second->actual_size) {
+			second_char = entry->second->Ptr()[begin.buffer_pos + 1];
+		} else {
+			auto next_entry = buffer_handles.find(begin.buffer_idx + 1);
+			if (next_entry != buffer_handles.end() && next_entry->second->actual_size > 0) {
+				second_char = next_entry->second->Ptr()[0];
+			}
+		}
+		return second_char == '\n' ? 2 : 1;
+	}
+
+	//! Reconstructs the current line to be used in error messages. The line is shown and its position reported
+	//! from behind the line break it starts at, whose size is returned in line_break_size
+	template <class T>
+	string ReconstructCurrentLine(idx_t &line_break_size, T &buffer_handles, bool reconstruct_line) const {
+		if (!reconstruct_line) {
+			return {};
+		}
+		if (begin == end) {
 			return {};
 		}
 		string result;
@@ -46,10 +76,19 @@ public:
 			if (buffer_handles.find(buffer_idx) == buffer_handles.end()) {
 				return {};
 			}
-			idx_t start_pos = begin.buffer_pos == begin.buffer_size ? 0 : begin.buffer_pos;
+			idx_t start_pos = 0;
+			if (begin.buffer_pos != begin.buffer_size) {
+				line_break_size = LeadingLineBreakSize(buffer_handles);
+				start_pos = begin.buffer_pos + line_break_size;
+			} else {
+				auto buffer_start = buffer_handles[buffer_idx]->Ptr();
+				if (end.buffer_pos > 0 && (buffer_start[0] == '\n' || buffer_start[0] == '\r')) {
+					line_break_size = end.buffer_pos > 1 && buffer_start[0] == '\r' && buffer_start[1] == '\n' ? 2 : 1;
+				}
+				start_pos = line_break_size;
+			}
 			auto buffer = buffer_handles[buffer_idx]->Ptr();
-			first_char_nl = buffer[start_pos] == '\n' || buffer[start_pos] == '\r';
-			for (idx_t i = start_pos + first_char_nl; i < end.buffer_pos; i++) {
+			for (idx_t i = start_pos; i < end.buffer_pos; i++) {
 				result += buffer[i];
 			}
 		} else {
@@ -63,11 +102,14 @@ public:
 			auto first_buffer = buffer_handles[begin.buffer_idx]->Ptr();
 			auto first_buffer_size = buffer_handles[begin.buffer_idx]->actual_size;
 			auto second_buffer = buffer_handles[end.buffer_idx]->Ptr();
-			first_char_nl = first_buffer[begin.buffer_pos] == '\n' || first_buffer[begin.buffer_pos] == '\r';
-			for (idx_t i = begin.buffer_pos + first_char_nl; i < first_buffer_size; i++) {
+			line_break_size = LeadingLineBreakSize(buffer_handles);
+			const idx_t line_start = begin.buffer_pos + line_break_size;
+			for (idx_t i = line_start; i < first_buffer_size; i++) {
 				result += first_buffer[i];
 			}
-			for (idx_t i = 0; i < end.buffer_pos; i++) {
+			// a line break of two bytes can end in the second buffer
+			for (idx_t i = line_start > first_buffer_size ? line_start - first_buffer_size : 0; i < end.buffer_pos;
+			     i++) {
 				result += second_buffer[i];
 			}
 		}
