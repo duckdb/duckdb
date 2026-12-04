@@ -285,17 +285,21 @@ void QueryGraphManager::UpdateRetainedEstimates(CardinalityEstimator &estimator,
 		auto &step = steps[step_index];
 		auto &op = step.op.get();
 		auto stage = GetRetainedStage(retained, step_index, estimator);
-		if (!stage.Empty() && !original_inputs) {
-			original_inputs = relation_manager.GetRelationStats();
-		}
 		bool ancestor = ancestor_set.count(op) != 0;
 		if (!ancestor) {
 			join_root = step;
 		}
 		D_ASSERT(join_root);
 		auto bindings = ancestor ? join_root->op.get().GetColumnBindings() : vector<ColumnBinding>();
-		auto stats = stage.Empty() ? ProjectStats(estimator, step.set, bindings)
-		                           : ProjectStageStats(estimator, step.set, bindings, stage, *original_inputs);
+		optional<RelationStats> stats;
+		if (stage.Empty()) {
+			stats = ProjectStats(estimator, step.set, bindings);
+		} else {
+			if (!original_inputs) {
+				original_inputs = relation_manager.GetRelationStats();
+			}
+			stats = ProjectStageStats(estimator, step.set, bindings, stage, *original_inputs);
+		}
 		if (!stats) {
 			continue;
 		}
@@ -581,7 +585,9 @@ void QueryGraphManager::EstimateReconstructionStages(vector<JoinReconstructionSt
 		}
 		auto stats = estimator.ProjectStageStats(step.node.get().set, {}, stage, *original_inputs, join_operators,
 		                                         relation_manager.GetColumnSources());
-		D_ASSERT(stats);
+		if (!stats) {
+			throw InternalException("Failed to estimate the cardinality before post-join filters");
+		}
 		step.before_filters = optional_idx(stats->GetCardinalityForPlan());
 	}
 }
@@ -720,7 +726,8 @@ QueryGraphManager::JoinReconstructionStep::ApplyFilters(unique_ptr<LogicalOperat
 		residuals.push_back(std::move(placement.filter.get().filter));
 		placement_index++;
 	}
-	if (!residuals.empty()) {
+	if (residual_target) {
+		D_ASSERT(!residuals.empty());
 		auto combined = std::move(residuals[0]);
 		for (idx_t i = 1; i < residuals.size(); i++) {
 			combined = make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_AND, std::move(combined),
