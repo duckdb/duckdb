@@ -251,9 +251,72 @@ enum class JoinSelectivityModel {
 	INDEPENDENT_EQUALITIES
 };
 
-struct CardinalityEstimatorState {
+//! Numerical evidence and memoized results for one fixed predicate evaluation.
+//! The predicate model and relation-set identities remain owned by the join region.
+class CardinalityEstimation {
+public:
+	CardinalityEstimation(JoinRelationSetManager &set_manager, const JoinPredicateModel &predicate_model);
+
+public:
+	void Initialize(vector<RelationStats> relations, const vector<unique_ptr<JoinOrderOperator>> &operators,
+	                const join_column_sources_t &sources);
+	CardinalityValue EstimateCardinality(JoinRelationSet &set);
+	CardinalityValue EstimateCardinalityForCost(JoinRelationSet &set);
+	optional<RelationStats> ProjectStats(JoinRelationSet &set, const vector<ColumnBinding> &bindings);
+
+private:
+	class ColumnProjection;
+	class CompositeJoinPairCaps;
+	struct SelectivityState;
+
+	optional_ptr<const LogicalJoinStats> FindBoundary(JoinRelationSet &set, optional_ptr<JoinRelationSet> &region);
+	optional<RelationColumnStats> ProjectColumn(JoinRelationSet &set, ColumnBinding binding);
+	//! Estimated rows of the set that hold values of the binding, i.e. excluding NULL-extended rows
+	CardinalityValue EstimateValueRows(JoinRelationSet &set, ColumnBinding binding);
+	SemiAntiJoinCardinalityEstimate EstimateMembership(const LogicalJoinStats &boundary, JoinRelationSet &left,
+	                                                   JoinRelationSet &right, JoinType join_type,
+	                                                   vector<SemiAntiJoinDomain> &domains);
+	RegionEstimate EstimateLeftJoinCardinality(const LogicalJoinStats &boundary, JoinRelationSet &left,
+	                                           JoinRelationSet &right);
+	void InitEquivalentRelations();
+	void UpdateTotalDomains(RelationIndex relation, const RelationStats &stats, const join_column_sources_t &sources);
+	void RestrictFilterDomains(const vector<RelationStats> &relation_stats);
+	bool IsFilterApplicable(const FilterInfo &filter, JoinRelationSet &set) const;
+	CardinalityValue GetNumerator(JoinRelationSet &set);
+	CardinalityValue GetInnerSelectivity(JoinRelationSet &set);
+	CardinalityValue GetJoinSelectivity(JoinRelationSet &set, JoinRelationSet &left, JoinRelationSet &right);
+	CardinalityValue GetSelectivity(JoinRelationSet &set);
+	JoinSelectivityModel ChooseSelectivityModel();
+	void ProcessSelectivityEdge(FilterInfoWithTotalDomains &edge, JoinRelationSet &requested_set,
+	                            SelectivityState &state);
+	void CreateSelectivitySubgraph(FilterInfoWithTotalDomains &edge, JoinRelationSet &edge_left_set,
+	                               JoinRelationSet &edge_right_set, SelectivityState &state);
+	void ExtendSelectivitySubgraph(idx_t subgraph_index, FilterInfoWithTotalDomains &edge,
+	                               JoinRelationSet &edge_left_set, JoinRelationSet &edge_right_set,
+	                               bool can_increment_existing_join, SelectivityState &state);
+	void MergeSelectivitySubgraphs(const vector<idx_t> &subgraph_connections, FilterInfoWithTotalDomains &edge,
+	                               SelectivityState &state);
+	void MergeDisconnectedSelectivitySubgraphs(SelectivityState &state);
+	bool SingleColumnFilter(const FilterInfo &filter_info);
+
+	//! Selectivity calculation
+	CardinalityValue CalculateInnerJoinSelectivity(CardinalityValue base_selectivity,
+	                                               FilterInfoWithTotalDomains &filter);
+	CardinalityValue GetLeftJoinSelectivity(const JoinOrderOperator &join_operator);
+	CardinalityValue GetJoinPairCap(JoinRelationSet &join_pair);
+	//! The number of key combinations of a join pair whose equalities cover a unique key of one of its relations,
+	//! or 0 if they cover neither relation's key.
+	CardinalityValue GetUniqueJoinPairDomain(JoinRelationSet &join_pair);
+
+	void AddRelationStats(const FilterInfo &filter_info);
+	bool EmptyFilter(const FilterInfo &filter_info);
+
 	void InitializeEdgeIndex();
 	bool TryGetCandidateEdges(const JoinRelationSet &set, vector<idx_t> &candidates) const;
+
+private:
+	JoinRelationSetManager &set_manager;
+	const JoinPredicateModel &predicate_model;
 
 	vector<RelationsSetToStats> relation_set_stats;
 	vector<FilterInfoWithTotalDomains> edges;
@@ -273,12 +336,9 @@ struct CardinalityEstimatorState {
 	JoinSelectivityModel selectivity_model = JoinSelectivityModel::RELATION_GRAPH;
 };
 
-CardinalityEstimator::CardinalityEstimator(JoinRelationSetManager &set_manager,
-                                           const JoinPredicateModel &predicate_model)
-    : state(make_uniq<CardinalityEstimatorState>()), set_manager(set_manager), predicate_model(predicate_model) {
-}
-
-CardinalityEstimator::~CardinalityEstimator() {
+CardinalityEstimation::CardinalityEstimation(JoinRelationSetManager &set_manager,
+                                             const JoinPredicateModel &predicate_model)
+    : set_manager(set_manager), predicate_model(predicate_model) {
 }
 
 CardinalityValue FilterInfoWithTotalDomains::GetDistinctCount() const {
@@ -309,7 +369,7 @@ JoinPredicate &FilterInfoWithTotalDomains::GetPredicate() const {
 	return predicate.get();
 }
 
-void CardinalityEstimatorState::InitializeEdgeIndex() {
+void CardinalityEstimation::InitializeEdgeIndex() {
 	edges_by_relation.resize(leaves.size());
 	for (idx_t i = 0; i < edges.size(); i++) {
 		auto &scope = edges[i].GetFilter().set.get();
@@ -328,7 +388,7 @@ void CardinalityEstimatorState::InitializeEdgeIndex() {
 	}
 }
 
-bool CardinalityEstimatorState::TryGetCandidateEdges(const JoinRelationSet &set, vector<idx_t> &candidates) const {
+bool CardinalityEstimation::TryGetCandidateEdges(const JoinRelationSet &set, vector<idx_t> &candidates) const {
 	idx_t count = unscoped_edges.size();
 	for (idx_t i = 0; i < set.count; i++) {
 		count += edges_by_relation[set.relations[i].index].size();
@@ -350,14 +410,14 @@ bool CardinalityEstimatorState::TryGetCandidateEdges(const JoinRelationSet &set,
 
 // The filter was made on top of a logical sample or other projection,
 // but no specific columns are referenced. See issue 4978 number 4.
-bool CardinalityEstimator::EmptyFilter(const FilterInfo &filter_info) {
+bool CardinalityEstimation::EmptyFilter(const FilterInfo &filter_info) {
 	if (!filter_info.left_set && !filter_info.right_set) {
 		return true;
 	}
 	return false;
 }
 
-void CardinalityEstimator::AddRelationStats(const FilterInfo &filter_info) {
+void CardinalityEstimation::AddRelationStats(const FilterInfo &filter_info) {
 	D_ASSERT(!filter_info.set.get().Empty());
 	// Use whichever binding is valid: prefer left_binding, fall back to right_binding.
 	// left_binding may be INVALID_INDEX when left_set is empty (e.g. residual predicates
@@ -370,7 +430,7 @@ void CardinalityEstimator::AddRelationStats(const FilterInfo &filter_info) {
 		// No valid binding (EmptyFilter), nothing to record
 		return;
 	}
-	for (const RelationsSetToStats &r2tdom : state->relation_set_stats) {
+	for (const RelationsSetToStats &r2tdom : relation_set_stats) {
 		auto &i_set = r2tdom.equivalent_relations;
 		if (i_set.find(binding) != i_set.end()) {
 			// found an equivalent filter
@@ -381,10 +441,10 @@ void CardinalityEstimator::AddRelationStats(const FilterInfo &filter_info) {
 	auto key = ColumnBinding(binding.table_index, binding.column_index);
 	RelationsSetToStats new_r2tdom(column_binding_set_t({key}));
 
-	state->relation_set_stats.emplace_back(new_r2tdom);
+	relation_set_stats.emplace_back(new_r2tdom);
 }
 
-bool CardinalityEstimator::SingleColumnFilter(const FilterInfo &filter_info) {
+bool CardinalityEstimation::SingleColumnFilter(const FilterInfo &filter_info) {
 	if (filter_info.left_set && filter_info.right_set && filter_info.set.get().count > 1) {
 		// Both set and are from different relations
 		return false;
@@ -398,19 +458,19 @@ bool CardinalityEstimator::SingleColumnFilter(const FilterInfo &filter_info) {
 	return true;
 }
 
-void CardinalityEstimator::InitEquivalentRelations() {
-	state->relation_set_stats.clear();
-	state->residual_filters.clear();
+void CardinalityEstimation::InitEquivalentRelations() {
+	relation_set_stats.clear();
+	residual_filters.clear();
 
 	for (auto predicate_ref : predicate_model.GetPredicates()) {
 		auto &filter = predicate_ref.get().GetFilter();
-		if (state->leaf_filters.count(filter.filter_index)) {
+		if (leaf_filters.count(filter.filter_index)) {
 			continue;
 		}
 		if (predicate_ref.get().IsResidualFilter()) {
 			auto selectivity = GetResidualOnSelectivity(*filter.filter);
 			auto constant = filter.filter->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT;
-			state->residual_filters.push_back({filter, selectivity, constant && selectivity.IsZero()});
+			residual_filters.push_back({filter, selectivity, constant && selectivity.IsZero()});
 			continue;
 		}
 		if (SingleColumnFilter(filter)) {
@@ -424,9 +484,9 @@ void CardinalityEstimator::InitEquivalentRelations() {
 		if (equality_class.columns.empty()) {
 			continue;
 		}
-		state->relation_set_stats.emplace_back(equality_class.columns);
+		relation_set_stats.emplace_back(equality_class.columns);
 		for (auto &edge : equality_class.edges) {
-			state->relation_set_stats.back().predicates.push_back(edge.predicate);
+			relation_set_stats.back().predicates.push_back(edge.predicate);
 		}
 	}
 
@@ -443,29 +503,29 @@ void CardinalityEstimator::InitEquivalentRelations() {
 			domain_group.insert(predicate.GetStatsBinding(false));
 		}
 		D_ASSERT(!domain_group.empty());
-		state->relation_set_stats.emplace_back(domain_group);
-		state->relation_set_stats.back().predicates.push_back(predicate);
+		relation_set_stats.emplace_back(domain_group);
+		relation_set_stats.back().predicates.push_back(predicate);
 	}
 }
 
-CardinalityValue CardinalityEstimator::GetNumerator(JoinRelationSet &set) {
+CardinalityValue CardinalityEstimation::GetNumerator(JoinRelationSet &set) {
 	CardinalityValue numerator;
 	for (idx_t i = 0; i < set.count; i++) {
-		auto cardinality = state->leaves.at(set.relations[i].index).cardinality;
+		auto cardinality = leaves.at(set.relations[i].index).cardinality;
 		numerator *= cardinality;
 	}
 	return numerator;
 }
 
-bool CardinalityEstimator::IsFilterApplicable(const FilterInfo &filter, JoinRelationSet &set) const {
-	if ((filter.must_remain_at_root || filter.set.get().Empty()) && set.count != state->leaves.size()) {
+bool CardinalityEstimation::IsFilterApplicable(const FilterInfo &filter, JoinRelationSet &set) const {
+	if ((filter.must_remain_at_root || filter.set.get().Empty()) && set.count != leaves.size()) {
 		return false;
 	}
 	if (!filter.set.get().Empty() && !JoinRelationSet::IsSubset(set, filter.set)) {
 		return false;
 	}
 	if (filter.source_operator_index.IsValid()) {
-		auto &op = state->operators.at(filter.source_operator_index.GetIndex()).get();
+		auto &op = operators.at(filter.source_operator_index.GetIndex()).get();
 		if (JoinOrderConflictDetector::MustApplyAsOperator(op)) {
 			return JoinOrderConflictDetector::IsCompletedBy(op, set);
 		}
@@ -539,8 +599,8 @@ static CardinalityValue GetEffectiveDistinctCount(CardinalityValue distinct_coun
 	return distinct_count.IsZero() ? CardinalityValue(1) : distinct_count;
 }
 
-CardinalityValue CardinalityEstimator::CalculateInnerJoinSelectivity(CardinalityValue base_selectivity,
-                                                                     FilterInfoWithTotalDomains &filter) {
+CardinalityValue CardinalityEstimation::CalculateInnerJoinSelectivity(CardinalityValue base_selectivity,
+                                                                      FilterInfoWithTotalDomains &filter) {
 	auto effective_d = GetEffectiveDistinctCount(filter.GetDistinctCount());
 	auto comparison_type = filter.GetComparisonType();
 	if (comparison_type == ExpressionType::INVALID) {
@@ -575,7 +635,7 @@ static optional_ptr<JoinRelationSet> GetEqualityJoinPair(FilterInfoWithTotalDoma
 	return set_manager.Union(left_set, right_set);
 }
 
-CardinalityValue CardinalityEstimator::GetJoinPairCap(JoinRelationSet &join_pair) {
+CardinalityValue CardinalityEstimation::GetJoinPairCap(JoinRelationSet &join_pair) {
 	D_ASSERT(join_pair.count == 2);
 	auto cap = GetNumerator(set_manager.GetJoinRelation(join_pair.relations[0]));
 	for (idx_t relation_index = 0; relation_index < join_pair.count; relation_index++) {
@@ -589,7 +649,7 @@ CardinalityValue CardinalityEstimator::GetJoinPairCap(JoinRelationSet &join_pair
 	return cap;
 }
 
-CardinalityValue CardinalityEstimator::GetUniqueJoinPairDomain(JoinRelationSet &join_pair) {
+CardinalityValue CardinalityEstimation::GetUniqueJoinPairDomain(JoinRelationSet &join_pair) {
 	D_ASSERT(join_pair.count == 2);
 	auto equality_pair = predicate_model.GetDirectEqualityPair(join_pair);
 	if (!equality_pair) {
@@ -600,7 +660,7 @@ CardinalityValue CardinalityEstimator::GetUniqueJoinPairDomain(JoinRelationSet &
 		auto relation = join_pair.relations[relation_index];
 		auto &equality_bindings =
 		    relation_index == 0 ? equality_pair->first_relation_bindings : equality_pair->second_relation_bindings;
-		for (auto &unique_key : state->leaves.at(relation.index).unique_keys) {
+		for (auto &unique_key : leaves.at(relation.index).unique_keys) {
 			bool covered = !unique_key.empty();
 			for (auto column : unique_key) {
 				ColumnBinding binding(TableIndex(relation.index), ProjectionIndex(column));
@@ -616,9 +676,9 @@ CardinalityValue CardinalityEstimator::GetUniqueJoinPairDomain(JoinRelationSet &
 	return domain;
 }
 
-class CardinalityEstimator::CompositeJoinPairCaps {
+class CardinalityEstimation::CompositeJoinPairCaps {
 public:
-	explicit CompositeJoinPairCaps(CardinalityEstimator &estimator) : estimator(estimator) {
+	explicit CompositeJoinPairCaps(CardinalityEstimation &estimator) : estimator(estimator) {
 	}
 
 	void Register(FilterInfoWithTotalDomains &edge);
@@ -629,13 +689,13 @@ private:
 	bool ApplyPair(CardinalityValue &target_selectivity, JoinRelationSet &join_pair);
 
 private:
-	CardinalityEstimator &estimator;
+	CardinalityEstimation &estimator;
 	//! Successfully capped pairs cannot be registered again.
 	reference_map_t<JoinRelationSet, CompositeJoinPairStats> pending_join_pairs;
 	reference_set_t<JoinRelationSet> capped_join_pairs;
 };
 
-void CardinalityEstimator::CompositeJoinPairCaps::Register(FilterInfoWithTotalDomains &edge) {
+void CardinalityEstimation::CompositeJoinPairCaps::Register(FilterInfoWithTotalDomains &edge) {
 	if (!edge.IsInnerEquality()) {
 		return;
 	}
@@ -649,8 +709,8 @@ void CardinalityEstimator::CompositeJoinPairCaps::Register(FilterInfoWithTotalDo
 	pending_join_pairs[*join_pair].RegisterDistinctCount(edge.GetDistinctCount());
 }
 
-bool CardinalityEstimator::CompositeJoinPairCaps::ApplyPair(CardinalityValue &target_selectivity,
-                                                            JoinRelationSet &join_pair) {
+bool CardinalityEstimation::CompositeJoinPairCaps::ApplyPair(CardinalityValue &target_selectivity,
+                                                             JoinRelationSet &join_pair) {
 	if (capped_join_pairs.find(join_pair) != capped_join_pairs.end()) {
 		return false;
 	}
@@ -683,9 +743,9 @@ bool CardinalityEstimator::CompositeJoinPairCaps::ApplyPair(CardinalityValue &ta
 	return true;
 }
 
-bool CardinalityEstimator::CompositeJoinPairCaps::ApplyIncrement(CardinalityValue &target_selectivity,
-                                                                 FilterInfoWithTotalDomains &edge,
-                                                                 JoinRelationSet &scope) {
+bool CardinalityEstimation::CompositeJoinPairCaps::ApplyIncrement(CardinalityValue &target_selectivity,
+                                                                  FilterInfoWithTotalDomains &edge,
+                                                                  JoinRelationSet &scope) {
 	if (edge.IsInnerEquality()) {
 		auto target_pair = GetEqualityJoinPair(edge, estimator.set_manager);
 		if (!target_pair) {
@@ -705,8 +765,8 @@ bool CardinalityEstimator::CompositeJoinPairCaps::ApplyIncrement(CardinalityValu
 	return false;
 }
 
-bool CardinalityEstimator::CompositeJoinPairCaps::ApplyPending(CardinalityValue &target_selectivity,
-                                                               JoinRelationSet &scope) {
+bool CardinalityEstimation::CompositeJoinPairCaps::ApplyPending(CardinalityValue &target_selectivity,
+                                                                JoinRelationSet &scope) {
 	if (pending_join_pairs.empty()) {
 		return false;
 	}
@@ -755,8 +815,8 @@ static bool CanIncrementExistingJoin(SelectivityEdgeKind kind) {
 	return kind == SelectivityEdgeKind::INNER_EQUIVALENCE;
 }
 
-struct CardinalityEstimator::SelectivityState {
-	explicit SelectivityState(CardinalityEstimator &estimator) : composite_caps(estimator) {
+struct CardinalityEstimation::SelectivityState {
+	explicit SelectivityState(CardinalityEstimation &estimator) : composite_caps(estimator) {
 	}
 
 	bool IsComplete(JoinRelationSet &set) const {
@@ -770,8 +830,8 @@ struct CardinalityEstimator::SelectivityState {
 	set<CardinalityValue> unused_edge_tdoms;
 };
 
-void CardinalityEstimator::ProcessSelectivityEdge(FilterInfoWithTotalDomains &edge, JoinRelationSet &requested_set,
-                                                  SelectivityState &state) {
+void CardinalityEstimation::ProcessSelectivityEdge(FilterInfoWithTotalDomains &edge, JoinRelationSet &requested_set,
+                                                   SelectivityState &state) {
 	auto edge_kind = ClassifySelectivityEdge(edge, state.applied_equivalence_groups);
 	if (state.IsComplete(requested_set)) {
 		auto &complete_subgraph = state.subgraphs.at(0);
@@ -812,8 +872,8 @@ void CardinalityEstimator::ProcessSelectivityEdge(FilterInfoWithTotalDomains &ed
 	}
 }
 
-void CardinalityEstimator::CreateSelectivitySubgraph(FilterInfoWithTotalDomains &edge, JoinRelationSet &edge_left_set,
-                                                     JoinRelationSet &edge_right_set, SelectivityState &state) {
+void CardinalityEstimation::CreateSelectivitySubgraph(FilterInfoWithTotalDomains &edge, JoinRelationSet &edge_left_set,
+                                                      JoinRelationSet &edge_right_set, SelectivityState &state) {
 	auto left_subgraph = SelectivitySubgraph();
 	auto selectivity = CalculateInnerJoinSelectivity(CardinalityValue(1), edge);
 	left_subgraph.relations = &set_manager.Union(edge_left_set, edge_right_set);
@@ -822,9 +882,9 @@ void CardinalityEstimator::CreateSelectivitySubgraph(FilterInfoWithTotalDomains 
 	state.subgraphs.push_back(left_subgraph);
 }
 
-void CardinalityEstimator::ExtendSelectivitySubgraph(idx_t subgraph_index, FilterInfoWithTotalDomains &edge,
-                                                     JoinRelationSet &edge_left_set, JoinRelationSet &edge_right_set,
-                                                     bool can_increment_existing_join, SelectivityState &state) {
+void CardinalityEstimation::ExtendSelectivitySubgraph(idx_t subgraph_index, FilterInfoWithTotalDomains &edge,
+                                                      JoinRelationSet &edge_left_set, JoinRelationSet &edge_right_set,
+                                                      bool can_increment_existing_join, SelectivityState &state) {
 	auto left_subgraph = &state.subgraphs.at(subgraph_index);
 	auto right_subgraph = SelectivitySubgraph();
 	right_subgraph.relations = &edge_right_set;
@@ -847,8 +907,8 @@ void CardinalityEstimator::ExtendSelectivitySubgraph(idx_t subgraph_index, Filte
 	state.composite_caps.ApplyPending(left_subgraph->selectivity, *left_subgraph->relations);
 }
 
-void CardinalityEstimator::MergeSelectivitySubgraphs(const vector<idx_t> &subgraph_connections,
-                                                     FilterInfoWithTotalDomains &edge, SelectivityState &state) {
+void CardinalityEstimation::MergeSelectivitySubgraphs(const vector<idx_t> &subgraph_connections,
+                                                      FilterInfoWithTotalDomains &edge, SelectivityState &state) {
 	D_ASSERT(subgraph_connections.size() == 2);
 	D_ASSERT(subgraph_connections.at(0) < subgraph_connections.at(1));
 	auto subgraph_to_merge_into = &state.subgraphs.at(subgraph_connections.at(0));
@@ -865,7 +925,7 @@ void CardinalityEstimator::MergeSelectivitySubgraphs(const vector<idx_t> &subgra
 	state.subgraphs.erase(remove_start, state.subgraphs.end());
 }
 
-void CardinalityEstimator::MergeDisconnectedSelectivitySubgraphs(SelectivityState &state) {
+void CardinalityEstimation::MergeDisconnectedSelectivitySubgraphs(SelectivityState &state) {
 	if (state.subgraphs.size() <= 1) {
 		return;
 	}
@@ -879,8 +939,8 @@ void CardinalityEstimator::MergeDisconnectedSelectivitySubgraphs(SelectivityStat
 	state.subgraphs.push_back(final_subgraph);
 }
 
-JoinSelectivityModel CardinalityEstimator::ChooseSelectivityModel() {
-	for (auto &edge : state->edges) {
+JoinSelectivityModel CardinalityEstimation::ChooseSelectivityModel() {
+	for (auto &edge : edges) {
 		if (edge.GetPredicate().GetJoinType() != JoinType::INNER || edge.residual ||
 		    edge.GetFilter().left_set == edge.GetFilter().right_set) {
 			continue;
@@ -910,7 +970,7 @@ static bool ConnectEquality(JoinEqualityGroups &groups, FilterInfoWithTotalDomai
 	return true;
 }
 
-CardinalityValue CardinalityEstimator::GetSelectivity(JoinRelationSet &set) {
+CardinalityValue CardinalityEstimation::GetSelectivity(JoinRelationSet &set) {
 	auto for_each_edge = [&](auto &&callback) {
 		auto process_edge = [&](FilterInfoWithTotalDomains &edge) {
 			auto &filter = edge.GetFilter();
@@ -920,17 +980,17 @@ CardinalityValue CardinalityEstimator::GetSelectivity(JoinRelationSet &set) {
 			}
 		};
 		vector<idx_t> candidates;
-		if (state->TryGetCandidateEdges(set, candidates)) {
+		if (TryGetCandidateEdges(set, candidates)) {
 			for (auto index : candidates) {
-				process_edge(state->edges[index]);
+				process_edge(edges[index]);
 			}
 		} else {
-			for (auto &edge : state->edges) {
+			for (auto &edge : edges) {
 				process_edge(edge);
 			}
 		}
 	};
-	switch (state->selectivity_model) {
+	switch (selectivity_model) {
 	case JoinSelectivityModel::INDEPENDENT_EQUALITIES: {
 		JoinEqualityGroups groups;
 		CardinalityValue selectivity(1);
@@ -953,23 +1013,23 @@ CardinalityValue CardinalityEstimator::GetSelectivity(JoinRelationSet &set) {
 	throw InternalException("Unknown join selectivity model");
 }
 
-CardinalityValue CardinalityEstimator::GetInnerSelectivity(JoinRelationSet &set) {
-	auto entry = state->inner_selectivities.find(set);
-	if (entry != state->inner_selectivities.end()) {
+CardinalityValue CardinalityEstimation::GetInnerSelectivity(JoinRelationSet &set) {
+	auto entry = inner_selectivities.find(set);
+	if (entry != inner_selectivities.end()) {
 		return entry->second;
 	}
 	auto result = GetSelectivity(set);
-	for (auto &filter : state->residual_filters) {
+	for (auto &filter : residual_filters) {
 		if (IsFilterApplicable(filter.filter, set)) {
 			result *= filter.selectivity;
 		}
 	}
-	state->inner_selectivities.emplace(set, result);
+	inner_selectivities.emplace(set, result);
 	return result;
 }
 
-CardinalityValue CardinalityEstimator::GetJoinSelectivity(JoinRelationSet &set, JoinRelationSet &left,
-                                                          JoinRelationSet &right) {
+CardinalityValue CardinalityEstimation::GetJoinSelectivity(JoinRelationSet &set, JoinRelationSet &left,
+                                                           JoinRelationSet &right) {
 	// Leaf cardinalities cancel because the inputs partition the combined set.
 	auto combined = GetInnerSelectivity(set);
 	auto left_domains = GetInnerSelectivity(left);
@@ -982,10 +1042,10 @@ CardinalityValue CardinalityEstimator::GetJoinSelectivity(JoinRelationSet &set, 
 	return combined / left_domains / right_domains;
 }
 
-optional_ptr<const LogicalJoinStats> CardinalityEstimator::FindBoundary(JoinRelationSet &set,
-                                                                        optional_ptr<JoinRelationSet> &region) {
+optional_ptr<const LogicalJoinStats> CardinalityEstimation::FindBoundary(JoinRelationSet &set,
+                                                                         optional_ptr<JoinRelationSet> &region) {
 	optional_ptr<const LogicalJoinStats> boundary;
-	for (auto &candidate : state->boundaries) {
+	for (auto &candidate : boundaries) {
 		if (!JoinOrderConflictDetector::IsCompletedBy(candidate.op, set)) {
 			continue;
 		}
@@ -1007,10 +1067,10 @@ static bool ContainsBinding(const JoinRelationSet &set, ColumnBinding binding) {
 	return set.Contains(RelationIndex(binding.table_index.index));
 }
 
-SemiAntiJoinCardinalityEstimate CardinalityEstimator::EstimateMembership(const LogicalJoinStats &boundary,
-                                                                         JoinRelationSet &left, JoinRelationSet &right,
-                                                                         JoinType join_type,
-                                                                         vector<SemiAntiJoinDomain> &domains) {
+SemiAntiJoinCardinalityEstimate CardinalityEstimation::EstimateMembership(const LogicalJoinStats &boundary,
+                                                                          JoinRelationSet &left, JoinRelationSet &right,
+                                                                          JoinType join_type,
+                                                                          vector<SemiAntiJoinDomain> &domains) {
 	auto has_residual = boundary.has_residual;
 	for (auto &key : boundary.equality_keys) {
 		auto rhs = ProjectColumn(right, key.second);
@@ -1040,20 +1100,20 @@ SemiAntiJoinCardinalityEstimate CardinalityEstimator::EstimateMembership(const L
 		}
 		domains.push_back({total->distinct_count, *supported, key.first, key.second});
 	}
-	auto &left_stats = state->cardinalities.at(left);
-	auto &right_stats = state->cardinalities.at(right);
+	auto &left_stats = cardinalities.at(left);
+	auto &right_stats = cardinalities.at(right);
 	return RelationStatisticsHelper::EstimateSemiAntiJoinCardinality(
 	    left_stats.cardinality, right_stats.cardinality, right_stats.row_retention, join_type, domains, has_residual);
 }
 
-RegionEstimate CardinalityEstimator::EstimateLeftJoinCardinality(const LogicalJoinStats &boundary,
-                                                                 JoinRelationSet &left, JoinRelationSet &right) {
-	auto &left_stats = state->cardinalities.at(left);
+RegionEstimate CardinalityEstimation::EstimateLeftJoinCardinality(const LogicalJoinStats &boundary,
+                                                                  JoinRelationSet &left, JoinRelationSet &right) {
+	auto &left_stats = cardinalities.at(left);
 	if (boundary.op.get().right_matches_at_most_one) {
 		// Every preserved row has either one match or one NULL-extended output, even with residual ON conditions.
 		return {left_stats.cardinality, left_stats.maximum, 1};
 	}
-	auto &right_stats = state->cardinalities.at(right);
+	auto &right_stats = cardinalities.at(right);
 	auto maximum =
 	    RelationStatisticsHelper::JoinCardinalityBound(JoinType::LEFT, left_stats.maximum, right_stats.maximum);
 	auto left_rows = left_stats.cardinality;
@@ -1068,10 +1128,10 @@ RegionEstimate CardinalityEstimator::EstimateLeftJoinCardinality(const LogicalJo
 	return {MaxValue(left_rows, result), maximum, 1};
 }
 
-CardinalityValue CardinalityEstimator::EstimateCardinality(JoinRelationSet &set) {
-	D_ASSERT(!state->leaves.empty() && !set.Empty());
-	auto entry = state->cardinalities.find(set);
-	if (entry != state->cardinalities.end()) {
+CardinalityValue CardinalityEstimation::EstimateCardinality(JoinRelationSet &set) {
+	D_ASSERT(!leaves.empty() && !set.Empty());
+	auto entry = cardinalities.find(set);
+	if (entry != cardinalities.end()) {
 		return entry->second.cardinality;
 	}
 	optional_ptr<JoinRelationSet> region;
@@ -1084,14 +1144,14 @@ CardinalityValue CardinalityEstimator::EstimateCardinality(JoinRelationSet &set)
 		maximum = optional_idx(1);
 		for (idx_t i = 0; i < set.count; i++) {
 			maximum = RelationStatisticsHelper::MultiplyCardinalityBounds(
-			    maximum, state->leaves.at(set.relations[i].index).max_cardinality);
+			    maximum, leaves.at(set.relations[i].index).max_cardinality);
 		}
 	} else if (region->count < set.count) {
 		auto &remaining = set_manager.Difference(set, *region);
 		result =
 		    EstimateCardinality(*region) * EstimateCardinality(remaining) * GetJoinSelectivity(set, *region, remaining);
-		maximum = RelationStatisticsHelper::MultiplyCardinalityBounds(state->cardinalities.at(*region).maximum,
-		                                                              state->cardinalities.at(remaining).maximum);
+		maximum = RelationStatisticsHelper::MultiplyCardinalityBounds(cardinalities.at(*region).maximum,
+		                                                              cardinalities.at(remaining).maximum);
 	} else {
 		auto &op = boundary->op.get();
 		auto &left = set_manager.Intersection(set, op.left_relations);
@@ -1105,24 +1165,24 @@ CardinalityValue CardinalityEstimator::EstimateCardinality(JoinRelationSet &set)
 			maximum = estimate.maximum;
 		} else if (op.type == JoinOrderOperatorType::MARK) {
 			result = left_rows;
-			maximum = state->cardinalities.at(left).maximum;
-			retention = state->cardinalities.at(left).row_retention;
+			maximum = cardinalities.at(left).maximum;
+			retention = cardinalities.at(left).row_retention;
 		} else {
 			auto type = op.type == JoinOrderOperatorType::SEMI ? JoinType::SEMI : JoinType::ANTI;
 			vector<SemiAntiJoinDomain> domains;
 			result = EstimateMembership(*boundary, left, right, type, domains).cardinality;
-			maximum = RelationStatisticsHelper::JoinCardinalityBound(type, state->cardinalities.at(left).maximum,
-			                                                         state->cardinalities.at(right).maximum);
-			retention = left_rows.IsZero() ? CardinalityValue(0)
-			                               : state->cardinalities.at(left).row_retention *
-			                                     MinValue(CardinalityValue(1), result / left_rows);
+			maximum = RelationStatisticsHelper::JoinCardinalityBound(type, cardinalities.at(left).maximum,
+			                                                         cardinalities.at(right).maximum);
+			retention = left_rows.IsZero()
+			                ? CardinalityValue(0)
+			                : cardinalities.at(left).row_retention * MinValue(CardinalityValue(1), result / left_rows);
 		}
 		// Filters above the boundary see its output, including NULL-extended LEFT rows.
 		auto post_selectivity = GetJoinSelectivity(set, left, right);
 		result *= post_selectivity;
 		retention *= MinValue(CardinalityValue(1), post_selectivity);
 	}
-	for (auto &filter : state->residual_filters) {
+	for (auto &filter : residual_filters) {
 		if (filter.proven_empty && IsFilterApplicable(filter.filter, set)) {
 			maximum = optional_idx(0);
 		}
@@ -1131,21 +1191,21 @@ CardinalityValue CardinalityEstimator::EstimateCardinality(JoinRelationSet &set)
 	output.cardinality = result;
 	output.max_cardinality = maximum;
 	result = output.GetCardinality();
-	state->cardinalities.emplace(set, RegionEstimate {result, maximum, retention});
+	cardinalities.emplace(set, RegionEstimate {result, maximum, retention});
 	return result;
 }
 
-CardinalityValue CardinalityEstimator::EstimateCardinalityForCost(JoinRelationSet &set) {
+CardinalityValue CardinalityEstimation::EstimateCardinalityForCost(JoinRelationSet &set) {
 	RelationStats rows;
 	rows.cardinality = EstimateCardinality(set);
-	rows.max_cardinality = state->cardinalities.at(set).maximum;
+	rows.max_cardinality = cardinalities.at(set).maximum;
 	return rows.GetCardinalityForCost();
 }
 
 //! One projection scope owns both boundary resolution and equality-domain reuse for its relation set.
-class CardinalityEstimator::ColumnProjection {
+class CardinalityEstimation::ColumnProjection {
 public:
-	ColumnProjection(CardinalityEstimator &estimator, JoinRelationSet &set) : estimator(estimator), set(set) {
+	ColumnProjection(CardinalityEstimation &estimator, JoinRelationSet &set) : estimator(estimator), set(set) {
 	}
 
 	optional<RelationColumnStats> ProjectColumn(ColumnBinding binding);
@@ -1157,7 +1217,7 @@ private:
 	void ApplyEqualityClass(const JoinEqualityClass &component, DistinctCount &domain);
 
 private:
-	CardinalityEstimator &estimator;
+	CardinalityEstimation &estimator;
 	JoinRelationSet &set;
 	bool boundary_resolved = false;
 	optional_ptr<const LogicalJoinStats> boundary;
@@ -1167,19 +1227,19 @@ private:
 	reference_map_t<const JoinEqualityClass, vector<CardinalityValue>> equality_domains;
 };
 
-void CardinalityEstimator::ColumnProjection::ResolveBoundary() {
+void CardinalityEstimation::ColumnProjection::ResolveBoundary() {
 	if (!boundary_resolved) {
 		boundary = estimator.FindBoundary(set, region);
 		boundary_resolved = true;
 	}
 }
 
-optional<RelationColumnStats> CardinalityEstimator::ColumnProjection::ProjectInputColumn(ColumnBinding binding) {
+optional<RelationColumnStats> CardinalityEstimation::ColumnProjection::ProjectInputColumn(ColumnBinding binding) {
 	if (!boundary) {
-		if (binding.table_index.index >= estimator.state->leaves.size()) {
+		if (binding.table_index.index >= estimator.leaves.size()) {
 			return {};
 		}
-		auto &columns = estimator.state->leaves[binding.table_index.index].columns;
+		auto &columns = estimator.leaves[binding.table_index.index].columns;
 		if (binding.column_index.GetIndex() >= columns.size()) {
 			return {};
 		}
@@ -1204,7 +1264,7 @@ optional<RelationColumnStats> CardinalityEstimator::ColumnProjection::ProjectInp
 	if (!on_left && op.type == JoinOrderOperatorType::MARK) {
 		auto rhs = op.right_relations.get().relations[0];
 		if (binding.table_index.index == rhs.index &&
-		    binding.column_index.GetIndex() == estimator.state->leaves[rhs.index].columns.size()) {
+		    binding.column_index.GetIndex() == estimator.leaves[rhs.index].columns.size()) {
 			return RelationColumnStats(binding, DistinctCount(3, DistinctCountSource::CARDINALITY), Identifier("mark"));
 		}
 		return {};
@@ -1216,7 +1276,7 @@ optional<RelationColumnStats> CardinalityEstimator::ColumnProjection::ProjectInp
 	if (!result) {
 		return {};
 	}
-	auto left_rows = estimator.state->cardinalities.at(left).cardinality;
+	auto left_rows = estimator.cardinalities.at(left).cardinality;
 	CardinalityValue join_rows;
 	if (op.type == JoinOrderOperatorType::LEFT) {
 		join_rows = estimator.EstimateLeftJoinCardinality(*boundary, left, right).cardinality;
@@ -1248,8 +1308,8 @@ optional<RelationColumnStats> CardinalityEstimator::ColumnProjection::ProjectInp
 	return result;
 }
 
-void CardinalityEstimator::ColumnProjection::ApplyEqualityClass(const JoinEqualityClass &component,
-                                                                DistinctCount &domain) {
+void CardinalityEstimation::ColumnProjection::ApplyEqualityClass(const JoinEqualityClass &component,
+                                                                 DistinctCount &domain) {
 	auto current = domain.distinct_count;
 	auto cached = reuse_domains ? equality_domains.find(component) : equality_domains.end();
 	if (cached != equality_domains.end()) {
@@ -1296,13 +1356,13 @@ void CardinalityEstimator::ColumnProjection::ApplyEqualityClass(const JoinEquali
 	domain = DistinctCount(current, DistinctCountSource::CARDINALITY);
 }
 
-optional<RelationColumnStats> CardinalityEstimator::ColumnProjection::ProjectColumn(ColumnBinding binding) {
+optional<RelationColumnStats> CardinalityEstimation::ColumnProjection::ProjectColumn(ColumnBinding binding) {
 	if (!ContainsBinding(set, binding)) {
 		return {};
 	}
 	auto rows = estimator.EstimateCardinality(set);
-	auto cached = estimator.state->projected_columns.find(set);
-	if (cached != estimator.state->projected_columns.end()) {
+	auto cached = estimator.projected_columns.find(set);
+	if (cached != estimator.projected_columns.end()) {
 		auto column = cached->second.find(binding);
 		if (column != cached->second.end()) {
 			return column->second;
@@ -1321,12 +1381,12 @@ optional<RelationColumnStats> CardinalityEstimator::ColumnProjection::ProjectCol
 	result->current_domain.distinct_count =
 	    MinValue(MinValue(result->current_domain.distinct_count, result->total_domain.distinct_count), rows);
 	if (boundary) {
-		estimator.state->projected_columns[set].emplace(binding, *result);
+		estimator.projected_columns[set].emplace(binding, *result);
 	}
 	return result;
 }
 
-CardinalityValue CardinalityEstimator::EstimateValueRows(JoinRelationSet &set, ColumnBinding binding) {
+CardinalityValue CardinalityEstimation::EstimateValueRows(JoinRelationSet &set, ColumnBinding binding) {
 	auto rows = EstimateCardinality(set);
 	optional_ptr<JoinRelationSet> region;
 	auto boundary = FindBoundary(set, region);
@@ -1356,10 +1416,10 @@ CardinalityValue CardinalityEstimator::EstimateValueRows(JoinRelationSet &set, C
 	return EstimateValueRows(*input, binding) * (holder_rows / input_rows);
 }
 
-optional<RelationStats> CardinalityEstimator::ColumnProjection::ProjectStats(const vector<ColumnBinding> &bindings) {
+optional<RelationStats> CardinalityEstimation::ColumnProjection::ProjectStats(const vector<ColumnBinding> &bindings) {
 	RelationStats result;
 	result.cardinality = estimator.EstimateCardinality(set);
-	auto &estimate = estimator.state->cardinalities.at(set);
+	auto &estimate = estimator.cardinalities.at(set);
 	result.max_cardinality = estimate.maximum;
 	result.row_retention = estimate.row_retention;
 	// Scalar requests keep the direct, allocation-free reduction.
@@ -1371,7 +1431,7 @@ optional<RelationStats> CardinalityEstimator::ColumnProjection::ProjectStats(con
 		}
 		result.columns.push_back(*column);
 		// list totals scale with the duplication of their leaf rows, the MARK slot carries none
-		auto &leaf = estimator.state->leaves[binding.table_index.index];
+		auto &leaf = estimator.leaves[binding.table_index.index];
 		auto column_index = binding.column_index.GetIndex();
 		if (column_index >= leaf.columns.size() || !leaf.columns[column_index].list_stats) {
 			continue;
@@ -1385,12 +1445,12 @@ optional<RelationStats> CardinalityEstimator::ColumnProjection::ProjectStats(con
 	return result;
 }
 
-optional<RelationColumnStats> CardinalityEstimator::ProjectColumn(JoinRelationSet &set, ColumnBinding binding) {
+optional<RelationColumnStats> CardinalityEstimation::ProjectColumn(JoinRelationSet &set, ColumnBinding binding) {
 	return ColumnProjection(*this, set).ProjectColumn(binding);
 }
 
-optional<RelationStats> CardinalityEstimator::ProjectStats(JoinRelationSet &set,
-                                                           const vector<ColumnBinding> &bindings) {
+optional<RelationStats> CardinalityEstimation::ProjectStats(JoinRelationSet &set,
+                                                            const vector<ColumnBinding> &bindings) {
 	return ColumnProjection(*this, set).ProjectStats(bindings);
 }
 
@@ -1402,13 +1462,13 @@ static CardinalityValue GetResidualOnSelectivity(const Expression &expression) {
 	return CardinalityValue(RelationStatisticsHelper::DEFAULT_SELECTIVITY);
 }
 
-CardinalityValue CardinalityEstimator::GetLeftJoinSelectivity(const JoinOrderOperator &join_operator) {
+CardinalityValue CardinalityEstimation::GetLeftJoinSelectivity(const JoinOrderOperator &join_operator) {
 	CardinalityValue selectivity;
 	unordered_set<idx_t> equality_groups;
 	unordered_set<idx_t> accounted_predicates;
 	reference_map_t<JoinRelationSet, CardinalityValue> pair_selectivities;
 	reference_map_t<JoinRelationSet, CompositeJoinPairStats> pair_stats;
-	for (auto &edge : state->edges) {
+	for (auto &edge : edges) {
 		auto &predicate = edge.GetPredicate();
 		auto source = predicate.GetFilter().source_operator_index;
 		if (!source.IsValid() || source.GetIndex() != join_operator.index) {
@@ -1472,11 +1532,11 @@ static bool SortEdges(const FilterInfoWithTotalDomains &a, const FilterInfoWithT
 	return a.GetDistinctCount() > b.GetDistinctCount();
 }
 
-void CardinalityEstimator::Initialize(vector<RelationStats> relations,
-                                      const vector<unique_ptr<JoinOrderOperator>> &operators,
-                                      const join_column_sources_t &sources) {
-	D_ASSERT(state->leaves.empty());
-	state->leaves = std::move(relations);
+void CardinalityEstimation::Initialize(vector<RelationStats> relations,
+                                       const vector<unique_ptr<JoinOrderOperator>> &join_operators,
+                                       const join_column_sources_t &sources) {
+	D_ASSERT(leaves.empty());
+	leaves = std::move(relations);
 	// Region-local single-input filters commute to that input. Capture their effect once,
 	// while expressions and column bindings still describe the original input.
 	std::map<idx_t, vector<unique_ptr<Expression>>> leaf_expressions;
@@ -1484,11 +1544,11 @@ void CardinalityEstimator::Initialize(vector<RelationStats> relations,
 		auto &filter = predicate.get().GetFilter();
 		if (filter.from_logical_filter && filter.set.get().count == 1 && !filter.must_remain_at_root) {
 			leaf_expressions[filter.set.get().relations[0].index].push_back(filter.filter->Copy());
-			state->leaf_filters.insert(filter.filter_index);
+			leaf_filters.insert(filter.filter_index);
 		}
 	}
 	for (auto &entry : leaf_expressions) {
-		auto &leaf = state->leaves[entry.first];
+		auto &leaf = leaves[entry.first];
 		vector<ColumnBinding> bindings;
 		for (auto &column : leaf.columns) {
 			bindings.push_back(column.binding);
@@ -1496,50 +1556,50 @@ void CardinalityEstimator::Initialize(vector<RelationStats> relations,
 		leaf = RelationStatisticsHelper::ConditionFilterStats(leaf, entry.second, bindings);
 	}
 	InitEquivalentRelations();
-	for (idx_t i = 0; i < state->leaves.size(); i++) {
-		auto &stats = state->leaves[i];
+	for (idx_t i = 0; i < leaves.size(); i++) {
+		auto &stats = leaves[i];
 		D_ASSERT(stats.stats_initialized);
 		auto cardinality = stats.GetCardinality();
 		stats.cardinality = cardinality;
 		for (idx_t column = 0; column < stats.columns.size(); column++) {
 			stats.columns[column].binding = ColumnBinding(TableIndex(i), ProjectionIndex(column));
 		}
-		state->cardinalities.emplace(set_manager.GetJoinRelation(RelationIndex(i)),
-		                             RegionEstimate {cardinality, stats.max_cardinality, stats.row_retention});
+		cardinalities.emplace(set_manager.GetJoinRelation(RelationIndex(i)),
+		                      RegionEstimate {cardinality, stats.max_cardinality, stats.row_retention});
 		UpdateTotalDomains(RelationIndex(i), stats, sources);
 	}
-	for (auto &op : operators) {
+	for (auto &op : join_operators) {
 		if (op->type != JoinOrderOperatorType::MARK) {
 			continue;
 		}
 		D_ASSERT(op->right_relations.get().count == 1);
 		auto rhs = op->right_relations.get().relations[0];
 		// The marker's synthetic slot follows the RHS columns but is produced by the join.
-		auto key = ColumnBinding(TableIndex(rhs.index), ProjectionIndex(state->leaves[rhs.index].columns.size()));
-		for (auto &domain : state->relation_set_stats) {
+		auto key = ColumnBinding(TableIndex(rhs.index), ProjectionIndex(leaves[rhs.index].columns.size()));
+		for (auto &domain : relation_set_stats) {
 			if (domain.equivalent_relations.count(key)) {
 				domain.domain_estimate.Update(key, DistinctCount(3, DistinctCountSource::CARDINALITY), nullptr);
 			}
 		}
 	}
-	RestrictFilterDomains(state->leaves);
-	for (auto &domain : state->relation_set_stats) {
+	RestrictFilterDomains(leaves);
+	for (auto &domain : relation_set_stats) {
 		for (auto &predicate : domain.predicates) {
-			state->edges.emplace_back(predicate, domain);
+			edges.emplace_back(predicate, domain);
 		}
 	}
-	std::stable_sort(state->edges.begin(), state->edges.end(), SortEdges);
-	state->InitializeEdgeIndex();
-	state->selectivity_model = ChooseSelectivityModel();
-	for (auto &op : operators) {
-		D_ASSERT(op->index == state->operators.size());
-		state->operators.push_back(*op);
+	std::stable_sort(edges.begin(), edges.end(), SortEdges);
+	InitializeEdgeIndex();
+	selectivity_model = ChooseSelectivityModel();
+	for (auto &op : join_operators) {
+		D_ASSERT(op->index == operators.size());
+		operators.push_back(*op);
 		if (op->type == JoinOrderOperatorType::INNER || op->type == JoinOrderOperatorType::CROSS_PRODUCT) {
 			continue;
 		}
 		auto selectivity = op->type == JoinOrderOperatorType::LEFT ? GetLeftJoinSelectivity(*op) : CardinalityValue(1);
-		state->boundaries.emplace_back(*op, set_manager.Union(op->left_relations, op->right_relations), selectivity);
-		auto &boundary = state->boundaries.back();
+		boundaries.emplace_back(*op, set_manager.Union(op->left_relations, op->right_relations), selectivity);
+		auto &boundary = boundaries.back();
 		for (auto &condition : op->conditions) {
 			boundary.has_residual |= !condition.IsComparison() ||
 			                         (condition.GetComparisonType() != ExpressionType::COMPARE_EQUAL &&
@@ -1578,8 +1638,8 @@ void CardinalityEstimator::Initialize(vector<RelationStats> relations,
 	}
 }
 
-void CardinalityEstimator::UpdateTotalDomains(RelationIndex relation_id, const RelationStats &stats,
-                                              const join_column_sources_t &sources) {
+void CardinalityEstimation::UpdateTotalDomains(RelationIndex relation_id, const RelationStats &stats,
+                                               const join_column_sources_t &sources) {
 	//! Initialize the distinct count for all columns used in joins with the current relation.
 	for (idx_t i = 0; i < stats.columns.size(); i++) {
 		//! for every column used in a filter in the relation, get the distinct count via HLL, or assume it to be
@@ -1587,7 +1647,7 @@ void CardinalityEstimator::UpdateTotalDomains(RelationIndex relation_id, const R
 		// Update the relation_to_tdom set with the estimated distinct count (or tdom) calculated above
 		auto key = ColumnBinding(TableIndex(relation_id.index), ProjectionIndex(i));
 		auto entry = sources.find(key);
-		for (auto &relation_to_tdom : state->relation_set_stats) {
+		for (auto &relation_to_tdom : relation_set_stats) {
 			const auto &i_set = relation_to_tdom.equivalent_relations;
 			if (i_set.find(key) == i_set.end()) {
 				continue;
@@ -1598,8 +1658,8 @@ void CardinalityEstimator::UpdateTotalDomains(RelationIndex relation_id, const R
 	}
 }
 
-void CardinalityEstimator::RestrictFilterDomains(const vector<RelationStats> &relation_stats) {
-	for (auto &equivalence : state->relation_set_stats) {
+void CardinalityEstimation::RestrictFilterDomains(const vector<RelationStats> &relation_stats) {
+	for (auto &equivalence : relation_set_stats) {
 		bool all_filtered = !equivalence.predicates.empty();
 		for (auto &predicate : equivalence.predicates) {
 			all_filtered &= predicate.get().IsEquivalencePredicate();
@@ -1624,6 +1684,33 @@ void CardinalityEstimator::RestrictFilterDomains(const vector<RelationStats> &re
 			equivalence.domain_estimate.Restrict(retained_domain);
 		}
 	}
+}
+
+CardinalityEstimator::CardinalityEstimator(JoinRelationSetManager &set_manager,
+                                           const JoinPredicateModel &predicate_model)
+    : estimation(make_uniq<CardinalityEstimation>(set_manager, predicate_model)) {
+}
+
+CardinalityEstimator::~CardinalityEstimator() {
+}
+
+void CardinalityEstimator::Initialize(vector<RelationStats> relations,
+                                      const vector<unique_ptr<JoinOrderOperator>> &operators,
+                                      const join_column_sources_t &sources) {
+	estimation->Initialize(std::move(relations), operators, sources);
+}
+
+CardinalityValue CardinalityEstimator::EstimateCardinality(JoinRelationSet &set) {
+	return estimation->EstimateCardinality(set);
+}
+
+CardinalityValue CardinalityEstimator::EstimateCardinalityForCost(JoinRelationSet &set) {
+	return estimation->EstimateCardinalityForCost(set);
+}
+
+optional<RelationStats> CardinalityEstimator::ProjectStats(JoinRelationSet &set,
+                                                           const vector<ColumnBinding> &bindings) {
+	return estimation->ProjectStats(set, bindings);
 }
 
 } // namespace duckdb
