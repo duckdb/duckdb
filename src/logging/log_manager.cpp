@@ -913,8 +913,14 @@ static void VerifyLogFileAccess(DatabaseInstance &db, const string &path) {
 	auto &fs = db.GetFileSystem();
 	auto pos = path.find_last_of("/\\");
 	if (pos != string::npos) {
-		// the directory the writer checks first, also one without segments such as '.'
-		fs.VerifyCanAccessDirectory(Path::FromString(path.substr(0, pos)).ToString());
+		// the directories the writer checks: up to the first one that exists, also one without segments such as '.'
+		auto directory = Path::FromString(path.substr(0, pos));
+		while (!directory.GetPathSegments().empty() && !fs.DirectoryExists(directory.ToString())) {
+			directory = directory.Parent();
+		}
+		if (directory.GetPathSegments().empty()) {
+			fs.DirectoryExists(directory.ToString());
+		}
 	}
 	fs.VerifyCanAccessFile(path);
 }

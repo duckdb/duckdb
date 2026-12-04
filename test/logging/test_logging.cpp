@@ -1485,3 +1485,30 @@ TEST_CASE("Test checking a file sink keeps the lock of the sink that writes the 
 	REQUIRE_NO_FAIL(con.Query("SELECT 1"));
 }
 #endif
+
+#ifndef _WIN32
+TEST_CASE("Test a file sink that reopens its file checks the directories the writer checks", "[logging]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto dir = TestCreatePath("reopen_walk");
+	auto moved = TestCreatePath("reopen_walk_moved");
+	fs.CreateDirectoriesRecursive(dir);
+	REQUIRE_NO_FAIL(con.Query("CALL enable_log_sink('walk', type := 'file', log_types := [''], config := {path: '" +
+	                          fs.JoinPath(dir, "a.csv") + "'})"));
+	REQUIRE_NO_FAIL(con.Query("SELECT write_log('before')"));
+	db.instance->GetLogManager().Flush();
+
+	// the directory moves away while the sink has its file open, and only the directory is allowed
+	REQUIRE(rename(dir.c_str(), moved.c_str()) == 0);
+	REQUIRE_NO_FAIL(con.Query("SET allowed_directories = ['" + dir + "/']"));
+	REQUIRE_NO_FAIL(con.Query("SET enable_external_access = false"));
+
+	// the writer would recreate the directory, which needs its parent: the change is refused and the sink keeps writing
+	auto result = con.Query("CALL enable_log_sink('walk', config := {delim: ';'})");
+	REQUIRE(result->HasError());
+	REQUIRE(StringUtil::Contains(result->GetError(), "Permission Error"));
+	REQUIRE_NO_FAIL(con.Query("SELECT write_log('after')"));
+	REQUIRE_NO_FAIL(con.Query("CALL disable_log_sink('walk')"));
+}
+#endif
