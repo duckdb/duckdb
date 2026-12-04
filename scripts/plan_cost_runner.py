@@ -5,6 +5,7 @@ import re
 import statistics
 import subprocess
 import tempfile
+import traceback
 from pathlib import Path
 
 if __package__:
@@ -363,15 +364,7 @@ def print_diffs(diffs):
         print("New probe cost:", new_cost.probe_side)
 
 
-def run_benchmark(old, new, benchmark, files, storage, directory):
-    dbname = str(directory / DB_NAME)
-    # Compare both readers on the same persisted data and statistics.
-    init_db(old, dbname, benchmark)
-    extensions = ()
-    if storage == "parquet":
-        convert_to_parquet(old, dbname, directory / "parquet")
-        extensions = ("parquet",)
-
+def run_queries(old, new, dbname, files, extensions):
     improvements = []
     regressions = []
 
@@ -412,12 +405,40 @@ def run_benchmark(old, new, benchmark, files, storage, directory):
     return exit_code
 
 
+def run_benchmark(old, new, benchmark, files, storages, directory):
+    dbname = str(directory / DB_NAME)
+    # Compare both readers and storage formats using one old-generated fixture.
+    init_db(old, dbname, benchmark)
+    exit_code = 0
+    for storage in ("duckdb", "parquet"):
+        if storage not in storages:
+            continue
+        print_banner(f"{storage.upper()} PLAN COST")
+        try:
+            extensions = ()
+            if storage == "parquet":
+                convert_to_parquet(old, dbname, directory / "parquet")
+                extensions = ("parquet",)
+            if run_queries(old, new, dbname, files, extensions):
+                exit_code = 1
+        except Exception:
+            traceback.print_exc()
+            exit_code = 1
+    return exit_code
+
+
 def main():
     parser = argparse.ArgumentParser(description="Plan cost regression test script with old and new versions.")
     parser.add_argument("--old", type=str, help="Path to the old runner.", required=True)
     parser.add_argument("--new", type=str, help="Path to the new runner.", required=True)
     parser.add_argument("--benchmark", choices=BENCHMARKS, help="Benchmark workload to compare.", required=True)
-    parser.add_argument("--storage", choices=("duckdb", "parquet"), default="duckdb", help="Storage format to compare.")
+    parser.add_argument(
+        "--storage",
+        action="append",
+        choices=("duckdb", "parquet"),
+        default=[],
+        help="Storage format to compare (can be passed multiple times; defaults to duckdb).",
+    )
     args = parser.parse_args()
 
     benchmark = BENCHMARKS[args.benchmark]
@@ -426,8 +447,8 @@ def main():
     except ValueError as exc:
         parser.error(str(exc))
 
-    with tempfile.TemporaryDirectory(prefix=f"duckdb-plan-cost-{args.benchmark}-{args.storage}-") as directory:
-        exit_code = run_benchmark(args.old, args.new, benchmark, files, args.storage, Path(directory))
+    with tempfile.TemporaryDirectory(prefix=f"duckdb-plan-cost-{args.benchmark}-") as directory:
+        exit_code = run_benchmark(args.old, args.new, benchmark, files, args.storage or ["duckdb"], Path(directory))
     raise SystemExit(exit_code)
 
 

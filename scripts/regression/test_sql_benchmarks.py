@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 from scripts import plan_cost_runner, test_benchmark_sql_runner
 from scripts.plan_cost_runner import RETRIES, init_db
@@ -132,37 +132,133 @@ class TestSQLBenchmarks(unittest.TestCase):
             run.assert_called_once()
             self.assertFalse(parquet_dir.exists())
 
-    def test_parquet_comparison_shares_data_and_cleans_up_after_failure(self):
-        with tempfile.TemporaryDirectory() as directory, contextlib.ExitStack() as stack:
-            query = Path(directory) / "query.sql"
-            query.write_text("SELECT 42;", encoding="utf-8")
-            benchmark = SQLBenchmark(query_dir=Path(directory), extensions=())
-            stack.enter_context(patch.dict(plan_cost_runner.BENCHMARKS, {"tpch": benchmark}))
-            initialize = stack.enter_context(patch.object(plan_cost_runner, "init_db"))
-            convert = stack.enter_context(patch.object(plan_cost_runner, "convert_to_parquet"))
-            profiles = stack.enter_context(
-                patch.object(
-                    plan_cost_runner,
-                    "query_plan_costs",
-                    side_effect=subprocess.CalledProcessError(1, ["new"]),
-                )
-            )
-            stack.enter_context(
-                patch(
-                    "sys.argv",
-                    ["runner", "--old", "old", "--new", "new", "--benchmark", "tpch", "--storage", "parquet"],
-                )
-            )
-            stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+    def test_plan_cost_comparison_shares_data_between_readers_and_formats(self):
+        cases = (
+            ((), ("duckdb",)),
+            (("duckdb",), ("duckdb",)),
+            (("parquet",), ("parquet",)),
+            (("parquet", "duckdb", "parquet"), ("duckdb", "parquet")),
+        )
+        for requested, expected in cases:
+            with self.subTest(storages=requested), tempfile.TemporaryDirectory() as directory:
+                with contextlib.ExitStack() as stack:
+                    query = Path(directory) / "query.sql"
+                    query.write_text("SELECT 42;", encoding="utf-8")
+                    benchmark = SQLBenchmark(query_dir=Path(directory), extensions=())
+                    stack.enter_context(patch.dict(plan_cost_runner.BENCHMARKS, {"tpch": benchmark}))
+                    events = []
+                    initialize = stack.enter_context(
+                        patch.object(plan_cost_runner, "init_db", side_effect=lambda *args: events.append("load"))
+                    )
+                    convert = stack.enter_context(
+                        patch.object(
+                            plan_cost_runner, "convert_to_parquet", side_effect=lambda *args: events.append("convert")
+                        )
+                    )
 
-            with self.assertRaises(subprocess.CalledProcessError):
-                plan_cost_runner.main()
+                    def compare(old, new, dbname, sql, name, extensions):
+                        events.append("parquet" if extensions else "duckdb")
+                        return plan_cost_runner.PlanCost(), plan_cost_runner.PlanCost()
 
-            dbname = initialize.call_args.args[1]
-            initialize.assert_called_once_with("old", dbname, benchmark)
-            convert.assert_called_once_with("old", dbname, Path(dbname).parent / "parquet")
-            profiles.assert_called_once_with("old", "new", dbname, "SELECT 42;", "query", ("parquet",))
-            self.assertFalse(Path(dbname).parent.exists())
+                    profiles = stack.enter_context(
+                        patch.object(plan_cost_runner, "query_plan_costs", side_effect=compare)
+                    )
+                    argv = ["runner", "--old", "old", "--new", "new", "--benchmark", "tpch"]
+                    argv.extend(f"--storage={storage}" for storage in requested)
+                    stack.enter_context(patch("sys.argv", argv))
+                    stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+
+                    with self.assertRaises(SystemExit) as result:
+                        plan_cost_runner.main()
+
+                    self.assertEqual(result.exception.code, 0)
+                    dbname = initialize.call_args.args[1]
+                    initialize.assert_called_once_with("old", dbname, benchmark)
+                    self.assertEqual(
+                        profiles.call_args_list,
+                        [
+                            call(
+                                "old",
+                                "new",
+                                dbname,
+                                "SELECT 42;",
+                                "query",
+                                ("parquet",) if storage == "parquet" else (),
+                            )
+                            for storage in expected
+                        ],
+                    )
+                    expected_events = ["load"]
+                    for storage in expected:
+                        if storage == "parquet":
+                            expected_events.append("convert")
+                        expected_events.append(storage)
+                    self.assertEqual(events, expected_events)
+                    if "parquet" in expected:
+                        convert.assert_called_once_with("old", dbname, Path(dbname).parent / "parquet")
+                    else:
+                        convert.assert_not_called()
+                    self.assertFalse(Path(dbname).parent.exists())
+
+    def test_plan_cost_format_failures_are_reported_without_skipping_other_formats(self):
+        cases = ("native regression", "native query", "parquet query", "parquet conversion")
+        for failure in cases:
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
+                with contextlib.ExitStack() as stack:
+                    query = Path(directory) / "query.sql"
+                    query.write_text("SELECT 42;", encoding="utf-8")
+                    benchmark = SQLBenchmark(query_dir=Path(directory), extensions=())
+                    stack.enter_context(patch.dict(plan_cost_runner.BENCHMARKS, {"tpch": benchmark}))
+                    initialize = stack.enter_context(patch.object(plan_cost_runner, "init_db"))
+                    convert = stack.enter_context(patch.object(plan_cost_runner, "convert_to_parquet"))
+                    if failure == "parquet conversion":
+                        convert.side_effect = subprocess.CalledProcessError(1, ["old", "COPY"])
+
+                    def compare(old, new, dbname, sql, name, extensions):
+                        storage = "parquet" if extensions else "native"
+                        if failure == f"{storage} query":
+                            raise subprocess.CalledProcessError(1, ["new", sql])
+                        old_cost, new_cost = plan_cost_runner.PlanCost(), plan_cost_runner.PlanCost()
+                        if failure == "native regression" and not extensions:
+                            new_cost.total = new_cost.build_side = 100
+                        return old_cost, new_cost
+
+                    profiles = stack.enter_context(
+                        patch.object(plan_cost_runner, "query_plan_costs", side_effect=compare)
+                    )
+                    stack.enter_context(
+                        patch(
+                            "sys.argv",
+                            [
+                                "runner",
+                                "--old",
+                                "old",
+                                "--new",
+                                "new",
+                                "--benchmark",
+                                "tpch",
+                                "--storage=duckdb",
+                                "--storage=parquet",
+                            ],
+                        )
+                    )
+                    stdout = stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+                    stderr = stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
+
+                    with self.assertRaises(SystemExit) as result:
+                        plan_cost_runner.main()
+
+                    self.assertEqual(result.exception.code, 1)
+                    dbname = initialize.call_args.args[1]
+                    initialize.assert_called_once_with("old", dbname, benchmark)
+                    convert.assert_called_once_with("old", dbname, Path(dbname).parent / "parquet")
+                    expected_extensions = [()] if failure == "parquet conversion" else [(), ("parquet",)]
+                    self.assertEqual([call.args[-1] for call in profiles.call_args_list], expected_extensions)
+                    if failure == "native regression":
+                        self.assertIn("REGRESSIONS DETECTED", stdout.getvalue())
+                    else:
+                        self.assertIn("CalledProcessError", stderr.getvalue())
+                    self.assertFalse(Path(dbname).parent.exists())
 
     def test_crash_runner_loads_once_and_checks_both_storage_formats(self):
         with tempfile.TemporaryDirectory() as directory, contextlib.ExitStack() as stack:
