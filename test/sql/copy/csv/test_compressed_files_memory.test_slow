@@ -46,9 +46,12 @@ SET temp_directory=''
 statement ok
 SET memory_limit='16MB'
 
-# with more than twice as many files as threads every file is read by one thread
+# with one thread and three files there are more than twice as many files as threads, with two threads there are
+# not. Either way every compressed file is read by one thread
+foreach threads 1 2
+
 statement ok
-SET threads=1
+SET threads={threads}
 
 query II
 SELECT count(*), sum(i)
@@ -95,3 +98,5 @@ FROM read_csv(['{TEST_DIR}/comments_0.csv.gz', '{TEST_DIR}/comments_1.csv.gz', '
               auto_detect=false, header=false, columns={'i': 'BIGINT', 'h': 'VARCHAR'})
 ----
 60	44999970
+
+endloop
