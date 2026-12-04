@@ -81,7 +81,7 @@ set threads=4
 
 # we should see compress twice (in the ORDER BY expression and payload) and decompress once (just the payload)
 statement ok
-create table t1 as select range i from range(10)
+create table t1 as select range % 10 i from range(3000)
 
 query II
 explain select i from t1 order by 10-i
@@ -90,7 +90,7 @@ logical_opt	<REGEX>:(.*CAST.*){3}
 
 # offset compression still uses the internal functions when values do not fit a same-width direct cast
 statement ok
-create table t_offset as select (range + 300)::integer i from range(10)
+create table t_offset as select ((range % 10) + 300)::integer i from range(3000)
 
 query II
 explain select i from t_offset order by i
@@ -101,7 +101,7 @@ statement ok
 create table test as
 select (range + 7) % 4 i,
        (range + 7) % 11 j
-from range(10)
+from range(3000)
 
 # should see compress exactly twice (for columns i and j)
 # if we see less than twice we're not compressing,
@@ -162,10 +162,10 @@ require parquet
 #
 # one column without NULL, and two columns (varchar and bigint) that are all NULL
 statement ok
-copy (select hash(range + 1) i, null::varchar j, null::bigint k from range(100)) to '{TEST_DIR}/cm1.parquet'
+copy (select hash(range + 1) i, null::varchar j, null::bigint k from range(1500)) to '{TEST_DIR}/cm1.parquet'
 
 statement ok
-copy (select hash(range + 1) i, null::varchar j, null::bigint k from range(100,200)) to '{TEST_DIR}/cm2.parquet'
+copy (select hash(range + 1) i, null::varchar j, null::bigint k from range(1500,3000)) to '{TEST_DIR}/cm2.parquet'
 
 # has NULL, and does not have non-NULL
 query IIII

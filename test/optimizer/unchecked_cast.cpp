@@ -302,8 +302,8 @@ TEST_CASE("Statistics specialize casts only after a successful proof", "[optimiz
 TEST_CASE("Compressed materialization uses cast-owned proofs", "[optimizer][cast]") {
 	DuckDB db;
 	Connection connection(db);
-	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE safe_values AS SELECT i::BIGINT i FROM range(128) t(i)"));
-	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE huge_values AS SELECT i::HUGEINT i FROM range(128) t(i)"));
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE safe_values AS SELECT (i % 128)::BIGINT i FROM range(2560) t(i)"));
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE huge_values AS SELECT (i % 128)::HUGEINT i FROM range(2560) t(i)"));
 
 	connection.BeginTransaction();
 	auto order_counts = CountPlanCasts(*OptimizeQuery(connection, "SELECT i FROM safe_values ORDER BY i"));
@@ -322,8 +322,31 @@ TEST_CASE("Compressed materialization uses cast-owned proofs", "[optimizer][cast
 
 	auto result = connection.Query("SELECT sum(i) FROM (SELECT i FROM safe_values ORDER BY i)");
 	REQUIRE_NO_FAIL(*result);
-	REQUIRE(CHECK_COLUMN(result, 0, {8128}));
+	REQUIRE(CHECK_COLUMN(result, 0, {162560}));
 }
+
+#ifndef DEBUG
+TEST_CASE("Compressed materialization skips small inputs", "[optimizer][compressed_materialization]") {
+	DuckDB db;
+	Connection connection(db);
+	REQUIRE_NO_FAIL(
+	    connection.Query("CREATE TABLE small_tbl AS SELECT (i % 10)::BIGINT a, (i % 5)::BIGINT b, (i % 3)::BIGINT c "
+	                     "FROM range(1000) t(i)"));
+
+	connection.BeginTransaction();
+	auto small_order = CountPlanCasts(*OptimizeQuery(connection, "SELECT a FROM small_tbl ORDER BY a"));
+	REQUIRE(small_order.specialized + small_order.checked == 0);
+
+	auto small_group = CountPlanCasts(*OptimizeQuery(connection, "SELECT a, count(*) FROM small_tbl GROUP BY a"));
+	REQUIRE(small_group.specialized + small_group.checked == 0);
+
+	// Input is 1000 rows even though ROLLUP has 4 grouping sets (output max cardinality > 2048)
+	auto small_rollup =
+	    CountPlanCasts(*OptimizeQuery(connection, "SELECT a, b, c, count(*) FROM small_tbl GROUP BY ROLLUP(a, b, c)"));
+	REQUIRE(small_rollup.specialized + small_rollup.checked == 0);
+	connection.Rollback();
+}
+#endif
 
 TEST_CASE("Custom casts without statistics callbacks are not specialized", "[optimizer][cast]") {
 	DuckDB db;
@@ -399,21 +422,21 @@ TEST_CASE("Compressed materialization uses value-preserving default casts", "[op
 	custom_cast.SetStatisticsCallback(BigintToTinyintOffsetStatistics);
 	casts.RegisterCastFunction(LogicalType::BIGINT, LogicalType::TINYINT, std::move(custom_cast));
 
-	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE custom_values AS SELECT i::BIGINT i FROM range(101) t(i)"));
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE custom_values AS SELECT (i % 101)::BIGINT i FROM range(2525) t(i)"));
 	REQUIRE_NO_FAIL(connection.Query("SET debug_verify_serializer=true"));
 	auto explicit_cast = connection.Query("SELECT sum(i::TINYINT) FROM custom_values");
 	REQUIRE_NO_FAIL(*explicit_cast);
-	REQUIRE(CHECK_COLUMN(explicit_cast, 0, {5151}));
+	REQUIRE(CHECK_COLUMN(explicit_cast, 0, {128775}));
 
 	auto materialized = connection.Query("SELECT sum(i) FROM (SELECT i FROM custom_values ORDER BY i)");
 	REQUIRE_NO_FAIL(*materialized);
-	REQUIRE(CHECK_COLUMN(materialized, 0, {5050}));
+	REQUIRE(CHECK_COLUMN(materialized, 0, {126250}));
 
 	REQUIRE_NO_FAIL(connection.Query("SET storage_compatibility_version='v1.5.2'"));
 	auto legacy_explicit_cast = connection.Query("SELECT sum(i::TINYINT) FROM custom_values");
 	REQUIRE_NO_FAIL(*legacy_explicit_cast);
-	REQUIRE(CHECK_COLUMN(legacy_explicit_cast, 0, {5151}));
+	REQUIRE(CHECK_COLUMN(legacy_explicit_cast, 0, {128775}));
 	auto legacy_materialized = connection.Query("SELECT sum(i) FROM (SELECT i FROM custom_values ORDER BY i)");
 	REQUIRE_NO_FAIL(*legacy_materialized);
-	REQUIRE(CHECK_COLUMN(legacy_materialized, 0, {5050}));
+	REQUIRE(CHECK_COLUMN(legacy_materialized, 0, {126250}));
 }

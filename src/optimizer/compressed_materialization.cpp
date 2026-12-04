@@ -19,7 +19,6 @@
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/storage/statistics/geometry_stats.hpp"
-#include "duckdb/storage/statistics/node_statistics.hpp"
 #include "duckdb/storage/statistics/variant_stats.hpp"
 
 namespace duckdb {
@@ -398,23 +397,6 @@ bool CompressedMaterialization::HasVariantType(const LogicalOperator &op) {
 	return false;
 }
 
-bool CompressedMaterialization::ShouldSkipSmallInput(const LogicalOperator &child,
-                                                     optional_ptr<NodeStatistics> node_stats) {
-#ifndef DEBUG
-	// If the input has VARIANT, we skip this check: compressing is assumed to always be better
-	if (HasVariantType(child)) {
-		return false;
-	}
-	return node_stats && node_stats->has_max_cardinality &&
-	       node_stats->max_cardinality <= MATERIALIZATION_CARDINALITY_THRESHOLD;
-#else
-	// In debug mode, we always apply compressed materialization so that it is well-tested
-	(void)child;
-	(void)node_stats;
-	return false;
-#endif
-}
-
 bool CompressedMaterialization::IsVariantWrapperFunction(const BoundFunctionExpression &expr) {
 	const auto &function_name = expr.Function().GetName();
 	return function_name == "variant_comparator" || function_name == "variant_normalize";
@@ -467,20 +449,36 @@ void CompressedMaterialization::UpdateBindingInfo(CompressedMaterializationInfo 
 	}
 }
 
-void CompressedMaterialization::Compress(unique_ptr<LogicalOperator> &op, optional_ptr<NodeStatistics> node_stats) {
+void CompressedMaterialization::Compress(unique_ptr<LogicalOperator> &op, optional_idx input_max_cardinality) {
 	if (TopN::CanOptimize(*op)) { // Let's not mess with the TopN optimizer
 		return;
 	}
 
+	only_compress_variant = false;
 	switch (op->type) {
 	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
-		CompressAggregate(op, node_stats);
+	case LogicalOperatorType::LOGICAL_ORDER_BY:
+#ifndef DEBUG
+		// In debug mode, we always apply compressed materialization so that it is well-tested.
+		// For small inputs, skip compressing non-VARIANT columns: the extra projections outweigh any savings.
+		if (input_max_cardinality.IsValid() &&
+		    input_max_cardinality.GetIndex() <= MATERIALIZATION_CARDINALITY_THRESHOLD) {
+			if (!HasVariantType(*op->children[0])) {
+				return;
+			}
+			only_compress_variant = true;
+		}
+#else
+		(void)input_max_cardinality;
+#endif
+		if (op->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+			CompressAggregate(op);
+		} else {
+			CompressOrder(op);
+		}
 		break;
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
 		CompressComparisonJoin(op);
-		break;
-	case LogicalOperatorType::LOGICAL_ORDER_BY:
-		CompressOrder(op, node_stats);
 		break;
 	default:
 		break;
@@ -704,6 +702,9 @@ unique_ptr<CompressExpression> CompressedMaterialization::GetCompressExpression(
 		if (IsVariantWrapperFunction(function_expr) && function_expr.GetChildren().size() == 1) {
 			return GetVariantCompress(std::move(function_expr.GetChildrenMutable()[0]), stats);
 		}
+	}
+	if (only_compress_variant && type.id() != LogicalTypeId::VARIANT) {
+		return nullptr;
 	}
 	if (type != stats.GetType()) { // LCOV_EXCL_START
 		return nullptr;
