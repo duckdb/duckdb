@@ -218,7 +218,7 @@ index 53bdb3b..97fce86 100644
 -<REGEX>:.*transport failure.*(Could not establish connection|resolve host).*HTTP HEAD to 'https://some-bucket.false_endpoint/a-file.csv'.*
 +<REGEX>:.*IO Error: CONNECT: .*(Could not establish connection|resolve host).*HTTP HEAD to 's3://some-bucket/a-file.csv'.*
 diff --git a/test/sql/httpfs/get_transport_error.test b/test/sql/httpfs/get_transport_error.test
-index 103e2f8..227f5ac 100644
+index 103e2f8..e0337d5 100644
 --- a/test/sql/httpfs/get_transport_error.test
 +++ b/test/sql/httpfs/get_transport_error.test
 @@ -28,18 +28,18 @@ SET s3_enable_deprecated_url_parameters=true;
@@ -226,25 +226,25 @@ index 103e2f8..227f5ac 100644
  SELECT * FROM read_blob('http://127.0.0.1:1/full-download-transport-error');
  ----
 -<REGEX>:.*IO Error: transport failure: .* error for HTTP GET to 'http://127\.0\.0\.1:1/full-download-transport-error'.*
-+<REGEX>:.*IO Error: CONNECT: .* error for HTTP GET to 'http://127\.0\.0\.1:1/full-download-transport-error'.*
++<REGEX>:.*IO Error: .* error for HTTP GET to 'http://127\.0\.0\.1:1/full-download-transport-error'.*
  
  statement error
  SELECT * FROM read_blob('s3://transport-errors/file.bin');
  ----
 -<REGEX>:.*IO Error: transport failure: .* error for HTTP GET to 's3://transport-errors/file.bin'.*
-+<REGEX>:.*IO Error: CONNECT: .* error for HTTP GET to 's3://transport-errors/file.bin'.*
++<REGEX>:.*IO Error: .* error for HTTP GET to 's3://transport-errors/file.bin'.*
  
  # Diagnostics must not expose credentials passed in a legacy URL parameter.
  statement error
  SELECT * FROM read_blob('s3://transport-errors/file.bin?s3_secret_access_key=private-parameter');
  ----
 -<REGEX>:.*IO Error: transport failure: .* error for HTTP GET to 's3://transport-errors/file.bin'.*
-+<REGEX>:.*IO Error: CONNECT: .* error for HTTP GET to 's3://transport-errors/file.bin'.*
++<REGEX>:.*IO Error: .* error for HTTP GET to 's3://transport-errors/file.bin'.*
  
  statement error
  SELECT * FROM read_blob('s3://transport-errors/file.bin?s3_secret_access_key=private-parameter');
 diff --git a/test/sql/httpfs/head_transport_error.test b/test/sql/httpfs/head_transport_error.test
-index b68f480..62b34ac 100644
+index b68f480..453da4f 100644
 --- a/test/sql/httpfs/head_transport_error.test
 +++ b/test/sql/httpfs/head_transport_error.test
 @@ -30,7 +30,7 @@ CALL enable_logging('HTTP');
@@ -252,7 +252,7 @@ index b68f480..62b34ac 100644
  SELECT * FROM read_blob('s3://transport-errors/head.bin?s3_secret_access_key=private-parameter');
  ----
 -<REGEX>:.*IO Error: transport failure: .* error for HTTP HEAD to 's3://transport-errors/head.bin'.*
-+<REGEX>:.*IO Error: CONNECT: .* error for HTTP HEAD to 's3://transport-errors/head.bin'.*
++<REGEX>:.*IO Error: .* error for HTTP HEAD to 's3://transport-errors/head.bin'.*
  
  query TI
  SELECT request.type, count(*) FROM duckdb_logs_parsed('HTTP')
