@@ -1,5 +1,6 @@
 #include "duckdb/planner/expression_binder.hpp"
 
+#include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -181,8 +182,10 @@ ColumnResolution ExpressionBinder::ResolveColumn(ColumnRefExpression &colref, id
 //! scope, so a parameter that happens to share a name with an outer column must not pull the
 //! expression out to that scope. The parameter names are read exactly as `ColumnQualifier` reads them,
 //! so the resolver sees the same names a real bind would.
-static void CollectResolvableColumns(ParsedExpression &expr, vector<identifier_set_t> &lambda_params,
-                                     vector<reference<ColumnRefExpression>> &result) {
+static void CollectResolvableColumns(ColumnQualifier &qualifier, ParsedExpression &expr,
+                                     vector<identifier_set_t> &lambda_params,
+                                     vector<reference<ColumnRefExpression>> &result, bool lambda_argument = false,
+                                     bool resolve_arrows = true) {
 	switch (expr.GetExpressionClass()) {
 	case ExpressionClass::SUBQUERY:
 		return;
@@ -200,11 +203,11 @@ static void CollectResolvableColumns(ParsedExpression &expr, vector<identifier_s
 		auto &lambda = expr.Cast<LambdaExpression>();
 		string error_message;
 		auto parameters = lambda.ExtractColumnRefExpressions(error_message);
-		if (!error_message.empty()) {
-			// the LHS is not a parameter list, so this is the JSON arrow operator: both sides are
-			// ordinary expressions and nothing is bound by the lambda
-			CollectResolvableColumns(*lambda.LeftMutable(), lambda_params, result);
-			CollectResolvableColumns(*lambda.RightMutable(), lambda_params, result);
+		if (!error_message.empty() ||
+		    (lambda.GetLambdaSyntaxType() == LambdaSyntaxType::SINGLE_ARROW && resolve_arrows && !lambda_argument)) {
+			// JSON arrows have two ordinary expression operands.
+			CollectResolvableColumns(qualifier, *lambda.LeftMutable(), lambda_params, result, false, resolve_arrows);
+			CollectResolvableColumns(qualifier, *lambda.RightMutable(), lambda_params, result, false, resolve_arrows);
 			return;
 		}
 		lambda_params.emplace_back();
@@ -212,29 +215,61 @@ static void CollectResolvableColumns(ParsedExpression &expr, vector<identifier_s
 			lambda_params.back().emplace(parameter.get().Cast<ColumnRefExpression>().GetName());
 		}
 		// only the body can reference anything outside the lambda
-		CollectResolvableColumns(*lambda.RightMutable(), lambda_params, result);
+		CollectResolvableColumns(qualifier, *lambda.RightMutable(), lambda_params, result, false, resolve_arrows);
 		lambda_params.pop_back();
+		return;
+	}
+	case ExpressionClass::FUNCTION: {
+		auto &function = expr.Cast<FunctionExpression>();
+		if (!resolve_arrows || ExpressionBinder::IsUnnestFunction(function.FunctionName())) {
+			break;
+		}
+		FunctionExpression lookup(function.GetQualifiedName(), vector<FunctionArgument>());
+		lookup.SetQueryLocation(function.GetQueryLocation());
+		auto entry = qualifier.QualifyFunction(lookup);
+		optional_idx lambda_index;
+		if (entry && entry->type == CatalogType::SCALAR_FUNCTION_ENTRY) {
+			auto &scalar = entry->Cast<ScalarFunctionCatalogEntry>();
+			if (scalar.functions.functions.front()->GetBindLambdaCallback()) {
+				const idx_t slot = scalar.name == "invoke" ? 0 : 1;
+				if (slot >= lookup.GetArguments().size()) {
+					lambda_index = slot - lookup.GetArguments().size();
+				}
+			}
+		}
+		// Preserve ownership resolution inside macro arguments until ordinary expansion.
+		const bool unresolved_macro = !entry || entry->type == CatalogType::MACRO_ENTRY;
+		optional_ptr<ParsedExpression> lambda_expr;
+		if (lambda_index.IsValid() && lambda_index.GetIndex() < function.GetArguments().size()) {
+			lambda_expr = *function.GetArgumentsMutable()[lambda_index.GetIndex()].GetExpressionMutable();
+		}
+		ParsedExpressionIterator::EnumerateChildren(function, [&](ParsedExpression &child) {
+			CollectResolvableColumns(qualifier, child, lambda_params, result, lambda_expr.get() == &child,
+			                         !unresolved_macro);
+		});
 		return;
 	}
 	default:
 		break;
 	}
-	ParsedExpressionIterator::EnumerateChildren(
-	    expr, [&](ParsedExpression &child) { CollectResolvableColumns(child, lambda_params, result); });
+	ParsedExpressionIterator::EnumerateChildren(expr, [&](ParsedExpression &child) {
+		CollectResolvableColumns(qualifier, child, lambda_params, result, false, resolve_arrows);
+	});
 }
 
 optional_idx ExpressionBinder::ResolveAggregateOwner(FunctionExpression &aggregate, idx_t start) {
 	vector<reference<ColumnRefExpression>> columns;
 	vector<identifier_set_t> lambda_params;
+	auto qualifier = CreateColumnQualifier();
 	for (auto &child : aggregate.GetArgumentsMutable()) {
-		CollectResolvableColumns(*child.GetExpressionMutable(), lambda_params, columns);
+		CollectResolvableColumns(*qualifier, *child.GetExpressionMutable(), lambda_params, columns);
 	}
 	if (aggregate.Filter()) {
-		CollectResolvableColumns(*aggregate.FilterMutable(), lambda_params, columns);
+		CollectResolvableColumns(*qualifier, *aggregate.FilterMutable(), lambda_params, columns);
 	}
 	if (aggregate.OrderBy()) {
 		for (auto &order : aggregate.OrderByMutable()->orders) {
-			CollectResolvableColumns(*order.expression, lambda_params, columns);
+			CollectResolvableColumns(*qualifier, *order.expression, lambda_params, columns);
 		}
 	}
 	return ResolveOwner(columns, start);
@@ -243,7 +278,8 @@ optional_idx ExpressionBinder::ResolveAggregateOwner(FunctionExpression &aggrega
 optional_idx ExpressionBinder::ResolveExpressionOwner(ParsedExpression &expr, idx_t start) {
 	vector<reference<ColumnRefExpression>> columns;
 	vector<identifier_set_t> lambda_params;
-	CollectResolvableColumns(expr, lambda_params, columns);
+	auto qualifier = CreateColumnQualifier();
+	CollectResolvableColumns(*qualifier, expr, lambda_params, columns);
 	return ResolveOwner(columns, start);
 }
 

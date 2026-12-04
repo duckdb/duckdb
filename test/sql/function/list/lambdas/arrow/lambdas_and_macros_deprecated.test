@@ -69,3 +69,14 @@ CREATE OR REPLACE MACRO foo(bar) AS (SELECT apply([bar], x -> 0));
 statement ok
 SELECT foo(v) FROM (SELECT 0 AS v);
 
+# A forwarded single-arrow lambda shadows the outer column during aggregate ownership resolution.
+statement ok
+CREATE MACRO apply_one(xs, f) AS list_extract(list_transform(xs, f), 1);
+
+query I
+SELECT (SELECT max(apply_one([4], i -> i + 1))) FROM test;
+----
+5
+5
+5
+
