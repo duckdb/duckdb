@@ -1,0 +1,185 @@
+# name: test/sql/catalog/function/test_macro_parameter_prefix_collision.test
+# description: User identifiers must not be mistaken for internal macro parameter bindings
+# group: [function]
+
+load {TEST_DIR}/macro_parameter_prefix_collision.db
+
+foreach table_name 0_macro_parameters_tbl 0_MACRO_PARAMETERS_UPPER 0_macro_parameters 0_macro_parametersm
+
+statement ok
+CREATE TABLE "{table_name}" (col INTEGER);
+
+statement ok
+INSERT INTO "{table_name}" VALUES (5);
+
+# Both explicit table columns and unqualified parameters must retain their scope.
+statement ok
+CREATE OR REPLACE MACRO m(threshold) AS TABLE
+    SELECT main."{table_name}".col FROM main."{table_name}"
+    WHERE main."{table_name}".col > threshold;
+
+query I
+SELECT * FROM m(3);
+----
+5
+
+statement ok
+CREATE OR REPLACE MACRO m(col) AS TABLE
+    SELECT main."{table_name}".col FROM main."{table_name}"
+    WHERE main."{table_name}".col > col;
+
+query I
+SELECT * FROM m(3);
+----
+5
+
+# Cover two-part and catalog-qualified references as well.
+statement ok
+CREATE OR REPLACE MACRO m(col) AS TABLE
+    SELECT "{table_name}".col FROM "{table_name}";
+
+query I
+SELECT * FROM m(3);
+----
+5
+
+statement ok
+CREATE OR REPLACE MACRO m(col) AS TABLE
+    SELECT macro_parameter_prefix_collision.main."{table_name}".col FROM main."{table_name}";
+
+query I
+SELECT * FROM m(3);
+----
+5
+
+statement ok
+CREATE OR REPLACE MACRO m() AS TABLE
+    SELECT main."{table_name}".col FROM main."{table_name}";
+
+query I
+SELECT * FROM m();
+----
+5
+
+# Scalar macros share parameter substitution with table macros.
+statement ok
+CREATE OR REPLACE MACRO scalar_m(col) AS
+    (SELECT main."{table_name}".col FROM main."{table_name}");
+
+query I
+SELECT scalar_m(3);
+----
+5
+
+statement ok
+DROP TABLE "{table_name}";
+
+endloop
+
+# Named/default arguments must not replace a qualified VARCHAR column either.
+statement ok
+CREATE TABLE "0_macro_parameters_text"(col VARCHAR);
+
+statement ok
+INSERT INTO "0_macro_parameters_text" VALUES ('stored');
+
+statement ok
+CREATE MACRO text_m(col := 'argument') AS TABLE
+    SELECT main."0_macro_parameters_text".col FROM "0_macro_parameters_text";
+
+query T
+SELECT * FROM text_m();
+----
+stored
+
+query T
+SELECT * FROM text_m(col := 'other');
+----
+stored
+
+statement ok
+CREATE TABLE regular_tbl(col INTEGER);
+
+statement ok
+INSERT INTO regular_tbl VALUES (5);
+
+# A user alias can share the prefix or the previous deterministic dummy name.
+foreach table_alias 0_macro_parameters_alias 0_macro_parametersm 0_macro_parametersscalar_m
+
+statement ok
+CREATE OR REPLACE MACRO m(col) AS TABLE
+    SELECT "{table_alias}".col FROM regular_tbl AS "{table_alias}"
+    WHERE "{table_alias}".col > col;
+
+query I
+SELECT * FROM m(3);
+----
+5
+
+statement ok
+CREATE OR REPLACE MACRO scalar_m(col) AS
+    (SELECT "{table_alias}".col FROM regular_tbl AS "{table_alias}");
+
+query I
+SELECT scalar_m(3);
+----
+5
+
+endloop
+
+# The penultimate component can be a struct field, rather than a table name.
+statement ok
+CREATE TABLE nested_tbl(s STRUCT("0_macro_parameters_field" STRUCT(col INTEGER)));
+
+statement ok
+INSERT INTO nested_tbl VALUES ({'0_macro_parameters_field': {'col': 5}});
+
+statement ok
+CREATE MACRO nested_m(col) AS TABLE
+    SELECT nested_tbl.s."0_macro_parameters_field".col FROM nested_tbl;
+
+query I
+SELECT * FROM nested_m(3);
+----
+5
+
+# Preserve parameter substitution through nested macros, defaults, and struct access.
+statement ok
+CREATE MACRO inner_m(x) AS x + 1;
+
+statement ok
+CREATE MACRO outer_m(y := 3) AS inner_m(y) * 2;
+
+query II
+SELECT outer_m(), outer_m(4);
+----
+8	10
+
+statement ok
+CREATE MACRO struct_m(x) AS x.col;
+
+query I
+SELECT struct_m({'col': 7});
+----
+7
+
+statement ok
+CREATE MACRO lambda_m(x) AS list_transform([1, 2], lambda x: x + 1);
+
+query I
+SELECT lambda_m(100);
+----
+[2, 3]
+
+# Stored macros must still bind after reloading the catalog.
+restart
+
+query T
+SELECT * FROM text_m();
+----
+stored
+
+query III
+SELECT scalar_m(3), outer_m(), struct_m({'col': 7});
+----
+5	8	7
