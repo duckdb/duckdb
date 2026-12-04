@@ -44,9 +44,9 @@ CREATE TRIGGER trg_two_part AFTER INSERT ON db1.t_two_part INSERT INTO db1.log V
 statement ok
 CREATE TRIGGER trg_three_part AFTER INSERT ON db1.t_three_part INSERT INTO db1.main.log VALUES ('three_part');
 
-# subquery and qualified column references
+# subquery and qualified column references; only reads through the qualified name
 statement ok
-CREATE TRIGGER trg_subquery AFTER INSERT ON db1.t_subquery INSERT INTO db1.log SELECT 'subquery' FROM db1.src WHERE db1.src.i = (SELECT max(i) FROM db1.src);
+CREATE TRIGGER trg_subquery AFTER INSERT ON db1.t_subquery INSERT INTO log SELECT 'subquery' FROM db1.src WHERE db1.src.i = (SELECT max(i) FROM db1.src);
 
 statement ok
 CREATE TRIGGER trg_before BEFORE INSERT ON db1.t_before INSERT INTO db1.log VALUES ('before');
@@ -99,6 +99,17 @@ DETACH db1;
 statement ok
 ATTACH '{TEST_DIR}/trigger_catalog_alias.db' AS db2;
 
+# another database takes over the old alias: the triggers neither write to it nor read from it
+statement ok
+ATTACH ':memory:' AS db1;
+
+statement ok
+CREATE TABLE db1.log(name VARCHAR);
+
+# empty, so trg_subquery would write nothing if it read from here
+statement ok
+CREATE TABLE db1.src(i INTEGER);
+
 foreach name unqualified two_part three_part subquery before row row_qualified
 
 statement ok
@@ -115,9 +126,14 @@ DELETE FROM db2.log;
 
 endloop
 
-# none of them wrote to the "log" table of the current database
+# none of them wrote to the "log" table of the current database or of the new "db1"
 query I
 SELECT count(*) FROM memory.log;
+----
+0
+
+query I
+SELECT count(*) FROM db1.log;
 ----
 0
 
