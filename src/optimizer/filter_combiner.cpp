@@ -5,6 +5,7 @@
 #include "duckdb/common/enums/expression_type.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/scalar/string_common.hpp"
+#include "duckdb/optimizer/in_clause_rewriter.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/planner/column_binding_map.hpp"
 #include "duckdb/planner/expression.hpp"
@@ -727,15 +728,14 @@ FilterPushdownResult FilterCombiner::TryPushdownGenericExpression(LogicalGet &ge
 		}
 	}
 	auto scan_inputs = array_ptr<const ProjectionIndex>(columns.data(), columns.size());
+	// Preserve the IN rewrite for predicates newly eligible for multi-column pushdown.
+	if (columns.size() > 1 && InClauseRewriter::HasRewritableInClause(expr)) {
+		return FilterPushdownResult::NO_PUSHDOWN;
+	}
 	if (!get.CanPushdownExpression(context, expr, scan_inputs)) {
 		return FilterPushdownResult::NO_PUSHDOWN;
 	}
 	auto filter_expr = ExpressionFilter::ToScanExpression(expr.Copy(), get, scan_inputs);
-	// Common-subplan matching must not depend on query-specific metadata.
-	ExpressionIterator::EnumerateExpression(filter_expr, [](Expression &child) {
-		child.ClearAlias();
-		child.SetQueryLocation(optional_idx());
-	});
 	if (columns.size() == 1) {
 		get.table_filters.PushFilter(columns[0], make_uniq<ExpressionFilter>(std::move(filter_expr)));
 	} else {

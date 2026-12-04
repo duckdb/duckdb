@@ -96,3 +96,39 @@ query I
 SELECT count(*) FROM mapped_rows WHERE a>b AND id>=4096;
 ----
 0
+
+# A large IN inside a multi-column disjunction still belongs to the IN rewriter.
+statement ok
+CREATE TABLE membership AS SELECT i AS a, i % 7 AS b FROM range(40) r(i);
+
+query II
+EXPLAIN SELECT a FROM membership WHERE a IN (2, 5, 8, 11, 14, 17) OR b = 1;
+----
+physical_plan	<REGEX>:.*Join Type: MARK.*
+
+query II
+SELECT count(*), sum(a) FROM membership WHERE a IN (2, 5, 8, 11, 14, 17) OR b = 1;
+----
+11	160
+
+# Failed scan predicates retain the query location and source column names.
+statement ok
+CREATE TABLE scan_errors(a INTEGER, b INTEGER, d VARCHAR);
+
+statement ok
+INSERT INTO scan_errors VALUES (0, 1, 'bad'), (128, 0, '12');
+
+statement error
+SELECT count(*) FROM scan_errors WHERE (a * 2)::TINYINT > 5;
+----
+<REGEX>:Conversion Error:.*LINE 1:.*TINYINT.*\^.*
+
+statement error
+SELECT count(*) FROM scan_errors WHERE d::INTEGER > 0;
+----
+<REGEX>:Conversion Error:.*when casting from source column d.*LINE 1:.*\^.*
+
+statement error
+SELECT count(*) FROM scan_errors WHERE a // b > 1;
+----
+Division by zero in expression (a // b)

@@ -1348,7 +1348,8 @@ unique_ptr<Expression> ExpressionFilter::ToScanExpression(unique_ptr<Expression>
 			    if (child.GetReturnType() != get.GetColumnType(get.GetColumnIndex(columns[i]))) {
 				    throw InternalException("Table filter reference type does not match its scan input");
 			    }
-			    auto result = make_uniq<BoundReferenceExpression>(child.GetReturnType(), i);
+			    auto result = make_uniq<BoundReferenceExpression>(child.GetAlias(), child.GetReturnType(), i);
+			    result->SetQueryLocation(child.GetQueryLocation());
 			    if (child.GetVerificationStats()) {
 				    result->SetVerificationStats(child.GetVerificationStats()->ToUnique());
 			    }

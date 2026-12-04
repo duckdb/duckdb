@@ -183,9 +183,15 @@ public:
 		Initialize<TYPE>(op);
 		ConvertTableIndices<TYPE>(op);
 		ConvertProjectionMaps<TYPE>(op);
-		auto can_materialize = ConvertColumnIndices<TYPE>(op);
+		if (TYPE == ConversionType::TO_CANONICAL) {
+			auto can_materialize = ConvertColumnIndices<TYPE>(op);
+			ConvertChildren<TYPE>(op);
+			return ConvertExpressions<TYPE>(op) && can_materialize;
+		}
+		// Restore table-filter expressions while the scan columns still have canonical indexes.
 		ConvertChildren<TYPE>(op);
-		return ConvertExpressions<TYPE>(op) && can_materialize;
+		auto can_materialize = ConvertExpressions<TYPE>(op);
+		return ConvertColumnIndices<TYPE>(op) && can_materialize;
 	}
 
 private:
@@ -480,19 +486,22 @@ private:
 	bool ConvertExpressions(LogicalOperator &op) {
 		idx_t info_idx = 0;
 		bool can_materialize = true;
-		LogicalOperatorVisitor::EnumerateExpressions(op, [&](unique_ptr<Expression> *expr) {
-			ExpressionIterator::EnumerateExpression(*expr, [&](unique_ptr<Expression> &child) {
+		auto convert = [&](unique_ptr<Expression> &expr) {
+			ExpressionIterator::EnumerateExpression(expr, [&](unique_ptr<Expression> &child) {
 				ConvertExpression<TYPE>(child, info_idx, can_materialize);
 			});
-		});
+		};
+		LogicalOperatorVisitor::EnumerateExpressions(op, [&](unique_ptr<Expression> *expr) { convert(*expr); });
 		if (op.type == LogicalOperatorType::LOGICAL_GET) {
 			auto &get = op.Cast<LogicalGet>();
 			for (auto &entry : get.table_filters.ColumnFilters()) {
-				auto &expression_filter =
-				    ExpressionFilter::GetExpressionFilter(entry.Filter(), "CommonSubplanOptimizer::ConvertExpressions");
-				ConvertExpression<TYPE>(expression_filter.expr, info_idx, can_materialize);
+				convert(ExpressionFilter::GetExpressionFilter(entry.Filter(), "CommonSubplanOptimizer").expr);
+			}
+			for (auto &entry : get.table_filters.GetMultiColumnFilters()) {
+				convert(ExpressionFilter::GetExpressionFilter(*entry, "CommonSubplanOptimizer").expr);
 			}
 		}
+		D_ASSERT(TYPE != ConversionType::RESTORE_ORIGINAL || info_idx == expression_info.size());
 		return can_materialize;
 	}
 
@@ -566,7 +575,7 @@ private:
 	vector<ColumnIndex> column_ids;
 	vector<column_t> chunk_column_ids;
 	vector<ProjectionIndex> projection_ids;
-	vector<pair<string, optional_idx>> expression_info;
+	vector<pair<string, QueryLocation>> expression_info;
 	vector<unique_ptr<LogicalOperator>> children;
 };
 
