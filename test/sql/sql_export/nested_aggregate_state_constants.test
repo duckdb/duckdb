@@ -30,15 +30,49 @@ CREATE TABLE packed_more AS SELECT g, array_value(st) AS a, union_value(st := st
 # an ordered state is the buffer of its rows with the ORDER BY, and holds the constant of its aggregate too
 statement ok
 CREATE TABLE packed_ordered AS
-SELECT g, {'st': to_aggregate_state(list({'v0': i, 'v1': 0.5::DOUBLE, 'v2': -i}), 'quantile_disc', ['BIGINT', 'DOUBLE'],
-                                    [NULL, 0.5000000000000001::VARIANT], [{'column': 2, 'order': 'ASC NULLS LAST'}]),
+SELECT g, {'st': to_aggregate_state(list({'v0': i, 'v1': 0.5::DOUBLE, 'v2': -i}), 'quantile_disc',
+                                    [{'type': 'BIGINT', 'value': NULL}, {'type': 'DOUBLE', 'value': 0.5000000000000001::VARIANT}],
+                                    NULL, [{'column': 2, 'order': 'ASC NULLS LAST'}]),
            'agg': string_agg(i::VARCHAR, '-' ORDER BY i DESC) EXPORT_STATE} AS w
 FROM numbers GROUP BY g;
+
+# the other state types that hold a constant: a FLOAT and a list of FLOATs, a BIGINT, a VARCHAR, a fraction that is
+# held as a DOUBLE, and an empty list
+statement ok
+CREATE TABLE packed_others AS
+SELECT g, {'aq': approx_quantile(i, 0.25) EXPORT_STATE, 'aql': approx_quantile(i, [0.25, 0.75]) EXPORT_STATE,
+           'lt': lttb(i, i::DOUBLE, 3) EXPORT_STATE, 'sa': string_agg(i::VARCHAR, '|') EXPORT_STATE,
+           'qi': quantile_disc(i, 1) EXPORT_STATE, 'qe': quantile_disc(i, []::DOUBLE[]) EXPORT_STATE,
+           'qf': quantile_cont(i, 0.5::FLOAT) EXPORT_STATE} AS w
+FROM numbers GROUP BY g;
+
+# a state without a constant whose argument is a state with one
+statement ok
+CREATE TABLE packed_nested AS SELECT g, {'st': first(st) EXPORT_STATE} AS w FROM states GROUP BY g;
 
 foreach mode none explain_sql_strict
 
 statement ok
 SET debug_verify_statement='{mode}';
+
+query IIIIIIII
+SELECT g, finalize((CASE WHEN g >= 0 THEN w END).aq), finalize((CASE WHEN g >= 0 THEN w END).aql),
+       finalize((CASE WHEN g >= 0 THEN w END).lt), finalize((CASE WHEN g >= 0 THEN w END).sa),
+       finalize((CASE WHEN g >= 0 THEN w END).qi), finalize((CASE WHEN g >= 0 THEN w END).qe),
+       finalize((CASE WHEN g >= 0 THEN w END).qf)
+FROM packed_others WHERE g IN (0, 4) ORDER BY g;
+----
+0	8	[8, 28]	[{'x': 0.0, 'y': 0.0}, {'x': 5.0, 'y': 5.0}, {'x': 35.0, 'y': 35.0}]	0|5|10|15|20|25|30|35	35	[]	17.5
+4	12	[12, 32]	[{'x': 4.0, 'y': 4.0}, {'x': 9.0, 'y': 9.0}, {'x': 39.0, 'y': 39.0}]	4|9|14|19|24|29|34|39	39	[]	21.5
+
+query II
+SELECT g, finalize(finalize((CASE WHEN g >= 0 THEN w END).st)) AS r FROM packed_nested ORDER BY g;
+----
+0	20
+1	21
+2	22
+3	23
+4	24
 
 # the ELSE of the CASE is a NULL constant of the STRUCT type
 query II
