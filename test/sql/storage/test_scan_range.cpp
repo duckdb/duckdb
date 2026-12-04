@@ -35,14 +35,13 @@ vector<ScannedRow> RunScanRange(Connection &con, const string &table_name, idx_t
 	}
 
 	vector<ScannedRow> rows;
-	storage.GetRowGroupCollection()->ScanRange(db_context, TransactionData(transaction), row_start, count, column_ids,
-	                                           [&](DataChunk &chunk) {
-		                                           for (idx_t r = 0; r < chunk.size(); r++) {
-			                                           rows.push_back({chunk.GetValue(0, r).GetValue<int32_t>(),
-			                                                           chunk.GetValue(1, r), chunk.GetValue(2, r),
-			                                                           chunk.GetValue(3, r)});
-		                                           }
-	                                           });
+	storage.GetRowGroupCollection()->ScanRange(
+	    db_context, TransactionData(transaction), row_start, count, column_ids, [&](DataChunk &chunk) {
+		    for (idx_t r = 0; r < chunk.size(); r++) {
+			    rows.push_back({chunk.GetValue(0, r).GetValue<int32_t>(), chunk.GetValue(1, r), chunk.GetValue(2, r),
+			                    chunk.GetValue(3, r)});
+		    }
+	    });
 	return rows;
 }
 
@@ -54,11 +53,10 @@ TEST_CASE("Test RowGroupCollection::ScanRange merges updates across vectors with
 	Connection con2(db);
 
 	REQUIRE_NO_FAIL(con1.Query("CREATE TABLE t (id INTEGER, v BIGINT, s VARCHAR, st STRUCT(a INTEGER, b VARCHAR))"));
-	REQUIRE_NO_FAIL(con1.Query(
-	    "INSERT INTO t SELECT i, CASE WHEN i % 5 = 0 THEN NULL ELSE i * 10 END, "
-	    "CASE WHEN i % 7 = 0 THEN NULL ELSE 'initial_long_string_value_' || i END, "
-	    "CASE WHEN i % 11 = 0 THEN NULL ELSE {'a': i, 'b': 'struct_str_' || i} END "
-	    "FROM range(5000) r(i)"));
+	REQUIRE_NO_FAIL(con1.Query("INSERT INTO t SELECT i, CASE WHEN i % 5 = 0 THEN NULL ELSE i * 10 END, "
+	                           "CASE WHEN i % 7 = 0 THEN NULL ELSE 'initial_long_string_value_' || i END, "
+	                           "CASE WHEN i % 11 = 0 THEN NULL ELSE {'a': i, 'b': 'struct_str_' || i} END "
+	                           "FROM range(5000) r(i)"));
 
 	// Committed updates across vector boundary (2048): value -> value, NULL -> value, value -> NULL
 	REQUIRE_NO_FAIL(con1.Query("UPDATE t SET v = -100, s = 'committed_long_string_2045', "
@@ -120,20 +118,19 @@ TEST_CASE("Test RowGroupCollection::ScanRange merges updates across vectors with
 
 	// Reject virtual columns
 	auto &context = *con2.context;
-	auto &table =
-	    Catalog::GetEntry<TableCatalogEntry>(context, QualifiedName(INVALID_CATALOG, DEFAULT_SCHEMA, "t"))
-	        .Cast<DuckTableEntry>();
+	auto &table = Catalog::GetEntry<TableCatalogEntry>(context, QualifiedName(INVALID_CATALOG, DEFAULT_SCHEMA, "t"))
+	                  .Cast<DuckTableEntry>();
 	auto &transaction = DuckTransaction::Get(context, table.ParentCatalog());
 	auto &db_context = DatabaseInstance::GetDatabase(context).GetContext();
 	vector<StorageIndex> rowid_cols = {StorageIndex(COLUMN_IDENTIFIER_ROW_ID)};
-	REQUIRE_THROWS_WITH(table.GetStorage().GetRowGroupCollection()->ScanRange(
-	                        db_context, TransactionData(transaction), 0, 1, rowid_cols, [](DataChunk &) {}),
+	REQUIRE_THROWS_WITH(table.GetStorage().GetRowGroupCollection()->ScanRange(db_context, TransactionData(transaction),
+	                                                                          0, 1, rowid_cols, [](DataChunk &) {}),
 	                    Catch::Contains("does not support virtual"));
 
 	// Reject out-of-range start row consistently with InternalException
 	vector<StorageIndex> id_col = {StorageIndex(0)};
-	REQUIRE_THROWS_WITH(table.GetStorage().GetRowGroupCollection()->ScanRange(
-	                        db_context, TransactionData(transaction), 10000, 1, id_col, [](DataChunk &) {}),
+	REQUIRE_THROWS_WITH(table.GetStorage().GetRowGroupCollection()->ScanRange(db_context, TransactionData(transaction),
+	                                                                          10000, 1, id_col, [](DataChunk &) {}),
 	                    Catch::Contains("out of range"));
 
 	REQUIRE_NO_FAIL(con2.Query("ROLLBACK"));
@@ -145,11 +142,10 @@ TEST_CASE("Test RowGroupCollection::ScanRange with ARRAY of STRUCT with NULLs", 
 	Connection con(db);
 
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t_arr_struct (id INTEGER, arr STRUCT(a INTEGER, b VARCHAR)[2])"));
-	REQUIRE_NO_FAIL(con.Query(
-	    "INSERT INTO t_arr_struct SELECT i, "
-	    "[CASE WHEN i % 3 = 0 THEN NULL ELSE {'a': i, 'b': 'first_' || i} END, "
-	    " CASE WHEN i % 4 = 0 THEN NULL ELSE {'a': i * 10, 'b': 'second_' || i} END] "
-	    "FROM range(3000) r(i)"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO t_arr_struct SELECT i, "
+	                          "[CASE WHEN i % 3 = 0 THEN NULL ELSE {'a': i, 'b': 'first_' || i} END, "
+	                          " CASE WHEN i % 4 = 0 THEN NULL ELSE {'a': i * 10, 'b': 'second_' || i} END] "
+	                          "FROM range(3000) r(i)"));
 
 	auto &context = *con.context;
 	auto &table =

@@ -679,9 +679,9 @@ void RowGroupCollection::ScanRange(Context &context, TransactionData transaction
 	vector<ColumnScanState> column_scans;
 	column_scans.reserve(column_ids.size());
 	for (idx_t i = 0; i < column_ids.size(); i++) {
-		if (column_ids[i].IsRowIdColumn() || column_ids[i].IsRowNumberColumn() ||
-		    column_ids[i].IsPushdownExtract()) {
-			throw InternalException("RowGroupCollection::ScanRange does not support virtual or pushdown-extract columns");
+		if (column_ids[i].IsRowIdColumn() || column_ids[i].IsRowNumberColumn() || column_ids[i].IsPushdownExtract()) {
+			throw InternalException(
+			    "RowGroupCollection::ScanRange does not support virtual or pushdown-extract columns");
 		}
 		D_ASSERT(column_ids[i].GetPrimaryIndex() < types.size());
 		auto &col_type = types[column_ids[i].GetPrimaryIndex()];
