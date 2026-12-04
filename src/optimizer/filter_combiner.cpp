@@ -165,7 +165,9 @@ FilterResult FilterCombiner::AddConjuncts(unique_ptr<Expression> expr) {
 
 void FilterCombiner::GenerateEquivalentFilters(const Expression &filter,
                                                const std::function<void(unique_ptr<Expression> filter)> &callback) {
-	if (filter.IsVolatile()) {
+	// A copy is evaluated on rows of the other input that the join drops, so a predicate that can throw
+	// must not be copied. Volatile predicates would likewise change their evaluation count.
+	if (filter.IsVolatile() || filter.CanThrow()) {
 		return;
 	}
 	// collect every column reference that belongs to an equivalence set
