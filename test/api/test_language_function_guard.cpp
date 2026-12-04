@@ -334,6 +334,18 @@ static_assert(
     std::is_same<decltype(std::declval<const LanguageMemberView &>().parameter_types), vector<LanguageTypeView>>::value,
     "parameter types are views");
 
+// a validator publishes descriptions and sources but cannot read them back: they carry the stored signature types
+template <class T, class = void>
+struct HasTakeDescriptions : std::false_type {};
+template <class T>
+struct HasTakeDescriptions<T, decltype(void(std::declval<T &>().TakeDescriptions()))> : std::true_type {};
+template <class T, class = void>
+struct HasGetMemberSource : std::false_type {};
+template <class T>
+struct HasGetMemberSource<T, decltype(void(std::declval<T &>().GetMemberSource(0)))> : std::true_type {};
+static_assert(!HasTakeDescriptions<ScalarFunctionCreateValidateInput>::value, "descriptions are core-only output");
+static_assert(!HasGetMemberSource<ScalarFunctionCreateValidateInput>::value, "sources are core-only output");
+
 static string received_rendering;
 static string received_out_of_range;
 
