@@ -18,7 +18,7 @@
 #include "duckdb/planner/operator/logical_set_operation.hpp"
 #include "duckdb/function/aggregate/distributive_function_utils.hpp"
 #include "duckdb/function/function_binder.hpp"
-#include "duckdb/optimizer/distinctness.hpp"
+#include "duckdb/optimizer/relation_properties.hpp"
 #include "duckdb/optimizer/join_order/cardinality_estimator.hpp"
 #include "duckdb/optimizer/join_order/plan_enumerator.hpp"
 #include "duckdb/optimizer/join_order/filter_info.hpp"
@@ -3881,10 +3881,10 @@ TEST_CASE("CTE uniqueness lookup is opt-in and scoped", "[optimizer][relation_st
 	connection.BeginTransaction();
 	auto plan = PlanStatisticsQuery(connection, "WITH a AS MATERIALIZED (SELECT k,x FROM stats_a GROUP BY k,x),"
 	                                            "b AS MATERIALIZED (SELECT x,k FROM a) SELECT * FROM b");
-	Distinctness original(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS, *connection.context);
+	RelationProperties original(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS, *connection.context);
 	REQUIRE(original.GetUniqueSets(*plan).empty());
 	CTEDefinitionScope scope;
-	Distinctness scoped(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS, *connection.context, scope);
+	RelationProperties scoped(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS, *connection.context, scope);
 	auto &keys = scoped.GetUniqueSets(*plan);
 	REQUIRE(keys.size() == 1);
 	REQUIRE(keys[0].size() == 2);
@@ -3894,7 +3894,7 @@ TEST_CASE("CTE uniqueness lookup is opt-in and scoped", "[optimizer][relation_st
 	                      vector<Identifier> {"k", "x"});
 	REQUIRE(scoped.GetUniqueSets(outside).empty());
 	CTEDefinitionScope cycle(scope, cte.table_index, outside);
-	Distinctness cyclic(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS, *connection.context, cycle);
+	RelationProperties cyclic(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS, *connection.context, cycle);
 	REQUIRE(cyclic.GetUniqueSets(outside).empty());
 	LogicalCTERef recurring(TableIndex(10001), cte.table_index,
 	                        vector<LogicalType> {LogicalType::INTEGER, LogicalType::INTEGER},
@@ -3903,7 +3903,7 @@ TEST_CASE("CTE uniqueness lookup is opt-in and scoped", "[optimizer][relation_st
 	                         vector<LogicalType> {LogicalType::INTEGER, LogicalType::INTEGER, LogicalType::INTEGER},
 	                         vector<Identifier> {"k", "x", "extra"});
 	CTEDefinitionScope definition(scope, cte.table_index, *plan);
-	Distinctness supplied(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS, *connection.context, definition);
+	RelationProperties supplied(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS, *connection.context, definition);
 	REQUIRE(supplied.GetUniqueSets(recurring).empty());
 	REQUIRE(supplied.GetUniqueSets(mismatched).empty());
 	auto requested_keys = [](LogicalCTERef &ref) {
@@ -3920,9 +3920,66 @@ TEST_CASE("CTE uniqueness lookup is opt-in and scoped", "[optimizer][relation_st
 	auto grouping_sets = PlanStatisticsQuery(
 	    connection,
 	    "WITH a AS MATERIALIZED (SELECT k,x FROM stats_a GROUP BY GROUPING SETS ((k,x),(k,x))) SELECT * FROM a");
-	Distinctness unknown(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS, *connection.context, scope);
+	RelationProperties unknown(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS, *connection.context, scope);
 	REQUIRE(unknown.GetUniqueSets(*grouping_sets).empty());
 	connection.Rollback();
+}
+
+TEST_CASE("Grouping aliases preserve ordered domain reductions", "[optimizer][relation_statistics]") {
+	DuckDB db;
+	Connection connection(db);
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE alias_domains(k INTEGER)"));
+	connection.BeginTransaction();
+	auto plan =
+	    PlanStatisticsQuery(connection, "SELECT a,b,c,count(*) FROM "
+	                                    "(SELECT x a,y b,y c FROM (SELECT k x,k y FROM alias_domains)) GROUP BY a,b,c");
+	auto &aggregate = plan->children[0]->Cast<LogicalAggregate>();
+	auto bindings = aggregate.children[0]->GetColumnBindings();
+	REQUIRE(bindings.size() == 3);
+	auto input = CreateStats(bindings, {10, 10, 10}, 10);
+	auto p = CardinalityValue(4566650022153684.0) / CardinalityValue(4566650022153683.0);
+	auto q = CardinalityValue(8935141660703064.0) / CardinalityValue(8935141660703064.0);
+	input.columns[0].current_domain.distinct_count = p;
+	input.columns[1].current_domain.distinct_count = q;
+	input.columns[2].current_domain.distinct_count = CardinalityValue(1);
+	// Rounded ties make min(P,min(Q,1)) differ from min(min(P,Q),1).
+	REQUIRE_FALSE(p > q);
+	REQUIRE_FALSE(q > CardinalityValue(1));
+	REQUIRE(p > CardinalityValue(1));
+	auto stats = RelationStatisticsHelper::ExtractAggregationStats(aggregate, input, *connection.context);
+	REQUIRE(stats);
+	REQUIRE(stats->cardinality > CardinalityValue(1));
+	connection.Rollback();
+}
+
+TEST_CASE("Grouping aliases use the nearest local CTE definition", "[optimizer][relation_statistics]") {
+	auto definition = [](TableIndex index, bool duplicate) {
+		vector<unique_ptr<Expression>> expressions;
+		for (idx_t i = 0; i < 2; i++) {
+			expressions.push_back(make_uniq<BoundColumnRefExpression>(
+			    LogicalType::INTEGER, ColumnBinding(TableIndex(duplicate ? 10 : 10 + i), ProjectionIndex(0))));
+		}
+		auto projection = make_uniq<LogicalProjection>(index, std::move(expressions));
+		projection->children.push_back(make_uniq<LogicalCrossProduct>(make_uniq<LogicalDummyScan>(TableIndex(10)),
+		                                                              make_uniq<LogicalDummyScan>(TableIndex(11))));
+		return projection;
+	};
+	auto reader = []() {
+		return make_uniq<LogicalCTERef>(TableIndex(40), TableIndex(50),
+		                                vector<LogicalType> {LogicalType::INTEGER, LogicalType::INTEGER},
+		                                vector<Identifier> {"a", "b"});
+	};
+	auto inner =
+	    make_uniq<LogicalMaterializedCTE>(Identifier("inner"), TableIndex(50), 2, definition(TableIndex(20), true),
+	                                      reader(), CTEMaterialize::CTE_MATERIALIZE_ALWAYS);
+	LogicalMaterializedCTE outer(Identifier("outer"), TableIndex(50), 2, definition(TableIndex(30), false),
+	                             std::move(inner), CTEMaterialize::CTE_MATERIALIZE_ALWAYS);
+	RelationProperties properties(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS);
+	auto aliases = properties.GetColumnAliases(outer, {0, 1});
+	REQUIRE(aliases.size() == 1);
+	REQUIRE(aliases[0].representative == 0);
+	REQUIRE(aliases[0].alias == 1);
+	REQUIRE(properties.GetColumnAliases(*reader(), {0, 1}).empty());
 }
 
 TEST_CASE("Standalone joins inside CTE definitions retain the caller snapshot", "[optimizer][relation_statistics]") {
@@ -4225,6 +4282,26 @@ TEST_CASE("Domain binding lookup preserves the first occurrence", "[optimizer][r
 	REQUIRE(analysis.BindingIndex(filter, binding).GetIndex() == 0);
 	ColumnBindingLayout default_layout(analysis.Bindings(filter));
 	REQUIRE(default_layout.GetPosition(binding) == 1);
+	ColumnBindingLayoutCache layouts(ColumnBindingLayout::DuplicatePosition::FIRST);
+	REQUIRE(layouts.Get(filter)->GetPosition(binding) == 0);
+	BoundColumnRefExpression direct(LogicalType::INTEGER, binding);
+	BoundColumnRefExpression correlated(LogicalType::INTEGER, binding, 1);
+	BoundReferenceExpression positional(LogicalType::INTEGER, 0);
+	REQUIRE(layouts.Get(filter)->GetDirectColumnPosition(direct).GetIndex() == 0);
+	REQUIRE_FALSE(layouts.Get(filter)->GetDirectColumnPosition(correlated).IsValid());
+	REQUIRE_FALSE(layouts.Get(filter)->GetDirectColumnPosition(positional).IsValid());
+	vector<unique_ptr<Expression>> expressions;
+	expressions.push_back(direct.Copy());
+	expressions.push_back(direct.Copy());
+	LogicalProjection projection(TableIndex(30), std::move(expressions));
+	REQUIRE(layouts.Get(projection)->bindings.size() == 2);
+	projection.expressions.resize(1);
+	layouts.Invalidate(projection);
+	REQUIRE(layouts.Get(projection)->bindings.size() == 1);
+	LogicalCrossProduct join(make_uniq<LogicalDummyScan>(TableIndex(20)), make_uniq<LogicalDummyScan>(TableIndex(21)));
+	auto joined_layout = layouts.Get(join);
+	// Composed join outputs must not retain every growing prefix of a wide region.
+	REQUIRE(joined_layout.use_count() == 1);
 }
 
 TEST_CASE("Domain scan discovery shares source estimates for converging keys", "[optimizer][relation_statistics]") {

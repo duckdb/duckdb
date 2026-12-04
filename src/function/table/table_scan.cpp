@@ -417,9 +417,8 @@ private:
 	DuckTransaction &tx;
 	DataTable &storage;
 	const idx_t total_rows;
-	//! Scan initialization info retained for creating scan states
-	vector<StorageIndex> storage_ids;
-	optional_ptr<TableFilterSet> filters;
+	//! Prepared after dynamic-filter merging and shared with worker and read-ahead scan states
+	TableScanInput scan_input;
 	optional_ptr<SampleOptions> sample_options;
 	//! Guards scheduling setup and ordered batch index assignment
 	mutex read_ahead_lock;
@@ -444,7 +443,7 @@ private:
 			const bool supported_scan = input.max_threads > 1 && !blocks.InMemory() && !bind_data.is_create_index &&
 			                            !bind_data.order_options && !sample_options;
 			if (supported_scan &&
-			    CollectionScanState::SupportsAssignmentBlockDiscovery(storage_ids, storage.GetTypes())) {
+			    CollectionScanState::SupportsAssignmentBlockDiscovery(scan_input.GetColumnIds(), storage.GetTypes())) {
 				const auto shard_count = BlockAllocator::Get(storage.GetAttached()).GetPoolShardCount();
 				if (shard_count > 1 || ClientConfig::GetConfig(context.client).verify_parallelism) {
 					affinity_shards = shard_count;
@@ -465,10 +464,12 @@ private:
 public:
 	//! Retains the scan initialization info shared by all scan states of this scan
 	void InitializeScanInfo(TableFunctionInitInput &input) {
+		vector<StorageIndex> storage_ids;
+		storage_ids.reserve(input.column_indexes.size());
 		for (auto &col : input.column_indexes) {
 			storage_ids.push_back(bind_data.table.GetStorageIndex(col));
 		}
-		filters = input.filters;
+		scan_input = TableScanInput(std::move(storage_ids), input.filters);
 		sample_options = input.sample_options;
 	}
 
@@ -480,7 +481,7 @@ public:
 			scan_state.local_state.reorderer =
 			    make_uniq<RowGroupReorderer>(*bind_data.order_options, TransactionData(tx));
 		}
-		scan_state.Initialize(storage_ids, context, filters, sample_options, total_rows);
+		scan_state.Initialize(scan_input, context, sample_options, total_rows);
 		scan_state.options.force_fetch_row = Settings::Get<DebugForceFetchRowSetting>(context);
 	}
 

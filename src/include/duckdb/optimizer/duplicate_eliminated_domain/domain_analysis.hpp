@@ -166,7 +166,7 @@ private:
 	const vector<ColumnBinding> empty_bindings;
 
 	//! Shared estimators and lazy discovery caches use the same invalidation boundary.
-	Distinctness distinctness;
+	RelationProperties properties;
 	RelationStatsExtractor statistics;
 	unique_ptr<JoinFilterTargetCache> filter_targets;
 	unordered_map<TableIndex, unique_ptr<DomainScanSourceFinder>> scan_sources;

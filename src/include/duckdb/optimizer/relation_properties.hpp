@@ -1,7 +1,7 @@
 //===----------------------------------------------------------------------===//
 //                         DuckDB
 //
-// duckdb/optimizer/distinctness.hpp
+// duckdb/optimizer/relation_properties.hpp
 //
 //
 //===----------------------------------------------------------------------===//
@@ -14,6 +14,7 @@
 #include "duckdb/common/unique_ptr.hpp"
 #include "duckdb/common/vector.hpp"
 #include "duckdb/planner/column_binding_map.hpp"
+#include "duckdb/planner/subquery/column_binding_layout.hpp"
 
 namespace duckdb {
 
@@ -26,6 +27,14 @@ class LogicalGet;
 class LogicalOperator;
 class LogicalProjection;
 
+//! One merge in a dependency-ordered sequence, with indices into the original requested columns.
+//! A representative can itself be merged later: {1, 2}, {0, 1} is valid. Consumers that combine
+//! numerical evidence must replay this order, rather than sort the merges or flatten representatives.
+struct ColumnAlias {
+	idx_t representative;
+	idx_t alias;
+};
+
 //! The operators that unique sets are forwarded through
 enum class DistinctnessPropagation : uint8_t {
 	//! Filters, limits, orderings, windows and projections
@@ -36,7 +45,8 @@ enum class DistinctnessPropagation : uint8_t {
 	UNARY_OPERATORS_AND_JOINS
 };
 
-//! Structural proofs that the output of an operator has at most one row per value of a set of columns, where NULLs
+//! Structural keys and direct aliases within an operator's output row stream. Statistics never establish a proof.
+//! Unique sets have at most one row per value of a set of columns, where NULLs
 //! count as one value (like for DISTINCT and GROUP BY). This is the one place where unique sets are inferred.
 //! The sources are the groups of an aggregate with a single grouping set and the PRIMARY KEY / UNIQUE NOT NULL
 //! constraints of a scanned table. They are forwarded through operators that never duplicate rows (see
@@ -45,7 +55,7 @@ enum class DistinctnessPropagation : uint8_t {
 //! bottom-up pass over a plan stays linear. After changing scanned columns, groups, projections or joins, discard
 //! the affected cached nodes and their ancestors with Invalidate before reusing the instance. Changing a resolved
 //! CTE definition also invalidates cached proofs for its references and their ancestors.
-class Distinctness {
+class RelationProperties {
 public:
 	//! The maximum number of unique sets that a join forwards
 	static constexpr idx_t MAX_UNIQUE_SETS = 32;
@@ -53,17 +63,21 @@ public:
 public:
 	//! A context allows cast proofs that account for registered overrides.
 	//! Supplying a CTE scope enables proofs through non-recursive CTE references.
-	explicit Distinctness(DistinctnessPropagation propagation, optional_ptr<ClientContext> context = nullptr,
-	                      optional_ptr<const CTEDefinitionScope> cte_scope = nullptr)
+	explicit RelationProperties(DistinctnessPropagation propagation, optional_ptr<ClientContext> context = nullptr,
+	                            optional_ptr<const CTEDefinitionScope> cte_scope = nullptr)
 	    : propagation(propagation), context(context), cte_scope(cte_scope) {
 	}
 
+public:
 	//! Whether the output of the operator has at most one row per value of the keys
 	bool IsDistinctOn(LogicalOperator &op, const column_binding_set_t &keys);
 	//! Checks expression keys, including aliases and built-in injective casts.
 	bool IsDistinctOn(LogicalOperator &op, const vector<unique_ptr<Expression>> &keys);
 	//! The sets of columns the output of the operator is distinct on (cached)
 	const vector<column_binding_set_t> &GetUniqueSets(LogicalOperator &op);
+	//! Proven alias merges in dependency order (see ColumnAlias).
+	//! Work is batched and independent of key inference; separate CTE references remain separate row streams.
+	vector<ColumnAlias> GetColumnAliases(LogicalOperator &op, const vector<idx_t> &columns);
 	//! Discard a changed node before refreshing it; callers must also discard all affected cached ancestors.
 	void Invalidate(LogicalOperator &op);
 	//! Gets the equality keys (= or IS NOT DISTINCT FROM) of the left (child_idx 0) or right (child_idx 1) side of a
@@ -87,6 +101,7 @@ private:
 	const optional_ptr<ClientContext> context;
 	optional_ptr<const CTEDefinitionScope> cte_scope;
 	reference_map_t<LogicalOperator, vector<column_binding_set_t>> unique_sets;
+	ColumnBindingLayoutCache layouts {ColumnBindingLayout::DuplicatePosition::FIRST};
 };
 
 } // namespace duckdb
