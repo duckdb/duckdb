@@ -147,6 +147,7 @@ TEST_CASE("Test RowGroupCollection::ScanRange with ARRAY of STRUCT with NULLs", 
 	                          " CASE WHEN i % 4 = 0 THEN NULL ELSE {'a': i * 10, 'b': 'second_' || i} END] "
 	                          "FROM range(3000) r(i)"));
 
+	REQUIRE_NO_FAIL(con.Query("BEGIN TRANSACTION"));
 	auto &context = *con.context;
 	auto &table =
 	    Catalog::GetEntry<TableCatalogEntry>(context, QualifiedName(INVALID_CATALOG, DEFAULT_SCHEMA, "t_arr_struct"))
@@ -180,4 +181,5 @@ TEST_CASE("Test RowGroupCollection::ScanRange with ARRAY of STRUCT with NULLs", 
 		    }
 	    });
 	REQUIRE(checked == 20);
+	REQUIRE_NO_FAIL(con.Query("ROLLBACK"));
 }
