@@ -368,11 +368,13 @@ TEST_CASE("Retained stages follow internal predicate occurrences",
 		filter->children.push_back(std::move(ab));
 		plan = make_uniq<LogicalCrossProduct>(std::move(filter), input());
 	}
-	SECTION("Disjoint duplicate FILTERs each recognize their singleton occurrence") {
+	SECTION("Disjoint duplicate FILTERs each recognize their occurrence") {
 		vector<unique_ptr<LogicalOperator>> branches;
 		for (idx_t side = 0; side < 2; side++) {
-			auto child = input();
-			expected.push_back({*child, 1000});
+			auto a = input();
+			auto b = input();
+			auto child = make_uniq<LogicalCrossProduct>(std::move(a), std::move(b));
+			expected.push_back({*child, 1000000});
 			auto filter = make_uniq<LogicalFilter>(make_uniq<BoundConstantExpression>(Value::BOOLEAN(false)));
 			expected.push_back({*filter, 0});
 			filter->children.push_back(std::move(child));
