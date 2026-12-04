@@ -277,7 +277,7 @@ private:
 		return !pending_jobs.empty();
 	}
 	//! The number of jobs that may be in flight under the current budget
-	idx_t ReservationDepth(idx_t pending_bytes) const;
+	idx_t ReservationDepth(idx_t pending_bytes, idx_t next_job_memory = 0) const;
 	//! Refresh the grant if the next job needs more room, and log the current budget.
 	void UpdateBudget(optional_ptr<const ProducerReservation> reservation = nullptr);
 	//! Reserve an in-flight job slot for producing a job

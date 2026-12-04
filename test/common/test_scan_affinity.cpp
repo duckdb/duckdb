@@ -64,6 +64,13 @@ TEST_CASE("Scan affinity prefers local then nearby cached assignments before unk
 		REQUIRE(next->batch_index == idx_t(expected));
 	}
 	REQUIRE_FALSE(queue.TryPop(0, next));
+	queue.Push(0, optional_idx(), make_uniq<ReadyTestJob>(80));
+	queue.Push(2, 3, make_uniq<ReadyTestJob>(70));
+	REQUIRE(queue.TryPop(2, next));
+	REQUIRE(next->batch_index == 70);
+	REQUIRE(queue.TryPop(0, next));
+	REQUIRE(next->batch_index == 80);
+	REQUIRE_FALSE(queue.TryPop(0, next));
 }
 
 TEST_CASE("Scan affinity keeps balanced shard ranges together", "[api][storage]") {
@@ -488,6 +495,50 @@ TEST_CASE("Scan affinity releases its memory charge before producing more work",
 	auto logs = con.Query("SELECT count(*) FROM duckdb_logs_parsed('ReadAheadBudget')");
 	REQUIRE_NO_FAIL(*logs);
 	REQUIRE(CHECK_COLUMN(logs, 0, {17}));
+}
+
+TEST_CASE("Scan affinity sizes reader batches to their available grant", "[api][storage]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=2"));
+	REQUIRE_NO_FAIL(con.Query("SET async_threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET memory_limit='256MB'"));
+	REQUIRE_NO_FAIL(con.Query("CALL enable_logging('ReadAheadBudget')"));
+	auto governor = make_uniq<ManagedAsyncMemoryGovernor>(con.context->GetContext());
+	governor->UpdateReservation(1);
+	auto &retained_governor = *governor;
+	const auto initial_budget = governor->BackpressureBudget();
+	REQUIRE(initial_budget > 0);
+	ScanReadAhead scan(*con.context, ScanReadAheadPolicy::AFFINITY, 8, std::move(governor), true, 2, 2);
+	// Two estimates fit, but a third would exceed the initial grant.
+	const auto estimated_memory = initial_budget / 3 + 1;
+	const idx_t job_count = GENERATE(idx_t(1), idx_t(5));
+	idx_t produced = 0;
+	auto produce = [&](AsyncResult &) -> duckdb::unique_ptr<ScanReadAheadJob> {
+		if (produced == job_count) {
+			return nullptr;
+		}
+		return make_uniq<ReadyTestJob>(produced++);
+	};
+	TableFunctionInput input(nullptr, nullptr, nullptr);
+	for (idx_t i = 0; i < job_count; i++) {
+		duckdb::unique_ptr<ScanReadAheadJob> job;
+		REQUIRE(scan.AcquireReadyJob(*con.context, input, produce, job, 0, estimated_memory) ==
+		        ScanReadAheadAcquire::ACQUIRED);
+		REQUIRE(job->batch_index == i);
+		if (i == 0) {
+			REQUIRE(produced == MinValue<idx_t>(job_count, 2));
+			auto budget = con.Query("SELECT min(budget_bytes) FROM duckdb_logs_parsed('ReadAheadBudget')");
+			REQUIRE_NO_FAIL(*budget);
+			REQUIRE(CHECK_COLUMN(budget, 0, {Value::UBIGINT(initial_budget)}));
+		}
+	}
+	duckdb::unique_ptr<ScanReadAheadJob> job;
+	REQUIRE(scan.AcquireReadyJob(*con.context, input, produce, job, 0, estimated_memory) ==
+	        ScanReadAheadAcquire::EXHAUSTED);
+	scan.CancelAndDrain();
+	// The one-job case stops inside a two-slot batch; unused slots must not prevent exhaustion or release.
+	REQUIRE(retained_governor.BackpressureBudget() == 0);
 }
 #endif
 

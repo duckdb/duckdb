@@ -281,7 +281,7 @@ idx_t ScanReadAhead::ReserveBatch(idx_t minimum) {
 			reserved = MinValue<idx_t>(PRODUCE_BATCH, MaxValue<idx_t>(affordable, 1));
 		} while (!pending_budget_charge.compare_exchange_weak(previous_bytes, previous_bytes + reserved * minimum));
 	}
-	const auto depth = ReservationDepth(previous_bytes);
+	const auto depth = ReservationDepth(previous_bytes, minimum);
 	auto count = active_jobs.load(std::memory_order_relaxed);
 	while (count < depth) {
 		const auto slots = MinValue<idx_t>(reserved, depth - count);
@@ -322,7 +322,9 @@ bool ScanReadAhead::TryProduceBatch(const ProduceJobCallback &produce, idx_t loc
 			}
 			job->producer_shard = local_shard;
 			ScheduleReadyJob(std::move(job), std::move(io), reservation);
-			if (ReservationDepth(pending_budget_charge.load()) == 1) {
+			const auto unproduced = reservation.remaining * reserved_bytes_per_job;
+			const auto next_job_memory = reservation.remaining ? reserved_bytes_per_job : 0;
+			if (ReservationDepth(pending_budget_charge.load() - unproduced, next_job_memory) == 1) {
 				break;
 			}
 		}
@@ -477,7 +479,7 @@ ScanReadAheadAcquire ScanReadAhead::AcquireReadyJob(ClientContext &context, Tabl
 			return ScanReadAheadAcquire::EXHAUSTED;
 		}
 		context.InterruptCheck();
-		if (!IsDone() && active_jobs.load() < ReservationDepth(pending_budget_charge.load())) {
+		if (!IsDone() && active_jobs.load() < ReservationDepth(pending_budget_charge.load(), reserved_bytes_per_job)) {
 			continue;
 		}
 		if (input.results_execution_mode == AsyncResultsExecutionMode::TASK_EXECUTOR && input.interrupt_state &&
@@ -622,9 +624,11 @@ void ScanReadAhead::SetDone() {
 	done = true;
 }
 
-idx_t ScanReadAhead::ReservationDepth(idx_t pending_bytes) const {
+idx_t ScanReadAhead::ReservationDepth(idx_t pending_bytes, idx_t next_job_memory) const {
 	// Keep one job in flight while over budget so a consumer can still make progress.
-	const bool over_budget = pending_bytes >= backlog_budget.load() || ReadAheadOpenFile::Count() >= open_file_budget;
+	const auto budget = backlog_budget.load();
+	const bool over_budget = pending_bytes >= budget || next_job_memory > budget - pending_bytes ||
+	                         ReadAheadOpenFile::Count() >= open_file_budget;
 	return over_budget ? 1 : job_window;
 }
 
