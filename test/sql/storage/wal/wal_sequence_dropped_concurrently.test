@@ -1,0 +1,86 @@
+# name: test/sql/storage/wal/wal_sequence_dropped_concurrently.test
+# description: WAL replay of sequences used by a transaction while another transaction dropped or replaced them
+# group: [wal]
+
+load {TEST_DIR}/sequence_dropped_concurrently.db
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown
+
+statement ok
+SET wal_autocheckpoint='1TB';
+
+statement ok
+CREATE SEQUENCE seq_drop
+
+statement ok
+CREATE SEQUENCE seq_replace
+
+statement ok
+CREATE SEQUENCE seq_comment
+
+statement ok
+CREATE SEQUENCE seq_comment_drop
+
+statement ok
+CREATE SEQUENCE seq_drop_rollback
+
+statement ok con1
+BEGIN
+
+query IIIII con1
+SELECT nextval('seq_drop'), nextval('seq_replace'), nextval('seq_comment'), nextval('seq_comment_drop'), nextval('seq_drop_rollback')
+----
+1	1	1	1	1
+
+statement ok con2
+DROP SEQUENCE seq_drop
+
+statement ok con2
+CREATE OR REPLACE SEQUENCE seq_replace START 100
+
+statement ok con2
+COMMENT ON SEQUENCE seq_comment IS 'altered'
+
+statement ok con2
+COMMENT ON SEQUENCE seq_comment_drop IS 'altered'
+
+statement ok con2
+DROP SEQUENCE seq_comment_drop
+
+# this drop is not committed when con1 commits, and is rolled back afterwards
+statement ok con3
+BEGIN
+
+statement ok con3
+DROP SEQUENCE seq_drop_rollback
+
+statement ok con1
+COMMIT
+
+statement ok con3
+ROLLBACK
+
+restart
+
+query I
+SELECT sequence_name FROM duckdb_sequences() ORDER BY ALL
+----
+seq_comment
+seq_drop_rollback
+seq_replace
+
+query I
+SELECT nextval('seq_replace')
+----
+100
+
+query I
+SELECT nextval('seq_comment')
+----
+2
+
+query I
+SELECT nextval('seq_drop_rollback')
+----
+2

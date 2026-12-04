@@ -304,7 +304,10 @@ void WALWriteState::CommitEntry(UndoFlags type, data_ptr_t data) {
 		break;
 	case UndoFlags::SEQUENCE_VALUE: {
 		auto info = reinterpret_cast<SequenceValue *>(data);
-		log.WriteSequenceValue(*info);
+		// replay would apply the value to whatever has this name by then, or fail if nothing does
+		if (!info->entry->IsDroppedOrReplaced()) {
+			log.WriteSequenceValue(*info);
+		}
 		break;
 	}
 	default:
