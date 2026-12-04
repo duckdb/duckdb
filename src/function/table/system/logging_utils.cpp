@@ -32,6 +32,18 @@ static string GetSinkParameterName(const string &storage_parameter) {
 	return "sink" + storage_parameter.substr(strlen("storage"));
 }
 
+//! The documented parameter to use instead of a deprecated storage parameter, e.g. storage -> type
+static string GetStorageParameterReplacement(const string &storage_parameter) {
+	if (storage_parameter == "storage") {
+		return "type";
+	}
+	if (storage_parameter == "storage_config") {
+		return "config";
+	}
+	// storage_path -> config := {path: ...}
+	return "config := {" + storage_parameter.substr(strlen("storage_")) + ": ...}";
+}
+
 //! The sink parameters of enable_logging
 static TypedKwargs &AddSinkParameters(TypedKwargs &options) {
 	// sink_path, sink_normalize and sink_buffer_size are forwarded to the sink_config struct as syntactic sugar
@@ -231,7 +243,7 @@ static void EnableLogging(ClientContext &context, TableFunctionInput &data, Data
 	                                bind_data.sink_config);
 	for (auto &parameter : bind_data.deprecated_parameters) {
 		DUCKDB_LOG_WARNING(*context.db, "the %s parameter of enable_logging is deprecated: use %s instead", parameter,
-		                   GetSinkParameterName(parameter));
+		                   GetStorageParameterReplacement(StringUtil::Lower(parameter)));
 	}
 	WarnIfWarningsAreNoLongerPrinted(context, bind_data.sink_type, bind_data.filter_update);
 	log_manager.WarnIfPrintedTwice(*context.db, LogConfig::DEFAULT_LOG_SINK_NAME, bind_data.sink_type,
