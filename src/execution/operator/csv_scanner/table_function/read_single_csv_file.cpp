@@ -21,6 +21,11 @@ struct ReadSingleCSVFileData : public ReadCSVData {
 	bool SupportStatementCache() const override {
 		return false;
 	}
+
+	//! The file and the read options identify the scan within a query
+	bool IsIdentifiedByCall() const override {
+		return true;
+	}
 };
 
 static idx_t GetCSVFileCount(ClientContext &context, const TableFunctionInitInput &input) {
