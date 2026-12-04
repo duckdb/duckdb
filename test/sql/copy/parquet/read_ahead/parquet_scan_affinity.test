@@ -1,0 +1,161 @@
+# name: test/sql/copy/parquet/read_ahead/parquet_scan_affinity.test
+# description: Parallel Parquet assignments preserve rows, file identity and ordered output
+# group: [read_ahead]
+
+require parquet
+
+require skip_reload
+
+statement ok
+SET threads=4
+
+statement ok
+PRAGMA verify_parallelism
+
+statement ok
+SET async_threads=2
+
+statement ok
+SET enable_external_file_cache=true
+
+statement ok
+SET cache_local_files=true
+
+statement ok
+CREATE TABLE affinity_input AS
+SELECT i, CASE WHEN i % 7 = 0 THEN NULL ELSE 'value-' || i END AS s,
+       {'n': i, 'items': [i, NULL, i + 1]} AS nested
+FROM range(65537) t(i)
+
+foreach part 0 1 2
+
+statement ok
+COPY (SELECT * FROM affinity_input WHERE i % 3 = {part})
+TO '{TEST_DIR}/affinity_{part}.parquet' (ROW_GROUP_SIZE 2048, COMPRESSION uncompressed)
+
+endloop
+
+statement ok
+COPY (SELECT * FROM affinity_input WHERE false)
+TO '{TEST_DIR}/affinity_empty.parquet' (ROW_GROUP_SIZE 2048)
+
+# At an explicit depth, affinity uses its fixed window without a memory governor. Ordered read-ahead
+# still charges each job. Require logs as well, so disabled affinity routing or no read-ahead cannot pass.
+statement ok
+SET read_ahead_depth=1
+
+statement ok
+CALL enable_logging('ReadAheadBudget')
+
+query I
+SELECT sum(i) FROM read_parquet('{TEST_DIR}/affinity_*.parquet')
+----
+2147516416
+
+query I
+SELECT count(*) > 0 AND bool_and(pending_bytes = 0) FROM duckdb_logs_parsed('ReadAheadBudget')
+----
+true
+
+statement ok
+CALL disable_logging()
+
+statement ok
+SET read_ahead_depth=-1
+
+# Repeat with warm data, through files whose row groups have unequal lengths.
+loop pass 0 3
+
+query III
+SELECT count(*), count(DISTINCT i), sum(i)
+FROM read_parquet('{TEST_DIR}/affinity_*.parquet')
+----
+65537	65537	2147516416
+
+query I
+SELECT count(*) FROM (
+    (SELECT * FROM read_parquet('{TEST_DIR}/affinity_*.parquet')
+     EXCEPT ALL SELECT * FROM affinity_input)
+    UNION ALL
+    (SELECT * FROM affinity_input
+     EXCEPT ALL SELECT * FROM read_parquet('{TEST_DIR}/affinity_*.parquet'))
+)
+----
+0
+
+query II
+SELECT count(*), sum(i) FROM read_parquet('{TEST_DIR}/affinity_*.parquet')
+WHERE nested.n % 100 = 1 AND s IS NOT NULL
+----
+562	18396662
+
+query I
+SELECT count(*) FROM read_parquet('{TEST_DIR}/affinity_*.parquet') WHERE i > 100000
+----
+0
+
+query II
+SELECT count(*), sum(i) FROM read_parquet('{TEST_DIR}/affinity_*.parquet')
+WHERE i BETWEEN 30000 AND 30009
+----
+10	300045
+
+endloop
+
+# Stable row numbers must remain attached to the right file even when jobs are stolen.
+query I
+SELECT count(*) FROM read_parquet('{TEST_DIR}/affinity_*.parquet', file_row_number=true, filename=true)
+WHERE i <> file_row_number * 3 + regexp_extract(filename, 'affinity_([0-2])', 1)::BIGINT
+----
+0
+
+# Ordered consumers still receive row groups in file order.
+statement ok
+SET read_ahead_depth=1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('ReadAheadBudget')
+
+query I
+SELECT count(*) FROM (
+    SELECT i, row_number() OVER () - 1 AS n FROM read_parquet('{TEST_DIR}/affinity_0.parquet')
+) WHERE i <> n * 3
+----
+0
+
+query I
+SELECT count(*) > 0 AND bool_and(pending_bytes >= 16 * 1024 * 1024)
+FROM duckdb_logs_parsed('ReadAheadBudget')
+----
+true
+
+statement ok
+CALL disable_logging()
+
+# Disabling read-ahead or async workers keeps per-thread scanning without queuing extra buffers.
+statement ok
+SET read_ahead_depth=0
+
+query III
+SELECT count(*), count(DISTINCT i), sum(i) FROM read_parquet('{TEST_DIR}/affinity_*.parquet')
+----
+65537	65537	2147516416
+
+statement ok
+SET read_ahead_depth=-1
+
+statement ok
+SET async_threads=0
+
+query III
+SELECT count(*), count(DISTINCT i), sum(i) FROM read_parquet('{TEST_DIR}/affinity_*.parquet')
+----
+65537	65537	2147516416
+
+query III
+SELECT count(*), count(DISTINCT i), sum(i) FROM read_single_parquet_file('{TEST_DIR}/affinity_0.parquet')
+----
+21846	21846	715838805
