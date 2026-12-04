@@ -33,6 +33,8 @@ namespace duckdb {
 
 void ClientContext::BeginQueryInternal(ClientContextLock &lock, PreprocessedStatement statements,
                                        const QueryParameters &parameters, Retention retention) {
+	// Suppression after an irreversible operation ends with its statement.
+	RestoreInterrupts();
 	// check if we are on AutoCommit. In this case we should start a transaction
 	D_ASSERT(!active_query);
 	D_ASSERT(!statements.statements.empty());
