@@ -239,25 +239,28 @@ SELECT count(*), count(DISTINCT s) FROM (
 
 # deep nesting is not bounded by the thread stack
 statement ok
-CREATE TABLE deep AS
-	SELECT (repeat('[', 50000) || '1' || repeat(']', 50000))::JSON::VARIANT v
-	UNION ALL
-	SELECT (repeat('[', 50000) || '"x"' || repeat(']', 50000))::JSON::VARIANT v
-	UNION ALL
-	SELECT (repeat('{"k":', 50000) || '1' || repeat('}', 50000))::JSON::VARIANT v;
+CREATE TABLE deep_json AS SELECT * FROM (VALUES
+	('arr', repeat('[', 50000) || '1' || repeat(']', 50000)),
+	('arr', repeat('[', 50000) || '"x"' || repeat(']', 50000)),
+	('obj', repeat('{"k":', 50000) || '1' || repeat('}', 50000))
+) t(kind, j);
 
 query II
-SELECT variant_typeof(s), s IS NOT NULL FROM (SELECT variant_group_structure(v) s FROM deep);
+SELECT variant_typeof(s), s IS NOT NULL FROM (SELECT variant_group_structure(j::JSON::VARIANT) s FROM deep_json);
 ----
 VARCHAR	true
 
 query II
-SELECT variant_typeof(s), s IS NOT NULL FROM (SELECT variant_group_structure(v) s FROM deep WHERE variant_typeof(v) = 'ARRAY(1)');
+SELECT variant_typeof(s), s IS NOT NULL FROM (
+	SELECT variant_group_structure(j::JSON::VARIANT) s FROM deep_json WHERE kind = 'arr'
+);
 ----
 ARRAY(1)	true
 
 query II
-SELECT variant_typeof(s), s IS NOT NULL FROM (SELECT variant_group_structure(v) s FROM deep WHERE variant_typeof(v) = 'OBJECT(k)');
+SELECT variant_typeof(s), s IS NOT NULL FROM (
+	SELECT variant_group_structure(j::JSON::VARIANT) s FROM deep_json WHERE kind = 'obj'
+);
 ----
 OBJECT(k)	true
 
