@@ -29,6 +29,7 @@ namespace duckdb {
 class JoinOrderOptimizer;
 class FilterInfo;
 class RelationStatsExtractor;
+class RelationProperties;
 
 struct JoinOrderExtraction {
 	vector<unique_ptr<FilterInfo>> filters;
@@ -63,8 +64,7 @@ public:
 
 	//! Collect an inner-join region without optimizing or rewriting its leaves.
 	bool ExtractJoinRelationsForEstimation(RelationStatsExtractor &extractor, LogicalOperator &op,
-	                                       vector<reference<LogicalOperator>> &filter_operators,
-	                                       optional_ptr<LogicalOperator> parent = nullptr);
+	                                       vector<reference<LogicalOperator>> &filter_operators);
 
 	//! for each join filter in the logical plan op, extract the relations that are referred to on
 	//! both sides of the join filter, along with the tables & indexes.
@@ -115,6 +115,8 @@ private:
 private:
 	ClientContext &context;
 	optional<CTEDefinitionScope> cte_scope;
+	//! Borrow the caller's proof policy and scope when extracting published statistics.
+	optional_ptr<RelationProperties> published_properties;
 	//! Set of all relations considered in the join optimizer
 	vector<unique_ptr<SingleJoinRelation>> relations;
 	reference_map_t<LogicalOperator, RelationIndex> operator_relations;

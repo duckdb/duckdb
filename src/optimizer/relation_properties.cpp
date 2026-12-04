@@ -1,4 +1,4 @@
-#include "duckdb/optimizer/distinctness.hpp"
+#include "duckdb/optimizer/relation_properties.hpp"
 
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
@@ -13,6 +13,7 @@
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 
 namespace duckdb {
 
@@ -54,7 +55,7 @@ static optional<ColumnBinding> GetInjectiveColumnBinding(const Expression &expre
 	return GetInjectiveColumnBinding(BoundCastExpression::Child(cast), context);
 }
 
-bool Distinctness::IsDistinctOn(LogicalOperator &op, const vector<unique_ptr<Expression>> &keys) {
+bool RelationProperties::IsDistinctOn(LogicalOperator &op, const vector<unique_ptr<Expression>> &keys) {
 	column_binding_set_t bindings;
 	for (auto &key : keys) {
 		auto binding = GetInjectiveColumnBinding(*key, context);
@@ -62,37 +63,67 @@ bool Distinctness::IsDistinctOn(LogicalOperator &op, const vector<unique_ptr<Exp
 			bindings.insert(*binding);
 		}
 	}
-	return IsDistinctOnProjectedKeys(op, bindings);
+	return IsDistinctOnProjectedKeys(op, std::move(bindings));
 }
 
-bool Distinctness::IsDistinctOnProjectedKeys(LogicalOperator &op, const column_binding_set_t &keys) {
-	if (keys.empty()) {
-		return false;
-	}
-	if (IsDistinctOn(op, keys)) {
-		return true;
-	}
-	if (ForwardsChildUniqueSets(op.type, propagation)) {
-		return IsDistinctOnProjectedKeys(*op.children[0], keys);
-	}
-	if (op.type != LogicalOperatorType::LOGICAL_PROJECTION) {
-		return false;
-	}
-	auto &projection = op.Cast<LogicalProjection>();
-	column_binding_set_t child_keys;
-	for (auto expr_idx : ProjectionIndex::GetIndexes(projection.expressions.size())) {
-		if (!keys.count(ColumnBinding(projection.table_index, expr_idx))) {
+bool RelationProperties::IsDistinctOnProjectedKeys(LogicalOperator &op, column_binding_set_t keys) {
+	optional_ptr<LogicalOperator> current = op;
+	reference_set_t<LogicalOperator> visited_ctes;
+	while (!keys.empty()) {
+		if (IsDistinctOn(*current, keys)) {
+			return true;
+		}
+		if (ForwardsChildUniqueSets(current->type, propagation)) {
+			current = *current->children[0];
 			continue;
 		}
-		auto binding = GetInjectiveColumnBinding(*projection.expressions[expr_idx], context);
-		if (binding) {
-			child_keys.insert(*binding);
+		column_binding_set_t child_keys;
+		if (current->type == LogicalOperatorType::LOGICAL_PROJECTION) {
+			auto &projection = current->Cast<LogicalProjection>();
+			for (auto expr_idx : ProjectionIndex::GetIndexes(projection.expressions.size())) {
+				if (!keys.count(ColumnBinding(projection.table_index, expr_idx))) {
+					continue;
+				}
+				auto binding = GetInjectiveColumnBinding(*projection.expressions[expr_idx], context);
+				if (binding) {
+					child_keys.insert(*binding);
+				}
+			}
+			current = *projection.children[0];
+		} else if (current->type == LogicalOperatorType::LOGICAL_CTE_REF) {
+			auto &ref = current->Cast<LogicalCTERef>();
+			if (!cte_scope || ref.is_recurring || !visited_ctes.insert(*current).second) {
+				return false;
+			}
+			auto definition = cte_scope->Find(ref.cte_index);
+			if (!definition) {
+				return false;
+			}
+			auto layout = layouts.Get(*definition);
+			const auto &bindings = layout->bindings;
+			if (bindings.size() != ref.chunk_types.size()) {
+				return false;
+			}
+			for (auto &key : keys) {
+				if (key.table_index == ref.table_index && key.column_index.GetIndex() < bindings.size()) {
+					child_keys.insert(bindings[key.column_index.GetIndex()]);
+				}
+			}
+			current = definition;
+		} else {
+			return false;
 		}
+		keys = std::move(child_keys);
 	}
-	return IsDistinctOnProjectedKeys(*projection.children[0], child_keys);
+	return false;
 }
 
-bool Distinctness::IsDistinctOn(LogicalOperator &op, const column_binding_set_t &keys) {
+void RelationProperties::Invalidate(LogicalOperator &op) {
+	unique_sets.erase(op);
+	layouts.Invalidate(op);
+}
+
+bool RelationProperties::IsDistinctOn(LogicalOperator &op, const column_binding_set_t &keys) {
 	if (keys.empty()) {
 		return false;
 	}
@@ -112,36 +143,39 @@ bool Distinctness::IsDistinctOn(LogicalOperator &op, const column_binding_set_t 
 	return false;
 }
 
-bool Distinctness::GetJoinEqualityKeys(const LogicalComparisonJoin &join, idx_t child_idx, column_binding_set_t &keys) {
-	keys.clear();
-	for (auto &cond : join.conditions) {
-		// other conditions only filter the matches
-		if (!cond.IsComparison()) {
-			continue;
-		}
-		if (cond.GetComparisonType() != ExpressionType::COMPARE_EQUAL &&
-		    cond.GetComparisonType() != ExpressionType::COMPARE_NOT_DISTINCT_FROM) {
-			continue;
-		}
-		auto &key = child_idx == 0 ? cond.GetLHS() : cond.GetRHS();
-		if (key.GetExpressionType() != ExpressionType::BOUND_COLUMN_REF) {
-			// e.g. a cast: several values of the column can be equal to the same value of the other side
-			return false;
-		}
-		keys.insert(key.Cast<BoundColumnRefExpression>().Binding());
-	}
-	return !keys.empty();
-}
-
-bool Distinctness::IsDistinctOnJoinKeys(LogicalComparisonJoin &join, idx_t child_idx) {
+bool RelationProperties::HasAtMostOneMatch(LogicalOperator &input, const vector<JoinCondition> &conditions,
+                                           idx_t input_index) {
+	D_ASSERT(input_index < 2);
 	column_binding_set_t keys;
-	if (!GetJoinEqualityKeys(join, child_idx, keys)) {
-		return false;
+	for (auto &condition : conditions) {
+		if (!condition.IsComparison() || (condition.GetComparisonType() != ExpressionType::COMPARE_EQUAL &&
+		                                  condition.GetComparisonType() != ExpressionType::COMPARE_NOT_DISTINCT_FROM)) {
+			continue;
+		}
+		auto &key = input_index == 0 ? condition.GetLHS() : condition.GetRHS();
+		if (key.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
+		    key.Cast<BoundColumnRefExpression>().Depth() != 0) {
+			continue;
+		}
+		auto &other = input_index == 0 ? condition.GetRHS() : condition.GetLHS();
+		// The compared value must be fixed for a row of the other input, not vary per candidate match.
+		bool fixed = !other.IsVolatile();
+		ExpressionIterator::VisitExpressionClass(other, ExpressionClass::BOUND_COLUMN_REF, [&](const Expression &expr) {
+			auto &column = expr.Cast<BoundColumnRefExpression>();
+			fixed &= column.Depth() == 0;
+		});
+		for (auto type : {ExpressionClass::BOUND_REF, ExpressionClass::BOUND_SUBQUERY}) {
+			ExpressionIterator::VisitExpressionClass(other, type, [&](const Expression &) { fixed = false; });
+		}
+		if (fixed) {
+			keys.insert(key.Cast<BoundColumnRefExpression>().Binding());
+		}
 	}
-	return IsDistinctOn(*join.children[child_idx], keys);
+	// Other ON predicates can only remove matches, including unsupported additional equalities.
+	return !keys.empty() && IsDistinctOnProjectedKeys(input, std::move(keys));
 }
 
-vector<column_binding_set_t> Distinctness::ComputeJoinUniqueSets(LogicalComparisonJoin &join) {
+vector<column_binding_set_t> RelationProperties::ComputeJoinUniqueSets(LogicalComparisonJoin &join) {
 	vector<column_binding_set_t> result;
 	switch (join.join_type) {
 	case JoinType::SEMI:
@@ -152,10 +186,10 @@ vector<column_binding_set_t> Distinctness::ComputeJoinUniqueSets(LogicalComparis
 		return GetUniqueSets(*join.children[0]);
 	case JoinType::INNER:
 		// a row that is joined to a side that is distinct on its join keys finds at most one match
-		if (IsDistinctOnJoinKeys(join, 1)) {
+		if (HasAtMostOneMatch(*join.children[1], join.conditions, 1)) {
 			result = GetUniqueSets(*join.children[0]);
 		}
-		if (IsDistinctOnJoinKeys(join, 0)) {
+		if (HasAtMostOneMatch(*join.children[0], join.conditions, 0)) {
 			auto &right_sets = GetUniqueSets(*join.children[1]);
 			result.insert(result.end(), right_sets.begin(), right_sets.end());
 		}
@@ -166,7 +200,7 @@ vector<column_binding_set_t> Distinctness::ComputeJoinUniqueSets(LogicalComparis
 		}
 		return result;
 	case JoinType::LEFT:
-		if (IsDistinctOnJoinKeys(join, 1)) {
+		if (HasAtMostOneMatch(*join.children[1], join.conditions, 1)) {
 			result = GetUniqueSets(*join.children[0]);
 		}
 		return result;
@@ -175,7 +209,7 @@ vector<column_binding_set_t> Distinctness::ComputeJoinUniqueSets(LogicalComparis
 	}
 }
 
-const vector<column_binding_set_t> &Distinctness::GetUniqueSets(LogicalOperator &op) {
+const vector<column_binding_set_t> &RelationProperties::GetUniqueSets(LogicalOperator &op) {
 	auto entry = unique_sets.find(op);
 	if (entry != unique_sets.end()) {
 		return entry->second;
@@ -186,7 +220,7 @@ const vector<column_binding_set_t> &Distinctness::GetUniqueSets(LogicalOperator 
 	return result;
 }
 
-vector<column_binding_set_t> Distinctness::ComputeScanUniqueSets(LogicalGet &get) {
+vector<column_binding_set_t> RelationProperties::ComputeScanUniqueSets(LogicalGet &get) {
 	// the PRIMARY KEY / UNIQUE NOT NULL constraints of a scanned table, if all of their columns are scanned
 	vector<column_binding_set_t> result;
 	// Table-in/out functions need not preserve the multiplicity of their input keys.
@@ -241,7 +275,7 @@ vector<column_binding_set_t> Distinctness::ComputeScanUniqueSets(LogicalGet &get
 	return result;
 }
 
-vector<column_binding_set_t> Distinctness::ComputeAggregateUniqueSets(LogicalAggregate &aggr) {
+vector<column_binding_set_t> RelationProperties::ComputeAggregateUniqueSets(LogicalAggregate &aggr) {
 	// the groups of the grouping set of an aggregate with a single grouping set
 	//	TODO: use child FDs to simplify groupings.
 	vector<column_binding_set_t> result;
@@ -267,7 +301,7 @@ vector<column_binding_set_t> Distinctness::ComputeAggregateUniqueSets(LogicalAgg
 	return result;
 }
 
-vector<column_binding_set_t> Distinctness::ComputeProjectionUniqueSets(LogicalProjection &projection) {
+vector<column_binding_set_t> RelationProperties::ComputeProjectionUniqueSets(LogicalProjection &projection) {
 	// cache one representative output binding per input binding
 	vector<column_binding_set_t> result;
 	auto &child_sets = GetUniqueSets(*projection.children[0]);
@@ -284,8 +318,8 @@ vector<column_binding_set_t> Distinctness::ComputeProjectionUniqueSets(LogicalPr
 	return RemapUniqueSets(child_sets, forwarded);
 }
 
-vector<column_binding_set_t> Distinctness::RemapUniqueSets(const vector<column_binding_set_t> &sets,
-                                                           const column_binding_map_t<ColumnBinding> &bindings) {
+vector<column_binding_set_t> RelationProperties::RemapUniqueSets(const vector<column_binding_set_t> &sets,
+                                                                 const column_binding_map_t<ColumnBinding> &bindings) {
 	vector<column_binding_set_t> result;
 	for (auto &child_set : sets) {
 		column_binding_set_t key;
@@ -305,7 +339,7 @@ vector<column_binding_set_t> Distinctness::RemapUniqueSets(const vector<column_b
 	return result;
 }
 
-vector<column_binding_set_t> Distinctness::ComputeCTEUniqueSets(LogicalCTERef &cte_ref) {
+vector<column_binding_set_t> RelationProperties::ComputeCTEUniqueSets(LogicalCTERef &cte_ref) {
 	if (!cte_scope || cte_ref.is_recurring) {
 		return {};
 	}
@@ -317,7 +351,8 @@ vector<column_binding_set_t> Distinctness::ComputeCTEUniqueSets(LogicalCTERef &c
 	if (sets.empty()) {
 		return {};
 	}
-	auto bindings = definition->GetColumnBindings();
+	auto layout = layouts.Get(*definition);
+	const auto &bindings = layout->bindings;
 	if (bindings.size() != cte_ref.chunk_types.size()) {
 		return {};
 	}
@@ -328,7 +363,7 @@ vector<column_binding_set_t> Distinctness::ComputeCTEUniqueSets(LogicalCTERef &c
 	return RemapUniqueSets(sets, forwarded);
 }
 
-vector<column_binding_set_t> Distinctness::ComputeUniqueSets(LogicalOperator &op) {
+vector<column_binding_set_t> RelationProperties::ComputeUniqueSets(LogicalOperator &op) {
 	if (ForwardsChildUniqueSets(op.type, propagation)) {
 		return GetUniqueSets(*op.children[0]);
 	}

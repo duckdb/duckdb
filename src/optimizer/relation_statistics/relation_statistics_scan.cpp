@@ -1,4 +1,5 @@
 #include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
+#include "duckdb/optimizer/partition_filter_statistics.hpp"
 
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
@@ -200,6 +201,26 @@ public:
 		return column;
 	}
 
+	void ExcludeImpossibleValues(optional_ptr<const BaseStatistics> statistics) {
+		if (!statistics || !statistics->GetType().EqualsIncludingCollation(column->GetReturnType())) {
+			return;
+		}
+		if (!statistics->CanHaveNoNull()) {
+			values.clear();
+			return;
+		}
+		for (auto it = values.begin(); it != values.end();) {
+			auto pruning = ExpressionFilter::CheckZonemapAgainstConstants(*statistics, ExpressionType::COMPARE_EQUAL,
+			                                                              array_ptr<const Value>(&*it, 1));
+			if (pruning == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
+			    pruning == FilterPropagateResult::FILTER_FALSE_OR_NULL) {
+				it = values.erase(it);
+			} else {
+				++it;
+			}
+		}
+	}
+
 private:
 	bool Add(const Expression &ref, const Expression &constant) {
 		if (!ExpressionFilter::IsSimpleFilterColumnRef(ref) ||
@@ -228,7 +249,8 @@ public:
 
 static FilterEstimate EstimateConstantFilterRows(CardinalityValue cardinality, const Expression &expression,
                                                  const RelationColumnStatsLookup &columns,
-                                                 const vector<ColumnBinding> &positional_bindings) {
+                                                 const vector<ColumnBinding> &positional_bindings,
+                                                 optional_ptr<const BaseStatistics> scan_statistics) {
 	ConstantFilterValues filter;
 	if (!filter.Extract(expression)) {
 		return {cardinality, false};
@@ -237,6 +259,7 @@ static FilterEstimate EstimateConstantFilterRows(CardinalityValue cardinality, c
 	if (!column) {
 		return {cardinality, false};
 	}
+	filter.ExcludeImpossibleValues(scan_statistics ? scan_statistics : column->value_bounds.get());
 	if (filter.values.empty()) {
 		return {0, true, true};
 	}
@@ -376,7 +399,7 @@ static FilterEstimate EstimateFilterRows(CardinalityValue cardinality, const Exp
 	}
 	auto pruning = FilterPropagateResult::NO_PRUNING_POSSIBLE;
 	if (scan_statistics && !expr.HasParameter()) {
-		pruning = ExpressionFilter::CheckExpressionStatistics(context, expr, *scan_statistics);
+		pruning = ExpressionFilter::CheckRowStatistics(context, expr, *scan_statistics);
 		if (pruning == FilterPropagateResult::FILTER_ALWAYS_TRUE) {
 			return {cardinality, true};
 		}
@@ -405,7 +428,7 @@ static FilterEstimate EstimateFilterRows(CardinalityValue cardinality, const Exp
 	}
 	if (expr.GetExpressionType() == ExpressionType::COMPARE_IN ||
 	    expr.GetExpressionType() == ExpressionType::CONJUNCTION_OR) {
-		return EstimateConstantFilterRows(cardinality, expr, columns, positional_bindings);
+		return EstimateConstantFilterRows(cardinality, expr, columns, positional_bindings, scan_statistics);
 	}
 	return {cardinality, false};
 }
@@ -432,8 +455,9 @@ static void ApplyFilterDomainCap(RelationColumnStats &column, optional_idx cap) 
 	column.semi_anti_join_domain_evidence.TightenDomainBound(cap.GetIndex());
 }
 
-static void ApplyDirectFilterDomains(RelationStats &stats, const Expression &expression,
-                                     optional<ColumnBinding> scan_binding = {}) {
+static void ApplyDirectFilterDomain(RelationStats &stats, const Expression &expression,
+                                    optional<ColumnBinding> scan_binding,
+                                    optional_ptr<const BaseStatistics> scan_statistics) {
 	// Collect literals once, rather than once per output column.
 	ConstantFilterValues filter;
 	if ((expression.GetExpressionType() == ExpressionType::COMPARE_IN ||
@@ -445,7 +469,9 @@ static void ApplyDirectFilterDomains(RelationStats &stats, const Expression &exp
 		auto binding = scan_binding ? *scan_binding : filter.column->Cast<BoundColumnRefExpression>().Binding();
 		auto index = stats.FindColumn(binding);
 		if (index.IsValid()) {
-			ApplyFilterDomainCap(stats.columns[index.GetIndex()], optional_idx(filter.values.size()));
+			auto &column = stats.columns[index.GetIndex()];
+			filter.ExcludeImpossibleValues(scan_statistics ? scan_statistics : column.value_bounds.get());
+			ApplyFilterDomainCap(column, optional_idx(filter.values.size()));
 		}
 		return;
 	}
@@ -461,24 +487,34 @@ static void ApplyDirectFilterDomains(RelationStats &stats, const Expression &exp
 	}
 }
 
+static void ApplyDirectFilterDomains(RelationStats &stats, const Expression &expression,
+                                     optional<ColumnBinding> scan_binding = {},
+                                     optional_ptr<const BaseStatistics> scan_statistics = nullptr) {
+	if (expression.GetExpressionType() != ExpressionType::CONJUNCTION_AND) {
+		ApplyDirectFilterDomain(stats, expression, scan_binding, scan_statistics);
+		return;
+	}
+	vector<reference<const Expression>> pending {expression};
+	while (!pending.empty()) {
+		auto &expr = pending.back().get();
+		pending.pop_back();
+		if (expr.GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
+			for (auto &child : expr.Cast<BoundConjunctionExpression>().GetChildren()) {
+				pending.emplace_back(*child);
+			}
+		} else {
+			ApplyDirectFilterDomain(stats, expr, scan_binding, scan_statistics);
+		}
+	}
+}
+
 //===--------------------------------------------------------------------===//
 // Zonemap bound
 //===--------------------------------------------------------------------===//
-struct ZonemapFilter {
-	ZonemapFilter(const Expression &expr, const LogicalType &column_type, StorageIndex storage_index_p)
-	    : expr(expr), column_type(column_type), storage_index(std::move(storage_index_p)) {
-	}
-
-	const Expression &expr;
-	const LogicalType &column_type;
-	StorageIndex storage_index;
-};
-
 //! An upper bound on the rows that a scan of a DuckDB table returns: the rows of the row groups whose zonemaps
 //! can satisfy every table filter of the scan. A row group that cannot be skipped counts whole.
 //! Returns an invalid index if the bound is not below the estimate that the scan already has.
-static optional_idx ZonemapFilterBound(LogicalGet &get, ClientContext &context,
-                                       const vector<BaseStatistics> &scan_statistics, CardinalityValue estimate) {
+static optional_idx ZonemapFilterBound(LogicalGet &get, ClientContext &context, CardinalityValue estimate) {
 	//! The work per plan is limited to the row groups of a table of this many row groups (2 billion rows at the
 	//! default row group size). A larger table keeps its estimate: checking only some of its row groups would not
 	//! give a bound, as the row groups that are not checked can hold all of the matching rows
@@ -488,26 +524,13 @@ static optional_idx ZonemapFilterBound(LogicalGet &get, ClientContext &context,
 	if (!table || !table->IsDuckTable() || !get.function.get_partition_stats) {
 		return optional_idx();
 	}
-	vector<ZonemapFilter> filters;
-	for (auto &entry : get.table_filters) {
-		if (ExpressionFilter::IsOptionalFilter(entry.Filter())) {
-			// optional filters do not restrict the result of the scan
-			continue;
+	vector<PartitionFilterStatistics> filters;
+	get.table_filters.VisitFilters([&](const TableFilter &entry, array_ptr<const ProjectionIndex> columns) {
+		const auto &filter = ExpressionFilter::GetExpressionFilter(entry, "ZonemapFilterBound");
+		if (!ExpressionFilter::IsOptionalFilter(filter) && !filter.expr->HasParameter()) {
+			filters.emplace_back(*filter.expr, get, columns);
 		}
-		auto &filter = ExpressionFilter::GetExpressionFilter(entry.Filter(), "ZonemapFilterBound");
-		if (filter.expr->HasParameter()) {
-			continue;
-		}
-		const auto column_idx = entry.GetIndex().GetIndex();
-		if (column_idx >= get.GetColumnIds().size() || column_idx >= scan_statistics.size()) {
-			continue;
-		}
-		StorageIndex storage_index;
-		if (!get.TryGetStorageIndex(get.GetColumnIds()[column_idx], storage_index)) {
-			continue;
-		}
-		filters.emplace_back(*filter.expr, scan_statistics[column_idx].GetType(), std::move(storage_index));
-	}
+	});
 	if (filters.empty()) {
 		return optional_idx();
 	}
@@ -531,13 +554,8 @@ static optional_idx ZonemapFilterBound(LogicalGet &get, ClientContext &context,
 			if (!partition.partition_row_group) {
 				break;
 			}
-			auto stats = partition.partition_row_group->GetColumnStatistics(filter.storage_index);
-			if (!stats || !stats->GetType().EqualsIncludingCollation(filter.column_type)) {
-				// without statistics the row group cannot be skipped for this filter
-				continue;
-			}
-			// the check that the scan uses to skip the row group
-			auto pruning = ExpressionFilter::CheckExpressionStatistics(context, filter.expr, *stats);
+			auto pruning = filter.CheckRows(context, *partition.partition_row_group,
+			                                PartitionFilterStatistics::MinMaxPolicy::ALLOW_BOUNDS);
 			if (pruning == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
 			    pruning == FilterPropagateResult::FILTER_FALSE_OR_NULL) {
 				skipped = true;
@@ -616,7 +634,7 @@ RelationStats RelationStatisticsHelper::ExtractGetStats(LogicalGet &get, ClientC
 	}
 	RelationColumnStatsLookup columns(result);
 	FilterEstimate estimate {base_table_cardinality, true};
-	for (auto &entry : get.table_filters) {
+	for (auto &entry : get.table_filters.ColumnFilters()) {
 		auto &filter = ExpressionFilter::GetExpressionFilter(entry.Filter(), "ExtractGetStats");
 		vector<ColumnBinding> bindings {ColumnBinding(get.table_index, entry.GetIndex())};
 		D_ASSERT(filter.column_indexes.size() <= 1);
@@ -641,24 +659,30 @@ RelationStats RelationStatisticsHelper::ExtractGetStats(LogicalGet &get, ClientC
 		}
 		// an estimate of at most one row cannot be improved
 		if (current_estimate > 1) {
-			auto zonemap_bound = ZonemapFilterBound(get, context, scan_statistics, current_estimate);
+			auto zonemap_bound = ZonemapFilterBound(get, context, current_estimate);
 			if (zonemap_bound.IsValid()) {
 				estimate.Combine({zonemap_bound.GetIndex(), true, zonemap_bound.GetIndex() == 0});
 			}
 		}
 	}
 	ApplyFilterEstimate(result, estimate);
-	for (auto &entry : get.table_filters) {
+	for (auto &entry : get.table_filters.ColumnFilters()) {
 		if (ExpressionFilter::IsOptionalFilter(entry.Filter())) {
 			continue;
 		}
 		auto &filter = ExpressionFilter::GetExpressionFilter(entry.Filter(), "ExtractGetStats");
-		ApplyDirectFilterDomains(result, *filter.expr, ColumnBinding(get.table_index, entry.GetIndex()));
+		ApplyDirectFilterDomains(result, *filter.expr, ColumnBinding(get.table_index, entry.GetIndex()),
+		                         scan_statistics[entry.GetIndex().GetIndex()]);
 	}
 	vector<RelationColumnStats> output_columns;
 	for (auto binding : get.GetColumnBindings()) {
 		if (binding.table_index == get.table_index) {
-			output_columns.push_back(result.columns[binding.column_index.GetIndex()]);
+			auto &column = result.columns[binding.column_index.GetIndex()];
+			if (!column.value_bounds) {
+				column.value_bounds =
+				    make_shared_ptr<BaseStatistics>(std::move(scan_statistics[binding.column_index.GetIndex()]));
+			}
+			output_columns.push_back(column);
 		}
 	}
 	result.columns = std::move(output_columns);
@@ -675,8 +699,16 @@ optional<RelationStats> RelationStatisticsHelper::ExtractFilterStats(LogicalFilt
 optional<RelationStats>
 RelationStatisticsHelper::ExtractFilterStats(LogicalFilter &filter, const RelationStats &child_stats,
                                              const vector<unique_ptr<Expression>> &expressions) {
-	auto result = ConditionFilterStats(child_stats, expressions, filter.children[0]->GetColumnBindings());
-	return ProjectOutputStats(result, filter);
+	return ExtractFilterStats(child_stats, expressions, filter.children[0]->GetColumnBindings(),
+	                          filter.GetColumnBindings());
+}
+
+optional<RelationStats> RelationStatisticsHelper::ExtractFilterStats(const RelationStats &child_stats,
+                                                                     const vector<unique_ptr<Expression>> &expressions,
+                                                                     const vector<ColumnBinding> &input_bindings,
+                                                                     const vector<ColumnBinding> &output_bindings) {
+	auto conditioned = ConditionFilterStats(child_stats, expressions, input_bindings);
+	return ProjectOutputStats(conditioned, output_bindings);
 }
 
 RelationStats RelationStatisticsHelper::ConditionFilterStats(const RelationStats &child_stats,
