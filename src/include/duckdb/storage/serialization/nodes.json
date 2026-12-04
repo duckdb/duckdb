@@ -764,7 +764,10 @@
         "default": "vector<unique_ptr<TableFilter>>()"
       }
     ],
-    "pointer_type": "none"
+    "pointer_type": "none",
+    "methods": {
+      "LoadSerializedPruningFilters": ["multi_column_filters"]
+    }
   },
   {
     "class": "MultiFileOptions",
