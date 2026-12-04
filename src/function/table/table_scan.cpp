@@ -52,6 +52,9 @@
 #include "duckdb/transaction/duck_transaction_manager.hpp"
 #include "duckdb/main/profiler/profiling_node.hpp"
 
+#include <algorithm>
+#include <iterator>
+
 namespace duckdb {
 
 //! A pre-claimed scan assignment whose I/O is scheduled on the async pool ahead of decoding
@@ -1139,6 +1142,57 @@ bool TryScanIndex(const IndexReadHandle<ART> &art, const ColumnList &column_list
 	return true;
 }
 
+// Scan one single-column ART per filtered column and intersect the row-ID sets.
+// The fetched rows still apply every filter, so an unindexed filtered column narrows less and stays correct.
+static bool TryMultiFilterIndexScan(const TableIndexList &indexes, const ColumnList &column_list,
+                                    TableFunctionInitInput &input, TableFilterSet &filter_set, idx_t max_count,
+                                    VisibilityBound visibility_bound, unsafe_vector<row_t> &row_ids) {
+	bool found = false;
+	// A candidate fetch costs several index emits, so an ART is worth probing while
+	// it matches up to twice the candidate set.
+	constexpr idx_t CANDIDATE_PROBE_FACTOR = 2;
+	// The scans share one max_count budget, so the intersection collects no more
+	// row IDs than a single ART scan.
+	idx_t row_id_budget = max_count;
+
+	for (auto entry : indexes.BuiltIndexEntries()) {
+		if (row_id_budget == 0) {
+			break;
+		}
+		if (entry->GetBindState() != IndexBindState::BOUND || entry->GetIndexType() != ART::TYPE_NAME) {
+			continue;
+		}
+		if (!entry->AddedBefore(visibility_bound)) {
+			continue;
+		}
+		auto index = entry->GetReadHandle<ART>();
+		const idx_t probe_bound = static_cast<idx_t>(row_ids.size()) * CANDIDATE_PROBE_FACTOR;
+		const idx_t upper_bound = found ? probe_bound : row_id_budget;
+		const auto capacity = MinValue<idx_t>(row_id_budget, upper_bound);
+		RowIdVectorOutput partial(capacity);
+		if (!TryScanIndex(index, column_list, input, filter_set, partial)) {
+			continue;
+		}
+		auto scanned_rows = partial.TakeRows();
+		row_id_budget -= MinValue<idx_t>(row_id_budget, static_cast<idx_t>(scanned_rows.size()));
+		if (!found) {
+			row_ids = std::move(scanned_rows);
+			found = true;
+		} else {
+			unsafe_vector<row_t> intersected;
+			intersected.reserve(MinValue<idx_t>(row_ids.size(), scanned_rows.size()));
+			std::set_intersection(row_ids.begin(), row_ids.end(), scanned_rows.begin(), scanned_rows.end(),
+			                      std::back_inserter(intersected));
+			row_ids = std::move(intersected);
+		}
+		// a single candidate cannot narrow further, and the residual filters validate it
+		if (row_ids.size() <= 1) {
+			break;
+		}
+	}
+	return found;
+}
+
 unique_ptr<GlobalTableFunctionState> TableScanInitGlobal(ClientContext &context, TableFunctionInitInput &input) {
 	D_ASSERT(input.bind_data);
 
@@ -1163,12 +1217,10 @@ unique_ptr<GlobalTableFunctionState> TableScanInitGlobal(ClientContext &context,
 
 	auto &filter_set = *input.filters;
 
-	// Scan one ART with the filter on its column. The index scan applies all filters to the fetched rows.
-	// FIXME: For multiple filters, i.e., a = 11 AND b = 24, we could also
-	// 1. Scan the ARTs for a = 11 and b = 24, and intersect the row IDs.
-	// 2. (Reorder and) scan a single ART with a compound key of (a, b).
-	// FIXME: We use the first ART within the thresholds, not the most selective one. Each failed probe can scan up
-	// to max_count row IDs before falling back to a table scan.
+	// Scan one ART with the filter on its column. For multiple filters, scan the single-column ARTs and
+	// intersect the row IDs; the fetched rows apply every filter. The compound-ART variant remains open.
+	// FIXME: We use the first ART within the thresholds, not the most selective one. A failed probe
+	// can scan up to max_count row IDs before the fallback.
 	if (filter_set.ColumnFilterCount() == 0) {
 		return DuckTableScanInitGlobal(context, input, storage, bind_data);
 	}
@@ -1188,7 +1240,7 @@ unique_ptr<GlobalTableFunctionState> TableScanInitGlobal(ClientContext &context,
 
 	auto &column_list = duck_table.GetColumns();
 	bool index_scan = false;
-	RowIdVectorOutput row_ids(max_count);
+	unsafe_vector<row_t> index_row_ids;
 
 	// a read does not need an index whose stored keys do not match: it is left unbound and the scan does without it
 	info->BindIndexes(context, ART::TYPE_NAME, true);
@@ -1204,27 +1256,34 @@ unique_ptr<GlobalTableFunctionState> TableScanInitGlobal(ClientContext &context,
 	}
 
 	auto &transaction = DuckTransaction::Get(context, storage.GetAttached());
-	for (auto entry : indexes.BuiltIndexEntries()) {
-		if (entry->GetBindState() != IndexBindState::BOUND || entry->GetIndexType() != ART::TYPE_NAME) {
-			continue;
-		}
-		if (!entry->AddedBefore(transaction.view.visibility_bound)) {
-			continue;
-		}
-		{
+	if (filter_set.ColumnFilterCount() == 1) {
+		RowIdVectorOutput row_ids(max_count);
+		for (auto entry : indexes.BuiltIndexEntries()) {
+			if (entry->GetBindState() != IndexBindState::BOUND || entry->GetIndexType() != ART::TYPE_NAME) {
+				continue;
+			}
+			if (!entry->AddedBefore(transaction.view.visibility_bound)) {
+				continue;
+			}
 			auto index = entry->GetReadHandle<ART>();
 			index_scan = TryScanIndex(index, column_list, input, filter_set, row_ids);
+			if (index_scan) {
+				// found an index - break
+				break;
+			}
 		}
 		if (index_scan) {
-			// found an index - break
-			break;
+			index_row_ids = row_ids.TakeRows();
 		}
+	} else {
+		index_scan = TryMultiFilterIndexScan(indexes, column_list, input, filter_set, max_count,
+		                                     transaction.view.visibility_bound, index_row_ids);
 	}
 
 	if (!index_scan) {
 		return DuckTableScanInitGlobal(context, input, storage, bind_data);
 	}
-	return DuckIndexScanInitGlobal(context, input, bind_data, row_ids.TakeRows(), std::move(vacuum_lock));
+	return DuckIndexScanInitGlobal(context, input, bind_data, std::move(index_row_ids), std::move(vacuum_lock));
 }
 
 static unique_ptr<BaseStatistics> TableScanStatistics(ClientContext &context, TableFunctionGetStatisticsInput &input) {

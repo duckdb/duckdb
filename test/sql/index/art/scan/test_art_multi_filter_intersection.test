@@ -1,0 +1,162 @@
+# name: test/sql/index/art/scan/test_art_multi_filter_intersection.test
+# description: Scan one single-column ART per filtered column and intersect the row IDs.
+# group: [scan]
+
+statement ok
+CREATE TABLE multifilter(a INTEGER, b INTEGER, c INTEGER);
+
+statement ok
+INSERT INTO multifilter VALUES
+	(1, 1, 1), (2, 2, 2), (3, 3, 3), (4, 4, 4), (5, 5, 5),
+	(11, 1, 2), (12, 2, 1), (13, 3, 2), (14, 4, 1), (15, 5, 2),
+	(21, 1, 3), (22, 2, 3), (23, 3, 3), (24, 4, 3), (25, 5, 3);
+
+statement ok
+CREATE INDEX ia ON multifilter(a);
+
+statement ok
+CREATE INDEX ib ON multifilter(b);
+
+statement ok
+CREATE INDEX ic ON multifilter(c);
+
+# Two indexed columns intersect to a point.
+
+query II
+EXPLAIN ANALYZE SELECT a, b FROM multifilter WHERE a = 13 AND b = 3;
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query III
+SELECT a, b, c FROM multifilter WHERE a = 13 AND b = 3;
+----
+13	3	2
+
+# An empty intersection returns no rows.
+
+query I
+SELECT a FROM multifilter WHERE a = 13 AND b = 4;
+----
+
+# A range on one column and a point on another.
+
+query I
+SELECT a FROM multifilter WHERE a BETWEEN 11 AND 15 AND b = 2 ORDER BY a;
+----
+12
+
+# A third indexed column joins the intersection.
+
+query III
+SELECT a, b, c FROM multifilter WHERE a = 13 AND b = 3 AND c = 2;
+----
+13	3	2
+
+query I
+SELECT a FROM multifilter WHERE a = 13 AND b = 3 AND c = 1;
+----
+
+# The intersection covers the filters that carry an index.
+
+query III
+SELECT a, b, c FROM multifilter WHERE a = 13 AND c = 2;
+----
+13	3	2
+
+# One filter alone keeps the single-index path.
+
+query II
+EXPLAIN ANALYZE SELECT a FROM multifilter WHERE a = 13;
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+# Delta indexes are intersected after an update.
+
+statement ok
+UPDATE multifilter SET b = 4 WHERE a = 13;
+
+query I
+SELECT a FROM multifilter WHERE a = 13 AND b = 3;
+----
+
+query III
+SELECT a, b, c FROM multifilter WHERE a = 13 AND b = 4;
+----
+13	4	2
+
+# Delta indexes are intersected after a delete.
+
+statement ok
+DELETE FROM multifilter WHERE a = 12;
+
+query I
+SELECT a FROM multifilter WHERE a = 12 AND b = 2;
+----
+
+# NULL does not pass a filter on another column.
+
+statement ok
+INSERT INTO multifilter VALUES (NULL, 2, 0), (30, NULL, 0);
+
+query I
+SELECT b FROM multifilter WHERE a IS NULL AND b = 2;
+----
+2
+
+query I
+SELECT a FROM multifilter WHERE a = 30 AND b IS NULL;
+----
+30
+
+# A non-indexed column stays a residual filter.
+
+statement ok
+DROP INDEX ic;
+
+query II
+EXPLAIN ANALYZE SELECT a, b FROM multifilter WHERE a = 13 AND b = 4 AND c = 2;
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query I
+SELECT a FROM multifilter WHERE a = 13 AND b = 4 AND c = 2;
+----
+13
+
+# A budget too small for the match falls back to a scan, with the same rows.
+
+statement ok
+SET index_scan_max_count = 1;
+
+query II
+EXPLAIN ANALYZE SELECT a, b FROM multifilter WHERE a BETWEEN 1 AND 25 AND b = 3;
+----
+analyzed_plan	<REGEX>:.*Type: Sequential Scan.*
+
+query I
+SELECT a FROM multifilter WHERE a BETWEEN 1 AND 25 AND b = 3 ORDER BY a;
+----
+3
+23
+
+statement ok
+RESET index_scan_max_count;
+
+# The budget and the candidate bound skip an ART that cannot narrow the set.
+
+statement ok
+SET index_scan_max_count = 4;
+
+query II
+EXPLAIN ANALYZE SELECT a, b FROM multifilter WHERE a BETWEEN 1 AND 2 AND b > 0;
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query II
+SELECT a, b FROM multifilter WHERE a BETWEEN 1 AND 2 AND b > 0 ORDER BY a;
+----
+1	1
+2	2
+
+statement ok
+RESET index_scan_max_count;
