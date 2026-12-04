@@ -594,8 +594,7 @@ void SingleFileBlockManager::CreateNewDatabase(Context &context) {
 	}
 
 	// Write the main database header.
-	SerializeHeaderStructure<MainHeader>(main_header, header_buffer.GetDataMutable());
-	ChecksumAndWrite(context, header_buffer, 0, true);
+	WriteMainHeader(context, main_header);
 
 	// write the database headers
 	// initialize meta_block and free_list to INVALID_BLOCK because the database file does not contain any actual
@@ -641,14 +640,7 @@ void SingleFileBlockManager::LoadExistingDatabase(Context &context) {
 	handle->CheckMagicBytes(context);
 
 	// otherwise, we check the metadata of the file
-	ReadAndChecksum(context, header_buffer, 0, true);
-
-	uint64_t delta = 0;
-	if (GetBlockHeaderSize() > DEFAULT_BLOCK_HEADER_STORAGE_SIZE) {
-		delta = GetBlockHeaderSize() - DEFAULT_BLOCK_HEADER_STORAGE_SIZE;
-	}
-
-	MainHeader main_header = DeserializeMainHeader(header_buffer.GetDataMutable() - delta);
+	MainHeader main_header = ReadMainHeader(context);
 	memcpy(options.db_identifier, main_header.GetDBIdentifier(), MainHeader::DB_IDENTIFIER_LEN);
 
 	if (!main_header.IsEncrypted() && options.encryption_options.encryption_enabled) {
@@ -875,14 +867,32 @@ void SingleFileBlockManager::Initialize(const DatabaseHeader &header, const opti
 	SetBlockAllocSize(header.block_alloc_size);
 }
 
-void SingleFileBlockManager::RewriteMainHeader(Context &context, StorageVersion version_number) {
-	MainHeader main_header = ConstructMainHeader(version_number);
+MainHeader SingleFileBlockManager::ReadMainHeader(Context &context) {
+	ReadAndChecksum(context, header_buffer, 0, true);
+	uint64_t delta = 0;
+	if (GetBlockHeaderSize() > DEFAULT_BLOCK_HEADER_STORAGE_SIZE) {
+		delta = GetBlockHeaderSize() - DEFAULT_BLOCK_HEADER_STORAGE_SIZE;
+	}
+	return DeserializeMainHeader(header_buffer.GetDataMutable() - delta);
+}
+
+void SingleFileBlockManager::WriteMainHeader(Context &context, const MainHeader &main_header) {
+	header_buffer.Clear();
 	SerializeHeaderStructure<MainHeader>(main_header, header_buffer.GetDataMutable());
-	// now write the header to the file
-	ChecksumAndWrite(context, header_buffer, 0);
+	ChecksumAndWrite(context, header_buffer, 0, true);
+}
+
+void SingleFileBlockManager::RewriteMainHeader(Context &context, StorageVersion version_number) {
+	// only the version number changes: the WAL is checked against the database identifier, and encrypted databases
+	// need their flags, salt and canary
+	auto main_header = ReadMainHeader(context);
+	main_header.version_number = static_cast<idx_t>(version_number);
+	WriteMainHeader(context, main_header);
 	header_buffer.Clear();
 	// avoid having the Sync at the end write two blocks
 	handle->Sync();
+	// the file has the new version now, later checkpoints must not rewrite it again
+	options.version_number = version_number;
 }
 
 void SingleFileBlockManager::LoadFreeList(Context &context) {
