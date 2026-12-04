@@ -316,8 +316,8 @@ public:
 	//! Create/Read/Update/Delete operations for temporary buffers
 	idx_t WriteTemporaryBuffer(Context &context, block_id_t block_id, FileBuffer &buffer);
 	bool HasTemporaryBuffer(block_id_t block_id);
-	unique_ptr<FileBuffer> ReadTemporaryBuffer(Context &context, block_id_t id, unique_ptr<FileBuffer> reusable_buffer,
-	                                           idx_t *eviction_size = nullptr);
+	unique_ptr<FileBuffer> ReadTemporaryBuffer(Context &context, block_id_t id, idx_t alloc_size,
+	                                           unique_ptr<FileBuffer> reusable_buffer, idx_t *eviction_size = nullptr);
 	idx_t DeleteTemporaryBuffer(block_id_t id);
 	bool IsEncrypted() const;
 
