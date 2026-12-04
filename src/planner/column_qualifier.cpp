@@ -140,8 +140,15 @@ unique_ptr<ParsedExpression> ColumnQualifier::CreateStructPack(ColumnRefExpressi
 
 unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnName(const ParsedExpression &expr,
                                                                 const Identifier &column_name, ErrorData &error) {
-	auto using_binding = binder.bind_context.GetUsingBinding(column_name);
+	auto &bind_context = binder.bind_context;
+	auto using_binding = bind_context.GetUsingBinding(column_name);
 	if (using_binding) {
+		// a binding outside the USING set can expose another column with the same name
+		auto using_count = using_binding->bindings.size();
+		if (bind_context.GetBindingsList().size() > using_count &&
+		    bind_context.GetMatchingBindings(column_name).size() > using_count) {
+			throw BinderException(expr, "Ambiguous reference to column name %s", column_name);
+		}
 		// we are referencing a USING column
 		// check if we can refer to one of the base columns directly
 		unique_ptr<Expression> expression;
