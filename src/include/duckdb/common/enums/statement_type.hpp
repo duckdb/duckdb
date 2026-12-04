@@ -71,7 +71,7 @@ string StatementReturnTypeToString(StatementReturnType type);
 
 class Catalog;
 class ClientContext;
-struct PreparedStatementData;
+class PreparedStatementData;
 
 //! A struct containing various properties of a SQL statement
 struct StatementProperties {
