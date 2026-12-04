@@ -62,6 +62,9 @@ public:
 
 private:
 	unique_ptr<LogicalOperator> plan;
+	//! Settings read once per query instead of once per optimizer pass
+	bool enable_optimizer;
+	bool verify_column_bindings;
 
 private:
 	unique_ptr<Expression> BindScalarFunction(const Identifier &name, vector<unique_ptr<Expression>> children,
