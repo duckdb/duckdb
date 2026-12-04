@@ -338,7 +338,10 @@ StatisticsPropagator::AnalyzeScanFilter(LogicalGet &get, const ExpressionFilter 
 		}
 		// Rebind only when inverse binding can recover the original dense slots.
 		auto original = filter.ToExpression(get, columns);
-		unordered_set<ProjectionIndex> unique_columns(columns.begin(), columns.end());
+		unordered_set<ProjectionIndex> unique_columns;
+		for (auto column : columns) {
+			unique_columns.insert(column);
+		}
 		if (unique_columns.size() != columns.size() || logical->Equals(*original)) {
 			return propagated;
 		}
