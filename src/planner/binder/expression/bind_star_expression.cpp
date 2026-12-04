@@ -10,6 +10,10 @@
 #include "duckdb/function/scalar/regexp.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/lambda_expression.hpp"
+#include "duckdb/planner/expression_binder/base_select_binder.hpp"
+#include "duckdb/planner/query_node/bound_select_node.hpp"
+#include "duckdb/planner/operator/logical_projection.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/parser/expression/case_expression.hpp"
 #include "duckdb/parser/expression/conjunction_expression.hpp"
 #include "duckdb/parser/expression/window_expression.hpp"
@@ -370,19 +374,16 @@ bool Binder::IsQualifiedCountStar(const ParsedExpression &expr) {
 	return arguments.size() == 1 && IsQualifiedStar(arguments[0].GetExpression());
 }
 
-//! CASE WHEN col1 IS NOT NULL OR ... OR coln IS NOT NULL THEN 1 END
-static unique_ptr<ParsedExpression> AnyColumnNotNull(vector<unique_ptr<ParsedExpression>> columns) {
-	vector<unique_ptr<ParsedExpression>> checks;
-	for (auto &column : columns) {
-		checks.push_back(make_uniq<OperatorExpression>(ExpressionType::OPERATOR_IS_NOT_NULL, std::move(column)));
+static ColumnBinding BindRowPresence(Binder &binder, LogicalOperator &input) {
+	// Append to an existing projection without changing its other column bindings.
+	if (input.type == LogicalOperatorType::LOGICAL_PROJECTION) {
+		auto &projection = input.Cast<LogicalProjection>();
+		auto column = ColumnBinding::PushExpression(projection.expressions,
+		                                            make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
+		return ColumnBinding(projection.table_index, column);
 	}
-	auto case_expr = make_uniq<CaseExpression>();
-	CaseCheck case_check;
-	case_check.when_expr = make_uniq<ConjunctionExpression>(ExpressionType::CONJUNCTION_OR, std::move(checks));
-	case_check.then_expr = ConstantExpression::FromValue(Value::BIGINT(1));
-	case_expr->CaseChecksMutable().push_back(std::move(case_check));
-	case_expr->ElseMutable() = ConstantExpression::FromValue(Value());
-	return std::move(case_expr);
+	// Reserve a binding until all references to this input have been bound.
+	return ColumnBinding(binder.GenerateTableIndex(), ProjectionIndex(0));
 }
 
 static unique_ptr<ParsedExpression> GetRowIdColumn(Binding &binding) {
@@ -402,8 +403,9 @@ static unique_ptr<ParsedExpression> GetRowIdColumn(Binding &binding) {
 	return make_uniq<ColumnRefExpression>(entry->second.name, binding.GetBindingAlias());
 }
 
-//! Returns the argument that COUNT(tbl.*) counts, or nullptr if every row of tbl is counted
-static unique_ptr<ParsedExpression> GetCountStarArgument(StarExpression &star, BindContext &bind_context) {
+//! Resolve an existing COUNT argument, or identify the join input that needs a row-presence column.
+static unique_ptr<ParsedExpression> GetCountStarArgument(const StarExpression &star, BindContext &bind_context,
+                                                         optional_ptr<LogicalOperator> &presence_input) {
 	if (bind_context.GetBindingsList().empty()) {
 		// nothing to resolve the relation against (e.g. when verifying a macro definition)
 		return nullptr;
@@ -411,7 +413,7 @@ static unique_ptr<ParsedExpression> GetCountStarArgument(StarExpression &star, B
 	ErrorData error;
 	auto binding = bind_context.GetBinding(star.RelationName(), error);
 	if (binding) {
-		if (!binding->IsNullExtended()) {
+		if (!binding->GetNullExtendedInput()) {
 			return nullptr;
 		}
 		auto row_id = GetRowIdColumn(*binding);
@@ -419,25 +421,58 @@ static unique_ptr<ParsedExpression> GetCountStarArgument(StarExpression &star, B
 			// the row id is only NULL for NULL-extended rows
 			return row_id;
 		}
-		// without a row id, a row in which all columns are NULL is indistinguishable from a NULL-extended row
-		vector<unique_ptr<ParsedExpression>> columns;
-		bind_context.GenerateAllColumnExpressions(star, columns);
-		return AnyColumnNotNull(std::move(columns));
+		presence_input = binding->GetNullExtendedInput();
+		return nullptr;
 	}
 	// struct.*
 	auto struct_binding = bind_context.GetMatchingBinding(star.RelationName(), star);
 	if (!struct_binding) {
 		error.Throw();
 	}
-	if (!struct_binding->IsNullExtended()) {
+	if (!struct_binding->GetNullExtendedInput()) {
 		return nullptr;
 	}
 	return make_uniq<ColumnRefExpression>(star.RelationName(), struct_binding->GetBindingAlias());
 }
 
+static unique_ptr<ParsedExpression> GetGroupedCountStarArgument(BindContext &context, const StarExpression &star) {
+	auto grouped_star = star.Copy();
+	vector<unique_ptr<ParsedExpression>> columns;
+	context.GenerateAllColumnExpressions(grouped_star->Cast<StarExpression>(), columns);
+	for (auto &column : columns) {
+		column = make_uniq<OperatorExpression>(ExpressionType::OPERATOR_IS_NOT_NULL, std::move(column));
+	}
+	auto result = make_uniq<CaseExpression>();
+	CaseCheck check;
+	check.when_expr = make_uniq<ConjunctionExpression>(ExpressionType::CONJUNCTION_OR, std::move(columns));
+	check.then_expr = ConstantExpression::FromValue(Value::BIGINT(1));
+	result->CaseChecksMutable().push_back(std::move(check));
+	result->ElseMutable() = ConstantExpression::FromValue(Value());
+	return std::move(result);
+}
+
 //! COUNT(tbl.*) counts every row of tbl, except for the rows that an outer join NULL-extended
-unique_ptr<ParsedExpression> Binder::TryRewriteQualifiedCountStar(const ParsedExpression &expr) {
-	if (!IsQualifiedCountStar(expr)) {
+unique_ptr<ParsedExpression> BaseSelectBinder::TryRewriteQualifiedCountStar(const ParsedExpression &expr,
+                                                                            unique_ptr<Expression> &presence) {
+	if (!Binder::IsQualifiedCountStar(expr)) {
+		return nullptr;
+	}
+	auto &star = GetFunctionArguments(expr)[0].GetExpression().Cast<StarExpression>();
+	optional_ptr<LogicalOperator> input;
+	auto count_argument = GetCountStarArgument(star, binder.bind_context, input);
+	if (input && expr.GetExpressionClass() == ExpressionClass::WINDOW &&
+	    (!node.groups.group_expressions.empty() || !node.groups.grouping_sets.empty())) {
+		// Use the grouping-set output as the window's argument.
+		count_argument = GetGroupedCountStarArgument(binder.bind_context, star);
+		input = nullptr;
+	}
+	if (input) {
+		auto entry = node.row_presence.find(*input);
+		if (entry == node.row_presence.end()) {
+			auto column = BindRowPresence(binder, *input);
+			entry = node.row_presence.emplace(*input, column).first;
+		}
+		presence = make_uniq<BoundColumnRefExpression>(LogicalType::BOOLEAN, entry->second);
 		return nullptr;
 	}
 	auto result = expr.Copy();
@@ -446,8 +481,6 @@ unique_ptr<ParsedExpression> Binder::TryRewriteQualifiedCountStar(const ParsedEx
 		result->SetAlias(Identifier(expr.ToString()));
 	}
 	auto &arguments = GetFunctionArgumentsMutable(*result);
-	auto &star = arguments[0].GetExpressionMutable()->Cast<StarExpression>();
-	auto count_argument = GetCountStarArgument(star, bind_context);
 	if (count_argument) {
 		arguments[0] = FunctionArgument(std::move(count_argument));
 	} else {

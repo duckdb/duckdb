@@ -9,6 +9,7 @@
 #include "duckdb/parser/expression/case_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
+#include "duckdb/parser/expression/star_expression.hpp"
 #include "duckdb/parser/expression/window_expression.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
@@ -128,7 +129,8 @@ BindResult BaseSelectBinder::BindWindowExpression(WindowExpression &window, idx_
 		                                           std::move(window.FilterMutable()), nullptr, window.Distinct());
 		return BindMacro(*macro, entry->Cast<ScalarMacroCatalogEntry>(), depth, macro_expr);
 	}
-	auto count_star = binder.TryRewriteQualifiedCountStar(window);
+	unique_ptr<Expression> presence;
+	auto count_star = TryRewriteQualifiedCountStar(window, presence);
 	if (count_star) {
 		return BindWindowExpression(count_star->Cast<WindowExpression>(), depth);
 	}
@@ -176,9 +178,16 @@ BindResult BaseSelectBinder::BindWindowExpression(WindowExpression &window, idx_
 	transport_try_errors = false;
 	ErrorData error;
 	vector<unique_ptr<Expression>> bound_args;
-	for (auto &child : window.GetArgumentsMutable()) {
-		// arguments are aliased by their name, if any (see BindFunction for the rationale)
-		bound_args.push_back(BindChild(child.GetExpressionMutable(), depth, error, child.GetName()));
+	if (presence) {
+		D_ASSERT(window.GetArguments().size() == 1);
+		const auto &star = window.GetArguments()[0].GetExpression().Cast<StarExpression>();
+		bound_columns.push_back({Identifier(star.ToString()), star.GetQueryLocation()});
+		bound_args.push_back(std::move(presence));
+	} else {
+		for (auto &child : window.GetArgumentsMutable()) {
+			// arguments are aliased by their name, if any (see BindFunction for the rationale)
+			bound_args.push_back(BindChild(child.GetExpressionMutable(), depth, error, child.GetName()));
+		}
 	}
 	vector<unique_ptr<Expression>> bound_partitions;
 	for (auto &child : window.PartitionsMutable()) {

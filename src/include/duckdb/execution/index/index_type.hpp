@@ -206,6 +206,11 @@ public:
 
 	index_build_plan_t create_plan = nullptr;          // escape hatch for creating the physical plan
 	index_create_function_t create_instance = nullptr; // function to create an instance of the index
+
+	//! Extension that registered the index type through its loader, else empty
+	string registered_by;
+	//! True for the index types DuckDB provides (ART)
+	bool internal = false;
 };
 
 } // namespace duckdb

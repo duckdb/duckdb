@@ -125,7 +125,7 @@ TEST_CASE("Automatic read-ahead grows its backlog within the memory budget", "[a
 	struct JobState {};
 	const idx_t job_count = 32;
 	idx_t produced = 0;
-	auto produce = [&](duckdb::vector<duckdb::unique_ptr<AsyncTask>> &) -> duckdb::unique_ptr<ScanReadAheadJob> {
+	auto produce = [&](AsyncResult &) -> duckdb::unique_ptr<ScanReadAheadJob> {
 		if (produced == job_count) {
 			return nullptr;
 		}
@@ -177,7 +177,7 @@ TEST_CASE("An exhausted read-ahead scan returns its memory reservation", "[api]"
 	struct JobState {};
 	const idx_t job_count = 8;
 	idx_t produced = 0;
-	auto produce = [&](duckdb::vector<duckdb::unique_ptr<AsyncTask>> &) -> duckdb::unique_ptr<ScanReadAheadJob> {
+	auto produce = [&](AsyncResult &) -> duckdb::unique_ptr<ScanReadAheadJob> {
 		if (produced == job_count) {
 			return nullptr;
 		}

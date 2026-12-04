@@ -1046,18 +1046,26 @@ SemiAntiJoinCardinalityEstimate CardinalityEstimator::EstimateMembership(const L
 	    left_stats.cardinality, right_stats.cardinality, right_stats.row_retention, join_type, domains, has_residual);
 }
 
-CardinalityValue CardinalityEstimator::EstimateLeftJoinCardinality(const LogicalJoinStats &boundary,
-                                                                   JoinRelationSet &left, JoinRelationSet &right) {
-	auto left_rows = state->cardinalities.at(left).cardinality;
-	auto inner_rows = left_rows * state->cardinalities.at(right).cardinality * boundary.selectivity;
+RegionEstimate CardinalityEstimator::EstimateLeftJoinCardinality(const LogicalJoinStats &boundary,
+                                                                 JoinRelationSet &left, JoinRelationSet &right) {
+	auto &left_stats = state->cardinalities.at(left);
+	if (boundary.op.get().right_matches_at_most_one) {
+		// Every preserved row has either one match or one NULL-extended output, even with residual ON conditions.
+		return {left_stats.cardinality, left_stats.maximum, 1};
+	}
+	auto &right_stats = state->cardinalities.at(right);
+	auto maximum =
+	    RelationStatisticsHelper::JoinCardinalityBound(JoinType::LEFT, left_stats.maximum, right_stats.maximum);
+	auto left_rows = left_stats.cardinality;
+	auto inner_rows = left_rows * right_stats.cardinality * boundary.selectivity;
 	if (boundary.has_residual || boundary.equality_keys.empty()) {
-		return MaxValue(left_rows, inner_rows);
+		return {MaxValue(left_rows, inner_rows), maximum, 1};
 	}
 	vector<SemiAntiJoinDomain> domains;
 	auto unmatched = EstimateMembership(boundary, left, right, JoinType::ANTI, domains);
 	// Matching pairs and unmatched preserved rows both contribute to a LEFT join.
 	auto result = unmatched.used_domain_evidence ? inner_rows + unmatched.cardinality : inner_rows;
-	return MaxValue(left_rows, result);
+	return {MaxValue(left_rows, result), maximum, 1};
 }
 
 CardinalityValue CardinalityEstimator::EstimateCardinality(JoinRelationSet &set) {
@@ -1092,9 +1100,9 @@ CardinalityValue CardinalityEstimator::EstimateCardinality(JoinRelationSet &set)
 		auto left_rows = EstimateCardinality(left);
 		EstimateCardinality(right);
 		if (op.type == JoinOrderOperatorType::LEFT) {
-			result = EstimateLeftJoinCardinality(*boundary, left, right);
-			maximum = RelationStatisticsHelper::JoinCardinalityBound(
-			    JoinType::LEFT, state->cardinalities.at(left).maximum, state->cardinalities.at(right).maximum);
+			auto estimate = EstimateLeftJoinCardinality(*boundary, left, right);
+			result = estimate.cardinality;
+			maximum = estimate.maximum;
 		} else if (op.type == JoinOrderOperatorType::MARK) {
 			result = left_rows;
 			maximum = state->cardinalities.at(left).maximum;
@@ -1211,8 +1219,11 @@ optional<RelationColumnStats> CardinalityEstimator::ColumnProjection::ProjectInp
 	auto left_rows = estimator.state->cardinalities.at(left).cardinality;
 	CardinalityValue join_rows;
 	if (op.type == JoinOrderOperatorType::LEFT) {
-		join_rows = estimator.EstimateLeftJoinCardinality(*boundary, left, right);
+		join_rows = estimator.EstimateLeftJoinCardinality(*boundary, left, right).cardinality;
 		result->semi_anti_join_domain_evidence.Invalidate();
+		if (!on_left) {
+			result->base_stats = nullptr;
+		}
 	} else if (op.type == JoinOrderOperatorType::MARK) {
 		join_rows = left_rows;
 	} else {

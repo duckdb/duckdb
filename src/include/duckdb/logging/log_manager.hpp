@@ -16,6 +16,14 @@
 namespace duckdb {
 class LogType;
 
+struct RegisteredLogType {
+	string name;
+	LogLevel level;
+	bool is_structured;
+	//! Extension (or alias) that registered the type through its loader, else empty
+	string extension_name;
+};
+
 // Holds global logging state
 // - Handles configuration changes
 // - Creates Loggers with cached configuration
@@ -75,7 +83,11 @@ public:
 
 	DUCKDB_API LogConfig GetConfig();
 
+	//! Registers a log type (CALL enable_logging(name)). ExtensionLoader::RegisterLogType sets the type's
+	//! extension_name before calling this, attributing the type to that extension.
 	DUCKDB_API void RegisterLogType(unique_ptr<LogType> type);
+	//! Name, level, structured flag and registering extension of every registered log type, sorted by name
+	DUCKDB_API vector<RegisteredLogType> GetLogTypes();
 	DUCKDB_API optional_ptr<const LogType> LookupLogType(const string &type);
 	DUCKDB_API void RegisterDefaultLogTypes();
 
