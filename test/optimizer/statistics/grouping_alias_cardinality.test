@@ -201,3 +201,55 @@ WITH a AS MATERIALIZED (SELECT k x,m y FROM limited_grouping_keys LIMIT 12)
 SELECT x,y,count(*) FROM a GROUP BY x,y;
 ----
 logical_opt	<REGEX>:(?s).*AGGREGATE \(est=8\).*
+
+# ORDER BY preserves aliases even when its sort payload is not grouped.
+query II
+EXPLAIN (FORMAT compact)
+WITH a AS MATERIALIZED (SELECT m payload,k x,k y FROM limited_grouping_keys ORDER BY payload)
+SELECT y,x,count(*) FROM a GROUP BY y,x;
+----
+logical_opt	<REGEX>:(?s).*AGGREGATE \(est=4\).*
+
+query II
+WITH a AS MATERIALIZED (SELECT m payload,k x,k y FROM limited_grouping_keys ORDER BY payload)
+SELECT count(*),sum(n) FROM (SELECT y,x,count(*) n FROM a GROUP BY y,x);
+----
+4	16
+
+# Use the limited input's existing domain when ordering is combined with LIMIT/OFFSET.
+query II
+EXPLAIN (FORMAT compact)
+WITH a AS MATERIALIZED (SELECT k x,k y FROM limited_grouping_keys ORDER BY m,k LIMIT 8 OFFSET 4)
+SELECT y,x,count(*) FROM a GROUP BY y,x;
+----
+logical_opt	<REGEX>:(?s).*AGGREGATE \(est=3\).*
+
+query II
+WITH a AS MATERIALIZED (SELECT k x,k y FROM limited_grouping_keys ORDER BY m,k LIMIT 8 OFFSET 4)
+SELECT count(*),sum(n) FROM (SELECT y,x,count(*) n FROM a GROUP BY y,x);
+----
+4	8
+
+# A filter on an ordered alias retains the tighter current domain.
+query II
+EXPLAIN (FORMAT compact)
+WITH a AS MATERIALIZED (SELECT k x,k y FROM limited_grouping_keys ORDER BY m,k)
+SELECT y,x,count(*) FROM a WHERE y IN (0,2) GROUP BY y,x;
+----
+logical_opt	<REGEX>:(?s).*AGGREGATE \(est=2\).*
+
+# Computed grouping keys remain separate factors alongside the proven aliases.
+query II
+EXPLAIN (FORMAT compact)
+WITH a AS MATERIALIZED (SELECT k x,k y,m+1 z FROM limited_grouping_keys ORDER BY m,k)
+SELECT y,x,z,count(*) FROM a GROUP BY y,x,z;
+----
+logical_opt	<REGEX>:(?s).*AGGREGATE \(est=9\).*
+
+# Sorting does not make independent columns with matching NDVs into aliases.
+query II
+EXPLAIN (FORMAT compact)
+WITH a AS MATERIALIZED (SELECT k x,m y FROM limited_grouping_keys ORDER BY m,k)
+SELECT y,x,count(*) FROM a GROUP BY y,x;
+----
+logical_opt	<REGEX>:(?s).*AGGREGATE \(est=9\).*
