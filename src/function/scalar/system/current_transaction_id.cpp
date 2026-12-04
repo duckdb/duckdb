@@ -1,3 +1,4 @@
+#include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/function/scalar/system_functions.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
 #include "duckdb/execution/expression_executor.hpp"

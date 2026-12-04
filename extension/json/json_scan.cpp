@@ -1,3 +1,4 @@
+#include "duckdb/common/exception/binder_exception.hpp"
 #include "json_scan.hpp"
 #include "duckdb/common/static_string_table.hpp"
 #include "duckdb/common/virtual_file_system.hpp"

@@ -8,8 +8,9 @@
 
 #pragma once
 
-#include "duckdb/function/scalar_function.hpp"
-#include "duckdb/function/function_set.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
+#include "duckdb/function/scalar_function_decl.hpp"
+#include "duckdb/function/function_set_base.hpp"
 #include "duckdb/function/built_in_functions.hpp"
 #include "duckdb/common/types/variant.hpp"
 #include "duckdb/common/owning_string_map.hpp"

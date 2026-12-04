@@ -17,6 +17,7 @@ namespace duckdb {
 
 class DataChunk;
 class PhysicalOperator;
+class DataChunk;
 class GlobalSourceState;
 class LocalSourceState;
 

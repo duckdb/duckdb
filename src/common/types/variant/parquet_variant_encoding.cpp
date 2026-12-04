@@ -1,3 +1,4 @@
+#include "duckdb/common/exception/binder_exception.hpp"
 #include <algorithm>
 #include <stdint.h>
 #include <string.h>

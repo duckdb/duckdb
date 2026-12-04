@@ -1,3 +1,5 @@
+#include "duckdb/execution/expression_executor_state.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
 #include "core_functions/scalar/generic_functions.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"

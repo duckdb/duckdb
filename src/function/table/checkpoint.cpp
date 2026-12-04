@@ -1,3 +1,4 @@
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/function/table/range.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/storage/storage_manager.hpp"

@@ -1,3 +1,5 @@
+#include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
 #include "include/icu-datepart.hpp"

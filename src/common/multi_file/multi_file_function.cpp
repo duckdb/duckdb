@@ -1,3 +1,4 @@
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/common/multi_file/multi_file_function.hpp"
 #include "duckdb/common/multi_file/union_by_name.hpp"
 #include "duckdb/main/client_context.hpp"

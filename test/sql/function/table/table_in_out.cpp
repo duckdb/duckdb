@@ -1,3 +1,4 @@
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/execution/physical_operator.hpp"
 #include "catch.hpp"
 #include "duckdb/catalog/catalog.hpp"

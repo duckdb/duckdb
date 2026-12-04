@@ -1,3 +1,4 @@
+#include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/execution/operator/filter/physical_top_key_filter.hpp"
 
 #include "duckdb/common/set.hpp"

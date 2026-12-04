@@ -1,3 +1,4 @@
+#include "duckdb/function/scalar_function_input.hpp"
 #include "include/icu-datefunc.hpp"
 
 #include "duckdb/main/client_context.hpp"

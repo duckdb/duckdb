@@ -1,3 +1,4 @@
+#include "duckdb/storage/statistics/node_statistics.hpp"
 #include "duckdb/optimizer/cte_join_filter_pusher.hpp"
 #include "duckdb/optimizer/cte_join_filter_collector.hpp"
 #include "duckdb/optimizer/optimizer.hpp"

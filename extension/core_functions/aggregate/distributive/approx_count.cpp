@@ -1,3 +1,5 @@
+#include "duckdb/function/aggregate_function_input.hpp"
+#include "duckdb/function/aggregate_function_helpers.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/types/hyperloglog.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"

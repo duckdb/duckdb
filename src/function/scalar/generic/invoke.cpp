@@ -1,3 +1,6 @@
+#include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
+#include "duckdb/execution/expression_executor_state.hpp"
 #include "duckdb/main/context.hpp"
 #include "duckdb/function/scalar/generic_functions.hpp"
 #include "duckdb/function/lambda_functions.hpp"

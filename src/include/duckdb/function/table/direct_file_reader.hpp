@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/common/atomic.hpp"
 #include "duckdb/common/multi_file/base_file_reader.hpp"
 

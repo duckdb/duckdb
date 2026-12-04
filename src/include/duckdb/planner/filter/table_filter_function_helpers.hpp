@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include "duckdb/common/vector/constant_vector.hpp"
+#include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
 
 #include "duckdb/common/serializer/deserializer.hpp"

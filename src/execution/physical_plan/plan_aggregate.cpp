@@ -1,3 +1,5 @@
+#include "duckdb/function/aggregate_state_layout.hpp"
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/function/partition_stats.hpp"
 

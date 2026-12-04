@@ -1,3 +1,4 @@
+#include "duckdb/common/vector_operations/unary_executor.hpp"
 #include "duckdb/function/scalar/string_functions.hpp"
 #include "re2/re2.h"
 

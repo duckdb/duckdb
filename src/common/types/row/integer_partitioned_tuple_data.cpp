@@ -1,3 +1,4 @@
+#include "duckdb/storage/statistics/base_statistics.hpp"
 #include "duckdb/common/types/row/integer_partitioned_tuple_data.hpp"
 
 #include "duckdb/common/vector/vector_iterator.hpp"

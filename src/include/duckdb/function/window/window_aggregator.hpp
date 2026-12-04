@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include "duckdb/execution/physical_operator_states.hpp"
+#include "duckdb/function/aggregate_function_input.hpp"
 #include "duckdb/execution/operator/aggregate/aggregate_object.hpp"
 #include "duckdb/function/window/window_boundaries_state.hpp"
 

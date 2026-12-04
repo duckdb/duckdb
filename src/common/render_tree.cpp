@@ -1,3 +1,4 @@
+#include "duckdb/parallel/pipeline.hpp"
 #include "duckdb/common/render_tree.hpp"
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/main/profiler/profiling_node.hpp"

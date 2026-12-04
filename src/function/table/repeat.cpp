@@ -1,3 +1,5 @@
+#include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/function/table/range.hpp"
 #include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/atomic.hpp"

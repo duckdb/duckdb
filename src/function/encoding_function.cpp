@@ -1,3 +1,4 @@
+#include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/function/encoding_function.hpp"
 
 #include "duckdb/common/exception.hpp"

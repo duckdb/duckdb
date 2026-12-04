@@ -1,3 +1,6 @@
+#include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
+#include "duckdb/function/scalar_function_helpers.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
 #include "duckdb/function/builtin_function_lookup.hpp"
 #include "core_functions/scalar/date_functions.hpp"

@@ -1,3 +1,5 @@
+#include "duckdb/function/scalar_function_input.hpp"
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/parser/peg/autocomplete_extension.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/parser/peg/sql_formatter.hpp"

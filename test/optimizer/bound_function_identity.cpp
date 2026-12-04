@@ -1,3 +1,4 @@
+#include "duckdb/function/window_function_decl.hpp"
 #include "catch.hpp"
 #include "test_helpers.hpp"
 

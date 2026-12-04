@@ -1,3 +1,4 @@
+#include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "json_schema_inference.hpp"
 
 #include "duckdb/common/enum_util.hpp"

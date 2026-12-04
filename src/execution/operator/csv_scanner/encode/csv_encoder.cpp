@@ -1,3 +1,4 @@
+#include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/execution/operator/csv_scanner/encode/csv_encoder.hpp"
 #include "duckdb/catalog/catalog.hpp"
 

@@ -1,3 +1,5 @@
+#include "duckdb/execution/execution_context.hpp"
+#include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/virtual_file_system.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
