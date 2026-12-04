@@ -316,6 +316,90 @@ TEST_CASE("Retained and reconstructed stages agree about duplicate filter occurr
 	}
 }
 
+TEST_CASE("Retained stages follow internal predicate occurrences",
+          "[optimizer][relation_statistics][retained_region]") {
+	DuckDB db;
+	Connection connection(db);
+	JoinOrderOptimizer optimizer(*connection.context);
+	idx_t next_input = 0;
+	auto input = [&]() -> unique_ptr<LogicalOperator> {
+		auto table = TableIndex(10 + next_input++);
+		auto definition = TableIndex(100 + table.index);
+		optimizer.AddMaterializedCTEStats(definition,
+		                                  CreateStats({ColumnBinding(definition, ProjectionIndex(0))}, {100}, 1000));
+		return make_uniq<LogicalCTERef>(table, definition, vector<LogicalType> {LogicalType::INTEGER},
+		                                vector<Identifier> {"k"});
+	};
+	struct ExpectedStage {
+		reference<LogicalOperator> op;
+		idx_t cardinality;
+	};
+	vector<ExpectedStage> expected;
+	unique_ptr<LogicalOperator> plan;
+	SECTION("An upper INNER ON predicate does not filter its lower CROSS") {
+		auto a = input();
+		auto b = input();
+		auto c = input();
+		auto ab = make_uniq<LogicalCrossProduct>(std::move(a), std::move(b));
+		expected.push_back({*ab, 1000000});
+		auto join = make_uniq<LogicalComparisonJoin>(JoinType::INNER);
+		for (idx_t side = 0; side < 2; side++) {
+			join->conditions.emplace_back(
+			    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER,
+			                                        ColumnBinding(TableIndex(10 + side), ProjectionIndex(0))),
+			    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER,
+			                                        ColumnBinding(TableIndex(11 + side), ProjectionIndex(0))),
+			    ExpressionType::COMPARE_EQUAL);
+		}
+		join->children.push_back(std::move(ab));
+		join->children.push_back(std::move(c));
+		expected.push_back({*join, 100000});
+		auto filter = make_uniq<LogicalFilter>(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
+		filter->children.push_back(std::move(join));
+		plan = std::move(filter);
+	}
+	SECTION("An internal unscoped FILTER empties its own stage") {
+		auto a = input();
+		auto b = input();
+		auto ab = make_uniq<LogicalCrossProduct>(std::move(a), std::move(b));
+		expected.push_back({*ab, 1000000});
+		auto filter = make_uniq<LogicalFilter>(make_uniq<BoundConstantExpression>(Value::BOOLEAN(false)));
+		expected.push_back({*filter, 0});
+		filter->children.push_back(std::move(ab));
+		plan = make_uniq<LogicalCrossProduct>(std::move(filter), input());
+	}
+	SECTION("Disjoint duplicate FILTERs each recognize their singleton occurrence") {
+		vector<unique_ptr<LogicalOperator>> branches;
+		for (idx_t side = 0; side < 2; side++) {
+			auto child = input();
+			expected.push_back({*child, 1000});
+			auto filter = make_uniq<LogicalFilter>(make_uniq<BoundConstantExpression>(Value::BOOLEAN(false)));
+			expected.push_back({*filter, 0});
+			filter->children.push_back(std::move(child));
+			branches.push_back(std::move(filter));
+		}
+		plan = make_uniq<LogicalCrossProduct>(std::move(branches[0]), std::move(branches[1]));
+	}
+	plan->ResolveOperatorTypes();
+	QueryGraphManager graph(*connection.context);
+	REQUIRE(graph.Build(optimizer, *plan));
+	CardinalityEstimator estimator(graph.set_manager, graph.GetPredicateModel());
+	estimator.Initialize(graph.relation_manager.GetRelationStats(), graph.GetJoinOperators(),
+	                     graph.relation_manager.GetColumnSources());
+	unordered_set<RelationIndex> inputs;
+	for (idx_t i = 0; i < graph.relation_manager.NumRelations(); i++) {
+		inputs.insert(RelationIndex(i));
+	}
+	auto &root = graph.set_manager.GetJoinRelation(inputs);
+	auto canonical = estimator.EstimateCardinality(root);
+	auto result = graph.ProjectRetainedStats(estimator, root, *plan, PlanEstimateUpdate::UPDATE);
+	REQUIRE(result);
+	REQUIRE(result->cardinality == canonical);
+	for (auto &entry : expected) {
+		REQUIRE(entry.op.get().estimated_cardinality == entry.cardinality);
+	}
+}
+
 TEST_CASE("A positional filter retains its column when a LEFT input is reordered",
           "[optimizer][relation_statistics][retained_region]") {
 	DuckDB db;
@@ -1756,14 +1840,14 @@ TEST_CASE("Stage filters restore complete input evidence without changing canoni
 		auto canonical = estimator.ProjectStats(input, {binding});
 		REQUIRE(canonical);
 		REQUIRE(canonical->cardinality == (empty ? 0 : 10));
-		auto stage = estimator.ProjectStatsBeforeFilters(input, {binding}, {0}, original, {}, {});
+		auto stage = estimator.ProjectStageStats(input, {binding}, {{0}, {}}, original, {}, {});
 		REQUIRE(stage);
 		REQUIRE(stage->cardinality == 1000);
 		REQUIRE(stage->max_cardinality == optional_idx(1000));
 		REQUIRE(stage->row_retention == 1);
 		REQUIRE(stage->columns[0].current_domain.distinct_count == 100);
 		REQUIRE_FALSE(stage->columns[0].semi_anti_join_domain_evidence.GetDomainBound().IsValid());
-		auto repeated = estimator.ProjectStatsBeforeFilters(input, {binding}, {}, original, {}, {});
+		auto repeated = estimator.ProjectStageStats(input, {binding}, {}, original, {}, {});
 		REQUIRE(repeated);
 		REQUIRE(repeated->cardinality == canonical->cardinality);
 		REQUIRE(repeated->max_cardinality == canonical->max_cardinality);
@@ -1771,6 +1855,37 @@ TEST_CASE("Stage filters restore complete input evidence without changing canoni
 		REQUIRE(repeated->columns[0].current_domain.distinct_count ==
 		        canonical->columns[0].current_domain.distinct_count);
 	}
+}
+
+TEST_CASE("Scoped singleton residuals preserve their full evidence and canonical caches",
+          "[optimizer][relation_statistics]") {
+	JoinRelationSetManager sets;
+	auto &input = sets.GetJoinRelation(RelationIndex(0));
+	auto &other = sets.GetJoinRelation(RelationIndex(1));
+	auto &root = sets.Union(input, other);
+	auto &unscoped = sets.GetJoinRelation(unordered_set<RelationIndex>());
+	auto a = ColumnBinding(TableIndex(0), ProjectionIndex(0));
+	auto b = ColumnBinding(TableIndex(1), ProjectionIndex(0));
+	FilterInfo filter(make_uniq<BoundReferenceExpression>(LogicalType::BOOLEAN, 0), unscoped, 0);
+	filter.from_logical_filter = true;
+	JoinPredicateModel model;
+	model.RegisterPredicate(filter, JoinPredicateClass::OTHER, {}, {});
+	vector<RelationStats> original {CreateStats({a}, {100}, 1000), CreateStats({b}, {1}, 1)};
+	original[0].row_retention = 0.5;
+	CardinalityEstimator estimator(sets, model);
+	estimator.Initialize(original);
+	CardinalityStage stage;
+	stage.predicate_scopes[0].push_back(input);
+	auto scoped = estimator.ProjectStageStats(input, {a}, stage, original, {}, {});
+	REQUIRE(scoped);
+	REQUIRE(scoped->cardinality.GetDouble() == Approx(200));
+	REQUIRE(scoped->row_retention.GetDouble() == Approx(0.1));
+	auto domain = RelationStatisticsHelper::EstimateCurrentDomain(original[0].columns[0].current_domain, 1000, 200);
+	REQUIRE(scoped->columns[0].current_domain.distinct_count == domain.distinct_count);
+	REQUIRE(scoped->columns[0].total_domain.distinct_count == 100);
+	REQUIRE(estimator.EstimateCardinality(input) == 1000);
+	REQUIRE(estimator.EstimateCardinality(root).GetDouble() == Approx(200));
+	REQUIRE(estimator.ProjectStageStats(root, {}, stage, original, {}, {})->cardinality.GetDouble() == Approx(200));
 }
 
 TEST_CASE("Deferred equalities cannot retain complete composite key coverage", "[optimizer][relation_statistics]") {
@@ -1804,7 +1919,7 @@ TEST_CASE("Deferred equalities cannot retain complete composite key coverage", "
 		if (!stage_first) {
 			REQUIRE(estimator.EstimateCardinality(root) == 1000);
 		}
-		auto stage = estimator.ProjectStatsBeforeFilters(root, {}, {1}, original, {}, {});
+		auto stage = estimator.ProjectStageStats(root, {}, {{1}, {}}, original, {}, {});
 		REQUIRE(stage);
 		REQUIRE(stage->cardinality == 100000);
 		REQUIRE(estimator.EstimateCardinality(root) == 1000);
@@ -1844,7 +1959,7 @@ TEST_CASE("Stage projection uses the remaining equality components", "[optimizer
 		if (!stage_first) {
 			REQUIRE(estimator.ProjectStats(root, bindings)->columns[0].current_domain.distinct_count == 10);
 		}
-		auto stage = estimator.ProjectStatsBeforeFilters(root, bindings, {1}, original, {}, {});
+		auto stage = estimator.ProjectStageStats(root, bindings, {{1}, {}}, original, {}, {});
 		REQUIRE(stage);
 		REQUIRE(stage->columns[0].current_domain.distinct_count == 100);
 		REQUIRE(estimator.ProjectStats(root, bindings)->columns[0].current_domain.distinct_count == 10);

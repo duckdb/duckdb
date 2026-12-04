@@ -256,7 +256,7 @@ enum class JoinSelectivityModel {
 class CardinalityEstimation {
 public:
 	CardinalityEstimation(JoinRelationSetManager &set_manager, const JoinPredicateModel &predicate_model,
-	                      unordered_set<idx_t> deferred_filters = {});
+	                      CardinalityStage stage = {});
 
 public:
 	void Initialize(vector<RelationStats> relations, const vector<unique_ptr<JoinOrderOperator>> &operators,
@@ -264,11 +264,12 @@ public:
 	CardinalityValue EstimateCardinality(JoinRelationSet &set);
 	CardinalityValue EstimateCardinalityForCost(JoinRelationSet &set);
 	optional<RelationStats> ProjectStats(JoinRelationSet &set, const vector<ColumnBinding> &bindings);
-	optional<RelationStats> ProjectStatsBeforeFilters(JoinRelationSet &set, const vector<ColumnBinding> &bindings,
-	                                                  const unordered_set<idx_t> &deferred,
-	                                                  const vector<RelationStats> &relations,
-	                                                  const vector<unique_ptr<JoinOrderOperator>> &operators,
-	                                                  const join_column_sources_t &sources);
+	optional<RelationStats> ProjectStageStats(JoinRelationSet &set, const vector<ColumnBinding> &bindings,
+	                                          const CardinalityStage &stage, const vector<RelationStats> &relations,
+	                                          const vector<unique_ptr<JoinOrderOperator>> &operators,
+	                                          const join_column_sources_t &sources);
+
+	bool IsFilterApplicable(const FilterInfo &filter, JoinRelationSet &set) const;
 
 private:
 	class ColumnProjection;
@@ -288,7 +289,7 @@ private:
 	void InitEquivalentRelations();
 	void UpdateTotalDomains(RelationIndex relation, const RelationStats &stats, const join_column_sources_t &sources);
 	void RestrictFilterDomains(const vector<RelationStats> &relation_stats);
-	bool IsFilterApplicable(const FilterInfo &filter, JoinRelationSet &set) const;
+	bool HasScopedSingletonResidual(JoinRelationSet &set) const;
 	CardinalityValue GetNumerator(JoinRelationSet &set);
 	CardinalityValue GetInnerSelectivity(JoinRelationSet &set);
 	CardinalityValue GetJoinSelectivity(JoinRelationSet &set, JoinRelationSet &left, JoinRelationSet &right);
@@ -324,7 +325,7 @@ private:
 private:
 	JoinRelationSetManager &set_manager;
 	const JoinPredicateModel &predicate_model;
-	const unordered_set<idx_t> deferred_filters;
+	const CardinalityStage stage;
 	unique_ptr<JoinEqualityClosure> active_equalities;
 
 	vector<RelationsSetToStats> relation_set_stats;
@@ -346,9 +347,8 @@ private:
 };
 
 CardinalityEstimation::CardinalityEstimation(JoinRelationSetManager &set_manager,
-                                             const JoinPredicateModel &predicate_model,
-                                             unordered_set<idx_t> deferred_filters)
-    : set_manager(set_manager), predicate_model(predicate_model), deferred_filters(std::move(deferred_filters)) {
+                                             const JoinPredicateModel &predicate_model, CardinalityStage stage)
+    : set_manager(set_manager), predicate_model(predicate_model), stage(std::move(stage)) {
 }
 
 CardinalityValue FilterInfoWithTotalDomains::GetDistinctCount() const {
@@ -478,7 +478,7 @@ void CardinalityEstimation::InitEquivalentRelations() {
 
 	for (auto predicate_ref : predicate_model.GetPredicates()) {
 		auto &filter = predicate_ref.get().GetFilter();
-		if (leaf_filters.count(filter.filter_index) || deferred_filters.count(filter.filter_index)) {
+		if (leaf_filters.count(filter.filter_index) || stage.deferred_filters.count(filter.filter_index)) {
 			continue;
 		}
 		if (predicate_ref.get().IsResidualFilter()) {
@@ -506,7 +506,7 @@ void CardinalityEstimation::InitEquivalentRelations() {
 
 	for (auto predicate_ref : predicate_model.GetSelectivityPredicates()) {
 		auto &predicate = predicate_ref.get();
-		if (deferred_filters.count(predicate.GetIndex())) {
+		if (stage.deferred_filters.count(predicate.GetIndex())) {
 			continue;
 		}
 		D_ASSERT(predicate.HasValidJoinEndpoints());
@@ -535,7 +535,16 @@ CardinalityValue CardinalityEstimation::GetNumerator(JoinRelationSet &set) {
 }
 
 bool CardinalityEstimation::IsFilterApplicable(const FilterInfo &filter, JoinRelationSet &set) const {
-	if ((filter.must_remain_at_root || filter.set.get().Empty()) && set.count != leaves.size()) {
+	auto scope = stage.predicate_scopes.find(filter.filter_index);
+	if (scope != stage.predicate_scopes.end()) {
+		bool inside = false;
+		for (auto &occurrence : scope->second) {
+			inside |= JoinRelationSet::IsSubset(set, occurrence);
+		}
+		if (!inside) {
+			return false;
+		}
+	} else if ((filter.must_remain_at_root || filter.set.get().Empty()) && set.count != leaves.size()) {
 		return false;
 	}
 	if (!filter.set.get().Empty() && !JoinRelationSet::IsSubset(set, filter.set)) {
@@ -548,6 +557,18 @@ bool CardinalityEstimation::IsFilterApplicable(const FilterInfo &filter, JoinRel
 		}
 	}
 	return true;
+}
+
+bool CardinalityEstimation::HasScopedSingletonResidual(JoinRelationSet &set) const {
+	if (set.count != 1 || stage.predicate_scopes.empty()) {
+		return false;
+	}
+	for (auto &residual : residual_filters) {
+		if (stage.predicate_scopes.count(residual.filter.filter_index) && IsFilterApplicable(residual.filter, set)) {
+			return true;
+		}
+	}
+	return false;
 }
 
 static optional_ptr<JoinRelationSet> GetEdgeEndpoint(FilterInfoWithTotalDomains &edge,
@@ -1156,7 +1177,11 @@ CardinalityValue CardinalityEstimation::EstimateCardinality(JoinRelationSet &set
 	CardinalityValue retention(1);
 	optional_idx maximum;
 	if (!boundary) {
-		result = GetNumerator(set) * GetInnerSelectivity(set);
+		auto selectivity = GetInnerSelectivity(set);
+		result = GetNumerator(set) * selectivity;
+		if (set.count == 1) {
+			retention = leaves.at(set.relations[0].index).row_retention * MinValue(CardinalityValue(1), selectivity);
+		}
 		maximum = optional_idx(1);
 		for (idx_t i = 0; i < set.count; i++) {
 			maximum = RelationStatisticsHelper::MultiplyCardinalityBounds(
@@ -1260,6 +1285,11 @@ optional<RelationColumnStats> CardinalityEstimation::ColumnProjection::ProjectIn
 			return {};
 		}
 		auto result = columns[binding.column_index.GetIndex()];
+		if (estimator.HasScopedSingletonResidual(set)) {
+			auto input_rows = estimator.leaves[binding.table_index.index].cardinality;
+			result.current_domain = RelationStatisticsHelper::EstimateCurrentDomain(result.current_domain, input_rows,
+			                                                                        estimator.EstimateCardinality(set));
+		}
 		if (set.count > 1) {
 			result.semi_anti_join_domain_evidence.Invalidate();
 		}
@@ -1553,18 +1583,19 @@ void CardinalityEstimation::Initialize(vector<RelationStats> relations,
                                        const join_column_sources_t &sources,
                                        optional<JoinSelectivityModel> inherited_model) {
 	D_ASSERT(leaves.empty());
-	for (auto index : deferred_filters) {
+	bool rebuild_equalities = false;
+	for (auto index : stage.deferred_filters) {
 		auto predicate = predicate_model.GetPredicateByFilterIndex(index);
 		D_ASSERT(predicate);
 		// A semantic operator always evaluates its whole ON condition.
 		D_ASSERT(!predicate->GetFilter().source_operator_index.IsValid() ||
 		         !JoinOrderConflictDetector::MustApplyAsOperator(
 		             *join_operators[predicate->GetFilter().source_operator_index.GetIndex()]));
-		if (predicate->CanBuildEqualityClosure()) {
-			active_equalities = make_uniq<JoinEqualityClosure>();
-			active_equalities->Build(predicate_model.GetPredicates(), set_manager, deferred_filters);
-			break;
-		}
+		rebuild_equalities |= predicate->CanBuildEqualityClosure();
+	}
+	if (rebuild_equalities) {
+		active_equalities = make_uniq<JoinEqualityClosure>();
+		active_equalities->Build(predicate_model.GetPredicates(), set_manager, stage.deferred_filters);
 	}
 	leaves = std::move(relations);
 	// Region-local single-input filters commute to that input. Capture their effect once,
@@ -1573,7 +1604,7 @@ void CardinalityEstimation::Initialize(vector<RelationStats> relations,
 	for (auto predicate : predicate_model.GetPredicates()) {
 		auto &filter = predicate.get().GetFilter();
 		if (filter.from_logical_filter && filter.set.get().count == 1 && !filter.must_remain_at_root &&
-		    !deferred_filters.count(filter.filter_index)) {
+		    !stage.deferred_filters.count(filter.filter_index)) {
 			leaf_expressions[filter.set.get().relations[0].index].push_back(*filter.filter);
 			leaf_filters.insert(filter.filter_index);
 		}
@@ -1667,6 +1698,17 @@ void CardinalityEstimation::Initialize(vector<RelationStats> relations,
 		}
 		boundary.has_residual |= predicate_count < op->conditions.size();
 	}
+	// Normally singleton filters are folded into their leaf statistics. An unscoped
+	// retained predicate instead uses the same residual evaluation as a larger set.
+	for (auto &entry : stage.predicate_scopes) {
+		auto predicate = predicate_model.GetPredicateByFilterIndex(entry.first);
+		D_ASSERT(predicate && (predicate->GetFilter().must_remain_at_root || predicate->GetFilter().set.get().Empty()));
+		for (auto &scope : entry.second) {
+			if (HasScopedSingletonResidual(scope)) {
+				cardinalities.erase(scope);
+			}
+		}
+	}
 }
 
 void CardinalityEstimation::UpdateTotalDomains(RelationIndex relation_id, const RelationStats &stats,
@@ -1717,16 +1759,18 @@ void CardinalityEstimation::RestrictFilterDomains(const vector<RelationStats> &r
 	}
 }
 
-optional<RelationStats> CardinalityEstimation::ProjectStatsBeforeFilters(
-    JoinRelationSet &set, const vector<ColumnBinding> &bindings, const unordered_set<idx_t> &deferred,
-    const vector<RelationStats> &relations, const vector<unique_ptr<JoinOrderOperator>> &operators,
-    const join_column_sources_t &sources) {
-	if (deferred.empty()) {
+optional<RelationStats> CardinalityEstimation::ProjectStageStats(JoinRelationSet &set,
+                                                                 const vector<ColumnBinding> &bindings,
+                                                                 const CardinalityStage &stage,
+                                                                 const vector<RelationStats> &relations,
+                                                                 const vector<unique_ptr<JoinOrderOperator>> &operators,
+                                                                 const join_column_sources_t &sources) {
+	if (stage.Empty()) {
 		return ProjectStats(set, bindings);
 	}
-	CardinalityEstimation stage(set_manager, predicate_model, deferred);
-	stage.Initialize(relations, operators, sources, selectivity_model);
-	return stage.ProjectStats(set, bindings);
+	CardinalityEstimation evaluation(set_manager, predicate_model, stage);
+	evaluation.Initialize(relations, operators, sources, selectivity_model);
+	return evaluation.ProjectStats(set, bindings);
 }
 
 CardinalityEstimator::CardinalityEstimator(JoinRelationSetManager &set_manager,
@@ -1756,11 +1800,17 @@ optional<RelationStats> CardinalityEstimator::ProjectStats(JoinRelationSet &set,
 	return estimation->ProjectStats(set, bindings);
 }
 
-optional<RelationStats> CardinalityEstimator::ProjectStatsBeforeFilters(
-    JoinRelationSet &set, const vector<ColumnBinding> &bindings, const unordered_set<idx_t> &deferred,
-    const vector<RelationStats> &relations, const vector<unique_ptr<JoinOrderOperator>> &operators,
-    const join_column_sources_t &sources) {
-	return estimation->ProjectStatsBeforeFilters(set, bindings, deferred, relations, operators, sources);
+optional<RelationStats> CardinalityEstimator::ProjectStageStats(JoinRelationSet &set,
+                                                                const vector<ColumnBinding> &bindings,
+                                                                const CardinalityStage &stage,
+                                                                const vector<RelationStats> &relations,
+                                                                const vector<unique_ptr<JoinOrderOperator>> &operators,
+                                                                const join_column_sources_t &sources) {
+	return estimation->ProjectStageStats(set, bindings, stage, relations, operators, sources);
+}
+
+bool CardinalityEstimator::IsFilterApplicable(const FilterInfo &filter, JoinRelationSet &set) const {
+	return estimation->IsFilterApplicable(filter, set);
 }
 
 } // namespace duckdb

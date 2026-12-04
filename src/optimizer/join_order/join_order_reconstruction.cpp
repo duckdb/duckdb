@@ -80,6 +80,7 @@ void QueryGraphManager::ClearExtractedExpressions() {
 	}
 	// Clear borrowed references before destroying the retired originals. Reconstruction owns their normalized copies.
 	extracted_filter_expressions.clear();
+	inner_predicate_occurrences.clear();
 }
 
 vector<reference<FilterInfo>> QueryGraphManager::GetPendingFilters(JoinRelationSet &root) const {
@@ -122,7 +123,8 @@ static LogicalOperator &FindJoinRoot(LogicalOperator &plan, vector<reference<Log
 }
 
 RelationStats QueryGraphManager::ApplyAncestorStats(const vector<reference<LogicalOperator>> &ancestors,
-                                                    RelationStats stats, PlanEstimateUpdate update_estimates) {
+                                                    RelationStats stats, PlanEstimateUpdate update_estimates,
+                                                    optional_ptr<LogicalOperator> through) {
 	for (auto ancestor = ancestors.rbegin(); ancestor != ancestors.rend(); ++ancestor) {
 		auto &op = ancestor->get();
 		optional<RelationStats> output_stats;
@@ -164,6 +166,10 @@ void QueryGraphManager::UpdateRetainedEstimates(CardinalityEstimator &estimator,
 		reference<LogicalOperator> op;
 		optional_idx subtree_begin;
 	};
+	struct PredicateOwner {
+		idx_t predicate;
+		idx_t step;
+	};
 	reference_map_t<LogicalOperator, reference<JoinRelationSet>> inputs;
 	for (idx_t i = 0; i < relation_manager.NumRelations(); i++) {
 		auto relation = RelationIndex(i);
@@ -172,7 +178,7 @@ void QueryGraphManager::UpdateRetainedEstimates(CardinalityEstimator &estimator,
 	vector<RetainedStep> steps;
 	vector<Traversal> pending {{plan, {}}};
 	vector<reference<JoinRelationSet>> child_sets;
-	vector<optional_idx> predicate_owners(filters_and_bindings.size());
+	vector<PredicateOwner> owners;
 	while (!pending.empty()) {
 		auto &frame = pending.back();
 		auto &op = frame.op.get();
@@ -202,10 +208,7 @@ void QueryGraphManager::UpdateRetainedEstimates(CardinalityEstimator &estimator,
 		}
 		child_sets.push_back(*set);
 		auto own_predicate = [&](idx_t index) {
-			// An outer duplicate cannot defer a predicate already evaluated in its subtree.
-			if (!predicate_owners[index].IsValid()) {
-				predicate_owners[index] = optional_idx(steps.size());
-			}
+			owners.push_back({index, steps.size()});
 		};
 		if (input == inputs.end()) {
 			auto inner = inner_predicate_occurrences.find(op);
@@ -224,19 +227,6 @@ void QueryGraphManager::UpdateRetainedEstimates(CardinalityEstimator &estimator,
 		steps.push_back({op, *set, begin});
 	}
 	D_ASSERT(child_sets.size() == 1);
-	struct FilterOwner {
-		idx_t predicate;
-		idx_t step;
-	};
-	vector<FilterOwner> filter_owners;
-	for (idx_t index = 0; index < predicate_owners.size(); index++) {
-		if (predicate_owners[index].IsValid()) {
-			auto owner = predicate_owners[index].GetIndex();
-			if (steps[owner].op.get().type == LogicalOperatorType::LOGICAL_FILTER) {
-				filter_owners.push_back({index, owner});
-			}
-		}
-	}
 	optional<vector<RelationStats>> original_inputs;
 	optional_ptr<RetainedStep> join_root;
 	reference_set_t<LogicalOperator> ancestor_set;
@@ -246,15 +236,33 @@ void QueryGraphManager::UpdateRetainedEstimates(CardinalityEstimator &estimator,
 	for (idx_t step_index = 0; step_index < steps.size(); step_index++) {
 		auto &step = steps[step_index];
 		auto &op = step.op.get();
-		unordered_set<idx_t> deferred;
-		for (auto &owner : filter_owners) {
-			// Only FILTERs above this stage are deferred. Unrelated future join predicates
-			// keep the canonical region's domain policy and normal applicability checks.
-			if (owner.step > step_index && steps[owner.step].subtree_begin <= step_index) {
-				deferred.insert(owner.predicate);
+		CardinalityStage stage;
+		unordered_set<idx_t> applied;
+		for (auto &owner : owners) {
+			auto &filter = *filters_and_bindings[owner.predicate];
+			if (owner.step >= step.subtree_begin && owner.step <= step_index) {
+				applied.insert(owner.predicate);
+				if ((filter.must_remain_at_root || filter.set.get().Empty()) &&
+				    steps[owner.step].set.get().count < relation_manager.NumRelations()) {
+					stage.predicate_scopes[owner.predicate].push_back(steps[owner.step].set);
+				}
+				continue;
+			}
+			// An ancestor ON condition can reference only a subset of that join's inputs.
+			// Defer it where it would otherwise apply; unrelated future join predicates
+			// retain the canonical region's domain policy.
+			if (owner.step > step_index && steps[owner.step].subtree_begin <= step_index &&
+			    !operator_costing_predicates.count(owner.predicate) &&
+			    (steps[owner.step].op.get().type == LogicalOperatorType::LOGICAL_FILTER ||
+			     estimator.IsFilterApplicable(filter, step.set))) {
+				stage.deferred_filters.insert(owner.predicate);
 			}
 		}
-		if (!deferred.empty() && !original_inputs) {
+		// An outer duplicate cannot defer an occurrence already evaluated in this subtree.
+		for (auto index : applied) {
+			stage.deferred_filters.erase(index);
+		}
+		if (!stage.Empty() && !original_inputs) {
 			original_inputs = relation_manager.GetRelationStats();
 		}
 		bool ancestor = ancestor_set.count(op) != 0;
@@ -263,8 +271,8 @@ void QueryGraphManager::UpdateRetainedEstimates(CardinalityEstimator &estimator,
 		}
 		D_ASSERT(join_root);
 		auto bindings = ancestor ? join_root->op.get().GetColumnBindings() : vector<ColumnBinding>();
-		auto stats = deferred.empty() ? ProjectStats(estimator, step.set, bindings)
-		                              : ProjectStageStats(estimator, step.set, bindings, deferred, *original_inputs);
+		auto stats = stage.Empty() ? ProjectStats(estimator, step.set, bindings)
+		                           : ProjectStageStats(estimator, step.set, bindings, stage, *original_inputs);
 		if (!stats) {
 			continue;
 		}
@@ -520,20 +528,20 @@ QueryGraphManager::PlanReconstruction(JoinRelationSet &set, CardinalityEstimator
 	}
 	optional<vector<RelationStats>> original_inputs;
 	for (auto &step : steps) {
-		unordered_set<idx_t> deferred;
+		CardinalityStage stage;
 		for (auto &placement : step.filters) {
 			if (placement.target == JoinFilterTarget::FILTER || placement.target == JoinFilterTarget::RESIDUAL_FILTER) {
-				deferred.insert(placement.filter.get().filter_index);
+				stage.deferred_filters.insert(placement.filter.get().filter_index);
 			}
 		}
-		if (deferred.empty()) {
+		if (stage.Empty()) {
 			continue;
 		}
 		if (!original_inputs) {
 			original_inputs = relation_manager.GetRelationStats();
 		}
-		auto stats = estimator.ProjectStatsBeforeFilters(step.node.get().set, {}, deferred, *original_inputs,
-		                                                 join_operators, relation_manager.GetColumnSources());
+		auto stats = estimator.ProjectStageStats(step.node.get().set, {}, stage, *original_inputs, join_operators,
+		                                         relation_manager.GetColumnSources());
 		D_ASSERT(stats);
 		step.before_filters = optional_idx(stats->GetCardinalityForPlan());
 	}

@@ -20,6 +20,19 @@ class FilterInfo;
 class JoinPredicateModel;
 class CardinalityEstimation;
 
+//! The selected plan owns predicate placement; an evaluation owns the resulting numerical evidence.
+struct CardinalityStage {
+public:
+	bool Empty() const {
+		return deferred_filters.empty() && predicate_scopes.empty();
+	}
+
+public:
+	unordered_set<idx_t> deferred_filters;
+	//! Retained plans can evaluate unscoped predicates and barriers below the canonical region root.
+	unordered_map<idx_t, vector<reference<JoinRelationSet>>> predicate_scopes;
+};
+
 class CardinalityEstimator {
 public:
 	CardinalityEstimator(JoinRelationSetManager &set_manager, const JoinPredicateModel &predicate_model);
@@ -35,13 +48,14 @@ public:
 	CardinalityValue EstimateCardinalityForCost(JoinRelationSet &set);
 	//! Project immutable region statistics, independently of the selected physical split.
 	optional<RelationStats> ProjectStats(JoinRelationSet &set, const vector<ColumnBinding> &bindings);
-	//! Estimate one selected stage from original inputs, before the listed filters execute.
+	//! Estimate one selected stage from original inputs and its predicate placement.
 	//! Expressions and original operator conditions must remain alive for this call.
-	optional<RelationStats> ProjectStatsBeforeFilters(JoinRelationSet &set, const vector<ColumnBinding> &bindings,
-	                                                  const unordered_set<idx_t> &deferred,
-	                                                  const vector<RelationStats> &relations,
-	                                                  const vector<unique_ptr<JoinOrderOperator>> &operators,
-	                                                  const join_column_sources_t &sources);
+	optional<RelationStats> ProjectStageStats(JoinRelationSet &set, const vector<ColumnBinding> &bindings,
+	                                          const CardinalityStage &stage, const vector<RelationStats> &relations,
+	                                          const vector<unique_ptr<JoinOrderOperator>> &operators,
+	                                          const join_column_sources_t &sources);
+
+	bool IsFilterApplicable(const FilterInfo &filter, JoinRelationSet &set) const;
 
 private:
 	//! The canonical, fully conditioned evaluation used by enumeration and statistics projection.

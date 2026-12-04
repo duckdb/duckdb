@@ -23,6 +23,7 @@ namespace duckdb {
 
 class QueryGraphEdges;
 class CardinalityEstimator;
+struct CardinalityStage;
 
 struct GenerateJoinRelation {
 public:
@@ -93,8 +94,7 @@ private:
 	void UpdateRetainedEstimates(CardinalityEstimator &estimator, LogicalOperator &plan,
 	                             const vector<reference<LogicalOperator>> &ancestors);
 	optional<RelationStats> ProjectStageStats(CardinalityEstimator &estimator, JoinRelationSet &set,
-	                                          const vector<ColumnBinding> &bindings,
-	                                          const unordered_set<idx_t> &deferred,
+	                                          const vector<ColumnBinding> &bindings, const CardinalityStage &stage,
 	                                          const vector<RelationStats> &original_inputs);
 	bool NormalizeStatsBindings(const vector<ColumnBinding> &bindings, vector<ColumnBinding> &normalized) const;
 	static void RestoreStatsBindings(optional<RelationStats> &stats, const vector<ColumnBinding> &bindings);

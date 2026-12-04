@@ -309,14 +309,14 @@ optional<RelationStats> QueryGraphManager::ProjectStats(CardinalityEstimator &es
 
 optional<RelationStats> QueryGraphManager::ProjectStageStats(CardinalityEstimator &estimator, JoinRelationSet &set,
                                                              const vector<ColumnBinding> &bindings,
-                                                             const unordered_set<idx_t> &deferred,
+                                                             const CardinalityStage &stage,
                                                              const vector<RelationStats> &original_inputs) {
 	vector<ColumnBinding> normalized;
 	if (!NormalizeStatsBindings(bindings, normalized)) {
 		return {};
 	}
-	auto stats = estimator.ProjectStatsBeforeFilters(set, normalized, deferred, original_inputs, join_operators,
-	                                                 relation_manager.GetColumnSources());
+	auto stats = estimator.ProjectStageStats(set, normalized, stage, original_inputs, join_operators,
+	                                         relation_manager.GetColumnSources());
 	RestoreStatsBindings(stats, bindings);
 	return stats;
 }
