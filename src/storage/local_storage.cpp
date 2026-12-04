@@ -805,12 +805,17 @@ void LocalStorage::Commit(Context &context, optional_ptr<StorageCommitState> com
 	// iterate over all entries in the table storage map and commit them
 	// after this, the local storage is no longer required and can be cleared
 	auto table_storage = table_manager.MoveEntries();
+	retired_storage.reserve(retired_storage.size() + table_storage.size());
 	for (auto &entry : table_storage) {
 		auto storage = entry.second.get();
 		D_ASSERT(RefersToSameObject(entry.first, storage->table_ref));
 		Flush(context, storage->table_ref, *storage, commit_state);
-		entry.second.reset();
+		retired_storage.push_back(std::move(entry.second));
 	}
+}
+
+vector<shared_ptr<LocalTableStorage>> LocalStorage::TakeRetiredStorage() {
+	return std::move(retired_storage);
 }
 
 void LocalStorage::Rollback() {

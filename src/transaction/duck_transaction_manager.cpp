@@ -565,6 +565,9 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 	bool store_transaction = undo_properties.has_updates || info.has_index_deletes ||
 	                         undo_properties.has_catalog_changes || error.HasError();
 
+	// take committed local storages before RemoveTransaction may destroy the transaction, and free them unlocked
+	auto retired_local_storage = transaction.TakeRetiredLocalStorage();
+
 	if (!commit_wal) {
 		// Remove the transaction from the list of active transactions and gather cleanup information.
 		// A commit that needs a WAL sync stays active until the sync below has completed.
@@ -579,6 +582,7 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 	if (!skip_wal_write_due_to_checkpoint && held_commit_lock.owns_lock()) {
 		held_commit_lock.unlock();
 	}
+	retired_local_storage.clear();
 
 	if (commit_wal) {
 		// make the commit durable before acknowledging it; one fsync can cover many commits

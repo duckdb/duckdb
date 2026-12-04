@@ -234,6 +234,8 @@ public:
 
 	//! Commits the local storage, writing it to the WAL and completing the commit
 	void Commit(Context &context, optional_ptr<StorageCommitState> commit_state);
+	//! Returns committed table storages whose destruction was deferred past the commit locks
+	vector<shared_ptr<LocalTableStorage>> TakeRetiredStorage();
 	//! Rollback the local storage
 	void Rollback();
 
@@ -280,6 +282,7 @@ private:
 
 	DuckTransaction &transaction;
 	LocalTableManager table_manager;
+	vector<shared_ptr<LocalTableStorage>> retired_storage;
 	bool synced_flushed_blocks = false;
 
 private:

@@ -250,6 +250,10 @@ ErrorData DuckTransaction::AppendLocalStorage(ClientContext &context, AttachedDa
 	return error_data;
 }
 
+vector<shared_ptr<LocalTableStorage>> DuckTransaction::TakeRetiredLocalStorage() {
+	return storage->TakeRetiredStorage();
+}
+
 ErrorData DuckTransaction::WriteToWAL(ClientContext &context, AttachedDatabase &db,
                                       unique_ptr<StorageCommitState> &commit_state) noexcept {
 	ErrorData error_data;
