@@ -16,6 +16,16 @@ statement ok
 CREATE TABLE packed_lists AS
 SELECT g, {'st': quantile_disc(i, [0.5000000000000001, 0.25]) EXPORT_STATE} AS w FROM numbers GROUP BY g;
 
+# an ARRAY and a UNION with one member hold the state too, and an ordered aggregate records its constant as well
+statement ok
+CREATE TABLE states AS
+SELECT g, quantile_disc(i, 0.5000000000000001) EXPORT_STATE AS st,
+       quantile_disc(i, 0.5000000000000001 ORDER BY i DESC) EXPORT_STATE AS ordered_st
+FROM numbers GROUP BY g;
+
+statement ok
+CREATE TABLE packed_more AS SELECT g, array_value(st) AS a, union_value(st := st) AS u, {'st': ordered_st} AS o FROM states;
+
 foreach mode none explain_sql_strict
 
 statement ok
@@ -48,6 +58,33 @@ SELECT g, finalize((CASE WHEN g >= 0 THEN w END).st) AS r FROM packed_lists ORDE
 2	[22, 7]
 3	[23, 8]
 4	[24, 9]
+
+query II
+SELECT g, finalize((CASE WHEN g >= 0 THEN a END)[1]) AS r FROM packed_more ORDER BY g;
+----
+0	20
+1	21
+2	22
+3	23
+4	24
+
+query II
+SELECT g, finalize((CASE WHEN g >= 0 THEN u END).st) AS r FROM packed_more ORDER BY g;
+----
+0	20
+1	21
+2	22
+3	23
+4	24
+
+query II
+SELECT g, finalize((CASE WHEN g >= 0 THEN o END).st) AS r FROM packed_more ORDER BY g;
+----
+0	15
+1	16
+2	17
+3	18
+4	19
 
 # a constant that holds the NULL of the state takes its type from the other side of the UNION ALL
 query II

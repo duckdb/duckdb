@@ -47,6 +47,26 @@ SELECT g, finalize(to_aggregate_state(st, 'quantile_disc', ['BIGINT', 'DOUBLE'],
 3	18
 4	19
 
+# a list takes one element type: a VARIANT among the constants makes every constant of the list a VARIANT
+query II
+SELECT g, finalize(to_aggregate_state(st, 'quantile_disc', ['BIGINT', 'DOUBLE'], [NULL::VARIANT, 0.5000000000000001])) FROM states ORDER BY g;
+----
+0	20
+1	21
+2	22
+3	23
+4	24
+
+# combine binds the aggregate from the constants of a state type as finalize does
+query II
+SELECT g, finalize(combine(to_aggregate_state(st, 'quantile_disc', ['BIGINT', 'DOUBLE'], [NULL, 0.5000000000000001::VARIANT]), st)) FROM states ORDER BY g;
+----
+0	20
+1	21
+2	22
+3	23
+4	24
+
 # a UNION ALL takes the state type of its left side: the bytes of the right side are read as that state
 query II
 SELECT g, finalize(st)
@@ -134,7 +154,28 @@ SELECT to_aggregate_state(NULL, 'approx_quantile', ['BIGINT', 'FLOAT'], [NULL, (
 ----
 Failed to cast value
 
-# a list whose elements are VARIANTs is cast to the fractions
+# a VARIANT does not record that an element of its list was a VARIANT: elements that hold one type are a list of
+# that type, which keeps it
+query II
+SELECT g, finalize(to_aggregate_state(st, 'quantile_disc', ['BIGINT', 'DOUBLE[]'], [NULL, [0.5000000000000001::VARIANT, 0.2500000000000000::VARIANT]::VARIANT])) FROM list_states ORDER BY g;
+----
+0	[20, 5]
+1	[21, 6]
+2	[22, 7]
+3	[23, 8]
+4	[24, 9]
+
+# elements that differ in type are a list of VARIANTs, which is cast to the fractions: a DECIMAL(17,16) beside a
+# DECIMAL(3,2), and a DECIMAL beside a DOUBLE
+query II
+SELECT g, finalize(to_aggregate_state(st, 'quantile_disc', ['BIGINT', 'DOUBLE[]'], [NULL, [0.5000000000000001::VARIANT, 0.25::VARIANT]::VARIANT])) FROM list_states ORDER BY g;
+----
+0	[15, 5]
+1	[16, 6]
+2	[17, 7]
+3	[18, 8]
+4	[19, 9]
+
 query II
 SELECT g, finalize(to_aggregate_state(st, 'quantile_disc', ['BIGINT', 'DOUBLE[]'], [NULL, [0.25::VARIANT, 0.75::DOUBLE::VARIANT]::VARIANT])) FROM list_states ORDER BY g;
 ----
@@ -164,3 +205,14 @@ query I
 SELECT finalize(to_aggregate_state(first(i) EXPORT_STATE, 'first', ['BIGINT'], [1::INTEGER::VARIANT])) FROM numbers WHERE i = 7;
 ----
 7
+
+# a constant that cannot be cast to the argument type of the signature is an error before the aggregate is looked up
+statement error
+SELECT to_aggregate_state(NULL, 'no_such_aggregate', ['DOUBLE'], ['abc'::VARIANT]);
+----
+Failed to cast value
+
+statement error
+SELECT to_aggregate_state(NULL, 'no_such_aggregate', ['DOUBLE'], [0.5::VARIANT]);
+----
+no_such_aggregate

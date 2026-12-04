@@ -1,0 +1,38 @@
+# name: test/sql/aggregate/aggregate_state_export/to_aggregate_state_variant_json_constants.test
+# description: to_aggregate_state does not decode a VARIANT constant where the signature takes it as it is given
+# group: [aggregate_state_export]
+
+require json
+
+# an object whose keys differ only in case does not decode into a STRUCT type. Under ANY the VARIANT is the argument
+statement error
+SELECT to_aggregate_state(NULL, 'approx_top_k', ['ANY', 'BIGINT'], ['{"a":1,"A":2}'::JSON::VARIANT, 1::BIGINT::VARIANT]);
+----
+Type mismatch for exported aggregate approx_top_k: bound=[VARIANT, BIGINT] requested=[ANY, BIGINT]
+
+statement error
+SELECT to_aggregate_state(NULL, 'approx_top_k', ['ANY', 'BIGINT'], [1::VARIANT, 1::BIGINT::VARIANT]);
+----
+Type mismatch for exported aggregate approx_top_k: bound=[VARIANT, BIGINT] requested=[ANY, BIGINT]
+
+# a VARIANT that is nested 128 lists deep is a value that cannot be decoded. It binds where it is the argument
+query I
+SELECT to_aggregate_state(NULL::STRUCT(value VARIANT), 'first', ['VARIANT'], [(repeat('[', 128) || '1' || repeat(']', 128))::JSON::VARIANT]) IS NULL;
+----
+true
+
+query I
+SELECT to_aggregate_state(NULL, 'count', ['ANY'], [(repeat('[', 128) || '1' || repeat(']', 128))::JSON::VARIANT]) IS NULL;
+----
+true
+
+# and is an error where the signature names the type to decode it into
+statement error
+SELECT to_aggregate_state(NULL, 'string_agg', ['VARCHAR', 'VARCHAR'], [NULL, (repeat('[', 128) || '1' || repeat(']', 128))::JSON::VARIANT]);
+----
+VARIANT exceeds maximum recursion depth
+
+statement error
+SELECT to_aggregate_state(NULL, 'quantile_disc', ['BIGINT', 'DOUBLE'], [NULL, (repeat('[', 128) || '1' || repeat(']', 128))::JSON::VARIANT]);
+----
+VARIANT exceeds maximum recursion depth

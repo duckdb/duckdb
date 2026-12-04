@@ -235,40 +235,39 @@ void AggregateStateCombine(DataChunk &input, ExpressionState &state_p, Vector &r
 
 // A parameter that is bound to a constant is given as a VARIANT, which holds the constant under the type the aggregate
 // was first bound with: the DECIMAL fraction of a quantile whose signature says DOUBLE. The bind callback has to see
-// that argument again, not its cast to the declared argument type. That holds for a constant a call can pass to this
-// overload:
-// - the overload declares the parameter under the type of the signature, so the bind callback does not derive the
-//   type of the argument from the constant
-// - a call with an argument of the constant's type selects this overload
-// Any other constant, and a constant that is not given as a VARIANT, is cast to the declared argument type.
+// that argument again, not its cast to the declared argument type. The held type is kept for a constant a call can
+// pass to this overload under it:
+// - the signature names a type to decode the VARIANT for. Under VARIANT and ANY the constant is the argument as it is
+//   given, and is not decoded
+// - the overload declares the parameter under the type of the signature. A parameter it declares otherwise takes the
+//   type of its argument, which has to be the type of the signature
+// - the VARIANT decodes into one type. A list whose elements differ in type decodes into a list of VARIANTs
+// - a call with an argument of the held type selects this overload
+// Any other constant is bound as its cast to the declared argument type, which is the argument that is passed in.
 Value BindConstantParameter(FunctionBinder &function_binder, const AggregateFunctionSet &functions,
                             const FunctionBinding &binding, vector<LogicalType> argument_types, idx_t arg_idx,
-                            const Value &constant) {
-	auto &context = function_binder.context;
-	const auto declared_type = argument_types[arg_idx];
-	if (constant.type().id() != LogicalTypeId::VARIANT) {
-		return constant.CastAs(context, declared_type);
-	}
-	auto held = VariantValue::GetValue(constant);
-	auto &held_type = held.type();
-	if (held_type.EqualsIncludingCollation(declared_type)) {
-		return held;
+                            const Value &constant, Value argument) {
+	if (constant.type().id() != LogicalTypeId::VARIANT || argument.type().id() == LogicalTypeId::VARIANT) {
+		return argument;
 	}
 	auto &signature = binding.GetFunction().GetSignature();
 	auto parameter = arg_idx < signature.GetPositionalParameterCount()
 	                     ? optional_ptr<const FunctionParameter>(signature.GetParameter(arg_idx))
 	                     : signature.GetArgs();
-	// a VARIANT that is left in the constant was not decoded into a type an argument can have
-	if (parameter && parameter->GetType() == declared_type &&
-	    !TypeVisitor::Contains(held_type, LogicalTypeId::VARIANT)) {
-		argument_types[arg_idx] = held_type;
-		auto call = FunctionBinder::SelectFunction(context, functions, argument_types, false,
-		                                           function_binder.FixedDecimalWidthLimit());
-		if (call.IsSuccess() && call.GetBinding().GetOverloadIndex() == binding.GetOverloadIndex()) {
-			return held;
-		}
+	if (!parameter || parameter->GetType() != argument_types[arg_idx]) {
+		return argument;
 	}
-	return constant.CastAs(context, declared_type);
+	auto held = VariantValue::GetValue(constant);
+	if (TypeVisitor::Contains(held.type(), LogicalTypeId::VARIANT)) {
+		return argument;
+	}
+	argument_types[arg_idx] = held.type();
+	auto call = FunctionBinder::SelectFunction(function_binder.context, functions, argument_types, false,
+	                                           function_binder.FixedDecimalWidthLimit());
+	if (call.IsSuccess() && call.GetBinding().GetOverloadIndex() == binding.GetOverloadIndex()) {
+		return held;
+	}
+	return argument;
 }
 
 // looks up the aggregate function with the given name in the catalog and binds it with the given argument types,
@@ -279,6 +278,11 @@ unique_ptr<ExportAggregateBindData> BindExportedAggregate(FunctionBinder &functi
                                                           const vector<LogicalType> &argument_types,
                                                           const map<idx_t, Value> &constant_parameters) {
 	auto &context = function_binder.context;
+	// a constant that is no argument of the type the signature names is an error, whatever the aggregate is
+	map<idx_t, Value> constant_arguments;
+	for (auto &entry : constant_parameters) {
+		constant_arguments.emplace(entry.first, entry.second.CastAs(context, argument_types[entry.first]));
+	}
 	auto &func = Catalog::GetSystemCatalog(context).GetEntry<AggregateFunctionCatalogEntry>(
 	    context, QualifiedName(Catalog::GetSystemCatalog(context).GetName(), Identifier::DefaultSchema(),
 	                           Identifier(function_name)));
@@ -320,7 +324,7 @@ unique_ptr<ExportAggregateBindData> BindExportedAggregate(FunctionBinder &functi
 		if (constant_entry != constant_parameters.end()) {
 			args.push_back(make_uniq<BoundConstantExpression>(
 			    BindConstantParameter(function_binder, aggr_entry.functions, best_function.GetBinding(), argument_types,
-			                          arg_idx, constant_entry->second)));
+			                          arg_idx, constant_entry->second, std::move(constant_arguments.at(arg_idx)))));
 		} else {
 			args.push_back(make_uniq<BoundConstantExpression>(Value(argument_types[arg_idx])));
 		}
