@@ -593,7 +593,9 @@ Recovery rules are not part of the grammar that statements are parsed with:
   contains the failing token, so a span that starts with a word no valid statement uses there is already tight.
 - Name a literal in the pattern, and start the pattern with one where possible. A statement without the literal
   does not look at the rule, and the rule is only tried at tokens that are a literal its pattern starts with; a
-  pattern that starts with a rule reference is tried at every token that rule can start with.
+  pattern that starts with a rule reference is tried at every token that rule can start with. A helper rule that
+  starts with a literal counts as one (`RecoveryFrameStart`): helper rules are fixed, while a rule of the grammar
+  can be replaced by a grammar extension and is not looked into.
 - Run `make parser-grammar` (or `scripts/parser/inline_grammar.py`). The script is the parser of the rule syntax:
   it writes every rule in parts (flags, elements, message, replacements) to `inlined_recovery_grammar.hpp`, and at
   run time only the PEG expressions of the elements are parsed, by the PEG parser. It fails if a line is not a rule,

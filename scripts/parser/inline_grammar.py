@@ -639,12 +639,13 @@ def recovery_literal_choice(element):
     return [a[0].text for a in alternatives]
 
 
-def recovery_first_literals(element):
-    """The literals an element starts with, if every alternative of it starts with a literal that has to be there.
-    Empty otherwise."""
-    alternatives = recovery_alternatives(element)
-    for alternative in alternatives:
-        if not alternative or alternative[0].kind != RECOVERY_LITERAL or not alternative[0].text:
+def recovery_first_literals(element, helper_starts):
+    """The literals an element starts with, if every alternative of it starts with a literal that has to be there, or
+    with a helper rule of which that holds (`helper_starts`: the literals each helper rule starts with). Empty
+    otherwise. A rule of the grammar is not looked into: a grammar extension can replace it."""
+    literals = []
+    for alternative in recovery_alternatives(element):
+        if not alternative:
             return []
         if (
             len(alternative) > 1
@@ -652,7 +653,15 @@ def recovery_first_literals(element):
             and alternative[1].text in RECOVERY_SUFFIXES
         ):
             return []
-    return [a[0].text for a in alternatives]
+        first = alternative[0]
+        if first.kind == RECOVERY_LITERAL and first.text:
+            starts = [first.text]
+        elif first.kind == RECOVERY_NAME and helper_starts.get(first.text):
+            starts = helper_starts[first.text]
+        else:
+            return []
+        literals.extend(literal for literal in starts if literal not in literals)
+    return literals
 
 
 def recovery_text_pieces(text, placeholders, used):
@@ -887,9 +896,20 @@ def load_recovery_rules(rules):
     # the helper rules that are defined so far: a helper rule can only refer to those before it, the order they are
     # added in
     helpers = set()
+    # the literals each helper rule starts with, for the rules whose pattern starts with a helper rule: a rule can
+    # refer to a helper rule that is defined behind it, so these are collected first
+    helper_starts = {}
     for definition in definitions:
         try:
-            add_recovery_rule(tables, definition, rules, names, helpers, pattern_literals)
+            if definition.message is None and definition.pattern:
+                helper_starts[definition.name] = recovery_first_literals(
+                    recovery_pattern_elements(definition.pattern)[0], helper_starts
+                )
+        except RecoveryRuleError as e:
+            raise Exception(f"{definition.location}: {e}\n  {definition.line}") from None
+    for definition in definitions:
+        try:
+            add_recovery_rule(tables, definition, rules, names, helpers, helper_starts, pattern_literals)
         except RecoveryRuleError as e:
             raise Exception(f"{definition.location}: {e}\n  {definition.line}") from None
     return tables, [definition for definition in definitions if definition.message is not None]
@@ -1087,7 +1107,7 @@ def recovery_references(definition, rules, names):
     return sorted(references)
 
 
-def add_recovery_rule(tables, definition, rules, names, helpers, pattern_literals):
+def add_recovery_rule(tables, definition, rules, names, helpers, helper_starts, pattern_literals):
     name = definition.name
     pattern = definition.pattern
     for index, token in enumerate(pattern):
@@ -1126,7 +1146,7 @@ def add_recovery_rule(tables, definition, rules, names, helpers, pattern_literal
     # the rule can only match a statement that has one literal of each of these groups, and only start at one of
     # the literals its first element starts with
     required_literals = [literals for literals in map(recovery_literal_choice, elements) if literals]
-    first_literals = [] if definition.at_statement_start else recovery_first_literals(elements[0])
+    first_literals = [] if definition.at_statement_start else recovery_first_literals(elements[0], helper_starts)
     definition.references = recovery_references(definition, rules, names)
     placeholders = recovery_placeholders(definition, elements)
     used_placeholders = set()

@@ -278,6 +278,30 @@ class RecoveryRuleAlignmentTest(unittest.TestCase):
                 self.rules_file.write_text(RECOVERY_RULES.replace(rule, changed))
                 self.assert_fails(message)
 
+    def test_a_pattern_that_starts_with_a_helper_rule_starts_with_its_literals(self):
+        rules = (
+            '# fires: SELECT a ; LIMIT\n# valid: SELECT a\n'
+            'LimitAfterSeparator <- RecoverySeparator @ \'LIMIT\' => "LIMIT belongs to the statement in front of it"\n\n'
+            '# fires: SELECT a , 1 LIMIT\n# valid: SELECT a\n'
+            'LimitAfterBreak <- RecoveryBreak @ \'LIMIT\' => "LIMIT belongs to the statement in front of it"\n\n'
+            '# fires: SELECT a ; a\n# valid: SELECT a\n'
+            'OperandAfterEnd <- RecoveryEnd @ RecoveryOperand => "one expression is selected"\n\n'
+            # (a helper rule can be defined behind the rule that starts with it, and refers to those in front of it)
+            'RecoverySeparator <- \';\' / \',\'\n'
+            'RecoveryBreak <- RecoverySeparator NumberLiteral? / \'LIMIT\' \';\'\n'
+        )
+        self.rules_file.write_text(rules + RECOVERY_RULES)
+        self.assert_generates()
+        header = (self.generated_dir / 'inlined_recovery_grammar.hpp').read_text()
+        row = r'\{"%s", false, false, false, 1, 2, \{\d+, 2\}, \{\d+, \d+\}, \{\d+, %d\}, '
+        # the literals the helper rule starts with, and those of a helper rule it starts with in turn
+        self.assertRegex(header, row % ('LimitAfterSeparator', 2))
+        self.assertRegex(header, row % ('LimitAfterBreak', 3))
+        # a helper rule with an alternative that starts with no literal, and a rule of the grammar, which a grammar
+        # extension can replace, give none: the rule is tried at every token
+        self.assertRegex(header, row % ('OperandAfterEnd', 0))
+        self.assertRegex(header, row % ('LimitTwice', 0))
+
     def test_a_pattern_of_literals_that_a_grammar_rule_has_is_flagged(self):
         rule = (
             '# fires: SELECT a LIMIT LIMIT\n# valid: SELECT a LIMIT 1\n'
