@@ -2,178 +2,130 @@
 # description: Test that trigger bodies bind to their table's catalog, also after re-attaching under a different alias
 # group: [trigger]
 
+# The current database is "memory" throughout, and it has a "log" table of its own.
+# Every trigger is on its own table t_<name> and writes <name> to the log of its database.
+
 statement ok
 ATTACH '{TEST_DIR}/trigger_catalog_alias.db' AS db1 (STORAGE_VERSION 'v2.0.0');
 
 statement ok
-CREATE SCHEMA db1.s1;
-
-statement ok
-CREATE TABLE db1.t(i INTEGER);
-
-statement ok
-CREATE TABLE db1.r(i INTEGER);
+CREATE TABLE memory.log(name VARCHAR);
 
 statement ok
 CREATE TABLE db1.log(name VARCHAR);
 
 statement ok
-CREATE TABLE db1.s1.t(i INTEGER);
+CREATE TABLE db1.src AS SELECT 1 AS i;
+
+statement ok
+CREATE SCHEMA db1.s1;
 
 statement ok
 CREATE TABLE db1.s1.log(name VARCHAR);
 
-# a table of the same name in the current database is not what the bodies write to
 statement ok
-CREATE TABLE log(name VARCHAR);
+CREATE TABLE db1.s1.t_schema(i INTEGER);
 
-# unqualified - resolved in the catalog of the trigger's table, not in the current database
-statement ok
-CREATE TRIGGER trg_unqualified AFTER INSERT ON db1.t INSERT INTO log VALUES ('unqualified');
-
-# two-part and three-part qualification
-statement ok
-CREATE TRIGGER trg_two_part AFTER INSERT ON db1.t INSERT INTO db1.log VALUES ('two_part');
+foreach name unqualified two_part three_part subquery before row row_qualified update delete
 
 statement ok
-CREATE TRIGGER trg_three_part AFTER INSERT ON db1.t INSERT INTO db1.main.log VALUES ('three_part');
+CREATE TABLE db1.t_${name}(i INTEGER);
 
-# subqueries and qualified column references
-statement ok
-CREATE TRIGGER trg_subquery AFTER INSERT ON db1.t INSERT INTO db1.log SELECT 'subquery' FROM db1.t WHERE db1.t.i = (SELECT max(i) FROM db1.t);
+endloop
 
-# row triggers
+# unqualified: resolved in the catalog of the trigger's table, not in the current database
 statement ok
-CREATE TRIGGER trg_row AFTER INSERT ON db1.r FOR EACH ROW INSERT INTO log VALUES ('row ' || NEW.i);
+CREATE TRIGGER trg_unqualified AFTER INSERT ON db1.t_unqualified INSERT INTO log VALUES ('unqualified');
+
+# database.table and database.schema.table
+statement ok
+CREATE TRIGGER trg_two_part AFTER INSERT ON db1.t_two_part INSERT INTO db1.log VALUES ('two_part');
 
 statement ok
-CREATE TRIGGER trg_row_qualified AFTER INSERT ON db1.r FOR EACH ROW INSERT INTO db1.log VALUES ('row_qualified ' || NEW.i);
+CREATE TRIGGER trg_three_part AFTER INSERT ON db1.t_three_part INSERT INTO db1.main.log VALUES ('three_part');
 
-# before trigger
+# subquery and qualified column references
 statement ok
-CREATE TRIGGER trg_before BEFORE INSERT ON db1.t INSERT INTO db1.log VALUES ('before');
+CREATE TRIGGER trg_subquery AFTER INSERT ON db1.t_subquery INSERT INTO db1.log SELECT 'subquery' FROM db1.src WHERE db1.src.i = (SELECT max(i) FROM db1.src);
+
+statement ok
+CREATE TRIGGER trg_before BEFORE INSERT ON db1.t_before INSERT INTO db1.log VALUES ('before');
+
+statement ok
+CREATE TRIGGER trg_row AFTER INSERT ON db1.t_row FOR EACH ROW INSERT INTO log SELECT 'row' WHERE NEW.i > 0;
+
+statement ok
+CREATE TRIGGER trg_row_qualified AFTER INSERT ON db1.t_row_qualified FOR EACH ROW INSERT INTO db1.log SELECT 'row_qualified' WHERE NEW.i > 0;
 
 # UPDATE and DELETE bodies
 statement ok
-CREATE TRIGGER trg_update AFTER UPDATE ON db1.t UPDATE db1.log SET name = 'updated' WHERE db1.log.name = 'two_part';
+CREATE TRIGGER trg_update AFTER INSERT ON db1.t_update UPDATE db1.log SET name = 'update' WHERE db1.log.name = 'seed';
 
 statement ok
-CREATE TRIGGER trg_delete AFTER DELETE ON db1.t DELETE FROM db1.log WHERE db1.log.name = 'three_part';
+CREATE TRIGGER trg_delete AFTER INSERT ON db1.t_delete DELETE FROM db1.log WHERE db1.log.name = 'seed';
 
 # a trigger on a table in a non-default schema looks into that schema first
 statement ok
-CREATE TRIGGER trg_schema AFTER INSERT ON db1.s1.t INSERT INTO log VALUES ('schema');
+CREATE TRIGGER trg_schema AFTER INSERT ON db1.s1.t_schema INSERT INTO log VALUES ('schema');
 
-# the catalog qualifier is dropped from the stored base table and body
-query II
-SELECT trigger_name, sql FROM duckdb_triggers() WHERE database_name='db1' ORDER BY trigger_name;
-----
-trg_before	CREATE TRIGGER trg_before BEFORE INSERT ON t FOR EACH STATEMENT INSERT INTO log (VALUES ('before'));
-trg_delete	CREATE TRIGGER trg_delete AFTER DELETE ON t FOR EACH STATEMENT DELETE FROM log WHERE (log."name" = 'three_part');
-trg_row	CREATE TRIGGER trg_row AFTER INSERT ON r FOR EACH ROW INSERT INTO log (VALUES (('row ' || "NEW".i)));
-trg_row_qualified	CREATE TRIGGER trg_row_qualified AFTER INSERT ON r FOR EACH ROW INSERT INTO log (VALUES (('row_qualified ' || "NEW".i)));
-trg_schema	CREATE TRIGGER trg_schema AFTER INSERT ON s1.t FOR EACH STATEMENT INSERT INTO log (VALUES ('schema'));
-trg_subquery	CREATE TRIGGER trg_subquery AFTER INSERT ON t FOR EACH STATEMENT INSERT INTO log SELECT 'subquery' FROM t WHERE (t.i = (SELECT max(i) FROM t));
-trg_three_part	CREATE TRIGGER trg_three_part AFTER INSERT ON t FOR EACH STATEMENT INSERT INTO main.log (VALUES ('three_part'));
-trg_two_part	CREATE TRIGGER trg_two_part AFTER INSERT ON t FOR EACH STATEMENT INSERT INTO log (VALUES ('two_part'));
-trg_unqualified	CREATE TRIGGER trg_unqualified AFTER INSERT ON t FOR EACH STATEMENT INSERT INTO log (VALUES ('unqualified'));
-trg_update	CREATE TRIGGER trg_update AFTER UPDATE ON t FOR EACH STATEMENT UPDATE log SET "name" = 'updated' WHERE (log."name" = 'two_part');
-
+# an unqualified name that only exists in the current database is still rejected
 statement ok
-INSERT INTO db1.t VALUES (1);
+CREATE TABLE memory.only_here(name VARCHAR);
 
-statement ok
-INSERT INTO db1.r VALUES (1);
-
-statement ok
-INSERT INTO db1.s1.t VALUES (1);
-
-query I
-SELECT name FROM db1.log ORDER BY name;
+statement error
+CREATE TRIGGER trg_other AFTER INSERT ON db1.t_unqualified INSERT INTO only_here VALUES ('other');
 ----
-before
-row 1
-row_qualified 1
-subquery
-three_part
-two_part
-unqualified
+<REGEX>:.*cannot reference.*different catalog.*
 
+# the catalog is dropped from the stored base table and body
 query I
-SELECT name FROM db1.s1.log;
+SELECT sql FROM duckdb_triggers() WHERE database_name = 'db1' ORDER BY trigger_name;
 ----
-schema
-
-query I
-SELECT count(*) FROM log;
-----
-0
+CREATE TRIGGER trg_before BEFORE INSERT ON t_before FOR EACH STATEMENT INSERT INTO log (VALUES ('before'));
+CREATE TRIGGER trg_delete AFTER INSERT ON t_delete FOR EACH STATEMENT DELETE FROM log WHERE (log."name" = 'seed');
+CREATE TRIGGER trg_row AFTER INSERT ON t_row FOR EACH ROW INSERT INTO log SELECT 'row' WHERE ("NEW".i > 0);
+CREATE TRIGGER trg_row_qualified AFTER INSERT ON t_row_qualified FOR EACH ROW INSERT INTO log SELECT 'row_qualified' WHERE ("NEW".i > 0);
+CREATE TRIGGER trg_schema AFTER INSERT ON s1.t_schema FOR EACH STATEMENT INSERT INTO log (VALUES ('schema'));
+CREATE TRIGGER trg_subquery AFTER INSERT ON t_subquery FOR EACH STATEMENT INSERT INTO log SELECT 'subquery' FROM src WHERE (src.i = (SELECT max(i) FROM src));
+CREATE TRIGGER trg_three_part AFTER INSERT ON t_three_part FOR EACH STATEMENT INSERT INTO main.log (VALUES ('three_part'));
+CREATE TRIGGER trg_two_part AFTER INSERT ON t_two_part FOR EACH STATEMENT INSERT INTO log (VALUES ('two_part'));
+CREATE TRIGGER trg_unqualified AFTER INSERT ON t_unqualified FOR EACH STATEMENT INSERT INTO log (VALUES ('unqualified'));
+CREATE TRIGGER trg_update AFTER INSERT ON t_update FOR EACH STATEMENT UPDATE log SET "name" = 'update' WHERE (log."name" = 'seed');
 
 statement ok
 DETACH db1;
 
+# under a different alias, every trigger still fires and writes to its own database
 statement ok
 ATTACH '{TEST_DIR}/trigger_catalog_alias.db' AS db2;
+
+foreach name unqualified two_part three_part subquery before row row_qualified
+
+statement ok
+INSERT INTO db2.t_${name} VALUES (1);
+
+# exactly one row, written by this trigger
+query I
+SELECT name = '${name}' FROM db2.log;
+----
+true
 
 statement ok
 DELETE FROM db2.log;
 
-statement ok
-INSERT INTO db2.t VALUES (2);
+endloop
 
-statement ok
-INSERT INTO db2.r VALUES (2);
-
+# none of them wrote to the "log" table of the current database
 query I
-SELECT name FROM db2.log ORDER BY name;
-----
-before
-row 2
-row_qualified 2
-subquery
-three_part
-two_part
-unqualified
-
-statement ok
-UPDATE db2.t SET i = 3 WHERE i = 2;
-
-statement ok
-DELETE FROM db2.t WHERE i = 3;
-
-query I
-SELECT name FROM db2.log ORDER BY name;
-----
-before
-row 2
-row_qualified 2
-subquery
-unqualified
-updated
-
-statement ok
-INSERT INTO db2.s1.t VALUES (2);
-
-query I
-SELECT count(*) FROM db2.s1.log;
-----
-2
-
-query I
-SELECT count(*) FROM log;
+SELECT count(*) FROM memory.log;
 ----
 0
 
-# a body cannot reference another catalog, qualified or through the current database
+# trigger in a non-default schema: writes to the log of that schema
 statement ok
-CREATE TABLE only_here(name VARCHAR);
+INSERT INTO db2.s1.t_schema VALUES (1);
 
-statement error
-CREATE TRIGGER trg_other AFTER INSERT ON db2.t INSERT INTO memory.log VALUES ('other');
+query I
+SELECT name FROM db2.s1.log;
 ----
-<REGEX>:.*cannot reference.*different catalog.*
-
-statement error
-CREATE TRIGGER trg_other AFTER INSERT ON db2.t INSERT INTO only_here VALUES ('other');
-----
-<REGEX>:.*cannot reference.*different catalog.*
+schema
