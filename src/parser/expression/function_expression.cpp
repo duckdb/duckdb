@@ -2,6 +2,7 @@
 
 #include <utility>
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/parser/keyword_helper.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/types/hash.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
@@ -57,6 +58,25 @@ FunctionExpression::FunctionExpression(const Identifier &function_name, vector<F
                          distinct, is_operator, export_state) {
 }
 
+bool FunctionExpression::RendersAsStructLiteral() const {
+	auto &catalog = qualified_name.Catalog();
+	auto &schema = qualified_name.Schema();
+	if (qualified_name.Name() != Identifier("struct_pack") || qualified_name.Path().size() > 3 ||
+	    (!catalog.empty() && catalog != Identifier(SYSTEM_CATALOG)) ||
+	    (!schema.empty() && schema != Identifier(DEFAULT_SCHEMA)) || distinct || filter ||
+	    (order_bys && !order_bys->orders.empty()) || export_state) {
+		return false;
+	}
+	bool has_empty_name = false;
+	for (auto &argument : arguments) {
+		if (!argument.HasName()) {
+			return false;
+		}
+		has_empty_name = has_empty_name || argument.GetName().empty();
+	}
+	return has_empty_name;
+}
+
 string FunctionExpression::ToString() const {
 	if (is_operator) {
 		// built-in operator
@@ -72,6 +92,16 @@ string FunctionExpression::ToString() const {
 			return StringUtil::Format("(%s %s %s)", arguments[0].ToString(), qualified_name.Name().GetIdentifierName(),
 			                          arguments[1].ToString());
 		}
+	}
+	if (RendersAsStructLiteral()) {
+		// HACK: `"" := x` does not parse (empty identifiers are rejected), so use a struct literal; remove once allowed
+		return "{" +
+		       StringUtil::Join(arguments, arguments.size(), ", ",
+		                        [&](const FunctionArgument &child) {
+			                        return SQLString::ToString(child.GetName().GetIdentifierName()) + ": " +
+			                               child.GetExpression().ToString();
+		                        }) +
+		       "}";
 	}
 	// standard function call - render the full qualification, the schema path can be nested (e.g. s1.s2.s3.my_macro)
 	string result = qualified_name.QualificationToString();
@@ -137,7 +167,7 @@ void FunctionExpression::Serialize(Serializer &serializer) const {
 		vector<unique_ptr<ParsedExpression>> children;
 		for (auto &arg : arguments) {
 			auto copy = arg.GetExpression().Copy();
-			copy->SetAlias(arg.GetName());
+			copy->SetAlias(Identifier(arg.GetName().GetSerializedName()));
 			children.push_back(std::move(copy));
 		}
 		serializer.WritePropertyWithDefault<vector<unique_ptr<ParsedExpression>>>(202, "children", children);
@@ -175,8 +205,9 @@ unique_ptr<ParsedExpression> FunctionExpression::Deserialize(Deserializer &deser
 	if (!children.empty()) {
 		result->arguments.reserve(children.size());
 		for (auto &child : children) {
-			auto alias = child->GetAlias();
-			result->arguments.emplace_back(alias, std::move(child));
+			auto name = Identifier::FromSerializedName(child->GetAlias().GetIdentifierName());
+			child->SetAlias(name);
+			result->arguments.emplace_back(std::move(name), std::move(child));
 		}
 
 		// Mark this function expression as a legacy function call, so that the binder can handle it accordingly.
@@ -217,7 +248,7 @@ unique_ptr<ParsedExpression> FunctionExpression::Deserialize(Deserializer &deser
 }
 
 hash_t FunctionArgument::Hash() const {
-	hash_t result = duckdb::Hash<const char *>(name.c_str());
+	hash_t result = CombineHash(duckdb::Hash<const char *>(name.c_str()), duckdb::Hash<bool>(name.IsSet()));
 	if (expression) {
 		result = CombineHash(result, expression->Hash());
 	}

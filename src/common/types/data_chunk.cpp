@@ -212,7 +212,7 @@ void DataChunk::Copy(DataChunk &other, idx_t offset) const {
 		VectorOperations::Copy(data[i], other.data[i], size(), offset, 0);
 		FlatVector::SetSize(other.data[i], target_count);
 	}
-	other.count = optional_idx();
+	other.count = ColumnCount() == 0 ? optional_idx(target_count) : optional_idx();
 }
 
 void DataChunk::Copy(DataChunk &other, const SelectionVector &sel, const idx_t source_count, const idx_t offset) const {
@@ -226,7 +226,7 @@ void DataChunk::Copy(DataChunk &other, const SelectionVector &sel, const idx_t s
 		VectorOperations::Copy(data[i], other.data[i], sel, source_count, offset, 0);
 		FlatVector::SetSize(other.data[i], target_count);
 	}
-	other.count = optional_idx();
+	other.count = ColumnCount() == 0 ? optional_idx(target_count) : optional_idx();
 }
 
 void DataChunk::Split(DataChunk &other, idx_t split_idx) {

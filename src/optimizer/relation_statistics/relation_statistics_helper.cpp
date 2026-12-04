@@ -19,6 +19,17 @@
 
 namespace duckdb {
 
+RelationStats RelationStatisticsHelper::RecursiveReferenceStats(const RelationStats &input, CardinalityValue rows) {
+	RelationStats result;
+	result.cardinality = rows;
+	result.stats_initialized = input.stats_initialized;
+	result.table_name = input.table_name;
+	for (auto &column : input.columns) {
+		result.columns.emplace_back(column.binding, DistinctCount(rows, DistinctCountSource::CARDINALITY), column.name);
+	}
+	return result;
+}
+
 optional<DistinctCount> RelationStatisticsHelper::SelectTotalDomain(const vector<DistinctCount> &domains) {
 	optional<DistinctCount> reliable;
 	optional<DistinctCount> min_max;
@@ -419,6 +430,10 @@ optional<RelationStats> RelationStatisticsHelper::ExtractProjectionStats(Logical
 			result.columns.back().base_stats = child_column->base_stats;
 		}
 		result.columns.back().list_stats = DeriveListStats(expression, child_columns, context);
+		if (child_column && expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF &&
+		    expression.Cast<BoundColumnRefExpression>().Depth() == 0) {
+			result.columns.back().value_bounds = child_column->value_bounds;
+		}
 	}
 	result.Verify(bindings);
 	return result;
@@ -781,6 +796,14 @@ optional<RelationStats> RelationStatisticsHelper::ProjectOutputStats(const Relat
 	if (!stats.stats_initialized) {
 		return {};
 	}
+	return ProjectOutputStats(stats, op.GetColumnBindings());
+}
+
+optional<RelationStats> RelationStatisticsHelper::ProjectOutputStats(const RelationStats &stats,
+                                                                     const vector<ColumnBinding> &bindings) {
+	if (!stats.stats_initialized) {
+		return {};
+	}
 	RelationStats result;
 	result.cardinality = stats.cardinality;
 	result.max_cardinality = stats.max_cardinality;
@@ -788,7 +811,6 @@ optional<RelationStats> RelationStatisticsHelper::ProjectOutputStats(const Relat
 	result.stats_initialized = true;
 	result.table_name = stats.table_name;
 	RelationColumnStatsLookup lookup(stats);
-	auto bindings = op.GetColumnBindings();
 	for (auto &binding : bindings) {
 		auto column = lookup.Find(binding);
 		if (!column) {

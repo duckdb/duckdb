@@ -18,6 +18,7 @@ namespace duckdb {
 
 class RadixHTGlobalSinkState;
 class RadixHTLocalSinkState;
+class Pipeline;
 
 //! How aggregate state spilling and native row combining are allowed to interleave
 enum class SpillPhase {
@@ -43,7 +44,7 @@ public:
 	//! Record local work before memory pressure can move rows out of the HT.
 	void ObserveMaterializedRows(LocalState &state, const GroupedAggregateHashTable &ht);
 	//! Choose a partition count from the local data size and shared combine work.
-	void AdaptToData(const GroupedAggregateHashTable &ht);
+	void AdaptToData(const GroupedAggregateHashTable &ht, optional_ptr<Pipeline> pipeline = nullptr);
 	void SetRadixBits(const idx_t &radix_bits_p);
 	bool SetRadixBitsToExternal();
 	idx_t GetRadixBits() const;
@@ -51,7 +52,8 @@ public:
 
 private:
 	void GrowForSize(idx_t data_size);
-	void GrowForParallelism();
+	void GrowForParallelism(idx_t local_radix_bits, optional_ptr<Pipeline> pipeline);
+	idx_t RadixBitsForWork(double bytes, idx_t radix_bits, idx_t workers) const;
 	idx_t PartitioningBytesPerPartition() const;
 	void SetRadixBitsInternal(idx_t radix_bits_p, bool external);
 	idx_t InitialSinkRadixBits(idx_t num_threads) const;
@@ -89,6 +91,8 @@ private:
 
 	//! Coarse relative cost of hash combining versus copying tuple bytes
 	static constexpr double FINALIZE_TO_COPY_COST_RATIO = 4;
+	//! Limit extrapolation while only a small part of the source has been consumed.
+	static constexpr double MAXIMUM_WORK_ESTIMATE_MULTIPLIER = 16;
 
 	//! Thresholds at which we reduce the sink radix bits
 	//! This needed to reduce cache misses when we have very wide rows

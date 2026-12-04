@@ -83,6 +83,8 @@ public:
 	//! (ListStats), produced by aggregate and scalar statistics callbacks and consumed by
 	//! UNNEST estimation. Shared, treated as immutable: rescaling replaces the pointer.
 	shared_ptr<BaseStatistics> list_stats;
+	//! Immutable source bounds for non-NULL values; these do not describe output nullability.
+	shared_ptr<const BaseStatistics> value_bounds;
 	Identifier name;
 	//! Base column statistics from the scan, used to bound keys derived from this column
 	shared_ptr<BaseStatistics> base_stats;
@@ -113,7 +115,7 @@ public:
 	//! Cumulative estimated fraction of rows retained from the most recent statistics source.
 	//! Aggregation and DISTINCT establish a new source.
 	CardinalityValue row_retention = 1;
-	//! Alternative unique keys from Distinctness, expressed as column indexes in this relation.
+	//! Alternative unique keys from RelationProperties, expressed as column indexes in this relation.
 	vector<vector<idx_t>> unique_keys;
 	bool stats_initialized = false;
 	Identifier table_name;

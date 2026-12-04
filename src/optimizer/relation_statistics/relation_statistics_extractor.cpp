@@ -7,6 +7,11 @@
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/optimizer/join_order/query_graph_manager.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
+#include "duckdb/planner/operator/logical_projection.hpp"
+#include "duckdb/planner/operator/logical_set_operation.hpp"
+#include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/subquery/column_binding_layout.hpp"
+#include "duckdb/common/types/hash.hpp"
 
 namespace duckdb {
 
@@ -23,7 +28,228 @@ RelationStatsExtractor::RelationStatsExtractor(ClientContext &context,
     : context(context), cte_scope(std::move(cte_lookup)), inherited_source_stats(std::move(source_stats)) {
 }
 
+RelationStatsExtractor::RelationStatsExtractor(ClientContext &context, relation_stats_lookup_t lookup_p,
+                                               CTEDefinitionScope::lookup_t cte_lookup,
+                                               optional_ptr<RelationProperties> properties_p)
+    : context(context), cte_scope(std::move(cte_lookup)), lookup(std::move(lookup_p)), properties(properties_p) {
+	D_ASSERT(lookup);
+}
+
+void RelationStatsExtractor::Invalidate(LogicalOperator &op) {
+	cache.erase(op);
+	failed_operators.erase(op);
+	group_estimates.erase(op);
+	union_group_inputs.erase(op);
+	group_input_layouts.Invalidate(op);
+	projection_groups.erase(op);
+	if (properties) {
+		properties->Invalidate(op);
+	}
+}
+
+uint64_t RelationStatsExtractor::GroupHash::operator()(const vector<idx_t> &groups) const {
+	hash_t result = 0;
+	for (auto index : groups) {
+		result = CombineHash(result, Hash<idx_t>(index));
+	}
+	return result;
+}
+
+bool RelationStatsExtractor::CanRefineUnionGroups(LogicalOperator &op) {
+	ScopedCTEDefinitions scope(local_cte_scope, GetCTEScope());
+	vector<reference<LogicalOperator>> path;
+	optional_ptr<LogicalOperator> current = op;
+	bool result = false;
+	while (current) {
+		auto entry = union_group_inputs.emplace(*current, false);
+		if (!entry.second) {
+			result = entry.first->second;
+			break;
+		}
+		path.push_back(*current);
+		if (current->type == LogicalOperatorType::LOGICAL_UNION) {
+			result = true;
+			break;
+		}
+		if (current->type == LogicalOperatorType::LOGICAL_PROJECTION && current->children.size() == 1) {
+			current = *current->children[0];
+		} else if (current->type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE && current->children.size() == 2) {
+			scope.Push(*current);
+			current = *current->children[1];
+		} else if (current->type == LogicalOperatorType::LOGICAL_CTE_REF) {
+			current = GetCTEDefinition(current->Cast<LogicalCTERef>());
+		} else {
+			break;
+		}
+	}
+	for (auto &node : path) {
+		union_group_inputs.at(node) = result;
+	}
+	return result;
+}
+
+bool RelationStatsExtractor::MapProjectionGroups(LogicalOperator &op, vector<idx_t> &groups) {
+	auto entry = projection_groups.find(op);
+	if (entry == projection_groups.end()) {
+		vector<optional_idx> mapping(op.expressions.size());
+		auto layout = group_input_layouts.Get(*op.children[0]);
+		for (idx_t index = 0; index < op.expressions.size(); index++) {
+			mapping[index] = layout->GetDirectColumnPosition(*op.expressions[index]);
+		}
+		entry = projection_groups.emplace(op, std::move(mapping)).first;
+	}
+	vector<idx_t> mapped;
+	for (auto index : groups) {
+		if (index >= entry->second.size() || !entry->second[index].IsValid()) {
+			return false;
+		}
+		mapped.push_back(entry->second[index].GetIndex());
+	}
+	groups = std::move(mapped);
+	return true;
+}
+
+static optional<CardinalityValue> EstimateLeafGroups(const RelationStats &stats, const vector<idx_t> &groups) {
+	auto estimate = MinValue(stats.cardinality, CardinalityValue(1));
+	for (auto index : groups) {
+		if (index >= stats.columns.size()) {
+			return {};
+		}
+		auto domain = stats.columns[index].current_domain.distinct_count;
+		if (domain.IsZero()) {
+			domain = CardinalityValue(1);
+		}
+		if (estimate > stats.cardinality / domain) {
+			return stats.cardinality;
+		}
+		estimate *= domain;
+	}
+	return estimate;
+}
+
+vector<RelationStatsExtractor::group_input_t>
+RelationStatsExtractor::PrepareGroupEstimate(LogicalOperator &op, vector<idx_t> groups, GroupEstimate &estimate) {
+	vector<group_input_t> inputs;
+	estimate.cardinality = CardinalityValue(0);
+	if (op.type == LogicalOperatorType::LOGICAL_PROJECTION && op.children.size() == 1 &&
+	    MapProjectionGroups(op, groups)) {
+		inputs.emplace_back(*op.children[0], std::move(groups));
+	} else if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
+		auto &ref = op.Cast<LogicalCTERef>();
+		auto definition = GetCTEDefinition(ref);
+		if (!definition || group_input_layouts.Get(*definition)->bindings.size() != ref.chunk_types.size()) {
+			estimate.cardinality = {};
+		} else {
+			inputs.emplace_back(*definition, std::move(groups));
+		}
+	} else if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE && op.children.size() == 2) {
+		inputs.emplace_back(*op.children[1], std::move(groups));
+	} else if (op.type == LogicalOperatorType::LOGICAL_UNION) {
+		estimate.has_union = true;
+		for (auto &child : op.children) {
+			if (group_input_layouts.Get(*child)->bindings.size() != op.Cast<LogicalSetOperation>().column_count) {
+				estimate.cardinality = {};
+				inputs.clear();
+				break;
+			}
+			inputs.emplace_back(*child, groups);
+		}
+	} else {
+		auto stats = Extract(op);
+		estimate.cardinality = stats ? EstimateLeafGroups(*stats, groups) : optional<CardinalityValue>();
+	}
+	return inputs;
+}
+
+optional<CardinalityValue> RelationStatsExtractor::EstimateUnionGroups(LogicalOperator &input, vector<idx_t> groups) {
+	if (!CanRefineUnionGroups(input)) {
+		return {};
+	}
+	struct Frame {
+	public:
+		Frame(LogicalOperator &op_p, GroupEstimate &estimate_p, vector<group_input_t> inputs_p,
+		      optional_ptr<LogicalOperator> previous_definition_p)
+		    : op(op_p), estimate(estimate_p), inputs(std::move(inputs_p)), previous_definition(previous_definition_p) {
+		}
+
+	public:
+		//! The cached estimate and the next input that contributes to it.
+		reference<LogicalOperator> op;
+		reference<GroupEstimate> estimate;
+		vector<group_input_t> inputs;
+		idx_t child = 0;
+
+		//! Restore a shadowed local CTE definition when leaving this frame.
+		optional_ptr<LogicalOperator> previous_definition;
+	};
+	auto find_estimate = [&](LogicalOperator &op, vector<idx_t> &keys) -> pair<optional_ptr<GroupEstimate>, bool> {
+		std::sort(keys.begin(), keys.end());
+		keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
+		auto &estimates = group_estimates[op];
+		auto entry = estimates.find(keys);
+		if (entry != estimates.end()) {
+			return {entry->second, false};
+		}
+		// Different projections through shared CTEs can generate exponentially many key sets.
+		if (estimates.size() >= 64) {
+			return {nullptr, false};
+		}
+		return {estimates.emplace(keys, GroupEstimate()).first->second, true};
+	};
+	auto root = find_estimate(input, groups);
+	if (!root.first) {
+		return {};
+	}
+	auto &root_estimate = *root.first;
+	ScopedCTEDefinitions scope(local_cte_scope, GetCTEScope());
+	vector<Frame> stack;
+	auto push_frame = [&](LogicalOperator &op, vector<idx_t> keys, GroupEstimate &estimate) {
+		auto previous = scope.Push(op);
+		auto inputs = PrepareGroupEstimate(op, std::move(keys), estimate);
+		stack.emplace_back(op, estimate, std::move(inputs), previous);
+	};
+	if (root.second) {
+		push_frame(input, std::move(groups), root_estimate);
+	}
+	while (!stack.empty()) {
+		auto &frame = stack.back();
+		auto &estimate = frame.estimate.get();
+		if (!estimate.cardinality || frame.child == frame.inputs.size()) {
+			estimate.state = GroupEstimateState::COMPLETE;
+			scope.Pop(frame.op, frame.previous_definition);
+			stack.pop_back();
+			continue;
+		}
+		auto &child = frame.inputs[frame.child];
+		auto entry = find_estimate(child.first, child.second);
+		if (!entry.first) {
+			estimate.cardinality = {};
+			continue;
+		}
+		auto &child_estimate = *entry.first;
+		if (entry.second) {
+			push_frame(child.first, child.second, child_estimate);
+			continue;
+		}
+		// Recursive definitions do not provide finite per-arm domain evidence.
+		if (child_estimate.state == GroupEstimateState::ACTIVE || !child_estimate.cardinality) {
+			estimate.cardinality = {};
+		} else {
+			estimate.cardinality = *estimate.cardinality + *child_estimate.cardinality;
+			estimate.has_union |= child_estimate.has_union;
+		}
+		frame.child++;
+	}
+	if (root_estimate.state == GroupEstimateState::COMPLETE && root_estimate.has_union) {
+		return root_estimate.cardinality;
+	}
+	return {};
+}
+
 optional_ptr<const RelationStats> RelationStatsExtractor::Extract(LogicalOperator &op) {
+	if (lookup) {
+		return lookup(op);
+	}
 	auto cache_entry = cache.find(op);
 	if (cache_entry != cache.end()) {
 		return cache_entry->second;
@@ -46,6 +272,9 @@ optional_ptr<const RelationStats> RelationStatsExtractor::Extract(LogicalOperato
 }
 
 shared_ptr<const JoinOrderSourceStats> RelationStatsExtractor::GetSourceStats(LogicalOperator &root) {
+	if (lookup) {
+		return nullptr;
+	}
 	if (inherited_source_stats) {
 		return inherited_source_stats;
 	}
@@ -58,6 +287,7 @@ shared_ptr<const JoinOrderSourceStats> RelationStatsExtractor::GetSourceStats(Lo
 }
 
 idx_t RelationStatsExtractor::ExtractedOperatorCount() const {
+	D_ASSERT(!lookup);
 	return extracted_operator_count;
 }
 

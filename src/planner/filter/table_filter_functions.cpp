@@ -10,8 +10,10 @@
 #include "duckdb/planner/filter/table_filter_function_helpers.hpp"
 
 #include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 
 namespace duckdb {
 
@@ -84,6 +86,25 @@ unique_ptr<Expression> CreateOptionalFilterExpression(unique_ptr<Expression> chi
 	auto function = OptionalFilterScalarFun::GetFunction(target_type);
 	auto bind_data = make_uniq<OptionalFilterFunctionData>(std::move(child_expr));
 	return CreateSingleArgumentFunctionExpression(function, target_type, std::move(bind_data));
+}
+
+unique_ptr<Expression> ExpandOptionalFilterExpression(const BoundFunctionExpression &expression) {
+	D_ASSERT(expression.Function().GetName() == OptionalFilterScalarFun::NAME);
+	if (!expression.BindInfo()) {
+		return make_uniq<BoundConstantExpression>(Value::BOOLEAN(true));
+	}
+	auto &data = expression.BindInfo()->Cast<OptionalFilterFunctionData>();
+	auto result = data.child_filter_expr ? data.child_filter_expr->Copy()
+	                                     : make_uniq<BoundConstantExpression>(Value::BOOLEAN(true));
+	ExpressionIterator::VisitExpressionMutable<BoundReferenceExpression>(
+	    result, [&](BoundReferenceExpression &ref, unique_ptr<Expression> &slot) {
+		    if (ref.Index() >= expression.GetChildren().size() ||
+		        ref.GetReturnType() != expression.GetChildren()[ref.Index()]->GetReturnType()) {
+			    throw InternalException("Optional filter reference does not match its input");
+		    }
+		    slot = expression.GetChildren()[ref.Index()]->Copy();
+	    });
+	return result;
 }
 
 unique_ptr<Expression> CreateSelectivityOptionalFilterExpression(unique_ptr<Expression> child_expr,

@@ -3,7 +3,7 @@
 #include "duckdb/common/enums/logical_operator_type.hpp"
 #include "duckdb/common/unique_ptr.hpp"
 #include "duckdb/common/vector.hpp"
-#include "duckdb/optimizer/distinctness.hpp"
+#include "duckdb/optimizer/relation_properties.hpp"
 #include "duckdb/planner/column_binding.hpp"
 #include "duckdb/planner/column_binding_map.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
@@ -200,9 +200,9 @@ bool JoinElimination::TryEliminateJoin(unique_ptr<LogicalOperator> &op) {
 		// and so does a filter on the inner side, pushed into a scan or not: it only removes inner rows.
 		// The plan below this join is not rewritten any more, so the unique sets are inferred on a stable plan
 		column_binding_set_t inner_keys;
-		Distinctness distinctness(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS);
-		is_removable = Distinctness::GetJoinEqualityKeys(join, inner_idx, inner_keys) &&
-		               distinctness.IsDistinctOn(*join.children[inner_idx], inner_keys);
+		RelationProperties properties(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS);
+		is_removable = RelationProperties::GetJoinEqualityKeys(join, inner_idx, inner_keys) &&
+		               properties.IsDistinctOn(*join.children[inner_idx], inner_keys);
 	}
 	if (is_removable) {
 		op = LogicalJoin::PromoteJoinSide(std::move(join.children[outer_idx]), std::move(outer_projection_map));

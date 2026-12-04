@@ -26,6 +26,7 @@ set(TEST_API_OBJECTS
     test_function_signature_variadic.cpp
     test_scalar_function_decimal_return.cpp
     test_aggregate_state_bind_data.cpp
+    test_function_transaction.cpp
     test_config.cpp
     test_context.cpp
     test_shared_transaction.cpp

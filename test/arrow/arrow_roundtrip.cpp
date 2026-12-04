@@ -321,6 +321,8 @@ TEST_CASE("Test arrow NULL value roundtrip", "[arrow]") {
 	TestArrowRoundtrip("SELECT [NULL, NULL]");
 	TestArrowRoundtrip("SELECT {'x': NULL, 'y': NULL}");
 	TestArrowRoundtrip("SELECT [{'x': NULL, 'y': NULL}, {'x': NULL, 'y': NULL}]");
+	// empty member names are kept, only TUPLE members get synthesized names
+	TestArrowRoundtrip("SELECT {'': i} AS s, {'a': i, '': i + 1} AS r FROM range(10) tbl(i)");
 }
 
 TEST_CASE("Test Arrow fixed-size binary format parsing", "[arrow]") {

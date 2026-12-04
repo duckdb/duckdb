@@ -16,6 +16,21 @@
 namespace duckdb {
 class Optimizer;
 class LogicalCTERef;
+class LogicalAggregate;
+class FilterTargetCacheState;
+
+//! Scan-target availability for grouping keys in the current logical plan.
+class JoinFilterTargetCache {
+public:
+	JoinFilterTargetCache();
+	~JoinFilterTargetCache();
+
+	bool HasTargets(LogicalAggregate &aggregate);
+	void Invalidate(const LogicalOperator &op);
+
+private:
+	unique_ptr<FilterTargetCacheState> state;
+};
 
 enum class EqualityPropagation { DISABLED, ENABLED };
 
