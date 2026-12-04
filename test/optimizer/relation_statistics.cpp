@@ -249,6 +249,73 @@ TEST_CASE("An internal single-input filter survives join reconstruction",
 	CHECK(plan->estimated_cardinality == 1);
 }
 
+TEST_CASE("Retained and reconstructed stages agree about duplicate filter occurrences",
+          "[optimizer][relation_statistics][retained_region]") {
+	DuckDB db;
+	Connection connection(db);
+	for (bool reconstruct : {false, true}) {
+		for (bool duplicate : {false, true}) {
+			auto definition = TableIndex(10);
+			auto input = TableIndex(20);
+			auto predicate = BoundComparisonExpression::Create(
+			    ExpressionType::COMPARE_EQUAL,
+			    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(input, ProjectionIndex(0))),
+			    make_uniq<BoundConstantExpression>(Value::INTEGER(42)));
+			unique_ptr<LogicalOperator> left = make_uniq<LogicalCTERef>(
+			    input, definition, vector<LogicalType> {LogicalType::INTEGER}, vector<Identifier> {"k"});
+			if (duplicate) {
+				auto filter = make_uniq<LogicalFilter>(predicate->Copy());
+				filter->children.push_back(std::move(left));
+				left = std::move(filter);
+			}
+			auto filter = make_uniq<LogicalFilter>(std::move(predicate));
+			filter->children.push_back(
+			    make_uniq<LogicalCrossProduct>(std::move(left), CreateProjectedDummy(TableIndex(30), TableIndex(31))));
+			unique_ptr<LogicalOperator> plan = std::move(filter);
+			plan->ResolveOperatorTypes();
+			JoinOrderOptimizer optimizer(*connection.context);
+			optimizer.AddMaterializedCTEStats(
+			    definition, CreateStats({ColumnBinding(definition, ProjectionIndex(0))}, {100}, 1000));
+			QueryGraphManager graph(*connection.context);
+			REQUIRE(graph.Build(optimizer, *plan));
+			CardinalityEstimator estimator(graph.set_manager, graph.GetPredicateModel());
+			auto &root =
+			    graph.set_manager.GetJoinRelation(unordered_set<RelationIndex> {RelationIndex(0), RelationIndex(1)});
+			if (reconstruct) {
+				CostModel cost(estimator);
+				PlanEnumerator enumeration(graph, cost, graph.GetQueryGraphEdges());
+				enumeration.InitLeafPlans();
+				REQUIRE(enumeration.SolveJoinOrder());
+				graph.plans = enumeration.GetPlans();
+				auto result = graph.Reconstruct(std::move(plan), estimator);
+				REQUIRE(result.stats.cardinality == 10);
+				plan = std::move(result.op);
+			} else {
+				estimator.Initialize(graph.relation_manager.GetRelationStats(), graph.GetJoinOperators(),
+				                     graph.relation_manager.GetColumnSources());
+				auto result = graph.ProjectRetainedStats(estimator, root, *plan, PlanEstimateUpdate::UPDATE);
+				REQUIRE(result);
+				REQUIRE(result->cardinality == 10);
+			}
+			vector<reference<LogicalOperator>> pending {*plan};
+			while (!pending.empty()) {
+				auto &op = pending.back().get();
+				pending.pop_back();
+				if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
+					REQUIRE(op.estimated_cardinality == 1000);
+				} else if (op.type == LogicalOperatorType::LOGICAL_FILTER) {
+					REQUIRE(op.estimated_cardinality == 10);
+				} else if (op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT) {
+					REQUIRE(op.estimated_cardinality == (reconstruct || duplicate ? 10 : 1000));
+				}
+				for (auto &child : op.children) {
+					pending.push_back(*child);
+				}
+			}
+		}
+	}
+}
+
 TEST_CASE("A positional filter retains its column when a LEFT input is reordered",
           "[optimizer][relation_statistics][retained_region]") {
 	DuckDB db;
@@ -698,7 +765,6 @@ TEST_CASE("Equivalent inner regions project the same statistics after either spl
 			filter->right_binding = binding;
 			auto &predicate =
 			    model.RegisterPredicate(*filter, JoinPredicateClass::INNER_EQUALITY, bindings[i - 1], binding);
-			predicate.SetEqualityClassIndex(optional_idx(0));
 			group.edges.emplace_back(predicate, RelationIndex(i - 1), RelationIndex(i), bindings[i - 1], binding);
 			filters.push_back(std::move(filter));
 		}
@@ -743,7 +809,6 @@ TEST_CASE("Join source populations survive changes in relation cardinality", "[o
 			filter.left_binding = left;
 			filter.right_binding = right;
 			auto &predicate = model.RegisterPredicate(filter, JoinPredicateClass::INNER_EQUALITY, left, right);
-			predicate.SetEqualityClassIndex(optional_idx(0));
 			JoinEqualityClass group;
 			group.index = 0;
 			group.columns = {left, right};
@@ -804,7 +869,6 @@ TEST_CASE("Synthetic relation rows do not replace a base join domain", "[optimiz
 			filter->right_binding = bindings[i];
 			auto &predicate =
 			    model.RegisterPredicate(*filter, JoinPredicateClass::INNER_EQUALITY, bindings[0], bindings[i]);
-			predicate.SetEqualityClassIndex(optional_idx(0));
 			group.edges.emplace_back(predicate, RelationIndex(0), RelationIndex(i), bindings[0], bindings[i]);
 			filters.push_back(std::move(filter));
 		}
@@ -858,7 +922,6 @@ TEST_CASE("Min-max uplift counts sources and rejects unknown reliable population
 			filter->right_binding = bindings[i];
 			auto &predicate =
 			    model.RegisterPredicate(*filter, JoinPredicateClass::INNER_EQUALITY, bindings[0], bindings[i]);
-			predicate.SetEqualityClassIndex(optional_idx(0));
 			group.edges.emplace_back(predicate, RelationIndex(0), RelationIndex(i), bindings[0], bindings[i]);
 			filters.push_back(std::move(filter));
 		}
@@ -911,7 +974,6 @@ TEST_CASE("Predicate-local fallback domains order competing equality edges", "[o
 					filter->left_binding = left;
 					filter->right_binding = right;
 					auto &predicate = model.RegisterPredicate(*filter, JoinPredicateClass::INNER_EQUALITY, left, right);
-					predicate.SetEqualityClassIndex(optional_idx(class_index));
 					group.columns.insert(left);
 					group.columns.insert(right);
 					group.relations.insert(RelationIndex(0));
@@ -966,7 +1028,6 @@ TEST_CASE("Join cardinality divides large products before converting to double",
 						filter->right_binding = binding;
 						auto &predicate =
 						    model.RegisterPredicate(*filter, JoinPredicateClass::INNER_EQUALITY, previous, binding);
-						predicate.SetEqualityClassIndex(optional_idx(0));
 						group.edges.emplace_back(predicate, RelationIndex(i - 1), RelationIndex(i), previous, binding);
 						filters.push_back(std::move(filter));
 					}
@@ -1029,7 +1090,6 @@ TEST_CASE("Logical cardinalities recover across cached overflowing and underflow
 			filter->left_binding = a;
 			filter->right_binding = b;
 			auto &predicate = model.RegisterPredicate(*filter, JoinPredicateClass::INNER_EQUALITY, a, b);
-			predicate.SetEqualityClassIndex(optional_idx(i));
 			JoinEqualityClass group;
 			group.index = i;
 			group.columns = {a, b};
@@ -1295,7 +1355,6 @@ TEST_CASE("SEMI and ANTI estimator arithmetic preserves fractional inputs and ou
 				JoinPredicateModel model;
 				if (fractional_input) {
 					auto &predicate = model.RegisterPredicate(equality, JoinPredicateClass::INNER_EQUALITY, a, b);
-					predicate.SetEqualityClassIndex(optional_idx(0));
 					JoinEqualityClass group;
 					group.index = 0;
 					group.columns = {a, b};
@@ -1376,7 +1435,6 @@ TEST_CASE("Large LEFT and composite joins retain their cardinality bounds",
 			filter->left_binding = previous;
 			filter->right_binding = binding;
 			auto &predicate = model.RegisterPredicate(*filter, JoinPredicateClass::INNER_EQUALITY, previous, binding);
-			predicate.SetEqualityClassIndex(optional_idx(0));
 			chain.edges.emplace_back(predicate, RelationIndex(i - 1), RelationIndex(i), previous, binding);
 			filters.push_back(std::move(filter));
 			root = &sets.Union(*root, right);
@@ -1400,7 +1458,6 @@ TEST_CASE("Large LEFT and composite joins retain their cardinality bounds",
 			    *filter,
 			    join_type == JoinType::LEFT ? JoinPredicateClass::LEFT_JOIN : JoinPredicateClass::INNER_EQUALITY, a, b);
 			if (join_type == JoinType::INNER) {
-				predicate.SetEqualityClassIndex(optional_idx(key));
 				JoinEqualityClass group;
 				group.index = key;
 				group.columns = {a, b};
@@ -1571,7 +1628,6 @@ TEST_CASE("SEMI boundaries use the same estimate before or after an INNER candid
 	filter.right_binding = z;
 	JoinPredicateModel model;
 	auto &predicate = model.RegisterPredicate(filter, JoinPredicateClass::INNER_EQUALITY, x, z);
-	predicate.SetEqualityClassIndex(optional_idx(0));
 	JoinEqualityClass group;
 	group.index = 0;
 	group.columns = {x, z};
@@ -1675,6 +1731,123 @@ TEST_CASE("Unique LEFT keys preserve fractional points and independent bounds", 
 		REQUIRE(result->cardinality == left_stats.cardinality);
 		REQUIRE(result->max_cardinality == maximum);
 		REQUIRE(result->row_retention == 1);
+	}
+}
+
+TEST_CASE("Stage filters restore complete input evidence without changing canonical caches",
+          "[optimizer][relation_statistics]") {
+	for (bool empty : {false, true}) {
+		JoinRelationSetManager sets;
+		auto &input = sets.GetJoinRelation(RelationIndex(0));
+		auto binding = ColumnBinding(TableIndex(0), ProjectionIndex(0));
+		auto expression =
+		    empty
+		        ? unique_ptr<Expression>(make_uniq<BoundConstantExpression>(Value::BOOLEAN(false)))
+		        : BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL,
+		                                            make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, binding),
+		                                            make_uniq<BoundConstantExpression>(Value::INTEGER(42)));
+		FilterInfo filter(std::move(expression), input, 0);
+		filter.from_logical_filter = true;
+		JoinPredicateModel model;
+		model.RegisterPredicate(filter, JoinPredicateClass::OTHER, {}, {});
+		vector<RelationStats> original {CreateStats({binding}, {100}, 1000)};
+		CardinalityEstimator estimator(sets, model);
+		estimator.Initialize(original);
+		auto canonical = estimator.ProjectStats(input, {binding});
+		REQUIRE(canonical);
+		REQUIRE(canonical->cardinality == (empty ? 0 : 10));
+		auto stage = estimator.ProjectStatsBeforeFilters(input, {binding}, {0}, original, {}, {});
+		REQUIRE(stage);
+		REQUIRE(stage->cardinality == 1000);
+		REQUIRE(stage->max_cardinality == optional_idx(1000));
+		REQUIRE(stage->row_retention == 1);
+		REQUIRE(stage->columns[0].current_domain.distinct_count == 100);
+		REQUIRE_FALSE(stage->columns[0].semi_anti_join_domain_evidence.GetDomainBound().IsValid());
+		auto repeated = estimator.ProjectStatsBeforeFilters(input, {binding}, {}, original, {}, {});
+		REQUIRE(repeated);
+		REQUIRE(repeated->cardinality == canonical->cardinality);
+		REQUIRE(repeated->max_cardinality == canonical->max_cardinality);
+		REQUIRE(repeated->row_retention == canonical->row_retention);
+		REQUIRE(repeated->columns[0].current_domain.distinct_count ==
+		        canonical->columns[0].current_domain.distinct_count);
+	}
+}
+
+TEST_CASE("Deferred equalities cannot retain complete composite key coverage", "[optimizer][relation_statistics]") {
+	JoinRelationSetManager sets;
+	auto &left = sets.GetJoinRelation(RelationIndex(0));
+	auto &right = sets.GetJoinRelation(RelationIndex(1));
+	auto &root = sets.Union(left, right);
+	JoinPredicateModel model;
+	vector<unique_ptr<FilterInfo>> filters;
+	vector<ColumnBinding> left_bindings, right_bindings;
+	for (idx_t column = 0; column < 2; column++) {
+		auto a = ColumnBinding(TableIndex(0), ProjectionIndex(column));
+		auto b = ColumnBinding(TableIndex(1), ProjectionIndex(column));
+		left_bindings.push_back(a);
+		right_bindings.push_back(b);
+		auto filter = make_uniq<FilterInfo>(CreateJoinComparison(a, b, ExpressionType::COMPARE_EQUAL), root, column);
+		filter->SetLeftSet(left);
+		filter->SetRightSet(right);
+		filter->left_binding = a;
+		filter->right_binding = b;
+		model.RegisterPredicate(*filter, JoinPredicateClass::INNER_EQUALITY, a, b);
+		filters.push_back(std::move(filter));
+	}
+	model.BuildEqualityClosure(sets);
+	vector<RelationStats> original {CreateStats(left_bindings, {10, 10}, 1000),
+	                                CreateStats(right_bindings, {10, 10}, 1000)};
+	original[1].unique_keys.push_back({0, 1});
+	for (bool stage_first : {false, true}) {
+		CardinalityEstimator estimator(sets, model);
+		estimator.Initialize(original);
+		if (!stage_first) {
+			REQUIRE(estimator.EstimateCardinality(root) == 1000);
+		}
+		auto stage = estimator.ProjectStatsBeforeFilters(root, {}, {1}, original, {}, {});
+		REQUIRE(stage);
+		REQUIRE(stage->cardinality == 100000);
+		REQUIRE(estimator.EstimateCardinality(root) == 1000);
+	}
+}
+
+TEST_CASE("Stage projection uses the remaining equality components", "[optimizer][relation_statistics]") {
+	JoinRelationSetManager sets;
+	auto &root =
+	    sets.GetJoinRelation(unordered_set<RelationIndex> {RelationIndex(0), RelationIndex(1), RelationIndex(2)});
+	JoinPredicateModel model;
+	vector<unique_ptr<FilterInfo>> filters;
+	vector<RelationStats> original;
+	vector<ColumnBinding> bindings;
+	for (idx_t index = 0; index < 3; index++) {
+		bindings.emplace_back(TableIndex(index), ProjectionIndex(0));
+		original.push_back(CreateStats({bindings.back()}, {index == 2 ? idx_t(10) : idx_t(100)}, 100));
+		if (index == 0) {
+			continue;
+		}
+		auto &left = sets.GetJoinRelation(RelationIndex(index - 1));
+		auto &right = sets.GetJoinRelation(RelationIndex(index));
+		auto filter = make_uniq<FilterInfo>(
+		    CreateJoinComparison(bindings[index - 1], bindings[index], ExpressionType::COMPARE_EQUAL),
+		    sets.Union(left, right), index - 1);
+		filter->SetLeftSet(left);
+		filter->SetRightSet(right);
+		filter->left_binding = bindings[index - 1];
+		filter->right_binding = bindings[index];
+		model.RegisterPredicate(*filter, JoinPredicateClass::INNER_EQUALITY, bindings[index - 1], bindings[index]);
+		filters.push_back(std::move(filter));
+	}
+	model.BuildEqualityClosure(sets);
+	for (bool stage_first : {false, true}) {
+		CardinalityEstimator estimator(sets, model);
+		estimator.Initialize(original);
+		if (!stage_first) {
+			REQUIRE(estimator.ProjectStats(root, bindings)->columns[0].current_domain.distinct_count == 10);
+		}
+		auto stage = estimator.ProjectStatsBeforeFilters(root, bindings, {1}, original, {}, {});
+		REQUIRE(stage);
+		REQUIRE(stage->columns[0].current_domain.distinct_count == 100);
+		REQUIRE(estimator.ProjectStats(root, bindings)->columns[0].current_domain.distinct_count == 10);
 	}
 }
 
@@ -2006,7 +2179,6 @@ TEST_CASE("SEMI and ANTI fallback is independent of positive RHS cardinality", "
 				filter.right_binding = y;
 				JoinPredicateModel model;
 				auto &predicate = model.RegisterPredicate(filter, JoinPredicateClass::INNER_EQUALITY, x, y);
-				predicate.SetEqualityClassIndex(optional_idx(0));
 				JoinEqualityClass group;
 				group.index = 0;
 				group.columns = {x, y};
@@ -2049,7 +2221,6 @@ TEST_CASE("Shared key filters restrict domains only with supported input statist
 				filter.right_binding = b;
 				JoinPredicateModel model;
 				auto &predicate = model.RegisterPredicate(filter, JoinPredicateClass::INNER_EQUALITY, a, b);
-				predicate.SetEqualityClassIndex(optional_idx(0));
 				JoinEqualityClass equality;
 				equality.index = 0;
 				equality.columns = {a, b};

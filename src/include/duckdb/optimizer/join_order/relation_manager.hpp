@@ -35,7 +35,9 @@ struct JoinOrderExtraction {
 	vector<unique_ptr<FilterInfo>> filters;
 	vector<unique_ptr<JoinOrderOperator>> join_operators;
 	//! Original FILTER expressions owned by reconstruction, including duplicate predicates.
-	expression_set_t extracted_filter_expressions;
+	reference_map_t<Expression, idx_t> extracted_filter_expressions;
+	//! Original INNER ON occurrences, including those deduplicated against another occurrence.
+	reference_map_t<LogicalOperator, vector<idx_t>> inner_predicate_occurrences;
 };
 
 //! Represents a single relation and any metadata accompanying that relation

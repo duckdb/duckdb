@@ -63,8 +63,6 @@ public:
 	bool CanBuildSelectivityDomain() const;
 	bool IsResidualFilter() const;
 	bool IsEquivalencePredicate() const;
-	void SetEqualityClassIndex(optional_idx equality_class_index);
-	optional_idx GetEqualityClassIndex() const;
 	void SetCompositeJoinPair(JoinRelationSet &pair);
 	optional_ptr<JoinRelationSet> GetCompositeJoinPair() const;
 
@@ -76,7 +74,6 @@ private:
 	bool is_volatile;
 	ColumnBinding left_equality_binding;
 	ColumnBinding right_equality_binding;
-	optional_idx equality_class_index;
 	optional_ptr<JoinRelationSet> composite_join_pair;
 };
 
@@ -123,33 +120,49 @@ struct RelationPairEqualitySummary {
 	column_binding_set_t second_relation_bindings;
 };
 
+//! Equality components and direct-key coverage for a fixed set of predicates.
+class JoinEqualityClosure {
+public:
+	void Clear();
+	void Build(const vector<reference<JoinPredicate>> &predicates, JoinRelationSetManager &set_manager,
+	           const unordered_set<idx_t> &deferred_filters = {});
+	void AddEqualityClass(JoinEqualityClass equality_class);
+	void AddDirectEqualityPairClass(JoinRelationSet &pair, idx_t equality_class_index, ColumnBinding first_binding,
+	                                ColumnBinding second_binding);
+
+	const vector<JoinEqualityClass> &GetClasses() const;
+	optional_idx GetClassIndex(const JoinPredicate &predicate) const;
+	optional_ptr<const RelationPairEqualitySummary> GetDirectEqualityPair(JoinRelationSet &pair) const;
+	bool HasDirectCompositeEquality(JoinRelationSet &pair) const;
+
+private:
+	vector<JoinEqualityClass> equality_classes;
+	vector<optional_idx> predicate_classes;
+	reference_map_t<JoinRelationSet, RelationPairEqualitySummary> equality_pairs;
+};
+
 class JoinPredicateModel {
 public:
 	void Clear();
+	void BuildEqualityClosure(JoinRelationSetManager &set_manager);
+	const JoinEqualityClosure &GetEqualityClosure() const;
 	JoinPredicate &RegisterPredicate(FilterInfo &filter, JoinPredicateClass predicate_class,
 	                                 ColumnBinding left_equality_binding, ColumnBinding right_equality_binding);
 	void AddEqualityClass(JoinEqualityClass equality_class);
 	void AddDirectEqualityPairClass(JoinRelationSet &pair, idx_t equality_class_index, ColumnBinding first_binding,
 	                                ColumnBinding second_binding);
-	optional_ptr<const RelationPairEqualitySummary> GetDirectEqualityPair(JoinRelationSet &pair) const;
 
 	optional_ptr<const JoinPredicate> GetPredicateByFilterIndex(idx_t filter_index) const;
 	const vector<reference<JoinPredicate>> &GetPredicates() const;
-	const vector<reference<JoinPredicate>> &GetEqualityJoinPredicates() const;
 	const vector<reference<JoinPredicate>> &GetSelectivityPredicates() const;
 	const vector<reference<JoinPredicate>> &GetGraphPredicates() const;
-	const vector<JoinEqualityClass> &GetEqualityClasses() const;
-
-	bool HasDirectCompositeEquality(JoinRelationSet &pair) const;
 
 private:
 	vector<unique_ptr<JoinPredicate>> predicates;
 	vector<reference<JoinPredicate>> all_predicates;
-	vector<reference<JoinPredicate>> equality_join_predicates;
 	vector<reference<JoinPredicate>> selectivity_predicates;
 	vector<reference<JoinPredicate>> graph_predicates;
-	vector<JoinEqualityClass> equality_classes;
-	reference_map_t<JoinRelationSet, RelationPairEqualitySummary> equality_pairs;
+	JoinEqualityClosure equality_closure;
 };
 
 } // namespace duckdb

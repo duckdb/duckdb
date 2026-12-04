@@ -1142,10 +1142,11 @@ JoinOrderExtraction RelationManager::ExtractEdges(LogicalOperator &op,
 		    ColumnBinding(join.mark_index, ProjectionIndex(0)),
 		    ColumnBinding(TableIndex(rhs.index), ProjectionIndex(relations[rhs.index]->stats.columns.size())));
 	}
-	expression_set_t filter_set;
-	// two equal volatile filters are two evaluations, so neither is a duplicate of the other
-	auto is_new_filter = [&](const Expression &expr) {
-		return expr.IsVolatile() || filter_set.insert(expr).second;
+	expression_map_t<idx_t> filter_set;
+	// Two equal volatile filters are two evaluations, so neither is a duplicate of the other.
+	auto get_filter_index = [&](const Expression &expr) {
+		auto index = filters_and_bindings.size();
+		return expr.IsVolatile() ? index : filter_set.emplace(expr, index).first->second;
 	};
 	auto normalize_conditions = [&](LogicalComparisonJoin &join, const column_binding_set_t &semantic_left_bindings,
 	                                const column_binding_set_t &semantic_right_bindings) {
@@ -1314,7 +1315,9 @@ JoinOrderExtraction RelationManager::ExtractEdges(LogicalOperator &op,
 						is_residual = true;
 					}
 
-					if (is_new_filter(*expr)) {
+					auto filter_index = get_filter_index(*expr);
+					result.inner_predicate_occurrences[f_op].push_back(filter_index);
+					if (filter_index == filters_and_bindings.size()) {
 						unordered_set<RelationIndex> bindings;
 						ExtractBindings(*expr, bindings);
 						auto &set = set_manager.GetJoinRelation(bindings);
@@ -1349,8 +1352,9 @@ JoinOrderExtraction RelationManager::ExtractEdges(LogicalOperator &op,
 					continue;
 				}
 				// Keep original ownership separate from normalized, deduplicated statistics predicates.
-				result.extracted_filter_expressions.insert(*expression);
-				if (is_new_filter(*copy)) {
+				auto filter_index = get_filter_index(*copy);
+				result.extracted_filter_expressions.emplace(*expression, filter_index);
+				if (filter_index == filters_and_bindings.size()) {
 					auto &set = set_manager.GetJoinRelation(bindings);
 					auto filter_info = make_uniq<FilterInfo>(std::move(copy), set, filters_and_bindings.size());
 					filter_info->from_logical_filter = true;

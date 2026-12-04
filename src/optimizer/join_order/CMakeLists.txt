@@ -7,6 +7,7 @@ add_library_unity(
   join_relation_set.cpp
   join_node.cpp
   join_order_operator.cpp
+  join_order_reconstruction.cpp
   join_order_optimizer.cpp
   join_order_source_stats.cpp
   cardinality_estimator.cpp

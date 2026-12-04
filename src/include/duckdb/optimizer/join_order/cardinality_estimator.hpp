@@ -35,6 +35,13 @@ public:
 	CardinalityValue EstimateCardinalityForCost(JoinRelationSet &set);
 	//! Project immutable region statistics, independently of the selected physical split.
 	optional<RelationStats> ProjectStats(JoinRelationSet &set, const vector<ColumnBinding> &bindings);
+	//! Estimate one selected stage from original inputs, before the listed filters execute.
+	//! Expressions and original operator conditions must remain alive for this call.
+	optional<RelationStats> ProjectStatsBeforeFilters(JoinRelationSet &set, const vector<ColumnBinding> &bindings,
+	                                                  const unordered_set<idx_t> &deferred,
+	                                                  const vector<RelationStats> &relations,
+	                                                  const vector<unique_ptr<JoinOrderOperator>> &operators,
+	                                                  const join_column_sources_t &sources);
 
 private:
 	//! The canonical, fully conditioned evaluation used by enumeration and statistics projection.

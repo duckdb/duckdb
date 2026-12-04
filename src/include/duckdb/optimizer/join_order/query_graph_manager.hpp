@@ -88,17 +88,27 @@ private:
 	void ClearExtractedExpressions();
 	vector<reference<FilterInfo>> GetPendingFilters(JoinRelationSet &root) const;
 	RelationStats ApplyAncestorStats(const vector<reference<LogicalOperator>> &ancestors, RelationStats stats,
-	                                 PlanEstimateUpdate update_estimates);
+	                                 PlanEstimateUpdate update_estimates,
+	                                 optional_ptr<LogicalOperator> through = nullptr);
+	void UpdateRetainedEstimates(CardinalityEstimator &estimator, LogicalOperator &plan,
+	                             const vector<reference<LogicalOperator>> &ancestors);
+	optional<RelationStats> ProjectStageStats(CardinalityEstimator &estimator, JoinRelationSet &set,
+	                                          const vector<ColumnBinding> &bindings,
+	                                          const unordered_set<idx_t> &deferred,
+	                                          const vector<RelationStats> &original_inputs);
+	bool NormalizeStatsBindings(const vector<ColumnBinding> &bindings, vector<ColumnBinding> &normalized) const;
+	static void RestoreStatsBindings(optional<RelationStats> &stats, const vector<ColumnBinding> &bindings);
 	idx_t FindGraphComponent(RelationIndex relation);
 	idx_t GetGraphComponent(RelationIndex relation) const;
 	void ConnectGraphComponents(const JoinRelationSet &left, const JoinRelationSet &right);
 
-	GenerateJoinRelation GenerateJoins(vector<unique_ptr<LogicalOperator>> &extracted_relations, JoinRelationSet &set,
-	                                   CardinalityEstimator &estimator,
-	                                   const vector<reference<FilterInfo>> &pending_filters);
-	GenerateJoinRelation ReconstructJoinNode(DPJoinNode &node, vector<unique_ptr<LogicalOperator>> &extracted_relations,
-	                                         vector<GenerateJoinRelation> &children, CardinalityEstimator &estimator,
-	                                         const vector<reference<FilterInfo>> &pending_filters);
+	struct JoinReconstructionStep;
+	vector<JoinReconstructionStep> PlanReconstruction(JoinRelationSet &set, CardinalityEstimator &estimator);
+	GenerateJoinRelation GenerateJoins(vector<unique_ptr<LogicalOperator>> &extracted_relations,
+	                                   vector<JoinReconstructionStep> &steps, CardinalityEstimator &estimator);
+	GenerateJoinRelation ReconstructJoinNode(JoinReconstructionStep &step,
+	                                         vector<unique_ptr<LogicalOperator>> &extracted_relations,
+	                                         vector<GenerateJoinRelation> &children, CardinalityEstimator &estimator);
 
 public:
 	ClientContext &context;
@@ -115,7 +125,8 @@ private:
 	//! Filter information including the column_bindings that join filters
 	//! used by the cardinality estimator to estimate distinct counts
 	vector<unique_ptr<FilterInfo>> filters_and_bindings;
-	expression_set_t extracted_filter_expressions;
+	reference_map_t<Expression, idx_t> extracted_filter_expressions;
+	reference_map_t<LogicalOperator, vector<idx_t>> inner_predicate_occurrences;
 	vector<unique_ptr<JoinOrderOperator>> join_operators;
 	//! Only these operator occurrences can restrict a candidate join.
 	vector<reference<const JoinOrderOperator>> candidate_constraints;
