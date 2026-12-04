@@ -116,6 +116,7 @@ TEST_CASE("Test RowGroupCollection::ScanRange merges updates across vectors with
 	REQUIRE(rows_con2[11].str == Value("committed_long_string_2051"));
 	REQUIRE(StructValue::GetChildren(rows_con2[11].st)[0] == Value::INTEGER(2051));
 
+#ifndef DUCKDB_CRASH_ON_ASSERT
 	// Reject virtual columns
 	auto &context = *con2.context;
 	auto &table = Catalog::GetEntry<TableCatalogEntry>(context, QualifiedName(INVALID_CATALOG, DEFAULT_SCHEMA, "t"))
@@ -132,6 +133,7 @@ TEST_CASE("Test RowGroupCollection::ScanRange merges updates across vectors with
 	REQUIRE_THROWS_WITH(table.GetStorage().GetRowGroupCollection()->ScanRange(db_context, TransactionData(transaction),
 	                                                                          10000, 1, id_col, [](DataChunk &) {}),
 	                    Catch::Contains("out of range"));
+#endif
 
 	REQUIRE_NO_FAIL(con2.Query("ROLLBACK"));
 	REQUIRE_NO_FAIL(con1.Query("ROLLBACK"));
