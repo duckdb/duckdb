@@ -137,13 +137,16 @@ public:
 	//! Number of files tracked in the ObjectCache, exposed for testing.
 	idx_t GetCachedFileCount() const;
 
+	enum class BlockLookup { CREATE_MISSING, EXISTING_ONLY };
 	//! Get the blocks covering [location, location + nr_bytes), creating empty blocks for the missing bytes.
+	//! EXISTING_ONLY returns empty on a gap or busy map and does not change the cache. Blocks still need pinning.
 	//! Within absorb_ranges, every smaller cached block is re-fetched with the gaps around it
 	//! when that saves a request; elsewhere only blocks below an eighth of max_block_size are
 	//! The missing bytes are fetched in blocks of up to split_block_size, a multiple of max_block_size.
 	vector<shared_ptr<CacheBlock>> AcquireBlocks(CachedFile &cached_file, idx_t location, idx_t nr_bytes,
 	                                             idx_t max_block_size, idx_t split_block_size,
-	                                             optional_ptr<const vector<FileRange>> absorb_ranges = nullptr);
+	                                             optional_ptr<const vector<FileRange>> absorb_ranges = nullptr,
+	                                             BlockLookup lookup = BlockLookup::CREATE_MISSING);
 	//! Drop all blocks of a file, e.g. because the file changed. Readers keep the blocks they hold.
 	void DropBlocks(CachedFile &cached_file);
 	idx_t GetContentGeneration(CachedFile &cached_file);
