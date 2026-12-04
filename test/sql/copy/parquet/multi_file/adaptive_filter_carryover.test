@@ -142,9 +142,10 @@ WHERE event = 'INIT' AND file_path LIKE '%ord_cab.parquet' ORDER BY timestamp LI
 ----
 SEEDED
 
-# File 2's seeded ordering matches file 1's latest ordering by column identity
+# File 2 is seeded with file 1's filters by column identity; the order itself can
+# still change after file 1's last logged INIT, so compare the filter sets
 query I
-SELECT first.columns = second.columns FROM
+SELECT list_sort(first.columns::INTEGER[]) = list_sort(second.columns::INTEGER[]) FROM
     (SELECT info['columns'] AS columns, timestamp FROM duckdb_logs_parsed('AdaptiveFilter')
      WHERE event = 'INIT' AND file_path LIKE '%ord_abc.parquet'
      ORDER BY timestamp DESC LIMIT 1) AS first,
