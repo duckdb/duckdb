@@ -6,9 +6,11 @@
 #include "duckdb/common/vector_operations/string_comparison.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/common/vector_operations/selection_helpers.hpp"
+#include "duckdb/common/vector_operations/bitmap_comparison.hpp"
 #include "duckdb/common/vector/constant_vector.hpp"
 #include "duckdb/common/vector/dictionary_vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/common/vector/for_vector.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
@@ -31,6 +33,15 @@ public:
 		memset(matches.get(), 0, count * sizeof(bool));
 		for (idx_t i = 0; i < selected_count; i++) {
 			matches[selected.get_index(i)] = true;
+		}
+		// a few codes on one side of the mask make compares over the codes cheaper than a lookup per row
+		few_codes_match = match_count * 2 <= count;
+		if (MinValue(match_count, count - match_count) <= FEW_CODES) {
+			for (idx_t i = 0; i < count; i++) {
+				if (matches[i] == few_codes_match) {
+					few_codes.push_back(UnsafeNumericCast<sel_t>(i));
+				}
+			}
 		}
 	}
 
@@ -61,15 +72,17 @@ protected:
 			result.Initialize(count);
 		}
 		idx_t accepted = 0;
-		if (!sel.IsSet()) {
-			accepted = SelectionVector::SelectFromBoolean(matches.get(), &values, count,
-			                                              array_ptr<sel_t>(result.data(), result.Capacity()));
-		} else {
+		if (sel.IsSet()) {
 			for (idx_t i = 0; i < count; i++) {
 				const auto row = sel.get_index(i);
 				result.set_index(accepted, row);
 				accepted += matches[values.get_index(row)];
 			}
+		} else if (few_codes.empty() || !values.IsSet()) {
+			accepted = SelectionVector::SelectFromBoolean(matches.get(), &values, count,
+			                                              array_ptr<sel_t>(result.data(), result.Capacity()));
+		} else {
+			accepted = FilterFewCodes(values.data(), count);
 		}
 		if (accepted != count) {
 			// Transfer ownership so later filters cannot overwrite a retained selection.
@@ -83,11 +96,40 @@ protected:
 		FilterInternal(values, sel, count);
 	}
 
+	//! Every row's code compared against the few codes: a bitmap, emitted like a comparison filter's
+	idx_t FilterFewCodes(const sel_t *codes, idx_t count) {
+		D_ASSERT(count <= SelectionResult::MAX_SPAN);
+		validity_t bitmap[SelectionResult::WORDS];
+		validity_t other[SelectionResult::WORDS];
+		// matching codes are ORed into an empty bitmap, non-matching ones ANDead out of a full one
+		const idx_t words = ValidityMask::EntryCount(count);
+		memset(bitmap, few_codes_match ? 0 : 0xff, words * sizeof(validity_t));
+		if (!few_codes_match && count % 64) {
+			bitmap[words - 1] &= (validity_t(1) << (count % 64)) - 1;
+		}
+		idx_t selected = few_codes_match ? 0 : count;
+		for (auto code : few_codes) {
+			if (few_codes_match) {
+				CompareToBitmap<sel_t, Equals>(codes, code, count, other);
+				selected = SelectionResult::Combine<true>(other, count, bitmap);
+			} else {
+				CompareToBitmap<sel_t, NotEquals>(codes, code, count, other);
+				selected = SelectionResult::Combine<false>(other, count, bitmap);
+			}
+		}
+		return SelectionVector::SelectFromBitmap(bitmap, count, selected,
+		                                         array_ptr<sel_t>(result.data(), result.Capacity()));
+	}
+
 private:
+	static constexpr idx_t FEW_CODES = 4;
 	unsafe_unique_array<bool> matches;
 	idx_t match_count;
 	idx_t value_count;
 	SelectionVector result;
+	//! The matching codes (or, when few_codes_match is false, the non-matching ones) when there are at most FEW_CODES
+	vector<sel_t> few_codes;
+	bool few_codes_match;
 };
 
 static unique_ptr<TableFilterCache> CreateBooleanCache(ExpressionFilterExecutor &executor, Vector &values,
@@ -239,6 +281,45 @@ ExpressionFilterState::ExpressionFilterState(Context &context, const Expression 
 ExpressionFilterState::~ExpressionFilterState() {
 }
 
+//! A bitmap when comparing all span rows beats selecting the count rows one by one. An index selection is never
+//! converted back: the bitmap starts from the identity and is carried from there.
+idx_t ExpressionFilterExecutor::FilterResult(SelectionResult &result, Vector &vector, idx_t scan_count,
+                                             idx_t &approved_tuple_count) {
+	if (result.AcceptsBitmap() && approved_tuple_count > 0 && scan_count <= SelectionResult::MAX_SPAN &&
+	    DenseAutoVecPaysOff(approved_tuple_count, scan_count, BitmapLaneWidth(vector))) {
+		validity_t bitmap[SelectionResult::WORDS];
+		if (TryFilterBitmap(vector, scan_count, bitmap)) {
+			approved_tuple_count = result.Apply(bitmap, approved_tuple_count, scan_count);
+			return approved_tuple_count;
+		}
+	}
+	return FilterSelection(result.Flattened(approved_tuple_count), vector, scan_count, approved_tuple_count);
+}
+
+idx_t ExpressionFilterState::FilterFast(SelectionVector &sel, Vector &vector, idx_t scan_count,
+                                        idx_t &approved_tuple_count) {
+	selection.Initialize(sel);
+	fast_executor->FilterResult(selection, vector, scan_count, approved_tuple_count);
+	sel.Initialize(selection.Flattened(approved_tuple_count));
+	return approved_tuple_count;
+}
+
+//! AND (or OR) the bitmaps of every child over the first span rows
+template <bool IS_OR, class CHILD>
+static bool TryFilterChildrenBitmap(vector<unique_ptr<CHILD>> &children, Vector &vector, idx_t span,
+                                    validity_t *bitmap) {
+	validity_t child_bitmap[SelectionResult::WORDS];
+	for (idx_t i = 0; i < children.size(); i++) {
+		if (!children[i]->TryFilterBitmap(vector, span, i == 0 ? bitmap : child_bitmap)) {
+			return false;
+		}
+		if (i > 0) {
+			SelectionResult::Combine<IS_OR>(child_bitmap, span, bitmap);
+		}
+	}
+	return true;
+}
+
 bool ExpressionFilterState::TryFilterDictionary(SelectionVector &sel, Vector &vector, idx_t &approved_tuple_count) {
 	static constexpr idx_t MAX_DICTIONARY_SIZE_THRESHOLD = 20000;
 	if (!can_cache || vector.GetVectorType() != VectorType::DICTIONARY_VECTOR) {
@@ -308,6 +389,16 @@ public:
 		});
 		return approved_tuple_count;
 	}
+	idx_t FilterResult(SelectionResult &result, Vector &vector, idx_t scan_count,
+	                   idx_t &approved_tuple_count) override {
+		FilterConjunction(adaptive_filter, children, approved_tuple_count, [&](ExpressionFilterExecutor &child) {
+			child.FilterResult(result, vector, scan_count, approved_tuple_count);
+		});
+		return approved_tuple_count;
+	}
+	bool TryFilterBitmap(Vector &vector, idx_t span, validity_t *bitmap) override {
+		return TryFilterChildrenBitmap<false>(children, vector, span, bitmap);
+	}
 
 private:
 	vector<unique_ptr<ExpressionFilterExecutor>> children;
@@ -333,6 +424,14 @@ public:
 	explicit ConjunctionOrFilterExecutor(vector<unique_ptr<ExpressionFilterExecutor>> children_p)
 	    : children(std::move(children_p)), input_sel(STANDARD_VECTOR_SIZE), child_input(STANDARD_VECTOR_SIZE),
 	      result_sel(STANDARD_VECTOR_SIZE), merge_sel(STANDARD_VECTOR_SIZE) {
+	}
+
+	//! The children compare at their own widths; the union costs a word per 64 rows
+	idx_t BitmapLaneWidth(const Vector &vector) const override {
+		return sizeof(int64_t);
+	}
+	bool TryFilterBitmap(Vector &vector, idx_t span, validity_t *bitmap) override {
+		return TryFilterChildrenBitmap<true>(children, vector, span, bitmap);
 	}
 
 	idx_t FilterSelection(SelectionVector &sel, Vector &vector, idx_t scan_count,
@@ -406,7 +505,40 @@ public:
 		return CreateBooleanCache(*this, values, count);
 	}
 	ComparisonFilterExecutor(ExpressionType comparison_type_p, Value constant_p)
-	    : comparison_type(comparison_type_p), constant(std::move(constant_p)) {
+	    : comparison_type(comparison_type_p), constant(std::move(constant_p)),
+	      bitmap_width(BitmapComparisonWidth(constant.type().InternalType())) {
+		if (bitmap_width && !constant.IsNull() && TypeIsInteger(constant.type().InternalType())) {
+			const auto value = IntegralValue::Get(constant);
+			has_stored_constant = value.upper >= 0;
+			stored_constant = value.upper > 0 ? NumericLimits<uint64_t>::Maximum() : value.lower;
+		}
+	}
+
+	idx_t BitmapLaneWidth(const Vector &vector) const override {
+		return ForVector::IsFor(vector) ? ForVector::StoredWidth(vector) : bitmap_width;
+	}
+	bool TryFilterBitmap(Vector &vector, idx_t span, validity_t *bitmap) override {
+		if (!bitmap_width || constant.IsNull() || span > SelectionResult::MAX_SPAN) {
+			return false;
+		}
+		uint64_t stored = stored_constant;
+		if (has_stored_constant && ForVector::IsFor(vector) && ForVector::TryStoredConstant(vector, stored)) {
+			// compare the narrow payload in its stored domain
+			ForVector::DispatchStored(ForVector::StoredType(vector), [&](auto s) {
+				using S = decltype(s);
+				CompareStored<S>(reinterpret_cast<const S *>(FlatVector::GetDataUnsafe(vector)), static_cast<S>(stored),
+				                 span, bitmap);
+			});
+		} else if (vector.GetVectorType() == VectorType::FLAT_VECTOR) {
+			CompareFlat(FlatVector::GetData(vector), span, bitmap);
+		} else {
+			return false;
+		}
+		auto &validity = FlatVector::Validity(vector);
+		if (validity.CanHaveNull()) {
+			SelectionResult::Combine<false>(validity.GetData(), span, bitmap);
+		}
+		return true;
 	}
 
 	idx_t FilterSelection(SelectionVector &sel, Vector &vector, idx_t scan_count,
@@ -417,12 +549,19 @@ public:
 		}
 		PrepareCapacity(approved_tuple_count);
 		const auto before_count = approved_tuple_count;
+		auto &current_sel = sel.IsSet() ? sel : *FlatVector::IncrementalSelectionVector();
+		uint64_t stored = stored_constant;
+		UnifiedVectorFormat vdata;
 		if (constant.IsNull()) {
 			approved_tuple_count = 0;
+		} else if (has_stored_constant && ForVector::IsFor(vector) && ForVector::TryStoredConstant(vector, stored)) {
+			// compare the narrow payload in its stored domain
+			ForVector::TryToUnifiedFormat(vector, vdata);
+			approved_tuple_count = ForVector::DispatchStored(vdata.physical_type, [&](auto s) {
+				return SelectStored(vdata, current_sel, approved_tuple_count, static_cast<decltype(s)>(stored));
+			});
 		} else {
-			UnifiedVectorFormat vdata;
 			vector.ToUnifiedFormat(vdata);
-			auto &current_sel = sel.IsSet() ? sel : *FlatVector::IncrementalSelectionVector();
 			approved_tuple_count = Select(vdata, current_sel, approved_tuple_count);
 		}
 		if (approved_tuple_count != before_count) {
@@ -432,10 +571,101 @@ public:
 	}
 
 private:
-	template <class T, class OP>
+	//! Lane width of the types the bitmap comparison handles, 0 for the others
+	static idx_t BitmapComparisonWidth(PhysicalType type) {
+		const bool numeric = type == PhysicalType::FLOAT || type == PhysicalType::DOUBLE ||
+		                     (TypeIsInteger(type) && GetTypeIdSize(type) <= sizeof(int64_t));
+		return numeric ? GetTypeIdSize(type) : 0;
+	}
+
+	//! Call fun with a zero of the C++ type of the constant
+	template <class FUNC>
+	auto DispatchType(FUNC fun) {
+		switch (constant.type().InternalType()) {
+		case PhysicalType::BOOL:
+			return fun(bool());
+		case PhysicalType::INT8:
+			return fun(int8_t());
+		case PhysicalType::INT16:
+			return fun(int16_t());
+		case PhysicalType::INT32:
+			return fun(int32_t());
+		case PhysicalType::INT64:
+			return fun(int64_t());
+		case PhysicalType::INT128:
+			return fun(hugeint_t());
+		case PhysicalType::UINT8:
+			return fun(uint8_t());
+		case PhysicalType::UINT16:
+			return fun(uint16_t());
+		case PhysicalType::UINT32:
+			return fun(uint32_t());
+		case PhysicalType::UINT64:
+			return fun(uint64_t());
+		case PhysicalType::UINT128:
+			return fun(uhugeint_t());
+		case PhysicalType::FLOAT:
+			return fun(float());
+		case PhysicalType::DOUBLE:
+			return fun(double());
+		case PhysicalType::INTERVAL:
+			return fun(interval_t());
+		case PhysicalType::VARCHAR:
+			return fun(string_t());
+		default:
+			InternalException::Throw("Unsupported physical type for comparison filter executor");
+		}
+	}
+
+	//! Call fun with the comparison operator
+	template <class FUNC>
+	auto DispatchComparison(FUNC fun) {
+		switch (comparison_type) {
+		case ExpressionType::COMPARE_EQUAL:
+			return fun(Equals());
+		case ExpressionType::COMPARE_NOTEQUAL:
+			return fun(NotEquals());
+		case ExpressionType::COMPARE_GREATERTHAN:
+			return fun(GreaterThan());
+		case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
+			return fun(GreaterThanEquals());
+		case ExpressionType::COMPARE_LESSTHAN:
+			return fun(LessThan());
+		case ExpressionType::COMPARE_LESSTHANOREQUALTO:
+			return fun(LessThanEquals());
+		default:
+			InternalException::Throw("Unsupported comparison type for comparison filter executor");
+		}
+	}
+
+	//! Compare a narrow payload against the constant in its stored domain
+	template <class S>
+	void CompareStored(const S *data, S predicate, idx_t span, validity_t *bitmap) {
+		DispatchComparison([&](auto op) { CompareToBitmap<S, decltype(op)>(data, predicate, span, bitmap); });
+	}
+	template <class S>
+	idx_t SelectStored(const UnifiedVectorFormat &vdata, const SelectionVector &sel, idx_t approved_tuple_count,
+	                   S predicate) {
+		return DispatchComparison(
+		    [&](auto op) { return SelectOperation<S, decltype(op)>(vdata, sel, approved_tuple_count, predicate); });
+	}
+
+	void CompareFlat(const_data_ptr_t data, idx_t span, validity_t *bitmap) {
+		DispatchType([&](auto t) {
+			using T = decltype(t);
+			if constexpr (std::is_arithmetic<T>::value && !std::is_same<T, bool>::value) {
+				DispatchComparison([&](auto op) {
+					CompareToBitmap<T, decltype(op)>(reinterpret_cast<const T *>(data), constant.GetValueUnsafe<T>(),
+					                                 span, bitmap);
+				});
+			}
+		});
+	}
+
+	//! Inlined string equality stages booleans in batches; the fixed-width types compare into a bitmap instead
+	template <class OP>
 	static constexpr bool UseSelectionBatch() {
-		return UseBooleanSelectionBatch<T>() || std::is_same_v<OP, InlinedStringEquals> ||
-		       std::is_same_v<OP, InlinedStringNotEquals>;
+		return std::is_same_v<OP, InlinedStringEquals> || std::is_same_v<OP, InlinedStringNotEquals>;
 	}
 
 	template <class T, class OP, bool CAN_HAVE_NULL>
@@ -445,7 +675,7 @@ private:
 		auto &mask = vdata.validity;
 		idx_t result_count = 0;
 		idx_t i = 0;
-		if constexpr (UseSelectionBatch<T, OP>() && !CAN_HAVE_NULL) {
+		if constexpr (UseSelectionBatch<OP>() && !CAN_HAVE_NULL) {
 			if (!sel.IsSet() && !vdata.sel->IsSet()) {
 				array_ptr<sel_t> output(result_sel.data(), result_sel.Capacity());
 				for (; i + 64 <= approved_tuple_count; i += 64) {
@@ -470,12 +700,17 @@ private:
 	}
 
 	template <class T, class OP>
-	idx_t SelectOperation(const UnifiedVectorFormat &vdata, const SelectionVector &sel, idx_t approved_tuple_count) {
-		auto predicate = constant.GetValueUnsafe<T>();
+	idx_t SelectOperation(const UnifiedVectorFormat &vdata, const SelectionVector &sel, idx_t approved_tuple_count,
+	                      T predicate) {
 		if (vdata.validity.CannotHaveNull()) {
 			return TemplatedSelect<T, OP, false>(vdata, predicate, sel, approved_tuple_count);
 		}
 		return TemplatedSelect<T, OP, true>(vdata, predicate, sel, approved_tuple_count);
+	}
+
+	template <class T, class OP>
+	idx_t SelectOperation(const UnifiedVectorFormat &vdata, const SelectionVector &sel, idx_t approved_tuple_count) {
+		return SelectOperation<T, OP>(vdata, sel, approved_tuple_count, constant.GetValueUnsafe<T>());
 	}
 
 	template <class T, class OP>
@@ -502,59 +737,18 @@ private:
 
 	template <class T>
 	idx_t SelectTyped(const UnifiedVectorFormat &vdata, const SelectionVector &sel, idx_t approved_tuple_count) {
-		switch (comparison_type) {
-		case ExpressionType::COMPARE_EQUAL:
-			return SelectEquality<T, Equals>(vdata, sel, approved_tuple_count);
-		case ExpressionType::COMPARE_NOTEQUAL:
-			return SelectEquality<T, NotEquals>(vdata, sel, approved_tuple_count);
-		case ExpressionType::COMPARE_GREATERTHAN:
-			return SelectOrdering<T, GreaterThan>(vdata, sel, approved_tuple_count);
-		case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
-			return SelectOrdering<T, GreaterThanEquals>(vdata, sel, approved_tuple_count);
-		case ExpressionType::COMPARE_LESSTHAN:
-			return SelectOrdering<T, LessThan>(vdata, sel, approved_tuple_count);
-		case ExpressionType::COMPARE_LESSTHANOREQUALTO:
-			return SelectOrdering<T, LessThanEquals>(vdata, sel, approved_tuple_count);
-		default:
-			InternalException::Throw("Unsupported comparison type for comparison filter executor");
-		}
+		return DispatchComparison([&](auto op) {
+			using OP = decltype(op);
+			if constexpr (std::is_same<OP, Equals>::value || std::is_same<OP, NotEquals>::value) {
+				return SelectEquality<T, OP>(vdata, sel, approved_tuple_count);
+			} else {
+				return SelectOrdering<T, OP>(vdata, sel, approved_tuple_count);
+			}
+		});
 	}
 
 	idx_t Select(const UnifiedVectorFormat &vdata, const SelectionVector &sel, idx_t approved_tuple_count) {
-		switch (constant.type().InternalType()) {
-		case PhysicalType::BOOL:
-			return SelectTyped<bool>(vdata, sel, approved_tuple_count);
-		case PhysicalType::INT8:
-			return SelectTyped<int8_t>(vdata, sel, approved_tuple_count);
-		case PhysicalType::INT16:
-			return SelectTyped<int16_t>(vdata, sel, approved_tuple_count);
-		case PhysicalType::INT32:
-			return SelectTyped<int32_t>(vdata, sel, approved_tuple_count);
-		case PhysicalType::INT64:
-			return SelectTyped<int64_t>(vdata, sel, approved_tuple_count);
-		case PhysicalType::INT128:
-			return SelectTyped<hugeint_t>(vdata, sel, approved_tuple_count);
-		case PhysicalType::UINT8:
-			return SelectTyped<uint8_t>(vdata, sel, approved_tuple_count);
-		case PhysicalType::UINT16:
-			return SelectTyped<uint16_t>(vdata, sel, approved_tuple_count);
-		case PhysicalType::UINT32:
-			return SelectTyped<uint32_t>(vdata, sel, approved_tuple_count);
-		case PhysicalType::UINT64:
-			return SelectTyped<uint64_t>(vdata, sel, approved_tuple_count);
-		case PhysicalType::UINT128:
-			return SelectTyped<uhugeint_t>(vdata, sel, approved_tuple_count);
-		case PhysicalType::FLOAT:
-			return SelectTyped<float>(vdata, sel, approved_tuple_count);
-		case PhysicalType::DOUBLE:
-			return SelectTyped<double>(vdata, sel, approved_tuple_count);
-		case PhysicalType::INTERVAL:
-			return SelectTyped<interval_t>(vdata, sel, approved_tuple_count);
-		case PhysicalType::VARCHAR:
-			return SelectTyped<string_t>(vdata, sel, approved_tuple_count);
-		default:
-			InternalException::Throw("Unsupported physical type for comparison filter executor");
-		}
+		return DispatchType([&](auto t) { return SelectTyped<decltype(t)>(vdata, sel, approved_tuple_count); });
 	}
 
 	void PrepareCapacity(idx_t count) {
@@ -569,6 +763,10 @@ private:
 	Value constant;
 	SelectionVector result_sel;
 	idx_t current_capacity = 0;
+	idx_t bitmap_width;
+	//! The constant as an unsigned stored value, absent for non-integers and for negatives (below every stored value)
+	uint64_t stored_constant = 0;
+	bool has_stored_constant = false;
 };
 
 class InFilterExecutor final : public ExpressionFilterExecutor {
@@ -585,6 +783,12 @@ public:
 	idx_t FilterSelection(SelectionVector &sel, Vector &vector, idx_t scan_count,
 	                      idx_t &approved_tuple_count) override {
 		return executor.FilterSelection(sel, vector, scan_count, approved_tuple_count);
+	}
+	idx_t BitmapLaneWidth(const Vector &vector) const override {
+		return executor.BitmapLaneWidth(vector);
+	}
+	bool TryFilterBitmap(Vector &vector, idx_t span, validity_t *bitmap) override {
+		return executor.TryFilterBitmap(vector, span, bitmap);
 	}
 
 private:
@@ -618,6 +822,23 @@ public:
 
 	idx_t FilterSelection(SelectionVector &sel, Vector &vector, idx_t scan_count,
 	                      idx_t &approved_tuple_count) override {
+		return Filter(
+		    sel.IsSet(), approved_tuple_count,
+		    [&]() { child->FilterSelection(sel, vector, scan_count, approved_tuple_count); },
+		    [&]() { sel = SelectionVector(); });
+	}
+	idx_t FilterResult(SelectionResult &result, Vector &vector, idx_t scan_count,
+	                   idx_t &approved_tuple_count) override {
+		return Filter(
+		    result.IsSet(), approved_tuple_count,
+		    [&]() { child->FilterResult(result, vector, scan_count, approved_tuple_count); },
+		    [&]() { result.Reset(); });
+	}
+
+private:
+	//! Run the child, dropping its selection when it does not filter enough to be worth keeping
+	template <class FILTER, class RESET>
+	idx_t Filter(bool had_selection, idx_t &approved_tuple_count, FILTER filter, RESET reset) {
 		if (approved_tuple_count == 0) {
 			return 0;
 		}
@@ -629,17 +850,15 @@ public:
 			return approved_tuple_count;
 		}
 		const auto before_count = approved_tuple_count;
-		const auto had_selection = sel.IsSet();
-		child->FilterSelection(sel, vector, scan_count, approved_tuple_count);
+		filter();
 		stats.Update(approved_tuple_count, before_count);
 		if (!had_selection && !KeepOptionalSelection(stats, approved_tuple_count, before_count)) {
-			sel = SelectionVector();
+			reset();
 			approved_tuple_count = before_count;
 		}
 		return approved_tuple_count;
 	}
 
-private:
 	unique_ptr<ExpressionFilterExecutor> child;
 	SelectivityOptionalFilterState::SelectivityStats stats;
 };

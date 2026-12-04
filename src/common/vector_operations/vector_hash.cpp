@@ -7,6 +7,7 @@
 #include "duckdb/common/vector/constant_vector.hpp"
 #include "duckdb/common/vector/dictionary_vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/common/vector/for_vector.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
 #include "duckdb/common/vector/map_vector.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
@@ -67,6 +68,26 @@ void TightLoopHash(const T *__restrict ldata, hash_t *__restrict result_data, co
 	}
 }
 
+//! Hash a FOR payload at its stored width: every integer width hashes as MurmurHash64 of the zero-extended value
+template <bool HAS_RSEL>
+static bool TryHashFor(const Vector &input, hash_t *result_data, const SelectionVector *rsel, idx_t count) {
+	UnifiedVectorFormat format;
+	if (!ForVector::TryToUnifiedFormat(input, format)) {
+		return false;
+	}
+	ForVector::DispatchStored(format.physical_type, [&](auto s) {
+		auto narrow = reinterpret_cast<const decltype(s) *>(format.data);
+		if (format.sel->IsSet()) {
+			TightLoopHash<HAS_RSEL, true, decltype(s), false>(narrow, result_data, rsel, count, format.sel,
+			                                                  format.validity);
+		} else {
+			TightLoopHash<HAS_RSEL, false, decltype(s), false>(narrow, result_data, rsel, count, format.sel,
+			                                                   format.validity);
+		}
+	});
+	return true;
+}
+
 template <bool HAS_RSEL, class T, bool INPUT_IS_ALREADY_HASH = false>
 void TemplatedLoopHash(const Vector &input, Vector &result, const SelectionVector *rsel, idx_t count) {
 	const auto &source = INPUT_IS_ALREADY_HASH ? DictionaryVector::GetCachedHashes(input) : input;
@@ -81,6 +102,11 @@ void TemplatedLoopHash(const Vector &input, Vector &result, const SelectionVecto
 	} else {
 		result.SetVectorType(VectorType::FLAT_VECTOR);
 		FlatVector::SetSize(result, count_t(count));
+		if constexpr (std::is_integral<T>::value && !INPUT_IS_ALREADY_HASH) {
+			if (TryHashFor<HAS_RSEL>(source, FlatVector::GetDataMutable<hash_t>(result), rsel, count)) {
+				return;
+			}
+		}
 
 		UnifiedVectorFormat idata;
 		source.ToUnifiedFormat(idata);
@@ -447,32 +473,46 @@ void TemplatedLoopCombineHash(const Vector &input, Vector &hashes, const Selecti
 		*hash_data = CombineHashScalar(*hash_data, other_hash);
 	} else {
 		UnifiedVectorFormat idata;
-		source.ToUnifiedFormat(idata);
+		// a FOR payload hashes at its stored width, like a single key: widening it here would invalidate the narrow
+		// unified formats a join probe holds on its keys
+		const bool narrow =
+		    std::is_integral<T>::value && !INPUT_IS_ALREADY_HASH && ForVector::TryToUnifiedFormat(source, idata);
+		if (!narrow) {
+			source.ToUnifiedFormat(idata);
+		}
 		if constexpr (INPUT_IS_ALREADY_HASH) {
 			idata.sel = source.GetVectorType() == VectorType::CONSTANT_VECTOR
 			                ? ConstantVector::ZeroSelectionVector(input.size(), idata.owned_sel)
 			                : &DictionaryVector::SelVector(input);
 		}
-		if (hashes.GetVectorType() == VectorType::CONSTANT_VECTOR) {
-			// mix constant with non-constant, first get the constant value
-			auto constant_hash = *ConstantVector::GetData<hash_t>(hashes);
-			// now re-initialize the hashes vector to an empty flat vector
-			hashes.SetVectorType(VectorType::FLAT_VECTOR);
-			FlatVector::SetSize(hashes, count_t(count));
-			TightLoopCombineHashConstant<HAS_RSEL, T, INPUT_IS_ALREADY_HASH>(
-			    UnifiedVectorFormat::GetData<T>(idata), constant_hash, FlatVector::GetDataMutable<hash_t>(hashes), rsel,
-			    count, idata.sel, idata.validity);
-		} else {
-			D_ASSERT(hashes.GetVectorType() == VectorType::FLAT_VECTOR);
-			if (idata.sel->IsSet()) {
-				TightLoopCombineHash<HAS_RSEL, true, T, INPUT_IS_ALREADY_HASH>(
-				    UnifiedVectorFormat::GetData<T>(idata), FlatVector::GetDataMutable<hash_t>(hashes), rsel, count,
-				    idata.sel, idata.validity);
+		auto combine = [&](auto s) {
+			using S = decltype(s);
+			if (hashes.GetVectorType() == VectorType::CONSTANT_VECTOR) {
+				// mix constant with non-constant, first get the constant value
+				auto constant_hash = *ConstantVector::GetData<hash_t>(hashes);
+				// now re-initialize the hashes vector to an empty flat vector
+				hashes.SetVectorType(VectorType::FLAT_VECTOR);
+				FlatVector::SetSize(hashes, count_t(count));
+				TightLoopCombineHashConstant<HAS_RSEL, S, INPUT_IS_ALREADY_HASH>(
+				    UnifiedVectorFormat::GetData<S>(idata), constant_hash, FlatVector::GetDataMutable<hash_t>(hashes),
+				    rsel, count, idata.sel, idata.validity);
 			} else {
-				TightLoopCombineHash<HAS_RSEL, false, T, INPUT_IS_ALREADY_HASH>(
-				    UnifiedVectorFormat::GetData<T>(idata), FlatVector::GetDataMutable<hash_t>(hashes), rsel, count,
-				    idata.sel, idata.validity);
+				D_ASSERT(hashes.GetVectorType() == VectorType::FLAT_VECTOR);
+				if (idata.sel->IsSet()) {
+					TightLoopCombineHash<HAS_RSEL, true, S, INPUT_IS_ALREADY_HASH>(
+					    UnifiedVectorFormat::GetData<S>(idata), FlatVector::GetDataMutable<hash_t>(hashes), rsel, count,
+					    idata.sel, idata.validity);
+				} else {
+					TightLoopCombineHash<HAS_RSEL, false, S, INPUT_IS_ALREADY_HASH>(
+					    UnifiedVectorFormat::GetData<S>(idata), FlatVector::GetDataMutable<hash_t>(hashes), rsel, count,
+					    idata.sel, idata.validity);
+				}
 			}
+		};
+		if (narrow) {
+			ForVector::DispatchStored(idata.physical_type, combine);
+		} else {
+			combine(T());
 		}
 	}
 }
