@@ -305,7 +305,9 @@ public:
 		Vector arg;
 	};
 
-	static bool CanStream(ClientContext &client, const BoundWindowExpression &wexpr, idx_t max_delta) {
+	static bool CanStream(ClientContext &client, const BoundWindowExpression &wexpr, int64_t &delta) {
+		//	We don't need buffering
+		delta = 0;
 		//	We use the default framing.
 		return true;
 	}

@@ -537,14 +537,13 @@ public:
 	                    idx_t row_idx, OperatorSinkInput &sink);
 
 	//! Streaming APIs
-	static bool CanStream(ClientContext &client, const BoundWindowExpression &wexpr, idx_t max_delta) {
+	static bool CanStream(ClientContext &client, const BoundWindowExpression &wexpr, int64_t &offset) {
 		// We can stream LEAD/LAG if the arguments are constant and the delta is less than a block behind
 		if (!wexpr.IgnoreNulls()) {
 			Value dflt;
 			if (!WindowLeadLagStreamingState::ComputeDefault(client, wexpr, dflt)) {
 				return false;
 			}
-			int64_t offset;
 			if (!WindowLeadLagStreamingState::ComputeOffset(client, wexpr, offset)) {
 				return false;
 			}
@@ -552,7 +551,7 @@ public:
 				return false;
 			}
 
-			return UnsafeNumericCast<idx_t>(std::abs(offset)) < max_delta;
+			return true;
 		}
 		return false;
 	}
@@ -868,7 +867,8 @@ struct WindowFirstValueExecutor : public WindowValueExecutor {
 	                    idx_t row_idx, OperatorSinkInput &sink);
 
 	//! Streaming APIs
-	static bool CanStream(ClientContext &client, const BoundWindowExpression &wexpr, idx_t max_delta) {
+	static bool CanStream(ClientContext &client, const BoundWindowExpression &wexpr, int64_t &delta) {
+		delta = 0;
 		if (!ArgumentIsStreamable(wexpr)) {
 			return false;
 		}
@@ -1000,11 +1000,12 @@ struct WindowLastValueExecutor : public WindowValueExecutor {
 	                    idx_t row_idx, OperatorSinkInput &sink);
 
 	//! Streaming APIs
-	static bool CanStream(ClientContext &client, const BoundWindowExpression &wexpr, idx_t max_delta) {
+	static bool CanStream(ClientContext &client, const BoundWindowExpression &wexpr, int64_t &delta) {
 		if (!ArgumentIsStreamable(wexpr)) {
 			return false;
 		}
 		// We can stream last values if they are "running totals"
+		delta = 0;
 		return wexpr.WindowStart() == WindowBoundary::UNBOUNDED_PRECEDING &&
 		       wexpr.WindowEnd() == WindowBoundary::CURRENT_ROW_ROWS;
 	}
@@ -1166,7 +1167,7 @@ struct WindowNthValueExecutor : public WindowValueExecutor {
 	                    idx_t row_idx, OperatorSinkInput &sink);
 
 	//! Streaming APIs
-	static bool CanStream(ClientContext &client, const BoundWindowExpression &wexpr, idx_t max_delta) {
+	static bool CanStream(ClientContext &client, const BoundWindowExpression &wexpr, int64_t &delta) {
 		if (!ArgumentIsStreamable(wexpr)) {
 			return false;
 		}
@@ -1177,6 +1178,7 @@ struct WindowNthValueExecutor : public WindowValueExecutor {
 		}
 
 		// We can stream Nth values if they are "running totals"
+		delta = 0;
 		return wexpr.WindowStart() == WindowBoundary::UNBOUNDED_PRECEDING &&
 		       wexpr.WindowEnd() == WindowBoundary::CURRENT_ROW_ROWS;
 	}
