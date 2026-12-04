@@ -1604,8 +1604,8 @@ unique_ptr<BaseStatistics> PropagateFloatingZeroCheckStats(ClientContext &contex
 	auto &rstats = input.child_stats[1];
 	auto type = input.expr.GetReturnType().InternalType();
 	if (NumericStats::HasMinMax(rstats)) {
-		bool excludes_zero = type == PhysicalType::FLOAT ? RangeExcludesZero<float>(rstats)
-		                                                 : RangeExcludesZero<double>(rstats);
+		bool excludes_zero =
+		    type == PhysicalType::FLOAT ? RangeExcludesZero<float>(rstats) : RangeExcludesZero<double>(rstats);
 		if (excludes_zero) {
 			auto &function = input.expr.FunctionMutable();
 			function.SetFunctionCallback(GetScalarBinaryFunction<OP>(type));
