@@ -157,8 +157,8 @@ static bool ApplyWindowToMacroAggregate(unique_ptr<ParsedExpression> &expr, Func
 		//	One FILTER from the MACRO
 		window_expr.FilterMutable() = std::move(agg_fn_expr.FilterMutable());
 	}
-	// Transfer argument ORDER BYs
-	if (agg_fn_expr.OrderBy()) {
+	// An explicit ORDER BY in the macro body takes precedence over the caller's.
+	if (agg_fn_expr.OrderBy() && !agg_fn_expr.OrderBy()->orders.empty()) {
 		window_expr.ArgOrdersMutable() = std::move(agg_fn_expr.OrderByMutable()->orders);
 	}
 
