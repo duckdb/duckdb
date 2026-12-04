@@ -140,14 +140,23 @@ select typeof(ts), ts from read_json_auto('{TEMP_DIR}/iso8601_frac_z.json')
 ----
 TIMESTAMP WITH TIME ZONE	2023-02-07 19:12:28.123+00
 
-# Lowercase z is not accepted by Timestamp::TryConvertTimestampTZ (same as CAST) -> VARCHAR
+# RFC 3339 allows a lowercase z
 statement ok
 copy (select * from (values ('{"ts":"2023-02-07T19:12:28.123z"}'))) to '{TEMP_DIR}/iso8601_frac_lower_z.json' (format csv, quote '', header 0)
 
 query II
 select typeof(ts), ts from read_json_auto('{TEMP_DIR}/iso8601_frac_lower_z.json')
 ----
-VARCHAR	2023-02-07T19:12:28.123z
+TIMESTAMP WITH TIME ZONE	2023-02-07 19:12:28.123+00
+
+# RFC 3339 allows a lowercase t separator
+statement ok
+copy (select * from (values ('{"ts":"2023-02-07t19:12:28z"}'))) to '{TEMP_DIR}/iso8601_lower_t_z.json' (format csv, quote '', header 0)
+
+query II
+select typeof(ts), ts from read_json_auto('{TEMP_DIR}/iso8601_lower_t_z.json')
+----
+TIMESTAMP WITH TIME ZONE	2023-02-07 19:12:28+00
 
 # ISO 8601 with UTC timezone offset (+00:00): "2023-02-07T19:12:28+00:00"
 statement ok
