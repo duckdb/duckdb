@@ -40,6 +40,7 @@ class CatalogEntry;
 class SimpleFunction;
 class HavingBinder;
 class ColumnAliasBinder;
+struct QualifiedName;
 class LogicalOperator;
 class LogicalProjection;
 class LogicalAggregate;
@@ -292,7 +293,7 @@ protected:
 	                          optional_ptr<bind_lambda_function_t> bind_lambda_function,
 	                          optional_ptr<BindLambdaContext> bind_lambda_context);
 	BindResult BindExpression(OperatorExpression &expr, idx_t depth);
-	BindResult BindOperatorAsFunction(OperatorExpression &op, const Identifier &function_name,
+	BindResult BindOperatorAsFunction(OperatorExpression &op, const QualifiedName &function_name,
 	                                  vector<unique_ptr<Expression>> children);
 	BindResult BindExpression(ParameterExpression &expr, idx_t depth);
 	BindResult BindExpression(SubqueryExpression &expr, idx_t depth);

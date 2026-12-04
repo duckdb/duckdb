@@ -3,7 +3,7 @@
 #include "duckdb/common/enums/join_type.hpp"
 #include "duckdb/common/enums/logical_operator_type.hpp"
 #include "duckdb/common/string_util.hpp"
-#include "duckdb/optimizer/distinctness.hpp"
+#include "duckdb/optimizer/relation_properties.hpp"
 #include "duckdb/optimizer/join_order/join_order_optimizer.hpp"
 #include "duckdb/optimizer/join_order/join_relation_set.hpp"
 #include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
@@ -94,8 +94,7 @@ const SingleJoinRelation &RelationManager::GetRelation(RelationIndex index) cons
 	return *relations.at(index.index);
 }
 
-bool RelationManager::RegisterRelation(LogicalOperator &op, optional_ptr<LogicalOperator> parent, RelationStats stats,
-                                       optional_ptr<Distinctness> published_distinctness) {
+bool RelationManager::RegisterRelation(LogicalOperator &op, optional_ptr<LogicalOperator> parent, RelationStats stats) {
 	D_ASSERT(!parent || parent->children.size() >= 2);
 	if (!stats.stats_initialized || !stats.MatchesBindings(op.GetColumnBindings())) {
 		stats_complete = false;
@@ -107,13 +106,12 @@ bool RelationManager::RegisterRelation(LogicalOperator &op, optional_ptr<Logical
 		has_recursive_relations |= relation->recursive_properties.depends_on_recursive_input;
 	}
 	RelationIndex relation_id(relations.size());
-	Distinctness distinctness(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS, context,
-	                          cte_scope ? &*cte_scope : nullptr);
-	auto &unique_sets =
-	    published_distinctness ? published_distinctness->GetUniqueSets(op) : distinctness.GetUniqueSets(op);
+	RelationProperties properties(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS, context,
+	                              cte_scope ? &*cte_scope : nullptr);
+	auto &unique_sets = published_properties ? published_properties->GetUniqueSets(op) : properties.GetUniqueSets(op);
 	auto &unique_keys = relation->stats.unique_keys;
 	unique_keys.clear();
-	unique_keys.reserve(MinValue<idx_t>(unique_sets.size(), Distinctness::MAX_UNIQUE_SETS));
+	unique_keys.reserve(MinValue<idx_t>(unique_sets.size(), RelationProperties::MAX_UNIQUE_SETS));
 	for (auto &bindings : unique_sets) {
 		vector<idx_t> key;
 		key.reserve(bindings.size());
@@ -127,7 +125,7 @@ bool RelationManager::RegisterRelation(LogicalOperator &op, optional_ptr<Logical
 		}
 		if (!key.empty()) {
 			unique_keys.push_back(std::move(key));
-			if (unique_keys.size() == Distinctness::MAX_UNIQUE_SETS) {
+			if (unique_keys.size() == RelationProperties::MAX_UNIQUE_SETS) {
 				break;
 			}
 		}
@@ -234,6 +232,7 @@ bool RelationManager::ExtractJoinRelationsForEstimation(RelationStatsExtractor &
 		bool leaf;
 	};
 	cte_scope.emplace(&extractor.GetCTEScope());
+	published_properties = extractor.GetPublishedProperties();
 	vector<PendingEstimation> pending {{op, nullptr, false}};
 	while (!pending.empty()) {
 		auto item = pending.back();
@@ -265,7 +264,7 @@ bool RelationManager::ExtractJoinRelationsForEstimation(RelationStatsExtractor &
 			continue;
 		}
 		auto stats = extractor.Extract(current);
-		if (!stats || !RegisterRelation(current, item.parent, *stats, extractor.GetPublishedDistinctness())) {
+		if (!stats || !RegisterRelation(current, item.parent, *stats)) {
 			return false;
 		}
 	}
@@ -1370,6 +1369,8 @@ JoinOrderExtraction RelationManager::ExtractEdges(LogicalOperator &op,
 		reference<JoinRelationSet> relations;
 		vector<reference<JoinOrderOperator>> operators;
 	};
+	RelationProperties properties(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS, context,
+	                              cte_scope ? &*cte_scope : nullptr);
 	std::function<ExtractedOperatorSubtree(LogicalOperator &)> extract_operator_tree;
 	extract_operator_tree = [&](LogicalOperator &current) -> ExtractedOperatorSubtree {
 		auto relation_entry = operator_relations.find(current);
@@ -1436,6 +1437,11 @@ JoinOrderExtraction RelationManager::ExtractEdges(LogicalOperator &op,
 		}
 		auto descriptor = make_uniq<JoinOrderOperator>(join_operators.size(), operator_type, left.relations,
 		                                               right.relations, syntactic_set, std::move(conditions));
+		if (operator_type == JoinOrderOperatorType::LEFT) {
+			auto &proofs = published_properties ? *published_properties : properties;
+			descriptor->right_matches_at_most_one =
+			    proofs.HasAtMostOneMatch(*current.children[1], descriptor->conditions, 1);
+		}
 		if (operator_type == JoinOrderOperatorType::MARK) {
 			auto &join = current.Cast<LogicalComparisonJoin>();
 			descriptor->mark_index = join.mark_index;

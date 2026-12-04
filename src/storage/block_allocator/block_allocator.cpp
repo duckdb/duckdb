@@ -618,8 +618,9 @@ class AllocationCache {
 	static constexpr idx_t MIN_SHIFT = 19;
 	static constexpr idx_t MAX_SHIFT = 32;
 	static constexpr idx_t MAX_LOCAL_SPARES = 16;
-	// All larger mappings together reserve at most one eighth of the fixed pool's reservation budget.
+	// Rounded size classes share one eighth of the fixed pool's reservation budget.
 	static constexpr idx_t POOL_BUDGET_DIVISOR = 8;
+	static constexpr idx_t MAX_EXACT_POOL_SHIFT = 28;
 	// Retain at most 1 GiB per size class, or one larger allocation.
 	static constexpr idx_t MAX_CACHED_BYTES_PER_BUCKET = 1024ULL * 1024 * 1024;
 
@@ -664,6 +665,23 @@ public:
 		} catch (const std::bad_alloc &) {
 			// Size-class metadata is optional, like the mappings themselves.
 			pools.clear();
+		}
+		rounded_pool_count = pools.size();
+		if (pools.empty()) {
+			return;
+		}
+		// Larger exact-size allocations need only a few addressable slots per shard, without rounding
+		// partial requests up to these capacities. Keep the rounded classes and their capacities intact.
+		try {
+			for (auto shift = first_pool_shift + pools.size(); shift <= MAX_EXACT_POOL_SHIFT; shift++) {
+				const auto size = idx_t(1) << shift;
+				pools.push_back(make_uniq<BlockAllocatorPool>(size, 3 * shard_count * size, shard_count,
+				                                              BlockAllocatorPool::BackingPolicy::FULL_SLOT));
+				pools.back()->next_cache_slot.store(MinValue<idx_t>(shard_count, pools.back()->cached_blocks.size()),
+				                                    std::memory_order_relaxed);
+			}
+		} catch (const std::bad_alloc &) {
+			// A missing optional larger class must not disable the already constructed pools.
 		}
 	}
 	~AllocationCache() {
@@ -804,7 +822,16 @@ public:
 		auto pool = GetPool(size);
 		if (pool && pool->IsInPool(pointer)) {
 			const auto shard = pool->GetAllocationShard(pointer).GetIndex();
-			pool->Free(pointer, shard % pool->cached_blocks.size());
+			bool trim_exact_cache = false;
+			if (pool->block_size >= (idx_t(1) << (first_pool_shift + rounded_pool_count))) {
+				// Serialize large returns with the cache-limit observation so concurrent frees cannot
+				// each miss the other's return. Reclamation takes this lock again after it is released.
+				annotated_lock_guard<annotated_mutex> guard(pool->flush_lock);
+				pool->Free(pointer, shard % pool->cached_blocks.size());
+				trim_exact_cache = pool->GetCachedPoolMemory() > MAX_CACHED_BYTES_PER_BUCKET;
+			} else {
+				pool->Free(pointer, shard % pool->cached_blocks.size());
+			}
 			UpdatePadding(-int64_t(pool->GetBackingSize(size) - size));
 			if (!cache_mapped_blocks) {
 				// A supplied BufferPool may reclaim another allocator. Do not retain our pre-binding slots.
@@ -812,6 +839,13 @@ public:
 					pool->FreeInternal(optional_idx(), optional_idx(), ReclaimMode::FORCE);
 				} catch (...) {
 					// Ownership has transferred; failed reclamation must not make free or replacement throw.
+				}
+			} else if (trim_exact_cache) {
+				try {
+					pool->FreeInternal(optional_idx(), optional_idx(), ReclaimMode::FORCE,
+					                   MAX_CACHED_BYTES_PER_BUCKET / pool->block_size);
+				} catch (...) {
+					// Free retains ownership on failed discard; ordinary pressure/decay can retry.
 				}
 			}
 			return true;
@@ -944,6 +978,9 @@ private:
 		}
 		const auto shift = 64 - CountZeros<uint64_t>::Leading(size - 1);
 		const auto index = shift - first_pool_shift;
+		if (index >= rounded_pool_count && !IsPowerOfTwo(size)) {
+			return nullptr;
+		}
 		return index < pools.size() ? pools[index].get() : nullptr;
 	}
 	idx_t LocalShard() const {
@@ -960,6 +997,7 @@ private:
 	bool cache_mapped_blocks = true;
 	//! Also tracks standalone allocations, for adoption at binding and cleanup at destruction.
 	atomic<int64_t> live_padding {0};
+	idx_t rounded_pool_count = 0;
 	vector<unique_ptr<BlockAllocatorPool>> pools;
 	array<unique_ptr<Bucket>, MAX_SHIFT - MIN_SHIFT + 1> buckets;
 };

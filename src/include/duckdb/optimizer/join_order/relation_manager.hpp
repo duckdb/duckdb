@@ -29,7 +29,7 @@ namespace duckdb {
 class JoinOrderOptimizer;
 class FilterInfo;
 class RelationStatsExtractor;
-class Distinctness;
+class RelationProperties;
 
 struct JoinOrderExtraction {
 	vector<unique_ptr<FilterInfo>> filters;
@@ -104,8 +104,7 @@ private:
 	bool ExtractJoinRelation(JoinOrderOptimizer &optimizer, PendingRelation relation,
 	                         vector<reference<LogicalOperator>> &filter_operators,
 	                         vector<PendingRelation> &pending_relations);
-	bool RegisterRelation(LogicalOperator &op, optional_ptr<LogicalOperator> parent, RelationStats stats,
-	                      optional_ptr<Distinctness> published_distinctness = nullptr);
+	bool RegisterRelation(LogicalOperator &op, optional_ptr<LogicalOperator> parent, RelationStats stats);
 	optional_ptr<JoinRelationSet> GetJoinRelations(column_binding_set_t &column_bindings,
 	                                               JoinRelationSetManager &set_manager);
 	void GetColumnBindingsFromExpression(const Expression &expression, column_binding_set_t &column_bindings);
@@ -116,6 +115,8 @@ private:
 private:
 	ClientContext &context;
 	optional<CTEDefinitionScope> cte_scope;
+	//! Borrow the caller's proof policy and scope when extracting published statistics.
+	optional_ptr<RelationProperties> published_properties;
 	//! Set of all relations considered in the join optimizer
 	vector<unique_ptr<SingleJoinRelation>> relations;
 	reference_map_t<LogicalOperator, RelationIndex> operator_relations;

@@ -210,7 +210,7 @@ ScalarFunctionSet JSONFunctions::GetSerializePlanFunction() {
 	ScalarFunction func({}, LogicalType::JSON(), JsonSerializePlanFunction, JsonSerializePlanBind, nullptr,
 	                    JSONFunctionLocalState::Init);
 	func.GetProperties().SetRequiresExpressionNames(true);
-	// the statement is planned by the session, against its catalog and settings
+	// the plan depends on the catalog and the data at the time of the query
 	func.SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY);
 
 	func.GetSignature()

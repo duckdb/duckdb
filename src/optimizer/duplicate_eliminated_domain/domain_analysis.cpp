@@ -42,7 +42,7 @@
 namespace duckdb {
 
 DomainAnalysis::DomainAnalysis(ClientContext &context_p)
-    : context(context_p), distinctness(DistinctnessPropagation::UNARY_OPERATORS, context_p),
+    : context(context_p), properties(DistinctnessPropagation::UNARY_OPERATORS, context_p),
       statistics(
           context_p, [this](LogicalOperator &op) { return Stats(op); },
           [this](TableIndex index) -> optional_ptr<LogicalOperator> {
@@ -50,7 +50,7 @@ DomainAnalysis::DomainAnalysis(ClientContext &context_p)
 	          return owner && owner->type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE ? owner->children[0].get()
 	                                                                                       : nullptr;
           },
-          distinctness) {
+          properties) {
 }
 
 DomainAnalysis::~DomainAnalysis() = default;
@@ -361,7 +361,7 @@ void DomainAnalysis::Summarize(LogicalOperator &op) {
 	}
 	CaptureColumns(op, result);
 	CaptureKeys(op, result);
-	distinctness.GetUniqueSets(op);
+	properties.GetUniqueSets(op);
 	auto stats = EstimateStats(op, result);
 	if (stats) {
 		result.maximum_rows = stats->max_cardinality;
@@ -595,7 +595,7 @@ optional_idx DomainAnalysis::BindingIndex(LogicalOperator &op, ColumnBinding bin
 }
 
 bool DomainAnalysis::IsDistinctOn(LogicalOperator &op, const column_binding_set_t &keys) {
-	return distinctness.IsDistinctOn(op, keys);
+	return properties.IsDistinctOn(op, keys);
 }
 
 optional_idx DomainAnalysis::ReferenceIndex(const Expression &expression, LogicalOperator &op) const {
