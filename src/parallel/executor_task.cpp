@@ -1,4 +1,5 @@
 #include "duckdb/parallel/executor_task.hpp"
+#include "duckdb/parallel/event.hpp"
 #include "duckdb/parallel/task_notifier.hpp"
 #include "duckdb/execution/executor.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -12,7 +13,8 @@ ExecutorTask::ExecutorTask(Executor &executor_p, shared_ptr<Event> event_p)
 }
 
 ExecutorTask::ExecutorTask(ClientContext &context_p, shared_ptr<Event> event_p, const PhysicalOperator &op_p)
-    : executor(Executor::Get(context_p)), event(std::move(event_p)), op(&op_p), context(context_p) {
+    : executor(event_p ? event_p->GetExecutor() : Executor::Get(context_p)), event(std::move(event_p)), op(&op_p),
+      context(context_p) {
 	thread_context = make_uniq<ThreadContext>(context_p);
 	executor.RegisterTask();
 }
