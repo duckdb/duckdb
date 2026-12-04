@@ -27,11 +27,94 @@ static idx_t GetCSVFileCount(ClientContext &context, const TableFunctionInitInpu
 	return file_input.file_list->GetFileCount(context.db->NumberOfThreads() * 2 + 1).count;
 }
 
+//! Whether a file of the scan is read front to back, going by its path like the file system does when it opens the
+//! file: the other files of a scan are not open yet. Only gzip and zstd are recognized
+static bool IsReadSequentially(const CSVReaderOptions &options, const string &path) {
+	if (options.compression != FileCompressionType::AUTO_DETECT || StringUtil::Lower(options.encoding) != "utf-8") {
+		// every file of the scan is
+		return true;
+	}
+	auto lower_path = StringUtil::Lower(path);
+	if (StringUtil::EndsWith(lower_path, ".tmp")) {
+		lower_path = lower_path.substr(0, lower_path.length() - 4);
+	}
+	return IsFileCompressed(lower_path, FileCompressionType::GZIP) ||
+	       IsFileCompressed(lower_path, FileCompressionType::ZSTD);
+}
+
+//! Whether this file holds more than one thread should read of what the scan reads front to back: more than one and a
+//! half times the share of a thread. The other files of the scan are split and do not keep a thread to themselves.
+//! Only known when the file list carries the size of every file, as local files do. These are the sizes on disk when
+//! the files were listed
+static bool ExceedsShareOfThread(const TableFunctionInitInput &input, const CSVReaderOptions &options,
+                                 const OpenFileInfo &this_file, idx_t thread_count) {
+	auto &file_input = TableFunctionFileInitInput::Get(input);
+	if (!file_input.file_list) {
+		return false;
+	}
+	// The caller has counted the files, so the list is expanded. It is copied in one go: this runs once per file,
+	// on every thread of the scan at once, and looking the files up one by one takes the lock of the list each time
+	const auto files = file_input.file_list->GetAllFiles();
+	bool found = false;
+	double this_size = 0;
+	double total_size = 0;
+	for (auto &file : files) {
+		const bool is_this_file = !found && file.path == this_file.path;
+		if (!is_this_file && !IsReadSequentially(options, file.path)) {
+			// split, whatever its size is
+			continue;
+		}
+		idx_t file_size;
+		if (!file.extended_info || !file.extended_info->TryGetOption("file_size", file_size)) {
+			return false;
+		}
+		if (is_this_file) {
+			found = true;
+			this_size = static_cast<double>(file_size);
+		}
+		total_size += static_cast<double>(file_size);
+	}
+	return found && this_size * static_cast<double>(thread_count) > 1.5 * total_size;
+}
+
+//! Whether this file is handed to one thread as a whole, rather than split over the threads of the scan
+static bool ReadCSVFileSingleThreaded(ClientContext &context, const TableFunctionInitInput &input,
+                                      const CSVReaderOptions &options, const OpenFileInfo &file,
+                                      const CSVFileHandle &file_handle) {
+	if (!options.parallel) {
+		return true;
+	}
+	const idx_t file_count = GetCSVFileCount(context, input);
+	if (file_count <= 1) {
+		return false;
+	}
+	const idx_t thread_count = context.db->NumberOfThreads();
+	if (file_count > thread_count * 2) {
+		// plenty of files to keep every thread busy
+		return true;
+	}
+	if (file_handle.HasKnownBufferRanges() || file_handle.IsPipe()) {
+		return false;
+	}
+	if (file_count < thread_count) {
+		// Fewer files than threads: reading them one per thread would leave threads idle, and with them the
+		// operators that follow the scan
+		return false;
+	}
+	// A compressed or re-encoded file is read front to back: one thread decompresses it however many parse it, and
+	// the next part can only be claimed once it was read, which happens under the lock of the multi-file scan.
+	// Splitting such a file keeps the other files of the scan waiting behind it, so they are read one per thread.
+	// That costs the file its parallel parsing, and the operators that follow the scan theirs. A file that holds
+	// much more of these files than one thread should read is therefore still split: the other threads would run
+	// out of files long before it is read
+	return !ExceedsShareOfThread(input, options, file, thread_count);
+}
+
 struct ReadSingleCSVFileGlobalState : public GlobalTableFunctionState {
 public:
-	ReadSingleCSVFileGlobalState(ClientContext &context, ReadSingleCSVFileData &csv_data,
+	ReadSingleCSVFileGlobalState(ClientContext &context, ReadSingleCSVFileData &csv_data, bool single_threaded,
 	                             const TableFunctionInitInput &input)
-	    : state(context, csv_data, csv_data.csv_names, GetCSVFileCount(context, input), input.op) {
+	    : state(context, csv_data, csv_data.csv_names, single_threaded, input.op) {
 	}
 
 public:
@@ -325,21 +408,34 @@ static unique_ptr<GlobalTableFunctionState> ReadSingleCSVFileInitGlobal(ClientCo
 		    ->InitializeTable(context, csv_data);
 	}
 
-	auto result = make_uniq<ReadSingleCSVFileGlobalState>(context, csv_data, input);
-	if (csv_data.buffer_manager) {
-		// Opened to sniff the file, before it was known how it is scanned - a thread that reads the whole file
-		// releases the buffers behind it. Or kept in the bind data and scanned by an earlier execution
-		csv_data.buffer_manager->StartScan(result->state.SingleThreadedRead());
-	}
-
 	// this file was sniffed during binding, so its dialect and columns are known
 	auto options = csv_data.options;
 	options.auto_detect = false;
+
+	// the file is opened before its state is created - whether it can be split depends on how it is read
+	auto buffer_manager = csv_data.buffer_manager;
+	unique_ptr<CSVFileHandle> file_handle;
+	if (!buffer_manager) {
+		file_handle = ReadCSV::OpenCSV(csv_data.file, options, context);
+	}
+	const bool single_threaded = ReadCSVFileSingleThreaded(
+	    context, input, options, csv_data.file, buffer_manager ? *buffer_manager->file_handle : *file_handle);
+	if (!buffer_manager) {
+		buffer_manager =
+		    CSVBufferManager::Open(context, options, csv_data.file, single_threaded, std::move(file_handle));
+	} else {
+		// Opened to sniff the file, before it was known how it is scanned - a thread that reads the whole file
+		// releases the buffers behind it. Or kept in the bind data and scanned by an earlier execution
+		buffer_manager->StartScan(single_threaded);
+	}
+
+	auto result = make_uniq<ReadSingleCSVFileGlobalState>(context, csv_data, single_threaded, input);
+
 	MultiFileOptions file_options;
 	CSVSchema no_schema;
-	result->file_scan = make_shared_ptr<CSVFileScan>(
-	    context, csv_data.file, std::move(options), file_options, csv_data.csv_names, csv_data.csv_types, no_schema,
-	    result->state.SingleThreadedRead(), csv_data.buffer_manager, false);
+	result->file_scan =
+	    make_shared_ptr<CSVFileScan>(context, csv_data.file, std::move(options), file_options, csv_data.csv_names,
+	                                 csv_data.csv_types, no_schema, single_threaded, std::move(buffer_manager), false);
 
 	// perform projection pushdown - the scanner emits the columns in the order they are requested
 	auto &file_scan = *result->file_scan;

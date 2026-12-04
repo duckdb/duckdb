@@ -14,15 +14,10 @@
 namespace duckdb {
 
 CSVGlobalState::CSVGlobalState(ClientContext &context_p, ReadCSVData &csv_data_p,
-                               const vector<Identifier> &column_names_p, idx_t file_count,
+                               const vector<Identifier> &column_names_p, bool single_threaded_p,
                                optional_ptr<const PhysicalOperator> scan_op_p)
     : context(context_p), csv_data(csv_data_p), scan_op(scan_op_p), column_names(column_names_p),
-      sniffer_mismatch_error(csv_data_p.options.sniffer_user_mismatch_error) {
-	auto &options = csv_data.options;
-	// There are situations where we only support single threaded scanning
-	auto system_threads = context.db->NumberOfThreads();
-	bool many_csv_files = file_count > 1 && file_count > system_threads * 2;
-	single_threaded = many_csv_files || !options.parallel;
+      sniffer_mismatch_error(csv_data_p.options.sniffer_user_mismatch_error), single_threaded(single_threaded_p) {
 	scanner_idx = 0;
 	initialized = false;
 }
