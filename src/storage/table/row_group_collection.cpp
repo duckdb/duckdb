@@ -724,7 +724,7 @@ void RowGroupCollection::ScanRange(Context &context, TransactionData transaction
 			const idx_t rg_scan_count = MinValue<idx_t>(rg_count - rg_offset, remaining);
 			const idx_t rg_end = rg_offset + rg_scan_count;
 			for (idx_t i = 0; i < column_ids.size(); i++) {
-				auto &col_data = rg.GetColumn(column_ids[i]);
+				auto &col_data = rg.GetRawColumnData(column_ids[i]);
 				col_data.InitializeScanWithOffset(column_scans[i], rg_offset);
 			}
 			while (rg_offset < rg_end) {
@@ -734,7 +734,7 @@ void RowGroupCollection::ScanRange(Context &context, TransactionData transaction
 				needs_reset = true;
 				const idx_t scan_count = MinValue<idx_t>(chunk_capacity, rg_end - rg_offset);
 				for (idx_t i = 0; i < column_ids.size(); i++) {
-					auto &col_data = rg.GetColumn(column_ids[i]);
+					auto &col_data = rg.GetRawColumnData(column_ids[i]);
 					auto scanned = col_data.ScanCount(column_scans[i], chunk.data[i], scan_count);
 					if (scanned != scan_count) {
 						throw InternalException("RowGroupCollection::ScanRange: scanned %llu rows, expected %llu",

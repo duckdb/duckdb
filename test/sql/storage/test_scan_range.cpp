@@ -22,9 +22,9 @@ struct ScannedRow {
 
 vector<ScannedRow> RunScanRange(Connection &con, const string &table_name, idx_t row_start, idx_t count) {
 	auto &context = *con.context;
-	auto &table =
-	    Catalog::GetEntry<TableCatalogEntry>(context, QualifiedName(INVALID_CATALOG, DEFAULT_SCHEMA, table_name))
-	        .Cast<DuckTableEntry>();
+	auto &table = Catalog::GetEntry<TableCatalogEntry>(
+	                  context, QualifiedName(INVALID_CATALOG, DEFAULT_SCHEMA, Identifier(table_name)))
+	                  .Cast<DuckTableEntry>();
 	auto &storage = table.GetStorage();
 	auto &transaction = DuckTransaction::Get(context, table.ParentCatalog());
 	auto &db_context = DatabaseInstance::GetDatabase(context).GetContext();
