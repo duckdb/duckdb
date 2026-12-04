@@ -2,6 +2,8 @@
 
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
+#include "duckdb/planner/operator/logical_cteref.hpp"
+#include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/parser/constraints/not_null_constraint.hpp"
 #include "duckdb/parser/constraints/unique_constraint.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
@@ -60,34 +62,62 @@ bool Distinctness::IsDistinctOn(LogicalOperator &op, const vector<unique_ptr<Exp
 			bindings.insert(*binding);
 		}
 	}
-	return IsDistinctOnProjectedKeys(op, bindings);
+	return IsDistinctOnProjectedKeys(op, std::move(bindings));
 }
 
-bool Distinctness::IsDistinctOnProjectedKeys(LogicalOperator &op, const column_binding_set_t &keys) {
-	if (keys.empty()) {
-		return false;
-	}
-	if (IsDistinctOn(op, keys)) {
-		return true;
-	}
-	if (ForwardsChildUniqueSets(op.type, propagation)) {
-		return IsDistinctOnProjectedKeys(*op.children[0], keys);
-	}
-	if (op.type != LogicalOperatorType::LOGICAL_PROJECTION) {
-		return false;
-	}
-	auto &projection = op.Cast<LogicalProjection>();
-	column_binding_set_t child_keys;
-	for (auto expr_idx : ProjectionIndex::GetIndexes(projection.expressions.size())) {
-		if (!keys.count(ColumnBinding(projection.table_index, expr_idx))) {
+bool Distinctness::IsDistinctOnProjectedKeys(LogicalOperator &op, column_binding_set_t keys) {
+	optional_ptr<LogicalOperator> current = op;
+	reference_set_t<LogicalOperator> visited_ctes;
+	while (!keys.empty()) {
+		if (IsDistinctOn(*current, keys)) {
+			return true;
+		}
+		if (ForwardsChildUniqueSets(current->type, propagation)) {
+			current = *current->children[0];
 			continue;
 		}
-		auto binding = GetInjectiveColumnBinding(*projection.expressions[expr_idx], context);
-		if (binding) {
-			child_keys.insert(*binding);
+		column_binding_set_t child_keys;
+		if (current->type == LogicalOperatorType::LOGICAL_PROJECTION) {
+			auto &projection = current->Cast<LogicalProjection>();
+			for (auto expr_idx : ProjectionIndex::GetIndexes(projection.expressions.size())) {
+				if (!keys.count(ColumnBinding(projection.table_index, expr_idx))) {
+					continue;
+				}
+				auto binding = GetInjectiveColumnBinding(*projection.expressions[expr_idx], context);
+				if (binding) {
+					child_keys.insert(*binding);
+				}
+			}
+			current = *projection.children[0];
+		} else if (current->type == LogicalOperatorType::LOGICAL_CTE_REF) {
+			auto &ref = current->Cast<LogicalCTERef>();
+			if (!cte_scope || ref.is_recurring || !visited_ctes.insert(*current).second) {
+				return false;
+			}
+			auto definition = cte_scope->Find(ref.cte_index);
+			if (!definition) {
+				return false;
+			}
+			auto bindings = definition->GetColumnBindings();
+			if (bindings.size() != ref.chunk_types.size()) {
+				return false;
+			}
+			for (auto &key : keys) {
+				if (key.table_index == ref.table_index && key.column_index.GetIndex() < bindings.size()) {
+					child_keys.insert(bindings[key.column_index.GetIndex()]);
+				}
+			}
+			current = definition;
+		} else {
+			return false;
 		}
+		keys = std::move(child_keys);
 	}
-	return IsDistinctOnProjectedKeys(*projection.children[0], child_keys);
+	return false;
+}
+
+void Distinctness::Invalidate(LogicalOperator &op) {
+	unique_sets.erase(op);
 }
 
 bool Distinctness::IsDistinctOn(LogicalOperator &op, const column_binding_set_t &keys) {
@@ -178,8 +208,10 @@ const vector<column_binding_set_t> &Distinctness::GetUniqueSets(LogicalOperator 
 	if (entry != unique_sets.end()) {
 		return entry->second;
 	}
-	// every operator is computed once: its children are looked up in the cache
-	return unique_sets.emplace(op, ComputeUniqueSets(op)).first->second;
+	// An unfinished entry also makes cyclic CTE lookups conservatively return no proof.
+	auto &result = unique_sets.emplace(op, vector<column_binding_set_t>()).first->second;
+	result = ComputeUniqueSets(op);
+	return result;
 }
 
 vector<column_binding_set_t> Distinctness::ComputeScanUniqueSets(LogicalGet &get) {
@@ -277,12 +309,18 @@ vector<column_binding_set_t> Distinctness::ComputeProjectionUniqueSets(LogicalPr
 			forwarded.emplace(*binding, ColumnBinding(projection.table_index, expr_idx));
 		}
 	}
-	for (auto &child_set : child_sets) {
+	return RemapUniqueSets(child_sets, forwarded);
+}
+
+vector<column_binding_set_t> Distinctness::RemapUniqueSets(const vector<column_binding_set_t> &sets,
+                                                           const column_binding_map_t<ColumnBinding> &bindings) {
+	vector<column_binding_set_t> result;
+	for (auto &child_set : sets) {
 		column_binding_set_t key;
 		bool complete = true;
 		for (auto &binding : child_set) {
-			auto entry = forwarded.find(binding);
-			if (entry == forwarded.end()) {
+			auto entry = bindings.find(binding);
+			if (entry == bindings.end()) {
 				complete = false;
 				break;
 			}
@@ -293,6 +331,29 @@ vector<column_binding_set_t> Distinctness::ComputeProjectionUniqueSets(LogicalPr
 		}
 	}
 	return result;
+}
+
+vector<column_binding_set_t> Distinctness::ComputeCTEUniqueSets(LogicalCTERef &cte_ref) {
+	if (!cte_scope || cte_ref.is_recurring) {
+		return {};
+	}
+	auto definition = cte_scope->Find(cte_ref.cte_index);
+	if (!definition) {
+		return {};
+	}
+	auto &sets = GetUniqueSets(*definition);
+	if (sets.empty()) {
+		return {};
+	}
+	auto bindings = definition->GetColumnBindings();
+	if (bindings.size() != cte_ref.chunk_types.size()) {
+		return {};
+	}
+	column_binding_map_t<ColumnBinding> forwarded;
+	for (idx_t i = 0; i < bindings.size(); i++) {
+		forwarded.emplace(bindings[i], ColumnBinding(cte_ref.table_index, ProjectionIndex(i)));
+	}
+	return RemapUniqueSets(sets, forwarded);
 }
 
 vector<column_binding_set_t> Distinctness::ComputeUniqueSets(LogicalOperator &op) {
@@ -306,6 +367,8 @@ vector<column_binding_set_t> Distinctness::ComputeUniqueSets(LogicalOperator &op
 		return ComputeAggregateUniqueSets(op.Cast<LogicalAggregate>());
 	case LogicalOperatorType::LOGICAL_PROJECTION:
 		return ComputeProjectionUniqueSets(op.Cast<LogicalProjection>());
+	case LogicalOperatorType::LOGICAL_CTE_REF:
+		return ComputeCTEUniqueSets(op.Cast<LogicalCTERef>());
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
 		if (propagation != DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS) {
 			break;
@@ -316,6 +379,15 @@ vector<column_binding_set_t> Distinctness::ComputeUniqueSets(LogicalOperator &op
 			break;
 		}
 		// the output of a materialized CTE is the output of the query that reads it (the second child)
+		if (cte_scope) {
+			auto &cte = op.Cast<LogicalMaterializedCTE>();
+			auto outer = cte_scope;
+			CTEDefinitionScope local(*outer, cte.table_index, *cte.children[0]);
+			cte_scope = local;
+			auto result = GetUniqueSets(*cte.children[1]);
+			cte_scope = outer;
+			return result;
+		}
 		return GetUniqueSets(*op.children[1]);
 	default:
 		break;

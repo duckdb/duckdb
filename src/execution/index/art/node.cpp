@@ -353,6 +353,10 @@ bool NodePtr::IsAnyLeaf() const {
 	}
 }
 
+bool NodePtr::HasNoStorageVersion(const ART &art) {
+	return art.storage_version == StorageVersion::INVALID;
+}
+
 //===--------------------------------------------------------------------===//
 // TransformToDeprecated
 //===--------------------------------------------------------------------===//

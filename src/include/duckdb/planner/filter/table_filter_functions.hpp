@@ -144,7 +144,7 @@ public:
 		return memory_budget;
 	}
 	//! Completed buffers may be replaced only before publication.
-	HugeAllocation CopyBuffer(ClientContext &context) const;
+	void CopyBuffer(ClientContext &context, HugeAllocation &buffer) const;
 	void ReplaceBuffer(HugeAllocation buffer);
 	void InstallReadCopy(HugeAllocation buffer);
 	ReadView GetReadView(idx_t buffer_index = 0) const;

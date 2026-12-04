@@ -1,8 +1,11 @@
 // A minimal extension built against the V2 C API through the stable C++ API. It exists to exercise the V2 loader
 // end-to-end: the entrypoint, the vtable handed out by get_api, and the context DuckDB lends for the duration of the
-// load. It reads through the context, logs, and registers macro functions, which only an extension can register.
+// load. It reads through the context, logs, and registers macro functions, which only an extension can register, and
+// a custom type with a cast function.
 
 #include "duckdb_cpp_extension.hpp"
+
+#include <string>
 
 static constexpr const char *LOG_TYPE = "CppApiDemo";
 
@@ -22,6 +25,140 @@ static void RegisterRefusedMacro(Extension &extension, Context &context, const s
 	} catch (const Exception &ex) {
 		context.Log(LogLevel::LOG_INFO, name + " refused: " + ex.what(), LOG_TYPE);
 	}
+}
+
+// VARCHAR -> CPP_DEMO_CELSIUS: '21 C' is 21. A row that does not parse is left NULL and reported by throwing: a
+// normal cast aborts on the exception, a try cast keeps the NULL.
+static void TextToCelsius(ScalarFunction::ExecInput &input) {
+	auto view = input.GetArg(0).GetView();
+	auto out = input.GetResult();
+	auto validity = out.GetValidityMutable();
+	auto *values = out.GetDataMutable<int32_t>();
+
+	// the first value that does not convert, which can be an empty string
+	bool failed = false;
+	std::string failure;
+	for (idx_t i = 0; i < input.GetRowCount(); i++) {
+		if (!view.IsValid(i)) {
+			validity.SetInvalid(i);
+			continue;
+		}
+		const auto text = std::string(view.Data<varchar_t>()[view.SelAt(i)].view());
+		try {
+			size_t parsed = 0;
+			values[i] = std::stoi(text, &parsed);
+			if (text.compare(parsed, std::string::npos, " C") == 0) {
+				continue;
+			}
+		} catch (const std::exception &) {
+			// reported below
+		}
+		validity.SetInvalid(i);
+		if (!failed) {
+			failed = true;
+			failure = text;
+		}
+	}
+	if (failed) {
+		throw InvalidInputException("could not convert '" + failure + "' to CPP_DEMO_CELSIUS");
+	}
+}
+
+// The init data of the cast from CPP_DEMO_CELSIUS to VARCHAR
+struct CelsiusFormat {
+	// the lowest reading that converts: absolute zero
+	int32_t lowest;
+	std::string suffix;
+};
+
+static void CelsiusToTextInit(ScalarFunction::InitInput &input) {
+	input.SetInitData<CelsiusFormat>(CelsiusFormat {-273, " C"});
+}
+
+// CPP_DEMO_CELSIUS -> VARCHAR: 21 is '21 C'. A reading below absolute zero does not convert.
+static void CelsiusToText(ScalarFunction::ExecInput &input) {
+	const auto &format = input.GetInitData<CelsiusFormat>();
+	auto view = input.GetArg(0).GetView();
+	auto out = input.GetResult();
+	auto validity = out.GetValidityMutable();
+
+	bool failed = false;
+	int32_t failure = 0;
+	for (idx_t i = 0; i < input.GetRowCount(); i++) {
+		if (!view.IsValid(i)) {
+			validity.SetInvalid(i);
+			continue;
+		}
+		const auto reading = view.Data<int32_t>()[view.SelAt(i)];
+		if (reading >= format.lowest) {
+			out.AssignString(i, std::to_string(reading) + format.suffix);
+			continue;
+		}
+		validity.SetInvalid(i);
+		if (!failed) {
+			failed = true;
+			failure = reading;
+		}
+	}
+	if (failed) {
+		throw InvalidInputException("could not convert " + std::to_string(failure) +
+		                            " to VARCHAR: below absolute zero");
+	}
+}
+
+// CPP_DEMO_CELSIUS -> VARIANT: a reading has no VARIANT form, so only NULL converts. The error is reported before
+// any row is written: the rows of a try cast keep the zero values the result starts out with, a VARIANT holding 0.
+static void CelsiusToVariant(ScalarFunction::ExecInput &input) {
+	auto view = input.GetArg(0).GetView();
+	for (idx_t i = 0; i < input.GetRowCount(); i++) {
+		if (view.IsValid(i)) {
+			throw InvalidInputException("a CPP_DEMO_CELSIUS has no VARIANT form");
+		}
+	}
+	auto validity = input.GetResult().GetValidityMutable();
+	for (idx_t i = 0; i < input.GetRowCount(); i++) {
+		validity.SetInvalid(i);
+	}
+}
+
+// Registers the type CPP_DEMO_CELSIUS, an INTEGER, and its cast functions: from VARCHAR, to VARCHAR with an init
+// callback, and to VARIANT.
+static void RegisterCelsius(Extension &extension, Factory &factory) {
+	const auto varchar = factory.ParseType("VARCHAR");
+	const auto integer = factory.ParseType("INTEGER");
+
+	auto type = CustomType::Create(factory);
+	type.SetName("CPP_DEMO_CELSIUS").SetBaseType(integer);
+	extension.Register(type);
+	const auto celsius = integer.WithAlias(factory, "CPP_DEMO_CELSIUS");
+
+	// a cast is a pair of scalar functions of one parameter, one for CAST and one for TRY_CAST
+	auto register_cast = [&](const char *name, const LogicalType &source, const LogicalType &target,
+	                         ScalarFunction::InitCallback init, ScalarFunction::ExecCallback exec) {
+		auto make_function = [&]() {
+			auto function = ScalarFunction::Create(factory);
+			function.SetName(name);
+			function.WithSignature([&](FunctionSignature &sig) {
+				sig.AddParameter("value", source);
+				sig.SetReturnType(target);
+			});
+			if (init) {
+				function.SetInitCallback(init);
+			}
+			function.SetExecCallback(exec);
+			return function;
+		};
+		auto function = make_function();
+		auto try_function = make_function();
+
+		auto cast = CastFunction::Create(factory);
+		cast.SetSourceType(source).SetTargetType(target);
+		cast.SetFunction(function).SetTryFunction(try_function);
+		extension.Register(cast);
+	};
+	register_cast("cpp_demo_text_to_celsius", varchar, celsius, nullptr, TextToCelsius);
+	register_cast("cpp_demo_celsius_to_text", celsius, varchar, CelsiusToTextInit, CelsiusToText);
+	register_cast("cpp_demo_celsius_to_variant", celsius, factory.ParseType("VARIANT"), nullptr, CelsiusToVariant);
 }
 
 DUCKDB_CPP_EXTENSION_ENTRYPOINT(Extension &extension, Context &context) {
@@ -72,4 +209,6 @@ DUCKDB_CPP_EXTENSION_ENTRYPOINT(Extension &extension, Context &context) {
 	RegisterRefusedMacro(extension, context, "cpp_demo_no_body", false, [&](MacroFunction &) {});
 	RegisterRefusedMacro(extension, context, "cpp_demo_scale", false,
 	                     [&](MacroFunction &macro) { macro.SetBody("1"); });
+
+	RegisterCelsius(extension, factory);
 }
