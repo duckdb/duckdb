@@ -368,7 +368,7 @@ LoadMetadata(ClientContext &context, Allocator &allocator, CachingFileHandle &fi
 		transport.Prefetch(metadata_pos, total_footer_len);
 
 		auto read_head = transport.GetReadHead(metadata_pos);
-		auto data_ptr = read_head->buffer_ptr;
+		auto data_ptr = read_head->GetData();
 
 		idx_t read_footer_len;
 		ParseParquetFooter(data_ptr + footer_len, file_handle.GetPath(), file_size, encryption_config, read_footer_len,
@@ -2749,20 +2749,26 @@ void ParquetReader::GetPartitionStats(const duckdb_parquet::FileMetaData &metada
 	}
 }
 
-// Async I/O tasks for the read heads in the index range [from, to), skipping any that are already fetched.
-static vector<unique_ptr<AsyncTask>>
-CollectIOTasks(ThriftFileTransport &trans, const shared_ptr<CachingFileHandle> &file_handle, idx_t from, idx_t to) {
+// Pin resident read heads in [from, to), leaving other reads as async tasks.
+static AsyncResult PrepareReadHeads(ThriftFileTransport &trans, const shared_ptr<CachingFileHandle> &file_handle,
+                                    idx_t from, idx_t to) {
 	auto &read_heads = trans.GetReadHeads();
 	vector<unique_ptr<AsyncTask>> io_tasks;
+	idx_t prepared_bytes = 0;
 	for (idx_t i = from; i < to; i++) {
 		auto &read_head = read_heads[i];
-		if (!read_head->data_isset) {
+		if (read_head->HasBacking()) {
+			continue;
+		}
+		if (read_head->TryPinResident(*file_handle)) {
+			prepared_bytes += read_head->size;
+		} else {
 			// fetch the read head's bytes on the async pool
 			io_tasks.push_back(make_uniq<CallbackAsyncTask>(
 			    [read_head, file_handle] { read_head->Fetch(*file_handle); }, read_head->size));
 		}
 	}
-	return io_tasks;
+	return AsyncResult::FromTasks(std::move(io_tasks), TaskSchedulerType::ASYNC, prepared_bytes);
 }
 
 static void FetchBloomFilterGroups(ClientContext &context, const vector<shared_ptr<ReadHead>> &read_heads,
@@ -3005,23 +3011,19 @@ AsyncResult ParquetReader::ScheduleRowGroupReads(ParquetReaderScanState &state, 
 	}
 	auto &trans = reinterpret_cast<ThriftFileTransport &>(*state.thrift_file_proto->getTransport());
 	auto read_head_count = trans.GetReadHeads().size();
-	vector<unique_ptr<AsyncTask>> io_tasks;
 	switch (strategy) {
 	case ParquetPrefetchStrategy::PREFETCH_FILTERS:
 	case ParquetPrefetchStrategy::PREFETCH_FILTERS_PAGES:
 		// schedule only the filter columns' I/O, they are last in our list
-		io_tasks = CollectIOTasks(trans, state.file_handle, read_head_count - state.filter_head_count, read_head_count);
-		break;
+		return PrepareReadHeads(trans, state.file_handle, read_head_count - state.filter_head_count, read_head_count);
 	case ParquetPrefetchStrategy::WHOLE_GROUP:
 	case ParquetPrefetchStrategy::COLUMN_WISE_EAGER:
 	case ParquetPrefetchStrategy::COLUMN_WISE_EAGER_PAGES:
 		// schedule the I/O for all columns up front
-		io_tasks = CollectIOTasks(trans, state.file_handle, 0, read_head_count);
-		break;
+		return PrepareReadHeads(trans, state.file_handle, 0, read_head_count);
 	default:
 		throw InternalException("Unexpected parquet prefetch strategy when scheduling I/O");
 	}
-	return AsyncResult::FromTasks(std::move(io_tasks), TaskSchedulerType::ASYNC);
 }
 
 void ParquetReader::FinishRowGroup(ClientContext &context, ParquetReaderScanState &state, bool log_prefetch) {
@@ -3131,13 +3133,13 @@ vector<unique_ptr<AsyncTask>> ParquetReader::ScheduleRemainingColumns(ParquetRea
 	auto &trans = reinterpret_cast<ThriftFileTransport &>(*state.thrift_file_proto->getTransport());
 	auto payload_head_count = trans.GetReadHeads().size() - state.filter_head_count;
 	// payload columns are the leading read heads
-	auto io_tasks = CollectIOTasks(trans, state.file_handle, 0, payload_head_count);
-	if (io_tasks.empty()) {
+	auto scheduled = PrepareReadHeads(trans, state.file_handle, 0, payload_head_count);
+	if (!scheduled.HasTasks()) {
 		// no payload to do
 		return {};
 	}
 	state.resuming_payload = true;
-	return io_tasks;
+	return scheduled.ExtractAsyncTasks();
 }
 
 AsyncResult ParquetReader::ProcessFilters(ParquetReaderScanState &state, DataChunk &result, idx_t scan_count,

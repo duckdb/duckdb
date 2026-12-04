@@ -1333,7 +1333,7 @@ bool ParquetStatisticsUtils::BloomFilterExcludes(
 	transport.SetLocation(bloom_filter_start);
 	if (bloom_filter_length > 0) {
 		auto read_head = transport.GetReadHead(bloom_filter_start, bloom_filter_length);
-		if (!read_head || !read_head->data_isset) {
+		if (!read_head || !read_head->IsMaterialized()) {
 			transport.Prefetch(bloom_filter_start, bloom_filter_length);
 		}
 	}

@@ -501,7 +501,7 @@ public:
 	}
 
 	unique_ptr<ScanReadAheadJob> ProduceAffinityJob(ClientContext &context, TableScanLocalState &l_state,
-	                                                vector<unique_ptr<AsyncTask>> &io_tasks) {
+	                                                AsyncResult &io) {
 		context.InterruptCheck();
 		if (!l_state.prepare_state) {
 			l_state.prepare_state = make_uniq<TableScanState>();
@@ -518,9 +518,11 @@ public:
 		if (!storage.NextParallelScanAssignment(context, state, prepare, job->assignment)) {
 			return nullptr;
 		}
+		vector<unique_ptr<AsyncTask>> io_tasks;
 		if (job->assignment.source == TableScanSource::PERSISTENT) {
 			prepare.table_state.PrepareAssignmentBlocks(job->blocks, io_tasks, read_ahead->PrefetchEnabled());
 		}
+		io = AsyncResult::FromTasks(std::move(io_tasks), TaskSchedulerType::ASYNC);
 		prepare.ReleasePins();
 		return std::move(job);
 	}
@@ -530,8 +532,8 @@ public:
 		AddProgress(l_state, l_state.assignment_progress.Finish());
 		unique_ptr<ScanReadAheadJob> claimed;
 		const auto shard = BlockAllocator::Get(storage.GetAttached()).GetLocalPoolShard();
-		auto produce = [&](vector<unique_ptr<AsyncTask>> &tasks) {
-			return ProduceAffinityJob(context, l_state, tasks);
+		auto produce = [&](AsyncResult &io) {
+			return ProduceAffinityJob(context, l_state, io);
 		};
 		const auto result = read_ahead->AcquireReadyJob(context, input, std::ref(produce), claimed, shard);
 		if (result != ScanReadAheadAcquire::ACQUIRED) {
@@ -616,7 +618,7 @@ public:
 	}
 
 	//! Claims the next assignment as a job and registers its I/O, returns null when there are no more assignments
-	unique_ptr<TableScanJob> ProduceJob(ClientContext &context, vector<unique_ptr<AsyncTask>> &io_tasks) {
+	unique_ptr<TableScanJob> ProduceJob(ClientContext &context, AsyncResult &io) {
 		auto job = make_uniq<TableScanJob>();
 		// jobs recycle finished scan states, create a fresh one when none was available
 		job->scan_state = state_pool.TryPop();
@@ -636,7 +638,9 @@ public:
 		}
 		job->scan_state->InitializeColumnScans();
 		// preparing the first vector skips the leading vectors the zonemaps or sampling reject before registering I/O
+		vector<unique_ptr<AsyncTask>> io_tasks;
 		job->scan_state->table_state.PrepareScanIO(tx, io_tasks, true);
+		io = AsyncResult::FromTasks(std::move(io_tasks), TaskSchedulerType::ASYNC);
 		return job;
 	}
 
@@ -669,8 +673,7 @@ public:
 			if (!l_state.job) {
 				unique_ptr<ScanReadAheadJob> claimed;
 				auto acquired = read_ahead->AcquireJob(
-				    context, data_p,
-				    [&](vector<unique_ptr<AsyncTask>> &io_tasks) { return ProduceJob(context, io_tasks); }, claimed);
+				    context, data_p, [&](AsyncResult &io) { return ProduceJob(context, io); }, claimed);
 				if (acquired == ScanReadAheadAcquire::EXHAUSTED) {
 					return false;
 				}
