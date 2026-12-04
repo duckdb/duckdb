@@ -40,6 +40,9 @@ public:
 	const string GetSinkName() override {
 		return name;
 	}
+	const string GetStorageName() override {
+		return name;
+	}
 
 	void WriteLogEntry(timestamp_t timestamp, LogLevel level, const string &log_type, const string &log_message,
 	                   const RegisteredLoggingContext &context) override {
@@ -72,6 +75,13 @@ public:
 		return true;
 	}
 
+	//! A log sink of the C API has no options
+	void VerifyConfig(const case_insensitive_map_t<Value> &config) override {
+		if (!config.empty()) {
+			throw InvalidInputException("Log sink '%s' has no config options", GetSinkName());
+		}
+	}
+
 private:
 	void *GetUserData() const {
 		return user_data ? user_data->GetData() : nullptr;
@@ -99,8 +109,7 @@ public:
 		}
 		// the log manager looks registered sinks up by their lowercased name
 		auto sink_name = StringUtil::Lower(name);
-		if (sink_name == LogConfig::IN_MEMORY_STORAGE_NAME || sink_name == LogConfig::STDOUT_STORAGE_NAME ||
-		    sink_name == LogConfig::FILE_STORAGE_NAME) {
+		if (LogConfig::IsBuiltInLogSink(sink_name) || sink_name == LogConfig::DEFAULT_LOG_SINK_NAME) {
 			throw InvalidInputException("\"%s\" is the name of a log sink DuckDB provides.", name);
 		}
 		shared_ptr<LogSink> sink = make_shared_ptr<CV2CallbackLogSink>(sink_name, write_cb, flush_cb, user_data);

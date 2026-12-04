@@ -183,6 +183,8 @@ protected:
 	atomic<bool> enabled;
 	atomic<LogMode> mode;
 	atomic<LogLevel> level;
+	//! Whether the log types have levels of their own, see LogConfig::log_type_levels
+	atomic<bool> has_log_type_levels;
 
 	mutex lock;
 	LogConfig config;
