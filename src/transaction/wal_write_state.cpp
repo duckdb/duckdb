@@ -4,10 +4,12 @@
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/scalar_macro_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry/sequence_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/trigger_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/type_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/view_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_set.hpp"
+#include "duckdb/catalog/catalog_transaction.hpp"
 #include "duckdb/catalog/duck_catalog.hpp"
 #include "duckdb/common/serializer/binary_deserializer.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
@@ -22,6 +24,7 @@
 #include "duckdb/storage/write_ahead_log.hpp"
 #include "duckdb/transaction/append_info.hpp"
 #include "duckdb/transaction/delete_info.hpp"
+#include "duckdb/transaction/duck_transaction.hpp"
 #include "duckdb/transaction/update_info.hpp"
 
 namespace duckdb {
@@ -264,6 +267,16 @@ void WALWriteState::WriteUpdate(UpdateInfo &info) {
 	log.WriteUpdate(*update_chunk, column_indexes);
 }
 
+//! Whether the sequence was dropped by a committed transaction or by this one, so the WAL holds its DROP and
+//! replaying a value of it would fail or apply to a new sequence of the same name
+static bool SequenceIsDropped(const DuckTransaction &transaction, SequenceCatalogEntry &sequence) {
+	D_ASSERT(sequence.set);
+	CatalogTransaction commit_txn(sequence.catalog.GetDatabase(), transaction.GetTransactionId(),
+	                              VisibilityBound::AllCommitted());
+	auto current = sequence.set->GetEntry(commit_txn, sequence.name);
+	return !current || current->oid != sequence.oid;
+}
+
 void WALWriteState::CommitEntry(UndoFlags type, data_ptr_t data) {
 	switch (type) {
 	case UndoFlags::CATALOG_ENTRY: {
@@ -304,7 +317,9 @@ void WALWriteState::CommitEntry(UndoFlags type, data_ptr_t data) {
 		break;
 	case UndoFlags::SEQUENCE_VALUE: {
 		auto info = reinterpret_cast<SequenceValue *>(data);
-		log.WriteSequenceValue(*info);
+		if (!SequenceIsDropped(transaction, *info->entry)) {
+			log.WriteSequenceValue(*info);
+		}
 		break;
 	}
 	default:
