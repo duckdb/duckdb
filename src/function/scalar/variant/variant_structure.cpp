@@ -617,6 +617,9 @@ bool VariantStructure::NextChild(MergeFrame &frame, VariantNode &child_value, id
 		}
 		return false;
 	}
+	if (!frame.object_children) {
+		return false;
+	}
 	const auto &object_children = *frame.object_children;
 	while (frame.child_idx < object_children.GetRawCount()) {
 		const auto entry = object_children.RawEntry(frame.child_idx++);
