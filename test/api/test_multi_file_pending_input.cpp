@@ -4,6 +4,7 @@
 #include "duckdb/common/multi_file/multi_file_input_state.hpp"
 #include "duckdb/common/multi_file/table_function_multi_file.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_buffer_manager.hpp"
+#include "duckdb/execution/operator/csv_scanner/scanner_boundary.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/parallel/interrupt.hpp"
 #include "test_helpers.hpp"
@@ -86,6 +87,7 @@ struct ControlledFile {
 	Gate scan_gate;
 	optional_idx held_part;
 	bool fail_read = false;
+	bool fail_scan = false;
 	//! A scan reads the input behind its own part itself, like a parser that runs into the end of its buffer
 	bool scans_read_on = false;
 
@@ -312,6 +314,9 @@ void ControlledFunction(ClientContext &, TableFunctionInput &input, DataChunk &o
 		if (!file.held_part.IsValid() || file.held_part.GetIndex() == part) {
 			file.scan_gate.Pass();
 		}
+		if (file.fail_scan) {
+			throw IOException("injected scan error");
+		}
 		if (file.scans_read_on) {
 			file.Advance(part + 1, gstate.generation);
 		}
@@ -363,9 +368,9 @@ struct ControlledFiles {
 			file.close();
 			list.push_back(make_shared_ptr<ControlledFile>(parts[i]));
 			files[path] = list.back();
-			query += (i == 0 ? "'" : ", '") + path + "'";
+			paths += (i == 0 ? "'" : ", '") + path + "'";
 		}
-		query = "SELECT sum(i) FROM controlled_scan([" + query + "])";
+		query = "SELECT sum(i) FROM controlled_scan([" + paths + "])";
 	}
 	~ControlledFiles() {
 		OpenGates();
@@ -384,20 +389,25 @@ struct ControlledFiles {
 	}
 
 	vector<shared_ptr<ControlledFile>> list;
+	string paths;
 	string query;
 };
 
 //! Runs a query on a thread of its own, so the test can hold it at its gates
 struct RunningQuery {
-	RunningQuery(Connection &con, ControlledFiles &scan_files_p) : scan_files(scan_files_p) {
-		runner = std::thread([&con, this]() {
-			result = con.Query(scan_files.query);
+	RunningQuery(Connection &con_p, ControlledFiles &scan_files_p, const string &query_p = string())
+	    : con(con_p), scan_files(scan_files_p), query(query_p.empty() ? scan_files_p.query : query_p) {
+		runner = std::thread([this]() {
+			result = con.Query(query);
 			done = true;
 		});
 	}
 	~RunningQuery() {
 		if (runner.joinable()) {
+			// The test failed. A query that still waits with its gates open and interrupted is a hang of the scan:
+			// the join then lasts until the test runner gives up on the test
 			scan_files.OpenGates();
+			con.Interrupt();
 			runner.join();
 		}
 	}
@@ -408,7 +418,9 @@ struct RunningQuery {
 		return result;
 	}
 
+	Connection &con;
 	ControlledFiles &scan_files;
+	const string query;
 	std::thread runner;
 	duckdb::unique_ptr<QueryResult> result;
 	atomic<bool> done {false};
@@ -429,9 +441,20 @@ bool ClaimsAreQuiet() {
 
 constexpr idx_t MEBIBYTE = 1024 * 1024;
 
+//! Without threads for asynchronous work the input budget of a scan is an eighth of the memory limit, whatever the
+//! machine grants a reservation
+void SetThreads(Connection &con, idx_t threads) {
+	REQUIRE_NO_FAIL(con.Query("SET threads=" + to_string(threads)));
+	REQUIRE_NO_FAIL(con.Query("SET async_threads=0"));
+}
+
+//! The scans of the connection cannot park their tasks: a scan that finds nothing to do blocks its thread
+void DisableParking(Connection &con) {
+	REQUIRE_NO_FAIL(con.Query("SET debug_physical_table_scan_execution_strategy='synchronous'"));
+}
+
 //! A scan whose input budget is an eighth of the memory limit: one file on top of the first one
 void SetFixedBudget(Connection &con, ControlledFiles &scan_files) {
-	REQUIRE_NO_FAIL(con.Query("SET async_threads=0"));
 	REQUIRE_NO_FAIL(con.Query("SET memory_limit='800MiB'"));
 	for (auto &file : scan_files.list) {
 		file->charge = 60 * MEBIBYTE;
@@ -485,6 +508,8 @@ TEST_CASE("Input admission keeps the first file and the budget", "[api][multi_fi
 }
 
 TEST_CASE("A scan does not park behind input that arrived after it looked", "[api][multi_file]") {
+	DuckDB db(nullptr);
+	Connection con(db);
 	auto state = make_shared_ptr<MultiFileInputState>(nullptr, 100);
 	auto signal = make_shared_ptr<InterruptDoneSignalState>();
 	InterruptState interrupt_state {weak_ptr<InterruptDoneSignalState>(signal)};
@@ -494,7 +519,7 @@ TEST_CASE("A scan does not park behind input that arrived after it looked", "[ap
 	auto epoch = state->Epoch();
 	REQUIRE_FALSE(state->TryPark(input, epoch));
 	state->InputAdvanced();
-	state->Wait(epoch);
+	state->Wait(*con.context, epoch);
 
 	input.results_execution_mode = AsyncResultsExecutionMode::TASK_EXECUTOR;
 	input.interrupt_state = &interrupt_state;
@@ -550,7 +575,7 @@ TEST_CASE("A wrapped function reports pending input completely or not at all", "
 	DuckDB db(nullptr);
 	Connection con(db);
 	RegisterControlledScan(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=2"));
+	SetThreads(con, 2);
 	ControlledFiles scan_files({1, 1});
 	scan_files[0].charge = 0;
 	auto result = con.Query(scan_files.query);
@@ -563,7 +588,7 @@ TEST_CASE("A file that is opened late does not take the admission of another", "
 	DuckDB db(nullptr);
 	Connection con(db);
 	RegisterControlledScan(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=3"));
+	SetThreads(con, 3);
 	ControlledFiles scan_files({1, 1, 3});
 	SetFixedBudget(con, scan_files);
 	auto &a = scan_files[0];
@@ -614,7 +639,7 @@ TEST_CASE("A file keeps its admission until its last scan is done", "[api][multi
 	DuckDB db(nullptr);
 	Connection con(db);
 	RegisterControlledScan(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=2"));
+	SetThreads(con, 2);
 	ControlledFiles scan_files({2, 1});
 	SetFixedBudget(con, scan_files);
 	auto &a = scan_files[0];
@@ -648,9 +673,9 @@ void WakeWaitingScans(bool parked, InputProducer producer) {
 	DuckDB db(nullptr);
 	Connection con(db);
 	RegisterControlledScan(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=4"));
+	SetThreads(con, 4);
 	if (!parked) {
-		REQUIRE_NO_FAIL(con.Query("SET async_threads=0"));
+		DisableParking(con);
 	}
 	ControlledFiles scan_files({2, 2});
 	auto &a = scan_files[0];
@@ -703,11 +728,98 @@ TEST_CASE("Waiting scans are woken by whoever reads the input", "[api][multi_fil
 	}
 }
 
+namespace {
+
+//! B is closed and its last scan is held, A waits for its input, and C is not admitted next to them: the scan of C
+//! waits for an admission that only the thread scanning B can return. C is opened last, so that it is not admitted
+//! before the other two
+void HoldLastScanWhileAnotherFileWaits(ControlledFiles &scan_files) {
+	auto &a = scan_files[0];
+	auto &b = scan_files[1];
+	auto &c = scan_files[2];
+	const bool held =
+	    WaitFor([&]() { return a.read_gate.Waiting() == 1 && b.scan_gate.Waiting() == 1 && b.exhausted; });
+	INFO("A read " << a.read_gate.Waiting() << " reads " << a.reads << " claims " << a.claim_attempts << ", B scan "
+	               << b.scan_gate.Waiting() << " exhausted " << b.exhausted << " reads " << b.reads << " claims "
+	               << b.claim_attempts << ", C open " << c.open_gate.Waiting() << ", state " << (InputState() ? 1 : 0));
+	REQUIRE(held);
+	auto state = InputState();
+	REQUIRE(state);
+	REQUIRE(state->AdmittedFiles() == 2);
+	c.open_gate.Open();
+	REQUIRE(WaitFor([&]() { return c.claim_attempts > 0; }));
+	REQUIRE(ClaimsAreQuiet());
+	REQUIRE(state->AdmittedFiles() == 2);
+	REQUIRE(c.reads == 0);
+}
+
+} // namespace
+
+TEST_CASE("A thread that leaves its scan returns the admission of the file", "[api][multi_file]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	RegisterControlledScan(db);
+	SetThreads(con, 4);
+	SECTION("Scans are parked") {
+	}
+	SECTION("Scans cannot be parked") {
+		DisableParking(con);
+	}
+	ControlledFiles scan_files({1, 1, 1});
+	SetFixedBudget(con, scan_files);
+	auto &a = scan_files[0];
+	auto &b = scan_files[1];
+	auto &c = scan_files[2];
+	a.read_gate.Close();
+	b.scan_gate.Close();
+	c.open_gate.Close();
+
+	// one distinct value is enough for the query: the thread that scans B does not ask for another scan
+	RunningQuery query(con, scan_files, "SELECT DISTINCT i FROM controlled_scan([" + scan_files.paths + "]) LIMIT 1");
+	HoldLastScanWhileAnotherFileWaits(scan_files);
+	b.scan_gate.Open();
+	REQUIRE(WaitFor([&]() { return c.reads > 0; }));
+	a.read_gate.Open();
+	auto &result = query.Finish();
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(CHECK_COLUMN(result, 0, {1}));
+}
+
+TEST_CASE("A scan that fails ends the scans that wait for an admission", "[api][multi_file]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	RegisterControlledScan(db);
+	SetThreads(con, 4);
+	SECTION("Scans are parked") {
+	}
+	SECTION("Scans cannot be parked") {
+		DisableParking(con);
+	}
+	ControlledFiles scan_files({1, 1, 1});
+	SetFixedBudget(con, scan_files);
+	auto &a = scan_files[0];
+	auto &b = scan_files[1];
+	a.read_gate.Close();
+	b.scan_gate.Close();
+	scan_files[2].open_gate.Close();
+
+	RunningQuery query(con, scan_files);
+	HoldLastScanWhileAnotherFileWaits(scan_files);
+	// no input is read and no admission is returned: only the error ends the wait
+	b.fail_scan = true;
+	b.scan_gate.Open();
+	REQUIRE(WaitFor([&]() { return a.read_gate.Waiting() == 1 && b.scan_gate.Waiting() == 0; }));
+	a.read_gate.Open();
+	auto &result = query.Finish();
+	REQUIRE(result->HasError());
+	REQUIRE(StringUtil::Contains(result->GetError(), "injected scan error"));
+}
+
 TEST_CASE("Several scans of one file run at once", "[api][multi_file]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	RegisterControlledScan(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=4"));
+	SetThreads(con, 4);
 	ControlledFiles scan_files({3, 1});
 	auto &a = scan_files[0];
 	a.scan_gate.Close();
@@ -725,11 +837,11 @@ TEST_CASE("A failed read ends the scans that wait for it", "[api][multi_file]") 
 	DuckDB db(nullptr);
 	Connection con(db);
 	RegisterControlledScan(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=4"));
+	SetThreads(con, 4);
 	SECTION("Scans are parked") {
 	}
 	SECTION("Scans cannot be parked") {
-		REQUIRE_NO_FAIL(con.Query("SET async_threads=0"));
+		DisableParking(con);
 	}
 	ControlledFiles scan_files({2, 2});
 	auto &a = scan_files[0];
@@ -754,11 +866,11 @@ TEST_CASE("A cancelled scan returns its admissions and can be executed again", "
 	DuckDB db(nullptr);
 	Connection con(db);
 	RegisterControlledScan(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=4"));
+	SetThreads(con, 4);
 	SECTION("Scans are parked") {
 	}
 	SECTION("Scans cannot be parked") {
-		REQUIRE_NO_FAIL(con.Query("SET async_threads=0"));
+		DisableParking(con);
 	}
 	ControlledFiles scan_files({2, 2});
 	auto &a = scan_files[0];
@@ -824,7 +936,7 @@ TEST_CASE("A scan in file order reads the input it waits for itself", "[api][mul
 	DuckDB db(nullptr);
 	Connection con(db);
 	RegisterControlledScan(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=4"));
+	SetThreads(con, 4);
 	ControlledFiles scan_files({3, 2});
 	// the order of the files is kept, so they are handed out one after the other and nothing is admitted
 	auto result = con.Query("CREATE TABLE ordered AS SELECT * FROM controlled_scan(['" +
@@ -868,9 +980,20 @@ TEST_CASE("A sequential CSV file tells its listener about every read of the curr
 		REQUIRE_FALSE(buffer_manager->TryGetBufferInfo(1, actual_size, is_last));
 		REQUIRE(listener->count == 0);
 
+		// A part that reaches the end of its buffer is scanned into the next one. It waits for that buffer rather
+		// than having its scan read the file: the first part of the file does
+		CSVIterator boundary;
+		boundary.SetCurrentBoundaryToPosition(false, options);
+		REQUIRE(CSVIterator::BytesPerThread(options) >= actual_size);
+		REQUIRE(boundary.PendingBuffer(*buffer_manager, options) == optional_idx(1));
+		REQUIRE(listener->count == 0);
+
 		// a read that was asked for
 		REQUIRE(buffer_manager->ReadAhead(1, generation));
 		REQUIRE(listener->count == 1);
+		REQUIRE_FALSE(boundary.PendingBuffer(*buffer_manager, options).IsValid());
+		// the part behind it starts in the second buffer and runs into the third
+		REQUIRE(boundary.NextPendingBuffer(*buffer_manager, options) == optional_idx(2));
 		REQUIRE(buffer_manager->TryGetBufferInfo(1, actual_size, is_last));
 		// asked for again, it is not read again, and nothing behind it is
 		REQUIRE(buffer_manager->ReadAhead(1, generation));
