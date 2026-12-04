@@ -276,11 +276,15 @@ vector<std::pair<idx_t, string>> SimilarKeywords(const string &token_text, const
 	// with the same letter: otherwise a name is as close to a keyword as a misspelling of it (sales - FALSE).
 	const idx_t max_distance = token_text.size() <= 4 ? 1 : 2;
 	vector<std::pair<idx_t, string>> scored;
+	auto word = StringUtil::Upper(token_text);
 	for (auto &keyword : expected.keywords) {
 		if (!IsWordKeyword(keyword) || IsRedundantKeyword(keyword, expected, keyword_helper)) {
 			continue;
 		}
-		auto word = StringUtil::Upper(token_text);
+		// the distance is at least the difference in length
+		if (MaxValue(word.size(), keyword.size()) - MinValue(word.size(), keyword.size()) > max_distance) {
+			continue;
+		}
 		if (keyword.size() == 2) {
 			// A keyword of two letters is one edit away from any word that ends with it or shares a letter with it:
 			// the word only counts as the keyword misspelled if it starts like the keyword or is the keyword with
@@ -1497,16 +1501,21 @@ Repair SplitWordHint(const vector<MatcherToken> &statement, idx_t index, const C
 		return Repair();
 	}
 	auto &text = statement[index].text;
+	auto &literals = keyword_helper.GetLiteralTable();
 	// the splits that parse: a word that parses when split in two different places is not split (ORDERkey is ORDER
 	// key or OR DERkey)
 	vector<string> splits;
 	idx_t attempts = 0;
-	for (idx_t split = text.size() - 1; split >= 2; split--) {
-		auto left = text.substr(0, split);
-		auto right = text.substr(split);
-		if (!keyword_helper.IsKeyword(left) || !IsWordKeyword(left)) {
+	// only a keyword is split off: no split is further in than the longest literal
+	for (idx_t split = MinValue<idx_t>(text.size() - 1, literals.MaxLiteralLength()); split >= 2; split--) {
+		if (!literals.Lookup(text.data(), split).IsKeyword()) {
 			continue;
 		}
+		auto left = text.substr(0, split);
+		if (!IsWordKeyword(left)) {
+			continue;
+		}
+		auto right = text.substr(split);
 		auto right_type = TokenType::KEYWORD;
 		if (!keyword_helper.IsKeyword(right)) {
 			bool is_number = true;

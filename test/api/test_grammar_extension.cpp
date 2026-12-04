@@ -2638,6 +2638,25 @@ TEST_CASE("The error of a deeply nested statement is found at any depth", "[api]
 	}
 }
 
+TEST_CASE("The error of a statement with a very long word is found", "[api][grammar_extension]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	// A word is only split where a keyword ends, which is never further in than the longest keyword: trying every
+	// letter of the word would copy it as often as it is long. No time is measured, see above.
+	for (idx_t length : {65536, 524288}) {
+		INFO("length " << length);
+		const string word(length, 'a');
+		auto message = FailNestedStatement(con, "SELECT 1 " + word + " 2");
+		REQUIRE(StringUtil::Contains(message, "syntax error at or near \"2\""));
+		// a keyword in the other case in front of the word is a split that is tried
+		message = FailNestedStatement(con, "SELECT 1 FROM" + word + " 2");
+		REQUIRE(StringUtil::Contains(message, "syntax error at or near \"2\""));
+		// a quoted name is not split
+		message = FailNestedStatement(con, "SELECT 1 \"" + word + "\" 2");
+		REQUIRE(StringUtil::Contains(message, "syntax error at or near \"2\""));
+	}
+}
+
 TEST_CASE("Grammar changes expose their flags and whether they depend on code", "[api][grammar_extension]") {
 	auto cursor = [](const PEGExpression &) {
 		return true;
