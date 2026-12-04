@@ -82,6 +82,10 @@ TEST_CASE("UseStateLayoutFinalize accepts values stored like the result", "[api]
 }
 
 TEST_CASE("UseStateLayoutFinalize rejects values stored unlike the result", "[api]") {
+#ifdef DUCKDB_CRASH_ON_ASSERT
+	// InternalException aborts instead of throwing in crash-on-assert builds
+	return;
+#endif
 	// an int64_t copied into a DOUBLE result would reinterpret its bits
 	auto as_double = FunctionReturning(LogicalType::DOUBLE);
 	REQUIRE_THROWS_MATCHES(AggregateFunction::UseStateLayoutFinalize<BigintState>(as_double), std::exception,
@@ -98,6 +102,10 @@ TEST_CASE("UseStateLayoutFinalize rejects values stored unlike the result", "[ap
 }
 
 TEST_CASE("UseStateLayoutFinalize rejects layouts outside the state", "[api]") {
+#ifdef DUCKDB_CRASH_ON_ASSERT
+	// InternalException aborts instead of throwing in crash-on-assert builds
+	return;
+#endif
 	auto function = FunctionReturning(LogicalType::BIGINT);
 	REQUIRE_THROWS_MATCHES(AggregateFunction::UseStateLayoutFinalize<TruncatedState>(function), std::exception,
 	                       ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("exceeds the 8-byte state")));
