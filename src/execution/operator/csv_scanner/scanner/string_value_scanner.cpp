@@ -1694,16 +1694,6 @@ void StringValueScanner::ProcessOverBufferValue() {
 
 	string over_buffer_string;
 	auto previous_buffer = previous_buffer_handle->Ptr();
-	if (state_machine->dialect_options.state_machine_options.new_line == NewLineIdentifier::CARRY_ON &&
-	    result.cur_col_id == 0 && result.last_position.buffer_pos >= 2 &&
-	    result.last_position.buffer_pos <= previous_buffer_handle->actual_size &&
-	    previous_buffer[result.last_position.buffer_pos - 2] == '\r' &&
-	    previous_buffer[result.last_position.buffer_pos - 1] ==
-	        state_machine->dialect_options.state_machine_options.quote.GetValue()) {
-		// The start of a line is set two bytes behind a carriage return. If a quote followed it instead of a line
-		// feed, the value starts at that quote
-		result.last_position.buffer_pos--;
-	}
 	idx_t j = 0;
 	result.quoted = false;
 	// a quote inside a field marks its value as escaped without an escape character as well
