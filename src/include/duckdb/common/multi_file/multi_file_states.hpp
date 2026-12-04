@@ -145,11 +145,9 @@ struct MultiFileReaderData {
 	MultiFileFileState file_state;
 	//! For a scan with an input state: whether the reader was prepared and reports the input that is read
 	bool input_prepared = false;
-	//! The admission of this file to read input ahead of its scans, taken when it first waits for input and held
-	//! until the file is closed and the last scan that was handed out for it is done
-	shared_ptr<MultiFileInputPermit> input_permit;
-	//! The scans that were handed out for this file and are not done
-	idx_t unfinished_jobs = 0;
+	//! For a scan with an input state: shared with the scans that are handed out for this file, and holds the
+	//! admission of the file once it has one. Dropped when the file is closed
+	shared_ptr<MultiFileInputHold> input_hold;
 	//! Mutexes to wait for the file when it is being opened
 	unique_ptr<mutex> file_mutex;
 	//! Options for opening the file
@@ -279,6 +277,9 @@ struct MultiFileScanJob : public ScanReadAheadJob {
 	optional_ptr<MultiFileReaderData> reader_data;
 	//! Index of the file this job belongs to
 	idx_t file_index = DConstants::INVALID_INDEX;
+	//! Keeps the admission of the file until this scan is done, or its thread is: a thread whose pipeline is finished
+	//! does not ask for another scan
+	shared_ptr<MultiFileInputHold> input_hold;
 	//! The scan state the job's I/O and decoding operate on, declared last so it is destroyed before the reader
 	unique_ptr<LocalTableFunctionState> scan_state;
 };

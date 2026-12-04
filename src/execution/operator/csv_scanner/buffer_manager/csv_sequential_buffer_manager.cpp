@@ -40,19 +40,25 @@ void CSVSequentialBufferManager::ReadNextAndCacheIt(unique_lock<mutex> &parallel
 		throw;
 	}
 	parallel_lock.lock();
-	if (last_buffer != previous_buffer || cached_buffers.size() != buffer_count) {
-		// the scan this buffer was read for is over, and its buffers were released
-	} else if (!next_buffer) {
-		last_buffer->last_buffer = true;
-		done = true;
-	} else {
-		last_buffer = std::move(next_buffer);
-		cached_buffers.emplace_back(last_buffer);
-		if (target_pos.IsValid() && cached_buffers.size() <= target_pos.GetIndex()) {
-			// we are reading our way to a buffer further into the file, as after a restart: the buffers on the way
-			// are treated like the ones behind the reader
-			UnpinPrevious(cached_buffers.size() - 1);
+	try {
+		if (last_buffer != previous_buffer || cached_buffers.size() != buffer_count) {
+			// the scan this buffer was read for is over, and its buffers were released
+		} else if (!next_buffer) {
+			last_buffer->last_buffer = true;
+			done = true;
+		} else {
+			cached_buffers.emplace_back(next_buffer);
+			last_buffer = std::move(next_buffer);
+			if (target_pos.IsValid() && cached_buffers.size() <= target_pos.GetIndex()) {
+				// we are reading our way to a buffer further into the file, as after a restart: the buffers on the
+				// way are treated like the ones behind the reader
+				UnpinPrevious(cached_buffers.size() - 1);
+			}
 		}
+	} catch (...) {
+		// the threads that wait for this read do not wait for it forever
+		FinishRead(parallel_lock);
+		throw;
 	}
 	FinishRead(parallel_lock);
 }
