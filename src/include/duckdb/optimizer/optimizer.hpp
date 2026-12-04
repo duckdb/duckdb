@@ -34,6 +34,9 @@ public:
 	//! Whether the specific optimizer is disabled
 	bool OptimizerDisabled(OptimizerType type);
 	static bool OptimizerDisabled(ClientContext &context, OptimizerType type);
+	//! Whether child_index of op must preserve its positional output column order
+	static bool ChildPreservesColumnOrder(const LogicalOperator &op, idx_t child_index,
+	                                      bool parent_preserve_column_order);
 
 	//! Pre-binder statement-level optimization pass
 	void OptimizeStatement(unique_ptr<SQLStatement> &statement);

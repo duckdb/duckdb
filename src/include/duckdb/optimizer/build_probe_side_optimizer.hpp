@@ -39,6 +39,8 @@ public:
 	static double GetBuildSize(vector<LogicalType> types, idx_t cardinality);
 
 private:
+	void VisitOperator(LogicalOperator &op, bool preserve_column_order);
+	void VisitChild(LogicalOperator &op, idx_t child_idx, bool preserve_column_order);
 	bool TryFlipJoinChildren(LogicalOperator &op) const;
 	static idx_t ChildHasJoins(LogicalOperator &op);
 	RecursiveProbeSidePreference GetRecursiveProbeSidePreference(const LogicalOperator &op) const;
