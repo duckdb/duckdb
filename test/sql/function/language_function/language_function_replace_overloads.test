@@ -59,6 +59,13 @@ SELECT pair(no_such_column);
 ----
 <REGEX>:.*Binder Error: Function "pair": cannot select an overload of language "testpair".*
 
+# an argument that references an enclosing query probes with its type
+query T
+SELECT (SELECT pair(t.i)) FROM t;
+----
+bigint overload
+bigint overload
+
 # ... and a declared parameter type selects the overload. The replacement drops the argument, so the query is not
 # an aggregate, like the identical macro
 statement ok
@@ -92,3 +99,33 @@ query T
 EXECUTE p_pair('x');
 ----
 varchar overload
+
+# an integer or string literal keeps its literal type for the overload selection, so an untyped member takes the
+# literals a direct call and an untyped macro take, also for a TINYINT or a DATE parameter
+statement ok
+CREATE FUNCTION tiny_member(x) LANGUAGE testtiny AS 'src';
+
+statement ok
+CREATE MACRO tiny_macro(x) AS testtiny('src', x);
+
+query TTT
+SELECT testtiny('src', 1), tiny_macro(1), tiny_member(1);
+----
+src(1)	src(1)	src(1)
+
+statement ok
+CREATE FUNCTION date_member(x) LANGUAGE testdate AS 'src';
+
+statement ok
+CREATE MACRO date_macro(x) AS testdate('src', x);
+
+query TTT
+SELECT testdate('src', '2024-01-02'), date_macro('2024-01-02'), date_member('2024-01-02');
+----
+src(2024-01-02)	src(2024-01-02)	src(2024-01-02)
+
+# a value of a wider type still needs the cast a direct call needs
+statement error
+SELECT tiny_member(1000::INTEGER);
+----
+<REGEX>:.*Function "tiny_member".*Argument 2 of type INTEGER cannot be implicitly cast to TINYINT.*

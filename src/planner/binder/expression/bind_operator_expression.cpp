@@ -144,6 +144,10 @@ BindResult ExpressionBinder::BindGroupingInEnclosingScope(OperatorExpression &op
                                                           idx_t depth) {
 	ErrorData bind_error;
 	for (optional_idx scope = owner; scope.IsValid(); scope = ResolveOuterGroup(children, scope.GetIndex() + 1)) {
+		if (!ScopesPassAggregates(scope.GetIndex())) {
+			bind_error = BinderException(op, "GROUPING of an enclosing query cannot be bound here");
+			break;
+		}
 		// BindGroupingFunction qualifies the children against the scope binding them, so bind a copy and
 		// leave the original intact for the scopes further out
 		auto attempt = op.Copy();

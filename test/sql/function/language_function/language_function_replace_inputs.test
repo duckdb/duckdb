@@ -196,3 +196,225 @@ query T
 EXECUTE p_typed(4);
 ----
 ?
+
+# reading an argument's syntax or probing it does not execute it: only asking for its value evaluates it, once per
+# call however often the callback asks
+statement ok
+CREATE FUNCTION f_reads(x) LANGUAGE testlang AS 'reads';
+
+query T
+SELECT f_reads(testlang_counted(1));
+----
+syntax 0, probe 0, value 1
+
+query TT
+SELECT f_reads(testlang_counted(1)), f_reads(testlang_counted(2));
+----
+syntax 0, probe 0, value 1	syntax 0, probe 0, value 1
+
+# an argument that is not foldable is never evaluated
+query T
+SELECT f_reads(testlang_counted(i)) FROM t;
+----
+syntax 0, probe 0, value 0
+
+# a subquery argument that aggregates the caller's rows only binds in the caller's scope, like a direct aggregate: the
+# probe reports that it does not bind on its own, and the replacement binds it like the macro
+statement ok
+CREATE TABLE agg_rows AS SELECT * FROM range(3) r(i);
+
+statement ok
+CREATE FUNCTION l_props(x) LANGUAGE testlang AS 'props';
+
+statement ok
+CREATE MACRO m_props(x) AS testlang('props', x);
+
+query T
+SELECT m_props((SELECT sum(agg_rows.i))) FROM agg_rows;
+----
+props(3)
+
+query T
+SELECT DISTINCT l_props((SELECT sum(agg_rows.i))) FROM agg_rows;
+----
+se
+
+statement ok
+CREATE FUNCTION l_read_use(x) LANGUAGE testlang AS 'probe:x';
+
+statement ok
+CREATE MACRO m_use(x) AS x;
+
+query II
+SELECT l_read_use((SELECT sum(agg_rows.i))), m_use((SELECT sum(agg_rows.i))) FROM agg_rows;
+----
+3	3
+
+# an aggregate subquery over its own rows binds on its own
+query T
+SELECT l_props((SELECT sum(i) FROM range(3) r(i)));
+----
+s
+
+# a probe binds the argument with the enclosing queries visible and leaves them as they are: it restores the
+# correlated columns and bound columns it records, and an aggregate or GROUPING of an enclosing query does not bind on
+# its own. When the replacement drops the argument the enclosing query keeps its rows and its GROUP BY, like with the
+# macro
+statement ok
+CREATE TABLE probe_t AS SELECT * FROM range(3) r(i);
+
+statement ok
+CREATE TABLE probe_s AS SELECT 10 AS j;
+
+statement ok
+CREATE FUNCTION l_drop(x) LANGUAGE testlang AS 'probe:1';
+
+statement ok
+CREATE MACRO m_drop(x) AS 1;
+
+query I
+SELECT (SELECT m_drop((SELECT sum(probe_t.i))) FROM probe_s) AS v FROM probe_t;
+----
+1
+1
+1
+
+query I
+SELECT (SELECT l_drop((SELECT sum(probe_t.i))) FROM probe_s) AS v FROM probe_t;
+----
+1
+1
+1
+
+query III
+SELECT i % 2 AS g, sum(i), (SELECT m_drop(probe_t.i) FROM probe_s) FROM probe_t GROUP BY g ORDER BY g;
+----
+0	2	1
+1	1	1
+
+query III
+SELECT i % 2 AS g, sum(i), (SELECT l_drop(probe_t.i) FROM probe_s) FROM probe_t GROUP BY g ORDER BY g;
+----
+0	2	1
+1	1	1
+
+# two subquery levels between the call and the query whose rows the argument aggregates
+query I
+SELECT (SELECT (SELECT l_drop((SELECT sum(probe_t.i))) FROM probe_s) FROM probe_s s2) AS v FROM probe_t;
+----
+1
+1
+1
+
+# a probed argument the replacement uses still binds in the caller's scope, like the macro's
+query II
+SELECT i, (SELECT l_read_use(probe_t.i) FROM probe_s) FROM probe_t ORDER BY i;
+----
+0	0
+1	1
+2	2
+
+query II
+SELECT (SELECT l_read_use((SELECT sum(probe_t.i))) FROM probe_s), (SELECT m_use((SELECT sum(probe_t.i))) FROM probe_s)
+FROM probe_t;
+----
+3	3
+
+# an argument probes with its type whether it references its own rows or the enclosing query
+query I
+SELECT (SELECT l_props((SELECT sum(i) FROM range(3) r(i))) FROM probe_s) FROM probe_t;
+----
+s
+s
+s
+
+query I
+SELECT (SELECT l_props(probe_t.i) FROM probe_s) FROM probe_t;
+----
+c
+c
+c
+
+# a GROUPING of an enclosing query does not bind on its own, like an aggregate
+query II
+SELECT g, (SELECT m_drop((SELECT grouping(g)))) FROM (SELECT i % 2 AS g FROM probe_t) GROUP BY g ORDER BY g;
+----
+0	1
+1	1
+
+query II
+SELECT g, (SELECT l_drop((SELECT grouping(g)))) FROM (SELECT i % 2 AS g FROM probe_t) GROUP BY g ORDER BY g;
+----
+0	1
+1	1
+
+query IT
+SELECT g, (SELECT l_props((SELECT grouping(g)))) FROM (SELECT i % 2 AS g FROM probe_t) GROUP BY g ORDER BY g;
+----
+0	se
+1	se
+
+# a CTE the argument references binds in the scope of the query that defines it
+query I
+SELECT (WITH c AS (SELECT probe_t.i AS x) SELECT l_props((SELECT x FROM c))) FROM probe_t;
+----
+s
+s
+s
+
+query I
+SELECT (WITH c AS (SELECT probe_t.i AS x) SELECT l_read_use((SELECT x FROM c))) FROM probe_t ORDER BY 1;
+----
+0
+1
+2
+
+query I
+SELECT (WITH c AS (SELECT 5 AS x) SELECT l_props((SELECT x FROM c))) FROM probe_t;
+----
+s
+s
+s
+
+query I
+SELECT (WITH c AS MATERIALIZED (SELECT probe_t.i AS x) SELECT l_drop((SELECT x FROM c))) FROM probe_t;
+----
+1
+1
+1
+
+# a thrown error of a read argument propagates in a subquery as at the top level
+statement error
+SELECT (SELECT l_props((SELECT no_such_column))) FROM probe_t;
+----
+<REGEX>:Binder Error:.*no_such_column.*
+
+statement error
+SELECT (WITH c AS MATERIALIZED (SELECT * FROM no_such_table) SELECT l_props((SELECT * FROM c))) FROM probe_t;
+----
+<REGEX>:Catalog Error:.*no_such_table.*
+
+# a used argument next to a dropped one that references the enclosing query: the enclosing query is left as the
+# macro leaves it, whether the used argument references it or is uncorrelated
+statement ok
+CREATE FUNCTION l_pick(x, y) LANGUAGE testlang AS 'probe:x';
+
+statement ok
+CREATE MACRO m_pick(x, y) AS x;
+
+query II
+SELECT (SELECT m_pick(probe_t.i, (SELECT sum(probe_t.i))) FROM probe_s) AS a,
+       (SELECT l_pick(probe_t.i, (SELECT sum(probe_t.i))) FROM probe_s) AS b
+FROM probe_t ORDER BY a;
+----
+0	0
+1	1
+2	2
+
+query IIII
+SELECT i % 2 AS g, sum(i), (SELECT m_pick((SELECT sum(i) FROM range(3) r(i)), probe_t.i) FROM probe_s),
+       (SELECT l_pick((SELECT sum(i) FROM range(3) r(i)), probe_t.i) FROM probe_s)
+FROM probe_t GROUP BY g ORDER BY g;
+----
+0	2	3	3
+1	1	3	3
