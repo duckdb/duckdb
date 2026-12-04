@@ -3,6 +3,7 @@
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/common/types/numeric_type.hpp"
+#include "duckdb/planner/legacy_case.hpp"
 #include "duckdb/planner/constraints/list.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
@@ -667,6 +668,7 @@ unique_ptr<BoundCreateTableInfo> Binder::BindCreateTableInfo(unique_ptr<CreateIn
                                                              AlterBindMode bind_mode) {
 	auto result = make_uniq<BoundCreateTableInfo>(schema, std::move(info));
 	auto &base = result->Base();
+	LegacyCase::Normalize(schema.ParentCatalog(), base);
 	base.dependencies = LogicalDependencyList();
 	auto &dependencies = base.dependencies;
 	dependencies.AddDependency(schema);
