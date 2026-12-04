@@ -59,13 +59,9 @@ public:
 	idx_t RegionWidth() const {
 		return region_width;
 	}
-	//! Whether any aggregate's finalized value projects from its state instead of occupying a region slot
-	bool HasProjectedColumns() const {
-		return !projected_columns.empty();
-	}
-	//! The aggregate columns whose finalized values project from the state
-	const vector<idx_t> &ProjectedPayloadColumns() const {
-		return projected_columns;
+	//! Whether the aggregate's finalized value projects from its state instead of occupying a region slot
+	bool IsProjected(idx_t agg_idx) const {
+		return projections[agg_idx].IsValid();
 	}
 	//! Records the trailing region offset and the aggregate state offsets of the persistent hash table's layout
 	void BindLayout(const TupleDataLayout &layout);
@@ -77,20 +73,14 @@ public:
 	void ScatterCandidates(const Vector &addresses, const SelectionVector &sel, idx_t count, DataChunk &payload);
 	//! Reads finalized values (aggregate order) from addresses[sel[i]] into values row i
 	void Gather(const Vector &addresses, const SelectionVector &sel, idx_t count, DataChunk &values);
-	//! Reads only the projected columns, used to capture their old values before the states update
-	void GatherProjected(const Vector &addresses, const SelectionVector &sel, idx_t count, DataChunk &values);
-	//! Assembles the old finalized values of touched rows: materialized columns from the rows, whose region
-	//! stays at the previous commit's values until this chunk's scatter, projected columns from the values
-	//! captured at snapshot time behind the address column of previous_scan_rows
-	void AssembleOldPayloads(const Vector &addresses, idx_t count, DataChunk &previous_scan_rows, DataChunk &target);
+	//! Reads the finalized value of aggregate agg_idx from addresses[sel[i]] into target row i
+	void GatherColumn(const Vector &addresses, const SelectionVector &sel, idx_t count, idx_t agg_idx, Vector &target);
 	//! Reclaims replaced string bytes once they outweigh the live ones; the caller guarantees no readers
 	void MaybeCompact(GroupedAggregateHashTable &target);
 
 private:
 	void ScatterColumns(const Vector &addresses, const SelectionVector &sel, idx_t count, DataChunk &values,
 	                    const vector<idx_t> &source_columns);
-	void GatherColumns(const Vector &addresses, const SelectionVector &sel, idx_t count, DataChunk &values,
-	                   bool include_projected, bool include_materialized);
 	string_t CopyStringToArena(string_t value);
 
 private:
@@ -106,8 +96,6 @@ private:
 	vector<PhysicalType> value_types;
 	//! Per aggregate, the plain read of its value from the state; an invalid read means a region slot
 	vector<AggregateStateValueRead> projections;
-	//! Aggregate columns with a projection, in aggregate order
-	vector<idx_t> projected_columns;
 	//! Offset of each aggregate's state within a row, recorded from the bound layout
 	vector<idx_t> state_offsets;
 	//! The identity mapping, for scattering finalized chunks in aggregate order
@@ -197,7 +185,9 @@ private:
 	                           idx_t row_count, bool allow_candidate_reuse = true);
 	void SnapshotPreaggregatedUsingKeyDeltaGroups(DataChunk &keys);
 	void SnapshotExistingUsingKeyDeltaAddresses(Vector &addresses, idx_t count, bool defer_append = false);
-	void AppendPreviousUsingKeyDeltaRows(Vector &addresses, idx_t count);
+	//! Appends previous rows for the groups at addresses: from their saved old values (aggregate order) when
+	//! given, otherwise captured from their states
+	void AppendPreviousUsingKeyDeltaRows(Vector &addresses, optional_ptr<DataChunk> old_values, idx_t count);
 	void ValidateDeferredUsingKeyCandidateReuse(DataChunk &candidates);
 	bool TryReuseChangedGroupCandidates(idx_t candidate_count);
 	idx_t FinalizeUsingKeyDelta(bool update_partial_indexes, bool collect_metrics);

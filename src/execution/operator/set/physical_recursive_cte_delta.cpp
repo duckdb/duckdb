@@ -8,18 +8,58 @@
 
 namespace duckdb {
 
-static vector<LogicalType> GetPreviousStateTypes(const PhysicalRecursiveCTE &op,
-                                                 const RecursiveCTEFinalizedValues &finalized) {
-	vector<LogicalType> types {LogicalType::POINTER};
-	if (!finalized.Enabled()) {
-		types.insert(types.end(), op.payload_types.begin(), op.payload_types.end());
-		return types;
+RecursiveCTEPreviousRowLayout::RecursiveCTEPreviousRowLayout(const PhysicalRecursiveCTE &op,
+                                                             const RecursiveCTEFinalizedValues &finalized)
+    : materialized(finalized.Enabled()), types {LogicalType::POINTER} {
+	const auto payload_count = op.payload_idx.size();
+	previous_columns.resize(payload_count, DConstants::INVALID_INDEX);
+	for (idx_t payload_idx = 0; payload_idx < payload_count; payload_idx++) {
+		if (materialized && !finalized.IsProjected(payload_idx)) {
+			continue;
+		}
+		previous_columns[payload_idx] = 1 + carried_columns.size();
+		carried_columns.push_back(payload_idx);
+		types.push_back(op.aggregate_types[payload_idx]);
 	}
-	// Projected columns read their old values from the states the commit updates, so the snapshot captures them
-	for (const auto agg_idx : finalized.ProjectedPayloadColumns()) {
-		types.push_back(op.aggregate_types[agg_idx]);
+}
+
+void RecursiveCTEPreviousRowLayout::Capture(RecursiveCTEFinalizedValues &finalized, Vector &addresses, idx_t count,
+                                            DataChunk &previous) const {
+	D_ASSERT(materialized);
+	previous.Reset();
+	previous.data[0].Reference(addresses);
+	for (idx_t carried_idx = 0; carried_idx < carried_columns.size(); carried_idx++) {
+		finalized.GatherColumn(addresses, *FlatVector::IncrementalSelectionVector(), count,
+		                       carried_columns[carried_idx], previous.data[1 + carried_idx]);
 	}
-	return types;
+	previous.CheckCardinality(count);
+}
+
+void RecursiveCTEPreviousRowLayout::Pack(Vector &addresses, DataChunk &old_values, idx_t count,
+                                         DataChunk &previous) const {
+	previous.Reset();
+	previous.data[0].Reference(addresses);
+	for (idx_t carried_idx = 0; carried_idx < carried_columns.size(); carried_idx++) {
+		previous.data[1 + carried_idx].Reference(old_values.data[carried_columns[carried_idx]]);
+	}
+	previous.CheckCardinality(count);
+}
+
+void RecursiveCTEPreviousRowLayout::Reconstruct(RecursiveCTEFinalizedValues &finalized, const Vector &addresses,
+                                                DataChunk &previous, DataChunk &old_payloads) const {
+	D_ASSERT(old_payloads.ColumnCount() == previous_columns.size());
+	const auto count = previous.size();
+	old_payloads.Reset();
+	for (idx_t payload_idx = 0; payload_idx < previous_columns.size(); payload_idx++) {
+		const auto previous_idx = previous_columns[payload_idx];
+		if (previous_idx != DConstants::INVALID_INDEX) {
+			old_payloads.data[payload_idx].Reference(previous.data[previous_idx]);
+			continue;
+		}
+		finalized.GatherColumn(addresses, *FlatVector::IncrementalSelectionVector(), count, payload_idx,
+		                       old_payloads.data[payload_idx]);
+	}
+	old_payloads.CheckCardinality(count);
 }
 
 void RecursiveCTEGroupAddressSet::Reset() {
@@ -88,19 +128,20 @@ bool RecursiveCTEGroupAddressSet::Contains(data_ptr_t address) const {
 
 RecursiveCTEKeyDeltaState::RecursiveCTEKeyDeltaState(ClientContext &context, const PhysicalRecursiveCTE &op,
                                                      const RecursiveCTEFinalizedValues &finalized)
-    : previous_rows(context, GetPreviousStateTypes(op, finalized)), new_keys(context, op.hash_key_types),
-      pending_finalized(context, op.aggregate_types), matched_addresses(LogicalType::POINTER),
-      finalize_addresses(LogicalType::POINTER), found_groups(STANDARD_VECTOR_SIZE),
-      missing_groups(STANDARD_VECTOR_SIZE), changed_groups(STANDARD_VECTOR_SIZE),
+    : previous_layout(op, finalized), previous_rows(context, previous_layout.GetTypes()),
+      new_keys(context, op.hash_key_types), pending_finalized(context, op.aggregate_types),
+      matched_addresses(LogicalType::POINTER), finalize_addresses(LogicalType::POINTER),
+      found_groups(STANDARD_VECTOR_SIZE), missing_groups(STANDARD_VECTOR_SIZE), changed_groups(STANDARD_VECTOR_SIZE),
       changed_column_groups(STANDARD_VECTOR_SIZE), equal_groups_a(STANDARD_VECTOR_SIZE),
       equal_groups_b(STANDARD_VECTOR_SIZE), arena(Allocator::Get(context)), row_state(arena) {
 	selected_keys.Initialize(Allocator::Get(context), op.hash_key_types);
 	aggregate_rows.Initialize(Allocator::Get(context), op.aggregate_types);
 	updated_aggregate_rows.Initialize(Allocator::Get(context), op.aggregate_types);
 	result_rows.Initialize(Allocator::Get(context), op.GetTypes());
-	previous_state_rows.Initialize(Allocator::Get(context), GetPreviousStateTypes(op, finalized));
+	previous_state_rows.Initialize(Allocator::Get(context), previous_layout.GetTypes());
 	changed_rows.Initialize(Allocator::Get(context), op.GetTypes());
-	previous_scan_rows.Initialize(Allocator::Get(context), GetPreviousStateTypes(op, finalized));
+	previous_scan_rows.Initialize(Allocator::Get(context), previous_layout.GetTypes());
+	previous_payloads.Initialize(Allocator::Get(context), op.payload_types);
 	key_scan_rows.Initialize(Allocator::Get(context), op.hash_key_types);
 	for (auto &comparison : op.payload_distinct_from) {
 		payload_distinct_from.push_back(make_uniq<ExpressionExecutor>(context, *comparison));
@@ -140,12 +181,12 @@ void RecursiveCTEKeyDeltaState::PrepareCollections() {
 //! References [previous payloads..., current payloads...] in the comparison rows; the current payloads are either
 //! all result columns (at op.payload_idx) or only the payload columns
 static DataChunk &ReferenceComparisonRows(RecursiveCTEKeyDeltaState &delta, const PhysicalRecursiveCTE &op,
-                                          DataChunk &previous, idx_t previous_payload_offset, DataChunk &current,
-                                          bool current_is_result, idx_t count) {
+                                          DataChunk &previous, DataChunk &current, bool current_is_result,
+                                          idx_t count) {
 	auto &comparison_rows = delta.comparison_rows;
 	const auto payload_count = op.payload_idx.size();
 	for (idx_t payload_idx = 0; payload_idx < payload_count; payload_idx++) {
-		comparison_rows.data[payload_idx].Reference(previous.data[previous_payload_offset + payload_idx]);
+		comparison_rows.data[payload_idx].Reference(previous.data[payload_idx]);
 		const auto current_idx = current_is_result ? op.payload_idx[payload_idx] : payload_idx;
 		comparison_rows.data[payload_count + payload_idx].Reference(current.data[current_idx]);
 	}
@@ -156,7 +197,7 @@ static DataChunk &ReferenceComparisonRows(RecursiveCTEKeyDeltaState &delta, cons
 //! Whether the finalized payload of every row equals the candidate payload that produced it
 static bool FinalizedPayloadsEqualCandidates(RecursiveCTEKeyDeltaState &delta, const PhysicalRecursiveCTE &op,
                                              DataChunk &finalized, DataChunk &candidates, idx_t count) {
-	auto &comparison_rows = ReferenceComparisonRows(delta, op, finalized, 0, candidates, true, count);
+	auto &comparison_rows = ReferenceComparisonRows(delta, op, finalized, candidates, true, count);
 	for (idx_t payload_idx = 0; payload_idx < op.payload_idx.size(); payload_idx++) {
 		const auto mismatch_count = delta.payload_distinct_from[payload_idx]->SelectExpression(
 		    comparison_rows, &delta.changed_column_groups, &delta.equal_groups_a, nullptr, count);
@@ -167,13 +208,10 @@ static bool FinalizedPayloadsEqualCandidates(RecursiveCTEKeyDeltaState &delta, c
 	return true;
 }
 
-//! Rows whose payload differs from the previous payload in some column; previous_payload_offset selects the
-//! first previous payload column, as the layouts of the previous rows differ between callers
+//! Rows whose payload differs from the previous payload in some column
 static idx_t CountChangedPayloadRows(RecursiveCTEKeyDeltaState &delta, const PhysicalRecursiveCTE &op,
-                                     DataChunk &previous, idx_t previous_payload_offset, DataChunk &current,
-                                     idx_t count) {
-	auto &comparison_rows =
-	    ReferenceComparisonRows(delta, op, previous, previous_payload_offset, current, false, count);
+                                     DataChunk &previous, DataChunk &current, idx_t count) {
+	auto &comparison_rows = ReferenceComparisonRows(delta, op, previous, current, false, count);
 	idx_t changed_count = 0;
 	idx_t equal_count = count;
 	optional_ptr<SelectionVector> equal_groups;
@@ -199,24 +237,16 @@ static void CopySelectedAddresses(const Vector &source, const SelectionVector &s
 	FlatVector::SetSize(target, count);
 }
 
-void RecursiveCTEKeyedState::AppendPreviousUsingKeyDeltaRows(Vector &addresses, idx_t count) {
+void RecursiveCTEKeyedState::AppendPreviousUsingKeyDeltaRows(Vector &addresses, optional_ptr<DataChunk> old_values,
+                                                             idx_t count) {
 	D_ASSERT(key_delta);
 	auto &delta = *key_delta;
 	delta.PrepareCollections();
-	delta.previous_state_rows.Reset();
-	delta.previous_state_rows.data[0].Reference(addresses);
-	if (!finalized.Enabled()) {
-		for (idx_t payload_idx = 0; payload_idx < op.payload_idx.size(); payload_idx++) {
-			delta.previous_state_rows.data[1 + payload_idx].Reference(delta.aggregate_rows.data[payload_idx]);
-		}
+	if (old_values) {
+		delta.previous_layout.Pack(addresses, *old_values, count, delta.previous_state_rows);
 	} else {
-		const auto &projected_columns = finalized.ProjectedPayloadColumns();
-		for (idx_t projected_idx = 0; projected_idx < projected_columns.size(); projected_idx++) {
-			delta.previous_state_rows.data[1 + projected_idx].Reference(
-			    delta.aggregate_rows.data[projected_columns[projected_idx]]);
-		}
+		delta.previous_layout.Capture(finalized, addresses, count, delta.previous_state_rows);
 	}
-	delta.previous_state_rows.CheckCardinality(count);
 	delta.previous_rows.Append(delta.previous_append_state, delta.previous_state_rows);
 }
 
@@ -239,12 +269,7 @@ void RecursiveCTEKeyedState::SnapshotExistingUsingKeyDeltaAddresses(Vector &addr
 			delta.deferred_count = count;
 			return;
 		}
-		if (finalized.HasProjectedColumns()) {
-			delta.aggregate_rows.Reset();
-			finalized.GatherProjected(delta.finalize_addresses, *FlatVector::IncrementalSelectionVector(), count,
-			                          delta.aggregate_rows);
-		}
-		AppendPreviousUsingKeyDeltaRows(addresses, count);
+		AppendPreviousUsingKeyDeltaRows(delta.finalize_addresses, nullptr, count);
 		return;
 	}
 	FinalizeAggregateRows(delta.row_state, delta.finalize_addresses, delta.aggregate_rows, count);
@@ -253,7 +278,7 @@ void RecursiveCTEKeyedState::SnapshotExistingUsingKeyDeltaAddresses(Vector &addr
 		delta.deferred_count = count;
 		return;
 	}
-	AppendPreviousUsingKeyDeltaRows(addresses, count);
+	AppendPreviousUsingKeyDeltaRows(addresses, delta.aggregate_rows, count);
 }
 
 void RecursiveCTEKeyedState::SnapshotUsingKeyDelta(const Vector &group_addresses, const SelectionVector &new_groups,
@@ -350,15 +375,15 @@ void RecursiveCTEKeyedState::ValidateDeferredUsingKeyCandidateReuse(DataChunk &c
 	                      delta.deferred_count);
 
 	if (!FinalizedPayloadsEqualCandidates(delta, op, delta.updated_aggregate_rows, candidates, delta.deferred_count)) {
-		AppendPreviousUsingKeyDeltaRows(delta.matched_addresses, delta.deferred_count);
+		AppendPreviousUsingKeyDeltaRows(delta.matched_addresses, delta.aggregate_rows, delta.deferred_count);
 		delta.deferred_previous_rows = false;
 		return;
 	}
 
 	const auto changed_count =
-	    CountChangedPayloadRows(delta, op, delta.aggregate_rows, 0, delta.updated_aggregate_rows, delta.deferred_count);
+	    CountChangedPayloadRows(delta, op, delta.aggregate_rows, delta.updated_aggregate_rows, delta.deferred_count);
 	if (changed_count != delta.deferred_count) {
-		AppendPreviousUsingKeyDeltaRows(delta.matched_addresses, delta.deferred_count);
+		AppendPreviousUsingKeyDeltaRows(delta.matched_addresses, delta.aggregate_rows, delta.deferred_count);
 		delta.deferred_previous_rows = false;
 		return;
 	}
@@ -455,25 +480,17 @@ bool RecursiveCTEKeyedState::TryReuseChangedGroupCandidates(idx_t candidate_coun
 		auto &group_addresses = delta.previous_scan_rows.data[0];
 		CopySelectedAddresses(group_addresses, *FlatVector::IncrementalSelectionVector(), row_count,
 		                      delta.finalize_addresses);
-		if (buffer_finalized) {
-			delta.updated_aggregate_rows.Reset();
-			finalized.AssembleOldPayloads(delta.finalize_addresses, row_count, delta.previous_scan_rows,
-			                              delta.updated_aggregate_rows);
-		}
+		delta.previous_layout.Reconstruct(finalized, delta.finalize_addresses, delta.previous_scan_rows,
+		                                  delta.previous_payloads);
 		FinalizeAggregateRows(delta.row_state, delta.finalize_addresses, delta.aggregate_rows, row_count);
 
 		if (!FinalizedPayloadsEqualCandidates(delta, op, delta.aggregate_rows, update_rows, row_count)) {
 			return false;
 		}
 
+		changed_count += CountChangedPayloadRows(delta, op, delta.previous_payloads, delta.aggregate_rows, row_count);
 		if (buffer_finalized) {
-			changed_count +=
-			    CountChangedPayloadRows(delta, op, delta.updated_aggregate_rows, 0, delta.aggregate_rows, row_count);
 			delta.pending_finalized.Append(delta.pending_finalized_append_state, delta.aggregate_rows);
-		} else {
-			// The previous rows carry the group address in their first column
-			changed_count +=
-			    CountChangedPayloadRows(delta, op, delta.previous_scan_rows, 1, delta.aggregate_rows, row_count);
 		}
 	}
 	if (intermediate_table.Scan(candidate_scan_state, update_rows)) {
@@ -517,21 +534,13 @@ idx_t RecursiveCTEKeyedState::FinalizeUsingKeyDelta(bool update_partial_indexes,
 		                 delta.key_scan_rows);
 		CopySelectedAddresses(group_addresses, *FlatVector::IncrementalSelectionVector(), row_count,
 		                      delta.finalize_addresses);
-		// With materialized values the rows still hold the previous commit's values: read the old materialized
-		// values before this chunk's scatter overwrites them. Projected old values were captured at snapshot
-		// time and ride in the previous rows.
-		const auto read_old_from_rows = finalized.Enabled();
-		if (read_old_from_rows) {
-			delta.updated_aggregate_rows.Reset();
-			finalized.AssembleOldPayloads(delta.finalize_addresses, row_count, delta.previous_scan_rows,
-			                              delta.updated_aggregate_rows);
-		}
+		// Before this chunk's scatter overwrites the materialized old values in the rows
+		delta.previous_layout.Reconstruct(finalized, delta.finalize_addresses, delta.previous_scan_rows,
+		                                  delta.previous_payloads);
 		FinalizeStateRowsFromStates(delta.row_state, delta.finalize_addresses, delta.key_scan_rows,
 		                            delta.aggregate_rows, delta.result_rows);
-		auto &previous_payloads = read_old_from_rows ? delta.updated_aggregate_rows : delta.previous_scan_rows;
-		const idx_t previous_payload_offset = read_old_from_rows ? 0 : 1;
-		auto &comparison_rows = ReferenceComparisonRows(delta, op, previous_payloads, previous_payload_offset,
-		                                                delta.result_rows, true, row_count);
+		auto &comparison_rows =
+		    ReferenceComparisonRows(delta, op, delta.previous_payloads, delta.result_rows, true, row_count);
 
 		idx_t changed_count = 0;
 		idx_t equal_count = row_count;

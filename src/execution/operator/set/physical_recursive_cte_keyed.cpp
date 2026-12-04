@@ -145,7 +145,6 @@ RecursiveCTEFinalizedValues::RecursiveCTEFinalizedValues(ClientContext &context,
 		identity_source_columns.push_back(value_types.size());
 		value_types.push_back(aggregate_type.InternalType());
 		if (projections[agg_idx].IsValid()) {
-			projected_columns.push_back(agg_idx);
 			value_offsets.push_back(DConstants::INVALID_INDEX);
 			validity_indexes.push_back(DConstants::INVALID_INDEX);
 			continue;
@@ -389,119 +388,97 @@ static void ProjectStateSlotsWidth(const data_ptr_t *address_data, const Selecti
 	}
 }
 
-void RecursiveCTEFinalizedValues::GatherColumns(const Vector &addresses, const SelectionVector &sel, idx_t count,
-                                                DataChunk &values, bool include_projected, bool include_materialized) {
-	D_ASSERT(enabled && values.ColumnCount() == value_types.size());
+void RecursiveCTEFinalizedValues::GatherColumn(const Vector &addresses, const SelectionVector &sel, idx_t count,
+                                               idx_t agg_idx, Vector &target) {
+	D_ASSERT(enabled && agg_idx < value_types.size());
 	D_ASSERT(addresses.GetVectorType() == VectorType::FLAT_VECTOR);
 	auto address_data = FlatVector::GetData<data_ptr_t>(addresses);
-	for (idx_t agg_idx = 0; agg_idx < value_types.size(); agg_idx++) {
-		const auto projected = projections[agg_idx].IsValid();
-		if (projected ? !include_projected : !include_materialized) {
-			continue;
-		}
-		auto &target = values.data[agg_idx];
-		target.SetVectorType(VectorType::FLAT_VECTOR);
-		auto &target_validity = FlatVector::ValidityMutable(target);
-		const auto slot_width = GetTypeIdSize(value_types[agg_idx]);
-		const auto target_data = FlatVector::GetDataMutable(target);
-		if (projected) {
-			const auto state_offset = state_offsets[agg_idx];
-			auto &projection = projections[agg_idx];
-			switch (slot_width) {
-			case 1:
-				ProjectStateSlotsWidth<1>(address_data, sel, count, target_data, target_validity, state_offset,
-				                          projection);
-				break;
-			case 2:
-				ProjectStateSlotsWidth<2>(address_data, sel, count, target_data, target_validity, state_offset,
-				                          projection);
-				break;
-			case 4:
-				ProjectStateSlotsWidth<4>(address_data, sel, count, target_data, target_validity, state_offset,
-				                          projection);
-				break;
-			case 8:
-				ProjectStateSlotsWidth<8>(address_data, sel, count, target_data, target_validity, state_offset,
-				                          projection);
-				break;
-			case 16:
-				ProjectStateSlotsWidth<16>(address_data, sel, count, target_data, target_validity, state_offset,
-				                           projection);
-				break;
-			default:
-				throw InternalException("Unsupported projected value width");
-			}
-			FlatVector::SetSize(target, count);
-			continue;
-		}
-		const auto slot_offset = value_offsets[agg_idx];
-		const auto validity_index = validity_indexes[agg_idx];
-		if (value_types[agg_idx] == PhysicalType::VARCHAR) {
-			bool references_arena = false;
-			for (idx_t row_idx = 0; row_idx < count; row_idx++) {
-				const auto region = address_data[sel.get_index(row_idx)] + region_offset;
-				if (region[validity_index] == 0) {
-					target_validity.SetInvalid(row_idx);
-					continue;
-				}
-				const auto value = Load<string_t>(region + slot_offset);
-				reinterpret_cast<string_t *>(target_data)[row_idx] = value;
-				references_arena = references_arena || !value.IsInlined();
-			}
-			FlatVector::SetSize(target, count);
-			// The emitted strings point into the shared heap, so the vector takes a reference that outlives
-			// any compaction swap.
-			if (references_arena) {
-				StringVector::AddAuxiliaryData(target, make_uniq<AuxiliaryDataSetHolder>(string_arena));
-			}
-			continue;
-		}
+	target.SetVectorType(VectorType::FLAT_VECTOR);
+	auto &target_validity = FlatVector::ValidityMutable(target);
+	const auto slot_width = GetTypeIdSize(value_types[agg_idx]);
+	const auto target_data = FlatVector::GetDataMutable(target);
+	if (projections[agg_idx].IsValid()) {
+		const auto state_offset = state_offsets[agg_idx];
+		auto &projection = projections[agg_idx];
 		switch (slot_width) {
 		case 1:
-			GatherFixedSlots<1>(address_data, sel, count, target_data, target_validity, region_offset, slot_offset,
-			                    validity_index);
+			ProjectStateSlotsWidth<1>(address_data, sel, count, target_data, target_validity, state_offset, projection);
 			break;
 		case 2:
-			GatherFixedSlots<2>(address_data, sel, count, target_data, target_validity, region_offset, slot_offset,
-			                    validity_index);
+			ProjectStateSlotsWidth<2>(address_data, sel, count, target_data, target_validity, state_offset, projection);
 			break;
 		case 4:
-			GatherFixedSlots<4>(address_data, sel, count, target_data, target_validity, region_offset, slot_offset,
-			                    validity_index);
+			ProjectStateSlotsWidth<4>(address_data, sel, count, target_data, target_validity, state_offset, projection);
 			break;
 		case 8:
-			GatherFixedSlots<8>(address_data, sel, count, target_data, target_validity, region_offset, slot_offset,
-			                    validity_index);
+			ProjectStateSlotsWidth<8>(address_data, sel, count, target_data, target_validity, state_offset, projection);
 			break;
 		case 16:
-			GatherFixedSlots<16>(address_data, sel, count, target_data, target_validity, region_offset, slot_offset,
-			                     validity_index);
+			ProjectStateSlotsWidth<16>(address_data, sel, count, target_data, target_validity, state_offset,
+			                           projection);
 			break;
 		default:
-			throw InternalException("Unsupported finalized value slot width");
+			throw InternalException("Unsupported projected value width");
 		}
 		FlatVector::SetSize(target, count);
+		return;
 	}
+	const auto slot_offset = value_offsets[agg_idx];
+	const auto validity_index = validity_indexes[agg_idx];
+	if (value_types[agg_idx] == PhysicalType::VARCHAR) {
+		bool references_arena = false;
+		for (idx_t row_idx = 0; row_idx < count; row_idx++) {
+			const auto region = address_data[sel.get_index(row_idx)] + region_offset;
+			if (region[validity_index] == 0) {
+				target_validity.SetInvalid(row_idx);
+				continue;
+			}
+			const auto value = Load<string_t>(region + slot_offset);
+			reinterpret_cast<string_t *>(target_data)[row_idx] = value;
+			references_arena = references_arena || !value.IsInlined();
+		}
+		FlatVector::SetSize(target, count);
+		// The emitted strings point into the shared heap, so the vector takes a reference that outlives
+		// any compaction swap.
+		if (references_arena) {
+			StringVector::AddAuxiliaryData(target, make_uniq<AuxiliaryDataSetHolder>(string_arena));
+		}
+		return;
+	}
+	switch (slot_width) {
+	case 1:
+		GatherFixedSlots<1>(address_data, sel, count, target_data, target_validity, region_offset, slot_offset,
+		                    validity_index);
+		break;
+	case 2:
+		GatherFixedSlots<2>(address_data, sel, count, target_data, target_validity, region_offset, slot_offset,
+		                    validity_index);
+		break;
+	case 4:
+		GatherFixedSlots<4>(address_data, sel, count, target_data, target_validity, region_offset, slot_offset,
+		                    validity_index);
+		break;
+	case 8:
+		GatherFixedSlots<8>(address_data, sel, count, target_data, target_validity, region_offset, slot_offset,
+		                    validity_index);
+		break;
+	case 16:
+		GatherFixedSlots<16>(address_data, sel, count, target_data, target_validity, region_offset, slot_offset,
+		                     validity_index);
+		break;
+	default:
+		throw InternalException("Unsupported finalized value slot width");
+	}
+	FlatVector::SetSize(target, count);
 }
 
 void RecursiveCTEFinalizedValues::Gather(const Vector &addresses, const SelectionVector &sel, idx_t count,
                                          DataChunk &values) {
-	GatherColumns(addresses, sel, count, values, true, true);
-	values.CheckCardinality(count);
-}
-
-void RecursiveCTEFinalizedValues::GatherProjected(const Vector &addresses, const SelectionVector &sel, idx_t count,
-                                                  DataChunk &values) {
-	GatherColumns(addresses, sel, count, values, true, false);
-}
-
-void RecursiveCTEFinalizedValues::AssembleOldPayloads(const Vector &addresses, idx_t count,
-                                                      DataChunk &previous_scan_rows, DataChunk &target) {
-	GatherColumns(addresses, *FlatVector::IncrementalSelectionVector(), count, target, false, true);
-	for (idx_t projected_idx = 0; projected_idx < projected_columns.size(); projected_idx++) {
-		target.data[projected_columns[projected_idx]].Reference(previous_scan_rows.data[1 + projected_idx]);
+	D_ASSERT(values.ColumnCount() == value_types.size());
+	for (idx_t agg_idx = 0; agg_idx < value_types.size(); agg_idx++) {
+		GatherColumn(addresses, sel, count, agg_idx, values.data[agg_idx]);
 	}
-	target.CheckCardinality(count);
+	values.CheckCardinality(count);
 }
 
 void RecursiveCTEFinalizedValues::MaybeCompact(GroupedAggregateHashTable &target) {
