@@ -470,16 +470,17 @@ static void ValidateLanguageMembers(ClientContext &context, scalar_function_crea
 		members.push_back(std::move(view));
 	}
 	auto function_name = info.GetQualifiedName();
+	ScalarFunctionCreateValidateOutput output;
 	ScalarFunctionCreateValidateInput input(context, function_name, info.sql, std::move(members),
-	                                        std::move(description_types));
+	                                        std::move(description_types), output);
 	validate(input);
 	for (idx_t member_idx = 0; member_idx < info.macros.size(); member_idx++) {
-		auto source = input.GetMemberSource(member_idx);
-		if (source) {
-			info.macros[member_idx]->Cast<LanguageMacroFunction>().source = *source;
+		auto &source = output.member_sources[member_idx];
+		if (source.has_value()) {
+			info.macros[member_idx]->Cast<LanguageMacroFunction>().source = source.value();
 		}
 	}
-	for (auto &description : input.TakeDescriptions()) {
+	for (auto &description : output.descriptions) {
 		info.descriptions.push_back(std::move(description));
 	}
 }

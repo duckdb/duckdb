@@ -167,17 +167,19 @@ ScalarFunctionCreateValidateInput::ScalarFunctionCreateValidateInput(ClientConte
                                                                      const QualifiedName &function_name,
                                                                      const string &statement_text,
                                                                      vector<LanguageMemberView> members_p,
-                                                                     vector<vector<LogicalType>> description_types_p)
+                                                                     vector<vector<LogicalType>> description_types_p,
+                                                                     ScalarFunctionCreateValidateOutput &output)
     : context(context), function_name(function_name), statement_text(statement_text), members(std::move(members_p)),
-      member_sources(members.size()), description_types(std::move(description_types_p)) {
+      description_types(std::move(description_types_p)), output(output) {
 	D_ASSERT(description_types.size() == members.size());
+	output.member_sources.resize(members.size());
 }
 
 void ScalarFunctionCreateValidateInput::SetMemberSource(idx_t member_idx, string source) {
 	if (member_idx >= members.size()) {
 		throw InvalidInputException("SetMemberSource: member index %llu is out of range", member_idx);
 	}
-	member_sources[member_idx] = std::move(source);
+	output.member_sources[member_idx] = std::move(source);
 }
 
 void ScalarFunctionCreateValidateInput::AddDescription(idx_t member_idx, FunctionDescription description) {
@@ -190,19 +192,7 @@ void ScalarFunctionCreateValidateInput::AddDescription(idx_t member_idx, Functio
 		description.parameter_names.push_back(name.GetIdentifierName());
 	}
 	description.parameter_types = description_types[member_idx];
-	descriptions.push_back(std::move(description));
-}
-
-optional_ptr<const string> ScalarFunctionCreateValidateInput::GetMemberSource(idx_t member_idx) const {
-	auto &source = member_sources[member_idx];
-	if (!source.has_value()) {
-		return nullptr;
-	}
-	return &source.value();
-}
-
-vector<FunctionDescription> ScalarFunctionCreateValidateInput::TakeDescriptions() {
-	return std::move(descriptions);
+	output.descriptions.push_back(std::move(description));
 }
 
 optional_ptr<ScalarFunctionCatalogEntry> TryGetLanguageFunction(ClientContext &context, const string &language) {

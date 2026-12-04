@@ -160,14 +160,21 @@ struct LanguageMemberView {
 	LanguageTypeView return_type;
 };
 
+//! What a create_validate callback publishes: owned and read by core, the callback only writes it through its input
+struct ScalarFunctionCreateValidateOutput {
+	//! The rewritten source of each member, if any
+	vector<optional<string>> member_sources;
+	vector<FunctionDescription> descriptions;
+};
+
 //! The input of a language's create_validate callback. The members are copies with read-only type views, so the
-//! callback cannot change a stored signature. Core copies the rewritten sources and the published descriptions back
-//! after the callback
+//! callback cannot change a stored signature. What it publishes goes to output core owns and reads after the callback
 class ScalarFunctionCreateValidateInput {
 public:
 	ScalarFunctionCreateValidateInput(ClientContext &context, const QualifiedName &function_name,
 	                                  const string &statement_text, vector<LanguageMemberView> members,
-	                                  vector<vector<LogicalType>> description_types);
+	                                  vector<vector<LogicalType>> description_types,
+	                                  ScalarFunctionCreateValidateOutput &output);
 
 	ClientContext &context;
 	//! The function being created, catalog-qualified
@@ -183,15 +190,10 @@ public:
 	//! signature, ANY for untyped parameters, so it is released with the member when the member is replaced or dropped
 	void AddDescription(idx_t member_idx, FunctionDescription description);
 
-	//! The rewritten source of a member, if any
-	optional_ptr<const string> GetMemberSource(idx_t member_idx) const;
-	vector<FunctionDescription> TakeDescriptions();
-
 private:
-	vector<optional<string>> member_sources;
-	vector<FunctionDescription> descriptions;
 	//! The documented parameter types of each member, ANY for untyped parameters
 	vector<vector<LogicalType>> description_types;
+	ScalarFunctionCreateValidateOutput &output;
 };
 
 //! The scalar function set implementing a language, looked up in the system catalog with autoload by name. Returns
