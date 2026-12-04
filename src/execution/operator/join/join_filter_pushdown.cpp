@@ -79,6 +79,12 @@ static bool ShouldBuildBloomFilterInSink(ClientContext &context, const PhysicalC
 	if (!op.filter_pushdown || op.filter_pushdown->probe_info.empty()) {
 		return false;
 	}
+	auto &probe_info = op.filter_pushdown->probe_info;
+	if (std::none_of(probe_info.begin(), probe_info.end(),
+	                 [](const JoinFilterPushdownFilter &info) { return info.runtime_filter_pushdown; })) {
+		// no probe-side scan accepts a bloom filter
+		return false;
+	}
 	idx_t equality_count = 0;
 	for (auto &cond : op.conditions) {
 		if (IsEqualityComparison(cond.GetComparisonType())) {
@@ -149,6 +155,9 @@ void JoinFilterPushdownInfo::InitializeBloomFilters(ClientContext &context, cons
 		// the hash table hashes all keys together, so each pushed key column gets a filter of its own
 		vector<idx_t> key_idxs;
 		for (auto &info : op.filter_pushdown->probe_info) {
+			if (!info.runtime_filter_pushdown) {
+				continue;
+			}
 			for (auto &column : info.columns) {
 				const auto key_idx = op.filter_pushdown->join_condition[column.join_filter_idx];
 				if (IsEqualityComparison(op.conditions[key_idx].GetComparisonType()) &&
@@ -689,7 +698,7 @@ vector<JoinFilterPushdownCandidate> JoinFilterPushdownInfo::FilterFinalizer::Pre
 			auto runtime_filter_input_type =
 			    RuntimeFilterCastUtil::GetRuntimeFilterInputType(pushdown_column, condition_type);
 			const bool can_emit_runtime_filter =
-			    ht && gstate && (allow_bloom_filters || allow_prefix_range_filters) &&
+			    ht && gstate && (allow_bloom_filters || allow_prefix_range_filters) && info.runtime_filter_pushdown &&
 			    pushdown_column.mode == JoinFilterPushdownMode::RECONSTRUCT_EXPRESSION &&
 			    runtime_filter_input_type == ht->conditions[key_idx].GetLHS().GetReturnType() &&
 			    !Value::NotDistinctFrom(min_val, max_val) && pushdown.CanUseBloomFilter(info, context, op, cmp, ht);
