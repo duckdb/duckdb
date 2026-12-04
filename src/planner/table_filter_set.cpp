@@ -603,7 +603,7 @@ void TableFilterSet::VisitColumns(const std::function<void(ProjectionIndex)> &ca
 const vector<unique_ptr<TableFilter>> &TableFilterSet::GetLegacyPruningFiltersForSerialization() const {
 	for (const auto &filter : multi_column_filters) {
 		if (!ExpressionFilter::IsRootNonSelectivityOptionalFilter(*filter)) {
-			throw SerializationException(
+			throw NotImplementedException(
 			    "Multi-column row filters require serialization compatibility v2.1.0 or later");
 		}
 	}

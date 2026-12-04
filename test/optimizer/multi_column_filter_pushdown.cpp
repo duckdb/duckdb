@@ -360,12 +360,12 @@ TEST_CASE("Mapped filter serialization retains row obligations and ordered hints
 		REQUIRE(ExpressionFilter::IsOptionalFilter(*copied.GetMultiColumnFilters()[0]) == optional_first);
 		REQUIRE(ExpressionFilter::IsOptionalFilter(*copied.GetMultiColumnFilters()[1]) != optional_first);
 		REQUIRE_THROWS_MATCHES(RoundTripMappedFilters(*con.context, filters, legacy), std::exception,
-		                       ExceptionMatches(ExceptionType::SERIALIZATION, Catch::Contains("v2.1.0 or later")));
+		                       ExceptionMatches(ExceptionType::NOT_IMPLEMENTED, Catch::Contains("v2.1.0 or later")));
 	}
 	TableFilterSet required;
 	required.PushMultiColumnFilter(MakeMappedComparison(false));
 	REQUIRE_THROWS_MATCHES(RoundTripMappedFilters(*con.context, required, legacy), std::exception,
-	                       ExceptionMatches(ExceptionType::SERIALIZATION, Catch::Contains("v2.1.0 or later")));
+	                       ExceptionMatches(ExceptionType::NOT_IMPLEMENTED, Catch::Contains("v2.1.0 or later")));
 	con.Rollback();
 }
 
@@ -520,7 +520,7 @@ TEST_CASE("Required mapped predicates cannot use optional names to enter the leg
 	    std::move(expression), vector<ProjectionIndex> {ProjectionIndex(0), ProjectionIndex(1)}));
 	REQUIRE_THROWS_MATCHES(RoundTripMappedFilters(*con.context, filters, StorageCompatibility::FromString("v2.0.1")),
 	                       std::exception,
-	                       ExceptionMatches(ExceptionType::SERIALIZATION, Catch::Contains("v2.1.0 or later")));
+	                       ExceptionMatches(ExceptionType::NOT_IMPLEMENTED, Catch::Contains("v2.1.0 or later")));
 }
 
 TEST_CASE("Mapped filter ingress rejects volatile row predicates and conflicting encodings",

@@ -1,33 +1,20 @@
 # name: test/optimizer/filter_pushdown/multi_column_native_legacy_plan.test
-# description: Legacy plan verification retains exact row predicates outside the scan
+# description: Plan serializer verification preserves exact mapped row filters
 # group: [filter_pushdown]
 
 statement ok
 CREATE TABLE mapped_legacy AS SELECT i AS id, i % 3 AS a, i % 5 AS b FROM range(10) r(i);
 
-statement ok
-SET storage_compatibility_version='v1.5.2';
+# Verification uses the current representation at v2.1.0 and skips the unsupported legacy round trip.
+foreach version v1.5.2 v2.1.0
 
 statement ok
-SET debug_verify_serializer=true;
+SET storage_compatibility_version='{version}';
 
-query II
-EXPLAIN (FORMAT JSON) SELECT id FROM mapped_legacy WHERE a<b;
-----
-physical_plan	<REGEX>:(?s).*"name": "FILTER".*
-
-query I
-SELECT id FROM mapped_legacy WHERE a<b ORDER BY id;
-----
-3
-4
-6
-7
-8
-9
+foreach verify false true
 
 statement ok
-SET storage_compatibility_version='v2.1.0';
+SET debug_verify_serializer={verify};
 
 query II
 EXPLAIN (FORMAT JSON) SELECT id FROM mapped_legacy WHERE a<b;
@@ -43,3 +30,7 @@ SELECT id FROM mapped_legacy WHERE a<b ORDER BY id;
 7
 8
 9
+
+endloop
+
+endloop

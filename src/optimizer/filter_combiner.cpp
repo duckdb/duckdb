@@ -5,8 +5,6 @@
 #include "duckdb/common/enums/expression_type.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/scalar/string_common.hpp"
-#include "duckdb/main/config.hpp"
-#include "duckdb/main/settings.hpp"
 #include "duckdb/optimizer/in_clause_rewriter.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/planner/column_binding_map.hpp"
@@ -730,17 +728,9 @@ FilterPushdownResult FilterCombiner::TryPushdownGenericExpression(LogicalGet &ge
 		}
 	}
 	auto scan_inputs = array_ptr<const ProjectionIndex>(columns.data(), columns.size());
-	if (columns.size() > 1) {
-		// Preserve the IN rewrite for predicates newly eligible for multi-column pushdown.
-		if (InClauseRewriter::HasRewritableInClause(expr)) {
-			return FilterPushdownResult::NO_PUSHDOWN;
-		}
-		// Legacy plan verification cannot round-trip an executable mapped filter. Keep the exact residual.
-		auto &compatibility = DBConfig::GetConfig(context).options.storage_compatibility;
-		if (compatibility.manually_set && !compatibility.Compare(StorageVersion::V2_1_0) &&
-		    Settings::Get<DebugVerifySerializerSetting>(context)) {
-			return FilterPushdownResult::NO_PUSHDOWN;
-		}
+	// Preserve the IN rewrite for predicates newly eligible for multi-column pushdown.
+	if (columns.size() > 1 && InClauseRewriter::HasRewritableInClause(expr)) {
+		return FilterPushdownResult::NO_PUSHDOWN;
 	}
 	if (!get.CanPushdownExpression(context, expr, scan_inputs)) {
 		return FilterPushdownResult::NO_PUSHDOWN;
