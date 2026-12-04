@@ -736,30 +736,17 @@ public:
 		job.file_index = file_index;
 	}
 
-	//! Takes the admission of a file once it is closed and its last scan is done: nothing holds the input that was
-	//! read ahead anymore. Returning an admission wakes parked scans, which takes the lock of the executor. The
-	//! executor holds that lock while it asks for the progress of the scan, which takes the parallel lock: the
-	//! admission is handed to the caller, who drops it without the parallel lock.
+	//! The scan a job was handed last is done. Its hold on the admission of its file is handed to the caller, as is
+	//! the hold of a file that is closed, to be dropped without the parallel lock: returning an admission wakes
+	//! parked scans, which takes the lock of the executor. The executor holds that lock while it asks for the
+	//! progress of the scan, which takes the parallel lock.
 	//! Parallel lock should be locked when calling.
-	static void TryReleaseInputPermit(MultiFileReaderData &reader_data,
-	                                  vector<shared_ptr<MultiFileInputPermit>> &released) {
-		if (reader_data.input_permit && reader_data.file_state == MultiFileFileState::CLOSED &&
-		    reader_data.unfinished_jobs == 0) {
-			released.push_back(std::move(reader_data.input_permit));
-			reader_data.input_permit = nullptr;
-		}
-	}
-
-	//! The scan a job was handed last is done. Parallel lock should be locked when calling.
 	static void FinishJob(MultiFileScanJob &job,
-	                      vector<shared_ptr<MultiFileInputPermit>> &released) {
-		if (!job.reader_data) {
-			return;
+	                      vector<shared_ptr<MultiFileInputHold>> &released) {
+		if (job.input_hold) {
+			released.push_back(std::move(job.input_hold));
+			job.input_hold = nullptr;
 		}
-		auto &reader_data = *job.reader_data;
-		D_ASSERT(reader_data.unfinished_jobs > 0);
-		reader_data.unfinished_jobs--;
-		TryReleaseInputPermit(reader_data, released);
 		job.reader_data = nullptr;
 		job.reader = nullptr;
 	}
@@ -786,6 +773,7 @@ public:
 		parallel_lock.lock();
 		reader_data.file_state = MultiFileFileState::OPEN;
 		reader_data.input_prepared = true;
+		reader_data.input_hold = make_shared_ptr<MultiFileInputHold>();
 	}
 
 	//! Claims the next job of a scan whose order does not matter and whose readers report input they wait for. A file
@@ -799,7 +787,7 @@ public:
 	static MultiFileClaimResult
 	ClaimNextJobConcurrent(ClientContext &context, const MultiFileBindData &bind_data, MultiFileGlobalState &gstate,
 	                       MultiFileScanJob &job, unique_lock<mutex> &parallel_lock,
-	                       vector<shared_ptr<MultiFileInputPermit>> &released, optional_ptr<TableFunctionInput> input) {
+	                       vector<shared_ptr<MultiFileInputHold>> &released, optional_ptr<TableFunctionInput> input) {
 		D_ASSERT(parallel_lock.owns_lock());
 		struct PendingReader {
 			shared_ptr<BaseFileReader> reader;
@@ -807,7 +795,7 @@ public:
 		};
 		auto &input_state = *gstate.input_state;
 		//! Whether the files changed. That and the admissions that were returned are what parked scans are woken for,
-		//! without the parallel lock: see TryReleaseInputPermit
+		//! without the parallel lock: see FinishJob
 		bool files_changed = false;
 		const auto notify = [&]() {
 			if (released.empty() && !files_changed) {
@@ -817,18 +805,20 @@ public:
 			if (was_locked) {
 				parallel_lock.unlock();
 			}
-			// returning an admission notifies
-			const bool notified = !released.empty();
+			// returns an admission, which notifies, when this was the last hold on it
 			released.clear();
-			if (!notified) {
+			if (files_changed) {
+				files_changed = false;
 				input_state.InputAdvanced();
 			}
-			files_changed = false;
 			if (was_locked) {
 				parallel_lock.lock();
 			}
 			return true;
 		};
+		// The scan this thread was handed last is done. Its reader is told before the thread asks other files: a
+		// thread that then waits holds nothing of the file it scanned
+		bind_data.interface->FinishReading(context, *gstate.global_state, *job.scan_state);
 		FinishJob(job, released);
 		// files are opened this far ahead of the first one that is not done, as in TryOpenNextFile
 		const auto file_lookahead_limit = TaskScheduler::GetScheduler(context).NumberOfThreads();
@@ -903,21 +893,23 @@ public:
 				switch (reader_data.reader->TryClaimScan(context, *gstate.global_state, *job.scan_state, request)) {
 				case ScanClaimResult::CLAIMED:
 					AssignJob(gstate, job, reader_data, file_index);
-					reader_data.unfinished_jobs++;
+					job.input_hold = reader_data.input_hold;
 					parallel_lock.unlock();
 					notify();
 					job.reader->PrepareScan(context, *gstate.global_state, *job.scan_state);
 					return MultiFileClaimResult::CLAIMED;
 				case ScanClaimResult::EXHAUSTED:
 					CloseFile(context, gstate, reader_data);
-					TryReleaseInputPermit(reader_data, released);
+					// the scans that were handed out keep the admission of the file until they are done
+					released.push_back(std::move(reader_data.input_hold));
+					reader_data.input_hold = nullptr;
 					active_files--;
 					break;
 				case ScanClaimResult::PENDING:
-					if (!reader_data.input_permit) {
-						reader_data.input_permit = input_state.TryAdmit(request.charge);
+					if (!reader_data.input_hold->permit) {
+						reader_data.input_hold->permit = input_state.TryAdmit(request.charge);
 					}
-					if (!reader_data.input_permit) {
+					if (!reader_data.input_hold->permit) {
 						// no room: the file keeps the input it has until an admitted file returns its admission
 						waiting = true;
 						break;
@@ -964,7 +956,7 @@ public:
 			// the scan cannot be parked: wait here
 			parallel_lock.unlock();
 			context.InterruptCheck();
-			input_state.Wait(epoch);
+			input_state.Wait(context, epoch);
 			parallel_lock.lock();
 		}
 	}
@@ -974,7 +966,7 @@ public:
 	                                                 MultiFileGlobalState &gstate, MultiFileScanJob &job,
 	                                                 optional_ptr<TableFunctionInput> input = nullptr) {
 		//! Declared before the lock: admissions that are left when an error unwinds are returned without it
-		vector<shared_ptr<MultiFileInputPermit>> released;
+		vector<shared_ptr<MultiFileInputHold>> released;
 		unique_lock<mutex> parallel_lock(gstate.lock);
 		if (gstate.input_state) {
 			return ClaimNextJobConcurrent(context, bind_data, gstate, job, parallel_lock, released, input);

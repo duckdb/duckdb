@@ -41,6 +41,12 @@ private:
 	const bool uncharged;
 };
 
+//! What a file and the scans that were handed out for it share. The admission of the file is returned when the file
+//! is closed and the last of those scans is gone, since the scans hold the input that was read ahead
+struct MultiFileInputHold {
+	shared_ptr<MultiFileInputPermit> permit;
+};
+
 //! Shared by the threads of a multi-file scan whose readers wait for input, see PendingInput. Admits files to read
 //! input ahead of their scans within a memory budget, and wakes the scans that wait for input
 class MultiFileInputState : public InputListener, public enable_shared_from_this<MultiFileInputState> {
@@ -72,10 +78,14 @@ public:
 	//! Park the scan task until InputAdvanced is called, unless it was called since the given epoch was read. Returns
 	//! false when nothing was parked: the caller looks for work again, or waits with Wait
 	bool TryPark(TableFunctionInput &input, idx_t epoch);
-	//! Block the calling thread until InputAdvanced is called, for a scan that cannot be parked
-	void Wait(idx_t epoch);
+	//! Block the calling thread until InputAdvanced is called, for a scan that cannot be parked. Nothing tells a
+	//! blocked thread that its query was interrupted, so it looks every now and then, and throws if it was
+	void Wait(ClientContext &context, idx_t epoch);
 
 private:
+	//! How often a thread that waits looks whether its query was interrupted
+	static constexpr idx_t INTERRUPT_CHECK_MS = 100;
+
 	friend class MultiFileInputPermit;
 	void Release(idx_t charge, bool uncharged);
 

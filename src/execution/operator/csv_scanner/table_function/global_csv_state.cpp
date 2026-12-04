@@ -147,8 +147,16 @@ bool CSVGlobalState::Next(shared_ptr<CSVFileScan> &current_file_ptr, CSVLocalSta
 }
 
 optional_idx CSVGlobalState::NextPendingBuffer(CSVFileScan &file) const {
-	if (single_threaded || !initialized || current_boundary.done || !file.buffer_manager) {
+	if (single_threaded || !file.buffer_manager) {
+		return optional_idx();
+	}
+	if (!initialized) {
 		// the first part starts in a buffer that was read when the file was opened
+		auto first_boundary = file.start_iterator;
+		first_boundary.SetCurrentBoundaryToPosition(single_threaded, file.options);
+		return first_boundary.PendingBuffer(*file.buffer_manager, file.options);
+	}
+	if (current_boundary.done) {
 		return optional_idx();
 	}
 	return current_boundary.NextPendingBuffer(*file.buffer_manager, file.options);

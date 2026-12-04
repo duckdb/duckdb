@@ -49,18 +49,17 @@ idx_t CSVIterator::BytesPerThread(const CSVReaderOptions &reader_options) {
 	return bytes_per_thread;
 }
 
-CSVIterator::NextBoundary CSVIterator::PlanNext(idx_t buffer_actual_size, bool is_last_buffer,
-                                                idx_t bytes_per_thread) const {
+CSVNextBoundary CSVIterator::PlanNext(idx_t buffer_actual_size, bool is_last_buffer, idx_t bytes_per_thread) const {
 	if (is_last_buffer && boundary.buffer_pos + bytes_per_thread > buffer_actual_size) {
 		// 1) We are done with the current file
-		return NextBoundary::NONE;
+		return CSVNextBoundary::NONE;
 	}
 	if (boundary.buffer_pos + bytes_per_thread >= buffer_actual_size) {
 		// 2) We still have data to scan in this file, we must move the buffer
-		return NextBoundary::NEXT_BUFFER;
+		return CSVNextBoundary::NEXT_BUFFER;
 	}
 	// 3) We are not done with the current buffer, hence we just move where we start within the buffer
-	return NextBoundary::SAME_BUFFER;
+	return CSVNextBoundary::SAME_BUFFER;
 }
 
 bool CSVIterator::Next(CSVBufferManager &buffer_manager, const CSVReaderOptions &reader_options) {
@@ -86,9 +85,9 @@ bool CSVIterator::Next(CSVBufferManager &buffer_manager, const CSVReaderOptions 
 		is_last_buffer = buffer->is_last_buffer;
 	}
 	switch (PlanNext(buffer_actual_size, is_last_buffer, bytes_per_thread)) {
-	case NextBoundary::NONE:
+	case CSVNextBoundary::NONE:
 		return false;
-	case NextBoundary::NEXT_BUFFER:
+	case CSVNextBoundary::NEXT_BUFFER:
 		boundary.buffer_idx++;
 		boundary.buffer_pos = 0;
 		// Verify this buffer really exists
@@ -103,13 +102,38 @@ bool CSVIterator::Next(CSVBufferManager &buffer_manager, const CSVReaderOptions 
 			}
 		}
 		break;
-	case NextBoundary::SAME_BUFFER:
+	case CSVNextBoundary::SAME_BUFFER:
 		boundary.buffer_pos += bytes_per_thread;
 		break;
 	}
 	boundary.end_pos = boundary.buffer_pos + bytes_per_thread;
 	SetCurrentPositionToBoundary();
 	return true;
+}
+
+//! The buffer a scan of [buffer_pos, buffer_pos + bytes_per_thread) in the given buffer runs into, if it was not read
+//! yet: the scan ends with the row that crosses the end of its buffer
+static optional_idx UnreadBufferBehind(CSVBufferManager &buffer_manager, idx_t buffer_idx, idx_t buffer_pos,
+                                       idx_t bytes_per_thread) {
+	idx_t buffer_actual_size;
+	bool is_last_buffer;
+	if (!buffer_manager.TryGetBufferInfo(buffer_idx, buffer_actual_size, is_last_buffer)) {
+		// released by an earlier scan, or behind the end of the file: Next deals with it
+		return optional_idx();
+	}
+	if (!is_last_buffer && buffer_pos + bytes_per_thread >= buffer_actual_size &&
+	    !buffer_manager.IsBufferAvailable(buffer_idx + 1)) {
+		return buffer_idx + 1;
+	}
+	return optional_idx();
+}
+
+optional_idx CSVIterator::PendingBuffer(CSVBufferManager &buffer_manager,
+                                        const CSVReaderOptions &reader_options) const {
+	if (!is_set || buffer_manager.HasKnownBufferRanges()) {
+		return optional_idx();
+	}
+	return UnreadBufferBehind(buffer_manager, boundary.buffer_idx, boundary.buffer_pos, BytesPerThread(reader_options));
 }
 
 optional_idx CSVIterator::NextPendingBuffer(CSVBufferManager &buffer_manager,
@@ -124,11 +148,20 @@ optional_idx CSVIterator::NextPendingBuffer(CSVBufferManager &buffer_manager,
 		// released by an earlier scan, or not a file that is read front to back: Next deals with it
 		return optional_idx();
 	}
-	if (PlanNext(buffer_actual_size, is_last_buffer, BytesPerThread(reader_options)) == NextBoundary::NEXT_BUFFER &&
-	    !buffer_manager.IsBufferAvailable(boundary.buffer_idx + 1)) {
-		return boundary.buffer_idx + 1;
+	const auto bytes_per_thread = BytesPerThread(reader_options);
+	switch (PlanNext(buffer_actual_size, is_last_buffer, bytes_per_thread)) {
+	case CSVNextBoundary::NONE:
+		return optional_idx();
+	case CSVNextBoundary::NEXT_BUFFER:
+		if (!buffer_manager.IsBufferAvailable(boundary.buffer_idx + 1)) {
+			return boundary.buffer_idx + 1;
+		}
+		return UnreadBufferBehind(buffer_manager, boundary.buffer_idx + 1, 0, bytes_per_thread);
+	case CSVNextBoundary::SAME_BUFFER:
+		return UnreadBufferBehind(buffer_manager, boundary.buffer_idx, boundary.buffer_pos + bytes_per_thread,
+		                          bytes_per_thread);
 	}
-	return optional_idx();
+	throw InternalException("Unknown CSVNextBoundary");
 }
 
 bool CSVIterator::IsBoundarySet() const {

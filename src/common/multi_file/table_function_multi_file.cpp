@@ -378,20 +378,30 @@ ScanClaimResult TableFunctionFileReader::TryClaimScan(ClientContext &context, Gl
 	// The global state exists: SetInputListener is called before any batch is claimed
 	D_ASSERT(global_state);
 	auto &lstate = lstate_p.Cast<TableFunctionMultiFileLocalState>();
-	lstate.batch_metrics_collected = false;
+	// A file that has nothing to hand out leaves the thread with the state of the file it scanned last: the scan asks
+	// several files before one hands out a batch
+	unique_ptr<LocalTableFunctionState> new_local_state;
+	optional_ptr<LocalTableFunctionState> local_state = lstate.local_state.get();
 	if (lstate.reader.get() != this && !(settings.reuses_local_state && lstate.local_state)) {
 		// we are moving to a new file - see TryInitializeScan
 		TableFunctionFileInitInput file_input;
 		auto init_input = GetInitInput(file_input);
 		ExecutionContext execution_context(context, lstate.thread_context, nullptr);
-		lstate.local_state = function.init_local(execution_context, init_input, global_state.get());
+		new_local_state = function.init_local(execution_context, init_input, global_state.get());
+		local_state = new_local_state.get();
 	}
-	lstate.reader = shared_from_this();
-	TableFunctionInput input(bind_data.get(), lstate.local_state.get(), global_state.get());
+	TableFunctionInput input(bind_data.get(), local_state.get(), global_state.get());
 	pending = PendingInput();
 	const auto result = settings.try_claim_batch(context, input, pending);
 	if (result == ScanClaimResult::PENDING && pending.charge == 0) {
 		throw InternalException("Table function %s reported pending input without a charge", function.name);
+	}
+	if (result == ScanClaimResult::CLAIMED) {
+		lstate.batch_metrics_collected = false;
+		if (new_local_state) {
+			lstate.local_state = std::move(new_local_state);
+		}
+		lstate.reader = shared_from_this();
 	}
 	return result;
 }
