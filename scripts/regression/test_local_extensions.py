@@ -1,3 +1,4 @@
+import os
 import subprocess
 import sys
 import tempfile
@@ -87,6 +88,7 @@ class TestLocalExtensions(unittest.TestCase):
                     self.assertIn("release/repository'", setup)
                     self.assertIn(f"LOAD {BENCHMARKS[name].extensions[0]}", setup)
                     self.assertIn("-bail", command)
+                    self.assertEqual(command[command.index("-init") + 1], os.devnull)
                     self.assertEqual(command[-1], "database.db")
                     self.assertTrue(run.call_args.kwargs["check"])
 

@@ -80,7 +80,9 @@ class TestPlanCostComparison(unittest.TestCase):
                 'new': itertools.cycle(cost(20, 10, probe) for probe in new_probes),
             }
             with patch.object(
-                plan_cost_runner, 'query_plan_cost', side_effect=lambda cli, db, query: next(samples[cli])
+                plan_cost_runner,
+                'query_plan_cost',
+                side_effect=lambda cli, db, query, extensions=(): next(samples[cli]),
             ):
                 return plan_cost_runner.query_plan_costs('old', 'new', 'db', 'SELECT 1;')
 
@@ -151,14 +153,16 @@ class TestPlanCostComparison(unittest.TestCase):
             initialize = stack.enter_context(patch.object(plan_cost_runner, 'init_db'))
             profiles = stack.enter_context(
                 patch.object(
-                    plan_cost_runner, 'query_plan_cost', side_effect=lambda cli, db, query: old if cli == 'old' else new
+                    plan_cost_runner,
+                    'query_plan_cost',
+                    side_effect=lambda cli, db, query, extensions=(): old if cli == 'old' else new,
                 )
             )
             timings = stack.enter_context(
                 patch.object(
                     plan_cost_runner,
                     'query_timings',
-                    side_effect=lambda cli, db, query, runs: [1.0 if cli == 'old' else 1.1] * runs,
+                    side_effect=lambda cli, db, query, runs, extensions=(): [1.0 if cli == 'old' else 1.1] * runs,
                 )
             )
             stack.enter_context(patch.object(plan_cost_runner.os, 'remove'))
@@ -170,11 +174,11 @@ class TestPlanCostComparison(unittest.TestCase):
             initialize.assert_called_once_with('old', database, benchmark)
             self.assertEqual(
                 profiles.call_args_list,
-                [call(cli, database, 'SELECT 1;') for cli in ('old', 'new') * plan_cost_runner.PROFILE_RUNS],
+                [call(cli, database, 'SELECT 1;', ()) for cli in ('old', 'new') * plan_cost_runner.PROFILE_RUNS],
             )
             self.assertEqual(
                 timings.call_args_list,
-                [call(cli, database, 'SELECT 1;', 5) for cli in ('old', 'new', 'new', 'old') * 4],
+                [call(cli, database, 'SELECT 1;', 5, ()) for cli in ('old', 'new', 'new', 'old') * 4],
             )
 
 

@@ -1,3 +1,6 @@
+import csv
+import io
+import os
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -7,6 +10,50 @@ from .local_extensions import extension_loading_args
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
+
+
+def sql_string(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
+def run_sql(cli: str, dbname: str, sql: str, extensions=(), **kwargs) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [cli, "-init", os.devnull, "-csv", "-header", "-bail", *extension_loading_args(cli, extensions), dbname],
+        input=sql,
+        text=True,
+        **kwargs,
+    )
+
+
+def convert_to_parquet(cli: str, dbname: str, directory: Path) -> None:
+    tables = run_sql(
+        cli,
+        dbname,
+        """
+        SELECT schema_name, table_name FROM duckdb_tables()
+        WHERE database_name = current_database() AND NOT internal AND NOT temporary
+        ORDER BY schema_name, table_name;
+        """,
+        capture_output=True,
+        check=True,
+    )
+    tables = list(csv.DictReader(io.StringIO(tables.stdout)))
+    if not tables:
+        raise ValueError("No benchmark tables found to export to Parquet")
+
+    directory.mkdir()
+    statements = []
+    for index, table in enumerate(tables):
+        name = ".".join('"' + table[key].replace('"', '""') + '"' for key in ("schema_name", "table_name"))
+        filename = sql_string(str((directory / f"{index}.parquet").resolve()))
+        statements.extend(
+            [
+                f"COPY {name} TO {filename} (FORMAT PARQUET);",
+                f"DROP TABLE {name};",
+                f"CREATE VIEW {name} AS SELECT * FROM read_parquet({filename});",
+            ]
+        )
+    run_sql(cli, dbname, "\n".join(statements), extensions=("parquet",), check=True, stdout=subprocess.DEVNULL)
 
 
 @dataclass(frozen=True)
@@ -24,12 +71,7 @@ class SQLBenchmark:
 
     def initialize(self, cli: str, dbname: str, **kwargs) -> subprocess.CompletedProcess:
         sql = "\n".join([self.init_sql, *(path.read_text(encoding="utf-8") for path in self.init_files)])
-        return subprocess.run(
-            [cli, "-bail", *extension_loading_args(cli, self.extensions), dbname],
-            input=sql,
-            text=True,
-            **kwargs,
-        )
+        return run_sql(cli, dbname, sql, extensions=self.extensions, **kwargs)
 
 
 BENCHMARKS = {

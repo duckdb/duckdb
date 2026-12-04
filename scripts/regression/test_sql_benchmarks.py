@@ -1,11 +1,16 @@
+import contextlib
+import io
+import json
+import os
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from scripts import plan_cost_runner, test_benchmark_sql_runner
 from scripts.plan_cost_runner import RETRIES, init_db
-from scripts.regression.sql_benchmarks import BENCHMARKS, REPOSITORY_ROOT, SQLBenchmark
+from scripts.regression.sql_benchmarks import BENCHMARKS, REPOSITORY_ROOT, SQLBenchmark, convert_to_parquet
 
 
 class TestSQLBenchmarks(unittest.TestCase):
@@ -90,6 +95,126 @@ class TestSQLBenchmarks(unittest.TestCase):
                     init_db("duckdb", db_path, BENCHMARKS["tpcds"])
 
             self.assertEqual(initialize.call_count, RETRIES + 1)
+
+    def test_parquet_conversion_quotes_names_and_paths(self):
+        with tempfile.TemporaryDirectory() as directory:
+            parquet_dir = Path(directory) / "parquet's files"
+            metadata = subprocess.CompletedProcess(
+                [], 0, stdout='schema_name,table_name\n"schema""name","table\nname"\n'
+            )
+            with patch("scripts.regression.sql_benchmarks.run_sql", return_value=metadata) as run:
+                convert_to_parquet("old", "database", parquet_dir)
+
+            export = run.call_args
+            filename = str((parquet_dir / "0.parquet").resolve()).replace("'", "''")
+            name = '"schema""name"."table\nname"'
+            self.assertEqual(
+                export.args,
+                (
+                    "old",
+                    "database",
+                    f"COPY {name} TO '{filename}' (FORMAT PARQUET);\n"
+                    f"DROP TABLE {name};\n"
+                    f"CREATE VIEW {name} AS SELECT * FROM read_parquet('{filename}');",
+                ),
+            )
+            self.assertEqual(export.kwargs["extensions"], ("parquet",))
+            self.assertTrue(export.kwargs["check"])
+
+    def test_parquet_conversion_rejects_empty_database(self):
+        with tempfile.TemporaryDirectory() as directory:
+            parquet_dir = Path(directory) / "parquet"
+            metadata = subprocess.CompletedProcess([], 0, stdout="schema_name,table_name\n")
+            with patch("scripts.regression.sql_benchmarks.run_sql", return_value=metadata) as run:
+                with self.assertRaisesRegex(ValueError, "No benchmark tables"):
+                    convert_to_parquet("old", "database", parquet_dir)
+
+            run.assert_called_once()
+            self.assertFalse(parquet_dir.exists())
+
+    def test_parquet_comparison_shares_data_and_cleans_up_after_failure(self):
+        with tempfile.TemporaryDirectory() as directory, contextlib.ExitStack() as stack:
+            query = Path(directory) / "query.sql"
+            query.write_text("SELECT 42;", encoding="utf-8")
+            benchmark = SQLBenchmark(query_dir=Path(directory), extensions=())
+            stack.enter_context(patch.dict(plan_cost_runner.BENCHMARKS, {"tpch": benchmark}))
+            initialize = stack.enter_context(patch.object(plan_cost_runner, "init_db"))
+            convert = stack.enter_context(patch.object(plan_cost_runner, "convert_to_parquet"))
+            profiles = stack.enter_context(
+                patch.object(
+                    plan_cost_runner,
+                    "query_plan_costs",
+                    side_effect=subprocess.CalledProcessError(1, ["new"]),
+                )
+            )
+            stack.enter_context(
+                patch(
+                    "sys.argv",
+                    ["runner", "--old", "old", "--new", "new", "--benchmark", "tpch", "--storage", "parquet"],
+                )
+            )
+            stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+
+            with self.assertRaises(subprocess.CalledProcessError):
+                plan_cost_runner.main()
+
+            dbname = initialize.call_args.args[1]
+            initialize.assert_called_once_with("old", dbname, benchmark)
+            convert.assert_called_once_with("old", dbname, Path(dbname).parent / "parquet")
+            profiles.assert_called_once_with("old", "new", dbname, "SELECT 42;", "query", ("parquet",))
+            self.assertFalse(Path(dbname).parent.exists())
+
+    def test_crash_runner_loads_once_and_checks_both_storage_formats(self):
+        with tempfile.TemporaryDirectory() as directory, contextlib.ExitStack() as stack:
+            query = Path(directory) / "query.sql"
+            query.write_text("SELECT 42;", encoding="utf-8")
+            benchmark = SQLBenchmark(query_dir=Path(directory), extensions=())
+            stack.enter_context(patch.dict(test_benchmark_sql_runner.BENCHMARKS, {"tpch": benchmark}))
+            events = []
+            initialize = stack.enter_context(
+                patch.object(SQLBenchmark, "initialize", side_effect=lambda *args, **kwargs: events.append("load"))
+            )
+            stack.enter_context(
+                patch.object(
+                    test_benchmark_sql_runner, "convert_to_parquet", side_effect=lambda *args: events.append("convert")
+                )
+            )
+            queries = stack.enter_context(
+                patch.object(
+                    test_benchmark_sql_runner,
+                    "run_sql_file",
+                    side_effect=lambda cli, db, file, label, extensions: events.append(label),
+                )
+            )
+
+            test_benchmark_sql_runner.run_benchmark("cli", "tpch", ("parquet", "duckdb", "parquet"))
+
+            self.assertEqual(events, ["load", "tpch/duckdb", "convert", "tpch/parquet"])
+            self.assertEqual(initialize.call_count, 1)
+            self.assertEqual(queries.call_args.args[-1], ("parquet",))
+            self.assertFalse(Path(initialize.call_args.args[1]).parent.exists())
+
+    def test_parquet_readers_load_their_own_extension(self):
+        with tempfile.TemporaryDirectory() as directory:
+            dbname = str(Path(directory) / "shared.duckdb")
+            profile = {"latency": 0.1, "children": [{"name": "EMPTY_RESULT", "children": []}]}
+            (Path(directory) / plan_cost_runner.PROFILE_FILENAME).write_text(json.dumps(profile), encoding="utf-8")
+            for variant in ("old", "new"):
+                with self.subTest(variant=variant):
+                    executable = Path(directory) / variant / "duckdb"
+                    (executable.parent / "repository").mkdir(parents=True)
+                    completed = subprocess.CompletedProcess([], 0, stdout="Run Time (s): real 0.100000\n")
+                    with patch.object(plan_cost_runner, "run_command", return_value=completed) as run:
+                        plan_cost_runner.query_plan_cost(str(executable), dbname, "SELECT 42;", ("parquet",))
+                        plan_cost_runner.query_timings(str(executable), dbname, "SELECT 42;", 1, ("parquet",))
+
+                    for call in run.call_args_list:
+                        command = call.args[0]
+                        setup = command[command.index("-cmd") + 1]
+                        self.assertIn(str(executable.parent / "repository"), setup)
+                        self.assertIn("LOAD parquet", setup)
+                        self.assertIn("-csv", command)
+                        self.assertEqual(command[command.index("-init") + 1], os.devnull)
 
 
 if __name__ == "__main__":

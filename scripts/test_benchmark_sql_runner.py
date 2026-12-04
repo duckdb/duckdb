@@ -3,37 +3,44 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import os
 import subprocess
 import sys
+import tempfile
+from pathlib import Path
 
 if __package__:
-    from .regression.sql_benchmarks import BENCHMARKS
+    from .regression.local_extensions import extension_loading_args
+    from .regression.sql_benchmarks import BENCHMARKS, convert_to_parquet
 else:
-    from regression.sql_benchmarks import BENCHMARKS
+    from regression.local_extensions import extension_loading_args
+    from regression.sql_benchmarks import BENCHMARKS, convert_to_parquet
 
 
-def run_sql_file(cli: str, db_path: str, sql_path: str, benchmark_name: str) -> None:
+def run_sql_file(cli: str, db_path: str, sql_path: str, benchmark_name: str, extensions=()) -> None:
     print(f"[{benchmark_name}] RUNNING {sql_path}")
     with open(sql_path, "rb") as sql_file:
-        subprocess.run([cli, "-bail", db_path], stdin=sql_file, check=True, stdout=subprocess.DEVNULL)
+        subprocess.run(
+            [cli, "-init", os.devnull, "-csv", "-bail", *extension_loading_args(cli, extensions), db_path],
+            stdin=sql_file,
+            check=True,
+            stdout=subprocess.DEVNULL,
+        )
 
 
-def run_benchmark(cli: str, benchmark_name: str) -> None:
+def run_benchmark(cli: str, benchmark_name: str, storages=("duckdb",)) -> None:
     benchmark = BENCHMARKS[benchmark_name]
     query_files = benchmark.query_files()
-    build_dir = "build"
-    os.makedirs(build_dir, exist_ok=True)
-    db_path = os.path.join(build_dir, f"{benchmark_name}_plan_cost.duckdb")
-    wal_path = f"{db_path}.wal"
-
-    try:
+    with tempfile.TemporaryDirectory(prefix=f"duckdb-benchmark-{benchmark_name}-") as directory:
+        directory = Path(directory)
+        db_path = str(directory / "benchmark.duckdb")
         benchmark.initialize(cli, db_path, check=True, stdout=subprocess.DEVNULL)
-
-        for query_file in query_files:
-            run_sql_file(cli, db_path, query_file, benchmark_name)
-    finally:
-        if os.path.exists(db_path):
-            os.remove(db_path)
-        if os.path.exists(wal_path):
-            os.remove(wal_path)
+        for storage in ("duckdb", "parquet"):
+            if storage not in storages:
+                continue
+            extensions = ()
+            if storage == "parquet":
+                convert_to_parquet(cli, db_path, directory / "parquet")
+                extensions = ("parquet",)
+            for query_file in query_files:
+                run_sql_file(cli, db_path, query_file, f"{benchmark_name}/{storage}", extensions)
 
 
 def main() -> int:
@@ -46,6 +53,13 @@ def main() -> int:
         default=[],
         help="Benchmark workload to run (can be passed multiple times; defaults to all)",
     )
+    parser.add_argument(
+        "--storage",
+        action="append",
+        choices=("duckdb", "parquet"),
+        default=[],
+        help="Storage format to run (can be passed multiple times; defaults to duckdb)",
+    )
     args = parser.parse_args()
 
     benchmarks = list(dict.fromkeys(args.benchmark or BENCHMARKS))
@@ -57,7 +71,9 @@ def main() -> int:
             futures = {}
             for benchmark_name in benchmarks:
                 print(f"START BENCHMARK {benchmark_name}")
-                futures[executor.submit(run_benchmark, args.shell, benchmark_name)] = benchmark_name
+                futures[executor.submit(run_benchmark, args.shell, benchmark_name, args.storage or ["duckdb"])] = (
+                    benchmark_name
+                )
 
             for future in as_completed(futures):
                 benchmark_name = futures[future]

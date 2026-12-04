@@ -321,3 +321,18 @@ jobs:
         if: success() || failure()
         run: |
           python scripts/plan_cost_runner.py --old build/base/release/duckdb --new build/current/release/duckdb --benchmark=tpcds
+
+      - name: IMDB Parquet Plan Cost Regression Test
+        if: success() || failure()
+        run: |
+          python scripts/plan_cost_runner.py --old build/base/release/duckdb --new build/current/release/duckdb --benchmark=imdb --storage=parquet
+
+      - name: TPCH Parquet Plan Cost Regression Test
+        if: success() || failure()
+        run: |
+          python scripts/plan_cost_runner.py --old build/base/release/duckdb --new build/current/release/duckdb --benchmark=tpch --storage=parquet
+
+      - name: TPCDS Parquet Plan Cost Regression Test
+        if: success() || failure()
+        run: |
+          python scripts/plan_cost_runner.py --old build/base/release/duckdb --new build/current/release/duckdb --benchmark=tpcds --storage=parquet
