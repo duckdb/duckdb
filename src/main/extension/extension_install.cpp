@@ -101,8 +101,8 @@ vector<string> ExtensionHelper::GetExtensionDirectoryPath(ClientContext &context
 	return GetExtensionDirectoryPath(db, fs);
 }
 
-static string MakeAbsolutePath(FileSystem &fs, const string &path) {
-	if (path.empty() || fs.IsPathAbsolute(path)) {
+string ExtensionHelper::MakeAbsolutePath(FileSystem &fs, const string &path) {
+	if (path.empty() || FileSystem::IsRemoteFile(path) || fs.IsPathAbsolute(path)) {
 		return path;
 	}
 	return fs.JoinPath(FileSystem::GetWorkingDirectory(), path);
