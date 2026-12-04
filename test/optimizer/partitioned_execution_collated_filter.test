@@ -15,11 +15,12 @@ SET threads = 1;
 statement ok
 CREATE TABLE words(k INTEGER, c VARCHAR COLLATE nocase);
 
-# Large enough for the filtered scan to stay above the optimizer gate.
+# Large enough for the filtered scan to stay above the optimizer gate: the filter is estimated to keep 0.8 of the
+# table, 4.8 million rows against a gate of 4,194,304.
 statement ok
 INSERT INTO words
 SELECT i, CASE i % 4 WHEN 0 THEN 'ab' WHEN 1 THEN 'Ab' WHEN 2 THEN 'aB' ELSE 'AB' END
-FROM range(5_300_000) t(i);
+FROM range(6_000_000) t(i);
 
 # The window is split into a UNION of ranges, and each range is a copy of the filtered scan.
 query II
@@ -32,7 +33,7 @@ query II
 SELECT count(*), sum(rn)
 FROM (SELECT row_number() OVER (PARTITION BY k) AS rn FROM words WHERE c COLLATE "C" NOT LIKE 'A_');
 ----
-2650000	2650000
+3000000	3000000
 
 # Under the collation of the column every row matches the pattern.
 query II

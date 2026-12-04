@@ -17,6 +17,12 @@ INSERT INTO plain SELECT * FROM words;
 statement ok
 CREATE TABLE other AS SELECT i AS k, i * 10 AS v FROM range(1, 8) r(i);
 
+statement ok
+CREATE TABLE accents(k INTEGER, c VARCHAR COLLATE nocase);
+
+statement ok
+INSERT INTO accents VALUES (1, 'a'), (2, 'A'), (3, 'á'), (4, 'Á'), (5, 'é'), (6, NULL);
+
 # every plan is serialized and deserialized before it runs
 statement ok
 SET debug_verify_serializer=true;
@@ -94,11 +100,12 @@ SELECT k FROM (SELECT k, c COLLATE nocase AS c FROM plain) WHERE c COLLATE "C" L
 2
 6
 
+# under noaccent the filter matches rows 2 and 4, under "C" row 2 and under nocase rows 1 and 2
 query I
-SELECT k FROM (SELECT k, c COLLATE "C" AS c FROM words) WHERE contains(c COLLATE noaccent, 'A') ORDER BY k;
+SELECT k FROM (SELECT k, c COLLATE "C" AS c FROM accents) WHERE contains(c COLLATE noaccent, 'A') ORDER BY k;
 ----
 2
-6
+4
 
 query I
 SELECT k FROM (SELECT k, c COLLATE nocase AS c FROM words) WHERE c COLLATE "C" LIKE '%A%' ORDER BY k;
@@ -106,7 +113,16 @@ SELECT k FROM (SELECT k, c COLLATE nocase AS c FROM words) WHERE c COLLATE "C" L
 2
 6
 
-# two joins that share a subplan and differ in the filter of one scan
+# two joins that share a subplan and differ in the filter of one scan: the common subplan optimizer rebuilds both
+# filters over the scan of the shared join
+query II
+EXPLAIN SELECT 1 AS o, count(*) FROM words a JOIN other b ON a.k = b.k WHERE contains(a.c COLLATE "C", 'A')
+UNION ALL
+SELECT 2, count(*) FROM words a JOIN other b ON a.k = b.k WHERE suffix(a.c COLLATE "C", 'b')
+ORDER BY o;
+----
+physical_plan	<REGEX>:.*__common_subplan.*
+
 query II
 SELECT 1 AS o, count(*) FROM words a JOIN other b ON a.k = b.k WHERE contains(a.c COLLATE "C", 'A')
 UNION ALL
@@ -115,6 +131,14 @@ ORDER BY o;
 ----
 1	2
 2	2
+
+query II
+EXPLAIN SELECT 1 AS o, count(*) FROM words a JOIN other b ON a.k = b.k WHERE a.c COLLATE "C" LIKE '%A%'
+UNION ALL
+SELECT 2, count(*) FROM words a JOIN other b ON a.k = b.k WHERE a.c COLLATE "C" LIKE '%b'
+ORDER BY o;
+----
+physical_plan	<REGEX>:.*__common_subplan.*
 
 query II
 SELECT 1 AS o, count(*) FROM words a JOIN other b ON a.k = b.k WHERE a.c COLLATE "C" LIKE '%A%'
@@ -156,7 +180,7 @@ SELECT k FROM words WHERE concat(c, 'x') = 'ax' ORDER BY k;
 1
 2
 
-# the collation of a function's result survives the copy
+# a comparison is not bound again: it holds the keys of the collation its argument had when it was bound
 query I
 SELECT k FROM (SELECT k, concat(c, '') AS c FROM words) WHERE c = 'ab' ORDER BY k;
 ----
@@ -166,7 +190,15 @@ SELECT k FROM (SELECT k, concat(c, '') AS c FROM words) WHERE c = 'ab' ORDER BY 
 statement ok
 RESET debug_verify_serializer;
 
-# the window self join optimizer copies the filtered scan by serialization, without any verification
+# the window self join optimizer copies the filtered scan by serialization, without any verification: the window
+# becomes a join of the scan with an aggregate over its copy
+query II
+EXPLAIN SELECT sum(k), sum(n)
+FROM (SELECT k, count(*) OVER (PARTITION BY k // 4) AS n
+      FROM (SELECT k, c COLLATE nocase AS c FROM plain) WHERE c COLLATE "C" LIKE '%A%');
+----
+physical_plan	<REGEX>:.*Join Type: INNER.*
+
 query II
 SELECT sum(k), sum(n)
 FROM (SELECT k, count(*) OVER (PARTITION BY k // 4) AS n
