@@ -53,7 +53,6 @@ static bool CanPropagateConstants(const LogicalOperator &op) {
 	case LogicalOperatorType::LOGICAL_ORDER_BY:
 	case LogicalOperatorType::LOGICAL_TOP_N:
 	case LogicalOperatorType::LOGICAL_LIMIT:
-	case LogicalOperatorType::LOGICAL_DISTINCT:
 		return true;
 	default:
 		return false;
