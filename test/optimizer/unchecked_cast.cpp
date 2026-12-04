@@ -342,6 +342,9 @@ TEST_CASE("Compressed materialization skips small inputs", "[optimizer][compress
 	auto small_group = CountPlanCasts(*OptimizeQuery(connection, "SELECT a, count(*) FROM small_tbl GROUP BY a"));
 	REQUIRE(small_group.specialized + small_group.checked == 0);
 
+	// keep ROLLUP as a single aggregate with multiple grouping sets instead of a cascade of single-set aggregates
+	REQUIRE_NO_FAIL(connection.Query("SET disabled_optimizers='grouping_sets'"));
+
 	// 500 rows with 4 ROLLUP grouping sets has max cardinality 1501 <= 2048 -> skipped
 	auto tiny_rollup =
 	    CountPlanCasts(*OptimizeQuery(connection, "SELECT a, b, c, count(*) FROM tiny_tbl GROUP BY ROLLUP(a, b, c)"));
