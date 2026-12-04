@@ -1,9 +1,11 @@
 #include "duckdb/optimizer/filter_combiner.hpp"
 
-#include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
+#include <algorithm>
+
 #include "duckdb/common/enums/expression_type.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/scalar/string_common.hpp"
+#include "duckdb/optimizer/in_clause_rewriter.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/planner/column_binding_map.hpp"
 #include "duckdb/planner/expression.hpp"
@@ -706,100 +708,40 @@ void ReplaceWithBoundReference(unique_ptr<Expression> &root_expr) {
 	    });
 }
 
-static unique_ptr<ExpressionFilter> TryCreateMultiColumnPruningFilter(LogicalGet &get, const Expression &expr,
-                                                                      const vector<ColumnBinding> &bindings) {
-	vector<ColumnBinding> distinct_bindings;
-	distinct_bindings.reserve(bindings.size());
-	// Maps column bindings to dense BoundReference indexes.
-	column_binding_map_t<idx_t> binding_indexes;
-	for (const auto &binding : bindings) {
-		const auto insert_result = binding_indexes.emplace(binding, distinct_bindings.size());
-		if (insert_result.second) {
-			distinct_bindings.push_back(binding);
-		}
-	}
-	if (distinct_bindings.size() <= 1) {
-		return nullptr;
-	}
-
-	vector<ProjectionIndex> column_indexes;
-	column_indexes.reserve(distinct_bindings.size());
-	for (const auto &binding : distinct_bindings) {
-		if (binding.table_index != get.table_index || binding.column_index >= get.GetColumnIds().size()) {
-			return nullptr;
-		}
-		auto &column_id = get.GetColumnIds()[binding.column_index];
-		if (column_id.IsVirtualColumn() && !column_id.IsRowIdColumn()) {
-			return nullptr;
-		}
-		column_indexes.emplace_back(binding.column_index);
-	}
-
-	auto filter_expr = expr.Copy();
-	bool valid = true;
-	ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
-	    filter_expr, [&](BoundColumnRefExpression &column_ref, unique_ptr<Expression> &child) {
-		    const auto entry = binding_indexes.find(column_ref.Binding());
-		    if (entry == binding_indexes.end() || column_ref.Depth() ||
-		        column_ref.GetReturnType() !=
-		            get.GetColumnType(get.GetColumnIndex(column_ref.Binding().column_index))) {
-			    valid = false;
-			    return;
-		    }
-		    child =
-		        make_uniq<BoundReferenceExpression>(column_ref.GetAlias(), column_ref.GetReturnType(), entry->second);
-	    });
-	if (!valid) {
-		return nullptr;
-	}
-	// Remove query-specific metadata so equivalent filters serialize identically for common-subplan matching.
-	ExpressionIterator::EnumerateExpression(filter_expr, [](Expression &expr) {
-		expr.ClearAlias();
-		expr.SetQueryLocation(optional_idx());
-	});
-	return ExpressionFilter::CreateOptionalFilter(std::move(filter_expr), std::move(column_indexes));
-}
-
 FilterPushdownResult FilterCombiner::TryPushdownGenericExpression(LogicalGet &get, Expression &expr) {
 	if (!get.function.pushdown_expression) {
-		// the scan does not support pushing down generic expressions
 		return FilterPushdownResult::NO_PUSHDOWN;
 	}
-	// extract the column bindings from this expression
 	vector<ColumnBinding> bindings;
 	ColumnLifetimeAnalyzer::ExtractColumnBindings(expr, bindings);
 	if (bindings.empty()) {
 		return FilterPushdownResult::NO_PUSHDOWN;
 	}
-	bool has_multiple_bindings = false;
-	for (idx_t binding_idx = 1; binding_idx < bindings.size(); ++binding_idx) {
-		if (bindings[binding_idx] != bindings[0]) {
-			has_multiple_bindings = true;
-			break;
+	vector<ProjectionIndex> columns;
+	for (const auto &binding : bindings) {
+		if (binding.table_index != get.table_index || !binding.column_index.IsValid() ||
+		    binding.column_index >= get.GetColumnIds().size()) {
+			return FilterPushdownResult::NO_PUSHDOWN;
+		}
+		if (std::find(columns.begin(), columns.end(), binding.column_index) == columns.end()) {
+			columns.push_back(binding.column_index);
 		}
 	}
-	if (has_multiple_bindings) {
-		auto table = get.GetTable();
-		if (table && table->IsDuckTable() && ExpressionFilter::CanPropagateExpressionStatistics(expr)) {
-			auto filter = TryCreateMultiColumnPruningFilter(get, expr, bindings);
-			if (filter) {
-				get.table_filters.PushMultiColumnFilter(std::move(filter));
-				return FilterPushdownResult::PUSHED_DOWN_PARTIALLY;
-			}
-		}
+	auto scan_inputs = array_ptr<const ProjectionIndex>(columns.data(), columns.size());
+	// Preserve the IN rewrite for predicates newly eligible for multi-column pushdown.
+	if (columns.size() > 1 && InClauseRewriter::HasRewritableInClause(expr)) {
 		return FilterPushdownResult::NO_PUSHDOWN;
 	}
-	if (!get.function.pushdown_expression(context, get, expr)) {
-		// the scan does not support pushing down THIS expression
+	if (!get.CanPushdownExpression(context, expr, scan_inputs)) {
 		return FilterPushdownResult::NO_PUSHDOWN;
 	}
-	// replace the BoundColumnRefExpression with a BoundReference
-	auto filter_expr = expr.Copy();
-	ReplaceWithBoundReference(filter_expr);
-
-	// push the expression filter
-	auto expr_filter = make_uniq<ExpressionFilter>(std::move(filter_expr));
-	get.table_filters.PushFilter(bindings[0].column_index, std::move(expr_filter));
+	auto filter_expr = ExpressionFilter::ToScanExpression(expr.Copy(), get, scan_inputs);
+	if (columns.size() == 1) {
+		get.table_filters.PushFilter(columns[0], make_uniq<ExpressionFilter>(std::move(filter_expr)));
+	} else {
+		get.table_filters.PushMultiColumnFilter(
+		    make_uniq<ExpressionFilter>(std::move(filter_expr), std::move(columns)));
+	}
 	return FilterPushdownResult::PUSHED_DOWN_FULLY;
 }
 

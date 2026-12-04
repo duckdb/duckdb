@@ -54,6 +54,8 @@ public:
 	vector<ProjectionIndex> projection_ids;
 	//! Filters pushed down for table scan
 	TableFilterSet table_filters;
+	//! Optional planner estimate for runtime filters evaluated before the mapped row predicates.
+	optional_idx estimated_rows_before_mapped_filters;
 	//! The set of input parameters for the table function
 	vector<Value> parameters;
 	//! The set of named input parameters for the table function
@@ -93,7 +95,13 @@ public:
 
 	const LogicalType &GetColumnType(const ColumnIndex &column_index) const;
 	const Identifier &GetColumnName(const ColumnIndex &column_index) const;
+	//! Name exposed to scan callbacks, including the path of a pushed-down field.
 	Identifier GetColumnAlias(const ColumnIndex &column_index) const;
+	//! Whether this scan mode permits TableFilter pushdown.
+	bool SupportsFilterPushdown() const;
+	//! Ask the provider to execute a logical predicate with its declared scan projection inputs.
+	bool CanPushdownExpression(ClientContext &context, Expression &expression,
+	                           array_ptr<const ProjectionIndex> scan_inputs) const;
 
 public:
 	void SetColumnIds(vector<ColumnIndex> &&column_ids);
@@ -104,6 +112,7 @@ public:
 	vector<ColumnIndex> &GetMutableColumnIds();
 	vector<ColumnBinding> GetColumnBindings() override;
 	idx_t EstimateCardinality(ClientContext &context) override;
+	idx_t EstimateRuntimeFilterInput() const;
 	//! Estimate cardinality from the source without using this operator's cached estimate.
 	idx_t EstimateSourceCardinality(ClientContext &context);
 	//! Capture the source point and bound with one callback, before consuming bind data.
@@ -126,6 +135,8 @@ public:
 
 	void Serialize(Serializer &serializer) const override;
 	static unique_ptr<LogicalOperator> Deserialize(Deserializer &deserializer);
+	//! Whether every required mapped predicate in a supplied plan is accepted by its current scan.
+	bool CanPushdownMultiColumnFilters(ClientContext &context) const;
 
 	const ColumnIndex &GetColumnIndex(ColumnBinding binding) const;
 	const ColumnIndex &GetColumnIndex(ProjectionIndex proj_index) const;

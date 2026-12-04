@@ -1,0 +1,41 @@
+diff --git a/src/include/postgres_filter_pushdown.hpp b/src/include/postgres_filter_pushdown.hpp
+index d91983d..b5cd059 100644
+--- a/src/include/postgres_filter_pushdown.hpp
++++ b/src/include/postgres_filter_pushdown.hpp
+@@ -8,6 +8,9 @@
+ 
+ #pragma once
+ 
++#include "duckdb/common/array_ptr.hpp"
++#include "duckdb/common/projection_index.hpp"
++
+ #include "duckdb/planner/filter/expression_filter.hpp"
+ #include "duckdb/planner/operator/logical_get.hpp"
+ #include "duckdb/planner/table_filter_set.hpp"
+@@ -17,7 +20,8 @@ namespace duckdb {
+ 
+ class PostgresFilterPushdown {
+ public:
+-	static bool CanPushExpressionDown(ClientContext &, const LogicalGet &, Expression &expr);
++	static bool CanPushExpressionDown(ClientContext &, const LogicalGet &, Expression &expr,
++	                                  array_ptr<const ProjectionIndex> scan_inputs);
+ 
+ 	static string TransformFilters(const vector<column_t> &column_ids, optional_ptr<TableFilterSet> filters,
+ 	                               const vector<string> &names, PostgresInstanceType instance_type);
+diff --git a/src/postgres_filter_pushdown.cpp b/src/postgres_filter_pushdown.cpp
+index c05201b..1d13e09 100644
+--- a/src/postgres_filter_pushdown.cpp
++++ b/src/postgres_filter_pushdown.cpp
+@@ -33,7 +33,11 @@ CreatePostgresConfig(PostgresInstanceType instance_type = PostgresInstanceType::
+ 	                                                "'::BYTEA", "C", WriteDistinctFrom);
+ }
+ 
+-bool PostgresFilterPushdown::CanPushExpressionDown(ClientContext &, const LogicalGet &, Expression &expr) {
++bool PostgresFilterPushdown::CanPushExpressionDown(ClientContext &, const LogicalGet &, Expression &expr,
++                                                   array_ptr<const ProjectionIndex> scan_inputs) {
++	if (scan_inputs.size() != 1) {
++		return false;
++	}
+ 	using dbconnector::table_scan::FilterPushdown;
+ 
+ 	auto config = CreatePostgresConfig();

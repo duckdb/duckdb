@@ -3,12 +3,15 @@
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/common/unordered_set.hpp"
 #include "duckdb/function/function_serialization.hpp"
 #include "duckdb/function/table/table_scan.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
+#include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 
 namespace duckdb {
@@ -109,6 +112,21 @@ InsertionOrderPreservingMap<string> LogicalGet::ParamsToString() const {
 			first_item = false;
 			filters_info += filter.ToString(column_name);
 		}
+	}
+	for (const auto &entry : table_filters.GetMultiColumnFilters()) {
+		const auto &filter = entry->Cast<ExpressionFilter>();
+		if (ExpressionFilter::IsPruningOnlyExpression(*filter.expr)) {
+			continue;
+		}
+		vector<string> input_names;
+		for (auto column : filter.column_indexes) {
+			input_names.push_back(GetColumnAlias(GetColumnIndex(column)).GetIdentifierName());
+		}
+		if (!first_item) {
+			filters_info += "\n";
+		}
+		first_item = false;
+		filters_info += filter.ToString(array_ptr<const string>(input_names.data(), input_names.size()));
 	}
 	result["Filters"] = filters_info;
 
@@ -240,6 +258,67 @@ Identifier LogicalGet::GetColumnAlias(const ColumnIndex &index) const {
 	return Identifier(index.GetName(GetColumnName(index).GetIdentifierName()));
 }
 
+bool LogicalGet::SupportsFilterPushdown() const {
+	// Partial type-based pushdown is not supported for table in-out functions. Filtering before assigning
+	// ordinality would also renumber the surviving rows.
+	return function.filter_pushdown && !ordinality_idx.IsValid() &&
+	       (children.empty() || !function.supports_pushdown_type);
+}
+
+static bool CanPushdownScanExpressionInputs(const LogicalGet &get, const Expression &expression,
+                                            array_ptr<const ProjectionIndex> scan_inputs,
+                                            unordered_set<idx_t> &checked_columns) {
+	if (expression.GetExpressionClass() == ExpressionClass::BOUND_REF) {
+		return false;
+	}
+	if (expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+		auto &ref = expression.Cast<BoundColumnRefExpression>();
+		const auto &binding = ref.Binding();
+		if (ref.Depth() || binding.table_index != get.table_index || !binding.column_index.IsValid() ||
+		    binding.column_index >= get.GetColumnIds().size()) {
+			return false;
+		}
+		bool declared = false;
+		for (auto input : scan_inputs) {
+			declared |= input == binding.column_index;
+		}
+		const auto &column = get.GetColumnIndex(binding);
+		if (!declared || ref.GetReturnType() != get.GetColumnType(column)) {
+			return false;
+		}
+		// Type eligibility belongs to the source column, including for a projected field.
+		if (get.function.supports_pushdown_type) {
+			if (!get.bind_data || !column.HasPrimaryIndex()) {
+				return false;
+			} else if (checked_columns.insert(column.GetPrimaryIndex()).second) {
+				return get.function.supports_pushdown_type(*get.bind_data, column.GetPrimaryIndex());
+			}
+		}
+		return true;
+	}
+	bool supported = true;
+	ExpressionIterator::EnumerateChildren(expression, [&](const Expression &child) {
+		supported = supported && CanPushdownScanExpressionInputs(get, child, scan_inputs, checked_columns);
+	});
+	return supported;
+}
+
+bool LogicalGet::CanPushdownExpression(ClientContext &context, Expression &expression,
+                                       array_ptr<const ProjectionIndex> scan_inputs) const {
+	if (!SupportsFilterPushdown() || !function.pushdown_expression ||
+	    expression.GetReturnType() != LogicalType::BOOLEAN || scan_inputs.empty()) {
+		return false;
+	}
+	for (auto input : scan_inputs) {
+		if (!input.IsValid() || input.GetIndex() >= column_ids.size()) {
+			return false;
+		}
+	}
+	unordered_set<idx_t> checked_columns;
+	return CanPushdownScanExpressionInputs(*this, expression, scan_inputs, checked_columns) &&
+	       function.pushdown_expression(context, *this, expression, scan_inputs);
+}
+
 column_t LogicalGet::GetAnyColumn() const {
 	auto entry = virtual_columns.find(COLUMN_IDENTIFIER_EMPTY);
 	if (entry != virtual_columns.end()) {
@@ -305,6 +384,13 @@ bool LogicalGet::TryGetStorageIndex(const ColumnIndex &column_index, StorageInde
 	}
 	out_index = table->GetStorageIndex(column_index);
 	return true;
+}
+
+idx_t LogicalGet::EstimateRuntimeFilterInput() const {
+	if (table_filters.HasMultiColumnFilters() && estimated_rows_before_mapped_filters.IsValid()) {
+		return estimated_rows_before_mapped_filters.GetIndex();
+	}
+	return has_estimated_cardinality ? estimated_cardinality : 0;
 }
 
 idx_t LogicalGet::EstimateCardinality(ClientContext &context) {
@@ -489,6 +575,24 @@ unique_ptr<LogicalOperator> LogicalGet::Deserialize(Deserializer &deserializer) 
 		result->SetPartitionsToScan(std::move(scan_partition_indices));
 	}
 	return std::move(result);
+}
+
+bool LogicalGet::CanPushdownMultiColumnFilters(ClientContext &context) const {
+	for (const auto &filter : table_filters.GetMultiColumnFilters()) {
+		const auto &expression_filter = filter->Cast<ExpressionFilter>();
+		if (ExpressionFilter::IsPruningOnlyExpression(*expression_filter.expr)) {
+			continue;
+		}
+		auto expression = expression_filter.ToExpression(
+		    *this, array_ptr<const ProjectionIndex>(expression_filter.column_indexes.data(),
+		                                            expression_filter.column_indexes.size()));
+		if (!CanPushdownExpression(context, *expression,
+		                           array_ptr<const ProjectionIndex>(expression_filter.column_indexes.data(),
+		                                                            expression_filter.column_indexes.size()))) {
+			return false;
+		}
+	}
+	return true;
 }
 
 vector<TableIndex> LogicalGet::GetTableIndex() const {

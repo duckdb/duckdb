@@ -168,6 +168,10 @@ private:
 	                                 unique_ptr<Expression> expression = nullptr);
 	void ApplySecureViewReplacements();
 	void RemoveColumnsFromLogicalColumnDataGet(LogicalColumnDataGet &get);
+	struct ScanFilterExpression;
+	//! The owned expressions must remain alive while registered column references are rewritten.
+	void RegisterScanFilterColumns(LogicalGet &get, vector<ScanFilterExpression> &filter_expressions,
+	                               vector<unique_ptr<Expression>> &retained_columns);
 	void RemoveColumnsFromLogicalGet(LogicalGet &get, unique_ptr<LogicalOperator> &op_ref);
 	void VisitSecureView(LogicalSecureView &view);
 	//! Marks the expressions of the UNNEST that cannot be removed without changing its row count as referenced
