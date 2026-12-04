@@ -1026,7 +1026,9 @@ BindingReplacementGraph RecursiveDependentJoinPlanner::PlanOperator(unique_ptr<L
 			ColumnBindingRewrite::RewriteChild(
 			    op_ptr, i, [&](unique_ptr<LogicalOperator> &child, BindingReplacementGraph &child_replacements) {
 				    child_replacements = PlanOperator(child);
-				    operator_replacements.Merge(child_replacements);
+				    if (op_ptr->type != LogicalOperatorType::LOGICAL_PROJECTION) {
+					    operator_replacements.Merge(child_replacements);
+				    }
 			    });
 		}
 		// normalize after the children are final, so the recorded boundary edges
