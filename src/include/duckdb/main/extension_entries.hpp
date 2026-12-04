@@ -77,6 +77,7 @@ static constexpr ExtensionFunctionEntry EXTENSION_FUNCTIONS[] = {
     {"__aws__system_table__status", "aws", CatalogType::TABLE_FUNCTION_ENTRY},
     {"__internal_json_copy_to_geojson", "json", CatalogType::SCALAR_FUNCTION_ENTRY},
     {"__internal_json_copy_to_json", "json", CatalogType::SCALAR_FUNCTION_ENTRY},
+    {"__internal_json_subscript", "json", CatalogType::SCALAR_FUNCTION_ENTRY},
     {"__tpch_dbgen_table", "tpch", CatalogType::TABLE_FUNCTION_ENTRY},
     {"abs", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
     {"acos", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},

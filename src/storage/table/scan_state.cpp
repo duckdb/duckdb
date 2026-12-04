@@ -3,6 +3,9 @@
 #include "duckdb/execution/adaptive_filter.hpp"
 #include "duckdb/parallel/async_result.hpp"
 #include "duckdb/logging/logger.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/planner/filter/expression_filter.hpp"
+#include "duckdb/planner/filter/table_filter_functions.hpp"
 #include "duckdb/storage/table/column_data.hpp"
 #include "duckdb/storage/table/column_segment.hpp"
 #include "duckdb/storage/table/row_group.hpp"
@@ -26,10 +29,14 @@ TableScanState::~TableScanState() {
 void TableScanState::Initialize(vector<StorageIndex> column_ids_p, optional_ptr<ClientContext> context,
                                 optional_ptr<TableFilterSet> table_filters, optional_ptr<SampleOptions> table_sampling,
                                 idx_t estimated_table_row_count) {
-	this->column_ids = std::move(column_ids_p);
-	if (table_filters) {
-		filters.Initialize(*context, *table_filters, column_ids);
-	}
+	Initialize(TableScanInput(std::move(column_ids_p), table_filters), context, table_sampling,
+	           estimated_table_row_count);
+}
+
+void TableScanState::Initialize(TableScanInput input, optional_ptr<ClientContext> context,
+                                optional_ptr<SampleOptions> table_sampling, idx_t estimated_table_row_count) {
+	filters.Initialize(context, input);
+	column_ids = std::move(input.column_ids);
 	if (table_sampling) {
 		sampling_info.do_system_sample = table_sampling->method == SampleMethod::SYSTEM_SAMPLE;
 		if (table_sampling->is_percentage) {
@@ -88,22 +95,55 @@ ScanFilter::ScanFilter(ClientContext &context, ProjectionIndex index, const vect
 	filter_state = TableFilterState::Initialize(context, filter);
 }
 
-void ScanFilterInfo::Initialize(ClientContext &context, TableFilterSet &filters,
-                                const vector<StorageIndex> &column_ids) {
-	D_ASSERT(filters.HasAnyFilters());
-	table_filters = &filters;
-	this->column_ids = &column_ids;
-	if (filters.HasFilters()) {
-		adaptive_filter = make_uniq<AdaptiveFilter>(filters);
-		adaptive_filter->SetLogger(context.GetContext().GetLoggerPtr());
+ScanFilterPruningState::ScanFilterPruningState(const ExpressionFilter &filter, const vector<StorageIndex> &scan_columns)
+    : expression(ExpandOptionalFilterExpression(filter.expr->Cast<BoundFunctionExpression>())) {
+	column_ids.reserve(filter.column_indexes.size());
+	for (const auto &index : filter.column_indexes) {
+		if (index.GetIndex() >= scan_columns.size()) {
+			throw InternalException("Multi-column filter column index out of range");
+		}
+		column_ids.push_back(scan_columns[index.GetIndex()]);
 	}
-	filter_list.reserve(filters.FilterCount());
-	for (auto &entry : filters) {
-		filter_list.emplace_back(context, entry.GetIndex(), column_ids, entry.Filter());
+}
+
+TableScanInput::TableScanInput(vector<StorageIndex> column_ids_p, optional_ptr<TableFilterSet> filters_p)
+    : column_ids(std::move(column_ids_p)), filters(filters_p) {
+	if (!filters || !filters->HasMultiColumnFilters()) {
+		return;
+	}
+	auto result = make_shared_ptr<vector<ScanFilterPruningState>>();
+	result->reserve(filters->GetMultiColumnFilters().size());
+	for (const auto &filter : filters->GetMultiColumnFilters()) {
+		result->emplace_back(ExpressionFilter::GetExpressionFilter(*filter, "TableScanInput"), column_ids);
+	}
+	pruning_filters = std::move(result);
+}
+
+void ScanFilterInfo::Initialize(optional_ptr<ClientContext> context, TableScanInput &input) {
+	auto filters = input.filters;
+	const auto &column_ids = input.column_ids;
+	pruning_filters = std::move(input.pruning_filters);
+	adaptive_filter.reset();
+	filter_list.clear();
+	column_has_filter.clear();
+	base_column_has_filter.clear();
+	always_true_filters = 0;
+	if (!filters) {
+		return;
+	}
+	D_ASSERT(filters->HasAnyFilters());
+	D_ASSERT(context);
+	if (filters->HasFilters()) {
+		adaptive_filter = make_uniq<AdaptiveFilter>(*filters);
+		adaptive_filter->SetLogger(context->GetContext().GetLoggerPtr());
+	}
+	filter_list.reserve(filters->FilterCount());
+	for (auto &entry : *filters) {
+		filter_list.emplace_back(*context, entry.GetIndex(), column_ids, entry.Filter());
 	}
 	column_has_filter.reserve(column_ids.size());
 	for (auto col_idx : ProjectionIndex::GetIndexes(column_ids.size())) {
-		bool has_filter = table_filters->HasFilter(col_idx);
+		bool has_filter = filters->HasFilter(col_idx);
 		column_has_filter.push_back(has_filter);
 	}
 	base_column_has_filter = column_has_filter;
@@ -118,10 +158,6 @@ bool ScanFilterInfo::ColumnHasFilters(idx_t column_idx) {
 }
 
 bool ScanFilterInfo::HasFilters() const {
-	if (!table_filters) {
-		// no filters
-		return false;
-	}
 	// if we have filters - check if we need to check any of them
 	return always_true_filters < filter_list.size();
 }

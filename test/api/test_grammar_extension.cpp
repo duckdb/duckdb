@@ -1336,7 +1336,7 @@ string DatabaseState(Connection &con, bool only_rows) {
 	for (auto &row : tables.rows) {
 		auto name = row.substr(0, row.size() - 1);
 		contents_query += contents_query.empty() ? "" : " UNION ALL ";
-		contents_query += "SELECT '" + name + "', count(*), bit_xor(hash(tbl)) FROM " + name + " AS tbl";
+		contents_query += "SELECT '" + name + "', tbl::VARCHAR FROM " + name + " AS tbl";
 	}
 	if (!contents_query.empty()) {
 		auto contents = RunQuery(con, contents_query + " ORDER BY ALL");
@@ -2635,6 +2635,25 @@ TEST_CASE("The error of a deeply nested statement is found at any depth", "[api]
 			auto message = FailNestedStatement(con, sql);
 			REQUIRE(StringUtil::Contains(message, "syntax error"));
 		}
+	}
+}
+
+TEST_CASE("The error of a statement with a very long word is found", "[api][grammar_extension]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	// A word is only split where a keyword ends, which is never further in than the longest keyword: trying every
+	// letter of the word would copy it as often as it is long. No time is measured, see above.
+	for (idx_t length : {65536, 524288}) {
+		INFO("length " << length);
+		const string word(length, 'a');
+		auto message = FailNestedStatement(con, "SELECT 1 " + word + " 2");
+		REQUIRE(StringUtil::Contains(message, "syntax error at or near \"2\""));
+		// a keyword in the other case in front of the word is a split that is tried
+		message = FailNestedStatement(con, "SELECT 1 FROM" + word + " 2");
+		REQUIRE(StringUtil::Contains(message, "syntax error at or near \"2\""));
+		// a quoted name is not split
+		message = FailNestedStatement(con, "SELECT 1 \"" + word + "\" 2");
+		REQUIRE(StringUtil::Contains(message, "syntax error at or near \"2\""));
 	}
 }
 
