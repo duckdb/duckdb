@@ -21,7 +21,7 @@ namespace duckdb {
 
 static void RewriteSimpleCases(ParsedExpression &expr);
 
-static void RewriteSimpleCases(QueryNode &query) {
+void LegacyCase::Normalize(QueryNode &query) {
 	ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
 	    query, [](unique_ptr<ParsedExpression> &child) { RewriteSimpleCases(*child); });
 }
@@ -30,7 +30,7 @@ static void RewriteSimpleCases(ParsedExpression &expr) {
 	ParsedExpressionIterator::EnumerateChildren(expr, [](ParsedExpression &child) { RewriteSimpleCases(child); });
 	switch (expr.GetExpressionClass()) {
 	case ExpressionClass::SUBQUERY:
-		RewriteSimpleCases(*expr.Cast<SubqueryExpression>().Subquery()->node);
+		LegacyCase::Normalize(*expr.Cast<SubqueryExpression>().Subquery()->node);
 		break;
 	case ExpressionClass::CAST:
 		RewriteSimpleCases(expr.Cast<CastExpression>().TargetTypeMutable());
@@ -67,7 +67,7 @@ void LegacyCase::Normalize(Catalog &catalog, CreateInfo &info) {
 	case CatalogType::VIEW_ENTRY: {
 		auto &view = info.Cast<CreateViewInfo>();
 		if (view.query) {
-			RewriteSimpleCases(*view.query->node);
+			Normalize(*view.query->node);
 		}
 		break;
 	}
@@ -77,7 +77,7 @@ void LegacyCase::Normalize(Catalog &catalog, CreateInfo &info) {
 			if (info.type == CatalogType::MACRO_ENTRY) {
 				RewriteSimpleCases(*macro->Cast<ScalarMacroFunction>().expression);
 			} else {
-				RewriteSimpleCases(*macro->Cast<TableMacroFunction>().query_node);
+				Normalize(*macro->Cast<TableMacroFunction>().query_node);
 			}
 		}
 		break;
@@ -110,7 +110,7 @@ void LegacyCase::Normalize(Catalog &catalog, CreateInfo &info) {
 		break;
 	}
 	case CatalogType::TRIGGER_ENTRY:
-		RewriteSimpleCases(*info.Cast<CreateTriggerInfo>().trigger_action);
+		Normalize(*info.Cast<CreateTriggerInfo>().trigger_action);
 		break;
 	default:
 		break;

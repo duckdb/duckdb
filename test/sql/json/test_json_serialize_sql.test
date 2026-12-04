@@ -34,6 +34,32 @@ SELECT currval('json_case_seq')
 ----
 3
 
+# v2.0 JSON retains LATERAL spelling and uses searched CASE inside the subquery.
+statement ok
+SET storage_compatibility_version='v2.0.0'
+
+statement ok
+CREATE SEQUENCE json_v20_case_seq
+
+statement ok
+CREATE MACRO json_v20_query() AS json_serialize_sql(
+    'SELECT v FROM (VALUES (0)) t(i), LATERAL (SELECT CASE nextval(''json_v20_case_seq'') WHEN i, 2 THEN 42 ELSE 0 END) s(v)')
+
+query I
+SELECT contains(json_deserialize_sql(json_v20_query()), 'LATERAL')
+----
+true
+
+query I
+SELECT * FROM json_execute_serialized_sql(json_v20_query())
+----
+42
+
+query I
+SELECT currval('json_v20_case_seq')
+----
+2
+
 statement ok
 SET storage_compatibility_version='v1.0.0'
 
