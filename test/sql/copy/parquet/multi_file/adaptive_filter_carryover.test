@@ -186,3 +186,11 @@ SELECT
      WHERE event = 'INIT' AND file_path LIKE '%af_parallel_%.parquet')
 ----
 true	true	8
+
+# A seeded permutation may be an unobserved swap, but must retain the complete filter column set.
+query I
+SELECT bool_and(list_sort(info['columns']::BIGINT[]) = [0, 1, 2])
+FROM duckdb_logs_parsed('AdaptiveFilter')
+WHERE event = 'INIT' AND file_path LIKE '%af_parallel_%.parquet' AND info['source'] = 'SEEDED'
+----
+true

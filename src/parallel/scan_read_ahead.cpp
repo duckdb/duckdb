@@ -271,7 +271,16 @@ idx_t ScanReadAhead::MinimumJobCharge() const {
 
 idx_t ScanReadAhead::ReserveBatch(idx_t minimum) {
 	auto reserved = PRODUCE_BATCH;
-	const auto previous_bytes = minimum ? pending_budget_charge.fetch_add(reserved * minimum) : 0;
+	idx_t previous_bytes = 0;
+	if (minimum) {
+		previous_bytes = pending_budget_charge.load();
+		do {
+			const auto budget = backlog_budget.load();
+			const auto affordable = previous_bytes < budget ? (budget - previous_bytes) / minimum : 0;
+			// Keep the single-job progress allowance, without reserving an unaffordable batch of reader states.
+			reserved = MinValue<idx_t>(PRODUCE_BATCH, MaxValue<idx_t>(affordable, 1));
+		} while (!pending_budget_charge.compare_exchange_weak(previous_bytes, previous_bytes + reserved * minimum));
+	}
 	const auto depth = ReservationDepth(previous_bytes);
 	auto count = active_jobs.load(std::memory_order_relaxed);
 	while (count < depth) {
@@ -357,7 +366,7 @@ void ScanReadAhead::ScheduleReadyJob(unique_ptr<ScanReadAheadJob> job, AsyncResu
 		}
 		reservation.Commit();
 		try {
-			UpdateBudget(minimum);
+			UpdateBudget(&reservation);
 		} catch (...) {
 			RetireJob(job->budget_charge);
 			throw;
@@ -387,7 +396,7 @@ void ScanReadAhead::ScheduleReadyJob(unique_ptr<ScanReadAheadJob> job, AsyncResu
 	reservation.Commit();
 	completion->OwnJob(*this, std::move(job));
 	try {
-		UpdateBudget(minimum);
+		UpdateBudget(&reservation);
 		DUCKDB_LOG(context, AsyncTaskScheduleLogType, "READ_AHEAD", read_tasks.size());
 		executor->ScheduleTasks(std::move(read_tasks));
 	} catch (std::exception &ex) {
@@ -619,11 +628,16 @@ idx_t ScanReadAhead::ReservationDepth(idx_t pending_bytes) const {
 	return over_budget ? 1 : job_window;
 }
 
-void ScanReadAhead::UpdateBudget(idx_t estimated_job_memory) {
-	const auto minimum = MaxValue(MinimumJobCharge(), estimated_job_memory);
-	if (memory_governor && pending_budget_charge.load() + minimum > backlog_budget.load()) {
+void ScanReadAhead::UpdateBudget(optional_ptr<const ProducerReservation> reservation) {
+	const auto minimum = reservation ? reservation->reserved_bytes_per_job : MinimumJobCharge();
+	const auto unproduced = reservation ? reservation->remaining * minimum : 0;
+	// Unproduced slots already fit the grant. Grow for prepared work and its next job, not speculative batch slots.
+	auto requested_bytes = [&]() {
+		return pending_budget_charge.load() - unproduced + minimum;
+	};
+	if (memory_governor && requested_bytes() > backlog_budget.load()) {
 		lock_guard<mutex> guard(lock);
-		memory_governor->UpdateReservation(pending_budget_charge.load() + minimum);
+		memory_governor->UpdateReservation(requested_bytes());
 		backlog_budget = memory_governor->BackpressureBudget();
 	}
 	DUCKDB_LOG(context, ReadAheadBudgetLogType, pending_budget_charge.load(), backlog_budget.load(),

@@ -21,6 +21,10 @@ ScanAffinityQueue::ScanAffinityQueue(idx_t shard_count) : probe_slots(NextPowerO
 ScanAffinityQueue::~ScanAffinityQueue() = default;
 
 void ScanAffinityQueue::Push(idx_t producer_shard, optional_idx affinity, unique_ptr<ScanReadAheadJob> job) {
+	if (affinity.IsValid() && affinity.GetIndex() >= shards.size()) {
+		// Reader placement is a hint; an unavailable shard must not make the assignment unclaimable.
+		affinity = optional_idx();
+	}
 	const auto destination = affinity.IsValid() ? affinity.GetIndex() : producer_shard;
 	D_ASSERT(destination < shards.size());
 	auto &shard = *shards[destination];

@@ -53,12 +53,13 @@ public:
 TEST_CASE("Scan affinity prefers local then nearby cached assignments before unknown placement", "[api][storage]") {
 	ScanAffinityQueue queue(3);
 	queue.Push(0, optional_idx(), make_uniq<ReadyTestJob>(50));
+	queue.Push(0, 3, make_uniq<ReadyTestJob>(60));
 	queue.Push(0, 2, make_uniq<ReadyTestJob>(30));
 	queue.Push(0, 1, make_uniq<ReadyTestJob>(20));
 	queue.Push(0, 0, make_uniq<ReadyTestJob>(10));
 	queue.Push(0, 0, make_uniq<ReadyTestJob>(11));
 	duckdb::unique_ptr<ScanReadAheadJob> next;
-	for (const auto expected : {10, 11, 20, 30, 50}) {
+	for (const auto expected : {10, 11, 20, 30, 50, 60}) {
 		REQUIRE(queue.TryPop(0, next));
 		REQUIRE(next->batch_index == idx_t(expected));
 	}
@@ -471,6 +472,11 @@ TEST_CASE("Scan affinity releases its memory charge before producing more work",
 		REQUIRE(job->batch_index == i);
 		if (i == 0) {
 			REQUIRE(produced == 1);
+			if (estimated_memory) {
+				auto first_budget = con.Query("SELECT pending_bytes FROM duckdb_logs_parsed('ReadAheadBudget')");
+				REQUIRE_NO_FAIL(*first_budget);
+				REQUIRE(CHECK_COLUMN(first_budget, 0, {Value::UBIGINT(estimated_memory)}));
+			}
 		} else if (i == 1 && !estimated_memory) {
 			REQUIRE(produced > 2);
 		}

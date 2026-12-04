@@ -219,6 +219,6 @@ TEST_CASE("Read-ahead reports an async I/O failure instead of hanging or ending 
 		auto budget =
 		    con.Query("SELECT count(*) > 0 AND bool_and(pending_bytes = 0) FROM duckdb_logs_parsed('ReadAheadBudget')");
 		REQUIRE_NO_FAIL(*budget);
-		CHECK(budget->GetValue(0, 0).GetValue<bool>());
+		REQUIRE(CHECK_COLUMN(budget, 0, {Value::BOOLEAN(true)}));
 	}
 }

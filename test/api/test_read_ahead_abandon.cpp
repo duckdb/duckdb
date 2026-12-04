@@ -19,6 +19,7 @@ TEST_CASE("Test abandoning a streaming result mid-scan with read-ahead", "[api]"
 	                          "' (FORMAT parquet, ROW_GROUP_SIZE 2048)"));
 	REQUIRE_NO_FAIL(con.Query("SET threads=4"));
 	REQUIRE_NO_FAIL(con.Query("SET async_threads=2"));
+	REQUIRE_NO_FAIL(con.Query("PRAGMA verify_parallelism"));
 	REQUIRE_NO_FAIL(con.Query("SET read_ahead_depth=1"));
 	REQUIRE_NO_FAIL(con.Query("SET cache_local_files=true"));
 	const auto unordered = GENERATE(false, true);
@@ -36,12 +37,12 @@ TEST_CASE("Test abandoning a streaming result mid-scan with read-ahead", "[api]"
 		// cancelling the scan must not hang, and the connection must remain usable
 		auto result = con.Query("SELECT sum(i) FROM '" + file + "'");
 		REQUIRE_NO_FAIL(*result);
-		CHECK(result->GetValue(0, 0).GetValue<int64_t>() == 124999750000);
+		REQUIRE(CHECK_COLUMN(result, 0, {Value::BIGINT(124999750000)}));
 	}
 	if (unordered) {
 		auto budget =
 		    con.Query("SELECT count(*) > 0 AND bool_and(pending_bytes = 0) FROM duckdb_logs_parsed('ReadAheadBudget')");
 		REQUIRE_NO_FAIL(*budget);
-		CHECK(budget->GetValue(0, 0).GetValue<bool>());
+		REQUIRE(CHECK_COLUMN(budget, 0, {Value::BOOLEAN(true)}));
 	}
 }

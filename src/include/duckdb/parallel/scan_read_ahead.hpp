@@ -279,7 +279,7 @@ private:
 	//! The number of jobs that may be in flight under the current budget
 	idx_t ReservationDepth(idx_t pending_bytes) const;
 	//! Refresh the grant if the next job needs more room, and log the current budget.
-	void UpdateBudget(idx_t estimated_job_memory = 0);
+	void UpdateBudget(optional_ptr<const ProducerReservation> reservation = nullptr);
 	//! Reserve an in-flight job slot for producing a job
 	bool TryReserveSlot();
 	//! Schedule the job's I/O and admit the job to the queue
