@@ -7,12 +7,12 @@ require json
 query I
 SELECT variant_structure(42::VARIANT)::JSON;
 ----
-"INT32"
+"INTEGER"
 
 query I
 SELECT variant_structure({'a': 42, 'b': ['duck', 'goose']}::VARIANT)::JSON;
 ----
-{"a":"INT32","b":["VARCHAR"]}
+{"a":"INTEGER","b":["VARCHAR"]}
 
 query I
 SELECT variant_structure([true, NULL, false]::VARIANT)::JSON;
@@ -44,14 +44,14 @@ SELECT
 	variant_structure('{"a": {}, "b": []}'::JSON::VARIANT)::JSON,
 	variant_structure([[], [1, 2], []]::VARIANT)::JSON;
 ----
-"VARIANT"	["NULL"]	{"a":"VARIANT","b":["NULL"]}	[["INT32"]]
+"VARIANT"	["NULL"]	{"a":"VARIANT","b":["NULL"]}	[["INTEGER"]]
 
 query II
 SELECT
 	variant_structure('[{}, {"a": 1}]'::JSON::VARIANT)::JSON,
 	variant_structure('[{}, {}]'::JSON::VARIANT)::JSON;
 ----
-[{"a":"UINT64"}]	["VARIANT"]
+[{"a":"UBIGINT"}]	["VARIANT"]
 
 # primitive types
 query II
@@ -89,16 +89,16 @@ SELECT id, variant_structure(v)::JSON FROM (VALUES
 ----
 1	"BOOLEAN"
 2	"BOOLEAN"
-3	"INT8"
-4	"INT16"
-5	"INT32"
-6	"INT64"
-7	"INT128"
-8	"UINT8"
-9	"UINT16"
-10	"UINT32"
-11	"UINT64"
-12	"UINT128"
+3	"TINYINT"
+4	"SMALLINT"
+5	"INTEGER"
+6	"BIGINT"
+7	"HUGEINT"
+8	"UTINYINT"
+9	"USMALLINT"
+10	"UINTEGER"
+11	"UBIGINT"
+12	"UHUGEINT"
 13	"FLOAT"
 14	"DOUBLE"
 15	"DECIMAL(2,1)"
@@ -106,27 +106,64 @@ SELECT id, variant_structure(v)::JSON FROM (VALUES
 17	"BLOB"
 18	"UUID"
 19	"DATE"
-20	"TIME_MICROS"
-21	"TIMESTAMP_SEC"
-22	"TIMESTAMP_MILIS"
-23	"TIMESTAMP_MICROS"
-24	"TIMESTAMP_NANOS"
-25	"TIME_MICROS_TZ"
-26	"TIMESTAMP_MICROS_TZ"
+20	"TIME"
+21	"TIMESTAMP_S"
+22	"TIMESTAMP_MS"
+23	"TIMESTAMP"
+24	"TIMESTAMP_NS"
+25	"TIME WITH TIME ZONE"
+26	"TIMESTAMP WITH TIME ZONE"
 27	"INTERVAL"
 28	"BIGNUM"
-29	"BITSTRING"
+29	"BIT"
+
+# the names are the SQL names of the types, so they can be used to construct types
+query I
+SELECT list_filter([
+	{'type': typeof(true), 'name': variant_structure((true)::VARIANT)::VARCHAR},
+	{'type': typeof(1::TINYINT), 'name': variant_structure((1::TINYINT)::VARIANT)::VARCHAR},
+	{'type': typeof(1::SMALLINT), 'name': variant_structure((1::SMALLINT)::VARIANT)::VARCHAR},
+	{'type': typeof(1::INTEGER), 'name': variant_structure((1::INTEGER)::VARIANT)::VARCHAR},
+	{'type': typeof(1::BIGINT), 'name': variant_structure((1::BIGINT)::VARIANT)::VARCHAR},
+	{'type': typeof(1::HUGEINT), 'name': variant_structure((1::HUGEINT)::VARIANT)::VARCHAR},
+	{'type': typeof(1::UTINYINT), 'name': variant_structure((1::UTINYINT)::VARIANT)::VARCHAR},
+	{'type': typeof(1::USMALLINT), 'name': variant_structure((1::USMALLINT)::VARIANT)::VARCHAR},
+	{'type': typeof(1::UINTEGER), 'name': variant_structure((1::UINTEGER)::VARIANT)::VARCHAR},
+	{'type': typeof(1::UBIGINT), 'name': variant_structure((1::UBIGINT)::VARIANT)::VARCHAR},
+	{'type': typeof(1::UHUGEINT), 'name': variant_structure((1::UHUGEINT)::VARIANT)::VARCHAR},
+	{'type': typeof(1::FLOAT), 'name': variant_structure((1::FLOAT)::VARIANT)::VARCHAR},
+	{'type': typeof(1::DOUBLE), 'name': variant_structure((1::DOUBLE)::VARIANT)::VARCHAR},
+	{'type': typeof(1.5::DECIMAL(4,1)), 'name': variant_structure((1.5::DECIMAL(4,1))::VARIANT)::VARCHAR},
+	{'type': typeof('duck'), 'name': variant_structure(('duck')::VARIANT)::VARCHAR},
+	{'type': typeof('\xAA'::BLOB), 'name': variant_structure(('\xAA'::BLOB)::VARIANT)::VARCHAR},
+	{'type': typeof('00000000-0000-0000-0000-000000000000'::UUID), 'name': variant_structure(('00000000-0000-0000-0000-000000000000'::UUID)::VARIANT)::VARCHAR},
+	{'type': typeof('2020-01-01'::DATE), 'name': variant_structure(('2020-01-01'::DATE)::VARIANT)::VARCHAR},
+	{'type': typeof('12:00:00'::TIME), 'name': variant_structure(('12:00:00'::TIME)::VARIANT)::VARCHAR},
+	{'type': typeof('12:00:00'::TIME_NS), 'name': variant_structure(('12:00:00'::TIME_NS)::VARIANT)::VARCHAR},
+	{'type': typeof('2020-01-01'::TIMESTAMP_S), 'name': variant_structure(('2020-01-01'::TIMESTAMP_S)::VARIANT)::VARCHAR},
+	{'type': typeof('2020-01-01'::TIMESTAMP_MS), 'name': variant_structure(('2020-01-01'::TIMESTAMP_MS)::VARIANT)::VARCHAR},
+	{'type': typeof('2020-01-01'::TIMESTAMP), 'name': variant_structure(('2020-01-01'::TIMESTAMP)::VARIANT)::VARCHAR},
+	{'type': typeof('2020-01-01'::TIMESTAMP_NS), 'name': variant_structure(('2020-01-01'::TIMESTAMP_NS)::VARIANT)::VARCHAR},
+	{'type': typeof('12:00:00+00'::TIMETZ), 'name': variant_structure(('12:00:00+00'::TIMETZ)::VARIANT)::VARCHAR},
+	{'type': typeof('2020-01-01 00:00:00+00'::TIMESTAMPTZ), 'name': variant_structure(('2020-01-01 00:00:00+00'::TIMESTAMPTZ)::VARIANT)::VARCHAR},
+	{'type': typeof('2020-01-01 00:00:00+00'::TIMESTAMPTZ_NS), 'name': variant_structure(('2020-01-01 00:00:00+00'::TIMESTAMPTZ_NS)::VARIANT)::VARCHAR},
+	{'type': typeof(INTERVAL 1 DAY), 'name': variant_structure((INTERVAL 1 DAY)::VARIANT)::VARCHAR},
+	{'type': typeof(1::BIGNUM), 'name': variant_structure((1::BIGNUM)::VARIANT)::VARCHAR},
+	{'type': typeof('0101'::BIT), 'name': variant_structure(('0101'::BIT)::VARIANT)::VARCHAR}
+], lambda x: x.type != x.name);
+----
+[]
 
 # object keys are merged across array elements
 query I
 SELECT variant_structure('[{"a": 1}, {"b": "x"}, null, {"a": 2, "c": [true]}]'::JSON::VARIANT)::JSON;
 ----
-[{"a":"UINT64","b":"VARCHAR","c":["BOOLEAN"]}]
+[{"a":"UBIGINT","b":"VARCHAR","c":["BOOLEAN"]}]
 
 query I
 SELECT variant_structure('[[1], [null], [2, null], []]'::JSON::VARIANT)::JSON;
 ----
-[["UINT64"]]
+[["UBIGINT"]]
 
 # fields are sorted by key, whatever order they are merged in
 query II
@@ -134,12 +171,12 @@ SELECT
 	variant_structure('[{"c": 1}, {"b": "x"}, {"a": true}]'::JSON::VARIANT)::JSON,
 	variant_structure('[{"b": 1}, {"a": "x", "c": true}, {"c": true, "a": "y"}]'::JSON::VARIANT)::JSON;
 ----
-[{"a":"BOOLEAN","b":"VARCHAR","c":"UINT64"}]	[{"a":"VARCHAR","b":"UINT64","c":"BOOLEAN"}]
+[{"a":"BOOLEAN","b":"VARCHAR","c":"UBIGINT"}]	[{"a":"VARCHAR","b":"UBIGINT","c":"BOOLEAN"}]
 
 # many fields merged in descending order
 query I
 SELECT variant_structure(('[' || string_agg('{"k' || lpad(i::VARCHAR, 3, '0') || '": 1}', ', ' ORDER BY i DESC) || ']')::JSON::VARIANT)::JSON::VARCHAR
-	= '[{' || string_agg('"k' || lpad(i::VARCHAR, 3, '0') || '":"UINT64"', ',' ORDER BY i) || '}]'
+	= '[{' || string_agg('"k' || lpad(i::VARCHAR, 3, '0') || '":"UBIGINT"', ',' ORDER BY i) || '}]'
 FROM range(200) t(i);
 ----
 true
@@ -148,7 +185,7 @@ true
 query I
 SELECT variant_structure(('[' || string_agg('{"k' || lpad(i::VARCHAR, 3, '0') || '": 1}', ', ' ORDER BY i DESC) || ', {'
 	|| string_agg('"k' || lpad(i::VARCHAR, 3, '0') || '": ' || CASE WHEN i = 50 THEN '"x"' ELSE '2' END, ', ' ORDER BY i) || '}]')::JSON::VARIANT)::JSON::VARCHAR
-	= '[{' || string_agg('"k' || lpad(i::VARCHAR, 3, '0') || '":' || CASE WHEN i = 50 THEN '"VARIANT"' ELSE '"UINT64"' END, ',' ORDER BY i) || '}]'
+	= '[{' || string_agg('"k' || lpad(i::VARCHAR, 3, '0') || '":' || CASE WHEN i = 50 THEN '"VARIANT"' ELSE '"UBIGINT"' END, ',' ORDER BY i) || '}]'
 FROM range(200) t(i);
 ----
 true
@@ -157,12 +194,12 @@ true
 query I
 SELECT variant_structure('[{"a": 1}, {"a": "x", "b": 2}]'::JSON::VARIANT)::JSON;
 ----
-[{"a":"VARIANT","b":"UINT64"}]
+[{"a":"VARIANT","b":"UBIGINT"}]
 
 query I
 SELECT variant_structure('[{"a": 1, "b": [1]}, {"a": [1], "b": [2]}, {"a": 3}]'::JSON::VARIANT)::JSON;
 ----
-[{"a":"VARIANT","b":["UINT64"]}]
+[{"a":"VARIANT","b":["UBIGINT"]}]
 
 query I
 SELECT variant_structure('[[1], ["x"], [2]]'::JSON::VARIANT)::JSON;
@@ -197,7 +234,7 @@ SELECT
 	variant_structure([1::VARIANT, 2.5::VARIANT]::VARIANT)::JSON,
 	variant_structure([2.5::VARIANT, 1.25::VARIANT]::VARIANT)::JSON;
 ----
-["INT128"]	["VARIANT"]	["INT16"]	["INT16"]	["DECIMAL(11,1)"]	["DECIMAL(3,2)"]
+["HUGEINT"]	["VARIANT"]	["SMALLINT"]	["SMALLINT"]	["DECIMAL(11,1)"]	["DECIMAL(3,2)"]
 
 query II
 SELECT id, variant_structure(v::VARIANT)::JSON FROM (VALUES
@@ -227,9 +264,9 @@ SELECT id, variant_structure(v::VARIANT)::JSON FROM (VALUES
 	(24, [1::DOUBLE::VARIANT, '2020-01-01'::DATE::VARIANT])
 ) t(id, v) ORDER BY id;
 ----
-1	["UINT32"]
-2	["INT64"]
-3	["INT128"]
+1	["UINTEGER"]
+2	["BIGINT"]
+3	["HUGEINT"]
 4	["DECIMAL(39,0)"]
 5	["DECIMAL(39,0)"]
 6	["FLOAT"]
@@ -284,8 +321,8 @@ SELECT variant_structure(CASE
 	ELSE [i]::VARIANT
 END)::JSON s, count(*) FROM range(10000) t(i) GROUP BY s ORDER BY s;
 ----
-["INT64"]	3333
-{"a":"INT64"}	3333
+["BIGINT"]	3333
+{"a":"BIGINT"}	3333
 NULL	3334
 
 statement ok
@@ -300,11 +337,11 @@ CREATE TABLE variants AS SELECT * FROM (VALUES
 query II
 SELECT id, variant_structure(v)::JSON FROM variants ORDER BY id;
 ----
-1	{"a":"INT32","b":["VARCHAR"]}
+1	{"a":"INTEGER","b":["VARCHAR"]}
 2	NULL
-3	["INT32"]
+3	["INTEGER"]
 4	"VARCHAR"
-5	[{"x":"UINT64","y":"BOOLEAN"}]
+5	[{"x":"UBIGINT","y":"BOOLEAN"}]
 
 # the result is a VARIANT
 query I
@@ -331,8 +368,8 @@ OBJECT(k)	true
 query II
 SELECT
 	variant_structure((repeat('[', 100) || '1' || repeat(']', 100))::JSON::VARIANT)::JSON::VARCHAR
-		= repeat('[', 100) || '"UINT64"' || repeat(']', 100),
+		= repeat('[', 100) || '"UBIGINT"' || repeat(']', 100),
 	variant_structure((repeat('{"k":', 100) || '1' || repeat('}', 100))::JSON::VARIANT)::JSON::VARCHAR
-		= repeat('{"k":', 100) || '"UINT64"' || repeat('}', 100);
+		= repeat('{"k":', 100) || '"UBIGINT"' || repeat('}', 100);
 ----
 true	true

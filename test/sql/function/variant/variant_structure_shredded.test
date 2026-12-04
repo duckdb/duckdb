@@ -45,10 +45,10 @@ SHREDDED_VECTOR
 query II
 SELECT id, variant_structure(v)::JSON FROM variants ORDER BY id;
 ----
-1	{"a":"INT32","b":["VARCHAR"],"obj":{"x":"INT32","y":"VARCHAR"},"z":"BOOLEAN"}
-2	{"a":"INT32","b":"NULL","obj":"NULL"}
-3	{"a":"INT32"}
-4	"INT32"
+1	{"a":"INTEGER","b":["VARCHAR"],"obj":{"x":"INTEGER","y":"VARCHAR"},"z":"BOOLEAN"}
+2	{"a":"INTEGER","b":"NULL","obj":"NULL"}
+3	{"a":"INTEGER"}
+4	"INTEGER"
 5	NULL
-6	{"a":"VARCHAR","b":["INT32"],"obj":["BOOLEAN"]}
+6	{"a":"VARCHAR","b":["INTEGER"],"obj":["BOOLEAN"]}
 7	{"b":["VARCHAR"]}

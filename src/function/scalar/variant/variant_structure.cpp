@@ -2,6 +2,7 @@
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/helper.hpp"
 #include "duckdb/common/limits.hpp"
+#include "duckdb/common/no_destructor.hpp"
 #include "duckdb/common/optional.hpp"
 #include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/string_map_set.hpp"
@@ -9,8 +10,6 @@
 #include "duckdb/common/types/variant_iterator.hpp"
 #include "duckdb/common/unique_ptr.hpp"
 #include "duckdb/function/scalar/variant_functions.hpp"
-
-#include <algorithm>
 
 namespace duckdb {
 
@@ -71,7 +70,7 @@ private:
 		VariantNumericDomain numeric;
 		//! ARRAY: the structure shared by all elements
 		optional_idx array_child;
-		//! OBJECT: the structure of each field
+		//! OBJECT: the structure of each field, in the order the fields were first merged
 		vector<StructureChild> object_children;
 
 	public:
@@ -81,11 +80,8 @@ private:
 		//! Merges a non-container type other than DECIMAL, numeric types are widened to one that holds all values
 		void MergePrimitive(LogicalTypeId type_p);
 		void MergeDecimal(uint32_t width, uint32_t scale);
-		//! Returns whether the field exists, 'pos' is set to its position or to where it must be added
-		bool FindField(const string_t &key, idx_t cursor, idx_t &pos) const;
-		//! Adds a field at the position found by FindField, returns its final position
-		idx_t AddField(const string_t &key, idx_t node_idx, idx_t pos);
-		void SortFields();
+		//! Returns the position of the field in 'object_children', if it exists
+		optional_idx FindField(const string_t &key);
 
 	private:
 		void MergeNumeric(const VariantNumericDomain &domain);
@@ -93,23 +89,23 @@ private:
 		void ResetChildren();
 
 	private:
-		//! Whether 'object_children' is sorted by key, otherwise 'field_map' indexes it
-		bool fields_sorted = true;
-		//! The number of fields moved by inserting fields in place
-		idx_t moved_fields = 0;
-		//! Maps a key to its position in 'object_children', kept across resets to reuse its allocation
+		//! Maps a key to its position in 'object_children', for the first 'mapped_fields' fields. It is only built
+		//! once a field is looked up, and kept across resets to reuse its allocation.
 		unique_ptr<string_map_t<idx_t>> field_map;
+		idx_t mapped_fields = 0;
 	};
 
 	//! Tracks one input container (OBJECT or ARRAY) whose children are merged into a structure node
 	struct MergeFrame {
-		void Initialize(const VariantNode &value, idx_t node_idx_p);
+		void Initialize(const VariantNode &value, idx_t node_idx_p, idx_t known_fields_p);
 
 		idx_t node_idx = 0;
 		idx_t child_idx = 0;
-		//! OBJECT: the position in the children of the structure node after the last merged key
+		//! OBJECT: the position in the fields of the structure node after the last merged key
 		idx_t cursor = 0;
-		vector<VariantObjectEntry> object_children;
+		//! OBJECT: the number of fields the structure node had before this object
+		idx_t known_fields = 0;
+		optional<VariantObjectIterator> object_children;
 		optional<VariantArrayIterator> array_children;
 	};
 	//! Tracks one output container whose children are being emitted
@@ -334,13 +330,6 @@ bool VariantNumericDomain::TryGetType(LogicalTypeId &type, uint32_t &width, uint
 //===--------------------------------------------------------------------===//
 // Structure nodes
 //===--------------------------------------------------------------------===//
-namespace {
-
-//! Fields are inserted in place, keeping them sorted, while the inserts moved at most this many fields per field
-constexpr idx_t MAX_MOVES_PER_FIELD = 256;
-
-} // namespace
-
 void VariantStructure::StructureNode::Reset() {
 	kind = VariantStructureKind::NULL_VALUE;
 	type = LogicalTypeId::SQLNULL;
@@ -351,8 +340,7 @@ void VariantStructure::StructureNode::Reset() {
 void VariantStructure::StructureNode::ResetChildren() {
 	array_child = optional_idx();
 	object_children.clear();
-	fields_sorted = true;
-	moved_fields = 0;
+	mapped_fields = 0;
 	if (field_map) {
 		field_map->clear();
 	}
@@ -417,73 +405,27 @@ void VariantStructure::StructureNode::MergeNumeric(const VariantNumericDomain &d
 	numeric.Merge(domain);
 }
 
-bool VariantStructure::StructureNode::FindField(const string_t &key, idx_t cursor, idx_t &pos) const {
-	// the fields of an object are usually merged in the order they were added in
-	if (cursor < object_children.size() && object_children[cursor].key == key) {
-		pos = cursor;
-		return true;
+optional_idx VariantStructure::StructureNode::FindField(const string_t &key) {
+	if (!field_map) {
+		field_map = make_uniq<string_map_t<idx_t>>();
 	}
-	if (!fields_sorted) {
-		const auto entry = field_map->find(key);
-		pos = entry == field_map->end() ? object_children.size() : entry->second;
-		return entry != field_map->end();
+	for (; mapped_fields < object_children.size(); mapped_fields++) {
+		field_map->emplace(object_children[mapped_fields].key, mapped_fields);
 	}
-	if ((cursor == object_children.size() || key < object_children[cursor].key) &&
-	    (cursor == 0 || object_children[cursor - 1].key < key)) {
-		pos = cursor;
-		return false;
-	}
-	const auto entry = std::lower_bound(object_children.begin(), object_children.end(), key,
-	                                    [](const StructureChild &child, const string_t &k) { return child.key < k; });
-	pos = NumericCast<idx_t>(entry - object_children.begin());
-	return entry != object_children.end() && entry->key == key;
+	const auto entry = field_map->find(key);
+	return entry == field_map->end() ? optional_idx() : optional_idx(entry->second);
 }
 
-idx_t VariantStructure::StructureNode::AddField(const string_t &key, idx_t node_idx, idx_t pos) {
-	const auto moves = object_children.size() - pos;
-	if (fields_sorted && moved_fields + moves <= MAX_MOVES_PER_FIELD * (object_children.size() + 1)) {
-		moved_fields += moves;
-		object_children.insert(object_children.begin() + NumericCast<int64_t>(pos), StructureChild {key, node_idx});
-		return pos;
-	}
-	// appending keeps the cost of adding a field constant, the fields are sorted again when emitted
-	if (fields_sorted) {
-		if (!field_map) {
-			field_map = make_uniq<string_map_t<idx_t>>();
-		}
-		for (idx_t i = 0; i < object_children.size(); i++) {
-			field_map->emplace(object_children[i].key, i);
-		}
-		fields_sorted = false;
-	}
-	pos = object_children.size();
-	object_children.push_back(StructureChild {key, node_idx});
-	field_map->emplace(key, pos);
-	return pos;
-}
-
-void VariantStructure::StructureNode::SortFields() {
-	if (fields_sorted) {
-		return;
-	}
-	std::sort(object_children.begin(), object_children.end(),
-	          [](const StructureChild &a, const StructureChild &b) { return a.key < b.key; });
-	field_map->clear();
-	fields_sorted = true;
-	moved_fields = 0;
-}
-
-void VariantStructure::MergeFrame::Initialize(const VariantNode &value, idx_t node_idx_p) {
+void VariantStructure::MergeFrame::Initialize(const VariantNode &value, idx_t node_idx_p, idx_t known_fields_p) {
 	node_idx = node_idx_p;
 	child_idx = 0;
 	cursor = 0;
-	object_children.clear();
+	known_fields = known_fields_p;
 	if (value.GetTypeId() == LogicalTypeId::STRUCT) {
 		array_children.reset();
-		for (const auto &entry : value.GetObjectChildren()) {
-			object_children.push_back(entry);
-		}
+		object_children.emplace(value.GetObjectChildren());
 	} else {
+		object_children.reset();
 		array_children.emplace(value.GetArrayChildren());
 	}
 }
@@ -493,20 +435,31 @@ void VariantStructure::MergeFrame::Initialize(const VariantNode &value, idx_t no
 //===--------------------------------------------------------------------===//
 namespace {
 
-//! The name of the VARIANT encoding of a type, as returned by variant_typeof
-const string_t &GetTypeName(LogicalTypeId type) {
-	static const auto names = [] {
-		array<string_t, static_cast<idx_t>(NumericLimits<uint8_t>::Maximum()) + 1> result;
-		for (idx_t i = 0; i < result.size(); i++) {
+//! The SQL names of the non-nested types a VARIANT can hold, as returned by typeof
+struct TypeNames {
+	static constexpr idx_t COUNT = static_cast<idx_t>(NumericLimits<uint8_t>::Maximum()) + 1;
+
+	TypeNames() {
+		for (idx_t i = 0; i < COUNT; i++) {
+			const auto type = static_cast<LogicalTypeId>(i);
 			VariantLogicalType variant_type;
-			if (TryVariantTypeFromLogicalTypeId(static_cast<LogicalTypeId>(i), variant_type)) {
-				result[i] = string_t(EnumUtil::ToChars(variant_type));
+			if (type == LogicalTypeId::SQLNULL || type == LogicalTypeId::STRUCT || type == LogicalTypeId::LIST ||
+			    type == LogicalTypeId::DECIMAL || !TryVariantTypeFromLogicalTypeId(type, variant_type)) {
+				continue;
 			}
+			storage[i] = LogicalType(type).ToString();
+			names[i] = string_t(storage[i]);
 		}
-		result[static_cast<idx_t>(LogicalTypeId::BOOLEAN)] = string_t("BOOLEAN");
-		return result;
-	}();
-	return names[static_cast<idx_t>(type)];
+	}
+
+	array<string, COUNT> storage;
+	array<string_t, COUNT> names;
+};
+
+const string_t &GetTypeName(LogicalTypeId type) {
+	static const NoDestructor<TypeNames> type_names;
+	D_ASSERT(type_names->names[static_cast<idx_t>(type)].GetSize() > 0);
+	return type_names->names[static_cast<idx_t>(type)];
 }
 
 const string_t &NullTypeName() {
@@ -578,13 +531,22 @@ idx_t VariantStructure::GetOrCreateArrayChild(idx_t node_idx) {
 }
 
 idx_t VariantStructure::GetOrCreateField(MergeFrame &frame, const string_t &key) {
-	idx_t pos;
-	if (Node(frame.node_idx).FindField(key, frame.cursor, pos)) {
-		frame.cursor = pos + 1;
-		return Node(frame.node_idx).object_children[pos].node_idx;
+	auto &node = Node(frame.node_idx);
+	// objects with the same layout merge their keys in the same order
+	if (frame.cursor < node.object_children.size() && node.object_children[frame.cursor].key == key) {
+		return node.object_children[frame.cursor++].node_idx;
 	}
+	// the keys of an object are unique, so only the fields from before this object can hold the key
+	if (frame.known_fields > 0) {
+		const auto pos = node.FindField(key);
+		if (pos.IsValid()) {
+			frame.cursor = pos.GetIndex() + 1;
+			return node.object_children[pos.GetIndex()].node_idx;
+		}
+	}
+	// may reallocate 'nodes', invalidating 'node'
 	const auto child_idx = CreateNode();
-	frame.cursor = Node(frame.node_idx).AddField(key, child_idx, pos) + 1;
+	Node(frame.node_idx).object_children.push_back(StructureChild {key, child_idx});
 	return child_idx;
 }
 
@@ -592,7 +554,7 @@ void VariantStructure::PushMergeFrame(const VariantNode &value, idx_t node_idx) 
 	if (merge_depth == merge_stack.size()) {
 		merge_stack.emplace_back();
 	}
-	merge_stack[merge_depth++].Initialize(value, node_idx);
+	merge_stack[merge_depth++].Initialize(value, node_idx, Node(node_idx).object_children.size());
 }
 
 //! Merges 'value' into the structure node, returns whether 'value' is a container that must be traversed
@@ -655,8 +617,13 @@ bool VariantStructure::NextChild(MergeFrame &frame, VariantNode &child_value, id
 		}
 		return false;
 	}
-	while (frame.child_idx < frame.object_children.size()) {
-		const auto &entry = frame.object_children[frame.child_idx++];
+	const auto &object_children = *frame.object_children;
+	while (frame.child_idx < object_children.GetRawCount()) {
+		const auto entry = object_children.RawEntry(frame.child_idx++);
+		// a shredded field that is missing in this row is skipped, unlike a field that holds NULL
+		if (entry.value.IsMissing()) {
+			continue;
+		}
 		child_idx = GetOrCreateField(frame, entry.key);
 		child_value = entry.value;
 		if (MergeValue(child_idx, child_value)) {
@@ -744,7 +711,6 @@ void VariantStructure::EmitNode(idx_t node_idx, VariantBuilder &builder) {
 			builder.EmitString(VariantTypeName());
 			return;
 		}
-		node.SortFields();
 		const auto block = builder.BeginContainer(VariantLogicalType::OBJECT, node.object_children.size());
 		emit_stack.push_back(EmitFrame {block.GetIndex(), 0, node_idx, false});
 		return;
