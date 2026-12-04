@@ -1,0 +1,15 @@
+# name: test/optimizer/pushdown/csv_type_pushdown_json.test
+# description: Cast typed CSV values to JSON after parsing the CSV fields
+# group: [pushdown]
+
+require json
+
+statement ok
+COPY (SELECT * FROM (VALUES (1, '2024-01-01', 'True'), (2, '2024-02-03', 'False')) t(id, d, b))
+TO '{TEST_DIR}/type_pushdown_json.csv' (HEADER);
+
+query II rowsort
+SELECT d::JSON, b::JSON FROM read_csv('{TEST_DIR}/type_pushdown_json.csv');
+----
+"2024-01-01"	true
+"2024-02-03"	false
