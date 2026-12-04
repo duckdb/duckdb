@@ -4020,8 +4020,8 @@ TEST_CASE("Grouping aliases use the nearest local CTE definition", "[optimizer][
 		                                                              make_uniq<LogicalDummyScan>(TableIndex(11))));
 		return projection;
 	};
-	auto reader = []() {
-		return make_uniq<LogicalCTERef>(TableIndex(40), TableIndex(50),
+	auto reader = [](TableIndex index = TableIndex(40)) {
+		return make_uniq<LogicalCTERef>(index, TableIndex(50),
 		                                vector<LogicalType> {LogicalType::INTEGER, LogicalType::INTEGER},
 		                                vector<Identifier> {"a", "b"});
 	};
@@ -4036,6 +4036,12 @@ TEST_CASE("Grouping aliases use the nearest local CTE definition", "[optimizer][
 	REQUIRE(aliases[0].representative == 0);
 	REQUIRE(aliases[0].alias == 1);
 	REQUIRE(properties.GetColumnAliases(*reader(), {0, 1}).empty());
+	// Restore the enclosing definition before walking the next input in the same request.
+	outer.children[1] = make_uniq<LogicalCrossProduct>(std::move(outer.children[1]), reader(TableIndex(41)));
+	auto sibling_aliases = properties.GetColumnAliases(outer, {0, 1, 2, 3});
+	REQUIRE(sibling_aliases.size() == 1);
+	REQUIRE(sibling_aliases[0].representative == 0);
+	REQUIRE(sibling_aliases[0].alias == 1);
 }
 
 TEST_CASE("Standalone joins inside CTE definitions retain the caller snapshot", "[optimizer][relation_statistics]") {
