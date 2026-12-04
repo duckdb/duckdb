@@ -330,9 +330,6 @@ private:
 	void VerifyDeleteConstraints(optional_ptr<LocalTableStorage> storage, TableDeleteState &state,
 	                             ClientContext &context, DataChunk &chunk);
 
-	void InitializeScanWithOffset(DuckTransaction &transaction, TableScanState &state,
-	                              const vector<StorageIndex> &column_ids, idx_t start_row, idx_t end_row);
-
 	//! Rebuild all indexes after vacuuming changed rowid's (used with vacuum_rebuild_indexes setting).
 	void RebuildIndexes();
 	//! Takes the commit and append locks; throws if an ALTER replaced the table

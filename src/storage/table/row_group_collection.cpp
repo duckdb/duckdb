@@ -340,20 +340,6 @@ void RowGroupCollection::InitializeCreateIndexScan(CreateIndexScanState &state) 
 	state.segment_lock = state.row_groups->Lock();
 }
 
-void RowGroupCollection::InitializeScanWithOffset(Context &context, CollectionScanState &state,
-                                                  const vector<StorageIndex> &column_ids, idx_t start_row,
-                                                  idx_t end_row) {
-	state.row_groups = GetRowGroups();
-	auto row_group = state.row_groups->GetSegment(start_row);
-	D_ASSERT(row_group);
-	state.max_row = end_row;
-	state.Initialize(context, GetTypes());
-	idx_t start_vector = (start_row - row_group->GetRowStart()) / STANDARD_VECTOR_SIZE;
-	if (!row_group->GetNode().InitializeScanWithOffset(state, *row_group, start_vector)) {
-		throw InternalException("Failed to initialize row group scan with offset");
-	}
-}
-
 bool RowGroupCollection::InitializeScanInRowGroup(ClientContext &context, CollectionScanState &state,
                                                   RowGroupCollection &collection, SegmentNode<RowGroup> &row_group,
                                                   idx_t vector_index, idx_t max_row, bool initialize_columns) {
@@ -710,7 +696,15 @@ void RowGroupCollection::ScanRange(Context &context, TransactionData transaction
 	auto row_groups = GetRowGroups();
 	idx_t current_row = row_start;
 	const idx_t end = row_start + count;
-	auto rg_node = row_groups->GetSegment(current_row);
+	optional_ptr<SegmentNode<RowGroup>> rg_node;
+	{
+		idx_t segment_index;
+		auto l = row_groups->Lock();
+		if (!row_groups->TryGetSegmentIndex(l, current_row, segment_index)) {
+			throw InternalException("RowGroupCollection::ScanRange: row %llu out of range", current_row);
+		}
+		rg_node = row_groups->GetSegmentByIndex(l, UnsafeNumericCast<int64_t>(segment_index));
+	}
 	bool needs_reset = false;
 	while (current_row < end) {
 		if (!rg_node) {

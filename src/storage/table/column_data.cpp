@@ -429,7 +429,7 @@ idx_t ColumnData::ScanCount(ColumnScanState &state, Vector &result, idx_t scan_c
 	if (state.scan_options && state.scan_options->scan_transaction) {
 		if (scanned > 0 && updates_may_exist.load(std::memory_order_acquire)) {
 			lock_guard<mutex> update_guard(update_lock);
-			if (updates && updates->HasUpdates(start_row, start_row + scanned - 1)) {
+			if (updates) {
 				updates->FetchRange(*state.scan_options->scan_transaction, start_row, scanned, result, result_offset);
 			}
 		}

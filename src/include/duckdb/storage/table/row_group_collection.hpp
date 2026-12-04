@@ -120,8 +120,6 @@ public:
 	void InitializeScan(Context &context, CollectionScanState &state, const vector<StorageIndex> &column_ids,
 	                    optional_ptr<TableFilterSet> table_filters);
 	void InitializeCreateIndexScan(CreateIndexScanState &state);
-	void InitializeScanWithOffset(Context &context, CollectionScanState &state, const vector<StorageIndex> &column_ids,
-	                              idx_t start_row, idx_t end_row);
 	static bool InitializeScanInRowGroup(ClientContext &context, CollectionScanState &state,
 	                                     RowGroupCollection &collection, SegmentNode<RowGroup> &row_group,
 	                                     idx_t vector_index, idx_t max_row, bool initialize_columns = true);
@@ -135,7 +133,7 @@ public:
 
 	void Fetch(TransactionData transaction, DataChunk &result, const vector<StorageIndex> &column_ids,
 	           const Vector &row_identifiers, idx_t fetch_count, ColumnFetchState &state);
-	//! Scans the exact row range [row_start, row_start + count) across row groups without vector alignment
+	//! Scans a contiguous row range [row_start, row_start + count) across row groups without vector alignment
 	void ScanRange(Context &context, TransactionData transaction, idx_t row_start, idx_t count,
 	               const vector<StorageIndex> &column_ids, const std::function<void(DataChunk &chunk)> &function);
 

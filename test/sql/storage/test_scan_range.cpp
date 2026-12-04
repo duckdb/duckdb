@@ -130,6 +130,58 @@ TEST_CASE("Test RowGroupCollection::ScanRange merges updates across vectors with
 	                        db_context, TransactionData(transaction), 0, 1, rowid_cols, [](DataChunk &) {}),
 	                    Catch::Contains("does not support virtual"));
 
+	// Reject out-of-range start row consistently with InternalException
+	vector<StorageIndex> id_col = {StorageIndex(0)};
+	REQUIRE_THROWS_WITH(table.GetStorage().GetRowGroupCollection()->ScanRange(
+	                        db_context, TransactionData(transaction), 10000, 1, id_col, [](DataChunk &) {}),
+	                    Catch::Contains("out of range"));
+
 	REQUIRE_NO_FAIL(con2.Query("ROLLBACK"));
 	REQUIRE_NO_FAIL(con1.Query("ROLLBACK"));
+}
+
+TEST_CASE("Test RowGroupCollection::ScanRange with ARRAY of STRUCT with NULLs", "[storage]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t_arr_struct (id INTEGER, arr STRUCT(a INTEGER, b VARCHAR)[2])"));
+	REQUIRE_NO_FAIL(con.Query(
+	    "INSERT INTO t_arr_struct SELECT i, "
+	    "[CASE WHEN i % 3 = 0 THEN NULL ELSE {'a': i, 'b': 'first_' || i} END, "
+	    " CASE WHEN i % 4 = 0 THEN NULL ELSE {'a': i * 10, 'b': 'second_' || i} END] "
+	    "FROM range(3000) r(i)"));
+
+	auto &context = *con.context;
+	auto &table =
+	    Catalog::GetEntry<TableCatalogEntry>(context, QualifiedName(INVALID_CATALOG, DEFAULT_SCHEMA, "t_arr_struct"))
+	        .Cast<DuckTableEntry>();
+	auto &transaction = DuckTransaction::Get(context, table.ParentCatalog());
+	auto &db_context = DatabaseInstance::GetDatabase(context).GetContext();
+
+	vector<StorageIndex> column_ids = {StorageIndex(0), StorageIndex(1)};
+	idx_t checked = 0;
+	table.GetStorage().GetRowGroupCollection()->ScanRange(
+	    db_context, TransactionData(transaction), 2040, 20, column_ids, [&](DataChunk &chunk) {
+		    for (idx_t r = 0; r < chunk.size(); r++) {
+			    int32_t expected_id = 2040 + static_cast<int32_t>(checked);
+			    REQUIRE(chunk.GetValue(0, r) == Value::INTEGER(expected_id));
+			    auto arr_val = chunk.GetValue(1, r);
+			    auto &elems = ArrayValue::GetChildren(arr_val);
+			    REQUIRE(elems.size() == 2);
+			    if (expected_id % 3 == 0) {
+				    REQUIRE(elems[0].IsNull());
+			    } else {
+				    REQUIRE(StructValue::GetChildren(elems[0])[0] == Value::INTEGER(expected_id));
+				    REQUIRE(StructValue::GetChildren(elems[0])[1] == Value("first_" + to_string(expected_id)));
+			    }
+			    if (expected_id % 4 == 0) {
+				    REQUIRE(elems[1].IsNull());
+			    } else {
+				    REQUIRE(StructValue::GetChildren(elems[1])[0] == Value::INTEGER(expected_id * 10));
+				    REQUIRE(StructValue::GetChildren(elems[1])[1] == Value("second_" + to_string(expected_id)));
+			    }
+			    checked++;
+		    }
+	    });
+	REQUIRE(checked == 20);
 }

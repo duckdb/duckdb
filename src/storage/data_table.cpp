@@ -288,12 +288,6 @@ void DataTable::InitializeScan(ClientContext &context, DuckTransaction &transact
 	local_storage.InitializeScan(context, *this, state.local_state, table_filters);
 }
 
-void DataTable::InitializeScanWithOffset(DuckTransaction &transaction, TableScanState &state,
-                                         const vector<StorageIndex> &column_ids, idx_t start_row, idx_t end_row) {
-	state.Initialize(column_ids);
-	row_groups->InitializeScanWithOffset(db.GetContext(), state.table_state, column_ids, start_row, end_row);
-}
-
 idx_t DataTable::GetRowGroupSize() const {
 	return row_groups->GetRowGroupSize();
 }
