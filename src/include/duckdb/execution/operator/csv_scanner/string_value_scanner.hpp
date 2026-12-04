@@ -20,7 +20,7 @@ struct CSVBufferUsage {
 	    : buffer_manager(buffer_manager_p), buffer_idx(buffer_idx_p),
 	      scan_generation(buffer_manager_p.ScanGeneration()) {
 
-	                                        };
+	      };
 	~CSVBufferUsage() {
 		buffer_manager.ResetBuffer(buffer_idx, scan_generation);
 	}
