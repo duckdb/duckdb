@@ -1,4 +1,3 @@
-#include "duckdb/planner/expression_binder/lambda_binding.hpp"
 #include "duckdb/parser/expression/lambda_expression.hpp"
 #include "duckdb/parser/expression/operator_expression.hpp"
 #include "duckdb/planner/expression_binder.hpp"
@@ -63,24 +62,6 @@ static void ExtractParameters(LambdaExpression &expr, vector<Identifier> &column
 	D_ASSERT(!column_names.empty());
 }
 
-DummyBinding CreateLambdaBinding(ClientContext &context, LambdaExpression &lambda, const vector<LogicalType> &inputs,
-                                 bind_lambda_function_t bind_parameter, optional_ptr<BindLambdaContext> bind_context) {
-	vector<LogicalType> column_types;
-	vector<Identifier> column_names;
-	vector<string> column_aliases;
-	ExtractParameters(lambda, column_names, column_aliases);
-	for (idx_t i = 0; i < column_names.size(); i++) {
-		column_types.push_back(bind_parameter(context, inputs, i, bind_context));
-	}
-
-	// base table alias
-	auto table_alias = StringUtil::Join(column_aliases, ", ");
-	if (column_aliases.size() > 1) {
-		table_alias = "(" + table_alias + ")";
-	}
-	return DummyBinding(std::move(column_types), std::move(column_names), std::move(table_alias));
-}
-
 BindResult ExpressionBinder::BindExpression(LambdaExpression &expr, idx_t depth,
                                             const vector<LogicalType> &function_child_types,
                                             optional_ptr<bind_lambda_function_t> bind_lambda_function,
@@ -109,16 +90,28 @@ BindResult ExpressionBinder::BindExpression(LambdaExpression &expr, idx_t depth,
 		return bind_result;
 	}
 
-	auto new_lambda_binding =
-	    CreateLambdaBinding(context, expr, function_child_types, *bind_lambda_function, bind_lambda_context);
-	auto column_names = new_lambda_binding.GetColumnNames();
+	// extract and verify lambda parameters to create dummy columns
+	vector<LogicalType> column_types;
+	vector<Identifier> column_names;
+	vector<string> column_aliases;
+	ExtractParameters(expr, column_names, column_aliases);
+	for (idx_t i = 0; i < column_names.size(); i++) {
+		column_types.push_back((*bind_lambda_function)(context, function_child_types, i, bind_lambda_context));
+	}
+
+	// base table alias
+	auto table_alias = StringUtil::Join(column_aliases, ", ");
+	if (column_aliases.size() > 1) {
+		table_alias = "(" + table_alias + ")";
+	}
 
 	// create a lambda binding and push it to the lambda bindings vector
 	vector<DummyBinding> local_bindings;
 	if (!lambda_bindings) {
 		lambda_bindings = &local_bindings;
 	}
-	lambda_bindings->push_back(std::move(new_lambda_binding));
+	DummyBinding new_lambda_binding(column_types, column_names, table_alias);
+	lambda_bindings->push_back(new_lambda_binding);
 
 	if (expr.CopiedExprMutable()) {
 		expr.RightMutable() = std::move(expr.CopiedExprMutable());

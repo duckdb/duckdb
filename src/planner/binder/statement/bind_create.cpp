@@ -341,7 +341,6 @@ SchemaCatalogEntry &Binder::BindCreateSchema(CreateInfo &info) {
 }
 
 void Binder::SetCatalogLookupCallback(catalog_entry_callback_t callback) {
-	InvalidateTypeProbeCache();
 	entry_retriever.SetCallback(std::move(callback));
 }
 

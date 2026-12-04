@@ -90,7 +90,6 @@ vector<Identifier> BindContext::GetSimilarBindings(const Identifier &column_name
 }
 
 void BindContext::AddUsingBinding(const Identifier &column_name, UsingColumnSet &set) {
-	AdvanceResolutionVersion();
 	using_columns[column_name].insert(set);
 }
 
@@ -152,7 +151,6 @@ void BindContext::RemoveUsingBinding(const Identifier &column_name, UsingColumnS
 	if (entry == using_columns.end()) {
 		throw InternalException("Attempting to remove using binding that is not there");
 	}
-	AdvanceResolutionVersion();
 	auto &bindings = entry->second;
 	if (bindings.find(set) != bindings.end()) {
 		bindings.erase(set);
@@ -732,18 +730,8 @@ void BindContext::GetTypesAndNames(vector<Identifier> &result_names, vector<Logi
 	}
 }
 
-idx_t BindContext::GetResolutionVersion() const {
-	// Empty scopes can share type probes even when their binders were created separately.
-	return bindings_list.empty() && using_columns.empty() ? 0 : resolution_version;
-}
-
-void BindContext::AdvanceResolutionVersion() {
-	resolution_version = ++binder.global_binder_state->bind_context_version;
-}
-
 void BindContext::AddBinding(unique_ptr<Binding> binding) {
 	bindings_list.push_back(std::move(binding));
-	AdvanceResolutionVersion();
 }
 
 void BindContext::AddBaseTable(TableIndex index, const Identifier &alias, const vector<Identifier> &names,
@@ -873,8 +861,8 @@ void BindContext::AddContext(BindContext other) {
 		AddBinding(std::move(binding));
 	}
 	for (auto &entry : other.using_columns) {
-		for (auto &using_set : entry.second) {
-			AddUsingBinding(entry.first, using_set.get());
+		for (auto &alias : entry.second) {
+			using_columns[entry.first].insert(alias);
 		}
 	}
 }
@@ -888,7 +876,6 @@ vector<BindingAlias> BindContext::GetBindingAliases() {
 }
 
 void BindContext::RemoveContext(const vector<BindingAlias> &aliases) {
-	AdvanceResolutionVersion();
 	for (auto &alias : aliases) {
 		// remove the binding from any USING columns
 		vector<Identifier> removed_using_columns;

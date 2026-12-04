@@ -1,5 +1,5 @@
 # name: test/sql/json/test_json_arrow_aggregate_scope.test
-# description: Correlated aggregates distinguish JSON arrows, lambda parameters and macro argument probes
+# description: Correlated aggregates distinguish JSON arrows from lambda parameters
 # group: [json]
 
 require json
@@ -15,347 +15,90 @@ SELECT (SELECT max(j -> 'a')) FROM t;
 ----
 2
 
-# A reference in an aggregate modifier also determines its owner.
+query T
+SELECT (SELECT max(t.j -> 'a')) FROM t;
+----
+2
+
+query T
+SELECT (SELECT max(coalesce(j -> 'a', '0'))) FROM t;
+----
+2
+
+# References in aggregate modifiers also determine the owner.
 query I
 SELECT (SELECT count(*) FILTER (WHERE (j -> 'a') = '1')) FROM t;
 ----
 2
 
-statement ok
-CREATE MACRO in_scalar(x) AS (x IN (SELECT '1'::JSON WHERE x IS NOT NULL));
-
-# Keep the same ownership as the expanded IN subquery.
-query T rowsort
-SELECT (SELECT max(in_scalar(j -> 'a'))) FROM t;
+query T
+SELECT (SELECT string_agg('x', '' ORDER BY j -> 'a')) FROM t;
 ----
-false
-true
-true
+xxx
 
-statement ok
-CREATE MACRO apply_one(xs, f) AS list_extract(list_transform(xs, f), 1);
-
-# The forwarded lambda parameter shadows the outer column with the same name.
+# A JSON arrow inside a lambda body captures the outer column.
 query I
-SELECT (SELECT max(apply_one([4], lambda j: j + 1))) FROM t;
+SELECT (SELECT max(list_transform([4], lambda p: (j -> 'a')::INTEGER + p)[1])) FROM t;
+----
+6
+
+# A lambda parameter shadows an outer column with the same name.
+query I
+SELECT (SELECT max(list_transform([4], lambda j: j + 1)[1])) FROM t;
 ----
 5
 5
 5
 
-# The lambda body still captures a different outer column.
+statement ok
+SET lambda_syntax = 'ENABLE_SINGLE_ARROW';
+
 query I
-SELECT (SELECT max(apply_one([4], lambda j: j + id))) FROM t;
+SELECT (SELECT max(list_transform([4], j -> j + 1)[1])) FROM t;
+----
+5
+5
+5
+
+query I
+SELECT (SELECT max(list_transform([4], p -> (j -> 'a')::INTEGER + p)[1])) FROM t;
+----
+6
+
+statement ok
+RESET lambda_syntax;
+
+# Dot-call receivers are implicit arguments before the lambda.
+query I
+SELECT (SELECT max(xs.list_transform(lambda j: j + 1)[1])) FROM (VALUES ([1]), ([2])) t(xs);
+----
+3
+
+# An unexpanded macro argument need not contribute to the aggregate.
+statement ok
+CREATE MACRO discard(x) AS 7;
+
+query I
+SELECT (SELECT max(discard(coalesce(j -> 'a', '0')))) FROM t;
 ----
 7
-
-statement ok
-CREATE TEMP MACRO choose(z INTEGER, a) AS z, (z VARCHAR, a) AS a::INTEGER;
-
-# The integer overload discards the outer argument and only uses the lambda parameter.
-query I
-SELECT (SELECT max(list_transform([5], lambda p: choose(p, j -> 'a'))[1])) FROM t;
-----
-5
-5
-5
-
-# The string overload retains the outer argument, so the outer query owns the aggregate.
-query I
-SELECT (SELECT max(list_transform(['x'], lambda p: choose(p, j -> 'a'))[1])) FROM t;
-----
-2
-
-# Infer the lambda parameter type from a scalar subquery with its own projection and relation.
-query I
-SELECT (SELECT max(list_transform((SELECT [n] FROM (VALUES (5)) input(n)), lambda p: choose(p, j -> 'a'))[1]))
-FROM t;
-----
-5
-5
-5
-
-query I
-SELECT (SELECT max(list_transform((SELECT [s] FROM (VALUES ('x')) input(s)), lambda p: choose(p, j -> 'a'))[1]))
-FROM t;
-----
-2
-
-statement ok
-CREATE TEMP MACRO keep_first(x JSON, y INTEGER) AS x;
-
-# Type discovery for both arguments can reach through two subqueries.
-query T
-SELECT (SELECT (SELECT max(keep_first(j -> 'a', id)))) FROM t;
-----
-2
-
-statement ok
-CREATE TEMP MACRO discard_json(x JSON) AS 7;
-
-# The discarded argument is inspected for its type in a sibling subquery.
-query I
-SELECT (SELECT max(id)) + (SELECT discard_json(j -> 'a')) FROM t;
-----
-10
-
-# An actual reference retained by macro expansion is subject to grouping rules.
-statement error
-SELECT (SELECT max(id)) + (SELECT keep_first(j -> 'a', 1)::INTEGER) FROM t;
-----
-column "j" must appear in the GROUP BY clause
-
-# typeof folds to a constant after binding; its argument still determines aggregate ownership.
-statement ok
-CREATE MACRO type_macro(x) AS typeof(x);
-
-query T
-SELECT (SELECT max(list_transform([0], lambda p: type_macro(i))[1])) FROM range(3) t(i);
-----
-BIGINT
-
-statement ok
-CREATE TABLE generated(i INTEGER, k INTEGER GENERATED ALWAYS AS (42));
-
-statement ok
-INSERT INTO generated(i) VALUES (1), (2), (3);
-
-statement ok
-CREATE MACRO ident(x) AS x;
-
-query I
-SELECT (SELECT max(list_transform([1], lambda p: ident(k))[1])) FROM generated;
-----
-42
-
-# An outer column and a lambda parameter with the same name have different owners.
-query I
-SELECT (SELECT max(list_transform([1], lambda k: ident(k))[1])) FROM generated;
-----
-1
-1
-1
-
-statement ok
-CREATE MACRO selected_type(z INTEGER, a) AS typeof(z), (z VARCHAR, a) AS typeof(a);
-
-query T
-SELECT (SELECT max(list_transform([5], lambda p: selected_type(p, i))[1])) FROM range(3) t(i);
-----
-INTEGER
-INTEGER
-INTEGER
-
-query T
-SELECT (SELECT max(list_transform(['s'], lambda p: selected_type(p, i))[1])) FROM range(3) t(i);
-----
-BIGINT
-
-# An untyped wrapper can introduce a typed macro after expansion.
-statement ok
-CREATE MACRO forward_type(z, a) AS selected_type(z::INTEGER, a);
-
-query T
-SELECT (SELECT max(list_transform([5], lambda p: forward_type(p, i))[1])) FROM range(3) t(i);
-----
-INTEGER
-INTEGER
-INTEGER
-
-statement ok
-CREATE MACRO pick_value(z INTEGER, a) AS z, (z VARCHAR, a) AS a;
-
-# Returning from the inner lambda restores the outer lambda's overload context.
-query I
-SELECT (SELECT max(list_transform([5], lambda p:
-    list_transform(['s'], lambda s: pick_value(s, i))[1] + pick_value(p, i))[1])) FROM range(3) t(i);
-----
+7
 7
 
-# list_reduce rebinds the accumulator to BIGINT, selecting the overload that reads i.
-statement ok
-CREATE MACRO reduce_pick(a INTEGER, x) AS 8::BIGINT, (a BIGINT, x) AS x::BIGINT;
-
-query I
-SELECT (SELECT max(list_reduce([0::INTEGER, 0::INTEGER], lambda a, b: reduce_pick(a, i)))) FROM range(3) t(i);
-----
-2
-
-# Binding a discarded argument for its type must not register its aggregate in the outer SELECT.
-statement ok
-CREATE MACRO typed_drop(z INTEGER, x BIGINT) AS z;
-
-query I
-SELECT (SELECT max(list_transform([1], lambda p: typed_drop(p, (SELECT max(i))))[1])) FROM range(3) t(i);
-----
-1
-1
-1
-
-# An untyped, unused named argument supplies no overload information.
-statement ok
-CREATE MACRO held(z INTEGER, a) AS z;
-
-query I
-SELECT (SELECT max(list_transform([5], lambda p: held(a := (SELECT [1] + 2), z := p))[1])) FROM range(3) t(i);
-----
-5
-5
-5
-
-statement ok
-CREATE MACRO type_tag(x INTEGER) AS 'I', (x VARCHAR) AS 'S';
-
-statement ok
-CREATE TABLE typing_input AS SELECT 1::INTEGER AS n;
-
-statement ok
-CREATE MACRO tag_input() AS type_tag((SELECT n FROM typing_input));
-
-# Each subquery resolves the macro's relation name in its own CTE scope.
 query T
-SELECT (WITH typing_input(n) AS (SELECT 5) SELECT tag_input()) ||
-       (WITH typing_input(n) AS (SELECT 'x') SELECT tag_input());
+SELECT (SELECT max(j -> 'a')) FROM t WHERE false;
 ----
-IS
+NULL
 
 query T
-SELECT (WITH typing_input(n) AS (SELECT 'x') SELECT tag_input()) ||
-       (WITH typing_input(n) AS (SELECT 5) SELECT tag_input());
-----
-SI
-
-# A CTE can shadow the table read by the same macro expansion.
-query T
-SELECT (SELECT tag_input()) ||
-       (WITH typing_input(n) AS (SELECT 'x') SELECT tag_input());
-----
-IS
-
-statement ok
-CREATE SCHEMA typing_integer;
-
-statement ok
-CREATE SCHEMA typing_string;
-
-statement ok
-CREATE TABLE typing_integer.typing_input(n INTEGER);
-
-statement ok
-CREATE TABLE typing_string.typing_input(n VARCHAR);
-
-statement ok
-CREATE VIEW typing_integer.tag AS SELECT main.tag_input() AS label;
-
-statement ok
-CREATE VIEW typing_string.tag AS SELECT main.tag_input() AS label;
-
-# The same macro resolves table names in each view's search path.
-query T
-SELECT (SELECT label FROM typing_integer.tag) ||
-       (SELECT label FROM typing_string.tag);
-----
-IS
-
-# Typing a discarded subquery still checks grouping in the query that owns the aggregate.
-statement error
-SELECT type_tag((SELECT i::VARCHAR ||
-                       (SELECT max(list_transform([0], lambda p: typeof(i))[1]))
-                 FROM range(3) t(i)));
-----
-column "i" must appear in the GROUP BY clause
-
-statement ok
-CREATE MACRO nested_overload(x INTEGER) AS x, (x BIGINT) AS x + 1::BIGINT;
-
-statement ok
-CREATE MACRO nested_discard(x INTEGER, y INTEGER) AS x, (x BIGINT, y BIGINT) AS x + 1::BIGINT;
-
-# Nested receiver subqueries carry the element type that selects the macro overload.
-query I
-SELECT (SELECT max(list_transform([
-    (SELECT max(list_transform([
-        (SELECT n FROM typing_input)
-    ], lambda p: nested_overload(p))[1]))
-], lambda p: nested_overload(p))[1]));
-----
-1
-
-# The discarded selector argument still needs a type even when the receiver is constant.
-query I
-SELECT (SELECT max(list_transform([1], lambda p: nested_discard(p,
-    (SELECT max(list_transform([1], lambda q: nested_discard(q,
-        (SELECT n FROM typing_input)
-    ))[1]))
-))[1]));
-----
-1
-
-# The receiver type still resolves with an outer FROM clause.
-query I
-SELECT (SELECT max(list_transform([
-    (SELECT max(list_transform([
-        (SELECT n FROM typing_input)
-    ], lambda p: nested_overload(p))[1]))
-], lambda p: nested_overload(p))[1]))
-FROM range(1);
-----
-1
-
-statement ok
-CREATE MACRO select_by_type(x INTEGER, y INTEGER) AS x, (x INTEGER, y BIGINT) AS x::BIGINT + 1;
-
-# The nested selector determines the overload even though the selected body discards it.
-query I
-SELECT (SELECT max(list_transform([1], lambda p: select_by_type(p,
-    (SELECT max(list_transform([1], lambda q: select_by_type(q,
-        (SELECT n::BIGINT FROM typing_input)
-    ))[1]))
-))[1]))
-FROM range(1);
+SELECT (SELECT max(j -> 'a')) FROM (VALUES (NULL::JSON), ('{"a":2}'::JSON)) t(j);
 ----
 2
 
 statement ok
-CREATE MACRO tag_visible(arg) AS type_tag((SELECT arg));
+PREPARE arrow_query AS SELECT (SELECT max(j -> 'a')) FROM t;
 
-statement ok
-CREATE MACRO tag_values(v) AS (SELECT tag_visible(n) FROM (VALUES (v)) s(n));
-
-# The same subquery in a macro can see different column types in sibling scopes.
-query TT
-SELECT tag_values(1) || tag_values('x'), tag_values('x') || tag_values(1);
+query T
+EXECUTE arrow_query;
 ----
-IS	SI
-
-# USING merges the visible name in the first scope; the second scope has two matches.
-statement error
-SELECT (SELECT tag_visible(n) FROM (VALUES (1)) a(n) JOIN (VALUES (1)) b(n) USING (n)) ||
-       (SELECT tag_visible(n) FROM (VALUES (1)) a(n) JOIN (VALUES (1)) b(n) ON a.n = b.n);
-----
-Ambiguous reference to column name "n"
-
-statement ok
-CREATE MACRO integer_result(x INTEGER) AS 1;
-
-statement ok
-CREATE MACRO deeply_typed() AS integer_result((
-    SELECT abs(abs(abs(abs(abs(abs(
-           abs(abs(abs(abs(abs(abs(
-           abs(abs(abs(abs(abs(abs(1))))))))))))))))))
-));
-
-statement ok
-SET max_expression_depth = 40;
-
-# Type discovery at a shallower nesting level cannot bypass the expression depth limit.
-statement error
-SELECT deeply_typed() +
-       abs(abs(abs(abs(abs(abs(
-       abs(abs(abs(abs(abs(abs(
-       abs(abs(abs(abs(abs(abs(deeply_typed()))))))))))))))))));
-----
-Max expression depth limit of 40 exceeded
-
-statement ok
-RESET max_expression_depth;
+2

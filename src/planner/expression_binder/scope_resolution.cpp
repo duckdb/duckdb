@@ -1,13 +1,10 @@
 #include "duckdb/planner/expression_binder.hpp"
-#include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
-#include "duckdb/catalog/catalog_entry/scalar_macro_catalog_entry.hpp"
-#include "duckdb/planner/expression_binder/lambda_binding.hpp"
 
+#include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/unordered_set.hpp"
-#include "duckdb/main/client_context.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/lambda_expression.hpp"
@@ -179,215 +176,129 @@ ColumnResolution ExpressionBinder::ResolveColumn(ColumnRefExpression &colref, id
 	return result;
 }
 
-namespace {
-
-static bool ContainsOwnershipArrow(const ParsedExpression &expr) {
-	if (expr.GetExpressionClass() == ExpressionClass::SUBQUERY) {
-		return false;
-	}
-	if (expr.GetExpressionClass() == ExpressionClass::LAMBDA) {
-		return true;
-	}
-	bool found = false;
-	ParsedExpressionIterator::EnumerateChildren(
-	    expr, [&](const ParsedExpression &child) { found = found || ContainsOwnershipArrow(child); });
-	return found;
-}
-
-// A lambda's parameter types are needed only if a macro in its body selects an overload by type.
-class OwnershipLambdaScope {
-public:
-	OwnershipLambdaScope(FunctionExpression &call, ScalarFunctionCatalogEntry &function, idx_t slot,
-	                     optional_ptr<OwnershipLambdaScope> parent)
-	    : call(call), function(function), slot(slot), parent(parent) {
-	}
-
-	vector<DummyBinding> &Bindings(ExpressionBinder &scope) {
-		if (bindings.empty()) {
-			if (parent) {
-				bindings = parent->Bindings(scope);
-			} else if (scope.lambda_bindings) {
-				bindings = *scope.lambda_bindings;
-			}
-			auto parents = bindings.empty() ? nullptr : &bindings;
-			bindings.push_back(BindOwnershipLambdaParameters(scope, call, function, slot, parents));
-		}
-		return bindings;
-	}
-
-private:
-	FunctionExpression &call;
-	ScalarFunctionCatalogEntry &function;
-	idx_t slot;
-	optional_ptr<OwnershipLambdaScope> parent;
-	vector<DummyBinding> bindings;
-};
-
-} // namespace
-
-//! Collect free columns from the selected parsed body, before binding can fold a reference away.
-class ExpressionBinder::OwnershipColumnCollector {
-public:
-	OwnershipColumnCollector(ExpressionBinder &scope, idx_t start, bool expand_macros)
-	    : scope(scope), qualifier(scope.GetBinder(), scope.lambda_bindings), start(start),
-	      expand_macros(expand_macros) {
-	}
-
-	void Collect(ParsedExpression &expr, optional_ptr<OwnershipLambdaScope> lambda_scope = nullptr,
-	             bool lambda_slot = false) {
-		switch (expr.GetExpressionClass()) {
-		case ExpressionClass::SUBQUERY:
-			return;
-		case ExpressionClass::COLUMN_REF: {
-			auto &column = expr.Cast<ColumnRefExpression>();
-			if (column.IsQualified() || !LambdaExpression::IsLambdaParameter(lambda_params, column.GetColumnName())) {
-				auto resolution = scope.ResolveColumn(column, start);
-				if (resolution.found && (!owner.IsValid() || resolution.depth < owner.GetIndex())) {
-					owner = resolution.depth;
-				}
-			}
+//! Collect the column references that decide which scope owns an expression. Subqueries are skipped:
+//! they bind in a chain of their own, so a column inside one says nothing about this expression.
+//! Lambda parameters are skipped for the same reason: they are bound by the lambda rather than by any
+//! scope, so a parameter that happens to share a name with an outer column must not pull the
+//! expression out to that scope. The parameter names are read exactly as `ColumnQualifier` reads them,
+//! so the resolver sees the same names a real bind would.
+static void CollectResolvableColumns(ColumnQualifier &qualifier, ParsedExpression &expr,
+                                     vector<identifier_set_t> &lambda_params,
+                                     vector<reference<ColumnRefExpression>> &result, bool lambda_argument = false,
+                                     bool resolve_arrows = true) {
+	switch (expr.GetExpressionClass()) {
+	case ExpressionClass::SUBQUERY:
+		return;
+	case ExpressionClass::COLUMN_REF: {
+		auto &col_ref = expr.Cast<ColumnRefExpression>();
+		// a lambda parameter is always a bare name, so a qualified reference is a column even when its
+		// last component happens to match one - `t.x` inside `lambda x: ...` names the table's column
+		if (!col_ref.IsQualified() && LambdaExpression::IsLambdaParameter(lambda_params, col_ref.GetColumnName())) {
 			return;
 		}
-		case ExpressionClass::LAMBDA: {
-			auto &lambda = expr.Cast<LambdaExpression>();
-			string error;
-			auto params = lambda.ExtractColumnRefExpressions(error);
-			if (!error.empty() || (lambda.GetLambdaSyntaxType() == LambdaSyntaxType::SINGLE_ARROW && !lambda_slot)) {
-				Collect(*lambda.LeftMutable(), lambda_scope);
-				Collect(*lambda.RightMutable(), lambda_scope);
-				return;
-			}
-			lambda_params.emplace_back();
-			for (auto &param : params) {
-				lambda_params.back().emplace(param.get().Cast<ColumnRefExpression>().GetName());
-			}
-			Collect(*lambda.RightMutable(), lambda_scope);
-			lambda_params.pop_back();
+		result.push_back(col_ref);
+		return;
+	}
+	case ExpressionClass::LAMBDA: {
+		auto &lambda = expr.Cast<LambdaExpression>();
+		string error_message;
+		auto parameters = lambda.ExtractColumnRefExpressions(error_message);
+		if (!error_message.empty() ||
+		    (lambda.GetLambdaSyntaxType() == LambdaSyntaxType::SINGLE_ARROW && resolve_arrows && !lambda_argument)) {
+			// JSON arrows have two ordinary expression operands.
+			CollectResolvableColumns(qualifier, *lambda.LeftMutable(), lambda_params, result, false, resolve_arrows);
+			CollectResolvableColumns(qualifier, *lambda.RightMutable(), lambda_params, result, false, resolve_arrows);
 			return;
 		}
-		case ExpressionClass::FUNCTION:
-			if (CollectFunction(expr.Cast<FunctionExpression>(), lambda_scope)) {
-				return;
-			}
-			break;
-		default:
+		lambda_params.emplace_back();
+		for (auto &parameter : parameters) {
+			lambda_params.back().emplace(parameter.get().Cast<ColumnRefExpression>().GetName());
+		}
+		// only the body can reference anything outside the lambda
+		CollectResolvableColumns(qualifier, *lambda.RightMutable(), lambda_params, result, false, resolve_arrows);
+		lambda_params.pop_back();
+		return;
+	}
+	case ExpressionClass::FUNCTION: {
+		auto &function = expr.Cast<FunctionExpression>();
+		if (!resolve_arrows || ExpressionBinder::IsUnnestFunction(function.FunctionName())) {
 			break;
 		}
-		ParsedExpressionIterator::EnumerateChildren(expr,
-		                                            [&](ParsedExpression &child) { Collect(child, lambda_scope); });
-	}
-
-	optional_idx owner;
-
-private:
-	void CollectMacro(unique_ptr<ParsedExpression> call, ScalarMacroCatalogEntry &macro,
-	                  optional_ptr<OwnershipLambdaScope> lambda_scope) {
-		auto guard = scope.StackCheck(*call, 3);
-		auto &binder = scope.GetBinder();
-		binder.context.FastInterruptCheck();
-		// UnfoldMacroExpression publishes lambda bindings to sub-binders while selecting an overload.
-		struct RestoreBindings {
-			Binder &binder;
-			optional_ptr<vector<DummyBinding>> saved;
-			~RestoreBindings() {
-				binder.lambda_bindings = saved;
-			}
-		} restore {binder, binder.lambda_bindings};
-		ExpressionBinder expander(binder, binder.context);
-		expander.ContinueStackDepth(scope);
-		expander.inaccessible_lambda_binding_count = scope.inaccessible_lambda_binding_count;
-		expander.lambda_bindings = scope.lambda_bindings;
-		if (lambda_scope && MacroFunction::RequiresArgumentTypes(macro.macros)) {
-			expander.lambda_bindings = &lambda_scope->Bindings(scope);
-		}
-		expander.UnfoldMacroExpression(call->Cast<FunctionExpression>(), macro, call, 0);
-		Collect(*call, lambda_scope);
-	}
-
-	bool CollectFunction(FunctionExpression &function, optional_ptr<OwnershipLambdaScope> parent) {
-		if ((!expand_macros && !function.IsLambdaFunction()) || IsUnnestFunction(function.FunctionName())) {
-			return false;
-		}
-		// Qualify just the name: most scalar calls only need their original children walked.
 		FunctionExpression lookup(function.GetQualifiedName(), vector<FunctionArgument>());
 		lookup.SetQueryLocation(function.GetQueryLocation());
 		auto entry = qualifier.QualifyFunction(lookup);
-		if (!entry) {
-			return false;
-		}
-		auto copy_qualified = [&]() {
-			auto copy = function.Copy();
-			auto &call = copy->Cast<FunctionExpression>();
-			call.SetQualifiedName(lookup.GetQualifiedName());
-			if (!lookup.GetArguments().empty()) {
-				// A dot-call has an implicit first argument.
-				call.GetArgumentsMutable().insert(call.GetArgumentsMutable().begin(),
-				                                  std::move(lookup.GetArgumentsMutable().front()));
+		optional_idx lambda_index;
+		if (entry && entry->type == CatalogType::SCALAR_FUNCTION_ENTRY) {
+			auto &scalar = entry->Cast<ScalarFunctionCatalogEntry>();
+			if (scalar.functions.functions.front()->GetBindLambdaCallback()) {
+				const idx_t slot = scalar.name == "invoke" ? 0 : 1;
+				if (slot >= lookup.GetArguments().size()) {
+					lambda_index = slot - lookup.GetArguments().size();
+				}
 			}
-			return copy;
-		};
-		if (expand_macros && entry->type == CatalogType::MACRO_ENTRY) {
-			CollectMacro(copy_qualified(), entry->Cast<ScalarMacroCatalogEntry>(), parent);
-			return true;
 		}
-		if (entry->type != CatalogType::SCALAR_FUNCTION_ENTRY || !function.IsLambdaFunction()) {
-			return false;
+		// Preserve ownership resolution inside macro arguments until ordinary expansion.
+		const bool unresolved_macro = !entry || entry->type == CatalogType::MACRO_ENTRY;
+		optional_ptr<ParsedExpression> lambda_expr;
+		if (lambda_index.IsValid() && lambda_index.GetIndex() < function.GetArguments().size()) {
+			lambda_expr = *function.GetArgumentsMutable()[lambda_index.GetIndex()].GetExpressionMutable();
 		}
-		auto &scalar = entry->Cast<ScalarFunctionCatalogEntry>();
-		if (!scalar.functions.functions.front()->GetBindLambdaCallback()) {
-			return false;
-		}
-		auto qualified = lookup.GetArguments().empty() ? nullptr : copy_qualified();
-		auto &call = qualified ? qualified->Cast<FunctionExpression>() : function;
-		const auto slot = LambdaArgumentIndex(scalar);
-		if (slot >= call.GetArguments().size()) {
-			return false;
-		}
-		auto &argument = call.GetArguments()[slot].GetExpression();
-		if (argument.GetExpressionClass() != ExpressionClass::LAMBDA) {
-			return false;
-		}
-		OwnershipLambdaScope lambda_scope(call, scalar, slot, parent);
-		ParsedExpressionIterator::EnumerateChildren(call, [&](ParsedExpression &child) {
-			if (&child == &argument) {
-				Collect(child, lambda_scope, true);
-			} else {
-				Collect(child, parent);
-			}
+		ParsedExpressionIterator::EnumerateChildren(function, [&](ParsedExpression &child) {
+			CollectResolvableColumns(qualifier, child, lambda_params, result, lambda_expr.get() == &child,
+			                         !unresolved_macro);
 		});
-		return true;
+		return;
 	}
-
-	ExpressionBinder &scope;
-	ColumnQualifier qualifier;
-	idx_t start;
-	bool expand_macros;
-	vector<identifier_set_t> lambda_params;
-};
+	default:
+		break;
+	}
+	ParsedExpressionIterator::EnumerateChildren(expr, [&](ParsedExpression &child) {
+		CollectResolvableColumns(qualifier, child, lambda_params, result, false, resolve_arrows);
+	});
+}
 
 optional_idx ExpressionBinder::ResolveAggregateOwner(FunctionExpression &aggregate, idx_t start) {
-	if (start >= ScopeCount()) {
-		return optional_idx();
-	}
-	OwnershipColumnCollector collector(*this, start, ContainsOwnershipArrow(aggregate));
-	for (auto &argument : aggregate.GetArgumentsMutable()) {
-		collector.Collect(*argument.GetExpressionMutable());
+	vector<reference<ColumnRefExpression>> columns;
+	vector<identifier_set_t> lambda_params;
+	auto qualifier = CreateColumnQualifier();
+	for (auto &child : aggregate.GetArgumentsMutable()) {
+		CollectResolvableColumns(*qualifier, *child.GetExpressionMutable(), lambda_params, columns);
 	}
 	if (aggregate.Filter()) {
-		collector.Collect(*aggregate.FilterMutable());
+		CollectResolvableColumns(*qualifier, *aggregate.FilterMutable(), lambda_params, columns);
 	}
 	if (aggregate.OrderBy()) {
 		for (auto &order : aggregate.OrderByMutable()->orders) {
-			collector.Collect(*order.expression);
+			CollectResolvableColumns(*qualifier, *order.expression, lambda_params, columns);
 		}
 	}
-	return collector.owner;
+	return ResolveOwner(columns, start);
 }
 
 optional_idx ExpressionBinder::ResolveExpressionOwner(ParsedExpression &expr, idx_t start) {
-	OwnershipColumnCollector collector(*this, start, false);
-	collector.Collect(expr);
-	return collector.owner;
+	vector<reference<ColumnRefExpression>> columns;
+	vector<identifier_set_t> lambda_params;
+	auto qualifier = CreateColumnQualifier();
+	CollectResolvableColumns(*qualifier, expr, lambda_params, columns);
+	return ResolveOwner(columns, start);
+}
+
+optional_idx ExpressionBinder::ResolveOwner(vector<reference<ColumnRefExpression>> &columns, idx_t start) {
+	auto owner = start;
+	bool found = false;
+	for (auto &colref : columns) {
+		auto resolution = ResolveColumn(colref.get(), start);
+		if (!resolution.found) {
+			// an alias or a column that does not resolve at all - it says nothing about ownership,
+			// and the scope we settle on reports the error
+			continue;
+		}
+		if (!found || resolution.depth < owner) {
+			owner = resolution.depth;
+			found = true;
+		}
+	}
+	return found ? optional_idx(owner) : optional_idx();
 }
 
 optional_idx ExpressionBinder::ResolveOuterGroup(vector<reference<ParsedExpression>> &expressions, idx_t start) {

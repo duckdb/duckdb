@@ -26,7 +26,6 @@
 #include "duckdb/planner/expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression_binder/returning_binder.hpp"
-#include "duckdb/planner/expression_binder/type_probe_cache.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_sample.hpp"
@@ -51,15 +50,9 @@ void Binder::IncreaseDepth() {
 		                      "increase the maximum expression depth.",
 		                      max_expression_depth);
 	}
-	if (auto cache = global_binder_state->type_probe_cache) {
-		cache->ObserveBinderDepth(depth);
-	}
 }
 
 shared_ptr<Binder> Binder::CreateBinder(ClientContext &context, optional_ptr<Binder> parent, BinderType binder_type) {
-	if (parent && binder_type != BinderType::REGULAR_BINDER) {
-		parent->InvalidateTypeProbeCache();
-	}
 	return shared_ptr<Binder>(new Binder(context, parent ? parent->shared_from_this() : nullptr, binder_type));
 }
 
@@ -171,7 +164,6 @@ BoundStatement Binder::Bind(TableRef &ref) {
 		result = Bind(ref.Cast<EmptyTableRef>());
 		break;
 	case TableReferenceType::TABLE_FUNCTION:
-		InvalidateTypeProbeCache();
 		result = Bind(ref.Cast<TableFunctionRef>());
 		break;
 	case TableReferenceType::EXPRESSION_LIST:
@@ -213,26 +205,17 @@ optional_ptr<CTEBinding> Binder::GetCTEBinding(const BindingAlias &name) {
 			// we only directly return the CTE if it can be referenced
 			// if it cannot be referenced (circular reference) we keep going up the stack
 			// to look for a CTE that can be referenced
-			result = entry;
 			if (entry->CanBeReferenced()) {
-				break;
+				return entry;
 			}
+			result = entry;
 		}
 		if (!current.parent || current.binder_type != BinderType::REGULAR_BINDER) {
 			break;
 		}
 		current_binder = *current.parent;
 	}
-	if (auto cache = global_binder_state->type_probe_cache) {
-		cache->RecordRelation(name, result);
-	}
 	return result;
-}
-
-void Binder::InvalidateTypeProbeCache() {
-	if (auto cache = global_binder_state->type_probe_cache) {
-		cache->Invalidate();
-	}
 }
 
 void Binder::AddBoundView(ViewCatalogEntry &view) {
@@ -464,7 +447,6 @@ bool Binder::CanContainNulls() const {
 }
 
 void Binder::SetAlwaysRequireRebind() {
-	InvalidateTypeProbeCache();
 	auto &properties = GetStatementProperties();
 	properties.always_require_rebind = true;
 }
@@ -702,7 +684,6 @@ optional_ptr<CatalogEntry> Binder::GetCatalogEntry(const EntryLookupInfo &lookup
 //! Create a binder whose catalog search path is anchored to the table's catalog+schema
 shared_ptr<Binder> Binder::CreateBinderWithSearchPath(const Identifier &catalog_name,
                                                       const vector<Identifier> &schema_path) {
-	InvalidateTypeProbeCache();
 	shared_ptr<Binder> new_binder = Binder::CreateBinder(context, this);
 
 	vector<CatalogSearchEntry> search_path;

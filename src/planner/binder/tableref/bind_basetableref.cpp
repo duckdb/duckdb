@@ -49,7 +49,6 @@ BoundStatement Binder::BindWithReplacementScan(ClientContext &context, BaseTable
 	if (!ClientConfig::GetConfig(context).use_replacement_scans) {
 		return BoundStatement();
 	}
-	InvalidateTypeProbeCache();
 	ReplacementScanInput input(ref.GetQualifiedName());
 	unique_ptr<TableRef> replacement_function;
 
@@ -140,7 +139,6 @@ void Binder::SetSearchPath(Catalog &catalog, const Identifier &schema) {
 }
 
 void Binder::SetSearchPath(Catalog &catalog, const vector<Identifier> &schema_path) {
-	InvalidateTypeProbeCache();
 	auto search_path = GetSearchPath(catalog, schema_path);
 	entry_retriever.SetSearchPath(std::move(search_path));
 }
@@ -180,9 +178,6 @@ BoundStatement Binder::Bind(BaseTableRef &ref) {
 	// extract a table or view from the catalog
 	auto at_clause = BindAtClause(ref.at_clause);
 	auto entry_at_clause = at_clause ? at_clause.get() : entry_retriever.GetAtClause();
-	if (entry_at_clause) {
-		InvalidateTypeProbeCache();
-	}
 	EntryLookupInfo table_lookup(CatalogType::TABLE_ENTRY, QualifiedName(ref.Table()), entry_at_clause, error_context);
 	// resolve the catalog/schema qualification for the lookup only - the reference itself keeps the name as written,
 	// which is what name extraction and replacement scans report
@@ -266,9 +261,6 @@ BoundStatement Binder::Bind(BaseTableRef &ref) {
 		// base table
 		auto table_index = GenerateTableIndex();
 		auto &table = table_or_view->Cast<TableCatalogEntry>();
-		if (!table.ParentCatalog().IsDuckCatalog()) {
-			InvalidateTypeProbeCache();
-		}
 
 		auto &properties = GetStatementProperties();
 		properties.RegisterDBRead(table.ParentCatalog(), context);

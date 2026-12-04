@@ -4,11 +4,6 @@
 
 namespace duckdb {
 
-bool SelectBinder::CanShareTypeProbeScope() const {
-	return node.bind_state.alias_map.empty() && node.bind_state.group_map.empty() &&
-	       node.bind_state.group_alias_map.empty();
-}
-
 SelectBinder::SelectBinder(Binder &binder, ClientContext &context, BoundSelectNode &node)
     : BaseSelectBinder(binder, context, node) {
 }
