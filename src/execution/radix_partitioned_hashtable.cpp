@@ -1025,6 +1025,13 @@ void RadixPartitionedHashTable::Combine(ExecutionContext &context, GlobalSinkSta
 	}
 }
 
+//! The memory an arena allocates to import the exported states of a partition.
+//! This is deliberately conservative: under a binding memory limit, fewer finalize tasks are admitted than
+//! could sometimes fit, trading time for not running out of memory.
+static idx_t ImportedStateSize(const idx_t exported_size) {
+	return ArenaAllocator::EstimateAllocationSize(RadixHTConfig::EXPORTED_STATE_MEMORY_MULTIPLIER * exported_size);
+}
+
 void RadixPartitionedHashTable::Finalize(ClientContext &context, GlobalSinkState &gstate_p) const {
 	auto &gstate = gstate_p.Cast<RadixHTGlobalSinkState>();
 	const annotated_lock_guard<annotated_mutex> guard {gstate.lock};
@@ -1052,8 +1059,7 @@ void RadixPartitionedHashTable::Finalize(ClientContext &context, GlobalSinkState
 				gstate.count_before_combining += partition.exported_data->Count();
 				gstate.size_before_combining += partition.exported_data->SizeInBytes();
 				gstate.max_partition_size =
-				    MaxValue(gstate.max_partition_size,
-				             RadixHTConfig::EXPORTED_STATE_MEMORY_MULTIPLIER * partition.exported_data->SizeInBytes());
+				    MaxValue(gstate.max_partition_size, ImportedStateSize(partition.exported_data->SizeInBytes()));
 			}
 		}
 		gstate.uncombined_exported_data.clear();
@@ -1084,8 +1090,7 @@ void RadixPartitionedHashTable::Finalize(ClientContext &context, GlobalSinkState
 				if (gstate.partitions.back()->exported_data) {
 					gstate.count_before_combining += gstate.partitions.back()->exported_data->Count();
 					gstate.size_before_combining += gstate.partitions.back()->exported_data->SizeInBytes();
-					partition_size += RadixHTConfig::EXPORTED_STATE_MEMORY_MULTIPLIER *
-					                  gstate.partitions.back()->exported_data->SizeInBytes();
+					partition_size += ImportedStateSize(gstate.partitions.back()->exported_data->SizeInBytes());
 				}
 			}
 			gstate.max_partition_size = MaxValue(gstate.max_partition_size, partition_size);
