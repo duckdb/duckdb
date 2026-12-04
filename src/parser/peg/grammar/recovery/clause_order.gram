@@ -32,6 +32,19 @@ FilterAfterOver <- 'OVER' WindowFrame @ 'FILTER' '(' => "FILTER comes before OVE
 # valid: SELECT count(*) OVER (PARTITION BY a) FROM t
 OverWithoutParentheses <- 'OVER' @ ('PARTITION' / 'ORDER') 'BY' => "a window definition goes in parentheses: OVER (PARTITION BY ... ORDER BY ...)"
 
+# fires: SELECT row_number() (PARTITION BY a ORDER BY b) FROM t
+# fires: SELECT sum(a) FILTER (WHERE a > 1) (ORDER BY b ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM t
+# valid: SELECT row_number() OVER (PARTITION BY a ORDER BY b) FROM t
+WindowWithoutOver <- FunctionIdentifier FunctionExpressionArguments WithinGroupClause? FilterClause? ExportClause? @ '(' & (WindowPartition / OrderByClause? FrameClause) => "OVER is missing between the function call and its window definition" -> "OVER ("
+
+# fires: SELECT rank() (ORDER BY a) FROM t
+# valid: SELECT rank() OVER (ORDER BY a) FROM t
+OrderedCallWithoutKeyword <- FunctionIdentifier FunctionExpressionArguments FilterClause? ExportClause? @ '(' OrderByClause ')' => "an ORDER BY in parentheses behind a function call needs a keyword in front of it: OVER (ORDER BY ...) makes it the order of a window, WITHIN GROUP (ORDER BY ...) the order of an ordered-set aggregate"
+
+# fires: SELECT sum(a) PARTITION BY b FROM t
+# valid: SELECT sum(a) OVER (PARTITION BY b) FROM t
+PartitionByWithoutOver <- FunctionIdentifier FunctionExpressionArguments WithinGroupClause? FilterClause? ExportClause? @ 'PARTITION' 'BY' => "PARTITION BY belongs to a window definition, which follows the function call in parentheses after OVER: OVER (PARTITION BY ... ORDER BY ...)"
+
 # fires: SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN 1 PRECEDING AND CURRENT) FROM t
 # fires: SELECT sum(a) OVER (ORDER BY a ROWS CURRENT) FROM t
 # fires: SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN CURRENT AND 1 FOLLOWING) FROM t

@@ -115,10 +115,12 @@ NotBeforeComparison: -
 NotBeforeIs: -
 NotNullAsOneWord: ColumnDefinition=d57e257954 Identifier=de5e09028c IfNotExists=1a95b221ba QualifiedName=57e83b7691 Type=4021beb03d
 OrderByInsideSetOperation: LimitOffset=97be0abd8b OrderByExpressions=01dc54c0e5
+OrderedCallWithoutKeyword: ExportClause=024f357bc6 FilterClause=46103ad620 FunctionExpressionArguments=1c7e268a13 FunctionIdentifier=667552ba00 OrderByClause=131e6f54a5
 OuterAndInnerJoin: -
 OuterJoinWithoutSide: InnerTableRef=d50044263d JoinClause=7a5c9fa5cf
 OverWithoutParentheses: -
 ParenthesizedArrayType: Identifier=de5e09028c Type=4021beb03d
+PartitionByWithoutOver: ExportClause=024f357bc6 FilterClause=46103ad620 FunctionExpressionArguments=1c7e268a13 FunctionIdentifier=667552ba00 WithinGroupClause=d606ce1ae7
 PivotForWithoutIn: Expression=3628388a21 Identifier=de5e09028c List=575cabf866 Parens=2181f672fa TargetList=b98bcc2148
 PivotGroupByBeforeUsing: PivotGroupByList=6960f9d349 PivotOn=600f5ee290 TableRef=8fa029bc6e
 PositionWithComma: Expression=3628388a21
@@ -153,6 +155,7 @@ UsingWithoutParentheses: Identifier=de5e09028c InnerTableRef=d50044263d
 ValueThenNull: OtherOperatorExpression=943cf9f1ff
 ValuesStatementWithoutParentheses: NumberLiteral=634a601f8d StringLiteral=14130fce25
 ValuesWithoutParentheses: InsertColumnList=0b86bdd948 InsertTarget=267c9a178e NumberLiteral=634a601f8d StringLiteral=14130fce25
+WindowWithoutOver: ExportClause=024f357bc6 FilterClause=46103ad620 FrameClause=ff7093c255 FunctionExpressionArguments=1c7e268a13 FunctionIdentifier=667552ba00 OrderByClause=131e6f54a5 WindowPartition=7c149602a0 WithinGroupClause=d606ce1ae7
 
 [referenced by]
 AliasedExpression (1): AliasMissingAfterAs
@@ -175,10 +178,15 @@ DistinctClause (6): AliasMissingAfterAs MissingSemicolon SelectTop SelectTopPare
 DistinctOrAll (1): MinusSetOperation
 DropStatement (1): MissingSemicolon
 ExplainStatement (1): MissingSemicolon
+ExportClause (3): OrderedCallWithoutKeyword PartitionByWithoutOver WindowWithoutOver
 Expression (21): AliasMissingAfterAs CaseCommaBetweenBranches CaseElseIf CaseElsif CaseIf CaseTwoElse CaseWhenWithoutThen CaseWithoutWhen CastTypeInParentheses CastWithComma DeleteUsingAfterWhere DistinctAfterArgument JoinAfterWhere ListComprehensionWhere MisplacedWhereAfterGroupBy PivotForWithoutIn PositionWithComma ReplaceWithoutAs SortDescending SubstringFromTo UnsignedModifier
+FilterClause (3): OrderedCallWithoutKeyword PartitionByWithoutOver WindowWithoutOver
 FrameBound (3): FrameCurrentWithoutRow FrameUnboundedWithoutDirection FrameUnboundedWithoutDirectionAtEnd
+FrameClause (1): WindowWithoutOver
 Framing (3): FrameCurrentWithoutRow FrameUnboundedWithoutDirection FrameUnboundedWithoutDirectionAtEnd
 FromClause (2): MissingSemicolon UpdateOrderByOrLimit
+FunctionExpressionArguments (3): OrderedCallWithoutKeyword PartitionByWithoutOver WindowWithoutOver
+FunctionIdentifier (3): OrderedCallWithoutKeyword PartitionByWithoutOver WindowWithoutOver
 GroupByClause (2): MisplacedWhereAfterGroupBy MissingSemicolon
 GroupByExpressions (1): GroupByWithAlias
 HavingClause (2): MisplacedWhereAfterGroupBy MissingSemicolon
@@ -200,7 +208,7 @@ NearestBareTableRef (1): NearestJoinWithoutBy
 NumberLiteral (15): InWithoutParentheses InsertValuesWithoutKeyword InsertWithoutTable IsWithValue LimitOffsetComma ListLiteralWithArray ListLiteralWithBraces NamedBindParameter NearestJoinWithoutBy SelectTop SelectTopParentheses SelectTopPercent SelectTopWithTies ValuesStatementWithoutParentheses ValuesWithoutParentheses
 OffsetClause (1): LimitInsideSetOperation
 OrReplace (1): AttachOptionWithoutParentheses
-OrderByClause (4): FrameCurrentWithoutRow FrameUnboundedWithoutDirection FrameUnboundedWithoutDirectionAtEnd FrameWithoutUnit
+OrderByClause (6): FrameCurrentWithoutRow FrameUnboundedWithoutDirection FrameUnboundedWithoutDirectionAtEnd FrameWithoutUnit OrderedCallWithoutKeyword WindowWithoutOver
 OrderByExpression (1): SortDescending
 OrderByExpressions (1): OrderByInsideSetOperation
 OtherOperatorExpression (6): BetweenWithComma BetweenWithTo FrameWithoutUnit InWithoutParentheses IsWithValue ValueThenNull
@@ -234,5 +242,6 @@ ValuesExpressions (2): InsertColumnListAfterValues InsertValuesWhere
 WhereClause (3): DeleteLimit MissingSemicolon UpdateOrderByOrLimit
 WindowClause (1): MissingSemicolon
 WindowFrame (1): FilterAfterOver
-WindowPartition (4): FrameCurrentWithoutRow FrameUnboundedWithoutDirection FrameUnboundedWithoutDirectionAtEnd FrameWithoutUnit
+WindowPartition (5): FrameCurrentWithoutRow FrameUnboundedWithoutDirection FrameUnboundedWithoutDirectionAtEnd FrameWithoutUnit WindowWithoutOver
 WithClause (2): CteBeforeOtherStatement CteWithoutStatement
+WithinGroupClause (2): PartitionByWithoutOver WindowWithoutOver

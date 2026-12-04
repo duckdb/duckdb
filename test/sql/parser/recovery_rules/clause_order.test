@@ -156,6 +156,160 @@ SELECT a FROM t QUALIFY row_number() OVER PARTITION BY a ORDER BY b = 1
 ----
 a window definition goes in parentheses: OVER (PARTITION BY ... ORDER BY ...)
 
+# WindowWithoutOver
+
+statement error
+SELECT row_number() (PARTITION BY a ORDER BY b) FROM t
+----
+OVER is missing between the function call and its window definition, write OVER (
+
+statement error
+SELECT a FROM t QUALIFY row_number() (PARTITION BY a ORDER BY b DESC) <= 3
+----
+OVER is missing between the function call and its window definition, write OVER (
+
+statement error
+SELECT a, sum(b) FILTER (WHERE b > 1) (PARTITION BY a) AS s FROM t
+----
+OVER is missing between the function call and its window definition, write OVER (
+
+# a frame can only be that of a window
+
+statement error
+SELECT sum(b) (ORDER BY a ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM t
+----
+OVER is missing between the function call and its window definition, write OVER (
+
+statement error
+SELECT sum(b) (ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM t
+----
+OVER is missing between the function call and its window definition, write OVER (
+
+# a second mistake in the window definition: the rule gives its message, and what to write is not said
+
+statement error
+SELECT sum(b) (PARTITION BY a ORDER b) FROM t
+----
+<REGEX>:(?s).*syntax error at or near "\("\nOVER is missing between the function call and its window definition\n\nLINE 1:.*
+
+# with OVER
+
+statement error
+SELECT row_number() OVER (PARTITION BY a ORDER BY b) FROM t
+----
+Table with name t does not exist
+
+# not a window definition: parentheses with something else, a name, PARTITION without BY
+
+statement error
+SELECT sum(b) (a) FROM t
+----
+<REGEX>:(?s).*syntax error at or near "\("\nMissing ","\n\nLINE 1:.*
+
+statement error
+SELECT sum(b) (w) FROM t WINDOW w AS (PARTITION BY a)
+----
+<REGEX>:(?s).*syntax error at or near "\("\nMissing ","\n\nLINE 1:.*
+
+statement error
+SELECT sum(b) (PARTITION a) FROM t
+----
+<REGEX>:(?s).*syntax error at or near "\("\n\nLINE 1:.*
+
+# no function call in front: a cast, a subquery, a window definition, a list of values, an expression in parentheses
+
+statement error
+SELECT CAST(a AS INTEGER) (PARTITION BY b) FROM t
+----
+<REGEX>:(?s).*syntax error at or near "\("\n\nLINE 1:.*
+
+statement error
+SELECT a FROM t WHERE a IN (SELECT a FROM t) (PARTITION BY a)
+----
+<REGEX>:(?s).*syntax error at or near "\("\n\nLINE 1:.*
+
+statement error
+SELECT sum(b) OVER (PARTITION BY a) (PARTITION BY b) FROM t
+----
+<REGEX>:(?s).*syntax error at or near "\("\n\nLINE 1:.*
+
+statement error
+SELECT a FROM t WHERE a IN (1, 2) (PARTITION BY a)
+----
+<REGEX>:(?s).*syntax error at or near "\("\n\nLINE 1:.*
+
+statement error
+SELECT (a + b) (PARTITION BY a) FROM t
+----
+<REGEX>:(?s).*syntax error at or near "\("\n\nLINE 1:.*
+
+# a clause between the call and the window definition that the grammar does not have there fails first
+
+statement error
+SELECT lag(b) IGNORE NULLS (PARTITION BY a ORDER BY b) FROM t
+----
+<REGEX>:(?s).*syntax error at or near "IGNORE"\n\nLINE 1:.*
+
+# OrderedCallWithoutKeyword
+
+statement error
+SELECT rank() (ORDER BY a) FROM t
+----
+<REGEX>:(?s).*syntax error at or near "\("\nan ORDER BY in parentheses behind a function call needs a keyword in front of it: OVER \(ORDER BY ...\) makes it the order of a window, WITHIN GROUP \(ORDER BY ...\) the order of an ordered-set aggregate\n\nLINE 1:.*
+
+statement error
+SELECT percentile_cont(0.5) (ORDER BY a DESC) FROM t
+----
+<REGEX>:(?s).*syntax error at or near "\("\nan ORDER BY in parentheses behind a function call needs a keyword in front of it: OVER \(ORDER BY ...\) makes it the order of a window, WITHIN GROUP \(ORDER BY ...\) the order of an ordered-set aggregate\n\nLINE 1:.*
+
+# with either keyword, and with the order among the arguments
+
+statement error
+SELECT rank() OVER (ORDER BY a) FROM t
+----
+Table with name t does not exist
+
+statement error
+SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY a DESC) FROM t
+----
+Table with name t does not exist
+
+statement error
+SELECT string_agg(b, ',' ORDER BY a) FROM t
+----
+Table with name t does not exist
+
+# PartitionByWithoutOver
+
+statement error
+SELECT sum(b) PARTITION BY a FROM t
+----
+<REGEX>:(?s).*syntax error at or near "PARTITION"\nPARTITION BY belongs to a window definition, which follows the function call in parentheses after OVER: OVER \(PARTITION BY ... ORDER BY ...\)\n\nLINE 1:.*
+
+statement error
+SELECT a FROM t WHERE row_number() PARTITION BY a ORDER BY b = 1
+----
+<REGEX>:(?s).*syntax error at or near "PARTITION"\nPARTITION BY belongs to a window definition, which follows the function call in parentheses after OVER: OVER \(PARTITION BY ... ORDER BY ...\)\n\nLINE 1:.*
+
+# PARTITION as the alias of a function call, and an ORDER BY behind one, which is the ORDER BY of the query
+
+statement error
+SELECT sum(b) partition FROM t
+----
+Table with name t does not exist
+
+statement error
+SELECT sum(b) ORDER BY a
+----
+Referenced column "b" was not found because the FROM clause is missing
+
+# a column in front of PARTITION BY is no function call
+
+statement error
+SELECT a PARTITION BY b FROM t
+----
+<REGEX>:(?s).*syntax error at or near "BY"\n\nLINE 1:.*
+
 # OVER with the name of a window
 
 statement error

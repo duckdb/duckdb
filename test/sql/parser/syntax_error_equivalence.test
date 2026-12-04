@@ -89,6 +89,30 @@ SELECT a DISTINCT FROM t
 ----
 DISTINCT comes right after SELECT: SELECT DISTINCT ...; in an aggregate it comes before the argument: count(DISTINCT x)
 
+# intended: SELECT c, sum(c) OVER (PARTITION BY a ORDER BY c) FROM t
+statement error
+SELECT c, sum(c) (PARTITION BY a ORDER BY c) FROM t
+----
+OVER is missing between the function call and its window definition, write OVER (
+
+# intended: SELECT c, sum(c) OVER (ORDER BY c ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM t
+statement error
+SELECT c, sum(c) (ORDER BY c ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM t
+----
+OVER is missing between the function call and its window definition, write OVER (
+
+# intended: none
+statement error
+SELECT c, rank() (ORDER BY c) FROM t
+----
+an ORDER BY in parentheses behind a function call needs a keyword in front of it: OVER (ORDER BY ...) makes it the order of a window, WITHIN GROUP (ORDER BY ...) the order of an ordered-set aggregate
+
+# intended: none
+statement error
+SELECT c, sum(c) PARTITION BY a FROM t
+----
+PARTITION BY belongs to a window definition, which follows the function call in parentheses after OVER: OVER (PARTITION BY ... ORDER BY ...)
+
 # intended: SELECT sum(c) OVER (ORDER BY c ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM t
 statement error
 SELECT sum(c) OVER (ORDER BY c ROWS BETWEEN 1 PRECEDING AND CURRENT) FROM t
