@@ -833,7 +833,9 @@ for run in range(1, runs + 1):
                 self.assertIn("geomean: 1.0 s -> 1.2 s", plain_output)
                 self.assertIn("::error title=Geomean benchmark regression::", plain_output)
                 self.assertIn("## Geomean Regression", summary)
-                self.assertTrue(plain_output.rstrip().endswith("result: failed; geomean regression; 1 query regression"))
+                self.assertTrue(
+                    plain_output.rstrip().endswith("result: failed; geomean regression; 1 query regression")
+                )
 
     def test_fixed_samples_round_up_and_run_every_sample(self):
         process, order, _ = self.run_regression_test(self.stable_runner_source, extra_args=["--samples", "12"])
