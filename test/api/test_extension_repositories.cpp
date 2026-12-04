@@ -736,6 +736,71 @@ TEST_CASE("Test that duckdb_extensions marks the loaded copy", "[api]") {
 	}
 }
 
+TEST_CASE("Test that a loaded extension cannot be loaded again from another repository", "[api]") {
+	// short names: the test name is part of the path, and LoadLibrary rejects paths over MAX_PATH on Windows
+	auto repository_directory = TestCreatePath("lo_repo");
+	auto extension_directory = TestCreatePath("lo_ext");
+	auto &fs = TestLocalFileSystem();
+	auto demo = fs.JoinPath(TestBuildDirectory(), "test/extension/loadable_extension_demo.duckdb_extension");
+	if (!fs.FileExists(demo)) {
+		return;
+	}
+	const string name = "loadable_extension_demo";
+
+	auto make_db = [&]() {
+		DBConfig config;
+		config.SetOptionByName("extension_repository_directory", repository_directory);
+		config.SetOptionByName("extension_directory", extension_directory);
+		config.SetOptionByName("allow_extension_repositories", "allowed");
+		config.SetOptionByName("allow_unsigned_extensions", true);
+		return make_uniq<DuckDB>(nullptr, &config);
+	};
+
+	// the same extension installed from two repositories; the .info version has to match the binary
+	string private_path;
+	string work_path;
+	{
+		auto db = make_db();
+		Connection con(*db);
+		REQUIRE_NO_FAIL(con.Query(StringUtil::Format(
+		    "CREATE EXTENSION REPOSITORY private WITH PREFIX 'http://private.com' USING PUBLIC KEY '%s'",
+		    TEST_PUBLIC_KEY)));
+		REQUIRE_NO_FAIL(con.Query(StringUtil::Format(
+		    "CREATE EXTENSION REPOSITORY work WITH PREFIX 'http://work.com' USING PUBLIC KEY '%s'", OTHER_PUBLIC_KEY)));
+		REQUIRE_NO_FAIL(con.Query(StringUtil::Format("LOAD '%s'", demo)));
+		auto result = con.Query("SELECT extension_version FROM duckdb_extensions() WHERE extension_name = $1", name);
+		REQUIRE_NO_FAIL(*result);
+		auto version = result->Collection().GetValue(0, 0).ToString();
+		private_path = CopyInstalledExtension(*db->instance, demo, name, "private", "private", version);
+		work_path = CopyInstalledExtension(*db->instance, demo, name, "work", "work", version);
+	}
+
+	auto db = make_db();
+	Connection con(*db);
+	REQUIRE_NO_FAIL(con.Query("LOAD " + name + " FROM private"));
+
+	// the same origin, or no origin at all, is a no-op
+	REQUIRE_NO_FAIL(con.Query("LOAD " + name + " FROM private"));
+	REQUIRE_NO_FAIL(con.Query("LOAD " + name));
+	REQUIRE_NO_FAIL(con.Query(StringUtil::Format("LOAD '%s'", private_path)));
+
+	// another repository fails, and the error names where the loaded copy came from
+	auto other_repository = con.Query("LOAD " + name + " FROM work");
+	REQUIRE(other_repository->HasError());
+	REQUIRE(StringUtil::Contains(other_repository->GetError(),
+	                             "Extension 'loadable_extension_demo' is already loaded from repository 'private' (" +
+	                                 fs.CanonicalizePath(private_path) +
+	                                 "), so it cannot also be loaded from repository 'work'"));
+
+	auto other_file = con.Query(StringUtil::Format("LOAD '%s'", work_path));
+	REQUIRE(other_file->HasError());
+	REQUIRE(StringUtil::Contains(other_file->GetError(), "is already loaded from repository 'private'"));
+
+	auto core = con.Query("LOAD " + name + " FROM core");
+	REQUIRE(core->HasError());
+	REQUIRE(StringUtil::Contains(core->GetError(), "cannot also be loaded from repository 'core'"));
+}
+
 // Copy a file into the reserved '.duckdb_extension' domain, as an install does
 static void CopyExtensionFile(FileSystem &fs, const string &source, const string &target) {
 	auto handle = fs.OpenFile(source, FileFlags::FILE_FLAGS_READ);

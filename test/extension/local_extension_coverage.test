@@ -75,6 +75,31 @@ QUACK
 QUACK
 QUACK
 
+# Loading an extension that is already loaded is a no-op only when it names no other origin.
+statement ok
+LOAD loadable_extension_demo
+
+statement error
+LOAD loadable_extension_demo FROM community
+----
+<REGEX>:Invalid Input Error: Extension 'loadable_extension_demo' is already loaded from '.*local_install.*', so it cannot also be loaded from repository 'community'.*
+
+statement error
+LOAD '{BUILD_DIRECTORY}/test/extension/loadable_extension_demo.duckdb_extension'
+----
+<REGEX>:Invalid Input Error: Extension 'loadable_extension_demo' is already loaded from '.*local_install.*', so it cannot also be loaded from file '.*'.*
+
+statement ok
+LOAD '{BUILD_DIRECTORY}/test/extension/explicit_extension_schema.duckdb_extension'
+
+statement ok
+LOAD '{BUILD_DIRECTORY}/test/extension/explicit_extension_schema.duckdb_extension'
+
+statement error
+LOAD explicit_extension_schema FROM core
+----
+<REGEX>:Invalid Input Error: Extension 'explicit_extension_schema' is already loaded from file '.*explicit_extension_schema.duckdb_extension', so it cannot also be loaded from repository 'core'.*
+
 # Install a second extension in one directory and find it through the second configured search path.
 statement ok
 SET extension_directory = '{TEST_DIR}/second_install'
