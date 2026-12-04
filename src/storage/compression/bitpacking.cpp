@@ -148,6 +148,34 @@ static bitpacking_width_t ValidateBitpackingWidth(T stored_width) {
 	return static_cast<bitpacking_width_t>(stored_width);
 }
 
+//! Wrapping `left + right`, for uhugeint_t without its out-of-line operator.
+template <class T_U>
+static inline T_U WrappingAdd(T_U left, T_U right) {
+	return left + right;
+}
+
+template <>
+inline uhugeint_t WrappingAdd(uhugeint_t left, uhugeint_t right) {
+	uhugeint_t result;
+	result.lower = left.lower + right.lower;
+	result.upper = left.upper + right.upper + (result.lower < left.lower);
+	return result;
+}
+
+//! Wrapping `left - right`, for uhugeint_t without its out-of-line operator.
+template <class T_U>
+static inline T_U WrappingSubtract(T_U left, T_U right) {
+	return left - right;
+}
+
+template <>
+inline uhugeint_t WrappingSubtract(uhugeint_t left, uhugeint_t right) {
+	uhugeint_t result;
+	result.lower = left.lower - right.lower;
+	result.upper = left.upper - right.upper - (left.lower < right.lower);
+	return result;
+}
+
 struct EmptyBitpackingWriter {
 	template <class T>
 	static void WriteConstant(T constant, idx_t count, void *data_ptr, bool all_invalid) {
@@ -297,8 +325,9 @@ public:
 	void SubtractFrameOfReference(T_INNER *buffer, T_INNER frame_of_reference) {
 		static_assert(NumericLimits<T_INNER>::IsIntegral(), "Integral type required.");
 
+		auto unsigned_buffer = reinterpret_cast<T_U *>(buffer);
 		for (idx_t i = 0; i < compression_buffer_idx; i++) {
-			reinterpret_cast<T_U *>(buffer)[i] -= static_cast<T_U>(frame_of_reference);
+			unsigned_buffer[i] = WrappingSubtract(unsigned_buffer[i], static_cast<T_U>(frame_of_reference));
 		}
 	}
 
@@ -661,7 +690,7 @@ static void ApplyFrameOfReference(unsafe_array_ptr<T> values, T frame_of_referen
 	// The frame of reference is read from disk, so add it with defined wrapping for every T value.
 	auto unsigned_values = reinterpret_cast<T_U *>(values.data());
 	for (idx_t i = 0; i < values.size(); i++) {
-		unsigned_values[i] += static_cast<T_U>(frame_of_reference);
+		unsigned_values[i] = WrappingAdd(unsigned_values[i], static_cast<T_U>(frame_of_reference));
 	}
 }
 
@@ -679,13 +708,13 @@ static T DeltaDecode(unsafe_array_ptr<T> values, T previous_value) {
 	const size_t sz0 = (count / UnrollQty) * UnrollQty;
 	size_t i = 0;
 	for (; i < sz0; i += UnrollQty) {
-		carry = udata[i] += carry;
-		carry = udata[i + 1] += carry;
-		carry = udata[i + 2] += carry;
-		carry = udata[i + 3] += carry;
+		carry = udata[i] = WrappingAdd(udata[i], carry);
+		carry = udata[i + 1] = WrappingAdd(udata[i + 1], carry);
+		carry = udata[i + 2] = WrappingAdd(udata[i + 2], carry);
+		carry = udata[i + 3] = WrappingAdd(udata[i + 3], carry);
 	}
 	for (; i < count; ++i) {
-		carry = udata[i] += carry;
+		carry = udata[i] = WrappingAdd(udata[i], carry);
 	}
 
 	return values[count - 1];
