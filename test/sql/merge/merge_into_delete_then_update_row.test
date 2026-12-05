@@ -17,7 +17,7 @@ WHEN MATCHED THEN UPDATE SET value = 1
 WHEN NOT MATCHED AND s.action = 'd' THEN INSERT VALUES (s.id, 0)
 WHEN NOT MATCHED THEN INSERT VALUES (s.id, 1);
 ----
-Conflict on update!
+cannot affect the same target row more than once
 
 # the statement is rolled back and the database stays usable
 query II
