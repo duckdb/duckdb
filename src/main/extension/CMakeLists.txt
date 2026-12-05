@@ -6,6 +6,7 @@ add_library(
   extension_load.cpp
   extension_loader.cpp
   extension_repository_manager.cpp
+  extension_signature.cpp
   external_extension_provider.cpp
   linked_extension_registry.cpp)
 

@@ -562,18 +562,28 @@ jobs:
 
           private_key_file=$(mktemp "$RUNNER_TEMP/duckdb-extension-signing-validation.XXXXXX.pem")
           public_key_file=$(mktemp "$RUNNER_TEMP/duckdb-extension-signing-validation.XXXXXX.pub")
-          trap 'rm -f "$private_key_file" "$public_key_file"; rm -rf "$DUCKDB_EXTENSION_SIGNING_OUTPUT_DIR"' EXIT
+          trap 'rm -f "$private_key_file" "$public_key_file" "$public_key_file.pq"; rm -rf "$DUCKDB_EXTENSION_SIGNING_OUTPUT_DIR"' EXIT
 
           openssl genrsa -out "$private_key_file" 2048
           openssl rsa -in "$private_key_file" -pubout -out "$public_key_file"
           DUCKDB_EXTENSION_SIGNING_PK="$(cat "$private_key_file")"
           export DUCKDB_EXTENSION_SIGNING_PK
 
+          # the SLH-DSA signature in the signature block is validated where OpenSSL can make one (3.5 or later)
+          pq_public_key_file=""
+          if openssl list -signature-algorithms 2>/dev/null | grep -q "SLH-DSA-SHA2-128s"; then
+            pq_public_key_file="$public_key_file.pq"
+            DUCKDB_EXTENSION_SIGNING_PQ_PK="$(openssl genpkey -algorithm SLH-DSA-SHA2-128s)"
+            export DUCKDB_EXTENSION_SIGNING_PQ_PK
+            printf '%s\n' "$DUCKDB_EXTENSION_SIGNING_PQ_PK" | openssl pkey -pubout -out "$pq_public_key_file"
+          fi
+
           rm -rf "$DUCKDB_EXTENSION_SIGNING_OUTPUT_DIR"
           make upload-extensions EXTENSION_REPOSITORY_PATH="$RUNNER_TEMP/repository_generation"
           make verify-extension-signing \
             SIGNED_EXTENSIONS_DIR="$DUCKDB_EXTENSION_SIGNING_OUTPUT_DIR" \
-            EXTENSION_SIGNING_PUBLIC_KEY_FILE="$public_key_file"
+            EXTENSION_SIGNING_PUBLIC_KEY_FILE="$public_key_file" \
+            EXTENSION_SIGNING_PQ_PUBLIC_KEY_FILE="$pq_public_key_file"
 
       - name: Deploy extensions
         shell: bash
