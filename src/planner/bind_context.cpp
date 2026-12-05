@@ -389,45 +389,64 @@ string BindContext::AmbiguityException(const BindingAlias &alias, const vector<r
 
 optional_ptr<Binding> BindContext::GetBinding(const BindingAlias &alias, const Identifier &column_name,
                                               ErrorData &out_error) {
-	auto matching_bindings = GetBindings(alias, out_error);
-	if (matching_bindings.empty()) {
-		// no bindings found
-		return nullptr;
+	if (!alias.IsSet()) {
+		throw InternalException("BindingAlias is not set");
 	}
-
+	optional_ptr<Binding> first_table_match;
 	optional_ptr<Binding> result;
 	// find the binding that this column name belongs to
-	for (auto &binding_ref : matching_bindings) {
-		auto &binding = binding_ref.get();
-		if (!binding.HasMatchingBinding(column_name)) {
+	for (auto &binding : bindings_list) {
+		if (!binding->GetBindingAlias().Matches(alias)) {
+			continue;
+		}
+		if (!first_table_match) {
+			first_table_match = binding.get();
+		}
+		if (!binding->HasMatchingBinding(column_name)) {
 			continue;
 		}
 		if (result) {
 			// we found multiple bindings that this column name belongs to - ambiguity
+			auto matching_bindings = GetBindings(alias, out_error);
 			string helper_message = AmbiguityException(alias, matching_bindings);
 			throw BinderException("Ambiguous reference to table \"%s\" %s", alias.ToString(), helper_message);
-		} else {
-			result = &binding;
 		}
+		result = binding.get();
+	}
+	if (!first_table_match) {
+		// no bindings found
+		GetBindings(alias, out_error);
+		return nullptr;
 	}
 	if (!result) {
 		// found the table binding - but could not find the column
-		out_error = matching_bindings[0].get().ColumnNotFoundError(column_name);
+		out_error = first_table_match->ColumnNotFoundError(column_name);
 	}
 	return result;
 }
 
 optional_ptr<Binding> BindContext::GetBinding(const BindingAlias &alias, ErrorData &out_error) {
-	auto matching_bindings = GetBindings(alias, out_error);
-	if (matching_bindings.empty()) {
+	if (!alias.IsSet()) {
+		throw InternalException("BindingAlias is not set");
+	}
+	optional_ptr<Binding> result;
+	for (auto &binding : bindings_list) {
+		if (!binding->GetBindingAlias().Matches(alias)) {
+			continue;
+		}
+		if (result) {
+			auto matching_bindings = GetBindings(alias, out_error);
+			string helper_message = AmbiguityException(alias, matching_bindings);
+			throw BinderException("Ambiguous reference to table \"%s\" %s", alias.ToString(), helper_message);
+		}
+		result = binding.get();
+	}
+	if (!result) {
+		GetBindings(alias, out_error);
 		return nullptr;
 	}
-	if (matching_bindings.size() > 1) {
-		string helper_message = AmbiguityException(alias, matching_bindings);
-		throw BinderException("Ambiguous reference to table \"%s\" %s", alias.ToString(), helper_message);
-	}
 	// found a single matching alias
-	return &matching_bindings[0].get();
+	return result;
 }
 
 optional_ptr<Binding> BindContext::GetBinding(const Identifier &name, ErrorData &out_error) {
