@@ -28,6 +28,7 @@
 #include "duckdb/planner/planner_extension.hpp"
 #include "duckdb/planner/logical_plan_verifier.hpp"
 #include "duckdb/planner/operator/logical_explain.hpp"
+#include "duckdb/planner/operator/logical_prepare.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 
 namespace duckdb {
@@ -49,6 +50,34 @@ static void RenderSQLExplain(unique_ptr<LogicalOperator> &op, ClientContext &con
 	}
 }
 
+static bool ContainsDataSource(const LogicalOperator &op) {
+	if (op.type == LogicalOperatorType::LOGICAL_GET) {
+		return true;
+	}
+	for (auto &child : op.children) {
+		if (ContainsDataSource(*child)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// Planning can embed the current database state in the plan, so a reused plan can miss later changes.
+static void RequireRebindOfDataDependentPrepares(LogicalOperator &op) {
+	if (op.type == LogicalOperatorType::LOGICAL_PREPARE) {
+		auto &prepared = op.Cast<LogicalPrepare>().prepared;
+		if (!prepared->properties.read_databases.empty() && ContainsDataSource(op)) {
+			prepared->properties.always_require_rebind = true;
+			// every EXECUTE binds and optimizes the statement again, so the plan is never used
+			op.children.clear();
+			return;
+		}
+	}
+	for (auto &child : op.children) {
+		RequireRebindOfDataDependentPrepares(*child);
+	}
+}
+
 void Planner::Optimize() {
 	auto &profiler = QueryProfiler::Get(context);
 #ifdef DEBUG
@@ -61,6 +90,7 @@ void Planner::Optimize() {
 			optimize = false;
 		}
 	}
+	RequireRebindOfDataDependentPrepares(*plan);
 	if (plan->RequireOptimizer()) {
 		{
 			auto optimizer_timer = profiler.StartTimer<MetricOptimizerTotalTime>();
