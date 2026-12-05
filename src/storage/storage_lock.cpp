@@ -83,7 +83,7 @@ public:
 		{
 			lock_guard<mutex> guard(state_lock);
 			read_count--;
-			notify = read_count == 0;
+			notify = read_count == 0 && writer_tickets != writers_done;
 		}
 		if (notify) {
 			// last reader left - wake a waiting writer
