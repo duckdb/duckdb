@@ -1,0 +1,48 @@
+# name: test/sql/logging/logging_sinks_locked_configuration.test
+# description: The configuration lock covers the log sinks, the calls prepared before the lock included
+# group: [logging]
+
+require noforcestorage
+
+statement ok
+CALL enable_log_sink('audit', type := 'memory')
+
+statement ok
+PREPARE stop_audit AS SELECT * FROM disable_log_sink('audit')
+
+statement ok
+PREPARE start_late AS SELECT * FROM enable_log_sink('late', type := 'memory')
+
+statement ok
+PREPARE start_default AS SELECT * FROM enable_logging(level := 'error')
+
+statement ok
+PREPARE stop_default AS SELECT * FROM disable_logging()
+
+statement ok
+SET lock_configuration = true
+
+statement error
+EXECUTE stop_audit
+----
+Cannot call disable_log_sink - the configuration has been locked
+
+statement error
+EXECUTE start_late
+----
+Cannot call enable_log_sink - the configuration has been locked
+
+statement error
+EXECUTE start_default
+----
+the configuration has been locked
+
+statement error
+EXECUTE stop_default
+----
+the configuration has been locked
+
+query II
+SELECT name, active FROM duckdb_log_sinks() WHERE name <> 'default' ORDER BY name
+----
+audit	true

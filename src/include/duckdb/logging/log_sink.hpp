@@ -14,6 +14,7 @@
 #include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/types.hpp"
 #include "duckdb/common/unordered_set.hpp"
+#include "duckdb/common/set.hpp"
 #include "duckdb/common/serializer/write_stream.hpp"
 #include "duckdb/common/serializer/buffered_file_writer.hpp"
 
@@ -61,6 +62,24 @@ public:
 	LoggingTargetTable table;
 };
 
+//! The value of an option of the built-in sinks cast to the type of the option. Throws if it is NULL, empty, not of
+//! that type, or a buffer_size that is too large
+DUCKDB_API Value CastLogSinkOption(const string &sink_name, const string &option, const Value &value);
+
+//! The file a path names, as the OS resolves it, to tell whether two paths name the same file. '~' is the home
+//! directory of the database. Paths of other file systems than the local one are compared as written
+DUCKDB_API string GetLogFilePathIdentity(DatabaseInstance &db, const string &path);
+
+//! A file that a file sink writes to: its path, and the file it is, see GetLogFilePathIdentity
+struct LogSinkFile {
+	string path;
+	string identity;
+	//! The device and file id of the file once it exists, e.g. the same for its hard links, or empty if unknown
+	string file_id;
+	//! Whether the sink has this file open and keeps it open with the config
+	bool open = false;
+};
+
 // Interface for Log Sink
 class LogSink {
 public:
@@ -68,10 +87,23 @@ public:
 	}
 	DUCKDB_API virtual ~LogSink() = default;
 
-	virtual const string GetSinkName() = 0;
+	//! The name of the sink in error messages
+	virtual const string GetSinkName() {
+		return GetStorageName();
+	}
+	//! Deprecated: the name of GetSinkName from before log storages were renamed to log sinks, override GetSinkName
+	virtual const string GetStorageName() {
+		return "LogSink";
+	}
 
 	static vector<LogicalType> GetSchema(LoggingTargetTable table);
 	static vector<Identifier> GetColumnNames(LoggingTargetTable table);
+
+	template <class TARGET>
+	TARGET &Cast() {
+		DynamicCastCheck<TARGET>(this);
+		return reinterpret_cast<TARGET &>(*this);
+	}
 
 	//! WRITING
 	DUCKDB_API virtual void WriteLogEntry(timestamp_t timestamp, LogLevel level, const string &log_type,
@@ -98,7 +130,40 @@ public:
 	                                                    LoggingTargetTable table);
 
 	//! CONFIGURATION
+	//! Applies the options of the config. Throws without changing the sink if it cannot apply one of them
 	DUCKDB_API virtual void UpdateConfig(DatabaseInstance &db, case_insensitive_map_t<Value> &config);
+	//! Throws if UpdateConfig would refuse the config, without changing the sink. A sink that refuses options
+	//! overrides it, the default takes any config. A registered BufferingLogSink, or a subclass of one, does not refuse
+	//! an unknown option here, since a subclass may apply it in UpdateConfigInternal: UpdateConfig refuses it, after
+	//! the warnings of the change
+	DUCKDB_API virtual void VerifyConfig(const case_insensitive_map_t<Value> &config);
+	//! The options the sink applies, by name, e.g. the path of a file sink
+	DUCKDB_API virtual case_insensitive_map_t<Value> GetConfig();
+	//! The level the sink logs at when it is given neither a level nor log types
+	DUCKDB_API virtual LogLevel GetDefaultLogLevel() {
+		return LogConfig::DEFAULT_LOG_LEVEL;
+	}
+
+	//! FILES (OPTIONAL)
+	//! The files the sink writes to once this config is applied, so that two sinks do not write to one file. A sink
+	//! that writes to files overrides it, the default has none
+	DUCKDB_API virtual vector<LogSinkFile> GetFiles(const case_insensitive_map_t<Value> &config);
+	//! Whether the sink still has no path to write to once this config is applied, it cannot be enabled then. A sink
+	//! that writes to files overrides it, the default needs none
+	DUCKDB_API virtual bool NeedsPath(const case_insensitive_map_t<Value> &config);
+	//! Closes the files of the sink when it stops receiving log entries, it opens them again for the next ones
+	DUCKDB_API virtual void CloseFiles();
+
+	//! Names the sink in its config errors, unless it has a name already. LogManager::RegisterLogSink gives it the
+	//! lowercased name it is registered under
+	DUCKDB_API void SetConfigName(const string &name);
+
+protected:
+	//! The name of the sink in its config errors: the one given to SetConfigName, or GetSinkName
+	DUCKDB_API string GetConfigName();
+
+private:
+	string config_name;
 };
 
 //! The buffering Log sink implements a buffering mechanism around the Base LogSink class. It implements some
@@ -123,6 +188,10 @@ public:
 	void Truncate() override;
 	//! Apply a new log sink configuration
 	void UpdateConfig(DatabaseInstance &db, case_insensitive_map_t<Value> &config) override;
+	//! Verify a log sink configuration
+	void VerifyConfig(const case_insensitive_map_t<Value> &config) override;
+	//! The options of the sink
+	case_insensitive_map_t<Value> GetConfig() override;
 	//! Returns whether the table is enabled for this sink
 	bool IsEnabled(LoggingTargetTable table) override;
 
@@ -134,9 +203,20 @@ protected:
 	//! This method is called in a chained way down the class hierarchy. This allows each class to interpret its own
 	//! part of the config. Unhandled config values that are left over will result in an error
 	virtual void UpdateConfigInternal(DatabaseInstance &db, case_insensitive_map_t<Value> &config);
+	//! Called down the class hierarchy like UpdateConfigInternal, each class casts the options it handles to their
+	//! types and verifies them. Throws if the sink cannot apply them, before anything changes
+	virtual void VerifyConfigInternal(case_insensitive_map_t<Value> &config);
+	//! Called down the class hierarchy like UpdateConfigInternal, each class adds the options it handles
+	virtual void GetConfigInternal(case_insensitive_map_t<Value> &config);
 	//! ResetAllBuffers will clear all buffered data. To be overridden by child classes to ensure their buffers are
 	//! flushed too
 	virtual void ResetAllBuffers();
+	//! Replaces the empty buffers by buffers of this size. They are allocated first, so a size that cannot be
+	//! allocated throws without changing the sink. To be overridden by child classes with buffers of that size
+	virtual void ResizeBuffers(idx_t buffer_size);
+	//! The contexts that the storage of the sink has already, so that they are not written again, as a set that the
+	//! sink adds the contexts it writes to. Asked for after the sink forgot which contexts it wrote
+	virtual shared_ptr<unordered_set<idx_t>> GetWrittenLoggingContextsInternal();
 
 	/// Helper methods
 
@@ -159,11 +239,33 @@ protected:
 private:
 	//! Resets the log buffers
 	void ResetLogBuffers();
+	//! Creates empty log buffers of the buffer limit as their size
+	void InitializeLogBuffers();
+	//! Empty log buffers of this size, for the tables of the sink
+	map<LoggingTargetTable, unique_ptr<DataChunk>> CreateLogBuffers(idx_t buffer_size);
 	//! Write out a logging context
 	void WriteLoggingContext(const RegisteredLoggingContext &context);
 
-	//! The currently registered RegisteredLoggingContext's
-	unordered_set<idx_t> registered_contexts;
+protected:
+	//! Whether log entries or contexts of the table wait in the buffer
+	bool HasBufferedEntriesInternal(LoggingTargetTable table);
+	//! Forgets which contexts were written, e.g. for a new file: the next log entry asks which ones it has
+	void ForgetLoggingContextsInternal();
+	//! Asks the storage which contexts it has, if the sink forgot them. Before the next log entry, and before a file
+	//! sink opens its contexts file, which may change it
+	void RestoreLoggingContextsInternal();
+	//! Whether the sink forgot the contexts it wrote, and asks the storage before it writes the next one
+	bool LoggingContextsForgottenInternal() const;
+	//! Throws unless the sink handles each of the options, before any of them is applied
+	void VerifyHandledOptions(const case_insensitive_map_t<Value> &config, bool (*handles_option)(const string &));
+	//! Whether BufferingLogSink::UpdateConfigInternal handles the option
+	static bool HandlesOption(const string &option);
+
+private:
+	//! The contexts that were written, see GetWrittenLoggingContextsInternal
+	shared_ptr<unordered_set<idx_t>> registered_contexts;
+	//! Whether the contexts were forgotten, and the storage is asked which ones it has before the next log entry
+	bool contexts_forgotten = false;
 	//! Configuration for buffering
 	idx_t buffer_limit = 0;
 	//! Debug option for testing buffering behaviour
@@ -191,8 +293,14 @@ protected:
 	void FlushChunk(LoggingTargetTable table, DataChunk &chunk) final;
 	//! Resets all buffers and state
 	void ResetAllBuffers() override;
+	//! Resizes the cast buffers as well
+	void ResizeBuffers(idx_t buffer_size) override;
 	//! Implements CSVLogSink specific config handling
 	void UpdateConfigInternal(DatabaseInstance &db, case_insensitive_map_t<Value> &config) override;
+	void VerifyConfigInternal(case_insensitive_map_t<Value> &config) override;
+	void GetConfigInternal(case_insensitive_map_t<Value> &config) override;
+	//! Whether CSVLogSink::UpdateConfigInternal handles the option
+	static bool HandlesOption(const string &option);
 
 	/// Interface to child classes
 
@@ -208,6 +316,8 @@ protected:
 	CSVWriter &GetWriter(LoggingTargetTable table);
 	//! Configure a CSV writer by initializing its settings with the `writer_options` and `reader_options` settings
 	void SetWriterConfigs(CSVWriter &Writer, vector<Identifier> column_names);
+	//! Sets the delimiter of the files, and quotes the values that contain it
+	void SetDelimiter(const string &delimiter);
 	//! Allows child classes to manipulate options
 	CSVWriterOptions &GetCSVWriterOptions();
 	//! Allows child classes to manipulate options
@@ -218,8 +328,8 @@ private:
 	void ExecuteCast(LoggingTargetTable table, DataChunk &chunk);
 	//! Reset the Cast chunks
 	void ResetCastChunk();
-	//! Initialize the cast chunks
-	void InitializeCastChunk(LoggingTargetTable table);
+	//! Empty cast chunks of this size
+	static map<LoggingTargetTable, unique_ptr<DataChunk>> CreateCastChunks(idx_t buffer_size);
 
 	//! The cast buffers used to cast from the original types to the VARCHAR types ready to write to CSV format
 	map<LoggingTargetTable, unique_ptr<DataChunk>> cast_buffers;
@@ -242,6 +352,9 @@ public:
 	const string GetSinkName() override {
 		return "StdOutLogSink";
 	}
+	const string GetStorageName() override {
+		return "StdOutLogStorage";
+	}
 
 private:
 	class StdOutWriteStream : public WriteStream {
@@ -262,6 +375,9 @@ public:
 	const string GetSinkName() override {
 		return "FileLogSink";
 	}
+	const string GetStorageName() override {
+		return "FileLogStorage";
+	}
 
 	/// Implement LogSink interface
 
@@ -271,11 +387,24 @@ public:
 	unique_ptr<TableRef> BindReplace(ClientContext &context, TableFunctionBindInput &input,
 	                                 LoggingTargetTable table) override;
 
+	//! The files the sink writes to once this config is applied, none without a path. A file that stays open is the
+	//! file it was opened as, its path may name another file by now
+	vector<LogSinkFile> GetFiles(const case_insensitive_map_t<Value> &config) override;
+	//! Whether neither the sink nor the config has a path
+	bool NeedsPath(const case_insensitive_map_t<Value> &config) override;
+	//! Flushes and closes the files, they are opened again for the next log entries
+	void CloseFiles() override;
+
 protected:
 	/// Implement CSVLogSink interface
 
 	//! Handles the config related to the FileLogSink
 	void UpdateConfigInternal(DatabaseInstance &db, case_insensitive_map_t<Value> &config) override;
+	void VerifyConfigInternal(case_insensitive_map_t<Value> &config) override;
+	void GetConfigInternal(case_insensitive_map_t<Value> &config) override;
+	//! The contexts that the file sinks of the database wrote to the contexts file, see
+	//! LogManager::GetWrittenLoggingContexts
+	shared_ptr<unordered_set<idx_t>> GetWrittenLoggingContextsInternal() override;
 	//! Lazily initializes the CSV files before first flush
 	void BeforeFlush(LoggingTargetTable table, DataChunk &chunk) override;
 	//! Calls `Sync` on the FileWriters to ensure a LogSink Flush is flushed to disk immediately
@@ -291,6 +420,10 @@ private:
 	//! Internal helper function to handle the BindReplace generation
 	unique_ptr<TableRef> BindReplaceInternal(ClientContext &context, TableFunctionBindInput &input, const string &path,
 	                                         const string &select_clause, const string &csv_columns);
+	//! Applies the path and the normalize options of the config to this path and normalize setting
+	static void ApplyPathOptions(const case_insensitive_map_t<Value> &config, string &path, bool &normalize);
+	//! The file of each table for this path, the files of the normalized tables are in it as a directory
+	static map<LoggingTargetTable, string> GetTablePaths(DatabaseInstance &db, const string &base_path, bool normalize);
 
 	//! DB reference to get the DB filesystem
 	DatabaseInstance &db;
@@ -301,6 +434,8 @@ private:
 		unique_ptr<BufferedFileWriter> file_writer;
 		//! Path to initialize the file_writer from
 		string path;
+		//! The file the file_writer has open, see GetLogFilePathIdentity
+		string file_identity;
 		//! Whether the file_writer has been (lazily) initialized
 		bool initialized = false;
 	};
@@ -313,6 +448,19 @@ private:
 
 private:
 	void SetPaths(const string &base_path);
+	//! Closes the file of a table, it is opened again before its next flush
+	static void CloseFile(TableWriter &table_writer);
+	//! Closes the files of the tables, they are opened again before their next flush. The contexts file keeps the
+	//! contexts that were written to it, for the next sink of the database that opens it
+	void CloseFilesInternal();
+	//! The files of the tables: the file a table has open if as_opened, otherwise the file its path names now
+	set<string> GetTableFiles(bool as_opened);
+	//! The options that make the sink open its files again, see UpdateConfigInternal
+	static bool ReopensFiles(const case_insensitive_map_t<Value> &config);
+	//! The path and normalize setting of the sink once the config is applied
+	void GetConfigPathInternal(const case_insensitive_map_t<Value> &config, string &path, bool &normalize);
+	//! Whether FileLogSink::UpdateConfigInternal handles the option
+	static bool HandlesOption(const string &option);
 };
 
 //! State for scanning the in memory buffers
@@ -333,6 +481,9 @@ public:
 
 	const string GetSinkName() override {
 		return "InMemoryLogSink";
+	}
+	const string GetStorageName() override {
+		return "InMemoryLogStorage";
 	}
 
 	//! Implement LogSink Single-threaded scan interface
@@ -356,5 +507,15 @@ private:
 
 	map<LoggingTargetTable, unique_ptr<ColumnDataCollection>> log_sink_buffers;
 };
+
+//! Deprecated: the names from before log storages were renamed to log sinks
+using LogStorageScanState = LogSinkScanState;
+using LogStorage = LogSink;
+using BufferingLogStorage = BufferingLogSink;
+using CSVLogStorage = CSVLogSink;
+using StdOutLogStorage = StdOutLogSink;
+using FileLogStorage = FileLogSink;
+using InMemoryLogStorageScanState = InMemoryLogSinkScanState;
+using InMemoryLogStorage = InMemoryLogSink;
 
 } // namespace duckdb

@@ -41,6 +41,22 @@ public:
 	const string GetSinkName() override {
 		return name;
 	}
+	const string GetStorageName() override {
+		return name;
+	}
+
+	//! A log storage of the C API has no options
+	void VerifyConfig(const case_insensitive_map_t<Value> &config) override {
+		if (!config.empty()) {
+			throw InvalidInputException("Log sink '%s' has no config options", GetSinkName());
+		}
+	}
+
+	//! Hands the extra data back to the caller, who deletes it
+	void ReleaseExtraData() {
+		extra_data = nullptr;
+		delete_callback = nullptr;
+	}
 
 private:
 	const string name;
@@ -124,11 +140,12 @@ duckdb_state duckdb_register_log_storage(duckdb_database database, duckdb_log_st
 
 	const auto success = db.instance->GetLogManager().RegisterLogSink(log_storage_wrapper->name, storage_ptr);
 	if (!success) {
+		// the extra data stays with the log storage, duckdb_destroy_log_storage deletes it
+		shared_storage_ptr->ReleaseExtraData();
 		return DuckDBError;
 	}
 
-	// Avoid leaking memory in case of registration failure because
-	// we transfer ownership when creating the shared pointer.
+	// the log sink owns the extra data now
 	log_storage_wrapper->extra_data = nullptr;
 	log_storage_wrapper->delete_callback = nullptr;
 	return DuckDBSuccess;

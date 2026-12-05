@@ -1,0 +1,100 @@
+# name: test/sql/logging/logging_disabled_file_sink.test
+# description: A disabled file sink closes its files, so they can be read, truncated and taken over, on Windows as well
+# group: [logging]
+
+require noforcestorage
+
+# an enabled file sink holds its files open, so this test only reads the files of disabled sinks
+
+statement ok
+CALL enable_log_sink('paused', type := 'file', config := {path: '{TEST_DIR}/disabled_file_sink.csv'})
+
+statement ok
+SELECT write_log('while enabled')
+
+statement ok
+CALL disable_log_sink('paused')
+
+query I
+SELECT count(*) FROM duckdb_logs('paused') WHERE message = 'while enabled'
+----
+1
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/disabled_file_sink.csv') WHERE message = 'while enabled'
+----
+1
+
+statement ok
+CALL truncate_duckdb_logs('paused')
+
+query I
+SELECT count(*) FROM duckdb_logs('paused')
+----
+0
+
+# it opens its file again once it is enabled again
+statement ok
+CALL enable_log_sink('paused')
+
+statement ok
+SELECT write_log('enabled again')
+
+statement ok
+CALL disable_log_sink('paused')
+
+query I
+SELECT count(*) FROM duckdb_logs('paused') WHERE message = 'enabled again'
+----
+1
+
+# the default log sink closes its files when logging is disabled
+statement ok
+CALL enable_logging(type := 'file', config := {path: '{TEST_DIR}/disabled_file_sink_default'})
+
+statement ok
+SELECT write_log('in the default log sink')
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) FROM duckdb_logs WHERE message = 'in the default log sink'
+----
+1
+
+# a disabled default log sink that is replaced does not open its file again, which another sink writes to by now
+statement ok
+CALL enable_log_sink('other', type := 'file', config := {path: '{TEST_DIR}/disabled_file_sink_default'})
+
+statement ok
+CALL enable_logging(type := 'memory')
+
+statement ok
+CALL disable_log_sink('other')
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/disabled_file_sink_default/duckdb_log_entries.csv') WHERE message = 'in the default log sink'
+----
+1
+
+# the contexts that a truncate drops before they were flushed are written again
+statement ok
+CALL enable_log_sink('unflushed', type := 'file', config := {path: '{TEST_DIR}/disabled_file_sink_unflushed', only_flush_on_full_buffer: true})
+
+statement ok
+SELECT write_log('before the truncate', scope := 'database')
+
+statement ok
+CALL truncate_duckdb_logs('unflushed')
+
+statement ok
+SELECT write_log('after the truncate', scope := 'database')
+
+statement ok
+CALL disable_log_sink('unflushed')
+
+query I
+SELECT count(*) FROM duckdb_logs('unflushed', denormalized_table := true) WHERE message = 'after the truncate'
+----
+1

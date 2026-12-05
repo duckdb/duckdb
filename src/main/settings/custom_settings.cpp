@@ -60,7 +60,6 @@ namespace duckdb {
 constexpr const char *LoggingMode::Name;
 constexpr const char *LoggingLevel::Name;
 constexpr const char *EnableLogging::Name;
-constexpr const char *LoggingSink::Name;
 constexpr const char *LoggingStorage::Name;
 constexpr const char *EnabledLogTypes::Name;
 constexpr const char *DisabledLogTypes::Name;
@@ -943,45 +942,39 @@ Value LoggingLevel::GetSetting(const ClientContext &context) {
 }
 void LoggingLevel::SetGlobal(DatabaseInstance *db_p, DBConfig &config, const Value &parameter) {
 	auto &db = GetDB<LoggingLevel>(db_p);
+	// the level is set, so it stays when the log types of the default log sink change
 	db.GetLogManager().SetLogLevel(EnumUtil::FromString<LogLevel>(parameter.GetValue<string>()));
 }
 
 void LoggingLevel::ResetGlobal(DatabaseInstance *db_p, DBConfig &config) {
 	auto &db = GetDB<LoggingLevel>(db_p);
-	db.GetLogManager().SetLogLevel(LogConfig::DEFAULT_LOG_LEVEL);
+	db.GetLogManager().ResetLogLevel();
 }
 
 //===----------------------------------------------------------------------===//
-// Logging Sink
-//===----------------------------------------------------------------------===//
-Value LoggingSink::GetSetting(const ClientContext &context) {
-	return context.db->GetLogManager().GetConfig().storage;
-}
-void LoggingSink::SetGlobal(DatabaseInstance *db_p, DBConfig &config, const Value &parameter) {
-	auto &db = GetDB<LoggingSink>(db_p);
-	db.GetLogManager().SetLogSink(db, parameter.GetValue<string>());
-}
-
-void LoggingSink::ResetGlobal(DatabaseInstance *db_p, DBConfig &config) {
-	auto &db = GetDB<LoggingSink>(db_p);
-	db.GetLogManager().SetLogSink(db, LogConfig::DEFAULT_LOG_STORAGE);
-}
-
-//===----------------------------------------------------------------------===//
-// Logging Storage (deprecated, use logging_sink)
+// Logging Storage (deprecated, use CALL enable_logging(type := '...'))
 //===----------------------------------------------------------------------===//
 Value LoggingStorage::GetSetting(const ClientContext &context) {
-	return LoggingSink::GetSetting(context);
+	// the setting of 2.0.0 shows the name the CLI's sink had then
+	auto storage = context.db->GetLogManager().GetConfig().storage;
+	if (storage == "shell_log_sink") {
+		return Value("shell_log_storage");
+	}
+	return storage;
 }
 
 void LoggingStorage::SetGlobal(DatabaseInstance *db_p, DBConfig &config, const Value &parameter) {
 	auto &db = GetDB<LoggingStorage>(db_p);
-	DUCKDB_LOG_WARNING(db, "the logging_storage setting is deprecated: use logging_sink instead");
-	LoggingSink::SetGlobal(db_p, config, parameter);
+	auto sink_type = parameter.GetValue<string>();
+	// the switch is verified before warning about the setting
+	db.GetLogManager().VerifyDefaultLogSinkType(db, sink_type);
+	DUCKDB_LOG_WARNING(db, "the logging_storage setting is deprecated: use CALL enable_logging(type := '...') instead");
+	db.GetLogManager().SetDefaultLogSink(db, sink_type);
 }
 
 void LoggingStorage::ResetGlobal(DatabaseInstance *db_p, DBConfig &config) {
-	LoggingSink::ResetGlobal(db_p, config);
+	auto &db = GetDB<LoggingStorage>(db_p);
+	db.GetLogManager().SetDefaultLogSink(db, LogConfig::DEFAULT_LOG_STORAGE);
 }
 
 //===----------------------------------------------------------------------===//
@@ -1788,7 +1781,7 @@ void WarningsAsErrorsSetting::OnSet(SettingCallbackInfo &info, Value &input) {
 		    "solve, run: 'SET enable_logging=true;' and 'SET warnings_as_errors=true;' after startup");
 	}
 	auto &log_manager = LogManager::Get(*info.context);
-	if (!log_manager.GetConfig().enabled) {
+	if (!log_manager.IsLoggingEnabled()) {
 		throw InvalidInputException(
 		    "Cannot set 'warnings_as_errors=true'; no logger is available. To solve, run: 'SET enable_logging=true;'");
 	}
