@@ -1,0 +1,46 @@
+# name: test/sql/json/issues/issue29680.test
+# description: Test issue 29680 - A NULL patch followed by another patch drops the earlier patches
+# group: [issues]
+
+require json
+
+query III
+SELECT
+    json_deep_merge('{"a":1}', NULL),
+    json_deep_merge('{"a":1}', NULL, '{"b":2}'),
+    json_merge_patch('{"a":1}', NULL, '{"b":2}');
+----
+NULL	NULL	NULL
+
+query II
+SELECT
+    json_deep_merge(NULL, NULL, '{"b":2}'),
+    json_merge_patch(NULL, NULL, '{"b":2}');
+----
+NULL	NULL
+
+# a NULL first argument is not a patch: the next argument becomes the document
+query II
+SELECT
+    json_deep_merge(NULL, '{"a":1}', '{"b":2}'),
+    json_merge_patch(NULL, '{"a":1}', '{"b":2}');
+----
+{"a":1,"b":2}	{"a":1,"b":2}
+
+statement ok
+CREATE TABLE t (id INTEGER, j1 JSON, j2 JSON, j3 JSON);
+
+statement ok
+INSERT INTO t VALUES
+    (1, '{"a":1}', NULL, '{"b":2}'),
+    (2, '{"a":1}', '{"c":3}', '{"b":2}'),
+    (3, NULL, '{"c":3}', '{"b":2}'),
+    (4, '{"a":1}', '{"c":3}', NULL);
+
+query III
+SELECT id, json_deep_merge(j1, j2, j3), json_merge_patch(j1, j2, j3) FROM t ORDER BY id;
+----
+1	NULL	NULL
+2	{"a":1,"c":3,"b":2}	{"a":1,"c":3,"b":2}
+3	{"c":3,"b":2}	{"c":3,"b":2}
+4	NULL	NULL
