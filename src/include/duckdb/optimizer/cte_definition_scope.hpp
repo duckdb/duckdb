@@ -8,8 +8,10 @@
 
 #pragma once
 
+#include "duckdb/common/helper.hpp"
 #include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/common/table_index.hpp"
+#include "duckdb/common/unordered_map.hpp"
 
 #include <functional>
 
@@ -51,6 +53,27 @@ private:
 	TableIndex index;
 	optional_ptr<LogicalOperator> definition;
 	lookup_t lookup;
+};
+
+//! A flat lexical overlay shared by iterative property and statistics walks.
+class ScopedCTEDefinitions {
+public:
+	ScopedCTEDefinitions(optional_ptr<const CTEDefinitionScope> &active_scope,
+	                     optional_ptr<const CTEDefinitionScope> outer);
+	~ScopedCTEDefinitions();
+	ScopedCTEDefinitions(const ScopedCTEDefinitions &) = delete;
+	ScopedCTEDefinitions &operator=(const ScopedCTEDefinitions &) = delete;
+
+public:
+	optional_ptr<LogicalOperator> Push(LogicalOperator &op);
+	void Pop(LogicalOperator &op, optional_ptr<LogicalOperator> previous);
+
+private:
+	optional_ptr<const CTEDefinitionScope> &active_scope;
+	optional_ptr<const CTEDefinitionScope> previous_scope;
+	const optional_ptr<const CTEDefinitionScope> outer;
+	CTEDefinitionScope scope;
+	unordered_map<TableIndex, reference<LogicalOperator>> definitions;
 };
 
 } // namespace duckdb

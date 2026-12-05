@@ -267,7 +267,7 @@ static bool EvaluateGroupTestFilter(ClientContext &context, const TableFilterSet
 		auto result = ExpressionExecutor::EvaluateScalar(context, *expression);
 		return !result.IsNull() && result.GetValue<bool>();
 	};
-	for (auto &entry : filters) {
+	for (auto &entry : filters.ColumnFilters()) {
 		if (!evaluate(entry.Filter().Cast<ExpressionFilter>(), {entry.GetIndex()})) {
 			return false;
 		}

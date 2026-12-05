@@ -118,7 +118,14 @@ bool BignumStats::HasMinMax(const BaseStatistics &stats) {
 		return false;
 	}
 	auto &data = GetDataUnsafe(stats);
-	return data.has_min && data.has_max && data.min.GetSize() > 0 && data.max.GetSize() > 0;
+	if (!data.has_min || !data.has_max || data.min.GetSize() == 0 || data.max.GetSize() == 0) {
+		return false;
+	}
+	// like NumericStats::HasMinMax, bounds that are out of order (e.g. read from a corrupt file) are not usable
+	// only the shared prefix needs to be compared: the padding of a truncated bound (0x00 for the minimum, 0xFF for
+	// the maximum) never makes the minimum larger than the maximum
+	const idx_t common = MinValue<idx_t>(data.min.GetSize(), data.max.GetSize());
+	return memcmp(data.min.GetData(), data.max.GetData(), common) <= 0;
 }
 
 bool BignumStats::MinIsExact(const BaseStatistics &stats) {
@@ -375,7 +382,8 @@ void BignumStats::Deserialize(Deserializer &deserializer, BaseStatistics &stats)
 child_list_t<Value> BignumStats::ToStruct(const BaseStatistics &stats) {
 	child_list_t<Value> result;
 	auto &data = GetDataUnsafe(stats);
-	if (data.has_min && data.has_max) {
+	const bool empty_bounds = data.min.GetSize() == 0 || data.max.GetSize() == 0;
+	if (data.has_min && data.has_max && (empty_bounds || HasMinMax(stats))) {
 		result.emplace_back("min", data.min.GetSize() > 0 ? Min(stats) : Value(stats.GetType()));
 		result.emplace_back("max", data.max.GetSize() > 0 ? Max(stats) : Value(stats.GetType()));
 		result.emplace_back("min_exact", Value::BOOLEAN(data.min_exact));

@@ -302,6 +302,94 @@ data_ptr_t CacheTestReallocate(PrivateAllocatorData *data, data_ptr_t pointer, i
 } // namespace
 
 #if INTPTR_MAX == INT64_MAX
+TEST_CASE("Exact size classes preserve ownership through resize and reclamation", "[api][allocation_cache]") {
+	constexpr idx_t SIZE = 1024 * 1024;
+	atomic<idx_t> live_bytes {0};
+	Allocator fallback(CacheTestAllocate, CacheTestFree, CacheTestReallocate,
+	                   make_uniq<AllocationCacheTestData>(live_bytes));
+	{
+		const auto shards = BlockAllocator(fallback, SIZE / 4, 0).GetFallbackShardCount();
+		// Leave room for only the 512 KiB rounded class, independently of the host's shard count.
+		BlockAllocator allocator(fallback, SIZE / 4, 8 * 3 * (SIZE / 2) * shards);
+		idx_t size = SIZE;
+		auto free_live = [&](data_ptr_t pointer) {
+			allocator.FreeData(pointer, size);
+		};
+		unique_ptr<data_t, decltype(free_live)> owned(allocator.AllocateData(size), free_live);
+		auto pointer = owned.get();
+		REQUIRE(allocator.GetAllocationShard(pointer, size).IsValid());
+		pointer[0] = 42;
+		pointer[SIZE - 1] = 84;
+		for (auto next : {SIZE + 1, 2 * SIZE}) {
+			pointer = allocator.ReallocateData(owned.get(), size, next);
+			owned.release();
+			owned.reset(pointer);
+			size = next;
+			CHECK(allocator.GetAllocationShard(pointer, size).IsValid() == (size == 2 * SIZE));
+			CHECK(pointer[0] == 42);
+			CHECK(pointer[SIZE - 1] == 84);
+		}
+		CHECK(live_bytes.load() == 0);
+		REQUIRE(allocator.GetCachedMemory() == SIZE);
+		allocator.FlushForAllocation(0, SIZE);
+		CHECK(allocator.GetCachedMemory() == SIZE);
+		allocator.FlushForAllocation(0, 0);
+		CHECK(allocator.GetCachedMemory() == 0);
+		CHECK(pointer[0] == 42);
+		CHECK(pointer[SIZE - 1] == 84);
+		owned.reset();
+		allocator.FlushAll();
+		CHECK(allocator.GetCachedMemory() == 0);
+	}
+	CHECK(live_bytes.load() == 0);
+}
+
+TEST_CASE("Buffer admission reclaims cached exact size classes", "[api][allocation_cache]") {
+	constexpr idx_t SIZE = 1024 * 1024;
+	atomic<idx_t> live_bytes {0};
+	Allocator fallback(CacheTestAllocate, CacheTestFree, CacheTestReallocate,
+	                   make_uniq<AllocationCacheTestData>(live_bytes));
+	const auto shards = BlockAllocator(fallback, SIZE / 4, 0).GetFallbackShardCount();
+	DBConfig config;
+	Settings::Set<ThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(1));
+	Settings::Set<AsyncThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(0));
+	config.options.enable_block_allocator = true;
+	config.block_allocator = make_uniq<BlockAllocator>(fallback, SIZE / 4, 8 * 3 * (SIZE / 2) * shards);
+	DuckDB db(nullptr, &config);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &allocator = manager.GetBufferAllocator();
+	auto &blocks = BlockAllocator::Get(*db.instance);
+	const auto initial_memory = manager.GetUsedMemory();
+	manager.SetMemoryLimit(initial_memory + 2 * SIZE);
+	const auto initial_fallback = live_bytes.load();
+	REQUIRE((initial_memory + 2 * SIZE) / 64 + 1 < SIZE);
+	auto live = allocator.AllocateHuge(SIZE);
+	auto cached = allocator.AllocateHuge(SIZE);
+	REQUIRE(live.GetAllocationShard().IsValid());
+	REQUIRE(cached.GetAllocationShard().IsValid());
+	live.get()[0] = 42;
+	live.get()[SIZE - 1] = 84;
+	CHECK(manager.GetUsedMemory() == initial_memory + 2 * SIZE);
+	CHECK_THROWS_MATCHES(allocator.Allocate(SIZE - 1), std::exception,
+	                     ExceptionMatches(ExceptionType::OUT_OF_MEMORY, Catch::Contains("allocate")));
+	cached.Reset();
+	REQUIRE(blocks.GetCachedMemory() == SIZE);
+	CHECK(manager.GetUsedMemory() == initial_memory + SIZE);
+	// A partial request uses the fallback and leaves insufficient headroom to retain the cached slot.
+	auto partial = allocator.Allocate(SIZE - 1);
+	CHECK_FALSE(blocks.GetAllocationShard(partial.get(), SIZE - 1).IsValid());
+	CHECK(blocks.GetCachedMemory() == 0);
+	CHECK(live_bytes.load() == initial_fallback + SIZE - 1);
+	CHECK(manager.GetUsedMemory() == initial_memory + 2 * SIZE - 1);
+	CHECK(live.get()[0] == 42);
+	CHECK(live.get()[SIZE - 1] == 84);
+	partial.Reset();
+	live.Reset();
+	blocks.FlushAll();
+	CHECK(manager.GetUsedMemory() == initial_memory);
+	CHECK(live_bytes.load() == initial_fallback);
+}
+
 TEST_CASE("BlockAllocator derives size-class ownership through resize, cross-thread free and reclamation",
           "[api][allocation_cache]") {
 	constexpr idx_t BLOCK_SIZE = 65536;
@@ -3054,7 +3142,10 @@ TEST_CASE("BlockAllocator peer reuse expires old allocation classes", "[api][blo
 	blocks.pop_back();
 	allocator.FreeData(peer, BLOCK_SIZE);
 	allocator.ThreadExit();
+	// Seed the fallback cache even if this host has a mapped size class for OLD_SIZE.
+	allocator.SetEnabled(false);
 	auto old = allocator.AllocateData(OLD_SIZE);
+	allocator.SetEnabled(true);
 	allocator.FreeData(old, OLD_SIZE);
 	REQUIRE(live_bytes.load() == OLD_SIZE);
 	std::this_thread::sleep_for(std::chrono::milliseconds(1100));
@@ -3318,7 +3409,7 @@ TEST_CASE("Native scan affinity routes jobs by distinct loaded pool blocks", "[a
 
 	auto scan = ScanReadAhead::Create(*con.context, ScanReadAheadPolicy::AFFINITY, false, 2);
 	idx_t produced = 0;
-	auto produce = [&](vector<unique_ptr<AsyncTask>> &) -> unique_ptr<ScanReadAheadJob> {
+	auto produce = [&](AsyncResult &) -> unique_ptr<ScanReadAheadJob> {
 		if (produced == 3) {
 			return nullptr;
 		}
