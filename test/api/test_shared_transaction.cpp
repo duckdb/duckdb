@@ -341,3 +341,72 @@ TEST_CASE("Closing a connection leaves the shared transaction while its results 
 	// the transaction ended: the identifier can no longer be joined
 	REQUIRE_FAIL(joined.Query("JOIN TRANSACTION '" + share_id + "'"));
 }
+
+static bool TableExists(Connection &con, const string &name) {
+	auto result = con.Query("SELECT count(*) FROM duckdb_tables() WHERE table_name = '" + name + "'");
+	REQUIRE_NO_FAIL(*result);
+	return result->Collection().GetValue(0, 0).GetValue<int64_t>() > 0;
+}
+
+TEST_CASE("Rows written to a table that another connection of the transaction drops are not committed",
+          "[api][transaction]") {
+	DuckDB db(nullptr);
+	Connection con1(db);
+	Connection con2(db);
+	REQUIRE_NO_FAIL(con1.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con1.Query("CREATE TABLE t AS SELECT 1 AS a"));
+	REQUIRE_NO_FAIL(con1.Query("BEGIN"));
+	auto share_id = ShareTransaction(con1);
+	REQUIRE_NO_FAIL(con2.Query("JOIN TRANSACTION '" + share_id + "'"));
+
+	// the statement of the first connection, the table it writes, and the drop of the second connection
+	string write;
+	string table;
+	vector<string> drop;
+	bool replaced = false;
+	SECTION("CREATE TABLE AS, DROP TABLE") {
+		write = "CREATE TABLE r AS SELECT i AS a FROM range(1000) t(i)";
+		table = "r";
+		drop = {"DROP TABLE r"};
+	}
+	SECTION("CREATE TABLE AS, CREATE OR REPLACE TABLE") {
+		write = "CREATE TABLE r AS SELECT i AS a FROM range(1000) t(i)";
+		table = "r";
+		drop = {"CREATE OR REPLACE TABLE r AS SELECT 42 AS a"};
+		replaced = true;
+	}
+	SECTION("CREATE TABLE AS, COMMENT ON and DROP TABLE") {
+		write = "CREATE TABLE r AS SELECT i AS a FROM range(1000) t(i)";
+		table = "r";
+		drop = {"COMMENT ON TABLE r IS 'c'", "DROP TABLE r"};
+	}
+	SECTION("INSERT, DROP TABLE") {
+		write = "INSERT INTO t SELECT i FROM range(1000) t(i)";
+		table = "t";
+		drop = {"DROP TABLE t"};
+	}
+	SECTION("INSERT, COMMENT ON and DROP TABLE") {
+		write = "INSERT INTO t SELECT i FROM range(1000) t(i)";
+		table = "t";
+		drop = {"COMMENT ON TABLE t IS 'c'", "DROP TABLE t"};
+	}
+	auto statement = con1.Submit(write);
+	REQUIRE_NO_FAIL(*statement);
+	// the drop comes after the statement bound its table and before it wrote its rows
+	while (!TableExists(con2, table)) {
+		REQUIRE(!IsTerminal(statement->ExecuteTask()));
+	}
+	for (auto &query : drop) {
+		REQUIRE_NO_FAIL(con2.Query(query));
+	}
+	statement->Complete();
+	REQUIRE_NO_FAIL(*statement);
+	REQUIRE_NO_FAIL(con2.Query("COMMIT"));
+	REQUIRE_NO_FAIL(con1.Query("COMMIT"));
+	if (replaced) {
+		RequireValue(con1, "SELECT count(*) FROM " + table, 1);
+		RequireValue(con1, "SELECT sum(a) FROM " + table, 42);
+	} else {
+		REQUIRE_FAIL(con1.Query("SELECT * FROM " + table));
+	}
+}

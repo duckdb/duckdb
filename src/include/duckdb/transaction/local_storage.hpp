@@ -112,6 +112,8 @@ public:
 	//! full row group and there are no deletes. Only depends on transaction-local state, i.e. this
 	//! can be decided before taking any locks.
 	bool IsBulkAppend() const;
+	//! Whether the table was dropped in the transaction: the storage is discarded at commit
+	bool IsDropped(transaction_t transaction_id) const;
 	//! Whether the optimistic writer of this storage writes to disk (not temporary / in-memory / read-only)
 	bool WritesToDisk() const;
 	//! Whether this storage holds optimistically written (flushed) row groups
