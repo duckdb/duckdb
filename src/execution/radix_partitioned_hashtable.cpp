@@ -15,6 +15,7 @@
 #include "duckdb/execution/operator/aggregate/physical_hash_aggregate.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
+#include "duckdb/storage/buffer/buffer_pool.hpp"
 #include "duckdb/storage/temporary_memory_manager.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/settings.hpp"
@@ -694,6 +695,20 @@ void ExportAbandonedData(ClientContext &context, RadixHTGlobalSinkState &gstate,
 	lstate.abandoned_data =
 	    make_uniq<RadixPartitionedTupleData>(BufferManager::GetBufferManager(context), gstate.radix_ht.GetLayoutPtr(),
 	                                         MemoryTag::HASH_TABLE, radix_bits, hash_col_idx, context);
+}
+
+idx_t RadixHTGlobalSinkState::GetThreadLimit() const {
+	const auto reservation = temporary_memory_state->GetReservation();
+	auto share = reservation / number_of_threads;
+	const auto sinking_threads = MaxValue<idx_t>(MinValue(number_of_threads, active_threads.load()), 1);
+	if (spill_plan && !external && sinking_threads < number_of_threads) {
+		// The sinking threads may use the idle threads' share while the buffer pool is below half the memory limit
+		const auto used = BufferManager::GetBufferManager(context).GetBufferPool().GetUsedMemory(false);
+		const auto budget = memory_limit / 2;
+		const auto extra = reservation / sinking_threads - share;
+		share += used < budget ? MinValue(extra, (budget - used) / sinking_threads) : 0;
+	}
+	return share / 10 * 8;
 }
 
 // The arena at the next check. Until this thread spills, the next chunk can start one more arena block. Once it spills,

@@ -74,6 +74,11 @@ public:
 		chunk.CheckCardinality(STANDARD_VECTOR_SIZE);
 	}
 
+	//! Count every worker as sinking, so that the thread limit is an even split of the reservation
+	void RegisterAllWorkers() {
+		Global().active_threads = Global().number_of_threads;
+	}
+
 	void SetPayload(const Value &value) {
 		payload.data[0].Reference(value, count_t(STANDARD_VECTOR_SIZE));
 		payload.CheckCardinality(STANDARD_VECTOR_SIZE);
@@ -203,6 +208,7 @@ TEST_CASE("Arena pressure requests enough reservation to keep aggregate states r
 	for (const bool combine_other_worker : {false, true}) {
 		CAPTURE(combine_other_worker);
 		RadixSinkFixture fixture("1GB", true);
+		fixture.RegisterAllWorkers();
 		fixture.Keys(0, STANDARD_VECTOR_SIZE);
 		fixture.Sink();
 		if (combine_other_worker) {
@@ -240,10 +246,61 @@ TEST_CASE("Arena pressure requests enough reservation to keep aggregate states r
 	}
 }
 
+TEST_CASE("A single sinking thread with a spill plan keeps its table up to the reservation of the idle threads",
+          "[radix_ht_sink]") {
+	for (const bool busy_pool : {false, true}) {
+		for (const bool arena_states : {false, true}) {
+			CAPTURE(busy_pool);
+			CAPTURE(arena_states);
+			RadixSinkFixture fixture("1GB", true);
+			auto &global = fixture.Global();
+			auto &local = fixture.Local();
+			if (arena_states) {
+				// the states hold the data instead of the keys
+				fixture.SetPayload(Value(string(1024, 'p')));
+			}
+			idx_t offset = 0;
+			auto sink = [&]() {
+				fixture.Keys(offset, NumericLimits<idx_t>::Maximum(), arena_states ? 0 : 1024);
+				fixture.Sink();
+				offset += STANDARD_VECTOR_SIZE;
+			};
+			auto even_split = [&]() {
+				return global.temporary_memory_state->GetReservation() / global.number_of_threads / 10 * 8;
+			};
+			sink();
+			local.ht->Resize(524288);
+			local.local_sink_capacity = local.ht->Capacity();
+			AllocatedData competing_allocation;
+			if (busy_pool) {
+				auto &manager = BufferManager::GetBufferManager(*fixture.con.context);
+				competing_allocation = manager.GetBufferAllocator().Allocate(750ULL * 1024 * 1024);
+			}
+			while (local.ht->GetSizeInBytes() <= even_split() * 5 / 4 &&
+			       offset + 2 * STANDARD_VECTOR_SIZE < local.ht->ResizeThreshold()) {
+				sink();
+			}
+			if (busy_pool) {
+				// the idle threads' reservation is not taken when the buffer pool has no room for it
+				REQUIRE(local.ht->Count() < offset);
+				competing_allocation.Reset();
+			} else {
+				// the table exceeds an even split over all threads, but not the share of the single sinking thread
+				REQUIRE(local.ht->GetSizeInBytes() > even_split() * 5 / 4);
+				REQUIRE(local.ht->Count() == offset);
+				REQUIRE(local.abandoned_exported_data.empty());
+			}
+			fixture.Combine(0);
+			REQUIRE(fixture.ScanGroupCount() == offset);
+		}
+	}
+}
+
 TEST_CASE("Arena pressure still exports when the reservation cannot grow enough", "[radix_ht_sink]") {
 	for (const bool force_external : {false, true}) {
 		CAPTURE(force_external);
 		RadixSinkFixture fixture("64MB", true);
+		fixture.RegisterAllWorkers();
 		if (force_external) {
 			REQUIRE_NO_FAIL(fixture.con.Query("SET debug_force_external=true"));
 		}
@@ -272,6 +329,7 @@ TEST_CASE("Arena pressure still exports when the reservation cannot grow enough"
 
 TEST_CASE("Radix aggregation keeps states that fit with one more arena block", "[radix_ht_sink]") {
 	RadixSinkFixture fixture("1GB", true);
+	fixture.RegisterAllWorkers();
 	fixture.Keys(0, STANDARD_VECTOR_SIZE);
 	fixture.Sink();
 	auto &local = fixture.Local();
@@ -390,6 +448,7 @@ TEST_CASE("State export retires aggregate telemetry even after another worker co
 	for (const idx_t input_count : {idx_t(262144), idx_t(1114112)}) {
 		CAPTURE(input_count);
 		RadixSinkFixture fixture("512MB", true);
+		fixture.RegisterAllWorkers();
 		fixture.Keys(0, 65536);
 		fixture.Sink();
 		fixture.Local().ht->Resize(262144);
