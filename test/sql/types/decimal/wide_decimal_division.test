@@ -110,7 +110,7 @@ SELECT decimal_division('0.25'::DECIMAL(41,40), 3::DECIMAL(1,0), 3),
 query II
 SELECT decimal_division(1::HUGEINT, 3::BIGINT), typeof(decimal_division(1::HUGEINT, 3::BIGINT));
 ----
-0.33333333333333333333	DECIMAL(58,20)
+0.33333333333333333333	DECIMAL(59,20)
 
 # wide arguments from a column with a fixed-size result, in each physical type of the result
 statement ok
@@ -130,18 +130,16 @@ FROM w ORDER BY a DESC NULLS LAST;
 -0.083	DECIMAL(4,3)	-0.08333333	DECIMAL(9,8)	-0.08333333333333333	DECIMAL(18,17)	-0.083333333333333333333333333333	DECIMAL(31,30)
 NULL	DECIMAL(4,3)	NULL	DECIMAL(9,8)	NULL	DECIMAL(18,17)	NULL	DECIMAL(31,30)
 
-# an uncast HUGEINT or UHUGEINT argument is bound as DECIMAL(38,0) as long as these types report 38 digits: a value of
-# 39 digits fails the cast at execution. Once they report 39 digits (duckdb/duckdb#29340, which lands after this
-# change) the argument is a DECIMAL(39,0) and these statements divide, which is to be pinned there
-statement error
-SELECT decimal_division(170141183460469231731687303715884105727::HUGEINT, 7);
+# an uncast HUGEINT or UHUGEINT argument is a DECIMAL(39,0): the values of 39 digits divide
+query II
+SELECT decimal_division(170141183460469231731687303715884105727::HUGEINT, 7), typeof(decimal_division(170141183460469231731687303715884105727::HUGEINT, 7));
 ----
-<REGEX>:Conversion Error:.*Could not cast value 170141183460469231731687303715884105727 to DECIMAL\(38,0\).*
+24305883351495604533098186245126300818.14285714286	DECIMAL(50,11)
 
-statement error
-SELECT decimal_division(340282366920938463463374607431768211455::UHUGEINT, 7);
+query II
+SELECT decimal_division(340282366920938463463374607431768211455::UHUGEINT, 7), typeof(decimal_division(340282366920938463463374607431768211455::UHUGEINT, 7));
 ----
-<REGEX>:Conversion Error:.*Could not cast value.*
+48611766702991209066196372490252601636.42857142857	DECIMAL(50,11)
 
 # cast explicitly, the HUGEINT and UHUGEINT values of 39 digits divide as DECIMAL(39,0)
 query II
