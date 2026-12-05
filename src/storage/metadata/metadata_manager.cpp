@@ -251,7 +251,7 @@ void MetadataManager::AddAttachPointers(const vector<MetaBlockPointer> &pointers
 }
 
 void MetadataManager::ClassifyAttachBlocks() {
-	// row group pointers follow the table statistics but are read lazily, so loading reads only part of a block
+	// short row group lists follow the table statistics but are read lazily, so loading reads only part of a block
 	static constexpr idx_t MIN_READ_PERCENTAGE = 25;
 	lock_guard<mutex> guard(block_lock);
 	unordered_map<block_id_t, idx_t> read_masks;

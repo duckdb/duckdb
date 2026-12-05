@@ -33,6 +33,12 @@ public:
 	void SetWrittenPointers(optional_ptr<vector<MetaBlockPointer>> written_pointers);
 	//! Releases the pin on the current block until the next write
 	void Unpin();
+	//! Sets the pool that sub-blocks allocated from now on come from
+	void SetPool(MetadataPool pool_p) {
+		pool = pool_p;
+	}
+	//! Ends the current sub-block, so that what is written next starts in a new one
+	void EndChain();
 	//! The number of bytes written so far
 	idx_t GetTotalWritten() const {
 		return total_written;

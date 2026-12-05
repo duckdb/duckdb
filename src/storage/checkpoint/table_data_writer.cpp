@@ -8,6 +8,7 @@
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/common/serializer/binary_deserializer.hpp"
 #include "duckdb/common/serializer/binary_serializer.hpp"
+#include "duckdb/common/serializer/memory_stream.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/settings.hpp"
@@ -195,6 +196,11 @@ void SingleFileTableDataWriter::FinalizeTable(const TableStatistics &global_stat
 		stats_writer.Write<uint64_t>(row_group_pointers.size());
 		total_rows = 0;
 		next_row_id = 0;
+		// loading reads only the statistics, so a row group list longer than a sub-block continues in the default
+		// pool, and the next table starts in a sub-block of its own
+		auto sub_block_size = stats_writer.GetManager().GetMetadataBlockSize();
+		MemoryStream short_list;
+		bool long_list = false;
 		for (auto &row_group_pointer : row_group_pointers) {
 			total_rows += row_group_pointer.tuple_count;
 			auto row_group_end = row_group_pointer.row_start + row_group_pointer.tuple_count;
@@ -203,10 +209,22 @@ void SingleFileTableDataWriter::FinalizeTable(const TableStatistics &global_stat
 			}
 
 			// Each RowGroup is its own unit
-			BinarySerializer row_group_serializer(stats_writer, serializer.GetOptions());
+			BinarySerializer row_group_serializer(long_list ? static_cast<WriteStream &>(stats_writer) : short_list,
+			                                      serializer.GetOptions());
 			row_group_serializer.Begin();
 			RowGroup::Serialize(row_group_pointer, row_group_serializer, supports_per_column_writes);
 			row_group_serializer.End();
+			if (!long_list && short_list.GetPosition() > sub_block_size) {
+				long_list = true;
+				stats_writer.SetPool(MetadataPool::DEFAULT);
+				stats_writer.WriteData(short_list.GetData(), short_list.GetPosition());
+			}
+		}
+		if (long_list) {
+			stats_writer.EndChain();
+			stats_writer.SetPool(MetadataPool::ATTACH);
+		} else {
+			stats_writer.WriteData(short_list.GetData(), short_list.GetPosition());
 		}
 		stats_writer.SetWrittenPointers(nullptr);
 		collection.FinalizeCheckpoint(pointer, written_pointers);

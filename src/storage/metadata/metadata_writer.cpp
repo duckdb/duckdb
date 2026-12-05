@@ -104,6 +104,13 @@ void MetadataWriter::Flush() {
 	ReleaseOwnedBlock();
 }
 
+void MetadataWriter::EndChain() {
+	if (offset < capacity) {
+		memset(Ptr(), 0, capacity - offset);
+		offset = capacity;
+	}
+}
+
 void MetadataWriter::Unpin() {
 	block.handle.Destroy();
 }
