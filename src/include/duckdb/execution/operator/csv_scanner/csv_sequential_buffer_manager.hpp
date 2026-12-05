@@ -25,7 +25,7 @@ public:
 	bool TryGetBufferInfo(const idx_t buffer_idx, idx_t &actual_size, bool &is_last_buffer) override;
 	bool IsBufferAvailable(const idx_t buffer_idx) override;
 	bool ReadAhead(const idx_t buffer_idx, const idx_t scan_generation) override;
-	void SetReadListener(weak_ptr<InputListener> listener) override;
+	void SetReadListener(const weak_ptr<InputListener> &listener) override;
 	bool Done() const override;
 	void ResetBufferManager() override;
 	void StartScan(bool per_file_single_threaded) override;
