@@ -396,24 +396,59 @@ static optional_ptr<LogicalOperator> FindCorrelatedDomainAttachment(LogicalCTE &
 	return current;
 }
 
+static bool FlipPreservesColumnOrder(const LogicalOperator &op) {
+	if (op.type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN && op.type != LogicalOperatorType::LOGICAL_DELIM_JOIN) {
+		return false;
+	}
+	auto join_type = op.Cast<LogicalJoin>().join_type;
+	return join_type == JoinType::SEMI || join_type == JoinType::ANTI || join_type == JoinType::RIGHT_SEMI ||
+	       join_type == JoinType::RIGHT_ANTI;
+}
+
+void BuildProbeSideOptimizer::VisitChild(LogicalOperator &op, idx_t child_idx, bool preserve_column_order) {
+	auto projection_map = op.HasProjectionMap() ? GetProjectionMap(op, child_idx) : nullptr;
+	if (projection_map) {
+		const auto child_bindings_before = op.children[child_idx]->GetColumnBindings();
+		VisitOperator(*op.children[child_idx], preserve_column_order);
+		const auto child_bindings_after = op.children[child_idx]->GetColumnBindings();
+		RemapProjectionMap(*projection_map, child_bindings_before, child_bindings_after);
+		return;
+	}
+	VisitOperator(*op.children[child_idx], preserve_column_order);
+}
+
 void BuildProbeSideOptimizer::VisitOperator(LogicalOperator &op) {
+	VisitOperator(op, false);
+}
+
+void BuildProbeSideOptimizer::VisitOperator(LogicalOperator &op, bool preserve_column_order) {
 	if (op.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE) {
 		auto &cte = op.Cast<LogicalCTE>();
 		auto domain_attachment = FindCorrelatedDomainAttachment(cte);
 		if (domain_attachment) {
 			// FlattenDependentJoins appends the correlation domain to the recursive anchor. Optimize both inputs while
 			// preserving the orientation of this generated attachment.
-			VisitOperatorChildren(*domain_attachment);
+			const bool preserve_attachment_children = domain_attachment.get() == op.children[0].get();
+			for (idx_t child_idx = 0; child_idx < domain_attachment->children.size(); child_idx++) {
+				VisitChild(*domain_attachment, child_idx, preserve_attachment_children);
+			}
 		} else {
-			VisitOperator(*op.children[0]);
+			VisitChild(op, 0, true);
 		}
 		active_recursive_cte_indexes.insert(cte.table_index);
-		VisitOperator(*op.children[1]);
+		VisitChild(op, 1, true);
 		active_recursive_cte_indexes.erase(cte.table_index);
 		return;
 	}
 
-	VisitOperatorChildren(op);
+	for (idx_t child_idx = 0; child_idx < op.children.size(); child_idx++) {
+		const bool child_preserve = Optimizer::ChildPreservesColumnOrder(op, child_idx, preserve_column_order);
+		VisitChild(op, child_idx, child_preserve);
+	}
+
+	if (preserve_column_order && !FlipPreservesColumnOrder(op)) {
+		return;
+	}
 
 	// then the currentoperator
 	switch (op.type) {

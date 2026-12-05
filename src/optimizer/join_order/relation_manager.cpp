@@ -3,6 +3,7 @@
 #include "duckdb/common/enums/join_type.hpp"
 #include "duckdb/common/enums/logical_operator_type.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/relation_properties.hpp"
 #include "duckdb/optimizer/join_order/join_order_optimizer.hpp"
 #include "duckdb/optimizer/join_order/join_relation_set.hpp"
@@ -44,15 +45,17 @@ static bool OperatorNeedsRelation(LogicalOperatorType op_type);
 static bool OperatorIsNonReorderable(const LogicalOperator &op);
 
 static bool CanReuseAlignedStats(const LogicalOperator &op) {
-	if (OperatorNeedsRelation(op.type) || OperatorIsNonReorderable(op)) {
-		return true;
-	}
 	switch (op.type) {
+	case LogicalOperatorType::LOGICAL_COPY_TO_FILE:
+	case LogicalOperatorType::LOGICAL_PIVOT:
+	case LogicalOperatorType::LOGICAL_MERGE_INTO:
+	case LogicalOperatorType::LOGICAL_CREATE_TABLE:
+		return false;
 	case LogicalOperatorType::LOGICAL_ORDER_BY:
 	case LogicalOperatorType::LOGICAL_EMPTY_RESULT:
 		return true;
 	default:
-		return false;
+		return OperatorNeedsRelation(op.type) || OperatorIsNonReorderable(op);
 	}
 }
 
@@ -389,11 +392,16 @@ static bool OperatorIsNonReorderable(const LogicalOperator &op) {
 	case LogicalOperatorType::LOGICAL_INTERSECT:
 	case LogicalOperatorType::LOGICAL_ANY_JOIN:
 	case LogicalOperatorType::LOGICAL_ASOF_JOIN:
+	// Positional output operators must not be passed through into child joins.
+	case LogicalOperatorType::LOGICAL_COPY_TO_FILE:
+	case LogicalOperatorType::LOGICAL_PIVOT:
 	// DML operators have side effects and must never be reordered away or passed through (a correlated
 	// trigger body can place an INSERT/UPDATE/DELETE mid-plan, as a cross-product child for example).
 	case LogicalOperatorType::LOGICAL_INSERT:
 	case LogicalOperatorType::LOGICAL_UPDATE:
 	case LogicalOperatorType::LOGICAL_DELETE:
+	case LogicalOperatorType::LOGICAL_MERGE_INTO:
+	case LogicalOperatorType::LOGICAL_CREATE_TABLE:
 		return true;
 	default:
 		return false;
@@ -605,7 +613,8 @@ bool RelationManager::AddRelationWithChildren(JoinOrderOptimizer &optimizer, Log
                                               LogicalOperator &input_op, optional_ptr<LogicalOperator> parent,
                                               RelationStats &child_stats) {
 	D_ASSERT(!op.children.empty());
-	auto child_optimizer = optimizer.CreateChildOptimizer();
+	auto child_optimizer =
+	    optimizer.CreateChildOptimizer(Optimizer::ChildPreservesColumnOrder(op, 0, optimizer.PreservesColumnOrder()));
 	OptimizeChild(child_optimizer, op, 0, &child_stats);
 	vector<reference<const RelationStats>> children_stats {child_stats};
 	auto operator_stats = RelationStatisticsHelper::ExtractOperatorStats(op, context, children_stats);
@@ -646,7 +655,8 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 		// The semantic RHS is optimized once, retaining the upstream relation numbering.
 		auto &join = *relation.parent;
 		RelationStats child_stats;
-		auto child_optimizer = optimizer.CreateChildOptimizer();
+		auto child_optimizer = optimizer.CreateChildOptimizer(
+		    Optimizer::ChildPreservesColumnOrder(join, 1, optimizer.PreservesColumnOrder()));
 		OptimizeChild(child_optimizer, join, 1, &child_stats);
 		// child_stats already describes the optimized root, including its FILTERs.
 		if (!RegisterRelation(*join.children[1], join, std::move(child_stats))) {
@@ -712,7 +722,8 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 		vector<RelationStats> children_stats;
 		for (idx_t child_index = 0; child_index < op->children.size(); child_index++) {
 			auto stats = RelationStats();
-			auto child_optimizer = optimizer.CreateChildOptimizer();
+			auto child_optimizer = optimizer.CreateChildOptimizer(
+			    Optimizer::ChildPreservesColumnOrder(*op, child_index, optimizer.PreservesColumnOrder()));
 			OptimizeChild(child_optimizer, *op, child_index, &stats);
 			children_stats.push_back(std::move(stats));
 		}
@@ -730,7 +741,8 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY: {
 		// optimize children
 		RelationStats child_stats;
-		auto child_optimizer = optimizer.CreateChildOptimizer();
+		auto child_optimizer = optimizer.CreateChildOptimizer(
+		    Optimizer::ChildPreservesColumnOrder(*op, 0, optimizer.PreservesColumnOrder()));
 		OptimizeChild(child_optimizer, *op, 0, &child_stats);
 		auto &aggr = op->Cast<LogicalAggregate>();
 		RelationStatsExtractor extractor(context, optimizer.GetSourceStats(), [&optimizer](TableIndex index) {
@@ -748,7 +760,8 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 	case LogicalOperatorType::LOGICAL_WINDOW: {
 		// optimize children
 		RelationStats child_stats;
-		auto child_optimizer = optimizer.CreateChildOptimizer();
+		auto child_optimizer = optimizer.CreateChildOptimizer(
+		    Optimizer::ChildPreservesColumnOrder(*op, 0, optimizer.PreservesColumnOrder()));
 		OptimizeChild(child_optimizer, *op, 0, &child_stats);
 		auto &window = op->Cast<LogicalWindow>();
 		auto operator_stats = RelationStatisticsHelper::ExtractWindowStats(window, child_stats);
@@ -764,7 +777,8 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 		// the view is one relation: its contents are optimized on their own, and only what the view reports crosses
 		// the boundary - its own estimate, and the domains of its columns only if it may propagate statistics
 		RelationStats child_stats;
-		auto child_optimizer = optimizer.CreateChildOptimizer();
+		auto child_optimizer = optimizer.CreateChildOptimizer(
+		    Optimizer::ChildPreservesColumnOrder(*op, 0, optimizer.PreservesColumnOrder()));
 		OptimizeChild(child_optimizer, *op, 0, &child_stats);
 		auto &secure_view = op->Cast<LogicalSecureView>();
 		RelationStats stats;
@@ -853,7 +867,8 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 	case LogicalOperatorType::LOGICAL_PROJECTION: {
 		RelationStats child_stats;
 		// optimize the child and copy the stats
-		auto child_optimizer = optimizer.CreateChildOptimizer();
+		auto child_optimizer = optimizer.CreateChildOptimizer(
+		    Optimizer::ChildPreservesColumnOrder(*op, 0, optimizer.PreservesColumnOrder()));
 		OptimizeChild(child_optimizer, *op, 0, &child_stats);
 		auto &proj = op->Cast<LogicalProjection>();
 		// Projection can create columns so we need to add them here
@@ -884,10 +899,12 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 	case LogicalOperatorType::LOGICAL_RECURSIVE_CTE: {
 		RelationStats lhs_stats;
 		// optimize the lhs child and copy the stats
-		auto lhs_optimizer = optimizer.CreateChildOptimizer();
+		auto lhs_optimizer = optimizer.CreateChildOptimizer(
+		    Optimizer::ChildPreservesColumnOrder(*op, 0, optimizer.PreservesColumnOrder()));
 		OptimizeChild(lhs_optimizer, *op, 0, &lhs_stats);
 		// optimize the rhs child
-		auto rhs_optimizer = optimizer.CreateChildOptimizer();
+		auto rhs_optimizer = optimizer.CreateChildOptimizer(
+		    Optimizer::ChildPreservesColumnOrder(*op, 1, optimizer.PreservesColumnOrder()));
 		auto table_index = op->Cast<LogicalCTE>().table_index;
 
 		auto child_1_card = lhs_stats.stats_initialized ? lhs_stats.cardinality : 0;
@@ -962,7 +979,8 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 
 		// optimize LHS (duplicate-eliminated) child
 		RelationStats lhs_stats;
-		auto lhs_optimizer = optimizer.CreateChildOptimizer();
+		auto lhs_optimizer = optimizer.CreateChildOptimizer(
+		    Optimizer::ChildPreservesColumnOrder(*op, 0, optimizer.PreservesColumnOrder()));
 		OptimizeChild(lhs_optimizer, *op, 0, &lhs_stats);
 
 		// create dummy aggregation for the duplicate elimination
@@ -982,7 +1000,8 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 
 		// optimize the other child, which will now have access to the stats
 		RelationStats rhs_stats;
-		auto rhs_optimizer = optimizer.CreateChildOptimizer();
+		auto rhs_optimizer = optimizer.CreateChildOptimizer(
+		    Optimizer::ChildPreservesColumnOrder(*op, 1, optimizer.PreservesColumnOrder()));
 		rhs_optimizer.AddDelimScanStats(*lhs_delim_stats);
 		OptimizeChild(rhs_optimizer, *op, 1, &rhs_stats);
 
