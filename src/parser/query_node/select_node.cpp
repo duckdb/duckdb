@@ -1,5 +1,11 @@
 #include "duckdb/parser/query_node/select_node.hpp"
+#include "duckdb/parser/quantified_list_json.hpp"
 #include "duckdb/parser/expression_util.hpp"
+#include "duckdb/parser/expression/comparison_expression.hpp"
+#include "duckdb/parser/expression/operator_expression.hpp"
+#include "duckdb/parser/expression/star_expression.hpp"
+#include "duckdb/parser/expression/subquery_expression.hpp"
+#include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/parser/tableref/subqueryref.hpp"
 
@@ -7,6 +13,177 @@ namespace duckdb {
 
 SelectNode::SelectNode()
     : QueryNode(QueryNodeType::SELECT_NODE), aggregate_handling(AggregateHandling::STANDARD_HANDLING) {
+}
+
+static bool ContainsListQuantifier(const ParsedExpression &expr) {
+	if (expr.GetExpressionType() == ExpressionType::LIST_QUANTIFIER) {
+		return true;
+	}
+	for (auto &child : expr.Children()) {
+		if (ContainsListQuantifier(child)) {
+			return true;
+		}
+	}
+	if (expr.GetExpressionClass() == ExpressionClass::SUBQUERY) {
+		bool found = false;
+		auto &subquery = expr.Cast<SubqueryExpression>();
+		ParsedExpressionIterator::EnumerateQueryNodeChildren(
+		    *subquery.Subquery()->node,
+		    [&](unique_ptr<ParsedExpression> &child) { found = found || ContainsListQuantifier(*child); });
+		return found;
+	}
+	return false;
+}
+
+static void LowerQuantifiersForName(unique_ptr<ParsedExpression> &expr, bool mark_list_syntax = false) {
+	for (auto &child : expr->ChildrenMutable()) {
+		LowerQuantifiersForName(child, mark_list_syntax);
+	}
+	if (expr->GetExpressionClass() == ExpressionClass::SUBQUERY) {
+		auto &subquery = expr->Cast<SubqueryExpression>();
+		ParsedExpressionIterator::EnumerateQueryNodeChildren(
+		    *subquery.Subquery()->node,
+		    [&](unique_ptr<ParsedExpression> &child) { LowerQuantifiersForName(child, mark_list_syntax); });
+	} else if (expr->GetExpressionType() == ExpressionType::LIST_QUANTIFIER) {
+		auto &cmp = expr->Cast<OperatorExpression>().GetQuantifiedComparisonMutable();
+		auto lowered = SubqueryExpression::FromQuantifiedList(cmp, false);
+		lowered->serialize_list_syntax = mark_list_syntax;
+		lowered->SetAlias(expr->GetAlias());
+		lowered->SetQueryLocation(expr->GetQueryLocation());
+		expr = std::move(lowered);
+	}
+}
+
+void SelectNode::LowerListQuantifiersForLegacyNames(QueryNode &query) {
+	ParsedExpressionIterator::EnumerateQueryNodeChildren(
+	    query, [](unique_ptr<ParsedExpression> &expr) { LowerQuantifiersForName(expr); });
+}
+
+static bool ContainsInScope(const ParsedExpression &expr, bool (*matches)(const ParsedExpression &)) {
+	if (matches(expr)) {
+		return true;
+	}
+	for (auto &child : ParsedExpressionIterator::ChildrenInScope(expr)) {
+		if (ContainsInScope(child, matches)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+bool SelectNode::HasListQuantifier(QueryNode &query, bool require_column_expansion) {
+	bool found = false;
+	ParsedExpressionIterator::EnumerateQueryNodeChildren(query, [&](unique_ptr<ParsedExpression> &expr) {
+		found = found || (ContainsListQuantifier(*expr) &&
+		                  (!require_column_expansion || ContainsInScope(*expr, StarExpression::IsColumns)));
+	});
+	return found;
+}
+
+static bool SubqueryNeedsQuantifiedListDefinition(const ParsedExpression &expr) {
+	if (expr.GetExpressionClass() == ExpressionClass::SUBQUERY &&
+	    SelectNode::NeedsQuantifiedListDefinition(*expr.Cast<SubqueryExpression>().Subquery()->node)) {
+		return true;
+	}
+	for (auto &child : expr.Children()) {
+		if (SubqueryNeedsQuantifiedListDefinition(child)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+bool SelectNode::NeedsQuantifiedListDefinition(QueryNode &query) {
+	if (HasListQuantifier(query, true)) {
+		return true;
+	}
+	bool found = false;
+	ParsedExpressionIterator::EnumerateQueryNodeChildren(query, [&](unique_ptr<ParsedExpression> &expr) {
+		found = found || SubqueryNeedsQuantifiedListDefinition(*expr);
+	});
+	return found;
+}
+
+static bool ContainsColumnReference(const ParsedExpression &expr) {
+	if (expr.GetExpressionClass() == ExpressionClass::COLUMN_REF) {
+		return true;
+	}
+	for (auto &child : expr.Children()) {
+		if (ContainsColumnReference(child)) {
+			return true;
+		}
+	}
+	if (expr.GetExpressionClass() == ExpressionClass::SUBQUERY) {
+		bool found = false;
+		ParsedExpressionIterator::EnumerateQueryNodeChildren(
+		    *expr.Cast<SubqueryExpression>().Subquery()->node,
+		    [&](unique_ptr<ParsedExpression> &child) { found = found || ContainsColumnReference(*child); });
+		return found;
+	}
+	return false;
+}
+
+Identifier SelectNode::ProjectionAlias(const ParsedExpression &expr) {
+	// COLUMNS derives its output names when the binder expands the projection.
+	if (expr.HasAlias() || !ContainsListQuantifier(expr) || ContainsInScope(expr, StarExpression::IsColumns)) {
+		return expr.GetAlias();
+	}
+	// Older versions derived the column name from the complete expression containing SELECT unnest(...).
+	auto naming_expression = expr.Copy();
+	LowerQuantifiersForName(naming_expression);
+	return naming_expression->GetName();
+}
+
+// These expansions can derive their output name from the whole expression after binding.
+static bool UsesExpandedExpressionName(const ParsedExpression &expr) {
+	if (StarExpression::IsColumnsUnpacked(expr)) {
+		return true;
+	}
+	if (StarExpression::IsColumns(expr)) {
+		for (auto &replacement : expr.Cast<StarExpression>().ReplaceList()) {
+			if (!StarExpression::GetResolvedColumnExpression(*replacement.second)) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+optionally_owned_ptr<const vector<unique_ptr<ParsedExpression>>>
+SelectNode::SelectListForSerialization(Serializer &serializer) const {
+	if (serializer.GetOptions().storage_compatibility.CanPersistListQuantifier()) {
+		return select_list;
+	}
+	const bool legacy_json = QuantifiedListJson::Enabled(serializer.GetSerializationData());
+	unique_ptr<vector<unique_ptr<ParsedExpression>>> copy;
+	for (idx_t i = 0; i < select_list.size(); i++) {
+		auto &expr = *select_list[i];
+		if (expr.HasAlias()) {
+			continue;
+		}
+		auto alias = ProjectionAlias(expr);
+		const bool legacy_name = legacy_json && alias.empty() && ContainsInScope(expr, UsesExpandedExpressionName) &&
+		                         ContainsListQuantifier(expr);
+		if (alias.empty() && !legacy_name) {
+			continue;
+		}
+		if (!copy) {
+			copy = make_uniq<vector<unique_ptr<ParsedExpression>>>();
+			for (auto &item : select_list) {
+				copy->push_back(item->Copy());
+			}
+		}
+		if (legacy_name) {
+			LowerQuantifiersForName((*copy)[i], true);
+		} else {
+			(*copy)[i]->SetAlias(std::move(alias));
+		}
+	}
+	if (!copy) {
+		return select_list;
+	}
+	unique_ptr<const vector<unique_ptr<ParsedExpression>>> result(std::move(copy));
+	return result;
 }
 
 string SelectNode::ToString() const {
@@ -39,9 +216,15 @@ string SelectNode::ToString() const {
 		if (i > 0) {
 			result += ", ";
 		}
-		result += select_list[i]->ToString();
-		if (!select_list[i]->GetAlias().empty()) {
-			result += StringUtil::Format(" AS %s", SQLIdentifier(select_list[i]->GetAlias()));
+		auto &expression = *select_list[i];
+		result += expression.ToString();
+		// Leave names that depend on column binding or macro arguments for the receiving binder.
+		auto alias = ProjectionAlias(expression);
+		if (!expression.HasAlias() && !alias.empty() && ContainsColumnReference(expression)) {
+			alias = Identifier();
+		}
+		if (!alias.empty()) {
+			result += StringUtil::Format(" AS %s", SQLIdentifier(alias));
 		}
 	}
 	if (from_table && from_table->type != TableReferenceType::EMPTY_FROM) {

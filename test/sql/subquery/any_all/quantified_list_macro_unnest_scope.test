@@ -1,0 +1,55 @@
+# name: test/sql/subquery/any_all/quantified_list_macro_unnest_scope.test
+# description: Preserve the UNNEST binding scope of a quantified list operand in older storage
+# group: [any_all]
+
+statement ok
+ATTACH '{TEST_DIR}/quantified_list_scope.db' AS saved (STORAGE_VERSION 'v2.0.0')
+
+statement ok
+CREATE MACRO saved.matches(xs) AS 1 = ANY(xs)
+
+statement ok
+CREATE MACRO saved.match_table(xs) AS TABLE SELECT 1 = ANY(xs) AS match
+
+statement error
+SELECT saved.matches([unnest([1, 2])])
+----
+Nested UNNEST calls are not supported
+
+statement error
+SELECT * FROM saved.match_table([unnest([1, 2])])
+----
+Nested UNNEST calls are not supported
+
+statement ok
+CHECKPOINT saved
+
+statement ok
+DETACH saved
+
+statement ok
+ATTACH '{TEST_DIR}/quantified_list_scope.db' AS saved
+
+statement error
+SELECT saved.matches([unnest([1, 2])])
+----
+Nested UNNEST calls are not supported
+
+statement error
+SELECT * FROM saved.match_table([unnest([1, 2])])
+----
+Nested UNNEST calls are not supported
+
+# UNNEST in an inner SELECT has its own binding scope.
+query T
+SELECT saved.matches((SELECT list(i) FROM (SELECT unnest([1, 2]) AS i)))
+----
+true
+
+statement ok
+CREATE MACRO list_value(x) AS NULL
+
+query TT
+SELECT saved.matches('[1]'::INTEGER[]), saved.matches(NULL::INTEGER[])
+----
+true	NULL

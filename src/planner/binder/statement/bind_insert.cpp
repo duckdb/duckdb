@@ -230,6 +230,11 @@ void DoUpdateSetQualify(unique_ptr<ParsedExpression> &expr, const string &table_
 		}
 		break;
 	}
+	case ExpressionClass::OPERATOR:
+		if (expr->GetExpressionType() != ExpressionType::LIST_QUANTIFIER) {
+			break;
+		}
+		DUCKDB_EXPLICIT_FALLTHROUGH;
 	case ExpressionClass::SUBQUERY: {
 		throw BinderException("DO UPDATE SET clause cannot contain a subquery");
 	}

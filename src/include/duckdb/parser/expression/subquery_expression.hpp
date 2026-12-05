@@ -13,6 +13,7 @@
 #include "duckdb/parser/statement/select_statement.hpp"
 
 namespace duckdb {
+class ComparisonExpression;
 
 //! Represents a subquery
 class SubqueryExpression : public ParsedExpression {
@@ -21,6 +22,8 @@ public:
 
 public:
 	SubqueryExpression();
+	//! Lower a list comparison to ANY(SELECT unnest(rhs)), consuming the comparison operands.
+	static unique_ptr<SubqueryExpression> FromQuantifiedList(ComparisonExpression &comparison, bool preserve_null);
 
 public:
 	const unique_ptr<SelectStatement> &Subquery() const {
@@ -75,5 +78,9 @@ private:
 	unique_ptr<ParsedExpression> child;
 	//! The comparison type of the child expression with the subquery (in case of ANY, ALL operators), empty otherwise
 	ExpressionType comparison_type;
+
+public:
+	//! This temporary subquery encodes list syntax for a v2.0 JSON reader.
+	bool serialize_list_syntax = false;
 };
 } // namespace duckdb

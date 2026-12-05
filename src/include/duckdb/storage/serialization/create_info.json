@@ -11,7 +11,8 @@
     "finalize_deserialization": [
       "if (!qualified_name.Path().empty()) {",
       "\tresult->qualified_name = std::move(qualified_name);",
-      "}"
+      "}",
+      "result->RestoreQuantifiedCatalogDefinition();"
     ],
     "members": [
       {
@@ -62,6 +63,7 @@
       {
         "id": 108,
         "name": "tags",
+        "serialize_property": "TagsForSerialization(serializer)",
         "type": "InsertionOrderPreservingMap<string>",
         "default": "InsertionOrderPreservingMap<string>()"
       },
@@ -247,6 +249,7 @@
       {
         "id": 201,
         "name": "aliases",
+        "serialize_property": "AliasesForSerialization(serializer)",
         "type": "vector<Identifier>"
       },
       {

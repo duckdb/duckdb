@@ -52,6 +52,16 @@ StackChecker<ExpressionBinder> ExpressionBinder::StackCheck(const ParsedExpressi
 BindResult ExpressionBinder::BindExpression(unique_ptr<ParsedExpression> &expr, idx_t depth, bool root_expression) {
 	auto stack_checker = StackCheck(*expr);
 
+	if (expr->GetExpressionType() == ExpressionType::LIST_QUANTIFIER) {
+		auto comparison = expr->Cast<OperatorExpression>().GetQuantifiedComparison().Copy();
+		unique_ptr<ParsedExpression> subquery =
+		    SubqueryExpression::FromQuantifiedList(comparison->Cast<ComparisonExpression>(), true);
+		subquery->SetAlias(expr->GetAlias());
+		subquery->SetQueryLocation(expr->GetQueryLocation());
+		// Re-enter the clause binder so its subquery rules apply to the generated rowset.
+		return BindExpression(subquery, depth, root_expression);
+	}
+
 	if (binder.HasEnclosingScope()) {
 		// an expression an enclosing query groups by is a reference to that group, e.g. `(SELECT x::DATE)`
 		// inside a query that groups by `x::DATE`

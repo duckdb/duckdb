@@ -10,9 +10,25 @@
 #include "json_functions.hpp"
 #include "json_serializer.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
+#include "duckdb/parser/query_node/select_node.hpp"
+#include "duckdb/parser/quantified_list_json.hpp"
 #include "duckdb/parser/literal.hpp"
 
 namespace duckdb {
+
+static constexpr const char *LIST_QUANTIFIER_DEFINITION = "list_quantifier_definition_v1";
+
+static SerializationOptions JsonSqlOptions(SelectStatement &select, const StorageCompatibility &compatibility) {
+	SerializationOptions options;
+	options.storage_compatibility = compatibility;
+	if (options.storage_compatibility.Compare(StorageVersion::V2_0_0) &&
+	    !options.storage_compatibility.Compare(StorageVersion::V2_1_0)) {
+		// v2.0 readers ignore the additive LATERAL field but need the searched CASE representation.
+		LegacyCase::Normalize(*select.node);
+		options.storage_compatibility.storage_version = StorageVersion::V2_1_0;
+	}
+	return options;
+}
 
 struct JsonSerializeBindData : public FunctionData {
 	bool skip_if_null = false;
@@ -81,6 +97,37 @@ static unique_ptr<FunctionData> JsonSerializeBind(BindScalarFunctionInput &input
 	return make_uniq<JsonSerializeBindData>(skip_if_null, skip_if_empty, skip_if_default, format);
 }
 
+static yyjson_mut_val *SerializeJsonSelect(SelectStatement &select, yyjson_mut_doc *doc,
+                                           const JsonSerializeBindData &info, const StorageCompatibility &target) {
+	auto options = JsonSqlOptions(select, target);
+	if (target.GetStorageVersionCompatibility() == StorageVersion::V2_0_0) {
+		JsonSerializer serializer(doc, info.skip_if_null, info.skip_if_empty, info.skip_if_default, options);
+		QuantifiedListJson context;
+		serializer.GetSerializationData().SetCustom(context);
+		select.Serialize(serializer);
+		return serializer.GetRootObject();
+	}
+	auto statement =
+	    JsonSerializer::Serialize(select, doc, info.skip_if_null, info.skip_if_empty, info.skip_if_default, options);
+	if (options.storage_compatibility.CanPersistListQuantifier() ||
+	    !SelectNode::NeedsQuantifiedListDefinition(*select.node)) {
+		return statement;
+	}
+
+	// Keep the portable statement readable by older engines. Current readers can recover its inferred names.
+	auto definition = yyjson_mut_obj(doc);
+	yyjson_mut_obj_add_strcpy(doc, definition, "storage_version", target.duckdb_version.c_str());
+	yyjson_mut_obj_add_bool(doc, definition, "skip_null", info.skip_if_null);
+	yyjson_mut_obj_add_bool(doc, definition, "skip_empty", info.skip_if_empty);
+	yyjson_mut_obj_add_bool(doc, definition, "skip_default", info.skip_if_default);
+	options.storage_compatibility = StorageCompatibility::FromIndex(StorageVersion::V2_1_0);
+	auto typed =
+	    JsonSerializer::Serialize(select, doc, info.skip_if_null, info.skip_if_empty, info.skip_if_default, options);
+	yyjson_mut_obj_add_val(doc, definition, "statement", typed);
+	yyjson_mut_obj_add_val(doc, statement, LIST_QUANTIFIER_DEFINITION, definition);
+	return statement;
+}
+
 static void JsonSerializeFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	auto &local_state = JSONFunctionLocalState::ResetAndGet(state);
 	auto alc = local_state.json_allocator->GetYYAlc();
@@ -100,6 +147,8 @@ static void JsonSerializeFunction(DataChunk &args, ExpressionState &state, Vecto
 			parser.ParseQuery(input.GetString());
 
 			auto statements_arr = yyjson_mut_arr(doc);
+			const auto &compatibility = state.GetContext().GetDatabase().config.options.storage_compatibility;
+			const auto target = compatibility.manually_set ? compatibility : StorageCompatibility::Latest();
 
 			for (auto &statement : parser.statements) {
 				if (statement->type != StatementType::SELECT_STATEMENT) {
@@ -107,20 +156,7 @@ static void JsonSerializeFunction(DataChunk &args, ExpressionState &state, Vecto
 				}
 				auto &select = statement->Cast<SelectStatement>();
 
-				auto options = make_uniq<SerializationOptions>();
-				auto &compatibility = state.GetContext().GetDatabase().config.options.storage_compatibility;
-				options->storage_compatibility =
-				    compatibility.manually_set ? compatibility : StorageCompatibility::Latest();
-				if (options->storage_compatibility.Compare(StorageVersion::V2_0_0) &&
-				    !options->storage_compatibility.Compare(StorageVersion::V2_1_0)) {
-					// v2.0 readers ignore the additive LATERAL field but need the searched CASE representation.
-					LegacyCase::Normalize(*select.node);
-					options->storage_compatibility.storage_version = StorageVersion::V2_1_0;
-				}
-				auto json = JsonSerializer::Serialize(select, doc, info.skip_if_null, info.skip_if_empty,
-				                                      info.skip_if_default, *options);
-
-				yyjson_mut_arr_append(statements_arr, json);
+				yyjson_mut_arr_append(statements_arr, SerializeJsonSelect(select, doc, info, target));
 			}
 
 			yyjson_mut_obj_add_false(doc, result_obj, "error");
@@ -184,6 +220,124 @@ ScalarFunctionSet JSONFunctions::GetSerializeSqlFunction() {
 //----------------------------------------------------------------------
 // JSON DESERIALIZE
 //----------------------------------------------------------------------
+static unique_ptr<SelectStatement> ReadJsonSelectStatement(yyjson_val *statement, const yyjson_doc_ptr &doc,
+                                                           const DeserializationPolicy &policy) {
+	JsonDeserializer deserializer(statement, doc);
+	QuantifiedListJson list_syntax;
+	deserializer.GetSerializationData().SetCustom(list_syntax);
+	deserializer.SetPolicy(policy);
+	return SelectStatement::Deserialize(deserializer);
+}
+
+static bool PortableJsonMatches(yyjson_mut_val *original, yyjson_mut_val *regenerated);
+
+static bool UnorderedJsonArrayMatches(yyjson_mut_val *original, yyjson_mut_val *regenerated) {
+	if (!yyjson_mut_is_arr(original) || yyjson_mut_arr_size(original) != yyjson_mut_arr_size(regenerated)) {
+		return false;
+	}
+	vector<yyjson_mut_val *> remaining;
+	auto input = yyjson_mut_arr_iter_with(original);
+	while (auto item = yyjson_mut_arr_iter_next(&input)) {
+		remaining.push_back(item);
+	}
+	auto output = yyjson_mut_arr_iter_with(regenerated);
+	while (auto item = yyjson_mut_arr_iter_next(&output)) {
+		idx_t i = 0;
+		while (i < remaining.size() && !PortableJsonMatches(remaining[i], item)) {
+			i++;
+		}
+		if (i == remaining.size()) {
+			return false;
+		}
+		remaining[i] = remaining.back();
+		remaining.pop_back();
+	}
+	return remaining.empty();
+}
+
+static bool PortableJsonMatches(yyjson_mut_val *original, yyjson_mut_val *regenerated) {
+	if (yyjson_mut_is_obj(regenerated)) {
+		if (!yyjson_mut_is_obj(original) || yyjson_mut_obj_size(original) != yyjson_mut_obj_size(regenerated)) {
+			return false;
+		}
+		// Star modifiers and named parameters serialize unordered collections as JSON arrays.
+		const auto is_star = yyjson_mut_equals_str(yyjson_mut_obj_get(regenerated, "class"), "STAR");
+		auto properties = yyjson_mut_obj_iter_with(regenerated);
+		while (auto key = yyjson_mut_obj_iter_next(&properties)) {
+			auto property = yyjson_mut_obj_iter_get_val(key);
+			auto input = yyjson_mut_obj_getn(original, yyjson_mut_get_str(key), yyjson_mut_get_len(key));
+			const auto star_modifier =
+			    is_star &&
+			    (yyjson_mut_equals_str(key, "exclude_list") || yyjson_mut_equals_str(key, "qualified_exclude_list") ||
+			     yyjson_mut_equals_str(key, "replace_list") || yyjson_mut_equals_str(key, "rename_list"));
+			const auto unordered =
+			    yyjson_mut_is_arr(property) && (star_modifier || yyjson_mut_equals_str(key, "named_param_map"));
+			if (unordered ? !UnorderedJsonArrayMatches(input, property) : !PortableJsonMatches(input, property)) {
+				return false;
+			}
+		}
+		return true;
+	}
+	if (yyjson_mut_is_arr(regenerated)) {
+		if (!yyjson_mut_is_arr(original) || yyjson_mut_arr_size(original) != yyjson_mut_arr_size(regenerated)) {
+			return false;
+		}
+		auto input = yyjson_mut_arr_iter_with(original);
+		auto output = yyjson_mut_arr_iter_with(regenerated);
+		while (auto item = yyjson_mut_arr_iter_next(&output)) {
+			if (!PortableJsonMatches(yyjson_mut_arr_iter_next(&input), item)) {
+				return false;
+			}
+		}
+		return true;
+	}
+	return yyjson_mut_equals(original, regenerated);
+}
+
+static unique_ptr<SelectStatement> TryReadQuantifiedDefinition(yyjson_val *statement, const yyjson_doc_ptr &doc,
+                                                               yyjson_alc *alc, const DeserializationPolicy &policy) {
+	auto definition = yyjson_obj_get(statement, LIST_QUANTIFIER_DEFINITION);
+	auto typed = yyjson_obj_get(definition, "statement");
+	auto storage_version = yyjson_obj_get(definition, "storage_version");
+	auto skip_null = yyjson_obj_get(definition, "skip_null");
+	auto skip_empty = yyjson_obj_get(definition, "skip_empty");
+	auto skip_default = yyjson_obj_get(definition, "skip_default");
+	if (!yyjson_is_obj(typed) || !yyjson_is_str(storage_version) || !yyjson_is_bool(skip_null) ||
+	    !yyjson_is_bool(skip_empty) || !yyjson_is_bool(skip_default)) {
+		return nullptr;
+	}
+	auto version = yyjson_get_str(storage_version);
+	auto storage_index = GetStorageVersion(version);
+	if (storage_index == StorageVersion::INVALID || storage_index >= StorageVersion::V2_1_0) {
+		return nullptr;
+	}
+	try {
+		auto candidate = ReadJsonSelectStatement(typed, doc, policy);
+		if (!candidate->node || !SelectNode::NeedsQuantifiedListDefinition(*candidate->node)) {
+			return nullptr;
+		}
+		auto options = JsonSqlOptions(*candidate, StorageCompatibility::FromString(version));
+
+		// Compare the whole portable statement, including aliases and parameters, before using the typed definition.
+		auto comparison_doc = JSONCommon::CreateDocument(alc);
+		auto original = yyjson_val_mut_copy(comparison_doc, statement);
+		yyjson_mut_obj_remove_key(original, LIST_QUANTIFIER_DEFINITION);
+		auto regenerated =
+		    JsonSerializer::Serialize(*candidate, comparison_doc, yyjson_get_bool(skip_null),
+		                              yyjson_get_bool(skip_empty), yyjson_get_bool(skip_default), options);
+		if (PortableJsonMatches(original, regenerated)) {
+			return candidate;
+		}
+	} catch (const ParserException &) {
+		return nullptr;
+	} catch (const SerializationException &) {
+		return nullptr;
+	} catch (const NotImplementedException &) {
+		return nullptr;
+	}
+	return nullptr;
+}
+
 static vector<unique_ptr<SelectStatement>> DeserializeSelectStatement(string_t input, yyjson_alc *alc) {
 	auto doc = yyjson_doc_ptr(JSONCommon::ReadDocument(input, JSONCommon::READ_FLAG, alc));
 	if (!doc) {
@@ -220,11 +374,13 @@ static vector<unique_ptr<SelectStatement>> DeserializeSelectStatement(string_t i
 	idx_t max;
 	yyjson_val *stmt_json;
 	yyjson_arr_foreach(statements, idx, max, stmt_json) {
-		JsonDeserializer deserializer(stmt_json, doc);
-		deserializer.SetPolicy(policy);
-		auto stmt = SelectStatement::Deserialize(deserializer);
+		auto stmt = ReadJsonSelectStatement(stmt_json, doc, policy);
 		if (!stmt->node) {
 			throw ParserException("Error parsing json: no select node found in json");
+		}
+		auto quantified = TryReadQuantifiedDefinition(stmt_json, doc, alc, policy);
+		if (quantified) {
+			stmt = std::move(quantified);
 		}
 		ParsedExpressionIterator::EnumerateQueryNodeChildren(*stmt->node, [](unique_ptr<ParsedExpression> &child) {
 			if (!child) {

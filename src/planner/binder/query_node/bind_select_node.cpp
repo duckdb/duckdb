@@ -490,8 +490,9 @@ void Binder::NormalizeFilterStarExpression(ParsedExpression &expr) {
 		}
 	}
 
-	ParsedExpressionIterator::EnumerateChildren(expr,
-	                                            [&](ParsedExpression &child) { NormalizeFilterStarExpression(child); });
+	for (auto &child : ParsedExpressionIterator::ChildrenInScopeMutable(expr)) {
+		NormalizeFilterStarExpression(*child);
+	}
 }
 
 void Binder::NormalizeFilterStarExpressions(SelectNode &statement) {
@@ -529,10 +530,8 @@ void Binder::NormalizeFilterStarExpressions(SelectNode &statement) {
 }
 
 Identifier Binder::GetExpressionName(const ParsedExpression &expr) {
-	if (!expr.GetAlias().empty()) {
-		return expr.GetAlias();
-	}
-	return expr.GetName();
+	auto alias = SelectNode::ProjectionAlias(expr);
+	return alias.empty() ? expr.GetName() : alias;
 }
 
 BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from_table) {

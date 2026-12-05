@@ -1,0 +1,69 @@
+# name: test/sql/export/export_quantified_null_list_views.test
+# description: Preserve quantified list expressions and inferred names in exported views
+# group: [export]
+
+statement ok
+CREATE VIEW quantified_list AS SELECT 5 = ANY(NULL::BIGINT[])
+
+statement ok
+CREATE VIEW quantified_list_dependent AS
+SELECT "(5 = ANY(SELECT unnest(CAST(NULL AS BIGINT[]))))" AS source_value,
+       (5 <> ALL(NULL::BIGINT[])) IS NULL AS nested_all,
+       5 = ANY(SELECT unnest(NULL::BIGINT[])) AS subquery_any,
+       (SELECT count(*) FROM (SELECT unnest(NULL::BIGINT[]))) AS unnest_count
+FROM quantified_list
+
+query TTTI
+SELECT * FROM quantified_list_dependent
+----
+NULL	true	false	0
+
+statement ok
+SET VARIABLE exported_view_query = (
+    SELECT regexp_extract(sql, ' AS (.*);$', 1) FROM duckdb_views() WHERE view_name = 'quantified_list'
+)
+
+query T
+SELECT * FROM query(getvariable('exported_view_query'))
+----
+NULL
+
+statement ok
+CREATE VIEW expanded_quantifiers AS
+SELECT (COLUMNS(*) <> ALL([5])) AND true FROM (VALUES (5, 6)) t(i, j)
+
+statement ok
+CREATE VIEW expanded_quantifiers_dependent AS SELECT i, j FROM expanded_quantifiers
+
+statement ok
+EXPORT DATABASE '{TEST_DIR}/quantified_list_export'
+
+statement ok
+DROP VIEW quantified_list_dependent
+
+statement ok
+DROP VIEW quantified_list
+
+statement ok
+DROP VIEW expanded_quantifiers_dependent
+
+statement ok
+DROP VIEW expanded_quantifiers
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/quantified_list_export'
+
+query T
+SELECT column_name FROM (DESCRIBE quantified_list)
+----
+(5 = ANY(SELECT unnest(CAST(NULL AS BIGINT[]))))
+
+query TTTI
+SELECT * FROM quantified_list_dependent
+----
+NULL	true	false	0
+
+query TT
+SELECT * FROM expanded_quantifiers_dependent
+----
+false	true

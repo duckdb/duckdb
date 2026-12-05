@@ -30,7 +30,7 @@ void CreateInfo::Serialize(Serializer &serializer) const {
 	serializer.WriteProperty<OnCreateConflict>(105, "on_conflict", on_conflict);
 	serializer.WritePropertyWithDefault<string>(106, "sql", sql);
 	serializer.WritePropertyWithDefault<Value>(107, "comment", comment, Value());
-	serializer.WritePropertyWithDefault<InsertionOrderPreservingMap<string>>(108, "tags", tags, InsertionOrderPreservingMap<string>());
+	serializer.WritePropertyWithDefault<InsertionOrderPreservingMap<string>>(108, "tags", TagsForSerialization(serializer), InsertionOrderPreservingMap<string>());
 	if (serializer.ShouldSerialize(StorageVersion::V0_10_3)) {
 		serializer.WritePropertyWithDefault<LogicalDependencyList>(109, "dependencies", dependencies, LogicalDependencyList());
 	}
@@ -99,6 +99,7 @@ unique_ptr<CreateInfo> CreateInfo::Deserialize(Deserializer &deserializer) {
 	if (!qualified_name.Path().empty()) {
 		result->qualified_name = std::move(qualified_name);
 	}
+	result->RestoreQuantifiedCatalogDefinition();
 	return result;
 }
 
@@ -257,7 +258,7 @@ unique_ptr<CreateInfo> CreateTypeInfo::Deserialize(Deserializer &deserializer) {
 void CreateViewInfo::Serialize(Serializer &serializer) const {
 	CreateInfo::Serialize(serializer);
 	serializer.WritePropertyWithDefault<Identifier>(200, "view_name", qualified_name.Name());
-	serializer.WritePropertyWithDefault<vector<Identifier>>(201, "aliases", aliases);
+	serializer.WritePropertyWithDefault<vector<Identifier>>(201, "aliases", AliasesForSerialization(serializer));
 	serializer.WritePropertyWithDefault<vector<LogicalType>>(202, "types", types);
 	serializer.WritePropertyWithDefault<unique_ptr<SelectStatement>>(203, "query", query);
 	serializer.WritePropertyWithDefault<vector<Identifier>>(204, "names", names);

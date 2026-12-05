@@ -67,6 +67,8 @@ public:
 
 	bool Equals(const ParsedExpression &other) const override;
 	hash_t Hash() const override;
+	//! The column that supplies the name after STAR expansion, including coalesced USING columns.
+	static optional_ptr<ParsedExpression> GetResolvedColumnExpression(ParsedExpression &expr);
 	static bool IsStar(const ParsedExpression &a);
 	static bool IsColumns(const ParsedExpression &a);
 	static bool IsColumnsUnpacked(const ParsedExpression &a);

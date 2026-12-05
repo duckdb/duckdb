@@ -8,6 +8,7 @@
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_expanded_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/expression/bound_parameter_expression.hpp"
 #include "duckdb/planner/expression_binder/group_binder.hpp"
 #include "duckdb/planner/expression_binder/select_binder.hpp"
@@ -20,6 +21,21 @@
 #include "duckdb/main/settings.hpp"
 
 namespace duckdb {
+
+static unique_ptr<Expression> PreserveQuantifiedNullList(ClientContext &context, unique_ptr<Expression> child) {
+	if (child->GetReturnType().id() == LogicalTypeId::SQLNULL) {
+		child = BoundCastExpression::AddCastToType(context, std::move(child), LogicalType::LIST(LogicalType::SQLNULL));
+	}
+	auto &type = child->GetReturnType();
+	if (type.id() != LogicalTypeId::LIST) {
+		return child;
+	}
+	// Emit an unknown comparison for a NULL list while an empty list still emits no rows.
+	auto &element_type = ListType::GetChildType(type);
+	auto fallback = make_uniq<BoundConstantExpression>(Value::LIST(element_type, {Value(element_type)}));
+	return make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_COALESCE, type, std::move(child),
+	                                          std::move(fallback));
+}
 
 static unique_ptr<Expression> BindStructExtract(ClientContext &context, vector<unique_ptr<Expression>> arguments,
                                                 const LogicalType &child_type) {
@@ -203,6 +219,9 @@ BindResult UnnestBinder::Bind(FunctionExpression &function, idx_t depth, bool ro
 		return BindResult(std::move(error));
 	}
 	child = BoundCastExpression::AddArrayCastToList(context, std::move(child));
+	if (function.GetExpressionType() == ExpressionType::QUANTIFIED_LIST_UNNEST) {
+		child = PreserveQuantifiedNullList(context, std::move(child));
+	}
 	auto &child_type = child->GetReturnType();
 
 	if (outer_unnest_level > 0) {

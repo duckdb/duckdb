@@ -59,8 +59,9 @@ static void FindColumnsRelation(const ParsedExpression &expr, optional<Identifie
 		relation_name = star.RelationName();
 		return;
 	}
-	ParsedExpressionIterator::EnumerateChildren(
-	    expr, [&](const ParsedExpression &child) { FindColumnsRelation(child, relation_name); });
+	for (auto &child : ParsedExpressionIterator::ChildrenInScope(expr)) {
+		FindColumnsRelation(child, relation_name);
+	}
 }
 
 StarExpressionType Binder::FindStarExpression(unique_ptr<ParsedExpression> &expr, StarExpression **star, bool is_root,
@@ -148,15 +149,15 @@ StarExpressionType Binder::FindStarExpression(unique_ptr<ParsedExpression> &expr
 	if (IsQualifiedCountStar(*expr)) {
 		count_star = &GetFunctionArguments(*expr)[0].GetExpression();
 	}
-	ParsedExpressionIterator::EnumerateChildren(*expr, [&](unique_ptr<ParsedExpression> &child_expr) {
+	for (auto &child_expr : ParsedExpressionIterator::ChildrenInScopeMutable(*expr)) {
 		if (child_expr.get() == count_star.get()) {
-			return;
+			continue;
 		}
 		auto res = FindStarExpression(child_expr, star, false, in_columns);
 		if (res != StarExpressionType::NONE) {
 			has_star = res;
 		}
-	});
+	}
 	return has_star;
 }
 
@@ -171,8 +172,9 @@ void Binder::ReplaceStarExpression(unique_ptr<ParsedExpression> &expr, unique_pt
 		}
 		return;
 	}
-	ParsedExpressionIterator::EnumerateChildren(
-	    *expr, [&](unique_ptr<ParsedExpression> &child_expr) { ReplaceStarExpression(child_expr, replacement); });
+	for (auto &child : ParsedExpressionIterator::ChildrenInScopeMutable(*expr)) {
+		ReplaceStarExpression(child, replacement);
+	}
 }
 
 string Binder::ReplaceColumnsAlias(const string &alias, const string &column_name,
@@ -312,19 +314,7 @@ void TryTransformStarLike(unique_ptr<ParsedExpression> &root) {
 }
 
 optional_ptr<ParsedExpression> Binder::GetResolvedColumnExpression(ParsedExpression &root_expr) {
-	optional_ptr<ParsedExpression> expr = &root_expr;
-	while (expr) {
-		if (expr->GetExpressionType() == ExpressionType::COLUMN_REF) {
-			break;
-		}
-		if (expr->GetExpressionType() == ExpressionType::OPERATOR_COALESCE) {
-			expr = expr->Cast<OperatorExpression>().GetChildrenMutable()[0].get();
-		} else {
-			// unknown expression
-			return nullptr;
-		}
-	}
-	return expr;
+	return StarExpression::GetResolvedColumnExpression(root_expr);
 }
 
 static bool IsQualifiedStar(const ParsedExpression &expr) {

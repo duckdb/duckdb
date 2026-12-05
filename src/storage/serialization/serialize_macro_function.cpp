@@ -60,6 +60,10 @@ unique_ptr<MacroFunction> ScalarMacroFunction::Deserialize(Deserializer &deseria
 }
 
 void TableMacroFunction::Serialize(Serializer &serializer) const {
+	if (!serializer.ShouldSerialize(StorageVersion::V2_1_0) && UseLegacySerialization()) {
+		LegacySerialize(serializer);
+		return;
+	}
 	MacroFunction::Serialize(serializer);
 	serializer.WritePropertyWithDefault<unique_ptr<QueryNode>>(200, "query_node", query_node);
 }

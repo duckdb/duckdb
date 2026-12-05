@@ -1,0 +1,88 @@
+# name: test/sql/export/export_quantified_list_macros.test
+# description: Preserve list quantification and argument-dependent names in exported macros
+# group: [export]
+
+statement ok
+CREATE MACRO quantified_list_any() AS 5 = ANY(NULL::BIGINT[])
+
+statement ok
+CREATE MACRO quantified_query_any() AS 5 = ANY(SELECT unnest(NULL::BIGINT[]))
+
+statement ok
+CREATE MACRO quantified_list_all() AS TABLE SELECT 5 <> ALL(NULL::BIGINT[]) AS list_all
+
+statement ok
+CREATE MACRO quantified_rows(xs) AS TABLE SELECT 5 = ANY(xs)
+
+statement ok
+CREATE MACRO quantified_by_name(xs) AS TABLE (
+	SELECT 5 = ANY(xs)
+	UNION ALL BY NAME
+	SELECT false AS "(5 = ANY(SELECT unnest(list_value(5))))"
+)
+
+statement ok
+CREATE VIEW quantified_macro_dependent AS
+SELECT "(5 = ANY(SELECT unnest(list_value(5))))" AS answer FROM quantified_rows([5])
+
+query T
+SELECT * FROM quantified_by_name([5]) ORDER BY 1 DESC
+----
+true
+false
+
+query T
+SELECT answer FROM quantified_macro_dependent
+----
+true
+
+query TTT
+SELECT quantified_list_any(), quantified_query_any(), list_all FROM quantified_list_all()
+----
+NULL	false	NULL
+
+statement ok
+EXPORT DATABASE '{TEST_DIR}/quantified_list_macros'
+
+statement ok
+DROP MACRO quantified_list_any
+
+statement ok
+DROP MACRO quantified_query_any
+
+statement ok
+DROP MACRO TABLE quantified_list_all
+
+statement ok
+DROP VIEW quantified_macro_dependent
+
+statement ok
+DROP MACRO TABLE quantified_rows
+
+statement ok
+DROP MACRO TABLE quantified_by_name
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/quantified_list_macros'
+
+query TTT
+SELECT quantified_list_any(), quantified_query_any(), list_all FROM quantified_list_all()
+----
+NULL	false	NULL
+
+query T
+SELECT * FROM quantified_by_name([5]) ORDER BY 1 DESC
+----
+true
+false
+
+query T
+SELECT column_name FROM (DESCRIBE SELECT * FROM quantified_by_name([6]))
+----
+(5 = ANY(SELECT unnest(list_value(6))))
+(5 = ANY(SELECT unnest(list_value(5))))
+
+query T
+SELECT answer FROM quantified_macro_dependent
+----
+true

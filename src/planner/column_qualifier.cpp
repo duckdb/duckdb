@@ -235,6 +235,7 @@ void ColumnQualifier::QualifyColumnNames(unique_ptr<ParsedExpression> &expr, vec
 		}
 		break;
 	}
+	case ExpressionType::QUANTIFIED_LIST_UNNEST:
 	case ExpressionType::FUNCTION: {
 		// Special-handling for lambdas, which are inside function expressions.
 		auto &function = expr->Cast<FunctionExpression>();
@@ -256,9 +257,9 @@ void ColumnQualifier::QualifyColumnNames(unique_ptr<ParsedExpression> &expr, vec
 	}
 
 	// recurse on the child expressions
-	ParsedExpressionIterator::EnumerateChildren(*expr, [&](unique_ptr<ParsedExpression> &child) {
+	for (auto &child : ParsedExpressionIterator::ChildrenInScopeMutable(*expr)) {
 		QualifyColumnNames(child, lambda_params, next_within_function_expression);
-	});
+	}
 }
 
 bool ColumnQualifier::IsActiveLambdaParameter(const Identifier &name) {

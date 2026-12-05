@@ -105,6 +105,9 @@ public:
 	}
 
 protected:
+	InsertionOrderPreservingMap<string> TagsForSerialization(Serializer &serializer) const;
+	void RestoreQuantifiedCatalogDefinition();
+
 	//! Qualified name of the created entry (catalog.schema.name)
 	QualifiedName qualified_name;
 };
