@@ -334,7 +334,7 @@ ErrorData TableBinding::ColumnNotFoundError(const Identifier &column_name) const
 }
 
 DummyBinding::DummyBinding(vector<LogicalType> types, vector<Identifier> names, string dummy_name)
-    : Binding(BindingType::DUMMY, BindingAlias(Identifier(DummyBinding::DUMMY_NAME + dummy_name)), std::move(types),
+    : Binding(BindingType::DUMMY, BindingAlias(GenerateInternalName(DummyBinding::DUMMY_NAME)), std::move(types),
               std::move(names), TableIndex()),
       dummy_name(std::move(dummy_name)) {
 }
