@@ -267,25 +267,7 @@ unique_ptr<ParsedExpression> BindContext::CreateColumnReference(const Identifier
                                                                 const Identifier &table_name,
                                                                 const Identifier &column_name,
                                                                 ColumnBindType bind_type) {
-	ErrorData error;
-	vector<Identifier> names;
-	names.reserve((catalog_name.empty() ? 0 : 1) + (schema_name.empty() ? 0 : 1) + 2);
-	if (!catalog_name.empty()) {
-		names.push_back(catalog_name);
-	}
-	if (!schema_name.empty()) {
-		names.push_back(schema_name);
-	}
-	names.push_back(table_name);
-	names.push_back(column_name);
-
-	BindingAlias alias {catalog_name, schema_name, table_name};
-	auto result = make_uniq<ColumnRefExpression>(std::move(names));
-	auto binding = GetBinding(alias, column_name, error);
-	if (!binding) {
-		return std::move(result);
-	}
-	return FinalizeColumnReference(*this, std::move(result), *binding, column_name, bind_type);
+	return CreateColumnReference(BindingAlias(catalog_name, schema_name, table_name), column_name, bind_type);
 }
 
 unique_ptr<ParsedExpression> BindContext::CreateColumnReference(const Identifier &schema_name,

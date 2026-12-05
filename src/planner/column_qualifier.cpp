@@ -93,7 +93,7 @@ static BindingAlias MakeTableQualification(const vector<Identifier> &names, idx_
 	idx_t schema_len = table_index - schema_start;
 	Identifier catalog = with_catalog ? names[0] : Identifier();
 	if (schema_len == 0) {
-		return with_catalog ? BindingAlias(std::move(catalog), Identifier(), table) : BindingAlias(table);
+		return BindingAlias(std::move(catalog), Identifier(), table);
 	}
 	if (schema_len == 1) {
 		return BindingAlias(std::move(catalog), names[schema_start], table);
@@ -106,11 +106,19 @@ static BindingAlias MakeTableQualification(const vector<Identifier> &names, idx_
 // Invoke callback for each candidate table-qualification interpretation of "[qualifiers...].table" in precedence
 // order (most top-level first: "catalog + schema path" before "schema path only"), stopping if callback returns true.
 template <class FUNC>
-static bool ForEachTableQualification(const vector<Identifier> &names, idx_t table_index, const FUNC &callback) {
+static void ForEachTableQualification(const vector<Identifier> &names, idx_t table_index, const FUNC &callback) {
 	if (table_index >= 1 && callback(MakeTableQualification(names, table_index, true))) {
-		return true;
+		return;
 	}
-	return callback(MakeTableQualification(names, table_index, false));
+	callback(MakeTableQualification(names, table_index, false));
+}
+
+static unique_ptr<ParsedExpression> CreateColumnReference(Binder &binder, Binding &binding,
+                                                          const Identifier &column_name) {
+	if (&binding == binder.macro_binding.get()) {
+		return make_uniq<ColumnRefExpression>(column_name, binding.GetBindingAlias());
+	}
+	return binder.bind_context.CreateColumnReference(binding, column_name);
 }
 
 unique_ptr<ParsedExpression> ColumnQualifier::CreateStructPack(ColumnRefExpression &col_ref) {
@@ -181,7 +189,7 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnName(const ParsedExpr
 
 	// bind as a macro column
 	if (is_macro_column) {
-		return binder.bind_context.CreateColumnReference(binder.macro_binding->GetBindingAlias(), column_name);
+		return CreateColumnReference(binder, *binder.macro_binding, column_name);
 	}
 
 	// bind as a regular column
@@ -422,9 +430,7 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameWithManyDotsInter
 			auto binding = binder.GetMatchingBinding(alias, column_name, attempt_error);
 			if (binding) {
 				struct_extract_start = table_index + 2;
-				matched_expr = binding.get() == binder.macro_binding.get()
-				                   ? binder.bind_context.CreateColumnReference(binding->GetBindingAlias(), column_name)
-				                   : binder.bind_context.CreateColumnReference(*binding, column_name);
+				matched_expr = CreateColumnReference(binder, *binding, column_name);
 				return true;
 			}
 			idx_t priority = 0;
@@ -560,10 +566,7 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameInternal(ColumnRe
 		auto binding = binder.GetMatchingBinding(col_ref.ColumnNames()[0], col_ref.ColumnNames()[1], error);
 		if (binding) {
 			// it is! return the column reference directly
-			if (binding.get() == binder.macro_binding.get()) {
-				return binder.bind_context.CreateColumnReference(binding->GetBindingAlias(), col_ref.GetColumnName());
-			}
-			return binder.bind_context.CreateColumnReference(*binding, col_ref.GetColumnName());
+			return CreateColumnReference(binder, *binding, col_ref.GetColumnName());
 		}
 
 		// otherwise check if we can turn this into a struct extract
