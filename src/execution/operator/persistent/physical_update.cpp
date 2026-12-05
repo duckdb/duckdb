@@ -6,6 +6,7 @@
 #include "duckdb/common/sorting/sort.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
+#include "duckdb/common/exception/transaction_exception.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/execution/expression_executor.hpp"
@@ -297,6 +298,12 @@ SinkResultType PhysicalUpdate::Sink(ExecutionContext &context, DataChunk &chunk,
 		auto fetch_state = ColumnFetchState(context.client);
 		auto &transaction = DuckTransaction::Get(context.client, table.db);
 		table.Fetch(transaction, fetch_chunk, column_ids, del_row_ids, update_count, fetch_state);
+		if (fetch_chunk.size() != update_count) {
+			// The delete chunk is built positionally from the fetched rows: one row per entry of del_row_ids,
+			// in the same order. Fetch skips row ids no longer visible to this transaction, breaking that
+			// alignment - raise the same conflict as an in-place update over a not-yet-visible change.
+			throw TransactionException("Conflict on update!");
+		}
 
 		idx_t fetch_idx = 0;
 		for (idx_t i = 0; i < delete_chunk.ColumnCount(); i++) {
@@ -310,7 +317,12 @@ SinkResultType PhysicalUpdate::Sink(ExecutionContext &context, DataChunk &chunk,
 	}
 
 	auto &delete_state = l_state.GetDeleteState(table, tableref, context.client);
-	table.Delete(delete_state, context.client, tableref, del_row_ids, update_count);
+	auto deleted_count = table.Delete(delete_state, context.client, tableref, del_row_ids, update_count);
+	if (deleted_count != update_count) {
+		// Delete silently skips rows already deleted within this transaction, reporting them only through
+		// the returned count - re-inserting the full row image would resurrect those rows.
+		throw TransactionException("Conflict on update!");
+	}
 
 	// Arrange the columns in the standard table order, then validate + set the cardinality from the referenced
 	// columns. The del+insert path projects every table column (it re-inserts the full row), so all are referenced.

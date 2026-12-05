@@ -1,0 +1,113 @@
+# name: test/sql/merge/merge_into_delete_then_update_del_and_insert.test
+# description: MERGE that deletes a target row and then updates it through the delete+insert path raises a conflict
+# group: [merge]
+
+# pin the scheduling so the DELETE action runs before the UPDATE action
+statement ok
+SET threads=1;
+
+statement ok
+CREATE TABLE tp(id INTEGER PRIMARY KEY, value INTEGER);
+
+statement ok
+INSERT INTO tp VALUES (1, 0);
+
+# the PRIMARY KEY forces the UPDATE onto the delete+insert path, which must detect that the
+# preceding DELETE action already removed the row instead of raising an internal error
+statement error
+MERGE INTO tp
+USING (VALUES (1, 'd'), (1, 'u')) AS s(id, action)
+ON tp.id = s.id
+WHEN MATCHED AND s.action = 'd' THEN DELETE
+WHEN MATCHED THEN UPDATE SET id = 2, value = 1;
+----
+<REGEX>:.*(Conflict on update|cannot affect the same target row).*
+
+# the statement is rolled back and the database stays usable
+query II
+SELECT * FROM tp;
+----
+1	0
+
+# RETURNING must raise the same error instead of returning a deleted-and-resurrected phantom row
+statement error
+MERGE INTO tp
+USING (VALUES (1, 'd'), (1, 'u')) AS s(id, action)
+ON tp.id = s.id
+WHEN MATCHED AND s.action = 'd' THEN DELETE
+WHEN MATCHED THEN UPDATE SET id = 2, value = 1
+RETURNING merge_action, *;
+----
+<REGEX>:.*(Conflict on update|cannot affect the same target row).*
+
+query II
+SELECT * FROM tp;
+----
+1	0
+
+# a forced delete+insert without any index must not silently re-insert the deleted row
+statement ok
+CREATE TABLE t_forced(id INTEGER, value INTEGER);
+
+statement ok
+INSERT INTO t_forced VALUES (1, 0);
+
+statement ok
+SET debug_force_update_to_del_and_insert=true;
+
+statement error
+MERGE INTO t_forced
+USING (VALUES (1, 'd'), (1, 'u')) AS s(id, action)
+ON t_forced.id = s.id
+WHEN MATCHED AND s.action = 'd' THEN DELETE
+WHEN MATCHED THEN UPDATE SET value = 1;
+----
+<REGEX>:.*(Conflict on update|cannot affect the same target row).*
+
+query II
+SELECT * FROM t_forced;
+----
+1	0
+
+statement ok
+SET debug_force_update_to_del_and_insert=false;
+
+# LIST columns do not support in-place updates and also take the delete+insert path
+statement ok
+CREATE TABLE t_list(id INTEGER, l INTEGER[]);
+
+statement ok
+INSERT INTO t_list VALUES (1, [0]);
+
+statement error
+MERGE INTO t_list
+USING (VALUES (1, 'd'), (1, 'u')) AS s(id, action)
+ON t_list.id = s.id
+WHEN MATCHED AND s.action = 'd' THEN DELETE
+WHEN MATCHED THEN UPDATE SET l = [1];
+----
+<REGEX>:.*(Conflict on update|cannot affect the same target row).*
+
+query IT
+SELECT id, l FROM t_list;
+----
+1	[0]
+
+# deleting and updating different rows through the delete+insert path works
+statement ok
+CREATE TABLE t_ok(id INTEGER PRIMARY KEY, value INTEGER);
+
+statement ok
+INSERT INTO t_ok VALUES (1, 0), (2, 0);
+
+statement ok
+MERGE INTO t_ok
+USING (VALUES (1, 'd'), (2, 'u')) AS s(id, action)
+ON t_ok.id = s.id
+WHEN MATCHED AND s.action = 'd' THEN DELETE
+WHEN MATCHED THEN UPDATE SET id = 3, value = 1;
+
+query II
+SELECT * FROM t_ok;
+----
+3	1
