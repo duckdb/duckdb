@@ -686,6 +686,62 @@ LogicalType ParseSignatureType(ClientContext &context, const Value &arg, const D
 	throw BinderException("to_aggregate_state: the signature must be a list of types");
 }
 
+// parses the signature of to_aggregate_state: a list with one entry per argument, in order. It is a list of types (see
+// ParseSignatureType), or a list of (type, value) pairs as a state type holds its parameters (see
+// EncodeStateParameters): the value is the constant the state type holds for the argument, as a VARIANT, or NULL. That
+// is how StateToSQL writes a state type that holds constants. Such a constant is decoded as ParseStateParameters
+// decodes it and returned in recorded_parameters, keyed by argument index. Constants that are written by hand are the
+// fourth argument, see ParseConstantParameters
+void ParseSignature(ClientContext &context, const Value &signature, const DecimalWidthLimit &decimal_width_limit,
+                    vector<LogicalType> &argument_types, map<idx_t, Value> &recorded_parameters) {
+	auto &entry_type = ListType::GetChildType(signature.type());
+	if (entry_type.id() != LogicalTypeId::STRUCT) {
+		for (auto &arg : ListValue::GetChildren(signature)) {
+			argument_types.push_back(ParseSignatureType(context, arg, decimal_width_limit));
+		}
+		return;
+	}
+	auto &entry_types = StructType::GetChildTypes(entry_type);
+	if (entry_types.size() != 2 || entry_types[0].first != "type" || entry_types[1].first != "value" ||
+	    entry_types[1].second.id() != LogicalTypeId::VARIANT) {
+		throw BinderException("to_aggregate_state: a signature that holds constants must be a list of {type, value} "
+		                      "structs whose value is a VARIANT, e.g. [{'type': 'VARCHAR', 'value': NULL::VARIANT}, "
+		                      "{'type': 'VARCHAR', 'value': '|'::VARIANT}]");
+	}
+	for (auto &arg : ListValue::GetChildren(signature)) {
+		if (arg.IsNull()) {
+			throw BinderException("to_aggregate_state: the signature cannot contain NULL values");
+		}
+		auto &entry = StructValue::GetChildren(arg);
+		const idx_t arg_idx = argument_types.size();
+		argument_types.push_back(ParseSignatureType(context, entry[0], decimal_width_limit));
+		if (entry[1].IsNull()) {
+			continue;
+		}
+		auto constant = VariantValue::GetValue(entry[1]);
+		// a state type holds a value: the keys of an object that is no STRUCT (they differ only in case) are not what
+		// EncodeStateParameters writes
+		const bool is_value = !TypeVisitor::Contains(constant.type(), [](const LogicalType &type) {
+			if (type.id() != LogicalTypeId::STRUCT) {
+				return false;
+			}
+			identifier_set_t names;
+			for (auto &child : StructType::GetChildTypes(type)) {
+				if (!names.insert(child.first).second) {
+					return true;
+				}
+			}
+			return false;
+		});
+		if (!is_value) {
+			throw BinderException("to_aggregate_state: the constant of signature argument %llu is an object whose "
+			                      "keys are not unique",
+			                      arg_idx + 1);
+		}
+		recorded_parameters.emplace(arg_idx, std::move(constant));
+	}
+}
+
 // parses the optional fourth argument of to_aggregate_state: the constant values for arguments that must be bound to
 // a specific constant rather than a NULL value of the argument type (e.g. string_agg's separator). It is supplied as
 // a LIST with one entry per argument (i.e. the same length as the signature): NULL for arguments that are not bound to
@@ -783,12 +839,12 @@ unique_ptr<FunctionData> BindToAggregateState(INPUT &input) {
 	if (signature_val.type().id() != LogicalTypeId::LIST) {
 		throw BinderException("to_aggregate_state: the signature must be a list of types");
 	}
-	// the signature lists all of the argument types in order, bound within the width limit of the bind
+	// the signature lists all of the argument types in order, bound within the width limit of the bind, and can hold
+	// the constants of a state type
 	const auto decimal_width_limit = input.GetDecimalWidthLimit();
 	vector<LogicalType> argument_types;
-	for (auto &arg : ListValue::GetChildren(signature_val)) {
-		argument_types.push_back(ParseSignatureType(context, arg, decimal_width_limit));
-	}
+	map<idx_t, Value> recorded_parameters;
+	ParseSignature(context, signature_val, decimal_width_limit, argument_types, recorded_parameters);
 
 	// constant_parameters holds the values of arguments that must be re-bound with a specific constant rather than a
 	// NULL value of the argument type (e.g. string_agg's separator), keyed by the argument's index
@@ -797,19 +853,66 @@ unique_ptr<FunctionData> BindToAggregateState(INPUT &input) {
 		auto constants_val = input.GetConstant(3);
 		ParseConstantParameters(constants_val, argument_types.size(), constant_parameters);
 	}
+	for (auto &entry : recorded_parameters) {
+		if (!constant_parameters.emplace(entry.first, entry.second).second) {
+			throw BinderException("to_aggregate_state: argument %llu is bound to a constant by the signature and by "
+			                      "the constant parameters",
+			                      entry.first + 1);
+		}
+	}
 	for (auto &entry : constant_parameters) {
 		// cast each constant to the argument type declared in the signature
 		entry.second = entry.second.CastAs(context, argument_types[entry.first]);
 	}
 
-	auto function_binder = input.NestedFunctionBinder();
-	auto bind_data = BindExportedAggregate(function_binder, function_name, argument_types, constant_parameters);
-	auto &aggr = bind_data->aggr;
-	if (!aggr.HasGetStateTypeCallback()) {
-		throw BinderException(
-		    "Aggregate function \"%s\" does not have a state type callback defined - cannot convert to its state",
-		    function_name);
+	auto bind_aggregate = [&]() {
+		auto function_binder = input.NestedFunctionBinder();
+		auto result = BindExportedAggregate(function_binder, function_name, argument_types, constant_parameters);
+		if (!result->aggr.HasGetStateTypeCallback()) {
+			throw BinderException(
+			    "Aggregate function \"%s\" does not have a state type callback defined - cannot convert to its state",
+			    function_name);
+		}
+		return result;
+	};
+	auto bind_data = bind_aggregate();
+	if (!recorded_parameters.empty()) {
+		// A signature that holds constants is the parameters of a state type, and is accepted only as such. The
+		// aggregate is bound above as the constant parameters bind it, with every constant cast to the type of its
+		// argument. A call hands the bind callback its constant before that cast, which is how a state type comes to
+		// hold a DECIMAL quantile parameter although the signature says DOUBLE. Only an argument that binding holds a
+		// constant for is bound again with the constant of the signature as it is, the way finalize and combine bind
+		// the constants of a state type. The second binding has to hold that constant again: the signature is then
+		// the parameters of the state type that is returned
+		auto layout = bind_data->aggr.GetStateType(bind_data->bind_data.get());
+		auto held_constant = [&](idx_t arg_idx) {
+			auto held_entry = layout.constant_parameters.find(arg_idx);
+			// a NULL is not held: EncodeStateParameters writes it as it writes an argument without a constant
+			if (held_entry == layout.constant_parameters.end() || held_entry->second.IsNull()) {
+				throw BinderException("to_aggregate_state: the state type of %s holds no constant for argument %llu, "
+				                      "a constant written by hand is bound with the constant parameters",
+				                      function_name, arg_idx + 1);
+			}
+			// as the state type holds it, see EncodeStateParameters and ParseStateParameters
+			return VariantValue::GetValue(held_entry->second.DefaultCastAs(LogicalType::VARIANT()));
+		};
+		for (auto &entry : recorded_parameters) {
+			held_constant(entry.first);
+			constant_parameters[entry.first] = entry.second;
+		}
+		bind_data = bind_aggregate();
+		layout = bind_data->aggr.GetStateType(bind_data->bind_data.get());
+		for (auto &entry : recorded_parameters) {
+			const auto held = held_constant(entry.first);
+			if (held.type() != entry.second.type() || !Value::NotDistinctFrom(held, entry.second)) {
+				throw BinderException("to_aggregate_state: the state type of %s holds the %s %s for argument %llu, "
+				                      "not the %s %s",
+				                      function_name, held.type().ToString(), held.ToString(), entry.first + 1,
+				                      entry.second.type().ToString(), entry.second.ToString());
+			}
+		}
 	}
+	auto &aggr = bind_data->aggr;
 
 	if (arguments.size() > 4) {
 		// an ordered aggregate state: the value is the buffer (LIST<buffered_struct>), the fifth argument the ORDER BY
@@ -917,15 +1020,38 @@ unique_ptr<ParsedExpression> ExportAggregateFunction::StateToSQL(const LogicalTy
 	vector<unique_ptr<ParsedExpression>> arguments;
 	arguments.push_back(std::move(value));
 	arguments.push_back(ConstantExpression::FromValue(name->second));
+	const QualifiedName list_value("system", "main", "list_value");
+	auto orders = info->properties.find("order_bys");
 	try {
-		arguments.push_back(ConstantExpression::FromValue(
-		    Value::LIST(has_any ? LogicalType::VARCHAR : LogicalType::TYPE(), std::move(signature))));
+		if (constants.empty()) {
+			arguments.push_back(ConstantExpression::FromValue(
+			    Value::LIST(has_any ? LogicalType::VARCHAR : LogicalType::TYPE(), std::move(signature))));
+			arguments.push_back(make_uniq<FunctionExpression>(list_value, std::move(constant_arguments)));
+		} else {
+			// a state type that records constants is written as it holds its parameters, in (type, value) pairs:
+			// to_aggregate_state binds the constants of such a signature as they are recorded, and casts the ones of
+			// its fourth argument to the types of the signature
+			vector<unique_ptr<ParsedExpression>> entries;
+			for (idx_t i = 0; i < signature.size(); i++) {
+				vector<FunctionArgument> entry;
+				entry.emplace_back(Identifier("type"), ConstantExpression::FromValue(signature[i]));
+				entry.emplace_back(Identifier("value"), std::move(constant_arguments[i]));
+				for (auto &child : entry) {
+					// the parser sets both the argument name and the alias, and the binders read the alias
+					child.GetExpressionMutable()->SetAlias(child.GetName());
+				}
+				entries.push_back(
+				    make_uniq<FunctionExpression>(QualifiedName("system", "main", "struct_pack"), std::move(entry)));
+			}
+			arguments.push_back(make_uniq<FunctionExpression>(list_value, std::move(entries)));
+			if (orders != info->properties.end()) {
+				// no constants beside the recorded ones
+				arguments.push_back(ConstantExpression::FromValue(Value()));
+			}
+		}
 	} catch (const NotImplementedException &) {
 		return nullptr;
 	}
-	arguments.push_back(
-	    make_uniq<FunctionExpression>(QualifiedName("system", "main", "list_value"), std::move(constant_arguments)));
-	auto orders = info->properties.find("order_bys");
 	if (orders != info->properties.end()) {
 		arguments.push_back(ConstantExpression::FromValue(orders->second));
 	}
