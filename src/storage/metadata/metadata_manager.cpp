@@ -111,6 +111,7 @@ MetadataHandle MetadataManager::AllocateOwnedHandle(block_id_t &owned_block) {
 		}
 		block.owned = false;
 		UpdateFreeSpace(block);
+		owned_block = INVALID_BLOCK;
 	}
 	guard.unlock();
 	owned_block = AllocateNewBlock(guard, MetadataPool::DEFAULT, true);
@@ -120,7 +121,10 @@ MetadataHandle MetadataManager::AllocateOwnedHandle(block_id_t &owned_block) {
 void MetadataManager::ReleaseOwnedBlock(block_id_t block_id) {
 	lock_guard<mutex> guard(block_lock);
 	auto entry = blocks.find(block_id);
-	D_ASSERT(entry != blocks.end() && entry->second.owned);
+	if (entry == blocks.end() || !entry->second.owned) {
+		// called from writer destructors, also while an exception unwinds
+		return;
+	}
 	entry->second.owned = false;
 	UpdateFreeSpace(entry->second);
 }
