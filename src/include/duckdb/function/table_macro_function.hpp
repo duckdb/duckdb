@@ -32,6 +32,10 @@ public:
 
 	void Serialize(Serializer &serializer) const override;
 	static unique_ptr<MacroFunction> Deserialize(Deserializer &deserializer);
+
+private:
+	bool UseLegacySerialization() const;
+	void LegacySerialize(Serializer &serializer) const;
 };
 
 } // namespace duckdb

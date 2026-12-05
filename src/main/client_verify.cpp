@@ -21,7 +21,6 @@
 #include "duckdb/parser/expression/parameter_expression.hpp"
 #include "duckdb/parser/expression/subquery_expression.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
-#include "duckdb/parser/sql_render_scope.hpp"
 #include "duckdb/parser/statement/execute_statement.hpp"
 #include "duckdb/parser/statement/merge_into_statement.hpp"
 #include "duckdb/parser/statement/prepare_statement.hpp"
@@ -153,12 +152,7 @@ void ClientContext::StatementVerification(ClientContextLock &lock, unique_ptr<SQ
 		// them a second time would corrupt any identifier that was quoted in the original statement
 		Parser parser(*this, IdentifierCaseMode::PRESERVE_CASE);
 		ErrorData error;
-		string sql;
-		{
-			SQLRenderScope scope(true);
-			sql = statement->ToString();
-		}
-		parser.ParseQuery(sql);
+		parser.ParseQuery(statement->ToString());
 		// FIXME: these properties don't round-trip in ToString(), so we overwrite them manually
 		if (statement->type == StatementType::UPDATE_STATEMENT) {
 			// re-apply `prioritize_table_when_binding` (which is normally set during transform)

@@ -29,6 +29,13 @@ SELECT * FROM query(getvariable('exported_view_query'))
 NULL
 
 statement ok
+CREATE VIEW expanded_quantifiers AS
+SELECT (COLUMNS(*) <> ALL([5])) AND true FROM (VALUES (5, 6)) t(i, j)
+
+statement ok
+CREATE VIEW expanded_quantifiers_dependent AS SELECT i, j FROM expanded_quantifiers
+
+statement ok
 EXPORT DATABASE '{TEST_DIR}/quantified_list_export'
 
 statement ok
@@ -36,6 +43,12 @@ DROP VIEW quantified_list_dependent
 
 statement ok
 DROP VIEW quantified_list
+
+statement ok
+DROP VIEW expanded_quantifiers_dependent
+
+statement ok
+DROP VIEW expanded_quantifiers
 
 statement ok
 IMPORT DATABASE '{TEST_DIR}/quantified_list_export'
@@ -49,3 +62,8 @@ query TTTI
 SELECT * FROM quantified_list_dependent
 ----
 NULL	true	false	0
+
+query TT
+SELECT * FROM expanded_quantifiers_dependent
+----
+false	true

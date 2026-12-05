@@ -13,6 +13,7 @@
 #include "duckdb/parser/statement/select_statement.hpp"
 
 namespace duckdb {
+class ComparisonExpression;
 
 //! Represents a subquery
 class SubqueryExpression : public ParsedExpression {
@@ -21,8 +22,8 @@ public:
 
 public:
 	SubqueryExpression();
-	//! Lower ARRAY(SELECT ...) to a scalar subquery that returns a list.
-	static unique_ptr<SubqueryExpression> FromArraySubquery(unique_ptr<SelectStatement> query);
+	//! Lower a list comparison to ANY(SELECT unnest(rhs)), consuming the comparison operands.
+	static unique_ptr<SubqueryExpression> FromQuantifiedList(ComparisonExpression &comparison, bool preserve_null);
 
 public:
 	const unique_ptr<SelectStatement> &Subquery() const {

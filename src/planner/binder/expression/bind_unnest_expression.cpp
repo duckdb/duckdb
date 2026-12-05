@@ -134,7 +134,7 @@ public:
 	      unnest_level(unnest_level), struct_handling(struct_handling), struct_error(std::move(struct_error)) {
 	}
 
-	BindResult Bind(FunctionExpression &function, idx_t depth, bool root_expression, bool quantified_list = false);
+	BindResult Bind(FunctionExpression &function, idx_t depth, bool root_expression);
 
 private:
 	ExpressionBinder &expression_binder;
@@ -146,7 +146,7 @@ private:
 	string struct_error;
 };
 
-BindResult UnnestBinder::Bind(FunctionExpression &function, idx_t depth, bool root_expression, bool quantified_list) {
+BindResult UnnestBinder::Bind(FunctionExpression &function, idx_t depth, bool root_expression) {
 	// bind the children of the function expression
 	if (depth > 0) {
 		return BindResult(BinderException(function, "UNNEST() for correlated expressions is not supported yet"));
@@ -219,7 +219,7 @@ BindResult UnnestBinder::Bind(FunctionExpression &function, idx_t depth, bool ro
 		return BindResult(std::move(error));
 	}
 	child = BoundCastExpression::AddArrayCastToList(context, std::move(child));
-	if (quantified_list) {
+	if (function.GetExpressionType() == ExpressionType::QUANTIFIED_LIST_UNNEST) {
 		child = PreserveQuantifiedNullList(context, std::move(child));
 	}
 	auto &child_type = child->GetReturnType();
@@ -354,7 +354,7 @@ BindResult SelectBinder::BindUnnest(FunctionExpression &function, idx_t depth, b
 	}
 	UnnestBinder unnest_binder(*this, binder, context, node.unnests.SelectList(), unnest_level,
 	                           StructUnnestHandling::ALLOW_ROOT, "UNNEST of struct cannot be used in GROUP BY clause");
-	return unnest_binder.Bind(function, depth, root_expression, quantified_list && root_expression);
+	return unnest_binder.Bind(function, depth, root_expression);
 }
 
 BindResult GroupBinder::BindUnnest(FunctionExpression &function, idx_t depth, bool root_expression) {

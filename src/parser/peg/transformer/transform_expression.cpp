@@ -492,10 +492,102 @@ PEGTransformerFactory::TransformParenthesisExpression(PEGTransformer &transforme
 	return make_uniq<FunctionExpression>("row", std::move(children));
 }
 
+void PEGTransformerFactory::RemoveOrderQualificationRecursive(unique_ptr<ParsedExpression> &root_expr) {
+	ParsedExpressionIterator::VisitExpressionMutable<ColumnRefExpression>(
+	    *root_expr, [&](ColumnRefExpression &col_ref) {
+		    auto &col_names = col_ref.ColumnNamesMutable();
+		    if (col_names.size() > 1) {
+			    col_names = vector<Identifier> {col_names.back()};
+		    }
+	    });
+}
+
 unique_ptr<ParsedExpression>
 PEGTransformerFactory::TransformArrayParensSelect(PEGTransformer &transformer,
                                                   unique_ptr<SelectStatement> select_statement_internal) {
-	return SubqueryExpression::FromArraySubquery(std::move(select_statement_internal));
+	auto subquery_expr = make_uniq<SubqueryExpression>();
+	subquery_expr->SubqueryMutable() = std::move(select_statement_internal);
+	// ARRAY expression
+	// wrap subquery into
+	// "SELECT CASE WHEN ARRAY_AGG(col) IS NULL THEN [] ELSE ARRAY_AGG(col) END FROM (...) tbl"
+	auto select_node = make_uniq<SelectNode>();
+	unique_ptr<ParsedExpression> array_agg_child;
+	optional_ptr<SelectNode> sub_select;
+	if (subquery_expr->Subquery()->node->type == QueryNodeType::SELECT_NODE) {
+		// easy case - subquery is a SELECT
+		sub_select = subquery_expr->Subquery()->node->Cast<SelectNode>();
+		if (sub_select->select_list.size() != 1) {
+			throw BinderException(*subquery_expr, "Subquery returns %zu columns - expected 1",
+			                      sub_select->select_list.size());
+		}
+		array_agg_child = make_uniq<PositionalReferenceExpression>(1ULL);
+	} else {
+		// subquery is not a SELECT but a UNION or CTE
+		// we can still support this but it is more challenging since we can't push columns for the ORDER BY
+		auto columns_star = make_uniq<StarExpression>();
+		columns_star->IsColumnsMutable() = true;
+		array_agg_child = std::move(columns_star);
+	}
+
+	// ARRAY_AGG(COLUMNS(*))
+	vector<unique_ptr<ParsedExpression>> children;
+	children.push_back(std::move(array_agg_child));
+	auto aggr = make_uniq<FunctionExpression>("array_agg", std::move(children));
+	// push ORDER BY modifiers into the array_agg
+	for (auto &modifier : subquery_expr->SubqueryMutable()->node->modifiers) {
+		if (modifier->type == ResultModifierType::ORDER_MODIFIER) {
+			aggr->OrderByMutable() = unique_ptr_cast<ResultModifier, OrderModifier>(modifier->Copy());
+			break;
+		}
+	}
+	// transform constants (e.g. ORDER BY 1) into positional references (ORDER BY #1)
+	idx_t array_idx = 0;
+	if (aggr->OrderBy()) {
+		for (auto &order : aggr->OrderByMutable()->orders) {
+			if (order.expression->GetExpressionType() == ExpressionType::VALUE_CONSTANT) {
+				auto &constant_expr = order.expression->Cast<ConstantExpression>();
+				int64_t order_index;
+				if (constant_expr.GetLiteral().TryGetInt64(order_index)) {
+					idx_t positional_index = order_index < 0 ? NumericLimits<idx_t>::Maximum() : idx_t(order_index);
+					order.expression = make_uniq<PositionalReferenceExpression>(positional_index);
+				}
+			} else if (sub_select) {
+				// if we have a SELECT we can push the ORDER BY clause into the SELECT list and reference it
+				auto alias = "__array_internal_idx_" + to_string(++array_idx);
+				order.expression->SetAlias(Identifier(alias));
+				sub_select->select_list.push_back(std::move(order.expression));
+				order.expression = make_uniq<ColumnRefExpression>(Identifier(alias));
+			} else {
+				// otherwise we remove order qualifications
+				RemoveOrderQualificationRecursive(order.expression);
+			}
+		}
+	}
+	// ARRAY_AGG(COLUMNS(*)) IS NULL
+	auto agg_is_null = make_uniq<OperatorExpression>(ExpressionType::OPERATOR_IS_NULL, aggr->Copy());
+	// empty list
+	vector<unique_ptr<ParsedExpression>> list_children;
+	auto empty_list = make_uniq<FunctionExpression>("list_value", std::move(list_children));
+	// CASE
+	auto case_expr = make_uniq<CaseExpression>();
+	CaseCheck check;
+	check.when_expr = std::move(agg_is_null);
+	check.then_expr = std::move(empty_list);
+	case_expr->CaseChecksMutable().push_back(std::move(check));
+	case_expr->ElseMutable() = std::move(aggr);
+
+	select_node->select_list.push_back(std::move(case_expr));
+
+	// FROM (...) tbl
+	auto child_subquery = make_uniq<SubqueryRef>(std::move(subquery_expr->SubqueryMutable()));
+	select_node->from_table = std::move(child_subquery);
+
+	auto new_subquery = make_uniq<SelectStatement>();
+	new_subquery->node = std::move(select_node);
+	subquery_expr->SubqueryMutable() = std::move(new_subquery);
+
+	subquery_expr->GetSubqueryTypeMutable() = SubqueryType::SCALAR;
+	return std::move(subquery_expr);
 }
 
 unique_ptr<ParsedExpression>
@@ -1314,8 +1406,8 @@ PEGTransformerFactory::TransformInfixOtherOperatorExpression(PEGTransformer &tra
 			// Map operator string to ExpressionType (INVALID if not a comparison operator)
 			auto expression_type = OperatorToExpressionType(op_string);
 
-			auto subquery_expr = make_uniq<SubqueryExpression>();
 			if (other_operator_expr.is_subquery) {
+				auto subquery_expr = make_uniq<SubqueryExpression>();
 				if (expression_type == ExpressionType::INVALID) {
 					throw ParserException("ANY and ALL operators require one of =,<>,>,<,>=,<= comparisons!");
 				}
@@ -1343,32 +1435,17 @@ PEGTransformerFactory::TransformInfixOtherOperatorExpression(PEGTransformer &tra
 					                                regex_negated, regex_case_insensitive, is_any);
 					continue;
 				}
-				// left=ANY(right)
-				// we turn this into left=ANY((SELECT UNNEST(right)))
 				if (expression_type == ExpressionType::INVALID) {
 					throw ParserException("Unsupported comparison \"%s\" for ANY/ALL subquery", op_string);
 				}
-				auto select_statement = make_uniq<SelectStatement>();
-				auto select_node = make_uniq<SelectNode>();
-				vector<unique_ptr<ParsedExpression>> children;
-				children.push_back(std::move(right_expr));
-
-				select_node->select_list.push_back(make_uniq<FunctionExpression>("UNNEST", std::move(children)));
-				select_node->from_table = EmptyTableRef::ForQuantifiedComparison();
-				select_statement->node = std::move(select_node);
-				subquery_expr->SubqueryMutable() = std::move(select_statement);
-				subquery_expr->GetSubqueryTypeMutable() = SubqueryType::ANY;
-				subquery_expr->GetChildMutable() = std::move(expr);
-				subquery_expr->GetComparisonTypeMutable() = expression_type;
+				auto comparison = make_uniq<ComparisonExpression>(is_any ? expression_type
+				                                                         : NegateComparisonExpression(expression_type),
+				                                                  std::move(expr), std::move(right_expr));
+				auto quantified = make_uniq<OperatorExpression>(ExpressionType::LIST_QUANTIFIER, std::move(comparison));
 				if (!is_any) {
-					// ALL sublink is equivalent to NOT(ANY) with inverted comparison
-					// e.g. [= ALL()] is equivalent to [NOT(<> ANY())]
-					// first invert the comparison type
-					subquery_expr->GetComparisonTypeMutable() =
-					    NegateComparisonExpression(subquery_expr->GetComparisonType());
-					return make_uniq<OperatorExpression>(ExpressionType::OPERATOR_NOT, std::move(subquery_expr));
+					return make_uniq<OperatorExpression>(ExpressionType::OPERATOR_NOT, std::move(quantified));
 				}
-				return std::move(subquery_expr);
+				return std::move(quantified);
 			}
 		} else {
 			auto other_operator = std::move(other_operator_expr.op.name);

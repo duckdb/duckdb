@@ -5,8 +5,21 @@
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
 #include "duckdb/parser/statement/create_statement.hpp"
+#include "duckdb/common/serializer/serializer.hpp"
+#include "duckdb/parser/query_node/select_node.hpp"
 
 namespace duckdb {
+
+vector<Identifier> CreateViewInfo::AliasesForSerialization(Serializer &serializer) const {
+	if (serializer.GetOptions().storage_compatibility.CanPersistListQuantifier() || !query ||
+	    aliases.size() >= names.size() || !SelectNode::HasListQuantifier(*query->node, true)) {
+		return aliases;
+	}
+	// Older readers bind the portable projection, whose inferred names may differ.
+	auto stored_aliases = aliases;
+	stored_aliases.insert(stored_aliases.end(), names.begin() + aliases.size(), names.end());
+	return stored_aliases;
+}
 
 CreateViewInfo::CreateViewInfo() : CreateInfo(CatalogType::VIEW_ENTRY, Identifier::InvalidSchema()) {
 }
@@ -32,7 +45,7 @@ string CreateViewInfo::ToString() const {
 		result += " WITH (DEFER_BINDING)";
 	}
 	result += " AS ";
-	result += query->ToSQL();
+	result += query->ToString();
 	result += ";";
 	return result;
 }

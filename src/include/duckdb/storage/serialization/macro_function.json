@@ -64,6 +64,7 @@
     "includes": [
       "duckdb/function/table_macro_function.hpp"
     ],
+    "use_legacy_serialization": "v2.1.0",
     "members": [
       {
         "id": 200,

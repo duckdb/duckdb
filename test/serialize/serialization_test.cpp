@@ -5,14 +5,34 @@
 #include "duckdb/common/serializer/binary_serializer.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/function/table_macro_function.hpp"
 #include "duckdb/main/secret/secret.hpp"
 #include "duckdb/main/secret/secret_manager.hpp"
 #include "duckdb/parser/parser.hpp"
+#include "duckdb/parser/parsed_data/create_macro_info.hpp"
+#include "duckdb/parser/statement/create_statement.hpp"
 #include "duckdb/storage/data_pointer.hpp"
 #include "duckdb/storage/storage_info.hpp"
 #include "duckdb/parser/constraints/unique_constraint.hpp"
 
 namespace duckdb {
+
+TEST_CASE("Table macro names in v2.0 storage", "[serialization]") {
+	auto parser = Parser::GetBuiltinParser();
+	parser.ParseQuery("CREATE MACRO m(lhs, xs) AS TABLE SELECT lhs = ANY(xs)");
+	auto &create = parser.statements[0]->Cast<CreateStatement>().info->Cast<CreateMacroInfo>();
+	auto &macro = *create.macros[0];
+
+	MemoryStream stream;
+	SerializationOptions options;
+	options.storage_compatibility = StorageCompatibility::FromString("v2.0.0");
+	BinarySerializer::Serialize(macro, stream, options);
+	MemoryStream input(stream.GetData(), stream.GetPosition());
+	auto copy = BinaryDeserializer::Deserialize<MacroFunction>(input);
+
+	// The released reader substitutes the arguments before deriving the projection name.
+	REQUIRE(copy->Cast<TableMacroFunction>().query_node->ToString() == "SELECT (lhs = ANY(SELECT unnest(xs)))");
+}
 
 struct Bar {
 	uint32_t b;

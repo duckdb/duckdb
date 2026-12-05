@@ -80,3 +80,178 @@ query T
 SELECT * FROM query(json_deserialize_sql(getvariable('edited_quantifier_ast')))
 ----
 false
+
+# Only the explicit subquery owns a SELECT tree. The list predicate owns its two operands.
+statement ok
+SET storage_compatibility_version='v2.1.0'
+
+query TTTT
+WITH tree AS (
+    SELECT json_serialize_sql('SELECT x = ANY(xs), x = ANY(SELECT unnest(xs))') AS ast
+)
+SELECT ast->>'$.statements[0].node.select_list[0].type',
+       ast->>'$.statements[0].node.select_list[0].children[0].left.column_names[0]',
+       ast->>'$.statements[0].node.select_list[0].children[0].right.column_names[0]',
+       ast->>'$.statements[0].node.select_list[1].subquery_type'
+FROM tree
+----
+LIST_QUANTIFIER	x	xs	ANY
+
+query T
+SELECT column_name FROM (DESCRIBE SELECT * FROM query(json_deserialize_sql(json_serialize_sql(
+    'SELECT greatest(*COLUMNS(*)) = ANY([5]) FROM (VALUES (5, 6)) t(i, j)'))))
+----
+(greatest(t.i, t.j) = ANY(SELECT unnest(list_value(5))))
+
+query TT
+SELECT match_i, match_j FROM query(json_deserialize_sql(json_serialize_sql(
+    'SELECT COLUMNS(''(i|j)'') = ANY([5]) AS "match_\1" FROM (VALUES (5, 6)) t(i, j)')))
+----
+true	false
+
+# An explicitly requested older JSON format must be executable with its original expression types.
+statement ok
+SET storage_compatibility_version='v2.0.0'
+
+statement ok
+CREATE SEQUENCE quantified_case_seq
+
+query ITT
+SELECT * FROM json_execute_serialized_sql(json_serialize_sql(
+    'SELECT CASE nextval(''quantified_case_seq'') WHEN -1, -2 THEN 0 ELSE 42 END AS v,
+        COLUMNS(*) = ANY([5]) FROM (VALUES (5, 6)) t(i, j)'))
+----
+42	true	false
+
+query I
+SELECT currval('quantified_case_seq')
+----
+2
+
+query TT
+SELECT i, j FROM json_execute_serialized_sql(json_serialize_sql(
+    'SELECT COLUMNS(*) = ANY([5]) FROM (VALUES (5, 6)) t(i, j)'))
+----
+true	false
+
+statement ok
+SET VARIABLE unpacked_quantifier = json_serialize_sql(
+    'SELECT greatest(*COLUMNS(*)) = ANY([5]) FROM (VALUES (5, 6)) t(i, j)')
+
+query T
+SELECT column_name FROM (DESCRIBE SELECT * FROM query(json_deserialize_sql(getvariable('unpacked_quantifier'))))
+----
+(greatest(t.i, t.j) = ANY(SELECT unnest(list_value(5))))
+
+query T
+SELECT column_name FROM (DESCRIBE SELECT * FROM json_execute_serialized_sql(getvariable('unpacked_quantifier')))
+----
+(greatest(t.i, t.j) = ANY(SELECT unnest(list_value(5))))
+
+# Reordering an object's keys preserves the inferred name.
+statement ok
+SET VARIABLE reordered_quantifier_node = (
+    SELECT json_group_object(key, value)
+    FROM (SELECT key, value FROM json_each(getvariable('unpacked_quantifier')->'$.statements[0].node') ORDER BY key)
+)
+
+statement ok
+SET VARIABLE reordered_quantifier = (
+    SELECT json_object('error', false, 'statements', json_array(json_group_object(
+        key, CASE WHEN key = 'node' THEN getvariable('reordered_quantifier_node') ELSE value END)))
+    FROM json_each(getvariable('unpacked_quantifier')->'$.statements[0]')
+)
+
+query T
+SELECT column_name FROM (DESCRIBE SELECT * FROM json_execute_serialized_sql(getvariable('reordered_quantifier')))
+----
+(greatest(t.i, t.j) = ANY(SELECT unnest(list_value(5))))
+
+# A stale companion must leave the edited portable comparison in effect.
+statement ok
+SET VARIABLE edited_portable_quantifier = replace(getvariable('unpacked_quantifier')::VARCHAR,
+    '"comparison_type":"COMPARE_EQUAL"', '"comparison_type":"COMPARE_NOTEQUAL"')::JSON
+
+query T
+SELECT * FROM json_execute_serialized_sql(getvariable('edited_portable_quantifier'))
+----
+true
+
+query T
+SELECT * FROM query(json_deserialize_sql(getvariable('edited_portable_quantifier')))
+----
+true
+
+# A conflicting typed comparison must leave the portable comparison in effect.
+statement ok
+SET VARIABLE edited_companion_quantifier = replace(getvariable('unpacked_quantifier')::VARCHAR,
+    '"type":"COMPARE_EQUAL"', '"type":"COMPARE_NOTEQUAL"')::JSON
+
+query T
+SELECT getvariable('edited_companion_quantifier')::VARCHAR <> getvariable('unpacked_quantifier')::VARCHAR
+----
+true
+
+query T
+SELECT * FROM json_execute_serialized_sql(getvariable('edited_companion_quantifier'))
+----
+false
+
+query T
+SELECT * FROM query(json_deserialize_sql(getvariable('edited_companion_quantifier')))
+----
+false
+
+# A malformed optional definition leaves the valid portable statement readable.
+query T
+SELECT * FROM json_execute_serialized_sql(replace(getvariable('unpacked_quantifier')::VARCHAR,
+    '"type":"LIST_QUANTIFIER"', '"type":"INVALID_LIST_QUANTIFIER"')::JSON)
+----
+false
+
+# EXCLUDE and REPLACE store unordered modifiers. Their iteration order can change during decoding.
+query T
+SELECT column_name FROM (DESCRIBE SELECT * FROM json_execute_serialized_sql(json_serialize_sql(
+    'SELECT greatest(*COLUMNS(* EXCLUDE(a,b,c)))=ANY([5]) FROM (VALUES (0,0,0,5,6)) t(a,b,c,i,j)')))
+----
+(greatest(t.i, t.j) = ANY(SELECT unnest(list_value(5))))
+
+query T
+SELECT column_name FROM (DESCRIBE SELECT * FROM query(json_deserialize_sql(json_serialize_sql(
+    'SELECT COLUMNS(* REPLACE (i+1 AS i,j+1 AS j))=ANY([5]) FROM (VALUES (4,6)) t(i,j)'))))
+----
+((i + 1) = ANY(SELECT unnest(list_value(5))))
+((j + 1) = ANY(SELECT unnest(list_value(5))))
+
+statement ok
+SET VARIABLE old_list = json_serialize_sql('SELECT 5 = ANY(NULL::BIGINT[])')
+
+query T
+SELECT getvariable('old_list')->>'$.statements[0].node.select_list[0].type'
+----
+SUBQUERY
+
+query T
+SELECT * FROM json_execute_serialized_sql(getvariable('old_list'))
+----
+NULL
+
+statement ok
+SET VARIABLE portable_quantifier_parameters = json_deserialize_sql(json_serialize_sql(
+    'SELECT greatest(*COLUMNS(*))=ANY([$a, $b, $c]) FROM (VALUES (5,6)) t(i,j)'))
+
+statement ok
+RESET storage_compatibility_version
+
+query T
+SELECT getvariable('portable_quantifier_parameters') = json_deserialize_sql(json_serialize_sql(
+    'SELECT greatest(*COLUMNS(*))=ANY([$a, $b, $c]) FROM (VALUES (5,6)) t(i,j)'))
+----
+true
+
+# Quantified comparison syntax supports the six ordinary comparison operators.
+statement error
+SELECT json_deserialize_sql(replace(
+    json_serialize_sql('SELECT 5 = ANY([5])')::VARCHAR, 'COMPARE_EQUAL', 'COMPARE_DISTINCT_FROM')::JSON)
+----
+unsupported quantified comparison

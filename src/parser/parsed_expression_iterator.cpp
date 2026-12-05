@@ -18,6 +18,24 @@
 
 namespace duckdb {
 
+ConstChildrenView ParsedExpressionIterator::ChildrenInScope(const ParsedExpression &expr) {
+	if (expr.GetExpressionType() != ExpressionType::LIST_QUANTIFIER) {
+		return expr.Children();
+	}
+	ConstChildrenView children;
+	children.Append(expr.Cast<OperatorExpression>().GetQuantifiedComparison().Left());
+	return children;
+}
+
+ChildrenView ParsedExpressionIterator::ChildrenInScopeMutable(ParsedExpression &expr) {
+	if (expr.GetExpressionType() != ExpressionType::LIST_QUANTIFIER) {
+		return expr.ChildrenMutable();
+	}
+	ChildrenView children;
+	children.Append(expr.Cast<OperatorExpression>().GetQuantifiedComparisonMutable().LeftMutable());
+	return children;
+}
+
 void ParsedExpressionIterator::EnumerateChildren(const ParsedExpression &expression,
                                                  const std::function<void(const ParsedExpression &child)> &callback) {
 	for (const auto &child : expression.Children()) {

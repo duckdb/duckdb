@@ -64,19 +64,23 @@ static void ConstructPivots(PivotRef &ref, vector<PivotValueElement> &pivot_valu
 	}
 }
 
-static void ExtractPivotExpressions(ParsedExpression &root_expr, identifier_set_t &handled_columns,
+static void ExtractPivotExpressions(const ParsedExpression &expr, identifier_set_t &handled_columns,
                                     optional_ptr<DummyBinding> macro_binding) {
-	ParsedExpressionIterator::VisitExpression<ColumnRefExpression>(
-	    root_expr, [&](const ColumnRefExpression &child_colref) {
-		    if (child_colref.IsQualified()) {
-			    if (child_colref.ColumnNames()[0].StartsWith(DummyBinding::DUMMY_NAME) && macro_binding &&
-			        macro_binding->HasMatchingBinding(Identifier(child_colref.GetColumnName()))) {
-				    throw ParameterNotResolvedException();
-			    }
-			    throw BinderException(child_colref, "PIVOT expression cannot contain qualified columns");
-		    }
-		    handled_columns.insert(child_colref.GetColumnName());
-	    });
+	if (expr.GetExpressionClass() == ExpressionClass::COLUMN_REF) {
+		auto &colref = expr.Cast<ColumnRefExpression>();
+		if (colref.IsQualified()) {
+			if (colref.ColumnNames()[0].StartsWith(DummyBinding::DUMMY_NAME) && macro_binding &&
+			    macro_binding->HasMatchingBinding(colref.GetColumnName())) {
+				throw ParameterNotResolvedException();
+			}
+			throw BinderException(colref, "PIVOT expression cannot contain qualified columns");
+		}
+		handled_columns.insert(colref.GetColumnName());
+		return;
+	}
+	for (auto &child : ParsedExpressionIterator::ChildrenInScope(expr)) {
+		ExtractPivotExpressions(child, handled_columns, macro_binding);
+	}
 }
 
 struct ExtractPivotAggregateOperator {
@@ -849,7 +853,8 @@ void Binder::ExtractUnpivotColumnName(ParsedExpression &expr, vector<Identifier>
 		result.push_back(colref.GetColumnName());
 		return;
 	}
-	if (expr.GetExpressionType() == ExpressionType::SUBQUERY) {
+	if (expr.GetExpressionType() == ExpressionType::SUBQUERY ||
+	    expr.GetExpressionType() == ExpressionType::LIST_QUANTIFIER) {
 		throw BinderException(expr, "UNPIVOT list cannot contain subqueries");
 	}
 	ParsedExpressionIterator::EnumerateChildren(

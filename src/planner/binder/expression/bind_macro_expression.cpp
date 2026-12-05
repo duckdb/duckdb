@@ -123,8 +123,9 @@ void ExpressionBinder::FindAggregateExprs(ParsedExpression &expr, vector<referen
 		}
 	}
 
-	ParsedExpressionIterator::EnumerateChildren(expr,
-	                                            [&](ParsedExpression &child) { FindAggregateExprs(child, exprs); });
+	for (auto &child : ParsedExpressionIterator::ChildrenInScopeMutable(expr)) {
+		FindAggregateExprs(*child, exprs);
+	}
 }
 
 static bool ApplyWindowToMacroAggregate(unique_ptr<ParsedExpression> &expr, FunctionExpression &agg_fn_expr,

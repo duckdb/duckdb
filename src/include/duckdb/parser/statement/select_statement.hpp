@@ -37,9 +37,6 @@ public:
 	//! Convert the SELECT statement to a string
 
 	DUCKDB_API string ToString() const override;
-	//! Render SQL intended to be parsed again.
-	DUCKDB_API string ToSQL() const;
-	static bool IsRenderingSQL();
 	//! Create a copy of this SelectStatement
 	DUCKDB_API unique_ptr<SQLStatement> Copy() const override;
 	//! Whether or not the statements are equivalent

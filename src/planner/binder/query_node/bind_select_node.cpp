@@ -19,7 +19,6 @@
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/parser/tableref/basetableref.hpp"
-#include "duckdb/parser/tableref/emptytableref.hpp"
 #include "duckdb/parser/tableref/joinref.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
@@ -443,9 +442,8 @@ BoundStatement Binder::BindNode(SelectNode &statement) {
 
 	// first bind the FROM table statement
 	auto from = std::move(statement.from_table);
-	const auto quantified_list = EmptyTableRef::IsQuantifiedComparison(*from);
 	auto from_table = Bind(*from);
-	return BindSelectNode(statement, std::move(from_table), quantified_list);
+	return BindSelectNode(statement, std::move(from_table));
 }
 
 void Binder::BindWhereStarExpression(unique_ptr<ParsedExpression> &expr) {
@@ -492,8 +490,9 @@ void Binder::NormalizeFilterStarExpression(ParsedExpression &expr) {
 		}
 	}
 
-	ParsedExpressionIterator::EnumerateChildren(expr,
-	                                            [&](ParsedExpression &child) { NormalizeFilterStarExpression(child); });
+	for (auto &child : ParsedExpressionIterator::ChildrenInScopeMutable(expr)) {
+		NormalizeFilterStarExpression(*child);
+	}
 }
 
 void Binder::NormalizeFilterStarExpressions(SelectNode &statement) {
@@ -531,13 +530,11 @@ void Binder::NormalizeFilterStarExpressions(SelectNode &statement) {
 }
 
 Identifier Binder::GetExpressionName(const ParsedExpression &expr) {
-	if (!expr.GetAlias().empty()) {
-		return expr.GetAlias();
-	}
-	return expr.GetName();
+	auto alias = SelectNode::ProjectionAlias(expr);
+	return alias.empty() ? expr.GetName() : alias;
 }
 
-BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from_table, bool quantified_list) {
+BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from_table) {
 	D_ASSERT(from_table.plan);
 	D_ASSERT(!statement.from_table);
 	auto result_ptr = make_uniq<BoundSelectNode>();
@@ -698,7 +695,7 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 	}
 
 	// after that, we bind to the SELECT list
-	SelectBinder select_binder(*this, context, result, quantified_list);
+	SelectBinder select_binder(*this, context, result);
 
 	// if we expand select-list expressions, e.g., via UNNEST, then we need to possibly
 	// adjust the column index of the already bound ORDER BY modifiers, and not only set their types

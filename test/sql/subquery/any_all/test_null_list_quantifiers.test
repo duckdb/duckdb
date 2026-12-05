@@ -100,3 +100,49 @@ query I
 SELECT currval('list_quantifier_calls')
 ----
 1
+
+statement ok
+CREATE TABLE quantified_insert(i INTEGER PRIMARY KEY, b BOOLEAN)
+
+statement error
+INSERT INTO quantified_insert VALUES (5, true) RETURNING i = ANY([5])
+----
+SUBQUERY is not supported in returning statements
+
+statement error
+INSERT INTO quantified_insert VALUES (5, true) ON CONFLICT DO UPDATE SET b = 5 = ANY([5])
+----
+DO UPDATE SET clause cannot contain a subquery
+
+# The window on the list side belongs to the generated subquery.
+query II
+SELECT i, i = ANY([row_number() OVER ()])
+FROM range(3) r(i) GROUP BY ALL ORDER BY i
+----
+0	false
+1	true
+2	false
+
+statement ok
+CREATE MACRO list_with_aggregate(x) AS 1 = ANY([sum(x)])
+
+statement error
+SELECT list_with_aggregate(i) OVER () FROM range(3) t(i)
+----
+Window function macro bodies must contain exactly one aggregate function
+
+query II
+SELECT COLUMNS(*) = ANY([5]) FROM (VALUES (5, 6)) t(i, j)
+----
+true	false
+
+statement error
+SELECT COLUMNS(*) = ANY([COLUMNS(*)]) FROM (VALUES (5, 6)) t(i, j)
+----
+* expression without FROM clause!
+
+# An unpacked function argument on the left is expanded in the surrounding SELECT.
+query T
+SELECT greatest(*COLUMNS(*)) = ANY([5]) FROM (VALUES (5, 6)) t(i, j)
+----
+false

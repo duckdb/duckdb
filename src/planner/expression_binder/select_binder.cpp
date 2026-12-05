@@ -4,8 +4,8 @@
 
 namespace duckdb {
 
-SelectBinder::SelectBinder(Binder &binder, ClientContext &context, BoundSelectNode &node, bool quantified_list)
-    : BaseSelectBinder(binder, context, node), quantified_list(quantified_list) {
+SelectBinder::SelectBinder(Binder &binder, ClientContext &context, BoundSelectNode &node)
+    : BaseSelectBinder(binder, context, node) {
 }
 
 bool SelectBinder::TryResolveAliasReference(ColumnRefExpression &colref, idx_t depth, bool root_expression,

@@ -9,6 +9,30 @@ statement ok
 CREATE VIEW quantifier_db.null_list AS
 SELECT 5 = ANY(NULL::BIGINT[]) AS list_any, 5 = ANY(SELECT unnest(NULL::BIGINT[])) AS subquery_any
 
+# Both UNION arms must still publish the same name when an older format stores the list predicate.
+statement ok
+CREATE VIEW quantifier_db.compound AS
+SELECT (5 <> ALL(NULL::BIGINT[])) AND true
+UNION ALL BY NAME
+SELECT true AS "((NOT (5 = ANY(SELECT unnest(CAST(NULL AS BIGINT[]))))) AND true)"
+
+statement ok
+CREATE VIEW quantifier_db.dependent AS
+SELECT "((NOT (5 = ANY(SELECT unnest(CAST(NULL AS BIGINT[]))))) AND true)" AS result
+FROM quantifier_db.compound
+
+statement ok
+CREATE MACRO quantifier_db.list_any(xs) AS 5 = ANY(xs)
+
+statement ok
+CREATE VIEW quantifier_db.correlated AS
+SELECT i, quantifier_db.list_any(v) AS answer
+FROM (VALUES (1, NULL::INTEGER[2]), (2, [5, NULL]::INTEGER[2])) quantifier_input(i, v)
+
+statement ok
+CREATE VIEW quantifier_db.struct_input AS
+SELECT (5, 6) = ANY({'__seen': 5, 'v': 6}) AS answer
+
 statement ok
 CHECKPOINT quantifier_db
 
@@ -22,3 +46,25 @@ query TT
 SELECT * FROM quantifier_db.null_list
 ----
 NULL	false
+
+query T
+SELECT column_name FROM (DESCRIBE quantifier_db.compound)
+----
+((NOT (5 = ANY(SELECT unnest(CAST(NULL AS BIGINT[]))))) AND true)
+
+query T
+SELECT result FROM quantifier_db.dependent ORDER BY result NULLS LAST
+----
+true
+NULL
+
+query IT
+SELECT * FROM quantifier_db.correlated ORDER BY i
+----
+1	NULL
+2	true
+
+query T
+SELECT * FROM quantifier_db.struct_input
+----
+true

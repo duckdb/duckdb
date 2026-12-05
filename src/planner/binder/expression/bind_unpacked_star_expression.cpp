@@ -117,7 +117,9 @@ void Binder::ReplaceUnpackedStarExpression(unique_ptr<ParsedExpression> &expr, e
 		if (StarExpression::IsColumnsUnpacked(*expr)) {
 			throw BinderException("*COLUMNS() can not be used in this place");
 		}
-		ReplaceInOperator(expr, star_list, star, regex);
+		if (expr->GetExpressionType() != ExpressionType::LIST_QUANTIFIER) {
+			ReplaceInOperator(expr, star_list, star, regex);
+		}
 		break;
 	}
 	default: {
@@ -126,9 +128,9 @@ void Binder::ReplaceUnpackedStarExpression(unique_ptr<ParsedExpression> &expr, e
 	}
 
 	// Visit the children of this expression, collecting the unpacked expressions
-	ParsedExpressionIterator::EnumerateChildren(*expr, [&](unique_ptr<ParsedExpression> &child_expr) {
+	for (auto &child_expr : ParsedExpressionIterator::ChildrenInScopeMutable(*expr)) {
 		ReplaceUnpackedStarExpression(child_expr, star_list, star, regex);
-	});
+	}
 }
 
 } // namespace duckdb
