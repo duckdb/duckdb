@@ -12,6 +12,8 @@
 #include "duckdb/execution/operator/csv_scanner/csv_file_handle.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_reader_options.hpp"
 
+#include "duckdb/common/multi_file/pending_input.hpp"
+
 namespace duckdb {
 class CSVBuffer;
 class CSVStateMachine;
@@ -42,7 +44,30 @@ public:
 	virtual shared_ptr<CSVBufferHandle> GetBuffer(const idx_t buffer_idx) = 0;
 	//! Pins and returns the buffer if that requires no I/O, otherwise only reports the buffer's residency
 	virtual CSVBufferResidency GetBufferResidency(const idx_t buffer_idx, shared_ptr<CSVBufferHandle> &handle) = 0;
-	virtual void ResetBuffer(const idx_t buffer_idx) = 0;
+	//! Called when a scanner no longer needs a buffer. scan_generation is the scan the scanner belongs to
+	virtual void ResetBuffer(const idx_t buffer_idx, const idx_t scan_generation) = 0;
+	//! For a file that is read front to back: whether this buffer was read, and if so its size and whether the file
+	//! ends with it. Does not pin the buffer and does not read the file. Every buffer of another file counts as read,
+	//! its scanners load it
+	virtual bool TryGetBufferInfo(const idx_t buffer_idx, idx_t &actual_size, bool &is_last_buffer) {
+		return false;
+	}
+	//! Whether GetBuffer returns this buffer without reading the file up to it first. Only a file that is read front
+	//! to back has buffers that are not
+	virtual bool IsBufferAvailable(const idx_t buffer_idx) {
+		return true;
+	}
+	//! Reads this buffer of a file that is read front to back when it is the one behind the buffers read so far,
+	//! without holding the lock of the buffer manager while it does. Does nothing when the buffer was read
+	//! meanwhile, or when scan_generation is not the scan that was started last. Returns false when another thread
+	//! is reading the file at the moment
+	virtual bool ReadAhead(const idx_t buffer_idx, const idx_t scan_generation) {
+		return true;
+	}
+	//! Tells the listener whenever a buffer of a file that is read front to back was read, whoever asked for it,
+	//! until the next scan of the file starts
+	virtual void SetReadListener(const weak_ptr<InputListener> &listener) {
+	}
 	//! If this buffer manager is done. In the context of a buffer manager it means that it read all buffers at least
 	//! once.
 	virtual bool Done() const = 0;
@@ -68,11 +93,20 @@ public:
 
 	bool IsBlockUnloaded(idx_t block_idx);
 
+	//! Starts a scan of the file and tells the buffer manager how the file is scanned. A buffer manager that is kept
+	//! in bind data is scanned once per execution, and the scanners of the earlier scan can still be alive
+	virtual void StartScan(bool per_file_single_threaded);
+	//! The scan that was started last
+	idx_t ScanGeneration() const;
+
 	ClientContext &context;
 	bool sniffing = false;
-	const bool per_file_single_threaded;
 
 protected:
+	//! Whether one thread reads the whole file
+	bool per_file_single_threaded;
+	//! Counts the scans of the file
+	idx_t scan_generation = 0;
 	//! The file this Buffer Manager refers to
 	const OpenFileInfo file;
 	//! The cached buffers

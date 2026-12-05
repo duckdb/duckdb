@@ -17,14 +17,17 @@ namespace duckdb {
 
 struct CSVBufferUsage {
 	CSVBufferUsage(CSVBufferManager &buffer_manager_p, idx_t buffer_idx_p)
-	    : buffer_manager(buffer_manager_p), buffer_idx(buffer_idx_p) {
+	    : buffer_manager(buffer_manager_p), buffer_idx(buffer_idx_p),
+	      scan_generation(buffer_manager_p.ScanGeneration()) {
 
-	                                        };
+	      };
 	~CSVBufferUsage() {
-		buffer_manager.ResetBuffer(buffer_idx);
+		buffer_manager.ResetBuffer(buffer_idx, scan_generation);
 	}
 	CSVBufferManager &buffer_manager;
 	idx_t buffer_idx;
+	//! The scan of the file this usage belongs to
+	idx_t scan_generation;
 };
 
 //! Keeps track of start and end of line positions in regard to the CSV file
@@ -34,10 +37,43 @@ public:
 	LinePosition begin;
 	LinePosition end;
 	static void SanitizeError(string &value);
-	//! Reconstructs the current line to be used in error messages
+	//! The number of bytes of the line break this line starts at, which ended the row before it: 0, 1 or 2 (\r\n)
 	template <class T>
-	string ReconstructCurrentLine(bool &first_char_nl, T &buffer_handles, bool reconstruct_line) const {
-		if (!reconstruct_line || begin == end) {
+	idx_t LeadingLineBreakSize(T &buffer_handles) const {
+		auto entry = buffer_handles.find(begin.buffer_idx);
+		if (entry == buffer_handles.end() || begin.buffer_pos >= entry->second->actual_size) {
+			return 0;
+		}
+		const auto first_char = entry->second->Ptr()[begin.buffer_pos];
+		if (first_char == '\n') {
+			return 1;
+		}
+		if (first_char != '\r') {
+			return 0;
+		}
+		char second_char = '\0';
+		if (begin.buffer_pos + 1 < entry->second->actual_size) {
+			second_char = entry->second->Ptr()[begin.buffer_pos + 1];
+		} else {
+			auto next_entry = buffer_handles.find(begin.buffer_idx + 1);
+			if (next_entry != buffer_handles.end() && next_entry->second->actual_size > 0) {
+				second_char = next_entry->second->Ptr()[0];
+			}
+		}
+		return second_char == '\n' ? 2 : 1;
+	}
+
+	//! Reconstructs the current line to be used in error messages. The line is shown and its position reported
+	//! from behind the line break it starts at, whose size is returned in line_break_size
+	template <class T>
+	string ReconstructCurrentLine(idx_t &line_break_size, T &buffer_handles, bool reconstruct_line) const {
+		if (!reconstruct_line) {
+			return {};
+		}
+		if (begin == end) {
+			// There is no line to reconstruct: the error was found before the row ended. Its position is still
+			// reported, and a row starts at the line break that ended the row before it
+			line_break_size = LeadingLineBreakSize(buffer_handles);
 			return {};
 		}
 		string result;
@@ -46,10 +82,19 @@ public:
 			if (buffer_handles.find(buffer_idx) == buffer_handles.end()) {
 				return {};
 			}
-			idx_t start_pos = begin.buffer_pos == begin.buffer_size ? 0 : begin.buffer_pos;
+			idx_t start_pos = 0;
+			if (begin.buffer_pos != begin.buffer_size) {
+				line_break_size = LeadingLineBreakSize(buffer_handles);
+				start_pos = begin.buffer_pos + line_break_size;
+			} else {
+				auto buffer_start = buffer_handles[buffer_idx]->Ptr();
+				if (end.buffer_pos > 0 && (buffer_start[0] == '\n' || buffer_start[0] == '\r')) {
+					line_break_size = end.buffer_pos > 1 && buffer_start[0] == '\r' && buffer_start[1] == '\n' ? 2 : 1;
+				}
+				start_pos = line_break_size;
+			}
 			auto buffer = buffer_handles[buffer_idx]->Ptr();
-			first_char_nl = buffer[start_pos] == '\n' || buffer[start_pos] == '\r';
-			for (idx_t i = start_pos + first_char_nl; i < end.buffer_pos; i++) {
+			for (idx_t i = start_pos; i < end.buffer_pos; i++) {
 				result += buffer[i];
 			}
 		} else {
@@ -63,11 +108,14 @@ public:
 			auto first_buffer = buffer_handles[begin.buffer_idx]->Ptr();
 			auto first_buffer_size = buffer_handles[begin.buffer_idx]->actual_size;
 			auto second_buffer = buffer_handles[end.buffer_idx]->Ptr();
-			first_char_nl = first_buffer[begin.buffer_pos] == '\n' || first_buffer[begin.buffer_pos] == '\r';
-			for (idx_t i = begin.buffer_pos + first_char_nl; i < first_buffer_size; i++) {
+			line_break_size = LeadingLineBreakSize(buffer_handles);
+			const idx_t line_start = begin.buffer_pos + line_break_size;
+			for (idx_t i = line_start; i < first_buffer_size; i++) {
 				result += first_buffer[i];
 			}
-			for (idx_t i = 0; i < end.buffer_pos; i++) {
+			// a line break of two bytes can end in the second buffer
+			for (idx_t i = line_start > first_buffer_size ? line_start - first_buffer_size : 0; i < end.buffer_pos;
+			     i++) {
 				result += second_buffer[i];
 			}
 		}
@@ -223,6 +271,9 @@ public:
 	FullLinePosition current_line_position;
 	//! Used for CSV line reconstruction on flushed errors, one entry per row of the result
 	vector<FullLinePosition> line_positions_per_row;
+	//! The lines that were read before each row of the chunk. The line of an error that is only found when the
+	//! chunk is cast cannot be derived from the row count: comments and empty lines are lines without a row
+	vector<idx_t> lines_read_per_row;
 	bool added_last_line = false;
 	bool quoted_new_line = false;
 
@@ -246,6 +297,45 @@ public:
 
 	//! We must ensure that we keep the buffers alive until processing the query result
 	unordered_map<idx_t, shared_ptr<CSVBufferHandle>> buffer_handles;
+	//! Set when a row was completed in another buffer than the one the chunk started in. The rows of a chunk then
+	//! keep two buffers alive, like those of a scan with a boundary: its rows are in the buffer of its boundary, and
+	//! the last one may end in the next buffer. Without this, a scan without a boundary pins every buffer it reads
+	//! until it has parsed a full chunk
+	bool chunk_closed = false;
+	//! The buffer the last row of the chunk ended in - no row of the chunk refers to a later buffer
+	idx_t last_row_buffer_idx = 0;
+	//! The rows that were removed since the parse chunk was last emptied, while the chunk had no rows
+	idx_t rows_removed_from_empty_chunk = 0;
+	//! Called when a row was added - returns whether that row completes the chunk
+	bool RowCompletesChunk() {
+		last_row_buffer_idx = iterator.pos.buffer_idx;
+		if (!sniffing && number_of_rows > 0 && buffer_handles.size() > 1) {
+			chunk_closed = true;
+		}
+		return ChunkIsFull();
+	}
+	//! Called when the scan moves to another buffer: releases the buffers that neither a row of the chunk nor the
+	//! unfinished row refers to. These are the buffers of comments, empty lines and dropped rows behind the last row
+	//! of the chunk. The unfinished row starts where the previous line ended, and may span any number of buffers
+	void ReleaseUnreferencedBuffers() {
+		if (sniffing) {
+			return;
+		}
+		const idx_t unfinished_row_buffer_idx = current_line_position.end.buffer_idx;
+		for (auto entry = buffer_handles.begin(); entry != buffer_handles.end();) {
+			const bool holds_rows = number_of_rows > 0 && entry->first <= last_row_buffer_idx;
+			if (!holds_rows && entry->first < unfinished_row_buffer_idx) {
+				entry = buffer_handles.erase(entry);
+			} else {
+				++entry;
+			}
+		}
+	}
+	//! Whether the chunk is complete: it has all its rows, or it was closed after a row. Only a completed row
+	//! closes a chunk, the values of an unfinished row would be lost
+	bool ChunkIsFull() const {
+		return static_cast<idx_t>(number_of_rows) >= result_size || chunk_closed;
+	}
 
 	//! Requested size of buffers (i.e., either 32Mb or set by buffer_size parameter)
 	idx_t requested_size;
@@ -303,6 +393,10 @@ public:
 	inline void SetLastPositionAfterNewline(idx_t buffer_pos);
 	//! Keeps the position of the current row for the error messages of Flush
 	inline void StoreLinePosition();
+	inline void StoreLinePosition(const FullLinePosition &line_position);
+	//! Keeps the number of lines read before the current row. Every row that is added to the chunk has one: the
+	//! rows that are added without a line position are an empty line and a row that is completed where its scan ends
+	inline void StoreLinesRead();
 	//! Marks the columns of a borked row that were never written as NULL
 	void InvalidateUnwrittenColumns(idx_t first_unwritten_col);
 	//! Force the throw of a Unicode error
@@ -317,6 +411,8 @@ public:
 	DataChunk &ToChunk();
 	//! Resets the state of the result
 	void Reset();
+	//! Empties the parse chunk and its string heaps - no row may refer to them anymore
+	void ResetParseChunk();
 
 	//! BOM skipping (https://en.wikipedia.org/wiki/Byte_order_mark)
 	void SkipBOM() const;

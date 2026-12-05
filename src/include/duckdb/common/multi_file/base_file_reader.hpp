@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/multi_file/pending_input.hpp"
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/insertion_order_preserving_map.hpp"
 #include "duckdb/common/types/value.hpp"
@@ -108,6 +109,25 @@ public:
 	//! Try to initialize a scan over the reader - this is done while the global lock is held
 	virtual bool TryInitializeScan(ClientContext &context, GlobalTableFunctionState &gstate,
 	                               LocalTableFunctionState &lstate) = 0;
+	//! TryInitializeScan for a reader whose next scan can wait for input, see PendingInput: instead of reading that
+	//! input while the global lock is held, the reader reports it and hands out nothing. This is done while the
+	//! global lock is held and must not block. A reader that reports pending input is not exhausted. Only called by
+	//! scans whose MultiFileReaderInterface::SupportsPendingInput holds
+	virtual ScanClaimResult TryClaimScan(ClientContext &context, GlobalTableFunctionState &gstate,
+	                                     LocalTableFunctionState &lstate, PendingInput &pending) {
+		return TryInitializeScan(context, gstate, lstate) ? ScanClaimResult::CLAIMED : ScanClaimResult::EXHAUSTED;
+	}
+	//! Read the input a scan waits for - this is done without any lock held. Input that was read meanwhile is not read
+	//! again, and nothing is read for a request of an earlier scan of the file. Returns false when another thread is
+	//! reading the file at the moment
+	virtual bool ReadInput(ClientContext &context, GlobalTableFunctionState &gstate, const PendingInput &pending) {
+		return true;
+	}
+	//! Have the listener told whenever input of this file was read, whoever read it - this is done without any lock
+	//! held, before the first call of TryClaimScan
+	virtual void SetInputListener(ClientContext &context, GlobalTableFunctionState &gstate,
+	                              const weak_ptr<InputListener> &listener) {
+	}
 	//! Prepare a scan - called after TryInitializeScan succeeds - this is done without any lock held
 	virtual void PrepareScan(ClientContext &context, GlobalTableFunctionState &gstate, LocalTableFunctionState &lstate);
 	//! Function to schedule IO tasks, if Reader supports that

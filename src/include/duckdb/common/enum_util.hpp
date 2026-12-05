@@ -120,6 +120,8 @@ enum class BufferedIndexReplay : uint8_t;
 
 enum class CAPIResultSetType : uint8_t;
 
+enum class CSVNextBoundary : uint8_t;
+
 enum class CSVState : uint8_t;
 
 enum class CTEExecutionMode : uint8_t;
@@ -570,6 +572,8 @@ enum class SampleType : uint8_t;
 
 enum class SamplingState : uint8_t;
 
+enum class ScanClaimResult : uint8_t;
+
 enum class ScanReadAheadAcquire : uint8_t;
 
 enum class ScanReadAheadPolicy : uint8_t;
@@ -870,6 +874,9 @@ const char* EnumUtil::ToChars<BufferedIndexReplay>(BufferedIndexReplay value);
 
 template<>
 const char* EnumUtil::ToChars<CAPIResultSetType>(CAPIResultSetType value);
+
+template<>
+const char* EnumUtil::ToChars<CSVNextBoundary>(CSVNextBoundary value);
 
 template<>
 const char* EnumUtil::ToChars<CSVState>(CSVState value);
@@ -1547,6 +1554,9 @@ template<>
 const char* EnumUtil::ToChars<SamplingState>(SamplingState value);
 
 template<>
+const char* EnumUtil::ToChars<ScanClaimResult>(ScanClaimResult value);
+
+template<>
 const char* EnumUtil::ToChars<ScanReadAheadAcquire>(ScanReadAheadAcquire value);
 
 template<>
@@ -1930,6 +1940,9 @@ BufferedIndexReplay EnumUtil::FromString<BufferedIndexReplay>(const char *value)
 
 template<>
 CAPIResultSetType EnumUtil::FromString<CAPIResultSetType>(const char *value);
+
+template<>
+CSVNextBoundary EnumUtil::FromString<CSVNextBoundary>(const char *value);
 
 template<>
 CSVState EnumUtil::FromString<CSVState>(const char *value);
@@ -2605,6 +2618,9 @@ SampleType EnumUtil::FromString<SampleType>(const char *value);
 
 template<>
 SamplingState EnumUtil::FromString<SamplingState>(const char *value);
+
+template<>
+ScanClaimResult EnumUtil::FromString<ScanClaimResult>(const char *value);
 
 template<>
 ScanReadAheadAcquire EnumUtil::FromString<ScanReadAheadAcquire>(const char *value);

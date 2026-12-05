@@ -4,6 +4,7 @@ add_library_unity(
   base_file_reader.cpp
   multi_file_adaptive_filter_cache.cpp
   multi_file_function.cpp
+  multi_file_input_state.cpp
   multi_file_list.cpp
   multi_file_reader.cpp
   table_function_query_filter.cpp

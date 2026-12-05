@@ -13,6 +13,7 @@
 #include "duckdb/common/condition_variable.hpp"
 #include "duckdb/common/multi_file/multi_file_options.hpp"
 #include "duckdb/common/multi_file/base_file_reader.hpp"
+#include "duckdb/common/multi_file/multi_file_input_state.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
 #include "duckdb/common/windows_undefs.hpp"
 #include "duckdb/execution/expression_executor.hpp"
@@ -142,6 +143,11 @@ struct MultiFileReaderData {
 	weak_ptr<BaseFileReader> closed_reader;
 	//! Flag to indicate the file is being opened
 	MultiFileFileState file_state;
+	//! For a scan with an input state: whether the reader was prepared and reports the input that is read
+	bool input_prepared = false;
+	//! For a scan with an input state: shared with the scans that are handed out for this file, and holds the
+	//! admission of the file once it has one. Dropped when the file is closed
+	shared_ptr<MultiFileInputHold> input_hold;
 	//! Mutexes to wait for the file when it is being opened
 	unique_ptr<mutex> file_mutex;
 	//! Options for opening the file
@@ -198,6 +204,11 @@ struct MultiFileGlobalState : public GlobalTableFunctionState {
 
 	idx_t batch_index = 0;
 
+	//! Set for a scan whose order does not matter and whose readers report input they wait for, see PendingInput.
+	//! Such a file does not hold up the files behind it while its input is read: the scan hands out the scans of
+	//! several files at once. Admits the files that read input ahead of their scans and wakes the scans that wait
+	shared_ptr<MultiFileInputState> input_state;
+
 	idx_t max_threads = 1;
 	vector<idx_t> projection_ids;
 	vector<LogicalType> scanned_types;
@@ -241,7 +252,8 @@ enum class MultiFileDecodeResult : uint8_t {
 enum class MultiFileClaimResult : uint8_t {
 	CLAIMED,   //! the current file's next unit of work (e.g. a parquet row group)
 	EXHAUSTED, //! the scan is exhausted
-	WAIT_OPEN  //! the current file is still being opened
+	WAIT_OPEN, //! the current file is still being opened
+	PARKED     //! nothing to scan before input was read: the scan task was parked until then
 };
 
 //! A single, independently schedulable unit of scan work (e.g. one Parquet row group of one file)
@@ -265,6 +277,9 @@ struct MultiFileScanJob : public ScanReadAheadJob {
 	optional_ptr<MultiFileReaderData> reader_data;
 	//! Index of the file this job belongs to
 	idx_t file_index = DConstants::INVALID_INDEX;
+	//! Keeps the admission of the file until this scan is done, or its thread is: a thread whose pipeline is finished
+	//! does not ask for another scan
+	shared_ptr<MultiFileInputHold> input_hold;
 	//! The scan state the job's I/O and decoding operate on, declared last so it is destroyed before the reader
 	unique_ptr<LocalTableFunctionState> scan_state;
 };

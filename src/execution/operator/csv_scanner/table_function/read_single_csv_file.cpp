@@ -326,6 +326,11 @@ static unique_ptr<GlobalTableFunctionState> ReadSingleCSVFileInitGlobal(ClientCo
 	}
 
 	auto result = make_uniq<ReadSingleCSVFileGlobalState>(context, csv_data, input);
+	if (csv_data.buffer_manager) {
+		// Opened to sniff the file, before it was known how it is scanned - a thread that reads the whole file
+		// releases the buffers behind it. Or kept in the bind data and scanned by an earlier execution
+		csv_data.buffer_manager->StartScan(result->state.SingleThreadedRead());
+	}
 
 	// this file was sniffed during binding, so its dialect and columns are known
 	auto options = csv_data.options;
@@ -370,21 +375,36 @@ static unique_ptr<LocalTableFunctionState> ReadSingleCSVFileInitLocal(ExecutionC
 	return make_uniq<ReadSingleCSVFileLocalState>();
 }
 
-//! Assign the next part of the file to this thread
-static bool ClaimNextPart(ReadSingleCSVFileGlobalState &gstate, ReadSingleCSVFileLocalState &lstate) {
+//! Assign the next part of the file to this thread. With a pending input, the file is not read for it: when the
+//! part starts in a buffer that was not read yet, that buffer is reported instead. A compressed or re-encoded file is
+//! read front to back and has such buffers
+static ScanClaimResult ClaimNextPart(ReadSingleCSVFileGlobalState &gstate, ReadSingleCSVFileLocalState &lstate,
+                                     optional_ptr<PendingInput> pending = nullptr) {
 	lock_guard<mutex> guard(gstate.lock);
 	gstate.state.FinishScan(std::move(lstate.state.csv_reader));
 	lstate.state.claim_state = CSVLocalState::ClaimState::IDLE;
 	if (gstate.finished_launching) {
-		return false;
+		return ScanClaimResult::EXHAUSTED;
+	}
+	if (pending) {
+		const auto pending_buffer = gstate.state.NextPendingBuffer(*gstate.file_scan);
+		if (pending_buffer.IsValid()) {
+			auto &buffer_manager = *gstate.file_scan->buffer_manager;
+			pending->input_idx = pending_buffer.GetIndex();
+			pending->generation = buffer_manager.ScanGeneration();
+			// next to the buffers its scans are in, the file then holds the buffer that was read ahead of them, and
+			// the one they have moved on from until the last of them is done with it
+			pending->charge = 2 * buffer_manager.GetBufferSize();
+			return ScanClaimResult::PENDING;
+		}
 	}
 	if (gstate.state.Next(gstate.file_scan, lstate.state)) {
-		return true;
+		return ScanClaimResult::CLAIMED;
 	}
 	// we have handed out the entire file - this is also where the errors of the file are reported
 	gstate.finished_launching = true;
 	gstate.state.FinishLaunchingTasks(*gstate.file_scan);
-	return false;
+	return ScanClaimResult::EXHAUSTED;
 }
 
 static bool ReadSingleCSVFileClaimBatch(ClientContext &context, TableFunctionInput &input) {
@@ -392,7 +412,39 @@ static bool ReadSingleCSVFileClaimBatch(ClientContext &context, TableFunctionInp
 	auto &lstate = input.local_state->Cast<ReadSingleCSVFileLocalState>();
 	// our caller hands out the parts of the file, so we must not claim the next one ourselves
 	lstate.claimed_externally = true;
-	return ClaimNextPart(gstate, lstate);
+	return ClaimNextPart(gstate, lstate) == ScanClaimResult::CLAIMED;
+}
+
+//! ReadSingleCSVFileClaimBatch for a scan that does not read the file while it claims
+static ScanClaimResult ReadSingleCSVFileTryClaimBatch(ClientContext &context, TableFunctionInput &input,
+                                                      PendingInput &pending) {
+	auto &gstate = input.global_state->Cast<ReadSingleCSVFileGlobalState>();
+	auto &lstate = input.local_state->Cast<ReadSingleCSVFileLocalState>();
+	lstate.claimed_externally = true;
+	return ClaimNextPart(gstate, lstate, pending);
+}
+
+//! The buffer manager of the file, which the file scan drops when the file is done
+static shared_ptr<CSVBufferManager> GetBufferManager(ReadSingleCSVFileGlobalState &gstate) {
+	lock_guard<mutex> guard(gstate.lock);
+	if (gstate.finished_launching || !gstate.file_scan) {
+		return nullptr;
+	}
+	return gstate.file_scan->buffer_manager;
+}
+
+//! Read the buffer the next part of the file waits for, see ReadSingleCSVFileTryClaimBatch
+static bool ReadSingleCSVFileReadInput(ClientContext &context, TableFunctionInput &input, const PendingInput &pending) {
+	const auto buffer_manager = GetBufferManager(input.global_state->Cast<ReadSingleCSVFileGlobalState>());
+	return !buffer_manager || buffer_manager->ReadAhead(pending.input_idx, pending.generation);
+}
+
+static void ReadSingleCSVFileSetInputListener(ClientContext &context, TableFunctionInput &input,
+                                              const weak_ptr<InputListener> &listener) {
+	const auto buffer_manager = GetBufferManager(input.global_state->Cast<ReadSingleCSVFileGlobalState>());
+	if (buffer_manager) {
+		buffer_manager->SetReadListener(listener);
+	}
 }
 
 //! The CSV scanner can be read ahead when the buffers of the file can be addressed individually
@@ -432,7 +484,7 @@ static void ReadSingleCSVFileFunction(ClientContext &context, TableFunctionInput
 				// the next part of the file is claimed by our caller
 				return;
 			}
-			if (!ClaimNextPart(gstate, lstate)) {
+			if (ClaimNextPart(gstate, lstate) != ScanClaimResult::CLAIMED) {
 				// there is nothing left for us to read in this file
 				return;
 			}
@@ -531,6 +583,9 @@ TableFunction ReadCSVTableFunction::GetMultiFileFunction(Identifier name) {
 	settings.finish_batch = ReadSingleCSVFileFinishBatch;
 	settings.supports_read_ahead = ReadSingleCSVFileSupportsReadAhead;
 	settings.schedule_io = ReadSingleCSVFileScheduleIO;
+	settings.try_claim_batch = ReadSingleCSVFileTryClaimBatch;
+	settings.read_input = ReadSingleCSVFileReadInput;
+	settings.set_input_listener = ReadSingleCSVFileSetInputListener;
 	// the scanner converts to the types the scan asks for while parsing, rather than casting its output
 	settings.supports_cast_map = true;
 	settings.reports_bytes_scanned = true;

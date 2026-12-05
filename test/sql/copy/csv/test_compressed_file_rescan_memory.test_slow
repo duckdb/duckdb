@@ -1,0 +1,66 @@
+# name: test/sql/copy/csv/test_compressed_file_rescan_memory.test_slow
+# description: A compressed CSV file that is read from its start again releases the buffers it skips
+# group: [csv]
+
+# A scan that skips 100 MB of rows, executed again by a recursive CTE. Every execution reads the file from its start
+# and releases the buffers on the way to its first row. The global state of the earlier execution is destroyed after
+# the next one has skipped these rows, and leaves the buffers of that scan alone
+statement ok
+COPY (SELECT i, repeat('x', 128) AS s FROM range(1000000) t(i)) TO '{TEST_DIR}/mem_skip.csv.gz'
+(COMPRESSION gzip, HEADER false)
+
+statement ok
+SET threads=1
+
+statement ok
+SET enable_caching_operators=false
+
+# Without a temporary directory the buffers on the way are either released or they stay in memory. The file is not
+# sniffed here, every execution opens it
+statement ok
+SET temp_directory=''
+
+statement ok
+SET memory_limit='32MB'
+
+query II
+WITH RECURSIVE r(n, i) AS (
+	SELECT 0, 0::BIGINT
+	UNION ALL
+	SELECT r.n + 1, s.i
+	FROM r CROSS JOIN (
+		SELECT i FROM read_single_csv_file('{TEST_DIR}/mem_skip.csv.gz', columns={'i': 'BIGINT', 's': 'VARCHAR'},
+		                                   auto_detect=false, header=false, skip=800000, buffer_size=1000000,
+		                                   parallel=false)
+		LIMIT 1
+	) s
+	WHERE r.n < 2
+)
+SELECT * FROM r ORDER BY n
+----
+0	0
+1	800000
+2	800000
+
+statement ok
+SET temp_directory='{TEST_DIR}/rescan_spill'
+
+# The file is sniffed, so its buffer manager is kept in the bind data and every execution scans the same one. The
+# sniffer keeps the buffers it reads for the scan, they go to the temporary directory
+query II
+WITH RECURSIVE r(n, i) AS (
+	SELECT 0, 0::BIGINT
+	UNION ALL
+	SELECT r.n + 1, s.i
+	FROM r CROSS JOIN (
+		SELECT i FROM read_single_csv_file('{TEST_DIR}/mem_skip.csv.gz', columns={'i': 'BIGINT', 's': 'VARCHAR'},
+		                                   header=false, skip=800000, buffer_size=1000000, parallel=false)
+		LIMIT 1
+	) s
+	WHERE r.n < 2
+)
+SELECT * FROM r ORDER BY n
+----
+0	0
+1	800000
+2	800000

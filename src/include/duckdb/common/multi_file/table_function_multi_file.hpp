@@ -133,6 +133,20 @@ typedef AsyncResult (*table_function_schedule_io_t)(ClientContext &context, Tabl
 //! Runs on a producer or I/O worker without the multi-file lock, possibly concurrently for different local states.
 //! Inspect retained buffers without performing I/O or mutating shared reader state.
 typedef optional_idx (*table_function_get_scan_affinity_t)(TableFunctionInput &input);
+//! table_function_claim_batch_t for a function whose next batch can wait for input that is read front to back, see
+//! PendingInput. Rather than reading that input, which the lock of the scan would be held for, the function reports
+//! it and claims nothing. Must not block. A function that implements this implements table_function_read_input_t
+//! and table_function_set_input_listener_t as well, and reports a charge with every pending input
+typedef ScanClaimResult (*table_function_try_claim_batch_t)(ClientContext &context, TableFunctionInput &input,
+                                                            PendingInput &pending);
+//! Reads the input a batch waits for - called without the lock of the scan held and without a local state. Returns
+//! false when another thread is reading the file
+typedef bool (*table_function_read_input_t)(ClientContext &context, TableFunctionInput &input,
+                                            const PendingInput &pending);
+//! Has the listener told whenever input of the file was read - called without the lock of the scan held and without
+//! a local state, before the first batch is claimed
+typedef void (*table_function_set_input_listener_t)(ClientContext &context, TableFunctionInput &input,
+                                                    const weak_ptr<InputListener> &listener);
 //! Called on the read-ahead pool once the scan of this function has been initialized, before any batch is claimed.
 //! Lets the function pre-open the resources its scan needs, so that claiming a batch does no I/O
 typedef void (*table_function_prepare_read_ahead_t)(ClientContext &context, TableFunctionInput &input);
@@ -204,6 +218,9 @@ struct TableFunctionMultiFileSettings {
 	table_function_schedule_io_t schedule_io = nullptr;
 	table_function_get_scan_affinity_t get_scan_affinity = nullptr;
 	table_function_prepare_read_ahead_t prepare_read_ahead = nullptr;
+	table_function_try_claim_batch_t try_claim_batch = nullptr;
+	table_function_read_input_t read_input = nullptr;
+	table_function_set_input_listener_t set_input_listener = nullptr;
 	table_function_combine_schema_t combine_schema = nullptr;
 	table_function_get_file_columns_t get_file_columns = nullptr;
 	//! Whether one local state may be used to scan several files in turn - the scan then keeps the state it created
@@ -272,6 +289,11 @@ public:
 	                       LocalTableFunctionState &lstate) override;
 	void PrepareScan(ClientContext &context, GlobalTableFunctionState &gstate,
 	                 LocalTableFunctionState &lstate) override;
+	ScanClaimResult TryClaimScan(ClientContext &context, GlobalTableFunctionState &gstate,
+	                             LocalTableFunctionState &lstate, PendingInput &pending) override;
+	bool ReadInput(ClientContext &context, GlobalTableFunctionState &gstate, const PendingInput &pending) override;
+	void SetInputListener(ClientContext &context, GlobalTableFunctionState &gstate,
+	                      const weak_ptr<InputListener> &listener) override;
 	AsyncResult ScheduleIO(ClientContext &context, GlobalTableFunctionState &gstate,
 	                       LocalTableFunctionState &lstate) override;
 	optional_idx GetScanAffinity(LocalTableFunctionState &lstate) override;
@@ -436,6 +458,7 @@ public:
 	void FinishReading(ClientContext &context, GlobalTableFunctionState &global_state,
 	                   LocalTableFunctionState &local_state) override;
 	MultiFileReadAhead GetReadAheadType(const MultiFileBindData &bind_data) const override;
+	bool SupportsPendingInput(const MultiFileBindData &bind_data) const override;
 	shared_ptr<BaseFileReader> CreateReader(ClientContext &context, GlobalTableFunctionState &gstate,
 	                                        BaseUnionData &union_data, const MultiFileBindData &bind_data) override;
 	shared_ptr<BaseFileReader> CreateReader(ClientContext &context, GlobalTableFunctionState &gstate,

@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/optional_idx.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_buffer_manager.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_file_handle.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_reader_options.hpp"
@@ -20,6 +21,13 @@
 //! So the end boundaries of a Scanner Boundary can and will be pushed.
 //! In practice this means that a scanner is tolerated to read one line over it's end.
 namespace duckdb {
+
+//! Where the boundary after a given one is
+enum class CSVNextBoundary : uint8_t {
+	NONE,        //! the file is done
+	SAME_BUFFER, //! further into the same buffer
+	NEXT_BUFFER  //! at the start of the next buffer, if there is one
+};
 
 //! Information stored in the buffer
 struct CSVBoundary {
@@ -55,6 +63,17 @@ public:
 	//! Moves the boundary to the next one to be scanned, if there are no next boundaries, it returns False
 	//! Otherwise, if there are boundaries, it returns True
 	bool Next(CSVBufferManager &buffer_manager, const CSVReaderOptions &reader_options);
+	//! The buffer that has to be read before the boundary Next moves to is scanned, if any: the one it starts in, or
+	//! the one behind it when the boundary reaches the end of its buffer, where its scan reads on to complete its
+	//! last row. Only a file that is read front to back has such buffers. Whoever hands out the boundary then
+	//! decides when the file is read, rather than the scan of the boundary. Does not read the file and does not pin
+	//! a buffer
+	optional_idx NextPendingBuffer(CSVBufferManager &buffer_manager, const CSVReaderOptions &reader_options) const;
+	//! The same for this boundary, which was not handed out yet: the first one of a file
+	optional_idx PendingBuffer(CSVBufferManager &buffer_manager, const CSVReaderOptions &reader_options) const;
+	//! Where the boundary after this one is, given the size of the buffer this one is in and whether the file ends
+	//! with it. Next and NextPendingBuffer both go by this
+	CSVNextBoundary PlanNext(idx_t buffer_actual_size, bool is_last_buffer, idx_t bytes_per_thread) const;
 	//! If boundary is set
 	bool IsBoundarySet() const;
 

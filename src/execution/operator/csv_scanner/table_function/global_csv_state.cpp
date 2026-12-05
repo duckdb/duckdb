@@ -34,13 +34,15 @@ static unique_ptr<AsyncTask> BufferLoadTask(const shared_ptr<CSVBufferManager> &
 	return make_uniq<CallbackAsyncTask>([manager, buffer_idx] { manager->GetBuffer(buffer_idx); }, io_size);
 }
 
-// Adds a load task when the buffer is not in memory
-static void TryPushBufferLoadTask(const shared_ptr<CSVBufferManager> &manager, const idx_t buffer_idx,
-                                  vector<unique_ptr<AsyncTask>> &io_tasks) {
+// Adds a load task when the buffer is not in memory. A buffer that is in memory is returned
+static shared_ptr<CSVBufferHandle> TryPushBufferLoadTask(const shared_ptr<CSVBufferManager> &manager,
+                                                         const idx_t buffer_idx,
+                                                         vector<unique_ptr<AsyncTask>> &io_tasks) {
 	shared_ptr<CSVBufferHandle> buffer_handle;
 	if (manager->GetBufferResidency(buffer_idx, buffer_handle) == CSVBufferResidency::NEEDS_LOAD) {
 		io_tasks.push_back(BufferLoadTask(manager, buffer_idx));
 	}
+	return buffer_handle;
 }
 
 //! I/O tasks for the buffers of the claim's decode start that are not in memory
@@ -52,10 +54,20 @@ vector<unique_ptr<AsyncTask>> CSVCollectClaimIOTasks(CSVLocalState &lstate) {
 		// the claim starts past the last buffer (e.g. skipping the header consumed the whole file)
 		return io_tasks;
 	}
-	TryPushBufferLoadTask(manager, start_buffer_idx, io_tasks);
-	if (lstate.iterator.IsBoundarySet() &&
-	    (!manager->HasKnownBufferRanges() ||
-	     lstate.iterator.GetEndPos() >= manager->KnownBufferSize(start_buffer_idx))) {
+	const auto start_buffer = TryPushBufferLoadTask(manager, start_buffer_idx, io_tasks);
+	if (!lstate.iterator.IsBoundarySet()) {
+		return io_tasks;
+	}
+	bool reaches_buffer_end;
+	if (manager->HasKnownBufferRanges()) {
+		reaches_buffer_end = lstate.iterator.GetEndPos() >= manager->KnownBufferSize(start_buffer_idx);
+	} else {
+		// The size of a buffer of a file that is read front to back is known once it was read. Its next buffer is
+		// only read once the one before it was, however far behind that the scans are: a boundary that ends within
+		// its buffer does not wait for it
+		reaches_buffer_end = !start_buffer || lstate.iterator.GetEndPos() >= start_buffer->actual_size;
+	}
+	if (reaches_buffer_end) {
 		// a boundary reaching the end of its buffer also touches the next one, for straddling values
 		// and first-line detection
 		TryPushBufferLoadTask(manager, start_buffer_idx + 1, io_tasks);
@@ -132,6 +144,22 @@ bool CSVGlobalState::Next(shared_ptr<CSVFileScan> &current_file_ptr, CSVLocalSta
 	lstate.file_scan = current_file_ptr;
 	lstate.claim_state = CSVLocalState::ClaimState::PENDING;
 	return true;
+}
+
+optional_idx CSVGlobalState::NextPendingBuffer(CSVFileScan &file) const {
+	if (single_threaded || !file.buffer_manager) {
+		return optional_idx();
+	}
+	if (!initialized) {
+		// the first part starts in a buffer that was read when the file was opened
+		auto first_boundary = file.start_iterator;
+		first_boundary.SetCurrentBoundaryToPosition(single_threaded, file.options);
+		return first_boundary.PendingBuffer(*file.buffer_manager, file.options);
+	}
+	if (current_boundary.done) {
+		return optional_idx();
+	}
+	return current_boundary.NextPendingBuffer(*file.buffer_manager, file.options);
 }
 
 void CSVGlobalState::FinishLaunchingTasks(CSVFileScan &file) {

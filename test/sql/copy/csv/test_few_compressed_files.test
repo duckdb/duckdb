@@ -1,0 +1,439 @@
+# name: test/sql/copy/csv/test_few_compressed_files.test
+# description: Scans of a few compressed CSV files: the files are split, and read at once when the order does not matter
+# group: [csv]
+
+# 3 files with 2 threads: below the file count at which every CSV file is read by a single thread
+statement ok
+SET threads=2
+
+statement ok
+COPY (SELECT i, md5(i::VARCHAR) AS h FROM range(0, 100000) t(i)) TO '{TEST_DIR}/few_0.csv.gz' (COMPRESSION gzip)
+
+statement ok
+COPY (SELECT i, md5(i::VARCHAR) AS h FROM range(100000, 200000) t(i)) TO '{TEST_DIR}/few_1.csv.gz' (COMPRESSION gzip)
+
+statement ok
+COPY (SELECT i, md5(i::VARCHAR) AS h FROM range(200000, 300000) t(i)) TO '{TEST_DIR}/few_2.csv.gz' (COMPRESSION gzip)
+
+statement ok
+COPY (SELECT i, md5(i::VARCHAR) AS h FROM range(100000, 200000) t(i)) TO '{TEST_DIR}/few_1.csv'
+
+query II
+SELECT count(*), sum(i)
+FROM read_csv(['{TEST_DIR}/few_0.csv.gz', '{TEST_DIR}/few_1.csv.gz', '{TEST_DIR}/few_2.csv.gz'])
+----
+300000	44999850000
+
+# every row is read as it was written
+query I
+SELECT count(*) FROM (
+	FROM read_csv(['{TEST_DIR}/few_0.csv.gz', '{TEST_DIR}/few_1.csv.gz', '{TEST_DIR}/few_2.csv.gz'], buffer_size=100000)
+	EXCEPT ALL
+	SELECT i, md5(i::VARCHAR) FROM range(300000) t(i)
+)
+----
+0
+
+# several buffers per file
+query II
+SELECT count(*), sum(i)
+FROM read_csv(['{TEST_DIR}/few_0.csv.gz', '{TEST_DIR}/few_1.csv.gz', '{TEST_DIR}/few_2.csv.gz'], buffer_size=100000)
+----
+300000	44999850000
+
+# an uncompressed file in the same scan
+query II
+SELECT count(*), sum(i)
+FROM read_csv(['{TEST_DIR}/few_0.csv.gz', '{TEST_DIR}/few_1.csv', '{TEST_DIR}/few_2.csv.gz'], buffer_size=100000)
+----
+300000	44999850000
+
+query III
+SELECT parse_filename(filename), count(*), sum(i)
+FROM read_csv(['{TEST_DIR}/few_0.csv.gz', '{TEST_DIR}/few_1.csv', '{TEST_DIR}/few_2.csv.gz'], filename=true)
+GROUP BY ALL ORDER BY ALL
+----
+few_0.csv.gz	100000	4999950000
+few_1.csv	100000	14999950000
+few_2.csv.gz	100000	24999950000
+
+# the rows keep the order of the files and of the rows within them
+statement ok
+CREATE TABLE ordered AS
+FROM read_csv(['{TEST_DIR}/few_0.csv.gz', '{TEST_DIR}/few_1.csv.gz', '{TEST_DIR}/few_2.csv.gz'], buffer_size=100000)
+
+query II
+SELECT count(*), count(*) FILTER (i <> rowid) FROM ordered
+----
+300000	0
+
+# without auto detection the files are only opened when they are scanned
+query II
+SELECT count(*), sum(i)
+FROM read_csv(['{TEST_DIR}/few_0.csv.gz', '{TEST_DIR}/few_1.csv.gz', '{TEST_DIR}/few_2.csv.gz'],
+              auto_detect=false, header=true, columns={'i': 'BIGINT', 'h': 'VARCHAR'})
+----
+300000	44999850000
+
+query II
+SELECT count(*), sum(i)
+FROM read_csv(['{TEST_DIR}/few_0.csv.gz', '{TEST_DIR}/few_1.csv.gz', '{TEST_DIR}/few_2.csv.gz'], parallel=false)
+----
+300000	44999850000
+
+# a single compressed file
+query II
+SELECT count(*), sum(i) FROM read_csv('{TEST_DIR}/few_2.csv.gz', buffer_size=100000)
+----
+100000	24999950000
+
+# an error in the second file is reported with its line
+statement ok
+COPY (SELECT CASE WHEN i = 150000 THEN 'oops' ELSE i::VARCHAR END AS i, md5(i::VARCHAR) AS h
+      FROM range(100000, 200000) t(i)) TO '{TEST_DIR}/few_broken.csv.gz' (COMPRESSION gzip)
+
+statement error
+SELECT count(*), sum(i)
+FROM read_csv(['{TEST_DIR}/few_0.csv.gz', '{TEST_DIR}/few_broken.csv.gz', '{TEST_DIR}/few_2.csv.gz'],
+              columns={'i': 'BIGINT', 'h': 'VARCHAR'}, header=true)
+----
+CSV Error on Line: 50002
+
+query II
+SELECT count(*), sum(i)
+FROM read_csv(['{TEST_DIR}/few_0.csv.gz', '{TEST_DIR}/few_broken.csv.gz', '{TEST_DIR}/few_2.csv.gz'],
+              columns={'i': 'BIGINT', 'h': 'VARCHAR'}, header=true, ignore_errors=true)
+----
+299999	44999700000
+
+query II
+SELECT count(*), sum(i)
+FROM read_csv(['{TEST_DIR}/few_0.csv.gz', '{TEST_DIR}/few_broken.csv.gz', '{TEST_DIR}/few_2.csv.gz'],
+              columns={'i': 'BIGINT', 'h': 'VARCHAR'}, header=true, store_rejects=true)
+----
+299999	44999700000
+
+query IIII
+SELECT parse_filename(s.file_path), e.line, e.column_name, e.error_type
+FROM reject_errors e JOIN reject_scans s USING (scan_id, file_id)
+----
+few_broken.csv.gz	50002	i	CAST
+
+# the uncompressed file comes first
+query II
+SELECT count(*), sum(i)
+FROM read_csv(['{TEST_DIR}/few_1.csv', '{TEST_DIR}/few_0.csv.gz', '{TEST_DIR}/few_2.csv.gz'], buffer_size=100000)
+----
+300000	44999850000
+
+# the error is on a line that is far into the file, with many buffers before it
+statement error
+SELECT count(*), sum(i)
+FROM read_csv(['{TEST_DIR}/few_0.csv.gz', '{TEST_DIR}/few_broken.csv.gz', '{TEST_DIR}/few_2.csv.gz'],
+              columns={'i': 'BIGINT', 'h': 'VARCHAR'}, header=true, buffer_size=100000)
+----
+CSV Error on Line: 50002
+
+query II
+SELECT count(*), sum(i)
+FROM read_csv(['{TEST_DIR}/few_0.csv.gz', '{TEST_DIR}/few_broken.csv.gz', '{TEST_DIR}/few_2.csv.gz'],
+              columns={'i': 'BIGINT', 'h': 'VARCHAR'}, header=true, buffer_size=100000,
+              store_rejects=true, rejects_table='rejects_small', rejects_scan='scans_small')
+----
+299999	44999700000
+
+query IIIII
+SELECT parse_filename(s.file_path), e.line, e.column_name, e.error_type, e.csv_line
+FROM rejects_small e JOIN scans_small s USING (scan_id, file_id)
+----
+few_broken.csv.gz	50002	i	CAST	oops,4abbedd62b6f1a99d4153bcb3f691b96
+
+# files with different columns
+statement ok
+COPY (SELECT i, i + 1 AS extra FROM range(1000) t(i)) TO '{TEST_DIR}/few_union.csv.gz' (COMPRESSION gzip)
+
+query III
+SELECT count(*), count(h), sum(extra)
+FROM read_csv(['{TEST_DIR}/few_0.csv.gz', '{TEST_DIR}/few_union.csv.gz', '{TEST_DIR}/few_2.csv.gz'],
+              union_by_name=true)
+----
+201000	200000	500500
+
+# files in another encoding are read front to back as well
+query I
+SELECT count(*)
+FROM read_csv(['{DATA_DIR}/csv/encodings/all_utf16.csv', '{DATA_DIR}/csv/encodings/all_utf16.csv',
+               '{DATA_DIR}/csv/encodings/all_utf16.csv'],
+              encoding='utf-16', header=0, quote='', auto_detect=false, columns={'a': 'VARCHAR'}, delim='')
+----
+190467
+
+# Whether a file is split does not depend on how many compressed files the scan has, or on how large they are: up to
+# twice as many files as threads every file is split. A quoted new line with null_padding is only supported when a
+# file is read by one thread, which tells us how the files of a scan are read
+statement ok
+COPY (SELECT i, 'a' || chr(10) || 'b' AS s FROM range(0, 1000) t(i)) TO '{TEST_DIR}/quoted_0.csv.gz' (COMPRESSION gzip)
+
+statement ok
+COPY (SELECT i, 'a' || chr(10) || 'b' AS s FROM range(1000, 2000) t(i)) TO '{TEST_DIR}/quoted_1.csv.gz' (COMPRESSION gzip)
+
+statement ok
+COPY (SELECT i, 'a' || chr(10) || 'b' AS s FROM range(2000, 3000) t(i)) TO '{TEST_DIR}/quoted_2.csv.gz' (COMPRESSION gzip)
+
+statement error
+SELECT count(*), sum(i), count(DISTINCT s)
+FROM read_csv(['{TEST_DIR}/quoted_0.csv.gz', '{TEST_DIR}/quoted_1.csv.gz', '{TEST_DIR}/quoted_2.csv.gz'],
+              null_padding=true)
+----
+The parallel scanner does not support null_padding in conjunction with quoted new lines
+
+statement error
+SELECT count(*), sum(i), count(DISTINCT s)
+FROM read_csv(['{TEST_DIR}/quoted_0.csv.gz', '{TEST_DIR}/quoted_1.csv.gz'], null_padding=true)
+----
+The parallel scanner does not support null_padding in conjunction with quoted new lines
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/quoted_1.csv.gz', null_padding=true)
+----
+The parallel scanner does not support null_padding in conjunction with quoted new lines
+
+# more than twice as many files as threads: every file is read by one thread
+statement ok
+SET threads=1
+
+query III
+SELECT count(*), sum(i), count(DISTINCT s)
+FROM read_csv(['{TEST_DIR}/quoted_0.csv.gz', '{TEST_DIR}/quoted_1.csv.gz', '{TEST_DIR}/quoted_2.csv.gz'],
+              null_padding=true)
+----
+3000	4498500	1
+
+# A scan whose order does not matter, like the one below an aggregate, reads several compressed files at once: a file
+# whose next part is not decompressed yet does not hold up the files behind it. One file is much larger than the
+# others, and every file has several buffers
+statement ok
+COPY (SELECT i, md5(i::VARCHAR) AS h FROM range(300000, 900000) t(i)) TO '{TEST_DIR}/few_big.csv.gz' (COMPRESSION gzip)
+
+# a file whose size on disk says little about what it holds: 20 MB of CSV in a few KB
+statement ok
+COPY (SELECT i, repeat('x', 200) AS h FROM range(900000, 1000000) t(i)) TO '{TEST_DIR}/few_flat.csv.gz' (COMPRESSION gzip)
+
+foreach threads 2 8
+
+statement ok
+SET threads={threads}
+
+statement ok
+SET preserve_insertion_order=true
+
+query II
+SELECT count(*), sum(i)
+FROM read_csv(['{TEST_DIR}/few_0.csv.gz', '{TEST_DIR}/few_big.csv.gz', '{TEST_DIR}/few_1.csv.gz',
+               '{TEST_DIR}/few_2.csv.gz'], buffer_size=100000)
+----
+900000	404999550000
+
+query I
+SELECT count(*) FROM (
+	FROM read_csv(['{TEST_DIR}/few_0.csv.gz', '{TEST_DIR}/few_big.csv.gz', '{TEST_DIR}/few_1.csv.gz',
+	               '{TEST_DIR}/few_2.csv.gz'], buffer_size=100000)
+	EXCEPT ALL
+	SELECT i, md5(i::VARCHAR) FROM range(900000) t(i)
+)
+----
+0
+
+# buffers of the default size
+query II
+SELECT count(*), sum(i)
+FROM read_csv(['{TEST_DIR}/few_0.csv.gz', '{TEST_DIR}/few_big.csv.gz', '{TEST_DIR}/few_1.csv.gz',
+               '{TEST_DIR}/few_2.csv.gz'])
+----
+900000	404999550000
+
+query II
+SELECT count(*), sum(i)
+FROM read_csv(['{TEST_DIR}/few_0.csv.gz', '{TEST_DIR}/few_flat.csv.gz', '{TEST_DIR}/few_1.csv.gz'], buffer_size=100000)
+----
+300000	114999850000
+
+# the same file several times, next to an uncompressed file
+query III
+SELECT parse_filename(filename), count(*), sum(i)
+FROM read_csv(['{TEST_DIR}/few_big.csv.gz', '{TEST_DIR}/few_1.csv', '{TEST_DIR}/few_big.csv.gz',
+               '{TEST_DIR}/few_0.csv.gz', '{TEST_DIR}/few_big.csv.gz'], filename=true, buffer_size=100000)
+GROUP BY ALL ORDER BY ALL
+----
+few_0.csv.gz	100000	4999950000
+few_1.csv	100000	14999950000
+few_big.csv.gz	1800000	1079999100000
+
+# an error in a file that is read while the files before it are
+statement error
+SELECT count(*), sum(i)
+FROM read_csv(['{TEST_DIR}/few_big.csv.gz', '{TEST_DIR}/few_0.csv.gz', '{TEST_DIR}/few_broken.csv.gz',
+               '{TEST_DIR}/few_2.csv.gz'], columns={'i': 'BIGINT', 'h': 'VARCHAR'}, header=true, buffer_size=100000)
+----
+CSV Error on Line: 50002
+
+query II
+SELECT count(*), sum(i)
+FROM read_csv(['{TEST_DIR}/few_big.csv.gz', '{TEST_DIR}/few_0.csv.gz', '{TEST_DIR}/few_broken.csv.gz',
+               '{TEST_DIR}/few_2.csv.gz'], columns={'i': 'BIGINT', 'h': 'VARCHAR'}, header=true, buffer_size=100000,
+              ignore_errors=true)
+----
+899999	404999400000
+
+# the scan after the failed one
+query II
+SELECT count(*), sum(i)
+FROM read_csv(['{TEST_DIR}/few_0.csv.gz', '{TEST_DIR}/few_big.csv.gz', '{TEST_DIR}/few_1.csv.gz',
+               '{TEST_DIR}/few_2.csv.gz'], buffer_size=100000)
+----
+900000	404999550000
+
+# the same scan executed again
+statement ok
+PREPARE few_scan AS
+SELECT count(*), sum(i)
+FROM read_csv(['{TEST_DIR}/few_0.csv.gz', '{TEST_DIR}/few_big.csv.gz', '{TEST_DIR}/few_1.csv.gz',
+               '{TEST_DIR}/few_2.csv.gz'], buffer_size=100000)
+
+loop i 0 3
+
+query II
+EXECUTE few_scan
+----
+900000	404999550000
+
+endloop
+
+# a scan that ends early, executed again, between complete scans
+statement ok
+PREPARE few_limit AS
+SELECT count(*) FROM (
+	SELECT i FROM read_csv(['{TEST_DIR}/few_big.csv.gz', '{TEST_DIR}/few_0.csv.gz', '{TEST_DIR}/few_big.csv.gz',
+	                        '{TEST_DIR}/few_1.csv.gz'], buffer_size=100000) LIMIT 5000
+)
+
+loop i 0 3
+
+query I
+EXECUTE few_limit
+----
+5000
+
+query II
+EXECUTE few_scan
+----
+900000	404999550000
+
+endloop
+
+# Little memory: fewer files are read at once. The large file has three buffers of 10 MB, which leaves room for two
+# files at once, and two of 20 MB, which leaves room for one: an eighth of the limit is 37.5 MB, and every file on
+# top of the first is charged two buffers
+statement ok
+SET memory_limit='300MB'
+
+foreach buffer_size 10000000 20000000
+
+query II
+SELECT count(*), sum(i)
+FROM read_csv(['{TEST_DIR}/few_big.csv.gz', '{TEST_DIR}/few_big.csv.gz', '{TEST_DIR}/few_0.csv.gz',
+               '{TEST_DIR}/few_big.csv.gz'], buffer_size={buffer_size})
+----
+1900000	1084999050000
+
+endloop
+
+statement ok
+RESET memory_limit
+
+# without threads for asynchronous work
+statement ok
+SET async_threads=0
+
+query II
+SELECT count(*), sum(i)
+FROM read_csv(['{TEST_DIR}/few_0.csv.gz', '{TEST_DIR}/few_big.csv.gz', '{TEST_DIR}/few_1.csv.gz',
+               '{TEST_DIR}/few_2.csv.gz'], buffer_size=100000)
+----
+900000	404999550000
+
+statement ok
+RESET async_threads
+
+# a sink that keeps the order of the scan gets the files one after the other
+statement ok
+CREATE OR REPLACE TABLE ordered AS
+SELECT i FROM read_csv(['{TEST_DIR}/few_0.csv.gz', '{TEST_DIR}/few_1.csv.gz', '{TEST_DIR}/few_2.csv.gz',
+                        '{TEST_DIR}/few_big.csv.gz'], buffer_size=100000)
+
+query II
+SELECT count(*), count(*) FILTER (i <> rowid) FROM ordered
+----
+900000	0
+
+# a sink that does not
+statement ok
+SET preserve_insertion_order=false
+
+statement ok
+CREATE OR REPLACE TABLE unordered AS
+FROM read_csv(['{TEST_DIR}/few_0.csv.gz', '{TEST_DIR}/few_big.csv.gz', '{TEST_DIR}/few_1.csv.gz',
+               '{TEST_DIR}/few_2.csv.gz'], buffer_size=100000)
+
+query I
+SELECT count(*) FROM (FROM unordered EXCEPT ALL SELECT i, md5(i::VARCHAR) FROM range(900000) t(i))
+----
+0
+
+# A scan that ends before its files are read, with files that wait for their next part and threads that read it.
+# The next scan of the files starts from their first rows
+loop i 0 3
+
+query I
+SELECT count(*) FROM (
+	SELECT i FROM read_csv(['{TEST_DIR}/few_big.csv.gz', '{TEST_DIR}/few_0.csv.gz', '{TEST_DIR}/few_big.csv.gz',
+	                        '{TEST_DIR}/few_1.csv.gz'], buffer_size=100000) LIMIT 5000
+)
+----
+5000
+
+query II
+SELECT count(*), sum(i)
+FROM read_csv(['{TEST_DIR}/few_0.csv.gz', '{TEST_DIR}/few_big.csv.gz', '{TEST_DIR}/few_1.csv.gz',
+               '{TEST_DIR}/few_2.csv.gz'], buffer_size=100000)
+----
+900000	404999550000
+
+endloop
+
+# The progress of the scan is asked for with the lock of the executor held, and looks at the files of the scan. A
+# thread that has read input wakes the scans that wait for it, which takes the lock of the executor as well
+statement ok
+SET enable_progress_bar=true
+
+statement ok
+SET enable_progress_bar_print=false
+
+statement ok
+SET progress_bar_time=0
+
+loop i 0 5
+
+query II
+SELECT count(*), sum(i)
+FROM read_csv(['{TEST_DIR}/few_0.csv.gz', '{TEST_DIR}/few_big.csv.gz', '{TEST_DIR}/few_1.csv.gz',
+               '{TEST_DIR}/few_2.csv.gz'], buffer_size=100000)
+----
+900000	404999550000
+
+endloop
+
+statement ok
+SET enable_progress_bar=false
+
+endloop

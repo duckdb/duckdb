@@ -18,61 +18,190 @@ void CSVSequentialBufferManager::Initialize() {
 	}
 }
 
-bool CSVSequentialBufferManager::ReadNextAndCacheIt() {
+void CSVSequentialBufferManager::ReadNextAndCacheIt(unique_lock<mutex> &parallel_lock, const optional_idx target_pos) {
+	D_ASSERT(parallel_lock.owns_lock() && !reading);
 	D_ASSERT(last_buffer);
-	for (idx_t i = 0; i < 2; i++) {
-		if (!last_buffer->IsCSVFileLastBuffer()) {
-			auto maybe_last_buffer = last_buffer->Next(*file_handle, buffer_size);
-			if (!maybe_last_buffer) {
-				last_buffer->last_buffer = true;
-				return false;
-			}
-			last_buffer = std::move(maybe_last_buffer);
-			cached_buffers.emplace_back(last_buffer);
-			return true;
-		}
+	if (last_buffer->IsCSVFileLastBuffer()) {
+		done = true;
+		return;
 	}
-	return false;
+	// Reading decompresses up to a buffer of the file. The lock is not held meanwhile: the scanners of the file take
+	// it for the buffers that are cached, and so does whoever asks whether its next buffer is
+	const auto previous_buffer = last_buffer;
+	const auto buffer_count = cached_buffers.size();
+	reading = true;
+	shared_ptr<CSVBuffer> next_buffer;
+	parallel_lock.unlock();
+	try {
+		next_buffer = previous_buffer->Next(*file_handle, buffer_size);
+	} catch (...) {
+		parallel_lock.lock();
+		FinishRead(parallel_lock);
+		throw;
+	}
+	parallel_lock.lock();
+	try {
+		if (last_buffer != previous_buffer || cached_buffers.size() != buffer_count) {
+			// the scan this buffer was read for is over, and its buffers were released
+		} else if (!next_buffer) {
+			last_buffer->last_buffer = true;
+			done = true;
+		} else {
+			cached_buffers.emplace_back(next_buffer);
+			last_buffer = std::move(next_buffer);
+			if (target_pos.IsValid() && cached_buffers.size() <= target_pos.GetIndex()) {
+				// we are reading our way to a buffer further into the file, as after a restart: the buffers on the
+				// way are treated like the ones behind the reader
+				UnpinPrevious(cached_buffers.size() - 1);
+			}
+		}
+	} catch (...) {
+		// the threads that wait for this read do not wait for it forever
+		FinishRead(parallel_lock);
+		throw;
+	}
+	FinishRead(parallel_lock);
+}
+
+void CSVSequentialBufferManager::FinishRead(unique_lock<mutex> &parallel_lock) {
+	reading = false;
+	read_finished.notify_all();
+	// Every route that reads the file ends here: a scan that waits for this buffer does not have to know who read it.
+	// The listener reschedules tasks, which takes the lock of the executor. The executor holds that lock while it
+	// asks the scan for its progress, and the scan asks us while it holds its own: the listener is called without
+	// our lock
+	const auto listener = read_listener.lock();
+	if (!listener) {
+		return;
+	}
+	parallel_lock.unlock();
+	listener->InputAdvanced();
+	parallel_lock.lock();
+}
+
+void CSVSequentialBufferManager::SetReadListener(const weak_ptr<InputListener> &listener) {
+	lock_guard<mutex> parallel_lock(main_mutex);
+	read_listener = listener;
+}
+
+void CSVSequentialBufferManager::Restart() {
+	cached_buffers.clear();
+	reset_when_possible.clear();
+	file_handle->Reset();
+	last_buffer = nullptr;
+	done = false;
+	global_csv_pos = 0;
+	Initialize();
 }
 
 shared_ptr<CSVBufferHandle> CSVSequentialBufferManager::GetBuffer(const idx_t pos) {
-	lock_guard<mutex> parallel_lock(main_mutex);
-	if (pos == 0 && done && cached_buffers.empty()) {
-		if (is_pipe) {
-			throw InvalidInputException("Recursive CTEs are not allowed when using piped csv files");
+	unique_lock<mutex> parallel_lock(main_mutex);
+	while (true) {
+		const bool buffer_released = pos < cached_buffers.size() && !cached_buffers[pos];
+		const bool restart = cached_buffers.empty() || buffer_released;
+		if (!restart && pos < cached_buffers.size()) {
+			break;
 		}
-		// This is a recursive CTE, we have to reset out whole buffer
-		done = false;
-		file_handle->Reset();
-		Initialize();
-	}
-	while (pos >= cached_buffers.size()) {
+		if (reading) {
+			// another thread is reading the next buffer - what we need is known when it is done
+			read_finished.wait(parallel_lock);
+			continue;
+		}
+		if (restart) {
+			// The buffers were released by an earlier scan of this file (a recursive CTE, a prepared statement that
+			// is executed again). That scan may have stopped anywhere in the file, so we read it from the start
+			// again. The cache can also be emptied after this scan has skipped its first rows: the global state of
+			// the earlier scan is only destroyed once the one of this scan exists
+			if (!is_pipe) {
+				Restart();
+				continue;
+			}
+			if (pos == 0 || buffer_released) {
+				// a pipe cannot be read again. Its first buffer is cached when the manager is created, so an empty
+				// cache also means that an earlier scan released it
+				throw InvalidInputException("Recursive CTEs are not allowed when using piped csv files");
+			}
+		}
 		if (done) {
 			return nullptr;
 		}
-		if (!ReadNextAndCacheIt()) {
-			done = true;
+		if (cached_buffers.empty()) {
+			// a pipe whose cache was emptied, asked for a buffer behind its first one: there is nothing to read on
+			// from
+			return nullptr;
 		}
+		// the lock was released meanwhile: look at the cache again
+		ReadNextAndCacheIt(parallel_lock, pos);
 	}
 	UnpinPrevious(pos);
 	return cached_buffers[pos]->Pin(*file_handle);
 }
 
+bool CSVSequentialBufferManager::TryGetBufferInfo(const idx_t pos, idx_t &actual_size, bool &is_last_buffer) {
+	lock_guard<mutex> parallel_lock(main_mutex);
+	if (pos >= cached_buffers.size() || !cached_buffers[pos]) {
+		return false;
+	}
+	actual_size = cached_buffers[pos]->GetBufferSize();
+	is_last_buffer = cached_buffers[pos]->IsCSVFileLastBuffer();
+	return true;
+}
+
+bool CSVSequentialBufferManager::IsBufferAvailable(const idx_t pos) {
+	lock_guard<mutex> parallel_lock(main_mutex);
+	// Only a buffer behind the ones that were read so far is not. A buffer that an earlier scan released makes
+	// GetBuffer read the file from its start, which is not something to read ahead
+	return pos < cached_buffers.size() || cached_buffers.empty() || done;
+}
+
+bool CSVSequentialBufferManager::ReadAhead(const idx_t pos, const idx_t scan_generation_p) {
+	unique_lock<mutex> parallel_lock(main_mutex);
+	if (scan_generation_p != scan_generation) {
+		// asked for by an earlier scan of the file
+		return true;
+	}
+	if (reading) {
+		return false;
+	}
+	if (pos != cached_buffers.size() || !last_buffer || done) {
+		// read meanwhile, or not the next buffer: a caller that asked before the buffer it waited for was read must
+		// not read another one, which nothing has asked for
+		return true;
+	}
+	ReadNextAndCacheIt(parallel_lock);
+	return true;
+}
+
 void CSVSequentialBufferManager::UnpinPrevious(const idx_t pos) {
-	if (pos != 0 && (sniffing || file_handle->CanSeek() || per_file_single_threaded)) {
-		// We don't need to unpin the buffers here if we are not sniffing since we
-		// control it per-thread on the scan
-		if (cached_buffers[pos - 1]) {
-			cached_buffers[pos - 1]->Unpin();
-		}
+	if (pos == 0) {
+		return;
+	}
+	if (ReleasesBehindReader()) {
+		// The one thread that reads this file never returns to a buffer it has moved past, and it holds its own pin
+		// on what it still parses. These buffers cannot be read from the file again, so unpinning them is not enough:
+		// they would stay in memory, or be written to the temporary directory, until the file is done
+		cached_buffers[pos - 1].reset();
+		return;
+	}
+	// The scanners hold their own pin on the buffers they read. Without ours, a buffer nobody reads at the moment can
+	// be written to the temporary directory
+	if (cached_buffers[pos - 1]) {
+		cached_buffers[pos - 1]->Unpin();
 	}
 }
 
 CSVBufferResidency CSVSequentialBufferManager::GetBufferResidency(const idx_t pos,
                                                                   shared_ptr<CSVBufferHandle> &handle) {
 	lock_guard<mutex> parallel_lock(main_mutex);
+	if (cached_buffers.empty() && !is_pipe) {
+		// emptied by an earlier scan of this file - GetBuffer reads the file again
+		return CSVBufferResidency::NEEDS_LOAD;
+	}
 	if (pos < cached_buffers.size()) {
-		D_ASSERT(cached_buffers[pos]);
+		if (!cached_buffers[pos]) {
+			// released by an earlier scan of this file - GetBuffer reads the file again
+			return CSVBufferResidency::NEEDS_LOAD;
+		}
 		if (!cached_buffers[pos]->IsInMemory()) {
 			return CSVBufferResidency::NEEDS_LOAD;
 		}
@@ -89,10 +218,27 @@ CSVBufferResidency CSVSequentialBufferManager::GetBufferResidency(const idx_t po
 	return CSVBufferResidency::NEEDS_LOAD;
 }
 
-void CSVSequentialBufferManager::ResetBuffer(const idx_t buffer_idx) {
+void CSVSequentialBufferManager::ResetBuffer(const idx_t buffer_idx, const idx_t scan_generation_p) {
 	lock_guard<mutex> parallel_lock(main_mutex);
+	if (scan_generation_p != scan_generation) {
+		// A scanner of an earlier scan of this file, which is destroyed after the next scan has started (a recursive
+		// CTE). The cache now holds the buffers of that scan: releasing them makes it read the file again
+		return;
+	}
 	if (buffer_idx >= cached_buffers.size()) {
 		// Nothing to reset
+		return;
+	}
+	if (ReleasesBehindReader()) {
+		if (cached_buffers.size() == 1 && cached_buffers[0]) {
+			// the scan never left the first buffer, which the next scan of the file can use as it is
+			return;
+		}
+		// The one scan of this file is over - it released the buffers behind it, the remaining ones go with it. The
+		// next scan of the file starts from an empty cache, see GetBuffer
+		cached_buffers.clear();
+		reset_when_possible.clear();
+		last_buffer = nullptr;
 		return;
 	}
 	D_ASSERT(cached_buffers[buffer_idx]);
@@ -126,6 +272,16 @@ void CSVSequentialBufferManager::ResetBuffer(const idx_t buffer_idx) {
 	}
 }
 
+void CSVSequentialBufferManager::StartScan(bool per_file_single_threaded_p) {
+	lock_guard<mutex> parallel_lock(main_mutex);
+	per_file_single_threaded = per_file_single_threaded_p;
+	scan_generation++;
+	// The buffers an earlier scan asked to release are not released behind this scan: it reads them itself
+	reset_when_possible.clear();
+	// and the earlier scan is not told about what this one reads
+	read_listener.reset();
+}
+
 bool CSVSequentialBufferManager::Done() const {
 	lock_guard<mutex> parallel_lock(main_mutex);
 	return done;
@@ -134,14 +290,14 @@ bool CSVSequentialBufferManager::Done() const {
 void CSVSequentialBufferManager::ResetBufferManager() {
 	if (!file_handle->IsPipe()) {
 		// If this is not a pipe we reset the buffer manager and restart it when doing the actual scan
-		cached_buffers.clear();
-		reset_when_possible.clear();
-		file_handle->Reset();
-		last_buffer = nullptr;
-		done = false;
-		global_csv_pos = 0;
-		Initialize();
+		Restart();
 	}
+}
+
+bool CSVSequentialBufferManager::ReleasesBehindReader() const {
+	// A pipe cannot be read again. It keeps the buffers it had before: unpinned behind the reader, and its first
+	// buffer cached for the next scan
+	return per_file_single_threaded && !sniffing && !is_pipe;
 }
 
 } // namespace duckdb

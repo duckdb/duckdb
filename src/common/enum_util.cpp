@@ -103,6 +103,7 @@
 #include "duckdb/common/multi_file/multi_file_list.hpp"
 #include "duckdb/common/multi_file/multi_file_options.hpp"
 #include "duckdb/common/multi_file/multi_file_states.hpp"
+#include "duckdb/common/multi_file/pending_input.hpp"
 #include "duckdb/common/operator/decimal_cast_operators.hpp"
 #include "duckdb/common/printer.hpp"
 #include "duckdb/common/sorting/sort_key.hpp"
@@ -135,6 +136,7 @@
 #include "duckdb/execution/index/unbound_index.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_option.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_state.hpp"
+#include "duckdb/execution/operator/csv_scanner/scanner_boundary.hpp"
 #include "duckdb/execution/operator/join/join_filter_pushdown.hpp"
 #include "duckdb/execution/operator/set/physical_cte.hpp"
 #include "duckdb/execution/operator/set/physical_recursive_cte.hpp"
@@ -1118,6 +1120,25 @@ const char* EnumUtil::ToChars<CAPIResultSetType>(CAPIResultSetType value) {
 template<>
 CAPIResultSetType EnumUtil::FromString<CAPIResultSetType>(const char *value) {
 	return static_cast<CAPIResultSetType>(StringUtil::StringToEnum(GetCAPIResultSetTypeValues(), 4, "CAPIResultSetType", value));
+}
+
+const StringUtil::EnumStringLiteral *GetCSVNextBoundaryValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(CSVNextBoundary::NONE), "NONE" },
+		{ static_cast<uint32_t>(CSVNextBoundary::SAME_BUFFER), "SAME_BUFFER" },
+		{ static_cast<uint32_t>(CSVNextBoundary::NEXT_BUFFER), "NEXT_BUFFER" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<CSVNextBoundary>(CSVNextBoundary value) {
+	return StringUtil::EnumToString(GetCSVNextBoundaryValues(), 3, "CSVNextBoundary", static_cast<uint32_t>(value));
+}
+
+template<>
+CSVNextBoundary EnumUtil::FromString<CSVNextBoundary>(const char *value) {
+	return static_cast<CSVNextBoundary>(StringUtil::StringToEnum(GetCSVNextBoundaryValues(), 3, "CSVNextBoundary", value));
 }
 
 const StringUtil::EnumStringLiteral *GetCSVStateValues() {
@@ -4534,19 +4555,20 @@ const StringUtil::EnumStringLiteral *GetMultiFileClaimResultValues() {
 	static constexpr StringUtil::EnumStringLiteral values[] {
 		{ static_cast<uint32_t>(MultiFileClaimResult::CLAIMED), "CLAIMED" },
 		{ static_cast<uint32_t>(MultiFileClaimResult::EXHAUSTED), "EXHAUSTED" },
-		{ static_cast<uint32_t>(MultiFileClaimResult::WAIT_OPEN), "WAIT_OPEN" }
+		{ static_cast<uint32_t>(MultiFileClaimResult::WAIT_OPEN), "WAIT_OPEN" },
+		{ static_cast<uint32_t>(MultiFileClaimResult::PARKED), "PARKED" }
 	};
 	return values;
 }
 
 template<>
 const char* EnumUtil::ToChars<MultiFileClaimResult>(MultiFileClaimResult value) {
-	return StringUtil::EnumToString(GetMultiFileClaimResultValues(), 3, "MultiFileClaimResult", static_cast<uint32_t>(value));
+	return StringUtil::EnumToString(GetMultiFileClaimResultValues(), 4, "MultiFileClaimResult", static_cast<uint32_t>(value));
 }
 
 template<>
 MultiFileClaimResult EnumUtil::FromString<MultiFileClaimResult>(const char *value) {
-	return static_cast<MultiFileClaimResult>(StringUtil::StringToEnum(GetMultiFileClaimResultValues(), 3, "MultiFileClaimResult", value));
+	return static_cast<MultiFileClaimResult>(StringUtil::StringToEnum(GetMultiFileClaimResultValues(), 4, "MultiFileClaimResult", value));
 }
 
 const StringUtil::EnumStringLiteral *GetMultiFileColumnMappingModeValues() {
@@ -6198,6 +6220,25 @@ const char* EnumUtil::ToChars<SamplingState>(SamplingState value) {
 template<>
 SamplingState EnumUtil::FromString<SamplingState>(const char *value) {
 	return static_cast<SamplingState>(StringUtil::StringToEnum(GetSamplingStateValues(), 2, "SamplingState", value));
+}
+
+const StringUtil::EnumStringLiteral *GetScanClaimResultValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(ScanClaimResult::CLAIMED), "CLAIMED" },
+		{ static_cast<uint32_t>(ScanClaimResult::PENDING), "PENDING" },
+		{ static_cast<uint32_t>(ScanClaimResult::EXHAUSTED), "EXHAUSTED" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<ScanClaimResult>(ScanClaimResult value) {
+	return StringUtil::EnumToString(GetScanClaimResultValues(), 3, "ScanClaimResult", static_cast<uint32_t>(value));
+}
+
+template<>
+ScanClaimResult EnumUtil::FromString<ScanClaimResult>(const char *value) {
+	return static_cast<ScanClaimResult>(StringUtil::StringToEnum(GetScanClaimResultValues(), 3, "ScanClaimResult", value));
 }
 
 const StringUtil::EnumStringLiteral *GetScanReadAheadAcquireValues() {

@@ -1,0 +1,109 @@
+//===----------------------------------------------------------------------===//
+//                         DuckDB
+//
+// duckdb/common/multi_file/multi_file_input_state.hpp
+//
+//
+//===----------------------------------------------------------------------===//
+
+#pragma once
+
+#include "duckdb/common/atomic.hpp"
+#include "duckdb/common/condition_variable.hpp"
+#include "duckdb/common/shared_ptr.hpp"
+#include "duckdb/common/multi_file/pending_input.hpp"
+#include "duckdb/common/mutex.hpp"
+#include "duckdb/common/serializer/async_memory_governor.hpp"
+#include "duckdb/parallel/interrupt.hpp"
+
+namespace duckdb {
+class ClientContext;
+struct TableFunctionInput;
+class MultiFileInputState;
+
+//! The admission of one file to have input read ahead of its scans. Holds the memory charge of that input until it is
+//! destroyed, which is when the scans of the file are done and no longer hold its buffers
+class MultiFileInputPermit {
+public:
+	MultiFileInputPermit(shared_ptr<MultiFileInputState> state, idx_t charge, bool uncharged);
+	~MultiFileInputPermit();
+	MultiFileInputPermit(const MultiFileInputPermit &) = delete;
+	MultiFileInputPermit &operator=(const MultiFileInputPermit &) = delete;
+
+	idx_t Charge() const {
+		return charge;
+	}
+
+private:
+	shared_ptr<MultiFileInputState> state;
+	const idx_t charge;
+	//! Whether this is the file that was admitted without room in the budget
+	const bool uncharged;
+};
+
+//! What a file and the scans that were handed out for it share. The admission of the file is returned when the file
+//! is closed and the last of those scans is gone, since the scans hold the input that was read ahead
+struct MultiFileInputHold {
+	shared_ptr<MultiFileInputPermit> permit;
+};
+
+//! Shared by the threads of a multi-file scan whose readers wait for input, see PendingInput. Admits files to read
+//! input ahead of their scans within a memory budget, and wakes the scans that wait for input
+class MultiFileInputState : public InputListener, public enable_shared_from_this<MultiFileInputState> {
+public:
+	//! Without a governor the budget is fixed
+	MultiFileInputState(unique_ptr<ManagedAsyncMemoryGovernor> governor, idx_t fixed_budget);
+	~MultiFileInputState() override;
+
+	static shared_ptr<MultiFileInputState> Create(ClientContext &context);
+
+public:
+	//! Admit a file with the given charge. A file is always admitted when no other is, so the scan makes progress
+	//! whatever the budget is. Any other file is admitted when its charge and the charges of the admitted files but
+	//! that one fit the budget: the admitted charges never exceed the budget by more than one file.
+	//! Returns null when it does not fit: the caller tries again once a permit was released
+	shared_ptr<MultiFileInputPermit> TryAdmit(idx_t charge);
+	//! The charges of the permits that are alive
+	idx_t AdmittedBytes() const;
+	//! The number of permits that are alive
+	idx_t AdmittedFiles() const;
+	//! The most AdmittedBytes has been
+	idx_t PeakAdmittedBytes() const;
+
+	//! Counts whatever a waiting scan may be waiting for: input that was read, a file that was opened, a permit that
+	//! was released. Wakes the scans that wait
+	void InputAdvanced() override;
+	//! Read before looking for work. A scan only waits when this has not changed since
+	idx_t Epoch() const;
+	//! Park the scan task until InputAdvanced is called, unless it was called since the given epoch was read. Returns
+	//! false when nothing was parked: the caller looks for work again, or waits with Wait
+	bool TryPark(TableFunctionInput &input, idx_t epoch);
+	//! Block the calling thread until InputAdvanced is called, for a scan that cannot be parked. Nothing tells a
+	//! blocked thread that its query was interrupted, so it looks every now and then, and throws if it was
+	void Wait(ClientContext &context, idx_t epoch);
+
+private:
+	//! How often a thread that waits looks whether its query was interrupted
+	static constexpr idx_t INTERRUPT_CHECK_MS = 100;
+
+	friend class MultiFileInputPermit;
+	void Release(idx_t charge, bool uncharged);
+
+private:
+	mutable mutex lock;
+	unique_ptr<ManagedAsyncMemoryGovernor> governor;
+	const idx_t fixed_budget;
+	idx_t admitted_bytes = 0;
+	idx_t admitted_files = 0;
+	idx_t peak_admitted_bytes = 0;
+	//! The charge of the file that was admitted without room in the budget, which the budget does not have to cover
+	idx_t uncharged_bytes = 0;
+
+	//! Changed under the lock of the parked scans, so that a scan does not park after the change it waits for
+	atomic<idx_t> epoch {0};
+	StateWithBlockableTasks parked_scans;
+	mutex wait_lock;
+	condition_variable input_advanced;
+};
+
+} // namespace duckdb

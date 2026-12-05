@@ -21,7 +21,7 @@ public:
 
 	shared_ptr<CSVBufferHandle> GetBuffer(const idx_t buffer_idx) override;
 	CSVBufferResidency GetBufferResidency(const idx_t buffer_idx, shared_ptr<CSVBufferHandle> &handle) override;
-	void ResetBuffer(const idx_t buffer_idx) override;
+	void ResetBuffer(const idx_t buffer_idx, const idx_t scan_generation) override;
 	bool Done() const override;
 	void ResetBufferManager() override;
 
