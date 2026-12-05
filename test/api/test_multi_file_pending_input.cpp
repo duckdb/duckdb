@@ -286,14 +286,14 @@ bool ControlledReadInput(ClientContext &, TableFunctionInput &input, const Pendi
 	return input.bind_data->Cast<ControlledBindData>().file->Advance(pending.input_idx, pending.generation);
 }
 
-void ControlledSetInputListener(ClientContext &, TableFunctionInput &input, weak_ptr<InputListener> listener) {
+void ControlledSetInputListener(ClientContext &, TableFunctionInput &input, const weak_ptr<InputListener> &listener) {
 	auto &file = *input.bind_data->Cast<ControlledBindData>().file;
 	{
 		lock_guard<mutex> guard(files_lock);
 		scan_input_state = shared_ptr_cast<InputListener, MultiFileInputState>(listener.lock());
 	}
 	lock_guard<mutex> guard(file.lock);
-	file.listener = std::move(listener);
+	file.listener = listener;
 }
 
 void ControlledFunction(ClientContext &, TableFunctionInput &input, DataChunk &output) {
