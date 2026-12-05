@@ -478,6 +478,10 @@ void Binder::BindWhereStarExpression(unique_ptr<ParsedExpression> &expr) {
 }
 
 void Binder::NormalizeFilterStarExpression(ParsedExpression &expr) {
+	// recurse first so a nested FILTER expands its own COLUMNS(*) before an enclosing one does
+	ParsedExpressionIterator::EnumerateChildren(expr,
+	                                            [&](ParsedExpression &child) { NormalizeFilterStarExpression(child); });
+
 	if (expr.GetExpressionClass() == ExpressionClass::FUNCTION) {
 		auto &function = expr.Cast<FunctionExpression>();
 		if (function.Filter()) {
@@ -489,9 +493,6 @@ void Binder::NormalizeFilterStarExpression(ParsedExpression &expr) {
 			BindWhereStarExpression(window.FilterMutable());
 		}
 	}
-
-	ParsedExpressionIterator::EnumerateChildren(expr,
-	                                            [&](ParsedExpression &child) { NormalizeFilterStarExpression(child); });
 }
 
 void Binder::NormalizeFilterStarExpressions(SelectNode &statement) {

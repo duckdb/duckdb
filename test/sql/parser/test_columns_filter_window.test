@@ -1,0 +1,29 @@
+# name: test/sql/parser/test_columns_filter_window.test
+# description: COLUMNS(*) in a FILTER nested inside a window FILTER expands in the inner filter
+# group: [parser]
+
+statement ok
+CREATE TABLE t(g INT, x INT, a INT, b INT);
+
+statement ok
+INSERT INTO t VALUES (1,1,1,1),(1,6,NULL,1),(1,6,1,NULL);
+
+# only the first row has every column non-null
+query II
+SELECT g, sum(x) FILTER (WHERE COLUMNS(*) IS NOT NULL) FROM t GROUP BY g
+----
+1	1
+
+# the inner FILTER expands its COLUMNS(*) before the enclosing window FILTER does
+query II
+SELECT g, count(g) FILTER (WHERE sum(x) FILTER (WHERE COLUMNS(*) IS NOT NULL) > 5) OVER () FROM t GROUP BY g
+----
+1	0
+
+# an outer COLUMNS(*) in a window FILTER still expands over the table columns
+query I
+SELECT count(g) FILTER (WHERE COLUMNS(*) IS NOT NULL) OVER () FROM t
+----
+1
+1
+1
