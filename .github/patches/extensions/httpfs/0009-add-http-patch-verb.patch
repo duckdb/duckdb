@@ -1,0 +1,177 @@
+diff --git a/src/http/http_request.cpp b/src/http/http_request.cpp
+index 612ae50376d..ec705c6fdf9 100644
+--- a/src/http/http_request.cpp
++++ b/src/http/http_request.cpp
+@@ -291,6 +291,8 @@ const char *HTTPFSUtil::GetRequestMethod(RequestType request_type) {
+ 		return "POST";
+ 	case RequestType::OPTIONS_REQUEST:
+ 		return "OPTIONS";
++	case RequestType::PATCH_REQUEST:
++		return "PATCH";
+ 	}
+ 	throw InternalException("Unsupported HTTP request type");
+ }
+diff --git a/src/http/http_state.cpp b/src/http/http_state.cpp
+index 2659396ee2b..ccb13ed7291 100644
+--- a/src/http/http_state.cpp
++++ b/src/http/http_state.cpp
+@@ -5,8 +5,8 @@
+ namespace duckdb {
+ 
+ bool HTTPStateCounters::IsEmpty() const {
+-	return head_count == 0 && get_count == 0 && put_count == 0 && post_count == 0 && delete_count == 0 &&
+-	       options_count == 0 && total_bytes_received == 0 && total_bytes_sent == 0;
++	return head_count == 0 && get_count == 0 && put_count == 0 && post_count == 0 && patch_count == 0 &&
++	       delete_count == 0 && options_count == 0 && total_bytes_received == 0 && total_bytes_sent == 0;
+ }
+ 
+ unique_ptr<CachedFileHandle> CachedFile::TryGetHandle() {
+@@ -133,6 +133,7 @@ void HTTPState::Reset() {
+ 	get_count = 0;
+ 	put_count = 0;
+ 	post_count = 0;
++	patch_count = 0;
+ 	delete_count = 0;
+ 	options_count = 0;
+ 	total_bytes_received = 0;
+@@ -157,6 +158,9 @@ void HTTPState::RecordRequest(RequestType request_type) {
+ 	case RequestType::POST_REQUEST:
+ 		post_count++;
+ 		break;
++	case RequestType::PATCH_REQUEST:
++		patch_count++;
++		break;
+ 	case RequestType::DELETE_REQUEST:
+ 		delete_count++;
+ 		break;
+@@ -182,6 +186,7 @@ HTTPStateCounters HTTPState::GetCounters() const {
+ 	result.get_count = get_count.load();
+ 	result.put_count = put_count.load();
+ 	result.post_count = post_count.load();
++	result.patch_count = patch_count.load();
+ 	result.delete_count = delete_count.load();
+ 	result.options_count = options_count.load();
+ 	result.total_bytes_received = total_bytes_received.load();
+@@ -212,6 +217,7 @@ void HTTPState::WriteProfilingInformation(std::ostream &ss) {
+ 	string get = "#GET: " + to_string(counters.get_count);
+ 	string put = "#PUT: " + to_string(counters.put_count);
+ 	string post = "#POST: " + to_string(counters.post_count);
++	string patch = "#PATCH: " + to_string(counters.patch_count);
+ 	string del = "#DELETE: " + to_string(counters.delete_count);
+ 	string options = "#OPTIONS: " + to_string(counters.options_count);
+ 
+@@ -226,6 +232,7 @@ void HTTPState::WriteProfilingInformation(std::ostream &ss) {
+ 	ss << "││" + QueryProfiler::DrawPadded(get, TOTAL_BOX_WIDTH - 4) + "││\n";
+ 	ss << "││" + QueryProfiler::DrawPadded(put, TOTAL_BOX_WIDTH - 4) + "││\n";
+ 	ss << "││" + QueryProfiler::DrawPadded(post, TOTAL_BOX_WIDTH - 4) + "││\n";
++	ss << "││" + QueryProfiler::DrawPadded(patch, TOTAL_BOX_WIDTH - 4) + "││\n";
+ 	ss << "││" + QueryProfiler::DrawPadded(del, TOTAL_BOX_WIDTH - 4) + "││\n";
+ 	ss << "││" + QueryProfiler::DrawPadded(options, TOTAL_BOX_WIDTH - 4) + "││\n";
+ 	ss << "│└───────────────────────────────────┘│\n";
+diff --git a/src/http/httpfs_curl_client.cpp b/src/http/httpfs_curl_client.cpp
+index f03537846be..cd592aff52d 100644
+--- a/src/http/httpfs_curl_client.cpp
++++ b/src/http/httpfs_curl_client.cpp
+@@ -650,6 +650,49 @@ public:
+ 		return TransformBufferedResponseCurl(res);
+ 	}
+ 
++	unique_ptr<HTTPResponse> Patch(PatchRequestInfo &info) override {
++		AddUserAgentIfAvailable(info.params.Cast<HTTPFSParams>(), info.headers);
++		ResetRequestInfo();
++		if (state) {
++			state->RecordRequest(RequestType::PATCH_REQUEST);
++			state->RecordBytesSent(info.buffer_in_len);
++		}
++
++		auto curl_headers = TransformHeadersCurl(info.headers);
++		if (!info.headers.HasHeader("Content-Type")) {
++			curl_headers.Add("Content-Type: " + info.content_type);
++		}
++		// transform parameters
++		request_info->url = info.url;
++
++		CURLcode res;
++		{
++			CURLURLHandle url(curl_base_url);
++			SetRequestURL(url, info.url, info.path);
++
++			curl->SetOption(CURLOPT_URL, nullptr);
++			curl->SetOption(CURLOPT_CURLU, url.Get());
++
++			// Perform PATCH
++			curl->SetOption(CURLOPT_CUSTOMREQUEST, "PATCH");
++			// Include PATCH body
++			curl->SetOption(CURLOPT_POSTFIELDS, const_char_ptr_cast(info.buffer_in));
++			curl->SetOption(CURLOPT_POSTFIELDSIZE_LARGE, NumericCast<curl_off_t>(info.buffer_in_len));
++
++			// Apply headers
++			curl->SetOption(CURLOPT_HTTPHEADER, curl_headers.Get());
++
++			res = curl->Execute();
++			curl->SetOption(CURLOPT_CUSTOMREQUEST, nullptr);
++			curl->SetOption(CURLOPT_POSTFIELDS, nullptr);
++			curl->SetOption(CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(0));
++		}
++
++		request_info->response_code = curl->GetResponseCode();
++
++		return TransformBufferedResponseCurl(res);
++	}
++
+ 	unique_ptr<HTTPResponse> Post(PostRequestInfo &info) override {
+ 		AddUserAgentIfAvailable(info.params.Cast<HTTPFSParams>(), info.headers);
+ 		ResetRequestInfo();
+diff --git a/src/http/httpfs_httplib_client.cpp b/src/http/httpfs_httplib_client.cpp
+index 58a5d57a2ae..339500b7697 100644
+--- a/src/http/httpfs_httplib_client.cpp
++++ b/src/http/httpfs_httplib_client.cpp
+@@ -226,6 +226,28 @@ public:
+ 		return TransformBufferedResult(client->Options(info.path, headers));
+ 	}
+ 
++	unique_ptr<HTTPResponse> Patch(PatchRequestInfo &info) override {
++		AddUserAgentIfAvailable(info.params.Cast<HTTPFSParams>(), info.headers);
++		if (state) {
++			state->RecordRequest(RequestType::PATCH_REQUEST);
++			state->RecordBytesSent(info.buffer_in_len);
++		}
++		auto headers = TransformHeaders(info.headers);
++		auto body_size = NumericCast<size_t>(info.buffer_in_len);
++		auto body = info.buffer_in;
++		auto content_provider = [body, body_size](size_t offset, size_t length,
++		                                          duckdb_httplib_openssl::DataSink &sink) {
++			if (offset > body_size || length > body_size - offset) {
++				return false;
++			}
++			return sink.write(const_char_ptr_cast(body + NumericCast<idx_t>(offset)), length);
++		};
++		// The provider overload appends Content-Type even when it is already in headers.
++		auto content_type = info.headers.HasHeader("Content-Type") ? string() : info.content_type;
++		return TransformBufferedResult(
++		    client->Patch(info.path, headers, body_size, std::move(content_provider), content_type));
++	}
++
+ 	unique_ptr<HTTPResponse> Post(PostRequestInfo &info) override {
+ 		AddUserAgentIfAvailable(info.params.Cast<HTTPFSParams>(), info.headers);
+ 		if (state) {
+diff --git a/src/include/http/http_state.hpp b/src/include/http/http_state.hpp
+index 26e563bbcf1..1e73ab7ddc1 100644
+--- a/src/include/http/http_state.hpp
++++ b/src/include/http/http_state.hpp
+@@ -228,6 +228,7 @@ struct HTTPStateCounters {
+ 	idx_t get_count = 0;
+ 	idx_t put_count = 0;
+ 	idx_t post_count = 0;
++	idx_t patch_count = 0;
+ 	idx_t delete_count = 0;
+ 	idx_t options_count = 0;
+ 
+@@ -270,6 +271,7 @@ private:
+ 	atomic<idx_t> get_count {0};
+ 	atomic<idx_t> put_count {0};
+ 	atomic<idx_t> post_count {0};
++	atomic<idx_t> patch_count {0};
+ 	atomic<idx_t> delete_count {0};
+ 	atomic<idx_t> options_count {0};
+ 	atomic<idx_t> total_bytes_received {0};
