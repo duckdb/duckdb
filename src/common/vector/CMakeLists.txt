@@ -11,6 +11,7 @@ add_library_unity(
   sequence_vector.cpp
   shared_child_vector.cpp
   shredded_vector.cpp
+  numeric_vector.cpp
   string_vector.cpp
   struct_vector.cpp
   unified_vector_format.cpp
