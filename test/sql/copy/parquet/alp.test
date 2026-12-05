@@ -1,0 +1,45 @@
+# name: test/sql/copy/parquet/alp.test
+# description: Read FLOAT and DOUBLE values encoded with Adaptive Lossless floating-Point encoding
+# group: [parquet]
+
+require parquet
+
+# Apache Parquet interoperability fixture: https://github.com/apache/parquet-testing/blob/master/data/alp_extended.zstd.parquet
+statement ok
+CREATE VIEW alp_data AS
+SELECT * FROM read_parquet('{DATA_DIR}/parquet-testing/alp_extended.zstd.parquet', file_row_number = true);
+
+query II
+SELECT count(*), count(float_alp_1024) FROM alp_data
+----
+9032	9024
+
+query I
+SELECT count(*) FROM alp_data
+WHERE float_alp_32 IS DISTINCT FROM float_plain
+   OR float_alp_1024 IS DISTINCT FROM float_plain
+   OR float_alp_4096 IS DISTINCT FROM float_plain
+   OR double_alp_32 IS DISTINCT FROM double_plain
+   OR double_alp_1024 IS DISTINCT FROM double_plain
+   OR double_alp_4096 IS DISTINCT FROM double_plain
+----
+0
+
+# Equality alone cannot distinguish positive and negative zero.
+query II
+SELECT signbit(float_alp_32), signbit(double_alp_4096)
+FROM alp_data WHERE file_row_number = 2002
+----
+true	true
+
+query II
+SELECT count(*), count_if(double_alp_4096 IS DISTINCT FROM double_plain)
+FROM alp_data WHERE float_plain BETWEEN 7.76 AND 7.78 AND file_row_number BETWEEN 7168 AND 8191
+----
+1024	0
+
+query II
+SELECT count_if(list_contains(string_split(encodings, ', '), 'ALP')), count_if(compression = 'ZSTD')
+FROM parquet_metadata('{DATA_DIR}/parquet-testing/alp_extended.zstd.parquet')
+----
+30	10
