@@ -210,6 +210,44 @@
     "pointer_type": "none"
   },
   {
+    "class": "ComparisonExpressionTail",
+    "includes": [
+      "duckdb/parser/expression/case_expression.hpp"
+    ],
+    "members": [
+      {
+        "id": 100,
+        "name": "comparison_type",
+        "type": "ExpressionType"
+      },
+      {
+        "id": 101,
+        "name": "expression",
+        "type": "ParsedExpression*"
+      }
+    ],
+    "pointer_type": "none"
+  },
+  {
+    "class": "SimpleCaseCheck",
+    "includes": [
+      "duckdb/parser/expression/case_expression.hpp"
+    ],
+    "members": [
+      {
+        "id": 100,
+        "name": "when",
+        "type": "vector<ComparisonExpressionTail>"
+      },
+      {
+        "id": 101,
+        "name": "then_expr",
+        "type": "ParsedExpression*"
+      }
+    ],
+    "pointer_type": "none"
+  },
+  {
     "class": "CaseCheck",
     "includes": [
       "duckdb/parser/expression/case_expression.hpp"
@@ -256,7 +294,8 @@
       {
         "id": 100,
         "name": "name",
-        "type": "Identifier"
+        "type": "string",
+        "serialize_property": "GetSerializedName()"
       },
       {
         "id": 101,
@@ -763,7 +802,10 @@
         "default": "vector<unique_ptr<TableFilter>>()"
       }
     ],
-    "pointer_type": "none"
+    "pointer_type": "none",
+    "methods": {
+      "LoadSerializedPruningFilters": ["multi_column_filters"]
+    }
   },
   {
     "class": "MultiFileOptions",

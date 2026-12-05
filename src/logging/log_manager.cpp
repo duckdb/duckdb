@@ -1,5 +1,6 @@
 #include "duckdb/logging/log_type.hpp"
 #include "duckdb/logging/log_manager.hpp"
+#include "duckdb/common/algorithm.hpp"
 #include "duckdb/logging/log_sink.hpp"
 #include "duckdb/logging/file_system_logger.hpp"
 #include "duckdb/main/database.hpp"
@@ -324,10 +325,22 @@ void LogManager::RegisterLogType(unique_ptr<LogType> type) {
 
 	auto lookup = registered_log_types.find(type->name);
 	if (lookup != registered_log_types.end()) {
-		throw InvalidInputException("Registered log writer '%s' already exists", type->name);
+		throw InvalidInputException("Registered log type '%s' already exists", type->name);
 	}
 
 	registered_log_types[type->name] = std::move(type);
+}
+
+vector<RegisteredLogType> LogManager::GetLogTypes() {
+	annotated_unique_lock<annotated_mutex> lck(lock);
+	vector<RegisteredLogType> result;
+	for (auto &entry : registered_log_types) {
+		auto &type = *entry.second;
+		result.push_back(RegisteredLogType {type.name, type.level, type.is_structured, type.extension_name});
+	}
+	std::sort(result.begin(), result.end(),
+	          [](const RegisteredLogType &a, const RegisteredLogType &b) { return a.name < b.name; });
+	return result;
 }
 
 void LogManager::RegisterDefaultLogTypes() {
