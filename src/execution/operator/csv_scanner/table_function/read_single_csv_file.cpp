@@ -16,6 +16,16 @@ struct ReadSingleCSVFileData : public ReadCSVData {
 	//! The names/types this file is read with
 	vector<Identifier> csv_names;
 	vector<LogicalType> csv_types;
+
+	//! The schema is read from the file during binding
+	bool SupportStatementCache() const override {
+		return false;
+	}
+
+	//! The file and the read options identify the scan within a query
+	bool IsIdentifiedByCall() const override {
+		return true;
+	}
 };
 
 static idx_t GetCSVFileCount(ClientContext &context, const TableFunctionInitInput &input) {
