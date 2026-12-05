@@ -149,9 +149,6 @@ void CreateInfo::RestoreQuantifiedCatalogDefinition() {
 				}
 				auto &lowered_query = lowered[i]->Cast<TableMacroFunction>().query_node;
 				if (!query->Equals(lowered_query.get())) {
-					if (storage_version != StorageVersion::V2_0_0) {
-						continue;
-					}
 					// Earlier writers stored NULL-corrected subqueries alongside the typed definition.
 					if (!corrected_queries[i]) {
 						corrected_queries[i] =

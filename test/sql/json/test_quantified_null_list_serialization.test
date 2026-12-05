@@ -114,19 +114,25 @@ statement ok
 SET storage_compatibility_version='v2.0.0'
 
 statement ok
-CREATE SEQUENCE quantified_case_seq
+ATTACH ':memory:' AS quantified_case
+
+statement ok
+CREATE SEQUENCE quantified_case.case_seq
 
 query ITT
 SELECT * FROM json_execute_serialized_sql(json_serialize_sql(
-    'SELECT CASE nextval(''quantified_case_seq'') WHEN -1, -2 THEN 0 ELSE 42 END AS v,
+    'SELECT CASE nextval(''quantified_case.case_seq'') WHEN -1, -2 THEN 0 ELSE 42 END AS v,
         COLUMNS(*) = ANY([5]) FROM (VALUES (5, 6)) t(i, j)'))
 ----
 42	true	false
 
 query I
-SELECT currval('quantified_case_seq')
+SELECT currval('quantified_case.case_seq')
 ----
 2
+
+statement ok
+DETACH quantified_case
 
 query TT
 SELECT i, j FROM json_execute_serialized_sql(json_serialize_sql(

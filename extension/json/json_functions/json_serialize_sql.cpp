@@ -242,12 +242,14 @@ static bool UnorderedJsonArrayMatches(yyjson_mut_val *original, yyjson_mut_val *
 	}
 	auto output = yyjson_mut_arr_iter_with(regenerated);
 	while (auto item = yyjson_mut_arr_iter_next(&output)) {
-		auto match = std::find_if(remaining.begin(), remaining.end(),
-		                          [&](yyjson_mut_val *value) { return PortableJsonMatches(value, item); });
-		if (match == remaining.end()) {
+		idx_t i = 0;
+		while (i < remaining.size() && !PortableJsonMatches(remaining[i], item)) {
+			i++;
+		}
+		if (i == remaining.size()) {
 			return false;
 		}
-		*match = remaining.back();
+		remaining[i] = remaining.back();
 		remaining.pop_back();
 	}
 	return remaining.empty();

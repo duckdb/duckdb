@@ -8,6 +8,8 @@
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
 
+#include <algorithm>
+
 namespace duckdb {
 
 vector<Identifier> CreateViewInfo::AliasesForSerialization(Serializer &serializer) const {
@@ -16,8 +18,8 @@ vector<Identifier> CreateViewInfo::AliasesForSerialization(Serializer &serialize
 		return aliases;
 	}
 	// Older readers bind the portable projection, whose inferred names may differ.
-	auto stored_aliases = aliases;
-	stored_aliases.insert(stored_aliases.end(), names.begin() + aliases.size(), names.end());
+	auto stored_aliases = names;
+	std::copy(aliases.begin(), aliases.end(), stored_aliases.begin());
 	return stored_aliases;
 }
 

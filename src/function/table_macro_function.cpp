@@ -37,15 +37,11 @@ bool TableMacroFunction::UseLegacySerialization() const {
 }
 
 void TableMacroFunction::LegacySerialize(Serializer &serializer) const {
-	unique_ptr<QueryNode> legacy_query;
-	if (serializer.GetOptions().storage_compatibility.GetStorageVersionCompatibility() == StorageVersion::V2_0_0) {
-		// v2.0 derives the projection name after substituting the macro arguments.
-		legacy_query = query_node->Copy();
-		SelectNode::LowerListQuantifiersForLegacyNames(*legacy_query);
-	}
+	// Older readers derive projection names after substituting the macro arguments.
+	auto legacy_query = query_node->Copy();
+	SelectNode::LowerListQuantifiersForLegacyNames(*legacy_query);
 	MacroFunction::Serialize(serializer);
-	serializer.WritePropertyWithDefault<unique_ptr<QueryNode>>(200, "query_node",
-	                                                           legacy_query ? legacy_query : query_node);
+	serializer.WritePropertyWithDefault<unique_ptr<QueryNode>>(200, "query_node", legacy_query);
 }
 
 } // namespace duckdb

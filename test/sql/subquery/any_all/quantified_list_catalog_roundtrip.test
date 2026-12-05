@@ -90,17 +90,24 @@ SELECT answer FROM quantifier_db.macro_dependent
 ----
 true
 
+# Keep the literal macro argument in the stored query when inspecting its inferred name.
+statement ok
+CREATE TEMP VIEW filtered_result AS SELECT * FROM quantifier_db.quantified_filtered([5])
+
 query T
-SELECT column_name FROM (DESCRIBE SELECT * FROM quantifier_db.quantified_filtered([5]))
+SELECT column_name FROM (DESCRIBE filtered_result)
 ----
 (greatest(src.i, src.j) = ANY(SELECT unnest(list_value(5))))
 
-# A single bind of range must advance the sequence once.
+# An explicit EXPLAIN ANALYZE binds and executes the view once, including under EXPLAIN verification.
 statement ok
 CREATE TEMP TABLE before_tick AS SELECT nextval('quantifier_db.catalog_ticks') AS tick
 
+statement ok
+EXPLAIN ANALYZE CREATE TEMP TABLE observed_rows AS SELECT count(*) AS n FROM quantifier_db.volatile_join
+
 query T
-SELECT count(*) = (SELECT tick + 1 FROM before_tick) FROM quantifier_db.volatile_join
+SELECT n = (SELECT tick + 1 FROM before_tick) FROM observed_rows
 ----
 true
 
