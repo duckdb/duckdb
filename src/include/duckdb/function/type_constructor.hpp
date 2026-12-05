@@ -23,33 +23,32 @@ class ClientContext;
 class TypeArgument {
 public:
 	TypeArgument(string name_p, Value value_p)
-	    : name(std::move(name_p)), has_name(!name.empty()), value(std::move(value_p)) {
+	    : name(name_p.empty() ? Identifier() : Identifier(std::move(name_p))), value(std::move(value_p)) {
 	}
 	//! Arguments that come from source text carry their location, so errors about them can point at it. Arguments
 	//! synthesized elsewhere - the C API, the catalog-free default bind - leave it invalid.
 	TypeArgument(string name_p, Value value_p, QueryLocation query_location_p)
-	    : name(std::move(name_p)), has_name(!name.empty()), value(std::move(value_p)),
+	    : name(name_p.empty() ? Identifier() : Identifier(std::move(name_p))), value(std::move(value_p)),
 	      query_location(query_location_p) {
 	}
 	//! An unset name makes the argument positional; a set (possibly empty) name makes it named
-	TypeArgument(const Identifier &name_p, Value value_p, QueryLocation query_location_p = QueryLocation())
-	    : name(name_p.IsSet() ? name_p.GetIdentifierName() : string()), has_name(name_p.IsSet()),
-	      value(std::move(value_p)), query_location(query_location_p) {
+	TypeArgument(Identifier name_p, Value value_p, QueryLocation query_location_p = QueryLocation())
+	    : name(std::move(name_p)), value(std::move(value_p)), query_location(query_location_p) {
 	}
 	QueryLocation GetQueryLocation() const {
 		return query_location;
 	}
-	const string &GetName() const {
+	const Identifier &GetName() const {
 		return name;
 	}
 	const Value &GetValue() const {
 		return value;
 	}
 	bool HasName() const {
-		return has_name;
+		return name.IsSet();
 	}
 	bool IsNamed(const char *name_to_check) const {
-		return StringUtil::CIEquals(name, name_to_check);
+		return name == name_to_check;
 	}
 	bool IsNotNull() const {
 		return !value.IsNull();
@@ -59,8 +58,7 @@ public:
 	}
 
 private:
-	string name;
-	bool has_name;
+	Identifier name;
 	Value value;
 	QueryLocation query_location;
 };

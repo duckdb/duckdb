@@ -2333,17 +2333,16 @@ static LogicalType TryDefaultBindTypeExpression(const ParsedExpression &expr) {
 	auto &name = type_expr.GetTypeName();
 	auto &args = type_expr.GetChildren();
 
-	vector<pair<string, Value>> bound_args;
+	vector<TypeArgument> bound_args;
 	for (auto &arg : args) {
-		string arg_name = arg->HasAlias() ? arg->GetAlias().GetIdentifierName() : string();
 		switch (arg->GetExpressionType()) {
 		case ExpressionType::TYPE: {
 			auto type = TryDefaultBindTypeExpression(*arg);
-			bound_args.emplace_back(std::move(arg_name), Value::TYPE(type));
+			bound_args.emplace_back(arg->GetAlias(), Value::TYPE(type));
 		} break;
 		case ExpressionType::VALUE_CONSTANT: {
 			auto &const_expr = arg->Cast<ConstantExpression>();
-			bound_args.emplace_back(std::move(arg_name), const_expr.GetLiteral().ToValue());
+			bound_args.emplace_back(arg->GetAlias(), const_expr.GetLiteral().ToValue());
 		} break;
 		default:
 			throw InvalidInputException("Cannot default bind unbound type with non-type, non-expression parameter");

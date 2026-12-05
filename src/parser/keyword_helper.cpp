@@ -83,6 +83,9 @@ string SQLIdentifier::ToString(const string &identifier) {
 }
 
 string SQLIdentifier::ToString(const Identifier &identifier) {
+	if (identifier.empty()) {
+		return ToString(string());
+	}
 	return ToString(identifier.GetIdentifierName());
 }
 
@@ -98,6 +101,9 @@ string SQLQuotedIdentifier::ToString(const string &identifier) {
 }
 
 string SQLQuotedIdentifier::ToString(const Identifier &identifier) {
+	if (identifier.empty()) {
+		return ToString(string());
+	}
 	return ToString(identifier.GetIdentifierName());
 }
 

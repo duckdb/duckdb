@@ -49,6 +49,12 @@ WindowExpression::WindowExpression(const string &catalog_name, const string &sch
       ignore_nulls(false), distinct(false) {
 }
 
+WindowExpression::WindowExpression(const QualifiedName &name)
+    : ParsedExpression(WindowToExpressionType(name.Name().GetIdentifierName()), ExpressionClass::WINDOW),
+      qualified_name {name.Catalog(), name.Schema(), Identifier(StringUtil::Lower(name.Name().GetIdentifierName()))},
+      ignore_nulls(false), distinct(false) {
+}
+
 struct WindowFunctionDefinition {
 	const char *name;
 	ExpressionType expression_type;

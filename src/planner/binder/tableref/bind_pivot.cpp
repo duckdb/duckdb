@@ -33,7 +33,10 @@ static void ConstructPivots(PivotRef &ref, vector<PivotValueElement> &pivot_valu
 	bool last_pivot = pivot_idx + 1 == ref.pivots.size();
 	for (auto &entry : pivot.entries) {
 		PivotValueElement new_value = current_value;
-		string name = entry.alias.IsSet() ? entry.alias.GetIdentifierName() : string();
+		string name;
+		if (!entry.alias.empty()) {
+			name = entry.alias.GetIdentifierName();
+		}
 		D_ASSERT(entry.values.size() == pivot.pivot_expressions.size());
 		for (idx_t v = 0; v < entry.values.size(); v++) {
 			auto &value = entry.values[v];
@@ -257,19 +260,23 @@ static unique_ptr<SelectNode> PivotInitialAggregate(ClientContext &context, Pivo
 	// finally add the aggregates
 	for (auto &aggregate : ref.aggregates) {
 		auto aggregate_alias = "__internal_pivot_aggregate" + std::to_string(++aggregate_count);
-		auto aggr_name = aggregate->HasAlias() ? aggregate->GetAlias() : Identifier("");
-		if (aggr_name.empty() && ref.aggregates.size() > 1) {
-			aggr_name = Identifier(aggregate->ToString());
+		// the name suffix of the aggregate columns: its alias, or its expression when there are several aggregates
+		string aggr_suffix;
+		if (aggregate->HasAlias()) {
+			aggr_suffix = aggregate->GetAlias().GetIdentifierName();
 		}
-		if (!aggr_name.empty()) {
-			aggr_name = Identifier("_" + aggr_name);
+		if (aggr_suffix.empty() && ref.aggregates.size() > 1) {
+			aggr_suffix = aggregate->ToString();
+		}
+		if (!aggr_suffix.empty()) {
+			aggr_suffix = "_" + aggr_suffix;
 		}
 
 		unique_ptr<ParsedExpression> aggregate_ref;
 		aggregate_ref = make_uniq<ColumnRefExpression>(Identifier(aggregate_alias));
 		ReplacePivotAggregateExpression(context, aggregate, aggregate_ref);
 
-		bind_state.aggregate_names.emplace_back(std::move(aggr_name));
+		bind_state.aggregate_names.emplace_back(std::move(aggr_suffix));
 		bind_state.internal_aggregate_names.push_back(Identifier(aggregate_alias));
 		aggregate_ref->SetAlias(Identifier(std::move(aggregate_alias)));
 		subquery_stage1->select_list.push_back(std::move(aggregate_ref));
