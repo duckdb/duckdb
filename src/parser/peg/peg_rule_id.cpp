@@ -1155,6 +1155,8 @@ static const char *const PEG_RULE_NAMES[] = {
     "OrderByExpressionList",
     "OrderByAll",
     "LimitClause",
+    "LimitByClause",
+    "LimitByTargets",
     "OffsetClause",
     "OffsetValue",
     "RowOrRows",

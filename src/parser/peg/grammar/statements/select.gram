@@ -16,7 +16,7 @@ SetopExcept <- 'EXCEPT'
 ByName <- 'BY' 'NAME'
 
 SelectStatementType <- OptionalParensSimpleSelect / ValuesClause / DescribeStatement / TableStatement / PivotStatement / UnpivotStatement
-ResultModifiers <- OrderByClause? LimitOffset?
+ResultModifiers <- OrderByClause? LimitByClause? LimitOffset?
 LimitOffset <- LimitOffsetClause / OffsetFetchClause / OffsetLimitClause / FetchOffsetClause / FetchOnlyClause
 LimitOffsetClause <- LimitClause OffsetClause?
 OffsetLimitClause <- OffsetClause LimitClause?
@@ -203,6 +203,8 @@ OrderByExpressionList <- List(OrderByExpression)
 OrderByAll <- 'ALL' DescOrAsc? NullsFirstOrLast?
 
 LimitClause <- 'LIMIT' LimitValue
+LimitByClause <- 'LIMIT' Expression OffsetClause? 'BY' LimitByTargets
+LimitByTargets <- List(Expression)
 OffsetClause <- 'OFFSET' OffsetValue
 OffsetValue <- Expression RowOrRows?
 RowOrRows <- 'ROW' / 'ROWS'

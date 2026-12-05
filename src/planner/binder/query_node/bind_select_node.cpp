@@ -127,6 +127,52 @@ duckdb::unique_ptr<BoundResultModifier> Binder::BindLimit(OrderBinder &order_bin
 	return std::move(result);
 }
 
+vector<unique_ptr<Expression>> Binder::BindOrderTargets(OrderBinder &order_binder,
+                                                        vector<unique_ptr<ParsedExpression>> &targets,
+                                                        const string &query_component) {
+	vector<unique_ptr<Expression>> result;
+	order_binder.SetQueryComponent(query_component);
+	auto &order_binders = order_binder.GetBinders();
+	for (auto &target_expr : targets) {
+		vector<unique_ptr<ParsedExpression>> target_list;
+		order_binders[0].get().ExpandStarExpression(std::move(target_expr), target_list);
+		for (auto &target : target_list) {
+			auto expr = BindOrderExpression(order_binder, std::move(target));
+			if (!expr) {
+				continue;
+			}
+			// Skip duplicates
+			bool duplicate = false;
+			for (auto &existing : result) {
+				if (expr->Equals(*existing)) {
+					duplicate = true;
+					break;
+				}
+			}
+			if (!duplicate) {
+				result.push_back(std::move(expr));
+			}
+		}
+	}
+	order_binder.SetQueryComponent();
+	return result;
+}
+
+duckdb::unique_ptr<BoundResultModifier> Binder::BindLimitBy(OrderBinder &order_binder, LimitByModifier &limit_by_mod) {
+	auto result = make_uniq<BoundLimitByModifier>();
+	result->limit_val = BindLimitValue(order_binder, std::move(limit_by_mod.limit), LimitValueType::ROW_COUNT, false);
+	if (limit_by_mod.offset) {
+		result->offset_val =
+		    BindLimitValue(order_binder, std::move(limit_by_mod.offset), LimitValueType::ROW_COUNT, true);
+	}
+	if (result->limit_val.Type() != LimitNodeType::CONSTANT_VALUE ||
+	    result->offset_val.Type() == LimitNodeType::EXPRESSION_VALUE) {
+		throw BinderException("The LIMIT and OFFSET of a LIMIT BY clause must be constant integers");
+	}
+	result->targets = BindOrderTargets(order_binder, limit_by_mod.targets, "LIMIT BY");
+	return std::move(result);
+}
+
 void Binder::PrepareModifiers(OrderBinder &order_binder, QueryNode &statement, BoundQueryNode &result) {
 	for (auto &mod : statement.modifiers) {
 		unique_ptr<BoundResultModifier> bound_modifier;
@@ -141,30 +187,8 @@ void Binder::PrepareModifiers(OrderBinder &order_binder, QueryNode &statement, B
 					distinct.distinct_on_targets.push_back(ConstantExpression::Integer(NumericCast<int64_t>(1 + i)));
 				}
 			}
-			order_binder.SetQueryComponent("DISTINCT ON");
-			auto &order_binders = order_binder.GetBinders();
-			for (auto &distinct_on_target : distinct.distinct_on_targets) {
-				vector<unique_ptr<ParsedExpression>> target_list;
-				order_binders[0].get().ExpandStarExpression(std::move(distinct_on_target), target_list);
-				for (auto &target : target_list) {
-					auto expr = BindOrderExpression(order_binder, std::move(target));
-					if (!expr) {
-						continue;
-					}
-					// Skip duplicates
-					bool duplicate = false;
-					for (auto &existing : bound_distinct->target_distincts) {
-						if (expr->Equals(*existing)) {
-							duplicate = true;
-							break;
-						}
-					}
-					if (!duplicate) {
-						bound_distinct->target_distincts.push_back(std::move(expr));
-					}
-				}
-			}
-			order_binder.SetQueryComponent();
+			bound_distinct->target_distincts =
+			    BindOrderTargets(order_binder, distinct.distinct_on_targets, "DISTINCT ON");
 
 			bound_modifier = std::move(bound_distinct);
 			break;
@@ -261,6 +285,13 @@ void Binder::PrepareModifiers(OrderBinder &order_binder, QueryNode &statement, B
 		case ResultModifierType::LIMIT_MODIFIER:
 			bound_modifier = BindLimit(order_binder, mod->Cast<LimitModifier>());
 			break;
+		case ResultModifierType::LIMIT_BY_MODIFIER:
+			// the rows that are kept for a group are the first ones according to the ORDER BY
+			if (result.modifiers.empty() || result.modifiers.back()->type != ResultModifierType::ORDER_MODIFIER) {
+				throw NotImplementedException("LIMIT BY without ORDER BY is not supported");
+			}
+			bound_modifier = BindLimitBy(order_binder, mod->Cast<LimitByModifier>());
+			break;
 		default:
 			throw InternalException("Unsupported result modifier");
 		}
@@ -343,6 +374,24 @@ static void AssignReturnType(unique_ptr<Expression> &expr, TableIndex table_inde
 	expr = bound_colref.WithReturnType(sql_types[bound_colref.Binding().column_index]);
 }
 
+//! Resolves the targets of a DISTINCT ON or a LIMIT BY to the columns of the result
+static void FinalizeBindOrderTargets(ClientContext &context, vector<unique_ptr<Expression>> &targets,
+                                     TableIndex table_index, const vector<Identifier> &names,
+                                     const vector<LogicalType> &sql_types, const SelectBindState &bind_state) {
+	for (auto &expr : targets) {
+		if (expr->GetExpressionType() == ExpressionType::BOUND_COLUMN_REF) {
+			continue;
+		}
+		expr = FinalizeBindOrderExpression(std::move(expr), table_index, names, sql_types, bind_state);
+		if (!expr) {
+			throw InternalException("ORDER BY ALL not supported in DISTINCT ON or LIMIT BY");
+		}
+	}
+	for (auto &expr : targets) {
+		ExpressionBinder::PushCollation(context, expr, expr->GetReturnType());
+	}
+}
+
 void Binder::BindModifiers(BoundQueryNode &result, TableIndex table_index, const vector<Identifier> &names,
                            const vector<LogicalType> &sql_types, const SelectBindState &bind_state) {
 	for (auto &bound_mod : result.modifiers) {
@@ -358,25 +407,18 @@ void Binder::BindModifiers(BoundQueryNode &result, TableIndex table_index, const
 					    names[i], sql_types[i], ColumnBinding(table_index, ProjectionIndex(i))));
 				}
 			}
-			// set types of distinct targets
-			for (auto &expr : distinct.target_distincts) {
-				if (expr->GetExpressionType() == ExpressionType::BOUND_COLUMN_REF) {
-					continue;
-				}
-				expr = FinalizeBindOrderExpression(std::move(expr), table_index, names, sql_types, bind_state);
-				if (!expr) {
-					throw InternalException("DISTINCT ON ORDER BY ALL not supported");
-				}
-			}
-			for (auto &expr : distinct.target_distincts) {
-				ExpressionBinder::PushCollation(context, expr, expr->GetReturnType());
-			}
+			FinalizeBindOrderTargets(context, distinct.target_distincts, table_index, names, sql_types, bind_state);
 			break;
 		}
 		case ResultModifierType::LIMIT_MODIFIER: {
 			auto &limit = bound_mod->Cast<BoundLimitModifier>();
 			AssignReturnType(limit.limit_val.GetExpression(), table_index, names, sql_types, bind_state);
 			AssignReturnType(limit.offset_val.GetExpression(), table_index, names, sql_types, bind_state);
+			break;
+		}
+		case ResultModifierType::LIMIT_BY_MODIFIER: {
+			auto &limit_by = bound_mod->Cast<BoundLimitByModifier>();
+			FinalizeBindOrderTargets(context, limit_by.targets, table_index, names, sql_types, bind_state);
 			break;
 		}
 		case ResultModifierType::ORDER_MODIFIER: {
@@ -512,6 +554,13 @@ void Binder::NormalizeFilterStarExpressions(SelectNode &statement) {
 			auto &order = modifier->Cast<OrderModifier>();
 			for (auto &order_node : order.orders) {
 				NormalizeFilterStarExpression(*order_node.expression);
+			}
+			break;
+		}
+		case ResultModifierType::LIMIT_BY_MODIFIER: {
+			auto &limit_by = modifier->Cast<LimitByModifier>();
+			for (auto &target : limit_by.targets) {
+				NormalizeFilterStarExpression(*target);
 			}
 			break;
 		}

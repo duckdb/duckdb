@@ -1237,20 +1237,41 @@ PEGTransformerFactory::TransformSelectParens(PEGTransformer &transformer,
 	return select_statement_internal;
 }
 
-vector<unique_ptr<ResultModifier>>
-PEGTransformerFactory::TransformResultModifiers(PEGTransformer &transformer,
-                                                optional<vector<OrderByNode>> order_by_clause,
-                                                optional<unique_ptr<ResultModifier>> limit_offset) {
+vector<unique_ptr<ResultModifier>> PEGTransformerFactory::TransformResultModifiers(
+    PEGTransformer &transformer, optional<vector<OrderByNode>> order_by_clause,
+    optional<unique_ptr<ResultModifier>> limit_by_clause, optional<unique_ptr<ResultModifier>> limit_offset) {
 	vector<unique_ptr<ResultModifier>> result;
 	if (order_by_clause) {
 		auto order_modifier = make_uniq<OrderModifier>();
 		order_modifier->orders = std::move(*order_by_clause);
 		result.push_back(std::move(order_modifier));
 	}
+	if (limit_by_clause) {
+		result.push_back(std::move(*limit_by_clause));
+	}
 	if (limit_offset) {
 		result.push_back(std::move(*limit_offset));
 	}
 	return result;
+}
+
+unique_ptr<ResultModifier>
+PEGTransformerFactory::TransformLimitByClause(PEGTransformer &transformer, unique_ptr<ParsedExpression> expression,
+                                              optional<LimitPercentResult> offset_clause,
+                                              vector<unique_ptr<ParsedExpression>> limit_by_targets) {
+	auto result = make_uniq<LimitByModifier>();
+	result->limit = std::move(expression);
+	if (offset_clause) {
+		result->offset = std::move(offset_clause->expression);
+	}
+	result->targets = std::move(limit_by_targets);
+	return std::move(result);
+}
+
+vector<unique_ptr<ParsedExpression>>
+PEGTransformerFactory::TransformLimitByTargets(PEGTransformer &transformer,
+                                               vector<unique_ptr<ParsedExpression>> expression) {
+	return expression;
 }
 
 unique_ptr<ResultModifier>

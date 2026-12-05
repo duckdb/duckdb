@@ -38,6 +38,28 @@
     "use_legacy_serialization": "v2.0.0"
   },
   {
+    "class": "LimitByModifier",
+    "base": "ResultModifier",
+    "enum": "LIMIT_BY_MODIFIER",
+    "members": [
+      {
+        "id": 200,
+        "name": "limit",
+        "type": "ParsedExpression*"
+      },
+      {
+        "id": 201,
+        "name": "offset",
+        "type": "ParsedExpression*"
+      },
+      {
+        "id": 202,
+        "name": "targets",
+        "type": "vector<ParsedExpression*>"
+      }
+    ]
+  },
+  {
     "class": "DistinctModifier",
     "base": "ResultModifier",
     "enum": "DISTINCT_MODIFIER",

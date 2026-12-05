@@ -2617,6 +2617,10 @@ public:
 	                                                                    GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue> FinalizeLimitClauseTrampoline(PEGTransformer &transformer,
 	                                                                     GeneratedTransformProcess &process);
+	static arena_ptr<TransformResultValue> FinalizeLimitByClauseTrampoline(PEGTransformer &transformer,
+	                                                                       GeneratedTransformProcess &process);
+	static arena_ptr<TransformResultValue> FinalizeLimitByTargetsTrampoline(PEGTransformer &transformer,
+	                                                                        GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue> FinalizeOffsetClauseTrampoline(PEGTransformer &transformer,
 	                                                                      GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue> FinalizeOffsetValueTrampoline(PEGTransformer &transformer,
@@ -4255,6 +4259,7 @@ public:
 	static SetOperationType TransformSetopExcept(PEGTransformer &transformer);
 	static vector<unique_ptr<ResultModifier>>
 	TransformResultModifiers(PEGTransformer &transformer, optional<vector<OrderByNode>> order_by_clause,
+	                         optional<unique_ptr<ResultModifier>> limit_by_clause,
 	                         optional<unique_ptr<ResultModifier>> limit_offset);
 	static unique_ptr<ResultModifier> TransformLimitOffsetClause(PEGTransformer &transformer,
 	                                                             LimitPercentResult limit_clause,
@@ -4512,6 +4517,12 @@ public:
 	static vector<OrderByNode> TransformOrderByAll(PEGTransformer &transformer, const optional<OrderType> &desc_or_asc,
 	                                               const optional<OrderByNullType> &nulls_first_or_last);
 	static LimitPercentResult TransformLimitClause(PEGTransformer &transformer, LimitPercentResult limit_value);
+	static unique_ptr<ResultModifier> TransformLimitByClause(PEGTransformer &transformer,
+	                                                         unique_ptr<ParsedExpression> expression,
+	                                                         optional<LimitPercentResult> offset_clause,
+	                                                         vector<unique_ptr<ParsedExpression>> limit_by_targets);
+	static vector<unique_ptr<ParsedExpression>>
+	TransformLimitByTargets(PEGTransformer &transformer, vector<unique_ptr<ParsedExpression>> expression);
 	static LimitPercentResult TransformOffsetClause(PEGTransformer &transformer, LimitPercentResult offset_value);
 	static LimitPercentResult TransformOffsetValue(PEGTransformer &transformer, unique_ptr<ParsedExpression> expression,
 	                                               const bool &has_result);
