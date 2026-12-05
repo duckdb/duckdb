@@ -427,10 +427,12 @@ public:
 	void FinishFile(ClientContext &context, GlobalTableFunctionState &gstate_p) override;
 	double GetProgressInFile(ClientContext &context) override;
 	void PrepareReadAhead(ClientContext &context, GlobalTableFunctionState &gstate) override;
+	optional_idx GetScanAffinity(LocalTableFunctionState &lstate) override;
 
 public:
 	//! Initialize the state for the next rowgroup to read
 	void InitializeScan(ClientContext &context, ParquetReaderScanState &state, idx_t group_to_read) const;
+	optional_idx GetScanAffinity(ParquetReaderScanState &state);
 
 	idx_t NumRows() const;
 	idx_t NumRowGroups() const;
