@@ -1,0 +1,66 @@
+# name: test/sql/storage/wal/wal_sequence_evicted_undo_entry.test
+# description: nextval after the undo block holding the sequence entry was evicted, and the WAL keeps the latest value
+# group: [wal]
+
+require vector_size 2048
+
+require block_size 262144
+
+load {TEST_DIR}/sequence_evicted_undo_entry.db
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown
+
+statement ok
+SET wal_autocheckpoint='1TB';
+
+statement ok
+SET threads=1;
+
+statement ok
+SET memory_limit='16MB';
+
+statement ok
+CREATE SEQUENCE seq
+
+statement ok
+CREATE TABLE t AS SELECT i::BIGINT AS id, i::BIGINT AS v FROM range(1000000) r(i)
+
+statement ok
+CHECKPOINT
+
+statement ok
+BEGIN
+
+# the update entries do not fit the tiny first undo block, so the sequence entry lands in a regular, evictable one
+statement ok
+UPDATE t SET v = v + 1 WHERE id < 10000
+
+query I
+SELECT nextval('seq')
+----
+1
+
+# the undo blocks of this update evict the block that holds the sequence entry
+statement ok
+UPDATE t SET v = v + 1 WHERE id >= 10000
+
+query I
+SELECT max(nextval('seq')) FROM range(1000)
+----
+1001
+
+statement ok
+COMMIT
+
+restart
+
+query I
+SELECT nextval('seq')
+----
+1002
+
+query I
+SELECT count(*) FROM t WHERE v <> id + 1
+----
+0
