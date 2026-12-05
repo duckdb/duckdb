@@ -1,0 +1,116 @@
+# name: test/sql/catalog/nested_schema/nested_attach_default_table.test
+# description: ATTACH with a DEFAULT_TABLE in a nested schema
+# group: [nested_schema]
+
+statement ok
+ATTACH '{TEST_DIR}/nested_attach_default_table.db' AS dt (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+CREATE SCHEMA dt.child;
+
+statement ok
+CREATE TABLE dt.child.t AS SELECT 'top_level' AS v;
+
+statement ok
+CREATE SCHEMA dt.s1;
+
+statement ok
+CREATE SCHEMA dt.s1.child;
+
+statement ok
+CREATE TABLE dt.s1.child.t AS SELECT 'nested' AS v;
+
+statement ok
+CREATE SCHEMA dt.s1.child.grandchild;
+
+statement ok
+CREATE TABLE dt.s1.child.grandchild.t AS SELECT 'deeply_nested' AS v;
+
+statement ok
+DETACH dt;
+
+statement ok
+ATTACH '{TEST_DIR}/nested_attach_default_table.db' AS dt (DEFAULT_TABLE 's1.child.t');
+
+query I
+FROM dt
+----
+nested
+
+statement ok
+DETACH dt;
+
+statement ok
+ATTACH '{TEST_DIR}/nested_attach_default_table.db' AS dt (DEFAULT_TABLE 's1.child.grandchild.t');
+
+query I
+FROM dt
+----
+deeply_nested
+
+statement ok
+DETACH dt;
+
+# a single schema level still resolves to the top-level schema
+statement ok
+ATTACH '{TEST_DIR}/nested_attach_default_table.db' AS dt (DEFAULT_TABLE 'child.t');
+
+query I
+FROM dt
+----
+top_level
+
+statement ok
+DETACH dt;
+
+statement ok
+ATTACH '{TEST_DIR}/nested_attach_default_table.db' AS dt (DEFAULT_TABLE 's1.missing.t');
+
+statement error
+FROM dt
+----
+<REGEX>:Catalog Error:.*Table with name dt does not exist.*
+
+statement ok
+DETACH dt;
+
+# re-attaching an already attached database updates the default table
+statement ok
+ATTACH '{TEST_DIR}/nested_attach_default_table.db' AS dt (DEFAULT_TABLE 'child.t');
+
+query I
+FROM dt
+----
+top_level
+
+statement ok
+ATTACH IF NOT EXISTS '{TEST_DIR}/nested_attach_default_table.db' AS dt (DEFAULT_TABLE 's1.child.t');
+
+query I
+FROM dt
+----
+nested
+
+statement ok
+DETACH dt;
+
+# a quoted name containing a dot is a single schema, not a nested path
+statement ok
+ATTACH '{TEST_DIR}/nested_attach_default_table.db' AS dt;
+
+statement ok
+CREATE SCHEMA dt."s1.child";
+
+statement ok
+CREATE TABLE dt."s1.child".t AS SELECT 'dotted' AS v;
+
+statement ok
+DETACH dt;
+
+statement ok
+ATTACH '{TEST_DIR}/nested_attach_default_table.db' AS dt (DEFAULT_TABLE '"s1.child".t');
+
+query I
+FROM dt
+----
+dotted

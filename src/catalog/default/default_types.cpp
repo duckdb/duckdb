@@ -561,7 +561,7 @@ DefaultTypeGenerator::DefaultTypeGenerator(Catalog &catalog, SchemaCatalogEntry 
 
 unique_ptr<CatalogEntry> DefaultTypeGenerator::CreateDefaultEntry(ClientContext &context,
                                                                   const Identifier &entry_name) {
-	if (schema.name != DEFAULT_SCHEMA) {
+	if (schema.name != DEFAULT_SCHEMA || schema.GetParentSchema()) {
 		return nullptr;
 	}
 	auto entry = TryGetDefaultTypeEntry(entry_name);
@@ -579,7 +579,7 @@ unique_ptr<CatalogEntry> DefaultTypeGenerator::CreateDefaultEntry(ClientContext 
 
 vector<Identifier> DefaultTypeGenerator::GetDefaultEntries() {
 	vector<Identifier> result;
-	if (schema.name != DEFAULT_SCHEMA) {
+	if (schema.name != DEFAULT_SCHEMA || schema.GetParentSchema()) {
 		return result;
 	}
 	auto &internal_types = BUILTIN_TYPES;
