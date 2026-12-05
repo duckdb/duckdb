@@ -1973,7 +1973,7 @@ RowGroupPointer RowGroup::Checkpoint(RowGroupWriteData write_data, RowGroupWrite
 
 		// track blocks written for this column
 		vector<MetaBlockPointer> col_written_blocks;
-		writer.StartWritingColumns(col_written_blocks);
+		writer.StartWritingColumn(column_idx, col_written_blocks);
 
 		auto &data_writer = writer.GetPayloadWriter();
 		auto pointer = writer.GetMetaBlockPointer();
@@ -1995,7 +1995,7 @@ RowGroupPointer RowGroup::Checkpoint(RowGroupWriteData write_data, RowGroupWrite
 		persistent_data.Serialize(serializer);
 		serializer.End();
 
-		writer.FinishWritingColumns();
+		writer.FinishWritingColumn();
 
 		// collect per-column extra blocks (excluding the start block)
 		vector<idx_t> col_extra_blocks;

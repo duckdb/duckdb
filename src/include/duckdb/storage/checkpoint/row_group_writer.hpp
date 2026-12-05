@@ -19,6 +19,7 @@ class RowGroup;
 class BaseStatistics;
 class SegmentStatistics;
 class MetadataWriter;
+class SingleFileTableDataWriter;
 
 // Writes data for an entire row group.
 class RowGroupWriter {
@@ -35,9 +36,10 @@ public:
 	virtual WriteStream &GetPayloadWriter() = 0;
 	virtual MetaBlockPointer GetMetaBlockPointer() = 0;
 	virtual optional_ptr<MetadataManager> GetMetadataManager() = 0;
-	virtual void StartWritingColumns(vector<MetaBlockPointer> &column_metadata) {
+	//! Starts writing the metadata of a column, which GetPayloadWriter and GetMetaBlockPointer then refer to
+	virtual void StartWritingColumn(idx_t column_idx, vector<MetaBlockPointer> &column_metadata) {
 	}
-	virtual void FinishWritingColumns() {
+	virtual void FinishWritingColumn() {
 	}
 
 	DatabaseInstance &GetDatabase();
@@ -67,20 +69,27 @@ protected:
 class SingleFileRowGroupWriter : public RowGroupWriter {
 public:
 	SingleFileRowGroupWriter(TableCatalogEntry &table, PartialBlockManager &partial_block_manager,
-	                         TableDataWriter &writer, MetadataWriter &table_data_writer);
+	                         SingleFileTableDataWriter &writer, MetadataWriter &table_data_writer);
 
 public:
 	CheckpointOptions GetCheckpointOptions() const override;
 	WriteStream &GetPayloadWriter() override;
 	MetaBlockPointer GetMetaBlockPointer() override;
 	optional_ptr<MetadataManager> GetMetadataManager() override;
-	void StartWritingColumns(vector<MetaBlockPointer> &column_metadata) override;
-	void FinishWritingColumns() override;
+	void StartWritingColumn(idx_t column_idx, vector<MetaBlockPointer> &column_metadata) override;
+	void FinishWritingColumn() override;
 
 private:
+	MetadataWriter &GetColumnWriter();
+
+private:
+	SingleFileTableDataWriter &table_writer;
 	//! MetadataWriter is a cursor on a given BlockManager. This returns the
 	//! cursor against which we should write payload data for the specified RowGroup.
 	MetadataWriter &table_data_writer;
+	//! The writer of the column being written, between StartWritingColumn and FinishWritingColumn
+	optional_ptr<MetadataWriter> column_writer;
+	idx_t column_idx;
 };
 
 } // namespace duckdb

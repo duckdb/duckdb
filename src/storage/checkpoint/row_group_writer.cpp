@@ -22,8 +22,13 @@ AttachedDatabase &RowGroupWriter::GetAttachedDatabase() {
 }
 
 SingleFileRowGroupWriter::SingleFileRowGroupWriter(TableCatalogEntry &table, PartialBlockManager &partial_block_manager,
-                                                   TableDataWriter &writer, MetadataWriter &table_data_writer)
-    : RowGroupWriter(writer, table, partial_block_manager), table_data_writer(table_data_writer) {
+                                                   SingleFileTableDataWriter &writer, MetadataWriter &table_data_writer)
+    : RowGroupWriter(writer, table, partial_block_manager), table_writer(writer), table_data_writer(table_data_writer),
+      column_idx(DConstants::INVALID_INDEX) {
+}
+
+MetadataWriter &SingleFileRowGroupWriter::GetColumnWriter() {
+	return column_writer ? *column_writer : table_data_writer;
 }
 
 CheckpointOptions SingleFileRowGroupWriter::GetCheckpointOptions() const {
@@ -31,23 +36,29 @@ CheckpointOptions SingleFileRowGroupWriter::GetCheckpointOptions() const {
 }
 
 WriteStream &SingleFileRowGroupWriter::GetPayloadWriter() {
-	return table_data_writer;
+	return GetColumnWriter();
 }
 
 MetaBlockPointer SingleFileRowGroupWriter::GetMetaBlockPointer() {
-	return table_data_writer.GetMetaBlockPointer();
+	return GetColumnWriter().GetMetaBlockPointer();
 }
 
 optional_ptr<MetadataManager> SingleFileRowGroupWriter::GetMetadataManager() {
 	return table_data_writer.GetManager();
 }
 
-void SingleFileRowGroupWriter::StartWritingColumns(vector<MetaBlockPointer> &column_metadata) {
-	table_data_writer.SetWrittenPointers(column_metadata);
+void SingleFileRowGroupWriter::StartWritingColumn(idx_t column_idx_p, vector<MetaBlockPointer> &column_metadata) {
+	D_ASSERT(!column_writer);
+	column_idx = column_idx_p;
+	column_writer = table_writer.StartColumnMetadata(column_idx);
+	column_writer->SetWrittenPointers(column_metadata);
 }
 
-void SingleFileRowGroupWriter::FinishWritingColumns() {
-	table_data_writer.SetWrittenPointers(nullptr);
+void SingleFileRowGroupWriter::FinishWritingColumn() {
+	D_ASSERT(column_writer);
+	column_writer->SetWrittenPointers(nullptr);
+	table_writer.FinishColumnMetadata(column_idx);
+	column_writer = nullptr;
 }
 
 } // namespace duckdb

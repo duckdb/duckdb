@@ -48,6 +48,9 @@ public:
 	virtual unique_ptr<TableIndexWriter> GetTableIndexWriter(StorageVersion version) = 0;
 
 	virtual void AddRowGroup(RowGroupPointer &&row_group_pointer, unique_ptr<RowGroupWriter> writer);
+	//! Called with the number of row groups whose metadata of each column the checkpoint writes, before it writes any
+	virtual void PrepareColumnMetadata(const vector<idx_t> &written_row_groups) {
+	}
 	virtual CheckpointOptions GetCheckpointOptions() const = 0;
 	//! Whether publication can be deferred, evaluated after the collection's rebuild requirements are known.
 	virtual bool CanDeferPublication() const {
@@ -126,6 +129,25 @@ public:
 	bool IsSingleFileWriter() const override {
 		return true;
 	}
+	void PrepareColumnMetadata(const vector<idx_t> &written_row_groups) override;
+	//! The writer for the metadata of a column in the next row group
+	MetadataWriter &StartColumnMetadata(idx_t column_idx);
+	void FinishColumnMetadata(idx_t column_idx);
+
+private:
+	struct ColumnMetadataState {
+		//! The number of row groups whose metadata of the column the checkpoint writes
+		idx_t total_row_groups = 0;
+		idx_t written_row_groups = 0;
+		idx_t written_bytes = 0;
+		//! Total bytes written of the writer the current row group uses, when it started
+		idx_t start_bytes = 0;
+		//! Writes the column's metadata into blocks of its own, once it is large enough to fill them
+		unique_ptr<MetadataWriter> writer;
+	};
+
+	MetadataWriter &GetColumnMetadataWriter(ColumnMetadataState &column);
+	void FlushColumnMetadata();
 
 private:
 	SingleFileCheckpointWriter &checkpoint_manager;
@@ -133,6 +155,7 @@ private:
 	MetadataWriter &table_data_writer;
 	//! Writes the table statistics and row group pointers, which loading the database reads
 	MetadataWriter &stats_writer;
+	vector<ColumnMetadataState> column_metadata;
 	//! The root pointer, if we are re-using metadata of the table
 	MetaBlockPointer existing_pointer;
 	optional_idx existing_rows;

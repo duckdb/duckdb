@@ -96,6 +96,60 @@ void SingleFileTableDataWriter::WriteUnchangedTable(MetaBlockPointer pointer,
 	existing_next_row_id = next_row_id;
 }
 
+void SingleFileTableDataWriter::PrepareColumnMetadata(const vector<idx_t> &written_row_groups) {
+	D_ASSERT(column_metadata.empty());
+	column_metadata.resize(written_row_groups.size());
+	for (idx_t column_idx = 0; column_idx < written_row_groups.size(); column_idx++) {
+		column_metadata[column_idx].total_row_groups = written_row_groups[column_idx];
+	}
+}
+
+MetadataWriter &SingleFileTableDataWriter::GetColumnMetadataWriter(ColumnMetadataState &column) {
+	if (!column.writer && column.written_row_groups > 0) {
+		// a column whose remaining metadata fills half a metadata block or more gets blocks of its own
+		auto &manager = table_data_writer.GetManager();
+		auto min_bytes = manager.GetMetadataBlockSize() * MetadataManager::METADATA_BLOCK_COUNT / 2;
+		auto remaining = column.total_row_groups - column.written_row_groups;
+		if (column.written_bytes * remaining >= min_bytes * column.written_row_groups) {
+			column.writer = make_uniq<MetadataWriter>(manager, nullptr, MetadataPool::DEFAULT, true);
+		}
+	}
+	return column.writer ? *column.writer : table_data_writer;
+}
+
+MetadataWriter &SingleFileTableDataWriter::StartColumnMetadata(idx_t column_idx) {
+	if (column_idx >= column_metadata.size()) {
+		return table_data_writer;
+	}
+	auto &column = column_metadata[column_idx];
+	auto &writer = GetColumnMetadataWriter(column);
+	column.start_bytes = writer.GetTotalWritten();
+	return writer;
+}
+
+void SingleFileTableDataWriter::FinishColumnMetadata(idx_t column_idx) {
+	if (column_idx >= column_metadata.size()) {
+		return;
+	}
+	auto &column = column_metadata[column_idx];
+	auto &writer = column.writer ? *column.writer : table_data_writer;
+	column.written_bytes += writer.GetTotalWritten() - column.start_bytes;
+	column.written_row_groups++;
+	if (column.writer) {
+		// wide tables have many column writers, so only the one in use keeps its block pinned
+		column.writer->Unpin();
+	}
+}
+
+void SingleFileTableDataWriter::FlushColumnMetadata() {
+	for (auto &column : column_metadata) {
+		if (column.writer) {
+			column.writer->Flush();
+		}
+	}
+	column_metadata.clear();
+}
+
 unique_ptr<TableIndexWriter> SingleFileTableDataWriter::GetTableIndexWriter(StorageVersion version) {
 	return make_uniq<SingleFileTableIndexWriter>(checkpoint_manager, version);
 }
@@ -121,6 +175,7 @@ void SingleFileTableDataWriter::FinalizeTable(const TableStatistics &global_stat
 	idx_t total_rows;
 	idx_t next_row_id;
 	auto debug_verify_blocks = Settings::Get<DebugVerifyBlocksSetting>(GetDatabase());
+	FlushColumnMetadata();
 	if (!existing_pointer.IsValid()) {
 		auto supports_per_column_writes = collection.SupportsPerColumnWrites();
 		// write the metadata

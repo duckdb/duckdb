@@ -1,0 +1,172 @@
+# name: test/sql/storage/metadata/metadata_column_blocks.test_slow
+# description: Columns whose metadata fills half a metadata block or more write it into blocks of their own
+# group: [metadata]
+
+statement ok
+SET debug_verify_blocks = true
+
+foreach version v1.0.0 v2.0.0
+
+statement ok
+ATTACH '{TEST_DIR}/metadata_column_blocks_{version}.db' AS db
+(BLOCK_SIZE 16384, ROW_GROUP_SIZE 2048, STORAGE_VERSION '{version}')
+
+statement ok
+ATTACH ':memory:' AS mem
+
+# a bulk load writes the metadata of every column in many row groups
+statement ok
+CREATE TABLE db.wide AS SELECT
+    i + 0 AS c0, (i * 2) % 1000 AS c1, CASE WHEN i % 5 = 0 THEN NULL ELSE i::VARCHAR || '-2' END AS c2,
+    (i / 4)::DOUBLE AS c3, i + 4 AS c4, (i * 6) % 1000 AS c5,
+    CASE WHEN i % 9 = 0 THEN NULL ELSE i::VARCHAR || '-6' END AS c6, (i / 8)::DOUBLE AS c7, i + 8 AS c8,
+    (i * 10) % 1000 AS c9, CASE WHEN i % 13 = 0 THEN NULL ELSE i::VARCHAR || '-10' END AS c10,
+    (i / 12)::DOUBLE AS c11, i + 12 AS c12, (i * 14) % 1000 AS c13,
+    CASE WHEN i % 17 = 0 THEN NULL ELSE i::VARCHAR || '-14' END AS c14, (i / 16)::DOUBLE AS c15,
+    i + 16 AS c16, (i * 18) % 1000 AS c17,
+    CASE WHEN i % 21 = 0 THEN NULL ELSE i::VARCHAR || '-18' END AS c18, (i / 20)::DOUBLE AS c19,
+    i + 20 AS c20, (i * 22) % 1000 AS c21,
+    CASE WHEN i % 25 = 0 THEN NULL ELSE i::VARCHAR || '-22' END AS c22, (i / 24)::DOUBLE AS c23,
+    i + 24 AS c24, (i * 26) % 1000 AS c25,
+    CASE WHEN i % 29 = 0 THEN NULL ELSE i::VARCHAR || '-26' END AS c26, (i / 28)::DOUBLE AS c27,
+    i + 28 AS c28, (i * 30) % 1000 AS c29,
+    CASE WHEN i % 33 = 0 THEN NULL ELSE i::VARCHAR || '-30' END AS c30, (i / 32)::DOUBLE AS c31,
+    i + 32 AS c32, (i * 34) % 1000 AS c33,
+    CASE WHEN i % 37 = 0 THEN NULL ELSE i::VARCHAR || '-34' END AS c34, (i / 36)::DOUBLE AS c35,
+    i + 36 AS c36, (i * 38) % 1000 AS c37,
+    CASE WHEN i % 41 = 0 THEN NULL ELSE i::VARCHAR || '-38' END AS c38, (i / 40)::DOUBLE AS c39,
+    i + 40 AS c40, (i * 42) % 1000 AS c41,
+    CASE WHEN i % 45 = 0 THEN NULL ELSE i::VARCHAR || '-42' END AS c42, (i / 44)::DOUBLE AS c43,
+    i + 44 AS c44, (i * 46) % 1000 AS c45,
+    CASE WHEN i % 49 = 0 THEN NULL ELSE i::VARCHAR || '-46' END AS c46, (i / 48)::DOUBLE AS c47,
+    i + 48 AS c48, (i * 50) % 1000 AS c49,
+    CASE WHEN i % 53 = 0 THEN NULL ELSE i::VARCHAR || '-50' END AS c50, (i / 52)::DOUBLE AS c51,
+    i + 52 AS c52, (i * 54) % 1000 AS c53,
+    CASE WHEN i % 57 = 0 THEN NULL ELSE i::VARCHAR || '-54' END AS c54, (i / 56)::DOUBLE AS c55,
+    i + 56 AS c56, (i * 58) % 1000 AS c57,
+    CASE WHEN i % 61 = 0 THEN NULL ELSE i::VARCHAR || '-58' END AS c58, (i / 60)::DOUBLE AS c59,
+    i + 60 AS c60, (i * 62) % 1000 AS c61,
+    CASE WHEN i % 65 = 0 THEN NULL ELSE i::VARCHAR || '-62' END AS c62, (i / 64)::DOUBLE AS c63,
+    i + 64 AS c64, (i * 66) % 1000 AS c65,
+    CASE WHEN i % 69 = 0 THEN NULL ELSE i::VARCHAR || '-66' END AS c66, (i / 68)::DOUBLE AS c67,
+    i + 68 AS c68, (i * 70) % 1000 AS c69,
+    CASE WHEN i % 73 = 0 THEN NULL ELSE i::VARCHAR || '-70' END AS c70, (i / 72)::DOUBLE AS c71
+FROM range(400000) t(i)
+
+statement ok
+CREATE TABLE mem.wide AS FROM db.wide
+
+statement ok
+CHECKPOINT db
+
+# rewrites of a few columns, of a few row groups, appends and deletes
+statement ok
+UPDATE db.wide SET c1 = c1 + 1, c2 = c2 || 'x' WHERE c0 % 3 = 0
+
+statement ok
+UPDATE mem.wide SET c1 = c1 + 1, c2 = c2 || 'x' WHERE c0 % 3 = 0
+
+statement ok
+CHECKPOINT db
+
+foreach target db mem
+
+statement ok
+UPDATE {target}.wide SET c5 = c5 + 7 WHERE c0 BETWEEN 1000 AND 3000
+
+statement ok
+INSERT INTO {target}.wide SELECT
+    i + 0 AS c0, (i * 2) % 1000 AS c1, CASE WHEN i % 5 = 0 THEN NULL ELSE i::VARCHAR || '-2' END AS c2,
+    (i / 4)::DOUBLE AS c3, i + 4 AS c4, (i * 6) % 1000 AS c5,
+    CASE WHEN i % 9 = 0 THEN NULL ELSE i::VARCHAR || '-6' END AS c6, (i / 8)::DOUBLE AS c7, i + 8 AS c8,
+    (i * 10) % 1000 AS c9, CASE WHEN i % 13 = 0 THEN NULL ELSE i::VARCHAR || '-10' END AS c10,
+    (i / 12)::DOUBLE AS c11, i + 12 AS c12, (i * 14) % 1000 AS c13,
+    CASE WHEN i % 17 = 0 THEN NULL ELSE i::VARCHAR || '-14' END AS c14, (i / 16)::DOUBLE AS c15,
+    i + 16 AS c16, (i * 18) % 1000 AS c17,
+    CASE WHEN i % 21 = 0 THEN NULL ELSE i::VARCHAR || '-18' END AS c18, (i / 20)::DOUBLE AS c19,
+    i + 20 AS c20, (i * 22) % 1000 AS c21,
+    CASE WHEN i % 25 = 0 THEN NULL ELSE i::VARCHAR || '-22' END AS c22, (i / 24)::DOUBLE AS c23,
+    i + 24 AS c24, (i * 26) % 1000 AS c25,
+    CASE WHEN i % 29 = 0 THEN NULL ELSE i::VARCHAR || '-26' END AS c26, (i / 28)::DOUBLE AS c27,
+    i + 28 AS c28, (i * 30) % 1000 AS c29,
+    CASE WHEN i % 33 = 0 THEN NULL ELSE i::VARCHAR || '-30' END AS c30, (i / 32)::DOUBLE AS c31,
+    i + 32 AS c32, (i * 34) % 1000 AS c33,
+    CASE WHEN i % 37 = 0 THEN NULL ELSE i::VARCHAR || '-34' END AS c34, (i / 36)::DOUBLE AS c35,
+    i + 36 AS c36, (i * 38) % 1000 AS c37,
+    CASE WHEN i % 41 = 0 THEN NULL ELSE i::VARCHAR || '-38' END AS c38, (i / 40)::DOUBLE AS c39,
+    i + 40 AS c40, (i * 42) % 1000 AS c41,
+    CASE WHEN i % 45 = 0 THEN NULL ELSE i::VARCHAR || '-42' END AS c42, (i / 44)::DOUBLE AS c43,
+    i + 44 AS c44, (i * 46) % 1000 AS c45,
+    CASE WHEN i % 49 = 0 THEN NULL ELSE i::VARCHAR || '-46' END AS c46, (i / 48)::DOUBLE AS c47,
+    i + 48 AS c48, (i * 50) % 1000 AS c49,
+    CASE WHEN i % 53 = 0 THEN NULL ELSE i::VARCHAR || '-50' END AS c50, (i / 52)::DOUBLE AS c51,
+    i + 52 AS c52, (i * 54) % 1000 AS c53,
+    CASE WHEN i % 57 = 0 THEN NULL ELSE i::VARCHAR || '-54' END AS c54, (i / 56)::DOUBLE AS c55,
+    i + 56 AS c56, (i * 58) % 1000 AS c57,
+    CASE WHEN i % 61 = 0 THEN NULL ELSE i::VARCHAR || '-58' END AS c58, (i / 60)::DOUBLE AS c59,
+    i + 60 AS c60, (i * 62) % 1000 AS c61,
+    CASE WHEN i % 65 = 0 THEN NULL ELSE i::VARCHAR || '-62' END AS c62, (i / 64)::DOUBLE AS c63,
+    i + 64 AS c64, (i * 66) % 1000 AS c65,
+    CASE WHEN i % 69 = 0 THEN NULL ELSE i::VARCHAR || '-66' END AS c66, (i / 68)::DOUBLE AS c67,
+    i + 68 AS c68, (i * 70) % 1000 AS c69,
+    CASE WHEN i % 73 = 0 THEN NULL ELSE i::VARCHAR || '-70' END AS c70, (i / 72)::DOUBLE AS c71
+FROM range(400000, 401000) t(i)
+
+statement ok
+DELETE FROM {target}.wide WHERE c0 % 1000 = 17
+
+endloop
+
+statement ok
+CHECKPOINT db
+
+statement ok
+DETACH db
+
+statement ok
+ATTACH '{TEST_DIR}/metadata_column_blocks_{version}.db' AS db (ROW_GROUP_SIZE 2048)
+
+# a new column and a dropped column rewrite every row group
+foreach target db mem
+
+statement ok
+ALTER TABLE {target}.wide ADD COLUMN extra BIGINT DEFAULT 42
+
+statement ok
+ALTER TABLE {target}.wide DROP COLUMN c3
+
+endloop
+
+statement ok
+CHECKPOINT db
+
+statement ok
+DETACH db
+
+statement ok
+ATTACH '{TEST_DIR}/metadata_column_blocks_{version}.db' AS db (ROW_GROUP_SIZE 2048)
+
+query II
+SELECT (SELECT count(*) FROM (FROM db.wide EXCEPT ALL FROM mem.wide)),
+       (SELECT count(*) FROM (FROM mem.wide EXCEPT ALL FROM db.wide))
+----
+0	0
+
+query I
+SELECT count(*) FROM db.wide
+----
+400599
+
+statement ok
+DROP TABLE db.wide
+
+statement ok
+CHECKPOINT db
+
+statement ok
+DETACH db
+
+statement ok
+DETACH mem
+
+endloop

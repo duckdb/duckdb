@@ -44,6 +44,8 @@ struct MetadataBlock {
 	idx_t pending_reuse;
 	atomic<bool> dirty;
 	MetadataPool pool;
+	//! Whether a writer fills the block by itself, which keeps it out of the free space of its pool
+	bool owned;
 
 	void Write(WriteStream &sink);
 	static MetadataBlock Read(ReadStream &source);
@@ -81,6 +83,10 @@ public:
 
 	//! Allocates a sub-block, only from blocks of the pool once there are a few metadata blocks
 	MetadataHandle AllocateHandle(MetadataPool pool = MetadataPool::DEFAULT);
+	//! Allocates the next sub-block of the block the caller owns, or of a new block that it then owns
+	MetadataHandle AllocateOwnedHandle(block_id_t &owned_block);
+	//! Returns the free sub-blocks of an owned block to its pool
+	void ReleaseOwnedBlock(block_id_t block_id);
 	//! Remembers sub-blocks that loading the database read
 	void AddAttachPointers(const vector<MetaBlockPointer> &pointers);
 	//! Puts the blocks whose contents loading the database mostly read into the attach pool
@@ -136,7 +142,9 @@ protected:
 	bool keep_next_blocks = false;
 
 protected:
-	block_id_t AllocateNewBlock(unique_lock<mutex> &block_lock, MetadataPool pool);
+	block_id_t AllocateNewBlock(unique_lock<mutex> &block_lock, MetadataPool pool, bool owned = false);
+	//! Takes the next free sub-block of a block and pins it
+	MetadataHandle AllocateFromBlock(unique_lock<mutex> &block_lock, block_id_t block_id);
 	//! Updates blocks_with_free_space after the free sub-blocks of a block changed
 	void UpdateFreeSpace(const MetadataBlock &block);
 	//! Removes a block from blocks_with_free_space
