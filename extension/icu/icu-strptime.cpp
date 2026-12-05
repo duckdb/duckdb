@@ -90,13 +90,19 @@ struct ICUStrptime : public ICUDateFunc {
 			result.is_null = true;
 			return true;
 		}
-		const auto type_id = format_value->GetLogicalType().GetTypeId();
-		if (type_id == cxx::LogicalTypeId::VARCHAR) {
+		const auto type = format_value->GetLogicalType();
+		if (type.GetTypeId() == cxx::LogicalTypeId::VARCHAR) {
 			result.Add(string(format_value->Get<cxx::varchar_t>().view()));
 			return true;
 		}
-		if (type_id != cxx::LogicalTypeId::LIST) {
+		if (type.GetTypeId() != cxx::LogicalTypeId::LIST && type.GetTypeId() != cxx::LogicalTypeId::ARRAY) {
 			throw InvalidInputException("strptime format must be a string");
+		}
+		// the arguments are not cast to the parameter types yet
+		auto &factory = input.GetContext().GetFactory();
+		const auto list_type = factory.ParseType("VARCHAR[]");
+		if (type != list_type) {
+			format_value = format_value->Cast(factory, list_type);
 		}
 		const auto count = format_value->GetChildCount();
 		if (count == 0) {

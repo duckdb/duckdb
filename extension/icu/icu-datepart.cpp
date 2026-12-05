@@ -346,17 +346,22 @@ struct ICUDatePart : public ICUDateFunc {
 	//! The names and parts of the constant list of parts of a call
 	static void GetStructParts(cxx::FunctionBindInput &input, const string &name, vector<string> &part_names,
 	                           vector<DatePartSpecifier> &part_codes) {
-		auto parts_list = input.TryGetConstantArgument(0);
-		if (!parts_list || parts_list->IsNull() ||
-		    parts_list->GetLogicalType().GetTypeId() != cxx::LogicalTypeId::LIST) {
+		// throws for a non-constant argument, and defers the bind of a parameter that is not yet known
+		auto parts_list = input.GetConstantArgument(0);
+		if (parts_list.GetLogicalType().GetTypeId() == cxx::LogicalTypeId::ARRAY) {
+			// the arguments are not cast to the parameter types yet
+			parts_list = parts_list.Cast(input.GetContext().GetFactory(),
+			                             input.GetContext().GetFactory().ParseType("VARCHAR[]"));
+		}
+		if (parts_list.IsNull() || parts_list.GetLogicalType().GetTypeId() != cxx::LogicalTypeId::LIST) {
 			throw BinderException("%s can only take constant lists of part names", name);
 		}
-		const auto count = parts_list->GetChildCount();
+		const auto count = parts_list.GetChildCount();
 		if (count == 0) {
 			throw BinderException("%s requires non-empty lists of part names", name);
 		}
 		for (idx_t col = 0; col < count; ++col) {
-			auto part_value = parts_list->GetChild(col);
+			auto part_value = parts_list.GetChild(col);
 			if (part_value.IsNull()) {
 				throw BinderException("NULL struct entry name in %s", name);
 			}
