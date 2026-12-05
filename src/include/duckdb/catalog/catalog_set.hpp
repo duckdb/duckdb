@@ -10,6 +10,7 @@
 
 #include "duckdb/catalog/catalog_entry.hpp"
 #include "duckdb/catalog/default/default_generator.hpp"
+#include "duckdb/common/atomic.hpp"
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/case_insensitive_map.hpp"
 #include "duckdb/common/pair.hpp"
@@ -180,5 +181,7 @@ private:
 	CatalogEntryMap map;
 	//! The generator used to generate default internal entries
 	unique_ptr<DefaultGenerator> defaults;
+	//! Fast lock-free flag: false while map is empty and no default generator is installed
+	atomic<bool> has_entries;
 };
 } // namespace duckdb

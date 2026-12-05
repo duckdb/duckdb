@@ -1,5 +1,4 @@
 #include "duckdb/main/client_context.hpp"
-#include "duckdb/main/database_manager.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/execution/expression_executor.hpp"
@@ -13,55 +12,23 @@
 
 namespace duckdb {
 
-static bool IsValidTypeLookup(optional_ptr<CatalogEntry> entry) {
-	if (!entry) {
-		return false;
-	}
-	return entry->Cast<TypeCatalogEntry>().user_type.id() != LogicalTypeId::INVALID;
-}
-
 LogicalType Binder::BindTypeExpression(const TypeExpression &type_expr, idx_t stack_depth) {
 	auto max_expression_depth = Settings::Get<MaxExpressionDepthSetting>(context);
-	bool has_attached_db = DatabaseManager::Get(context).HasAttachedDatabase();
-	return BindTypeExpressionInternal(type_expr, stack_depth, max_expression_depth, has_attached_db);
+	return BindTypeExpressionInternal(type_expr, stack_depth, max_expression_depth);
 }
 
 LogicalType Binder::BindTypeExpressionInternal(const TypeExpression &type_expr, idx_t stack_depth,
-                                               idx_t max_expression_depth, bool has_attached_db) {
+                                               idx_t max_expression_depth) {
 	ExpressionBinder::CheckStackDepth(stack_depth, max_expression_depth);
 
 	auto &type_name = type_expr.GetTypeName();
 	QueryErrorContext error_context(type_expr);
 
-	optional_ptr<CatalogEntry> entry = nullptr;
-	auto &qualified_name = type_expr.GetQualifiedName();
-
-	if (qualified_name.Path().size() == 1) {
-		if (!has_attached_db) {
-			EntryLookupInfo type_lookup(CatalogType::TYPE_ENTRY,
-			                            QualifiedName(Identifier::SystemCatalog(), Identifier(), type_name),
-			                            error_context);
-			entry = entry_retriever.GetEntry(type_lookup, OnEntryNotFound::THROW_EXCEPTION);
-		} else {
-			EntryLookupInfo type_lookup(CatalogType::TYPE_ENTRY, qualified_name, error_context);
-			entry = entry_retriever.GetEntry(type_lookup, OnEntryNotFound::THROW_EXCEPTION);
-			if (!IsValidTypeLookup(entry)) {
-				entry = entry_retriever.GetEntry(
-				    EntryLookupInfo(type_lookup,
-				                    QualifiedName(Identifier::SystemCatalog(), Identifier::DefaultSchema(), type_name)),
-				    OnEntryNotFound::THROW_EXCEPTION);
-			}
-		}
-	} else {
-		// Resolve the qualification the same way a table reference is resolved: a leading component is the catalog when
-		// it names an attached database, and otherwise the outermost schema of a (possibly nested) schema path.
-		auto bound_name = Binder::BindTableName(entry_retriever, qualified_name);
-		if (bound_name.Catalog().empty() && !has_attached_db) {
-			bound_name = bound_name.WithCatalog(Identifier::SystemCatalog());
-		}
-		EntryLookupInfo type_lookup(CatalogType::TYPE_ENTRY, bound_name, error_context);
-		entry = entry_retriever.GetEntry(type_lookup, OnEntryNotFound::THROW_EXCEPTION);
-	}
+	// Resolve qualified names the same way a table reference is resolved: a leading component is the catalog when
+	// it names an attached database, and otherwise the outermost schema of a (possibly nested) schema path.
+	EntryLookupInfo type_lookup(CatalogType::TYPE_ENTRY,
+	                            Binder::BindTableName(entry_retriever, type_expr.GetQualifiedName()), error_context);
+	auto entry = entry_retriever.GetEntry(type_lookup, OnEntryNotFound::THROW_EXCEPTION);
 
 	// By this point we have to have found a type in the catalog
 	D_ASSERT(entry != nullptr);
@@ -78,8 +45,8 @@ LogicalType Binder::BindTypeExpressionInternal(const TypeExpression &type_expr, 
 			auto location = param->GetQueryLocation();
 
 			if (param->GetExpressionClass() == ExpressionClass::TYPE) {
-				auto child_type = BindTypeExpressionInternal(param->Cast<TypeExpression>(), stack_depth + 1,
-				                                             max_expression_depth, has_attached_db);
+				auto child_type =
+				    BindTypeExpressionInternal(param->Cast<TypeExpression>(), stack_depth + 1, max_expression_depth);
 				bound_parameters.emplace_back(param->GetAlias().GetIdentifierName(), Value::TYPE(std::move(child_type)),
 				                              location);
 				continue;

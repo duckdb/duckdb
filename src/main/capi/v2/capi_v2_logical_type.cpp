@@ -10,7 +10,6 @@
 #include "duckdb/common/types/geometry_crs.hpp"
 #include "duckdb/common/types/string_type.hpp"
 #include "duckdb/common/types/vector.hpp"
-#include "duckdb/main/database_manager.hpp"
 #include "duckdb/parser/parsed_data/create_type_info.hpp"
 
 #include <cstdlib>
@@ -82,41 +81,12 @@ bool IsNonConstructible(LogicalTypeId id) {
 	}
 }
 
-bool IsValidTypeEntry(optional_ptr<CatalogEntry> entry) {
-	if (!entry) {
-		return false;
-	}
-	return entry->Cast<TypeCatalogEntry>().user_type.id() != LogicalTypeId::INVALID;
-}
-
-// Hand-mirrors ExpressionBinder::BindExpression(TypeExpression&) in
-// src/planner/binder/expression/bind_type_expression.cpp: search path
-// first, then the system catalog (where custom_type_builder registers).
-// Intentional omissions vs the mirrored source, per the unqualified-only
-// contract: qualified names (catalog/schema splitting and the 4-step
-// lookup), expression-valued params (values arrive pre-folded here), and
-// query-location error context. If engine type binding changes, this
-// mirror must follow. Runs inside a transaction; the caller provides it.
+// Mirrors Binder::BindTypeExpressionInternal in src/planner/binder/expression/bind_type_expression.cpp
+// without expression-valued params or query-location error context. Runs inside a transaction; the caller provides it.
 LogicalType BindTypeByNameV2(ClientContext &context, const QualifiedName &name, const vector<TypeArgument> &args) {
 	EntryLookupInfo lookup(CatalogType::TYPE_ENTRY, name);
 	CatalogEntryRetriever retriever(context);
-	optional_ptr<CatalogEntry> entry;
-	if (name.Path().size() > 1) {
-		// The caller named a catalog or schema: resolve exactly that, without falling back to the system catalog.
-		entry = retriever.GetEntry(lookup, OnEntryNotFound::THROW_EXCEPTION);
-	} else if (!DatabaseManager::Get(context).HasAttachedDatabase()) {
-		entry = retriever.GetEntry(
-		    EntryLookupInfo(lookup, QualifiedName(Identifier::SystemCatalog(), Identifier::InvalidSchema(),
-		                                          lookup.GetEntryIdentifier())));
-	} else {
-		entry = retriever.GetEntry(lookup, OnEntryNotFound::RETURN_NULL);
-		if (!IsValidTypeEntry(entry)) {
-			entry = retriever.GetEntry(
-			    EntryLookupInfo(lookup, QualifiedName(Identifier::SystemCatalog(), Identifier::DefaultSchema(),
-			                                          lookup.GetEntryIdentifier())),
-			    OnEntryNotFound::THROW_EXCEPTION);
-		}
-	}
+	auto entry = retriever.GetEntry(lookup, OnEntryNotFound::THROW_EXCEPTION);
 	auto &type_entry = entry->Cast<TypeCatalogEntry>();
 	return type_entry.constructors.Bind(context, type_entry.user_type, args);
 }

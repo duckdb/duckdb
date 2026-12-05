@@ -87,8 +87,8 @@ optional_ptr<CatalogEntry> CatalogEntryMap::GetEntry(const Identifier &name) {
 	return entry->second.get();
 }
 
-CatalogSet::CatalogSet(Catalog &catalog_p, unique_ptr<DefaultGenerator> defaults)
-    : catalog(catalog_p.Cast<DuckCatalog>()), defaults(std::move(defaults)) {
+CatalogSet::CatalogSet(Catalog &catalog_p, unique_ptr<DefaultGenerator> defaults_p)
+    : catalog(catalog_p.Cast<DuckCatalog>()), defaults(std::move(defaults_p)), has_entries(defaults != nullptr) {
 	D_ASSERT(catalog_p.IsDuckCatalog());
 }
 CatalogSet::~CatalogSet() {
@@ -111,6 +111,7 @@ bool CatalogSet::StartChain(CatalogTransaction transaction, const Identifier &na
 	dummy_node->set = this;
 
 	map.AddEntry(std::move(dummy_node));
+	has_entries.store(true, std::memory_order_release);
 	return true;
 }
 
@@ -166,6 +167,7 @@ optional_ptr<CatalogEntry> CatalogSet::CreateCommittedEntry(unique_ptr<CatalogEn
 	// Give the entry commit id 0, so it is visible to all transactions
 	entry->timestamp = 0;
 	map.AddEntry(std::move(entry));
+	has_entries.store(true, std::memory_order_release);
 
 	return catalog_entry;
 }
@@ -630,6 +632,9 @@ optional_ptr<CatalogEntry> CatalogSet::CreateDefaultEntry(CatalogTransaction tra
 }
 
 CatalogSet::EntryLookup CatalogSet::GetEntryDetailed(CatalogTransaction transaction, const Identifier &name) {
+	if (!has_entries.load(std::memory_order_acquire)) {
+		return EntryLookup {nullptr, EntryLookup::FailureReason::NOT_PRESENT};
+	}
 	unique_lock<mutex> read_lock(catalog_lock);
 	auto entry_value = map.GetEntry(name);
 	if (entry_value) {
@@ -831,6 +836,9 @@ void CatalogSet::SetDefaultGenerator(unique_ptr<DefaultGenerator> defaults_p) {
 		}
 	}
 	defaults = std::move(defaults_p);
+	if (defaults) {
+		has_entries.store(true, std::memory_order_release);
+	}
 }
 
 void CatalogSet::Verify(Catalog &catalog_p) {
