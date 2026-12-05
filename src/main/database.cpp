@@ -272,16 +272,52 @@ static void ThrowExtensionSetUnrecognizedOptions(const identifier_map_t<Value> &
 	throw InvalidInputException("The following options were not recognized: " + concatenated);
 }
 
+//! Loads the extension that provides a startup setting: already loaded → linked copy → auto-load →
+//! an already-installed copy — but never install one. Returns false when auto-loading is disabled,
+//! leaving the option unrecognized.
+static bool TryLoadExtensionForSetting(DatabaseInstance &db, const Identifier &option_name,
+                                       const string &extension_name) {
+	if (db.ExtensionIsLoaded(extension_name)) {
+		return true;
+	}
+	if (ExtensionHelper::TryLoadLinkedExtension(db, extension_name)) {
+		return true;
+	}
+	if (!Settings::Get<AutoloadKnownExtensionsSetting>(db)) {
+		return false;
+	}
+	if (ExtensionHelper::TryAutoLoadExtension(db, extension_name)) {
+		return true;
+	}
+	if (!Settings::Get<EnableExternalAccessSetting>(db)) {
+		throw PermissionException("To set the %s setting, the %s extension needs to be loaded, and loading external "
+		                          "extensions is disabled through configuration (enable_external_access)",
+		                          option_name, extension_name);
+	}
+	if (ExtensionHelper::CanAutoloadExtension(db, extension_name)) {
+		throw InvalidInputException(
+		    "To set the %s setting, the %s extension needs to be loaded. But it could not be autoloaded.", option_name,
+		    extension_name);
+	}
+	// the extension is not eligible for auto-loading: load an already-installed copy, but never install one
+	try {
+		auto &fs = FileSystem::GetFileSystem(db);
+		ExtensionHelper::LoadExternalExtension(db, fs, ExtensionLoadOptions(extension_name));
+	} catch (std::exception &ex) {
+		ErrorData error(ex);
+		throw InvalidInputException("To set the %s setting, the %s extension needs to be loaded, and it is not "
+		                            "eligible for auto-loading. Install and load it first with \"INSTALL %s\" and "
+		                            "\"LOAD %s\", then set the setting with SET GLOBAL.\n%s",
+		                            option_name, extension_name, extension_name, extension_name, error.RawMessage());
+	}
+	return true;
+}
+
 void DatabaseInstance::LoadExtensionSettings() {
 	// copy the map, to protect against modifications during
 	auto unrecognized_options_copy = config.options.unrecognized_options;
 
-	if (Settings::Get<AutoloadKnownExtensionsSetting>(*this)) {
-		if (unrecognized_options_copy.empty()) {
-			// Nothing to do
-			return;
-		}
-
+	if (!unrecognized_options_copy.empty()) {
 		Connection con(*this);
 		con.BeginTransaction();
 
@@ -293,10 +329,9 @@ void DatabaseInstance::LoadExtensionSettings() {
 			if (extension_name.empty()) {
 				continue;
 			}
-			if (!ExtensionHelper::TryAutoLoadExtension(*this, extension_name)) {
-				throw InvalidInputException(
-				    "To set the %s setting, the %s extension needs to be loaded. But it could not be autoloaded.", name,
-				    extension_name);
+			if (!TryLoadExtensionForSetting(*this, name, extension_name)) {
+				// auto-loading is disabled and no copy is linked in: the option remains unrecognized
+				continue;
 			}
 			ExtensionOption extension_option;
 			if (!config.TryGetExtensionOption(name, extension_option)) {
@@ -410,7 +445,17 @@ void DatabaseInstance::InitializeInstance(const char *database_path, DBConfig *u
 		// if we are opening an extension database - load the extension
 		auto storage_extension = StorageExtension::Find(config, config.options.database_type);
 		if (!storage_extension) {
-			ExtensionHelper::LoadExternalExtension(*this, fs, {config.options.database_type});
+			auto extension_name = ExtensionHelper::ApplyExtensionAlias(config.options.database_type);
+			if (!ExtensionHelper::TryLoadLinkedExtension(*this, extension_name)) {
+				if (!Settings::Get<AutoloadKnownExtensionsSetting>(*this)) {
+					auto error_message =
+					    StringUtil::Format("Opening database '%s' of type %s requires the %s extension to be loaded",
+					                       config.options.database_path, config.options.database_type, extension_name);
+					throw MissingExtensionException(
+					    ExtensionHelper::AddExtensionInstallHintToErrorMsg(*this, error_message, extension_name));
+				}
+				ExtensionHelper::LoadExternalExtension(*this, fs, {config.options.database_type});
+			}
 		}
 	}
 
