@@ -34,6 +34,8 @@ public:
 	};
 
 private:
+	//! Whether a thread has claimed this file - each file produces a single row, read by a single thread
+	atomic<bool> claimed;
 	atomic<bool> done;
 	LogicalType type;
 };
