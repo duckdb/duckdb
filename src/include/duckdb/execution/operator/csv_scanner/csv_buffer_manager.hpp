@@ -66,7 +66,7 @@ public:
 	}
 	//! Tells the listener whenever a buffer of a file that is read front to back was read, whoever asked for it,
 	//! until the next scan of the file starts
-	virtual void SetReadListener(weak_ptr<InputListener> listener) {
+	virtual void SetReadListener(const weak_ptr<InputListener> &listener) {
 	}
 	//! If this buffer manager is done. In the context of a buffer manager it means that it read all buffers at least
 	//! once.

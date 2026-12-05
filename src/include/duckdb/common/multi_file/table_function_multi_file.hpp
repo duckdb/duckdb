@@ -146,7 +146,7 @@ typedef bool (*table_function_read_input_t)(ClientContext &context, TableFunctio
 //! Has the listener told whenever input of the file was read - called without the lock of the scan held and without
 //! a local state, before the first batch is claimed
 typedef void (*table_function_set_input_listener_t)(ClientContext &context, TableFunctionInput &input,
-                                                    weak_ptr<InputListener> listener);
+                                                    const weak_ptr<InputListener> &listener);
 //! Called on the read-ahead pool once the scan of this function has been initialized, before any batch is claimed.
 //! Lets the function pre-open the resources its scan needs, so that claiming a batch does no I/O
 typedef void (*table_function_prepare_read_ahead_t)(ClientContext &context, TableFunctionInput &input);
@@ -293,7 +293,7 @@ public:
 	                             LocalTableFunctionState &lstate, PendingInput &pending) override;
 	bool ReadInput(ClientContext &context, GlobalTableFunctionState &gstate, const PendingInput &pending) override;
 	void SetInputListener(ClientContext &context, GlobalTableFunctionState &gstate,
-	                      weak_ptr<InputListener> listener) override;
+	                      const weak_ptr<InputListener> &listener) override;
 	AsyncResult ScheduleIO(ClientContext &context, GlobalTableFunctionState &gstate,
 	                       LocalTableFunctionState &lstate) override;
 	optional_idx GetScanAffinity(LocalTableFunctionState &lstate) override;

@@ -416,7 +416,7 @@ bool TableFunctionFileReader::ReadInput(ClientContext &context, GlobalTableFunct
 }
 
 void TableFunctionFileReader::SetInputListener(ClientContext &context, GlobalTableFunctionState &gstate,
-                                               weak_ptr<InputListener> listener) {
+                                               const weak_ptr<InputListener> &listener) {
 	if (!settings.set_input_listener) {
 		return;
 	}
@@ -424,7 +424,7 @@ void TableFunctionFileReader::SetInputListener(ClientContext &context, GlobalTab
 	SetScanState(gstate);
 	InitializeFunctionState(context);
 	TableFunctionInput input(bind_data.get(), nullptr, global_state.get());
-	settings.set_input_listener(context, input, std::move(listener));
+	settings.set_input_listener(context, input, listener);
 }
 
 void TableFunctionFileReader::PrepareScan(ClientContext &context, GlobalTableFunctionState &,

@@ -79,9 +79,9 @@ void CSVSequentialBufferManager::FinishRead(unique_lock<mutex> &parallel_lock) {
 	parallel_lock.lock();
 }
 
-void CSVSequentialBufferManager::SetReadListener(weak_ptr<InputListener> listener) {
+void CSVSequentialBufferManager::SetReadListener(const weak_ptr<InputListener> &listener) {
 	lock_guard<mutex> parallel_lock(main_mutex);
-	read_listener = std::move(listener);
+	read_listener = listener;
 }
 
 void CSVSequentialBufferManager::Restart() {

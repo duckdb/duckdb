@@ -126,7 +126,7 @@ public:
 	//! Have the listener told whenever input of this file was read, whoever read it - this is done without any lock
 	//! held, before the first call of TryClaimScan
 	virtual void SetInputListener(ClientContext &context, GlobalTableFunctionState &gstate,
-	                              weak_ptr<InputListener> listener) {
+	                              const weak_ptr<InputListener> &listener) {
 	}
 	//! Prepare a scan - called after TryInitializeScan succeeds - this is done without any lock held
 	virtual void PrepareScan(ClientContext &context, GlobalTableFunctionState &gstate, LocalTableFunctionState &lstate);

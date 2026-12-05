@@ -440,10 +440,10 @@ static bool ReadSingleCSVFileReadInput(ClientContext &context, TableFunctionInpu
 }
 
 static void ReadSingleCSVFileSetInputListener(ClientContext &context, TableFunctionInput &input,
-                                              weak_ptr<InputListener> listener) {
+                                              const weak_ptr<InputListener> &listener) {
 	const auto buffer_manager = GetBufferManager(input.global_state->Cast<ReadSingleCSVFileGlobalState>());
 	if (buffer_manager) {
-		buffer_manager->SetReadListener(std::move(listener));
+		buffer_manager->SetReadListener(listener);
 	}
 }
 
