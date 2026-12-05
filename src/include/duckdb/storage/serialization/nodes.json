@@ -799,12 +799,22 @@
         "id": 101,
         "name": "multi_column_filters",
         "type": "vector<TableFilter*>",
+        "serialize_property": "GetLegacyPruningFiltersForSerialization()",
+        "serialize_until": "v2.1.0",
+        "default": "vector<unique_ptr<TableFilter>>()"
+      },
+      {
+        "id": 102,
+        "name": "mapped_filters",
+        "type": "vector<TableFilter*>",
+        "serialize_property": "multi_column_filters",
+        "version": "v2.1.0",
         "default": "vector<unique_ptr<TableFilter>>()"
       }
     ],
     "pointer_type": "none",
     "methods": {
-      "LoadSerializedPruningFilters": ["multi_column_filters"]
+      "LoadSerializedMappedFilters": ["multi_column_filters", "mapped_filters"]
     }
   },
   {

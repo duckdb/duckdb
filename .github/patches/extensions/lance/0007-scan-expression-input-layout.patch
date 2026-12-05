@@ -1,0 +1,38 @@
+diff --git a/src/lance_scan.cpp b/src/lance_scan.cpp
+index 0b30ef3..f2ec44d 100644
+--- a/src/lance_scan.cpp
++++ b/src/lance_scan.cpp
+@@ -225,8 +225,12 @@ LanceScanCardinality(ClientContext &context, const FunctionData *bind_data_p) {
+   return make_uniq<NodeStatistics>(count, count);
+ }
+ 
+-static bool LancePushdownExpression(ClientContext &, const LogicalGet &,
+-                                    Expression &expr) {
++static bool
++LancePushdownExpression(ClientContext &, const LogicalGet &, Expression &expr,
++                        array_ptr<const ProjectionIndex> scan_inputs) {
++  if (scan_inputs.size() != 1) {
++    return false;
++  }
+   if (expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
+     return true;
+   }
+diff --git a/src/lance_search.cpp b/src/lance_search.cpp
+index 5447e6d..f134fab 100644
+--- a/src/lance_search.cpp
++++ b/src/lance_search.cpp
+@@ -415,8 +415,12 @@ LancePushdownComplexFilter(ClientContext &, LogicalGet &get,
+   }
+ }
+ 
+-static bool LancePushdownExpression(ClientContext &, const LogicalGet &,
+-                                    Expression &expr) {
++static bool
++LancePushdownExpression(ClientContext &, const LogicalGet &, Expression &expr,
++                        array_ptr<const ProjectionIndex> scan_inputs) {
++  if (scan_inputs.size() != 1) {
++    return false;
++  }
+   if (!BoundComparisonExpression::IsComparison(expr)) {
+     return false;
+   }

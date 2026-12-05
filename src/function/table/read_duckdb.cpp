@@ -670,8 +670,9 @@ static vector<column_t> DuckDBGetRowIdColumns(ClientContext &, optional_ptr<cons
 	return result;
 }
 
-static bool DuckDBScanPushdownExpression(ClientContext &context, const LogicalGet &get, Expression &expr) {
-	return true;
+static bool DuckDBScanPushdownExpression(ClientContext &context, const LogicalGet &get, Expression &expr,
+                                         array_ptr<const ProjectionIndex> scan_inputs) {
+	return scan_inputs.size() == 1;
 }
 
 TableFunction ReadDuckDBTableFunction::GetFunction() {
