@@ -55,7 +55,7 @@ public:
 			}
 			if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
 				auto &ref = op.Cast<LogicalCTERef>();
-				auto definition = ref.is_recurring ? nullptr : active_scope->Find(ref.cte_index);
+				auto definition = ref.is_recurring ? nullptr : active_scope->Find(ref);
 				if (definition && layouts.Get(*definition)->bindings.size() == ref.chunk_types.size()) {
 					pending.push_back({*definition, std::move(aliases)});
 					continue;
