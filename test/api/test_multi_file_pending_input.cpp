@@ -547,6 +547,8 @@ TEST_CASE("A scan does not park behind input that arrived after it looked", "[ap
 	REQUIRE(was_woken);
 }
 
+// Both refusals are internal errors, which abort the process with DUCKDB_CRASH_ON_ASSERT
+#ifndef DUCKDB_CRASH_ON_ASSERT
 TEST_CASE("A wrapped function reports pending input completely or not at all", "[api][multi_file]") {
 	const auto create = [](TableFunctionMultiFileSettings settings, bool with_local_state) {
 		auto function = ControlledSingleFileFunction();
@@ -583,6 +585,7 @@ TEST_CASE("A wrapped function reports pending input completely or not at all", "
 	INFO(result->GetError());
 	REQUIRE(StringUtil::Contains(result->GetError(), "without a charge"));
 }
+#endif
 
 TEST_CASE("A file that is opened late does not take the admission of another", "[api][multi_file]") {
 	DuckDB db(nullptr);
