@@ -1213,7 +1213,11 @@ static DateTextResult TryParseDate(const char *buf, idx_t len, idx_t &pos, date_
 	if (sep != ' ' && sep != '-' && sep != '/' && sep != '\\') {
 		return DateTextResult::ERROR_FORMAT;
 	}
-	if (!ParseDoubleDigit(buf, len, pos, month) || pos >= len || buf[pos++] != sep || pos >= len) {
+	if (!ParseDoubleDigit(buf, len, pos, month) || pos >= len) {
+		return DateTextResult::ERROR_FORMAT;
+	}
+	const char month_sep = buf[pos++];
+	if (month_sep != sep || pos >= len) {
 		return DateTextResult::ERROR_FORMAT;
 	}
 	if (!ParseDoubleDigit(buf, len, pos, day)) {
@@ -1260,7 +1264,11 @@ static bool TryParseTime(const char *buf, idx_t len, idx_t &pos, int64_t &result
 		}
 		hour = hour * 10 + (buf[pos] - '0');
 	}
-	if (pos >= len || buf[pos++] != ':') {
+	if (pos >= len) {
+		return false;
+	}
+	const char hour_sep = buf[pos++];
+	if (hour_sep != ':') {
 		return false;
 	}
 	if (pos < len && (!ParseDoubleDigit(buf, len, pos, min) || min >= 60)) {

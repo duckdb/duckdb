@@ -249,6 +249,10 @@ static auto CV2CastExec(Vector &input, Vector &output, idx_t count, CastParamete
 		return true;
 	}
 	if (!is_try_cast) {
+		if (err.code == DUCKDB_V2_ERROR_TYPE_CONVERSION) {
+			// thrown like the engine's own casts: with the source column and the location of the cast
+			HandleCastError::AssignError(err.raw_message ? err.raw_message.value() : err.message, parameters);
+		}
 		err.ThrowAsException();
 	}
 	// The engine discards the message and keeps the rows the function wrote; the others hold zero values.
