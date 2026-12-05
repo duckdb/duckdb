@@ -148,6 +148,31 @@ SELECT column_name FROM (DESCRIBE SELECT * FROM json_execute_serialized_sql(getv
 ----
 (greatest(t.i, t.j) = ANY(SELECT unnest(list_value(5))))
 
+# A scalar subquery can reference a quantified projection by its expanded name.
+statement ok
+SET VARIABLE nested_quantifier_sql = 'SELECT (
+    SELECT "(greatest(t.i, t.j) = ANY(SELECT unnest(CAST(NULL AS BIGINT[]))))"
+    FROM (SELECT greatest(*COLUMNS(*)) = ANY(NULL::BIGINT[]) FROM (VALUES (5, 6)) t(i, j)) q
+) AS answer'
+
+query I
+SELECT answer FROM query(getvariable('nested_quantifier_sql'))
+----
+NULL
+
+statement ok
+SET VARIABLE nested_quantifier = json_serialize_sql(getvariable('nested_quantifier_sql'))
+
+query I
+SELECT answer FROM json_execute_serialized_sql(getvariable('nested_quantifier'))
+----
+NULL
+
+query I
+SELECT answer FROM query(json_deserialize_sql(getvariable('nested_quantifier')))
+----
+NULL
+
 # Reordering an object's keys preserves the inferred name.
 statement ok
 SET VARIABLE reordered_quantifier_node = (

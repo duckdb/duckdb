@@ -5,8 +5,6 @@
 #include "duckdb/parser/parsed_data/create_macro_info.hpp"
 #include "duckdb/parser/parsed_data/create_table_info.hpp"
 #include "duckdb/parser/parsed_data/create_view_info.hpp"
-#include "duckdb/parser/expression/subquery_expression.hpp"
-#include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
 #include "duckdb/function/table_macro_function.hpp"
@@ -24,33 +22,6 @@ const char QUANTIFIED_CATALOG_TAG[] = "\0duckdb.list_quantifier.v1";
 
 string QuantifiedCatalogTag() {
 	return string(QUANTIFIED_CATALOG_TAG, sizeof(QUANTIFIED_CATALOG_TAG) - 1);
-}
-
-bool NeedsQuantifiedViewDefinition(QueryNode &query);
-
-bool SubqueryNeedsQuantifiedViewDefinition(const ParsedExpression &expr) {
-	if (expr.GetExpressionClass() == ExpressionClass::SUBQUERY &&
-	    NeedsQuantifiedViewDefinition(*expr.Cast<SubqueryExpression>().Subquery()->node)) {
-		return true;
-	}
-	for (auto &child : expr.Children()) {
-		if (SubqueryNeedsQuantifiedViewDefinition(child)) {
-			return true;
-		}
-	}
-	return false;
-}
-
-bool NeedsQuantifiedViewDefinition(QueryNode &query) {
-	if (SelectNode::HasListQuantifier(query, true)) {
-		return true;
-	}
-	// Scalar subqueries can bind deferred names in their own query scope.
-	bool found = false;
-	ParsedExpressionIterator::EnumerateQueryNodeChildren(query, [&](unique_ptr<ParsedExpression> &expr) {
-		found = found || SubqueryNeedsQuantifiedViewDefinition(*expr);
-	});
-	return found;
 }
 
 bool HasQuantifiedTableMacro(const CreateMacroInfo &info) {
@@ -96,7 +67,7 @@ InsertionOrderPreservingMap<string> CreateInfo::TagsForSerialization(Serializer 
 	}
 	if (type == CatalogType::VIEW_ENTRY) {
 		auto &view = Cast<CreateViewInfo>();
-		if (!view.query || !view.query->node || !NeedsQuantifiedViewDefinition(*view.query->node)) {
+		if (!view.query || !view.query->node || !SelectNode::NeedsQuantifiedListDefinition(*view.query->node)) {
 			return result;
 		}
 	} else if (type != CatalogType::TABLE_MACRO_ENTRY || !HasQuantifiedTableMacro(Cast<CreateMacroInfo>())) {

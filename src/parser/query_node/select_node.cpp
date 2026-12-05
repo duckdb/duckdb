@@ -75,6 +75,30 @@ bool SelectNode::HasListQuantifier(QueryNode &query, bool require_column_expansi
 	return found;
 }
 
+static bool SubqueryNeedsQuantifiedListDefinition(const ParsedExpression &expr) {
+	if (expr.GetExpressionClass() == ExpressionClass::SUBQUERY &&
+	    SelectNode::NeedsQuantifiedListDefinition(*expr.Cast<SubqueryExpression>().Subquery()->node)) {
+		return true;
+	}
+	for (auto &child : expr.Children()) {
+		if (SubqueryNeedsQuantifiedListDefinition(child)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+bool SelectNode::NeedsQuantifiedListDefinition(QueryNode &query) {
+	if (HasListQuantifier(query, true)) {
+		return true;
+	}
+	bool found = false;
+	ParsedExpressionIterator::EnumerateQueryNodeChildren(query, [&](unique_ptr<ParsedExpression> &expr) {
+		found = found || SubqueryNeedsQuantifiedListDefinition(*expr);
+	});
+	return found;
+}
+
 static bool ContainsColumnReference(const ParsedExpression &expr) {
 	if (expr.GetExpressionClass() == ExpressionClass::COLUMN_REF) {
 		return true;

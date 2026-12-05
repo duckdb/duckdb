@@ -49,6 +49,8 @@ public:
 	//! Explicit or compatibility alias needed to publish this projection.
 	static Identifier ProjectionAlias(const ParsedExpression &expr);
 	static bool HasListQuantifier(QueryNode &query, bool require_column_expansion = false);
+	//! Older formats need the original definition when any query scope expands a quantified projection name.
+	static bool NeedsQuantifiedListDefinition(QueryNode &query);
 	static void LowerListQuantifiersForLegacyNames(QueryNode &query);
 
 	bool Equals(const QueryNode *other) const override;

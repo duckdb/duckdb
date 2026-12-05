@@ -102,7 +102,7 @@ static yyjson_mut_val *SerializeJsonSelect(SelectStatement &select, yyjson_mut_d
 	auto statement =
 	    JsonSerializer::Serialize(select, doc, info.skip_if_null, info.skip_if_empty, info.skip_if_default, options);
 	if (options.storage_compatibility.CanPersistListQuantifier() ||
-	    !SelectNode::HasListQuantifier(*select.node, true)) {
+	    !SelectNode::NeedsQuantifiedListDefinition(*select.node)) {
 		return statement;
 	}
 
@@ -301,7 +301,7 @@ static unique_ptr<SelectStatement> TryReadQuantifiedDefinition(yyjson_val *state
 	}
 	try {
 		auto candidate = ReadJsonSelectStatement(typed, doc, policy);
-		if (!candidate->node || !SelectNode::HasListQuantifier(*candidate->node, true)) {
+		if (!candidate->node || !SelectNode::NeedsQuantifiedListDefinition(*candidate->node)) {
 			return nullptr;
 		}
 		auto options = JsonSqlOptions(*candidate, StorageCompatibility::FromString(version));
