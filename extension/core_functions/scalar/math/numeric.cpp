@@ -1033,6 +1033,31 @@ struct RoundOperatorPrecision {
 			}
 			if (error != 0) {
 				nearest = error < 0 ? std::floor(scaled) : std::ceil(scaled);
+			} else if (precision > 0 && precision <= 22 && scaled == std::trunc(scaled) &&
+			           std::fabs(scaled) >= 4503599627370496.0 /* 2^52 */ &&
+			           std::fabs(scaled) < 9007199254740992.0 /* 2^53 */) {
+				// at this scale the scaled product is an integer, so a midpoint in the exact product is lost
+				// entirely; it is exactly halfway iff the product error is exactly +/- 0.5
+				double product_error = ProductError(double(input), modifier, scaled);
+				if (std::fabs(product_error) == 0.5) {
+					// the exact product is exactly halfway between scaled and scaled +/- 1
+					if (ROUND_POLICY::ROUNDING == DecimalRounding::HALF_TO_EVEN) {
+						bool scaled_is_even = std::fmod(scaled, 2.0) == 0.0;
+						if (product_error > 0) {
+							nearest = scaled_is_even ? scaled : scaled + 1.0;
+						} else {
+							nearest = scaled_is_even ? scaled : scaled - 1.0;
+						}
+					} else {
+						if (product_error > 0) {
+							nearest = scaled >= 0.0 ? scaled + 1.0 : scaled;
+						} else {
+							nearest = scaled >= 0.0 ? scaled : scaled - 1.0;
+						}
+					}
+				} else {
+					nearest = ROUND_POLICY::Nearest(scaled);
+				}
 			} else {
 				nearest = ROUND_POLICY::Nearest(scaled);
 			}
