@@ -1113,7 +1113,7 @@ MultiFileColumnMapper::EvaluateConstantFilters(ResultColumnMapping &mapping,
 		return ReaderInitializeType::INITIALIZED;
 	}
 	auto &global_to_local = mapping.global_to_local;
-	for (auto &it : *global_filters) {
+	for (auto &it : global_filters->ColumnFilters()) {
 		MultiFileGlobalIndex global_index(it.GetIndex());
 		auto &global_filter = it.Filter();
 
@@ -1335,7 +1335,11 @@ static unique_ptr<Expression> TryCastFilterExpression(Context &context, const Ex
 				return nullptr;
 			}
 			auto child = RewriteMappedValueExpression(*op.GetChildren()[0], mapping, target_type);
-			if (!child.expr) {
+			if (!child.expr || !child.type) {
+				return nullptr;
+			}
+			if (child.type->IsJSONType() || child.type->id() == LogicalTypeId::VARIANT) {
+				// the cast turns the null values of these types into NULL: the column of the file has other NULLs
 				return nullptr;
 			}
 			auto result =

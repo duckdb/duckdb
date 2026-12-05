@@ -93,6 +93,7 @@ public:
 
 	const LogicalType &GetColumnType(const ColumnIndex &column_index) const;
 	const Identifier &GetColumnName(const ColumnIndex &column_index) const;
+	Identifier GetColumnAlias(const ColumnIndex &column_index) const;
 
 public:
 	void SetColumnIds(vector<ColumnIndex> &&column_ids);

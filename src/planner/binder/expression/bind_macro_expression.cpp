@@ -157,8 +157,8 @@ static bool ApplyWindowToMacroAggregate(unique_ptr<ParsedExpression> &expr, Func
 		//	One FILTER from the MACRO
 		window_expr.FilterMutable() = std::move(agg_fn_expr.FilterMutable());
 	}
-	// Transfer argument ORDER BYs
-	if (agg_fn_expr.OrderBy()) {
+	// An explicit ORDER BY in the macro body takes precedence over the caller's.
+	if (agg_fn_expr.OrderBy() && !agg_fn_expr.OrderBy()->orders.empty()) {
 		window_expr.ArgOrdersMutable() = std::move(agg_fn_expr.OrderByMutable()->orders);
 	}
 
@@ -183,7 +183,6 @@ MacroFunction &ExpressionBinder::UnfoldMacroExpression(FunctionExpression &funct
 
 	auto new_macro_binding =
 	    MacroFunction::CreateDummyBinding(macro_def, macro_func.name, positional_arguments, named_arguments);
-	macro_binding = new_macro_binding.get();
 
 	auto macro_body = macro_def.expression->Copy();
 	// Select the aggregate from the original body. Qualification can move its owning slot.
@@ -196,11 +195,14 @@ MacroFunction &ExpressionBinder::UnfoldMacroExpression(FunctionExpression &funct
 	}
 
 	// Substitute before attaching the window so its clauses retain the caller's scope.
-	auto dummy_binder = Binder::CreateBinder(context);
-	dummy_binder->macro_binding = new_macro_binding.get();
-	ExpressionBinder::QualifyColumnNames(*dummy_binder, macro_body);
-	vector<identifier_set_t> lambda_params;
-	ReplaceMacroParameters(macro_body, lambda_params);
+	{
+		macro_binding = new_macro_binding.get();
+		auto dummy_binder = Binder::CreateBinder(context);
+		dummy_binder->macro_binding = new_macro_binding.get();
+		ExpressionBinder::QualifyColumnNames(*dummy_binder, macro_body);
+		vector<identifier_set_t> lambda_params;
+		ReplaceMacroParameters(macro_body, lambda_params);
+	}
 	if (!aggregate_exprs.empty() && !ApplyWindowToMacroAggregate(macro_body, aggregate_exprs[0], expr)) {
 		throw InternalException("Window macro aggregate missing after parameter substitution");
 	}

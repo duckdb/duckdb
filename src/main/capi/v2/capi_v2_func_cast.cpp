@@ -18,15 +18,18 @@ namespace duckdb::capiv2 {
 //! A cast is a pair of scalar functions of one parameter. These are the calls of them that a bound cast executes.
 class CV2CastBoundData final : public BoundCastData {
 public:
-	CV2CastBoundData(shared_ptr<BoundFunctionExpression> call, shared_ptr<BoundFunctionExpression> try_call)
-	    : call(std::move(call)), try_call(std::move(try_call)) {
+	CV2CastBoundData(DatabaseInstance &db, shared_ptr<BoundFunctionExpression> call,
+	                 shared_ptr<BoundFunctionExpression> try_call)
+	    : db(db), call(std::move(call)), try_call(std::move(try_call)) {
 	}
 
 	auto Copy() const -> unique_ptr<BoundCastData> override {
-		return make_uniq<CV2CastBoundData>(call, try_call);
+		return make_uniq<CV2CastBoundData>(db, call, try_call);
 	}
 
 public:
+	//! The database the cast was bound in, which provides the services of a cast that runs without a client context
+	DatabaseInstance &db;
 	shared_ptr<BoundFunctionExpression> call;
 	shared_ptr<BoundFunctionExpression> try_call;
 };
@@ -45,26 +48,24 @@ public:
 //! The init state of the two functions, made the first time the cast runs each of them
 class CV2CastLocalState final : public FunctionLocalState {
 public:
-	explicit CV2CastLocalState(ClientContext &context) : context(context) {
+	explicit CV2CastLocalState(optional_ptr<ClientContext> context) : context(context) {
 	}
 
-	reference<ClientContext> context;
+	//! The client context the cast runs in - an index maintains its keys without one
+	optional_ptr<ClientContext> context;
 	unique_ptr<FunctionLocalState> state;
 	unique_ptr<FunctionLocalState> try_state;
 	bool state_initialized = false;
 	bool try_state_initialized = false;
 };
 
-static auto InitCallState(const BoundFunctionExpression &call, ClientContext &context)
+static auto InitCallState(const BoundFunctionExpression &call, optional_ptr<ClientContext> context)
     -> unique_ptr<FunctionLocalState> {
 	return CV2ScalarInitState(call.Function(), call.BindInfo().get(), context);
 }
 
 static auto CV2CastInitLocalState(CastLocalStateParameters &parameters) -> unique_ptr<FunctionLocalState> {
-	if (!parameters.context) {
-		throw InvalidInputException("Cannot initialize local state for extension cast function without a context");
-	}
-	return make_uniq<CV2CastLocalState>(*parameters.context);
+	return make_uniq<CV2CastLocalState>(parameters.context);
 }
 
 //! Sets `count` rows of a flat string vector to one value stored in it
@@ -88,8 +89,9 @@ static void SetAllNull(Vector &vector, idx_t count) {
 
 //! Sets `count` rows of a new vector to the zero value of its type, recursively: zero, an empty string or list, the
 //! first member of an ENUM or UNION, an empty point, a VARIANT holding 0. A type without a listed zero value, such as
-//! a wide DECIMAL, GEOGRAPHY or an ENUM without members, gets NULL rows.
-static void ZeroInitialize(ClientContext &context, Vector &vector, idx_t count) {
+//! a wide DECIMAL, GEOGRAPHY or an ENUM without members, gets NULL rows. The context holds the services of the client
+//! the cast runs for, or those of the database when there is none.
+static void ZeroInitialize(Context &context, Vector &vector, idx_t count) {
 	const auto &type = vector.GetType();
 	switch (type.id()) {
 	case LogicalTypeId::BOOLEAN:
@@ -161,7 +163,7 @@ static void ZeroInitialize(ClientContext &context, Vector &vector, idx_t count) 
 		auto cast = DefaultCasts::GetDefaultCastFunction(bind_input, LogicalType::INTEGER, type);
 		unique_ptr<FunctionLocalState> cast_state;
 		if (cast.HasInitLocalState()) {
-			CastLocalStateParameters state_parameters(context, cast.GetCastData());
+			CastLocalStateParameters state_parameters(context.TryGetClientContext(), cast.GetCastData());
 			cast_state = cast.InitLocalState(state_parameters);
 		}
 		CastParameters cast_parameters(cast.GetCastData(), false, nullptr, cast_state.get());
@@ -216,10 +218,11 @@ static auto CV2CastExec(Vector &input, Vector &output, idx_t count, CastParamete
 	}
 
 	if (!parameters.local_state) {
-		throw InvalidInputException("Cannot run an extension cast function without a context");
+		throw InvalidInputException("Cannot run an extension cast function without its local state");
 	}
 	auto &local_state = parameters.local_state->Cast<CV2CastLocalState>();
-	auto &context = local_state.context.get();
+	// not set when the cast runs without a client context: the callbacks of the function then get no context either
+	auto context = local_state.context;
 	// a cast only runs the init callback of the function it executes
 	auto &initialized = is_try_cast ? local_state.try_state_initialized : local_state.state_initialized;
 	auto &state_slot = is_try_cast ? local_state.try_state : local_state.state;
@@ -232,7 +235,7 @@ static auto CV2CastExec(Vector &input, Vector &output, idx_t count, CastParamete
 	if (is_try_cast) {
 		// a try function can report an error before writing every row: the rows it does not write hold zero values
 		Vector result(output.GetType(), count);
-		ZeroInitialize(context, result, count);
+		ZeroInitialize(Context::GetOrDatabase(context, bound_data.db), result, count);
 		output.Reference(result);
 	}
 	DataChunk chunk;
@@ -293,7 +296,9 @@ static auto CV2CastBind(BindCastInput &input, const LogicalType &source, const L
 	auto try_call = BindCall(input, info.try_function, source, target);
 	auto stability = LeastStable(call->Function().GetStability(), try_call->Function().GetStability());
 
-	BoundCastInfo cast_info(CV2CastExec, make_uniq<CV2CastBoundData>(std::move(call), std::move(try_call)),
+	// binding the calls requires a client context, so there is one here
+	auto &db = DatabaseInstance::GetDatabase(*input.context);
+	BoundCastInfo cast_info(CV2CastExec, make_uniq<CV2CastBoundData>(db, std::move(call), std::move(try_call)),
 	                        CV2CastInitLocalState);
 	cast_info.SetStability(stability);
 	// the callbacks of the functions can report an error for any types

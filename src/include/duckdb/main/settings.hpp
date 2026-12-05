@@ -13,6 +13,39 @@
 
 namespace duckdb {
 
+enum class AccessMode : uint8_t;
+enum class AllowParserOverride : uint8_t;
+enum class ArrowFormatVersion : uint8_t;
+enum class BitpackingMode : uint8_t;
+enum class CacheValidationMode : uint8_t;
+enum class CheckpointAbort : uint8_t;
+enum class CheckpointOnDetach : uint8_t;
+enum class CompressionType : uint8_t;
+enum class DebugInitialize : uint8_t;
+enum class DebugOrderVerification : uint8_t;
+enum class DebugProgressVerification : uint8_t;
+enum class DebugStatementVerification : uint8_t;
+enum class DebugVectorVerification : uint8_t;
+enum class DebugVerificationMode : uint8_t;
+enum class DefaultOrderByNullType : uint8_t;
+enum class DialectCompatibilityMode : uint8_t;
+enum class ExplainOutputType : uint8_t;
+enum class ExternalFileCacheRequestSizing : uint8_t;
+enum class FileSyncMode : uint8_t;
+enum class IdentifierCaseMode : uint8_t;
+enum class ImplicitLateralSubqueries : uint8_t;
+enum class LambdaSyntax : uint8_t;
+enum class OrderType : uint8_t;
+enum class PhysicalTableScanExecutionStrategy : uint8_t;
+enum class ProfilingCoverage : uint8_t;
+enum class RegexMatchOperatorSemantics : uint8_t;
+enum class ShowBehaviorType : uint8_t;
+enum class StorageBlockPrefetch : uint8_t;
+enum class TableFunctionIdentifierConversion : uint8_t;
+enum class ThreadPinMode : uint8_t;
+enum class TransactionInvalidationPolicy : uint8_t;
+enum class WindowAggregationMode : uint32_t;
+
 class Context;
 
 template <class T>
@@ -2055,6 +2088,22 @@ struct ImmediateTransactionModeSetting {
 	static constexpr const char *DefaultValue = "false";
 	static constexpr SettingScopeTarget Scope = SettingScopeTarget::GLOBAL_DEFAULT;
 	static constexpr idx_t SettingIndex = NEXT_SETTING_INDEX();
+};
+
+struct ImplicitLateralSubqueriesSetting {
+	using RETURN_TYPE = ImplicitLateralSubqueries;
+	static constexpr const char *Name = "implicit_lateral_subqueries";
+	static constexpr const char *Description =
+	    "How to handle a FROM-clause subquery that references an earlier FROM item without the LATERAL keyword. "
+	    "'allow' binds it as a lateral join, 'warn' does the same but logs a deprecation warning, and 'error' throws. "
+	    "'default' currently behaves as 'warn'.";
+	static constexpr const char *InputType = "VARCHAR";
+	static constexpr bool IsDebug = false;
+	static constexpr bool IsDeprecated = false;
+	static constexpr const char *DefaultValue = "DEFAULT";
+	static constexpr SettingScopeTarget Scope = SettingScopeTarget::LOCAL_DEFAULT;
+	static constexpr idx_t SettingIndex = NEXT_SETTING_INDEX();
+	static void OnSet(SettingCallbackInfo &info, Value &input);
 };
 
 struct IndexScanMaxCountSetting {

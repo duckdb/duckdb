@@ -342,9 +342,16 @@ NULL	123456
 NULL	2147483647
 
 
+# without LATERAL, Postgres binds q2 to int8_tbl.q2, while an implicit lateral subquery binds it to x.q2
+statement ok
+SET implicit_lateral_subqueries = 'allow'
+
 query IIII rowsort qlateral
 select *, (select r from (select q1 as q2) x, (select q2 as r) y) from int8_tbl;
 ----
+
+statement ok
+RESET implicit_lateral_subqueries
 
 query IIII rowsort qlateral
 select *, (select r from (select q1 as q2) x, lateral (select q2 as r) y) from int8_tbl;
