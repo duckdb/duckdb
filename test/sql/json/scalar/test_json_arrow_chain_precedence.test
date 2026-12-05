@@ -233,6 +233,23 @@ SELECT list_transform([j], x -> x->>'a') FROM t;
 <REGEX>:.*Referenced column "x" not found.*
 
 statement ok
+CREATE TABLE aggregate_input AS SELECT j::JSON AS j FROM (VALUES ('{"a":1}'), ('{"a":1}'), ('{"a":2}')) t(j);
+
+# A single-arrow lambda parameter shadows the outer column with the same name.
+query I
+SELECT (SELECT max(list_transform([4], j -> j + 1)[1])) FROM aggregate_input;
+----
+5
+5
+5
+
+# A JSON arrow within the single-arrow lambda captures the outer column.
+query I
+SELECT (SELECT max(list_transform([4], p -> (j -> 'a')::INTEGER + p)[1])) FROM aggregate_input;
+----
+6
+
+statement ok
 SET lambda_syntax = 'DISABLE_SINGLE_ARROW';
 
 query I
