@@ -21,6 +21,13 @@ SELECT "(greatest(src.i, src.j) = ANY(SELECT unnest(list_value(5))))" AS answer
 FROM quantifier_db.dynamic_names
 
 statement ok
+CREATE VIEW quantifier_db.nested_dependent AS
+SELECT (
+    SELECT "(greatest(src.i, src.j) = ANY(SELECT unnest(list_value(5))))"
+    FROM (SELECT greatest(*COLUMNS(*)) = ANY([5]) FROM source AS src) AS quantified
+) AS answer
+
+statement ok
 CREATE VIEW quantifier_db.replace_names AS
 SELECT COLUMNS(* REPLACE (i + 1 AS i)) = ANY([5]) FROM source AS src
 
@@ -65,6 +72,11 @@ ATTACH '{TEST_DIR}/quantified_list_catalog.db' AS quantifier_db
 
 query T
 SELECT answer FROM quantifier_db.unpacked_dependent
+----
+false
+
+query T
+SELECT answer FROM quantifier_db.nested_dependent
 ----
 false
 

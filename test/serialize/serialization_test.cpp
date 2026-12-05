@@ -10,6 +10,8 @@
 #include "duckdb/main/secret/secret_manager.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/parsed_data/create_macro_info.hpp"
+#include "duckdb/parser/parsed_data/create_view_info.hpp"
+#include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/parser/statement/create_statement.hpp"
 #include "duckdb/storage/data_pointer.hpp"
 #include "duckdb/storage/storage_info.hpp"
@@ -32,6 +34,39 @@ TEST_CASE("Table macro names in v2.0 storage", "[serialization]") {
 
 	// The released reader substitutes the arguments before deriving the projection name.
 	REQUIRE(copy->Cast<TableMacroFunction>().query_node->ToString() == "SELECT (lhs = ANY(SELECT unnest(xs)))");
+}
+
+TEST_CASE("Legacy view quantifier recovery follows column expansion", "[serialization]") {
+	const auto restores_quantifier = [](const string &sql, const string &storage_version) {
+		auto parser = Parser::GetBuiltinParser();
+		parser.ParseQuery(sql);
+		auto &create = parser.statements[0]->Cast<CreateStatement>();
+		MemoryStream stream;
+		SerializationOptions options;
+		options.storage_compatibility = StorageCompatibility::FromString(storage_version);
+		BinarySerializer::Serialize(*create.info, stream, options);
+		MemoryStream input(stream.GetData(), stream.GetPosition());
+		auto copy = BinaryDeserializer::Deserialize<CreateInfo>(input);
+		if (copy->type == CatalogType::VIEW_ENTRY) {
+			return SelectNode::HasListQuantifier(*copy->Cast<CreateViewInfo>().query->node);
+		}
+		auto &macro = copy->Cast<CreateMacroInfo>().macros[0]->Cast<TableMacroFunction>();
+		return SelectNode::HasListQuantifier(*macro.query_node);
+	};
+
+	const string deferred = "CREATE VIEW v AS SELECT greatest(*COLUMNS(*)) = ANY([5]) FROM t";
+	const string nested = "SELECT \"(greatest(src.i, src.j) = ANY(SELECT unnest(list_value(5))))\" "
+	                      "FROM (SELECT greatest(*COLUMNS(*)) = ANY([5]) FROM t AS src) AS source";
+	for (const auto *version : {"v1.5.0", "v2.0.0"}) {
+		CAPTURE(version);
+		CHECK_FALSE(restores_quantifier("CREATE VIEW v AS SELECT 5 = ANY(NULL::INTEGER[]) AS answer", version));
+		CHECK_FALSE(restores_quantifier("CREATE VIEW v AS SELECT (SELECT 5 = ANY([5])) AS answer", version));
+		CHECK(restores_quantifier(deferred, version));
+		CHECK(restores_quantifier("CREATE VIEW v AS SELECT (" + nested + ") AS answer", version));
+		CHECK(restores_quantifier("CREATE VIEW v AS SELECT FALSE = ANY(ARRAY(" + nested + ")) AS answer", version));
+		CHECK(restores_quantifier("CREATE MACRO m(lhs, xs) AS TABLE SELECT lhs = ANY(xs)", version));
+	}
+	CHECK(restores_quantifier("CREATE VIEW v AS SELECT 5 = ANY(NULL::INTEGER[]) AS answer", "v2.1.0"));
 }
 
 struct Bar {
