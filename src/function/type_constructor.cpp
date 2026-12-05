@@ -212,6 +212,30 @@ LogicalType TypeConstructorSet::Bind(optional_ptr<ClientContext> context, const 
 		}
 	}
 
+	// Fast path for 0-argument calls to parameterised types (e.g. VARCHAR, DECIMAL, TIMESTAMP, GEOMETRY)
+	if (arguments.empty()) {
+		optional_ptr<const TypeConstructor> zero_arg_constructor;
+		bool can_fast_path = true;
+		for (auto &func : functions) {
+			const auto &sig = func->GetSignature();
+			if (sig.GetParameterCount() == 0) {
+				if (zero_arg_constructor) {
+					can_fast_path = false;
+					break;
+				}
+				zero_arg_constructor = func.get();
+			} else if (sig.GetRequiredParameterCount() == 0) {
+				can_fast_path = false;
+				break;
+			}
+		}
+		if (can_fast_path && zero_arg_constructor) {
+			vector<TypeArgument> modifiers;
+			BindLogicalTypeInput input {context, base_type, modifiers, query_location, decimal_width_limit};
+			return zero_arg_constructor->GetBindFunction()(input);
+		}
+	}
+
 	vector<LogicalType> positional;
 	vector<pair<Identifier, LogicalType>> named;
 	for (auto &arg : arguments) {

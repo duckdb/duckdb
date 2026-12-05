@@ -18,3 +18,74 @@ statement ok
 CREATE TABLE main.tbl (
 	c0 my_schema.my_type
 );
+
+# Shadowing built-in types in a non-default schema
+statement ok
+CREATE SCHEMA shadow_schema;
+
+statement ok
+CREATE TYPE shadow_schema.integer AS VARCHAR;
+
+statement ok
+CREATE TYPE shadow_schema.decimal AS INTEGER;
+
+# CREATE TABLE in shadow_schema resolves unqualified types against shadow_schema first
+statement ok
+CREATE TABLE shadow_schema.t (a integer, b decimal);
+
+query II
+SELECT typeof(a), typeof(b) FROM (SELECT 'hello'::shadow_schema.integer AS a, 42::shadow_schema.decimal AS b)
+----
+VARCHAR	INTEGER
+
+query TT
+SELECT column_name, data_type FROM (DESCRIBE shadow_schema.t)
+----
+a	VARCHAR
+b	INTEGER
+
+# SET search_path resolves unqualified casts, nested types, and CREATE TYPE against shadow_schema first
+statement ok
+SET search_path = 'shadow_schema';
+
+query I
+SELECT typeof(1::integer)
+----
+VARCHAR
+
+query I
+SELECT typeof('42'::decimal)
+----
+INTEGER
+
+query I
+SELECT typeof([1]::integer[])
+----
+VARCHAR[]
+
+query I
+SELECT typeof({'x': 1}::STRUCT(x integer))
+----
+STRUCT(x VARCHAR)
+
+statement ok
+CREATE TYPE shadow_schema.int_alias AS integer;
+
+query I
+SELECT typeof(1::shadow_schema.int_alias)
+----
+VARCHAR
+
+# Resetting search_path restores built-in type resolution
+statement ok
+RESET search_path;
+
+query I
+SELECT typeof(1::integer)
+----
+INTEGER
+
+query I
+SELECT typeof(1::decimal)
+----
+DECIMAL(18,3)

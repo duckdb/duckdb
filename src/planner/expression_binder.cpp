@@ -38,6 +38,10 @@ void ExpressionBinder::ContinueStackDepth(const ExpressionBinder &parent) {
 	stack_depth = parent.stack_depth;
 }
 
+void ExpressionBinder::ContinueStackDepth(idx_t depth) {
+	stack_depth = depth;
+}
+
 StackChecker<ExpressionBinder> ExpressionBinder::StackCheck(const ParsedExpression &expr, idx_t extra_stack) {
 	D_ASSERT(stack_depth != DConstants::INVALID_INDEX);
 	auto max_expression_depth = Settings::Get<MaxExpressionDepthSetting>(context);
