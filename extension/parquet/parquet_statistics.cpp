@@ -1403,32 +1403,6 @@ bool ParquetStatisticsUtils::BloomFilterExcludes(
 	return ApplyBloomFilter(duckdb_filter, bloom_filter, schema, hash_strategy);
 }
 
-bool ParquetBloomFilterMemory::TryReserve(idx_t bytes) {
-	if (TryReserveInternal(bytes)) {
-		return true;
-	}
-	if (bytes > limit) {
-		return false;
-	}
-	make_room();
-	return TryReserveInternal(bytes);
-}
-
-bool ParquetBloomFilterMemory::TryReserveInternal(idx_t bytes) {
-	lock_guard<mutex> guard(lock);
-	if (bytes > limit - used) {
-		return false;
-	}
-	used += bytes;
-	return true;
-}
-
-void ParquetBloomFilterMemory::Release(idx_t bytes) {
-	lock_guard<mutex> guard(lock);
-	D_ASSERT(bytes <= used);
-	used -= bytes;
-}
-
 // see http://tfk.mit.edu/pdf/bloom.pdf
 static optional_idx BloomFilterSize(idx_t num_entries, double target) {
 	D_ASSERT(target > 0 && target <= 1);
@@ -1457,44 +1431,6 @@ unique_ptr<ParquetBloomFilter> ParquetBloomFilter::Create(Allocator &allocator, 
 		return nullptr;
 	}
 	return make_uniq<ParquetBloomFilter>(AllocateBloomFilter(allocator, size.GetIndex()));
-}
-
-unique_ptr<ParquetBloomFilter> ParquetBloomFilter::TryCreate(Allocator &allocator, idx_t num_entries, double target,
-                                                             const shared_ptr<ParquetBloomFilterMemory> &memory) {
-	if (!num_entries) {
-		return nullptr;
-	}
-	const auto size = BloomFilterSize(num_entries, target);
-	if (!size.IsValid()) {
-		return nullptr;
-	}
-	// Reserve scratch space as well, so concurrent compaction stays within the budget.
-	const auto reservation = size.GetIndex() + size.GetIndex() / 2;
-	if (!memory->TryReserve(reservation)) {
-		return nullptr;
-	}
-	try {
-		auto result = make_uniq<ParquetBloomFilter>(AllocateBloomFilter(allocator, size.GetIndex()));
-		result->memory = memory;
-		result->reserved_bytes = reservation;
-		return result;
-	} catch (...) {
-		memory->Release(reservation);
-		throw;
-	}
-}
-
-ParquetBloomFilter::~ParquetBloomFilter() {
-	data.reset();
-	ReleaseReservation();
-}
-
-void ParquetBloomFilter::ReleaseReservation() {
-	if (memory) {
-		memory->Release(reserved_bytes);
-		memory.reset();
-		reserved_bytes = 0;
-	}
 }
 
 ParquetBloomFilter::ParquetBloomFilter(unique_ptr<ResizeableBuffer> data_p) {
@@ -1567,10 +1503,6 @@ void ParquetBloomFilter::FoldToTarget(Allocator &allocator, double target) {
 	}
 	if (new_block_count < block_count) {
 		Shrink(allocator, new_block_count);
-	}
-	if (memory) {
-		memory->Release(reserved_bytes - data->GetLength());
-		reserved_bytes = data->GetLength();
 	}
 }
 
