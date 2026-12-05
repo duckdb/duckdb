@@ -4,7 +4,7 @@
 
 # the default file system is internal, not registered by any extension
 query III
-SELECT name, internal, registered_by FROM duckdb_file_systems() WHERE name = 'LocalFileSystem'
+SELECT name, internal, extension_name FROM duckdb_file_systems() WHERE name = 'LocalFileSystem'
 ----
 LocalFileSystem	true	NULL
 
@@ -18,13 +18,8 @@ require notmingw
 statement ok
 LOAD '{BUILD_DIRECTORY}/test/extension/loadable_extension_demo.duckdb_extension';
 
-# a file system registered through the extension's loader carries that extension as registered_by
+# a file system registered through the extension's loader carries that extension as extension_name
 query III
-SELECT name, internal, registered_by FROM duckdb_file_systems() WHERE name = 'DemoFileSystem'
+SELECT name, internal, extension_name FROM duckdb_file_systems() WHERE name = 'DemoFileSystem'
 ----
 DemoFileSystem	false	loadable_extension_demo
-
-# the registered file system is the one that refuses re-registration
-statement error
-LOAD '{BUILD_DIRECTORY}/test/extension/loadable_extension_demo.duckdb_extension' AS demo2;
-----

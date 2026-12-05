@@ -18,13 +18,17 @@
 namespace duckdb {
 
 struct FileSystemHandle {
-	explicit FileSystemHandle(unique_ptr<BaseFileSystem> fs, string registered_by_p = string())
-	    : file_system(std::move(fs)), registered_by(std::move(registered_by_p)) {
+	explicit FileSystemHandle(unique_ptr<BaseFileSystem> fs, string extension_name_p = string())
+	    : name(fs->GetName()), extension_name(std::move(extension_name_p)), file_system(std::move(fs)) {
 	}
 
+	//! The file system's name; immutable, so listings never read the movable file_system
+	const string name;
+	//! Extension that registered the file system while loading, else empty; immutable like name
+	const string extension_name;
+	//! The file system itself; ExtractSubSystem moves it out of a published handle, so only path
+	//! resolution may dereference it - metadata lives in the fields above
 	unique_ptr<BaseFileSystem> file_system;
-	//! Extension that registered the file system while loading, else empty
-	string registered_by;
 };
 
 //! The FileSystemRegistry holds the set of file systems that are registered.
@@ -42,23 +46,23 @@ struct FileSystemRegistry {
 	map<string, shared_ptr<FileSystemHandle>> compressed_fs;
 
 public:
-	shared_ptr<FileSystemRegistry> RegisterSubSystem(unique_ptr<BaseFileSystem> fs, string registered_by) const;
+	shared_ptr<FileSystemRegistry> RegisterSubSystem(unique_ptr<BaseFileSystem> fs, string extension_name) const;
 	shared_ptr<FileSystemRegistry> RegisterCompressionFilesystem(unique_ptr<CompressedFileSystem> fs) const;
 	shared_ptr<FileSystemRegistry> SetDisabledFileSystems(const vector<string> &names) const;
 	shared_ptr<FileSystemRegistry> ExtractSubSystem(const string &name, unique_ptr<BaseFileSystem> &result) const;
 };
 
 shared_ptr<FileSystemRegistry> FileSystemRegistry::RegisterSubSystem(unique_ptr<BaseFileSystem> fs,
-                                                                     string registered_by) const {
+                                                                     string extension_name) const {
 	auto new_registry = make_shared_ptr<FileSystemRegistry>(*this);
 	const auto &name = fs->GetName();
 	for (auto &sub_system : new_registry->sub_systems) {
-		if (sub_system->file_system->GetName() == name) {
+		if (sub_system->name == name) {
 			throw InvalidInputException("Filesystem with name %s has already been registered, cannot re-register!",
 			                            name);
 		}
 	}
-	new_registry->sub_systems.push_back(make_shared_ptr<FileSystemHandle>(std::move(fs), std::move(registered_by)));
+	new_registry->sub_systems.push_back(make_shared_ptr<FileSystemHandle>(std::move(fs), std::move(extension_name)));
 	return new_registry;
 }
 
@@ -101,9 +105,8 @@ shared_ptr<FileSystemRegistry> FileSystemRegistry::ExtractSubSystem(const string
 	}
 
 	for (auto iter = new_registry->sub_systems.begin(); iter != new_registry->sub_systems.end(); ++iter) {
-		auto &cur_filesystem = (*iter)->file_system;
-		if (cur_filesystem->GetName() == name) {
-			result = std::move(cur_filesystem);
+		if ((*iter)->name == name) {
+			result = std::move((*iter)->file_system);
 			new_registry->sub_systems.erase(iter);
 			return new_registry;
 		}
@@ -275,9 +278,9 @@ unique_ptr<FileHandle> VirtualFileSystem::WrapOpenedFile(Context &context, uniqu
 	return file_handle;
 }
 
-void VirtualFileSystem::RegisterSubSystem(unique_ptr<BaseFileSystem> fs, string registered_by) {
+void VirtualFileSystem::RegisterSubSystem(unique_ptr<BaseFileSystem> fs, string extension_name) {
 	lock_guard<mutex> guard(registry_lock);
-	auto new_registry = file_system_registry->RegisterSubSystem(std::move(fs), std::move(registered_by));
+	auto new_registry = file_system_registry->RegisterSubSystem(std::move(fs), std::move(extension_name));
 	file_system_registry.atomic_store(new_registry);
 }
 
@@ -326,7 +329,7 @@ vector<string> VirtualFileSystem::ListSubSystems() {
 	auto &sub_systems = registry->sub_systems;
 	vector<string> names;
 	for (auto &sub_system : sub_systems) {
-		names.push_back(sub_system->file_system->GetName());
+		names.push_back(sub_system->name);
 	}
 	return names;
 }
@@ -334,9 +337,9 @@ vector<string> VirtualFileSystem::ListSubSystems() {
 vector<RegisteredFileSystem> VirtualFileSystem::ListRegisteredSubSystems() {
 	auto registry = file_system_registry.atomic_load();
 	vector<RegisteredFileSystem> result;
-	result.push_back(RegisteredFileSystem {registry->default_fs->file_system->GetName(), string(), true});
+	result.push_back(RegisteredFileSystem {registry->default_fs->name, string(), true});
 	for (auto &sub_system : registry->sub_systems) {
-		result.push_back(RegisteredFileSystem {sub_system->file_system->GetName(), sub_system->registered_by, false});
+		result.push_back(RegisteredFileSystem {sub_system->name, sub_system->extension_name, false});
 	}
 	return result;
 }

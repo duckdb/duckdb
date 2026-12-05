@@ -22,7 +22,7 @@ class Context;
 struct RegisteredFileSystem {
 	string name;
 	//! Extension that registered the file system through its loader, else empty
-	string registered_by;
+	string extension_name;
 	//! True for the default file system, which exists without being registered
 	bool internal;
 };
@@ -51,8 +51,8 @@ public:
 	DUCKDB_API BaseFileSystem &FindFileSystem(Context &context, const string &path);
 
 	//! Registers a sub-file-system. ExtensionLoader::RegisterFileSystem passes its extension's name as
-	//! registered_by, attributing the file system to that extension.
-	DUCKDB_API void RegisterSubSystem(unique_ptr<BaseFileSystem> fs, string registered_by = string());
+	//! extension_name, attributing the file system to that extension.
+	DUCKDB_API void RegisterSubSystem(unique_ptr<BaseFileSystem> fs, string extension_name = string());
 	DUCKDB_API void RegisterCompressionFilesystem(unique_ptr<CompressedFileSystem> fs);
 	//! The compression type a user named: a built-in one or one a registered file system handles. Throws otherwise.
 	DUCKDB_API FileCompressionType ParseCompression(const string &compression);
