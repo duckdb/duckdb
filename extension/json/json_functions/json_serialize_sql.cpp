@@ -11,6 +11,7 @@
 #include "json_serializer.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
+#include "duckdb/parser/quantified_list_json.hpp"
 #include "duckdb/parser/literal.hpp"
 
 namespace duckdb {
@@ -99,6 +100,13 @@ static unique_ptr<FunctionData> JsonSerializeBind(BindScalarFunctionInput &input
 static yyjson_mut_val *SerializeJsonSelect(SelectStatement &select, yyjson_mut_doc *doc,
                                            const JsonSerializeBindData &info, const StorageCompatibility &target) {
 	auto options = JsonSqlOptions(select, target);
+	if (target.GetStorageVersionCompatibility() == StorageVersion::V2_0_0) {
+		JsonSerializer serializer(doc, info.skip_if_null, info.skip_if_empty, info.skip_if_default, options);
+		QuantifiedListJson context;
+		serializer.GetSerializationData().SetCustom(context);
+		select.Serialize(serializer);
+		return serializer.GetRootObject();
+	}
 	auto statement =
 	    JsonSerializer::Serialize(select, doc, info.skip_if_null, info.skip_if_empty, info.skip_if_default, options);
 	if (options.storage_compatibility.CanPersistListQuantifier() ||
@@ -215,6 +223,8 @@ ScalarFunctionSet JSONFunctions::GetSerializeSqlFunction() {
 static unique_ptr<SelectStatement> ReadJsonSelectStatement(yyjson_val *statement, const yyjson_doc_ptr &doc,
                                                            const DeserializationPolicy &policy) {
 	JsonDeserializer deserializer(statement, doc);
+	QuantifiedListJson list_syntax;
+	deserializer.GetSerializationData().SetCustom(list_syntax);
 	deserializer.SetPolicy(policy);
 	return SelectStatement::Deserialize(deserializer);
 }

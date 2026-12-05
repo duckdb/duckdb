@@ -314,19 +314,7 @@ void TryTransformStarLike(unique_ptr<ParsedExpression> &root) {
 }
 
 optional_ptr<ParsedExpression> Binder::GetResolvedColumnExpression(ParsedExpression &root_expr) {
-	optional_ptr<ParsedExpression> expr = &root_expr;
-	while (expr) {
-		if (expr->GetExpressionType() == ExpressionType::COLUMN_REF) {
-			break;
-		}
-		if (expr->GetExpressionType() == ExpressionType::OPERATOR_COALESCE) {
-			expr = expr->Cast<OperatorExpression>().GetChildrenMutable()[0].get();
-		} else {
-			// unknown expression
-			return nullptr;
-		}
-	}
-	return expr;
+	return StarExpression::GetResolvedColumnExpression(root_expr);
 }
 
 static bool IsQualifiedStar(const ParsedExpression &expr) {

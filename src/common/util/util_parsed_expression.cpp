@@ -907,6 +907,7 @@ unique_ptr<ParsedExpression> SubqueryExpression::Copy() const {
 	copy->subquery = subquery ? unique_ptr_cast<SQLStatement, SelectStatement>(subquery->Copy()) : nullptr;
 	copy->child = child ? child->Copy() : nullptr;
 	copy->comparison_type = comparison_type;
+	copy->serialize_list_syntax = serialize_list_syntax;
 	copy->CopyBase(*this);
 	return std::move(copy);
 }

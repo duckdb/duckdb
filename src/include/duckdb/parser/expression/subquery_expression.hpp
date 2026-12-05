@@ -78,5 +78,9 @@ private:
 	unique_ptr<ParsedExpression> child;
 	//! The comparison type of the child expression with the subquery (in case of ANY, ALL operators), empty otherwise
 	ExpressionType comparison_type;
+
+public:
+	//! This temporary subquery encodes list syntax for a v2.0 JSON reader.
+	bool serialize_list_syntax = false;
 };
 } // namespace duckdb

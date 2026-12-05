@@ -161,17 +161,30 @@ SELECT answer FROM query(getvariable('nested_quantifier_sql'))
 NULL
 
 statement ok
-SET VARIABLE nested_quantifier = json_serialize_sql(getvariable('nested_quantifier_sql'))
+SET VARIABLE nested_quantifier = json_serialize_sql(getvariable('nested_quantifier_sql')
+    || ', 5 = ANY(NULL::INT[]) AS sibling, 5 = ANY(SELECT unnest(NULL::INT[])) AS explicit_any')
 
-query I
-SELECT answer FROM json_execute_serialized_sql(getvariable('nested_quantifier'))
+query T
+SELECT json_exists(getvariable('nested_quantifier'), '$.statements[0].list_quantifier_definition_v1')
 ----
-NULL
+false
 
-query I
-SELECT answer FROM query(json_deserialize_sql(getvariable('nested_quantifier')))
+query TTT
+SELECT * FROM json_execute_serialized_sql(getvariable('nested_quantifier'))
 ----
-NULL
+NULL	NULL	false
+
+query TTT
+SELECT * FROM query(json_deserialize_sql(getvariable('nested_quantifier')))
+----
+NULL	NULL	false
+
+# A reader ignoring the list marker can still resolve the inferred name.
+query TTT
+SELECT * FROM json_execute_serialized_sql(replace(getvariable('nested_quantifier')::VARCHAR,
+    '"list_syntax_v1":true', '"list_syntax_v1":false')::JSON)
+----
+false	NULL	false
 
 # Reordering an object's keys preserves the inferred name.
 statement ok
@@ -192,7 +205,7 @@ SELECT column_name FROM (DESCRIBE SELECT * FROM json_execute_serialized_sql(getv
 ----
 (greatest(t.i, t.j) = ANY(SELECT unnest(list_value(5))))
 
-# A stale companion must leave the edited portable comparison in effect.
+# Editing the portable comparison changes the quantified result.
 statement ok
 SET VARIABLE edited_portable_quantifier = replace(getvariable('unpacked_quantifier')::VARCHAR,
     '"comparison_type":"COMPARE_EQUAL"', '"comparison_type":"COMPARE_NOTEQUAL"')::JSON
@@ -207,13 +220,40 @@ SELECT * FROM query(json_deserialize_sql(getvariable('edited_portable_quantifier
 ----
 true
 
+# Adding WHERE to the generated SELECT gives it ordinary subquery semantics.
+statement ok
+SET VARIABLE filtered_quantifier = regexp_replace(getvariable('edited_portable_quantifier')::VARCHAR,
+    '"where_clause":null', '"where_clause":' ||
+    (json_serialize_sql('SELECT false')->'$.statements[0].node.select_list[0]')::VARCHAR)::JSON
+
+query T
+SELECT * FROM json_execute_serialized_sql(getvariable('filtered_quantifier'))
+----
+false
+
+query T
+SELECT * FROM query(json_deserialize_sql(getvariable('filtered_quantifier')))
+----
+false
+
+# Earlier formats carry a separate typed statement for the inferred name.
+statement ok
+SET storage_compatibility_version='v1.5.0'
+
+statement ok
+SET VARIABLE legacy_quantifier = json_serialize_sql(
+    'SELECT greatest(*COLUMNS(*)) = ANY([5]) FROM (VALUES (5, 6)) t(i, j)')
+
+statement ok
+SET storage_compatibility_version='v2.0.0'
+
 # A conflicting typed comparison must leave the portable comparison in effect.
 statement ok
-SET VARIABLE edited_companion_quantifier = replace(getvariable('unpacked_quantifier')::VARCHAR,
+SET VARIABLE edited_companion_quantifier = replace(getvariable('legacy_quantifier')::VARCHAR,
     '"type":"COMPARE_EQUAL"', '"type":"COMPARE_NOTEQUAL"')::JSON
 
 query T
-SELECT getvariable('edited_companion_quantifier')::VARCHAR <> getvariable('unpacked_quantifier')::VARCHAR
+SELECT getvariable('edited_companion_quantifier')::VARCHAR <> getvariable('legacy_quantifier')::VARCHAR
 ----
 true
 
@@ -229,7 +269,7 @@ false
 
 # A malformed optional definition leaves the valid portable statement readable.
 query T
-SELECT * FROM json_execute_serialized_sql(replace(getvariable('unpacked_quantifier')::VARCHAR,
+SELECT * FROM json_execute_serialized_sql(replace(getvariable('legacy_quantifier')::VARCHAR,
     '"type":"LIST_QUANTIFIER"', '"type":"INVALID_LIST_QUANTIFIER"')::JSON)
 ----
 false
