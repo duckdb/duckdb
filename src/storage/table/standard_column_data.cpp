@@ -135,10 +135,12 @@ void StandardColumnData::Select(TransactionData transaction, idx_t vector_index,
 		ColumnData::Select(transaction, vector_index, state, result, sel, sel_count);
 		return;
 	}
-	// a scan references uncompressed data without copying it: slicing beats gathering unless few rows are selected
-	static constexpr idx_t UNCOMPRESSED_SELECT_DENSITY = 5;
-	if (compression->type == CompressionType::COMPRESSION_UNCOMPRESSED &&
-	    sel_count * UNCOMPRESSED_SELECT_DENSITY > target_count) {
+	// these scans decode the whole vector: for a dense selection, slicing that beats gathering from it
+	static constexpr idx_t SELECT_DENSITY = 5;
+	const bool scan_decodes_vector = compression->type == CompressionType::COMPRESSION_UNCOMPRESSED ||
+	                                 compression->type == CompressionType::COMPRESSION_BITPACKING ||
+	                                 compression->type == CompressionType::COMPRESSION_CONSTANT;
+	if (scan_decodes_vector && sel_count * SELECT_DENSITY > target_count) {
 		ColumnData::Select(transaction, vector_index, state, result, sel, sel_count);
 		return;
 	}

@@ -1673,8 +1673,8 @@ void JoinHashTable::InitializeScanStructure(ScanStructure &scan_structure, DataC
 		memset(scan_structure.found_match.get(), 0, sizeof(bool) * STANDARD_VECTOR_SIZE);
 	}
 
-	// first prepare the keys for probing
-	TupleDataCollection::ToUnifiedFormat(key_state, keys);
+	// first prepare the keys for probing; narrow keys are hashed and matched at their stored width
+	TupleDataCollection::ToUnifiedFormat(key_state, keys, true);
 	scan_structure.count = PrepareKeys(keys, key_state.vector_data, current_sel, scan_structure.sel_vector, false);
 
 	if (scan_structure.count < keys.size()) {
@@ -1903,7 +1903,7 @@ void JoinHashTable::ResolveProbeKeys(ScanStructure &scan, DataChunk &keys, Probe
 	auto count = keys.size();
 	switch (GetProbeResultType()) {
 	case PerfectHashJoinTable::Type::ROWS: {
-		TupleDataCollection::ToUnifiedFormat(scan.key_state, keys);
+		TupleDataCollection::ToUnifiedFormat(scan.key_state, keys, true);
 		GetRowPointers(keys, scan.key_state, state, nullptr, nullptr, count, scan.pointers, scan.sel_vector, false);
 		const auto pointers = FlatVector::GetData<data_ptr_t>(scan.pointers);
 		for (idx_t i = 0; i < count; i++) {

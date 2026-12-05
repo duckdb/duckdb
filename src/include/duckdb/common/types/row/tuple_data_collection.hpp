@@ -158,7 +158,8 @@ public:
 	                   const idx_t append_count = DConstants::INVALID_INDEX);
 
 	//! Creates a UnifiedVectorFormat in the given Chunk state for the given DataChunk
-	static void ToUnifiedFormat(TupleDataChunkState &chunk_state, DataChunk &new_chunk);
+	//! With narrow_keys, FOR vectors stay at their stored width (for readers that dispatch on physical_type)
+	static void ToUnifiedFormat(TupleDataChunkState &chunk_state, DataChunk &new_chunk, bool narrow_keys = false);
 	//! Gets the UnifiedVectorFormat from the Chunk state as an array
 	static void GetVectorData(const TupleDataChunkState &chunk_state, UnifiedVectorFormat result[]);
 	//! Resets the cached cache vectors (used for ARRAY/LIST casts)

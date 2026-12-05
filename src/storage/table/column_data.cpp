@@ -8,6 +8,7 @@
 #include "duckdb/main/settings.hpp"
 #include "duckdb/common/serializer/binary_deserializer.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/common/vector/for_vector.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/function/compression_function.hpp"
 #include "duckdb/function/variant/variant_shredding.hpp"
@@ -162,7 +163,7 @@ void ColumnData::InitializeScanWithOffset(ColumnScanState &state, idx_t row_idx)
 }
 
 ScanVectorType ColumnData::GetVectorScanType(ColumnScanState &state, idx_t scan_count, Vector &result) {
-	if (result.GetVectorType() != VectorType::FLAT_VECTOR) {
+	if (!FlatVector::IsFlatOrFor(result)) { // a payload left by an earlier scan is a flat allocation to write into
 		return ScanVectorType::SCAN_ENTIRE_VECTOR;
 	}
 	if (HasUpdates()) {
@@ -218,6 +219,13 @@ void ColumnData::BeginScanVectorInternal(ColumnScanState &state) {
 
 idx_t ColumnData::ScanVector(ColumnScanState &state, Vector &result, idx_t remaining, ScanVectorType scan_type,
                              idx_t base_result_offset) {
+	if (type.id() != LogicalTypeId::VALIDITY) { // the validity scan only touches the mask of the data scan's result
+		if (base_result_offset == 0) {
+			ForVector::Discard(result); // the scan overwrites the payload: widening it would be wasted work
+		} else {
+			FlatVector::Widen(result);
+		}
+	}
 	if (scan_type == ScanVectorType::SCAN_FLAT_VECTOR && result.GetVectorType() != VectorType::FLAT_VECTOR) {
 		throw InternalException("ScanVector called with SCAN_FLAT_VECTOR but result is not a flat vector");
 	}

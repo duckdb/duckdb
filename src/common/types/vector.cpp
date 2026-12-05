@@ -2,6 +2,7 @@
 #include "duckdb/common/vector/constant_vector.hpp"
 #include "duckdb/common/vector/dictionary_vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/common/vector/for_vector.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
 #include "duckdb/common/vector/sequence_vector.hpp"
 #include "duckdb/common/vector/shredded_vector.hpp"
@@ -336,28 +337,34 @@ void Vector::Resize(idx_t, idx_t to_reserve_p) {
 }
 
 void Vector::Append(const Value &value, VectorAppendMode append_mode) {
+	FlatVector::Widen(*this); // the buffer writes at the logical stride
 	buffer->AppendValue(GetType(), value, append_mode);
 }
 
 void Vector::Append(const Vector &source, idx_t count, VectorAppendMode append_mode) {
+	FlatVector::Widen(*this);
 	buffer->Append(source, *FlatVector::IncrementalSelectionVector(), count, append_mode);
 }
 
 void Vector::Append(const Vector &source, const SelectionVector &sel, idx_t count, VectorAppendMode append_mode) {
+	FlatVector::Widen(*this);
 	buffer->Append(source, sel, count, append_mode);
 }
 
 void Vector::Copy(const Vector &source, const SelectionVector &source_sel, idx_t source_count, idx_t source_offset,
                   idx_t target_offset, idx_t copy_count) {
 	D_ASSERT(source.GetType() == GetType());
+	FlatVector::Widen(*this);
 	buffer->Copy(source, source_sel, source_count, source_offset, target_offset, copy_count);
 }
 
 void Vector::SetValue(idx_t index, const Value &val) {
+	FlatVector::Widen(*this);
 	buffer->SetValue(GetType(), index, val);
 }
 
 Value Vector::GetValueInternal(const Vector &v_p, idx_t index_p) {
+	FlatVector::Widen(v_p);
 	return v_p.buffer->GetValue(v_p.GetType(), index_p);
 }
 
@@ -393,6 +400,8 @@ string VectorTypeToString(VectorType type) {
 		return "CONSTANT";
 	case VectorType::SHREDDED_VECTOR:
 		return "SHREDDED";
+	case VectorType::FOR_VECTOR:
+		return "FOR";
 	default:
 		return "UNKNOWN";
 	}
@@ -447,6 +456,10 @@ void Vector::Flatten(idx_t count) const {
 }
 
 void Vector::Flatten() const {
+	if (buffer->GetVectorType() == VectorType::FOR_VECTOR) {
+		ForVector::WidenInPlace(GetType(), buffer->Cast<StandardVectorBuffer>());
+		return;
+	}
 	auto new_buffer = Buffer().Flatten(GetType());
 	if (new_buffer) {
 		buffer = std::move(new_buffer);
@@ -905,6 +918,7 @@ void Vector::SetVectorType(VectorType new_vector_type) {
 	if (new_vector_type != VectorType::FLAT_VECTOR && new_vector_type != VectorType::CONSTANT_VECTOR) {
 		throw InternalException("SetVectorType can only be used with FLAT / CONSTANT vectors");
 	}
+	FlatVector::Widen(*this); // dropping the FOR flag has to widen the payload
 	if (buffer) {
 		// FIXME: should we allow vectors without a buffer?
 		BufferMutable().SetVectorType(new_vector_type);
@@ -952,7 +966,7 @@ void Vector::DebugTransformToDictionary(Vector &vector) {
 	if (count == 0) {
 		return;
 	}
-	if (vector.GetVectorType() != VectorType::FLAT_VECTOR) {
+	if (!FlatVector::IsFlatOrFor(vector)) {
 		// only supported for flat vectors currently
 		return;
 	}
