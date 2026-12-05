@@ -65,9 +65,12 @@ endloop
 statement ok
 SET disabled_optimizers='';
 
-# Compression remains enabled for the original ordered child.
+# Compression remains enabled for the original ordered child when input exceeds the threshold.
+statement ok
+CREATE TABLE l_large AS SELECT s FROM l, range(500);
+
 query TT
-EXPLAIN (FORMAT JSON) SELECT s,rowid FROM l ORDER BY rowid;
+EXPLAIN (FORMAT JSON) SELECT s,rowid FROM l_large ORDER BY rowid;
 ----
 physical_plan	<REGEX>:.*ORDER_BY.*__internal_compress_string.*__internal_decompress_string.*
 

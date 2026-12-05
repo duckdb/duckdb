@@ -22,17 +22,6 @@ static void PopulateBindingMap(CompressedMaterializationInfo &info, const vector
 	}
 }
 
-#ifndef DEBUG
-static bool HasVariantType(LogicalOperator &op) {
-	for (const auto &type : op.types) {
-		if (type.id() == LogicalTypeId::VARIANT) {
-			return true;
-		}
-	}
-	return false;
-}
-#endif
-
 bool CompressedMaterialization::TryGetVariantJoinKeyInfo(const Expression &expr, VariantJoinKeyInfo &result) {
 	auto child = TryGetVariantWrapperColumnRef(expr);
 	if (!child) {

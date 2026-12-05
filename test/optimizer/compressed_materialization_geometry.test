@@ -15,20 +15,26 @@ SELECT CASE WHEN range % 7 = 6 THEN NULL ELSE ('POINT(' || (range % 4) || ' ' ||
        range AS payload
 FROM range(20);
 
+statement ok
+CREATE TABLE pts_large AS
+SELECT CASE WHEN range % 7 = 6 THEN NULL ELSE ('POINT(' || (range % 4) || ' ' || (range % 3) || ')')::GEOMETRY END AS g,
+       range AS payload
+FROM range(3000);
+
 # Mixed geometry types (a LINESTRING sneaks in) -> must NOT be compressed
 statement ok
 CREATE TABLE mixed AS
 SELECT CASE WHEN range % 10 = 9 THEN 'LINESTRING(0 0, 1 1)'::GEOMETRY
             ELSE ('POINT(' || (range % 5) || ' ' || (range % 5) || ')')::GEOMETRY END AS g,
        range AS payload
-FROM range(100);
+FROM range(3000);
 
 # POINT with XYZ vertices -> must NOT be compressed (different vertex type, not 16 bytes)
 statement ok
 CREATE TABLE xyz AS
 SELECT ('POINT Z(' || (range % 5) || ' ' || (range % 5) || ' ' || (range % 5) || ')')::GEOMETRY AS g,
        range AS payload
-FROM range(50);
+FROM range(3000);
 
 # POINT-XY values with empty points mixed in -> still compressible: an empty point is stored as a
 # single XY vertex with NaN coordinates, so the WKB blob is still exactly 21 bytes
@@ -38,6 +44,13 @@ SELECT CASE WHEN range % 5 = 0 THEN 'POINT EMPTY'::GEOMETRY
             ELSE ('POINT(' || (range % 3) || ' ' || (range % 2) || ')')::GEOMETRY END AS g,
        range AS payload
 FROM range(20);
+
+statement ok
+CREATE TABLE emptymix_large AS
+SELECT CASE WHEN range % 5 = 0 THEN 'POINT EMPTY'::GEOMETRY
+            ELSE ('POINT(' || (range % 3) || ' ' || (range % 2) || ')')::GEOMETRY END AS g,
+       range AS payload
+FROM range(3000);
 
 statement ok
 CHECKPOINT
@@ -50,12 +63,12 @@ SET explain_output = 'OPTIMIZED_ONLY'
 
 # The POINT-XY column gets compressed to a UHUGEINT and decompressed back to GEOMETRY
 query II
-EXPLAIN (FORMAT yaml) SELECT g FROM pts ORDER BY payload
+EXPLAIN (FORMAT yaml) SELECT g FROM pts_large ORDER BY payload
 ----
 logical_opt	<REGEX>:.*__internal_compress_geometry_point.*
 
 query II
-EXPLAIN (FORMAT yaml) SELECT g FROM pts ORDER BY payload
+EXPLAIN (FORMAT yaml) SELECT g FROM pts_large ORDER BY payload
 ----
 logical_opt	<REGEX>:.*__internal_decompress_geometry_point.*
 
@@ -72,12 +85,12 @@ logical_opt	<!REGEX>:.*__internal_compress_geometry_point.*
 
 # The POINT-XY column with empty points mixed in IS compressed (and decompressed) just the same
 query II
-EXPLAIN (FORMAT yaml) SELECT g FROM emptymix ORDER BY payload
+EXPLAIN (FORMAT yaml) SELECT g FROM emptymix_large ORDER BY payload
 ----
 logical_opt	<REGEX>:.*__internal_compress_geometry_point.*
 
 query II
-EXPLAIN (FORMAT yaml) SELECT g FROM emptymix ORDER BY payload
+EXPLAIN (FORMAT yaml) SELECT g FROM emptymix_large ORDER BY payload
 ----
 logical_opt	<REGEX>:.*__internal_decompress_geometry_point.*
 
