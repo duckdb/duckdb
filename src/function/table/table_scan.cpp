@@ -1265,6 +1265,10 @@ OperatorPartitionData TableScanGetPartitionData(ClientContext &context, TableFun
 }
 
 vector<PartitionStatistics> TableScanGetPartitionStats(ClientContext &context, GetPartitionStatsInput &input) {
+	if (context.transaction.IsInSharedTransaction()) {
+		// connections sharing the transaction can write rows before the query reads them
+		return {};
+	}
 	auto &bind_data = input.bind_data->Cast<TableScanBindData>();
 	auto &duck_table = bind_data.table.Cast<DuckTableEntry>();
 	auto &storage = duck_table.GetStorage();
