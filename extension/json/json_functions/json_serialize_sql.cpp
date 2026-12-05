@@ -100,17 +100,14 @@ static unique_ptr<FunctionData> JsonSerializeBind(BindScalarFunctionInput &input
 static yyjson_mut_val *SerializeJsonSelect(SelectStatement &select, yyjson_mut_doc *doc,
                                            const JsonSerializeBindData &info, const StorageCompatibility &target) {
 	auto options = JsonSqlOptions(select, target);
+	JsonSerializer serializer(doc, info.skip_if_null, info.skip_if_empty, info.skip_if_default, options);
+	QuantifiedListJson context;
 	if (target.GetStorageVersionCompatibility() == StorageVersion::V2_0_0) {
-		JsonSerializer serializer(doc, info.skip_if_null, info.skip_if_empty, info.skip_if_default, options);
-		QuantifiedListJson context;
 		serializer.GetSerializationData().SetCustom(context);
-		select.Serialize(serializer);
-		return serializer.GetRootObject();
 	}
-	auto statement =
-	    JsonSerializer::Serialize(select, doc, info.skip_if_null, info.skip_if_empty, info.skip_if_default, options);
-	if (options.storage_compatibility.CanPersistListQuantifier() ||
-	    !SelectNode::NeedsQuantifiedListDefinition(*select.node)) {
+	select.Serialize(serializer);
+	auto statement = serializer.GetRootObject();
+	if (target.Compare(StorageVersion::V2_0_0) || !SelectNode::NeedsQuantifiedListDefinition(*select.node)) {
 		return statement;
 	}
 
@@ -229,33 +226,7 @@ static unique_ptr<SelectStatement> ReadJsonSelectStatement(yyjson_val *statement
 	return SelectStatement::Deserialize(deserializer);
 }
 
-static bool PortableJsonMatches(yyjson_mut_val *original, yyjson_mut_val *regenerated);
-
-static bool UnorderedJsonArrayMatches(yyjson_mut_val *original, yyjson_mut_val *regenerated) {
-	if (!yyjson_mut_is_arr(original) || yyjson_mut_arr_size(original) != yyjson_mut_arr_size(regenerated)) {
-		return false;
-	}
-	vector<yyjson_mut_val *> remaining;
-	auto input = yyjson_mut_arr_iter_with(original);
-	while (auto item = yyjson_mut_arr_iter_next(&input)) {
-		remaining.push_back(item);
-	}
-	auto output = yyjson_mut_arr_iter_with(regenerated);
-	while (auto item = yyjson_mut_arr_iter_next(&output)) {
-		idx_t i = 0;
-		while (i < remaining.size() && !PortableJsonMatches(remaining[i], item)) {
-			i++;
-		}
-		if (i == remaining.size()) {
-			return false;
-		}
-		remaining[i] = remaining.back();
-		remaining.pop_back();
-	}
-	return remaining.empty();
-}
-
-static bool PortableJsonMatches(yyjson_mut_val *original, yyjson_mut_val *regenerated) {
+static bool PortableJsonMatches(yyjson_mut_val *original, yyjson_mut_val *regenerated, bool unordered = false) {
 	if (yyjson_mut_is_obj(regenerated)) {
 		if (!yyjson_mut_is_obj(original) || yyjson_mut_obj_size(original) != yyjson_mut_obj_size(regenerated)) {
 			return false;
@@ -270,9 +241,7 @@ static bool PortableJsonMatches(yyjson_mut_val *original, yyjson_mut_val *regene
 			    is_star &&
 			    (yyjson_mut_equals_str(key, "exclude_list") || yyjson_mut_equals_str(key, "qualified_exclude_list") ||
 			     yyjson_mut_equals_str(key, "replace_list") || yyjson_mut_equals_str(key, "rename_list"));
-			const auto unordered =
-			    yyjson_mut_is_arr(property) && (star_modifier || yyjson_mut_equals_str(key, "named_param_map"));
-			if (unordered ? !UnorderedJsonArrayMatches(input, property) : !PortableJsonMatches(input, property)) {
+			if (!PortableJsonMatches(input, property, star_modifier || yyjson_mut_equals_str(key, "named_param_map"))) {
 				return false;
 			}
 		}
@@ -285,7 +254,19 @@ static bool PortableJsonMatches(yyjson_mut_val *original, yyjson_mut_val *regene
 		auto input = yyjson_mut_arr_iter_with(original);
 		auto output = yyjson_mut_arr_iter_with(regenerated);
 		while (auto item = yyjson_mut_arr_iter_next(&output)) {
-			if (!PortableJsonMatches(yyjson_mut_arr_iter_next(&input), item)) {
+			if (PortableJsonMatches(yyjson_mut_arr_iter_next(&input), item)) {
+				continue;
+			}
+			if (!unordered) {
+				return false;
+			}
+			// Regenerated sets and maps have unique keys. Every entry must occur in the equal-sized input.
+			auto search = yyjson_mut_arr_iter_with(original);
+			yyjson_mut_val *entry;
+			do {
+				entry = yyjson_mut_arr_iter_next(&search);
+			} while (entry && !PortableJsonMatches(entry, item));
+			if (!entry) {
 				return false;
 			}
 		}
@@ -297,6 +278,9 @@ static bool PortableJsonMatches(yyjson_mut_val *original, yyjson_mut_val *regene
 static unique_ptr<SelectStatement> TryReadQuantifiedDefinition(yyjson_val *statement, const yyjson_doc_ptr &doc,
                                                                yyjson_alc *alc, const DeserializationPolicy &policy) {
 	auto definition = yyjson_obj_get(statement, LIST_QUANTIFIER_DEFINITION);
+	if (!definition) {
+		return nullptr;
+	}
 	auto typed = yyjson_obj_get(definition, "statement");
 	auto storage_version = yyjson_obj_get(definition, "storage_version");
 	auto skip_null = yyjson_obj_get(definition, "skip_null");
