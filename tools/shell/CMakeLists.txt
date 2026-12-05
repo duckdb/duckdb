@@ -44,6 +44,10 @@ else()
 endif()
 
 add_executable(shell shell_main.cpp)
+if(MSVC)
+  # Reserve 64 KiB above the default for recursive expression binding.
+  target_link_options(shell PRIVATE "/STACK:1114112")
+endif()
 
 set(SHELL_DUCKDB_LIBRARY duckdb_static)
 string(TOUPPER "${CMAKE_BUILD_TYPE}" SHELL_BUILD_TYPE)
