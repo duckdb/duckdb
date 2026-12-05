@@ -4,6 +4,7 @@
 #include "duckdb/common/hash_functions.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/logging/log_manager.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/database.hpp"
@@ -541,6 +542,8 @@ void HTTPParams::Initialize(Context &context) {
 
 	if (context.IsClient()) {
 		logger = context.GetLoggerPtr();
+	} else {
+		logger = db->GetLogManager().GlobalLoggerReference();
 	}
 	// a session's own value wins over the database's
 	retry_quota_throttled = Settings::Get<HTTPRetryQuotaThrottledSetting>(context);
