@@ -1,0 +1,219 @@
+# name: test/sql/index/art/storage/test_art_unique_upsert_checkpoint.test
+# description: Test unique ART checkpoint and restart with prefixes, UPSERT, and mid-transaction checkpoint
+# group: [storage]
+
+load {TEST_DIR}/test_art_unique_upsert_checkpoint.db
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown;
+
+statement ok
+PRAGMA wal_autocheckpoint='1TB';
+
+# 1. Single-row inlined-leaf UPSERT across checkpoint and restart
+statement ok
+CREATE TABLE pk_single (
+	id INTEGER PRIMARY KEY,
+	v INTEGER
+);
+
+statement ok
+INSERT INTO pk_single VALUES (1, 0);
+
+statement ok
+CHECKPOINT;
+
+statement ok
+INSERT INTO pk_single VALUES (1, 1)
+ON CONFLICT (id) DO UPDATE SET v = excluded.v;
+
+statement ok
+CHECKPOINT;
+
+query II
+SELECT id, v FROM pk_single ORDER BY id;
+----
+1	1
+
+restart
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown;
+
+statement ok
+PRAGMA wal_autocheckpoint='1TB';
+
+query II
+SELECT id, v FROM pk_single WHERE id = 1;
+----
+1	1
+
+# 2. Multi-level ART with long prefixes (>15 bytes), UNIQUE index, UPSERTs, and restarts
+statement ok
+CREATE TABLE unique_prefix_upsert (
+	k VARCHAR NOT NULL,
+	v INTEGER
+);
+
+statement ok
+CREATE UNIQUE INDEX ux_prefix_k ON unique_prefix_upsert (k);
+
+statement ok
+INSERT INTO unique_prefix_upsert
+SELECT 'shared_prefix_longer_than_15_bytes_' || printf('%05d', i), i
+FROM range(2000) t(i);
+
+statement ok
+CHECKPOINT;
+
+restart
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown;
+
+statement ok
+PRAGMA wal_autocheckpoint='1TB';
+
+# UPSERT updates across existing prefix-indexed keys
+statement ok
+INSERT INTO unique_prefix_upsert
+SELECT 'shared_prefix_longer_than_15_bytes_' || printf('%05d', i), i + 10000
+FROM range(0, 2000, 2) t(i)
+ON CONFLICT (k) DO UPDATE SET v = excluded.v;
+
+statement ok
+CHECKPOINT;
+
+query I
+SELECT v FROM unique_prefix_upsert WHERE k = 'shared_prefix_longer_than_15_bytes_00500';
+----
+10500
+
+query I
+SELECT v FROM unique_prefix_upsert WHERE k = 'shared_prefix_longer_than_15_bytes_00501';
+----
+501
+
+query II
+SELECT COUNT(*), SUM(v) FROM unique_prefix_upsert;
+----
+2000	11999000
+
+restart
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown;
+
+statement ok
+PRAGMA wal_autocheckpoint='1TB';
+
+query I
+SELECT v FROM unique_prefix_upsert WHERE k = 'shared_prefix_longer_than_15_bytes_00500';
+----
+10500
+
+query I
+SELECT v FROM unique_prefix_upsert WHERE k = 'shared_prefix_longer_than_15_bytes_00501';
+----
+501
+
+query II
+SELECT COUNT(*), SUM(v) FROM unique_prefix_upsert;
+----
+2000	11999000
+
+# Verify duplicate insertion still raises constraint error after restart
+statement error
+INSERT INTO unique_prefix_upsert VALUES ('shared_prefix_longer_than_15_bytes_00500', -1);
+----
+Constraint Error
+
+# 3a. Concurrent read snapshot on con1 + CHECKPOINT on con2, followed by UPDATE + CHECKPOINT
+statement ok con1
+BEGIN TRANSACTION;
+
+query I con1
+SELECT v FROM unique_prefix_upsert WHERE k = 'shared_prefix_longer_than_15_bytes_00501';
+----
+501
+
+statement ok con2
+CHECKPOINT;
+
+statement ok con1
+COMMIT;
+
+statement ok
+UPDATE unique_prefix_upsert
+SET v = v + 50000
+WHERE k = 'shared_prefix_longer_than_15_bytes_00501';
+
+statement ok
+CHECKPOINT;
+
+restart
+
+query I
+SELECT v FROM unique_prefix_upsert WHERE k = 'shared_prefix_longer_than_15_bytes_00501';
+----
+50501
+
+# 3b. Non-unique ART with duplicate keys and >15-byte prefixes (non-unique gated leaf path)
+statement ok
+CREATE TABLE non_unique_prefix (
+	k VARCHAR,
+	v INTEGER
+);
+
+statement ok
+CREATE INDEX idx_non_unique_k ON non_unique_prefix (k);
+
+statement ok
+INSERT INTO non_unique_prefix
+SELECT 'dup_prefix_longer_than_15_bytes_' || printf('%03d', i % 100), i
+FROM range(500) t(i);
+
+statement ok
+CHECKPOINT;
+
+restart
+
+query II
+SELECT COUNT(*), SUM(v) FROM non_unique_prefix WHERE k = 'dup_prefix_longer_than_15_bytes_042';
+----
+5	1210
+
+# 4. Verify STORAGE_VERSION 'latest' (prefix_count != DEPRECATED_COUNT) also persists cleanly
+statement ok
+ATTACH '{TEST_DIR}/test_art_unique_upsert_latest.db' AS latest_db (STORAGE_VERSION 'latest');
+
+statement ok
+CREATE TABLE latest_db.t (
+	k VARCHAR PRIMARY KEY,
+	v INTEGER
+);
+
+statement ok
+INSERT INTO latest_db.t
+SELECT 'shared_prefix_longer_than_15_bytes_' || printf('%05d', i), i
+FROM range(500) t(i);
+
+statement ok
+CHECKPOINT latest_db;
+
+statement ok
+INSERT INTO latest_db.t
+SELECT 'shared_prefix_longer_than_15_bytes_' || printf('%05d', i), i + 1000
+FROM range(0, 500, 2) t(i)
+ON CONFLICT (k) DO UPDATE SET v = excluded.v;
+
+statement ok
+CHECKPOINT latest_db;
+
+query II
+SELECT COUNT(*), SUM(v) FROM latest_db.t;
+----
+500	374750
+
+statement ok
+DETACH latest_db;
