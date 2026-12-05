@@ -196,8 +196,7 @@ void SingleFileTableDataWriter::FinalizeTable(const TableStatistics &global_stat
 		stats_writer.Write<uint64_t>(row_group_pointers.size());
 		total_rows = 0;
 		next_row_id = 0;
-		// loading reads only the statistics, so a row group list longer than a sub-block continues in the default
-		// pool, and the next table starts in a sub-block of its own
+		// loading reads only the statistics, so a row group list longer than a sub-block goes to the default pool
 		auto sub_block_size = stats_writer.GetManager().GetMetadataBlockSize();
 		MemoryStream short_list;
 		bool long_list = false;
