@@ -22,6 +22,11 @@ static bool IsValidTypeLookup(optional_ptr<CatalogEntry> entry) {
 
 LogicalType Binder::BindTypeExpression(const TypeExpression &type_expr, idx_t stack_depth) {
 	auto max_expression_depth = Settings::Get<MaxExpressionDepthSetting>(context);
+	return BindTypeExpressionInternal(type_expr, stack_depth, max_expression_depth);
+}
+
+LogicalType Binder::BindTypeExpressionInternal(const TypeExpression &type_expr, idx_t stack_depth,
+                                               idx_t max_expression_depth) {
 	if (stack_depth >= max_expression_depth) {
 		throw BinderException("Max expression depth limit of %lld exceeded. Use \"SET max_expression_depth TO x\" to "
 		                      "increase the maximum expression depth.",
@@ -38,7 +43,8 @@ LogicalType Binder::BindTypeExpression(const TypeExpression &type_expr, idx_t st
 	if (qualified_name.Path().size() == 1) {
 		if (!DatabaseManager::Get(context).HasAttachedDatabase()) {
 			entry = entry_retriever.GetEntry(
-			    EntryLookupInfo(type_lookup, QualifiedName(Identifier::SystemCatalog(), Identifier(), type_name)));
+			    EntryLookupInfo(type_lookup, QualifiedName(Identifier::SystemCatalog(), Identifier(), type_name)),
+			    OnEntryNotFound::THROW_EXCEPTION);
 		} else {
 			entry = entry_retriever.GetEntry(type_lookup, OnEntryNotFound::THROW_EXCEPTION);
 			if (!IsValidTypeLookup(entry)) {
@@ -73,7 +79,8 @@ LogicalType Binder::BindTypeExpression(const TypeExpression &type_expr, idx_t st
 			auto location = param->GetQueryLocation();
 
 			if (param->GetExpressionClass() == ExpressionClass::TYPE) {
-				auto child_type = BindTypeExpression(param->Cast<TypeExpression>(), stack_depth + 1);
+				auto child_type =
+				    BindTypeExpressionInternal(param->Cast<TypeExpression>(), stack_depth + 1, max_expression_depth);
 				bound_parameters.emplace_back(param->GetAlias().GetIdentifierName(), Value::TYPE(std::move(child_type)),
 				                              location);
 				continue;
@@ -84,8 +91,10 @@ LogicalType Binder::BindTypeExpression(const TypeExpression &type_expr, idx_t st
 				if (error.HasError()) {
 					error.Throw();
 				}
-				bound_parameters.emplace_back(param->GetAlias().GetIdentifierName(), std::move(value), location);
-				continue;
+				if (CanContainNulls() || !ExpressionBinder::ContainsNullType(value.type())) {
+					bound_parameters.emplace_back(param->GetAlias().GetIdentifierName(), std::move(value), location);
+					continue;
+				}
 			}
 
 			// Otherwise, try to fold it to a constant value
@@ -113,9 +122,8 @@ LogicalType Binder::BindTypeExpression(const TypeExpression &type_expr, idx_t st
 	}
 
 	// Select the matching constructor and call it, binding decimals within the limit of the binder
-	const auto decimal_width_limit = GetDecimalWidthLimit();
 	return type_entry.constructors.Bind(context, type_entry.user_type, bound_parameters, type_expr.GetQueryLocation(),
-	                                    &decimal_width_limit);
+	                                    GetFixedDecimalWidthLimit());
 }
 
 BindResult ExpressionBinder::BindExpression(TypeExpression &type_expr, idx_t depth) {

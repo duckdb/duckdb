@@ -673,7 +673,7 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 
 LogicalType Binder::BindLogicalType(const ParsedExpression &type_expr) {
 	if (type_expr.GetExpressionClass() == ExpressionClass::TYPE) {
-		return BindTypeExpression(type_expr.Cast<TypeExpression>());
+		return BindTypeExpression(type_expr.Cast<TypeExpression>(), ExpressionBinder::InitialStackDepth(*this));
 	}
 
 	ConstantBinder binder(*this, context, "Type binding");

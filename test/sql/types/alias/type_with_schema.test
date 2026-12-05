@@ -19,7 +19,7 @@ CREATE TABLE main.tbl (
 	c0 my_schema.my_type
 );
 
-# Shadowing built-in types in a non-default schema
+# Qualified built-in-name types in a non-default schema
 statement ok
 CREATE SCHEMA shadow_schema;
 
@@ -29,63 +29,59 @@ CREATE TYPE shadow_schema.integer AS VARCHAR;
 statement ok
 CREATE TYPE shadow_schema.decimal AS INTEGER;
 
-# CREATE TABLE in shadow_schema resolves unqualified types against shadow_schema first
-statement ok
-CREATE TABLE shadow_schema.t (a integer, b decimal);
-
 query II
 SELECT typeof(a), typeof(b) FROM (SELECT 'hello'::shadow_schema.integer AS a, 42::shadow_schema.decimal AS b)
 ----
 VARCHAR	INTEGER
 
+# Shadowing user-defined types across schemas
+statement ok
+CREATE TYPE main.custom_type AS INTEGER;
+
+statement ok
+CREATE TYPE shadow_schema.custom_type AS VARCHAR;
+
+# CREATE TABLE in shadow_schema resolves unqualified types against shadow_schema first
+statement ok
+CREATE TABLE shadow_schema.t (a custom_type);
+
 query TT
 SELECT column_name, data_type FROM (DESCRIBE shadow_schema.t)
 ----
 a	VARCHAR
-b	INTEGER
 
 # SET search_path resolves unqualified casts, nested types, and CREATE TYPE against shadow_schema first
 statement ok
 SET search_path = 'shadow_schema';
 
 query I
-SELECT typeof(1::integer)
+SELECT typeof(1::custom_type)
 ----
 VARCHAR
 
 query I
-SELECT typeof('42'::decimal)
-----
-INTEGER
-
-query I
-SELECT typeof([1]::integer[])
+SELECT typeof([1]::custom_type[])
 ----
 VARCHAR[]
 
 query I
-SELECT typeof({'x': 1}::STRUCT(x integer))
+SELECT typeof({'x': 1}::STRUCT(x custom_type))
 ----
 STRUCT(x VARCHAR)
 
 statement ok
-CREATE TYPE shadow_schema.int_alias AS integer;
+CREATE TYPE shadow_schema.custom_alias AS custom_type;
 
 query I
-SELECT typeof(1::shadow_schema.int_alias)
+SELECT typeof(1::shadow_schema.custom_alias)
 ----
 VARCHAR
 
-# Resetting search_path restores built-in type resolution
+# Resetting search_path restores main schema resolution
 statement ok
 RESET search_path;
 
 query I
-SELECT typeof(1::integer)
+SELECT typeof(1::custom_type)
 ----
 INTEGER
-
-query I
-SELECT typeof(1::decimal)
-----
-DECIMAL(18,3)

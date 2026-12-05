@@ -198,7 +198,17 @@ LogicalType TypeConstructorSet::Bind(optional_ptr<ClientContext> context, const 
                                      optional_ptr<const DecimalWidthLimit> decimal_width_limit) const {
 	D_ASSERT(!functions.empty());
 
-	// Fast path for 0-argument calls (non-parameterised types and 0-arg calls to parameterised types like VARCHAR)
+	// Fast path for the common case: a single constructor taking no modifiers (every non-parameterised type).
+	// It also gets a dedicated error, as the generic one would list a single empty candidate.
+	if (functions.size() == 1 && functions[0]->GetSignature().GetParameterCount() == 0) {
+		if (!arguments.empty()) {
+			throw BinderException(query_location, "Type %s does not take any type parameters", name);
+		}
+		BindLogicalTypeInput input {context, base_type, arguments, query_location, decimal_width_limit};
+		return functions[0]->GetBindFunction()(input);
+	}
+
+	// Fast path for 0-argument calls to parameterised types (e.g. VARCHAR, DECIMAL, TIMESTAMP)
 	if (arguments.empty()) {
 		optional_ptr<const TypeConstructor> zero_arg_constructor;
 		for (auto &func : functions) {
@@ -211,13 +221,9 @@ LogicalType TypeConstructorSet::Bind(optional_ptr<ClientContext> context, const 
 			}
 		}
 		if (zero_arg_constructor) {
-			vector<TypeArgument> modifiers;
-			BindLogicalTypeInput input {context, base_type, modifiers, query_location, decimal_width_limit};
+			BindLogicalTypeInput input {context, base_type, arguments, query_location, decimal_width_limit};
 			return zero_arg_constructor->GetBindFunction()(input);
 		}
-	} else if (functions.size() == 1 && functions[0]->GetSignature().GetParameterCount() == 0) {
-		// Dedicated error for non-parameterised types, as the generic one would list a single empty candidate
-		throw BinderException(query_location, "Type %s does not take any type parameters", name);
 	}
 
 	vector<LogicalType> positional;

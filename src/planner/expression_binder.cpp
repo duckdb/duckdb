@@ -25,13 +25,16 @@ ExpressionBinder::ExpressionBinder(Binder &binder, ClientContext &context) : bin
 ExpressionBinder::~ExpressionBinder() {
 }
 
-void ExpressionBinder::InitializeStackCheck() {
+idx_t ExpressionBinder::InitialStackDepth(Binder &binder) {
 	static constexpr idx_t INITIAL_DEPTH = 5;
 	if (binder.HasEnclosingScope()) {
-		stack_depth = binder.GetInnermostScope().stack_depth + INITIAL_DEPTH;
-	} else {
-		stack_depth = INITIAL_DEPTH;
+		return binder.GetInnermostScope().stack_depth + INITIAL_DEPTH;
 	}
+	return INITIAL_DEPTH;
+}
+
+void ExpressionBinder::InitializeStackCheck() {
+	stack_depth = InitialStackDepth(binder);
 }
 
 void ExpressionBinder::ContinueStackDepth(const ExpressionBinder &parent) {
