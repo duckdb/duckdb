@@ -78,6 +78,9 @@ public:
 	unique_ptr<ParsedExpression>
 	CreateColumnReference(const BindingAlias &table_alias, const Identifier &column_name,
 	                      ColumnBindType bind_type = ColumnBindType::EXPAND_GENERATED_COLUMNS);
+	unique_ptr<ParsedExpression>
+	CreateColumnReference(Binding &binding, const Identifier &column_name,
+	                      ColumnBindType bind_type = ColumnBindType::EXPAND_GENERATED_COLUMNS);
 
 	//! Generate column expressions for all columns that are present in the
 	//! referenced tables. This is used to resolve the * expression in a

@@ -9,6 +9,7 @@ namespace duckdb {
 //! Build a QualifiedName holding [schema path..., alias], skipping empty schema components
 static QualifiedName MakeSchemaAlias(const vector<Identifier> &schema_path, Identifier alias) {
 	vector<Identifier> path;
+	path.reserve(schema_path.size() + 1);
 	for (auto &schema : schema_path) {
 		// an empty identifier means the schema is absent
 		if (!schema.empty()) {
@@ -25,11 +26,11 @@ BindingAlias::BindingAlias(Identifier alias_p) : qualified_name(std::move(alias_
 }
 
 BindingAlias::BindingAlias(Identifier schema_p, Identifier alias_p)
-    : qualified_name(MakeSchemaAlias({std::move(schema_p)}, std::move(alias_p))) {
+    : qualified_name(Identifier(), std::move(schema_p), std::move(alias_p)) {
 }
 
 BindingAlias::BindingAlias(Identifier catalog_p, Identifier schema_p, Identifier alias_p)
-    : catalog(std::move(catalog_p)), qualified_name(MakeSchemaAlias({std::move(schema_p)}, std::move(alias_p))) {
+    : catalog(std::move(catalog_p)), qualified_name(Identifier(), std::move(schema_p), std::move(alias_p)) {
 }
 
 BindingAlias::BindingAlias(Identifier catalog_p, const vector<Identifier> &schema_path_p, Identifier alias_p)
