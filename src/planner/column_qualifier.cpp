@@ -87,26 +87,30 @@ unique_ptr<ParsedExpression> ColumnQualifier::CreateStructExtract(unique_ptr<Par
 	return std::move(extract_fun);
 }
 
-// Build the candidate table-qualification interpretations for a reference "[qualifiers...].table", in precedence
-// order (most top-level first): "catalog + schema path" before "schema path only".
-static vector<BindingAlias> GetTableQualifications(const vector<Identifier> &names, idx_t table_index) {
-	vector<BindingAlias> result;
+static BindingAlias MakeTableQualification(const vector<Identifier> &names, idx_t table_index, bool with_catalog) {
 	auto &table = names[table_index];
-	if (table_index >= 1) {
-		// interpret names[0] as the catalog and names[1..table_index-1] as the schema path
-		vector<Identifier> schema_path;
-		for (idx_t i = 1; i < table_index; i++) {
-			schema_path.push_back(names[i]);
-		}
-		result.emplace_back(names[0], std::move(schema_path), table);
+	idx_t schema_start = with_catalog ? 1 : 0;
+	idx_t schema_len = table_index - schema_start;
+	Identifier catalog = with_catalog ? names[0] : Identifier();
+	if (schema_len == 0) {
+		return with_catalog ? BindingAlias(std::move(catalog), Identifier(), table) : BindingAlias(table);
 	}
-	// interpret all qualifiers as a (nested) schema path with no catalog
-	vector<Identifier> schema_path;
-	for (idx_t i = 0; i < table_index; i++) {
-		schema_path.push_back(names[i]);
+	if (schema_len == 1) {
+		return BindingAlias(std::move(catalog), names[schema_start], table);
 	}
-	result.emplace_back(Identifier(), std::move(schema_path), table);
-	return result;
+	vector<Identifier> schema_path(names.begin() + NumericCast<std::ptrdiff_t>(schema_start),
+	                               names.begin() + NumericCast<std::ptrdiff_t>(table_index));
+	return BindingAlias(std::move(catalog), schema_path, table);
+}
+
+// Invoke callback for each candidate table-qualification interpretation of "[qualifiers...].table" in precedence
+// order (most top-level first: "catalog + schema path" before "schema path only"), stopping if callback returns true.
+template <class FUNC>
+static bool ForEachTableQualification(const vector<Identifier> &names, idx_t table_index, const FUNC &callback) {
+	if (table_index >= 1 && callback(MakeTableQualification(names, table_index, true))) {
+		return true;
+	}
+	return callback(MakeTableQualification(names, table_index, false));
 }
 
 unique_ptr<ParsedExpression> ColumnQualifier::CreateStructPack(ColumnRefExpression &col_ref) {
@@ -116,12 +120,10 @@ unique_ptr<ParsedExpression> ColumnQualifier::CreateStructPack(ColumnRefExpressi
 	ErrorData error;
 	optional_ptr<Binding> binding;
 	auto &names = col_ref.ColumnNames();
-	for (auto &alias : GetTableQualifications(names, names.size() - 1)) {
+	ForEachTableQualification(names, names.size() - 1, [&](const BindingAlias &alias) {
 		binding = binder.bind_context.GetBinding(alias, error);
-		if (binding) {
-			break;
-		}
-	}
+		return binding != nullptr;
+	});
 	if (!binding) {
 		return nullptr;
 	}
@@ -414,12 +416,14 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameWithManyDotsInter
 	// try each possible table position, from the most-qualified (table furthest to the right) to the least
 	for (idx_t table_index = names.size() - 2;; table_index--) {
 		auto &column_name = names[table_index + 1];
-		for (auto &alias : GetTableQualifications(names, table_index)) {
+		unique_ptr<ParsedExpression> matched_expr;
+		ForEachTableQualification(names, table_index, [&](const BindingAlias &alias) {
 			ErrorData attempt_error;
 			auto binding = binder.GetMatchingBinding(alias, column_name, attempt_error);
 			if (binding) {
 				struct_extract_start = table_index + 2;
-				return binder.bind_context.CreateColumnReference(binding->GetBindingAlias(), column_name);
+				matched_expr = binder.bind_context.CreateColumnReference(binding->GetBindingAlias(), column_name);
+				return true;
 			}
 			idx_t priority = 0;
 			if (TableBindingExists(alias)) {
@@ -434,6 +438,10 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameWithManyDotsInter
 				best_error = std::move(attempt_error);
 				best_error_priority = priority;
 			}
+			return false;
+		});
+		if (matched_expr) {
+			return matched_expr;
 		}
 		if (table_index == 0) {
 			break;

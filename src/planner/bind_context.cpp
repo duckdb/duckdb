@@ -226,17 +226,18 @@ unique_ptr<ParsedExpression> BindContext::CreateColumnReference(const BindingAli
                                                                 ColumnBindType bind_type) {
 	ErrorData error;
 	// emit the full (possibly nested) schema path so the produced reference is unambiguous
+	auto &path = table_alias.GetPath();
 	vector<Identifier> names;
+	names.reserve((table_alias.GetCatalog().empty() ? 0 : 1) + path.size() + 1);
 	if (!table_alias.GetCatalog().empty()) {
 		names.push_back(table_alias.GetCatalog());
 	}
-	for (auto &schema : table_alias.GetSchemaPath()) {
-		names.push_back(schema);
+	for (auto &component : path) {
+		names.push_back(component);
 	}
-	names.push_back(table_alias.GetAlias());
 	names.push_back(column_name);
 
-	auto result = make_uniq<ColumnRefExpression>(names);
+	auto result = make_uniq<ColumnRefExpression>(std::move(names));
 	auto binding = GetBinding(table_alias, column_name, error);
 	if (!binding) {
 		return std::move(result);
@@ -268,6 +269,7 @@ unique_ptr<ParsedExpression> BindContext::CreateColumnReference(const Identifier
                                                                 ColumnBindType bind_type) {
 	ErrorData error;
 	vector<Identifier> names;
+	names.reserve((catalog_name.empty() ? 0 : 1) + (schema_name.empty() ? 0 : 1) + 2);
 	if (!catalog_name.empty()) {
 		names.push_back(catalog_name);
 	}
@@ -278,7 +280,7 @@ unique_ptr<ParsedExpression> BindContext::CreateColumnReference(const Identifier
 	names.push_back(column_name);
 
 	BindingAlias alias {catalog_name, schema_name, table_name};
-	auto result = make_uniq<ColumnRefExpression>(names);
+	auto result = make_uniq<ColumnRefExpression>(std::move(names));
 	auto binding = GetBinding(alias, column_name, error);
 	if (!binding) {
 		return std::move(result);

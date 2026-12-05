@@ -36,6 +36,10 @@ struct BindingAlias {
 	}
 	//! The full (possibly nested) schema path, outermost schema first (empty if unqualified)
 	vector<Identifier> GetSchemaPath() const;
+	//! The underlying [schema path..., alias] path without copying
+	const vector<Identifier> &GetPath() const {
+		return qualified_name.Path();
+	}
 
 	//! Whether the (possibly less specific) `other` reference matches this (fully-qualified) binding alias
 	bool Matches(const BindingAlias &other) const;
