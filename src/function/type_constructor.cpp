@@ -198,42 +198,26 @@ LogicalType TypeConstructorSet::Bind(optional_ptr<ClientContext> context, const 
                                      optional_ptr<const DecimalWidthLimit> decimal_width_limit) const {
 	D_ASSERT(!functions.empty());
 
-	// Fast path for the common case: a single constructor taking no modifiers, which is every type that is not
-	// parameterised. It also gets a dedicated error, as the generic one would list a single empty candidate.
-	if (functions.size() == 1) {
-		const auto &sig = functions[0]->GetSignature();
-		if (sig.GetParameterCount() == 0) {
-			if (!arguments.empty()) {
-				throw BinderException(query_location, "Type %s does not take any type parameters", name);
-			}
-			vector<TypeArgument> modifiers;
-			BindLogicalTypeInput input {context, base_type, modifiers, query_location, decimal_width_limit};
-			return functions[0]->GetBindFunction()(input);
-		}
-	}
-
-	// Fast path for 0-argument calls to parameterised types (e.g. VARCHAR, DECIMAL, TIMESTAMP, GEOMETRY)
+	// Fast path for 0-argument calls (non-parameterised types and 0-arg calls to parameterised types like VARCHAR)
 	if (arguments.empty()) {
 		optional_ptr<const TypeConstructor> zero_arg_constructor;
-		bool can_fast_path = true;
 		for (auto &func : functions) {
 			const auto &sig = func->GetSignature();
-			if (sig.GetParameterCount() == 0) {
-				if (zero_arg_constructor) {
-					can_fast_path = false;
-					break;
-				}
+			if (sig.GetParameterCount() == 0 && !zero_arg_constructor) {
 				zero_arg_constructor = func.get();
 			} else if (sig.GetRequiredParameterCount() == 0) {
-				can_fast_path = false;
+				zero_arg_constructor = nullptr;
 				break;
 			}
 		}
-		if (can_fast_path && zero_arg_constructor) {
+		if (zero_arg_constructor) {
 			vector<TypeArgument> modifiers;
 			BindLogicalTypeInput input {context, base_type, modifiers, query_location, decimal_width_limit};
 			return zero_arg_constructor->GetBindFunction()(input);
 		}
+	} else if (functions.size() == 1 && functions[0]->GetSignature().GetParameterCount() == 0) {
+		// Dedicated error for non-parameterised types, as the generic one would list a single empty candidate
+		throw BinderException(query_location, "Type %s does not take any type parameters", name);
 	}
 
 	vector<LogicalType> positional;
