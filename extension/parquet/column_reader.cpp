@@ -140,8 +140,8 @@ const uint8_t ParquetDecodeUtils::BITPACK_DLEN = 8;
 ColumnReader::ColumnReader(const ParquetReader &reader, const ParquetColumnSchema &schema_p)
     : column_schema(schema_p), reader(reader), page_rows_available(0), dictionary_decoder(*this),
       delta_binary_packed_decoder(*this), rle_decoder(*this), delta_length_byte_array_decoder(*this),
-      delta_byte_array_decoder(*this), byte_stream_split_decoder(*this), aad_crypto_metadata(reader.allocator),
-      page_header_arena(reader.allocator) {
+      delta_byte_array_decoder(*this), byte_stream_split_decoder(*this), alp_decoder(*this),
+      aad_crypto_metadata(reader.allocator), page_header_arena(reader.allocator) {
 }
 
 ColumnReader::~ColumnReader() {
@@ -968,6 +968,10 @@ void ColumnReader::PrepareDataPage(PageHeader &page_hdr) {
 		byte_stream_split_decoder.InitializePage();
 		break;
 	}
+	case Encoding::ALP:
+		encoding = ColumnEncoding::ALP;
+		alp_decoder.InitializePage(page_rows_available);
+		break;
 	case Encoding::PLAIN:
 		// nothing to do here, will be read directly below
 		encoding = ColumnEncoding::PLAIN;
@@ -1108,6 +1112,9 @@ void ColumnReader::ReadData(idx_t read_now, data_ptr_t define_out, data_ptr_t re
 		break;
 	case ColumnEncoding::BYTE_STREAM_SPLIT:
 		byte_stream_split_decoder.Read(define_ptr, read_now, result, result_offset);
+		break;
+	case ColumnEncoding::ALP:
+		alp_decoder.Read(define_ptr, read_now, result, result_offset);
 		break;
 	default:
 		Plain(block, define_ptr, read_now, result_offset, result);
@@ -1310,6 +1317,9 @@ void ColumnReader::ApplyPendingSkips(data_ptr_t define_out, data_ptr_t repeat_ou
 			break;
 		case ColumnEncoding::BYTE_STREAM_SPLIT:
 			byte_stream_split_decoder.Skip(define_ptr, skip_now);
+			break;
+		case ColumnEncoding::ALP:
+			alp_decoder.Skip(define_ptr, skip_now);
 			break;
 		default:
 			PlainSkip(*block, define_ptr, skip_now);
