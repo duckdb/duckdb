@@ -133,7 +133,7 @@ unique_ptr<ParsedExpression> ColumnQualifier::CreateStructPack(ColumnRefExpressi
 	vector<FunctionArgument> child_expressions;
 	child_expressions.reserve(column_names.size());
 	for (const auto &column_name : column_names) {
-		auto ref = binder.bind_context.CreateColumnReference(binding->GetBindingAlias(), column_name,
+		auto ref = binder.bind_context.CreateColumnReference(*binding, column_name,
 		                                                     ColumnBindType::DO_NOT_EXPAND_GENERATED_COLUMNS);
 		child_expressions.emplace_back(column_name, std::move(ref));
 	}
@@ -186,7 +186,7 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnName(const ParsedExpr
 
 	// bind as a regular column
 	if (table_binding) {
-		return binder.bind_context.CreateColumnReference(table_binding->GetBindingAlias(), column_name);
+		return binder.bind_context.CreateColumnReference(*table_binding, column_name);
 	}
 
 	// it's not, find candidates and error
@@ -422,7 +422,9 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameWithManyDotsInter
 			auto binding = binder.GetMatchingBinding(alias, column_name, attempt_error);
 			if (binding) {
 				struct_extract_start = table_index + 2;
-				matched_expr = binder.bind_context.CreateColumnReference(binding->GetBindingAlias(), column_name);
+				matched_expr = binding.get() == binder.macro_binding.get()
+				                   ? binder.bind_context.CreateColumnReference(binding->GetBindingAlias(), column_name)
+				                   : binder.bind_context.CreateColumnReference(*binding, column_name);
 				return true;
 			}
 			idx_t priority = 0;
@@ -558,7 +560,10 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameInternal(ColumnRe
 		auto binding = binder.GetMatchingBinding(col_ref.ColumnNames()[0], col_ref.ColumnNames()[1], error);
 		if (binding) {
 			// it is! return the column reference directly
-			return binder.bind_context.CreateColumnReference(binding->GetBindingAlias(), col_ref.GetColumnName());
+			if (binding.get() == binder.macro_binding.get()) {
+				return binder.bind_context.CreateColumnReference(binding->GetBindingAlias(), col_ref.GetColumnName());
+			}
+			return binder.bind_context.CreateColumnReference(*binding, col_ref.GetColumnName());
 		}
 
 		// otherwise check if we can turn this into a struct extract

@@ -18,13 +18,14 @@ ColumnRefExpression::ColumnRefExpression(Identifier column_name, Identifier tabl
 ColumnRefExpression::ColumnRefExpression(Identifier column_name, const BindingAlias &alias)
     : ParsedExpression(ExpressionType::COLUMN_REF, ExpressionClass::COLUMN_REF) {
 	if (alias.IsSet()) {
+		auto &path = alias.GetPath();
+		column_names.reserve((alias.GetCatalog().empty() ? 0 : 1) + path.size() + 1);
 		if (!alias.GetCatalog().empty()) {
 			column_names.emplace_back(alias.GetCatalog());
 		}
-		if (!alias.GetSchema().empty()) {
-			column_names.emplace_back(alias.GetSchema());
+		for (auto &component : path) {
+			column_names.emplace_back(component);
 		}
-		column_names.emplace_back(alias.GetAlias());
 	}
 	column_names.emplace_back(std::move(column_name));
 }

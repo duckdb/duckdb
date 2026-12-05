@@ -419,7 +419,7 @@ optional_ptr<Binding> Binder::GetMatchingBinding(const Identifier &catalog_name,
 
 optional_ptr<Binding> Binder::GetMatchingBinding(const BindingAlias &alias, const Identifier &column_name,
                                                  ErrorData &error) {
-	if (macro_binding && alias.GetSchemaPath().empty() && alias.GetCatalog().empty() &&
+	if (macro_binding && alias.GetSchema().empty() && alias.GetCatalog().empty() &&
 	    alias.GetAlias() == macro_binding->GetAlias()) {
 		return optional_ptr<Binding>(macro_binding.get());
 	}
