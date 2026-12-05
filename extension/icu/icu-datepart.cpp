@@ -343,8 +343,8 @@ struct ICUDatePart : public ICUDateFunc {
 		}
 	};
 
-	//! The names and parts of the constant list of parts of a call
-	static void GetStructParts(cxx::FunctionBindInput &input, const string &name, vector<string> &part_names,
+	//! The names and parts of the constant list of parts of a call. Returns false for a NULL list.
+	static bool GetStructParts(cxx::FunctionBindInput &input, const string &name, vector<string> &part_names,
 	                           vector<DatePartSpecifier> &part_codes) {
 		// throws for a non-constant argument, and defers the bind of a parameter that is not yet known
 		auto parts_list = input.GetConstantArgument(0);
@@ -353,7 +353,10 @@ struct ICUDatePart : public ICUDateFunc {
 			parts_list = parts_list.Cast(input.GetContext().GetFactory(),
 			                             input.GetContext().GetFactory().ParseType("VARCHAR[]"));
 		}
-		if (parts_list.IsNull() || parts_list.GetLogicalType().GetTypeId() != cxx::LogicalTypeId::LIST) {
+		if (parts_list.IsNull()) {
+			return false;
+		}
+		if (parts_list.GetLogicalType().GetTypeId() != cxx::LogicalTypeId::LIST) {
 			throw BinderException("%s can only take constant lists of part names", name);
 		}
 		const auto count = parts_list.GetChildCount();
@@ -377,6 +380,7 @@ struct ICUDatePart : public ICUDateFunc {
 			part_names.push_back(part_name);
 			part_codes.push_back(part_code);
 		}
+		return true;
 	}
 
 	static string QuoteIdentifier(const string &name) {
@@ -387,7 +391,11 @@ struct ICUDatePart : public ICUDateFunc {
 		const auto &name = input.GetUserData<DatePartInfo>().name;
 		vector<string> part_names;
 		vector<DatePartSpecifier> part_codes;
-		GetStructParts(input, name, part_names, part_codes);
+		if (!GetStructParts(input, name, part_names, part_codes)) {
+			// the call is a NULL of the empty STRUCT
+			input.SetReturnType(cxx::Value::CreateStruct(input.GetContext().GetFactory()).GetLogicalType());
+			return;
+		}
 		string type = "STRUCT(";
 		for (idx_t col = 0; col < part_names.size(); ++col) {
 			if (col > 0) {
@@ -403,7 +411,10 @@ struct ICUDatePart : public ICUDateFunc {
 		const auto &name = input.GetUserData<DatePartInfo>().name;
 		vector<string> part_names;
 		vector<DatePartSpecifier> part_codes;
-		GetStructParts(input, name, part_names, part_codes);
+		// the engine folds a call with a NULL list to NULL before it is bound
+		if (!GetStructParts(input, name, part_names, part_codes)) {
+			throw BinderException("%s can only take constant lists of part names", name);
+		}
 		bool consistent = true;
 		for (auto part_code : part_codes) {
 			consistent = consistent && PartCodeStability(part_code) == cxx::FunctionStability::CONSISTENT;
