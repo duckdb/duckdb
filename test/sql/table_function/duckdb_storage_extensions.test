@@ -4,7 +4,7 @@
 
 # the storage extension core uses to probe file magic bytes is internal, not registered by any extension
 query IIIII
-SELECT name, has_attach, has_transaction_manager, internal, registered_by
+SELECT name, has_attach, has_transaction_manager, internal, extension_name
 FROM duckdb_storage_extensions()
 WHERE name = '__open_file__'
 ----
@@ -20,9 +20,9 @@ require notmingw
 statement ok
 LOAD '{BUILD_DIRECTORY}/test/extension/loadable_extension_demo.duckdb_extension';
 
-# a storage extension registered through the extension's loader carries that extension as registered_by
+# a storage extension registered through the extension's loader carries that extension as extension_name
 query IIIII
-SELECT name, has_attach, has_transaction_manager, internal, registered_by
+SELECT name, has_attach, has_transaction_manager, internal, extension_name
 FROM duckdb_storage_extensions()
 WHERE name = 'demo_storage'
 ----

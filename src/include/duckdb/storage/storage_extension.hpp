@@ -36,10 +36,6 @@ public:
 
 	//! Additional info passed to the various storage functions
 	shared_ptr<StorageExtensionInfo> storage_info;
-	//! Extension that registered this through its loader, else empty
-	string registered_by;
-	//! True for the storage extensions DuckDB provides (__open_file__)
-	bool internal = false;
 
 	virtual ~StorageExtension() {
 	}

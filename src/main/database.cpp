@@ -593,9 +593,8 @@ void DatabaseInstance::Configure(DBConfig &new_config, const char *database_path
 		new_config.callback_manager = make_uniq<ExtensionCallbackManager>();
 	}
 	// This is used to open e.g. parquet files. See DBPathAndType::CheckMagicBytes
-	auto open_file_storage = OpenFileStorageExtension::Create();
-	open_file_storage->internal = true;
-	config.callback_manager->Register("__open_file__", std::move(open_file_storage));
+	// registered as internal: it is provided by DuckDB, not registered by an extension
+	config.callback_manager->Register("__open_file__", OpenFileStorageExtension::Create(), string(), true);
 
 	config.error_manager = std::move(new_config.error_manager);
 	if (!config.error_manager) {

@@ -385,10 +385,8 @@ void ExtensionLoader::RegisterFileSystem(unique_ptr<BaseFileSystem> fs) {
 }
 
 void ExtensionLoader::RegisterStorageExtension(const string &name, shared_ptr<StorageExtension> storage_extension) {
-	if (storage_extension) {
-		storage_extension->registered_by = GetRegisteredExtensionName().GetIdentifierName();
-	}
-	DBConfig::GetConfig(db).GetCallbackManager().Register(name, std::move(storage_extension));
+	DBConfig::GetConfig(db).GetCallbackManager().Register(name, std::move(storage_extension),
+	                                                      GetRegisteredExtensionName().GetIdentifierName());
 }
 
 void ExtensionLoader::RegisterCastFunction(const LogicalType &source, const LogicalType &target,
