@@ -50,6 +50,8 @@ public:
 
 private:
 	void CreateFilterCache(TableFilterState &state);
+	template <bool MAX_DEFINE_ONE>
+	idx_t GetValidValuesFast(uint8_t *defines, idx_t read_count, idx_t result_offset);
 	idx_t GetValidValues(uint8_t *defines, idx_t read_count, idx_t result_offset);
 	void ConvertDictToSelVec(uint32_t *offsets, const SelectionVector &rows, idx_t count);
 
