@@ -1,0 +1,45 @@
+# name: test/sql/cte/trampoline/trampoline_cte_pushdown.test
+# description: Materialized CTE filter pushdown treats a reader in a trampoline branch as one that may not run
+# group: [trampoline]
+
+statement ok
+CREATE TABLE src AS SELECT range::VARCHAR AS s FROM range(100);
+
+# the only reader of c sits in a branch that never runs: its throwing predicate must not reach the producer
+query I
+WITH c AS MATERIALIZED (SELECT * FROM (VALUES ('1'), ('x')) v(s))
+SELECT n FROM (WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 0, 1)
+	BRANCH 1: (SELECT 0, t.n + 1 FROM t, (SELECT s FROM c WHERE s::INTEGER > 0) q)
+) SELECT n FROM t);
+----
+1
+
+# the branch runs and its predicate holds on every row it reads
+query I
+WITH c AS MATERIALIZED (SELECT * FROM (VALUES ('1'), ('2')) v(s))
+SELECT n FROM (WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 1, 1)
+	BRANCH 1: (SELECT 0, t.n + q.s::INTEGER FROM t, (SELECT s FROM c WHERE s::INTEGER > 1) q)
+) SELECT n FROM t);
+----
+3
+
+# a predicate that cannot throw still restricts the producer
+query II
+EXPLAIN WITH c AS MATERIALIZED (SELECT s FROM src)
+SELECT n FROM (WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 1, 1)
+	BRANCH 1: (SELECT 0, t.n + 1 FROM t, (SELECT s FROM c WHERE s = '7') q)
+) SELECT n FROM t);
+----
+physical_plan	<REGEX>:.*Seq Scan.*Filters: s = '7'.*
+
+query I
+WITH c AS MATERIALIZED (SELECT s FROM src)
+SELECT n FROM (WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 1, 1)
+	BRANCH 1: (SELECT 0, t.n + 1 FROM t, (SELECT s FROM c WHERE s = '7') q)
+) SELECT n FROM t);
+----
+2

@@ -1,0 +1,46 @@
+# name: test/sql/cte/trampoline/trampoline_domain_scope.test
+# description: Duplicate-eliminated domain rewrites treat a trampoline branch as recursive scope
+# group: [trampoline]
+
+statement ok
+CREATE TABLE fact AS SELECT (i % 1000)::INTEGER k, i::BIGINT v FROM range(10000) t(i);
+
+statement ok
+CREATE VIEW projected_fact AS SELECT (k + 1000) % 1000 k, v FROM fact;
+
+# outside recursion, constant keys restrict the aggregate input with a SEMI join
+query II
+EXPLAIN (FORMAT JSON) SELECT d.k, a.s FROM (VALUES (1), (2), (2)) d(k)
+LEFT JOIN (SELECT k, sum(v) s FROM projected_fact GROUP BY k) a USING(k);
+----
+physical_plan	<REGEX>:[\s\S]*"Join Type": "(RIGHT_)?SEMI"[\s\S]*
+
+# a recursive member is recursive scope: no restriction
+query II
+EXPLAIN (FORMAT JSON) WITH RECURSIVE r(n) AS (
+	SELECT 0::HUGEINT
+	UNION ALL
+	(SELECT r.n + q.s FROM r, (SELECT d.k, a.s FROM (VALUES (1), (2), (2)) d(k)
+	                           LEFT JOIN (SELECT k, sum(v) s FROM projected_fact GROUP BY k) a USING(k)) q WHERE r.n < 1)
+) SELECT n FROM r;
+----
+physical_plan	<!REGEX>:[\s\S]*"Join Type": "(RIGHT_)?SEMI"[\s\S]*
+
+# so is a trampoline branch
+query II
+EXPLAIN (FORMAT JSON) WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 1, 0::HUGEINT)
+	BRANCH 1: (SELECT 0, t.n + q.s FROM t, (SELECT d.k, a.s FROM (VALUES (1), (2), (2)) d(k)
+	                                       LEFT JOIN (SELECT k, sum(v) s FROM projected_fact GROUP BY k) a USING(k)) q)
+) SELECT n FROM t;
+----
+physical_plan	<!REGEX>:[\s\S]*"Join Type": "(RIGHT_)?SEMI"[\s\S]*
+
+query I
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 1, 0::HUGEINT)
+	BRANCH 1: (SELECT 0, t.n + q.s FROM t, (SELECT d.k, a.s FROM (VALUES (1), (2), (2)) d(k)
+	                                       LEFT JOIN (SELECT k, sum(v) s FROM projected_fact GROUP BY k) a USING(k)) q)
+) SELECT list(n ORDER BY n) FROM t;
+----
+[45010, 45020, 45020]

@@ -463,7 +463,8 @@ optional<RelationStats> DomainAnalysis::EstimateStats(LogicalOperator &op, Domai
 }
 
 void DomainAnalysis::EnterOperator(LogicalOperator &op) {
-	if (op.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE) {
+	// a trampoline evaluates its branches once per wave, like a recursive member per iteration
+	if (op.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE || op.type == LogicalOperatorType::LOGICAL_TRAMPOLINE) {
 		recursive_depth++;
 	}
 }
@@ -474,7 +475,7 @@ void DomainAnalysis::LeaveOperator(LogicalOperator &op) {
 		owners.erase(op.Cast<LogicalCTE>().table_index);
 		scan_sources.erase(op.Cast<LogicalCTE>().table_index);
 	}
-	if (op.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE) {
+	if (op.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE || op.type == LogicalOperatorType::LOGICAL_TRAMPOLINE) {
 		D_ASSERT(recursive_depth > 0);
 		recursive_depth--;
 	}

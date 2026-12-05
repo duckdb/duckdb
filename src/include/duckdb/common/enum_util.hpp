@@ -680,6 +680,8 @@ enum class TopNBoundaryRowOrder : uint8_t;
 
 enum class TopNBoundaryTies : uint8_t;
 
+enum class TrampolineBranchInputMode : uint8_t;
+
 enum class TransactionInvalidationPolicy : uint8_t;
 
 enum class TransactionModifierType : uint8_t;
@@ -1710,6 +1712,9 @@ const char* EnumUtil::ToChars<TopNBoundaryRowOrder>(TopNBoundaryRowOrder value);
 
 template<>
 const char* EnumUtil::ToChars<TopNBoundaryTies>(TopNBoundaryTies value);
+
+template<>
+const char* EnumUtil::ToChars<TrampolineBranchInputMode>(TrampolineBranchInputMode value);
 
 template<>
 const char* EnumUtil::ToChars<TransactionInvalidationPolicy>(TransactionInvalidationPolicy value);
@@ -2770,6 +2775,9 @@ TopNBoundaryRowOrder EnumUtil::FromString<TopNBoundaryRowOrder>(const char *valu
 
 template<>
 TopNBoundaryTies EnumUtil::FromString<TopNBoundaryTies>(const char *value);
+
+template<>
+TrampolineBranchInputMode EnumUtil::FromString<TrampolineBranchInputMode>(const char *value);
 
 template<>
 TransactionInvalidationPolicy EnumUtil::FromString<TransactionInvalidationPolicy>(const char *value);

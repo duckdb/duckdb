@@ -5983,14 +5983,21 @@ static const TransformChildPlan FRAME_CHILDREN_FromSelectClause[] = {{PEGRuleId:
 static const TransformFramePlan FRAME_PLAN_FromSelectClause = {FRAME_CHILDREN_FromSelectClause, 2, 2, false, 0, {}};
 static const TransformChildPlan FRAME_CHILDREN_WithStatement[] = {{PEGRuleId::CTEBody,
                                                                    TransformChildKind::REQUIRED,
+                                                                   7,
                                                                    5,
-                                                                   4,
                                                                    false,
                                                                    {0, TRANSFORM_PATH_END, 0},
                                                                    {0, TRANSFORM_PATH_END, 0}},
                                                                   {PEGRuleId::Materialized,
                                                                    TransformChildKind::OPTIONAL,
+                                                                   6,
                                                                    4,
+                                                                   false,
+                                                                   {0, TRANSFORM_PATH_END, 0},
+                                                                   {0, TRANSFORM_PATH_END, 0}},
+                                                                  {PEGRuleId::UsingTrampoline,
+                                                                   TransformChildKind::OPTIONAL,
+                                                                   3,
                                                                    3,
                                                                    false,
                                                                    {0, TRANSFORM_PATH_END, 0},
@@ -6016,7 +6023,7 @@ static const TransformChildPlan FRAME_CHILDREN_WithStatement[] = {{PEGRuleId::CT
                                                                    false,
                                                                    {0, TRANSFORM_PATH_END, 0},
                                                                    {0, TRANSFORM_PATH_END, 0}}};
-static const TransformFramePlan FRAME_PLAN_WithStatement = {FRAME_CHILDREN_WithStatement, 5, 5, false, 0, {}};
+static const TransformFramePlan FRAME_PLAN_WithStatement = {FRAME_CHILDREN_WithStatement, 6, 6, false, 0, {}};
 static const TransformChildPlan FRAME_CHILDREN_CTEDMLBody[] = {{PEGRuleId::Statement,
                                                                 TransformChildKind::REQUIRED,
                                                                 0,
@@ -6025,6 +6032,38 @@ static const TransformChildPlan FRAME_CHILDREN_CTEDMLBody[] = {{PEGRuleId::State
                                                                 {1, TRANSFORM_PATH_END, 0},
                                                                 {0, TRANSFORM_PATH_END, 0}}};
 static const TransformFramePlan FRAME_PLAN_CTEDMLBody = {FRAME_CHILDREN_CTEDMLBody, 1, 1, false, 0, {}};
+static const TransformChildPlan FRAME_CHILDREN_CTETrampolineBody[] = {{PEGRuleId::TrampolineCTEBody,
+                                                                       TransformChildKind::REQUIRED,
+                                                                       0,
+                                                                       0,
+                                                                       false,
+                                                                       {1, TRANSFORM_PATH_END, 0},
+                                                                       {0, TRANSFORM_PATH_END, 0}}};
+static const TransformFramePlan FRAME_PLAN_CTETrampolineBody = {FRAME_CHILDREN_CTETrampolineBody, 1, 1, false, 0, {}};
+static const TransformChildPlan FRAME_CHILDREN_TrampolineCTEBody[] = {{PEGRuleId::TrampolineBranchClause,
+                                                                       TransformChildKind::REPEAT,
+                                                                       1,
+                                                                       1,
+                                                                       false,
+                                                                       {0, TRANSFORM_PATH_END, 0},
+                                                                       {0, TRANSFORM_PATH_END, 0}},
+                                                                      {PEGRuleId::SelectParens,
+                                                                       TransformChildKind::REQUIRED,
+                                                                       0,
+                                                                       0,
+                                                                       false,
+                                                                       {0, TRANSFORM_PATH_END, 0},
+                                                                       {0, TRANSFORM_PATH_END, 0}}};
+static const TransformFramePlan FRAME_PLAN_TrampolineCTEBody = {FRAME_CHILDREN_TrampolineCTEBody, 2, 2, true, 0, {}};
+static const TransformChildPlan FRAME_CHILDREN_TrampolineBranchClause[] = {{PEGRuleId::SelectParens,
+                                                                            TransformChildKind::REQUIRED,
+                                                                            6,
+                                                                            0,
+                                                                            false,
+                                                                            {0, TRANSFORM_PATH_END, 0},
+                                                                            {0, TRANSFORM_PATH_END, 0}}};
+static const TransformFramePlan FRAME_PLAN_TrampolineBranchClause = {
+    FRAME_CHILDREN_TrampolineBranchClause, 1, 1, false, 0, {}};
 static const TransformChildPlan FRAME_CHILDREN_UsingKey[] = {{PEGRuleId::TargetList,
                                                               TransformChildKind::REQUIRED,
                                                               2,
@@ -6033,6 +6072,14 @@ static const TransformChildPlan FRAME_CHILDREN_UsingKey[] = {{PEGRuleId::TargetL
                                                               {1, TRANSFORM_PATH_END, 0},
                                                               {0, TRANSFORM_PATH_END, 0}}};
 static const TransformFramePlan FRAME_PLAN_UsingKey = {FRAME_CHILDREN_UsingKey, 1, 1, false, 0, {}};
+static const TransformChildPlan FRAME_CHILDREN_UsingTrampoline[] = {{PEGRuleId::ColId,
+                                                                     TransformChildKind::REQUIRED,
+                                                                     2,
+                                                                     0,
+                                                                     false,
+                                                                     {1, TRANSFORM_PATH_END, 0},
+                                                                     {0, TRANSFORM_PATH_END, 0}}};
+static const TransformFramePlan FRAME_PLAN_UsingTrampoline = {FRAME_CHILDREN_UsingTrampoline, 1, 1, false, 0, {}};
 static const TransformChildPlan FRAME_CHILDREN_SelectClause[] = {{PEGRuleId::TargetList,
                                                                   TransformChildKind::OPTIONAL,
                                                                   2,
@@ -9235,8 +9282,16 @@ static const TransformFrameOps GENERATED_FRAME_OPS[] = {
      &PEGTransformerFactory::FinalizeCTESelectBodyTrampoline, &FRAME_PLAN_CTESelectBody},
     {"CTEDMLBody", &PEGTransformerFactory::InitializePlannedTrampoline,
      &PEGTransformerFactory::FinalizeCTEDMLBodyTrampoline, &FRAME_PLAN_CTEDMLBody},
+    {"CTETrampolineBody", &PEGTransformerFactory::InitializePlannedTrampoline,
+     &PEGTransformerFactory::FinalizePassthroughTrampoline, &FRAME_PLAN_CTETrampolineBody},
+    {"TrampolineCTEBody", &PEGTransformerFactory::InitializePlannedTrampoline,
+     &PEGTransformerFactory::FinalizeTrampolineCTEBodyTrampoline, &FRAME_PLAN_TrampolineCTEBody},
+    {"TrampolineBranchClause", &PEGTransformerFactory::InitializePlannedTrampoline,
+     &PEGTransformerFactory::FinalizeTrampolineBranchClauseTrampoline, &FRAME_PLAN_TrampolineBranchClause},
     {"UsingKey", &PEGTransformerFactory::InitializePlannedTrampoline,
      &PEGTransformerFactory::FinalizeUsingKeyTrampoline, &FRAME_PLAN_UsingKey},
+    {"UsingTrampoline", &PEGTransformerFactory::InitializePlannedTrampoline,
+     &PEGTransformerFactory::FinalizePassthroughTrampoline, &FRAME_PLAN_UsingTrampoline},
     {"Materialized", &PEGTransformerFactory::InitializePlannedTrampoline,
      &PEGTransformerFactory::FinalizeMaterializedTrampoline, &FRAME_PLAN_Leaf},
     {"WithClause", &PEGTransformerFactory::InitializeWithClauseTrampoline,
@@ -18359,6 +18414,7 @@ PEGTransformerFactory::FinalizeFromSelectClauseTrampoline(PEGTransformer &transf
 arena_ptr<TransformResultValue>
 PEGTransformerFactory::FinalizeWithStatementTrampoline(PEGTransformer &transformer,
                                                        GeneratedTransformProcess &process) {
+	auto &list_pr = process.parse_result.Cast<ListParseResult>();
 	auto col_id_or_string = process.TakeResult<Identifier>(0);
 	optional<vector<string>> column_aliases {};
 	if (process.child_results[1]) {
@@ -18368,13 +18424,20 @@ PEGTransformerFactory::FinalizeWithStatementTrampoline(PEGTransformer &transform
 	if (process.child_results[2]) {
 		using_key = process.TakeResult<vector<unique_ptr<ParsedExpression>>>(2);
 	}
-	optional<bool> materialized {};
+	optional<Identifier> using_trampoline {};
 	if (process.child_results[3]) {
-		materialized = process.TakeResult<bool>(3);
+		using_trampoline = process.TakeResult<Identifier>(3);
 	}
-	auto cte_body = process.TakeResult<unique_ptr<TableRef>>(4);
+	bool has_result {};
+	auto &has_result_opt = list_pr.GetChild(4).Cast<OptionalParseResult>();
+	has_result = has_result_opt.HasResult();
+	optional<bool> materialized {};
+	if (process.child_results[4]) {
+		materialized = process.TakeResult<bool>(4);
+	}
+	auto cte_body = process.TakeResult<unique_ptr<TableRef>>(5);
 	auto result = TransformWithStatement(transformer, col_id_or_string, column_aliases, std::move(using_key),
-	                                     materialized, std::move(cte_body));
+	                                     using_trampoline, has_result, materialized, std::move(cte_body));
 	return transformer.MakeResult<pair<Identifier, unique_ptr<CommonTableExpressionInfo>>>(std::move(result));
 }
 
@@ -18391,6 +18454,44 @@ PEGTransformerFactory::FinalizeCTEDMLBodyTrampoline(PEGTransformer &transformer,
 	auto statement = process.TakeResult<unique_ptr<SQLStatement>>(0);
 	auto result = TransformCTEDMLBody(transformer, std::move(statement));
 	return transformer.MakeResult<unique_ptr<TableRef>>(std::move(result));
+}
+
+arena_ptr<TransformResultValue>
+PEGTransformerFactory::FinalizeTrampolineCTEBodyTrampoline(PEGTransformer &transformer,
+                                                           GeneratedTransformProcess &process) {
+	auto &list_pr = process.parse_result.Cast<ListParseResult>();
+	auto &dynamic_repeat_pr = list_pr.GetChild(1).Cast<RepeatParseResult>();
+	auto dynamic_repeat_children = dynamic_repeat_pr.GetChildren();
+	auto dynamic_child_count = dynamic_repeat_children.size();
+	auto select_parens = process.TakeResult<unique_ptr<SelectStatement>>(0);
+	vector<TrampolineBranch> trampoline_branch_clause;
+	trampoline_branch_clause.reserve(dynamic_child_count);
+	for (idx_t i = 1; i < 1 + dynamic_child_count; i++) {
+		trampoline_branch_clause.push_back(process.TakeResult<TrampolineBranch>(i));
+	}
+	auto result =
+	    TransformTrampolineCTEBody(transformer, std::move(select_parens), std::move(trampoline_branch_clause));
+	return transformer.MakeResult<unique_ptr<TableRef>>(std::move(result));
+}
+
+arena_ptr<TransformResultValue>
+PEGTransformerFactory::FinalizeTrampolineBranchClauseTrampoline(PEGTransformer &transformer,
+                                                                GeneratedTransformProcess &process) {
+	auto &list_pr = process.parse_result.Cast<ListParseResult>();
+	auto number_literal = TransformNumberLiteral(transformer, list_pr.GetChild(1));
+	bool has_result {};
+	auto &has_result_opt = list_pr.GetChild(2).Cast<OptionalParseResult>();
+	has_result = has_result_opt.HasResult();
+	bool has_result_3 {};
+	auto &has_result_3_opt = list_pr.GetChild(3).Cast<OptionalParseResult>();
+	has_result_3 = has_result_3_opt.HasResult();
+	bool has_result_4 {};
+	auto &has_result_4_opt = list_pr.GetChild(4).Cast<OptionalParseResult>();
+	has_result_4 = has_result_4_opt.HasResult();
+	auto select_parens = process.TakeResult<unique_ptr<SelectStatement>>(0);
+	auto result = TransformTrampolineBranchClause(transformer, std::move(number_literal), has_result, has_result_3,
+	                                              has_result_4, std::move(select_parens));
+	return transformer.MakeResult<TrampolineBranch>(std::move(result));
 }
 
 arena_ptr<TransformResultValue> PEGTransformerFactory::FinalizeUsingKeyTrampoline(PEGTransformer &transformer,
