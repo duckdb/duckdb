@@ -448,3 +448,21 @@ select json_list_value::varchar = string_value, json_list_value = string_value::
 from cte1, cte2
 ----
 true	true
+
+# JSON[] -> JSON must produce valid JSON (null instead of NULL) while JSON[] -> VARCHAR keeps [1, NULL]
+query TTI
+SELECT
+    ['1'::JSON, NULL]::JSON,
+    ['1'::JSON, NULL]::VARCHAR,
+    json_array_length(x::JSON)
+FROM (VALUES (['1'::JSON, NULL])) t(x);
+----
+[1,null]	[1, NULL]	2
+
+query TTT
+SELECT
+    [NULL::JSON]::JSON,
+    []::JSON[]::JSON,
+    NULL::JSON[]::JSON;
+----
+[null]	[]	NULL
