@@ -5,11 +5,15 @@
 #include "duckdb/common/no_destructor.hpp"
 #include "duckdb/common/optional.hpp"
 #include "duckdb/common/optional_idx.hpp"
+#include "duckdb/common/optional_ptr.hpp"
+#include "duckdb/common/pair.hpp"
 #include "duckdb/common/string_map_set.hpp"
 #include "duckdb/common/types/variant/variant_builder.hpp"
 #include "duckdb/common/types/variant_iterator.hpp"
 #include "duckdb/common/unique_ptr.hpp"
 #include "duckdb/function/scalar/variant_functions.hpp"
+#include "duckdb/function/variant/variant_structure.hpp"
+#include "duckdb/storage/arena_allocator.hpp"
 
 namespace duckdb {
 
@@ -34,13 +38,13 @@ struct VariantNumericDomain {
 	bool TryGetType(LogicalTypeId &type, uint32_t &width, uint32_t &scale) const;
 };
 
-//! The kind of a position in a VariantStructure
+//! The kind of a position in a StructureTree
 enum class VariantStructureKind : uint8_t { NULL_VALUE, PRIMITIVE, NUMERIC, OBJECT, ARRAY, INCOMPATIBLE };
 
-//! Accumulates the structure of VARIANT values, as returned by variant_structure.
+//! Accumulates the structure of VARIANT values, as returned by variant_structure and variant_group_structure.
 //! Merging is commutative and associative, so the result does not depend on the order of the merged values. Both
 //! merging and emitting use an explicit stack, so the nesting depth is not bounded by the thread stack.
-class VariantStructure {
+class StructureTree {
 public:
 	//! Clears the structure, keeping its allocations
 	void Reset();
@@ -48,8 +52,11 @@ public:
 	bool IsEmpty() const {
 		return node_count == 0;
 	}
-	//! Merges the structure of 'value', its object keys must outlive the structure
-	void Merge(const VariantNode &value);
+	//! Merges the structure of 'value'. Object keys are copied into 'key_allocator' if it is set, otherwise they must
+	//! outlive the structure.
+	void Merge(const VariantNode &value, optional_ptr<ArenaAllocator> key_allocator = nullptr);
+	//! Merges another structure, see Merge for 'key_allocator'
+	void Combine(const StructureTree &other, optional_ptr<ArenaAllocator> key_allocator);
 	//! Emits the structure as a VARIANT value, the structure must not be empty
 	void Emit(VariantBuilder &builder);
 
@@ -80,6 +87,8 @@ private:
 		//! Merges a non-container type other than DECIMAL, numeric types are widened to one that holds all values
 		void MergePrimitive(LogicalTypeId type_p);
 		void MergeDecimal(uint32_t width, uint32_t scale);
+		//! Merges the kind and type of a node of another structure, returns whether the children must be merged
+		bool Combine(const StructureNode &other);
 		//! Returns the position of the field in 'object_children', if it exists
 		optional_idx FindField(const string_t &key);
 
@@ -122,12 +131,18 @@ private:
 		D_ASSERT(node_idx < node_count);
 		return nodes[node_idx];
 	}
+	const StructureNode &Node(idx_t node_idx) const {
+		D_ASSERT(node_idx < node_count);
+		return nodes[node_idx];
+	}
 	//! May reallocate 'nodes', invalidating references into it
 	idx_t CreateNode();
 	idx_t GetOrCreateRoot();
 	idx_t GetOrCreateArrayChild(idx_t node_idx);
-	//! Returns the structure node of 'key' in the object node of the frame
-	idx_t GetOrCreateField(MergeFrame &frame, const string_t &key);
+	//! Returns the structure node of 'key' in the object node. 'known_fields' is the number of fields the node had
+	//! before the object that holds 'key', 'cursor' is the position after the last field of that object.
+	idx_t GetOrCreateField(idx_t node_idx, idx_t known_fields, idx_t &cursor, const string_t &key,
+	                       optional_ptr<ArenaAllocator> key_allocator);
 	MergeFrame &TopMergeFrame() {
 		D_ASSERT(merge_depth > 0);
 		return merge_stack[merge_depth - 1];
@@ -140,7 +155,8 @@ private:
 	bool MergeValue(idx_t node_idx, const VariantNode &value);
 	//! Merges a value of a known type, 'value' is only read for containers and DECIMALs
 	bool MergeValue(idx_t node_idx, LogicalTypeId type, const VariantNode &value);
-	bool NextChild(MergeFrame &frame, VariantNode &child_value, idx_t &child_idx);
+	bool NextChild(MergeFrame &frame, VariantNode &child_value, idx_t &child_idx,
+	               optional_ptr<ArenaAllocator> key_allocator);
 	void EmitNode(idx_t node_idx, VariantBuilder &builder);
 
 private:
@@ -150,6 +166,8 @@ private:
 	//! The frames [0, merge_depth) are the containers being traversed
 	vector<MergeFrame> merge_stack;
 	idx_t merge_depth = 0;
+	//! The (node, node of the other structure) pairs still to be merged by Combine
+	vector<pair<idx_t, idx_t>> merge_pairs;
 	vector<EmitFrame> emit_stack;
 };
 
@@ -330,14 +348,14 @@ bool VariantNumericDomain::TryGetType(LogicalTypeId &type, uint32_t &width, uint
 //===--------------------------------------------------------------------===//
 // Structure nodes
 //===--------------------------------------------------------------------===//
-void VariantStructure::StructureNode::Reset() {
+void StructureTree::StructureNode::Reset() {
 	kind = VariantStructureKind::NULL_VALUE;
 	type = LogicalTypeId::SQLNULL;
 	numeric = VariantNumericDomain();
 	ResetChildren();
 }
 
-void VariantStructure::StructureNode::ResetChildren() {
+void StructureTree::StructureNode::ResetChildren() {
 	array_child = optional_idx();
 	object_children.clear();
 	mapped_fields = 0;
@@ -346,12 +364,12 @@ void VariantStructure::StructureNode::ResetChildren() {
 	}
 }
 
-void VariantStructure::StructureNode::MarkIncompatible() {
+void StructureTree::StructureNode::MarkIncompatible() {
 	kind = VariantStructureKind::INCOMPATIBLE;
 	ResetChildren();
 }
 
-bool VariantStructure::StructureNode::MergeContainer(VariantStructureKind kind_p) {
+bool StructureTree::StructureNode::MergeContainer(VariantStructureKind kind_p) {
 	if (kind == VariantStructureKind::NULL_VALUE) {
 		kind = kind_p;
 		return true;
@@ -363,7 +381,7 @@ bool VariantStructure::StructureNode::MergeContainer(VariantStructureKind kind_p
 	return false;
 }
 
-void VariantStructure::StructureNode::MergePrimitive(LogicalTypeId type_p) {
+void StructureTree::StructureNode::MergePrimitive(LogicalTypeId type_p) {
 	D_ASSERT(type_p != LogicalTypeId::DECIMAL);
 	// one type is kept as is, numeric domains are only merged once different numeric types (or DECIMALs) meet
 	if (kind == VariantStructureKind::NULL_VALUE) {
@@ -382,13 +400,13 @@ void VariantStructure::StructureNode::MergePrimitive(LogicalTypeId type_p) {
 	MergeNumeric(domain);
 }
 
-void VariantStructure::StructureNode::MergeDecimal(uint32_t width, uint32_t scale) {
+void StructureTree::StructureNode::MergeDecimal(uint32_t width, uint32_t scale) {
 	VariantNumericDomain domain;
 	domain.AddDecimal(width, scale);
 	MergeNumeric(domain);
 }
 
-void VariantStructure::StructureNode::MergeNumeric(const VariantNumericDomain &domain) {
+void StructureTree::StructureNode::MergeNumeric(const VariantNumericDomain &domain) {
 	if (kind == VariantStructureKind::PRIMITIVE) {
 		// a PRIMITIVE is never a DECIMAL, so its domain does not depend on its values
 		if (!numeric.TryAddType(type)) {
@@ -405,7 +423,30 @@ void VariantStructure::StructureNode::MergeNumeric(const VariantNumericDomain &d
 	numeric.Merge(domain);
 }
 
-optional_idx VariantStructure::StructureNode::FindField(const string_t &key) {
+bool StructureTree::StructureNode::Combine(const StructureNode &other) {
+	if (kind == VariantStructureKind::INCOMPATIBLE) {
+		return false;
+	}
+	switch (other.kind) {
+	case VariantStructureKind::NULL_VALUE:
+		return false;
+	case VariantStructureKind::PRIMITIVE:
+		MergePrimitive(other.type);
+		return false;
+	case VariantStructureKind::NUMERIC:
+		MergeNumeric(other.numeric);
+		return false;
+	case VariantStructureKind::INCOMPATIBLE:
+		MarkIncompatible();
+		return false;
+	case VariantStructureKind::OBJECT:
+	case VariantStructureKind::ARRAY:
+		return MergeContainer(other.kind);
+	}
+	throw InternalException("Unexpected structure kind in StructureNode::Combine");
+}
+
+optional_idx StructureTree::StructureNode::FindField(const string_t &key) {
 	if (!field_map) {
 		field_map = make_uniq<string_map_t<idx_t>>();
 	}
@@ -416,7 +457,7 @@ optional_idx VariantStructure::StructureNode::FindField(const string_t &key) {
 	return entry == field_map->end() ? optional_idx() : optional_idx(entry->second);
 }
 
-void VariantStructure::MergeFrame::Initialize(const VariantNode &value, idx_t node_idx_p, idx_t known_fields_p) {
+void StructureTree::MergeFrame::Initialize(const VariantNode &value, idx_t node_idx_p, idx_t known_fields_p) {
 	node_idx = node_idx_p;
 	child_idx = 0;
 	cursor = 0;
@@ -501,12 +542,26 @@ void EmitDecimalTypeName(VariantBuilder &builder, uint32_t width, uint32_t scale
 //===--------------------------------------------------------------------===//
 // Merging
 //===--------------------------------------------------------------------===//
-void VariantStructure::Reset() {
+namespace {
+
+string_t CopyKey(const string_t &key, optional_ptr<ArenaAllocator> key_allocator) {
+	if (!key_allocator || key.IsInlined()) {
+		return key;
+	}
+	const auto size = key.GetSize();
+	const auto data = key_allocator->Allocate(size);
+	memcpy(data, key.GetData(), size);
+	return string_t(char_ptr_cast(data), NumericCast<uint32_t>(size));
+}
+
+} // namespace
+
+void StructureTree::Reset() {
 	node_count = 0;
 	merge_depth = 0;
 }
 
-idx_t VariantStructure::CreateNode() {
+idx_t StructureTree::CreateNode() {
 	if (node_count == nodes.size()) {
 		nodes.emplace_back();
 	}
@@ -514,14 +569,14 @@ idx_t VariantStructure::CreateNode() {
 	return node_count++;
 }
 
-idx_t VariantStructure::GetOrCreateRoot() {
+idx_t StructureTree::GetOrCreateRoot() {
 	if (IsEmpty()) {
 		return CreateNode();
 	}
 	return 0;
 }
 
-idx_t VariantStructure::GetOrCreateArrayChild(idx_t node_idx) {
+idx_t StructureTree::GetOrCreateArrayChild(idx_t node_idx) {
 	// all elements share one structure node, which is "NULL" for an empty array
 	if (!Node(node_idx).array_child.IsValid()) {
 		const auto child_idx = CreateNode();
@@ -530,27 +585,29 @@ idx_t VariantStructure::GetOrCreateArrayChild(idx_t node_idx) {
 	return Node(node_idx).array_child.GetIndex();
 }
 
-idx_t VariantStructure::GetOrCreateField(MergeFrame &frame, const string_t &key) {
-	auto &node = Node(frame.node_idx);
+idx_t StructureTree::GetOrCreateField(idx_t node_idx, idx_t known_fields, idx_t &cursor, const string_t &key,
+                                      optional_ptr<ArenaAllocator> key_allocator) {
+	auto &node = Node(node_idx);
 	// objects with the same layout merge their keys in the same order
-	if (frame.cursor < node.object_children.size() && node.object_children[frame.cursor].key == key) {
-		return node.object_children[frame.cursor++].node_idx;
+	if (cursor < node.object_children.size() && node.object_children[cursor].key == key) {
+		return node.object_children[cursor++].node_idx;
 	}
 	// the keys of an object are unique, so only the fields from before this object can hold the key
-	if (frame.known_fields > 0) {
+	if (known_fields > 0) {
 		const auto pos = node.FindField(key);
 		if (pos.IsValid()) {
-			frame.cursor = pos.GetIndex() + 1;
+			cursor = pos.GetIndex() + 1;
 			return node.object_children[pos.GetIndex()].node_idx;
 		}
 	}
+	const auto stored_key = CopyKey(key, key_allocator);
 	// may reallocate 'nodes', invalidating 'node'
 	const auto child_idx = CreateNode();
-	Node(frame.node_idx).object_children.push_back(StructureChild {key, child_idx});
+	Node(node_idx).object_children.push_back(StructureChild {stored_key, child_idx});
 	return child_idx;
 }
 
-void VariantStructure::PushMergeFrame(const VariantNode &value, idx_t node_idx) {
+void StructureTree::PushMergeFrame(const VariantNode &value, idx_t node_idx) {
 	if (merge_depth == merge_stack.size()) {
 		merge_stack.emplace_back();
 	}
@@ -558,14 +615,14 @@ void VariantStructure::PushMergeFrame(const VariantNode &value, idx_t node_idx) 
 }
 
 //! Merges 'value' into the structure node, returns whether 'value' is a container that must be traversed
-bool VariantStructure::MergeValue(idx_t node_idx, const VariantNode &value) {
+bool StructureTree::MergeValue(idx_t node_idx, const VariantNode &value) {
 	if (value.IsNull() || value.IsMissing()) {
 		return false;
 	}
 	return MergeValue(node_idx, value.GetTypeId(), value);
 }
 
-bool VariantStructure::MergeValue(idx_t node_idx, LogicalTypeId type, const VariantNode &value) {
+bool StructureTree::MergeValue(idx_t node_idx, LogicalTypeId type, const VariantNode &value) {
 	auto &node = Node(node_idx);
 	if (node.kind == VariantStructureKind::INCOMPATIBLE) {
 		return false;
@@ -593,7 +650,8 @@ bool VariantStructure::MergeValue(idx_t node_idx, LogicalTypeId type, const Vari
 }
 
 //! Merges the children of the frame until one is found that must be traversed
-bool VariantStructure::NextChild(MergeFrame &frame, VariantNode &child_value, idx_t &child_idx) {
+bool StructureTree::NextChild(MergeFrame &frame, VariantNode &child_value, idx_t &child_idx,
+                              optional_ptr<ArenaAllocator> key_allocator) {
 	if (frame.array_children) {
 		child_idx = Node(frame.node_idx).array_child.GetIndex();
 		while (frame.child_idx < frame.array_children->size()) {
@@ -627,7 +685,7 @@ bool VariantStructure::NextChild(MergeFrame &frame, VariantNode &child_value, id
 		if (entry.value.IsMissing()) {
 			continue;
 		}
-		child_idx = GetOrCreateField(frame, entry.key);
+		child_idx = GetOrCreateField(frame.node_idx, frame.known_fields, frame.cursor, entry.key, key_allocator);
 		child_value = entry.value;
 		if (MergeValue(child_idx, child_value)) {
 			return true;
@@ -636,7 +694,7 @@ bool VariantStructure::NextChild(MergeFrame &frame, VariantNode &child_value, id
 	return false;
 }
 
-void VariantStructure::Merge(const VariantNode &value) {
+void StructureTree::Merge(const VariantNode &value, optional_ptr<ArenaAllocator> key_allocator) {
 	merge_depth = 0;
 	const auto root_idx = GetOrCreateRoot();
 	if (MergeValue(root_idx, value)) {
@@ -645,7 +703,7 @@ void VariantStructure::Merge(const VariantNode &value) {
 	while (merge_depth > 0) {
 		VariantNode child_value;
 		idx_t child_idx = 0;
-		if (!NextChild(TopMergeFrame(), child_value, child_idx)) {
+		if (!NextChild(TopMergeFrame(), child_value, child_idx, key_allocator)) {
 			PopMergeFrame();
 			continue;
 		}
@@ -653,10 +711,39 @@ void VariantStructure::Merge(const VariantNode &value) {
 	}
 }
 
+void StructureTree::Combine(const StructureTree &other, optional_ptr<ArenaAllocator> key_allocator) {
+	D_ASSERT(&other != this);
+	if (other.IsEmpty()) {
+		return;
+	}
+	merge_pairs.clear();
+	merge_pairs.emplace_back(GetOrCreateRoot(), 0);
+	while (!merge_pairs.empty()) {
+		const auto node_idx = merge_pairs.back().first;
+		const auto &other_node = other.Node(merge_pairs.back().second);
+		merge_pairs.pop_back();
+		if (!Node(node_idx).Combine(other_node)) {
+			continue;
+		}
+		if (other_node.kind == VariantStructureKind::ARRAY) {
+			const auto child_idx = GetOrCreateArrayChild(node_idx);
+			merge_pairs.emplace_back(child_idx, other_node.array_child.GetIndex());
+			continue;
+		}
+		// the fields of a node have unique keys, like the keys of an object
+		const auto known_fields = Node(node_idx).object_children.size();
+		idx_t cursor = 0;
+		for (const auto &other_child : other_node.object_children) {
+			const auto child_idx = GetOrCreateField(node_idx, known_fields, cursor, other_child.key, key_allocator);
+			merge_pairs.emplace_back(child_idx, other_child.node_idx);
+		}
+	}
+}
+
 //===--------------------------------------------------------------------===//
 // Emitting
 //===--------------------------------------------------------------------===//
-void VariantStructure::Emit(VariantBuilder &builder) {
+void StructureTree::Emit(VariantBuilder &builder) {
 	D_ASSERT(!IsEmpty());
 	emit_stack.clear();
 	EmitNode(0, builder);
@@ -684,7 +771,7 @@ void VariantStructure::Emit(VariantBuilder &builder) {
 	}
 }
 
-void VariantStructure::EmitNode(idx_t node_idx, VariantBuilder &builder) {
+void StructureTree::EmitNode(idx_t node_idx, VariantBuilder &builder) {
 	auto &node = Node(node_idx);
 	switch (node.kind) {
 	case VariantStructureKind::NULL_VALUE:
@@ -727,6 +814,28 @@ void VariantStructure::EmitNode(idx_t node_idx, VariantBuilder &builder) {
 }
 
 //===--------------------------------------------------------------------===//
+// VariantStructure
+//===--------------------------------------------------------------------===//
+class VariantStructure::Impl : public StructureTree {};
+
+VariantStructure::VariantStructure() : impl(make_uniq<Impl>()) {
+}
+
+VariantStructure::~VariantStructure() = default;
+
+void VariantStructure::Merge(const VariantNode &value, ArenaAllocator &key_allocator) {
+	impl->Merge(value, key_allocator);
+}
+
+void VariantStructure::Combine(const VariantStructure &other, ArenaAllocator &key_allocator) {
+	impl->Combine(*other.impl, key_allocator);
+}
+
+void VariantStructure::Emit(VariantBuilder &builder) {
+	impl->Emit(builder);
+}
+
+//===--------------------------------------------------------------------===//
 // variant_structure
 //===--------------------------------------------------------------------===//
 namespace {
@@ -750,7 +859,7 @@ public:
 
 private:
 	const VectorIterator<VectorVariantType> variants;
-	VariantStructure structure;
+	StructureTree structure;
 };
 
 void VariantStructureFunction(DataChunk &input, ExpressionState &state, Vector &result) {
