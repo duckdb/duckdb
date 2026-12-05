@@ -1226,12 +1226,16 @@ void ClientContext::RegisterFunction(CreateFunctionInfo &info) {
 		    OnEntryNotFound::RETURN_NULL);
 		if (existing_function) {
 			auto &new_info = info.Cast<CreateScalarFunctionInfo>();
+			// the rewritten entry keeps the owner and the language declaration of the function it extends
+			new_info.extension_name = ScalarFunctionCatalogEntry::MergedExtensionName(
+			    *existing_function, new_info.functions, new_info.extension_name);
+			new_info.functions.MergeLanguageDeclaration(existing_function->functions, new_info.functions);
 			if (new_info.functions.MergeFunctionSet(existing_function->functions)) {
 				// function info was updated from catalog entry, rewrite is needed
 				info.on_conflict = OnCreateConflict::REPLACE_ON_CONFLICT;
 			}
 		}
-		// create function
+		// create function, where the catalog entry checks the placement of a function language
 		auto &catalog = Catalog::GetSystemCatalog(*this);
 		catalog.CreateFunction(*this, info);
 	});
