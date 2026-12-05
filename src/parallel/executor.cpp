@@ -328,6 +328,13 @@ void Executor::CancelTasks() {
 		to_be_rescheduled_tasks.clear();
 	}
 	to_destroy.clear();
+	// Running tasks only stop at an interrupt check, so the client stays interrupted until they are drained
+	if (!ExecutionIsFinished()) {
+		auto expected = ClientInterruptState::NOT_INTERRUPTED;
+		if (context.interrupt_state.compare_exchange_strong(expected, ClientInterruptState::INTERRUPTED)) {
+			interrupted_client = true;
+		}
+	}
 	// Drain all tasks first — they hold references to pipelines/events/states,
 	// so those must stay alive until all tasks have completed
 #ifndef DUCKDB_NO_THREADS
@@ -355,6 +362,11 @@ void Executor::CancelTasks() {
 		WorkOnTasks();
 	}
 #endif
+	if (interrupted_client.exchange(false)) {
+		// A commit that completed in the meantime suppresses interrupts, which must stay in place
+		auto expected = ClientInterruptState::INTERRUPTED;
+		context.interrupt_state.compare_exchange_strong(expected, ClientInterruptState::NOT_INTERRUPTED);
+	}
 	// Now safe to destroy pipelines, events and states — no tasks reference them
 	lock_guard<mutex> elock(executor_lock);
 	for (auto &rec_cte_ref : recursive_ctes) {
@@ -646,7 +658,9 @@ void Executor::TryInterruptPipelines() {
 
 void Executor::InterruptPipelines() {
 	// interrupt execution of any other pipelines that belong to this executor
-	context.interrupt_state = ClientInterruptState::INTERRUPTED;
+	if (context.interrupt_state.exchange(ClientInterruptState::INTERRUPTED) != ClientInterruptState::INTERRUPTED) {
+		interrupted_client = true;
+	}
 	for (auto &pipeline : pipelines) {
 		pipeline->FinishSourceAndPreventBlocking(context);
 		pipeline->PreventSinkBlocking();
