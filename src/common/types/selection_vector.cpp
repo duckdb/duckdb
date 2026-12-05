@@ -3,7 +3,8 @@
 #include "duckdb/common/printer.hpp"
 #include "duckdb/common/to_string.hpp"
 #include "duckdb/common/algorithm.hpp"
-#include "duckdb/common/bswap.hpp"
+#include "duckdb/common/autovec.hpp"
+#include "duckdb/common/bit_utils.hpp"
 
 namespace duckdb {
 
@@ -47,24 +48,38 @@ struct SelectedBooleanValues {
 	}
 };
 
-template <class T>
-uint64_t BooleanSelectionWord(T matches) {
-	// Pack values without depending on bool's object representation.
-	uint8_t bytes[8];
-	for (idx_t i = 0; i < 8; i++) {
+//! Pack up to 64 booleans into a word; the bits past count are clear
+template <class T, class WIDE>
+DUCKDB_AUTOVEC_INLINE uint64_t PackBooleans(T matches, idx_t count, WIDE wide) {
+	uint8_t bytes[64];
+	for (idx_t i = 0; i < count; i++) {
 		bytes[i] = matches[i];
 	}
-	return BSwapIfBE(Load<uint64_t>(bytes));
+	if (count < 64) {
+		memset(bytes + count, 0, 64 - count);
+	}
+	return BoolsToBits(bytes, wide);
 }
 
-template <class T>
-uint8_t BooleanSelectionMask(T matches) {
-	// Pack eight 0/1 bytes into their corresponding bits.
-	const auto word = BooleanSelectionWord(matches);
-	return static_cast<uint8_t>((word * UINT64_C(0x0102040810204080)) >> 56);
+//! Gathered booleans pack a byte at a time straight from their loads: staging them first would be a second pass
+template <class WIDE>
+DUCKDB_AUTOVEC_INLINE uint64_t PackBooleans(SelectedBooleanValues matches, idx_t count, WIDE) {
+	uint64_t word = 0;
+	idx_t i = 0;
+	for (; i + 8 <= count; i += 8) {
+		uint64_t chunk = 0;
+		for (idx_t j = 0; j < 8; j++) {
+			chunk |= uint64_t(matches[i + j]) << (j * 8);
+		}
+		word |= uint64_t(uint8_t((chunk * 0x0102040810204080ULL) >> 56)) << i;
+	}
+	for (; i < count; i++) {
+		word |= uint64_t(matches[i]) << i;
+	}
+	return word;
 }
 
-void WriteBooleanSelection(sel_t *result, sel_t base, uint8_t mask) {
+DUCKDB_AUTOVEC_INLINE void WriteBooleanSelection(sel_t *result, sel_t base, uint8_t mask) {
 	// Stage the positions so the compiler can vectorize the writes.
 	sel_t positions[8];
 	for (idx_t j = 0; j < 8; j++) {
@@ -73,52 +88,75 @@ void WriteBooleanSelection(sel_t *result, sel_t base, uint8_t mask) {
 	memcpy(result, positions, sizeof(positions));
 }
 
-template <class T, bool MATCH>
-idx_t SelectFromBooleanLoop(T matches, idx_t count, sel_t *result, idx_t offset) {
+//! Write the positions of the set bits of a word over its first count rows: by ctz when sparse, else a byte at
+//! a time through the table. Full bytes write eight slots within the count rows; the ragged tail goes bit by bit.
+template <bool FULL_WORD>
+DUCKDB_AUTOVEC_INLINE idx_t EmitWord(uint64_t word, idx_t count, sel_t base, sel_t *result, bool sparse) {
 	idx_t result_count = 0;
-	idx_t i = 0;
-	for (; i + 8 <= count; i += 8) {
-		const auto mask = BooleanSelectionMask(matches + i) ^ (MATCH ? 0 : 255);
-		const auto base = UnsafeNumericCast<sel_t>(offset + i);
-		WriteBooleanSelection(result + result_count, base, mask);
+	if (sparse) {
+		while (word) {
+			result[result_count++] = base + UnsafeNumericCast<sel_t>(CountZeros<uint64_t>::Trailing(word));
+			word &= word - 1;
+		}
+		return result_count;
+	}
+	const idx_t bytes = FULL_WORD ? 8 : count / 8; // a constant trip count unrolls
+	for (idx_t b = 0; b < bytes; b++) {
+		const auto mask = static_cast<uint8_t>(word >> (b * 8));
+		WriteBooleanSelection(result + result_count, base + UnsafeNumericCast<sel_t>(b * 8), mask);
 		result_count += BOOLEAN_SELECTION_TABLE.counts[mask];
 	}
-	for (; i < count; i++) {
-		result[result_count] = UnsafeNumericCast<sel_t>(offset + i);
-		result_count += MATCH ? matches[i] : !matches[i];
+	for (idx_t i = bytes * 8; !FULL_WORD && i < count; i++) {
+		result[result_count] = base + UnsafeNumericCast<sel_t>(i);
+		result_count += (word >> i) & 1;
 	}
 	return result_count;
 }
 
-template <class T>
-idx_t PartitionFromBooleanLoop(T matches, idx_t count, sel_t *true_result, sel_t *false_result, idx_t offset) {
-	idx_t true_count = 0;
+//! Write the positions of the selected set bits of a bitmap over count rows, deciding the emit once per call
+DUCKDB_AUTOVEC_INLINE idx_t EmitBitmap(const uint64_t *bitmap, idx_t count, idx_t selected, sel_t base, sel_t *result) {
+	const bool sparse = selected * 8 < count;
+	idx_t result_count = 0;
 	idx_t i = 0;
-	for (; i + 8 <= count; i += 8) {
-		const auto mask = BooleanSelectionMask(matches + i);
-		const auto base = UnsafeNumericCast<sel_t>(offset + i);
-		const auto false_count = i - true_count;
-		WriteBooleanSelection(true_result + true_count, base, mask);
-		WriteBooleanSelection(false_result + false_count, base, mask ^ 255);
-		true_count += BOOLEAN_SELECTION_TABLE.counts[mask];
+	for (; i + 64 <= count; i += 64) {
+		result_count +=
+		    EmitWord<true>(bitmap[i / 64], 64, base + UnsafeNumericCast<sel_t>(i), result + result_count, sparse);
 	}
-	for (; i < count; i++) {
-		true_result[true_count] = UnsafeNumericCast<sel_t>(offset + i);
-		false_result[i - true_count] = UnsafeNumericCast<sel_t>(offset + i);
-		true_count += matches[i];
+	if (i < count) {
+		result_count += EmitWord<false>(bitmap[i / 64], count - i, base + UnsafeNumericCast<sel_t>(i),
+		                                result + result_count, sparse);
 	}
-	return true_count;
+	return result_count;
 }
 
-template <class T>
-idx_t SelectFromBooleanInternal(T matches, idx_t count, sel_t *true_result, sel_t *false_result, idx_t offset) {
-	if (!false_result) {
-		return SelectFromBooleanLoop<T, true>(matches, count, true_result, offset);
+//! Select from booleans a batch at a time: pack the batch into a bitmap, then emit it like any other bitmap
+template <class T, class WIDE>
+DUCKDB_AUTOVEC_INLINE idx_t SelectFromBooleanWords(T matches, idx_t count, sel_t *true_result, sel_t *false_result,
+                                                   idx_t offset, WIDE wide) {
+	constexpr idx_t BATCH = 2048;
+	idx_t true_count = 0;
+	for (idx_t start = 0; start < count; start += BATCH) {
+		const auto n = MinValue<idx_t>(BATCH, count - start);
+		uint64_t bitmap[BATCH / 64];
+		idx_t selected = 0;
+		for (idx_t i = 0; i < n; i += 64) {
+			bitmap[i / 64] = PackBooleans(matches + start + i, MinValue<idx_t>(64, n - i), wide);
+			selected += CountOnes<uint64_t>::Count(bitmap[i / 64]);
+		}
+		const auto base = UnsafeNumericCast<sel_t>(offset + start);
+		if (true_result) {
+			EmitBitmap(bitmap, n, selected, base, true_result + true_count);
+		}
+		if (false_result) {
+			for (idx_t i = 0; i < n; i += 64) {
+				const auto valid = n - i < 64 ? (uint64_t(1) << (n - i)) - 1 : ~uint64_t(0);
+				bitmap[i / 64] = ~bitmap[i / 64] & valid;
+			}
+			EmitBitmap(bitmap, n, n - selected, base, false_result + (start - true_count));
+		}
+		true_count += selected;
 	}
-	if (!true_result) {
-		return count - SelectFromBooleanLoop<T, false>(matches, count, false_result, offset);
-	}
-	return PartitionFromBooleanLoop(matches, count, true_result, false_result, offset);
+	return true_count;
 }
 } // namespace
 
@@ -143,11 +181,21 @@ idx_t SelectionVector::SelectFromBoolean(const bool *matches, optional_ptr<const
 	}
 	auto true_result = true_sel ? true_sel->data() : nullptr;
 	auto false_result = false_sel ? false_sel->data() : nullptr;
-	if (indexed) {
-		return SelectFromBooleanInternal(SelectedBooleanValues {matches, match_sel->data()}, count, true_result,
-		                                 false_result, offset);
+	return RunAutoVecKernel([&](auto wide) DUCKDB_AUTOVEC_INLINE {
+		if (indexed) {
+			return SelectFromBooleanWords(SelectedBooleanValues {matches, match_sel->data()}, count, true_result,
+			                              false_result, offset, wide);
+		}
+		return SelectFromBooleanWords(matches, count, true_result, false_result, offset, wide);
+	});
+}
+
+idx_t SelectionVector::SelectFromBitmap(const uint64_t *bitmap, idx_t count, idx_t selected, array_ptr<sel_t> result) {
+	if (DUCKDB_UNLIKELY(count > result.size())) {
+		ThrowArrayPtrSubArrayOutOfBounds(0, count, result.size());
 	}
-	return SelectFromBooleanInternal(matches, count, true_result, false_result, offset);
+	auto out = result.data();
+	return RunAutoVecKernel([&](auto) DUCKDB_AUTOVEC_INLINE { return EmitBitmap(bitmap, count, selected, 0, out); });
 }
 
 // LCOV_EXCL_START

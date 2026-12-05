@@ -22,13 +22,13 @@ void CompressedStringScanState::ValidateDictionaryIndices(const SelectionVector 
 	D_ASSERT(sel.IsSet());
 	D_ASSERT(start_offset <= sel.Capacity());
 	D_ASSERT(scan_count <= sel.Capacity() - start_offset);
-	bool has_error = false;
+	// reduced at code width so the loop vectorizes at four lanes
+	const auto codes = sel.data() + start_offset;
+	sel_t max_code = 0;
 	for (idx_t i = 0; i < scan_count; i++) {
-		const idx_t sel_idx = sel.get_index_unsafe(i + start_offset);
-		has_error |= sel_idx >= layout.index_buffer.size();
+		max_code = MaxValue(max_code, codes[i]);
 	}
-
-	if (has_error) {
+	if (max_code >= layout.index_buffer.size()) {
 		ThrowDictionaryIndexOutOfRange();
 	}
 }
