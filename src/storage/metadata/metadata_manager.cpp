@@ -1,6 +1,7 @@
 #include "duckdb/main/database.hpp"
 #include "duckdb/storage/metadata/metadata_manager.hpp"
 
+#include "duckdb/common/bitset.hpp"
 #include "duckdb/common/serializer/read_stream.hpp"
 #include "duckdb/common/serializer/write_stream.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -10,18 +11,23 @@
 
 namespace duckdb {
 
+//! Below this many metadata blocks loading reads all of them anyway, so the pools share blocks
+static constexpr idx_t METADATA_LOCALITY_MIN_BLOCKS = 4;
+
 DatabaseInstance &MetadataManager::GetDatabase() {
 	return buffer_manager.GetDatabase();
 }
 
-MetadataBlock::MetadataBlock() : block_id(INVALID_BLOCK), pending_reuse(0), dirty(false) {
+MetadataBlock::MetadataBlock() : block_id(INVALID_BLOCK), pending_reuse(0), dirty(false), pool(MetadataPool::DEFAULT) {
 }
 
-MetadataBlock::MetadataBlock(MetadataBlock &&other) noexcept : pending_reuse(0), dirty(false) {
+MetadataBlock::MetadataBlock(MetadataBlock &&other) noexcept
+    : pending_reuse(0), dirty(false), pool(MetadataPool::DEFAULT) {
 	std::swap(block, other.block);
 	std::swap(block_id, other.block_id);
 	std::swap(free_blocks, other.free_blocks);
 	std::swap(pending_reuse, other.pending_reuse);
+	std::swap(pool, other.pool);
 	auto dirty_val = dirty.load();
 	dirty = other.dirty.load();
 	other.dirty = dirty_val;
@@ -32,6 +38,7 @@ MetadataBlock &MetadataBlock::operator=(MetadataBlock &&other) noexcept {
 	std::swap(block_id, other.block_id);
 	std::swap(free_blocks, other.free_blocks);
 	std::swap(pending_reuse, other.pending_reuse);
+	std::swap(pool, other.pool);
 	auto dirty_val = dirty.load();
 	dirty = other.dirty.load();
 	other.dirty = dirty_val;
@@ -58,15 +65,31 @@ MetadataManager::MetadataManager(BlockManager &block_manager, BufferManager &buf
 MetadataManager::~MetadataManager() {
 }
 
-MetadataHandle MetadataManager::AllocateHandle() {
-	// take the lowest block with free space
-	// if there is none, or a new block would have a lower id, allocate a new block
+MetadataHandle MetadataManager::AllocateHandle(MetadataPool pool) {
+	// take the lowest block with free space, of the pool once there are a few metadata blocks
+	// if there is none, or (without separate pools) a new block would have a lower id, allocate a new block
 	MetadataPointer pointer;
 	unique_lock<mutex> guard(block_lock);
-	block_id_t free_block = blocks_with_free_space.empty() ? INVALID_BLOCK : *blocks_with_free_space.begin();
+	auto locality = blocks.size() >= METADATA_LOCALITY_MIN_BLOCKS;
+	block_id_t free_block = INVALID_BLOCK;
+	for (idx_t p = 0; p < METADATA_POOL_COUNT; p++) {
+		auto &pool_blocks = blocks_with_free_space[p];
+		if (pool_blocks.empty() || (locality && p != static_cast<idx_t>(pool))) {
+			continue;
+		}
+		auto lowest = *pool_blocks.begin();
+		if (free_block == INVALID_BLOCK || lowest < free_block) {
+			free_block = lowest;
+		}
+	}
+	if (!locality) {
+		pool = MetadataPool::DEFAULT;
+	}
 	guard.unlock();
-	if (free_block == INVALID_BLOCK || free_block > PeekNextBlockId()) {
-		free_block = AllocateNewBlock(guard);
+	// with metadata locality each pool refills its own holes rather than taking a new block with a lower id
+	auto prefer_lower_block_id = !locality;
+	if (free_block == INVALID_BLOCK || (prefer_lower_block_id && free_block > PeekNextBlockId())) {
+		free_block = AllocateNewBlock(guard, pool);
 	} else {
 		guard.lock();
 	}
@@ -164,7 +187,7 @@ void MetadataManager::ConvertToTransient(unique_lock<mutex> &block_lock, Metadat
 	metadata_block.dirty = true;
 }
 
-block_id_t MetadataManager::AllocateNewBlock(unique_lock<mutex> &block_lock) {
+block_id_t MetadataManager::AllocateNewBlock(unique_lock<mutex> &block_lock, MetadataPool pool) {
 	D_ASSERT(!block_lock.owns_lock());
 	auto new_block_id = GetNextBlockId();
 
@@ -172,6 +195,7 @@ block_id_t MetadataManager::AllocateNewBlock(unique_lock<mutex> &block_lock) {
 	auto handle = buffer_manager.Allocate(MemoryTag::METADATA, &block_manager, false);
 	new_block.block = handle.GetBlockHandle();
 	new_block.block_id = new_block_id;
+	new_block.pool = pool;
 	for (idx_t i = 0; i < METADATA_BLOCK_COUNT; i++) {
 		new_block.free_blocks.push_back(NumericCast<uint8_t>(METADATA_BLOCK_COUNT - i - 1));
 	}
@@ -182,6 +206,37 @@ block_id_t MetadataManager::AllocateNewBlock(unique_lock<mutex> &block_lock) {
 	block_lock.lock();
 	AddBlock(block_lock, std::move(new_block));
 	return new_block_id;
+}
+
+void MetadataManager::AddAttachPointers(const vector<MetaBlockPointer> &pointers) {
+	lock_guard<mutex> guard(block_lock);
+	attach_pointers.insert(attach_pointers.end(), pointers.begin(), pointers.end());
+}
+
+void MetadataManager::ClassifyAttachBlocks() {
+	// row group pointers follow the table statistics but are read lazily, so loading reads only part of a block
+	static constexpr idx_t MIN_READ_PERCENTAGE = 25;
+	lock_guard<mutex> guard(block_lock);
+	unordered_map<block_id_t, idx_t> read_masks;
+	for (auto &pointer : attach_pointers) {
+		read_masks[pointer.GetBlockId()] |= idx_t(1) << pointer.GetBlockIndex();
+	}
+	attach_pointers = vector<MetaBlockPointer>();
+	for (auto &entry : read_masks) {
+		auto block_entry = blocks.find(entry.first);
+		if (block_entry == blocks.end()) {
+			continue;
+		}
+		auto &block = block_entry->second;
+		auto used = bitset<64>(~block.FreeBlocksToInteger()).count();
+		auto read = bitset<64>(entry.second).count();
+		// mixed blocks, e.g. written without metadata locality, stay in the default pool
+		if (read * 100 >= used * MIN_READ_PERCENTAGE) {
+			RemoveFreeSpace(block);
+			block.pool = MetadataPool::ATTACH;
+			UpdateFreeSpace(block);
+		}
+	}
 }
 
 void MetadataManager::AddBlock(unique_lock<mutex> &block_lock, MetadataBlock new_block, bool if_exists) {
@@ -427,8 +482,8 @@ unordered_map<block_id_t, idx_t> MetadataManager::MarkBlocksAsModified(bool has_
 		idx_t new_free_blocks = current_free_blocks | modified_list;
 		if (new_free_blocks == NumericLimits<idx_t>::Maximum()) {
 			// if new free_blocks is all blocks - mark entire block as modified
+			RemoveFreeSpace(block);
 			blocks.erase(entry);
-			blocks_with_free_space.erase(block_id);
 
 			guard.unlock();
 			block_manager.MarkBlockAsModified(block_id);
@@ -467,21 +522,31 @@ void MetadataManager::ReuseFreedBlocks(const unordered_map<block_id_t, idx_t> &f
 }
 
 void MetadataManager::UpdateFreeSpace(const MetadataBlock &block) {
+	auto &pool_blocks = blocks_with_free_space[static_cast<idx_t>(block.pool)];
 	if (block.free_blocks.empty()) {
-		blocks_with_free_space.erase(block.block_id);
+		pool_blocks.erase(block.block_id);
 	} else {
-		blocks_with_free_space.insert(block.block_id);
+		pool_blocks.insert(block.block_id);
 	}
 }
 
+void MetadataManager::RemoveFreeSpace(const MetadataBlock &block) {
+	blocks_with_free_space[static_cast<idx_t>(block.pool)].erase(block.block_id);
+}
+
 bool MetadataManager::FreeSpaceIsConsistent() const {
-	set<block_id_t> expected;
+	set<block_id_t> expected[METADATA_POOL_COUNT];
 	for (auto &kv : blocks) {
 		if (!kv.second.free_blocks.empty()) {
-			expected.insert(kv.first);
+			expected[static_cast<idx_t>(kv.second.pool)].insert(kv.first);
 		}
 	}
-	return expected == blocks_with_free_space;
+	for (idx_t p = 0; p < METADATA_POOL_COUNT; p++) {
+		if (expected[p] != blocks_with_free_space[p]) {
+			return false;
+		}
+	}
+	return true;
 }
 
 void MetadataManager::ClearModifiedBlocks(const vector<MetaBlockPointer> &pointers) {

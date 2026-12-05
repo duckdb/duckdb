@@ -1,0 +1,92 @@
+# name: test/sql/storage/metadata/metadata_pools.test_slow
+# description: Metadata pools survive churn and reloading, which assigns the blocks loading reads to the attach pool
+# group: [metadata]
+
+statement ok
+SET debug_verify_blocks = true
+
+foreach version v1.0.0 v2.0.0
+
+statement ok
+ATTACH '{TEST_DIR}/metadata_pools_{version}.db' AS db
+(BLOCK_SIZE 16384, ROW_GROUP_SIZE 2048, STORAGE_VERSION '{version}')
+
+statement ok
+ATTACH ':memory:' AS mem
+
+loop t 0 30
+
+statement ok
+CREATE TABLE db.t{t} AS SELECT range AS i, range % 7 AS a, hash(range) AS b, md5(range::VARCHAR) AS s
+FROM range({t} * 10, {t} * 10 + 6000)
+
+statement ok
+CREATE TABLE mem.t{t} AS FROM db.t{t}
+
+endloop
+
+statement ok
+CHECKPOINT db
+
+loop r 0 8
+
+loop t 0 30
+
+foreach target db mem
+
+statement ok
+UPDATE {target}.t{t} SET a = a + 1 WHERE i % 13 = {r}
+
+statement ok
+INSERT INTO {target}.t{t} SELECT range AS i, range % 7 AS a, hash(range) AS b, md5(range::VARCHAR) AS s
+FROM range(100000 + {r} * 10, 100000 + {r} * 10 + 10)
+
+endloop
+
+endloop
+
+statement ok
+DROP TABLE IF EXISTS db.scratch
+
+statement ok
+CREATE TABLE db.scratch AS SELECT range AS i FROM range({r} * 100)
+
+statement ok
+CHECKPOINT db
+
+# reloading reads the catalog, the table statistics and the free list, and puts their blocks into the attach pool
+statement ok
+DETACH db
+
+statement ok
+ATTACH '{TEST_DIR}/metadata_pools_{version}.db' AS db (ROW_GROUP_SIZE 2048)
+
+endloop
+
+query I
+SELECT 100 * (1 - sum(free_blocks) / sum(total_blocks)) >= 50 FROM pragma_metadata_info('db')
+----
+true
+
+loop t 0 30
+
+query II
+SELECT (SELECT count(*) FROM (FROM db.t{t} EXCEPT ALL FROM mem.t{t})),
+       (SELECT count(*) FROM (FROM mem.t{t} EXCEPT ALL FROM db.t{t}))
+----
+0	0
+
+endloop
+
+query I
+SELECT sum(i) FROM db.scratch
+----
+244650
+
+statement ok
+DETACH db
+
+statement ok
+DETACH mem
+
+endloop
