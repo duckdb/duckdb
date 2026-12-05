@@ -7,6 +7,7 @@
 #include "test_helpers.hpp"
 #include "duckdb/common/array.hpp"
 #include "duckdb/common/atomic.hpp"
+#include "duckdb/common/checksum.hpp"
 #include "duckdb/common/gzip_file_system.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/thread.hpp"
@@ -19,6 +20,7 @@
 
 #include <chrono>
 #include <condition_variable>
+#include <future>
 #include <thread>
 
 namespace duckdb {
@@ -216,6 +218,10 @@ TEST_CASE("Reads cache exactly the requested bytes", "[external_file_cache]") {
 	    cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(test_file.GetPath()), ReaderSizedFlags());
 	auto &cache = db_instance.GetExternalFileCache();
 
+	REQUIRE_FALSE(handle->TryReadResident(5000, 1000));
+	REQUIRE(recording_fs->TakeReads().empty());
+	REQUIRE(CountCachedBlocks(cache) == 0);
+
 	REQUIRE(ReadFull(*handle, 5000, 1000) == content.substr(1000, 5000));
 	REQUIRE(recording_fs->TakeReads() == vector<FileRange> {{1000, 5000}});
 	REQUIRE(CountCachedBlocks(cache) == 1);
@@ -224,12 +230,129 @@ TEST_CASE("Reads cache exactly the requested bytes", "[external_file_cache]") {
 	// A repeated read is served from the cache
 	REQUIRE(ReadFull(*handle, 5000, 1000) == content.substr(1000, 5000));
 	REQUIRE(recording_fs->TakeReads().empty());
+	{
+		auto resident = handle->TryReadResident(5000, 1000);
+		REQUIRE(resident);
+		string result(5000, '\0');
+		resident->CopyTo(reinterpret_cast<data_ptr_t>(&result[0]), result.size());
+		REQUIRE(result == content.substr(1000, 5000));
+	}
+	REQUIRE(recording_fs->TakeReads().empty());
 
 	// An overlapping read only fetches the bytes that are not cached yet
+	REQUIRE_FALSE(handle->TryReadResident(8000, 2000));
+	REQUIRE(recording_fs->TakeReads().empty());
+	REQUIRE(CountCachedBlocks(cache) == 1);
 	REQUIRE(ReadFull(*handle, 8000, 2000) == content.substr(2000, 8000));
 	REQUIRE(recording_fs->TakeReads() == vector<FileRange> {{6000, 4000}});
 	REQUIRE(CountCachedBlocks(cache) == 2);
 	REQUIRE(TotalCachedBytes(cache) == 9000);
+	// The complete resident range can span multiple buffers.
+	{
+		auto resident = handle->TryReadResident(8000, 2000);
+		REQUIRE(resident);
+		REQUIRE(resident->GetHandles().size() == 2);
+		string result(8000, '\0');
+		resident->CopyTo(reinterpret_cast<data_ptr_t>(&result[0]), result.size());
+		REQUIRE(result == content.substr(2000, 8000));
+	}
+	REQUIRE(recording_fs->TakeReads().empty());
+	REQUIRE(CountCachedBlocks(cache) == 2);
+}
+
+TEST_CASE("Resident reads share lookup locks and defer to writers", "[external_file_cache]") {
+	DuckDB db = MakeCacheLocalFilesDB();
+	Connection con(db);
+	REQUIRE(!con.Query("SET external_file_cache_local_max_block_size=4096")->HasError());
+	const auto content = MakeTestContent(3 * 4096);
+	EFCTestFileGuard test_file("test_efc_resident_locks.bin", content);
+	EFCTrackingFileSystem recording_fs;
+	BoundFileSystem cfs_bound(recording_fs, db.instance->GetContext());
+	CachingFileSystem cfs(cfs_bound, *db.instance);
+	auto handle =
+	    cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(test_file.GetPath()), ReaderSizedFlags());
+	REQUIRE(ReadFull(*handle, content.size()) == content);
+	recording_fs.TakeReads();
+	auto &cache = db.instance->GetExternalFileCache();
+	auto cached_file = cache.GetOrCreateCachedFile(test_file.GetPath());
+	const bool metadata = GENERATE(false, true);
+	const bool writer = GENERATE(false, true);
+	auto &lock = metadata ? cached_file->meta_lock : cached_file->map_lock;
+	// The probe runs on another thread: recursively locking a shared mutex is undefined.
+	auto probe = [&]() {
+		return handle->TryReadResident(content.size(), 0);
+	};
+	std::future<optional<FileBufferHandleGroup>> reader;
+	std::future_status completion;
+	if (writer) {
+		const annotated_lock_guard<annotated_shared_mutex> guard(lock);
+		reader = std::async(std::launch::async, probe);
+		completion = reader.wait_for(std::chrono::seconds(5));
+	} else {
+		const annotated_shared_lock<annotated_shared_mutex> guard(lock);
+		reader = std::async(std::launch::async, probe);
+		completion = reader.wait_for(std::chrono::seconds(5));
+	}
+	// Release the lock before joining, so a blocking-probe regression fails without deadlocking the test.
+	auto resident = reader.get();
+	REQUIRE(completion == std::future_status::ready);
+	REQUIRE(bool(resident) == !writer);
+	REQUIRE(recording_fs.TakeReads().empty());
+	if (resident) {
+		// Dropping the map after lookup must preserve the retained data and invalidate subsequent probes.
+		cache.DropBlocks(*cached_file);
+		REQUIRE_FALSE(handle->TryReadResident(content.size(), 0));
+		string result(content.size(), '\0');
+		resident->CopyTo(reinterpret_cast<data_ptr_t>(&result[0]), result.size());
+		REQUIRE(result == content);
+	} else {
+		REQUIRE(handle->TryReadResident(content.size(), 0));
+	}
+	REQUIRE(recording_fs.TakeReads().empty());
+}
+
+TEST_CASE("Resident reads require valid bytes throughout the requested range", "[external_file_cache]") {
+	DuckDB db = MakeCacheLocalFilesDB();
+	Connection con(db);
+	constexpr idx_t BLOCK_SIZE = 4096;
+	REQUIRE(!con.Query("SET external_file_cache_local_max_block_size=4096")->HasError());
+	auto content = MakeTestContent(3 * BLOCK_SIZE);
+	EFCTestFileGuard test_file("test_efc_short_resident_block.bin", content);
+	EFCTrackingFileSystem recording_fs;
+	BoundFileSystem cfs_bound(recording_fs, db.instance->GetContext());
+	CachingFileSystem cfs(cfs_bound, *db.instance);
+	auto handle =
+	    cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(test_file.GetPath()), ReaderSizedFlags());
+	REQUIRE(ReadFull(*handle, content.size()) == content);
+	recording_fs.TakeReads();
+
+	// Loaded blocks can contain only a prefix of their nominal range. Keep a later block resident
+	// as well: summing the returned lengths alone would not detect an interior gap.
+	auto &cache = db.instance->GetExternalFileCache();
+	auto cached_file = cache.GetOrCreateCachedFile(test_file.GetPath());
+	auto blocks = cache.AcquireBlocks(*cached_file, 0, content.size(), BLOCK_SIZE);
+	REQUIRE(blocks.size() == 3);
+	const idx_t short_block = GENERATE(0, 1);
+	{
+		auto &block = *blocks[short_block];
+		const annotated_lock_guard<annotated_mutex> guard(block.mtx);
+		block.nr_bytes = BLOCK_SIZE / 2;
+#ifdef DEBUG
+		auto pin = cache.GetBufferManager().Pin(block.block_handle);
+		block.checksum = Checksum(pin.Ptr(), block.nr_bytes);
+#endif
+	}
+	const auto location = short_block * BLOCK_SIZE;
+	auto prefix = handle->TryReadResident(BLOCK_SIZE / 2, location);
+	REQUIRE(prefix);
+	string result(BLOCK_SIZE / 2, '\0');
+	prefix->CopyTo(reinterpret_cast<data_ptr_t>(&result[0]), result.size());
+	REQUIRE(result == content.substr(location, result.size()));
+	REQUIRE_FALSE(handle->TryReadResident(BLOCK_SIZE, location));
+	REQUIRE_FALSE(handle->TryReadResident(BLOCK_SIZE / 2, location + BLOCK_SIZE / 2));
+	REQUIRE_FALSE(handle->TryReadResident(BLOCK_SIZE + 1, location));
+	REQUIRE_FALSE(handle->TryReadResident(2 * BLOCK_SIZE, location));
+	REQUIRE(recording_fs.TakeReads().empty());
 }
 
 TEST_CASE("Large reads are split at the cache block size", "[external_file_cache]") {
@@ -1080,7 +1203,7 @@ TEST_CASE("File with freshness deadline but no validators is cached and reused",
 	auto cached_file = cache.GetOrCreateCachedFile(test_file.GetPath());
 	optional<timestamp_t> original_valid_until;
 	{
-		annotated_lock_guard<annotated_mutex> guard(cached_file->meta_lock);
+		annotated_lock_guard<annotated_shared_mutex> guard(cached_file->meta_lock);
 		original_valid_until = cached_file->validation_info.cache_valid_until;
 	}
 
@@ -1095,7 +1218,7 @@ TEST_CASE("File with freshness deadline but no validators is cached and reused",
 	}
 	REQUIRE(CountCachedBlocks(cache) == 1);
 	{
-		annotated_lock_guard<annotated_mutex> guard(cached_file->meta_lock);
+		annotated_lock_guard<annotated_shared_mutex> guard(cached_file->meta_lock);
 		REQUIRE(cached_file->validation_info.cache_valid_until == original_valid_until);
 	}
 }
@@ -1125,7 +1248,7 @@ TEST_CASE("NO_VALIDATION retains and enforces the initial freshness deadline", "
 	auto cached_file = cache.GetOrCreateCachedFile(test_file.GetPath());
 	const auto expired_deadline = timestamp_t(0);
 	{
-		annotated_lock_guard<annotated_mutex> guard(cached_file->meta_lock);
+		annotated_lock_guard<annotated_shared_mutex> guard(cached_file->meta_lock);
 		REQUIRE(cached_file->validation_info.cache_valid_until != nullopt);
 		cached_file->validation_info.cache_valid_until = expired_deadline;
 	}
@@ -1139,7 +1262,7 @@ TEST_CASE("NO_VALIDATION retains and enforces the initial freshness deadline", "
 
 	// Validate cache metadata.
 	{
-		annotated_lock_guard<annotated_mutex> guard(cached_file->meta_lock);
+		annotated_lock_guard<annotated_shared_mutex> guard(cached_file->meta_lock);
 		REQUIRE(cached_file->validation_info.cache_valid_until != nullopt);
 		REQUIRE(*cached_file->validation_info.cache_valid_until != expired_deadline);
 	}
@@ -1216,7 +1339,7 @@ TEST_CASE("Long-lived handle does not use cache after the freshness deadline", "
 
 	auto cached_file = cache.GetOrCreateCachedFile(test_file.GetPath());
 	{
-		annotated_lock_guard<annotated_mutex> guard(cached_file->meta_lock);
+		annotated_lock_guard<annotated_shared_mutex> guard(cached_file->meta_lock);
 		cached_file->validation_info.cache_valid_until = timestamp_t(Timestamp::GetCurrentTimestamp().value - 1);
 	}
 
@@ -1245,7 +1368,7 @@ TEST_CASE("Long-lived handle with validators stops using cache after the freshne
 
 	auto cached_file = cache.GetOrCreateCachedFile(test_file.GetPath());
 	{
-		annotated_lock_guard<annotated_mutex> guard(cached_file->meta_lock);
+		annotated_lock_guard<annotated_shared_mutex> guard(cached_file->meta_lock);
 		cached_file->validation_info.cache_valid_until = timestamp_t(Timestamp::GetCurrentTimestamp().value - 1);
 	}
 	WriteTestContent(test_file.GetPath(), content_b);
@@ -1362,11 +1485,57 @@ TEST_CASE("Cache-only reads do not undo a renewed freshness deadline", "[externa
 	fs.cache_valid_until = timestamp_t(fs.cache_valid_until.value + 60LL * 1000000);
 	auto renewed =
 	    cfs.OpenFile(db.instance->GetContext(), MakeValidatingOpenFileInfo(file.GetPath()), FileFlags::FILE_FLAGS_READ);
+	REQUIRE(lazy->TryReadResident(content.size(), 0));
 	REQUIRE(ReadFull(*lazy, content.size()) == content);
 	auto cached = db.instance->GetExternalFileCache().GetOrCreateCachedFile(file.GetPath());
-	annotated_lock_guard<annotated_mutex> guard(cached->meta_lock);
+	annotated_lock_guard<annotated_shared_mutex> guard(cached->meta_lock);
 	REQUIRE(cached->validation_info.cache_valid_until);
 	REQUIRE(*cached->validation_info.cache_valid_until == fs.cache_valid_until);
+	REQUIRE(fs.stats_count == 2);
+}
+
+TEST_CASE("Resident reads defer validator and deadline reconciliation to the ordinary path", "[external_file_cache]") {
+	const bool change_version = GENERATE(false, true);
+	DuckDB db = MakeCacheLocalFilesDB();
+	CachePolicyFileSystem fs;
+	BoundFileSystem bound(fs, db.instance->GetContext());
+	CachingFileSystem cfs(bound, *db.instance);
+	const string content(4096, 'x');
+	EFCTestFileGuard file("test_efc_resident_reconciliation.bin", content);
+	const auto initial_deadline = timestamp_t(Timestamp::GetCurrentTimestamp().value + 60LL * 1000000);
+	fs.cache_valid_until = initial_deadline;
+	auto initial =
+	    cfs.OpenFile(db.instance->GetContext(), MakeValidatingOpenFileInfo(file.GetPath()), FileFlags::FILE_FLAGS_READ);
+	REQUIRE(ReadFull(*initial, content.size()) == content);
+
+	fs.cache_valid_until = timestamp_t(initial_deadline.value + 60LL * 1000000);
+	if (change_version) {
+		fs.version_tag = "v2";
+	}
+	auto renewed =
+	    cfs.OpenFile(db.instance->GetContext(), MakeValidatingOpenFileInfo(file.GetPath()), FileFlags::FILE_FLAGS_READ);
+	REQUIRE(ReadFull(*renewed, content.size()) == content);
+	REQUIRE(renewed->TryReadResident(content.size(), 0));
+	REQUIRE_FALSE(initial->TryReadResident(content.size(), 0));
+
+	auto &cache = db.instance->GetExternalFileCache();
+	auto cached = cache.GetOrCreateCachedFile(file.GetPath());
+	{
+		annotated_lock_guard<annotated_shared_mutex> guard(cached->meta_lock);
+		REQUIRE(cached->validation_info.version_tag == fs.version_tag);
+		REQUIRE(cached->validation_info.cache_valid_until == optional<timestamp_t>(fs.cache_valid_until));
+	}
+	REQUIRE(CountCachedBlocks(cache) == 1);
+	REQUIRE(fs.stats_count == 2);
+
+	// A failed resident attempt leaves the normal read to apply its policy.
+	REQUIRE(ReadFull(*initial, content.size()) == content);
+	{
+		annotated_lock_guard<annotated_shared_mutex> guard(cached->meta_lock);
+		REQUIRE(cached->validation_info.version_tag == "v1");
+		REQUIRE(cached->validation_info.cache_valid_until == optional<timestamp_t>(initial_deadline));
+	}
+	REQUIRE(CountCachedBlocks(cache) == (change_version ? 0 : 1));
 	REQUIRE(fs.stats_count == 2);
 }
 
@@ -1396,6 +1565,7 @@ TEST_CASE("Waiter on a loading block refetches when the response prohibits shari
 	std::thread reader_a([&]() { result_a = ReadFull(*handle_a, block_size); });
 	// Once reader A's fetch is in flight, the block is LOADING, so reader B waits on it.
 	policy_fs->WaitForReadCount(1);
+	const bool resident_while_loading = bool(handle_b->TryReadResident(block_size, 0));
 
 	annotated_mutex reader_b_lock;
 	std::condition_variable reader_b_started;
@@ -1416,6 +1586,7 @@ TEST_CASE("Waiter on a loading block refetches when the response prohibits shari
 
 	reader_a.join();
 	reader_b.join();
+	REQUIRE_FALSE(resident_while_loading);
 	REQUIRE(result_a == content);
 	REQUIRE(result_b == content);
 	// Reader B must not consume reader A's response: each reader issues its own request.
@@ -1458,12 +1629,28 @@ TEST_CASE("An evicted block held by an in-flight read is fetched once", "[extern
 	string result_a;
 	std::thread reader_a([&]() { result_a = ReadFull(*handle_a, read_size, read_start); });
 	blocking_fs->WaitForBlockedRead();
+	auto cached_file = db.instance->GetExternalFileCache().GetOrCreateCachedFile(test_file.GetPath());
+	auto blocks = db.instance->GetExternalFileCache().AcquireBlocks(*cached_file, read_start, read_size, BLOCK_SIZE);
+	auto prefix_readers = [&]() {
+		if (!resident_prefix) {
+			return 0;
+		}
+		annotated_lock_guard<annotated_mutex> guard(blocks[0]->mtx);
+		return blocks[0]->block_handle->GetMemory().GetReaders();
+	};
+	const auto readers_before = prefix_readers();
+	const bool resident_while_loading = bool(handle_a->TryReadResident(read_size, read_start));
+	const auto readers_after = prefix_readers();
+	blocks.clear();
 	auto evict = con.Query("SET memory_limit='2MB'");
 	auto restore = con.Query("SET memory_limit='1GB'");
 	auto result_b = ReadFull(*handle_b, 100, BLOCK_SIZE);
 	blocking_fs->ReleaseReads();
 	reader_a.join();
 
+	REQUIRE_FALSE(resident_while_loading);
+	REQUIRE((!resident_prefix || readers_before > 0));
+	REQUIRE(readers_before == readers_after);
 	REQUIRE(!evict->HasError());
 	REQUIRE(!restore->HasError());
 	REQUIRE(result_a == content.substr(read_start, read_size));
@@ -1602,7 +1789,7 @@ TEST_CASE("Metadata eviction stops when enough memory is reclaimed", "[external_
 	// The newest files keep their metadata; looking up an evicted file creates an empty one.
 	for (idx_t i = 0; i < FILE_COUNT; i++) {
 		auto file = cache.GetOrCreateCachedFile(StringUtil::Format("metadata-eviction-%02llu", i));
-		const annotated_lock_guard<annotated_mutex> guard(file->map_lock);
+		const annotated_lock_guard<annotated_shared_mutex> guard(file->map_lock);
 		REQUIRE(file->blocks.size() == (i < EVICT_COUNT ? 0 : block_count));
 	}
 }
@@ -1637,7 +1824,7 @@ TEST_CASE("Metadata eviction accounts for files retained by readers", "[external
 	REQUIRE(buffer_pool.GetUsedMemory() == limit);
 	REQUIRE(cache.GetCachedFileCount() == 1);
 	{
-		const annotated_lock_guard<annotated_mutex> guard(retained_file->map_lock);
+		const annotated_lock_guard<annotated_shared_mutex> guard(retained_file->map_lock);
 		REQUIRE(retained_file->blocks.size() == BLOCK_COUNT);
 	}
 

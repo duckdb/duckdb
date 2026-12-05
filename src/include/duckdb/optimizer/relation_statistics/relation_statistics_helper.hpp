@@ -91,6 +91,9 @@ public:
 	static RelationStats ConditionFilterStats(const RelationStats &input,
 	                                          const vector<unique_ptr<Expression>> &expressions,
 	                                          const vector<ColumnBinding> &bindings);
+	static RelationStats ConditionFilterStats(const RelationStats &input,
+	                                          const vector<reference<const Expression>> &expressions,
+	                                          const vector<ColumnBinding> &bindings);
 	static optional<RelationStats> ExtractLimitStats(LogicalLimit &limit, const RelationStats &child_stats);
 	static RelationStats ExtractEmptyResultStats(LogicalEmptyResult &empty);
 	static optional<RelationStats> ProjectOutputStats(const RelationStats &stats, LogicalOperator &op);
