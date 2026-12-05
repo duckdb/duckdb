@@ -5,6 +5,7 @@
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/function/function_binder.hpp"
+#include "duckdb/optimizer/statistics_propagator.hpp"
 #include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
@@ -184,6 +185,9 @@ public:
 	const BoundScalarFunction &function;
 	vector<CV2Stats> arg_stats;
 	CV2Stats result_stats;
+	//! What the engine's own propagation reads
+	optional_ptr<ClientContext> context;
+	optional_ptr<FunctionStatisticsInput> input;
 };
 
 static auto Convert(duckdb_v2_scalar_function_stats_info_handle info) -> CV2ScalarStatsInfo * {
@@ -433,6 +437,8 @@ static auto CV2ScalarStats(ClientContext &context, FunctionStatisticsInput &inpu
 
 	auto result = BaseStatistics::CreateUnknown(input.expr.GetReturnType());
 	CV2ScalarStatsInfo args(function, result);
+	args.context = &context;
+	args.input = &input;
 	args.in_user_data = info.user_data ? info.user_data->GetData() : nullptr;
 	if (input.bind_data) {
 		const auto &bind_data = input.bind_data->Cast<CV2FunctionData>();
@@ -986,6 +992,23 @@ DUCKDB_V2_ERROR duckdb_v2_scalar_function_stats_get_result_stats(duckdb_v2_scala
 	DUCKDB_CHECK_ARG(info);
 	DUCKDB_CHECK_ARG(stats);
 	return WithErrorHandler(err, [&]() { *stats = Convert(&Convert(info)->result_stats); });
+}
+
+DUCKDB_V2_ERROR
+duckdb_v2_scalar_function_stats_propagate_monotone_bounds(duckdb_v2_scalar_function_stats_info_handle info,
+                                                          bool *propagated, duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(info);
+	DUCKDB_CHECK_ARG(propagated);
+	return WithErrorHandler(err, [&]() {
+		auto &stats_info = *Convert(info);
+		auto bounds = duckdb::StatisticsPropagator::PropagateMonotoneBounds(*stats_info.context, stats_info.input->expr,
+		                                                                    stats_info.input->child_stats);
+		*propagated = bounds != nullptr;
+		if (bounds) {
+			stats_info.result_stats.GetMutableStats("duckdb_v2_scalar_function_stats_propagate_monotone_bounds") =
+			    std::move(*bounds);
+		}
+	});
 }
 
 DUCKDB_V2_ERROR duckdb_v2_connection_register_scalar_function(duckdb_v2_connection_handle conn,
