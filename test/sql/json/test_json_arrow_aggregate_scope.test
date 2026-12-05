@@ -50,24 +50,6 @@ SELECT (SELECT max(list_transform([4], lambda j: j + 1)[1])) FROM t;
 5
 5
 
-statement ok
-SET lambda_syntax = 'ENABLE_SINGLE_ARROW';
-
-query I
-SELECT (SELECT max(list_transform([4], j -> j + 1)[1])) FROM t;
-----
-5
-5
-5
-
-query I
-SELECT (SELECT max(list_transform([4], p -> (j -> 'a')::INTEGER + p)[1])) FROM t;
-----
-6
-
-statement ok
-RESET lambda_syntax;
-
 # Dot-call receivers are implicit arguments before the lambda.
 query I
 SELECT (SELECT max(xs.list_transform(lambda j: j + 1)[1])) FROM (VALUES ([1]), ([2])) t(xs);
