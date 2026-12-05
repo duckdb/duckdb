@@ -778,7 +778,7 @@ private:
 	BoundCTEData PrepareCTE(const Identifier &ctename, CommonTableExpressionInfo &statement);
 	BoundStatement FinishCTE(BoundCTEData &bound_cte, BoundStatement child_data);
 	LogicalType BindTypeExpressionInternal(const TypeExpression &type_expr, idx_t stack_depth,
-	                                       idx_t max_expression_depth);
+	                                       idx_t max_expression_depth, bool has_attached_db);
 
 	shared_ptr<Binder> CreateBinderWithSearchPath(const Identifier &catalog_name,
 	                                              const vector<Identifier> &schema_path);

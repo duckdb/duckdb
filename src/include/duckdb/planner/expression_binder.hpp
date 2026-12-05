@@ -260,6 +260,7 @@ public:
 	void ContinueStackDepth(const ExpressionBinder &parent);
 	void ContinueStackDepth(idx_t depth);
 	static idx_t InitialStackDepth(Binder &binder);
+	static void CheckStackDepth(idx_t depth, idx_t max_expression_depth);
 
 	//! While set, scalar subqueries bound by this binder are lowered with an exposed error flag, which
 	//! the TRY subquery lowering of the enclosing select node consumes

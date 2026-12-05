@@ -45,14 +45,18 @@ void ExpressionBinder::ContinueStackDepth(idx_t depth) {
 	stack_depth = depth;
 }
 
-StackChecker<ExpressionBinder> ExpressionBinder::StackCheck(const ParsedExpression &expr, idx_t extra_stack) {
-	D_ASSERT(stack_depth != DConstants::INVALID_INDEX);
-	auto max_expression_depth = Settings::Get<MaxExpressionDepthSetting>(context);
-	if (stack_depth + extra_stack >= max_expression_depth) {
+void ExpressionBinder::CheckStackDepth(idx_t depth, idx_t max_expression_depth) {
+	if (depth >= max_expression_depth) {
 		throw BinderException("Max expression depth limit of %lld exceeded. Use \"SET max_expression_depth TO x\" to "
 		                      "increase the maximum expression depth.",
 		                      max_expression_depth);
 	}
+}
+
+StackChecker<ExpressionBinder> ExpressionBinder::StackCheck(const ParsedExpression &expr, idx_t extra_stack) {
+	D_ASSERT(stack_depth != DConstants::INVALID_INDEX);
+	auto max_expression_depth = Settings::Get<MaxExpressionDepthSetting>(context);
+	CheckStackDepth(stack_depth + extra_stack, max_expression_depth);
 	return StackChecker<ExpressionBinder>(*this, extra_stack);
 }
 
