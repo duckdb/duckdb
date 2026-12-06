@@ -163,7 +163,8 @@ enum class FetchType {
 };
 
 struct ColumnFetchState {
-	explicit ColumnFetchState(Context &context_p) : context(context_p) {
+	explicit ColumnFetchState(Context &context_p) : context(context_p), scan_state(nullptr, context_p) {
+		scan_state.string_scan_type = StringScanType::COPY_STRINGS;
 	}
 
 	FetchType fetch_type = FetchType::TRANSACTIONAL_FETCH;
@@ -173,6 +174,8 @@ struct ColumnFetchState {
 	vector<unique_ptr<ColumnFetchState>> child_states;
 	//! The current row group we are fetching from
 	optional_ptr<SegmentNode<RowGroup>> row_group;
+	//! Reusable scan state for segment-level fetches
+	ColumnScanState scan_state;
 };
 
 struct ScanFilter {

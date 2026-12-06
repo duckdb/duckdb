@@ -787,7 +787,7 @@ void ColumnData::FetchRowsAtSegmentLevel(TransactionData transaction, ColumnFetc
 	if (fetch_count == 0) {
 		return;
 	}
-	FetchBaseRows(state.context, offsets, sel, fetch_count, result, result_offset);
+	FetchBaseRows(state.scan_state, offsets, sel, fetch_count, result, result_offset);
 	{
 		const lock_guard<mutex> update_guard(update_lock);
 		if (updates) {
@@ -808,10 +808,15 @@ void ColumnData::FetchScannedRows(ColumnScanState &state, const SelectionVector 
 
 void ColumnData::FetchBaseRows(Context &context, const idx_t *offsets, const SelectionVector &sel, idx_t fetch_count,
                                Vector &result, idx_t result_offset) {
+	ColumnScanState scan_state(nullptr, context);
+	FetchBaseRows(scan_state, offsets, sel, fetch_count, result, result_offset);
+}
+
+void ColumnData::FetchBaseRows(ColumnScanState &scan_state, const idx_t *offsets, const SelectionVector &sel,
+                               idx_t fetch_count, Vector &result, idx_t result_offset) {
 	optional_ptr<SegmentNode<ColumnSegment>> current_segment;
 	idx_t segment_start = 0;
 	idx_t segment_end = 0;
-	ColumnScanState scan_state(nullptr, context);
 	scan_state.string_scan_type = StringScanType::COPY_STRINGS;
 	SelectionVector window_sel;
 	idx_t idx = 0;
@@ -876,15 +881,21 @@ void ColumnData::FetchBaseRows(Context &context, const idx_t *offsets, const Sel
 
 void ColumnData::FetchBaseRows(const row_t *row_ids, idx_t count, Vector &result, idx_t row_group_start) {
 	D_ASSERT(count > 0 && count <= STANDARD_VECTOR_SIZE);
-	vector<idx_t> offsets(count);
+	static constexpr idx_t SMALL_OFFSET_CAPACITY = 8;
+	idx_t small_offsets[SMALL_OFFSET_CAPACITY];
+	vector<idx_t> large_offsets;
+	idx_t *offsets = small_offsets;
+	if (count > SMALL_OFFSET_CAPACITY) {
+		large_offsets.resize(count);
+		offsets = large_offsets.data();
+	}
 	for (idx_t i = 0; i < count; i++) {
 		if (row_ids[i] < UnsafeNumericCast<row_t>(row_group_start)) {
 			throw InternalException("ColumnData::FetchBaseRows - row id out of range");
 		}
 		offsets[i] = UnsafeNumericCast<idx_t>(row_ids[i]) - row_group_start;
 	}
-	FetchBaseRows(GetDatabase().GetContext(), offsets.data(), *FlatVector::IncrementalSelectionVector(), count, result,
-	              0);
+	FetchBaseRows(GetDatabase().GetContext(), offsets, *FlatVector::IncrementalSelectionVector(), count, result, 0);
 }
 
 void ColumnData::Update(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index,
