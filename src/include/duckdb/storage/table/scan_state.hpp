@@ -171,14 +171,13 @@ struct ColumnFetchState {
 	FetchType fetch_type = FetchType::TRANSACTIONAL_FETCH;
 	//! The context for this fetch
 	reference<Context> context;
-	//! The current row group we are fetching from (pinned so cached scan states stay valid across checkpoints)
-	optional_ptr<SegmentNode<RowGroup>> row_group;
+	//! The active row group, pinned so cached scan states stay valid across checkpoints
 	shared_ptr<RowGroup> pinned_row_group;
 	//! Reusable per-column scan states (declared after pinned_row_group so segment pins release first)
 	unsafe_vector<ColumnScanState> column_scan_states;
 
 	void EnsureColumnScanStates(idx_t count);
-	void SetRowGroup(optional_ptr<SegmentNode<RowGroup>> row_group_p);
+	void SetRowGroup(SegmentNode<RowGroup> &row_group_p);
 	void ReleasePins();
 };
 

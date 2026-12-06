@@ -224,25 +224,20 @@ void ColumnFetchState::EnsureColumnScanStates(idx_t count) {
 	}
 }
 
-void ColumnFetchState::SetRowGroup(optional_ptr<SegmentNode<RowGroup>> row_group_p) {
-	if (!row_group_p) {
-		ReleasePins();
+void ColumnFetchState::SetRowGroup(SegmentNode<RowGroup> &row_group_p) {
+	if (pinned_row_group.get() == &row_group_p.GetNode()) {
 		return;
 	}
-	if (pinned_row_group.get() != &row_group_p->GetNode()) {
-		if (pinned_row_group) {
-			ReleasePins();
-		}
-		pinned_row_group = row_group_p->ReferenceNode();
+	if (pinned_row_group) {
+		ReleasePins();
 	}
-	row_group = row_group_p;
+	pinned_row_group = row_group_p.ReferenceNode();
 }
 
 void ColumnFetchState::ReleasePins() {
 	for (auto &scan_state : column_scan_states) {
 		scan_state.ReleasePins();
 	}
-	row_group = nullptr;
 	pinned_row_group.reset();
 }
 

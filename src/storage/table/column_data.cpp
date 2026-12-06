@@ -893,14 +893,15 @@ void ColumnData::FetchBaseRows(ColumnScanState &scan_state, const idx_t *offsets
 
 void ColumnData::FetchBaseRows(const row_t *row_ids, idx_t count, Vector &result, idx_t row_group_start) {
 	D_ASSERT(count > 0 && count <= STANDARD_VECTOR_SIZE);
-	idx_t offsets[STANDARD_VECTOR_SIZE];
+	vector<idx_t> offsets(count);
 	for (idx_t i = 0; i < count; i++) {
 		if (row_ids[i] < UnsafeNumericCast<row_t>(row_group_start)) {
 			throw InternalException("ColumnData::FetchBaseRows - row id out of range");
 		}
 		offsets[i] = UnsafeNumericCast<idx_t>(row_ids[i]) - row_group_start;
 	}
-	FetchBaseRows(GetDatabase().GetContext(), offsets, *FlatVector::IncrementalSelectionVector(), count, result, 0);
+	FetchBaseRows(GetDatabase().GetContext(), offsets.data(), *FlatVector::IncrementalSelectionVector(), count, result,
+	              0);
 }
 
 void ColumnData::Update(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index,
