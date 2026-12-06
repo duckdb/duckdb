@@ -985,6 +985,14 @@ TEST_CASE("V2: BIT takes its wire bytes", "[capi_v2][value][bit]") {
 	REQUIRE(out == nullptr);
 	REQUIRE(err != nullptr);
 	duckdb_v2_error_info_destroy(&err);
+
+	// And so is the data byte that the header describes.
+	const char header_only[1] = {0};
+	out = reinterpret_cast<duckdb_v2_value_handle>(0x1);
+	REQUIRE(duckdb_v2_value_create_bit(fx.factory, header_only, 1, &out, &err) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(out == nullptr);
+	REQUIRE(err != nullptr);
+	duckdb_v2_error_info_destroy(&err);
 }
 
 TEST_CASE("V2: BIGNUM takes its storage bytes from the codec", "[capi_v2][value][bignum]") {

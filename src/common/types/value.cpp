@@ -1037,6 +1037,10 @@ Value Value::LEGACY_AGGREGATE_STATE(const LogicalType &type, const_data_ptr_t da
 }
 
 Value Value::BIT(const_data_ptr_t data, idx_t len) {
+	if (!Bit::IsValidStorage(data, len)) {
+		throw InvalidInputException(
+		    "Invalid BIT value: a BIT is a padding-header byte below 8 followed by at least one data byte");
+	}
 	Value result(LogicalType::BIT);
 	result.is_null = false;
 	result.value_info_ = make_shared_ptr<StringValueInfo>(string(const_char_ptr_cast(data), len));
