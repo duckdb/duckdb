@@ -673,3 +673,242 @@ TEST_CASE("Stable C++API: multi-file function uses the stats callback of its tab
 
 	std::filesystem::remove_all(directory);
 }
+
+namespace {
+
+std::vector<std::string> CollectExplainValues(QueryResult result) {
+	std::vector<std::string> out;
+	while (auto chunk = result.FetchChunk()) {
+		auto view = chunk.GetVector(1).GetView();
+		for (idx_t i = 0; i < chunk.GetRowCount(); i++) {
+			REQUIRE(view.IsValid(i));
+			out.emplace_back(view.Data<varchar_t>()[view.SelAt(i)].view());
+		}
+	}
+	return out;
+}
+
+std::atomic<idx_t> to_string_calls {0};
+
+void HintToString(TableFunction::ToStringInput &input) {
+	to_string_calls++;
+	auto &bind = input.GetBindData<HintBind>();
+	input.Set("Remote Table", "remote.rows_" + std::to_string(bind.count));
+	input.Set("Mode", "first");
+	// Setting a key again replaces its value, in place
+	input.Set("Mode", "streaming");
+}
+
+void FailingToString(TableFunction::ToStringInput &) {
+	throw InvalidInputException("cannot describe the scan");
+}
+
+void EmptyKeyToString(TableFunction::ToStringInput &input) {
+	input.Set("", "nothing");
+}
+
+void RegisterToStringFunction(Connection &conn, const std::string &name, TableFunction::ToStringCallback callback) {
+	auto &factory = conn.GetFactory();
+	auto function = TableFunction::Create(factory);
+	function.SetName(name);
+	function.GetSignature().AddParameter("n", factory.ParseType("BIGINT"));
+	function.SetBindCallback(HintBindFunction)
+	    .SetInitGlobalCallback(HintInitGlobal)
+	    .SetExecCallback(HintExec)
+	    .SetToStringCallback(callback);
+	conn.Register(function);
+}
+
+} // namespace
+
+TEST_CASE("Stable C++API: table function describes its scan in the query plan", "[cpp_api]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	RegisterToStringFunction(conn, "cpp_described", HintToString);
+	RegisterToStringFunction(conn, "cpp_describe_fails", FailingToString);
+	RegisterToStringFunction(conn, "cpp_describe_empty_key", EmptyKeyToString);
+
+	// The physical plan shows what the callback reports instead of the name of the function
+	to_string_calls = 0;
+	auto plan = CollectExplainValues(conn.Execute("EXPLAIN SELECT i FROM cpp_described(7) WHERE j > 2"));
+	REQUIRE(plan.size() == 1);
+	auto &text = plan[0];
+	REQUIRE(text.find("Remote Table") != std::string::npos);
+	REQUIRE(text.find("remote.rows_7") != std::string::npos);
+	REQUIRE(text.find("streaming") != std::string::npos);
+	REQUIRE(text.find("first") == std::string::npos);
+	REQUIRE(text.find("CPP_DESCRIBED") == std::string::npos);
+	REQUIRE(to_string_calls > 0);
+
+	// The logical plans show it too
+	conn.Execute("SET explain_output = 'all'").Drain();
+	auto plans = CollectExplainValues(conn.Execute("EXPLAIN SELECT i FROM cpp_described(3)"));
+	REQUIRE(plans.size() == 3);
+	for (auto &entry : plans) {
+		REQUIRE(entry.find("remote.rows_3") != std::string::npos);
+	}
+	conn.Execute("SET explain_output = 'physical_only'").Drain();
+
+	// The scan itself is unaffected (assertion builds also render plans while executing, so calls are not counted)
+	REQUIRE(CollectSortedBigints(conn.Execute("SELECT i FROM cpp_described(3)")) == std::vector<int64_t> {0, 1, 2});
+
+	// The errors of the callback fail the EXPLAIN
+	REQUIRE_THROWS_WITH(conn.Execute("EXPLAIN SELECT * FROM cpp_describe_fails(3)").Drain(),
+	                    Catch::Contains("cannot describe the scan"));
+	REQUIRE_THROWS_WITH(conn.Execute("EXPLAIN SELECT * FROM cpp_describe_empty_key(3)").Drain(),
+	                    Catch::Contains("the key cannot be empty"));
+}
+
+namespace {
+
+void UserDataToString(TableFunction::ToStringInput &input) {
+	input.Set("Server", input.GetUserData<std::string>());
+}
+
+} // namespace
+
+TEST_CASE("Stable C++API: table function to string callback with user data, profiling and no callback", "[cpp_api]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	RegisterToStringFunction(conn, "cpp_described", HintToString);
+	RegisterToStringFunction(conn, "cpp_describe_fails", FailingToString);
+	RegisterToStringFunction(conn, "cpp_not_described", nullptr);
+	{
+		auto &factory = conn.GetFactory();
+		auto function = TableFunction::Create(factory);
+		function.SetName("cpp_described_by_user_data");
+		function.GetSignature().AddParameter("n", factory.ParseType("BIGINT"));
+		function.SetBindCallback(HintBindFunction)
+		    .SetInitGlobalCallback(HintInitGlobal)
+		    .SetExecCallback(HintExec)
+		    .SetToStringCallback(UserDataToString)
+		    .SetUserData<std::string>("db.example.com");
+		conn.Register(function);
+	}
+
+	// Without the callback the physical plan shows the default Function entry
+	auto plain = CollectExplainValues(conn.Execute("EXPLAIN SELECT * FROM cpp_not_described(3)"));
+	REQUIRE(plain.size() == 1);
+	REQUIRE(plain[0].find("Function") != std::string::npos);
+	REQUIRE(plain[0].find("CPP_NOT_DESCRIBED") != std::string::npos);
+
+	// The callback reads the user data
+	auto with_user_data = CollectExplainValues(conn.Execute("EXPLAIN SELECT * FROM cpp_described_by_user_data(3)"));
+	REQUIRE(with_user_data.size() == 1);
+	REQUIRE(with_user_data[0].find("db.example.com") != std::string::npos);
+
+	// EXPLAIN ANALYZE runs the query with profiling and shows the reported pairs
+	auto analyzed = CollectExplainValues(conn.Execute("EXPLAIN ANALYZE SELECT * FROM cpp_described(3)"));
+	REQUIRE(analyzed.size() == 1);
+	REQUIRE(analyzed[0].find("remote.rows_3") != std::string::npos);
+
+	// With profiling enabled the callback runs while the query executes, so its errors fail the query
+	conn.Execute("SET enable_profiling = 'no_output'").Drain();
+	REQUIRE(CollectSortedBigints(conn.Execute("SELECT i FROM cpp_described(2)")) == std::vector<int64_t> {0, 1});
+	REQUIRE_THROWS_WITH(conn.Execute("SELECT i FROM cpp_describe_fails(2)").Drain(),
+	                    Catch::Contains("cannot describe the scan"));
+}
+
+namespace {
+
+// cpp_tasks(count, mode): one row per call. Before each row the scan blocks: with mode 0 on Yield(), with mode 1 on a
+// task computing the next value, with mode 2 on a task that throws.
+struct TasksBind {
+	int64_t count;
+	int64_t mode;
+};
+struct TasksGlobal {
+	int64_t next = 0;
+	bool blocked = false;
+	// Written by the task, read by the next call
+	std::atomic<int64_t> computed {-1};
+};
+
+std::atomic<int64_t> tasks_exec_calls {0};
+
+void TasksBindFunction(TableFunction::BindInput &input) {
+	auto &factory = input.GetContext().GetFactory();
+	input.AddResultColumn("v", factory.ParseType("BIGINT"));
+	input.SetBindData<TasksBind>(
+	    TasksBind {input.GetConstantArgument(0).Get<int64_t>(), input.GetConstantArgument(1).Get<int64_t>()});
+}
+
+void TasksInitGlobal(TableFunction::InitGlobalInput &input) {
+	input.SetGlobalState<TasksGlobal>();
+}
+
+void TasksExec(TableFunction::ExecInput &input) {
+	const auto &bind = input.GetBindData<TasksBind>();
+	auto &global = input.GetGlobalState<TasksGlobal>();
+	tasks_exec_calls++;
+	auto vec = input.GetOutputChunk().GetVector(0);
+	if (global.next >= bind.count) {
+		vec.SetSize(0);
+		input.SetResult(ScanResult::FINISHED);
+		return;
+	}
+	if (!global.blocked) {
+		global.blocked = true;
+		vec.SetSize(0);
+		switch (bind.mode) {
+		case 0:
+			input.Yield();
+			break;
+		case 1: {
+			auto value = global.next * 10;
+			auto &computed = global.computed;
+			input.AddTask([value, &computed]() { computed = value; });
+			break;
+		}
+		default:
+			input.AddTask([]() { throw InvalidInputException("the task threw"); });
+			break;
+		}
+		return;
+	}
+	global.blocked = false;
+	auto value = global.next;
+	if (bind.mode == 1) {
+		// the task ran before this call
+		value = global.computed.exchange(-1);
+	}
+	global.next++;
+	vec.GetDataMutable<int64_t>()[0] = value;
+	vec.SetSize(1);
+	input.SetResult(ScanResult::HAVE_MORE_OUTPUT);
+}
+
+} // namespace
+
+TEST_CASE("Stable C++API: table function blocks its scan on tasks", "[cpp_api]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	auto &factory = conn.GetFactory();
+	const auto bigint = factory.ParseType("BIGINT");
+
+	auto function = TableFunction::Create(factory);
+	function.SetName("cpp_tasks").WithSignature([&](FunctionSignature &sig) {
+		sig.AddParameter("count", bigint);
+		sig.AddParameter("mode", bigint);
+	});
+	function.SetBindCallback(TasksBindFunction).SetInitGlobalCallback(TasksInitGlobal).SetExecCallback(TasksExec);
+	conn.Register(function);
+
+	for (auto strategy : {"DEFAULT", "SYNCHRONOUS"}) {
+		INFO(strategy);
+		conn.Execute(std::string("SET debug_physical_table_scan_execution_strategy=") + strategy).Drain();
+
+		// an empty batch after Yield does not end the scan: the rows after it are still produced
+		tasks_exec_calls = 0;
+		REQUIRE(CollectBigints(conn.Execute("SELECT * FROM cpp_tasks(3, 0)")) == std::vector<int64_t> {0, 1, 2});
+		// three blocked calls, three producing a row, and the one declaring the scan finished
+		REQUIRE(tasks_exec_calls == 7);
+
+		// a task runs before the next call, which reads what it computed
+		REQUIRE(CollectBigints(conn.Execute("SELECT * FROM cpp_tasks(3, 1)")) == std::vector<int64_t> {0, 10, 20});
+		REQUIRE(CollectBigints(conn.Execute("SELECT * FROM cpp_tasks(0, 1)")).empty());
+
+		// an exception a task throws fails the query
+		REQUIRE_THROWS_WITH(conn.Execute("SELECT * FROM cpp_tasks(3, 2)").Drain(), Catch::Contains("the task threw"));
+	}
+}

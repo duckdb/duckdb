@@ -16,6 +16,7 @@
 #include "duckdb/common/encryption_key_manager.hpp"
 #include "duckdb/common/serializer/binary_serializer.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
+#include "duckdb/execution/index/fixed_size_buffer.hpp"
 #include "duckdb/parser/parsed_data/alter_table_info.hpp"
 #include "duckdb/storage/single_file_block_manager.hpp"
 #include "duckdb/storage/storage_manager.hpp"
@@ -56,7 +57,7 @@ BufferedFileWriter &WriteAheadLog::Initialize() {
 	lock_guard<mutex> lock(wal_lock);
 	if (!writer) {
 		writer =
-		    make_uniq<BufferedFileWriter>(FileSystem::Get(GetDatabase()), wal_path,
+		    make_uniq<BufferedFileWriter>(FileSystem::Get(GetDatabase()), GetDatabase().GetContext(), wal_path,
 		                                  FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE |
 		                                      FileFlags::FILE_FLAGS_APPEND | FileFlags::FILE_FLAGS_MULTI_CLIENT_ACCESS);
 		if (init_state == WALInitState::UNINITIALIZED_REQUIRES_TRUNCATE) {
@@ -389,8 +390,10 @@ void SerializeIndex(AttachedDatabase &db, WriteAheadLogSerializer &serializer, T
 	serializer.WriteProperty(102, "index_storage_info", *info);
 	serializer.WriteList(103, "index_storage", info->buffers.size(), [&](Serializer::List &list, idx_t i) {
 		auto &buffers = info->buffers[i];
-		for (auto buffer : buffers) {
-			list.WriteElement(buffer.buffer_ptr, buffer.allocation_size);
+		for (auto &buffer_info : buffers) {
+			// Pin the buffer while writing it.
+			SegmentHandle handle(*buffer_info.buffer, 0);
+			list.WriteElement(handle.GetPtr(), buffer_info.allocation_size);
 		}
 	});
 }
@@ -494,12 +497,6 @@ void WriteAheadLog::WriteRowGroupData(const PersistentCollectionData &data) {
 	WriteAheadLogSerializer serializer(*this, WALType::ROW_GROUP_DATA);
 	serializer.WriteProperty(101, "row_group_data", data);
 	serializer.End();
-
-	// mark written blocks as checkpointed
-	auto &block_manager = GetDatabase().GetStorageManager().GetBlockManager();
-	for (auto &block_id : data.GetBlockIds()) {
-		block_manager.MarkBlockAsCheckpointed(block_id);
-	}
 }
 
 void WriteAheadLog::WriteDelete(DataChunk &chunk) {
@@ -617,6 +614,10 @@ void WriteAheadLog::SyncUpTo(idx_t offset) {
 		if (error.HasError()) {
 			// the OS may have dropped the dirty pages: this WAL must never be synced again
 			sync_failed = true;
+			auto &attached = GetDatabase();
+			if (attached.SupportsScopedInvalidation()) {
+				attached.Invalidate("syncing its WAL failed", error.RawMessage());
+			}
 		} else {
 			durable_offset = target;
 		}

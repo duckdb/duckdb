@@ -1,0 +1,26 @@
+# name: test/sql/logging/duckdb_log_types_alias.test
+# description: duckdb_log_types() records the alias an extension was loaded under, like duckdb_extensions()
+# group: [logging]
+
+# the LOAD below is by path, which a forced database reload does not replay
+require skip_reload
+
+require allow_unsigned_extensions
+
+require notmingw
+
+statement ok
+LOAD '{BUILD_DIRECTORY}/test/extension/loadable_extension_demo.duckdb_extension' AS demo
+
+query II
+SELECT name, extension_name FROM duckdb_log_types() WHERE name = 'DemoLog'
+----
+DemoLog	demo
+
+# the alias joins against duckdb_extensions()
+query II
+SELECT t.name, e.loaded
+FROM duckdb_log_types() t JOIN duckdb_extensions() e USING (extension_name)
+WHERE t.name = 'DemoLog'
+----
+DemoLog	true

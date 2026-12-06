@@ -12,6 +12,8 @@
 #include "duckdb/common/types/variant.hpp"
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/types/variant_visitor.hpp"
+#include "duckdb/common/types/variant_iterator.hpp"
+#include "duckdb/common/types/variant_writer.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/function/scalar/variant_utils.hpp"
 #include "duckdb/common/serializer/varint.hpp"
@@ -73,12 +75,14 @@ public:
 //! decimal
 struct DecimalConversionPayloadFromVariant {
 public:
-	DecimalConversionPayloadFromVariant(idx_t width, idx_t scale) : width(width), scale(scale) {
+	DecimalConversionPayloadFromVariant(idx_t width, idx_t scale, Vector &vec) : width(width), scale(scale), vec(vec) {
 	}
 
 public:
 	idx_t width;
 	idx_t scale;
+	//! The result vector that owns the BIGNUM blobs of decimals wider than 38 digits
+	Vector &vec;
 };
 
 struct ToVariantCastData : public BoundCastData {
@@ -184,8 +188,16 @@ struct VariantDecimalConversion {
 			error = StringUtil::Format("Can't convert from VARIANT(DECIMAL(%d, %d))", width, scale);
 			return false;
 		}
-		VariantUtils::Available(blob_size, NumericCast<uint32_t>(ptr - value), sizeof(T));
-		ret = Load<T>(ptr);
+		if constexpr (std::is_same<T, string_t>::value) {
+			// the BIGNUM blob of a decimal wider than 38 digits
+			VariantUtils::Available(blob_size, NumericCast<uint32_t>(ptr - value), 1);
+			auto length = VarintDecode<idx_t>(ptr);
+			VariantUtils::Available(blob_size, NumericCast<uint32_t>(ptr - value), length);
+			ret = StringVector::AddStringOrBlob(payload.vec, reinterpret_cast<const char *>(ptr), length);
+		} else {
+			VariantUtils::Available(blob_size, NumericCast<uint32_t>(ptr - value), sizeof(T));
+			ret = Load<T>(ptr);
+		}
 		return true;
 	}
 };
@@ -512,10 +524,13 @@ public:
 	static bool VisitGeometry(const string_t &, VariantVarcharSerializer &, bool) {
 		return false;
 	}
+	static bool VisitGeography(const string_t &, VariantVarcharSerializer &, bool) {
+		return false;
+	}
 	static bool VisitBitstring(const string_t &, VariantVarcharSerializer &, bool) {
 		return false;
 	}
-	static bool VisitDefault(VariantLogicalType, const_data_ptr_t, VariantVarcharSerializer &, bool) {
+	static bool VisitDefault(const LogicalType &, const_data_ptr_t, VariantVarcharSerializer &, bool) {
 		return false;
 	}
 
@@ -544,6 +559,11 @@ static void VerifyVarcharSerialization(FromVariantConversionData &conversion_dat
 }
 #endif
 
+//! Whether the type holds an alias, which VARIANT does not preserve (including JSON in nested types)
+static bool ContainsAlias(const LogicalType &type) {
+	return TypeVisitor::Contains(type, [](const LogicalType &child) { return child.HasAlias(); });
+}
+
 static bool HasVarcharCastOverride(FromVariantConversionData &conversion_data) {
 	if (conversion_data.varchar_cast_override) {
 		return *conversion_data.varchar_cast_override;
@@ -554,8 +574,7 @@ static bool HasVarcharCastOverride(FromVariantConversionData &conversion_data) {
 	}
 	auto &casts = CastFunctionSet::Get(*conversion_data.client);
 	for (auto &type : casts.GetRegisteredCastSourceTypes(LogicalType::VARCHAR)) {
-		// VARIANT does not preserve aliases, including JSON in nested types.
-		if (TypeVisitor::Contains(type, [](const LogicalType &child) { return child.HasAlias(); })) {
+		if (ContainsAlias(type)) {
 			continue;
 		}
 		switch (type.id()) {
@@ -1181,6 +1200,11 @@ static bool CastVariant(FromVariantConversionData &conversion_data, Vector &resu
 			return CastVariantToPrimitive<VariantDirectConversion<string_t, VariantLogicalType::GEOMETRY>>(
 			    conversion_data, result, sel, offset, count, row, string_payload);
 		}
+		case LogicalTypeId::GEOGRAPHY: {
+			StringConversionPayload string_payload(result);
+			return CastVariantToPrimitive<VariantDirectConversion<string_t, VariantLogicalType::GEOGRAPHY>>(
+			    conversion_data, result, sel, offset, count, row, string_payload);
+		}
 		case LogicalTypeId::VARCHAR: {
 			if (target_type.IsJSONType()) {
 				return CastVariantToJSON(conversion_data, result, sel, offset, count, row);
@@ -1195,7 +1219,7 @@ static bool CastVariant(FromVariantConversionData &conversion_data, Vector &resu
 			uint32_t width;
 			uint32_t scale;
 			target_type.GetDecimalProperties(width, scale);
-			DecimalConversionPayloadFromVariant decimal_payload(width, scale);
+			DecimalConversionPayloadFromVariant decimal_payload(width, scale, result);
 
 			switch (physical_type) {
 			case PhysicalType::INT16:
@@ -1210,6 +1234,10 @@ static bool CastVariant(FromVariantConversionData &conversion_data, Vector &resu
 			case PhysicalType::INT128:
 				return CastVariantToPrimitive<VariantDecimalConversion<hugeint_t>>(conversion_data, result, sel, offset,
 				                                                                   count, row, decimal_payload);
+			case PhysicalType::VARCHAR:
+				// decimals wider than 38 digits are BIGNUM blobs
+				return CastVariantToPrimitive<VariantDecimalConversion<string_t>>(conversion_data, result, sel, offset,
+				                                                                  count, row, decimal_payload);
 			default:
 				throw NotImplementedException("Can't convert VARIANT to DECIMAL value of physical type: %s",
 				                              EnumUtil::ToString(physical_type));
@@ -1285,18 +1313,124 @@ static bool TryFromShreddedCast(Vector &variant_vec, Vector &result) {
 	return false;
 }
 
+//! Whether the row is a SQL NULL or a VARIANT null
+static bool IsNullVariant(const VectorIterator<VectorVariantType> &variants, idx_t row) {
+	return variants[row].GetTypeId() == LogicalTypeId::SQLNULL;
+}
+
+//! Writes the element, a VARIANT null as a SQL NULL
+static void WriteVariantElement(VectorWriter<VectorVariantType> &writer, const VariantNode &element) {
+	if (element.GetTypeId() == LogicalTypeId::SQLNULL) {
+		writer.WriteNull();
+	} else {
+		writer.WriteValue(element);
+	}
+}
+
+static void CopyToVariantList(const VectorIterator<VectorVariantType> &variants, Vector &result, idx_t count) {
+	auto writer = FlatVector::Writer<VectorListType<VectorVariantType>>(result, count);
+	for (idx_t row = 0; row < count; row++) {
+		if (IsNullVariant(variants, row)) {
+			writer.WriteNull();
+			continue;
+		}
+		auto elements = variants[row].GetArrayChildren();
+		idx_t element_idx = 0;
+		for (auto &element_writer : writer.WriteList(elements.size())) {
+			WriteVariantElement(element_writer, elements[element_idx++]);
+		}
+	}
+}
+
+static void CopyToVariantArray(const VectorIterator<VectorVariantType> &variants, Vector &result, idx_t count) {
+	auto array_size = ArrayType::GetSize(result.GetType());
+	auto writer = FlatVector::Writer<VectorVariantType>(ArrayVector::GetChildMutable(result), count * array_size);
+	auto &validity = FlatVector::ValidityMutable(result);
+	for (idx_t row = 0; row < count; row++) {
+		if (IsNullVariant(variants, row)) {
+			validity.SetInvalid(row);
+			for (idx_t i = 0; i < array_size; i++) {
+				writer.WriteNull();
+			}
+			continue;
+		}
+		for (auto element : variants[row].GetArrayChildren()) {
+			WriteVariantElement(writer, element);
+		}
+	}
+}
+
+//! Whether a cast registered on the connection may convert the elements to the target, which a copy would skip
+static bool HasElementCastOverride(optional_ptr<ClientContext> client, const LogicalType &target_type,
+                                   const LogicalType &element_type) {
+	if (!client) {
+		return false;
+	}
+	auto &casts = CastFunctionSet::Get(*client);
+	auto has_cast_to = [&](const LogicalType &type) {
+		for (auto &source : casts.GetRegisteredCastSourceTypes(type)) {
+			if (!ContainsAlias(source)) {
+				return true;
+			}
+		}
+		return false;
+	};
+	return has_cast_to(target_type) || has_cast_to(element_type);
+}
+
+//! Casts to VARIANT[] or VARIANT[N] by copying each element, when every row is NULL or an ARRAY that fits
+static bool TryCopyVariantElements(Vector &variant_vec, Vector &result, idx_t count,
+                                   optional_ptr<ClientContext> client) {
+	auto &target_type = result.GetType();
+	optional_idx array_size;
+	optional_ptr<const LogicalType> element_type;
+	if (target_type.id() == LogicalTypeId::ARRAY) {
+		array_size = ArrayType::GetSize(target_type);
+		element_type = &ArrayType::GetChildType(target_type);
+	} else if (target_type.id() == LogicalTypeId::LIST) {
+		element_type = &ListType::GetChildType(target_type);
+	}
+	if (!element_type || element_type->id() != LogicalTypeId::VARIANT ||
+	    HasElementCastOverride(client, target_type, *element_type)) {
+		return false;
+	}
+	VectorIterator<VectorVariantType> variants(variant_vec);
+	for (idx_t row = 0; row < count; row++) {
+		if (IsNullVariant(variants, row)) {
+			continue;
+		}
+		auto root = variants[row];
+		if (root.GetTypeId() != LogicalTypeId::LIST ||
+		    (array_size.IsValid() && root.GetArrayChildren().size() != array_size.GetIndex())) {
+			return false;
+		}
+	}
+	if (array_size.IsValid()) {
+		CopyToVariantArray(variants, result, count);
+	} else {
+		CopyToVariantList(variants, result, count);
+	}
+	if (variant_vec.GetVectorType() == VectorType::CONSTANT_VECTOR) {
+		result.SetVectorType(VectorType::CONSTANT_VECTOR);
+	}
+	return true;
+}
+
 static bool CastFromVARIANT(Vector &variant_vec, Vector &result, idx_t count, CastParameters &parameters) {
 	if (TryFromShreddedCast(variant_vec, result)) {
+		return true;
+	}
+	optional_ptr<ClientContext> client;
+	if (parameters.cast_data) {
+		client = parameters.cast_data->Cast<ToVariantCastData>().client;
+	}
+	if (TryCopyVariantElements(variant_vec, result, count, client)) {
 		return true;
 	}
 	// fallback to conversion
 	D_ASSERT(variant_vec.GetType().id() == LogicalTypeId::VARIANT);
 	RecursiveUnifiedVectorFormat variant_format;
 	Vector::RecursiveToUnifiedFormat(variant_vec, variant_format);
-	optional_ptr<ClientContext> client;
-	if (parameters.cast_data) {
-		client = parameters.cast_data->Cast<ToVariantCastData>().client;
-	}
 	FromVariantConversionData conversion_data(variant_format, client);
 
 	reference<const SelectionVector> sel(*ConstantVector::ZeroSelectionVector());
@@ -1361,6 +1495,7 @@ BoundCastInfo DefaultCasts::VariantCastSwitch(BindCastInput &input, const Logica
 	case LogicalTypeId::ARRAY:
 		return BoundCastInfo(CastFromVARIANT, std::move(cast_data));
 	case LogicalTypeId::GEOMETRY:
+	case LogicalTypeId::GEOGRAPHY:
 		return BoundCastInfo(CastFromVARIANT, std::move(cast_data));
 	case LogicalTypeId::VARCHAR: {
 		return BoundCastInfo(CastFromVARIANT, std::move(cast_data));

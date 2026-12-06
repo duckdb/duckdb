@@ -1,3 +1,4 @@
+#include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb.h"
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -680,7 +681,8 @@ bool ExtensionHelper::TryInitialLoad(DatabaseInstance &db, FileSystem &fs, const
 	// Extensions that are loaded directly have no install info: those are verified against the core keys
 	unique_ptr<ExtensionInstallInfo> install_info;
 	if (!direct_load) {
-		install_info = ExtensionInstallInfo::TryReadInfoFile(fs, filename + ".info", lowercase_extension_name);
+		install_info =
+		    ExtensionInstallInfo::TryReadInfoFile(db.GetContext(), fs, filename + ".info", lowercase_extension_name);
 	}
 
 	// a load with an explicit FROM (LOAD x FROM core, LOAD x FROM myrepo) asserts that the extension really came from
@@ -858,6 +860,7 @@ void ExtensionHelper::LoadExternalExtensionInternal(DatabaseInstance &db, FileSy
                                                     const string &repository_name, bool core_only,
                                                     ExtensionActiveLoad &info, optional_ptr<ClientContext> context) {
 	auto extension_init_result = InitialLoad(db, fs, extension, repository_name, core_only);
+	auto loaded_path = fs.CanonicalizePath(extension_init_result.filename);
 
 	// C++ ABI
 	if (extension_init_result.abi_type == ExtensionABIType::CPP) {
@@ -881,7 +884,7 @@ void ExtensionHelper::LoadExternalExtensionInternal(DatabaseInstance &db, FileSy
 
 		D_ASSERT(extension_init_result.install_info);
 
-		info.FinishLoad(*extension_init_result.install_info);
+		info.FinishLoad(*extension_init_result.install_info, loaded_path);
 		return;
 	}
 
@@ -905,7 +908,7 @@ void ExtensionHelper::LoadExternalExtensionInternal(DatabaseInstance &db, FileSy
 
 		D_ASSERT(extension_init_result.install_info);
 
-		info.FinishLoad(*extension_init_result.install_info);
+		info.FinishLoad(*extension_init_result.install_info, loaded_path);
 		return;
 	}
 
@@ -944,7 +947,7 @@ void ExtensionHelper::LoadExternalExtensionInternal(DatabaseInstance &db, FileSy
 
 		D_ASSERT(extension_init_result.install_info);
 
-		info.FinishLoad(*extension_init_result.install_info);
+		info.FinishLoad(*extension_init_result.install_info, loaded_path);
 		return;
 	}
 

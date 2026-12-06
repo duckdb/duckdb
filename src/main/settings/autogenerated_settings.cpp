@@ -65,21 +65,6 @@ void CheckpointOnDetachSetting::OnSet(SettingCallbackInfo &info, Value &paramete
 }
 
 //===----------------------------------------------------------------------===//
-// Checkpoint Threshold
-//===----------------------------------------------------------------------===//
-void CheckpointThresholdSetting::ResetGlobal(DatabaseInstance *db, DBConfig &config) {
-	config.options.checkpoint_wal_size = DBConfigOptions().checkpoint_wal_size;
-}
-
-//===----------------------------------------------------------------------===//
-// Custom User Agent
-//===----------------------------------------------------------------------===//
-Value CustomUserAgentSetting::GetSetting(const ClientContext &context) {
-	auto &config = DBConfig::GetConfig(context);
-	return Value(config.options.custom_user_agent);
-}
-
-//===----------------------------------------------------------------------===//
 // Debug Checkpoint Abort
 //===----------------------------------------------------------------------===//
 void DebugCheckpointAbortSetting::OnSet(SettingCallbackInfo &info, Value &parameter) {
@@ -220,11 +205,13 @@ void FsyncModeSetting::OnSet(SettingCallbackInfo &info, Value &parameter) {
 }
 
 //===----------------------------------------------------------------------===//
-// H T T P Proxy
+// Implicit Lateral Subqueries
 //===----------------------------------------------------------------------===//
-Value HTTPProxySetting::GetSetting(const ClientContext &context) {
-	auto &config = DBConfig::GetConfig(context);
-	return Value(config.options.http_proxy);
+void ImplicitLateralSubqueriesSetting::OnSet(SettingCallbackInfo &info, Value &parameter) {
+	if (parameter.IsNull()) {
+		throw InvalidInputException("implicit_lateral_subqueries setting cannot be NULL");
+	}
+	EnumUtil::FromString<ImplicitLateralSubqueries>(StringValue::Get(parameter));
 }
 
 //===----------------------------------------------------------------------===//
