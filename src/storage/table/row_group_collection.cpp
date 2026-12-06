@@ -1133,6 +1133,9 @@ void RowGroupCollection::Update(TransactionData transaction, DuckTableEntry &tab
 void RowGroupCollection::RemoveFromIndexes(Context &context, TableIndexList &indexes, Vector &row_identifiers,
                                            idx_t count, IndexRemovalType removal_type, optional_idx active_checkpoint,
                                            VisibilityBound bound) {
+	if (count == 0) {
+		return;
+	}
 	// Collect the indexed columns of the indexes we remove from.
 	auto indexed_column_id_set = indexes.GetIndexedColumns(bound);
 	if (indexed_column_id_set.empty()) {
@@ -1140,8 +1143,6 @@ void RowGroupCollection::RemoveFromIndexes(Context &context, TableIndexList &ind
 		return;
 	}
 
-	// Sorted so that the fetched columns align with the ascending physical order used when
-	// referencing them into result_chunk below.
 	vector<StorageIndex> column_ids {indexed_column_id_set.begin(), indexed_column_id_set.end()};
 	sort(column_ids.begin(), column_ids.end());
 
@@ -1152,32 +1153,21 @@ void RowGroupCollection::RemoveFromIndexes(Context &context, TableIndexList &ind
 	}
 
 	DataChunk fetch_chunk;
-	fetch_chunk.Initialize(GetAllocator(), column_types);
+	fetch_chunk.Initialize(GetAllocator(), column_types, count);
 
 	ColumnFetchState state(context);
 	state.fetch_type = FetchType::FORCE_FETCH;
 	TransactionData commit_transaction(MAX_TRANSACTION_ID, VisibilityBound::Before(MAX_COMMIT_ID));
 	Fetch(commit_transaction, fetch_chunk, column_ids, row_identifiers, count, state);
 
-	// Used for index value removal.
-	// Contains all columns but only initializes indexed ones.
+	// Reference only the fetched indexed columns into the table-shaped chunk. Non-indexed columns stay
+	// unreferenced: index expressions only read indexed columns (see ApplyBufferedReplays).
 	DataChunk result_chunk;
-	auto fetched_columns = vector<bool>(types.size(), false);
-	result_chunk.Initialize(GetAllocator(), types, fetched_columns);
-	// Now set all to-be-fetched columns.
-	for (auto &col : indexed_column_id_set) {
-		fetched_columns[col] = true;
+	result_chunk.InitializeEmpty(types);
+	for (idx_t i = 0; i < column_ids.size(); i++) {
+		result_chunk.data[column_ids[i].GetPrimaryIndex()].Reference(fetch_chunk.data[i]);
 	}
-
-	// Reference the necessary columns of the fetch_chunk.
-	idx_t fetch_idx = 0;
-	for (idx_t j = 0; j < types.size(); j++) {
-		if (fetched_columns[j]) {
-			result_chunk.data[j].Reference(fetch_chunk.data[fetch_idx++]);
-			continue;
-		}
-		result_chunk.data[j].Reference(Value(types[j]), count_t(fetch_chunk.size()));
-	}
+	result_chunk.SetCardinalityUnsafe(fetch_chunk.size());
 
 	indexes.RemoveFromIndexes(result_chunk, row_identifiers, removal_type, active_checkpoint, bound);
 }
