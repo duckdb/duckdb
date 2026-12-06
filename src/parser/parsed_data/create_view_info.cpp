@@ -95,7 +95,7 @@ unique_ptr<CreateViewInfo> CreateViewInfo::FromCreateView(ClientContext &context
 	    QualifiedName(schema.ParentCatalog().GetName(), schema.name, result->GetQualifiedName().Name()));
 
 	auto view_binder = Binder::CreateBinder(context);
-	view_binder->BindCreateViewInfo(*result);
+	view_binder->BindCreateViewInfo(schema.ParentCatalog(), *result);
 
 	return result;
 }

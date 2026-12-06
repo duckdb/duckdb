@@ -1591,6 +1591,30 @@ unique_ptr<FunctionData> BindIntervalDivide(BindScalarFunctionInput &input) {
 	return nullptr;
 }
 
+template <class T>
+bool RangeExcludesZero(const BaseStatistics &stats) {
+	return NumericStats::GetMin<T>(stats) > T(0) || NumericStats::GetMax<T>(stats) < T(0);
+}
+
+//! Drops the zero check when statistics prove the divisor is never zero
+template <class OP, unique_ptr<BaseStatistics> (*PROPAGATE)(ClientContext &, FunctionStatisticsInput &)>
+unique_ptr<BaseStatistics> PropagateFloatingZeroCheckStats(ClientContext &context, FunctionStatisticsInput &input) {
+	auto &rstats = input.child_stats[1];
+	auto type = input.expr.GetReturnType().InternalType();
+	if (NumericStats::HasMinMax(rstats)) {
+		bool excludes_zero =
+		    type == PhysicalType::FLOAT ? RangeExcludesZero<float>(rstats) : RangeExcludesZero<double>(rstats);
+		if (excludes_zero) {
+			auto &function = input.expr.FunctionMutable();
+			function.SetFunctionCallback(GetScalarBinaryFunction<OP>(type));
+			if (std::is_same<OP, DivideOperator>::value) {
+				function.SetErrorMode(FunctionErrors::CANNOT_ERROR);
+			}
+		}
+	}
+	return PROPAGATE(context, input);
+}
+
 template <class OP>
 unique_ptr<FunctionData> BindBinaryFloatingPoint(BindScalarFunctionInput &input) {
 	auto &context = input.GetClientContext();
@@ -1694,14 +1718,18 @@ static unique_ptr<FunctionData> BindBignumDivide(BindScalarFunctionInput &input)
 	return nullptr;
 }
 
+static unique_ptr<BaseStatistics> FloatDivideStats(ClientContext &context, FunctionStatisticsInput &input) {
+	return PropagateFloatingStats<DividePropagateStatistics, DivideOperator>(context, input);
+}
+
 ScalarFunctionSet OperatorFloatDivideFun::GetFunctions() {
 	ScalarFunctionSet fp_divide("/");
 	fp_divide.AddFunction(ScalarFunction({LogicalType::FLOAT, LogicalType::FLOAT}, LogicalType::FLOAT, nullptr,
 	                                     BindBinaryFloatingPoint<DivideOperator>,
-	                                     PropagateFloatingStats<DividePropagateStatistics, DivideOperator>));
+	                                     PropagateFloatingZeroCheckStats<DivideOperator, FloatDivideStats>));
 	fp_divide.AddFunction(ScalarFunction({LogicalType::DOUBLE, LogicalType::DOUBLE}, LogicalType::DOUBLE, nullptr,
 	                                     BindBinaryFloatingPoint<DivideOperator>,
-	                                     PropagateFloatingStats<DividePropagateStatistics, DivideOperator>));
+	                                     PropagateFloatingZeroCheckStats<DivideOperator, FloatDivideStats>));
 	fp_divide.AddFunction(ScalarFunction({LogicalType::INTERVAL, LogicalType::DOUBLE}, LogicalType::INTERVAL, nullptr,
 	                                     BindIntervalDivide));
 	fp_divide.SetFallible();
@@ -2012,7 +2040,7 @@ ScalarFunctionSet OperatorModuloFun::GetFunctions() {
 	for (auto &type : LogicalType::Numeric()) {
 		if (type.id() == LogicalTypeId::FLOAT || type.id() == LogicalTypeId::DOUBLE) {
 			modulo.AddFunction(ScalarFunction({type, type}, type, nullptr, BindBinaryFloatingPoint<ModuloOperator>,
-			                                  PropagateModuloStats));
+			                                  PropagateFloatingZeroCheckStats<ModuloOperator, PropagateModuloStats>));
 		} else if (type.id() == LogicalTypeId::DECIMAL) {
 			ScalarFunction function({type, type}, type, nullptr, BindDecimalArithmetic<true>, PropagateModuloStats);
 			function.SetResolveTypesCallback(DecimalModuloResolveTypes<ModuloOperator>);
