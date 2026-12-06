@@ -336,9 +336,9 @@ unique_ptr<BaseStatistics> StructColumnData::GetUpdateStatistics() {
 	return stats.ToUnique();
 }
 
-void StructColumnData::FetchRows(TransactionData transaction, ColumnScanState &state,
-                                 const StorageIndex &storage_index, const idx_t *offsets, const SelectionVector &sel,
-                                 idx_t fetch_count, Vector &result, idx_t result_offset) {
+void StructColumnData::FetchRows(TransactionData transaction, ColumnScanState &state, const StorageIndex &storage_index,
+                                 const idx_t *offsets, const SelectionVector &sel, idx_t fetch_count, Vector &result,
+                                 idx_t result_offset) {
 	const idx_t required_children = storage_index.IsPushdownExtract() ? 2 : 1 + StructVector::GetEntries(result).size();
 	state.EnsureChildStates(required_children);
 	// fetch the validity state
