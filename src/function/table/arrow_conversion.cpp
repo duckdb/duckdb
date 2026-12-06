@@ -12,6 +12,7 @@
 #include "duckdb/common/types/arrow_aux_data.hpp"
 #include "duckdb/common/types/decimal_helper.hpp"
 #include "duckdb/common/types/arrow_string_view_type.hpp"
+#include "duckdb/common/types/bit.hpp"
 #include "duckdb/function/table/arrow.hpp"
 
 #include "duckdb/common/bswap.hpp"
@@ -416,6 +417,21 @@ static void SetVectorString(Vector &vector, idx_t size, char *cdata, const T *of
 			throw ConversionException("DuckDB does not support Strings over 4GB");
 		} // LCOV_EXCL_STOP
 		strings[row_idx] = string_t(cptr, UnsafeNumericCast<uint32_t>(str_len));
+	}
+}
+
+//! BIT arrives from the producer as opaque bytes, and the Bit helpers index past a shorter value
+static void VerifyArrowBit(Vector &vector, idx_t size) {
+	auto bits = FlatVector::GetData<string_t>(vector);
+	for (idx_t row_idx = 0; row_idx < size; row_idx++) {
+		if (FlatVector::IsNull(vector, row_idx)) {
+			continue;
+		}
+		auto &entry = bits[row_idx];
+		if (!Bit::IsValidStorage(const_data_ptr_cast(entry.GetData()), entry.GetSize())) {
+			throw ConversionException(
+			    "Arrow BIT values require a padding-header byte below 8 followed by at least one data byte");
+		}
 	}
 }
 
@@ -1056,6 +1072,9 @@ void ArrowToDuckDBConversion::ColumnArrowToDuckDB(Vector &vector, ArrowArray &ar
 				offset += blob_len;
 			}
 		}
+		}
+		if (vector.GetType().id() == LogicalTypeId::BIT) {
+			VerifyArrowBit(vector, size);
 		}
 		break;
 	}

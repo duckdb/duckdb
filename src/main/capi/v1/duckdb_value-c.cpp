@@ -6,6 +6,7 @@
 #include "duckdb/common/types/uuid.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/common/types/bignum.hpp"
+#include "duckdb/common/types/bit.hpp"
 #include "duckdb/common/types/decimal.hpp"
 #include "duckdb/common/types/decimal_helper.hpp"
 #include "duckdb/main/capi/cast/utils.hpp"
@@ -313,6 +314,9 @@ duckdb_blob duckdb_get_blob(duckdb_value val) {
 	return {result, str.size()};
 }
 duckdb_value duckdb_create_bit(duckdb_bit input) {
+	if (!duckdb::Bit::IsValidStorage(input.data, input.size)) {
+		return nullptr;
+	}
 	return WrapValue(new duckdb::Value(duckdb::Value::BIT(input.data, input.size)));
 }
 duckdb_bit duckdb_get_bit(duckdb_value val) {

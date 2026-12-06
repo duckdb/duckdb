@@ -72,6 +72,11 @@ idx_t Bit::ComputeBitstringLen(idx_t len) {
 	return result;
 }
 
+bool Bit::IsValidStorage(const_data_ptr_t data, idx_t size) {
+	// the padding header counts the leading bits of the first data byte that are not part of the value
+	return size >= MIN_STORAGE_SIZE && data[0] < 8;
+}
+
 uint8_t Bit::GetFirstByte(const bitstring_t &str) {
 	D_ASSERT(str.GetSize() > 1);
 
