@@ -247,12 +247,10 @@ void ArrayColumnData::FetchRows(TransactionData transaction, ColumnFetchState &s
                                 const idx_t *offsets, const SelectionVector &sel, idx_t fetch_count, Vector &result,
                                 idx_t result_offset) {
 	// Create state for validity & child column
-	if (state.child_states.empty()) {
-		state.child_states.push_back(make_uniq<ColumnFetchState>(state.context));
-	}
+	state.EnsureChildStates(1);
 
 	// Fetch validity
-	validity->FetchRowsAtSegmentLevel(transaction, *state.child_states[0], offsets, sel, fetch_count, result,
+	validity->FetchRowsAtSegmentLevel(transaction, state.child_states[0], offsets, sel, fetch_count, result,
 	                                  result_offset);
 
 	// Fetch child column

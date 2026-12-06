@@ -1335,24 +1335,14 @@ void RowGroup::FetchRows(TransactionData transaction, ColumnFetchState &state, c
 	if (visible_count == 0) {
 		return;
 	}
-	if (column_ids.size() == 1) {
-		auto &column = column_ids[0];
-		auto &result_vector = result.data[0];
-		D_ASSERT(result_vector.GetVectorType() == VectorType::FLAT_VECTOR);
-		GetColumn(column).FetchRows(transaction, state, column, offsets, visible_sel, visible_count, result_vector,
-		                            result_offset);
-		return;
-	}
 
-	while (state.child_states.size() < column_ids.size()) {
-		state.child_states.emplace_back(make_uniq<ColumnFetchState>(state.context));
-	}
+	state.EnsureChildStates(column_ids.size());
 	for (idx_t col_idx = 0; col_idx < column_ids.size(); col_idx++) {
 		auto &column = column_ids[col_idx];
 		auto &result_vector = result.data[col_idx];
 		D_ASSERT(result_vector.GetVectorType() == VectorType::FLAT_VECTOR);
 		auto &col_data = GetColumn(column);
-		auto &col_state = *state.child_states[col_idx];
+		auto &col_state = state.child_states[col_idx];
 		col_state.row_group = state.row_group;
 		col_data.FetchRows(transaction, col_state, column, offsets, visible_sel, visible_count, result_vector,
 		                   result_offset);

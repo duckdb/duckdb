@@ -336,12 +336,9 @@ void ListColumnData::FetchRows(TransactionData transaction, ColumnFetchState &st
                                const idx_t *offsets, const SelectionVector &sel, idx_t fetch_count, Vector &result,
                                idx_t result_offset) {
 	// insert the validity child state
-	if (state.child_states.empty()) {
-		auto child_state = make_uniq<ColumnFetchState>(state.context);
-		state.child_states.push_back(std::move(child_state));
-	}
+	state.EnsureChildStates(1);
 
-	validity->FetchRowsAtSegmentLevel(transaction, *state.child_states[0], offsets, sel, fetch_count, result,
+	validity->FetchRowsAtSegmentLevel(transaction, state.child_states[0], offsets, sel, fetch_count, result,
 	                                  result_offset);
 
 	// each list ends at its own offset and starts at the offset of the row before it

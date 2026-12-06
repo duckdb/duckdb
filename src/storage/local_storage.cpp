@@ -927,6 +927,7 @@ void LocalStorage::FetchChunk(DataTable &table, const Vector &row_ids, idx_t cou
 	}
 	auto flush_key = storage->LockShared();
 	storage->GetCollection().Fetch(transaction, chunk, col_ids, row_ids, count, fetch_state);
+	fetch_state.ReleasePins();
 }
 
 bool LocalStorage::CanFetch(DataTable &table, const row_t row_id) {

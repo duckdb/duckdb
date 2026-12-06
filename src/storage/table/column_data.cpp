@@ -817,6 +817,11 @@ void ColumnData::FetchBaseRows(ColumnScanState &scan_state, const idx_t *offsets
 	optional_ptr<SegmentNode<ColumnSegment>> current_segment;
 	idx_t segment_start = 0;
 	idx_t segment_end = 0;
+	if (scan_state.segment_tree == &data && scan_state.current) {
+		current_segment = scan_state.current;
+		segment_start = current_segment->GetRowStart();
+		segment_end = segment_start + current_segment->GetNode().count;
+	}
 	scan_state.string_scan_type = StringScanType::COPY_STRINGS;
 	SelectionVector window_sel;
 	idx_t idx = 0;
@@ -843,10 +848,17 @@ void ColumnData::FetchBaseRows(ColumnScanState &scan_state, const idx_t *offsets
 			last_offset = next_offset;
 			window_count++;
 		}
-		if (scan_state.current.get() == current_segment.get() && scan_state.offset_in_column <= offset) {
+		if (scan_state.segment_tree == &data && scan_state.current.get() == current_segment.get() &&
+		    scan_state.offset_in_column <= offset) {
 			scan_state.offset_in_column = offset;
 		} else {
-			ColumnData::InitializeScanWithOffset(scan_state, offset);
+			scan_state.current = current_segment;
+			scan_state.segment_tree = &data;
+			scan_state.offset_in_column = offset;
+			scan_state.internal_index = segment_start;
+			scan_state.initialized = false;
+			scan_state.scan_state.reset();
+			scan_state.last_offset = 0;
 		}
 		if (window_count > 1 && segment.GetCompressionFunction().select) {
 			if (!window_sel.IsSet()) {
@@ -881,14 +893,7 @@ void ColumnData::FetchBaseRows(ColumnScanState &scan_state, const idx_t *offsets
 
 void ColumnData::FetchBaseRows(const row_t *row_ids, idx_t count, Vector &result, idx_t row_group_start) {
 	D_ASSERT(count > 0 && count <= STANDARD_VECTOR_SIZE);
-	static constexpr idx_t SMALL_OFFSET_CAPACITY = 8;
-	idx_t small_offsets[SMALL_OFFSET_CAPACITY];
-	vector<idx_t> large_offsets;
-	idx_t *offsets = small_offsets;
-	if (count > SMALL_OFFSET_CAPACITY) {
-		large_offsets.resize(count);
-		offsets = large_offsets.data();
-	}
+	idx_t offsets[STANDARD_VECTOR_SIZE];
 	for (idx_t i = 0; i < count; i++) {
 		if (row_ids[i] < UnsafeNumericCast<row_t>(row_group_start)) {
 			throw InternalException("ColumnData::FetchBaseRows - row id out of range");
