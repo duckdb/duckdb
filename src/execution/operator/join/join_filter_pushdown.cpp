@@ -792,6 +792,14 @@ void JoinFilterPushdownInfo::FilterFinalizer::FinalizeCandidate(const JoinFilter
 		pushed_in_filter =
 		    pushdown.PushInFilter(context, info, pushdown_column, *ht, op, filter_idx, filter_col_idx, mode);
 	}
+	DUCKDB_LOG(context, PhysicalOperatorLogType, op, "PhysicalHashJoin", "JoinFilterDecision",
+	           {{"key_type", condition_type.ToString()},
+	            {"build_count", to_string(ht ? ht->Count() : 0)},
+	            {"runtime_filters", to_string(can_emit_runtime_filters)},
+	            {"prefix_range_span", can_compute_span ? span.ToString() : string()},
+	            {"prefix_range", to_string(registered_prf)},
+	            {"in_filter", to_string(pushed_in_filter)},
+	            {"bloom_filter", to_string(can_use_bloom)}});
 	// Keep multi-key min/max filters for their complementary statistics pruning.
 	if (registered_prf && ht->HasSingleEqualityKey()) {
 		return;
