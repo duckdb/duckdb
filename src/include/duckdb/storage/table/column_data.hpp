@@ -28,7 +28,6 @@ class DatabaseInstance;
 class PartialBlockManager;
 class DuckTableEntry;
 struct ColumnCheckpointState;
-struct ColumnFetchState;
 struct ColumnSegmentInfo;
 struct ColumnSegmentInfoScanOptions;
 class RowGroup;
@@ -187,11 +186,11 @@ public:
 	virtual void RevertAppend(row_t new_count);
 
 	//! Fetch a batch of row offsets and append them to the vector
-	virtual void FetchRows(TransactionData transaction, ColumnFetchState &state, const StorageIndex &storage_index,
+	virtual void FetchRows(TransactionData transaction, ColumnScanState &state, const StorageIndex &storage_index,
 	                       const idx_t *offsets, const SelectionVector &sel, idx_t count, Vector &result,
 	                       idx_t result_offset);
 	//! Fetches a batch of row offsets for leaf columns.
-	void FetchRowsAtSegmentLevel(TransactionData transaction, ColumnFetchState &state, const idx_t *offsets,
+	void FetchRowsAtSegmentLevel(TransactionData transaction, ColumnScanState &state, const idx_t *offsets,
 	                             const SelectionVector &sel, idx_t count, Vector &result, idx_t result_offset);
 	//! Fetches the base data of a batch of row offsets, without updates
 	void FetchBaseRows(Context &context, const idx_t *offsets, const SelectionVector &sel, idx_t count, Vector &result,
@@ -283,6 +282,8 @@ protected:
 	                                           optional_idx &checked_end, ColumnData &validity_column);
 
 private:
+	void FetchBaseRows(ColumnScanState &scan_state, const idx_t *offsets, const SelectionVector &sel, idx_t count,
+	                   Vector &result, idx_t result_offset);
 	void UpdateCompressionFunction(SegmentLock &l, const CompressionFunction &function);
 
 protected:
