@@ -199,8 +199,10 @@ public:
 	                                     const ProduceJobCallback &produce, unique_ptr<ScanReadAheadJob> &job,
 	                                     idx_t local_shard, idx_t estimated_job_memory = 0);
 
-	//! Push an error onto the async executor
+	//! Record an error on the async executor, WakeAfterError() then wakes the parked scans to report it
 	void PushError(ErrorData error);
+	//! Wake every parked scan; resuming a scan takes the executor lock, so call it without holding scan locks
+	void WakeAfterError();
 
 	//! Schedule a file-open closure on the async pool, opening files ahead of decoding
 	//! cancel_fn runs instead when the open is retired without running, and must settle whatever a scan waits on
