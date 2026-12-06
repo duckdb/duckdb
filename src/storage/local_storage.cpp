@@ -96,6 +96,7 @@ LocalTableStorage::LocalTableStorage(ClientContext &context, DataTable &new_dt, 
 }
 
 LocalTableStorage::~LocalTableStorage() {
+	// Destroyed after releasing transaction/commit locks: table_ref may no longer be live.
 }
 
 void LocalTableStorage::InitializeScan(Context &scan_context, CollectionScanState &state,
@@ -410,11 +411,6 @@ void LocalTableManager::ReplaceEntry(DataTable &old_table, DataTable &new_table,
 	altered_tables.insert(old_table);
 	D_ASSERT(table_storage.find(new_table) == table_storage.end());
 	table_storage[new_table] = std::move(entry);
-}
-
-reference_map_t<const DataTable, shared_ptr<LocalTableStorage>> LocalTableManager::MoveEntries() {
-	lock_guard<mutex> l(table_storage_lock);
-	return std::move(table_storage);
 }
 
 vector<shared_ptr<LocalTableStorage>> LocalTableManager::GetEntries() const {
@@ -801,29 +797,18 @@ void LocalStorage::FlushBulkAppendBlocksAndSync(Context &context, AttachedDataba
 }
 
 void LocalStorage::Commit(Context &context, optional_ptr<StorageCommitState> commit_state) {
-	// commit local storage
-	// iterate over all entries in the table storage map and commit them
-	// after this, the local storage is no longer required and can be cleared
-	auto table_storage = table_manager.MoveEntries();
-	for (auto &entry : table_storage) {
+	for (auto &entry : table_manager.GetTableStorage()) {
 		auto storage = entry.second.get();
 		D_ASSERT(RefersToSameObject(entry.first, storage->table_ref));
 		Flush(context, storage->table_ref, *storage, commit_state);
-		entry.second.reset();
 	}
 }
 
 void LocalStorage::Rollback() {
-	// rollback local storage
-	// after this, the local storage is no longer required and can be cleared
-	auto table_storage = table_manager.MoveEntries();
-	for (auto &entry : table_storage) {
-		auto storage = entry.second.get();
-		if (!storage) {
-			continue;
+	for (auto &entry : table_manager.GetTableStorage()) {
+		if (entry.second) {
+			entry.second->Rollback();
 		}
-		storage->Rollback();
-		entry.second.reset();
 	}
 }
 
