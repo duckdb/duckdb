@@ -1,4 +1,6 @@
 #include "duckdb/main/config.hpp"
+#include "duckdb/common/enums/optimizer_type.hpp"
+#include "duckdb/execution/index/index_type_set.hpp"
 
 #include "duckdb/common/cgroups.hpp"
 #include "duckdb/common/file_system.hpp"
@@ -216,6 +218,7 @@ static const ConfigurationOption internal_options[] = {
     DUCKDB_SETTING(IeeeFloatingPointOpsSetting),
     DUCKDB_SETTING(IgnoreUnknownCrsSetting),
     DUCKDB_SETTING(ImmediateTransactionModeSetting),
+    DUCKDB_SETTING_CALLBACK(ImplicitLateralSubqueriesSetting),
     DUCKDB_SETTING(IndexScanMaxCountSetting),
     DUCKDB_SETTING_CALLBACK(IndexScanPercentageSetting),
     DUCKDB_SETTING_CALLBACK(InitialColumnSegmentSizeSetting),

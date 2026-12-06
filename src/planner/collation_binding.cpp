@@ -222,7 +222,8 @@ static bool PushStructCollation(ClientContext &context, unique_ptr<Expression> &
 		                                                std::move(arguments));
 		// Wrap the extracted field in its collation functions, recursing into nested fields.
 		requires_collation |= binding.PushCollation(context, field, child_types[i].second, type);
-		field->SetAlias(Identifier(child_types[i].first));
+		// a STRUCT member is passed by name to struct_pack, also when that name is empty
+		field->SetAlias(is_tuple ? Identifier() : child_types[i].first.AsSet());
 		fields.push_back(std::move(field));
 	}
 

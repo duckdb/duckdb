@@ -83,6 +83,10 @@ public:
 	                                     int64_t implicit_cast_cost = -1);
 	DUCKDB_API void RegisterCastFunction(const LogicalType &source, const LogicalType &target,
 	                                     bind_cast_function_t bind, int64_t implicit_cast_cost = -1);
+	//! Register a bind function with per-cast info, visible as input.info while the bind function runs
+	DUCKDB_API void RegisterCastFunction(const LogicalType &source, const LogicalType &target,
+	                                     bind_cast_function_t bind, shared_ptr<BindCastInfo> bind_info,
+	                                     int64_t implicit_cast_cost = -1);
 	//! Whether a registered cast can change this default conversion, including nested casts.
 	//! Data-dependent VARIANT conversions are treated conservatively.
 	DUCKDB_API bool CanOverrideDefaultCast(const LogicalType &source, const LogicalType &target) const;
@@ -95,7 +99,7 @@ public:
 	DUCKDB_API void RegisterCombineTypesRule(CombineTypesRule rule);
 	//! Run `rules` against (left, right); the first matching rule wins and writes its outcome to `success`.
 	//! Returns false if no rule matched.
-	static bool TryCombineTypes(const vector<CombineTypesRule> &rules, LogicalTypeResolver &resolver,
+	static bool TryCombineTypes(array_ptr<const CombineTypesRule> rules, LogicalTypeResolver &resolver,
 	                            const LogicalType &left, const LogicalType &right, LogicalType &result, bool &success);
 	//! Same, over this set's rules (registered + built-in)
 	bool TryCombineTypes(LogicalTypeResolver &resolver, const LogicalType &left, const LogicalType &right,

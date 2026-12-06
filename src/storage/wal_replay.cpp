@@ -6,6 +6,7 @@
 #include "duckdb/common/checksum.hpp"
 #include "duckdb/common/encryption_functions.hpp"
 #include "duckdb/common/encryption_key_manager.hpp"
+#include "duckdb/common/exception/transaction_exception.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/serializer/binary_deserializer.hpp"
 #include "duckdb/common/serializer/buffered_file_reader.hpp"
@@ -25,6 +26,7 @@
 #include "duckdb/parser/constraints/unique_constraint.hpp"
 #include "duckdb/parser/parsed_data/alter_table_info.hpp"
 #include "duckdb/parser/parsed_data/create_schema_info.hpp"
+#include "duckdb/parser/parsed_data/create_type_info.hpp"
 #include "duckdb/parser/parsed_data/create_trigger_info.hpp"
 #include "duckdb/parser/parsed_data/create_view_info.hpp"
 #include "duckdb/parser/parsed_data/drop_info.hpp"
@@ -998,6 +1000,10 @@ void WriteAheadLogDeserializer::ReplayAlter() {
 		    !table_info.Cast<AddFieldInfo>().new_field.Type().HasPhysicalType()) {
 			throw DataCorruptionException("Corrupt WAL file: add field entry with a type that no column can have");
 		}
+		if (table_info.alter_table_type == AlterTableType::ALTER_COLUMN_TYPE &&
+		    !table_info.Cast<ChangeColumnTypeInfo>().target_type.HasPhysicalType()) {
+			throw DataCorruptionException("Corrupt WAL file: alter type entry with a type that no column can have");
+		}
 	}
 	alter_info.bind_mode = AlterBindMode::SKIP_BINDING;
 	if (!alter_info.IsAddUniqueConstraint()) {
@@ -1361,6 +1367,9 @@ void WriteAheadLogDeserializer::ReplayInsert() {
 	// Append to the current table without constraint verification.
 	vector<unique_ptr<BoundConstraint>> bound_constraints;
 	auto &storage = state.current_table->GetStorage();
+	if (chunk.GetTypes() != storage.GetTypes()) {
+		throw DataCorruptionException("Corrupt WAL: insert chunk does not match the columns of the table");
+	}
 	storage.LocalWALAppend(*state.current_table, context, chunk, bound_constraints);
 }
 
@@ -1437,7 +1446,12 @@ void WriteAheadLogDeserializer::ReplayDelete() {
 		}
 	}
 	TableDeleteState delete_state;
-	storage.Delete(delete_state, context, *state.current_table, row_identifiers, chunk.size());
+	try {
+		storage.Delete(delete_state, context, *state.current_table, row_identifiers, chunk.size());
+	} catch (TransactionException &) {
+		// nothing runs next to the replay, so the conflict is with an earlier entry of the WAL
+		throw DataCorruptionException("Corrupt WAL: delete of a row that is already deleted");
+	}
 }
 
 void WriteAheadLogDeserializer::ReplayUpdate() {

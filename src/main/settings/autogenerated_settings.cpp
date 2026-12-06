@@ -205,6 +205,16 @@ void FsyncModeSetting::OnSet(SettingCallbackInfo &info, Value &parameter) {
 }
 
 //===----------------------------------------------------------------------===//
+// Implicit Lateral Subqueries
+//===----------------------------------------------------------------------===//
+void ImplicitLateralSubqueriesSetting::OnSet(SettingCallbackInfo &info, Value &parameter) {
+	if (parameter.IsNull()) {
+		throw InvalidInputException("implicit_lateral_subqueries setting cannot be NULL");
+	}
+	EnumUtil::FromString<ImplicitLateralSubqueries>(StringValue::Get(parameter));
+}
+
+//===----------------------------------------------------------------------===//
 // Lambda Syntax
 //===----------------------------------------------------------------------===//
 void LambdaSyntaxSetting::OnSet(SettingCallbackInfo &info, Value &parameter) {
