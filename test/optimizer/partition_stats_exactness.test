@@ -142,3 +142,83 @@ query I
 SELECT id FROM rg_order ORDER BY id LIMIT 1 OFFSET 1_000
 ----
 1000120
+
+# Concurrent uncommitted deletes in the same vector (ARRAY delete state):
+# count(*) must not be folded until all uncommitted deletes in the vector commit or roll back.
+statement ok
+CREATE TABLE multi_tx AS SELECT i AS id FROM range(0, 10_000) t(i);
+
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+statement ok con1
+DELETE FROM multi_tx WHERE id = 1
+
+statement ok con2
+DELETE FROM multi_tx WHERE id = 2
+
+query II
+EXPLAIN SELECT count(*) FROM multi_tx
+----
+physical_plan	<REGEX>:.*Sequential Scan.*
+
+query I
+SELECT count(*) FROM multi_tx
+----
+10000
+
+# Committing one transaction leaves the other uncommitted delete in the ARRAY.
+statement ok con1
+COMMIT
+
+query II
+EXPLAIN SELECT count(*) FROM multi_tx
+----
+physical_plan	<REGEX>:.*Sequential Scan.*
+
+query I
+SELECT count(*) FROM multi_tx
+----
+9999
+
+# Rolling back the remaining uncommitted delete restores exactness.
+statement ok con2
+ROLLBACK
+
+query II
+EXPLAIN SELECT count(*) FROM multi_tx
+----
+physical_plan	<!REGEX>:.*Sequential Scan.*
+
+query I
+SELECT count(*) FROM multi_tx
+----
+9999
+
+# Committing an uncommitted delete in an ARRAY vector also restores exactness.
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM multi_tx WHERE id = 3
+
+query II
+EXPLAIN SELECT count(*) FROM multi_tx
+----
+physical_plan	<REGEX>:.*Sequential Scan.*
+
+statement ok con1
+COMMIT
+
+query II
+EXPLAIN SELECT count(*) FROM multi_tx
+----
+physical_plan	<!REGEX>:.*Sequential Scan.*
+
+query I
+SELECT count(*) FROM multi_tx
+----
+9998
