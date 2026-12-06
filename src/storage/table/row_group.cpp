@@ -1336,6 +1336,7 @@ void RowGroup::FetchRows(TransactionData transaction, ColumnFetchState &state, c
 		return;
 	}
 
+	D_ASSERT(state.pinned_row_group.get() == this);
 	state.EnsureColumnScanStates(column_ids.size());
 	for (idx_t col_idx = 0; col_idx < column_ids.size(); col_idx++) {
 		auto &column = column_ids[col_idx];

@@ -228,13 +228,14 @@ void ColumnFetchState::SetRowGroup(SegmentNode<RowGroup> &row_group_p) {
 	if (pinned_row_group.get() == &row_group_p.GetNode()) {
 		return;
 	}
-	if (pinned_row_group) {
-		ReleasePins();
-	}
+	ReleasePins();
 	pinned_row_group = row_group_p.ReferenceNode();
 }
 
 void ColumnFetchState::ReleasePins() {
+	if (!pinned_row_group) {
+		return;
+	}
 	for (auto &scan_state : column_scan_states) {
 		scan_state.ReleasePins();
 	}
