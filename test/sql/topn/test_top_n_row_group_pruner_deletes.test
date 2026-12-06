@@ -1,0 +1,222 @@
+# name: test/sql/topn/test_top_n_row_group_pruner_deletes.test
+# description: Limit pruning of row groups whose min/max stats are no longer attained after deletes or updates
+# group: [topn]
+
+load {TEST_DIR}/top_n_row_group_pruner_deletes.duckdb
+
+statement ok
+SET threads TO 1
+
+statement ok
+ATTACH '{TEST_DIR}/top_n_row_group_pruner_deletes_data.duckdb' AS db (ROW_GROUP_SIZE 2048)
+
+# Row group 1 holds 0 and 1 plus NULLs, row group 2 holds 200000 and up. Deleting the 1 leaves
+# only one non-NULL row in row group 1, so the limit still needs row group 2.
+statement ok
+CREATE TABLE db.asc_delete(i BIGINT)
+
+statement ok
+INSERT INTO db.asc_delete VALUES (0), (1)
+
+statement ok
+INSERT INTO db.asc_delete SELECT NULL FROM range(2046)
+
+statement ok
+INSERT INTO db.asc_delete SELECT range + 200000 FROM range(2048)
+
+statement ok
+DELETE FROM db.asc_delete WHERE i = 1
+
+query I
+SELECT i FROM db.asc_delete ORDER BY i NULLS LAST LIMIT 2
+----
+0
+200000
+
+# Mirror image for descending order
+statement ok
+CREATE TABLE db.desc_delete(i BIGINT)
+
+statement ok
+INSERT INTO db.desc_delete VALUES (200001), (200000)
+
+statement ok
+INSERT INTO db.desc_delete SELECT NULL FROM range(2046)
+
+statement ok
+INSERT INTO db.desc_delete SELECT range FROM range(2048)
+
+statement ok
+DELETE FROM db.desc_delete WHERE i = 200001
+
+query I
+SELECT i FROM db.desc_delete ORDER BY i DESC NULLS LAST LIMIT 2
+----
+200000
+2047
+
+# A constant row group whose only non-NULL row is deleted
+statement ok
+CREATE TABLE db.constant_delete(i BIGINT)
+
+statement ok
+INSERT INTO db.constant_delete VALUES (5)
+
+statement ok
+INSERT INTO db.constant_delete SELECT NULL FROM range(2047)
+
+statement ok
+INSERT INTO db.constant_delete SELECT range + 200000 FROM range(2048)
+
+statement ok
+DELETE FROM db.constant_delete WHERE i = 5
+
+query I
+SELECT i FROM db.constant_delete ORDER BY i NULLS LAST LIMIT 1
+----
+200000
+
+# An update to NULL also makes the min/max unattainable
+statement ok
+CREATE TABLE db.update_to_null(i BIGINT)
+
+statement ok
+INSERT INTO db.update_to_null VALUES (0), (1)
+
+statement ok
+INSERT INTO db.update_to_null SELECT NULL FROM range(2046)
+
+statement ok
+INSERT INTO db.update_to_null SELECT range + 200000 FROM range(2048)
+
+statement ok
+UPDATE db.update_to_null SET i = NULL WHERE i = 1
+
+query I
+SELECT i FROM db.update_to_null ORDER BY i NULLS LAST LIMIT 2
+----
+0
+200000
+
+# Overlapping row groups: deleting the first group's minimum must not count it as a qualifying tuple
+statement ok
+CREATE TABLE db.overlap_delete(i BIGINT)
+
+statement ok
+INSERT INTO db.overlap_delete VALUES (0), (100)
+
+statement ok
+INSERT INTO db.overlap_delete SELECT NULL FROM range(2046)
+
+statement ok
+INSERT INTO db.overlap_delete SELECT 50 + range % 10 FROM range(2048)
+
+statement ok
+INSERT INTO db.overlap_delete SELECT 1000 + range FROM range(2048)
+
+statement ok
+DELETE FROM db.overlap_delete WHERE i = 0
+
+query I
+SELECT i FROM db.overlap_delete ORDER BY i NULLS LAST LIMIT 1
+----
+50
+
+# Wide decimals use bignum statistics and must take the same guarded path
+statement ok
+ATTACH '{TEST_DIR}/top_n_row_group_pruner_deletes_bignum.duckdb' AS db_wide (ROW_GROUP_SIZE 2048, STORAGE_VERSION 'latest')
+
+statement ok
+CREATE TABLE db_wide.bignum_delete(d DECIMAL(39,0))
+
+statement ok
+INSERT INTO db_wide.bignum_delete VALUES (0), (1)
+
+statement ok
+INSERT INTO db_wide.bignum_delete SELECT NULL FROM range(2046)
+
+statement ok
+INSERT INTO db_wide.bignum_delete SELECT range + 200000 FROM range(2048)
+
+query I
+SELECT d FROM db_wide.bignum_delete ORDER BY d NULLS LAST LIMIT 2
+----
+0
+1
+
+statement ok
+DELETE FROM db_wide.bignum_delete WHERE d = 1
+
+query I
+SELECT d FROM db_wide.bignum_delete ORDER BY d NULLS LAST LIMIT 2
+----
+0
+200000
+
+# The deletes survive a checkpoint while the stats keep the deleted min/max
+restart
+
+statement ok
+SET threads TO 1
+
+statement ok
+ATTACH '{TEST_DIR}/top_n_row_group_pruner_deletes_data.duckdb' AS db
+
+query I
+SELECT i FROM db.asc_delete ORDER BY i NULLS LAST LIMIT 2
+----
+0
+200000
+
+query I
+SELECT i FROM db.desc_delete ORDER BY i DESC NULLS LAST LIMIT 2
+----
+200000
+2047
+
+query I
+SELECT i FROM db.constant_delete ORDER BY i NULLS LAST LIMIT 1
+----
+200000
+
+query I
+SELECT i FROM db.overlap_delete ORDER BY i NULLS LAST LIMIT 1
+----
+50
+
+statement ok
+ATTACH '{TEST_DIR}/top_n_row_group_pruner_deletes_bignum.duckdb' AS db_wide
+
+query I
+SELECT d FROM db_wide.bignum_delete ORDER BY d NULLS LAST LIMIT 2
+----
+0
+200000
+
+# The original report: default row group size, delete everything between the two row groups
+statement ok
+CREATE TABLE integers(i BIGINT)
+
+statement ok
+INSERT INTO integers SELECT range FROM range(122879)
+
+statement ok
+INSERT INTO integers VALUES (NULL)
+
+statement ok
+INSERT INTO integers SELECT range + 200000 FROM range(122880)
+
+statement ok
+DELETE FROM integers WHERE i > 0 AND i < 200000
+
+query I
+SELECT i FROM integers ORDER BY i NULLS LAST LIMIT 2
+----
+0
+200000
+
+query I
+SELECT i FROM integers ORDER BY i DESC NULLS LAST LIMIT 122882 OFFSET 122880
+----
+0
+NULL

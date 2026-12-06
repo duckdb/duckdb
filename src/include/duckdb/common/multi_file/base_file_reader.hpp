@@ -84,6 +84,10 @@ public:
 		//! Whether or not to push casts into the cast map
 		return false;
 	}
+	//! Whether the reader only produces the rows its deletion filter selects
+	virtual bool SupportsDeletionFilter() const {
+		return false;
+	}
 	//! Adds a virtual column to be projected at the end
 	virtual void AddVirtualColumn(column_t virtual_column_id) {
 		throw InternalException("Reader %s does not support AddVirtualColumn", GetReaderType());
@@ -109,6 +113,12 @@ public:
 	//! Function to schedule IO tasks, if Reader supports that
 	DUCKDB_API virtual AsyncResult ScheduleIO(ClientContext &context, GlobalTableFunctionState &gstate,
 	                                          LocalTableFunctionState &lstate);
+	//! Placement in BlockAllocator's fallback shard domain, after scheduled I/O settles and before decoding.
+	//! Runs on a producer or I/O worker without the multi-file lock; different jobs may share this reader.
+	//! Inspect only this job's retained buffers: do not perform I/O or mutate shared reader state.
+	virtual optional_idx GetScanAffinity(LocalTableFunctionState &lstate) {
+		return optional_idx();
+	}
 	//! Scan a chunk
 	virtual AsyncResult Scan(ClientContext &context, GlobalTableFunctionState &global_state,
 	                         LocalTableFunctionState &local_state, DataChunk &chunk) = 0;

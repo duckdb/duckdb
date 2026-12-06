@@ -156,6 +156,13 @@ public:
 	void SetStability(FunctionStability stability_p) {
 		stability = stability_p;
 	}
+	//! Whether the cast can throw whatever its types are, e.g. because an extension implements it
+	bool IsFallible() const {
+		return fallible;
+	}
+	void SetFallible() {
+		fallible = true;
+	}
 	bool HasInitLocalState() const {
 		return init_local_state;
 	}
@@ -181,6 +188,9 @@ public:
 	void SetStatisticsCallback(cast_statistics_t new_statistics) {
 		statistics = new_statistics;
 	}
+	void SetInitLocalState(init_cast_local_state_t new_init_local_state) {
+		init_local_state = new_init_local_state;
+	}
 	DUCKDB_API unique_ptr<BaseStatistics> PropagateStatistics(const LogicalType &source_type,
 	                                                          const LogicalType &target_type,
 	                                                          const BaseStatistics &child_stats,
@@ -197,6 +207,7 @@ private:
 	unique_ptr<BoundCastData> cast_data;
 	cast_statistics_t statistics = nullptr;
 	FunctionStability stability = FunctionStability::CONSISTENT;
+	bool fallible = false;
 };
 
 struct BindCastInput {
@@ -212,6 +223,8 @@ struct BindCastInput {
 	QueryLocation query_location;
 	//! The stability of the bound cast, lowered by a bind that reads settings such as TimeZone and by child casts
 	FunctionStability stability = FunctionStability::CONSISTENT;
+	//! Whether a child cast can throw whatever its types are, which makes the bound cast fallible too
+	bool fallible = false;
 
 public:
 	DUCKDB_API BoundCastInfo GetCastFunction(const LogicalType &source, const LogicalType &target);
@@ -223,6 +236,11 @@ private:
 struct DefaultCasts {
 	DUCKDB_API static BoundCastInfo GetDefaultCastFunction(BindCastInput &input, const LogicalType &source,
 	                                                       const LogicalType &target);
+	//! Attaches a WideDecimalCastState to a cast whose source or target is a DECIMAL wider than 38 digits
+	DUCKDB_API static BoundCastInfo WideDecimalCast(BoundCastInfo info, const LogicalType &source,
+	                                                const LogicalType &target);
+	//! The client context of a cast with a WideDecimalCastState, null for a cast without one
+	DUCKDB_API static optional_ptr<ClientContext> WideDecimalCastContext(CastParameters &parameters);
 
 	DUCKDB_API static bool NopCast(Vector &source, Vector &result, idx_t count, CastParameters &parameters);
 	DUCKDB_API static bool TryVectorNullCast(Vector &source, Vector &result, idx_t count, CastParameters &parameters);

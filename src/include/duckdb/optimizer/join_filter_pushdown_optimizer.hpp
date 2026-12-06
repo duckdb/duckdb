@@ -16,6 +16,21 @@
 namespace duckdb {
 class Optimizer;
 class LogicalCTERef;
+class LogicalAggregate;
+class FilterTargetCacheState;
+
+//! Scan-target availability for grouping keys in the current logical plan.
+class JoinFilterTargetCache {
+public:
+	JoinFilterTargetCache();
+	~JoinFilterTargetCache();
+
+	bool HasTargets(LogicalAggregate &aggregate);
+	void Invalidate(const LogicalOperator &op);
+
+private:
+	unique_ptr<FilterTargetCacheState> state;
+};
 
 enum class EqualityPropagation { DISABLED, ENABLED };
 
@@ -32,7 +47,7 @@ public:
 	//! Equality propagation can return multiple equivalent columns per scan; single-column callers leave it disabled.
 	//! Only the join filter pushdown continues into secure views (cross_secure_views): the other callers act on what
 	//! they find, e.g. a target's estimated cardinality, which must not depend on a view's contents
-	static void GetPushdownFilterTargets(LogicalOperator &op, vector<JoinFilterPushdownColumn> columns,
+	static void GetPushdownFilterTargets(LogicalOperator &op, const vector<JoinFilterPushdownColumn> &columns,
 	                                     vector<PushdownFilterTarget> &targets,
 	                                     EqualityPropagation equality_propagation = EqualityPropagation::DISABLED,
 	                                     bool cross_secure_views = false);
@@ -40,15 +55,16 @@ public:
 	static bool IsFiltering(const unique_ptr<LogicalOperator> &op);
 
 private:
-	void CollectCTEFilters(LogicalOperator &op);
-	void GenerateCTEFilters(LogicalMaterializedCTE &cte);
+	class CTEFilterCollector;
+	void GenerateCTEFilters(LogicalOperator &op);
 	void GenerateJoinFilters(LogicalComparisonJoin &join);
 	static bool CanGenerateJoinFilters(const LogicalComparisonJoin &join);
-	static void GetCTEFilterTargets(LogicalOperator &op, vector<JoinFilterPushdownColumn> columns,
+	static void GetCTEFilterTargets(LogicalOperator &op, const vector<JoinFilterPushdownColumn> &columns,
 	                                reference_map_t<LogicalCTERef, vector<JoinFilterPushdownColumn>> &targets);
 
 private:
 	Optimizer &optimizer;
+	bool use_scan_statistics = false;
 	reference_map_t<LogicalComparisonJoin, vector<JoinFilterPushdownFilter>> cte_filters;
 };
 } // namespace duckdb

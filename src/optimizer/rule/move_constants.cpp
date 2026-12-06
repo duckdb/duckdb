@@ -1,7 +1,10 @@
 #include "duckdb/optimizer/rule/move_constants.hpp"
 
+#include "duckdb/common/bignum.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
+#include "duckdb/common/types/string_heap.hpp"
+#include "duckdb/common/types/uhugeint.hpp"
 #include "duckdb/common/value_operations/value_operations.hpp"
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
@@ -51,6 +54,15 @@ static bool TryOutOfRangeComparisonResult(ExpressionType comparison_type, bool &
 	}
 }
 
+// The rule computes in HUGEINT, which cannot hold a UHUGEINT constant above the HUGEINT maximum
+static bool FitsInHugeint(const Value &value) {
+	if (value.type().InternalType() != PhysicalType::UINT128) {
+		return true;
+	}
+	hugeint_t result;
+	return Uhugeint::TryCast(UhugeIntValue::Get(value), result);
+}
+
 unique_ptr<Expression> MoveConstantsRule::Apply(LogicalOperator &op, vector<reference<Expression>> &bindings,
                                                 bool &changes_made, bool is_root) {
 	auto &comparison = bindings[0].get().Cast<BoundFunctionExpression>();
@@ -65,6 +77,9 @@ unique_ptr<Expression> MoveConstantsRule::Apply(LogicalOperator &op, vector<refe
 			return nullptr;
 		}
 		return make_uniq<BoundConstantExpression>(Value(comparison.GetReturnType()));
+	}
+	if (!FitsInHugeint(inner_constant.GetValue()) || !FitsInHugeint(outer_constant.GetValue())) {
+		return nullptr;
 	}
 	const bool constant_is_left = RefersToSameObject(BoundComparisonExpression::Left(comparison), outer_constant);
 	Value new_constant;
@@ -314,6 +329,14 @@ unique_ptr<Expression> MoveUnaryMinusRule::Apply(LogicalOperator &op, vector<ref
 			return nullptr;
 		}
 		new_constant = std::move(*result_value);
+	} else if (constant_type.id() == LogicalTypeId::DECIMAL && constant_type.InternalType() == PhysicalType::VARCHAR) {
+		// wide decimal, negate the BIGNUM blob of the unscaled value
+		const auto unscaled = outer_constant.GetValue().GetValueUnsafe<bignum_t>();
+		const BignumIntermediate intermediate(unscaled);
+		StringHeap heap;
+		auto negated = bignum_t(intermediate.Negate(heap));
+		new_constant =
+		    Value::DECIMAL(negated, DecimalType::GetWidth(constant_type), DecimalType::GetScale(constant_type));
 	} else if (constant_type.id() == LogicalTypeId::DECIMAL) {
 		// negate the unscaled integer and reconstruct with the same width/scale
 		hugeint_t negated_value;

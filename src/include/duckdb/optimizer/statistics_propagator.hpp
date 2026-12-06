@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/common.hpp"
+#include "duckdb/common/column_index.hpp"
 #include "duckdb/common/enums/filter_propagate_result.hpp"
 #include "duckdb/common/table_index.hpp"
 #include "duckdb/common/types/value.hpp"
@@ -52,6 +53,7 @@ public:
 	StatisticsPropagator(Optimizer &optimizer, unique_ptr<LogicalOperator> &root,
 	                     StatisticsPropagationMode mode = StatisticsPropagationMode::FULL);
 
+	//! Propagate bottom-up, returning a subtree with resolved types (including any replacement operators).
 	unique_ptr<NodeStatistics> PropagateStatistics(unique_ptr<LogicalOperator> &node_ptr);
 	//! Propagate statistics through a standalone expression, given the statistics of the columns it references
 	unique_ptr<BaseStatistics>
@@ -80,11 +82,23 @@ public:
 	//! Statistics callback for monotone functions that return NULL for infinite arguments
 	DUCKDB_API static unique_ptr<BaseStatistics> PropagateFiniteMonotoneBounds(ClientContext &context,
 	                                                                           FunctionStatisticsInput &input);
+	//! The statistics of a column emitted by a scan, or nullptr if the scan has none for it
+	static unique_ptr<BaseStatistics> GetColumnStatistics(ClientContext &context, LogicalGet &get,
+	                                                      const ColumnIndex &column_index);
+	//! Whether the statistics prove that an expression is NULL in every row of a non-empty input
+	static bool HasNoValidValue(optional_ptr<const BaseStatistics> stats);
 	//! Compare two sets of statistics and return whether the comparison is always true or false
 	static FilterPropagateResult PropagateComparison(const BaseStatistics &left, const BaseStatistics &right,
 	                                                 ExpressionType comparison);
+	//! Update filter statistics from a TableFilter
+	static void UpdateFilterStatistics(BaseStatistics &input, const TableFilter &filter);
 
 private:
+	//! Update filter statistics from a filter with a constant
+	static void UpdateFilterStatistics(BaseStatistics &input, ExpressionType comparison_type, const Value &constant);
+	//! Update filter statistics from an ExpressionFilter expression
+	static void UpdateExpressionFilterStatistics(BaseStatistics &input, const Expression &expr);
+
 	//! Propagate statistics through an operator
 	unique_ptr<NodeStatistics> PropagateStatistics(LogicalOperator &node, unique_ptr<LogicalOperator> &node_ptr);
 
@@ -111,8 +125,12 @@ private:
 
 	//! Return statistics from a constant value
 	unique_ptr<BaseStatistics> StatisticsFromValue(const Value &input);
-	//! Update filter statistics from a filter with a constant
-	void UpdateFilterStatistics(BaseStatistics &input, ExpressionType comparison_type, const Value &constant);
+	//! The min/max of numeric statistics: the fixed-size types and the bignum_t tier of decimals
+	static bool HasNumericMinMax(const BaseStatistics &stats);
+	static Value NumericMin(const BaseStatistics &stats);
+	static Value NumericMax(const BaseStatistics &stats);
+	static void SetNumericMin(BaseStatistics &stats, const Value &val);
+	static void SetNumericMax(BaseStatistics &stats, const Value &val);
 	//! Update statistics from a filter between two stats
 	void UpdateFilterStatistics(BaseStatistics &lstats, BaseStatistics &rstats, ExpressionType comparison_type);
 	//! Update filter statistics from a generic comparison
@@ -124,7 +142,9 @@ private:
 	//! Reset additive statistics of bindings whose rows an operator can emit more than once
 	void ResetAdditiveStatistics(const vector<ColumnBinding> &bindings);
 	//! Reset additive statistics in the verification statistics of an expression tree
-	void ResetAdditiveVerificationStats(Expression &expr);
+	//! Join conditions are evaluated over candidate pairs that repeat rows and still hold NULLs: their verification
+	//! statistics carry neither additive totals nor the absence of NULLs
+	void RelaxJoinConditionVerificationStats(Expression &expr);
 	//! Determine whether a propagated condition can be pruned
 	FilterPropagateResult ClassifyFilter(Expression &condition);
 	//! Simplify conjunctions using filter truth semantics
@@ -140,10 +160,6 @@ private:
 
 	//! Run a comparison between the statistics and the table filter; returns the prune result
 	FilterPropagateResult PropagateTableFilter(ColumnBinding stats_binding, BaseStatistics &stats, TableFilter &filter);
-	//! Update filter statistics from a TableFilter
-	void UpdateFilterStatistics(BaseStatistics &input, const TableFilter &filter);
-	//! Update filter statistics from an ExpressionFilter expression
-	void UpdateExpressionFilterStatistics(BaseStatistics &input, const Expression &expr);
 
 	//! Add cardinalities together (i.e. new max is stats.max + new_stats.max): used for union
 	void AddCardinalities(unique_ptr<NodeStatistics> &stats, NodeStatistics &new_stats);
@@ -173,10 +189,12 @@ private:
 	                                                 optional_ptr<const BaseStatistics> right,
 	                                                 ComparisonContext context);
 
-	//! Try to execute aggregates using only the statistics if possible
+	//! Try to execute aggregates using only the statistics, resolving any replacement subtree before returning.
 	void TryExecuteAggregates(LogicalAggregate &op, unique_ptr<LogicalOperator> &node_ptr);
 	void ReplaceWithEmptyResult(unique_ptr<LogicalOperator> &node);
 
+	//! Whether an expression can be removed from the plan without an observable effect
+	static bool IsRemovable(const Expression &expr);
 	bool ExpressionIsConstant(Expression &expr, const Value &val);
 	bool ExpressionIsConstantOrNull(Expression &expr, const Value &val);
 

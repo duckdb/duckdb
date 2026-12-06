@@ -165,10 +165,10 @@
     },
     {
         "name": "arrow_output_version",
-        "description": "Whether strings should be produced by DuckDB in Utf8View format instead of Utf8.",
+        "description": "The Arrow format version (1.0 to 1.5) that the export to the Arrow format targets. It determines which Arrow types can be produced: 1.1 adds decimal256 (DECIMAL wider than 38 digits and UHUGEINT), 1.4 adds the view types (BLOB as BinaryView, and Utf8View / ListView when enabled), 1.5 adds 32-bit and 64-bit decimals.",
         "type": "ENUM<ArrowFormatVersion>",
         "default_scope": "global",
-        "default_value": "1.0"
+        "default_value": "1.1"
     },
     {
         "name": "asof_loop_join_threshold",
@@ -182,7 +182,13 @@
         "description": "The number of total async threads used by the system for tasks like I/O.",
         "type": "BIGINT",
         "scope": "global",
-        "custom_implementation": true
+        "custom_implementation": [
+            "set"
+        ],
+        "on_callbacks": [
+            "set"
+        ],
+        "default_function": true
     },
     {
         "name": "auto_checkpoint_skip_wal_threshold",
@@ -413,6 +419,14 @@
             "force_bitpacking_mode"
         ],
         "struct": "ForceBitpackingModeSetting"
+    },
+    {
+        "name": "debug_force_bloom_filter_replication",
+        "description": "Force join Bloom filter copies regardless of machine size or allocation locality.",
+        "type": "BOOLEAN",
+        "default_scope": "local",
+        "default_value": "false",
+        "is_debug": true
     },
     {
         "name": "debug_force_checkpoint",
@@ -1056,7 +1070,7 @@
     },
     {
         "name": "external_file_cache_request_sizing",
-        "description": "How reads of cached files are sized: AUTO lets each reader choose, GRID reads the aligned blocks of the cache block size around each read, EXACT reads exactly the requested bytes. Reads of files that are not cached are always exact.",
+        "description": "How external file reads are sized: AUTO lets each reader choose, GRID aligns cached reads to cache block boundaries, and EXACT uses reader-sized ranges. When the external file cache is disabled, EXACT also skips splitting reads at the cache block size.",
         "type": "ENUM<ExternalFileCacheRequestSizing>",
         "scope": "global",
         "default_value": "AUTO"
@@ -1143,9 +1157,12 @@
         "scope": "global",
         "struct": "HTTPProxySetting",
         "custom_implementation": [
-            "set",
-            "reset"
-        ]
+            "set"
+        ],
+        "on_callbacks": [
+            "set"
+        ],
+        "default_function": true
     },
     {
         "name": "http_proxy_password",
@@ -1199,6 +1216,13 @@
         "type": "BOOLEAN",
         "default_scope": "global",
         "default_value": "false"
+    },
+    {
+        "name": "implicit_lateral_subqueries",
+        "description": "How to handle a FROM-clause subquery that references an earlier FROM item without the LATERAL keyword. 'allow' binds it as a lateral join, 'warn' does the same but logs a deprecation warning, and 'error' throws. 'default' currently behaves as 'warn'.",
+        "type": "ENUM<ImplicitLateralSubqueries>",
+        "default_scope": "local",
+        "default_value": "DEFAULT"
     },
     {
         "name": "index_scan_max_count",
@@ -1323,6 +1347,13 @@
         "default_value": "1000000"
     },
     {
+        "name": "max_decimal_width",
+        "description": "The maximum width (number of digits) of a DECIMAL type, at least 38. Decimals wider than 38 digits are computed on BIGNUM blobs whose cost grows with the width, so the bound limits the time and memory a single value can take: a type declaration, a cast or a literal wider than the bound raises an error, and above 38 so does an arithmetic result that would need a wider DECIMAL. At 38, the setting preserves the types of the versions before wide decimals: arithmetic results stay within 38 digits, as they did there. Index keys are bound independently of the setting.",
+        "type": "UBIGINT",
+        "default_scope": "local",
+        "default_value": "1000000"
+    },
+    {
         "name": "max_execution_time",
         "description": "The maximum execution time per query in milliseconds (0 = no limit).",
         "type": "BIGINT",
@@ -1341,19 +1372,31 @@
         "description": "The maximum memory of the system (e.g. 1GB).",
         "type": "VARCHAR",
         "scope": "global",
-        "custom_implementation": true,
         "aliases": [
             "memory_limit"
-        ]
+        ],
+        "custom_implementation": [
+            "set"
+        ],
+        "on_callbacks": [
+            "set"
+        ],
+        "default_function": true
     },
     {
         "name": "max_streaming_buffer_size",
         "description": "The maximum number of bytes a streaming query result buffers (e.g. 1GB). Queued output stays under this cap, and each engine thread may hold, beyond the queue, the units it is still building or handing over from its current chunk.",
         "type": "VARCHAR",
         "scope": "local",
-        "custom_implementation": true,
         "aliases": [
             "streaming_buffer_size"
+        ],
+        "default_value": "10.0 MiB",
+        "custom_implementation": [
+            "set"
+        ],
+        "on_callbacks": [
+            "set"
         ]
     },
     {
@@ -1660,7 +1703,13 @@
         "description": "Sets the DuckDB version for which data is serialized to the DuckDB file during checkpointing. Can differ from the version of the DuckDB instance.",
         "type": "VARCHAR",
         "scope": "global",
-        "custom_implementation": true
+        "default_value": "latest",
+        "custom_implementation": [
+            "set"
+        ],
+        "on_callbacks": [
+            "set"
+        ]
     },
     {
         "name": "table_function_identifier_conversion",
@@ -1695,10 +1744,16 @@
         "description": "The number of total background threads used by the system.",
         "type": "BIGINT",
         "scope": "global",
-        "custom_implementation": true,
         "aliases": [
             "worker_threads"
-        ]
+        ],
+        "custom_implementation": [
+            "set"
+        ],
+        "on_callbacks": [
+            "set"
+        ],
+        "default_function": true
     },
     {
         "name": "tracked_metrics",
