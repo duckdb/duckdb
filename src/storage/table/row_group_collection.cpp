@@ -749,8 +749,11 @@ void RowGroupCollection::InitializeAppend(TransactionData transaction, TableAppe
 	state.row_group_start = state.start_row_group->GetRowStart();
 
 	// initialize thread-local stats so we have less lock contention when updating distinct statistics
-	state.stats = TableStatistics();
-	state.stats.InitializeEmpty(types);
+	state.stats.clear();
+	state.stats.reserve(types.size());
+	for (auto &type : types) {
+		state.stats.emplace_back(BaseStatistics::CreateEmpty(type));
+	}
 }
 
 void RowGroupCollection::InitializeAppend(TableAppendState &state) {
@@ -810,11 +813,8 @@ optional_idx RowGroupCollection::Append(DataChunk &chunk, TableAppendState &stat
 	}
 	state.current_row += row_t(total_append_count);
 
-	auto local_stats_lock = state.stats.GetLock();
-
 	for (idx_t col_idx = 0; col_idx < types.size(); col_idx++) {
-		auto &column_stats = state.stats.GetStats(*local_stats_lock, col_idx);
-		column_stats.UpdateDistinctStatistics(chunk.data[col_idx], chunk.size(), state.hashes);
+		state.stats[col_idx].UpdateDistinctStatistics(chunk.data[col_idx], chunk.size(), state.hashes);
 	}
 
 	return flushed_row_group_idx;
@@ -842,12 +842,10 @@ void RowGroupCollection::FinalizeAppend(TransactionData transaction, TableAppend
 	state.total_append_count = 0;
 	state.start_row_group = nullptr;
 
-	auto local_stats_lock = state.stats.GetLock();
 	auto global_stats_lock = stats.GetLock();
 	for (idx_t col_idx = 0; col_idx < types.size(); col_idx++) {
 		auto &global_stats = stats.GetStats(*global_stats_lock, col_idx);
-		auto &local_stats = state.stats.GetStats(*local_stats_lock, col_idx);
-		global_stats.Merge(local_stats);
+		global_stats.Merge(state.stats[col_idx]);
 	}
 
 	Verify();
