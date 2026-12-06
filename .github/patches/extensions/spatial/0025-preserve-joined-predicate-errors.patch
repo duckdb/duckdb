@@ -1,137 +1,15 @@
 diff --git a/src/spatial/operators/spatial_join_optimizer.cpp b/src/spatial/operators/spatial_join_optimizer.cpp
-index 7c54695b6a0..9f9cfcfb7da 100644
+index 7c54695b6a0..b64227a2931 100644
 --- a/src/spatial/operators/spatial_join_optimizer.cpp
 +++ b/src/spatial/operators/spatial_join_optimizer.cpp
-@@ -7,6 +7,7 @@
- #include "duckdb/planner/expression/bound_function_expression.hpp"
- #include "duckdb/planner/operator/logical_any_join.hpp"
- #include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
-+#include "duckdb/optimizer/optimizer.hpp"
- #include "duckdb/optimizer/optimizer_extension.hpp"
- #include "duckdb/optimizer/join_filter_pushdown_optimizer.hpp"
- #include "duckdb/execution/operator/join/join_filter_pushdown.hpp"
-@@ -209,6 +210,68 @@ static void SetupFilterPushdown(LogicalSpatialJoin &join) {
- 	}
- }
- 
-+static void SetupSpatialJoin(LogicalSpatialJoin &join) {
-+	const auto &predicate = join.spatial_predicate->Cast<BoundFunctionExpression>();
-+	if (predicate.Function().GetName() == "ST_DWithin") {
-+		join.has_const_distance = ST_DWithinHelper::TryGetConstDistance(predicate.BindInfo(), join.const_distance);
-+	}
-+	SetupFilterPushdown(join);
-+}
-+
-+static bool TrySwapCrossProduct(OptimizerExtensionInput &input, unique_ptr<LogicalOperator> &plan) {
-+	if (plan->type != LogicalOperatorType::LOGICAL_FILTER) {
-+		return false;
-+	}
-+	auto &filter = plan->Cast<LogicalFilter>();
-+	auto &cross = *filter.children[0];
-+	if (filter.expressions.size() != 1 || cross.type != LogicalOperatorType::LOGICAL_CROSS_PRODUCT ||
-+	    input.optimizer.OptimizerDisabled(OptimizerType::FILTER_PUSHDOWN)) {
-+		return false;
-+	}
-+	// A single spatial predicate over two scans owns the same pairs as the cross product filter.
-+	unordered_set<TableIndex> left_bindings, right_bindings;
-+	for (idx_t i = 0; i < cross.children.size(); i++) {
-+		auto &child = *cross.children[i];
-+		if (child.type != LogicalOperatorType::LOGICAL_GET || !child.children.empty()) {
-+			return false;
-+		}
-+		auto &get = child.Cast<LogicalGet>();
-+		if (get.function.stability == FunctionStability::VOLATILE || get.table_filters.HasFilters()) {
-+			return false;
-+		}
-+		(i == 0 ? left_bindings : right_bindings).insert(get.table_index);
-+	}
-+	auto &expr = filter.expressions[0];
-+	if (expr->GetExpressionType() != ExpressionType::BOUND_FUNCTION || expr->IsVolatile()) {
-+		return false;
-+	}
-+	for (auto &argument : expr->Cast<BoundFunctionExpression>().GetChildren()) {
-+		if (argument->CanThrow()) {
-+			return false;
-+		}
-+	}
-+	bool needs_flipping = false;
-+	if (!IsSpatialJoinPredicate(expr, left_bindings, right_bindings, needs_flipping)) {
-+		return false;
-+	}
-+	if (needs_flipping) {
-+		expr = GetInversePredicate(input.context, std::move(expr));
-+	}
-+	auto spatial_join = make_uniq<LogicalSpatialJoin>(JoinType::INNER);
-+	spatial_join->spatial_predicate = std::move(expr);
-+	spatial_join->children = std::move(cross.children);
-+	spatial_join->has_estimated_cardinality = filter.has_estimated_cardinality;
-+	spatial_join->estimated_cardinality = filter.estimated_cardinality;
-+	SetupSpatialJoin(*spatial_join);
-+	if (filter.HasProjectionMap()) {
-+		filter.expressions.clear();
-+		filter.children[0] = std::move(spatial_join);
-+	} else {
-+		plan = std::move(spatial_join);
-+	}
-+	return true;
-+}
-+
- static bool TrySwapComparisonJoin(OptimizerExtensionInput &input, unique_ptr<LogicalOperator> &plan) {
- 	auto &op = *plan;
- 
-@@ -217,7 +280,8 @@ static bool TrySwapComparisonJoin(OptimizerExtensionInput &input, unique_ptr<Log
+@@ -217,7 +217,8 @@ static bool TrySwapComparisonJoin(OptimizerExtensionInput &input, unique_ptr<Log
  	}
  
  	auto &filter = op.Cast<LogicalFilter>();
 -	if (filter.expressions.size() != 1) {
-+	// Evaluate a fallible WHERE only on pairs that passed the comparison join.
++	// Preserve the input pairs of a fallible WHERE predicate.
 +	if (filter.expressions.size() != 1 || filter.expressions[0]->CanThrow()) {
  		return false;
- 	}
- 
-@@ -271,16 +335,7 @@ static bool TrySwapComparisonJoin(OptimizerExtensionInput &input, unique_ptr<Log
- 	spatial_join->has_estimated_cardinality = cmp_join.has_estimated_cardinality;
- 	spatial_join->estimated_cardinality = cmp_join.estimated_cardinality;
- 
--	// If this is ST_DWithin, try to extract the constant distance value
--	const auto &pred_func = spatial_join->spatial_predicate->Cast<BoundFunctionExpression>();
--	if (pred_func.Function().GetName() == "ST_DWithin") {
--		// Try to get the constant distance value from the bind data;
--		spatial_join->has_const_distance =
--		    ST_DWithinHelper::TryGetConstDistance(pred_func.BindInfo(), spatial_join->const_distance);
--	}
--
--	// Try to set up bounding-box filter pushdown into the probe-side scan(s)
--	SetupFilterPushdown(*spatial_join);
-+	SetupSpatialJoin(*spatial_join);
- 
- 	// Also take all the conditions from the comparison join and add them as filters
- 	filter.expressions.clear();
-@@ -380,16 +435,7 @@ static void TrySwapAnyJoin(OptimizerExtensionInput &input, unique_ptr<LogicalOpe
- 	spatial_join->has_estimated_cardinality = any_join.has_estimated_cardinality;
- 	spatial_join->estimated_cardinality = any_join.estimated_cardinality;
- 
--	// If this is ST_DWithin, try to extract the constant distance value
--	const auto &pred_func = spatial_join->spatial_predicate->Cast<BoundFunctionExpression>();
--	if (pred_func.Function().GetName() == "ST_DWithin") {
--		// Try to get the constant distance value from the bind data;
--		spatial_join->has_const_distance =
--		    ST_DWithinHelper::TryGetConstDistance(pred_func.BindInfo(), spatial_join->const_distance);
--	}
--
--	// Try to set up bounding-box filter pushdown into the probe-side scan(s)
--	SetupFilterPushdown(*spatial_join);
-+	SetupSpatialJoin(*spatial_join);
- 
- 	if (spatial_join->join_type == JoinType::INNER && !extra_predicates.empty()) {
- 		// Create a filter on top of the spatial join for the extra predicates
-@@ -407,7 +453,7 @@ static void TrySwapAnyJoin(OptimizerExtensionInput &input, unique_ptr<LogicalOpe
- }
- 
- static void InsertSpatialJoin(OptimizerExtensionInput &input, unique_ptr<LogicalOperator> &plan) {
--	if (TrySwapComparisonJoin(input, plan)) {
-+	if (TrySwapCrossProduct(input, plan) || TrySwapComparisonJoin(input, plan)) {
- 		return;
  	}
  
 diff --git a/test/sql/geometry/st_predicate_filter_pushdown.test b/test/sql/geometry/st_predicate_filter_pushdown.test
@@ -176,10 +54,10 @@ index 03d307496f9..f4dcd053515 100644
 +----
 +0
 diff --git a/test/sql/join/spatial_join_extra_pred.test b/test/sql/join/spatial_join_extra_pred.test
-index b9ac2cc7b67..f4b254e9412 100644
+index b9ac2cc7b67..ed832a87f11 100644
 --- a/test/sql/join/spatial_join_extra_pred.test
 +++ b/test/sql/join/spatial_join_extra_pred.test
-@@ -18,4 +18,20 @@ FROM
+@@ -18,4 +18,26 @@ FROM
  query II
  EXPLAIN SELECT * FROM t1 p1 JOIN t1 p2 ON ST_Intersects(p1.geom, p2.geom) where ST_Area(ST_Intersection(p1.geom, p2.geom)) > 0;
  ----
@@ -202,3 +80,101 @@ index b9ac2cc7b67..f4b254e9412 100644
 +
 +statement ok
 +RESET disabled_optimizers;
++
++# A bounding-box shortcut cannot discard an error on a pair in the cross product.
++statement error
++SELECT count(*) FROM lines, points WHERE ST_Intersects(lines.g, points.g);
++----
++point array must contain 0 or >1 elements
+diff --git a/test/sql/join/spatial_join_filter_pushdown.test b/test/sql/join/spatial_join_filter_pushdown.test
+index 8aabb68f5ef..65b0f8d4003 100644
+--- a/test/sql/join/spatial_join_filter_pushdown.test
++++ b/test/sql/join/spatial_join_filter_pushdown.test
+@@ -19,13 +19,13 @@ CREATE TABLE build AS SELECT ST_MakeEnvelope(20, 20, 50, 50) AS geom;
+ 
+ # INNER: points inside [20,50]x[20,50] -> x in {20,30,40,50}, y in {20,30,40,50} = 16
+ query I
+-SELECT count(*) FROM probe, build WHERE ST_Intersects(probe.geom, build.geom);
++SELECT count(*) FROM probe JOIN build ON ST_Intersects(probe.geom, build.geom);
+ ----
+ 16
+ 
+ # INNER: filter is pushed into the probe scan
+ query II
+-EXPLAIN ANALYZE SELECT count(*) FROM probe, build WHERE ST_Intersects(probe.geom, build.geom);
++EXPLAIN ANALYZE SELECT count(*) FROM probe JOIN build ON ST_Intersects(probe.geom, build.geom);
+ ----
+ analyzed_plan	<REGEX>:.*st_intersects_extent.*
+ 
+@@ -33,7 +33,7 @@ analyzed_plan	<REGEX>:.*st_intersects_extent.*
+ # exactly), so it should only prune row groups via zonemaps and feed the deferred R-tree scan its
+ # bounds, not be evaluated per row on top of the join's own check.
+ query II
+-EXPLAIN ANALYZE SELECT count(*) FROM probe, build WHERE ST_Intersects(probe.geom, build.geom);
++EXPLAIN ANALYZE SELECT count(*) FROM probe JOIN build ON ST_Intersects(probe.geom, build.geom);
+ ----
+ analyzed_plan	<REGEX>:.*optional:.*
+ 
+@@ -76,37 +76,37 @@ analyzed_plan	<!REGEX>:.*st_intersects_extent.*
+ # ST_DWithin with constant distance: box is expanded by the distance before pruning
+ # d=10 -> 16 inside + 8 (dx=0,dy=10) + 8 (dx=10,dy=0) = 32
+ query I
+-SELECT count(*) FROM probe, build WHERE ST_DWithin(probe.geom, build.geom, 10.0);
++SELECT count(*) FROM probe JOIN build ON ST_DWithin(probe.geom, build.geom, 10.0);
+ ----
+ 32
+ 
+ # DWithin: filter is pushed into the probe scan (box expanded by the distance)
+ query II
+-EXPLAIN ANALYZE SELECT count(*) FROM probe, build WHERE ST_DWithin(probe.geom, build.geom, 10.0);
++EXPLAIN ANALYZE SELECT count(*) FROM probe JOIN build ON ST_DWithin(probe.geom, build.geom, 10.0);
+ ----
+ analyzed_plan	<REGEX>:.*st_intersects_extent.*
+ 
+ # Probe key that is not a plain column reference (ST_Centroid) -> pushdown skipped, still correct
+ query I
+-SELECT count(*) FROM probe, build WHERE ST_Intersects(ST_Centroid(probe.geom), build.geom);
++SELECT count(*) FROM probe JOIN build ON ST_Intersects(ST_Centroid(probe.geom), build.geom);
+ ----
+ 16
+ 
+ # ST_Centroid: probe key is not a plain column reference -> filter must NOT be pushed
+ query II
+-EXPLAIN ANALYZE SELECT count(*) FROM probe, build WHERE ST_Intersects(ST_Centroid(probe.geom), build.geom);
++EXPLAIN ANALYZE SELECT count(*) FROM probe JOIN build ON ST_Intersects(ST_Centroid(probe.geom), build.geom);
+ ----
+ analyzed_plan	<!REGEX>:.*st_intersects_extent.*
+ 
+ # Inverse predicate (build contains probe) -> predicate flipped, probe still filtered.
+ # ST_Contains is strict, so boundary points (x or y in {20,50}) are excluded: interior is x in {30,40}, y in {30,40} = 4
+ query I
+-SELECT count(*) FROM probe, build WHERE ST_Contains(build.geom, probe.geom);
++SELECT count(*) FROM probe JOIN build ON ST_Contains(build.geom, probe.geom);
+ ----
+ 4
+ 
+ # Inverse predicate: filter is still pushed into the probe scan after flipping
+ query II
+-EXPLAIN ANALYZE SELECT count(*) FROM probe, build WHERE ST_Contains(build.geom, probe.geom);
++EXPLAIN ANALYZE SELECT count(*) FROM probe JOIN build ON ST_Contains(build.geom, probe.geom);
+ ----
+ analyzed_plan	<REGEX>:.*st_intersects_extent.*
+diff --git a/test/sql/join/spatial_join_non_geometry_list.test b/test/sql/join/spatial_join_non_geometry_list.test
+index d23d531676a..b7d86b26828 100644
+--- a/test/sql/join/spatial_join_non_geometry_list.test
++++ b/test/sql/join/spatial_join_non_geometry_list.test
+@@ -51,11 +51,11 @@ statement ok
+ CREATE TABLE rhs AS SELECT ST_MakeEnvelope(20, 20, 50, 50) AS geom;
+ 
+ query I
+-SELECT count(*) FROM lhs, rhs WHERE ST_Intersects(lhs.geom, rhs.geom);
++SELECT count(*) FROM lhs, rhs WHERE lhs.geom && rhs.geom;
+ ----
+ 16
+ 
+ query II
+-EXPLAIN SELECT count(*) FROM lhs, rhs WHERE ST_Intersects(lhs.geom, rhs.geom);
++EXPLAIN SELECT count(*) FROM lhs, rhs WHERE lhs.geom && rhs.geom;
+ ----
+ physical_plan	<REGEX>:.*SPATIAL_JOIN.*Join Type: INNER.*
+\ No newline at end of file
