@@ -195,8 +195,6 @@ public:
 	//! Fetches the base data of a batch of row offsets, without updates
 	void FetchBaseRows(Context &context, const idx_t *offsets, const SelectionVector &sel, idx_t count, Vector &result,
 	                   idx_t result_offset);
-	void FetchBaseRows(ColumnScanState &scan_state, const idx_t *offsets, const SelectionVector &sel, idx_t count,
-	                   Vector &result, idx_t result_offset);
 	//! Fetches base values of row_ids into result, densely and in the same order, without updates
 	void FetchBaseRows(const row_t *row_ids, idx_t count, Vector &result, idx_t row_group_start);
 	//! Reads the selected rows of a scan through FetchBaseRows (debug_force_fetch_row)
@@ -284,6 +282,8 @@ protected:
 	                                           optional_idx &checked_end, ColumnData &validity_column);
 
 private:
+	void FetchBaseRows(ColumnScanState &scan_state, const idx_t *offsets, const SelectionVector &sel, idx_t count,
+	                   Vector &result, idx_t result_offset);
 	void UpdateCompressionFunction(SegmentLock &l, const CompressionFunction &function);
 
 protected:

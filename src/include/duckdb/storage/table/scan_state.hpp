@@ -165,20 +165,35 @@ enum class FetchType {
 };
 
 struct ColumnFetchState {
+public:
 	explicit ColumnFetchState(Context &context_p) : context(context_p) {
 	}
 
 	FetchType fetch_type = FetchType::TRANSACTIONAL_FETCH;
 	//! The context for this fetch
 	reference<Context> context;
+
+public:
+	//! Ensure column_scan_states has at least count entries
+	void EnsureColumnScanStates(idx_t count);
+	//! Pin the active row group, releasing cached segment pins if switching row groups
+	void SetRowGroup(SegmentNode<RowGroup> &row_group_p);
+	//! Release all cached segment pins and unpin the active row group
+	void ReleasePins();
+	//! Return the reusable scan state for the given projection column index
+	ColumnScanState &GetColumnScanState(idx_t col_idx) {
+		return column_scan_states[col_idx];
+	}
+	//! Return the currently pinned row group, if any
+	optional_ptr<const RowGroup> GetPinnedRowGroup() const {
+		return pinned_row_group.get();
+	}
+
+private:
 	//! The active row group, pinned so cached scan states stay valid across checkpoints
 	shared_ptr<RowGroup> pinned_row_group;
 	//! Reusable per-column scan states (declared after pinned_row_group so segment pins release first)
-	unsafe_vector<ColumnScanState> column_scan_states;
-
-	void EnsureColumnScanStates(idx_t count);
-	void SetRowGroup(SegmentNode<RowGroup> &row_group_p);
-	void ReleasePins();
+	vector<ColumnScanState> column_scan_states;
 };
 
 struct ScanFilter {
