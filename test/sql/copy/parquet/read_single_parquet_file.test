@@ -60,6 +60,27 @@ SELECT count(*) FROM read_single_parquet_file('{TEST_DIR}/single_rg.parquet') WH
 ----
 1
 
+# a filter on a column that is not part of the result
+query I
+SELECT max(id) FROM read_single_parquet_file('{TEST_DIR}/single_rg.parquet') WHERE s = 'value_199999'
+----
+199999
+
+query I
+SELECT s FROM read_single_parquet_file('{TEST_DIR}/single_rg.parquet') WHERE id = 12345
+----
+value_12345
+
+query I
+SELECT file_row_number FROM read_single_parquet_file('{TEST_DIR}/single_rg.parquet') WHERE id >= 199998 AND s <> 'value_199999'
+----
+199998
+
+query II
+EXPLAIN SELECT s FROM read_single_parquet_file('{TEST_DIR}/single_rg.parquet') WHERE id = 12345
+----
+physical_plan	<REGEX>:.*Read Single Parquet File.*Filters: id = 12345.*
+
 # the statistics of the file are read from its metadata
 query I
 SELECT stats(id) FROM read_single_parquet_file('{TEST_DIR}/single_rg.parquet') LIMIT 1

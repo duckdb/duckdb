@@ -1,0 +1,45 @@
+# name: test/sql/window/window_scalarized_string_agg.test
+# description: Window aggregates over single-row frames return strings that outlive the aggregate state
+# group: [window]
+
+# strings of 20 characters are not inlined
+statement ok
+CREATE TABLE strs(k INTEGER PRIMARY KEY, s VARCHAR);
+
+statement ok
+INSERT INTO strs SELECT i, lpad(i::VARCHAR, 20, '0') FROM range(100000) t(i);
+
+# ordering by a unique key with a frame of the current peer group
+query I
+SELECT count(*) FILTER (WHERE w <> s)
+FROM (SELECT s, string_agg(s, '|') OVER (ORDER BY k RANGE BETWEEN CURRENT ROW AND CURRENT ROW) AS w FROM strs);
+----
+0
+
+# partitioning by a unique key
+query I
+SELECT count(*) FILTER (WHERE w <> s)
+FROM (SELECT s, string_agg(s, '|') OVER (PARTITION BY k) AS w FROM strs);
+----
+0
+
+query I
+SELECT count(*) FILTER (WHERE w <> s)
+FROM (SELECT s, string_agg(s, '|') OVER (PARTITION BY k ORDER BY k ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) AS w
+      FROM strs);
+----
+0
+
+# a frame of the current row
+query I
+SELECT count(*) FILTER (WHERE w <> s)
+FROM (SELECT s, string_agg(s, '|') OVER (ORDER BY k ROWS BETWEEN CURRENT ROW AND CURRENT ROW) AS w FROM strs);
+----
+0
+
+query I
+SELECT count(*) FILTER (WHERE w <> s)
+FROM (SELECT s, string_agg(DISTINCT s, '|') OVER (ORDER BY k ROWS BETWEEN CURRENT ROW AND CURRENT ROW) AS w
+      FROM strs);
+----
+0

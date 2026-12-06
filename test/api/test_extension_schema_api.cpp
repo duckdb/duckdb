@@ -13,6 +13,10 @@
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/parsed_data/create_schema_info.hpp"
 #include "duckdb/parser/parser.hpp"
+#include "duckdb/parser/parsed_data/create_view_info.hpp"
+#include "duckdb/parser/query_node/select_node.hpp"
+#include "duckdb/parser/expression/case_expression.hpp"
+#include "duckdb/parser/statement/create_statement.hpp"
 #include "duckdb/parser/statement/logical_plan_statement.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/planner.hpp"
@@ -312,4 +316,58 @@ TEST_CASE("Test that Catalog::CreateSchema rejects unsupported options", "[api]"
 	auto result = conn.Query("SELECT schema_name FROM information_schema.schemata WHERE schema_name = 's1'");
 	REQUIRE_NO_FAIL(*result);
 	REQUIRE(result->RowCount() == 1);
+}
+
+TEST_CASE("Stored CASE views use the destination format at creation and after reopening", "[api][view]") {
+	for (string version : {"v2.0.0", "v2.1.0"}) {
+		auto path = TestCreatePath("case_views_" + version + ".db");
+		DeleteDatabase(path);
+		for (bool reopen : {false, true}) {
+			DuckDB db;
+			Connection con(db);
+			auto attach = "ATTACH '" + path + "' AS probe";
+			REQUIRE_NO_FAIL(con.Query(reopen ? attach : attach + " (STORAGE_VERSION '" + version + "')"));
+			for (string route : {"sql_view", "factory_view", "raw_view"}) {
+				CAPTURE(version, reopen, route);
+				auto seq = "probe." + route + "_seq";
+				if (!reopen) {
+					REQUIRE_NO_FAIL(con.Query("CREATE SEQUENCE " + seq));
+					auto sql = "CREATE VIEW probe.main." + route + " AS SELECT CASE nextval('" + seq +
+					           "') WHEN 0, 2 THEN 'hit' ELSE 'miss' END AS x";
+					if (route == "sql_view") {
+						REQUIRE_NO_FAIL(con.Query(sql));
+					} else {
+						con.context->RunFunctionInTransaction([&] {
+							auto &catalog = Catalog::GetCatalog(*con.context, "probe");
+							auto &schema = catalog.GetSchema(*con.context, "main");
+							unique_ptr<CreateViewInfo> info;
+							if (route == "factory_view") {
+								info = CreateViewInfo::FromCreateView(*con.context, schema, sql);
+								// Check the factory's preparation independently of the catalog installation below.
+								auto &select = info->query->node->Cast<SelectNode>();
+								REQUIRE(bool(select.select_list[0]->Cast<CaseExpression>().CaseOperand()) ==
+								        (version == "v2.1.0"));
+							} else {
+								Parser parser(*con.context);
+								parser.ParseQuery(sql);
+								info = unique_ptr_cast<CreateInfo, CreateViewInfo>(
+								    std::move(parser.statements[0]->Cast<CreateStatement>().info));
+							}
+							MetaTransaction::Get(*con.context)
+							    .ModifyDatabase(*con.context, catalog.GetAttached(),
+							                    DatabaseModificationType::CREATE_CATALOG_ENTRY);
+							catalog.CreateView(*con.context, *info);
+						});
+					}
+				}
+				auto value = con.Query("SELECT x FROM probe." + route);
+				bool legacy = version == "v2.0.0";
+				REQUIRE(CHECK_COLUMN(value, 0, {Value(legacy != reopen ? "hit" : "miss")}));
+				auto count = con.Query("SELECT currval('" + seq + "')");
+				REQUIRE(CHECK_COLUMN(count, 0, {Value::BIGINT((legacy ? 2 : 1) * (reopen ? 2 : 1))}));
+			}
+			REQUIRE_NO_FAIL(con.Query("CHECKPOINT probe"));
+		}
+		DeleteDatabase(path);
+	}
 }
