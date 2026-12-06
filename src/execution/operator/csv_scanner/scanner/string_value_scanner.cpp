@@ -1461,6 +1461,16 @@ void StringValueScanner::ProcessOverBufferValue() {
 
 	string over_buffer_string;
 	auto previous_buffer = previous_buffer_handle->Ptr();
+	if (state_machine->dialect_options.state_machine_options.new_line == NewLineIdentifier::CARRY_ON &&
+	    result.cur_col_id == 0 && result.last_position.buffer_pos >= 2 &&
+	    result.last_position.buffer_pos <= previous_buffer_handle->actual_size &&
+	    previous_buffer[result.last_position.buffer_pos - 2] == '\r' &&
+	    previous_buffer[result.last_position.buffer_pos - 1] ==
+	        state_machine->dialect_options.state_machine_options.quote.GetValue()) {
+		// The start of a line is set two bytes behind a carriage return. If a quote followed it instead of a line
+		// feed, the value starts at that quote
+		result.last_position.buffer_pos--;
+	}
 	idx_t j = 0;
 	result.quoted = false;
 	for (idx_t i = result.last_position.buffer_pos; i < previous_buffer_handle->actual_size; i++) {
@@ -1573,10 +1583,17 @@ void StringValueScanner::ProcessOverBufferValue() {
 		// the file ended inside a quoted value: record that before the value itself is added
 		result.current_errors.Insert(UNTERMINATED_QUOTES, result.cur_col_id, result.chunk_col_id, result.last_position);
 	}
+	// With a single column, a record separator read right after a state reset is an empty line only when it does not
+	// end an open row or comment
+	const bool single_column_empty_line = states.EmptyLine() && state_machine->dialect_options.num_cols == 1;
+	const bool empty_line = single_column_empty_line && result.cur_col_id == 0 && !result.comment;
 	bool skip_value = false;
 	if (result.projecting_columns) {
 		if (result.cur_col_id < result.number_of_columns && !result.projected_columns[result.cur_col_id]) {
-			result.cur_col_id++;
+			// only count a skipped column if we would have added a value, the text of a comment is not a value
+			if (single_column_empty_line || (!states.IsNotSet() && (!result.comment || !over_buffer_string.empty()))) {
+				result.cur_col_id++;
+			}
 			skip_value = true;
 		}
 	}
@@ -1662,8 +1679,10 @@ void StringValueScanner::ProcessOverBufferValue() {
 				}
 			}
 		}
-		if (states.EmptyLine() && state_machine->dialect_options.num_cols == 1) {
-			result.EmptyLine(result, iterator.pos.buffer_pos);
+		if (single_column_empty_line) {
+			if (empty_line) {
+				result.EmptyLine(result, iterator.pos.buffer_pos);
+			}
 		} else if (!states.IsNotSet() && (!result.comment || !value.Empty())) {
 			idx_t value_size = value.GetSize();
 			if (!removed_extra_delimiter_bytes) {
@@ -1675,16 +1694,14 @@ void StringValueScanner::ProcessOverBufferValue() {
 			}
 			result.AddValueToVector(value.GetData(), value_size, true);
 		}
-	} else {
-		if (states.EmptyLine() && state_machine->dialect_options.num_cols == 1) {
-			result.EmptyLine(result, iterator.pos.buffer_pos);
-		}
+	} else if (empty_line) {
+		result.EmptyLine(result, iterator.pos.buffer_pos);
 	}
 
 	if (states.NewRow() && !states.IsNotSet()) {
 		if (result.IsCommentSet(result)) {
 			result.UnsetComment(result, iterator.pos.buffer_pos);
-		} else {
+		} else if (!empty_line) {
 			result.AddRowInternal();
 		}
 		lines_read++;
@@ -1764,6 +1781,14 @@ StringValueScanner::MoveBufferResult StringValueScanner::TryMoveToNextBuffer() {
 		result.current_line_position.begin = result.current_line_position.end;
 		result.current_line_position.end = current_line_start;
 		result.InvalidState(result);
+		if (!iterator.IsBoundarySet()) {
+			// without a boundary there is no FinishBoundaryScan to handle the error of this row
+			const auto chunk_col_id_before = result.chunk_col_id;
+			if (result.current_errors.HandleErrors(result)) {
+				result.InvalidateUnwrittenColumns(chunk_col_id_before);
+				result.number_of_rows++;
+			}
+		}
 	} else {
 		if (result.IsCommentSet(result)) {
 			result.UnsetComment(result, iterator.pos.buffer_pos);

@@ -7,7 +7,6 @@
 #include "duckdb/execution/index/art/base_node.hpp"
 #include "duckdb/execution/index/art/iterator.hpp"
 #include "duckdb/execution/index/art/node.hpp"
-#include "duckdb/execution/index/art/prefix.hpp"
 #include "duckdb/execution/index/art/prefix_handle.hpp"
 #include "duckdb/execution/index/art/art_operator.hpp"
 
@@ -47,7 +46,7 @@ void Leaf::MergeInlined(ArenaAllocator &arena, ART &art, NodePtr &left_ptr, Node
 	auto right_byte = right_key.data[pos];
 
 	NodePtr merged_root_ptr;
-	if (pos == Prefix::ROW_ID_COUNT) {
+	if (pos == PrefixHandle::ROW_ID_COUNT) {
 		// The row IDs differ on the last byte.
 		Node7Leaf::New(art, merged_root_ptr);
 		Node7Leaf::InsertByte(art, merged_root_ptr, left_byte);
@@ -100,7 +99,10 @@ void Leaf::TransformToNested(ART &art, NodePtr &node_ptr) {
 		current_ptr = leaf.next_leaf_ptr;
 	}
 
-	root_ptr.SetGateStatus(GateStatus::GATE_SET);
+	// v1.1 could write deprecated leaves with a single row ID, which become an inlined leaf without a gate.
+	if (root_ptr.GetType() != NType::LEAF_INLINED) {
+		root_ptr.SetGateStatus(GateStatus::GATE_SET);
+	}
 	DeprecatedFree(art, node_ptr);
 	node_ptr = root_ptr;
 }
@@ -110,6 +112,11 @@ void Leaf::TransformToDeprecated(ART &art, NodePtr &node_ptr) {
 
 	// Early-out, if we never transformed this leaf.
 	if (node_ptr.GetGateStatus() == GateStatus::GATE_NOT_SET) {
+		return;
+	}
+	// An inlined leaf with a v1.1 gate: clear the gate.
+	if (!node_ptr.IsGate(art)) {
+		node_ptr.SetGateStatus(GateStatus::GATE_NOT_SET);
 		return;
 	}
 
@@ -206,16 +213,16 @@ string Leaf::DeprecatedToString(ART &art, const NodePtr &node_ptr, const ToStrin
 		return str;
 	}
 
-	reference<const NodePtr> leaf_ptr_ref(node_ptr);
-
-	while (leaf_ptr_ref.get().HasMetadata()) {
-		auto &leaf = NodePtr::Ref<const Leaf>(art, leaf_ptr_ref, LEAF);
+	NodePtr current_ptr = node_ptr;
+	while (current_ptr.HasMetadata()) {
+		ConstNodeHandle handle(art, current_ptr);
+		auto &leaf = handle.Get<Leaf>();
 		str += options.tree_prefix + "Leaf [count: " + to_string(leaf.count) + ", row IDs: ";
 		for (uint8_t i = 0; i < leaf.count; i++) {
 			str += to_string(leaf.row_ids[i]) + "-";
 		}
 		str += "]\n";
-		leaf_ptr_ref = leaf.next_leaf_ptr;
+		current_ptr = leaf.next_leaf_ptr;
 	}
 
 	return str;

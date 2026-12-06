@@ -98,10 +98,12 @@ public:
 	static const DateSpecial NINF;  // NOLINT
 	static const DateSpecial EPOCH; // NOLINT
 
-	static const string_t MONTH_NAMES[12];
-	static const string_t MONTH_NAMES_ABBREVIATED[12];
-	static const string_t DAY_NAMES[7];
-	static const string_t DAY_NAMES_ABBREVIATED[7];
+	//! The 12 month names, January first
+	DUCKDB_API static const string_t *MonthNames();
+	DUCKDB_API static const string_t *MonthNamesAbbreviated();
+	//! The 7 day names, Sunday first
+	DUCKDB_API static const string_t *DayNames();
+	DUCKDB_API static const string_t *DayNamesAbbreviated();
 	static const int32_t NORMAL_DAYS[13];
 	static const int32_t CUMULATIVE_DAYS[13];
 	static const int32_t LEAP_DAYS[13];
@@ -110,7 +112,9 @@ public:
 	static const int8_t MONTH_PER_DAY_OF_YEAR[365];
 	static const int8_t LEAP_MONTH_PER_DAY_OF_YEAR[366];
 
-	// min date is 5877642-06-25 (BC) (-2^31+2)
+	// min well-behaved date is 5877642-06-25 (BC) (-2^31+2): the day below it, 5877642-06-24 (BC), is the
+	// -infinity sentinel (-2^31+1), and the smallest representable date is 5877642-06-23 (BC) (-2^31),
+	// which sorts below -infinity
 	constexpr static const int32_t DATE_MIN_YEAR = -5877641;
 	constexpr static const int32_t DATE_MIN_MONTH = 6;
 	constexpr static const int32_t DATE_MIN_DAY = 25;

@@ -152,7 +152,7 @@ struct CSVReaderOptions {
 	//! If this reader is a multifile reader
 	bool multi_file_reader = false;
 
-	void SetCompression(const string &compression);
+	void SetCompression(Context &context, const string &compression);
 
 	bool GetHeader() const;
 	void SetHeader(bool has_header);

@@ -20,6 +20,7 @@
 namespace duckdb {
 class TableCatalogEntry;
 class DynamicTableFilterSet;
+class NodeStatistics;
 struct LogicalPlanSQLExportField;
 
 //! LogicalGet represents a scan operation from a data source
@@ -92,6 +93,7 @@ public:
 
 	const LogicalType &GetColumnType(const ColumnIndex &column_index) const;
 	const Identifier &GetColumnName(const ColumnIndex &column_index) const;
+	Identifier GetColumnAlias(const ColumnIndex &column_index) const;
 
 public:
 	void SetColumnIds(vector<ColumnIndex> &&column_ids);
@@ -104,6 +106,8 @@ public:
 	idx_t EstimateCardinality(ClientContext &context) override;
 	//! Estimate cardinality from the source without using this operator's cached estimate.
 	idx_t EstimateSourceCardinality(ClientContext &context);
+	//! Capture the source point and bound with one callback, before consuming bind data.
+	NodeStatistics EstimateSourceStatistics(ClientContext &context);
 	bool TryGetStorageIndex(const ColumnIndex &column_index, StorageIndex &out_index) const;
 	void SetScanOrder(unique_ptr<RowGroupOrderOptions> options);
 	void SetPartitionsToScan(vector<idx_t> partition_indices);

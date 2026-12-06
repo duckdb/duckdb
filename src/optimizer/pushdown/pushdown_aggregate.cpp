@@ -1,4 +1,5 @@
 #include "duckdb/optimizer/filter_pushdown.hpp"
+#include "duckdb/optimizer/aggregate_filter_extractor.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
@@ -9,15 +10,16 @@ namespace duckdb {
 
 using Filter = FilterPushdown::Filter;
 
-static bool IsVolatile(LogicalAggregate &aggr, const Expression &expr) {
-	bool is_volatile = false;
+static bool CanInlineGroupBindings(LogicalAggregate &aggr, const Expression &expr) {
+	bool can_inline = true;
 	ExpressionIterator::VisitExpression<BoundColumnRefExpression>(expr, [&](const BoundColumnRefExpression &colref) {
 		D_ASSERT(colref.Depth() == 0);
-		if (aggr.GetExpression(colref.Binding()).IsVolatile()) {
-			is_volatile = true;
+		auto &group_expr = aggr.GetExpression(colref.Binding());
+		if (group_expr.IsVolatile() || group_expr.CanThrow()) {
+			can_inline = false;
 		}
 	});
-	return is_volatile;
+	return can_inline;
 }
 
 static unique_ptr<Expression> ReplaceGroupBindings(LogicalAggregate &aggr, unique_ptr<Expression> root_expr) {
@@ -41,7 +43,18 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownAggregate(unique_ptr<Logical
 
 	// pushdown into AGGREGATE and GROUP BY
 	// we cannot push expressions that refer to the aggregate
-	FilterPushdown child_pushdown(optimizer, projection_mode);
+	auto child_pushdown = CreateChildPushdown();
+	vector<idx_t> aggregate_indices;
+	for (idx_t i = 0; i < aggr.expressions.size(); i++) {
+		aggregate_indices.push_back(i);
+	}
+	AggregateFilterExtractor filter_extractor(optimizer, aggr);
+	auto aggregate_filter = filter_extractor.Extract(aggregate_indices);
+	if (aggregate_filter && child_pushdown.AddFilter(std::move(aggregate_filter)) == FilterResult::UNSATISFIABLE) {
+		// An empty input still produces the scalar aggregate's one output row.
+		op->children[0] = make_uniq<LogicalEmptyResult>(std::move(op->children[0]));
+		return PushFinalFilters(std::move(op));
+	}
 	for (idx_t i = 0; i < filters.size(); i++) {
 		auto &f = *filters[i];
 		if (f.bindings.find(aggr.aggregate_index) != f.bindings.end()) {
@@ -82,8 +95,8 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownAggregate(unique_ptr<Logical
 		if (!can_pushdown_filter) {
 			continue;
 		}
-		if (f.filter->IsVolatile() || IsVolatile(aggr, *f.filter)) {
-			// a volatile filter is evaluated once per group, not once per input row
+		if (f.filter->IsVolatile() || !CanInlineGroupBindings(aggr, *f.filter)) {
+			// Keep volatile evaluation counts and the rows seen by throwing group expressions unchanged.
 			continue;
 		}
 		// no aggregate! we can push this down

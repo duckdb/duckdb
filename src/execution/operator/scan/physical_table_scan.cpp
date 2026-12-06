@@ -44,7 +44,6 @@ public:
 			auto filters = table_filters ? *table_filters : GetTableFilters(op);
 			TableFunctionInitInput input(op.bind_data.get(), op.column_ids, op.projection_ids, filters,
 			                             op.extra_info.sample_options, &op);
-			input.read_ahead_row_limit = op.read_ahead_row_limit;
 
 			global_state = op.function.init_global(context, input);
 			if (global_state) {
@@ -89,6 +88,7 @@ public:
 		if (op.function.init_local) {
 			TableFunctionInitInput input(op.bind_data.get(), op.column_ids, op.projection_ids,
 			                             gstate.GetTableFilters(op), op.extra_info.sample_options, &op);
+			input.read_ahead_row_limit = op.read_ahead_row_limit;
 			if (context.pipeline && context.pipeline->GetSource().get() == &op && context.pipeline->GetSink()) {
 				input.execution_order = context.pipeline->GetExecutionOrder();
 				input.max_threads = context.pipeline->GetMaxThreads();
@@ -199,15 +199,7 @@ SourceResultType PhysicalTableScan::GetDataInternal(ExecutionContext &context, D
 				// the function parked
 				return SourceResultType::BLOCKED;
 			}
-			if (input.interrupt_state.CanCallback()) {
-				annotated_lock_guard<annotated_mutex> guard(g_state.lock);
-				if (g_state.CanBlock()) {
-					data.async_result.ScheduleTasks(input.interrupt_state, context.pipeline->executor);
-					return SourceResultType::BLOCKED;
-				}
-			}
-			data.async_result.ExecuteTasksSynchronously(context.client);
-			return SourceResultType::HAVE_MORE_OUTPUT;
+			return data.async_result.ScheduleOrExecute(context, input, g_state);
 		}
 		return AsyncResult::GetSourceResultType(output_async_result, chunk.size());
 	}
@@ -313,7 +305,7 @@ void AddProjectionNames(const ColumnIndex &index, const string &name, const Logi
 string PhysicalTableScan::GetFilterInfo(const TableFilterSet &filter_set) const {
 	string filters_info;
 	bool first_item = true;
-	for (auto &f : filter_set) {
+	for (auto &f : filter_set.ColumnFilters()) {
 		auto filter_idx = f.GetIndex();
 		auto &filter = f.Filter().Cast<ExpressionFilter>();
 		if (filter_idx < column_ids.size()) {

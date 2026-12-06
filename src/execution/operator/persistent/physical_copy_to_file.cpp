@@ -1,7 +1,7 @@
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/execution/operator/persistent/physical_copy_to_file.hpp"
 
-#include "duckdb/common/file_opener.hpp"
+#include "duckdb/execution/chunk_hasher.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/path.hpp"
 #include "duckdb/common/optional.hpp"
@@ -2586,6 +2586,7 @@ public:
 	unique_ptr<IntegerPartitionedTupleData> partitions;
 	PartitionedTupleDataAppendState append_state;
 	//! The key hashes feeding the partition count estimate
+	unique_ptr<ChunkHasher> key_hasher;
 	DataChunk hashes;
 	optional_ptr<ParallelHyperLogLogLocalState> hll;
 };
@@ -2827,6 +2828,8 @@ IntegerPartitionInput::GetLocalState(ExecutionContext &context, PartitionedCopyI
 	auto result = make_uniq<IntegerPartitionInputLocalState>();
 	result->partitions = CreatePartitions(context.client);
 	result->partitions->InitializeAppendState(result->append_state);
+	result->key_hasher =
+	    make_uniq<ChunkHasher>(context.client, partitioned_copy.op.expected_types, vector<idx_t> {key_col});
 	result->hashes.Initialize(Allocator::Get(context.client), {LogicalType::HASH});
 	result->hll = hll;
 	return std::move(result);
@@ -2840,7 +2843,7 @@ void IntegerPartitionInput::Sink(ExecutionContext &context, DataChunk &chunk, Pa
 	// the flush heuristic estimates the number of partitions from key hashes
 	auto &hashes = lstate.hashes;
 	hashes.Reset();
-	VectorOperations::Hash(chunk.data[key_col], hashes.data[0], chunk.size());
+	lstate.key_hasher->Hash(chunk, hashes.data[0]);
 	hashes.CheckCardinality(chunk.size());
 	lstate.hll->Update(hashes.data[0]);
 }
@@ -4528,7 +4531,7 @@ void PhysicalCopyToFile::PrepareOutputDirectory(ClientContext &context, const st
                                                 CopyOverwriteMode overwrite_mode,
                                                 CopyOutputLifecycle &output_lifecycle) {
 	auto &fs = FileSystem::GetFileSystem(context);
-	if (!fs.IsRemoteFile(directory)) {
+	if (!FileSystem::IsRemoteFile(directory)) {
 		if (fs.FileExists(directory)) {
 			if (overwrite_mode == CopyOverwriteMode::COPY_OVERWRITE) {
 				fs.RemoveFile(directory);
@@ -5032,7 +5035,15 @@ SinkResultType PhysicalCopyToFile::Sink(ExecutionContext &context, DataChunk &ch
 	idx_t offset = 0;
 	while (offset < chunk.size()) {
 		if (!lstate.batch) {
-			lstate.batch = make_uniq<ColumnDataCollection>(context.client, expected_types);
+			if (!parallel && !per_thread_output) {
+				// a sequential copy sinks its pipelines (e.g. the children of a UNION ALL) one after another:
+				// continue the leftover of the previous pipeline, so that its rows are written before this one's
+				annotated_lock_guard<annotated_mutex> guard(gstate.last_batch_lock);
+				lstate.batch = std::move(gstate.last_batch);
+			}
+			if (!lstate.batch) {
+				lstate.batch = make_uniq<ColumnDataCollection>(context.client, expected_types);
+			}
 			lstate.batch->InitializeAppend(lstate.batch_append_state);
 		}
 		auto &slice = lstate.batch_slicer->Slice(chunk, offset, *lstate.batch);

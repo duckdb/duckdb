@@ -131,6 +131,10 @@ typedef bool (*table_function_supports_read_ahead_t)(optional_ptr<const Function
 typedef AsyncResult (*table_function_schedule_io_t)(ClientContext &context, TableFunctionInput &input);
 //! Returns the prepared batch's row count when known without further I/O.
 typedef optional_idx (*table_function_batch_row_count_t)(TableFunctionInput &input);
+//! Resolve placement in BlockAllocator's fallback shard domain after scheduled reads complete, before decoding.
+//! Runs on a producer or I/O worker without the multi-file lock, possibly concurrently for different local states.
+//! Inspect retained buffers without performing I/O or mutating shared reader state.
+typedef optional_idx (*table_function_get_scan_affinity_t)(TableFunctionInput &input);
 //! Called on the read-ahead pool once the scan of this function has been initialized, before any batch is claimed.
 //! Lets the function pre-open the resources its scan needs, so that claiming a batch does no I/O
 typedef void (*table_function_prepare_read_ahead_t)(ClientContext &context, TableFunctionInput &input);
@@ -201,6 +205,7 @@ struct TableFunctionMultiFileSettings {
 	table_function_supports_read_ahead_t supports_read_ahead = nullptr;
 	table_function_schedule_io_t schedule_io = nullptr;
 	table_function_batch_row_count_t batch_row_count = nullptr;
+	table_function_get_scan_affinity_t get_scan_affinity = nullptr;
 	table_function_prepare_read_ahead_t prepare_read_ahead = nullptr;
 	table_function_combine_schema_t combine_schema = nullptr;
 	table_function_get_file_columns_t get_file_columns = nullptr;
@@ -214,6 +219,8 @@ struct TableFunctionMultiFileSettings {
 	bool supports_cast_map = false;
 	//! Whether the function counts the bytes it scans, reported as operator.bytes_scanned of the scan
 	bool reports_bytes_scanned = false;
+	//! Whether the function only produces the rows that TableFunctionFileInitInput::deletion_filter selects
+	bool supports_deletion_filter = false;
 };
 
 //! The function info of a multi-file wrapper - holds the single-file function that is wrapped
@@ -256,6 +263,7 @@ public:
 public:
 	string GetReaderType() const override;
 	bool UseCastMap() const override;
+	bool SupportsDeletionFilter() const override;
 	shared_ptr<BaseUnionData> GetUnionData(idx_t file_idx) override;
 	unique_ptr<BaseStatistics> GetStatistics(ClientContext &context, const Identifier &name) override;
 	unique_ptr<BaseStatistics> GetVirtualColumnStatistics(ClientContext &context, column_t virtual_column_id) override;
@@ -270,6 +278,7 @@ public:
 	optional_idx GetReadAheadRowCount(const LocalTableFunctionState &lstate) const override;
 	AsyncResult ScheduleIO(ClientContext &context, GlobalTableFunctionState &gstate,
 	                       LocalTableFunctionState &lstate) override;
+	optional_idx GetScanAffinity(LocalTableFunctionState &lstate) override;
 	AsyncResult Scan(ClientContext &context, GlobalTableFunctionState &gstate, LocalTableFunctionState &lstate,
 	                 DataChunk &chunk) override;
 	double GetProgressInFile(ClientContext &context) override;
@@ -430,7 +439,7 @@ public:
 	                                                         GlobalTableFunctionState &global_state) override;
 	void FinishReading(ClientContext &context, GlobalTableFunctionState &global_state,
 	                   LocalTableFunctionState &local_state) override;
-	bool SupportsReadAhead(const MultiFileBindData &bind_data) const override;
+	MultiFileReadAhead GetReadAheadType(const MultiFileBindData &bind_data) const override;
 	shared_ptr<BaseFileReader> CreateReader(ClientContext &context, GlobalTableFunctionState &gstate,
 	                                        BaseUnionData &union_data, const MultiFileBindData &bind_data) override;
 	shared_ptr<BaseFileReader> CreateReader(ClientContext &context, GlobalTableFunctionState &gstate,

@@ -17,7 +17,7 @@
 
 namespace duckdb {
 
-enum class JoinOrderOperatorType : uint8_t { INNER, LEFT, SEMI, ANTI, CROSS_PRODUCT };
+enum class JoinOrderOperatorType : uint8_t { INNER, LEFT, SEMI, ANTI, MARK, CROSS_PRODUCT };
 
 struct JoinOrderConflictRule {
 	JoinOrderConflictRule(JoinRelationSet &trigger_p, JoinRelationSet &requirement_p)
@@ -58,6 +58,8 @@ struct JoinOrderOperator {
 	vector<reference<JoinOrderOperator>> right_operators;
 	//! Complete semantic conditions owned by this operator occurrence.
 	vector<JoinCondition> conditions;
+	TableIndex mark_index;
+	vector<LogicalType> mark_types;
 	//! Predicate copies used only for cardinality estimation and query-graph connectivity.
 	vector<idx_t> costing_predicate_indices;
 	//! LEFT ON residuals not covered by a costing predicate or an equivalent equality key.
@@ -65,6 +67,8 @@ struct JoinOrderOperator {
 	//! Whether this occurrence must apply its complete conditions together.
 	//! Independent predicates must satisfy each filtering dependency or lie outside its subtree.
 	bool must_apply_as_operator = false;
+	//! Captured from the original inputs before conditions move to the reconstructed plan.
+	bool right_matches_at_most_one = false;
 };
 
 class JoinOrderConflictDetector {

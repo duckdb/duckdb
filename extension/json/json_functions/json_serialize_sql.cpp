@@ -1,6 +1,7 @@
 #include "duckdb/main/context.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/planner/legacy_case.hpp"
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/parser/parsed_data/create_pragma_function_info.hpp"
@@ -107,7 +108,15 @@ static void JsonSerializeFunction(DataChunk &args, ExpressionState &state, Vecto
 				auto &select = statement->Cast<SelectStatement>();
 
 				auto options = make_uniq<SerializationOptions>();
-				options->storage_compatibility = state.GetContext().GetDatabase().config.options.storage_compatibility;
+				auto &compatibility = state.GetContext().GetDatabase().config.options.storage_compatibility;
+				options->storage_compatibility =
+				    compatibility.manually_set ? compatibility : StorageCompatibility::Latest();
+				if (options->storage_compatibility.Compare(StorageVersion::V2_0_0) &&
+				    !options->storage_compatibility.Compare(StorageVersion::V2_1_0)) {
+					// v2.0 readers ignore the additive LATERAL field but need the searched CASE representation.
+					LegacyCase::Normalize(*select.node);
+					options->storage_compatibility.storage_version = StorageVersion::V2_1_0;
+				}
 				auto json = JsonSerializer::Serialize(select, doc, info.skip_if_null, info.skip_if_empty,
 				                                      info.skip_if_default, *options);
 
@@ -129,6 +138,9 @@ static void JsonSerializeFunction(DataChunk &args, ExpressionState &state, Vecto
 
 		} catch (std::exception &ex) {
 			ErrorData error(ex);
+			if (error.Type() == ExceptionType::OUT_OF_MEMORY) {
+				throw;
+			}
 			yyjson_mut_obj_add_true(doc, result_obj, "error");
 			yyjson_mut_obj_add_strcpy(doc, result_obj, "error_type",
 			                          StringUtil::Lower(Exception::ExceptionTypeToString(error.Type())).c_str());
@@ -154,6 +166,8 @@ ScalarFunctionSet JSONFunctions::GetSerializeSqlFunction() {
 	ScalarFunction func({}, LogicalType::JSON(), JsonSerializeFunction, JsonSerializeBind, nullptr,
 	                    JSONFunctionLocalState::Init);
 	func.GetProperties().SetRequiresExpressionNames(true);
+	// the statement is parsed with the parser options of the session
+	func.SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY);
 
 	func.GetSignature()
 	    .AddParameter("sql", LogicalType::VARCHAR)

@@ -5,9 +5,28 @@
   "inherit_skip_tests": "test/configs/stats_dependent_tests.json",
   "skip_tests": [
     {
+      "reason": "Checks scan filters and join plans produced by constant propagation.",
+      "paths": [
+        "test/optimizer/pushdown/pushdown_constant_row_plan.test"
+      ]
+    },
+    {
+      "reason": "Relies on the optimizer folding a BETWEEN on a constant NULL input before its bounds overflow.",
+      "paths": [
+        "test/optimizer/between_null_input.test"
+      ]
+    },
+    {
+      "reason": "Checks scan filter placement after repeated optimizer pushdown.",
+      "paths": [
+        "test/optimizer/filter_pushdown/existing_scan_filters.test"
+      ]
+    },
+    {
       "reason": "Checks MARK conversion plan shapes and its optimizer gate.",
       "paths": [
         "test/optimizer/mark_join_simplifier.test",
+        "test/optimizer/mark_join_order_plan.test",
         "test/optimizer/mark_predicates.test",
         "test/optimizer/mark_join_scalar_subquery.test",
         "test/optimizer/joins/filtering_join_predicate_ownership.test"
@@ -28,6 +47,13 @@
       ]
     },
     {
+      "reason": "Checks input-filter extraction and placement for ungrouped aggregates.",
+      "paths": [
+        "test/sql/aggregate/distinct/rewrite/distinct_ungrouped_filter_plan.test",
+        "test/sql/optimizer/aggregate_filter_pushdown_plan.test"
+      ]
+    },
+    {
       "reason": "Rejecting corrupt Parquet geometry statistics requires optimizer statistics propagation.",
       "paths": [
         "test/parquet/corrupt/geometry_add_wkb_type_oob.test"
@@ -37,7 +63,8 @@
       "reason": "Counts the evaluations of volatile filters that only the optimizer pushes down or keeps above.",
       "paths": [
         "test/optimizer/join_to_semi_join_volatile.test",
-        "test/optimizer/pushdown/volatile_filter_aggregate_distinct.test"
+        "test/optimizer/pushdown/volatile_filter_aggregate_distinct.test",
+        "test/optimizer/pushdown/guaranteed_join_filters_volatile.test"
       ]
     },
     {
@@ -107,12 +134,14 @@
         "test/sql/copy/parquet/page_index/page_index_cache.test",
         "test/sql/copy/parquet/page_index/page_index_cache_disabled.test",
         "test/sql/copy/parquet/page_index/page_index_cache_budget.test",
+        "test/sql/copy/parquet/page_index/page_index_expression_filter.test",
         "test/parquet/utf8_validation_page_index.test",
         "test/sql/copy/parquet/parquet_virtual_file_row_group_number.test",
         "test/sql/copy/parquet/parquet_nan_setting.test",
         "test/sql/storage/prefetch/async_native_scan_read_ahead_pruning.test",
         "test/sql/optimizer/test_rowid_vector_pruning.test",
-        "test/sql/optimizer/test_rowid_vector_pruning_prefetch.test"
+        "test/sql/optimizer/test_rowid_vector_pruning_prefetch.test",
+        "test/sql/storage/read_duckdb/read_duckdb_schema_filter_pushdown.test"
       ]
     },
     {
@@ -176,7 +205,8 @@
         "test/sql/limit/test_limit0.test",
         "test/sql/optimizer/plan/test_filter_pushdown_large.test",
         "test/optimizer/joins/denominator_cardinality_estimation.test",
-        "test/sql/update/update_unordered_row_ids.test"
+        "test/sql/update/update_unordered_row_ids.test",
+        "test/optimizer/joins/unnest_list_aggregate_estimate.test"
       ]
     },
     {
@@ -277,6 +307,15 @@
         "test/sql/sql_export/cte_result_matrices.test",
         "test/sql/sql_export/plan_reconstruction_coverage.test",
         "test/sql/sql_export/recursive_payload_results.test"
+      ]
+    },
+    {
+      "reason": "Checks the plans of the top-key filter, and the groups that a LIMIT without ORDER BY returns through it.",
+      "paths": [
+        "test/optimizer/group_by_top_key.test",
+        "test/optimizer/group_by_top_key_guards.test",
+        "test/optimizer/group_by_top_key_limit.test",
+        "test/optimizer/group_by_top_key_limit_guards.test"
       ]
     },
     {

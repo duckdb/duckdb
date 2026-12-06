@@ -14,6 +14,7 @@
 #include "duckdb/main/settings.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/main/config.hpp"
+#include "duckdb/main/database.hpp"
 
 namespace duckdb {
 
@@ -55,6 +56,15 @@ void GeoColumnData::InitializeScan(ColumnScanState &state) {
 void GeoColumnData::InitializeScanWithOffset(ColumnScanState &state, idx_t row_idx) {
 	InitializeChildScanStates(state);
 	return base_column->InitializeScanWithOffset(state, row_idx);
+}
+
+FilterPropagateResult GeoColumnData::CheckZonemap(ColumnScanState &state, const ScanFilter &filter,
+                                                  optional_idx &checked_end) {
+	// Only the outer validity of an encoded geometry describes the logical rows.
+	if (storage_type != GeometryStorageType::WKB && !IsDirectNullCheckFilter(filter.filter)) {
+		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+	}
+	return base_column->CheckZonemap(state, filter, checked_end);
 }
 
 idx_t GeoColumnData::Scan(TransactionData transaction, idx_t vector_index, ColumnScanState &state, Vector &result,
@@ -383,7 +393,7 @@ unique_ptr<ColumnCheckpointState> GeoColumnData::Checkpoint(const RowGroup &row_
 
 		// Setup scan from the old column
 		DataChunk scan_chunk;
-		ColumnScanState scan_state(nullptr);
+		ColumnScanState scan_state(nullptr, GetDatabase().GetContext());
 		scan_chunk.Initialize(Allocator::DefaultAllocator(), {base_column->type}, STANDARD_VECTOR_SIZE);
 		InitializeScan(scan_state);
 
@@ -485,7 +495,7 @@ unique_ptr<ColumnCheckpointState> GeoColumnData::Checkpoint(const RowGroup &row_
 
 	// Setup scan from the old column
 	DataChunk scan_chunk;
-	ColumnScanState scan_state(nullptr);
+	ColumnScanState scan_state(nullptr, GetDatabase().GetContext());
 	scan_chunk.Initialize(Allocator::DefaultAllocator(), {base_column->type}, STANDARD_VECTOR_SIZE);
 	InitializeScan(scan_state);
 
@@ -603,7 +613,7 @@ idx_t GeoColumnData::GetMaxEntry() {
 	return base_column->GetMaxEntry();
 }
 
-void GeoColumnData::GetColumnSegmentInfo(const QueryContext &context, idx_t row_group_index, vector<idx_t> col_path,
+void GeoColumnData::GetColumnSegmentInfo(Context &context, idx_t row_group_index, vector<idx_t> col_path,
                                          vector<ColumnSegmentInfo> &result,
                                          const ColumnSegmentInfoScanOptions &options) {
 	return base_column->GetColumnSegmentInfo(context, row_group_index, col_path, result, options);
