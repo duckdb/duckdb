@@ -150,7 +150,10 @@ CREATE TABLE outer_keys AS SELECT (range * 2)::INTEGER k FROM range(1000);
 CREATE TABLE on_numbers (k INTEGER, k2 INTEGER);
 INSERT INTO on_numbers VALUES (21, 2147483647);
 CREATE TABLE positive AS SELECT range::INTEGER k FROM range(1, 1001);
-SET disabled_optimizers = 'join_to_semi_join';
+
+# Isolate filter pullup from key bounds that statistics propagation can add to the outer scan.
+statement ok
+SET disabled_optimizers = 'join_to_semi_join,statistics_propagation';
 
 statement error
 SELECT outer_keys.k
