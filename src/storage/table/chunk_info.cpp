@@ -68,6 +68,23 @@ static bool IsDeleteId(transaction_t id) {
 	return id < UPDATE_MARKER_BIT;
 }
 
+//! Whether the id is an uncommitted delete (neither committed, nor NOT_DELETED_ID, nor an update marker)
+static bool IsUncommittedDelete(transaction_t id) {
+	return IsDeleteId(id) && !IsCommitted(id);
+}
+
+static void SetInsertIds(transaction_t *inserted, uint16_t &uncommitted_count, idx_t start, idx_t end,
+                         transaction_t id) {
+	idx_t prev_uncommitted = 0;
+	for (idx_t i = start; i < end; i++) {
+		prev_uncommitted += !IsCommitted(inserted[i]);
+		inserted[i] = id;
+	}
+	const idx_t new_uncommitted = !IsCommitted(id) ? (end - start) : 0;
+	D_ASSERT(uncommitted_count >= prev_uncommitted);
+	uncommitted_count = NumericCast<uint16_t>(uncommitted_count - prev_uncommitted + new_uncommitted);
+}
+
 //! Whether writing new_id into a row conflicts with its id: a write by a transaction that the writer does not see,
 //! or a delete that it sees
 static bool IsConflictingId(TransactionData transaction, transaction_t id, transaction_t new_id) {
@@ -331,6 +348,7 @@ IndexPointer ChunkVectorInfo::GetInitializedInsertedPointer() {
 		for (idx_t i = 0; i < STANDARD_VECTOR_SIZE; i++) {
 			inserted[i] = constant_id;
 		}
+		uncommitted_insert_count = !IsCommitted(constant_id) ? NumericCast<uint16_t>(STANDARD_VECTOR_SIZE) : 0;
 	}
 	return inserted_data;
 }
@@ -364,6 +382,7 @@ IndexPointer ChunkVectorInfo::GetInitializedDeletedPointer() {
 		}
 		constant_delete_id = NOT_DELETED_ID;
 		delete_state = DeleteIdState::ARRAY;
+		uncommitted_delete_count = IsUncommittedDelete(constant_id) ? NumericCast<uint16_t>(STANDARD_VECTOR_SIZE) : 0;
 	}
 	return deleted_data;
 }
@@ -375,12 +394,14 @@ void ChunkVectorInfo::FreeDeleteData() {
 	}
 	deleted_mask.Reset();
 	delete_state = DeleteIdState::CONSTANT;
+	uncommitted_delete_count = 0;
 }
 
 void ChunkVectorInfo::CompressDeleteToMask(transaction_t mask_id) {
 	D_ASSERT(delete_state == DeleteIdState::ARRAY && constant_delete_id == NOT_DELETED_ID);
 	// the mask can only carry a single committed id shared by every deleted row
 	D_ASSERT(IsCommitted(mask_id));
+	D_ASSERT(uncommitted_delete_count == 0);
 	// start all-valid (== all deleted), then mark the alive rows invalid
 	deleted_mask.Initialize(STANDARD_VECTOR_SIZE);
 	{
@@ -400,6 +421,7 @@ void ChunkVectorInfo::CompressDeleteToMask(transaction_t mask_id) {
 
 void ChunkVectorInfo::DecompressDeleteMask() {
 	D_ASSERT(delete_state == DeleteIdState::MASKED);
+	D_ASSERT(!IsDeleteId(constant_delete_id));
 	// re-materialize the per-row array: the rows of the mask hold mask_delete_id, the others constant_delete_id
 	deleted_data = allocator.New();
 	deleted_data.SetMetadata(1);
@@ -410,6 +432,8 @@ void ChunkVectorInfo::DecompressDeleteMask() {
 			deleted[i] = deleted_mask.RowIsValid(i) ? mask_delete_id : constant_delete_id;
 		}
 	}
+	uncommitted_delete_count =
+	    IsUncommittedDelete(mask_delete_id) ? NumericCast<uint16_t>(deleted_mask.CountValid(STANDARD_VECTOR_SIZE)) : 0;
 	deleted_mask.Reset();
 	constant_delete_id = NOT_DELETED_ID;
 	delete_state = DeleteIdState::ARRAY;
@@ -560,10 +584,18 @@ void ChunkVectorInfo::SetIds(const uint16_t rows[], idx_t count, F &&new_id) {
 	{
 		auto segment = allocator.GetHandle(GetInitializedDeletedPointer());
 		auto deleted = segment.GetPtr<transaction_t>();
+		idx_t prev_uncommitted = 0;
+		idx_t new_uncommitted = 0;
 		for (idx_t i = 0; i < count; i++) {
 			auto row = rows ? rows[i] : i;
-			deleted[row] = new_id(deleted[row], i);
+			auto old_val = deleted[row];
+			auto new_val = new_id(old_val, i);
+			deleted[row] = new_val;
+			prev_uncommitted += IsUncommittedDelete(old_val);
+			new_uncommitted += IsUncommittedDelete(new_val);
 		}
+		D_ASSERT(uncommitted_delete_count + new_uncommitted >= prev_uncommitted);
+		uncommitted_delete_count = NumericCast<uint16_t>(uncommitted_delete_count + new_uncommitted - prev_uncommitted);
 		first_id = deleted[0];
 		for (idx_t i = 1; i < STANDARD_VECTOR_SIZE; i++) {
 			if (deleted[i] != first_id) {
@@ -752,6 +784,7 @@ VersionCompressionResult ChunkVectorInfo::CompressVersionIds(VisibilityBound low
 			allocator.Free(inserted_data);
 			inserted_data = IndexPointer();
 			constant_insert_id = 0;
+			uncommitted_insert_count = 0;
 		} else {
 			// insert ids become visible to all transactions (or are reverted) eventually
 			pending = true;
@@ -767,6 +800,7 @@ VersionCompressionResult ChunkVectorInfo::CompressVersionIds(VisibilityBound low
 void ChunkVectorInfo::Append(idx_t start, idx_t end, transaction_t commit_id) {
 	if (start == 0) {
 		// first insert to this vector - just assign the commit id
+		D_ASSERT(HasConstantInsertionId());
 		constant_insert_id = commit_id;
 		return;
 	}
@@ -778,10 +812,7 @@ void ChunkVectorInfo::Append(idx_t start, idx_t end, transaction_t commit_id) {
 	// we are materializing / modifying per-row insert ids - re-arm the compression check
 	recheck_compression = true;
 	auto segment = allocator.GetHandle(GetInitializedInsertedPointer());
-	auto inserted = segment.GetPtr<transaction_t>();
-	for (idx_t i = start; i < end; i++) {
-		inserted[i] = commit_id;
-	}
+	SetInsertIds(segment.GetPtr<transaction_t>(), uncommitted_insert_count, start, end, commit_id);
 }
 
 void ChunkVectorInfo::CommitAppend(transaction_t commit_id, idx_t start, idx_t end) {
@@ -792,11 +823,7 @@ void ChunkVectorInfo::CommitAppend(transaction_t commit_id, idx_t start, idx_t e
 	// we are modifying per-row insert ids - re-arm the compression check
 	recheck_compression = true;
 	auto segment = allocator.GetHandle(GetInsertedPointer());
-	auto inserted = segment.GetPtr<transaction_t>();
-
-	for (idx_t i = start; i < end; i++) {
-		inserted[i] = commit_id;
-	}
+	SetInsertIds(segment.GetPtr<transaction_t>(), uncommitted_insert_count, start, end, commit_id);
 }
 
 bool ChunkVectorInfo::Cleanup(VisibilityBound lowest_visibility_bound) const {
@@ -855,35 +882,55 @@ bool ChunkVectorInfo::HasDeletes(VisibilityBound visibility_bound, idx_t row_cou
 	}
 }
 
+#ifdef DEBUG
+void ChunkVectorInfo::VerifyUncommittedCounts() const {
+	if (HasConstantInsertionId()) {
+		D_ASSERT(uncommitted_insert_count == 0);
+	} else {
+		auto insert_segment = allocator.GetHandle(GetInsertedPointer());
+		auto inserted = insert_segment.GetPtr<transaction_t>();
+		uint16_t actual_uncommitted = 0;
+		for (idx_t i = 0; i < STANDARD_VECTOR_SIZE; i++) {
+			if (!IsCommitted(inserted[i])) {
+				actual_uncommitted++;
+			}
+		}
+		D_ASSERT(uncommitted_insert_count == actual_uncommitted);
+	}
+	if (delete_state == DeleteIdState::ARRAY) {
+		auto delete_segment = allocator.GetHandle(GetDeletedPointer());
+		auto deleted = delete_segment.GetPtr<transaction_t>();
+		uint16_t actual_uncommitted = 0;
+		for (idx_t i = 0; i < STANDARD_VECTOR_SIZE; i++) {
+			if (IsUncommittedDelete(deleted[i])) {
+				actual_uncommitted++;
+			}
+		}
+		D_ASSERT(uncommitted_delete_count == actual_uncommitted);
+	} else {
+		D_ASSERT(uncommitted_delete_count == 0);
+	}
+}
+#endif
+
 bool ChunkVectorInfo::HasUncommittedChanges() const {
+#ifdef DEBUG
+	VerifyUncommittedCounts();
+#endif
 	if (HasConstantInsertionId()) {
 		if (!IsCommitted(ConstantInsertId())) {
 			return true;
 		}
-	} else {
-		auto insert_segment = allocator.GetHandle(GetInsertedPointer());
-		auto inserted = insert_segment.GetPtr<transaction_t>();
-		for (idx_t i = 0; i < STANDARD_VECTOR_SIZE; i++) {
-			if (!IsCommitted(inserted[i])) {
-				return true;
-			}
-		}
+	} else if (uncommitted_insert_count > 0) {
+		return true;
 	}
 	switch (delete_state) {
 	case DeleteIdState::CONSTANT:
-		return IsDeleteId(ConstantDeleteId()) && !IsCommitted(ConstantDeleteId());
+		return IsUncommittedDelete(ConstantDeleteId());
 	case DeleteIdState::MASKED:
-		return IsDeleteId(mask_delete_id) && !IsCommitted(mask_delete_id);
-	case DeleteIdState::ARRAY: {
-		auto delete_segment = allocator.GetHandle(GetDeletedPointer());
-		auto deleted = delete_segment.GetPtr<transaction_t>();
-		for (idx_t i = 0; i < STANDARD_VECTOR_SIZE; i++) {
-			if (IsDeleteId(deleted[i]) && !IsCommitted(deleted[i])) {
-				return true;
-			}
-		}
-		return false;
-	}
+		return IsUncommittedDelete(mask_delete_id);
+	case DeleteIdState::ARRAY:
+		return uncommitted_delete_count > 0;
 	default:
 		throw InternalException("Unknown DeleteIdState in HasUncommittedChanges");
 	}

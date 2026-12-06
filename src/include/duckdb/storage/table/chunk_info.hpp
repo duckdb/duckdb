@@ -131,6 +131,9 @@ private:
 	//! Sets the ids of the rows to new_id(id, i), compressing them into a constant if all rows end up with the same one
 	template <class F>
 	void SetIds(const uint16_t rows[], idx_t count, F &&new_id);
+#ifdef DEBUG
+	void VerifyUncommittedCounts() const;
+#endif
 
 private:
 	FixedSizeAllocator &allocator;
@@ -155,6 +158,10 @@ private:
 	//! until a further delete re-arms it). CompressVersionIds returns the cached SETTLED without
 	//! re-scanning the ids while this is false.
 	bool recheck_compression = true;
+	//! Number of uncommitted insert ids in inserted_data
+	uint16_t uncommitted_insert_count = 0;
+	//! Number of uncommitted delete ids in deleted_data
+	uint16_t uncommitted_delete_count = 0;
 };
 
 } // namespace duckdb
