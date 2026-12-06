@@ -1,0 +1,220 @@
+diff --git a/src/execution/helpers/equality_delete_helpers.cpp b/src/execution/helpers/equality_delete_helpers.cpp
+index e20b3c7..eee5762 100644
+--- a/src/execution/helpers/equality_delete_helpers.cpp
++++ b/src/execution/helpers/equality_delete_helpers.cpp
+@@ -250,6 +250,73 @@ static bool TryGetEqualityDeleteValuesFromExpression(const Expression &expr,
+ 	return false;
+ }
+ 
++bool TryGetEqualityDeletePredicate(const PhysicalTableScan &scan, const IcebergTableSchema &schema,
++                                   const TableFilter &filter, ProjectionIndex projection_index,
++                                   vector<IcebergEqualityDeletePredicate> &equality_predicates) {
++	auto &columns = schema.columns;
++	auto column_key = projection_index.GetIndex();
++	auto &table_filter = filter.Cast<ExpressionFilter>();
++	auto &expr = *table_filter.expr;
++
++	//! Accept equality predicates, IN lists, and IS NULL (including OR combinations); reject anything else.
++	optional_ptr<const Expression> column_expression;
++	vector<Value> raw_values;
++	if (!TryGetEqualityDeleteValuesFromExpression(expr, column_expression, raw_values)) {
++		return false;
++	}
++	if (!column_expression || raw_values.empty()) {
++		//! e.g. `col IN (NULL)` - nothing to delete via equality; fall back to positional.
++		return false;
++	}
++	vector<Identifier> column_path;
++	if (!TryGetColumnPath(*column_expression, column_path)) {
++		return false;
++	}
++
++	if (column_key >= scan.column_ids.size()) {
++		return false;
++	}
++	auto &column_index = scan.column_ids[column_key];
++	if (column_index.IsVirtualColumn()) {
++		return false;
++	}
++	auto primary_index = column_index.GetPrimaryIndex();
++	if (primary_index >= columns.size()) {
++		return false;
++	}
++	optional_ptr<const IcebergColumnDefinition> column_definition = columns[primary_index].get();
++	for (auto &child_name : column_path) {
++		column_definition = column_definition->GetChild(child_name.GetIdentifierName());
++		if (!column_definition) {
++			return false;
++		}
++	}
++	//! The same column referenced more than once is not a clean equality delete.
++	for (auto &existing : equality_predicates) {
++		if (existing.field_id == column_definition->id) {
++			return false;
++		}
++	}
++	IcebergEqualityDeletePredicate predicate;
++	predicate.field_id = column_definition->id;
++	predicate.column_name = column_definition->name;
++	predicate.type = column_definition->type;
++	for (auto &raw_value : raw_values) {
++		if (raw_value.IsNull()) {
++			predicate.values.push_back(Value(column_definition->type));
++			continue;
++		}
++		string error_message;
++		auto delete_value = raw_value.DefaultTryCastAs(column_definition->type, &error_message, true);
++		if (!delete_value) {
++			return false;
++		}
++		predicate.values.push_back(std::move(*delete_value));
++	}
++	equality_predicates.push_back(std::move(predicate));
++	return true;
++}
++
+ } // namespace
+ 
+ bool IcebergDelete::TryGetEqualityDeletePredicates(ClientContext &context, IcebergTableSchemaVersion &table,
+@@ -287,71 +354,15 @@ bool IcebergDelete::TryGetEqualityDeletePredicates(ClientContext &context, Icebe
+ 	}
+ 
+ 	auto &schema = table_metadata.GetLatestSchema();
+-	auto &columns = schema.columns;
+-	for (auto &filter_entry : *scan.table_filters) {
+-		auto column_key = filter_entry.GetIndex().GetIndex();
+-		auto &table_filter = filter_entry.Filter().Cast<ExpressionFilter>();
+-		auto &expr = *table_filter.expr;
+-
+-		//! Accept equality predicates, IN lists, and IS NULL (including OR combinations); reject anything else.
+-		optional_ptr<const Expression> column_expression;
+-		vector<Value> raw_values;
+-		if (!TryGetEqualityDeleteValuesFromExpression(expr, column_expression, raw_values)) {
+-			return false;
+-		}
+-		if (!column_expression || raw_values.empty()) {
+-			//! e.g. `col IN (NULL)` - nothing to delete via equality; fall back to positional.
+-			return false;
+-		}
+-		vector<Identifier> column_path;
+-		if (!TryGetColumnPath(*column_expression, column_path)) {
+-			return false;
+-		}
+-
+-		if (column_key >= scan.column_ids.size()) {
+-			return false;
+-		}
+-		auto &column_index = scan.column_ids[column_key];
+-		if (column_index.IsVirtualColumn()) {
+-			return false;
+-		}
+-		auto primary_index = column_index.GetPrimaryIndex();
+-		if (primary_index >= columns.size()) {
+-			return false;
+-		}
+-		optional_ptr<const IcebergColumnDefinition> column_definition = columns[primary_index].get();
+-		for (auto &child_name : column_path) {
+-			column_definition = column_definition->GetChild(child_name.GetIdentifierName());
+-			if (!column_definition) {
+-				return false;
+-			}
+-		}
+-		//! The same column referenced more than once is not a clean equality delete.
+-		for (auto &existing : equality_predicates) {
+-			if (existing.field_id == column_definition->id) {
+-				return false;
+-			}
++	bool supported = true;
++	scan.table_filters->VisitFilters([&](const TableFilter &filter, array_ptr<const ProjectionIndex> columns) {
++		if (supported) {
++			supported = columns.size() == 1 &&
++			            TryGetEqualityDeletePredicate(scan, schema, filter, columns[0], equality_predicates);
+ 		}
+-		IcebergEqualityDeletePredicate predicate;
+-		predicate.field_id = column_definition->id;
+-		predicate.column_name = column_definition->name;
+-		predicate.type = column_definition->type;
+-		for (auto &raw_value : raw_values) {
+-			if (raw_value.IsNull()) {
+-				predicate.values.push_back(Value(column_definition->type));
+-				continue;
+-			}
+-			string error_message;
+-			auto delete_value = raw_value.DefaultTryCastAs(column_definition->type, &error_message, true);
+-			if (!delete_value) {
+-				return false;
+-			}
+-			predicate.values.push_back(std::move(*delete_value));
+-		}
+-		equality_predicates.push_back(std::move(predicate));
+-	}
++	});
+ 
+-	if (equality_predicates.empty()) {
++	if (!supported || equality_predicates.empty()) {
+ 		return false;
+ 	}
+ 	//! The equality-delete file materializes the cross product of every column's value set. Cap it so a
+diff --git a/src/execution/scan/iceberg_task_executor.cpp b/src/execution/scan/iceberg_task_executor.cpp
+index 47dbd7f..d2b2168 100644
+--- a/src/execution/scan/iceberg_task_executor.cpp
++++ b/src/execution/scan/iceberg_task_executor.cpp
+@@ -145,14 +145,15 @@ IcebergTaskExecutor::IcebergTaskExecutor(ClientContext &context, shared_ptr<Iceb
+ 			    expr = make_uniq<BoundReferenceExpression>(expr->GetReturnType(), index);
+ 		    });
+ 		//! Remap the extracted filters' target columns to the same scan order for Parquet initialization.
+-		for (auto &entry : schema_filters) {
++		schema_filters.RemapColumns([&](ProjectionIndex column) {
+ 			for (idx_t i = 0; i < column_indexes.size(); i++) {
+-				if (column_indexes[i] == ColumnIndex(entry.GetIndex().GetIndex())) {
+-					filters.PushFilter(ProjectionIndex(i), entry.TakeFilter());
+-					break;
++				if (column_indexes[i] == ColumnIndex(column.GetIndex())) {
++					return ProjectionIndex(i);
+ 				}
+ 			}
+-		}
++			throw InternalException("iceberg_scan_tasks: filter column is missing from the scan");
++		});
++		filters = std::move(schema_filters);
+ 	}
+ 	for (auto &column : column_indexes) {
+ 		if (column.IsVirtualColumn()) {
+diff --git a/src/function/scan_planning/iceberg_scan_plan.cpp b/src/function/scan_planning/iceberg_scan_plan.cpp
+index 3064655..5aaa5c2 100644
+--- a/src/function/scan_planning/iceberg_scan_plan.cpp
++++ b/src/function/scan_planning/iceberg_scan_plan.cpp
+@@ -54,7 +54,7 @@ struct IcebergScanPlanGlobalState : public GlobalTableFunctionState {
+ 			}
+ 			auto filters = IcebergRowFilter::TableFilters(context, *bind.filter_expression, columns, done);
+ 			IcebergTableFilters planning_filters;
+-			for (auto &entry : filters) {
++			for (auto &entry : filters.ColumnFilters()) {
+ 				planning_filters.PushFilter(
+ 				    columns[entry.GetIndex().GetIndex()],
+ 				    ExpressionFilter::GetExpressionFilter(entry.Filter(), "iceberg_scan_plan").Copy());
+diff --git a/src/planning/iceberg_multi_file_list.cpp b/src/planning/iceberg_multi_file_list.cpp
+index a2ae53a..31acd96 100644
+--- a/src/planning/iceberg_multi_file_list.cpp
++++ b/src/planning/iceberg_multi_file_list.cpp
+@@ -90,7 +90,7 @@ IcebergDeletePlan IcebergMultiFileList::ProcessDeletes(const IcebergFileScanTask
+ unique_ptr<IcebergMultiFileList>
+ IcebergMultiFileList::PushdownInternal(TableFilterSet &new_filters, const vector<ColumnIndex> &column_indexes) const {
+ 	IcebergTableFilters result_filter_set;
+-	for (auto &entry : new_filters) {
++	for (auto &entry : new_filters.ColumnFilters()) {
+ 		auto projection_index = ProjectionIndex(entry.GetIndex().GetIndex());
+ 		auto &column_index = column_indexes[projection_index];
+ 		auto primary_index = column_index.GetPrimaryIndex();
+@@ -117,9 +117,9 @@ IcebergMultiFileList::DynamicFilterPushdown(MultiFileDynamicPushdownInfo &pushdo
+ 	}
+ 
+ 	auto filters_copy = filters.Copy();
+-	D_ASSERT(filters_copy->FilterCount() >= planner->Filters().FilterCount());
++	D_ASSERT(filters_copy->ColumnFilterCount() >= planner->Filters().FilterCount());
+ 	bool filters_changed = false;
+-	for (auto &entry : filters) {
++	for (auto &entry : filters.ColumnFilters()) {
+ 		auto &filter =
+ 		    ExpressionFilter::GetExpressionFilter(entry.Filter(), "IcebergMultiFileList::DynamicFilterPushdown");
+ 		auto column_id = column_indexes[entry.GetIndex().GetIndex()];

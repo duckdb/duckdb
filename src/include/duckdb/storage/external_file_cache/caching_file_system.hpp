@@ -70,10 +70,12 @@ public:
 	//! Read [nr_bytes] bytes at the requested [location].
 	//! Returns a buffer handle group that keeps the data pinned in memory.
 	DUCKDB_API FileBufferHandleGroup Read(idx_t nr_bytes, idx_t location);
-	//! Read [nr_bytes] bytes at [location]; within absorb_ranges ([begin, end) pairs), smaller cached blocks are
+	//! Read [nr_bytes] bytes at [location]; within absorb_ranges, smaller cached blocks are
 	//! re-fetched with the gaps around them when that saves a request (see ExternalFileCache::AcquireBlocks)
-	DUCKDB_API FileBufferHandleGroup Read(idx_t nr_bytes, idx_t location,
-	                                      const vector<pair<idx_t, idx_t>> &absorb_ranges);
+	DUCKDB_API FileBufferHandleGroup Read(idx_t nr_bytes, idx_t location, const vector<FileRange> &absorb_ranges);
+	//! Try to pin the entire range from resident cache buffers without file I/O or waiting for a fetch.
+	//! On a miss, releases any acquired pins and returns nullopt.
+	DUCKDB_API optional<FileBufferHandleGroup> TryReadResident(idx_t nr_bytes, idx_t location);
 	//! Read [nr_bytes] bytes and sets [nr_bytes] to the actually read bytes.
 	DUCKDB_API FileBufferHandleGroup Read(idx_t &nr_bytes);
 	//! Read and record time
@@ -104,16 +106,24 @@ public:
 	DUCKDB_API void Seek(idx_t location);
 
 private:
+	enum class ReadMode { ALLOW_IO, RESIDENT_ONLY };
+	optional<FileBufferHandleGroup> ReadInternal(idx_t nr_bytes, idx_t location, const vector<FileRange> &absorb_ranges,
+	                                             ReadMode mode);
 	//! Open the file unless cached blocks allow deferring it; returns false if the file system returned no handle
 	bool Initialize();
 	//! Open the underlying FileHandle if not yet open; returns nullptr if the file system returned no handle
 	shared_ptr<FileHandle> TryGetFileHandle();
+	//! Adopt populated cache metadata if this handle can continue without opening the file.
+	bool TryAdoptCachedFile(shared_ptr<CachedFile> target) DUCKDB_REQUIRES(file_handle_mutex);
+	//! Open and initialize a cached file before publishing the new handle state.
+	shared_ptr<FileHandle> TryOpenFileHandle(shared_ptr<CachedFile> target) DUCKDB_REQUIRES(file_handle_mutex);
 	//! Remove the 'force_full_download' option from the file handle if present, and return whether it was present
 	bool StripForceFullDownloadIfPresent();
 	//! Refresh the cached file if the global cache state has changed.
 	shared_ptr<CachedFile> EnsureCachedFileCurrent();
 	//! Whether validation metadata permits using cached blocks.
 	bool CanUseCache();
+	bool CanUseCache(const CacheValidationInfo &cached) const DUCKDB_REQUIRES_SHARED(file_handle_mutex);
 	//! Read without caching, splitting large reads of cacheable files into parallel reads of at most a block.
 	void ReadUncached(data_ptr_t buffer, idx_t nr_bytes, idx_t location);
 	//! Reconcile cached blocks with validation metadata observed while reading them.
@@ -137,14 +147,14 @@ private:
 	//! Cache validation mode for this file
 	CacheValidationMode validate;
 	//! Associated cached file.
-	shared_ptr<CachedFile> cached_file;
+	shared_ptr<CachedFile> cached_file DUCKDB_GUARDED_BY(file_handle_mutex);
 
-	//! Used to ensure file handle and cached file metadata is only initialized once.
-	annotated_mutex file_handle_mutex;
+	//! Protects handle initialization, cache adoption and the validation snapshot.
+	annotated_shared_mutex file_handle_mutex;
 	//! File handle for the internal filesystem.
-	shared_ptr<FileHandle> file_handle;
+	shared_ptr<FileHandle> file_handle DUCKDB_GUARDED_BY(file_handle_mutex);
 	//! Metadata snapshot taken with a single Stats call when the file handle is opened.
-	CacheValidationInfo validation_info;
+	CacheValidationInfo validation_info DUCKDB_GUARDED_BY(file_handle_mutex);
 
 	//! Current position (if non-seeking reads)
 	idx_t position;

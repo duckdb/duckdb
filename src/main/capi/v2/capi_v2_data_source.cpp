@@ -3,6 +3,7 @@
 #include "duckdb/common/multi_file/multi_file_data.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "duckdb/common/multi_file/table_function_multi_file.hpp"
+#include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/execution/partition_info.hpp"
 #include "duckdb/function/partition_stats.hpp"
@@ -378,7 +379,7 @@ static auto CV2TableFilters(const TableFunctionInitInput &input) -> vector<pair<
 	if (!input.filters) {
 		return result;
 	}
-	for (auto &entry : *input.filters) {
+	for (auto &entry : input.filters->ColumnFilters()) {
 		auto &filter = ExpressionFilter::GetExpressionFilter(entry.Filter(), "CV2TableFilters");
 		result.emplace_back(entry.GetIndex().GetIndex(), &unwrap(*filter.expr));
 	}
@@ -544,7 +545,7 @@ auto CV2DataSourceInitLocal(ExecutionContext &context, TableFunctionInitInput &i
 	auto result = make_uniq<CV2DataSourceLocalState>();
 	if (bind_data.scan->ReadsFilters() && input.filters) {
 		// The function only reads the filters, so it is left to the engine to apply them to what it produces
-		for (auto &entry : *input.filters) {
+		for (auto &entry : input.filters->ColumnFilters()) {
 			result->filters.emplace_back(entry.GetIndex().GetIndex(),
 			                             TableFilterState::Initialize(context.client, entry.Filter()));
 		}
@@ -804,6 +805,9 @@ static auto CV2TableExecBatchOnce(ClientContext &context, TableFunctionInput &in
 		return;
 	}
 	output.SetChildCardinality(row_count);
+	for (auto &column : output.data) {
+		FlatVector::DropAllValidMasks(column);
+	}
 }
 
 static auto CV2DataSourceProgress(ClientContext &context, const FunctionData *bind_data,

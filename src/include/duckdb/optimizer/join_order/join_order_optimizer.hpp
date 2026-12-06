@@ -32,13 +32,26 @@ public:
 	JoinOrderOptimizer CreateChildOptimizer();
 	//! Perform join reordering inside a plan
 	unique_ptr<LogicalOperator> Optimize(unique_ptr<LogicalOperator> plan, optional_ptr<RelationStats> stats = nullptr);
-	//! Adds/gets materialized CTE stats
-	void AddMaterializedCTEStats(TableIndex index, RelationStats &&stats);
+	//! Materialized CTE statistics and borrowed definitions visible to this join-order scope.
+	void AddMaterializedCTEStats(TableIndex index, RelationStats &&stats,
+	                             optional_ptr<LogicalOperator> definition = nullptr);
 	RelationStats GetMaterializedCTEStats(TableIndex index);
+	optional_ptr<LogicalOperator> GetMaterializedCTEDefinition(TableIndex index) const;
 	//! Adds/gets delim scan stats
 	void AddDelimScanStats(RelationStats &stats);
 	RelationStats GetDelimScanStats();
 	const shared_ptr<const JoinOrderSourceStats> &GetSourceStats() const;
+
+private:
+	struct MaterializedCTEStats {
+		MaterializedCTEStats(RelationStats stats, optional_ptr<LogicalOperator> definition)
+		    : stats(std::move(stats)), definition(definition) {
+		}
+
+		RelationStats stats;
+		//! Non-recursive definitions remain owned by the CTE while its consumer is optimized.
+		optional_ptr<LogicalOperator> definition;
+	};
 
 private:
 	ClientContext &context;
@@ -56,8 +69,7 @@ private:
 
 	unordered_set<std::string> join_nodes_in_full_plan;
 
-	//! Mapping from materialized CTE index to stats
-	unordered_map<TableIndex, RelationStats> materialized_cte_stats;
+	unordered_map<TableIndex, MaterializedCTEStats> materialized_cte_stats;
 	//! Stats of Delim Scans of the Delim Join that is currently being optimized
 	optional_ptr<RelationStats> delim_scan_stats;
 	idx_t depth;

@@ -237,3 +237,18 @@ query I
 SELECT count(*) FROM delete_t;
 ----
 0
+
+# EXECUTE must see rows inserted after EXPLAIN ANALYZE PREPARE.
+statement ok
+CREATE TABLE explain_t AS SELECT 0 AS i;
+
+statement ok
+EXPLAIN ANALYZE PREPARE stale_explain AS SELECT count(*) FROM explain_t WHERE i = 1;
+
+statement ok
+INSERT INTO explain_t VALUES (1);
+
+query I
+EXECUTE stale_explain;
+----
+1

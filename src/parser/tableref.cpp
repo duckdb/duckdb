@@ -107,6 +107,27 @@ void TableRef::VerifyDeserialized() const {
 		if (pivot_ref.pivots.empty()) {
 			throw invalid("no PIVOT or UNPIVOT columns");
 		}
+		if (!pivot_ref.bound_pivot_values.empty() || !pivot_ref.bound_group_names.empty() ||
+		    !pivot_ref.bound_aggregate_names.empty()) {
+			// bound pivot
+			break;
+		}
+		for (auto &group : pivot_ref.groups) {
+			if (group.empty()) {
+				throw invalid("empty group name");
+			}
+		}
+		if (!pivot_ref.aggregates.empty()) {
+			// PIVOT
+			for (auto &pivot : pivot_ref.pivots) {
+				if (!pivot.unpivot_names.empty()) {
+					throw invalid("PIVOT clauses cannot have UNPIVOT names");
+				}
+			}
+		} else if (pivot_ref.pivots.size() != 1 || pivot_ref.pivots[0].unpivot_names.empty() ||
+		           !pivot_ref.groups.empty()) {
+			throw invalid("UNPIVOT requires exactly one unpivot clause with a name column and no groups");
+		}
 		break;
 	}
 	case TableReferenceType::BASE_TABLE: {

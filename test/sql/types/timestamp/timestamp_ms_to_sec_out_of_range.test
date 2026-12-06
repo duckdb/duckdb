@@ -1,0 +1,31 @@
+# name: test/sql/types/timestamp/timestamp_ms_to_sec_out_of_range.test
+# description: Cast a TIMESTAMP_MS that rounds past the largest TIMESTAMP_S
+# group: [timestamp]
+
+query I
+SELECT TRY_CAST(t AS TIMESTAMP_S) FROM (VALUES ('294247-01-10 04:00:53.775'::TIMESTAMP_MS), ('2020-01-01')) tbl(t);
+----
+294247-01-10 04:00:54
+2020-01-01 00:00:00
+
+query I
+SELECT TRY_CAST(t AS TIMESTAMP_S) FROM (VALUES ('294247-01-10 04:00:54.775'::TIMESTAMP_MS), ('2020-01-01')) tbl(t);
+----
+NULL
+2020-01-01 00:00:00
+
+query I
+SELECT TRY_CAST('294247-01-10 04:00:54.775'::TIMESTAMP_MS AS TIMESTAMP_S);
+----
+NULL
+
+statement error
+SELECT ('294247-01-10 04:00:54.775'::TIMESTAMP_MS)::TIMESTAMP_S;
+----
+<REGEX>:Conversion Error.*294247-01-10 04:00:54.775 can't be cast.*
+
+# the connection is still usable
+query I
+SELECT '2020-01-01 00:00:00.5'::TIMESTAMP_MS::TIMESTAMP_S;
+----
+2020-01-01 00:00:01

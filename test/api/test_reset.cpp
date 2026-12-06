@@ -4,6 +4,7 @@
 #include "duckdb/common/enums/dialect_compatibility_mode.hpp"
 #include "duckdb/common/enums/table_function_identifier_conversion.hpp"
 #include "duckdb/common/enums/show_behavior.hpp"
+#include "duckdb/common/enums/implicit_lateral_subqueries.hpp"
 #include "duckdb/parser/peg/dialect_extension.hpp"
 #include "test_helpers.hpp"
 
@@ -77,6 +78,7 @@ OptionValueSet GetValueForOption(const string &name, const LogicalType &type) {
 	    {"allow_parser_override_extension", {EnumUtil::ToString(AllowParserOverride::FALLBACK_OVERRIDE)}},
 	    {"profiling_coverage", {EnumUtil::ToString(ProfilingCoverage::ALL)}},
 	    {"show_behavior", {EnumUtil::ToString(ShowBehaviorType::TABLE)}},
+	    {"implicit_lateral_subqueries", {EnumUtil::ToString(ImplicitLateralSubqueries::ERROR)}},
 	    {"autoload_known_extensions", {false}},
 	    {"autoinstall_known_extensions", {false}},
 	    {"enable_block_allocator", {!DBConfigOptions().enable_block_allocator}},

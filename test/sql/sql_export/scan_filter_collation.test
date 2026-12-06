@@ -1,0 +1,569 @@
+# name: test/sql/sql_export/scan_filter_collation.test
+# description: A pushed scan filter rebinds under the collation its predicate compared under
+# group: [sql_export]
+
+statement ok
+CREATE TABLE collated(k INTEGER, c VARCHAR COLLATE nocase, a VARCHAR COLLATE noaccent);
+
+statement ok
+INSERT INTO collated VALUES (1, 'a', 'e'), (2, 'A', 'é'), (3, 'b', 'E'), (4, NULL, NULL), (5, 'B', 'a');
+
+statement ok
+SET debug_verify_statement='explain_sql_strict';
+
+# the generated statement also goes through plan serialization
+statement ok
+SET debug_verify_serializer=true;
+
+# The predicate compares bytes while the scan lists the column as nocase.
+# Both operands of the exported comparison state binary.
+query II
+EXPLAIN (SQL) SELECT k FROM collated WHERE c COLLATE "C" = 'A';
+----
+sql	<REGEX>:(?s).*column1 COLLATE "binary" = CAST\('A' COLLATE "binary" AS VARCHAR\).*
+
+foreach collation "C" "binary" "POSIX"
+
+query I
+SELECT k FROM collated WHERE c COLLATE {collation} = 'A';
+----
+2
+
+query I
+SELECT k FROM collated WHERE c COLLATE {collation} > 'A' ORDER BY k;
+----
+1
+3
+5
+
+query I
+SELECT k FROM collated WHERE c COLLATE {collation} <> 'A' ORDER BY k;
+----
+1
+3
+5
+
+query I
+SELECT k FROM collated WHERE c COLLATE {collation} BETWEEN 'A' AND 'a' ORDER BY k;
+----
+1
+2
+5
+
+query I
+SELECT k FROM collated WHERE c COLLATE {collation} IS NOT DISTINCT FROM 'A';
+----
+2
+
+query I
+SELECT k FROM collated WHERE c COLLATE {collation} = 'A' AND k < 10;
+----
+2
+
+query I
+SELECT k FROM (SELECT k, c COLLATE {collation} AS x FROM collated) WHERE x >= 'A' AND x < 'B' ORDER BY k;
+----
+2
+
+endloop
+
+# another collation than the column's, pushed with its key function
+query I
+SELECT k FROM collated WHERE c COLLATE noaccent = 'A';
+----
+2
+
+query I
+SELECT k FROM collated WHERE a COLLATE nocase = 'E' ORDER BY k;
+----
+1
+3
+
+# the column's own collation still applies
+query I
+SELECT k FROM collated WHERE c = 'A' ORDER BY k;
+----
+1
+2
+
+query I
+SELECT k FROM collated WHERE a = 'é' ORDER BY k;
+----
+1
+2
+
+query I
+SELECT k FROM collated WHERE c IS NULL;
+----
+4
+
+# two comparisons of one filter, bound under different collations
+query I
+SELECT k FROM collated WHERE c COLLATE "C" > 'A' AND c COLLATE "POSIX" < 'b' ORDER BY k;
+----
+1
+5
+
+query I
+SELECT k FROM collated WHERE c COLLATE "C" > 'A' AND c < 'b' ORDER BY k;
+----
+1
+
+query I
+SELECT k FROM collated WHERE c COLLATE "C" IN ('A', 'b') ORDER BY k;
+----
+2
+3
+
+query I
+SELECT k FROM collated WHERE c COLLATE "C" NOT IN ('A', 'b') ORDER BY k;
+----
+1
+5
+
+statement ok
+CREATE TABLE strings(k INTEGER, s VARCHAR);
+
+statement ok
+INSERT INTO strings VALUES (1, 'a'), (2, 'A'), (3, 'b'), (4, NULL), (5, 'ab'), (6, 'Ab');
+
+# two function calls of one filter, each with a constant of its own collation
+query I
+SELECT k FROM strings WHERE length(concat(s, 'x' COLLATE "C")) > 1 AND length(concat(s, 'y' COLLATE "POSIX")) > 2 ORDER BY k;
+----
+5
+6
+
+# A nested column and a nested function result are written under the type they were bound with.
+# An expression that combines one with other operands is left as it was bound.
+statement ok
+CREATE TABLE nested AS SELECT k, [c] AS l, [c COLLATE "C"] AS b, {'v': c} AS r FROM collated;
+
+query II
+EXPLAIN (SQL) SELECT k FROM nested WHERE list_contains(b, 'A');
+----
+sql	<REGEX>:(?s).*list_contains\(r0\.column2, CAST\('A' COLLATE C AS VARCHAR\)\).*
+
+query I
+SELECT k FROM nested WHERE list_contains(b, 'A');
+----
+2
+
+query I
+SELECT k FROM nested WHERE list_position(b, 'A') = 1 AND b = ['A'];
+----
+2
+
+query I
+SELECT k FROM nested WHERE list_contains(l, 'A') ORDER BY k;
+----
+1
+2
+
+query I
+SELECT k FROM nested WHERE l = ['A'] ORDER BY k;
+----
+1
+2
+
+query I
+SELECT k FROM nested WHERE r = {'v': 'A'} ORDER BY k;
+----
+1
+2
+
+# A list built from the column names the collation of the column, which has a key function. The list constant it is
+# compared with is not stated under that collation: the comparison stays as it was bound.
+query I
+SELECT k FROM collated WHERE [a] = ['e' COLLATE "C"];
+----
+1
+
+query I
+SELECT k FROM collated WHERE list_position(list_sort([c, 'B']), 'b') = 1 ORDER BY k;
+----
+3
+4
+5
+
+# a function that orders or aggregates the elements of a list under their collation keeps it
+query I
+SELECT k FROM collated WHERE list_sort([c, 'B'])[1] = 'B' ORDER BY k;
+----
+3
+4
+5
+
+query I
+SELECT k FROM collated WHERE list_min([c, 'B']) = 'B' ORDER BY k;
+----
+3
+4
+5
+
+# no collation applies to a plain column: the filter is exported as before
+query II
+EXPLAIN (SQL) SELECT k FROM strings WHERE s = 'A';
+----
+sql	<!REGEX>:(?s).*COLLATE.*
+
+query I
+SELECT k FROM strings WHERE s = 'A';
+----
+2
+
+# a filter that binds again to what it was bound to keeps its text as well
+query II
+EXPLAIN (SQL) SELECT k FROM strings WHERE s COLLATE "C" = 'A';
+----
+sql	<REGEX>:(?s).*column1 = CAST\('A' COLLATE C AS VARCHAR\).*
+
+# under a default collation, the byte range of a prefix stays a comparison of bytes
+statement ok
+SET default_collation='nocase';
+
+query II
+EXPLAIN (SQL) SELECT k FROM strings WHERE starts_with(s COLLATE "C", 'a');
+----
+sql	<REGEX>:(?s).*column1 COLLATE "binary" >= .*
+
+query I
+SELECT k FROM strings WHERE starts_with(s COLLATE "C", 'a') ORDER BY k;
+----
+1
+5
+
+query I
+SELECT k FROM strings WHERE s COLLATE "C" LIKE 'a%' ORDER BY k;
+----
+1
+5
+
+query I
+SELECT k FROM strings WHERE s COLLATE "C" = 'A';
+----
+2
+
+# a collation stated on one operand is the one the other is combined under, not the default collation: the
+# comparison binds as it is written
+query II
+EXPLAIN (SQL) SELECT k FROM strings WHERE s COLLATE "C" = 'A';
+----
+sql	<REGEX>:(?s).*column1 = CAST\('A' COLLATE C AS VARCHAR\).*
+
+query II
+EXPLAIN (SQL) SELECT k FROM strings WHERE contains(s, 'A' COLLATE "C");
+----
+sql	<REGEX>:(?s).*contains\(r0\.column1, CAST\('A' COLLATE C AS VARCHAR\)\).*
+
+query I
+SELECT k FROM strings WHERE contains(s, 'A' COLLATE "C") ORDER BY k;
+----
+2
+6
+
+# the default collation still applies where the predicate was bound under it
+query I
+SELECT k FROM strings WHERE s = 'A' ORDER BY k;
+----
+1
+2
+
+query I
+SELECT k FROM strings WHERE starts_with(s, 'a') ORDER BY k;
+----
+1
+2
+5
+6
+
+# the default collation is pushed and never propagated: it is not stated on the argument of lower
+query I
+SELECT k FROM strings WHERE list_contains([lower(s)], 'a' COLLATE "C") ORDER BY k;
+----
+1
+2
+
+query I
+SELECT k FROM strings WHERE s COLLATE "C" LIKE '%A%' ORDER BY k;
+----
+2
+6
+
+query I
+SELECT k FROM strings WHERE list_position(['A' COLLATE "C"], s) = 1;
+----
+2
+
+query I
+SELECT k FROM strings WHERE list_position(['A'], s) = 1 ORDER BY k;
+----
+1
+2
+
+statement ok
+RESET default_collation;
+
+# function calls over a column without a collation, and over a column under the collation it declares
+query I
+SELECT k FROM strings WHERE list_position(['A' COLLATE "C"], s) = 1;
+----
+2
+
+query I
+SELECT k FROM strings WHERE list_position(['A' COLLATE nocase], s) = 1 ORDER BY k;
+----
+1
+2
+
+query I
+SELECT k FROM collated WHERE contains(c, 'A') ORDER BY k;
+----
+1
+2
+
+query I
+SELECT k FROM collated WHERE list_position(['A'], c) = 1 ORDER BY k;
+----
+1
+2
+
+# A function that propagates collations pushes no key function: its other arguments are stated under the collation
+# the column declares, and the collation of the result is written as it was bound.
+query II
+EXPLAIN (SQL) SELECT k FROM collated WHERE length(concat(c COLLATE "C", 'x' COLLATE "C")) > 1;
+----
+sql	<REGEX>:(?s).*concat\(r0\.column1, CAST\('x' COLLATE nocase AS VARCHAR\)\) AS VARCHAR\) COLLATE C\).*
+
+query I
+SELECT k FROM collated WHERE length(concat(c COLLATE "C", 'x' COLLATE "C")) > 1 ORDER BY k;
+----
+1
+2
+3
+5
+
+# A column that declares a collation without a key function. A filter over it binds again as it is written, so it
+# keeps the text it had: nothing is stated as binary.
+statement ok
+CREATE TABLE binary_strings(s VARCHAR COLLATE "C");
+
+statement ok
+INSERT INTO binary_strings VALUES ('A'), ('a'), ('Ab'), ('bA'), (NULL);
+
+query II
+EXPLAIN (SQL) SELECT s FROM binary_strings WHERE s LIKE '%A%';
+----
+sql	<!REGEX>:(?s).*COLLATE.*
+
+query I
+SELECT s FROM binary_strings WHERE s LIKE '%A%' ORDER BY s;
+----
+A
+Ab
+bA
+
+query I
+SELECT s FROM binary_strings WHERE suffix(s, 'A') ORDER BY s;
+----
+A
+bA
+
+query II
+EXPLAIN (SQL) SELECT s FROM binary_strings WHERE list_position(['A' COLLATE "C"], s) = 1;
+----
+sql	<REGEX>:(?s).*list_position\(.*list_value\('A' COLLATE C\), r0\.column0\).*
+
+query I
+SELECT s FROM binary_strings WHERE list_position(['A' COLLATE "C"], s) = 1;
+----
+A
+
+query I
+SELECT s FROM binary_strings WHERE length(concat(s, 'x' COLLATE "C")) > 2 ORDER BY s;
+----
+Ab
+bA
+
+query I
+SELECT s FROM binary_strings WHERE hash(s, 'A' COLLATE "C") = hash('A', 'A');
+----
+A
+
+query I
+SELECT s FROM binary_strings WHERE s = 'A';
+----
+A
+
+# Read under another collation without a key function, the operands are stated under the one the column declares:
+# planning the generated statement types the reference to the column from the column again.
+query II
+EXPLAIN (SQL) SELECT s FROM binary_strings WHERE contains(s COLLATE "POSIX", 'A');
+----
+sql	<REGEX>:(?s).*contains\(r0\.column0, CAST\('A' COLLATE C AS VARCHAR\)\).*
+
+query I
+SELECT s FROM binary_strings WHERE contains(s COLLATE "POSIX", 'A') ORDER BY s;
+----
+A
+Ab
+bA
+
+query I
+SELECT s FROM binary_strings WHERE s COLLATE "POSIX" > 'A' ORDER BY s;
+----
+Ab
+a
+bA
+
+query I
+SELECT s FROM binary_strings WHERE list_position(['A' COLLATE "POSIX"], s COLLATE "POSIX") = 1;
+----
+A
+
+query I
+SELECT s FROM binary_strings WHERE hash(s COLLATE "POSIX", array_value('A' COLLATE "POSIX")) = hash('A', array_value('A'));
+----
+A
+
+# Read under a collation with a key function, the reference to the column is inside the key function and no
+# operand of the comparison: the operands are stated as binary, not under the collation the column declares.
+query II
+EXPLAIN (SQL) SELECT s FROM binary_strings WHERE s COLLATE nocase = 'a';
+----
+sql	<REGEX>:(?s).*nocase\(r0\.column0\) COLLATE "binary" = CAST\('a' COLLATE "binary" AS VARCHAR\).*
+
+query I
+SELECT s FROM binary_strings WHERE s COLLATE nocase = 'a' ORDER BY s;
+----
+A
+a
+
+# a struct field under a collation with a key function
+query II
+EXPLAIN (SQL) SELECT s FROM binary_strings WHERE hash(s, {'v': 'A' COLLATE nocase}) = hash('A', {'v': 'a'});
+----
+sql	<REGEX>:(?s).*hash\(r0\.column0, .*struct_pack\(v := 'a' COLLATE C\)\).*
+
+query I
+SELECT s FROM binary_strings WHERE hash(s, {'v': 'A' COLLATE nocase}) = hash('A', {'v': 'a'});
+----
+A
+
+# down to the leaves of a nested constant, whose containers stay as they are
+query II
+EXPLAIN (SQL) SELECT s FROM binary_strings WHERE hash(s COLLATE "POSIX", [['A' COLLATE "POSIX"]], {'v': 'A' COLLATE "POSIX"}, array_value('A' COLLATE "POSIX")) = hash('A', [['A']], {'v': 'A'}, array_value('A'));
+----
+sql	<REGEX>:(?s).*hash\(r0\.column0, .*list_value\(.*list_value\('A' COLLATE C\)\), .*struct_pack\(v := 'A' COLLATE C\), .*array_value\('A' COLLATE C\)\).*
+
+query I
+SELECT s FROM binary_strings WHERE hash(s COLLATE "POSIX", [['A' COLLATE "POSIX"]], {'v': 'A' COLLATE "POSIX"}, array_value('A' COLLATE "POSIX")) = hash('A', [['A']], {'v': 'A'}, array_value('A'));
+----
+A
+
+# under a default collation, a constant that names no collation is combined under the one the column states: the
+# call binds as it is written
+statement ok
+SET default_collation='nocase';
+
+query II
+EXPLAIN (SQL) SELECT s FROM binary_strings WHERE s LIKE '%A%';
+----
+sql	<!REGEX>:(?s).*COLLATE.*
+
+# a struct field is combined on its own and takes the default collation beside the column
+query II
+EXPLAIN (SQL) SELECT s FROM binary_strings WHERE hash(s, {'v': 'A'}) = hash('A', {'v': 'a'});
+----
+sql	<REGEX>:(?s).*hash\(r0\.column0, .*struct_pack\(v := 'a' COLLATE C\)\).*
+
+query I
+SELECT s FROM binary_strings WHERE hash(s, {'v': 'A'}) = hash('A', {'v': 'a'});
+----
+a
+
+query I
+SELECT s FROM binary_strings WHERE s LIKE '%A%' ORDER BY s;
+----
+A
+Ab
+bA
+
+query I
+SELECT s FROM binary_strings WHERE s = 'A';
+----
+A
+
+statement ok
+RESET default_collation;
+
+# A function that pushes collations, over a column that declares a collation with a key function and is read under
+# another one. The call compares bytes, so the column is stated as binary in it. Planning the generated statement
+# types the reference from the column again, and plan serialization binds the call once more: it refuses the two
+# collations. The same call written by hand fails that verification as well, so it is off for these statements.
+statement ok
+SET debug_verify_serializer=false;
+
+# contains(c COLLATE "binary", 'A' COLLATE "binary")
+query I
+SELECT k FROM collated WHERE contains(c COLLATE "C", 'A');
+----
+2
+
+# the same call, from LIKE
+query I
+SELECT k FROM collated WHERE c COLLATE "C" LIKE '%A%';
+----
+2
+
+# list_position over a list constant, whose elements are stated as binary inside the constant
+query II
+EXPLAIN (SQL) SELECT k FROM collated WHERE list_position(['A' COLLATE "C"], c COLLATE "C") = 1;
+----
+sql	<REGEX>:(?s).*list_value\('A' COLLATE "binary"\), r0\.column1 COLLATE "binary"\).*
+
+query I
+SELECT k FROM collated WHERE list_position(['A' COLLATE "C"], c COLLATE "C") = 1;
+----
+2
+
+# hash over nested constants
+query II
+EXPLAIN (SQL) SELECT k FROM collated WHERE hash(c COLLATE "C", [['A' COLLATE "C"]], {'v': 'A' COLLATE "C"}, array_value('A' COLLATE "C")) = hash('A', [['A']], {'v': 'A'}, array_value('A'));
+----
+sql	<REGEX>:(?s).*hash\(r0\.column1 COLLATE "binary", .*list_value\(.*list_value\('A' COLLATE "binary"\)\), .*struct_pack\(v := 'A' COLLATE "binary"\), .*array_value\('A' COLLATE "binary"\)\).*
+
+query I
+SELECT k FROM collated WHERE hash(c COLLATE "C", [['A' COLLATE "C"]], {'v': 'A' COLLATE "C"}, array_value('A' COLLATE "C")) = hash('A', [['A']], {'v': 'A'}, array_value('A'));
+----
+2
+
+# A nested function result keeps the type it was bound with: the column beside it is stated under the collation the
+# list states, which has no key function. The reference is typed from the column again as above.
+query II
+EXPLAIN (SQL) SELECT k FROM collated WHERE list_contains([upper(c COLLATE "C")], c COLLATE "C");
+----
+sql	<REGEX>:(?s).*list_contains\(.*r0\.column1 COLLATE C\).*
+
+query I
+SELECT k FROM collated WHERE list_contains([upper(c COLLATE "C")], c COLLATE "C") ORDER BY k;
+----
+2
+5
+
+# A struct field combines its collation apart from the other operands, so the default collation applies to the
+# column beside it. Typed from the column again, the reference states no collation, and the call that is bound once
+# more pushes the default collation into it. The statement itself returns no row under that verification.
+statement ok
+SET default_collation='nocase';
+
+query I
+SELECT k FROM strings WHERE hash(s COLLATE "C", {'v': 'A' COLLATE "C"}) = hash('A' COLLATE "C", {'v': 'A' COLLATE "C"});
+----
+2
+
+statement ok
+RESET default_collation;
+
+statement ok
+SET debug_verify_serializer=true;

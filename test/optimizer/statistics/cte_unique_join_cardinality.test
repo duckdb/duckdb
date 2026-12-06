@@ -1,0 +1,142 @@
+# name: test/optimizer/statistics/cte_unique_join_cardinality.test
+# description: Materialized CTE keys constrain composite join estimates
+# group: [statistics]
+
+statement ok
+CREATE TABLE cte_keys AS
+SELECT (i % 16)::INTEGER a, ((i // 16) % 16)::INTEGER b FROM range(4096) t(i);
+
+statement ok
+ANALYZE cte_keys;
+
+# The grouped tuple is unique although neither individual column is.
+query I
+WITH g AS MATERIALIZED (SELECT a,b FROM cte_keys GROUP BY a,b)
+SELECT count(*) FROM cte_keys f JOIN g ON f.a=g.a AND f.b=g.b;
+----
+4096
+
+query II
+EXPLAIN (FORMAT JSON)
+WITH g AS MATERIALIZED (SELECT a,b FROM cte_keys GROUP BY a,b)
+SELECT count(*) FROM cte_keys f JOIN g ON f.a=g.a AND f.b=g.b;
+----
+physical_plan	<REGEX>:(?s).*"Join Type": "INNER"[^}]*"Estimated Cardinality": "4096".*
+
+# Ordinary DISTINCT supplies the same proof.
+query II
+EXPLAIN (FORMAT JSON)
+WITH g AS MATERIALIZED (SELECT DISTINCT a,b FROM cte_keys)
+SELECT count(*) FROM cte_keys f JOIN g ON f.a=g.a AND f.b=g.b;
+----
+physical_plan	<REGEX>:(?s).*"Join Type": "INNER"[^}]*"Estimated Cardinality": "4096".*
+
+# Rebind complete keys through reordered projections and nested definitions.
+query II
+EXPLAIN (FORMAT JSON)
+WITH g AS MATERIALIZED (SELECT a,b FROM cte_keys GROUP BY a,b),
+h AS MATERIALIZED (SELECT b y,a x FROM g)
+SELECT count(*) FROM cte_keys f JOIN h ON f.a=h.x AND f.b=h.y;
+----
+physical_plan	<REGEX>:(?s).*"Join Type": "INNER"[^}]*"Estimated Cardinality": "4096".*
+
+query II
+EXPLAIN (FORMAT JSON)
+WITH g AS MATERIALIZED (
+    WITH h AS MATERIALIZED (SELECT a,b FROM cte_keys GROUP BY a,b)
+    SELECT * FROM h
+)
+SELECT count(*) FROM cte_keys f JOIN g ON f.a=g.a AND f.b=g.b;
+----
+physical_plan	<REGEX>:(?s).*"Join Type": "INNER"[^}]*"Estimated Cardinality": "4096".*
+
+# Joining only part of the key may produce many matches per input row.
+query I
+WITH g AS MATERIALIZED (SELECT a,b FROM cte_keys GROUP BY a,b)
+SELECT count(*) FROM cte_keys f JOIN g ON f.a=g.a;
+----
+65536
+
+query I
+WITH g AS MATERIALIZED (SELECT a,b FROM cte_keys GROUP BY a,b),
+h AS MATERIALIZED (SELECT a FROM g)
+SELECT count(*) FROM cte_keys f JOIN h ON f.a=h.a;
+----
+65536
+
+# A composite join must cover the entire unique key before applying its cap.
+statement ok
+CREATE TABLE cte_composite_keys AS
+SELECT (i % 8)::INTEGER a, ((i // 8) % 8)::INTEGER b, ((i // 64) % 8)::INTEGER c
+FROM range(4096) t(i);
+
+statement ok
+ANALYZE cte_composite_keys;
+
+query I
+WITH g AS MATERIALIZED (SELECT a,b,c FROM cte_composite_keys GROUP BY a,b,c)
+SELECT count(*) FROM cte_composite_keys f JOIN g ON f.a=g.a AND f.b=g.b;
+----
+32768
+
+query II
+EXPLAIN (FORMAT JSON)
+WITH g AS MATERIALIZED (SELECT a,b,c FROM cte_composite_keys GROUP BY a,b,c)
+SELECT count(*) FROM cte_composite_keys f JOIN g ON f.a=g.a AND f.b=g.b;
+----
+physical_plan	<REGEX>:(?s).*"Join Type": "INNER"[^}]*"Estimated Cardinality": "149417".*
+
+query II
+EXPLAIN (FORMAT JSON)
+WITH g AS MATERIALIZED (SELECT a,b,c FROM cte_composite_keys GROUP BY a,b,c)
+SELECT count(*) FROM cte_composite_keys f JOIN g ON f.a=g.a AND f.b=g.b AND f.c=g.c;
+----
+physical_plan	<REGEX>:(?s).*"Join Type": "INNER"[^}]*"Estimated Cardinality": "4096".*
+
+# A non-injective projection cannot forward the original key.
+query I
+WITH g AS MATERIALIZED (SELECT a,b FROM cte_keys GROUP BY a,b),
+h AS MATERIALIZED (SELECT a%2 a,b FROM g)
+SELECT count(*) FROM cte_keys f JOIN h ON f.a=h.a AND f.b=h.b;
+----
+4096
+
+query I
+WITH g AS MATERIALIZED (SELECT a,b FROM cte_keys)
+SELECT count(*) FROM cte_keys f JOIN g ON f.a=g.a AND f.b=g.b;
+----
+65536
+
+# Distinct consumers have their own binding identities.
+query I
+WITH g AS MATERIALIZED (SELECT a,b FROM cte_keys GROUP BY a,b)
+SELECT count(*) FROM g l JOIN g r ON l.a=r.a AND l.b=r.b;
+----
+256
+
+# Duplicate grouping sets do not establish uniqueness.
+query I
+WITH g AS MATERIALIZED (
+    SELECT a,b FROM cte_keys GROUP BY GROUPING SETS ((a,b),(a,b))
+)
+SELECT count(*) FROM cte_keys f JOIN g ON f.a=g.a AND f.b=g.b;
+----
+8192
+
+# GROUP BY uniqueness includes the NULL value.
+query I
+WITH src(a,b) AS (VALUES (NULL::INTEGER,0),(NULL,0),(1,0),(1,0)),
+g AS MATERIALIZED (SELECT a,b FROM src GROUP BY a,b)
+SELECT count(*) FROM src f JOIN g
+ON f.a IS NOT DISTINCT FROM g.a AND f.b IS NOT DISTINCT FROM g.b;
+----
+4
+
+# A recursive seed cannot establish uniqueness for later iterations.
+query I
+WITH RECURSIVE g(a,b,n) AS (
+    SELECT 0,0,0 UNION ALL SELECT a,b,n+1 FROM g WHERE n<3
+)
+SELECT count(*) FROM cte_keys f JOIN g ON f.a=g.a AND f.b=g.b;
+----
+64

@@ -25,6 +25,7 @@
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/settings.hpp"
+#include "duckdb/parser/constraints/unique_constraint.hpp"
 #include "duckdb/parser/parsed_data/create_schema_info.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/parsed_data/bound_create_table_info.hpp"
@@ -515,6 +516,24 @@ void CheckpointWriter::WriteSchema(SchemaCatalogEntry &schema, Serializer &seria
 	serializer.WriteProperty(100, "schema", &schema);
 }
 
+//! Whether entries of this type are written to (and read from) a checkpoint
+static bool IsCheckpointedEntryType(CatalogType type) {
+	switch (type) {
+	case CatalogType::SCHEMA_ENTRY:
+	case CatalogType::TYPE_ENTRY:
+	case CatalogType::SEQUENCE_ENTRY:
+	case CatalogType::TABLE_ENTRY:
+	case CatalogType::VIEW_ENTRY:
+	case CatalogType::MACRO_ENTRY:
+	case CatalogType::TABLE_MACRO_ENTRY:
+	case CatalogType::INDEX_ENTRY:
+	case CatalogType::TRIGGER_ENTRY:
+		return true;
+	default:
+		return false;
+	}
+}
+
 static unique_ptr<CreateInfo> ReadCreateInfo(Deserializer &deserializer, CatalogType expected_type,
                                              const char *entry_name) {
 	// 100 is the serialization field ID for the catalog entry's CreateInfo payload
@@ -524,6 +543,23 @@ static unique_ptr<CreateInfo> ReadCreateInfo(Deserializer &deserializer, Catalog
 	}
 	if (info->type != expected_type) {
 		throw DataCorruptionException("corrupt database file - catalog entry type mismatch for %s", entry_name);
+	}
+	// the default schema is the only internal entry of a database file
+	bool is_default_schema =
+	    expected_type == CatalogType::SCHEMA_ENTRY && info->Cast<CreateSchemaInfo>().SchemaName() == DEFAULT_SCHEMA;
+	if (info->internal && !is_default_schema) {
+		throw DataCorruptionException("corrupt database file - %s entry is marked as internal", entry_name);
+	}
+	// every entry other than a schema lives in a schema
+	if (expected_type != CatalogType::SCHEMA_ENTRY && info->GetQualifiedName().Schema().empty()) {
+		throw DataCorruptionException("corrupt database file - %s entry without a schema", entry_name);
+	}
+	// the entries that an entry depends on are stored in the same checkpoint
+	for (auto &dependency : info->dependencies.Set()) {
+		if (!IsCheckpointedEntryType(dependency.entry.type)) {
+			throw DataCorruptionException("corrupt database file - %s entry depends on an entry of type %s", entry_name,
+			                              CatalogTypeToString(dependency.entry.type));
+		}
 	}
 	return info;
 }
@@ -751,6 +787,19 @@ void SingleFileCheckpointWriter::WriteTable(TableCatalogEntry &table, Serializer
 void CheckpointReader::ReadTable(CatalogTransaction transaction, Deserializer &deserializer) {
 	// deserialize the table meta data
 	auto info = ReadCreateInfo(deserializer, CatalogType::TABLE_ENTRY, "table");
+	auto &table_info = info->Cast<CreateTableInfo>();
+	for (auto &constraint : table_info.constraints) {
+		if (constraint->type != ConstraintType::UNIQUE) {
+			continue;
+		}
+		// the index of a PRIMARY KEY / UNIQUE constraint is created over the column the constraint refers to
+		auto &unique = constraint->Cast<UniqueConstraint>();
+		if (unique.HasIndex() && unique.GetIndex().index >= table_info.columns.LogicalColumnCount()) {
+			throw DataCorruptionException(
+			    "corrupt database file - table entry with a constraint on column %llu, but the table has %llu columns",
+			    unique.GetIndex().index, table_info.columns.LogicalColumnCount());
+		}
+	}
 	// the qualified name is [catalog, schema_path..., name] - navigate the (possibly nested) schema path
 	auto &path = info->GetQualifiedName().Path();
 	vector<Identifier> schema_path(path.begin() + 1, path.end() - 1);

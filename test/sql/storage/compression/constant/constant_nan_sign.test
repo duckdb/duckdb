@@ -1,0 +1,72 @@
+# name: test/sql/storage/compression/constant/constant_nan_sign.test
+# description: Test that constant compression keeps the sign of NaN for FLOAT/DOUBLE columns
+# group: [constant]
+
+require no_alternative_verify
+
+load {TEST_DIR}/constant_nan_sign.db
+
+# all NaN values compare equal, so a column of NaN values must not be stored as a constant segment
+statement ok
+CREATE TABLE mixed_nan(id INTEGER, v DOUBLE, vf FLOAT);
+
+statement ok
+INSERT INTO mixed_nan VALUES (1, 'nan', 'nan'), (2, -('nan'::DOUBLE), -('nan'::FLOAT)), (3, -('nan'::DOUBLE), -('nan'::FLOAT));
+
+statement ok
+CREATE TABLE neg_nan AS SELECT -('nan'::DOUBLE) AS v, -('nan'::FLOAT) AS vf FROM range(3000);
+
+statement ok
+CREATE TABLE nan_and_null AS SELECT i AS id, CASE WHEN i % 3 = 0 THEN NULL WHEN i % 3 = 1 THEN 'nan'::DOUBLE ELSE -('nan'::DOUBLE) END AS v FROM range(3000) t(i);
+
+# other constants are still stored as constant segments
+statement ok
+CREATE TABLE ones AS SELECT 1.5::DOUBLE AS v, 1.5::FLOAT AS vf FROM range(3000);
+
+statement ok
+checkpoint;
+
+query I
+SELECT DISTINCT compression = 'Constant' FROM pragma_storage_info('mixed_nan') WHERE segment_type IN ('DOUBLE', 'FLOAT');
+----
+false
+
+query I
+SELECT DISTINCT compression = 'Constant' FROM pragma_storage_info('neg_nan') WHERE segment_type IN ('DOUBLE', 'FLOAT');
+----
+false
+
+query I
+SELECT DISTINCT compression FROM pragma_storage_info('ones') WHERE segment_type IN ('DOUBLE', 'FLOAT');
+----
+Constant
+
+loop i 0 2
+
+query III
+SELECT id, signbit(v), signbit(vf) FROM mixed_nan ORDER BY id;
+----
+1	false	false
+2	true	true
+3	true	true
+
+query III
+SELECT count(*), count(*) FILTER (signbit(v)), count(*) FILTER (signbit(vf)) FROM neg_nan;
+----
+3000	3000	3000
+
+query II
+SELECT signbit(v), count(*) FROM nan_and_null GROUP BY ALL ORDER BY ALL;
+----
+false	1000
+true	1000
+NULL	1000
+
+query II
+SELECT DISTINCT v, vf FROM ones;
+----
+1.5	1.5
+
+restart
+
+endloop

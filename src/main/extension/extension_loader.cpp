@@ -17,6 +17,9 @@
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/secret/secret_manager.hpp"
+#include "duckdb/execution/index/index_type_set.hpp"
+#include "duckdb/logging/log_manager.hpp"
+#include "duckdb/logging/log_type.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/profiler/metrics_manager.hpp"
 
@@ -364,11 +367,30 @@ void ExtensionLoader::RegisterSecretType(SecretType secret_type) {
 	config.secret_manager->RegisterSecretType(secret_type);
 }
 
+void ExtensionLoader::RegisterLogType(unique_ptr<LogType> type) {
+	type->extension_name = GetRegisteredExtensionName().GetIdentifierName();
+	db.GetLogManager().RegisterLogType(std::move(type));
+}
+
+void ExtensionLoader::RegisterIndexType(const IndexType &index_type) {
+	auto attributed = index_type;
+	attributed.registered_by = GetRegisteredExtensionName().GetIdentifierName();
+	DBConfig::GetConfig(db).GetIndexTypes().RegisterIndexType(attributed);
+}
+
 void ExtensionLoader::RegisterCastFunction(const LogicalType &source, const LogicalType &target,
                                            bind_cast_function_t bind_function, int64_t implicit_cast_cost) {
 	auto &config = DBConfig::GetConfig(db);
 	auto &casts = config.GetCastFunctions();
 	casts.RegisterCastFunction(source, target, bind_function, implicit_cast_cost);
+}
+
+void ExtensionLoader::RegisterCastFunction(const LogicalType &source, const LogicalType &target,
+                                           bind_cast_function_t bind_function, shared_ptr<BindCastInfo> bind_info,
+                                           int64_t implicit_cast_cost) {
+	auto &config = DBConfig::GetConfig(db);
+	config.GetCastFunctions().RegisterCastFunction(source, target, bind_function, std::move(bind_info),
+	                                               implicit_cast_cost);
 }
 
 void ExtensionLoader::RegisterCastFunction(const LogicalType &source, const LogicalType &target, BoundCastInfo function,

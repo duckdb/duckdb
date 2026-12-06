@@ -19,6 +19,8 @@
 #include "duckdb/storage/index.hpp"
 
 namespace duckdb {
+
+enum class VerifyExistenceType : uint8_t;
 class BoundIndex;
 
 class ClientContext;
@@ -106,7 +108,7 @@ public:
 	}
 
 public:
-	//! Appends data to the locked index.
+	//! Appends data to the locked index. A returned error means it is unchanged; a throw means its state is unknown.
 	virtual ErrorData Append(IndexLock &l, DataChunk &chunk, Vector &row_ids) DUCKDB_REQUIRES(l) = 0;
 	//! Obtains a lock and calls Append while holding that lock.
 	ErrorData Append(DataChunk &chunk, Vector &row_ids) DUCKDB_EXCLUDES(lock);

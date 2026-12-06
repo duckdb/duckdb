@@ -1,6 +1,6 @@
 #include "duckdb/optimizer/column_origin.hpp"
 
-#include "duckdb/planner/column_binding_map.hpp"
+#include "duckdb/planner/subquery/column_binding_layout.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
@@ -124,12 +124,8 @@ vector<optional<TableColumnOrigin>> ColumnOriginHelper::GetTableColumnOrigins(Lo
 		if (projection.children.size() != 1) {
 			return {};
 		}
-		auto child_bindings = projection.children[0]->GetColumnBindings();
-		column_binding_map_t<idx_t> child_indices;
-		child_indices.reserve(child_bindings.size());
-		for (idx_t index = 0; index < child_bindings.size(); index++) {
-			child_indices.emplace(child_bindings[index], index);
-		}
+		ColumnBindingLayout layout(projection.children[0]->GetColumnBindings(), "column origin",
+		                           ColumnBindingLayout::DuplicatePosition::FIRST);
 		for (auto &index : indices) {
 			if (!index.IsValid()) {
 				continue;
@@ -137,10 +133,9 @@ vector<optional<TableColumnOrigin>> ColumnOriginHelper::GetTableColumnOrigins(Lo
 			auto &expression = *projection.expressions[index.GetIndex()];
 			if (expression.GetExpressionClass() == ExpressionClass::BOUND_REF) {
 				auto child_index = expression.Cast<BoundReferenceExpression>().Index();
-				index = child_index < child_bindings.size() ? optional_idx(child_index) : optional_idx();
+				index = child_index < layout.bindings.size() ? optional_idx(child_index) : optional_idx();
 			} else if (expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
-				auto entry = child_indices.find(expression.Cast<BoundColumnRefExpression>().Binding());
-				index = entry != child_indices.end() ? optional_idx(entry->second) : optional_idx();
+				index = layout.TryGetPosition(expression.Cast<BoundColumnRefExpression>().Binding());
 			} else {
 				index = optional_idx();
 			}

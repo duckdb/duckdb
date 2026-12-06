@@ -44,6 +44,8 @@ public:
 
 	bool is_structured;
 	LogicalType type;
+	//! Extension (or alias) that registered the type through its loader, else empty
+	string extension_name;
 };
 
 class DefaultLogType : public LogType {

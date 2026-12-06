@@ -13,6 +13,12 @@ SET autoinstall_known_extensions=false;
 statement ok
 SET allowed_directories=['{TEST_DIR}', 'http://127.0.0.1:1/allowed/', 'https://127.0.0.1:1/allowed/', 'az://cont-public/allowed/', 's3://bucket.name/allowed/', 'custom://bucket.name/allowed/'];
 
+# a remote path is absolute, it is kept as it is written instead of becoming a path in the working directory
+query I
+SELECT list_sort(list_filter(current_setting('allowed_directories'), lambda x: x LIKE '%://%'))
+----
+['az://cont-public/allowed/', 'custom://bucket.name/allowed/', 'http://127.0.0.1:1/allowed/', 'https://127.0.0.1:1/allowed/', 's3://bucket.name/allowed/']
+
 statement ok
 COPY (SELECT 42 AS i) TO '{TEST_DIR}/%2e%2e' (FORMAT CSV);
 

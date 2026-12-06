@@ -1,0 +1,81 @@
+# name: test/sql/index/art/create_index_json_serialize.test
+# description: json_serialize_sql and json_serialize_plan parse and plan with the session, so they cannot be index keys
+# group: [art]
+
+require json
+
+statement ok
+CREATE TABLE s (id INTEGER, q VARCHAR);
+
+statement ok
+INSERT INTO s VALUES (1, 'SELECT 1'), (2, 'SELECT 1 / 2');
+
+foreach expression json_serialize_sql(q) json_serialize_sql(q,skip_null:=true) json_serialize_plan(q) json_deserialize_sql(json_serialize_sql(q)) length(json_serialize_sql(q)::VARCHAR)+id
+
+statement error
+CREATE INDEX i ON s (({expression}));
+----
+Index keys cannot contain expressions with side effects. They also cannot depend on settings such as TimeZone
+
+statement error
+CREATE UNIQUE INDEX i ON s (({expression}));
+----
+Index keys cannot contain expressions with side effects. They also cannot depend on settings such as TimeZone
+
+endloop
+
+query II
+SELECT DISTINCT function_name, stability FROM duckdb_functions() WHERE function_name IN ('json_serialize_sql', 'json_serialize_plan', 'json_deserialize_sql') ORDER BY function_name;
+----
+json_deserialize_sql	CONSISTENT
+json_serialize_plan	CONSISTENT_WITHIN_QUERY
+json_serialize_sql	CONSISTENT_WITHIN_QUERY
+
+# the serialized statement follows the settings of the session, also for a prepared statement
+statement ok
+PREPARE p AS SELECT json_extract_string(json_serialize_sql(q), '$.statements[0].node.select_list[0].function_name') FROM s WHERE id = 2;
+
+query I
+EXECUTE p;
+----
+/
+
+statement ok
+SET integer_division = true;
+
+query I
+EXECUTE p;
+----
+//
+
+statement ok
+RESET integer_division;
+
+# json_deserialize_sql only reads its argument: a key over it is allowed and maintained
+statement ok
+CREATE TABLE j (id INTEGER, doc JSON);
+
+statement ok
+INSERT INTO j VALUES (1, json_serialize_sql('SELECT 1'));
+
+statement ok
+CREATE UNIQUE INDEX i_deserialize ON j ((json_deserialize_sql(doc)));
+
+statement ok
+INSERT INTO j VALUES (2, json_serialize_sql('SELECT 2'));
+
+statement error
+INSERT INTO j VALUES (3, json_serialize_sql('SELECT 2'));
+----
+Constraint Error
+
+statement ok
+UPDATE j SET doc = json_serialize_sql('SELECT 3') WHERE id = 2;
+
+statement ok
+DELETE FROM j WHERE id = 1;
+
+query IT
+SELECT id, json_deserialize_sql(doc) FROM j;
+----
+2	SELECT 3

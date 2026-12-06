@@ -1,0 +1,60 @@
+# name: test/optimizer/statistics/statistics_nan_constant_bounds.test
+# description: Equal NaN bounds do not make a column a constant, NaN values can differ in their sign
+# group: [statistics]
+
+statement ok
+CREATE TABLE nans AS SELECT * FROM (VALUES
+	(1, 'nan'::DOUBLE, 'nan'::FLOAT),
+	(2, -('nan'::DOUBLE), -('nan'::FLOAT)),
+	(3, 1.0::DOUBLE, 1.0::FLOAT),
+	(4, -('nan'::DOUBLE), -('nan'::FLOAT))) t(id, d, f);
+
+# the filter narrows the statistics to [nan, nan], but the column still holds both nan and -nan
+query II
+SELECT id, d::VARCHAR FROM nans WHERE d = 'nan'::DOUBLE ORDER BY id;
+----
+1	nan
+2	-nan
+4	-nan
+
+query II
+SELECT id, f::VARCHAR FROM nans WHERE f = 'nan'::FLOAT ORDER BY id;
+----
+1	nan
+2	-nan
+4	-nan
+
+query II
+SELECT d::VARCHAR AS s, count(*) FROM nans WHERE d = 'nan'::DOUBLE GROUP BY s ORDER BY s;
+----
+-nan	2
+nan	1
+
+query III
+SELECT id, signbit(d), signbit(f) FROM nans WHERE d = 'nan'::DOUBLE AND f = 'nan'::FLOAT ORDER BY id;
+----
+1	false	false
+2	true	true
+4	true	true
+
+# a table that holds nothing but NaN values
+statement ok
+CREATE TABLE only_nans AS SELECT id, d FROM nans WHERE isnan(d);
+
+query II
+SELECT id, d::VARCHAR FROM only_nans ORDER BY id;
+----
+1	nan
+2	-nan
+4	-nan
+
+query I
+SELECT count(*) FROM only_nans WHERE signbit(d);
+----
+2
+
+# equal bounds of an ordinary value are still a constant
+query II
+SELECT id, d::VARCHAR FROM nans WHERE d = 1.0 ORDER BY id;
+----
+3	1.0

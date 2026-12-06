@@ -448,8 +448,16 @@ void BignumIntermediate::AddInPlace(ArenaAllocator &allocator, const BignumInter
 	const bool rhs_negative = rhs.is_negative != negate_rhs;
 	const bool same_sign = is_negative == rhs_negative;
 	idx_t actual_size = size - GetStartDataPos();
-	idx_t actual_rhs_size = rhs.size - rhs.GetStartDataPos();
-	if (actual_size < actual_rhs_size || (same_sign && (IsMSBSet() || (rhs.IsMSBSet() && size == rhs.size)))) {
+	const idx_t rhs_start = rhs.GetStartDataPos();
+	idx_t actual_rhs_size = rhs.size - rhs_start;
+	// rhs can carry into a new byte if its magnitude fills all our bytes and has its top bit set
+	// the magnitude of rhs can start behind leading fill bytes, so we look at its first data byte
+	bool rhs_msb_set = false;
+	if (actual_rhs_size == size) {
+		const bool top_bit = (rhs.data[rhs_start] & 0x80) != 0;
+		rhs_msb_set = rhs.is_negative ? !top_bit : top_bit;
+	}
+	if (actual_size < actual_rhs_size || (same_sign && (IsMSBSet() || rhs_msb_set))) {
 		// We must reallocate
 		idx_t min_size = actual_size < actual_rhs_size ? actual_rhs_size + 1 : size + 1;
 		Reallocate(allocator, min_size);

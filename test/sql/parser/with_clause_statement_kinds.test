@@ -1,0 +1,329 @@
+# name: test/sql/parser/with_clause_statement_kinds.test
+# description: A WITH clause in front of every statement kind that accepts one
+# group: [parser]
+
+statement ok
+CREATE TABLE t(x INTEGER);
+
+statement ok
+INSERT INTO t VALUES (1), (2), (3);
+
+statement ok
+CREATE TABLE u(x INTEGER, y INTEGER);
+
+# every form of a select statement
+query I
+WITH c AS (SELECT 2 AS v) SELECT x FROM t, c WHERE x >= v ORDER BY x;
+----
+2
+3
+
+query I
+WITH c AS (SELECT 2 AS v) FROM t, c SELECT x WHERE x >= v ORDER BY x;
+----
+2
+3
+
+query I
+WITH c AS (SELECT 2 AS v) (SELECT v FROM c) UNION ALL (SELECT v + 1 FROM c) ORDER BY 1;
+----
+2
+3
+
+query I
+WITH c AS (SELECT 2 AS v) VALUES ((SELECT v FROM c));
+----
+2
+
+query I
+WITH c AS (SELECT 2 AS v) TABLE c;
+----
+2
+
+query IIII
+WITH c(a, b) AS (SELECT 1, 2), d AS MATERIALIZED (SELECT a + b AS s FROM c), e AS NOT MATERIALIZED (SELECT s * 2 AS s2 FROM d) SELECT * FROM c, d, e;
+----
+1	2	3	6
+
+query I
+WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 4) SELECT sum(n) FROM r;
+----
+10
+
+# INSERT
+statement ok
+WITH c AS (SELECT 10 AS v) INSERT INTO t SELECT v FROM c;
+
+query I
+WITH c AS (SELECT 11 AS v), d AS (SELECT v + 1 AS w FROM c) INSERT INTO t SELECT w FROM d RETURNING x;
+----
+12
+
+statement ok
+WITH RECURSIVE r(n) AS (SELECT 20 UNION ALL SELECT n + 1 FROM r WHERE n < 22) INSERT INTO t SELECT n FROM r;
+
+query I
+SELECT x FROM t ORDER BY x;
+----
+1
+2
+3
+10
+12
+20
+21
+22
+
+# UPDATE
+statement ok
+WITH c AS (SELECT 10 AS v) UPDATE t SET x = x + 100 WHERE x >= (SELECT v FROM c);
+
+query I
+SELECT x FROM t ORDER BY x;
+----
+1
+2
+3
+110
+112
+120
+121
+122
+
+query I rowsort
+WITH c AS (SELECT 100 AS v) UPDATE t SET x = t.x - c.v FROM c WHERE t.x > c.v RETURNING x;
+----
+10
+12
+20
+21
+22
+
+# DELETE
+query I rowsort
+WITH c AS (SELECT 10 AS v) DELETE FROM t WHERE x >= (SELECT v FROM c) RETURNING x;
+----
+10
+12
+20
+21
+22
+
+statement ok
+WITH c AS (SELECT 3 AS v) DELETE FROM t USING c WHERE t.x = c.v;
+
+query I
+SELECT x FROM t ORDER BY x;
+----
+1
+2
+
+# MERGE
+statement ok
+WITH c AS (SELECT * FROM (VALUES (2, 20), (5, 50)) v(x, y)) MERGE INTO u USING c ON u.x = c.x WHEN MATCHED THEN UPDATE SET y = c.y WHEN NOT MATCHED THEN INSERT VALUES (c.x, c.y);
+
+statement ok
+WITH c AS (SELECT * FROM (VALUES (2, 21), (6, 60)) v(x, y)) MERGE INTO u USING c ON u.x = c.x WHEN MATCHED THEN UPDATE SET y = c.y WHEN NOT MATCHED THEN INSERT VALUES (c.x, c.y);
+
+query II
+SELECT * FROM u ORDER BY x;
+----
+2	21
+5	50
+6	60
+
+# a data-modifying CTE in front of every statement kind
+statement ok
+WITH d AS (DELETE FROM u WHERE x = 6 RETURNING x, y) INSERT INTO t SELECT y FROM d;
+
+query I
+WITH i AS (INSERT INTO u VALUES (7, 70) RETURNING x) SELECT x + 1 FROM i;
+----
+8
+
+query II
+WITH i AS (INSERT INTO u VALUES (8, 80) RETURNING x), d AS (DELETE FROM t WHERE x = 60 RETURNING x) SELECT (SELECT x FROM i), (SELECT x FROM d);
+----
+8	60
+
+statement ok
+WITH s AS (SELECT 9 AS v), i AS (INSERT INTO u SELECT v, v * 10 FROM s RETURNING y) UPDATE t SET x = x + (SELECT y FROM i) WHERE x = 1;
+
+statement ok
+WITH i AS (INSERT INTO u VALUES (10, 100) RETURNING x) DELETE FROM t WHERE x = (SELECT x - 8 FROM i);
+
+query I
+SELECT x FROM t ORDER BY x;
+----
+91
+
+query II
+SELECT * FROM u ORDER BY x;
+----
+2	21
+5	50
+7	70
+8	80
+9	90
+10	100
+
+# statements that embed a statement with a WITH clause
+statement ok
+EXPLAIN WITH c AS (SELECT 10 AS v) INSERT INTO t SELECT v FROM c;
+
+statement ok
+CREATE TABLE w AS WITH c AS (SELECT 10 AS v) SELECT v FROM c;
+
+statement ok
+CREATE VIEW vw AS WITH c AS (SELECT 10 AS v) SELECT v + x AS s FROM c, t;
+
+query I
+SELECT * FROM vw ORDER BY s;
+----
+101
+
+statement ok
+PREPARE p AS WITH c AS (SELECT ?::INTEGER AS v) INSERT INTO w SELECT v FROM c;
+
+statement ok
+EXECUTE p(33);
+
+statement ok
+INSERT INTO w WITH c AS (SELECT 44 AS v) SELECT v FROM c;
+
+query I
+SELECT * FROM w ORDER BY v;
+----
+10
+33
+44
+
+statement ok
+COPY (WITH c AS (SELECT 10 AS v) SELECT v FROM c) TO '{TEST_DIR}/with_clause_copy.csv';
+
+query I
+SELECT * FROM '{TEST_DIR}/with_clause_copy.csv';
+----
+10
+
+statement ok
+CREATE MACRO m(a) AS TABLE WITH c AS (SELECT a AS v) SELECT v * 2 AS d FROM c;
+
+query I
+SELECT * FROM m(4);
+----
+8
+
+# nested WITH clauses in front of every statement kind
+statement ok
+WITH a AS (WITH b AS (WITH c AS (SELECT 5 AS v) SELECT v + 1 AS v FROM c) SELECT v + 1 AS v FROM b) INSERT INTO w SELECT v FROM a;
+
+statement ok
+WITH a AS (WITH b AS (WITH c AS (SELECT 5 AS v) SELECT v + 1 AS v FROM c) SELECT v + 1 AS v FROM b) UPDATE w SET v = v + 1 WHERE v = (SELECT v FROM a);
+
+statement ok
+WITH a AS (WITH b AS (WITH c AS (SELECT 33 AS v) SELECT v FROM c) SELECT v FROM b) DELETE FROM w WHERE v = (SELECT v FROM a);
+
+statement ok
+WITH a AS (WITH b AS (WITH c AS (SELECT 44 AS v) SELECT v FROM c) SELECT v FROM b) MERGE INTO w USING a ON w.v = a.v WHEN MATCHED THEN UPDATE SET v = 45;
+
+query I
+SELECT * FROM w ORDER BY v;
+----
+8
+10
+45
+
+statement ok
+WITH a AS (WITH a AS (WITH a AS (WITH a AS (WITH a AS (WITH a AS (WITH a AS (WITH a AS (WITH a AS (WITH a AS (WITH a AS (WITH a AS (SELECT 0 AS v) SELECT v + 1 AS v FROM a) SELECT v + 1 AS v FROM a) SELECT v + 1 AS v FROM a) SELECT v + 1 AS v FROM a) SELECT v + 1 AS v FROM a) SELECT v + 1 AS v FROM a) SELECT v + 1 AS v FROM a) SELECT v + 1 AS v FROM a) SELECT v + 1 AS v FROM a) SELECT v + 1 AS v FROM a) SELECT v + 1 AS v FROM a) INSERT INTO w SELECT v FROM a;
+
+query I
+SELECT * FROM w ORDER BY v;
+----
+8
+10
+11
+45
+
+query I
+WITH a AS (WITH a AS (WITH a AS (WITH a AS (WITH a AS (WITH a AS (WITH a AS (WITH a AS (WITH a AS (WITH a AS (WITH a AS (WITH a AS (SELECT 0 AS v) SELECT v + 1 AS v FROM a) SELECT v + 1 AS v FROM a) SELECT v + 1 AS v FROM a) SELECT v + 1 AS v FROM a) SELECT v + 1 AS v FROM a) SELECT v + 1 AS v FROM a) SELECT v + 1 AS v FROM a) SELECT v + 1 AS v FROM a) SELECT v + 1 AS v FROM a) SELECT v + 1 AS v FROM a) SELECT v + 1 AS v FROM a) SELECT v FROM a;
+----
+11
+
+query I
+SELECT (WITH a AS (SELECT 1 AS v) SELECT v FROM a) + (WITH a AS (SELECT 2 AS v) SELECT v FROM a);
+----
+3
+
+query I
+SELECT * FROM (WITH a AS (SELECT 1 AS v) SELECT v FROM a) s JOIN (WITH a AS (SELECT 1 AS v) SELECT v FROM a) r USING (v);
+----
+1
+
+# after a WITH clause only a statement that accepts one can follow
+statement error
+WITH c AS (SELECT 1);
+----
+Parser Error: syntax error at or near ";"
+
+statement error
+WITH c AS (SELECT 1) DROP TABLE t;
+----
+<REGEX>:Parser Error: syntax error at or near "DROP".*LINE 1: WITH c AS \(SELECT 1\) DROP TABLE t;\n {29}\^\^\^\^.*
+
+statement error
+WITH c AS (SELECT 1) CREATE TABLE z AS SELECT 1;
+----
+Parser Error: syntax error at or near "CREATE"
+
+statement error
+WITH c AS (SELECT 1) WITH d AS (SELECT 2) SELECT 1;
+----
+Parser Error: syntax error at or near "WITH"
+
+# an incomplete statement after the WITH clause reports what that statement expects
+statement error
+WITH c AS (SELECT 1) INSERT INTO;
+----
+syntax error at or near ";"
+Expected one of: a catalog name, a schema name, a table name
+
+statement error
+WITH c AS (SELECT 1) UPDATE t SET;
+----
+syntax error at or near ";"
+Expected one of: "(", a column name
+
+statement error
+WITH c AS (SELECT 1) DELETE t;
+----
+syntax error at or near "t"
+Missing "FROM"
+
+statement error
+WITH c AS (SELECT 1) MERGE INTO t;
+----
+syntax error at or near ";"
+Expected one of: ".", "AS", "USING", an identifier
+
+# an error inside the WITH clause is reported at its own position
+statement error
+WITH c AS (SELECT 1 FROM) INSERT INTO t SELECT 1;
+----
+<REGEX>:Parser Error: syntax error at or near "\)".*LINE 1: WITH c AS \(SELECT 1 FROM\) INSERT INTO t SELECT 1;\n {32}\^.*
+
+statement error
+WITH c AS SELECT 1 DELETE FROM t;
+----
+syntax error at or near "SELECT"
+Expected one of: "(", "MATERIALIZED", "NOT"
+
+statement error
+WITH c AS (WITH d AS (SELECT 1 +) SELECT 1) UPDATE t SET x = 1;
+----
+<REGEX>:Parser Error: syntax error at or near "\)".*LINE 1: WITH c AS \(WITH d AS \(SELECT 1 \+\) SELECT 1\) UPDATE t SET x = 1;\n {40}\^.*
+
+statement error
+WITH c AS (CREATE TABLE zz(i INTEGER)) SELECT 1;
+----
+Parser Error: A CTE body must be a SELECT, INSERT, UPDATE, DELETE, or COPY TO statement

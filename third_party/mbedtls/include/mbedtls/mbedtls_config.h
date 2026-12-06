@@ -3,6 +3,8 @@
 // that break if mbedtls features are changed
 
 #define MBEDTLS_AES_C
+// static AES tables: the lazily generated ones are not thread-safe
+#define MBEDTLS_AES_ROM_TABLES
 #define MBEDTLS_ASN1_PARSE_C
 #define MBEDTLS_ASN1_WRITE_C
 #define MBEDTLS_BASE64_C

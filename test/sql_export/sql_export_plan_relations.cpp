@@ -252,7 +252,7 @@ TEST_CASE("Window SQL range origins survive copies and optional serialization fi
 			REQUIRE(window.SQLRangeOrderType() == order_types[i]);
 			auto exported = LogicalPlanSQLExporter::Export(*connection.context, *plan);
 			REQUIRE(exported.IsSuccess());
-			window.RetainSQLRange(nullptr, nullptr, LogicalType::INVALID);
+			window.RetainSQLRange(LogicalType::INVALID);
 			window.SQLRangeStartBoundaryMutable().reset();
 			window.SQLRangeEndBoundaryMutable().reset();
 			window.SQLRangeOrderCastsMutable().clear();
@@ -281,7 +281,8 @@ TEST_CASE("Window SQL export rejects unrelated RANGE endpoints",
 		window.StartExprMutable() = endpoint->Copy();
 		auto &arithmetic = window.StartExprMutable()->Cast<BoundFunctionExpression>();
 		if (missing_offset) {
-			window.StartExprMutable() = window.OrderBy()[0].expression->Copy();
+			// neither the recorded call nor the ordering key, which is the endpoint of a zero offset
+			window.StartExprMutable() = make_uniq<BoundConstantExpression>(Value::INTEGER(100));
 		} else {
 			arithmetic.GetChildrenMutable()[0] = make_uniq<BoundConstantExpression>(Value::INTEGER(100));
 		}
@@ -322,6 +323,62 @@ TEST_CASE("Window SQL export rejects unrelated RANGE endpoints",
 	REQUIRE_NO_FAIL(*generated);
 	REQUIRE_NO_FAIL(*original);
 	REQUIRE(SQLExportRows(*generated, false) == SQLExportRows(*original, false));
+	connection.Rollback();
+}
+
+TEST_CASE("Window SQL export rejects a fitted RANGE offset its logical argument type does not hold",
+          "[sql_export][logical_plan_sql_export][window_sql_export]") {
+	DuckDB db(nullptr);
+	Connection connection(db);
+	connection.BeginTransaction();
+	// the call is bound with an INTEGER offset and holds it as a constant of its DECIMAL result type
+	auto plan = OptimizeLogicalPlanExportQuery(
+	    connection, "SELECT sum(x) OVER (ORDER BY x RANGE BETWEEN 1 PRECEDING AND CURRENT ROW) "
+	                "FROM (VALUES (1.0),(2.0),(4.0)) t(x)");
+	auto op = FindLogicalPlanExportOperator(*plan, LogicalOperatorType::LOGICAL_WINDOW);
+	REQUIRE(op);
+	auto &window = op->expressions[0]->Cast<BoundWindowExpression>();
+	auto &origin = *window.SQLRangeStartBoundary();
+	REQUIRE(origin.result_casts.empty());
+	REQUIRE(origin.LogicalOffsetType() == LogicalType::INTEGER);
+	REQUIRE(origin.offset_type.id() == LogicalTypeId::DECIMAL);
+	auto &offset = window.StartExprMutable()->Cast<BoundFunctionExpression>().GetChildrenMutable()[1];
+
+	// another offset the logical argument type holds is exported in that type
+	offset = make_uniq<BoundConstantExpression>(Value::INTEGER(2).DefaultCastAs(origin.offset_type));
+	auto changed = LogicalPlanSQLExporter::Export(*connection.context, *plan);
+	REQUIRE(changed.IsSuccess());
+	auto text = changed.GetValue().query->ToString();
+	REQUIRE(text.find("CAST(2 AS INTEGER) PRECEDING") != string::npos);
+	auto generated = connection.Query(text);
+	auto original = connection.Query("SELECT sum(x) OVER (ORDER BY x RANGE BETWEEN 2 PRECEDING AND CURRENT ROW) "
+	                                 "FROM (VALUES (1.0),(2.0),(4.0)) t(x)");
+	REQUIRE_NO_FAIL(*generated);
+	REQUIRE_NO_FAIL(*original);
+	REQUIRE(SQLExportRows(*generated, false) == SQLExportRows(*original, false));
+
+	// 1.5 is not an INTEGER: no offset of the recorded type binds this call
+	offset = make_uniq<BoundConstantExpression>(Value::DOUBLE(1.5).DefaultCastAs(origin.offset_type));
+	auto exported = LogicalPlanSQLExporter::Export(*connection.context, *plan);
+	REQUIRE(exported.HasError());
+	REQUIRE(exported.GetIssues()[0].code == LogicalPlanVerificationIssueCode::UNSUPPORTED_EXPORT_FEATURE);
+	REQUIRE(exported.GetIssues()[0].construct->identifier == "window_range_offset");
+
+	// a column offset is held under the cast of the call. The cast of the key is a cast to the same type, from another
+	// type than the call was bound with for its offset
+	plan = OptimizeLogicalPlanExportQuery(connection,
+	                                      "SELECT sum(x) OVER (ORDER BY x RANGE BETWEEN y PRECEDING AND CURRENT ROW) "
+	                                      "FROM (VALUES (1.0, 1),(2.0, 1),(4.0, 1)) t(x, y)");
+	op = FindLogicalPlanExportOperator(*plan, LogicalOperatorType::LOGICAL_WINDOW);
+	REQUIRE(op);
+	auto &column_window = op->expressions[0]->Cast<BoundWindowExpression>();
+	REQUIRE(column_window.SQLRangeStartBoundary()->LogicalOffsetType() == LogicalType::INTEGER);
+	REQUIRE(LogicalPlanSQLExporter::Export(*connection.context, *plan).IsSuccess());
+	auto &call = column_window.StartExprMutable()->Cast<BoundFunctionExpression>();
+	call.GetChildrenMutable()[1] = call.GetChildren()[0]->Copy();
+	exported = LogicalPlanSQLExporter::Export(*connection.context, *plan);
+	REQUIRE(exported.HasError());
+	REQUIRE(exported.GetIssues()[0].construct->identifier == "window_range_offset");
 	connection.Rollback();
 }
 

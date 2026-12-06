@@ -118,6 +118,7 @@ static unique_ptr<BoundCastData> BindToUnionMemberCast(BindCastInput &input, con
 
 	// otherwise, return the selected cast, which is the only member cast that is applied
 	input.stability = candidates[0].member_casts[0].GetStability();
+	input.fallible = candidates[0].member_casts[0].IsFallible();
 	return make_uniq<UnionMemberBoundCastData>(std::move(candidates[0]));
 }
 
@@ -239,6 +240,15 @@ static bool ToUnionMemberCast(Vector &source, Vector &result, idx_t count, CastP
 	return all_converted;
 }
 
+//! Map the tag of a source union value to the tag of the target union
+static union_tag_t MapUnionTag(const UnionMemberBoundCastData &cast_data, union_tag_t source_tag) {
+	if (source_tag >= cast_data.tag_map.size()) {
+		throw DataCorruptionException("UNION tag %d is out of range for a UNION with %d members", source_tag,
+		                              cast_data.tag_map.size());
+	}
+	return cast_data.tag_map[source_tag];
+}
+
 static bool UnionMemberToMemberCast(Vector &source, Vector &result, idx_t count, CastParameters &parameters) {
 	auto &cast_data = parameters.cast_data->Cast<UnionMemberBoundCastData>();
 	auto &lstate = parameters.local_state->Cast<StructCastLocalState>();
@@ -289,7 +299,7 @@ static bool UnionMemberToMemberCast(Vector &source, Vector &result, idx_t count,
 		} else {
 			// map the tag
 			auto source_tag = ConstantVector::GetData<union_tag_t>(source_tag_vector)[0];
-			auto mapped_tag = cast_data.tag_map[source_tag];
+			auto mapped_tag = MapUnionTag(cast_data, source_tag);
 			ConstantVector::GetData<union_tag_t>(result_tag_vector)[0] = UnsafeNumericCast<union_tag_t>(mapped_tag);
 			// the selected member failed to cast (under TRY_CAST) - the union becomes NULL
 			if (!all_converted && UnionVector::GetMember(source, source_tag).Validity().IsValid(0) &&
@@ -321,7 +331,7 @@ static bool UnionMemberToMemberCast(Vector &source, Vector &result, idx_t count,
 			auto entry = source_tag_entries[row_idx];
 			if (entry.IsValid()) {
 				// map the tag
-				auto target_tag = cast_data.tag_map[entry.GetValue()];
+				auto target_tag = MapUnionTag(cast_data, entry.GetValue());
 				FlatVector::GetDataMutable<union_tag_t>(result_tag_vector)[row_idx] =
 				    UnsafeNumericCast<union_tag_t>(target_tag);
 				// the selected member failed to cast (under TRY_CAST) - the union becomes NULL

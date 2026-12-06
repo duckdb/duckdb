@@ -65,12 +65,14 @@ void Binding::SetColumnType(idx_t col_idx, LogicalType type_p) {
 	types[col_idx] = std::move(type_p);
 }
 
-void Binding::SetNullExtended() {
-	null_extended = true;
+void Binding::SetNullExtended(LogicalOperator &input) {
+	if (!null_extended_input) {
+		null_extended_input = input;
+	}
 }
 
-bool Binding::IsNullExtended() const {
-	return null_extended;
+optional_ptr<LogicalOperator> Binding::GetNullExtendedInput() const {
+	return null_extended_input;
 }
 
 const Identifier &Binding::GetAlias() const {

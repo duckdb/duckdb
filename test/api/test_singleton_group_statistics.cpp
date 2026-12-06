@@ -9,7 +9,7 @@
 #include "duckdb/common/vector_operations/unary_executor.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/main/client_context.hpp"
-#include "duckdb/optimizer/distinctness.hpp"
+#include "duckdb/optimizer/relation_properties.hpp"
 #include "duckdb/parser/parsed_data/create_aggregate_function_info.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/statement/logical_plan_statement.hpp"
@@ -96,7 +96,7 @@ void RegisterPayloadAggregate(Connection &connection, const Identifier &source) 
 
 } // namespace
 
-TEST_CASE("Distinctness forwards primary keys through Top N", "[api][singleton_group_statistics]") {
+TEST_CASE("RelationProperties forwards primary keys through Top N", "[api][singleton_group_statistics]") {
 	DuckDB database(nullptr);
 	Connection connection(database);
 	RunSingletonQuery(connection, "CREATE TABLE singleton_keys(id INTEGER PRIMARY KEY)");
@@ -115,17 +115,17 @@ TEST_CASE("Distinctness forwards primary keys through Top N", "[api][singleton_g
 	LogicalTopN top_n(std::move(orders), 1, 0);
 	top_n.children.push_back(std::move(planner.plan));
 
-	Distinctness distinctness(DistinctnessPropagation::UNARY_OPERATORS);
+	RelationProperties properties(DistinctnessPropagation::UNARY_OPERATORS);
 	column_binding_set_t primary_key {bindings[0]};
-	CHECK(distinctness.IsDistinctOn(top_n, primary_key));
+	CHECK(properties.IsDistinctOn(top_n, primary_key));
 
 	vector<unique_ptr<Expression>> aliased_key;
 	aliased_key.push_back(make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, bindings[1]));
-	CHECK(distinctness.IsDistinctOn(top_n, aliased_key));
+	CHECK(properties.IsDistinctOn(top_n, aliased_key));
 	connection.Rollback();
 }
 
-TEST_CASE("Distinctness uses the same cast proof for projected keys", "[api][singleton_group_statistics]") {
+TEST_CASE("RelationProperties uses the same cast proof for projected keys", "[api][singleton_group_statistics]") {
 	DuckDB database(nullptr);
 	Connection connection(database);
 	RunSingletonQuery(connection, "CREATE TABLE projection_keys(id INTEGER PRIMARY KEY)");
@@ -153,12 +153,12 @@ TEST_CASE("Distinctness uses the same cast proof for projected keys", "[api][sin
 		vector<unique_ptr<Expression>> second_key;
 		second_key.push_back(make_uniq<BoundColumnRefExpression>(LogicalType::BIGINT, bindings[1]));
 
-		Distinctness without_context(DistinctnessPropagation::UNARY_OPERATORS);
+		RelationProperties without_context(DistinctnessPropagation::UNARY_OPERATORS);
 		CHECK_FALSE(without_context.IsDistinctOn(projection, first_key));
 		CHECK_FALSE(without_context.IsDistinctOn(projection, second_key));
 		CHECK(without_context.IsDistinctOn(projection, plain_key));
 
-		Distinctness with_context(DistinctnessPropagation::UNARY_OPERATORS, *connection.context);
+		RelationProperties with_context(DistinctnessPropagation::UNARY_OPERATORS, *connection.context);
 		CHECK(with_context.GetUniqueSets(projection).size() == 1);
 		CHECK(with_context.IsDistinctOn(projection, first_key) == !registered_override);
 		CHECK(with_context.IsDistinctOn(projection, second_key) == !registered_override);

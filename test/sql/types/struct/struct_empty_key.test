@@ -1,0 +1,401 @@
+# name: test/sql/types/struct/struct_empty_key.test
+# description: A STRUCT with an empty member name is a STRUCT, not a TUPLE
+# group: [struct]
+
+require json
+
+query IIII
+SELECT typeof({'': 42}), typeof((42,)), typeof(row(42)), typeof({'': 1, 'a': 2});
+----
+STRUCT("" INTEGER)	TUPLE(INTEGER)	TUPLE(INTEGER)	STRUCT("" INTEGER, a INTEGER)
+
+query II
+SELECT {'': 42}, (42,);
+----
+{'': 42}	(42,)
+
+# they are different types: they compare through their names, not by position
+query I
+SELECT {'': 42} = {'': 42};
+----
+true
+
+query I
+SELECT struct_extract({'': 42}, '');
+----
+42
+
+statement error
+SELECT struct_extract((42,), '');
+----
+<REGEX>:.*Binder Error.*cannot be used on an unnamed struct.*
+
+statement error
+SELECT {'': 42}[1];
+----
+<REGEX>:.*Binder Error.*can only be used on unnamed structs.*
+
+query I
+SELECT {'': 42}::JSON;
+----
+{"":42}
+
+query I
+SELECT (42,)::JSON;
+----
+[42]
+
+# nested and with a list
+query I
+SELECT [{'': 1}, {'': 2}];
+----
+[{'': 1}, {'': 2}]
+
+query I
+SELECT {'': {'': 12}};
+----
+{'': {'': 12}}
+
+# the types, views and macros survive storage
+statement ok
+ATTACH '{TEST_DIR}/struct_empty_key_v21.db' AS v21 (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+CREATE OR REPLACE TABLE v21.tbl AS SELECT {'': 42} AS s, (42,) AS t, {'a': 1, '': 2} AS r;
+
+statement ok
+CREATE OR REPLACE VIEW v21.v AS SELECT {'': 42, 'a': 1} AS s, struct_pack(x := 1) AS p, row(1, 2) AS r, sum(1) OVER () AS w;
+
+statement ok
+CREATE OR REPLACE MACRO v21.m(x) AS {'': x};
+
+statement ok
+DETACH v21;
+
+statement ok
+ATTACH '{TEST_DIR}/struct_empty_key_v21.db' AS v21 (READ_ONLY);
+
+query IIIIII
+SELECT typeof(s), typeof(t), typeof(r), s, t, r FROM v21.tbl;
+----
+STRUCT("" INTEGER)	TUPLE(INTEGER)	STRUCT(a INTEGER, "" INTEGER)	{'': 42}	(42,)	{'a': 1, '': 2}
+
+query IIIII
+SELECT typeof(s), typeof(p), typeof(r), s, w FROM v21.v;
+----
+STRUCT("" INTEGER, a INTEGER)	STRUCT(x INTEGER)	TUPLE(INTEGER, INTEGER)	{'': 42, 'a': 1}	1
+
+query II
+SELECT v21.main.m(42), typeof(v21.main.m(42));
+----
+{'': 42}	STRUCT("" INTEGER)
+
+statement ok
+DETACH v21;
+
+# so do the expressions of ALTER TABLE and indexes
+statement ok
+ATTACH '{TEST_DIR}/struct_empty_key_v21.db' AS v21;
+
+statement ok
+CREATE OR REPLACE TABLE v21.t (i INTEGER, j VARCHAR);
+
+statement ok
+ALTER TABLE v21.t ALTER j SET DEFAULT CAST({'': 1} AS VARCHAR);
+
+statement ok
+CREATE INDEX ix ON v21.t ((CAST({'': i} AS VARCHAR)));
+
+statement ok
+DETACH v21;
+
+statement ok
+ATTACH '{TEST_DIR}/struct_empty_key_v21.db' AS v21;
+
+statement ok
+INSERT INTO v21.t (i) VALUES (1);
+
+query II
+SELECT i, j FROM v21.t;
+----
+1	{'': 1}
+
+# EXPORT DATABASE cannot write the type of a column with an empty member name: "" does not parse
+statement error
+EXPORT DATABASE v21 TO '{TEST_DIR}/struct_empty_key_export';
+----
+<REGEX>:.*Binder Error: Failed to export database: column "s" of table "tbl" has the type STRUCT\("" INTEGER\).*
+
+statement ok
+DROP TABLE v21.tbl;
+
+statement ok
+CREATE TABLE v21.tbl AS SELECT {'': 1, 'a': 2} AS s;
+
+statement error
+EXPORT DATABASE v21 TO '{TEST_DIR}/struct_empty_key_export';
+----
+<REGEX>:.*Binder Error: Failed to export database: column "s" of table "tbl" has the type STRUCT\("" INTEGER, a INTEGER\).*
+
+statement ok
+DETACH v21;
+
+# older storage versions cannot store them: their engines read the STRUCT as a TUPLE and do not know empty names
+foreach version v1.5.0 v2.0.0
+
+statement ok
+ATTACH '{TEST_DIR}/struct_empty_key_{version}.db' AS old (STORAGE_VERSION '{version}');
+
+statement error
+CREATE OR REPLACE TABLE old.tbl AS SELECT {'': 42} AS s;
+----
+STRUCT columns with only empty member names are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE OR REPLACE TABLE old.tbl (i INTEGER DEFAULT {'': 1}['']);
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE OR REPLACE VIEW old.v AS SELECT {'': 42, 'a': 1} AS s;
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE OR REPLACE VIEW old.v AS SELECT (SELECT {'': 42}) AS s;
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE OR REPLACE MACRO old.m(x) AS {'': x};
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE OR REPLACE MACRO old.t() AS TABLE SELECT {'': 1} AS s;
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+# the expressions of ALTER TABLE, indexes and triggers are stored too
+statement ok
+CREATE OR REPLACE TABLE old.t (i INTEGER, j VARCHAR);
+
+statement ok
+CREATE OR REPLACE TABLE old.audit (v VARCHAR);
+
+statement error
+ALTER TABLE old.t ALTER j SET DEFAULT CAST({'': 1} AS VARCHAR);
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+ALTER TABLE old.t ADD COLUMN k VARCHAR DEFAULT CAST({'': 1} AS VARCHAR);
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+ALTER TABLE old.t ALTER i TYPE BIGINT USING struct_extract({'': i}, '');
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+# the default of a new nested field is stored with the ALTER
+statement ok
+CREATE OR REPLACE TABLE old.nested AS SELECT {'a': 1} AS s;
+
+statement error
+ALTER TABLE old.nested ADD COLUMN s.b INTEGER DEFAULT struct_extract({'': 42}, '');
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement ok
+ALTER TABLE old.nested ADD COLUMN s.b INTEGER DEFAULT 42;
+
+statement error
+CREATE INDEX ix ON old.t ((CAST({'': i} AS VARCHAR)));
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE TRIGGER tr AFTER INSERT ON old.t FOR EACH STATEMENT INSERT INTO old.audit VALUES (CAST({'': 42} AS VARCHAR));
+----
+<REGEX>:.*(Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2\.1\.0|CREATE TRIGGER is only supported for storage versions v2\.0\.0 and higher).*
+
+# the table is unchanged and still usable
+statement ok
+INSERT INTO old.t VALUES (1, 'a');
+
+query II
+SELECT i, j FROM old.t;
+----
+1	a
+
+# temporary entries are not stored
+statement ok
+CREATE OR REPLACE TEMP MACRO m_temp(x) AS {'': x};
+
+query I
+SELECT m_temp(1);
+----
+{'': 1}
+
+statement ok
+DETACH old;
+
+endloop
+
+query I
+SELECT json_deserialize_sql(json_serialize_sql('SELECT {'''': 42} AS s, struct_pack(x := 1) AS p'));
+----
+SELECT {'': 42} AS s, struct_pack(x := 1) AS p
+
+# an empty member name is not the same as no name: struct_pack(a) is named after its argument
+query II
+SELECT struct_pack(a), {'': a} FROM (VALUES (1)) t(a) GROUP BY {'': a}, a;
+----
+{'a': 1}	{'': 1}
+
+query I
+SELECT count(DISTINCT x::VARCHAR) FROM (SELECT struct_pack(a) AS x FROM (VALUES (1)) t(a) UNION ALL SELECT {'': 1});
+----
+2
+
+# struct_concat keeps empty member names
+query II
+SELECT struct_concat({'': 1}), typeof(struct_concat({'': 1}));
+----
+{'': 1}	STRUCT("" INTEGER)
+
+query II
+SELECT struct_concat({'': 1}, {'a': 2}), typeof(struct_concat({'': 1}, {'a': 2}));
+----
+{'': 1, 'a': 2}	STRUCT("" INTEGER, a INTEGER)
+
+statement error
+SELECT struct_concat({'': 1}, {'': 2});
+----
+<REGEX>:.*Invalid Input Error: struct_concat: Arguments contain duplicate STRUCT entry.*
+
+statement error
+SELECT struct_concat({'': 1}, (2,));
+----
+<REGEX>:.*Invalid Input Error: struct_concat: Cannot mix named and unnamed STRUCTs.*
+
+query II
+SELECT struct_concat((1,), (2,)), typeof(struct_concat((1,), (2,)));
+----
+(1, 2)	TUPLE(INTEGER, INTEGER)
+
+# the empty member name may follow other names
+query II
+SELECT struct_extract({'a': 1, '': 2}, ''), struct_extract({'a': 1, '': 2}, 'a');
+----
+2	1
+
+query I
+SELECT typeof({'a': 1, '': 2});
+----
+STRUCT(a INTEGER, "" INTEGER)
+
+statement error
+SELECT {'': 1, '': 2};
+----
+<REGEX>:.*Binder Error.*
+
+# collations apply to fields with an empty name
+query I
+SELECT {'': 'A' COLLATE nocase} = {'': 'a'};
+----
+true
+
+query I
+SELECT {'': 'A' COLLATE nocase, 'b': 'X'} = {'': 'a', 'b': 'X'};
+----
+true
+
+# below v2.1.0, field ALTERs of a STRUCT with an empty member name are rejected: older engines cannot replay them
+statement ok
+ATTACH '{TEST_DIR}/struct_empty_key_mixed_v2_0.db' AS mixed (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+CREATE OR REPLACE TABLE mixed.t AS SELECT {'': 1, 'a': 2, 'z': 3} AS s;
+
+statement error
+ALTER TABLE mixed.t RENAME COLUMN s.a TO b;
+----
+ALTERs that add, drop or rename a field of a STRUCT with an empty member name are not supported in storage versions prior to v2.1.0
+
+statement error
+ALTER TABLE mixed.t ADD COLUMN s.c INTEGER;
+----
+ALTERs that add, drop or rename a field of a STRUCT with an empty member name are not supported in storage versions prior to v2.1.0
+
+statement error
+ALTER TABLE mixed.t DROP COLUMN s.a;
+----
+ALTERs that add, drop or rename a field of a STRUCT with an empty member name are not supported in storage versions prior to v2.1.0
+
+# field ALTERs of named STRUCTs still work
+statement ok
+CREATE OR REPLACE TABLE mixed.named AS SELECT {'a': 1, 'b': 2} AS s;
+
+statement ok
+ALTER TABLE mixed.named RENAME COLUMN s.a TO c;
+
+query I
+SELECT typeof(s) FROM mixed.named;
+----
+STRUCT(c INTEGER, b INTEGER)
+
+statement ok
+DETACH mixed;
+
+# v2.1.0 allows them, and replays them from the WAL
+statement ok
+ATTACH '{TEST_DIR}/struct_empty_key_mixed_v2_1.db' AS mixed (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+CREATE OR REPLACE TABLE mixed.t AS SELECT {'': 1, 'a': 2, 'z': 3} AS s;
+
+statement ok
+CHECKPOINT mixed;
+
+# keep the ALTERs in the WAL so the reattach replays them
+statement ok
+SET checkpoint_on_detach = 'DISABLED';
+
+statement ok
+SET wal_autocheckpoint = '1TB';
+
+statement ok
+ALTER TABLE mixed.t RENAME COLUMN s.a TO b;
+
+statement ok
+ALTER TABLE mixed.t ADD COLUMN s.c INTEGER;
+
+statement ok
+ALTER TABLE mixed.t DROP COLUMN s.z;
+
+statement ok
+DETACH mixed;
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/struct_empty_key_mixed_v2_1.db.wal');
+----
+1
+
+statement ok
+RESET checkpoint_on_detach;
+
+statement ok
+RESET wal_autocheckpoint;
+
+statement ok
+ATTACH '{TEST_DIR}/struct_empty_key_mixed_v2_1.db' AS mixed;
+
+query II
+SELECT typeof(s), s FROM mixed.t;
+----
+STRUCT("" INTEGER, b INTEGER, c INTEGER)	{'': 1, 'b': 2, 'c': NULL}
+
+statement ok
+DETACH mixed;

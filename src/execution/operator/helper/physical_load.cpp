@@ -1,3 +1,4 @@
+#include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/execution/operator/helper/physical_load.hpp"
 #include "duckdb/main/extension_helper.hpp"
 #include "duckdb/main/extension_repository_manager.hpp"

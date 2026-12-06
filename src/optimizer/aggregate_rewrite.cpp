@@ -3,6 +3,7 @@
 #include "duckdb/function/aggregate/distributive_functions.hpp"
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/function/builtin_function_lookup.hpp"
+#include "duckdb/optimizer/aggregate_filter_extractor.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
@@ -170,6 +171,7 @@ unique_ptr<AggregateRewritePlan> FrequencyAggregateRewrite::Create(AggregateRewr
 			filter = std::move(not_null);
 		}
 	}
+	filter = AggregateFilterExtractor::GuardDeferredFilter(op, input.aggregate, std::move(filter));
 
 	unique_ptr<Expression> order_key;
 	if (order_column.IsValid()) {

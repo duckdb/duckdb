@@ -1,0 +1,9 @@
+diff --git a/src/httpfs_extension.cpp b/src/httpfs_extension.cpp
+--- a/src/httpfs_extension.cpp
++++ b/src/httpfs_extension.cpp
+@@ -1,4 +1,5 @@
+ #include "httpfs_extension.hpp"
++#include "duckdb/main/extension/extension_loader.hpp"
+ #include "http/httpfs_client.hpp"
+ #include "http/http_settings.hpp"
+ #include "create_secret_functions.hpp"

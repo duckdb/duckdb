@@ -5,7 +5,7 @@
 # original reproducer: correlated list reference above one intermediate projection over a correlated unnest
 query III
 SELECT * FROM (SELECT [1,2,3]::INTEGER[] AS xs, 1 AS i) s
-CROSS JOIN (SELECT xs[j] AS a FROM (SELECT elem AS j FROM (SELECT unnest(range(i+1, 4)) AS elem) b) r) e
+CROSS JOIN LATERAL (SELECT xs[j] AS a FROM (SELECT elem AS j FROM (SELECT unnest(range(i+1, 4)) AS elem) b) r) e
 ORDER BY a;
 ----
 [1, 2, 3]	1	2
@@ -14,7 +14,7 @@ ORDER BY a;
 # star-wrapper variant of the same shape
 query III
 SELECT * FROM (SELECT [1,2,3]::INTEGER[] AS xs, 1 AS i) s
-CROSS JOIN (SELECT * FROM (SELECT xs[j] AS a FROM (SELECT elem AS j FROM (SELECT unnest(range(i+1, 4)) AS elem) b) r)) e
+CROSS JOIN LATERAL (SELECT * FROM (SELECT xs[j] AS a FROM (SELECT elem AS j FROM (SELECT unnest(range(i+1, 4)) AS elem) b) r)) e
 ORDER BY a;
 ----
 [1, 2, 3]	1	2
@@ -23,7 +23,7 @@ ORDER BY a;
 # reduced minimal case: correlated reference above the intermediate projection without using the unnest value
 query III
 SELECT * FROM (SELECT [1,2,3]::INTEGER[] AS xs, 1 AS i) s
-CROSS JOIN (SELECT xs[1] AS a FROM (SELECT elem AS j FROM (SELECT unnest(range(i+1, 4)) AS elem) b) r) e
+CROSS JOIN LATERAL (SELECT xs[1] AS a FROM (SELECT elem AS j FROM (SELECT unnest(range(i+1, 4)) AS elem) b) r) e
 ORDER BY a;
 ----
 [1, 2, 3]	1	1
@@ -32,7 +32,7 @@ ORDER BY a;
 # two intermediate projections
 query III
 SELECT * FROM (SELECT [10,20,30]::INTEGER[] AS xs, 1 AS i) s
-CROSS JOIN (SELECT xs[k] AS a FROM (SELECT j AS k FROM (SELECT elem AS j FROM (SELECT unnest(range(i+1, 4)) AS elem) b) r1) r2) e
+CROSS JOIN LATERAL (SELECT xs[k] AS a FROM (SELECT j AS k FROM (SELECT elem AS j FROM (SELECT unnest(range(i+1, 4)) AS elem) b) r1) r2) e
 ORDER BY a;
 ----
 [10, 20, 30]	1	20
@@ -41,7 +41,7 @@ ORDER BY a;
 # multi-row outer relation
 query III
 SELECT * FROM (SELECT [1,2,3,4]::INTEGER[] AS xs, r AS i FROM range(1, 3) t(r)) s
-CROSS JOIN (SELECT xs[j] AS a FROM (SELECT elem AS j FROM (SELECT unnest(range(i, 5)) AS elem) b) r) e
+CROSS JOIN LATERAL (SELECT xs[j] AS a FROM (SELECT elem AS j FROM (SELECT unnest(range(i, 5)) AS elem) b) r) e
 ORDER BY i, a;
 ----
 [1, 2, 3, 4]	1	1
@@ -61,7 +61,7 @@ WITH expected AS (
 	WHERE j >= s.i
 ), actual AS (
 	SELECT i, a FROM (SELECT [1,2,3,4]::INTEGER[] AS xs, r AS i FROM range(1, 3) t(r)) s
-	CROSS JOIN (SELECT xs[j] AS a FROM (SELECT elem AS j FROM (SELECT unnest(range(i, 5)) AS elem) b) r) e
+	CROSS JOIN LATERAL (SELECT xs[j] AS a FROM (SELECT elem AS j FROM (SELECT unnest(range(i, 5)) AS elem) b) r) e
 )
 SELECT count(*) FROM (
 	(SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)
@@ -74,7 +74,7 @@ SELECT count(*) FROM (
 # unnesting the correlated list itself through an intermediate projection
 query III
 SELECT * FROM (SELECT [5,7]::INTEGER[] AS xs, 1 AS i) s
-CROSS JOIN (SELECT v + i AS a FROM (SELECT elem AS v FROM (SELECT unnest(xs) AS elem) b) r) e
+CROSS JOIN LATERAL (SELECT v + i AS a FROM (SELECT elem AS v FROM (SELECT unnest(xs) AS elem) b) r) e
 ORDER BY a;
 ----
 [5, 7]	1	6
@@ -83,7 +83,7 @@ ORDER BY a;
 # string outer column above the intermediate projection
 query III
 SELECT * FROM (SELECT 'abc' AS w, 1 AS i) s
-CROSS JOIN (SELECT w || CAST(j AS VARCHAR) AS a FROM (SELECT elem AS j FROM (SELECT unnest(range(i+1, 4)) AS elem) b) r) e
+CROSS JOIN LATERAL (SELECT w || CAST(j AS VARCHAR) AS a FROM (SELECT elem AS j FROM (SELECT unnest(range(i+1, 4)) AS elem) b) r) e
 ORDER BY a;
 ----
 abc	1	abc2
@@ -108,13 +108,13 @@ LEFT JOIN LATERAL (SELECT xs[j] AS a FROM (SELECT elem AS j FROM (SELECT unnest(
 # empty domain under CROSS JOIN removes the row
 query III
 SELECT * FROM (SELECT [1,2,3]::INTEGER[] AS xs, 5 AS i) s
-CROSS JOIN (SELECT xs[j] AS a FROM (SELECT elem AS j FROM (SELECT unnest(range(i+1, 4)) AS elem) b) r) e;
+CROSS JOIN LATERAL (SELECT xs[j] AS a FROM (SELECT elem AS j FROM (SELECT unnest(range(i+1, 4)) AS elem) b) r) e;
 ----
 
 # NULL list element access through the chain
 query III
 SELECT * FROM (SELECT NULL::INTEGER[] AS xs, 1 AS i) s
-CROSS JOIN (SELECT xs[j] AS a FROM (SELECT elem AS j FROM (SELECT unnest(range(i+1, 4)) AS elem) b) r) e
+CROSS JOIN LATERAL (SELECT xs[j] AS a FROM (SELECT elem AS j FROM (SELECT unnest(range(i+1, 4)) AS elem) b) r) e
 ORDER BY a;
 ----
 NULL	1	NULL
@@ -123,7 +123,7 @@ NULL	1	NULL
 # mixed NULL and non-NULL outer rows
 query II
 SELECT i, a FROM (SELECT CASE WHEN r = 1 THEN [1,2,3]::INTEGER[] ELSE NULL END AS xs, r AS i FROM range(1, 3) t(r)) s
-CROSS JOIN (SELECT xs[j] AS a FROM (SELECT elem AS j FROM (SELECT unnest(range(i+1, 4)) AS elem) b) r) e
+CROSS JOIN LATERAL (SELECT xs[j] AS a FROM (SELECT elem AS j FROM (SELECT unnest(range(i+1, 4)) AS elem) b) r) e
 ORDER BY i, a;
 ----
 1	2
@@ -133,7 +133,7 @@ ORDER BY i, a;
 # protection: single-level lateral over unnest still works
 query III
 SELECT * FROM (SELECT [1,2,3]::INTEGER[] AS xs, 1 AS i) s
-CROSS JOIN (SELECT xs[j] AS a FROM (SELECT unnest(range(i+1, 4)) AS j) b) e
+CROSS JOIN LATERAL (SELECT xs[j] AS a FROM (SELECT unnest(range(i+1, 4)) AS j) b) e
 ORDER BY a;
 ----
 [1, 2, 3]	1	2
@@ -149,7 +149,7 @@ FROM (SELECT [1,2,3]::INTEGER[] AS xs, 1 AS i) s;
 # protection: correlated table function without unnest
 query III
 SELECT * FROM (SELECT [1,2,3]::INTEGER[] AS xs, 1 AS i) s
-CROSS JOIN (SELECT xs[r] AS a FROM range(i, i + 2) t(r)) e
+CROSS JOIN LATERAL (SELECT xs[r] AS a FROM range(i, i + 2) t(r)) e
 ORDER BY a;
 ----
 [1, 2, 3]	1	1
@@ -158,7 +158,7 @@ ORDER BY a;
 # mixed payload widths: the intermediate projection carries two payload columns
 query II
 SELECT i, a FROM (SELECT [1,2,3]::INTEGER[] AS xs, 1 AS i) s
-CROSS JOIN (SELECT xs[j] + twice AS a FROM (SELECT elem AS j, elem * 2 AS twice FROM (SELECT unnest(range(i+1, 4)) AS elem) b) r) e
+CROSS JOIN LATERAL (SELECT xs[j] + twice AS a FROM (SELECT elem AS j, elem * 2 AS twice FROM (SELECT unnest(range(i+1, 4)) AS elem) b) r) e
 ORDER BY a;
 ----
 1	6
@@ -167,7 +167,7 @@ ORDER BY a;
 # duplicate outer rows keep their multiplicity
 query II
 SELECT i, a FROM (VALUES ([1,2,3]::INTEGER[], 1), ([1,2,3]::INTEGER[], 1)) s(xs, i)
-CROSS JOIN (SELECT xs[j] AS a FROM (SELECT elem AS j FROM (SELECT unnest(range(i+1, 4)) AS elem) b) r) e
+CROSS JOIN LATERAL (SELECT xs[j] AS a FROM (SELECT elem AS j FROM (SELECT unnest(range(i+1, 4)) AS elem) b) r) e
 ORDER BY a;
 ----
 1	2
@@ -181,7 +181,7 @@ SET disabled_optimizers='cte_inlining';
 
 query III
 SELECT * FROM (SELECT [1,2,3]::INTEGER[] AS xs, 1 AS i) s
-CROSS JOIN (SELECT xs[j] AS a FROM (SELECT elem AS j FROM (SELECT unnest(range(i+1, 4)) AS elem) b) r) e
+CROSS JOIN LATERAL (SELECT xs[j] AS a FROM (SELECT elem AS j FROM (SELECT unnest(range(i+1, 4)) AS elem) b) r) e
 ORDER BY a;
 ----
 [1, 2, 3]	1	2
@@ -193,13 +193,13 @@ SET disabled_optimizers='';
 # the unnest rewriter still eliminates the delim join for the multi-projection path
 query II
 EXPLAIN SELECT * FROM (SELECT [1,2,3]::INTEGER[] AS xs, 1 AS i) s
-CROSS JOIN (SELECT xs[j] AS a FROM (SELECT elem AS j FROM (SELECT unnest(range(i+1, 4)) AS elem) b) r) e;
+CROSS JOIN LATERAL (SELECT xs[j] AS a FROM (SELECT elem AS j FROM (SELECT unnest(range(i+1, 4)) AS elem) b) r) e;
 ----
 physical_plan	<REGEX>:.*Unnest.*
 
 query II
 EXPLAIN SELECT * FROM (SELECT [1,2,3]::INTEGER[] AS xs, 1 AS i) s
-CROSS JOIN (SELECT xs[j] AS a FROM (SELECT elem AS j FROM (SELECT unnest(range(i+1, 4)) AS elem) b) r) e;
+CROSS JOIN LATERAL (SELECT xs[j] AS a FROM (SELECT elem AS j FROM (SELECT unnest(range(i+1, 4)) AS elem) b) r) e;
 ----
 physical_plan	<!REGEX>:.*(Delim|Join|CTE).*
 

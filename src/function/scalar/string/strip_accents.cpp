@@ -49,13 +49,17 @@ struct StripAccentsOperator {
 		}
 
 		// non-ascii, perform collation
-		auto stripped = utf8proc_remove_accents((const utf8proc_uint8_t *)input.GetData(),
-		                                        UnsafeNumericCast<utf8proc_ssize_t>(input.GetSize()));
-		if (!stripped) {
+		// the input can hold NUL characters, so use the length utf8proc reports instead of treating the result as a
+		// C string
+		utf8proc_uint8_t *stripped = nullptr;
+		auto stripped_size = utf8proc_map((const utf8proc_uint8_t *)input.GetData(),
+		                                  UnsafeNumericCast<utf8proc_ssize_t>(input.GetSize()), &stripped,
+		                                  (utf8proc_option_t)(UTF8PROC_STABLE | UTF8PROC_COMPOSE | UTF8PROC_STRIPMARK));
+		if (stripped_size < 0 || !stripped) {
 			// invalid UTF-8
 			return input;
 		}
-		auto result_str = heap.AddString(const_char_ptr_cast(stripped));
+		auto result_str = heap.AddString(const_char_ptr_cast(stripped), UnsafeNumericCast<idx_t>(stripped_size));
 		free(stripped);
 		return result_str;
 	}

@@ -1,0 +1,98 @@
+# name: test/sql/index/art/storage/test_art_wal_replay_multi_buffer.test
+# description: Test replaying indexes that span multiple buffers per allocator from the WAL.
+# group: [storage]
+
+load {TEST_DIR}/test_art_wal_replay_multi_buffer.db
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown;
+
+statement ok
+SET wal_autocheckpoint='1TB';
+
+statement ok
+CREATE TABLE t AS SELECT range AS k, 'v' || range AS v, range % 1000 AS g FROM range(200000);
+
+statement ok
+CREATE TABLE t2 AS SELECT range AS a FROM range(200000);
+
+# Write the indexes to the WAL through CREATE INDEX and through ALTER TABLE.
+
+statement ok
+CREATE UNIQUE INDEX i_v ON t(v);
+
+statement ok
+CREATE INDEX i_g ON t(g);
+
+statement ok
+ALTER TABLE t2 ADD PRIMARY KEY (a);
+
+restart
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown;
+
+statement ok
+SET wal_autocheckpoint='1TB';
+
+query II
+EXPLAIN ANALYZE SELECT k FROM t WHERE v = 'v199999';
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query I
+SELECT k FROM t WHERE v = 'v199999';
+----
+199999
+
+query II
+EXPLAIN ANALYZE SELECT COUNT(*) FROM t WHERE g = 7;
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query III
+SELECT COUNT(*), MIN(k), MAX(k) FROM t WHERE g = 7;
+----
+200	7	199007
+
+query I
+SELECT COUNT(*) FROM t2 WHERE a >= 100000 AND a < 100100;
+----
+100
+
+statement error
+INSERT INTO t VALUES (200000, 'v123456', 0);
+----
+<REGEX>:Constraint Error.*violates unique constraint.*
+
+statement error
+INSERT INTO t2 VALUES (123456);
+----
+<REGEX>:Constraint Error.*violates primary key constraint.*
+
+# Checkpoint the replayed indexes and reload them from storage.
+
+statement ok
+CHECKPOINT;
+
+restart
+
+query I
+SELECT k FROM t WHERE v = 'v199999';
+----
+199999
+
+query III
+SELECT COUNT(*), MIN(k), MAX(k) FROM t WHERE g = 7;
+----
+200	7	199007
+
+statement error
+INSERT INTO t VALUES (200000, 'v123456', 0);
+----
+<REGEX>:Constraint Error.*violates unique constraint.*
+
+statement error
+INSERT INTO t2 VALUES (123456);
+----
+<REGEX>:Constraint Error.*violates primary key constraint.*

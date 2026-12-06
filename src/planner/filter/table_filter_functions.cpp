@@ -10,8 +10,10 @@
 #include "duckdb/planner/filter/table_filter_function_helpers.hpp"
 
 #include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 
 namespace duckdb {
 
@@ -86,11 +88,32 @@ unique_ptr<Expression> CreateOptionalFilterExpression(unique_ptr<Expression> chi
 	return CreateSingleArgumentFunctionExpression(function, target_type, std::move(bind_data));
 }
 
+unique_ptr<Expression> ExpandOptionalFilterExpression(const BoundFunctionExpression &expression) {
+	D_ASSERT(expression.Function().GetName() == OptionalFilterScalarFun::NAME);
+	if (!expression.BindInfo()) {
+		return make_uniq<BoundConstantExpression>(Value::BOOLEAN(true));
+	}
+	auto &data = expression.BindInfo()->Cast<OptionalFilterFunctionData>();
+	auto result = data.child_filter_expr ? data.child_filter_expr->Copy()
+	                                     : make_uniq<BoundConstantExpression>(Value::BOOLEAN(true));
+	ExpressionIterator::VisitExpressionMutable<BoundReferenceExpression>(
+	    result, [&](BoundReferenceExpression &ref, unique_ptr<Expression> &slot) {
+		    if (ref.Index() >= expression.GetChildren().size() ||
+		        ref.GetReturnType() != expression.GetChildren()[ref.Index()]->GetReturnType()) {
+			    throw InternalException("Optional filter reference does not match its input");
+		    }
+		    slot = expression.GetChildren()[ref.Index()]->Copy();
+	    });
+	return result;
+}
+
 unique_ptr<Expression> CreateSelectivityOptionalFilterExpression(unique_ptr<Expression> child_expr,
                                                                  const LogicalType &target_type,
                                                                  float selectivity_threshold,
                                                                  idx_t n_vectors_to_check) {
 	auto function = SelectivityOptionalFilterScalarFun::GetFunction(target_type);
+	function.SetErrorMode(child_expr && child_expr->CanThrow() ? FunctionErrors::CAN_THROW_RUNTIME_ERROR
+	                                                           : FunctionErrors::CANNOT_ERROR);
 	auto bind_data = make_uniq<SelectivityOptionalFilterFunctionData>(std::move(child_expr), selectivity_threshold,
 	                                                                  n_vectors_to_check);
 	return CreateSingleArgumentFunctionExpression(function, target_type, std::move(bind_data));

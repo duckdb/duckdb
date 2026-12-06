@@ -1,3 +1,4 @@
+#include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"

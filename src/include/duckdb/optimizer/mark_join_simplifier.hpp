@@ -24,9 +24,7 @@ public:
 	void Optimize(unique_ptr<LogicalOperator> &plan);
 
 private:
-	void Rewrite(unique_ptr<LogicalOperator> &op, NotNullExpressionAnalyzer &nullability,
-	             BindingReplacementGraph &replacements, vector<reference<LogicalOperator>> &ancestors,
-	             bool constant_input_only);
+	class RewriteState;
 	bool TrySimplifyConstantInput(unique_ptr<LogicalOperator> &op, BindingReplacementGraph &replacements);
 	bool TrySimplify(unique_ptr<LogicalOperator> &op, NotNullExpressionAnalyzer &nullability,
 	                 BindingReplacementGraph &replacements);

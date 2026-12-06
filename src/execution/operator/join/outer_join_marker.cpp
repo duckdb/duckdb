@@ -99,7 +99,8 @@ void OuterJoinMarker::Scan(OuterJoinGlobalScanState &gstate, OuterJoinLocalScanS
 	while (gstate.data->Scan(gstate.global_scan, lstate.local_scan, lstate.scan_chunk)) {
 		idx_t result_count = 0;
 		// figure out which tuples did (not) find a match in the RHS
-		for (idx_t i = 0; i < lstate.scan_chunk.size(); i++) {
+		const auto row_count = lstate.scan_chunk.size();
+		for (idx_t i = 0; i < row_count; i++) {
 			if (found_match[lstate.local_scan.current_row_index + i] == matched) {
 				lstate.match_sel.set_index(result_count++, i);
 			}

@@ -1,21 +1,34 @@
 #include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
-#include "duckdb/optimizer/relation_statistics/relation_statistics_extractor.hpp"
 
+#include "duckdb/common/types/hugeint.hpp"
+#include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/types/value_map.hpp"
-#include "duckdb/function/aggregate/distributive_function_utils.hpp"
 #include "duckdb/common/operator/add.hpp"
 #include "duckdb/common/operator/multiply.hpp"
-#include "duckdb/optimizer/distinctness.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression/list.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
-#include "duckdb/planner/column_binding_map.hpp"
 #include "duckdb/planner/operator/list.hpp"
+#include "duckdb/storage/statistics/base_statistics.hpp"
+#include "duckdb/storage/statistics/numeric_stats.hpp"
 
+#include <functional>
 #include <math.h>
 
 namespace duckdb {
+
+RelationStats RelationStatisticsHelper::RecursiveReferenceStats(const RelationStats &input, CardinalityValue rows) {
+	RelationStats result;
+	result.cardinality = rows;
+	result.stats_initialized = input.stats_initialized;
+	result.table_name = input.table_name;
+	for (auto &column : input.columns) {
+		result.columns.emplace_back(column.binding, DistinctCount(rows, DistinctCountSource::CARDINALITY), column.name);
+	}
+	return result;
+}
 
 optional<DistinctCount> RelationStatisticsHelper::SelectTotalDomain(const vector<DistinctCount> &domains) {
 	optional<DistinctCount> reliable;
@@ -59,6 +72,65 @@ idx_t RelationStatisticsHelper::CardinalityFromDouble(double cardinality) {
 		return NumericLimits<idx_t>::Maximum();
 	}
 	return LossyNumericCast<idx_t>(cardinality);
+}
+
+template <class T>
+static optional_idx SignedRangeCount(const BaseStatistics &stats) {
+	auto min_value = NumericStats::Min(stats).GetValueUnsafe<T>();
+	auto max_value = NumericStats::Max(stats).GetValueUnsafe<T>();
+	if (max_value < min_value) {
+		return optional_idx();
+	}
+	// a full int64 range does not fit in int64_t
+	auto span = hugeint_t(static_cast<int64_t>(max_value)) - hugeint_t(static_cast<int64_t>(min_value));
+	idx_t count;
+	if (!Hugeint::TryCast(span + hugeint_t(1), count)) {
+		return optional_idx();
+	}
+	return optional_idx(count);
+}
+
+template <class T>
+static optional_idx UnsignedRangeCount(const BaseStatistics &stats) {
+	auto min_value = NumericStats::Min(stats).GetValueUnsafe<T>();
+	auto max_value = NumericStats::Max(stats).GetValueUnsafe<T>();
+	if (max_value < min_value) {
+		return optional_idx();
+	}
+	idx_t span = static_cast<uint64_t>(max_value) - static_cast<uint64_t>(min_value);
+	if (span == NumericLimits<idx_t>::Maximum()) {
+		return optional_idx();
+	}
+	return optional_idx(span + 1);
+}
+
+optional_idx RelationStatisticsHelper::NumericStatsDistinctCount(const BaseStatistics &stats) {
+	if (stats.GetStatsType() != StatisticsType::NUMERIC_STATS || !NumericStats::HasMinMax(stats)) {
+		return optional_idx();
+	}
+	switch (stats.GetType().InternalType()) {
+	case PhysicalType::BOOL:
+		return optional_idx(
+		    NumericStats::Min(stats).GetValueUnsafe<bool>() == NumericStats::Max(stats).GetValueUnsafe<bool>() ? 1 : 2);
+	case PhysicalType::INT8:
+		return SignedRangeCount<int8_t>(stats);
+	case PhysicalType::INT16:
+		return SignedRangeCount<int16_t>(stats);
+	case PhysicalType::INT32:
+		return SignedRangeCount<int32_t>(stats);
+	case PhysicalType::INT64:
+		return SignedRangeCount<int64_t>(stats);
+	case PhysicalType::UINT8:
+		return UnsignedRangeCount<uint8_t>(stats);
+	case PhysicalType::UINT16:
+		return UnsignedRangeCount<uint16_t>(stats);
+	case PhysicalType::UINT32:
+		return UnsignedRangeCount<uint32_t>(stats);
+	case PhysicalType::UINT64:
+		return UnsignedRangeCount<uint64_t>(stats);
+	default:
+		return optional_idx();
+	}
 }
 
 static bool MatchesTargetColumn(const Expression &expression, optional<ColumnBinding> target_binding) {
@@ -183,8 +255,121 @@ static ExpressionBinding GetChildColumnBinding(Expression &expr) {
 	return result;
 }
 
+static bool IsMultiColumnExpression(const Expression &expression) {
+	column_binding_set_t bindings;
+	std::function<void(const Expression &)> collect = [&](const Expression &expr) {
+		if (expr.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+			bindings.insert(expr.Cast<BoundColumnRefExpression>().Binding());
+			return;
+		}
+		ExpressionIterator::EnumerateChildren(expr, [&](const Expression &child) { collect(child); });
+	};
+	collect(expression);
+	return bindings.size() > 1;
+}
+
+//! Number of values a key computed from base columns (e.g. ts::DATE, year(ts)) can take, from its derived range
+static optional_idx DeriveExpressionDomain(const Expression &expression, const RelationColumnStatsLookup &child_columns,
+                                           ClientContext &context) {
+	if (expression.IsVolatile()) {
+		return optional_idx();
+	}
+	auto expr_copy = expression.Copy();
+	vector<BaseStatistics> input_stats;
+	column_binding_map_t<idx_t> indexes;
+	bool usable = true;
+	// column refs become positional refs into input_stats, so the expression's statistics callbacks can run
+	std::function<void(unique_ptr<Expression> &)> rewrite = [&](unique_ptr<Expression> &child) {
+		if (!usable) {
+			return;
+		}
+		if (child->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+			auto &ref = child->Cast<BoundColumnRefExpression>();
+			auto entry = indexes.find(ref.Binding());
+			if (entry == indexes.end()) {
+				auto column = child_columns.Find(ref.Binding());
+				if (!column || !column->base_stats) {
+					usable = false;
+					return;
+				}
+				auto index = input_stats.size();
+				indexes.emplace(ref.Binding(), index);
+				input_stats.push_back(column->base_stats->Copy());
+				child = make_uniq<BoundReferenceExpression>(ref.GetReturnType(), index);
+			} else {
+				child = make_uniq<BoundReferenceExpression>(ref.GetReturnType(), entry->second);
+			}
+			return;
+		}
+		ExpressionIterator::EnumerateChildren(*child, rewrite);
+	};
+	ExpressionIterator::EnumerateChildren(*expr_copy, rewrite);
+	if (!usable || input_stats.empty()) {
+		return optional_idx();
+	}
+	auto derived = ExpressionFilter::TryGetExpressionStatistics(
+	    context, *expr_copy, array_ptr<const BaseStatistics>(input_stats.data(), input_stats.size()));
+	if (!derived) {
+		return optional_idx();
+	}
+	return RelationStatisticsHelper::NumericStatsDistinctCount(*derived);
+}
+
+static bool TypeIsResolved(const LogicalType &type) {
+	return !TypeVisitor::Contains(type, [](const LogicalType &entry) {
+		return entry.id() == LogicalTypeId::UNKNOWN || entry.id() == LogicalTypeId::ANY;
+	});
+}
+
+bool RelationStatisticsHelper::ExpressionTypesResolved(const Expression &expr) {
+	if (!TypeIsResolved(expr.GetReturnType())) {
+		return false;
+	}
+	bool resolved = true;
+	ExpressionIterator::EnumerateChildren(expr, [&](const Expression &child) {
+		if (!TypeIsResolved(child.GetReturnType())) {
+			resolved = false;
+		}
+	});
+	return resolved;
+}
+
+shared_ptr<BaseStatistics> RelationStatisticsHelper::DeriveListStats(Expression &expr,
+                                                                     const RelationColumnStatsLookup &columns,
+                                                                     ClientContext &context) {
+	if (expr.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+		auto column = columns.Find(expr.Cast<BoundColumnRefExpression>().Binding());
+		return column ? column->list_stats : nullptr;
+	}
+	// callbacks run outside the statistics propagator (expr_ptr is null): keep to LIST-returning functions,
+	// e.g. list_sort forwards its input statistics unchanged
+	if (expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION ||
+	    expr.GetReturnType().id() != LogicalTypeId::LIST) {
+		return nullptr;
+	}
+	auto &bound_function = expr.Cast<BoundFunctionExpression>();
+	if (!bound_function.Function().HasStatisticsCallback() || !ExpressionTypesResolved(expr)) {
+		return nullptr;
+	}
+	vector<BaseStatistics> callback_child_stats;
+	for (auto &function_child : bound_function.GetChildren()) {
+		auto child_stats = DeriveListStats(*function_child, columns, context);
+		callback_child_stats.push_back(child_stats ? child_stats->Copy()
+		                                           : BaseStatistics::CreateUnknown(function_child->GetReturnType()));
+	}
+	// a shared copy: a callback that writes its bind data detaches it instead of mutating the plan
+	auto callback_bind_data = bound_function.BindInfo();
+	FunctionStatisticsInput callback_input(bound_function, callback_bind_data, callback_child_stats, nullptr);
+	auto callback_stats = bound_function.Function().GetStatisticsCallback()(context, callback_input);
+	if (!callback_stats || callback_stats->GetStatsType() != StatisticsType::LIST_STATS) {
+		return nullptr;
+	}
+	return shared_ptr<BaseStatistics>(callback_stats.release());
+}
+
 optional<RelationStats> RelationStatisticsHelper::ExtractProjectionStats(LogicalProjection &projection,
-                                                                         const RelationStats &child_stats) {
+                                                                         const RelationStats &child_stats,
+                                                                         ClientContext &context) {
 	RelationStats result;
 	result.cardinality = child_stats.cardinality;
 	result.max_cardinality = child_stats.max_cardinality;
@@ -215,14 +400,76 @@ optional<RelationStats> RelationStatisticsHelper::ExtractProjectionStats(Logical
 			current_domain = child_column->current_domain;
 			if (expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
 				semi_anti_join_domain_evidence = child_column->semi_anti_join_domain_evidence;
+			} else {
+				// cap a derived key (cast or function) by the range of the expression
+				auto bound = DeriveExpressionDomain(expression, child_columns, context);
+				if (bound.IsValid()) {
+					if (bound.GetIndex() < distinct_count.distinct_count) {
+						// keep HLL/EXACT sources, SelectTotalDomain ranks them above MIN_MAX
+						auto source = distinct_count.source == DistinctCountSource::CARDINALITY
+						                  ? DistinctCountSource::MIN_MAX
+						                  : distinct_count.source;
+						distinct_count = DistinctCount(bound.GetIndex(), source);
+					}
+					current_domain.distinct_count =
+					    MinValue(current_domain.distinct_count, CardinalityValue(bound.GetIndex()));
+				} else if (IsMultiColumnExpression(expression)) {
+					// no expression-derived bound and multiple input columns (e.g. COALESCE after
+					// a LEFT join drops base_stats): the single-column estimate is unreliable,
+					// fall back to the projection cardinality
+					distinct_count = DistinctCount(result.cardinality, DistinctCountSource::CARDINALITY);
+					current_domain = distinct_count;
+				}
 			}
 		}
 		// a name would render the expression as SQL, which can cost more than running the query
 		result.columns.emplace_back(bindings[expression_idx], distinct_count, current_domain, Identifier(),
 		                            semi_anti_join_domain_evidence);
+		if (child_column && expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+			// keep base stats for a projection on top of this one
+			result.columns.back().base_stats = child_column->base_stats;
+		}
+		result.columns.back().list_stats = DeriveListStats(expression, child_columns, context);
+		if (child_column && expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF &&
+		    expression.Cast<BoundColumnRefExpression>().Depth() == 0) {
+			result.columns.back().value_bounds = child_column->value_bounds;
+		}
 	}
 	result.Verify(bindings);
 	return result;
+}
+
+//! Scale the total list lengths of every list level by the row-duplication factor.
+//! Duplicating rows leaves the per-list length bounds unchanged.
+static bool ScaleListTotals(BaseStatistics &stats, CardinalityValue factor) {
+	bool scaled_any = false;
+	if (stats.GetStatsType() == StatisticsType::LIST_STATS) {
+		auto element_count = ListStats::TotalListLength(stats);
+		if (element_count.IsValid()) {
+			auto length_data = ListStats::GetLengthData(stats);
+			length_data.has_total_list_length = true;
+			length_data.total_list_length = (CardinalityValue(element_count.GetIndex()) * factor).GetIndex();
+			ListStats::SetLengthData(stats, length_data);
+			scaled_any = true;
+		}
+		scaled_any = ScaleListTotals(ListStats::GetChildStats(stats), factor) || scaled_any;
+	}
+	return scaled_any;
+}
+
+shared_ptr<BaseStatistics> RelationStatisticsHelper::ScaleListStats(const shared_ptr<BaseStatistics> &list_stats,
+                                                                    CardinalityValue source_cardinality,
+                                                                    CardinalityValue result_cardinality) {
+	if (!list_stats || result_cardinality <= source_cardinality || source_cardinality.IsZero()) {
+		// keep the source totals when rows are removed: the overestimate protects against degenerate seeds
+		return list_stats;
+	}
+	// the rows holding the lists are duplicated: scale the element totals of every nesting level along
+	auto rescaled = list_stats->ToUnique();
+	if (!ScaleListTotals(*rescaled, result_cardinality / source_cardinality)) {
+		return list_stats;
+	}
+	return shared_ptr<BaseStatistics>(rescaled.release());
 }
 
 CardinalityValue RelationStatisticsHelper::EstimateDistinctCardinality(const vector<DistinctCount> &distinct_counts,
@@ -454,299 +701,6 @@ RelationStatisticsHelper::EstimateTupleDomainRestriction(LogicalComparisonJoin &
 	return TupleDomainRestrictionEstimate {rows.GetDouble(), groups.GetDouble()};
 }
 
-static bool TryMapProjectionGroups(LogicalOperator &op, vector<idx_t> &groups) {
-	auto child_bindings = op.children[0]->GetColumnBindings();
-	vector<idx_t> mapped;
-	for (auto index : groups) {
-		if (index >= op.expressions.size()) {
-			return false;
-		}
-		auto &expr = *op.expressions[index];
-		if (expr.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
-			return false;
-		}
-		auto binding = expr.Cast<BoundColumnRefExpression>().Binding();
-		auto match = std::find(child_bindings.begin(), child_bindings.end(), binding);
-		if (match == child_bindings.end()) {
-			return false;
-		}
-		mapped.push_back(idx_t(match - child_bindings.begin()));
-	}
-	groups = std::move(mapped);
-	return true;
-}
-
-static optional<CardinalityValue> EstimateUnionGroups(LogicalOperator &input, vector<idx_t> groups,
-                                                      CardinalityValue maximum, RelationStatsExtractor &extractor) {
-	static constexpr idx_t MAX_VISITED_OPERATORS = 1024;
-	vector<pair<reference<LogicalOperator>, vector<idx_t>>> pending;
-	pending.emplace_back(input, std::move(groups));
-	idx_t visited = 0;
-	CardinalityValue result(0);
-	bool found_union = false;
-	while (!pending.empty()) {
-		if (visited++ == MAX_VISITED_OPERATORS) {
-			// Abandon the whole refinement when shared CTE expansion exceeds the work budget.
-			return {};
-		}
-		auto entry = std::move(pending.back());
-		pending.pop_back();
-		auto &op = entry.first.get();
-		if (op.type == LogicalOperatorType::LOGICAL_PROJECTION && op.children.size() == 1 &&
-		    TryMapProjectionGroups(op, entry.second)) {
-			pending.emplace_back(*op.children[0], std::move(entry.second));
-			continue;
-		}
-		if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
-			auto &ref = op.Cast<LogicalCTERef>();
-			auto definition = extractor.GetCTEDefinition(ref);
-			if (!definition || definition->GetColumnBindings().size() != ref.chunk_types.size()) {
-				return {};
-			}
-			pending.emplace_back(*definition, std::move(entry.second));
-			continue;
-		}
-		if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
-			if (op.children.size() != 2) {
-				return {};
-			}
-			pending.emplace_back(*op.children[1], std::move(entry.second));
-			continue;
-		}
-		if (op.type == LogicalOperatorType::LOGICAL_UNION) {
-			found_union = true;
-			for (auto &child : op.children) {
-				if (child->GetColumnBindings().size() != op.Cast<LogicalSetOperation>().column_count) {
-					return {};
-				}
-				pending.emplace_back(*child, entry.second);
-			}
-			continue;
-		}
-		if (!found_union) {
-			return {};
-		}
-		auto stats = extractor.Extract(op);
-		if (!stats) {
-			return {};
-		}
-		auto cardinality = stats->cardinality;
-		auto estimate = MinValue(cardinality, CardinalityValue(1));
-		for (auto index : entry.second) {
-			if (index >= stats->columns.size()) {
-				return {};
-			}
-			auto domain = stats->columns[index].current_domain.distinct_count;
-			if (domain.IsZero()) {
-				domain = CardinalityValue(1);
-			}
-			if (estimate > cardinality / domain) {
-				estimate = cardinality;
-				break;
-			}
-			estimate *= domain;
-		}
-		result += MinValue(estimate, maximum - result);
-	}
-	return result;
-}
-
-CardinalityValue RelationStatisticsHelper::EstimateGroupCardinality(LogicalOperator &input,
-                                                                    const RelationStats &input_stats,
-                                                                    vector<idx_t> groups,
-                                                                    RelationStatsExtractor &extractor) {
-	vector<DistinctCount> counts;
-	for (auto index : groups) {
-		auto count = input_stats.columns[index].current_domain;
-		if (count.distinct_count.IsZero()) {
-			count.distinct_count = CardinalityValue(1);
-		}
-		counts.push_back(count);
-	}
-	auto estimate = EstimateDistinctCardinality(counts, input_stats.cardinality);
-	auto union_groups = EstimateUnionGroups(input, std::move(groups), input_stats.cardinality, extractor);
-	if (union_groups) {
-		// Per-arm domain products avoid inventing cross-arm combinations of grouping keys.
-		estimate = MinValue(estimate, *union_groups);
-	}
-	return estimate;
-}
-
-static optional_ptr<const RelationColumnStats> GetSelectedValueStats(const Expression &expression,
-                                                                     const RelationColumnStatsLookup &child_columns) {
-	if (expression.GetExpressionClass() != ExpressionClass::BOUND_AGGREGATE) {
-		return nullptr;
-	}
-	const auto &aggregate = expression.Cast<BoundAggregateExpression>();
-	if (aggregate.StateExportMode() != AggregateStateExportMode::NONE || aggregate.GetChildren().size() != 1 ||
-	    !IsFirstLastOrAnyValue(aggregate.Function())) {
-		return nullptr;
-	}
-	// The selected value has a known domain only for a direct, type-preserving column reference.
-	const auto &argument = *aggregate.GetChildren()[0];
-	if (argument.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
-	    !argument.GetReturnType().EqualsIncludingCollation(aggregate.GetReturnType())) {
-		return nullptr;
-	}
-	return child_columns.Find(argument.Cast<BoundColumnRefExpression>().Binding());
-}
-
-static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate &aggregate,
-                                                               const RelationStats &child_stats,
-                                                               RelationStatsExtractor &extractor) {
-	RelationColumnStatsLookup child_columns(child_stats);
-	vector<DistinctCount> cardinality_counts;
-	auto add_group = [&](const Expression &group, vector<DistinctCount> &counts) {
-		if (group.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
-			return true;
-		}
-		auto column = child_columns.Find(group.Cast<BoundColumnRefExpression>().Binding());
-		if (!column) {
-			return false;
-		}
-		auto count = column->current_domain;
-		if (count.distinct_count.IsZero()) {
-			count.distinct_count = CardinalityValue(1);
-		}
-		counts.push_back(count);
-		return true;
-	};
-	// An absent grouping-set list denotes the single set containing all groups.
-	if (aggregate.grouping_sets.empty()) {
-		for (auto &group : aggregate.groups) {
-			if (!add_group(*group, cardinality_counts)) {
-				return {};
-			}
-		}
-	}
-	for (auto &grouping_set : aggregate.grouping_sets) {
-		vector<DistinctCount> set_counts;
-		for (auto group_idx : grouping_set) {
-			if (!add_group(aggregate.GetGroupExpression(group_idx), set_counts)) {
-				return {};
-			}
-		}
-		if (set_counts.size() > cardinality_counts.size()) {
-			cardinality_counts = std::move(set_counts);
-		}
-	}
-
-	RelationStats result;
-	result.table_name = Identifier(aggregate.GetName());
-	result.stats_initialized = true;
-	if (aggregate.grouping_sets.empty()) {
-		result.max_cardinality = aggregate.groups.empty() ? optional_idx(1) : child_stats.max_cardinality;
-	} else {
-		result.max_cardinality = optional_idx(0);
-		for (auto &grouping_set : aggregate.grouping_sets) {
-			result.max_cardinality = RelationStatisticsHelper::AddCardinalityBounds(
-			    result.max_cardinality, grouping_set.empty() ? optional_idx(1) : child_stats.max_cardinality);
-		}
-	}
-	auto bindings = aggregate.GetColumnBindings();
-	auto preserves_group_evidence =
-	    aggregate.grouping_sets.empty() ||
-	    (aggregate.grouping_sets.size() == 1 && aggregate.grouping_sets[0].size() == aggregate.groups.size());
-	if (preserves_group_evidence && !aggregate.groups.empty() && aggregate.children.size() == 1 &&
-	    cardinality_counts.size() == aggregate.groups.size()) {
-		vector<idx_t> groups;
-		for (auto &group : aggregate.groups) {
-			groups.push_back(child_stats.FindColumn(group->Cast<BoundColumnRefExpression>().Binding()).GetIndex());
-		}
-		result.cardinality = RelationStatisticsHelper::EstimateGroupCardinality(*aggregate.children[0], child_stats,
-		                                                                        std::move(groups), extractor);
-	} else {
-		result.cardinality =
-		    aggregate.groups.empty()
-		        ? 1
-		        : RelationStatisticsHelper::EstimateDistinctCardinality(cardinality_counts, child_stats.cardinality);
-	}
-	bool has_unique_groups = false;
-	if (preserves_group_evidence && !aggregate.groups.empty() && aggregate.children.size() == 1) {
-		Distinctness distinctness(DistinctnessPropagation::UNARY_OPERATORS, extractor.GetContext());
-		has_unique_groups = distinctness.IsDistinctOn(*aggregate.children[0], aggregate.groups);
-		if (has_unique_groups) {
-			result.cardinality = child_stats.cardinality;
-		}
-	}
-	for (idx_t group_idx = 0; group_idx < aggregate.groups.size(); group_idx++) {
-		auto &group = *aggregate.groups[group_idx];
-		DistinctCount distinct_count(result.cardinality, DistinctCountSource::CARDINALITY);
-		SemiAntiJoinDomainEvidence semi_anti_join_domain_evidence;
-		if (group.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
-			auto child_column = child_columns.Find(group.Cast<BoundColumnRefExpression>().Binding());
-			if (!child_column) {
-				return {};
-			}
-			distinct_count = child_column->total_domain;
-			if (preserves_group_evidence) {
-				semi_anti_join_domain_evidence = child_column->semi_anti_join_domain_evidence;
-			}
-		}
-		auto current_domain = distinct_count;
-		if (group.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
-			current_domain =
-			    child_stats.GetColumnStats(group.Cast<BoundColumnRefExpression>().Binding())->current_domain;
-		}
-		if (aggregate.groups.size() == 1 && preserves_group_evidence) {
-			semi_anti_join_domain_evidence.MarkUnique();
-		}
-		// a name would render the group as SQL, which can cost more than running the query
-		result.columns.emplace_back(bindings[result.columns.size()], distinct_count, current_domain, Identifier(),
-		                            semi_anti_join_domain_evidence);
-	}
-	for (auto &expression : aggregate.expressions) {
-		DistinctCount total_domain(result.cardinality, DistinctCountSource::CARDINALITY);
-		DistinctCount current_domain = total_domain;
-		if (has_unique_groups && expression->GetExpressionClass() == ExpressionClass::BOUND_AGGREGATE) {
-			auto &bound_aggregate = expression->Cast<BoundAggregateExpression>();
-			auto &agg_children = bound_aggregate.GetChildren();
-			if (bound_aggregate.CanForwardSingletonInputDomain() && !bound_aggregate.GetFilter() &&
-			    !agg_children.empty() && expression->GetReturnType() == agg_children[0]->GetReturnType() &&
-			    agg_children[0]->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
-				auto binding = agg_children[0]->Cast<BoundColumnRefExpression>().Binding();
-				auto child_column = child_columns.Find(binding);
-				if (child_column) {
-					result.columns.emplace_back(bindings[result.columns.size()], child_column->total_domain,
-					                            child_column->current_domain, Identifier());
-					continue;
-				}
-			}
-		}
-		// A selector can bias which values survive. Only the total domain keeps the
-		// source confidence; the common cardinality cap below bounds the current domain.
-		if (auto source = GetSelectedValueStats(*expression, child_columns)) {
-			total_domain = source->total_domain;
-			current_domain.distinct_count =
-			    MinValue(source->current_domain.distinct_count, total_domain.distinct_count);
-		}
-		result.columns.emplace_back(bindings[result.columns.size()], total_domain, current_domain, Identifier());
-	}
-	for (idx_t grouping_idx = 0; grouping_idx < aggregate.grouping_functions.size(); grouping_idx++) {
-		auto grouping_count =
-		    MinValue(result.cardinality, CardinalityValue(MaxValue<idx_t>(aggregate.grouping_sets.size(), 1)));
-		result.columns.emplace_back(bindings[result.columns.size()],
-		                            DistinctCount(grouping_count, DistinctCountSource::CARDINALITY),
-		                            Identifier("grouping"));
-	}
-	result.CapCurrentDomainsToCardinality();
-	result.Verify(bindings);
-	return result;
-}
-
-optional<RelationStats> RelationStatisticsHelper::ExtractAggregationStats(LogicalAggregate &aggregate,
-                                                                          const RelationStats &child_stats,
-                                                                          ClientContext &context) {
-	RelationStatsExtractor extractor(context);
-	return ExtractAggregationStatsInternal(aggregate, child_stats, extractor);
-}
-
-optional<RelationStats> RelationStatisticsHelper::ExtractAggregationStats(LogicalAggregate &aggregate,
-                                                                          const RelationStats &child_stats,
-                                                                          RelationStatsExtractor &extractor) {
-	return ExtractAggregationStatsInternal(aggregate, child_stats, extractor);
-}
-
 optional<RelationStats> RelationStatisticsHelper::ExtractWindowStats(LogicalWindow &window,
                                                                      const RelationStats &child_stats) {
 	RelationStats result;
@@ -761,6 +715,7 @@ optional<RelationStats> RelationStatisticsHelper::ExtractWindowStats(LogicalWind
 		if (child_column) {
 			result.columns.emplace_back(binding, child_column->total_domain, child_column->current_domain,
 			                            child_column->name, child_column->semi_anti_join_domain_evidence);
+			result.columns.back().list_stats = child_column->list_stats;
 		} else if (binding.table_index == window.window_index) {
 			result.columns.emplace_back(binding, DistinctCount(result.cardinality, DistinctCountSource::CARDINALITY),
 			                            Identifier("window"));
@@ -841,6 +796,14 @@ optional<RelationStats> RelationStatisticsHelper::ProjectOutputStats(const Relat
 	if (!stats.stats_initialized) {
 		return {};
 	}
+	return ProjectOutputStats(stats, op.GetColumnBindings());
+}
+
+optional<RelationStats> RelationStatisticsHelper::ProjectOutputStats(const RelationStats &stats,
+                                                                     const vector<ColumnBinding> &bindings) {
+	if (!stats.stats_initialized) {
+		return {};
+	}
 	RelationStats result;
 	result.cardinality = stats.cardinality;
 	result.max_cardinality = stats.max_cardinality;
@@ -848,7 +811,6 @@ optional<RelationStats> RelationStatisticsHelper::ProjectOutputStats(const Relat
 	result.stats_initialized = true;
 	result.table_name = stats.table_name;
 	RelationColumnStatsLookup lookup(stats);
-	auto bindings = op.GetColumnBindings();
 	for (auto &binding : bindings) {
 		auto column = lookup.Find(binding);
 		if (!column) {

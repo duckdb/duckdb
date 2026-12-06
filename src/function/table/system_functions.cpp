@@ -29,7 +29,9 @@ void BuiltinFunctions::RegisterSQLiteFunctions() {
 	DuckDBPreparedStatementsFun::RegisterFunction(*this);
 	DuckDBLogFun::RegisterFunction(*this);
 	DuckDBLogContextFun::RegisterFunction(*this);
+	DuckDBLogTypesFun::RegisterFunction(*this);
 	DuckDBIndexesFun::RegisterFunction(*this);
+	DuckDBIndexTypesFun::RegisterFunction(*this);
 	DuckDBSchemasFun::RegisterFunction(*this);
 	DuckDBDependenciesFun::RegisterFunction(*this);
 	DuckDBDialectsFun::RegisterFunction(*this);

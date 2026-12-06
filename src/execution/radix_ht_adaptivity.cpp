@@ -37,7 +37,7 @@ bool RadixHTAdaptivity::TryGrow(RadixHTGlobalSinkState &gstate, RadixHTLocalSink
 	const auto &adaptivity = ht.GetAdaptivityState();
 	const auto materialized_count = ht.GetMaterializedCount();
 	if (!adaptivity.HLLEnabled() || ht.Count() == materialized_count ||
-	    (gstate.spill_plan && gstate.StatePressureExceeded(ht))) {
+	    (gstate.spill_plan && gstate.StatePressureExceeded(lstate))) {
 		return false;
 	}
 

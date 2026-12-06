@@ -1,0 +1,27 @@
+diff --git a/src/api/glue_http_client.cpp b/src/api/glue_http_client.cpp
+index f9a5b4e..9bfb4c1 100644
+--- a/src/api/glue_http_client.cpp
++++ b/src/api/glue_http_client.cpp
+@@ -200,6 +200,12 @@ public:
+ 				aws_response->SetResponseCode(Aws::Http::HttpResponseCode::REQUEST_NOT_MADE);
+ 				return aws_response;
+ 			}
++			if (response->HasRequestError()) {
++				aws_response->SetResponseCode(Aws::Http::HttpResponseCode::REQUEST_NOT_MADE);
++				aws_response->SetClientErrorType(Aws::Client::CoreErrors::NETWORK_CONNECTION);
++				aws_response->SetClientErrorMessage(response->GetError().c_str());
++				return aws_response;
++			}
+ 			aws_response->SetResponseCode(static_cast<Aws::Http::HttpResponseCode>(static_cast<int>(response->status)));
+ 			for (const auto &header : response->headers) {
+ 				aws_response->AddHeader(header.first.c_str(), header.second.c_str());
+@@ -212,7 +218,8 @@ public:
+ 			}
+ 		} catch (std::exception &ex) {
+ 			aws_response->SetResponseCode(Aws::Http::HttpResponseCode::REQUEST_NOT_MADE);
+-			aws_response->SetClientErrorType(Aws::Client::CoreErrors::NETWORK_CONNECTION);
++			// Exceptions must remain non-retryable at the SDK boundary.
++			aws_response->SetClientErrorType(Aws::Client::CoreErrors::UNKNOWN);
+ 			aws_response->SetClientErrorMessage(ex.what());
+ 		}
+ 		return aws_response;

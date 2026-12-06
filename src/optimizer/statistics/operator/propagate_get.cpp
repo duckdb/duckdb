@@ -26,10 +26,23 @@ static void GetColumnIndex(const unique_ptr<Expression> &expr, idx_t &index, Ide
 	                                      [&](unique_ptr<Expression> &child) { GetColumnIndex(child, index, alias); });
 }
 
+static FilterPropagateResult CheckOptionalFilterStatistics(ClientContext &context, const ExpressionFilter &filter,
+                                                           const BaseStatistics &stats) {
+	// Pruning evidence may remove a redundant hint, but cannot prove row truth.
+	if (ExpressionFilter::IsPruningOnlyExpression(*filter.expr) &&
+	    filter.CheckStatistics(context, stats) == FilterPropagateResult::FILTER_ALWAYS_TRUE) {
+		return FilterPropagateResult::FILTER_ALWAYS_TRUE;
+	}
+	return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+}
+
 FilterPropagateResult StatisticsPropagator::PropagateTableFilter(ColumnBinding stats_binding, BaseStatistics &stats,
                                                                  TableFilter &filter) {
 	auto &expr_filter = ExpressionFilter::GetExpressionFilter(filter, "StatisticsPropagator::PropagateTableFilter");
 
+	if (ExpressionFilter::IsOptionalExpression(*expr_filter.expr)) {
+		return CheckOptionalFilterStatistics(context, expr_filter, stats);
+	}
 	// get physical storage index of the filter
 	// since it is a table filter, every storage index is the same
 	idx_t physical_index = DConstants::INVALID_INDEX;
@@ -37,8 +50,8 @@ FilterPropagateResult StatisticsPropagator::PropagateTableFilter(ColumnBinding s
 	GetColumnIndex(expr_filter.expr, physical_index, column_alias);
 	D_ASSERT(physical_index != DConstants::INVALID_INDEX);
 
-	// Check statistics BEFORE HandleFilter (CheckStatistics needs pre-update stats)
-	auto check_result = filter.Cast<ExpressionFilter>().CheckStatistics(stats);
+	// Check row truth before HandleFilter narrows the input statistics.
+	auto check_result = ExpressionFilter::CheckRowStatistics(context, *expr_filter.expr, stats);
 
 	// Save original expression for stats update (HandleFilter may modify filter_expr)
 	auto original_expr = expr_filter.expr->Copy();
@@ -52,6 +65,10 @@ FilterPropagateResult StatisticsPropagator::PropagateTableFilter(ColumnBinding s
 	ExpressionFilter::ReplaceExpressionRecursive(filter_expr, *colref, ExpressionType::BOUND_COLUMN_REF);
 	expr_filter.expr = std::move(filter_expr);
 
+	if (ExpressionFilter::IsOptionalExpression(*expr_filter.expr)) {
+		// Simplifying required conjuncts may leave a useful hint behind.
+		return CheckOptionalFilterStatistics(context, expr_filter, stats);
+	}
 	if (propagate_result != FilterPropagateResult::NO_PRUNING_POSSIBLE) {
 		// Update stats here because the caller won't call UpdateFilterStatistics for non-default cases
 		UpdateExpressionFilterStatistics(stats, *original_expr);
@@ -197,8 +214,8 @@ unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalGet 
 	}
 	// push table filters into the statistics
 	vector<ProjectionIndex> filter_columns;
-	filter_columns.reserve(get.table_filters.FilterCount());
-	for (auto &kv : get.table_filters) {
+	filter_columns.reserve(get.table_filters.ColumnFilterCount());
+	for (auto &kv : get.table_filters.ColumnFilters()) {
 		filter_columns.push_back(kv.GetIndex());
 	}
 

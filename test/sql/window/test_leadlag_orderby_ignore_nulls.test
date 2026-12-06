@@ -1,0 +1,171 @@
+# name: test/sql/window/test_leadlag_orderby_ignore_nulls.test
+# description: Test LAG/LEAD with secondary ORDER BY and IGNORE NULLS (issue #29537)
+# group: [window]
+
+statement ok
+CREATE TABLE t (id INT, val INT);
+
+statement ok
+INSERT INTO t VALUES (1, NULL), (2, 2), (3, NULL), (4, 4);
+
+# whole frame, secondary ordering opposite to the partition ordering
+query III
+SELECT id,
+	lag(val, 1, NULL ORDER BY id DESC IGNORE NULLS)
+		OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING),
+	lead(val, 1, NULL ORDER BY id DESC IGNORE NULLS)
+		OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+FROM t
+ORDER BY id
+----
+1	2	NULL
+2	4	NULL
+3	4	2
+4	NULL	2
+
+# default frame
+query III
+SELECT id,
+	lag(val, 1, NULL ORDER BY id DESC IGNORE NULLS) OVER (ORDER BY id),
+	lead(val, 1, NULL ORDER BY id DESC IGNORE NULLS) OVER (ORDER BY id)
+FROM t
+ORDER BY id
+----
+1	NULL	NULL
+2	NULL	NULL
+3	NULL	2
+4	NULL	2
+
+# shared ordering between the window and the function
+query III
+SELECT id,
+	lag(val, 1, NULL ORDER BY id ASC IGNORE NULLS)
+		OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING),
+	lead(val, 1, NULL ORDER BY id ASC IGNORE NULLS)
+		OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+FROM t
+ORDER BY id
+----
+1	NULL	2
+2	NULL	4
+3	2	4
+4	2	NULL
+
+# partition ordering descending, secondary ordering ascending
+query III
+SELECT id,
+	lag(val, 1, NULL ORDER BY id ASC IGNORE NULLS)
+		OVER (ORDER BY id DESC ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING),
+	lead(val, 1, NULL ORDER BY id ASC IGNORE NULLS)
+		OVER (ORDER BY id DESC ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+FROM t
+ORDER BY id DESC
+----
+4	2	NULL
+3	2	4
+2	NULL	4
+1	NULL	2
+
+query III
+SELECT id,
+	lag(val, 1, NULL ORDER BY id ASC IGNORE NULLS) OVER (ORDER BY id DESC),
+	lead(val, 1, NULL ORDER BY id ASC IGNORE NULLS) OVER (ORDER BY id DESC)
+FROM t
+ORDER BY id DESC
+----
+4	NULL	NULL
+3	NULL	4
+2	NULL	4
+1	NULL	2
+
+# secondary ordering on a different column
+query III
+SELECT id,
+	lag(val, 1, NULL ORDER BY val DESC NULLS LAST IGNORE NULLS)
+		OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING),
+	lead(val, 1, NULL ORDER BY val DESC NULLS LAST IGNORE NULLS)
+		OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+FROM t
+ORDER BY id
+----
+1	2	NULL
+2	4	NULL
+3	2	NULL
+4	NULL	2
+
+# multiple partitions with ties in the secondary ordering, larger offset and explicit default
+statement ok
+CREATE TABLE t2 (id INT, grp INT, k INT, val INT);
+
+statement ok
+INSERT INTO t2 VALUES
+	(1, 1, 5, 10),
+	(2, 1, 5, NULL),
+	(3, 1, 5, 30),
+	(4, 1, 2, NULL),
+	(5, 1, 2, 50),
+	(6, 2, 7, 60),
+	(7, 2, 1, NULL),
+	(8, 2, 1, 80),
+	(9, 2, 1, NULL);
+
+query IIII
+SELECT id,
+	lag(val, 1, NULL ORDER BY k DESC IGNORE NULLS)
+		OVER (PARTITION BY grp ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING),
+	lead(val, 1, NULL ORDER BY k DESC IGNORE NULLS)
+		OVER (PARTITION BY grp ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING),
+	lead(val, 2, -1 ORDER BY k DESC IGNORE NULLS)
+		OVER (PARTITION BY grp ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+FROM t2
+ORDER BY id
+----
+1	NULL	30	50
+2	10	30	50
+3	10	50	-1
+4	30	50	-1
+5	30	NULL	-1
+6	NULL	80	-1
+7	60	80	-1
+8	60	NULL	-1
+9	80	NULL	-1
+
+query III
+SELECT id,
+	lag(val, 1, NULL ORDER BY k DESC IGNORE NULLS) OVER (PARTITION BY grp ORDER BY id),
+	lead(val, 1, NULL ORDER BY k DESC IGNORE NULLS) OVER (PARTITION BY grp ORDER BY id)
+FROM t2
+ORDER BY id
+----
+1	NULL	NULL
+2	10	NULL
+3	10	NULL
+4	30	NULL
+5	30	NULL
+6	NULL	NULL
+7	60	NULL
+8	60	NULL
+9	80	NULL
+
+# Count only preceding values inside the moving frame, including when the current value is NULL.
+query III
+WITH t(id, k, v) AS (
+	VALUES (1, 10, 10), (2, 5, 20), (3, 5, NULL), (4, 5, 40), (5, 3, 50),
+	       (6, 7, NULL), (7, 1, 70), (8, 7, 80), (9, 0, 90)
+)
+SELECT id,
+	lag(v, 1, -1 ORDER BY k IGNORE NULLS) OVER w,
+	lead(v, 1, -1 ORDER BY k IGNORE NULLS) OVER w
+FROM t
+WINDOW w AS (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING)
+ORDER BY id
+----
+1	20	-1
+2	-1	10
+3	20	40
+4	50	-1
+5	-1	40
+6	50	-1
+7	-1	80
+8	70	-1
+9	-1	80

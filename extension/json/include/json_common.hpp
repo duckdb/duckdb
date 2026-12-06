@@ -331,13 +331,7 @@ public:
 			return GetUnsafe(val, ptr, len);
 		}
 		default: {
-			string path;
-			if (memchr(ptr, '"', len)) {
-				path = "/" + string(ptr, len);
-			} else {
-				path = "$.\"" + path_str.GetString() + "\"";
-			}
-			return GetUnsafe(val, path.c_str(), path.length());
+			return yyjson_obj_getn(val, ptr, len);
 		}
 		}
 	}

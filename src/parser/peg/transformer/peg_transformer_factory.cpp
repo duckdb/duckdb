@@ -190,6 +190,7 @@ PEGTransformerFactory::PEGTransformerFactory(ParsedGrammar &grammar_p) : grammar
 	grammar.SetExpressionDepth("CollateExpression", ExpressionDepthKind::CHAIN);
 	grammar.SetExpressionDepth("AtTimeZoneExpression", ExpressionDepthKind::CHAIN);
 	grammar.SetExpressionDepth("PrefixExpression", ExpressionDepthKind::CHAIN);
+	grammar.SetExpressionDepth("PrefixedCustomExpression", ExpressionDepthKind::CHAIN);
 	grammar.SetExpressionDepth("IndirectionList", ExpressionDepthKind::CHAIN);
 	//===--------------------------------------------------------------------===//
 	// END GENERATED EXPRESSION DEPTH RULES

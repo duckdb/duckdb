@@ -17,6 +17,8 @@
 namespace duckdb {
 
 class RadixHTGlobalSinkState;
+class RadixHTLocalSinkState;
+class Pipeline;
 
 //! How aggregate state spilling and native row combining are allowed to interleave
 enum class SpillPhase {
@@ -28,17 +30,31 @@ enum class SpillPhase {
 	NATIVE_COMBINE_STARTED
 };
 
+//! Shared partitioning policy, memory limits and observations for a radix HT sink.
 struct RadixHTConfig {
 public:
+	struct LocalState {
+		//! Materialized rows this sink has already reported
+		idx_t reported_materialized_rows = 0;
+	};
+
 	explicit RadixHTConfig(RadixHTGlobalSinkState &sink);
 
 	void ResetForNewIteration(idx_t scheduled_workers);
+	//! Record local work before memory pressure can move rows out of the HT.
+	void ObserveMaterializedRows(LocalState &state, const GroupedAggregateHashTable &ht);
+	//! Choose a partition count from the local data size and shared combine work.
+	void AdaptToData(const GroupedAggregateHashTable &ht, optional_ptr<Pipeline> pipeline = nullptr);
 	void SetRadixBits(const idx_t &radix_bits_p);
 	bool SetRadixBitsToExternal();
 	idx_t GetRadixBits() const;
 	idx_t GetMaximumSinkRadixBits() const;
 
 private:
+	void GrowForSize(idx_t data_size);
+	void GrowForParallelism(idx_t local_radix_bits, optional_ptr<Pipeline> pipeline);
+	idx_t RadixBitsForWork(double bytes, idx_t radix_bits, idx_t workers) const;
+	idx_t PartitioningBytesPerPartition() const;
 	void SetRadixBitsInternal(idx_t radix_bits_p, bool external);
 	idx_t InitialSinkRadixBits(idx_t num_threads) const;
 	idx_t ExternalRadixBits(bool dynamic) const;
@@ -64,10 +80,19 @@ public:
 	static constexpr idx_t MAXIMUM_FINAL_SINK_RADIX_BITS = 8;
 
 private:
+	//! Initial radix bits for this sink or recursive iteration
+	idx_t initial_sink_radix_bits;
 	//! Current thread-global sink radix bits
 	atomic<idx_t> sink_radix_bits;
 	//! Maximum Sink radix bits (set based on number of threads, if not external)
 	const idx_t maximum_sink_radix_bits;
+	//! Cumulative materialized rows reported at local adaptation boundaries
+	PaddedAtomic<idx_t> materialized_rows {0};
+
+	//! Coarse relative cost of hash combining versus copying tuple bytes
+	static constexpr double FINALIZE_TO_COPY_COST_RATIO = 4;
+	//! Limit extrapolation while only a small part of the source has been consumed.
+	static constexpr double MAXIMUM_WORK_ESTIMATE_MULTIPLIER = 16;
 
 	//! Thresholds at which we reduce the sink radix bits
 	//! This needed to reduce cache misses when we have very wide rows
@@ -83,7 +108,7 @@ public:
 	static constexpr idx_t REPARTITION_RADIX_BITS = 2;
 	//! Thread-limit divisor for state export and exported partition sizing
 	static constexpr idx_t AGGREGATE_STATE_SPILL_DIVISOR = 8;
-	//! Arena-only pressure that forces external aggregation
+	//! Arena share of the thread limit once the thread spills
 	static constexpr idx_t AGGREGATE_STATE_PRESSURE_DIVISOR = 2;
 	//! Estimated memory amplification when importing exported states
 	static constexpr idx_t EXPORTED_STATE_MEMORY_MULTIPLIER = 2;
@@ -109,8 +134,8 @@ public:
 	idx_t GetThreadLimit() const {
 		return temporary_memory_state->GetReservation() / number_of_threads / 10 * 8;
 	}
-	//! Whether the aggregate arena alone approaches the thread memory limit
-	bool StatePressureExceeded(GroupedAggregateHashTable &ht) const;
+	//! Whether the aggregate arena may exceed the thread memory limit before the next check
+	bool StatePressureExceeded(const RadixHTLocalSinkState &lstate) const;
 	//! HT size without the arena when there is no spill plan: the arena then stays in memory whatever the sink does
 	idx_t SpillableSize(GroupedAggregateHashTable &ht) const;
 
@@ -193,6 +218,8 @@ public:
 	idx_t local_sink_capacity;
 	//! Spillable size of the HT after it was last abandoned
 	idx_t size_after_abandon = 0;
+	//! Local observations for the shared partitioning policy
+	RadixHTConfig::LocalState partitioning;
 	//! Adaptivity policy for this local sink
 	RadixHTAdaptivity adaptivity;
 	//! Data that is abandoned ends up here (only if we're doing external aggregation)

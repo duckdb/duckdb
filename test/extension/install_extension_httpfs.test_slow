@@ -83,7 +83,7 @@ SET http_proxy = 'some_non_existent_proxy';
 statement error
 INSTALL will_never_exist FROM community;
 ----
-<REGEX>:.*Failed to download extension "will_never_exist" at URL \"https://community-extensions.duckdb.org.*ERROR Could.* resolve proxy name.*
+<REGEX>:.*Failed to download extension "will_never_exist" at URL \"https://community-extensions.duckdb.org.*ERROR CONNECT: Could.* resolve proxy name.*
 
 statement ok
 SET http_proxy = '';
@@ -92,4 +92,4 @@ SET http_proxy = '';
 statement error
 INSTALL will_never_exist FROM community;
 ----
-<!REGEX>:.*Failed to download extension "will_never_exist" at URL \"https://community-extensions.duckdb.org.*ERROR Could.* resolve proxy name.*
+<!REGEX>:.*Failed to download extension "will_never_exist" at URL \"https://community-extensions.duckdb.org.*ERROR CONNECT: Could.* resolve proxy name.*

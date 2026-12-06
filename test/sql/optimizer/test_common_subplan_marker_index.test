@@ -1,0 +1,82 @@
+# name: test/sql/optimizer/test_common_subplan_marker_index.test
+# description: Unused marker bindings do not distinguish common subplans
+# group: [optimizer]
+
+statement ok
+SET explain_output='optimized_only';
+
+# Join ordering can rebuild the join and independently discard its unused marker.
+statement ok
+SET disabled_optimizers='join_order';
+
+statement ok
+CREATE TABLE excluded(n INTEGER);
+
+statement ok
+INSERT INTO excluded VALUES (5), (NULL);
+
+statement ok
+CREATE VIEW selected AS
+SELECT t.n FROM range(10) t(n) JOIN BY (TYPE MARK) excluded e
+ON t.n IS NOT DISTINCT FROM e.n
+WHERE NOT __mark_join_marker;
+
+query II
+EXPLAIN (FORMAT JSON) SELECT sum(n) FROM selected UNION ALL SELECT sum(n) FROM selected;
+----
+logical_opt	<REGEX>:.*ANTI.*CTE_SCAN.*CTE_SCAN.*__common_subplan_.*
+
+query II
+EXPLAIN (FORMAT JSON) SELECT sum(n) FROM selected UNION ALL SELECT sum(n) FROM selected;
+----
+logical_opt	<!REGEX>:.*ANTI.*ANTI.*
+
+query I
+SELECT sum(n) FROM selected UNION ALL SELECT sum(n) FROM selected;
+----
+40
+40
+
+statement ok
+DROP VIEW selected;
+
+statement ok
+CREATE VIEW matched AS
+SELECT t.n FROM range(10) t(n) JOIN BY (TYPE MARK) excluded e
+ON t.n IS NOT DISTINCT FROM e.n
+WHERE __mark_join_marker;
+
+query II
+EXPLAIN (FORMAT JSON) SELECT sum(n) FROM matched UNION ALL SELECT sum(n) FROM matched;
+----
+logical_opt	<REGEX>:.*SEMI.*CTE_SCAN.*CTE_SCAN.*__common_subplan_.*
+
+query II
+EXPLAIN (FORMAT JSON) SELECT sum(n) FROM matched UNION ALL SELECT sum(n) FROM matched;
+----
+logical_opt	<!REGEX>:.*SEMI.*SEMI.*
+
+query I
+SELECT sum(n) FROM matched UNION ALL SELECT sum(n) FROM matched;
+----
+5
+5
+
+statement ok
+DROP VIEW matched;
+
+# Genuine MARK joins still expose their marker, including UNKNOWN results.
+statement ok
+CREATE VIEW marker_values AS
+SELECT n, n IN (SELECT n FROM excluded) AS found FROM range(10) t(n);
+
+query III
+SELECT sum(n), count(found), count(*) FILTER (WHERE found IS NULL) FROM marker_values
+UNION ALL
+SELECT sum(n), count(found), count(*) FILTER (WHERE found IS NULL) FROM marker_values;
+----
+45	1	9
+45	1	9
+
+statement ok
+RESET disabled_optimizers;

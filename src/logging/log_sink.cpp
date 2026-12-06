@@ -400,7 +400,7 @@ void FileLogSink::SetPaths(const string &base_path) {
 		if (StringUtil::EndsWith(base_path, ".csv")) {
 			tables[LoggingTargetTable::ALL_LOGS].path = base_path;
 		} else {
-			tables[LoggingTargetTable::LOG_ENTRIES].path = fs.JoinPath(base_path, "duckdb_log_entries.csv");
+			tables[LoggingTargetTable::ALL_LOGS].path = fs.JoinPath(base_path, "duckdb_logs.csv");
 		}
 	}
 }
@@ -408,7 +408,7 @@ void FileLogSink::SetPaths(const string &base_path) {
 void FileLogSink::UpdateConfigInternal(DatabaseInstance &db, case_insensitive_map_t<Value> &config) {
 	auto config_copy = config;
 
-	string new_path;
+	string new_path = base_path;
 	bool normalize_contexts_new_value = normalize_contexts;
 	bool normalize_set_explicitly = false;
 	bool require_reinitializing_files = false;
@@ -453,7 +453,8 @@ void FileLogSink::UpdateConfigInternal(DatabaseInstance &db, case_insensitive_ma
 		FlushAllInternal();
 	}
 
-	require_reinitializing_files |= normalize_contexts != normalize_contexts_new_value;
+	const bool normalize_changed = normalize_contexts != normalize_contexts_new_value;
+	require_reinitializing_files |= new_path != base_path || normalize_changed;
 	normalize_contexts = normalize_contexts_new_value;
 
 	// Reset the buffers to ensure they have the correct schema
@@ -466,8 +467,8 @@ void FileLogSink::UpdateConfigInternal(DatabaseInstance &db, case_insensitive_ma
 		}
 	}
 
-	// Apply any path change
-	if (new_path != base_path) {
+	// Apply path or normalization changes
+	if (new_path != base_path || normalize_changed) {
 		base_path = new_path;
 		SetPaths(new_path);
 	}

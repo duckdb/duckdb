@@ -74,8 +74,9 @@ void PhysicalStreamingSample::SystemSampleRows(DataChunk &input, DataChunk &resu
 	// where the systematic sample starts.
 	auto &state = state_p.Cast<StreamingSampleOperatorState>();
 	idx_t result_count = 0;
-	SelectionVector sel(input.size());
-	for (idx_t i = 0; i < input.size(); i++) {
+	const auto row_count = input.size();
+	SelectionVector sel(row_count);
+	for (idx_t i = 0; i < row_count; i++) {
 		auto before = std::floor(LossyNumericCast<double>(state.system_rows_seen) * rate + system_sample_phase);
 		state.system_rows_seen++;
 		auto after = std::floor(LossyNumericCast<double>(state.system_rows_seen) * rate + system_sample_phase);
@@ -94,7 +95,8 @@ void PhysicalStreamingSample::BernoulliSample(DataChunk &input, DataChunk &resul
 	auto &state = state_p.Cast<StreamingSampleOperatorState>();
 	idx_t result_count = 0;
 	SelectionVector sel(STANDARD_VECTOR_SIZE);
-	for (idx_t i = 0; i < input.size(); i++) {
+	const auto row_count = input.size();
+	for (idx_t i = 0; i < row_count; i++) {
 		double rand = state.random.NextRandom();
 		if (rand <= percentage) {
 			sel.set_index(result_count++, i);

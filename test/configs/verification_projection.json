@@ -12,7 +12,8 @@
     {
       "reason": "Synthetic projections change common-subplan matching; result coverage remains in companion tests.",
       "paths": [
-        "test/sql/optimizer/test_common_subplan_matching_plan.test"
+        "test/sql/optimizer/test_common_subplan_matching_plan.test",
+        "test/sql/collate/collate_rebound_function_plan.test"
       ]
     },
     {

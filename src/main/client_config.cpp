@@ -1,6 +1,7 @@
 #include "duckdb/main/client_config.hpp"
 
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/common/types/string.hpp"
 
 namespace duckdb {
 

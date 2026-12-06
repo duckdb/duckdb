@@ -1,0 +1,17 @@
+add_library_unity(
+  duckdb_optimizer_duplicate_eliminated_domain
+  OBJECT
+  aggregate_domain.cpp
+  domain_analysis.cpp
+  domain_cost_model.cpp
+  domain_expression.cpp
+  domain_key_lineage.cpp
+  domain_optimizer.cpp
+  domain_recovery.cpp
+  domain_restriction.cpp
+  domain_scan_source.cpp
+  existence_domain.cpp)
+set(ALL_OBJECT_FILES
+    ${ALL_OBJECT_FILES}
+    $<TARGET_OBJECTS:duckdb_optimizer_duplicate_eliminated_domain>
+    PARENT_SCOPE)

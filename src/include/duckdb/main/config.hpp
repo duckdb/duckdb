@@ -18,7 +18,6 @@
 #include "duckdb/common/enums/cache_validation_mode.hpp"
 #include "duckdb/common/enums/thread_pin_mode.hpp"
 #include "duckdb/common/enums/compression_type.hpp"
-#include "duckdb/common/enums/optimizer_type.hpp"
 #include "duckdb/common/enums/order_type.hpp"
 #include "duckdb/common/enums/set_scope.hpp"
 #include "duckdb/common/file_system.hpp"
@@ -32,7 +31,6 @@
 #include "duckdb/storage/compression/bitpacking.hpp"
 #include "duckdb/main/extension/linked_extension_registry.hpp"
 #include "duckdb/main/setting_info.hpp"
-#include "duckdb/execution/index/index_type_set.hpp"
 #include "duckdb/logging/logging.hpp"
 #include "duckdb/main/user_settings.hpp"
 #include "duckdb/common/types/type_manager.hpp"
@@ -42,6 +40,8 @@
 
 namespace duckdb {
 class ExternalExtensionProvider;
+class IndexTypeSet;
+enum class OptimizerType : uint32_t;
 class ArrowTypeExtension;
 struct ArrowExtensionMetadata;
 struct ArrowTypeExtensionSet;

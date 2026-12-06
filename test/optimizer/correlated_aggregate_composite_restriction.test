@@ -26,13 +26,20 @@ SELECT count(*),sum(c) FROM (
 ----
 59400	59400
 
-# Rejecting expensive recovery also retains its otherwise removable restriction.
+# Expensive recovery stays per key while its redundant restriction can be removed.
 query II
 EXPLAIN (FORMAT JSON)
 SELECT (SELECT sha256(sha256(count(*)::VARCHAR)) FROM composite_inner r WHERE r.k=o.k AND r.k2=o.k2)
 FROM (FROM composite_outer UNION ALL FROM composite_outer) o WHERE o.sel<>7;
 ----
-physical_plan	<REGEX>:[\s\S]*"Join Type": "(RIGHT_)?SEMI"[\s\S]*"Join Type": "SINGLE"[\s\S]*
+physical_plan	<!REGEX>:[\s\S]*"Join Type": "(RIGHT_)?SEMI"[\s\S]*
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT (SELECT sha256(sha256(count(*)::VARCHAR)) FROM composite_inner r WHERE r.k=o.k AND r.k2=o.k2)
+FROM (FROM composite_outer UNION ALL FROM composite_outer) o WHERE o.sel<>7;
+----
+physical_plan	<REGEX>:[\s\S]*"Join Type": "SINGLE"[\s\S]*
 
 query II
 SELECT count(*),sum(length(c)) FROM (

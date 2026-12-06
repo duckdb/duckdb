@@ -45,11 +45,8 @@ bool BoundFunctionExpression::RequiresOrderedExecution() const {
 	}
 	bool has_value = false;
 	ExpressionIterator::EnumerateChildren(*this, [&](const Expression &child) {
-		if (child.GetExpressionType() != ExpressionType::BOUND_FUNCTION) {
-			return;
-		}
-		auto &child_function = child.Cast<BoundFunctionExpression>().Function();
-		has_value |= child_function.RequiresOrderedExecution();
+		ExpressionIterator::VisitExpression<BoundFunctionExpression>(
+		    child, [&](const auto &child_function) { has_value |= child_function.RequiresOrderedExecution(); });
 	});
 	return has_value;
 }

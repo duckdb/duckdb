@@ -1,0 +1,52 @@
+# name: test/sql/storage/corrupt/variant_decimal_type.test
+# description: Reject DECIMAL values inside a VARIANT whose stored width and scale are not a DECIMAL type
+# group: [corrupt]
+
+require vector_size 2048
+
+# t(id INTEGER, v VARIANT): row 1 holds 123456.789 as a DECIMAL(9, 3) whose stored scale is 120
+unzip data/storage/corrupt/variant_decimal_corrupt_scale.db.gz {TEST_DIR}/variant_decimal_corrupt_scale.db
+
+statement ok
+ATTACH '{TEST_DIR}/variant_decimal_corrupt_scale.db' AS corrupt_scale (READ_ONLY)
+
+statement error
+SELECT v::VARCHAR FROM corrupt_scale.t WHERE id = 1
+----
+Variant DECIMAL value has an invalid width (9) and scale (120)
+
+statement error
+SELECT v::DOUBLE FROM corrupt_scale.t WHERE id = 1
+----
+Variant DECIMAL value has an invalid width (9) and scale (120)
+
+statement error
+SELECT variant_typeof(v) FROM corrupt_scale.t WHERE id = 1
+----
+Variant DECIMAL value has an invalid width (9) and scale (120)
+
+# the other rows are not affected
+query IT
+SELECT id, v::VARCHAR FROM corrupt_scale.t WHERE id IN (2, 3) ORDER BY id
+----
+2	hello world, a string
+3	123456.789
+
+statement ok
+DETACH corrupt_scale
+
+# the same value with a stored width of 0
+unzip data/storage/corrupt/variant_decimal_corrupt_width.db.gz {TEST_DIR}/variant_decimal_corrupt_width.db
+
+statement ok
+ATTACH '{TEST_DIR}/variant_decimal_corrupt_width.db' AS corrupt_width (READ_ONLY)
+
+statement error
+SELECT v::VARCHAR FROM corrupt_width.t WHERE id = 1
+----
+Variant DECIMAL value has an invalid width (0) and scale (0)
+
+query IT
+SELECT id, v::VARCHAR FROM corrupt_width.t WHERE id = 3
+----
+3	123456.789

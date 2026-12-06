@@ -133,7 +133,7 @@ ScanFilters CollectFilters(TableFunctionInitInput &input, const SystemCatalogSca
 	if (!input.filters) {
 		return result;
 	}
-	for (auto &entry : *input.filters) {
+	for (auto &entry : input.filters->ColumnFilters()) {
 		auto &column = input.column_indexes[entry.GetIndex().GetIndex()];
 		auto column_index = column.GetPrimaryIndex();
 		if (Matches(data.database_name_idx, column_index)) {

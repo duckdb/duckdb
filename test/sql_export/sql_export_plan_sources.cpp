@@ -13,14 +13,21 @@
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/remove_unused_columns.hpp"
+#include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/statement/logical_plan_statement.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
+#include "duckdb/planner/collation_binding.hpp"
 #include "duckdb/planner/logical_plan_sql_exporter.hpp"
 #include "duckdb/planner/sql_export_helpers.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_secure_view.hpp"
 #include "duckdb/planner/planner.hpp"
+#include "duckdb/planner/expression/bound_comparison_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/planner/filter/expression_filter.hpp"
+#include "duckdb/planner/filter/table_filter_functions.hpp"
 #include <stdexcept>
 #include <type_traits>
 #include "logical_plan_sql_export_test_helpers.hpp"
@@ -427,7 +434,8 @@ TEST_CASE("Table SQL export distinguishes pruning hints from row filters",
 			auto &donor_get =
 			    FindLogicalPlanExportOperator(*donor, LogicalOperatorType::LOGICAL_GET)->Cast<LogicalGet>();
 			REQUIRE(donor_get.table_filters.HasMultiColumnFilters());
-			REQUIRE_FALSE(donor_get.table_filters.HasFilters());
+			REQUIRE(donor_get.table_filters.HasFilters());
+			REQUIRE(donor_get.table_filters.ColumnFilterCount() == 0);
 			get.table_filters = std::move(donor_get.table_filters);
 			if (binary) {
 				plan = plan->Copy(*connection.context);
@@ -483,6 +491,52 @@ TEST_CASE("Table SQL export distinguishes pruning hints from row filters",
 		REQUIRE_NO_FAIL(*fresh);
 		REQUIRE(generated->GetTypes() == fresh->GetTypes());
 		REQUIRE(SQLExportRows(*generated, false) == SQLExportRows(*fresh, false));
+	}
+	connection.Rollback();
+}
+
+TEST_CASE("Table SQL export preserves required predicates mixed with optional hints",
+          "[sql_export][logical_plan_sql_export]") {
+	DuckDB db;
+	Connection connection(db);
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE mixed_hints AS SELECT i FROM range(100)t(i)"));
+	connection.BeginTransaction();
+	for (bool adaptive : {false, true}) {
+		for (bool binary : {false, true}) {
+			INFO("adaptive=" << adaptive << ", binary=" << binary);
+			auto plan = OptimizeLogicalPlanExportQuery(connection, "SELECT i FROM mixed_hints WHERE i>50");
+			auto &get = FindLogicalPlanExportOperator(*plan, LogicalOperatorType::LOGICAL_GET)->Cast<LogicalGet>();
+			REQUIRE(get.table_filters.HasFilters());
+			// Both kinds of optional hint are redundant with the mandatory predicate in the complete plan.
+			auto predicate = BoundComparisonExpression::Create(
+			    ExpressionType::COMPARE_GREATERTHAN, make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0ULL),
+			    make_uniq<BoundConstantExpression>(Value::BIGINT(25)));
+			auto optional =
+			    adaptive ? CreateSelectivityOptionalFilterExpression(std::move(predicate), LogicalType::BIGINT, 0.9f, 6)
+			             : CreateOptionalFilterExpression(std::move(predicate), LogicalType::BIGINT);
+			get.table_filters.PushFilter(ProjectionIndex(0), make_uniq<ExpressionFilter>(std::move(optional)));
+			if (binary) {
+				plan = plan->Copy(*connection.context);
+				plan->ResolveOperatorTypes();
+			}
+			auto &copied_get =
+			    FindLogicalPlanExportOperator(*plan, LogicalOperatorType::LOGICAL_GET)->Cast<LogicalGet>();
+			const auto &filter =
+			    copied_get.table_filters.GetFilterByColumnIndex(ProjectionIndex(0)).Cast<ExpressionFilter>();
+			// The mandatory conjunct must survive both the optional wrapper and legacy serialization.
+			REQUIRE_FALSE(ExpressionFilter::IsPruningOnlyExpression(*filter.expr));
+			auto exported = LogicalPlanSQLExporter::Export(*connection.context, *plan);
+			REQUIRE(exported.IsSuccess());
+			REQUIRE_NO_FAIL(connection.Query("SET debug_disable_optimizer=true"));
+			auto native = connection.Query(make_uniq<LogicalPlanStatement>(std::move(plan)));
+			REQUIRE_NO_FAIL(*native);
+			REQUIRE(native->RowCount() == 49);
+			REQUIRE_NO_FAIL(connection.Query("SET debug_disable_optimizer=false"));
+			auto generated = connection.Query(exported.GetValue().query->ToString());
+			REQUIRE_NO_FAIL(*generated);
+			REQUIRE(generated->GetTypes() == native->GetTypes());
+			REQUIRE(SQLExportRows(*generated, false) == SQLExportRows(*native, false));
+		}
 	}
 	connection.Rollback();
 }
@@ -1112,6 +1166,64 @@ TEST_CASE("VALUES preserves replacement dummy cardinality", "[sql_export][logica
 		RequireReplacementResult(connection, *plan, replacements, "SELECT 42::INTEGER FROM range(" + rows + " * 2)");
 	}
 	connection.Rollback();
+}
+
+// A default collation given when a database is opened is not resolved until a statement collates under it, so a
+// session can hold one that does not bind. SET default_collation resolves the name: no SQL statement reaches that
+// state, and a restart in the SQL test runner opens the database without the option.
+TEST_CASE("Scan filter SQL export does not bind a default collation that the session cannot bind",
+          "[sql_export][logical_plan_sql_export][table_source_sql]") {
+	auto extension_directory = TestJoinPath(TestDirectoryPath(), "sql_export_default_collation_extensions");
+	TestDeleteDirectory(extension_directory);
+	TestCreateDirectory(extension_directory);
+	// A collation of an extension that is not loaded, one that shares its name with a function of another extension,
+	// two collations that are not combinable, and a combination with a part that does not exist.
+	for (auto default_collation : {"de", "chr", "sql_export_first.sql_export_second", "nocase.sql_export_missing"}) {
+		CAPTURE(default_collation);
+		DBConfig config;
+		config.options.load_extensions = false;
+		config.SetOptionByName("extension_directory", extension_directory);
+		config.SetOptionByName("autoload_known_extensions", true);
+		config.SetOptionByName("autoinstall_known_extensions", false);
+		config.SetOptionByName("default_collation", default_collation);
+		DuckDB db(nullptr, &config);
+		Connection connection(db);
+		ExtensionLoader loader(*db.instance, "sql_export_collation_probe");
+		for (auto name : {"sql_export_first", "sql_export_second"}) {
+			CreateScalarFunctionInfo info(
+			    ScalarFunction(name, {LogicalType::VARCHAR}, LogicalType::VARCHAR, ScalarFunction::NopFunction));
+			info.SetQualifiedName(QualifiedName(info.GetQualifiedName().Catalog(), CollationFunctions::GetSchema(),
+			                                    info.GetFunctionName()));
+			loader.RegisterFunction(std::move(info));
+		}
+		REQUIRE_NO_FAIL(connection.Query("CREATE TABLE strings(k INTEGER, s VARCHAR)"));
+		REQUIRE_NO_FAIL(connection.Query(
+		    "INSERT INTO strings VALUES (1, 'a'), (2, 'A'), (3, 'b'), (4, NULL), (5, 'ab'), (6, 'Ab')"));
+
+		// The constant states the collation the comparison is bound under: the text does not depend on the default.
+		auto text = connection.Query("EXPLAIN (SQL) SELECT k FROM strings WHERE s COLLATE \"C\" = 'A'");
+		REQUIRE_NO_FAIL(*text);
+		REQUIRE_THAT(text->Collection().GetValue(1, 0).ToString(),
+		             Catch::Contains("(r0.column1 = CAST('A' COLLATE C AS VARCHAR))"));
+		// The byte range of a prefix states no collation and would take the default, which is taken to push a key
+		// function: both operands are stated as binary.
+		text = connection.Query("EXPLAIN (SQL) SELECT k FROM strings WHERE s COLLATE \"C\" LIKE 'a%'");
+		REQUIRE_NO_FAIL(*text);
+		REQUIRE_THAT(text->Collection().GetValue(1, 0).ToString(),
+		             Catch::Contains("(r0.column1 COLLATE \"binary\" >= CAST('a' COLLATE \"binary\" AS VARCHAR))"));
+
+		REQUIRE_NO_FAIL(connection.Query("SET debug_verify_statement='explain_sql_strict'"));
+		auto result = connection.Query("SELECT k FROM strings WHERE s COLLATE \"C\" = 'A'");
+		REQUIRE(CHECK_COLUMN(result, 0, {2}));
+		result = connection.Query("SELECT k FROM strings WHERE s COLLATE \"C\" LIKE 'a%' ORDER BY k");
+		REQUIRE(CHECK_COLUMN(result, 0, {1, 5}));
+		result = connection.Query("SELECT k FROM strings WHERE contains(s COLLATE \"C\", 'A') ORDER BY k");
+		REQUIRE(CHECK_COLUMN(result, 0, {2, 6}));
+
+		// the export has loaded no extension
+		REQUIRE_FALSE(db.instance->ExtensionIsLoaded("icu"));
+		REQUIRE_FALSE(db.instance->ExtensionIsLoaded("core_functions"));
+	}
 }
 
 } // namespace logical_plan_sql_export_test

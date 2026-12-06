@@ -1,0 +1,225 @@
+# name: test/sql/cte/cte_filter_pushdown_chain.test
+# description: Propagate materialized CTE consumer restrictions in dependency order
+# group: [cte]
+
+statement ok
+CREATE TABLE cte_chain_source AS SELECT i FROM range(100) t(i);
+
+statement ok
+SET explain_output='optimized_only';
+
+# Neither CTE starts with a filter. The final consumer restricts both producers.
+query II
+EXPLAIN WITH a AS MATERIALIZED (SELECT * FROM cte_chain_source),
+            b AS MATERIALIZED (SELECT * FROM a)
+SELECT count(*) FROM b WHERE i=42;
+----
+logical_opt	<REGEX>:.*Filters: i = 42.*
+
+query II
+WITH a AS MATERIALIZED (SELECT * FROM cte_chain_source),
+     b AS MATERIALIZED (SELECT * FROM a)
+SELECT count(*), sum(i) FROM b WHERE i=42;
+----
+1	42
+
+# An independent unfiltered consumer still needs the whole outer producer.
+query II
+WITH a AS MATERIALIZED (SELECT * FROM cte_chain_source),
+     b AS MATERIALIZED (SELECT * FROM a)
+SELECT (SELECT sum(i) FROM a), (SELECT sum(i) FROM b WHERE i=42);
+----
+4950	42
+
+statement ok
+CREATE TABLE cte_pairs(x INTEGER, y INTEGER);
+
+statement ok
+INSERT INTO cte_pairs VALUES (1,2), (1,2), (1,4), (3,2), (3,4), (NULL,2);
+
+# Each consumer contributes a conjunction; do not lose cross-column pairing.
+query I
+WITH a AS MATERIALIZED (SELECT * FROM cte_pairs),
+     b AS MATERIALIZED (SELECT * FROM a)
+SELECT count(*) FROM b WHERE x=1 AND y=2
+UNION ALL
+SELECT count(*) FROM b WHERE x=3 AND y=4;
+----
+2
+1
+
+query I
+WITH a AS MATERIALIZED (SELECT x FROM cte_pairs)
+SELECT count(*) FROM a SEMI JOIN (SELECT * FROM a WHERE x IS NULL) b
+ON a.x IS NOT DISTINCT FROM b.x;
+----
+1
+
+query II
+WITH a AS MATERIALIZED (SELECT * FROM cte_pairs),
+     b AS MATERIALIZED (SELECT y, x FROM a)
+SELECT count(*), sum(y) FROM b WHERE x IS NULL;
+----
+1	2
+
+query I
+WITH a AS MATERIALIZED (SELECT i AS x, i+1 AS y FROM cte_chain_source),
+     b AS MATERIALIZED (SELECT y, x FROM a)
+SELECT y FROM b WHERE x=42;
+----
+43
+
+# A restricted producer can contain another materialized CTE and computed outputs.
+query II
+EXPLAIN WITH a AS MATERIALIZED (
+    WITH b AS MATERIALIZED (SELECT i, i+1 AS j FROM cte_chain_source)
+    SELECT * FROM b
+)
+SELECT sum(j) FROM a WHERE i=42;
+----
+logical_opt	<REGEX>:.*Filters: i = 42.*
+
+query I
+WITH a AS MATERIALIZED (
+    WITH b AS MATERIALIZED (SELECT i, i+1 AS j FROM cte_chain_source)
+    SELECT * FROM b
+)
+SELECT sum(j) FROM a WHERE i=42;
+----
+43
+
+# The coordination walk must also visit materializations inside a recursive body.
+query I
+WITH RECURSIVE r(i) AS (
+    SELECT 1
+    UNION ALL
+    (WITH a AS MATERIALIZED (SELECT i+1 AS i FROM r WHERE i<3)
+     SELECT * FROM a)
+)
+SELECT sum(i) FROM r;
+----
+6
+
+# Independent recursion does not prevent filtering this materialized producer.
+query II
+EXPLAIN WITH RECURSIVE p AS MATERIALIZED (SELECT i FROM cte_chain_source),
+     r(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM r WHERE i<2)
+SELECT i FROM p WHERE i=42 UNION ALL SELECT i FROM r;
+----
+logical_opt	<REGEX>:.*Filters: i = 42.*
+
+# Correlation columns are part of the producer/reader layout.
+query II
+EXPLAIN SELECT o.i, p.k FROM (VALUES (1),(2)) o(i),
+LATERAL (WITH p AS MATERIALIZED (SELECT i AS k FROM cte_chain_source WHERE i>=o.i)
+         SELECT k FROM p WHERE k=42) p;
+----
+logical_opt	<REGEX>:.*Filters: i = 42.*
+
+query II
+SELECT count(*),sum(p.k) FROM (VALUES (1),(2)) o(i),
+LATERAL (WITH p AS MATERIALIZED (SELECT i AS k FROM cte_chain_source WHERE i>=o.i)
+         SELECT k FROM p WHERE k=42) p;
+----
+2	84
+
+# An outer-join child inherits the same CTE coordination.
+query II
+EXPLAIN SELECT count(*) FROM (VALUES (41)) t(k)
+FULL JOIN (
+    WITH a AS MATERIALIZED (SELECT * FROM cte_chain_source),
+         b AS MATERIALIZED (SELECT * FROM a)
+    SELECT * FROM b WHERE i=42
+) q ON t.k=q.i;
+----
+logical_opt	<REGEX>:.*Filters: i = 42.*
+
+query I
+SELECT count(*) FROM (VALUES (41)) t(k)
+FULL JOIN (
+    WITH a AS MATERIALIZED (SELECT * FROM cte_chain_source),
+         b AS MATERIALIZED (SELECT * FROM a)
+    SELECT * FROM b WHERE i=42
+) q ON t.k=q.i;
+----
+2
+
+# A recursive step may never execute; its throwing predicate must not run in the outer producer.
+query I
+WITH RECURSIVE
+  p(s) AS MATERIALIZED (SELECT concat('bad', i) FROM range(1) t(i)),
+  r(k) USING KEY (k) AS (
+    SELECT 1 FROM range(0)
+    UNION
+    SELECT r.k FROM r CROSS JOIN p WHERE p.s::BOOLEAN
+  )
+SELECT count(*) FROM r;
+----
+0
+
+statement ok
+CREATE TABLE cte_strings(s VARCHAR);
+
+statement ok
+INSERT INTO cte_strings VALUES ('true'), ('false');
+
+# Throwing Boolean casts remain eligible for producer filtering.
+query I
+WITH a AS MATERIALIZED (SELECT * FROM cte_strings),
+     b AS MATERIALIZED (SELECT * FROM a)
+SELECT count(*) FROM b WHERE s::BOOLEAN;
+----
+1
+
+statement ok
+INSERT INTO cte_strings VALUES ('invalid');
+
+query I
+WITH a AS MATERIALIZED (SELECT * FROM cte_strings),
+     b AS MATERIALIZED (SELECT * FROM a)
+SELECT count(*) FROM b WHERE s<>'invalid' AND __internal_barrier(s::BOOLEAN);
+----
+1
+
+statement error
+WITH a AS MATERIALIZED (SELECT * FROM cte_strings),
+     b AS MATERIALIZED (SELECT * FROM a)
+SELECT count(*) FROM b WHERE s::BOOLEAN;
+----
+Could not convert string 'invalid'
+
+# Filtering consumers must not reduce the rows evaluated by a volatile producer.
+statement ok
+CREATE SEQUENCE cte_chain_calls;
+
+query I
+WITH a AS MATERIALIZED (SELECT i, nextval('cte_chain_calls') AS v FROM cte_chain_source),
+     b AS MATERIALIZED (SELECT * FROM a)
+SELECT sum(v) FROM b WHERE i=42;
+----
+43
+
+query I
+SELECT currval('cte_chain_calls');
+----
+100
+
+# Contradictory aliases at the consumer must not suppress the INSERT.
+statement ok
+CREATE TABLE cte_inserted(i INTEGER);
+
+query I
+WITH a AS MATERIALIZED (
+    INSERT INTO cte_inserted VALUES (1), (2) RETURNING i AS x, i AS y
+)
+SELECT count(*) FROM a WHERE x=1 AND y=2;
+----
+0
+
+query II
+SELECT count(*), sum(i) FROM cte_inserted;
+----
+2	3
+
+statement ok
+RESET explain_output;

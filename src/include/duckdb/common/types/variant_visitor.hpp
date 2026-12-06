@@ -1,5 +1,6 @@
 #pragma once
 
+#include "duckdb/common/bignum.hpp"
 #include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/types/variant.hpp"
 #include "duckdb/common/types/variant_iterator.hpp"

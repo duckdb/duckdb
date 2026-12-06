@@ -103,15 +103,16 @@ void UnnestOperatorState::PrepareInput(DataChunk &input, const vector<unique_ptr
 		}
 	}
 	// get the unnest lengths
-	if (list_data.size() > unnest_lengths.size()) {
-		unnest_lengths.resize(list_data.size());
+	const auto row_count = list_data.size();
+	if (row_count > unnest_lengths.size()) {
+		unnest_lengths.resize(row_count);
 	}
-	for (idx_t r = 0; r < list_data.size(); r++) {
+	for (idx_t r = 0; r < row_count; r++) {
 		unnest_lengths[r] = 0;
 	}
 	for (idx_t col_idx = 0; col_idx < list_data.ColumnCount(); col_idx++) {
 		auto &vector_data = list_vector_data[col_idx];
-		for (idx_t r = 0; r < list_data.size(); r++) {
+		for (idx_t r = 0; r < row_count; r++) {
 			auto current_idx = vector_data.sel->get_index(r);
 			if (!vector_data.validity.RowIsValid(current_idx)) {
 				continue;
@@ -151,7 +152,8 @@ OperatorResultType PhysicalUnnest::ExecuteInternal(ExecutionContext &context, Da
 		}
 
 		// finished with all rows of this input chunk, reset
-		if (state.current_row >= input.size()) {
+		const auto row_count = input.size();
+		if (state.current_row >= row_count) {
 			state.ResetState();
 			return OperatorResultType::NEED_MORE_INPUT;
 		}
@@ -166,7 +168,7 @@ OperatorResultType PhysicalUnnest::ExecuteInternal(ExecutionContext &context, Da
 		for (idx_t col_idx = 0; col_idx < state.list_data.ColumnCount(); col_idx++) {
 			state.null_counts[col_idx] = 0;
 		}
-		while (result_length < STANDARD_VECTOR_SIZE && state.current_row < input.size()) {
+		while (result_length < STANDARD_VECTOR_SIZE && state.current_row < row_count) {
 			auto current_row_length = MinValue<idx_t>(STANDARD_VECTOR_SIZE - result_length,
 			                                          state.unnest_lengths[state.current_row] - state.list_position);
 

@@ -107,7 +107,7 @@ static unique_ptr<ParsedExpression> StructExpression(const Value &value) {
 		auto &name = StructType::GetChildName(type, i);
 		auto child = ConstantExpression::FromValue(children[i]);
 		child->SetAlias(name);
-		arguments.emplace_back(name, std::move(child));
+		arguments.emplace_back(name.AsSet(), std::move(child));
 	}
 	return make_uniq<FunctionExpression>(QualifiedName("system", "main", "struct_pack"), std::move(arguments));
 }
@@ -202,7 +202,9 @@ static bool HasUnsupportedVariantKeys(const VariantNode &node) {
 
 bool ConstantExpression::RequiresTypeWitness(const LogicalType &type) {
 	return TypeVisitor::Contains(type, [&](const LogicalType &child) {
+		// an empty TUPLE has no type name, only its constructor row()
 		return child.IsAggregateState() || child.id() == LogicalTypeId::TYPE ||
+		       (child.id() == LogicalTypeId::TUPLE && StructType::GetChildCount(child) == 0) ||
 		       ((child.id() == LogicalTypeId::GEOMETRY || child.id() == LogicalTypeId::GEOGRAPHY) &&
 		        GeoType::HasCRS(child)) ||
 		       (type.id() != LogicalTypeId::VARCHAR && child.id() == LogicalTypeId::VARCHAR &&
@@ -284,7 +286,7 @@ static unique_ptr<ParsedExpression> NestedValueExpression(const LogicalType &typ
 		auto child = NestedValueExpression(child_types[i].second, children ? &(*children)[i] : nullptr);
 		auto name = function == "struct_pack" ? child_types[i].first : Identifier();
 		child->SetAlias(name);
-		arguments.emplace_back(name, std::move(child));
+		arguments.emplace_back(function == "struct_pack" ? name.AsSet() : name, std::move(child));
 	}
 	unique_ptr<ParsedExpression> result =
 	    make_uniq<FunctionExpression>(QualifiedName("system", "main", Identifier(function)), std::move(arguments));
@@ -328,7 +330,8 @@ unique_ptr<ParsedExpression> ConstantExpression::FromValue(const Value &value) {
 	    })) {
 		throw NotImplementedException("The nested value type has no SQL constructor");
 	}
-	if (RequiresTypeWitness(type) || type.id() == LogicalTypeId::TUPLE) {
+	if (RequiresTypeWitness(type) || type.id() == LogicalTypeId::TUPLE ||
+	    TypeExpression::HasEmptyStructMemberName(type)) {
 		return NestedValueExpression(type, value);
 	}
 	if (!value.IsNull() && type.id() == LogicalTypeId::INTERVAL) {

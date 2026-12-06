@@ -603,6 +603,17 @@ TEST_CASE("Test prepared statements that require rebind", "[api]") {
 	REQUIRE_NO_FAIL(prepared->Execute());
 }
 
+TEST_CASE("EXECUTE sees inserts after an API-prepared PREPARE", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t AS SELECT 0 AS i"));
+	REQUIRE_NO_FAIL(TestExecutePrepared(con, "PREPARE p AS SELECT count(*) FROM t WHERE i = 1"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO t VALUES (1)"));
+	auto result = con.Query("EXECUTE p");
+	REQUIRE(CHECK_COLUMN(result, 0, {1}));
+}
+
 TEST_CASE("Prepared PRAGMA show_tables follows schema changes", "[api]") {
 	DuckDB db(nullptr);
 	Connection con(db);

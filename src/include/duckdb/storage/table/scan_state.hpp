@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/common.hpp"
+#include "duckdb/common/no_destructor.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/storage/buffer/buffer_handle.hpp"
 #include "duckdb/storage/storage_lock.hpp"
@@ -42,6 +43,7 @@ class ColumnData;
 class DuckTransaction;
 class RowGroupSegmentTree;
 class TableFilter;
+class ExpressionFilter;
 struct AdaptiveFilterState;
 struct TableScanOptions;
 struct ScanSamplingInfo;
@@ -190,20 +192,52 @@ struct ScanFilter {
 	}
 };
 
+//! A statistics predicate bound to storage columns for the lifetime of a scan.
+struct ScanFilterPruningState {
+	ScanFilterPruningState(const ExpressionFilter &filter, const vector<StorageIndex> &scan_columns);
+
+	unique_ptr<const Expression> expression;
+	vector<StorageIndex> column_ids;
+};
+
+//! Final scan filters and the storage projection to which their pruning predicates are bound.
+class TableScanInput {
+public:
+	TableScanInput() = default;
+	explicit TableScanInput(vector<StorageIndex> column_ids, optional_ptr<TableFilterSet> filters = nullptr);
+
+	const vector<StorageIndex> &GetColumnIds() const {
+		return column_ids;
+	}
+
+	const shared_ptr<const vector<ScanFilterPruningState>> &GetPruningFilters() const {
+		return pruning_filters;
+	}
+
+private:
+	friend class TableScanState;
+	friend class ScanFilterInfo;
+
+	vector<StorageIndex> column_ids;
+	//! The physical scan owns these definitions for the lifetime of its readers.
+	optional_ptr<TableFilterSet> filters;
+	shared_ptr<const vector<ScanFilterPruningState>> pruning_filters;
+};
+
 class ScanFilterInfo {
 public:
 	~ScanFilterInfo();
 
-	void Initialize(ClientContext &context, TableFilterSet &filters, const vector<StorageIndex> &column_ids);
-
 	const vector<ScanFilter> &GetFilterList() const {
 		return filter_list;
 	}
-	optional_ptr<const TableFilterSet> GetTableFilters() const {
-		return table_filters.get();
-	}
-	optional_ptr<const vector<StorageIndex>> GetColumnIds() const {
-		return column_ids;
+	//! This view is valid until the scan is reinitialized.
+	const vector<ScanFilterPruningState> &GetPruningFilters() const {
+		if (pruning_filters) {
+			return *pruning_filters;
+		}
+		static const NoDestructor<vector<ScanFilterPruningState>> empty;
+		return *empty;
 	}
 
 	optional_ptr<AdaptiveFilter> GetAdaptiveFilter();
@@ -223,10 +257,11 @@ public:
 	void SetFilterAlwaysTrue(idx_t filter_idx);
 
 private:
-	//! The table filters (if any)
-	optional_ptr<TableFilterSet> table_filters;
-	//! Maps scan projection indexes to storage column indexes
-	optional_ptr<const vector<StorageIndex>> column_ids;
+	friend class TableScanState;
+	void Initialize(optional_ptr<ClientContext> context, TableScanInput &input);
+
+	//! Immutable statistics predicates and storage inputs, shared by states of one scan execution
+	shared_ptr<const vector<ScanFilterPruningState>> pruning_filters;
 	//! Adaptive filter info (if any)
 	unique_ptr<AdaptiveFilter> adaptive_filter;
 	//! The set of filters
@@ -426,6 +461,8 @@ public:
 public:
 	void Initialize(vector<StorageIndex> column_ids, optional_ptr<ClientContext> context = nullptr,
 	                optional_ptr<TableFilterSet> table_filters = nullptr,
+	                optional_ptr<SampleOptions> table_sampling = nullptr, idx_t estimated_table_row_count = 0);
+	void Initialize(TableScanInput input, optional_ptr<ClientContext> context = nullptr,
 	                optional_ptr<SampleOptions> table_sampling = nullptr, idx_t estimated_table_row_count = 0);
 
 	const vector<StorageIndex> &GetColumnIds();

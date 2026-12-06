@@ -1,0 +1,98 @@
+# name: test/sql/copy/gzip_roundtrip.test
+# description: Round trip data through the GZIP writers and readers
+# group: [copy]
+
+require parquet
+
+require json
+
+statement ok
+CREATE TABLE t AS SELECT i AS a, 'value_' || (i % 1000) AS b, random() AS c, repeat('x', 1 + i % 50) AS d FROM range(300000) tbl(i);
+
+# CSV
+statement ok
+COPY t TO '{TEST_DIR}/roundtrip.csv.gz' (HEADER)
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/roundtrip.csv.gz')
+----
+300000
+
+query I
+SELECT count(*) FROM (
+	SELECT * FROM t
+	EXCEPT
+	SELECT * FROM read_csv('{TEST_DIR}/roundtrip.csv.gz', columns={'a': 'BIGINT', 'b': 'VARCHAR', 'c': 'DOUBLE', 'd': 'VARCHAR'}, header=true)
+)
+----
+0
+
+# highly compressible and incompressible data
+statement ok
+CREATE TABLE zeros AS SELECT repeat('0', 1000000) AS z FROM range(20);
+
+statement ok
+COPY zeros TO '{TEST_DIR}/zeros.csv.gz' (HEADER)
+
+query II
+SELECT count(*), sum(length(z)) FROM read_csv('{TEST_DIR}/zeros.csv.gz', columns={'z': 'VARCHAR'}, header=true, max_line_size=2000000)
+----
+20	20000000
+
+statement ok
+CREATE TABLE noise AS SELECT md5(i::VARCHAR) || md5((i + 1)::VARCHAR) || md5((i + 2)::VARCHAR) AS n FROM range(100000) tbl(i);
+
+statement ok
+COPY noise TO '{TEST_DIR}/noise.csv.gz' (HEADER)
+
+query I
+SELECT count(*) FROM (
+	SELECT * FROM noise
+	EXCEPT
+	SELECT * FROM read_csv('{TEST_DIR}/noise.csv.gz', columns={'n': 'VARCHAR'}, header=true)
+)
+----
+0
+
+# JSON
+statement ok
+COPY t TO '{TEST_DIR}/roundtrip.json.gz' (FORMAT JSON)
+
+query I
+SELECT count(*) FROM (
+	SELECT * FROM t
+	EXCEPT
+	SELECT * FROM read_json('{TEST_DIR}/roundtrip.json.gz', columns={'a': 'BIGINT', 'b': 'VARCHAR', 'c': 'DOUBLE', 'd': 'VARCHAR'})
+)
+----
+0
+
+# Parquet GZIP pages
+statement ok
+COPY t TO '{TEST_DIR}/roundtrip_gzip.parquet' (FORMAT PARQUET, COMPRESSION GZIP)
+
+query I
+SELECT count(*) FROM (
+	SELECT * FROM t
+	EXCEPT
+	SELECT * FROM '{TEST_DIR}/roundtrip_gzip.parquet'
+)
+----
+0
+
+query I
+SELECT DISTINCT compression FROM parquet_metadata('{TEST_DIR}/roundtrip_gzip.parquet')
+----
+GZIP
+
+statement ok
+COPY noise TO '{TEST_DIR}/noise_gzip.parquet' (FORMAT PARQUET, COMPRESSION GZIP, ROW_GROUP_SIZE 5000)
+
+query I
+SELECT count(*) FROM (
+	SELECT * FROM noise
+	EXCEPT
+	SELECT * FROM '{TEST_DIR}/noise_gzip.parquet'
+)
+----
+0

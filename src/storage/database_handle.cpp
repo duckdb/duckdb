@@ -174,6 +174,13 @@ idx_t DatabaseHandle::GetFileSize() {
 	return handle->GetFileSize();
 }
 
+idx_t DatabaseHandle::GetBlockStorageSize() {
+	if (mmap_handle) {
+		return mmap_handle->Size();
+	}
+	return handle->GetFileSize();
+}
+
 FileHandle &DatabaseHandle::GetFileHandle() {
 	return *handle;
 }

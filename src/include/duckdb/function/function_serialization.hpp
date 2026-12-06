@@ -463,6 +463,9 @@ public:
 		// Lookup the function (and the correct overload), binding within the decimal width the function was bound in
 		const auto decimal_width_limit = DecimalWidthLimit::FromReturnType(return_type);
 		FunctionBinder binder(context, &decimal_width_limit);
+		// The function was bound before: its arguments hold the collation keys of that bind, and a rewrite may have
+		// changed the collation their types state since. A rebind does not derive collations from them again, and
+		// the expression keeps the serialized return type
 		binder.arguments_collated = true;
 		const auto func_idx = FunctionBinder::SelectFunction(context, functions, {positional_types, keyword_types},
 		                                                     false, binder.FixedDecimalWidthLimit());

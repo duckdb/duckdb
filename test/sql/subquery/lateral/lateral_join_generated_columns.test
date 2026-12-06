@@ -12,7 +12,7 @@ statement ok
 INSERT INTO tbl VALUES (1), (2), (3), (NULL);
 
 query III
-SELECT * FROM tbl, (SELECT gen_x + 10) ORDER BY x NULLS LAST
+SELECT * FROM tbl, LATERAL (SELECT gen_x + 10) ORDER BY x NULLS LAST
 ----
 1	6	16
 2	7	17

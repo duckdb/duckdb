@@ -929,6 +929,8 @@ BoundStatement Binder::Bind(MatchRecognizeRef &ref) {
 	// the input is bound once, here, while its tables and qualified columns are still what the query
 	// wrote, and before this clause generates any name of its own
 	auto input_binder = Binder::CreateBinder(context, this);
+	// the input is part of the FROM clause that contains the MATCH_RECOGNIZE
+	input_binder->from_clause_lateral_scopes = from_clause_lateral_scopes;
 	auto bound_input = input_binder->Bind(*ref.input);
 	// what the columns are called is what the bind context says, not what the table ref bind reports
 	case_insensitive_set_t input_names;

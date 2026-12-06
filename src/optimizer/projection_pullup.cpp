@@ -177,6 +177,23 @@ void ProjectionPullup::PullUpNonColrefProjection(unique_ptr<LogicalOperator> &op
 	next.VisitOperator(op);
 }
 
+static bool HasComputedExpression(const column_binding_map_t<unique_ptr<Expression>> &projection_map) {
+	for (auto &entry : projection_map) {
+		auto type = entry.second->GetExpressionType();
+		if (type != ExpressionType::BOUND_COLUMN_REF && type != ExpressionType::VALUE_CONSTANT) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool IsInnerJoin(const LogicalOperator &op) {
+	if (op.type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN && op.type != LogicalOperatorType::LOGICAL_ANY_JOIN) {
+		return false;
+	}
+	return op.Cast<LogicalJoin>().join_type == JoinType::INNER;
+}
+
 static bool HasJoinBelow(const LogicalOperator &op) {
 	reference<const LogicalOperator> current = op;
 	while (current.get().children.size() == 1) {
@@ -203,7 +220,10 @@ static bool IsThrowingProjectionFilter(const Expression &expr,
 
 void ProjectionPullup::CanPullThrough(column_binding_map_t<unique_ptr<Expression>> &projection_map,
                                       const LogicalProjection &proj, bool &can_pull_through) {
-	const auto keep_throwing_filters_above = HasJoinBelow(proj);
+	const auto has_join_below = HasJoinBelow(proj);
+	// Without a join below, the projection is already a single join-order relation, so pulling its computations
+	// through an inner join only moves them away from their inputs.
+	const auto keep_below_inner_joins = !has_join_below && HasComputedExpression(projection_map);
 	// if expressions in the projections are colrefs, we can always pull it up
 	// if it's not a colref, we can pull it up only if it does not appear in the operator enumerate expressions
 	for (idx_t i = parents.size(); i > 0; i--) {
@@ -222,17 +242,18 @@ void ProjectionPullup::CanPullThrough(column_binding_map_t<unique_ptr<Expression
 				break;
 			}
 			// Keep computations below a cross product to avoid multiplying their evaluation.
-			for (auto &entry : projection_map) {
-				auto type = entry.second->GetExpressionType();
-				if (type != ExpressionType::BOUND_COLUMN_REF && type != ExpressionType::VALUE_CONSTANT) {
-					can_pull_through = false;
-					return;
-				}
+			if (HasComputedExpression(projection_map)) {
+				can_pull_through = false;
+				return;
 			}
+		}
+		if (keep_below_inner_joins && IsInnerJoin(parent_op)) {
+			can_pull_through = false;
+			return;
 		}
 
 		LogicalOperatorVisitor::EnumerateExpressions(parent_op, [&](unique_ptr<Expression> *expr) {
-			if (keep_throwing_filters_above && IsThrowingProjectionFilter(**expr, projection_map)) {
+			if (has_join_below && IsThrowingProjectionFilter(**expr, projection_map)) {
 				can_pull_through = false;
 				return;
 			}

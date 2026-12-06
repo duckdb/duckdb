@@ -26,7 +26,24 @@ bool TypeExpression::IsSQLType(LogicalTypeId id) {
 	return admitted_ids.test(static_cast<uint8_t>(id));
 }
 
+bool TypeExpression::HasEmptyStructMemberName(const LogicalType &type) {
+	return TypeVisitor::Contains(type, [](const LogicalType &child) {
+		if (child.id() != LogicalTypeId::STRUCT || !child.HasParameters()) {
+			return false;
+		}
+		for (auto &entry : StructType::GetChildTypes(child)) {
+			if (entry.first.empty()) {
+				return true;
+			}
+		}
+		return false;
+	});
+}
+
 bool TypeExpression::CanRepresent(const LogicalType &type) {
+	if (HasEmptyStructMemberName(type)) {
+		return false;
+	}
 	return type.IsComplete() && !TypeVisitor::Contains(type, [](const LogicalType &child) {
 		       const bool empty_tuple = child.id() == LogicalTypeId::TUPLE && StructType::GetChildCount(child) == 0;
 		       const bool empty_enum = child.id() == LogicalTypeId::ENUM && EnumType::GetSize(child) == 0;

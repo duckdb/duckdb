@@ -8,6 +8,7 @@
 #include "duckdb/optimizer/apply_functional_dependencies.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression_binder/base_select_binder.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression/bound_window_expression.hpp"
 #include "duckdb/planner/operator/logical_window.hpp"
@@ -92,8 +93,14 @@ ColumnBinding GetColumnBinding(const Expression &expr, const bindings_t &binding
 	switch (expr.GetExpressionType()) {
 	case ExpressionType::BOUND_COLUMN_REF:
 		return expr.Cast<BoundColumnRefExpression>().Binding();
-	case ExpressionType::BOUND_REF:
-		return bindings.at(expr.Cast<BoundReferenceExpression>().Index());
+	case ExpressionType::BOUND_REF: {
+		//	Hoisted keys are not child columns
+		const auto index = expr.Cast<BoundReferenceExpression>().Index();
+		if (index < bindings.size()) {
+			return bindings.at(index);
+		}
+		break;
+	}
 	default:
 		break;
 	}
@@ -193,6 +200,42 @@ bool HasDegenerateFrame(ClientContext &client, BoundWindowExpression &wexpr, con
 	return case_i_iv;
 }
 
+bool HoistVolatileKey(unique_ptr<Expression> &key, const idx_t input_width, vector<unique_ptr<Expression>> &hoisted) {
+	if (!key->IsVolatile()) {
+		return false;
+	}
+	auto ref = make_uniq<BoundReferenceExpression>(key->GetReturnType(), input_width + hoisted.size());
+	hoisted.emplace_back(std::move(key));
+	key = std::move(ref);
+	return true;
+}
+
+bool ReplaceKey(unique_ptr<Expression> &expr, const Expression &key, const Expression &ref) {
+	if (expr->Equals(key)) {
+		expr = ref.Copy();
+		return true;
+	}
+	bool replaced = false;
+	ExpressionIterator::EnumerateChildren(
+	    *expr, [&](unique_ptr<Expression> &child) { replaced = ReplaceKey(child, key, ref) || replaced; });
+	return replaced;
+}
+
+//	RANGE boundaries are bound as offsets from a copy of the ordering key
+void ReplaceRangeKey(const WindowBoundary boundary, unique_ptr<Expression> &expr, const Expression &key,
+                     const Expression &ref) {
+	switch (boundary) {
+	case WindowBoundary::EXPR_PRECEDING_RANGE:
+	case WindowBoundary::EXPR_FOLLOWING_RANGE:
+		break;
+	default:
+		return;
+	}
+	if (!ReplaceKey(expr, key, ref)) {
+		throw InternalException("Window RANGE boundary does not reference its volatile ordering key");
+	}
+}
+
 }; // namespace
 
 PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalWindow &op) {
@@ -217,6 +260,40 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalWindow &op) {
 	auto types = op.types;
 	const auto input_width = types.size() - op.expressions.size();
 	types.resize(input_width);
+
+	//	Evaluate volatile keys exactly once per row by projecting them below the window operators
+	vector<unique_ptr<Expression>> hoisted;
+	for (auto &expr : op.expressions) {
+		auto &wexpr = expr->Cast<BoundWindowExpression>();
+		for (auto &partition : wexpr.PartitionsMutable()) {
+			HoistVolatileKey(partition, input_width, hoisted);
+		}
+		for (auto &order : wexpr.OrderByMutable()) {
+			if (!HoistVolatileKey(order.expression, input_width, hoisted)) {
+				continue;
+			}
+			const auto &key = *hoisted.back();
+			ReplaceRangeKey(wexpr.WindowStart(), wexpr.StartExprMutable(), key, *order.expression);
+			ReplaceRangeKey(wexpr.WindowEnd(), wexpr.EndExprMutable(), key, *order.expression);
+		}
+		for (auto &order : wexpr.ArgOrdersMutable()) {
+			HoistVolatileKey(order.expression, input_width, hoisted);
+		}
+	}
+	if (!hoisted.empty()) {
+		vector<unique_ptr<Expression>> select_list;
+		for (idx_t i = 0; i < input_width; ++i) {
+			select_list.emplace_back(make_uniq<BoundReferenceExpression>(types[i], i));
+		}
+		for (auto &key : hoisted) {
+			types.emplace_back(key->GetReturnType());
+			select_list.emplace_back(std::move(key));
+		}
+		auto &proj = Make<PhysicalProjection>(types, std::move(select_list), op.estimated_cardinality);
+		proj.children.push_back(plan);
+		plan = proj;
+	}
+	const auto input_types = types;
 
 	// Identify streaming windows, partitioned windows and degenerate frames (0,1)
 	using Columns = vector<column_t>;
@@ -277,7 +354,7 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalWindow &op) {
 	unordered_map<idx_t, idx_t> projection_map;
 	vector<vector<idx_t>> window_expressions;
 	idx_t special_count = 0;
-	auto output_pos = input_width;
+	auto output_pos = input_types.size();
 	auto &special_windows = streaming_windows.empty() ? partitioned_windows : streaming_windows;
 	while (!blocking_windows.empty() || !special_windows.empty()) {
 		const bool process_blocking = special_windows.empty();
@@ -389,7 +466,6 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalWindow &op) {
 	}
 	// Evaluate the degenerate functions as scalar window functions
 	FunctionBinder binder(context);
-	const vector<LogicalType> input_types(op.types.begin(), op.types.begin() + NumericCast<int64_t>(input_width));
 	for (const auto &expr_idx : degenerate_frames) {
 		auto &wexpr = op.expressions[expr_idx]->Cast<BoundWindowExpression>();
 		select_list[input_width + expr_idx] = binder.BindScalarWindowFunction(wexpr, input_types);

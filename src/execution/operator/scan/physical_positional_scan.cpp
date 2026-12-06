@@ -1,48 +1,57 @@
 #include "duckdb/execution/operator/scan/physical_positional_scan.hpp"
 
-#include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
-#include "duckdb/common/string_util.hpp"
-#include "duckdb/common/vector/flat_vector.hpp"
-#include "duckdb/parallel/interrupt.hpp"
-#include "duckdb/planner/expression/bound_conjunction_expression.hpp"
-#include "duckdb/transaction/transaction.hpp"
-
-#include <utility>
+#include "duckdb/common/vector/constant_vector.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
+#include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/execution/operator/projection/physical_projection.hpp"
+#include "duckdb/parallel/interrupt.hpp"
 
 namespace duckdb {
+
+static bool IsPositionalSource(const PhysicalOperator &op) {
+	return op.type == PhysicalOperatorType::TABLE_SCAN || op.type == PhysicalOperatorType::POSITIONAL_SCAN;
+}
+
+bool PhysicalPositionalScan::IsSupportedInput(const PhysicalOperator &input) {
+	if (input.type == PhysicalOperatorType::PROJECTION) {
+		return input.children.size() == 1 && IsPositionalSource(input.children[0].get()) && input.ParallelOperator();
+	}
+	return IsPositionalSource(input);
+}
+
+static PhysicalOperator &GetPositionalSource(PhysicalOperator &input) {
+	return input.type == PhysicalOperatorType::PROJECTION ? input.children[0].get() : input;
+}
 
 PhysicalPositionalScan::PhysicalPositionalScan(PhysicalPlan &physical_plan, vector<LogicalType> types,
                                                PhysicalOperator &left, PhysicalOperator &right)
     : PhysicalOperator(physical_plan, PhysicalOperatorType::POSITIONAL_SCAN, std::move(types),
                        MaxValue(left.estimated_cardinality, right.estimated_cardinality)) {
-	// Manage the children ourselves
-	if (left.type == PhysicalOperatorType::TABLE_SCAN) {
-		child_tables.emplace_back(left);
-	} else if (left.type == PhysicalOperatorType::POSITIONAL_SCAN) {
-		auto &left_scan = left.Cast<PhysicalPositionalScan>();
-		child_tables = std::move(left_scan.child_tables);
-	} else {
-		throw InternalException("Invalid left input for PhysicalPositionalScan");
-	}
-
-	if (right.type == PhysicalOperatorType::TABLE_SCAN) {
-		child_tables.emplace_back(right);
-	} else if (right.type == PhysicalOperatorType::POSITIONAL_SCAN) {
-		auto &right_scan = right.Cast<PhysicalPositionalScan>();
-		auto &right_tables = right_scan.child_tables;
-		child_tables.reserve(child_tables.size() + right_tables.size());
-		std::move(right_tables.begin(), right_tables.end(), std::back_inserter(child_tables));
-	} else {
-		throw InternalException("Invalid right input for PhysicalPositionalScan");
-	}
+	D_ASSERT(IsSupportedInput(left));
+	D_ASSERT(IsSupportedInput(right));
+	auto append_input = [&](PhysicalOperator &input) {
+		// A projection consumes the nested scan's rows before the outer scan pads its output.
+		if (input.type != PhysicalOperatorType::POSITIONAL_SCAN) {
+			inputs.emplace_back(input);
+			return;
+		}
+		auto &nested = input.Cast<PhysicalPositionalScan>();
+		if (inputs.empty()) {
+			inputs = std::move(nested.inputs);
+			return;
+		}
+		inputs.reserve(inputs.size() + nested.inputs.size());
+		std::move(nested.inputs.begin(), nested.inputs.end(), std::back_inserter(inputs));
+	};
+	append_input(left);
+	append_input(right);
 }
 
 class PositionalScanGlobalSourceState : public GlobalSourceState {
 public:
 	PositionalScanGlobalSourceState(ClientContext &context, const PhysicalPositionalScan &op) {
-		for (const auto &table : op.child_tables) {
-			global_states.emplace_back(table.get().GetGlobalSourceState(context));
+		for (const auto &input : op.inputs) {
+			global_states.emplace_back(GetPositionalSource(input.get()).GetGlobalSourceState(context));
 		}
 	}
 
@@ -53,61 +62,67 @@ public:
 	}
 };
 
-class PositionalTableScanner {
+class PositionalInputScanner {
 public:
-	PositionalTableScanner(ExecutionContext &context, PhysicalOperator &table_p, GlobalSourceState &gstate_p)
-	    : table(table_p), global_state(gstate_p), source_count(0), source_offset(0), exhausted(false) {
-		local_state = table.GetLocalSourceState(context, gstate_p);
-		source.Initialize(Allocator::Get(context.client), table.types);
+	PositionalInputScanner(ExecutionContext &context, PhysicalOperator &input, GlobalSourceState &global_state)
+	    : scan(GetPositionalSource(input)), global_state(global_state), source_count(0), source_offset(0),
+	      exhausted(false) {
+		local_state = scan.GetLocalSourceState(context, global_state);
+		auto &allocator = Allocator::Get(context.client);
+		if (input.type == PhysicalOperatorType::PROJECTION) {
+			auto &projection = input.Cast<PhysicalProjection>();
+			projection_executor = make_uniq<ExpressionExecutor>(context.client, projection.select_list);
+			unprojected.Initialize(allocator, scan.types);
+			projection.InitializeOutputChunk(allocator, source);
+		} else {
+			source.Initialize(allocator, scan.types);
+		}
 	}
 
 	idx_t Refill(ExecutionContext &context) {
-		if (source_offset >= source_count) {
-			if (!exhausted) {
-				source.Reset();
-				source_count = 0;
-
-				InterruptState interrupt_state;
-				OperatorSourceInput source_input {global_state, *local_state, interrupt_state};
-				auto source_result = SourceResultType::HAVE_MORE_OUTPUT;
-				while (source_result == SourceResultType::HAVE_MORE_OUTPUT && source_count == 0) {
-					// TODO: this could as well just be propagated further, but for now iterating it is
-					source_result = table.GetData(context, source, source_input);
-					source_count = source.size();
-					if (source_result == SourceResultType::BLOCKED) {
-						throw NotImplementedException(
-						    "Unexpected interrupt from table Source in PositionalTableScanner refill");
-					}
-				}
+		if (source_offset < source_count) {
+			return source_count - source_offset;
+		}
+		source_offset = 0;
+		if (exhausted) {
+			return 0;
+		}
+		auto &scan_chunk = projection_executor ? unprojected : source;
+		InterruptState interrupt_state;
+		OperatorSourceInput source_input {global_state, *local_state, interrupt_state};
+		SourceResultType source_result;
+		do {
+			scan_chunk.Reset();
+			source_result = scan.GetData(context, scan_chunk, source_input);
+			if (source_result == SourceResultType::BLOCKED) {
+				throw NotImplementedException("Unexpected interrupt from source in positional scan");
 			}
-			source_offset = 0;
+			source_count = scan_chunk.size();
+		} while (!source_count && source_result == SourceResultType::HAVE_MORE_OUTPUT);
+
+		if (!source_count) {
+			source.Reset();
+			for (auto &vec : source.data) {
+				ConstantVector::SetNull(vec, count_t(STANDARD_VECTOR_SIZE));
+			}
+			exhausted = true;
+		} else if (projection_executor) {
+			// Only evaluate expressions on real input rows. CopyData pads the resulting columns.
+			source.Reset();
+			projection_executor->Execute(unprojected, source);
 		}
 
-		const auto available = source_count - source_offset;
-		if (!available) {
-			if (!exhausted) {
-				source.Reset();
-				source_count = 0;
-				for (idx_t i = 0; i < source.ColumnCount(); ++i) {
-					auto &vec = source.data[i];
-					ConstantVector::SetNull(vec, count_t(STANDARD_VECTOR_SIZE));
-				}
-				exhausted = true;
-			}
-		}
-
-		return available;
+		return source_count;
 	}
 
-	idx_t CopyData(ExecutionContext &context, DataChunk &output, const idx_t count, const idx_t col_offset) {
+	idx_t CopyData(ExecutionContext &context, DataChunk &output, idx_t count, idx_t col_offset) {
 		if (!source_offset && (source_count >= count || exhausted)) {
-			//	Fast track: aligned and has enough data
+			// Reference an aligned chunk.
 			for (idx_t i = 0; i < source.ColumnCount(); ++i) {
 				output.data[col_offset + i].Reference(source.data[i]);
 			}
 			source_offset += count;
 		} else {
-			// Copy data
 			for (idx_t target_offset = 0; target_offset < count;) {
 				const auto needed = count - target_offset;
 				const auto available = exhausted ? needed : (source_count - source_offset);
@@ -119,20 +134,20 @@ public:
 				}
 				target_offset += copy_count;
 				source_offset += copy_count;
-				Refill(context);
+				if (target_offset < count) {
+					Refill(context);
+				}
 			}
 		}
-
 		return source.ColumnCount();
 	}
 
-	ProgressData GetProgress(ClientContext &context) {
-		return table.GetProgress(context, global_state);
-	}
-
-	PhysicalOperator &table;
+private:
+	PhysicalOperator &scan;
 	GlobalSourceState &global_state;
 	unique_ptr<LocalSourceState> local_state;
+	unique_ptr<ExpressionExecutor> projection_executor;
+	DataChunk unprojected;
 	DataChunk source;
 	idx_t source_count;
 	idx_t source_offset;
@@ -143,14 +158,12 @@ class PositionalScanLocalSourceState : public LocalSourceState {
 public:
 	PositionalScanLocalSourceState(ExecutionContext &context, PositionalScanGlobalSourceState &gstate,
 	                               const PhysicalPositionalScan &op) {
-		for (size_t i = 0; i < op.child_tables.size(); ++i) {
-			auto &child = op.child_tables[i];
-			auto &global_state = *gstate.global_states[i];
-			scanners.emplace_back(make_uniq<PositionalTableScanner>(context, child, global_state));
+		for (idx_t i = 0; i < op.inputs.size(); ++i) {
+			scanners.emplace_back(make_uniq<PositionalInputScanner>(context, op.inputs[i], *gstate.global_states[i]));
 		}
 	}
 
-	vector<unique_ptr<PositionalTableScanner>> scanners;
+	vector<unique_ptr<PositionalInputScanner>> scanners;
 };
 
 unique_ptr<LocalSourceState> PhysicalPositionalScan::GetLocalSourceState(ExecutionContext &context,
@@ -166,36 +179,29 @@ SourceResultType PhysicalPositionalScan::GetDataInternal(ExecutionContext &conte
                                                          OperatorSourceInput &input) const {
 	auto &lstate = input.local_state.Cast<PositionalScanLocalSourceState>();
 
-	// Find the longest source block
 	idx_t count = 0;
 	for (auto &scanner : lstate.scanners) {
 		count = MaxValue(count, scanner->Refill(context));
 	}
 
-	//	All done?
 	if (!count) {
 		return SourceResultType::FINISHED;
 	}
 
-	// Copy or reference the source columns
 	idx_t col_offset = 0;
 	for (auto &scanner : lstate.scanners) {
 		col_offset += scanner->CopyData(context, output, count, col_offset);
 	}
-
 	output.SetChildCardinality(count);
 	return SourceResultType::HAVE_MORE_OUTPUT;
 }
 
 ProgressData PhysicalPositionalScan::GetProgress(ClientContext &context, GlobalSourceState &gstate_p) const {
 	auto &gstate = gstate_p.Cast<PositionalScanGlobalSourceState>();
-
 	ProgressData res;
-
-	for (size_t t = 0; t < child_tables.size(); ++t) {
-		res.Add(child_tables[t].get().GetProgress(context, *gstate.global_states[t]));
+	for (idx_t i = 0; i < inputs.size(); ++i) {
+		res.Add(GetPositionalSource(inputs[i].get()).GetProgress(context, *gstate.global_states[i]));
 	}
-
 	return res;
 }
 
@@ -205,22 +211,21 @@ bool PhysicalPositionalScan::Equals(const PhysicalOperator &other_p) const {
 	}
 
 	auto &other = other_p.Cast<PhysicalPositionalScan>();
-	if (child_tables.size() != other.child_tables.size()) {
+	if (inputs.size() != other.inputs.size()) {
 		return false;
 	}
-	for (size_t i = 0; i < child_tables.size(); ++i) {
-		if (!child_tables[i].get().Equals(other.child_tables[i])) {
+	for (idx_t i = 0; i < inputs.size(); ++i) {
+		if (!inputs[i].get().Equals(other.inputs[i])) {
 			return false;
 		}
 	}
-
 	return true;
 }
 
 vector<const_reference<PhysicalOperator>> PhysicalPositionalScan::GetChildren() const {
 	auto result = PhysicalOperator::GetChildren();
-	for (auto &entry : child_tables) {
-		result.push_back(entry.get());
+	for (const auto &input : inputs) {
+		result.emplace_back(input.get());
 	}
 	return result;
 }

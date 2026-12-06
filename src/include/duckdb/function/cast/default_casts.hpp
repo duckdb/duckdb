@@ -156,6 +156,13 @@ public:
 	void SetStability(FunctionStability stability_p) {
 		stability = stability_p;
 	}
+	//! Whether the cast can throw whatever its types are, e.g. because an extension implements it
+	bool IsFallible() const {
+		return fallible;
+	}
+	void SetFallible() {
+		fallible = true;
+	}
 	bool HasInitLocalState() const {
 		return init_local_state;
 	}
@@ -200,6 +207,7 @@ private:
 	unique_ptr<BoundCastData> cast_data;
 	cast_statistics_t statistics = nullptr;
 	FunctionStability stability = FunctionStability::CONSISTENT;
+	bool fallible = false;
 };
 
 struct BindCastInput {
@@ -215,6 +223,8 @@ struct BindCastInput {
 	QueryLocation query_location;
 	//! The stability of the bound cast, lowered by a bind that reads settings such as TimeZone and by child casts
 	FunctionStability stability = FunctionStability::CONSISTENT;
+	//! Whether a child cast can throw whatever its types are, which makes the bound cast fallible too
+	bool fallible = false;
 
 public:
 	DUCKDB_API BoundCastInfo GetCastFunction(const LogicalType &source, const LogicalType &target);

@@ -17,6 +17,8 @@
 
 namespace duckdb {
 
+enum class VerifyExistenceType : uint8_t;
+
 class BoundForeignKeyConstraint;
 class AttachedDatabase;
 class ClientContext;

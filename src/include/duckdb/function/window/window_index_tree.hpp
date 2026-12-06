@@ -28,9 +28,9 @@ public:
 class WindowIndexTree : public WindowMergeSortTree {
 public:
 	WindowIndexTree(ClientContext &context, const vector<BoundOrderByNode> &orders, const vector<column_t> &sort_idx,
-	                const idx_t count);
+	                const idx_t count, bool unique = false);
 	WindowIndexTree(ClientContext &context, const BoundOrderModifier &order_bys, const vector<column_t> &sort_idx,
-	                const idx_t count);
+	                const idx_t count, bool unique = false);
 	~WindowIndexTree() override = default;
 
 	unique_ptr<LocalSinkState> GetLocalState(ExecutionContext &context) override;

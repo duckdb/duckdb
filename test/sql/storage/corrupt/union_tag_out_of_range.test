@@ -1,0 +1,33 @@
+# name: test/sql/storage/corrupt/union_tag_out_of_range.test
+# description: Reject UNION values whose stored tag does not refer to a member of the UNION type in casts
+# group: [corrupt]
+
+require vector_size 2048
+
+# t0(a INTEGER, u UNION(n INTEGER, s VARCHAR)) with 13 rows, the stored tag of the row a = 6 is 7
+unzip data/storage/corrupt/union_tag_out_of_range.db.gz {TEST_DIR}/union_tag_out_of_range.db
+
+statement ok
+ATTACH '{TEST_DIR}/union_tag_out_of_range.db' AS union_tags (READ_ONLY)
+
+statement error
+SELECT u::VARCHAR FROM union_tags.main.t0
+----
+UNION tag 7 is out of range for a UNION with 2 members
+
+statement error
+SELECT u::UNION(n INTEGER, s VARCHAR, d DOUBLE) FROM union_tags.main.t0
+----
+UNION tag 7 is out of range for a UNION with 2 members
+
+statement error
+COPY (SELECT a, u FROM union_tags.main.t0) TO '{TEST_DIR}/union_tag_out_of_range.csv' (FORMAT csv)
+----
+UNION tag 7 is out of range for a UNION with 2 members
+
+# the rows around the corrupt one are read
+query IT
+SELECT a, u::VARCHAR FROM union_tags.main.t0 WHERE a IN (5, 9) ORDER BY a
+----
+5	x5
+9	x9

@@ -220,6 +220,19 @@ BufferHandle BlockHandle::LoadFromBuffer(BlockLock &l, data_ptr_t data, unique_p
 	return BufferHandle(shared_from_this(), memory.GetBuffer());
 }
 
+BufferHandle BlockHandle::TryPinResident() {
+	BufferHandle result;
+	{
+		BlockLock lock(memory.lock, std::try_to_lock);
+		if (!lock.owns_lock() || memory.GetState() != BlockState::BLOCK_LOADED || !memory.GetBuffer(lock)) {
+			return BufferHandle();
+		}
+		memory.IncrementReaders(lock);
+		result = BufferHandle(shared_from_this(), memory.GetBuffer(lock));
+	}
+	return result;
+}
+
 BufferHandle BlockHandle::Load(BlockLock &l, Context &context, unique_ptr<FileBuffer> reusable_buffer) {
 	memory.VerifyMutex(l);
 	if (memory.GetState() == BlockState::BLOCK_LOADED) {

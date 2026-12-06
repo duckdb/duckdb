@@ -237,6 +237,8 @@ Matcher &MatcherFactory::CreateRootMatcher(const string &root_rule) {
 	AddPackratMemoizedRule("SchemaQualification");
 	AddPackratMemoizedRule("ReservedSchemaQualification");
 	AddPackratMemoizedRule("SelectParens");
+	AddPackratMemoizedRule("WithClause");
+	AddPackratMemoizedRule("JoinedTableRef");
 	//===--------------------------------------------------------------------===//
 	// END GENERATED PACKRAT MEMOIZED RULES
 	//===--------------------------------------------------------------------===//
@@ -265,6 +267,7 @@ Matcher &MatcherFactory::CreateRootMatcher(const string &root_rule) {
 	LabelRule("CollateExpression", "an expression");
 	LabelRule("AtTimeZoneExpression", "an expression");
 	LabelRule("PrefixExpression", "an expression");
+	LabelRule("PrefixedCustomExpression", "an expression");
 	LabelRule("BaseExpression", "an expression");
 	LabelRule("SingleExpression", "an expression");
 	LabelRule("Type", "a type");

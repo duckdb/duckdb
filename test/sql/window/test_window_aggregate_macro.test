@@ -25,3 +25,12 @@ query II
 SELECT DISTINCT tinyint_min(x) OVER (), max_plus_one(x) OVER () FROM test;
 ----
 0	1000
+
+# A scalar dot call can wrap the windowed aggregate.
+statement ok
+CREATE MACRO greatest_max(x, y) AS y.greatest(max(x));
+
+query I
+SELECT DISTINCT greatest_max(i, 2) OVER () FROM range(4) t(i);
+----
+3

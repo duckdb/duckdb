@@ -1,5 +1,7 @@
+#include "duckdb/optimizer/column_binding_replacer.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/operator/list.hpp"
 #include "duckdb/planner/operator/logical_dummy_scan.hpp"
@@ -135,6 +137,36 @@ bool Binder::DebugAggregateStateExportVerify(BoundSelectNode &statement, unique_
 	return true;
 }
 
+static idx_t PlanRowPresence(Binder &binder, LogicalOperator &root, unique_ptr<LogicalOperator> &input,
+                             const reference_map_t<LogicalOperator, ColumnBinding> &row_presence) {
+	idx_t found = 0;
+	for (auto &child : input->children) {
+		found += PlanRowPresence(binder, root, child, row_presence);
+	}
+	auto marker = row_presence.find(*input);
+	if (marker == row_presence.end()) {
+		return found;
+	}
+	if (input->type == LogicalOperatorType::LOGICAL_PROJECTION) {
+		return found + 1;
+	}
+
+	auto index = binder.GenerateTableIndex();
+	auto projection = LogicalProjection::CreateIdentity(index, std::move(input));
+	auto input_bindings = projection->children[0]->GetColumnBindings();
+	auto marker_column = ColumnBinding::PushExpression(projection->expressions,
+	                                                   make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
+
+	CorrelatedColumnBindingReplacer replacer;
+	replacer.AddReplacements(input_bindings, LogicalOperator::GenerateColumnBindings(index, input_bindings.size()));
+	replacer.replacement_bindings.emplace_back(marker->second, ColumnBinding(index, marker_column));
+	replacer.BuildIndex();
+	replacer.stop_operator = *projection;
+	input = std::move(projection);
+	replacer.VisitOperator(root);
+	return found + 1;
+}
+
 unique_ptr<LogicalOperator> Binder::CreatePlan(BoundSelectNode &statement) {
 	D_ASSERT(statement.from_table.plan);
 	if (IsBindingTrySubquery()) {
@@ -179,7 +211,8 @@ unique_ptr<LogicalOperator> Binder::CreatePlan(BoundSelectNode &statement) {
 	// GROUP BY expressions containing UNNEST must expand rows before aggregation.
 	plan_unnests(statement.unnests.GroupBy());
 
-	if (!statement.aggregates.empty() || !statement.groups.group_expressions.empty() || statement.having) {
+	if (!statement.aggregates.empty() || !statement.groups.group_expressions.empty() ||
+	    statement.groups.grouping_sets.size() > 1 || statement.having) {
 		if (!statement.groups.group_expressions.empty()) {
 			// visit the groups
 			for (auto &group : statement.groups.group_expressions) {
@@ -203,9 +236,7 @@ unique_ptr<LogicalOperator> Binder::CreatePlan(BoundSelectNode &statement) {
 			root = std::move(aggregate);
 		}
 	} else if (!statement.groups.grouping_sets.empty()) {
-		// edge case: we have grouping sets but no groups or aggregates
-		// this can only happen if we have e.g. select 1 from tbl group by ();
-		// just output a dummy scan
+		// A single empty grouping set without aggregates produces one row, e.g. SELECT 1 FROM tbl GROUP BY ().
 		root = make_uniq_base<LogicalOperator, LogicalDummyScan>(statement.group_index);
 	}
 
@@ -263,6 +294,15 @@ unique_ptr<LogicalOperator> Binder::CreatePlan(BoundSelectNode &statement) {
 		auto prune = make_uniq<LogicalProjection>(statement.prune_index, std::move(prune_expressions));
 		prune->AddChild(std::move(root));
 		root = std::move(prune);
+	}
+	if (!statement.row_presence.empty()) {
+		idx_t found = 0;
+		for (auto &child : root->children) {
+			found += PlanRowPresence(*this, *root, child, statement.row_presence);
+		}
+		if (found != statement.row_presence.size()) {
+			throw InternalException("Could not locate all inputs for qualified COUNT in the completed plan");
+		}
 	}
 	return root;
 }

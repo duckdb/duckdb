@@ -12,7 +12,21 @@ LogicalJoin::LogicalJoin(JoinType join_type, LogicalOperatorType logical_type)
 }
 
 vector<ColumnBinding> LogicalJoin::GetColumnBindings() {
-	auto left_bindings = MapBindings(children[0]->GetColumnBindings(), left_projection_map);
+	if (join_type == JoinType::SEMI || join_type == JoinType::ANTI || join_type == JoinType::MARK) {
+		return GetColumnBindings(children[0]->GetColumnBindings(), {});
+	}
+	if (join_type == JoinType::RIGHT_SEMI || join_type == JoinType::RIGHT_ANTI) {
+		return GetColumnBindings({}, children[1]->GetColumnBindings());
+	}
+	return GetColumnBindings(children[0]->GetColumnBindings(), children[1]->GetColumnBindings());
+}
+
+vector<ColumnBinding> LogicalJoin::GetColumnBindings(const vector<ColumnBinding> &left,
+                                                     const vector<ColumnBinding> &right) {
+	if (join_type == JoinType::RIGHT_SEMI || join_type == JoinType::RIGHT_ANTI) {
+		return MapBindings(right, right_projection_map);
+	}
+	auto left_bindings = MapBindings(left, left_projection_map);
 	if (join_type == JoinType::SEMI || join_type == JoinType::ANTI) {
 		// for SEMI and ANTI join we only project the left hand side
 		return left_bindings;
@@ -24,10 +38,7 @@ vector<ColumnBinding> LogicalJoin::GetColumnBindings() {
 		return left_bindings;
 	}
 	// for other join types we project both the LHS and the RHS
-	auto right_bindings = MapBindings(children[1]->GetColumnBindings(), right_projection_map);
-	if (join_type == JoinType::RIGHT_SEMI || join_type == JoinType::RIGHT_ANTI) {
-		return right_bindings;
-	}
+	auto right_bindings = MapBindings(right, right_projection_map);
 	left_bindings.insert(left_bindings.end(), right_bindings.begin(), right_bindings.end());
 	return left_bindings;
 }

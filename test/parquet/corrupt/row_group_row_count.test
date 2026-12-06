@@ -1,0 +1,48 @@
+# name: test/parquet/corrupt/row_group_row_count.test
+# description: The row count of a row group is checked when no column chunk is read
+# group: [corrupt]
+
+require parquet
+
+# the first row group has 9223372036854775807 rows and a column chunk without metadata
+# the row counts of the two row groups do not fit in a BIGINT together
+statement error
+SELECT count(*) FROM read_parquet('data/parquet-testing/corrupt/row_group_rows_beyond_file.parquet');
+----
+column chunk is missing its metadata
+
+# the third row group has 274877906944 rows and no column chunks
+statement error
+SELECT * FROM read_parquet('data/parquet-testing/corrupt/row_group_without_column_chunks.parquet');
+----
+Parquet row group 2 column count mismatch (expected 2, found 0)
+
+statement error
+SELECT file_row_number FROM read_parquet('data/parquet-testing/corrupt/row_group_without_column_chunks.parquet', file_row_number = true) WHERE file_row_number % 3 = 1;
+----
+Parquet row group 2 column count mismatch (expected 2, found 0)
+
+# the second row group has one column chunk for the two columns of the file
+statement error
+SELECT * FROM read_parquet('data/parquet-testing/corrupt/metadata_column_count_mismatch.parquet');
+----
+Parquet row group 1 column count mismatch (expected 2, found 1)
+
+# the row group has 9223372036854775807 rows and column chunks with a single value
+statement error
+SELECT count(*) FROM read_parquet(['data/parquet-testing/corrupt/required_column_rows_beyond_file.parquet', 'data/parquet-testing/corrupt/required_column_rows_beyond_file.parquet']);
+----
+Column has 1 values but row group has 9223372036854775807 rows
+
+statement ok
+SET parquet_metadata_cache = true;
+
+statement error
+SELECT count(*) FROM read_parquet(['data/parquet-testing/corrupt/required_column_rows_beyond_file.parquet', 'data/parquet-testing/corrupt/required_column_rows_beyond_file.parquet']);
+----
+Column has 1 values but row group has 9223372036854775807 rows
+
+query I
+SELECT 42;
+----
+42

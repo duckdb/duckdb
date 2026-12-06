@@ -1,0 +1,37 @@
+# name: test/sql/json/scalar/test_json_create_tuple_format.test
+# description: The members of a TUPLE are written with the same format options as STRUCT fields and LIST elements
+# group: [scalar]
+
+require json
+
+require icu
+
+statement ok
+SET TimeZone='America/New_York';
+
+query III
+SELECT to_json(row(1, TIMESTAMPTZ '2020-01-01 12:00:00+00')), to_json({'a': TIMESTAMPTZ '2020-01-01 12:00:00+00'}), to_json([TIMESTAMPTZ '2020-01-01 12:00:00+00']);
+----
+[1,"2020-01-01 07:00:00-05"]	{"a":"2020-01-01 07:00:00-05"}	["2020-01-01 07:00:00-05"]
+
+query I
+SELECT row(1, TIMESTAMPTZ '2020-01-01 12:00:00+00')::JSON;
+----
+[1,"2020-01-01 07:00:00-05"]
+
+statement ok
+SET json_geometry_format='geojson';
+
+query II
+SELECT to_json(row(1, 'POINT(1 2)'::GEOMETRY)), to_json({'a': 'POINT(1 2)'::GEOMETRY});
+----
+[1,{"type":"Point","coordinates":[1.0,2.0]}]	{"a":{"type":"Point","coordinates":[1.0,2.0]}}
+
+# COPY format options apply to tuple members as well
+statement ok
+COPY (SELECT row(DATE '2020-01-02', TIMESTAMP '2020-01-02 03:04:05') t, DATE '2020-01-02' d, {'x': TIMESTAMP '2020-03-04 05:06:07'} s) TO '{TEMP_DIR}/tuple_format.json' (FORMAT json, DATEFORMAT '%d/%m/%Y', TIMESTAMPFORMAT '%Y/%m');
+
+query I
+SELECT trim(content, chr(10)) FROM read_text('{TEMP_DIR}/tuple_format.json');
+----
+{"t":["02/01/2020","2020/01"],"d":"02/01/2020","s":{"x":"2020/03"}}

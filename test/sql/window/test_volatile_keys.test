@@ -1,0 +1,221 @@
+# name: test/sql/window/test_volatile_keys.test
+# description: Volatile PARTITION BY / ORDER BY keys are evaluated exactly once per row
+# group: [window]
+
+# Volatile ORDER BY key stays associated with its row
+statement ok
+CREATE SEQUENCE order_seq;
+
+query I
+SELECT LIST(x) OVER (
+  ORDER BY (nextval('order_seq') % 2 = 0), x
+  ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
+) AS actual
+FROM (VALUES (1), (2), (3), (4), (5)) AS t(x)
+LIMIT 1;
+----
+[1, 3, 5, 2, 4]
+
+query I
+SELECT currval('order_seq');
+----
+5
+
+# Volatile PARTITION BY key
+statement ok
+CREATE SEQUENCE partition_seq;
+
+query II
+SELECT x, SUM(x) OVER (
+  PARTITION BY (nextval('partition_seq') % 2 = 0)
+  ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
+) AS actual
+FROM (VALUES (1), (2), (3), (4), (5)) AS t(x)
+ORDER BY x;
+----
+1	9
+2	6
+3	9
+4	6
+5	9
+
+query I
+SELECT currval('partition_seq');
+----
+5
+
+# Random samples per group
+query II
+SELECT x % 2 AS p, count(*)
+FROM (
+	SELECT * FROM range(10) t(x)
+	QUALIFY row_number() OVER (PARTITION BY x % 2 ORDER BY random()) <= 2
+)
+GROUP BY p
+ORDER BY p;
+----
+0	2
+1	2
+
+query II
+SELECT x, count(*)
+FROM (
+	SELECT x FROM (SELECT i % 3 AS x FROM range(30) t(i))
+	QUALIFY row_number() OVER (PARTITION BY x ORDER BY random()) <= 2
+)
+GROUP BY x
+ORDER BY x;
+----
+0	2
+1	2
+2	2
+
+query I
+SELECT count(*)
+FROM (
+	SELECT x FROM (SELECT i % 3 AS x FROM range(30) t(i))
+	QUALIFY row_number() OVER (PARTITION BY x ORDER BY random()) = 1
+);
+----
+3
+
+query I
+SELECT count(*) FROM (SELECT * FROM range(10) t(x) QUALIFY row_number() OVER (PARTITION BY random() < 0.5) <= 100);
+----
+10
+
+# A random ordering is a permutation
+query II
+SELECT count(*), count(DISTINCT rn)
+FROM (SELECT row_number() OVER (ORDER BY random()) AS rn FROM range(100000));
+----
+100000	100000
+
+# Each occurrence of a volatile key is evaluated separately
+statement ok
+CREATE SEQUENCE shared_seq;
+
+query III
+SELECT x, row_number() OVER (ORDER BY nextval('shared_seq')) AS a, row_number() OVER (ORDER BY nextval('shared_seq')) AS b
+FROM range(3) t(x)
+ORDER BY x;
+----
+0	1	1
+1	2	2
+2	3	3
+
+query I
+SELECT currval('shared_seq');
+----
+6
+
+# RANGE frames read the volatile ordering value
+statement ok
+CREATE SEQUENCE range_seq;
+
+query II
+SELECT x, sum(x) OVER (ORDER BY nextval('range_seq') RANGE BETWEEN 1 PRECEDING AND CURRENT ROW) AS s
+FROM range(1, 6) t(x)
+ORDER BY x;
+----
+1	1
+2	3
+3	5
+4	7
+5	9
+
+query I
+SELECT currval('range_seq');
+----
+5
+
+# Volatile argument ordering
+statement ok
+CREATE SEQUENCE arg_seq;
+
+query II
+SELECT x, list(x ORDER BY nextval('arg_seq') DESC) OVER () AS l
+FROM range(1, 4) t(x)
+ORDER BY x;
+----
+1	[3, 2, 1]
+2	[3, 2, 1]
+3	[3, 2, 1]
+
+query I
+SELECT currval('arg_seq');
+----
+3
+
+# The same volatile expression as argument ordering and window ordering is two evaluations
+statement ok
+CREATE SEQUENCE both_seq;
+
+query II
+SELECT x, row_number(ORDER BY nextval('both_seq')) OVER (ORDER BY nextval('both_seq')) AS rn
+FROM range(1, 4) t(x)
+ORDER BY x;
+----
+1	1
+2	2
+3	3
+
+query I
+SELECT currval('both_seq');
+----
+6
+
+# Independent orderings do not number the rows consecutively
+query II
+SELECT count(*), count(DISTINCT rn) < 1000
+FROM (SELECT row_number(ORDER BY random()) OVER (ORDER BY random()) AS rn FROM range(1000));
+----
+1000	true
+
+# Volatile keys inside lambdas
+query II
+SELECT count(*), count(DISTINCT rn)
+FROM (SELECT row_number() OVER (ORDER BY list_transform([x], lambda y: y + random())) AS rn FROM range(1000) t(x));
+----
+1000	1000
+
+# Volatile keys mixed with plain keys and non-volatile windows
+statement ok
+CREATE SEQUENCE mixed_seq;
+
+query IIII
+SELECT x,
+	sum(x) OVER (PARTITION BY x % 2 ORDER BY x) AS s,
+	row_number() OVER (PARTITION BY x % 2 ORDER BY nextval('mixed_seq') DESC) AS rn,
+	lag(x) OVER (ORDER BY x) AS l
+FROM range(1, 6) t(x)
+ORDER BY x;
+----
+1	1	3	NULL
+2	2	2	1
+3	4	2	2
+4	6	1	3
+5	9	1	4
+
+query I
+SELECT currval('mixed_seq');
+----
+5
+
+# Degenerate frames still evaluate their volatile keys
+statement ok
+CREATE SEQUENCE degenerate_seq;
+
+query II
+SELECT x, sum(x) OVER (ORDER BY nextval('degenerate_seq') ROWS BETWEEN CURRENT ROW AND CURRENT ROW) AS s
+FROM range(1, 4) t(x)
+ORDER BY x;
+----
+1	1
+2	2
+3	3
+
+query I
+SELECT currval('degenerate_seq');
+----
+3

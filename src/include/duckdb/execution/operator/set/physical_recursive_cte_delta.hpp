@@ -8,6 +8,8 @@
 
 namespace duckdb {
 
+class RecursiveCTEFinalizedValues;
+
 class RecursiveCTEGroupAddressSet {
 public:
 	void Reset();
@@ -22,10 +24,38 @@ private:
 	vector<idx_t> occupied_slots;
 };
 
+//! The previous rows a commit snapshots for its touched groups: the group address, then the old payload values
+//! the commit's update destroys. Without materialized finalized values these are all payloads, finalized before
+//! the update. With them, the materialized old values stay readable from the rows until the commit's scatter, and
+//! only the projected payloads, whose states the update overwrites, are copied along.
+class RecursiveCTEPreviousRowLayout {
+public:
+	RecursiveCTEPreviousRowLayout(const PhysicalRecursiveCTE &op, const RecursiveCTEFinalizedValues &finalized);
+
+	const vector<LogicalType> &GetTypes() const {
+		return types;
+	}
+	//! Fills previous with the groups at addresses, copying the projected old values from their states
+	void Capture(RecursiveCTEFinalizedValues &finalized, Vector &addresses, idx_t count, DataChunk &previous) const;
+	//! Fills previous with the groups at addresses and their old values (aggregate order), saved before the update
+	void Pack(Vector &addresses, DataChunk &old_values, idx_t count, DataChunk &previous) const;
+	//! The old payload values (payload order) of previous rows whose addresses are flat in addresses; reads the
+	//! materialized values from the rows, so it must run before the commit's scatter
+	void Reconstruct(RecursiveCTEFinalizedValues &finalized, const Vector &addresses, DataChunk &previous,
+	                 DataChunk &old_payloads) const;
+
+private:
+	bool materialized;
+	//! The payload columns behind the address column, in previous-row order
+	vector<idx_t> carried_columns;
+	//! Per payload column, its previous-row column, or INVALID_INDEX when the rows hold its old value
+	vector<idx_t> previous_columns;
+	vector<LogicalType> types;
+};
+
 struct RecursiveCTEKeyDeltaState {
-	//! With materialized finalized values (address_only_previous) the previous rows carry only group addresses,
-	//! because the old payload values stay readable from the rows themselves until the commit overwrites them
-	RecursiveCTEKeyDeltaState(ClientContext &context, const PhysicalRecursiveCTE &op, bool address_only_previous);
+	RecursiveCTEKeyDeltaState(ClientContext &context, const PhysicalRecursiveCTE &op,
+	                          const RecursiveCTEFinalizedValues &finalized);
 
 	void Reset();
 	void PrepareCollections();
@@ -72,6 +102,7 @@ struct RecursiveCTEKeyDeltaState {
 		return Vector(LogicalType::POINTER, reinterpret_cast<data_ptr_t>(new_group_addresses.data() + offset), count);
 	}
 
+	RecursiveCTEPreviousRowLayout previous_layout;
 	ColumnDataCollection previous_rows;
 	ColumnDataCollection new_keys;
 	//! Finalized rows buffered by the changed-candidate validation until it either succeeds and publishes them
@@ -87,6 +118,8 @@ struct RecursiveCTEKeyDeltaState {
 	DataChunk previous_state_rows;
 	DataChunk changed_rows;
 	DataChunk previous_scan_rows;
+	//! The old payload values reconstructed from previous_scan_rows
+	DataChunk previous_payloads;
 	DataChunk key_scan_rows;
 	DataChunk comparison_rows;
 	//! DISTINCT FROM comparison of every payload column

@@ -1089,6 +1089,8 @@ BoundStatement Binder::Bind(PivotRef &ref) {
 	}
 	auto copied_source = ref.source->Copy();
 	auto star_binder = Binder::CreateBinder(context, this);
+	// the source is part of the FROM clause that contains the pivot
+	star_binder->from_clause_lateral_scopes = from_clause_lateral_scopes;
 	star_binder->Bind(*copied_source);
 
 	// figure out the set of column names that are in the source of the pivot

@@ -1,0 +1,74 @@
+# name: test/parquet/parquet_schema_null_filter_cast.test
+# description: IS NULL filters on a column that the schema parameter reads with a cast that produces NULL values
+# group: [parquet]
+
+require parquet
+
+require json
+
+# a JSON null is not NULL in the file, but it is NULL after the cast to INTEGER
+statement ok
+COPY (SELECT (CASE WHEN i % 2 = 0 THEN 'null' ELSE i::VARCHAR END)::JSON AS j FROM range(4096) r(i))
+TO '{TEMP_DIR}/json_null.parquet' (ROW_GROUP_SIZE 2048)
+
+statement ok
+CREATE VIEW j_as_integer AS FROM read_parquet('{TEMP_DIR}/json_null.parquet',
+	schema = MAP {'j': {name: 'x', type: 'INTEGER', default_value: NULL}})
+
+query II
+SELECT count(*), count(x) FROM j_as_integer
+----
+4096	2048
+
+query I
+SELECT count(*) FROM j_as_integer WHERE x IS NULL
+----
+2048
+
+query II
+SELECT count(*), min(x) FROM j_as_integer WHERE x IS NOT NULL
+----
+2048	1
+
+query I
+SELECT count(*) FROM j_as_integer WHERE x IS NULL OR x = 1
+----
+2049
+
+# the same column inside a struct
+statement ok
+COPY (SELECT {'j': (CASE WHEN i % 2 = 0 THEN 'null' ELSE i::VARCHAR END)::JSON} AS s FROM range(4096) r(i))
+TO '{TEMP_DIR}/json_null_struct.parquet' (ROW_GROUP_SIZE 2048)
+
+statement ok
+CREATE VIEW s_as_integer AS FROM read_parquet('{TEMP_DIR}/json_null_struct.parquet',
+	schema = MAP {'s': {name: 's', type: 'STRUCT(j INTEGER)', default_value: NULL}})
+
+query I
+SELECT count(*) FROM s_as_integer WHERE s.j IS NULL
+----
+2048
+
+query I
+SELECT count(*) FROM s_as_integer WHERE s.j IS NOT NULL
+----
+2048
+
+# a cast that keeps NULL values as they are
+statement ok
+COPY (SELECT CASE WHEN i < 2048 THEN i::VARCHAR END AS v FROM range(4096) r(i))
+TO '{TEMP_DIR}/varchar_null.parquet' (ROW_GROUP_SIZE 2048)
+
+statement ok
+CREATE VIEW v_as_integer AS FROM read_parquet('{TEMP_DIR}/varchar_null.parquet',
+	schema = MAP {'v': {name: 'x', type: 'INTEGER', default_value: NULL}})
+
+query I
+SELECT count(*) FROM v_as_integer WHERE x IS NULL
+----
+2048
+
+query II
+SELECT count(*), max(x) FROM v_as_integer WHERE x IS NOT NULL
+----
+2048	2047

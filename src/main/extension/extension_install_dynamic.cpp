@@ -302,7 +302,7 @@ InstallFromHttpUrl(DatabaseInstance &db, const string &url, const string &extens
 		if (response->HasRequestError()) {
 			// request error - this means something went wrong performing the request
 			throw IOException("Failed to download extension \"%s\" at URL \"%s\"\n%s (ERROR %s)", extension_name, url,
-			                  message, response->GetRequestError());
+			                  message, response->GetRequestError().ToString());
 		}
 		// if this was not a request error this means the server responded - report the response status and response
 		throw HTTPException(*response, "Failed to download extension \"%s\" at URL \"%s\" (HTTP %n)\n%s",

@@ -179,7 +179,9 @@ BoundStatement Binder::BindNearestJoin(JoinRef &ref) {
 	auto lateral_join = make_uniq<JoinRef>(JoinRefType::REGULAR);
 	lateral_join->type = ref.type;
 	lateral_join->left = std::move(ref.left);
-	lateral_join->right = make_uniq<SubqueryRef>(std::move(select_statement), std::move(target_alias));
+	auto target = make_uniq<SubqueryRef>(std::move(select_statement), std::move(target_alias));
+	target->lateral = SubqueryLateralType::FROM_CLAUSE_WRAPPER;
+	lateral_join->right = std::move(target);
 	lateral_join->condition = ConstantExpression::Boolean(true);
 	lateral_join->query_location = ref.query_location;
 	return Bind(*lateral_join);
@@ -194,6 +196,9 @@ BoundStatement Binder::Bind(JoinRef &ref) {
 	result->right_binder = Binder::CreateBinder(context, this);
 	auto &left_binder = *result->left_binder;
 	auto &right_binder = *result->right_binder;
+	// the right side can see the left side, and every FROM item the left side of an enclosing join can see
+	left_binder.from_clause_lateral_scopes = from_clause_lateral_scopes;
+	right_binder.from_clause_lateral_scopes = from_clause_lateral_scopes + 1;
 
 	result->type = ref.type;
 	result->left = left_binder.BindJoin(*this, *ref.left);
@@ -369,12 +374,12 @@ BoundStatement Binder::Bind(JoinRef &ref) {
 	const bool full_outer = result->type == JoinType::OUTER || ref.ref_type == JoinRefType::POSITIONAL;
 	if (result->type == JoinType::LEFT || full_outer) {
 		for (auto &binding : right_binder.bind_context.GetBindingsList()) {
-			binding->SetNullExtended();
+			binding->SetNullExtended(*result->right.plan);
 		}
 	}
 	if (result->type == JoinType::RIGHT || full_outer) {
 		for (auto &binding : left_binder.bind_context.GetBindingsList()) {
-			binding->SetNullExtended();
+			binding->SetNullExtended(*result->left.plan);
 		}
 	}
 	auto right_bindings = right_binder.bind_context.GetBindingAliases();

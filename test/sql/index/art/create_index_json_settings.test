@@ -1,0 +1,131 @@
+# name: test/sql/index/art/create_index_json_settings.test
+# description: JSON values that are written according to settings such as TimeZone cannot be index keys
+# group: [art]
+
+require json
+
+require icu
+
+# the test reconnects: use a database file, so that configurations that set up their own database skip the test
+load {TEST_DIR}/create_index_json_settings.db
+
+statement ok
+SET TimeZone = 'UTC';
+
+statement ok
+CREATE TABLE t (id INTEGER, ts TIMESTAMPTZ, ts_ns TIMESTAMPTZ_NS, l TIMESTAMPTZ[], st STRUCT(a TIMESTAMPTZ), m MAP(VARCHAR, TIMESTAMPTZ), u UNION(a TIMESTAMPTZ, b INTEGER), g GEOMETRY, naive TIMESTAMP, tz TIMETZ, i_st STRUCT(a INTEGER));
+
+statement ok
+INSERT INTO t VALUES (1, '2026-01-01 00:00:00+00', '2026-01-01 00:00:00+00', ['2026-01-01 00:00:00+00'], {'a': '2026-01-01 00:00:00+00'}, MAP {'k': '2026-01-01 00:00:00+00'}, 1, 'POINT (1 2)', '2026-01-01 00:00:00', '00:00:00+00', {'a': 1});
+
+# the JSON create functions write a TIMESTAMPTZ in the time zone of the session, also when it is nested
+foreach expression to_json(ts) json_array(id,ts) json_object('k',ts) json_quote(ts) row_to_json({'a':ts}) array_to_json([ts]) to_json(ts_ns) to_json(l) to_json(st) to_json(m) to_json(u) json_merge_patch(to_json(ts),'{}')
+
+statement error
+CREATE INDEX i ON t (({expression}));
+----
+Index keys cannot contain expressions with side effects. They also cannot depend on settings such as TimeZone
+
+statement error
+CREATE UNIQUE INDEX i ON t (({expression}));
+----
+Index keys cannot contain expressions with side effects. They also cannot depend on settings such as TimeZone
+
+endloop
+
+# so do the casts to JSON
+foreach expression ts::JSON ts_ns::JSON l::JSON st::JSON m::JSON u::JSON
+
+statement error
+CREATE INDEX i ON t (({expression}));
+----
+Index keys cannot contain expressions with side effects. They also cannot depend on settings such as TimeZone
+
+endloop
+
+# a GEOMETRY is written as the json_geometry_format setting says
+foreach expression to_json(g) json_array(g) json_object('k',g) g::JSON
+
+statement error
+CREATE INDEX i ON t (({expression}));
+----
+Index keys cannot contain expressions with side effects. They also cannot depend on settings such as TimeZone
+
+endloop
+
+# a macro does not hide the function
+statement ok
+CREATE MACRO ts_json(x) AS to_json(x);
+
+statement error
+CREATE INDEX i ON t ((ts_json(ts)));
+----
+Index keys cannot contain expressions with side effects. They also cannot depend on settings such as TimeZone
+
+# JSON values of other types do not depend on settings and are still allowed
+statement ok
+CREATE INDEX i_naive ON t ((to_json(naive)));
+
+statement ok
+CREATE INDEX i_timetz ON t ((json_array(id, tz)));
+
+statement ok
+CREATE UNIQUE INDEX i_object ON t ((json_object('id', id)));
+
+statement ok
+CREATE INDEX i_struct_cast ON t ((i_st::JSON));
+
+statement ok
+CREATE INDEX i_naive_cast ON t ((naive::JSON));
+
+# the session time zone still decides how a TIMESTAMPTZ is written, also by a prepared statement
+statement ok
+PREPARE p AS SELECT to_json(ts)::VARCHAR, ts::JSON::VARCHAR, json_object('k', ts)::VARCHAR FROM t WHERE id = 1;
+
+query III
+EXECUTE p;
+----
+"2026-01-01 00:00:00+00"	"2026-01-01 00:00:00+00"	{"k":"2026-01-01 00:00:00+00"}
+
+statement ok
+SET TimeZone = 'Asia/Tokyo';
+
+query III
+EXECUTE p;
+----
+"2026-01-01 09:00:00+09"	"2026-01-01 09:00:00+09"	{"k":"2026-01-01 09:00:00+09"}
+
+# the keys are maintained by sessions other than the one that created the indexes
+reconnect
+
+statement ok
+INSERT INTO t (id, naive, tz, i_st) VALUES (2, '2026-01-02 00:00:00', '01:00:00+00', {'a': 2});
+
+statement error
+INSERT INTO t (id) VALUES (2);
+----
+Constraint Error
+
+statement ok
+UPDATE t SET naive = naive + INTERVAL 1 HOUR, i_st = {'a': id + 10};
+
+query I
+SELECT id FROM t WHERE i_st::JSON = '{"a":12}';
+----
+2
+
+statement ok
+DELETE FROM t WHERE id = 1;
+
+query II
+SELECT id, to_json(naive)::VARCHAR FROM t;
+----
+2	"2026-01-02 01:00:00"
+
+statement ok
+DELETE FROM t;
+
+query I
+SELECT count(*) FROM t;
+----
+0

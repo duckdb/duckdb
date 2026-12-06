@@ -1,0 +1,13 @@
+diff --git a/src/sqlite_filter_pushdown.cpp b/src/sqlite_filter_pushdown.cpp
+index e8b50db..a697629 100644
+--- a/src/sqlite_filter_pushdown.cpp
++++ b/src/sqlite_filter_pushdown.cpp
+@@ -121,7 +121,7 @@ string SQLiteFilterPushdown::TransformFilters(ClientContext &context, const Sqli
+ 	}
+ 	auto config = CreateSQLiteConfig();
+ 	vector<string> conditions;
+-	for (auto &entry : *filters) {
++	for (auto &entry : filters->ColumnFilters()) {
+ 		auto column_index = entry.GetIndex();
+ 		auto column_id = column_ids[column_index];
+ 		auto &filter = entry.Filter();

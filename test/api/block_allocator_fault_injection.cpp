@@ -120,16 +120,16 @@ public:
 	}
 
 	static bool IsInPool(const BlockAllocator &allocator, data_ptr_t pointer) {
-		return allocator.IsInPool(pointer);
+		return allocator.pool->IsInPool(pointer);
 	}
 	static bool InitializePool(const BlockAllocator &allocator) {
-		return allocator.InitializePool();
+		return allocator.pool->InitializePool();
 	}
 	static idx_t UsableBlocks(const BlockAllocator &allocator) {
-		return allocator.GetUsableBlockCount();
+		return allocator.pool->GetUsableBlockCount();
 	}
 	static idx_t GuardBlocks(const BlockAllocator &allocator) {
-		return allocator.GetGuardBlockCount();
+		return allocator.pool->GetGuardBlockCount();
 	}
 };
 } // namespace duckdb

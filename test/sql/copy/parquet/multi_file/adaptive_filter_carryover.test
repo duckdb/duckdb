@@ -154,7 +154,14 @@ SELECT first.columns = second.columns FROM
 ----
 true
 
-# Now lets do a parallel test
+# Use more files than the queued and active scans, so finished states can carry learning forward.
+foreach file_nr 0 1 2 3 4 5 6 7
+
+statement ok
+COPY (SELECT i AS a, i%10 AS b, i%100 AS c FROM range(100000) t(i)) TO '{TEST_DIR}/af_parallel_{file_nr}.parquet'
+
+endloop
+
 statement ok
 CALL truncate_duckdb_logs()
 
@@ -162,27 +169,28 @@ statement ok
 SET threads=2
 
 query I
-SELECT count(*) FROM read_parquet(['{TEST_DIR}/af_cross_1.parquet', '{TEST_DIR}/af_cross_2.parquet', '{TEST_DIR}/af_cross_3.parquet']) WHERE a > 100 AND b > 3 AND c < 50
+SELECT count(*) FROM read_parquet('{TEST_DIR}/af_parallel_*.parquet') WHERE a > 100 AND b > 3 AND c < 50
 ----
-89910
+239760
 
-# We shuold see to initial files and one seeded
-query II
+# Depth one permits three queued jobs with two scan workers, plus their active states.
+# The seeded states can inherit an in-progress swap, which is not logged until observed.
+# Check that finished states are reused without requiring their order to match an INIT log.
+query III
 SELECT
     (SELECT count(*) FROM duckdb_logs_parsed('AdaptiveFilter')
-     WHERE event = 'INIT' AND file_path LIKE '%af_cross_%.parquet' AND info['source'] = 'INITIAL') BETWEEN 1 AND 2,
+     WHERE event = 'INIT' AND file_path LIKE '%af_parallel_%.parquet' AND info['source'] = 'INITIAL') BETWEEN 1 AND 5,
     (SELECT count(*) FROM duckdb_logs_parsed('AdaptiveFilter')
-     WHERE event = 'INIT' AND file_path LIKE '%af_cross_%.parquet' AND info['source'] = 'SEEDED') >= 1
+     WHERE event = 'INIT' AND file_path LIKE '%af_parallel_%.parquet' AND info['source'] = 'SEEDED') >= 1,
+    (SELECT count(*) FROM duckdb_logs_parsed('AdaptiveFilter')
+     WHERE event = 'INIT' AND file_path LIKE '%af_parallel_%.parquet')
 ----
-true	true
+true	true	8
 
-# A seeded file permutation must be equal to one of the initial sources
+# A seeded permutation may be an unobserved swap, but must retain the complete filter column set.
 query I
-SELECT count(*) = 0 FROM duckdb_logs_parsed('AdaptiveFilter') AS seeded
-WHERE event = 'INIT' AND file_path LIKE '%af_cross_%.parquet' AND info['source'] = 'SEEDED'
-  AND seeded.permutation NOT IN (
-    SELECT permutation FROM duckdb_logs_parsed('AdaptiveFilter')
-    WHERE event = 'INIT' AND file_path LIKE '%af_cross_%.parquet'
-  )
+SELECT bool_and(list_sort(info['columns']::BIGINT[]) = [0, 1, 2])
+FROM duckdb_logs_parsed('AdaptiveFilter')
+WHERE event = 'INIT' AND file_path LIKE '%af_parallel_%.parquet' AND info['source'] = 'SEEDED'
 ----
 true

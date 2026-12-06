@@ -50,7 +50,8 @@ bool PhysicalJoin::HasNullValues(DataChunk &chunk) {
 		if (!entries.CanHaveNull()) {
 			continue;
 		}
-		for (idx_t i = 0; i < chunk.size(); i++) {
+		const auto row_count = chunk.size();
+		for (idx_t i = 0; i < row_count; i++) {
 			if (!entries.IsValid(i)) {
 				return true;
 			}
@@ -100,35 +101,37 @@ void PhysicalJoin::ConstructMarkJoinResult(DataChunk &join_keys, DataChunk &left
 	mark_vector.SetVectorType(VectorType::FLAT_VECTOR);
 	// first we set the NULL values from the join keys
 	// if there is any NULL in the keys, the result is NULL
+	const auto row_count = left.size();
 	auto bool_result = FlatVector::GetDataMutable<bool>(mark_vector);
 	auto &mask = FlatVector::ValidityMutable(mark_vector);
-	mask.SetAllValid(left.size());
+	mask.SetAllValid(row_count);
 	for (idx_t col_idx = 0; !found_unknown && col_idx < join_keys.ColumnCount(); col_idx++) {
 		auto entries = join_keys.data[col_idx].Validity();
 		if (!entries.CanHaveNull()) {
 			continue;
 		}
-		for (idx_t i = 0; i < join_keys.size(); i++) {
+		const auto key_count = join_keys.size();
+		for (idx_t i = 0; i < key_count; i++) {
 			mask.Set(i, entries.IsValid(i));
 		}
 	}
 	// now set the remaining entries to either true or false based on whether a match was found
 	if (found_match) {
-		for (idx_t i = 0; i < left.size(); i++) {
+		for (idx_t i = 0; i < row_count; i++) {
 			bool_result[i] = found_match[i];
 		}
 	} else {
-		memset(bool_result, 0, sizeof(bool) * left.size());
+		memset(bool_result, 0, sizeof(bool) * row_count);
 	}
 	// if the right side contains NULL values, the result of any FALSE becomes NULL
 	if (found_unknown) {
-		for (idx_t i = 0; i < left.size(); i++) {
+		for (idx_t i = 0; i < row_count; i++) {
 			if (!bool_result[i] && found_unknown.get()[i]) {
 				mask.SetInvalid(i);
 			}
 		}
 	} else if (has_null) {
-		for (idx_t i = 0; i < left.size(); i++) {
+		for (idx_t i = 0; i < row_count; i++) {
 			if (!bool_result[i]) {
 				mask.SetInvalid(i);
 			}

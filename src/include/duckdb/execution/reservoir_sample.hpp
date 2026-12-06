@@ -81,10 +81,12 @@ public:
 		//! since all our weights are 1 (uniform sampling), we can just determine the amount of elements to skip
 		sampler.min_weight_threshold = t_w;
 		sampler.min_weighted_entry_index = min_key.second;
-		if (x_w >= 1.0 && std::isfinite(x_w)) {
-			sampler.next_index_to_sample = idx_t(ceil(x_w));
-		} else {
+		//! The number of rows to skip before the next replacement: a zero gap selects the very next row
+		if (!std::isfinite(x_w)) {
+			// a zero draw or a threshold rounded to one gives no usable distance; keep the old one-row gap
 			sampler.next_index_to_sample = 1;
+		} else {
+			sampler.next_index_to_sample = x_w <= 1.0 ? 0 : idx_t(ceil(x_w)) - 1;
 		}
 		sampler.num_entries_to_skip_b4_next_sample = 0;
 	}

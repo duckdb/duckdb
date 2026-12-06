@@ -2,12 +2,7 @@
 #include "dbgen/dbgen_gunk.hpp"
 #include "tpch_constants.hpp"
 
-#define DECLARER /* EXTERN references get defined here */
-
-#include "dbgen/dss.h"
-#include "dbgen/rng64.h"
-#include "dbgen/dsstypes.h"
-
+// Include standard headers before dss.h redefines exit, printf and fprintf.
 #include <algorithm>
 #include <atomic>
 #include <cassert>
@@ -17,6 +12,12 @@
 #include <deque>
 #include <limits>
 #include <mutex>
+
+#define DECLARER /* EXTERN references get defined here */
+
+#include "dbgen/dss.h"
+#include "dbgen/rng64.h"
+#include "dbgen/dsstypes.h"
 
 using duckdb::cxx::Arena;
 using duckdb::cxx::DataChunk;

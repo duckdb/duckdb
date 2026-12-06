@@ -32,18 +32,27 @@ static unique_ptr<FunctionData> StructConcatBind(BindScalarFunctionInput &input)
 	child_list_t<LogicalType> combined_children;
 	identifier_set_t name_set;
 
-	bool has_unnamed = false;
+	bool has_tuple = false;
+	bool has_struct = false;
 
 	for (idx_t arg_idx = 0; arg_idx < arguments.size(); arg_idx++) {
 		const auto &arg = arguments[arg_idx];
 
-		if (!StructType::IsStruct(arg->GetReturnType())) {
+		auto &arg_type = arg->GetReturnType();
+		if (!StructType::IsStruct(arg_type)) {
 			throw InvalidInputException("struct_concat: Argument at position \"%d\" is not a STRUCT", arg_idx + 1);
 		}
 
-		const auto &child_types = StructType::GetChildTypes(arg->GetReturnType());
-		for (const auto &child : child_types) {
-			if (!child.first.empty()) {
+		const auto &child_types = StructType::GetChildTypes(arg_type);
+		if (child_types.empty()) {
+			// an empty STRUCT or TUPLE contributes no fields
+			continue;
+		}
+		if (arg_type.id() == LogicalTypeId::TUPLE) {
+			has_tuple = true;
+		} else {
+			has_struct = true;
+			for (const auto &child : child_types) {
 				auto it = name_set.find(child.first);
 				if (it != name_set.end()) {
 					if (it->GetIdentifierName() == child.first.GetIdentifierName()) {
@@ -55,19 +64,19 @@ static unique_ptr<FunctionData> StructConcatBind(BindScalarFunctionInput &input)
 					    child.first, *it);
 				}
 				name_set.insert(child.first);
-			} else {
-				has_unnamed = true;
 			}
+		}
+		for (const auto &child : child_types) {
 			combined_children.push_back(child);
 		}
 	}
 
-	if (has_unnamed && !name_set.empty()) {
+	if (has_tuple && has_struct) {
 		throw InvalidInputException("struct_concat: Cannot mix named and unnamed STRUCTs");
 	}
 
-	// all-unnamed inputs produce an unnamed TUPLE, otherwise a named STRUCT
-	if (has_unnamed) {
+	// TUPLE inputs produce a TUPLE, otherwise a named STRUCT
+	if (has_tuple) {
 		bound_function.SetReturnType(LogicalType::TUPLE(combined_children));
 	} else {
 		bound_function.SetReturnType(LogicalType::STRUCT(combined_children));

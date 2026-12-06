@@ -51,3 +51,43 @@ query I
 EXECUTE v6([1, 2, 3], 1, True)
 ----
 [2, 3]
+
+# Repeated nested lambdas with changing captures, indices, and regex state.
+statement ok
+PREPARE nested_regex AS
+SELECT invoke(lambda a: list_transform(a, lambda x, i: regexp_replace(x, $2, $3, 'g') || i::VARCHAR), $1)
+
+query I
+EXECUTE nested_regex(['a1b', NULL, 'cd'], '[a-z]', 'Z')
+----
+[Z1Z1, NULL, ZZ3]
+
+query I
+EXECUTE nested_regex(['abcd', 'x9'], '[0-9]', 'N')
+----
+[abcd1, xN2]
+
+query I
+EXECUTE nested_regex(['a1b', NULL, 'cd'], '[a-z]', 'Z')
+----
+[Z1Z1, NULL, ZZ3]
+
+# TRY errors and NULLs in an invoke nested inside a list lambda.
+statement ok
+PREPARE nested_try AS
+SELECT list_transform($1, lambda x: invoke(lambda y: TRY(y::INTEGER), x))
+
+query I
+EXECUTE nested_try(['4', 'bad', NULL])
+----
+[4, NULL, NULL]
+
+query I
+EXECUTE nested_try(['11', '12'])
+----
+[11, 12]
+
+query I
+EXECUTE nested_try(['bad', '4', NULL])
+----
+[NULL, 4, NULL]

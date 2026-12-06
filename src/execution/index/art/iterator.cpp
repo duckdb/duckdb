@@ -1,11 +1,13 @@
 #include "duckdb/execution/index/art/iterator.hpp"
 
 #include "duckdb/common/algorithm.hpp"
+#include "duckdb/common/array.hpp"
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/vector_size.hpp"
 #include "duckdb/execution/index/art/art.hpp"
 #include "duckdb/execution/index/art/const_prefix_handle.hpp"
 #include "duckdb/execution/index/art/node.hpp"
+#include "duckdb/execution/index/art/node256_leaf.hpp"
 #include "duckdb/execution/index/art/node_handle.hpp"
 #include "duckdb/execution/index/art/prefix_handle.hpp"
 
@@ -131,18 +133,19 @@ ARTScanProgress Iterator::Scan(const ARTKey &upper_bound, Output &output, bool e
 				resume_state.nested_started = true;
 			}
 			// Try to output the next inlined leaf.
-			while (last_leaf_ptr.GetNextByte(art, resume_state.nested_byte)) {
+			array<uint8_t, Node256Leaf::CAPACITY> bytes;
+			auto byte_count = last_leaf_ptr.GetBytes(art, array_ptr<uint8_t>(bytes.data(), bytes.size()));
+			for (idx_t i = 0; i < byte_count; i++) {
+				if (bytes[i] < resume_state.nested_byte) {
+					continue;
+				}
+				resume_state.nested_byte = bytes[i];
 				row_id[ROW_ID_SIZE - 1] = resume_state.nested_byte;
 				ARTKey rid_key(&row_id[0], ROW_ID_SIZE);
 				if (!output.TryAdd(rid_key.GetRowId())) {
 					// If we pause here, then scanning will resume at nested_byte in the current leaf.
 					return ARTScanProgress::PAUSED;
 				}
-
-				if (resume_state.nested_byte == NumericLimits<uint8_t>::Maximum()) {
-					break;
-				}
-				resume_state.nested_byte++;
 			}
 			resume_state.nested_started = false;
 			break;

@@ -1,0 +1,34 @@
+# name: test/sql/aggregate/external/parallel_partition_growth.test_slow
+# description: Many parallel aggregate sinks preserve groups in memory and under memory pressure
+# group: [external]
+
+# These memory budgets assume standard-sized vectors.
+require vector_size 2048
+
+statement ok
+SET threads=64;
+
+statement ok
+SET memory_limit='8GB';
+
+statement ok
+CREATE TABLE growth_input AS
+SELECT repeat('x', (i % 13)::INTEGER) || i::VARCHAR AS s
+FROM range(12000000) t(i);
+
+foreach memory_limit 8GB 600MB
+
+statement ok
+SET memory_limit='{memory_limit}';
+
+query II
+SELECT count(*), sum(n)
+FROM (
+    SELECT s, count(*) AS n
+    FROM growth_input
+    GROUP BY s
+) grouped;
+----
+12000000	12000000
+
+endloop

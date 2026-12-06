@@ -11,3 +11,49 @@ statement error
 ATTACH '{TEST_DIR}/duckdb_fuzzer_4671.db' AS corrupt_db (READ_ONLY)
 ----
 corrupt database file - schema entry without create info
+
+# a schema entry that is marked as internal
+unzip data/storage/corrupt/catalog_internal_entry.db.gz {TEST_DIR}/catalog_internal_entry.db
+
+statement error
+ATTACH '{TEST_DIR}/catalog_internal_entry.db' AS corrupt_db (READ_ONLY)
+----
+corrupt database file - schema entry is marked as internal
+
+# a sequence entry whose name does not have a schema
+unzip data/storage/corrupt/catalog_entry_without_schema.db.gz {TEST_DIR}/catalog_entry_without_schema.db
+
+statement error
+ATTACH '{TEST_DIR}/catalog_entry_without_schema.db' AS corrupt_db (READ_ONLY)
+----
+corrupt database file - sequence entry without a schema
+
+# a table entry that depends on an entry of a type that is not stored in a database file
+unzip data/storage/corrupt/catalog_dependency_type.db.gz {TEST_DIR}/catalog_dependency_type.db
+
+statement error
+ATTACH '{TEST_DIR}/catalog_dependency_type.db' AS corrupt_db (READ_ONLY)
+----
+corrupt database file - table entry depends on an entry of type INVALID
+
+# a table entry with a PRIMARY KEY constraint on column 64 of its 5 columns
+unzip data/storage/corrupt/catalog_constraint_column.db.gz {TEST_DIR}/catalog_constraint_column.db
+
+statement error
+ATTACH '{TEST_DIR}/catalog_constraint_column.db' AS corrupt_db (READ_ONLY)
+----
+corrupt database file - table entry with a constraint on column 64, but the table has 5 columns
+
+# an index entry "i0" whose table only has index storage info for "i1"
+unzip data/storage/corrupt/catalog_index_without_storage_info.db.gz {TEST_DIR}/catalog_index_without_storage_info.db
+
+statement error
+ATTACH '{TEST_DIR}/catalog_index_without_storage_info.db' AS corrupt_db (READ_ONLY)
+----
+corrupt database file - index entry "i0" without index storage info
+
+# the instance is still usable
+query I
+SELECT 42
+----
+42

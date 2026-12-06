@@ -16,6 +16,21 @@
 namespace duckdb {
 class Optimizer;
 class LogicalCTERef;
+class LogicalAggregate;
+class FilterTargetCacheState;
+
+//! Scan-target availability for grouping keys in the current logical plan.
+class JoinFilterTargetCache {
+public:
+	JoinFilterTargetCache();
+	~JoinFilterTargetCache();
+
+	bool HasTargets(LogicalAggregate &aggregate);
+	void Invalidate(const LogicalOperator &op);
+
+private:
+	unique_ptr<FilterTargetCacheState> state;
+};
 
 enum class EqualityPropagation { DISABLED, ENABLED };
 
@@ -40,8 +55,8 @@ public:
 	static bool IsFiltering(const unique_ptr<LogicalOperator> &op);
 
 private:
-	void CollectCTEFilters(LogicalOperator &op);
-	void GenerateCTEFilters(LogicalMaterializedCTE &cte);
+	class CTEFilterCollector;
+	void GenerateCTEFilters(LogicalOperator &op);
 	void GenerateJoinFilters(LogicalComparisonJoin &join);
 	static bool CanGenerateJoinFilters(const LogicalComparisonJoin &join);
 	static void GetCTEFilterTargets(LogicalOperator &op, const vector<JoinFilterPushdownColumn> &columns,
@@ -49,6 +64,7 @@ private:
 
 private:
 	Optimizer &optimizer;
+	bool use_scan_statistics = false;
 	reference_map_t<LogicalComparisonJoin, vector<JoinFilterPushdownFilter>> cte_filters;
 };
 } // namespace duckdb

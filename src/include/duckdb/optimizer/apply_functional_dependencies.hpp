@@ -10,7 +10,7 @@
 
 #include "duckdb/planner/logical_operator_visitor.hpp"
 
-#include "duckdb/optimizer/distinctness.hpp"
+#include "duckdb/optimizer/relation_properties.hpp"
 #include "duckdb/planner/column_binding_map.hpp"
 
 namespace duckdb {
@@ -18,16 +18,16 @@ namespace duckdb {
 struct BoundOrderByNode;
 
 //! Simplifies the keys of orderings and of window partitions / orderings using the unique column combinations of
-//! their input. The unique column combinations themselves are inferred by Distinctness.
+//! their input. The unique column combinations themselves are inferred by RelationProperties.
 class ApplyFunctionalDependencies : public LogicalOperatorVisitor {
 public:
-	ApplyFunctionalDependencies() : distinctness(DistinctnessPropagation::UNARY_OPERATORS) {
+	ApplyFunctionalDependencies() : properties(DistinctnessPropagation::UNARY_OPERATORS) {
 	}
 
 	//! The unique column combinations of the output of an operator
 	static vector<column_binding_set_t> GetUniqueColumnCombinations(LogicalOperator &op) {
-		Distinctness distinctness(DistinctnessPropagation::UNARY_OPERATORS);
-		return distinctness.GetUniqueSets(op);
+		RelationProperties properties(DistinctnessPropagation::UNARY_OPERATORS);
+		return properties.GetUniqueSets(op);
 	}
 
 	void VisitOperator(LogicalOperator &op) override;
@@ -43,7 +43,7 @@ private:
 
 	//! The order keys and window partitions that this visitor rewrites are not read by the inference of unique sets,
 	//! and no operator is replaced, so the cached unique sets stay valid during the visit
-	Distinctness distinctness;
+	RelationProperties properties;
 	//! The unique column combinations of the input of the operator that is being simplified
 	vector<column_binding_set_t> result;
 };

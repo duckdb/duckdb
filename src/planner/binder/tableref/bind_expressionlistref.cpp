@@ -33,6 +33,9 @@ static void WarnIfDecimalScaleIsReduced(ClientContext &context, const LogicalTyp
 
 static void VerifyExpressionListRef(const ExpressionListRef &expr) {
 	// the parser guarantees these, but a deserialized ExpressionListRef might not
+	if (expr.alias.empty()) {
+		throw BinderException("VALUES list without an alias");
+	}
 	if (expr.values.empty()) {
 		return;
 	}

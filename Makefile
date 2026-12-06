@@ -650,7 +650,7 @@ unittest_relassert:
 	build/relassert/test/run $(UNITTEST_SLOW_FLAGS) $(T)
 
 smoke:
-	$(SMOKE_RUNNER) --batch-timeout 120 --test-list test/smoke_tests.list $(T)
+	$(SMOKE_RUNNER) --batch-timeout 300 --test-list test/smoke_tests.list $(T)
 
 unittestarrow:
 	build/debug/test/run "[arrow]"

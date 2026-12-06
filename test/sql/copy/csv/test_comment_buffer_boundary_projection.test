@@ -1,0 +1,39 @@
+# name: test/sql/copy/csv/test_comment_buffer_boundary_projection.test
+# description: A comment that crosses a buffer boundary is not counted as a column when not all columns are read
+# group: [csv]
+
+# a comment line, a row with a comment behind its values and a row without a comment
+statement ok
+COPY (SELECT * FROM (VALUES ('# a full line comment'), ('1;3#5;7'), ('6;7')) t(line))
+TO '{TEMP_DIR}/comment_buffer_boundary.csv' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '|')
+
+# the buffer boundary falls inside the comment of the second row for the buffer sizes 26 to 29
+foreach buffer_size 23 24 25 26 27 28 29 30 31 32
+
+query III
+SELECT count(*), sum(a), sum(b) FROM read_csv('{TEMP_DIR}/comment_buffer_boundary.csv', auto_detect=false, delim=';', quote='', escape='', new_line='\n', comment='#', header=false, columns={'a': 'BIGINT', 'b': 'BIGINT'}, max_line_size=23, buffer_size={buffer_size}, parallel=false)
+----
+2	7	10
+
+query I
+SELECT count(*) FROM read_csv('{TEMP_DIR}/comment_buffer_boundary.csv', auto_detect=false, delim=';', quote='', escape='', new_line='\n', comment='#', header=false, columns={'a': 'BIGINT', 'b': 'BIGINT'}, max_line_size=23, buffer_size={buffer_size}, parallel=false)
+----
+2
+
+query I
+SELECT sum(a) FROM read_csv('{TEMP_DIR}/comment_buffer_boundary.csv', auto_detect=false, delim=';', quote='', escape='', new_line='\n', comment='#', header=false, columns={'a': 'BIGINT', 'b': 'BIGINT'}, max_line_size=23, buffer_size={buffer_size}, parallel=false)
+----
+7
+
+query I
+SELECT sum(b) FROM read_csv('{TEMP_DIR}/comment_buffer_boundary.csv', auto_detect=false, delim=';', quote='', escape='', new_line='\n', comment='#', header=false, columns={'a': 'BIGINT', 'b': 'BIGINT'}, max_line_size=23, buffer_size={buffer_size}, parallel=false)
+----
+10
+
+# the row is not dropped as an error either
+query I
+SELECT count(*) FROM read_csv('{TEMP_DIR}/comment_buffer_boundary.csv', auto_detect=false, delim=';', quote='', escape='', new_line='\n', comment='#', header=false, columns={'a': 'BIGINT', 'b': 'BIGINT'}, max_line_size=23, buffer_size={buffer_size}, parallel=false, ignore_errors=true)
+----
+2
+
+endloop

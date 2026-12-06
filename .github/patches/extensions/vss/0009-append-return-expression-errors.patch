@@ -1,0 +1,64 @@
+diff --git a/src/hnsw/hnsw_index.cpp b/src/hnsw/hnsw_index.cpp
+index 6e779ae..fb10f0a 100644
+--- a/src/hnsw/hnsw_index.cpp
++++ b/src/hnsw/hnsw_index.cpp
+@@ -574,7 +574,12 @@ ErrorData HNSWIndex::Append(IndexLock &lock, DataChunk &appended_data, Vector &r
+ 	expression_result.Initialize(Allocator::DefaultAllocator(), logical_types);
+ 
+ 	// first resolve the expressions for the index
+-	ExecuteExpressions(appended_data, expression_result);
++	try {
++		ExecuteExpressions(appended_data, expression_result);
++	} catch (std::exception &ex) {
++		// nothing was inserted yet: return the error instead of throwing
++		return ErrorData(ex);
++	}
+ 
+ 	// now insert into the index
+ 	Construct(expression_result, row_identifiers, unum::usearch::index_dense_t::any_thread());
+diff --git a/test/sql/hnsw/hnsw_append_expression_error.test b/test/sql/hnsw/hnsw_append_expression_error.test
+new file mode 100644
+index 0000000..42c3bce
+--- /dev/null
++++ b/test/sql/hnsw/hnsw_append_expression_error.test
+@@ -0,0 +1,40 @@
++# name: test/sql/hnsw/hnsw_append_expression_error.test
++# description: An index expression that fails at commit fails the commit without invalidating the database
++# group: [hnsw]
++
++require vss
++
++require noforcestorage
++
++statement ok
++CREATE TABLE t1 (id INTEGER, vec FLOAT[3], s VARCHAR);
++
++statement ok
++INSERT INTO t1 VALUES (1, [1, 1, 1], '[1, 1, 1]');
++
++statement ok
++CREATE INDEX vec_idx ON t1 USING HNSW (vec);
++
++statement ok
++CREATE INDEX expr_idx ON t1 USING HNSW ((s::FLOAT[3]));
++
++# The last row fails expr_idx at commit, after the earlier chunks went into both indexes.
++statement error
++INSERT INTO t1 SELECT i, [i, i, i], CASE WHEN i = 3000 THEN 'not a vector' ELSE [i, i, i]::VARCHAR END FROM range(2, 3001) r(i);
++----
++<REGEX>:.*can't be cast.*
++
++query II
++SELECT index_name, count FROM pragma_hnsw_index_info() ORDER BY index_name;
++----
++expr_idx	1
++vec_idx	1
++
++statement ok
++INSERT INTO t1 SELECT i, [i, i, i], [i, i, i]::VARCHAR FROM range(2, 3000) r(i);
++
++query II
++SELECT index_name, count FROM pragma_hnsw_index_info() ORDER BY index_name;
++----
++expr_idx	2999
++vec_idx	2999

@@ -68,6 +68,97 @@ FROM threek POSITIONAL JOIN three
 ----
 3002	3
 
+# The presence marker for a qualified COUNT keeps paired table functions on the scan path.
+query TT
+EXPLAIN (FORMAT JSON)
+SELECT COUNT(b.*) FROM range(5) a(i) POSITIONAL JOIN range(3) b(j);
+----
+physical_plan	<REGEX>:.*"name":\s*"POSITIONAL_SCAN".*
+
+# A computed column is evaluated on real rows before padding.
+query IIIII
+SELECT count(a.*), count(b.*), sum(b.x), count(b.x), count(*)
+FROM range(4101) a(i)
+POSITIONAL JOIN (SELECT coalesce(j, 9000) + 2 AS x FROM range(2051) s(j)) b;
+----
+4101	2051	2106377	2051	4101
+
+query TT
+EXPLAIN (FORMAT JSON)
+SELECT count(b.*), sum(b.x)
+FROM range(4101) a(i)
+POSITIONAL JOIN (SELECT coalesce(j, 9000) + 2 AS x FROM range(2051) s(j)) b;
+----
+physical_plan	<REGEX>:.*"name":\s*"POSITIONAL_SCAN".*
+
+# A projection over a nested scan sees the inner padding but runs before the outer padding.
+query IIII
+SELECT count(a.*), count(b.*), sum(b.x), count(*)
+FROM range(6127) a(i) POSITIONAL JOIN (
+    SELECT coalesce(j, 9000) + 2 AS x
+    FROM range(3) p(j) POSITIONAL JOIN range(4103) q(k)
+) b;
+----
+6127	4103	36908209	6127
+
+query TT
+EXPLAIN (FORMAT JSON)
+SELECT count(b.*), sum(b.x)
+FROM range(6127) a(i) POSITIONAL JOIN (
+    SELECT coalesce(j, 9000) + 2 AS x
+    FROM range(3) p(j) POSITIONAL JOIN range(4103) q(k)
+) b;
+----
+physical_plan	<REGEX>:.*"name":\s*"POSITIONAL_SCAN".*"name":\s*"POSITIONAL_SCAN".*
+
+# Ordered projections keep their original evaluation order.
+statement ok
+CREATE SEQUENCE positional_seq;
+
+query II
+SELECT l.x, r.y
+FROM (SELECT nextval('positional_seq') x FROM range(3)) l
+POSITIONAL JOIN (SELECT nextval('positional_seq') y FROM range(2)) r;
+----
+3	1
+4	2
+5	NULL
+
+query TT
+EXPLAIN (FORMAT JSON)
+SELECT l.x, r.y
+FROM (SELECT nextval('positional_seq') x FROM range(3)) l
+POSITIONAL JOIN (SELECT nextval('positional_seq') y FROM range(2)) r;
+----
+physical_plan	<REGEX>:.*"name":\s*"POSITIONAL_JOIN".*
+
+# The visible rowid shadows the virtual rowid. Row 2050 is real and all-NULL, while row 2051 is padded.
+statement ok
+CREATE TABLE nullable_positional AS
+SELECT NULL::BIGINT AS rowid, CASE WHEN i % 2 = 1 THEN i END AS j
+FROM range(2051) t(i);
+
+query IIIII
+SELECT COUNT(b.*), COUNT(b.j), COUNT(b.*) FILTER (WHERE a.i = 2050),
+       COUNT(b.*) FILTER (WHERE a.i = 2051), COUNT(*)
+FROM range(4101) a(i) POSITIONAL JOIN nullable_positional b;
+----
+2051	1025	1	0	4101
+
+# Flattened positional scans retain the original input counts and column offsets.
+query IIIII
+SELECT COUNT(a.*), COUNT(b.*), COUNT(c.*), SUM(c.k), COUNT(*)
+FROM (range(3) a(i) POSITIONAL JOIN range(4103) b(j))
+POSITIONAL JOIN range(2051) c(k);
+----
+3	4103	2051	2102275	4103
+
+query III
+SELECT COUNT(a.*), COUNT(b.*), COUNT(*)
+FROM range(0) a(i) POSITIONAL JOIN range(3) b(j);
+----
+0	3	3
+
 #
 # Positional Join
 #

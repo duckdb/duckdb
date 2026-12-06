@@ -3,6 +3,7 @@
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
 #include "duckdb/common/limits.hpp"
+#include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
 #include "duckdb/planner/binder.hpp"
@@ -342,22 +343,32 @@ static auto CV2ScalarBind(BindScalarFunctionInput &input) -> unique_ptr<Function
 	return result;
 }
 
-static auto CV2ScalarInit(ExpressionState &state, const BoundFunctionExpression &expr,
-                          optional_ptr<const FunctionData> bind_data) -> unique_ptr<FunctionLocalState> {
-	const auto &info = expr.Function().GetExtraFunctionInfo().Cast<CV2ScalarFunctionInfo>();
+static auto CV2BindDataPointer(optional_ptr<const FunctionData> bind_data) -> void * {
+	if (!bind_data) {
+		return nullptr;
+	}
+	auto &handle = bind_data->Cast<CV2FunctionData>().handle;
+	return handle ? handle->GetData() : nullptr;
+}
 
-	auto user_bind_data = bind_data ? bind_data->Cast<CV2FunctionData>().handle : nullptr;
+unique_ptr<FunctionLocalState> CV2ScalarInitState(const BoundScalarFunction &function,
+                                                  optional_ptr<const FunctionData> bind_data,
+                                                  optional_ptr<ClientContext> context) {
+	const auto &info = function.GetExtraFunctionInfo().Cast<CV2ScalarFunctionInfo>();
+	if (!info.init_cb) {
+		return nullptr;
+	}
 
 	CV2InitInfo args = {};
 	args.in_user_data = info.user_data ? info.user_data->GetData() : nullptr;
-	args.in_bind_data = user_bind_data ? user_bind_data->GetData() : nullptr;
+	args.in_bind_data = CV2BindDataPointer(bind_data);
 
 	CV2ErrorInfo err = {};
 	auto err_ptr = Convert(&err);
 	// an index maintains its keys without a client context
 	optional<CV2CallbackContext> callback_context;
-	if (state.HasClientContext()) {
-		callback_context.emplace(state.GetClientContext());
+	if (context) {
+		callback_context.emplace(*context);
 	}
 	info.init_cb(Convert(&args), callback_context ? Convert(&*callback_context) : nullptr, &err_ptr);
 
@@ -369,49 +380,51 @@ static auto CV2ScalarInit(ExpressionState &state, const BoundFunctionExpression 
 	}
 
 	// Throw after setting the state, so that it is destroyed even if we error.
-
 	if (err.HasError()) {
 		err.ThrowAsException();
 	}
-
 	return result;
+}
+
+void CV2ScalarInvoke(const BoundScalarFunction &function, optional_ptr<const FunctionData> bind_data,
+                     optional_ptr<FunctionLocalState> local_state, optional_ptr<ClientContext> context,
+                     DataChunk &input, Vector &result, CV2ErrorInfo &err) {
+	const auto &info = function.GetExtraFunctionInfo().Cast<CV2ScalarFunctionInfo>();
+
+	CV2ExecInfo args;
+	args.in_user_data = info.user_data ? info.user_data->GetData() : nullptr;
+	args.in_bind_data = CV2BindDataPointer(bind_data);
+	if (local_state) {
+		args.in_init_data = local_state->Cast<CV2FunctionLocalState>().handle.GetData();
+	}
+	args.input = &input;
+	args.function = &function;
+	args.result = &result;
+
+	auto err_ptr = Convert(&err);
+	// an index maintains its keys without a client context
+	optional<CV2CallbackContext> callback_context;
+	if (context) {
+		callback_context.emplace(*context);
+	}
+	info.exec_cb(Convert(&args), callback_context ? Convert(&*callback_context) : nullptr, &err_ptr);
+}
+
+static auto CV2ScalarInit(ExpressionState &state, const BoundFunctionExpression &expr,
+                          optional_ptr<const FunctionData> bind_data) -> unique_ptr<FunctionLocalState> {
+	return CV2ScalarInitState(expr.Function(), bind_data,
+	                          state.HasClientContext() ? &state.GetClientContext() : nullptr);
 }
 
 static auto CV2ScalarExec(DataChunk &input, ExpressionState &state, Vector &result) -> void {
 	auto &expr = state.expr.Cast<BoundFunctionExpression>();
-	const auto &info = expr.Function().GetExtraFunctionInfo().Cast<CV2ScalarFunctionInfo>();
-
-	CV2ExecInfo args;
-	args.in_user_data = info.user_data ? info.user_data->GetData() : nullptr;
-	args.input = &input;
-	args.function = &expr.Function();
-	args.result = &result;
-
-	// Setup bind data (if provided)
-	if (auto bind_ptr = expr.BindInfo().get()) {
-		const auto &bind_data = bind_ptr->Cast<CV2FunctionData>();
-		args.in_bind_data = bind_data.handle ? bind_data.handle->GetData() : nullptr;
-	}
-
-	// Setup local state (if provided)
-	if (auto state_ptr = ExecuteFunctionState::GetFunctionState(state)) {
-		const auto &state_data = state_ptr->Cast<CV2FunctionLocalState>();
-		args.in_init_data = state_data.handle.GetData();
-	}
-
 	CV2ErrorInfo err = {};
-	auto err_ptr = Convert(&err);
-
-	// an index maintains its keys without a client context
-	optional<CV2CallbackContext> callback_context;
-	if (state.HasClientContext()) {
-		callback_context.emplace(state.GetClientContext());
-	}
-	info.exec_cb(Convert(&args), callback_context ? Convert(&*callback_context) : nullptr, &err_ptr);
-
+	CV2ScalarInvoke(expr.Function(), expr.BindInfo().get(), ExecuteFunctionState::GetFunctionState(state),
+	                state.HasClientContext() ? &state.GetClientContext() : nullptr, input, result, err);
 	if (err.HasError()) {
 		err.ThrowAsException();
 	}
+	FlatVector::DropAllValidMasks(result);
 }
 
 static auto CV2ScalarStats(ClientContext &context, FunctionStatisticsInput &input) -> unique_ptr<BaseStatistics> {
@@ -450,8 +463,42 @@ public:
 		properties.SetFallible();
 	}
 
-	//! Validates the configuration and builds the scalar function to register on `target`.
+	//! Validates the configuration and builds the scalar function to register on `target`. The function takes over
+	//! the callbacks and user data.
 	ScalarFunction Build(DatabaseInstance &target) {
+		Validate(target);
+		return Assemble(std::move(info));
+	}
+
+	//! Builds the function a cast is registered from: one concrete parameter, converting to the concrete return type.
+	//! The handle keeps its configuration: the function gets a copy, sharing the user data.
+	ScalarFunction BuildForCast(DatabaseInstance &target) {
+		ValidateForCast(target);
+		return Assemble(info);
+	}
+
+	//! Throws unless the function can be registered as a cast on `target`
+	void ValidateForCast(DatabaseInstance &target) {
+		if (signature.GetParameterCount() != 1 || signature.IsVariadic() ||
+		    !signature.GetParameter(0).AcceptsPosition()) {
+			throw InvalidInputException("A cast function must take exactly one standard parameter: the value to cast.");
+		}
+		if (!signature.GetParameter(0).GetType().IsComplete()) {
+			throw InvalidInputException("The parameter of a cast function must be a fully defined concrete type");
+		}
+		if (info.resolve_types_cb) {
+			throw InvalidInputException("A cast function cannot have a resolve types callback: its types are fixed.");
+		}
+		// a cast converts its input as it is: there is no call whose arguments a collation could be pushed into
+		if (properties.GetCollationHandling() != FunctionCollationHandling::PROPAGATE_COLLATIONS) {
+			throw InvalidInputException("A cast function cannot declare a collation handling other than the default.");
+		}
+		Validate(target);
+	}
+
+private:
+	//! Throws unless the configuration can be registered on `target`
+	void Validate(DatabaseInstance &target) {
 		CheckRegistrationTarget(db, target, "scalar function");
 		if (name.empty()) {
 			throw InvalidInputException("Function name cannot be empty.");
@@ -484,7 +531,11 @@ public:
 			                            "parameters",
 			                            arg_properties.size() - 1, signature.GetParameterCount());
 		}
+	}
 
+	//! The scalar function made of the validated configuration and `function_info`
+	ScalarFunction Assemble(CV2ScalarFunctionInfo function_info) {
+		const auto &return_type = signature.GetReturnType();
 		ScalarFunction function(name, {}, return_type, CV2ScalarExec);
 		function.SetProperties(properties);
 		function.GetSignature() = signature;
@@ -492,20 +543,20 @@ public:
 			function.SetArgProperties(arg_properties);
 		}
 
-		if (info.resolve_types_cb) {
+		if (function_info.resolve_types_cb) {
 			function.SetResolveTypesCallback(CV2ScalarResolveTypes);
 		}
-		if (info.bind_cb) {
+		if (function_info.bind_cb) {
 			function.SetBindCallback(CV2ScalarBind);
 		}
-		if (info.init_cb) {
+		if (function_info.init_cb) {
 			function.SetInitStateCallback(CV2ScalarInit);
 		}
-		if (info.stats_cb) {
+		if (function_info.stats_cb) {
 			function.SetStatisticsCallback(CV2ScalarStats);
 		}
-		info.schema = schema;
-		function.SetExtraFunctionInfo<CV2ScalarFunctionInfo>(std::move(info));
+		function_info.schema = schema;
+		function.SetExtraFunctionInfo<CV2ScalarFunctionInfo>(std::move(function_info));
 
 		return function;
 	}
@@ -547,6 +598,10 @@ static auto Convert(duckdb_v2_scalar_function_handle func) -> CV2ScalarFunction 
 }
 static auto Convert(CV2ScalarFunction *func) -> duckdb_v2_scalar_function_handle {
 	return reinterpret_cast<duckdb_v2_scalar_function_handle>(func);
+}
+
+ScalarFunction BuildScalarFunctionForCast(duckdb_v2_scalar_function_handle function, DatabaseInstance &target) {
+	return Convert(function)->BuildForCast(target);
 }
 
 } // namespace duckdb::capiv2

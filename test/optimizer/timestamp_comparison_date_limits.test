@@ -1,0 +1,71 @@
+# name: test/optimizer/timestamp_comparison_date_limits.test
+# description: CAST(ts AS DATE) = DATE at and beyond the limits of the TIMESTAMP range
+# group: [optimizer]
+
+statement ok
+CREATE TABLE events(id INTEGER, ts TIMESTAMP);
+
+statement ok
+INSERT INTO events VALUES
+	(1, TIMESTAMP '2024-06-15 10:30:15.5'),
+	(2, NULL),
+	(3, TIMESTAMP '294247-01-10 04:00:54.775806'),
+	(4, TIMESTAMP '294247-01-10 00:00:00'),
+	(5, TIMESTAMP '290309-12-22 (BC) 00:00:00'),
+	(6, 'infinity'),
+	(7, '-infinity');
+
+# the last day of the TIMESTAMP range: midnight of the next day is not a TIMESTAMP
+query I
+SELECT id FROM events WHERE ts::DATE = DATE '294247-01-10' ORDER BY id;
+----
+3
+4
+
+query I
+SELECT id FROM events WHERE DATE '294247-01-10' = ts::DATE ORDER BY id;
+----
+3
+4
+
+# dates outside of the TIMESTAMP range match no row
+query I
+SELECT id FROM events WHERE ts::DATE = DATE '294247-01-11' ORDER BY id;
+----
+
+query I
+SELECT id FROM events WHERE ts::DATE = DATE '5881580-07-10' ORDER BY id;
+----
+
+query I
+SELECT id FROM events WHERE ts::DATE = DATE '290309-12-21 (BC)' ORDER BY id;
+----
+
+query I
+SELECT id FROM events WHERE ts::DATE = DATE '5877642-06-25 (BC)' ORDER BY id;
+----
+
+# dates inside the range, the first day of the range and the infinities
+query I
+SELECT id FROM events WHERE ts::DATE = DATE '294247-01-09' ORDER BY id;
+----
+
+query I
+SELECT id FROM events WHERE ts::DATE = DATE '290309-12-22 (BC)' ORDER BY id;
+----
+5
+
+query I
+SELECT id FROM events WHERE ts::DATE = DATE 'infinity' ORDER BY id;
+----
+6
+
+query I
+SELECT id FROM events WHERE ts::DATE = DATE '-infinity' ORDER BY id;
+----
+7
+
+query I
+SELECT id FROM events WHERE ts::DATE = DATE '2024-06-15' ORDER BY id;
+----
+1

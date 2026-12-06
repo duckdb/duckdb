@@ -107,6 +107,26 @@ public:
 		}
 		return true;
 	}
+	//! Drops a mask that marks its whole capacity valid, so that readers take their no-NULL paths
+	inline void ResetIfAllValid() {
+		if (!validity_mask) {
+			return;
+		}
+		const auto full_entries = capacity / BITS_PER_VALUE;
+		for (idx_t entry_idx = 0; entry_idx < full_entries; entry_idx++) {
+			if (!AllValid(validity_mask[entry_idx])) {
+				return;
+			}
+		}
+		const auto ragged = capacity % BITS_PER_VALUE;
+		if (ragged != 0) {
+			const auto ragged_mask = EntryWithValidBits(ragged);
+			if ((validity_mask[full_entries] & ragged_mask) != ragged_mask) {
+				return;
+			}
+		}
+		Reset(capacity);
+	}
 
 	idx_t CountValid(const idx_t count) const {
 		if (CannotHaveNull() || count == 0) {

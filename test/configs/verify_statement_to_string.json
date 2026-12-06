@@ -42,6 +42,12 @@
       "paths": [
         "test/sql/error/error_location_copied_query.test"
       ]
+    },
+    {
+      "reason": "Error carets point into the printed statement, which parenthesizes prefix operators",
+      "paths": [
+        "test/sql/error/error_location_prefix_operator.test"
+      ]
     }
   ]
 }

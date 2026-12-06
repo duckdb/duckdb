@@ -60,10 +60,10 @@ SET disabled_optimizers = 'projection_placement';
 
 query II
 EXPLAIN SELECT s
-FROM (SELECT i, substring(v, 1, 20) AS s FROM placement_dimension) d
-JOIN placement_fact USING (i);
+FROM (SELECT i, repeat(v, 10) AS s FROM placement_dimension) d
+JOIN placement_selective USING (i);
 ----
-logical_opt	<!REGEX>:.*JOIN.*PROJECTION.*Expressions:([^\n]*\n){0,8}[^\n]*[ ,]s[ ,│].*
+logical_opt	<REGEX>:.*JOIN.*PROJECTION.*Expressions:([^\n]*\n){0,8}[^\n]*[ ,]s[ ,│].*
 
 statement ok
 SET disabled_optimizers = '';
@@ -167,8 +167,8 @@ logical_opt	<REGEX>:.*JOIN.*PROJECTION.*Expressions:([^\n]*\n){0,8}[^\n]*[ ,]n[ 
 
 # The input payload is not credited as a saving when it is selected independently
 query II
-EXPLAIN SELECT d.v, n
-FROM (SELECT i, v, length(v) AS n FROM placement_wide) d
+EXPLAIN SELECT d.v, length(d.v) AS n
+FROM placement_wide d
 JOIN placement_dimension USING (i);
 ----
 logical_opt	<!REGEX>:.*JOIN.*PROJECTION.*Expressions:([^\n]*\n){0,8}[^\n]*[ ,]n[ ,│].*
@@ -215,8 +215,8 @@ logical_opt	<REGEX>:.*JOIN.*PROJECTION.*Expressions:([^\n]*\n){0,8}[^\n]*[ ,]s[ 
 
 # Unknown variable-width results stay above the join
 query II
-EXPLAIN SELECT s
-FROM (SELECT i, lower(v) AS s FROM placement_dimension) d
+EXPLAIN SELECT lower(d.v) AS s
+FROM placement_dimension d
 JOIN placement_fact USING (i);
 ----
 logical_opt	<!REGEX>:.*JOIN.*PROJECTION.*Expressions:([^\n]*\n){0,8}[^\n]*[ ,]s[ ,│].*

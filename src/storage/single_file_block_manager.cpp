@@ -970,7 +970,16 @@ void SingleFileBlockManager::MarkBlockAsCommitted(block_id_t block_id, transacti
 
 void SingleFileBlockManager::MarkBlockAsUsed(block_id_t block_id) {
 	lock_guard<mutex> lock(single_file_block_lock);
-	D_ASSERT(block_id >= 0);
+	if (block_id < 0 || max_block <= block_id) {
+		// the block id is read from the WAL - the block was written before the WAL entry, so the file must hold it
+		auto file_size = handle->GetBlockStorageSize();
+		auto file_block_count = file_size < BLOCK_START ? 0 : (file_size - BLOCK_START) / GetBlockAllocSize();
+		if (block_id < 0 || NumericCast<idx_t>(block_id) >= file_block_count) {
+			throw DataCorruptionException(
+			    "Corrupt WAL file: block id %lld of a row group is outside of the %llu blocks of the database file",
+			    block_id, file_block_count);
+		}
+	}
 	if (max_block <= block_id) {
 		// the block is past the current max_block
 		// in this case we need to increment  "max_block" to "block_id"

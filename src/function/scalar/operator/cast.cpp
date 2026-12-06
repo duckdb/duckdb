@@ -41,6 +41,9 @@ static bool BoundCastCanThrow(const BoundCastInfo &bound_cast, const LogicalType
 		// No cast exists between these types - it throws for every non-NULL value, unless this is a try_cast
 		return !try_cast;
 	}
+	if (bound_cast.IsFallible()) {
+		return true;
+	}
 	return BoundCastExpression::CastCanThrow(source_type, target_type, try_cast);
 }
 

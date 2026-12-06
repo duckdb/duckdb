@@ -99,13 +99,34 @@ private:
 		return result;
 	}
 
+	static HTTPRequestErrorType ClassifyRequestError(duckdb_httplib::Error error) {
+		switch (error) {
+		case duckdb_httplib::Error::Success:
+			return HTTPRequestErrorType::NONE;
+		case duckdb_httplib::Error::ConnectionTimeout:
+		case duckdb_httplib::Error::Timeout:
+			return HTTPRequestErrorType::TIMEOUT;
+		case duckdb_httplib::Error::Connection:
+		case duckdb_httplib::Error::ProxyConnection:
+			return HTTPRequestErrorType::CONNECT;
+		case duckdb_httplib::Error::SSLConnection:
+		case duckdb_httplib::Error::SSLServerVerification:
+		case duckdb_httplib::Error::SSLServerHostnameVerification:
+			return HTTPRequestErrorType::TLS;
+		case duckdb_httplib::Error::ConnectionClosed:
+			return HTTPRequestErrorType::TRANSPORT;
+		default:
+			return HTTPRequestErrorType::UNKNOWN;
+		}
+	}
+
 	unique_ptr<HTTPResponse> TransformResult(const duckdb_httplib::Result &res) {
 		if (res.error() == duckdb_httplib::Error::Success) {
 			auto &response = res.value();
 			return TransformResponse(response);
 		} else {
 			auto result = make_uniq<HTTPResponse>(HTTPStatusCode::INVALID);
-			result->request_error = to_string(res.error());
+			result->request_error = {ClassifyRequestError(res.error()), to_string(res.error())};
 			return result;
 		}
 	}

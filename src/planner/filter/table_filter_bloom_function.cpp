@@ -163,16 +163,15 @@ void BloomFilter::Seal(ClientContext &context) {
 	useful = std::pow(density, static_cast<double>(N_BITS)) < static_cast<double>(selectivity_threshold);
 }
 
-HugeAllocation BloomFilter::CopyBuffer(ClientContext &context) const {
+void BloomFilter::CopyBuffer(ClientContext &context, HugeAllocation &buffer) const {
 	D_ASSERT(initialized && sealed && !published);
 	const auto size = GetBitmapSize();
-	auto result = BufferAllocator::Get(context).AllocateHuge(size);
+	D_ASSERT(buffer.IsSet() && buffer.GetSize() == size);
 	constexpr idx_t COPY_CHUNK_SIZE = idx_t(4) * 1024 * 1024;
 	for (idx_t offset = 0; offset < size; offset += COPY_CHUNK_SIZE) {
 		context.InterruptCheck();
-		memcpy(result.get() + offset, data_ptr_cast(bf) + offset, MinValue(COPY_CHUNK_SIZE, size - offset));
+		memcpy(buffer.get() + offset, data_ptr_cast(bf) + offset, MinValue(COPY_CHUNK_SIZE, size - offset));
 	}
-	return result;
 }
 
 void BloomFilter::ReplaceBuffer(HugeAllocation buffer) {

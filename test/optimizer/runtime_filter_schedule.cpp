@@ -1,3 +1,4 @@
+#include "duckdb/execution/executor.hpp"
 #include "catch.hpp"
 #include "duckdb.hpp"
 #include "duckdb/execution/operator/aggregate/physical_ungrouped_aggregate.hpp"

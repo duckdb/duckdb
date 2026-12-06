@@ -26,6 +26,8 @@
 
 namespace duckdb {
 
+enum class LambdaSyntaxType : uint8_t;
+
 class Binder;
 class ClientContext;
 class ColumnQualifier;
@@ -36,11 +38,11 @@ class AggregateFunctionCatalogEntry;
 class WindowFunctionCatalogEntry;
 class ScalarMacroCatalogEntry;
 class MacroFunction;
-class ScalarMacroFunction;
 class CatalogEntry;
 class SimpleFunction;
 class HavingBinder;
 class ColumnAliasBinder;
+struct QualifiedName;
 class LogicalOperator;
 class LogicalProjection;
 class LogicalAggregate;
@@ -167,6 +169,10 @@ public:
 	virtual bool MatchesGroupWithoutSubquery(ParsedExpression &expr);
 	//! Whether this scope groups by an expression other than a plain column reference
 	virtual bool HasCompoundGroups();
+	//! Resolve a simple CASE predicate supplied by a repeatable grouping key in this scope.
+	virtual unique_ptr<Expression> TryBindCasePredicate(ParsedExpression &predicate, idx_t depth) {
+		return nullptr;
+	}
 
 	//! Whether the name matches a select-list alias of this scope. Such a scope owns the name even
 	//! though qualification cannot resolve it, and it is the one that reports any error.
@@ -291,7 +297,7 @@ protected:
 	                          optional_ptr<bind_lambda_function_t> bind_lambda_function,
 	                          optional_ptr<BindLambdaContext> bind_lambda_context);
 	BindResult BindExpression(OperatorExpression &expr, idx_t depth);
-	BindResult BindOperatorAsFunction(OperatorExpression &op, const Identifier &function_name,
+	BindResult BindOperatorAsFunction(OperatorExpression &op, const QualifiedName &function_name,
 	                                  vector<unique_ptr<Expression>> children);
 	BindResult BindExpression(ParameterExpression &expr, idx_t depth);
 	BindResult BindExpression(SubqueryExpression &expr, idx_t depth);
@@ -344,8 +350,7 @@ protected:
 	virtual BindResult BindUnnest(FunctionExpression &expr, idx_t depth, bool root_expression);
 	virtual BindResult BindMacro(FunctionExpression &expr, ScalarMacroCatalogEntry &macro, idx_t depth,
 	                             unique_ptr<ParsedExpression> &expr_ptr);
-	void FindAggregateExprs(unique_ptr<ParsedExpression> &expr, vector<reference<unique_ptr<ParsedExpression>>> &exprs);
-	void UnfoldWindowMacroExpression(unique_ptr<ParsedExpression> &expr, ScalarMacroFunction &macro_def);
+	void FindAggregateExprs(ParsedExpression &expr, vector<reference<FunctionExpression>> &exprs);
 	MacroFunction &UnfoldMacroExpression(FunctionExpression &function, ScalarMacroCatalogEntry &macro_func,
 	                                     unique_ptr<ParsedExpression> &expr, idx_t depth);
 

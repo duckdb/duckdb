@@ -8,14 +8,18 @@
 
 #pragma once
 
-#include "duckdb/execution/executor.hpp"
+#include "duckdb/common/atomic.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/profiler.hpp"
 #include "duckdb/common/progress_bar/progress_bar_display.hpp"
+#include "duckdb/common/unique_ptr.hpp"
+
+#include <functional>
 
 namespace duckdb {
 
 struct ClientConfig;
+class Executor;
 typedef std::function<unique_ptr<ProgressBarDisplay>()> progress_bar_display_create_func_t;
 
 struct QueryProgress {

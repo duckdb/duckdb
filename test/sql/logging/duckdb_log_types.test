@@ -1,0 +1,56 @@
+# name: test/sql/logging/duckdb_log_types.test
+# description: duckdb_log_types() lists the registered log types and the extension that registered each one
+# group: [logging]
+
+# a few of the default log types, none registered by an extension
+query IIII
+SELECT name, level, is_structured, extension_name
+FROM duckdb_log_types()
+WHERE name IN ('FileSystem', 'HTTP', 'QueryLog')
+ORDER BY name
+----
+FileSystem	TRACE	true	NULL
+HTTP	DEBUG	true	NULL
+QueryLog	INFO	false	NULL
+
+# the default log type has the empty name
+query IIII
+SELECT name, level, is_structured, extension_name FROM duckdb_log_types() WHERE name = ''
+----
+(empty)	INFO	false	NULL
+
+# every listed log type is accepted by enable_logging
+statement ok
+CALL enable_logging('QueryLog');
+
+statement ok
+CALL disable_logging();
+
+# the LOAD below is by path, which a forced database reload does not replay
+require skip_reload
+
+require allow_unsigned_extensions
+
+require notmingw
+
+statement ok
+LOAD '{BUILD_DIRECTORY}/test/extension/loadable_extension_demo.duckdb_extension';
+
+# a log type registered through the extension's loader carries that extension as extension_name
+query IIII
+SELECT name, level, is_structured, extension_name FROM duckdb_log_types() WHERE name = 'DemoLog'
+----
+DemoLog	DEBUG	false	loadable_extension_demo
+
+statement ok
+CALL enable_logging('DemoLog');
+
+statement ok
+CALL disable_logging();
+
+# the attributed type is usable, case-insensitively like the built-in types
+statement ok
+CALL enable_logging('demolog');
+
+statement ok
+CALL disable_logging();

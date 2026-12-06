@@ -7,7 +7,9 @@ namespace duckdb {
 
 IndexTypeSet::IndexTypeSet() {
 	// Register the ART index type by default
-	RegisterIndexType(ART::GetARTIndexType());
+	auto art = ART::GetARTIndexType();
+	art.internal = true;
+	RegisterIndexType(art);
 }
 
 optional_ptr<IndexType> IndexTypeSet::FindByName(const string &name) {
@@ -25,6 +27,15 @@ void IndexTypeSet::RegisterIndexType(const IndexType &index_type) {
 		throw CatalogException("Index type with name \"%s\" already exists!", index_type.name.c_str());
 	}
 	functions[Identifier(index_type.name)] = index_type;
+}
+
+vector<RegisteredIndexType> IndexTypeSet::GetIndexTypes() {
+	lock_guard<mutex> g(lock);
+	vector<RegisteredIndexType> result;
+	for (auto &entry : functions) {
+		result.push_back(RegisteredIndexType {entry.second.name, entry.second.registered_by, entry.second.internal});
+	}
+	return result;
 }
 
 } // namespace duckdb

@@ -37,9 +37,7 @@ COMMON_JOBS = [
     "linux-release-musl",
     "swift",
     "windows",
-    "no-string-inline",
     "no-rtti",
-    "vector-sizes",
     "threadsan",
     "linux-configs",
 ]
@@ -69,6 +67,8 @@ RELEASE_JOBS = [
     "osx",
     "codecov",
     "extensions-install",
+    "no-string-inline",
+    "vector-sizes",
 ]
 
 SKIP_TESTS_JOBS = {

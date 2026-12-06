@@ -1,0 +1,192 @@
+# name: test/sql/collate/collate_rebound_function.test
+# description: A function that is bound again when its plan is deserialized keeps the collations it was bound with
+# group: [collate]
+
+statement ok
+CREATE TABLE words(k INTEGER, c VARCHAR COLLATE nocase);
+
+statement ok
+INSERT INTO words VALUES (1, 'a'), (2, 'A'), (3, 'b'), (4, NULL), (5, 'B'), (6, 'Ab'), (7, 'aB');
+
+statement ok
+CREATE TABLE plain(k INTEGER, c VARCHAR);
+
+statement ok
+INSERT INTO plain SELECT * FROM words;
+
+statement ok
+CREATE TABLE other AS SELECT i AS k, i * 10 AS v FROM range(1, 8) r(i);
+
+statement ok
+CREATE TABLE accents(k INTEGER, c VARCHAR COLLATE nocase);
+
+statement ok
+INSERT INTO accents VALUES (1, 'a'), (2, 'A'), (3, 'á'), (4, 'Á'), (5, 'é'), (6, NULL);
+
+# every plan is serialized and deserialized before it runs
+statement ok
+SET debug_verify_serializer=true;
+
+# a scan filter that was bound under another collation than its column declares
+query I
+SELECT k FROM words WHERE c COLLATE "C" LIKE '%A%' ORDER BY k;
+----
+2
+6
+
+query I
+SELECT k FROM words WHERE contains(c COLLATE "C", 'A') ORDER BY k;
+----
+2
+6
+
+query I
+SELECT k FROM words WHERE suffix(c COLLATE "C", 'b') ORDER BY k;
+----
+3
+6
+
+query I
+SELECT k FROM words WHERE c COLLATE "C" NOT LIKE 'A_' ORDER BY k;
+----
+1
+2
+3
+5
+7
+
+query I
+SELECT k FROM words WHERE instr(c COLLATE "C", 'B') > 0 ORDER BY k;
+----
+5
+7
+
+# a function that propagates the collation of its arguments to its result
+query I
+SELECT k FROM words WHERE concat(c COLLATE "C", 'x' COLLATE "C") = 'Ax' ORDER BY k;
+----
+2
+
+# references under two collations in one filter
+query I
+SELECT k FROM words WHERE contains(c COLLATE "C", 'A') AND contains(c, 'B') ORDER BY k;
+----
+6
+
+query I
+SELECT k FROM words WHERE contains(c COLLATE "C", 'A') OR contains(c, 'B') ORDER BY k;
+----
+2
+3
+5
+6
+7
+
+query I
+SELECT k FROM words WHERE contains(c COLLATE "C", 'A') AND suffix(c COLLATE "POSIX", 'A') ORDER BY k;
+----
+2
+
+# a subquery re-collates the column and the filter reads it under a third collation
+query I
+SELECT k FROM (SELECT k, c COLLATE nocase AS c FROM plain) WHERE contains(c COLLATE "C", 'A') ORDER BY k;
+----
+2
+6
+
+query I
+SELECT k FROM (SELECT k, c COLLATE nocase AS c FROM plain) WHERE c COLLATE "C" LIKE '%A%' ORDER BY k;
+----
+2
+6
+
+# under noaccent the filter matches rows 2 and 4, under "C" row 2 and under nocase rows 1 and 2
+query I
+SELECT k FROM (SELECT k, c COLLATE "C" AS c FROM accents) WHERE contains(c COLLATE noaccent, 'A') ORDER BY k;
+----
+2
+4
+
+query I
+SELECT k FROM (SELECT k, c COLLATE nocase AS c FROM words) WHERE c COLLATE "C" LIKE '%A%' ORDER BY k;
+----
+2
+6
+
+# two joins that share a subplan and differ in the filter of one scan: the common subplan optimizer rebuilds both
+# filters over the scan of the shared join
+# collate_rebound_function_plan.test asserts the shared subplan
+query II
+SELECT 1 AS o, count(*) FROM words a JOIN other b ON a.k = b.k WHERE contains(a.c COLLATE "C", 'A')
+UNION ALL
+SELECT 2, count(*) FROM words a JOIN other b ON a.k = b.k WHERE suffix(a.c COLLATE "C", 'b')
+ORDER BY o;
+----
+1	2
+2	2
+
+query II
+SELECT 1 AS o, count(*) FROM words a JOIN other b ON a.k = b.k WHERE a.c COLLATE "C" LIKE '%A%'
+UNION ALL
+SELECT 2, count(*) FROM words a JOIN other b ON a.k = b.k WHERE a.c COLLATE "C" LIKE '%b'
+ORDER BY o;
+----
+1	2
+2	2
+
+# the collation of the column still applies where the filter states none
+query I
+SELECT k FROM words WHERE contains(c, 'A') ORDER BY k;
+----
+1
+2
+6
+7
+
+query I
+SELECT k FROM words WHERE c LIKE '%b' ORDER BY k;
+----
+3
+5
+6
+7
+
+query I
+SELECT k FROM (SELECT k, c COLLATE nocase AS c FROM plain) WHERE contains(c, 'A') ORDER BY k;
+----
+1
+2
+6
+7
+
+query I
+SELECT k FROM words WHERE concat(c, 'x') = 'ax' ORDER BY k;
+----
+1
+2
+
+# a comparison is not bound again: it holds the keys of the collation its argument had when it was bound
+query I
+SELECT k FROM (SELECT k, concat(c, '') AS c FROM words) WHERE c = 'ab' ORDER BY k;
+----
+6
+7
+
+statement ok
+RESET debug_verify_serializer;
+
+# the window self join optimizer copies the filtered scan by serialization, without any verification: the window
+# becomes a join of the scan with an aggregate over its copy
+query II
+EXPLAIN SELECT sum(k), sum(n)
+FROM (SELECT k, count(*) OVER (PARTITION BY k // 4) AS n
+      FROM (SELECT k, c COLLATE nocase AS c FROM plain) WHERE c COLLATE "C" LIKE '%A%');
+----
+physical_plan	<REGEX>:.*Join Type: INNER.*
+
+query II
+SELECT sum(k), sum(n)
+FROM (SELECT k, count(*) OVER (PARTITION BY k // 4) AS n
+      FROM (SELECT k, c COLLATE nocase AS c FROM plain) WHERE c COLLATE "C" LIKE '%A%');
+----
+8	2

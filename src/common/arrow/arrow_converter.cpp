@@ -66,7 +66,8 @@ void SetArrowFormat(DuckDBArrowSchemaHolder &root_holder, ArrowSchema &child, co
 void SetArrowStructFormat(DuckDBArrowSchemaHolder &root_holder, ArrowSchema &child, const LogicalType &type,
                           ClientProperties &options, ClientContext &context, bool map_is_parent = false) {
 	child.format = "+s";
-	auto child_types = TupleType::NamedChildren(type);
+	auto child_types =
+	    type.id() == LogicalTypeId::TUPLE ? TupleType::NamedChildren(type) : StructType::GetChildTypes(type);
 
 	child.n_children = NumericCast<int64_t>(child_types.size());
 	root_holder.nested_children.emplace_back();
@@ -166,7 +167,13 @@ void SetArrowFormat(DuckDBArrowSchemaHolder &root_holder, ArrowSchema &child, co
 	case LogicalTypeId::HUGEINT: {
 		if (options.arrow_lossless_conversion) {
 			SetArrowExtension(root_holder, child, type, context);
+		} else if (type.id() == LogicalTypeId::UHUGEINT && options.arrow_output_version >= ArrowFormatVersion::V1_1) {
+			// a decimal128 is signed, so it reads a UHUGEINT of 2^127 or more as a negative number. The full range
+			// needs the 39 digits of a decimal256 (format version 1.1)
+			child.format = "d:39,0,256";
 		} else {
+			// HUGEINT is the raw 16 bytes of a decimal128. For a UHUGEINT at format version 1.0 the appender rejects
+			// the values that do not fit in one
 			child.format = "d:38,0";
 		}
 		break;

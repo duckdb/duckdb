@@ -44,13 +44,17 @@ bool HoldsNegativeInfinity(const Value &lo, const Value &hi) {
 }
 
 // Equal bounds need not imply identical inputs for certain types, so we skip this optimization for those values.
-// Floating-point bounds only lose information for the sign of zero.
+// Floating-point bounds lose information for the sign of zero and for the sign of NaN.
 bool CanInferConstantFromNumericBounds(const Value &value) {
 	switch (value.type().InternalType()) {
-	case PhysicalType::FLOAT:
-		return value.GetValue<float>() != 0.0F;
-	case PhysicalType::DOUBLE:
-		return value.GetValue<double>() != 0.0;
+	case PhysicalType::FLOAT: {
+		auto float_value = value.GetValue<float>();
+		return float_value != 0.0F && !Value::IsNan(float_value);
+	}
+	case PhysicalType::DOUBLE: {
+		auto double_value = value.GetValue<double>();
+		return double_value != 0.0 && !Value::IsNan(double_value);
+	}
 	case PhysicalType::INTERVAL:
 		return false;
 	default:

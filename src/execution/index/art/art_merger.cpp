@@ -1,5 +1,6 @@
 #include "duckdb/execution/index/art/art_merger.hpp"
 
+#include "duckdb/common/array.hpp"
 #include "duckdb/common/swap.hpp"
 #include "duckdb/execution/index/art/base_leaf.hpp"
 #include "duckdb/execution/index/art/node256_leaf.hpp"
@@ -133,21 +134,6 @@ ARTConflictType ARTMerger::MergeNodeAndInlined(NodePtr &left_ptr, NodeEntry &ent
 	                           DeleteIndexInfo(), IndexAppendMode::DEFAULT);
 }
 
-array_ptr<uint8_t> ARTMerger::GetBytes(NodePtr &leaf_ptr) {
-	const auto type = leaf_ptr.GetType();
-	ConstNodeHandle handle(art, leaf_ptr);
-	switch (type) {
-	case NType::NODE_7_LEAF:
-		return handle.Get<Node7Leaf>().GetBytes(arena);
-	case NType::NODE_15_LEAF:
-		return handle.Get<Node15Leaf>().GetBytes(arena);
-	case NType::NODE_256_LEAF:
-		return handle.Get<Node256Leaf>().GetBytes(arena);
-	default:
-		throw InternalException("invalid node type for ARTMerger::GetBytes: %s", EnumUtil::ToString(type));
-	}
-}
-
 void ARTMerger::MergeLeaves(NodePtr &left_ptr, NodeEntry &entry) {
 	D_ASSERT(left_ptr.IsNestedLeaf());
 	D_ASSERT(entry.right_ptr.IsNestedLeaf());
@@ -161,11 +147,12 @@ void ARTMerger::MergeLeaves(NodePtr &left_ptr, NodeEntry &entry) {
 
 	// Get the bytes of the right node.
 	// Then, copy them into left.
-	auto bytes = GetBytes(entry.right_ptr);
+	array<uint8_t, Node256Leaf::CAPACITY> bytes;
+	auto byte_count = entry.right_ptr.GetBytes(art, array_ptr<uint8_t>(bytes.data(), bytes.size()));
 
 	// FIXME: Obtain a reference to left once and
 	// FIXME: handle the different node type combinations.
-	for (idx_t i = 0; i < bytes.size(); i++) {
+	for (idx_t i = 0; i < byte_count; i++) {
 		NodePtr::InsertChild(art, left_ptr, bytes[i]);
 	}
 	NodePtr::FreeNode(art, entry.right_ptr);

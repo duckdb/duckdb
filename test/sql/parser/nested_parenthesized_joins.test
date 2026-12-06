@@ -1,0 +1,303 @@
+# name: test/sql/parser/nested_parenthesized_joins.test
+# description: Parenthesized joins as join targets, nested and combined with NEAREST joins
+# group: [parser]
+
+statement ok
+CREATE TABLE a(i INTEGER, v VARCHAR);
+
+statement ok
+CREATE TABLE b(i INTEGER, v VARCHAR);
+
+statement ok
+CREATE TABLE c(i INTEGER, v VARCHAR);
+
+statement ok
+CREATE TABLE d(i INTEGER, v VARCHAR);
+
+statement ok
+INSERT INTO a VALUES (1, 'a1'), (2, 'a2'), (3, 'a3');
+
+statement ok
+INSERT INTO b VALUES (1, 'b1'), (2, 'b2'), (4, 'b4');
+
+statement ok
+INSERT INTO c VALUES (1, 'c1'), (3, 'c3'), (4, 'c4');
+
+statement ok
+INSERT INTO d VALUES (1, 'd1'), (2, 'd2'), (3, 'd3');
+
+# a parenthesized join as the right side of every join kind
+query III
+SELECT a.v, b.v, c.v FROM a JOIN (b JOIN c ON b.i = c.i) ON a.i = b.i ORDER BY ALL;
+----
+a1	b1	c1
+
+query III
+SELECT a.v, b.v, c.v FROM a LEFT JOIN (b JOIN c ON b.i = c.i) ON a.i = b.i ORDER BY ALL;
+----
+a1	b1	c1
+a2	NULL	NULL
+a3	NULL	NULL
+
+query III
+SELECT a.v, b.v, c.v FROM a LEFT JOIN (b LEFT JOIN c ON b.i = c.i) ON a.i = b.i ORDER BY ALL;
+----
+a1	b1	c1
+a2	b2	NULL
+a3	NULL	NULL
+
+query III
+SELECT a.v, b.v, c.v FROM a RIGHT JOIN (b INNER JOIN c ON b.i = c.i) ON a.i = b.i ORDER BY ALL;
+----
+a1	b1	c1
+NULL	b4	c4
+
+query III
+SELECT a.v, b.v, c.v FROM a FULL JOIN (b FULL JOIN c ON b.i = c.i) ON a.i = b.i ORDER BY ALL;
+----
+a1	b1	c1
+a2	b2	NULL
+a3	NULL	NULL
+NULL	b4	c4
+NULL	NULL	c3
+
+query IIII
+SELECT i, a.v, b.v, c.v FROM a JOIN (b JOIN c USING (i)) USING (i) ORDER BY ALL;
+----
+1	a1	b1	c1
+
+query II
+SELECT i, v FROM a NATURAL JOIN ((SELECT i FROM b) AS b2 NATURAL JOIN (SELECT i FROM c) AS c2) ORDER BY ALL;
+----
+1	a1
+
+query I
+SELECT count(*) FROM a CROSS JOIN (b CROSS JOIN c);
+----
+27
+
+query III
+SELECT a.v, b.v, c.v FROM a ASOF JOIN (b JOIN c ON b.i = c.i) ON a.i >= b.i ORDER BY ALL;
+----
+a1	b1	c1
+a2	b1	c1
+a3	b1	c1
+
+query I
+SELECT a.v FROM a SEMI JOIN (b JOIN c ON b.i = c.i) ON a.i = b.i ORDER BY ALL;
+----
+a1
+
+query I
+SELECT a.v FROM a ANTI JOIN (b JOIN c ON b.i = c.i) ON a.i = b.i ORDER BY ALL;
+----
+a2
+a3
+
+query III
+SELECT a.v, b.v, c.v FROM a, (b JOIN c ON b.i = c.i) WHERE a.i = b.i ORDER BY ALL;
+----
+a1	b1	c1
+
+# aliases and sampling on the parentheses
+query II
+SELECT a.v, j.v FROM a JOIN (b JOIN c USING (i)) AS j ON a.i = j.i ORDER BY ALL;
+----
+a1	b1
+
+query II
+SELECT a.v, j.v FROM a JOIN (b JOIN c USING (i)) j ON a.i = j.i ORDER BY ALL;
+----
+a1	b1
+
+query II
+SELECT x, y FROM (a JOIN b USING (i)) AS j(x, y) ORDER BY ALL;
+----
+1	a1
+2	a2
+
+query III
+SELECT j.* FROM j: (a JOIN b USING (i)) ORDER BY ALL;
+----
+1	a1	b1
+2	a2	b2
+
+query I
+SELECT count(*) FROM (a JOIN b USING (i)) TABLESAMPLE 100%;
+----
+2
+
+query I
+SELECT count(*) FROM a JOIN (b JOIN c USING (i)) AS j TABLESAMPLE 100% ON a.i = j.i;
+----
+1
+
+# several levels, to the right and to the left
+query IIII
+SELECT a.v, b.v, c.v, d.v FROM a JOIN (b JOIN (c JOIN d ON c.i = d.i) ON b.i = c.i) ON a.i = b.i ORDER BY ALL;
+----
+a1	b1	c1	d1
+
+query IIII
+SELECT a.v, b.v, c.v, d.v FROM a LEFT JOIN (b LEFT JOIN (c LEFT JOIN d ON c.i = d.i) ON b.i = c.i) ON a.i = b.i ORDER BY ALL;
+----
+a1	b1	c1	d1
+a2	b2	NULL	NULL
+a3	NULL	NULL	NULL
+
+query IIIII
+SELECT i, a.v, b.v, c.v, d.v FROM a JOIN (b JOIN (c JOIN d USING (i)) USING (i)) USING (i) ORDER BY ALL;
+----
+1	a1	b1	c1	d1
+
+query IIII
+SELECT a.v, b.v, c.v, d.v FROM ((a JOIN b ON a.i = b.i) JOIN c ON a.i = c.i) JOIN d ON a.i = d.i ORDER BY ALL;
+----
+a1	b1	c1	d1
+
+query IIII
+SELECT a.v, b.v, c.v, d.v FROM a JOIN (b JOIN c ON b.i = c.i) ON a.i = b.i JOIN (d JOIN d AS d2 ON d.i = d2.i) ON a.i = d.i ORDER BY ALL;
+----
+a1	b1	c1	d1
+
+query I
+SELECT count(*) FROM a CROSS JOIN (b CROSS JOIN (c CROSS JOIN d));
+----
+81
+
+query I
+SELECT count(*) FROM a JOIN (b JOIN (c JOIN (d JOIN (a AS a2 JOIN (b AS b2 JOIN c AS c2 ON b2.i = c2.i) ON a2.i = b2.i) ON d.i = a2.i) ON c.i = d.i) ON b.i = c.i) ON a.i = b.i;
+----
+1
+
+# a parenthesized join as the target of a NEAREST join, without and with an alias
+query IIIIII
+SELECT * FROM a JOIN (b JOIN c ON b.i = c.i) NEAREST 1 BY DISTANCE abs(a.i - b.i + 0.25) ORDER BY ALL;
+----
+1	a1	1	b1	1	c1
+2	a2	1	b1	1	c1
+3	a3	4	b4	4	c4
+
+query II
+SELECT a.v, j.v FROM a JOIN (b JOIN c USING (i)) AS j NEAREST 1 BY DISTANCE abs(a.i - j.i + 0.25) ORDER BY ALL;
+----
+a1	b1
+a2	b1
+a3	b4
+
+query II
+SELECT a.v, j.v FROM a JOIN (b JOIN c USING (i)) j NEAREST 1 BY DISTANCE abs(a.i - j.i + 0.25) ORDER BY ALL;
+----
+a1	b1
+a2	b1
+a3	b4
+
+query II
+SELECT a.v, nearest.v FROM a JOIN (b JOIN c USING (i)) nearest NEAREST 1 BY DISTANCE abs(a.i - nearest.i + 0.25) ORDER BY ALL;
+----
+a1	b1
+a2	b1
+a3	b4
+
+query II
+SELECT a.v, j.v FROM a LEFT JOIN (b JOIN c USING (i)) AS j EXACT NEAREST 2 BY SIMILARITY - abs(a.i - j.i + 0.25) ORDER BY ALL;
+----
+a1	b1
+a1	b4
+a2	b1
+a2	b4
+a3	b1
+a3	b4
+
+query I
+SELECT count(*) FROM a JOIN (b JOIN c ON b.i = c.i) APPROX NEAREST 2 BY SIMILARITY a.i;
+----
+6
+
+# NEAREST joins inside the parentheses
+query III
+SELECT a.v, b.v, c.v FROM a JOIN (b JOIN c NEAREST 1 BY DISTANCE abs(b.i - c.i + 0.25)) ON a.i = b.i ORDER BY ALL;
+----
+a1	b1	c1
+a2	b2	c3
+
+query IIIIII
+SELECT * FROM a JOIN (b JOIN c NEAREST 1 BY DISTANCE abs(b.i - c.i + 0.25)) NEAREST 1 BY DISTANCE abs(a.i - b.i + 0.25) ORDER BY ALL;
+----
+1	a1	1	b1	1	c1
+2	a2	2	b2	3	c3
+3	a3	4	b4	4	c4
+
+query I
+SELECT count(*) FROM a JOIN (b JOIN (c JOIN d NEAREST 1 BY DISTANCE abs(c.i - d.i + 0.25)) NEAREST 1 BY DISTANCE abs(b.i - c.i + 0.25)) NEAREST 2 BY DISTANCE abs(a.i - b.i + 0.25);
+----
+6
+
+query III
+SELECT a.v, b.v, c.v FROM (a JOIN b NEAREST 1 BY DISTANCE abs(a.i - b.i + 0.25)) JOIN c NEAREST 1 BY DISTANCE abs(a.i - c.i + 0.25) ORDER BY ALL;
+----
+a1	b1	c1
+a2	b2	c3
+a3	b4	c3
+
+# parentheses around a single table are rejected at any depth
+statement error
+SELECT * FROM a JOIN (b) ON a.i = b.i;
+----
+<REGEX>:Parser Error: syntax error at or near "\)".*LINE 1: SELECT \* FROM a JOIN \(b\) ON a.i = b.i;\n {31}\^.*
+
+statement error
+SELECT * FROM a JOIN (b JOIN (c) ON b.i = c.i) ON a.i = b.i;
+----
+<REGEX>:Parser Error: syntax error at or near "\)".*\n {39}\^.*
+
+statement error
+SELECT * FROM a JOIN (b JOIN c ON b.i = c.i) JOIN (d) NEAREST BY DISTANCE a.i;
+----
+syntax error at or near ")"
+
+# a missing join condition is reported where it is missing
+statement error
+SELECT * FROM a JOIN (b JOIN c ON b.i = c.i);
+----
+<REGEX>:Parser Error: syntax error at or near ";".*\n {52}\^.*
+
+statement error
+SELECT * FROM a JOIN (b JOIN c) ON a.i = b.i;
+----
+<REGEX>:Parser Error: syntax error at or near "\)".*\n {38}\^.*
+
+statement error
+SELECT * FROM a JOIN (b JOIN (c JOIN d ON c.i = d.i)) ON a.i = b.i;
+----
+<REGEX>:Parser Error: syntax error at or near "\)".*\n {60}\^.*
+
+# unbalanced parentheses
+statement error
+SELECT * FROM a JOIN ((b JOIN c ON b.i = c.i) ON a.i = b.i;
+----
+syntax error at or near "ON"
+
+statement error
+SELECT * FROM a JOIN (b JOIN c ON b.i = c.i)) ON a.i = b.i;
+----
+syntax error at or near ")"
+Unexpected ")"
+
+# an incomplete NEAREST clause after the parentheses
+statement error
+SELECT * FROM a JOIN (b JOIN c ON b.i = c.i) NEAREST BY abs(a.i - b.i);
+----
+syntax error at or near "abs"
+Expected one of: "DISTANCE", "SIMILARITY"
+
+statement error
+SELECT * FROM a JOIN (b JOIN c ON b.i = c.i) NEAREST 1 BY DISTANCE;
+----
+syntax error at or near ";"
+Expected an expression
+
+statement error
+SELECT * FROM a JOIN (b JOIN (c JOIN d NEAREST BY DISTANCE) NEAREST BY DISTANCE b.i) NEAREST BY DISTANCE a.i;
+----
+<REGEX>:Parser Error: syntax error at or near "\)"\nExpected an expression.*\n {66}\^.*

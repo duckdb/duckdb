@@ -2,12 +2,55 @@
 #include "duckdb.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
+#include "duckdb/execution/adaptive_filter.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/planner/expression/bound_case_expression.hpp"
+#include "duckdb/planner/expression/bound_conjunction_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
 
 using namespace duckdb; // NOLINT
+
+TEST_CASE("Adaptive filter trials stop when they cannot improve the previous order", "[adaptive_filter]") {
+	BoundConjunctionExpression expression(ExpressionType::CONJUNCTION_AND,
+	                                      make_uniq<BoundReferenceExpression>(LogicalType::BOOLEAN, 0),
+	                                      make_uniq<BoundReferenceExpression>(LogicalType::BOOLEAN, 1));
+	AdaptiveFilter filter(expression);
+	// Warm up and measure the original order before the first (guaranteed) swap.
+	for (idx_t i = 0; i < 25; i++) {
+		filter.AdaptRuntimeStatistics(1);
+	}
+	REQUIRE(filter.GetPermutation()[0] == 1);
+
+	SECTION("One expensive chunk exhausts the trial budget") {
+		filter.AdaptRuntimeStatistics(11);
+		REQUIRE(filter.GetPermutation()[0] == 0);
+	}
+	SECTION("Several chunks exhaust the trial budget") {
+		filter.AdaptRuntimeStatistics(6);
+		REQUIRE(filter.GetPermutation()[0] == 1);
+		filter.AdaptRuntimeStatistics(4);
+		REQUIRE(filter.GetPermutation()[0] == 0);
+	}
+	SECTION("An initially slower trial can still improve overall") {
+		filter.AdaptRuntimeStatistics(2);
+		for (idx_t i = 0; i < 9; i++) {
+			filter.AdaptRuntimeStatistics(0.5);
+		}
+		REQUIRE(filter.GetPermutation()[0] == 1);
+	}
+	SECTION("A tie is rejected only when its budget is exhausted") {
+		for (idx_t i = 0; i < 9; i++) {
+			filter.AdaptRuntimeStatistics(1);
+			REQUIRE(filter.GetPermutation()[0] == 1);
+		}
+		filter.AdaptRuntimeStatistics(1);
+		REQUIRE(filter.GetPermutation()[0] == 0);
+	}
+}
 
 static void VerifyBooleanSelection(ExpressionExecutor &executor, DataChunk &input) {
 	auto values = input.data[0].Values<bool>();
@@ -198,5 +241,96 @@ TEST_CASE("Table filter selection preserves both partitions with mapped input", 
 				}
 			}
 		}
+	}
+}
+
+TEST_CASE("Simple CASE keeps duplicate input occurrences distinct", "[expression_executor]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	DataChunk input;
+	input.Initialize(Allocator::DefaultAllocator(), {LogicalType::INTEGER});
+	const auto input_count = MinValue<idx_t>(8, STANDARD_VECTOR_SIZE);
+	auto writer = FlatVector::Writer<int32_t>(input.data[0], input_count);
+	for (idx_t i = 0; i < input_count; i++) {
+		writer.WriteValue(10 + NumericCast<int32_t>(i));
+	}
+	input.CheckCardinality(input_count);
+
+	ScalarFunction alternate("alternate", {}, LogicalType::BOOLEAN,
+	                         [](DataChunk &args, ExpressionState &, Vector &result) {
+		                         auto output = FlatVector::Writer<bool>(result, args.size());
+		                         for (idx_t i = 0; i < args.size(); i++) {
+			                         output.WriteValue(i % 2 == 0);
+		                         }
+	                         });
+	alternate.SetVolatile();
+	BoundCaseExpression expr(make_uniq<BoundCaseOperandExpression>(LogicalType::BOOLEAN),
+	                         make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0),
+	                         make_uniq<BoundConstantExpression>(Value::INTEGER(-1)));
+	expr.OperandMutable() =
+	    make_uniq<BoundFunctionExpression>(BoundScalarFunction(alternate), vector<unique_ptr<Expression>>(), nullptr);
+	ExpressionExecutor executor(*con.context, expr);
+	executor.SetChunk(input);
+	const auto count = MinValue<idx_t>(4, input_count);
+	const auto last_row = input_count - 1;
+	SelectionVector selection(count);
+	for (idx_t i = 0; i < count; i++) {
+		selection.set_index(i, i == 2 ? last_row / 2 : last_row);
+	}
+	Vector result(LogicalType::INTEGER);
+	executor.ExecuteExpression(0, result, selection, count);
+	for (idx_t i = 0; i < count; i++) {
+		REQUIRE(result.GetValue(i) == Value::INTEGER(i % 2 == 0 ? 10 + selection.get_index(i) : -1));
+	}
+}
+
+TEST_CASE("TRY restores the outer CASE operand and selected input", "[expression_executor]") {
+	DuckDB db;
+	Connection con(db);
+	ScalarFunction fail("fail", {}, LogicalType::INTEGER, [](DataChunk &, ExpressionState &, Vector &) {
+		throw InvalidInputException("inner CASE failed");
+	});
+	fail.SetFallible();
+	auto throw_expr =
+	    make_uniq<BoundFunctionExpression>(BoundScalarFunction(fail), vector<unique_ptr<Expression>>(), nullptr);
+	auto inner =
+	    make_uniq<BoundCaseExpression>(make_uniq<BoundCaseOperandExpression>(LogicalType::BOOLEAN),
+	                                   make_uniq<BoundConstantExpression>(Value::INTEGER(0)), std::move(throw_expr));
+	// An operand in the body is bound; the same reference in the operand expression is free.
+	inner->OperandMutable() =
+	    make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_NOT, LogicalType::BOOLEAN,
+	                                       make_uniq<BoundCaseOperandExpression>(LogicalType::BOOLEAN));
+	REQUIRE(BoundCaseOperandExpression::HasFreeReference(*inner));
+	inner->OperandMutable() = make_uniq<BoundConstantExpression>(Value::BOOLEAN(false));
+	REQUIRE_FALSE(BoundCaseOperandExpression::HasFreeReference(*inner));
+	auto try_inner =
+	    make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_TRY, LogicalType::INTEGER, std::move(inner));
+	BoundCaseExpression outer(LogicalType::INTEGER);
+	outer.OperandMutable() = make_uniq<BoundConstantExpression>(Value::BOOLEAN(true));
+	outer.CaseChecksMutable().push_back(
+	    {make_uniq<BoundReferenceExpression>(LogicalType::BOOLEAN, 0), std::move(try_inner)});
+	outer.CaseChecksMutable().push_back({make_uniq<BoundCaseOperandExpression>(LogicalType::BOOLEAN),
+	                                     make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 1)});
+	outer.ElseMutable() = make_uniq<BoundConstantExpression>(Value::INTEGER(-1));
+
+	const auto count = MinValue<idx_t>(4, STANDARD_VECTOR_SIZE);
+	DataChunk input;
+	input.Initialize(Allocator::DefaultAllocator(), {LogicalType::BOOLEAN, LogicalType::INTEGER});
+	auto first_arm = FlatVector::Writer<bool>(input.data[0], count);
+	auto payload = FlatVector::Writer<int32_t>(input.data[1], count);
+	SelectionVector sel(count);
+	for (idx_t i = 0; i < count; i++) {
+		first_arm.WriteValue(i == count - 1);
+		payload.WriteValue(10 + NumericCast<int32_t>(i));
+		sel.set_index(i, count - 1 - i);
+	}
+	input.CheckCardinality(count);
+	ExpressionExecutor executor(*con.context, outer);
+	executor.SetChunk(input);
+	Vector result(LogicalType::INTEGER);
+	executor.ExecuteExpression(0, result, sel, count);
+	REQUIRE(result.GetValue(0).IsNull());
+	for (idx_t i = 1; i < count; i++) {
+		REQUIRE(result.GetValue(i) == Value::INTEGER(10 + sel.get_index(i)));
 	}
 }
