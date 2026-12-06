@@ -6,6 +6,7 @@
 #include <cfloat>
 #include <chrono>
 #include <condition_variable>
+#include <future>
 #include <iostream>
 #include <mutex>
 #include <thread>
@@ -363,107 +364,79 @@ TEST_CASE("ART Floating Point Double", "[art-double][.]") {
 #ifndef DUCKDB_NO_THREADS
 TEST_CASE("ART concurrent index scans do not starve writer", "[art]") {
 	DuckDB db(nullptr);
-	Connection setup_con(db);
+	Connection con(db);
 
-	REQUIRE_NO_FAIL(setup_con.Query("CREATE TABLE tbl AS SELECT range AS id, range * 2 AS v FROM range(100000)"));
-	REQUIRE_NO_FAIL(setup_con.Query("CREATE INDEX reader_idx ON tbl(id)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE tbl AS SELECT range AS id, range * 2 AS v FROM range(100000)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE INDEX reader_idx ON tbl(id)"));
 
-	auto plan = setup_con.Query("EXPLAIN ANALYZE SELECT count(*) FROM tbl WHERE id <= 1023");
+	auto plan = con.Query("EXPLAIN ANALYZE SELECT count(*) FROM tbl WHERE id <= 1023");
 	REQUIRE_NO_FAIL(*plan);
 	REQUIRE(plan->ToString().find("Type: Index Scan") != string::npos);
 
 	static constexpr idx_t NUM_READERS = 8;
-	std::mutex sync_mutex;
+	std::mutex mu;
 	std::condition_variable ready_cv;
-	std::condition_variable writer_cv;
 	idx_t readers_ready = 0;
-	bool writer_done = false;
 	std::atomic<bool> stop_readers(false);
-	std::atomic<bool> reader_failed(false);
 	string reader_error;
-	string writer_error;
-
-	auto record_reader_error = [&](const string &err) {
-		if (!reader_failed.exchange(true)) {
-			std::lock_guard<std::mutex> lock(sync_mutex);
-			reader_error = err;
-		}
-		stop_readers.store(true);
-	};
 
 	vector<std::thread> readers;
-	readers.reserve(NUM_READERS);
 	for (idx_t r = 0; r < NUM_READERS; r++) {
 		readers.emplace_back([&]() {
 			Connection reader_con(db);
 			auto prepared = reader_con.Prepare("SELECT count(*) FROM tbl WHERE id <= 1023");
-			if (!prepared || prepared->HasError()) {
-				record_reader_error(prepared ? prepared->GetError() : "Failed to prepare reader query");
-				std::lock_guard<std::mutex> lock(sync_mutex);
-				readers_ready++;
-				ready_cv.notify_one();
-				return;
-			}
-			bool signaled_ready = false;
-			while (!stop_readers.load(std::memory_order_relaxed)) {
-				auto res = prepared->Execute();
-				if (!res || res->HasError()) {
-					record_reader_error(res ? res->GetError() : "Reader execution returned null");
-					break;
-				}
-				auto chunk = res->Fetch();
-				if (!chunk || chunk->size() != 1) {
-					record_reader_error("Unexpected reader result chunk");
-					break;
-				}
-				auto count = chunk->GetValue(0, 0).GetValue<int64_t>();
-				if (count != 1024 && count != 1025) {
-					record_reader_error("Unexpected reader count: " + to_string(count));
-					break;
-				}
-				if (!signaled_ready) {
-					signaled_ready = true;
-					std::lock_guard<std::mutex> lock(sync_mutex);
-					readers_ready++;
-					if (readers_ready == NUM_READERS) {
+			bool signaled = false;
+			auto signal_ready = [&]() {
+				if (!signaled) {
+					signaled = true;
+					std::lock_guard<std::mutex> lock(mu);
+					if (++readers_ready == NUM_READERS) {
 						ready_cv.notify_one();
 					}
 				}
+			};
+			auto fail = [&](const string &err) {
+				std::lock_guard<std::mutex> lock(mu);
+				if (reader_error.empty()) {
+					reader_error = err;
+				}
+				stop_readers.store(true);
+			};
+
+			if (prepared->HasError()) {
+				fail(prepared->GetError());
 			}
-			if (!signaled_ready) {
-				std::lock_guard<std::mutex> lock(sync_mutex);
-				readers_ready++;
-				ready_cv.notify_one();
+			while (!stop_readers.load(std::memory_order_relaxed)) {
+				auto res = prepared->Execute();
+				auto chunk = res->HasError() ? nullptr : res->Fetch();
+				auto count = chunk ? chunk->GetValue(0, 0).GetValue<int64_t>() : -1;
+				if (res->HasError() || (count != 1024 && count != 1025)) {
+					fail(res->HasError() ? res->GetError() : "Unexpected count: " + to_string(count));
+					break;
+				}
+				signal_ready();
 			}
+			signal_ready();
 		});
 	}
 
 	{
-		std::unique_lock<std::mutex> lock(sync_mutex);
+		std::unique_lock<std::mutex> lock(mu);
 		ready_cv.wait(lock, [&]() { return readers_ready == NUM_READERS; });
 	}
 
-	// Start the writer while all readers are actively scanning the index.
 	Connection writer_con(db);
+	std::promise<string> writer_promise;
+	auto writer_future = writer_promise.get_future();
 	std::thread writer([&]() {
 		auto res = writer_con.Query("INSERT INTO tbl VALUES (-1, -2)");
-		std::lock_guard<std::mutex> lock(sync_mutex);
-		if (!res || res->HasError()) {
-			writer_error = res ? res->GetError() : "Writer query returned null";
-		}
-		writer_done = true;
-		writer_cv.notify_one();
+		writer_promise.set_value(res->HasError() ? res->GetError() : "");
 	});
 
-	bool completed_in_time = false;
-	{
-		std::unique_lock<std::mutex> lock(sync_mutex);
-		completed_in_time = writer_cv.wait_for(lock, std::chrono::seconds(30), [&]() { return writer_done; });
-	}
-
-	// Stop readers after checking writer completion, and interrupt the writer on timeout for bounded cleanup.
+	// Ensure the writer is not starved while readers remain active.
+	auto completed = writer_future.wait_for(std::chrono::seconds(30)) == std::future_status::ready;
 	stop_readers.store(true);
-	if (!completed_in_time) {
+	if (!completed) {
 		writer_con.Interrupt();
 	}
 	writer.join();
@@ -471,13 +444,10 @@ TEST_CASE("ART concurrent index scans do not starve writer", "[art]") {
 		t.join();
 	}
 
-	INFO("Reader error: " << reader_error);
-	INFO("Writer error: " << writer_error);
-	REQUIRE(completed_in_time);
-	REQUIRE(!reader_failed.load());
-	REQUIRE(writer_error.empty());
-
-	auto final_res = setup_con.Query("SELECT count(*) FROM tbl WHERE id <= 1023");
+	REQUIRE(completed);
+	REQUIRE(reader_error.empty());
+	REQUIRE(writer_future.get().empty());
+	auto final_res = con.Query("SELECT count(*) FROM tbl WHERE id <= 1023");
 	REQUIRE(CHECK_COLUMN(final_res, 0, {1025}));
 }
 #endif
