@@ -1336,16 +1336,19 @@ void RowGroup::FetchRows(TransactionData transaction, ColumnFetchState &state, c
 		return;
 	}
 
-	state.EnsureChildStates(column_ids.size());
+	state.EnsureColumnScanStates(column_ids.size());
 	for (idx_t col_idx = 0; col_idx < column_ids.size(); col_idx++) {
 		auto &column = column_ids[col_idx];
 		auto &result_vector = result.data[col_idx];
 		D_ASSERT(result_vector.GetVectorType() == VectorType::FLAT_VECTOR);
+		if (column.IsRowIdColumn()) {
+			RowIdColumnData::FetchRowIds(state.row_group->GetRowStart(), offsets, visible_sel, visible_count,
+			                             result_vector, result_offset);
+			continue;
+		}
 		auto &col_data = GetColumn(column);
-		auto &col_state = state.child_states[col_idx];
-		col_state.row_group = state.row_group;
-		col_data.FetchRows(transaction, col_state, column, offsets, visible_sel, visible_count, result_vector,
-		                   result_offset);
+		col_data.FetchRows(transaction, state.column_scan_states[col_idx], column, offsets, visible_sel, visible_count,
+		                   result_vector, result_offset);
 	}
 }
 

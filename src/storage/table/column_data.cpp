@@ -749,7 +749,7 @@ void ColumnData::RevertAppend(row_t new_count_p) {
 	this->count = new_count;
 }
 
-void ColumnData::FetchRows(TransactionData transaction, ColumnFetchState &state, const StorageIndex &storage_index,
+void ColumnData::FetchRows(TransactionData transaction, ColumnScanState &state, const StorageIndex &storage_index,
                            const idx_t *offsets, const SelectionVector &sel, idx_t fetch_count, Vector &result,
                            idx_t result_offset) {
 	FetchRowsAtSegmentLevel(transaction, state, offsets, sel, fetch_count, result, result_offset);
@@ -781,13 +781,13 @@ static void VerifyStringsCopied(ColumnSegment &segment, Vector &result, idx_t re
 }
 #endif
 
-void ColumnData::FetchRowsAtSegmentLevel(TransactionData transaction, ColumnFetchState &state, const idx_t *offsets,
+void ColumnData::FetchRowsAtSegmentLevel(TransactionData transaction, ColumnScanState &state, const idx_t *offsets,
                                          const SelectionVector &sel, idx_t fetch_count, Vector &result,
                                          idx_t result_offset) {
 	if (fetch_count == 0) {
 		return;
 	}
-	FetchBaseRows(state.scan_state, offsets, sel, fetch_count, result, result_offset);
+	FetchBaseRows(state, offsets, sel, fetch_count, result, result_offset);
 	{
 		const lock_guard<mutex> update_guard(update_lock);
 		if (updates) {
@@ -848,7 +848,7 @@ void ColumnData::FetchBaseRows(ColumnScanState &scan_state, const idx_t *offsets
 			last_offset = next_offset;
 			window_count++;
 		}
-		if (scan_state.segment_tree == &data && scan_state.current.get() == current_segment.get() &&
+		if (scan_state.segment_tree == &data && scan_state.current == current_segment &&
 		    scan_state.offset_in_column <= offset) {
 			scan_state.offset_in_column = offset;
 		} else {

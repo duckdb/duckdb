@@ -517,7 +517,7 @@ unique_ptr<BaseStatistics> VariantColumnData::GetUpdateStatistics() {
 	return nullptr;
 }
 
-void VariantColumnData::FetchRows(TransactionData transaction, ColumnFetchState &state,
+void VariantColumnData::FetchRows(TransactionData transaction, ColumnScanState &state,
                                   const StorageIndex &storage_index, const idx_t *offsets, const SelectionVector &sel,
                                   idx_t fetch_count, Vector &result, idx_t result_offset) {
 	state.EnsureChildStates(1 + sub_columns.size());

@@ -212,7 +212,7 @@ unique_ptr<BaseStatistics> StandardColumnData::GetUpdateStatistics() {
 	return stats;
 }
 
-void StandardColumnData::FetchRows(TransactionData transaction, ColumnFetchState &state,
+void StandardColumnData::FetchRows(TransactionData transaction, ColumnScanState &state,
                                    const StorageIndex &storage_index, const idx_t *offsets, const SelectionVector &sel,
                                    idx_t fetch_count, Vector &result, idx_t result_offset) {
 	state.EnsureChildStates(1);

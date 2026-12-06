@@ -926,8 +926,9 @@ void LocalStorage::FetchChunk(DataTable &table, const Vector &row_ids, idx_t cou
 		throw InternalException("LocalStorage::FetchChunk - local storage not found");
 	}
 	auto flush_key = storage->LockShared();
-	storage->GetCollection().Fetch(transaction, chunk, col_ids, row_ids, count, fetch_state);
-	fetch_state.ReleasePins();
+	ColumnFetchState local_fetch_state(fetch_state.context);
+	local_fetch_state.fetch_type = fetch_state.fetch_type;
+	storage->GetCollection().Fetch(transaction, chunk, col_ids, row_ids, count, local_fetch_state);
 }
 
 bool LocalStorage::CanFetch(DataTable &table, const row_t row_id) {

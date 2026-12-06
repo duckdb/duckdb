@@ -332,11 +332,11 @@ void ListColumnData::UpdateColumn(TransactionData transaction, DuckTableEntry &t
 unique_ptr<BaseStatistics> ListColumnData::GetUpdateStatistics() {
 	return nullptr;
 }
-void ListColumnData::FetchRows(TransactionData transaction, ColumnFetchState &state, const StorageIndex &storage_index,
+void ListColumnData::FetchRows(TransactionData transaction, ColumnScanState &state, const StorageIndex &storage_index,
                                const idx_t *offsets, const SelectionVector &sel, idx_t fetch_count, Vector &result,
                                idx_t result_offset) {
-	// insert the validity child state
-	state.EnsureChildStates(1);
+	// child_states[0] for validity, child_states[1] for start_offsets (previous rows)
+	state.EnsureChildStates(2);
 
 	validity->FetchRowsAtSegmentLevel(transaction, state.child_states[0], offsets, sel, fetch_count, result,
 	                                  result_offset);
@@ -355,7 +355,8 @@ void ListColumnData::FetchRows(TransactionData transaction, ColumnFetchState &st
 		}
 	}
 	Vector start_offsets(LogicalType::UBIGINT, fetch_count);
-	FetchRowsAtSegmentLevel(transaction, state, previous_rows.get(), previous_sel, previous_count, start_offsets, 0);
+	FetchRowsAtSegmentLevel(transaction, state.child_states[1], previous_rows.get(), previous_sel, previous_count,
+	                        start_offsets, 0);
 	auto end_data = FlatVector::GetData<uint64_t>(end_offsets);
 	auto start_data = FlatVector::GetData<uint64_t>(start_offsets);
 

@@ -336,13 +336,15 @@ unique_ptr<BaseStatistics> StructColumnData::GetUpdateStatistics() {
 	return stats.ToUnique();
 }
 
-void StructColumnData::FetchRows(TransactionData transaction, ColumnFetchState &state,
+void StructColumnData::FetchRows(TransactionData transaction, ColumnScanState &state,
                                  const StorageIndex &storage_index, const idx_t *offsets, const SelectionVector &sel,
                                  idx_t fetch_count, Vector &result, idx_t result_offset) {
+	const idx_t required_children = storage_index.IsPushdownExtract() ? 2 : 1 + StructVector::GetEntries(result).size();
+	state.EnsureChildStates(required_children);
+	// fetch the validity state
+	validity->FetchRowsAtSegmentLevel(transaction, state.child_states[0], offsets, sel, fetch_count, result,
+	                                  result_offset);
 	if (storage_index.IsPushdownExtract()) {
-		state.EnsureChildStates(2);
-		validity->FetchRowsAtSegmentLevel(transaction, state.child_states[0], offsets, sel, fetch_count, result,
-		                                  result_offset);
 		auto &index_children = storage_index.GetChildIndexes();
 		D_ASSERT(index_children.size() == 1);
 		auto &child_storage_index = index_children[0];
@@ -370,10 +372,6 @@ void StructColumnData::FetchRows(TransactionData transaction, ColumnFetchState &
 	}
 
 	auto &child_entries = StructVector::GetEntries(result);
-	state.EnsureChildStates(1 + child_entries.size());
-	// fetch the validity state
-	validity->FetchRowsAtSegmentLevel(transaction, state.child_states[0], offsets, sel, fetch_count, result,
-	                                  result_offset);
 	// fetch the sub-column states
 	for (idx_t i = 0; i < child_entries.size(); i++) {
 		sub_columns[i]->FetchRows(transaction, state.child_states[1 + i], storage_index, offsets, sel, fetch_count,

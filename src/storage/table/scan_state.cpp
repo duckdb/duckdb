@@ -195,13 +195,32 @@ void ColumnScanState::Next(idx_t count) {
 	}
 }
 
+void ColumnScanState::EnsureChildStates(idx_t count) {
+	if (child_states.size() < count) {
+		child_states.reserve(count);
+		while (child_states.size() < count) {
+			child_states.emplace_back(parent, context);
+		}
+	}
+}
+
 void ColumnScanState::ReleasePins() {
 	current = nullptr;
+	segment_tree = nullptr;
 	initialized = false;
 	scan_state.reset();
 	previous_states.clear();
 	for (auto &child_state : child_states) {
 		child_state.ReleasePins();
+	}
+}
+
+void ColumnFetchState::EnsureColumnScanStates(idx_t count) {
+	if (column_scan_states.size() < count) {
+		column_scan_states.reserve(count);
+		while (column_scan_states.size() < count) {
+			column_scan_states.emplace_back(nullptr, context);
+		}
 	}
 }
 
@@ -220,10 +239,8 @@ void ColumnFetchState::SetRowGroup(optional_ptr<SegmentNode<RowGroup>> row_group
 }
 
 void ColumnFetchState::ReleasePins() {
-	scan_state.ReleasePins();
-	scan_state.segment_tree = nullptr;
-	for (auto &child_state : child_states) {
-		child_state.ReleasePins();
+	for (auto &scan_state : column_scan_states) {
+		scan_state.ReleasePins();
 	}
 	row_group = nullptr;
 	pinned_row_group.reset();

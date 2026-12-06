@@ -306,6 +306,7 @@ public:
 			switch (phase_to_be_performed) {
 			case ExecutionPhase::NONE: {
 				// No work to be picked up
+				l_state.fetch_state.ReleasePins();
 				return;
 			}
 			case ExecutionPhase::STORAGE: {
@@ -339,6 +340,7 @@ public:
 				return;
 			}
 			case ExecutionPhase::LOCAL_STORAGE: {
+				l_state.fetch_state.ReleasePins();
 				// Scan (sequentially, always same logical thread) local_storage
 				auto &local_storage = LocalStorage::Get(tx);
 				{

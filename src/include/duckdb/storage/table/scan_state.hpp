@@ -149,6 +149,8 @@ public:
 	void Next(idx_t count);
 	//! Move ONLY this state forward by "count" rows (i.e. not the child states)
 	void NextInternal(idx_t count);
+	//! Ensure child_states has at least count entries
+	void EnsureChildStates(idx_t count);
 	//! Returns the current row position in the segment
 	idx_t GetPositionInSegment() const;
 	//! Releases the segment scan states (and the blocks they pin), including those of the child states
@@ -163,7 +165,7 @@ enum class FetchType {
 };
 
 struct ColumnFetchState {
-	explicit ColumnFetchState(Context &context_p) : context(context_p), scan_state(nullptr, context_p) {
+	explicit ColumnFetchState(Context &context_p) : context(context_p) {
 	}
 
 	FetchType fetch_type = FetchType::TRANSACTIONAL_FETCH;
@@ -172,20 +174,10 @@ struct ColumnFetchState {
 	//! The current row group we are fetching from (pinned so cached scan states stay valid across checkpoints)
 	optional_ptr<SegmentNode<RowGroup>> row_group;
 	shared_ptr<RowGroup> pinned_row_group;
-	//! Any child states of the fetch
-	unsafe_vector<ColumnFetchState> child_states;
-	//! Reusable scan state for segment-level fetches
-	ColumnScanState scan_state;
+	//! Reusable per-column scan states (declared after pinned_row_group so segment pins release first)
+	unsafe_vector<ColumnScanState> column_scan_states;
 
-	void EnsureChildStates(idx_t count) {
-		if (child_states.size() < count) {
-			child_states.reserve(count);
-			while (child_states.size() < count) {
-				child_states.emplace_back(context);
-			}
-		}
-	}
-
+	void EnsureColumnScanStates(idx_t count);
 	void SetRowGroup(optional_ptr<SegmentNode<RowGroup>> row_group_p);
 	void ReleasePins();
 };
