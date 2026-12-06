@@ -450,6 +450,15 @@ TEST_CASE("Test BIT value", "[capi]") {
 		duckdb_free(output.data);
 		duckdb_destroy_value(&value);
 	}
+	{
+		// a BIT is a padding-header byte below 8 followed by at least one data byte
+		uint8_t data[] {0, 0x00};
+		REQUIRE(duckdb_create_bit(duckdb_bit {data, 1}) == nullptr);
+		REQUIRE(duckdb_create_bit(duckdb_bit {data, 0}) == nullptr);
+		REQUIRE(duckdb_create_bit(duckdb_bit {nullptr, 0}) == nullptr);
+		uint8_t out_of_range_padding[] {8, 0xff};
+		REQUIRE(duckdb_create_bit(duckdb_bit {out_of_range_padding, 2}) == nullptr);
+	}
 }
 
 TEST_CASE("Test UUID value", "[capi]") {
