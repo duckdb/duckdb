@@ -73,12 +73,11 @@ unique_ptr<LogicalOperator> FilterPushdown::Rewrite(unique_ptr<LogicalOperator> 
 	case LogicalOperatorType::LOGICAL_FILTER:
 		return PushdownFilter(std::move(op));
 	case LogicalOperatorType::LOGICAL_CROSS_PRODUCT:
-		return PushdownCrossProduct(std::move(op));
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
 	case LogicalOperatorType::LOGICAL_ANY_JOIN:
 	case LogicalOperatorType::LOGICAL_ASOF_JOIN:
 	case LogicalOperatorType::LOGICAL_DELIM_JOIN:
-		return PushdownJoin(std::move(op));
+		return RewriteJoin(std::move(op));
 	case LogicalOperatorType::LOGICAL_PROJECTION:
 		return PushdownProjection(std::move(op));
 	case LogicalOperatorType::LOGICAL_INTERSECT:
@@ -108,6 +107,27 @@ unique_ptr<LogicalOperator> FilterPushdown::Rewrite(unique_ptr<LogicalOperator> 
 
 ClientContext &FilterPushdown::GetContext() {
 	return optimizer.GetContext();
+}
+
+unique_ptr<LogicalOperator> FilterPushdown::RewriteJoin(unique_ptr<LogicalOperator> op) {
+	// FULL join pushdown checks fallible siblings before splitting predicates across its inputs.
+	if (op->type != LogicalOperatorType::LOGICAL_CROSS_PRODUCT &&
+	    op->Cast<LogicalJoin>().join_type == JoinType::OUTER) {
+		return PushdownJoin(std::move(op));
+	}
+	// Evaluate fallible filters only on rows emitted by this join.
+	vector<unique_ptr<Expression>> remaining;
+	for (idx_t i = 0; i < filters.size();) {
+		if (LogicalFilter::IsFallibleFilter(*filters[i]->filter, *op)) {
+			remaining.push_back(std::move(filters[i]->filter));
+			filters.erase_at(i);
+		} else {
+			i++;
+		}
+	}
+	auto result = op->type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT ? PushdownCrossProduct(std::move(op))
+	                                                                     : PushdownJoin(std::move(op));
+	return AddLogicalFilter(std::move(result), std::move(remaining));
 }
 
 unique_ptr<LogicalOperator> FilterPushdown::PushdownJoin(unique_ptr<LogicalOperator> op) {

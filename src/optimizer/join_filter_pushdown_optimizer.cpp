@@ -313,7 +313,7 @@ private:
 	                              const vector<JoinFilterPushdownColumn> &columns);
 	static void AddFilterEquality(filter_equality_graph_t &equalities, ColumnBinding lhs, ColumnBinding rhs);
 	static void CollectJoinFilterEqualities(const LogicalComparisonJoin &join, filter_equality_graph_t &equalities);
-	static bool OperatorHasVolatileExpressions(const LogicalOperator &op);
+	static bool OperatorHasRowSensitiveExpressions(const LogicalOperator &op);
 	static bool FilterTargetPreservesLeftInput(JoinType type);
 	static bool FilterTargetPreservesRightInput(JoinType type);
 
@@ -437,7 +437,10 @@ void FilterTargetFinder::FindScanFilterTargets(LogicalGet &get, const vector<Joi
 	}
 }
 
-bool FilterTargetFinder::OperatorHasVolatileExpressions(const LogicalOperator &op) {
+bool FilterTargetFinder::OperatorHasRowSensitiveExpressions(const LogicalOperator &op) {
+	if (op.type == LogicalOperatorType::LOGICAL_FILTER && op.Cast<LogicalFilter>().HasFalliblePredicate()) {
+		return true;
+	}
 	bool result = false;
 	LogicalOperatorVisitor::EnumerateExpressions(
 	    op, [&](const unique_ptr<Expression> *expr) { result |= (*expr)->IsVolatile(); });
@@ -561,7 +564,7 @@ bool FilterTargetFinder::CanSkipSubtreeInternal(const LogicalOperator &op) {
 	default:
 		break;
 	}
-	if (OperatorHasVolatileExpressions(op)) {
+	if (OperatorHasRowSensitiveExpressions(op)) {
 		return false;
 	}
 	for (auto &child : op.children) {
@@ -628,7 +631,7 @@ FilterTargetFinder::ExpandEquivalentFilterColumns(const filter_equality_graph_t 
 
 void FilterTargetFinder::FindJoinFilterTargets(LogicalOperator &op, const FilterColumns &state,
                                                FilterTargets &targets) {
-	if (OperatorHasVolatileExpressions(op)) {
+	if (OperatorHasRowSensitiveExpressions(op)) {
 		return;
 	}
 	const auto inner = op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT ||
@@ -696,7 +699,7 @@ void FilterTargetFinder::FindWindowFilterTargets(LogicalWindow &window, const ve
 
 void FilterTargetFinder::FindTargets(LogicalOperator &op, const FilterColumns &state, FilterTargets &targets) {
 	const auto &columns = state.columns;
-	if (columns.empty() || OperatorHasVolatileExpressions(op)) {
+	if (columns.empty() || OperatorHasRowSensitiveExpressions(op)) {
 		return;
 	}
 	switch (op.type) {

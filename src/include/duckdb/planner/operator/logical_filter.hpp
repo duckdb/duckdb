@@ -28,6 +28,8 @@ public:
 
 public:
 	vector<ColumnBinding> GetColumnBindings() override;
+	bool HasFalliblePredicate() const;
+	static bool IsFallibleFilter(const Expression &expression, const LogicalOperator &input);
 
 	bool HasProjectionMap() const override {
 		return !projection_map.empty();

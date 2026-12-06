@@ -37,6 +37,8 @@ private:
 	bool can_add_column = false;
 
 private:
+	static bool HasFallibleInnerAnyCondition(const LogicalOperator &op);
+
 	// Generate logical filters pulled up
 	unique_ptr<LogicalOperator> GeneratePullupFilter(unique_ptr<LogicalOperator> child,
 	                                                 vector<unique_ptr<Expression>> &expressions);
