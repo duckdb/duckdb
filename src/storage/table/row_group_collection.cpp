@@ -670,7 +670,7 @@ void RowGroupCollection::Fetch(TransactionData transaction, DataChunk &result, c
 		}
 
 		// 4. bulk per-column fetch
-		state.row_group = row_group;
+		state.SetRowGroup(row_group);
 		current_row_group.FetchRows(transaction, state, column_ids, offsets, sel_for_fetch.get(), visible_count, result,
 		                            count);
 		count += visible_count;

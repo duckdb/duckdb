@@ -169,10 +169,11 @@ struct ColumnFetchState {
 	FetchType fetch_type = FetchType::TRANSACTIONAL_FETCH;
 	//! The context for this fetch
 	reference<Context> context;
+	//! The current row group we are fetching from (pinned so cached scan states stay valid across checkpoints)
+	optional_ptr<SegmentNode<RowGroup>> row_group;
+	shared_ptr<RowGroup> pinned_row_group;
 	//! Any child states of the fetch
 	unsafe_vector<ColumnFetchState> child_states;
-	//! The current row group we are fetching from
-	optional_ptr<SegmentNode<RowGroup>> row_group;
 	//! Reusable scan state for segment-level fetches
 	ColumnScanState scan_state;
 
@@ -185,14 +186,8 @@ struct ColumnFetchState {
 		}
 	}
 
-	void ReleasePins() {
-		scan_state.ReleasePins();
-		scan_state.segment_tree = nullptr;
-		row_group = nullptr;
-		for (auto &child_state : child_states) {
-			child_state.ReleasePins();
-		}
-	}
+	void SetRowGroup(optional_ptr<SegmentNode<RowGroup>> row_group_p);
+	void ReleasePins();
 };
 
 struct ScanFilter {

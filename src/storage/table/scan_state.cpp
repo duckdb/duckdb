@@ -205,6 +205,30 @@ void ColumnScanState::ReleasePins() {
 	}
 }
 
+void ColumnFetchState::SetRowGroup(optional_ptr<SegmentNode<RowGroup>> row_group_p) {
+	if (!row_group_p) {
+		ReleasePins();
+		return;
+	}
+	if (pinned_row_group.get() != &row_group_p->GetNode()) {
+		if (pinned_row_group) {
+			ReleasePins();
+		}
+		pinned_row_group = row_group_p->ReferenceNode();
+	}
+	row_group = row_group_p;
+}
+
+void ColumnFetchState::ReleasePins() {
+	scan_state.ReleasePins();
+	scan_state.segment_tree = nullptr;
+	for (auto &child_state : child_states) {
+		child_state.ReleasePins();
+	}
+	row_group = nullptr;
+	pinned_row_group.reset();
+}
+
 const vector<StorageIndex> &CollectionScanState::GetColumnIds() {
 	return parent.GetColumnIds();
 }
