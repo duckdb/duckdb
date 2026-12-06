@@ -711,20 +711,41 @@ optional<RelationStats> RelationStatisticsHelper::ExtractFilterStats(const Relat
 	return ProjectOutputStats(conditioned, output_bindings);
 }
 
-RelationStats RelationStatisticsHelper::ConditionFilterStats(const RelationStats &child_stats,
-                                                             const vector<unique_ptr<Expression>> &expressions,
-                                                             const vector<ColumnBinding> &bindings) {
+static const Expression &GetFilterExpression(const unique_ptr<Expression> &expression) {
+	return *expression;
+}
+
+static const Expression &GetFilterExpression(reference<const Expression> expression) {
+	return expression.get();
+}
+
+template <class T>
+static RelationStats ConditionFilterStatsInternal(const RelationStats &child_stats, const vector<T> &expressions,
+                                                  const vector<ColumnBinding> &bindings) {
 	auto result = child_stats;
 	RelationColumnStatsLookup columns(child_stats);
 	FilterEstimate estimate {child_stats.cardinality, true};
 	for (auto &expression : expressions) {
-		estimate.Combine(EstimateFilterRows(child_stats.cardinality, *expression, columns, bindings));
+		estimate.Combine(
+		    EstimateFilterRows(child_stats.cardinality, GetFilterExpression(expression), columns, bindings));
 	}
 	ApplyFilterEstimate(result, estimate);
 	for (auto &expression : expressions) {
-		ApplyDirectFilterDomains(result, *expression);
+		ApplyDirectFilterDomains(result, GetFilterExpression(expression));
 	}
 	return result;
+}
+
+RelationStats RelationStatisticsHelper::ConditionFilterStats(const RelationStats &child_stats,
+                                                             const vector<unique_ptr<Expression>> &expressions,
+                                                             const vector<ColumnBinding> &bindings) {
+	return ConditionFilterStatsInternal(child_stats, expressions, bindings);
+}
+
+RelationStats RelationStatisticsHelper::ConditionFilterStats(const RelationStats &child_stats,
+                                                             const vector<reference<const Expression>> &expressions,
+                                                             const vector<ColumnBinding> &bindings) {
+	return ConditionFilterStatsInternal(child_stats, expressions, bindings);
 }
 
 RelationStats RelationStatisticsHelper::ExtractDelimGetStats(LogicalDelimGet &delim_get, ClientContext &context) {

@@ -21,6 +21,7 @@ add_library_unity(
   test_file_buffer_handle_group.cpp
   test_file_system.cpp
   test_fsst.cpp
+  test_deflate.cpp
   test_gzip_file_system.cpp
   test_geometry_extent.cpp
   test_hashed_sort.cpp

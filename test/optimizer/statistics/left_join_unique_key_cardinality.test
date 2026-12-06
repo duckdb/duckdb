@@ -134,6 +134,13 @@ WHERE r.payload IS NULL OR r.payload < 10 ORDER BY p.id;
 0	0
 1	5
 
+# JOIN preservation and the later FILTER each publish their own estimate.
+query II
+EXPLAIN (FORMAT JSON) SELECT p.id, r.payload FROM key_probe p LEFT JOIN key_grid r USING (k, m)
+WHERE r.payload IS NULL OR r.payload < 10;
+----
+physical_plan	<REGEX>:(?s).*"Join Type": "(LEFT|RIGHT)"[^}]*"Estimated Cardinality": "4".*"Estimated Cardinality": "1".*
+
 # Consume existing grouping and CTE key proofs, including reordered output columns.
 query II
 EXPLAIN (FORMAT JSON) SELECT p.id, r.payload FROM key_probe p
