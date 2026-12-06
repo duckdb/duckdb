@@ -70,7 +70,6 @@ class TableStorageInfo;
 class BoundConstraint;
 class AtClause;
 class BoundAtClause;
-class ConstantExpression;
 class TypeExpression;
 
 struct CreateInfo;
@@ -408,7 +407,6 @@ public:
 	//! Resolve a type expression into a concrete type
 	LogicalType BindLogicalType(const ParsedExpression &type_expr);
 	LogicalType BindTypeExpression(const TypeExpression &type_expr, idx_t stack_depth);
-	ErrorData TryBindConstantValue(const ConstantExpression &expr, Value &result) const;
 
 	optional_ptr<Binding> GetMatchingBinding(const Identifier &table_name, const Identifier &column_name,
 	                                         ErrorData &error);

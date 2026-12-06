@@ -2,7 +2,6 @@
 #include "duckdb/main/settings.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/execution/expression_executor.hpp"
-#include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/type_expression.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
@@ -50,18 +49,6 @@ LogicalType Binder::BindTypeExpressionInternal(const TypeExpression &type_expr, 
 				bound_parameters.emplace_back(param->GetAlias().GetIdentifierName(), Value::TYPE(std::move(child_type)),
 				                              location);
 				continue;
-			}
-			if (param->GetExpressionClass() == ExpressionClass::CONSTANT) {
-				ExpressionBinder::CheckStackDepth(stack_depth + 1, max_expression_depth);
-				Value value;
-				auto error = TryBindConstantValue(param->Cast<ConstantExpression>(), value);
-				if (error.HasError()) {
-					error.Throw();
-				}
-				if (CanContainNulls() || !ExpressionBinder::ContainsNullType(value.type())) {
-					bound_parameters.emplace_back(param->GetAlias().GetIdentifierName(), std::move(value), location);
-					continue;
-				}
 			}
 
 			// Otherwise, try to fold it to a constant value
