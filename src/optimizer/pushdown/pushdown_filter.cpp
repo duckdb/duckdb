@@ -9,6 +9,11 @@ using Filter = FilterPushdown::Filter;
 unique_ptr<LogicalOperator> FilterPushdown::PushdownFilter(unique_ptr<LogicalOperator> op) {
 	D_ASSERT(op->type == LogicalOperatorType::LOGICAL_FILTER);
 	auto &filter = op->Cast<LogicalFilter>();
+	if (!filters.empty() && filter.HasFalliblePredicate()) {
+		// Only the filter's own predicates may restrict the input it evaluates.
+		auto pushdown = CreateChildPushdown();
+		return PushFinalFilters(pushdown.Rewrite(std::move(op)));
+	}
 	if (filter.HasProjectionMap()) {
 		if (!filter.expressions.empty()) {
 			return FinishPushdown(std::move(op));

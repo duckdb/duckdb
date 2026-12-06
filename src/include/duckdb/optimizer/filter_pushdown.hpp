@@ -90,6 +90,8 @@ private:
 	unique_ptr<LogicalOperator> PushdownMaterializedCTE(unique_ptr<LogicalOperator> op);
 	//! Push down a LogicalCrossProduct op
 	unique_ptr<LogicalOperator> PushdownCrossProduct(unique_ptr<LogicalOperator> op);
+	//! Rewrite a join without moving fallible filters into its inputs.
+	unique_ptr<LogicalOperator> RewriteJoin(unique_ptr<LogicalOperator> op);
 	//! Push down a join operator
 	unique_ptr<LogicalOperator> PushdownJoin(unique_ptr<LogicalOperator> op);
 	//! Push down a LogicalProjection op

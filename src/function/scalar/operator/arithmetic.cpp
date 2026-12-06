@@ -1737,6 +1737,10 @@ ScalarFunctionSet OperatorFloatDivideFun::GetFunctions() {
 	return fp_divide;
 }
 
+bool IsIntegerDivideFunction(const BoundScalarFunction &function) {
+	return function.GetBindCallback() == BindDivisionByZero<DivideOperator>;
+}
+
 ScalarFunctionSet OperatorIntegerDivideFun::GetFunctions() {
 	ScalarFunctionSet full_divide("//");
 	for (auto &type : LogicalType::Numeric()) {

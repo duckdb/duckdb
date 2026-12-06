@@ -1,0 +1,160 @@
+# name: test/optimizer/pushdown/join_division_necessary_range.test
+# description: Prune impossible divisors while leaving WHERE division errors at the join output
+# group: [pushdown]
+
+statement ok
+CREATE TABLE divisors (k INTEGER, x INTEGER, s VARCHAR);
+INSERT INTO divisors VALUES
+	(1, -2147483648, '7'), (2, -1, '7'), (3, 0, '7'), (4, 1, '7'),
+	(5, 5, '7'), (6, 6, '7'), (7, 2147483647, 'bad'), (8, NULL, '7');
+CREATE TABLE matches (k INTEGER);
+INSERT INTO matches VALUES (1), (2), (4), (5), (5), (6), (7), (8);
+
+# Keep the exact predicate above the hash join, and include zero in the optional scan range.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT p.k, p.x FROM divisors p JOIN matches m USING (k) WHERE 10 // p.x > 1;
+----
+physical_plan	<REGEX>:.*"name": "FILTER".*"name": "HASH_JOIN".*"Table": "[^"]*[.]divisors".*"Filters": .*optional: [(]x BETWEEN 0 AND 5[)].*"Expression": ".*10 // x.*
+
+query II rowsort
+SELECT p.k, p.x FROM divisors p JOIN matches m USING (k) WHERE 10 // p.x > 1;
+----
+4	1
+5	5
+5	5
+
+# The upper bound comes from the literals and includes the last passing divisor.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT p.k, p.x FROM divisors p JOIN matches m USING (k) WHERE 31 // p.x > 4;
+----
+physical_plan	<REGEX>:.*"name": "HASH_JOIN".*"Table": "[^"]*[.]divisors".*"Filters": .*optional: [(]x BETWEEN 0 AND 6[)].*"Expression": ".*31 // x.*
+
+query II rowsort
+SELECT p.k, p.x FROM divisors p JOIN matches m USING (k) WHERE 31 // p.x > 4;
+----
+4	1
+5	5
+5	5
+6	6
+
+query II rowsort
+SELECT p.k, p.x FROM divisors p JOIN matches m USING (k) WHERE 2147483647 // p.x > 0;
+----
+4	1
+5	5
+5	5
+6	6
+7	2147483647
+
+# A maximum threshold leaves zero as the only possible error.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT p.k, p.x FROM divisors p JOIN matches m USING (k) WHERE 10 // p.x > 2147483647;
+----
+physical_plan	<REGEX>:.*"name": "HASH_JOIN".*"Table": "[^"]*[.]divisors".*"Filters": .*optional: [(]x BETWEEN 0 AND 0[)].*"Expression": ".*10 // x.*
+
+query II
+SELECT p.k, p.x FROM divisors p JOIN matches m USING (k) WHERE 10 // p.x > 2147483647;
+----
+
+# Negative numerator or threshold predicates can pass on a negative divisor.
+query II rowsort
+SELECT p.k, p.x FROM divisors p JOIN matches m USING (k) WHERE (-10) // p.x > 1;
+----
+2	-1
+
+query II rowsort
+SELECT p.k, p.x FROM divisors p JOIN matches m USING (k) WHERE 10 // p.x > -1;
+----
+1	-2147483648
+4	1
+5	5
+5	5
+6	6
+7	2147483647
+
+# Reject scan pruning that could skip another fallible operation.
+statement error
+SELECT count(*) FROM divisors p JOIN matches m
+ON p.k = m.k AND CAST(p.s AS INTEGER) + m.k > 0
+WHERE 10 // p.x > 1;
+----
+Could not convert string 'bad' to INT32
+
+statement ok
+CREATE TABLE no_pass (k INTEGER, x INTEGER);
+INSERT INTO no_pass VALUES (1, -100), (2, 6);
+CREATE TABLE effect_keys (s VARCHAR);
+INSERT INTO effect_keys VALUES ('bad'), ('2');
+
+statement error
+SELECT count(*) FROM no_pass p
+JOIN (SELECT CAST(s AS INTEGER) AS k FROM effect_keys) m USING (k)
+WHERE 10 // p.x > 1;
+----
+Could not convert string 'bad' to INT32
+
+statement error
+SELECT count(*) FROM divisors p JOIN matches m USING (k)
+WHERE CAST(p.s AS INTEGER) > 1 AND 10 // p.x > 1;
+----
+Could not convert string 'bad' to INT32
+
+statement error
+SELECT count(*) FROM (SELECT k, x + 1 AS x FROM divisors) p JOIN matches m USING (k)
+WHERE 10 // p.x > 1;
+----
+Overflow in addition of INT32
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT p.k, p.x FROM divisors p JOIN matches m USING (k) WHERE 10 // p.x::BIGINT > 1;
+----
+physical_plan	<!REGEX>:.*"Filters": .*optional: [(]x BETWEEN.*
+
+statement ok
+INSERT INTO matches VALUES (3);
+
+statement error
+SELECT p.k FROM divisors p JOIN matches m USING (k) WHERE 10 // p.x > 1;
+----
+Division by zero
+
+statement error
+SELECT p.k FROM divisors p JOIN matches m USING (k) WHERE 10 // p.x > 2147483647;
+----
+Division by zero
+
+statement ok
+CREATE TABLE ancestor_divisors (x INTEGER);
+INSERT INTO ancestor_divisors VALUES (0), (5), (6), (-3);
+CREATE TABLE ancestor_matches (x INTEGER);
+INSERT INTO ancestor_matches VALUES (0), (5), (6), (-3);
+CREATE TABLE ancestor_selected (x INTEGER);
+INSERT INTO ancestor_selected VALUES (6);
+
+# An outer restriction cannot use the derived range to skip the inner WHERE.
+statement error
+SELECT q.x FROM (
+	SELECT d.x FROM ancestor_divisors d JOIN ancestor_matches USING (x) WHERE 10 // d.x > 1
+) q
+WHERE q.x < 0;
+----
+Division by zero
+
+statement error
+SELECT q.x FROM (
+	SELECT d.x FROM ancestor_divisors d JOIN ancestor_matches USING (x) WHERE 10 // d.x > 1
+) q
+WHERE q.x = 6;
+----
+Division by zero
+
+statement error
+SELECT q.x FROM (
+	SELECT d.x FROM ancestor_divisors d JOIN ancestor_matches USING (x) WHERE 10 // d.x > 1
+) q JOIN ancestor_selected USING (x);
+----
+Division by zero
