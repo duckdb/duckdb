@@ -66,9 +66,7 @@ public:
 	static DuckTransaction &Get(ClientContext &context, Catalog &catalog);
 	LocalStorage &GetLocalStorage();
 	//! Transfers flushed or rolled-back local storage so it can be destroyed outside transaction/commit locks
-	unique_ptr<LocalStorage> TakeRetiredLocalStorage() {
-		return std::move(retired_storage);
-	}
+	unique_ptr<LocalStorage> TakeRetiredLocalStorage();
 
 	void PushCatalogEntry(CatalogEntry &entry, data_ptr_t extra_data, idx_t extra_data_size);
 	void PushAttach(AttachedDatabase &db);
