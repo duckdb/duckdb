@@ -104,6 +104,13 @@ void MetadataWriter::Flush() {
 	ReleaseOwnedBlock();
 }
 
+void MetadataWriter::SetOwnBlocks(bool own_blocks_p) {
+	own_blocks = own_blocks_p;
+	if (!own_blocks) {
+		ReleaseOwnedBlock();
+	}
+}
+
 void MetadataWriter::EndChain() {
 	if (offset < capacity) {
 		memset(Ptr(), 0, capacity - offset);

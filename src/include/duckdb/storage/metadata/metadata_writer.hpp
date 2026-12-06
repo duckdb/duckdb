@@ -37,6 +37,8 @@ public:
 	void SetPool(MetadataPool pool_p) {
 		pool = pool_p;
 	}
+	//! Sets whether sub-blocks allocated from now on come from whole blocks the writer owns
+	void SetOwnBlocks(bool own_blocks);
 	//! Ends the current sub-block, so that what is written next starts in a new one
 	void EndChain();
 	//! The number of bytes written so far

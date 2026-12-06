@@ -196,10 +196,11 @@ void SingleFileTableDataWriter::FinalizeTable(const TableStatistics &global_stat
 		stats_writer.Write<uint64_t>(row_group_pointers.size());
 		total_rows = 0;
 		next_row_id = 0;
-		// loading reads only the statistics, so a row group list longer than a sub-block goes to the default pool
+		// loading reads only the statistics, so long row group lists go to the default pool or to blocks of their own
 		auto sub_block_size = stats_writer.GetManager().GetMetadataBlockSize();
-		MemoryStream short_list;
-		bool long_list = false;
+		auto own_blocks_size = sub_block_size * MetadataManager::METADATA_BLOCK_COUNT / 2;
+		MemoryStream list_start;
+		bool own_blocks = false;
 		for (auto &row_group_pointer : row_group_pointers) {
 			total_rows += row_group_pointer.tuple_count;
 			auto row_group_end = row_group_pointer.row_start + row_group_pointer.tuple_count;
@@ -208,22 +209,27 @@ void SingleFileTableDataWriter::FinalizeTable(const TableStatistics &global_stat
 			}
 
 			// Each RowGroup is its own unit
-			BinarySerializer row_group_serializer(long_list ? static_cast<WriteStream &>(stats_writer) : short_list,
+			BinarySerializer row_group_serializer(own_blocks ? static_cast<WriteStream &>(stats_writer) : list_start,
 			                                      serializer.GetOptions());
 			row_group_serializer.Begin();
 			RowGroup::Serialize(row_group_pointer, row_group_serializer, supports_per_column_writes);
 			row_group_serializer.End();
-			if (!long_list && short_list.GetPosition() > sub_block_size) {
-				long_list = true;
-				stats_writer.SetPool(MetadataPool::DEFAULT);
-				stats_writer.WriteData(short_list.GetData(), short_list.GetPosition());
+			if (!own_blocks && list_start.GetPosition() >= own_blocks_size) {
+				own_blocks = true;
+				stats_writer.SetOwnBlocks(true);
+				stats_writer.WriteData(list_start.GetData(), list_start.GetPosition());
 			}
 		}
-		if (long_list) {
+		if (own_blocks) {
+			stats_writer.EndChain();
+			stats_writer.SetOwnBlocks(false);
+		} else if (list_start.GetPosition() > sub_block_size) {
+			stats_writer.SetPool(MetadataPool::DEFAULT);
+			stats_writer.WriteData(list_start.GetData(), list_start.GetPosition());
 			stats_writer.EndChain();
 			stats_writer.SetPool(MetadataPool::ATTACH);
 		} else {
-			stats_writer.WriteData(short_list.GetData(), short_list.GetPosition());
+			stats_writer.WriteData(list_start.GetData(), list_start.GetPosition());
 		}
 		stats_writer.SetWrittenPointers(nullptr);
 		collection.FinalizeCheckpoint(pointer, written_pointers);
