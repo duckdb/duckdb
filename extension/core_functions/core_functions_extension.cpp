@@ -1,3 +1,4 @@
+#include "duckdb/main/extension/extension_loader.hpp"
 #include "core_functions_extension.hpp"
 #include "core_functions/function_list.hpp"
 
@@ -7,6 +8,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 	FunctionList::RegisterExtensionFunctions(loader, CoreFunctionList::GetFunctionList());
 }
 
+// LCOV_EXCL_START
 void CoreFunctionsExtension::Load(ExtensionLoader &loader) {
 	LoadInternal(loader);
 }
@@ -22,6 +24,7 @@ std::string CoreFunctionsExtension::Version() const {
 	return "";
 #endif
 }
+// LCOV_EXCL_STOP
 
 } // namespace duckdb
 

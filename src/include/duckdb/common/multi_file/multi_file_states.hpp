@@ -10,6 +10,7 @@
 
 #include "duckdb/common/multi_file/multi_file_data.hpp"
 #include "duckdb/common/atomic.hpp"
+#include "duckdb/common/condition_variable.hpp"
 #include "duckdb/common/multi_file/multi_file_options.hpp"
 #include "duckdb/common/multi_file/base_file_reader.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
@@ -27,6 +28,8 @@ struct MultiFileReaderInterface;
 struct MultiFileReaderBindData {
 	//! The (global) column id of the filename column (if any)
 	optional_idx filename_idx;
+	//! The (global) column id of the file_row_number column (if any) - it is read from the row number virtual column
+	optional_idx file_row_number_idx;
 	//! The set of hive partitioning indexes (if any)
 	vector<HivePartitioningIndex> hive_partitioning_indexes;
 	//! (optional) The schema set by the multi file reader
@@ -86,7 +89,8 @@ struct MultiFileBindData : public TableFunctionData {
 	//! Table column names - set when using COPY tbl FROM file.parquet
 	vector<string> table_columns;
 	shared_ptr<BaseFileReader> initial_reader;
-	// The union readers are created (when the union_by_name option is on) during binding
+	//! Bound file descriptions, retained independently of consumable readers.
+	//! Contains the first file or all files opened for schema discovery.
 	vector<shared_ptr<BaseUnionData>> union_readers;
 
 	void Initialize(shared_ptr<BaseFileReader> reader) {
@@ -100,6 +104,14 @@ struct MultiFileBindData : public TableFunctionData {
 	}
 
 	unique_ptr<FunctionData> Copy() const override;
+
+	//! Whether an output column is supplied by a filename, row-number or Hive partition role.
+	DUCKDB_API bool IsGeneratedColumn(idx_t column_idx) const;
+	//! Match a physical column to an output column without a generated override or conversion (including collations).
+	DUCKDB_API bool MatchesPhysicalColumn(idx_t column_idx, const Identifier &physical_name,
+	                                      const LogicalType &physical_type) const;
+	//! Whether all physical roots have the output names and types at the same positions, without generated roles.
+	DUCKDB_API bool HasIdentityMapping(const vector<MultiFileColumnDefinition> &physical_columns) const;
 };
 
 //! Per-file data for the multi file reader
@@ -152,6 +164,8 @@ struct MultiFileReaderData {
 	OpenFileInfo file_to_be_opened;
 };
 
+enum class MultiFileScheduling { UNINITIALIZED, DIRECT, ORDERED, AFFINITY };
+
 struct MultiFileGlobalState : public GlobalTableFunctionState {
 	explicit MultiFileGlobalState(MultiFileList &file_list_p);
 	explicit MultiFileGlobalState(unique_ptr<MultiFileList> owned_file_list_p);
@@ -168,14 +182,17 @@ struct MultiFileGlobalState : public GlobalTableFunctionState {
 	//! Lock
 	mutable mutex lock;
 	//! Signal to other threads that a file failed to open, letting every thread abort.
-	bool error_opening_file = false;
+	//! Atomic because a cancelled file open settles it while the scheduling thread may hold the lock.
+	atomic<bool> error_opening_file {false};
+	//! Signalled when an async file open settles, waking the threads waiting for the front file
+	condition_variable async_open_settled;
 
 	//! Index of file currently up for scanning
 	atomic<idx_t> file_index;
 	//! Number of files that were actually opened by the scan
 	atomic<idx_t> files_opened = 0;
 	//! Index of the lowest file we know we have completely read
-	mutable idx_t completed_file_index = 0;
+	mutable atomic<idx_t> completed_file_index {0};
 	//! The current set of readers
 	vector<unique_ptr<MultiFileReaderData>> readers;
 
@@ -190,6 +207,8 @@ struct MultiFileGlobalState : public GlobalTableFunctionState {
 	unique_ptr<GlobalTableFunctionState> global_state;
 
 	unique_ptr<ScanReadAhead> read_ahead;
+	//! Scheduling is fixed by the first local initialization, when pipeline ordering is known.
+	MultiFileScheduling scheduling = MultiFileScheduling::UNINITIALIZED;
 	ScanStatePool<LocalTableFunctionState> state_pool;
 
 	optional_ptr<const PhysicalOperator> op;
@@ -226,7 +245,20 @@ enum class MultiFileClaimResult : uint8_t {
 };
 
 //! A single, independently schedulable unit of scan work (e.g. one Parquet row group of one file)
-struct MultiFileScanJobState {
+struct MultiFileScanJob : public ScanReadAheadJob {
+	//! Conservative reader/decode-state estimate, separate from the scheduled I/O bytes.
+	static constexpr idx_t ESTIMATED_MEMORY = 16ULL * 1024 * 1024;
+
+	~MultiFileScanJob() override {
+		SettleIO();
+	}
+	optional_idx ResolveAffinity() override {
+		return reader->GetScanAffinity(*scan_state);
+	}
+	idx_t GetMemoryUsage() const override {
+		return ESTIMATED_MEMORY;
+	}
+
 	//! The reader producing this job
 	shared_ptr<BaseFileReader> reader;
 	//! Per-file data for the reader
@@ -244,7 +276,7 @@ public:
 
 public:
 	//! The job currently being scanned by this thread
-	unique_ptr<ScanReadAheadJobWrapper<MultiFileScanJobState>> job;
+	unique_ptr<MultiFileScanJob> job;
 	//! Job's state
 	MultiFileJobState job_state = MultiFileJobState::NONE;
 	//! The chunk written to by the reader, handed to FinalizeChunk to transform to the global schema
@@ -257,6 +289,8 @@ public:
 	ExpressionExecutor executor;
 	//! Number of rows scanned by this thread (for profiling)
 	idx_t rows_scanned = 0;
+	//! FinalizeScan may have no job, here's a special batch index for it
+	optional_idx finalize_batch_index;
 };
 
 } // namespace duckdb

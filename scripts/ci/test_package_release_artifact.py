@@ -3,9 +3,11 @@
 import os
 import stat
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -40,6 +42,49 @@ class PackageReleaseArtifactTest(unittest.TestCase):
                 self.assertTrue(members[0].mode & stat.S_IXUSR)
                 self.assertEqual(archive.extractfile(members[0]).read(), b"binary")
 
+    def test_cli_zip_release_artifact(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            cli = root / "duckdb.exe"
+            cli.write_bytes(b"binary")
+
+            self.run_make(
+                "cli-zip-release-artifact",
+                root,
+                ARTIFACT_SUFFIX="windows-amd64",
+                CLI_BINARY=str(cli),
+            )
+
+            archive_path = root / "duckdb-cli-windows-amd64.zip"
+            with zipfile.ZipFile(archive_path) as archive:
+                self.assertEqual(archive.namelist(), ["duckdb.exe"])
+                self.assertEqual(archive.getinfo("duckdb.exe").compress_type, zipfile.ZIP_DEFLATED)
+                self.assertEqual(archive.read("duckdb.exe"), b"binary")
+
+    def test_test_release_artifact(self):
+        for executable, suffix in (("duckdb", "linux-amd64"), ("duckdb.exe", "windows-amd64")):
+            with self.subTest(executable=executable), tempfile.TemporaryDirectory() as temp_dir:
+                root = Path(temp_dir)
+                cli = root / executable
+                cli.write_bytes(b"shell")
+                cli.chmod(0o755)
+                extension = root / "test.duckdb_extension"
+                extension.write_bytes(b"test extension")
+                self.run_make(
+                    "test-release-artifact",
+                    root,
+                    ARTIFACT_SUFFIX=suffix,
+                    CLI_BINARY=str(cli),
+                    TEST_EXTENSION_BINARY=str(extension),
+                )
+                with tarfile.open(root / f"duckdb-test-{suffix}.tar.gz", "r:gz") as archive:
+                    self.assertEqual(archive.getnames(), [executable, "extension/test/test.duckdb_extension"])
+                    self.assertEqual(archive.extractfile(executable).read(), b"shell")
+                    self.assertTrue(archive.getmember(executable).mode & stat.S_IXUSR)
+                    self.assertEqual(
+                        archive.extractfile("extension/test/test.duckdb_extension").read(), b"test extension"
+                    )
+
     def test_shared_libraries_release_artifact(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
@@ -67,6 +112,7 @@ class PackageReleaseArtifactTest(unittest.TestCase):
                         "duckdb_v2.h",
                         "duckdb_extension.h",
                         "duckdb_extension_v2.h",
+                        "duckdb_static_extension.h",
                     },
                 )
                 self.assertTrue(members["libduckdb.so"].issym())
@@ -79,6 +125,8 @@ class PackageReleaseArtifactTest(unittest.TestCase):
             libraries.mkdir()
             library = libraries / "libduckdb_static.a"
             library.write_bytes(b"library")
+            shell = libraries / "libduckdb_shell.a"
+            shell.write_bytes(b"shell")
             extension = libraries / "libcore_functions_extension.a"
             extension.write_bytes(b"extension")
 
@@ -96,15 +144,120 @@ class PackageReleaseArtifactTest(unittest.TestCase):
                     set(members),
                     {
                         "libduckdb_static.a",
+                        "libduckdb_shell.a",
                         "libcore_functions_extension.a",
                         "duckdb.h",
                         "duckdb_v2.h",
                         "duckdb_extension.h",
                         "duckdb_extension_v2.h",
+                        "duckdb_static_extension.h",
                     },
                 )
                 self.assertEqual(archive.extractfile(members["libduckdb_static.a"]).read(), b"library")
+                self.assertEqual(archive.extractfile(members["libduckdb_shell.a"]).read(), b"shell")
                 self.assertEqual(archive.extractfile(members["libcore_functions_extension.a"]).read(), b"extension")
+
+    def test_release_artifact_includes_native_test_probe(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            source = root / "linux-build"
+            (source / "test").mkdir(parents=True)
+            (source / "duckdb").write_bytes(b"duckdb")
+            (source / "test" / "unittest").write_bytes(b"unittest")
+            (source / "test" / "run").write_text("# runner\n", encoding="utf-8")
+            probe = source / "test" / "block_allocator_fault_injection"
+            probe.write_bytes(b"probe")
+            probe.chmod(0o644)
+
+            archive_path = root / "release-artifact.tar.gz"
+            self.run_make(
+                "release-artifact",
+                root,
+                RELEASE_ARTIFACT_SOURCE_DIR=str(source),
+                RELEASE_ARTIFACT_STAGING_DIR=str(root / "staging"),
+                RELEASE_ARTIFACT_TARBALL=str(archive_path),
+            )
+
+            with tarfile.open(archive_path, mode="r:gz") as archive:
+                member = archive.getmember("release/test/block_allocator_fault_injection")
+                self.assertEqual(archive.extractfile(member).read(), b"probe")
+                self.assertTrue(member.mode & stat.S_IXUSR)
+
+    def test_release_artifact_normalizes_windows_layout(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            source = root / "windows-build"
+            (source / "src").mkdir(parents=True)
+            (source / "test" / "extension").mkdir(parents=True)
+            (source / "extension" / "json").mkdir(parents=True)
+            (source / "extension" / "test").mkdir(parents=True)
+
+            (source / "duckdb.exe").write_bytes(b"executable")
+            (source / "duckdb.exe").chmod(0o644)
+            (source / "test" / "run.py").write_text("# runner\n", encoding="utf-8")
+            (source / "test" / "run.bat").write_text("@echo off\n", encoding="utf-8")
+            (source / "test" / "unittest.py").write_text("# compatibility runner\n", encoding="utf-8")
+            (source / "test" / "unittest.bat").write_text("@echo off\n", encoding="utf-8")
+            (source / "src" / "duckdb.dll").write_bytes(b"shared")
+            (source / "src" / "duckdb_static.lib").write_bytes(b"static")
+            (source / "extension" / "json" / "json_extension.lib").write_bytes(b"extension library")
+            (source / "extension" / "test" / "test.duckdb_extension").write_bytes(b"test extension")
+            repository_extension = Path("repository/vtest/windows_amd64/test.duckdb_extension")
+            (source / repository_extension.parent).mkdir(parents=True)
+            (source / repository_extension).write_bytes(b"test extension")
+            (source / "test" / "extension" / "loadable_extension_demo.duckdb_extension").write_bytes(b"test fixture")
+            (source / "test" / "extension" / "duckdb_tests.duckdb_extension").write_bytes(b"test bundle")
+            if sys.platform == "darwin":
+                subprocess.run(
+                    [
+                        "xattr",
+                        "-w",
+                        "com.duckdb.test",
+                        "metadata",
+                        str(source / "test" / "extension" / "duckdb_tests.duckdb_extension"),
+                    ],
+                    check=True,
+                )
+
+            archive_path = root / "release-artifact.tar.gz"
+            environment = os.environ.copy()
+            subprocess.run(
+                [
+                    "make",
+                    "release-artifact",
+                    f"RELEASE_ARTIFACT_SOURCE_DIR={source}",
+                    f"RELEASE_ARTIFACT_STAGING_DIR={root / 'staging'}",
+                    f"RELEASE_ARTIFACT_TARBALL={archive_path}",
+                ],
+                cwd=REPO_ROOT,
+                env=environment,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+
+            with tarfile.open(archive_path, mode="r:gz") as archive:
+                members = {member.name: member for member in archive.getmembers()}
+                expected = {
+                    "release/duckdb.exe",
+                    "release/test/run.py",
+                    "release/test/run.bat",
+                    "release/test/unittest.py",
+                    "release/test/unittest.bat",
+                    "release/src/duckdb.dll",
+                    "release/src/duckdb_static.lib",
+                    "release/extension/json/json_extension.lib",
+                    f"release/{repository_extension.as_posix()}",
+                    "release/test/extension/loadable_extension_demo.duckdb_extension",
+                    "release/test/extension/duckdb_tests.duckdb_extension",
+                }
+                self.assertTrue(expected.issubset(members), expected - members.keys())
+                self.assertFalse(any(Path(name).name.startswith("._") for name in members), members.keys())
+                self.assertNotIn("release/extension/test/test.duckdb_extension", members)
+                self.assertEqual(
+                    archive.extractfile(members[f"release/{repository_extension.as_posix()}"]).read(), b"test extension"
+                )
+                self.assertTrue(members["release/duckdb.exe"].mode & stat.S_IXUSR)
 
 
 if __name__ == "__main__":

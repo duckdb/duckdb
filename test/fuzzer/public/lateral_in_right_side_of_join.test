@@ -20,6 +20,6 @@ SELECT * FROM t1, t0 JOIN LATERAL (SELECT t1.c1 AS col0) _subq ON true;
 2	4	3	2
 
 query IIII
-SELECT * FROM t1, t0 INNER JOIN (SELECT t1.c1 AS col0) ON true;
+SELECT * FROM t1, t0 INNER JOIN LATERAL (SELECT t1.c1 AS col0) ON true;
 ----
 2	4	3	2

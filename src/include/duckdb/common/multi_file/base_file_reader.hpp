@@ -26,6 +26,7 @@ class AsyncResult;
 class DataChunk;
 struct GlobalTableFunctionState;
 struct LocalTableFunctionState;
+class ReadAheadOpenFile;
 
 struct BaseFileReaderExpression {
 public:
@@ -69,6 +70,8 @@ public:
 	unique_ptr<DeleteFilter> deletion_filter;
 	//! Global identifiers (which column position of the projected output this filter operates) for the filters
 	vector<MultiFileGlobalIndex> filter_global_indices;
+	//! Counts the file against the open file budget of read-ahead until the reader closes it
+	shared_ptr<ReadAheadOpenFile> read_ahead_open_file;
 
 public:
 	const vector<MultiFileColumnDefinition> &GetColumns() const {
@@ -81,6 +84,10 @@ public:
 		//! Whether or not to push casts into the cast map
 		return false;
 	}
+	//! Whether the reader only produces the rows its deletion filter selects
+	virtual bool SupportsDeletionFilter() const {
+		return false;
+	}
 	//! Adds a virtual column to be projected at the end
 	virtual void AddVirtualColumn(column_t virtual_column_id) {
 		throw InternalException("Reader %s does not support AddVirtualColumn", GetReaderType());
@@ -90,6 +97,9 @@ public:
 	DUCKDB_API virtual shared_ptr<BaseUnionData> GetUnionData(idx_t file_idx);
 	//! Get statistics for a specific column
 	DUCKDB_API virtual unique_ptr<BaseStatistics> GetStatistics(ClientContext &context, const Identifier &name);
+	//! Get statistics for a virtual column the reader produces (e.g. the row number of every row within the file)
+	DUCKDB_API virtual unique_ptr<BaseStatistics> GetVirtualColumnStatistics(ClientContext &context,
+	                                                                         column_t virtual_column_id);
 	//! Prepare reader for scanning
 	DUCKDB_API virtual void PrepareReader(ClientContext &context, GlobalTableFunctionState &);
 	//! Called after opening when the scan is driven by read-ahead, lets the reader pre-open scan resources
@@ -103,6 +113,12 @@ public:
 	//! Function to schedule IO tasks, if Reader supports that
 	DUCKDB_API virtual AsyncResult ScheduleIO(ClientContext &context, GlobalTableFunctionState &gstate,
 	                                          LocalTableFunctionState &lstate);
+	//! Placement in BlockAllocator's fallback shard domain, after scheduled I/O settles and before decoding.
+	//! Runs on a producer or I/O worker without the multi-file lock; different jobs may share this reader.
+	//! Inspect only this job's retained buffers: do not perform I/O or mutate shared reader state.
+	virtual optional_idx GetScanAffinity(LocalTableFunctionState &lstate) {
+		return optional_idx();
+	}
 	//! Scan a chunk
 	virtual AsyncResult Scan(ClientContext &context, GlobalTableFunctionState &global_state,
 	                         LocalTableFunctionState &local_state, DataChunk &chunk) = 0;
@@ -167,6 +183,8 @@ public:
 		return optional_idx();
 	}
 	virtual unique_ptr<BaseStatistics> GetStatistics(ClientContext &context, const Identifier &name);
+	DUCKDB_API virtual unique_ptr<BaseStatistics> GetVirtualColumnStatistics(ClientContext &context,
+	                                                                         column_t virtual_column_id);
 
 public:
 	template <class TARGET>

@@ -18,7 +18,7 @@ static duckdb::unique_ptr<FunctionData> ICUBindIntervalMonths(BindScalarFunction
 	if (!calendar.SupportsIntervals()) {
 		throw NotImplementedException("INTERVALs do not work with 13 month calendars. Try using DATE_DIFF instead.");
 	}
-	return std::move(result);
+	return result;
 }
 
 struct ICUCalendarAdd {
@@ -70,24 +70,12 @@ timestamp_tz_t ICUCalendarAdd::Operation(timestamp_tz_t timestamp, interval_t in
 	int64_t millis = timestamp.value / Interval::MICROS_PER_MSEC;
 	int64_t micros = timestamp.value % Interval::MICROS_PER_MSEC;
 
-	// Manually move the µs
-	micros += interval.micros % Interval::MICROS_PER_MSEC;
-	if (micros >= Interval::MICROS_PER_MSEC) {
-		micros -= Interval::MICROS_PER_MSEC;
-		++millis;
-	} else if (micros < 0) {
-		micros += Interval::MICROS_PER_MSEC;
-		--millis;
-	}
-
-	// Make sure the value is still in range
-	date_t d;
-	dtime_t t;
-	auto us = MultiplyOperatorOverflowCheck::Operation<int64_t, int64_t, int64_t>(millis, Interval::MICROS_PER_MSEC);
-	Timestamp::Convert(timestamp_t(us), d, t);
-
-	// Now use the calendar to add the other parts
 	calendar->SetTime(millis);
+
+	// PG applies the interval fields from ragged to non-ragged, with months before days,
+	// regardless of the sign of each field
+	calendar->Add(CAL_MONTH, interval.months);
+	calendar->Add(CAL_DATE, interval.days);
 
 	// Break units apart to avoid overflow
 	auto interval_h = interval.micros / Interval::MICROS_PER_MSEC;
@@ -101,26 +89,19 @@ timestamp_tz_t ICUCalendarAdd::Operation(timestamp_tz_t timestamp, interval_t in
 	const auto interval_m = static_cast<int32_t>(interval_h % Interval::MINS_PER_HOUR);
 	interval_h /= Interval::MINS_PER_HOUR;
 
-	if (interval.months < 0 || interval.days < 0 || interval.micros < 0) {
-		// Add interval fields from lowest to highest (non-ragged to ragged)
-		calendar->Add(CAL_MILLISECOND, interval_ms);
-		calendar->Add(CAL_SECOND, interval_s);
-		calendar->Add(CAL_MINUTE, interval_m);
-		CalendarAddHour(calendar, interval_h);
+	CalendarAddHour(calendar, interval_h);
+	calendar->Add(CAL_MINUTE, interval_m);
+	calendar->Add(CAL_SECOND, interval_s);
+	calendar->Add(CAL_MILLISECOND, interval_ms);
 
-		// PG Adds months before days
-		calendar->Add(CAL_MONTH, interval.months);
-		calendar->Add(CAL_DATE, interval.days);
-	} else {
-		// PG Adds months before days
-		calendar->Add(CAL_MONTH, interval.months);
-		calendar->Add(CAL_DATE, interval.days);
-
-		// Add interval fields from highest to lowest (ragged to non-ragged)
-		CalendarAddHour(calendar, interval_h);
-		calendar->Add(CAL_MINUTE, interval_m);
-		calendar->Add(CAL_SECOND, interval_s);
-		calendar->Add(CAL_MILLISECOND, interval_ms);
+	// Manually move the µs, carrying any borrowed ms into the calendar
+	micros += interval.micros % Interval::MICROS_PER_MSEC;
+	if (micros >= Interval::MICROS_PER_MSEC) {
+		micros -= Interval::MICROS_PER_MSEC;
+		calendar->Add(CAL_MILLISECOND, 1);
+	} else if (micros < 0) {
+		micros += Interval::MICROS_PER_MSEC;
+		calendar->Add(CAL_MILLISECOND, -1);
 	}
 
 	return ICUDateFunc::GetTime(calendar, micros);
@@ -132,9 +113,36 @@ timestamp_tz_t ICUCalendarAdd::Operation(interval_t interval, timestamp_tz_t tim
 }
 
 template <>
+timestamp_tz_ns_t ICUCalendarAdd::Operation(timestamp_tz_ns_t ns, interval_t interval, TZCalendar &calendar) {
+	if (!ns.IsFinite()) {
+		return ns;
+	}
+	timestamp_tz_t us;
+	int64_t nanos;
+	const auto precision = ns.PRECISION / us.PRECISION;
+	Timestamp::SplitTime(ns.value, precision, us.value, nanos);
+	us = Operation<timestamp_tz_t, interval_t, timestamp_tz_t>(us, interval, calendar);
+	if (!Timestamp::TryCombineUnits(us.value, nanos, precision, ns.value)) {
+		throw OutOfRangeException("Cannot add interval to timestamp_tz_ns");
+	}
+	return ns;
+}
+
+template <>
+timestamp_tz_ns_t ICUCalendarAdd::Operation(interval_t interval, timestamp_tz_ns_t timestamp, TZCalendar &calendar) {
+	return Operation<timestamp_tz_ns_t, interval_t, timestamp_tz_ns_t>(timestamp, interval, calendar);
+}
+
+template <>
 timestamp_tz_t ICUCalendarSub::Operation(timestamp_tz_t timestamp, interval_t interval, TZCalendar &calendar) {
-	const interval_t negated {-interval.months, -interval.days, -interval.micros};
+	const auto negated = Interval::Invert(interval);
 	return ICUCalendarAdd::template Operation<timestamp_tz_t, interval_t, timestamp_tz_t>(timestamp, negated, calendar);
+}
+
+template <>
+timestamp_tz_ns_t ICUCalendarSub::Operation(timestamp_tz_ns_t ns, interval_t interval, TZCalendar &calendar) {
+	const auto negated = Interval::Invert(interval);
+	return ICUCalendarAdd::template Operation<timestamp_tz_ns_t, interval_t, timestamp_tz_ns_t>(ns, negated, calendar);
 }
 
 template <>
@@ -255,20 +263,36 @@ struct ICUDateAdd : public ICUDateFunc {
 		                      ICUBindIntervalMonths);
 	}
 
-	template <typename TA, typename TB, typename OP>
-	static ScalarFunction GetDateAddFunction(const LogicalTypeId &left_type, const LogicalTypeId &right_type) {
-		return GetBinaryDateFunction<TA, TB, timestamp_tz_t, OP>(left_type, right_type, LogicalType::TIMESTAMP_TZ);
+	template <typename TA, typename TB, typename TR, typename OP>
+	static ScalarFunction GetDateAddFunction(const LogicalTypeId &left_type, const LogicalTypeId &right_type,
+	                                         const LogicalTypeId &result_type) {
+		return GetBinaryDateFunction<TA, TB, TR, OP>(left_type, right_type, result_type);
+	}
+
+	template <typename T>
+	static void AddDateAddFunctions(ScalarFunctionSet &set, const LogicalTypeId &type) {
+		//	temporal + interval
+		auto tstz_interval_fun =
+		    GetDateAddFunction<T, interval_t, T, ICUCalendarAdd>(type, LogicalType::INTERVAL, type);
+		tstz_interval_fun.GetSignature().GetParameter(0).SetName("left");
+		tstz_interval_fun.GetSignature().GetParameter(1).SetName("right");
+		set.AddFunction(tstz_interval_fun);
+
+		//	interval + temporal
+		auto interval_tstz_fun =
+		    GetDateAddFunction<interval_t, T, T, ICUCalendarAdd>(LogicalType::INTERVAL, type, type);
+		interval_tstz_fun.GetSignature().GetParameter(0).SetName("left");
+		interval_tstz_fun.GetSignature().GetParameter(1).SetName("right");
+		set.AddFunction(interval_tstz_fun);
 	}
 
 	static void AddDateAddOperators(const Identifier &name, ExtensionLoader &loader) {
-		//	temporal + interval
 		ScalarFunctionSet set {name};
-		set.AddFunction(GetDateAddFunction<timestamp_tz_t, interval_t, ICUCalendarAdd>(LogicalType::TIMESTAMP_TZ,
-		                                                                               LogicalType::INTERVAL));
-		set.AddFunction(GetDateAddFunction<interval_t, timestamp_tz_t, ICUCalendarAdd>(LogicalType::INTERVAL,
-		                                                                               LogicalType::TIMESTAMP_TZ));
+		AddDateAddFunctions<timestamp_tz_t>(set, LogicalType::TIMESTAMP_TZ);
+		AddDateAddFunctions<timestamp_tz_ns_t>(set, LogicalType::TIMESTAMP_TZ_NS);
 		// throws for dates that overflow the timestamp range
 		set.SetFallible();
+		set.SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY);
 		loader.RegisterFunction(set);
 	}
 
@@ -282,26 +306,47 @@ struct ICUDateAdd : public ICUDateFunc {
 		return GetBinaryDateFunction<TA, TB, interval_t, OP>(left_type, right_type, LogicalType::INTERVAL);
 	}
 
-	static void AddDateSubOperators(const Identifier &name, ExtensionLoader &loader) {
+	template <typename T>
+	static void AddDateSubFunction(ScalarFunctionSet &set, const LogicalTypeId &type) {
 		//	temporal - interval
+		auto tstz_interval_fun =
+		    GetDateAddFunction<T, interval_t, T, ICUCalendarSub>(type, LogicalType::INTERVAL, type);
+		tstz_interval_fun.GetSignature().GetParameter(0).SetName("left");
+		tstz_interval_fun.GetSignature().GetParameter(1).SetName("right");
+		set.AddFunction(tstz_interval_fun);
+	}
+
+	static void AddDateSubOperators(const Identifier &name, ExtensionLoader &loader) {
 		ScalarFunctionSet set {name};
-		set.AddFunction(GetDateAddFunction<timestamp_tz_t, interval_t, ICUCalendarSub>(LogicalType::TIMESTAMP_TZ,
-		                                                                               LogicalType::INTERVAL));
+		AddDateSubFunction<timestamp_tz_t>(set, LogicalType::TIMESTAMP_TZ);
+		AddDateSubFunction<timestamp_tz_ns_t>(set, LogicalType::TIMESTAMP_TZ_NS);
 
 		//	temporal - temporal
-		set.AddFunction(GetBinaryAgeFunction<timestamp_tz_t, timestamp_tz_t, ICUCalendarSub>(
-		    LogicalType::TIMESTAMP_TZ, LogicalType::TIMESTAMP_TZ));
+		auto tstz_tstz_fun = GetBinaryAgeFunction<timestamp_tz_t, timestamp_tz_t, ICUCalendarSub>(
+		    LogicalType::TIMESTAMP_TZ, LogicalType::TIMESTAMP_TZ);
+		tstz_tstz_fun.GetSignature().GetParameter(0).SetName("left");
+		tstz_tstz_fun.GetSignature().GetParameter(1).SetName("right");
+		set.AddFunction(tstz_tstz_fun);
 		// throws for dates that overflow the timestamp range
 		set.SetFallible();
+		set.SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY);
 		loader.RegisterFunction(set);
 	}
 
 	static void AddDateAgeFunctions(const Identifier &name, ExtensionLoader &loader) {
 		//	age(temporal, temporal)
 		ScalarFunctionSet set {name};
-		set.AddFunction(GetBinaryAgeFunction<timestamp_tz_t, timestamp_tz_t, ICUCalendarAge>(
-		    LogicalType::TIMESTAMP_TZ, LogicalType::TIMESTAMP_TZ));
-		set.AddFunction(GetUnaryAgeFunction<timestamp_tz_t, ICUCalendarAge>(LogicalType::TIMESTAMP_TZ));
+		auto binary_fun = GetBinaryAgeFunction<timestamp_tz_t, timestamp_tz_t, ICUCalendarAge>(
+		    LogicalType::TIMESTAMP_TZ, LogicalType::TIMESTAMP_TZ);
+		binary_fun.GetSignature().GetParameter(0).SetName("timestamp1");
+		binary_fun.GetSignature().GetParameter(1).SetName("timestamp2");
+		binary_fun.SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY);
+		set.AddFunction(binary_fun);
+		auto unary_fun = GetUnaryAgeFunction<timestamp_tz_t, ICUCalendarAge>(LogicalType::TIMESTAMP_TZ);
+		unary_fun.GetSignature().GetParameter(0).SetName("timestamp");
+		// the age is taken at the start of the transaction
+		unary_fun.SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY);
+		set.AddFunction(unary_fun);
 		// throws for dates that overflow the timestamp range
 		set.SetFallible();
 		loader.RegisterFunction(set);

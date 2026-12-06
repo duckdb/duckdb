@@ -3,8 +3,8 @@
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 
-#include "miniz.hpp"
-#include "miniz_wrapper.hpp"
+#include "duckdb/common/gzip/deflate.hpp"
+#include "duckdb/common/gzip/gzip_stream.hpp"
 
 #include "duckdb/common/limits.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -57,7 +57,7 @@ namespace {
 
  */
 
-idx_t GZipConsumeString(QueryContext context, FileHandle &input) {
+idx_t GZipConsumeString(Context &context, FileHandle &input) {
 	idx_t size = 1; // terminator
 	char buffer[1];
 	while (input.Read(context, buffer, 1) == 1) {
@@ -69,34 +69,60 @@ idx_t GZipConsumeString(QueryContext context, FileHandle &input) {
 	return size;
 }
 
-struct MiniZStreamWrapper : public StreamWrapper {
-	~MiniZStreamWrapper() override;
+idx_t GZipReadExact(Context &context, FileHandle &input, data_ptr_t buffer, idx_t size) {
+	idx_t total_read = 0;
+	while (total_read < size) {
+		auto read_count = input.Read(context, buffer + total_read, size - total_read);
+		if (read_count <= 0) {
+			break;
+		}
+		total_read += NumericCast<idx_t>(read_count);
+	}
+	return total_read;
+}
+
+enum class GZipReadState : uint8_t { DEFLATE, FOOTER, HEADER, EXTRA_LENGTH, EXTRA_DATA, FILE_NAME };
+
+struct GZipStreamWrapper : public StreamWrapper {
+	~GZipStreamWrapper() override;
 
 	CompressedFile *file = nullptr;
-	unique_ptr<duckdb_miniz::mz_stream> mz_stream_ptr;
+	unique_ptr<DeflateDecompressor> inflater;
+	unique_ptr<DeflateCompressor> deflater;
 	bool writing = false;
-	duckdb_miniz::mz_ulong crc;
-	idx_t total_size;
+	bool file_initialized = false;
+	uint32_t crc = 0;
+	idx_t total_size = 0;
+	GZipReadState read_state = GZipReadState::DEFLATE;
+	idx_t state_bytes_remaining = 0;
+	idx_t gzip_header_size = 0;
+	idx_t gzip_header_bytes = 0;
+	uint8_t gzip_header[GZIP_HEADER_MINSIZE];
+	idx_t gzip_xlen_bytes = 0;
+	uint8_t gzip_xlen[2];
 
 public:
-	void Initialize(QueryContext context, CompressedFile &file, bool write) override;
+	void Initialize(Context &context, CompressedFile &file, bool write) override;
 
 	bool Read(StreamData &stream_data) override;
+	void FinalizeRead(StreamData &stream_data) override;
 	void Write(CompressedFile &file, StreamData &stream_data, data_ptr_t buffer, int64_t nr_bytes) override;
 
 	void Close() override;
 	void AbortWrite() override;
 
-	void FlushStream() const;
+	void FlushStream();
+	void WriteCompressedOutput(bool force);
+	bool ReadNextMemberHeader(StreamData &stream_data);
 };
 
-MiniZStreamWrapper::~MiniZStreamWrapper() {
+GZipStreamWrapper::~GZipStreamWrapper() {
 	// avoid closing if destroyed during stack unwinding
 	if (Exception::UncaughtException()) {
 		return;
 	}
 	try {
-		MiniZStreamWrapper::Close();
+		GZipStreamWrapper::Close();
 	} catch (std::exception &ex) {
 		if (file && file->child_handle) {
 			// FIXME: Make any log context available here.
@@ -104,7 +130,7 @@ MiniZStreamWrapper::~MiniZStreamWrapper() {
 			try {
 				const auto logger = file->child_handle->logger;
 				if (logger) {
-					DUCKDB_LOG_ERROR(logger, "MiniZStreamWrapper::~MiniZStreamWrapper()\t\t" + data.Message())
+					DUCKDB_LOG_ERROR(logger, "GZipStreamWrapper::~GZipStreamWrapper()\t\t" + data.Message())
 				}
 			} catch (...) { // NOLINT
 			}
@@ -113,36 +139,31 @@ MiniZStreamWrapper::~MiniZStreamWrapper() {
 	}
 }
 
-void MiniZStreamWrapper::Initialize(QueryContext context, CompressedFile &file, bool write) {
-	D_ASSERT(mz_stream_ptr == nullptr);
+void GZipStreamWrapper::Initialize(Context &context, CompressedFile &file, bool write) {
+	D_ASSERT(!file_initialized);
 	this->file = &file;
-	mz_stream_ptr = make_uniq<duckdb_miniz::mz_stream>();
-	memset(mz_stream_ptr.get(), 0, sizeof(duckdb_miniz::mz_stream));
 	this->writing = write;
 
-	// TODO use custom alloc/free methods in miniz to throw exceptions on OOM
 	uint8_t gzip_hdr[GZIP_HEADER_MINSIZE];
 	if (write) {
-		crc = MZ_CRC32_INIT;
+		crc = 0;
 		total_size = 0;
 
-		MiniZStream::InitializeGZIPHeader(gzip_hdr);
+		GZipStream::InitializeGZIPHeader(gzip_hdr);
 		file.child_handle->Write(context, gzip_hdr, GZIP_HEADER_MINSIZE);
 
-		auto ret = mz_deflateInit2(mz_stream_ptr.get(), duckdb_miniz::MZ_DEFAULT_LEVEL, MZ_DEFLATED,
-		                           -MZ_DEFAULT_WINDOW_BITS, 1, 0);
-		if (ret != duckdb_miniz::MZ_OK) {
-			throw InternalException("Failed to initialize miniz");
-		}
+		deflater = make_uniq<DeflateCompressor>();
 	} else {
 		idx_t data_start = GZIP_HEADER_MINSIZE;
-		auto read_count = file.child_handle->Read(context, gzip_hdr, GZIP_HEADER_MINSIZE);
-		GZipFileSystem::VerifyGZIPHeader(gzip_hdr, NumericCast<idx_t>(read_count), &file);
+		auto read_count = GZipReadExact(context, *file.child_handle, gzip_hdr, GZIP_HEADER_MINSIZE);
+		GZipFileSystem::VerifyGZIPHeader(gzip_hdr, read_count, &file);
 		// Skip over the extra field if necessary
 		if (gzip_hdr[3] & GZIP_FLAG_EXTRA) {
 			uint8_t gzip_xlen[2];
 			file.child_handle->Seek(data_start);
-			file.child_handle->Read(context, gzip_xlen, 2);
+			if (GZipReadExact(context, *file.child_handle, gzip_xlen, 2) != 2) {
+				throw IOException("Input is not a GZIP stream: %s", file.path);
+			}
 			auto xlen = NumericCast<idx_t>((uint8_t)gzip_xlen[0] | (uint8_t)gzip_xlen[1] << 8);
 			data_start += xlen + 2;
 		}
@@ -152,149 +173,181 @@ void MiniZStreamWrapper::Initialize(QueryContext context, CompressedFile &file, 
 			data_start += GZipConsumeString(context, *file.child_handle);
 		}
 		file.child_handle->Seek(data_start);
+		file.AddConsumedBytes(data_start);
 		// stream is now set to beginning of payload data
-		auto ret = duckdb_miniz::mz_inflateInit2(mz_stream_ptr.get(), -MZ_DEFAULT_WINDOW_BITS);
-		if (ret != duckdb_miniz::MZ_OK) {
-			throw InternalException("Failed to initialize miniz");
-		}
+		inflater = make_uniq<DeflateDecompressor>(true);
 	}
+	file_initialized = true;
 }
 
-bool MiniZStreamWrapper::Read(StreamData &sd) {
-	// Handling for the concatenated files
-	if (sd.refresh) {
-		auto available = static_cast<uint32_t>(sd.in_buff_end - sd.in_buff_start);
-		if (available <= GZIP_FOOTER_SIZE) {
-			// Only footer is available so we just close and return finished
-			Close();
+bool GZipStreamWrapper::ReadNextMemberHeader(StreamData &sd) {
+	while (sd.in_buff_start < sd.in_buff_end) {
+		auto available = NumericCast<idx_t>(sd.in_buff_end - sd.in_buff_start);
+		switch (read_state) {
+		case GZipReadState::FOOTER: {
+			auto consume_count = MinValue<idx_t>(available, state_bytes_remaining);
+			sd.in_buff_start += consume_count;
+			state_bytes_remaining -= consume_count;
+			if (state_bytes_remaining > 0) {
+				return false;
+			}
+			read_state = GZipReadState::HEADER;
+			gzip_header_size = GZIP_FOOTER_SIZE;
+			gzip_header_bytes = 0;
+			break;
+		}
+		case GZipReadState::HEADER: {
+			auto consume_count = MinValue<idx_t>(available, GZIP_HEADER_MINSIZE - gzip_header_bytes);
+			memcpy(gzip_header + gzip_header_bytes, sd.in_buff_start, consume_count);
+			sd.in_buff_start += consume_count;
+			gzip_header_bytes += consume_count;
+			gzip_header_size += consume_count;
+			if (gzip_header_bytes < GZIP_HEADER_MINSIZE) {
+				return false;
+			}
+			GZipFileSystem::VerifyGZIPHeader(gzip_header, GZIP_HEADER_MINSIZE, nullptr);
+			if (gzip_header[3] & GZIP_FLAG_EXTRA) {
+				read_state = GZipReadState::EXTRA_LENGTH;
+				gzip_xlen_bytes = 0;
+			} else if (gzip_header[3] & GZIP_FLAG_NAME) {
+				read_state = GZipReadState::FILE_NAME;
+			} else {
+				read_state = GZipReadState::DEFLATE;
+				return true;
+			}
+			break;
+		}
+		case GZipReadState::EXTRA_LENGTH: {
+			auto consume_count = MinValue<idx_t>(available, 2 - gzip_xlen_bytes);
+			memcpy(gzip_xlen + gzip_xlen_bytes, sd.in_buff_start, consume_count);
+			sd.in_buff_start += consume_count;
+			gzip_xlen_bytes += consume_count;
+			gzip_header_size += consume_count;
+			if (gzip_xlen_bytes < 2) {
+				return false;
+			}
+			state_bytes_remaining = NumericCast<idx_t>((uint8_t)gzip_xlen[0] | (uint8_t)gzip_xlen[1] << 8);
+			if (gzip_header_size + state_bytes_remaining >= GZIP_HEADER_MAXSIZE) {
+				throw DataCorruptionException("Extra field resulting in GZIP header larger than defined maximum (%d)",
+				                              GZIP_HEADER_MAXSIZE);
+			}
+			read_state = GZipReadState::EXTRA_DATA;
+			break;
+		}
+		case GZipReadState::EXTRA_DATA: {
+			auto consume_count = MinValue<idx_t>(available, state_bytes_remaining);
+			sd.in_buff_start += consume_count;
+			state_bytes_remaining -= consume_count;
+			gzip_header_size += consume_count;
+			if (state_bytes_remaining > 0) {
+				return false;
+			}
+			if (gzip_header[3] & GZIP_FLAG_NAME) {
+				read_state = GZipReadState::FILE_NAME;
+			} else {
+				read_state = GZipReadState::DEFLATE;
+				return true;
+			}
+			break;
+		}
+		case GZipReadState::FILE_NAME:
+			while (sd.in_buff_start < sd.in_buff_end) {
+				auto c = *sd.in_buff_start++;
+				gzip_header_size++;
+				if (gzip_header_size >= GZIP_HEADER_MAXSIZE) {
+					throw DataCorruptionException("Filename resulting in GZIP header larger than defined maximum (%d)",
+					                              GZIP_HEADER_MAXSIZE);
+				}
+				if (c == '\0') {
+					read_state = GZipReadState::DEFLATE;
+					return true;
+				}
+			}
+			return false;
+		case GZipReadState::DEFLATE:
 			return true;
 		}
+	}
+	return false;
+}
 
+bool GZipStreamWrapper::Read(StreamData &sd) {
+	// Handling for the concatenated files
+	if (sd.refresh && read_state == GZipReadState::DEFLATE) {
+		read_state = GZipReadState::FOOTER;
+		state_bytes_remaining = GZIP_FOOTER_SIZE;
+	}
+	if (read_state != GZipReadState::DEFLATE) {
+		if (!ReadNextMemberHeader(sd)) {
+			return false;
+		}
 		sd.refresh = false;
-		auto body_ptr = sd.in_buff_start + GZIP_FOOTER_SIZE;
-		uint8_t gzip_hdr[GZIP_HEADER_MINSIZE];
-		memcpy(gzip_hdr, body_ptr, GZIP_HEADER_MINSIZE);
-		GZipFileSystem::VerifyGZIPHeader(gzip_hdr, GZIP_HEADER_MINSIZE, nullptr);
-		body_ptr += GZIP_HEADER_MINSIZE;
-		if (gzip_hdr[3] & GZIP_FLAG_EXTRA) {
-			auto xlen = NumericCast<idx_t>((uint8_t)*body_ptr | (uint8_t) * (body_ptr + 1) << 8);
-			body_ptr += xlen + 2;
-			if (GZIP_FOOTER_SIZE + GZIP_HEADER_MINSIZE + 2 + xlen >= GZIP_HEADER_MAXSIZE) {
-				throw InternalException("Extra field resulting in GZIP header larger than defined maximum (%d)",
-				                        GZIP_HEADER_MAXSIZE);
-			}
-		}
-		if (gzip_hdr[3] & GZIP_FLAG_NAME) {
-			char c;
-			do {
-				c = UnsafeNumericCast<char>(*body_ptr);
-				body_ptr++;
-			} while (c != '\0' && body_ptr < sd.in_buff_end);
-			if (static_cast<idx_t>(body_ptr - sd.in_buff_start) >= GZIP_HEADER_MAXSIZE) {
-				throw InternalException("Filename resulting in GZIP header larger than defined maximum (%d)",
-				                        GZIP_HEADER_MAXSIZE);
-			}
-		}
-		sd.in_buff_start = body_ptr;
-		if (sd.in_buff_end - sd.in_buff_start < 1) {
-			Close();
-			return true;
-		}
-		duckdb_miniz::mz_inflateEnd(mz_stream_ptr.get());
-		auto sta = duckdb_miniz::mz_inflateInit2(mz_stream_ptr.get(), -MZ_DEFAULT_WINDOW_BITS);
-		if (sta != duckdb_miniz::MZ_OK) {
-			throw InternalException("Failed to initialize miniz");
-		}
+		inflater->Reset();
+	}
+	if (sd.in_buff_start == sd.in_buff_end) {
+		return false;
 	}
 
 	// actually decompress
-	mz_stream_ptr->next_in = sd.in_buff_start;
-	D_ASSERT(sd.in_buff_end - sd.in_buff_start < NumericLimits<int32_t>::Maximum());
-	mz_stream_ptr->avail_in = static_cast<uint32_t>(sd.in_buff_end - sd.in_buff_start);
-	mz_stream_ptr->next_out = data_ptr_cast(sd.out_buff_end);
-	mz_stream_ptr->avail_out = static_cast<uint32_t>((sd.out_buff.get() + sd.out_buf_size) - sd.out_buff_end);
-	auto ret = duckdb_miniz::mz_inflate(mz_stream_ptr.get(), duckdb_miniz::MZ_NO_FLUSH);
-	if (ret != duckdb_miniz::MZ_OK && ret != duckdb_miniz::MZ_STREAM_END) {
-		throw IOException("Failed to decode gzip stream: %s", duckdb_miniz::mz_error(ret));
+	auto in = const_data_ptr_cast(sd.in_buff_start);
+	auto out = sd.out_buff_end;
+	auto status = inflater->Inflate(in, sd.in_buff_end, out, sd.out_buff.get() + sd.out_buf_size);
+	if (status == InflateStatus::DATA_ERROR) {
+		throw IOException("Failed to decode gzip stream: %s", inflater->ErrorMessage());
 	}
 	// update pointers following inflate()
-	sd.in_buff_start = (data_ptr_t)mz_stream_ptr->next_in; // NOLINT
-	sd.in_buff_end = sd.in_buff_start + mz_stream_ptr->avail_in;
-	sd.out_buff_end = data_ptr_cast(mz_stream_ptr->next_out);
-	D_ASSERT(sd.out_buff_end + mz_stream_ptr->avail_out == sd.out_buff.get() + sd.out_buf_size);
+	sd.in_buff_start += in - sd.in_buff_start;
+	sd.out_buff_end = out;
 
 	// if stream ended, deallocate inflator
-	if (ret == duckdb_miniz::MZ_STREAM_END) {
+	if (status == InflateStatus::STREAM_END) {
 		// Concatenated GZIP potentially coming up - refresh input buffer
 		sd.refresh = true;
 	}
 	return false;
 }
 
-void MiniZStreamWrapper::Write(CompressedFile &file, StreamData &sd, data_ptr_t uncompressed_data,
-                               int64_t uncompressed_size) {
+void GZipStreamWrapper::FinalizeRead(StreamData &) {
+	if (read_state == GZipReadState::HEADER && gzip_header_bytes == 0) {
+		return;
+	}
+	throw IOException("Unexpected end of GZIP stream: %s", file->path);
+}
+
+void GZipStreamWrapper::WriteCompressedOutput(bool force) {
+	// batch small outputs into buffer-sized writes
+	if (deflater->OutputSize() == 0 || (!force && deflater->OutputSize() < file->stream_data.out_buf_size)) {
+		return;
+	}
+	file->child_handle->Write(*file->context, deflater->Output(), deflater->OutputSize());
+	deflater->ClearOutput();
+}
+
+void GZipStreamWrapper::Write(CompressedFile &file, StreamData &sd, data_ptr_t uncompressed_data,
+                              int64_t uncompressed_size) {
 	// update the src and the total size
-	crc = duckdb_miniz::mz_crc32(crc, reinterpret_cast<const unsigned char *>(uncompressed_data),
-	                             UnsafeNumericCast<size_t>(uncompressed_size));
+	crc = GZipCRC32(crc, uncompressed_data, UnsafeNumericCast<idx_t>(uncompressed_size));
 	total_size += UnsafeNumericCast<idx_t>(uncompressed_size);
 
-	auto remaining = uncompressed_size;
+	// feed large writes in pieces, so that the compressed output buffer stays bounded
+	static constexpr idx_t WRITE_PIECE_SIZE = 1U << 18;
+	auto remaining = UnsafeNumericCast<idx_t>(uncompressed_size);
 	while (remaining > 0) {
-		auto output_remaining = UnsafeNumericCast<idx_t>((sd.out_buff.get() + sd.out_buf_size) - sd.out_buff_start);
-
-		// miniz's avail_in is a platform-dependent unsigned int, cap ingestion bytes to avoid overflow.
-		auto avail_in = MinValue<int64_t>(remaining, NumericLimits<unsigned int>::Maximum());
-
-		mz_stream_ptr->next_in = reinterpret_cast<const unsigned char *>(uncompressed_data);
-		mz_stream_ptr->avail_in = NumericCast<unsigned int>(avail_in);
-		mz_stream_ptr->next_out = sd.out_buff_start;
-		mz_stream_ptr->avail_out = NumericCast<unsigned int>(output_remaining);
-
-		auto res = mz_deflate(mz_stream_ptr.get(), duckdb_miniz::MZ_NO_FLUSH);
-		if (res != duckdb_miniz::MZ_OK) {
-			D_ASSERT(res != duckdb_miniz::MZ_STREAM_END);
-			throw InternalException("Failed to compress GZIP block");
-		}
-		sd.out_buff_start += output_remaining - mz_stream_ptr->avail_out;
-		if (mz_stream_ptr->avail_out == 0) {
-			// no more output buffer available: flush
-			file.child_handle->Write(file.context, sd.out_buff.get(),
-			                         UnsafeNumericCast<idx_t>(sd.out_buff_start - sd.out_buff.get()));
-			sd.out_buff_start = sd.out_buff.get();
-		}
-		auto written = NumericCast<idx_t>(avail_in - mz_stream_ptr->avail_in);
-		uncompressed_data += written;
-		remaining -= NumericCast<int64_t>(written);
+		auto piece = MinValue<idx_t>(remaining, WRITE_PIECE_SIZE);
+		deflater->Write(uncompressed_data, piece);
+		WriteCompressedOutput(false);
+		uncompressed_data += piece;
+		remaining -= piece;
 	}
 }
 
-void MiniZStreamWrapper::FlushStream() const {
-	auto &sd = file->stream_data;
-	mz_stream_ptr->next_in = nullptr;
-	mz_stream_ptr->avail_in = 0;
-	while (true) {
-		auto output_remaining = (sd.out_buff.get() + sd.out_buf_size) - sd.out_buff_start;
-		mz_stream_ptr->next_out = sd.out_buff_start;
-		mz_stream_ptr->avail_out = NumericCast<unsigned int>(output_remaining);
-
-		auto res = mz_deflate(mz_stream_ptr.get(), duckdb_miniz::MZ_FINISH);
-		sd.out_buff_start += (output_remaining - mz_stream_ptr->avail_out);
-		if (sd.out_buff_start > sd.out_buff.get()) {
-			file->child_handle->Write(file->context, sd.out_buff.get(),
-			                          UnsafeNumericCast<idx_t>(sd.out_buff_start - sd.out_buff.get()));
-			sd.out_buff_start = sd.out_buff.get();
-		}
-		if (res == duckdb_miniz::MZ_STREAM_END) {
-			break;
-		}
-		if (res != duckdb_miniz::MZ_OK) {
-			throw InternalException("Failed to compress GZIP block");
-		}
-	}
+void GZipStreamWrapper::FlushStream() {
+	deflater->Finish();
+	WriteCompressedOutput(true);
 }
 
-void MiniZStreamWrapper::Close() {
-	if (!mz_stream_ptr) {
+void GZipStreamWrapper::Close() {
+	if (!file_initialized) {
 		return;
 	}
 	if (writing) {
@@ -302,23 +355,20 @@ void MiniZStreamWrapper::Close() {
 		FlushStream();
 
 		// write the footer
-		unsigned char gzip_footer[MiniZStream::GZIP_FOOTER_SIZE];
-		MiniZStream::InitializeGZIPFooter(gzip_footer, crc, total_size);
-		file->child_handle->Write(file->context, gzip_footer, MiniZStream::GZIP_FOOTER_SIZE);
+		unsigned char gzip_footer[GZipStream::GZIP_FOOTER_SIZE];
+		GZipStream::InitializeGZIPFooter(gzip_footer, crc, total_size);
+		file->child_handle->Write(*file->context, gzip_footer, GZipStream::GZIP_FOOTER_SIZE);
 	}
 	AbortWrite();
 }
 
-void MiniZStreamWrapper::AbortWrite() {
-	if (!mz_stream_ptr) {
+void GZipStreamWrapper::AbortWrite() {
+	if (!file_initialized) {
 		return;
 	}
-	if (writing) {
-		duckdb_miniz::mz_deflateEnd(mz_stream_ptr.get());
-	} else {
-		duckdb_miniz::mz_inflateEnd(mz_stream_ptr.get());
-	}
-	mz_stream_ptr = nullptr;
+	deflater.reset();
+	inflater.reset();
+	file_initialized = false;
 	file = nullptr;
 }
 
@@ -328,7 +378,7 @@ struct GZipFileSystemHolder {
 
 class GZipFile : private GZipFileSystemHolder, public CompressedFile {
 public:
-	GZipFile(QueryContext context, unique_ptr<FileHandle> child_handle_p, const string &path, bool write)
+	GZipFile(Context &context, unique_ptr<FileHandle> child_handle_p, const string &path, bool write)
 	    : CompressedFile(gzip_fs, std::move(child_handle_p), path) {
 		Initialize(context, write);
 	}
@@ -383,9 +433,6 @@ string GZipFileSystem::UncompressGZIPString(const char *data, idx_t size) {
 	// decompress file
 	auto body_ptr = data;
 
-	auto mz_stream_ptr = make_uniq<duckdb_miniz::mz_stream>();
-	memset(mz_stream_ptr.get(), 0, sizeof(duckdb_miniz::mz_stream));
-
 	uint8_t gzip_hdr[GZIP_HEADER_MINSIZE];
 
 	// check for incorrectly formatted files
@@ -403,36 +450,34 @@ string GZipFileSystem::UncompressGZIPString(const char *data, idx_t size) {
 	}
 
 	if (gzip_hdr[3] & GZIP_FLAG_NAME) {
-		char c;
-		do {
-			c = *body_ptr;
-			body_ptr++;
-		} while (c != '\0' && static_cast<idx_t>(body_ptr - data) < size);
+		auto end_ptr = data + size;
+		while (body_ptr < end_ptr) {
+			if (*body_ptr++ == '\0') {
+				break;
+			}
+		}
 	}
 
 	// stream is now set to beginning of payload data
-	auto status = duckdb_miniz::mz_inflateInit2(mz_stream_ptr.get(), -MZ_DEFAULT_WINDOW_BITS);
-	if (status != duckdb_miniz::MZ_OK) {
-		throw InternalException("Failed to initialize miniz");
-	}
-
-	auto bytes_remaining = size - NumericCast<idx_t>(body_ptr - data);
-	mz_stream_ptr->next_in = const_uchar_ptr_cast(body_ptr);
-	mz_stream_ptr->avail_in = NumericCast<unsigned int>(bytes_remaining);
+	DeflateDecompressor inflater(true);
+	auto in = const_uchar_ptr_cast(body_ptr);
+	auto in_end = const_uchar_ptr_cast(data + size);
 
 	string decompressed;
-
-	while (status == duckdb_miniz::MZ_OK) {
-		unsigned char decompress_buffer[BUFSIZ];
-		mz_stream_ptr->next_out = decompress_buffer;
-		mz_stream_ptr->avail_out = sizeof(decompress_buffer);
-		status = mz_inflate(mz_stream_ptr.get(), duckdb_miniz::MZ_NO_FLUSH);
-		if (status != duckdb_miniz::MZ_STREAM_END && status != duckdb_miniz::MZ_OK) {
+	// decompress in chunks
+	constexpr idx_t CHUNK_SIZE = 1u << 16;
+	auto chunk = make_unsafe_uniq_array<uint8_t>(CHUNK_SIZE);
+	while (true) {
+		auto out = chunk.get();
+		auto status = inflater.Inflate(in, in_end, out, chunk.get() + CHUNK_SIZE);
+		if (status == InflateStatus::NEED_INPUT || status == InflateStatus::DATA_ERROR) {
 			throw IOException("Failed to uncompress");
 		}
-		decompressed.append(char_ptr_cast(decompress_buffer), mz_stream_ptr->total_out - decompressed.size());
+		decompressed.append(char_ptr_cast(chunk.get()), NumericCast<idx_t>(out - chunk.get()));
+		if (status == InflateStatus::STREAM_END) {
+			break;
+		}
 	}
-	duckdb_miniz::mz_inflateEnd(mz_stream_ptr.get());
 
 	if (decompressed.empty()) {
 		throw IOException("Failed to uncompress");
@@ -440,8 +485,7 @@ string GZipFileSystem::UncompressGZIPString(const char *data, idx_t size) {
 	return decompressed;
 }
 
-unique_ptr<FileHandle> GZipFileSystem::OpenCompressedFile(QueryContext context, unique_ptr<FileHandle> handle,
-                                                          bool write) {
+unique_ptr<FileHandle> GZipFileSystem::OpenCompressedFile(Context &context, unique_ptr<FileHandle> handle, bool write) {
 	try {
 		auto path = handle->path;
 		return make_uniq<GZipFile>(context, std::move(handle), path, write);
@@ -458,7 +502,7 @@ unique_ptr<FileHandle> GZipFileSystem::OpenCompressedFile(QueryContext context, 
 }
 
 unique_ptr<StreamWrapper> GZipFileSystem::CreateStream() {
-	return make_uniq<MiniZStreamWrapper>();
+	return make_uniq<GZipStreamWrapper>();
 }
 
 idx_t GZipFileSystem::InBufferSize() {

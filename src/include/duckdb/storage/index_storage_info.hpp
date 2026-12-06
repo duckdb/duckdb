@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/case_insensitive_map.hpp"
+#include "duckdb/common/enums/constraint_check_mode.hpp"
 #include "duckdb/common/identifier.hpp"
 #include "duckdb/common/shared_ptr.hpp"
 #include "duckdb/common/types/value.hpp"
@@ -17,6 +18,8 @@
 #include "duckdb/storage/buffer/block_handle.hpp"
 
 namespace duckdb {
+
+class FixedSizeBuffer;
 
 //! Information to serialize a FixedSizeAllocator, which holds the index data
 struct FixedSizeAllocatorInfo {
@@ -36,11 +39,11 @@ struct FixedSizeAllocatorInfo {
 
 //! Information to serialize an index buffer to the WAL
 struct IndexBufferInfo {
-	IndexBufferInfo(data_ptr_t buffer_ptr, const idx_t allocation_size)
-	    : buffer_ptr(buffer_ptr), allocation_size(allocation_size) {
+	IndexBufferInfo(shared_ptr<FixedSizeBuffer> buffer_p, const idx_t allocation_size)
+	    : buffer(std::move(buffer_p)), allocation_size(allocation_size) {
 	}
 
-	data_ptr_t buffer_ptr;
+	shared_ptr<FixedSizeBuffer> buffer;
 	idx_t allocation_size;
 };
 
@@ -91,6 +94,7 @@ struct IndexInfo {
 	bool is_unique;
 	bool is_primary;
 	bool is_foreign;
+	ConstraintCheckMode check_mode = ConstraintCheckMode::DEFAULT;
 	unordered_set<column_t> column_set;
 };
 

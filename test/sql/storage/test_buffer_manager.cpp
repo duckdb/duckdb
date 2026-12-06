@@ -3,7 +3,7 @@
 #include "catch.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/main/client_context.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/storage/block_allocator.hpp"
 #include "duckdb/storage/buffer/block_handle.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/storage/storage_info.hpp"
@@ -13,11 +13,11 @@
 using namespace duckdb;
 
 TEST_CASE("Test storing a big string that exceeds buffer manager size", "[storage][.]") {
-	duckdb::unique_ptr<MaterializedQueryResult> result;
+	duckdb::unique_ptr<QueryResult> result;
 	auto storage_database = TestCreatePath("storage_test");
 	auto config = GetTestConfig();
 	config->SetOptionByName("default_block_size", Value::UBIGINT(DEFAULT_BLOCK_ALLOC_SIZE));
-	config->options.maximum_threads = 1;
+	Settings::Set<ThreadsSetting>(*config, SetScope::GLOBAL, Value::BIGINT(1));
 	// ZSTD can store this in a smaller way, force uncompressed so the 5mb max test correctly fails
 	config->SetOptionByName("force_compression", "uncompressed");
 
@@ -79,7 +79,7 @@ TEST_CASE("Test storing a big string that exceeds buffer manager size", "[storag
 }
 
 TEST_CASE("Modifying the buffer manager limit at runtime for an in-memory database", "[storage][.]") {
-	duckdb::unique_ptr<MaterializedQueryResult> result;
+	duckdb::unique_ptr<QueryResult> result;
 
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -208,7 +208,9 @@ TEST_CASE("Test buffer manager buffer re-use", "[storage][.]") {
 	CHECK(buffer_manager.GetUsedMemory() == 0);
 
 	// now we do exactly the same, but with variable-sized blocks
-	idx_t variable_block_size = 424242;
+	// Fill a size class after sector alignment so the exact block-count checks do not include optional padding.
+	const idx_t initial_variable_block_size = 2 * block_alloc_size - Storage::DEFAULT_BLOCK_HEADER_SIZE - 64;
+	idx_t variable_block_size = initial_variable_block_size;
 	auto alloc_size = BufferManager::GetAllocSize(variable_block_size + Storage::DEFAULT_BLOCK_HEADER_SIZE);
 	REQUIRE_NO_FAIL(con.Query(StringUtil::Format("PRAGMA memory_limit='%lldB'", alloc_size * pin_count)));
 	for (idx_t i = 0; i < block_count; i++) {
@@ -241,7 +243,7 @@ TEST_CASE("Test buffer manager buffer re-use", "[storage][.]") {
 	CHECK(buffer_manager.GetUsedMemory() == 0);
 
 	// reset block size and do the same but decrement by 1 for every block (still same alloc_size)
-	variable_block_size = 424242;
+	variable_block_size = initial_variable_block_size;
 	for (idx_t i = 0; i < block_count; i++) {
 		auto pin = buffer_manager.Allocate(MemoryTag::EXTENSION, variable_block_size, false);
 		blocks.push_back(pin.GetBlockHandle());
@@ -263,7 +265,7 @@ TEST_CASE("Test evicted_data not double-decremented for variable-sized blocks", 
 	auto storage_database = TestCreatePath("storage_test");
 	auto config = GetTestConfig();
 	config->SetOptionByName("default_block_size", Value::UBIGINT(DEFAULT_BLOCK_ALLOC_SIZE));
-	config->options.maximum_threads = 1;
+	Settings::Set<ThreadsSetting>(*config, SetScope::GLOBAL, Value::BIGINT(1));
 	DeleteDatabase(storage_database);
 	DuckDB db(storage_database, config.get());
 	Connection con(db);
@@ -317,25 +319,31 @@ TEST_CASE("Test buffer allocator", "[storage][.]") {
 	REQUIRE_NO_FAIL(con.Query(StringUtil::Format("PRAGMA memory_limit='%lldB'", limit)));
 
 	auto &allocator = buffer_manager.GetBufferAllocator();
+	auto &block_allocator = BlockAllocator::Get(*db.instance);
+	const auto expected_size = [&block_allocator](const_data_ptr_t pointer, idx_t size) {
+		// Mapped slots charge their full capacity, while fallback allocations retain requested-byte accounting.
+		return block_allocator.GetAllocationShard(pointer, size).IsValid() ? NextPowerOfTwo(size) : size;
+	};
 	auto block_size = Settings::Get<DefaultBlockSizeSetting>(*config) - Storage::DEFAULT_BLOCK_HEADER_SIZE;
 	idx_t requested_size = block_size;
 	auto pointer = allocator.AllocateData(requested_size);
 	idx_t current_size = requested_size;
-	CHECK(buffer_manager.GetUsedMemory() == requested_size);
+	CHECK(buffer_manager.GetUsedMemory() == expected_size(pointer, requested_size));
 
 	// increase
 	for (; requested_size < limit; requested_size *= 2) {
 		pointer = allocator.ReallocateData(pointer, current_size, requested_size);
 		current_size = requested_size;
-		CHECK(buffer_manager.GetUsedMemory() == requested_size);
+		CHECK(buffer_manager.GetUsedMemory() == expected_size(pointer, requested_size));
 	}
 
 	// decrease
 	for (; requested_size >= block_size; requested_size /= 2) {
 		pointer = allocator.ReallocateData(pointer, current_size, requested_size);
 		current_size = requested_size;
-		CHECK(buffer_manager.GetUsedMemory() == requested_size);
+		CHECK(buffer_manager.GetUsedMemory() == expected_size(pointer, requested_size));
 	}
 
 	allocator.FreeData(pointer, current_size);
+	CHECK(buffer_manager.GetUsedMemory() == 0);
 }

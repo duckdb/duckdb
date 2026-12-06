@@ -1,4 +1,6 @@
 #include "json_scan.hpp"
+#include "duckdb/common/static_string_table.hpp"
+#include "duckdb/common/virtual_file_system.hpp"
 #include "duckdb/main/client_context.hpp"
 
 #include "duckdb/common/enum_util.hpp"
@@ -8,7 +10,7 @@
 #include "duckdb/main/extension_helper.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
-#include "json_structure.hpp"
+#include "json_schema_inference.hpp"
 #include "json_transform.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
 
@@ -35,22 +37,27 @@ void JSONScanData::InitializeFormats(bool auto_detect_p) {
 	}
 
 	if (auto_detect_p) {
-		static const type_id_map_t<vector<const char *>> FORMAT_TEMPLATES = {
-		    {LogicalTypeId::DATE, {"%m-%d-%Y", "%m-%d-%y", "%d-%m-%Y", "%d-%m-%y", "%Y-%m-%d", "%y-%m-%d"}},
-		    {LogicalTypeId::TIMESTAMP,
-		     {"%Y-%m-%d %H:%M:%S.%f", "%m-%d-%Y %I:%M:%S %p", "%m-%d-%y %I:%M:%S %p", "%d-%m-%Y %H:%M:%S",
-		      "%d-%m-%y %H:%M:%S", "%Y-%m-%d %H:%M:%S", "%y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M:%SZ",
-		      "%Y-%m-%dT%H:%M:%S.%fZ", "%Y-%m-%dT%H:%M:%S%z", "%Y-%m-%dT%H:%M:%S.%f%z"}},
+		static constexpr const char *const DATE_FORMATS[] = {"%m-%d-%Y", "%m-%d-%y", "%d-%m-%Y",
+		                                                     "%d-%m-%y", "%Y-%m-%d", "%y-%m-%d"};
+		static constexpr const char *const TIMESTAMP_FORMATS[] = {
+		    "%Y-%m-%d %H:%M:%S.%f", "%m-%d-%Y %I:%M:%S %p",  "%m-%d-%y %I:%M:%S %p", "%d-%m-%Y %H:%M:%S",
+		    "%d-%m-%y %H:%M:%S",    "%Y-%m-%d %H:%M:%S",     "%y-%m-%d %H:%M:%S",    "%Y-%m-%dT%H:%M:%S",
+		    "%Y-%m-%dT%H:%M:%SZ",   "%Y-%m-%dT%H:%M:%S.%fZ", "%Y-%m-%dT%H:%M:%S%z",  "%Y-%m-%dT%H:%M:%S.%f%z"};
+		struct FormatTemplate {
+			LogicalTypeId type;
+			StaticStringSet formats;
 		};
+		static constexpr FormatTemplate FORMAT_TEMPLATES[] = {
+		    {LogicalTypeId::DATE, StaticStringSet(DATE_FORMATS)},
+		    {LogicalTypeId::TIMESTAMP, StaticStringSet(TIMESTAMP_FORMATS)}};
 
 		// Populate possible date/timestamp formats, assume this is consistent across columns
 		for (auto &kv : FORMAT_TEMPLATES) {
-			const auto &logical_type = kv.first;
+			const auto &logical_type = kv.type;
 			if (DateFormatMap::HasFormats(candidate_formats, logical_type)) {
 				continue; // Already populated
 			}
-			const auto &format_strings = kv.second;
-			for (auto &format_string : format_strings) {
+			for (auto format_string : kv.formats) {
 				DateFormatMap::AddFormat(candidate_formats, logical_type, format_string);
 			}
 		}
@@ -111,19 +118,22 @@ void JSONScanLocalState::AddTransformError(idx_t object_index, const string &err
 	scan_state.current_reader->AddTransformError(scan_state, object_index, error_message);
 }
 
-void JSONScan::Serialize(Serializer &serializer, const optional_ptr<FunctionData> bind_data_p, const TableFunction &) {
+void JSONScan::Serialize(Serializer &serializer, const optional_ptr<const FunctionData> bind_data_p,
+                         const BoundTableFunction &) {
 	throw NotImplementedException("JSONScan Serialize not implemented");
 }
 
-unique_ptr<FunctionData> JSONScan::Deserialize(Deserializer &deserializer, TableFunction &) {
+unique_ptr<FunctionData> JSONScan::Deserialize(Deserializer &deserializer, BoundTableFunction &) {
 	throw NotImplementedException("JSONScan Deserialize not implemented");
 }
 
 void JSONScan::TableFunctionDefaults(TableFunction &table_function) {
-	table_function.named_parameters["maximum_object_size"] = LogicalType::UINTEGER;
-	table_function.named_parameters["ignore_errors"] = LogicalType::BOOLEAN;
-	table_function.named_parameters["format"] = LogicalType::VARCHAR;
-	table_function.named_parameters["compression"] = LogicalType::VARCHAR;
+	table_function.GetSignature().WithTypedKwargs("options", [](TypedKwargs &options) {
+		options.Add("maximum_object_size", LogicalType::UINTEGER)
+		    .Add("ignore_errors", LogicalType::BOOLEAN)
+		    .Add("format", LogicalType::VARCHAR)
+		    .Add("compression", LogicalType::VARCHAR);
+	});
 
 	table_function.serialize = Serialize;
 	table_function.deserialize = Deserialize;
@@ -134,24 +144,30 @@ void JSONScan::TableFunctionDefaults(TableFunction &table_function) {
 }
 
 void JSONScan::AddReadJSONParameters(TableFunction &table_function) {
-	table_function.named_parameters["columns"] = LogicalType::ANY;
-	table_function.named_parameters["auto_detect"] = LogicalType::BOOLEAN;
-	table_function.named_parameters["geojson"] = LogicalType::BOOLEAN;
-	table_function.named_parameters["sample_size"] = LogicalType::BIGINT;
-	table_function.named_parameters["dateformat"] = LogicalType::VARCHAR;
-	table_function.named_parameters["date_format"] = LogicalType::VARCHAR;
-	table_function.named_parameters["timestampformat"] = LogicalType::VARCHAR;
-	table_function.named_parameters["timestamp_format"] = LogicalType::VARCHAR;
-	table_function.named_parameters["records"] = LogicalType::VARCHAR;
-	table_function.named_parameters["array"] = LogicalType::BOOLEAN;
-	table_function.named_parameters["maximum_sample_files"] = LogicalType::BIGINT;
+	// extends the options TableFunctionDefaults declares
+	table_function.GetSignature().ExtendTypedKwargs([](TypedKwargs &options) {
+		options.Add("columns", LogicalType::ANY)
+		    .Add("auto_detect", LogicalType::BOOLEAN)
+		    .Add("geojson", LogicalType::BOOLEAN)
+		    .Add("sample_size", LogicalType::BIGINT)
+		    .Add("dateformat", LogicalType::VARCHAR)
+		    .Add("date_format", LogicalType::VARCHAR)
+		    .Add("timestampformat", LogicalType::VARCHAR)
+		    .Add("timestamp_format", LogicalType::VARCHAR)
+		    .Add("records", LogicalType::ANY)
+		    .Add("array", LogicalType::BOOLEAN)
+		    .Add("maximum_sample_files", LogicalType::BIGINT)
+		    .Add("case_insensitive_keys", LogicalType::BOOLEAN);
+	});
 }
 
 void JSONScan::AddAutoDetectParameters(TableFunction &table_function) {
-	table_function.named_parameters["maximum_depth"] = LogicalType::BIGINT;
-	table_function.named_parameters["field_appearance_threshold"] = LogicalType::DOUBLE;
-	table_function.named_parameters["convert_strings_to_integers"] = LogicalType::BOOLEAN;
-	table_function.named_parameters["map_inference_threshold"] = LogicalType::BIGINT;
+	table_function.GetSignature().ExtendTypedKwargs([](TypedKwargs &options) {
+		options.Add("maximum_depth", LogicalType::BIGINT)
+		    .Add("field_appearance_threshold", LogicalType::DOUBLE)
+		    .Add("convert_strings_to_integers", LogicalType::BOOLEAN)
+		    .Add("map_inference_threshold", LogicalType::BIGINT);
+	});
 }
 
 bool JSONScan::ParseOption(ClientContext &context, const Identifier &key, const Value &value,
@@ -169,26 +185,27 @@ bool JSONScan::ParseOption(ClientContext &context, const Identifier &key, const 
 	}
 	if (key == "format") {
 		auto arg = StringUtil::Lower(StringValue::Get(value));
-		static const auto FORMAT_OPTIONS =
-		    case_insensitive_map_t<JSONFormat> {{"auto", JSONFormat::AUTO_DETECT},
-		                                        {"unstructured", JSONFormat::UNSTRUCTURED},
-		                                        {"newline_delimited", JSONFormat::NEWLINE_DELIMITED},
-		                                        {"nd", JSONFormat::NEWLINE_DELIMITED},
-		                                        {"array", JSONFormat::ARRAY}};
-		auto lookup = FORMAT_OPTIONS.find(arg);
-		if (lookup == FORMAT_OPTIONS.end()) {
+		static constexpr StaticStringMap<JSONFormat>::Entry FORMAT_OPTIONS_ENTRIES[] = {
+		    {"auto", JSONFormat::AUTO_DETECT},
+		    {"unstructured", JSONFormat::UNSTRUCTURED},
+		    {"newline_delimited", JSONFormat::NEWLINE_DELIMITED},
+		    {"nd", JSONFormat::NEWLINE_DELIMITED},
+		    {"array", JSONFormat::ARRAY}};
+		const StaticStringMap<JSONFormat> FORMAT_OPTIONS(FORMAT_OPTIONS_ENTRIES);
+		auto lookup = FORMAT_OPTIONS.FindCaseInsensitive(arg);
+		if (!lookup) {
 			vector<string> valid_options;
-			for (auto &pair : FORMAT_OPTIONS) {
-				valid_options.push_back(StringUtil::Format("'%s'", pair.first));
+			for (auto &option : FORMAT_OPTIONS) {
+				valid_options.push_back(StringUtil::Format("'%s'", option.key));
 			}
 			throw BinderException("format must be one of [%s], not '%s'", StringUtil::Join(valid_options, ", "), arg);
 		}
-		options.format = lookup->second;
+		options.format = *lookup;
 		options.format_specified = true;
 		return true;
 	}
 	if (key == "compression") {
-		options.compression = FileCompressionType(StringValue::Get(value));
+		options.compression = VirtualFileSystem::Get(context).ParseCompression(StringValue::Get(value));
 		return true;
 	}
 	if (key == "array") {
@@ -238,8 +255,10 @@ bool JSONScan::ParseOption(ClientContext &context, const Identifier &key, const 
 		} else if (arg > 0) {
 			options.sample_size = arg;
 		} else {
+			// LCOV_EXCL_START
 			throw BinderException("read_json \"sample_size\" parameter must be positive, or -1 to sample all input "
 			                      "files entirely, up to \"maximum_sample_files\" files.");
+			// LCOV_EXCL_STOP
 		}
 		return true;
 	}
@@ -267,14 +286,16 @@ bool JSONScan::ParseOption(ClientContext &context, const Identifier &key, const 
 		} else if (arg >= 0) {
 			options.map_inference_threshold = arg;
 		} else {
+			// LCOV_EXCL_START
 			throw BinderException("read_json_auto \"map_inference_threshold\" parameter must be 0 or positive, "
 			                      "or -1 to disable map inference for consistent objects.");
+			// LCOV_EXCL_STOP
 		}
 		return true;
 	}
 	if (key == "dateformat" || key == "date_format") {
 		auto format_string = StringValue::Get(value);
-		if (StringUtil::Lower(format_string) == "iso") {
+		if (StringUtil::CIEquals(format_string, "iso")) {
 			format_string = "%Y-%m-%d";
 		}
 		options.date_format = format_string;
@@ -288,7 +309,7 @@ bool JSONScan::ParseOption(ClientContext &context, const Identifier &key, const 
 	}
 	if (key == "timestampformat" || key == "timestamp_format") {
 		auto format_string = StringValue::Get(value);
-		if (StringUtil::Lower(format_string) == "iso") {
+		if (StringUtil::CIEquals(format_string, "iso")) {
 			format_string = "%Y-%m-%dT%H:%M:%S.%fZ";
 		}
 		options.timestamp_format = format_string;
@@ -301,7 +322,18 @@ bool JSONScan::ParseOption(ClientContext &context, const Identifier &key, const 
 		return true;
 	}
 	if (key == "records") {
-		auto arg = StringValue::Get(value);
+		// records is tri-state: 'auto', 'true' or 'false'. Accept a boolean for the latter two, since
+		// records = false reads more naturally than records = 'false'.
+		string arg;
+		if (value.type().id() == LogicalTypeId::BOOLEAN) {
+			arg = BooleanValue::Get(value) ? "true" : "false";
+		} else if (value.type().id() == LogicalTypeId::VARCHAR) {
+			arg = StringValue::Get(value);
+		} else {
+			throw BinderException("read_json \"records\" parameter must be a string ('auto', 'true' or 'false') or "
+			                      "a boolean, not %s",
+			                      value.type().ToString());
+		}
 		if (arg == "auto") {
 			options.record_type = JSONRecordType::AUTO_DETECT;
 		} else if (arg == "true") {
@@ -320,13 +352,19 @@ bool JSONScan::ParseOption(ClientContext &context, const Identifier &key, const 
 		} else if (arg > 0) {
 			options.maximum_sample_files = arg;
 		} else {
+			// LCOV_EXCL_START
 			throw BinderException("read_json \"maximum_sample_files\" parameter must be positive, or -1 to remove "
 			                      "the limit on the number of files used to sample \"sample_size\" rows.");
+			// LCOV_EXCL_STOP
 		}
 		return true;
 	}
 	if (key == "convert_strings_to_integers") {
 		options.convert_strings_to_integers = BooleanValue::Get(value);
+		return true;
+	}
+	if (key == "case_insensitive_keys") {
+		options.case_insensitive_keys = BooleanValue::Get(value);
 		return true;
 	}
 	return false;
@@ -351,13 +389,17 @@ void JSONScan::BindSchema(ClientContext &context, JSONScanData &json_data, Multi
 	if (!options.auto_detect) {
 		// Need to specify columns if RECORDS and not auto-detecting
 		if (return_types.empty()) {
+			// LCOV_EXCL_START
 			throw BinderException("When auto_detect=false, read_json requires columns to be specified through the "
 			                      "\"columns\" parameter.");
+			// LCOV_EXCL_STOP
 		}
 		// If we are reading VALUES, we can only have one column
 		if (options.record_type == JSONRecordType::VALUES && return_types.size() != 1) {
+			// LCOV_EXCL_START
 			throw BinderException("read_json requires a single column to be specified through the \"columns\" "
 			                      "parameter when \"records\" is set to 'false'.");
+			// LCOV_EXCL_STOP
 		}
 	}
 
@@ -390,8 +432,11 @@ void JSONScan::FinalizeBind(JSONScanData &json_data, vector<Identifier> &names) 
 	transform_options.error_duplicate_key = !options.ignore_errors;
 	transform_options.error_missing_key = false;
 	transform_options.error_unknown_key = options.auto_detect && !options.ignore_errors;
+	transform_options.key_match = options.case_insensitive_keys ? JSONKeyMatch::CASE_INSENSITIVE : JSONKeyMatch::EXACT;
 	transform_options.date_format_map = json_data.date_format_map.get();
 	transform_options.delay_error = true;
+	// the readers of this scan parse numbers as text when a column is a DECIMAL (JSONReader::read_flag)
+	transform_options.numbers_as_raw = JSONCommon::NumbersAsRaw(options.sql_type_list);
 
 	if (!options.auto_detect) {
 		return;

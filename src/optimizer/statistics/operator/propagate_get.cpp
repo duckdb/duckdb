@@ -3,6 +3,7 @@
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
@@ -13,11 +14,6 @@
 #include "duckdb/function/scalar/generic_functions.hpp"
 
 namespace duckdb {
-
-static bool IsDirectFilterColumnRef(const Expression &expr) {
-	return expr.GetExpressionType() == ExpressionType::BOUND_REF ||
-	       expr.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF;
-}
 
 static void GetColumnIndex(const unique_ptr<Expression> &expr, idx_t &index, Identifier &alias) {
 	if (expr->GetExpressionType() == ExpressionType::BOUND_REF) {
@@ -30,10 +26,23 @@ static void GetColumnIndex(const unique_ptr<Expression> &expr, idx_t &index, Ide
 	                                      [&](unique_ptr<Expression> &child) { GetColumnIndex(child, index, alias); });
 }
 
+static FilterPropagateResult CheckOptionalFilterStatistics(ClientContext &context, const ExpressionFilter &filter,
+                                                           const BaseStatistics &stats) {
+	// Pruning evidence may remove a redundant hint, but cannot prove row truth.
+	if (ExpressionFilter::IsPruningOnlyExpression(*filter.expr) &&
+	    filter.CheckStatistics(context, stats) == FilterPropagateResult::FILTER_ALWAYS_TRUE) {
+		return FilterPropagateResult::FILTER_ALWAYS_TRUE;
+	}
+	return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+}
+
 FilterPropagateResult StatisticsPropagator::PropagateTableFilter(ColumnBinding stats_binding, BaseStatistics &stats,
                                                                  TableFilter &filter) {
 	auto &expr_filter = ExpressionFilter::GetExpressionFilter(filter, "StatisticsPropagator::PropagateTableFilter");
 
+	if (ExpressionFilter::IsOptionalExpression(*expr_filter.expr)) {
+		return CheckOptionalFilterStatistics(context, expr_filter, stats);
+	}
 	// get physical storage index of the filter
 	// since it is a table filter, every storage index is the same
 	idx_t physical_index = DConstants::INVALID_INDEX;
@@ -41,8 +50,8 @@ FilterPropagateResult StatisticsPropagator::PropagateTableFilter(ColumnBinding s
 	GetColumnIndex(expr_filter.expr, physical_index, column_alias);
 	D_ASSERT(physical_index != DConstants::INVALID_INDEX);
 
-	// Check statistics BEFORE HandleFilter (CheckStatistics needs pre-update stats)
-	auto check_result = filter.Cast<ExpressionFilter>().CheckStatistics(stats);
+	// Check row truth before HandleFilter narrows the input statistics.
+	auto check_result = ExpressionFilter::CheckRowStatistics(context, *expr_filter.expr, stats);
 
 	// Save original expression for stats update (HandleFilter may modify filter_expr)
 	auto original_expr = expr_filter.expr->Copy();
@@ -56,6 +65,10 @@ FilterPropagateResult StatisticsPropagator::PropagateTableFilter(ColumnBinding s
 	ExpressionFilter::ReplaceExpressionRecursive(filter_expr, *colref, ExpressionType::BOUND_COLUMN_REF);
 	expr_filter.expr = std::move(filter_expr);
 
+	if (ExpressionFilter::IsOptionalExpression(*expr_filter.expr)) {
+		// Simplifying required conjuncts may leave a useful hint behind.
+		return CheckOptionalFilterStatistics(context, expr_filter, stats);
+	}
 	if (propagate_result != FilterPropagateResult::NO_PRUNING_POSSIBLE) {
 		// Update stats here because the caller won't call UpdateFilterStatistics for non-default cases
 		UpdateExpressionFilterStatistics(stats, *original_expr);
@@ -76,26 +89,18 @@ void StatisticsPropagator::UpdateExpressionFilterStatistics(BaseStatistics &inpu
 		if (!BoundComparisonExpression::IsComparison(expr)) {
 			break;
 		}
-		auto &comp = expr.Cast<BoundFunctionExpression>();
-		auto compare_type = comp.GetExpressionType();
+		ExpressionType compare_type;
+		auto constant =
+		    ExpressionFilter::TryGetColumnConstantComparison(expr.Cast<BoundFunctionExpression>(), compare_type);
+		if (!constant) {
+			break;
+		}
 		auto is_compare_distinct = compare_type == ExpressionType::COMPARE_DISTINCT_FROM ||
 		                           compare_type == ExpressionType::COMPARE_NOT_DISTINCT_FROM;
-		auto &left = BoundComparisonExpression::Left(comp);
-		auto &right = BoundComparisonExpression::Right(comp);
-		if (IsDirectFilterColumnRef(left) && right.GetExpressionType() == ExpressionType::VALUE_CONSTANT) {
-			auto &constant = right.Cast<BoundConstantExpression>();
-			if (constant.GetValue().type().InternalType() == input.GetType().InternalType()) {
-				UpdateFilterStatistics(input, comp.GetExpressionType(), constant.GetValue());
-			} else if (!is_compare_distinct) {
-				input.Set(StatsInfo::CANNOT_HAVE_NULL_VALUES);
-			}
-		} else if (left.GetExpressionType() == ExpressionType::VALUE_CONSTANT && IsDirectFilterColumnRef(right)) {
-			auto &constant = left.Cast<BoundConstantExpression>();
-			if (constant.GetValue().type().InternalType() == input.GetType().InternalType()) {
-				UpdateFilterStatistics(input, FlipComparisonExpression(comp.GetExpressionType()), constant.GetValue());
-			} else if (!is_compare_distinct) {
-				input.Set(StatsInfo::CANNOT_HAVE_NULL_VALUES);
-			}
+		if (constant->GetValue().type().InternalType() == input.GetType().InternalType()) {
+			UpdateFilterStatistics(input, compare_type, constant->GetValue());
+		} else if (!is_compare_distinct) {
+			input.Set(StatsInfo::CANNOT_HAVE_NULL_VALUES);
 		}
 		break;
 	}
@@ -111,7 +116,7 @@ void StatisticsPropagator::UpdateExpressionFilterStatistics(BaseStatistics &inpu
 	case ExpressionClass::BOUND_OPERATOR: {
 		auto &op = expr.Cast<BoundOperatorExpression>();
 		if (expr.GetExpressionType() == ExpressionType::OPERATOR_IS_NOT_NULL && !op.GetChildren().empty() &&
-		    IsDirectFilterColumnRef(*op.GetChildren()[0])) {
+		    ExpressionFilter::IsSimpleFilterColumnRef(*op.GetChildren()[0])) {
 			input.Set(StatsInfo::CANNOT_HAVE_NULL_VALUES);
 		}
 		break;
@@ -121,41 +126,79 @@ void StatisticsPropagator::UpdateExpressionFilterStatistics(BaseStatistics &inpu
 	}
 }
 
-static bool IsConstantOrNullFilter(const TableFilter &table_filter) {
-	auto &expr_filter = ExpressionFilter::GetExpressionFilter(table_filter, "IsConstantOrNullFilter");
-	if (expr_filter.expr->GetExpressionType() != ExpressionType::BOUND_FUNCTION) {
-		return false;
+//! Whether all arguments are the filter column or non-NULL constants, with at least one being the column
+static bool ArgumentsAreColumnOrConstant(const vector<unique_ptr<Expression>> &children, idx_t start_idx) {
+	bool has_column = false;
+	for (idx_t child_idx = start_idx; child_idx < children.size(); child_idx++) {
+		auto &child = *children[child_idx];
+		if (child.GetExpressionType() == ExpressionType::BOUND_REF) {
+			has_column = true;
+		} else if (child.GetExpressionType() != ExpressionType::VALUE_CONSTANT ||
+		           child.Cast<BoundConstantExpression>().GetValue().IsNull()) {
+			// e.g. CASE or COALESCE can be NULL independently of the column
+			return false;
+		}
 	}
-	auto &func = expr_filter.expr->Cast<BoundFunctionExpression>();
-	return ConstantOrNull::IsConstantOrNull(func, Value::BOOLEAN(true));
+	return has_column;
 }
 
-static bool CanReplaceConstantOrNull(const TableFilter &table_filter) {
-	if (!IsConstantOrNullFilter(table_filter)) {
-		throw InternalException("CanReplaceConstantOrNull() called on unexpected Table Filter");
+//! Whether a filter expression is NULL exactly when the filter column is NULL
+static bool IsNullOnlyForNullColumn(Expression &expr) {
+	switch (expr.GetExpressionClass()) {
+	case ExpressionClass::BOUND_REF:
+		return true;
+	case ExpressionClass::BOUND_FUNCTION: {
+		auto &func = expr.Cast<BoundFunctionExpression>();
+		if (ConstantOrNull::IsConstantOrNull(func, Value::BOOLEAN(true))) {
+			return ArgumentsAreColumnOrConstant(func.GetChildren(), 1);
+		}
+		if (func.Function().GetNullHandling() != FunctionNullHandling::DEFAULT_NULL_HANDLING) {
+			return false;
+		}
+		return ArgumentsAreColumnOrConstant(func.GetChildren(), 0);
 	}
-	auto &expr_filter = ExpressionFilter::GetExpressionFilter(table_filter, "CanReplaceConstantOrNull");
-	auto &func = expr_filter.expr->Cast<BoundFunctionExpression>();
-	if (ConstantOrNull::IsConstantOrNull(func, Value::BOOLEAN(true))) {
-		for (auto child = ++func.GetChildren().begin(); child != func.GetChildren().end(); child++) {
-			switch (child->get()->GetExpressionType()) {
-			case ExpressionType::BOUND_REF:
-			case ExpressionType::VALUE_CONSTANT:
-				continue;
-			default:
-				// expression type could be a function like Coalesce
+	case ExpressionClass::BOUND_OPERATOR: {
+		auto &op = expr.Cast<BoundOperatorExpression>();
+		if (op.GetExpressionType() == ExpressionType::OPERATOR_NOT && op.GetChildren().size() == 1) {
+			return IsNullOnlyForNullColumn(*op.GetChildren()[0]);
+		}
+		if (op.GetExpressionType() == ExpressionType::COMPARE_IN) {
+			return op.GetChildren()[0]->GetExpressionType() == ExpressionType::BOUND_REF &&
+			       ArgumentsAreColumnOrConstant(op.GetChildren(), 0);
+		}
+		return false;
+	}
+	case ExpressionClass::BOUND_CONJUNCTION: {
+		for (auto &child : expr.Cast<BoundConjunctionExpression>().GetChildren()) {
+			if (!IsNullOnlyForNullColumn(*child)) {
 				return false;
 			}
 		}
+		return true;
 	}
-	// all children of constant or null are bound refs to the table filter column
-	return true;
+	default:
+		return false;
+	}
+}
+
+unique_ptr<BaseStatistics> StatisticsPropagator::GetColumnStatistics(ClientContext &context, LogicalGet &get,
+                                                                     const ColumnIndex &column_index) {
+	if (get.function.statistics_extended) {
+		TableFunctionGetStatisticsInput input(get.bind_data.get(), column_index);
+		return get.function.statistics_extended(context, input);
+	}
+	if (get.function.statistics) {
+		return get.function.statistics(context, get.bind_data.get(), column_index.GetPrimaryIndex());
+	}
+	return nullptr;
 }
 
 unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalGet &get,
                                                                      unique_ptr<LogicalOperator> &node_ptr) {
 	if (get.function.cardinality) {
 		node_stats = get.function.cardinality(context, get.bind_data.get());
+	} else {
+		node_stats.reset();
 	}
 	if (!get.function.statistics && !get.function.statistics_extended) {
 		// no column statistics to get
@@ -163,14 +206,7 @@ unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalGet 
 	}
 	auto &column_ids = get.GetColumnIds();
 	for (idx_t i = 0; i < column_ids.size(); i++) {
-		unique_ptr<BaseStatistics> stats;
-		if (get.function.statistics_extended) {
-			TableFunctionGetStatisticsInput input(get.bind_data.get(), column_ids[i]);
-			stats = get.function.statistics_extended(context, input);
-		} else {
-			stats = get.function.statistics(context, get.bind_data.get(), column_ids[i].GetPrimaryIndex());
-		}
-
+		auto stats = GetColumnStatistics(context, get, column_ids[i]);
 		if (stats) {
 			ColumnBinding binding(get.table_index, ProjectionIndex(i));
 			statistics_map.insert(make_pair(binding, std::move(stats)));
@@ -178,8 +214,8 @@ unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalGet 
 	}
 	// push table filters into the statistics
 	vector<ProjectionIndex> filter_columns;
-	filter_columns.reserve(get.table_filters.FilterCount());
-	for (auto &kv : get.table_filters) {
+	filter_columns.reserve(get.table_filters.ColumnFilterCount());
+	for (auto &kv : get.table_filters.ColumnFilters()) {
 		filter_columns.push_back(kv.GetIndex());
 	}
 
@@ -204,7 +240,9 @@ unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalGet 
 			removed_expressions = true;
 			break;
 		case FilterPropagateResult::FILTER_TRUE_OR_NULL: {
-			if (IsConstantOrNullFilter(filter) && !CanReplaceConstantOrNull(filter)) {
+			auto &expr_filter =
+			    ExpressionFilter::GetExpressionFilter(filter, "StatisticsPropagator::PropagateStatistics");
+			if (!IsNullOnlyForNullColumn(*expr_filter.expr)) {
 				break;
 			}
 			// filter is true or null; we can replace this with a not null filter

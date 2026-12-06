@@ -12,12 +12,14 @@
 #include "duckdb/parser/parsed_data/create_macro_info.hpp"
 #include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
-#include "duckdb/parser/parsed_data/create_collation_info.hpp"
 #include "duckdb/main/extension_install_info.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/secret/secret_manager.hpp"
+#include "duckdb/execution/index/index_type_set.hpp"
+#include "duckdb/logging/log_manager.hpp"
+#include "duckdb/logging/log_type.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/profiler/metrics_manager.hpp"
 
@@ -74,7 +76,7 @@ void ExtensionLoader::UseDefaultSchema(const Identifier &name) {
 		                            loader_info.extension_schema);
 	}
 	if (name == "pg_catalog") {
-		throw InvalidInputException("Cannot set default extension schema to '%s'", name);
+		throw InvalidInputException("Cannot set default extension schema to %s", name);
 	}
 	if (name == DEFAULT_SCHEMA) {
 		loader_info.extension_schema = Identifier::DefaultSchema();
@@ -87,7 +89,7 @@ void ExtensionLoader::AddSchemaToSearchPath(const Identifier &schema_name) const
 	// adds an explicitly set extension schema to the search path
 	if (loader_info.extension_schema != schema_name || schema_name == DEFAULT_SCHEMA ||
 	    loader_info.extension_schema == DEFAULT_SCHEMA) {
-		throw InvalidInputException("Cannot add schema '%s' to search path, first set the extension schema explicitly "
+		throw InvalidInputException("Cannot add schema %s to search path, first set the extension schema explicitly "
 		                            "with UseDefaultSchema()",
 		                            schema_name);
 	}
@@ -97,7 +99,7 @@ void ExtensionLoader::AddSchemaToSearchPath(const Identifier &schema_name) const
 	auto data = CatalogTransaction::GetSystemTransaction(db);
 	auto schema = system_catalog.GetSchema(data, schema_name, OnEntryNotFound::RETURN_NULL);
 	if (!schema) {
-		throw InvalidInputException("Cannot add schema '%s' to search path: schema does not exist. "
+		throw InvalidInputException("Cannot add schema %s to search path: schema does not exist. "
 		                            "Call CreateExtensionSchema() first.",
 		                            schema_name);
 	}
@@ -239,10 +241,16 @@ void ExtensionLoader::RegisterFunction(PragmaFunction function) {
 
 void ExtensionLoader::RegisterFunction(PragmaFunctionSet function) {
 	D_ASSERT(!function.name.empty());
-	CreatePragmaFunctionInfo info(std::move(function));
+	RegisterFunction(CreatePragmaFunctionInfo(std::move(function)));
+}
+
+void ExtensionLoader::RegisterFunction(CreatePragmaFunctionInfo info) {
+	D_ASSERT(!info.functions.name.empty());
 	info.extension_name = GetRegisteredExtensionName();
-	info.SetQualifiedName(
-	    QualifiedName(info.GetQualifiedName().Catalog(), loader_info.extension_schema, info.GetQualifiedName().Name()));
+	if (info.GetQualifiedName().Schema() == DEFAULT_SCHEMA) {
+		info.SetQualifiedName(QualifiedName(info.GetQualifiedName().Catalog(), loader_info.extension_schema,
+		                                    info.GetQualifiedName().Name()));
+	}
 	auto &system_catalog = Catalog::GetSystemCatalog(db);
 	auto data = CatalogTransaction::GetSystemTransaction(db);
 	system_catalog.CreatePragmaFunction(data, info);
@@ -269,26 +277,6 @@ void ExtensionLoader::RegisterFunction(CreateMacroInfo &info) {
 	system_catalog.CreateFunction(data, info);
 }
 
-void ExtensionLoader::RegisterCollation(CreateCollationInfo &info) {
-	info.extension_name = GetRegisteredExtensionName();
-	auto &system_catalog = Catalog::GetSystemCatalog(db);
-	auto data = CatalogTransaction::GetSystemTransaction(db);
-	if (info.GetQualifiedName().Schema() == DEFAULT_SCHEMA) {
-		info.SetQualifiedName(QualifiedName(info.GetQualifiedName().Catalog(), loader_info.extension_schema,
-		                                    info.GetQualifiedName().Name()));
-	}
-	info.on_conflict = OnCreateConflict::IGNORE_ON_CONFLICT;
-	system_catalog.CreateCollation(data, info);
-
-	// Also register as a function for serialisation
-	CreateScalarFunctionInfo finfo(info.function);
-	finfo.extension_name = GetRegisteredExtensionName();
-	finfo.SetQualifiedName(QualifiedName(finfo.GetQualifiedName().Catalog(), loader_info.extension_schema,
-	                                     finfo.GetQualifiedName().Name()));
-	finfo.on_conflict = OnCreateConflict::IGNORE_ON_CONFLICT;
-	system_catalog.CreateFunction(data, finfo);
-}
-
 void ExtensionLoader::RegisterCoordinateSystem(CreateCoordinateSystemInfo &info) {
 	auto &system_catalog = Catalog::GetSystemCatalog(db);
 	auto data = CatalogTransaction::GetSystemTransaction(db);
@@ -297,13 +285,15 @@ void ExtensionLoader::RegisterCoordinateSystem(CreateCoordinateSystemInfo &info)
 
 void ExtensionLoader::AddFunctionOverload(ScalarFunction function) {
 	auto &scalar_function = GetFunction(function.name);
-	scalar_function.functions.AddFunction(std::move(function));
+	scalar_function.functions.AddFunction(scalar_function.FinalizeFunction(std::move(function)));
 }
 
 void ExtensionLoader::AddFunctionOverload(ScalarFunctionSet functions) { // NOLINT
 	D_ASSERT(!functions.name.empty());
 	auto &scalar_function = GetFunction(functions.name);
-	functions.ApplyToFunctions([&](ScalarFunction &function) { function.name = functions.name; });
+	for (auto &function : functions.functions) {
+		function = scalar_function.FinalizeFunction(*function);
+	}
 	for (auto &function : functions.functions) {
 		scalar_function.functions.AddFunction(std::move(function));
 	}
@@ -311,7 +301,7 @@ void ExtensionLoader::AddFunctionOverload(ScalarFunctionSet functions) { // NOLI
 
 void ExtensionLoader::AddFunctionOverload(TableFunctionSet functions) { // NOLINT
 	auto &table_function = GetTableFunction(functions.name);
-	functions.ApplyToFunctions([&](TableFunction &function) { function.name = functions.name; });
+	functions.ApplyToFunctions([&](TableFunction &function) { table_function.FinalizeFunction(function); });
 	for (auto &function : functions.functions) {
 		table_function.functions.AddFunction(std::move(function));
 	}
@@ -332,7 +322,7 @@ optional_ptr<CatalogEntry> ExtensionLoader::TryGetFunction(const Identifier &nam
 ScalarFunctionCatalogEntry &ExtensionLoader::GetFunction(const Identifier &name) {
 	auto catalog_entry = TryGetFunction(name);
 	if (!catalog_entry) {
-		throw InvalidInputException("Function with name \"%s\" not found in ExtensionLoader::GetFunction", name);
+		throw InvalidInputException("Function with name %s not found in ExtensionLoader::GetFunction", name);
 	}
 	return catalog_entry->Cast<ScalarFunctionCatalogEntry>();
 }
@@ -344,7 +334,7 @@ optional_ptr<CatalogEntry> ExtensionLoader::TryGetTableFunction(const Identifier
 TableFunctionCatalogEntry &ExtensionLoader::GetTableFunction(const Identifier &name) {
 	auto catalog_entry = TryGetTableFunction(name);
 	if (!catalog_entry) {
-		throw InvalidInputException("Function with name \"%s\" not found in ExtensionLoader::GetTableFunction", name);
+		throw InvalidInputException("Function with name %s not found in ExtensionLoader::GetTableFunction", name);
 	}
 	return catalog_entry->Cast<TableFunctionCatalogEntry>();
 }
@@ -377,11 +367,30 @@ void ExtensionLoader::RegisterSecretType(SecretType secret_type) {
 	config.secret_manager->RegisterSecretType(secret_type);
 }
 
+void ExtensionLoader::RegisterLogType(unique_ptr<LogType> type) {
+	type->extension_name = GetRegisteredExtensionName().GetIdentifierName();
+	db.GetLogManager().RegisterLogType(std::move(type));
+}
+
+void ExtensionLoader::RegisterIndexType(const IndexType &index_type) {
+	auto attributed = index_type;
+	attributed.registered_by = GetRegisteredExtensionName().GetIdentifierName();
+	DBConfig::GetConfig(db).GetIndexTypes().RegisterIndexType(attributed);
+}
+
 void ExtensionLoader::RegisterCastFunction(const LogicalType &source, const LogicalType &target,
                                            bind_cast_function_t bind_function, int64_t implicit_cast_cost) {
 	auto &config = DBConfig::GetConfig(db);
 	auto &casts = config.GetCastFunctions();
 	casts.RegisterCastFunction(source, target, bind_function, implicit_cast_cost);
+}
+
+void ExtensionLoader::RegisterCastFunction(const LogicalType &source, const LogicalType &target,
+                                           bind_cast_function_t bind_function, shared_ptr<BindCastInfo> bind_info,
+                                           int64_t implicit_cast_cost) {
+	auto &config = DBConfig::GetConfig(db);
+	config.GetCastFunctions().RegisterCastFunction(source, target, bind_function, std::move(bind_info),
+	                                               implicit_cast_cost);
 }
 
 void ExtensionLoader::RegisterCastFunction(const LogicalType &source, const LogicalType &target, BoundCastInfo function,
