@@ -25,9 +25,19 @@ LogicalType Binder::BindTypeExpressionInternal(const TypeExpression &type_expr, 
 
 	// Resolve qualified names the same way a table reference is resolved: a leading component is the catalog when
 	// it names an attached database, and otherwise the outermost schema of a (possibly nested) schema path.
-	EntryLookupInfo type_lookup(CatalogType::TYPE_ENTRY,
-	                            Binder::BindTableName(entry_retriever, type_expr.GetQualifiedName()), error_context);
-	auto entry = entry_retriever.GetEntry(type_lookup, OnEntryNotFound::THROW_EXCEPTION);
+	auto bound_name = Binder::BindTableName(entry_retriever, type_expr.GetQualifiedName());
+	EntryLookupInfo type_lookup(CatalogType::TYPE_ENTRY, bound_name, error_context);
+	auto entry = entry_retriever.GetEntry(type_lookup, OnEntryNotFound::RETURN_NULL);
+	if (!entry) {
+		if (bound_name.Path().size() > 1) {
+			entry = entry_retriever.GetEntry(type_lookup, OnEntryNotFound::THROW_EXCEPTION);
+		} else {
+			entry = entry_retriever.GetEntry(
+			    EntryLookupInfo(type_lookup, QualifiedName(Identifier::SystemCatalog(), Identifier::DefaultSchema(),
+			                                               type_lookup.GetEntryIdentifier())),
+			    OnEntryNotFound::THROW_EXCEPTION);
+		}
+	}
 
 	// By this point we have to have found a type in the catalog
 	D_ASSERT(entry != nullptr);

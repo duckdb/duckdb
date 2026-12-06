@@ -77,9 +77,9 @@ SELECT typeof(1::shadow_schema.custom_alias)
 ----
 VARCHAR
 
-# Resetting search_path restores main schema resolution
+# Switching search_path back to main restores main schema resolution
 statement ok
-RESET search_path;
+SET search_path = 'main';
 
 query I
 SELECT typeof(1::custom_type)
