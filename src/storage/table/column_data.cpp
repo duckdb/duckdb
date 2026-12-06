@@ -148,17 +148,22 @@ void ColumnData::InitializeScan(ColumnScanState &state) {
 	state.last_offset = 0;
 }
 
+static void InitializeScanStateForSegment(ColumnScanState &state, ColumnSegmentTree &data,
+                                          SegmentNode<ColumnSegment> &segment, idx_t row_idx) {
+	state.current = &segment;
+	state.segment_tree = &data;
+	state.offset_in_column = row_idx;
+	state.internal_index = segment.GetRowStart();
+	state.initialized = false;
+	state.scan_state.reset();
+	state.last_offset = 0;
+}
+
 void ColumnData::InitializeScanWithOffset(ColumnScanState &state, idx_t row_idx) {
 	if (row_idx > count) {
 		throw InternalException("row_idx in InitializeScanWithOffset out of range");
 	}
-	state.current = data.GetSegment(row_idx);
-	state.segment_tree = &data;
-	state.offset_in_column = row_idx;
-	state.internal_index = state.current->GetRowStart();
-	state.initialized = false;
-	state.scan_state.reset();
-	state.last_offset = 0;
+	InitializeScanStateForSegment(state, data, *data.GetSegment(row_idx), row_idx);
 }
 
 ScanVectorType ColumnData::GetVectorScanType(ColumnScanState &state, idx_t scan_count, Vector &result) {
@@ -852,13 +857,7 @@ void ColumnData::FetchBaseRows(ColumnScanState &scan_state, const idx_t *offsets
 		    scan_state.offset_in_column <= offset) {
 			scan_state.offset_in_column = offset;
 		} else {
-			scan_state.current = current_segment;
-			scan_state.segment_tree = &data;
-			scan_state.offset_in_column = offset;
-			scan_state.internal_index = segment_start;
-			scan_state.initialized = false;
-			scan_state.scan_state.reset();
-			scan_state.last_offset = 0;
+			InitializeScanStateForSegment(scan_state, data, *current_segment, offset);
 		}
 		if (window_count > 1 && segment.GetCompressionFunction().select) {
 			if (!window_sel.IsSet()) {
