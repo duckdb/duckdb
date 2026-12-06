@@ -12,7 +12,7 @@ namespace duckdb {
 
 static UpdateSegment::fetch_update_function_t GetFetchUpdateFunction(PhysicalType type);
 static UpdateSegment::fetch_committed_function_t GetFetchCommittedFunction(PhysicalType type);
-static UpdateSegment::fetch_committed_range_function_t GetFetchCommittedRangeFunction(PhysicalType type);
+static UpdateSegment::fetch_range_function_t GetFetchRangeFunction(PhysicalType type);
 
 static UpdateSegment::merge_update_function_t GetMergeUpdateFunction(PhysicalType type);
 static UpdateSegment::save_undo_function_t GetSaveUndoFunction(PhysicalType type);
@@ -28,7 +28,7 @@ UpdateSegment::UpdateSegment(ColumnData &column_data) : column_data(column_data)
 
 	this->fetch_update_function = GetFetchUpdateFunction(physical_type);
 	this->fetch_committed_function = GetFetchCommittedFunction(physical_type);
-	this->fetch_committed_range = GetFetchCommittedRangeFunction(physical_type);
+	this->fetch_range_function = GetFetchRangeFunction(physical_type);
 	this->fetch_rows_function = GetFetchRowsFunction(physical_type);
 	this->merge_update_function = GetMergeUpdateFunction(physical_type);
 	this->save_undo_function = GetSaveUndoFunction(physical_type);
@@ -562,11 +562,6 @@ static void MergeUpdateInfoRangeValidity(UpdateInfo &current, idx_t start, idx_t
 	}
 }
 
-static void FetchCommittedRangeValidity(UpdateInfo &info, idx_t start, idx_t end, idx_t result_offset, Vector &result) {
-	auto &result_mask = FlatVector::ValidityMutable(result);
-	MergeUpdateInfoRangeValidity(info, start, end, result_offset, result_mask);
-}
-
 template <class T>
 static void MergeUpdateInfoRange(UpdateInfo &current, idx_t start, idx_t end, idx_t result_offset, T *result_data) {
 	auto tuples = current.GetTuples();
@@ -584,65 +579,120 @@ static void MergeUpdateInfoRange(UpdateInfo &current, idx_t start, idx_t end, id
 }
 
 template <class T>
-static void TemplatedFetchCommittedRange(UpdateInfo &info, idx_t start, idx_t end, idx_t result_offset,
-                                         Vector &result) {
-	auto result_data = FlatVector::GetDataMutable<T>(result);
-	MergeUpdateInfoRange<T>(info, start, end, result_offset, result_data);
+struct UpdateRangeDataResult {
+	UpdateRangeDataResult(Vector &result, idx_t start_p, idx_t end_p, idx_t result_offset_p)
+	    : data(FlatVector::GetDataMutable<T>(result)), start(start_p), end(end_p), result_offset(result_offset_p) {
+	}
+	void Set(idx_t idx, T value) {
+		if (idx >= start && idx < end) {
+			data[result_offset + idx - start] = value;
+		}
+	}
+	void Apply(UpdateInfo &info) {
+		MergeUpdateInfoRange<T>(info, start, end, result_offset, data);
+	}
+
+	T *data;
+	idx_t start;
+	idx_t end;
+	idx_t result_offset;
+};
+
+struct UpdateRangeValidityResult {
+	UpdateRangeValidityResult(Vector &result, idx_t start_p, idx_t end_p, idx_t result_offset_p)
+	    : mask(FlatVector::ValidityMutable(result)), start(start_p), end(end_p), result_offset(result_offset_p) {
+	}
+	void Set(idx_t idx, bool value) {
+		if (idx >= start && idx < end) {
+			mask.Set(result_offset + idx - start, value);
+		}
+	}
+	void Apply(UpdateInfo &info) {
+		MergeUpdateInfoRangeValidity(info, start, end, result_offset, mask);
+	}
+
+	ValidityMask &mask;
+	idx_t start;
+	idx_t end;
+	idx_t result_offset;
+};
+
+static void FetchRangeValidity(optional_ptr<const SnapshotView> view, UpdateInfo &info, idx_t start, idx_t end,
+                               idx_t result_offset, Vector &result) {
+	UpdateRangeValidityResult validity_result(result, start, end, result_offset);
+	if (!view) {
+		validity_result.Apply(info);
+	} else {
+		FetchUpdatesInternal<bool>(*view, info, validity_result);
+	}
 }
 
-static UpdateSegment::fetch_committed_range_function_t GetFetchCommittedRangeFunction(PhysicalType type) {
+template <class T>
+static void TemplatedFetchRange(optional_ptr<const SnapshotView> view, UpdateInfo &info, idx_t start, idx_t end,
+                                idx_t result_offset, Vector &result) {
+	UpdateRangeDataResult<T> data_result(result, start, end, result_offset);
+	if (!view) {
+		data_result.Apply(info);
+	} else {
+		FetchUpdatesInternal<T>(*view, info, data_result);
+	}
+}
+
+static UpdateSegment::fetch_range_function_t GetFetchRangeFunction(PhysicalType type) {
 	switch (type) {
 	case PhysicalType::BIT:
-		return FetchCommittedRangeValidity;
+		return FetchRangeValidity;
 	case PhysicalType::BOOL:
 	case PhysicalType::INT8:
-		return TemplatedFetchCommittedRange<int8_t>;
+		return TemplatedFetchRange<int8_t>;
 	case PhysicalType::INT16:
-		return TemplatedFetchCommittedRange<int16_t>;
+		return TemplatedFetchRange<int16_t>;
 	case PhysicalType::INT32:
-		return TemplatedFetchCommittedRange<int32_t>;
+		return TemplatedFetchRange<int32_t>;
 	case PhysicalType::INT64:
-		return TemplatedFetchCommittedRange<int64_t>;
+		return TemplatedFetchRange<int64_t>;
 	case PhysicalType::UINT8:
-		return TemplatedFetchCommittedRange<uint8_t>;
+		return TemplatedFetchRange<uint8_t>;
 	case PhysicalType::UINT16:
-		return TemplatedFetchCommittedRange<uint16_t>;
+		return TemplatedFetchRange<uint16_t>;
 	case PhysicalType::UINT32:
-		return TemplatedFetchCommittedRange<uint32_t>;
+		return TemplatedFetchRange<uint32_t>;
 	case PhysicalType::UINT64:
-		return TemplatedFetchCommittedRange<uint64_t>;
+		return TemplatedFetchRange<uint64_t>;
 	case PhysicalType::INT128:
-		return TemplatedFetchCommittedRange<hugeint_t>;
+		return TemplatedFetchRange<hugeint_t>;
 	case PhysicalType::UINT128:
-		return TemplatedFetchCommittedRange<uhugeint_t>;
+		return TemplatedFetchRange<uhugeint_t>;
 	case PhysicalType::FLOAT:
-		return TemplatedFetchCommittedRange<float>;
+		return TemplatedFetchRange<float>;
 	case PhysicalType::DOUBLE:
-		return TemplatedFetchCommittedRange<double>;
+		return TemplatedFetchRange<double>;
 	case PhysicalType::INTERVAL:
-		return TemplatedFetchCommittedRange<interval_t>;
+		return TemplatedFetchRange<interval_t>;
 	case PhysicalType::VARCHAR:
-		return TemplatedFetchCommittedRange<string_t>;
+		return TemplatedFetchRange<string_t>;
 	default:
 		throw NotImplementedException("Unimplemented type for update segment");
 	}
 }
 
-void UpdateSegment::FetchCommittedRange(idx_t start_row, idx_t count, Vector &result) {
+void UpdateSegment::FetchRangeInternal(optional_ptr<const SnapshotView> view, idx_t start_row, idx_t count,
+                                       Vector &result, idx_t result_offset) {
 	D_ASSERT(count > 0);
-	if (!root) {
-		return;
-	}
 	D_ASSERT(start_row <= column_data.count);
 	D_ASSERT(start_row + count <= column_data.count);
 	D_ASSERT(result.GetVectorType() == VectorType::FLAT_VECTOR);
+
+	auto lock_handle = lock.GetSharedLock();
+	if (!root) {
+		return;
+	}
 
 	idx_t end_row = start_row + count;
 	idx_t start_vector = start_row / STANDARD_VECTOR_SIZE;
 	idx_t end_vector = (end_row - 1) / STANDARD_VECTOR_SIZE;
 	D_ASSERT(start_vector <= end_vector);
 
-	auto lock_handle = lock.GetSharedLock();
 	for (idx_t vector_idx = start_vector; vector_idx <= end_vector; vector_idx++) {
 		auto entry = GetUpdateNode(*lock_handle, vector_idx);
 		if (!entry.IsSet()) {
@@ -654,10 +704,25 @@ void UpdateSegment::FetchCommittedRange(idx_t start_row, idx_t count, Vector &re
 		    vector_idx == end_vector ? end_row - end_vector * STANDARD_VECTOR_SIZE : STANDARD_VECTOR_SIZE;
 		D_ASSERT(start_in_vector < end_in_vector);
 		D_ASSERT(end_in_vector > 0 && end_in_vector <= STANDARD_VECTOR_SIZE);
-		idx_t result_offset = ((vector_idx * STANDARD_VECTOR_SIZE) + start_in_vector) - start_row;
-		fetch_committed_range(UpdateInfo::Get(pin), start_in_vector, end_in_vector, result_offset, result);
+		auto &info = UpdateInfo::Get(pin);
+		auto tuples = info.GetTuples();
+		if (info.N == 0 || tuples[info.N - 1] < start_in_vector || tuples[0] >= end_in_vector) {
+			continue;
+		}
+		idx_t vector_result_offset =
+		    result_offset + ((vector_idx * STANDARD_VECTOR_SIZE) + start_in_vector) - start_row;
+		fetch_range_function(view, info, start_in_vector, end_in_vector, vector_result_offset, result);
 		AddStringHeapReference(*lock_handle, vector_idx, result);
 	}
+}
+
+void UpdateSegment::FetchCommittedRange(idx_t start_row, idx_t count, Vector &result) {
+	FetchRangeInternal(nullptr, start_row, count, result, 0);
+}
+
+void UpdateSegment::FetchRange(TransactionData transaction, idx_t start_row, idx_t count, Vector &result,
+                               idx_t result_offset) {
+	FetchRangeInternal(&transaction.view, start_row, count, result, result_offset);
 }
 
 //===--------------------------------------------------------------------===//

@@ -209,8 +209,7 @@ public:
 	//! Revert an append that failed before it was finalized
 	void RevertFailedAppend(TableAppendState &state);
 
-	void ScanTableSegment(DuckTransaction &transaction, idx_t start_row, idx_t count,
-	                      const std::function<void(DataChunk &chunk)> &function);
+	void ScanTableSegment(idx_t start_row, idx_t count, const std::function<void(DataChunk &chunk)> &function);
 
 	//! Merge a row group collection directly into this table - appending it to the end of the table without copying
 	void MergeStorage(RowGroupCollection &data, optional_ptr<StorageCommitState> commit_state);
@@ -332,9 +331,6 @@ private:
 	//! Verify constraints with a chunk from the Delete containing all columns of the table
 	void VerifyDeleteConstraints(optional_ptr<LocalTableStorage> storage, TableDeleteState &state,
 	                             ClientContext &context, DataChunk &chunk);
-
-	void InitializeScanWithOffset(DuckTransaction &transaction, TableScanState &state,
-	                              const vector<StorageIndex> &column_ids, idx_t start_row, idx_t end_row);
 
 	//! Rebuild all indexes after vacuuming changed rowid's (used with vacuum_rebuild_indexes setting).
 	void RebuildIndexes();

@@ -1,0 +1,98 @@
+# name: test/sql/storage/revert_append_index_unaligned.test
+# description: A reverted append that starts mid-vector removes exactly its own keys from the indexes
+# group: [storage]
+
+require skip_reload
+
+require no_alternative_verify
+
+load {TEST_DIR}/revert_append_index_unaligned.db
+
+statement ok
+CREATE TABLE t (id INTEGER PRIMARY KEY, s VARCHAR, l INTEGER[])
+
+statement ok
+INSERT INTO t SELECT i, 'a_long_string_value_' || i, [i, i + 1] FROM range(3000) r(i)
+
+statement ok
+CHECKPOINT
+
+statement ok
+INSERT INTO t VALUES (3000, 'a_long_string_value_3000', [3000])
+
+statement ok
+SET debug_force_commit_failure = true
+
+statement error
+INSERT INTO t VALUES (3001, 'reverted_long_string_value', [1])
+----
+Forced commit failure
+
+statement error
+INSERT INTO t SELECT i, 'reverted_long_string_value_' || i, [i] FROM range(3001, 3500) r(i)
+----
+Forced commit failure
+
+statement ok
+SET debug_force_commit_failure = false
+
+# the reverted keys are free again, the committed ones are not
+statement ok
+INSERT INTO t VALUES (3001, 'a_long_string_value_3001', [3001])
+
+statement ok
+INSERT INTO t SELECT i, 'a_long_string_value_' || i, [i] FROM range(3002, 3500) r(i)
+
+statement error
+INSERT INTO t VALUES (3000, 'duplicate', [])
+----
+<REGEX>:Constraint Error.*Duplicate key.*
+
+query II
+SELECT s, l FROM t WHERE id = 3001
+----
+a_long_string_value_3001	[3001]
+
+# a transaction appends to t, then fails on another table
+statement ok
+CREATE TABLE u (id INTEGER PRIMARY KEY)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO t SELECT i, 'reverted_long_string_value_' || i, [i] FROM range(3500, 3600) r(i)
+
+statement ok con1
+INSERT INTO u VALUES (1)
+
+statement ok con2
+INSERT INTO u VALUES (1)
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*(Duplicate key|PRIMARY KEY or UNIQUE constraint violation).*
+
+statement ok
+INSERT INTO t SELECT i, 'a_long_string_value_' || i, [i] FROM range(3500, 3600) r(i)
+
+query III
+SELECT count(*), sum(id), count(*) FILTER (WHERE s LIKE 'reverted%') FROM t
+----
+3600	6478200	0
+
+statement ok
+CHECKPOINT
+
+restart
+
+query III
+SELECT count(*), sum(id), count(*) FILTER (WHERE s LIKE 'reverted%') FROM t
+----
+3600	6478200	0
+
+query II
+SELECT s, l FROM t WHERE id = 3550
+----
+a_long_string_value_3550	[3550]
