@@ -1,0 +1,31 @@
+# name: test/sql/logging/file_system_logging_open_before_enable.test
+# description: a database file opened before FileSystem logging is turned on is logged once it is
+# group: [logging]
+
+require noforcestorage
+
+require no_alternative_verify
+
+statement ok
+ATTACH '{TEST_DIR}/open_before_logging.db' AS db;
+
+statement ok
+CALL enable_logging('FileSystem', level = 'trace');
+
+statement ok
+CREATE TABLE db.test AS SELECT range AS i FROM range(100000);
+
+statement ok
+CHECKPOINT db;
+
+statement ok
+DETACH db;
+
+query II
+SELECT scope, op
+FROM duckdb_logs_parsed('FileSystem')
+WHERE ends_with(path, 'open_before_logging.db')
+GROUP BY ALL
+ORDER BY ALL
+----
+DATABASE	WRITE

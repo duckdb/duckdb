@@ -535,7 +535,8 @@ void LocalFileSystem::Read(FileHandle &handle, void *buffer, int64_t nr_bytes, i
 		location += UnsafeNumericCast<idx_t>(bytes_read);
 	}
 
-	DUCKDB_LOG_FILE_SYSTEM_READ(handle, bytes_to_read, location - UnsafeNumericCast<idx_t>(bytes_to_read));
+	DUCKDB_LOG_FILE_SYSTEM_READ_OR_DATABASE(handle, unix_handle.db, bytes_to_read,
+	                                        location - UnsafeNumericCast<idx_t>(bytes_to_read));
 }
 
 int64_t LocalFileSystem::Read(FileHandle &handle, void *buffer, int64_t nr_bytes) {
@@ -548,7 +549,7 @@ int64_t LocalFileSystem::Read(FileHandle &handle, void *buffer, int64_t nr_bytes
 		                  strerror(errno));
 	}
 
-	DUCKDB_LOG_FILE_SYSTEM_READ(handle, bytes_read, unix_handle.current_pos);
+	DUCKDB_LOG_FILE_SYSTEM_READ_OR_DATABASE(handle, unix_handle.db, bytes_read, unix_handle.current_pos);
 	unix_handle.current_pos += UnsafeNumericCast<idx_t>(bytes_read);
 
 	return bytes_read;
@@ -580,7 +581,7 @@ void LocalFileSystem::Write(FileHandle &handle, void *buffer, int64_t nr_bytes, 
 		current_location += UnsafeNumericCast<idx_t>(bytes_written);
 	}
 
-	DUCKDB_LOG_FILE_SYSTEM_WRITE(handle, nr_bytes, location);
+	DUCKDB_LOG_FILE_SYSTEM_WRITE_OR_DATABASE(handle, unix_handle.db, nr_bytes, location);
 }
 
 int64_t LocalFileSystem::Write(FileHandle &handle, void *buffer, int64_t nr_bytes) {
@@ -601,7 +602,7 @@ int64_t LocalFileSystem::Write(FileHandle &handle, void *buffer, int64_t nr_byte
 		bytes_to_write -= current_bytes_written;
 	}
 
-	DUCKDB_LOG_FILE_SYSTEM_WRITE(handle, nr_bytes, unix_handle.current_pos);
+	DUCKDB_LOG_FILE_SYSTEM_WRITE_OR_DATABASE(handle, unix_handle.db, nr_bytes, unix_handle.current_pos);
 	unix_handle.current_pos += UnsafeNumericCast<idx_t>(nr_bytes);
 
 	return nr_bytes;
@@ -1430,7 +1431,7 @@ void LocalFileSystem::Read(FileHandle &handle, void *buffer, int64_t nr_bytes, i
 		throw IOException("Could not read all bytes from file \"%s\": wanted=%lld read=%lld", handle.path, nr_bytes,
 		                  bytes_read);
 	}
-	DUCKDB_LOG_FILE_SYSTEM_READ(handle, bytes_read, location);
+	DUCKDB_LOG_FILE_SYSTEM_READ_OR_DATABASE(handle, handle.Cast<WindowsFileHandle>().db, bytes_read, location);
 }
 
 int64_t LocalFileSystem::Read(FileHandle &handle, void *buffer, int64_t nr_bytes) {
@@ -1440,7 +1441,7 @@ int64_t LocalFileSystem::Read(FileHandle &handle, void *buffer, int64_t nr_bytes
 	auto bytes_read = FSInternalRead(handle, hFile, buffer, n, pos);
 	pos += bytes_read;
 
-	DUCKDB_LOG_FILE_SYSTEM_READ(handle, bytes_read, pos - bytes_read);
+	DUCKDB_LOG_FILE_SYSTEM_READ_OR_DATABASE(handle, handle.Cast<WindowsFileHandle>().db, bytes_read, pos - bytes_read);
 	return bytes_read;
 }
 
@@ -1484,7 +1485,7 @@ void LocalFileSystem::Write(FileHandle &handle, void *buffer, int64_t nr_bytes, 
 		throw IOException("Could not write all bytes from file \"%s\": wanted=%lld wrote=%lld", handle.path, nr_bytes,
 		                  bytes_written);
 	}
-	DUCKDB_LOG_FILE_SYSTEM_WRITE(handle, bytes_written, location);
+	DUCKDB_LOG_FILE_SYSTEM_WRITE_OR_DATABASE(handle, handle.Cast<WindowsFileHandle>().db, bytes_written, location);
 }
 
 int64_t LocalFileSystem::Write(FileHandle &handle, void *buffer, int64_t nr_bytes) {
@@ -1492,7 +1493,8 @@ int64_t LocalFileSystem::Write(FileHandle &handle, void *buffer, int64_t nr_byte
 	auto &pos = handle.Cast<WindowsFileHandle>().position;
 	auto bytes_written = FSWrite(handle, hFile, buffer, nr_bytes, pos);
 	pos += bytes_written;
-	DUCKDB_LOG_FILE_SYSTEM_WRITE(handle, bytes_written, pos - bytes_written);
+	DUCKDB_LOG_FILE_SYSTEM_WRITE_OR_DATABASE(handle, handle.Cast<WindowsFileHandle>().db, bytes_written,
+	                                         pos - bytes_written);
 	return bytes_written;
 }
 
