@@ -106,7 +106,9 @@ void SingleFileTableDataWriter::PrepareColumnMetadata(const vector<idx_t> &writt
 }
 
 MetadataWriter &SingleFileTableDataWriter::GetColumnMetadataWriter(ColumnMetadataState &column) {
-	if (!column.writer && column.written_row_groups > 0) {
+	// the first row groups stay row-major, so that queries reading only the start of a table touch few blocks
+	static constexpr idx_t ROW_MAJOR_ROW_GROUPS = 8;
+	if (!column.writer && column.written_row_groups >= ROW_MAJOR_ROW_GROUPS) {
 		// a column whose remaining metadata fills half a metadata block or more gets blocks of its own
 		auto &manager = table_data_writer.GetManager();
 		auto min_bytes = manager.GetMetadataBlockSize() * MetadataManager::METADATA_BLOCK_COUNT / 2;
