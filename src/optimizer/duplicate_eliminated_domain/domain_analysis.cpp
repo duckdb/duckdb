@@ -215,12 +215,12 @@ void DomainAnalysis::SummarizeSafety(LogicalOperator &op, DomainInput &result) {
 		auto &get = op.Cast<LogicalGet>();
 		// Scan predicates are not included in EnumerateExpressions.
 		result.safe &= get.GetTable() && get.children.empty();
-		for (auto &entry : get.table_filters) {
-			auto &expression = *ExpressionFilter::GetExpressionFilter(entry.Filter(), "DomainAnalysis").expr;
+		get.table_filters.VisitFilters([&](const TableFilter &filter, array_ptr<const ProjectionIndex>) {
+			auto &expression = *ExpressionFilter::GetExpressionFilter(filter, "DomainAnalysis").expr;
 			auto safe = DomainExpression::IsSafe(expression);
 			result.can_change_readers &= safe;
 			result.safe &= safe;
-		}
+		});
 	}
 	for (auto &child : op.children) {
 		auto &child_input = inputs.at(*child);
