@@ -2462,7 +2462,8 @@ shared_ptr<RowGroupCollection> RowGroupCollection::RemoveColumn(idx_t col_idx) {
 
 shared_ptr<RowGroupCollection> RowGroupCollection::AlterType(ClientContext &context, idx_t changed_idx,
                                                              const LogicalType &target_type,
-                                                             vector<StorageIndex> bound_columns, Expression &cast_expr,
+                                                             vector<StorageIndex> bound_columns,
+                                                             ExpressionExecutor &cast_executor,
                                                              TransactionData transaction) {
 	D_ASSERT(changed_idx < types.size());
 	auto new_types = types;
@@ -2485,9 +2486,6 @@ shared_ptr<RowGroupCollection> RowGroupCollection::AlterType(ClientContext &cont
 	DataChunk scan_chunk;
 	scan_chunk.Initialize(GetAllocator(), scan_types);
 
-	ExpressionExecutor executor(context);
-	executor.AddExpression(cast_expr);
-
 	TableScanState scan_state;
 	scan_state.Initialize(bound_columns);
 	scan_state.table_state.Initialize(context, GetTypes());
@@ -2501,7 +2499,7 @@ shared_ptr<RowGroupCollection> RowGroupCollection::AlterType(ClientContext &cont
 	for (auto &node : row_groups->SegmentNodes()) {
 		auto &current_row_group = node.GetNode();
 		auto new_row_group =
-		    current_row_group.AlterType(*result, target_type, changed_idx, executor, scan_state.table_state, node,
+		    current_row_group.AlterType(*result, target_type, changed_idx, cast_executor, scan_state.table_state, node,
 		                                scan_chunk, transaction, changed_stats);
 		new_row_group->MergeIntoStatistics(changed_idx, changed_stats.Statistics());
 		result_row_groups->AppendSegment(std::move(new_row_group), node.GetRowStart());

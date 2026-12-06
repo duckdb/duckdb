@@ -15,7 +15,7 @@ namespace duckdb {
 
 static void ConvertLegacyTableFilters(LogicalGet &get) {
 	vector<pair<ProjectionIndex, unique_ptr<TableFilter>>> converted_filters;
-	for (auto &entry : get.table_filters) {
+	for (auto &entry : get.table_filters.ColumnFilters()) {
 		auto filter_idx = entry.GetIndex();
 		auto &filter = entry.Filter();
 		if (filter.filter_type == TableFilterType::EXPRESSION_FILTER) {
@@ -42,7 +42,7 @@ static void MapLegacyTableFilterKeys(LogicalGet &get) {
 	}
 	auto &column_ids = get.GetColumnIds();
 	vector<pair<ProjectionIndex, unique_ptr<TableFilter>>> filters;
-	for (auto &entry : get.table_filters) {
+	for (auto &entry : get.table_filters.ColumnFilters()) {
 		auto table_column = entry.GetIndex().GetIndexUnsafe();
 		optional_idx projection_index;
 		for (idx_t i = 0; i < column_ids.size(); i++) {
@@ -87,7 +87,7 @@ InsertionOrderPreservingMap<string> LogicalGet::ParamsToString() const {
 
 	string filters_info;
 	bool first_item = true;
-	for (auto &kv : table_filters) {
+	for (auto &kv : table_filters.ColumnFilters()) {
 		auto filter_idx = kv.GetIndex();
 		auto &filter = kv.Filter().Cast<ExpressionFilter>();
 		auto &col_id_entry = column_ids[filter_idx];
@@ -231,6 +231,13 @@ const Identifier &LogicalGet::GetColumnName(const ColumnIndex &index) const {
 		return entry->second.name;
 	}
 	return names[index.GetPrimaryIndex()];
+}
+
+Identifier LogicalGet::GetColumnAlias(const ColumnIndex &index) const {
+	if (!index.HasPrimaryIndex()) {
+		return Identifier(index.GetFieldName());
+	}
+	return Identifier(index.GetName(GetColumnName(index).GetIdentifierName()));
 }
 
 column_t LogicalGet::GetAnyColumn() const {

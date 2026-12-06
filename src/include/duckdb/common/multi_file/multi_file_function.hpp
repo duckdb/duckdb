@@ -12,8 +12,10 @@
 #include "duckdb/function/partition_stats.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/database.hpp"
+#include "duckdb/main/settings.hpp"
 #include "duckdb/main/profiler/profiling_node.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
+#include "duckdb/storage/block_allocator.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/function/copy_function.hpp"
@@ -24,6 +26,8 @@
 #include <numeric>
 
 namespace duckdb {
+
+enum class MultiFileReadAhead { NONE, ORDERED, AFFINITY };
 
 struct MultiFileReaderInterface {
 	virtual ~MultiFileReaderInterface();
@@ -67,8 +71,8 @@ struct MultiFileReaderInterface {
 	InitializeGlobalState(ClientContext &context, MultiFileBindData &bind_data, MultiFileGlobalState &global_state) = 0;
 	virtual unique_ptr<LocalTableFunctionState> InitializeLocalState(ClientContext &, GlobalTableFunctionState &) = 0;
 
-	virtual bool SupportsReadAhead(const MultiFileBindData &bind_data) const {
-		return false;
+	virtual MultiFileReadAhead GetReadAheadType(const MultiFileBindData &bind_data) const {
+		return MultiFileReadAhead::NONE;
 	}
 	virtual shared_ptr<BaseFileReader> CreateReader(ClientContext &context, GlobalTableFunctionState &gstate,
 	                                                BaseUnionData &union_data,
@@ -708,8 +712,7 @@ public:
 	}
 
 	static MultiFileClaimResult ClaimNextJobInternal(ClientContext &context, const MultiFileBindData &bind_data,
-	                                                 MultiFileGlobalState &gstate,
-	                                                 ScanReadAheadJobWrapper<MultiFileScanJobState> &job) {
+	                                                 MultiFileGlobalState &gstate, MultiFileScanJob &job) {
 		unique_lock<mutex> parallel_lock(gstate.lock);
 
 		while (true) {
@@ -780,7 +783,7 @@ public:
 	}
 
 	static bool ClaimNextJob(ClientContext &context, const MultiFileBindData &bind_data, MultiFileGlobalState &gstate,
-	                         ScanReadAheadJobWrapper<MultiFileScanJobState> &job) {
+	                         MultiFileScanJob &job) {
 		return ClaimNextJobInternal(context, bind_data, gstate, job) == MultiFileClaimResult::CLAIMED;
 	}
 
@@ -793,6 +796,7 @@ public:
 			return nullptr;
 		}
 
+		InitializeScheduling(context.client, bind_data, gstate, input);
 		auto result = make_uniq<MultiFileLocalState>(context.client);
 
 		if (gstate.read_ahead) {
@@ -800,7 +804,7 @@ public:
 			return std::move(result);
 		}
 
-		result->job = make_uniq<ScanReadAheadJobWrapper<MultiFileScanJobState>>();
+		result->job = make_uniq<MultiFileScanJob>();
 		result->job->scan_state = bind_data.interface->InitializeLocalState(context.client, *gstate.global_state);
 
 		if (!ClaimNextJob(context.client, bind_data, gstate, *result->job)) {
@@ -812,12 +816,34 @@ public:
 		return std::move(result);
 	}
 
-	static void InitializeReadAhead(ClientContext &context, const MultiFileBindData &bind_data,
-	                                MultiFileGlobalState &gstate) {
-		if (!bind_data.interface->SupportsReadAhead(bind_data)) {
+	static void InitializeScheduling(ClientContext &context, const MultiFileBindData &bind_data,
+	                                 MultiFileGlobalState &gstate, const TableFunctionInitInput &input) {
+		lock_guard<mutex> guard(gstate.lock);
+		if (gstate.scheduling != MultiFileScheduling::UNINITIALIZED) {
 			return;
 		}
-		gstate.read_ahead = ScanReadAhead::Create(context, ScanReadAheadPolicy::ORDERED);
+		const auto type = bind_data.interface->GetReadAheadType(bind_data);
+		if (type == MultiFileReadAhead::NONE) {
+			gstate.scheduling = MultiFileScheduling::DIRECT;
+			return;
+		}
+		idx_t affinity_shards = 0;
+		// These jobs retain input buffers before decoding, so affinity also requires read-ahead.
+		const bool prefetch = TaskScheduler::GetScheduler(context).NumberOfAsyncThreads() > 0 &&
+		                      Settings::Get<ReadAheadDepthSetting>(context) != 0;
+		if (prefetch && input.execution_order == PipelineExecutionOrder::UNORDERED && input.max_threads > 1 &&
+		    type == MultiFileReadAhead::AFFINITY) {
+			const auto shards = BlockAllocator::Get(*context.db).GetFallbackShardCount();
+			if (shards > 1 || ClientConfig::GetConfig(context).verify_parallelism) {
+				affinity_shards = shards;
+			}
+		}
+		const auto policy = affinity_shards ? ScanReadAheadPolicy::AFFINITY : ScanReadAheadPolicy::ORDERED;
+		gstate.read_ahead =
+		    ScanReadAhead::Create(context, policy, true, MaxValue<idx_t>(affinity_shards, 1), input.max_threads);
+		gstate.scheduling = affinity_shards     ? MultiFileScheduling::AFFINITY
+		                    : gstate.read_ahead ? MultiFileScheduling::ORDERED
+		                                        : MultiFileScheduling::DIRECT;
 	}
 
 	static unique_ptr<GlobalTableFunctionState> MultiFileInitGlobal(ClientContext &context,
@@ -934,7 +960,6 @@ public:
 				}
 			}
 		}
-		InitializeReadAhead(context, bind_data, *result);
 		return std::move(result);
 	}
 
@@ -1007,12 +1032,11 @@ public:
 		return MultiFileDecodeResult::JOB_FINISHED;
 	}
 
-	//! Claims the next job and schedules its I/O, filling io_tasks when the I/O was detached to the pool.
+	//! Claims the next job and prepares its I/O for read-ahead admission.
 	//! Returns null when there are no more jobs to produce.
-	static unique_ptr<ScanReadAheadJobWrapper<MultiFileScanJobState>>
-	ProduceJob(ClientContext &context, const MultiFileBindData &bind_data, MultiFileGlobalState &gstate,
-	           vector<unique_ptr<AsyncTask>> &io_tasks) {
-		auto job = make_uniq<ScanReadAheadJobWrapper<MultiFileScanJobState>>();
+	static unique_ptr<MultiFileScanJob> ProduceJob(ClientContext &context, const MultiFileBindData &bind_data,
+	                                               MultiFileGlobalState &gstate, AsyncResult &io) {
+		auto job = make_uniq<MultiFileScanJob>();
 		// jobs recycle finished scan states, create a fresh one when none was available
 		job->scan_state = gstate.state_pool.TryPop();
 		if (!job->scan_state) {
@@ -1021,11 +1045,7 @@ public:
 		if (!ClaimNextJob(context, bind_data, gstate, *job)) {
 			return nullptr;
 		}
-		auto scheduled = job->reader->ScheduleIO(context, *gstate.global_state, *job->scan_state);
-		if (scheduled.GetResultType() == AsyncResultType::BLOCKED) {
-			// if we got blocked, we have tasks for the pool
-			io_tasks = scheduled.ExtractAsyncTasks();
-		}
+		io = job->reader->ScheduleIO(context, *gstate.global_state, *job->scan_state);
 		return job;
 	}
 
@@ -1064,10 +1084,19 @@ public:
 			lstate.job.reset();
 		}
 		unique_ptr<ScanReadAheadJob> claimed;
-		auto acquired = read_ahead.AcquireJob(
-		    context, data_p,
-		    [&](vector<unique_ptr<AsyncTask>> &io_tasks) { return ProduceJob(context, bind_data, gstate, io_tasks); },
-		    claimed);
+		auto produce = [&](AsyncResult &io) {
+			return ProduceJob(context, bind_data, gstate, io);
+		};
+		const bool affinity = gstate.scheduling == MultiFileScheduling::AFFINITY;
+		ScanReadAheadAcquire acquired;
+		if (affinity) {
+			auto &allocator = BlockAllocator::Get(*context.db);
+			acquired = read_ahead.AcquireReadyJob(context, data_p, produce, claimed,
+			                                      BlockAllocator::GetLocalShard(allocator.GetFallbackShardCount()),
+			                                      MultiFileScanJob::ESTIMATED_MEMORY);
+		} else {
+			acquired = read_ahead.AcquireJob(context, data_p, produce, claimed);
+		}
 		if (acquired == ScanReadAheadAcquire::EXHAUSTED) {
 			// finish scan states left in the recycle pool so per-file accounting completes
 			auto pooled_states = gstate.state_pool.TakeAll();
@@ -1077,10 +1106,10 @@ public:
 			}
 			return acquired;
 		}
-		lstate.job =
-		    unique_ptr_cast<ScanReadAheadJob, ScanReadAheadJobWrapper<MultiFileScanJobState>>(std::move(claimed));
-		lstate.job_state =
-		    acquired == ScanReadAheadAcquire::PARKED ? MultiFileJobState::WAIT_IO : MultiFileJobState::DECODE;
+		lstate.job = unique_ptr_cast<ScanReadAheadJob, MultiFileScanJob>(std::move(claimed));
+		lstate.job_state = acquired == ScanReadAheadAcquire::PARKED
+		                       ? (affinity ? MultiFileJobState::NONE : MultiFileJobState::WAIT_IO)
+		                       : MultiFileJobState::DECODE;
 		return acquired;
 	}
 
@@ -1282,7 +1311,7 @@ public:
 			// we try to postpone expanding the glob by only expanding it once we have scanned 1% of the files
 			// check if we have reached AT LEAST 1% of progress
 			idx_t one_percent_min = count_info.count / 100;
-			if (gstate.completed_file_index < one_percent_min) {
+			if (gstate.completed_file_index.load(std::memory_order_relaxed) < one_percent_min) {
 				// we have not - just report 0%
 				return 0.0;
 			}
@@ -1295,9 +1324,10 @@ public:
 			return 100.0;
 		}
 		unique_lock<mutex> parallel_lock(gstate.lock);
-		double total_progress = 100.0 * static_cast<double>(gstate.completed_file_index);
+		auto completed_file_index = gstate.completed_file_index.load(std::memory_order_relaxed);
+		double total_progress = 100.0 * static_cast<double>(completed_file_index);
 		// iterate over the files we haven't completed yet
-		for (idx_t i = gstate.completed_file_index; i <= gstate.file_index && i < gstate.readers.size(); i++) {
+		for (idx_t i = completed_file_index; i <= gstate.file_index && i < gstate.readers.size(); i++) {
 			auto &reader_data_ptr = gstate.readers[i];
 			if (!reader_data_ptr) {
 				continue;
@@ -1324,12 +1354,13 @@ public:
 			}
 			progress_in_file = MaxValue<double>(0.0, MinValue<double>(100.0, progress_in_file));
 			total_progress += progress_in_file;
-			if (i == gstate.completed_file_index && progress_in_file >= 100) {
+			if (i == completed_file_index && progress_in_file >= 100) {
 				// if the progress in this file is 100, we have completed the file
 				// we don't need to check anymore in the next iteration
-				gstate.completed_file_index++;
+				completed_file_index++;
 			}
 		}
+		gstate.completed_file_index.store(completed_file_index, std::memory_order_relaxed);
 		return total_progress / static_cast<double>(total_count);
 	}
 

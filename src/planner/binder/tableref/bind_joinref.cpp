@@ -374,12 +374,12 @@ BoundStatement Binder::Bind(JoinRef &ref) {
 	const bool full_outer = result->type == JoinType::OUTER || ref.ref_type == JoinRefType::POSITIONAL;
 	if (result->type == JoinType::LEFT || full_outer) {
 		for (auto &binding : right_binder.bind_context.GetBindingsList()) {
-			binding->SetNullExtended();
+			binding->SetNullExtended(*result->right.plan);
 		}
 	}
 	if (result->type == JoinType::RIGHT || full_outer) {
 		for (auto &binding : left_binder.bind_context.GetBindingsList()) {
-			binding->SetNullExtended();
+			binding->SetNullExtended(*result->left.plan);
 		}
 	}
 	auto right_bindings = right_binder.bind_context.GetBindingAliases();
