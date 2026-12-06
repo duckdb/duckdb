@@ -253,6 +253,9 @@ QualifiedName Binder::ResolveCatalog(CatalogEntryRetriever &retriever, const Qua
 }
 
 QualifiedName Binder::BindTableName(CatalogEntryRetriever &retriever, const QualifiedName &name) {
+	if (name.Path().size() == 1) {
+		return name;
+	}
 	auto resolved = ResolveCatalog(retriever, name, false);
 	auto &path = resolved.Path();
 	if (path.size() < 2) {
@@ -690,6 +693,10 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 }
 
 LogicalType Binder::BindLogicalType(const ParsedExpression &type_expr) {
+	if (type_expr.GetExpressionClass() == ExpressionClass::TYPE) {
+		return BindTypeExpression(type_expr.Cast<TypeExpression>(), ExpressionBinder::InitialStackDepth(*this) + 1);
+	}
+
 	ConstantBinder binder(*this, context, "Type binding");
 	auto copy = type_expr.Copy();
 	auto expr = binder.Bind(copy);

@@ -18,3 +18,70 @@ statement ok
 CREATE TABLE main.tbl (
 	c0 my_schema.my_type
 );
+
+# Qualified built-in-name types in a non-default schema
+statement ok
+CREATE SCHEMA shadow_schema;
+
+statement ok
+CREATE TYPE shadow_schema.integer AS VARCHAR;
+
+statement ok
+CREATE TYPE shadow_schema.decimal AS INTEGER;
+
+query II
+SELECT typeof(a), typeof(b) FROM (SELECT 'hello'::shadow_schema.integer AS a, 42::shadow_schema.decimal AS b)
+----
+VARCHAR	INTEGER
+
+# Shadowing user-defined types across schemas
+statement ok
+CREATE TYPE main.custom_type AS INTEGER;
+
+statement ok
+CREATE TYPE shadow_schema.custom_type AS VARCHAR;
+
+# CREATE TABLE in shadow_schema resolves unqualified types against shadow_schema first
+statement ok
+CREATE TABLE shadow_schema.t (a custom_type);
+
+query TT
+SELECT column_name, column_type FROM (DESCRIBE shadow_schema.t)
+----
+a	VARCHAR
+
+# SET search_path resolves unqualified casts, nested types, and CREATE TYPE against shadow_schema first
+statement ok
+SET search_path = 'shadow_schema';
+
+query I
+SELECT typeof(1::custom_type)
+----
+VARCHAR
+
+query I
+SELECT typeof([1]::custom_type[])
+----
+VARCHAR[]
+
+query I
+SELECT typeof({'x': 1}::STRUCT(x custom_type))
+----
+STRUCT(x VARCHAR)
+
+statement ok
+CREATE TYPE shadow_schema.custom_alias AS custom_type;
+
+query I
+SELECT typeof(1::shadow_schema.custom_alias)
+----
+VARCHAR
+
+# Switching search_path back to main restores main schema resolution
+statement ok
+SET search_path = 'main';
+
+query I
+SELECT typeof(1::custom_type)
+----
+INTEGER
