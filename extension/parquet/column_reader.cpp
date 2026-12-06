@@ -16,7 +16,7 @@
 #include "reader/callback_column_reader.hpp"
 #include "reader/interval_column_reader.hpp"
 #include "lz4.hpp"
-#include "miniz_wrapper.hpp"
+#include "duckdb/common/gzip/gzip_stream.hpp"
 #include "reader/null_column_reader.hpp"
 #include "parquet_reader.hpp"
 #include "parquet_timestamp.hpp"
@@ -165,15 +165,15 @@ static constexpr idx_t PAGE_INDEX_WHOLE_CHUNK_AFTER_CACHED_BLOCKS = 4;
 static constexpr idx_t PAGE_INDEX_WHOLE_CHUNK_MAX_MEMORY_SHARE = 4;
 
 //! Whether a chunk the cache already holds several small pieces of should be fetched whole instead of the given
-//! (offset, size) page ranges: only when a range misses the cache, and only when the chunk fits the memory budget
+//! page ranges: only when a range misses the cache, and only when the chunk fits the memory budget
 static bool ShouldReadChunkWhole(CachingFileHandle &handle, idx_t chunk_start, idx_t chunk_size,
-                                 const vector<pair<idx_t, idx_t>> &ranges) {
+                                 const vector<FileRange> &ranges) {
 	if (handle.CountCachedBlocks(chunk_start, chunk_size) < PAGE_INDEX_WHOLE_CHUNK_AFTER_CACHED_BLOCKS) {
 		return false;
 	}
 	bool all_cached = true;
 	for (auto &range : ranges) {
-		if (!handle.IsCached(range.first, range.second)) {
+		if (!handle.IsCached(range.offset, range.length)) {
 			all_cached = false;
 			break;
 		}
@@ -209,7 +209,7 @@ void ColumnReader::RegisterPrefetch(ThriftFileTransport &transport, bool allow_m
 	const auto chunk_start = FileOffset();
 	const auto chunk_size = NumericCast<idx_t>(chunk->meta_data.total_compressed_size);
 	const auto first_data_page = NumericCast<idx_t>(locations[0].offset);
-	vector<pair<idx_t, idx_t>> ranges;
+	vector<FileRange> ranges;
 	if (chunk_start < first_data_page) {
 		ranges.emplace_back(chunk_start, first_data_page - chunk_start);
 	}
@@ -238,7 +238,7 @@ void ColumnReader::RegisterPrefetch(ThriftFileTransport &transport, bool allow_m
 	}
 	prefetch_offset = first_page_offset;
 	for (auto &range : ranges) {
-		transport.RegisterPrefetch(range.first, range.second, allow_merge);
+		transport.RegisterPrefetch(range.offset, range.length, allow_merge);
 	}
 }
 
@@ -832,7 +832,7 @@ void ColumnReader::DecompressInternal(CompressionCodec::type codec, const_data_p
 	case CompressionCodec::UNCOMPRESSED:
 		throw InternalException("Parquet data unexpectedly uncompressed");
 	case CompressionCodec::GZIP: {
-		MiniZStream s;
+		GZipStream s;
 		auto remaining_size = s.Decompress(const_char_ptr_cast(src), src_size, char_ptr_cast(dst), dst_size);
 		if (remaining_size != 0) {
 			throw DataCorruptionException(

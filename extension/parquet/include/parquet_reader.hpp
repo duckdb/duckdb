@@ -427,10 +427,12 @@ public:
 	void FinishFile(ClientContext &context, GlobalTableFunctionState &gstate_p) override;
 	double GetProgressInFile(ClientContext &context) override;
 	void PrepareReadAhead(ClientContext &context, GlobalTableFunctionState &gstate) override;
+	optional_idx GetScanAffinity(LocalTableFunctionState &lstate) override;
 
 public:
 	//! Initialize the state for the next rowgroup to read
 	void InitializeScan(ClientContext &context, ParquetReaderScanState &state, idx_t group_to_read) const;
+	optional_idx GetScanAffinity(ParquetReaderScanState &state);
 
 	idx_t NumRows() const;
 	idx_t NumRowGroups() const;
@@ -565,7 +567,8 @@ private:
 	                                                ParquetColumnSchema &element);
 	unique_ptr<AdditionalAuthenticatedData> GenerateAAD(uint8_t module_type, uint16_t row_group_ordinal,
 	                                                    uint16_t column_ordinal, uint16_t page_ordinal) const;
-	optional_ptr<const BaseStatistics> GetVariantStats(const ParquetColumnSchema &schema) const;
+	//! Immutable merged statistics for a column in this reader's physical schema.
+	optional_ptr<const BaseStatistics> GetColumnStatistics(const ParquetColumnSchema &schema) const;
 	//! Open a file handle for scanning, resolving the open flags from the prefetch mode
 	unique_ptr<CachingFileHandle> OpenScanHandle(ClientContext &context) const;
 	//! Initialize the shared scan handle, including when pre-opening it for read-ahead
@@ -587,8 +590,9 @@ private:
 	unordered_map<idx_t, unordered_map<idx_t, shared_ptr<ReadHead>>> bloom_filter_read_heads;
 	//! Scan handle shared by all scan states of this reader
 	mutable shared_ptr<CachingFileHandle> shared_scan_handle;
-	mutable annotated_mutex variant_stats_lock;
-	mutable unordered_map<idx_t, unique_ptr<BaseStatistics>> variant_stats_cache;
+	mutable annotated_mutex column_stats_lock;
+	//! A null entry records that the column has no usable statistics.
+	mutable unordered_map<idx_t, unique_ptr<BaseStatistics>> column_stats_cache;
 };
 
 } // namespace duckdb
