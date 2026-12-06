@@ -1,0 +1,81 @@
+# name: test/sql/json/test_json_deserialize_invalid_shapes.test
+# description: Serialized statements with shapes the parser never produces are rejected with a regular error
+# group: [json]
+
+require json
+
+statement ok
+CREATE TABLE t(a INTEGER, b VARCHAR, c INTEGER);
+
+statement ok
+INSERT INTO t VALUES (1, 'x', 2);
+
+# a column reference with an empty table name
+statement error
+SELECT * FROM json_execute_serialized_sql(replace(json_serialize_sql('SELECT t.b FROM t')::VARCHAR, '"column_names":["t","b"]', '"column_names":["","b"]'));
+----
+<REGEX>:Serialization Error.*empty column name.*
+
+# a column reference with an empty column name
+statement error
+SELECT * FROM json_execute_serialized_sql(replace(json_serialize_sql('SELECT a FROM t')::VARCHAR, '"column_names":["a"]', '"column_names":[""]'));
+----
+<REGEX>:Serialization Error.*empty column name.*
+
+# an ORDER BY modifier without expressions
+statement error
+SELECT * FROM json_execute_serialized_sql(json_set(json_serialize_sql('SELECT a FROM t ORDER BY a'), '$.statements[0].node.modifiers[0].orders', '[]'));
+----
+<REGEX>:Serialization Error.*ORDER BY without expressions.*
+
+# a PIVOT with an empty group name
+statement error
+SELECT * FROM json_execute_serialized_sql(replace(json_serialize_sql('SELECT * FROM t PIVOT (sum(a) FOR b IN (''x'') GROUP BY c)')::VARCHAR, '"groups":["c"]', '"groups":[""]'));
+----
+<REGEX>:Serialization Error.*empty group name.*
+
+# a PIVOT clause that has UNPIVOT names
+statement error
+SELECT * FROM json_execute_serialized_sql(json_set(json_serialize_sql('SELECT * FROM t PIVOT (sum(a) FOR b IN (''x'') GROUP BY c)'), '$.statements[0].node.from_table.pivots[0].unpivot_names', '["n"]'));
+----
+<REGEX>:Serialization Error.*PIVOT clauses cannot have UNPIVOT names.*
+
+# an UNPIVOT without a name column
+statement error
+SELECT * FROM json_execute_serialized_sql(json_set(json_serialize_sql('SELECT * FROM (SELECT 1 AS id, 2 AS a1, 3 AS a2) UNPIVOT (v FOR n IN (a1, a2))'), '$.statements[0].node.from_table.pivots[0].unpivot_names', '[]'));
+----
+<REGEX>:Serialization Error.*UNPIVOT requires exactly one unpivot clause.*
+
+# an UNPIVOT with groups
+statement error
+SELECT * FROM json_execute_serialized_sql(json_set(json_serialize_sql('SELECT * FROM (SELECT 1 AS id, 2 AS a1, 3 AS a2) UNPIVOT (v FOR n IN (a1, a2))'), '$.statements[0].node.from_table.groups', '["id"]'));
+----
+<REGEX>:Serialization Error.*UNPIVOT requires exactly one unpivot clause.*
+
+# a VALUES list without an alias
+statement error
+SELECT * FROM json_execute_serialized_sql(replace(json_serialize_sql('SELECT * FROM (VALUES (1, ''a'')) v(p, q)')::VARCHAR, '"alias":"valueslist"', '"alias":""'));
+----
+<REGEX>:Binder Error.*VALUES list without an alias.*
+
+# the unmodified statements work
+query I
+SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT t.b FROM t ORDER BY a'));
+----
+x
+
+query II
+SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT * FROM t PIVOT (sum(a) FOR b IN (''x'') GROUP BY c)'));
+----
+2	1
+
+query III
+SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT * FROM (SELECT 1 AS id, 2 AS a1, 3 AS a2) UNPIVOT (v FOR n IN (a1, a2))'));
+----
+1	a1	2
+1	a2	3
+
+query II
+SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT * FROM (VALUES (1, ''a'')) v(p, q)'));
+----
+1	a

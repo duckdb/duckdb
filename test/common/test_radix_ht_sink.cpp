@@ -2,6 +2,8 @@
 #include "duckdb.hpp"
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/thread.hpp"
+#include "duckdb/common/radix_partitioning.hpp"
+#include "duckdb/execution/aggregate_state_spilling.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/common/types/hash.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
@@ -10,6 +12,7 @@
 #include "duckdb/parallel/thread_context.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
+#include "test_exception_matcher.hpp"
 #include "test_helpers.hpp"
 
 namespace duckdb {
@@ -897,6 +900,10 @@ TEST_CASE("Intermediate partition growth preserves the size-driven minimum", "[r
 
 #ifndef DUCKDB_NO_THREADS
 TEST_CASE("Concurrent aggregate sinks preserve results after partition growth", "[radix_ht_sink]") {
+	// Growing 64 hash tables without going external needs a memory limit above 2GB, out of reach for 32-bit
+	if (sizeof(void *) != 8) {
+		return;
+	}
 	const idx_t worker_count = 64;
 	RadixSinkFixture fixture("8GB", true, LogicalType::BIGINT, worker_count, "count(*)");
 	auto &global = fixture.Global();
@@ -975,5 +982,51 @@ TEST_CASE("Concurrent aggregate sinks preserve results after partition growth", 
 	REQUIRE(fixture.ScanGroupCount(expected_count) == group_count);
 }
 #endif
+
+TEST_CASE("Aggregate state export and exported partition growth check for interrupts", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("64MB", true);
+	auto &context = *fixture.con.context;
+	auto &global = fixture.Global();
+	REQUIRE(global.spill_plan);
+	SECTION("export") {
+		fixture.Keys(0, STANDARD_VECTOR_SIZE);
+		fixture.Sink();
+		auto data = fixture.Local().ht->AcquirePartitionedData();
+		auto &partitions = data->GetPartitions();
+		idx_t partition_idx = 0;
+		while (partitions[partition_idx]->Count() == 0) {
+			partition_idx++;
+		}
+		vector<unique_ptr<ColumnDataCollection>> exported(partitions.size());
+		ArenaAllocator allocator(Allocator::Get(context));
+		context.Interrupt();
+		REQUIRE_THROWS_MATCHES(AggregateStateSpilling::ExportStates(
+		                           context, global.radix_ht.GetLayout(), *global.spill_plan, *partitions[partition_idx],
+		                           exported, RadixPartitioning::RadixBitsOfPowerOfTwo(partitions.size()), allocator),
+		                       std::exception,
+		                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("Interrupted")));
+	}
+	SECTION("growth") {
+		// Worker 0 exports enough to widen its exported partitions, worker 1 exports once without widening
+		fixture.SetPayload(Value(string(8 * 1024 * 1024 / STANDARD_VECTOR_SIZE, 'p')));
+		for (idx_t offset = 0; offset < 16 * STANDARD_VECTOR_SIZE; offset += STANDARD_VECTOR_SIZE) {
+			fixture.Keys(offset, NumericLimits<idx_t>::Maximum());
+			fixture.Sink(0);
+		}
+		for (idx_t offset = 0; offset < 16 * STANDARD_VECTOR_SIZE && fixture.Local(1).abandoned_exported_data.empty();
+		     offset += STANDARD_VECTOR_SIZE) {
+			fixture.Keys(offset, NumericLimits<idx_t>::Maximum());
+			fixture.Sink(1);
+		}
+		REQUIRE_FALSE(fixture.Local(1).abandoned_exported_data.empty());
+		fixture.Combine(1);
+		REQUIRE(global.uncombined_exported_data.size() < fixture.Local(0).abandoned_exported_data.size());
+		// Worker 0 has no native rows left, so its combine only splits the global exported partitions
+		REQUIRE(fixture.Local(0).ht->GetMaterializedCount() == 0);
+		context.Interrupt();
+		REQUIRE_THROWS_MATCHES(fixture.Combine(0), std::exception,
+		                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("Interrupted")));
+	}
+}
 
 } // namespace duckdb
