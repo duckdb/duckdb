@@ -1,0 +1,31 @@
+# name: test/optimizer/pushdown/join_filter_decision_log.test
+# description: The hash join logs which dynamic filters it pushed for each key
+# group: [pushdown]
+
+require skip_reload
+
+statement ok
+SET disabled_optimizers='join_order,build_side_probe_side';
+
+statement ok
+CREATE TABLE probe AS SELECT i * 2 AS k FROM range(200000) t(i);
+
+statement ok
+CREATE TABLE build AS SELECT i * 4999 AS k FROM range(40) t(i);
+
+statement ok
+CALL enable_logging('PhysicalOperator');
+
+statement ok
+SELECT count(*) FROM probe JOIN build USING (k);
+
+statement ok
+CALL disable_logging();
+
+query IIIIIII
+SELECT info.key_type, info.build_count, info.runtime_filters, info.prefix_range_span, info.prefix_range,
+       info.in_filter, info.bloom_filter
+FROM duckdb_logs_parsed('PhysicalOperator')
+WHERE class = 'PhysicalHashJoin' AND event = 'JoinFilterDecision'
+----
+BIGINT	40	1	194961	1	1	0

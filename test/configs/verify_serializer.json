@@ -5,6 +5,12 @@
   "inherit_skip_tests": "test/configs/stats_dependent_tests.json",
   "skip_tests": [
     {
+      "reason": "Checks the dynamic join filters, which serializer verification discards.",
+      "paths": [
+        "test/optimizer/pushdown/join_filter_decision_log.test"
+      ]
+    },
+    {
       "reason": "Measures CTE restrictions using planner dependencies deliberately discarded by serialization",
       "paths": [
         "test/optimizer/pushdown/cte_domain_join_filter.test",
