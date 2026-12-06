@@ -27,6 +27,8 @@ class LogicalGet;
 class LogicalOperator;
 class LogicalProjection;
 
+struct JoinCondition;
+
 //! One merge in a dependency-ordered sequence, with indices into the original requested columns.
 //! A representative can itself be merged later: {1, 2}, {0, 1} is valid. Consumers that combine
 //! numerical evidence must replay this order, rather than sort the merges or flatten representatives.
@@ -80,9 +82,9 @@ public:
 	vector<ColumnAlias> GetColumnAliases(LogicalOperator &op, const vector<idx_t> &columns);
 	//! Discard a changed node before refreshing it; callers must also discard all affected cached ancestors.
 	void Invalidate(LogicalOperator &op);
-	//! Gets the equality keys (= or IS NOT DISTINCT FROM) of the left (child_idx 0) or right (child_idx 1) side of a
-	//! join. Returns false if there is no equality, or if the key of an equality is not a plain column reference
-	static bool GetJoinEqualityKeys(const LogicalComparisonJoin &join, idx_t child_idx, column_binding_set_t &keys);
+	//! Each comparison operand belongs to its corresponding input, as in a normalized comparison join.
+	//! Whether each row of the other input matches at most one row of this input.
+	bool HasAtMostOneMatch(LogicalOperator &input, const vector<JoinCondition> &conditions, idx_t input_index);
 
 private:
 	bool IsDistinctOnProjectedKeys(LogicalOperator &op, column_binding_set_t keys);
@@ -94,7 +96,6 @@ private:
 	static vector<column_binding_set_t> RemapUniqueSets(const vector<column_binding_set_t> &sets,
 	                                                    const column_binding_map_t<ColumnBinding> &bindings);
 	vector<column_binding_set_t> ComputeJoinUniqueSets(LogicalComparisonJoin &join);
-	bool IsDistinctOnJoinKeys(LogicalComparisonJoin &join, idx_t child_idx);
 
 private:
 	const DistinctnessPropagation propagation;

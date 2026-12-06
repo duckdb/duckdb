@@ -59,15 +59,22 @@ public:
 	idx_t RegionWidth() const {
 		return region_width;
 	}
-	//! Records the trailing region offset of the persistent hash table's layout
+	//! Whether the aggregate's finalized value projects from its state instead of occupying a region slot
+	bool IsProjected(idx_t agg_idx) const {
+		return projections[agg_idx].IsValid();
+	}
+	//! Records the trailing region offset and the aggregate state offsets of the persistent hash table's layout
 	void BindLayout(const TupleDataLayout &layout);
-	//! Writes finalized values (aggregate order) at addresses[sel[i]] from values row sel[i]
+	//! Writes finalized values (aggregate order) at addresses[sel[i]] from values row sel[i]; projected columns
+	//! need no write, their state already holds the value
 	void Scatter(const Vector &addresses, const SelectionVector &sel, idx_t count, DataChunk &values);
-	//! Writes candidate rows standing in for finalized values of new groups, mapping each aggregate to its
-	//! first input column; valid under the single-value-identity proof of the candidate-reuse paths
+	//! Writes candidate rows standing in for finalized values of new groups, mapping each materialized aggregate
+	//! to its first input column; valid under the single-value-identity proof of the candidate-reuse paths
 	void ScatterCandidates(const Vector &addresses, const SelectionVector &sel, idx_t count, DataChunk &payload);
 	//! Reads finalized values (aggregate order) from addresses[sel[i]] into values row i
 	void Gather(const Vector &addresses, const SelectionVector &sel, idx_t count, DataChunk &values);
+	//! Reads the finalized value of aggregate agg_idx from addresses[sel[i]] into target row i
+	void GatherColumn(const Vector &addresses, const SelectionVector &sel, idx_t count, idx_t agg_idx, Vector &target);
 	//! Reclaims replaced string bytes once they outweigh the live ones; the caller guarantees no readers
 	void MaybeCompact(GroupedAggregateHashTable &target);
 
@@ -80,13 +87,23 @@ private:
 	bool enabled = false;
 	idx_t region_width = 0;
 	idx_t region_offset = 0;
-	//! Offset of each aggregate's value slot relative to the region start; validity bytes precede the slots
+	//! Offset of each materialized aggregate's value slot relative to the region start; validity bytes precede
+	//! the slots. Projected aggregates hold DConstants::INVALID_INDEX.
 	vector<idx_t> value_offsets;
+	//! Index of each materialized aggregate's validity byte in the region; projected aggregates hold
+	//! DConstants::INVALID_INDEX
+	vector<idx_t> validity_indexes;
 	vector<PhysicalType> value_types;
+	//! Per aggregate, the plain read of its value from the state; an invalid read means a region slot
+	vector<AggregateStateValueRead> projections;
+	//! Offset of each aggregate's state within a row, recorded from the bound layout
+	vector<idx_t> state_offsets;
 	//! The identity mapping, for scattering finalized chunks in aggregate order
 	vector<idx_t> identity_source_columns;
-	//! Per aggregate, the column of its first input in the evaluated payload chunk
+	//! Per aggregate, the column of its first input in the evaluated payload chunk; empty unless the candidate-reuse
+	//! paths are eligible
 	vector<idx_t> candidate_source_columns;
+	bool has_materialized_varchar = false;
 	//! Shared-ownership storage for non-inlined finalized strings; emitted vectors hold references to it
 	buffer_ptr<AuxiliaryDataSet> string_arena;
 	//! The heap inside string_arena's holder; only the single-threaded commit writes to it
@@ -169,7 +186,9 @@ private:
 	                           idx_t row_count, bool allow_candidate_reuse = true);
 	void SnapshotPreaggregatedUsingKeyDeltaGroups(DataChunk &keys);
 	void SnapshotExistingUsingKeyDeltaAddresses(Vector &addresses, idx_t count, bool defer_append = false);
-	void AppendPreviousUsingKeyDeltaRows(Vector &addresses, idx_t count);
+	//! Appends previous rows for the groups at addresses: from their saved old values (aggregate order) when
+	//! given, otherwise captured from their states
+	void AppendPreviousUsingKeyDeltaRows(Vector &addresses, optional_ptr<DataChunk> old_values, idx_t count);
 	void ValidateDeferredUsingKeyCandidateReuse(DataChunk &candidates);
 	bool TryReuseChangedGroupCandidates(idx_t candidate_count);
 	idx_t FinalizeUsingKeyDelta(bool update_partial_indexes, bool collect_metrics);

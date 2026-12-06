@@ -32,10 +32,15 @@ class RelationStatsExtractor;
 class RelationProperties;
 
 struct JoinOrderExtraction {
+public:
+	//! Extracted region predicates and semantic join occurrences.
 	vector<unique_ptr<FilterInfo>> filters;
 	vector<unique_ptr<JoinOrderOperator>> join_operators;
+
 	//! Original FILTER expressions owned by reconstruction, including duplicate predicates.
-	expression_set_t extracted_filter_expressions;
+	reference_map_t<Expression, idx_t> extracted_filter_expressions;
+	//! Original INNER ON occurrences, including those deduplicated against another occurrence.
+	reference_map_t<LogicalOperator, vector<idx_t>> inner_predicate_occurrences;
 };
 
 //! Represents a single relation and any metadata accompanying that relation
@@ -56,8 +61,7 @@ public:
 	explicit RelationManager(ClientContext &context);
 
 public:
-	idx_t NumRelations();
-
+	//! Collect relations and prepare graph metadata for complete multi-input regions.
 	bool ExtractJoinRelations(JoinOrderOptimizer &optimizer, LogicalOperator &input_op,
 	                          vector<reference<LogicalOperator>> &filter_operators,
 	                          optional_ptr<LogicalOperator> parent = nullptr);
@@ -71,26 +75,22 @@ public:
 	JoinOrderExtraction ExtractEdges(LogicalOperator &op, vector<reference<LogicalOperator>> &filter_operators,
 	                                 JoinRelationSetManager &set_manager);
 
-	//! Extract the set of relations referred to inside an expression
+	//! Resolve expression bindings to region inputs.
 	bool ExtractBindings(const Expression &expression, unordered_set<RelationIndex> &bindings);
 	//! Like ExtractBindings, but returns whether the filter can be moved off its operator
 	bool ExtractFilterBindings(const Expression &expression, unordered_set<RelationIndex> &bindings);
 	bool TryNormalizeBinding(ColumnBinding binding, ColumnBinding &normalized) const;
+
+	//! Region inputs and statistics.
+	idx_t NumRelations();
 	bool HasCompleteStats() const;
-	bool AddRelation(LogicalOperator &op, optional_ptr<LogicalOperator> parent, const RelationStats &stats);
 	bool HasRecursiveRelations() const;
 	const SingleJoinRelation &GetRelation(RelationIndex index) const;
-	//! Add an unnest relation which can come from a logical unnest or a logical get which has an unnest function
-	bool AddRelationWithChildren(JoinOrderOptimizer &optimizer, LogicalOperator &op, LogicalOperator &input_op,
-	                             optional_ptr<LogicalOperator> parent, RelationStats &child_stats);
 	vector<unique_ptr<SingleJoinRelation>> GetRelations();
 
 	const vector<RelationStats> GetRelationStats();
 	void SetSourceStats(shared_ptr<const JoinOrderSourceStats> stats);
 	const join_column_sources_t &GetColumnSources() const;
-	//! A mapping of base table index -> index into relations array (relation number)
-	unordered_map<TableIndex, RelationIndex> relation_mapping;
-
 	void PrintRelationStats();
 
 private:
@@ -104,26 +104,45 @@ private:
 	bool ExtractJoinRelation(JoinOrderOptimizer &optimizer, PendingRelation relation,
 	                         vector<reference<LogicalOperator>> &filter_operators,
 	                         vector<PendingRelation> &pending_relations);
-	bool RegisterRelation(LogicalOperator &op, optional_ptr<LogicalOperator> parent, RelationStats stats,
-	                      optional_ptr<RelationProperties> published_properties = nullptr);
+	bool AddRelation(LogicalOperator &op, optional_ptr<LogicalOperator> parent, RelationStats stats);
+	bool AddRelationWithChildren(JoinOrderOptimizer &optimizer, LogicalOperator &op, LogicalOperator &input_op,
+	                             optional_ptr<LogicalOperator> parent, RelationStats &child_stats);
+	bool RegisterRelation(LogicalOperator &op, optional_ptr<LogicalOperator> parent, RelationStats stats);
+	optional<RelationStats> AlignStatsWithRelationRoot(LogicalOperator &op, RelationStats stats);
+
+	void PrepareRelations();
+	void PrepareUniqueKeys(SingleJoinRelation &relation, RelationProperties &properties);
+	void PrepareRelationBindings(SingleJoinRelation &relation, RelationIndex relation_id);
+	void RegisterRelationBindings(LogicalOperator &op, RelationIndex relation_id, const RelationStats &stats);
+
 	optional_ptr<JoinRelationSet> GetJoinRelations(column_binding_set_t &column_bindings,
 	                                               JoinRelationSetManager &set_manager);
 	void GetColumnBindingsFromExpression(const Expression &expression, column_binding_set_t &column_bindings);
 	void GetColumnBindingsFromOperator(LogicalOperator &op, column_binding_set_t &column_bindings);
-	void RegisterRelationBindings(LogicalOperator &op, RelationIndex relation_id, const RelationStats &stats);
-	optional<RelationStats> AlignStatsWithRelationRoot(LogicalOperator &op, const RelationStats &stats);
+
+public:
+	//! A mapping of base table index -> index into relations array (relation number)
+	unordered_map<TableIndex, RelationIndex> relation_mapping;
 
 private:
+	//! Extraction context and inherited proof scope.
 	ClientContext &context;
 	optional<CTEDefinitionScope> cte_scope;
+	//! Borrow the caller's proof policy and scope when extracting published statistics.
+	optional_ptr<RelationProperties> published_properties;
+
 	//! Set of all relations considered in the join optimizer
 	vector<unique_ptr<SingleJoinRelation>> relations;
 	reference_map_t<LogicalOperator, RelationIndex> operator_relations;
 	column_binding_map_t<ColumnBinding> normalized_bindings;
+
+	//! Marker dependencies and recursive-region admission.
 	unordered_map<TableIndex, unordered_set<RelationIndex>> marker_dependencies;
 	unordered_set<TableIndex> active_recursive_ctes;
 	bool has_recursive_relations = false;
 	bool stats_complete = true;
+
+	//! Scan-domain provenance shared by the region.
 	shared_ptr<const JoinOrderSourceStats> source_stats;
 	join_column_sources_t column_sources;
 };

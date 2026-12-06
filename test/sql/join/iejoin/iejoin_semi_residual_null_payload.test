@@ -1,0 +1,78 @@
+# name: test/sql/join/iejoin/iejoin_semi_residual_null_payload.test
+# description: SEMI IEJoin with a residual predicate keeps the NULLs of the left payload
+# group: [iejoin]
+
+statement ok
+SET profiling_renderer_settings = MAP {'operator_casing': 'upper'};
+
+statement ok
+CREATE TABLE l AS
+SELECT i AS id, CASE WHEN i % 4 = 0 THEN NULL ELSE i % 3 END AS b, i % 5 AS y, i % 7 AS z
+FROM range(1200) t(i);
+
+statement ok
+CREATE TABLE r AS SELECT i AS id, i % 6 AS y, i % 4 AS z FROM range(1100) t(i);
+
+statement ok
+CREATE TABLE l_nested AS
+SELECT i AS id,
+	CASE WHEN i % 4 = 0 THEN NULL ELSE [i % 3] END AS lst,
+	CASE WHEN i % 3 = 0 THEN NULL ELSE repeat('x', 20) || i END AS v,
+	i % 5 AS y, i % 7 AS z
+FROM range(1200) t(i);
+
+query II
+EXPLAIN SELECT count(*), count(b) FROM l SEMI JOIN r ON l.y < r.y AND l.z > r.z AND (l.id + r.id) % 2 = 0;
+----
+physical_plan	<REGEX>:.*IE_JOIN.*
+
+foreach threads 1 4
+
+statement ok
+SET threads={threads};
+
+# 205 of the 839 rows have b IS NULL
+query III
+SELECT count(*), count(b), sum(b) FROM l SEMI JOIN r ON l.y < r.y AND l.z > r.z AND (l.id + r.id) % 2 = 0;
+----
+839	634	635
+
+query IIII
+SELECT count(*), count(lst), sum(lst[1]), count(v)
+FROM l_nested ln SEMI JOIN r ON ln.y < r.y AND ln.z > r.z AND (ln.id + r.id) % 2 = 0;
+----
+839	634	635	560
+
+query III
+SELECT id, lst, v
+FROM l_nested ln SEMI JOIN r ON ln.y < r.y AND ln.z > r.z AND (ln.id + r.id) % 2 = 0
+ORDER BY id LIMIT 4;
+----
+2	[2]	xxxxxxxxxxxxxxxxxxxx2
+3	[0]	NULL
+5	[2]	xxxxxxxxxxxxxxxxxxxx5
+6	[0]	NULL
+
+# the ANTI join reads its payload after the predicate
+query III
+SELECT count(*), count(b), sum(b) FROM l ANTI JOIN r ON l.y < r.y AND l.z > r.z AND (l.id + r.id) % 2 = 0;
+----
+361	266	265
+
+# the same join written as EXISTS
+query III
+SELECT count(*), count(b), sum(b)
+FROM l WHERE EXISTS (SELECT 1 FROM r WHERE l.y + 0 < r.y AND l.z + 0 > r.z AND (l.id + r.id) % 2 = 0);
+----
+839	634	635
+
+endloop
+
+# the nested loop join agrees
+statement ok
+SET nested_loop_join_threshold = 100000000;
+
+query III
+SELECT count(*), count(b), sum(b) FROM l SEMI JOIN r ON l.y < r.y AND l.z > r.z AND (l.id + r.id) % 2 = 0;
+----
+839	634	635

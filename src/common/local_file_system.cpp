@@ -24,6 +24,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <queue>
 #include <sys/stat.h>
 #include <type_traits>
 

@@ -304,21 +304,29 @@ static optional_ptr<LogicalGet> FindSource(const RelationGraph &graph, TableCata
 	return nullptr;
 }
 
-static optional_ptr<const TableFilter> FindSourceFilter(LogicalGet &get, const ColumnIndex &column) {
-	for (auto &entry : get.table_filters) {
-		if (get.GetColumnIndex(entry.GetIndex()) == column) {
-			return entry.Filter();
-		}
-	}
-	return nullptr;
-}
-
 static bool SameSourceFilter(const TableFilter &left, const TableFilter &right) {
 	if (left.filter_type != TableFilterType::EXPRESSION_FILTER ||
 	    right.filter_type != TableFilterType::EXPRESSION_FILTER) {
 		return false;
 	}
 	return Expression::Equals(*left.Cast<ExpressionFilter>().expr, *right.Cast<ExpressionFilter>().expr);
+}
+
+static bool HasMatchingSourceFilter(LogicalGet &target, const LogicalGet &source, const TableFilter &filter,
+                                    array_ptr<const ProjectionIndex> columns) {
+	bool matched = false;
+	target.table_filters.VisitFilters([&](const TableFilter &candidate, array_ptr<const ProjectionIndex> inputs) {
+		if (matched || columns.size() != inputs.size() || !SameSourceFilter(filter, candidate)) {
+			return;
+		}
+		for (idx_t i = 0; i < columns.size(); i++) {
+			if (source.GetColumnIndex(columns[i]) != target.GetColumnIndex(inputs[i])) {
+				return;
+			}
+		}
+		matched = true;
+	});
+	return matched;
 }
 
 static bool IsDomainCorrelationFilter(const TableFilter &filter, const TableColumnOrigin &subject,
@@ -382,27 +390,38 @@ static bool SourceFiltersMatch(const RelationGraph &core, const RelationGraph &p
 		if (!producer_source) {
 			return false;
 		}
-		for (auto &entry : producer_source->table_filters) {
-			auto column = producer_source->GetColumnIndex(entry.GetIndex());
-			auto core_filter = FindSourceFilter(core_source, column);
-			if (!core_filter || !SameSourceFilter(*core_filter, entry.Filter())) {
-				return false;
-			}
+		bool matched = true;
+		producer_source->table_filters.VisitFilters(
+		    [&](const TableFilter &filter, array_ptr<const ProjectionIndex> columns) {
+			    if (!ExpressionFilter::IsPruningOnlyExpression(
+			            *ExpressionFilter::GetExpressionFilter(filter, "SourceFiltersMatch").expr) &&
+			        !HasMatchingSourceFilter(core_source, *producer_source, filter, columns)) {
+				    matched = false;
+			    }
+		    });
+		if (!matched) {
+			return false;
 		}
-		for (auto &entry : core_source.table_filters) {
-			auto column = core_source.GetColumnIndex(entry.GetIndex());
-			auto producer_filter = FindSourceFilter(*producer_source, column);
-			if (producer_filter && SameSourceFilter(entry.Filter(), *producer_filter)) {
-				continue;
+		core_source.table_filters.VisitFilters([&](const TableFilter &filter,
+		                                           array_ptr<const ProjectionIndex> columns) {
+			if (!matched ||
+			    ExpressionFilter::IsPruningOnlyExpression(
+			        *ExpressionFilter::GetExpressionFilter(filter, "SourceFiltersMatch").expr) ||
+			    HasMatchingSourceFilter(*producer_source, core_source, filter, columns)) {
+				return;
 			}
-			TableColumnOrigin subject {*table, column};
+			if (columns.size() != 1) {
+				matched = false;
+				return;
+			}
+			TableColumnOrigin subject {*table, core_source.GetColumnIndex(columns[0])};
 			bool is_core_key = std::find_if(core_keys.begin(), core_keys.end(), [&](const TableColumnOrigin &key) {
 				                   return ColumnOriginHelper::SameOrigin(subject, key);
 			                   }) != core_keys.end();
-			if (!is_core_key ||
-			    !IsDomainCorrelationFilter(entry.Filter(), subject, producer_op, core_keys, domain_keys)) {
-				return false;
-			}
+			matched = is_core_key && IsDomainCorrelationFilter(filter, subject, producer_op, core_keys, domain_keys);
+		});
+		if (!matched) {
+			return false;
 		}
 	}
 	return true;
