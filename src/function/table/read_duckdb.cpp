@@ -1,4 +1,5 @@
 #include "duckdb/function/table/read_duckdb.hpp"
+#include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/logging/log_manager.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
@@ -378,7 +379,7 @@ void DuckDBReader::InitializeConvertedColumns(ClientContext &context, DuckDBRead
 		converted.expression = entry.second.expression->Copy();
 		converted.executor = make_uniq<ExpressionExecutor>(context, *converted.expression);
 		// the expression refers to the scan columns starting at its position, which the table scan produces as stored
-		vector<LogicalType> input_types(entry.second.column_indexes.size());
+		vector<LogicalType> input_types(entry.second.GetColumnIndexes().size());
 		ExpressionIterator::VisitExpression<BoundReferenceExpression>(
 		    *converted.expression,
 		    [&](const BoundReferenceExpression &ref) { input_types[ref.Index()] = ref.GetReturnType(); });
@@ -670,8 +671,8 @@ static vector<column_t> DuckDBGetRowIdColumns(ClientContext &, optional_ptr<cons
 	return result;
 }
 
-static bool DuckDBScanPushdownExpression(ClientContext &context, const LogicalGet &get, Expression &expr) {
-	return true;
+static bool DuckDBScanPushdownExpression(ClientContext &context, const LogicalGet &get, Expression &expression) {
+	return get.GetExpressionColumn(expression).IsValid();
 }
 
 TableFunction ReadDuckDBTableFunction::GetFunction() {

@@ -13,7 +13,9 @@
 #include "duckdb/common/serializer/serialized_table_filters.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
+#include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
+#include <algorithm>
 
 namespace duckdb {
 
@@ -40,7 +42,7 @@ static void ConvertLegacyTableFilters(LogicalGet &get) {
 
 //! Pre-v2.0.0 versions key their table filters by table column index. Map each key to the scanned column it names.
 static void MapLegacyTableFilterKeys(const LogicalGet &get, SerializedTableFilters &filters) {
-	if (!filters.mapped_filters.empty()) {
+	if (!filters.legacy_mapped_filters.empty() || !filters.mapped_filters.empty()) {
 		throw SerializationException(
 		    "LogicalGet::Deserialize - unexpected multi-column filters in legacy table filters");
 	}
@@ -110,6 +112,21 @@ InsertionOrderPreservingMap<string> LogicalGet::ParamsToString() const {
 			first_item = false;
 			filters_info += filter.ToString(column_name);
 		}
+	}
+	for (const auto &entry : table_filters.GetMultiColumnFilters()) {
+		const auto &filter = entry->Cast<ExpressionFilter>();
+		if (ExpressionFilter::IsPruningOnlyExpression(*filter.expr)) {
+			continue;
+		}
+		vector<string> input_names;
+		for (auto column : filter.GetColumnIndexes()) {
+			input_names.push_back(GetColumnAlias(GetColumnIndex(column)).GetIdentifierName());
+		}
+		if (!first_item) {
+			filters_info += "\n";
+		}
+		first_item = false;
+		filters_info += filter.ToString(array_ptr<const string>(input_names.data(), input_names.size()));
 	}
 	result["Filters"] = filters_info;
 
@@ -248,9 +265,8 @@ bool LogicalGet::SupportsFilterPushdown() const {
 	       (children.empty() || !function.supports_pushdown_type);
 }
 
-static bool CanPushdownScanExpressionInputs(const LogicalGet &get, const Expression &expression,
-                                            array_ptr<const ProjectionIndex> scan_inputs,
-                                            unordered_set<idx_t> &checked_columns, bool &has_reference) {
+static bool CollectScanExpressionInputs(const LogicalGet &get, const Expression &expression,
+                                        vector<ProjectionIndex> &columns, unordered_set<idx_t> &checked_columns) {
 	if (expression.GetExpressionClass() == ExpressionClass::BOUND_REF) {
 		return false;
 	}
@@ -261,16 +277,13 @@ static bool CanPushdownScanExpressionInputs(const LogicalGet &get, const Express
 		    binding.column_index >= get.GetColumnIds().size()) {
 			return false;
 		}
-		bool declared = false;
-		for (auto input : scan_inputs) {
-			declared |= input == binding.column_index;
-		}
 		const auto &column = get.GetColumnIndex(binding);
-		if (!declared || ref.GetReturnType() != get.GetColumnType(column)) {
+		if (ref.GetReturnType() != get.GetColumnType(column)) {
 			return false;
 		}
-		has_reference = true;
-		// Type eligibility belongs to the source column, including for a projected field.
+		if (std::find(columns.begin(), columns.end(), binding.column_index) == columns.end()) {
+			columns.push_back(binding.column_index);
+		}
 		if (get.function.supports_pushdown_type) {
 			if (!get.bind_data || !column.HasPrimaryIndex()) {
 				return false;
@@ -282,27 +295,62 @@ static bool CanPushdownScanExpressionInputs(const LogicalGet &get, const Express
 	}
 	bool supported = true;
 	ExpressionIterator::EnumerateChildren(expression, [&](const Expression &child) {
-		supported =
-		    supported && CanPushdownScanExpressionInputs(get, child, scan_inputs, checked_columns, has_reference);
+		supported = supported && CollectScanExpressionInputs(get, child, columns, checked_columns);
 	});
 	return supported;
 }
 
-bool LogicalGet::CanPushdownExpression(ClientContext &context, Expression &expression,
-                                       array_ptr<const ProjectionIndex> scan_inputs) const {
-	if (!SupportsFilterPushdown() || !function.pushdown_expression ||
-	    expression.GetReturnType() != LogicalType::BOOLEAN || scan_inputs.size() != 1) {
-		return false;
-	}
-	for (auto input : scan_inputs) {
-		if (!input.IsValid() || input.GetIndex() >= column_ids.size()) {
-			return false;
+ProjectionIndex LogicalGet::GetExpressionColumn(const Expression &expression) const {
+	ProjectionIndex column;
+	bool supported = true;
+	ExpressionIterator::VisitExpression<BoundColumnRefExpression>(expression, [&](const BoundColumnRefExpression &ref) {
+		const auto &binding = ref.Binding();
+		if (ref.Depth() || binding.table_index != table_index || !binding.column_index.IsValid() ||
+		    binding.column_index >= column_ids.size() || (column.IsValid() && column != binding.column_index)) {
+			supported = false;
+			return;
 		}
+		column = binding.column_index;
+	});
+	return supported ? column : ProjectionIndex();
+}
+
+unique_ptr<ExpressionFilter> LogicalGet::BindPushdownExpression(ClientContext &context,
+                                                                const Expression &expression) const {
+	if (!SupportsFilterPushdown() || !function.pushdown_expression ||
+	    expression.GetReturnType() != LogicalType::BOOLEAN) {
+		return nullptr;
 	}
+	vector<ProjectionIndex> columns;
 	unordered_set<idx_t> checked_columns;
-	bool has_reference = false;
-	return CanPushdownScanExpressionInputs(*this, expression, scan_inputs, checked_columns, has_reference) &&
-	       has_reference && function.pushdown_expression(context, *this, expression);
+	if (!CollectScanExpressionInputs(*this, expression, columns, checked_columns) || columns.empty()) {
+		return nullptr;
+	}
+	auto accepted = expression.Copy();
+	ExpressionFilter::CopyVerificationStats(expression, *accepted);
+	if (!function.pushdown_expression(context, *this, *accepted)) {
+		return nullptr;
+	}
+	// Mutability includes the logical inputs. Never install a mapping derived before acceptance.
+	columns.clear();
+	if (accepted->GetReturnType() != LogicalType::BOOLEAN || accepted->IsVolatile() ||
+	    !CollectScanExpressionInputs(*this, *accepted, columns, checked_columns) || columns.empty()) {
+		return nullptr;
+	}
+	auto bound = ExpressionFilter::ToScanExpression(std::move(accepted), *this,
+	                                                array_ptr<const ProjectionIndex>(columns.data(), columns.size()));
+	if (columns.size() == 1) {
+		ExpressionFilter::BindToColumn(bound, GetColumnType(GetColumnIndex(columns[0])));
+	}
+	return make_uniq<ExpressionFilter>(std::move(bound), std::move(columns));
+}
+
+bool LogicalGet::CanReorderFilters() const {
+	bool reorder = true;
+	table_filters.VisitFilters([&](const TableFilter &filter, array_ptr<const ProjectionIndex>) {
+		reorder &= filter.Cast<ExpressionFilter>().CanReorder();
+	});
+	return reorder;
 }
 
 column_t LogicalGet::GetAnyColumn() const {
@@ -370,6 +418,13 @@ bool LogicalGet::TryGetStorageIndex(const ColumnIndex &column_index, StorageInde
 	}
 	out_index = table->GetStorageIndex(column_index);
 	return true;
+}
+
+idx_t LogicalGet::EstimateRuntimeFilterInput() const {
+	if (table_filters.HasMultiColumnFilters() && estimated_rows_before_mapped_filters.IsValid()) {
+		return estimated_rows_before_mapped_filters.GetIndex();
+	}
+	return has_estimated_cardinality ? estimated_cardinality : 0;
 }
 
 idx_t LogicalGet::EstimateCardinality(ClientContext &context) {
@@ -555,6 +610,31 @@ unique_ptr<LogicalOperator> LogicalGet::Deserialize(Deserializer &deserializer) 
 		result->SetPartitionsToScan(std::move(scan_partition_indices));
 	}
 	return std::move(result);
+}
+
+bool LogicalGet::RebindMultiColumnFilters(ClientContext &context) {
+	if (!table_filters.HasMultiColumnFilters()) {
+		return true;
+	}
+	reference_map_t<const ExpressionFilter, unique_ptr<ExpressionFilter>> bindings;
+	const bool can_reorder = CanReorderFilters();
+	for (const auto &filter : table_filters.GetMultiColumnFilters()) {
+		const auto &stored = filter->Cast<ExpressionFilter>();
+		if (ExpressionFilter::IsPruningOnlyExpression(*stored.expr)) {
+			continue;
+		}
+		auto logical = stored.ToExpression(*this, array_ptr<const ProjectionIndex>(stored.GetColumnIndexes().data(),
+		                                                                           stored.GetColumnIndexes().size()));
+		auto bound = BindPushdownExpression(context, *logical);
+		if (!bound || (bound->GetColumnIndexes().size() == 1 && !can_reorder)) {
+			// A unary callback cannot establish execution of a wider protected frame.
+			return false;
+		}
+		bindings.emplace(stored, std::move(bound));
+	}
+	// Commit only after every required predicate is accepted. Pure hints keep their original ownership.
+	table_filters.ReplaceFilters(bindings);
+	return true;
 }
 
 vector<TableIndex> LogicalGet::GetTableIndex() const {

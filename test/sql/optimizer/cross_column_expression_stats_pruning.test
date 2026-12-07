@@ -64,10 +64,11 @@ FROM range(8192);
 statement ok
 CHECKPOINT;
 
+# Whole-table statistics can rule out this predicate before scanning any row group.
 query II
 EXPLAIN ANALYZE SELECT count(*) FROM nullable_t WHERE a < 0 OR b < 0;
 ----
-analyzed_plan	<REGEX>:.*Row Groups Scanned: 0 / 4.*
+analyzed_plan	<REGEX>:.*Empty Result.*
 
 query I
 SELECT count(*) FROM nullable_t WHERE a < 0 OR b < 0;

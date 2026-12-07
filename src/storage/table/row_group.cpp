@@ -666,6 +666,10 @@ static idx_t SystemRowsSelection(const ScanSamplingInfo &sampling_info, idx_t st
 	if (rate >= 1) {
 		return count;
 	}
+	// A previous output chunk can still reference the sampled dictionary.
+	if (sel.sel_data().use_count() > 1) {
+		sel.Initialize(STANDARD_VECTOR_SIZE);
+	}
 	idx_t result_count = 0;
 	for (idx_t i = 0; i < count; i++) {
 		auto row_idx = start_row + i;
@@ -1078,7 +1082,7 @@ void RowGroup::ProcessPreparedScan(ScanOptions options, CollectionScanState &sta
 	idx_t sample_count = prepared.sample_count;
 	auto &sample_sel = prepared.sample_sel;
 
-	bool has_filters = filter_info.HasFilters();
+	bool has_filters = filter_info.HasColumnFilters();
 	if (count == max_count && !has_filters) {
 		// scan all vectors completely: full scan without deletions or table filters
 		for (idx_t i = 0; i < column_ids.size(); i++) {
@@ -1187,6 +1191,15 @@ void RowGroup::ProcessPreparedScan(ScanOptions options, CollectionScanState &sta
 	}
 	result.SetChildCardinality(count);
 	VerifyScannedValues(result);
+	if (filter_info.HasMultiColumnRowFilters()) {
+		SelectionVector selected;
+		auto selected_count = filter_info.SelectRows(result, selected, count);
+		if (selected_count == 0) {
+			result.Reset();
+		} else if (selected_count < count) {
+			result.Slice(selected, selected_count);
+		}
+	}
 	FinishVector(state);
 }
 
