@@ -2,6 +2,7 @@
 #include "test_helpers.hpp"
 #include "test_exception_matcher.hpp"
 #include "duckdb/storage/block_allocator.hpp"
+#include "duckdb/storage/block_allocator/query_activity.hpp"
 #include "duckdb/storage/buffer/buffer_pool.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/common/allocator.hpp"
@@ -106,6 +107,17 @@ public:
 	}
 	static idx_t Deallocated(const BlockAllocator &allocator) {
 		return allocator.estimated_unflushed_memory.load(std::memory_order_relaxed);
+	}
+	static idx_t ActiveQueries(const BlockAllocator &allocator) {
+		annotated_lock_guard<annotated_mutex> guard(allocator.query_activity_lock);
+		return allocator.active_queries;
+	}
+	static bool HasPendingCacheDecay(const BlockAllocator &allocator) {
+		return allocator.HasPendingCacheDecay();
+	}
+	static void ExpireQueryActivity(BlockAllocator &allocator) {
+		annotated_lock_guard<annotated_mutex> guard(allocator.query_activity_lock);
+		allocator.last_query_end_ms = 0;
 	}
 	static bool IsInPool(const BlockAllocator &allocator, data_ptr_t pointer) {
 		return allocator.pool->IsInPool(pointer);
@@ -1110,6 +1122,77 @@ TEST_CASE("BlockAllocator purges trimmed allocations below the threshold when id
 	// The cache is empty, so only the estimate tells an idle thread that there is something to purge.
 	allocator.ThreadIdle();
 	CHECK(BlockAllocatorTestHelper::Deallocated(allocator) == 0);
+}
+
+TEST_CASE("BlockAllocator idle purges wait for query activity to decay", "[api][block_allocator]") {
+	constexpr idx_t SIZE = 1024 * 1024;
+	Allocator fallback;
+	BlockAllocator allocator(fallback, 65536, 0);
+	auto pointer = allocator.AllocateData(SIZE);
+	allocator.FreeData(pointer, SIZE);
+	CHECK_FALSE(allocator.TryFlushDeallocated(64 * SIZE, 0));
+	REQUIRE(BlockAllocatorTestHelper::Deallocated(allocator) == SIZE);
+	{
+		BlockAllocatorQueryActivity activity(allocator);
+		allocator.ThreadIdle();
+		CHECK(BlockAllocatorTestHelper::Deallocated(allocator) == SIZE);
+		CHECK(BlockAllocatorTestHelper::HasPendingCacheDecay(allocator));
+	}
+	allocator.ThreadIdle();
+	CHECK(BlockAllocatorTestHelper::Deallocated(allocator) == SIZE);
+	BlockAllocatorTestHelper::ExpireQueryActivity(allocator);
+	allocator.ThreadIdle();
+	CHECK(BlockAllocatorTestHelper::Deallocated(allocator) == 0);
+}
+
+TEST_CASE("BlockAllocator query activity follows result lifetime and errors", "[api][block_allocator]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &allocator = BlockAllocator::Get(*db.instance);
+	REQUIRE_NO_FAIL(con.Query("SELECT 42"));
+	CHECK(BlockAllocatorTestHelper::ActiveQueries(allocator) == 0);
+	auto failed = con.Query("SELECT error('expected failure')");
+	REQUIRE(failed->HasError());
+	CHECK(BlockAllocatorTestHelper::ActiveQueries(allocator) == 0);
+	{
+		auto result = con.Submit("SELECT i FROM range(100000) t(i)");
+		REQUIRE_NO_FAIL(*result);
+		CHECK(BlockAllocatorTestHelper::ActiveQueries(allocator) == 1);
+		Connection other(db);
+		REQUIRE_NO_FAIL(other.Query("SELECT 1"));
+		CHECK(BlockAllocatorTestHelper::ActiveQueries(allocator) == 1);
+		result->Close();
+		CHECK(BlockAllocatorTestHelper::ActiveQueries(allocator) == 0);
+	}
+	CHECK(BlockAllocatorTestHelper::ActiveQueries(allocator) == 0);
+}
+
+TEST_CASE("Active query caches remain available until pressure or idle decay", "[api][block_allocator]") {
+	constexpr idx_t SIZE = 1024 * 1024;
+	Allocator fallback;
+	BlockAllocator allocator(fallback, 65536, 0);
+	{
+		BlockAllocatorQueryActivity activity(allocator);
+		auto pointer = allocator.AllocateData(SIZE);
+		memset(pointer, 42, SIZE);
+		allocator.FreeData(pointer, SIZE);
+		allocator.ThreadIdle();
+		CHECK(allocator.GetCachedMemory() == SIZE);
+		auto reused = allocator.AllocateData(SIZE);
+		REQUIRE(reused == pointer);
+		CHECK(reused[SIZE - 1] == 42);
+		allocator.FreeData(reused, SIZE);
+		allocator.FlushForAllocation(SIZE, 0);
+		CHECK(allocator.GetCachedMemory() == 0);
+		CHECK(BlockAllocatorTestHelper::Deallocated(allocator) == 0);
+		pointer = allocator.AllocateData(SIZE);
+		allocator.FreeData(pointer, SIZE);
+	}
+	allocator.ThreadIdle();
+	CHECK(allocator.GetCachedMemory() == SIZE);
+	BlockAllocatorTestHelper::ExpireQueryActivity(allocator);
+	allocator.ThreadIdle();
+	CHECK(allocator.GetCachedMemory() == 0);
 }
 
 #ifndef DUCKDB_NO_THREADS
@@ -2803,6 +2886,7 @@ TEST_CASE("BlockAllocator idle workers reclaim eligible blocks", "[api][block_al
 	auto &scheduler = TaskScheduler::GetScheduler(*db.instance);
 	BlockAllocatorAsyncGate gate(scheduler);
 	REQUIRE(gate.WaitUntilBlocked());
+	auto activity = make_uniq<BlockAllocatorQueryActivity>(allocator);
 	vector<data_ptr_t> blocks;
 	for (idx_t i = 0; i < BlockAllocatorTestHelper::UsableBlocks(allocator); i++) {
 		auto block = allocator.AllocateData(DEFAULT_BLOCK_ALLOC_SIZE);
@@ -2816,6 +2900,10 @@ TEST_CASE("BlockAllocator idle workers reclaim eligible blocks", "[api][block_al
 	CHECK(scheduler.GetNumberOfTasks() == 0);
 	CHECK(BlockAllocatorTestHelper::FreeBlocks(allocator) == BlockAllocatorTestHelper::UsableBlocks(allocator));
 	gate.Release();
+	std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+	CHECK_FALSE(BlockAllocatorTestHelper::Drained(allocator));
+	activity.reset();
+	BlockAllocatorTestHelper::ExpireQueryActivity(allocator);
 	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
 	while (!BlockAllocatorTestHelper::Drained(allocator) && std::chrono::steady_clock::now() < deadline) {
 		std::this_thread::sleep_for(std::chrono::milliseconds(10));
