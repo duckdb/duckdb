@@ -470,6 +470,8 @@ public:
 	static void DecomposeURL(const string &url, string &path_out, string &proto_host_port_out);
 	//! Redact user info, query parameters and fragments from a decomposed URL.
 	DUCKDB_API static string RedactURL(const string &proto_host_port, const string &path);
+	//! Follow redact_http_logs, defaulting to redaction when the parameters have no database.
+	DUCKDB_API static string RedactURL(const HTTPParams &params, const string &proto_host_port, const string &path);
 	static HTTPStatusCode ToStatusCode(int32_t status_code);
 	static string GetStatusMessage(HTTPStatusCode status);
 	static bool IsHTTPProtocol(const string &url);

@@ -215,7 +215,7 @@ shared_ptr<HTTPRetryQuota> HTTPUtil::GetRetryQuota(const string &proto_host_port
 [[noreturn]] static void ThrowRequestError(const BaseRequest &request, const HTTPResponse &response,
                                            const string &quota_note = string()) {
 	auto method = EnumUtil::ToString(request.type);
-	auto url = HTTPUtil::RedactURL(request.proto_host_port, request.path);
+	auto url = HTTPUtil::RedactURL(request.params, request.proto_host_port, request.path);
 	if (!response.HasRequestError()) {
 		throw HTTPException(response, "Request returned HTTP %d for HTTP %s to '%s'%s",
 		                    static_cast<int>(response.status), method, url, quota_note);
@@ -243,7 +243,8 @@ unique_ptr<HTTPResponse> HTTPUtil::Request(BaseRequest &request, unique_ptr<HTTP
 	auto response = SendRequest(request, client);
 	if (!response) {
 		auto method = EnumUtil::ToString(request.type);
-		throw IOException("HTTP provider returned no response for HTTP %s to '%s'", method, request.url);
+		throw IOException("HTTP provider returned no response for HTTP %s to '%s'", method,
+		                  HTTPUtil::RedactURL(request.params, request.proto_host_port, request.path));
 	}
 	if (!response->Success() && !request.try_request) {
 		ThrowRequestError(request, *response);
@@ -326,7 +327,7 @@ unique_ptr<HTTPResponse> HTTPUtil::SendRequest(BaseRequest &request, unique_ptr<
 			throw InvalidConfigurationException(
 			    "HTTP provider '%s' has no HTTP client for '%s', no HTTP request can be performed. Load an extension "
 			    "that provides one (such as httpfs), or build with ENABLE_BUILTIN_HTTPLIB=ON",
-			    GetName(), request.url);
+			    GetName(), HTTPUtil::RedactURL(request.params, request.proto_host_port, request.path));
 		}
 	}
 
@@ -451,6 +452,10 @@ void HTTPUtil::DecomposeURL(const string &input, string &path_out, string &proto
 	}
 }
 
+string HTTPUtil::RedactURL(const HTTPParams &params, const string &proto_host_port, const string &path) {
+	return params.ShouldRedactLogs() ? RedactURL(proto_host_port, path) : proto_host_port + path;
+}
+
 string HTTPUtil::RedactURL(const string &proto_host_port, const string &path) {
 	string url;
 	url.reserve(proto_host_port.size() + path.size());
@@ -512,7 +517,8 @@ HTTPUtil::RunRequestWithRetry(const std::function<unique_ptr<HTTPResponse>(void)
 		    response = on_request();
 		    if (!response) {
 			    auto method = EnumUtil::ToString(request.type);
-			    throw IOException("HTTP provider returned no response for HTTP %s to '%s'", method, request.url);
+			    throw IOException("HTTP provider returned no response for HTTP %s to '%s'", method,
+			                      HTTPUtil::RedactURL(params, request.proto_host_port, request.path));
 		    }
 		    response->url = request.url;
 		    should_retry = params.http_util.ShouldRetry(request, *response);
@@ -543,7 +549,7 @@ HTTPUtil::RunRequestWithRetry(const std::function<unique_ptr<HTTPResponse>(void)
 	string quota_note;
 	if (retry_budget->QuotaExhausted()) {
 		quota_note = StringUtil::Format(" (retry quota for '%s' exhausted: requests to this host keep failing)",
-		                                HTTPUtil::RedactURL(request.proto_host_port, string()));
+		                                HTTPUtil::RedactURL(params, request.proto_host_port, string()));
 	}
 	if (request.try_request) {
 		if (!quota_note.empty()) {
