@@ -475,7 +475,14 @@ bool CatalogSet::DropEntry(CatalogTransaction transaction, const Identifier &nam
 		return false;
 	}
 	for (auto &fk_drop : pending_fk_drops) {
-		fk_drop.schema.get().DropForeignKeyReferences(transaction, fk_drop.fk_alters);
+		auto &schema = fk_drop.schema.get();
+		for (auto &fk_info : fk_drop.fk_alters) {
+			// the referenced table may have been dropped by the same cascade
+			if (!schema.GetEntry(transaction, CatalogType::TABLE_ENTRY, fk_info->GetQualifiedName().Name())) {
+				continue;
+			}
+			schema.Alter(transaction, *fk_info);
+		}
 	}
 	return true;
 }
