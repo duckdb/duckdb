@@ -100,7 +100,7 @@ public:
 
 private:
 	annotated_mutex state_lock;
-	std::condition_variable state_cv;
+	std::condition_variable state_cv DUCKDB_GUARDED_BY(state_lock);
 	idx_t read_count DUCKDB_GUARDED_BY(state_lock) = 0;
 	idx_t waiters DUCKDB_GUARDED_BY(state_lock) = 0;
 	bool writer_active DUCKDB_GUARDED_BY(state_lock) = false;

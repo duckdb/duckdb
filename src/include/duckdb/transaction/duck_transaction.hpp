@@ -69,7 +69,7 @@ public:
 	void PushCatalogEntry(CatalogEntry &entry, data_ptr_t extra_data, idx_t extra_data_size);
 	void PushAttach(AttachedDatabase &db);
 
-	//! Acquire a shared checkpoint lock for a statement, or return null if this transaction already holds one.
+	//! Acquire a shared checkpoint lock for a statement, or return an empty key if this transaction already holds one.
 	StorageLockKey GetCheckpointLockForStatement();
 	void SetModifications(DatabaseModificationType type) override;
 

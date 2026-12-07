@@ -93,7 +93,7 @@ void StorageLock::unlock_shared() {
 	annotated_lock_guard<annotated_mutex> guard(state_lock);
 	D_ASSERT(read_count > 0);
 	read_count--;
-	if (read_count == 0 && writer_tickets != writers_done && waiters > 0) {
+	if (read_count == 0 && !writer_active && writer_tickets != writers_done && waiters > 0) {
 		// last reader left - wake a waiting writer
 		state_cv.notify_all();
 	}
