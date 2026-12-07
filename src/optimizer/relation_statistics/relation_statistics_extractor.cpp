@@ -243,7 +243,7 @@ RelationStatsExtractor::PrepareGroupEstimate(LogicalOperator &op, vector<idx_t> 
 	} else if (op.type == LogicalOperatorType::LOGICAL_UNION) {
 		estimate.has_union = true;
 		for (auto &child : op.children) {
-			if (group_input_layouts.Get(*child)->bindings.size() != op.Cast<LogicalSetOperation>().column_count) {
+			if (group_input_layouts.GetColumnCount(*child) != op.Cast<LogicalSetOperation>().column_count) {
 				estimate.cardinality = {};
 				inputs.clear();
 				break;

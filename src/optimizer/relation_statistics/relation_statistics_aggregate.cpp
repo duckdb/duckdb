@@ -23,10 +23,15 @@ CardinalityValue RelationStatisticsHelper::EstimateGroupCardinality(LogicalOpera
 		counts.push_back(count);
 	}
 	auto estimate = EstimateDistinctCardinality(counts, input_stats.cardinality);
-	auto union_groups = extractor.EstimateUnionGroups(input, std::move(groups));
+	auto union_groups = extractor.EstimateUnionGroups(input, groups);
 	if (union_groups) {
 		// Per-arm domain products avoid inventing cross-arm combinations of grouping keys.
-		estimate = MinValue(estimate, *union_groups);
+		return MinValue(estimate, *union_groups);
+	}
+	// A source-input walk stops at UNION, so the two bounds have disjoint routes.
+	auto source_rows = extractor.EstimateGroupingSourceRows(input, std::move(groups));
+	if (source_rows) {
+		estimate = MinValue(estimate, *source_rows);
 	}
 	return estimate;
 }
@@ -164,12 +169,8 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
 			groups.push_back(positions.at(group->Cast<BoundColumnRefExpression>().Binding()));
 		}
 		DeduplicateGroupingAliases(*aggregate.children[0], child_stats, groups, properties);
-		auto source_rows = extractor.EstimateGroupingSourceRows(*aggregate.children[0], groups);
 		result.cardinality = RelationStatisticsHelper::EstimateGroupCardinality(*aggregate.children[0], child_stats,
 		                                                                        std::move(groups), extractor);
-		if (source_rows) {
-			result.cardinality = MinValue(result.cardinality, *source_rows);
-		}
 	} else {
 		result.cardinality =
 		    aggregate.groups.empty()

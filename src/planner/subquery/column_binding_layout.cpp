@@ -105,17 +105,30 @@ idx_t ColumnBindingLayoutCache::GetColumnCount(LogicalOperator &op) {
 		                ? optional_ptr<LogicalJoin>(node.Cast<LogicalComparisonJoin>())
 		                : nullptr;
 		if (!input && !join && node.type != LogicalOperatorType::LOGICAL_CROSS_PRODUCT) {
-			auto layout = Get(node);
-			entries.emplace(node, CacheEntry(layout->bindings.size()));
+			entries.emplace(node, CacheEntry(node.GetColumnBindings().size()));
 			continue;
 		}
+		D_ASSERT(node.children.size() <= 2);
+		idx_t child_counts[2] = {0, 0};
 		bool missing_input = false;
 		for (idx_t child_index = 0; child_index < node.children.size(); child_index++) {
 			auto &child = node.children[child_index];
-			if ((!input || input == child.get()) && (!join || join->ProjectsInput(child_index)) &&
-			    entries.find(*child) == entries.end()) {
+			if (input && input != child.get()) {
+				continue;
+			}
+			if (join) {
+				auto &projection = child_index == 0 ? join->left_projection_map : join->right_projection_map;
+				// A projection map supplies the width without visiting the input.
+				if (!join->ProjectsInput(child_index) || !projection.empty()) {
+					continue;
+				}
+			}
+			auto entry = entries.find(*child);
+			if (entry == entries.end()) {
 				pending.push_back(*child);
 				missing_input = true;
+			} else {
+				child_counts[child_index] = entry->second.GetColumnCount();
 			}
 		}
 		if (missing_input) {
@@ -125,9 +138,9 @@ idx_t ColumnBindingLayoutCache::GetColumnCount(LogicalOperator &op) {
 			entries.emplace(node, entries.at(*input));
 			continue;
 		}
-		auto left = join && !join->ProjectsInput(0) ? 0 : entries.at(*node.children[0]).GetColumnCount();
-		auto right = join && !join->ProjectsInput(1) ? 0 : entries.at(*node.children[1]).GetColumnCount();
-		entries.emplace(node, CacheEntry(join ? join->GetOutputColumnCount(left, right) : left + right));
+		auto count =
+		    join ? join->GetOutputColumnCount(child_counts[0], child_counts[1]) : child_counts[0] + child_counts[1];
+		entries.emplace(node, CacheEntry(count));
 	}
 	return entries.at(op).GetColumnCount();
 }

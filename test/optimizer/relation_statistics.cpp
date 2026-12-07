@@ -3552,6 +3552,22 @@ TEST_CASE("UNION grouping refinement shares the CTE extraction snapshot", "[opti
 	REQUIRE(extractor.ExtractedOperatorCount() == 6);
 }
 
+TEST_CASE("Grouping cardinality callers share join input bounds", "[optimizer][relation_statistics]") {
+	DuckDB db;
+	Connection connection(db);
+	connection.BeginTransaction();
+	auto input = PlanStatisticsQuery(connection, "SELECT d.k,d.j FROM (VALUES (1,11),(2,12),(3,13),(4,14)) d(k,j) "
+	                                             "CROSS JOIN range(100) f(i)");
+	RelationStatsExtractor extractor(*connection.context);
+	auto stats = extractor.Extract(*input);
+	REQUIRE(stats);
+	REQUIRE(stats->cardinality == 400);
+	// Costing callers have no aggregate operator to apply additional grouping refinements.
+	REQUIRE(RelationStatisticsHelper::EstimateGroupCardinality(*input, *stats, {0, 1}, extractor) == 4);
+	REQUIRE(RelationStatisticsHelper::EstimateGroupCardinality(*input, *stats, {1, 0}, extractor) == 4);
+	connection.Rollback();
+}
+
 TEST_CASE("UNION group refinement memoizes shared CTE expansion", "[optimizer][relation_statistics]") {
 	DuckDB db;
 	Connection connection(db);
@@ -4931,11 +4947,11 @@ TEST_CASE("Domain binding lookup preserves the first occurrence", "[optimizer][r
 		ColumnBindingLayoutCache counts(ColumnBindingLayout::DuplicatePosition::FIRST);
 		REQUIRE(counts.GetColumnCount(comparison) == test.columns);
 		REQUIRE(counts.GetColumnCount(comparison) == test.columns);
+		REQUIRE(left_reads == 0);
+		REQUIRE(right_reads == 0);
+		REQUIRE(comparison.GetColumnBindings() == expected_bindings);
 		REQUIRE(left_reads == test.left_reads);
 		REQUIRE(right_reads == test.right_reads);
-		REQUIRE(comparison.GetColumnBindings() == expected_bindings);
-		REQUIRE(left_reads == 2 * test.left_reads);
-		REQUIRE(right_reads == 2 * test.right_reads);
 		comparison.ResolveOperatorTypesFromChildren();
 		REQUIRE(comparison.types == expected_types);
 		comparison.left_projection_map.clear();
@@ -4943,6 +4959,8 @@ TEST_CASE("Domain binding lookup preserves the first occurrence", "[optimizer][r
 		counts.Invalidate(comparison);
 		REQUIRE(counts.GetColumnCount(comparison) ==
 		        2 * (test.left_reads + test.right_reads) + (test.type == JoinType::MARK ? 1 : 0));
+		REQUIRE(left_reads == 2 * test.left_reads);
+		REQUIRE(right_reads == 2 * test.right_reads);
 		REQUIRE(counts.GetColumnCount(comparison) == comparison.GetColumnBindings().size());
 	}
 }
