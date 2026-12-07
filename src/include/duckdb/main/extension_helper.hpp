@@ -186,8 +186,6 @@ public:
 	// Get all extension directory paths (flat)
 	static vector<string> GetExtensionDirectoryPath(ClientContext &context);
 	static vector<string> GetExtensionDirectoryPath(DatabaseInstance &db, FileSystem &fs);
-	//! Resolves a relative local path against the working directory
-	static string MakeAbsolutePath(FileSystem &fs, const string &path);
 
 	// Get all extension directory paths, including those in the 'repositories' subdirectory
 	static vector<InstalledExtensionDirectory> GetInstalledExtensionDirectories(ClientContext &context);

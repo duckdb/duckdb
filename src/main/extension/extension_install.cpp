@@ -101,13 +101,6 @@ vector<string> ExtensionHelper::GetExtensionDirectoryPath(ClientContext &context
 	return GetExtensionDirectoryPath(db, fs);
 }
 
-string ExtensionHelper::MakeAbsolutePath(FileSystem &fs, const string &path) {
-	if (path.empty() || FileSystem::IsRemoteFile(path) || fs.IsPathAbsolute(path)) {
-		return path;
-	}
-	return fs.JoinPath(FileSystem::GetWorkingDirectory(), path);
-}
-
 vector<string> ExtensionHelper::GetExtensionDirectoryPath(DatabaseInstance &db, FileSystem &fs) {
 	vector<string> extension_directories;
 	auto &config = db.config;
@@ -136,7 +129,7 @@ vector<string> ExtensionHelper::GetExtensionDirectoryPath(DatabaseInstance &db, 
 		// expand ~ in extension directory
 		extension_directory = fs.ExpandPath(extension_directory);
 		// relative paths cannot be passed to dlopen in hardened programs (e.g. on macOS)
-		extension_directory = MakeAbsolutePath(fs, extension_directory);
+		extension_directory = LocalFileSystem().MakePathAbsolute(extension_directory, fs.GetHomeDirectory());
 
 		// Add path components (version and platform)
 		for (auto &path_ele : path_components) {
@@ -201,7 +194,10 @@ string ExtensionHelper::ExtensionDirectory(DatabaseInstance &db, FileSystem &fs)
 	string extension_directory = extension_directories[0]; // Use first/primary directory
 	{
 		if (!fs.DirectoryExists(extension_directory)) {
-			string home_directory = MakeAbsolutePath(fs, fs.GetHomeDirectory());
+			string home_directory = fs.GetHomeDirectory();
+			if (!home_directory.empty()) {
+				home_directory = LocalFileSystem().MakePathAbsolute(home_directory, home_directory);
+			}
 			if (extension_directory.rfind(home_directory, 0) == 0 && !fs.DirectoryExists(home_directory)) {
 				throw IOException("Can't find the home directory at '%s'\nSpecify a home directory using the SET "
 				                  "home_directory='/path/to/dir' option.",

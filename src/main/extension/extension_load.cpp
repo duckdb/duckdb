@@ -1,5 +1,6 @@
 #include "duckdb.h"
 #include "duckdb/common/operator/cast_operators.hpp"
+#include "duckdb/common/local_file_system.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/virtual_file_system.hpp"
 #include "duckdb/main/capi/capi_internal.hpp"
@@ -624,7 +625,7 @@ bool ExtensionHelper::TryInitialLoad(DatabaseInstance &db, FileSystem &fs, const
 		    filename);
 	}
 	if (direct_load) {
-		filename = MakeAbsolutePath(fs, filename);
+		filename = LocalFileSystem().MakePathAbsolute(filename, fs.GetHomeDirectory());
 	}
 	if (!fs.FileExists(filename)) {
 		string message;

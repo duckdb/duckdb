@@ -9,6 +9,10 @@
 #include "duckdb/main/extension_repository_manager.hpp"
 #include "test_helpers.hpp"
 
+#ifndef _WIN32
+#include <unistd.h>
+#endif
+
 using namespace duckdb;
 
 static constexpr const char *TEST_PUBLIC_KEY =
@@ -744,6 +748,62 @@ static void CopyExtensionFile(FileSystem &fs, const string &source, const string
 	handle->Read(buffer.get(), size, 0);
 	WriteExtensionFile(fs, target, buffer.get(), size);
 }
+
+#ifndef _WIN32
+TEST_CASE("Test that a direct load resolves '..' after a symlink", "[api]") {
+	auto &fs = TestLocalFileSystem();
+	auto demo = fs.JoinPath(TestBuildDirectory(), "test/extension/loadable_extension_demo.duckdb_extension");
+	auto other = fs.JoinPath(TestBuildDirectory(), "test/extension/loadable_extension_demo_double.duckdb_extension");
+	if (!fs.FileExists(demo) || !fs.FileExists(other)) {
+		return;
+	}
+	// the load path has to be relative to the working directory
+	auto working_directory = FileSystem::GetWorkingDirectory();
+	auto base = TestJoinPath(LocalTestDirectoryPath(), "dl_link");
+	if (fs.IsPathAbsolute(base)) {
+		if (!StringUtil::StartsWith(base, working_directory + "/")) {
+			return;
+		}
+		base = base.substr(working_directory.size() + 1);
+	}
+	const string file_name = "loadable_extension_demo.duckdb_extension";
+
+	// base/link points at base/real/sub, so base/link/.. is base/real, not base
+	auto real = fs.JoinPath(base, "real");
+	fs.CreateDirectoriesRecursive(fs.JoinPath(real, "sub"));
+	CopyExtensionFile(fs, demo, fs.JoinPath(real, file_name));
+	auto absolute_target = working_directory + "/" + real + "/sub";
+	REQUIRE(symlink(absolute_target.c_str(), (base + "/link").c_str()) == 0);
+	// the lexical result of collapsing base/link/.. holds a file that does not load as this extension
+	CopyExtensionFile(fs, other, fs.JoinPath(base, file_name));
+
+	auto make_db = []() {
+		DBConfig config;
+		config.SetOptionByName("allow_unsigned_extensions", true);
+		return make_uniq<DuckDB>(nullptr, &config);
+	};
+	const string query = "SELECT loaded FROM duckdb_extensions() WHERE extension_name = 'loadable_extension_demo'";
+	{
+		auto db = make_db();
+		Connection con(*db);
+		REQUIRE_NO_FAIL(con.Query("LOAD './" + base + "/link/../" + file_name + "'"));
+		REQUIRE(CHECK_COLUMN(*con.Query(query), 0, {true}));
+	}
+	// the absolute path of the symlink's parent loads the same extension
+	{
+		auto db = make_db();
+		Connection con(*db);
+		REQUIRE_NO_FAIL(con.Query("LOAD '" + working_directory + "/" + real + "/" + file_name + "'"));
+		REQUIRE(CHECK_COLUMN(*con.Query(query), 0, {true}));
+	}
+	// while the lexically collapsed path does not
+	{
+		auto db = make_db();
+		Connection con(*db);
+		REQUIRE_FAIL(con.Query("LOAD '" + working_directory + "/" + base + "/" + file_name + "'"));
+	}
+}
+#endif
 
 // One "extension|repository|result|previous version|current version|error" string per row
 static vector<string> UpdateRows(Connection &con, const string &statement) {
