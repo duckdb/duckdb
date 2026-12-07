@@ -488,7 +488,7 @@ TEST_CASE("Equality comparisons keep registered casts to VARCHAR", "[optimizer][
 	check_count("SELECT count(*) FROM bigints WHERE i::VARCHAR IN ('num_7', 'num_-7')", 2);
 }
 
-TEST_CASE("Equality comparisons keep registered widening integer casts", "[optimizer][cast]") {
+TEST_CASE("Comparisons keep registered widening integer casts", "[optimizer][cast]") {
 	DuckDB db;
 	Connection connection(db);
 	auto &casts = CastFunctionSet::Get(*connection.context);
@@ -504,6 +504,7 @@ TEST_CASE("Equality comparisons keep registered widening integer casts", "[optim
 	check_count("SELECT count(*) FROM ints WHERE i::BIGINT = 7", 2);
 	check_count("SELECT count(*) FROM ints WHERE i::BIGINT <> 7", 1);
 	check_count("SELECT count(*) FROM ints WHERE i::BIGINT IS NOT DISTINCT FROM 7", 2);
+	check_count("SELECT count(*) FROM ints WHERE i::BIGINT < 5", 1);
 	check_count("SELECT count(*) FROM ints WHERE i::BIGINT IN (7, 3)", 3);
 }
 
