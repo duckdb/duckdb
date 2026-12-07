@@ -69,8 +69,10 @@ extensions = [
     '.benchmark',
     '.py',
     '.java',
+    '.yaml',
+    '.yml',
 ]
-formatted_directories = ['src', 'benchmark', 'test', 'tools', 'examples', 'extension', 'scripts']
+formatted_directories = ['src', 'benchmark', 'test', 'tools', 'examples', 'extension', 'scripts', 'api_spec']
 ignored_files = [
     'tpch_constants.hpp',
     'tpcds_constants.hpp',
@@ -401,6 +403,14 @@ def get_formatted_text(f, full_path, directory, ext):
                 is_old_header = False
             if not is_old_header:
                 text += line
+
+    if ext in ('.yaml', '.yml'):
+        try:
+            from format_yaml import format_yaml
+        except ImportError as e:
+            raise RuntimeError('YAML formatting requires `pip install ruamel.yaml==0.18.16`') from e
+        with open_utf8(full_path, 'r') as source:
+            return format_yaml(source.read())
 
     if ext == '.test' or ext == '.test_slow' or ext == '.test_coverage' or ext == '.benchmark':
         # optimization: import and call the function directly

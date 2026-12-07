@@ -847,6 +847,7 @@ format_venv:
 	@$(FORMAT_PYTHON) -m pip show black >/dev/null 2>&1 || $(FORMAT_PYTHON) -m pip install black==24.*
 	@$(FORMAT_PYTHON) -m pip show cmake-format >/dev/null 2>&1 || $(FORMAT_PYTHON) -m pip install cmake-format
 	@$(FORMAT_PYTHON) -m pip show clang_format >/dev/null 2>&1 || $(FORMAT_PYTHON) -m pip install clang_format==11.0.1
+	@$(FORMAT_PYTHON) -m pip show ruamel.yaml >/dev/null 2>&1 || $(FORMAT_PYTHON) -m pip install ruamel.yaml==0.18.16
 
 # Venv holding capigen (the C API generator) and the formatters it needs, pinned by api_spec/pyproject.toml
 .PHONY: capigen_venv
