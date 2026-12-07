@@ -85,6 +85,15 @@ SELECT u // '170141183460469231731687303715884105728'::UHUGEINT, u % '1701411834
 ----
 1	170141183460469231731687303715884105727
 
+statement ok
+INSERT INTO division_values VALUES ('-170141183460469231731687303715884105728'::HUGEINT, NULL, false);
+
+# The minimum dividend still needs the CASE guard for division.
+query II
+SELECT sum(CASE WHEN c THEN s // -1 END), sum(s % -1) FROM division_values WHERE s < 0 OR s = 2
+----
+-2	0
+
 # These implementations have separate safety rules.
 statement ok
 CREATE TABLE other_types AS SELECT i::DOUBLE AS f, i::DECIMAL(18,2) AS d, i::BIGNUM AS b, i % 2 = 0 AS c FROM range(10000) t(i);
@@ -110,6 +119,11 @@ SELECT count(*) FROM unsafe_division WHERE NOT (NOT flag OR id // divisor = 0)
 ----
 Division by zero
 
+statement error
+SELECT count(*) FROM unsafe_division WHERE NOT (NOT flag OR id // (2 - 2) = 0)
+----
+Division by zero
+
 statement ok
 PREPARE guarded_division AS SELECT count(*) FROM unsafe_division WHERE NOT (NOT flag OR id // $1::INTEGER = 0)
 
@@ -122,6 +136,11 @@ statement error
 EXECUTE guarded_division(0)
 ----
 Division by zero
+
+query I
+EXECUTE guarded_division(NULL)
+----
+0
 
 statement error
 SELECT count(*) FROM unsafe_division WHERE NOT (NOT flag OR txt::INTEGER // (2 + 6) = 0)

@@ -107,3 +107,18 @@ query II
 EXPLAIN (FORMAT JSON) SELECT count(*) FROM bools WHERE NOT (NOT flag OR id // (2 + 6) = 0);
 ----
 physical_plan	<REGEX>:.*"name": "UNGROUPED_AGGREGATE",\s*"children": \[\s*\{\s*"name": "SEQ_SCAN".*"Filters": \[\s*("\(flag = true\)",\s*"\(\(id // 8\) != 0\)"|"\(\(id // 8\) != 0\)",\s*"\(flag = true\)")\s*\].*
+
+# A foldable INTEGER divisor is cast to HUGEINT for the wrapped modulo.
+statement ok
+CREATE TABLE wide_bools AS SELECT id::HUGEINT AS id, flag FROM bools;
+
+query I
+SELECT id FROM wide_bools WHERE NOT (NOT flag OR id % (2 + 6) = 0) ORDER BY id;
+----
+1
+500
+
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*) FROM wide_bools WHERE NOT (NOT flag OR id % (2 + 6) = 0);
+----
+physical_plan	<REGEX>:.*"name": "UNGROUPED_AGGREGATE",\s*"children": \[\s*\{\s*"name": "SEQ_SCAN".*"Filters": \[\s*("\(flag = true\)",\s*"\(\(id % 8\) != 0\)"|"\(\(id % 8\) != 0\)",\s*"\(flag = true\)")\s*\].*
