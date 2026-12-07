@@ -141,9 +141,11 @@ public:
 
 	//! Equality components used to collect and project column domains.
 	const vector<JoinEqualityClass> &GetClasses() const;
+	optional_idx GetClassIndex(const JoinPredicate &predicate) const;
 
 private:
 	vector<JoinEqualityClass> equality_classes;
+	vector<optional_idx> predicate_classes;
 };
 
 class JoinPredicateModel {

@@ -264,6 +264,7 @@ bool RelationPairEqualitySummary::HasDirectCompositeEquality() const {
 
 void JoinEqualityClosure::Clear() {
 	equality_classes.clear();
+	predicate_classes.clear();
 }
 
 void JoinEqualityClosure::Build(const vector<reference<JoinPredicate>> &predicates,
@@ -352,6 +353,13 @@ void JoinPredicateModel::AddEqualityClass(JoinEqualityClass equality_class) {
 
 void JoinEqualityClosure::AddEqualityClass(JoinEqualityClass equality_class) {
 	D_ASSERT(equality_class.index == equality_classes.size());
+	for (auto &edge : equality_class.edges) {
+		auto index = edge.predicate.get().GetIndex();
+		if (index >= predicate_classes.size()) {
+			predicate_classes.resize(index + 1);
+		}
+		predicate_classes[index] = optional_idx(equality_class.index);
+	}
 	equality_classes.push_back(std::move(equality_class));
 }
 
@@ -381,6 +389,11 @@ const vector<reference<JoinPredicate>> &JoinPredicateModel::GetGraphPredicates()
 
 const vector<JoinEqualityClass> &JoinEqualityClosure::GetClasses() const {
 	return equality_classes;
+}
+
+optional_idx JoinEqualityClosure::GetClassIndex(const JoinPredicate &predicate) const {
+	auto index = predicate.GetIndex();
+	return index < predicate_classes.size() ? predicate_classes[index] : optional_idx();
 }
 
 } // namespace duckdb
