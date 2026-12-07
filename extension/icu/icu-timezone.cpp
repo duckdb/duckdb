@@ -700,7 +700,6 @@ struct ICUTimeZoneFunc : public ICUDateFunc {
 		               cxx::ScalarFunction::ExecCallback exec, cxx::ScalarFunction::StatsCallback stats = nullptr) {
 			auto function = reg.Scalar(name, {{"timezone", "VARCHAR"}, {param, type}}, result_type);
 			if (stats) {
-				// the statistics read the zone of a constant argument, which the bind resolves
 				function.SetBindCallback(BindZone).SetInitCallback(InitZoneCalendarCache).SetStatsCallback(stats);
 			} else {
 				function.SetBindCallback(Bind).SetInitCallback(InitCalendarCache);
