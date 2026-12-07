@@ -15,6 +15,7 @@ namespace duckdb {
 
 class Sort;
 class SortedRun;
+class GlobalSourceState;
 class BufferManager;
 class DataChunk;
 class TupleDataCollection;

@@ -12,8 +12,9 @@
 #include "duckdb/common/pair.hpp"
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/optimizer/cte_definition_scope.hpp"
-#include "duckdb/optimizer/distinctness.hpp"
+#include "duckdb/optimizer/relation_properties.hpp"
 #include "duckdb/optimizer/relation_statistics/relation_statistics.hpp"
+#include "duckdb/planner/subquery/column_binding_layout.hpp"
 
 namespace duckdb {
 
@@ -21,7 +22,6 @@ class ClientContext;
 class LogicalCTERef;
 class LogicalOperator;
 class JoinOrderSourceStats;
-struct ColumnBindingLayout;
 
 using relation_stats_lookup_t = std::function<optional_ptr<const RelationStats>(LogicalOperator &)>;
 
@@ -34,7 +34,8 @@ public:
 	                       CTEDefinitionScope::lookup_t cte_lookup = {});
 	//! Extract reads caller-owned facts and leaves missing entries unknown.
 	RelationStatsExtractor(ClientContext &context, relation_stats_lookup_t lookup,
-	                       CTEDefinitionScope::lookup_t cte_lookup, optional_ptr<Distinctness> distinctness = nullptr);
+	                       CTEDefinitionScope::lookup_t cte_lookup,
+	                       optional_ptr<RelationProperties> properties = nullptr);
 
 public:
 	ClientContext &GetContext() const {
@@ -49,9 +50,8 @@ public:
 	//! Operator extraction counts and source capture apply to walking extractors.
 	idx_t ExtractedOperatorCount() const;
 	shared_ptr<const JoinOrderSourceStats> GetSourceStats(LogicalOperator &root);
-	Distinctness &GetDistinctness();
-	optional_ptr<Distinctness> GetPublishedDistinctness() const {
-		return lookup ? distinctness : nullptr;
+	optional_ptr<RelationProperties> GetPublishedProperties() const {
+		return lookup ? properties : nullptr;
 	}
 	//! Refine a grouping estimate using the domains of individual UNION arms.
 	optional<CardinalityValue> EstimateUnionGroups(LogicalOperator &input, vector<idx_t> groups);
@@ -79,7 +79,6 @@ private:
 
 private:
 	bool CanRefineUnionGroups(LogicalOperator &op);
-	const ColumnBindingLayout &GetGroupInputLayout(LogicalOperator &op);
 	bool MapProjectionGroups(LogicalOperator &op, vector<idx_t> &groups);
 	vector<group_input_t> PrepareGroupEstimate(LogicalOperator &op, vector<idx_t> groups, GroupEstimate &estimate);
 	optional<RelationStats> ExtractInternal(LogicalOperator &op);
@@ -102,14 +101,13 @@ private:
 	shared_ptr<JoinOrderSourceStats> source_stats;
 	shared_ptr<const JoinOrderSourceStats> inherited_source_stats;
 
-	//! Distinctness proofs can be shared with the caller or owned by this extractor.
-	unique_ptr<Distinctness> owned_distinctness;
-	optional_ptr<Distinctness> distinctness;
+	//! Caller-owned proofs retain their propagation policy and lifetime.
+	optional_ptr<RelationProperties> properties;
 
 	//! UNION grouping estimates by operator and key set, and their reusable input mappings.
 	reference_map_t<LogicalOperator, unordered_map<vector<idx_t>, GroupEstimate, GroupHash>> group_estimates;
 	reference_map_t<LogicalOperator, bool> union_group_inputs;
-	reference_map_t<LogicalOperator, shared_ptr<const ColumnBindingLayout>> group_input_layouts;
+	ColumnBindingLayoutCache group_input_layouts {ColumnBindingLayout::DuplicatePosition::LAST};
 	reference_map_t<LogicalOperator, vector<optional_idx>> projection_groups;
 };
 

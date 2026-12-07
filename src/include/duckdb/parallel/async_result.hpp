@@ -8,13 +8,14 @@
 
 #pragma once
 
-#include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/unique_ptr.hpp"
 #include "duckdb/common/vector.hpp"
 #include "duckdb/common/enums/operator_result_type.hpp"
 #include "duckdb/common/enums/task_scheduler_type.hpp"
 
 namespace duckdb {
+
+enum class PhysicalTableScanExecutionStrategy : uint8_t;
 
 class ClientContext;
 class DataChunk;

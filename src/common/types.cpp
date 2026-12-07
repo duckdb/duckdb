@@ -9,6 +9,7 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/logical_type_info.hpp"
 #include "duckdb/common/numeric_utils.hpp"
+#include "duckdb/common/no_destructor.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/types/decimal.hpp"
