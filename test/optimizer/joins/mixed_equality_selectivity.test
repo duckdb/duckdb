@@ -15,7 +15,10 @@ statement ok
 CREATE TABLE tuple_keys AS SELECT (i%2)::INTEGER u, (i//2)::INTEGER w FROM range(4) t(i);
 
 statement ok
-ANALYZE;
+ANALYZE axes;
+
+statement ok
+ANALYZE tuple_keys;
 
 # The scalar cycle shares only relation a with the composite pair.
 query II
@@ -68,7 +71,10 @@ statement ok
 CREATE TABLE wide_keys AS SELECT (i%8)::INTEGER u, (i//8)::INTEGER w FROM range(32) t(i);
 
 statement ok
-ANALYZE;
+ANALYZE wide_axes;
+
+statement ok
+ANALYZE wide_keys;
 
 query II
 EXPLAIN (FORMAT JSON)
@@ -84,6 +90,44 @@ JOIN wide_axes c ON b.y=c.y AND c.z=a.z
 JOIN wide_keys d ON a.u=d.u AND a.w=d.w;
 ----
 262144
+
+# Correlated keys distinguish the joint domain of eight from independent scalar factors.
+statement ok
+CREATE TABLE correlated_axes AS
+SELECT (i%4)::INTEGER x, ((i//4)%4)::INTEGER y, ((i//16)%4)::INTEGER z,
+       (16+i%8)::INTEGER u, (16+i%8)::INTEGER w, i v
+FROM range(256) t(i);
+
+statement ok
+CREATE TABLE correlated_keys AS SELECT (i+16)::INTEGER u, (i+16)::INTEGER w FROM range(8) t(i);
+
+statement ok
+ANALYZE correlated_axes;
+
+statement ok
+ANALYZE correlated_keys;
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT a.v FROM correlated_axes a JOIN correlated_axes b ON a.x=b.x
+JOIN correlated_axes c ON b.y=c.y AND c.z=a.z
+JOIN correlated_keys d ON a.u=d.u AND a.w=d.w;
+----
+logical_opt	<REGEX>:(?s).*"Estimated Cardinality":\s*"262144"\s*}\s*}\s*\]\s*$
+
+query I
+SELECT count(*) FROM correlated_axes a JOIN correlated_axes b ON a.x=b.x
+JOIN correlated_axes c ON b.y=c.y AND c.z=a.z
+JOIN correlated_keys d ON a.u=d.u AND a.w=d.w;
+----
+262144
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT a.v FROM correlated_keys d JOIN correlated_axes a ON d.u=a.u AND d.w=a.w
+JOIN correlated_axes c ON c.z=a.z JOIN correlated_axes b ON b.y=c.y AND b.x=a.x;
+----
+logical_opt	<REGEX>:(?s).*"Estimated Cardinality":\s*"262144"\s*}\s*}\s*\]\s*$
 
 # The residual keeps its existing factor without suppressing independent equality connections.
 query II

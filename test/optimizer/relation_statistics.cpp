@@ -5033,6 +5033,36 @@ TEST_CASE("Equality factors retain binding-local fallback domains", "[optimizer]
 	REQUIRE(estimator.EstimateCardinality(root).GetDouble() == Approx(100));
 }
 
+TEST_CASE("Inferred composite connections retain the conditional joint domain", "[optimizer][relation_statistics]") {
+	JoinRelationSetManager sets;
+	JoinPredicateModel model;
+	vector<unique_ptr<FilterInfo>> filters;
+	ColumnBinding ax(TableIndex(0), ProjectionIndex(0)), ay(TableIndex(0), ProjectionIndex(1));
+	ColumnBinding bx(TableIndex(1), ProjectionIndex(0)), by(TableIndex(1), ProjectionIndex(1));
+	ColumnBinding cx(TableIndex(2), ProjectionIndex(0)), cy(TableIndex(2), ProjectionIndex(1));
+	for (auto edge : {make_pair(ax, bx), make_pair(by, cy), make_pair(ax, cx), make_pair(ay, cy)}) {
+		auto &left = sets.GetJoinRelation(RelationIndex(edge.first.table_index.index));
+		auto &right = sets.GetJoinRelation(RelationIndex(edge.second.table_index.index));
+		auto filter =
+		    make_uniq<FilterInfo>(CreateJoinComparison(edge.first, edge.second, ExpressionType::COMPARE_EQUAL),
+		                          sets.Union(left, right), filters.size());
+		filter->SetLeftSet(left);
+		filter->SetRightSet(right);
+		filter->left_binding = edge.first;
+		filter->right_binding = edge.second;
+		model.RegisterPredicate(*filter, JoinPredicateClass::INNER_EQUALITY, edge.first, edge.second);
+		filters.push_back(std::move(filter));
+	}
+	model.BuildEqualityClosure();
+	CardinalityEstimator estimator(sets, model);
+	estimator.Initialize(
+	    {CreateStats({ax, ay}, {4, 4}, 8), CreateStats({bx, by}, {4, 4}, 8), CreateStats({cx, cy}, {4, 4}, 8)});
+	auto &root =
+	    sets.GetJoinRelation(unordered_set<RelationIndex> {RelationIndex(0), RelationIndex(1), RelationIndex(2)});
+	// Two joint-domain factors of eight, rather than independent adjustments for each direct pair.
+	REQUIRE(estimator.EstimateCardinality(root).GetDouble() == Approx(8));
+}
+
 TEST_CASE("Expression equality accounting recognizes only available identical operands",
           "[optimizer][relation_statistics]") {
 	DuckDB db;
