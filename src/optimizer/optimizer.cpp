@@ -63,7 +63,6 @@
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/logical_plan_verifier.hpp"
 #include "duckdb/planner/planner.hpp"
-#include "duckdb/planner/operator/logical_prepare.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/planner/operator/logical_secure_view.hpp"
 #include "duckdb/optimizer/remote_pushdown_optimizer.hpp"
@@ -129,34 +128,6 @@ static void ClearProjectionMaps(LogicalOperator &op) {
 			projection_map->clear();
 		}
 		ClearProjectionMaps(*op.children[child_index]);
-	}
-}
-
-static bool ContainsDataSource(const LogicalOperator &op) {
-	if (op.type == LogicalOperatorType::LOGICAL_GET) {
-		return true;
-	}
-	for (auto &child : op.children) {
-		if (ContainsDataSource(*child)) {
-			return true;
-		}
-	}
-	return false;
-}
-
-// Optimizers can embed the current database state in the plan, so a reused plan can miss later changes.
-static void RequireRebindOfDataDependentPrepares(LogicalOperator &op) {
-	if (op.type == LogicalOperatorType::LOGICAL_PREPARE) {
-		auto &prepared = op.Cast<LogicalPrepare>().prepared;
-		if (!prepared->properties.read_databases.empty() && ContainsDataSource(op)) {
-			prepared->properties.always_require_rebind = true;
-			// every EXECUTE binds and optimizes the statement again, so the plan is never used
-			op.children.clear();
-			return;
-		}
-	}
-	for (auto &child : op.children) {
-		RequireRebindOfDataDependentPrepares(*child);
 	}
 }
 
@@ -687,10 +658,6 @@ unique_ptr<LogicalOperator> Optimizer::Optimize(unique_ptr<LogicalOperator> plan
 	Verify(*plan_p);
 
 	this->plan = std::move(plan_p);
-	RequireRebindOfDataDependentPrepares(*plan);
-	if (plan->type == LogicalOperatorType::LOGICAL_PREPARE && plan->children.empty()) {
-		return std::move(plan);
-	}
 
 	for (auto &pre_optimizer_extension : OptimizerExtension::Iterate(context)) {
 		RunOptimizer(OptimizerType::EXTENSION, [&]() {
