@@ -11,8 +11,6 @@
 
 namespace duckdb {
 
-constexpr const idx_t PhysicalLimit::MAX_LIMIT_VALUE;
-
 PhysicalLimit::PhysicalLimit(PhysicalPlan &physical_plan, vector<LogicalType> types, BoundLimitNode limit_val_p,
                              BoundLimitNode offset_val_p, idx_t estimated_cardinality)
     : PhysicalOperator(physical_plan, PhysicalOperatorType::LIMIT, std::move(types), estimated_cardinality),
@@ -64,7 +62,7 @@ void PhysicalLimit::SetInitialLimits(const BoundLimitNode &limit_val, const Boun
 		limit = limit_val.GetConstantValue();
 		break;
 	case LimitNodeType::UNSET:
-		limit = MAX_LIMIT_VALUE;
+		limit = NumericCast<idx_t>(NumericLimits<int64_t>::Maximum());
 		break;
 	default:
 		break;
@@ -98,7 +96,7 @@ void PhysicalLimit::ResolveLimits(ExecutionContext &context, DataChunk &input, o
                                   const BoundLimitNode &offset_val) {
 	if (!limit.IsValid()) {
 		Value val = GetDelimiter(context, input, limit_val.GetValueExpression());
-		limit = GetLimitValue(val, MAX_LIMIT_VALUE);
+		limit = GetLimitValue(val, NumericCast<idx_t>(NumericLimits<int64_t>::Maximum()));
 	}
 	if (!offset.IsValid()) {
 		Value val = GetDelimiter(context, input, offset_val.GetValueExpression());
