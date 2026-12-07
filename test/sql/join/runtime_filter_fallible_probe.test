@@ -1,0 +1,40 @@
+# name: test/sql/join/runtime_filter_fallible_probe.test
+# description: A runtime IN filter can prune rows before a fallible predicate
+# group: [join]
+
+statement ok
+SET threads = 1;
+SET disabled_optimizers = 'statistics_propagation,join_order,build_side_probe_side,constant_propagation,filter_pushdown,filter_pullup';
+
+statement ok
+CREATE TABLE probe AS
+SELECT i AS k, CASE WHEN i = 5000 THEN 'bad' ELSE '7' END AS s
+FROM range(10000) t(i);
+
+statement ok
+CREATE TABLE matched AS SELECT i AS k FROM range(10000) t(i);
+
+statement ok
+CREATE TABLE endpoints (k BIGINT);
+INSERT INTO endpoints VALUES (0), (9999);
+
+# Both endpoints are present, so a min/max filter cannot prune the bad middle key.
+query I rowsort
+SELECT q.k
+FROM (
+	SELECT probe.k FROM probe JOIN matched USING (k)
+	WHERE CAST(probe.s AS INTEGER) > 1
+) q JOIN endpoints USING (k);
+----
+0
+9999
+
+query TT
+EXPLAIN (ANALYZE, FORMAT JSON)
+SELECT q.k
+FROM (
+	SELECT probe.k FROM probe JOIN matched USING (k)
+	WHERE CAST(probe.s AS INTEGER) > 1
+) q JOIN endpoints USING (k);
+----
+analyzed_plan	<REGEX>:(?s).*"Table": "[^"]*probe",[^}]*"Dynamic Filters": "[^"]*k IN \((0, 9999|9999, 0)\).*
