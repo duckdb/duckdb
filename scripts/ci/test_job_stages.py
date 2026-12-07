@@ -141,6 +141,7 @@ class JobStagesTest(unittest.TestCase):
                 outputs[key] = value
         return outputs
 
+    @unittest.skipIf(os.getenv("OVERRIDE_JOBS") is not None, SKIP_IF_OVERRIDE)
     def test_pr_without_extension_changes_selects_main_groups(self):
         selection = self._compute_job_selection("pull_request", "feature/my-branch", "duckdb/duckdb")
         self.assertEqual(list(selection.extension_groups), ["core", "cloud", "search", "scanner"])
