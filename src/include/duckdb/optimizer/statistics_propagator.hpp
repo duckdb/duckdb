@@ -153,6 +153,8 @@ private:
 	void SimplifyConstantOrNull(vector<unique_ptr<Expression>> &expressions);
 	//! Propagate a filter condition
 	FilterPropagateResult HandleFilter(unique_ptr<Expression> &condition);
+	//! Offer a comparison exposed by OR simplification to its adjacent scan.
+	void PushdownSimplifiedScanFilter(LogicalFilter &filter, unique_ptr<LogicalOperator> &node_ptr);
 	//! Rewrite a join whose condition can never match; returns true if the operator was replaced
 	bool HandleJoinNeverMatches(LogicalJoin &join, unique_ptr<LogicalOperator> &node_ptr);
 	//! Rewrite a join whose condition always matches; returns true if the operator was replaced

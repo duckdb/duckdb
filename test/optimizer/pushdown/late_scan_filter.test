@@ -1,0 +1,111 @@
+# name: test/optimizer/pushdown/late_scan_filter.test
+# description: Push scan-local predicates exposed by statistics propagation
+# group: [pushdown]
+
+statement ok
+CREATE TABLE t AS
+SELECT i::INTEGER AS id, (i % 100)::INTEGER AS top_val, (i % 10)::DOUBLE AS score
+FROM range(1000) tbl(i);
+
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*) FROM t WHERE top_val > 2147483648 OR score = 1.0;
+----
+physical_plan	<REGEX>:.*"name": "SEQ_SCAN"[^}]*"Filters": "\(score = 1\.0\)".*
+
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*) FROM t WHERE NOT (top_val <= 2147483648) OR score = 1.0;
+----
+physical_plan	<REGEX>:.*"name": "SEQ_SCAN"[^}]*"Filters": "\(score = 1\.0\)".*
+
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*) FROM t WHERE top_val > 999 OR score = 1.0;
+----
+physical_plan	<REGEX>:.*"name": "SEQ_SCAN"[^}]*"Filters": "\(score = 1\.0\)".*
+
+# Preserve the output projection when the scan uses score only for filtering.
+query II
+EXPLAIN (FORMAT JSON) SELECT sum(id) FROM t WHERE top_val > 999 OR score = 1.0;
+----
+physical_plan	<REGEX>:.*"name": "SEQ_SCAN"[^}]*"Filters": "\(score = 1\.0\)".*
+
+query I
+SELECT sum(id) FROM t WHERE top_val > 999 OR score = 1.0;
+----
+49600
+
+# An existing scan filter is preserved when the simplified predicate reaches the scan.
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*) FROM t WHERE id > 500 AND (top_val > 999 OR score = 1.0);
+----
+physical_plan	<REGEX>:.*"name": "SEQ_SCAN"[^}]*"Filters": \[[^}]*\(id > 500\)[^}]*\(score = 1\.0\).*
+
+query II
+SELECT count(*), sum(id) FROM t WHERE id > 500 AND (top_val > 999 OR score = 1.0);
+----
+50	37300
+
+# Keep the live branch and the nullable truth table.
+query I
+SELECT count(*) FROM t WHERE top_val > 89 OR score = 1.0;
+----
+190
+
+statement ok
+SET disabled_optimizers = 'filter_pushdown';
+
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*) FROM t WHERE top_val > 999 OR score = 1.0;
+----
+physical_plan	<REGEX>:.*"Expression": "\(score = 1\.0\)".*
+
+statement ok
+RESET disabled_optimizers;
+
+statement ok
+INSERT INTO t VALUES (1000, NULL, 1.0), (1001, NULL, 2.0), (1002, 1, NULL);
+
+query I
+SELECT id FROM t WHERE id >= 1000 AND (top_val > 999 OR score = 1.0);
+----
+1000
+
+# A throwing comparison exposed by the same simplification still raises an error.
+statement ok
+CREATE TABLE effects AS SELECT 1::INTEGER AS top_val, 'invalid'::VARCHAR AS payload;
+
+statement error
+SELECT count(*) FROM effects WHERE top_val > 999 OR CAST(payload AS INTEGER) = 1;
+----
+Conversion Error: Could not convert string 'invalid' to INT32
+
+# A filter must stay above a seeded sample, even after the OR simplifies.
+statement ok
+SET threads = 1;
+
+statement ok
+CREATE TABLE sampled AS
+SELECT i::INTEGER AS id, (i % 100)::INTEGER AS top_val, (i // 122880)::DOUBLE AS score
+FROM range(368640) tbl(i);
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT sum(id) FROM (SELECT * FROM sampled USING SAMPLE 50 PERCENT (system, 42)) s
+WHERE top_val > 999 OR score = 1.0;
+----
+physical_plan	<REGEX>:.*"Expression": "\(score = 1\.0\)".*
+
+statement ok
+CREATE TEMP TABLE expected_sample AS SELECT * FROM sampled USING SAMPLE 50 PERCENT (system, 42);
+
+query I
+WITH actual AS (
+    SELECT id FROM (SELECT * FROM sampled USING SAMPLE 50 PERCENT (system, 42)) s
+    WHERE top_val > 999 OR score = 1.0
+), expected AS (
+    SELECT id FROM expected_sample WHERE score = 1.0
+)
+SELECT count(*) FROM (
+    (FROM actual EXCEPT ALL FROM expected) UNION ALL (FROM expected EXCEPT ALL FROM actual)
+);
+----
+0

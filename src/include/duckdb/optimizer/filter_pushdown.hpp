@@ -32,6 +32,8 @@ public:
 
 	//! Perform ordinary filter pushdown
 	unique_ptr<LogicalOperator> Rewrite(unique_ptr<LogicalOperator> op);
+	//! Offer a filter to its adjacent scan without rewriting the scan's bind data.
+	static unique_ptr<LogicalOperator> RewriteScanFilter(Optimizer &optimizer, unique_ptr<LogicalOperator> op);
 	//! Return a reference to the client context (from the optimizer)
 	ClientContext &GetContext();
 
@@ -102,7 +104,7 @@ private:
 	//! Push down a LogicalSetOperation op
 	unique_ptr<LogicalOperator> PushdownSetOperation(unique_ptr<LogicalOperator> op);
 	//! Push down a LogicalGet op
-	unique_ptr<LogicalOperator> PushdownGet(unique_ptr<LogicalOperator> op);
+	unique_ptr<LogicalOperator> PushdownGet(unique_ptr<LogicalOperator> op, bool allow_complex_filters = true);
 	//! Push the barrier filters into a LogicalGet, if all the other filters were pushed into the scan as well
 	void PushdownBarrierFilters(LogicalGet &get, vector<unique_ptr<Filter>> &barrier_filters);
 	//! Push down a LogicalLimit op

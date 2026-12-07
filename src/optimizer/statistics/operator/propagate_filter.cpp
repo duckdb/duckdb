@@ -1,6 +1,8 @@
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/scalar/generic_common.hpp"
 #include "duckdb/main/settings.hpp"
+#include "duckdb/optimizer/filter_pushdown.hpp"
+#include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/statistics_propagator.hpp"
 #include "duckdb/planner/expression/bound_between_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
@@ -9,7 +11,9 @@
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
+#include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
+#include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
 
 namespace duckdb {
@@ -346,6 +350,51 @@ FilterPropagateResult StatisticsPropagator::HandleFilter(unique_ptr<Expression> 
 	return prune_result;
 }
 
+void StatisticsPropagator::PushdownSimplifiedScanFilter(LogicalFilter &filter, unique_ptr<LogicalOperator> &node_ptr) {
+	if (filter.expressions.size() != 1 || filter.children[0]->type != LogicalOperatorType::LOGICAL_GET ||
+	    optimizer.OptimizerDisabled(OptimizerType::FILTER_PUSHDOWN)) {
+		return;
+	}
+	auto &get = filter.children[0]->Cast<LogicalGet>();
+	auto &condition = *filter.expressions[0];
+	if (!get.function.filter_pushdown || !get.children.empty() || get.function.in_out_function ||
+	    get.ordinality_idx.IsValid() || get.extra_info.sample_options ||
+	    !BoundComparisonExpression::IsComparison(condition) || condition.HasParameter() || !IsRemovable(condition)) {
+		return;
+	}
+	auto compared = FilterCombiner::GetComparedExpression(condition);
+	if (!compared || compared->GetExpressionType() != ExpressionType::BOUND_COLUMN_REF) {
+		return;
+	}
+	auto &column = compared->Cast<BoundColumnRefExpression>();
+	if (column.Depth() != 0 || column.Binding().table_index != get.table_index) {
+		return;
+	}
+	auto &column_id = get.GetColumnIndex(column.Binding());
+	if (column_id.IsVirtualColumn() ||
+	    (get.function.supports_pushdown_type &&
+	     (!get.bind_data || !get.function.supports_pushdown_type(*get.bind_data, column_id.GetPrimaryIndex())))) {
+		return;
+	}
+	// A new scan predicate must not suppress effects from filters already evaluated in the scan.
+	for (auto &entry : get.table_filters.ColumnFilters()) {
+		auto &existing = ExpressionFilter::GetExpressionFilter(entry.Filter(), "late scan filter");
+		if (!IsRemovable(*existing.expr)) {
+			return;
+		}
+	}
+	const auto estimate = filter.estimated_cardinality;
+	const auto has_estimate = filter.has_estimated_cardinality;
+	node_ptr = FilterPushdown::RewriteScanFilter(optimizer, std::move(node_ptr));
+	if (node_ptr->type == LogicalOperatorType::LOGICAL_EMPTY_RESULT) {
+		node_stats = make_uniq<NodeStatistics>(0U, 0U);
+	} else if (has_estimate) {
+		node_ptr->SetEstimatedCardinality(estimate);
+	}
+	removed_expressions |=
+	    node_ptr->type != LogicalOperatorType::LOGICAL_FILTER || node_ptr->Cast<LogicalFilter>().expressions.empty();
+}
+
 unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalFilter &filter,
                                                                      unique_ptr<LogicalOperator> &node_ptr) {
 	// first propagate to the child
@@ -354,6 +403,9 @@ unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalFilt
 		ReplaceWithEmptyResult(node_ptr);
 		return make_uniq<NodeStatistics>(0U, 0U);
 	}
+
+	const bool single_or = mode == StatisticsPropagationMode::FULL && filter.expressions.size() == 1 &&
+	                       filter.expressions[0]->GetExpressionType() == ExpressionType::CONJUNCTION_OR;
 
 	// the filter evaluates its conjuncts in an adaptive order over the input rows, so their verification statistics
 	// are derived from the input statistics before any conjunct narrows them
@@ -407,6 +459,9 @@ unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalFilt
 			PropagateExpression(condition);
 		}
 		std::swap(statistics_map, input_statistics);
+	}
+	if (single_or) {
+		PushdownSimplifiedScanFilter(filter, node_ptr);
 	}
 	// the max cardinality of a filter is the cardinality of the input (i.e. no tuples get filtered)
 	return std::move(node_stats);
