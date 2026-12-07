@@ -103,18 +103,15 @@ private:
 
 enum class TableScanScheduling { UNINITIALIZED, DIRECT, ORDERED, AFFINITY };
 
-//! The scan metrics already handed to the profiler, so that each metrics call only reports what is new
+//! The scan metrics already handed to the profiler
 struct TableScanMetricsLocalState : public LocalTableFunctionState {
 	idx_t reported_rows_scanned = 0;
 	idx_t reported_row_groups_scanned = 0;
 
-	//! The part of a running count that has not been reported yet. The metrics of a scan can be collected more than
-	//! once, when its pipeline ends unfinished and when the query is cleaned up, so each call reports only the growth.
-	//! A count below the reported one means the counter started over, for example in a local state that was reused,
-	//! so all of it is new.
+	//! The growth of `count` since the last call: the metrics of a scan can be collected more than once
 	static idx_t TakeUnreported(idx_t count, idx_t &reported) {
-		auto result = count >= reported ? count - reported : count;
-		reported = count;
+		auto result = count > reported ? count - reported : 0;
+		reported = MaxValue(count, reported);
 		return result;
 	}
 };

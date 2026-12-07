@@ -99,7 +99,7 @@ public:
 	                                                    optional_idx reserved_batch_index = optional_idx());
 	//! Keep the executor of a task that ends without finishing until its metrics are flushed
 	void AddUnfinishedPipelineExecutor(shared_ptr<PipelineExecutor> pipeline_executor);
-	//! Whether pipeline executors are tracked so their metrics survive a failure; only when profiling is enabled
+	//! Whether pipeline executors are tracked so their metrics survive a failure
 	bool TracksPipelineExecutors() const {
 		return track_pipeline_executors;
 	}

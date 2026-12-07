@@ -56,7 +56,7 @@ PipelineTask::~PipelineTask() {
 	// the task did not finish its pipeline: flush its metrics once no task can still use the source state
 	try {
 		pipeline.executor.AddUnfinishedPipelineExecutor(std::move(pipeline_executor));
-	} catch (...) { // NOLINT
+	} catch (...) { // NOLINT: a destructor must not throw, and a failed hand-over only loses the metrics
 	}
 }
 
