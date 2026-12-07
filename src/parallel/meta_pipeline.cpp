@@ -161,6 +161,7 @@ static bool PipelineSaturatesThreads(Pipeline &pipeline, const idx_t thread_coun
 	// we always add the dependency in debug mode so that this is well-tested
 	return true;
 #else
+	// >= like CanSaturateThreads, so chaining a union or join's children *actually* adds the dependency
 	return pipeline.GetSource()->EstimatedThreadCount() >= thread_count;
 #endif
 }
