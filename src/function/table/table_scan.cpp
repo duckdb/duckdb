@@ -1169,7 +1169,7 @@ unique_ptr<GlobalTableFunctionState> TableScanInitGlobal(ClientContext &context,
 	// 2. (Reorder and) scan a single ART with a compound key of (a, b).
 	// FIXME: We use the first ART within the thresholds, not the most selective one. Each failed probe can scan up
 	// to max_count row IDs before falling back to a table scan.
-	if (!filter_set.HasFilters()) {
+	if (filter_set.ColumnFilterCount() == 0) {
 		return DuckTableScanInitGlobal(context, input, storage, bind_data);
 	}
 
@@ -1398,7 +1398,7 @@ static string TableScanToSQLGuard(const LogicalGet &get, bool has_input) {
 	if (data.partitions_to_scan) {
 		return "bound_scan_partitions";
 	}
-	const bool has_filters = get.table_filters.HasAnyFilters() || get.dynamic_filters;
+	const bool has_filters = get.table_filters.HasFilters() || get.dynamic_filters;
 	for (auto &index : get.GetColumnIds()) {
 		if (index.IsRowNumberColumn() && has_filters) {
 			return "row_number_with_filters";

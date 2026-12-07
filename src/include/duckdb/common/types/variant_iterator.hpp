@@ -248,6 +248,8 @@ public:
 		return length;
 	}
 	VariantNode operator[](idx_t i) const;
+	//! The logical type id of element i (see VariantNode::GetTypeId), without materializing a cursor for it
+	LogicalTypeId GetTypeId(idx_t i) const;
 
 	class Iterator {
 	public:

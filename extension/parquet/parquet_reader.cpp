@@ -8,6 +8,7 @@
 #include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/parallel/callback_async_task.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
+#include "duckdb/storage/block_allocator.hpp"
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/function/partition_stats.hpp"
 #include "parquet_types.h"
@@ -2582,7 +2583,7 @@ void ParquetReader::InitializeScan(ClientContext &context, ParquetReaderScanStat
 	if (filters) {
 		state.adaptive_filter_cache.InitializeAdaptiveFilter(*filters, filter_global_indices,
 		                                                     context.GetContext().GetLoggerPtr(), file.path);
-		for (auto &entry : *filters) {
+		for (auto &entry : filters->ColumnFilters()) {
 			state.scan_filters.emplace_back(entry.GetIndex(), entry.Filter());
 		}
 	}
@@ -2749,6 +2750,24 @@ void ParquetReader::GetPartitionStats(const duckdb_parquet::FileMetaData &metada
 	}
 }
 
+optional_idx ParquetReader::GetScanAffinity(ParquetReaderScanState &state) {
+	auto &allocator = BlockAllocator::Get(buffer_manager.GetDatabase());
+	auto &transport = reinterpret_cast<ThriftFileTransport &>(*state.thrift_file_proto->getTransport());
+	vector<idx_t> weights(allocator.GetFallbackShardCount(), 0);
+	for (auto &head : transport.GetReadHeads()) {
+		head->AccumulateScanAffinity(allocator, weights);
+	}
+	optional_idx best;
+	idx_t best_weight = 0;
+	for (idx_t shard = 0; shard < weights.size(); shard++) {
+		if (weights[shard] > best_weight) {
+			best = shard;
+			best_weight = weights[shard];
+		}
+	}
+	return best;
+}
+
 // Pin resident read heads in [from, to), leaving other reads as async tasks.
 static AsyncResult PrepareReadHeads(ThriftFileTransport &trans, const shared_ptr<CachingFileHandle> &file_handle,
                                     idx_t from, idx_t to) {
@@ -2815,7 +2834,7 @@ ParquetPrefetchStrategy ParquetReader::ColumnWisePrefetch(ParquetReaderScanState
                                                           bool filters_look_unselective, bool log_prefetch) const {
 	bool has_non_optional_filter = false;
 	if (filters) {
-		for (auto &entry : *filters) {
+		for (auto &entry : filters->ColumnFilters()) {
 			if (!ExpressionFilter::IsRootOptionalFilter(entry.Filter())) {
 				has_non_optional_filter = true;
 			}
@@ -2886,6 +2905,26 @@ ParquetPrefetchStrategy ParquetReader::ColumnWisePrefetch(ParquetReaderScanState
 	return strategy;
 }
 
+//! Rows that are produced without reading a column chunk come from the row count of the row group alone. Every
+//! column chunk has a value (or NULL) per row, so a row group cannot have more rows than its chunks have values
+static void ValidateRowGroupRowCount(const ParquetReader &reader, const duckdb_parquet::RowGroup &group) {
+	for (auto &column : group.columns) {
+		if (!column.__isset.meta_data) {
+			// only the metadata of an encrypted column is not part of the footer
+			if (!column.__isset.encrypted_column_metadata) {
+				throw InvalidInputException("Failed to read file \"%s\": column chunk is missing its metadata",
+				                            reader.GetFileName());
+			}
+			continue;
+		}
+		if (column.meta_data.num_values < group.num_rows) {
+			throw DataCorruptionException(
+			    "Failed to read file \"%s\": metadata is corrupt. Column has %lld values but row group has %lld rows",
+			    reader.GetFileName(), column.meta_data.num_values, group.num_rows);
+		}
+	}
+}
+
 ParquetPrefetchStrategy ParquetReader::RegisterRowGroupReads(ClientContext &context, ParquetReaderScanState &state) {
 	const bool log_prefetch =
 	    Logger::Get(context).ShouldLog(ParquetPrefetchLogType::NAME, ParquetPrefetchLogType::LEVEL);
@@ -2904,6 +2943,13 @@ ParquetPrefetchStrategy ParquetReader::RegisterRowGroupReads(ClientContext &cont
 	state.group_offset = GetRowGroupOffset(*this, state.group_index);
 
 	auto &group = GetGroup(state);
+	// the schema is checked against the column chunks of the first row group: the others must have the same chunks
+	auto expected_column_count = GetFileMetadata()->row_groups[0].columns.size();
+	if (group.columns.size() != expected_column_count) {
+		throw DataCorruptionException(
+		    "Failed to read file \"%s\": Parquet row group %llu column count mismatch (expected %llu, found %llu)",
+		    GetFileName(), state.group_index, expected_column_count, group.columns.size());
+	}
 	// rule the row group out on the statistics of all filters before any column reads a Bloom filter
 	if (filters && group.num_rows > 0 && FiltersExcludeRowGroup(context, state, false)) {
 		rows_read += NumericCast<idx_t>(group.num_rows);
@@ -2915,6 +2961,10 @@ ParquetPrefetchStrategy ParquetReader::RegisterRowGroupReads(ClientContext &cont
 		auto col_idx = MultiFileLocalIndex(i);
 		PrepareRowGroupBuffer(context, state, col_idx);
 		state.GetColumnReader(i).GatherColumnChunks(scanned_column_chunks);
+	}
+	if (scanned_column_chunks.empty() && group.num_rows > 0) {
+		// no column chunk is read: nothing else compares the row count with the contents of the row group
+		ValidateRowGroupRowCount(*this, group);
 	}
 	// the row group statistics could not rule the row group out - the page index may still rule out pages
 	PreparePageIndex(context, state);
@@ -3041,7 +3091,7 @@ idx_t ParquetReader::EvaluateFilters(ParquetReaderScanState &state, DataChunk &r
 	D_ASSERT(filter_count == scan_count);
 
 	state.sel.Initialize(nullptr);
-	D_ASSERT(!filters || state.scan_filters.size() == filters->FilterCount());
+	D_ASSERT(!filters || state.scan_filters.size() == filters->ColumnFilterCount());
 
 	bool is_first_filter = true;
 	if (deletion_filter) {

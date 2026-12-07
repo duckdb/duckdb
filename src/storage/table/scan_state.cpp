@@ -131,14 +131,14 @@ void ScanFilterInfo::Initialize(optional_ptr<ClientContext> context, TableScanIn
 	if (!filters) {
 		return;
 	}
-	D_ASSERT(filters->HasAnyFilters());
+	D_ASSERT(filters->HasFilters());
 	D_ASSERT(context);
-	if (filters->HasFilters()) {
+	if (filters->ColumnFilterCount() > 0) {
 		adaptive_filter = make_uniq<AdaptiveFilter>(*filters);
 		adaptive_filter->SetLogger(context->GetContext().GetLoggerPtr());
 	}
-	filter_list.reserve(filters->FilterCount());
-	for (auto &entry : *filters) {
+	filter_list.reserve(filters->ColumnFilterCount());
+	for (auto &entry : filters->ColumnFilters()) {
 		filter_list.emplace_back(*context, entry.GetIndex(), column_ids, entry.Filter());
 	}
 	column_has_filter.reserve(column_ids.size());
