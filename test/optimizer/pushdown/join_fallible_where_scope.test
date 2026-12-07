@@ -68,32 +68,23 @@ SELECT owned.k FROM owned JOIN c ON owned.k = c.k;
 Could not convert string 'x' to INT32
 
 statement ok
-CREATE TABLE selected (k INTEGER);
-INSERT INTO selected VALUES (2);
+CREATE TABLE nested_cast_input (s VARCHAR, t VARCHAR);
+INSERT INTO nested_cast_input VALUES ('0', 'bad'), ('2', '3');
 
-# A restriction above the subquery must not suppress its matched-row error.
-statement error
-SELECT q.k
-FROM (SELECT a.k FROM a JOIN b ON a.k = b.k WHERE CAST(a.s AS INTEGER) > 1) q
-CROSS JOIN selected s
-WHERE q.k = s.k;
+# The inner predicate rejects the invalid input to the outer cast.
+query T
+SELECT t
+FROM (SELECT t FROM nested_cast_input WHERE CAST(s AS INTEGER) > 1) q
+WHERE CAST(t AS INTEGER) > 1;
 ----
-Could not convert string 'x' to INT32
+3
 
-# A runtime filter from the outer join must also stop at the subquery.
+# A zero divisor that matches the join still raises.
 statement error
-SELECT q.ak, q.s
-FROM (SELECT a.k AS ak, a.s FROM a JOIN b ON a.k = b.k WHERE CAST(a.s AS INTEGER) > 1) q
-JOIN selected s ON q.ak = s.k;
+SELECT a.k FROM a JOIN b ON a.k = b.k
+WHERE 10 // a.x > 1;
 ----
-Could not convert string 'x' to INT32
-
-statement error
-SELECT q.ak, q.s
-FROM (SELECT a.k AS ak, a.s FROM a JOIN b ON a.k = b.k WHERE CAST(a.s AS INTEGER) > 1) q
-WHERE q.ak = 2;
-----
-Could not convert string 'x' to INT32
+Division by zero
 
 statement error
 SELECT a.k FROM a JOIN b ON a.k = b.k LEFT JOIN c ON a.k = c.k

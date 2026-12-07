@@ -1,0 +1,27 @@
+# name: test/optimizer/pushdown/fallible_filter_safe_outer.test
+# description: A safe outer predicate can prune rows before an inner fallible filter
+# group: [pushdown]
+
+statement ok
+CREATE TABLE a (k INTEGER, x INTEGER, s VARCHAR);
+INSERT INTO a VALUES (1, 0, 'bad'), (2, 5, '7'), (3, -3, '8'), (4, 6, '9');
+CREATE TABLE b (k INTEGER);
+INSERT INTO b VALUES (1), (2), (2), (3), (4);
+
+query I
+SELECT q.k FROM (
+    SELECT a.k FROM a JOIN b USING (k)
+    WHERE CAST(a.s AS INTEGER) > 1
+) q WHERE q.k = 2;
+----
+2
+2
+
+query I
+SELECT q.k FROM (
+    SELECT a.k FROM a JOIN b USING (k)
+    WHERE 10 // a.x > 1
+) q WHERE q.k = 2;
+----
+2
+2

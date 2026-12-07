@@ -5,6 +5,12 @@
   "inherit_skip_tests": "test/configs/stats_dependent_tests.json",
   "skip_tests": [
     {
+      "reason": "Checks optimizer pruning that can suppress errors from fallible filters.",
+      "paths": [
+        "test/optimizer/pushdown/fallible_filter_safe_outer.test"
+      ]
+    },
+    {
       "reason": "Checks scan filters and join plans produced by constant propagation.",
       "paths": [
         "test/optimizer/pushdown/pushdown_constant_row_plan.test"
