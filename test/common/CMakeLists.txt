@@ -17,9 +17,11 @@ add_library_unity(
   test_encode_truncated_utf8.cpp
   test_buffer_ptr.cpp
   test_column_data_compact.cpp
+  test_shared_child_vector.cpp
   test_file_buffer_handle_group.cpp
   test_file_system.cpp
   test_fsst.cpp
+  test_deflate.cpp
   test_gzip_file_system.cpp
   test_geometry_extent.cpp
   test_hashed_sort.cpp
@@ -49,6 +51,7 @@ add_library_unity(
   test_parse_memory_limit_slurm.cpp
   test_pipeline_broadcast_exchange.cpp
   test_recursive_cte_metrics.cpp
+  test_reservoir_sample.cpp
   test_scan_affinity.cpp
   test_scalar_executor.cpp
   test_shared_ptr.cpp
@@ -68,6 +71,7 @@ add_library_unity(
   test_aggregate_hll.cpp
   test_jemalloc_tcache.cpp
   test_radix_ht_sink.cpp
+  test_random_engine.cpp
   test_utf8_codepoint_oob.cpp
   test_temporary_memory_manager.cpp
   test_tuple_data_allocation.cpp
@@ -77,6 +81,7 @@ add_library_unity(
   test_variant_cast.cpp
   test_variant_size.cpp
   test_variant_writer.cpp
+  test_validity_mask_slice_in_place.cpp
   test_vector_buffer_validity.cpp
   test_wide_decimal_cast.cpp
   test_lazy_vector.cpp

@@ -34,6 +34,13 @@ enums:
           `file_row_number`, a BIGINT holding the position of the row within the file it was read from, counting
           from 0. A function that reads a single file produces it when it is wrapped in a multi-file function (see
           `[[multi_file_function_create]]`), which is where the name of the file comes from.
+      TABLE_VIRTUAL_COLUMN_EMPTY:
+        value: 1
+        description: |
+          A column that stands in for the columns of the table when a query reads none of them (e.g. `count(*)`),
+          as the scan still has to produce rows. Without it, the scan produces its first declared column instead.
+          Its vector in the output chunk carries only the number of rows: the scan sets the size of the chunk and
+          writes no values, so it need not read any of the data behind its columns.
 
   TABLE_OPERATOR_INPUT:
     description: |
@@ -332,12 +339,13 @@ functions:
     description: |
       Sets a property on the table function.
 
-      Only `FUNCTION_PROPERTY_STABILITY` is supported for table functions; any other key, a key that is not
-      valid for table functions, or a value that does not belong to `key` results in an error. A table function
-      defaults to `FUNCTION_PROPERTY_STABILITY_VOLATILE`. Declaring
+      Table functions support `FUNCTION_PROPERTY_STABILITY` and `FUNCTION_PROPERTY_TABLE_RETURN_TYPE`; any other
+      key, a key that is not valid for table functions, or a value that does not belong to `key` results in an
+      error. A table function defaults to `FUNCTION_PROPERTY_STABILITY_VOLATILE`. Declaring
       `FUNCTION_PROPERTY_STABILITY_CONSISTENT_WITHIN_QUERY` promises that repeated executions with the same bound
       data and input rows return equivalent rows within one query and have no observable side effects, which allows
-      the optimizer to share identical scans.
+      the optimizer to share identical scans. `FUNCTION_PROPERTY_TABLE_RETURN_TYPE_SET` makes an alias of a
+      single-column call name its column, as for PostgreSQL's set-returning functions such as `generate_series`.
     parameters:
       function:
         type: table_function
@@ -1434,13 +1442,14 @@ functions:
       `[[operator_destroy]]`; it may be handed to several functions. Calling this again replaces the operator.
 
       Registration rejects a function with an operator that also has a data source, or a callback that is part of
-      scanning: init global, init local, progress, metrics, filter pushdown, partition data, partitioning and claim
-      batch callbacks, projection pushdown and virtual columns. The operator itself carries the init and finalize
-      callbacks. For `TABLE_OPERATOR_INPUT_TABLE`, the signature must not declare positional parameters, since the
-      table is the only positional argument; registration adds it. It may declare named parameters, which are
-      constant arguments of the call as usual. Such a function cannot be overloaded, and its operator cannot have a
-      finalize callback when it is called with a table that is correlated with an outer query. For
-      `TABLE_OPERATOR_INPUT_ARGUMENTS`, the operator cannot have a finalize callback.
+      scanning: init global, init local, metrics, filter pushdown, partition data, partitioning and claim batch
+      callbacks, projection pushdown and virtual columns. The operator itself carries the init and finalize
+      callbacks. A progress callback is allowed: it receives the operator's global state. For
+      `TABLE_OPERATOR_INPUT_TABLE`, the signature must not declare positional parameters, since the table is the only
+      positional argument; registration adds it. It may declare named parameters, which are constant arguments of
+      the call as usual. Such a function cannot be overloaded, and its operator cannot have a finalize callback when
+      it is called with a table that is correlated with an outer query. For `TABLE_OPERATOR_INPUT_ARGUMENTS`, the
+      operator cannot have a finalize callback.
     parameters:
       function:
         type: table_function

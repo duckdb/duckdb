@@ -708,19 +708,6 @@ typedef struct {
 	DUCKDB_V2_ERROR(*duckdb_v2_cast_function_create)
 	(duckdb_v2_factory_handle factory, duckdb_v2_cast_function_handle *function, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_cast_function_destroy)(duckdb_v2_cast_function_handle *function);
-	DUCKDB_V2_ERROR(*duckdb_v2_cast_function_exec_get_input)
-	(duckdb_v2_cast_function_exec_info_handle info, duckdb_v2_vector_handle *vector, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_cast_function_exec_get_mode)
-	(duckdb_v2_cast_function_exec_info_handle info, DUCKDB_V2_CAST_MODE *mode, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_cast_function_exec_get_output)
-	(duckdb_v2_cast_function_exec_info_handle info, duckdb_v2_vector_handle *vector, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_cast_function_exec_get_row_count)
-	(duckdb_v2_cast_function_exec_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_cast_function_exec_get_user_data)
-	(duckdb_v2_cast_function_exec_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_cast_function_set_exec_callback)
-	(duckdb_v2_cast_function_handle function, duckdb_v2_cast_function_exec_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_cast_function_set_implicit_cast_cost)
 	(duckdb_v2_cast_function_handle function, int64_t cost, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_cast_function_set_source_type)
@@ -729,8 +716,6 @@ typedef struct {
 	DUCKDB_V2_ERROR(*duckdb_v2_cast_function_set_target_type)
 	(duckdb_v2_cast_function_handle function, duckdb_v2_logical_type_handle target_type,
 	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_cast_function_set_user_data)
-	(duckdb_v2_cast_function_handle function, duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_column_data_collection_clear)
 	(duckdb_v2_column_data_collection_handle collection, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_connection_register_cast_function)
@@ -1862,6 +1847,8 @@ typedef struct {
 	DUCKDB_V2_ERROR(*duckdb_v2_copy_from_set_data_source)
 	(duckdb_v2_copy_function_handle function, duckdb_v2_data_source_handle data_source,
 	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_context_interrupt_check)
+	(duckdb_v2_context_handle context, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_data_source_exec_add_task)
 	(duckdb_v2_data_source_exec_info_handle info, duckdb_v2_data_source_task_callback_fn task, duckdb_v2_opaque *data,
 	 duckdb_v2_error_info_handle *err);
@@ -1880,9 +1867,28 @@ typedef struct {
 	DUCKDB_V2_ERROR(*duckdb_v2_scalar_function_set_argument_monotonicity)
 	(duckdb_v2_scalar_function_handle function, idx_t index, DUCKDB_V2_FUNCTION_MONOTONICITY monotonicity,
 	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_scalar_function_stats_propagate_monotone_bounds)
+	(duckdb_v2_scalar_function_stats_info_handle info, bool *propagated, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_table_function_set_property)
 	(duckdb_v2_table_function_handle function, DUCKDB_V2_FUNCTION_PROPERTY_KEY key,
 	 DUCKDB_V2_FUNCTION_PROPERTY_VALUE value, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_cast_function_set_function)
+	(duckdb_v2_cast_function_handle function, duckdb_v2_scalar_function_handle scalar_function,
+	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_cast_function_set_try_function)
+	(duckdb_v2_cast_function_handle function, duckdb_v2_scalar_function_handle scalar_function,
+	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_cast_get_implicit_cast_cost)
+	(duckdb_v2_factory_handle factory, duckdb_v2_logical_type_handle source_type,
+	 duckdb_v2_logical_type_handle target_type, int64_t *cost, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_copy_to_set_file_size_callback)
+	(duckdb_v2_copy_function_handle function, duckdb_v2_copy_to_file_size_callback_fn callback,
+	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_copy_to_statistics_set_extra_info)
+	(duckdb_v2_copy_to_statistics_info_handle info, const char *name, idx_t name_length, idx_t value,
+	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_copy_to_statistics_set_footer_size)
+	(duckdb_v2_copy_to_statistics_info_handle info, idx_t footer_size_bytes, duckdb_v2_error_info_handle *err);
 #endif
 	// capigen:end appended
 } duckdb_ext_api_v2;
@@ -2727,24 +2733,6 @@ typedef struct {
 #define duckdb_v2_cast_function_destroy duckdb_ext_api.duckdb_v2_cast_function_destroy
 #endif
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
-#define duckdb_v2_cast_function_exec_get_input duckdb_ext_api.duckdb_v2_cast_function_exec_get_input
-#endif
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-#define duckdb_v2_cast_function_exec_get_mode duckdb_ext_api.duckdb_v2_cast_function_exec_get_mode
-#endif
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-#define duckdb_v2_cast_function_exec_get_output duckdb_ext_api.duckdb_v2_cast_function_exec_get_output
-#endif
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-#define duckdb_v2_cast_function_exec_get_row_count duckdb_ext_api.duckdb_v2_cast_function_exec_get_row_count
-#endif
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-#define duckdb_v2_cast_function_exec_get_user_data duckdb_ext_api.duckdb_v2_cast_function_exec_get_user_data
-#endif
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-#define duckdb_v2_cast_function_set_exec_callback duckdb_ext_api.duckdb_v2_cast_function_set_exec_callback
-#endif
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
 #define duckdb_v2_cast_function_set_implicit_cast_cost duckdb_ext_api.duckdb_v2_cast_function_set_implicit_cast_cost
 #endif
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
@@ -2752,9 +2740,6 @@ typedef struct {
 #endif
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 #define duckdb_v2_cast_function_set_target_type duckdb_ext_api.duckdb_v2_cast_function_set_target_type
-#endif
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-#define duckdb_v2_cast_function_set_user_data duckdb_ext_api.duckdb_v2_cast_function_set_user_data
 #endif
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 #define duckdb_v2_column_data_collection_clear duckdb_ext_api.duckdb_v2_column_data_collection_clear
@@ -4254,6 +4239,9 @@ typedef struct {
 #define duckdb_v2_copy_from_set_data_source duckdb_ext_api.duckdb_v2_copy_from_set_data_source
 #endif
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_context_interrupt_check duckdb_ext_api.duckdb_v2_context_interrupt_check
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
 #define duckdb_v2_data_source_exec_add_task duckdb_ext_api.duckdb_v2_data_source_exec_add_task
 #endif
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
@@ -4274,7 +4262,29 @@ typedef struct {
 	duckdb_ext_api.duckdb_v2_scalar_function_set_argument_monotonicity
 #endif
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_scalar_function_stats_propagate_monotone_bounds                                                      \
+	duckdb_ext_api.duckdb_v2_scalar_function_stats_propagate_monotone_bounds
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
 #define duckdb_v2_table_function_set_property duckdb_ext_api.duckdb_v2_table_function_set_property
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_cast_function_set_function duckdb_ext_api.duckdb_v2_cast_function_set_function
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_cast_function_set_try_function duckdb_ext_api.duckdb_v2_cast_function_set_try_function
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_cast_get_implicit_cast_cost duckdb_ext_api.duckdb_v2_cast_get_implicit_cast_cost
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_copy_to_set_file_size_callback duckdb_ext_api.duckdb_v2_copy_to_set_file_size_callback
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_copy_to_statistics_set_extra_info duckdb_ext_api.duckdb_v2_copy_to_statistics_set_extra_info
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_copy_to_statistics_set_footer_size duckdb_ext_api.duckdb_v2_copy_to_statistics_set_footer_size
 #endif
 // capigen:end appended
 #endif // DUCKDB_BUILD_STATIC_EXTENSION

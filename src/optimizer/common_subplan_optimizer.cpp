@@ -384,39 +384,18 @@ private:
 					auto entry = restore_original_table_filter_index.emplace(canonical_index, filter_index);
 					return entry.second || entry.first->second == filter_index;
 				};
-				for (auto &entry : get.table_filters) {
-					if (!register_filter_index(entry.GetIndex())) {
-						restore_original_table_filter_index.clear();
-						return false;
-					}
-				}
-				for (const auto &filter : get.table_filters.GetMultiColumnFilters()) {
-					const auto &expression_filter =
-					    ExpressionFilter::GetExpressionFilter(*filter, "CommonSubplanOptimizer::ConvertTableIndex");
-					for (const auto &column_index : expression_filter.column_indexes) {
-						if (!register_filter_index(column_index)) {
-							restore_original_table_filter_index.clear();
-							return false;
-						}
-					}
+				bool valid_filter_indexes = true;
+				get.table_filters.VisitColumns([&](ProjectionIndex column) {
+					valid_filter_indexes = valid_filter_indexes && register_filter_index(column);
+				});
+				if (!valid_filter_indexes) {
+					restore_original_table_filter_index.clear();
+					return false;
 				}
 				if (!restore_original_table_filter_index.empty()) {
-					TableFilterSet remapped_filters;
-					for (auto &entry : get.table_filters) {
-						const auto canonical_index =
-						    ProjectionIndex(column_ids[entry.GetIndex().GetIndex()].GetPrimaryIndex());
-						remapped_filters.PushFilter(canonical_index, entry.TakeFilter());
-					}
-					for (const auto &filter : get.table_filters.GetMultiColumnFilters()) {
-						auto remapped_filter =
-						    ExpressionFilter::GetExpressionFilter(*filter, "CommonSubplanOptimizer::ConvertTableIndex")
-						        .Copy();
-						for (auto &column_index : remapped_filter->column_indexes) {
-							column_index = ProjectionIndex(column_ids[column_index.GetIndex()].GetPrimaryIndex());
-						}
-						remapped_filters.PushMultiColumnFilter(std::move(remapped_filter));
-					}
-					get.table_filters = std::move(remapped_filters);
+					get.table_filters.RemapColumns([&](ProjectionIndex column) {
+						return ProjectionIndex(column_ids[column.GetIndex()].GetPrimaryIndex());
+					});
 				}
 
 				// Store mapping for base tables
@@ -441,21 +420,8 @@ private:
 				D_ASSERT(get.projection_ids.empty());
 				get.projection_ids = std::move(projection_ids);
 				if (!restore_original_table_filter_index.empty()) {
-					TableFilterSet remapped_filters;
-					for (auto &entry : get.table_filters) {
-						remapped_filters.PushFilter(restore_original_table_filter_index.at(entry.GetIndex()),
-						                            entry.TakeFilter());
-					}
-					for (const auto &filter : get.table_filters.GetMultiColumnFilters()) {
-						auto remapped_filter =
-						    ExpressionFilter::GetExpressionFilter(*filter, "CommonSubplanOptimizer::ConvertTableIndex")
-						        .Copy();
-						for (auto &column_index : remapped_filter->column_indexes) {
-							column_index = restore_original_table_filter_index.at(column_index);
-						}
-						remapped_filters.PushMultiColumnFilter(std::move(remapped_filter));
-					}
-					get.table_filters = std::move(remapped_filters);
+					get.table_filters.RemapColumns(
+					    [&](ProjectionIndex column) { return restore_original_table_filter_index.at(column); });
 				}
 				break;
 			}
@@ -521,7 +487,7 @@ private:
 		});
 		if (op.type == LogicalOperatorType::LOGICAL_GET) {
 			auto &get = op.Cast<LogicalGet>();
-			for (auto &entry : get.table_filters) {
+			for (auto &entry : get.table_filters.ColumnFilters()) {
 				auto &expression_filter =
 				    ExpressionFilter::GetExpressionFilter(entry.Filter(), "CommonSubplanOptimizer::ConvertExpressions");
 				ConvertExpression<TYPE>(expression_filter.expr, info_idx, can_materialize);
@@ -667,7 +633,14 @@ private:
 
 	static bool OperatorIsSupported(LogicalOperator &op) {
 		if (!op.SupportSerialization()) {
-			return false;
+			if (op.type != LogicalOperatorType::LOGICAL_GET) {
+				return false;
+			}
+			// signatures only compare scans within this query, they are never deserialized
+			auto &get = op.Cast<LogicalGet>();
+			if (!get.bind_data || !get.bind_data->IsIdentifiedByCall()) {
+				return false;
+			}
 		}
 		switch (op.type) {
 		case LogicalOperatorType::LOGICAL_PROJECTION:
@@ -1770,15 +1743,17 @@ private:
 			return create();
 		}
 		auto &get = op->Cast<LogicalGet>();
-		if (!get.children.empty() || get.table_filters.HasMultiColumnFilters() || get.dynamic_filters ||
-		    get.extra_info.sample_options || get.has_pushed_projection) {
+		if (!get.children.empty() || get.dynamic_filters || get.extra_info.sample_options ||
+		    get.has_pushed_projection) {
 			return create();
 		}
-		for (auto &entry : get.table_filters) {
-			auto &filter = ExpressionFilter::GetExpressionFilter(entry.Filter(), "CommonJoinFilters");
-			if (!CanShareSubplanExpression(*filter.expr) || ExpressionFilter::IsOptionalFilter(filter)) {
-				return create();
-			}
+		bool shareable = true;
+		get.table_filters.VisitFilters([&](const TableFilter &entry, array_ptr<const ProjectionIndex>) {
+			const auto &filter = ExpressionFilter::GetExpressionFilter(entry, "CommonJoinFilters");
+			shareable &= CanShareSubplanExpression(*filter.expr) && !ExpressionFilter::IsOptionalFilter(filter);
+		});
+		if (!shareable) {
+			return create();
 		}
 		auto filters = std::move(get.table_filters);
 		auto signature = create();
@@ -1803,12 +1778,10 @@ private:
 
 	static unique_ptr<Expression> ScanPredicate(LogicalGet &get) {
 		vector<unique_ptr<Expression>> expressions;
-		for (auto &entry : get.table_filters) {
-			const auto index = entry.GetIndex();
-			BoundColumnRefExpression column(get.GetColumnType(get.GetColumnIds()[index]),
-			                                ColumnBinding(get.table_index, index));
-			expressions.push_back(entry.Filter().ToExpression(column));
-		}
+		get.table_filters.VisitFilters([&](const TableFilter &entry, array_ptr<const ProjectionIndex> columns) {
+			const auto &filter = ExpressionFilter::GetExpressionFilter(entry, "CommonJoinFilters");
+			expressions.push_back(filter.ToExpression(get, columns));
+		});
 		if (expressions.empty()) {
 			return make_uniq<BoundConstantExpression>(Value::BOOLEAN(true));
 		}

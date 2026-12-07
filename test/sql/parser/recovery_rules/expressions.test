@@ -1,0 +1,749 @@
+# name: test/sql/parser/recovery_rules/expressions.test
+# description: Syntax errors that match the recovery rules of grammar/recovery/expressions.gram
+# group: [recovery_rules]
+
+# BetweenWithComma
+
+statement error
+SELECT a FROM t WHERE a BETWEEN 1, 5
+----
+the bounds of BETWEEN are joined by AND: BETWEEN lower AND upper
+
+statement error
+SELECT CASE WHEN a NOT BETWEEN b + 1, c THEN 1 END FROM t
+----
+the bounds of BETWEEN are joined by AND: BETWEEN lower AND upper
+
+# BETWEEN as an argument, followed by the next argument
+
+statement error
+SELECT f(a BETWEEN 1 AND 5, 2) FROM t
+----
+Table with name t does not exist
+
+# BetweenWithTo
+
+statement error
+SELECT a FROM t WHERE a BETWEEN 1 TO 5
+----
+the bounds of BETWEEN are not joined by TO, write AND
+
+statement error
+SELECT t.a FROM t JOIN u ON t.a BETWEEN u.a TO u.c + 1 WHERE true
+----
+the bounds of BETWEEN are not joined by TO, write AND
+
+statement error
+SELECT a FROM t WHERE a BETWEEN 1 AND 5
+----
+Table with name t does not exist
+
+# CastWithComma
+
+statement error
+SELECT CAST(a, INTEGER) FROM t
+----
+the type of a cast follows AS, write AS INTEGER
+
+statement error
+SELECT a FROM t WHERE CAST(c + 1, DECIMAL(10, 2)) > 1
+----
+the type of a cast follows AS, write AS DECIMAL(10, 2)
+
+# a function that takes two arguments
+
+statement error
+SELECT try_cast(a, b) FROM t
+----
+Table with name t does not exist
+
+statement error
+SELECT CAST(a AS INTEGER) FROM t
+----
+Table with name t does not exist
+
+# CastTypeInParentheses
+
+statement error
+SELECT CAST(a AS (INTEGER)) FROM t
+----
+the type is written without parentheses, write INTEGER
+
+statement error
+SELECT a FROM t WHERE TRY_CAST(b AS (DECIMAL(10, 2))) IS NULL
+----
+the type is written without parentheses, write DECIMAL(10, 2)
+
+statement error
+SELECT CAST(a AS INTEGER[]) FROM t
+----
+Table with name t does not exist
+
+# ExtractWithComma
+
+statement error
+SELECT EXTRACT(year, d) FROM t
+----
+EXTRACT takes FROM: EXTRACT(part FROM value); with commas, use date_part('part', value)
+
+statement error
+SELECT a FROM t GROUP BY EXTRACT(month, d), a
+----
+EXTRACT takes FROM: EXTRACT(part FROM value); with commas, use date_part('part', value)
+
+statement error
+SELECT EXTRACT(year FROM d) FROM t
+----
+Table with name t does not exist
+
+# PositionWithComma
+
+statement error
+SELECT POSITION('a', b) FROM t
+----
+POSITION takes IN: POSITION(substring IN string); with commas, use strpos(string, substring)
+
+statement error
+SELECT a FROM t WHERE POSITION(a || 'x', b) > 0
+----
+POSITION takes IN: POSITION(substring IN string); with commas, use strpos(string, substring)
+
+statement error
+SELECT POSITION('a' IN b) FROM t
+----
+Table with name t does not exist
+
+# SubstringFromTo
+
+statement error
+SELECT SUBSTRING(b FROM 1 TO 2) FROM t
+----
+SUBSTRING takes FOR and a length, not TO and an end position: SUBSTRING(string FROM start FOR length)
+
+statement error
+SELECT a FROM t WHERE SUBSTRING(b FROM a + 1 TO 5) = 'x'
+----
+SUBSTRING takes FOR and a length, not TO and an end position: SUBSTRING(string FROM start FOR length)
+
+statement error
+SELECT SUBSTRING(b FROM 1 FOR 2) FROM t
+----
+Table with name t does not exist
+
+# StructFieldWithEquals
+
+statement error
+SELECT {a = 1, b = 2}
+----
+in a struct literal a field is written name: value, e.g. {'name': value}
+
+statement error
+SELECT {'a' => 1}
+----
+in a struct literal a field is written name: value, e.g. {'name': value}
+
+statement error
+SELECT a FROM t WHERE s = {x = 1}
+----
+in a struct literal a field is written name: value, e.g. {'name': value}
+
+statement ok
+SELECT {'a': 1 = 1}
+
+# ListLiteralWithBraces
+
+statement error
+SELECT {1, 2, 3}
+----
+a list literal is written with square brackets: [1, 2, 3]; braces make a struct: {'name': value}
+
+statement error
+SELECT a FROM t WHERE l = {'x', 'y'}
+----
+a list literal is written with square brackets: [1, 2, 3]; braces make a struct: {'name': value}
+
+statement error
+SELECT a FROM t WHERE a IN {1}
+----
+a list literal is written with square brackets: [1, 2, 3]; braces make a struct: {'name': value}
+
+statement ok
+SELECT {'a': 1, 'b': 2}
+
+# ListLiteralWithArray
+
+statement error
+SELECT ARRAY(1, 2, 3)
+----
+a list literal is written with square brackets: [1, 2, 3]
+
+statement error
+SELECT a FROM t WHERE l = ARRAY('x')
+----
+a list literal is written with square brackets: [1, 2, 3]
+
+# ARRAY takes a query, and square brackets
+
+statement error
+SELECT ARRAY(SELECT a FROM t)
+----
+Table with name t does not exist
+
+statement ok
+SELECT ARRAY[1, 2, 3]
+
+# IsNone
+
+statement error
+SELECT a FROM t WHERE a IS NOT NONE
+----
+SQL has no NONE: a missing value is NULL, and a test for NULL is written IS NULL or IS NOT NULL
+
+statement error
+SELECT CASE WHEN a IS NIL THEN 1 END FROM t
+----
+SQL has no NIL: a missing value is NULL, and a test for NULL is written IS NULL or IS NOT NULL
+
+statement error
+SELECT a FROM t HAVING max(a) IS undefined
+----
+SQL has no undefined: a missing value is NULL, and a test for NULL is written IS NULL or IS NOT NULL
+
+# a column named none is a value like any other
+
+statement error
+SELECT none FROM t WHERE none = 1
+----
+Table with name t does not exist
+
+# IsNotIn
+
+statement error
+SELECT a FROM t WHERE a IS NOT IN (1, 2)
+----
+IS is not used with IN, write NOT IN
+
+statement error
+SELECT t.a FROM t JOIN u ON t.a IS NOT IN (SELECT a FROM u)
+----
+IS is not used with IN, write NOT IN
+
+statement error
+SELECT a FROM t WHERE a NOT IN (1, 2)
+----
+Table with name t does not exist
+
+# NotBeforeIs
+
+statement error
+SELECT a FROM t WHERE a NOT IS NULL
+----
+NOT comes after IS, write IS NOT
+
+statement error
+SELECT CASE WHEN a + 1 NOT IS NULL THEN 1 END FROM t
+----
+NOT comes after IS, write IS NOT
+
+statement error
+SELECT a FROM t WHERE NOT a IS NULL
+----
+Table with name t does not exist
+
+# NotBeforeComparison
+
+statement error
+SELECT a FROM t WHERE a NOT = 1
+----
+NOT cannot stand before =: use NOT (a = b), or use the opposite comparison
+
+statement error
+SELECT a FROM t JOIN u ON t.a NOT < u.a
+----
+NOT cannot stand before <: use NOT (a < b), or use the opposite comparison
+
+statement error
+SELECT a FROM t WHERE NOT a = 1
+----
+Table with name t does not exist
+
+# LikeBeforeNot
+
+statement error
+SELECT a FROM t WHERE name LIKE NOT 'x'
+----
+NOT comes before LIKE, write NOT LIKE
+
+statement error
+SELECT CASE WHEN name ILIKE NOT '%x%' THEN 1 END FROM t
+----
+NOT comes before ILIKE, write NOT ILIKE
+
+# NOT in front of an expression that is the pattern
+
+statement error
+SELECT a FROM t WHERE b LIKE NOT c
+----
+<REGEX>:(?s).*syntax error at or near "c"\nExpected one of: "\(", "EXISTS"\n\nLINE \d+:.*
+
+statement error
+SELECT a FROM t WHERE b NOT LIKE 'x'
+----
+Table with name t does not exist
+
+# InWithoutParentheses
+
+statement error
+SELECT a FROM t WHERE a IN 1, 2
+----
+the values of IN go in parentheses: IN (value, ...)
+
+statement error
+SELECT a FROM t GROUP BY a HAVING max(b) NOT IN 'x', 'y'
+----
+the values of IN go in parentheses: IN (value, ...)
+
+statement error
+SELECT a FROM t WHERE b = 1 AND c BETWEEN 1 AND 2 OR a IN 1, 2
+----
+the values of IN go in parentheses: IN (value, ...)
+
+# in a select list the comma separates two expressions
+
+statement error
+SELECT a IN 1, 2 FROM t
+----
+Table with name t does not exist
+
+# DistinctBeforeParentheses
+
+statement error
+SELECT count DISTINCT (a) FROM t
+----
+DISTINCT goes inside the parentheses of the aggregate: count(DISTINCT x)
+
+statement error
+SELECT a FROM t HAVING sum DISTINCT (b) > 1
+----
+DISTINCT goes inside the parentheses of the aggregate: count(DISTINCT x)
+
+statement error
+SELECT DISTINCT (a) FROM t
+----
+Table with name t does not exist
+
+statement error
+SELECT count(DISTINCT a) FROM t
+----
+Table with name t does not exist
+
+# DistinctAfterArgument
+
+statement error
+SELECT count(a DISTINCT) FROM t
+----
+DISTINCT comes before the argument, write (DISTINCT a)
+
+statement error
+SELECT a FROM t GROUP BY a HAVING sum(c + 1 DISTINCT) > 1
+----
+DISTINCT comes before the argument, write (DISTINCT c + 1)
+
+# two arguments: the rule has no replacement for them and leaves them alone
+
+statement error
+SELECT string_agg(a, b DISTINCT) FROM t
+----
+<REGEX>:(?s).*syntax error at or near "DISTINCT"\n\nLINE \d+:.*
+
+statement error
+SELECT count(DISTINCT a) FROM t
+----
+Table with name t does not exist
+
+# LambdaWithoutColon
+
+statement error
+SELECT list_transform(l, lambda x x + 1) FROM t
+----
+a colon is missing behind the parameters of the lambda: lambda x: expression
+
+statement error
+SELECT a FROM t WHERE list_filter(l, lambda x x > 1) = []
+----
+a colon is missing behind the parameters of the lambda: lambda x: expression
+
+statement error
+SELECT list_transform(l, lambda x: x + 1) FROM t
+----
+Table with name t does not exist
+
+# ListComprehensionWhere
+
+statement error
+SELECT [x + 1 FOR x IN l WHERE x > 1] FROM t
+----
+a list comprehension filters with IF, not WHERE: [expression FOR x IN list IF condition]
+
+statement error
+SELECT a FROM t WHERE len([x FOR x IN [1, 2] WHERE x > 1]) > 0
+----
+a list comprehension filters with IF, not WHERE: [expression FOR x IN list IF condition]
+
+statement error
+SELECT [x + 1 FOR x IN l IF x > 1] FROM t
+----
+Table with name t does not exist
+
+# ReplaceWithoutAs
+
+statement error
+SELECT * REPLACE (a + 1) FROM t
+----
+REPLACE needs the column that each expression replaces: * REPLACE (expression AS column)
+
+statement error
+SELECT t.* REPLACE (a + 1), b FROM t
+----
+REPLACE needs the column that each expression replaces: * REPLACE (expression AS column)
+
+statement error
+SELECT * REPLACE (a + 1 AS a) FROM t
+----
+Table with name t does not exist
+
+statement error
+SELECT replace(a) FROM t
+----
+Table with name t does not exist
+
+# AliasMissingAfterAs
+
+statement error
+SELECT a AS FROM t
+----
+the alias after AS is missing
+
+statement error
+SELECT x FROM (SELECT DISTINCT a, b + 1 AS FROM t) AS q
+----
+the alias after AS is missing
+
+# CREATE TABLE ... AS and a FROM-first query
+
+statement error
+CREATE TABLE nothere.x AS FROM t
+----
+Schema with name nothere does not exist
+
+statement error
+SELECT a AS b FROM t
+----
+Table with name t does not exist
+
+# AssignmentOperator
+
+statement error
+SELECT @x := 1
+----
+:= names an argument of a function call, f(name := value), and neither compares nor assigns in an expression: to compare use =, and to set a variable use SET VARIABLE name = value
+
+statement error
+SELECT a FROM t WHERE a := 1
+----
+:= names an argument of a function call, f(name := value), and neither compares nor assigns in an expression: to compare use =, and to set a variable use SET VARIABLE name = value
+
+statement error
+UPDATE t SET a := 1
+----
+:= names an argument of a function call, f(name := value), and neither compares nor assigns in an expression: to compare use =, and to set a variable use SET VARIABLE name = value
+
+# a named argument
+
+statement error
+SELECT nosuchfunction(a := 1)
+----
+Scalar Function with name nosuchfunction does not exist
+
+# NamedBindParameter
+
+statement error
+SELECT a FROM t WHERE a = :x
+----
+named parameters are written with $, write $x
+
+statement error
+SELECT a FROM t WHERE a = :val
+----
+named parameters are written with $, write $val
+
+statement error
+INSERT INTO t (a) SELECT a FROM u WHERE a BETWEEN 1 AND :upper
+----
+named parameters are written with $, write $upper
+
+statement error
+SELECT a FROM t LIMIT :n
+----
+named parameters are written with $, write $n
+
+# a slice and the colon of a struct field
+
+statement error
+SELECT l[1:n] FROM t
+----
+Table with name t does not exist
+
+statement error
+SELECT {'a': b} FROM t
+----
+Table with name t does not exist
+
+# UnsignedModifier
+
+statement error
+CREATE TABLE x (a INT UNSIGNED)
+----
+UNSIGNED is not a type modifier: use an unsigned type, UTINYINT, USMALLINT, UINTEGER or UBIGINT
+
+statement error
+CREATE TABLE IF NOT EXISTS main.x (a INT, b BIGINT UNSIGNED NOT NULL)
+----
+UNSIGNED is not a type modifier: use an unsigned type, UTINYINT, USMALLINT, UINTEGER or UBIGINT
+
+statement error
+SELECT CAST(a AS BIGINT UNSIGNED) FROM t
+----
+UNSIGNED is not a type modifier: use an unsigned type, UTINYINT, USMALLINT, UINTEGER or UBIGINT
+
+# an unsigned type, and unsigned as an alias
+
+statement error
+CREATE TABLE nothere.x (a UINTEGER)
+----
+Schema with name nothere does not exist
+
+statement error
+SELECT a::INT unsigned FROM t
+----
+Table with name t does not exist
+
+# AngleBracketList
+
+statement error
+CREATE TABLE x (a ARRAY<INT64>)
+----
+element types are not written in angle brackets: a list type is written type[], e.g. INTEGER[]
+
+statement error
+SELECT CAST(l AS ARRAY<STRING>) FROM t
+----
+element types are not written in angle brackets: a list type is written type[], e.g. INTEGER[]
+
+statement error
+CREATE TABLE x (a array<int>)
+----
+element types are not written in angle brackets: a list type is written type[], e.g. INTEGER[]
+
+# a comparison with a column named list
+
+statement error
+SELECT list < 5 FROM t
+----
+Table with name t does not exist
+
+statement error
+CREATE TABLE nothere.x (a INTEGER[])
+----
+Schema with name nothere does not exist
+
+# AngleBracketStruct
+
+statement error
+CREATE TABLE x (a STRUCT<b INT64, c STRING>)
+----
+a struct type is written with parentheses: STRUCT(name type, ...)
+
+statement error
+CREATE TABLE x (a struct<b:int>)
+----
+a struct type is written with parentheses: STRUCT(name type, ...)
+
+statement error
+SELECT CAST(s AS STRUCT<b INT>) FROM t
+----
+a struct type is written with parentheses: STRUCT(name type, ...)
+
+statement error
+CREATE TABLE nothere.x (a STRUCT(b INT, c VARCHAR))
+----
+Schema with name nothere does not exist
+
+# AngleBracketMap
+
+statement error
+CREATE TABLE x (a map<string,int>)
+----
+a map type is written with parentheses: MAP(key_type, value_type)
+
+statement error
+SELECT CAST(m AS MAP<VARCHAR, INT>) FROM t
+----
+a map type is written with parentheses: MAP(key_type, value_type)
+
+statement error
+CREATE TABLE nothere.x (a MAP(VARCHAR, INT))
+----
+Schema with name nothere does not exist
+
+# ParenthesizedArrayType
+
+statement error
+CREATE TABLE x (a array(integer))
+----
+a list type is written type[], e.g. INTEGER[]
+
+statement error
+CREATE TABLE main.x (a INT, b ARRAY(DECIMAL(10, 2)) NOT NULL)
+----
+a list type is written type[], e.g. INTEGER[]
+
+# ARRAY with a query is an expression
+
+statement error
+SELECT ARRAY(SELECT a FROM t)
+----
+Table with name t does not exist
+
+# StarAfterFunctionCall
+
+statement error
+SELECT max(d).* FROM t
+----
+only a table or a struct column takes .*: to expand a struct that an expression returns into columns, use unnest(expression)
+
+statement error
+SELECT a, (SELECT s FROM u).* FROM t
+----
+only a table or a struct column takes .*: to expand a struct that an expression returns into columns, use unnest(expression)
+
+statement error
+SELECT d.* FROM t AS d
+----
+Table with name t does not exist
+
+statement error
+SELECT unnest(max(d)) FROM t
+----
+Table with name t does not exist
+
+# IsNullNot
+
+statement error
+SELECT a FROM t WHERE a IS NULL NOT
+----
+in a test for NULL the negation comes before NULL, write NOT NULL
+
+statement error
+SELECT a FROM t WHERE a IS NULL NOT AND b = 1
+----
+in a test for NULL the negation comes before NULL, write NOT NULL
+
+statement error
+SELECT CASE WHEN a IS NULL NOT THEN 1 END FROM t
+----
+in a test for NULL the negation comes before NULL, write NOT NULL
+
+# NOT belongs to what follows
+
+statement error
+SELECT a FROM t WHERE a IS NULL AND NOT b
+----
+Table with name t does not exist
+
+# IsNotNullWithOperator
+
+statement error
+SELECT a FROM t WHERE a IS ! NULL
+----
+IS takes no operator: in a test for NULL the negation is a word, write NOT
+
+statement error
+SELECT a FROM t WHERE a IS <> NULL
+----
+IS takes no operator: in a test for NULL the negation is a word, write NOT
+
+statement error
+SELECT CASE WHEN a IS != NULL THEN 1 END FROM t
+----
+IS takes no operator: in a test for NULL the negation is a word, write NOT
+
+statement error
+SELECT a FROM t WHERE a IS NOT NULL
+----
+Table with name t does not exist
+
+# IsNullWithEquals
+
+statement error
+SELECT a FROM t WHERE a IS = NULL
+----
+IS takes no operator in a test for NULL, remove =
+
+statement error
+SELECT t.a FROM t JOIN u ON t.a IS = NULL AND u.c > 1
+----
+IS takes no operator in a test for NULL, remove =
+
+statement error
+SELECT a FROM t WHERE (a IS NULL) = NULL
+----
+Table with name t does not exist
+
+# ValueThenNull
+
+statement error
+SELECT a FROM t WHERE a NULL
+----
+a value followed by NULL is not a condition: a test for NULL is written IS NULL or IS NOT NULL
+
+statement error
+SELECT CASE WHEN a NULL THEN 1 ELSE 2 END FROM t
+----
+a value followed by NULL is not a condition: a test for NULL is written IS NULL or IS NOT NULL
+
+statement error
+SELECT a FROM t WHERE a = 1 AND t.b NULL ORDER BY a
+----
+a value followed by NULL is not a condition: a test for NULL is written IS NULL or IS NOT NULL
+
+# NULL as a value
+
+statement error
+SELECT a FROM t WHERE a = NULL OR a IS NULL
+----
+Table with name t does not exist
+
+# SortDescending
+
+statement error
+SELECT a FROM t ORDER BY a DSC
+----
+DSC is not a sort direction, write DESC
+
+statement error
+SELECT a, row_number() OVER (ORDER BY b DSC) FROM t
+----
+DSC is not a sort direction, write DESC
+
+statement error
+SELECT a FROM t ORDER BY a, c + 1 DSC LIMIT 5
+----
+DSC is not a sort direction, write DESC
+
+# a column named dsc
+
+statement error
+SELECT a FROM t ORDER BY dsc
+----
+Table with name t does not exist

@@ -1,5 +1,7 @@
 #include "duckdb/optimizer/join_filter_pushdown_optimizer.hpp"
+#include "duckdb/optimizer/cte_filter_helpers.hpp"
 
+#include "duckdb/common/unordered_set.hpp"
 #include "duckdb/execution/operator/join/physical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
@@ -8,82 +10,88 @@
 
 namespace duckdb {
 
-static bool ContainsRecursiveCTE(const LogicalOperator &op) {
-	if (op.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE) {
-		return true;
-	}
-	for (auto &child : op.children) {
-		if (ContainsRecursiveCTE(*child)) {
-			return true;
-		}
-	}
-	return false;
-}
-
 void JoinFilterPushdownOptimizer::Optimize(LogicalOperator &op) {
-	if (!ContainsRecursiveCTE(op)) {
-		CollectCTEFilters(op);
+	// A DML CTE can invalidate the scan statistics before the scan runs.
+	use_scan_statistics = !op.CTEContainsDML();
+	if (!CTEFilterInfo::ContainsRecursiveCTE(op)) {
+		GenerateCTEFilters(op);
 	}
 	VisitOperator(op);
 }
 
-void JoinFilterPushdownOptimizer::CollectCTEFilters(LogicalOperator &op) {
-	if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
-		CollectCTEFilters(*op.children[1]);
-		GenerateCTEFilters(op.Cast<LogicalMaterializedCTE>());
-		CollectCTEFilters(*op.children[0]);
-		return;
-	}
-	for (auto &child : op.children) {
-		CollectCTEFilters(*child);
-	}
-}
+//! This phase only registers runtime filters; operator structure and consumer identities stay fixed.
+class JoinFilterPushdownOptimizer::CTEFilterCollector {
+	struct Contribution {
+		LogicalComparisonJoin &join;
+		idx_t consumer_idx;
+		JoinFilterPushdownColumn column;
+	};
 
-static void CollectCTEConsumers(LogicalOperator &op, TableIndex cte_index, vector<reference<LogicalCTERef>> &references,
-                                vector<reference<LogicalComparisonJoin>> &joins) {
-	if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
-		auto &ref = op.Cast<LogicalCTERef>();
-		if (ref.cte_index == cte_index) {
-			references.push_back(ref);
+	struct Producer {
+		explicit Producer(unique_ptr<CTEFilterInfo> info_p) : info(std::move(info_p)) {
 		}
-	} else if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
-		joins.push_back(op.Cast<LogicalComparisonJoin>());
-	}
-	for (auto &child : op.children) {
-		CollectCTEConsumers(*child, cte_index, references, joins);
-	}
-}
 
-struct CTEFilterContribution {
-	LogicalComparisonJoin &join;
-	idx_t consumer_idx;
-	JoinFilterPushdownColumn column;
-};
+		unique_ptr<CTEFilterInfo> info;
+		reference_map_t<LogicalGet, map<ProjectionIndex, vector<Contribution>>> contributions;
+	};
 
-void JoinFilterPushdownOptimizer::GenerateCTEFilters(LogicalMaterializedCTE &cte) {
-	vector<reference<LogicalCTERef>> references;
-	vector<reference<LogicalComparisonJoin>> joins;
-	CollectCTEConsumers(*cte.children[1], cte.table_index, references, joins);
-	if (references.size() < 2 || joins.empty()) {
-		return;
+public:
+	explicit CTEFilterCollector(JoinFilterPushdownOptimizer &pushdown) : pushdown(pushdown) {
 	}
-	cte.children[0]->ResolveOperatorTypes();
-	auto bindings = cte.children[0]->GetColumnBindings();
-	unordered_map<TableIndex, idx_t> consumer_indexes;
-	for (auto &ref : references) {
-		auto &consumer = ref.get();
-		if (consumer.is_recurring || consumer.correlated_columns != 0 ||
-		    consumer.chunk_types != cte.children[0]->types ||
-		    !consumer_indexes.emplace(consumer.table_index, consumer_indexes.size()).second) {
+
+	void Generate(LogicalOperator &op) {
+		auto ctes = CTEFilterInfo::Collect(op);
+		bool has_shared_cte = false;
+		for (auto &entry : ctes) {
+			has_shared_cte |= entry.second->consumers.size() >= 2;
+		}
+		if (!has_shared_cte) {
 			return;
 		}
+		op.ResolveOperatorTypes();
+		for (auto &entry : ctes) {
+			auto &info = *entry.second;
+			bool eligible = info.consumers.size() >= 2;
+			for (auto &consumer : info.consumers) {
+				eligible &= !consumer.ref.is_recurring && consumer.ref.correlated_columns == 0;
+			}
+			if (eligible && info.ValidateProducerBindings()) {
+				producers.emplace(entry.first, make_uniq<Producer>(std::move(entry.second)));
+			}
+		}
+		if (!producers.empty()) {
+			CollectJoins(op);
+			Finalize(op);
+		}
 	}
 
-	reference_map_t<LogicalGet, map<ProjectionIndex, vector<CTEFilterContribution>>> contributions;
-	for (auto &join_ref : joins) {
-		auto &join = join_ref.get();
+private:
+	JoinFilterPushdownOptimizer &pushdown;
+	unordered_map<TableIndex, unique_ptr<Producer>> producers;
+	unordered_set<TableIndex> active_consumers;
+
+	void CollectJoins(LogicalOperator &op) {
+		if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
+			auto &cte = op.Cast<LogicalMaterializedCTE>();
+			CollectJoins(*cte.children[0]);
+			if (producers.count(cte.table_index)) {
+				active_consumers.insert(cte.table_index);
+			}
+			CollectJoins(*cte.children[1]);
+			active_consumers.erase(cte.table_index);
+			return;
+		}
+		if (!active_consumers.empty() && op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+			CollectJoin(op.Cast<LogicalComparisonJoin>());
+		}
+		for (auto &child : op.children) {
+			CollectJoins(*child);
+		}
+	}
+
+	void CollectJoin(LogicalComparisonJoin &join) {
 		if (!CanGenerateJoinFilters(join)) {
-			continue;
+			return;
 		}
 		PhysicalComparisonJoin::ReorderConditions(join.conditions);
 		vector<JoinFilterPushdownColumn> columns;
@@ -97,52 +105,90 @@ void JoinFilterPushdownOptimizer::GenerateCTEFilters(LogicalMaterializedCTE &cte
 			column.join_filter_idx = i;
 			columns.push_back(std::move(column));
 		}
+		if (columns.empty()) {
+			return;
+		}
 		reference_map_t<LogicalCTERef, vector<JoinFilterPushdownColumn>> targets;
 		GetCTEFilterTargets(*join.children[0], columns, targets);
 		for (auto &target : targets) {
 			auto &ref = target.first.get();
-			auto consumer = consumer_indexes.find(ref.table_index);
-			if (ref.cte_index != cte.table_index || consumer == consumer_indexes.end()) {
+			auto entry = producers.find(ref.cte_index);
+			// The contributing join must lie inside this CTE's consumer subtree.
+			if (entry == producers.end() || !active_consumers.count(ref.cte_index)) {
 				continue;
 			}
-			for (auto &column : target.second) {
-				column.probe_column_index = bindings.at(column.probe_column_index.column_index.GetIndex());
-				vector<JoinFilterPushdownColumn> producer_columns;
-				producer_columns.push_back(std::move(column));
-				vector<PushdownFilterTarget> scans;
-				GetPushdownFilterTargets(*cte.children[0], producer_columns, scans);
-				for (auto &scan : scans) {
-					for (auto &scan_column : scan.columns) {
-						auto index = scan_column.probe_column_index.column_index;
-						contributions[scan.get][index].push_back({join, consumer->second, std::move(scan_column)});
-					}
+			auto &producer = *entry->second;
+			auto consumer = producer.info->consumer_indexes.find(ref.table_index);
+			if (consumer != producer.info->consumer_indexes.end()) {
+				CollectTargets(join, producer, consumer->second, target.second);
+			}
+		}
+	}
+
+	void CollectTargets(LogicalComparisonJoin &join, Producer &producer, idx_t consumer_idx,
+	                    vector<JoinFilterPushdownColumn> &columns) {
+		for (auto &column : columns) {
+			column.probe_column_index =
+			    producer.info->producer_bindings.at(column.probe_column_index.column_index.GetIndex());
+			vector<JoinFilterPushdownColumn> producer_columns;
+			producer_columns.push_back(std::move(column));
+			vector<PushdownFilterTarget> scans;
+			GetPushdownFilterTargets(*producer.info->cte.children[0], producer_columns, scans);
+			for (auto &scan : scans) {
+				for (auto &scan_column : scan.columns) {
+					auto index = scan_column.probe_column_index.column_index;
+					producer.contributions[scan.get][index].push_back({join, consumer_idx, std::move(scan_column)});
 				}
 			}
 		}
 	}
-	for (auto &scan : contributions) {
-		auto &get = scan.first.get();
-		for (auto &entry : scan.second) {
-			vector<bool> covered(references.size(), false);
-			for (auto &contribution : entry.second) {
-				covered[contribution.consumer_idx] = true;
+
+	void Finalize(LogicalOperator &op) {
+		if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
+			auto &cte = op.Cast<LogicalMaterializedCTE>();
+			Finalize(*cte.children[1]);
+			auto entry = producers.find(cte.table_index);
+			if (entry != producers.end()) {
+				FinalizeProducer(*entry->second);
 			}
-			if (std::find(covered.begin(), covered.end(), false) != covered.end()) {
-				continue;
-			}
-			if (!get.dynamic_filters) {
-				get.dynamic_filters = make_shared_ptr<DynamicTableFilterSet>();
-			}
-			auto alternatives = get.dynamic_filters->AddDisjunction(entry.first, references.size());
-			for (auto &contribution : entry.second) {
-				JoinFilterPushdownFilter filter;
-				filter.dynamic_filters = alternatives[contribution.consumer_idx];
-				filter.columns.push_back(std::move(contribution.column));
-				filter.estimated_scan_cardinality = get.has_estimated_cardinality ? get.estimated_cardinality : 0;
-				cte_filters[contribution.join].push_back(std::move(filter));
+			Finalize(*cte.children[0]);
+			return;
+		}
+		for (auto &child : op.children) {
+			Finalize(*child);
+		}
+	}
+
+	void FinalizeProducer(Producer &producer) {
+		for (auto &scan : producer.contributions) {
+			auto &get = scan.first.get();
+			for (auto &entry : scan.second) {
+				vector<bool> covered(producer.info->consumers.size(), false);
+				for (auto &contribution : entry.second) {
+					covered[contribution.consumer_idx] = true;
+				}
+				if (std::find(covered.begin(), covered.end(), false) != covered.end()) {
+					continue;
+				}
+				if (!get.dynamic_filters) {
+					get.dynamic_filters = make_shared_ptr<DynamicTableFilterSet>();
+				}
+				auto alternatives = get.dynamic_filters->AddDisjunction(entry.first, producer.info->consumers.size());
+				for (auto &contribution : entry.second) {
+					JoinFilterPushdownFilter filter;
+					filter.dynamic_filters = alternatives[contribution.consumer_idx];
+					filter.columns.push_back(std::move(contribution.column));
+					filter.estimated_scan_cardinality = get.has_estimated_cardinality ? get.estimated_cardinality : 0;
+					pushdown.cte_filters[contribution.join].push_back(std::move(filter));
+				}
 			}
 		}
 	}
+};
+
+void JoinFilterPushdownOptimizer::GenerateCTEFilters(LogicalOperator &op) {
+	CTEFilterCollector collector(*this);
+	collector.Generate(op);
 }
 
 } // namespace duckdb

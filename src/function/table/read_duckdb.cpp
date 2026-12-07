@@ -394,7 +394,7 @@ void DuckDBReader::InitializeConvertedColumns(ClientContext &context, DuckDBRead
 	if (lstate.converted_columns.empty() || !filters) {
 		return;
 	}
-	for (auto &entry : *filters) {
+	for (auto &entry : filters->ColumnFilters()) {
 		if (expression_map.find(entry.GetIndex()) != expression_map.end()) {
 			lstate.converted_filters.emplace_back(entry.GetIndex().GetIndex(),
 			                                      TableFilterState::Initialize(context, entry.Filter()));
