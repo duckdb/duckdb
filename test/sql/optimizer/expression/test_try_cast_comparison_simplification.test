@@ -1,0 +1,53 @@
+# name: test/sql/optimizer/expression/test_try_cast_comparison_simplification.test
+# description: A TRY_CAST that can fail must not be moved to the constant side of a comparison
+# group: [expression]
+
+statement ok
+CREATE TABLE t(d DATE);
+
+statement ok
+INSERT INTO t VALUES (DATE '294247-01-11'), (DATE '2024-01-01'), (NULL);
+
+query I
+SELECT count(*) FROM t WHERE TRY_CAST(d AS TIMESTAMP) <> TIMESTAMP '1970-01-01 12:00:00';
+----
+1
+
+query I
+SELECT count(*) FROM t WHERE NOT (TRY_CAST(d AS TIMESTAMP) = TIMESTAMP '1970-01-01 12:00:00');
+----
+1
+
+query I
+SELECT count(*) FROM t WHERE TRY_CAST(d AS TIMESTAMP) <> TIMESTAMP '1970-01-01 00:00:00';
+----
+1
+
+query I
+SELECT count(*) FROM t WHERE TRY_CAST(d AS TIMESTAMP) > TIMESTAMP '1970-01-01 12:00:00';
+----
+1
+
+query TT
+SELECT d::VARCHAR, TRY_CAST(d AS TIMESTAMP) = TIMESTAMP '1970-01-01 12:00:00' FROM t ORDER BY d NULLS LAST;
+----
+2024-01-01	false
+294247-01-11	NULL
+NULL	NULL
+
+# a TRY_CAST that cannot fail is still simplified
+statement ok
+CREATE TABLE i(x INTEGER);
+
+statement ok
+INSERT INTO i VALUES (1), (2), (NULL);
+
+query I
+SELECT count(*) FROM i WHERE TRY_CAST(x AS BIGINT) > 1;
+----
+1
+
+query II
+EXPLAIN SELECT * FROM i WHERE TRY_CAST(x AS BIGINT) > 1;
+----
+physical_plan	<!REGEX>:.*TRY_CAST.*
