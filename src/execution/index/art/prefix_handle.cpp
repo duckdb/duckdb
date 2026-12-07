@@ -78,22 +78,7 @@ void PrefixHandle::Append(ART &art, PrefixHandle prefix, NodePtr other_ptr) {
 	prefix.Child(art) = other_ptr;
 }
 
-PrefixHandle PrefixHandle::GetTail(ART &art, const NodePtr node_ptr) {
-	D_ASSERT(node_ptr.GetType() == PREFIX);
-
-	NodePtr current_ptr = node_ptr;
-	while (true) {
-		// The handle is released at the end of each iteration, before pinning the next link.
-		PrefixHandle prefix(NodeHandle(art, current_ptr));
-		NodePtr child_ptr = prefix.Child(art);
-		if (child_ptr.GetType() != PREFIX) {
-			return prefix;
-		}
-		current_ptr = child_ptr;
-	}
-}
-
-void PrefixHandle::Concat(ART &art, NodePtr &parent_ptr, NodePtr &node4_ptr, const NodePtr child_ptr,
+void PrefixHandle::Concat(ART &art, NodePtr &parent_ptr, NodePtrHandle node4_ptr_handle, const NodePtr child_ptr,
                           const uint8_t byte, const GateStatus node4_status, const GateStatus status) {
 	D_ASSERT(!parent_ptr.IsAnyLeaf());
 	D_ASSERT(child_ptr.HasMetadata());
@@ -109,6 +94,8 @@ void PrefixHandle::Concat(ART &art, NodePtr &parent_ptr, NodePtr &node4_ptr, con
 		if (!node4_was_gate && parent_ptr.GetType() == PREFIX) {
 			// (PREFIX (gate) -> Node4 -> INLINED_LEAF) ==> (INLINED_LEAF)
 			// (INNER_NODE -> PREFIX -> Node4 -> INLINED_LEAF) ==> (INNER_NODE -> INLINED_LEAF)
+			// The freed chain stores the Node4's NodePtr, so release its pin first.
+			node4_ptr_handle.Release();
 			while (parent_ptr.GetType() == PREFIX) {
 				NodePtr next_ptr;
 				{
@@ -124,7 +111,7 @@ void PrefixHandle::Concat(ART &art, NodePtr &parent_ptr, NodePtr &node4_ptr, con
 		}
 		// (INNER_NODE -> Node4 -> INLINED_LEAF) ==> (INNER_NODE -> INLINED_LEAF)
 		// (parent -> Node4 (gate) -> INLINED_LEAF) ==> (parent -> INLINED_LEAF)
-		node4_ptr = child_ptr;
+		node4_ptr_handle.Get() = child_ptr;
 		return;
 	}
 
@@ -136,7 +123,9 @@ void PrefixHandle::Concat(ART &art, NodePtr &parent_ptr, NodePtr &node4_ptr, con
 		// (PREFIX[a] -> Node4 -> PREFIX[c] -> X) ==> (PREFIX[a, byte, c] -> X)
 		// (PREFIX[full] -> Node4 -> X) ==> (PREFIX[full] -> PREFIX[byte] -> X)
 		// (PREFIX[full] -> Node4 -> PREFIX[c] -> X) ==> (PREFIX[full] -> PREFIX[byte, c] -> X)
-		Append(art, AppendByte(art, GetTail(art, parent_ptr), byte), child_ptr);
+		// The Node4's NodePtr is stored in the tail of the parent's prefix chain, which its handle pins.
+		PrefixHandle tail(std::move(node4_ptr_handle).TakePin());
+		Append(art, AppendByte(art, std::move(tail), byte), child_ptr);
 		return;
 	}
 	// (INNER_NODE -> Node4 -> X) ==> (INNER_NODE -> PREFIX[byte] -> X)
@@ -145,9 +134,9 @@ void PrefixHandle::Concat(ART &art, NodePtr &parent_ptr, NodePtr &node4_ptr, con
 	// (Node4 -> PREFIX[c] -> X) ==> (PREFIX[byte, c] -> X), at the root
 	// (parent -> Node4 (gate) -> X) ==> (parent -> PREFIX[byte] (gate) -> X)
 	// (parent -> Node4 (gate) -> PREFIX[c] -> X) ==> (parent -> PREFIX[byte, c] (gate) -> X)
-	Append(art, NewInternal(art, node4_ptr, &byte, 1, 0), child_ptr);
+	Append(art, NewInternal(art, node4_ptr_handle.Get(), &byte, 1, 0), child_ptr);
 	if (node4_was_gate) {
-		node4_ptr.SetGateStatus(GateStatus::GATE_SET);
+		node4_ptr_handle.Get().SetGateStatus(GateStatus::GATE_SET);
 	}
 }
 
@@ -201,6 +190,39 @@ NodePtr PrefixHandle::Split(ART &art, NodePtr &prefix_ptr, NodePtr &branching_no
 	NodePtr::FreeNode(art, prefix_ptr);
 	prefix_ptr = branching_node4_ptr;
 	return child_ptr;
+}
+
+void PrefixHandle::Reduce(ART &art, NodePtr &node_ptr, const idx_t pos) {
+	D_ASSERT(node_ptr.HasMetadata());
+	D_ASSERT(pos < art.PrefixCount());
+
+	// We always reduce by at least one byte,
+	// thus, if the prefix was a gate, it no longer is.
+	node_ptr.SetGateStatus(GateStatus::GATE_NOT_SET);
+
+	NodePtr child_ptr;
+	{
+		PrefixHandle prefix(NodeHandle(art, node_ptr));
+		const idx_t count = prefix.GetCount(art);
+		D_ASSERT(pos < count);
+		if (pos + 1 != count) {
+			for (idx_t i = 0; i < art.PrefixCount() - pos - 1; i++) {
+				prefix.SetByte(i, prefix.GetByte(pos + i + 1));
+			}
+			prefix.SetCount(art, UnsafeNumericCast<uint8_t>(count - pos - 1));
+
+			// Merge any subsequent prefix nodes into this prefix.
+			auto next_ptr = prefix.Child(art);
+			Append(art, std::move(prefix), next_ptr);
+			return;
+		}
+		child_ptr = prefix.Child(art);
+	}
+
+	// All bytes of this prefix are removed.
+	// Release the handle before freeing the node, which may destroy the allocator buffer.
+	NodePtr::FreeNode(art, node_ptr);
+	node_ptr = child_ptr;
 }
 
 NodeHandle PrefixHandle::NewDeprecated(FixedSizeAllocator &allocator, NodePtr &node_ptr) {

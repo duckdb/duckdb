@@ -1,6 +1,7 @@
 #include "catch.hpp"
 #include "test_helpers.hpp"
 
+#include "duckdb/common/string_util.hpp"
 #include "duckdb/optimizer/filter_pushdown.hpp"
 #include "duckdb/optimizer/join_order/join_order_optimizer.hpp"
 #include "duckdb/optimizer/join_order/plan_enumerator.hpp"
@@ -8,7 +9,176 @@
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/planner/planner.hpp"
 
+#include <algorithm>
+
 using namespace duckdb;
+
+TEST_CASE("Query graph neighbor traversal preserves prefix order and pruning", "[optimizer][join_order]") {
+	JoinRelationSetManager sets;
+	QueryGraphEdges graph;
+	auto &a = sets.GetJoinRelation(RelationIndex(0));
+	auto &b = sets.GetJoinRelation(RelationIndex(1));
+	auto &ab = sets.GetJoinRelation({RelationIndex(0), RelationIndex(1)});
+	auto &ac = sets.GetJoinRelation({RelationIndex(0), RelationIndex(2)});
+	auto &abc = sets.GetJoinRelation({RelationIndex(0), RelationIndex(1), RelationIndex(2)});
+	auto &x = sets.GetJoinRelation(RelationIndex(10));
+	auto &y = sets.GetJoinRelation(RelationIndex(11));
+	auto &z = sets.GetJoinRelation(RelationIndex(12));
+	auto &w = sets.GetJoinRelation(RelationIndex(13));
+	graph.CreateEdge(a, x, nullptr);
+	graph.CreateEdge(a, x, nullptr);
+	graph.CreateEdge(a, y, nullptr);
+	graph.CreateEdge(ab, z, nullptr);
+	graph.CreateEdge(ac, x, nullptr);
+	graph.CreateEdge(b, w, nullptr);
+
+	vector<idx_t> visited;
+	graph.EnumerateNeighbors(abc, [&](NeighborInfo &neighbor) {
+		visited.push_back(neighbor.neighbor->relations[0].index);
+		return false;
+	});
+	REQUIRE(visited == vector<idx_t> {10, 11, 12, 10, 13});
+	visited.clear();
+	graph.EnumerateNeighbors(abc, [&](NeighborInfo &neighbor) {
+		visited.push_back(neighbor.neighbor->relations[0].index);
+		return neighbor.neighbor == &x;
+	});
+	REQUIRE(visited == vector<idx_t> {10, 13});
+	visited.clear();
+	graph.EnumerateNeighbors(ac, [&](NeighborInfo &neighbor) {
+		visited.push_back(neighbor.neighbor->relations[0].index);
+		return false;
+	});
+	REQUIRE(visited == vector<idx_t> {10, 11, 10});
+
+	auto connections = graph.GetConnections(abc, x);
+	REQUIRE(connections.size() == 2);
+	REQUIRE(&connections[0].get() != &connections[1].get());
+	unordered_set<RelationIndex> excluded {RelationIndex(10), RelationIndex(12)};
+	auto neighbors = graph.GetNeighbors(abc, excluded);
+	std::sort(neighbors.begin(), neighbors.end());
+	REQUIRE(neighbors == vector<RelationIndex> {RelationIndex(11), RelationIndex(13)});
+
+	auto description = graph.ToString();
+	REQUIRE(description.find("[0] -> [10]") < description.find("[0] -> [11]"));
+	REQUIRE(description.find("[0] -> [11]") < description.find("[0, 1] -> [12]"));
+	REQUIRE(description.find("[0] -> [11]") < description.find("[0, 2] -> [10]"));
+	auto lines = StringUtil::Split(description, '\n');
+	std::sort(lines.begin(), lines.end());
+	REQUIRE(lines == vector<string> {"[0, 1] -> [12]", "[0, 2] -> [10]", "[0] -> [10]", "[0] -> [11]", "[1] -> [13]"});
+}
+
+TEST_CASE("Deep query graph prefixes can be visited, rendered and destroyed", "[optimizer][join_order]") {
+	JoinRelationSetManager sets;
+	const idx_t depth = 4096;
+	auto relations = make_unsafe_uniq_array<RelationIndex>(depth);
+	for (idx_t i = 0; i < depth; i++) {
+		relations[i] = RelationIndex(i);
+	}
+	auto &left = sets.GetJoinRelation(std::move(relations), depth);
+	auto &right = sets.GetJoinRelation(RelationIndex(depth));
+	QueryGraphEdges graph;
+	graph.CreateEdge(left, right, nullptr);
+	auto connections = graph.GetConnections(left, right);
+	REQUIRE(connections.size() == 1);
+	REQUIRE(connections[0].get().neighbor == &right);
+	REQUIRE(graph.ToString() == left.ToString() + " -> " + right.ToString() + "\n");
+}
+
+TEST_CASE("Join reconstruction preserves selected branching and deep plans", "[optimizer][join_order]") {
+	DuckDB db;
+	Connection connection(db);
+	REQUIRE_NO_FAIL(*connection.Query("CREATE TABLE t AS SELECT 42 AS i"));
+	connection.BeginTransaction();
+	const idx_t relation_count = 129;
+	string query = "SELECT * FROM t AS t0";
+	for (idx_t i = 1; i < relation_count; i++) {
+		query += StringUtil::Format(" CROSS JOIN t AS t%llu", i);
+	}
+	enum class TreeShape { LEFT_DEEP, RIGHT_DEEP, BALANCED };
+	for (auto shape : {TreeShape::LEFT_DEEP, TreeShape::RIGHT_DEEP, TreeShape::BALANCED}) {
+		Parser parser(*connection.context);
+		parser.ParseQuery(query);
+		Planner planner(*connection.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		auto bindings = planner.plan->GetColumnBindings();
+		auto &root = *planner.plan->children[0];
+		JoinOrderOptimizer optimizer(*connection.context);
+		QueryGraphManager graph(*connection.context);
+		REQUIRE(graph.Build(optimizer, root));
+		REQUIRE(graph.relation_manager.NumRelations() == relation_count);
+		CardinalityEstimator estimator(graph.set_manager, graph.GetPredicateModel());
+		estimator.Initialize(graph.relation_manager.GetRelationStats(), graph.GetJoinOperators(),
+		                     graph.relation_manager.GetColumnSources());
+		reference_map_t<JoinRelationSet, unique_ptr<DPJoinNode>> plans;
+		vector<reference<JoinRelationSet>> level;
+		vector<reference<LogicalOperator>> leaves;
+		for (idx_t i = 0; i < relation_count; i++) {
+			auto &set = graph.set_manager.GetJoinRelation(RelationIndex(i));
+			auto node = make_uniq<DPJoinNode>(set);
+			node->cardinality = estimator.EstimateCardinality(set);
+			plans.emplace(set, std::move(node));
+			level.push_back(set);
+			leaves.push_back(graph.relation_manager.GetRelation(RelationIndex(i)).op);
+		}
+		auto join = [&](JoinRelationSet &left, JoinRelationSet &right) -> JoinRelationSet & {
+			auto &set = graph.set_manager.Union(left, right);
+			auto node = make_uniq<DPJoinNode>(set, nullptr, vector<reference<JoinPredicate>> {}, true, left, right, 0);
+			node->cardinality = estimator.EstimateCardinality(set);
+			plans.emplace(set, std::move(node));
+			return set;
+		};
+		// Supply selected plans directly, so this checks reconstruction independently of enumeration depth or cost.
+		if (shape == TreeShape::LEFT_DEEP) {
+			for (idx_t i = 1; i < relation_count; i++) {
+				level[0] = join(level[0], level[i]);
+			}
+			level.erase(level.begin() + 1, level.end());
+		} else if (shape == TreeShape::RIGHT_DEEP) {
+			for (idx_t i = relation_count - 1; i > 0; i--) {
+				level[i - 1] = join(level[i - 1], level[i]);
+			}
+			level.erase(level.begin() + 1, level.end());
+		} else {
+			while (level.size() > 1) {
+				vector<reference<JoinRelationSet>> next;
+				for (idx_t i = 0; i < level.size(); i += 2) {
+					next.push_back(i + 1 == level.size() ? level[i].get() : join(level[i], level[i + 1]));
+				}
+				level = std::move(next);
+			}
+		}
+		graph.plans = &plans;
+		auto result = graph.Reconstruct(std::move(planner.plan), estimator);
+		REQUIRE(result.op->GetColumnBindings() == bindings);
+		REQUIRE(result.stats.GetCardinalityForPlan() == 1);
+		struct ExpectedNode {
+			reference<LogicalOperator> op;
+			reference<DPJoinNode> plan;
+		};
+		vector<ExpectedNode> pending {{*result.op->children[0], *plans.at(level[0])}};
+		idx_t leaf_count = 0;
+		while (!pending.empty()) {
+			auto entry = pending.back();
+			pending.pop_back();
+			auto &op = entry.op.get();
+			auto &node = entry.plan.get();
+			REQUIRE(op.has_estimated_cardinality);
+			REQUIRE(op.estimated_cardinality == 1);
+			if (node.is_leaf) {
+				REQUIRE(&op == &leaves[node.set.relations[0].index].get());
+				leaf_count++;
+				continue;
+			}
+			REQUIRE(op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT);
+			REQUIRE(op.children.size() == 2);
+			pending.push_back({*op.children[0], *plans.at(node.left_set)});
+			pending.push_back({*op.children[1], *plans.at(node.right_set)});
+		}
+		REQUIRE(leaf_count == relation_count);
+	}
+	connection.Rollback();
+}
 
 TEST_CASE("Connected hypergraphs can require original cross products", "[optimizer][join_order]") {
 	DuckDB db;
@@ -55,7 +225,7 @@ TEST_CASE("Connected hypergraphs can require original cross products", "[optimiz
 		REQUIRE(enumerator.SolveJoinOrder());
 		auto result = connection.Query(query);
 		REQUIRE_NO_FAIL(*result);
-		CHECK_COLUMN(result, 0, {10});
+		REQUIRE(CHECK_COLUMN(result, 0, {10}));
 	}
 	connection.Rollback();
 }
@@ -171,9 +341,9 @@ static vector<unique_ptr<DPJoinNode>> EnumerateAlternatives(QueryGraphManager &g
 						continue;
 					}
 					auto rows = estimator.EstimateCardinality(set);
-					auto node = make_uniq<DPJoinNode>(
-					    set, edge.join_operator, edge.predicates, edge.generated_cross_product, left->set, right->set,
-					    costs.ComputeCost(*left, *right, edge.join_operator, rows.GetDouble()));
+					auto node = make_uniq<DPJoinNode>(set, edge.join_operator, edge.predicates,
+					                                  edge.generated_cross_product, left->set, right->set,
+					                                  costs.ComputeCost(*left, *right, edge.join_operator, set));
 					node->cardinality = rows;
 					result.push_back(std::move(node));
 				}
@@ -258,7 +428,7 @@ TEST_CASE("Equivalent mixed join plans share estimates and the cheapest plan sur
 	connection.Rollback();
 }
 
-TEST_CASE("Selected costs remain current across exact and greedy enumeration", "[optimizer][join_order]") {
+TEST_CASE("Selected costs remain current across exact and approximate enumeration", "[optimizer][join_order]") {
 	DuckDB db;
 	Connection connection(db);
 	for (idx_t i = 0; i < 12; i++) {
@@ -300,8 +470,7 @@ TEST_CASE("Selected costs remain current across exact and greedy enumeration", "
 			auto &plans = enumerator.GetPlans();
 			if (count == 12 && threshold == 30) {
 				// A complete 12-relation star exceeds the 10,000-pair budget.
-				REQUIRE(plans.size() > 500);
-				REQUIRE(plans.size() < (idx_t(1) << (count - 1)) + count - 1);
+				REQUIRE(plans.size() == 2 * count - 1);
 			}
 			VerifySelectedCost(*plans.at(root), plans);
 		}

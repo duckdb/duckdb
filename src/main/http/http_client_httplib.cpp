@@ -1,9 +1,13 @@
 #include "duckdb/main/http/http_util.hpp"
+#include "duckdb/common/no_destructor.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb_static_extension.h"
 
+// vendored code with statics we do not control
+DUCKDB_ALLOW_STATIC_LIFETIME_BEGIN
 #include "httplib.hpp"
+DUCKDB_ALLOW_STATIC_LIFETIME_END
 
 #if defined(DUCKDB_DISABLE_BUILTIN_HTTPLIB) || defined(DISABLE_DUCKDB_REMOTE_INSTALL) ||                               \
     defined(DUCKDB_DISABLE_EXTENSION_LOAD)
@@ -35,6 +39,7 @@ public:
 		client->set_read_timeout(sec, usec);
 		client->set_connection_timeout(sec, usec);
 		client->set_decompress(false);
+		client->set_payload_max_length(idx_t(2) * 1024 * 1024 * 1024);
 
 		if (!http_params.http_proxy.empty()) {
 			client->set_proxy(http_params.http_proxy, static_cast<int>(http_params.http_proxy_port));
@@ -45,7 +50,7 @@ public:
 		}
 	}
 	unique_ptr<HTTPResponse> Get(GetRequestInfo &info) override {
-		auto headers = TransformHeaders(info.headers, info.params);
+		duckdb_httplib::Headers headers(info.headers.begin(), info.headers.end());
 		if (!info.response_handler && !info.content_handler) {
 			return TransformResult(client->Get(info.path, headers));
 		} else {
@@ -83,14 +88,6 @@ public:
 	unique_ptr<duckdb_httplib::Client> client;
 
 private:
-	duckdb_httplib::Headers TransformHeaders(const HTTPHeaders &header_map, const HTTPParams &params) {
-		duckdb_httplib::Headers headers;
-		for (auto &entry : header_map) {
-			headers.insert(entry);
-		}
-		return headers;
-	}
-
 	unique_ptr<HTTPResponse> TransformResponse(const duckdb_httplib::Response &response) {
 		auto status_code = HTTPUtil::ToStatusCode(response.status);
 		auto result = make_uniq<HTTPResponse>(status_code);
@@ -102,13 +99,34 @@ private:
 		return result;
 	}
 
+	static HTTPRequestErrorType ClassifyRequestError(duckdb_httplib::Error error) {
+		switch (error) {
+		case duckdb_httplib::Error::Success:
+			return HTTPRequestErrorType::NONE;
+		case duckdb_httplib::Error::ConnectionTimeout:
+		case duckdb_httplib::Error::Timeout:
+			return HTTPRequestErrorType::TIMEOUT;
+		case duckdb_httplib::Error::Connection:
+		case duckdb_httplib::Error::ProxyConnection:
+			return HTTPRequestErrorType::CONNECT;
+		case duckdb_httplib::Error::SSLConnection:
+		case duckdb_httplib::Error::SSLServerVerification:
+		case duckdb_httplib::Error::SSLServerHostnameVerification:
+			return HTTPRequestErrorType::TLS;
+		case duckdb_httplib::Error::ConnectionClosed:
+			return HTTPRequestErrorType::TRANSPORT;
+		default:
+			return HTTPRequestErrorType::UNKNOWN;
+		}
+	}
+
 	unique_ptr<HTTPResponse> TransformResult(const duckdb_httplib::Result &res) {
 		if (res.error() == duckdb_httplib::Error::Success) {
 			auto &response = res.value();
 			return TransformResponse(response);
 		} else {
 			auto result = make_uniq<HTTPResponse>(HTTPStatusCode::INVALID);
-			result->request_error = to_string(res.error());
+			result->request_error = {ClassifyRequestError(res.error()), to_string(res.error())};
 			return result;
 		}
 	}

@@ -63,7 +63,6 @@ set(DUCKDB_LINK_LIBS
     duckdb_fsst
     duckdb_fmt
     duckdb_re2
-    duckdb_miniz
     duckdb_utf8proc
     duckdb_hyperloglog
     duckdb_fastpforlib
@@ -84,6 +83,10 @@ add_library(duckdb_static STATIC ${ALL_OBJECT_FILES} ${LINK_OBJECTS})
 target_link_libraries(duckdb_static PUBLIC ${DUCKDB_SYSTEM_LIBS})
 link_threads(duckdb_static PUBLIC)
 duckdb_make_native_lto_archive(duckdb_static)
+
+duckdb_add_windows_static_export_archive(
+  duckdb_static duckdb_static_no_exports
+  "${PROJECT_SOURCE_DIR}/scripts/strip_coff_exports.py")
 
 #
 # FIXME file(COPY ${CMAKE_SOURCE_DIR}/libduckdb_static.a  DESTINATION

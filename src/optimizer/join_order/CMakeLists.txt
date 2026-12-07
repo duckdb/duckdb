@@ -7,11 +7,21 @@ add_library_unity(
   join_relation_set.cpp
   join_node.cpp
   join_order_operator.cpp
+  join_order_reconstruction.cpp
   join_order_optimizer.cpp
   join_order_source_stats.cpp
   cardinality_estimator.cpp
+  cardinality_estimation.cpp
   cost_model.cpp
   plan_enumerator.cpp
+  join_order_candidate.cpp
+  join_order_linearizer.cpp
+  join_order_rank.cpp
+  join_order_precedence.cpp
+  join_order_plan.cpp
+  linearized_plan_enumerator.cpp
+  dphyp_enumerator.cpp
+  greedy_join_enumerator.cpp
   relation_manager.cpp
   query_graph_manager.cpp)
 set(ALL_OBJECT_FILES
