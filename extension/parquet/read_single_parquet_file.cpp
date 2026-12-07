@@ -27,6 +27,16 @@ struct ReadSingleParquetFileData : public TableFunctionData {
 	//! The expressions the reader evaluates on columns instead of reading them (e.g. their length for strlen)
 	unordered_map<idx_t, ParquetReaderProjectionExpression> projection_expressions;
 
+	//! The schema is read from the file during binding
+	bool SupportStatementCache() const override {
+		return false;
+	}
+
+	//! The file and the read options identify the scan within a query
+	bool IsIdentifiedByCall() const override {
+		return true;
+	}
+
 	//! Read the given column as the result of an expression on it - the column then has the type of that result
 	void AddProjectionExpression(idx_t column_idx, const ParquetReaderProjectionExpression &expression) {
 		projection_expressions[column_idx] = expression;
@@ -584,7 +594,8 @@ TableFunction ParquetScanFunction::GetSingleFileFunction() {
 	read_parquet.late_materialization = true;
 	read_parquet.get_row_id_columns = ReadSingleParquetFileRowIdColumns;
 	read_parquet.filter_pushdown = true;
-	read_parquet.filter_prune = true;
+	// the scan emits every column it reads: the columns that are only used in filters are not pruned here
+	read_parquet.filter_prune = false;
 	ParquetScanFunction::AddNamedParameters(read_parquet);
 	return read_parquet;
 }

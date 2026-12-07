@@ -79,6 +79,7 @@ private:
 	BenchmarkQuery ReadQueryFromReader(BenchmarkFileReader &reader, const string &sql, const string &header);
 
 	unique_ptr<QueryResult> RunLoadQuery(InterpretedBenchmarkState &state, const string &load_query);
+	unique_ptr<QueryResult> ExecuteLoad(InterpretedBenchmarkState &state, const string &load_query);
 	//! Run the load query, discarding partial data and retrying on failure
 	void LoadData(unique_ptr<InterpretedBenchmarkState> &state, const string &full_db_path, const string &load_query);
 	unique_ptr<InterpretedBenchmarkState> OpenState(const string &full_db_path);
@@ -110,6 +111,7 @@ private:
 	vector<BenchmarkQuery> result_queries;
 	//! How many times to retry a failed load (HTTP errors are always retried a few times)
 	idx_t retry_load = 0;
+	bool parallel_load = false;
 
 	string display_name;
 	string display_group;
