@@ -1,0 +1,14 @@
+# name: test/sql/copy/parquet/parquet_glob_windows.test
+# description: Test parquet globs that use \ as the separator on Windows
+# group: [parquet]
+
+require parquet
+
+require windows
+
+# \ separates paths only on Windows
+query II
+select * from parquet_scan('{DATA_DIR}\parquet-testing\g*\t1.parquet') order by i
+----
+1	a
+3	c

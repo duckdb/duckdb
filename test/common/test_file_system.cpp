@@ -1170,15 +1170,29 @@ TEST_CASE("Path::FromString/ToString round-trips", "[file_system]") {
 		    make_tuple(OK_, "/a/b",     "/a/b"),
 		    make_tuple(OK_, "/a/b/",    "/a/b/"),
 
-		    // backslash ok separator on all platforms; confirm output sep = first sep in input
-		    make_tuple(OK_, R"(a\b)",             "a/b"),
-		    make_tuple(OK_, R"(/a\b\c)",          "/a/b/c"),
-		    make_tuple(OK_, R"(/data\csv\*.csv)", "/data/csv/*.csv"),
-
 		    make_tuple(OK_, "foo/bar://baz",  "foo/bar:/baz"),
 		    make_tuple(OK_, "/foo/bar://baz", "/foo/bar:/baz"),
 		}));
 	}
+
+#if defined(_WIN32)
+	SECTION("local files (windows backslash)") {
+		std::tie(return_exp, input, output_exp) = GENERATE(table<ResultType, std::string, std::string>({
+		    // backslash is a separator on Windows; confirm output sep = first sep in input
+		    make_tuple(OK_, R"(a\b)",             "a/b"),
+		    make_tuple(OK_, R"(/a\b\c)",          "/a/b/c"),
+		    make_tuple(OK_, R"(/data\csv\*.csv)", "/data/csv/*.csv"),
+		}));
+	}
+#else
+	SECTION("local files (backslash is a file name character)") {
+		std::tie(return_exp, input, output_exp) = GENERATE(table<ResultType, std::string, std::string>({
+		    make_tuple(OK_, R"(a\b)",             R"(a\b)"),
+		    make_tuple(OK_, R"(/a\b\c)",          R"(/a\b\c)"),
+		    make_tuple(OK_, R"(d/p0=a\b/f.parquet)", R"(d/p0=a\b/f.parquet)"),
+		}));
+	}
+#endif
 
 #if defined(_WIN32)
 	SECTION("local files (windows drive)") {

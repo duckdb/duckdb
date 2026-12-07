@@ -273,7 +273,11 @@ std::map<string, string> HivePartitioning::Parse(const string &filename) {
 			// get parameter or newline - not a partition
 			candidate_partition = false;
 		}
+#if defined(_WIN32)
 		if (filename[c] == '\\' || filename[c] == '/') {
+#else
+		if (filename[c] == '/') {
+#endif
 			// separator
 			if (candidate_partition && equality_sign > partition_start) {
 				// we found a partition with an equality sign

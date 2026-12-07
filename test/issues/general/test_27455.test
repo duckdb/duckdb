@@ -1,0 +1,45 @@
+# name: test/issues/general/test_27455.test
+# description: Issue 27455: a backslash in a directory name is not a path separator outside Windows
+# group: [general]
+
+require parquet
+
+require notwindows
+
+# creates issue_27455/p0=zz/k=1/data_0.parquet
+statement ok
+COPY (SELECT 2 AS rid, 'zz' AS p0, 1 AS k) TO '{TEST_DIR}/issue_27455' (FORMAT PARQUET, PARTITION_BY (p0, k));
+
+# creates issue_27455/p0=a\b/k=1/data_0.parquet: the directory name keeps its literal backslash, as Polars writes it
+statement ok
+COPY (SELECT 1 AS rid, 1 AS k) TO '{TEST_DIR}/issue_27455/p0=a\b' (FORMAT PARQUET, PARTITION_BY (k));
+
+# the glob finds the file under p0=a\b
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/issue_27455/**/*.parquet');
+----
+2
+
+query II
+SELECT rid, p0 FROM read_parquet('{TEST_DIR}/issue_27455/**/*.parquet', hive_partitioning = true) ORDER BY rid;
+----
+1	a\b
+2	zz
+
+query II
+SELECT rid, p0 FROM read_parquet('{TEST_DIR}/issue_27455/*/*/*.parquet', hive_partitioning = true) ORDER BY rid;
+----
+1	a\b
+2	zz
+
+# a file listed explicitly keeps the backslash in its hive value
+query II
+SELECT rid, p0 FROM read_parquet(['{TEST_DIR}/issue_27455/p0=a\b/k=1/data_0.parquet'], hive_partitioning = true);
+----
+1	a\b
+
+# a pattern with a backslash in a directory name matches that directory
+query I
+SELECT count(*) FROM read_parquet('{TEST_DIR}/issue_27455/p0=a\b/*/*.parquet');
+----
+1

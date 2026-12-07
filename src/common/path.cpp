@@ -6,9 +6,13 @@
 
 namespace duckdb {
 
-// cleanly handle both separator types
+// '\' separates paths only on Windows; elsewhere it is an ordinary file name character
 static inline bool IsPathSeparator(char c) {
+#if defined(_WIN32)
 	return c == '/' || c == '\\';
+#else
+	return c == '/';
+#endif
 }
 
 // Appends "normal" segments, ignores ".", and consumes trailing segment via "..", popping "<segment>/.."

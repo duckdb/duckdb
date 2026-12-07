@@ -15,6 +15,12 @@ SELECT parse_path(g)[-3:] FROM glob('{DATA_DIR}/csv\test/*.csv') t(g) WHERE g LI
 ----
 [csv, test, date.csv]
 
+# a glob can use \ as its only separator
+query I
+SELECT COUNT(*) FROM glob('{DATA_DIR}\csv\glob\*\*.csv')
+----
+5
+
 # also for attach
 statement ok
 ATTACH '{TEMP_DIR}/windows_test.db' AS s1
