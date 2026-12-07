@@ -4,7 +4,6 @@
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/client_config.hpp"
-#include "duckdb/main/client_data.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/main/prepared_statement.hpp"
 #include "duckdb/transaction/transaction.hpp"
@@ -138,14 +137,6 @@ bool PreparedStatementData::RequireRebind(ClientContext &context,
 	}
 	for (auto &it : properties.modified_databases) {
 		if (!CheckCatalogIdentity(context, it.first, it.second.identity)) {
-			return true;
-		}
-	}
-	// a later PREPARE or DEALLOCATE may have replaced the prepared statements this statement executes
-	auto &prepared_statements = ClientData::Get(context).prepared_statements;
-	for (auto &it : properties.executed_prepared_statements) {
-		auto entry = prepared_statements.find(it.first);
-		if (entry == prepared_statements.end() || entry->second != it.second.lock()) {
 			return true;
 		}
 	}

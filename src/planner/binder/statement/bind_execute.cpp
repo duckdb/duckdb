@@ -79,7 +79,6 @@ PreparedExecution Binder::ResolveExecute(ExecuteStatement &stmt) {
 		}
 	}
 	PreparedExecution result;
-	result.name = stmt.name;
 	result.prepared = std::move(prepared);
 	result.bind_values = std::move(bind_values);
 	result.rebind = rebind == RebindQueryInfo::ATTEMPT_TO_REBIND;
@@ -99,7 +98,8 @@ BoundStatement Binder::BindExecute(PreparedExecution &execution) {
 	auto &properties = GetStatementProperties();
 	properties = prepared->properties;
 	properties.parameter_count = execution.parameter_count;
-	properties.RegisterExecute(execution.name, execution.prepared);
+	// a later PREPARE or DEALLOCATE can replace the prepared statement this resolved
+	SetAlwaysRequireRebind();
 
 	prepared->Bind(context, execution.bind_values);
 

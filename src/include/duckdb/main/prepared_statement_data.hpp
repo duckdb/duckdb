@@ -63,8 +63,6 @@ public:
 
 //! An EXECUTE statement with the prepared statement and the parameter values it is executed with resolved
 struct PreparedExecution {
-	//! The name the prepared statement was resolved by
-	Identifier name;
 	shared_ptr<PreparedStatementData> prepared;
 	identifier_map_t<BoundParameterData> bind_values;
 	//! Whether the prepared statement has to be planned again instead of re-using its physical plan

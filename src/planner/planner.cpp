@@ -350,7 +350,6 @@ void Planner::CreateExecutePlan(ExecuteStatement &statement) {
 		types = prepared.types;
 		properties = prepared.properties;
 		properties.parameter_count = execution.parameter_count;
-		properties.RegisterExecute(execution.name, execution.prepared);
 		reused_statement = std::move(execution.prepared);
 		return;
 	}
