@@ -435,7 +435,18 @@ void EmptyStreamRelease(ArrowArrayStream *stream) {
 }
 
 void FactoryGetSchema(ArrowArrayStream *stream, ArrowSchema &schema) {
-	stream->get_schema(stream, &schema);
+	// the Arrow C stream interface returns 0 on success and an errno-compatible value on failure;
+	// on failure the schema is left in an unspecified state and must not be used
+	if (stream->get_schema(stream, &schema) != 0) {
+		std::string error = "Arrow stream failed to produce a schema";
+		if (stream->get_last_error != nullptr) {
+			if (const char *last_error = stream->get_last_error(stream); last_error != nullptr) {
+				error += ": ";
+				error += last_error;
+			}
+		}
+		throw duckdb::InvalidInputException(error);
+	}
 
 	// Need to nullify the root schema's release function here, because streams don't allow us to set the release
 	// function. For the schema's children, we nullify the release functions in `duckdb_arrow_scan`, so we don't need to
@@ -557,7 +568,9 @@ duckdb_state duckdb_arrow_scan(duckdb_connection connection, const char *table_n
 	// behalf of the caller, downstream in our code. Note that Arrow releases target immediate children, but aren't
 	// recursive. So we only back up immediate children here and restore their functions.
 	ArrowSchema schema;
-	if (stream->get_schema(stream, &schema) == DuckDBError) {
+	// the Arrow C stream interface returns 0 on success and an errno-compatible value on failure,
+	// so any nonzero result must be treated as a failure (DuckDBError happens to be 1/EPERM)
+	if (stream->get_schema(stream, &schema) != 0) {
 		return DuckDBError;
 	}
 

@@ -607,6 +607,61 @@ TEST_CASE("duckdb_arrow_scan fails for a stream without columns", "[capi][arrow]
 	REQUIRE(!arrow_stream.emitted);
 }
 
+// A stream whose get_schema reports a failure the way the Arrow C stream interface specifies: a nonzero,
+// errno-compatible return value, leaving the output schema untouched. duckdb_arrow_scan must treat any
+// nonzero result as a failure instead of reading the uninitialized schema.
+struct FailingSchemaStream {
+	int error_code;
+	bool released = false;
+	ArrowArrayStream stream = {};
+
+	explicit FailingSchemaStream(int error_code_p) : error_code(error_code_p) {
+		stream.get_schema = GetSchema;
+		stream.get_next = GetNext;
+		stream.get_last_error = GetLastError;
+		stream.release = ReleaseStream;
+		stream.private_data = this;
+	}
+
+	static int GetSchema(ArrowArrayStream *stream, ArrowSchema *out) {
+		auto &self = *static_cast<FailingSchemaStream *>(stream->private_data);
+		return self.error_code;
+	}
+
+	static int GetNext(ArrowArrayStream *stream, ArrowArray *out) {
+		return 0;
+	}
+
+	static const char *GetLastError(ArrowArrayStream *stream) {
+		return "schema unavailable";
+	}
+
+	static void ReleaseStream(ArrowArrayStream *stream) {
+		auto &self = *static_cast<FailingSchemaStream *>(stream->private_data);
+		self.released = true;
+		stream->release = nullptr;
+	}
+};
+
+TEST_CASE("duckdb_arrow_scan fails when get_schema returns an error", "[capi][arrow]") {
+	CAPITester tester;
+	REQUIRE(tester.OpenDatabase(nullptr));
+
+	// any nonzero (errno-compatible) result must be treated as a failure, not just DuckDBError (1/EPERM)
+	for (const int error_code : {5, 12, 22, 28, 1}) {
+		CAPTURE(error_code);
+		FailingSchemaStream arrow_stream(error_code);
+		REQUIRE(duckdb_arrow_scan(tester.connection, "arrow_input",
+		                          reinterpret_cast<duckdb_arrow_stream>(&arrow_stream.stream)) == DuckDBError);
+		arrow_stream.stream.release(&arrow_stream.stream);
+		REQUIRE(arrow_stream.released);
+	}
+
+	auto result = tester.Query("SELECT count(*) FROM duckdb_views() WHERE view_name = 'arrow_input'");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->Fetch<int64_t>(0, 0) == 0);
+}
+
 TEST_CASE("duckdb_arrow_scan fails while a streaming result is open", "[capi][arrow]") {
 	CAPITester tester;
 	CAPIPrepared prepared;
