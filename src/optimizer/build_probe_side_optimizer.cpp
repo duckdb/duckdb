@@ -210,8 +210,8 @@ static double DynamicFilterBuildBonus(LogicalComparisonJoin &join, const idx_t p
 	if (max_avoided_rows < JoinFilterBuildSideHeuristics::MIN_FILTER_TARGET_CARDINALITY) {
 		return 1;
 	}
-	if (build_cardinality > 0 &&
-	    build_cardinality > max_avoided_rows / JoinFilterBuildSideHeuristics::MAX_BUILD_TO_TARGET_RATIO) {
+	if (build_cardinality > 0 && static_cast<double>(build_cardinality) >
+	                                 max_avoided_rows / JoinFilterBuildSideHeuristics::MAX_BUILD_TO_TARGET_RATIO) {
 		return 1;
 	}
 	return max_avoided_rows / static_cast<double>(MaxValue<idx_t>(build_cardinality, 1));
