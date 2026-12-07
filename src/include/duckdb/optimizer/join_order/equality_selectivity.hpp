@@ -9,7 +9,7 @@
 #pragma once
 
 #include "duckdb/optimizer/join_order/join_predicate.hpp"
-#include "duckdb/optimizer/relation_statistics/cardinality_value.hpp"
+#include "duckdb/optimizer/relation_statistics/relation_statistics.hpp"
 
 namespace duckdb {
 
@@ -24,12 +24,21 @@ struct EqualitySelectivityTerm {
 struct EqualitySelectivityFactor {
 	vector<EqualitySelectivityTerm> terms;
 	vector<EqualitySelectivityTerm> implied;
+	//! Keep local joint-domain evidence independent of previously connected fallback values.
+	CardinalityValue scalar_adjustment = 1;
 };
 
 struct EqualitySelectivityInput {
 	reference<JoinRelationSet> relations;
 	reference<JoinPredicate> predicate;
-	CardinalityValue domain;
+	DistinctCount left_domain;
+	DistinctCount right_domain;
+};
+
+struct EqualityFallbackSupport {
+	vector<RelationIndex> relations;
+	//! Equality ranks between different bindings of the same input are not interrelation selectivity.
+	CardinalityValue intra_relation_domain = 1;
 };
 
 //! Logical connections available in a requested set, and the connections already estimated.
@@ -42,6 +51,8 @@ public:
 	EqualitySelectivityFactor Connect(JoinRelationSet &pair);
 	vector<RelationIndex> GetCommonRelations(const vector<EqualitySelectivityTerm> &terms) const;
 	optional_ptr<const ColumnBinding> GetColumnBinding(idx_t value) const;
+	const vector<EqualityFallbackSupport> &GetFallbackSupports() const;
+	optional_idx GetFallbackSupport(RelationIndex relation) const;
 
 private:
 	class Connections {
@@ -57,20 +68,26 @@ private:
 		RelationIndex relation;
 		//! Opaque expressions provide accounting identity, never a column/key proof.
 		ColumnBinding key_binding;
+		CardinalityValue domain;
 	};
 
 	struct EqualityClass {
-		CardinalityValue domain = 1;
 		unordered_map<RelationIndex, vector<idx_t>> values;
 	};
 
 	void AddValue(idx_t group, idx_t value);
+	void BuildFallbackSupports(const vector<EqualitySelectivityInput> &equalities);
 	void ConnectTerm(EqualitySelectivityFactor &factor, Connections &connections, const EqualitySelectivityTerm &term);
 
 private:
 	//! Selectivity already applied; construction's logical closure has a separate lifetime.
 	Connections accounted;
 	vector<EqualityValue> values;
+	vector<CardinalityValue> component_domains;
+
+	//! Connected inputs with only row-count fallback evidence.
+	vector<EqualityFallbackSupport> fallback_supports;
+	unordered_map<RelationIndex, idx_t> fallback_support_by_relation;
 
 	//! Only relations and classes touched by applicable predicates are materialized.
 	unordered_map<idx_t, EqualityClass> classes;

@@ -19,7 +19,7 @@ public:
 	DomainEstimate();
 
 public:
-	CardinalityValue GetDistinctCount(const JoinPredicate &predicate) const;
+	DistinctCount GetDistinctCount(const JoinPredicate &predicate, ColumnBinding binding) const;
 	bool HasReliableDistinctCount() const;
 	void Update(ColumnBinding binding, const DistinctCount &distinct_count,
 	            optional_ptr<const JoinColumnSources> sources);
@@ -27,7 +27,7 @@ public:
 	void Restrict(idx_t bound);
 
 private:
-	CardinalityValue GetSourceDistinctCount(const JoinPredicate &predicate) const;
+	DistinctCount GetSourceDistinctCount(const JoinPredicate &predicate, ColumnBinding binding) const;
 
 private:
 	optional<DistinctCount> estimate;
@@ -44,26 +44,25 @@ private:
 DomainEstimate::DomainEstimate() {
 }
 
-CardinalityValue DomainEstimate::GetDistinctCount(const JoinPredicate &predicate) const {
-	auto result = GetSourceDistinctCount(predicate);
+DistinctCount DomainEstimate::GetDistinctCount(const JoinPredicate &predicate, ColumnBinding binding) const {
+	auto result = GetSourceDistinctCount(predicate, binding);
 	auto comparison = predicate.GetComparisonType();
 	if (combined_distinct_count &&
 	    (comparison == ExpressionType::COMPARE_EQUAL || comparison == ExpressionType::COMPARE_NOT_DISTINCT_FROM)) {
-		return MaxValue(result, *combined_distinct_count);
+		return {MaxValue(result.distinct_count, *combined_distinct_count), DistinctCountSource::COMBINED};
 	}
 	return result;
 }
 
-CardinalityValue DomainEstimate::GetSourceDistinctCount(const JoinPredicate &predicate) const {
+DistinctCount DomainEstimate::GetSourceDistinctCount(const JoinPredicate &predicate, ColumnBinding binding) const {
 	auto domain = estimate;
-	for (bool left : {true, false}) {
-		auto entry = local_fallbacks.find(predicate.GetStatsBinding(left));
-		if (entry != local_fallbacks.end()) {
-			domain = domain ? RelationStatisticsHelper::SelectTotalDomain({*domain, entry->second}) : entry->second;
-		}
+	auto entry = local_fallbacks.find(binding);
+	if (entry != local_fallbacks.end()) {
+		domain = domain ? RelationStatisticsHelper::SelectTotalDomain({*domain, entry->second}) : entry->second;
 	}
 	if (!domain) {
-		return CardinalityValue(static_cast<double>(NumericLimits<idx_t>::Maximum()));
+		return {CardinalityValue(static_cast<double>(NumericLimits<idx_t>::Maximum())),
+		        DistinctCountSource::CARDINALITY};
 	}
 	auto result = domain->distinct_count;
 	auto comparison = predicate.GetComparisonType();
@@ -71,11 +70,12 @@ CardinalityValue DomainEstimate::GetSourceDistinctCount(const JoinPredicate &pre
 	    predicate.GetJoinType() == JoinType::INNER &&
 	    (comparison == ExpressionType::COMPARE_EQUAL || comparison == ExpressionType::COMPARE_NOT_DISTINCT_FROM)) {
 		// Discount scan-backed domains before applying predicate-local bounds.
-		return MinValue(result, MaxValue(CardinalityValue(1),
-		                                 estimate->distinct_count * RelationStatisticsHelper::DEFAULT_SELECTIVITY));
+		return {MinValue(result, MaxValue(CardinalityValue(1),
+		                                  estimate->distinct_count * RelationStatisticsHelper::DEFAULT_SELECTIVITY)),
+		        domain->source};
 	}
 	if (!HasReliableDistinctCount() || reliable_source_count != 1) {
-		return result;
+		return *domain;
 	}
 	optional<CardinalityValue> key_domain;
 	for (auto candidate : min_max_candidates) {
@@ -83,7 +83,7 @@ CardinalityValue DomainEstimate::GetSourceDistinctCount(const JoinPredicate &pre
 			key_domain = key_domain ? MinValue(*key_domain, candidate) : candidate;
 		}
 	}
-	return key_domain ? *key_domain : result;
+	return {key_domain ? *key_domain : result, domain->source};
 }
 
 bool DomainEstimate::HasReliableDistinctCount() const {
@@ -156,7 +156,10 @@ public:
 struct FilterInfoWithTotalDomains {
 public:
 	FilterInfoWithTotalDomains(JoinPredicate &predicate, RelationsSetToStats &relation_set_to_stats)
-	    : predicate(predicate), distinct_count(relation_set_to_stats.domain_estimate.GetDistinctCount(predicate)),
+	    : predicate(predicate), left_domain(relation_set_to_stats.domain_estimate.GetDistinctCount(
+	                                predicate, predicate.GetStatsBinding(true))),
+	      right_domain(
+	          relation_set_to_stats.domain_estimate.GetDistinctCount(predicate, predicate.GetStatsBinding(false))),
 	      residual(predicate.IsResidualFilter()) {
 	}
 
@@ -168,7 +171,8 @@ public:
 
 public:
 	reference<JoinPredicate> predicate;
-	CardinalityValue distinct_count;
+	DistinctCount left_domain;
+	DistinctCount right_domain;
 	bool residual;
 };
 
@@ -231,7 +235,7 @@ CardinalityEstimation::CardinalityEstimation(JoinRelationSetManager &set_manager
 CardinalityEstimation::~CardinalityEstimation() = default;
 
 CardinalityValue FilterInfoWithTotalDomains::GetDistinctCount() const {
-	return distinct_count;
+	return MinValue(left_domain.distinct_count, right_domain.distinct_count);
 }
 
 ExpressionType FilterInfoWithTotalDomains::GetComparisonType() {
@@ -529,11 +533,13 @@ CardinalityValue CardinalityEstimation::GetJoinPairCap(JoinRelationSet &join_pai
 class CardinalityEstimation::EqualityEstimates {
 public:
 	EqualityEstimates(CardinalityEstimation &estimation, const EqualitySelectivity &equalities)
-	    : estimation(estimation), equalities(equalities) {
+	    : estimation(estimation), equalities(equalities),
+	      fallback_selectivities(equalities.GetFallbackSupports().size(), CardinalityValue(1)) {
 	}
 
 public:
 	CardinalityValue GetSelectivity(JoinRelationSet &join_pair, const EqualitySelectivityFactor &factor);
+	CardinalityValue GetFallbackCorrection();
 
 private:
 	struct DomainCap {
@@ -552,6 +558,7 @@ private:
 
 	//! Coordinate identities and supporting leaves are fixed only for this request.
 	map<vector<idx_t>, vector<DomainCap>> domain_caps;
+	vector<CardinalityValue> fallback_selectivities;
 };
 
 CardinalityValue
@@ -663,7 +670,43 @@ CardinalityValue CardinalityEstimation::EqualityEstimates::GetSelectivity(JoinRe
 		domain = GetJointDomain(join_pair, factor.terms);
 		implied_domain = GetJointDomain(join_pair, factor.implied);
 	}
-	return MinValue(CardinalityValue(1), implied_domain / domain);
+	auto result = MinValue(CardinalityValue(1), factor.scalar_adjustment * implied_domain / domain);
+	auto support = equalities.GetFallbackSupport(join_pair.relations[0]);
+	if (support.IsValid()) {
+		fallback_selectivities[support.GetIndex()] *= result;
+	}
+	return result;
+}
+
+CardinalityValue CardinalityEstimation::EqualityEstimates::GetFallbackCorrection() {
+	CardinalityValue correction(1);
+	auto &supports = equalities.GetFallbackSupports();
+	for (idx_t i = 0; i < supports.size(); i++) {
+		auto &support = supports[i];
+		CardinalityValue rows(1), largest(0);
+		bool can_bound = true;
+		for (auto relation : support.relations) {
+			auto &stats = estimation.leaves.at(relation.index);
+			if (!stats.unique_keys.empty() || stats.row_retention.IsZero()) {
+				can_bound = false;
+				break;
+			}
+			// The fallback domain precedes filters and limits; preserve their selectivity.
+			auto source_rows = stats.cardinality / stats.row_retention;
+			rows *= source_rows;
+			largest = MaxValue(largest, source_rows);
+		}
+		if (!can_bound || rows.IsZero() || fallback_selectivities[i].IsZero()) {
+			continue;
+		}
+		// Unknown NDVs do not establish independent dimensions for every interrelation connection.
+		// Retain additional same-input equality ranks, and never override supported key evidence.
+		auto bound = MinValue(CardinalityValue(1), largest / rows / support.intra_relation_domain);
+		if (bound > fallback_selectivities[i]) {
+			correction *= bound / fallback_selectivities[i];
+		}
+	}
+	return correction;
 }
 
 CardinalityValue CardinalityEstimation::GetSelectivity(JoinRelationSet &set) {
@@ -682,7 +725,7 @@ CardinalityValue CardinalityEstimation::GetSelectivity(JoinRelationSet &set) {
 			selectivity = CalculateInnerJoinSelectivity(selectivity, edge);
 			return;
 		}
-		equality_terms.push_back({*pair, edge.GetPredicate(), GetEffectiveDistinctCount(edge.GetDistinctCount())});
+		equality_terms.push_back({*pair, edge.GetPredicate(), edge.left_domain, edge.right_domain});
 		if (seen_pairs.insert(*pair).second) {
 			pairs.push_back(*pair);
 		}
@@ -707,7 +750,7 @@ CardinalityValue CardinalityEstimation::GetSelectivity(JoinRelationSet &set) {
 		}
 		selectivity *= estimates.GetSelectivity(pair, factor);
 	}
-	return selectivity;
+	return selectivity * estimates.GetFallbackCorrection();
 }
 
 CardinalityValue CardinalityEstimation::GetInnerSelectivity(JoinRelationSet &set) {

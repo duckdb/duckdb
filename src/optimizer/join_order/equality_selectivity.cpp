@@ -18,12 +18,15 @@ void EqualitySelectivity::AddValue(idx_t group, idx_t value) {
 EqualitySelectivity::EqualitySelectivity(const vector<EqualitySelectivityInput> &equalities) {
 	column_binding_map_t<idx_t> column_values;
 	expression_map_t<idx_t> expression_values;
-	auto resolve_value = [&](const JoinPredicate &predicate, bool left) {
+	auto resolve_value = [&](const JoinPredicate &predicate, bool left, const DistinctCount &domain) {
 		auto binding = predicate.GetEqualityBinding(left);
 		if (binding.table_index.IsValid()) {
 			auto entry = column_values.emplace(binding, values.size());
 			if (entry.second) {
-				values.push_back({RelationIndex(binding.table_index.index), binding});
+				values.push_back({RelationIndex(binding.table_index.index), binding, domain.distinct_count});
+			} else {
+				auto &value = values[entry.first->second];
+				value.domain = MaxValue(value.domain, domain.distinct_count);
 			}
 			return entry.first->second;
 		}
@@ -34,7 +37,10 @@ EqualitySelectivity::EqualitySelectivity(const vector<EqualitySelectivityInput> 
 		if (entry.second) {
 			auto &relations = left ? predicate.GetLeftSet() : predicate.GetRightSet();
 			D_ASSERT(relations.count == 1);
-			values.push_back({relations.relations[0], ColumnBinding()});
+			values.push_back({relations.relations[0], ColumnBinding(), domain.distinct_count});
+		} else {
+			auto &value = values[entry.first->second];
+			value.domain = MaxValue(value.domain, domain.distinct_count);
 		}
 		return entry.first->second;
 	};
@@ -42,9 +48,9 @@ EqualitySelectivity::EqualitySelectivity(const vector<EqualitySelectivityInput> 
 	vector<EqualitySelectivityTerm> terms;
 	terms.reserve(equalities.size());
 	for (auto &input : equalities) {
-		auto left = resolve_value(input.predicate, true);
-		auto right = resolve_value(input.predicate, false);
-		terms.push_back({left, right, input.domain});
+		auto left = resolve_value(input.predicate, true, input.left_domain);
+		auto right = resolve_value(input.predicate, false, input.right_domain);
+		terms.push_back({left, right, CardinalityValue(1)});
 		available.Connect(left, right);
 	}
 	for (idx_t i = 0; i < terms.size(); i++) {
@@ -52,8 +58,6 @@ EqualitySelectivity::EqualitySelectivity(const vector<EqualitySelectivityInput> 
 		auto group = available.GetGroup(equality.left_value);
 		equality.equality_class = group;
 		direct_terms[equalities[i].relations].push_back(equality);
-		auto &entry = classes[group];
-		entry.domain = MaxValue(entry.domain, equality.domain);
 		AddValue(group, equality.left_value);
 		AddValue(group, equality.right_value);
 	}
@@ -77,6 +81,68 @@ EqualitySelectivity::EqualitySelectivity(const vector<EqualitySelectivityInput> 
 	for (auto &entry : relation_classes) {
 		std::sort(entry.second.begin(), entry.second.end());
 	}
+	for (auto &value : values) {
+		component_domains.push_back(value.domain.IsZero() ? CardinalityValue(1) : value.domain);
+	}
+	for (auto &input : equalities) {
+		if (input.left_domain.source == DistinctCountSource::CARDINALITY ||
+		    input.right_domain.source == DistinctCountSource::CARDINALITY) {
+			BuildFallbackSupports(equalities);
+			break;
+		}
+	}
+}
+
+void EqualitySelectivity::BuildFallbackSupports(const vector<EqualitySelectivityInput> &equalities) {
+	Connections inputs;
+	for (auto &input : equalities) {
+		auto &pair = input.relations.get();
+		inputs.Connect(pair.relations[0].index, pair.relations[1].index);
+	}
+	unordered_set<idx_t> supported;
+	for (auto &input : equalities) {
+		if (input.left_domain.source != DistinctCountSource::CARDINALITY ||
+		    input.right_domain.source != DistinctCountSource::CARDINALITY) {
+			supported.insert(inputs.GetGroup(input.relations.get().relations[0].index));
+		}
+	}
+	unordered_map<idx_t, idx_t> support_indexes;
+	for (auto &entry : relation_classes) {
+		auto group = inputs.GetGroup(entry.first.index);
+		if (supported.count(group)) {
+			continue;
+		}
+		auto index = support_indexes.emplace(group, fallback_supports.size());
+		if (index.second) {
+			fallback_supports.emplace_back();
+		}
+		fallback_support_by_relation.emplace(entry.first, index.first->second);
+		fallback_supports[index.first->second].relations.push_back(entry.first);
+	}
+	for (auto &entry : classes) {
+		for (auto &relation : entry.second.values) {
+			auto support = GetFallbackSupport(relation.first);
+			if (!support.IsValid()) {
+				continue;
+			}
+			CardinalityValue product(1), largest(0);
+			for (auto value : relation.second) {
+				auto domain = component_domains[value];
+				product *= domain;
+				largest = MaxValue(largest, domain);
+			}
+			fallback_supports[support.GetIndex()].intra_relation_domain *= product / largest;
+		}
+	}
+}
+
+const vector<EqualityFallbackSupport> &EqualitySelectivity::GetFallbackSupports() const {
+	return fallback_supports;
+}
+
+optional_idx EqualitySelectivity::GetFallbackSupport(RelationIndex relation) const {
+	auto entry = fallback_support_by_relation.find(relation);
+	return entry == fallback_support_by_relation.end() ? optional_idx() : optional_idx(entry->second);
 }
 
 idx_t EqualitySelectivity::Connections::GetGroup(idx_t value) {
@@ -103,16 +169,29 @@ void EqualitySelectivity::ConnectTerm(EqualitySelectivityFactor &factor, Connect
 	if (!connections.Connect(term.left_value, term.right_value)) {
 		return;
 	}
-	factor.terms.push_back(term);
-	if (!accounted.Connect(term.left_value, term.right_value)) {
-		factor.implied.push_back(term);
+	auto left = accounted.GetGroup(term.left_value);
+	auto right = accounted.GetGroup(term.right_value);
+	auto weighted = term;
+	auto left_domain = values[term.left_value].domain;
+	auto right_domain = values[term.right_value].domain;
+	weighted.domain = MinValue(left_domain.IsZero() ? CardinalityValue(1) : left_domain,
+	                           right_domain.IsZero() ? CardinalityValue(1) : right_domain);
+	factor.terms.push_back(weighted);
+	if (!accounted.Connect(left, right)) {
+		factor.implied.push_back(weighted);
+	} else {
+		// Product(binding domains) / largest domain is independent of the chosen spanning connections.
+		auto component_domain = MinValue(component_domains[left], component_domains[right]);
+		if (!weighted.domain.HasSameRepresentation(component_domain)) {
+			factor.scalar_adjustment *= weighted.domain / component_domain;
+		}
+		component_domains[accounted.GetGroup(left)] = MaxValue(component_domains[left], component_domains[right]);
 	}
 }
 
 EqualitySelectivityFactor EqualitySelectivity::Connect(JoinRelationSet &pair) {
 	EqualitySelectivityFactor result;
 	Connections connections;
-	// Preserve predicate-local domains before adding inferred coordinates.
 	for (auto &term : direct_terms.at(pair)) {
 		ConnectTerm(result, connections, term);
 	}
@@ -132,10 +211,10 @@ EqualitySelectivityFactor EqualitySelectivity::Connect(JoinRelationSet &pair) {
 		auto &right_values = right_entry->second;
 		// A star preserves every binding connection without constructing a clique.
 		for (auto value : left_values) {
-			ConnectTerm(result, connections, {value, right_values[0], group.domain, group_index});
+			ConnectTerm(result, connections, {value, right_values[0], CardinalityValue(1), group_index});
 		}
 		for (idx_t i = 1; i < right_values.size(); i++) {
-			ConnectTerm(result, connections, {left_values[0], right_values[i], group.domain, group_index});
+			ConnectTerm(result, connections, {left_values[0], right_values[i], CardinalityValue(1), group_index});
 		}
 	}
 	return result;

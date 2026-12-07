@@ -109,7 +109,7 @@ SELECT count(*) FROM correlated a JOIN correlated b USING (x, y);
 ----
 1024
 
-# Unknown domains use the row-count fallback for each independent equality connection.
+# Row-count fallbacks do not establish an independent dimension for every connection.
 query II
 EXPLAIN (FORMAT JSON)
 WITH coordinates AS NOT MATERIALIZED (
@@ -118,4 +118,14 @@ WITH coordinates AS NOT MATERIALIZED (
 SELECT a.v FROM coordinates a JOIN coordinates b ON a.x=b.x
 JOIN coordinates c ON b.y=c.y AND c.z=a.z;
 ----
-logical_opt	<REGEX>:(?s).*"Estimated Cardinality":\s*"1"\s*}\s*}\s*\]\s*$
+logical_opt	<REGEX>:(?s).*"Estimated Cardinality":\s*"64"\s*}\s*}\s*\]\s*$
+
+query II
+EXPLAIN (FORMAT JSON)
+WITH coordinates AS NOT MATERIALIZED (
+    SELECT (i%4)::INTEGER x, ((i//4)%4)::INTEGER y, ((i//16)%4)::INTEGER z, i v FROM range(512) t(i)
+)
+SELECT a.v FROM coordinates a JOIN coordinates b ON a.x=b.x
+JOIN coordinates c ON b.y=c.y AND c.z=a.z;
+----
+logical_opt	<REGEX>:(?s).*"Estimated Cardinality":\s*"512"\s*}\s*}\s*\]\s*$

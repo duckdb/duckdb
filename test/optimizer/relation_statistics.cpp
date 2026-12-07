@@ -5063,6 +5063,111 @@ TEST_CASE("Inferred composite connections retain the conditional joint domain", 
 	REQUIRE(estimator.EstimateCardinality(root).GetDouble() == Approx(8));
 }
 
+TEST_CASE("Redundant fallback equalities preserve scalar rank", "[optimizer][relation_statistics]") {
+	for (auto source : {DistinctCountSource::CARDINALITY, DistinctCountSource::EXACT}) {
+		for (bool swap_domains : {false, true}) {
+			for (bool reverse : {false, true}) {
+				for (bool redundant : {false, true}) {
+					CAPTURE(source, swap_domains, reverse, redundant);
+					JoinRelationSetManager sets;
+					JoinPredicateModel model;
+					vector<unique_ptr<FilterInfo>> filters;
+					ColumnBinding ax(TableIndex(0), ProjectionIndex(0)), ay(TableIndex(0), ProjectionIndex(1));
+					ColumnBinding bx(TableIndex(1), ProjectionIndex(0)), cx(TableIndex(2), ProjectionIndex(0));
+					vector<idx_t> domains = swap_domains ? vector<idx_t> {10, 1000} : vector<idx_t> {1000, 10};
+					vector<RelationStats> stats {CreateStats({ax, ay}, domains, 1000), CreateStats({bx}, {1000}, 1000),
+					                             CreateStats({cx}, {100}, 1000)};
+					for (auto &relation : stats) {
+						for (auto &column : relation.columns) {
+							column.current_domain.source = source;
+							column.total_domain.source = source;
+						}
+					}
+					vector<pair<ColumnBinding, ColumnBinding>> edges {{ax, bx}, {bx, cx}, {ay, cx}};
+					if (redundant) {
+						edges.emplace_back(ay, bx);
+					}
+					if (reverse) {
+						std::reverse(edges.begin(), edges.end());
+					}
+					for (auto &edge : edges) {
+						auto &left = sets.GetJoinRelation(RelationIndex(edge.first.table_index.index));
+						auto &right = sets.GetJoinRelation(RelationIndex(edge.second.table_index.index));
+						auto filter = make_uniq<FilterInfo>(
+						    CreateJoinComparison(edge.first, edge.second, ExpressionType::COMPARE_EQUAL),
+						    sets.Union(left, right), filters.size());
+						filter->SetLeftSet(left);
+						filter->SetRightSet(right);
+						filter->left_binding = edge.first;
+						filter->right_binding = edge.second;
+						model.RegisterPredicate(*filter, JoinPredicateClass::INNER_EQUALITY, edge.first, edge.second);
+						filters.push_back(std::move(filter));
+					}
+					model.BuildEqualityClosure();
+					CardinalityEstimator estimator(sets, model);
+					estimator.Initialize(stats);
+					auto &root = sets.GetJoinRelation(
+					    unordered_set<RelationIndex> {RelationIndex(0), RelationIndex(1), RelationIndex(2)});
+					REQUIRE(estimator.EstimateCardinality(root).GetDouble() ==
+					        Approx(source == DistinctCountSource::CARDINALITY ? 1000 : 1));
+				}
+			}
+		}
+	}
+}
+
+TEST_CASE("Disconnected fallback supports retain separate confidence bounds", "[optimizer][relation_statistics]") {
+	JoinRelationSetManager sets;
+	JoinPredicateModel model;
+	vector<unique_ptr<FilterInfo>> filters;
+	vector<RelationStats> stats;
+	for (idx_t i = 0; i < 5; i++) {
+		auto x = ColumnBinding(TableIndex(i), ProjectionIndex(0));
+		auto y = ColumnBinding(TableIndex(i), ProjectionIndex(1));
+		auto rows = i < 3 ? idx_t(64) : idx_t(4096);
+		stats.push_back(CreateStats({x, y}, {rows, rows}, rows));
+		for (auto &column : stats.back().columns) {
+			column.current_domain.source = DistinctCountSource::CARDINALITY;
+			column.total_domain.source = DistinctCountSource::CARDINALITY;
+		}
+	}
+	idx_t expected = 64 * 4096;
+	SECTION("Both components lack domain evidence") {
+	}
+	SECTION("An observed domain excludes its component from the fallback bound") {
+		stats[0].columns[0].current_domain.source = DistinctCountSource::EXACT;
+		stats[0].columns[0].total_domain.source = DistinctCountSource::EXACT;
+		expected = 4096;
+	}
+	SECTION("An existing key excludes its component from the fallback bound") {
+		stats[0].unique_keys.push_back({0});
+		expected = 4096;
+	}
+	auto binding = [](idx_t relation, idx_t column) {
+		return ColumnBinding(TableIndex(relation), ProjectionIndex(column));
+	};
+	for (auto edge : {make_pair(binding(0, 0), binding(1, 0)), make_pair(binding(1, 1), binding(2, 0)),
+	                  make_pair(binding(2, 1), binding(0, 1)), make_pair(binding(3, 0), binding(4, 0))}) {
+		auto &left = sets.GetJoinRelation(RelationIndex(edge.first.table_index.index));
+		auto &right = sets.GetJoinRelation(RelationIndex(edge.second.table_index.index));
+		auto filter =
+		    make_uniq<FilterInfo>(CreateJoinComparison(edge.first, edge.second, ExpressionType::COMPARE_EQUAL),
+		                          sets.Union(left, right), filters.size());
+		filter->SetLeftSet(left);
+		filter->SetRightSet(right);
+		filter->left_binding = edge.first;
+		filter->right_binding = edge.second;
+		model.RegisterPredicate(*filter, JoinPredicateClass::INNER_EQUALITY, edge.first, edge.second);
+		filters.push_back(std::move(filter));
+	}
+	model.BuildEqualityClosure();
+	CardinalityEstimator estimator(sets, model);
+	estimator.Initialize(stats);
+	auto &root = sets.GetJoinRelation(unordered_set<RelationIndex> {
+	    RelationIndex(0), RelationIndex(1), RelationIndex(2), RelationIndex(3), RelationIndex(4)});
+	REQUIRE(estimator.EstimateCardinality(root).GetDouble() == Approx(expected));
+}
+
 TEST_CASE("Expression equality accounting recognizes only available identical operands",
           "[optimizer][relation_statistics]") {
 	DuckDB db;
