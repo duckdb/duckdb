@@ -313,7 +313,7 @@ private:
 	                              const vector<JoinFilterPushdownColumn> &columns);
 	static void AddFilterEquality(filter_equality_graph_t &equalities, ColumnBinding lhs, ColumnBinding rhs);
 	static void CollectJoinFilterEqualities(const LogicalComparisonJoin &join, filter_equality_graph_t &equalities);
-	static bool OperatorHasVolatileEffects(const LogicalOperator &op);
+	static bool OperatorHasVolatileExpressions(const LogicalOperator &op);
 	static bool FilterTargetPreservesLeftInput(JoinType type);
 	static bool FilterTargetPreservesRightInput(JoinType type);
 
@@ -437,11 +437,7 @@ void FilterTargetFinder::FindScanFilterTargets(LogicalGet &get, const vector<Joi
 	}
 }
 
-bool FilterTargetFinder::OperatorHasVolatileEffects(const LogicalOperator &op) {
-	if (op.type == LogicalOperatorType::LOGICAL_GET &&
-	    op.Cast<LogicalGet>().function.stability == FunctionStability::VOLATILE) {
-		return true;
-	}
+bool FilterTargetFinder::OperatorHasVolatileExpressions(const LogicalOperator &op) {
 	bool result = false;
 	LogicalOperatorVisitor::EnumerateExpressions(
 	    op, [&](const unique_ptr<Expression> *expr) { result |= (*expr)->IsVolatile(); });
@@ -554,6 +550,12 @@ void FilterTargetFinder::CollectEqualities(const LogicalOperator &op,
 
 bool FilterTargetFinder::CanSkipSubtreeInternal(const LogicalOperator &op) {
 	switch (op.type) {
+	case LogicalOperatorType::LOGICAL_GET:
+		// A scan can accept filters even when skipping the scan entirely would suppress a side effect.
+		if (op.Cast<LogicalGet>().function.stability == FunctionStability::VOLATILE) {
+			return false;
+		}
+		break;
 	case LogicalOperatorType::LOGICAL_INSERT:
 	case LogicalOperatorType::LOGICAL_UPDATE:
 	case LogicalOperatorType::LOGICAL_DELETE:
@@ -565,7 +567,7 @@ bool FilterTargetFinder::CanSkipSubtreeInternal(const LogicalOperator &op) {
 	default:
 		break;
 	}
-	if (OperatorHasVolatileEffects(op)) {
+	if (OperatorHasVolatileExpressions(op)) {
 		return false;
 	}
 	for (auto &child : op.children) {
@@ -632,7 +634,7 @@ FilterTargetFinder::ExpandEquivalentFilterColumns(const filter_equality_graph_t 
 
 void FilterTargetFinder::FindJoinFilterTargets(LogicalOperator &op, const FilterColumns &state,
                                                FilterTargets &targets) {
-	if (OperatorHasVolatileEffects(op)) {
+	if (OperatorHasVolatileExpressions(op)) {
 		return;
 	}
 	const auto inner = op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT ||
@@ -700,7 +702,7 @@ void FilterTargetFinder::FindWindowFilterTargets(LogicalWindow &window, const ve
 
 void FilterTargetFinder::FindTargets(LogicalOperator &op, const FilterColumns &state, FilterTargets &targets) {
 	const auto &columns = state.columns;
-	if (columns.empty() || OperatorHasVolatileEffects(op)) {
+	if (columns.empty() || OperatorHasVolatileExpressions(op)) {
 		return;
 	}
 	switch (op.type) {
