@@ -4869,6 +4869,10 @@ public:
 		/// `file_row_number`, a BIGINT holding the position of the row within the file it was read from, counting
 		/// from 0. Produced by a function that reads a single file when it is wrapped in a `MultiFileFunction`.
 		FILE_ROW_NUMBER = 0,
+		/// Stands in for the columns of the table when a query reads none of them (e.g. `count(*)`). Its vector of the
+		/// output chunk carries only the number of rows: set the size of the chunk and write no values, so none of
+		/// the data behind the columns needs to be read. Without it, the scan produces its first column instead.
+		EMPTY = 1,
 	};
 
 	/// The first column index that stands for a virtual column rather than a declared one. The index the inputs'
@@ -6190,6 +6194,7 @@ public:
 	class CopyToFlushInput;
 	class CopyToFinalizeInput;
 	class CopyToStatisticsInput;
+	class CopyToFileSizeInput;
 	class CopyFromBindInput;
 	class CopyFromInitGlobalInput;
 	class CopyFromInitLocalInput;
@@ -6213,6 +6218,9 @@ public:
 	/// Called once per output file after its finalize callback, to report the statistics of the written file when the
 	/// statement asks for them (`RETURN_STATS`). Optional: without it, `RETURN_STATS` is rejected. Unstable API.
 	using CopyToStatisticsCallback = void (*)(CopyToStatisticsInput &input);
+	/// Called while writing a file to learn its current size, which `FILE_SIZE_BYTES` uses to rotate to a new file;
+	/// must call `SetFileSize`. Optional: without it, `FILE_SIZE_BYTES` is rejected. Unstable API.
+	using CopyToFileSizeCallback = void (*)(CopyToFileSizeInput &input);
 
 	/// Called once per `COPY ... FROM` statement while it is bound. Required for the side.
 	using CopyFromBindCallback = void (*)(CopyFromBindInput &input);
@@ -6259,6 +6267,7 @@ public:
 	auto SetCopyToFlushCallback(CopyToFlushCallback callback) & -> CopyFunction &;
 	auto SetCopyToFinalizeCallback(CopyToFinalizeCallback callback) & -> CopyFunction &;
 	auto SetCopyToStatisticsCallback(CopyToStatisticsCallback callback) & -> CopyFunction &;
+	auto SetCopyToFileSizeCallback(CopyToFileSizeCallback callback) & -> CopyFunction &;
 
 	auto SetCopyFromBindCallback(CopyFromBindCallback callback) & -> CopyFunction &;
 	auto SetCopyFromInitGlobalCallback(CopyFromInitGlobalCallback callback) & -> CopyFunction &;
@@ -6282,6 +6291,7 @@ private:
 	CopyToFlushCallback copy_to_flush_callback = nullptr;
 	CopyToFinalizeCallback copy_to_finalize_callback = nullptr;
 	CopyToStatisticsCallback copy_to_statistics_callback = nullptr;
+	CopyToFileSizeCallback copy_to_file_size_callback = nullptr;
 	CopyFromBindCallback copy_from_bind_callback = nullptr;
 	CopyFromInitGlobalCallback copy_from_init_global_callback = nullptr;
 	CopyFromInitLocalCallback copy_from_init_local_callback = nullptr;
@@ -6632,6 +6642,12 @@ public:
 		/// Reports the size of the file in bytes. Reported as 0 when not set.
 		auto SetFileSize(idx_t file_size_bytes) -> void;
 
+		/// Reports the size of the footer of the file in bytes. Reported as NULL when not set.
+		auto SetFooterSize(idx_t footer_size_bytes) -> void;
+
+		/// Reports a named unsigned integer in the extra information of the file. Setting a name again replaces it.
+		auto SetExtraInfo(const std::string &name, idx_t value) -> void;
+
 		/// The query context. Borrowed, valid only for the callback duration.
 		auto GetContext() -> Context &;
 
@@ -6642,6 +6658,44 @@ public:
 
 		void *args;
 		Context context;
+
+		void *GetBindDataInternal() const;
+		void *GetInitDataInternal() const;
+		void *GetUserDataInternal() const;
+	};
+
+	/// What the `COPY ... TO` file size callback works with. Borrowed, valid only for the callback duration. Unstable
+	/// API.
+	class CopyToFileSizeInput {
+		friend detail::HandleFactory;
+
+	public:
+		/// The bind data set via `CopyToBindInput::SetBindData`.
+		template <class T>
+		auto GetBindData() const -> const T & {
+			return *static_cast<const T *>(GetBindDataInternal());
+		}
+
+		/// The init data set via `CopyToInitInput::SetInitData` for the file being written.
+		template <class T>
+		auto GetInitData() const -> T & {
+			return *static_cast<T *>(GetInitDataInternal());
+		}
+
+		/// The user data set via `CopyFunction::SetUserData`.
+		template <class T>
+		auto GetUserData() const -> T & {
+			return *static_cast<T *>(GetUserDataInternal());
+		}
+
+		/// Reports the current size of the file in bytes.
+		auto SetFileSize(idx_t file_size_bytes) -> void;
+
+	private:
+		explicit CopyToFileSizeInput(void *args) : args(args) {
+		}
+
+		void *args;
 
 		void *GetBindDataInternal() const;
 		void *GetInitDataInternal() const;

@@ -51,6 +51,8 @@ class CV2ScanOptions {
 public:
 	//! Whether the scan only produces the columns the query reads
 	bool projection_pushdown = false;
+	//! Whether the scan can produce the empty virtual column, which stands in for the columns when the query reads none
+	bool empty_column = false;
 	//! The callback that is offered the filters of the query, and the user data it receives
 	duckdb_v2_table_function_filter_pushdown_callback_fn filter_pushdown_cb = nullptr;
 	shared_ptr<CV2UserData> user_data;
