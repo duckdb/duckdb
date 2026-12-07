@@ -82,6 +82,10 @@ public:
 private:
 	struct JoinReconstructionStep;
 	struct RetainedPlan;
+	struct ExactEqualityKey {
+		idx_t group;
+		unique_ptr<Expression> expression;
+	};
 
 	//! Normalize extracted predicates and prepare immutable region evidence.
 	void PreparePredicateModel(LogicalOperator &op);
@@ -161,7 +165,8 @@ private:
 	vector<reference<const JoinOrderOperator>> candidate_constraints;
 	unordered_set<idx_t> operator_costing_predicates;
 	unordered_set<idx_t> reconstructed_operators;
-	vector<vector<unique_ptr<Expression>>> exact_equality_classes;
+	//! Executable keys in equality classes spanning at least three region inputs.
+	column_binding_map_t<ExactEqualityKey> exact_equality_keys;
 
 	//! Candidate connectivity and INNER companion restrictions.
 	vector<idx_t> inner_companion_roots;

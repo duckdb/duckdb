@@ -1,5 +1,5 @@
 # name: test/optimizer/cte_consumer_hidden_join_keys.test
-# description: Repeated CTE consumers preserve multiplicity and reusable filters across computed joins
+# description: Repeated CTE consumers preserve multiplicity and independent filters across computed joins
 # group: [optimizer]
 
 statement ok
@@ -23,46 +23,54 @@ statement ok
 ANALYZE;
 
 statement ok
-CREATE VIEW adjacent_years AS
+CREATE VIEW year_pairs AS
 WITH totals AS MATERIALIZED (
     SELECT week, sum(amount) AS total
-    FROM sales JOIN calendar USING (date_key)
+    FROM sales, calendar
+    WHERE sales.date_key = calendar.date_key
     GROUP BY week
 )
 SELECT x.week, x.total AS current_total, y.total AS next_total
 FROM (
     SELECT totals.week, total
-    FROM totals JOIN calendar USING (week)
-    WHERE year = 2001
-) x
-JOIN (
+    FROM totals, calendar
+    WHERE totals.week = calendar.week AND year = 2001
+) x, (
     SELECT totals.week, total
-    FROM totals JOIN calendar USING (week)
-    WHERE year = 2002
-) y ON x.week = y.week - 53;
+    FROM totals, calendar
+    WHERE totals.week = calendar.week AND year = 2003
+) y
+WHERE x.week = y.week - 106;
 
 query III
-SELECT count(*), sum(current_total), sum(next_total) FROM adjacent_years;
+SELECT count(*), sum(current_total), sum(next_total) FROM year_pairs;
 ----
-2597	14543200	24178070
+2597	14543200	33812940
 
-# Both consumers filter the producer to the 742 dates in their combined week domain.
+# The disjoint year domains exclude the intervening year as well.
 query II
 EXPLAIN (ANALYZE, FORMAT JSON)
-SELECT count(*), sum(current_total), sum(next_total) FROM adjacent_years;
+SELECT count(*), sum(current_total), sum(next_total) FROM year_pairs;
 ----
-analyzed_plan	<REGEX>:(?s).*"Table": "[^"]*[.]calendar"[^}]*"Dynamic Filters": "[^"]* OR [^"]*"[^}]*},\s*"intermediate_rows": 742,.*
+analyzed_plan	<REGEX>:(?s).*"Table": "[^"]*[.]calendar"[^}]*},\s*"intermediate_rows": 742,.*
+
+# The producer aggregates 7,420 sales into 106 weeks, rather than processing every year.
+query II
+EXPLAIN (ANALYZE, FORMAT JSON)
+SELECT count(*), sum(current_total), sum(next_total) FROM year_pairs;
+----
+analyzed_plan	<REGEX>:(?s).*"intermediate_rows": 106,[^{}]*"type": "(HASH_GROUP_BY|PERFECT_HASH_GROUP_BY)",\s*"children":\s*\[\s*\{\s*"extra_info":\s*\{[^}]*\},\s*"intermediate_rows": 7420,.*
 
 statement ok
 PREPARE repeated_consumers AS
-SELECT count(*), sum(current_total), sum(next_total) FROM adjacent_years;
+SELECT count(*), sum(current_total), sum(next_total) FROM year_pairs;
 
 query III
 EXECUTE repeated_consumers;
 ----
-2597	14543200	24178070
+2597	14543200	33812940
 
 query III
 EXECUTE repeated_consumers;
 ----
-2597	14543200	24178070
+2597	14543200	33812940

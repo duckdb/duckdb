@@ -337,12 +337,20 @@ optional<RelationStats> QueryGraphManager::ProjectRetainedStats(CardinalityEstim
 }
 
 void QueryGraphManager::PrepareExactEqualityClasses() {
-	exact_equality_classes.clear();
+	struct ExactColumn {
+		reference<const Expression> expression;
+		RelationIndex relation;
+	};
 	JoinEqualityGroups groups;
-	column_binding_map_t<unique_ptr<Expression>> columns;
+	column_binding_map_t<ExactColumn> columns;
+	auto &closure = predicate_model.GetEqualityClosure();
 	for (auto predicate_ref : predicate_model.GetPredicates()) {
 		auto &predicate = predicate_ref.get();
 		if (!predicate.CanBuildEqualityClosure() || predicate.GetComparisonType() != ExpressionType::COMPARE_EQUAL) {
+			continue;
+		}
+		auto class_index = closure.GetClassIndex(predicate);
+		if (!class_index.IsValid() || closure.GetClasses()[class_index.GetIndex()].relations.size() < 3) {
 			continue;
 		}
 		auto &comparison = predicate.GetFilter().filter->Cast<BoundFunctionExpression>();
@@ -356,27 +364,24 @@ void QueryGraphManager::PrepareExactEqualityClasses() {
 		auto left = lhs.Cast<BoundColumnRefExpression>().Binding();
 		auto right = rhs.Cast<BoundColumnRefExpression>().Binding();
 		groups.AddEquality(left, right);
-		if (columns.find(left) == columns.end()) {
-			columns.emplace(left, lhs.Copy());
-		}
-		if (columns.find(right) == columns.end()) {
-			columns.emplace(right, rhs.Copy());
-		}
+		columns.emplace(left, ExactColumn {lhs, JoinOrderUtil::GetBindingRelation(predicate.GetEqualityBinding(true))});
+		columns.emplace(right,
+		                ExactColumn {rhs, JoinOrderUtil::GetBindingRelation(predicate.GetEqualityBinding(false))});
 	}
-	unordered_map<idx_t, idx_t> group_indexes;
+	unordered_map<idx_t, unordered_set<RelationIndex>> group_relations;
+	for (auto &column : columns) {
+		group_relations[groups.GetGroup(column.first)].insert(column.second.relation);
+	}
 	for (auto &column : columns) {
 		auto group = groups.GetGroup(column.first);
-		auto entry = group_indexes.emplace(group, exact_equality_classes.size());
-		if (entry.second) {
-			exact_equality_classes.emplace_back();
+		if (group_relations.at(group).size() >= 3) {
+			exact_equality_keys.emplace(column.first, ExactEqualityKey {group, column.second.expression.get().Copy()});
 		}
-		exact_equality_classes[entry.first->second].push_back(std::move(column.second));
 	}
 }
 
 void QueryGraphManager::AddImpliedJoinKeys(LogicalOperator &op) {
-	auto &equality_classes = exact_equality_classes;
-	if (equality_classes.empty()) {
+	if (exact_equality_keys.empty()) {
 		return;
 	}
 	auto &root = op.type == LogicalOperatorType::LOGICAL_FILTER ? *op.children[0] : op;
@@ -389,65 +394,66 @@ void QueryGraphManager::AddImpliedJoinKeys(LogicalOperator &op) {
 	}
 	auto left_bindings = join.children[0]->GetColumnBindings();
 	auto right_bindings = join.children[1]->GetColumnBindings();
-	column_binding_map_t<idx_t> left, right;
+	struct Candidate {
+		optional_ptr<const Expression> left, right;
+		idx_t left_position = 0;
+		bool has_key = false;
+	};
+	unordered_map<idx_t, Candidate> candidates;
 	for (idx_t i = 0; i < left_bindings.size(); i++) {
-		left.emplace(left_bindings[i], i);
-	}
-	for (idx_t i = 0; i < right_bindings.size(); i++) {
-		right.emplace(right_bindings[i], i);
-	}
-	column_binding_map_t<idx_t> class_indexes;
-	for (idx_t i = 0; i < equality_classes.size(); i++) {
-		for (auto &key : equality_classes[i]) {
-			class_indexes.emplace(key->Cast<BoundColumnRefExpression>().Binding(), i);
+		auto key = exact_equality_keys.find(left_bindings[i]);
+		if (key == exact_equality_keys.end()) {
+			continue;
+		}
+		auto &candidate = candidates[key->second.group];
+		if (!candidate.left) {
+			candidate.left = *key->second.expression;
+			candidate.left_position = i;
 		}
 	}
-	vector<bool> has_key(equality_classes.size(), false);
+	for (auto &binding : right_bindings) {
+		auto key = exact_equality_keys.find(binding);
+		if (key == exact_equality_keys.end()) {
+			continue;
+		}
+		auto candidate = candidates.find(key->second.group);
+		if (candidate != candidates.end() && !candidate->second.right) {
+			candidate->second.right = *key->second.expression;
+		}
+	}
 	for (auto &condition : join.conditions) {
 		if (!condition.IsComparison() || condition.GetComparisonType() != ExpressionType::COMPARE_EQUAL ||
 		    condition.GetLHS().GetExpressionType() != ExpressionType::BOUND_COLUMN_REF ||
 		    condition.GetRHS().GetExpressionType() != ExpressionType::BOUND_COLUMN_REF) {
 			continue;
 		}
-		auto lhs = class_indexes.find(condition.GetLHS().Cast<BoundColumnRefExpression>().Binding());
-		auto rhs = class_indexes.find(condition.GetRHS().Cast<BoundColumnRefExpression>().Binding());
-		if (lhs != class_indexes.end() && rhs != class_indexes.end() && lhs->second == rhs->second) {
-			has_key[lhs->second] = true;
+		auto lhs = exact_equality_keys.find(condition.GetLHS().Cast<BoundColumnRefExpression>().Binding());
+		auto rhs = exact_equality_keys.find(condition.GetRHS().Cast<BoundColumnRefExpression>().Binding());
+		if (lhs != exact_equality_keys.end() && rhs != exact_equality_keys.end() &&
+		    lhs->second.group == rhs->second.group) {
+			auto candidate = candidates.find(lhs->second.group);
+			if (candidate != candidates.end()) {
+				candidate->second.has_key = true;
+			}
 		}
 	}
-	vector<JoinCondition> conditions;
-	for (idx_t i = 0; i < equality_classes.size(); i++) {
-		if (has_key[i]) {
-			continue;
-		}
-		optional_ptr<const Expression> left_key, right_key;
-		for (auto &key : equality_classes[i]) {
-			auto binding = key->Cast<BoundColumnRefExpression>().Binding();
-			if (left.count(binding) &&
-			    (!left_key || left.at(binding) < left.at(left_key->Cast<BoundColumnRefExpression>().Binding()))) {
-				left_key = *key;
-			}
-			if (right.count(binding) &&
-			    (!right_key || right.at(binding) < right.at(right_key->Cast<BoundColumnRefExpression>().Binding()))) {
-				right_key = *key;
-			}
-		}
-		if (left_key && right_key) {
-			conditions.emplace_back(left_key->Copy(), right_key->Copy(), ExpressionType::COMPARE_EQUAL);
+	vector<Candidate> conditions;
+	for (auto &entry : candidates) {
+		auto &candidate = entry.second;
+		if (candidate.right && !candidate.has_key) {
+			conditions.push_back(candidate);
 		}
 	}
 	// Equivalent subplans must emit keys in the same order, independently of their binding identifiers.
-	std::sort(conditions.begin(), conditions.end(), [&](const JoinCondition &a, const JoinCondition &b) {
-		return left.at(a.GetLHS().Cast<BoundColumnRefExpression>().Binding()) <
-		       left.at(b.GetLHS().Cast<BoundColumnRefExpression>().Binding());
-	});
+	std::sort(conditions.begin(), conditions.end(),
+	          [](const Candidate &a, const Candidate &b) { return a.left_position < b.left_position; });
 	for (auto &condition : conditions) {
-		join.conditions.push_back(std::move(condition));
+		join.conditions.emplace_back(condition.left->Copy(), condition.right->Copy(), ExpressionType::COMPARE_EQUAL);
 	}
 }
 
 GenerateJoinRelation QueryGraphManager::Reconstruct(unique_ptr<LogicalOperator> plan, CardinalityEstimator &estimator) {
-	exact_equality_classes.clear();
+	exact_equality_keys.clear();
 	const auto only_inner_joins =
 	    std::all_of(join_operators.begin(), join_operators.end(), [](const unique_ptr<JoinOrderOperator> &op) {
 		    return op->type == JoinOrderOperatorType::INNER || op->type == JoinOrderOperatorType::CROSS_PRODUCT;
@@ -485,6 +491,7 @@ GenerateJoinRelation QueryGraphManager::Reconstruct(unique_ptr<LogicalOperator> 
 
 	// now we generate the actual joins
 	auto join_tree = GenerateJoins(extracted_relations, steps, estimator);
+	exact_equality_keys.clear();
 	for (auto &join_operator : join_operators) {
 		if (JoinOrderConflictDetector::MustApplyAsOperator(*join_operator) &&
 		    !reconstructed_operators.count(join_operator->index)) {

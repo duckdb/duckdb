@@ -1,5 +1,5 @@
 # name: test/optimizer/pushdown/filter_projection_map.test
-# description: Push predicates through filters that restore the output layout after hidden-column pullup
+# description: Preserve predicate placement and output layout at projected joins
 # group: [pushdown]
 
 statement ok
@@ -92,6 +92,22 @@ WHERE nextval('cross_probe_seq') <= l.i;
 
 query I
 SELECT currval('cross_probe_seq');
+----
+4
+
+statement ok
+CREATE SEQUENCE both_sides_seq;
+
+# A volatile comparison must not become a join key evaluated once per input row.
+query I
+SELECT count(*)
+FROM (VALUES (1), (1)) l(i) CROSS JOIN (VALUES (100), (100)) r(j)
+WHERE nextval('both_sides_seq') + l.i < r.j;
+----
+4
+
+query I
+SELECT currval('both_sides_seq');
 ----
 4
 
