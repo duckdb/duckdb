@@ -598,6 +598,7 @@ private:
 	BoundStatement BindNode(RecursiveCTENode &node);
 	BoundStatement BindNode(QueryNode &node);
 	BoundStatement BindDMLTableNames(QueryNode &node);
+	BoundStatement BindReturningTableForNames(const TableCatalogEntry &table, const Identifier &alias);
 	BoundStatement BindDummyTableForNames(const Identifier &alias);
 	BoundStatement BindNode(StatementNode &node);
 	BoundStatement BindNode(InsertQueryNode &node);

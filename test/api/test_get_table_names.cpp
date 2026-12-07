@@ -101,6 +101,58 @@ TEST_CASE("GetTableNames extracts write targets and scoped reads", "[api]") {
 	REQUIRE_THROWS(con.GetTableNames("DELETE FROM t1; DELETE FROM t2"));
 }
 
+TEST_CASE("GetTableNames uses target metadata for RETURNING", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE wide_target(a INTEGER, b INTEGER, c INTEGER GENERATED ALWAYS AS (a + b))"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE nested_target(s STRUCT(a INTEGER, b INTEGER))"));
+	for (bool qualified : {false, true}) {
+		const unordered_set<string> wide_target {"wide_target"};
+		const unordered_set<string> nested_target {"nested_target"};
+		CHECK(con.GetTableNames("INSERT INTO wide_target VALUES (1, 2) RETURNING COLUMNS('a') + 1", qualified) ==
+		      wide_target);
+		CHECK(con.GetTableNames("INSERT INTO nested_target DEFAULT VALUES RETURNING s.*", qualified) == nested_target);
+		CHECK(con.GetTableNames("UPDATE wide_target SET a = 1 RETURNING COLUMNS('^c$') + 1", qualified) == wide_target);
+		CHECK(con.GetTableNames("WITH changed AS (UPDATE wide_target SET a = 1 RETURNING COLUMNS('a') + 1) "
+		                        "SELECT * FROM changed",
+		                        qualified) == wide_target);
+		const unordered_set<string> missing_target {qualified ? "absent_schema.missing_target" : "missing_target"};
+		const unordered_set<string> missing_catalog {qualified ? "absent_catalog.absent_schema.missing_target"
+		                                                       : "missing_target"};
+		const unordered_set<string> union_sources {"wide_target", "missing_source"};
+		const unordered_set<string> read_alias {qualified ? "wide_target AS src" : "wide_target"};
+		const unordered_set<string> write_alias {qualified ? "main.wide_target" : "wide_target"};
+		CHECK(con.GetTableNames("UPDATE absent_schema.missing_target SET a = 1", qualified) == missing_target);
+		CHECK(con.GetTableNames("UPDATE absent_schema.missing_target SET a = 1 RETURNING a", qualified) ==
+		      missing_target);
+		CHECK(con.GetTableNames("INSERT INTO absent_catalog.absent_schema.missing_target VALUES (1) RETURNING a",
+		                        qualified) == missing_catalog);
+		CHECK(con.GetTableNames("SELECT * FROM wide_target UNION ALL SELECT * FROM missing_source", qualified) ==
+		      union_sources);
+		CHECK(con.GetTableNames("SELECT * FROM wide_target AS src", qualified) == read_alias);
+		CHECK(con.GetTableNames("UPDATE main.wide_target AS dst SET a = 1 RETURNING dst.*", qualified) == write_alias);
+	}
+	REQUIRE(con.Query("SELECT * FROM wide_target")->RowCount() == 0);
+}
+
+TEST_CASE("GetTableNames extracts dependencies when the write target qualifier is ambiguous", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA amb"));
+	REQUIRE_NO_FAIL(con.Query("ATTACH ':memory:' AS amb"));
+	const string sql = "WITH changed AS (UPDATE amb.t SET a = 1) SELECT Count FROM changed";
+	const unordered_set<string> names {"t"};
+	const unordered_set<string> qualified_names {"amb.t"};
+	CHECK(con.GetTableNames(sql) == names);
+	CHECK(con.GetTableNames(sql, true) == qualified_names);
+
+	const string returning_sql = "UPDATE amb.t SET a = 1 RETURNING a + (SELECT max(v) FROM src)";
+	const unordered_set<string> returning_names {"t", "src"};
+	const unordered_set<string> qualified_returning_names {"amb.t", "src"};
+	CHECK(con.GetTableNames(returning_sql) == returning_names);
+	CHECK(con.GetTableNames(returning_sql, true) == qualified_returning_names);
+}
+
 TEST_CASE("Test GetTableNames", "[api]") {
 	DuckDB db(nullptr);
 	Connection con(db);

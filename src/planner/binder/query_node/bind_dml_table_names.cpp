@@ -2,6 +2,7 @@
 
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/catalog/entry_lookup_info.hpp"
+#include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/query_node/delete_query_node.hpp"
 #include "duckdb/parser/query_node/insert_query_node.hpp"
@@ -11,10 +12,41 @@
 #include "duckdb/parser/statement/insert_statement.hpp"
 #include "duckdb/parser/statement/merge_into_statement.hpp"
 #include "duckdb/parser/tableref/basetableref.hpp"
+#include "duckdb/parser/tableref/emptytableref.hpp"
 #include "duckdb/parser/tableref/expressionlistref.hpp"
 #include "duckdb/planner/expression_binder.hpp"
 
 namespace duckdb {
+
+static optional_ptr<TableCatalogEntry> LookupReturningTarget(CatalogEntryRetriever &retriever,
+                                                             const QualifiedName &name) {
+	QualifiedName bound_name;
+	try {
+		bound_name = Binder::BindTableName(retriever, name);
+	} catch (const BinderException &) {
+		// A qualifier can name both a schema and a catalog. Its columns are unknown during discovery.
+		return nullptr;
+	}
+	EntryLookupInfo lookup(CatalogType::TABLE_ENTRY, std::move(bound_name));
+	auto entry = retriever.GetEntry(lookup, OnEntryNotFound::RETURN_NULL);
+	if (!entry || entry->type != CatalogType::TABLE_ENTRY) {
+		return nullptr;
+	}
+	return entry->Cast<TableCatalogEntry>();
+}
+
+BoundStatement Binder::BindReturningTableForNames(const TableCatalogEntry &table, const Identifier &alias) {
+	ExpressionListRef shape;
+	shape.alias = alias;
+	vector<unique_ptr<ParsedExpression>> row;
+	for (auto &column : table.GetColumns().Logical()) {
+		shape.expected_names.push_back(column.Name());
+		shape.expected_types.push_back(column.Type());
+		row.push_back(ConstantExpression::Null());
+	}
+	shape.values.push_back(std::move(row));
+	return Bind(shape);
+}
 
 BoundStatement Binder::BindDMLTableNames(QueryNode &node) {
 	// DML targets are names even if the table does not exist or a CTE shadows it.
@@ -126,27 +158,11 @@ BoundStatement Binder::BindDMLTableNames(QueryNode &node) {
 		auto count = ConstantExpression::FromValue(Value::BIGINT(0));
 		count->SetAlias("Count");
 		returning.select_list.push_back(std::move(count));
+		EmptyTableRef from;
+		return BindSelectNode(returning, Bind(from));
 	}
-	// A known target supplies the width and names for RETURNING * (including EXCLUDE/REPLACE).
-	// Use a metadata-only row; discovery never needs a scan of the destination.
-	for (auto &expr : returning.select_list) {
-		if (expr->GetExpressionClass() != ExpressionClass::STAR) {
-			continue;
-		}
-		EntryLookupInfo lookup(CatalogType::TABLE_ENTRY, BindTableName(target_name));
-		auto entry = entry_retriever.GetEntry(lookup, OnEntryNotFound::RETURN_NULL);
-		if (entry && entry->type == CatalogType::TABLE_ENTRY) {
-			ExpressionListRef shape;
-			shape.alias = target_alias;
-			vector<unique_ptr<ParsedExpression>> row;
-			for (auto &column : entry->Cast<TableCatalogEntry>().GetColumns().Logical()) {
-				shape.expected_names.push_back(column.Name());
-				row.push_back(ConstantExpression::Null());
-			}
-			shape.values.push_back(std::move(row));
-			return BindSelectNode(returning, Bind(shape));
-		}
-		break;
+	if (auto table = LookupReturningTarget(entry_retriever, target_name)) {
+		return BindSelectNode(returning, BindReturningTableForNames(*table, target_alias));
 	}
 	return BindSelectNode(returning, BindDummyTableForNames(target_alias));
 }
