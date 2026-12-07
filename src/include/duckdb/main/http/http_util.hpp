@@ -254,7 +254,8 @@ struct BaseRequest {
 	string proto_host_port;
 	HTTPHeaders headers;
 	HTTPParams &params;
-	//! Whether to return failed request results instead of throwing. Exceptions from attempts still propagate.
+	//! Return unsuccessful HTTP responses and typed request errors instead of throwing, regardless of retry
+	//! eligibility. Exceptions from attempts still propagate.
 	bool try_request = false;
 	//! Borrowed operation-local budget; it must outlive all participating requests.
 	optional_ptr<HTTPRetryBudget> retry_budget;

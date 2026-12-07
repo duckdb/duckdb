@@ -212,6 +212,17 @@ shared_ptr<HTTPRetryQuota> HTTPUtil::GetRetryQuota(const string &proto_host_port
 	return quota;
 }
 
+[[noreturn]] static void ThrowRequestError(const BaseRequest &request, const HTTPResponse &response,
+                                           const string &quota_note = string()) {
+	auto method = EnumUtil::ToString(request.type);
+	auto url = HTTPUtil::RedactURL(request.proto_host_port, request.path);
+	if (!response.HasRequestError()) {
+		throw HTTPException(response, "Request returned HTTP %d for HTTP %s to '%s'%s",
+		                    static_cast<int>(response.status), method, url, quota_note);
+	}
+	throw IOException("%s error for HTTP %s to '%s'%s", response.GetError(), method, url, quota_note);
+}
+
 unique_ptr<HTTPResponse> HTTPUtil::Request(BaseRequest &request) {
 	unique_ptr<HTTPClient> client;
 	return Request(request, client);
@@ -233,6 +244,9 @@ unique_ptr<HTTPResponse> HTTPUtil::Request(BaseRequest &request, unique_ptr<HTTP
 	if (!response) {
 		auto method = EnumUtil::ToString(request.type);
 		throw IOException("HTTP provider returned no response for HTTP %s to '%s'", method, request.url);
+	}
+	if (!response->Success() && !request.try_request) {
+		ThrowRequestError(request, *response);
 	}
 	return response;
 }
@@ -520,16 +534,16 @@ HTTPUtil::RunRequestWithRetry(const std::function<unique_ptr<HTTPResponse>(void)
 
 	// With a coordinator-owned budget the outcome is settled by the coordinator once it has validated the response:
 	// an error document behind HTTP 200 is a failure or a retry there and must not refund the retry it consumed.
-	if (!should_retry) {
-		retry_budget->RecordStatusOutcome(response->Success());
+	if (!should_retry && response->Success()) {
+		retry_budget->RecordStatusOutcome(true);
 		return response;
 	}
-	// The request failed: it could not be retried any further or is not replay-safe.
+	// Failed responses use the same reporting path, whether or not they were eligible for retry.
 	retry_budget->RecordStatusOutcome(false);
 	string quota_note;
 	if (retry_budget->QuotaExhausted()) {
 		quota_note = StringUtil::Format(" (retry quota for '%s' exhausted: requests to this host keep failing)",
-		                                request.proto_host_port);
+		                                HTTPUtil::RedactURL(request.proto_host_port, string()));
 	}
 	if (request.try_request) {
 		if (!quota_note.empty()) {
@@ -543,13 +557,7 @@ HTTPUtil::RunRequestWithRetry(const std::function<unique_ptr<HTTPResponse>(void)
 		}
 		return response;
 	}
-	auto method = EnumUtil::ToString(request.type);
-	if (!response->HasRequestError()) {
-		throw HTTPException(*response, "Request returned HTTP %d for HTTP %s to '%s'%s",
-		                    static_cast<int>(response->status), method, request.url, quota_note);
-	}
-	string error = response->GetError();
-	throw IOException("%s error for HTTP %s to '%s'%s", error, method, request.url, quota_note);
+	ThrowRequestError(request, *response, quota_note);
 }
 
 void HTTPParams::Initialize(Context &context) {

@@ -1,4 +1,5 @@
 #include "catch.hpp"
+#include "test_exception_matcher.hpp"
 
 #include "duckdb/main/http/http_retry_budget.hpp"
 #include "duckdb/main/http/http_util.hpp"
@@ -483,6 +484,46 @@ const char *S3_INTERNAL_ERROR_BODY = "<Error><Code>InternalError</Code><Message>
 
 } // namespace
 
+TEST_CASE("HTTP request failures consistently respect try_request", "[http]") {
+	const bool use_retry_loop = GENERATE(false, true);
+	HTTPFailureTestUtil http_util(false);
+	HTTPParams params(http_util);
+	params.retries = 0;
+	GetRequestInfo request("http://retry.example.com/file", HTTPHeaders(), params, nullptr, nullptr);
+	request.try_request = GENERATE(false, true);
+	HTTPStatusCode status;
+	bool request_error;
+	std::tie(status, request_error) = GENERATE(table<HTTPStatusCode, bool>({
+	    {HTTPStatusCode::NotFound_404, false},
+	    {HTTPStatusCode::ServiceUnavailable_503, false},
+	    {HTTPStatusCode::OK_200, true},
+	}));
+	http_util.retry_allowed = GENERATE(false, true);
+	http_util.on_request = [&]() {
+		auto response = MakeResponse(status);
+		if (request_error) {
+			response->request_error = {HTTPRequestErrorType::TIMEOUT, "incomplete response"};
+		}
+		return response;
+	};
+	auto send_request = [&]() {
+		return use_retry_loop ? HTTPUtil::RunRequestWithRetry(http_util.on_request, request, {})
+		                      : http_util.Request(request);
+	};
+	if (request.try_request) {
+		auto response = send_request();
+		REQUIRE(response->status == status);
+		REQUIRE(response->HasRequestError() == request_error);
+		REQUIRE_FALSE(response->Success());
+	} else {
+		REQUIRE_THROWS_MATCHES(
+		    send_request(), std::exception,
+		    ExceptionMatches(
+		        request_error ? ExceptionType::IO : ExceptionType::HTTP,
+		        Catch::Contains(request_error ? "incomplete response" : to_string(static_cast<int32_t>(status)))));
+	}
+}
+
 TEST_CASE("Retry exhaustion does not change HTTP response success", "[http]") {
 	HTTPFailureTestUtil http_util(true);
 	http_util.retry_all = true;
@@ -505,6 +546,33 @@ TEST_CASE("Retry exhaustion does not change HTTP response success", "[http]") {
 	CHECK_FALSE(response->HasRequestError());
 	CHECK(attempts == 2);
 	CHECK(quota->Available() == available - HTTPRetryQuota::RETRY_COST);
+}
+
+TEST_CASE("HTTP request errors redact URLs without changing the request", "[http]") {
+	const string url =
+	    "http://sensitive-user:sensitive-password@retry.example.com/file?sensitive-query#sensitive-fragment";
+	HTTPFailureTestUtil http_util(true);
+	HTTPParams params(http_util);
+	params.retries = 1;
+	const bool request_error = GENERATE(false, true);
+	GetRequestInfo request(url, HTTPHeaders(), params, nullptr, nullptr);
+	http_util.on_request = [&]() {
+		auto response = MakeResponse(HTTPStatusCode::InternalServerError_500);
+		if (request_error) {
+			response->request_error = {HTTPRequestErrorType::TIMEOUT, "incomplete response"};
+		}
+		return response;
+	};
+	// Quota diagnostics must not expose credentials in the host either.
+	auto quota = http_util.GetRetryQuota(request.proto_host_port);
+	REQUIRE(quota->TryAcquire(HTTPRetryQuota::INITIAL_CAPACITY));
+	REQUIRE_THROWS_MATCHES(
+	    http_util.Request(request), std::exception,
+	    ExceptionMatches(request_error ? ExceptionType::IO : ExceptionType::HTTP,
+	                     Catch::Contains("to 'http://redacted@retry.example.com/file?redacted'") &&
+	                         Catch::Contains("retry quota for 'http://redacted@retry.example.com' exhausted") &&
+	                         !Catch::Contains("sensitive-")));
+	REQUIRE(request.url == url);
 }
 
 TEST_CASE("Core retries a final-looking status only when the provider says so", "[http]") {
