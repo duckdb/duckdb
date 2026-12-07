@@ -1584,35 +1584,16 @@ struct IntegralDivisionSafety<ModuloOperator> {
 
 template <class OP>
 static bool IntegralDivisionCannotThrow(BindScalarFunctionInput &input) {
-	const auto &type = input.GetBoundFunction().GetReturnType();
-	bool is_signed;
-	switch (type.id()) {
-	case LogicalTypeId::TINYINT:
-	case LogicalTypeId::SMALLINT:
-	case LogicalTypeId::INTEGER:
-	case LogicalTypeId::BIGINT:
-	case LogicalTypeId::HUGEINT:
-		is_signed = true;
-		break;
-	case LogicalTypeId::UTINYINT:
-	case LogicalTypeId::USMALLINT:
-	case LogicalTypeId::UINTEGER:
-	case LogicalTypeId::UBIGINT:
-	case LogicalTypeId::UHUGEINT:
-		is_signed = false;
-		break;
-	default:
+	const auto &type = input.GetBoundFunction().GetArguments()[1];
+	if (!type.IsIntegral()) {
 		return false;
 	}
-	auto constant = input.TryGetConstant(1);
-	if (!constant || constant->IsNull()) {
-		return false;
-	}
-	auto divisor = constant->TryCastAs(input.GetClientContext(), type);
+	// The function binder casts arguments to the selected signature before this callback.
+	auto divisor = input.TryGetConstant(1);
 	if (!divisor || divisor->IsNull() || *divisor == 0) {
 		return false;
 	}
-	return !is_signed || !IntegralDivisionSafety<OP>::MIN_DIVIDED_BY_NEGATIVE_ONE_OVERFLOWS || *divisor != -1;
+	return !type.IsSigned() || !IntegralDivisionSafety<OP>::MIN_DIVIDED_BY_NEGATIVE_ONE_OVERFLOWS || *divisor != -1;
 }
 
 template <class OP>
