@@ -177,6 +177,19 @@ static bool BigintToPrefixedVarcharCast(Vector &source, Vector &result, idx_t co
 	return true;
 }
 
+static bool IntegerToAbsBigintCast(Vector &source, Vector &result, idx_t count, CastParameters &parameters) {
+	auto values = source.Values<int32_t>();
+	auto writer = FlatVector::Writer<int64_t>(result, count);
+	for (auto entry : values) {
+		if (!entry.IsValid()) {
+			writer.WriteNull();
+			continue;
+		}
+		writer.WriteValue(std::abs(static_cast<int64_t>(entry.GetValue())));
+	}
+	return true;
+}
+
 #if DUCKDB_SMALLER_BINARY(unchecked_numeric_casts)
 static constexpr bool UNCHECKED_CASTS_ENABLED = false;
 #else
@@ -473,6 +486,25 @@ TEST_CASE("Equality comparisons keep registered casts to VARCHAR", "[optimizer][
 	check_count("SELECT count(*) FROM bigints WHERE i::VARCHAR <> 'num_7'", 2);
 	check_count("SELECT count(*) FROM bigints WHERE i::VARCHAR IS DISTINCT FROM 'num_7'", 3);
 	check_count("SELECT count(*) FROM bigints WHERE i::VARCHAR IN ('num_7', 'num_-7')", 2);
+}
+
+TEST_CASE("Equality comparisons keep registered widening integer casts", "[optimizer][cast]") {
+	DuckDB db;
+	Connection connection(db);
+	auto &casts = CastFunctionSet::Get(*connection.context);
+	casts.RegisterCastFunction(LogicalType::INTEGER, LogicalType::BIGINT, BoundCastInfo(IntegerToAbsBigintCast));
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE ints AS SELECT * FROM (VALUES (-7), (7), (3), (NULL)) t(i)"));
+
+	auto check_count = [&](const string &query, int64_t expected) {
+		auto result = connection.Query(query);
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(CHECK_COLUMN(result, 0, {expected}));
+	};
+	// the registered cast maps both -7 and 7 to 7
+	check_count("SELECT count(*) FROM ints WHERE i::BIGINT = 7", 2);
+	check_count("SELECT count(*) FROM ints WHERE i::BIGINT <> 7", 1);
+	check_count("SELECT count(*) FROM ints WHERE i::BIGINT IS NOT DISTINCT FROM 7", 2);
+	check_count("SELECT count(*) FROM ints WHERE i::BIGINT IN (7, 3)", 3);
 }
 
 TEST_CASE("Parquet Bloom filters keep registered casts to VARCHAR", "[optimizer][cast][parquet]") {

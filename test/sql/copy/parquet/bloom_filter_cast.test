@@ -129,3 +129,29 @@ SELECT (SELECT count(*) FROM read_parquet(['{TEST_DIR}/bloom_cast.parquet', '{TE
 true
 
 endloop
+
+# IN filter across union_by_name: non-canonical constants are dropped for the INTEGER file
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM read_parquet(['{TEST_DIR}/bloom_cast.parquet', '{TEST_DIR}/bloom_cast_varchar.parquet'], union_by_name = true) WHERE i IN ('25', '024')
+----
+analyzed_plan	<REGEX>:(?s).*Row Groups Scanned: 0 / 4.*
+
+# union_by_name with NULLs: IN, <>, IS DISTINCT FROM, and IS NOT DISTINCT FROM
+statement ok
+COPY (SELECT i::INTEGER AS i FROM (VALUES (24), (26), (NULL)) t(i)) TO '{TEST_DIR}/bloom_cast_nulls_int.parquet' (FORMAT parquet)
+
+statement ok
+COPY (SELECT i::VARCHAR AS i FROM (VALUES ('24'), ('024'), (NULL)) t(i)) TO '{TEST_DIR}/bloom_cast_nulls_varchar.parquet' (FORMAT parquet)
+
+query IIIIIIII
+SELECT
+	(SELECT count(*) FROM read_parquet(['{TEST_DIR}/bloom_cast_nulls_int.parquet', '{TEST_DIR}/bloom_cast_nulls_varchar.parquet'], union_by_name = true) WHERE i <> '024'),
+	(SELECT count(*) FROM read_parquet(['{TEST_DIR}/bloom_cast_nulls_int.parquet', '{TEST_DIR}/bloom_cast_nulls_varchar.parquet'], union_by_name = true) WHERE i IS DISTINCT FROM '024'),
+	(SELECT count(*) FROM read_parquet(['{TEST_DIR}/bloom_cast_nulls_int.parquet', '{TEST_DIR}/bloom_cast_nulls_varchar.parquet'], union_by_name = true) WHERE i IS NOT DISTINCT FROM '024'),
+	(SELECT count(*) FROM read_parquet(['{TEST_DIR}/bloom_cast_nulls_int.parquet', '{TEST_DIR}/bloom_cast_nulls_varchar.parquet'], union_by_name = true) WHERE i IS NOT DISTINCT FROM NULL),
+	(SELECT count(*) FROM read_parquet(['{TEST_DIR}/bloom_cast_nulls_int.parquet', '{TEST_DIR}/bloom_cast_nulls_varchar.parquet'], union_by_name = true) WHERE i IS DISTINCT FROM NULL),
+	(SELECT count(*) FROM read_parquet(['{TEST_DIR}/bloom_cast_nulls_int.parquet', '{TEST_DIR}/bloom_cast_nulls_varchar.parquet'], union_by_name = true) WHERE i IN ('024', NULL)),
+	(SELECT count(*) FROM read_parquet(['{TEST_DIR}/bloom_cast_nulls_int.parquet', '{TEST_DIR}/bloom_cast_nulls_varchar.parquet'], union_by_name = true) WHERE i IN ('24', '024', NULL)),
+	(SELECT count(*) FROM read_parquet(['{TEST_DIR}/bloom_cast_nulls_int.parquet', '{TEST_DIR}/bloom_cast_nulls_varchar.parquet'], union_by_name = true) WHERE i IN ('abc', '024'))
+----
+3	5	1	2	4	1	3	1
