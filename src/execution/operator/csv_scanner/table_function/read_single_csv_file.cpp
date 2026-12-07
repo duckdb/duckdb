@@ -400,14 +400,19 @@ static ScanClaimResult ClaimNextPart(ReadSingleCSVFileGlobalState &gstate, ReadS
 		return ScanClaimResult::EXHAUSTED;
 	}
 	if (pending) {
+		const auto scan_buffer = gstate.state.NextScanBuffer(*gstate.file_scan);
+		if (scan_buffer.IsValid() && !gstate.file_scan->buffer_manager->InScanWindow(scan_buffer.GetIndex())) {
+			// The file keeps a buffer until the parts of every buffer before it are done. The next part starts
+			// behind the buffers it may keep: it is handed out once the parts before it have returned theirs
+			return ScanClaimResult::WAITING;
+		}
 		const auto pending_buffer = gstate.state.NextPendingBuffer(*gstate.file_scan);
 		if (pending_buffer.IsValid()) {
 			auto &buffer_manager = *gstate.file_scan->buffer_manager;
 			pending->input_idx = pending_buffer.GetIndex();
 			pending->generation = buffer_manager.ScanGeneration();
-			// next to the buffers its scans are in, the file then holds the buffer that was read ahead of them, and
-			// the one they have moved on from until the last of them is done with it
-			pending->charge = 2 * buffer_manager.GetBufferSize();
+			// the buffers the file keeps at most, see CSVBufferManager::InScanWindow
+			pending->charge = CSVBufferManager::RETAINED_BUFFER_LIMIT * buffer_manager.GetBufferSize();
 			return ScanClaimResult::PENDING;
 		}
 	}
@@ -454,9 +459,20 @@ static bool ReadSingleCSVFileReadInput(ClientContext &context, TableFunctionInpu
 
 static void ReadSingleCSVFileSetInputListener(ClientContext &context, TableFunctionInput &input,
                                               const weak_ptr<InputListener> &listener) {
-	const auto buffer_manager = GetBufferManager(input.global_state->Cast<ReadSingleCSVFileGlobalState>());
+	auto &gstate = input.global_state->Cast<ReadSingleCSVFileGlobalState>();
+	shared_ptr<CSVBufferManager> buffer_manager;
+	idx_t first_scan_buffer;
+	{
+		lock_guard<mutex> guard(gstate.lock);
+		if (gstate.finished_launching || !gstate.file_scan) {
+			return;
+		}
+		buffer_manager = gstate.file_scan->buffer_manager;
+		// behind the rows that are skipped
+		first_scan_buffer = gstate.file_scan->start_iterator.GetBufferIdx();
+	}
 	if (buffer_manager) {
-		buffer_manager->SetReadListener(listener);
+		buffer_manager->SetReadListener(listener, first_scan_buffer);
 	}
 }
 

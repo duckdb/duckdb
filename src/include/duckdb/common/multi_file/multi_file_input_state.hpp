@@ -47,6 +47,13 @@ struct MultiFileInputHold {
 	shared_ptr<MultiFileInputPermit> permit;
 };
 
+//! Wakes the scans that wait for input a scan state returned when it was destroyed. Declared ahead of that state by
+//! its owner: a thread whose pipeline is finished does not ask for another scan, and nobody else would wake them
+struct MultiFileReleasedInput {
+	~MultiFileReleasedInput();
+	shared_ptr<MultiFileInputState> state;
+};
+
 //! Shared by the threads of a multi-file scan whose readers wait for input, see PendingInput. Admits files to read
 //! input ahead of their scans within a memory budget, and wakes the scans that wait for input
 class MultiFileInputState : public InputListener, public enable_shared_from_this<MultiFileInputState> {
@@ -73,6 +80,14 @@ public:
 	//! Counts whatever a waiting scan may be waiting for: input that was read, a file that was opened, a permit that
 	//! was released. Wakes the scans that wait
 	void InputAdvanced() override;
+	//! Takes note that a file can hand out scans again. The scans that wait are woken by FlushReleased, which a
+	//! thread of the scan calls once it holds no lock: waking them takes the lock of the executor
+	void InputReleased() override;
+	//! Wakes the scans that wait if input was returned since the last call. Returns whether it was
+	bool FlushReleased();
+	bool HasReleasedInput() const {
+		return input_released.load();
+	}
 	//! Read before looking for work. A scan only waits when this has not changed since
 	idx_t Epoch() const;
 	//! Park the scan task until InputAdvanced is called, unless it was called since the given epoch was read. Returns
@@ -101,6 +116,8 @@ private:
 
 	//! Changed under the lock of the parked scans, so that a scan does not park after the change it waits for
 	atomic<idx_t> epoch {0};
+	//! Whether input was returned that the scans that wait were not woken for yet
+	atomic<bool> input_released {false};
 	StateWithBlockableTasks parked_scans;
 	mutex wait_lock;
 	condition_variable input_advanced;

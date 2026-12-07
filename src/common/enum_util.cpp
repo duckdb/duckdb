@@ -6285,11 +6285,12 @@ namespace {
 template <>
 struct EnumStringInfo<ScanClaimResult> {
 	static constexpr const char *NAME = "ScanClaimResult";
-	static constexpr uint32_t COUNT = 3;
+	static constexpr uint32_t COUNT = 4;
 	static const StringUtil::EnumStringLiteral *Values() {
 	static constexpr StringUtil::EnumStringLiteral values[] {
 		{ static_cast<uint32_t>(ScanClaimResult::CLAIMED), "CLAIMED" },
 		{ static_cast<uint32_t>(ScanClaimResult::PENDING), "PENDING" },
+		{ static_cast<uint32_t>(ScanClaimResult::WAITING), "WAITING" },
 		{ static_cast<uint32_t>(ScanClaimResult::EXHAUSTED), "EXHAUSTED" }
 	};
 	return values;

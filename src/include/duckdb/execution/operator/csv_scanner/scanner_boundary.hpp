@@ -69,6 +69,9 @@ public:
 	//! decides when the file is read, rather than the scan of the boundary. Does not read the file and does not pin
 	//! a buffer
 	optional_idx NextPendingBuffer(CSVBufferManager &buffer_manager, const CSVReaderOptions &reader_options) const;
+	//! The buffer the boundary Next moves to starts in, if there is one and the buffer this one is in was read. Does
+	//! not read the file and does not pin a buffer
+	optional_idx NextBuffer(CSVBufferManager &buffer_manager, const CSVReaderOptions &reader_options) const;
 	//! The same for this boundary, which was not handed out yet: the first one of a file
 	optional_idx PendingBuffer(CSVBufferManager &buffer_manager, const CSVReaderOptions &reader_options) const;
 	//! Where the boundary after this one is, given the size of the buffer this one is in and whether the file ends

@@ -153,6 +153,20 @@ optional_idx CSVGlobalState::NextPendingBuffer(CSVFileScan &file) const {
 	return current_boundary.NextPendingBuffer(*file.buffer_manager, file.options);
 }
 
+optional_idx CSVGlobalState::NextScanBuffer(CSVFileScan &file) const {
+	if (single_threaded || !file.buffer_manager || file.buffer_manager->HasKnownBufferRanges()) {
+		return optional_idx();
+	}
+	if (!initialized) {
+		// the first part starts where the file is read from, behind the rows that are skipped
+		return file.start_iterator.GetBufferIdx();
+	}
+	if (current_boundary.done) {
+		return optional_idx();
+	}
+	return current_boundary.NextBuffer(*file.buffer_manager, file.options);
+}
+
 void CSVGlobalState::FinishLaunchingTasks(CSVFileScan &file) {
 	initialized = false;
 	current_buffer_in_use.reset();

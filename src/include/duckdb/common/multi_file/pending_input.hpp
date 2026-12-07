@@ -20,7 +20,8 @@ struct PendingInput {
 	//! The scan of the file the request belongs to: a file can be scanned again while requests of its previous scan
 	//! are still around
 	idx_t generation = 0;
-	//! The memory the file holds on top of what its scans pin once input is read ahead of them, in bytes
+	//! The most input the file holds once input is read ahead of its scans, in bytes: what was read ahead and what the
+	//! scans that were handed out have not returned. The file reports WAITING rather than exceed it
 	idx_t charge = 0;
 };
 
@@ -28,6 +29,7 @@ struct PendingInput {
 enum class ScanClaimResult : uint8_t {
 	CLAIMED,  //! a scan was handed out
 	PENDING,  //! the next scan waits for input, see PendingInput
+	WAITING,  //! the next scan waits for scans of the file to return the input they hold: there is nothing to read
 	EXHAUSTED //! the file has no scans left
 };
 
@@ -38,6 +40,9 @@ class InputListener {
 public:
 	virtual ~InputListener() = default;
 	virtual void InputAdvanced() = 0;
+	//! Input that the scans of a file held was returned, so a file that reported WAITING may hand out its next scan.
+	//! Called with locks of the file and of the scan held, unlike InputAdvanced: the listener only takes note
+	virtual void InputReleased() = 0;
 };
 
 } // namespace duckdb

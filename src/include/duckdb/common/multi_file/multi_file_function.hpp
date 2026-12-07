@@ -801,7 +801,8 @@ public:
 	//! first one in the order of the scan that has one, rather than the first one that is not done.
 	//! Reading input ahead of the scans of a file needs an admission, which the file keeps until its scans are done.
 	//! A thread that finds nothing to scan reads the input of an admitted file that no other thread is reading. When
-	//! there is none, its task is parked until input was read, a file was opened or an admission was returned
+	//! there is none, its task is parked until input was read, a file was opened, an admission was returned, or scans
+	//! returned input of a file that holds as much as it may
 	static MultiFileClaimResult ClaimNextJobConcurrent(ClientContext &context, const MultiFileBindData &bind_data,
 	                                                   MultiFileGlobalState &gstate, MultiFileScanJob &job,
 	                                                   unique_lock<mutex> &parallel_lock,
@@ -817,7 +818,7 @@ public:
 		//! without the parallel lock: see FinishJob
 		bool files_changed = false;
 		const auto notify = [&]() {
-			if (released.empty() && !files_changed) {
+			if (released.empty() && !files_changed && !input_state.HasReleasedInput()) {
 				return false;
 			}
 			const bool was_locked = parallel_lock.owns_lock();
@@ -830,6 +831,8 @@ public:
 				files_changed = false;
 				input_state.InputAdvanced();
 			}
+			// a scan that finished returned input its file held: the file was noted with locks held
+			input_state.FlushReleased();
 			if (was_locked) {
 				parallel_lock.lock();
 			}
@@ -923,6 +926,11 @@ public:
 					released.push_back(std::move(reader_data.input_hold));
 					reader_data.input_hold = nullptr;
 					active_files--;
+					break;
+				case ScanClaimResult::WAITING:
+					// The file holds as much input as it may. Scans that were handed out return it, and the
+					// listener is told when they do
+					waiting = true;
 					break;
 				case ScanClaimResult::PENDING:
 					if (!reader_data.input_hold->permit) {
@@ -1083,6 +1091,9 @@ public:
 		}
 
 		result->job = make_uniq<MultiFileScanJob>();
+		if (pending_input) {
+			result->job->released_input.state = gstate.input_state;
+		}
 		result->job->scan_state = bind_data.interface->InitializeLocalState(context.client, *gstate.global_state);
 
 		if (pending_input) {
