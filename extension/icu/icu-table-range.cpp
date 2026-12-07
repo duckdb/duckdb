@@ -1,7 +1,6 @@
 #include <atomic>
 
 #include "icu-datefunc.hpp"
-#include "icu-vector.hpp"
 
 namespace duckdb_icu {
 
@@ -68,9 +67,9 @@ struct ICUTableRange {
 	static void GenerateRangeDateTimeParameters(cxx::DataChunk &input, idx_t row_id, ICURangeLocalState &result) {
 		// the local state is reused for every input row
 		result.empty_range = false;
-		ArgReader<timestamp_tz_t> starts(input.GetVector(0));
-		ArgReader<timestamp_tz_t> ends(input.GetVector(1));
-		ArgReader<interval_t> increments(input.GetVector(2));
+		cxx::VectorReader<timestamp_tz_t> starts(input.GetVector(0));
+		cxx::VectorReader<timestamp_tz_t> ends(input.GetVector(1));
+		cxx::VectorReader<interval_t> increments(input.GetVector(2));
 		if (!starts.IsValid(row_id) || !ends.IsValid(row_id) || !increments.IsValid(row_id)) {
 			result.start = timestamp_tz_t {0};
 			result.end = timestamp_tz_t {0};

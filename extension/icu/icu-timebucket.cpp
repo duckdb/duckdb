@@ -1,5 +1,4 @@
 #include "icu-datefunc.hpp"
-#include "icu-vector.hpp"
 
 namespace duckdb_icu {
 
@@ -162,10 +161,10 @@ struct ICUTimeBucket : public ICUDateFunc {
 	struct WidthTypes {
 		WidthTypes(cxx::ScalarFunction::ExecInput &input, bool other_constant) {
 			auto width_arg = input.GetArg(0);
-			if (!other_constant || !IsConstant(width_arg)) {
+			if (!other_constant || width_arg.GetVectorType() != cxx::VectorType::CONSTANT) {
 				return;
 			}
-			ArgReader<interval_t> width(width_arg);
+			cxx::VectorReader<interval_t> width(width_arg);
 			if (width.IsValid(0)) {
 				const auto type = ClassifyBucketWidth(width.Get(0));
 				if (type != BucketWidthType::UNCLASSIFIED) {
@@ -194,7 +193,7 @@ struct ICUTimeBucket : public ICUDateFunc {
 	static void ICUTimeBucketFunction(cxx::ScalarFunction::ExecInput &input) {
 		auto calendar = UTCCalendar(input);
 		WidthTypes types(input, true);
-		ExecuteRows<timestamp_tz_t, interval_t, TB>(
+		cxx::ScalarExecutor::Execute<std::optional<timestamp_tz_t>, interval_t, TB>(
 		    input, [&](interval_t bucket_width, TB tb) -> std::optional<timestamp_tz_t> {
 			    const auto ts = TruncCast<TB, timestamp_tz_t>(tb);
 			    const auto type = types.Get(bucket_width);
@@ -209,7 +208,7 @@ struct ICUTimeBucket : public ICUDateFunc {
 	static void ICUTimeBucketOffsetFunction(cxx::ScalarFunction::ExecInput &input) {
 		auto calendar = UTCCalendar(input);
 		WidthTypes types(input, true);
-		ExecuteRows<timestamp_tz_t, interval_t, TB, interval_t>(
+		cxx::ScalarExecutor::Execute<std::optional<timestamp_tz_t>, interval_t, TB, interval_t>(
 		    input, [&](interval_t bucket_width, TB tb, interval_t offset) -> std::optional<timestamp_tz_t> {
 			    const auto ts = TruncCast<TB, timestamp_tz_t>(tb);
 			    const auto type = types.Get(bucket_width);
@@ -224,8 +223,8 @@ struct ICUTimeBucket : public ICUDateFunc {
 	template <typename TB>
 	static void ICUTimeBucketOriginFunction(cxx::ScalarFunction::ExecInput &input) {
 		auto calendar = UTCCalendar(input);
-		WidthTypes types(input, IsConstant(input.GetArg(2)));
-		ExecuteRows<timestamp_tz_t, interval_t, TB, timestamp_tz_t>(
+		WidthTypes types(input, input.GetArg(2).GetVectorType() == cxx::VectorType::CONSTANT);
+		cxx::ScalarExecutor::Execute<std::optional<timestamp_tz_t>, interval_t, TB, timestamp_tz_t>(
 		    input, [&](interval_t bucket_width, TB tb, timestamp_tz_t origin) -> std::optional<timestamp_tz_t> {
 			    if (!IsFinite(origin)) {
 				    return std::nullopt;
@@ -244,8 +243,8 @@ struct ICUTimeBucket : public ICUDateFunc {
 		auto &info = input.GetBindData<BindData>();
 		auto &cache = input.GetInitData<CalendarCacheState>();
 		TZCalendar calendar(*info.calendar, info.cal_setting);
-		WidthTypes types(input, IsConstant(input.GetArg(2)));
-		ExecuteRows<timestamp_tz_t, interval_t, TB, std::string_view>(
+		WidthTypes types(input, input.GetArg(2).GetVectorType() == cxx::VectorType::CONSTANT);
+		cxx::ScalarExecutor::Execute<std::optional<timestamp_tz_t>, interval_t, TB, std::string_view>(
 		    input, [&](interval_t bucket_width, TB tb, std::string_view tz) -> std::optional<timestamp_tz_t> {
 			    const auto ts = TruncCast<TB, timestamp_tz_t>(tb);
 			    cache.SetTimeZone(calendar.GetCalendar(), tz);

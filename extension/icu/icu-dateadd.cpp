@@ -1,5 +1,4 @@
 #include "icu-datefunc.hpp"
-#include "icu-vector.hpp"
 
 namespace duckdb_icu {
 
@@ -214,7 +213,7 @@ struct ICUDateAdd : public ICUDateFunc {
 		//	Subtract argument from current_date (at midnight)
 		const auto end_date = CurrentMidnight(calendar.GetCalendar(), input.GetInitData<TransactionStart>().value);
 
-		ExecuteRows<TR, TA>(input, [&](TA start_date) -> std::optional<TR> {
+		cxx::ScalarExecutor::Execute<std::optional<TR>, TA>(input, [&](TA start_date) -> std::optional<TR> {
 			return OP::template Operation<timestamp_tz_t, TA, TR>(end_date, start_date, calendar);
 		});
 	}
@@ -224,7 +223,7 @@ struct ICUDateAdd : public ICUDateFunc {
 		auto &info = input.GetBindData<BindData>();
 		TZCalendar calendar(*info.calendar, info.cal_setting);
 
-		ExecuteRows<TR, TA, TB>(input, [&](TA left, TB right) -> std::optional<TR> {
+		cxx::ScalarExecutor::Execute<std::optional<TR>, TA, TB>(input, [&](TA left, TB right) -> std::optional<TR> {
 			return OP::template Operation<TA, TB, TR>(left, right, calendar);
 		});
 	}

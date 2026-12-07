@@ -9,7 +9,6 @@
 #pragma once
 
 #include "icu-datefunc.hpp"
-#include "icu-vector.hpp"
 
 namespace duckdb_icu {
 
@@ -105,8 +104,8 @@ private:
 //! for a failure, and false without one for a NULL
 template <class SRC, class DST, class FUN>
 void ExecuteCast(cxx::ScalarFunction::ExecInput &input, FUN &&fun) {
-	CastRows<ResultWriter<DST>> rows(input);
-	typename ArgReaderOf<SRC>::type values(input.GetArg(0));
+	CastRows<cxx::VectorWriter<DST>> rows(input);
+	cxx::VectorReader<SRC> values(input.GetArg(0));
 	string error;
 	for (idx_t row = 0; row < rows.Count(); row++) {
 		if (!values.IsValid(row)) {

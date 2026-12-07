@@ -1,5 +1,4 @@
 #include "icu-datefunc.hpp"
-#include "icu-vector.hpp"
 
 namespace duckdb_icu {
 
@@ -58,13 +57,13 @@ struct ICUListRange : public ICUDateFunc {
 		TZCalendar calendar(*bind_info.calendar, bind_info.cal_setting);
 		auto &context = input.GetContext();
 
-		ArgReader<timestamp_tz_t> starts(input.GetArg(0));
-		ArgReader<timestamp_tz_t> ends(input.GetArg(1));
-		ArgReader<interval_t> increments(input.GetArg(2));
+		cxx::VectorReader<timestamp_tz_t> starts(input.GetArg(0));
+		cxx::VectorReader<timestamp_tz_t> ends(input.GetArg(1));
+		cxx::VectorReader<interval_t> increments(input.GetArg(2));
 
 		const auto count = input.GetRowCount();
 		auto result = input.GetResult();
-		ListResultWriter<timestamp_tz_t> writer(result, count);
+		cxx::ListVectorWriter<timestamp_tz_t> writer(result, count);
 		for (idx_t i = 0; i < count; i++) {
 			if (!starts.IsValid(i) || !ends.IsValid(i) || !increments.IsValid(i)) {
 				writer.SetNull(i);

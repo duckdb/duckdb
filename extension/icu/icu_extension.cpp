@@ -8,7 +8,6 @@
 #include "duckdb_cpp_extension.hpp"
 
 #include "icu-datefunc.hpp"
-#include "icu-vector.hpp"
 #include "collation_collator.hpp"
 #include "calendar.hpp"
 #include "timezone.hpp"
@@ -72,9 +71,9 @@ static void ICUCollateFunction(cxx::ScalarFunction::ExecInput &input) {
 	static const char DIGITS[] = "0123456789ABCDEF";
 	// icu_sort_key also passes the collator, which the bind already read: only the string is collated
 	const auto count = input.GetRowCount();
-	StringArgReader texts(input.GetArg(0));
+	cxx::VectorReader<std::string_view> texts(input.GetArg(0));
 	auto result = input.GetResult();
-	StringResultWriter writer(result, count);
+	cxx::VectorWriter<std::string_view> writer(result, count);
 	string out;
 	for (idx_t row = 0; row < count; row++) {
 		if (!texts.IsValid(row)) {

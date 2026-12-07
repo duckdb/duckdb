@@ -1,6 +1,5 @@
 #include "icu-casts.hpp"
 #include "icu-datefunc.hpp"
-#include "icu-vector.hpp"
 #include "icu-strtime.hpp"
 
 namespace duckdb_icu {
@@ -338,9 +337,9 @@ struct ICUStrptime : public ICUDateFunc {
 	                      const ICUStrptimeBindData &info, PARSE_ONE &&parse_one) {
 		// the formats were compiled when the call was bound: only the text is read
 		const auto count = input.GetRowCount();
-		StringArgReader texts(input.GetArg(0));
+		cxx::VectorReader<std::string_view> texts(input.GetArg(0));
 		auto result = input.GetResult();
-		ResultWriter<T> writer(result, count);
+		cxx::VectorWriter<T> writer(result, count);
 		for (idx_t row = 0; row < count; row++) {
 			// a NULL format makes NULL
 			if (info.formats.empty() || !texts.IsValid(row)) {
@@ -588,29 +587,32 @@ struct ICUStrftime : public ICUDateFunc {
 
 		auto format_arg = input.GetArg(1);
 		std::optional<StrfTimeFormat> constant_format;
-		if (IsConstant(format_arg)) {
+		if (format_arg.GetVectorType() == cxx::VectorType::CONSTANT) {
 			// Common case of constant part.
-			StringArgReader format(format_arg);
+			cxx::VectorReader<std::string_view> format(format_arg);
 			if (format.IsValid(0)) {
 				constant_format.emplace(StrfTimeFormat::Create(format.Get(0)));
 			}
 		}
-		ExecuteStringRows<T, std::string_view>(input, [&](string &out, T value, std::string_view format_specifier) {
-			if (!IsFinite(value)) {
-				out = ToInfinity(value);
-				return true;
-			}
-			std::optional<StrfTimeFormat> row_format;
-			if (!constant_format) {
-				row_format.emplace(StrfTimeFormat::Create(format_specifier));
-			}
-			auto &format = constant_format ? *constant_format : *row_format;
-			const auto parts = GetParts(calendar.get(), value);
-			// the date must exist, as the engine's strftime requires
-			Date::FromDate(parts.year, parts.month, parts.day);
-			format.Write(parts, NANOS, tz_name, out);
-			return true;
-		});
+		string out;
+		cxx::ScalarExecutor::Execute<std::string_view, T, std::string_view>(
+		    input, [&](T value, std::string_view format_specifier) {
+			    out.clear();
+			    if (!IsFinite(value)) {
+				    out = ToInfinity(value);
+				    return std::string_view(out);
+			    }
+			    std::optional<StrfTimeFormat> row_format;
+			    if (!constant_format) {
+				    row_format.emplace(StrfTimeFormat::Create(format_specifier));
+			    }
+			    auto &format = constant_format ? *constant_format : *row_format;
+			    const auto parts = GetParts(calendar.get(), value);
+			    // the date must exist, as the engine's strftime requires
+			    Date::FromDate(parts.year, parts.month, parts.day);
+			    format.Write(parts, NANOS, tz_name, out);
+			    return std::string_view(out);
+		    });
 	}
 
 	static void AddFunctions(const ICURegistration &reg, const string &name) {
@@ -673,8 +675,8 @@ struct ICUStrftime : public ICUDateFunc {
 		auto &info = input.GetBindData<BindData>();
 		CalendarPtr calendar(info.calendar->Copy());
 
-		CastRows<StringResultWriter> rows(input);
-		ArgReader<T> values(input.GetArg(0));
+		CastRows<cxx::VectorWriter<std::string_view>> rows(input);
+		cxx::VectorReader<T> values(input.GetArg(0));
 		string text;
 		for (idx_t row = 0; row < rows.Count(); row++) {
 			if (!values.IsValid(row)) {

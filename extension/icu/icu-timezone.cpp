@@ -1,6 +1,5 @@
 #include "icu-casts.hpp"
 #include "icu-datefunc.hpp"
-#include "icu-vector.hpp"
 
 namespace duckdb_icu {
 
@@ -460,12 +459,12 @@ struct ICULocalTimestampFunc : public ICUDateFunc {
 
 	static void Execute(cxx::ScalarFunction::ExecInput &input) {
 		const auto local = GetLocalTimestamp(input);
-		ExecuteRows<timestamp_t>(input, [&]() -> std::optional<timestamp_t> { return local; });
+		cxx::ScalarExecutor::Execute<timestamp_t>(input, [&]() { return local; });
 	}
 
 	static void ExecuteTime(cxx::ScalarFunction::ExecInput &input) {
 		const auto local = Timestamp::GetTime(GetLocalTimestamp(input));
-		ExecuteRows<dtime_t>(input, [&]() -> std::optional<dtime_t> { return local; });
+		cxx::ScalarExecutor::Execute<dtime_t>(input, [&]() { return local; });
 	}
 
 	static void AddFunction(const ICURegistration &reg, const string &name, const string &type,
@@ -579,26 +578,27 @@ struct ICUTimeZoneFunc : public ICUDateFunc {
 		// Two cases: constant TZ, variable TZ
 		auto tz_vec = input.GetArg(0);
 		Calendar *constant_calendar = nullptr;
-		if (IsConstant(tz_vec)) {
-			StringArgReader tz(tz_vec);
+		if (tz_vec.GetVectorType() == cxx::VectorType::CONSTANT) {
+			cxx::VectorReader<std::string_view> tz(tz_vec);
 			if (tz.IsValid(0)) {
 				constant_calendar = cache.GetCalendar(tz.Get(0));
 			}
 		}
-		ExecuteRows<DST, std::string_view, SRC>(input, [&](std::string_view tz_id, SRC ts) -> std::optional<DST> {
-			if (constant_calendar) {
-				return OP::Operation(constant_calendar, ts);
-			}
-			if (IsFinite(ts)) {
-				return OP::Operation(cache.GetCalendar(tz_id), ts);
-			}
-			return Make<DST>(Raw(ts));
-		});
+		cxx::ScalarExecutor::Execute<std::optional<DST>, std::string_view, SRC>(
+		    input, [&](std::string_view tz_id, SRC ts) -> std::optional<DST> {
+			    if (constant_calendar) {
+				    return OP::Operation(constant_calendar, ts);
+			    }
+			    if (IsFinite(ts)) {
+				    return OP::Operation(cache.GetCalendar(tz_id), ts);
+			    }
+			    return Make<DST>(Raw(ts));
+		    });
 	}
 
 	static void ExecuteTimeTZ(cxx::ScalarFunction::ExecInput &input) {
 		auto &cache = input.GetInitData<CalendarCacheState>();
-		ExecuteRows<uint64_t, std::string_view, uint64_t>(
+		cxx::ScalarExecutor::Execute<std::optional<uint64_t>, std::string_view, uint64_t>(
 		    input, [&](std::string_view tz_id, uint64_t bits) -> std::optional<uint64_t> {
 			    return ICUToTimeTZ::Operation(cache.GetCalendar(tz_id), dtime_tz_t(bits)).GetBits();
 		    });
@@ -624,7 +624,7 @@ struct ICUTimeZoneFunc : public ICUDateFunc {
 
 	static void ExecuteDate(cxx::ScalarFunction::ExecInput &input) {
 		auto &cache = input.GetInitData<CalendarCacheState>();
-		ExecuteRows<timestamp_tz_t, std::string_view, date_t>(
+		cxx::ScalarExecutor::Execute<std::optional<timestamp_tz_t>, std::string_view, date_t>(
 		    input, [&](std::string_view tz_id, date_t date) -> std::optional<timestamp_tz_t> {
 			    if (IsFinite(date)) {
 				    return ICUFromNaiveTimestamp::Operation(cache.GetCalendar(tz_id), date);

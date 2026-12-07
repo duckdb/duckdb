@@ -1,5 +1,4 @@
 #include "icu-datefunc.hpp"
-#include "icu-vector.hpp"
 
 namespace duckdb_icu {
 
@@ -256,17 +255,18 @@ struct ICUDatePart : public ICUDateFunc {
 		CalendarPtr calendar_ptr(info.calendar->Copy());
 		auto calendar = calendar_ptr.get();
 
-		ExecuteRows<RESULT_TYPE, INPUT_TYPE>(input, [&](INPUT_TYPE value) -> std::optional<RESULT_TYPE> {
-			if (!IsFinite(value)) {
-				return std::nullopt;
-			}
-			const auto micros = SetTime(calendar, TruncCast<INPUT_TYPE, timestamp_tz_t>(value));
-			if constexpr (std::is_same<RESULT_TYPE, double>::value) {
-				return PartCodeDoubleFactory(part)(calendar, micros);
-			} else {
-				return PartCodeBigintFactory(part)(calendar, micros);
-			}
-		});
+		cxx::ScalarExecutor::Execute<std::optional<RESULT_TYPE>, INPUT_TYPE>(
+		    input, [&](INPUT_TYPE value) -> std::optional<RESULT_TYPE> {
+			    if (!IsFinite(value)) {
+				    return std::nullopt;
+			    }
+			    const auto micros = SetTime(calendar, TruncCast<INPUT_TYPE, timestamp_tz_t>(value));
+			    if constexpr (std::is_same<RESULT_TYPE, double>::value) {
+				    return PartCodeDoubleFactory(part)(calendar, micros);
+			    } else {
+				    return PartCodeBigintFactory(part)(calendar, micros);
+			    }
+		    });
 	}
 
 	template <typename RESULT_TYPE>
@@ -298,7 +298,7 @@ struct ICUDatePart : public ICUDateFunc {
 		CalendarPtr calendar_ptr(info.calendar->Copy());
 		auto calendar = calendar_ptr.get();
 
-		ExecuteRows<double, std::string_view, INPUT_TYPE>(
+		cxx::ScalarExecutor::Execute<std::optional<double>, std::string_view, INPUT_TYPE>(
 		    input, [&](std::string_view specifier, INPUT_TYPE value) -> std::optional<double> {
 			    if (!IsFinite(value)) {
 				    return std::nullopt;
@@ -432,7 +432,7 @@ struct ICUDatePart : public ICUDateFunc {
 		auto calendar = calendar_ptr.get();
 
 		const auto count = input.GetRowCount();
-		ArgReader<INPUT_TYPE> values(input.GetArg(input.GetArgCount() - 1));
+		cxx::VectorReader<INPUT_TYPE> values(input.GetArg(input.GetArgCount() - 1));
 
 		auto result = input.GetResult();
 		const auto column_count = info.part_codes.size();
@@ -503,13 +503,14 @@ struct ICUDatePart : public ICUDateFunc {
 		auto &info = input.GetBindData<BindData>();
 		CalendarPtr calendar_ptr(info.calendar->Copy());
 		auto calendar = calendar_ptr.get();
-		ExecuteRows<date_t, INPUT_TYPE>(input, [&](INPUT_TYPE value) -> std::optional<date_t> {
-			if (!IsFinite(value)) {
-				return std::nullopt;
-			}
-			const auto micros = SetTime(calendar, TruncCast<INPUT_TYPE, timestamp_tz_t>(value));
-			return MakeLastDay(calendar, micros);
-		});
+		cxx::ScalarExecutor::Execute<std::optional<date_t>, INPUT_TYPE>(
+		    input, [&](INPUT_TYPE value) -> std::optional<date_t> {
+			    if (!IsFinite(value)) {
+				    return std::nullopt;
+			    }
+			    const auto micros = SetTime(calendar, TruncCast<INPUT_TYPE, timestamp_tz_t>(value));
+			    return MakeLastDay(calendar, micros);
+		    });
 	}
 
 	template <typename INPUT_TYPE, bool MONTH>
@@ -517,14 +518,14 @@ struct ICUDatePart : public ICUDateFunc {
 		auto &info = input.GetBindData<BindData>();
 		CalendarPtr calendar_ptr(info.calendar->Copy());
 		auto calendar = calendar_ptr.get();
-		ExecuteStringRows<INPUT_TYPE>(input, [&](string &out, INPUT_TYPE value) {
-			if (!IsFinite(value)) {
-				return false;
-			}
-			const auto micros = SetTime(calendar, TruncCast<INPUT_TYPE, timestamp_tz_t>(value));
-			out = MONTH ? MonthName(calendar, micros) : DayName(calendar, micros);
-			return true;
-		});
+		cxx::ScalarExecutor::Execute<std::optional<std::string_view>, INPUT_TYPE>(
+		    input, [&](INPUT_TYPE value) -> std::optional<std::string_view> {
+			    if (!IsFinite(value)) {
+				    return std::nullopt;
+			    }
+			    const auto micros = SetTime(calendar, TruncCast<INPUT_TYPE, timestamp_tz_t>(value));
+			    return std::string_view(MONTH ? MonthName(calendar, micros) : DayName(calendar, micros));
+		    });
 	}
 
 	static void AddUnaryFunctions(const ICURegistration &reg, const string &name, const string &result_type,

@@ -1,6 +1,5 @@
 #include "icu-casts.hpp"
 #include "icu-datefunc.hpp"
-#include "icu-vector.hpp"
 
 #include <cmath>
 
@@ -132,7 +131,7 @@ struct ICUMakeTimestampTZFunc : public ICUDateFunc {
 	}
 
 	static void FromMicros(cxx::ScalarFunction::ExecInput &input) {
-		ExecuteRows<timestamp_tz_t, int64_t>(input, [&](int64_t micros) -> std::optional<timestamp_tz_t> {
+		cxx::ScalarExecutor::Execute<timestamp_tz_t, int64_t>(input, [&](int64_t micros) {
 			const timestamp_tz_t result {micros};
 			if (!IsFinite(result)) {
 				throw ConversionException("Timestamp microseconds out of range: %ld", micros);
@@ -145,19 +144,19 @@ struct ICUMakeTimestampTZFunc : public ICUDateFunc {
 		auto &cache = input.GetInitData<CalendarCacheState>();
 		auto &context = input.GetContext();
 		auto calendar = cache.GetBaseCalendar();
-		ExecuteRows<timestamp_tz_t, int64_t, int64_t, int64_t, int64_t, int64_t, double>(
+		cxx::ScalarExecutor::Execute<timestamp_tz_t, int64_t, int64_t, int64_t, int64_t, int64_t, double>(
 		    input, [&](int64_t yyyy, int64_t mm, int64_t dd, int64_t hr, int64_t mn, double ss) {
-			    return std::optional<timestamp_tz_t>(Operation(context, calendar, yyyy, mm, dd, hr, mn, ss));
+			    return Operation(context, calendar, yyyy, mm, dd, hr, mn, ss);
 		    });
 	}
 
 	static void ExecuteZone(cxx::ScalarFunction::ExecInput &input) {
 		auto &cache = input.GetInitData<CalendarCacheState>();
 		auto &context = input.GetContext();
-		ExecuteRows<timestamp_tz_t, int64_t, int64_t, int64_t, int64_t, int64_t, double, std::string_view>(
+		cxx::ScalarExecutor::Execute<timestamp_tz_t, int64_t, int64_t, int64_t, int64_t, int64_t, double,
+		                             std::string_view>(
 		    input, [&](int64_t yyyy, int64_t mm, int64_t dd, int64_t hr, int64_t mn, double ss, std::string_view tz) {
-			    return std::optional<timestamp_tz_t>(
-			        Operation(context, cache.GetCalendar(tz), yyyy, mm, dd, hr, mn, ss));
+			    return Operation(context, cache.GetCalendar(tz), yyyy, mm, dd, hr, mn, ss);
 		    });
 	}
 
@@ -196,13 +195,13 @@ static void CurrentTimeFunction(cxx::ScalarFunction::ExecInput &input) {
 	dtime_tz_t result_time(0, 0);
 	ICUToTimeTZ::ToTimeTZ(data.calendar.get(), instant, result_time);
 	const auto bits = result_time.GetBits();
-	ExecuteRows<uint64_t>(input, [&]() -> std::optional<uint64_t> { return bits; });
+	cxx::ScalarExecutor::Execute<uint64_t>(input, [&]() { return bits; });
 }
 
 static void CurrentDateFunction(cxx::ScalarFunction::ExecInput &input) {
 	auto &context = input.GetContext();
 	const auto date = ICUMakeDate::ToDate(context, input.GetInitData<ICUDateFunc::TransactionStart>().value);
-	ExecuteRows<date_t>(input, [&]() -> std::optional<date_t> { return date; });
+	cxx::ScalarExecutor::Execute<date_t>(input, [&]() { return date; });
 }
 
 void RegisterICUCurrentFunctions(const ICURegistration &reg) {

@@ -1,5 +1,4 @@
 #include "icu-datefunc.hpp"
-#include "icu-vector.hpp"
 
 namespace duckdb_icu {
 
@@ -148,14 +147,14 @@ struct ICUCalendarSub : public ICUDateFunc {
 
 		auto part_arg = input.GetArg(0);
 		part_sub_t constant_func = nullptr;
-		if (IsConstant(part_arg)) {
+		if (part_arg.GetVectorType() == cxx::VectorType::CONSTANT) {
 			// Common case of constant part.
-			StringArgReader part(part_arg);
+			cxx::VectorReader<std::string_view> part(part_arg);
 			if (part.IsValid(0)) {
 				constant_func = SubtractFactory(GetDatePartSpecifier(part.Get(0)));
 			}
 		}
-		ExecuteRows<int64_t, std::string_view, T, T>(
+		cxx::ScalarExecutor::Execute<std::optional<int64_t>, std::string_view, T, T>(
 		    input, [&](std::string_view specifier, T start_date, T end_date) -> std::optional<int64_t> {
 			    if (!IsFinite(start_date) || !IsFinite(end_date)) {
 				    return std::nullopt;
@@ -306,9 +305,9 @@ struct ICUCalendarDiff : public ICUDateFunc {
 		DatePartSpecifier part = DatePartSpecifier::INVALID;
 		part_trunc_t trunc_func = nullptr;
 		part_sub_t sub_func = nullptr;
-		if (IsConstant(part_arg)) {
+		if (part_arg.GetVectorType() == cxx::VectorType::CONSTANT) {
 			// Common case of constant part.
-			StringArgReader part_reader(part_arg);
+			cxx::VectorReader<std::string_view> part_reader(part_arg);
 			if (part_reader.IsValid(0)) {
 				constant_part = true;
 				part = GetDatePartSpecifier(part_reader.Get(0));
@@ -316,7 +315,7 @@ struct ICUCalendarDiff : public ICUDateFunc {
 				sub_func = SubtractFactory(part);
 			}
 		}
-		ExecuteRows<int64_t, std::string_view, T, T>(
+		cxx::ScalarExecutor::Execute<std::optional<int64_t>, std::string_view, T, T>(
 		    input, [&](std::string_view specifier, T start_date, T end_date) -> std::optional<int64_t> {
 			    if (!IsFinite(start_date) || !IsFinite(end_date)) {
 				    return std::nullopt;

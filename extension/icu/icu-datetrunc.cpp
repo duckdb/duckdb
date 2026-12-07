@@ -1,5 +1,4 @@
 #include "icu-datefunc.hpp"
-#include "icu-vector.hpp"
 
 namespace duckdb_icu {
 
@@ -150,14 +149,14 @@ struct ICUDateTrunc : public ICUDateFunc {
 
 		auto part_arg = input.GetArg(0);
 		part_trunc_t constant_truncator = nullptr;
-		if (IsConstant(part_arg)) {
+		if (part_arg.GetVectorType() == cxx::VectorType::CONSTANT) {
 			// Common case of constant part.
-			StringArgReader part(part_arg);
+			cxx::VectorReader<std::string_view> part(part_arg);
 			if (part.IsValid(0)) {
 				constant_truncator = TruncationFactory(GetDatePartSpecifier(part.Get(0)));
 			}
 		}
-		ExecuteRows<timestamp_tz_t, std::string_view, T>(
+		cxx::ScalarExecutor::Execute<std::optional<timestamp_tz_t>, std::string_view, T>(
 		    input, [&](std::string_view specifier, T value) -> std::optional<timestamp_tz_t> {
 			    if (!IsFinite(value)) {
 				    return timestamp_tz_t {Raw(value)};
