@@ -133,7 +133,6 @@ private:
 	idx_t FlushAllocationCache(idx_t byte_limit, ReclaimMode mode = ReclaimMode::FORCE) const noexcept
 	    DUCKDB_EXCLUDES(flush_lock);
 	bool HasReclaimableMemory() const DUCKDB_REQUIRES(flush_lock);
-	bool HasPendingCacheDecay() const;
 
 	void SetScheduler(TaskScheduler &scheduler);
 	void ClearScheduler();
