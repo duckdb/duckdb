@@ -121,12 +121,6 @@ optional_idx RelationStatsExtractor::MapJoinGroups(LogicalOperator &op, vector<i
 			return {};
 		}
 	}
-	auto output_count = group_input_layouts.GetColumnCount(op);
-	for (auto index : groups) {
-		if (index >= output_count) {
-			return {};
-		}
-	}
 	auto left_count = join && !join->left_projection_map.empty() ? join->left_projection_map.size()
 	                                                             : group_input_layouts.GetColumnCount(*op.children[0]);
 	idx_t child_index = groups[0] < left_count ? 0 : 1;
@@ -176,7 +170,7 @@ optional<CardinalityValue> RelationStatsExtractor::EstimateGroupingSourceRows(Lo
 		} else if (current->type == LogicalOperatorType::LOGICAL_CTE_REF) {
 			auto &ref = current->Cast<LogicalCTERef>();
 			auto definition = GetCTEDefinition(ref);
-			if (!definition || group_input_layouts.Get(*definition)->bindings.size() != ref.chunk_types.size()) {
+			if (!definition || group_input_layouts.GetColumnCount(*definition) != ref.chunk_types.size()) {
 				return {};
 			}
 			current = definition;
@@ -193,7 +187,15 @@ optional<CardinalityValue> RelationStatsExtractor::EstimateGroupingSourceRows(Lo
 				return {};
 			}
 			auto stats = Extract(*current);
-			return stats ? optional<CardinalityValue>(stats->GetCardinality()) : optional<CardinalityValue>();
+			if (!stats) {
+				return {};
+			}
+			for (auto index : groups) {
+				if (index >= stats->columns.size()) {
+					return {};
+				}
+			}
+			return stats->GetCardinality();
 		}
 	}
 	return {};
