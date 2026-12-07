@@ -147,15 +147,19 @@ void RowIdColumnData::Select(TransactionData transaction, idx_t vector_index, Co
 	state.offset_in_column += GetVectorCount(vector_index);
 }
 
-void RowIdColumnData::FetchRows(TransactionData transaction, ColumnFetchState &state, const StorageIndex &storage_index,
-                                const idx_t *offsets, const SelectionVector &sel, idx_t fetch_count, Vector &result,
-                                idx_t result_offset) {
+void RowIdColumnData::FetchRowIds(idx_t row_start, const idx_t *offsets, const SelectionVector &sel, idx_t fetch_count,
+                                  Vector &result, idx_t result_offset) {
 	result.SetVectorType(VectorType::FLAT_VECTOR);
 	auto data = FlatVector::GetDataMutable<row_t>(result);
-	auto row_start = state.row_group->GetRowStart();
 	for (idx_t idx = 0; idx < fetch_count; idx++) {
 		data[result_offset + idx] = NumericCast<row_t>(row_start + offsets[sel.get_index(idx)]);
 	}
+}
+
+void RowIdColumnData::FetchRows(TransactionData transaction, ColumnScanState &state, const StorageIndex &storage_index,
+                                const idx_t *offsets, const SelectionVector &sel, idx_t fetch_count, Vector &result,
+                                idx_t result_offset) {
+	throw InternalException("RowIdColumnData::FetchRows must be called via RowGroup::FetchRows");
 }
 
 void RowIdColumnData::Skip(ColumnScanState &state, idx_t count) {

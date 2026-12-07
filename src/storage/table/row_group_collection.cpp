@@ -670,9 +670,9 @@ void RowGroupCollection::Fetch(TransactionData transaction, DataChunk &result, c
 		}
 
 		// 4. bulk per-column fetch
-		state.row_group = row_group;
-		current_row_group.FetchRows(transaction, state, column_ids, offsets, sel_for_fetch.get(), visible_count, result,
-		                            count);
+		state.SetRowGroup(*row_group);
+		current_row_group.FetchRows(transaction, state, column_ids, row_start, offsets, sel_for_fetch.get(),
+		                            visible_count, result, count);
 		count += visible_count;
 	}
 	result.SetChildCardinality(count);

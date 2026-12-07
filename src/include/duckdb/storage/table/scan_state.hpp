@@ -151,6 +151,8 @@ public:
 	void Next(idx_t count);
 	//! Move ONLY this state forward by "count" rows (i.e. not the child states)
 	void NextInternal(idx_t count);
+	//! Ensure child_states has at least count entries
+	void EnsureChildStates(idx_t count);
 	//! Returns the current row position in the segment
 	idx_t GetPositionInSegment() const;
 	//! Releases the segment scan states (and the blocks they pin), including those of the child states
@@ -165,16 +167,35 @@ enum class FetchType {
 };
 
 struct ColumnFetchState {
+public:
 	explicit ColumnFetchState(Context &context_p) : context(context_p) {
 	}
 
 	FetchType fetch_type = FetchType::TRANSACTIONAL_FETCH;
 	//! The context for this fetch
 	reference<Context> context;
-	//! Any child states of the fetch
-	vector<unique_ptr<ColumnFetchState>> child_states;
-	//! The current row group we are fetching from
-	optional_ptr<SegmentNode<RowGroup>> row_group;
+
+public:
+	//! Ensure column_scan_states has at least count entries
+	void EnsureColumnScanStates(idx_t count);
+	//! Pin the active row group, releasing cached segment pins if switching row groups
+	void SetRowGroup(SegmentNode<RowGroup> &row_group_p);
+	//! Release all cached segment pins and unpin the active row group
+	void ReleasePins();
+	//! Return the reusable scan state for the given projection column index
+	ColumnScanState &GetColumnScanState(idx_t col_idx) {
+		return column_scan_states[col_idx];
+	}
+	//! Return the currently pinned row group, if any
+	optional_ptr<const RowGroup> GetPinnedRowGroup() const {
+		return pinned_row_group.get();
+	}
+
+private:
+	//! The active row group, pinned so cached scan states stay valid across checkpoints
+	shared_ptr<RowGroup> pinned_row_group;
+	//! Reusable per-column scan states (declared after pinned_row_group so segment pins release first)
+	vector<ColumnScanState> column_scan_states;
 };
 
 struct ScanFilter {

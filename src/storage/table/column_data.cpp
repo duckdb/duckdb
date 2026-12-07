@@ -148,17 +148,22 @@ void ColumnData::InitializeScan(ColumnScanState &state) {
 	state.last_offset = 0;
 }
 
+static void InitializeScanStateForSegment(ColumnScanState &state, ColumnSegmentTree &data,
+                                          SegmentNode<ColumnSegment> &segment, idx_t row_idx) {
+	state.current = &segment;
+	state.segment_tree = &data;
+	state.offset_in_column = row_idx;
+	state.internal_index = segment.GetRowStart();
+	state.initialized = false;
+	state.scan_state.reset();
+	state.last_offset = 0;
+}
+
 void ColumnData::InitializeScanWithOffset(ColumnScanState &state, idx_t row_idx) {
 	if (row_idx > count) {
 		throw InternalException("row_idx in InitializeScanWithOffset out of range");
 	}
-	state.current = data.GetSegment(row_idx);
-	state.segment_tree = &data;
-	state.offset_in_column = row_idx;
-	state.internal_index = state.current->GetRowStart();
-	state.initialized = false;
-	state.scan_state.reset();
-	state.last_offset = 0;
+	InitializeScanStateForSegment(state, data, *data.GetSegment(row_idx), row_idx);
 }
 
 ScanVectorType ColumnData::GetVectorScanType(ColumnScanState &state, idx_t scan_count, Vector &result) {
@@ -749,7 +754,7 @@ void ColumnData::RevertAppend(row_t new_count_p) {
 	this->count = new_count;
 }
 
-void ColumnData::FetchRows(TransactionData transaction, ColumnFetchState &state, const StorageIndex &storage_index,
+void ColumnData::FetchRows(TransactionData transaction, ColumnScanState &state, const StorageIndex &storage_index,
                            const idx_t *offsets, const SelectionVector &sel, idx_t fetch_count, Vector &result,
                            idx_t result_offset) {
 	FetchRowsAtSegmentLevel(transaction, state, offsets, sel, fetch_count, result, result_offset);
@@ -781,13 +786,13 @@ static void VerifyStringsCopied(ColumnSegment &segment, Vector &result, idx_t re
 }
 #endif
 
-void ColumnData::FetchRowsAtSegmentLevel(TransactionData transaction, ColumnFetchState &state, const idx_t *offsets,
+void ColumnData::FetchRowsAtSegmentLevel(TransactionData transaction, ColumnScanState &state, const idx_t *offsets,
                                          const SelectionVector &sel, idx_t fetch_count, Vector &result,
                                          idx_t result_offset) {
 	if (fetch_count == 0) {
 		return;
 	}
-	FetchBaseRows(state.context, offsets, sel, fetch_count, result, result_offset);
+	FetchBaseRows(state, offsets, sel, fetch_count, result, result_offset);
 	{
 		const lock_guard<mutex> update_guard(update_lock);
 		if (updates) {
@@ -808,10 +813,20 @@ void ColumnData::FetchScannedRows(ColumnScanState &state, const SelectionVector 
 
 void ColumnData::FetchBaseRows(Context &context, const idx_t *offsets, const SelectionVector &sel, idx_t fetch_count,
                                Vector &result, idx_t result_offset) {
+	ColumnScanState scan_state(nullptr, context);
+	FetchBaseRows(scan_state, offsets, sel, fetch_count, result, result_offset);
+}
+
+void ColumnData::FetchBaseRows(ColumnScanState &scan_state, const idx_t *offsets, const SelectionVector &sel,
+                               idx_t fetch_count, Vector &result, idx_t result_offset) {
 	optional_ptr<SegmentNode<ColumnSegment>> current_segment;
 	idx_t segment_start = 0;
 	idx_t segment_end = 0;
-	ColumnScanState scan_state(nullptr, context);
+	if (scan_state.segment_tree == &data && scan_state.current) {
+		current_segment = scan_state.current;
+		segment_start = current_segment->GetRowStart();
+		segment_end = segment_start + current_segment->GetNode().count;
+	}
 	scan_state.string_scan_type = StringScanType::COPY_STRINGS;
 	SelectionVector window_sel;
 	idx_t idx = 0;
@@ -838,10 +853,11 @@ void ColumnData::FetchBaseRows(Context &context, const idx_t *offsets, const Sel
 			last_offset = next_offset;
 			window_count++;
 		}
-		if (scan_state.current.get() == current_segment.get() && scan_state.offset_in_column <= offset) {
+		if (scan_state.segment_tree == &data && scan_state.current == current_segment &&
+		    scan_state.offset_in_column <= offset) {
 			scan_state.offset_in_column = offset;
 		} else {
-			ColumnData::InitializeScanWithOffset(scan_state, offset);
+			InitializeScanStateForSegment(scan_state, data, *current_segment, offset);
 		}
 		if (window_count > 1 && segment.GetCompressionFunction().select) {
 			if (!window_sel.IsSet()) {
