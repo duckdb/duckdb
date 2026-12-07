@@ -1874,6 +1874,14 @@ typedef struct {
 	DUCKDB_V2_ERROR(*duckdb_v2_cast_function_set_try_function)
 	(duckdb_v2_cast_function_handle function, duckdb_v2_scalar_function_handle scalar_function,
 	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_copy_to_set_file_size_callback)
+	(duckdb_v2_copy_function_handle function, duckdb_v2_copy_to_file_size_callback_fn callback,
+	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_copy_to_statistics_set_extra_info)
+	(duckdb_v2_copy_to_statistics_info_handle info, const char *name, idx_t name_length, idx_t value,
+	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_copy_to_statistics_set_footer_size)
+	(duckdb_v2_copy_to_statistics_info_handle info, idx_t footer_size_bytes, duckdb_v2_error_info_handle *err);
 #endif
 	// capigen:end appended
 } duckdb_ext_api_v2;
@@ -4251,6 +4259,15 @@ typedef struct {
 #endif
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 #define duckdb_v2_cast_function_set_try_function duckdb_ext_api.duckdb_v2_cast_function_set_try_function
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_copy_to_set_file_size_callback duckdb_ext_api.duckdb_v2_copy_to_set_file_size_callback
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_copy_to_statistics_set_extra_info duckdb_ext_api.duckdb_v2_copy_to_statistics_set_extra_info
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_copy_to_statistics_set_footer_size duckdb_ext_api.duckdb_v2_copy_to_statistics_set_footer_size
 #endif
 // capigen:end appended
 #endif // DUCKDB_BUILD_STATIC_EXTENSION

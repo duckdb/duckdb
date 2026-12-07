@@ -1,0 +1,180 @@
+# name: test/sql/parser/recovery_rules/case.test
+# description: Syntax errors that match the recovery rules of grammar/recovery/case.gram
+# group: [recovery_rules]
+
+# CaseElseIf
+
+statement error
+SELECT CASE WHEN a > 1 THEN 1 ELSE IF a > 0 THEN 2 END FROM t
+----
+CASE has no ELSE IF: a further branch is written WHEN condition THEN result, before ELSE
+
+statement error
+SELECT a FROM t WHERE a = (SELECT CASE WHEN b THEN 1 ELSE IF c THEN 2 ELSE 3 END FROM u)
+----
+CASE has no ELSE IF: a further branch is written WHEN condition THEN result, before ELSE
+
+# a column named if is a result like any other
+
+statement error
+SELECT CASE WHEN a > 1 THEN 1 ELSE if END FROM t
+----
+Table with name t does not exist
+
+# CaseElsif
+
+statement error
+SELECT CASE WHEN a > 1 THEN 1 ELSIF a > 0 THEN 2 END FROM t
+----
+CASE has no ELSIF: a further branch is written WHEN condition THEN result
+
+statement error
+SELECT CASE WHEN a > 1 THEN 1 ELSEIF a > 0 THEN 2 END FROM t
+----
+CASE has no ELSEIF: a further branch is written WHEN condition THEN result
+
+statement error
+SELECT a FROM t ORDER BY CASE WHEN a > 1 THEN 1 ELIF a > 0 THEN 2 ELSE 3 END
+----
+CASE has no ELIF: a further branch is written WHEN condition THEN result
+
+# outside a CASE expression the word is an alias
+
+statement error
+SELECT a elsif FROM t
+----
+Table with name t does not exist
+
+# CaseEndCase
+
+statement error
+SELECT CASE WHEN a > 1 THEN 1 ELSE 2 END CASE FROM t
+----
+a CASE expression ends with END, not END CASE
+
+statement error
+SELECT a FROM t WHERE CASE a WHEN 1 THEN true END CASE
+----
+a CASE expression ends with END, not END CASE
+
+# a CASE expression right after another one starts with CASE WHEN
+
+statement error
+SELECT CASE WHEN a > 1 THEN 1 END, CASE WHEN a > 1 THEN 2 END FROM t
+----
+Table with name t does not exist
+
+# CaseWhenWithoutThen
+
+statement error
+SELECT CASE WHEN a > 1 ELSE 2 END FROM t
+----
+WHEN condition must be followed by THEN result
+
+statement error
+SELECT CASE WHEN a > 1 DO 1 ELSE 2 END FROM t
+----
+WHEN condition must be followed by THEN result
+
+statement error
+SELECT a FROM t WHERE (CASE a WHEN 1 WHEN 2 THEN true END)
+----
+WHEN condition must be followed by THEN result
+
+statement error
+SELECT CASE WHEN a > 1 THEN 1 ELSE 2 END FROM t
+----
+Table with name t does not exist
+
+# CaseCommaBetweenBranches
+
+statement error
+SELECT CASE WHEN a > 1 THEN 1, WHEN a > 0 THEN 2 END FROM t
+----
+the branches of a CASE expression are not separated by commas
+
+statement error
+SELECT a FROM t GROUP BY CASE a WHEN 1 THEN 'x', WHEN 2 THEN 'y' END
+----
+the branches of a CASE expression are not separated by commas
+
+# the comma separates two expressions of the select list
+
+statement error
+SELECT CASE WHEN a > 1 THEN 1 END, a FROM t
+----
+Table with name t does not exist
+
+# CaseIf
+
+statement error
+SELECT CASE IF a > 1 THEN 1 ELSE 2 END FROM t
+----
+CASE takes no IF: a branch is written WHEN condition THEN result
+
+statement error
+SELECT a FROM t WHERE 1 = (CASE IF a > 1 THEN 1 END)
+----
+CASE takes no IF: a branch is written WHEN condition THEN result
+
+# a column named if is the operand of a simple CASE
+
+statement error
+SELECT CASE if WHEN 1 THEN 2 END FROM t
+----
+Table with name t does not exist
+
+# CaseWithoutWhen
+
+statement error
+SELECT CASE a > 1 THEN 1 ELSE 2 END FROM t
+----
+a condition in CASE is introduced by WHEN: CASE WHEN condition THEN result
+
+statement error
+SELECT a FROM t WHERE a IN (SELECT CASE b THEN 1 END FROM u)
+----
+a condition in CASE is introduced by WHEN: CASE WHEN condition THEN result
+
+statement error
+SELECT CASE a WHEN 1 THEN 2 END FROM t
+----
+Table with name t does not exist
+
+# CaseTwoElse
+
+statement error
+SELECT CASE WHEN a > 1 THEN 1 ELSE 2 ELSE 3 END FROM t
+----
+a CASE expression has one ELSE; further branches are written WHEN condition THEN result
+
+statement error
+SELECT a FROM t HAVING CASE a WHEN 1 THEN true ELSE false ELSE NULL END
+----
+a CASE expression has one ELSE; further branches are written WHEN condition THEN result
+
+# the second ELSE belongs to the CASE expression around
+
+statement error
+SELECT CASE WHEN a THEN CASE WHEN b THEN 1 ELSE 2 END ELSE 3 END FROM t
+----
+Table with name t does not exist
+
+# CaseElseAfterEnd
+
+statement error
+SELECT CASE WHEN a > 1 THEN 1 END ELSE 2 FROM t
+----
+ELSE must come before END: CASE WHEN ... THEN ... ELSE ... END
+
+statement error
+SELECT a FROM t WHERE (CASE a WHEN 1 THEN true END ELSE false)
+----
+ELSE must come before END: CASE WHEN ... THEN ... ELSE ... END
+
+# the END of a nested CASE expression is followed by the ELSE of the one around
+
+statement error
+SELECT CASE WHEN a THEN CASE WHEN b THEN 1 END ELSE 3 END FROM t
+----
+Table with name t does not exist

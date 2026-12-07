@@ -196,6 +196,14 @@ public:
 	idx_t size_before_combining;
 	//! Maximum partition size if all unique
 	idx_t max_partition_size;
+
+	//! Cardinality observations merged from all local sinks
+	HyperLogLogP<8> combined_hll DUCKDB_GUARDED_BY(lock);
+	bool combined_hll_complete DUCKDB_GUARDED_BY(lock) = true;
+	//! Immutable source sizing hint; unknown preserves the input-count sizing
+	idx_t estimated_groups_per_partition = DConstants::INVALID_INDEX;
+	//! Allow for sketch error and uneven group counts across partitions
+	static constexpr double FINALIZE_DISTINCT_HEADROOM = 2;
 };
 
 class RadixHTLocalSinkState : public LocalSinkState {
