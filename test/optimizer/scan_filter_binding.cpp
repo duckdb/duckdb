@@ -23,6 +23,7 @@
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/filter/constant_filter.hpp"
@@ -1034,6 +1035,71 @@ TEST_CASE("Unary statistics rewrites install the reader accepted expression", "[
 	input.data[0].Append(Value::INTEGER(3));
 	input.CheckCardinality(2);
 	ExpressionExecutor executor(*con.context, *filter.expr);
+	SelectionVector selected(STANDARD_VECTOR_SIZE);
+	REQUIRE(executor.SelectExpression(input, selected) == 1);
+	REQUIRE(selected.get_index(0) == 0);
+	con.Rollback();
+}
+
+TEST_CASE("Verification reports only installed scan expression removals", "[optimizer][statistics]") {
+	struct VerificationRewriteInfo : TableFunctionInfo {
+		idx_t calls = 0;
+		bool accept = false;
+	};
+	const bool verify = GENERATE(false, true);
+	const bool accept_verification_rewrite = GENERATE(false, true);
+	DuckDB db;
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE verification_rewrite(a INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO verification_rewrite VALUES (0), (3)"));
+	REQUIRE_NO_FAIL(con.Query(verify ? "SET debug_verify_stats=true" : "SET debug_verify_stats=false"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT CASE WHEN a IS NULL THEN 100 ELSE a END < 2 FROM verification_rewrite");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	auto &projection = planner.plan->Cast<LogicalProjection>();
+	auto root = std::move(projection.children[0]);
+	auto &get = root->Cast<LogicalGet>();
+	auto callback_info = make_shared_ptr<VerificationRewriteInfo>();
+	callback_info->accept = accept_verification_rewrite;
+	get.function.function_info = callback_info;
+	get.function.pushdown_expression = [](ClientContext &, const LogicalGet &get, Expression &expression) {
+		auto &info = get.function.function_info->Cast<VerificationRewriteInfo>();
+		info.calls++;
+		if (info.calls == 1) {
+			auto &comparison = expression.Cast<BoundFunctionExpression>();
+			auto left = std::move(comparison.GetChildrenMutable()[0]);
+			// A reader may return an equivalent expression that a later statistics pass can simplify.
+			auto coalesce =
+			    make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_COALESCE, left->GetReturnType());
+			coalesce->GetChildrenMutable().push_back(left->Copy());
+			coalesce->GetChildrenMutable().push_back(std::move(left));
+			comparison.GetChildrenMutable()[0] = std::move(coalesce);
+			return true;
+		}
+		return info.accept;
+	};
+	ProjectionIndex column(0);
+	get.table_filters.PushFilter(
+	    column, make_uniq<ExpressionFilter>(ExpressionFilter::ToScanExpression(
+	                std::move(projection.expressions[0]), get, array_ptr<const ProjectionIndex>(&column, 1))));
+	Optimizer optimizer(*planner.binder, *con.context);
+	StatisticsPropagator stats(optimizer, root);
+	stats.PropagateStatistics(root);
+	REQUIRE(root->type == LogicalOperatorType::LOGICAL_GET);
+	REQUIRE(callback_info->calls == (verify ? 2 : 1));
+	const auto &expression = *get.table_filters.GetFilterByColumnIndex(column).Cast<ExpressionFilter>().expr;
+	const bool installed = verify && accept_verification_rewrite;
+	const auto &left = BoundComparisonExpression::Left(expression.Cast<BoundFunctionExpression>());
+	REQUIRE(left.GetExpressionClass() == (installed ? ExpressionClass::BOUND_CASE : ExpressionClass::BOUND_OPERATOR));
+	REQUIRE(stats.HasRemovedExpressions() == installed);
+	DataChunk input;
+	input.Initialize(*con.context, {LogicalType::INTEGER});
+	input.data[0].Append(Value::INTEGER(0));
+	input.data[0].Append(Value::INTEGER(3));
+	input.CheckCardinality(2);
+	ExpressionExecutor executor(*con.context, expression);
 	SelectionVector selected(STANDARD_VECTOR_SIZE);
 	REQUIRE(executor.SelectExpression(input, selected) == 1);
 	REQUIRE(selected.get_index(0) == 0);

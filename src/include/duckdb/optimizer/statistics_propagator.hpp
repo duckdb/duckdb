@@ -181,7 +181,7 @@ private:
 	ScanFilterAnalysis AnalyzeScanFilter(LogicalGet &get, const ExpressionFilter &filter,
 	                                     array_ptr<const ProjectionIndex> columns);
 	bool PruneSafeScanFilters(LogicalGet &get, bool &can_skip_evaluation);
-	void AttachScanFilterVerification(LogicalGet &get);
+	bool AttachScanFilterVerification(LogicalGet &get);
 
 	//! Add cardinalities together (i.e. new max is stats.max + new_stats.max): used for union
 	void AddCardinalities(unique_ptr<NodeStatistics> &stats, NodeStatistics &new_stats);

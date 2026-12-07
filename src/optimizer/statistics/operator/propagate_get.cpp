@@ -497,7 +497,8 @@ bool StatisticsPropagator::PruneSafeScanFilters(LogicalGet &get, bool &can_skip_
 	return impossible && can_skip_evaluation;
 }
 
-void StatisticsPropagator::AttachScanFilterVerification(LogicalGet &get) {
+bool StatisticsPropagator::AttachScanFilterVerification(LogicalGet &get) {
+	bool installed_rewrite = false;
 	get.table_filters.TransformFilters([&](const ExpressionFilter &filter, array_ptr<const ProjectionIndex> columns,
 	                                       unique_ptr<Expression> &replacement) {
 		if (ExpressionFilter::IsOptionalExpression(*filter.expr)) {
@@ -513,9 +514,11 @@ void StatisticsPropagator::AttachScanFilterVerification(LogicalGet &get) {
 		}
 		if (!filter.expr->CanThrow()) {
 			replacement = TryRewriteScanFilter(context, get, columns, std::move(logical));
+			installed_rewrite |= replacement && !HasSameExpressionOccurrences(*replacement, *filter.expr);
 		}
 		return true;
 	});
+	return installed_rewrite;
 }
 
 unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalGet &get,
@@ -563,11 +566,11 @@ unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalGet 
 		return make_uniq<NodeStatistics>(0U, 0U);
 	}
 	if (verify_stats) {
-		// The diagnostic pass owns the original inputs and scratch bookkeeping for this surviving scan.
+		// Only installed verification rewrites can require another unused-column pass; scratch folds cannot.
 		StatisticsPropagator verifier(optimizer, node_ptr, mode);
 		verifier.statistics_map = std::move(input_statistics);
 		verifier.attach_verification_stats = narrowing_guard.previous;
-		verifier.AttachScanFilterVerification(get);
+		removed_expressions |= verifier.AttachScanFilterVerification(get);
 	}
 	return std::move(node_stats);
 }
