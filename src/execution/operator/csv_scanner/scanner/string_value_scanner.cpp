@@ -1606,7 +1606,7 @@ string_t StringValueScanner::ResolveEmbeddedQuotes(const char *str_ptr, idx_t si
 	idx_t result_pos = 0;
 	idx_t units = units_before;
 	auto add_units = [&units](idx_t count) {
-		units = units < 3 ? units + count : units;
+		units = units <= StringValueResult::TOGGLE_QUOTE_WINDOW ? units + count : units;
 	};
 	bool in_quotes = false;
 	bool in_field = false;

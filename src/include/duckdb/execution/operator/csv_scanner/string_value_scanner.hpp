@@ -278,7 +278,9 @@ public:
 
 	bool ignore_empty_values = true;
 
-	//! The current field's UTF-16 offset from the line start, clamped at three units
+	//! A lone quote toggles within the first two UTF-16 units of its line, the opencsv embedded quote window
+	static constexpr idx_t TOGGLE_QUOTE_WINDOW = 2;
+	//! The current field's UTF-16 offset from the line start, clamped just past the toggle window
 	idx_t units_before_field = 0;
 	//! Whether the current field was quoted before DemoteUnenclosedQuotedValue rerouted it
 	bool was_quoted = false;
@@ -370,7 +372,7 @@ public:
 		const bool enclosed =
 		    size - start >= 2 && value_ptr[start] == quote_character && value_ptr[size - 1] == quote_character;
 		// an enclosed field with a plain inside and a dropped opening quote reads as the plain quoted value
-		if (enclosed && (start == 0 || units_before_field + start <= 2)) {
+		if (enclosed && (start == 0 || units_before_field + start <= TOGGLE_QUOTE_WINDOW)) {
 			bool plain_inside = true;
 			for (idx_t i = start + 1; i + 1 < size; i++) {
 				if (value_ptr[i] == quote_character || value_ptr[i] == escape_character) {
@@ -403,8 +405,8 @@ public:
 			return;
 		}
 		const auto &delimiter = state_machine.state_machine_options.delimiter.GetValue();
-		const idx_t units = ClampedUtf16Units(delimiter.data(), delimiter.size(), units_before_field, 3);
-		units_before_field = ClampedUtf16Units(value_ptr, size, units, 3);
+		const idx_t units = ClampedUtf16Units(delimiter.data(), delimiter.size(), units_before_field, TOGGLE_QUOTE_WINDOW + 1);
+		units_before_field = ClampedUtf16Units(value_ptr, size, units, TOGGLE_QUOTE_WINDOW + 1);
 	}
 	//! Moves last_position past the newline that ends the row at buffer_pos
 	inline void SetLastPositionAfterNewline(idx_t buffer_pos);
