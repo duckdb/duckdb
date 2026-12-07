@@ -3034,8 +3034,7 @@ TEST_CASE("BlockAllocator destruction is safe before thread exit and during allo
 }
 #endif
 
-TEST_CASE("Active pool reuse preserves cached allocation classes until flush",
-          "[api][allocation_cache][.]") {
+TEST_CASE("Active pool reuse preserves cached allocation classes until flush", "[api][allocation_cache][.]") {
 	if (sizeof(void *) != 8) {
 		return;
 	}
