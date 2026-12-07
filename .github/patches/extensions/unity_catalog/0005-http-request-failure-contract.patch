@@ -1,0 +1,67 @@
+diff --git a/src/uc_api.cpp b/src/uc_api.cpp
+index 5332a32..4db55d4 100644
+--- a/src/uc_api.cpp
++++ b/src/uc_api.cpp
+@@ -96,17 +96,22 @@ static unique_ptr<HTTPResponse> MakeRequestResp(ClientContext &ctx, const string
+ 	unique_ptr<HTTPResponse> resp;
+ 	if (body.empty()) {
+ 		GetRequestInfo req(url, hdrs, *params, nullptr, nullptr);
++		req.try_request = true;
+ 		resp = http_util.Request(req);
+ 	} else {
+ 		PostRequestInfo req(url, hdrs, *params, const_data_ptr_cast(body.data()), body.size());
++		req.try_request = true;
+ 		req.send_post_as_get_request = send_as_get;
+ 		resp = http_util.Request(req);
+ 	}
+ 
+-	if (!resp->Success() && resp->status != tolerated) {
+-		throw IOException("Request to '%s' failed (HTTP %d): %s\nResponse body: %s", url,
+-		                  static_cast<int>(resp->status), resp->GetError(),
+-		                  resp->body.empty() ? "(empty)" : resp->body);
++	// A tolerated status does not make an incomplete response usable.
++	if (resp->HasRequestError() || (!resp->Success() && resp->status != tolerated)) {
++		string path, proto_host_port;
++		HTTPUtil::DecomposeURL(url, path, proto_host_port);
++		throw IOException("Request to '%s' failed (HTTP %d): %s\nResponse body: %s",
++		                  HTTPUtil::RedactURL(*params, proto_host_port, path), static_cast<int>(resp->status),
++		                  resp->GetError(), resp->body.empty() ? "(empty)" : resp->body);
+ 	}
+ 	return resp;
+ }
+diff --git a/test/functions/test_create_recovery.py b/test/functions/test_create_recovery.py
+index a8ac074..9a57bc7 100644
+--- a/test/functions/test_create_recovery.py
++++ b/test/functions/test_create_recovery.py
+@@ -89,5 +89,8 @@ def test_otherwise_the_register_error_is_reported(tmp_path, load):
+         result, _ = run(uc, f"CREATE TABLE unity.cmt.{TABLE} (id INTEGER);")
+         assert result.returncode != 0
+         # The register call's own error, not the lookup made after it
+-        assert f"POST to '{uc.endpoint}/api/2.1/unity-catalog{REGISTER}'" in result.stderr, result.stderr
++        assert (
++            f"Request to '{uc.endpoint}/api/2.1/unity-catalog{REGISTER}' failed (HTTP 500)" in result.stderr
++        ), result.stderr
++        assert "registration blew up" in result.stderr, result.stderr
+         assert "not found" not in result.stderr.lower(), result.stderr
+diff --git a/test/oss_local/table-cmt/create_table.test b/test/oss_local/table-cmt/create_table.test
+index 2875f9a..8ecc1d2 100644
+--- a/test/oss_local/table-cmt/create_table.test
++++ b/test/oss_local/table-cmt/create_table.test
+@@ -76,7 +76,7 @@ name	VARCHAR
+ #
+ 
+ statement ok
+-CREATE TABLE IF NOT EXISTS duck.cmt.{UC_TEST_NEW_TABLE} (id INTEGER, name VARCHAR);
++CREATE TABLE IF NOT EXISTS duck.cmt.{UC_TEST_NEW_TABLE} (ignored BOOLEAN);
+ 
+ # The catalog refused the second staging attempt, and the table it refused for is untouched
+ query II
+@@ -99,7 +99,7 @@ FROM duckdb_logs();
+ statement error
+ CREATE TABLE duck.cmt.{UC_TEST_NEW_TABLE} (id INTEGER, name VARCHAR);
+ ----
+-already exists
++Catalog Error: Table with name "{UC_TEST_NEW_TABLE}" already exists!
+ 
+ # -----------------------------------------------------------------------------
+ # Using it

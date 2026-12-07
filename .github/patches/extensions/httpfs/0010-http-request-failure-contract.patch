@@ -1,0 +1,20 @@
+diff --git a/test/unittest/http/connection_reuse_test.cpp b/test/unittest/http/connection_reuse_test.cpp
+index c07e3aa..3766734 100644
+--- a/test/unittest/http/connection_reuse_test.cpp
++++ b/test/unittest/http/connection_reuse_test.cpp
+@@ -60,6 +60,7 @@ static void RunCurlTerminalTransportErrorIsNotReused() {
+ 	CHECK(failed_response->GetRequestError().GetType() == HTTPRequestErrorType::TRANSPORT);
+ 
+ 	HeadRequestInfo completed_error_request(server.HTTPPath(), HTTPHeaders(), params);
++	completed_error_request.try_request = true;
+ 	auto completed_error_response = session.Request(completed_error_request);
+ 	REQUIRE(completed_error_response);
+ 	REQUIRE_FALSE(completed_error_response->HasRequestError());
+@@ -71,6 +72,7 @@ static void RunCurlTerminalTransportErrorIsNotReused() {
+ 	REQUIRE(hits->Collection().GetValue(0, 0).GetValue<idx_t>() == 0);
+ 
+ 	HeadRequestInfo reused_error_request(server.HTTPPath(), HTTPHeaders(), params);
++	reused_error_request.try_request = true;
+ 	auto reused_error_response = session.Request(reused_error_request);
+ 	REQUIRE(reused_error_response);
+ 	REQUIRE_FALSE(reused_error_response->HasRequestError());

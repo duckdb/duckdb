@@ -1,0 +1,142 @@
+diff --git a/src/catalog/rest/api/api_utils.cpp b/src/catalog/rest/api/api_utils.cpp
+index ab58496..345abda 100644
+--- a/src/catalog/rest/api/api_utils.cpp
++++ b/src/catalog/rest/api/api_utils.cpp
+@@ -29,26 +29,36 @@ unique_ptr<HTTPResponse> APIUtils::Request(RequestType request_type, ClientConte
+ 
+ 	auto session = db.config.GetHTTPTransportManager().CreateSession(context, request_url);
+ 	auto &params = session.Parameters();
++	auto perform_request = [&session](BaseRequest &request) {
++		// The catalog handles HTTP statuses, but must not interpret incomplete responses.
++		request.try_request = true;
++		auto response = session.Request(request);
++		if (response->HasRequestError()) {
++			throw IOException("%s error for HTTP %s to '%s'", response->GetError(), EnumUtil::ToString(request.type),
++			                  HTTPUtil::RedactURL(request.params, request.proto_host_port, request.path));
++		}
++		return response;
++	};
+ 
+ 	switch (request_type) {
+ 	case RequestType::GET_REQUEST: {
+ 		GetRequestInfo get_request(request_url, headers, params, nullptr, nullptr);
+-		return session.Request(get_request);
++		return perform_request(get_request);
+ 	}
+ 	case RequestType::DELETE_REQUEST: {
+ 		DeleteRequestInfo delete_request(request_url, headers, params);
+-		return session.Request(delete_request);
++		return perform_request(delete_request);
+ 	}
+ 	case RequestType::POST_REQUEST: {
+ 		PostRequestInfo post_request(request_url, headers, params, reinterpret_cast<const_data_ptr_t>(data.data()),
+ 		                             data.size());
+-		auto response = session.Request(post_request);
++		auto response = perform_request(post_request);
+ 		response->body = post_request.buffer_out;
+ 		return response;
+ 	}
+ 	case RequestType::HEAD_REQUEST: {
+ 		HeadRequestInfo head_request(request_url, headers, params);
+-		return session.Request(head_request);
++		return perform_request(head_request);
+ 	}
+ 	default:
+ 		throw NotImplementedException("Cannot make request of type %s", EnumUtil::ToString(request_type));
+diff --git a/src/catalog/rest/storage/aws.cpp b/src/catalog/rest/storage/aws.cpp
+index d057d5d..b78b87b 100644
+--- a/src/catalog/rest/storage/aws.cpp
++++ b/src/catalog/rest/storage/aws.cpp
+@@ -259,24 +259,34 @@ unique_ptr<HTTPResponse> AWSInput::Request(RequestType request_type, ClientConte
+ 	string request_url = URL();
+ 	auto session = db.config.GetHTTPTransportManager().CreateSession(context, request_url);
+ 	auto &params = session.Parameters();
++	auto perform_request = [&session](BaseRequest &request) {
++		// The catalog handles HTTP statuses, but must not interpret incomplete responses.
++		request.try_request = true;
++		auto response = session.Request(request);
++		if (response->HasRequestError()) {
++			throw IOException("%s error for HTTP %s to '%s'", response->GetError(), EnumUtil::ToString(request.type),
++			                  HTTPUtil::RedactURL(request.params, request.proto_host_port, request.path));
++		}
++		return response;
++	};
+ 
+ 	switch (request_type) {
+ 	case RequestType::HEAD_REQUEST: {
+ 		HeadRequestInfo head_request(request_url, res, params);
+-		return session.Request(head_request);
++		return perform_request(head_request);
+ 	}
+ 	case RequestType::DELETE_REQUEST: {
+ 		DeleteRequestInfo delete_request(request_url, res, params);
+-		return session.Request(delete_request);
++		return perform_request(delete_request);
+ 	}
+ 	case RequestType::GET_REQUEST: {
+ 		GetRequestInfo get_request(request_url, res, params, nullptr, nullptr);
+-		return session.Request(get_request);
++		return perform_request(get_request);
+ 	}
+ 	case RequestType::POST_REQUEST: {
+ 		PostRequestInfo post_request(request_url, res, params, reinterpret_cast<const_data_ptr_t>(data.c_str()),
+ 		                             data.size());
+-		auto x = session.Request(post_request);
++		auto x = perform_request(post_request);
+ 		if (x) {
+ 			x->body = post_request.buffer_out;
+ 		}
+diff --git a/test/sql/local/native_catalog/attach_config.test b/test/sql/local/native_catalog/attach_config.test
+index 9eb589f..ee67101 100644
+--- a/test/sql/local/native_catalog/attach_config.test
++++ b/test/sql/local/native_catalog/attach_config.test
+@@ -275,6 +275,30 @@ true
+ statement ok
+ DETACH config_credential;
+ 
++# A returned 401 triggers one token refresh, even if the refreshed token is also rejected.
++query I
++SELECT status FROM iceberg_test_catalog_request('POST', '/__test/response',
++	'{"method":"GET","path":"/v1/config","status":401,"body":null}');
++----
++204
++
++statement ok
++CALL truncate_duckdb_logs();
++
++statement error
++ATTACH '' AS config_rejected (TYPE ICEBERG, URI 'http://iceberg-mock.invalid',
++	TOKEN 'stale-token', "credential" 'client:secret:with:colons',
++	"oauth2-server-uri" 'http://iceberg-mock.invalid/token');
++----
++non-200 status code
++
++query II
++SELECT request.url, request.headers['Authorization'] FROM duckdb_logs_parsed('HTTP') ORDER BY timestamp;
++----
++http://iceberg-mock.invalid/v1/config	Bearer stale-token
++http://iceberg-mock.invalid/token	Basic Y2xpZW50OnNlY3JldDp3aXRoOmNvbG9ucw==
++http://iceberg-mock.invalid/v1/config	Bearer issued-token
++
+ # The negotiated auth manager can change, and properties for other managers are ignored.
+ query I
+ SELECT * FROM config_response('{"default_schema":"default","rest.signing-region":"unused"}',
+diff --git a/test/sql/local/native_catalog/attach_config_sigv4.test b/test/sql/local/native_catalog/attach_config_sigv4.test
+index d17c3a2..5823695 100644
+--- a/test/sql/local/native_catalog/attach_config_sigv4.test
++++ b/test/sql/local/native_catalog/attach_config_sigv4.test
+@@ -48,6 +48,14 @@ true
+ statement ok
+ DETACH signing_client;
+ 
++# Signed requests also return 404 to the catalog's namespace absence handling.
++statement error
++ATTACH '' AS signing_missing (TYPE ICEBERG, URI 'http://iceberg-mock.invalid',
++	AUTHORIZATION_TYPE 'sigv4', SECRET config_s3, SIGV4_REGION 'us-east-1', SIGV4_SERVICE 'client',
++	DEFAULT_SCHEMA 'missing');
++----
++default_schema 'missing' does not exist
++
+ # Overrides replace native signing options after the initial config request.
+ query I
+ SELECT * FROM config_response('{"default_schema":"default"}',
