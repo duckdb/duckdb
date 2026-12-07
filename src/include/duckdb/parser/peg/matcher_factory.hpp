@@ -38,6 +38,13 @@ public:
 	Matcher &CreateRootMatcher(const string &root_rule);
 	//! Look up a matcher for a rule that was built by CreateRootMatcher. Throws if the rule has not been built.
 	Matcher &GetMatcher(const string &rule_name);
+	//! Builds on top of a grammar that is compiled already: a reference to a rule that has a matcher in `existing`
+	//! resolves to that matcher, which is not changed, and only other rules are built (in the allocator of this
+	//! factory). `existing` has to outlive the factory.
+	void UseExistingMatchers(const case_insensitive_map_t<reference<Matcher>> &existing);
+	//! Builds the matchers of rules of the grammar that have none yet, and of the rules they refer to. Rules can be
+	//! added to the grammar between calls.
+	vector<reference<Matcher>> CreateMatchers(const vector<string> &rule_names);
 
 protected:
 	// Base primitives
@@ -58,6 +65,7 @@ protected:
 	void AddRuleOverride(const char *name, unique_ptr<Matcher> &&matcher_p);
 	void AddPackratMemoizedRule(const char *name);
 	void SuppressSuggestions(const char *name);
+	void LabelRule(const char *name, const char *label);
 	Matcher &CreateMatcher(string_t rule_name);
 	Matcher &CreateMatcher(string_t rule_name, vector<reference<Matcher>> &parameters);
 	Matcher &CreateMatcher(const PEGExpression &expression, const string_map_t<idx_t> &parameter_map,
@@ -79,6 +87,7 @@ private:
 	case_insensitive_map_t<KeywordInfo> keyword_overrides;
 	string_set_t no_suggestion_rules;
 	string_set_t packrat_memoized_rules;
+	string_map_t<string> rule_labels;
 };
 
 } // namespace duckdb

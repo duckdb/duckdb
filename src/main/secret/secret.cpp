@@ -1,13 +1,14 @@
 #include "duckdb/main/secret/secret.hpp"
+#include "duckdb/common/file_lookup_info.hpp"
 
 #include "duckdb/common/case_insensitive_map.hpp"
-#include "duckdb/common/file_opener.hpp"
 #include "duckdb/common/pair.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/secret/secret_manager.hpp"
 #include "duckdb/parser/parsed_data/create_info.hpp"
 #include "duckdb/planner/logical_operator.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/main/context.hpp"
 
 namespace duckdb {
 
@@ -24,9 +25,19 @@ int64_t BaseSecret::MatchScore(const string &path) const {
 			longest_match = 0;
 			continue;
 		}
-		if (StringUtil::StartsWith(path, prefix)) {
-			longest_match = MaxValue<int64_t>(NumericCast<int64_t>(prefix.length()), longest_match);
+		if (!StringUtil::StartsWith(path, prefix)) {
+			continue;
 		}
+		// Authority-only URI scopes have an implicit trailing slash.
+		auto authority = StringUtil::GetURIAuthority(prefix);
+		bool authority_only = !authority.empty() && prefix.size() == prefix.find("://") + 3 + authority.size();
+		if (authority_only) {
+			bool at_authority_boundary = path.size() == prefix.size() || path[prefix.size()] == '/';
+			if (!at_authority_boundary) {
+				continue;
+			}
+		}
+		longest_match = MaxValue<int64_t>(NumericCast<int64_t>(prefix.length()), longest_match);
 	}
 	return longest_match;
 }
@@ -63,7 +74,9 @@ string KeyValueSecret::ToString(SecretDisplayType mode) const {
 	for (auto it = secret_map.begin(); it != secret_map.end(); it++) {
 		result.append(it->first.GetIdentifierName());
 		result.append("=");
-		if (mode == SecretDisplayType::REDACTED && redact_keys.find(it->first) != redact_keys.end()) {
+		// Refresh metadata can contain credentials even when the stored redaction list omits it.
+		if (mode == SecretDisplayType::REDACTED &&
+		    (it->first == "refresh_info" || redact_keys.find(it->first) != redact_keys.end())) {
 			result.append("redacted");
 		} else {
 			result.append(it->second.ToString());
@@ -161,7 +174,7 @@ KeyValueSecretReader::KeyValueSecretReader(DatabaseInstance &db_p, const char *s
 
 KeyValueSecretReader::KeyValueSecretReader(ClientContext &context_p, const char **secret_types, idx_t secret_types_len,
                                            string path_p) {
-	context = context_p;
+	context = &context_p.GetContext();
 	path = std::move(path_p);
 	Initialize(secret_types, secret_types_len);
 }
@@ -169,9 +182,9 @@ KeyValueSecretReader::KeyValueSecretReader(ClientContext &context_p, const char 
     : KeyValueSecretReader(context_p, &secret_type, 1, std::move(path)) {
 }
 
-KeyValueSecretReader::KeyValueSecretReader(FileOpener &opener_p, optional_ptr<FileOpenerInfo> info,
+KeyValueSecretReader::KeyValueSecretReader(Context &context_p, optional_ptr<FileLookupInfo> info,
                                            const char *secret_type)
-    : KeyValueSecretReader(opener_p, info, &secret_type, 1) {
+    : KeyValueSecretReader(context_p, info, &secret_type, 1) {
 }
 
 void KeyValueSecretReader::Initialize(const char **secret_types, idx_t secret_types_len) {
@@ -181,8 +194,7 @@ void KeyValueSecretReader::Initialize(const char **secret_types, idx_t secret_ty
 	}
 
 	auto &secret_manager = db->GetSecretManager();
-	auto transaction = context ? CatalogTransaction::GetSystemCatalogTransaction(*context)
-	                           : CatalogTransaction::GetSystemTransaction(*db);
+	auto transaction = context ? context->GetSystemCatalogTransaction() : CatalogTransaction::GetSystemTransaction(*db);
 
 	SecretMatch secret_match;
 	for (idx_t i = 0; i < secret_types_len; i++) {
@@ -199,18 +211,47 @@ void KeyValueSecretReader::Initialize(const char **secret_types, idx_t secret_ty
 	}
 }
 
-KeyValueSecretReader::KeyValueSecretReader(const KeyValueSecret &secret_p, FileOpener &opener_p) : secret(secret_p) {
-	db = opener_p.TryGetDatabase();
-	context = opener_p.TryGetClientContext();
+KeyValueSecretReader::KeyValueSecretReader(const KeyValueSecret &secret_p, Context &context_p) : secret(secret_p) {
+	db = &context_p.GetDatabase();
+	context = &context_p;
 }
 
-KeyValueSecretReader::KeyValueSecretReader(FileOpener &opener_p, optional_ptr<FileOpenerInfo> info,
+KeyValueSecretReader::KeyValueSecretReader(Context &context_p, optional_ptr<FileLookupInfo> info,
                                            const char **secret_types, idx_t secret_types_len) {
-	db = opener_p.TryGetDatabase();
-	context = opener_p.TryGetClientContext();
+	db = &context_p.GetDatabase();
+	context = &context_p;
 
 	if (info) {
-		path = info->file_path;
+		path = info->file.path;
+	}
+	string secret_name;
+	if (info && info->file.extended_info && info->file.extended_info->TryGetSecretName(secret_name)) {
+		// the file names the secret to open it with: look up none by path
+		if (!db) {
+			throw InvalidConfigurationException("Secret '%s' named by '%s' cannot be looked up without a database",
+			                                    secret_name, path);
+		}
+		auto transaction =
+		    context ? context->GetSystemCatalogTransaction() : CatalogTransaction::GetSystemTransaction(*db);
+		secret_entry = db->GetSecretManager().GetSecretByName(transaction, secret_name);
+		if (!secret_entry) {
+			throw InvalidConfigurationException("Secret '%s' named by '%s' not found", secret_name, path);
+		}
+		auto &named_secret = *secret_entry->secret;
+		if (named_secret.MatchScore(path) == NumericLimits<int64_t>::Minimum()) {
+			throw InvalidConfigurationException(
+			    "Secret '%s' named by '%s' does not apply to it: the path is outside the secret's scope", secret_name,
+			    path);
+		}
+		auto &type = named_secret.GetType();
+		for (idx_t i = 0; i < secret_types_len; i++) {
+			if (StringUtil::CIEquals(type.GetIdentifierName(), secret_types[i])) {
+				secret = named_secret.Cast<KeyValueSecret>();
+				return;
+			}
+		}
+		throw InvalidConfigurationException("Secret '%s' named by '%s' is of type %s, which this read does not take",
+		                                    secret_name, path, type);
 	}
 
 	Initialize(secret_types, secret_types_len);

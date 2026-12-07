@@ -1,0 +1,48 @@
+# name: test/sql/table_function/postgres_setof_compatibility_timestamptz.test
+# description: The TIMESTAMPTZ overloads of range and generate_series are set-returning, like the BIGINT ones
+# group: [table_function]
+
+require icu
+
+statement ok
+SET TimeZone = 'UTC';
+
+# an alias of the call names the value, not a struct of it
+query I
+SELECT count(*) FROM range(TIMESTAMPTZ '2024-01-01 00:00:00+00', TIMESTAMPTZ '2024-01-03 00:00:00+00', INTERVAL '1 day') r
+WHERE r > TIMESTAMPTZ '2024-01-01 12:00:00+00';
+----
+1
+
+query I
+SELECT r FROM range(TIMESTAMPTZ '2024-01-01 00:00:00+00', TIMESTAMPTZ '2024-01-03 00:00:00+00', INTERVAL '1 day') r;
+----
+2024-01-01 00:00:00+00
+2024-01-02 00:00:00+00
+
+query TT
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM range(TIMESTAMPTZ '2024-01-01 00:00:00+00', TIMESTAMPTZ '2024-01-03 00:00:00+00', INTERVAL '1 day') r);
+----
+r	TIMESTAMP WITH TIME ZONE
+
+query I
+SELECT r.range FROM range(TIMESTAMPTZ '2024-01-01 00:00:00+00', TIMESTAMPTZ '2024-01-02 00:00:00+00', INTERVAL '1 day') r;
+----
+2024-01-01 00:00:00+00
+
+query I
+SELECT g FROM generate_series(TIMESTAMPTZ '2024-01-01 00:00:00+00', TIMESTAMPTZ '2024-01-02 00:00:00+00', INTERVAL '1 day') g;
+----
+2024-01-01 00:00:00+00
+2024-01-02 00:00:00+00
+
+query I
+SELECT i FROM generate_series(TIMESTAMPTZ '2024-01-01 00:00:00+00', TIMESTAMPTZ '2024-01-02 00:00:00+00', INTERVAL '1 day') t(i);
+----
+2024-01-01 00:00:00+00
+2024-01-02 00:00:00+00
+
+query I
+SELECT g.generate_series FROM generate_series(TIMESTAMPTZ '2024-01-01 00:00:00+00', TIMESTAMPTZ '2024-01-01 00:00:00+00', INTERVAL '1 day') g;
+----
+2024-01-01 00:00:00+00

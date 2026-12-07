@@ -11,8 +11,11 @@
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "duckdb/function/partition_stats.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/main/database.hpp"
+#include "duckdb/main/settings.hpp"
 #include "duckdb/main/profiler/profiling_node.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
+#include "duckdb/storage/block_allocator.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/function/copy_function.hpp"
@@ -23,6 +26,8 @@
 #include <numeric>
 
 namespace duckdb {
+
+enum class MultiFileReadAhead { NONE, ORDERED, AFFINITY };
 
 struct MultiFileReaderInterface {
 	virtual ~MultiFileReaderInterface();
@@ -48,6 +53,10 @@ struct MultiFileReaderInterface {
 	                                                         unique_ptr<BaseFileReaderOptions> options) = 0;
 	virtual void BindReader(ClientContext &context, vector<LogicalType> &return_types, vector<Identifier> &names,
 	                        MultiFileBindData &bind_data) = 0;
+	//! After a custom MultiFileReader::Bind, open the files for their statistics (maximum_files_for_stats) with the
+	//! reader options, which only the interface holds
+	virtual void ReadFilesForStatistics(ClientContext &context, MultiFileBindData &bind_data) {
+	}
 	//! Combine the schemas of a set of files that were bound individually into a single schema
 	//! The default implementation combines the return types of the files by name
 	virtual void CombineSchemas(ClientContext &context, const vector<shared_ptr<BaseUnionData>> &union_data,
@@ -62,8 +71,8 @@ struct MultiFileReaderInterface {
 	InitializeGlobalState(ClientContext &context, MultiFileBindData &bind_data, MultiFileGlobalState &global_state) = 0;
 	virtual unique_ptr<LocalTableFunctionState> InitializeLocalState(ClientContext &, GlobalTableFunctionState &) = 0;
 
-	virtual bool SupportsReadAhead(const MultiFileBindData &bind_data) const {
-		return false;
+	virtual MultiFileReadAhead GetReadAheadType(const MultiFileBindData &bind_data) const {
+		return MultiFileReadAhead::NONE;
 	}
 	virtual shared_ptr<BaseFileReader> CreateReader(ClientContext &context, GlobalTableFunctionState &gstate,
 	                                                BaseUnionData &union_data,
@@ -170,6 +179,7 @@ public:
 			}
 			result->multi_file_reader->BindOptions(result->file_options, *result->file_list, result->types,
 			                                       result->names, result->reader_bind);
+			interface.ReadFilesForStatistics(context, *result);
 			bound_on_first_file = false;
 		} else {
 			result->file_options.AutoDetectHivePartitioning(*result->file_list, context);
@@ -233,7 +243,7 @@ public:
 			result->table_columns = IdentifiersToStrings(names);
 		}
 		result->columns = MultiFileColumnDefinition::ColumnsFromNamesAndTypes(result->names, result->types);
-		result->file_options.VerifyColumnStatistics(result->names, result->types);
+		result->file_options.VerifyColumnStatistics(context.GetContext(), result->names, result->types);
 		return std::move(result);
 	}
 
@@ -306,7 +316,7 @@ public:
 		file_options.auto_detect_hive_partitioning = false;
 
 		for (auto &[option_name, option_values] : input.info.options) {
-			if (multi_file_reader->ParseCopyOption(option_name, option_values, file_options)) {
+			if (multi_file_reader->ParseCopyOption(context.GetContext(), option_name, option_values, file_options)) {
 				continue;
 			}
 			if (interface->ParseCopyOption(context, option_name, option_values, *options, expected_names,
@@ -360,8 +370,13 @@ public:
 		// 1. The MultiFileReader::Bind call
 		// 2. The 'schema' parquet option
 		auto &global_columns = bind_data.reader_bind.schema.empty() ? bind_data.columns : bind_data.reader_bind.schema;
-		return bind_data.multi_file_reader->InitializeReader(reader_data, bind_data, global_columns, global_column_ids,
-		                                                     table_filters, context, global_state);
+		auto result = bind_data.multi_file_reader->InitializeReader(
+		    reader_data, bind_data, global_columns, global_column_ids, table_filters, context, global_state);
+		if (result == ReaderInitializeType::INITIALIZED && !reader.deletion_filter) {
+			// the file list can describe the rows of a file to scan with its options
+			reader.deletion_filter = DatabaseInstance::GetDatabase(context).CreateFileFilter(context, reader);
+		}
+		return result;
 	}
 
 	static bool TrySkipFileFromFilters(ClientContext &context, const MultiFileBindData &bind_data,
@@ -404,7 +419,7 @@ public:
 				can_skip_file = true;
 			} else {
 				current_reader_data.reader->PrepareReader(context, *global_state.global_state);
-				if (global_state.read_ahead) {
+				if (global_state.read_ahead && global_state.read_ahead->PrefetchEnabled()) {
 					current_reader_data.reader->PrepareReadAhead(context, *global_state.global_state);
 				}
 			}
@@ -439,12 +454,19 @@ public:
 	}
 
 	//! Record an error of an async file open. Read-ahead is optional, and a scan drains the opens it scheduled
-	//! before it goes away - without a read-ahead to report to, the error only marks the scan as failed
-	static void PushAsyncOpenError(MultiFileGlobalState &gstate, ErrorData error) {
+	//! before it goes away - without a read-ahead to report to, the error only marks the scan as failed.
+	//! Called with the parallel lock held, returns with it released.
+	static void PushAsyncOpenError(MultiFileGlobalState &gstate, ErrorData error, unique_lock<mutex> &parallel_lock) {
+		D_ASSERT(parallel_lock.owns_lock());
+		// record under the lock: a scan that sees the flag reports the error from the read-ahead
 		if (gstate.read_ahead) {
 			gstate.read_ahead->PushError(std::move(error));
 		}
 		gstate.error_opening_file = true;
+		parallel_lock.unlock();
+		if (gstate.read_ahead) {
+			gstate.read_ahead->WakeAfterError();
+		}
 	}
 
 	//! Open a file on the read-ahead async pool. Runs off the operator thread; records errors instead of throwing.
@@ -462,12 +484,12 @@ public:
 			if (!parallel_lock.owns_lock()) {
 				parallel_lock.lock();
 			}
-			PushAsyncOpenError(gstate, ErrorData(ex));
+			PushAsyncOpenError(gstate, ErrorData(ex), parallel_lock);
 		} catch (...) { // LCOV_EXCL_START
 			if (!parallel_lock.owns_lock()) {
 				parallel_lock.lock();
 			}
-			PushAsyncOpenError(gstate, ErrorData("Unknown exception while opening a file"));
+			PushAsyncOpenError(gstate, ErrorData("Unknown exception while opening a file"), parallel_lock);
 		} // LCOV_EXCL_STOP
 		gstate.async_open_settled.notify_all();
 	}
@@ -525,7 +547,7 @@ public:
 	static bool TryOpenNextFile(ClientContext &context, const MultiFileBindData &bind_data,
 	                            MultiFileGlobalState &global_state, unique_lock<mutex> &parallel_lock) {
 		if (!parallel_lock.owns_lock()) {
-			throw InternalException("parallel_lock is not held in TryOpenNextFile, this should not happen");
+			InternalException::Throw("parallel_lock is not held in TryOpenNextFile, this should not happen");
 		}
 
 		const auto file_lookahead_limit = TaskScheduler::GetScheduler(context).NumberOfThreads();
@@ -605,6 +627,7 @@ public:
 			// covers a cancellation that signals without the lock
 			gstate.async_open_settled.wait_for(parallel_lock, std::chrono::milliseconds(10));
 			parallel_lock.unlock();
+			// the throttled FastInterruptCheck() would only read the clock every ~2.5s of waiting here
 			context.InterruptCheck();
 			parallel_lock.lock();
 		}
@@ -696,8 +719,7 @@ public:
 	}
 
 	static MultiFileClaimResult ClaimNextJobInternal(ClientContext &context, const MultiFileBindData &bind_data,
-	                                                 MultiFileGlobalState &gstate,
-	                                                 ScanReadAheadJobWrapper<MultiFileScanJobState> &job) {
+	                                                 MultiFileGlobalState &gstate, MultiFileScanJob &job) {
 		unique_lock<mutex> parallel_lock(gstate.lock);
 
 		while (true) {
@@ -720,7 +742,7 @@ public:
 				if (current_reader_data.reader->TryInitializeScan(context, *gstate.global_state, *job.scan_state)) {
 					job.reader = current_reader_data.reader;
 					if (!job.reader) {
-						throw InternalException("MultiFileReader was moved");
+						InternalException::Throw("MultiFileReader was moved");
 					}
 					// The current reader has data left to be scanned
 					job.reader_data = current_reader_data;
@@ -749,7 +771,7 @@ public:
 				continue;
 			}
 
-			if (gstate.read_ahead) {
+			if (gstate.read_ahead && gstate.read_ahead->PrefetchEnabled()) {
 				// read-ahead: open files on the async pool ahead of decoding, then wait for the front one
 				ScheduleFileOpens(context, bind_data, gstate, parallel_lock);
 			} else if (TryOpenNextFile(context, bind_data, gstate, parallel_lock)) {
@@ -758,7 +780,7 @@ public:
 
 			// Check if the current file is being opened, in that case we need to wait for it.
 			if (current_reader_data.file_state == MultiFileFileState::OPENING) {
-				if (gstate.read_ahead) {
+				if (gstate.read_ahead && gstate.read_ahead->PrefetchEnabled()) {
 					WaitForAsyncOpen(context, gstate, parallel_lock);
 				} else {
 					WaitForFile(gstate.file_index, gstate, parallel_lock);
@@ -768,7 +790,7 @@ public:
 	}
 
 	static bool ClaimNextJob(ClientContext &context, const MultiFileBindData &bind_data, MultiFileGlobalState &gstate,
-	                         ScanReadAheadJobWrapper<MultiFileScanJobState> &job) {
+	                         MultiFileScanJob &job) {
 		return ClaimNextJobInternal(context, bind_data, gstate, job) == MultiFileClaimResult::CLAIMED;
 	}
 
@@ -781,6 +803,7 @@ public:
 			return nullptr;
 		}
 
+		InitializeScheduling(context.client, bind_data, gstate, input);
 		auto result = make_uniq<MultiFileLocalState>(context.client);
 
 		if (gstate.read_ahead) {
@@ -788,7 +811,7 @@ public:
 			return std::move(result);
 		}
 
-		result->job = make_uniq<ScanReadAheadJobWrapper<MultiFileScanJobState>>();
+		result->job = make_uniq<MultiFileScanJob>();
 		result->job->scan_state = bind_data.interface->InitializeLocalState(context.client, *gstate.global_state);
 
 		if (!ClaimNextJob(context.client, bind_data, gstate, *result->job)) {
@@ -800,12 +823,34 @@ public:
 		return std::move(result);
 	}
 
-	static void InitializeReadAhead(ClientContext &context, const MultiFileBindData &bind_data,
-	                                MultiFileGlobalState &gstate) {
-		if (!bind_data.interface->SupportsReadAhead(bind_data)) {
+	static void InitializeScheduling(ClientContext &context, const MultiFileBindData &bind_data,
+	                                 MultiFileGlobalState &gstate, const TableFunctionInitInput &input) {
+		lock_guard<mutex> guard(gstate.lock);
+		if (gstate.scheduling != MultiFileScheduling::UNINITIALIZED) {
 			return;
 		}
-		gstate.read_ahead = ScanReadAhead::Create(context);
+		const auto type = bind_data.interface->GetReadAheadType(bind_data);
+		if (type == MultiFileReadAhead::NONE) {
+			gstate.scheduling = MultiFileScheduling::DIRECT;
+			return;
+		}
+		idx_t affinity_shards = 0;
+		// These jobs retain input buffers before decoding, so affinity also requires read-ahead.
+		const bool prefetch = TaskScheduler::GetScheduler(context).NumberOfAsyncThreads() > 0 &&
+		                      Settings::Get<ReadAheadDepthSetting>(context) != 0;
+		if (prefetch && input.execution_order == PipelineExecutionOrder::UNORDERED && input.max_threads > 1 &&
+		    type == MultiFileReadAhead::AFFINITY) {
+			const auto shards = BlockAllocator::Get(*context.db).GetFallbackShardCount();
+			if (shards > 1 || ClientConfig::GetConfig(context).verify_parallelism) {
+				affinity_shards = shards;
+			}
+		}
+		const auto policy = affinity_shards ? ScanReadAheadPolicy::AFFINITY : ScanReadAheadPolicy::ORDERED;
+		gstate.read_ahead =
+		    ScanReadAhead::Create(context, policy, true, MaxValue<idx_t>(affinity_shards, 1), input.max_threads);
+		gstate.scheduling = affinity_shards     ? MultiFileScheduling::AFFINITY
+		                    : gstate.read_ahead ? MultiFileScheduling::ORDERED
+		                                        : MultiFileScheduling::DIRECT;
 	}
 
 	static unique_ptr<GlobalTableFunctionState> MultiFileInitGlobal(ClientContext &context,
@@ -840,12 +885,16 @@ public:
 
 		if (file_list.IsEmpty()) {
 			result->readers.clear();
-		} else if (!bind_data.union_readers.empty()) {
-			for (auto &reader : bind_data.union_readers) {
-				result->readers.push_back(make_uniq<MultiFileReaderData>(reader));
-			}
-			if (result->readers.size() != file_list.GetTotalFileCount()) {
-				result->readers.clear();
+		} else if (!bind_data.union_readers.empty() &&
+		           (bind_data.union_readers.size() == 1
+		                ? bind_data.union_readers[0]->GetFileName() == file_list.GetFirstFile().path
+		                : bind_data.union_readers.size() == file_list.GetTotalFileCount())) {
+			for (auto &file : bind_data.union_readers) {
+				if (bind_data.initial_reader && bind_data.initial_reader->GetFileName() == file->GetFileName()) {
+					result->readers.push_back(make_uniq<MultiFileReaderData>(std::move(bind_data.initial_reader)));
+				} else {
+					result->readers.push_back(make_uniq<MultiFileReaderData>(file));
+				}
 			}
 		} else if (bind_data.initial_reader) {
 			// we can only use the initial reader if it was constructed from the first file
@@ -868,21 +917,21 @@ public:
 			file_list.Scan(result->file_list_scan, file_name);
 			if (reader_data->union_data) {
 				if (file_name.path != reader_data->union_data->GetFileName()) {
-					throw InternalException("Mismatch in filename order and union reader order in multi file scan");
+					InternalException::Throw("Mismatch in filename order and union reader order in multi file scan");
 				}
 			} else {
 				D_ASSERT(reader_data->reader);
 				if (file_name.path != reader_data->reader->GetFileName()) {
-					throw InternalException("Mismatch in filename order and reader order in multi file scan");
+					InternalException::Throw("Mismatch in filename order and reader order in multi file scan");
 				}
 				auto init_result = InitializeReader(*reader_data, bind_data, input.column_indexes, input.filters,
 				                                    context, file_idx, *result);
 				result->files_opened++;
 				if (init_result == ReaderInitializeType::SKIP_READING_FILE) {
-					//! File can be skipped entirely, close it and move on
+					//! File can be skipped entirely, close it - the scan moves past skipped files when it reaches them,
+					//! the readers before this one still have to be scanned
 					reader_data->file_state = MultiFileFileState::SKIPPED;
 					reader_data->reader = nullptr;
-					result->file_index++;
 				}
 			}
 		}
@@ -910,7 +959,7 @@ public:
 				if (col_idx.IsVirtualColumn()) {
 					auto entry = bind_data.virtual_columns.find(column_id);
 					if (entry == bind_data.virtual_columns.end()) {
-						throw InternalException("MultiFileReader - virtual column definition not found");
+						InternalException::Throw("MultiFileReader - virtual column definition not found");
 					}
 					result->scanned_types.emplace_back(entry->second.type);
 				} else {
@@ -918,7 +967,6 @@ public:
 				}
 			}
 		}
-		InitializeReadAhead(context, bind_data, *result);
 		return std::move(result);
 	}
 
@@ -929,7 +977,7 @@ public:
 		auto &gstate = input.global_state->Cast<MultiFileGlobalState>();
 		if (data.finalize_batch_index.IsValid()) {
 			if (input.partition_info.RequiresPartitionColumns()) {
-				throw InternalException("Cannot get partition columns for FinalizeScan output");
+				InternalException::Throw("Cannot get partition columns for FinalizeScan output");
 			}
 			return OperatorPartitionData(data.finalize_batch_index.GetIndex());
 		}
@@ -968,8 +1016,8 @@ public:
 
 		data.resuming_blocked_scan = res.GetResultType() == AsyncResultType::BLOCKED;
 		if (res.GetResultType() == AsyncResultType::BLOCKED) {
-			return data_p.HandleBlocked(res) ? MultiFileDecodeResult::RETURN_TO_CALLER
-			                                 : MultiFileDecodeResult::CONTINUE;
+			return data_p.HandleBlocked(context, res) ? MultiFileDecodeResult::RETURN_TO_CALLER
+			                                          : MultiFileDecodeResult::CONTINUE;
 		}
 
 		output.SetChildCardinality(scan_chunk.size());
@@ -991,12 +1039,11 @@ public:
 		return MultiFileDecodeResult::JOB_FINISHED;
 	}
 
-	//! Claims the next job and schedules its I/O, filling io_tasks when the I/O was detached to the pool.
+	//! Claims the next job and prepares its I/O for read-ahead admission.
 	//! Returns null when there are no more jobs to produce.
-	static unique_ptr<ScanReadAheadJobWrapper<MultiFileScanJobState>>
-	ProduceJob(ClientContext &context, const MultiFileBindData &bind_data, MultiFileGlobalState &gstate,
-	           vector<unique_ptr<AsyncTask>> &io_tasks) {
-		auto job = make_uniq<ScanReadAheadJobWrapper<MultiFileScanJobState>>();
+	static unique_ptr<MultiFileScanJob> ProduceJob(ClientContext &context, const MultiFileBindData &bind_data,
+	                                               MultiFileGlobalState &gstate, AsyncResult &io) {
+		auto job = make_uniq<MultiFileScanJob>();
 		// jobs recycle finished scan states, create a fresh one when none was available
 		job->scan_state = gstate.state_pool.TryPop();
 		if (!job->scan_state) {
@@ -1005,11 +1052,7 @@ public:
 		if (!ClaimNextJob(context, bind_data, gstate, *job)) {
 			return nullptr;
 		}
-		auto scheduled = job->reader->ScheduleIO(context, *gstate.global_state, *job->scan_state);
-		if (scheduled.GetResultType() == AsyncResultType::BLOCKED) {
-			// if we got blocked, we have tasks for the pool
-			io_tasks = scheduled.ExtractAsyncTasks();
-		}
+		io = job->reader->ScheduleIO(context, *gstate.global_state, *job->scan_state);
 		return job;
 	}
 
@@ -1026,7 +1069,7 @@ public:
 			auto &job = *lstate.job;
 			auto scheduled = job.reader->ScheduleIO(context, *gstate.global_state, *job.scan_state);
 			lstate.job_state = MultiFileJobState::DECODE;
-			if (scheduled.GetResultType() == AsyncResultType::BLOCKED && input.HandleBlocked(scheduled)) {
+			if (scheduled.GetResultType() == AsyncResultType::BLOCKED && input.HandleBlocked(context, scheduled)) {
 				return ScanReadAheadAcquire::PARKED;
 			}
 		}
@@ -1048,10 +1091,19 @@ public:
 			lstate.job.reset();
 		}
 		unique_ptr<ScanReadAheadJob> claimed;
-		auto acquired = read_ahead.AcquireJob(
-		    context, data_p,
-		    [&](vector<unique_ptr<AsyncTask>> &io_tasks) { return ProduceJob(context, bind_data, gstate, io_tasks); },
-		    claimed);
+		auto produce = [&](AsyncResult &io) {
+			return ProduceJob(context, bind_data, gstate, io);
+		};
+		const bool affinity = gstate.scheduling == MultiFileScheduling::AFFINITY;
+		ScanReadAheadAcquire acquired;
+		if (affinity) {
+			auto &allocator = BlockAllocator::Get(*context.db);
+			acquired = read_ahead.AcquireReadyJob(context, data_p, produce, claimed,
+			                                      BlockAllocator::GetLocalShard(allocator.GetFallbackShardCount()),
+			                                      MultiFileScanJob::ESTIMATED_MEMORY);
+		} else {
+			acquired = read_ahead.AcquireJob(context, data_p, produce, claimed);
+		}
 		if (acquired == ScanReadAheadAcquire::EXHAUSTED) {
 			// finish scan states left in the recycle pool so per-file accounting completes
 			auto pooled_states = gstate.state_pool.TakeAll();
@@ -1061,10 +1113,10 @@ public:
 			}
 			return acquired;
 		}
-		lstate.job =
-		    unique_ptr_cast<ScanReadAheadJob, ScanReadAheadJobWrapper<MultiFileScanJobState>>(std::move(claimed));
-		lstate.job_state =
-		    acquired == ScanReadAheadAcquire::PARKED ? MultiFileJobState::WAIT_IO : MultiFileJobState::DECODE;
+		lstate.job = unique_ptr_cast<ScanReadAheadJob, MultiFileScanJob>(std::move(claimed));
+		lstate.job_state = acquired == ScanReadAheadAcquire::PARKED
+		                       ? (affinity ? MultiFileJobState::NONE : MultiFileJobState::WAIT_IO)
+		                       : MultiFileJobState::DECODE;
 		return acquired;
 	}
 
@@ -1144,11 +1196,9 @@ public:
 		auto &bind_data = input.bind_data->Cast<MultiFileBindData>();
 		auto &column_index = input.column_index;
 
-		if (!bind_data.initial_reader) {
-			// no reader
-			return nullptr;
-		}
-		// scanning single file and we have the metadata read already
+		optional_ptr<BaseUnionData> file = bind_data.union_readers.empty() ? nullptr : bind_data.union_readers[0].get();
+		// a scan whose schema was given opens no file at bind - the column_statistics option below still applies
+		const bool opened_a_file = file || bind_data.initial_reader;
 		if (column_index.IsVirtualColumn()) {
 			return nullptr;
 		}
@@ -1158,11 +1208,13 @@ public:
 		auto &file_row_number_idx = bind_data.reader_bind.file_row_number_idx;
 		if (file_row_number_idx.IsValid() && file_row_number_idx.GetIndex() == primary_index) {
 			// the column is read from the row number virtual column of the reader
-			if (bind_data.file_list->GetExpandResult() == FileExpandResult::MULTIPLE_FILES) {
+			if (!opened_a_file || bind_data.file_list->GetExpandResult() == FileExpandResult::MULTIPLE_FILES) {
 				return nullptr;
 			}
-			return bind_data.initial_reader->GetVirtualColumnStatistics(
-			    context, MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER);
+			return bind_data.initial_reader
+			           ? bind_data.initial_reader->GetVirtualColumnStatistics(
+			                 context, MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER)
+			           : file->GetVirtualColumnStatistics(context, MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER);
 		}
 
 		// a hive partitioning column overrides any file column of the same name - the statistics stored in the
@@ -1176,7 +1228,8 @@ public:
 		// statistics the caller gave for the column (the "column_statistics" option) stand in for the files' -
 		// they describe the scan as a whole, which is what the optimizer asks about, where a file's describe one file
 		if (!bind_data.file_options.column_statistics.IsNull()) {
-			auto explicit_stats = bind_data.file_options.GetColumnStatistics(col_name, bind_data.types[primary_index]);
+			auto explicit_stats = bind_data.file_options.GetColumnStatistics(context.GetContext(), col_name,
+			                                                                 bind_data.types[primary_index]);
 			if (explicit_stats) {
 				if (!column_index.IsPushdownExtract()) {
 					return explicit_stats;
@@ -1190,26 +1243,61 @@ public:
 			// A physical shadow's bounds do not describe the generated path. Explicit scan statistics above still do.
 			return nullptr;
 		}
+		if (!opened_a_file) {
+			return nullptr;
+		}
 		// NOTE: we do not want to parse the file metadata for the sole purpose of getting column statistics
 		const bool multiple_files = bind_data.file_list->GetExpandResult() == FileExpandResult::MULTIPLE_FILES;
-		if (multiple_files && !bind_data.file_options.union_by_name) {
-			// multiple files, but no union_by_name: no luck!
+		// multiple files: only if every file was opened at bind (union_by_name, maximum_sample_files or
+		// maximum_files_for_stats)
+		if (multiple_files && bind_data.union_readers.size() != bind_data.file_list->GetTotalFileCount()) {
 			return nullptr;
 		}
-		auto result = bind_data.initial_reader->GetStatistics(context, col_name);
-		if (result && !bind_data.file_options.bound_schema.empty() &&
-		    !bind_data.MatchesPhysicalColumn(primary_index, col_name, result->GetType())) {
-			// Check the whole root before interpreting an extracted child's positional statistics.
-			return nullptr;
-		}
-		if (result && multiple_files) {
-			for (idx_t i = 1; i < bind_data.union_readers.size(); i++) {
-				auto &union_reader = *bind_data.union_readers[i];
-				auto stats = union_reader.GetStatistics(context, col_name);
-				if (!stats || result->GetType() != stats->GetType()) {
+		auto get_statistics = [&](BaseUnionData &reader) {
+			unique_ptr<BaseStatistics> stats;
+			try {
+				stats = reader.GetStatistics(context, col_name);
+			} catch (std::exception &ex) {
+				// statistics that cannot be decoded just mean there are none - the data itself may still read fine
+				if (ErrorData(ex).Type() == ExceptionType::INTERRUPT) {
+					throw;
+				}
+				return unique_ptr<BaseStatistics>();
+			}
+			if (stats && (stats->GetType() != bind_data.types[primary_index] ||
+			              (!bind_data.file_options.bound_schema.empty() &&
+			               !bind_data.MatchesPhysicalColumn(primary_index, col_name, stats->GetType())))) {
+				// Positional child statistics require the physical root to match the scan's output layout.
+				return unique_ptr<BaseStatistics>();
+			}
+			return stats;
+		};
+		unique_ptr<BaseStatistics> result;
+		if (multiple_files) {
+			for (auto &union_reader : bind_data.union_readers) {
+				auto rows = union_reader->TryGetCardinalityEstimate();
+				if (rows.IsValid() && rows.GetIndex() == 0) {
+					// an empty file has no statistics, and no values the merged bounds must cover
+					continue;
+				}
+				auto stats = get_statistics(*union_reader);
+				if (!stats) {
 					return nullptr;
 				}
-				result->Merge(*stats);
+				if (!result) {
+					result = std::move(stats);
+				} else {
+					result->Merge(*stats);
+				}
+			}
+		} else {
+			result = bind_data.initial_reader ? bind_data.initial_reader->GetStatistics(context, col_name)
+			                                  : file->GetStatistics(context, col_name);
+			if (result && (result->GetType() != bind_data.types[primary_index] ||
+			               (!bind_data.file_options.bound_schema.empty() &&
+			                !bind_data.MatchesPhysicalColumn(primary_index, col_name, result->GetType())))) {
+				// Positional child statistics require the physical root to match the scan's output layout.
+				return nullptr;
 			}
 		}
 		if (!result || !column_index.IsPushdownExtract()) {
@@ -1230,7 +1318,7 @@ public:
 			// we try to postpone expanding the glob by only expanding it once we have scanned 1% of the files
 			// check if we have reached AT LEAST 1% of progress
 			idx_t one_percent_min = count_info.count / 100;
-			if (gstate.completed_file_index < one_percent_min) {
+			if (gstate.completed_file_index.load(std::memory_order_relaxed) < one_percent_min) {
 				// we have not - just report 0%
 				return 0.0;
 			}
@@ -1243,9 +1331,10 @@ public:
 			return 100.0;
 		}
 		unique_lock<mutex> parallel_lock(gstate.lock);
-		double total_progress = 100.0 * static_cast<double>(gstate.completed_file_index);
+		auto completed_file_index = gstate.completed_file_index.load(std::memory_order_relaxed);
+		double total_progress = 100.0 * static_cast<double>(completed_file_index);
 		// iterate over the files we haven't completed yet
-		for (idx_t i = gstate.completed_file_index; i <= gstate.file_index && i < gstate.readers.size(); i++) {
+		for (idx_t i = completed_file_index; i <= gstate.file_index && i < gstate.readers.size(); i++) {
 			auto &reader_data_ptr = gstate.readers[i];
 			if (!reader_data_ptr) {
 				continue;
@@ -1272,26 +1361,32 @@ public:
 			}
 			progress_in_file = MaxValue<double>(0.0, MinValue<double>(100.0, progress_in_file));
 			total_progress += progress_in_file;
-			if (i == gstate.completed_file_index && progress_in_file >= 100) {
+			if (i == completed_file_index && progress_in_file >= 100) {
 				// if the progress in this file is 100, we have completed the file
 				// we don't need to check anymore in the next iteration
-				gstate.completed_file_index++;
+				completed_file_index++;
 			}
 		}
+		gstate.completed_file_index.store(completed_file_index, std::memory_order_relaxed);
 		return total_progress / static_cast<double>(total_count);
 	}
 
 	static unique_ptr<NodeStatistics> MultiFileCardinality(ClientContext &context, const FunctionData *bind_data) {
 		auto &data = bind_data->Cast<MultiFileBindData>();
 		if (IsEmptyResult(data)) {
-			return make_uniq<NodeStatistics>(idx_t(0));
+			return make_uniq<NodeStatistics>(idx_t(0), idx_t(0));
 		}
 		auto file_list_cardinality_estimate = data.file_list->GetCardinality(context);
 		if (file_list_cardinality_estimate) {
 			return file_list_cardinality_estimate;
 		}
-		if (data.file_options.union_by_name) {
-			// for UNION BY NAME - check if we can get a cardinality estimate from the (already opened) union readers
+		// a single file opened at bind for its schema keeps the format's own estimate (e.g. explicit_cardinality);
+		// files opened for their statistics alone (ReadFilesForStatistics after a custom Bind) are counted here
+		const bool opened_for_statistics =
+		    data.file_options.union_by_name || data.union_readers.size() > 1 || !data.initial_reader;
+		if (!data.union_readers.empty() && opened_for_statistics &&
+		    data.union_readers.size() == data.file_list->GetTotalFileCount()) {
+			// check if we can get a cardinality estimate from the (already opened) union readers
 			bool has_exact_cardinality = true;
 			idx_t cardinality = 0;
 			for (auto &union_data : data.union_readers) {
@@ -1303,7 +1398,15 @@ public:
 				cardinality += file_cardinality.GetIndex();
 			}
 			if (has_exact_cardinality) {
-				return make_uniq<NodeStatistics>(cardinality);
+				// the files' totals are the estimate; the maximum is what the format proves the scan reads, as a
+				// footer's total is not checked against the rows it holds
+				auto result = make_uniq<NodeStatistics>(cardinality);
+				auto format_stats = data.interface->GetCardinality(context, data, data.union_readers.size());
+				if (format_stats && format_stats->has_max_cardinality) {
+					result->has_max_cardinality = true;
+					result->max_cardinality = format_stats->max_cardinality;
+				}
+				return result;
 			}
 		}
 		// get the file count - for >500 files we allow an estimate
@@ -1316,9 +1419,10 @@ public:
 		return data.interface->GetCardinality(context, data, estimated_file_count);
 	}
 
-	static void MultiFileComplexFilterPushdown(ClientContext &context, LogicalGet &get, FunctionData *bind_data_p,
+	static void MultiFileComplexFilterPushdown(ClientContext &context, LogicalGet &get,
+	                                           optional_ptr<const FunctionData> bind_data_p,
 	                                           vector<unique_ptr<Expression>> &filters) {
-		auto &data = bind_data_p->Cast<MultiFileBindData>();
+		auto &data = get.bind_data.write().Cast<MultiFileBindData>();
 
 		MultiFilePushdownInfo info(get.table_index, data.names, get.GetColumnIds(), get.extra_info);
 		auto new_list =
