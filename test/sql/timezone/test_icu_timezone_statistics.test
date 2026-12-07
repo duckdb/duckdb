@@ -623,6 +623,29 @@ analyzed_plan	<REGEX>:.*Row Groups Scanned: 1 / 2.*
 
 endloop
 
+#################### the zone argument ####################
+
+# a zone that only the optimizer makes constant
+statement ok
+CREATE TABLE zones AS SELECT utcbegin, 'Japan' AS short_zone, 'America/Los_Angeles' AS long_zone FROM events;
+
+query I
+SELECT count(*) FROM zones WHERE timezone(CASE WHEN true THEN 'America/Los_Angeles' ELSE short_zone END, utcbegin) = TIMESTAMP '2026-01-02 00:00:00';
+----
+1
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM zones WHERE timezone(CASE WHEN true THEN 'America/Los_Angeles' ELSE short_zone END, utcbegin) = TIMESTAMP '2026-01-02 00:00:00';
+----
+analyzed_plan	<REGEX>:.*Row Groups Scanned: 1 / 3.*
+
+# a column that holds one zone, by a short name and by one longer than the bounds of its statistics
+query II
+SELECT (SELECT count(*) FROM zones WHERE timezone(short_zone, utcbegin) = TIMESTAMP '2026-01-02 09:00:00'),
+       (SELECT count(*) FROM zones WHERE timezone(long_zone, utcbegin) = TIMESTAMP '2026-01-02 00:00:00');
+----
+1	1
+
 #################### no statistics ####################
 
 # the fields of other calendars do not describe a shift

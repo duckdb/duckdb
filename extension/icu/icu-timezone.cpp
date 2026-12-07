@@ -590,45 +590,27 @@ void ICUToTimeTZ::AddCasts(const ICURegistration &reg) {
 // timezone(zone, ts)
 //===--------------------------------------------------------------------===//
 struct ICUTimeZoneFunc : public ICUDateFunc {
-	//! The settings of a call and the zone of its first argument, if that is a constant naming a known zone
-	struct BindDataZone : public BindData {
-		BindDataZone(cxx::Context &context, unique_ptr<TimeZone> zone_p) : BindData(context), zone(std::move(zone_p)) {
+	//! The zone of an argument whose statistics hold a single name, nullptr if they do not or it is unknown
+	static unique_ptr<TimeZone> GetConstantTimeZone(const cxx::Stats &stats) {
+		auto value = stats.GetValue();
+		auto min = GetStatsField(value, "min");
+		auto max = GetStatsField(value, "max");
+		auto max_length = GetStatsField(value, "max_string_length");
+		if (!min || !max || !max_length || min->GetLogicalType().GetTypeId() != cxx::LogicalTypeId::VARCHAR ||
+		    max->GetLogicalType().GetTypeId() != cxx::LogicalTypeId::VARCHAR) {
+			return nullptr;
 		}
-
-		unique_ptr<TimeZone> zone;
-
-		bool operator==(const BindDataZone &other) const {
-			if (!BindData::operator==(other) || bool(zone) != bool(other.zone)) {
-				return false;
-			}
-			return !zone || zone->Equals(*other.zone);
+		// equal bounds can be prefixes of longer names, unless no name is longer than them
+		string tz_name(min->Get<cxx::varchar_t>().view());
+		if (tz_name != max->Get<cxx::varchar_t>().view() || max_length->Get<uint64_t>() != tz_name.size()) {
+			return nullptr;
 		}
-	};
-
-	static void BindZone(cxx::ScalarFunction::BindInput &input) {
-		unique_ptr<TimeZone> zone;
-		auto zone_value = input.TryGetConstantArgument(0);
-		if (zone_value && !zone_value->IsNull()) {
-			// an unknown zone fails when the function runs
-			string zone_name(zone_value->Get<cxx::varchar_t>().view());
-			string error;
-			zone = ICUHelpers::GetTimeZone(zone_name, &error);
-		}
-		input.SetBindData<BindDataZone>(input.GetContext(), std::move(zone));
-	}
-
-	static void InitZoneCalendarCache(cxx::ScalarFunction::InitInput &input) {
-		auto &info = input.GetBindData<BindDataZone>();
-		input.SetInitData<CalendarCacheState>(*info.calendar);
+		string error;
+		return ICUHelpers::GetTimeZone(tz_name, &error);
 	}
 
 	template <typename OP, typename SRC, typename DST>
 	static void PropagateStatistics(cxx::ScalarFunction::StatsInput &input) {
-		// the result is built from calendar fields, which only the Gregorian calendar maps back to a shift
-		auto &info = input.GetBindData<BindDataZone>();
-		if (!info.zone || !StringUtil::Equals(info.calendar->GetType(), "gregorian")) {
-			return;
-		}
 		int64_t min;
 		int64_t max;
 		// infinite arguments pass through unshifted, and -infinity can lie between finite bounds
@@ -636,13 +618,22 @@ struct ICUTimeZoneFunc : public ICUDateFunc {
 		    !IsFinite(Make<SRC>(max)) || max < min || HoldsNegativeInfinity(min, max)) {
 			return;
 		}
+		// the result is built from calendar fields, which only the Gregorian calendar maps back to a shift
+		auto &info = input.GetBindData<BindData>();
+		if (!StringUtil::Equals(info.calendar->GetType(), "gregorian")) {
+			return;
+		}
+		auto tz = GetConstantTimeZone(input.GetArgStats(0));
+		if (!tz) {
+			return;
+		}
 
 		// a value is shifted with the offset of the microsecond that holds it, and the offsets change on whole seconds
 		constexpr auto PER_MILLI = TimestampTraits<SRC>::PRECISION / Interval::MSECS_PER_SEC;
 		int64_t lo_shift;
 		int64_t hi_shift;
-		OP::GetShiftRange(*info.zone, datetime::FloorDiv::Divide(min, PER_MILLI),
-		                  datetime::FloorDiv::Divide(max, PER_MILLI), lo_shift, hi_shift);
+		OP::GetShiftRange(*tz, datetime::FloorDiv::Divide(min, PER_MILLI), datetime::FloorDiv::Divide(max, PER_MILLI),
+		                  lo_shift, hi_shift);
 		int64_t lo;
 		int64_t hi;
 		if (!TryAdd(min, lo_shift * PER_MILLI, lo) || !TryAdd(max, hi_shift * PER_MILLI, hi) ||
@@ -699,12 +690,10 @@ struct ICUTimeZoneFunc : public ICUDateFunc {
 		auto add = [&](const string &param, const string &type, const string &result_type,
 		               cxx::ScalarFunction::ExecCallback exec, cxx::ScalarFunction::StatsCallback stats = nullptr) {
 			auto function = reg.Scalar(name, {{"timezone", "VARCHAR"}, {param, type}}, result_type);
+			function.SetBindCallback(Bind).SetInitCallback(InitCalendarCache).SetExecCallback(exec);
 			if (stats) {
-				function.SetBindCallback(BindZone).SetInitCallback(InitZoneCalendarCache).SetStatsCallback(stats);
-			} else {
-				function.SetBindCallback(Bind).SetInitCallback(InitCalendarCache);
+				function.SetStatsCallback(stats);
 			}
-			function.SetExecCallback(exec);
 			function.SetStability(cxx::FunctionStability::CONSISTENT_WITHIN_QUERY);
 			reg.extension.Register(function);
 		};

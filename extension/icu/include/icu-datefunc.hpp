@@ -158,6 +158,8 @@ struct ICUDateFunc {
 
 	//! Binds a default calendar object for use by the function
 	static void Bind(cxx::ScalarFunction::BindInput &input);
+	//! The field of a statistics struct by name, nullopt if it is absent or NULL
+	static std::optional<cxx::Value> GetStatsField(const cxx::Value &stats, std::string_view name);
 	//! The bounds of the statistics of a timestamp in its own unit, false if they have none
 	static bool TryGetTimestampBounds(const cxx::Stats &stats, int64_t &lo, int64_t &hi);
 	//! Whether -infinity lies between two bounds. The smallest finite timestamp sorts below -infinity.
