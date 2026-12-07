@@ -1,3 +1,4 @@
+#include "duckdb/execution/physical_operator.hpp"
 #include "catch.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"

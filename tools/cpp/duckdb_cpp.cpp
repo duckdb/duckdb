@@ -254,6 +254,34 @@ InterruptException::InterruptException(const std::string &message, std::string r
     : Exception(DUCKDB_V2_ERROR_RUNTIME_INTERRUPT, message, std::move(raw_message)) {
 }
 
+ConversionException::ConversionException(const std::string &message, std::string raw_message)
+    : Exception(DUCKDB_V2_ERROR_TYPE_CONVERSION, message, std::move(raw_message)) {
+}
+
+OutOfRangeException::OutOfRangeException(const std::string &message, std::string raw_message)
+    : Exception(DUCKDB_V2_ERROR_INPUT_OUT_OF_RANGE, message, std::move(raw_message)) {
+}
+
+NotImplementedException::NotImplementedException(const std::string &message, std::string raw_message)
+    : Exception(DUCKDB_V2_ERROR_QUERY_NOT_IMPLEMENTED, message, std::move(raw_message)) {
+}
+
+BinderException::BinderException(const std::string &message, std::string raw_message)
+    : Exception(DUCKDB_V2_ERROR_QUERY_BINDER, message, std::move(raw_message)) {
+}
+
+OutOfMemoryException::OutOfMemoryException(const std::string &message, std::string raw_message)
+    : Exception(DUCKDB_V2_ERROR_RESOURCE_OUT_OF_MEMORY, message, std::move(raw_message)) {
+}
+
+DataCorruptionException::DataCorruptionException(const std::string &message, std::string raw_message)
+    : Exception(DUCKDB_V2_ERROR_DATABASE_CORRUPTION, message, std::move(raw_message)) {
+}
+
+InternalException::InternalException(const std::string &message, std::string raw_message)
+    : Exception(DUCKDB_V2_ERROR_RUNTIME_INTERNAL, message, std::move(raw_message)) {
+}
+
 //----------------------------------------------------------------------------------------------------------------------
 // Error Handling Helpers
 //----------------------------------------------------------------------------------------------------------------------
@@ -280,6 +308,20 @@ namespace {
 		throw InvalidInputException(message, std::move(raw));
 	case DUCKDB_V2_ERROR_RUNTIME_INTERRUPT:
 		throw InterruptException(message, std::move(raw));
+	case DUCKDB_V2_ERROR_TYPE_CONVERSION:
+		throw ConversionException(message, std::move(raw));
+	case DUCKDB_V2_ERROR_INPUT_OUT_OF_RANGE:
+		throw OutOfRangeException(message, std::move(raw));
+	case DUCKDB_V2_ERROR_QUERY_NOT_IMPLEMENTED:
+		throw NotImplementedException(message, std::move(raw));
+	case DUCKDB_V2_ERROR_QUERY_BINDER:
+		throw BinderException(message, std::move(raw));
+	case DUCKDB_V2_ERROR_RESOURCE_OUT_OF_MEMORY:
+		throw OutOfMemoryException(message, std::move(raw));
+	case DUCKDB_V2_ERROR_DATABASE_CORRUPTION:
+		throw DataCorruptionException(message, std::move(raw));
+	case DUCKDB_V2_ERROR_RUNTIME_INTERNAL:
+		throw InternalException(message, std::move(raw));
 	default:
 		throw Exception(code, message, std::move(raw));
 	}
@@ -484,6 +526,10 @@ auto WithExceptionGuard(duckdb_v2_error_info_handle *err, T callback) -> DUCKDB_
 		// An error raised by the engine carries its error-type prefix in what(); the engine adds that prefix again when
 		// it reports the error, so pass on the message without it.
 		text = ex.GetRawMessage().empty() ? ex.what() : ex.GetRawMessage();
+	} catch (const std::bad_alloc &) {
+		// as the engine reports it: an allocation failure is an out-of-memory error, not a misuse of the API
+		code = DUCKDB_V2_ERROR_RESOURCE_OUT_OF_MEMORY;
+		text = "Out of memory.";
 	} catch (const std::exception &ex) {
 		code = DUCKDB_V2_ERROR_API;
 		text = ex.what();
@@ -1276,6 +1322,10 @@ Context::~Context() {
 	// Context lifetime is managed by DuckDB, so we don't destroy the handle here
 }
 
+auto Context::InterruptCheck() const -> void {
+	CheckedAPICall(duckdb_v2_context_interrupt_check, handle());
+}
+
 //----------------------------------------------------------------------------------------------------------------------
 // Extension
 //----------------------------------------------------------------------------------------------------------------------
@@ -1417,6 +1467,12 @@ auto RunExtensionEntry(void (*body)(Extension &, Context &), void *extension, vo
 }
 
 } // namespace detail
+
+auto Factory::GetImplicitCastCost(const LogicalType &source, const LogicalType &target) const -> int64_t {
+	int64_t cost = -1;
+	CheckedAPICall(duckdb_v2_cast_get_implicit_cast_cost, handle(), source.handle(), target.handle(), &cost);
+	return cost;
+}
 
 auto Factory::ParseType(std::string_view text) const -> LogicalType {
 	duckdb_v2_logical_type_handle type = nullptr;
@@ -3812,6 +3868,13 @@ auto ScalarFunction::StatsInput::GetResultStats() const -> Stats {
 	return detail::HandleFactory::Make<Stats>(stats);
 }
 
+auto ScalarFunction::StatsInput::PropagateMonotoneBounds() -> bool {
+	bool propagated = false;
+	CheckedAPICall(duckdb_v2_scalar_function_stats_propagate_monotone_bounds,
+	               static_cast<duckdb_v2_scalar_function_stats_info_handle>(args), &propagated);
+	return propagated;
+}
+
 auto ScalarFunction::StatsInput::GetContext() -> Context & {
 	return context;
 }
@@ -4548,6 +4611,13 @@ auto TableFunction::SetStability(FunctionStability value) & -> TableFunction & {
 	return *this;
 }
 
+auto TableFunction::SetReturnType(TableFunctionReturnType value) & -> TableFunction & {
+	CheckedAPICall(duckdb_v2_table_function_set_property, handle(), DUCKDB_V2_FUNCTION_PROPERTY_TABLE_RETURN_TYPE,
+	               value == TableFunctionReturnType::SET ? DUCKDB_V2_FUNCTION_PROPERTY_TABLE_RETURN_TYPE_SET
+	                                                     : DUCKDB_V2_FUNCTION_PROPERTY_TABLE_RETURN_TYPE_TABLE);
+	return *this;
+}
+
 auto TableFunction::GetDocs() -> FunctionDocs {
 	duckdb_v2_function_docs_handle docs = nullptr;
 	CheckedAPICall(duckdb_v2_table_function_get_docs, handle(), &docs);
@@ -4862,6 +4932,8 @@ auto TableFunction::SetProjectionPushdown(bool enable) & -> TableFunction & {
 static_assert(static_cast<uint8_t>(TableFunction::VirtualColumn::FILE_ROW_NUMBER) ==
                   DUCKDB_V2_TABLE_VIRTUAL_COLUMN_FILE_ROW_NUMBER,
               "TableFunction::VirtualColumn::FILE_ROW_NUMBER mismatch");
+static_assert(static_cast<uint8_t>(TableFunction::VirtualColumn::EMPTY) == DUCKDB_V2_TABLE_VIRTUAL_COLUMN_EMPTY,
+              "TableFunction::VirtualColumn::EMPTY mismatch");
 
 auto TableFunction::GetVirtualColumn(idx_t column_index) -> VirtualColumn {
 	if (!IsVirtualColumn(column_index)) {
@@ -4871,6 +4943,8 @@ auto TableFunction::GetVirtualColumn(idx_t column_index) -> VirtualColumn {
 	switch (column_index - VIRTUAL_COLUMN_START) {
 	case DUCKDB_V2_TABLE_VIRTUAL_COLUMN_FILE_ROW_NUMBER:
 		return VirtualColumn::FILE_ROW_NUMBER;
+	case DUCKDB_V2_TABLE_VIRTUAL_COLUMN_EMPTY:
+		return VirtualColumn::EMPTY;
 	default:
 		throw InvalidInputException("The column index " + std::to_string(column_index) +
 		                            " stands for an unknown virtual column");
@@ -4938,7 +5012,6 @@ auto TableFunction::PrepareRegistration() -> void {
 		const char *scanning = init_global_callback       ? "an init global callback"
 		                       : init_local_callback      ? "an init local callback"
 		                       : exec_callback            ? "an exec callback"
-		                       : progress_callback        ? "a progress callback"
 		                       : filter_pushdown_callback ? "a filter pushdown callback"
 		                       : partition_data_callback  ? "a partition data callback"
 		                       : partitioning_callback    ? "a partitioning callback"
@@ -4960,7 +5033,8 @@ auto TableFunction::PrepareRegistration() -> void {
 	CheckedAPICall(duckdb_v2_table_function_set_user_data, handle(), &opaque);
 	// The function owns the table now.
 	info.release(); // NOLINT(bugprone-unused-return-value)
-	if (!has_operator) {
+	// an operator reads no data source, but may report progress through one
+	if (!has_operator || progress_callback) {
 		CheckedAPICall(duckdb_v2_table_function_set_data_source, handle(),
 		               static_cast<duckdb_v2_data_source_handle>(DataSourceHandle()));
 	}
@@ -5550,27 +5624,27 @@ auto TableFunction::ToStringInput::Set(std::string_view key, std::string_view va
 
 namespace {
 
-// The callback table and user data of one operator, shared with every function the operator is handed to. It rides the
-// C user_data slot of the operator, as a heap-allocated shared_ptr, so the trampolines can find it.
+// The callback table and user data of an operator. Every handover gets a copy of its own, which rides the C user_data
+// slot of the operator so the trampolines can find it; the copies share the user data object.
 struct OperatorInfo {
 	Operator::InitGlobalCallback init_global_callback = nullptr;
 	Operator::InitLocalCallback init_local_callback = nullptr;
 	Operator::ExecCallback exec_callback = nullptr;
 	Operator::FinalizeCallback finalize_callback = nullptr;
-	detail::UserData user_data;
+	std::shared_ptr<detail::UserData> user_data;
 };
 
 auto GetOperatorInfo(void *ptr) -> OperatorInfo & {
-	return **static_cast<std::shared_ptr<OperatorInfo> *>(ptr);
+	return *static_cast<OperatorInfo *>(ptr);
 }
 
 void *RequireOperatorUserData(void *ptr) {
 	auto &info = GetOperatorInfo(ptr);
-	if (!info.user_data.get()) {
+	if (!info.user_data || !info.user_data->get()) {
 		throw InvalidInputException(
 		    "no user data was set; call Operator::SetUserData before handing the operator over");
 	}
-	return info.user_data.get();
+	return info.user_data->get();
 }
 
 void *RequireOperatorBindData(void *ptr) {
@@ -5619,14 +5693,17 @@ auto Operator::Create(Factory &factory) -> Operator {
 }
 
 auto Operator::SetUserDataInternal(void *data, void (*destructor)(void *)) -> void {
-	AsOperatorInfo(info).user_data = detail::UserData(data, destructor);
+	detail::UserData owned(data, destructor);
+	AsOperatorInfo(info).user_data = std::make_shared<detail::UserData>(std::move(owned));
 }
 
 auto Operator::PrepareHandover() const -> void {
-	// Every handover gets its own owner of the shared table, so the C operator's copy can be freed on its own.
-	auto *owner = new std::shared_ptr<OperatorInfo>(std::static_pointer_cast<OperatorInfo>(info));
-	duckdb_v2_opaque opaque {owner, detail::TypedDelete<std::shared_ptr<OperatorInfo>>, nullptr};
+	// A snapshot of the callbacks, so that changing the operator later leaves what was handed over alone.
+	auto snapshot = std::unique_ptr<OperatorInfo>(new OperatorInfo(AsOperatorInfo(info)));
+	duckdb_v2_opaque opaque {snapshot.get(), detail::TypedDelete<OperatorInfo>, nullptr};
 	CheckedAPICall(duckdb_v2_operator_set_user_data, handle(), &opaque);
+	// The C operator owns the snapshot now.
+	snapshot.release(); // NOLINT(bugprone-unused-return-value)
 }
 
 auto Operator::SetInitGlobalCallback(InitGlobalCallback callback) & -> Operator & {
@@ -6084,6 +6161,7 @@ struct CopyFunctionInfo {
 	CopyFunction::CopyToFlushCallback copy_to_flush_callback = nullptr;
 	CopyFunction::CopyToFinalizeCallback copy_to_finalize_callback = nullptr;
 	CopyFunction::CopyToStatisticsCallback copy_to_statistics_callback = nullptr;
+	CopyFunction::CopyToFileSizeCallback copy_to_file_size_callback = nullptr;
 	CopyFunction::CopyFromBindCallback copy_from_bind_callback = nullptr;
 	CopyFunction::CopyFromInitGlobalCallback copy_from_init_global_callback = nullptr;
 	CopyFunction::CopyFromInitLocalCallback copy_from_init_local_callback = nullptr;
@@ -6121,6 +6199,7 @@ struct CopyFunctionInfo {
 		       copy_to_flush_callback == other.copy_to_flush_callback &&
 		       copy_to_finalize_callback == other.copy_to_finalize_callback &&
 		       copy_to_statistics_callback == other.copy_to_statistics_callback &&
+		       copy_to_file_size_callback == other.copy_to_file_size_callback &&
 		       copy_from_bind_callback == other.copy_from_bind_callback &&
 		       copy_from_init_global_callback == other.copy_from_init_global_callback &&
 		       copy_from_init_local_callback == other.copy_from_init_local_callback &&
@@ -6376,6 +6455,29 @@ auto CopyFunction::SetCopyToFinalizeCallback(CopyToFinalizeCallback callback) & 
 	return *this;
 }
 
+auto CopyFunction::SetCopyToFileSizeCallback(CopyToFileSizeCallback callback) & -> CopyFunction & {
+	if (!callback) {
+		CheckedAPICall(duckdb_v2_copy_to_set_file_size_callback, handle(), nullptr);
+		copy_to_file_size_callback = nullptr;
+		return *this;
+	}
+
+	static auto trampoline = [](duckdb_v2_copy_to_statistics_info_handle info, duckdb_v2_error_info_handle *err) {
+		WithExceptionGuard(err, [&]() {
+			void *user_data = nullptr;
+			CheckedAPICall(duckdb_v2_copy_to_statistics_get_user_data, info, &user_data);
+			const auto &function = *static_cast<CopyFunctionInfo *>(user_data);
+
+			auto input = detail::HandleFactory::Make<CopyToFileSizeInput>(static_cast<void *>(info));
+			function.copy_to_file_size_callback(input);
+		});
+	};
+
+	CheckedAPICall(duckdb_v2_copy_to_set_file_size_callback, handle(), trampoline);
+	copy_to_file_size_callback = callback;
+	return *this;
+}
+
 auto CopyFunction::SetCopyToStatisticsCallback(CopyToStatisticsCallback callback) & -> CopyFunction & {
 	if (!callback) {
 		CheckedAPICall(duckdb_v2_copy_to_set_statistics_callback, handle(), nullptr);
@@ -6542,6 +6644,7 @@ auto CopyFunction::PrepareRegistration() -> void {
 	    copy_to_flush_callback, copy_to_finalize_callback, copy_to_statistics_callback, copy_from_bind_callback,
 	    copy_from_init_global_callback, copy_from_init_local_callback, copy_from_exec_callback,
 	    copy_from_progress_callback, std::move(user_data)));
+	info->copy_to_file_size_callback = copy_to_file_size_callback;
 	duckdb_v2_opaque opaque {info.get(), detail::TypedDelete<CopyFunctionInfo>, detail::TypedEquals<CopyFunctionInfo>};
 	CheckedAPICall(duckdb_v2_copy_function_set_user_data, handle(), &opaque);
 	// The function owns the table now.
@@ -6810,6 +6913,43 @@ auto CopyFunction::CopyToStatisticsInput::SetRowCount(idx_t row_count) -> void {
 auto CopyFunction::CopyToStatisticsInput::SetFileSize(idx_t file_size_bytes) -> void {
 	CheckedAPICall(duckdb_v2_copy_to_statistics_set_file_size,
 	               static_cast<duckdb_v2_copy_to_statistics_info_handle>(args), file_size_bytes);
+}
+
+void *CopyFunction::CopyToFileSizeInput::GetBindDataInternal() const {
+	void *data = nullptr;
+	CheckedAPICall(duckdb_v2_copy_to_statistics_get_bind_data,
+	               static_cast<duckdb_v2_copy_to_statistics_info_handle>(args), &data);
+	return RequireCopyBindData(data);
+}
+
+void *CopyFunction::CopyToFileSizeInput::GetInitDataInternal() const {
+	void *data = nullptr;
+	CheckedAPICall(duckdb_v2_copy_to_statistics_get_init_data,
+	               static_cast<duckdb_v2_copy_to_statistics_info_handle>(args), &data);
+	return RequireCopyInitData(data);
+}
+
+void *CopyFunction::CopyToFileSizeInput::GetUserDataInternal() const {
+	void *user_data = nullptr;
+	CheckedAPICall(duckdb_v2_copy_to_statistics_get_user_data,
+	               static_cast<duckdb_v2_copy_to_statistics_info_handle>(args), &user_data);
+	const auto &function = *static_cast<const CopyFunctionInfo *>(user_data);
+	return RequireCopyUserData(function.user_data);
+}
+
+auto CopyFunction::CopyToFileSizeInput::SetFileSize(idx_t file_size_bytes) -> void {
+	CheckedAPICall(duckdb_v2_copy_to_statistics_set_file_size,
+	               static_cast<duckdb_v2_copy_to_statistics_info_handle>(args), file_size_bytes);
+}
+
+auto CopyFunction::CopyToStatisticsInput::SetFooterSize(idx_t footer_size_bytes) -> void {
+	CheckedAPICall(duckdb_v2_copy_to_statistics_set_footer_size,
+	               static_cast<duckdb_v2_copy_to_statistics_info_handle>(args), footer_size_bytes);
+}
+
+auto CopyFunction::CopyToStatisticsInput::SetExtraInfo(const std::string &name, idx_t value) -> void {
+	CheckedAPICall(duckdb_v2_copy_to_statistics_set_extra_info,
+	               static_cast<duckdb_v2_copy_to_statistics_info_handle>(args), name.data(), name.size(), value);
 }
 
 auto CopyFunction::CopyToStatisticsInput::GetContext() -> Context & {

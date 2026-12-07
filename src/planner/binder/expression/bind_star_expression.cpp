@@ -520,7 +520,7 @@ void Binder::ExpandStarExpression(unique_ptr<ParsedExpression> expr,
 		auto result = binder.Bind(child);
 		if (!result->IsFoldable()) {
 			// cannot resolve parameters here
-			if (star->Expression()->HasParameter()) {
+			if (result->HasParameter()) {
 				throw ParameterNotResolvedException();
 			} else {
 				throw BinderException("Unsupported expression in COLUMNS");

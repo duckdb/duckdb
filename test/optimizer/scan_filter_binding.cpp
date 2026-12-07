@@ -232,6 +232,66 @@ TEST_CASE("Unary reader admission does not offer mapped or scalar predicates", "
 	REQUIRE(get.bind_data->Cast<ScanBindingData>().calls == 1);
 }
 
+TEST_CASE("Computed optional admission preserves accepted metadata and private bindings",
+          "[optimizer][filter_pushdown]") {
+	const bool adaptive = GENERATE(false, true);
+#ifndef DUCKDB_CRASH_ON_ASSERT
+	const string invalid = GENERATE("none", "foreign", "depth");
+#else
+	const string invalid = "none";
+#endif
+	DuckDB db;
+	Connection con(db);
+	TableFunction function;
+	function.filter_pushdown = true;
+	function.pushdown_expression = [](ClientContext &, const LogicalGet &, Expression &expression) {
+		expression.SetAlias("accepted_optional");
+		expression.SetQueryLocation(QueryLocation(31, 19));
+		return true;
+	};
+	LogicalGet get(TableIndex(42), BoundTableFunction(function), nullptr, {LogicalType::INTEGER}, {"a"});
+	get.AddColumnId(0);
+	unique_ptr<Expression> private_input = make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL);
+	if (invalid != "none") {
+		private_input = make_uniq<BoundColumnRefExpression>(
+		    LogicalType::INTEGER, ColumnBinding(TableIndex(invalid == "foreign" ? 43 : 42), ProjectionIndex(0)),
+		    invalid == "depth" ? 1 : 0);
+	}
+	auto predicate = BoundComparisonExpression::Create(ExpressionType::COMPARE_GREATERTHAN, std::move(private_input),
+	                                                   make_uniq<BoundConstantExpression>(Value::INTEGER(42)));
+	auto expression =
+	    adaptive ? CreateSelectivityOptionalFilterExpression(std::move(predicate), LogicalType::INTEGER, 0.5f, 6)
+	             : CreateOptionalFilterExpression(std::move(predicate), LogicalType::INTEGER);
+	ScalarFunction identity("optional_input", {LogicalType::INTEGER}, LogicalType::INTEGER,
+	                        [](DataChunk &args, ExpressionState &, Vector &result) { result.Reference(args.data[0]); });
+	vector<unique_ptr<Expression>> arguments;
+	arguments.push_back(
+	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(get.table_index, ProjectionIndex(0))));
+	expression->Cast<BoundFunctionExpression>().GetChildrenMutable()[0] =
+	    make_uniq<BoundFunctionExpression>(BoundScalarFunction(identity), std::move(arguments), nullptr);
+	FilterCombiner combiner(*con.context);
+	if (invalid != "none") {
+		REQUIRE_THROWS_MATCHES(
+		    combiner.TryPushdownGenericExpression(get, *expression), std::exception,
+		    ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("Optional filter predicate contains a logical")));
+		REQUIRE_FALSE(get.table_filters.HasFilters());
+	} else {
+		REQUIRE(combiner.TryPushdownGenericExpression(get, *expression) == FilterPushdownResult::PUSHED_DOWN_FULLY);
+		REQUIRE_NOTHROW(get.table_filters.Verify(get));
+		const auto &installed = get.table_filters.GetFilterByColumnIndex(ProjectionIndex(0)).Cast<ExpressionFilter>();
+		REQUIRE(installed.expr->GetAlias() == Identifier("accepted_optional"));
+		REQUIRE(installed.expr->GetQueryLocation() == QueryLocation(31, 19));
+		const auto &wrapper = installed.expr->Cast<BoundFunctionExpression>();
+		REQUIRE(wrapper.GetChildren().size() == 1);
+		REQUIRE(wrapper.GetChildren()[0]->GetExpressionClass() == ExpressionClass::BOUND_REF);
+		if (adaptive) {
+			const auto &data = wrapper.BindInfo()->Cast<SelectivityOptionalFilterFunctionData>();
+			REQUIRE(data.selectivity_threshold == 0.5f);
+			REQUIRE(data.n_vectors_to_check == 6);
+		}
+	}
+}
+
 TEST_CASE("Reader admission checks the source type of extracted scan inputs", "[optimizer][filter_pushdown]") {
 	const string mode = GENERATE("accept", "type", "callback", "disabled", "ordinality", "inout");
 	DuckDB db;

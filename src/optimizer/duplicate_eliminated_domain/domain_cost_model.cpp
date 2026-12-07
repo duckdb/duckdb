@@ -55,7 +55,7 @@ DomainChoice DomainCostModel::ChooseExistence(const RelationStats &outer, const 
 
 double DomainCostModel::EstimateReleasedWork(const DomainAnalysis &analysis, ReleasedDomainWork released) {
 	// Discount producer work relative to the hash-row work removed from the consumer.
-	auto production_work = released.production ? analysis.Get(*released.production).key_production_work : 0;
+	auto production_work = released.production ? analysis.Estimate(*released.production).key_production_work : 0;
 	double source_values = 0;
 	if (released.source) {
 		auto stats = analysis.Stats(*released.source);
@@ -222,7 +222,7 @@ optional<DomainCostModel::RestrictionCost> DomainCostModel::CostRestriction(cons
 	cost.restricted = EstimateRestriction(existing, *input, *keys);
 	cost.input_rows = input->cardinality.GetDouble();
 	cost.key_rows = keys->cardinality.GetDouble();
-	cost.producer_work = analysis.Get(*restriction.children[1]).key_production_work;
+	cost.producer_work = analysis.Estimate(*restriction.children[1]).key_production_work;
 	for (idx_t key = 0; key < aggregate.groups.size(); key++) {
 		cost.group_bindings.push_back(existing.GetCondition(key).GetLHS().Cast<BoundColumnRefExpression>().Binding());
 	}
