@@ -597,6 +597,8 @@ private:
 	BoundStatement BindNode(SetOperationNode &node);
 	BoundStatement BindNode(RecursiveCTENode &node);
 	BoundStatement BindNode(QueryNode &node);
+	BoundStatement BindDMLTableNames(QueryNode &node);
+	BoundStatement BindDummyTableForNames(const Identifier &alias);
 	BoundStatement BindNode(StatementNode &node);
 	BoundStatement BindNode(InsertQueryNode &node);
 	unique_ptr<BoundStatement> TryExpandTriggers(QueryNode &node, TableCatalogEntry &table,

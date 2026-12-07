@@ -58,36 +58,42 @@ BoundStatement Binder::BindNode(QueryNode &node) {
 	}
 	BoundStatement result;
 	// now we bind the node
-	switch (node.type) {
-	case QueryNodeType::SELECT_NODE:
-		result = current_binder.get().BindNode(node.Cast<SelectNode>());
-		break;
-	case QueryNodeType::RECURSIVE_CTE_NODE:
-		result = current_binder.get().BindNode(node.Cast<RecursiveCTENode>());
-		break;
-	case QueryNodeType::SET_OPERATION_NODE:
-		result = current_binder.get().BindNode(node.Cast<SetOperationNode>());
-		break;
-	case QueryNodeType::STATEMENT_NODE:
-		result = current_binder.get().BindNode(node.Cast<StatementNode>());
-		break;
-	case QueryNodeType::UPDATE_QUERY_NODE:
-		result = current_binder.get().BindNode(node.Cast<UpdateQueryNode>());
-		break;
-	case QueryNodeType::DELETE_QUERY_NODE:
-		result = current_binder.get().BindNode(node.Cast<DeleteQueryNode>());
-		break;
-	case QueryNodeType::INSERT_QUERY_NODE:
-		result = current_binder.get().BindNode(node.Cast<InsertQueryNode>());
-		break;
-	case QueryNodeType::MERGE_QUERY_NODE:
-		result = current_binder.get().BindNode(node.Cast<MergeQueryNode>());
-		break;
-	case QueryNodeType::COPY_QUERY_NODE:
-		result = current_binder.get().BindNode(node.Cast<CopyQueryNode>());
-		break;
-	default:
-		throw InternalException("Unsupported query node type");
+	auto mode = GetBindingMode();
+	if (IsDMLQueryNode(node.type) &&
+	    (mode == BindingMode::EXTRACT_NAMES || mode == BindingMode::EXTRACT_QUALIFIED_NAMES)) {
+		result = current_binder.get().BindDMLTableNames(node);
+	} else {
+		switch (node.type) {
+		case QueryNodeType::SELECT_NODE:
+			result = current_binder.get().BindNode(node.Cast<SelectNode>());
+			break;
+		case QueryNodeType::RECURSIVE_CTE_NODE:
+			result = current_binder.get().BindNode(node.Cast<RecursiveCTENode>());
+			break;
+		case QueryNodeType::SET_OPERATION_NODE:
+			result = current_binder.get().BindNode(node.Cast<SetOperationNode>());
+			break;
+		case QueryNodeType::STATEMENT_NODE:
+			result = current_binder.get().BindNode(node.Cast<StatementNode>());
+			break;
+		case QueryNodeType::UPDATE_QUERY_NODE:
+			result = current_binder.get().BindNode(node.Cast<UpdateQueryNode>());
+			break;
+		case QueryNodeType::DELETE_QUERY_NODE:
+			result = current_binder.get().BindNode(node.Cast<DeleteQueryNode>());
+			break;
+		case QueryNodeType::INSERT_QUERY_NODE:
+			result = current_binder.get().BindNode(node.Cast<InsertQueryNode>());
+			break;
+		case QueryNodeType::MERGE_QUERY_NODE:
+			result = current_binder.get().BindNode(node.Cast<MergeQueryNode>());
+			break;
+		case QueryNodeType::COPY_QUERY_NODE:
+			result = current_binder.get().BindNode(node.Cast<CopyQueryNode>());
+			break;
+		default:
+			throw InternalException("Unsupported query node type");
+		}
 	}
 	if (!bound_ctes.empty() && IsBindingTrySubquery()) {
 		// carry the plan indexes of the TRY select node back across the CTE binder handoff

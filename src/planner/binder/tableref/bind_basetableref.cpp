@@ -143,6 +143,19 @@ void Binder::SetSearchPath(Catalog &catalog, const vector<Identifier> &schema_pa
 	entry_retriever.SetSearchPath(std::move(search_path));
 }
 
+BoundStatement Binder::BindDummyTableForNames(const Identifier &alias) {
+	auto table_index = GenerateTableIndex();
+	vector<LogicalType> types {LogicalType::INTEGER};
+	vector<Identifier> names {Identifier("__dummy_col" + to_string(table_index.index))};
+	bind_context.AddGenericBinding(table_index, alias, names, types);
+
+	BoundStatement result;
+	result.types = std::move(types);
+	result.names = std::move(names);
+	result.plan = make_uniq<LogicalDummyScan>(table_index);
+	return result;
+}
+
 BoundStatement Binder::Bind(BaseTableRef &ref) {
 	QueryErrorContext error_context(ref.query_location);
 	// CTEs and views are also referred to using BaseTableRefs, hence need to distinguish here
@@ -194,18 +207,7 @@ BoundStatement Binder::Bind(BaseTableRef &ref) {
 				AddTableName(ref.Table().GetIdentifierName());
 			}
 
-			// add a bind context entry
-			auto table_index = GenerateTableIndex();
-			auto ref_alias = ref.alias.empty() ? ref.Table() : ref.alias;
-			vector<LogicalType> types {LogicalType::INTEGER};
-			vector<Identifier> names {Identifier("__dummy_col" + to_string(table_index.index))};
-			bind_context.AddGenericBinding(table_index, ref_alias, names, types);
-
-			BoundStatement result;
-			result.types = std::move(types);
-			result.names = std::move(names);
-			result.plan = make_uniq<LogicalDummyScan>(table_index);
-			return result;
+			return BindDummyTableForNames(ref.alias.empty() ? ref.Table() : ref.alias);
 		}
 	}
 	if (!table_or_view) {

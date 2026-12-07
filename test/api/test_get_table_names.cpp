@@ -27,6 +27,80 @@ TEST_CASE("Test GetTableNames does not alter view columns", "[api]") {
 	}
 }
 
+TEST_CASE("GetTableNames extracts write targets and scoped reads", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE backing(a INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE VIEW source_view AS SELECT * FROM backing"));
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO source_table() AS TABLE SELECT * FROM backing"));
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO source_value() AS (SELECT max(a) FROM backing)"));
+
+	struct NameCase {
+		const char *sql;
+		unordered_set<string> expected;
+		bool qualified = false;
+	};
+	const NameCase cases[] = {
+	    {"UPDATE t1 SET a = 1", {"t1"}},
+	    {"DELETE FROM t1", {"t1"}},
+	    {"INSERT INTO t1 SELECT * FROM t2", {"t1", "t2"}},
+	    {"MERGE INTO t1 USING t2 ON t1.a = t2.a WHEN MATCHED THEN DELETE", {"t1", "t2"}},
+	    {"INSERT INTO t1 VALUES (1)", {"t1"}},
+	    {"INSERT INTO t1 VALUES (1) LIMIT (SELECT count(*) FROM t2)", {"t1", "t2"}},
+	    {"WITH c AS (SELECT * FROM t2) INSERT INTO t1 SELECT * FROM c", {"t1", "t2"}},
+	    {"WITH t1 AS (SELECT * FROM t2) INSERT INTO t1 SELECT * FROM t1", {"t1", "t2"}},
+	    {"INSERT INTO t1 SELECT * FROM source_view", {"t1", "backing"}},
+	    {"INSERT INTO t1 SELECT * FROM source_table()", {"t1", "backing"}},
+	    {"UPDATE t1 SET a = source_value()", {"t1", "backing"}},
+	    {"UPDATE t1 AS dst SET a = (SELECT max(a) FROM t3 WHERE t3.a = dst.a) FROM t2 RETURNING dst.*",
+	     {"t1", "t2", "t3"}},
+	    {"DELETE FROM t1 USING t2 WHERE EXISTS (SELECT 1 FROM t3)", {"t1", "t2", "t3"}},
+	    {"MERGE INTO t1 USING t2 ON true WHEN MATCHED THEN UPDATE SET a = (SELECT max(a) FROM t3)", {"t1", "t2", "t3"}},
+	    {"UPDATE t1 SET a = DEFAULT RETURNING *", {"t1"}},
+	    {"INSERT INTO t1 AS dst VALUES (DEFAULT) RETURNING *", {"t1"}},
+	    {R"(INSERT INTO main."dst.one" SELECT * FROM main."src.two")",
+	     {R"(main."dst.one")", R"(main."src.two")"},
+	     true},
+	    {"WITH changed AS (DELETE FROM t1 RETURNING a) SELECT * FROM changed", {"t1"}},
+	    {"WITH changed AS (DELETE FROM t1 RETURNING a) SELECT 1", {"t1"}},
+	    {"WITH changed AS (UPDATE t1 SET a = 1 FROM t2 RETURNING *) "
+	     "SELECT * FROM changed UNION ALL SELECT a FROM t3",
+	     {"t1", "t2", "t3"}},
+	    {"WITH changed AS (UPDATE t1 SET a = 1 RETURNING a, a + 1 AS b) "
+	     "SELECT * FROM changed UNION ALL SELECT a, a FROM t2",
+	     {"t1", "t2"}},
+	};
+
+	for (bool target_exists : {false, true}) {
+		if (target_exists) {
+			REQUIRE_NO_FAIL(con.Query("CREATE TABLE t1(a INTEGER); INSERT INTO t1 VALUES (57)"));
+			REQUIRE_NO_FAIL(con.Query("CREATE TABLE t2(a INTEGER); CREATE TABLE t3(a INTEGER)"));
+		}
+		for (const auto &entry : cases) {
+			INFO(entry.sql << " (target exists: " << target_exists << ")");
+			CHECK(con.GetTableNames(entry.sql, entry.qualified) == entry.expected);
+		}
+	}
+
+	// For an existing target, RETURNING * must expose the target's actual column names and width.
+	REQUIRE_NO_FAIL(
+	    con.Query("CREATE TABLE wide_target(a INTEGER, b INTEGER); CREATE TABLE wide_source(a INTEGER, b INTEGER)"));
+	const unordered_set<string> wide_target {"wide_target"};
+	const unordered_set<string> wide_tables {"wide_target", "wide_source"};
+	CHECK(con.GetTableNames("UPDATE wide_target SET a = 1 RETURNING * EXCLUDE (b)") == wide_target);
+	CHECK(con.GetTableNames("WITH changed AS (UPDATE wide_target SET a = 1 RETURNING *) "
+	                        "SELECT * FROM changed UNION ALL SELECT a, b FROM wide_source") == wide_tables);
+
+	// Name extraction must preserve the target rows, including for data-modifying CTEs.
+	auto result = con.Query("SELECT a FROM t1");
+	REQUIRE(CHECK_COLUMN(result, 0, {57}));
+	REQUIRE(result->RowCount() == 1);
+	// Normal write binding still requires a real target, and the API still requires a single statement.
+	REQUIRE(con.Query("UPDATE missing_table SET a = 1")->HasError());
+	REQUIRE_THROWS(con.GetTableNames("DELETE FROM t1; DELETE FROM t2"));
+}
+
 TEST_CASE("Test GetTableNames", "[api]") {
 	DuckDB db(nullptr);
 	Connection con(db);
