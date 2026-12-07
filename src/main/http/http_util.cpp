@@ -436,6 +436,38 @@ void HTTPUtil::DecomposeURL(const string &input, string &path_out, string &proto
 	}
 }
 
+string HTTPUtil::RedactURL(const string &proto_host_port, const string &path) {
+	string url;
+	url.reserve(proto_host_port.size() + path.size());
+
+	// Redact user info, e.g. https://user:pass@duckdb.org -> https://redacted@duckdb.org
+	const auto pos_at = proto_host_port.rfind('@');
+	if (pos_at != string::npos) {
+		auto pos_proto_end = proto_host_port.find("://");
+		if (pos_proto_end == string::npos) {
+			// Without a scheme separator, redact from the start.
+			pos_proto_end = 0;
+		} else {
+			pos_proto_end += 3;
+		}
+		url.append(proto_host_port, 0, pos_proto_end);
+		url.append(HTTPLogType::REDACTED_VALUE);
+		url.append(proto_host_port, pos_at, string::npos);
+	} else {
+		url += proto_host_port;
+	}
+
+	// Redact the query parameters or fragment
+	const auto pos_end_of_path = path.find_first_of("?#");
+	if (pos_end_of_path == string::npos) {
+		url += path;
+	} else {
+		url.append(path, 0, pos_end_of_path + 1);
+		url.append(HTTPLogType::REDACTED_VALUE);
+	}
+	return url;
+}
+
 // Retry eligible requests using an operation-local budget, the host's retry quota and the transport retry hook.
 // This loop is not the operation's coordinator: it judges statuses (with the provider's ShouldRetry), returns Finish()
 // once it stops and records what the status says. A coordinator-owned budget shared by a provider loop
