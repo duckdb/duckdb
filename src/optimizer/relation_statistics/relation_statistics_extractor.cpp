@@ -125,18 +125,13 @@ optional_idx RelationStatsExtractor::MapJoinGroups(LogicalOperator &op, vector<i
 	if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
 		join = op.Cast<LogicalComparisonJoin>();
 		if (join->join_type != JoinType::INNER && join->join_type != JoinType::LEFT &&
-		    join->join_type != JoinType::RIGHT) {
+		    join->join_type != JoinType::RIGHT && join->join_type != JoinType::OUTER) {
 			return {};
 		}
 	}
 	auto left_count = join && !join->left_projection_map.empty() ? join->left_projection_map.size()
 	                                                             : group_input_layouts.GetColumnCount(*op.children[0]);
 	idx_t child_index = groups[0] < left_count ? 0 : 1;
-	// Null extension can add a tuple that was absent from the input.
-	if (join && ((join->join_type == JoinType::LEFT && child_index != 0) ||
-	             (join->join_type == JoinType::RIGHT && child_index != 1))) {
-		return {};
-	}
 	for (auto index : groups) {
 		if ((index < left_count ? 0 : 1) != child_index) {
 			return {};
@@ -165,6 +160,7 @@ optional<CardinalityValue> RelationStatsExtractor::EstimateGroupingSourceRows(Lo
 	ScopedCTEDefinitions scope(local_cte_scope, GetCTEScope());
 	optional_ptr<LogicalOperator> current = input;
 	bool has_join = false;
+	bool null_extended = false;
 	static constexpr idx_t MAX_VISITED_OPERATORS = 1024;
 	for (idx_t visited = 0; current && visited < MAX_VISITED_OPERATORS; visited++) {
 		if (current->type == LogicalOperatorType::LOGICAL_PROJECTION && current->children.size() == 1) {
@@ -184,6 +180,10 @@ optional<CardinalityValue> RelationStatsExtractor::EstimateGroupingSourceRows(Lo
 				return {};
 			}
 			has_join = true;
+			if (current->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+				auto type = current->Cast<LogicalComparisonJoin>().join_type;
+				null_extended |= child.GetIndex() == 0 ? IsRightOuterJoin(type) : IsLeftOuterJoin(type);
+			}
 			current = *current->children[child.GetIndex()];
 		} else {
 			if (!has_join) {
@@ -198,7 +198,9 @@ optional<CardinalityValue> RelationStatsExtractor::EstimateGroupingSourceRows(Lo
 					return {};
 				}
 			}
-			return stats->GetCardinality();
+			// Multiple outer joins still introduce only the same all-NULL grouping tuple.
+			auto rows = stats->GetCardinality();
+			return null_extended ? rows + CardinalityValue(1) : rows;
 		}
 	}
 	return {};

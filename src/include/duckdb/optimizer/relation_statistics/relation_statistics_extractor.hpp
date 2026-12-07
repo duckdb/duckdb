@@ -56,7 +56,7 @@ public:
 	}
 	//! Refine a grouping estimate using the domains of individual UNION arms.
 	optional<CardinalityValue> EstimateUnionGroups(LogicalOperator &input, vector<idx_t> groups);
-	//! Rows available before joins duplicate a grouping tuple from one non-null-extended input.
+	//! Source-row bound for one join input, including a possible all-NULL grouping tuple.
 	optional<CardinalityValue> EstimateGroupingSourceRows(LogicalOperator &input, vector<idx_t> groups);
 	//! Discard a changed node and call for its affected ancestors before reusing this view.
 	void Invalidate(LogicalOperator &op);
