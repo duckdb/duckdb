@@ -12,6 +12,7 @@
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/mutex.hpp"
 
+#include <cmath>
 #include <random>
 
 namespace duckdb {
@@ -44,6 +45,36 @@ public:
 	void RandomData(duckdb::data_ptr_t data, duckdb::idx_t len);
 
 	static RandomEngine &Get(ClientContext &context);
+
+	//! The conversions above, for any generator of uint32_t
+	template <class GENERATOR>
+	static uint64_t NextRandomInteger64(GENERATOR &generator) {
+		return (static_cast<uint64_t>(generator()) << UINT64_C(32)) | static_cast<uint64_t>(generator());
+	}
+	//! A uniform integer in [0, bound): 64-bit words below 2^64 mod bound are rejected, so no remainder is favored
+	template <class GENERATOR>
+	static uint64_t NextRandomInteger64Below(GENERATOR &generator, uint64_t bound) {
+		D_ASSERT(bound > 0);
+		const auto threshold = (UINT64_C(0) - bound) % bound;
+		uint64_t value;
+		do {
+			value = NextRandomInteger64(generator);
+		} while (value < threshold);
+		return value % bound;
+	}
+	template <class GENERATOR>
+	static double NextRandom(GENERATOR &generator) {
+		return std::ldexp(NextRandomInteger64(generator), -64);
+	}
+	template <class GENERATOR>
+	static double NextRandom(GENERATOR &generator, double min, double max) {
+		D_ASSERT(max >= min);
+		return min + (NextRandom(generator) * (max - min));
+	}
+	template <class GENERATOR>
+	static double NextRandom32(GENERATOR &generator) {
+		return std::ldexp(generator(), -32);
+	}
 
 	mutex lock;
 

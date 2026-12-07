@@ -32,7 +32,7 @@
 #include "duckdb/main/setting_info.hpp"
 #include "duckdb/execution/operator/helper/physical_set.hpp"
 #include "duckdb/main/database.hpp"
-#include "duckdb/common/query_context.hpp"
+#include "duckdb/main/context.hpp"
 #include "duckdb/common/file_system.hpp"
 
 // The engine implements the whole V2 C API, including the unstable surface
@@ -304,6 +304,11 @@ private:
 //! NotImplementedException when there is none. Defined in capi_v2_logical_type.cpp.
 auto ResolveCommonType(CV2Factory &factory, const vector<LogicalType> &types) -> LogicalType;
 
+//! Throws when the type holds a DECIMAL wider than the factory creates: the max_decimal_width setting of the factory's
+//! client, or the default of the setting for a factory without one. The cost of a wide decimal grows with its width,
+//! so a factory bounds the types and values it creates like a session bounds the ones it binds
+void CheckDecimalWidthV2(CV2Factory &factory, const LogicalType &type);
+
 //! The SQL ATTACH `(KEY value)` options of one attach, as the text values a quoted literal produces. Bound to the
 //! instance handle it was created from, which is what future per-instance resources (an allocator, say) would be
 //! taken from.
@@ -335,11 +340,11 @@ inline void CheckRegistrationTarget(const DatabaseInstance &created_for, const D
 //! A file system handle: the file system plus the query its reads and writes are attributed to, if any.
 class CV2FileSystem {
 public:
-	CV2FileSystem(FileSystem &fs, QueryContext query) : fs(fs), query(query) {
+	CV2FileSystem(FileSystem &fs, Context &query) : fs(fs), query(query) {
 	}
 
 	FileSystem &fs;
-	QueryContext query;
+	Context &query;
 };
 
 //! An instance handle: a DuckDB instance, built from its startup options when the handle is created.
@@ -417,7 +422,7 @@ class CV2Context {
 public:
 	explicit CV2Context(ClientContext &context)
 	    : context(context), factory(*this), config_handle(context),
-	      file_system(FileSystem::GetFileSystem(context), QueryContext(context)) {
+	      file_system(FileSystem::GetFileSystem(context), context.GetContext()) {
 	}
 	virtual ~CV2Context() = default;
 
@@ -477,6 +482,8 @@ class CV2Connection : public Connection {
 public:
 	explicit CV2Connection(DuckDB &database) : Connection(database), context_handle(*context) {
 	}
+	explicit CV2Connection(Connection &&connection) : Connection(std::move(connection)), context_handle(*context) {
+	}
 
 	CV2ConnectionContext context_handle;
 };
@@ -507,6 +514,8 @@ auto GetExtensionLoader(duckdb_v2_extension_handle handle) -> ExtensionLoader &;
 //! capi_v2_func_properties.cpp and shared by the scalar and aggregate set_property entry points.
 void SetScalarFunctionProperty(FunctionProperties &props, DUCKDB_V2_FUNCTION_PROPERTY_KEY key,
                                DUCKDB_V2_FUNCTION_PROPERTY_VALUE value);
+void SetTableFunctionProperty(FunctionStability &stability, TableFunctionReturnType &return_type,
+                              DUCKDB_V2_FUNCTION_PROPERTY_KEY key, DUCKDB_V2_FUNCTION_PROPERTY_VALUE value);
 void SetAggregateFunctionProperty(AggregateFunctionProperties &props, DUCKDB_V2_FUNCTION_PROPERTY_KEY key,
                                   DUCKDB_V2_FUNCTION_PROPERTY_VALUE value);
 //! Set / get a generic, named function property; shared by the scalar and aggregate entry points
@@ -890,6 +899,17 @@ inline void InvokeTextSink(duckdb_v2_text_sink_fn sink, std::string_view text, v
 	CV2ErrorInfo info;
 	auto handle = Convert(&info);
 	sink(text.data(), text.size(), user_data, &handle);
+	if (info.HasError()) {
+		info.ThrowAsException();
+	}
+}
+
+//! Runs a callback taking an error slot, and throws what it reports.
+template <class FUNC>
+void InvokeWithErrorSlot(FUNC &&fn) {
+	CV2ErrorInfo info;
+	auto handle = Convert(&info);
+	fn(&handle);
 	if (info.HasError()) {
 		info.ThrowAsException();
 	}

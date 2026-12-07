@@ -1,0 +1,11 @@
+# name: benchmark/micro/arithmetic/float_division_statistics.benchmark
+# description: Division whose divisor statistics exclude zero, so the zero check is dropped
+# group: [arithmetic]
+
+template benchmark/micro/arithmetic/float_division.benchmark.in
+BENCHMARK_NAME=Float Division (divisor statistics exclude zero)
+TYPE=DOUBLE
+DIVISOR=i % 997 + 1
+IEEE=false
+ERROR_ON_ZERO=true
+RESULT=75208675.1

@@ -115,7 +115,7 @@ buffer_ptr<VectorBuffer> StandardVectorBuffer::SliceInternal(const LogicalType &
 	auto offset_ptr = data_ptr ? data_ptr + type_size * offset : nullptr;
 	auto result = make_buffer<StandardVectorBuffer>(offset_ptr, count, type_size);
 	result->GetValidityMask().Slice(validity, offset, count);
-	result->AddAuxiliaryData(make_uniq<VectorBufferHolder>(shared_from_this()));
+	result->AddAuxiliaryData(make_uniq<VectorBufferHolder>(buffer_from_this()));
 	return result;
 }
 
@@ -125,7 +125,7 @@ buffer_ptr<VectorBuffer> StandardVectorBuffer::ConstantSliceInternal(const Logic
 	result->GetValidityMask().Set(0, validity.RowIsValid(0));
 	result->SetVectorType(VectorType::CONSTANT_VECTOR);
 	result->SetVectorSize(count);
-	result->AddAuxiliaryData(make_uniq<VectorBufferHolder>(shared_from_this()));
+	result->AddAuxiliaryData(make_uniq<VectorBufferHolder>(buffer_from_this()));
 	return result;
 }
 
@@ -155,8 +155,8 @@ buffer_ptr<VectorBuffer> StandardVectorBuffer::SliceInternal(const LogicalType &
 		// to avoid creating a DictionaryBuffer with a null selection vector.
 		return SliceInternal(type, idx_t(0), count);
 	}
-	Vector child_vector(type, shared_from_this());
-	auto entry = make_shared_ptr<DictionaryEntry>(std::move(child_vector));
+	Vector child_vector(type, buffer_from_this());
+	auto entry = make_buffer<DictionaryEntry>(std::move(child_vector));
 	return make_buffer<DictionaryBuffer>(sel, count, std::move(entry));
 }
 
@@ -260,7 +260,7 @@ void StandardVectorBuffer::ToUnifiedFormat(UnifiedVectorFormat &format) const {
 		format.sel = FlatVector::IncrementalSelectionVector();
 	}
 	format.data = data_ptr;
-	format.validity = validity;
+	format.validity.Initialize(validity.GetData(), validity.Capacity());
 }
 
 template <idx_t TYPE_SIZE>
@@ -583,6 +583,15 @@ void FlatVector::SetNull(Vector &vector, idx_t idx, bool is_null) {
 	}
 }
 
+void FlatVector::PrepareForOverwrite(Vector &vector, idx_t capacity) {
+	auto &buffer = vector.GetBufferRef();
+	if (!buffer || buffer->GetBufferType() != VectorBufferType::SHARED_DATA_BUFFER) {
+		return;
+	}
+	// writing the view would copy its entries first, a new buffer discards them instead
+	vector.Initialize(VectorDataInitialization::UNINITIALIZED, capacity);
+}
+
 void FlatVector::CopyValidity(Vector &target, const Vector &source, idx_t count) {
 	if (source.GetVectorType() == VectorType::FLAT_VECTOR) {
 		SetValidity(target, Validity(source));
@@ -606,6 +615,31 @@ void FlatVector::CopyValidity(Vector &target, const Vector &source, idx_t count)
 		if (!validity.IsValid(r)) {
 			result_validity.SetInvalid(r);
 		}
+	}
+}
+
+void FlatVector::DropAllValidMasks(Vector &vector) {
+	if (!vector.GetBufferRef() || vector.GetVectorType() != VectorType::FLAT_VECTOR) {
+		return;
+	}
+	if (Validity(vector).CanHaveNull()) {
+		ValidityMutable(vector).ResetIfAllValid();
+	}
+	auto &buffer = vector.BufferMutable();
+	switch (buffer.GetBufferType()) {
+	case VectorBufferType::STRUCT_BUFFER:
+		for (auto &child : buffer.Cast<VectorStructBuffer>().GetChildren()) {
+			DropAllValidMasks(child);
+		}
+		break;
+	case VectorBufferType::LIST_BUFFER:
+		DropAllValidMasks(buffer.Cast<VectorListBuffer>().GetChild());
+		break;
+	case VectorBufferType::ARRAY_BUFFER:
+		DropAllValidMasks(buffer.Cast<VectorArrayBuffer>().GetChild());
+		break;
+	default:
+		break;
 	}
 }
 

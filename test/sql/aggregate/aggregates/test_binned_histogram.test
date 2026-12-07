@@ -209,7 +209,7 @@ MAP(BIGINT, UBIGINT)
 query IIII
 SELECT typeof(histogram(true, [0, 1])), typeof(histogram(1::SMALLINT, [10, 20])), typeof(histogram(1::UBIGINT, [10, 20])), typeof(histogram(1::UHUGEINT, [10, 20]))
 ----
-MAP(INTEGER, UBIGINT)	MAP(INTEGER, UBIGINT)	MAP(HUGEINT, UBIGINT)	MAP(BIGINT, UBIGINT)
+MAP(INTEGER, UBIGINT)	MAP(INTEGER, UBIGINT)	MAP(HUGEINT, UBIGINT)	MAP(DOUBLE, UBIGINT)
 
 # bin values outside the argument type's range work through promotion instead of failing in a forced cast
 query I
@@ -217,12 +217,11 @@ SELECT histogram(v, [100000]) FROM (VALUES (1::SMALLINT)) t(v)
 ----
 {100000=1}
 
-# the UHUGEINT and INTEGER combination narrows to BIGINT, so an argument beyond the signed range
-# fails its cast at runtime, like the corresponding explicit cast - the combine rule is discussed separately
-statement error
+# the UHUGEINT and INTEGER combination widens to DOUBLE, so an argument beyond the signed range is binned
+query I
 SELECT histogram(v, [10, 20]) FROM (VALUES (170141183460469231731687303715884105728::UHUGEINT)) t(v)
 ----
-<REGEX>:.*Conversion Error.*out of range.*
+{10.0=0, 20.0=0, inf=1}
 
 # TIMESTAMP bins promote a DATE argument
 query I
@@ -399,3 +398,17 @@ query I
 EXECUTE binned_arg(25)
 ----
 {10=0, 20=0, 30=15, 40=0, 50=0}
+
+# NaN bins and values are ordered after all other values, also when parallel aggregation combines states
+statement ok
+CREATE TABLE nan_obs AS SELECT CASE WHEN i % 7 = 0 THEN 'NaN' ELSE (i % 20)::DOUBLE END v FROM range(1000000) r(i)
+
+query I
+SELECT histogram(v, [5::DOUBLE, 'NaN', 15]) FROM nan_obs
+----
+{5.0=257142, 15.0=428572, nan=314286}
+
+query I
+SELECT histogram_exact(v, [1.0::DOUBLE, 'NaN']) FROM (VALUES (1.0::DOUBLE), (2.0), ('NaN'), ('NaN')) t(v)
+----
+{1.0=1, nan=2, inf=1}

@@ -15,6 +15,8 @@
 #include "duckdb/main/query_result_stream.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/parser/keyword_helper.hpp"
+#include "duckdb/parser/sql_statement.hpp"
+#include "duckdb/parallel/task_executor.hpp"
 #include "debug_fs_extension.hpp"
 
 #include <chrono>
@@ -197,6 +199,9 @@ void InterpretedBenchmark::ProcessFile(const string &path) {
 		    splits[0] == "reload") {
 			if (queries.find(splits[0]) != queries.end()) {
 				throw std::runtime_error("Multiple calls to " + splits[0] + " in the same benchmark file");
+			}
+			if (splits[0] == "load" && splits.size() == 3 && splits[2] == "parallel") {
+				parallel_load = true;
 			}
 
 			// load command: keep reading until we find a blank line or EOF
@@ -522,9 +527,9 @@ void InterpretedBenchmark::LoadExtensions(InterpretedBenchmarkState &state, bool
 		} else if (result == ExtensionLoadResult::NOT_LOADED) {
 			auto extension_directory = std::getenv(BENCHMARK_EXTENSION_DIRECTORY_ENV);
 			if (extension_directory && extension_directory[0]) {
-				auto fs = FileSystem::CreateLocal();
-				auto extension_path = fs->JoinPath(extension_directory, extension + ".duckdb_extension");
-				if (!fs->FileExists(extension_path)) {
+				auto &fs = TestLocalFileSystem();
+				auto extension_path = fs.JoinPath(extension_directory, extension + ".duckdb_extension");
+				if (!fs.FileExists(extension_path)) {
 					throw InvalidInputException("Extension %s is not linked and was not found at %s", extension,
 					                            extension_path);
 				}
@@ -583,13 +588,60 @@ unique_ptr<InterpretedBenchmarkState> InterpretedBenchmark::OpenState(const stri
 	return state;
 }
 
+class ParallelLoadTask : public BaseExecutorTask {
+public:
+	ParallelLoadTask(TaskExecutor &executor, DuckDB &db, unique_ptr<SQLStatement> statement,
+	                 unique_ptr<QueryResult> &result)
+	    : BaseExecutorTask(executor), db(db), statement(std::move(statement)), result(result) {
+	}
+
+	void ExecuteTask() override {
+		Connection connection(db);
+		result = connection.Query(std::move(statement));
+		result->ThrowIfError();
+	}
+
+	string TaskType() const override {
+		return "ParallelLoadTask";
+	}
+
+private:
+	DuckDB &db;
+	unique_ptr<SQLStatement> statement;
+	unique_ptr<QueryResult> &result;
+};
+
+unique_ptr<QueryResult> InterpretedBenchmark::ExecuteLoad(InterpretedBenchmarkState &state, const string &load_query) {
+	if (!parallel_load) {
+		return state.con.Query(load_query);
+	}
+	try {
+		auto statements = state.con.ExtractStatements(load_query);
+		if (statements.empty()) {
+			return state.con.Query(load_query);
+		}
+		vector<unique_ptr<QueryResult>> results(statements.size());
+		TaskExecutor executor(*state.con.context);
+		vector<unique_ptr<BaseExecutorTask>> tasks;
+		for (idx_t i = 0; i < statements.size(); i++) {
+			tasks.push_back(make_uniq<ParallelLoadTask>(executor, state.db, std::move(statements[i]), results[i]));
+		}
+		executor.ScheduleTasks(std::move(tasks));
+		executor.WorkOnTasks();
+		return std::move(results[0]);
+	} catch (std::exception &ex) {
+		// TaskExecutor drains its tasks before LoadData can discard the database.
+		return make_uniq<QueryResult>(ErrorData(ex));
+	}
+}
+
 void InterpretedBenchmark::LoadData(unique_ptr<InterpretedBenchmarkState> &state, const string &full_db_path,
                                     const string &load_query) {
 	static constexpr idx_t DEFAULT_HTTP_LOAD_RETRIES = 3;
-	auto fs = FileSystem::CreateLocal();
+	auto &fs = TestLocalFileSystem();
 	for (idx_t attempt = 0;; attempt++) {
 		LoadExtensions(*state, true);
-		auto result = state->con.Query(load_query);
+		auto result = ExecuteLoad(*state, load_query);
 		auto error_result = FirstError(*result);
 		if (!error_result) {
 			return;
@@ -604,7 +656,7 @@ void InterpretedBenchmark::LoadData(unique_ptr<InterpretedBenchmarkState> &state
 			DeleteDatabase(full_db_path);
 		}
 		if (!cache_file.empty()) {
-			DeleteDatabase(fs->JoinPath(BenchmarkRunner::DUCKDB_BENCHMARK_DIRECTORY, cache_file));
+			DeleteDatabase(fs.JoinPath(BenchmarkRunner::DUCKDB_BENCHMARK_DIRECTORY, cache_file));
 		}
 		if (!retry) {
 			error.Throw();
@@ -634,8 +686,8 @@ unique_ptr<BenchmarkState> InterpretedBenchmark::Initialize(BenchmarkConfigurati
 	}
 
 	if (!cache_file.empty()) {
-		auto fs = FileSystem::CreateLocal();
-		if (!fs->FileExists(fs->JoinPath(BenchmarkRunner::DUCKDB_BENCHMARK_DIRECTORY, cache_file))) {
+		auto &fs = TestLocalFileSystem();
+		if (!fs.FileExists(fs.JoinPath(BenchmarkRunner::DUCKDB_BENCHMARK_DIRECTORY, cache_file))) {
 			// no cache or db_path specified: just run the initialization code
 			LoadData(state, full_db_path, load_query);
 		} else if (!reload_query.empty()) {
@@ -794,14 +846,14 @@ void InterpretedBenchmark::Cleanup(BenchmarkState *state_p) {
 }
 
 string InterpretedBenchmark::GetDatabasePath() {
-	auto fs = FileSystem::CreateLocal();
+	auto &fs = TestLocalFileSystem();
 	if (!cache_db.empty()) {
-		return fs->JoinPath(BenchmarkRunner::DUCKDB_BENCHMARK_DIRECTORY, cache_db);
+		return fs.JoinPath(BenchmarkRunner::DUCKDB_BENCHMARK_DIRECTORY, cache_db);
 	}
 	if (in_memory) {
 		return "";
 	}
-	auto db_path = fs->JoinPath(BenchmarkRunner::DUCKDB_BENCHMARK_DIRECTORY, DEFAULT_DB_PATH);
+	auto db_path = fs.JoinPath(BenchmarkRunner::DUCKDB_BENCHMARK_DIRECTORY, DEFAULT_DB_PATH);
 	DeleteDatabase(db_path);
 	return db_path;
 }
