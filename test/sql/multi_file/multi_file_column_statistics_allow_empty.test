@@ -1,0 +1,219 @@
+# name: test/sql/multi_file/multi_file_column_statistics_allow_empty.test
+# description: The column_statistics option of a scan that finds no files (allow_empty)
+# group: [multi_file]
+
+require parquet
+
+require json
+
+# Such a scan has one column, "empty", and none of the columns the option describes, so it binds no statistics. No
+# entry is held against it, whatever it names and whatever its values are
+foreach reader read_parquet parquet_scan read_csv read_csv_auto read_json read_json_auto read_ndjson read_ndjson_auto read_json_objects read_ndjson_objects read_json_objects_auto read_duckdb
+
+# entries for columns of the files
+query I
+SELECT count(*)
+FROM {reader}('{TEST_DIR}/column_stats_missing_*.none', allow_empty := true,
+    column_statistics := MAP {'c0': MAP {'min': '0', 'max': '9', 'count': 'not-a-count'}, '"s"."x"': MAP {'null_count': '0'}});
+----
+0
+
+# an entry for a column of the files that has the name of the placeholder: its bounds are no BOOLEAN
+query I
+SELECT count(*)
+FROM {reader}('{TEST_DIR}/column_stats_missing_*.none', allow_empty := true,
+    column_statistics := MAP {'empty': MAP {'min': '0', 'max': '10'}});
+----
+0
+
+query I
+SELECT empty
+FROM {reader}('{TEST_DIR}/column_stats_missing_*.none', allow_empty := true,
+    column_statistics := MAP {'empty': MAP {'min': '0', 'max': '10'}});
+----
+
+# ... its value is not a count
+query I
+SELECT count(*)
+FROM {reader}('{TEST_DIR}/column_stats_missing_*.none', allow_empty := true,
+    column_statistics := MAP {'empty': MAP {'count': 'not-a-count'}});
+----
+0
+
+# ... it names a field
+query I
+SELECT count(*)
+FROM {reader}('{TEST_DIR}/column_stats_missing_*.none', allow_empty := true,
+    column_statistics := MAP {'"empty"."x"': MAP {'count': '1'}});
+----
+0
+
+# A key is a column path whatever the scan finds: one that is not is refused, as it is by a scan that has files
+statement error
+SELECT count(*)
+FROM {reader}('{TEST_DIR}/column_stats_missing_*.none', allow_empty := true,
+    column_statistics := MAP {'"missing".x': MAP {'count': '1'}});
+----
+Invalid Input Error: column_statistics: key '"missing".x' is not a quoted column path
+
+statement error
+SELECT count(*)
+FROM {reader}('{TEST_DIR}/column_stats_missing_*.none', allow_empty := true,
+    column_statistics := MAP {'c0': MAP {'count': '1'}, '"missing': MAP {'count': '1'}});
+----
+Invalid Input Error: column_statistics: key '"missing' has an unterminated quote
+
+# ... by the bind of the scan, so also where nothing asks for the statistics of the scan
+statement error
+CREATE VIEW column_stats_missing_view AS SELECT * FROM {reader}('{TEST_DIR}/column_stats_missing_*.none', allow_empty := true,
+    column_statistics := MAP {'"missing".x': MAP {'count': '1'}});
+----
+Invalid Input Error: column_statistics: key '"missing".x' is not a quoted column path
+
+statement error
+DESCRIBE SELECT * FROM {reader}('{TEST_DIR}/column_stats_missing_*.none', allow_empty := true,
+    column_statistics := MAP {'"missing".x': MAP {'count': '1'}});
+----
+Invalid Input Error: column_statistics: key '"missing".x' is not a quoted column path
+
+statement error
+PREPARE column_stats_missing_prepared AS SELECT * FROM {reader}('{TEST_DIR}/column_stats_missing_*.none', allow_empty := true,
+    column_statistics := MAP {'"missing".x': MAP {'count': '1'}});
+----
+Invalid Input Error: column_statistics: key '"missing".x' is not a quoted column path
+
+statement error
+SELECT * FROM {reader}('{TEST_DIR}/column_stats_missing_*.none', allow_empty := true,
+    column_statistics := MAP {'"missing".x': MAP {'count': '1'}}) LIMIT 0;
+----
+Invalid Input Error: column_statistics: key '"missing".x' is not a quoted column path
+
+statement error
+SELECT * FROM {reader}('{TEST_DIR}/column_stats_missing_*.none', allow_empty := true,
+    column_statistics := MAP {'"missing".x': MAP {'count': '1'}}) WHERE false;
+----
+Invalid Input Error: column_statistics: key '"missing".x' is not a quoted column path
+
+statement ok
+PRAGMA disable_optimizer
+
+statement error
+SELECT count(*) FROM {reader}('{TEST_DIR}/column_stats_missing_*.none', allow_empty := true,
+    column_statistics := MAP {'"missing".x': MAP {'count': '1'}});
+----
+Invalid Input Error: column_statistics: key '"missing".x' is not a quoted column path
+
+statement ok
+PRAGMA enable_optimizer
+
+# ... and before an entry for "empty" with a bad value that stands in front of it, and before an error of the binder
+statement error
+SELECT count(*)
+FROM {reader}('{TEST_DIR}/column_stats_missing_*.none', allow_empty := true,
+    column_statistics := MAP {'empty': MAP {'count': 'not-a-count'}, '"missing".x': MAP {'count': '1'}});
+----
+Invalid Input Error: column_statistics: key '"missing".x' is not a quoted column path
+
+statement error
+SELECT no_such_column FROM {reader}('{TEST_DIR}/column_stats_missing_*.none', allow_empty := true,
+    column_statistics := MAP {'"missing".x': MAP {'count': '1'}});
+----
+Invalid Input Error: column_statistics: key '"missing".x' is not a quoted column path
+
+# ... unless its entry has no value: such an entry is skipped, as it is by a scan that has files
+query I
+SELECT count(*)
+FROM {reader}('{TEST_DIR}/column_stats_missing_*.none', allow_empty := true,
+    column_statistics := MAP {'"missing".x': NULL::MAP(VARCHAR, VARCHAR)});
+----
+0
+
+endloop
+
+# The placeholder column has no statistics, also when an entry has its name: the filter stays. A column of that name
+# in a file has them, below
+query II
+EXPLAIN SELECT empty FROM read_parquet('{TEST_DIR}/column_stats_missing_*.parquet', allow_empty := true,
+    column_statistics := MAP {'c0': MAP {'null_count': '0'}, 'empty': MAP {'null_count': '0'}})
+WHERE empty IS NULL;
+----
+physical_plan	<!REGEX>:(?s).*Empty Result.*
+
+# A column of a file that is named "empty" is a column like any other: its entries apply and are checked, and a key
+# that names no column is refused
+statement ok
+COPY (SELECT i AS empty FROM range(11) r(i)) TO '{TEST_DIR}/column_stats_named_empty.parquet' (FORMAT parquet);
+
+query II
+EXPLAIN SELECT empty FROM read_parquet(['{TEST_DIR}/column_stats_named_empty.parquet', '{TEST_DIR}/column_stats_named_empty.parquet'], allow_empty := true,
+    column_statistics := MAP {'empty': MAP {'min': '0', 'max': '10'}})
+WHERE empty > 10;
+----
+physical_plan	<REGEX>:(?s).*Empty Result.*
+
+query II
+EXPLAIN SELECT empty FROM read_parquet(['{TEST_DIR}/column_stats_named_empty.parquet', '{TEST_DIR}/column_stats_named_empty.parquet'], allow_empty := true)
+WHERE empty > 10;
+----
+physical_plan	<!REGEX>:(?s).*Empty Result.*
+
+query I
+SELECT count(*) FROM read_parquet('{TEST_DIR}/column_stats_named_empty.parquet', allow_empty := true,
+    column_statistics := MAP {'empty': MAP {'min': '0', 'max': '10'}})
+WHERE empty >= 10;
+----
+1
+
+statement error
+SELECT count(*) FROM read_parquet('{TEST_DIR}/column_stats_named_empty.parquet', allow_empty := true,
+    column_statistics := MAP {'empty': MAP {'count': 'not-a-count'}});
+----
+Invalid Input Error: column_statistics: 'count' of 'empty' must be a count, got 'not-a-count'
+
+statement error
+SELECT count(*) FROM read_parquet('{TEST_DIR}/column_stats_named_empty.parquet', allow_empty := true,
+    column_statistics := MAP {'"empty"."x"': MAP {'count': '1'}});
+----
+Invalid Input Error: column_statistics: '"empty"."x"' names no part of column "empty" of type BIGINT
+
+statement error
+SELECT count(*) FROM read_parquet('{TEST_DIR}/column_stats_named_empty.parquet', allow_empty := true,
+    column_statistics := MAP {'c0': MAP {'null_count': '0'}});
+----
+Invalid Input Error: column_statistics: 'c0' names no column of the scan
+
+query I
+SELECT count(*) FROM read_parquet('{TEST_DIR}/column_stats_named_empty.parquet',
+    column_statistics := MAP {'"missing".x': NULL::MAP(VARCHAR, VARCHAR)});
+----
+11
+
+# The option is read when the scan binds. Another option that is wrong is reported before a key that is no column
+# path, wherever in the call it is written
+statement error
+SELECT count(*) FROM read_parquet('{TEST_DIR}/column_stats_named_empty.parquet',
+    column_statistics := MAP {'"empty".x': MAP {'count': '1'}}, hive_types := 42);
+----
+Invalid Input Error: 'hive_types' only accepts a STRUCT
+
+statement error
+SELECT count(*) FROM read_parquet('{TEST_DIR}/column_stats_named_empty.parquet',
+    hive_types := 42, column_statistics := MAP {'"empty".x': MAP {'count': '1'}});
+----
+Invalid Input Error: 'hive_types' only accepts a STRUCT
+
+# ... and an entry before it that names no column is reported first
+statement error
+SELECT count(*) FROM read_parquet('{TEST_DIR}/column_stats_named_empty.parquet',
+    column_statistics := MAP {'c0': MAP {'null_count': '0'}, '"empty".x': MAP {'count': '1'}});
+----
+Invalid Input Error: column_statistics: 'c0' names no column of the scan
+
+# sniff_csv takes the option of the CSV reader and binds no scan: it reads no key
+statement ok
+COPY (SELECT 1 AS a, 2 AS b) TO '{TEST_DIR}/column_stats_sniff.csv' (FORMAT csv);
+
+query I
+SELECT Delimiter FROM sniff_csv('{TEST_DIR}/column_stats_sniff.csv', column_statistics := MAP {'"a': MAP {'count': '1'}});
+----
+,

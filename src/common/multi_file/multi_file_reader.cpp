@@ -4,6 +4,7 @@
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/storage/statistics/struct_stats.hpp"
 #include "duckdb/storage/statistics/list_stats.hpp"
+#include "duckdb/storage/statistics/array_stats.hpp"
 
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/hive_partitioning.hpp"
@@ -71,6 +72,11 @@ unique_ptr<FunctionData> MultiFileBindData::Copy() const {
 	result->file_options = file_options;
 	result->types = types;
 	result->names = names;
+	result->bound_column_statistics.reserve(bound_column_statistics.size());
+	for (auto &stats : bound_column_statistics) {
+		result->bound_column_statistics.push_back(stats ? stats->ToUnique() : nullptr);
+	}
+	D_ASSERT(result->bound_column_statistics.empty() || result->bound_column_statistics.size() == result->names.size());
 	result->virtual_columns = virtual_columns;
 	result->table_columns = table_columns;
 	return std::move(result);
@@ -1555,8 +1561,10 @@ static vector<string> ParseColumnStatisticsKey(const string &key) {
 	return path;
 }
 
-// Apply the statistics given for one (possibly nested) column to the statistics object of that column.
-static void ApplyColumnStatistics(Context &context, BaseStatistics &result, const Value &given, const string &key) {
+// Apply the statistics given for one (possibly nested) column to the statistics object of that column. Bounds that do
+// not cast to the type of the column are an error, or, without "must_fit", leave the entry unapplied.
+static void ApplyColumnStatistics(Context &context, BaseStatistics &result, const Value &given, const string &key,
+                                  bool must_fit) {
 	Value min, max;
 	optional<idx_t> count, null_count, distinct_count;
 	for (auto &stat : MapValue::GetChildren(given)) {
@@ -1588,6 +1596,22 @@ static void ApplyColumnStatistics(Context &context, BaseStatistics &result, cons
 		}
 		// other statistics a writer reports (column_size_bytes, has_nan, ...) say nothing the optimizer uses
 	}
+	bool has_values = !count.has_value() || !null_count.has_value() || *null_count < *count;
+	auto &type = result.GetType();
+	bool has_bounds = has_values && !min.IsNull() && !max.IsNull() &&
+	                  BaseStatistics::GetStatsType(type) == StatisticsType::NUMERIC_STATS;
+	if (has_bounds && must_fit) {
+		min = min.CastAs(context, type, true);
+		max = max.CastAs(context, type, true);
+	} else if (has_bounds) {
+		auto min_cast = min.TryCastAs(context, type, nullptr, true);
+		auto max_cast = max.TryCastAs(context, type, nullptr, true);
+		if (!min_cast || !max_cast) {
+			return;
+		}
+		min = std::move(*min_cast);
+		max = std::move(*max_cast);
+	}
 	// Only what is given is claimed: the rest is left unknown
 	if (null_count.has_value()) {
 		if (*null_count == 0) {
@@ -1597,22 +1621,43 @@ static void ApplyColumnStatistics(Context &context, BaseStatistics &result, cons
 			result.Set(StatsInfo::CANNOT_HAVE_VALID_VALUES);
 		}
 	}
-	bool has_values = !count.has_value() || !null_count.has_value() || *null_count < *count;
-	auto &type = result.GetType();
-	if (has_values && !min.IsNull() && !max.IsNull() &&
-	    BaseStatistics::GetStatsType(type) == StatisticsType::NUMERIC_STATS) {
-		NumericStats::SetMin(result, min.CastAs(context, type, true));
-		NumericStats::SetMax(result, max.CastAs(context, type, true));
+	if (has_bounds) {
+		NumericStats::SetMin(result, min);
+		NumericStats::SetMax(result, max);
 	}
 	if (distinct_count.has_value() && *distinct_count > 0) {
 		result.SetDistinctCount(*distinct_count);
 	}
 }
 
+namespace {
+
+//! The statistics of a column, or of a part of one, that a key of the option has reached. A struct keeps the positions
+//! of its fields by name: it is searched once, however many keys name its fields.
+struct ColumnStatisticsPart {
+	explicit ColumnStatisticsPart(BaseStatistics &stats) : stats(stats) {
+	}
+
+	BaseStatistics &stats;
+	identifier_map_t<idx_t> fields;
+	unordered_map<idx_t, unique_ptr<ColumnStatisticsPart>> children;
+
+	ColumnStatisticsPart &Child(idx_t position, BaseStatistics &child_stats) {
+		auto &child = children[position];
+		if (!child) {
+			child = make_uniq<ColumnStatisticsPart>(child_stats);
+		}
+		return *child;
+	}
+};
+
+} // namespace
+
 // The statistics object a path below a column's leads to, following the RETURN_STATS naming of nested columns;
 // nullptr when the path names nothing of the type.
-static optional_ptr<BaseStatistics> DescendColumnStatistics(BaseStatistics &stats, const vector<string> &path,
+static optional_ptr<BaseStatistics> DescendColumnStatistics(ColumnStatisticsPart &part, const vector<string> &path,
                                                             idx_t depth) {
+	auto &stats = part.stats;
 	if (depth >= path.size()) {
 		return &stats;
 	}
@@ -1620,27 +1665,37 @@ static optional_ptr<BaseStatistics> DescendColumnStatistics(BaseStatistics &stat
 	auto &component = path[depth];
 	switch (type.id()) {
 	case LogicalTypeId::STRUCT: {
-		for (idx_t i = 0; i < StructType::GetChildCount(type); i++) {
-			if (StructType::GetChildName(type, i) == component) {
-				return DescendColumnStatistics(StructStats::GetChildStats(stats, i), path, depth + 1);
+		if (part.fields.empty()) {
+			for (idx_t i = 0; i < StructType::GetChildCount(type); i++) {
+				part.fields.emplace(StructType::GetChildName(type, i), i);
 			}
 		}
-		return nullptr;
+		auto field = part.fields.find(Identifier(component));
+		if (field == part.fields.end()) {
+			return nullptr;
+		}
+		auto position = field->second;
+		return DescendColumnStatistics(part.Child(position, StructStats::GetChildStats(stats, position)), path,
+		                               depth + 1);
 	}
 	case LogicalTypeId::LIST:
+		if (component == "element") {
+			return DescendColumnStatistics(part.Child(0, ListStats::GetChildStats(stats)), path, depth + 1);
+		}
+		return nullptr;
 	case LogicalTypeId::ARRAY:
 		if (component == "element") {
-			return DescendColumnStatistics(ListStats::GetChildStats(stats), path, depth + 1);
+			return DescendColumnStatistics(part.Child(0, ArrayStats::GetChildStats(stats)), path, depth + 1);
 		}
 		return nullptr;
 	case LogicalTypeId::MAP: {
 		// a map's statistics are those of a list of key/value structs
 		auto &entry_stats = ListStats::GetChildStats(stats);
 		if (component == "key") {
-			return DescendColumnStatistics(StructStats::GetChildStats(entry_stats, 0), path, depth + 1);
+			return DescendColumnStatistics(part.Child(0, StructStats::GetChildStats(entry_stats, 0)), path, depth + 1);
 		}
 		if (component == "value") {
-			return DescendColumnStatistics(StructStats::GetChildStats(entry_stats, 1), path, depth + 1);
+			return DescendColumnStatistics(part.Child(1, StructStats::GetChildStats(entry_stats, 1)), path, depth + 1);
 		}
 		return nullptr;
 	}
@@ -1649,8 +1704,7 @@ static optional_ptr<BaseStatistics> DescendColumnStatistics(BaseStatistics &stat
 	}
 }
 
-void MultiFileOptions::VerifyColumnStatistics(Context &context, const vector<Identifier> &names,
-                                              const vector<LogicalType> &types) const {
+void MultiFileOptions::VerifyColumnStatisticsKeys() const {
 	if (column_statistics.IsNull()) {
 		return;
 	}
@@ -1659,36 +1713,24 @@ void MultiFileOptions::VerifyColumnStatistics(Context &context, const vector<Ide
 		if (key_value[0].IsNull() || key_value[1].IsNull()) {
 			continue;
 		}
-		auto &key = StringValue::Get(key_value[0]);
-		auto path = ParseColumnStatisticsKey(key);
-		optional_idx column;
-		for (idx_t i = 0; i < names.size(); i++) {
-			if (names[i] == Identifier(path[0])) {
-				column = i;
-				break;
-			}
-		}
-		if (!column.IsValid()) {
-			throw InvalidInputException("column_statistics: '%s' names no column of the scan", key);
-		}
-		// Build the statistics once here, so a key that names nothing of the column, a count that is not one or a
-		// bound that does not cast to the column's type fails at bind rather than when the optimizer first asks
-		auto stats = BaseStatistics::CreateUnknown(types[column.GetIndex()]);
-		auto target = DescendColumnStatistics(stats, path, 1);
-		if (!target) {
-			throw InvalidInputException("column_statistics: '%s' names no part of column \"%s\" of type %s", key,
-			                            path[0], types[column.GetIndex()].ToString());
-		}
-		ApplyColumnStatistics(context, *target, key_value[1], key);
+		ParseColumnStatisticsKey(StringValue::Get(key_value[0]));
 	}
 }
 
-unique_ptr<BaseStatistics> MultiFileOptions::GetColumnStatistics(Context &context, const Identifier &column_name,
-                                                                 const LogicalType &type) const {
+vector<unique_ptr<BaseStatistics>> MultiFileOptions::BindColumnStatistics(Context &context,
+                                                                          const vector<Identifier> &names,
+                                                                          const vector<LogicalType> &types) const {
+	vector<unique_ptr<BaseStatistics>> result;
 	if (column_statistics.IsNull()) {
-		return nullptr;
+		return result;
 	}
-	unique_ptr<BaseStatistics> result;
+	result.resize(names.size());
+	vector<unique_ptr<ColumnStatisticsPart>> parts(names.size());
+	// the columns of each name: the "schema" option can give several columns one name
+	identifier_map_t<vector<idx_t>> columns;
+	for (idx_t i = 0; i < names.size(); i++) {
+		columns[names[i]].push_back(i);
+	}
 	for (auto &entry : MapValue::GetChildren(column_statistics)) {
 		auto &key_value = StructValue::GetChildren(entry);
 		if (key_value[0].IsNull() || key_value[1].IsNull()) {
@@ -1696,20 +1738,31 @@ unique_ptr<BaseStatistics> MultiFileOptions::GetColumnStatistics(Context &contex
 		}
 		auto &key = StringValue::Get(key_value[0]);
 		auto path = ParseColumnStatisticsKey(key);
-		if (Identifier(path[0]) != column_name) {
-			continue;
+		auto named = columns.find(Identifier(path[0]));
+		if (named == columns.end()) {
+			throw InvalidInputException("column_statistics: '%s' names no column of the scan", key);
 		}
-		if (!result) {
-			// Nothing is claimed about the column, or any part of it, that the option does not say
-			result = BaseStatistics::CreateUnknown(type).ToUnique();
+		for (auto column : named->second) {
+			auto &type = types[column];
+			if (!result[column]) {
+				// Nothing is claimed about the column, or any part of it, that the option does not say
+				result[column] = BaseStatistics::CreateUnknown(type).ToUnique();
+				parts[column] = make_uniq<ColumnStatisticsPart>(*result[column]);
+			}
+			// An entry has to fit the first column of its name: a key that names nothing of that column, a count that
+			// is not one and a bound that does not cast to its type are errors of the bind. A further column of the
+			// name takes the entry where it fits
+			bool must_fit = column == named->second.front();
+			auto target = DescendColumnStatistics(*parts[column], path, 1);
+			if (!target) {
+				if (!must_fit) {
+					continue;
+				}
+				throw InvalidInputException("column_statistics: '%s' names no part of column \"%s\" of type %s", key,
+				                            path[0], type.ToString());
+			}
+			ApplyColumnStatistics(context, *target, key_value[1], key, must_fit);
 		}
-		auto target = DescendColumnStatistics(*result, path, 1);
-		if (!target) {
-			// checked at bind, see VerifyColumnStatistics
-			throw InternalException("column_statistics: '%s' names no part of column \"%s\"", key,
-			                        column_name.GetIdentifierName());
-		}
-		ApplyColumnStatistics(context, *target, key_value[1], key);
 	}
 	return result;
 }
