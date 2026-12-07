@@ -1,5 +1,6 @@
 #include "catch.hpp"
 #include "test_helpers.hpp"
+#include "test_exception_matcher.hpp"
 
 #include "duckdb.hpp"
 #include "duckdb/catalog/catalog.hpp"
@@ -89,7 +90,11 @@ TEST_CASE("Child join optimizers preserve materialized CTE snapshots", "[optimiz
 	};
 	auto require_missing = [&](JoinOrderOptimizer &optimizer, idx_t index) {
 		REQUIRE_FALSE(optimizer.GetMaterializedCTEDefinition(TableIndex(index)));
-		REQUIRE_THROWS_AS(optimizer.GetMaterializedCTEStats(TableIndex(index)), InternalException);
+#ifndef DUCKDB_CRASH_ON_ASSERT
+		REQUIRE_THROWS_MATCHES(
+		    optimizer.GetMaterializedCTEStats(TableIndex(index)), std::exception,
+		    ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("Unable to find materialized CTE stats")));
+#endif
 	};
 
 	JoinOrderOptimizer parent(*connection.context);
