@@ -266,8 +266,8 @@ TEST_CASE("Mapped optional predicates prune but do not filter rows", "[optimizer
 	        execution_input.GetPreparedFilters()->pruning_filters[0].expression.get());
 	REQUIRE(execution_input.GetPreparedFilters().use_count() == 3);
 	first_filters.SetFilterAlwaysTrue(0);
-	REQUIRE_FALSE(first_filters.HasColumnFilters());
-	REQUIRE(second_filters.HasColumnFilters());
+	REQUIRE_FALSE(first_filters.HasActiveSingleColumnFilters());
+	REQUIRE(second_filters.HasActiveSingleColumnFilters());
 	execution_input = TableScanInput();
 	REQUIRE_FALSE(preparation_lifetime.expired());
 	REQUIRE(second_filters.GetPruningFilters().size() == 2);
@@ -282,10 +282,10 @@ TEST_CASE("Mapped optional predicates prune but do not filter rows", "[optimizer
 	first.Initialize(scan_columns);
 	REQUIRE(first_filters.GetPruningFilters().empty());
 	REQUIRE(first_filters.GetFilterList().empty());
-	REQUIRE_FALSE(first_filters.HasColumnFilters());
+	REQUIRE_FALSE(first_filters.HasActiveSingleColumnFilters());
 	REQUIRE_FALSE(first_filters.ColumnHasFilters(0));
 	REQUIRE_FALSE(first_filters.GetAdaptiveFilter());
-	REQUIRE(second_filters.HasColumnFilters());
+	REQUIRE(second_filters.HasActiveSingleColumnFilters());
 	REQUIRE(second_filters.GetPruningFilters().size() == 2);
 	second.Initialize(scan_columns);
 	REQUIRE(preparation_lifetime.expired());
@@ -342,7 +342,7 @@ TEST_CASE("Native mapped filter readers share programs and own selections", "[st
 	auto &first_filters = first.GetFilterInfo();
 	auto &second_filters = second.GetFilterInfo();
 	REQUIRE(first_filters.HasMultiColumnRowFilters());
-	REQUIRE_FALSE(first_filters.HasColumnFilters());
+	REQUIRE_FALSE(first_filters.HasActiveSingleColumnFilters());
 	REQUIRE(&first_filters.GetPruningFilters() == &second_filters.GetPruningFilters());
 	execution_input = TableScanInput();
 	REQUIRE_FALSE(lifetime.expired());

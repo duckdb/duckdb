@@ -251,8 +251,8 @@ public:
 	AdaptiveFilterState BeginFilter() const;
 	void EndFilter(AdaptiveFilterState state);
 
-	//! Whether any single-column filter is active for the current row group.
-	bool HasColumnFilters() const;
+	//! Whether any single-column filter still needs evaluation in the current row group.
+	bool HasActiveSingleColumnFilters() const;
 	//! Whether a prepared multi-column row predicate remains to be evaluated.
 	bool HasMultiColumnRowFilters() const;
 	//! Refine a selection in the input chunk's row positions without slicing the chunk.

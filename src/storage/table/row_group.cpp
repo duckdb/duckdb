@@ -1082,9 +1082,9 @@ void RowGroup::ProcessPreparedScan(ScanOptions options, CollectionScanState &sta
 	idx_t sample_count = prepared.sample_count;
 	auto &sample_sel = prepared.sample_sel;
 
-	bool has_filters = filter_info.HasColumnFilters();
+	bool has_filters = filter_info.HasActiveSingleColumnFilters();
 	if (count == max_count && !has_filters) {
-		// scan all vectors completely: full scan without deletions or table filters
+		// scan all vectors completely: full scan without deletions or active single-column filters
 		for (idx_t i = 0; i < column_ids.size(); i++) {
 			const auto &column = column_ids[i];
 			auto &col_data = GetColumn(column);
@@ -1099,7 +1099,7 @@ void RowGroup::ProcessPreparedScan(ScanOptions options, CollectionScanState &sta
 			count = sample_count;
 		}
 	} else {
-		// partial scan: we have deletions or table filters
+		// partial scan: we have deletions or active single-column filters
 		idx_t approved_tuple_count = count;
 		SelectionVector sel;
 		if (has_sample_selection && count != max_count) {

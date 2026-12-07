@@ -212,8 +212,7 @@ bool ScanFilterInfo::ColumnHasFilters(idx_t column_idx) {
 	}
 }
 
-bool ScanFilterInfo::HasColumnFilters() const {
-	// if we have filters - check if we need to check any of them
+bool ScanFilterInfo::HasActiveSingleColumnFilters() const {
 	return always_true_filters < filter_list.size();
 }
 
