@@ -1,7 +1,8 @@
 #include "duckdb/main/client_context.hpp"
-#include "duckdb/main/database_manager.hpp"
+#include "duckdb/main/settings.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/parser/expression/type_expression.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression_binder.hpp"
@@ -10,57 +11,28 @@
 
 namespace duckdb {
 
-static bool IsValidTypeLookup(optional_ptr<CatalogEntry> entry) {
-	if (!entry) {
-		return false;
-	}
-	return entry->Cast<TypeCatalogEntry>().user_type.id() != LogicalTypeId::INVALID;
+LogicalType Binder::BindTypeExpression(const TypeExpression &type_expr, idx_t stack_depth) {
+	auto max_expression_depth = Settings::Get<MaxExpressionDepthSetting>(context);
+	return BindTypeExpressionInternal(type_expr, stack_depth, max_expression_depth);
 }
 
-BindResult ExpressionBinder::BindExpression(TypeExpression &type_expr, idx_t depth) {
+LogicalType Binder::BindTypeExpressionInternal(const TypeExpression &type_expr, idx_t stack_depth,
+                                               idx_t max_expression_depth) {
+	ExpressionBinder::CheckStackDepth(stack_depth, max_expression_depth);
+
 	auto &type_name = type_expr.GetTypeName();
-
 	QueryErrorContext error_context(type_expr);
-	EntryLookupInfo type_lookup(CatalogType::TYPE_ENTRY, QualifiedName(type_name), error_context);
 
-	optional_ptr<CatalogEntry> entry = nullptr;
-
-	// Resolve the qualification the same way a table reference is resolved: a leading component is the catalog when
+	// Resolve qualified names the same way a table reference is resolved: a leading component is the catalog when
 	// it names an attached database, and otherwise the outermost schema of a (possibly nested) schema path.
-	auto bound_name = Binder::BindTableName(binder.EntryRetriever(), type_expr.GetQualifiedName());
-	auto &type_catalog = bound_name.Catalog();
-	bool is_qualified = bound_name.Path().size() > 1;
-
-	if (type_catalog.empty() && !DatabaseManager::Get(context).HasAttachedDatabase()) {
-		// Look in the system catalog if no catalog was specified
-		entry = binder.entry_retriever.GetEntry(
-		    EntryLookupInfo(type_lookup, bound_name.WithCatalog(Identifier::SystemCatalog())));
-	} else {
-		// Try to search from most specific to least specific
-		// The search path should already have been set to the correct catalog/schema,
-		// in case we are looking for a type in the same schema as a table we are creating
-
-		entry = binder.entry_retriever.GetEntry(EntryLookupInfo(type_lookup, bound_name), OnEntryNotFound::RETURN_NULL);
-
-		if (!IsValidTypeLookup(entry)) {
-			if (is_qualified) {
-				// re-run the lookup to report the qualification that was given
-				entry = binder.entry_retriever.GetEntry(EntryLookupInfo(type_lookup, bound_name),
-				                                        OnEntryNotFound::THROW_EXCEPTION);
-			}
-			entry = binder.entry_retriever.GetEntry(
-			    EntryLookupInfo(type_lookup, QualifiedName(type_catalog, Identifier::InvalidSchema(),
-			                                               type_lookup.GetEntryIdentifier())),
-			    OnEntryNotFound::RETURN_NULL);
-		}
-		if (!IsValidTypeLookup(entry)) {
-			entry = binder.entry_retriever.GetEntry(
-			    EntryLookupInfo(type_lookup, QualifiedName(Identifier::InvalidCatalog(), Identifier::InvalidSchema(),
-			                                               type_lookup.GetEntryIdentifier())),
-			    OnEntryNotFound::RETURN_NULL);
-		}
-		if (!IsValidTypeLookup(entry)) {
-			entry = binder.entry_retriever.GetEntry(
+	auto bound_name = Binder::BindTableName(entry_retriever, type_expr.GetQualifiedName());
+	EntryLookupInfo type_lookup(CatalogType::TYPE_ENTRY, bound_name, error_context);
+	auto entry = entry_retriever.GetEntry(type_lookup, OnEntryNotFound::RETURN_NULL);
+	if (!entry) {
+		if (bound_name.Path().size() > 1) {
+			entry = entry_retriever.GetEntry(type_lookup, OnEntryNotFound::THROW_EXCEPTION);
+		} else {
+			entry = entry_retriever.GetEntry(
 			    EntryLookupInfo(type_lookup, QualifiedName(Identifier::SystemCatalog(), Identifier::DefaultSchema(),
 			                                               type_lookup.GetEntryIdentifier())),
 			    OnEntryNotFound::THROW_EXCEPTION);
@@ -73,44 +45,52 @@ BindResult ExpressionBinder::BindExpression(TypeExpression &type_expr, idx_t dep
 
 	// Now handle type parameters
 	auto &unbound_parameters = type_expr.GetChildren();
-
-	// Bind value parameters
 	vector<TypeArgument> bound_parameters;
+	if (!unbound_parameters.empty()) {
+		bound_parameters.reserve(unbound_parameters.size());
+		for (auto &param : unbound_parameters) {
+			// The location comes from the parsed parameter, not the bound one.
+			// Binding may have rewritten it into something with no corresponding source text.
+			auto location = param->GetQueryLocation();
 
-	for (auto &param : unbound_parameters) {
-		// Otherwise, try to fold it to a constant value
-		ConstantBinder binder(this->binder, context, StringUtil::Format("Type parameter for type %s", type_name));
-		binder.ContinueStackDepth(*this);
+			if (param->GetExpressionClass() == ExpressionClass::TYPE) {
+				auto child_type =
+				    BindTypeExpressionInternal(param->Cast<TypeExpression>(), stack_depth + 1, max_expression_depth);
+				bound_parameters.emplace_back(param->GetAlias().GetIdentifierName(), Value::TYPE(child_type), location);
+				continue;
+			}
 
-		auto expr = param->Copy();
-		auto bound_expr = binder.Bind(expr);
+			// Otherwise, try to fold it to a constant value
+			ConstantBinder param_binder(*this, context, StringUtil::Format("Type parameter for type %s", type_name));
+			param_binder.ContinueStackDepth(stack_depth);
 
-		if (!bound_expr->IsFoldable()) {
-			throw BinderException(type_expr, "Type parameter expression for type %s is not a constant", type_name);
+			auto expr = param->Copy();
+			auto bound_expr = param_binder.Bind(expr);
+
+			if (!bound_expr->IsFoldable()) {
+				throw BinderException(type_expr, "Type parameter expression for type %s is not a constant", type_name);
+			}
+
+			// Shortcut for constant expressions
+			if (bound_expr->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
+				auto &const_expr = bound_expr->Cast<BoundConstantExpression>();
+				bound_parameters.emplace_back(param->GetAlias().GetIdentifierName(), const_expr.GetValue(), location);
+				continue;
+			}
+
+			// Otherwise we need to evaluate the expression
+			auto bound_param = ExpressionExecutor::EvaluateScalar(context, *bound_expr);
+			bound_parameters.emplace_back(param->GetAlias().GetIdentifierName(), std::move(bound_param), location);
 		}
-
-		// The location comes from the parsed parameter, not the bound one.
-		// Binding may have rewritten it into something with no corresponding source text.
-		auto location = param->GetQueryLocation();
-
-		// Shortcut for constant expressions
-		if (bound_expr->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
-			auto &const_expr = bound_expr->Cast<BoundConstantExpression>();
-			bound_parameters.emplace_back(param->GetAlias().GetIdentifierName(), const_expr.GetValue(), location);
-			continue;
-		}
-
-		// Otherwise we need to evaluate the expression
-		auto bound_param = ExpressionExecutor::EvaluateScalar(context, *bound_expr);
-		bound_parameters.emplace_back(param->GetAlias().GetIdentifierName(), bound_param, location);
-	};
+	}
 
 	// Select the matching constructor and call it, binding decimals within the limit of the binder
-	const auto decimal_width_limit = binder.GetDecimalWidthLimit();
-	auto result_type = type_entry.constructors.Bind(context, type_entry.user_type, bound_parameters,
-	                                                type_expr.GetQueryLocation(), &decimal_width_limit);
+	return type_entry.constructors.Bind(context, type_entry.user_type, bound_parameters, type_expr.GetQueryLocation(),
+	                                    GetFixedDecimalWidthLimit());
+}
 
-	// Return the resulting type!
+BindResult ExpressionBinder::BindExpression(TypeExpression &type_expr, idx_t depth) {
+	auto result_type = binder.BindTypeExpression(type_expr, stack_depth);
 	auto result_expr =
 	    make_uniq<BoundConstantExpression>(Value::TYPE(result_type), Identifier(), type_expr.GetQueryLocation());
 	return BindResult(std::move(result_expr));

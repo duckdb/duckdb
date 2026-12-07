@@ -25,27 +25,38 @@ ExpressionBinder::ExpressionBinder(Binder &binder, ClientContext &context) : bin
 ExpressionBinder::~ExpressionBinder() {
 }
 
-void ExpressionBinder::InitializeStackCheck() {
+idx_t ExpressionBinder::InitialStackDepth(Binder &binder) {
 	static constexpr idx_t INITIAL_DEPTH = 5;
 	if (binder.HasEnclosingScope()) {
-		stack_depth = binder.GetInnermostScope().stack_depth + INITIAL_DEPTH;
-	} else {
-		stack_depth = INITIAL_DEPTH;
+		return binder.GetInnermostScope().stack_depth + INITIAL_DEPTH;
 	}
+	return INITIAL_DEPTH;
+}
+
+void ExpressionBinder::InitializeStackCheck() {
+	stack_depth = InitialStackDepth(binder);
 }
 
 void ExpressionBinder::ContinueStackDepth(const ExpressionBinder &parent) {
 	stack_depth = parent.stack_depth;
 }
 
-StackChecker<ExpressionBinder> ExpressionBinder::StackCheck(const ParsedExpression &expr, idx_t extra_stack) {
-	D_ASSERT(stack_depth != DConstants::INVALID_INDEX);
-	auto max_expression_depth = Settings::Get<MaxExpressionDepthSetting>(context);
-	if (stack_depth + extra_stack >= max_expression_depth) {
+void ExpressionBinder::ContinueStackDepth(idx_t depth) {
+	stack_depth = depth;
+}
+
+void ExpressionBinder::CheckStackDepth(idx_t depth, idx_t max_expression_depth) {
+	if (depth >= max_expression_depth) {
 		throw BinderException("Max expression depth limit of %lld exceeded. Use \"SET max_expression_depth TO x\" to "
 		                      "increase the maximum expression depth.",
 		                      max_expression_depth);
 	}
+}
+
+StackChecker<ExpressionBinder> ExpressionBinder::StackCheck(const ParsedExpression &expr, idx_t extra_stack) {
+	D_ASSERT(stack_depth != DConstants::INVALID_INDEX);
+	auto max_expression_depth = Settings::Get<MaxExpressionDepthSetting>(context);
+	CheckStackDepth(stack_depth + extra_stack, max_expression_depth);
 	return StackChecker<ExpressionBinder>(*this, extra_stack);
 }
 
