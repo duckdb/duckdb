@@ -5550,27 +5550,27 @@ auto TableFunction::ToStringInput::Set(std::string_view key, std::string_view va
 
 namespace {
 
-// The callback table and user data of one operator, shared with every function the operator is handed to. It rides the
-// C user_data slot of the operator, as a heap-allocated shared_ptr, so the trampolines can find it.
+// The callback table and user data of an operator. Every handover gets a copy of its own, which rides the C user_data
+// slot of the operator so the trampolines can find it; the copies share the user data object.
 struct OperatorInfo {
 	Operator::InitGlobalCallback init_global_callback = nullptr;
 	Operator::InitLocalCallback init_local_callback = nullptr;
 	Operator::ExecCallback exec_callback = nullptr;
 	Operator::FinalizeCallback finalize_callback = nullptr;
-	detail::UserData user_data;
+	std::shared_ptr<detail::UserData> user_data;
 };
 
 auto GetOperatorInfo(void *ptr) -> OperatorInfo & {
-	return **static_cast<std::shared_ptr<OperatorInfo> *>(ptr);
+	return *static_cast<OperatorInfo *>(ptr);
 }
 
 void *RequireOperatorUserData(void *ptr) {
 	auto &info = GetOperatorInfo(ptr);
-	if (!info.user_data.get()) {
+	if (!info.user_data || !info.user_data->get()) {
 		throw InvalidInputException(
 		    "no user data was set; call Operator::SetUserData before handing the operator over");
 	}
-	return info.user_data.get();
+	return info.user_data->get();
 }
 
 void *RequireOperatorBindData(void *ptr) {
@@ -5619,14 +5619,17 @@ auto Operator::Create(Factory &factory) -> Operator {
 }
 
 auto Operator::SetUserDataInternal(void *data, void (*destructor)(void *)) -> void {
-	AsOperatorInfo(info).user_data = detail::UserData(data, destructor);
+	detail::UserData owned(data, destructor);
+	AsOperatorInfo(info).user_data = std::make_shared<detail::UserData>(std::move(owned));
 }
 
 auto Operator::PrepareHandover() const -> void {
-	// Every handover gets its own owner of the shared table, so the C operator's copy can be freed on its own.
-	auto *owner = new std::shared_ptr<OperatorInfo>(std::static_pointer_cast<OperatorInfo>(info));
-	duckdb_v2_opaque opaque {owner, detail::TypedDelete<std::shared_ptr<OperatorInfo>>, nullptr};
+	// A snapshot of the callbacks, so that changing the operator later leaves what was handed over alone.
+	auto snapshot = std::unique_ptr<OperatorInfo>(new OperatorInfo(AsOperatorInfo(info)));
+	duckdb_v2_opaque opaque {snapshot.get(), detail::TypedDelete<OperatorInfo>, nullptr};
 	CheckedAPICall(duckdb_v2_operator_set_user_data, handle(), &opaque);
+	// The C operator owns the snapshot now.
+	snapshot.release(); // NOLINT(bugprone-unused-return-value)
 }
 
 auto Operator::SetInitGlobalCallback(InitGlobalCallback callback) & -> Operator & {

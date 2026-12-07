@@ -101,6 +101,7 @@ void TableFunctionFileReader::BindFunction(ClientContext &context, const TableFu
 	vector<Identifier> input_table_names;
 	TableFunctionRef empty_ref;
 	BoundTableFunction bound_function(function);
+	bound_function.SetCallArguments(inputs, parameters);
 	TableFunctionBindInput bind_input(inputs, parameters, input_table_types, input_table_names,
 	                                  function.function_info.get(), nullptr, bound_function, empty_ref);
 	TableFunctionFileBindInput file_input;
@@ -385,6 +386,15 @@ AsyncResult TableFunctionFileReader::ScheduleIO(ClientContext &context, GlobalTa
 	// the file may already have been finished while this batch was queued - collect what scheduling it counted
 	CollectMetrics(context, gstate);
 	return result;
+}
+
+optional_idx TableFunctionFileReader::GetScanAffinity(LocalTableFunctionState &lstate_p) {
+	if (!settings.get_scan_affinity) {
+		return optional_idx();
+	}
+	auto &lstate = lstate_p.Cast<TableFunctionMultiFileLocalState>();
+	TableFunctionInput input(bind_data.get(), lstate.local_state.get(), global_state.get());
+	return settings.get_scan_affinity(input);
 }
 
 AsyncResult TableFunctionFileReader::Scan(ClientContext &context, GlobalTableFunctionState &gstate,
@@ -691,9 +701,9 @@ unique_ptr<LocalTableFunctionState> TableFunctionMultiFileWrapper::InitializeLoc
 	return make_uniq<TableFunctionMultiFileLocalState>(context);
 }
 
-bool TableFunctionMultiFileWrapper::SupportsReadAhead(const MultiFileBindData &bind_data) const {
+MultiFileReadAhead TableFunctionMultiFileWrapper::GetReadAheadType(const MultiFileBindData &bind_data) const {
 	if (!settings.supports_read_ahead || !settings.schedule_io) {
-		return false;
+		return MultiFileReadAhead::NONE;
 	}
 	auto &data = bind_data.bind_data->Cast<TableFunctionMultiFileData>();
 	auto file_bind_data = data.options.schema_bind_data;
@@ -701,7 +711,10 @@ bool TableFunctionMultiFileWrapper::SupportsReadAhead(const MultiFileBindData &b
 		// the schema was combined from the files rather than taken from one of them - ask the first of them
 		file_bind_data = bind_data.union_readers[0]->Cast<TableFunctionUnionData>().bind_data;
 	}
-	return settings.supports_read_ahead(file_bind_data.get());
+	if (!settings.supports_read_ahead(file_bind_data.get())) {
+		return MultiFileReadAhead::NONE;
+	}
+	return settings.get_scan_affinity ? MultiFileReadAhead::AFFINITY : MultiFileReadAhead::ORDERED;
 }
 
 void TableFunctionMultiFileWrapper::FinishReading(ClientContext &context, GlobalTableFunctionState &,
@@ -942,9 +955,36 @@ TableFunction TableFunctionMultiFileWrapper::CreateFunction(TableFunction single
 	result.bind = bind ? bind : TableFunctionMultiFileBind;
 	// forward the options and the pushdown capabilities of the wrapped function
 	auto &signature = result.GetSignature();
-	auto wrapped_options = single_file_function.GetSignature().GetTypedKwargs();
+	// the multi-file reader takes its own options, so a keyword-only parameter of that name would never be passed on
+	for (idx_t i = 0; i < wrapped_signature.GetParameterCount(); i++) {
+		auto &param = wrapped_signature.GetParameter(i);
+		if (param.GetKind() == FunctionParameterKind::KEYWORD_ONLY && MultiFileReader::IsOption(param.GetName())) {
+			throw InvalidInputException("Table function %s cannot be wrapped in multi-file function %s: its named-only "
+			                            "parameter %s clashes with the multi-file option of that name",
+			                            single_file_function.name, result.name, param.GetName());
+		}
+	}
+	auto wrapped_options = wrapped_signature.GetTypedKwargs();
 	if (wrapped_options) {
 		signature.ExtendTypedKwargs([&](TypedKwargs &options) { options = options.Merge(*wrapped_options); });
+	}
+	// keyword-only parameters are options as well: the C API declares the options of a function that way
+	TypedKwargs keyword_parameters;
+	bool has_keyword_parameters = false;
+	for (idx_t i = 0; i < wrapped_signature.GetParameterCount(); i++) {
+		auto &param = wrapped_signature.GetParameter(i);
+		if (param.GetKind() != FunctionParameterKind::KEYWORD_ONLY) {
+			continue;
+		}
+		auto existing = signature.GetTypedKwargs();
+		if (existing && existing->Find(param.GetName())) {
+			continue;
+		}
+		keyword_parameters.Add(param.GetName(), param.GetType());
+		has_keyword_parameters = true;
+	}
+	if (has_keyword_parameters) {
+		signature.ExtendTypedKwargs([&](TypedKwargs &options) { options = options.Merge(keyword_parameters); });
 	}
 	result.projection_pushdown = single_file_function.projection_pushdown;
 	result.filter_pushdown = single_file_function.filter_pushdown;

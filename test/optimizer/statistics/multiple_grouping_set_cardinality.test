@@ -1,0 +1,149 @@
+# name: test/optimizer/statistics/multiple_grouping_set_cardinality.test
+# description: Add the row estimates of independent grouping sets
+# group: [statistics]
+
+statement ok
+CREATE TABLE grouping_input(k INTEGER,m INTEGER);
+
+statement ok
+INSERT INTO grouping_input SELECT i%4,i//4 FROM range(16) t(i);
+
+statement ok
+ANALYZE grouping_input;
+
+statement ok
+SET explain_output='optimized_only';
+
+# Each set emits four groups.
+query II
+EXPLAIN (FORMAT compact)
+SELECT k,m FROM grouping_input GROUP BY GROUPING SETS ((k),(m));
+----
+logical_opt	<REGEX>:(?s).*AGGREGATE \(est=8\).*
+
+query I
+SELECT count(*) FROM (
+    SELECT k,m FROM grouping_input GROUP BY GROUPING SETS ((k),(m))
+);
+----
+8
+
+# The empty set emits an additional row.
+query II
+EXPLAIN (FORMAT compact)
+SELECT k FROM grouping_input GROUP BY ROLLUP(k);
+----
+logical_opt	<REGEX>:(?s).*AGGREGATE \(est=5\).*
+
+query I
+SELECT count(*) FROM (
+    SELECT k FROM grouping_input GROUP BY ROLLUP(k)
+);
+----
+5
+
+# Duplicate sets contribute rows independently, including to a later join.
+query II
+EXPLAIN (FORMAT compact)
+SELECT g.k
+FROM (SELECT k FROM grouping_input GROUP BY GROUPING SETS ((k),(k))) g
+JOIN (SELECT k FROM grouping_input GROUP BY k) d USING(k);
+----
+logical_opt	<REGEX>:(?s).*COMPARISON_JOIN \(est=8\).*
+
+query I
+SELECT count(*)
+FROM (SELECT k FROM grouping_input GROUP BY GROUPING SETS ((k),(k))) g
+JOIN (SELECT k FROM grouping_input GROUP BY k) d USING(k);
+----
+8
+
+# Empty grouping sets also emit rows on empty input.
+statement ok
+CREATE TABLE empty_grouping_input(k INTEGER);
+
+query II
+EXPLAIN (FORMAT compact)
+SELECT k FROM empty_grouping_input GROUP BY GROUPING SETS ((k),(),());
+----
+logical_opt	<REGEX>:(?s).*AGGREGATE \(est=2\).*
+
+query I
+SELECT count(*) FROM (
+    SELECT k FROM empty_grouping_input GROUP BY GROUPING SETS ((k),(),())
+);
+----
+2
+
+# A single grouping set retains its usual estimate.
+query II
+EXPLAIN (FORMAT compact)
+SELECT k FROM grouping_input GROUP BY GROUPING SETS ((k));
+----
+logical_opt	<REGEX>:(?s).*AGGREGATE \(est=4\).*
+
+statement ok
+CREATE TABLE unique_grouping_input(k INTEGER,m INTEGER,PRIMARY KEY(k,m));
+
+statement ok
+INSERT INTO unique_grouping_input SELECT * FROM grouping_input;
+
+statement ok
+ANALYZE unique_grouping_input;
+
+# A set containing the complete input key emits one group per input row.
+query II
+EXPLAIN (FORMAT compact)
+SELECT k,m FROM unique_grouping_input GROUP BY GROUPING SETS ((k,m),());
+----
+logical_opt	<REGEX>:(?s).*AGGREGATE \(est=17\).*
+
+query I
+SELECT count(*) FROM (
+    SELECT k,m FROM unique_grouping_input GROUP BY ROLLUP(k,m)
+);
+----
+21
+
+query II
+EXPLAIN (FORMAT compact)
+SELECT k,m FROM unique_grouping_input GROUP BY ROLLUP(k,m);
+----
+logical_opt	<REGEX>:(?s).*AGGREGATE \(est=21\).*
+
+# Repeated sets each contribute the complete-key row count.
+query II
+EXPLAIN (FORMAT compact)
+SELECT k,m FROM unique_grouping_input GROUP BY GROUPING SETS ((k,m),(k,m));
+----
+logical_opt	<REGEX>:(?s).*AGGREGATE \(est=32\).*
+
+# Neither part of a composite key is independently unique.
+query II
+EXPLAIN (FORMAT compact)
+SELECT k,m FROM unique_grouping_input GROUP BY GROUPING SETS ((k),(m));
+----
+logical_opt	<REGEX>:(?s).*AGGREGATE \(est=8\).*
+
+query II
+EXPLAIN (FORMAT compact)
+WITH a AS MATERIALIZED (SELECT k,m FROM unique_grouping_input)
+SELECT k,m FROM a GROUP BY GROUPING SETS ((k,m),());
+----
+logical_opt	<REGEX>:(?s).*AGGREGATE \(est=17\).*
+
+# A nullable UNIQUE constraint does not establish GROUP BY uniqueness.
+statement ok
+CREATE TABLE nullable_unique_grouping_input(k INTEGER,m INTEGER,UNIQUE(k,m));
+
+statement ok
+INSERT INTO nullable_unique_grouping_input SELECT * FROM grouping_input;
+
+statement ok
+ANALYZE nullable_unique_grouping_input;
+
+query II
+EXPLAIN (FORMAT compact)
+SELECT k,m FROM nullable_unique_grouping_input GROUP BY GROUPING SETS ((k,m),());
+----
+logical_opt	<REGEX>:(?s).*AGGREGATE \(est=10\).*
