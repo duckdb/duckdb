@@ -46,6 +46,8 @@ public:
 
 	//! The map of parameter index to the actual value entry
 	bound_parameter_map_t value_map;
+	//! The search path the statement was bound with, set when it accesses a catalog
+	string search_path;
 
 public:
 	void CheckParameterCount(idx_t parameter_count);

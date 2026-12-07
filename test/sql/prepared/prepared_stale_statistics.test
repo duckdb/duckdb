@@ -275,3 +275,56 @@ query I
 EXECUTE stale_sample;
 ----
 10
+
+# The sections below run with default settings again.
+statement ok
+RESET enable_optimizer;
+
+# Unqualified names must resolve with the current search path.
+statement ok
+CREATE SCHEMA s1;
+
+statement ok
+CREATE SCHEMA s2;
+
+statement ok
+CREATE VIEW s1.path_v AS SELECT 1 AS i;
+
+statement ok
+CREATE VIEW s2.path_v AS SELECT 2 AS i;
+
+statement ok
+CREATE TABLE s1.path_t(i INTEGER);
+
+statement ok
+CREATE TABLE s2.path_t(i INTEGER);
+
+statement ok
+SET schema = 's1';
+
+statement ok
+PREPARE stale_path AS SELECT i FROM path_v;
+
+statement ok
+PREPARE stale_path_insert AS INSERT INTO path_t VALUES (1);
+
+query I
+EXECUTE stale_path;
+----
+1
+
+statement ok
+SET schema = 's2';
+
+query I
+EXECUTE stale_path;
+----
+2
+
+statement ok
+EXECUTE stale_path_insert;
+
+query II
+SELECT (SELECT count(*) FROM s1.path_t), (SELECT count(*) FROM s2.path_t);
+----
+0	1
