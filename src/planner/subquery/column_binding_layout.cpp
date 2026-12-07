@@ -43,14 +43,30 @@ static optional_ptr<LogicalOperator> GetLayoutInput(LogicalOperator &op) {
 	return nullptr;
 }
 
+ColumnBindingLayoutCache::CacheEntry::CacheEntry(idx_t column_count) : column_count(column_count) {
+}
+
+ColumnBindingLayoutCache::CacheEntry::CacheEntry(shared_ptr<const ColumnBindingLayout> layout)
+    : layout(std::move(layout)) {
+	D_ASSERT(this->layout);
+}
+
+idx_t ColumnBindingLayoutCache::CacheEntry::GetColumnCount() const {
+	return layout ? layout->bindings.size() : column_count.GetIndex();
+}
+
+const shared_ptr<const ColumnBindingLayout> &ColumnBindingLayoutCache::CacheEntry::GetLayout() const {
+	return layout;
+}
+
 shared_ptr<const ColumnBindingLayout> ColumnBindingLayoutCache::Get(LogicalOperator &op) {
 	vector<reference<LogicalOperator>> path;
 	reference<LogicalOperator> current = op;
 	shared_ptr<const ColumnBindingLayout> layout;
 	while (true) {
-		auto entry = layouts.find(current);
-		if (entry != layouts.end()) {
-			layout = entry->second;
+		auto entry = entries.find(current);
+		if (entry != entries.end() && entry->second.GetLayout()) {
+			layout = entry->second.GetLayout();
 			break;
 		}
 		auto &node = current.get();
@@ -67,7 +83,11 @@ shared_ptr<const ColumnBindingLayout> ColumnBindingLayoutCache::Get(LogicalOpera
 		current = *child;
 	}
 	for (auto &node : path) {
-		layouts.emplace(node, layout);
+		auto entry = entries.emplace(node, CacheEntry(layout));
+		if (!entry.second) {
+			D_ASSERT(entry.first->second.GetColumnCount() == layout->bindings.size());
+			entry.first->second = CacheEntry(layout);
+		}
 	}
 	return layout;
 }
@@ -76,7 +96,7 @@ idx_t ColumnBindingLayoutCache::GetColumnCount(LogicalOperator &op) {
 	vector<reference<LogicalOperator>> pending {op};
 	while (!pending.empty()) {
 		auto &node = pending.back().get();
-		if (column_counts.find(node) != column_counts.end()) {
+		if (entries.find(node) != entries.end()) {
 			pending.pop_back();
 			continue;
 		}
@@ -84,12 +104,13 @@ idx_t ColumnBindingLayoutCache::GetColumnCount(LogicalOperator &op) {
 		auto is_join = node.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
 		               node.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT;
 		if (!input && !is_join) {
-			column_counts.emplace(node, Get(node)->bindings.size());
+			auto layout = Get(node);
+			entries.emplace(node, CacheEntry(layout->bindings.size()));
 			continue;
 		}
 		bool missing_input = false;
 		for (auto &child : node.children) {
-			if ((!input || input == child.get()) && column_counts.find(*child) == column_counts.end()) {
+			if ((!input || input == child.get()) && entries.find(*child) == entries.end()) {
 				pending.push_back(*child);
 				missing_input = true;
 			}
@@ -98,11 +119,11 @@ idx_t ColumnBindingLayoutCache::GetColumnCount(LogicalOperator &op) {
 			continue;
 		}
 		if (input) {
-			column_counts.emplace(node, column_counts.at(*input));
+			entries.emplace(node, entries.at(*input));
 			continue;
 		}
-		auto left = column_counts.at(*node.children[0]);
-		auto right = column_counts.at(*node.children[1]);
+		auto left = entries.at(*node.children[0]).GetColumnCount();
+		auto right = entries.at(*node.children[1]).GetColumnCount();
 		if (node.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
 			auto &join = node.Cast<LogicalComparisonJoin>();
 			left = join.left_projection_map.empty() ? left : join.left_projection_map.size();
@@ -123,14 +144,13 @@ idx_t ColumnBindingLayoutCache::GetColumnCount(LogicalOperator &op) {
 				break;
 			}
 		}
-		column_counts.emplace(node, left + right);
+		entries.emplace(node, CacheEntry(left + right));
 	}
-	return column_counts.at(op);
+	return entries.at(op).GetColumnCount();
 }
 
 void ColumnBindingLayoutCache::Invalidate(LogicalOperator &op) {
-	layouts.erase(op);
-	column_counts.erase(op);
+	entries.erase(op);
 }
 
 } // namespace duckdb

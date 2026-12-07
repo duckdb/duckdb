@@ -4848,23 +4848,33 @@ TEST_CASE("Domain binding lookup preserves the first occurrence", "[optimizer][r
 	ColumnBindingLayout default_layout(analysis.Bindings(filter));
 	REQUIRE(default_layout.GetPosition(binding) == 1);
 	ColumnBindingLayoutCache layouts(ColumnBindingLayout::DuplicatePosition::FIRST);
+	REQUIRE(layouts.GetColumnCount(filter) == 2);
 	REQUIRE(layouts.Get(filter)->GetPosition(binding) == 0);
+	REQUIRE(layouts.GetColumnCount(filter) == layouts.Get(filter)->bindings.size());
 	BoundColumnRefExpression direct(LogicalType::INTEGER, binding);
 	BoundColumnRefExpression correlated(LogicalType::INTEGER, binding, 1);
 	BoundReferenceExpression positional(LogicalType::INTEGER, 0);
 	REQUIRE(layouts.Get(filter)->GetDirectColumnPosition(direct).GetIndex() == 0);
 	REQUIRE_FALSE(layouts.Get(filter)->GetDirectColumnPosition(correlated).IsValid());
 	REQUIRE_FALSE(layouts.Get(filter)->GetDirectColumnPosition(positional).IsValid());
+	filter.projection_map.resize(1);
+	layouts.Invalidate(filter);
+	REQUIRE(layouts.Get(filter)->bindings.size() == 1);
+	REQUIRE(layouts.GetColumnCount(filter) == 1);
 	vector<unique_ptr<Expression>> expressions;
 	expressions.push_back(direct.Copy());
 	expressions.push_back(direct.Copy());
 	LogicalProjection projection(TableIndex(30), std::move(expressions));
 	REQUIRE(layouts.Get(projection)->bindings.size() == 2);
+	REQUIRE(layouts.GetColumnCount(projection) == 2);
 	projection.expressions.resize(1);
 	layouts.Invalidate(projection);
+	REQUIRE(layouts.GetColumnCount(projection) == 1);
 	REQUIRE(layouts.Get(projection)->bindings.size() == 1);
 	LogicalCrossProduct join(make_uniq<LogicalDummyScan>(TableIndex(20)), make_uniq<LogicalDummyScan>(TableIndex(21)));
+	REQUIRE(layouts.GetColumnCount(join) == 2);
 	auto joined_layout = layouts.Get(join);
+	REQUIRE(layouts.GetColumnCount(join) == joined_layout->bindings.size());
 	// Composed join outputs must not retain every growing prefix of a wide region.
 	REQUIRE(joined_layout.use_count() == 1);
 }

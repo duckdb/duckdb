@@ -118,9 +118,24 @@ public:
 	void Invalidate(LogicalOperator &op);
 
 private:
+	class CacheEntry {
+	public:
+		explicit CacheEntry(idx_t column_count);
+		explicit CacheEntry(shared_ptr<const ColumnBindingLayout> layout);
+
+	public:
+		idx_t GetColumnCount() const;
+		const shared_ptr<const ColumnBindingLayout> &GetLayout() const;
+
+	private:
+		//! A retained layout supplies its own count; otherwise only the count is stored.
+		shared_ptr<const ColumnBindingLayout> layout;
+		optional_idx column_count;
+	};
+
+private:
 	const ColumnBindingLayout::DuplicatePosition duplicate_position;
-	reference_map_t<LogicalOperator, shared_ptr<const ColumnBindingLayout>> layouts;
-	reference_map_t<LogicalOperator, idx_t> column_counts;
+	reference_map_t<LogicalOperator, CacheEntry> entries;
 };
 
 } // namespace duckdb
