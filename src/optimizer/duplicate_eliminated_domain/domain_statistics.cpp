@@ -55,7 +55,7 @@ optional_ptr<DomainStatistics::Entry> DomainStatistics::Dependency(Entry &entry,
 	return found == entries.end() ? nullptr : &found->second;
 }
 
-const DomainEstimate &DomainStatistics::Get(const LogicalOperator &op) {
+const DomainStatistics::Estimate &DomainStatistics::Get(const LogicalOperator &op) {
 	auto found = entries.find(op);
 	if (found == entries.end() || found->second.state == Evaluation::ACTIVE) {
 		return unavailable;
@@ -220,7 +220,7 @@ optional<RelationStats> DomainStatistics::EstimateStats(Entry &entry) {
 	return RelationStatisticsHelper::ExtractOperatorStats(op, context, children, input_layout.layout->bindings);
 }
 
-void DomainStatistics::CaptureCardinalityBounds(LogicalOperator &op, DomainEstimate &result) {
+void DomainStatistics::CaptureCardinalityBounds(LogicalOperator &op, Estimate &result) {
 	switch (op.type) {
 	case LogicalOperatorType::LOGICAL_PROJECTION:
 	case LogicalOperatorType::LOGICAL_FILTER:
@@ -276,7 +276,7 @@ unique_ptr<BaseStatistics> DomainStatistics::ExpressionBounds(const Expression &
 	return stats;
 }
 
-void DomainStatistics::CaptureBounds(LogicalOperator &op, DomainEstimate &result) {
+void DomainStatistics::CaptureBounds(LogicalOperator &op, Estimate &result) {
 	auto &layout = analysis.Get(op).layout;
 	if (!layout) {
 		return;

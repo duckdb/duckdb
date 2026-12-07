@@ -354,7 +354,7 @@ RelationStatsExtractor &DomainAnalysis::Statistics() {
 	return statistics;
 }
 
-const DomainEstimate &DomainAnalysis::Estimate(const LogicalOperator &op) const {
+const DomainStatistics::Estimate &DomainAnalysis::Estimate(const LogicalOperator &op) const {
 	return estimates->Get(op);
 }
 

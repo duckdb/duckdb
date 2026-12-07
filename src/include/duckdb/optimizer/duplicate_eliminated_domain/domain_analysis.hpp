@@ -107,7 +107,7 @@ public:
 	void Refresh(LogicalOperator &op);
 	const DomainInput &Get(const LogicalOperator &op) const;
 	optional_ptr<const RelationStats> Stats(const LogicalOperator &op) const;
-	const DomainEstimate &Estimate(const LogicalOperator &op) const;
+	const DomainStatistics::Estimate &Estimate(const LogicalOperator &op) const;
 	RelationStatsExtractor &Statistics();
 
 	//! Key identity and containment use published layouts and producer ancestry.
