@@ -29,7 +29,7 @@ CREATE TABLE db1.s1.t_schema(i INTEGER);
 foreach name unqualified two_part three_part subquery before row row_qualified update delete
 
 statement ok
-CREATE TABLE db1.t_${name}(i INTEGER);
+CREATE TABLE db1.t_{name}(i INTEGER);
 
 endloop
 
@@ -113,11 +113,11 @@ CREATE TABLE db1.src(i INTEGER);
 foreach name unqualified two_part three_part subquery before row row_qualified
 
 statement ok
-INSERT INTO db2.t_${name} VALUES (1);
+INSERT INTO db2.t_{name} VALUES (1);
 
 # exactly one row, written by this trigger
 query I
-SELECT name = '${name}' FROM db2.log;
+SELECT name = '{name}' FROM db2.log;
 ----
 true
 
