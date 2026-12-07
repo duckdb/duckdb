@@ -4836,6 +4836,47 @@ TEST_CASE("Deferred domain estimates retain CTE grouping evidence",
 	connection.Rollback();
 }
 
+TEST_CASE("Deferred domain estimates observe producer rewrites before their first request",
+          "[optimizer][relation_statistics]") {
+	DuckDB db;
+	Connection connection(db);
+	auto scan = CreateCardinalityProvider(100, 100);
+	auto calls = scan->bind_data->Cast<CardinalityProviderData>().calls;
+	auto aggregate = make_uniq<LogicalAggregate>(TableIndex(20), TableIndex(30), vector<unique_ptr<Expression>> {});
+	aggregate->groups.push_back(
+	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, scan->GetColumnBindings()[0]));
+	aggregate->children.push_back(std::move(scan));
+	auto &producer = *aggregate;
+	auto plan = LogicalProjection::CreateIdentity(TableIndex(40), std::move(aggregate));
+	DomainAnalysis analysis(*connection.context);
+	SummarizeDomainTestPlan(*plan, analysis);
+	REQUIRE(*calls == 0);
+
+	auto limit = make_uniq<LogicalLimit>(BoundLimitNode::ConstantValue(5), BoundLimitNode());
+	limit->children.push_back(std::move(producer.children[0]));
+	limit->ResolveOperatorTypesFromChildren();
+	producer.children[0] = std::move(limit);
+	analysis.Invalidate(producer);
+	analysis.Refresh(producer);
+	REQUIRE(*calls == 0);
+
+	const auto &actual = analysis.Estimate(*plan);
+	REQUIRE(actual.stats);
+	REQUIRE(actual.maximum_rows.IsValid());
+	REQUIRE(actual.maximum_rows.GetIndex() == 5);
+	REQUIRE(actual.key_production_work > 0);
+	REQUIRE(*calls == 1);
+
+	DomainAnalysis fresh(*connection.context);
+	SummarizeDomainTestPlan(*plan, fresh);
+	const auto &expected = fresh.Estimate(*plan);
+	REQUIRE(expected.stats);
+	REQUIRE(expected.maximum_rows.IsValid());
+	REQUIRE(actual.maximum_rows.GetIndex() == expected.maximum_rows.GetIndex());
+	REQUIRE(actual.key_production_work == Approx(expected.key_production_work));
+	REQUIRE(actual.stats->cardinality.GetDouble() == Approx(expected.stats->cardinality.GetDouble()));
+}
+
 TEST_CASE("Domain binding lookup preserves the first occurrence", "[optimizer][relation_statistics]") {
 	DuckDB db;
 	Connection connection(db);
