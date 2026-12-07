@@ -124,6 +124,20 @@ public:
 		return function.bind && (!bind_data || bind_data->SupportStatementCache());
 	}
 
+	//! Whether VerifyPlan can round-trip this scan before optimization. The bind data then holds only what the
+	//! call produced, so a scan that cannot serialize its bind data can still be restored by re-binding its call.
+	//! Optimizer passes prune file lists and push expressions into the bind data without a serialized trace,
+	//! which re-binding would lose - an optimized plan checks SupportSerialization instead
+	bool SupportSerializationByRebind() const {
+		if (SupportSerialization()) {
+			return true;
+		}
+		if (!function.verify_serialization || !function.bind) {
+			return false;
+		}
+		return bind_data && bind_data->SupportSerializationByRebind() && !parameters.empty();
+	}
+
 	void Serialize(Serializer &serializer) const override;
 	static unique_ptr<LogicalOperator> Deserialize(Deserializer &deserializer);
 

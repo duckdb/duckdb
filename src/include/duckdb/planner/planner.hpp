@@ -53,7 +53,7 @@ public:
 	//! Apply the execution planner's optimizer policy, including mandatory rewrites.
 	void Optimize();
 	static void VerifyPlan(ClientContext &context, unique_ptr<LogicalOperator> &op,
-	                       optional_ptr<bound_parameter_map_t> map = nullptr);
+	                       optional_ptr<bound_parameter_map_t> map = nullptr, bool plan_is_optimized = true);
 
 private:
 	void CreatePlan(SQLStatement &statement);

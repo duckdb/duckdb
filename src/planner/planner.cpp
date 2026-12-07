@@ -16,6 +16,7 @@
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/joinside.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
+#include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/parser/statement/execute_statement.hpp"
@@ -336,7 +337,7 @@ void Planner::CreatePlan(SQLStatement &statement) {
 	properties.bound_all_parameters = !bound_parameters.rebind && parameters_resolved;
 
 	if (mode == PlanningMode::FULL) {
-		Planner::VerifyPlan(context, plan, bound_parameters.GetParametersPtr());
+		Planner::VerifyPlan(context, plan, bound_parameters.GetParametersPtr(), /* plan_is_optimized = */ false);
 	}
 
 	// set up a map of parameter number -> value entries
@@ -440,17 +441,21 @@ void Planner::CreatePlan(unique_ptr<SQLStatement> statement) {
 	}
 }
 
-static bool OperatorSupportsSerialization(LogicalOperator &op) {
+static bool OperatorSupportsSerialization(LogicalOperator &op, bool plan_is_optimized) {
 	for (auto &child : op.children) {
-		if (!OperatorSupportsSerialization(*child)) {
+		if (!OperatorSupportsSerialization(*child, plan_is_optimized)) {
 			return false;
 		}
+	}
+	if (!plan_is_optimized && op.type == LogicalOperatorType::LOGICAL_GET) {
+		// before optimization a scan can also be restored by re-binding its call
+		return op.Cast<LogicalGet>().SupportSerializationByRebind();
 	}
 	return op.SupportSerialization();
 }
 
 void Planner::VerifyPlan(ClientContext &context, unique_ptr<LogicalOperator> &op,
-                         optional_ptr<bound_parameter_map_t> map) {
+                         optional_ptr<bound_parameter_map_t> map, bool plan_is_optimized) {
 	if (!op) {
 		return;
 	}
@@ -460,7 +465,7 @@ void Planner::VerifyPlan(ClientContext &context, unique_ptr<LogicalOperator> &op
 		return;
 	}
 	//! SELECT only for now
-	if (!OperatorSupportsSerialization(*op)) {
+	if (!OperatorSupportsSerialization(*op, plan_is_optimized)) {
 		return;
 	}
 

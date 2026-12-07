@@ -28,6 +28,18 @@
       "paths": [
         "test/sql/cte/materialized/cte_buffered_consumer_cycle_demotion.test"
       ]
+    },
+    {
+      "reason": "Round-tripping a file scan re-binds it, which re-reads file metadata and exceeds the test's pinned I/O budget.",
+      "paths": [
+        "test/sql/copy/parquet/parquet_prefetch_overlapping_ranges.test"
+      ]
+    },
+    {
+      "reason": "Round-tripping a file scan re-binds it, and the extra readers exceed the test's pinned memory limit.",
+      "paths": [
+        "test/sql/copy/csv/csv_memory_management.test_slow"
+      ]
     }
   ]
 }

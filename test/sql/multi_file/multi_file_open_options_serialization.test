@@ -1,0 +1,76 @@
+# name: test/sql/multi_file/multi_file_open_options_serialization.test
+# description: Per-file open options survive a logical plan serialization round trip
+# group: [multi_file]
+
+require parquet
+
+require json
+
+# force every plan through a serialize/deserialize round trip before it executes
+statement ok
+SET debug_verify_serializer=true
+
+statement ok
+COPY (SELECT 42 a, 'hello' b) TO '{TEST_DIR}/serialized_options_1.parquet'
+
+statement ok
+COPY (SELECT 43 a, 'world' b) TO '{TEST_DIR}/serialized_options_2.parquet'
+
+# a struct file entry with open options still reads correctly through the round trip
+query II
+SELECT * FROM read_parquet([{
+	'filename': '{TEST_DIR}/serialized_options_1.parquet',
+	'file_size': 631::UBIGINT,
+	'etag': 'my_etag',
+	'validate_external_file_cache': false}])
+----
+42	hello
+
+# entries that carry options mix with entries that do not
+query II
+SELECT * FROM read_parquet([
+	{'filename': '{TEST_DIR}/serialized_options_1.parquet', 'etag': 'my_etag'},
+	{'filename': '{TEST_DIR}/serialized_options_2.parquet'}]) ORDER BY a
+----
+42	hello
+43	world
+
+# the options reach the deserialized readers: a footer_size that does not match the file must still be
+# rejected when the scan executes after the round trip
+statement error
+SELECT * FROM read_parquet([{'filename': '{TEST_DIR}/serialized_options_1.parquet', 'footer_size': 999999::UBIGINT}])
+----
+<REGEX>:Invalid Input Error.*Invalid footer length.*
+
+# options passed through a VARIANT survive as well
+query II
+SELECT * FROM read_parquet([{'filename': '{TEST_DIR}/serialized_options_1.parquet', 'etag': 'my_etag'}::VARIANT])
+----
+42	hello
+
+# the same through a prepared statement
+statement ok
+PREPARE read_with_options AS
+SELECT * FROM read_parquet([{'filename': '{TEST_DIR}/serialized_options_1.parquet', 'etag': 'my_etag'}]) WHERE a > $1
+
+query II
+EXECUTE read_with_options(0)
+----
+42	hello
+
+# CSV and JSON scans round trip with per-file options too
+statement ok
+COPY (SELECT 42 a, 'hello' b) TO '{TEST_DIR}/serialized_options.csv'
+
+query II
+SELECT * FROM read_csv([{'filename': '{TEST_DIR}/serialized_options.csv', 'etag': 'my_etag', 'file_size': 631::UBIGINT}])
+----
+42	hello
+
+statement ok
+COPY (SELECT 42 a, 'hello' b) TO '{TEST_DIR}/serialized_options.json'
+
+query II
+SELECT * FROM read_json([{'filename': '{TEST_DIR}/serialized_options.json', 'etag': 'my_etag'}])
+----
+42	hello
