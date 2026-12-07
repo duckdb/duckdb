@@ -650,7 +650,14 @@ private:
 
 	static bool OperatorIsSupported(LogicalOperator &op) {
 		if (!op.SupportSerialization()) {
-			return false;
+			if (op.type != LogicalOperatorType::LOGICAL_GET) {
+				return false;
+			}
+			// signatures only compare scans within this query, they are never deserialized
+			auto &get = op.Cast<LogicalGet>();
+			if (!get.bind_data || !get.bind_data->IsIdentifiedByCall()) {
+				return false;
+			}
 		}
 		switch (op.type) {
 		case LogicalOperatorType::LOGICAL_PROJECTION:

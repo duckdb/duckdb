@@ -105,10 +105,9 @@ unique_ptr<LogicalOperator> JoinOrderOptimizer::Optimize(unique_ptr<LogicalOpera
 			auto &relation_stats = relation_manager.GetRelation(RelationIndex(0)).stats;
 			new_logical_plan->SetEstimatedCardinality(relation_stats.GetCardinalityForPlan());
 			if (relation_manager.HasCompleteStats()) {
-				auto combined = RelationStatisticsHelper::ProjectOutputStats(relation_stats, *new_logical_plan);
-				if (combined) {
-					output_stats = std::move(*combined);
-				}
+				auto relations = relation_manager.GetRelations();
+				D_ASSERT(&relations[0]->op == new_logical_plan.get());
+				output_stats = std::move(relations[0]->stats);
 			}
 		}
 		if (output_stats.stats_initialized) {

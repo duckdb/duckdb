@@ -124,7 +124,12 @@ void ApplyFunctionalDependencies::VisitPartitioning(vector<unique_ptr<Expression
 
 void ApplyFunctionalDependencies::VisitWindowExpression(BoundWindowExpression &wexpr) const {
 	//	Equivalence 1: Reduce partitioning to minimal functional dependency
+	const auto partition_count = wexpr.Partitions().size();
 	VisitPartitioning(wexpr.PartitionsMutable());
+	if (wexpr.Partitions().size() != partition_count) {
+		//	The statistics are stored by position and no longer line up with the remaining keys
+		wexpr.PartitionsStatsMutable().clear();
+	}
 
 	//	Equivalence 2: Truncate ordering at minimal functional dependency
 	VisitOrderBys(wexpr.OrderByMutable());

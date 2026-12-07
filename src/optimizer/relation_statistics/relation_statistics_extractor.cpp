@@ -30,8 +30,10 @@ RelationStatsExtractor::RelationStatsExtractor(ClientContext &context,
 
 RelationStatsExtractor::RelationStatsExtractor(ClientContext &context, relation_stats_lookup_t lookup_p,
                                                CTEDefinitionScope::lookup_t cte_lookup,
-                                               optional_ptr<RelationProperties> properties_p)
-    : context(context), cte_scope(std::move(cte_lookup)), lookup(std::move(lookup_p)), properties(properties_p) {
+                                               optional_ptr<RelationProperties> properties_p,
+                                               CTEDefinitionScope::reference_lookup_t reference_lookup)
+    : context(context), cte_scope(std::move(cte_lookup), std::move(reference_lookup)), lookup(std::move(lookup_p)),
+      properties(properties_p) {
 	D_ASSERT(lookup);
 }
 
@@ -379,7 +381,10 @@ const CTEDefinitionScope &RelationStatsExtractor::GetCTEScope() const {
 }
 
 optional_ptr<LogicalOperator> RelationStatsExtractor::GetCTEDefinition(const LogicalCTERef &cte_ref) const {
-	return cte_ref.is_recurring ? nullptr : GetCTEScope().Find(cte_ref.cte_index);
+	if (cte_ref.is_recurring) {
+		return nullptr;
+	}
+	return GetCTEScope().Find(cte_ref);
 }
 
 optional<RelationStats> RelationStatsExtractor::ExtractCTERef(LogicalCTERef &cte_ref) {
