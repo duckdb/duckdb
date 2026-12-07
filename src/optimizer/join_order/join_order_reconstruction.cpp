@@ -396,13 +396,33 @@ void QueryGraphManager::AddImpliedJoinKeys(LogicalOperator &op) {
 	for (idx_t i = 0; i < right_bindings.size(); i++) {
 		right.emplace(right_bindings[i], i);
 	}
+	column_binding_map_t<idx_t> class_indexes;
+	for (idx_t i = 0; i < equality_classes.size(); i++) {
+		for (auto &key : equality_classes[i]) {
+			class_indexes.emplace(key->Cast<BoundColumnRefExpression>().Binding(), i);
+		}
+	}
+	vector<bool> has_key(equality_classes.size(), false);
+	for (auto &condition : join.conditions) {
+		if (!condition.IsComparison() || condition.GetComparisonType() != ExpressionType::COMPARE_EQUAL ||
+		    condition.GetLHS().GetExpressionType() != ExpressionType::BOUND_COLUMN_REF ||
+		    condition.GetRHS().GetExpressionType() != ExpressionType::BOUND_COLUMN_REF) {
+			continue;
+		}
+		auto lhs = class_indexes.find(condition.GetLHS().Cast<BoundColumnRefExpression>().Binding());
+		auto rhs = class_indexes.find(condition.GetRHS().Cast<BoundColumnRefExpression>().Binding());
+		if (lhs != class_indexes.end() && rhs != class_indexes.end() && lhs->second == rhs->second) {
+			has_key[lhs->second] = true;
+		}
+	}
 	vector<JoinCondition> conditions;
-	for (auto &group : equality_classes) {
-		column_binding_set_t bindings;
+	for (idx_t i = 0; i < equality_classes.size(); i++) {
+		if (has_key[i]) {
+			continue;
+		}
 		optional_ptr<const Expression> left_key, right_key;
-		for (auto &key : group) {
+		for (auto &key : equality_classes[i]) {
 			auto binding = key->Cast<BoundColumnRefExpression>().Binding();
-			bindings.insert(binding);
 			if (left.count(binding) &&
 			    (!left_key || left.at(binding) < left.at(left_key->Cast<BoundColumnRefExpression>().Binding()))) {
 				left_key = *key;
@@ -412,23 +432,7 @@ void QueryGraphManager::AddImpliedJoinKeys(LogicalOperator &op) {
 				right_key = *key;
 			}
 		}
-		if (!left_key || !right_key) {
-			continue;
-		}
-		bool has_key = false;
-		for (auto &condition : join.conditions) {
-			if (!condition.IsComparison() || condition.GetComparisonType() != ExpressionType::COMPARE_EQUAL ||
-			    condition.GetLHS().GetExpressionType() != ExpressionType::BOUND_COLUMN_REF ||
-			    condition.GetRHS().GetExpressionType() != ExpressionType::BOUND_COLUMN_REF) {
-				continue;
-			}
-			if (bindings.count(condition.GetLHS().Cast<BoundColumnRefExpression>().Binding()) &&
-			    bindings.count(condition.GetRHS().Cast<BoundColumnRefExpression>().Binding())) {
-				has_key = true;
-				break;
-			}
-		}
-		if (!has_key) {
+		if (left_key && right_key) {
 			conditions.emplace_back(left_key->Copy(), right_key->Copy(), ExpressionType::COMPARE_EQUAL);
 		}
 	}
@@ -443,11 +447,12 @@ void QueryGraphManager::AddImpliedJoinKeys(LogicalOperator &op) {
 }
 
 GenerateJoinRelation QueryGraphManager::Reconstruct(unique_ptr<LogicalOperator> plan, CardinalityEstimator &estimator) {
+	exact_equality_classes.clear();
 	const auto only_inner_joins =
 	    std::all_of(join_operators.begin(), join_operators.end(), [](const unique_ptr<JoinOrderOperator> &op) {
 		    return op->type == JoinOrderOperatorType::INNER || op->type == JoinOrderOperatorType::CROSS_PRODUCT;
 	    });
-	if (only_inner_joins) {
+	if (only_inner_joins && relation_manager.NumRelations() > 2) {
 		PrepareExactEqualityClasses();
 	}
 	vector<reference<LogicalOperator>> ancestors;

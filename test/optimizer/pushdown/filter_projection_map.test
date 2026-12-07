@@ -145,3 +145,11 @@ FROM guarded_key a JOIN copies b
 ON a.x::BIGINT > 0 AND CAST(1 / a.x::BIGINT AS BIGINT) = b.k;
 ----
 2
+
+# A flat WHERE may push its guard before creating the computed join key.
+query I
+SELECT count(*)
+FROM guarded_key a CROSS JOIN copies b
+WHERE a.x::BIGINT > 0 AND CAST(1 / a.x::BIGINT AS BIGINT) = b.k;
+----
+2

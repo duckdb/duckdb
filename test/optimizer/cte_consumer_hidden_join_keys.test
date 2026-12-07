@@ -3,17 +3,24 @@
 # group: [optimizer]
 
 statement ok
+SET threads=1;
+
+statement ok
 CREATE TABLE calendar AS
 SELECT i AS date_key, i // 7 AS week, 2000 + i // 371 AS year
-FROM range(1855) t(i);
+FROM range(7420) t(i);
 
 statement ok
 CREATE TABLE sales AS
-SELECT i % 1855 AS date_key, 1 + (i % 1855) // 7 AS amount
-FROM range(18550) t(i);
+SELECT i % 7420 AS date_key, 1 + (i % 7420) // 7 AS amount
+FROM range(74200) t(i);
 
 statement ok
 INSERT INTO sales VALUES (NULL, 100);
+
+# Each year slice is smaller than the shared aggregate and can build an independent filter.
+statement ok
+ANALYZE;
 
 statement ok
 CREATE VIEW adjacent_years AS
@@ -38,6 +45,13 @@ query III
 SELECT count(*), sum(current_total), sum(next_total) FROM adjacent_years;
 ----
 2597	14543200	24178070
+
+# Both consumers filter the producer to the 742 dates in their combined week domain.
+query II
+EXPLAIN (ANALYZE, FORMAT JSON)
+SELECT count(*), sum(current_total), sum(next_total) FROM adjacent_years;
+----
+analyzed_plan	<REGEX>:(?s).*"Table": "[^"]*[.]calendar"[^}]*"Dynamic Filters": "[^"]* OR [^"]*"[^}]*},\s*"intermediate_rows": 742,.*
 
 statement ok
 PREPARE repeated_consumers AS

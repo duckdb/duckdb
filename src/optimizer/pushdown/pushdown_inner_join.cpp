@@ -19,6 +19,14 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownInnerJoin(unique_ptr<Logical
 		op = PushFiltersIntoDelimJoin(std::move(op));
 		return FinishPushdown(std::move(op));
 	}
+	// Retain fallible predicates that were above this join before collecting its conditions.
+	vector<unique_ptr<Expression>> deferred_filters;
+	for (idx_t i = 0; i < filters.size(); i++) {
+		if (filters[i]->filter->CanThrow()) {
+			deferred_filters.push_back(std::move(filters[i]->filter));
+			filters.erase_at(i--);
+		}
+	}
 	// inner join: gather all the conditions of the inner join and add to the filter list
 	if (op->type == LogicalOperatorType::LOGICAL_ANY_JOIN) {
 		auto &any_join = join.Cast<LogicalAnyJoin>();
@@ -54,6 +62,7 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownInnerJoin(unique_ptr<Logical
 
 	// then push down cross product
 	auto result = PushdownCrossProduct(std::move(cross_product));
+	result = AddLogicalFilter(std::move(result), std::move(deferred_filters));
 
 	// Carry the projection maps over when the join is re-created.
 	switch (result->type) {
