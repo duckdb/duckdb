@@ -2,9 +2,12 @@
 #include "test_helpers.hpp"
 
 #include "duckdb/common/smaller_binary.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/function/cast/vector_cast_helpers.hpp"
 #include "duckdb/main/config.hpp"
+#include "duckdb/main/extension_helper.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
@@ -144,6 +147,47 @@ static unique_ptr<BaseStatistics> BigintToTinyintOffsetStatistics(CastStatistics
 	NumericStats::SetMin(result, Value::TINYINT(static_cast<int8_t>(min + 1)));
 	NumericStats::SetMax(result, Value::TINYINT(static_cast<int8_t>(max + 1)));
 	return result.ToUnique();
+}
+
+static bool IntegerToAbsVarcharCast(Vector &source, Vector &result, idx_t count, CastParameters &parameters) {
+	auto values = source.Values<int32_t>();
+	auto writer = FlatVector::Writer<string_t>(result, count);
+	for (auto entry : values) {
+		if (!entry.IsValid()) {
+			writer.WriteNull();
+			continue;
+		}
+		auto text = std::to_string(std::abs(static_cast<int64_t>(entry.GetValue())));
+		writer.WriteValue(string_t(text));
+	}
+	return true;
+}
+
+static bool BigintToPrefixedVarcharCast(Vector &source, Vector &result, idx_t count, CastParameters &parameters) {
+	auto values = source.Values<int64_t>();
+	auto writer = FlatVector::Writer<string_t>(result, count);
+	for (auto entry : values) {
+		if (!entry.IsValid()) {
+			writer.WriteNull();
+			continue;
+		}
+		auto text = "num_" + std::to_string(entry.GetValue());
+		writer.WriteValue(string_t(text));
+	}
+	return true;
+}
+
+static bool IntegerToAbsBigintCast(Vector &source, Vector &result, idx_t count, CastParameters &parameters) {
+	auto values = source.Values<int32_t>();
+	auto writer = FlatVector::Writer<int64_t>(result, count);
+	for (auto entry : values) {
+		if (!entry.IsValid()) {
+			writer.WriteNull();
+			continue;
+		}
+		writer.WriteValue(std::abs(static_cast<int64_t>(entry.GetValue())));
+	}
+	return true;
 }
 
 #if DUCKDB_SMALLER_BINARY(unchecked_numeric_casts)
@@ -416,4 +460,93 @@ TEST_CASE("Compressed materialization uses value-preserving default casts", "[op
 	auto legacy_materialized = connection.Query("SELECT sum(i) FROM (SELECT i FROM custom_values ORDER BY i)");
 	REQUIRE_NO_FAIL(*legacy_materialized);
 	REQUIRE(CHECK_COLUMN(legacy_materialized, 0, {5050}));
+}
+
+TEST_CASE("Equality comparisons keep registered casts to VARCHAR", "[optimizer][cast]") {
+	DuckDB db;
+	Connection connection(db);
+	auto &casts = CastFunctionSet::Get(*connection.context);
+	casts.RegisterCastFunction(LogicalType::INTEGER, LogicalType::VARCHAR, BoundCastInfo(IntegerToAbsVarcharCast));
+	casts.RegisterCastFunction(LogicalType::BIGINT, LogicalType::VARCHAR, BoundCastInfo(BigintToPrefixedVarcharCast));
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE ints AS SELECT * FROM (VALUES (-7), (7), (3), (NULL)) t(i)"));
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE bigints AS SELECT i::BIGINT i FROM ints"));
+
+	auto check_count = [&](const string &query, int64_t expected) {
+		auto result = connection.Query(query);
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(CHECK_COLUMN(result, 0, {expected}));
+	};
+	// the registered cast maps both -7 and 7 to '7'
+	check_count("SELECT count(*) FROM ints WHERE i::VARCHAR = '7'", 2);
+	check_count("SELECT count(*) FROM ints WHERE i::VARCHAR <> '7'", 1);
+	check_count("SELECT count(*) FROM ints WHERE i::VARCHAR IS NOT DISTINCT FROM '7'", 2);
+	check_count("SELECT count(*) FROM ints WHERE i::VARCHAR IN ('7', '3')", 3);
+	// 'num_7' does not cast to BIGINT, but the registered cast produces it
+	check_count("SELECT count(*) FROM bigints WHERE i::VARCHAR = 'num_7'", 1);
+	check_count("SELECT count(*) FROM bigints WHERE i::VARCHAR <> 'num_7'", 2);
+	check_count("SELECT count(*) FROM bigints WHERE i::VARCHAR IS DISTINCT FROM 'num_7'", 3);
+	check_count("SELECT count(*) FROM bigints WHERE i::VARCHAR IN ('num_7', 'num_-7')", 2);
+}
+
+TEST_CASE("Comparisons keep registered widening integer casts", "[optimizer][cast]") {
+	DuckDB db;
+	Connection connection(db);
+	auto &casts = CastFunctionSet::Get(*connection.context);
+	casts.RegisterCastFunction(LogicalType::INTEGER, LogicalType::BIGINT, BoundCastInfo(IntegerToAbsBigintCast));
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE ints AS SELECT * FROM (VALUES (-7), (7), (3), (NULL)) t(i)"));
+
+	auto check_count = [&](const string &query, int64_t expected) {
+		auto result = connection.Query(query);
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(CHECK_COLUMN(result, 0, {expected}));
+	};
+	// the registered cast maps both -7 and 7 to 7
+	check_count("SELECT count(*) FROM ints WHERE i::BIGINT = 7", 2);
+	check_count("SELECT count(*) FROM ints WHERE i::BIGINT <> 7", 1);
+	check_count("SELECT count(*) FROM ints WHERE i::BIGINT IS NOT DISTINCT FROM 7", 2);
+	check_count("SELECT count(*) FROM ints WHERE i::BIGINT < 5", 1);
+	check_count("SELECT count(*) FROM ints WHERE i::BIGINT IN (7, 3)", 3);
+}
+
+TEST_CASE("Parquet Bloom filters keep registered casts to VARCHAR", "[optimizer][cast][parquet]") {
+	DuckDB db;
+	if (ExtensionHelper::LoadExtension(db, "parquet") != ExtensionLoadResult::LOADED_EXTENSION) {
+		SKIP_TEST("require parquet");
+	}
+	Connection connection(db);
+	auto int_path = TestCreatePath("bloom_registered_cast_int.parquet");
+	auto bigint_path = TestCreatePath("bloom_registered_cast_bigint.parquet");
+	auto varchar_path = TestCreatePath("bloom_registered_cast_varchar.parquet");
+	// only negative values are stored, so a Bloom filter probe for the positive value finds nothing
+	REQUIRE_NO_FAIL(connection.Query("COPY (SELECT (-1 - i % 32)::INTEGER AS i FROM range(4096) t(i)) TO '" + int_path +
+	                                 "' (FORMAT parquet, ROW_GROUP_SIZE 2048)"));
+	REQUIRE_NO_FAIL(connection.Query("COPY (SELECT (-1 - i % 32)::BIGINT AS i FROM range(4096) t(i)) TO '" +
+	                                 bigint_path + "' (FORMAT parquet, ROW_GROUP_SIZE 2048)"));
+	REQUIRE_NO_FAIL(connection.Query("COPY (SELECT 'x' || (i % 32) AS i FROM range(4096) t(i)) TO '" + varchar_path +
+	                                 "' (FORMAT parquet, ROW_GROUP_SIZE 2048)"));
+
+	auto &casts = CastFunctionSet::Get(*connection.context);
+	casts.RegisterCastFunction(LogicalType::INTEGER, LogicalType::VARCHAR, BoundCastInfo(IntegerToAbsVarcharCast));
+	casts.RegisterCastFunction(LogicalType::BIGINT, LogicalType::VARCHAR, BoundCastInfo(BigintToPrefixedVarcharCast));
+	casts.RegisterCastFunction(LogicalType::INTEGER, LogicalType::BIGINT, BoundCastInfo(IntegerToAbsBigintCast));
+
+	auto check_count = [&](const string &query, int64_t expected) {
+		auto result = connection.Query(query);
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(CHECK_COLUMN(result, 0, {expected}));
+	};
+	check_count("SELECT count(*) FROM '" + int_path + "' WHERE i::VARCHAR = '7'", 128);
+	check_count("SELECT count(*) FROM '" + int_path + "' WHERE i::VARCHAR IN ('7', '8')", 256);
+	check_count("SELECT count(*) FROM '" + bigint_path + "' WHERE i::VARCHAR = 'num_-7'", 128);
+	check_count("SELECT count(*) FROM '" + bigint_path + "' WHERE i::VARCHAR IN ('num_-7', 'num_-8')", 256);
+	// the INTEGER file is read through the registered cast to the VARCHAR or BIGINT column type
+	check_count("SELECT count(*) FROM read_parquet(['" + int_path + "', '" + varchar_path +
+	                "'], union_by_name = true) WHERE i = '7'",
+	            128);
+	check_count("SELECT count(*) FROM read_parquet(['" + int_path + "', '" + bigint_path +
+	                "'], union_by_name = true) WHERE i = 7",
+	            128);
+	check_count("SELECT count(*) FROM read_parquet(['" + int_path + "', '" + bigint_path +
+	                "'], union_by_name = true) WHERE i > 0",
+	            4096);
 }
