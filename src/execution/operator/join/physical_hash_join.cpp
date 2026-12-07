@@ -597,6 +597,10 @@ static bool CanUseDictSurvivingJoin(const PhysicalHashJoin &op, bool build_side_
 	if (build_side_multi_source) {
 		return false;
 	}
+	// A RIGHT delim join sinks the build side itself and leaves a dummy scan here, so its producers are unknown.
+	if (op.children[1].get().type == PhysicalOperatorType::DUMMY_SCAN) {
+		return false;
+	}
 	if (op.rhs_output_columns.col_types.empty()) {
 		return false;
 	}

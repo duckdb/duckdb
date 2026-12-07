@@ -521,6 +521,8 @@ void RadixPartitionedHashTable::ResetGlobalSinkState(ClientContext &context, Glo
 	{
 		const annotated_lock_guard<annotated_mutex> guard {gstate.lock};
 		gstate.spill_phase = SpillPhase::NATIVE_ALLOWED;
+		gstate.combined_hll = HyperLogLogP<8>();
+		gstate.combined_hll_complete = true;
 	}
 	gstate.stored_allocators.clear();
 	gstate.stored_allocators_size = 0;
@@ -995,6 +997,8 @@ void RadixPartitionedHashTable::Combine(ExecutionContext &context, GlobalSinkSta
 	auto aggregate_allocator = ht.GetAggregateAllocator();
 	const annotated_lock_guard<annotated_mutex> guard {gstate.lock};
 	D_ASSERT(!gstate.finalized);
+	gstate.combined_hll_complete =
+	    gstate.combined_hll_complete && ht.GetAdaptivityState().MergeHLLInto(gstate.combined_hll);
 	if (!lstate.abandoned_exported_data.empty()) {
 		if (gstate.uncombined_exported_data.empty()) {
 			gstate.uncombined_exported_data = std::move(lstate.abandoned_exported_data);
@@ -1097,6 +1101,16 @@ void RadixPartitionedHashTable::Finalize(ClientContext &context, GlobalSinkState
 		}
 	} else {
 		gstate.count_before_combining = 0;
+	}
+
+	gstate.estimated_groups_per_partition = DConstants::INVALID_INDEX;
+	if (gstate.combined_hll_complete && !gstate.external && !gstate.partitions.empty()) {
+		const auto estimate =
+		    std::ceil(RadixHTGlobalSinkState::FINALIZE_DISTINCT_HEADROOM *
+		              static_cast<double>(gstate.combined_hll.Count()) / static_cast<double>(gstate.partitions.size()));
+		gstate.estimated_groups_per_partition = estimate < static_cast<double>(gstate.count_before_combining)
+		                                            ? LossyNumericCast<idx_t>(estimate)
+		                                            : gstate.count_before_combining;
 	}
 
 	// Minimum of combining one partition at a time
@@ -1321,9 +1335,10 @@ void RadixHTLocalSourceState::Finalize(RadixHTGlobalSinkState &sink, RadixHTGlob
 	const auto imports_states = partition.exported_data != nullptr;
 	const auto fresh_ht = !ht || imports_states;
 	if (fresh_ht) {
-		// This capacity would always be sufficient for all data
+		// Prefer observed distinct groups; ordinary growth handles an underestimate.
 		const auto exported_count = partition.exported_data ? partition.exported_data->Count() : 0;
-		const auto capacity = GroupedAggregateHashTable::GetCapacityForCount(partition.data->Count() + exported_count);
+		const auto count = MinValue(partition.data->Count() + exported_count, sink.estimated_groups_per_partition);
+		const auto capacity = GroupedAggregateHashTable::GetCapacityForCount(count);
 
 		// However, we will limit the initial capacity so we don't do a huge over-allocation
 		const auto n_threads = TaskScheduler::GetScheduler(gstate.context).NumberOfThreads();

@@ -343,6 +343,48 @@ TEST_CASE("Statistics specialize casts only after a successful proof", "[optimiz
 	REQUIRE_FAIL(connection.Query("SELECT sum(i::TINYINT) FROM unsafe_values"));
 }
 
+TEST_CASE("Statistics specialize the child casts of nested casts", "[optimizer][cast]") {
+	DuckDB db;
+	Connection connection(db);
+	REQUIRE_NO_FAIL(
+	    connection.Query("CREATE TABLE safe_values AS SELECT [i, i + 1]::BIGINT[] l, [i, i + 1]::BIGINT[2] a, "
+	                     "{'x': i, 'y': i::VARCHAR}::STRUCT(x BIGINT, y VARCHAR) s FROM range(126) t(i)"));
+	REQUIRE_NO_FAIL(
+	    connection.Query("CREATE TABLE unsafe_values AS SELECT [i, i + 1]::BIGINT[] l, [i, i + 1]::BIGINT[2] "
+	                     "a, {'x': i, 'y': i::VARCHAR}::STRUCT(x BIGINT, y VARCHAR) s FROM range(255) t(i)"));
+
+	auto checked_element_cast = GetDefaultCast(LogicalType::BIGINT, LogicalType::TINYINT);
+	struct NestedCastQuery {
+		const char *expression;
+		idx_t child_idx;
+	};
+	const NestedCastQuery queries[] = {{"l::TINYINT[]", 0}, {"a::TINYINT[2]", 0}, {"s::STRUCT(x TINYINT)", 0}};
+	connection.BeginTransaction();
+	for (auto &query : queries) {
+		for (auto safe : {true, false}) {
+			auto sql =
+			    StringUtil::Format("SELECT %s FROM %s", query.expression, safe ? "safe_values" : "unsafe_values");
+			auto plan = OptimizeQuery(connection, sql);
+			auto cast = FindCast(*plan);
+			REQUIRE(cast);
+			auto &child_cast = BoundCastExpression::GetBoundCast(*cast).GetChildCast(query.child_idx);
+			REQUIRE(child_cast.Equals(checked_element_cast) != (safe && UNCHECKED_CASTS_ENABLED));
+		}
+	}
+	connection.Rollback();
+
+	auto safe_result = connection.Query(
+	    "SELECT max(list_max(l::TINYINT[])), max(list_max(a::TINYINT[2])), max((s::STRUCT(x TINYINT)).x) "
+	    "FROM safe_values");
+	REQUIRE_NO_FAIL(*safe_result);
+	REQUIRE(CHECK_COLUMN(safe_result, 0, {126}));
+	REQUIRE(CHECK_COLUMN(safe_result, 1, {126}));
+	REQUIRE(CHECK_COLUMN(safe_result, 2, {125}));
+	REQUIRE_FAIL(connection.Query("SELECT max(list_max(l::TINYINT[])) FROM unsafe_values"));
+	REQUIRE_FAIL(connection.Query("SELECT max(list_max(a::TINYINT[2])) FROM unsafe_values"));
+	REQUIRE_FAIL(connection.Query("SELECT max((s::STRUCT(x TINYINT)).x) FROM unsafe_values"));
+}
+
 TEST_CASE("Compressed materialization uses cast-owned proofs", "[optimizer][cast]") {
 	DuckDB db;
 	Connection connection(db);

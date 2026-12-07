@@ -343,6 +343,48 @@ public:
 	explicit InterruptException(const std::string &message, std::string raw_message = {});
 };
 
+/// A value could not be converted, e.g. a text that is not a date, or a date outside the range of a type.
+class ConversionException : public Exception {
+public:
+	explicit ConversionException(const std::string &message, std::string raw_message = {});
+};
+
+/// A value is out of the range an operation accepts or can produce.
+class OutOfRangeException : public Exception {
+public:
+	explicit OutOfRangeException(const std::string &message, std::string raw_message = {});
+};
+
+/// An operation or a value is not supported, e.g. an unknown time zone.
+class NotImplementedException : public Exception {
+public:
+	explicit NotImplementedException(const std::string &message, std::string raw_message = {});
+};
+
+/// A query cannot be bound, e.g. a function called with arguments it refuses.
+class BinderException : public Exception {
+public:
+	explicit BinderException(const std::string &message, std::string raw_message = {});
+};
+
+/// Memory could not be allocated.
+class OutOfMemoryException : public Exception {
+public:
+	explicit OutOfMemoryException(const std::string &message, std::string raw_message = {});
+};
+
+/// Data that should be valid is not, e.g. a stored string that is not valid UTF-8.
+class DataCorruptionException : public Exception {
+public:
+	explicit DataCorruptionException(const std::string &message, std::string raw_message = {});
+};
+
+/// An internal error: a state that should never be reached.
+class InternalException : public Exception {
+public:
+	explicit InternalException(const std::string &message, std::string raw_message = {});
+};
+
 //----------------------------------------------------------------------------------------------------------------------
 // Instance Option
 //----------------------------------------------------------------------------------------------------------------------
@@ -482,6 +524,12 @@ public:
 	/// @throws Exception When the text does not name a type.
 	auto ParseType(std::string_view text) const -> LogicalType;
 
+	/// The cost the binder assigns to converting `source` to `target` on its own, or -1 when it does not convert them
+	/// implicitly. A cast that implements a conversion the engine already knows, e.g. one that applies a time zone,
+	/// passes this to `CastFunction::SetImplicitCastCost` to keep the binder's choices between implicit casts as they
+	/// are. Includes the casts registered on the factory's database so far.
+	auto GetImplicitCastCost(const LogicalType &source, const LogicalType &target) const -> int64_t;
+
 	/// Builds a type from a type name plus parameters. Like a structured version of `ParseType`
 	/// @param name The type's unqualified name, e.g. "LIST" or "DECIMAL".
 	/// @param params The type's parameters, in the order SQL takes them. A `TypeParam` with an empty name is considered
@@ -560,6 +608,10 @@ public:
 	/// callback returns: a commit while it is still open rolls the transaction back.
 	/// @throws Exception When the context has no active transaction or the transaction was aborted.
 	auto ConnectInTransaction() const -> Connection;
+
+	/// Throws `InterruptException` when the query of this context was interrupted, e.g. canceled or past the
+	/// `max_execution_time` setting. A callback that runs long without returning calls it now and then. Cheap.
+	auto InterruptCheck() const -> void;
 
 	/// Writes a message to DuckDB's log, readable through `SELECT * FROM duckdb_logs`.
 	/// Whether the entry is recorded is up to the database's log configuration; a message it filters out is dropped
@@ -3640,6 +3692,15 @@ enum class FunctionStability : uint8_t {
 	CONSISTENT_WITHIN_QUERY = 2,
 };
 
+/// How the rows of a table function are named in a query.
+enum class TableFunctionReturnType : uint8_t {
+	/// The function returns a table: an alias names the table, as in `FROM f() t`.
+	TABLE = 0,
+	/// The function returns a set of values, as PostgreSQL's set-returning functions: an alias of a function with a
+	/// single column names that column, so `FROM f() t` lets `t` refer to the value.
+	SET = 1,
+};
+
 /// Whether a function handles NULL inputs itself.
 enum class FunctionNullHandling : uint8_t {
 	/// If any argument is NULL the result is NULL and the function is not invoked for that row.
@@ -4114,6 +4175,13 @@ public:
 
 		/// The statistics of the result, for the callback to narrow.
 		auto GetResultStats() const -> Stats;
+
+		/// Narrows the statistics of the result as the engine does for a function without a stats callback: from
+		/// the bounds of the arguments, through the monotonicity declared with `SetArgumentMonotonicity`. For a
+		/// callback that rules out the cases where that is wrong, then calls this.
+		/// @return Whether the statistics were narrowed: not when an argument has no bounds, its monotonicity is
+		/// unknown, or a corner of the bounds evaluates to NULL.
+		auto PropagateMonotoneBounds() -> bool;
 
 		/// The query's context. Borrowed, valid only for the callback duration.
 		auto GetContext() -> Context &;
@@ -4801,6 +4869,10 @@ public:
 		/// `file_row_number`, a BIGINT holding the position of the row within the file it was read from, counting
 		/// from 0. Produced by a function that reads a single file when it is wrapped in a `MultiFileFunction`.
 		FILE_ROW_NUMBER = 0,
+		/// Stands in for the columns of the table when a query reads none of them (e.g. `count(*)`). Its vector of the
+		/// output chunk carries only the number of rows: set the size of the chunk and write no values, so none of
+		/// the data behind the columns needs to be read. Without it, the scan produces its first column instead.
+		EMPTY = 1,
 	};
 
 	/// The first column index that stands for a virtual column rather than a declared one. The index the inputs'
@@ -4830,6 +4902,8 @@ public:
 	/// How stable the function's results are within and across queries. Defaults to `VOLATILE`; declare
 	/// `CONSISTENT_WITHIN_QUERY` to let the optimizer share identical scans.
 	auto SetStability(FunctionStability value) & -> TableFunction &;
+	/// How the function's rows are named in a query. Defaults to `TABLE`.
+	auto SetReturnType(TableFunctionReturnType value) & -> TableFunction &;
 	/// The documentation of this overload, borrowed for in-place mutation.
 	auto GetDocs() -> FunctionDocs;
 
@@ -4910,10 +4984,12 @@ public:
 	/// Makes the function a table in-out function: instead of scanning a data source, it transforms an input into its
 	/// rows with `op`. The bind callback still runs first and declares the result columns, and may inspect the input
 	/// columns with `BindInput::GetInputColumnCount` and its siblings; the operator reaches the bind data via its
-	/// inputs' `GetBindData`. The operator's configuration is copied, so `op` may be destroyed, or handed to another
-	/// function. Calling this again replaces the operator. Registration rejects the callbacks that are part of
-	/// scanning (init, exec, progress, metrics, filter pushdown, partition data, partitioning and claim batch
-	/// callbacks, projection pushdown and virtual columns); the operator carries its own init and finalize callbacks.
+	/// inputs' `GetBindData`. The operator's callbacks are copied as they are at this call, and its user data is
+	/// shared (see `Operator`), so `op` may be changed, destroyed, or handed to another function afterwards. Calling
+	/// this again replaces the operator. Registration rejects the callbacks that are part of scanning (init, exec,
+	/// metrics, filter pushdown, partition data, partitioning and claim batch callbacks, projection pushdown and
+	/// virtual columns); the operator carries its own init and finalize callbacks. A progress callback still applies,
+	/// and reads the operator's global state.
 	/// With `OperatorInput::TABLE` the signature must not declare positional parameters, the table is the only one.
 	/// Unstable API.
 	/// @param op The operator producing the function's rows.
@@ -5695,13 +5771,17 @@ public:
 
 /// A custom streaming operator: it receives its input as a stream of chunks and produces chunks of output, the way
 /// the engine's own physical operators do. Create one through a `Factory`, set its callbacks, and hand it to the
-/// object that places it in a query plan: today `TableFunction::SetOperator`, which makes a table in-out function. The
-/// operator object may be destroyed after that; the function keeps a copy of its configuration.
+/// object that places it in a query plan: today `TableFunction::SetOperator`, which makes a table in-out function.
+/// Every handover copies the callbacks as they are at that moment: setting or clearing a callback afterwards only
+/// affects later handovers. The user data is not copied: every handover shares the object set at that moment and
+/// keeps it alive, so the operator object may be destroyed after it was handed over.
 ///
 /// The engine may run an operator on several threads at once: every thread processes a part of the input with a local
 /// state of its own, next to a global state all threads share. Between them, the callbacks run in this order: init
 /// global once, init local once per thread, execute once per input chunk (or more, with `Result::HAVE_MORE_OUTPUT`),
-/// and finalize once per thread when its input is exhausted. A callback reports failure by throwing. Unstable API.
+/// and finalize on every thread once its input is exhausted, even if it received none, and again for as long as it
+/// reports more output with `FinalizeInput::SetHaveMoreOutput`. A thread whose execute returns `Result::FINISHED` gets
+/// no finalize call. A callback reports failure by throwing. Unstable API.
 class Operator final : public detail::Handle<Operator> {
 	friend detail::HandleFactory;
 	friend class TableFunction;
@@ -5719,7 +5799,8 @@ public:
 		/// The output chunk is full but the operator is not done with the input chunk: the next call gets the same
 		/// input chunk again, once the output is consumed.
 		HAVE_MORE_OUTPUT = 1,
-		/// The operator needs no more input at all. The engine stops feeding it, and calls the finalize callback.
+		/// The operator needs no more input at all. The engine stops feeding it, and does not call the finalize
+		/// callback on this thread.
 		FINISHED = 2,
 	};
 
@@ -5729,7 +5810,8 @@ public:
 	using InitLocalCallback = void (*)(InitLocalInput &input);
 	/// Called for every input chunk: reads the input and writes the output. Required.
 	using ExecCallback = void (*)(ExecInput &input);
-	/// Called on a thread whose input is exhausted, to write the output the operator held back. Optional.
+	/// Called on a thread whose input is exhausted, to write the output the operator held back; called again, with an
+	/// empty output chunk, after it set `FinalizeInput::SetHaveMoreOutput`. Optional.
 	using FinalizeCallback = void (*)(FinalizeInput &input);
 
 	Operator(Operator &&) noexcept = default;
@@ -5740,8 +5822,8 @@ public:
 	/// Creates an empty operator through `factory`. It can only be handed to functions of the factory's database.
 	static auto Create(Factory &factory) -> Operator;
 
-	/// Constructs user data of type `T`, kept alive by every function the operator is handed to, and readable from
-	/// every callback via the inputs' `GetUserData<T>`. Set it before handing the operator over.
+	/// Constructs user data of type `T`, readable from every callback via the inputs' `GetUserData<T>`. The object is
+	/// not copied: every later handover shares it and keeps it alive. Setting it again only affects later handovers.
 	template <class T, class... ARGS>
 	auto SetUserData(ARGS &&...args) & -> Operator & {
 		auto ptr = new T(std::forward<ARGS>(args)...);
@@ -5761,7 +5843,7 @@ private:
 	auto PrepareHandover() const -> void;
 	auto SetUserDataInternal(void *data, void (*destructor)(void *)) -> void;
 
-	//! The callback table and user data of the operator, shared with the functions it is handed to
+	//! The callback table and user data of the operator; every handover takes a copy of it
 	std::shared_ptr<void> info;
 
 public:
@@ -5963,7 +6045,8 @@ public:
 		auto GetOutputChunk() const -> DataChunk;
 
 		/// Reports whether the callback has more output after this call. Defaults to false: the operator is done on
-		/// this thread. With true, the engine calls the finalize callback again once it consumed the output.
+		/// this thread. With true, the engine calls the finalize callback again, with an empty output chunk, once it
+		/// consumed the output.
 		auto SetHaveMoreOutput(bool have_more_output) -> void;
 
 		/// The execution context. Borrowed, valid only for the callback duration.
@@ -6111,6 +6194,7 @@ public:
 	class CopyToFlushInput;
 	class CopyToFinalizeInput;
 	class CopyToStatisticsInput;
+	class CopyToFileSizeInput;
 	class CopyFromBindInput;
 	class CopyFromInitGlobalInput;
 	class CopyFromInitLocalInput;
@@ -6134,6 +6218,9 @@ public:
 	/// Called once per output file after its finalize callback, to report the statistics of the written file when the
 	/// statement asks for them (`RETURN_STATS`). Optional: without it, `RETURN_STATS` is rejected. Unstable API.
 	using CopyToStatisticsCallback = void (*)(CopyToStatisticsInput &input);
+	/// Called while writing a file to learn its current size, which `FILE_SIZE_BYTES` uses to rotate to a new file;
+	/// must call `SetFileSize`. Optional: without it, `FILE_SIZE_BYTES` is rejected. Unstable API.
+	using CopyToFileSizeCallback = void (*)(CopyToFileSizeInput &input);
 
 	/// Called once per `COPY ... FROM` statement while it is bound. Required for the side.
 	using CopyFromBindCallback = void (*)(CopyFromBindInput &input);
@@ -6180,6 +6267,7 @@ public:
 	auto SetCopyToFlushCallback(CopyToFlushCallback callback) & -> CopyFunction &;
 	auto SetCopyToFinalizeCallback(CopyToFinalizeCallback callback) & -> CopyFunction &;
 	auto SetCopyToStatisticsCallback(CopyToStatisticsCallback callback) & -> CopyFunction &;
+	auto SetCopyToFileSizeCallback(CopyToFileSizeCallback callback) & -> CopyFunction &;
 
 	auto SetCopyFromBindCallback(CopyFromBindCallback callback) & -> CopyFunction &;
 	auto SetCopyFromInitGlobalCallback(CopyFromInitGlobalCallback callback) & -> CopyFunction &;
@@ -6203,6 +6291,7 @@ private:
 	CopyToFlushCallback copy_to_flush_callback = nullptr;
 	CopyToFinalizeCallback copy_to_finalize_callback = nullptr;
 	CopyToStatisticsCallback copy_to_statistics_callback = nullptr;
+	CopyToFileSizeCallback copy_to_file_size_callback = nullptr;
 	CopyFromBindCallback copy_from_bind_callback = nullptr;
 	CopyFromInitGlobalCallback copy_from_init_global_callback = nullptr;
 	CopyFromInitLocalCallback copy_from_init_local_callback = nullptr;
@@ -6553,6 +6642,12 @@ public:
 		/// Reports the size of the file in bytes. Reported as 0 when not set.
 		auto SetFileSize(idx_t file_size_bytes) -> void;
 
+		/// Reports the size of the footer of the file in bytes. Reported as NULL when not set.
+		auto SetFooterSize(idx_t footer_size_bytes) -> void;
+
+		/// Reports a named unsigned integer in the extra information of the file. Setting a name again replaces it.
+		auto SetExtraInfo(const std::string &name, idx_t value) -> void;
+
 		/// The query context. Borrowed, valid only for the callback duration.
 		auto GetContext() -> Context &;
 
@@ -6563,6 +6658,44 @@ public:
 
 		void *args;
 		Context context;
+
+		void *GetBindDataInternal() const;
+		void *GetInitDataInternal() const;
+		void *GetUserDataInternal() const;
+	};
+
+	/// What the `COPY ... TO` file size callback works with. Borrowed, valid only for the callback duration. Unstable
+	/// API.
+	class CopyToFileSizeInput {
+		friend detail::HandleFactory;
+
+	public:
+		/// The bind data set via `CopyToBindInput::SetBindData`.
+		template <class T>
+		auto GetBindData() const -> const T & {
+			return *static_cast<const T *>(GetBindDataInternal());
+		}
+
+		/// The init data set via `CopyToInitInput::SetInitData` for the file being written.
+		template <class T>
+		auto GetInitData() const -> T & {
+			return *static_cast<T *>(GetInitDataInternal());
+		}
+
+		/// The user data set via `CopyFunction::SetUserData`.
+		template <class T>
+		auto GetUserData() const -> T & {
+			return *static_cast<T *>(GetUserDataInternal());
+		}
+
+		/// Reports the current size of the file in bytes.
+		auto SetFileSize(idx_t file_size_bytes) -> void;
+
+	private:
+		explicit CopyToFileSizeInput(void *args) : args(args) {
+		}
+
+		void *args;
 
 		void *GetBindDataInternal() const;
 		void *GetInitDataInternal() const;
@@ -7807,15 +7940,49 @@ template <class T>
 using VectorPerField = Vector;
 
 /// @internal
-/// Reads one argument row as a `T`. The primary template covers the primitive types; the specializations add the
-/// composed forms: `std::reference_wrapper<const T>` reads in place, `std::optional<T>` absorbs NULLs, and
-/// `std::tuple<Ts...>` reads a STRUCT/TUPLE vector's fields through its child vectors, recursively.
-/// `IsValid` reports whether a row can produce a value: false when a non-optional part of it is NULL.
-template <class T>
-struct VectorReader {
-	VectorView view;
+/// A view of `vec` for reading. A layout a view cannot read, such as a sequence or FSST-compressed strings, is
+/// flattened in place first.
+inline auto ReadableView(const Vector &vec) -> VectorView {
+	if (vec.GetVectorType() == VectorType::OTHER) {
+		vec.Flatten();
+	}
+	return vec.GetView();
+}
 
-	explicit VectorReader(const Vector &vec) : view(vec.GetView()) {
+} // namespace detail
+
+/// Reads the rows of a vector as `T`, in the forms `ScalarExecutor` takes (see there). The primary template covers the
+/// primitive types; the specializations add the composed forms: `std::string_view` reads a VARCHAR or BLOB row in
+/// place, `std::reference_wrapper<const T>` reads in place, `std::optional<T>` absorbs NULLs, and `std::tuple<Ts...>`
+/// reads a STRUCT/TUPLE vector's fields through its child vectors, recursively. Any layout can be read: constants,
+/// dictionaries, and layouts that are flattened first (sequences, FSST strings). For an exec callback whose rows do
+/// not fit one `ScalarExecutor` call. Valid as long as the vector is. Unstable API.
+template <class T>
+class VectorReader {
+public:
+	explicit VectorReader(const Vector &vec) : view(detail::ReadableView(vec)) {
+	}
+	/// Whether no row is NULL, so that `IsValid` need not be asked per row.
+	bool AllValid() const {
+		return view.AllValid();
+	}
+	/// Whether a row can produce a value: false when a non-optional part of it is NULL.
+	bool IsValid(idx_t row) const {
+		return view.IsValid(row);
+	}
+	/// The value of a row for which `IsValid` holds.
+	T Get(idx_t row) const {
+		return view.Data<T>()[view.SelAt(row)];
+	}
+
+private:
+	VectorView view;
+};
+
+template <>
+class VectorReader<std::string_view> {
+public:
+	explicit VectorReader(const Vector &vec) : view(detail::ReadableView(vec)) {
 	}
 	bool AllValid() const {
 		return view.AllValid();
@@ -7823,16 +7990,19 @@ struct VectorReader {
 	bool IsValid(idx_t row) const {
 		return view.IsValid(row);
 	}
-	T Get(idx_t row) const {
-		return view.Data<T>()[view.SelAt(row)];
+	/// The bytes of a row, borrowed from the vector.
+	std::string_view Get(idx_t row) const {
+		return view.Data<varchar_t>()[view.SelAt(row)].view();
 	}
+
+private:
+	VectorView view;
 };
 
 template <class T>
-struct VectorReader<std::reference_wrapper<const T>> {
-	VectorView view;
-
-	explicit VectorReader(const Vector &vec) : view(vec.GetView()) {
+class VectorReader<std::reference_wrapper<const T>> {
+public:
+	explicit VectorReader(const Vector &vec) : view(detail::ReadableView(vec)) {
 	}
 	bool AllValid() const {
 		return view.AllValid();
@@ -7843,12 +8013,14 @@ struct VectorReader<std::reference_wrapper<const T>> {
 	std::reference_wrapper<const T> Get(idx_t row) const {
 		return std::cref(view.Data<T>()[view.SelAt(row)]);
 	}
+
+private:
+	VectorView view;
 };
 
 template <class T>
-struct VectorReader<std::optional<T>> {
-	VectorReader<T> inner;
-
+class VectorReader<std::optional<T>> {
+public:
 	explicit VectorReader(const Vector &vec) : inner(vec) {
 	}
 	bool AllValid() const {
@@ -7864,15 +8036,16 @@ struct VectorReader<std::optional<T>> {
 		}
 		return inner.Get(row);
 	}
+
+private:
+	VectorReader<T> inner;
 };
 
 template <class... Ts>
-struct VectorReader<std::tuple<Ts...>> {
-	VectorView view;
-	std::tuple<VectorReader<Ts>...> children;
-
+class VectorReader<std::tuple<Ts...>> {
+public:
 	explicit VectorReader(const Vector &vec)
-	    : view(vec.GetView()), children(MakeChildren(vec, std::index_sequence_for<Ts...> {})) {
+	    : view(detail::ReadableView(vec)), children(MakeChildren(vec, std::index_sequence_for<Ts...> {})) {
 	}
 	bool AllValid() const {
 		return AllValidImpl(std::index_sequence_for<Ts...> {});
@@ -7903,25 +8076,23 @@ private:
 	std::tuple<Ts...> GetImpl(idx_t entry, std::index_sequence<Is...>) const {
 		return std::tuple<Ts...> {std::get<Is>(children).Get(entry)...};
 	}
+
+	VectorView view;
+	std::tuple<VectorReader<Ts>...> children;
 };
 
-/// @internal
-/// Writes one result row as a `T` into a FLAT vector, mirroring `VectorReader`'s type forms: primitives write the
-/// element, `std::optional<T>` turns nullopt into a NULL row, and `std::tuple<Ts...>` writes a STRUCT/TUPLE vector's
-/// fields through its child vectors, recursively. NULLs go through the validity mask directly (fetched on first use, so
-/// the all-valid path allocates no mask): the result's size is set by the engine only after the callback, so the
-/// size-checked `Vector::SetNull` is not usable here. `ResetValidity` readies the masks before a loop that may write
-/// NULLs; nulling a tuple row nulls its fields too, keeping the engine's nested-NULL invariant.
+/// Writes the rows of a FLAT vector of `count` rows as `T`, mirroring `VectorReader`'s forms: primitives write the
+/// element, `std::string_view` (or `std::string`) copies the bytes of a VARCHAR or BLOB row into the vector's heap,
+/// `std::optional<T>` turns nullopt into a NULL row, and `std::tuple<Ts...>` writes a STRUCT/TUPLE vector's fields
+/// through its child vectors, recursively. Rows can be written in any order. A NULL marks the row in the validity
+/// mask, which is fetched and reset to all valid on the first NULL, so a run without NULLs touches no mask; the
+/// size-checked `Vector::SetNull` is not usable here, as the engine sets the size of an exec callback's result only
+/// after the callback. Nulling a tuple row nulls its fields too, keeping the engine's nested-NULL invariant.
+/// Unstable API.
 template <class T>
-struct VectorWriter {
-	Vector &vec;
-	T *data;
-	ValidityMask mask {nullptr};
-
-	explicit VectorWriter(Vector &vec) : vec(vec), data(vec.GetDataMutable<T>()) {
-	}
-	void ResetValidity(idx_t count) {
-		Mask().SetAllValid(count);
+class VectorWriter {
+public:
+	VectorWriter(Vector &vec, idx_t count) : vec(vec), count(count), data(vec.GetDataMutable<T>()) {
 	}
 	void Set(idx_t row, const T &value) {
 		data[row] = value;
@@ -7934,19 +8105,59 @@ private:
 	ValidityMask &Mask() {
 		if (!mask.words) {
 			mask = vec.GetValidityMutable();
+			mask.SetAllValid(count);
 		}
 		return mask;
 	}
+
+	Vector &vec;
+	idx_t count;
+	T *data;
+	ValidityMask mask {nullptr};
+};
+
+/// A string row is copied into the vector's heap without UTF-8 validation, which would cost a call per row: the
+/// bytes of a VARCHAR result must be valid UTF-8. The source only needs to live for the `Set` call, so a callable can
+/// build each row in one buffer it reuses, and return a view of it, without allocating per row.
+template <>
+class VectorWriter<std::string_view> {
+public:
+	VectorWriter(Vector &vec, idx_t count)
+	    : vec(vec), count(count), heap(vec.GetHeap()), data(vec.GetDataMutable<varchar_t>()) {
+	}
+	void Set(idx_t row, std::string_view value) {
+		data[row] = heap.AddStringUnsafe(value);
+	}
+	void SetNull(idx_t row) {
+		Mask().SetInvalid(row);
+	}
+
+private:
+	ValidityMask &Mask() {
+		if (!mask.words) {
+			mask = vec.GetValidityMutable();
+			mask.SetAllValid(count);
+		}
+		return mask;
+	}
+
+	Vector &vec;
+	idx_t count;
+	Arena heap;
+	varchar_t *data;
+	ValidityMask mask {nullptr};
+};
+
+template <>
+class VectorWriter<std::string> : public VectorWriter<std::string_view> {
+public:
+	using VectorWriter<std::string_view>::VectorWriter;
 };
 
 template <class T>
-struct VectorWriter<std::optional<T>> {
-	VectorWriter<T> inner;
-
-	explicit VectorWriter(Vector &vec) : inner(vec) {
-	}
-	void ResetValidity(idx_t count) {
-		inner.ResetValidity(count);
+class VectorWriter<std::optional<T>> {
+public:
+	VectorWriter(Vector &vec, idx_t count) : inner(vec, count) {
 	}
 	void Set(idx_t row, const std::optional<T> &value) {
 		if (value) {
@@ -7958,22 +8169,17 @@ struct VectorWriter<std::optional<T>> {
 	void SetNull(idx_t row) {
 		inner.SetNull(row);
 	}
+
+private:
+	VectorWriter<T> inner;
 };
 
 template <class... Ts>
-struct VectorWriter<std::tuple<Ts...>> {
-	Vector &vec;
-	std::tuple<VectorPerField<Ts>...> child_vectors;
-	std::tuple<VectorWriter<Ts>...> children;
-	ValidityMask mask {nullptr};
-
-	explicit VectorWriter(Vector &vec)
-	    : vec(vec), child_vectors(MakeChildVectors(vec, std::index_sequence_for<Ts...> {})),
-	      children(MakeChildWriters(child_vectors, std::index_sequence_for<Ts...> {})) {
-	}
-	void ResetValidity(idx_t count) {
-		Mask().SetAllValid(count);
-		ResetValidityImpl(count, std::index_sequence_for<Ts...> {});
+class VectorWriter<std::tuple<Ts...>> {
+public:
+	VectorWriter(Vector &vec, idx_t count)
+	    : vec(vec), count(count), child_vectors(MakeChildVectors(vec, std::index_sequence_for<Ts...> {})),
+	      children(MakeChildWriters(child_vectors, count, std::index_sequence_for<Ts...> {})) {
 	}
 	void Set(idx_t row, const std::tuple<Ts...> &value) {
 		SetImpl(row, value, std::index_sequence_for<Ts...> {});
@@ -7986,17 +8192,13 @@ struct VectorWriter<std::tuple<Ts...>> {
 
 private:
 	template <size_t... Is>
-	static std::tuple<VectorPerField<Ts>...> MakeChildVectors(Vector &vec, std::index_sequence<Is...>) {
-		return std::tuple<VectorPerField<Ts>...> {vec.GetChild(Is)...};
+	static std::tuple<detail::VectorPerField<Ts>...> MakeChildVectors(Vector &vec, std::index_sequence<Is...>) {
+		return std::tuple<detail::VectorPerField<Ts>...> {vec.GetChild(Is)...};
 	}
 	template <size_t... Is>
-	static std::tuple<VectorWriter<Ts>...> MakeChildWriters(std::tuple<VectorPerField<Ts>...> &vectors,
-	                                                        std::index_sequence<Is...>) {
-		return std::tuple<VectorWriter<Ts>...> {VectorWriter<Ts>(std::get<Is>(vectors))...};
-	}
-	template <size_t... Is>
-	void ResetValidityImpl(idx_t count, std::index_sequence<Is...>) {
-		(std::get<Is>(children).ResetValidity(count), ...);
+	static std::tuple<VectorWriter<Ts>...> MakeChildWriters(std::tuple<detail::VectorPerField<Ts>...> &vectors,
+	                                                        idx_t count, std::index_sequence<Is...>) {
+		return std::tuple<VectorWriter<Ts>...> {VectorWriter<Ts>(std::get<Is>(vectors), count)...};
 	}
 	template <size_t... Is>
 	void SetImpl(idx_t row, const std::tuple<Ts...> &value, std::index_sequence<Is...>) {
@@ -8009,12 +8211,69 @@ private:
 	ValidityMask &Mask() {
 		if (!mask.words) {
 			mask = vec.GetValidityMutable();
+			mask.SetAllValid(count);
 		}
 		return mask;
 	}
+
+	Vector &vec;
+	idx_t count;
+	std::tuple<detail::VectorPerField<Ts>...> child_vectors;
+	std::tuple<VectorWriter<Ts>...> children;
+	ValidityMask mask {nullptr};
 };
 
-} // namespace detail
+/// Writes the rows of a FLAT LIST vector of `count` rows whose element type is the primitive `T`, NULLs included. A
+/// list is as long as the elements appended after its `StartList`, until the next `StartList`, `SetNull` or `Finish`;
+/// an empty list is a `StartList` without elements. The elements of all rows go to the child vector in the order they
+/// are appended, which grows as needed, so a row's length need not be known up front. Every row must be started or
+/// nulled, and `Finish` sets the child's size once all rows are written. A list result does not fit
+/// `ScalarExecutor`'s one-value-per-row shape without allocating per row, so this drives the rows instead. Unstable
+/// API.
+template <class T>
+class ListVectorWriter {
+public:
+	ListVectorWriter(Vector &vec, idx_t count)
+	    : child(vec.GetChild(0)), entries(vec.GetDataMutable<list_entry_t>()), writer(vec, count) {
+	}
+
+	/// Starts the list of `row`.
+	void StartList(idx_t row) {
+		entries[row].offset = size;
+		entries[row].length = 0;
+		current = &entries[row];
+	}
+	/// Appends an element to the list last started.
+	void Append(const T &value) {
+		if (size == capacity) {
+			capacity = capacity < 1024 ? 2048 : capacity * 2;
+			child.SetSize(capacity);
+			data = child.GetDataMutable<T>();
+		}
+		data[size++] = value;
+		current->length++;
+	}
+	/// Makes `row` NULL.
+	void SetNull(idx_t row) {
+		entries[row].offset = size;
+		entries[row].length = 0;
+		current = nullptr;
+		writer.SetNull(row);
+	}
+	/// Sets the size of the child vector to the elements appended.
+	void Finish() {
+		child.SetSize(size);
+	}
+
+private:
+	Vector child;
+	list_entry_t *entries;
+	VectorWriter<list_entry_t> writer;
+	list_entry_t *current = nullptr;
+	T *data = nullptr;
+	idx_t size = 0;
+	idx_t capacity = 0;
+};
 
 /// Row-at-a-time execution helper for exec callbacks: give it the value types and a callable and it handles the
 /// vector plumbing -- argument layout (selection vectors, constants), NULL propagation, and writing the result. For a
@@ -8028,16 +8287,22 @@ private:
 /// type. Each type is composed from these forms:
 ///
 /// - A primitive type (`VectorView::Data`'s element types) passes or returns the value itself.
+/// - `std::string_view` passes the bytes of a VARCHAR or BLOB argument, borrowed from the vector. As a result it
+///   copies the returned bytes into the result vector, without UTF-8 validation: the callable must return valid UTF-8
+///   for a VARCHAR. The bytes need only live until the row is written, so the callable can build every row in one
+///   buffer it reuses and return a view of it, which saves an allocation per row over returning a `std::string`.
+///   `std::string` is accepted as a result too, for a callable that builds a new string per row.
 /// - `std::reference_wrapper<const T>` (arguments only) passes a reference into the vector instead of a copy.
 /// - `std::optional<T>` makes NULL part of the value: an argument arrives as nullopt when its row is NULL instead of
 ///   nulling the row, and a result of nullopt makes the row NULL. Meaningful for arguments only when the function
 ///   uses special NULL handling; under the default the engine assumes NULL in, NULL out.
 /// - `std::tuple<Ts...>` maps a STRUCT/TUPLE vector to its fields, read from and written to the child vectors; the
-///   forms nest, so a field can itself be optional, a reference, or a tuple.
+///   forms nest, so a field can itself be optional, a string, a reference, or a tuple.
 ///
 /// Rows follow SQL's default NULL handling: a row where any non-optional part of any argument is NULL yields NULL,
-/// and the callable is not invoked for it. Functions over strings or other unrepresented types drive the vectors
-/// directly instead.
+/// and the callable is not invoked for it. Arguments are read in any layout, see `VectorReader`. An exec callback
+/// whose rows do not fit one call, e.g. one that reports a failure per row, or writes a LIST, drives the rows itself
+/// with `VectorReader`, `VectorWriter` and `ListVectorWriter`.
 class ScalarExecutor {
 public:
 	/// Fills the exec callback's result vector by invoking `fun` once per participating row.
@@ -8067,8 +8332,8 @@ public:
 	/// @param fun The callable computing one row: `RESULT(ARGS...)`.
 	template <class RESULT, class... ARGS, class FUN>
 	static void Execute(detail::VectorPerArg<ARGS>... args, Vector &result, idx_t count, FUN fun) {
-		std::tuple<detail::VectorReader<ARGS>...> readers {detail::VectorReader<ARGS>(args)...};
-		detail::VectorWriter<RESULT> writer(result);
+		std::tuple<VectorReader<ARGS>...> readers {VectorReader<ARGS>(args)...};
+		VectorWriter<RESULT> writer(result, count);
 		Run(readers, writer, count, fun, std::index_sequence_for<ARGS...> {});
 	}
 
@@ -8076,14 +8341,14 @@ private:
 	template <class RESULT, class... ARGS, class FUN, size_t... Is>
 	static void ExecuteImpl(ScalarFunction::ExecInput &input, Vector &result, idx_t count, FUN &fun,
 	                        std::index_sequence<Is...> seq) {
-		std::tuple<detail::VectorReader<ARGS>...> readers {detail::VectorReader<ARGS>(input.GetArg(Is))...};
-		detail::VectorWriter<RESULT> writer(result);
+		std::tuple<VectorReader<ARGS>...> readers {VectorReader<ARGS>(input.GetArg(Is))...};
+		VectorWriter<RESULT> writer(result, count);
 		Run(readers, writer, count, fun, seq);
 	}
 
 	template <class RESULT, class... ARGS, class FUN, size_t... Is>
-	static void Run(const std::tuple<detail::VectorReader<ARGS>...> &readers, detail::VectorWriter<RESULT> &writer,
-	                idx_t count, FUN &fun, std::index_sequence<Is...>) {
+	static void Run(const std::tuple<VectorReader<ARGS>...> &readers, VectorWriter<RESULT> &writer, idx_t count,
+	                FUN &fun, std::index_sequence<Is...>) {
 		if ((... && std::get<Is>(readers).AllValid())) {
 			for (idx_t i = 0; i < count; i++) {
 				writer.Set(i, fun(std::get<Is>(readers).Get(i)...));
@@ -8092,7 +8357,6 @@ private:
 		}
 
 		// Some argument row is NULL: propagate row by row through the result's mask.
-		writer.ResetValidity(count);
 		for (idx_t i = 0; i < count; i++) {
 			if ((... && std::get<Is>(readers).IsValid(i))) {
 				writer.Set(i, fun(std::get<Is>(readers).Get(i)...));

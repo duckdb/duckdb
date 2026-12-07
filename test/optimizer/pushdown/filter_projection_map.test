@@ -1,5 +1,5 @@
 # name: test/optimizer/pushdown/filter_projection_map.test
-# description: Push predicates through filters that restore the output layout after hidden-column pullup
+# description: Preserve predicate placement and output layout at projected joins
 # group: [pushdown]
 
 statement ok
@@ -28,6 +28,28 @@ query II
 EXPLAIN (FORMAT JSON) FROM selective_join;
 ----
 physical_plan	<REGEX>:.*"Table": "[^"]*\.a"[^}]*"Filters": "\(v = 42\)".*
+
+statement ok
+CREATE TABLE scan_cast AS SELECT k, k::VARCHAR value FROM b;
+
+# Ordinary join filters still reach the scan before it reads payload columns.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT scan_cast.k FROM scan_cast JOIN b USING (k) WHERE scan_cast.value::INTEGER = 42;
+----
+physical_plan	<REGEX>:(?s).*"Table": "[^"]*\.scan_cast"[^}]*"Filters": "\(CAST\(value AS INTEGER\) = 42\)".*
+
+query I
+SELECT scan_cast.k FROM scan_cast JOIN b USING (k) WHERE scan_cast.value::INTEGER = 42;
+----
+42
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT scan_cast.k FROM scan_cast JOIN b USING (k)
+WHERE scan_cast.value::INTEGER = 42 AND scan_cast.k < 900;
+----
+physical_plan	<REGEX>:(?s).*"Table": "[^"]*\.scan_cast"[^}]*"Filters":[^}]*CAST\(value AS INTEGER\) = 42[^}]*.*
 
 # Preserve projected values, duplicate columns, NULLs, and row multiplicity.
 statement ok
@@ -80,6 +102,53 @@ SELECT currval('probe_seq');
 4
 
 statement ok
+CREATE SEQUENCE cross_probe_seq;
+
+# A cross product also evaluates a volatile predicate once per output row.
+query I
+SELECT count(*)
+FROM (VALUES (1), (1)) l(i) CROSS JOIN (VALUES (1), (1)) r(j)
+WHERE nextval('cross_probe_seq') <= l.i;
+----
+1
+
+query I
+SELECT currval('cross_probe_seq');
+----
+4
+
+statement ok
+CREATE SEQUENCE both_sides_seq;
+
+# A volatile comparison must not become a join key evaluated once per input row.
+query I
+SELECT count(*)
+FROM (VALUES (1), (1)) l(i) CROSS JOIN (VALUES (100), (100)) r(j)
+WHERE nextval('both_sides_seq') + l.i < r.j;
+----
+4
+
+query I
+SELECT currval('both_sides_seq');
+----
+4
+
+statement ok
+CREATE SEQUENCE input_probe_seq;
+
+# A single-sided ON predicate remains on the join input where it was bound.
+query I
+SELECT count(*)
+FROM copies l JOIN copies r ON l.k = r.k AND nextval('input_probe_seq') <= l.k;
+----
+2
+
+query I
+SELECT currval('input_probe_seq');
+----
+2
+
+statement ok
 CREATE TABLE fallible(k INTEGER, value VARCHAR);
 
 statement ok
@@ -100,3 +169,25 @@ WHERE p.value::INTEGER = 42;
 ----
 42
 42
+
+statement ok
+CREATE TABLE guarded_key(x VARCHAR);
+
+statement ok
+INSERT INTO guarded_key VALUES ('0'), ('1');
+
+# Keep the input predicate that guards a throwing computed join key.
+query I
+SELECT count(*)
+FROM guarded_key a JOIN copies b
+ON a.x::BIGINT > 0 AND CAST(1 / a.x::BIGINT AS BIGINT) = b.k;
+----
+2
+
+# A flat WHERE may push its guard before creating the computed join key.
+query I
+SELECT count(*)
+FROM guarded_key a CROSS JOIN copies b
+WHERE a.x::BIGINT > 0 AND CAST(1 / a.x::BIGINT AS BIGINT) = b.k;
+----
+2
