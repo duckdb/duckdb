@@ -156,7 +156,7 @@ struct CrcEngine {
 	//! contiguous blocks, merged with Combine.
 	template <int LANES>
 	static T MultiReg(T r, const unsigned char *p, size_t len) {
-		size_t block = (len / (LANES * 16)) * 16; // bytes per stream, 16-aligned
+		size_t block = (len / (LANES * size_t(16))) * 16; // bytes per stream, 16-aligned
 		if (block == 0) {
 			return SlicedReg(r, p, len);
 		}
