@@ -271,6 +271,12 @@ static bool IsMultiColumnExpression(const Expression &expression) {
 //! Number of values a key computed from base columns (e.g. ts::DATE, year(ts)) can take, from its derived range
 static optional_idx DeriveExpressionDomain(const Expression &expression, const RelationColumnStatsLookup &child_columns,
                                            ClientContext &context) {
+	// NumericStatsDistinctCount supports BOOLEAN and integers up to 64 bits.
+	auto physical_type = expression.GetReturnType().InternalType();
+	if (physical_type != PhysicalType::BOOL &&
+	    (!TypeIsIntegral(physical_type) || GetTypeIdSize(physical_type) > sizeof(uint64_t))) {
+		return optional_idx();
+	}
 	if (expression.IsVolatile()) {
 		return optional_idx();
 	}

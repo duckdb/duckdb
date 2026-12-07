@@ -2130,6 +2130,78 @@ TEST_CASE("Projection and window preserve the statistics source", "[optimizer][r
 	REQUIRE(*windowed->columns[0].GetSupportedSemiAntiDomainSize() == 10);
 }
 
+class DomainCopyCountingColumn : public BoundColumnRefExpression {
+public:
+	DomainCopyCountingColumn(LogicalType type, ColumnBinding binding, idx_t &copies)
+	    : BoundColumnRefExpression(std::move(type), binding), copies(copies) {
+	}
+
+	unique_ptr<Expression> Copy() const override {
+		copies++;
+		return BoundColumnRefExpression::Copy();
+	}
+
+private:
+	idx_t &copies;
+};
+
+TEST_CASE("Projection domains avoid copying expressions with unsupported result types",
+          "[optimizer][relation_statistics]") {
+	DuckDB db;
+	Connection connection(db);
+	auto input = ColumnBinding(TableIndex(10), ProjectionIndex(0));
+	auto child_stats = CreateStats({input}, {1000}, 1000);
+	auto base_stats = NumericStats::CreateUnknown(LogicalType::INTEGER);
+	NumericStats::SetMin(base_stats, Value::INTEGER(1));
+	NumericStats::SetMax(base_stats, Value::INTEGER(3));
+	child_stats.columns[0].base_stats = make_shared_ptr<BaseStatistics>(std::move(base_stats));
+
+	vector<LogicalType> types {LogicalType::VARCHAR, LogicalType::FLOAT,    LogicalType::DOUBLE,
+	                           LogicalType::HUGEINT, LogicalType::UHUGEINT, LogicalType::DECIMAL(38, 2)};
+	for (auto &type : types) {
+		CAPTURE(type.ToString());
+		idx_t copies = 0;
+		vector<unique_ptr<Expression>> expressions;
+		expressions.push_back(BoundCastExpression::AddCastToType(
+		    *connection.context, make_uniq<DomainCopyCountingColumn>(LogicalType::INTEGER, input, copies), type));
+		copies = 0;
+		LogicalProjection projection(TableIndex(20), std::move(expressions));
+		auto projected = RelationStatisticsHelper::ExtractProjectionStats(projection, child_stats, *connection.context);
+		REQUIRE(projected);
+		REQUIRE(projected->columns[0].total_domain.distinct_count == 1000);
+		REQUIRE(projected->columns[0].current_domain.distinct_count == 1000);
+		REQUIRE(copies == 0);
+	}
+}
+
+TEST_CASE("Projection domains still derive integer and narrow decimal ranges", "[optimizer][relation_statistics]") {
+	DuckDB db;
+	Connection connection(db);
+	auto input = ColumnBinding(TableIndex(10), ProjectionIndex(0));
+	auto child_stats = CreateStats({input}, {1000}, 1000);
+	auto base_stats = NumericStats::CreateUnknown(LogicalType::INTEGER);
+	NumericStats::SetMin(base_stats, Value::INTEGER(1));
+	NumericStats::SetMax(base_stats, Value::INTEGER(3));
+	child_stats.columns[0].base_stats = make_shared_ptr<BaseStatistics>(std::move(base_stats));
+
+	vector<LogicalType> types {LogicalType::BIGINT, LogicalType::UTINYINT, LogicalType::DECIMAL(9, 2)};
+	for (auto &type : types) {
+		CAPTURE(type.ToString());
+		idx_t copies = 0;
+		vector<unique_ptr<Expression>> expressions;
+		expressions.push_back(BoundCastExpression::AddCastToType(
+		    *connection.context, make_uniq<DomainCopyCountingColumn>(LogicalType::INTEGER, input, copies), type));
+		copies = 0;
+		LogicalProjection projection(TableIndex(20), std::move(expressions));
+		auto projected = RelationStatisticsHelper::ExtractProjectionStats(projection, child_stats, *connection.context);
+		REQUIRE(projected);
+		idx_t expected = type.id() == LogicalTypeId::DECIMAL ? 201 : 3;
+		REQUIRE(projected->columns[0].total_domain.distinct_count == expected);
+		REQUIRE(projected->columns[0].current_domain.distinct_count == expected);
+		REQUIRE(copies > 0);
+	}
+}
+
 TEST_CASE("Grouping sets discard inherited SEMI domain evidence", "[optimizer][relation_statistics]") {
 	DuckDB db;
 	Connection connection(db);
