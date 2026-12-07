@@ -4,6 +4,7 @@
 // bbdc308d5488e8fb09c04c0d17ac6268e6b725d3 (2026-11-02).
 #include "catch.hpp"
 #include "duckdb/common/crc.hpp"
+#include "duckdb/common/gzip/deflate.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -136,3 +137,13 @@ TEST_CASE("CRC combine", "[crc]") {
 	REQUIRE(Crc64NvmeCombine(Crc64NvmeCombine(v64, 0, top - 1), 0, top) == Crc64NvmeCombine(v64, 0, ~0ull));
 }
 
+// Crc32Ieee is the same CRC as gzip's GZipCRC32 - byte-exact across lengths
+// crossing all internal dispatch thresholds.
+TEST_CASE("CRC32-IEEE equals GZipCRC32", "[crc]") {
+	auto buf = RandomBuffer(70000);
+	for (size_t len : {size_t(0), size_t(1), size_t(9), size_t(63), size_t(1023), size_t(4097), size_t(70000)}) {
+		REQUIRE(Crc32Ieee(0, buf.data(), len) == GZipCRC32(0, buf.data(), len));
+		uint32_t start = uint32_t(Rng());
+		REQUIRE(Crc32Ieee(start, buf.data(), len) == GZipCRC32(start, buf.data(), len));
+	}
+}
