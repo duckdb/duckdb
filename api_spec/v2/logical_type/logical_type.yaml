@@ -166,9 +166,18 @@ functions:
 
       With parameters, the id resolves to its canonical built-in type and binds
       through the same constructors as factory_create_type_from_name, so the parameterized
-      kinds construct here too: decimal(width, scale); list(T); array(T, size);
-      map(K, V); struct(fields); union(members); enum(entries); and varchar
-      with a named "collation" parameter. Parameters are (name, value) pairs in
+      kinds construct here too:
+
+      - decimal(width, scale);
+      - list(T);
+      - array(T, size);
+      - map(K, V);
+      - struct(fields);
+      - union(members);
+      - enum(entries); and
+      - varchar with a named "collation" parameter.
+
+      Parameters are (name, value) pairs in
       two parallel arrays, exactly as for factory_create_type_from_name.
 
       Returns ERROR_INPUT_INVALID when param_count is 0 and the id needs
@@ -244,10 +253,16 @@ functions:
       may be NULL to make every parameter positional, and an empty entry
       makes that one parameter positional. Child types cross as TYPE values,
       built with value_create_type. The
-      built-in shapes are: decimal(width, scale); list(T); array(T, size);
-      map(K, V); struct(fields, as named or all-positional TYPE values);
-      union(members, as named TYPE values); enum(entries, as VARCHAR values);
-      and varchar with a named "collation" VARCHAR parameter.
+      built-in shapes are:
+
+      - decimal(width, scale);
+      - list(T);
+      - array(T, size);
+      - map(K, V);
+      - struct(fields, as named or all-positional TYPE values);
+      - union(members, as named TYPE values);
+      - enum(entries, as VARCHAR values); and
+      - varchar with a named "collation" VARCHAR parameter.
 
       A name that resolves to a type with no bind function takes no parameters,
       and passing any fails. Bind errors — unknown name, wrong parameter count
@@ -363,7 +378,7 @@ functions:
     description: |
       Creates a copy of a logical type.
 
-      On success, writes the new caller-owned handle into *out_type; destroy it
+      On success, writes the new caller-owned handle into `*out_type`; destroy it
       via logical_type_destroy.
     role: constructor
     belongs_to: logical_type
@@ -504,10 +519,10 @@ functions:
       wildcard rather than a parseable SQL type.
 
       Writes into a caller-supplied buffer, so nothing is allocated on the
-      caller's behalf and nothing has to be freed. Pass out_text = NULL to size
+      caller's behalf and nothing has to be freed. Pass `out_text = NULL` to size
       the buffer without rendering into it: out_length then receives the
-      length, and out_capacity is ignored. With out_text != NULL, out_capacity
-      must be at least out_length + 1, or the call returns
+      length, and out_capacity is ignored. With `out_text != NULL`, out_capacity
+      must be at least `out_length + 1`, or the call returns
       ERROR_INPUT_OBJECT_SIZE with out_length set to the required length and
       out_text left untouched.
 
@@ -548,13 +563,20 @@ functions:
       Returns the number of value parameters of a logical type.
 
       The inspection dual of create_type_from_name: these are the parameters
-      that reconstruct the type through it. Per kind: DECIMAL 2 (width, scale);
-      LIST 1 (element type); ARRAY 2 (element type, size); MAP 2 (key type,
-      value type); STRUCT and TUPLE one per field; UNION one per member; ENUM
-      one per dictionary entry; VARCHAR 1 when a collation is set, else 0;
-      GEOMETRY and GEOGRAPHY 1 when a coordinate system is set, else 0;
-      everything else 0. A
-      bound type reports only what it actually carries, so a bind-time modifier
+      that reconstruct the type through it. Per kind:
+
+      - DECIMAL 2 (width, scale);
+      - LIST 1 (element type);
+      - ARRAY 2 (element type, size);
+      - MAP 2 (key type, value type);
+      - STRUCT and TUPLE one per field;
+      - UNION one per member;
+      - ENUM one per dictionary entry;
+      - VARCHAR 1 when a collation is set, else 0;
+      - GEOMETRY and GEOGRAPHY 1 when a coordinate system is set, else 0;
+      - everything else 0.
+
+      A bound type reports only what it actually carries, so a bind-time modifier
       that is not retained — an ignored VARCHAR length, say — does not
       reappear.
     role: getter

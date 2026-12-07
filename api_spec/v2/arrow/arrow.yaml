@@ -365,10 +365,11 @@ functions:
       The chunk's types must match the ones the exporter was created with, or the call is rejected with
       `ERROR_INPUT_INVALID` before anything is read.
 
-      `consume` decides only what happens to the caller's handle, since the data is copied either way. When true the
-      chunk is destroyed and the slot set to NULL, saving a `[[data_chunk_destroy]]` for a chunk the caller owns.
-      When false the chunk is left untouched, which is what a chunk borrowed from a callback needs, such as the output
-      chunk of a table function's exec callback, which the caller does not own and must not destroy.
+      `consume` decides only what happens to the caller's handle, since the data is copied either way.
+
+      - When true the chunk is destroyed and the slot set to NULL, saving a `[[data_chunk_destroy]]` for a chunk the caller owns.
+      - When false the chunk is left untouched, which is what a chunk borrowed from a callback needs, such as the output
+        chunk of a table function's exec callback, which the caller does not own and must not destroy.
     role: method
     belongs_to: arrow_exporter
     parameters:

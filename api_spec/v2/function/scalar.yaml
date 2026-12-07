@@ -830,8 +830,8 @@ functions:
       Returns how many argument vectors this invocation carries, split into the four parts of the argument list.
 
       The parts and their order are those the bind callback saw through `[[function_bind_get_arg_count]]`, and the
-      vectors are at the same indices. Valid indices for `[[scalar_function_exec_get_arg]]` are [0, the sum of the four
-      counts). Every out-parameter may be NULL, in which case nothing is written to it.
+      vectors are at the same indices. Valid indices for `[[scalar_function_exec_get_arg]]` are `[0, the sum of the four
+      counts)`. Every out-parameter may be NULL, in which case nothing is written to it.
     parameters:
       info:
         type: scalar_function_exec_info
@@ -961,8 +961,8 @@ functions:
       Returns how many arguments the call site has, split into the four parts of the argument list.
 
       The parts and their order are those the bind callback saw through `[[function_bind_get_arg_count]]`, and the
-      arguments are at the same indices. Valid indices for `[[scalar_function_stats_get_arg_stats]]` are [0, the sum of
-      the four counts). Every out-parameter may be NULL, in which case nothing is written to it.
+      arguments are at the same indices. Valid indices for `[[scalar_function_stats_get_arg_stats]]` are `[0, the sum of
+      the four counts)`. Every out-parameter may be NULL, in which case nothing is written to it.
     parameters:
       info:
         type: scalar_function_stats_info

@@ -214,7 +214,7 @@ functions:
         description: The chunk.
       index:
         type: idx
-        description: The vector index, in [0, vector_count).
+        description: The vector index, in `[0, vector_count)`.
       out_vector:
         type: vector
         indirection: 1

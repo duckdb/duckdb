@@ -169,13 +169,13 @@ functions:
     description: |
       Yields the next statement, or NULL when exhausted.
 
-      On success *out_statement receives the next owned statement, or NULL once
+      On success `*out_statement` receives the next owned statement, or NULL once
       the iterator is exhausted — repeatedly, so calling again is harmless. A
       parse error within the input surfaces no later than the call that reaches
       the failing statement: an implementation that parses eagerly reports it
       from parse_sql instead and yields no statements at all, while an
       incremental one yields the statements ahead of the failure first. On
-      failure *out_statement is set to NULL.
+      failure `*out_statement` is set to NULL.
     role: method
     belongs_to: statement_iterator
     parameters:
@@ -223,7 +223,7 @@ functions:
       DEFAULT) has a schema known only at execution, and is reported with
       ERROR_INPUT_METADATA_DEFERRED; execute it instead.
 
-      *out_schema and *out_parameters are set to NULL on failure.
+      `*out_schema` and `*out_parameters` are set to NULL on failure.
     role: method
     belongs_to: sql_statement
     parameters:
@@ -420,7 +420,7 @@ functions:
       ($1 or ?), the identifier for a named one ($name). Positional indices may
       be gapped ($1 and $3 without $2), in which case the names are "1" and "3"
       at positions 0 and 1. The view is valid until the statement is destroyed.
-      An index outside [0, count) is rejected with ERROR_INPUT_OUT_OF_RANGE.
+      An index outside `[0, count)` is rejected with ERROR_INPUT_OUT_OF_RANGE.
     role: getter
     belongs_to: sql_statement
     parameters:

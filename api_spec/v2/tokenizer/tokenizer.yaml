@@ -58,7 +58,7 @@ functions:
       only, the caller may free it once this call returns. Whitespace is not a token. Malformed input is not an error;
       `[[token_iterator_ends_unterminated]]` reports whether the input ended inside an open token.
 
-      *out_iterator is set to NULL on failure.
+      `*out_iterator` is set to NULL on failure.
     role: constructor
     belongs_to: token_iterator
     parameters:
@@ -93,7 +93,7 @@ functions:
       Yields the next token, or END_OF_INPUT once exhausted.
 
       On success writes the token's class, byte offset and byte length into the out-parameters. The lexeme is the input
-      bytes [start, start + length). Once the input is exhausted, every call gives TOKEN_TYPE_END_OF_INPUT with start
+      bytes `[start, start + length)`. Once the input is exhausted, every call gives TOKEN_TYPE_END_OF_INPUT with start
       equal to the input length and length 0. On failure out params are set to TOKEN_TYPE_INVALID, 0, 0.
     role: method
     belongs_to: token_iterator

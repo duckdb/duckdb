@@ -111,7 +111,7 @@ functions:
       statement type, and the result type.
 
       `parameter_values` binds the statement's parameters as constants for this execution. Binding is positional by
-      default ($1 = element 0); supply `parameter_names` to bind by name instead, where a non-empty entry binds its
+      default (`$1 = element 0`); supply `parameter_names` to bind by name instead, where a non-empty entry binds its
       value to that named parameter ($name, matched case-insensitively) and an empty entry stays positional. Pass
       NULL for both arrays, or a count of 0, for a statement without parameters. Both arrays are borrowed and copied
       in, so the caller still owns and destroys them. A key set that does not match the statement's parameters is
@@ -139,7 +139,7 @@ functions:
         description: |
           Optional. An array of `parameter_count` parameter names; a non-empty entry binds its value to the named
           parameter ($name, case-insensitive), an empty entry (NULL or zero length) keeps it positional
-          ($1 = element 0). Pass NULL to bind everything positionally.
+          (`$1 = element 0`). Pass NULL to bind everything positionally.
       parameter_names_lengths:
         type: idx
         indirection: 1
@@ -152,7 +152,7 @@ functions:
         const: true
         description: |
           Optional. An array of `parameter_count` values. Each binds by name when `parameter_names` supplies one, and
-          positionally ($1 = element 0) otherwise. Borrowed and copied in. Pass NULL for a statement without
+          positionally (`$1 = element 0`) otherwise. Borrowed and copied in. Pass NULL for a statement without
           parameters.
       parameter_count:
         type: idx

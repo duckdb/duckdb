@@ -429,11 +429,11 @@ functions:
         description: The length of `path` in bytes. `path` need not be null-terminated and may be NULL only when this is 0.
       sink:
         type: text_sink
-        description: Receives the expanded path in a single call. Borrowed for the duration of that call; see text_sink for the full contract.
+        description: Receives the expanded path in a single call. Borrowed for the duration of that call; see `text_sink` for the full contract.
       user_data:
         type: void
         indirection: 1
-        description: Opaque pointer passed through to sink untouched. May be NULL.
+        description: Opaque pointer passed through to `sink` untouched. May be NULL.
       err:
         type: error_info
         indirection: 1

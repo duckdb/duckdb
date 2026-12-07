@@ -109,7 +109,7 @@ functions:
       Sets what it costs to apply this cast implicitly.
 
       The binder uses the cost to choose between candidate implicit casts: a lower non-negative cost makes the
-      cast more likely to be picked, a higher one less likely. Built-in widening casts sit in the [0, 20] range,
+      cast more likely to be picked, a higher one less likely. Built-in widening casts sit in the `[0, 20]` range,
       so a cost above 100 effectively puts this cast last. A negative cost -- the default -- means the cast is
       never applied implicitly and is reached only through an explicit CAST or TRY_CAST.
     parameters:

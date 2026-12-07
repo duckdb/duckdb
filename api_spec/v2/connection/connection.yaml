@@ -141,7 +141,7 @@ functions:
         type: f64
         indirection: 1
         kind: OUT
-        description: "Receives the percentage complete in [0, 100], -1 if tracking is disabled, no query is active, or no progress has been published yet."
+        description: "Receives the percentage complete in `[0, 100]`, -1 if tracking is disabled, no query is active, or no progress has been published yet."
       out_rows_processed:
         type: u64
         indirection: 1

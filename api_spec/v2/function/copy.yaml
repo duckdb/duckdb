@@ -518,7 +518,7 @@ functions:
     description: |
       Returns the number of columns being written, i.e. the columns of the rows every batch carries.
 
-      Valid indices for `[[copy_to_bind_get_column_type]]` and `[[copy_to_bind_get_column_name]]` are [0, count).
+      Valid indices for `[[copy_to_bind_get_column_type]]` and `[[copy_to_bind_get_column_name]]` are `[0, count)`.
     parameters:
       info:
         type: copy_to_bind_info
@@ -599,7 +599,7 @@ functions:
 
       The engine's own options (e.g. `USE_TMP_FILE` or `BATCH_SIZE`) are handled before the function sees the
       statement and are not included. Valid indices for `[[copy_to_bind_get_option_name]]` and `[[copy_to_bind_get_option_value]]` are
-      [0, count). The options are ordered by name.
+      `[0, count)`. The options are ordered by name.
     parameters:
       info:
         type: copy_to_bind_info
@@ -653,9 +653,11 @@ functions:
     description: |
       Retrieves the value of the option at the given index.
 
-      An option written with a single value (e.g. `DELIM ','`) yields that value. An option written as a bare name
-      (e.g. `HEADER`) yields the BOOLEAN `true`. An option written with a parenthesized list (e.g. `KEYS (a, b)`)
-      yields a tuple: an unnamed STRUCT with one field per element, in order. Fails if the index is out of bounds.
+      - An option written with a single value (e.g. `DELIM ','`) yields that value.
+      - An option written as a bare name (e.g. `HEADER`) yields the BOOLEAN `true`.
+      - An option written with a parenthesized list (e.g. `KEYS (a, b)`) yields a tuple: an unnamed STRUCT with one field per element, in order.
+
+      Fails if the index is out of bounds.
       The returned value is owned by the caller and must be destroyed via `[[value_destroy]]`.
     parameters:
       info:
@@ -1215,7 +1217,7 @@ functions:
       Returns the number of columns the target table expects, i.e. the columns every batch the exec callback
       produces must carry, in this order.
 
-      Valid indices for `[[copy_from_bind_get_column_type]]` and `[[copy_from_bind_get_column_name]]` are [0, count).
+      Valid indices for `[[copy_from_bind_get_column_type]]` and `[[copy_from_bind_get_column_name]]` are `[0, count)`.
     parameters:
       info:
         type: copy_from_bind_info
@@ -1295,7 +1297,7 @@ functions:
       Returns the number of options the `COPY` statement passed to the function.
 
       Every option other than `FORMAT` is included. Valid indices for `[[copy_from_bind_get_option_name]]` and `[[copy_from_bind_get_option_value]]` are
-      [0, count). The options are ordered by name.
+      `[0, count)`. The options are ordered by name.
     parameters:
       info:
         type: copy_from_bind_info
@@ -1349,9 +1351,11 @@ functions:
     description: |
       Retrieves the value of the option at the given index.
 
-      An option written with a single value (e.g. `DELIM ','`) yields that value. An option written as a bare name
-      (e.g. `HEADER`) yields the BOOLEAN `true`. An option written with a parenthesized list (e.g. `KEYS (a, b)`)
-      yields a tuple: an unnamed STRUCT with one field per element, in order. Fails if the index is out of bounds.
+      - An option written with a single value (e.g. `DELIM ','`) yields that value.
+      - An option written as a bare name (e.g. `HEADER`) yields the BOOLEAN `true`.
+      - An option written with a parenthesized list (e.g. `KEYS (a, b)`) yields a tuple: an unnamed STRUCT with one field per element, in order.
+
+      Fails if the index is out of bounds.
       The returned value is owned by the caller and must be destroyed via `[[value_destroy]]`.
     parameters:
       info:

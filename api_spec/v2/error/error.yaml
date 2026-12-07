@@ -60,7 +60,7 @@ functions:
       Retrieves the error text body without the leading category prefix.
 
       Returns a borrowed view of the same text error_info_get_text reports,
-      minus the leading "<Type> Error: " prefix. This is the authoritative
+      minus the leading `"<Type> Error: "` prefix. This is the authoritative
       unprefixed body: the API exposes no type name, so the prefix cannot be
       reconstructed and the body cannot be derived from error_info_get_text.
       Unprefixed does not mean plain — the body keeps whatever form it was

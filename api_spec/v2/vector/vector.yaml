@@ -360,7 +360,7 @@ functions:
         description: The vector to read from.
       row:
         type: idx
-        description: The logical row index, in [0, vector_get_size).
+        description: The logical row index, in `[0, vector_get_size)`.
       out_value:
         type: value
         indirection: 1
@@ -398,7 +398,7 @@ functions:
         description: The vector to write to.
       row:
         type: idx
-        description: The logical row index, in [0, vector_get_size).
+        description: The logical row index, in `[0, vector_get_size)`.
       value:
         type: value
         description: The borrowed value to write. Copied in; cast to the vector's type.
@@ -589,8 +589,8 @@ functions:
     description: |
       Sets a vector to a SEQUENCE representation.
 
-      Afterwards the vector represents the arithmetic sequence start,
-      start+increment, start+2*increment, ... over count elements. No data
+      Afterwards the vector represents the arithmetic sequence `start`,
+      `start+increment`, `start+2*increment`, ... over count elements. No data
       pointer is involved; the three parameters describe the sequence
       completely.
     role: method
@@ -644,7 +644,7 @@ functions:
         description: The vector to write to.
       row:
         type: idx
-        description: The logical row index, in [0, vector_get_size).
+        description: The logical row index, in `[0, vector_get_size)`.
       err:
         type: error_info
         indirection: 1
@@ -659,7 +659,7 @@ functions:
 
       Allocates the mask on first use, so the returned pointer is always
       non-null. Each uint64_t word covers 64 rows: bit N of word W is row
-      W*64+N. A set bit means valid; a cleared bit means NULL.
+      `W*64+N`. A set bit means valid; a cleared bit means NULL.
 
       A raw mask write marks only this vector's rows. Clearing a STRUCT or
       ARRAY parent bit leaves the descendant elements untouched, which violates
@@ -762,8 +762,11 @@ functions:
     description: |
       Returns the number of child vectors a nested vector exposes.
 
-      1 for LIST, MAP and ARRAY; the field count for STRUCT; member_count + 1
-      for UNION, the tag plus the members; and 0 for any non-nested kind.
+      - 1 for LIST, MAP and ARRAY;
+      - the field count for STRUCT;
+      - `member_count + 1` for UNION, the tag plus the members;
+      - and 0 for any non-nested kind.
+
       vector_get_child documents what each index addresses.
     role: getter
     belongs_to: vector
@@ -788,11 +791,15 @@ functions:
     description: |
       Borrows a child vector by index.
 
-      What each index addresses, by kind: LIST and ARRAY expose [0] = the
-      elements; MAP [0] = the entries, a STRUCT(key, value) whose children are
-      the keys and the values; STRUCT and TUPLE [i] = field i; and UNION [0] =
-      the tag with [1..N] = the members. Note that value_get_child diverges on
-      UNION, exposing only the active member.
+      What each index addresses, by kind:
+
+      - LIST and ARRAY expose `[0]` = the elements;
+      - MAP `[0]` = the entries, a STRUCT(key, value) whose children are
+        the keys and the values;
+      - STRUCT and TUPLE `[i]` = field i;
+      - and UNION `[0]` = the tag with `[1..N]` = the members.
+
+      Note that value_get_child diverges on UNION, exposing only the active member.
 
       The returned child is borrowed and lives as long as the owning chunk.
       Returns ERROR_INPUT_INVALID if the vector has no children, or if the
@@ -805,7 +812,7 @@ functions:
         description: The nested vector to descend into.
       index:
         type: idx
-        description: The child index, in [0, vector_get_child_count).
+        description: The child index, in `[0, vector_get_child_count)`.
       out_child:
         type: vector
         indirection: 1
@@ -851,19 +858,19 @@ functions:
       interprets them.
 
       Writes the big-endian magnitude bytes into out_data and the sign flag
-      into out_is_negative; reconstruct the integer as (-1)**out_is_negative *
-      unsigned_big_endian(out_data[0..out_length]). Materializing the bytes is
+      into out_is_negative; reconstruct the integer as `(-1)**out_is_negative *
+      unsigned_big_endian(out_data[0..out_length])`. Materializing the bytes is
       unavoidable, since a negative bignum stores its magnitude bit-inverted,
       but the buffer belongs to the caller: this function never allocates and
       hands back nothing to free.
 
-      Pass out_data = NULL to size the buffer without decoding. out_length then
+      Pass `out_data = NULL` to size the buffer without decoding. out_length then
       receives the exact number of magnitude bytes and out_is_negative the
       sign, and out_capacity is ignored. The size comes straight out of the
       storage header, so the query is O(1) and exact — a size call followed by
       a decode call never needs a retry loop.
 
-      With out_data != NULL, out_capacity must be at least out_length bytes, or
+      With `out_data != NULL`, out_capacity must be at least out_length bytes, or
       the call returns ERROR_INPUT_OBJECT_SIZE with out_length set to the
       required size and out_data left untouched. On success exactly out_length
       bytes are written, and the rest of the buffer is not modified.
@@ -916,19 +923,19 @@ functions:
       expects. Those bytes are opaque: the storage encoding is not a committed
       part of this API.
 
-      Pass out_data = NULL to size the buffer without encoding. out_length then
+      Pass `out_data = NULL` to size the buffer without encoding. out_length then
       receives the exact number of storage bytes, and out_capacity is ignored.
       The size is a fixed function of in_length, so the query is O(1) and
       exact.
 
-      With out_data != NULL, out_capacity must be at least out_length bytes, or
+      With `out_data != NULL`, out_capacity must be at least out_length bytes, or
       the call returns ERROR_INPUT_OBJECT_SIZE with out_length set to the
       required size and out_data left untouched. On success exactly out_length
       bytes are written, and the rest of the buffer is not modified.
 
       The magnitude must be canonical, matching what bignum_decode produces:
-      in_length >= 1 with no leading zero bytes, so the value zero is the
-      single byte 0x00 with is_negative = false. A NULL in_data, an in_length
+      `in_length >= 1` with no leading zero bytes, so the value zero is the
+      single byte 0x00 with `is_negative = false`. A NULL in_data, an in_length
       of 0, a leading zero byte, or a negative zero returns
       ERROR_INPUT_INVALID; a magnitude beyond the maximum bignum width returns
       ERROR_INPUT_OUT_OF_RANGE.
@@ -941,7 +948,7 @@ functions:
         kind: IN
       in_length:
         type: idx
-        description: Size of in_data in bytes. Must be >= 1.
+        description: Size of in_data in bytes. Must be `>= 1`.
       is_negative:
         type: bool
         description: True to encode a negative value.
@@ -972,6 +979,7 @@ functions:
       Validates all `text_length` bytes of `text` as UTF-8, including bytes after embedded NUL characters.
 
       Returns ERROR_INPUT_INVALID if any of:
+
       - text is NULL and text_length is nonzero.
       - The input contains malformed UTF-8.
 

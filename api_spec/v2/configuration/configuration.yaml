@@ -183,11 +183,13 @@ functions:
       Writes an option in this config.
 
       `scope` chooses the destination, mirroring SQL:
+
         - DEFAULT writes to the option's default scope, like a bare
           `SET name = value`.
         - GLOBAL writes through to the instance, visible to all connections,
           like `SET GLOBAL`.
         - SESSION writes to one connection's session only, like `SET SESSION`.
+
       A scope neither the option (`[[option_supports_scope]]`) nor the config
       supports returns ERROR_INPUT_INVALID; an instance's config supports only
       GLOBAL. The value is cast to the option's type as SQL `SET` does. An
@@ -341,7 +343,7 @@ functions:
     description: |
       Describes the config option at the given index on this config's instance.
 
-      Index space: [0, core_count) addresses core options, [core_count, total)
+      Index space: `[0, core_count)` addresses core options, `[core_count, total)`
       extension options. The mapping is stable for as long as no extension
       registers new options. An out-of-range index returns ERROR_INPUT_INVALID.
       The caller destroys the returned option.
@@ -353,7 +355,7 @@ functions:
         description: "The config whose instance registered the options."
       index:
         type: idx
-        description: "The option index, in [0, option_count)."
+        description: "The option index, in `[0, option_count)`."
       out_option:
         type: option
         indirection: 1
@@ -564,7 +566,7 @@ functions:
         description: "The option."
       index:
         type: idx
-        description: "The alias index, in [0, alias_count)."
+        description: "The alias index, in `[0, alias_count)`."
       out_alias:
         type: char
         indirection: 2

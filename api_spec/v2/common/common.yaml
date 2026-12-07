@@ -58,9 +58,9 @@ handles:
       An opaque, owned, read-only descriptor of a single config option as
       registered on an instance: its canonical name, default value,
       description, the scopes it may be written at, and aliases. It carries no
-      current value: read that with the *_get_option_value functions, and
-      write it with the *_set_option functions. Returned by the
-      *_get_option_by_name and *_get_option_by_index functions; the caller
+      current value: read that with the `*_get_option_value` functions, and
+      write it with the `*_set_option` functions. Returned by the
+      `*_get_option_by_name` and `*_get_option_by_index` functions; the caller
       always destroys it via `[[option_destroy]]`.
     cleanup_with: option_destroy
   # Error reporting. Every fallible function takes a trailing
@@ -85,7 +85,7 @@ handles:
       kind-specific metadata: decimal width and scale, enum dictionary, list /
       array / struct / map / union child types, alias. A type is read-only once
       constructed; instances arrive from a query result schema, or from one of
-      the create_type_* constructors. Always destroy via `[[logical_type_destroy]]`.
+      the `create_type_*` constructors. Always destroy via `[[logical_type_destroy]]`.
       Borrowed strings returned by the getters are valid only until then.
     cleanup_with: logical_type_destroy
   value:

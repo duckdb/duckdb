@@ -1035,7 +1035,7 @@ functions:
         description: The progress info handle.
       progress:
         type: f64
-        description: The fraction of the scan that is complete, in [0.0, 1.0].
+        description: The fraction of the scan that is complete, in `[0.0, 1.0]`.
       err:
         type: error_info
         indirection: 1
@@ -1262,7 +1262,7 @@ functions:
       Every partition reported this way carries exactly one distinct value for the column, so the value serves
       as both the minimum and maximum of the partition's range. The value is borrowed and copied, and must be
       of the declared type of the corresponding result column. Required once for every index in `[0,
-      `[[data_source_partition_data_get_partition_column_count]]`)` before the callback returns; calling
+      [[data_source_partition_data_get_partition_column_count]])` before the callback returns; calling
       it again for the same index overwrites the previous value. The reported value only takes effect
       together with a changed `[[data_source_partition_data_set_batch_index]]`: reporting a different
       value under an unchanged batch index fails the query once the callback returns. Fails with
@@ -1355,6 +1355,7 @@ functions:
       accepts).
 
       The metrics a scan can report are counters:
+
       - `operator.rows_scanned`: the rows the scan read.
       - `operator.row_groups_scanned`: the row groups the scan read. A row group is the unit a format lets the scan
         skip, e.g. a Parquet row group or an ORC stripe.

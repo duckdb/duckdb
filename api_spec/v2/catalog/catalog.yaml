@@ -123,7 +123,7 @@ functions:
       Returns the number of columns of the described table.
 
       Counts every column in declared order, generated columns included. Valid indices for
-      `[[table_description_get_column]]` are [0, count).
+      `[[table_description_get_column]]` are `[0, count)`.
     role: getter
     belongs_to: table_description
     parameters:

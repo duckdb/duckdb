@@ -465,8 +465,8 @@ functions:
     description: |
       Sets the update callback of the aggregate function.
 
-      The update callback is invoked during query execution with a batch of input rows: row i of every argument
-      vector must be aggregated into state i of the state array. An update callback must be set before
+      The update callback is invoked during query execution with a batch of input rows: row `i` of every argument
+      vector must be aggregated into state `i` of the state array. An update callback must be set before
       registration.
     parameters:
       function:
@@ -487,8 +487,8 @@ functions:
     description: |
       Sets the combine callback of the aggregate function.
 
-      The combine callback merges partial aggregate states computed in parallel: source state i must be
-      combined into target state i. A combine callback must be set before registration.
+      The combine callback merges partial aggregate states computed in parallel: source state `i` must be
+      combined into target state `i`. A combine callback must be set before registration.
     parameters:
       function:
         type: aggregate_function
@@ -508,8 +508,8 @@ functions:
     description: |
       Sets the finalize callback of the aggregate function.
 
-      The finalize callback produces the function's result: state i must be finalized into result row
-      offset + i of the result vector. A finalize callback must be set before registration.
+      The finalize callback produces the function's result: state `i` must be finalized into result row
+      `offset + i` of the result vector. A finalize callback must be set before registration.
     parameters:
       function:
         type: aggregate_function
@@ -784,8 +784,8 @@ functions:
       - [ "unstable", "v2.0.0", "2026-08-28" ]
     description: |
       Returns how many input rows this invocation carries. This is the length
-      of the argument vectors and of the state array: row i of every argument
-      vector must be aggregated into state i.
+      of the argument vectors and of the state array: row `i` of every argument
+      vector must be aggregated into state `i`.
     parameters:
       info:
         type: aggregate_function_update_info
@@ -808,8 +808,8 @@ functions:
       Returns how many argument vectors this invocation carries, split into the four parts of the argument list.
 
       The parts and their order are those the bind callback saw through `[[function_bind_get_arg_count]]`, and the
-      vectors are at the same indices. Valid indices for `[[aggregate_function_update_get_arg]]` are [0, the sum of the four
-      counts). Every out-parameter may be NULL, in which case nothing is written to it.
+      vectors are at the same indices. Valid indices for `[[aggregate_function_update_get_arg]]` are `[0, the sum of the four
+      counts)`. Every out-parameter may be NULL, in which case nothing is written to it.
     parameters:
       info:
         type: aggregate_function_update_info
@@ -872,7 +872,7 @@ functions:
       - [ "unstable", "v2.0.0", "2026-08-28" ]
     description: |
       Returns the array of aggregate states to update, one pointer per input
-      row: row i of every argument vector must be aggregated into state i.
+      row: row `i` of every argument vector must be aggregated into state `i`.
       Different rows may point to the same state.
     parameters:
       info:
@@ -956,7 +956,7 @@ functions:
       - [ "unstable", "v2.0.0", "2026-08-28" ]
     description: |
       Returns the array of source aggregate states, one pointer per pair.
-      Source i must be combined into target i; the source must not be
+      Source `i` must be combined into target `i`; the source must not be
       modified.
     parameters:
       info:
@@ -978,7 +978,7 @@ functions:
       - [ "unstable", "v2.0.0", "2026-08-28" ]
     description: |
       Returns the array of target aggregate states, one pointer per pair.
-      Source i must be combined into target i.
+      Source `i` must be combined into target `i`.
     parameters:
       info:
         type: aggregate_function_combine_info
@@ -1062,7 +1062,7 @@ functions:
       - [ "unstable", "v2.0.0", "2026-08-28" ]
     description: |
       Returns the array of aggregate states to finalize, one pointer per
-      state. State i must be finalized into result row offset + i.
+      state. State `i` must be finalized into result row `offset + i`.
     parameters:
       info:
         type: aggregate_function_finalize_info
@@ -1084,7 +1084,7 @@ functions:
     description: |
       Retrieves the result vector the finalize callback must write into.
 
-      State i must be finalized into result row offset + i, with the offset from
+      State `i` must be finalized into result row `offset + i`, with the offset from
       `[[aggregate_function_finalize_get_result_offset]]`. Borrowed; valid only for the duration of the
       callback.
     parameters:
@@ -1107,7 +1107,7 @@ functions:
       - [ "unstable", "v2.0.0", "2026-08-28" ]
     description: |
       Returns the offset in the result vector at which to start writing:
-      state i must be finalized into result row offset + i.
+      state `i` must be finalized into result row `offset + i`.
     parameters:
       info:
         type: aggregate_function_finalize_info
@@ -1255,8 +1255,8 @@ functions:
       Returns how many arguments the call site has, split into the four parts of the argument list.
 
       The parts and their order are those the bind callback saw through `[[function_bind_get_arg_count]]`, and the
-      arguments are at the same indices. Valid indices for `[[aggregate_function_stats_get_arg_stats]]` are [0, the sum of
-      the four counts). Every out-parameter may be NULL, in which case nothing is written to it.
+      arguments are at the same indices. Valid indices for `[[aggregate_function_stats_get_arg_stats]]` are `[0, the sum of
+      the four counts)`. Every out-parameter may be NULL, in which case nothing is written to it.
     parameters:
       info:
         type: aggregate_function_stats_info

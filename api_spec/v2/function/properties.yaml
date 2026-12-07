@@ -70,10 +70,10 @@ enums:
         description: "The function always returns the same result given the same input."
       FUNCTION_PROPERTY_STABILITY_VOLATILE:
         value: 0x010001
-        description: "The result may differ per row (e.g. random())."
+        description: "The result may differ per row (e.g. `random()`)."
       FUNCTION_PROPERTY_STABILITY_CONSISTENT_WITHIN_QUERY:
         value: 0x010002
-        description: "The result is stable within a single query/transaction but may change across queries (e.g. now())."
+        description: "The result is stable within a single query/transaction but may change across queries (e.g. `now()`)."
       # FUNCTION_PROPERTY_NULL_HANDLING (0x010100)
       FUNCTION_PROPERTY_NULL_HANDLING_DEFAULT:
         value: 0x010100

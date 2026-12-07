@@ -187,7 +187,13 @@ callbacks:
         type: u8
         indirection: 1
         kind: OUT
-        description: "GCM only. Encrypting - receives the authentication tag. Decrypting - holds the tag to verify; report an error on mismatch. Null for CTR."
+        description: |
+          GCM only.
+
+          - Encrypting - receives the authentication tag.
+          - Decrypting - holds the tag to verify; report an error on mismatch.
+
+          Null for CTR.
       tag_length:
         type: idx
         description: "The tag length in bytes - 16 for GCM, 0 for CTR."
@@ -600,7 +606,9 @@ functions:
     description: |
       Completes the stream.
 
-      GCM encryption: writes the 16-byte authentication tag into `tag`. GCM decryption: verifies the 16-byte `tag`, failing with an input error when it does not match, after which the cipher can only be destroyed. CTR: `tag` must be null and `tag_length` 0.
+      - GCM encryption: writes the 16-byte authentication tag into `tag`.
+      - GCM decryption: verifies the 16-byte `tag`, failing with an input error when it does not match, after which the cipher can only be destroyed.
+      - CTR: `tag` must be null and `tag_length` 0.
     parameters:
       stream:
         type: crypto_cipher

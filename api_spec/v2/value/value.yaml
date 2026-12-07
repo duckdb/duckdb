@@ -2164,10 +2164,14 @@ functions:
     description: |
       Returns the number of child values of a value.
 
-      Per type kind: the element count for LIST and ARRAY; the field count for
-      STRUCT and TUPLE; twice the entry count for MAP, whose children alternate
-      key, value; and 2 for UNION, the tag plus the active member. Everything
-      else reports 0, NULL values of any nested type included.
+      Per type kind:
+
+      - the element count for LIST and ARRAY;
+      - the field count for STRUCT and TUPLE;
+      - twice the entry count for MAP, whose children alternate key, value;
+      - and 2 for UNION, the tag plus the active member.
+
+      Everything else reports 0, NULL values of any nested type included.
     role: getter
     belongs_to: value
     parameters:
@@ -2191,15 +2195,16 @@ functions:
     description: |
       Returns one child of a composite value as an owned copy.
 
-      LIST and ARRAY children are the elements. STRUCT and TUPLE children are
-      the fields in declared order, and a STRUCT's field names come from its
-      type, via logical_type_get_param. MAP children alternate key, value,
-      symmetric with value_create_map. UNION children are [0] the tag, as a
-      UTINYINT value, and [1] the active member, because a union value holds
-      only that one member.
+      - LIST and ARRAY children are the elements.
+      - STRUCT and TUPLE children are the fields in declared order, and a STRUCT's field names come from its
+        type, via logical_type_get_param.
+      - MAP children alternate key, value, symmetric with value_create_map.
+      - UNION children are `[0]` the tag, as a
+        UTINYINT value, and `[1]` the active member, because a union value holds
+        only that one member.
 
       Note the divergence from vector_get_child, which descends structurally
-      and so exposes [0] = tag and [1..N] = ALL members. Code written to
+      and so exposes `[0] = tag` and `[1..N] = ALL members`. Code written to
       descend generically over both must account for that difference.
 
       An out-of-range index returns ERROR_INPUT_INVALID, as does any index on a
@@ -2213,7 +2218,7 @@ functions:
         description: The value to read.
       index:
         type: idx
-        description: The child index, in [0, child_count).
+        description: The child index, in `[0, child_count)`.
       out_child:
         type: value
         indirection: 1
@@ -2354,9 +2359,9 @@ functions:
       Writes into a caller-supplied buffer, so nothing is allocated on the
       caller's behalf and nothing has to be freed.
 
-      Pass out_string = NULL to size the buffer without rendering into it:
+      Pass `out_string = NULL` to size the buffer without rendering into it:
       out_length then receives the length, and out_capacity is ignored. With
-      out_string != NULL, out_capacity must be at least out_length + 1, or the
+      `out_string != NULL`, out_capacity must be at least `out_length + 1`, or the
       call returns ERROR_INPUT_OBJECT_SIZE with out_length set to the required
       length and out_string left untouched.
 

@@ -86,7 +86,7 @@ enums:
         description: No chunk yet; step again, or block in result_wait.
       RESULT_STEP_STATUS_CHUNK:
         value: 1
-        description: A caller-owned chunk was written to *out_chunk, or an array to *out_array.
+        description: A caller-owned chunk was written to `*out_chunk`, or an array to `*out_array`.
       RESULT_STEP_STATUS_FINISHED:
         value: 2
         description: Stream exhausted. Sticky.
@@ -113,8 +113,8 @@ functions:
       the caller destroys it with sql_statement_destroy.
 
       parameter_values binds the statement's parameters as constants for this
-      execution. Binding is positional by default: the i-th value binds $(i+1),
-      matching SQL's own convention, so dense $1..$N and ? placeholders work
+      execution. Binding is positional by default: the i-th value binds `$(i+1)`,
+      matching SQL's own convention, so dense `$1..$N` and `?` placeholders work
       directly. Supply parameter_names to bind by name instead — a non-empty
       name binds its value to that named parameter ($name, matched
       case-insensitively), while an empty entry leaves that value
@@ -145,7 +145,7 @@ functions:
       logical types — is available on the returned handle immediately, before
       the first step.
 
-      *out_result is set to nullptr on failure.
+      `*out_result` is set to nullptr on failure.
     role: constructor
     belongs_to: result
     parameters:
@@ -159,7 +159,7 @@ functions:
         type: readonly_char_ptr
         indirection: 1
         kind: IN
-        description: Optional. An array of parameter_count parameter names; a non-empty entry binds its value to the named parameter ($name, case-insensitive), an empty entry (NULL or zero length) keeps it positional ($1 = element 0). Pass NULL for all-positional binding. Named and positional parameters cannot be mixed within one statement.
+        description: Optional. An array of parameter_count parameter names; a non-empty entry binds its value to the named parameter ($name, case-insensitive), an empty entry (NULL or zero length) keeps it positional (`$1 = element 0`). Pass NULL for all-positional binding. Named and positional parameters cannot be mixed within one statement.
       parameter_names_lengths:
         type: idx
         indirection: 1
@@ -170,7 +170,7 @@ functions:
         type: value
         indirection: 1
         const: true
-        description: Optional. An array of parameter_count value handles. Each binds by name when parameter_names supplies one, otherwise positionally ($1 = element 0). Borrowed (copied in). Pass NULL for an unparameterized statement.
+        description: Optional. An array of parameter_count value handles. Each binds by name when parameter_names supplies one, otherwise positionally (`$1 = element 0`). Borrowed (copied in). Pass NULL for an unparameterized statement.
       parameter_count:
         type: idx
         description: The number of parameters in parameter_names and parameter_values. Pass 0 for an unparameterized statement.
@@ -219,7 +219,7 @@ functions:
       conveniences — result_wait, result_fetch_chunk, result_drain — block, and
       are for synchronous callers. out_status reports the outcome:
 
-      - CHUNK: *out_chunk receives a caller-owned chunk (destroy via
+      - CHUNK: `*out_chunk` receives a caller-owned chunk (destroy via
         data_chunk_destroy). Written only for this status; nullptr otherwise.
       - WAITING: no chunk yet, but work was done. Transient: keep stepping and
         it resolves to CHUNK, FINISHED, CANCELLED, or an error. Block in
@@ -230,7 +230,7 @@ functions:
         has no status out-param, reports it as ERROR_RUNTIME_INTERRUPT.
 
       Execution errors come back as the return code plus err, never as a
-      status; out_status is then unspecified and *out_chunk is nullptr. Errors
+      status; out_status is then unspecified and `*out_chunk` is nullptr. Errors
       are sticky, so later steps report the same code.
     role: method
     belongs_to: result
@@ -242,7 +242,7 @@ functions:
         type: data_chunk
         indirection: 1
         kind: OUT
-        description: Receives an owned chunk if *out_status is CHUNK; set to nullptr otherwise.
+        description: Receives an owned chunk if `*out_status` is CHUNK; set to nullptr otherwise.
       out_status:
         type: RESULT_STEP_STATUS
         indirection: 1
@@ -261,15 +261,15 @@ functions:
       Blocks until the next chunk is available and returns it.
 
       A convenience over result_step: blocks until a chunk is produced or the
-      stream ends. On success *out_chunk receives a caller-owned chunk (destroy
+      stream ends. On success `*out_chunk` receives a caller-owned chunk (destroy
       via data_chunk_destroy), or nullptr at end-of-stream. End-of-stream is
-      sticky, so later calls keep succeeding with *out_chunk set to nullptr.
+      sticky, so later calls keep succeeding with `*out_chunk` set to nullptr.
 
       An interrupted query returns ERROR_RUNTIME_INTERRUPT — the same event
       result_step reports as status CANCELLED, carried on the error channel
       because this function has no status out-param.
 
-      On failure *out_chunk is set to nullptr. Errors are sticky, so later
+      On failure `*out_chunk` is set to nullptr. Errors are sticky, so later
       calls report the same code.
     role: method
     belongs_to: result
@@ -394,7 +394,7 @@ functions:
 
       A convenience over result_step: blocks until the stream is fully
       consumed, so every side effect is applied. Rows of a row-producing result
-      are discarded. For a CHANGED_ROWS result *out_rows_changed receives the
+      are discarded. For a CHANGED_ROWS result `*out_rows_changed` receives the
       affected row count; for every other result type, and for a stream whose
       Count chunk was already consumed, it receives 0.
 
@@ -402,7 +402,7 @@ functions:
       caller can choose between consuming rows and draining without inspecting
       the SQL. Draining an already FINISHED result succeeds. Cancellation
       surfaces as ERROR_RUNTIME_INTERRUPT; errors are sticky, and on failure
-      *out_rows_changed is unspecified.
+      `*out_rows_changed` is unspecified.
     role: method
     belongs_to: result
     parameters:
@@ -484,7 +484,7 @@ functions:
       Returns the result's output schema as a single schema handle.
 
       Builds an owned schema of the result's column names and types into
-      *out_schema; destroy it via schema_destroy. Prepare-time metadata,
+      `*out_schema`; destroy it via schema_destroy. Prepare-time metadata,
       available before the first step, or for an expanding statement once
       stepping has bound the row-producing statement (before that it fails with
       ERROR_INPUT_METADATA_DEFERRED). Never empty: a
@@ -494,7 +494,7 @@ functions:
       This schema is the authoritative source for the column types of the
       chunks the result produces; vectors do not carry their own type.
 
-      *out_schema is set to NULL on failure.
+      `*out_schema` is set to NULL on failure.
     role: getter
     belongs_to: result
     parameters:

@@ -201,7 +201,7 @@ functions:
       - [ "unstable", "v2.0.0", "2026-10-12" ]
     description: |
       Returns the number of children of the node. Valid indices for `[[query_metrics_node_get_child]]` are
-      [0, count).
+      `[0, count)`.
     role: getter
     belongs_to: query_metrics_node
     parameters:
@@ -249,7 +249,7 @@ functions:
       - [ "unstable", "v2.0.0", "2026-10-12" ]
     description: |
       Returns the number of metrics the node carries. Valid indices for `[[query_metrics_node_get_metric_name]]` and
-      `[[query_metrics_node_get_metric_value]]` are [0, count); the order of the metrics is unspecified.
+      `[[query_metrics_node_get_metric_value]]` are `[0, count)`; the order of the metrics is unspecified.
     role: getter
     belongs_to: query_metrics_node
     parameters:

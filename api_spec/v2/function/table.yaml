@@ -26,7 +26,7 @@ enums:
       A column a table function can produce next to the columns it declares in bind. A query asks for it by name,
       but it is not part of the function's result columns. Declared with `[[table_function_add_virtual_column]]`.
       In the column lists of the scan (e.g. `[[data_source_exec_get_column_index]]`), a virtual column is
-      identified by 2^63 plus its value in this enum.
+      identified by `2^63` plus its value in this enum.
     values:
       TABLE_VIRTUAL_COLUMN_FILE_ROW_NUMBER:
         value: 0
@@ -435,7 +435,7 @@ functions:
       only produces it when it is asked for. It then takes up a vector of the exec callback's output chunk, like any
       other column the scan produces. This requires projection pushdown (see
       `[[table_function_set_projection_pushdown]]`), which is what lets the engine ask for it. The global init, local
-      init and exec callbacks recognize the vector by its column index, which is 2^63 plus the value of the
+      init and exec callbacks recognize the vector by its column index, which is `2^63` plus the value of the
       `[[TABLE_VIRTUAL_COLUMN]]` (see e.g. `[[data_source_exec_get_column_index]]`).
     parameters:
       function:
