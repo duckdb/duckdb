@@ -158,11 +158,24 @@ static double EstimateFilterMatchFraction(const RelationColumnStats &probe, cons
 	return MinValue(CardinalityValue(1), *build_domain / probe_domain).GetDouble();
 }
 
+static bool IsFilteredScan(LogicalOperator &op) {
+	optional_ptr<LogicalOperator> current = op;
+	bool has_filter = false;
+	while (current->type == LogicalOperatorType::LOGICAL_FILTER ||
+	       current->type == LogicalOperatorType::LOGICAL_PROJECTION) {
+		has_filter |= current->type == LogicalOperatorType::LOGICAL_FILTER;
+		current = current->children[0].get();
+	}
+	return current->type == LogicalOperatorType::LOGICAL_GET &&
+	       (has_filter || current->Cast<LogicalGet>().table_filters.HasFilters());
+}
+
 static double DynamicFilterBuildBonus(LogicalComparisonJoin &join, const idx_t probe_idx, const idx_t build_idx,
                                       const idx_t build_cardinality, RelationStatsExtractor &statistics) {
 	if (!JoinFilterPushdownOptimizer::IsFiltering(join.children[build_idx])) {
 		return 1;
 	}
+	const bool filtered_scan = IsFilteredScan(*join.children[build_idx]);
 	optional_ptr<const RelationStats> probe;
 	optional_ptr<const RelationStats> build;
 	double max_avoided_rows = 0;
@@ -172,13 +185,18 @@ static double DynamicFilterBuildBonus(LogicalComparisonJoin &join, const idx_t p
 		}
 		auto &probe_expr = probe_idx == 0 ? cond.GetLHS() : cond.GetRHS();
 		auto &build_expr = build_idx == 0 ? cond.GetLHS() : cond.GetRHS();
-		if (probe_expr.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
-		    build_expr.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
-			continue;
-		}
 		auto target_rows = MaxDynamicFilterTargetCardinality(*join.children[probe_idx], probe_expr);
 		if (target_rows < JoinFilterBuildSideHeuristics::MIN_FILTER_TARGET_CARDINALITY ||
 		    build_cardinality > target_rows / JoinFilterBuildSideHeuristics::MAX_BUILD_TO_TARGET_RATIO) {
+			continue;
+		}
+		// Retain the scan-filter heuristic even when key domains are unavailable.
+		if (filtered_scan) {
+			max_avoided_rows = MaxValue(max_avoided_rows, static_cast<double>(target_rows));
+			continue;
+		}
+		if (probe_expr.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
+		    build_expr.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
 			continue;
 		}
 		if (!probe) {
@@ -207,7 +225,8 @@ static double DynamicFilterBuildBonus(LogicalComparisonJoin &join, const idx_t p
 	    build_cardinality > max_avoided_rows / JoinFilterBuildSideHeuristics::MAX_BUILD_TO_TARGET_RATIO) {
 		return 1;
 	}
-	return 1 + max_avoided_rows / static_cast<double>(MaxValue<idx_t>(build_cardinality, 1));
+	auto bonus = max_avoided_rows / static_cast<double>(MaxValue<idx_t>(build_cardinality, 1));
+	return filtered_scan ? bonus : 1 + bonus;
 }
 
 static idx_t MaxDynamicFilterTargetCardinality(LogicalComparisonJoin &join, const idx_t probe_idx) {

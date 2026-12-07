@@ -44,6 +44,29 @@ WHERE b.keep;
 ----
 physical_plan	<REGEX>:.*HASH_JOIN.*jf_probe.*jf_build.*
 
+# A computed build key can still filter a directly bound probe key.
+statement ok
+CREATE TABLE jf_cast_probe AS SELECT range::DOUBLE AS id FROM range(1000000);
+
+statement ok
+ANALYZE jf_cast_probe;
+
+query II
+EXPLAIN SELECT *
+FROM jf_cast_probe p
+JOIN jf_build b ON p.id = CAST(b.id AS DOUBLE)
+WHERE b.keep;
+----
+physical_plan	<REGEX>:.*HASH_JOIN.*jf_cast_probe.*jf_build.*
+
+query I
+SELECT count(*)
+FROM jf_cast_probe p
+JOIN jf_build b ON p.id = CAST(b.id AS DOUBLE)
+WHERE b.keep;
+----
+10
+
 statement ok
 CREATE TABLE jf_group_left AS
 SELECT i % 100 AS k1, i % 10 AS k2, i % 200 < 100 AS keep

@@ -1,0 +1,44 @@
+# name: test/optimizer/joins/join_filter_build_side_parquet.test
+# description: Preserve the filtered build-side preference with Parquet statistics
+# group: [joins]
+
+require parquet
+
+statement ok
+CREATE TABLE jf_probe AS SELECT range::INTEGER AS id FROM range(1000000);
+
+statement ok
+ANALYZE jf_probe;
+
+statement ok
+COPY (
+	SELECT range::INTEGER AS id, range < 10 AS keep,
+		(range::VARCHAR || '1111') a,
+		(range::VARCHAR || '2222') b,
+		(range::VARCHAR || '3333') c,
+		(range::VARCHAR || '4444') d,
+		(range::VARCHAR || '5555') e,
+		(range::VARCHAR || '6666') f,
+		(range::VARCHAR || '7777') g,
+		(range::VARCHAR || '8888') h,
+		(range::VARCHAR || '9999') i,
+		(range::VARCHAR || '0000') j
+	FROM range(100000)
+) TO '{TEST_DIR}/jf_build.parquet' (FORMAT PARQUET);
+
+# The wide filtered scan should build the runtime filter even without observed distinct counts.
+query II
+EXPLAIN (FORMAT JSON) SELECT *
+FROM jf_probe p
+JOIN read_parquet('{TEST_DIR}/jf_build.parquet') b ON p.id = b.id
+WHERE b.keep;
+----
+physical_plan	<REGEX>:.*"Table": "[^"]*jf_probe".*"Function": "READ_PARQUET".*
+
+query I
+SELECT count(*)
+FROM jf_probe p
+JOIN read_parquet('{TEST_DIR}/jf_build.parquet') b ON p.id = b.id
+WHERE b.keep;
+----
+10
