@@ -866,7 +866,7 @@ benchmark:
 
 .PHONY: test_benchmark_sql
 test_benchmark_sql:
-	$(PYTHON) -u scripts/test_benchmark_sql_runner.py --shell build/relassert/duckdb
+	$(PYTHON) -u scripts/test_benchmark_sql_runner.py --shell build/relassert/duckdb --storage duckdb --storage parquet
 
 
 tidy-check:

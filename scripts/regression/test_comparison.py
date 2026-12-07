@@ -80,7 +80,9 @@ class TestPlanCostComparison(unittest.TestCase):
                 'new': itertools.cycle(cost(20, 10, probe) for probe in new_probes),
             }
             with patch.object(
-                plan_cost_runner, 'query_plan_cost', side_effect=lambda cli, db, query: next(samples[cli])
+                plan_cost_runner,
+                'query_plan_cost',
+                side_effect=lambda cli, db, query, extensions=(): next(samples[cli]),
             ):
                 return plan_cost_runner.query_plan_costs('old', 'new', 'db', 'SELECT 1;')
 
@@ -145,34 +147,38 @@ class TestPlanCostComparison(unittest.TestCase):
             (root / 'queries').mkdir()
             (root / 'queries/q.sql').write_text('SELECT 1;')
             database = str(root / 'plan_cost.duckdb')
+            benchmark = plan_cost_runner.BENCHMARKS['tpch']
+            stack.enter_context(patch.object(type(benchmark), 'query_files', return_value=[root / 'queries/q.sql']))
             stack.enter_context(patch.object(plan_cost_runner, 'DB_NAME', database))
             initialize = stack.enter_context(patch.object(plan_cost_runner, 'init_db'))
             profiles = stack.enter_context(
                 patch.object(
-                    plan_cost_runner, 'query_plan_cost', side_effect=lambda cli, db, query: old if cli == 'old' else new
+                    plan_cost_runner,
+                    'query_plan_cost',
+                    side_effect=lambda cli, db, query, extensions=(): old if cli == 'old' else new,
                 )
             )
             timings = stack.enter_context(
                 patch.object(
                     plan_cost_runner,
                     'query_timings',
-                    side_effect=lambda cli, db, query, runs: [1.0 if cli == 'old' else 1.1] * runs,
+                    side_effect=lambda cli, db, query, runs, extensions=(): [1.0 if cli == 'old' else 1.1] * runs,
                 )
             )
             stack.enter_context(patch.object(plan_cost_runner.os, 'remove'))
-            stack.enter_context(patch('sys.argv', ['runner', '--old', 'old', '--new', 'new', '--dir', directory]))
+            stack.enter_context(patch('sys.argv', ['runner', '--old', 'old', '--new', 'new', '--benchmark', 'tpch']))
             stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
             with self.assertRaises(SystemExit) as result:
                 plan_cost_runner.main()
             self.assertEqual(result.exception.code, 1)
-            initialize.assert_called_once_with('old', database, directory, [])
+            initialize.assert_called_once_with('old', database, benchmark)
             self.assertEqual(
                 profiles.call_args_list,
-                [call(cli, database, 'SELECT 1;') for cli in ('old', 'new') * plan_cost_runner.PROFILE_RUNS],
+                [call(cli, database, 'SELECT 1;', ()) for cli in ('old', 'new') * plan_cost_runner.PROFILE_RUNS],
             )
             self.assertEqual(
                 timings.call_args_list,
-                [call(cli, database, 'SELECT 1;', 5) for cli in ('old', 'new', 'new', 'old') * 4],
+                [call(cli, database, 'SELECT 1;', 5, ()) for cli in ('old', 'new', 'new', 'old') * 4],
             )
 
 

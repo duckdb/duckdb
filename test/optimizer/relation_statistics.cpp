@@ -1448,7 +1448,7 @@ TEST_CASE("Only uniquely owned column collections establish closed cardinality p
 		DomainAnalysis analysis(context);
 		analysis.Summarize(get);
 		REQUIRE(analysis.Get(get).fixed_rows.GetIndex() == rows);
-		REQUIRE(analysis.Get(get).maximum_rows.GetIndex() == rows);
+		REQUIRE(analysis.Estimate(get).maximum_rows.GetIndex() == rows);
 	}
 
 	for (bool shared : {false, true}) {
@@ -1478,7 +1478,7 @@ TEST_CASE("Only uniquely owned column collections establish closed cardinality p
 		DomainAnalysis analysis(context);
 		analysis.Summarize(get);
 		REQUIRE_FALSE(analysis.Get(get).fixed_rows.IsValid());
-		REQUIRE_FALSE(analysis.Get(get).maximum_rows.IsValid());
+		REQUIRE_FALSE(analysis.Estimate(get).maximum_rows.IsValid());
 
 		// Unary extraction consumes the raw snapshot; display floors are not row observations.
 		LogicalLimit limit(BoundLimitNode::ConstantPercentage(50), BoundLimitNode());
@@ -1495,7 +1495,7 @@ TEST_CASE("Only uniquely owned column collections establish closed cardinality p
 		analysis.Invalidate(get);
 		analysis.Summarize(get);
 		REQUIRE_FALSE(analysis.Get(get).fixed_rows.IsValid());
-		REQUIRE_FALSE(analysis.Get(get).maximum_rows.IsValid());
+		REQUIRE_FALSE(analysis.Estimate(get).maximum_rows.IsValid());
 		REQUIRE(empty_stats.cardinality == 0);
 		REQUIRE_FALSE(empty_stats.IsEmpty());
 		REQUIRE(semi_bound(empty_stats).GetIndex() == 100);
@@ -4391,6 +4391,15 @@ TEST_CASE("CTE uniqueness lookup is opt-in and scoped", "[optimizer][relation_st
 	REQUIRE_FALSE(cyclic.IsDistinctOn(outside, requested_keys(outside)));
 	REQUIRE_FALSE(supplied.IsDistinctOn(recurring, requested_keys(recurring)));
 	REQUIRE_FALSE(supplied.IsDistinctOn(mismatched, requested_keys(mismatched)));
+	CTEDefinitionScope captured([&](TableIndex) -> optional_ptr<LogicalOperator> { return *plan; },
+	                            [](const LogicalCTERef &) -> optional_ptr<LogicalOperator> { return nullptr; });
+	REQUIRE(captured.Find(cte.table_index));
+	REQUIRE_FALSE(captured.Find(outside));
+	RelationProperties absent(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS, *connection.context, captured);
+	REQUIRE(absent.GetUniqueSets(outside).empty());
+	REQUIRE_FALSE(absent.IsDistinctOn(outside, requested_keys(outside)));
+	CTEDefinitionScope local(captured, cte.table_index, *plan);
+	REQUIRE(local.Find(outside).get() == plan.get());
 	auto grouping_sets = PlanStatisticsQuery(
 	    connection,
 	    "WITH a AS MATERIALIZED (SELECT k,x FROM stats_a GROUP BY GROUPING SETS ((k,x),(k,x))) SELECT * FROM a");
@@ -4426,7 +4435,7 @@ TEST_CASE("Grouping aliases preserve ordered domain reductions", "[optimizer][re
 	connection.Rollback();
 }
 
-TEST_CASE("Grouping aliases use the nearest local CTE definition", "[optimizer][relation_statistics]") {
+TEST_CASE("Grouping aliases respect local and captured CTE definitions", "[optimizer][relation_statistics]") {
 	auto definition = [](TableIndex index, bool duplicate) {
 		vector<unique_ptr<Expression>> expressions;
 		for (idx_t i = 0; i < 2; i++) {
@@ -4460,6 +4469,25 @@ TEST_CASE("Grouping aliases use the nearest local CTE definition", "[optimizer][
 	REQUIRE(sibling_aliases.size() == 1);
 	REQUIRE(sibling_aliases[0].representative == 0);
 	REQUIRE(sibling_aliases[0].alias == 1);
+
+	auto current_definition = definition(TableIndex(60), true);
+	auto captured_definition = definition(TableIndex(70), false);
+	idx_t expected_aliases = 0;
+	SECTION("A captured definition replaces the current definition") {
+	}
+	SECTION("A captured missing definition does not use the current definition") {
+		captured_definition.reset();
+	}
+	SECTION("Aliases from a captured definition remain available") {
+		current_definition = definition(TableIndex(60), false);
+		captured_definition = definition(TableIndex(70), true);
+		expected_aliases = 1;
+	}
+	CTEDefinitionScope captured(
+	    [&](TableIndex) -> optional_ptr<LogicalOperator> { return current_definition.get(); },
+	    [&](const LogicalCTERef &) -> optional_ptr<LogicalOperator> { return captured_definition.get(); });
+	RelationProperties supplied(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS, nullptr, captured);
+	REQUIRE(supplied.GetColumnAliases(*reader(), {0, 1}).size() == expected_aliases);
 }
 
 TEST_CASE("Standalone joins inside CTE definitions retain the caller snapshot", "[optimizer][relation_statistics]") {
@@ -4724,7 +4752,7 @@ TEST_CASE("Domain costing retains join predicate estimates", "[optimizer][relati
 TEST_CASE("Domain join estimates reuse scans and bound overlapping work", "[optimizer][relation_statistics]") {
 	DuckDB db;
 	Connection connection(db);
-	for (idx_t depth : {idx_t(4), idx_t(80)}) {
+	for (idx_t depth : {idx_t(4), idx_t(31), idx_t(32), idx_t(80)}) {
 		CAPTURE(depth);
 		auto scan = CreateCardinalityProvider(100, 100);
 		auto calls = scan->bind_data->Cast<CardinalityProviderData>().calls;
@@ -4735,18 +4763,77 @@ TEST_CASE("Domain join estimates reuse scans and bound overlapping work", "[opti
 		}
 		DomainAnalysis analysis(*connection.context);
 		SummarizeDomainTestPlan(*plan, analysis);
-		REQUIRE(*calls == 1);
+		REQUIRE(*calls == 0);
 		auto stats = analysis.Stats(*plan);
-		if (depth == 4) {
+		if (depth <= 31) {
 			REQUIRE(stats);
 			REQUIRE(stats->cardinality == 100);
 		} else {
 			REQUIRE_FALSE(stats);
 		}
+		REQUIRE(*calls == 1);
+		vector<reference<LogicalOperator>> operators {*plan};
+		for (idx_t index = 0; index < operators.size(); index++) {
+			auto &op = operators[index].get();
+			analysis.Stats(op);
+			for (auto &child : op.children) {
+				operators.push_back(*child);
+			}
+		}
 		analysis.Invalidate(*plan);
 		analysis.Refresh(*plan);
+		auto refreshed = analysis.Stats(*plan);
+		REQUIRE(bool(refreshed) == bool(stats));
 		REQUIRE(*calls == 1);
 	}
+}
+
+TEST_CASE("Deferred domain estimates retain CTE grouping evidence",
+          "[optimizer][relation_statistics][cte_unique_keys]") {
+	DuckDB db;
+	Connection connection(db);
+	REQUIRE_NO_FAIL(
+	    connection.Query("CREATE TABLE stats_a AS SELECT i::INTEGER x, (i % 4)::INTEGER k FROM range(16) t(i)"));
+	connection.BeginTransaction();
+	for (auto projection : {"SELECT k,x,x AS v FROM a", "SELECT k,y AS x,y AS v FROM a"}) {
+		CAPTURE(projection);
+		auto plan = PlanStatisticsQuery(connection,
+		                                string("WITH b AS MATERIALIZED ("
+		                                       "WITH a AS MATERIALIZED (SELECT k,x,x AS y FROM stats_a GROUP BY k,x) "
+		                                       "SELECT * EXCLUDE(v),first(v) FROM (") +
+		                                    projection + ") q GROUP BY ALL) SELECT * FROM b");
+		DomainAnalysis analysis(*connection.context);
+		analysis.Initialize(*plan);
+		analysis.Refresh(*plan);
+		vector<reference<LogicalOperator>> operators {*plan};
+		optional_ptr<LogicalAggregate> aggregate;
+		for (idx_t index = 0; index < operators.size(); index++) {
+			auto &op = operators[index].get();
+			if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
+				REQUIRE_FALSE(analysis.FindOwner(op.Cast<LogicalCTERef>().cte_index));
+			}
+			if (op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY && !op.expressions.empty()) {
+				REQUIRE_FALSE(aggregate);
+				aggregate = op.Cast<LogicalAggregate>();
+			}
+			for (auto &child : op.children) {
+				operators.push_back(*child);
+			}
+		}
+		REQUIRE(aggregate);
+		auto child = analysis.Stats(*aggregate->children[0]);
+		REQUIRE(child);
+		auto &argument = aggregate->expressions[0]->Cast<BoundAggregateExpression>().GetChildren()[0];
+		auto column = child->GetColumnStats(argument->Cast<BoundColumnRefExpression>().Binding());
+		REQUIRE(column);
+		REQUIRE(column->current_domain.source != DistinctCountSource::CARDINALITY);
+		auto stats = analysis.Stats(*aggregate);
+		REQUIRE(stats);
+		REQUIRE(stats->cardinality == child->cardinality);
+		REQUIRE(stats->columns.back().current_domain.source == column->current_domain.source);
+		REQUIRE(stats->columns.back().current_domain.distinct_count == column->current_domain.distinct_count);
+	}
+	connection.Rollback();
 }
 
 TEST_CASE("Domain binding lookup preserves the first occurrence", "[optimizer][relation_statistics]") {
@@ -4830,6 +4917,7 @@ TEST_CASE("Domain scan discovery shares source estimates for converging keys", "
 		unique_ptr<LogicalOperator> plan = std::move(join);
 		DomainAnalysis analysis(*connection.context);
 		SummarizeDomainTestPlan(*plan, analysis);
+		REQUIRE(analysis.Stats(original_scan));
 		auto before = *calls;
 		DomainScanSourceFinder finder(*connection.context, analysis, plan);
 		for (idx_t round = 0; round < 2; round++) {
