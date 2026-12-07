@@ -6,28 +6,28 @@
 foreach type TINYINT SMALLINT INTEGER BIGINT HUGEINT
 
 query II
-select typeof([1::UHUGEINT, 1::${type}]), typeof([1::${type}, 1::UHUGEINT]);
+select typeof([1::UHUGEINT, 1::{type}]), typeof([1::{type}, 1::UHUGEINT]);
 ----
 DOUBLE[]	DOUBLE[]
 
 query I
-select unnest([340282366920938463463374607431768211455::UHUGEINT, (-1)::${type}]);
+select unnest([340282366920938463463374607431768211455::UHUGEINT, (-1)::{type}]);
 ----
 3.402823669209385e+38
 -1.0
 
 query II
-select 340282366920938463463374607431768211455::UHUGEINT > (-1)::${type}, (-1)::${type} = 340282366920938463463374607431768211455::UHUGEINT;
+select 340282366920938463463374607431768211455::UHUGEINT > (-1)::{type}, (-1)::{type} = 340282366920938463463374607431768211455::UHUGEINT;
 ----
 true	false
 
 query I
-select typeof(COALESCE(1::UHUGEINT, 1::${type}));
+select typeof(COALESCE(1::UHUGEINT, 1::{type}));
 ----
 DOUBLE
 
 query I
-select 340282366920938463463374607431768211455::UHUGEINT UNION ALL select (-1)::${type} ORDER BY 1;
+select 340282366920938463463374607431768211455::UHUGEINT UNION ALL select (-1)::{type} ORDER BY 1;
 ----
 -1.0
 3.402823669209385e+38
@@ -38,7 +38,7 @@ endloop
 foreach type UTINYINT USMALLINT UINTEGER UBIGINT
 
 query I
-select typeof([1::UHUGEINT, 1::${type}]);
+select typeof([1::UHUGEINT, 1::{type}]);
 ----
 UHUGEINT[]
 
