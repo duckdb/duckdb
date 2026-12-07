@@ -718,10 +718,6 @@ public:
 		auto pool = GetPool(size);
 		return pool && pool->IsInPool(pointer);
 	}
-	bool HasSparseBacking(const_data_ptr_t pointer, idx_t size) const {
-		auto pool = GetPool(size);
-		return pool && pool->backing_granularity < pool->block_size && pool->IsInPool(pointer);
-	}
 	bool TryResizeInPlace(const_data_ptr_t pointer, idx_t old_size, idx_t size) {
 		auto pool = GetPool(old_size);
 		if (!pool || pool.get() != GetPool(size).get() || !pool->IsInPool(pointer)) {
@@ -1290,7 +1286,14 @@ idx_t BlockAllocatorPool::GetBackingSize(idx_t size) const {
 
 bool BlockAllocatorPool::TrimBacking(data_ptr_t pointer, idx_t size) const {
 	const auto retained = GetBackingSize(size);
-	return retained == block_size || OnDeallocation(pointer + retained, block_size - retained);
+	if (retained == block_size) {
+		return true;
+	}
+	// A previous huge allocation may have advised pages that the smaller prefix no longer owns.
+	if (!DisableHugePages(pointer, block_size)) {
+		return false;
+	}
+	return OnDeallocation(pointer + retained, block_size - retained);
 }
 
 data_ptr_t BlockAllocatorPool::TryAllocate(idx_t size) const {
@@ -1422,10 +1425,10 @@ static idx_t GetHugePageSize() {
 }
 #endif
 
-static void AdviseHugePages(data_ptr_t pointer, idx_t size, const AllocationCache &allocation_cache) {
+static void AdviseHugePages(data_ptr_t pointer, idx_t size) {
 #if defined(__linux__) && INTPTR_MAX == INT64_MAX && defined(MADV_HUGEPAGE)
 	static constexpr idx_t MIN_ADVISE_SIZE = 8ULL * 1024 * 1024;
-	if (size >= MIN_ADVISE_SIZE && !allocation_cache.HasSparseBacking(pointer, size)) {
+	if (size >= MIN_ADVISE_SIZE) {
 		static const idx_t huge_page_size = GetHugePageSize();
 		if (huge_page_size != 0 && size / huge_page_size >= 4) {
 			const auto base = reinterpret_cast<uintptr_t>(pointer);
@@ -1440,7 +1443,7 @@ static void AdviseHugePages(data_ptr_t pointer, idx_t size, const AllocationCach
 
 data_ptr_t BlockAllocator::AllocateHugeData(const idx_t size) const {
 	auto pointer = AllocateData(size);
-	AdviseHugePages(pointer, size, *allocation_cache);
+	AdviseHugePages(pointer, size);
 	return pointer;
 }
 

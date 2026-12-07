@@ -17,6 +17,7 @@
 
 #include <chrono>
 #include <cerrno>
+#include <cinttypes>
 #include <condition_variable>
 #include <cstdio>
 #include <fstream>
@@ -1687,6 +1688,24 @@ TEST_CASE("Sparse size-class backing discards reused tails without discarding th
 	REQUIRE(allocator.GetAllocationShard(owned.get(), capacity).IsValid());
 	memset(owned.get(), 42, capacity);
 	const auto first = owned.get();
+	const auto advised = [&](idx_t begin, idx_t end) {
+		std::ifstream maps("/proc/self/smaps");
+		std::string line;
+		uintptr_t start = 0, stop = 0;
+		idx_t bytes = 0;
+		const auto base = reinterpret_cast<uintptr_t>(first);
+		while (std::getline(maps, line)) {
+			if (sscanf(line.c_str(), "%" SCNxPTR "-%" SCNxPTR, &start, &stop) == 2) {
+				continue;
+			}
+			if (line.find("VmFlags:") == 0 && line.find(" hg") != std::string::npos) {
+				const auto low = MaxValue(start, base + begin);
+				const auto high = MinValue(stop, base + end);
+				bytes += high > low ? high - low : 0;
+			}
+		}
+		return bytes;
+	};
 	const auto resident = [&](data_ptr_t pointer) {
 		vector<unsigned char> pages(capacity / page_size);
 		REQUIRE(mincore(pointer, capacity, pages.data()) == 0);
@@ -1708,21 +1727,25 @@ TEST_CASE("Sparse size-class backing discards reused tails without discarding th
 		CHECK(owned.get()[size - 1] == 42);
 		// The page containing the requested end must not be discarded.
 		CHECK(owned.get()[backing - 1] == 42);
-		// AllocateHuge must not override the sparse pool's no-huge-page policy.
-		std::ifstream maps("/proc/self/smaps");
-		std::string line;
-		bool in_mapping = false;
-		bool no_huge_pages = false;
-		while (std::getline(maps, line)) {
-			unsigned long start, end;
-			if (sscanf(line.c_str(), "%lx-%lx", &start, &end) == 2) {
-				in_mapping = uintptr_t(owned.get()) >= start && uintptr_t(owned.get()) < end;
-			} else if (in_mapping && line.find("VmFlags:") == 0) {
-				no_huge_pages = line.find(" nh") != std::string::npos;
-				break;
-			}
+		idx_t huge_page_size = 0;
+		std::ifstream huge_pages("/sys/kernel/mm/transparent_hugepage/hpage_pmd_size");
+		huge_pages >> huge_page_size;
+		idx_t expected_advice = 0;
+		if (size >= 8ULL * 1024 * 1024 && huge_page_size && size / huge_page_size >= 4) {
+			const auto offset = (huge_page_size - reinterpret_cast<uintptr_t>(first) % huge_page_size) % huge_page_size;
+			expected_advice = (size - offset) / huge_page_size * huge_page_size;
 		}
-		CHECK(no_huge_pages);
+		CHECK(advised(0, backing) == expected_advice);
+		CHECK(advised(backing, capacity) == 0);
+	}
+	SECTION("Ordinary reuse clears advice before discarding the former huge allocation's tail") {
+		owned.reset();
+		current_size = size;
+		owned.reset(allocator.AllocateData(size));
+		REQUIRE(owned.get() == first);
+		CHECK(advised(0, capacity) == 0);
+		CHECK(resident(first) == backing);
+		CHECK(first[size - 1] == 42);
 	}
 	SECTION("Failed trimming retains cached ownership and accounting") {
 		owned.reset();
