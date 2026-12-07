@@ -1264,15 +1264,19 @@ static bool IsEqualityComparisonType(ExpressionType type) {
 
 static unique_ptr<Expression> TryRewriteEqualityComparison(Context &context, ExpressionType comparison_type,
                                                            unique_ptr<Expression> &lhs_expr,
-                                                           const LogicalType &lhs_type, const Value &constant) {
-	if (!BoundCastExpression::CastIsInvertibleForEquality(CastFunctionSet::Get(context), lhs_type, constant.type())) {
+                                                           const LogicalType &lhs_type,
+                                                           const LogicalType &global_type, const Value &constant) {
+	if (!BoundCastExpression::CastIsInvertibleForEquality(CastFunctionSet::Get(context), lhs_type, global_type)) {
 		return nullptr;
 	}
 	if (constant.IsNull()) {
 		return BoundComparisonExpression::Create(comparison_type, std::move(lhs_expr),
 		                                         make_uniq<BoundConstantExpression>(Value(lhs_type)));
 	}
-	auto source_constant = BoundCastExpression::TryInvertConstant(lhs_type, constant.type(), constant);
+	if (constant.type() != global_type) {
+		return nullptr;
+	}
+	auto source_constant = BoundCastExpression::TryInvertConstant(lhs_type, global_type, constant);
 	if (source_constant) {
 		return BoundComparisonExpression::Create(comparison_type, std::move(lhs_expr),
 		                                         make_uniq<BoundConstantExpression>(std::move(*source_constant)));
@@ -1303,7 +1307,7 @@ static unique_ptr<Expression> RewriteDynamicFilterExpression(Context &context,
 	if (IsEqualityComparisonType(filter_data->comparison_type)) {
 		auto lhs_expr = CreateReferenceExpression(target_type);
 		if (auto rewritten = TryRewriteEqualityComparison(context, filter_data->comparison_type, lhs_expr, target_type,
-		                                                  new_constant)) {
+		                                                  new_constant.type(), new_constant)) {
 			return rewritten;
 		}
 	}
@@ -1360,7 +1364,7 @@ static unique_ptr<Expression> TryCastFilterExpression(Context &context, const Ex
 		auto constant = right.Cast<BoundConstantExpression>().GetValue();
 		if (IsEqualityComparisonType(comparison.GetExpressionType())) {
 			if (auto rewritten = TryRewriteEqualityComparison(context, comparison.GetExpressionType(), lhs.expr,
-			                                                  *lhs.type, constant)) {
+			                                                  *lhs.type, left.GetReturnType(), constant)) {
 				return rewritten;
 			}
 		}
