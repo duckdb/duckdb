@@ -5,7 +5,7 @@
 require parquet
 
 statement ok
-PRAGMA threads=4;
+SET threads=4;
 
 # a threshold above the size of every partition: the partitions are written when the COPY drains them
 statement ok
