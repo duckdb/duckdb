@@ -1,0 +1,428 @@
+diff --git a/src/include/planning/iceberg_multi_file_list.hpp b/src/include/planning/iceberg_multi_file_list.hpp
+index d4abc3aca..9fed1d461 100644
+--- a/src/include/planning/iceberg_multi_file_list.hpp
++++ b/src/include/planning/iceberg_multi_file_list.hpp
+@@ -46,7 +46,8 @@ private:
+ 	IcebergMultiFileList(unique_ptr<IcebergScanPlanner> planner,
+ 	                     shared_ptr<IcebergDeleteExecutionState> delete_execution);
+ 	unique_ptr<IcebergMultiFileList> PushdownInternal(TableFilterSet &new_filters,
+-	                                                  const vector<ColumnIndex> &column_indexes) const;
++	                                                  const vector<ColumnIndex> &column_indexes,
++	                                                  vector<IcebergFileDisjunction> disjunctions) const;
+ 	OpenFileInfo GetFileInternal(idx_t file_id) const;
+ 
+ private:
+diff --git a/src/include/planning/pruning/iceberg_file_pruner.hpp b/src/include/planning/pruning/iceberg_file_pruner.hpp
+index 804a7c83d..28dedc2a4 100644
+--- a/src/include/planning/pruning/iceberg_file_pruner.hpp
++++ b/src/include/planning/pruning/iceberg_file_pruner.hpp
+@@ -27,6 +27,7 @@ public:
+ 	static partition_value_map_t PartitionValueMap(const IcebergDataFile &data_file);
+ 
+ private:
++	bool FileMatchesDisjunctions(const IcebergDataFile &data_file) const;
+ 	bool FilePartitionMatchesFilter(const IcebergDataFile &data_file, const IcebergManifest &manifest_file) const;
+ 	bool EqualityDeleteMatchesDataFile(const IcebergDataFile &delete_file, const IcebergDataFile &data_file) const;
+ 
+diff --git a/src/include/planning/pruning/iceberg_predicate.hpp b/src/include/planning/pruning/iceberg_predicate.hpp
+index 093722b32..29901f8dd 100644
+--- a/src/include/planning/pruning/iceberg_predicate.hpp
++++ b/src/include/planning/pruning/iceberg_predicate.hpp
+@@ -14,6 +14,7 @@ public:
+ public:
+ 	static bool MatchBounds(ClientContext &context, const ExpressionFilter &filter, const IcebergPredicateStats &stats,
+ 	                        const IcebergTransform &transform);
++	static bool MatchBounds(const Value &constant, ExpressionType comparison, const IcebergPredicateStats &stats);
+ };
+ 
+ } // namespace duckdb
+diff --git a/src/include/planning/pruning/iceberg_table_filter.hpp b/src/include/planning/pruning/iceberg_table_filter.hpp
+index 38c127345..3ef12bd7e 100644
+--- a/src/include/planning/pruning/iceberg_table_filter.hpp
++++ b/src/include/planning/pruning/iceberg_table_filter.hpp
+@@ -5,6 +5,14 @@
+ 
+ namespace duckdb {
+ 
++struct IcebergFileComparison {
++	idx_t column_index;
++	ExpressionType comparison;
++	Value constant;
++};
++
++using IcebergFileDisjunction = vector<IcebergFileComparison>;
++
+ struct IcebergTableFilters {
+ 	using filter_set_t = column_index_map<unique_ptr<ExpressionFilter>>;
+ 	using iterator = filter_set_t::iterator;
+@@ -31,6 +39,9 @@ public:
+ 	unique_ptr<ExpressionFilter> GetFilterForColumnIndex(const ColumnIndex &column_index) const;
+ 	static bool FiltersEqual(const ExpressionFilter &left, const ExpressionFilter &right);
+ 
++	//! Pruning hints for data files. These never replace the SQL filter or constrain delete files.
++	vector<IcebergFileDisjunction> disjunctions;
++
+ 	iterator begin() { // NOLINT: match stl API
+ 		return table_filters.begin();
+ 	}
+diff --git a/src/planning/iceberg_multi_file_list.cpp b/src/planning/iceberg_multi_file_list.cpp
+index 31acd964f..d58fd78df 100644
+--- a/src/planning/iceberg_multi_file_list.cpp
++++ b/src/planning/iceberg_multi_file_list.cpp
+@@ -4,6 +4,8 @@
+ #include "duckdb/common/exception.hpp"
+ #include "duckdb/common/multi_file/multi_file_reader.hpp"
+ #include "duckdb/optimizer/filter_combiner.hpp"
++#include "duckdb/planner/expression/bound_cast_expression.hpp"
++#include "duckdb/planner/expression/bound_columnref_expression.hpp"
+ #include "duckdb/planner/filter/expression_filter.hpp"
+ #include "duckdb/planner/table_filter_set.hpp"
+ #include "duckdb/storage/table/row_group_reorderer.hpp"
+@@ -88,8 +90,10 @@ IcebergDeletePlan IcebergMultiFileList::ProcessDeletes(const IcebergFileScanTask
+ }
+ 
+ unique_ptr<IcebergMultiFileList>
+-IcebergMultiFileList::PushdownInternal(TableFilterSet &new_filters, const vector<ColumnIndex> &column_indexes) const {
++IcebergMultiFileList::PushdownInternal(TableFilterSet &new_filters, const vector<ColumnIndex> &column_indexes,
++                                       vector<IcebergFileDisjunction> disjunctions) const {
+ 	IcebergTableFilters result_filter_set;
++	result_filter_set.disjunctions = std::move(disjunctions);
+ 	for (auto &entry : new_filters.ColumnFilters()) {
+ 		auto projection_index = ProjectionIndex(entry.GetIndex().GetIndex());
+ 		auto &column_index = column_indexes[projection_index];
+@@ -128,7 +132,97 @@ IcebergMultiFileList::DynamicFilterPushdown(MultiFileDynamicPushdownInfo &pushdo
+ 			filters_changed = true;
+ 		}
+ 	}
+-	return filters_changed ? PushdownInternal(*filters_copy, column_indexes) : nullptr;
++	return filters_changed ? PushdownInternal(*filters_copy, column_indexes, planner->Filters().disjunctions) : nullptr;
++}
++
++static bool SupportsFileComparison(LogicalTypeId type, ExpressionType comparison) {
++	if (type == LogicalTypeId::FLOAT || type == LogicalTypeId::DOUBLE) {
++		// Iceberg bounds exclude NaNs. The equality evaluator also checks NaN metrics.
++		return comparison == ExpressionType::COMPARE_EQUAL;
++	}
++	if (type != LogicalTypeId::INTEGER && type != LogicalTypeId::BIGINT) {
++		return false;
++	}
++	switch (comparison) {
++	case ExpressionType::COMPARE_EQUAL:
++	case ExpressionType::COMPARE_GREATERTHAN:
++	case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
++	case ExpressionType::COMPARE_LESSTHAN:
++	case ExpressionType::COMPARE_LESSTHANOREQUALTO:
++		return true;
++	default:
++		return false;
++	}
++}
++
++static optional<IcebergFileComparison> BindFileComparison(const Expression &expr, const MultiFilePushdownInfo &info,
++                                                          const IcebergTableSchema &schema) {
++	if (!BoundComparisonExpression::IsComparison(expr)) {
++		return {};
++	}
++	auto &bound = expr.Cast<BoundFunctionExpression>();
++	optional_ptr<const Expression> subject = BoundComparisonExpression::Left(bound);
++	optional_ptr<const Expression> constant = BoundComparisonExpression::Right(bound);
++	auto comparison = expr.GetExpressionType();
++	if (subject->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
++		std::swap(subject, constant);
++		comparison = FlipComparisonExpression(comparison);
++	}
++	if (constant->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT ||
++	    !SupportsFileComparison(subject->GetReturnType().id(), comparison)) {
++		return {};
++	}
++	const auto &value = constant->Cast<BoundConstantExpression>().GetValue();
++	if (value.IsNull() || value.type() != subject->GetReturnType()) {
++		return {};
++	}
++	if (BoundCastExpression::IsCast(*subject)) {
++		const auto &child = BoundCastExpression::Child(subject->Cast<BoundFunctionExpression>());
++		if (child.GetReturnType() != LogicalType::INTEGER || subject->GetReturnType() != LogicalType::BIGINT) {
++			return {};
++		}
++		subject = child;
++	}
++	if (subject->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
++		return {};
++	}
++	const auto &ref = subject->Cast<BoundColumnRefExpression>();
++	const auto binding = ref.Binding();
++	if (ref.Depth() || binding.table_index != info.table_index || binding.column_index >= info.column_indexes.size()) {
++		return {};
++	}
++	const auto &column_index = info.column_indexes[binding.column_index];
++	if (column_index.IsVirtualColumn() || column_index.HasChildren()) {
++		return {};
++	}
++	const auto primary_index = column_index.GetPrimaryIndex();
++	if (primary_index >= schema.columns.size() || schema.columns[primary_index]->type != ref.GetReturnType()) {
++		return {};
++	}
++	return IcebergFileComparison {primary_index, comparison, value};
++}
++
++static IcebergFileDisjunction BindFileDisjunction(const Expression &expr, const MultiFilePushdownInfo &info,
++                                                  const IcebergTableSchema &schema) {
++	if (expr.GetExpressionClass() != ExpressionClass::BOUND_CONJUNCTION ||
++	    expr.GetExpressionType() != ExpressionType::CONJUNCTION_OR || !expr.IsConsistent() || expr.CanThrow()) {
++		return {};
++	}
++	IcebergFileDisjunction result;
++	for (const auto &arm : expr.Cast<BoundConjunctionExpression>().GetChildren()) {
++		auto comparison = BindFileComparison(*arm, info, schema);
++		if (!comparison) {
++			return {};
++		}
++		result.push_back(std::move(*comparison));
++	}
++	if (std::all_of(result.begin(), result.end(), [&](const IcebergFileComparison &arm) {
++		    return arm.column_index == result.front().column_index;
++	    })) {
++		// The ordinary scan filter route owns single-column predicates.
++		return {};
++	}
++	return result;
+ }
+ 
+ unique_ptr<MultiFileList> IcebergMultiFileList::ComplexFilterPushdown(ClientContext &context, const MultiFileOptions &,
+@@ -138,17 +232,25 @@ unique_ptr<MultiFileList> IcebergMultiFileList::ComplexFilterPushdown(ClientCont
+ 		return nullptr;
+ 	}
+ 	FilterCombiner combiner(context);
++	vector<IcebergFileDisjunction> disjunctions;
++	const auto use_file_disjunctions = !planner->GetTable() && planner->GetMetadata().mappings.empty();
+ 	for (const auto &filter : filters) {
+ 		combiner.AddFilter(filter->Copy());
++		if (use_file_disjunctions) {
++			auto disjunction = BindFileDisjunction(*filter, info, planner->GetSchema());
++			if (!disjunction.empty()) {
++				disjunctions.push_back(std::move(disjunction));
++			}
++		}
+ 	}
+ 	vector<FilterPushdownResult> unused;
+ 	TableFilterSet filter_set;
+ 	combiner.GenerateTableScanFilters(filter_set, info.column_indexes, unused);
+ 	filter_set.Finalize();
+-	if (!filter_set.HasFilters()) {
++	if (!filter_set.HasFilters() && disjunctions.empty()) {
+ 		return nullptr;
+ 	}
+-	return PushdownInternal(filter_set, info.column_indexes);
++	return PushdownInternal(filter_set, info.column_indexes, std::move(disjunctions));
+ }
+ 
+ OpenFileInfo IcebergMultiFileList::GetFileInternal(idx_t file_id) const {
+diff --git a/src/planning/pruning/iceberg_file_pruner.cpp b/src/planning/pruning/iceberg_file_pruner.cpp
+index a634c7e15..5f7f0f047 100644
+--- a/src/planning/pruning/iceberg_file_pruner.cpp
++++ b/src/planning/pruning/iceberg_file_pruner.cpp
+@@ -147,9 +147,59 @@ bool IcebergFilePruner::FilePartitionMatchesFilter(const IcebergDataFile &data_f
+ 	return true;
+ }
+ 
++static bool IsUsableFileBound(const Value &bound) {
++	if (bound.IsNull()) {
++		return false;
++	}
++	switch (bound.type().id()) {
++	case LogicalTypeId::FLOAT:
++		return !Value::IsNan(bound.GetValue<float>());
++	case LogicalTypeId::DOUBLE:
++		return !Value::IsNan(bound.GetValue<double>());
++	default:
++		return true;
++	}
++}
++
++static bool FileMatchesComparison(ClientContext &context, const IcebergDataFile &data_file,
++                                  const IcebergColumnDefinition &column, const IcebergFileComparison &arm) {
++	const auto lower = data_file.lower_bounds.find(column.id);
++	const auto upper = data_file.upper_bounds.find(column.id);
++	if (lower == data_file.lower_bounds.end() || upper == data_file.upper_bounds.end()) {
++		return true;
++	}
++	auto stats =
++	    IcebergPredicateStats::DeserializeBounds(context, lower->second, upper->second, column.name, column.type);
++	if (!stats.lower_bound || !stats.upper_bound || !IsUsableFileBound(*stats.lower_bound) ||
++	    !IsUsableFileBound(*stats.upper_bound) || *stats.lower_bound > *stats.upper_bound) {
++		return true;
++	}
++	// The binder only accepts INTEGER to BIGINT widening.
++	if (column.type != arm.constant.type()) {
++		stats.SetLowerBound(stats.lower_bound->DefaultCastAs(arm.constant.type(), true));
++		stats.SetUpperBound(stats.upper_bound->DefaultCastAs(arm.constant.type(), true));
++	}
++	const auto nan_count = data_file.nan_value_counts.find(column.id);
++	if (nan_count != data_file.nan_value_counts.end()) {
++		stats.has_nan = nan_count->second > 0;
++	}
++	return IcebergPredicate::MatchBounds(arm.constant, arm.comparison, stats);
++}
++
++bool IcebergFilePruner::FileMatchesDisjunctions(const IcebergDataFile &data_file) const {
++	for (const auto &disjunction : table_filters.disjunctions) {
++		if (std::none_of(disjunction.begin(), disjunction.end(), [&](const IcebergFileComparison &arm) {
++			    return FileMatchesComparison(context, data_file, *schema.columns[arm.column_index], arm);
++		    })) {
++			return false;
++		}
++	}
++	return true;
++}
++
+ bool IcebergFilePruner::FileMatchesFilter(const IcebergManifest &manifest_file,
+                                           const IcebergManifestEntry &manifest_entry) const {
+-	D_ASSERT(table_filters.HasFilters());
++	D_ASSERT(table_filters.HasFilters() || !table_filters.disjunctions.empty());
+ 	unordered_set<int32_t> mapping_field_ids;
+ 	for (auto &mapping : metadata.mappings) {
+ 		if (mapping.field_id != NumericLimits<int32_t>::Maximum()) {
+@@ -158,6 +208,9 @@ bool IcebergFilePruner::FileMatchesFilter(const IcebergManifest &manifest_file,
+ 	}
+ 
+ 	auto &data_file = manifest_entry.data_file;
++	if (data_file.content == IcebergManifestEntryContentType::DATA && !FileMatchesDisjunctions(data_file)) {
++		return false;
++	}
+ 	if (!FilePartitionMatchesFilter(data_file, manifest_file)) {
+ 		return false;
+ 	}
+diff --git a/src/planning/pruning/iceberg_predicate.cpp b/src/planning/pruning/iceberg_predicate.cpp
+index b4829115b..8082372a2 100644
+--- a/src/planning/pruning/iceberg_predicate.cpp
++++ b/src/planning/pruning/iceberg_predicate.cpp
+@@ -148,6 +148,11 @@ static bool MatchBoundsConstant(const Value &constant, ExpressionType comparison
+ 	}
+ }
+ 
++bool IcebergPredicate::MatchBounds(const Value &constant, ExpressionType comparison,
++                                   const IcebergPredicateStats &stats) {
++	return MatchBoundsConstant(constant, comparison, stats, IcebergTransform::Identity());
++}
++
+ static bool MatchBoundsIsNullFilter(const IcebergPredicateStats &stats) {
+ 	return stats.has_null == true;
+ }
+diff --git a/src/planning/scan_plan/iceberg_scan_planner.cpp b/src/planning/scan_plan/iceberg_scan_planner.cpp
+index dc03f2dce..f58531fe1 100644
+--- a/src/planning/scan_plan/iceberg_scan_planner.cpp
++++ b/src/planning/scan_plan/iceberg_scan_planner.cpp
+@@ -211,8 +211,9 @@ IcebergScanPlanner::GetDataFile(idx_t file_id, annotated_lock_guard<annotated_mu
+ 			if (manifest_entry.status == IcebergManifestEntryStatusType::DELETED) {
+ 				continue;
+ 			}
+-			if (table_filters.HasFilters() && !IcebergFilePruner(context, GetMetadata(), GetSchema(), table_filters)
+-			                                       .FileMatchesFilter(manifest_file, manifest_entry)) {
++			if ((table_filters.HasFilters() || !table_filters.disjunctions.empty()) &&
++			    !IcebergFilePruner(context, GetMetadata(), GetSchema(), table_filters)
++			         .FileMatchesFilter(manifest_file, manifest_entry)) {
+ 				continue;
+ 			}
+ 			if (StringUtil::CIEquals(data_file.file_format, "puffin")) {
+diff --git a/test/sql/local/iceberg_scans/iceberg_cross_column_or.test b/test/sql/local/iceberg_scans/iceberg_cross_column_or.test
+new file mode 100644
+index 000000000..5516e54c1
+--- /dev/null
++++ b/test/sql/local/iceberg_scans/iceberg_cross_column_or.test
+@@ -0,0 +1,96 @@
++# name: test/sql/local/iceberg_scans/iceberg_cross_column_or.test
++# description: Prune Iceberg files when neither arm of an OR can match
++# group: [iceberg_scans]
++
++require avro
++
++require parquet
++
++require iceberg
++
++statement ok
++CREATE VIEW events AS
++SELECT partition_col AS top_val, user_id AS score, event_type
++FROM iceberg_scan('{WORKING_DIRECTORY}/data/persistent/partition_integer');
++
++# There are two input files, each with a distinct score.
++query I
++SELECT count(*) FROM iceberg_metadata('{WORKING_DIRECTORY}/data/persistent/partition_integer')
++WHERE content = 'DATA' AND status != 'DELETED';
++----
++2
++
++query TT
++EXPLAIN ANALYZE SELECT top_val, score FROM events WHERE score = 12345;
++----
++analyzed_plan	<REGEX>:.*Total Files Read: 1\s+.*
++
++query II
++SELECT top_val, score FROM events WHERE top_val > 2147483648 OR score = 12345;
++----
++42	12345
++
++query TT
++EXPLAIN ANALYZE SELECT top_val, score FROM events WHERE top_val > 2147483648 OR score = 12345;
++----
++analyzed_plan	<REGEX>:.*Total Files Read: 1\s+.*
++
++query II
++SELECT top_val, score FROM events WHERE NOT (top_val <= 2147483648) OR score = 12345;
++----
++42	12345
++
++query TT
++EXPLAIN ANALYZE SELECT top_val, score FROM events WHERE NOT (top_val <= 2147483648) OR score = 12345;
++----
++analyzed_plan	<REGEX>:.*Total Files Read: 1\s+.*
++
++query II
++SELECT top_val, score FROM events WHERE top_val > 1337 OR score = 12345;
++----
++42	12345
++
++query TT
++EXPLAIN ANALYZE SELECT top_val, score FROM events WHERE top_val > 1337 OR score = 12345;
++----
++analyzed_plan	<REGEX>:.*Total Files Read: 1\s+.*
++
++# The live arms match different files.
++query II
++SELECT top_val, score FROM events WHERE top_val > 42 OR score = 12345 ORDER BY top_val;
++----
++42	12345
++1337	67890
++
++query TT
++EXPLAIN ANALYZE SELECT top_val, score FROM events WHERE top_val > 42 OR score = 12345 ORDER BY top_val;
++----
++analyzed_plan	<REGEX>:.*Total Files Read: 2\s+.*
++
++# A row-dependent expression has to be evaluated even in a file ruled out by the other arm.
++query II
++SELECT top_val, score FROM events WHERE score = 12345 OR length(event_type) = 8 ORDER BY top_val;
++----
++42	12345
++1337	67890
++
++statement error
++SELECT top_val FROM events WHERE top_val > 1337 OR CAST(event_type AS INTEGER) = 42;
++----
++<REGEX>:Conversion Error:.*Could not convert string.*
++
++# Older files have no metrics for newly added columns, so their defaults can still match.
++statement ok
++CREATE VIEW defaulted AS SELECT col1, col_integer, col_double
++FROM iceberg_scan('{WORKING_DIRECTORY}/data/persistent/add_columns_with_defaults/default.db/add_columns_with_defaults/metadata/00003-3f1801a5-7dfb-4072-b14a-39cd12f9279b.metadata.json');
++
++query T
++SELECT col1 FROM defaulted WHERE col_integer > 453243 OR col_double = 0.342343242342342 ORDER BY col1;
++----
++click
++purchase
++
++query TT
++EXPLAIN ANALYZE SELECT col1 FROM defaulted WHERE col_integer > 453243 OR col_double = 0.342343242342342;
++----
++analyzed_plan	<REGEX>:.*Total Files Read: 1\s+.*
