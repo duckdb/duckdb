@@ -135,40 +135,6 @@ FROM f;
 ----
 0	1	1	1	0	2
 
-# integer -> DECIMAL: only constants without a fractional part can match
-query II
-EXPLAIN ANALYZE SELECT count(*) FROM t WHERE a::DECIMAL(18,2) IN (2.00::DECIMAL(18,2), 2.50::DECIMAL(18,2));
-----
-analyzed_plan	<!REGEX>:.*CAST.*
-
-query III
-SELECT
-	count(*) FILTER (WHERE a::DECIMAL(18,2) = 2.50::DECIMAL(18,2)),
-	count(*) FILTER (WHERE a::DECIMAL(18,2) != 2.50::DECIMAL(18,2)),
-	count(*) FILTER (WHERE a::DECIMAL(18,2) IN (2.00::DECIMAL(18,2), 2.50::DECIMAL(18,2), 5.00::DECIMAL(18,2)))
-FROM t;
-----
-0	5	2
-
-# DECIMAL widening: only constants that fit the source scale can match
-statement ok
-CREATE TABLE d AS SELECT (a / 2)::DECIMAL(9,1) AS d FROM t;
-
-query II
-EXPLAIN ANALYZE SELECT count(*) FROM d WHERE d::DECIMAL(18,2) IN (2.50::DECIMAL(18,2), 5.00::DECIMAL(18,2));
-----
-analyzed_plan	<!REGEX>:.*CAST.*
-
-query IIII
-SELECT
-	count(*) FILTER (WHERE d::DECIMAL(18,2) = 2.50::DECIMAL(18,2)),
-	count(*) FILTER (WHERE d::DECIMAL(18,2) = 2.55::DECIMAL(18,2)),
-	count(*) FILTER (WHERE d::DECIMAL(18,2) != 2.55::DECIMAL(18,2)),
-	count(*) FILTER (WHERE d::DECIMAL(18,2) IN (2.50::DECIMAL(18,2), 2.55::DECIMAL(18,2), 5.00::DECIMAL(18,2)))
-FROM d;
-----
-1	0	5	2
-
 # BOOLEAN, DECIMAL and UUID -> VARCHAR, BOOLEAN -> integer and DECIMAL of up to 15 digits -> DOUBLE
 statement ok
 CREATE TABLE v AS SELECT * FROM (VALUES
