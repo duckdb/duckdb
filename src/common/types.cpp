@@ -1613,6 +1613,7 @@ static bool RequiresTypeInfo(LogicalTypeId id) {
 	case LogicalTypeId::TUPLE:
 	case LogicalTypeId::UNION:
 	case LogicalTypeId::ENUM:
+	case LogicalTypeId::UNBOUND:
 		return true;
 	default:
 		return false;
