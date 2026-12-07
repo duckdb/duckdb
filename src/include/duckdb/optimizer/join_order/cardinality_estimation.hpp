@@ -13,6 +13,7 @@
 namespace duckdb {
 
 class JoinEqualityClosure;
+class EqualitySelectivity;
 struct RelationsSetToStats;
 struct FilterInfoWithTotalDomains;
 struct LogicalJoinStats;
@@ -89,9 +90,12 @@ private:
 	CardinalityValue GetLeftJoinSelectivity(const JoinOrderOperator &join_operator);
 	CardinalityValue GetJoinPairCap(JoinRelationSet &join_pair);
 	//! Key combinations when equalities cover an input unique key, or zero without such coverage.
-	CardinalityValue GetUniqueJoinPairDomain(JoinRelationSet &join_pair, const vector<EqualitySelectivityTerm> &terms);
-	CardinalityValue GetJointDomain(JoinRelationSet &join_pair, const vector<EqualitySelectivityTerm> &terms);
-	CardinalityValue GetEqualitySelectivity(JoinRelationSet &join_pair, const EqualitySelectivityFactor &factor);
+	CardinalityValue GetUniqueJoinPairDomain(JoinRelationSet &join_pair, const vector<EqualitySelectivityTerm> &terms,
+	                                         const EqualitySelectivity &equalities);
+	CardinalityValue GetJointDomain(JoinRelationSet &join_pair, const vector<EqualitySelectivityTerm> &terms,
+	                                const EqualitySelectivity &equalities);
+	CardinalityValue GetEqualitySelectivity(JoinRelationSet &join_pair, const EqualitySelectivityFactor &factor,
+	                                        const EqualitySelectivity &equalities);
 
 private:
 	//! Region-owned predicate identities and fixed placement for this evaluation.

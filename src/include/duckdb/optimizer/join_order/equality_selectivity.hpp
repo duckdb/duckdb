@@ -14,8 +14,9 @@
 namespace duckdb {
 
 struct EqualitySelectivityTerm {
-	ColumnBinding left;
-	ColumnBinding right;
+	//! Value identities are local to one EqualitySelectivity instance.
+	idx_t left_value;
+	idx_t right_value;
 	CardinalityValue domain;
 	idx_t equality_class = DConstants::INVALID_INDEX;
 };
@@ -27,7 +28,8 @@ struct EqualitySelectivityFactor {
 
 struct EqualitySelectivityInput {
 	reference<JoinRelationSet> relations;
-	EqualitySelectivityTerm term;
+	reference<JoinPredicate> predicate;
+	CardinalityValue domain;
 };
 
 //! Logical connections available in a requested set, and the connections already estimated.
@@ -38,21 +40,37 @@ public:
 
 public:
 	EqualitySelectivityFactor Connect(JoinRelationSet &pair);
+	vector<RelationIndex> GetCommonRelations(const vector<EqualitySelectivityTerm> &terms) const;
+	optional_ptr<const ColumnBinding> GetColumnBinding(idx_t value) const;
 
 private:
-	struct EqualityClass {
-		CardinalityValue domain = 1;
-		unordered_map<RelationIndex, vector<ColumnBinding>> columns;
+	class Connections {
+	public:
+		bool Connect(idx_t left, idx_t right);
+		idx_t GetGroup(idx_t value);
+
+	private:
+		unordered_map<idx_t, idx_t> parents;
 	};
 
-	void AddBinding(idx_t group, ColumnBinding binding);
-	static bool ConnectBindings(JoinEqualityGroups &groups, const EqualitySelectivityTerm &term);
-	void ConnectTerm(EqualitySelectivityFactor &factor, JoinEqualityGroups &connections,
-	                 const EqualitySelectivityTerm &term);
+	struct EqualityValue {
+		RelationIndex relation;
+		//! Opaque expressions provide accounting identity, never a column/key proof.
+		ColumnBinding key_binding;
+	};
+
+	struct EqualityClass {
+		CardinalityValue domain = 1;
+		unordered_map<RelationIndex, vector<idx_t>> values;
+	};
+
+	void AddValue(idx_t group, idx_t value);
+	void ConnectTerm(EqualitySelectivityFactor &factor, Connections &connections, const EqualitySelectivityTerm &term);
 
 private:
 	//! Selectivity already applied; construction's logical closure has a separate lifetime.
-	JoinEqualityGroups accounted;
+	Connections accounted;
+	vector<EqualityValue> values;
 
 	//! Only relations and classes touched by applicable predicates are materialized.
 	unordered_map<idx_t, EqualityClass> classes;

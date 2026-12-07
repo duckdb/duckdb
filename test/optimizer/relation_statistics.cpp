@@ -5032,3 +5032,123 @@ TEST_CASE("Equality factors retain binding-local fallback domains", "[optimizer]
 	// Both connections are required, but sharing a logical class does not make their local fallbacks equal.
 	REQUIRE(estimator.EstimateCardinality(root).GetDouble() == Approx(100));
 }
+
+TEST_CASE("Expression equality accounting recognizes only available identical operands",
+          "[optimizer][relation_statistics]") {
+	DuckDB db;
+	Connection connection(db);
+	connection.BeginTransaction();
+	JoinRelationSetManager sets;
+	JoinPredicateModel model;
+	vector<unique_ptr<FilterInfo>> filters;
+	vector<RelationStats> stats;
+	for (idx_t i = 0; i < 3; i++) {
+		stats.push_back(CreateStats({ColumnBinding(TableIndex(i), ProjectionIndex(0))}, {100}, 1000));
+	}
+	auto a = stats[0].columns[0].binding;
+	auto c = stats[1].columns[0].binding;
+	auto p = stats[2].columns[0].binding;
+	auto add = [&](ColumnBinding left, ColumnBinding right, unique_ptr<Expression> comparison,
+	               ColumnBinding right_equality) {
+		auto &lhs = sets.GetJoinRelation(RelationIndex(left.table_index.index));
+		auto &rhs = sets.GetJoinRelation(RelationIndex(right.table_index.index));
+		auto filter = make_uniq<FilterInfo>(std::move(comparison), sets.Union(lhs, rhs), filters.size());
+		filter->SetLeftSet(lhs);
+		filter->SetRightSet(rhs);
+		filter->left_binding = left;
+		filter->right_binding = right;
+		model.RegisterPredicate(*filter, JoinPredicateClass::INNER_EQUALITY, left, right_equality);
+		filters.push_back(std::move(filter));
+	};
+	auto shifted = [&](ColumnBinding left, int32_t offset) {
+		vector<unique_ptr<Expression>> arguments;
+		arguments.push_back(make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, p));
+		arguments.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(offset)));
+		auto expression =
+		    FunctionBinder(*connection.context).BindScalarFunction(DEFAULT_SCHEMA, "-", std::move(arguments));
+		return BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL,
+		                                         make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, left),
+		                                         std::move(expression));
+	};
+	add(a, c, CreateJoinComparison(a, c, ExpressionType::COMPARE_EQUAL), c);
+	add(a, p, shifted(a, 52), ColumnBinding());
+	idx_t expected = 100000;
+	CardinalityStage stage;
+	SECTION("Spanning tree") {
+	}
+	SECTION("Repeated expression closes a redundant cycle") {
+		add(c, p, shifted(c, 52), ColumnBinding());
+	}
+	SECTION("Different expressions retain separate connections") {
+		add(c, p, shifted(c, 51), ColumnBinding());
+		expected = 1000;
+	}
+	SECTION("Deferred column equality cannot deduplicate either remaining connection") {
+		add(c, p, shifted(c, 52), ColumnBinding());
+		stage.deferred_filters.insert(0);
+	}
+	model.BuildEqualityClosure();
+	CardinalityEstimator estimator(sets, model);
+	estimator.Initialize(stats);
+	auto &root = sets.Union(sets.Union(sets.GetJoinRelation(RelationIndex(0)), sets.GetJoinRelation(RelationIndex(1))),
+	                        sets.GetJoinRelation(RelationIndex(2)));
+	auto projected = estimator.ProjectStageStats(root, {}, stage, stats, {}, {});
+	REQUIRE(projected);
+	REQUIRE(projected->cardinality.GetIndex() == expected);
+}
+
+TEST_CASE("Composite factors share only applicable eligible relation bounds", "[optimizer][relation_statistics]") {
+	JoinRelationSetManager sets;
+	JoinPredicateModel model;
+	vector<unique_ptr<FilterInfo>> filters;
+	vector<RelationStats> stats;
+	for (idx_t i = 0; i < 3; i++) {
+		stats.push_back(CreateStats(
+		    {ColumnBinding(TableIndex(i), ProjectionIndex(0)), ColumnBinding(TableIndex(i), ProjectionIndex(1))},
+		    {100, 10}, i == 2 ? 500 : 10000));
+	}
+	auto add_pair = [&](idx_t relation) {
+		auto &left = sets.GetJoinRelation(RelationIndex(0));
+		auto &right = sets.GetJoinRelation(RelationIndex(relation));
+		for (idx_t column = 0; column < 2; column++) {
+			auto a = stats[0].columns[column].binding;
+			auto b = stats[relation].columns[column].binding;
+			auto filter = make_uniq<FilterInfo>(CreateJoinComparison(a, b, ExpressionType::COMPARE_EQUAL),
+			                                    sets.Union(left, right), filters.size());
+			filter->SetLeftSet(left);
+			filter->SetRightSet(right);
+			filter->left_binding = a;
+			filter->right_binding = b;
+			model.RegisterPredicate(*filter, JoinPredicateClass::INNER_EQUALITY, a, b);
+			filters.push_back(std::move(filter));
+		}
+	};
+	add_pair(1);
+	add_pair(2);
+	idx_t expected = 200000;
+	CardinalityStage stage;
+	SECTION("A third relation bounds the shared tuple") {
+	}
+	SECTION("A relation missing a coordinate cannot bound the tuple") {
+		stage.deferred_filters.insert(3);
+		expected = 2500000;
+	}
+	SECTION("An ineligible small bound does not suppress an eligible one") {
+		stats.push_back(CreateStats(
+		    {ColumnBinding(TableIndex(3), ProjectionIndex(0)), ColumnBinding(TableIndex(3), ProjectionIndex(1))},
+		    {10, 10}, 10));
+		add_pair(3);
+		expected = 4000;
+	}
+	model.BuildEqualityClosure();
+	CardinalityEstimator estimator(sets, model);
+	estimator.Initialize(stats);
+	unordered_set<RelationIndex> relations;
+	for (idx_t i = 0; i < stats.size(); i++) {
+		relations.insert(RelationIndex(i));
+	}
+	auto &root = sets.GetJoinRelation(relations);
+	auto projected = estimator.ProjectStageStats(root, {}, stage, stats, {}, {});
+	REQUIRE(projected);
+	REQUIRE(projected->cardinality.GetIndex() == expected);
+}

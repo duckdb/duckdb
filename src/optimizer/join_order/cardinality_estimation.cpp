@@ -1,4 +1,5 @@
 #include "duckdb/optimizer/join_order/cardinality_estimation.hpp"
+#include "duckdb/optimizer/filter_combiner.hpp"
 #include "duckdb/optimizer/join_order/equality_selectivity.hpp"
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/set.hpp"
@@ -487,16 +488,25 @@ CardinalityValue CardinalityEstimation::CalculateInnerJoinSelectivity(Cardinalit
 }
 
 static bool GetEqualityEdgeRelations(FilterInfoWithTotalDomains &edge, RelationIndex &left, RelationIndex &right) {
-	if (!edge.IsInnerEquality()) {
+	auto &predicate = edge.GetPredicate();
+	auto comparison = predicate.GetComparisonType();
+	if ((comparison != ExpressionType::COMPARE_EQUAL && comparison != ExpressionType::COMPARE_NOT_DISTINCT_FROM) ||
+	    predicate.IsVolatile() || !predicate.HasValidJoinEndpoints()) {
 		return false;
 	}
-	auto &left_binding = edge.GetPredicate().GetEqualityBinding(true);
-	auto &right_binding = edge.GetPredicate().GetEqualityBinding(false);
-	if (!left_binding.table_index.IsValid() || !right_binding.table_index.IsValid()) {
-		return false;
+	auto &left_binding = predicate.GetEqualityBinding(true);
+	auto &right_binding = predicate.GetEqualityBinding(false);
+	if (!predicate.HasValidEqualityBindings()) {
+		// Match whole deterministic operands; statistics bindings do not establish expression identity.
+		if (!FilterCombiner::CanMatchExpression(*predicate.GetFilter().filter) || predicate.GetLeftSet().count != 1 ||
+		    predicate.GetRightSet().count != 1) {
+			return false;
+		}
 	}
-	left = RelationIndex(left_binding.table_index.index);
-	right = RelationIndex(right_binding.table_index.index);
+	left = left_binding.table_index.IsValid() ? RelationIndex(left_binding.table_index.index)
+	                                          : predicate.GetLeftSet().relations[0];
+	right = right_binding.table_index.IsValid() ? RelationIndex(right_binding.table_index.index)
+	                                            : predicate.GetRightSet().relations[0];
 	return left != right;
 }
 
@@ -527,12 +537,17 @@ CardinalityValue CardinalityEstimation::GetJoinPairCap(JoinRelationSet &join_pai
 }
 
 CardinalityValue CardinalityEstimation::GetUniqueJoinPairDomain(JoinRelationSet &join_pair,
-                                                                const vector<EqualitySelectivityTerm> &terms) {
+                                                                const vector<EqualitySelectivityTerm> &terms,
+                                                                const EqualitySelectivity &equalities) {
 	D_ASSERT(join_pair.count == 2);
 	column_binding_set_t bindings;
 	for (auto &term : terms) {
-		bindings.insert(term.left);
-		bindings.insert(term.right);
+		for (auto value : {term.left_value, term.right_value}) {
+			auto binding = equalities.GetColumnBinding(value);
+			if (binding) {
+				bindings.insert(*binding);
+			}
+		}
 	}
 	CardinalityValue domain(0);
 	for (idx_t relation_index = 0; relation_index < join_pair.count; relation_index++) {
@@ -552,7 +567,8 @@ CardinalityValue CardinalityEstimation::GetUniqueJoinPairDomain(JoinRelationSet 
 }
 
 CardinalityValue CardinalityEstimation::GetJointDomain(JoinRelationSet &join_pair,
-                                                       const vector<EqualitySelectivityTerm> &terms) {
+                                                       const vector<EqualitySelectivityTerm> &terms,
+                                                       const EqualitySelectivity &equalities) {
 	CardinalityValue product(1);
 	CardinalityValue largest(1);
 	for (auto &term : terms) {
@@ -562,15 +578,21 @@ CardinalityValue CardinalityEstimation::GetJointDomain(JoinRelationSet &join_pai
 	if (terms.size() < 2) {
 		return product;
 	}
-	auto key_domain = GetUniqueJoinPairDomain(join_pair, terms);
+	auto key_domain = GetUniqueJoinPairDomain(join_pair, terms, equalities);
 	if (key_domain > 0) {
 		return MaxValue(largest, key_domain);
 	}
-	auto cap = GetJoinPairCap(join_pair);
 	CompositeJoinPairStats stats;
 	stats.RegisterDistinctCount(largest);
-	if (stats.CanApplyCap(cap) && cap >= largest) {
-		return MinValue(product, cap);
+	optional<CardinalityValue> cap;
+	for (auto relation : equalities.GetCommonRelations(terms)) {
+		auto rows = GetNumerator(set_manager.GetJoinRelation(relation));
+		if (stats.CanApplyCap(rows) && rows >= largest) {
+			cap = cap ? MinValue(*cap, rows) : rows;
+		}
+	}
+	if (cap) {
+		return MinValue(product, *cap);
 	}
 	// Without joint evidence, additional distinct domains provide only weak selectivity.
 	set<CardinalityValue> additional_domains;
@@ -586,7 +608,8 @@ CardinalityValue CardinalityEstimation::GetJointDomain(JoinRelationSet &join_pai
 }
 
 CardinalityValue CardinalityEstimation::GetEqualitySelectivity(JoinRelationSet &join_pair,
-                                                               const EqualitySelectivityFactor &factor) {
+                                                               const EqualitySelectivityFactor &factor,
+                                                               const EqualitySelectivity &equalities) {
 	CardinalityValue domain(1);
 	CardinalityValue implied_domain(1);
 	unordered_set<idx_t> coordinates;
@@ -599,8 +622,8 @@ CardinalityValue CardinalityEstimation::GetEqualitySelectivity(JoinRelationSet &
 	}
 	// Multiple bindings in one coordinate retain scalar rank on both sides of the quotient.
 	if (coordinates.size() == factor.terms.size()) {
-		domain = GetJointDomain(join_pair, factor.terms);
-		implied_domain = GetJointDomain(join_pair, factor.implied);
+		domain = GetJointDomain(join_pair, factor.terms, equalities);
+		implied_domain = GetJointDomain(join_pair, factor.implied, equalities);
 	}
 	return MinValue(CardinalityValue(1), implied_domain / domain);
 }
@@ -621,10 +644,7 @@ CardinalityValue CardinalityEstimation::GetSelectivity(JoinRelationSet &set) {
 			selectivity = CalculateInnerJoinSelectivity(selectivity, edge);
 			return;
 		}
-		auto &predicate = edge.GetPredicate();
-		equality_terms.push_back({*pair,
-		                          {predicate.GetEqualityBinding(true), predicate.GetEqualityBinding(false),
-		                           GetEffectiveDistinctCount(edge.GetDistinctCount())}});
+		equality_terms.push_back({*pair, edge.GetPredicate(), GetEffectiveDistinctCount(edge.GetDistinctCount())});
 		if (seen_pairs.insert(*pair).second) {
 			pairs.push_back(*pair);
 		}
@@ -646,7 +666,7 @@ CardinalityValue CardinalityEstimation::GetSelectivity(JoinRelationSet &set) {
 		if (factor.terms.size() == factor.implied.size()) {
 			continue;
 		}
-		selectivity *= GetEqualitySelectivity(pair, factor);
+		selectivity *= GetEqualitySelectivity(pair, factor, equalities);
 	}
 	return selectivity;
 }
