@@ -196,7 +196,7 @@ bool AreCommentsAcceptable(const ColumnCountResult &result, idx_t num_cols, cons
 				valid_comments++;
 			}
 			if ((result.column_counts[i].number_of_columns == num_cols ||
-			     (result.column_counts[i].number_of_columns <= num_cols && options.null_padding)) &&
+			     (result.column_counts[i].number_of_columns <= num_cols && options.null_padding.GetValue())) &&
 			    result.column_counts[i].is_mid_comment) {
 				valid_comments++;
 			}
@@ -238,19 +238,19 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 	idx_t num_cols = sniffed_column_counts.result_position == 0 ? 1 : sniffed_column_counts[0].number_of_columns;
 	const bool ignore_errors = options.ignore_errors.GetValue();
 	// If we are ignoring errors and not null_padding, we pick the most frequent number of columns as the right one
-	const bool use_most_frequent_columns = ignore_errors && !options.null_padding;
+	const bool use_most_frequent_columns = ignore_errors && !options.null_padding.GetValue();
 	if (use_most_frequent_columns) {
 		num_cols = sniffed_column_counts.GetMostFrequentColumnCount();
 	}
 	idx_t padding_count = 0;
 	idx_t comment_rows = 0;
 	idx_t ignored_rows = 0;
-	const bool allow_padding = options.null_padding;
+	const bool allow_padding = options.null_padding.GetValue();
 	bool first_valid = false;
 	if (sniffed_column_counts.result_position > stats.rows_read) {
 		stats.rows_read = sniffed_column_counts.result_position;
 	}
-	if (set_columns.IsCandidateUnacceptable(num_cols, options.null_padding, ignore_errors,
+	if (set_columns.IsCandidateUnacceptable(num_cols, options.null_padding.GetValue(), ignore_errors,
 	                                        sniffed_column_counts[0].last_value_always_empty)) {
 		max_columns_found_error = num_cols > max_columns_found_error ? num_cols : max_columns_found_error;
 		// Not acceptable
@@ -258,8 +258,9 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 	}
 	idx_t header_idx = 0;
 	for (idx_t row = 0; row < sniffed_column_counts.result_position; row++) {
-		if (set_columns.IsCandidateUnacceptable(sniffed_column_counts[row].number_of_columns, options.null_padding,
-		                                        ignore_errors, sniffed_column_counts[row].last_value_always_empty)) {
+		if (set_columns.IsCandidateUnacceptable(sniffed_column_counts[row].number_of_columns,
+		                                        options.null_padding.GetValue(), ignore_errors,
+		                                        sniffed_column_counts[row].last_value_always_empty)) {
 			max_columns_found_error = sniffed_column_counts[row].number_of_columns > max_columns_found_error
 			                              ? sniffed_column_counts[row].number_of_columns
 			                              : max_columns_found_error;
@@ -277,7 +278,8 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 			consistent_rows++;
 		} else if (num_cols < sniffed_column_counts[row].number_of_columns &&
 		           (!options.dialect_options.skip_rows.IsSetByUser() || comment_rows > 0) &&
-		           (!set_columns.IsSet() || options.null_padding) && (!first_valid || (!use_most_frequent_columns))) {
+		           (!set_columns.IsSet() || options.null_padding.GetValue()) &&
+		           (!first_valid || (!use_most_frequent_columns))) {
 			// all rows up to this point will need padding
 			if (!first_valid) {
 				first_valid = true;
@@ -403,11 +405,11 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 					if (options.dialect_options.skip_rows.IsSetByUser()) {
 						// If skip rows are set by the user, and we found dirty notes, we only accept it if either
 						// null_padding or ignore_errors is set
-						if (dirty_notes != 0 && !options.null_padding && !options.ignore_errors.GetValue()) {
+						if (dirty_notes != 0 && !options.null_padding.GetValue() && !options.ignore_errors.GetValue()) {
 							return;
 						}
 						sniffing_state_machine.dialect_options.skip_rows = options.dialect_options.skip_rows.GetValue();
-					} else if (!options.null_padding) {
+					} else if (!options.null_padding.GetValue()) {
 						sniffing_state_machine.dialect_options.skip_rows = dirty_notes;
 					}
 					sniffing_state_machine.dialect_options.num_cols = num_cols;
@@ -422,7 +424,7 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 			return;
 		}
 		if (max_columns_found > 1 && num_cols > max_columns_found && consistent_rows < stats.best_consistent_rows / 2 &&
-		    (options.null_padding || ignore_errors)) {
+		    (options.null_padding.GetValue() || ignore_errors)) {
 			// When null_padding is true, we only give preference to a max number of columns if null padding is at least
 			// 50% as consistent as the best case scenario
 			return;
@@ -452,12 +454,12 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 		if (options.dialect_options.skip_rows.IsSetByUser()) {
 			// If skip rows are set by the user, and we found dirty notes, we only accept it if either null_padding or
 			// ignore_errors is set we have comments
-			if (dirty_notes - empty_lines != 0 && !options.null_padding && !options.ignore_errors.GetValue() &&
-			    comment_rows == 0) {
+			if (dirty_notes - empty_lines != 0 && !options.null_padding.GetValue() &&
+			    !options.ignore_errors.GetValue() && comment_rows == 0) {
 				return;
 			}
 			sniffing_state_machine.dialect_options.skip_rows = options.dialect_options.skip_rows.GetValue();
-		} else if (!options.null_padding) {
+		} else if (!options.null_padding.GetValue()) {
 			sniffing_state_machine.dialect_options.skip_rows = dirty_notes_minus_comments;
 		}
 		successful_candidates.clear();
@@ -476,11 +478,11 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 		if (options.dialect_options.skip_rows.IsSetByUser()) {
 			// If skip rows are set by the user, and we found dirty notes, we only accept it if either null_padding or
 			// ignore_errors is set
-			if (dirty_notes != 0 && !options.null_padding && !options.ignore_errors.GetValue()) {
+			if (dirty_notes != 0 && !options.null_padding.GetValue() && !options.ignore_errors.GetValue()) {
 				return;
 			}
 			sniffing_state_machine.dialect_options.skip_rows = options.dialect_options.skip_rows.GetValue();
-		} else if (!options.null_padding) {
+		} else if (!options.null_padding.GetValue()) {
 			sniffing_state_machine.dialect_options.skip_rows = dirty_notes;
 		}
 		sniffing_state_machine.dialect_options.num_cols = num_cols;
@@ -493,12 +495,13 @@ bool CSVSniffer::RefineCandidateNextChunk(ColumnCountScanner &candidate) const {
 	auto &sniffed_column_counts = candidate.ParseChunk();
 	for (idx_t i = 0; i < sniffed_column_counts.result_position; i++) {
 		if (set_columns.IsSet()) {
-			return !set_columns.IsCandidateUnacceptable(sniffed_column_counts[i].number_of_columns,
-			                                            options.null_padding, options.ignore_errors.GetValue(),
-			                                            sniffed_column_counts[i].last_value_always_empty);
+			return !set_columns.IsCandidateUnacceptable(
+			    sniffed_column_counts[i].number_of_columns, options.null_padding.GetValue(),
+			    options.ignore_errors.GetValue(), sniffed_column_counts[i].last_value_always_empty);
 		}
 		if (max_columns_found != sniffed_column_counts[i].number_of_columns &&
-		    (!options.null_padding && !options.ignore_errors.GetValue() && !sniffed_column_counts[i].is_comment)) {
+		    (!options.null_padding.GetValue() && !options.ignore_errors.GetValue() &&
+		     !sniffed_column_counts[i].is_comment)) {
 			return false;
 		}
 	}

@@ -44,7 +44,8 @@ StringValueResult::StringValueResult(CSVStates &states, CSVStateMachine &state_m
                                      bool &used_unstrictness)
     : ScannerResult(states, state_machine, result_size_p),
       number_of_columns(NumericCast<uint32_t>(state_machine.dialect_options.num_cols)),
-      null_padding(state_machine.options.null_padding), ignore_errors(state_machine.options.ignore_errors.GetValue()),
+      null_padding(state_machine.options.null_padding.GetValue()),
+      ignore_errors(state_machine.options.ignore_errors.GetValue()),
       tolerate_extra_columns(state_machine.options.IgnoreExtraColumns()),
       allow_unescaped_quotes(state_machine.state_machine_options.allow_unescaped_quotes.GetValue()),
       allow_unterminated_quotes(state_machine.state_machine_options.UnterminatedAsValue()),
@@ -944,7 +945,7 @@ void StringValueResult::QuotedNewLine(StringValueResult &result) {
 
 void StringValueResult::NullPaddingQuotedNewlineCheck() const {
 	// We do some checks for null_padding correctness
-	if (state_machine.options.null_padding && iterator.IsBoundarySet() && quoted_new_line) {
+	if (state_machine.options.null_padding.GetValue() && iterator.IsBoundarySet() && quoted_new_line) {
 		// If we have null_padding set, we found a quoted new line, we are scanning the file in parallel; We error.
 		LinesPerBoundary lines_per_batch(iterator.GetBoundaryIdx(), lines_read);
 		auto csv_error = CSVError::NullPaddingFail(state_machine.options, lines_per_batch, path);
@@ -979,7 +980,7 @@ bool StringValueResult::AddRowInternal() {
 	if (current_line_size > state_machine.options.maximum_line_size.GetValue()) {
 		current_errors.Insert(MAXIMUM_LINE_SIZE, 1, chunk_col_id, last_position, current_line_size);
 	}
-	if (!state_machine.options.null_padding) {
+	if (!state_machine.options.null_padding.GetValue()) {
 		for (idx_t col_idx = cur_col_id; col_idx < number_of_columns; col_idx++) {
 			current_errors.Insert(TOO_FEW_COLUMNS, col_idx - 1, chunk_col_id, last_position);
 		}
@@ -1413,7 +1414,7 @@ void StringValueScanner::Flush(DataChunk &insert_chunk) {
 void StringValueScanner::Initialize() {
 	states.Initialize();
 
-	if (result.result_size != 1 && !(sniffing && state_machine->options.null_padding &&
+	if (result.result_size != 1 && !(sniffing && state_machine->options.null_padding.GetValue() &&
 	                                 !state_machine->options.dialect_options.skip_rows.IsSetByUser())) {
 		SetStart();
 	} else {
@@ -2348,6 +2349,82 @@ bool StringValueScanner::BytesBeforeStart(CSVBufferEnd &before_start) const {
 	return before_start.known;
 }
 
+void StringValueScanner::InitializeStrictStateMachine() {
+	if (state_machine_strict) {
+		return;
+	}
+	auto &state_machine_cache = CSVStateMachineCache::Get(buffer_manager->context);
+	auto state_options = state_machine->state_machine_options;
+	// the boundary search uses the strict reading rules unless set otherwise
+	if (!state_options.escape_mode.IsSetByUser()) {
+		state_options.escape_mode = CSVEscapeMode::QUOTED;
+	}
+	if (!state_options.new_line_terminators.IsSetByUser()) {
+		state_options.new_line_terminators = 0;
+	}
+	if (!state_options.allow_unescaped_quotes.IsSetByUser()) {
+		state_options.allow_unescaped_quotes = false;
+	}
+	state_machine_strict =
+	    make_shared_ptr<CSVStateMachine>(state_machine_cache.Get(state_options), state_machine->options);
+}
+
+CSVState StringValueScanner::StartStateBehind(const CSVBufferEnd &before_start) {
+	// the escapes and the carriage return right before the start decide how its first byte reads, at a buffer
+	// start they ended the previous buffer
+	const auto &transitions = state_machine_strict->transition_array;
+	const auto standard = static_cast<uint8_t>(CSVState::STANDARD);
+	const bool leading_line_feed = buffer_handle_ptr[iterator.pos.buffer_pos] == '\n';
+	const bool after_carriage_return = leading_line_feed && before_start.last_byte == '\r';
+	const bool ends_row = transitions[static_cast<uint8_t>('\n')][standard] == CSVState::RECORD_SEPARATOR;
+	if (before_start.exact && !after_carriage_return) {
+		// the search starts in the exact state, a row start as the row end state
+		switch (before_start.state) {
+		case CSVState::RECORD_SEPARATOR:
+		case CSVState::NOT_SET:
+		case CSVState::STANDARD_NEWLINE:
+			return CSVState::RECORD_SEPARATOR;
+		default:
+			return before_start.state;
+		}
+	}
+	// the state those bytes leave an unquoted value in
+	CSVState before;
+	switch (before_start.state) {
+	case CSVState::STANDARD:
+	case CSVState::STANDARD_NEWLINE:
+	case CSVState::RECORD_SEPARATOR:
+	case CSVState::CARRIAGE_RETURN:
+	case CSVState::NOT_SET:
+	case CSVState::INVALID:
+		before = after_carriage_return ? transitions[static_cast<uint8_t>('\r')][standard] : CSVState::STANDARD;
+		break;
+	default:
+		// the rules of the exact state read the line feed, data behind an escape or inside quotes
+		before = before_start.state;
+		break;
+	}
+	switch (before) {
+	case CSVState::CARRIAGE_RETURN:
+		if (!ends_row) {
+			// the scanner before this one reads on past the pair, the search starts behind its line feed
+			iterator.pos.buffer_pos++;
+			return CSVState::RECORD_SEPARATOR;
+		}
+		return CSVState::CARRIAGE_RETURN;
+	case CSVState::STANDARD:
+		if (leading_line_feed && ends_row) {
+			// the line feed ends the row of the scanner before this one or an empty line
+			return CSVState::STANDARD;
+		}
+		return CSVState::STANDARD_NEWLINE;
+	case CSVState::INVALID:
+		return CSVState::STANDARD_NEWLINE;
+	default:
+		return before;
+	}
+}
+
 void StringValueScanner::SetStart() {
 	start_pos = iterator.GetGlobalCurrentPos();
 	if (iterator.first_one) {
@@ -2356,87 +2433,13 @@ void StringValueScanner::SetStart() {
 	if (iterator.GetEndPos() > cur_buffer_handle->actual_size) {
 		iterator.SetEnd(cur_buffer_handle->actual_size);
 	}
-	if (!state_machine_strict) {
-		// We need to initialize our strict state machine
-		auto &state_machine_cache = CSVStateMachineCache::Get(buffer_manager->context);
-		auto state_options = state_machine->state_machine_options;
-		// the boundary search uses the strict reading rules unless set otherwise
-		if (!state_options.escape_mode.IsSetByUser()) {
-			state_options.escape_mode = CSVEscapeMode::QUOTED;
-		}
-		if (!state_options.new_line_terminators.IsSetByUser()) {
-			state_options.new_line_terminators = 0;
-		}
-		if (!state_options.allow_unescaped_quotes.IsSetByUser()) {
-			state_options.allow_unescaped_quotes = false;
-		}
-		state_machine_strict =
-		    make_shared_ptr<CSVStateMachine>(state_machine_cache.Get(state_options), state_machine->options);
-	}
-	const auto &transitions = state_machine_strict->transition_array;
+	InitializeStrictStateMachine();
 	auto unquoted_start = CSVState::STANDARD_NEWLINE;
 	bool exact_start = false;
 	CSVBufferEnd before_start;
 	if (iterator.pos.buffer_pos < cur_buffer_handle->actual_size && BytesBeforeStart(before_start)) {
-		// the escapes and the carriage return right before the start decide how its first byte reads, at a buffer
-		// start they ended the previous buffer
 		exact_start = before_start.exact;
-		const auto standard = static_cast<uint8_t>(CSVState::STANDARD);
-		const bool leading_line_feed = buffer_handle_ptr[iterator.pos.buffer_pos] == '\n';
-		const bool after_carriage_return = leading_line_feed && before_start.last_byte == '\r';
-		const bool ends_row = transitions[static_cast<uint8_t>('\n')][standard] == CSVState::RECORD_SEPARATOR;
-		if (exact_start && !after_carriage_return) {
-			// the search starts in the exact state, a row start as the row end state
-			switch (before_start.state) {
-			case CSVState::RECORD_SEPARATOR:
-			case CSVState::NOT_SET:
-			case CSVState::STANDARD_NEWLINE:
-				unquoted_start = CSVState::RECORD_SEPARATOR;
-				break;
-			default:
-				unquoted_start = before_start.state;
-				break;
-			}
-		} else {
-			// the state those bytes leave an unquoted value in
-			CSVState before;
-			switch (before_start.state) {
-			case CSVState::STANDARD:
-			case CSVState::STANDARD_NEWLINE:
-			case CSVState::RECORD_SEPARATOR:
-			case CSVState::CARRIAGE_RETURN:
-			case CSVState::NOT_SET:
-			case CSVState::INVALID:
-				before = after_carriage_return ? transitions[static_cast<uint8_t>('\r')][standard] : CSVState::STANDARD;
-				break;
-			default:
-				// the rules of the exact state read the line feed, data behind an escape or inside quotes
-				before = before_start.state;
-				break;
-			}
-			switch (before) {
-			case CSVState::CARRIAGE_RETURN:
-				if (!ends_row) {
-					// the scanner before this one reads on past the pair, the search starts behind its line feed
-					iterator.pos.buffer_pos++;
-					unquoted_start = CSVState::RECORD_SEPARATOR;
-				} else {
-					unquoted_start = CSVState::CARRIAGE_RETURN;
-				}
-				break;
-			case CSVState::STANDARD:
-				if (leading_line_feed && ends_row) {
-					// the line feed ends the row of the scanner before this one or an empty line
-					unquoted_start = CSVState::STANDARD;
-				}
-				break;
-			case CSVState::INVALID:
-				break;
-			default:
-				unquoted_start = before;
-				break;
-			}
-		}
+		unquoted_start = StartStateBehind(before_start);
 	}
 	// At this point we have 3 options:
 	// 1. We are at the start of a valid line

@@ -536,6 +536,10 @@ private:
 	//! -------- Functions used to figure out where lines start ---------!//
 	//! Main function, sets the correct start
 	void SetStart();
+	//! Builds the state machine of the boundary search, reading with the strict rules unless the user set them
+	void InitializeStrictStateMachine();
+	//! The state the bytes before the range leave the search in, stepping the start behind a line feed they read
+	CSVState StartStateBehind(const CSVBufferEnd &before_start);
 	//! How the bytes before the start read on, false when that is not known
 	bool BytesBeforeStart(CSVBufferEnd &before_start) const;
 	//! From a given initial state, it skips until we reach the until_state, through a broken row when the initial

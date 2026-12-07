@@ -439,8 +439,8 @@ CSVError CSVError::HeaderSniffingError(const CSVReaderOptions &options, const ve
 		error << "* Enable ignore errors (ignore_errors=true) to ignore potential errors" << '\n';
 	}
 	// null_padding
-	if (!options.null_padding) {
-		error << "* Enable null padding (null_padding=true) to pad missing columns with NULL values" << '\n';
+	if (!options.null_padding.GetValue()) {
+		error << "* Replace missing values with NULL (column_count_mismatch='pad')" << '\n';
 	}
 
 	return CSVError(error.str(), SNIFFING, {});
@@ -511,8 +511,8 @@ CSVError CSVError::SniffingError(const CSVReaderOptions &options, const string &
 		error << "* Enable ignore errors (ignore_errors=true) to ignore potential errors" << '\n';
 	}
 	// 3.4 null_padding
-	if (!options.null_padding) {
-		error << "* Enable null padding (null_padding=true) to pad missing columns with NULL values" << '\n';
+	if (!options.null_padding.GetValue()) {
+		error << "* Replace missing values with NULL (column_count_mismatch='pad')" << '\n';
 	}
 	error << "* Check you are using the correct file compression, otherwise set it (e.g., compression = \'zstd\')"
 	      << '\n';
@@ -559,7 +559,7 @@ CSVError CSVError::IncorrectColumnAmountError(const CSVReaderOptions &options, i
 	if (actual_columns >= options.dialect_options.num_cols && !options.column_count_mismatch.IsSetByUser()) {
 		how_to_fix_it << "* Ignore the fields beyond the last column (column_count_mismatch='truncate')" << '\n';
 	}
-	if (!options.null_padding) {
+	if (!options.null_padding.GetValue()) {
 		how_to_fix_it << "* Replace missing values with NULL (column_count_mismatch='pad')" << '\n';
 	}
 	if (!options.ignore_errors.GetValue()) {

@@ -283,7 +283,7 @@ static unique_ptr<FunctionData> ReadSingleCSVFileCombineSchema(ClientContext &co
 			// a schema is better than no schema, and any schema beats one without data rows
 			best_schema = schema;
 		} else if (schema.GetRowsRead() != 0) {
-			best_schema.MergeSchemas(schema, first_file->options.null_padding);
+			best_schema.MergeSchemas(schema, first_file->options.null_padding.GetValue());
 		}
 	}
 	if (!first_file) {

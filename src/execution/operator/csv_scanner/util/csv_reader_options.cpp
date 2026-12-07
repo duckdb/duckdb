@@ -296,8 +296,7 @@ void CSVReaderOptions::SetReadOption(Context &context, const Identifier &loption
 			throw BinderException("Unsupported parameter for DECIMAL_SEPARATOR: should be '.' or ','");
 		}
 	} else if (loption == "null_padding") {
-		null_padding = ParseBoolean(context, value, loption);
-		null_padding_set_by_user = true;
+		null_padding.Set(ParseBoolean(context, value, loption));
 	} else if (loption == "parallel") {
 		parallel = ParseBoolean(context, value, loption);
 	} else if (loption == "allow_quoted_nulls") {
@@ -639,7 +638,7 @@ string CSVReaderOptions::ToString(const String &current_file_path) const {
 
 	// Now we do options that can only be set by the user, that might hold some general significance
 	// null padding
-	error += "null_padding = " + std::to_string(null_padding) + "\n  ";
+	error += "null_padding = " + std::to_string(null_padding.GetValue()) + "\n  ";
 	// sample_size
 	error += "sample_size = " + std::to_string(sample_size_chunks * STANDARD_VECTOR_SIZE) + "\n  ";
 	// ignore_errors
@@ -737,6 +736,8 @@ void CSVReaderOptions::Verify(MultiFileOptions &file_options) {
 		const auto &state_machine_options = dialect_options.state_machine_options;
 		const auto quote = state_machine_options.quote.GetValue();
 		const auto escape = state_machine_options.escape.GetValue();
+		// 'anywhere' with the escape equal to the quote stays legal and works inside quotes only, the unstrict
+		// reading of doubled-quote files, while 'quotes_only' has no reading without an escape of its own
 		if (state_machine_options.EscapeQuotesOnly() && (escape == '\0' || escape == quote)) {
 			throw BinderException(
 			    "ESCAPE_MODE 'quotes_only' requires an ESCAPE character other than the QUOTE character");
@@ -746,14 +747,16 @@ void CSVReaderOptions::Verify(MultiFileOptions &file_options) {
 			throw BinderException("EMBEDDED_QUOTES requires a QUOTE character other than the ESCAPE character");
 		}
 	}
-	// null_padding spells the padding half of column_count_mismatch, the two must agree
+	// null_padding spells the padding half of column_count_mismatch, the two always agree
 	if (column_count_mismatch.IsSetByUser()) {
-		if (null_padding_set_by_user && null_padding != PadsMissingColumns()) {
+		if (null_padding.IsSetByUser() && null_padding.GetValue() != PadsMissingColumns()) {
 			throw BinderException("NULL_PADDING = %s contradicts COLUMN_COUNT_MISMATCH '%s'",
-			                      null_padding ? "true" : "false",
+			                      null_padding.GetValue() ? "true" : "false",
 			                      ColumnCountMismatchValue(column_count_mismatch.GetValue()));
 		}
-		null_padding = PadsMissingColumns();
+		null_padding.Set(PadsMissingColumns(), false);
+	} else if (null_padding.GetValue()) {
+		column_count_mismatch.Set(CSVColumnCountMismatch::PAD, false);
 	}
 	// Validate CSV Buffer and max_line_size do not conflict.
 	if (buffer_size_option.IsSetByUser() && maximum_line_size.IsSetByUser()) {

@@ -123,9 +123,7 @@ struct CSVReaderOptions {
 	//! Decimal separator when reading as numeric
 	string decimal_separator = ".";
 	//! Whether  to pad rows that do not have enough columns with NULL values
-	bool null_padding = false;
-	//! Whether the user set null_padding, so column_count_mismatch can reject a contradiction
-	bool null_padding_set_by_user = false;
+	CSVOption<bool> null_padding = false;
 	//! If we should attempt to run parallel scanning over one file
 	bool parallel = true;
 
