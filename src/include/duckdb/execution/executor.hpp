@@ -215,8 +215,6 @@ private:
 	idx_t total_pipelines;
 	//! Whether or not execution is cancelled
 	bool cancelled;
-	//! Whether this executor, rather than the user, interrupted the client
-	atomic<bool> interrupted_client {false};
 
 	//! The last pending execution result (if any)
 	QueryResultState execution_result;
