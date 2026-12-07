@@ -528,6 +528,7 @@ TEST_CASE("Parquet Bloom filters keep registered casts to VARCHAR", "[optimizer]
 	auto &casts = CastFunctionSet::Get(*connection.context);
 	casts.RegisterCastFunction(LogicalType::INTEGER, LogicalType::VARCHAR, BoundCastInfo(IntegerToAbsVarcharCast));
 	casts.RegisterCastFunction(LogicalType::BIGINT, LogicalType::VARCHAR, BoundCastInfo(BigintToPrefixedVarcharCast));
+	casts.RegisterCastFunction(LogicalType::INTEGER, LogicalType::BIGINT, BoundCastInfo(IntegerToAbsBigintCast));
 
 	auto check_count = [&](const string &query, int64_t expected) {
 		auto result = connection.Query(query);
@@ -538,8 +539,14 @@ TEST_CASE("Parquet Bloom filters keep registered casts to VARCHAR", "[optimizer]
 	check_count("SELECT count(*) FROM '" + int_path + "' WHERE i::VARCHAR IN ('7', '8')", 256);
 	check_count("SELECT count(*) FROM '" + bigint_path + "' WHERE i::VARCHAR = 'num_-7'", 128);
 	check_count("SELECT count(*) FROM '" + bigint_path + "' WHERE i::VARCHAR IN ('num_-7', 'num_-8')", 256);
-	// the INTEGER file is read through the registered cast to the VARCHAR column type
+	// the INTEGER file is read through the registered cast to the VARCHAR or BIGINT column type
 	check_count("SELECT count(*) FROM read_parquet(['" + int_path + "', '" + varchar_path +
 	                "'], union_by_name = true) WHERE i = '7'",
 	            128);
+	check_count("SELECT count(*) FROM read_parquet(['" + int_path + "', '" + bigint_path +
+	                "'], union_by_name = true) WHERE i = 7",
+	            128);
+	check_count("SELECT count(*) FROM read_parquet(['" + int_path + "', '" + bigint_path +
+	                "'], union_by_name = true) WHERE i > 0",
+	            4096);
 }
