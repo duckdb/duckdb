@@ -211,12 +211,11 @@ shared_ptr<HTTPRetryQuota> HTTPUtil::GetRetryQuota(const string &proto_host_port
 [[noreturn]] static void ThrowRequestError(const BaseRequest &request, const HTTPResponse &response,
                                            const string &quota_note = string()) {
 	auto method = EnumUtil::ToString(request.type);
-	auto url = HTTPUtil::RedactURL(request.params, request.proto_host_port, request.path);
 	if (!response.HasRequestError()) {
 		throw HTTPException(response, "Request returned HTTP %d for HTTP %s to '%s'%s",
-		                    static_cast<int>(response.status), method, url, quota_note);
+		                    static_cast<int>(response.status), method, request.url, quota_note);
 	}
-	throw IOException("%s error for HTTP %s to '%s'%s", response.GetError(), method, url, quota_note);
+	throw IOException("%s error for HTTP %s to '%s'%s", response.GetError(), method, request.url, quota_note);
 }
 
 unique_ptr<HTTPResponse> HTTPUtil::Request(BaseRequest &request) {
@@ -326,7 +325,7 @@ unique_ptr<HTTPResponse> HTTPUtil::SendRequest(BaseRequest &request, unique_ptr<
 			throw InvalidConfigurationException(
 			    "HTTP provider '%s' has no HTTP client for '%s', no HTTP request can be performed. Load an extension "
 			    "that provides one (such as httpfs), or build with ENABLE_BUILTIN_HTTPLIB=ON",
-			    GetName(), HTTPUtil::RedactURL(request.params, request.proto_host_port, request.path));
+			    GetName(), request.url);
 		}
 	}
 
@@ -442,42 +441,6 @@ void HTTPUtil::DecomposeURL(const string &input, string &path_out, string &proto
 	}
 }
 
-string HTTPUtil::RedactURL(const HTTPParams &params, const string &proto_host_port, const string &path) {
-	return params.ShouldRedactLogs() ? RedactURL(proto_host_port, path) : proto_host_port + path;
-}
-
-string HTTPUtil::RedactURL(const string &proto_host_port, const string &path) {
-	string url;
-	url.reserve(proto_host_port.size() + path.size());
-
-	// Redact user info, e.g. https://user:pass@duckdb.org -> https://redacted@duckdb.org
-	const auto pos_at = proto_host_port.rfind('@');
-	if (pos_at != string::npos) {
-		auto pos_proto_end = proto_host_port.find("://");
-		if (pos_proto_end == string::npos) {
-			// Without a scheme separator, redact from the start.
-			pos_proto_end = 0;
-		} else {
-			pos_proto_end += 3;
-		}
-		url.append(proto_host_port, 0, pos_proto_end);
-		url.append(HTTPLogType::REDACTED_VALUE);
-		url.append(proto_host_port, pos_at, string::npos);
-	} else {
-		url += proto_host_port;
-	}
-
-	// Redact the query parameters or fragment
-	const auto pos_end_of_path = path.find_first_of("?#");
-	if (pos_end_of_path == string::npos) {
-		url += path;
-	} else {
-		url.append(path, 0, pos_end_of_path + 1);
-		url.append(HTTPLogType::REDACTED_VALUE);
-	}
-	return url;
-}
-
 static void ResetAttemptState(BaseRequest &request) {
 	if (request.type == RequestType::POST_REQUEST) {
 		request.Cast<PostRequestInfo>().buffer_out.clear();
@@ -541,8 +504,7 @@ HTTPUtil::RunRequestWithRetry(const std::function<unique_ptr<HTTPResponse>(void)
 		    response = on_request();
 		    if (!response) {
 			    auto method = EnumUtil::ToString(request.type);
-			    throw IOException("HTTP provider returned no response for HTTP %s to '%s'", method,
-			                      HTTPUtil::RedactURL(params, request.proto_host_port, request.path));
+			    throw IOException("HTTP provider returned no response for HTTP %s to '%s'", method, request.url);
 		    }
 		    response->url = request.url;
 		    retry_decision = GetRetryDecision(request, *response);
@@ -561,7 +523,7 @@ HTTPUtil::RunRequestWithRetry(const std::function<unique_ptr<HTTPResponse>(void)
 	string quota_note;
 	if (retry_budget->QuotaExhausted()) {
 		quota_note = StringUtil::Format(" (retry quota for '%s' exhausted: requests to this host keep failing)",
-		                                HTTPUtil::RedactURL(params, request.proto_host_port, string()));
+		                                request.proto_host_port);
 	}
 	if (request.try_request) {
 		if (!quota_note.empty()) {

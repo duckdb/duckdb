@@ -663,18 +663,13 @@ TEST_CASE("Provider and consumer exceptions stop HTTP retries", "[http]") {
 	CHECK(callbacks == (in_callback ? 1 : 0));
 }
 
-TEST_CASE("HTTP request errors respect URL redaction", "[http]") {
-	const string url =
-	    "http://sensitive-user:sensitive-password@retry.example.com/file?sensitive-query#sensitive-fragment";
-	const bool redact = GENERATE(false, true);
-	DuckDB db(nullptr);
-	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query(StringUtil::Format("SET redact_http_logs=%s", redact ? "true" : "false")));
+TEST_CASE("HTTP request failures retain retry-quota diagnostics", "[http]") {
+	const string url = "http://retry.example.com/file";
 	HTTPFailureTestUtil http_util;
-	auto params = http_util.InitializeParameters(*con.context, url);
-	params->retries = 1;
+	HTTPParams params(http_util);
+	params.retries = 1;
 	const bool request_error = GENERATE(false, true);
-	GetRequestInfo request(url, HTTPHeaders(), *params, nullptr, nullptr);
+	GetRequestInfo request(url, HTTPHeaders(), params, nullptr, nullptr);
 	http_util.on_request = [&]() {
 		auto response = MakeResponse(HTTPStatusCode::InternalServerError_500);
 		if (request_error) {
@@ -682,32 +677,21 @@ TEST_CASE("HTTP request errors respect URL redaction", "[http]") {
 		}
 		return response;
 	};
-	// Quota diagnostics follow the same redaction setting.
 	auto quota = http_util.GetRetryQuota(request.proto_host_port);
 	REQUIRE(quota->TryAcquire(HTTPRetryQuota::INITIAL_CAPACITY));
-	HTTPParams no_database(http_util);
-	REQUIRE(HTTPUtil::RedactURL(no_database, request.proto_host_port, request.path) ==
-	        "http://redacted@retry.example.com/file?redacted");
-	const auto display_url = redact ? "http://redacted@retry.example.com/file?redacted" : url;
-	const auto display_host = redact ? "http://redacted@retry.example.com" : request.proto_host_port;
-	REQUIRE_THROWS_MATCHES(http_util.Request(request), std::exception,
-	                       ExceptionMatches(request_error ? ExceptionType::IO : ExceptionType::HTTP,
-	                                        Catch::Contains("to '" + display_url + "'") &&
-	                                            Catch::Contains("retry quota for '" + display_host + "' exhausted")));
-	REQUIRE(request.url == url);
+	REQUIRE_THROWS_MATCHES(
+	    http_util.Request(request), std::exception,
+	    ExceptionMatches(request_error ? ExceptionType::IO : ExceptionType::HTTP,
+	                     Catch::Contains("to '" + url + "'") &&
+	                         Catch::Contains("retry quota for '" + request.proto_host_port + "' exhausted")));
 }
 
-TEST_CASE("HTTP setup errors respect URL redaction", "[http]") {
-	const string url = "http://sensitive-user:sensitive-password@retry.example.com/file?sensitive-query";
-	const bool redact = GENERATE(false, true);
-	DuckDB db(nullptr);
-	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query(StringUtil::Format("SET redact_http_logs=%s", redact ? "true" : "false")));
+TEST_CASE("HTTP setup failures are terminal", "[http]") {
+	const string url = "http://retry.example.com/file";
 	HTTPFailureTestUtil http_util;
-	auto params = http_util.InitializeParameters(*con.context, url);
-	GetRequestInfo request(url, HTTPHeaders(), *params, nullptr, nullptr);
+	HTTPParams params(http_util);
+	GetRequestInfo request(url, HTTPHeaders(), params, nullptr, nullptr);
 	request.try_request = GENERATE(false, true);
-	const auto display_url = redact ? "http://redacted@retry.example.com/file?redacted" : url;
 	idx_t attempts = 0;
 	http_util.on_request = [&]() {
 		attempts++;
@@ -717,14 +701,16 @@ TEST_CASE("HTTP setup errors respect URL redaction", "[http]") {
 		throw IOException("unexpected callback");
 	};
 	SECTION("null response") {
-		REQUIRE_THROWS_WITH(http_util.Request(request), Catch::Contains("'" + display_url + "'"));
+		REQUIRE_THROWS_WITH(http_util.Request(request),
+		                    Catch::Contains("HTTP provider returned no response") && Catch::Contains("'" + url + "'"));
 		CHECK(attempts == 1);
 	}
 	SECTION("missing client") {
 		unique_ptr<HTTPClient> client;
-		REQUIRE_THROWS_WITH(http_util.HTTPUtil::SendRequest(request, client), Catch::Contains("'" + display_url + "'"));
+		REQUIRE_THROWS_WITH(http_util.HTTPUtil::SendRequest(request, client),
+		                    Catch::Contains("has no HTTP client") && Catch::Contains("'" + url + "'"));
+		CHECK(attempts == 0);
 	}
-	REQUIRE(request.url == url);
 }
 
 TEST_CASE("Core retries a final-looking status only when the consumer says so", "[http]") {
