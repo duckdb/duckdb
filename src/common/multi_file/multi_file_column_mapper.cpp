@@ -1190,9 +1190,9 @@ static bool MappedCastIsInvertible(const MultiFileIndexMapping &mapping, const L
 static bool TryCastConstant(Context &context, Value &constant, const MultiFileIndexMapping &mapping,
                             const LogicalType &target_type) {
 	// this filter replaces the global one, so both casts must preserve which rows match
-	if (CastFunctionSet::Get(context).CanOverrideDefaultCast(target_type, constant.type()) ||
-	    !BoundCastExpression::CastIsInvertible(constant.type(), target_type) ||
-	    !MappedCastIsInvertible(mapping, target_type, constant.type())) {
+	if (!BoundCastExpression::CastIsInvertible(constant.type(), target_type) ||
+	    !MappedCastIsInvertible(mapping, target_type, constant.type()) ||
+	    CastFunctionSet::Get(context).CanOverrideDefaultCast(target_type, constant.type())) {
 		return false;
 	}
 	auto cast = constant.TryCastAs(context, target_type);

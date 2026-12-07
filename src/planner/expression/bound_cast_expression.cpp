@@ -333,10 +333,10 @@ bool BoundCastExpression::CastIsInvertibleForEquality(const CastFunctionSet &cas
 
 bool BoundCastExpression::CastIsInvertibleForEquality(const CastFunctionSet &casts, const LogicalType &source_type,
                                                       const LogicalType &target_type) {
-	if (casts.CanOverrideDefaultCast(source_type, target_type)) {
+	if (!CastIsInvertibleForEquality(source_type, target_type)) {
 		return false;
 	}
-	return CastIsInvertibleForEquality(source_type, target_type);
+	return !casts.CanOverrideDefaultCast(source_type, target_type);
 }
 
 bool BoundCastExpression::CastIsInvertibleForEquality(const LogicalType &source_type, const LogicalType &target_type) {
