@@ -57,11 +57,28 @@ WHERE b.keep;
 ----
 physical_plan	<REGEX>:.*"Table": "[^"]*jf_cast_probe".*"Table": "[^"]*jf_build".*
 
+# A join below the build-side filter does not remove its filtering benefit.
+statement ok
+CREATE TABLE jf_ids AS SELECT range::INTEGER AS id FROM range(50000);
+
+statement ok
+ANALYZE jf_ids;
+
+query II
+EXPLAIN (FORMAT JSON) SELECT *
+FROM (SELECT id FROM jf_cast_probe GROUP BY id) p
+JOIN (
+	SELECT b.* FROM jf_build b JOIN jf_ids i USING (id) WHERE b.keep OFFSET 0
+) b ON p.id = CAST(b.id AS DOUBLE);
+----
+physical_plan	<REGEX>:.*"Table": "[^"]*jf_cast_probe".*"Table": "[^"]*jf_build".*
+
 query I
 SELECT count(*)
 FROM (SELECT id FROM jf_cast_probe GROUP BY id) p
-JOIN jf_build b ON p.id = CAST(b.id AS DOUBLE)
-WHERE b.keep;
+JOIN (
+	SELECT b.* FROM jf_build b JOIN jf_ids i USING (id) WHERE b.keep OFFSET 0
+) b ON p.id = CAST(b.id AS DOUBLE);
 ----
 10
 

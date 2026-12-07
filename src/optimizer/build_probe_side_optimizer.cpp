@@ -158,24 +158,13 @@ static double EstimateFilterMatchFraction(const RelationColumnStats &probe, cons
 	return MinValue(CardinalityValue(1), *build_domain / probe_domain).GetDouble();
 }
 
-static bool IsFilteredScan(LogicalOperator &op) {
-	optional_ptr<LogicalOperator> current = op;
-	bool has_filter = false;
-	while (current->type == LogicalOperatorType::LOGICAL_FILTER ||
-	       current->type == LogicalOperatorType::LOGICAL_PROJECTION) {
-		has_filter |= current->type == LogicalOperatorType::LOGICAL_FILTER;
-		current = current->children[0].get();
-	}
-	return current->type == LogicalOperatorType::LOGICAL_GET &&
-	       (has_filter || current->Cast<LogicalGet>().table_filters.HasFilters());
-}
-
 static double DynamicFilterBuildBonus(LogicalComparisonJoin &join, const idx_t probe_idx, const idx_t build_idx,
                                       const idx_t build_cardinality, RelationStatsExtractor &statistics) {
 	if (!JoinFilterPushdownOptimizer::IsFiltering(join.children[build_idx])) {
 		return 1;
 	}
-	const bool filtered_scan = IsFilteredScan(*join.children[build_idx]);
+	const bool filtered_input =
+	    JoinFilterPushdownOptimizer::IsFiltering(join.children[build_idx], GroupingTraversal::STOP);
 	optional_ptr<const RelationStats> probe;
 	optional_ptr<const RelationStats> build;
 	double max_avoided_rows = 0;
@@ -190,8 +179,8 @@ static double DynamicFilterBuildBonus(LogicalComparisonJoin &join, const idx_t p
 		    build_cardinality > target_rows / JoinFilterBuildSideHeuristics::MAX_BUILD_TO_TARGET_RATIO) {
 			continue;
 		}
-		// Retain the scan-filter heuristic even when key domains are unavailable.
-		if (filtered_scan) {
+		// Preserve the existing bonus for filters outside grouped inputs.
+		if (filtered_input) {
 			max_avoided_rows = MaxValue(max_avoided_rows, static_cast<double>(target_rows));
 			continue;
 		}
@@ -225,8 +214,7 @@ static double DynamicFilterBuildBonus(LogicalComparisonJoin &join, const idx_t p
 	    build_cardinality > max_avoided_rows / JoinFilterBuildSideHeuristics::MAX_BUILD_TO_TARGET_RATIO) {
 		return 1;
 	}
-	auto bonus = max_avoided_rows / static_cast<double>(MaxValue<idx_t>(build_cardinality, 1));
-	return filtered_scan ? bonus : 1 + bonus;
+	return max_avoided_rows / static_cast<double>(MaxValue<idx_t>(build_cardinality, 1));
 }
 
 static idx_t MaxDynamicFilterTargetCardinality(LogicalComparisonJoin &join, const idx_t probe_idx) {
