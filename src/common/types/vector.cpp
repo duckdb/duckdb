@@ -522,6 +522,11 @@ void Vector::Shred(Vector &shredded_data, idx_t capacity) {
 
 // FIXME: This should ideally be const
 void Vector::Serialize(Serializer &serializer, bool compressed_serialization) {
+	if (!buffer) {
+		Vector empty(GetType(), idx_t(0));
+		empty.Serialize(serializer, compressed_serialization);
+		return;
+	}
 	auto &logical_type = GetType();
 
 	auto count = size();
@@ -539,7 +544,7 @@ void Vector::Serialize(Serializer &serializer, bool compressed_serialization) {
 		FlatVector::SetSize(*this, count);
 		return;
 	}
-	if (buffer && buffer->TrySerialize(serializer, logical_type, compressed_serialization)) {
+	if (buffer->TrySerialize(serializer, logical_type, compressed_serialization)) {
 		return;
 	}
 	ToUnifiedFormat(vdata);
