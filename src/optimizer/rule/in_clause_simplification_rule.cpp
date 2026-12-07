@@ -63,7 +63,8 @@ unique_ptr<Expression> InClauseSimplificationRule::Apply(LogicalOperator &op, ve
 		return nullptr;
 	}
 	auto target_type = BoundCastExpression::SourceType(cast_expression);
-	if (BoundCastExpression::CastIsInvertibleForEquality(CastFunctionSet::Get(GetContext()), cast_expression)) {
+	auto &casts = CastFunctionSet::Get(GetContext());
+	if (BoundCastExpression::CastIsInvertibleForEquality(casts, cast_expression)) {
 		return SimplifyEqualityCast(GetContext(), expr, cast_expression, changes_made);
 	}
 	if (BoundCastExpression::Child(cast_expression).GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
@@ -73,7 +74,8 @@ unique_ptr<Expression> InClauseSimplificationRule::Apply(LogicalOperator &op, ve
 	//! and apply a cast to the constant expressions. We can only do this
 	//! if the semantics do not change, which only happens when BOTH casts
 	//! are invertible.
-	if (!BoundCastExpression::CastIsInvertible(target_type, cast_expression.GetReturnType())) {
+	if (!BoundCastExpression::CastIsInvertible(target_type, cast_expression.GetReturnType()) ||
+	    casts.CanOverrideDefaultCast(target_type, cast_expression.GetReturnType())) {
 		return nullptr;
 	}
 	vector<unique_ptr<BoundConstantExpression>> cast_list;

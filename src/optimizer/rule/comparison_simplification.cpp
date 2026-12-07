@@ -322,13 +322,15 @@ unique_ptr<Expression> ComparisonSimplificationRule::Apply(LogicalOperator &op, 
 		//! invertible in practice.
 		auto &cast_expression = column_ref_expr.Cast<BoundFunctionExpression>();
 		auto target_type = BoundCastExpression::SourceType(cast_expression);
+		auto &casts = CastFunctionSet::Get(GetContext());
 		if (!constant_value.IsNull() && IsEqualityComparisonType(expr.GetExpressionType()) &&
-		    BoundCastExpression::CastIsInvertibleForEquality(CastFunctionSet::Get(GetContext()), cast_expression)) {
+		    BoundCastExpression::CastIsInvertibleForEquality(casts, cast_expression)) {
 			return SimplifyEqualityCastComparison(GetContext(), expr, cast_expression, constant_value, column_ref_left,
 			                                      changes_made);
 		}
-		if (!BoundCastExpression::CastIsInvertible(target_type, cast_expression.GetReturnType()) &&
-		    !BoundCastExpression::CastIsOrderPreserving(target_type, cast_expression.GetReturnType())) {
+		if ((!BoundCastExpression::CastIsInvertible(target_type, cast_expression.GetReturnType()) &&
+		     !BoundCastExpression::CastIsOrderPreserving(target_type, cast_expression.GetReturnType())) ||
+		    casts.CanOverrideDefaultCast(target_type, cast_expression.GetReturnType())) {
 			return nullptr;
 		}
 
