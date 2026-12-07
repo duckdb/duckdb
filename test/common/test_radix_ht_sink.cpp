@@ -719,27 +719,42 @@ TEST_CASE("Failed adaptive growth preserves rows and falls back to the existing 
 
 TEST_CASE("Aggregate append pins are released before spilling", "[radix_ht_sink]") {
 	const auto group_count = MinValue<idx_t>(16, STANDARD_VECTOR_SIZE);
+	const bool fixed_width = GENERATE(false, true);
+	if (fixed_width && STANDARD_VECTOR_SIZE < 1024) {
+		// Filling row blocks with tiny chunks makes debug tuple verification quadratic.
+		return;
+	}
+	CAPTURE(fixed_width);
 	for (const bool acquire : {false, true}) {
 		CAPTURE(acquire);
-		RadixSinkFixture fixture("128MB");
+		RadixSinkFixture fixture("128MB", false, fixed_width ? LogicalType::BIGINT : LogicalType::VARCHAR);
 		fixture.Global().temporary_memory_state->SetMinimumReservation(64 * 1024 * 1024);
 		fixture.Global().temporary_memory_state->SetRemainingSizeAndUpdateReservation(fixture.con.context->GetContext(),
 		                                                                              64 * 1024 * 1024);
 		fixture.Global().config.SetRadixBits(3);
-		fixture.Keys(0, group_count, 192000 / group_count);
+		if (fixed_width) {
+			auto writer = FlatVector::Writer<int64_t>(fixture.chunk.data[0], group_count);
+			for (idx_t i = 0; i < group_count; i++) {
+				writer.WriteValue(i);
+			}
+		} else {
+			fixture.Keys(0, group_count, 192000 / group_count);
+		}
+		fixture.chunk.CheckCardinality(fixed_width ? group_count : STANDARD_VECTOR_SIZE);
 		fixture.Sink();
 		auto &ht = *fixture.Local().ht;
 		REQUIRE(ht.GetRadixBits() >= 3);
 		REQUIRE(ht.Count() == group_count);
-		REQUIRE(ht.GetPartitionedData().Count() == 0);
+		REQUIRE(ht.GetPartitionedData().Count() == (fixed_width ? 0 : group_count));
 		fixture.Global().any_abandoned = true;
 		// Leave completed blocks available for eviction alongside the current append blocks.
-		for (idx_t i = 0; i < 7; i++) {
+		const auto cycles = fixed_width ? 4 * 1024 * 1024 / (group_count * ht.GetLayout().GetRowWidth()) : 8;
+		for (idx_t i = 1; i < cycles; i++) {
 			ht.Abandon();
 			ht.AddChunk(fixture.chunk, fixture.payload, fixture.filter);
 		}
 		const auto materialized = ht.GetMaterializedCount();
-		REQUIRE(materialized == 8 * group_count);
+		REQUIRE(materialized == cycles * group_count);
 		auto &manager = BufferManager::GetBufferManager(*fixture.con.context);
 		{
 			auto competing_allocation =
@@ -765,12 +780,12 @@ TEST_CASE("Aggregate append pins are released before spilling", "[radix_ht_sink]
 }
 
 TEST_CASE("Abandoned aggregate blocks can be evicted before the next sink call", "[radix_ht_sink]") {
-	for (const bool direct : {false, true}) {
-		if (direct && STANDARD_VECTOR_SIZE < 64) {
+	for (const idx_t groups : {16, 64}) {
+		if (groups == 64 && STANDARD_VECTOR_SIZE < 64) {
 			continue;
 		}
-		CAPTURE(direct);
-		const auto group_count = MinValue<idx_t>(direct ? 64 : 16, STANDARD_VECTOR_SIZE);
+		const auto group_count = MinValue<idx_t>(groups, STANDARD_VECTOR_SIZE);
+		CAPTURE(group_count);
 		RadixSinkFixture fixture("128MB");
 		fixture.Global().temporary_memory_state->SetMinimumReservation(64 * 1024 * 1024);
 		fixture.Global().temporary_memory_state->SetRemainingSizeAndUpdateReservation(fixture.con.context->GetContext(),
@@ -781,7 +796,7 @@ TEST_CASE("Abandoned aggregate blocks can be evicted before the next sink call",
 		auto &ht = *fixture.Local().ht;
 		REQUIRE(ht.GetRadixBits() == 3);
 		REQUIRE(ht.Count() == group_count);
-		REQUIRE(ht.GetPartitionedData().Count() == (direct ? group_count : 0));
+		REQUIRE(ht.GetPartitionedData().Count() == group_count);
 		ht.EnableHLL(false);
 		// Exercise the sink's occupancy-triggered abandon without growing a large key domain.
 		fixture.Local().local_sink_capacity = STANDARD_VECTOR_SIZE;
