@@ -40,6 +40,9 @@ public:
 	EnumerateAllQueryNodeChildren(QueryNode &node,
 	                              const std::function<void(unique_ptr<ParsedExpression> &child)> &expr_callback);
 
+	//! Visit SELECT nodes, including those inside expressions, table references and CTEs.
+	static void EnumerateQueryNodeSelects(QueryNode &node, const std::function<void(const SelectNode &)> &callback);
+
 	static void
 	EnumerateQueryNodeModifiers(QueryNode &node,
 	                            const std::function<void(unique_ptr<ParsedExpression> &child)> &expr_callback);

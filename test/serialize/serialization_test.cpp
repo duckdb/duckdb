@@ -36,8 +36,8 @@ TEST_CASE("Table macro names in v2.0 storage", "[serialization]") {
 	REQUIRE(copy->Cast<TableMacroFunction>().query_node->ToString() == "SELECT (lhs = ANY(SELECT unnest(xs)))");
 }
 
-TEST_CASE("Legacy view quantifier recovery follows column expansion", "[serialization]") {
-	const auto restores_quantifier = [](const string &sql, const string &storage_version) {
+TEST_CASE("Legacy quantifier recovery follows deferred projection names", "[serialization]") {
+	const auto restores_quantifier = [](const string &sql, const string &storage_version, idx_t overload = 0) {
 		auto parser = Parser::GetBuiltinParser();
 		parser.ParseQuery(sql);
 		auto &create = parser.statements[0]->Cast<CreateStatement>();
@@ -50,13 +50,15 @@ TEST_CASE("Legacy view quantifier recovery follows column expansion", "[serializ
 		if (copy->type == CatalogType::VIEW_ENTRY) {
 			return SelectNode::HasListQuantifier(*copy->Cast<CreateViewInfo>().query->node);
 		}
-		auto &macro = copy->Cast<CreateMacroInfo>().macros[0]->Cast<TableMacroFunction>();
+		auto &macro = copy->Cast<CreateMacroInfo>().macros[overload]->Cast<TableMacroFunction>();
 		return SelectNode::HasListQuantifier(*macro.query_node);
 	};
 
 	const string deferred = "CREATE VIEW v AS SELECT greatest(*COLUMNS(*)) = ANY([5]) FROM t";
 	const string nested = "SELECT \"(greatest(src.i, src.j) = ANY(SELECT unnest(list_value(5))))\" "
 	                      "FROM (SELECT greatest(*COLUMNS(*)) = ANY([5]) FROM t AS src) AS source";
+	const string overloads = "CREATE MACRO m(xs) AS TABLE (SELECT 5 = ANY(xs) AS answer), "
+	                         "(lhs, xs) AS TABLE SELECT lhs = ANY(xs)";
 	for (const auto *version : {"v1.5.0", "v2.0.0"}) {
 		CAPTURE(version);
 		CHECK_FALSE(restores_quantifier("CREATE VIEW v AS SELECT 5 = ANY(NULL::INTEGER[]) AS answer", version));
@@ -64,9 +66,23 @@ TEST_CASE("Legacy view quantifier recovery follows column expansion", "[serializ
 		CHECK(restores_quantifier(deferred, version));
 		CHECK(restores_quantifier("CREATE VIEW v AS SELECT (" + nested + ") AS answer", version));
 		CHECK(restores_quantifier("CREATE VIEW v AS SELECT FALSE = ANY(ARRAY(" + nested + ")) AS answer", version));
+		CHECK_FALSE(restores_quantifier("CREATE MACRO m(xs) AS TABLE SELECT 5 = ANY(xs) AS answer", version));
+		CHECK_FALSE(restores_quantifier("CREATE MACRO m() AS TABLE SELECT 5 = ANY(NULL::INTEGER[])", version));
+		CHECK_FALSE(restores_quantifier("CREATE MACRO m(xs) AS TABLE SELECT 5 AS answer WHERE 5 = ANY(xs)", version));
+		CHECK_FALSE(restores_quantifier("CREATE MACRO m(xs) AS TABLE SELECT COLUMNS(*) = ANY([5]) AS answer "
+		                                "FROM (VALUES (5)) t(i)",
+		                                version));
+		CHECK_FALSE(restores_quantifier("CREATE MACRO m(xs) AS TABLE SELECT COLUMNS(*) = ANY(xs) FROM t", version));
+		CHECK_FALSE(restores_quantifier(overloads, version));
+		CHECK(restores_quantifier(overloads, version, 1));
 		CHECK(restores_quantifier("CREATE MACRO m(lhs, xs) AS TABLE SELECT lhs = ANY(xs)", version));
+		CHECK(restores_quantifier("CREATE MACRO m(xs := [5]) AS TABLE SELECT 5 = ANY(xs)", version));
+		CHECK(restores_quantifier("CREATE MACRO m(xs) AS TABLE SELECT * FROM (SELECT 5 = ANY(xs))", version));
+		CHECK(restores_quantifier("CREATE MACRO m(xs) AS TABLE SELECT (SELECT 5 = ANY(xs)) AS answer", version));
+		CHECK(restores_quantifier("CREATE MACRO m() AS TABLE SELECT greatest(*COLUMNS(*)) = ANY([5]) FROM t", version));
 	}
 	CHECK(restores_quantifier("CREATE VIEW v AS SELECT 5 = ANY(NULL::INTEGER[]) AS answer", "v2.1.0"));
+	CHECK(restores_quantifier("CREATE MACRO m(xs) AS TABLE SELECT 5 = ANY(xs) AS answer", "v2.1.0"));
 }
 
 struct Bar {

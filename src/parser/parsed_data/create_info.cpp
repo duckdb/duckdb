@@ -24,16 +24,6 @@ string QuantifiedCatalogTag() {
 	return string(QUANTIFIED_CATALOG_TAG, sizeof(QUANTIFIED_CATALOG_TAG) - 1);
 }
 
-bool HasQuantifiedTableMacro(const CreateMacroInfo &info) {
-	for (auto &macro : info.macros) {
-		auto &query = macro->Cast<TableMacroFunction>().query_node;
-		if (query && SelectNode::HasListQuantifier(*query)) {
-			return true;
-		}
-	}
-	return false;
-}
-
 template <class T>
 unique_ptr<T> LowerCatalogDefinition(const T &definition, const SerializationOptions &options) {
 	MemoryStream stream;
@@ -65,16 +55,27 @@ InsertionOrderPreservingMap<string> CreateInfo::TagsForSerialization(Serializer 
 	if (target.CanPersistListQuantifier()) {
 		return result;
 	}
+	vector<optional_ptr<const MacroFunction>> deferred_macros;
 	if (type == CatalogType::VIEW_ENTRY) {
 		auto &view = Cast<CreateViewInfo>();
 		if (!view.query || !view.query->node || !SelectNode::NeedsQuantifiedListDefinition(*view.query->node)) {
 			return result;
 		}
-	} else if (type != CatalogType::TABLE_MACRO_ENTRY || !HasQuantifiedTableMacro(Cast<CreateMacroInfo>())) {
+	} else if (type == CatalogType::TABLE_MACRO_ENTRY) {
+		for (auto &macro : Cast<CreateMacroInfo>().macros) {
+			if (macro->Cast<TableMacroFunction>().UseLegacySerialization()) {
+				deferred_macros.emplace_back(*macro);
+			}
+		}
+		if (deferred_macros.empty()) {
+			return result;
+		}
+	} else {
 		return result;
 	}
 
-	// The older reader uses the ordinary portable AST. Newer readers recover the typed definition.
+	// Older readers preserve deferred macro names using the historical lowering, including its NULL behavior.
+	// Newer readers use this companion to restore the typed definition.
 	MemoryStream stream;
 	SerializationOptions options;
 	options.storage_compatibility = StorageCompatibility::FromIndex(StorageVersion::V2_1_0);
@@ -87,7 +88,7 @@ InsertionOrderPreservingMap<string> CreateInfo::TagsForSerialization(Serializer 
 		payload.WriteProperty(102, "query", view.query);
 		payload.WriteProperty(103, "aliases", view.aliases);
 	} else {
-		payload.WriteProperty(104, "macros", Cast<CreateMacroInfo>().macros);
+		payload.WriteProperty(104, "macros", deferred_macros);
 	}
 	payload.End();
 	result[QuantifiedCatalogTag()] =
@@ -136,7 +137,6 @@ void CreateInfo::RestoreQuantifiedCatalogDefinition() {
 			}
 			lowered.push_back(LowerCatalogDefinition(*macro, portable));
 		}
-		vector<unique_ptr<QueryNode>> corrected_queries(macros.size());
 		// Match current overloads by AST because older writers may reorder unordered fields.
 		for (auto &macro : Cast<CreateMacroInfo>().macros) {
 			auto &query = macro->Cast<TableMacroFunction>().query_node;
@@ -149,14 +149,7 @@ void CreateInfo::RestoreQuantifiedCatalogDefinition() {
 				}
 				auto &lowered_query = lowered[i]->Cast<TableMacroFunction>().query_node;
 				if (!query->Equals(lowered_query.get())) {
-					// Earlier writers stored NULL-corrected subqueries alongside the typed definition.
-					if (!corrected_queries[i]) {
-						corrected_queries[i] =
-						    LowerCatalogDefinition(*macros[i]->Cast<TableMacroFunction>().query_node, portable);
-					}
-					if (!query->Equals(corrected_queries[i].get())) {
-						continue;
-					}
+					continue;
 				}
 				macro = std::move(macros[i]);
 				break;

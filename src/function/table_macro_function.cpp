@@ -9,7 +9,7 @@
 #include "duckdb/function/table_macro_function.hpp"
 
 #include "duckdb/common/serializer/serializer.hpp"
-#include "duckdb/parser/expression/constant_expression.hpp"
+#include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
 
 namespace duckdb {
@@ -33,7 +33,17 @@ string TableMacroFunction::ToSQL() const {
 }
 
 bool TableMacroFunction::UseLegacySerialization() const {
-	return query_node && SelectNode::HasListQuantifier(*query_node);
+	if (!query_node) {
+		return false;
+	}
+	identifier_set_t parameter_names;
+	for (auto &parameter : parameters) {
+		parameter_names.insert(parameter->Cast<ColumnRefExpression>().GetColumnName());
+	}
+	for (auto &parameter : default_parameters) {
+		parameter_names.insert(parameter.first);
+	}
+	return SelectNode::NeedsQuantifiedMacroNames(*query_node, parameter_names);
 }
 
 void TableMacroFunction::LegacySerialize(Serializer &serializer) const {

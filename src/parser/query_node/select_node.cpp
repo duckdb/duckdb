@@ -1,5 +1,6 @@
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/parser/quantified_list_json.hpp"
+#include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression_util.hpp"
 #include "duckdb/parser/expression/comparison_expression.hpp"
 #include "duckdb/parser/expression/operator_expression.hpp"
@@ -15,12 +16,13 @@ SelectNode::SelectNode()
     : QueryNode(QueryNodeType::SELECT_NODE), aggregate_handling(AggregateHandling::STANDARD_HANDLING) {
 }
 
-static bool ContainsListQuantifier(const ParsedExpression &expr) {
-	if (expr.GetExpressionType() == ExpressionType::LIST_QUANTIFIER) {
+template <class MATCH>
+static bool ContainsInQueryExpression(const ParsedExpression &expr, const MATCH &matches) {
+	if (matches(expr)) {
 		return true;
 	}
 	for (auto &child : expr.Children()) {
-		if (ContainsListQuantifier(child)) {
+		if (ContainsInQueryExpression(child, matches)) {
 			return true;
 		}
 	}
@@ -29,10 +31,16 @@ static bool ContainsListQuantifier(const ParsedExpression &expr) {
 		auto &subquery = expr.Cast<SubqueryExpression>();
 		ParsedExpressionIterator::EnumerateQueryNodeChildren(
 		    *subquery.Subquery()->node,
-		    [&](unique_ptr<ParsedExpression> &child) { found = found || ContainsListQuantifier(*child); });
+		    [&](unique_ptr<ParsedExpression> &child) { found = found || ContainsInQueryExpression(*child, matches); });
 		return found;
 	}
 	return false;
+}
+
+static bool ContainsListQuantifier(const ParsedExpression &expr) {
+	return ContainsInQueryExpression(expr, [](const ParsedExpression &child) {
+		return child.GetExpressionType() == ExpressionType::LIST_QUANTIFIER;
+	});
 }
 
 static void LowerQuantifiersForName(unique_ptr<ParsedExpression> &expr, bool mark_list_syntax = false) {
@@ -105,22 +113,8 @@ bool SelectNode::NeedsQuantifiedListDefinition(QueryNode &query) {
 }
 
 static bool ContainsColumnReference(const ParsedExpression &expr) {
-	if (expr.GetExpressionClass() == ExpressionClass::COLUMN_REF) {
-		return true;
-	}
-	for (auto &child : expr.Children()) {
-		if (ContainsColumnReference(child)) {
-			return true;
-		}
-	}
-	if (expr.GetExpressionClass() == ExpressionClass::SUBQUERY) {
-		bool found = false;
-		ParsedExpressionIterator::EnumerateQueryNodeChildren(
-		    *expr.Cast<SubqueryExpression>().Subquery()->node,
-		    [&](unique_ptr<ParsedExpression> &child) { found = found || ContainsColumnReference(*child); });
-		return found;
-	}
-	return false;
+	return ContainsInQueryExpression(
+	    expr, [](const ParsedExpression &child) { return child.GetExpressionClass() == ExpressionClass::COLUMN_REF; });
 }
 
 Identifier SelectNode::ProjectionAlias(const ParsedExpression &expr) {
@@ -147,6 +141,30 @@ static bool UsesExpandedExpressionName(const ParsedExpression &expr) {
 		}
 	}
 	return false;
+}
+
+bool SelectNode::NeedsQuantifiedMacroNames(QueryNode &query, const identifier_set_t &parameters) {
+	const auto references_parameter = [&](const ParsedExpression &expr) {
+		if (expr.GetExpressionClass() != ExpressionClass::COLUMN_REF) {
+			return false;
+		}
+		auto &column = expr.Cast<ColumnRefExpression>();
+		return !column.IsQualified() && parameters.count(column.GetColumnName()) > 0;
+	};
+	bool found = false;
+	ParsedExpressionIterator::EnumerateQueryNodeSelects(query, [&](const SelectNode &select) {
+		for (auto &expr : select.select_list) {
+			if (found || expr->HasAlias() || !ContainsListQuantifier(*expr)) {
+				continue;
+			}
+			if (ContainsInScope(*expr, StarExpression::IsColumns)) {
+				found = ContainsInScope(*expr, UsesExpandedExpressionName);
+			} else {
+				found = ContainsInQueryExpression(*expr, references_parameter);
+			}
+		}
+	});
+	return found;
 }
 
 optionally_owned_ptr<const vector<unique_ptr<ParsedExpression>>>

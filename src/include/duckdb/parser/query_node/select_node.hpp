@@ -51,6 +51,7 @@ public:
 	static bool HasListQuantifier(QueryNode &query, bool require_column_expansion = false);
 	//! Older formats need the original definition when any query scope expands a quantified projection name.
 	static bool NeedsQuantifiedListDefinition(QueryNode &query);
+	static bool NeedsQuantifiedMacroNames(QueryNode &query, const identifier_set_t &parameters);
 	static void LowerListQuantifiersForLegacyNames(QueryNode &query);
 
 	bool Equals(const QueryNode *other) const override;

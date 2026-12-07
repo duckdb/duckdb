@@ -98,6 +98,7 @@ struct QueryExpressionIterator {
 	const std::function<void(unique_ptr<ParsedExpression> &)> &expr_callback;
 	const std::function<void(TableRef &)> &ref_callback;
 	bool all_expressions;
+	optional_ptr<const std::function<void(const SelectNode &)>> select_callback = nullptr;
 
 	void Visit(TableRef &ref);
 	void Visit(QueryNode &node);
@@ -227,6 +228,9 @@ void QueryExpressionIterator::Visit(QueryNode &node) {
 	}
 	case QueryNodeType::SELECT_NODE: {
 		auto &sel_node = node.Cast<SelectNode>();
+		if (select_callback) {
+			(*select_callback)(sel_node);
+		}
 		for (idx_t i = 0; i < sel_node.select_list.size(); i++) {
 			expr_callback(sel_node.select_list[i]);
 		}
@@ -406,6 +410,25 @@ void ParsedExpressionIterator::EnumerateQueryNodeChildren(
 void ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
     QueryNode &node, const std::function<void(unique_ptr<ParsedExpression> &child)> &expr_callback) {
 	QueryExpressionIterator {expr_callback, DefaultRefCallback, true}.Visit(node);
+}
+
+static void VisitSelectsInExpression(ParsedExpression &expr, const std::function<void(const SelectNode &)> &callback) {
+	if (expr.GetExpressionClass() == ExpressionClass::SUBQUERY) {
+		auto &subquery = expr.Cast<SubqueryExpression>().Subquery();
+		ParsedExpressionIterator::EnumerateQueryNodeSelects(*subquery->node, callback);
+	}
+	for (auto &child : expr.ChildrenMutable()) {
+		VisitSelectsInExpression(*child, callback);
+	}
+}
+
+void ParsedExpressionIterator::EnumerateQueryNodeSelects(QueryNode &node,
+                                                         const std::function<void(const SelectNode &)> &callback) {
+	const std::function<void(unique_ptr<ParsedExpression> &)> visit_expression =
+	    [&](unique_ptr<ParsedExpression> &expr) {
+		    VisitSelectsInExpression(*expr, callback);
+	    };
+	QueryExpressionIterator {visit_expression, DefaultRefCallback, true, callback}.Visit(node);
 }
 
 void ParsedExpressionIterator::VisitExpressionClass(
