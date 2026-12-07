@@ -5,6 +5,10 @@
 statement ok
 SET threads=1;
 
+# Keep the join-key paths stable when debug builds force compression on small joins.
+statement ok
+SET disabled_optimizers='compressed_materialization';
+
 statement ok
 CREATE TABLE calendar AS
 SELECT i AS date_key, i // 7 AS week, 2000 + i // 371 AS year
