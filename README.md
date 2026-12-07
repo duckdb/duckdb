@@ -59,3 +59,7 @@ Please also refer to our [Build Guide](https://duckdb.org/docs/current/dev/build
 ## Support
 
 See the [Support Options](https://ducklabs.com/support/) page and the dedicated [`endoflife.date`](https://endoflife.date/duckdb) page.
+
+## Related MCP server
+
+- [DeFiLlama TVL and Stablecoins MCP](https://mcpstamp.com/free-servers/defillama-tvl-stablecoins-mcp/) lets AI agents query protocol TVL, chain rankings, and stablecoin supply with no API key.
