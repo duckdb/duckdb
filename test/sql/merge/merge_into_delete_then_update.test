@@ -71,6 +71,48 @@ Conflict on update
 statement ok
 ROLLBACK
 
+# mix of committed and transaction-local target rows in the same update chunk (committed row deleted first)
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO pk SELECT i, 0 FROM range(10, 20) r(i);
+
+statement error
+MERGE INTO pk USING (
+	SELECT * FROM (VALUES (5, 0), (5, 1), (12, 1)) v(id, k)
+	UNION ALL
+	SELECT i, 1 FROM range(1000, 1100) r(i)
+) s ON pk.id = s.id
+WHEN MATCHED AND s.k = 0 THEN UPDATE SET id = pk.id + 100
+WHEN MATCHED THEN UPDATE SET id = pk.id + 200;
+----
+Conflict on update
+
+statement ok
+ROLLBACK
+
+# mix of committed and transaction-local target rows in the same update chunk (local row deleted first)
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO pk SELECT i, 0 FROM range(10, 20) r(i);
+
+statement error
+MERGE INTO pk USING (
+	SELECT * FROM (VALUES (12, 0), (5, 1), (12, 1)) v(id, k)
+	UNION ALL
+	SELECT i, 1 FROM range(1000, 1100) r(i)
+) s ON pk.id = s.id
+WHEN MATCHED AND s.k = 0 THEN UPDATE SET id = pk.id + 100
+WHEN MATCHED THEN UPDATE SET id = pk.id + 200;
+----
+Conflict on update
+
+statement ok
+ROLLBACK
+
 statement ok
 BEGIN
 
