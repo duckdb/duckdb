@@ -57,8 +57,6 @@ struct BlockAllocatorConfig {
 	static constexpr idx_t RECLAIM_BATCH_SIZE = 1024;
 	//! Maximum blocks reclaimed by one background task.
 	static constexpr idx_t MAX_FLUSH_BLOCKS = 64;
-	//! Minimum interval between bounded decay checks on each allocating thread.
-	static constexpr idx_t ACTIVE_DECAY_INTERVAL_MS = AllocatorCacheRetention::INTERVAL_MS;
 };
 
 static idx_t RetentionTimeMillis() {
@@ -464,7 +462,6 @@ private:
 		lifetime_state = block_allocator_p.lifetime_state;
 		cache_slot = block_allocator_p.pool->next_cache_slot.fetch_add(1, std::memory_order_relaxed) %
 		             block_allocator_p.pool->cached_blocks.size();
-		next_decay_check = 0;
 		preferred_shard = block_allocator_p.GetLocalPoolShard();
 		untouched.reserve(BlockAllocatorConfig::BATCH_SIZE);
 		touched.reserve(BlockAllocatorConfig::FREE_THRESHOLD);
@@ -496,20 +493,7 @@ private:
 	}
 
 	void OnSharedReuse(idx_t count) {
-		const auto now = RetentionTimeMillis();
-		block_allocator->pool->retention.Reuse(count, now);
-		if (now >= next_decay_check) {
-			next_decay_check = now + BlockAllocatorConfig::ACTIVE_DECAY_INTERVAL_MS;
-			try {
-				block_allocator->FlushAllocationCache(BlockAllocatorConfig::MAX_FLUSH_BLOCKS *
-				                                          block_allocator->block_size,
-				                                      BlockAllocator::ReclaimMode::OPPORTUNISTIC);
-				block_allocator->pool->FreeInternal(optional_idx(), BlockAllocatorConfig::MAX_FLUSH_BLOCKS,
-				                                    BlockAllocator::ReclaimMode::OPPORTUNISTIC);
-			} catch (...) {
-				// Failed reclamation leaves blocks available for reuse.
-			}
-		}
+		block_allocator->pool->retention.Reuse(count, RetentionTimeMillis());
 	}
 
 	bool TryGetBatch(vector<uint32_t> &local, BlockQueue &global) {
@@ -529,7 +513,6 @@ private:
 	hugeint_t cached_uuid;
 	optional_ptr<const BlockAllocator> block_allocator;
 	shared_ptr<BlockAllocatorLifetimeState> lifetime_state;
-	idx_t next_decay_check = 0;
 	idx_t cache_slot = 0;
 	idx_t preferred_shard = 0;
 
@@ -1625,19 +1608,8 @@ bool BlockAllocator::HasReclaimableMemory() const {
 	       estimated_unflushed_memory.load(std::memory_order_relaxed) > 0;
 }
 
-bool BlockAllocator::HasPendingCacheDecay() const {
-	return allocation_cache->GetCachedMemory() != 0;
-}
-
 idx_t BlockAllocator::FlushAllocationCache(idx_t byte_limit, ReclaimMode mode) const noexcept {
-	annotated_unique_lock<annotated_mutex> guard(flush_lock, std::defer_lock);
-	if (mode == ReclaimMode::OPPORTUNISTIC) {
-		if (!guard.try_lock()) {
-			return 0;
-		}
-	} else {
-		guard.lock();
-	}
+	annotated_lock_guard<annotated_mutex> guard(flush_lock);
 	idx_t fallback_freed = 0;
 	const auto freed = allocation_cache->Flush(
 	    byte_limit, mode != ReclaimMode::FORCE ? optional_idx(AllocationCacheIdleCutoff()) : optional_idx(),
@@ -1744,14 +1716,7 @@ idx_t BlockAllocatorPool::FreeInternal(const optional_idx block_limit, const opt
 	// Bound this flush even when other threads keep freeing blocks.
 	idx_t remaining;
 	{
-		annotated_unique_lock<annotated_mutex> guard(flush_lock, std::defer_lock);
-		if (mode == ReclaimMode::OPPORTUNISTIC) {
-			if (!guard.try_lock()) {
-				return 0;
-			}
-		} else {
-			guard.lock();
-		}
+		annotated_lock_guard<annotated_mutex> guard(flush_lock);
 		remaining = GetReclaimableBlockCount(mode, cache_limit);
 	}
 	if (block_limit.IsValid()) {
@@ -1765,14 +1730,7 @@ idx_t BlockAllocatorPool::FreeInternal(const optional_idx block_limit, const opt
 	while (task_remaining > 0) {
 		idx_t count;
 		{
-			annotated_unique_lock<annotated_mutex> guard(flush_lock, std::defer_lock);
-			if (mode == ReclaimMode::OPPORTUNISTIC) {
-				if (!guard.try_lock()) {
-					return 0;
-				}
-			} else {
-				guard.lock();
-			}
+			annotated_lock_guard<annotated_mutex> guard(flush_lock);
 			const auto eligible = MinValue(task_remaining, GetReclaimableBlockCount(mode, cache_limit));
 			if (eligible == 0) {
 				return 0;

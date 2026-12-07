@@ -1800,6 +1800,14 @@ typedef struct {
 	DUCKDB_V2_ERROR(*duckdb_v2_cast_function_set_try_function)
 	(duckdb_v2_cast_function_handle function, duckdb_v2_scalar_function_handle scalar_function,
 	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_copy_to_set_file_size_callback)
+	(duckdb_v2_copy_function_handle function, duckdb_v2_copy_to_file_size_callback_fn callback,
+	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_copy_to_statistics_set_extra_info)
+	(duckdb_v2_copy_to_statistics_info_handle info, const char *name, idx_t name_length, idx_t value,
+	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_copy_to_statistics_set_footer_size)
+	(duckdb_v2_copy_to_statistics_info_handle info, idx_t footer_size_bytes, duckdb_v2_error_info_handle *err);
 } duckdb_ext_api_v2;
 
 //===--------------------------------------------------------------------===//
@@ -2599,6 +2607,9 @@ inline duckdb_ext_api_v2 CreateAPIv2(void) {
 	result.duckdb_v2_table_function_set_property = duckdb_v2_table_function_set_property;
 	result.duckdb_v2_cast_function_set_function = duckdb_v2_cast_function_set_function;
 	result.duckdb_v2_cast_function_set_try_function = duckdb_v2_cast_function_set_try_function;
+	result.duckdb_v2_copy_to_set_file_size_callback = duckdb_v2_copy_to_set_file_size_callback;
+	result.duckdb_v2_copy_to_statistics_set_extra_info = duckdb_v2_copy_to_statistics_set_extra_info;
+	result.duckdb_v2_copy_to_statistics_set_footer_size = duckdb_v2_copy_to_statistics_set_footer_size;
 	return result;
 }
 

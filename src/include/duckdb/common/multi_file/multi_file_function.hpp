@@ -454,12 +454,19 @@ public:
 	}
 
 	//! Record an error of an async file open. Read-ahead is optional, and a scan drains the opens it scheduled
-	//! before it goes away - without a read-ahead to report to, the error only marks the scan as failed
-	static void PushAsyncOpenError(MultiFileGlobalState &gstate, ErrorData error) {
+	//! before it goes away - without a read-ahead to report to, the error only marks the scan as failed.
+	//! Called with the parallel lock held, returns with it released.
+	static void PushAsyncOpenError(MultiFileGlobalState &gstate, ErrorData error, unique_lock<mutex> &parallel_lock) {
+		D_ASSERT(parallel_lock.owns_lock());
+		// record under the lock: a scan that sees the flag reports the error from the read-ahead
 		if (gstate.read_ahead) {
 			gstate.read_ahead->PushError(std::move(error));
 		}
 		gstate.error_opening_file = true;
+		parallel_lock.unlock();
+		if (gstate.read_ahead) {
+			gstate.read_ahead->WakeAfterError();
+		}
 	}
 
 	//! Open a file on the read-ahead async pool. Runs off the operator thread; records errors instead of throwing.
@@ -477,12 +484,12 @@ public:
 			if (!parallel_lock.owns_lock()) {
 				parallel_lock.lock();
 			}
-			PushAsyncOpenError(gstate, ErrorData(ex));
+			PushAsyncOpenError(gstate, ErrorData(ex), parallel_lock);
 		} catch (...) { // LCOV_EXCL_START
 			if (!parallel_lock.owns_lock()) {
 				parallel_lock.lock();
 			}
-			PushAsyncOpenError(gstate, ErrorData("Unknown exception while opening a file"));
+			PushAsyncOpenError(gstate, ErrorData("Unknown exception while opening a file"), parallel_lock);
 		} // LCOV_EXCL_STOP
 		gstate.async_open_settled.notify_all();
 	}

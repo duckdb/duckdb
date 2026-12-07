@@ -161,12 +161,8 @@ static void ZeroInitialize(Context &context, Vector &vector, idx_t count) {
 		auto get_input = GetCastFunctionInput(context);
 		BindCastInput bind_input(CastFunctionSet::Get(context), nullptr, get_input);
 		auto cast = DefaultCasts::GetDefaultCastFunction(bind_input, LogicalType::INTEGER, type);
-		unique_ptr<FunctionLocalState> cast_state;
-		if (cast.HasInitLocalState()) {
-			CastLocalStateParameters state_parameters(context.TryGetClientContext(), cast.GetCastData());
-			cast_state = cast.InitLocalState(state_parameters);
-		}
-		CastParameters cast_parameters(cast.GetCastData(), false, nullptr, cast_state.get());
+		auto cast_state = CastLocalState::Initialize(cast, context.TryGetClientContext());
+		CastParameters cast_parameters(cast, false, nullptr, cast_state.get());
 		cast.Cast(zero, vector, count, cast_parameters);
 		vector.Flatten();
 		return;
