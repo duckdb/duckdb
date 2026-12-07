@@ -313,7 +313,7 @@ void AttachedDatabase::MarkDetached(DatabaseCloseAction close_action) {
 	}
 	is_detached = true;
 	detach_close_action = close_action;
-	if (stored_database_path && visibility != AttachVisibility::HIDDEN) {
+	if (stored_database_path) {
 		stored_database_path->OnDetach();
 	}
 }
@@ -460,9 +460,6 @@ void AttachedDatabase::SetReadOnlyDatabase() {
 void AttachedDatabase::OnDetach(ClientContext &context) {
 	if (catalog) {
 		catalog->OnDetach(context);
-	}
-	if (stored_database_path && visibility != AttachVisibility::HIDDEN) {
-		stored_database_path->OnDetach();
 	}
 }
 
