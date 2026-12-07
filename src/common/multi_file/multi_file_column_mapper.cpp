@@ -1335,7 +1335,11 @@ static unique_ptr<Expression> TryCastFilterExpression(Context &context, const Ex
 				return nullptr;
 			}
 			auto child = RewriteMappedValueExpression(*op.GetChildren()[0], mapping, target_type);
-			if (!child.expr) {
+			if (!child.expr || !child.type) {
+				return nullptr;
+			}
+			if (child.type->IsJSONType() || child.type->id() == LogicalTypeId::VARIANT) {
+				// the cast turns the null values of these types into NULL: the column of the file has other NULLs
 				return nullptr;
 			}
 			auto result =
