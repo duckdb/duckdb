@@ -97,7 +97,9 @@ public:
 
 	//! Whether this scan mode permits TableFilter pushdown.
 	bool SupportsFilterPushdown() const;
-	//! Ask the provider to execute a logical predicate with its declared scan projection inputs.
+	//! Ask the reader to accept a logical predicate over exactly one declared scan projection.
+	//! The reader callback may rewrite expression. On acceptance, bind that resulting expression to
+	//! the same scan_inputs with ExpressionFilter::ToScanExpression before installing it.
 	bool CanPushdownExpression(ClientContext &context, Expression &expression,
 	                           array_ptr<const ProjectionIndex> scan_inputs) const;
 

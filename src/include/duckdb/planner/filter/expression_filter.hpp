@@ -131,7 +131,8 @@ public:
 	unique_ptr<ExpressionFilter> Copy() const;
 	unique_ptr<ExpressionFilter> CopyWithVerificationStats() const;
 	unique_ptr<Expression> ToExpression(const Expression &column) const override;
-	//! Bind a logical predicate to the declared scan inputs.
+	//! Bind logical references to the declared scan inputs, validating their scope and types.
+	//! This converts representation; it does not ask the reader to accept the predicate.
 	static unique_ptr<Expression> ToScanExpression(unique_ptr<Expression> expression, const LogicalGet &get,
 	                                               array_ptr<const ProjectionIndex> columns);
 	//! Convert visible input references to logical bindings using the declared scan projections.

@@ -50,8 +50,10 @@ public:
 	void RemapColumns(const std::function<ProjectionIndex(ProjectionIndex)> &remap);
 	//! Check the stored predicates against their owning scan before consuming typed input statistics or vectors.
 	void Verify(const LogicalGet &get) const;
-	//! Return false to erase an entry, or keep it with an optional replacement expression.
-	//! The owner validates replacements before installation; the callback must not modify this set.
+	//! Return false to erase an entry, or true to retain it with an optional replacement expression.
+	//! Replacements use the entry's existing input mapping. The owner validates their shape, not reader support.
+	//! Callers are responsible for reader support and preserving evaluation semantics.
+	//! The callback must not modify this set; an erased entry cannot also have a replacement.
 	void TransformFilters(const std::function<bool(const ExpressionFilter &, array_ptr<const ProjectionIndex>,
 	                                               unique_ptr<Expression> &)> &transform);
 
