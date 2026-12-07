@@ -1794,6 +1794,9 @@ bool BlockAllocatorPool::FreeContiguousBlocks(const uint32_t block_id_start,
 	const auto pointer = GetPointer(block_id_start);
 	const auto num_blocks = block_id_end_including - block_id_start + 1;
 	const auto size = num_blocks * block_size;
+	if (backing_granularity < block_size && !DisableHugePages(pointer, size)) {
+		return false;
+	}
 	return OnDeallocation(pointer, size);
 }
 
