@@ -405,7 +405,8 @@ public:
 			return;
 		}
 		const auto &delimiter = state_machine.state_machine_options.delimiter.GetValue();
-		const idx_t units = ClampedUtf16Units(delimiter.data(), delimiter.size(), units_before_field, TOGGLE_QUOTE_WINDOW + 1);
+		const idx_t units =
+		    ClampedUtf16Units(delimiter.data(), delimiter.size(), units_before_field, TOGGLE_QUOTE_WINDOW + 1);
 		units_before_field = ClampedUtf16Units(value_ptr, size, units, TOGGLE_QUOTE_WINDOW + 1);
 	}
 	//! Moves last_position past the newline that ends the row at buffer_pos
