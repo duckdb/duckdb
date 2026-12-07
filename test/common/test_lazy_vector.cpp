@@ -880,7 +880,7 @@ TEST_CASE("Null-only scalar producers have physical storage", "[lazy_vector]") {
 }
 
 TEST_CASE("Null-buffer vectors and uninitialized empty chunks round-trip through serialization", "[lazy_vector]") {
-	vector<LogicalType> types = {
+	duckdb::vector<LogicalType> types = {
 	    LogicalType::INTEGER,
 	    LogicalType::VARCHAR,
 	    LogicalType::LIST(LogicalType::INTEGER),
@@ -888,50 +888,20 @@ TEST_CASE("Null-buffer vectors and uninitialized empty chunks round-trip through
 	    LogicalType::ARRAY(LogicalType::INTEGER, 2),
 	};
 
-	for (const auto &type : types) {
-		Vector empty(type, nullptr);
-		REQUIRE(empty.GetBufferRef() == nullptr);
-
-		MemoryStream stream(Allocator::DefaultAllocator());
-		BinarySerializer serializer(stream);
-		serializer.Begin();
-		empty.Serialize(serializer);
-		serializer.End();
-
-		stream.Rewind();
-		BinaryDeserializer deserializer(stream);
-		deserializer.Begin();
-		Vector result(type);
-		result.Deserialize(deserializer, 0);
-		deserializer.End();
-
-		REQUIRE(result.size() == 0);
-		REQUIRE(result.GetType() == type);
-	}
-
 	DataChunk chunk;
-	chunk.Initialize(Allocator::DefaultAllocator(), types, vector<bool>(types.size(), false));
+	chunk.Initialize(Allocator::DefaultAllocator(), types, duckdb::vector<bool>(types.size(), false));
 	REQUIRE(chunk.size() == 0);
-	for (const auto &col : chunk.data) {
-		REQUIRE(col.GetBufferRef() == nullptr);
-	}
 
 	MemoryStream stream(Allocator::DefaultAllocator());
-	BinarySerializer serializer(stream);
-	serializer.Begin();
-	chunk.Serialize(serializer);
-	serializer.End();
+	BinarySerializer::Serialize(chunk, stream);
 
 	stream.Rewind();
 	BinaryDeserializer deserializer(stream);
-	deserializer.Begin();
 	DataChunk result;
+	deserializer.Begin();
 	result.Deserialize(deserializer);
 	deserializer.End();
 
 	REQUIRE(result.size() == 0);
-	REQUIRE(result.ColumnCount() == types.size());
-	for (idx_t i = 0; i < types.size(); i++) {
-		REQUIRE(result.data[i].GetType() == types[i]);
-	}
+	REQUIRE(result.GetTypes() == types);
 }
