@@ -198,14 +198,14 @@ unique_ptr<BaseStatistics> TableStatistics::CopyStats(const StorageIndex &index)
 
 	auto column_index = index.GetPrimaryIndex();
 	auto &stats = *column_stats[column_index];
-	auto result = stats.Statistics().Copy();
-	if (stats.HasDistinctStats()) {
-		result.SetDistinctCount(stats.DistinctStats().GetCount());
-	}
 	if (index.IsPushdownExtract()) {
-		return result.PushdownExtract(index.GetChildIndexes()[0]);
+		return stats.Statistics().PushdownExtract(index.GetChildIndexes()[0]);
 	}
-	return result.ToUnique();
+	auto result = stats.Statistics().ToUnique();
+	if (stats.HasDistinctStats()) {
+		result->SetDistinctCount(stats.DistinctStats().GetCount());
+	}
+	return result;
 }
 
 void TableStatistics::CopyStats(TableStatistics &other) {
