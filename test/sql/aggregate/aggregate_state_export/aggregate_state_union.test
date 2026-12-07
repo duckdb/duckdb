@@ -39,7 +39,7 @@ SELECT finalize(combine_aggr(s)) FROM (SELECT arg_max(1, 'Z') EXPORT_STATE AS s 
 <REGEX>:.*Cannot cast an aggregate state to the state of a different aggregate.*
 
 statement ok
-CREATE TABLE varchar_key_states AS SELECT arg_max(1, 'Z') EXPORT_STATE AS s;
+CREATE TEMP TABLE varchar_key_states AS SELECT arg_max(1, 'Z') EXPORT_STATE AS s;
 
 statement error
 INSERT INTO varchar_key_states SELECT arg_max(2, 100) EXPORT_STATE;
