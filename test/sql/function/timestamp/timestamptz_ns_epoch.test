@@ -1,0 +1,24 @@
+# name: test/sql/function/timestamp/timestamptz_ns_epoch.test
+# description: Extract milliseconds and microseconds from TIMESTAMPTZ_NS
+# group: [timestamp]
+
+query II
+SELECT epoch_ms(ts), epoch_us(ts)
+FROM (VALUES (1, '1970-01-01 00:00:00.000499999+00'::TIMESTAMPTZ_NS),
+             (2, '1970-01-01 00:00:00.000500000+00'::TIMESTAMPTZ_NS),
+             (3, '1969-12-31 23:59:59.999500000+00'::TIMESTAMPTZ_NS),
+             (4, '1969-12-31 23:59:59.999999999+00'::TIMESTAMPTZ_NS),
+             (5, '2026-01-01 14:30:00.123456789+02'::TIMESTAMPTZ_NS),
+             (6, NULL::TIMESTAMPTZ_NS),
+             (7, 'infinity'::TIMESTAMPTZ_NS),
+             (8, '-infinity'::TIMESTAMPTZ_NS)) AS v(id, ts)
+ORDER BY id;
+----
+0	499
+1	500
+-1	-500
+0	-1
+1767270600123	1767270600123456
+NULL	NULL
+NULL	NULL
+NULL	NULL

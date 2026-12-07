@@ -1364,6 +1364,12 @@ int64_t DatePart::EpochMillisOperator::Operation(timestamp_t input) {
 }
 
 template <>
+int64_t DatePart::EpochMillisOperator::Operation(timestamp_tz_ns_t input) {
+	D_ASSERT(input.IsFinite());
+	return Cast::Operation<timestamp_tz_ns_t, timestamp_ms_t>(input).value;
+}
+
+template <>
 int64_t DatePart::EpochMicrosecondsOperator::Operation(dtime_t input) {
 	return input.value;
 }
@@ -2600,6 +2606,13 @@ ScalarFunctionSet EpochUsFun::GetFunctions() {
 	ScalarFunction tstz_fun({}, LogicalType::BIGINT, tstz_func, nullptr, tstz_stats);
 	tstz_fun.GetSignature().AddParameter("temporal", LogicalType::TIMESTAMP_TZ);
 	operator_set.AddFunction(tstz_fun);
+
+	auto tstz_ns_func = DatePart::UnaryFunction<timestamp_ns_t, int64_t, OP>;
+	ScalarFunction tstz_ns_fun({}, LogicalType::BIGINT, tstz_ns_func, nullptr,
+	                           StatisticsPropagator::PropagateFiniteMonotoneBounds);
+	tstz_ns_fun.GetSignature().AddParameter("temporal", LogicalType::TIMESTAMP_TZ_NS);
+	operator_set.AddFunction(tstz_ns_fun);
+
 	operator_set.SetUnaryArgProperties(ArgProperties().NonDecreasing());
 	// these overflow at the representable extremes, so the failure must be reportable
 	operator_set.SetFallible();
@@ -2616,6 +2629,12 @@ ScalarFunctionSet EpochMsFun::GetFunctions() {
 	ScalarFunction tstz_fun({}, LogicalType::BIGINT, tstz_func, nullptr, tstz_stats);
 	tstz_fun.GetSignature().AddParameter("temporal", LogicalType::TIMESTAMP_TZ);
 	operator_set.AddFunction(tstz_fun);
+
+	auto tstz_ns_func = DatePart::UnaryFunction<timestamp_tz_ns_t, int64_t, OP>;
+	ScalarFunction tstz_ns_fun({}, LogicalType::BIGINT, tstz_ns_func, nullptr,
+	                           StatisticsPropagator::PropagateFiniteMonotoneBounds);
+	tstz_ns_fun.GetSignature().AddParameter("temporal", LogicalType::TIMESTAMP_TZ_NS);
+	operator_set.AddFunction(tstz_ns_fun);
 
 	//	Deprecated inverse BIGINT => TIMESTAMP
 	ScalarFunction inverse_fun({}, LogicalType::TIMESTAMP, DatePart::EpochMillisOperator::Inverse);
