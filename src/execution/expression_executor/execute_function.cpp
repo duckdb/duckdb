@@ -79,9 +79,11 @@ bool ExecuteFunctionState::TryExecuteDictionaryExpression(const BoundFunctionExp
 				continue;
 			}
 			if (args.data[col_idx].GetVectorType() != VectorType::CONSTANT_VECTOR) {
-				// The other arguments were evaluated for args.size() rows: replaying them over the dictionary
-				// entries would read them out of bounds. A foldable argument is not necessarily constant here.
-				return false;
+				// these arguments are foldable, so ExpressionExecutor::Execute normalized them to constant vectors -
+				// replaying a vector sized to args.size() over the dictionary entries would read it out of bounds
+				throw InternalException(
+				    "Dictionary expression execution of %s: foldable argument %llu is not a constant vector",
+				    expr.Function().GetName(), col_idx);
 			}
 		}
 		const auto chunk_fill_ratio = static_cast<double>(args.size()) / STANDARD_VECTOR_SIZE;
