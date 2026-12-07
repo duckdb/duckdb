@@ -9,6 +9,28 @@ SELECT i % 7 AS b, 'v' || (i % 7) AS s FROM range(5000) t(i);
 statement ok
 ANALYZE finite_bounds;
 
+# An explicit OR can be simplified and pushed down by early statistics.
+query II
+EXPLAIN (FORMAT JSON) SELECT s FROM finite_bounds WHERE s = 'v4' OR s = 'v9';
+----
+physical_plan	<REGEX>:(?s).*"name": "SEQ_SCAN"[^}]*"Filters"[^}]*s = 'v4'[^}]*"Estimated Cardinality": "715".*
+
+query TI
+SELECT s, count(*) FROM finite_bounds WHERE s = 'v4' OR s = 'v9' GROUP BY s;
+----
+v4	714
+
+# A short IN becomes an OR later, so the scan keeps its optional hint and a residual enforces the equality.
+query II
+EXPLAIN (FORMAT JSON) SELECT s FROM finite_bounds WHERE s IN ('v4','v9');
+----
+physical_plan	<REGEX>:(?s).*"name": "FILTER".*"name": "SEQ_SCAN"[^}]*"Filters": "optional: [^}]*s IN[^}]*.*"Expression": "\(s = 'v4'\)"[^}]*"Estimated Cardinality": "1000".*
+
+query TI
+SELECT s, count(*) FROM finite_bounds WHERE s IN ('v4','v9') GROUP BY s;
+----
+v4	714
+
 # Early statistics reduces the OR to an equality before cardinality estimation.
 query I
 SELECT count(*) FROM finite_bounds WHERE b=13 OR b=4 OR b=89 OR b=74 OR b=78 OR b=18;
@@ -26,11 +48,6 @@ query II
 EXPLAIN (FORMAT JSON) SELECT b FROM finite_bounds WHERE b IN (4,13,4,NULL);
 ----
 physical_plan	<REGEX>:(?s).*"Filters"[^}]*"Estimated Cardinality": "1000".*
-
-query II
-EXPLAIN (FORMAT JSON) SELECT s FROM finite_bounds WHERE s IN ('v4','v9');
-----
-physical_plan	<REGEX>:(?s).*"name": "FILTER".*"name": "SEQ_SCAN"[^}]*"Filters": "optional: [^}]*s IN[^}]*.*"Expression": "\(s = 'v4'\)"[^}]*"Estimated Cardinality": "1000".*
 
 # Direct column copies retain valid source bounds through LIMIT and a CTE.
 query II

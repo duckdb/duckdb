@@ -310,6 +310,7 @@ void Optimizer::RunBuiltInOptimizers() {
 		plan = regex_opt.Rewrite(std::move(plan));
 	});
 
+	// Disjunctions introduced here are only visible to the later statistics pass.
 	RunOptimizer(OptimizerType::IN_CLAUSE, [&]() {
 		InClauseRewriter ic_rewriter(context, *this);
 		plan = ic_rewriter.Rewrite(std::move(plan));
