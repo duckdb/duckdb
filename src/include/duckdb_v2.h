@@ -16088,6 +16088,14 @@ typedef enum DUCKDB_V2_TABLE_VIRTUAL_COLUMN {
 	 * `duckdb_v2_multi_file_function_create()`), which is where the name of the file comes from.
 	 */
 	DUCKDB_V2_TABLE_VIRTUAL_COLUMN_FILE_ROW_NUMBER = 0,
+
+	/*!
+	 * A column that stands in for the columns of the table when a query reads none of them (e.g. `count(*)`), as the
+	 * scan still has to produce rows. Without it, the scan produces its first declared column instead. Its vector in
+	 * the output chunk carries only the number of rows: the scan sets the size of the chunk and writes no values, so it
+	 * need not read any of the data behind its columns.
+	 */
+	DUCKDB_V2_TABLE_VIRTUAL_COLUMN_EMPTY = 1,
 	DUCKDB_V2_TABLE_VIRTUAL_COLUMN_MAX_ENUM = 0x7FFFFFFF,
 } DUCKDB_V2_TABLE_VIRTUAL_COLUMN;
 
@@ -19524,6 +19532,9 @@ typedef void (*duckdb_v2_copy_to_statistics_callback_fn)(duckdb_v2_copy_to_stati
                                                          duckdb_v2_context_handle context,
                                                          duckdb_v2_error_info_handle *err);
 
+typedef void (*duckdb_v2_copy_to_file_size_callback_fn)(duckdb_v2_copy_to_statistics_info_handle info,
+                                                        duckdb_v2_error_info_handle *err);
+
 typedef void (*duckdb_v2_copy_from_bind_callback_fn)(duckdb_v2_copy_from_bind_info_handle info,
                                                      duckdb_v2_context_handle context,
                                                      duckdb_v2_error_info_handle *err);
@@ -20754,6 +20765,68 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_copy_to_statistics_set_row_count(duckdb_v
 DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_copy_to_statistics_set_file_size(duckdb_v2_copy_to_statistics_info_handle info,
                                                                         idx_t file_size_bytes,
                                                                         duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Sets the optional file size callback of the `COPY ... TO` side.
+ *
+ * The callback reports the current size of the file being written, in bytes, through
+ * `duckdb_v2_copy_to_statistics_set_file_size()` on the (otherwise write-only) info handle. The engine invokes it while
+ * writing to decide when to rotate to a new file for the `FILE_SIZE_BYTES` option. Without it, `FILE_SIZE_BYTES` is
+ * rejected for the function.
+ *
+ * history:
+ * - unstable: v2.0.0
+ *
+ * @param function The function to set the callback of.
+ * @param callback The callback to set.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_copy_to_set_file_size_callback(duckdb_v2_copy_function_handle function,
+                                                                      duckdb_v2_copy_to_file_size_callback_fn callback,
+                                                                      duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Reports the size of the footer of the written file in bytes. Reported as NULL when the callback does not set it.
+ *
+ * history:
+ * - unstable: v2.0.0
+ *
+ * @param info The statistics info handle.
+ * @param footer_size_bytes The size of the footer in bytes.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_copy_to_statistics_set_footer_size(duckdb_v2_copy_to_statistics_info_handle info,
+                                                                          idx_t footer_size_bytes,
+                                                                          duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Reports a named, unsigned integer entry in the extra information of the written file. The entries are returned in the
+ * `extra_info` map of `RETURN_STATS`. Setting a name again replaces its value.
+ *
+ * history:
+ * - unstable: v2.0.0
+ *
+ * @param info The statistics info handle.
+ * @param name The name of the entry.
+ * @param name_length The length of the name in bytes.
+ * @param value The value of the entry.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_copy_to_statistics_set_extra_info(duckdb_v2_copy_to_statistics_info_handle info,
+                                                                         const char *name, idx_t name_length,
+                                                                         idx_t value, duckdb_v2_error_info_handle *err);
 #endif
 
 /* --- Struct definitions for copy --- */

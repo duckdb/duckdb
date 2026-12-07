@@ -636,11 +636,17 @@ static auto CV2TableGetPartitionInfo(ClientContext &context, TableFunctionPartit
 	return args.out_partition_info;
 }
 
-//! Registered only for functions that declared the file_row_number virtual column, which is all there is to know
-static auto CV2TableGetFileRowNumberColumn(ClientContext &, optional_ptr<FunctionData>) -> virtual_column_map_t {
+//! Registered only for functions that declared virtual columns, which is all there is to know
+template <bool FILE_ROW_NUMBER, bool EMPTY>
+static auto CV2TableGetVirtualColumns(ClientContext &, optional_ptr<FunctionData>) -> virtual_column_map_t {
 	virtual_column_map_t result;
-	result.insert(make_pair(MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER,
-	                        TableColumn("file_row_number", LogicalType::BIGINT)));
+	if (FILE_ROW_NUMBER) {
+		result.insert(make_pair(MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER,
+		                        TableColumn("file_row_number", LogicalType::BIGINT)));
+	}
+	if (EMPTY) {
+		result.insert(make_pair(COLUMN_IDENTIFIER_EMPTY, TableColumn("", LogicalType::BOOLEAN)));
+	}
 	return result;
 }
 
@@ -675,7 +681,7 @@ public:
 		}
 		// Virtual columns are told apart from the declared columns by their place among the columns the scan was asked
 		// for
-		if (info.file_row_number && !info.scan.projection_pushdown) {
+		if ((info.file_row_number || info.scan.empty_column) && !info.scan.projection_pushdown) {
 			throw InvalidInputException(
 			    "A table function that produces a virtual column requires projection pushdown.");
 		}
@@ -722,8 +728,12 @@ public:
 			// The engine applies the filters to what the function produces, so they only need to reach the scan
 			function.filter_pushdown = true;
 		}
-		if (info.file_row_number) {
-			function.get_virtual_columns = CV2TableGetFileRowNumberColumn;
+		if (info.file_row_number && info.scan.empty_column) {
+			function.get_virtual_columns = CV2TableGetVirtualColumns<true, true>;
+		} else if (info.file_row_number) {
+			function.get_virtual_columns = CV2TableGetVirtualColumns<true, false>;
+		} else if (info.scan.empty_column) {
+			function.get_virtual_columns = CV2TableGetVirtualColumns<false, true>;
 		}
 
 		// a function registered through the C API makes no stability promise unless one was declared
@@ -770,7 +780,7 @@ private:
 		reject(info.partitioning_cb, "a partitioning callback");
 		reject(info.source.claim_batch_cb, "a claim batch callback");
 		reject(info.scan.projection_pushdown, "projection pushdown");
-		reject(info.file_row_number, "virtual columns");
+		reject(info.file_row_number || info.scan.empty_column, "virtual columns");
 		if (!info.op->execute_cb) {
 			throw InvalidInputException("Execute callback must be set for the operator of the function.");
 		}
@@ -988,6 +998,9 @@ DUCKDB_V2_ERROR duckdb_v2_table_function_add_virtual_column(duckdb_v2_table_func
 		switch (column) {
 		case DUCKDB_V2_TABLE_VIRTUAL_COLUMN_FILE_ROW_NUMBER:
 			Convert(function)->info.file_row_number = true;
+			break;
+		case DUCKDB_V2_TABLE_VIRTUAL_COLUMN_EMPTY:
+			Convert(function)->info.scan.empty_column = true;
 			break;
 		default:
 			throw duckdb::InvalidInputException("Invalid value in duckdb_v2_table_function_add_virtual_column");

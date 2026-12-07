@@ -2,181 +2,18 @@
 
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/optimizer/filter_combiner.hpp"
-#include "duckdb/planner/expression/bound_comparison_expression.hpp"
-#include "duckdb/planner/expression/bound_columnref_expression.hpp"
-#include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/operator/logical_any_join.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_cross_product.hpp"
 #include "duckdb/planner/operator/logical_join.hpp"
-#include "duckdb/planner/operator/logical_projection.hpp"
-#include "duckdb/planner/expression_iterator.hpp"
-#include "duckdb/planner/subquery/column_binding_layout.hpp"
 
 namespace duckdb {
 
-static bool HasComputedJoinOperands(const Expression &lhs, const Expression &rhs) {
-	return !lhs.IsScalar() && !rhs.IsScalar() &&
-	       (lhs.GetExpressionType() != ExpressionType::BOUND_COLUMN_REF ||
-	        rhs.GetExpressionType() != ExpressionType::BOUND_COLUMN_REF);
-}
-
-static bool NeedsEarlyJoinKeys(LogicalOperator &op) {
-	if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
-		auto &join = op.Cast<LogicalComparisonJoin>();
-		if (join.join_type != JoinType::INNER) {
-			return false;
-		}
-		for (auto &condition : join.conditions) {
-			if (condition.IsComparison() && condition.GetComparisonType() == ExpressionType::COMPARE_EQUAL &&
-			    HasComputedJoinOperands(condition.GetLHS(), condition.GetRHS())) {
-				return true;
-			}
-		}
-		return false;
-	}
-	if (op.type != LogicalOperatorType::LOGICAL_FILTER ||
-	    op.children[0]->type != LogicalOperatorType::LOGICAL_CROSS_PRODUCT) {
-		return false;
-	}
-	auto &cross = *op.children[0];
-	unordered_set<TableIndex> left_bindings, right_bindings;
-	for (auto &expression : op.expressions) {
-		if (expression->GetExpressionType() != ExpressionType::COMPARE_EQUAL) {
-			continue;
-		}
-		auto &comparison = expression->Cast<BoundFunctionExpression>();
-		auto &lhs = BoundComparisonExpression::Left(comparison);
-		auto &rhs = BoundComparisonExpression::Right(comparison);
-		if (!HasComputedJoinOperands(lhs, rhs)) {
-			continue;
-		}
-		if (left_bindings.empty() && right_bindings.empty()) {
-			LogicalJoin::GetTableReferences(*cross.children[0], left_bindings);
-			LogicalJoin::GetTableReferences(*cross.children[1], right_bindings);
-		}
-		auto lhs_side = JoinSide::GetCurrentJoinSide(lhs, left_bindings, right_bindings);
-		auto rhs_side = JoinSide::GetCurrentJoinSide(rhs, left_bindings, right_bindings);
-		if ((lhs_side == JoinSide::LEFT && rhs_side == JoinSide::RIGHT) ||
-		    (lhs_side == JoinSide::RIGHT && rhs_side == JoinSide::LEFT)) {
-			return true;
-		}
-	}
-	return false;
-}
-
-static column_binding_set_t ComputedJoinKeyColumns(LogicalOperator &root) {
-	column_binding_set_t result;
-	column_binding_map_t<vector<ColumnBinding>> aliases;
-	auto connect = [&](ColumnBinding left, ColumnBinding right) {
-		aliases[left].push_back(right);
-		aliases[right].push_back(left);
-	};
-	auto equality = [&](const Expression &left, const Expression &right) {
-		if (HasComputedJoinOperands(left, right)) {
-			auto collect = [&](const BoundColumnRefExpression &ref) {
-				result.insert(ref.Binding());
-			};
-			ExpressionIterator::VisitExpression<BoundColumnRefExpression>(left, collect);
-			ExpressionIterator::VisitExpression<BoundColumnRefExpression>(right, collect);
-		} else if (left.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF &&
-		           right.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
-			connect(left.Cast<BoundColumnRefExpression>().Binding(), right.Cast<BoundColumnRefExpression>().Binding());
-		}
-	};
-	std::function<void(const Expression &)> predicate = [&](const Expression &expr) {
-		if (expr.GetExpressionType() == ExpressionType::COMPARE_EQUAL) {
-			auto &comparison = expr.Cast<BoundFunctionExpression>();
-			equality(BoundComparisonExpression::Left(comparison), BoundComparisonExpression::Right(comparison));
-		} else if (expr.GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
-			ExpressionIterator::EnumerateChildren(expr, [&](const Expression &child) { predicate(child); });
-		}
-	};
-	std::function<void(LogicalOperator &)> visit = [&](LogicalOperator &op) {
-		if (op.HasProjectionMap()) {
-			return;
-		}
-		switch (op.type) {
-		case LogicalOperatorType::LOGICAL_COMPARISON_JOIN: {
-			auto &join = op.Cast<LogicalComparisonJoin>();
-			if (join.join_type != JoinType::INNER) {
-				return;
-			}
-			for (auto &condition : join.conditions) {
-				if (condition.IsComparison() && condition.GetComparisonType() == ExpressionType::COMPARE_EQUAL) {
-					equality(condition.GetLHS(), condition.GetRHS());
-				}
-			}
-			break;
-		}
-		case LogicalOperatorType::LOGICAL_FILTER:
-			for (auto &expr : op.expressions) {
-				predicate(*expr);
-			}
-			break;
-		case LogicalOperatorType::LOGICAL_PROJECTION: {
-			auto &projection = op.Cast<LogicalProjection>();
-			for (idx_t i = 0; i < projection.expressions.size(); i++) {
-				auto &expr = *projection.expressions[i];
-				if (expr.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
-					connect(ColumnBinding(projection.table_index, ProjectionIndex(i)),
-					        expr.Cast<BoundColumnRefExpression>().Binding());
-				}
-			}
-			break;
-		}
-		case LogicalOperatorType::LOGICAL_CROSS_PRODUCT:
-			break;
-		default:
-			return;
-		}
-		for (auto &child : op.children) {
-			visit(*child);
-		}
-	};
-	visit(root);
-	vector<ColumnBinding> pending(result.begin(), result.end());
-	for (idx_t i = 0; i < pending.size(); i++) {
-		auto entry = aliases.find(pending[i]);
-		if (entry == aliases.end()) {
-			continue;
-		}
-		for (auto &binding : entry->second) {
-			if (result.insert(binding).second) {
-				pending.push_back(binding);
-			}
-		}
-	}
-	return result;
-}
-
 unique_ptr<LogicalOperator> FilterPullup::Rewrite(unique_ptr<LogicalOperator> op) {
-	if (op->type == LogicalOperatorType::LOGICAL_FILTER) {
-		for (auto &expression : op->expressions) {
-			bool computed_join_key = false;
-			if (expression->GetExpressionType() == ExpressionType::COMPARE_EQUAL) {
-				auto &comparison = expression->Cast<BoundFunctionExpression>();
-				computed_join_key = HasComputedJoinOperands(BoundComparisonExpression::Left(comparison),
-				                                            BoundComparisonExpression::Right(comparison));
-			}
-			has_fallible_filter |= expression->IsVolatile() || (expression->CanThrow() && !computed_join_key);
-		}
-	}
 	if (op->HasProjectionMap()) {
 		return FinishPullup(std::move(op));
 	}
-	if (!can_pullup && !can_add_column && NeedsEarlyJoinKeys(*op)) {
-		// Carry hidden keys within this join region and keep its output bindings unchanged.
-		auto output = op->GetColumnBindings();
-		auto computed = has_fallible_filter ? column_binding_set_t() : ComputedJoinKeyColumns(*op);
-		FilterPullup join_pullup(context, false, true, computed, has_fallible_filter);
-		auto rewritten = join_pullup.Rewrite(std::move(op));
-		ColumnBindingLayout layout(rewritten->GetColumnBindings());
-		if (layout.HasSameLayout(output)) {
-			return rewritten;
-		}
-		return LogicalJoin::PromoteJoinSide(std::move(rewritten), layout.CreateProjectionMap(output));
-	}
+
 	switch (op->type) {
 	case LogicalOperatorType::LOGICAL_FILTER:
 		return PullupFilter(std::move(op));
@@ -213,22 +50,21 @@ unique_ptr<LogicalOperator> FilterPullup::PullupJoin(unique_ptr<LogicalOperator>
 	         op->type == LogicalOperatorType::LOGICAL_ASOF_JOIN || op->type == LogicalOperatorType::LOGICAL_ANY_JOIN ||
 	         op->type == LogicalOperatorType::LOGICAL_DELIM_JOIN);
 	auto &join = op->Cast<LogicalJoin>();
+	auto cannot_pullup = [](const Expression &expression) {
+		return expression.IsVolatile() || expression.CanThrow();
+	};
 	if (op->type == LogicalOperatorType::LOGICAL_ANY_JOIN) {
-		if (op->Cast<LogicalAnyJoin>().condition->IsVolatile()) {
+		if (cannot_pullup(*op->Cast<LogicalAnyJoin>().condition)) {
 			return FinishPullup(std::move(op));
 		}
 	} else {
 		for (auto &condition : op->Cast<LogicalComparisonJoin>().conditions) {
-			if (condition.IsComparison() ? condition.GetLHS().IsVolatile() || condition.GetRHS().IsVolatile()
-			                             : condition.GetJoinExpression().IsVolatile()) {
+			if (condition.IsComparison() ? cannot_pullup(condition.GetLHS()) || cannot_pullup(condition.GetRHS())
+			                             : cannot_pullup(condition.GetJoinExpression())) {
 				return FinishPullup(std::move(op));
 			}
 		}
 	}
-	if (can_add_column && (join.join_type != JoinType::INNER || op->type == LogicalOperatorType::LOGICAL_ASOF_JOIN)) {
-		return FinishPullup(std::move(op));
-	}
-
 	switch (join.join_type) {
 	case JoinType::INNER:
 		if (op->type == LogicalOperatorType::LOGICAL_ASOF_JOIN) {
@@ -254,8 +90,8 @@ unique_ptr<LogicalOperator> FilterPullup::PullupJoin(unique_ptr<LogicalOperator>
 unique_ptr<LogicalOperator> FilterPullup::PullupSemiJoin(unique_ptr<LogicalOperator> op) {
 	auto &join = op->Cast<LogicalComparisonJoin>();
 	D_ASSERT(join.join_type == JoinType::SEMI);
-	FilterPullup left_pullup(context, true, can_add_column, computed_keys, has_fallible_filter);
-	FilterPullup right_pullup(context, true, can_add_column, computed_keys, has_fallible_filter);
+	FilterPullup left_pullup(context, true);
+	FilterPullup right_pullup(context, true);
 	op->children[0] = left_pullup.Rewrite(std::move(op->children[0]));
 	op->children[1] = right_pullup.Rewrite(std::move(op->children[1]));
 

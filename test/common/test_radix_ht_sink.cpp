@@ -874,6 +874,57 @@ TEST_CASE("Aggregate partition growth uses shared work without counting it twice
 	REQUIRE(fixture.ScanGroupCount() == 16384);
 }
 
+TEST_CASE("Aggregate finalization sizes overlapping partial groups from complete observations", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("512MB");
+	bool incomplete = false;
+	SECTION("Complete observations") {
+	}
+	SECTION("One contributor has incomplete observations") {
+		incomplete = true;
+	}
+	const auto group_count = MinValue<idx_t>(STANDARD_VECTOR_SIZE, 1024);
+	idx_t first_estimate = 0;
+	for (idx_t iteration = 0; iteration < 2; iteration++) {
+		const auto distinct = iteration == 0 ? group_count : MaxValue<idx_t>(group_count / 2, 1);
+		fixture.Keys(0, distinct);
+		for (idx_t worker = 0; worker < 4; worker++) {
+			for (idx_t repeat = 0; repeat < 64; repeat++) {
+				fixture.Sink(worker);
+				fixture.Local(worker).ht->Abandon();
+			}
+			REQUIRE(fixture.Local(worker).ht->GetAdaptivityState().HLLEnabled());
+		}
+		if (incomplete && iteration == 0) {
+			fixture.Local(1).ht->EnableHLL(false);
+		}
+		for (idx_t worker = 0; worker < 4; worker++) {
+			fixture.Combine(worker);
+		}
+		REQUIRE(fixture.ScanGroupCount() == distinct);
+		auto &global = fixture.Global();
+		REQUIRE_FALSE(global.external);
+		if (incomplete && iteration == 0) {
+			REQUIRE(global.estimated_groups_per_partition == DConstants::INVALID_INDEX);
+		} else {
+			REQUIRE(global.estimated_groups_per_partition != DConstants::INVALID_INDEX);
+			REQUIRE(global.estimated_groups_per_partition > 0);
+			const auto estimate = global.estimated_groups_per_partition * global.partitions.size();
+			REQUIRE(estimate < global.count_before_combining);
+			if (iteration == 0) {
+				first_estimate = estimate;
+			} else if (!incomplete && group_count >= 32) {
+				REQUIRE(estimate < first_estimate);
+			}
+		}
+		if (iteration == 0) {
+			fixture.radix->ResetGlobalSinkState(*fixture.con.context, *fixture.global, 4);
+			for (idx_t worker = 0; worker < 4; worker++) {
+				fixture.radix->ResetLocalSinkState(fixture.context, *fixture.global, *fixture.locals[worker]);
+			}
+		}
+	}
+}
+
 TEST_CASE("Intermediate partition growth preserves the size-driven minimum", "[radix_ht_sink]") {
 	RadixSinkFixture fixture("2GB");
 	auto &config = fixture.Global().config;
