@@ -8,6 +8,7 @@
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
@@ -15,14 +16,29 @@
 
 namespace duckdb {
 
-unique_ptr<TableFilterSet> MoveTableFilters(TableFilterSet &table_filters) {
+static unique_ptr<TableFilterSet> MoveTableFilters(LogicalGet &get) {
+	auto &table_filters = get.table_filters;
 	// create the table filter map
 	auto table_filter_set = make_uniq<TableFilterSet>();
-	for (auto &entry : table_filters) {
+	for (auto &entry : table_filters.ColumnFilters()) {
 		table_filter_set->SetFilterByColumnIndex(entry.GetIndex(), entry.TakeFilter());
 	}
 	for (const auto &filter : table_filters.GetMultiColumnFilters()) {
 		const auto &expression_filter = ExpressionFilter::GetExpressionFilter(*filter, "MoveTableFilters");
+		for (auto column : expression_filter.column_indexes) {
+			if (!column.IsValid() || column >= get.GetColumnIds().size()) {
+				throw InternalException("Multi-column filter column is out of range");
+			}
+		}
+		// Validate the visible scan inputs; the private predicate references optional-function arguments.
+		ExpressionIterator::VisitExpression<BoundReferenceExpression>(
+		    *expression_filter.expr, [&](const BoundReferenceExpression &ref) {
+			    if (ref.Index() >= expression_filter.column_indexes.size() ||
+			        ref.GetReturnType() !=
+			            get.GetColumnType(get.GetColumnIndex(expression_filter.column_indexes[ref.Index()]))) {
+				    throw InternalException("Multi-column filter input type does not match its scan column");
+			    }
+		    });
 		table_filter_set->PushMultiColumnFilter(expression_filter.Copy());
 	}
 	return table_filter_set;
@@ -31,7 +47,7 @@ unique_ptr<TableFilterSet> MoveTableFilters(TableFilterSet &table_filters) {
 PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalGet &op) {
 	auto column_ids = op.GetColumnIds();
 	if (!op.children.empty()) {
-		reference<PhysicalOperator> child = ResolveAndPlan(std::move(op.children[0]));
+		reference<PhysicalOperator> child = ResolveAndPlan(*op.children[0]);
 		auto &child_types = child.get().types;
 
 		// this is for table producing functions that consume subquery results
@@ -68,8 +84,8 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalGet &op) {
 		}
 
 		unique_ptr<TableFilterSet> table_filters;
-		if (op.table_filters.HasFilters() || op.table_filters.HasMultiColumnFilters()) {
-			table_filters = MoveTableFilters(op.table_filters);
+		if (op.table_filters.HasFilters()) {
+			table_filters = MoveTableFilters(op);
 		}
 		vector<idx_t> projection_indices;
 		for (auto &projection_id : op.projection_ids) {
@@ -97,6 +113,11 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalGet &op) {
 				break;
 			}
 		}
+		if (!op.projected_input.empty() && op.function.in_out_function_final) {
+			throw NotImplementedException("Table in-out function %s has a finalize step, which is not supported for "
+			                              "input that is correlated with an outer query",
+			                              op.function.GetName());
+		}
 		auto &table_in_out = Make<PhysicalTableInOutFunction>(
 		    op.types, op.function, std::move(op.bind_data), column_ids, std::move(projection_indices),
 		    std::move(table_filters), op.estimated_cardinality, std::move(op.projected_input));
@@ -112,8 +133,8 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalGet &op) {
 	}
 
 	unique_ptr<TableFilterSet> table_filters;
-	if (op.table_filters.HasFilters() || op.table_filters.HasMultiColumnFilters()) {
-		table_filters = MoveTableFilters(op.table_filters);
+	if (op.table_filters.HasFilters()) {
+		table_filters = MoveTableFilters(op);
 	}
 
 	if (op.function.dependency) {
@@ -135,7 +156,7 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalGet &op) {
 		unique_ptr<Expression> unsupported_filter;
 		unordered_set<ProjectionIndex> to_remove;
 
-		for (auto &entry : *table_filters) {
+		for (auto &entry : table_filters->ColumnFilters()) {
 			auto filter_idx = entry.GetIndex();
 			auto &filter_expr = entry.Filter();
 			auto &column_idx = op.GetColumnIndex(filter_idx);

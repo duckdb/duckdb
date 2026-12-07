@@ -21,7 +21,7 @@
 #include "duckdb/common/serializer/memory_stream.hpp"
 #include "brotli/encode.h"
 #include "lz4.hpp"
-#include "miniz_wrapper.hpp"
+#include "duckdb/common/gzip/gzip_stream.hpp"
 #include "snappy.h"
 #include "zstd.h"
 #include "duckdb/common/allocator.hpp"
@@ -35,7 +35,6 @@
 #include "duckdb/common/types/string_type.hpp"
 #include "duckdb/common/types/validity_mask.hpp"
 #include "duckdb/common/uhugeint.hpp"
-#include "miniz.hpp"
 #include "parquet_field_id.hpp"
 #include "parquet_shredding.hpp"
 #include "parquet_timestamp.hpp"
@@ -48,7 +47,6 @@ class ClientContext;
 struct GeometryStatsData;
 
 using namespace duckdb_parquet; // NOLINT
-using namespace duckdb_miniz;   // NOLINT
 
 using duckdb_parquet::CompressionCodec;
 using duckdb_parquet::ConvertedType;
@@ -211,11 +209,13 @@ void ColumnWriter::CompressPage(MemoryStream &temp_writer, size_t &compressed_si
 		break;
 	}
 	case CompressionCodec::GZIP: {
-		MiniZStream s;
+		GZipStream s;
 		compressed_size = s.MaxCompressedLength(temp_writer.GetPosition());
 		compressed_buf = BufferAllocator::Get(writer.GetContext()).Allocate(compressed_size);
+		idx_t gzip_size = compressed_size;
 		s.Compress(const_char_ptr_cast(temp_writer.GetData()), temp_writer.GetPosition(),
-		           char_ptr_cast(compressed_buf.get()), &compressed_size);
+		           char_ptr_cast(compressed_buf.get()), &gzip_size);
+		compressed_size = gzip_size;
 		compressed_data = compressed_buf.get();
 		break;
 	}
@@ -402,8 +402,9 @@ unique_ptr<ColumnWriter> ColumnWriter::CreateWriterRecursive(ClientContext &cont
 		}
 
 		// construct the child schemas recursively
-		// TUPLE children have empty names - NamedChildren synthesizes positional ones for a valid Parquet schema
-		auto child_types = TupleType::NamedChildren(type);
+		// only STRUCT members keep their names (an empty name included) - TUPLE and UNION members get positional ones
+		auto child_types =
+		    type.id() == LogicalTypeId::STRUCT ? StructType::GetChildTypes(type) : TupleType::NamedChildren(type);
 		vector<unique_ptr<ColumnWriter>> child_writers;
 		child_writers.reserve(child_types.size());
 		for (idx_t child_idx = 0; child_idx < child_types.size(); child_idx++) {
@@ -512,11 +513,13 @@ unique_ptr<ColumnWriter> ColumnWriter::CreateWriterRecursive(ClientContext &cont
 		return make_uniq<StandardColumnWriter<dtime_tz_t, int64_t, ParquetTimeTZOperator>>(writer, std::move(schema),
 		                                                                                   path_in_schema);
 	case LogicalTypeId::HUGEINT:
-		return make_uniq<StandardColumnWriter<hugeint_t, double, ParquetHugeintOperator>>(writer, std::move(schema),
-		                                                                                  path_in_schema);
+		return make_uniq<
+		    StandardColumnWriter<hugeint_t, ParquetHugeintDecimalTargetType, ParquetHugeintDecimalOperator>>(
+		    writer, std::move(schema), path_in_schema);
 	case LogicalTypeId::UHUGEINT:
-		return make_uniq<StandardColumnWriter<uhugeint_t, double, ParquetUhugeintOperator>>(writer, std::move(schema),
-		                                                                                    path_in_schema);
+		return make_uniq<
+		    StandardColumnWriter<uhugeint_t, ParquetHugeintDecimalTargetType, ParquetHugeintDecimalOperator>>(
+		    writer, std::move(schema), path_in_schema);
 	case LogicalTypeId::TIMESTAMP_NS:
 	case LogicalTypeId::TIMESTAMP_TZ_NS:
 		if (parquet_write_timestamp_as_int96) {
@@ -629,6 +632,11 @@ hash_t Hash(ParquetIntervalTargetType val) {
 template <>
 hash_t Hash(ParquetUUIDTargetType val) {
 	return Hash(const_char_ptr_cast(val.bytes), ParquetUUIDTargetType::PARQUET_UUID_SIZE);
+}
+
+template <>
+hash_t Hash(ParquetHugeintDecimalTargetType val) {
+	return Hash(const_char_ptr_cast(val.bytes), ParquetHugeintDecimalTargetType::PARQUET_SIZE);
 }
 
 template <>

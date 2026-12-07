@@ -1,5 +1,6 @@
 #include "duckdb/execution/operator/join/join_filter_pushdown.hpp"
 
+#include "duckdb/common/allocator.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/execution/join_hashtable.hpp"
@@ -265,7 +266,8 @@ void JoinFilterPushdownInfo::DeferRuntimeFilter(DeferredRuntimeFilterType type, 
                                                 const JoinFilterPushdownFilter &info,
                                                 const JoinFilterPushdownColumn &column, ProjectionIndex filter_col_idx,
                                                 idx_t key_idx, JoinFilterGlobalState &gstate) const {
-	gstate.deferred_runtime_filters.push_back({type, &op, info.dynamic_filters, column, filter_col_idx, key_idx});
+	gstate.deferred_runtime_filters.push_back(
+	    {type, &op, info.dynamic_filters, column.Copy(), filter_col_idx, key_idx});
 }
 
 bool JoinFilterPushdownInfo::TryRegisterPrefixRangeFilter(const JoinFilterPushdownFilter &info, ClientContext &context,
@@ -874,15 +876,17 @@ public:
 		if (phase == HashJoinFilterCopyPhase::PRIMARY || ((force || group == copy.replica_group.GetIndex()) &&
 		                                                  !copy.claimed.exchange(true, std::memory_order_relaxed))) {
 			try {
-				auto buffer = copy.filter->CopyBuffer(context);
+				auto buffer = BufferAllocator::Get(context).AllocateHuge(copy.filter->GetBitmapSize());
 				const auto home = buffer.GetAllocationShard();
 				if (force || home.IsValid()) {
 					const auto buffer_group =
 					    force ? group : BlockAllocator::GetShardGroup(home.GetIndex(), shard_count);
-					if (phase == HashJoinFilterCopyPhase::PRIMARY) {
-						copy.replica_group = optional_idx(force ? group : 1 - buffer_group);
-						copy.buffer = std::move(buffer);
-					} else if (force || buffer_group == copy.replica_group.GetIndex()) {
+					if (phase == HashJoinFilterCopyPhase::PRIMARY || force ||
+					    buffer_group == copy.replica_group.GetIndex()) {
+						copy.filter->CopyBuffer(context, buffer);
+						if (phase == HashJoinFilterCopyPhase::PRIMARY) {
+							copy.replica_group = optional_idx(force ? group : 1 - buffer_group);
+						}
 						copy.buffer = std::move(buffer);
 					}
 				}
@@ -967,8 +971,8 @@ void JoinFilterPushdownInfo::FinalizeRuntimeFilters(Pipeline &pipeline, Event &e
                                                     JoinHashTable &ht, optional_ptr<JoinFilterGlobalState> filter_state,
                                                     idx_t num_threads) {
 	auto &context = pipeline.GetClientContext();
+	ht.SealBloomFilters();
 	if (filter_state) {
-		ht.SealBloomFilters();
 		auto &gstate = *filter_state;
 		const auto shard_count = BlockAllocator::Get(*context.db).GetFallbackShardCount();
 		const auto force = Settings::Get<DebugForceBloomFilterReplicationSetting>(context);

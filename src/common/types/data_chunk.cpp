@@ -34,6 +34,7 @@ DataChunk::~DataChunk() {
 
 void DataChunk::InitializeEmpty(const vector<LogicalType> &types) {
 	D_ASSERT(data.empty());
+	data.reserve(types.size());
 	for (idx_t i = 0; i < types.size(); i++) {
 		data.emplace_back(types[i], nullptr);
 	}
@@ -57,6 +58,8 @@ void DataChunk::Initialize(Allocator &allocator, const vector<LogicalType> &type
                            idx_t capacity) {
 	D_ASSERT(types.size() == initialize.size());
 	D_ASSERT(data.empty());
+	data.reserve(types.size());
+	vector_caches.reserve(types.size());
 
 	for (idx_t i = 0; i < types.size(); i++) {
 		// We copy the type here so we don't create another reference to the same LogicalTypeInfo
@@ -209,7 +212,7 @@ void DataChunk::Copy(DataChunk &other, idx_t offset) const {
 		VectorOperations::Copy(data[i], other.data[i], size(), offset, 0);
 		FlatVector::SetSize(other.data[i], target_count);
 	}
-	other.count = optional_idx();
+	other.count = ColumnCount() == 0 ? optional_idx(target_count) : optional_idx();
 }
 
 void DataChunk::Copy(DataChunk &other, const SelectionVector &sel, const idx_t source_count, const idx_t offset) const {
@@ -223,7 +226,7 @@ void DataChunk::Copy(DataChunk &other, const SelectionVector &sel, const idx_t s
 		VectorOperations::Copy(data[i], other.data[i], sel, source_count, offset, 0);
 		FlatVector::SetSize(other.data[i], target_count);
 	}
-	other.count = optional_idx();
+	other.count = ColumnCount() == 0 ? optional_idx(target_count) : optional_idx();
 }
 
 void DataChunk::Split(DataChunk &other, idx_t split_idx) {

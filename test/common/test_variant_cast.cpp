@@ -1,6 +1,7 @@
 #include "catch.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/common/vector/string_vector.hpp"
+#include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 
 using namespace duckdb;
@@ -17,6 +18,14 @@ bool VariantCustomVarcharCast(Vector &source, Vector &result, idx_t count, CastP
 			writer.WriteNull();
 		}
 	}
+	return true;
+}
+
+//! Casts each value to the VARIANT 'custom'
+bool VariantCustomVariantCast(Vector &source, Vector &result, idx_t count, CastParameters &parameters) {
+	Vector custom(LogicalType::VARCHAR, count);
+	VariantCustomVarcharCast(source, custom, count, parameters);
+	VectorOperations::DefaultCast(custom, result, count);
 	return true;
 }
 
@@ -135,4 +144,40 @@ TEST_CASE("String results reject oversized lengths before reading the buffer", "
 	// Serialized text keeps its idx_t length until the string heap checks it.
 	REQUIRE_THROWS_WITH(StringVector::GetStringHeap(result).AddBlob("", string_t::MAX_STRING_SIZE + 1),
 	                    Catch::Matchers::Contains("maximum supported string size"));
+}
+
+TEST_CASE("VARIANT[] and VARIANT[N] casts respect registered casts", "[variant][variant_cast]") {
+	for (auto &target : {LogicalType::LIST(LogicalType::VARIANT()), LogicalType::ARRAY(LogicalType::VARIANT(), 1)}) {
+		// a cast registered for each element, or for the whole list, after the statement is prepared
+		auto test_override = [&](const LogicalType &source, const LogicalType &cast_target, BoundCastInfo info,
+		                         const Value &expected) {
+			INFO(target.ToString() << " with a cast from " << source.ToString() << " to " << cast_target.ToString());
+			DuckDB db(nullptr);
+			Connection con(db);
+			REQUIRE_NO_FAIL(con.Query("CREATE TABLE variants AS SELECT [42::INTEGER]::VARIANT AS v"));
+			auto prepared = con.Prepare("SELECT v::" + target.ToString() + "::VARCHAR FROM variants");
+			REQUIRE_FALSE(prepared->HasError());
+			auto before = prepared->Execute();
+			REQUIRE_NO_FAIL(*before);
+			REQUIRE(CHECK_COLUMN(before, 0, {"[42]"}));
+
+			CastFunctionSet::Get(*con.context).RegisterCastFunction(source, cast_target, std::move(info));
+			auto after = prepared->Execute();
+			if (expected.IsNull()) {
+				REQUIRE(after->HasError());
+			} else {
+				REQUIRE_NO_FAIL(*after);
+				REQUIRE(CHECK_COLUMN(after, 0, {expected}));
+			}
+			auto result = con.Query("SELECT TRY_CAST(v AS " + target.ToString() + ")::VARCHAR FROM variants");
+			REQUIRE_NO_FAIL(*result);
+			REQUIRE(CHECK_COLUMN(result, 0, {expected}));
+		};
+		test_override(LogicalType::INTEGER, LogicalType::VARIANT(), BoundCastInfo(VariantCustomVariantCast),
+		              Value("[custom]"));
+		test_override(LogicalType::INTEGER, LogicalType::VARIANT(), BoundCastInfo(DefaultCasts::TryVectorNullCast),
+		              Value());
+		test_override(LogicalType::LIST(LogicalType::INTEGER), target, BoundCastInfo(DefaultCasts::TryVectorNullCast),
+		              Value());
+	}
 }

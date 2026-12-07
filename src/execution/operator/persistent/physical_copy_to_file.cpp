@@ -1,7 +1,6 @@
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/execution/operator/persistent/physical_copy_to_file.hpp"
 
-#include "duckdb/common/file_opener.hpp"
 #include "duckdb/execution/chunk_hasher.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/path.hpp"
@@ -4532,7 +4531,7 @@ void PhysicalCopyToFile::PrepareOutputDirectory(ClientContext &context, const st
                                                 CopyOverwriteMode overwrite_mode,
                                                 CopyOutputLifecycle &output_lifecycle) {
 	auto &fs = FileSystem::GetFileSystem(context);
-	if (!fs.IsRemoteFile(directory)) {
+	if (!FileSystem::IsRemoteFile(directory)) {
 		if (fs.FileExists(directory)) {
 			if (overwrite_mode == CopyOverwriteMode::COPY_OVERWRITE) {
 				fs.RemoveFile(directory);
@@ -5036,7 +5035,15 @@ SinkResultType PhysicalCopyToFile::Sink(ExecutionContext &context, DataChunk &ch
 	idx_t offset = 0;
 	while (offset < chunk.size()) {
 		if (!lstate.batch) {
-			lstate.batch = make_uniq<ColumnDataCollection>(context.client, expected_types);
+			if (!parallel && !per_thread_output) {
+				// a sequential copy sinks its pipelines (e.g. the children of a UNION ALL) one after another:
+				// continue the leftover of the previous pipeline, so that its rows are written before this one's
+				annotated_lock_guard<annotated_mutex> guard(gstate.last_batch_lock);
+				lstate.batch = std::move(gstate.last_batch);
+			}
+			if (!lstate.batch) {
+				lstate.batch = make_uniq<ColumnDataCollection>(context.client, expected_types);
+			}
 			lstate.batch->InitializeAppend(lstate.batch_append_state);
 		}
 		auto &slice = lstate.batch_slicer->Slice(chunk, offset, *lstate.batch);

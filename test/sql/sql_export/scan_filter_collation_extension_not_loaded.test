@@ -1,0 +1,109 @@
+# name: test/sql/sql_export/scan_filter_collation_extension_not_loaded.test
+# description: A pushed scan filter over a column whose declared collation the session cannot resolve
+# group: [sql_export]
+
+require icu
+
+# a reload would load the extension again
+require skip_reload
+
+load {TEST_DIR}/scan_filter_collation_extension_not_loaded.db
+
+statement ok
+CREATE TABLE german(k INTEGER, d VARCHAR COLLATE de);
+
+statement ok
+INSERT INTO german VALUES (1, 'a'), (2, 'A'), (3, 'ä'), (4, NULL), (5, 'b'), (6, 'z');
+
+restart no_extension_load
+
+query I
+SELECT loaded FROM duckdb_extensions() WHERE extension_name = 'icu';
+----
+false
+
+statement ok
+SET autoinstall_known_extensions=false;
+
+statement ok
+SET debug_verify_statement='explain_sql_strict';
+
+statement ok
+SET debug_verify_serializer=true;
+
+foreach autoload false true
+
+statement ok
+SET autoload_known_extensions={autoload};
+
+# Neither operand of the comparison states de. The export does not ask about it.
+query II
+EXPLAIN (SQL) SELECT k FROM german WHERE d COLLATE nocase = 'a';
+----
+sql	<REGEX>:(?s).*nocase\(r0\.column1\) COLLATE "binary" = CAST\('a' COLLATE "binary" AS VARCHAR\).*
+
+query I
+SELECT k FROM german WHERE d COLLATE nocase = 'a' ORDER BY k;
+----
+1
+2
+
+# The reference to the column states de beside a constant that states C. Whether de pushes a key function is not
+# known to the session: the operands are stated as binary.
+query II
+EXPLAIN (SQL) SELECT k FROM german WHERE d COLLATE "C" = 'A';
+----
+sql	<REGEX>:(?s).*r0\.column1 COLLATE "binary" = CAST\('A' COLLATE "binary" AS VARCHAR\).*
+
+query I
+SELECT k FROM german WHERE d COLLATE "C" = 'A';
+----
+2
+
+query I
+SELECT k FROM german WHERE d COLLATE "C" IN ('A', 'b') ORDER BY k;
+----
+2
+5
+
+query II
+EXPLAIN (SQL) SELECT k FROM german WHERE contains(d COLLATE "C", 'A');
+----
+sql	<REGEX>:(?s).*contains\(r0\.column1 COLLATE "binary", CAST\('A' COLLATE "binary" AS VARCHAR\)\).*
+
+# A function that propagates collations pushes no key function of de, and the generated statement would still
+# have to resolve de to state it on the constant: the arguments are stated as binary.
+query II
+EXPLAIN (SQL) SELECT k FROM german WHERE length(concat(d COLLATE "C", 'x' COLLATE "C")) > 1;
+----
+sql	<REGEX>:(?s).*concat\(r0\.column1 COLLATE "binary", CAST\('x' COLLATE "binary" AS VARCHAR\)\).*
+
+endloop
+
+# With the reference typed de again and no knowledge of de, plan deserialization refuses a call beside a binary
+# constant. The statements themselves fail that verification as well.
+statement ok
+SET debug_verify_serializer=false;
+
+query I
+SELECT k FROM german WHERE contains(d COLLATE "C", 'A');
+----
+2
+
+query I
+SELECT k FROM german WHERE length(concat(d COLLATE "C", 'x' COLLATE "C")) > 1 ORDER BY k;
+----
+1
+2
+3
+5
+6
+
+# the export has not loaded the extension
+statement ok
+SET debug_verify_statement='none';
+
+query I
+SELECT loaded FROM duckdb_extensions() WHERE extension_name = 'icu';
+----
+false
