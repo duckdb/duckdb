@@ -64,6 +64,8 @@ private:
 	weak_ptr<InputListener> read_listener;
 	//! Whether the scan that was started last stays within a window of the file, see InScanWindow
 	bool windowed_scan = false;
+	//! The size of that window, see ScanWindowBuffers
+	idx_t scan_window_buffers = MIN_SCAN_WINDOW_BUFFERS;
 	//! The buffer the first part of that scan starts in. The buffers before it are never returned
 	idx_t first_scan_buffer = 0;
 	//! The first buffer of the scan window as of the last time it was asked for, see ScanWindowStart

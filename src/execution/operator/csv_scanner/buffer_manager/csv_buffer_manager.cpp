@@ -1,6 +1,9 @@
 #include "duckdb/execution/operator/csv_scanner/csv_buffer_manager.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_sequential_buffer_manager.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_random_access_buffer_manager.hpp"
+#include "duckdb/execution/operator/csv_scanner/scanner_boundary.hpp"
+#include "duckdb/parallel/task_scheduler.hpp"
+#include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_buffer.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_compressed_buffer_manager.hpp"
 #include "duckdb/function/table/read_csv.hpp"
@@ -11,7 +14,8 @@ CSVBufferManager::CSVBufferManager(ClientContext &context_p, const CSVReaderOpti
                                    const OpenFileInfo &file_p, bool per_file_single_threaded_p,
                                    unique_ptr<CSVFileHandle> file_handle_p)
     : file_handle(std::move(file_handle_p)), context(context_p), per_file_single_threaded(per_file_single_threaded_p),
-      file(file_p), buffer_size(options.buffer_size_option.GetValue()) {
+      file(file_p), buffer_size(options.buffer_size_option.GetValue()),
+      bytes_per_thread(CSVIterator::BytesPerThread(options)) {
 	D_ASSERT(file_handle);
 }
 
@@ -95,6 +99,26 @@ idx_t CSVBufferManager::KnownBufferSize(const idx_t buffer_idx) const {
 
 idx_t CSVBufferManager::GetBufferSize() const {
 	return buffer_size;
+}
+
+idx_t CSVBufferManager::GetBufferAllocationSize() const {
+	// as CSVBuffer::AllocateBuffer allocates it
+	auto &buffer_manager = BufferManager::GetBufferManager(context);
+	return BufferManager::GetAllocSize(MaxValue<idx_t>(buffer_manager.GetBlockSize(), buffer_size) +
+	                                   Storage::DEFAULT_BLOCK_HEADER_SIZE);
+}
+
+idx_t CSVBufferManager::ReadAheadCharge() const {
+	return RetainedBufferLimit() * GetBufferAllocationSize();
+}
+
+idx_t CSVBufferManager::ScanWindowBuffers() const {
+	const idx_t threads = NumericCast<idx_t>(TaskScheduler::GetScheduler(context).NumberOfThreads());
+	// a part is no larger than a buffer
+	const idx_t part_size = MinValue<idx_t>(bytes_per_thread, buffer_size);
+	const idx_t buffers_for_threads = (threads * part_size + buffer_size - 1) / MaxValue<idx_t>(buffer_size, 1);
+	const idx_t buffers_in_bytes = SCAN_WINDOW_BYTES / GetBufferAllocationSize();
+	return MaxValue<idx_t>(MIN_SCAN_WINDOW_BUFFERS, MinValue<idx_t>(buffers_for_threads, buffers_in_bytes));
 }
 
 idx_t CSVBufferManager::BufferCount() const {

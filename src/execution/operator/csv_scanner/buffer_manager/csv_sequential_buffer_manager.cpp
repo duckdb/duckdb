@@ -84,12 +84,23 @@ void CSVSequentialBufferManager::SetReadListener(const weak_ptr<InputListener> &
 	lock_guard<mutex> parallel_lock(main_mutex);
 	read_listener = listener;
 	windowed_scan = true;
+	scan_window_buffers = ScanWindowBuffers();
 	first_scan_buffer = first_scan_buffer_p;
+	window_start = 0;
+	if (is_pipe) {
+		// cannot be read again: it keeps what it has read, as before
+		return;
+	}
+	// The buffers before the first part hold rows that were skipped. No part starts in them and no scan returns
+	// them, so they would be kept until the file is done. A later scan of the file finds them released and reads
+	// the file from its start, see GetBuffer
+	for (idx_t buffer_idx = 0; buffer_idx < first_scan_buffer && buffer_idx < cached_buffers.size(); buffer_idx++) {
+		cached_buffers[buffer_idx].reset();
+	}
 }
 
 idx_t CSVSequentialBufferManager::ScanWindowStart() {
-	// The buffers before the first part of the scan have no scan that returns them. They are kept until the file is
-	// done, and the window is not counted from them
+	// the buffers before the first part of the scan were released when the window was set up, but for a pipe
 	window_start = MaxValue(window_start, first_scan_buffer);
 	while (window_start < cached_buffers.size() && !cached_buffers[window_start]) {
 		window_start++;
@@ -103,7 +114,7 @@ bool CSVSequentialBufferManager::InScanWindow(const idx_t buffer_idx) {
 		// an empty cache is read from the start of the file by the scan that asks, see GetBuffer
 		return true;
 	}
-	return buffer_idx < ScanWindowStart() + SCAN_WINDOW_BUFFERS;
+	return buffer_idx < ScanWindowStart() + scan_window_buffers;
 }
 
 void CSVSequentialBufferManager::BuffersReleased() {
@@ -202,9 +213,9 @@ bool CSVSequentialBufferManager::ReadAhead(const idx_t pos, const idx_t scan_gen
 		// not read another one, which nothing has asked for
 		return true;
 	}
-	if (windowed_scan && pos > ScanWindowStart() + SCAN_WINDOW_BUFFERS) {
+	if (windowed_scan && pos > ScanWindowStart() + scan_window_buffers) {
 		// Behind the buffer the rows of the window end in. No part that is handed out waits for it, see
-		// InScanWindow: reading it would have the file keep more than RETAINED_BUFFER_LIMIT buffers
+		// InScanWindow: reading it would have the file keep more than RetainedBufferLimit buffers
 		return true;
 	}
 	ReadNextAndCacheIt(parallel_lock);
@@ -328,6 +339,7 @@ void CSVSequentialBufferManager::StartScan(bool per_file_single_threaded_p) {
 	read_listener.reset();
 	windowed_scan = false;
 	first_scan_buffer = 0;
+	window_start = 0;
 }
 
 bool CSVSequentialBufferManager::Done() const {

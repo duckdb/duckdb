@@ -6,6 +6,8 @@
 #include "duckdb/execution/operator/csv_scanner/string_value_scanner.hpp"
 #include "duckdb/function/scalar_function.hpp"
 #include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
+#include "duckdb/storage/buffer_manager.hpp"
+#include "duckdb/storage/storage_info.hpp"
 #include "test_helpers.hpp"
 
 #include <chrono>
@@ -29,8 +31,11 @@ constexpr idx_t ROW_SIZE = 17;
 //! close to 39 buffers per file
 constexpr int64_t ROWS = 600000;
 constexpr int64_t SECOND_FILE = 1000000000;
-//! The last row that starts in the second buffer of a file. It ends in the third
-constexpr int64_t LAST_ROW_OF_WINDOW = (2 * BUFFER_SIZE - 1) / ROW_SIZE;
+constexpr idx_t THREADS = 4;
+//! A part is a buffer with buffers of this size, so parts start in as many buffers as there are threads
+constexpr idx_t WINDOW_BUFFERS = THREADS;
+//! The last row that starts in the last buffer of the first window of a file. It ends in the buffer behind it
+constexpr int64_t LAST_ROW_OF_WINDOW = (WINDOW_BUFFERS * BUFFER_SIZE - 1) / ROW_SIZE;
 
 template <class CONDITION>
 bool WaitFor(CONDITION condition) {
@@ -196,11 +201,11 @@ TEST_CASE("A gzip CSV file keeps a bounded number of buffers while an early scan
 		    ScalarFunction("hold_scan", {LogicalType::BIGINT}, LogicalType::BIGINT, HoldScan));
 		con.context->RegisterFunction(hold_scan);
 
-		REQUIRE_NO_FAIL(con.Query("SET threads=4"));
+		REQUIRE_NO_FAIL(con.Query("SET threads=" + to_string(THREADS)));
 		// the input budget is an eighth of the memory limit: both files are admitted
 		REQUIRE_NO_FAIL(con.Query("SET async_threads=0"));
 		// Either file has 10 MB of CSV. Without a temporary directory nothing a file keeps can be written out, so
-		// the limit holds what is in memory: three buffers per file, and what the query needs next to them
+		// the limit holds what is in memory: five buffers per file, and what the query needs next to them
 		REQUIRE_NO_FAIL(con.Query("SET temp_directory=''"));
 		REQUIRE_NO_FAIL(con.Query("SET memory_limit='12MiB'"));
 		if (synchronous) {
@@ -217,7 +222,7 @@ TEST_CASE("A gzip CSV file keeps a bounded number of buffers while an early scan
 			held_scans.Reset(true);
 			RunningStatement running(con, *statement);
 			// The scan of the first part of either file is held at its first row. The other threads scan the parts
-			// that start in the second buffer, whose last row ends in the third
+			// that start in the three buffers behind it, the last of which ends in the fifth buffer
 			const bool window_scanned = WaitFor([&]() {
 				return held_scans.Held() == 2 && held_scans.LastRow(0) == LAST_ROW_OF_WINDOW &&
 				       held_scans.LastRow(1) == LAST_ROW_OF_WINDOW;
@@ -231,10 +236,11 @@ TEST_CASE("A gzip CSV file keeps a bounded number of buffers while an early scan
 			REQUIRE(held_scans.LastRow(1) == LAST_ROW_OF_WINDOW);
 			const auto retained = CSVReaderMemory(observer);
 			INFO("CSV reader memory " << retained);
-			REQUIRE(retained >= 2 * BUFFER_SIZE);
-			// Three buffers per file, and the buffer the first file was sniffed with, which the bind data keeps.
-			// The allocation of a buffer is a page larger than the buffer, which the eighth buffer leaves room for
-			REQUIRE(retained <= (2 * CSVBufferManager::RETAINED_BUFFER_LIMIT + 2) * BUFFER_SIZE);
+			// What the admissions of the two files charge: the buffers of the window and the one behind it, as they
+			// are allocated. Next to them, the bind data keeps the buffer the first file was sniffed with
+			const idx_t buffer_allocation =
+			    BufferManager::GetAllocSize(BUFFER_SIZE + Storage::DEFAULT_BLOCK_HEADER_SIZE);
+			REQUIRE(retained == (2 * (WINDOW_BUFFERS + 1) + 1) * buffer_allocation);
 
 			if (cancel) {
 				con.Interrupt();
@@ -257,6 +263,9 @@ TEST_CASE("A gzip CSV file keeps a bounded number of buffers while an early scan
 TEST_CASE("A sequential CSV file hands out parts within a window of the buffers it keeps", "[api][csv]") {
 	DuckDB db(nullptr);
 	Connection con(db);
+	Connection observer(db);
+	// a part is a buffer with buffers of this size: parts start in two buffers
+	REQUIRE_NO_FAIL(con.Query("SET threads=2"));
 	auto path = TestCreatePath("scan_window.csv.gz");
 	REQUIRE_NO_FAIL(con.Query("COPY (SELECT range AS i, repeat('x', 100) AS s FROM range(60000)) TO '" + path +
 	                          "' (COMPRESSION gzip)"));
@@ -266,7 +275,7 @@ TEST_CASE("A sequential CSV file hands out parts within a window of the buffers 
 		// 6 MB of CSV in buffers of 512 KB
 		options.buffer_size_option = 512 * 1024;
 		auto buffer_manager = CSVBufferManager::Open(*con.context, options, OpenFileInfo(path));
-		const auto buffer_size = buffer_manager->GetBufferSize();
+		const auto buffer_allocation = buffer_manager->GetBufferAllocationSize();
 		idx_t actual_size;
 		bool is_last;
 
@@ -278,8 +287,11 @@ TEST_CASE("A sequential CSV file hands out parts within a window of the buffers 
 		buffer_manager->StartScan(false);
 		auto generation = buffer_manager->ScanGeneration();
 		auto input_state = make_shared_ptr<MultiFileInputState>(nullptr, 0);
-		const idx_t retained_limit = CSVBufferManager::RETAINED_BUFFER_LIMIT;
-		const auto charge = retained_limit * buffer_size;
+		REQUIRE(buffer_manager->ScanWindowBuffers() == 2);
+		const idx_t retained_limit = buffer_manager->RetainedBufferLimit();
+		// what the scan of the file reports with its pending input
+		const auto charge = buffer_manager->ReadAheadCharge();
+		REQUIRE(charge == retained_limit * buffer_allocation);
 		auto permit = input_state->TryAdmit(charge);
 		REQUIRE(permit);
 		buffer_manager->SetReadListener(input_state);
@@ -298,7 +310,9 @@ TEST_CASE("A sequential CSV file hands out parts within a window of the buffers 
 		REQUIRE(buffer_manager->ReadAhead(3, generation));
 		REQUIRE_FALSE(buffer_manager->TryGetBufferInfo(3, actual_size, is_last));
 		REQUIRE(RetainedBuffers(*buffer_manager, 12) == retained_limit);
-		REQUIRE(RetainedBuffers(*buffer_manager, 12) * buffer_size <= input_state->AdmittedBytes());
+		// the admission covers what the buffers take in memory
+		REQUIRE(CSVReaderMemory(observer) == retained_limit * buffer_allocation);
+		REQUIRE(CSVReaderMemory(observer) == input_state->AdmittedBytes());
 
 		// The parts of the second buffer are done. It is kept: the last row of the first buffer ends in it, and
 		// the scan of that row is the one that is held. The window does not move
@@ -333,29 +347,35 @@ TEST_CASE("A sequential CSV file hands out parts within a window of the buffers 
 		REQUIRE(RetainedBuffers(*buffer_manager, 12) == retained_limit);
 
 		// A usage of this scan that outlives it returns nothing of the next scan, and its listener is not told
-		auto stale_usage = make_shared_ptr<CSVBufferUsage>(*buffer_manager, 2);
+		auto stale_usage = make_shared_ptr<CSVBufferUsage>(*buffer_manager, 3);
 		buffer_manager->StartScan(false);
 		generation = buffer_manager->ScanGeneration();
 		auto listener = make_shared_ptr<CountingListener>();
-		// the first part of this scan starts in the fourth buffer, as behind rows that are skipped
+		// The first part of this scan starts in the fourth buffer, as behind rows that are skipped. No scan returns
+		// the buffers before it: they are released when the window is set up
+		REQUIRE(buffer_manager->TryGetBufferInfo(2, actual_size, is_last));
 		buffer_manager->SetReadListener(listener, 3);
+		REQUIRE_FALSE(buffer_manager->TryGetBufferInfo(2, actual_size, is_last));
 		stale_usage.reset();
 		REQUIRE(listener->released == 0);
-		REQUIRE(buffer_manager->TryGetBufferInfo(2, actual_size, is_last));
-		// the buffers before it are not what the window is counted from
+		REQUIRE(buffer_manager->TryGetBufferInfo(3, actual_size, is_last));
+		// the window is counted from the fourth buffer
 		REQUIRE(buffer_manager->InScanWindow(4));
 		REQUIRE_FALSE(buffer_manager->InScanWindow(5));
 		REQUIRE(buffer_manager->ReadAhead(5, generation));
 		REQUIRE(buffer_manager->TryGetBufferInfo(5, actual_size, is_last));
 		REQUIRE(buffer_manager->ReadAhead(6, generation));
 		REQUIRE_FALSE(buffer_manager->TryGetBufferInfo(6, actual_size, is_last));
-		// and the first buffer of the scan is returned without them
+		REQUIRE(RetainedBuffers(*buffer_manager, 12) == retained_limit);
+		REQUIRE(CSVReaderMemory(observer) == retained_limit * buffer_allocation);
+		// and moves on when the parts of that buffer are done
 		{ CSVBufferUsage usage(*buffer_manager, 3); }
 		REQUIRE(listener->released == 1);
 		REQUIRE_FALSE(buffer_manager->TryGetBufferInfo(3, actual_size, is_last));
 		REQUIRE(buffer_manager->InScanWindow(5));
 		REQUIRE(buffer_manager->ReadAhead(6, generation));
 		REQUIRE(buffer_manager->TryGetBufferInfo(6, actual_size, is_last));
+		REQUIRE(RetainedBuffers(*buffer_manager, 12) == retained_limit);
 	}
 	con.Rollback();
 }
