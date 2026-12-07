@@ -1,0 +1,104 @@
+# name: test/optimizer/joins/composite_equality_blocks.test
+# description: Independent equality cycles outside composite join blocks
+# group: [joins]
+
+statement ok
+SET explain_output='optimized_only';
+
+statement ok
+CREATE TABLE axes AS
+SELECT (i%4)::INTEGER x, ((i//4)%4)::INTEGER y, ((i//16)%4)::INTEGER z,
+       ((i//64)%2)::INTEGER u, ((i//128)%2)::INTEGER w, i v
+FROM range(256) t(i);
+
+statement ok
+CREATE TABLE tuple_keys AS SELECT (i%2)::INTEGER u, (i//2)::INTEGER w FROM range(4) t(i);
+
+statement ok
+ANALYZE;
+
+# The scalar cycle shares only relation a with the composite pair.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT a.v FROM axes a JOIN axes b ON a.x=b.x
+JOIN axes c ON b.y=c.y AND c.z=a.z
+JOIN tuple_keys d ON a.u=d.u AND a.w=d.w;
+----
+logical_opt	<REGEX>:(?s).*"Estimated Cardinality":\s*"262144"\s*}\s*}\s*\]\s*$
+
+query I
+SELECT count(*) FROM axes a JOIN axes b ON a.x=b.x
+JOIN axes c ON b.y=c.y AND c.z=a.z
+JOIN tuple_keys d ON a.u=d.u AND a.w=d.w;
+----
+262144
+
+# Visiting the composite pair first and repeating an equality preserves the factors.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT a.v FROM tuple_keys d JOIN axes a ON d.u=a.u AND d.w=a.w
+JOIN axes c ON c.z=a.z JOIN axes b ON b.y=c.y AND b.x=a.x AND a.x=b.x;
+----
+logical_opt	<REGEX>:(?s).*"Estimated Cardinality":\s*"262144"\s*}\s*}\s*\]\s*$
+
+# A cycle within one coordinate does not add another equality factor.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT a.v FROM axes a JOIN axes b ON a.x=b.x
+JOIN axes c ON b.x=c.x AND c.x=a.x
+JOIN tuple_keys d ON a.u=d.u AND a.w=d.w;
+----
+logical_opt	<REGEX>:(?s).*"Estimated Cardinality":\s*"1048576"\s*}\s*}\s*\]\s*$
+
+query I
+SELECT count(*) FROM axes a JOIN axes b ON a.x=b.x
+JOIN axes c ON b.x=c.x AND c.x=a.x
+JOIN tuple_keys d ON a.u=d.u AND a.w=d.w;
+----
+1048576
+
+# A larger tuple domain makes the composite pair precede the scalar cycle.
+statement ok
+CREATE TABLE wide_axes AS
+SELECT (i%4)::INTEGER x, ((i//4)%4)::INTEGER y, ((i//16)%4)::INTEGER z,
+       (i%8)::INTEGER u, ((i//8)%4)::INTEGER w, i v
+FROM range(256) t(i);
+
+statement ok
+CREATE TABLE wide_keys AS SELECT (i%8)::INTEGER u, (i//8)::INTEGER w FROM range(32) t(i);
+
+statement ok
+ANALYZE;
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT a.v FROM wide_axes a JOIN wide_axes b ON a.x=b.x
+JOIN wide_axes c ON b.y=c.y AND c.z=a.z
+JOIN wide_keys d ON a.u=d.u AND a.w=d.w;
+----
+logical_opt	<REGEX>:(?s).*"Estimated Cardinality":\s*"262144"\s*}\s*}\s*\]\s*$
+
+query I
+SELECT count(*) FROM wide_axes a JOIN wide_axes b ON a.x=b.x
+JOIN wide_axes c ON b.y=c.y AND c.z=a.z
+JOIN wide_keys d ON a.u=d.u AND a.w=d.w;
+----
+262144
+
+# Unsupported residuals retain their existing estimate and execution owner.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT a.v FROM axes a JOIN axes b ON a.x=b.x
+JOIN axes c ON b.y=c.y AND c.z=a.z
+JOIN tuple_keys d ON a.u=d.u AND a.w=d.w
+WHERE a.x=b.y OR a.y=c.z;
+----
+logical_opt	<REGEX>:(?s).*"Estimated Cardinality":\s*"209715"\s*}\s*}\s*\]\s*$
+
+query I
+SELECT count(*) FROM axes a JOIN axes b ON a.x=b.x
+JOIN axes c ON b.y=c.y AND c.z=a.z
+JOIN tuple_keys d ON a.u=d.u AND a.w=d.w
+WHERE a.x=b.y OR a.y=c.z;
+----
+114688
