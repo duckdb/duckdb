@@ -1,3 +1,7 @@
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
 import unittest
 
 from ruamel.yaml import YAML
@@ -66,6 +70,202 @@ class TestFormatYaml(unittest.TestCase):
             with self.subTest(source=source):
                 with self.assertRaises(YAMLError):
                     format_yaml(source)
+
+
+class TestFormatApiDescriptions(unittest.TestCase):
+    def format_spec(self, source):
+        formatted = format_yaml(source, api_spec=True)
+        self.assertEqual(format_yaml(formatted, api_spec=True), formatted)
+        return YAML(typ='safe').load(formatted)
+
+    def test_paragraphs_and_field_scope(self):
+        source = '''functions:
+  example:
+    description: |
+      First line
+      continues here.
+
+      Second paragraph
+      continues here.
+    return_description: |
+      The resulting
+      value.
+    example: |
+      Keep these
+      lines separate.
+'''
+        result = self.format_spec(source)['functions']['example']
+        self.assertEqual(result['description'], 'First line continues here.\n\nSecond paragraph continues here.\n')
+        self.assertEqual(result['return_description'], 'The resulting value.\n')
+        self.assertEqual(result['example'], 'Keep these\nlines separate.\n')
+        self.assertEqual(YAML(typ='safe').load(format_yaml(source)), YAML(typ='safe').load(source))
+
+    def test_scalar_comments_and_trailing_newlines(self):
+        for style, trailing in (('|', '\n'), ('|-', ''), ('|+', '\n\n\n')):
+            with self.subTest(style=style):
+                source = f'description: {style} # API docs\n  First line\n  continues here.\n\n\n'
+                formatted = format_yaml(source, api_spec=True)
+                self.assertIn('# API docs', formatted)
+                self.assertEqual(format_yaml(formatted, api_spec=True), formatted)
+                self.assertEqual(
+                    YAML(typ='safe').load(formatted)['description'], 'First line continues here.' + trailing
+                )
+
+    def test_explicit_markdown_line_break(self):
+        source = 'description: |\n  First line  \n  Second line.\n'
+        self.assertEqual(self.format_spec(source)['description'], 'First line\\\nSecond line.\n')
+
+    def test_wrapping_accounts_for_yaml_indentation(self):
+        source = 'functions:\n  example:\n    description: |\n      ' + 'Words in a long paragraph. ' * 20 + '\n'
+        formatted = format_yaml(source, api_spec=True)
+        self.assertEqual(format_yaml(formatted, api_spec=True), formatted)
+        self.assertTrue(all(len(line) <= 120 for line in formatted.splitlines()))
+        original = YAML(typ='safe').load(source)['functions']['example']['description']
+        result = YAML(typ='safe').load(formatted)['functions']['example']['description']
+        self.assertEqual(result.split(), original.split())
+
+    def test_fenced_code_is_preserved(self):
+        code = 'int32_t value = 42;  \n\nif (value) {\n    use(value);\n}\n'
+        code += '// ' + 'long code line ' * 15 + '\n'
+        source = 'description: |\n  Example:\n\n  ```c\n' + ''.join('  ' + line for line in code.splitlines(True))
+        source += '  ```\n'
+        self.assertEqual(self.format_spec(source)['description'], 'Example:\n\n```c\n' + code + '```\n')
+
+    def test_api_references_are_not_escaped(self):
+        source = '''description: |
+  Required for every index in `[0,
+  `[[partition_column_count]]`)` before returning.
+
+  See [[other_function]] and `[[another_function]]`.
+'''
+        result = self.format_spec(source)['description']
+        self.assertEqual(
+            result,
+            'Required for every index in `[0, `[[partition_column_count]]`)` before returning.\n\n'
+            'See [[other_function]] and `[[another_function]]`.\n',
+        )
+
+    def test_api_references_in_fenced_code(self):
+        for fence in ('```', '~~~', '````'):
+            for prefix in ('', '- '):
+                with self.subTest(fence=fence, prefix=prefix):
+                    indent = ' ' * len(prefix)
+                    code = r'\[\[foo\]\] and [[foo]]' + '\n'
+                    description = prefix + 'See [[foo]].\n\n'
+                    description += indent + fence + 'text\n' + indent + code + indent + fence + '\n'
+                    source = 'description: |\n' + ''.join('  ' + line for line in description.splitlines(True))
+                    result = self.format_spec(source)['description']
+                    self.assertIn('See [[foo]].', result)
+                    self.assertIn(indent + code, result)
+
+    def test_prose_between_lists(self):
+        source = '''description: |
+  - A memory path attaches
+    an in-memory database.
+  - A file path attaches
+    that file.
+
+  The following naming rules apply
+  to both kinds of database:
+
+  - An empty name uses
+    the default name.
+  - Otherwise use
+    the supplied name.
+
+  These options apply
+  to every attachment.
+'''
+        expected = '''- A memory path attaches an in-memory database.
+- A file path attaches that file.
+
+The following naming rules apply to both kinds of database:
+
+- An empty name uses the default name.
+- Otherwise use the supplied name.
+
+These options apply to every attachment.
+'''
+        self.assertEqual(self.format_spec(source)['description'], expected)
+
+    def test_formulas(self):
+        source = '''description: |
+  The sequence is start, start+increment,
+  start+2*increment, ... over count elements.
+
+  Bit N of word W is
+  row W*64+N.
+
+  Reconstruct the integer as (-1)**out_is_negative *
+  unsigned_big_endian(out_data[0..out_length]).
+'''
+        expected = r'''The sequence is start, start+increment, start+2\*increment, ... over count elements.
+
+Bit N of word W is row W\*64+N.
+
+Reconstruct the integer as (-1)\*\*out_is_negative * unsigned_big_endian(out_data[0..out_length]).
+'''
+        self.assertEqual(self.format_spec(source)['description'], expected)
+
+    def test_lists_and_inline_code(self):
+        source = '''description: |
+  Steps:
+
+  1. First step
+     continues here.
+  2. Second step uses `a + b`
+     and `[[vector_get_size]]`.
+
+  - First item
+    continues here.
+    - Nested item
+      continues here.
+  - Second item.
+'''
+        expected = '''Steps:
+
+1. First step continues here.
+2. Second step uses `a + b` and `[[vector_get_size]]`.
+
+- First item continues here.
+  - Nested item continues here.
+- Second item.
+'''
+        self.assertEqual(self.format_spec(source)['description'], expected)
+
+
+class TestApiFormatScope(unittest.TestCase):
+    def test_only_v2_specs_are_formatted(self):
+        script = Path(__file__).with_name('format.py').resolve()
+        source = 'description: |\n    First line\n    continues here.\n'
+        for arguments in (('--all',), ('--files-from', '-'), ('--all', '--directories', 'api_spec')):
+            with self.subTest(arguments=arguments), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                for name in ('src', 'benchmark', 'test', 'tools', 'examples', 'extension', 'scripts'):
+                    (root / name).mkdir()
+                (root / 'CMakeLists.txt').write_text('# Formatter fixture\n', encoding='utf8')
+                paths = [root / 'api_spec' / version / 'example.yaml' for version in ('v1', 'v2')]
+                for path in paths:
+                    path.parent.mkdir(parents=True)
+                    path.write_text(source, encoding='utf8')
+                result = subprocess.run(
+                    [
+                        sys.executable,
+                        str(script),
+                        '--workdir',
+                        directory,
+                        '--fix',
+                        '--noconfirm',
+                        '--skip-typos',
+                        *arguments,
+                    ],
+                    input=''.join(str(path.relative_to(root)) + '\n' for path in paths),
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(paths[0].read_text(encoding='utf8'), source)
+                self.assertEqual(paths[1].read_text(encoding='utf8'), 'description: |\n  First line continues here.\n')
 
 
 if __name__ == '__main__':
