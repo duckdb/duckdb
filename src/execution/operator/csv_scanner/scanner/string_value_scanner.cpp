@@ -45,7 +45,7 @@ StringValueResult::StringValueResult(CSVStates &states, CSVStateMachine &state_m
     : ScannerResult(states, state_machine, result_size_p),
       number_of_columns(NumericCast<uint32_t>(state_machine.dialect_options.num_cols)),
       null_padding(state_machine.options.null_padding), ignore_errors(state_machine.options.ignore_errors.GetValue()),
-      tolerate_extra_columns(state_machine.options.ignore_extra_columns.GetValue()),
+      tolerate_extra_columns(state_machine.options.IgnoreExtraColumns()),
       allow_unescaped_quotes(state_machine.state_machine_options.allow_unescaped_quotes.GetValue()),
       allow_unterminated_quotes(state_machine.state_machine_options.UnterminatedAsValue()),
       line_record_rows(state_machine.state_machine_options.LineRecords()),

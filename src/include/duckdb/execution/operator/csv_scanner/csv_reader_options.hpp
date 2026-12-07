@@ -124,15 +124,28 @@ struct CSVReaderOptions {
 	string decimal_separator = ".";
 	//! Whether  to pad rows that do not have enough columns with NULL values
 	bool null_padding = false;
+	//! Whether the user set null_padding, so column_count_mismatch can reject a contradiction
+	bool null_padding_set_by_user = false;
 	//! If we should attempt to run parallel scanning over one file
 	bool parallel = true;
 
 	//! By default, our encoding is always UTF-8
 	string encoding = "utf-8";
-	//! Fields beyond the last column are ignored rather than an error
-	CSVOption<bool> ignore_extra_columns = false;
+	//! What a row whose field count differs from the column count means
+	CSVOption<CSVColumnCountMismatch> column_count_mismatch = CSVColumnCountMismatch::THROW;
 	//! User defined parameters
 	identifier_tree_t<string> user_defined_parameters;
+
+	//! Whether fields beyond the last column are ignored rather than an error
+	bool IgnoreExtraColumns() const {
+		const auto mismatch = column_count_mismatch.GetValue();
+		return mismatch == CSVColumnCountMismatch::TRUNCATE || mismatch == CSVColumnCountMismatch::PAD_AND_TRUNCATE;
+	}
+	//! Whether the column count rule pads missing fields with NULL
+	bool PadsMissingColumns() const {
+		const auto mismatch = column_count_mismatch.GetValue();
+		return mismatch == CSVColumnCountMismatch::PAD || mismatch == CSVColumnCountMismatch::PAD_AND_TRUNCATE;
+	}
 
 	//! Returns a list of user-defined parameters in string format
 	string GetUserDefinedParameters() const;

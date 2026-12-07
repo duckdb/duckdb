@@ -15,9 +15,8 @@ FROM read_csv('{DATA_DIR}/csv/repromarket.csv',
    delim=':',
    header=false,
    skip=0,
-   null_padding=true,
    ignore_errors=true,
-   escape_mode='anywhere', new_line=['\n', '\r', '\r\n'], ignore_extra_columns=true, allow_unescaped_quotes=true, unterminated_quote='value'
+   escape_mode='anywhere', new_line=['\n', '\r', '\r\n'], column_count_mismatch='pad_and_truncate', unescaped_quote='ignore', unterminated_quote='value'
 );
 ----
 nemanja.krpovic@gmail.com	krlleta

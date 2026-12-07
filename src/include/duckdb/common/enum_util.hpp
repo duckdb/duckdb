@@ -120,6 +120,8 @@ enum class BufferedIndexReplay : uint8_t;
 
 enum class CAPIResultSetType : uint8_t;
 
+enum class CSVColumnCountMismatch : uint8_t;
+
 enum class CSVEmbeddedQuotes : uint8_t;
 
 enum class CSVEscapeMode : uint8_t;
@@ -876,6 +878,9 @@ const char* EnumUtil::ToChars<BufferedIndexReplay>(BufferedIndexReplay value);
 
 template<>
 const char* EnumUtil::ToChars<CAPIResultSetType>(CAPIResultSetType value);
+
+template<>
+const char* EnumUtil::ToChars<CSVColumnCountMismatch>(CSVColumnCountMismatch value);
 
 template<>
 const char* EnumUtil::ToChars<CSVEmbeddedQuotes>(CSVEmbeddedQuotes value);
@@ -1945,6 +1950,9 @@ BufferedIndexReplay EnumUtil::FromString<BufferedIndexReplay>(const char *value)
 
 template<>
 CAPIResultSetType EnumUtil::FromString<CAPIResultSetType>(const char *value);
+
+template<>
+CSVColumnCountMismatch EnumUtil::FromString<CSVColumnCountMismatch>(const char *value);
 
 template<>
 CSVEmbeddedQuotes EnumUtil::FromString<CSVEmbeddedQuotes>(const char *value);

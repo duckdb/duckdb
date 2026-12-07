@@ -297,6 +297,7 @@ void CSVReaderOptions::SetReadOption(Context &context, const Identifier &loption
 		}
 	} else if (loption == "null_padding") {
 		null_padding = ParseBoolean(context, value, loption);
+		null_padding_set_by_user = true;
 	} else if (loption == "parallel") {
 		parallel = ParseBoolean(context, value, loption);
 	} else if (loption == "allow_quoted_nulls") {
@@ -387,10 +388,28 @@ void CSVReaderOptions::SetReadOption(Context &context, const Identifier &loption
 		} else {
 			throw BinderException("UNTERMINATED_QUOTE must be error, value or null_at_line_end");
 		}
-	} else if (loption == "ignore_extra_columns") {
-		ignore_extra_columns.Set(ParseBoolean(context, value, loption));
-	} else if (loption == "allow_unescaped_quotes") {
-		dialect_options.state_machine_options.allow_unescaped_quotes.Set(ParseBoolean(context, value, loption));
+	} else if (loption == "column_count_mismatch") {
+		const auto mode = StringUtil::Lower(ParseString(value, loption));
+		if (mode == "error") {
+			column_count_mismatch.Set(CSVColumnCountMismatch::THROW);
+		} else if (mode == "pad") {
+			column_count_mismatch.Set(CSVColumnCountMismatch::PAD);
+		} else if (mode == "truncate") {
+			column_count_mismatch.Set(CSVColumnCountMismatch::TRUNCATE);
+		} else if (mode == "pad_and_truncate") {
+			column_count_mismatch.Set(CSVColumnCountMismatch::PAD_AND_TRUNCATE);
+		} else {
+			throw BinderException("COLUMN_COUNT_MISMATCH must be error, pad, truncate or pad_and_truncate");
+		}
+	} else if (loption == "unescaped_quote") {
+		const auto mode = StringUtil::Lower(ParseString(value, loption));
+		if (mode == "error") {
+			dialect_options.state_machine_options.allow_unescaped_quotes.Set(false);
+		} else if (mode == "ignore") {
+			dialect_options.state_machine_options.allow_unescaped_quotes.Set(true);
+		} else {
+			throw BinderException("UNESCAPED_QUOTE must be error or ignore");
+		}
 	} else if (loption == "thousands") {
 		if (!value.IsNull()) {
 			auto thousands_separator_string = ParseString(value, loption);
@@ -561,6 +580,19 @@ static string UnterminatedQuoteValue(CSVUnterminatedQuote mode) {
 	}
 }
 
+static string ColumnCountMismatchValue(CSVColumnCountMismatch mode) {
+	switch (mode) {
+	case CSVColumnCountMismatch::PAD:
+		return "pad";
+	case CSVColumnCountMismatch::TRUNCATE:
+		return "truncate";
+	case CSVColumnCountMismatch::PAD_AND_TRUNCATE:
+		return "pad_and_truncate";
+	default:
+		return "error";
+	}
+}
+
 static string NewLineTerminatorsValue(idx_t terminators) {
 	vector<string> breaks;
 	if (terminators & 1) {
@@ -627,10 +659,11 @@ string CSVReaderOptions::ToString(const String &current_file_path) const {
 		error += "new_line = " + NewLineTerminatorsValue(sm_options.new_line_terminators.GetValue()) + "\n  ";
 	}
 	if (sm_options.allow_unescaped_quotes.IsSetByUser()) {
-		error += "allow_unescaped_quotes = " + sm_options.allow_unescaped_quotes.FormatValue() + "\n  ";
+		error +=
+		    "unescaped_quote = '" + string(sm_options.allow_unescaped_quotes.GetValue() ? "ignore" : "error") + "'\n  ";
 	}
-	if (ignore_extra_columns.IsSetByUser()) {
-		error += "ignore_extra_columns = " + ignore_extra_columns.FormatValue() + "\n  ";
+	if (column_count_mismatch.IsSetByUser()) {
+		error += "column_count_mismatch = '" + ColumnCountMismatchValue(column_count_mismatch.GetValue()) + "'\n  ";
 	}
 	// all_varchar
 	error += "all_varchar = " + std::to_string(all_varchar) + "\n";
@@ -712,6 +745,15 @@ void CSVReaderOptions::Verify(MultiFileOptions &file_options) {
 		    (quote == '\0' || quote == escape)) {
 			throw BinderException("EMBEDDED_QUOTES requires a QUOTE character other than the ESCAPE character");
 		}
+	}
+	// null_padding spells the padding half of column_count_mismatch, the two must agree
+	if (column_count_mismatch.IsSetByUser()) {
+		if (null_padding_set_by_user && null_padding != PadsMissingColumns()) {
+			throw BinderException("NULL_PADDING = %s contradicts COLUMN_COUNT_MISMATCH '%s'",
+			                      null_padding ? "true" : "false",
+			                      ColumnCountMismatchValue(column_count_mismatch.GetValue()));
+		}
+		null_padding = PadsMissingColumns();
 	}
 	// Validate CSV Buffer and max_line_size do not conflict.
 	if (buffer_size_option.IsSetByUser() && maximum_line_size.IsSetByUser()) {

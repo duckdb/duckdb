@@ -223,8 +223,8 @@ static void CSVListCopyOptions(ClientContext &context, CopyOptionsInput &input) 
 	copy_options["escape_mode"] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::READ_ONLY);
 	copy_options["embedded_quotes"] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::READ_ONLY);
 	copy_options["unterminated_quote"] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::READ_ONLY);
-	copy_options["ignore_extra_columns"] = CopyOption(LogicalType::BOOLEAN, CopyOptionMode::READ_ONLY);
-	copy_options["allow_unescaped_quotes"] = CopyOption(LogicalType::BOOLEAN, CopyOptionMode::READ_ONLY);
+	copy_options["column_count_mismatch"] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::READ_ONLY);
+	copy_options["unescaped_quote"] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::READ_ONLY);
 }
 
 //===--------------------------------------------------------------------===//

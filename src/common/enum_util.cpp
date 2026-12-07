@@ -1120,6 +1120,26 @@ CAPIResultSetType EnumUtil::FromString<CAPIResultSetType>(const char *value) {
 	return static_cast<CAPIResultSetType>(StringUtil::StringToEnum(GetCAPIResultSetTypeValues(), 4, "CAPIResultSetType", value));
 }
 
+const StringUtil::EnumStringLiteral *GetCSVColumnCountMismatchValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(CSVColumnCountMismatch::THROW), "THROW" },
+		{ static_cast<uint32_t>(CSVColumnCountMismatch::PAD), "PAD" },
+		{ static_cast<uint32_t>(CSVColumnCountMismatch::TRUNCATE), "TRUNCATE" },
+		{ static_cast<uint32_t>(CSVColumnCountMismatch::PAD_AND_TRUNCATE), "PAD_AND_TRUNCATE" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<CSVColumnCountMismatch>(CSVColumnCountMismatch value) {
+	return StringUtil::EnumToString(GetCSVColumnCountMismatchValues(), 4, "CSVColumnCountMismatch", static_cast<uint32_t>(value));
+}
+
+template<>
+CSVColumnCountMismatch EnumUtil::FromString<CSVColumnCountMismatch>(const char *value) {
+	return static_cast<CSVColumnCountMismatch>(StringUtil::StringToEnum(GetCSVColumnCountMismatchValues(), 4, "CSVColumnCountMismatch", value));
+}
+
 const StringUtil::EnumStringLiteral *GetCSVEmbeddedQuotesValues() {
 	static constexpr StringUtil::EnumStringLiteral values[] {
 		{ static_cast<uint32_t>(CSVEmbeddedQuotes::NONE), "NONE" },

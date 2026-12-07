@@ -1310,10 +1310,10 @@
       {
         "id": 151,
         "version": "v2.1.0",
-        "name": "ignore_extra_columns",
-        "property": "options.ignore_extra_columns",
-        "type": "CSVOption<bool>",
-        "default": "CSVOption<bool>(false)"
+        "name": "column_count_mismatch",
+        "property": "options.column_count_mismatch",
+        "type": "CSVOption<CSVColumnCountMismatch>",
+        "default": "CSVOption<CSVColumnCountMismatch>(CSVColumnCountMismatch::THROW)"
       },
       {
         "id": 152,

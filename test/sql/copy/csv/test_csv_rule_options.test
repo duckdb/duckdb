@@ -77,7 +77,7 @@ endloop
 
 # escape_mode anywhere lets the escape work outside quoted values, escaping any character after it
 query TTT
-SELECT a, replace(b, chr(10), '<nl>'), c FROM read_csv('{TEST_DIR}/rule_escape.csv', columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='\', header=false, auto_detect=false, null_padding=true, escape_mode='anywhere', new_line=['\n', '\r', '\r\n'], ignore_extra_columns=true, allow_unescaped_quotes=true, unterminated_quote='value', parallel=false) ORDER BY a;
+SELECT a, replace(b, chr(10), '<nl>'), c FROM read_csv('{TEST_DIR}/rule_escape.csv', columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='\', header=false, auto_detect=false, escape_mode='anywhere', new_line=['\n', '\r', '\r\n'], column_count_mismatch='pad_and_truncate', unescaped_quote='ignore', unterminated_quote='value', parallel=false) ORDER BY a;
 ----
 1	a,7	NULL
 2	ax	8
@@ -85,7 +85,7 @@ SELECT a, replace(b, chr(10), '<nl>'), c FROM read_csv('{TEST_DIR}/rule_escape.c
 
 # escape_mode quotes_only keeps the delimiter and line break active, as the escape only escapes specials
 query TTT
-SELECT * FROM read_csv('{TEST_DIR}/rule_escape.csv', columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='\', header=false, auto_detect=false, null_padding=true, new_line=['\n', '\r', '\r\n'], ignore_extra_columns=true, allow_unescaped_quotes=true, unterminated_quote='value', escape_mode='quotes_only') ORDER BY a;
+SELECT * FROM read_csv('{TEST_DIR}/rule_escape.csv', columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='\', header=false, auto_detect=false, new_line=['\n', '\r', '\r\n'], column_count_mismatch='pad_and_truncate', unescaped_quote='ignore', unterminated_quote='value', escape_mode='quotes_only') ORDER BY a;
 ----
 1	a	7
 2	ax	8
@@ -93,7 +93,7 @@ SELECT * FROM read_csv('{TEST_DIR}/rule_escape.csv', columns={'a': 'VARCHAR', 'b
 
 # escape_mode quoted reads the escape as data outside quotes, the default
 query TTT
-SELECT * FROM read_csv('{TEST_DIR}/rule_escape.csv', columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='\', header=false, auto_detect=false, null_padding=true, new_line=['\n', '\r', '\r\n'], ignore_extra_columns=true, allow_unescaped_quotes=true, unterminated_quote='value', escape_mode='quoted') ORDER BY a;
+SELECT * FROM read_csv('{TEST_DIR}/rule_escape.csv', columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='\', header=false, auto_detect=false, new_line=['\n', '\r', '\r\n'], column_count_mismatch='pad_and_truncate', unescaped_quote='ignore', unterminated_quote='value', escape_mode='quoted') ORDER BY a;
 ----
 1	a\	7
 2	a\x	8
@@ -114,7 +114,7 @@ statement ok
 COPY (SELECT * FROM (VALUES ('1,"x'), ('y",2'), ('3,ok,4')) t(line)) TO '{TEST_DIR}/rule_lines.csv' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
 
 query TTT
-SELECT * FROM read_csv('{TEST_DIR}/rule_lines.csv', columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='\', header=false, auto_detect=false, null_padding=true, escape_mode='anywhere', new_line=['\n', '\r', '\r\n'], ignore_extra_columns=true, allow_unescaped_quotes=true, unterminated_quote='null_at_line_end') ORDER BY a;
+SELECT * FROM read_csv('{TEST_DIR}/rule_lines.csv', columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='\', header=false, auto_detect=false, escape_mode='anywhere', new_line=['\n', '\r', '\r\n'], column_count_mismatch='pad_and_truncate', unescaped_quote='ignore', unterminated_quote='null_at_line_end') ORDER BY a;
 ----
 1	NULL	NULL
 3	ok	4
@@ -199,7 +199,7 @@ SELECT a, b FROM read_csv('{TEST_DIR}/rule_doubled_lone.csv', columns={'a': 'INT
 2	c
 
 query TT
-SELECT a, b FROM read_csv('{TEST_DIR}/rule_doubled.csv', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, delim=',', quote='"', escape='\', header=false, auto_detect=false, escape_mode='anywhere', new_line=['\n', '\r', '\r\n'], ignore_extra_columns=true, allow_unescaped_quotes=true, unterminated_quote='value', embedded_quotes='doubled') ORDER BY a;
+SELECT a, b FROM read_csv('{TEST_DIR}/rule_doubled.csv', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, delim=',', quote='"', escape='\', header=false, auto_detect=false, escape_mode='anywhere', new_line=['\n', '\r', '\r\n'], column_count_mismatch='truncate', unescaped_quote='ignore', unterminated_quote='value', embedded_quotes='doubled') ORDER BY a;
 ----
 1	a"b
 2	p"q
@@ -255,7 +255,7 @@ statement ok
 COPY (SELECT '1,a"b"c,2' AS line) TO '{TEST_DIR}/rule_embedded.csv' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
 
 query TTT
-SELECT * FROM read_csv('{TEST_DIR}/rule_embedded.csv', columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='\', header=false, auto_detect=false, escape_mode='anywhere', new_line=['\n', '\r', '\r\n'], ignore_extra_columns=true, allow_unescaped_quotes=true, unterminated_quote='value', embedded_quotes='doubled_toggle');
+SELECT * FROM read_csv('{TEST_DIR}/rule_embedded.csv', columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='\', header=false, auto_detect=false, escape_mode='anywhere', new_line=['\n', '\r', '\r\n'], column_count_mismatch='truncate', unescaped_quote='ignore', unterminated_quote='value', embedded_quotes='doubled_toggle');
 ----
 1	a"b"c	2
 
@@ -412,12 +412,12 @@ SELECT * FROM read_csv('{TEST_DIR}/rule_mixed.csv', new_line=[]);
 ----
 NEW_LINE requires at least one line break in its list
 
-# ignore_extra_columns reads fields beyond the last column as ignored
+# column_count_mismatch truncate reads fields beyond the last column as ignored
 statement ok
 COPY (SELECT '1,x,extra' AS line) TO '{TEST_DIR}/rule_extra.csv' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
 
 query IT
-SELECT * FROM read_csv('{TEST_DIR}/rule_extra.csv', columns={'a': 'INTEGER', 'b': 'VARCHAR'}, delim=',', header=false, auto_detect=false, ignore_extra_columns=true);
+SELECT * FROM read_csv('{TEST_DIR}/rule_extra.csv', columns={'a': 'INTEGER', 'b': 'VARCHAR'}, delim=',', header=false, auto_detect=false, column_count_mismatch='truncate');
 ----
 1	x
 
@@ -427,16 +427,62 @@ SELECT * FROM read_csv('{TEST_DIR}/rule_extra.csv', columns={'a': 'INTEGER', 'b'
 <REGEX>:.*Expected Number of Columns.*
 
 statement error
-SELECT * FROM read_csv('{TEST_DIR}/rule_extra.csv', columns={'a': 'INTEGER', 'b': 'VARCHAR'}, delim=',', header=false, auto_detect=false, ignore_extra_columns=false);
+SELECT * FROM read_csv('{TEST_DIR}/rule_extra.csv', columns={'a': 'INTEGER', 'b': 'VARCHAR'}, delim=',', header=false, auto_detect=false, column_count_mismatch='error');
 ----
 <REGEX>:.*Expected Number of Columns.*
 
-# allow_unescaped_quotes reads content after a closing quote as in unstrict parsing
+# column_count_mismatch pad reads missing fields as NULL
+statement ok
+COPY (SELECT '1' AS line) TO '{TEST_DIR}/rule_missing.csv' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query IT
+SELECT * FROM read_csv('{TEST_DIR}/rule_missing.csv', columns={'a': 'INTEGER', 'b': 'VARCHAR'}, delim=',', header=false, auto_detect=false, column_count_mismatch='pad');
+----
+1	NULL
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/rule_missing.csv', columns={'a': 'INTEGER', 'b': 'VARCHAR'}, delim=',', header=false, auto_detect=false, column_count_mismatch='truncate');
+----
+<REGEX>:.*Expected Number of Columns.*
+
+# pad truncates nothing and truncate pads nothing
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/rule_extra.csv', columns={'a': 'INTEGER', 'b': 'VARCHAR'}, delim=',', header=false, auto_detect=false, column_count_mismatch='pad');
+----
+<REGEX>:.*Expected Number of Columns.*
+
+query IT
+SELECT * FROM read_csv('{TEST_DIR}/rule_missing.csv', columns={'a': 'INTEGER', 'b': 'VARCHAR'}, delim=',', header=false, auto_detect=false, column_count_mismatch='pad_and_truncate');
+----
+1	NULL
+
+# null_padding spells the padding half and must agree with column_count_mismatch
+query IT
+SELECT * FROM read_csv('{TEST_DIR}/rule_missing.csv', columns={'a': 'INTEGER', 'b': 'VARCHAR'}, delim=',', header=false, auto_detect=false, null_padding=true, column_count_mismatch='pad');
+----
+1	NULL
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/rule_missing.csv', columns={'a': 'INTEGER', 'b': 'VARCHAR'}, delim=',', header=false, auto_detect=false, null_padding=true, column_count_mismatch='truncate');
+----
+NULL_PADDING = true contradicts COLUMN_COUNT_MISMATCH 'truncate'
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/rule_missing.csv', columns={'a': 'INTEGER', 'b': 'VARCHAR'}, delim=',', header=false, auto_detect=false, null_padding=false, column_count_mismatch='pad');
+----
+NULL_PADDING = false contradicts COLUMN_COUNT_MISMATCH 'pad'
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/rule_missing.csv', column_count_mismatch='maybe');
+----
+COLUMN_COUNT_MISMATCH must be error, pad, truncate or pad_and_truncate
+
+# unescaped_quote ignore reads content after a closing quote as in unstrict parsing
 statement ok
 COPY (SELECT '1,"a"x,2' AS line) TO '{TEST_DIR}/rule_unescaped.csv' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
 
 query ITI
-SELECT * FROM read_csv('{TEST_DIR}/rule_unescaped.csv', columns={'a': 'INTEGER', 'b': 'VARCHAR', 'c': 'INTEGER'}, delim=',', header=false, auto_detect=false, allow_unescaped_quotes=true);
+SELECT * FROM read_csv('{TEST_DIR}/rule_unescaped.csv', columns={'a': 'INTEGER', 'b': 'VARCHAR', 'c': 'INTEGER'}, delim=',', header=false, auto_detect=false, unescaped_quote='ignore');
 ----
 1	a	2
 
@@ -444,6 +490,16 @@ statement error
 SELECT * FROM read_csv('{TEST_DIR}/rule_unescaped.csv', columns={'a': 'INTEGER', 'b': 'VARCHAR', 'c': 'INTEGER'}, delim=',', header=false, auto_detect=false);
 ----
 <REGEX>:.*(invalid state|unterminated quote).*
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/rule_unescaped.csv', columns={'a': 'INTEGER', 'b': 'VARCHAR', 'c': 'INTEGER'}, delim=',', header=false, auto_detect=false, unescaped_quote='error');
+----
+<REGEX>:.*(invalid state|unterminated quote).*
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/rule_unescaped.csv', unescaped_quote='maybe');
+----
+UNESCAPED_QUOTE must be error or ignore
 
 # unterminated_quote value reads a quote that never closes as a value
 statement ok
@@ -464,7 +520,7 @@ statement ok
 CREATE TABLE rule_rows (a VARCHAR, b VARCHAR, c VARCHAR);
 
 statement ok
-COPY rule_rows FROM '{TEST_DIR}/rule_escape.csv' (DELIM ',', QUOTE '"', ESCAPE '\', HEADER false, NEW_LINE ['\n', '\r', '\r\n'], IGNORE_EXTRA_COLUMNS true, ALLOW_UNESCAPED_QUOTES true, UNTERMINATED_QUOTE 'value', NULL_PADDING true, AUTO_DETECT false, ESCAPE_MODE 'quotes_only');
+COPY rule_rows FROM '{TEST_DIR}/rule_escape.csv' (DELIM ',', QUOTE '"', ESCAPE '\', HEADER false, NEW_LINE ['\n', '\r', '\r\n'], COLUMN_COUNT_MISMATCH 'pad_and_truncate', UNESCAPED_QUOTE 'ignore', UNTERMINATED_QUOTE 'value', AUTO_DETECT false, ESCAPE_MODE 'quotes_only');
 
 query I
 SELECT count(*) FROM rule_rows;

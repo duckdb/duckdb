@@ -106,8 +106,8 @@ void ReadCSVTableFunction::ReadCSVAddNamedParameters(TableFunction &table_functi
 		    .Add("escape_mode", LogicalType::VARCHAR)
 		    .Add("embedded_quotes", LogicalType::VARCHAR)
 		    .Add("unterminated_quote", LogicalType::VARCHAR)
-		    .Add("ignore_extra_columns", LogicalType::BOOLEAN)
-		    .Add("allow_unescaped_quotes", LogicalType::BOOLEAN)
+		    .Add("column_count_mismatch", LogicalType::VARCHAR)
+		    .Add("unescaped_quote", LogicalType::VARCHAR)
 		    .Add("thousands", LogicalType::VARCHAR)
 		    .Add("files_to_sniff", LogicalType::BIGINT);
 	});

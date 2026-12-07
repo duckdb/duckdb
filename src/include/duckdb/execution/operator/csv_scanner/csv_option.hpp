@@ -42,6 +42,14 @@ enum class CSVUnterminatedQuote : uint8_t {
 	NULL_AT_LINE_END = 2 // the record ends at the line break and the open field reads as NULL
 };
 
+//! What a row whose field count differs from the column count means
+enum class CSVColumnCountMismatch : uint8_t {
+	THROW = 0,           // a row with too many or too few fields is an error
+	PAD = 1,             // missing fields read as NULL, extra fields are an error
+	TRUNCATE = 2,        // extra fields are ignored, missing fields are an error
+	PAD_AND_TRUNCATE = 3 // missing fields read as NULL and extra fields are ignored
+};
+
 class Serializer;
 class Deserializer;
 

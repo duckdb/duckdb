@@ -755,7 +755,7 @@ void SerializedCSVReaderOptions::Serialize(Serializer &serializer) const {
 		serializer.WritePropertyWithDefault<CSVOption<idx_t>>(150, "new_line_terminators", options.dialect_options.state_machine_options.new_line_terminators, CSVOption<idx_t>(0));
 	}
 	if (serializer.ShouldSerialize(StorageVersion::V2_1_0)) {
-		serializer.WritePropertyWithDefault<CSVOption<bool>>(151, "ignore_extra_columns", options.ignore_extra_columns, CSVOption<bool>(false));
+		serializer.WritePropertyWithDefault<CSVOption<CSVColumnCountMismatch>>(151, "column_count_mismatch", options.column_count_mismatch, CSVOption<CSVColumnCountMismatch>(CSVColumnCountMismatch::THROW));
 	}
 	if (serializer.ShouldSerialize(StorageVersion::V2_1_0)) {
 		serializer.WritePropertyWithDefault<CSVOption<bool>>(152, "allow_unescaped_quotes", options.dialect_options.state_machine_options.allow_unescaped_quotes, CSVOption<bool>(false));
@@ -849,7 +849,7 @@ SerializedCSVReaderOptions SerializedCSVReaderOptions::Deserialize(Deserializer 
 	deserializer.ReadPropertyWithExplicitDefault<CSVOption<CSVUnterminatedQuote>>(146, "unterminated_quote", result.options.dialect_options.state_machine_options.unterminated_quote, CSVOption<CSVUnterminatedQuote>(CSVUnterminatedQuote::THROW));
 	deserializer.ReadPropertyWithExplicitDefault<CSVOption<CSVEmbeddedQuotes>>(149, "embedded_quotes", result.options.dialect_options.state_machine_options.embedded_quotes, CSVOption<CSVEmbeddedQuotes>(CSVEmbeddedQuotes::NONE));
 	deserializer.ReadPropertyWithExplicitDefault<CSVOption<idx_t>>(150, "new_line_terminators", result.options.dialect_options.state_machine_options.new_line_terminators, CSVOption<idx_t>(0));
-	deserializer.ReadPropertyWithExplicitDefault<CSVOption<bool>>(151, "ignore_extra_columns", result.options.ignore_extra_columns, CSVOption<bool>(false));
+	deserializer.ReadPropertyWithExplicitDefault<CSVOption<CSVColumnCountMismatch>>(151, "column_count_mismatch", result.options.column_count_mismatch, CSVOption<CSVColumnCountMismatch>(CSVColumnCountMismatch::THROW));
 	deserializer.ReadPropertyWithExplicitDefault<CSVOption<bool>>(152, "allow_unescaped_quotes", result.options.dialect_options.state_machine_options.allow_unescaped_quotes, CSVOption<bool>(false));
 	return result;
 }

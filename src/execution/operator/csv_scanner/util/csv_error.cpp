@@ -388,7 +388,7 @@ CSVError CSVError::InvalidState(const CSVReaderOptions &options, idx_t current_c
 		how_to_fix_it << "* Accept every line break as a record boundary (new_line=['\\n', '\\r', '\\r\\n'])" << '\n';
 	}
 	if (!options.dialect_options.state_machine_options.allow_unescaped_quotes.IsSetByUser()) {
-		how_to_fix_it << "* Tolerate content after a closing quote (allow_unescaped_quotes=true)" << '\n';
+		how_to_fix_it << "* Tolerate content after a closing quote (unescaped_quote='ignore')" << '\n';
 	}
 	return CSVError(error.str(), INVALID_STATE, current_column, csv_row, error_info, row_byte_position, byte_position,
 	                options, how_to_fix_it.str(), current_path);
@@ -556,11 +556,11 @@ CSVError CSVError::IncorrectColumnAmountError(const CSVReaderOptions &options, i
 	// We don't have a fix for this
 	std::ostringstream how_to_fix_it;
 	how_to_fix_it << "Possible fixes:" << '\n';
-	if (actual_columns >= options.dialect_options.num_cols && !options.ignore_extra_columns.IsSetByUser()) {
-		how_to_fix_it << "* Ignore the fields beyond the last column (ignore_extra_columns=true)" << '\n';
+	if (actual_columns >= options.dialect_options.num_cols && !options.column_count_mismatch.IsSetByUser()) {
+		how_to_fix_it << "* Ignore the fields beyond the last column (column_count_mismatch='truncate')" << '\n';
 	}
 	if (!options.null_padding) {
-		how_to_fix_it << "* Enable null padding (null_padding=true) to replace missing values with NULL" << '\n';
+		how_to_fix_it << "* Replace missing values with NULL (column_count_mismatch='pad')" << '\n';
 	}
 	if (!options.ignore_errors.GetValue()) {
 		how_to_fix_it << "* Enable ignore errors (ignore_errors=true) to skip this row" << '\n';

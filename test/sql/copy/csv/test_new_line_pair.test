@@ -34,8 +34,8 @@ COPY (SELECT 'a' || chr(13) || chr(10) || 'b' || chr(13) || chr(10)
 
 query II
 SELECT count(*), count(x) FROM read_csv('{TEST_DIR}/pair_review.csv', columns={'x': 'VARCHAR'}, header=false,
-auto_detect=false, escape_mode='anywhere', new_line=['\n', '\r', '\r\n'], ignore_extra_columns=true,
-allow_unescaped_quotes=true, unterminated_quote='value')
+auto_detect=false, escape_mode='anywhere', new_line=['\n', '\r', '\r\n'], column_count_mismatch='truncate',
+unescaped_quote='ignore', unterminated_quote='value')
 ----
 3	3
 
