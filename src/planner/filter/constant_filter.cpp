@@ -16,6 +16,7 @@ LegacyConstantFilter::LegacyConstantFilter(ExpressionType comparison_type_p, Val
 }
 
 unique_ptr<Expression> LegacyConstantFilter::ToExpression(const Expression &column) const {
+	// The actual subject type first becomes available here, including nested and programmatic legacy filters.
 	const auto &column_type = column.GetReturnType();
 	if (column_type != constant.type()) {
 		throw SerializationException("Legacy comparison filter constant type %s does not match column type %s",

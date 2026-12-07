@@ -178,16 +178,21 @@ public:
 		table_index_map.at(table_index).Insert(original, canonical);
 	}
 
-	template <ConversionType TYPE>
-	bool Convert(LogicalOperator &op) {
+	bool Canonicalize(LogicalOperator &op) {
+		constexpr auto TYPE = ConversionType::TO_CANONICAL;
 		Initialize<TYPE>(op);
 		ConvertTableIndices<TYPE>(op);
 		ConvertProjectionMaps<TYPE>(op);
-		if (TYPE == ConversionType::TO_CANONICAL) {
-			auto can_materialize = ConvertColumnIndices<TYPE>(op);
-			ConvertChildren<TYPE>(op);
-			return ConvertExpressions<TYPE>(op) && can_materialize;
-		}
+		auto can_materialize = ConvertColumnIndices<TYPE>(op);
+		ConvertChildren<TYPE>(op);
+		return ConvertExpressions<TYPE>(op) && can_materialize;
+	}
+
+	bool Restore(LogicalOperator &op) {
+		constexpr auto TYPE = ConversionType::RESTORE_ORIGINAL;
+		Initialize<TYPE>(op);
+		ConvertTableIndices<TYPE>(op);
+		ConvertProjectionMaps<TYPE>(op);
 		// Restore table-filter expressions while the scan columns still have canonical indexes.
 		ConvertChildren<TYPE>(op);
 		auto can_materialize = ConvertExpressions<TYPE>(op);
@@ -773,7 +778,7 @@ optional_ptr<const PlanSignature> PlanSignature::Create(PlanSignatureCreateState
 		return nullptr;
 	}
 
-	auto can_materialize = state.table_index_map.Convert<ConversionType::TO_CANONICAL>(op);
+	auto can_materialize = state.table_index_map.Canonicalize(op);
 
 	// Serialize canonical representation of operator
 	const auto offset = state.stream.GetPosition();
@@ -790,7 +795,7 @@ optional_ptr<const PlanSignature> PlanSignature::Create(PlanSignatureCreateState
 	const auto length = state.stream.GetPosition() - offset;
 
 	// Convert back from canonical
-	state.table_index_map.Convert<ConversionType::RESTORE_ORIGINAL>(op);
+	state.table_index_map.Restore(op);
 
 	if (!can_materialize) {
 		return nullptr; // Cannot materialize, no point in adding it

@@ -780,6 +780,38 @@ TEST_CASE("Whole-table pruning callbacks discharge only their own predicate", "[
 	con.Rollback();
 }
 
+TEST_CASE("Speculative scan folds do not report installed expression removals", "[optimizer][statistics]") {
+	const bool verify = GENERATE(false, true);
+	DuckDB db;
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE scratch_removals(a INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO scratch_removals VALUES (0), (1)"));
+	REQUIRE_NO_FAIL(con.Query(verify ? "SET debug_verify_stats=true" : "SET debug_verify_stats=false"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT COALESCE(a,0)<a+2147483647 FROM scratch_removals");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	auto &projection = planner.plan->Cast<LogicalProjection>();
+	auto root = std::move(projection.children[0]);
+	auto &get = root->Cast<LogicalGet>();
+	ProjectionIndex column(0);
+	auto predicate = ExpressionFilter::ToScanExpression(std::move(projection.expressions[0]), get,
+	                                                    array_ptr<const ProjectionIndex>(&column, 1));
+	REQUIRE(predicate->CanThrow());
+	auto original = predicate->Copy();
+	get.table_filters.PushFilter(column, make_uniq<ExpressionFilter>(std::move(predicate)));
+	Optimizer optimizer(*planner.binder, *con.context);
+	StatisticsPropagator stats(optimizer, root);
+	stats.PropagateStatistics(root);
+	REQUIRE(root->type == LogicalOperatorType::LOGICAL_GET);
+	const auto &expression = *get.table_filters.GetFilterByColumnIndex(column).Cast<ExpressionFilter>().expr;
+	REQUIRE(expression.Equals(*original));
+	REQUIRE(expression.CanThrow());
+	REQUIRE_FALSE(stats.HasRemovedExpressions());
+	con.Rollback();
+}
+
 TEST_CASE("Unary scan predicates specialize arithmetic on the original input bounds", "[optimizer][statistics]") {
 	const bool nested = GENERATE(false, true);
 	const bool verify = GENERATE(false, true);

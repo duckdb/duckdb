@@ -1416,6 +1416,8 @@ struct RemoveUnusedColumns::ScanFilterExpression {
 };
 
 static bool CanExtractScanFilterInputs(const Expression &expression, array_ptr<const ProjectionIndex> columns) {
+	// Materializing for extraction must preserve the installed program's declared input order and multiplicity.
+	// The scan's extract capability is checked separately after these references have been registered.
 	vector<bool> seen(columns.size(), false);
 	idx_t next_input = 0;
 	bool canonical_inputs = true;

@@ -165,6 +165,8 @@ private:
 	FilterPropagateResult PropagateTableFilter(LogicalGet &get, const ExpressionFilter &filter,
 	                                           array_ptr<const ProjectionIndex> columns,
 	                                           unique_ptr<Expression> &replacement);
+	//! Narrow scan inputs using conjuncts without changing the installed predicate's evaluation guards.
+	void UpdateScanFilterStatistics(const Expression &condition);
 	//! Derive value ranges only when evaluating the original expression is safe on the current input domain.
 	unique_ptr<BaseStatistics> TryGetSafeValueStatistics(const Expression &expression,
 	                                                     unique_ptr<Expression> &specialized);
@@ -173,6 +175,9 @@ private:
 		FilterPropagateResult truth = FilterPropagateResult::NO_PRUNING_POSSIBLE;
 		unique_ptr<Expression> specialization;
 	};
+	ScanFilterAnalysis PropagateWholeScanPredicate(LogicalGet &get, const ExpressionFilter &filter,
+	                                               array_ptr<const ProjectionIndex> columns,
+	                                               unique_ptr<Expression> logical);
 	ScanFilterAnalysis AnalyzeScanFilter(LogicalGet &get, const ExpressionFilter &filter,
 	                                     array_ptr<const ProjectionIndex> columns);
 	bool PruneSafeScanFilters(LogicalGet &get, bool &can_skip_evaluation);
