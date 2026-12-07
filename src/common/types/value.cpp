@@ -780,7 +780,7 @@ Value Value::TIMESTAMP(int32_t year, int32_t month, int32_t day, int32_t hour, i
 
 Value Value::STRUCT(const LogicalType &type, vector<Value> struct_values) {
 	Value result;
-	auto child_types = StructType::GetChildTypes(type);
+	auto &child_types = StructType::GetChildTypes(type);
 	for (size_t i = 0; i < struct_values.size(); i++) {
 		struct_values[i] = struct_values[i].DefaultCastAs(child_types[i].second);
 	}
@@ -2223,6 +2223,10 @@ optional<Value> Value::TryCastAs(Context &context, const LogicalType &target_typ
 }
 
 optional<Value> Value::DefaultTryCastAs(const LogicalType &target_type, string *error_message, bool strict) const {
+	if (type_ == target_type) {
+		// nothing to cast: return the copy TryCastAs returns, without building a set of cast functions for it
+		return Copy();
+	}
 	CastFunctionSet set;
 	auto get_input = GetCastFunctionInput::Default();
 	return TryCastAs(set, get_input, target_type, error_message, strict);
@@ -2252,6 +2256,11 @@ Value Value::CastAs(Context &context, const LogicalType &target_type, bool stric
 }
 
 Value Value::DefaultCastAs(const LogicalType &target_type, bool strict) const {
+	if (target_type.id() == LogicalTypeId::ANY || type_ == target_type) {
+		// nothing to cast: return the copy CastAs returns, without building a set of cast functions for it.
+		// As in CastAs, the types are not compared for a cast to ANY.
+		return Copy();
+	}
 	CastFunctionSet set;
 	auto get_input = GetCastFunctionInput::Default();
 	return CastAs(set, get_input, target_type, strict);
