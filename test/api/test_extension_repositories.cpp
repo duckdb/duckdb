@@ -750,7 +750,7 @@ static void CopyExtensionFile(FileSystem &fs, const string &source, const string
 }
 
 #ifndef _WIN32
-TEST_CASE("Test that a direct load resolves '..' after a symlink", "[api]") {
+TEST_CASE("Test that loads resolve '..' after a symlink", "[api]") {
 	auto &fs = TestLocalFileSystem();
 	auto demo = fs.JoinPath(TestBuildDirectory(), "test/extension/loadable_extension_demo.duckdb_extension");
 	auto other = fs.JoinPath(TestBuildDirectory(), "test/extension/loadable_extension_demo_double.duckdb_extension");
@@ -801,6 +801,17 @@ TEST_CASE("Test that a direct load resolves '..' after a symlink", "[api]") {
 		auto db = make_db();
 		Connection con(*db);
 		REQUIRE_FAIL(con.Query("LOAD '" + working_directory + "/" + base + "/" + file_name + "'"));
+	}
+	// an extension directory behind a symlink resolves '..' the same way, for INSTALL and LOAD
+	{
+		auto db = make_db();
+		Connection con(*db);
+		REQUIRE_NO_FAIL(con.Query("SET extension_directories = ['./" + base + "/link/../ext_dir']"));
+		REQUIRE_NO_FAIL(con.Query("INSTALL '" + demo + "'"));
+		REQUIRE(fs.DirectoryExists(fs.JoinPath(real, "ext_dir")));
+		REQUIRE(!fs.DirectoryExists(fs.JoinPath(base, "ext_dir")));
+		REQUIRE_NO_FAIL(con.Query("LOAD loadable_extension_demo"));
+		REQUIRE(CHECK_COLUMN(*con.Query(query), 0, {true}));
 	}
 }
 #endif
