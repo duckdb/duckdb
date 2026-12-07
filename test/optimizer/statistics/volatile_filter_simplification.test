@@ -1,0 +1,30 @@
+# name: test/optimizer/statistics/volatile_filter_simplification.test
+# description: Preserve volatile conjunction children when simplifying filters
+# group: [statistics]
+
+statement ok
+CREATE TABLE effect_probe(x INTEGER);
+
+statement ok
+INSERT INTO effect_probe VALUES (NULL), (1), (2);
+
+statement ok
+CREATE TABLE effect_other(y INTEGER);
+
+statement ok
+INSERT INTO effect_other VALUES (1), (3);
+
+statement ok
+CREATE SEQUENCE effect_seq;
+
+# The OR references both sides of the join, making it eligible for early statistics.
+query I
+SELECT count(*) FROM effect_probe LEFT JOIN effect_other ON x = y
+WHERE (nextval('effect_seq') > 0 AND x = 2147483648) OR y = 1;
+----
+1
+
+query I
+SELECT currval('effect_seq') > 0;
+----
+true

@@ -307,6 +307,10 @@ bool StatisticsPropagator::SimplifyFilter(unique_ptr<Expression> &condition) {
 	for (idx_t child_idx = 0; child_idx < children.size(); child_idx++) {
 		auto &child = children[child_idx];
 		changed |= SimplifyFilter(child);
+		if (!IsRemovable(*child)) {
+			// Later constants must not erase this effect.
+			break;
+		}
 
 		const auto is_true = ExpressionIsConstant(*child, Value::BOOLEAN(true));
 		const auto is_false = ExpressionIsConstant(*child, Value::BOOLEAN(false));
