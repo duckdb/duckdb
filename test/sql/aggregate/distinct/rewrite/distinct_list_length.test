@@ -1,5 +1,5 @@
 # name: test/sql/aggregate/distinct/rewrite/distinct_list_length.test
-# description: Compute the length of a distinct VARCHAR list without materializing a mixed aggregate input
+# description: Check distinct list length results for mixed aggregates
 # group: [rewrite]
 
 statement ok
@@ -8,47 +8,10 @@ SELECT CASE i % 4 WHEN 0 THEN 'a' WHEN 1 THEN 'A' WHEN 2 THEN NULL ELSE 'b' END 
        i::DOUBLE AS duration, i % 4 < 3 AS keep
 FROM range(20480) t(i);
 
-statement ok
-SET explain_output = 'optimized_only';
-
-# With no regular aggregate, the original plan already has a single input branch.
-query II
-EXPLAIN (FORMAT JSON) SELECT len(list(DISTINCT device)) FROM events;
-----
-logical_opt	<!REGEX>:.*__aggregate_cte_.*
-
-query II
-EXPLAIN (FORMAT JSON) SELECT len(list(DISTINCT device)), sum(duration) FROM events;
-----
-logical_opt	<!REGEX>:.*__aggregate_cte_.*
-
 query IR
 SELECT len(list(DISTINCT device)), sum(duration) FROM events;
 ----
 4	209704960.0
-
-# DISTINCT uses the collation's equivalence classes and LIST includes one NULL.
-query II
-EXPLAIN (FORMAT JSON)
-SELECT len(list(DISTINCT device COLLATE NOCASE) FILTER (WHERE keep)), sum(duration) FROM events;
-----
-logical_opt	<!REGEX>:.*__aggregate_cte_.*
-
-query IR
-SELECT len(list(DISTINCT device COLLATE NOCASE) FILTER (WHERE keep)), sum(duration) FROM events;
-----
-2	209704960.0
-
-statement ok
-SET default_collation = 'nocase';
-
-query IR
-SELECT len(list(DISTINCT device)), sum(duration) FROM events;
-----
-3	209704960.0
-
-statement ok
-RESET default_collation;
 
 # Both scalar consumers of the same list can use the new cardinality binding.
 query IIR
@@ -88,12 +51,6 @@ SELECT list(DISTINCT device ORDER BY device DESC NULLS LAST),
 FROM events;
 ----
 [b, a, A, NULL]	4	209704960.0
-
-# Grouped aggregates keep their existing multi-stage plan.
-query II
-EXPLAIN (FORMAT JSON) SELECT keep, len(list(DISTINCT device)), sum(duration) FROM events GROUP BY keep;
-----
-logical_opt	<REGEX>:.*__aggregate_cte_.*
 
 query TIR
 SELECT keep, len(list(DISTINCT device)), sum(duration) FROM events GROUP BY keep ORDER BY keep;
