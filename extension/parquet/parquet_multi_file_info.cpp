@@ -1,4 +1,5 @@
 #include "parquet_multi_file_info.hpp"
+#include "duckdb/common/multi_file/table_function_query_filter.hpp"
 #include "duckdb/common/multi_file/table_function_multi_file.hpp"
 #include "duckdb/main/client_context.hpp"
 
@@ -159,6 +160,8 @@ static vector<ParquetMetadataCacheEntry> LoadMetadataCaches(ClientContext &conte
 		if (file.extended_info) {
 			file.extended_info->TryGetOption("has_deletes", has_deletes);
 		}
+		// the filter query of a file decides which of its rows are scanned
+		has_deletes = has_deletes || TableFunctionQueryFilter::HasFilterQuery(file);
 
 		// check if the cache is valid based ONLY on the OpenFileInfo (do not do any file system requests here)
 		const auto is_valid = metadata_entry->IsValid(file, context);
@@ -223,6 +226,10 @@ static vector<PartitionStatistics> ParquetMultiFileGetPartitionStats(ClientConte
                                                                      GetPartitionStatsInput &input) {
 	auto &bind_data = input.bind_data->Cast<MultiFileBindData>();
 	if (bind_data.file_list->GetExpandResult() == FileExpandResult::SINGLE_FILE) {
+		if (TableFunctionQueryFilter::HasFilterQuery(bind_data.file_list->GetFirstFile())) {
+			// the filter query decides which rows are scanned - the metadata does not tell how many the scan produces
+			return vector<PartitionStatistics>();
+		}
 		auto result = TableFunctionMultiFileWrapper::GetPartitionStats(context, input);
 		// Column accessors address physical ordinals and types, not the mapped output or generated roles.
 		bool identity = false;
@@ -505,8 +512,12 @@ unique_ptr<BaseStatistics> ParquetReader::GetStatistics(ClientContext &context, 
 }
 
 double ParquetReader::GetProgressInFile(ClientContext &context) {
+	const auto num_rows = NumRows();
+	if (num_rows == 0) {
+		return 100.0;
+	}
 	auto read_rows = rows_read.load();
-	return 100.0 * (static_cast<double>(read_rows) / static_cast<double>(NumRows()));
+	return 100.0 * (static_cast<double>(read_rows) / static_cast<double>(num_rows));
 }
 
 void ParquetMultiFileInfo::GetVirtualColumns(ClientContext &, MultiFileBindData &, virtual_column_map_t &result) {
@@ -607,6 +618,10 @@ AsyncResult ParquetReader::ScheduleIO(ClientContext &context, GlobalTableFunctio
 void ParquetReader::FinishFile(ClientContext &context, GlobalTableFunctionState &gstate_p) {
 	auto &gstate = gstate_p.Cast<ParquetReadGlobalState>();
 	gstate.row_group_index = 0;
+}
+
+optional_idx ParquetReader::GetScanAffinity(LocalTableFunctionState &lstate) {
+	return GetScanAffinity(lstate.Cast<ParquetReadLocalState>().scan_state);
 }
 
 AsyncResult ParquetReader::Scan(ClientContext &context, GlobalTableFunctionState &gstate_p,

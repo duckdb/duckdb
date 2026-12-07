@@ -12,7 +12,6 @@
 #include "duckdb/common/unique_ptr.hpp"
 #include "duckdb/common/vector.hpp"
 #include "duckdb/common/virtual_file_system.hpp"
-#include "duckdb/main/client_context_file_opener.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "test_helpers.hpp"
 #if (!defined(_WIN32) && !defined(WIN32))
@@ -30,17 +29,22 @@ using namespace duckdb;
 
 namespace {
 
+//! The database-wide Context used by the tests that work on a raw file system without a database
+Context &FsTestContext() {
+	return TestServicesContext();
+}
+
 class ExistingDirectoryFileSystem : public BaseFileSystem {
 public:
 	string GetName() const override {
 		return "ExistingDirectoryFileSystem";
 	}
 
-	bool DirectoryExists(const string &, optional_ptr<FileOpener>) override {
+	bool DirectoryExists(Context &, const string &) override {
 		return true;
 	}
 
-	void CreateDirectory(const string &, optional_ptr<FileOpener>) override {
+	void CreateDirectory(Context &, const string &) override {
 		create_called = true;
 	}
 
@@ -50,8 +54,8 @@ public:
 
 class TestContextFileSystem : public FileSystem {
 public:
-	TestContextFileSystem(VirtualFileSystem &file_system_p, FileOpener &opener_p)
-	    : file_system(file_system_p), opener(opener_p) {
+	TestContextFileSystem(VirtualFileSystem &file_system_p, Context &context_p)
+	    : file_system(file_system_p), context(context_p) {
 	}
 
 private:
@@ -59,13 +63,13 @@ private:
 		return file_system;
 	}
 
-	optional_ptr<FileOpener> GetOpener() const override {
-		return opener;
+	Context &GetContext() const override {
+		return context;
 	}
 
 private:
 	VirtualFileSystem &file_system;
-	FileOpener &opener;
+	Context &context;
 };
 
 void CreateDummyFile(string fname) {
@@ -109,7 +113,7 @@ public:
 };
 class FakeCompressFileSystem : public CompressedFileSystem {
 public:
-	duckdb::unique_ptr<FileHandle> OpenCompressedFile(QueryContext context, duckdb::unique_ptr<FileHandle> handle,
+	duckdb::unique_ptr<FileHandle> OpenCompressedFile(Context &context, duckdb::unique_ptr<FileHandle> handle,
 	                                                  bool write) override {
 		(void)context; // Suppress compilation warning.
 		(void)write;
@@ -281,13 +285,13 @@ TEST_CASE("Test directory cleanup preserves a concurrently created sibling", "[f
 		explicit ConcurrentDirectoryFileSystem(string root_p) : root(std::move(root_p)) {
 		}
 
-		bool ListFilesExtended(const string &directory, const std::function<void(OpenFileInfo &)> &callback,
-		                       optional_ptr<FileOpener> opener) override {
-			auto result = LocalFileSystem::ListFilesExtended(directory, callback, opener);
+		bool ListFilesExtended(Context &context, const string &directory,
+		                       const std::function<void(OpenFileInfo &)> &callback) override {
+			auto result = LocalFileSystem::ListFilesExtended(context, directory, callback);
 			if (directory == root && !created_sibling) {
 				created_sibling = true;
 				auto sibling = JoinPath(root, "active_run");
-				CreateDirectory(sibling, nullptr);
+				CreateDirectory(context, sibling);
 				CreateDummyFile(JoinPath(sibling, "database.wal"));
 			}
 			return result;
@@ -298,24 +302,24 @@ TEST_CASE("Test directory cleanup preserves a concurrently created sibling", "[f
 	};
 
 	auto root = TestCreatePath("cleanup_ancestor");
-	ConcurrentDirectoryFileSystem fs(root);
+	ConcurrentDirectoryFileSystem concurrent_fs(root);
+	BoundFileSystem fs(concurrent_fs, FsTestContext());
 	auto leaf = fs.JoinPath(root, "finished_run");
-	fs.CreateDirectoriesRecursive(leaf, nullptr);
-	BoundFileSystem bound_fs(fs, nullptr);
-	ReclaimTestDirectoryLevels(bound_fs, leaf, {root, leaf});
-	REQUIRE(fs.created_sibling);
-	REQUIRE(!fs.DirectoryExists(leaf, nullptr));
-	REQUIRE(fs.FileExists(fs.JoinPath(root, "active_run/database.wal"), nullptr));
-	fs.RemoveDirectory(root, nullptr);
+	fs.CreateDirectoriesRecursive(leaf);
+	ReclaimTestDirectoryLevels(fs, leaf, {root, leaf});
+	REQUIRE(concurrent_fs.created_sibling);
+	REQUIRE(!fs.DirectoryExists(leaf));
+	REQUIRE(fs.FileExists(fs.JoinPath(root, "active_run/database.wal")));
+	fs.RemoveDirectory(root);
 }
 
 TEST_CASE("Extended directory operations report target ownership", "[file_system]") {
 	ExistingDirectoryFileSystem existing_directory_fs;
-	REQUIRE(
-	    !existing_directory_fs.CreateDirectoryExtended("virtual_directory", {CreateDirectoryMode::SINGLE}, nullptr));
+	REQUIRE(!existing_directory_fs.CreateDirectoryExtended(FsTestContext(), "virtual_directory",
+	                                                       {CreateDirectoryMode::SINGLE}));
 	REQUIRE(!existing_directory_fs.create_called);
-	REQUIRE(
-	    !existing_directory_fs.RemoveDirectoryExtended("virtual_directory", {RemoveDirectoryMode::SINGLE}, nullptr));
+	REQUIRE(!existing_directory_fs.RemoveDirectoryExtended(FsTestContext(), "virtual_directory",
+	                                                       {RemoveDirectoryMode::SINGLE}));
 
 	auto &fs = TestLocalFileSystem();
 	auto directory = TestCreatePath("try_create_directory");
@@ -370,35 +374,35 @@ TEST_CASE("Extended directory operations report target ownership", "[file_system
 	fs.RemoveFile(file_path);
 }
 
-TEST_CASE("Extended directory operations forward the file opener", "[file_system]") {
+TEST_CASE("Extended directory operations forward the context", "[file_system]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	ClientContextFileOpener opener(con.context->GetContext());
+	auto &context = con.context->GetContext();
 	LocalFileSystem fs;
 	auto home_directory = TestCreatePath("extended_directory_opener");
-	if (fs.DirectoryExists(home_directory, nullptr)) {
-		fs.RemoveDirectory(home_directory, nullptr);
+	if (fs.DirectoryExists(FsTestContext(), home_directory)) {
+		fs.RemoveDirectory(FsTestContext(), home_directory);
 	}
-	fs.CreateDirectory(home_directory, nullptr);
+	fs.CreateDirectory(FsTestContext(), home_directory);
 	REQUIRE_NO_FAIL(con.Query(StringUtil::Format("SET home_directory = '%s'", home_directory)));
 
 	auto directory = "~/parent/child";
-	REQUIRE(fs.CreateDirectoryExtended(directory, {CreateDirectoryMode::RECURSIVE}, &opener));
+	REQUIRE(fs.CreateDirectoryExtended(context, directory, {CreateDirectoryMode::RECURSIVE}));
 	auto absolute_parent = fs.JoinPath(home_directory, "parent");
 	auto file = fs.JoinPath(fs.JoinPath(absolute_parent, "child"), "file");
 	CreateDummyFile(file);
-	REQUIRE(fs.RemoveDirectoryExtended("~/parent", {RemoveDirectoryMode::RECURSIVE}, &opener));
-	REQUIRE(!fs.DirectoryExists(absolute_parent, nullptr));
-	fs.RemoveDirectory(home_directory, nullptr);
+	REQUIRE(fs.RemoveDirectoryExtended(context, "~/parent", {RemoveDirectoryMode::RECURSIVE}));
+	REQUIRE(!fs.DirectoryExists(FsTestContext(), absolute_parent));
+	fs.RemoveDirectory(FsTestContext(), home_directory);
 }
 
 TEST_CASE("Recursive directory creation checks access for every ancestor", "[file_system]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	ClientContextFileOpener opener(con.context->GetContext());
+	auto &context = con.context->GetContext();
 	auto &fs = TestLocalFileSystem();
 	VirtualFileSystem vfs;
-	TestContextFileSystem opener_fs(vfs, opener);
+	TestContextFileSystem opener_fs(vfs, context);
 	auto base = TestCreatePath("extended_directory_permissions");
 	if (fs.DirectoryExists(base)) {
 		fs.RemoveDirectory(base);
@@ -432,7 +436,7 @@ TEST_CASE("Test file operations", "[file_system]") {
 	// open file for writing
 	REQUIRE_NOTHROW(handle = fs.OpenFile(fname, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE));
 	// write 10 integers
-	REQUIRE_NOTHROW(handle->Write(QueryContext(), (void *)test_data, sizeof(int64_t) * INTEGER_COUNT, 0));
+	REQUIRE_NOTHROW(handle->Write(FsTestContext(), (void *)test_data, sizeof(int64_t) * INTEGER_COUNT, 0));
 	// close the file
 	handle.reset();
 
@@ -448,11 +452,113 @@ TEST_CASE("Test file operations", "[file_system]") {
 	REQUIRE(file_metadata.last_modification_time > timestamp_t {-1});
 
 	// read the 10 integers back
-	REQUIRE_NOTHROW(handle->Read(QueryContext(), (void *)test_data, sizeof(int64_t) * INTEGER_COUNT, 0));
+	REQUIRE_NOTHROW(handle->Read(FsTestContext(), (void *)test_data, sizeof(int64_t) * INTEGER_COUNT, 0));
 	// check the values of the integers
 	for (int i = 0; i < 10; i++) {
 		REQUIRE(test_data[i] == i);
 	}
+	handle.reset();
+	fs.RemoveFile(fname);
+}
+
+TEST_CASE("Truncate shrinks a file and grows it with zero-fill", "[file_system]") {
+	auto &fs = TestLocalFileSystem();
+	auto fname = TestCreatePath("truncate_semantics_file");
+	fs.TryRemoveFile(fname);
+
+	auto handle = fs.OpenFile(fname, FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_WRITE |
+	                                     FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+	vector<char> payload(4096, 'x');
+	handle->Write(FsTestContext(), payload.data(), payload.size(), 0);
+	REQUIRE(handle->GetFileSize() == 4096);
+
+	// shrinking cuts the file at exactly new_size
+	handle->Truncate(1000);
+	REQUIRE(handle->GetFileSize() == 1000);
+
+	// growing extends the file with zero bytes
+	handle->Truncate(3000);
+	REQUIRE(handle->GetFileSize() == 3000);
+	vector<char> read_back(3000);
+	handle->Read(FsTestContext(), read_back.data(), read_back.size(), 0);
+	vector<char> expected(3000, '\0');
+	std::fill(expected.begin(), expected.begin() + 1000, 'x');
+	REQUIRE(read_back == expected);
+
+	handle->Truncate(0);
+	REQUIRE(handle->GetFileSize() == 0);
+
+	handle.reset();
+	fs.RemoveFile(fname);
+}
+
+TEST_CASE("Truncate cuts at the requested size under concurrent reads", "[file_system]") {
+	auto &fs = TestLocalFileSystem();
+	auto fname = TestCreatePath("truncate_concurrent_read_file");
+	fs.TryRemoveFile(fname);
+
+	// readers only touch [0, READ_REGION), truncation oscillates between sizes well above it
+	constexpr idx_t READ_REGION = 64 * 1024;
+	constexpr idx_t SMALL_SIZE = 256 * 1024;
+	constexpr idx_t LARGE_SIZE = 512 * 1024;
+	constexpr idx_t TRUNCATE_ITERATIONS = 200;
+
+	auto handle = fs.OpenFile(fname, FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_WRITE |
+	                                     FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+	vector<char> payload(LARGE_SIZE, 'x');
+	handle->Write(FsTestContext(), payload.data(), payload.size(), 0);
+	REQUIRE(handle->GetFileSize() == NumericCast<int64_t>(LARGE_SIZE));
+
+	// positional reads on a shared handle must not perturb concurrent truncation
+	atomic<bool> done {false};
+	atomic<idx_t> reader_errors {0};
+	atomic<idx_t> reads_done {0};
+	vector<std::thread> readers;
+	for (idx_t t = 0; t < 2; t++) {
+		readers.emplace_back([&, t]() {
+			vector<char> buffer(4096);
+			const vector<char> expected(4096, 'x');
+			idx_t offset = t * 8192;
+			while (!done) {
+				try {
+					handle->Read(FsTestContext(), buffer.data(), buffer.size(), offset);
+					if (buffer != expected) {
+						reader_errors++;
+						break;
+					}
+					reads_done++;
+				} catch (...) {
+					reader_errors++;
+					break;
+				}
+				offset = (offset + 4096) % READ_REGION;
+			}
+		});
+	}
+
+	// start truncating only once the readers are actively moving the file pointer
+	while (reads_done == 0 && reader_errors == 0) {
+		std::this_thread::yield();
+	}
+
+	idx_t size_errors = 0;
+	for (idx_t i = 0; i < TRUNCATE_ITERATIONS; i++) {
+		auto new_size = i % 2 == 0 ? SMALL_SIZE : LARGE_SIZE;
+		handle->Truncate(NumericCast<int64_t>(new_size));
+		if (handle->GetFileSize() != NumericCast<int64_t>(new_size)) {
+			size_errors++;
+			break;
+		}
+	}
+	done = true;
+	for (auto &reader : readers) {
+		reader.join();
+	}
+
+	REQUIRE(size_errors == 0);
+	REQUIRE(reader_errors == 0);
+	REQUIRE(handle->GetFileSize() == NumericCast<int64_t>(LARGE_SIZE));
+
 	handle.reset();
 	fs.RemoveFile(fname);
 }
@@ -782,6 +888,11 @@ TEST_CASE("Test path canonicalization with symlinks", "[file_system]") {
 	test_cases.emplace_back("fake_dir/dangling_link", "real_dir/missing_file",
 	                        "follow dangling symlink in symlink dir");
 	test_cases.emplace_back("real_dir/dangling_chain", "real_dir/missing_file", "follow chain of dangling symlinks");
+
+	// nested/to_real -> real_dir, so nested/to_real/.. is the test dir, not nested
+	TestCreateDirectory(TestCreatePath("nested"));
+	TestCreateSymlink(fs.JoinPath(TestCreatePath("nested"), "to_real"),
+	                  fs.JoinPath(FileSystem::GetWorkingDirectory(), real_dir), true);
 #endif
 
 	// prepend everything with the test dir
@@ -790,7 +901,34 @@ TEST_CASE("Test path canonicalization with symlinks", "[file_system]") {
 		test_case.b = fs.JoinPath(test_dir, test_case.b);
 	}
 
+#ifndef _WIN32
+	// joining the paths would remove the '..' before the symlink is followed, so these are written out
+	auto absolute_test_dir = fs.JoinPath(FileSystem::GetWorkingDirectory(), test_dir);
+	test_cases.emplace_back(absolute_test_dir + "/nested/to_real/../real_dir/real_file",
+	                        absolute_test_dir + "/real_dir/real_file", "follow a symlink before the parent directory");
+	test_cases.emplace_back(absolute_test_dir + "/nested/to_real/../missing_file", absolute_test_dir + "/missing_file",
+	                        "follow a symlink before the parent directory of a missing file");
+#endif
+
 	CanonicalizationTest::Test(test_cases);
+
+#ifndef _WIN32
+	// a relative path is made absolute with its '..', which follow the symlink as well
+	auto relative_path = test_dir + "/nested/to_real/../real_dir/real_file";
+	if (!fs.IsPathAbsolute(relative_path)) {
+		REQUIRE(fs.CanonicalizePath(relative_path) == fs.CanonicalizePath(absolute_test_dir + "/real_dir/real_file"));
+	}
+#endif
+}
+
+TEST_CASE("Test path canonicalization keeps a URI as an absolute path", "[file_system]") {
+	auto &fs = TestLocalFileSystem();
+	// the local file system canonicalizes the paths of a file system that is not loaded yet
+	for (auto &path : {string("s3://bucket/dir/"), string("https://blobs.duckdb.org/databases/stations.duckdb")}) {
+		auto canonical = fs.CanonicalizePath(path);
+		REQUIRE(StringUtil::StartsWith(canonical, StringUtil::Split(path, "://")[0] + "://"));
+		REQUIRE(!StringUtil::Contains(canonical, FileSystem::GetWorkingDirectory()));
+	}
 }
 
 TEST_CASE("filesystem concurrent access and deletion", "[file_system]") {
@@ -801,7 +939,7 @@ TEST_CASE("filesystem concurrent access and deletion", "[file_system]") {
 
 	// Open first handle to create/write, then close it.
 	auto write_handle = fs.OpenFile(fname, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE);
-	write_handle->Write(QueryContext(), static_cast<void *>(const_cast<char *>(payload.c_str())), payload.size(),
+	write_handle->Write(FsTestContext(), static_cast<void *>(const_cast<char *>(payload.c_str())), payload.size(),
 	                    /*location=*/0);
 	write_handle->Sync();
 	write_handle.reset();
@@ -816,7 +954,7 @@ TEST_CASE("filesystem concurrent access and deletion", "[file_system]") {
 
 	// Reading from the already-open read handle should still return the content.
 	string read_back(payload.size(), '\0');
-	read_handle->Read(QueryContext(), static_cast<void *>(const_cast<char *>(read_back.data())), payload.size(),
+	read_handle->Read(FsTestContext(), static_cast<void *>(const_cast<char *>(read_back.data())), payload.size(),
 	                  /*location=*/0);
 	REQUIRE(read_back == payload);
 
@@ -875,7 +1013,7 @@ TEST_CASE("exclusive create fails when the file exists", "[file_system]") {
 			string payload = "EXCLUSIVE_CREATE_ORIGINAL_CONTENT";
 			auto handle = fs.OpenFile(fname, flags);
 			REQUIRE(handle != nullptr);
-			handle->Write(QueryContext(), payload.data(), payload.size(), 0);
+			handle->Write(FsTestContext(), payload.data(), payload.size(), 0);
 			handle->Sync();
 			handle.reset();
 			REQUIRE(fs.FileExists(fname));
@@ -890,7 +1028,7 @@ TEST_CASE("exclusive create fails when the file exists", "[file_system]") {
 			string read_back(payload.size(), '\0');
 			auto read_handle = fs.OpenFile(fname, FileFlags::FILE_FLAGS_READ);
 			REQUIRE(read_handle->GetFileSize() == payload.size());
-			read_handle->Read(QueryContext(), read_back.data(), read_back.size(), 0);
+			read_handle->Read(FsTestContext(), read_back.data(), read_back.size(), 0);
 			REQUIRE(read_back == payload);
 			read_handle.reset();
 
@@ -1553,7 +1691,7 @@ TEST_CASE("compression filesystem registration and lookup", "[file_system]") {
 	{
 		const string payload = "CREATE_COMPRESSED_FILE";
 		auto write_handle = fs.OpenFile(filepath, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE);
-		write_handle->Write(QueryContext(), static_cast<void *>(const_cast<char *>(payload.c_str())), payload.size(),
+		write_handle->Write(FsTestContext(), static_cast<void *>(const_cast<char *>(payload.c_str())), payload.size(),
 		                    0);
 		write_handle->Sync();
 	}
@@ -1564,7 +1702,7 @@ TEST_CASE("compression filesystem registration and lookup", "[file_system]") {
 	// Auto-detection matches the fake compression filesystem based on the file name.
 	FileOpenFlags flags = FileOpenFlags::FILE_FLAGS_READ;
 	flags.SetCompression(FileCompressionType::AUTO_DETECT);
-	auto file_handle = vfs.OpenFile(OpenFileInfo(filepath), flags, /*opener=*/nullptr);
+	auto file_handle = vfs.OpenFile(FsTestContext(), OpenFileInfo(filepath), flags);
 
 	// Downcast to make sure compressed file handle is created.
 	REQUIRE(file_handle != nullptr);
@@ -1574,14 +1712,14 @@ TEST_CASE("compression filesystem registration and lookup", "[file_system]") {
 
 	// Explicitly requesting the registered compression type works as well.
 	flags.SetCompression(FileCompressionType("fake_compress"));
-	file_handle = vfs.OpenFile(OpenFileInfo(filepath), flags, /*opener=*/nullptr);
+	file_handle = vfs.OpenFile(FsTestContext(), OpenFileInfo(filepath), flags);
 	REQUIRE(file_handle != nullptr);
 	REQUIRE(file_handle->Cast<FakeCompressFileHandle>().internal_file_handle != nullptr);
 	file_handle.reset();
 
 	// Explicitly requesting a compression type that has not been registered throws.
 	flags.SetCompression(FileCompressionType("nonexistent_compress"));
-	REQUIRE_THROWS(vfs.OpenFile(OpenFileInfo(filepath), flags, /*opener=*/nullptr));
+	REQUIRE_THROWS(vfs.OpenFile(FsTestContext(), OpenFileInfo(filepath), flags));
 
 	fs.RemoveFile(filepath);
 }

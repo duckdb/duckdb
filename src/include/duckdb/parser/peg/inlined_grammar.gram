@@ -1938,9 +1938,12 @@ AtTimeZoneExpression <- UnaryExpression AtTimeZoneExpressionTail*
 AtTimeZoneExpressionTail <- AtTimeZoneOperator UnaryExpression
 AtTimeZoneOperator <- 'AT' 'TIME' 'ZONE'
 # LEVEL 15
-UnaryExpression <- PrefixExpression / CustomPrefixExpression
+UnaryExpression <- PrefixExpression / PrefixedCustomExpression
 PrefixExpression <- PrefixOperator* BaseExpression
-CustomPrefixExpression <- OperatorLiteral TildeExpression
+# A custom or '~' operator takes the rest of the additive expression as its operand: - @ 1 + 2 is -(@(1 + 2))
+PrefixedCustomExpression <- PrefixOperator* CustomPrefixExpression
+CustomPrefixExpression <- CustomPrefixOperator TildeExpression
+CustomPrefixOperator <- OperatorLiteral / TildePrefixOperator
 PrefixOperator <- QualifiedOperator / MinusPrefixOperator / PlusPrefixOperator
 MinusPrefixOperator <- '-'
 PlusPrefixOperator <- '+'
@@ -2519,11 +2522,12 @@ SetAssignment <- VariableAssign VariableList
 VariableAssign <- '=' / 'TO'
 VariableList <- List(Expression)
 
-TransactionStatement <- BeginTransaction / RollbackTransaction / CommitTransaction
+TransactionStatement <- BeginTransaction / RollbackTransaction / CommitTransaction / JoinTransaction
 
 BeginTransaction <- StartOrBegin Transaction? ReadOrWrite?
 RollbackTransaction <- AbortOrRollback Transaction?
 CommitTransaction <- CommitOrEnd Transaction?
+JoinTransaction <- 'JOIN' 'TRANSACTION' StringLiteral
 
 StartOrBegin <- 'START' / 'BEGIN'
 Transaction <- 'WORK' / 'TRANSACTION'

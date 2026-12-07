@@ -2103,7 +2103,7 @@ hugeint_t IntegralValue::Get(const Value &value) {
 	case PhysicalType::UINT32:
 		return UIntegerValue::Get(value);
 	case PhysicalType::UINT64:
-		return NumericCast<int64_t>(UBigIntValue::Get(value));
+		return Hugeint::Convert(UBigIntValue::Get(value));
 	case PhysicalType::UINT128:
 		return static_cast<hugeint_t>(UhugeIntValue::Get(value));
 	default:

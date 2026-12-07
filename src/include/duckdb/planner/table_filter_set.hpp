@@ -9,10 +9,13 @@
 #pragma once
 
 #include "duckdb/planner/table_filter.hpp"
+#include "duckdb/common/enums/filter_result.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/common/types.hpp"
 #include "duckdb/common/map.hpp"
+#include "duckdb/common/array_ptr.hpp"
+#include <functional>
 
 namespace duckdb {
 
@@ -20,8 +23,13 @@ class TableFilterSet {
 public:
 	void PushFilter(ProjectionIndex col_idx, unique_ptr<TableFilter> filter);
 	void PushMultiColumnFilter(unique_ptr<TableFilter> filter);
+	//! Normalize a completed batch of already-admitted scan filters, preserving their expression forms.
+	//! On contradiction, return UNSATISFIABLE without modifying the offending column's filter.
+	FilterResult Finalize();
+	//! Whether the set contains any predicate, including optional hints.
 	bool HasFilters() const;
-	idx_t FilterCount() const;
+	//! Number of entries processed by the single-column filter kernel.
+	idx_t ColumnFilterCount() const;
 	bool HasMultiColumnFilters() const;
 	bool HasFilter(ProjectionIndex col_idx) const;
 	TableFilter &GetFilterByColumnIndexMutable(ProjectionIndex col_idx);
@@ -32,6 +40,11 @@ public:
 	void RemoveFilterByColumnIndex(ProjectionIndex col_idx);
 	void ClearFilters();
 	const vector<unique_ptr<TableFilter>> &GetMultiColumnFilters() const;
+	//! Dependencies map dense expression references to scan columns. Views are valid only during the callback.
+	void VisitFilters(const std::function<void(const TableFilter &, array_ptr<const ProjectionIndex>)> &callback) const;
+	//! Visits each dependency, including repeated columns shared by different filters.
+	void VisitColumns(const std::function<void(ProjectionIndex)> &callback) const;
+	void RemapColumns(const std::function<ProjectionIndex(ProjectionIndex)> &remap);
 
 	bool Equals(TableFilterSet &other);
 	static bool Equals(TableFilterSet *left, TableFilterSet *right);
@@ -95,20 +108,34 @@ public:
 		T entry;
 	};
 
-	TableFilterIterator<TableFilterIteratorEntry> begin() { // NOLINT: match stl API
-		return TableFilterIterator<TableFilterIteratorEntry>(TableFilterIteratorEntry(filters.begin()));
+	//! Iterates only single-column entries. VisitFilters visits every entry.
+	template <class ENTRY>
+	class ColumnFilterRange {
+	public:
+		ColumnFilterRange(ENTRY first, ENTRY last) : first(std::move(first)), last(std::move(last)) {
+		}
+		TableFilterIterator<ENTRY> begin() const { // NOLINT: match stl API
+			return TableFilterIterator<ENTRY>(first);
+		}
+		TableFilterIterator<ENTRY> end() const { // NOLINT: match stl API
+			return TableFilterIterator<ENTRY>(last);
+		}
+
+	private:
+		ENTRY first;
+		ENTRY last;
+	};
+
+	ColumnFilterRange<TableFilterIteratorEntry> ColumnFilters() {
+		return {TableFilterIteratorEntry(filters.begin()), TableFilterIteratorEntry(filters.end())};
 	}
-	TableFilterIterator<TableFilterIteratorEntry> end() { // NOLINT: match stl API
-		return TableFilterIterator<TableFilterIteratorEntry>(TableFilterIteratorEntry(filters.end()));
-	}
-	TableFilterIterator<ConstTableFilterIteratorEntry> begin() const { // NOLINT: match stl API
-		return TableFilterIterator<ConstTableFilterIteratorEntry>(ConstTableFilterIteratorEntry(filters.begin()));
-	}
-	TableFilterIterator<ConstTableFilterIteratorEntry> end() const { // NOLINT: match stl API
-		return TableFilterIterator<ConstTableFilterIteratorEntry>(ConstTableFilterIteratorEntry(filters.end()));
+	ColumnFilterRange<ConstTableFilterIteratorEntry> ColumnFilters() const {
+		return {ConstTableFilterIteratorEntry(filters.begin()), ConstTableFilterIteratorEntry(filters.end())};
 	}
 
 private:
+	void LoadSerializedPruningFilters(vector<unique_ptr<TableFilter>> filters);
+
 	map<ProjectionIndex, unique_ptr<TableFilter>> filters;
 	vector<unique_ptr<TableFilter>> multi_column_filters;
 };

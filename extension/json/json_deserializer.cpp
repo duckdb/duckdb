@@ -268,7 +268,7 @@ string JsonDeserializer::ReadString() {
 	if (!yyjson_is_str(val)) {
 		ThrowTypeError(val, "string");
 	}
-	return yyjson_get_str(val);
+	return string(yyjson_get_str(val), yyjson_get_len(val));
 }
 
 hugeint_t JsonDeserializer::ReadHugeInt() {

@@ -16,7 +16,7 @@ insert into t values (1, 'one', [1]), (2, 'two', [1, 2]), (3, 'three', null);
 
 query II rowsort
 select c.id, ts.names
-from c LEFT JOIN (
+from c LEFT JOIN LATERAL (
   select array_agg(t.name)
   from t where c.u_id = any(t.u_ids)
 ) as ts(names) on true
@@ -27,7 +27,7 @@ where ts.names IS NOT NULL;
 
 query II rowsort
 select c.id, ts.names
-from c LEFT JOIN (
+from c LEFT JOIN LATERAL (
   select array_agg(t.name)
   from t where c.u_id = any(t.u_ids)
 ) as ts(names) on true

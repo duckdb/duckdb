@@ -57,10 +57,33 @@ query I
 SELECT i FROM empty_limit_input LIMIT (SELECT 'bad')
 ----
 
+query I
+SELECT i FROM empty_limit_input LIMIT (SELECT 18446744073709551615)
+----
+
+query I
+SELECT i FROM empty_limit_input LIMIT (SELECT 'bad') %
+----
+
 statement error
 SELECT i FROM range(1) t(i) LIMIT (SELECT 'bad')
 ----
 Could not convert string
+
+statement error
+SELECT i FROM range(1) t(i) LIMIT (SELECT 18446744073709551615)
+----
+Max value 18446744073709551615 for LIMIT/OFFSET is 4611686018427387904
+
+statement error
+SELECT i FROM range(1) t(i) OFFSET (SELECT 18446744073709551615)
+----
+Max value 18446744073709551615 for LIMIT/OFFSET is 4611686018427387904
+
+statement error
+SELECT i FROM range(1) t(i) LIMIT (SELECT 'bad') %
+----
+<REGEX>:Invalid Input Error.*Could not convert string.*
 
 statement error
 SELECT i FROM empty_limit_input LIMIT (SELECT 1 UNION ALL SELECT 2)

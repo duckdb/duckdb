@@ -1,4 +1,5 @@
 #include "duckdb/parser/expression/type_expression.hpp"
+#include <bitset>
 #include "duckdb/common/types/geometry_crs.hpp"
 #include "duckdb/common/extension_type_info.hpp"
 #include "duckdb/common/exception.hpp"
@@ -12,18 +13,37 @@
 namespace duckdb {
 
 bool TypeExpression::IsSQLType(LogicalTypeId id) {
-	static const auto admitted_ids = [] {
+	static const std::bitset<256> admitted_ids = [] {
 		// TYPE has SQL syntax but is not included in AllTypes.
-		unordered_set<LogicalTypeId> ids {LogicalTypeId::SQLNULL, LogicalTypeId::TYPE};
+		std::bitset<256> ids;
+		ids.set(static_cast<uint8_t>(LogicalTypeId::SQLNULL));
+		ids.set(static_cast<uint8_t>(LogicalTypeId::TYPE));
 		for (auto &type : LogicalType::AllTypes()) {
-			ids.insert(type.id());
+			ids.set(static_cast<uint8_t>(type.id()));
 		}
 		return ids;
 	}();
-	return admitted_ids.count(id) != 0;
+	return admitted_ids.test(static_cast<uint8_t>(id));
+}
+
+bool TypeExpression::HasEmptyStructMemberName(const LogicalType &type) {
+	return TypeVisitor::Contains(type, [](const LogicalType &child) {
+		if (child.id() != LogicalTypeId::STRUCT || !child.HasParameters()) {
+			return false;
+		}
+		for (auto &entry : StructType::GetChildTypes(child)) {
+			if (entry.first.empty()) {
+				return true;
+			}
+		}
+		return false;
+	});
 }
 
 bool TypeExpression::CanRepresent(const LogicalType &type) {
+	if (HasEmptyStructMemberName(type)) {
+		return false;
+	}
 	return type.IsComplete() && !TypeVisitor::Contains(type, [](const LogicalType &child) {
 		       const bool empty_tuple = child.id() == LogicalTypeId::TUPLE && StructType::GetChildCount(child) == 0;
 		       const bool empty_enum = child.id() == LogicalTypeId::ENUM && EnumType::GetSize(child) == 0;
