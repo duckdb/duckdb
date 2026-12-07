@@ -673,7 +673,13 @@ optional_idx FunctionBinder::BindTableInOutFunction(const Identifier &name, cons
                                                     named_argument_map_t &named_parameters, ErrorData &error) {
 	VerifyNamedArgumentsAccepted(name, functions, named_arguments);
 	vector<pair<Identifier, LogicalType>> named_types;
+	identifier_set_t seen_names;
 	for (auto &named_argument : named_arguments) {
+		// reject a repeated name before overload selection, which would otherwise report no matching overload
+		if (!seen_names.insert(named_argument.first).second) {
+			throw BinderException("Duplicate named argument %s for function %s", named_argument.first,
+			                      name.GetIdentifierName());
+		}
 		named_types.emplace_back(named_argument.first,
 		                         ExpressionBinder::GetExpressionReturnType(*named_argument.second));
 	}
