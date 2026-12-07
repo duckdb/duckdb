@@ -641,9 +641,10 @@ void DataTable::Fetch(DuckTransaction &transaction, DataChunk &result, const vec
 	}
 
 	// Mixed: some rows are committed, some are local.
-	// row_groups->Fetch silently skips local row IDs, packing committed rows at 0..committed_count-1.
+	// row_groups->Fetch skips local and invisible rows, packing surviving committed rows at 0..fetched_committed-1.
 	row_groups->Fetch(transaction, result, column_ids, row_identifiers, fetch_count, state);
-	D_ASSERT(result.size() == committed_count);
+	const idx_t fetched_committed = result.size();
+	D_ASSERT(fetched_committed <= committed_count);
 
 	// Fetch local rows into a separate chunk.
 	auto &allocator = Allocator::Get(db);
@@ -653,24 +654,31 @@ void DataTable::Fetch(DuckTransaction &transaction, DataChunk &result, const vec
 	local_row_ids.Flatten();
 	ColumnFetchState local_fetch_state(state.context);
 	local_storage.FetchChunk(*this, local_row_ids, local_count, column_ids, local_chunk, local_fetch_state);
+	const idx_t fetched_local = local_chunk.size();
+	D_ASSERT(fetched_local <= local_count);
 
-	// Append local rows after committed rows in the result.
-	for (idx_t col = 0; col < result.ColumnCount(); col++) {
-		VectorOperations::Copy(local_chunk.data[col], result.data[col], local_count, 0, committed_count);
+	// Append surviving local rows after surviving committed rows in the result.
+	if (fetched_local > 0) {
+		for (idx_t col = 0; col < result.ColumnCount(); col++) {
+			VectorOperations::Copy(local_chunk.data[col], result.data[col], fetched_local, 0, fetched_committed);
+		}
 	}
-	result.SetChildCardinality(committed_count + local_count);
+	const idx_t fetched_total = fetched_committed + fetched_local;
+	result.SetChildCardinality(fetched_total);
 
-	// Build inverse permutation to restore original row order.
-	// Current layout: [committed rows in relative order | local rows in relative order].
-	SelectionVector inv_perm(fetch_count);
-	for (idx_t i = 0; i < committed_count; i++) {
-		inv_perm.set_index(committed_sel.get_index(i), i);
-	}
-	for (idx_t j = 0; j < local_count; j++) {
-		inv_perm.set_index(local_sel.get_index(j), committed_count + j);
-	}
-	for (idx_t col = 0; col < result.ColumnCount(); col++) {
-		result.data[col].Slice(inv_perm, fetch_count);
+	if (fetched_total == fetch_count) {
+		// All rows were visible: restore original row order via inverse permutation.
+		// Current layout: [committed rows in relative order | local rows in relative order].
+		SelectionVector inv_perm(fetch_count);
+		for (idx_t i = 0; i < committed_count; i++) {
+			inv_perm.set_index(committed_sel.get_index(i), i);
+		}
+		for (idx_t j = 0; j < local_count; j++) {
+			inv_perm.set_index(local_sel.get_index(j), committed_count + j);
+		}
+		for (idx_t col = 0; col < result.ColumnCount(); col++) {
+			result.data[col].Slice(inv_perm, fetch_count);
+		}
 	}
 	RowGroup::VerifyScannedValues(result);
 }
