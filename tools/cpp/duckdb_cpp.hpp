@@ -7940,15 +7940,49 @@ template <class T>
 using VectorPerField = Vector;
 
 /// @internal
-/// Reads one argument row as a `T`. The primary template covers the primitive types; the specializations add the
-/// composed forms: `std::reference_wrapper<const T>` reads in place, `std::optional<T>` absorbs NULLs, and
-/// `std::tuple<Ts...>` reads a STRUCT/TUPLE vector's fields through its child vectors, recursively.
-/// `IsValid` reports whether a row can produce a value: false when a non-optional part of it is NULL.
-template <class T>
-struct VectorReader {
-	VectorView view;
+/// A view of `vec` for reading. A layout a view cannot read, such as a sequence or FSST-compressed strings, is
+/// flattened in place first.
+inline auto ReadableView(const Vector &vec) -> VectorView {
+	if (vec.GetVectorType() == VectorType::OTHER) {
+		vec.Flatten();
+	}
+	return vec.GetView();
+}
 
-	explicit VectorReader(const Vector &vec) : view(vec.GetView()) {
+} // namespace detail
+
+/// Reads the rows of a vector as `T`, in the forms `ScalarExecutor` takes (see there). The primary template covers the
+/// primitive types; the specializations add the composed forms: `std::string_view` reads a VARCHAR or BLOB row in
+/// place, `std::reference_wrapper<const T>` reads in place, `std::optional<T>` absorbs NULLs, and `std::tuple<Ts...>`
+/// reads a STRUCT/TUPLE vector's fields through its child vectors, recursively. Any layout can be read: constants,
+/// dictionaries, and layouts that are flattened first (sequences, FSST strings). For an exec callback whose rows do
+/// not fit one `ScalarExecutor` call. Valid as long as the vector is. Unstable API.
+template <class T>
+class VectorReader {
+public:
+	explicit VectorReader(const Vector &vec) : view(detail::ReadableView(vec)) {
+	}
+	/// Whether no row is NULL, so that `IsValid` need not be asked per row.
+	bool AllValid() const {
+		return view.AllValid();
+	}
+	/// Whether a row can produce a value: false when a non-optional part of it is NULL.
+	bool IsValid(idx_t row) const {
+		return view.IsValid(row);
+	}
+	/// The value of a row for which `IsValid` holds.
+	T Get(idx_t row) const {
+		return view.Data<T>()[view.SelAt(row)];
+	}
+
+private:
+	VectorView view;
+};
+
+template <>
+class VectorReader<std::string_view> {
+public:
+	explicit VectorReader(const Vector &vec) : view(detail::ReadableView(vec)) {
 	}
 	bool AllValid() const {
 		return view.AllValid();
@@ -7956,16 +7990,19 @@ struct VectorReader {
 	bool IsValid(idx_t row) const {
 		return view.IsValid(row);
 	}
-	T Get(idx_t row) const {
-		return view.Data<T>()[view.SelAt(row)];
+	/// The bytes of a row, borrowed from the vector.
+	std::string_view Get(idx_t row) const {
+		return view.Data<varchar_t>()[view.SelAt(row)].view();
 	}
+
+private:
+	VectorView view;
 };
 
 template <class T>
-struct VectorReader<std::reference_wrapper<const T>> {
-	VectorView view;
-
-	explicit VectorReader(const Vector &vec) : view(vec.GetView()) {
+class VectorReader<std::reference_wrapper<const T>> {
+public:
+	explicit VectorReader(const Vector &vec) : view(detail::ReadableView(vec)) {
 	}
 	bool AllValid() const {
 		return view.AllValid();
@@ -7976,12 +8013,14 @@ struct VectorReader<std::reference_wrapper<const T>> {
 	std::reference_wrapper<const T> Get(idx_t row) const {
 		return std::cref(view.Data<T>()[view.SelAt(row)]);
 	}
+
+private:
+	VectorView view;
 };
 
 template <class T>
-struct VectorReader<std::optional<T>> {
-	VectorReader<T> inner;
-
+class VectorReader<std::optional<T>> {
+public:
 	explicit VectorReader(const Vector &vec) : inner(vec) {
 	}
 	bool AllValid() const {
@@ -7997,15 +8036,16 @@ struct VectorReader<std::optional<T>> {
 		}
 		return inner.Get(row);
 	}
+
+private:
+	VectorReader<T> inner;
 };
 
 template <class... Ts>
-struct VectorReader<std::tuple<Ts...>> {
-	VectorView view;
-	std::tuple<VectorReader<Ts>...> children;
-
+class VectorReader<std::tuple<Ts...>> {
+public:
 	explicit VectorReader(const Vector &vec)
-	    : view(vec.GetView()), children(MakeChildren(vec, std::index_sequence_for<Ts...> {})) {
+	    : view(detail::ReadableView(vec)), children(MakeChildren(vec, std::index_sequence_for<Ts...> {})) {
 	}
 	bool AllValid() const {
 		return AllValidImpl(std::index_sequence_for<Ts...> {});
@@ -8036,25 +8076,23 @@ private:
 	std::tuple<Ts...> GetImpl(idx_t entry, std::index_sequence<Is...>) const {
 		return std::tuple<Ts...> {std::get<Is>(children).Get(entry)...};
 	}
+
+	VectorView view;
+	std::tuple<VectorReader<Ts>...> children;
 };
 
-/// @internal
-/// Writes one result row as a `T` into a FLAT vector, mirroring `VectorReader`'s type forms: primitives write the
-/// element, `std::optional<T>` turns nullopt into a NULL row, and `std::tuple<Ts...>` writes a STRUCT/TUPLE vector's
-/// fields through its child vectors, recursively. NULLs go through the validity mask directly (fetched on first use, so
-/// the all-valid path allocates no mask): the result's size is set by the engine only after the callback, so the
-/// size-checked `Vector::SetNull` is not usable here. `ResetValidity` readies the masks before a loop that may write
-/// NULLs; nulling a tuple row nulls its fields too, keeping the engine's nested-NULL invariant.
+/// Writes the rows of a FLAT vector of `count` rows as `T`, mirroring `VectorReader`'s forms: primitives write the
+/// element, `std::string_view` (or `std::string`) copies the bytes of a VARCHAR or BLOB row into the vector's heap,
+/// `std::optional<T>` turns nullopt into a NULL row, and `std::tuple<Ts...>` writes a STRUCT/TUPLE vector's fields
+/// through its child vectors, recursively. Rows can be written in any order. A NULL marks the row in the validity
+/// mask, which is fetched and reset to all valid on the first NULL, so a run without NULLs touches no mask; the
+/// size-checked `Vector::SetNull` is not usable here, as the engine sets the size of an exec callback's result only
+/// after the callback. Nulling a tuple row nulls its fields too, keeping the engine's nested-NULL invariant.
+/// Unstable API.
 template <class T>
-struct VectorWriter {
-	Vector &vec;
-	T *data;
-	ValidityMask mask {nullptr};
-
-	explicit VectorWriter(Vector &vec) : vec(vec), data(vec.GetDataMutable<T>()) {
-	}
-	void ResetValidity(idx_t count) {
-		Mask().SetAllValid(count);
+class VectorWriter {
+public:
+	VectorWriter(Vector &vec, idx_t count) : vec(vec), count(count), data(vec.GetDataMutable<T>()) {
 	}
 	void Set(idx_t row, const T &value) {
 		data[row] = value;
@@ -8067,19 +8105,59 @@ private:
 	ValidityMask &Mask() {
 		if (!mask.words) {
 			mask = vec.GetValidityMutable();
+			mask.SetAllValid(count);
 		}
 		return mask;
 	}
+
+	Vector &vec;
+	idx_t count;
+	T *data;
+	ValidityMask mask {nullptr};
+};
+
+/// A string row is copied into the vector's heap without UTF-8 validation, which would cost a call per row: the
+/// bytes of a VARCHAR result must be valid UTF-8. The source only needs to live for the `Set` call, so a callable can
+/// build each row in one buffer it reuses, and return a view of it, without allocating per row.
+template <>
+class VectorWriter<std::string_view> {
+public:
+	VectorWriter(Vector &vec, idx_t count)
+	    : vec(vec), count(count), heap(vec.GetHeap()), data(vec.GetDataMutable<varchar_t>()) {
+	}
+	void Set(idx_t row, std::string_view value) {
+		data[row] = heap.AddStringUnsafe(value);
+	}
+	void SetNull(idx_t row) {
+		Mask().SetInvalid(row);
+	}
+
+private:
+	ValidityMask &Mask() {
+		if (!mask.words) {
+			mask = vec.GetValidityMutable();
+			mask.SetAllValid(count);
+		}
+		return mask;
+	}
+
+	Vector &vec;
+	idx_t count;
+	Arena heap;
+	varchar_t *data;
+	ValidityMask mask {nullptr};
+};
+
+template <>
+class VectorWriter<std::string> : public VectorWriter<std::string_view> {
+public:
+	using VectorWriter<std::string_view>::VectorWriter;
 };
 
 template <class T>
-struct VectorWriter<std::optional<T>> {
-	VectorWriter<T> inner;
-
-	explicit VectorWriter(Vector &vec) : inner(vec) {
-	}
-	void ResetValidity(idx_t count) {
-		inner.ResetValidity(count);
+class VectorWriter<std::optional<T>> {
+public:
+	VectorWriter(Vector &vec, idx_t count) : inner(vec, count) {
 	}
 	void Set(idx_t row, const std::optional<T> &value) {
 		if (value) {
@@ -8091,22 +8169,17 @@ struct VectorWriter<std::optional<T>> {
 	void SetNull(idx_t row) {
 		inner.SetNull(row);
 	}
+
+private:
+	VectorWriter<T> inner;
 };
 
 template <class... Ts>
-struct VectorWriter<std::tuple<Ts...>> {
-	Vector &vec;
-	std::tuple<VectorPerField<Ts>...> child_vectors;
-	std::tuple<VectorWriter<Ts>...> children;
-	ValidityMask mask {nullptr};
-
-	explicit VectorWriter(Vector &vec)
-	    : vec(vec), child_vectors(MakeChildVectors(vec, std::index_sequence_for<Ts...> {})),
-	      children(MakeChildWriters(child_vectors, std::index_sequence_for<Ts...> {})) {
-	}
-	void ResetValidity(idx_t count) {
-		Mask().SetAllValid(count);
-		ResetValidityImpl(count, std::index_sequence_for<Ts...> {});
+class VectorWriter<std::tuple<Ts...>> {
+public:
+	VectorWriter(Vector &vec, idx_t count)
+	    : vec(vec), count(count), child_vectors(MakeChildVectors(vec, std::index_sequence_for<Ts...> {})),
+	      children(MakeChildWriters(child_vectors, count, std::index_sequence_for<Ts...> {})) {
 	}
 	void Set(idx_t row, const std::tuple<Ts...> &value) {
 		SetImpl(row, value, std::index_sequence_for<Ts...> {});
@@ -8119,17 +8192,13 @@ struct VectorWriter<std::tuple<Ts...>> {
 
 private:
 	template <size_t... Is>
-	static std::tuple<VectorPerField<Ts>...> MakeChildVectors(Vector &vec, std::index_sequence<Is...>) {
-		return std::tuple<VectorPerField<Ts>...> {vec.GetChild(Is)...};
+	static std::tuple<detail::VectorPerField<Ts>...> MakeChildVectors(Vector &vec, std::index_sequence<Is...>) {
+		return std::tuple<detail::VectorPerField<Ts>...> {vec.GetChild(Is)...};
 	}
 	template <size_t... Is>
-	static std::tuple<VectorWriter<Ts>...> MakeChildWriters(std::tuple<VectorPerField<Ts>...> &vectors,
-	                                                        std::index_sequence<Is...>) {
-		return std::tuple<VectorWriter<Ts>...> {VectorWriter<Ts>(std::get<Is>(vectors))...};
-	}
-	template <size_t... Is>
-	void ResetValidityImpl(idx_t count, std::index_sequence<Is...>) {
-		(std::get<Is>(children).ResetValidity(count), ...);
+	static std::tuple<VectorWriter<Ts>...> MakeChildWriters(std::tuple<detail::VectorPerField<Ts>...> &vectors,
+	                                                        idx_t count, std::index_sequence<Is...>) {
+		return std::tuple<VectorWriter<Ts>...> {VectorWriter<Ts>(std::get<Is>(vectors), count)...};
 	}
 	template <size_t... Is>
 	void SetImpl(idx_t row, const std::tuple<Ts...> &value, std::index_sequence<Is...>) {
@@ -8142,12 +8211,69 @@ private:
 	ValidityMask &Mask() {
 		if (!mask.words) {
 			mask = vec.GetValidityMutable();
+			mask.SetAllValid(count);
 		}
 		return mask;
 	}
+
+	Vector &vec;
+	idx_t count;
+	std::tuple<detail::VectorPerField<Ts>...> child_vectors;
+	std::tuple<VectorWriter<Ts>...> children;
+	ValidityMask mask {nullptr};
 };
 
-} // namespace detail
+/// Writes the rows of a FLAT LIST vector of `count` rows whose element type is the primitive `T`, NULLs included. A
+/// list is as long as the elements appended after its `StartList`, until the next `StartList`, `SetNull` or `Finish`;
+/// an empty list is a `StartList` without elements. The elements of all rows go to the child vector in the order they
+/// are appended, which grows as needed, so a row's length need not be known up front. Every row must be started or
+/// nulled, and `Finish` sets the child's size once all rows are written. A list result does not fit
+/// `ScalarExecutor`'s one-value-per-row shape without allocating per row, so this drives the rows instead. Unstable
+/// API.
+template <class T>
+class ListVectorWriter {
+public:
+	ListVectorWriter(Vector &vec, idx_t count)
+	    : child(vec.GetChild(0)), entries(vec.GetDataMutable<list_entry_t>()), writer(vec, count) {
+	}
+
+	/// Starts the list of `row`.
+	void StartList(idx_t row) {
+		entries[row].offset = size;
+		entries[row].length = 0;
+		current = &entries[row];
+	}
+	/// Appends an element to the list last started.
+	void Append(const T &value) {
+		if (size == capacity) {
+			capacity = capacity < 1024 ? 2048 : capacity * 2;
+			child.SetSize(capacity);
+			data = child.GetDataMutable<T>();
+		}
+		data[size++] = value;
+		current->length++;
+	}
+	/// Makes `row` NULL.
+	void SetNull(idx_t row) {
+		entries[row].offset = size;
+		entries[row].length = 0;
+		current = nullptr;
+		writer.SetNull(row);
+	}
+	/// Sets the size of the child vector to the elements appended.
+	void Finish() {
+		child.SetSize(size);
+	}
+
+private:
+	Vector child;
+	list_entry_t *entries;
+	VectorWriter<list_entry_t> writer;
+	list_entry_t *current = nullptr;
+	T *data = nullptr;
+	idx_t size = 0;
+	idx_t capacity = 0;
+};
 
 /// Row-at-a-time execution helper for exec callbacks: give it the value types and a callable and it handles the
 /// vector plumbing -- argument layout (selection vectors, constants), NULL propagation, and writing the result. For a
@@ -8161,16 +8287,22 @@ private:
 /// type. Each type is composed from these forms:
 ///
 /// - A primitive type (`VectorView::Data`'s element types) passes or returns the value itself.
+/// - `std::string_view` passes the bytes of a VARCHAR or BLOB argument, borrowed from the vector. As a result it
+///   copies the returned bytes into the result vector, without UTF-8 validation: the callable must return valid UTF-8
+///   for a VARCHAR. The bytes need only live until the row is written, so the callable can build every row in one
+///   buffer it reuses and return a view of it, which saves an allocation per row over returning a `std::string`.
+///   `std::string` is accepted as a result too, for a callable that builds a new string per row.
 /// - `std::reference_wrapper<const T>` (arguments only) passes a reference into the vector instead of a copy.
 /// - `std::optional<T>` makes NULL part of the value: an argument arrives as nullopt when its row is NULL instead of
 ///   nulling the row, and a result of nullopt makes the row NULL. Meaningful for arguments only when the function
 ///   uses special NULL handling; under the default the engine assumes NULL in, NULL out.
 /// - `std::tuple<Ts...>` maps a STRUCT/TUPLE vector to its fields, read from and written to the child vectors; the
-///   forms nest, so a field can itself be optional, a reference, or a tuple.
+///   forms nest, so a field can itself be optional, a string, a reference, or a tuple.
 ///
 /// Rows follow SQL's default NULL handling: a row where any non-optional part of any argument is NULL yields NULL,
-/// and the callable is not invoked for it. Functions over strings or other unrepresented types drive the vectors
-/// directly instead.
+/// and the callable is not invoked for it. Arguments are read in any layout, see `VectorReader`. An exec callback
+/// whose rows do not fit one call, e.g. one that reports a failure per row, or writes a LIST, drives the rows itself
+/// with `VectorReader`, `VectorWriter` and `ListVectorWriter`.
 class ScalarExecutor {
 public:
 	/// Fills the exec callback's result vector by invoking `fun` once per participating row.
@@ -8200,8 +8332,8 @@ public:
 	/// @param fun The callable computing one row: `RESULT(ARGS...)`.
 	template <class RESULT, class... ARGS, class FUN>
 	static void Execute(detail::VectorPerArg<ARGS>... args, Vector &result, idx_t count, FUN fun) {
-		std::tuple<detail::VectorReader<ARGS>...> readers {detail::VectorReader<ARGS>(args)...};
-		detail::VectorWriter<RESULT> writer(result);
+		std::tuple<VectorReader<ARGS>...> readers {VectorReader<ARGS>(args)...};
+		VectorWriter<RESULT> writer(result, count);
 		Run(readers, writer, count, fun, std::index_sequence_for<ARGS...> {});
 	}
 
@@ -8209,14 +8341,14 @@ private:
 	template <class RESULT, class... ARGS, class FUN, size_t... Is>
 	static void ExecuteImpl(ScalarFunction::ExecInput &input, Vector &result, idx_t count, FUN &fun,
 	                        std::index_sequence<Is...> seq) {
-		std::tuple<detail::VectorReader<ARGS>...> readers {detail::VectorReader<ARGS>(input.GetArg(Is))...};
-		detail::VectorWriter<RESULT> writer(result);
+		std::tuple<VectorReader<ARGS>...> readers {VectorReader<ARGS>(input.GetArg(Is))...};
+		VectorWriter<RESULT> writer(result, count);
 		Run(readers, writer, count, fun, seq);
 	}
 
 	template <class RESULT, class... ARGS, class FUN, size_t... Is>
-	static void Run(const std::tuple<detail::VectorReader<ARGS>...> &readers, detail::VectorWriter<RESULT> &writer,
-	                idx_t count, FUN &fun, std::index_sequence<Is...>) {
+	static void Run(const std::tuple<VectorReader<ARGS>...> &readers, VectorWriter<RESULT> &writer, idx_t count,
+	                FUN &fun, std::index_sequence<Is...>) {
 		if ((... && std::get<Is>(readers).AllValid())) {
 			for (idx_t i = 0; i < count; i++) {
 				writer.Set(i, fun(std::get<Is>(readers).Get(i)...));
@@ -8225,7 +8357,6 @@ private:
 		}
 
 		// Some argument row is NULL: propagate row by row through the result's mask.
-		writer.ResetValidity(count);
 		for (idx_t i = 0; i < count; i++) {
 			if ((... && std::get<Is>(readers).IsValid(i))) {
 				writer.Set(i, fun(std::get<Is>(readers).Get(i)...));
