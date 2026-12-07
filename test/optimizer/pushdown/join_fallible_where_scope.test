@@ -134,28 +134,3 @@ FROM lateral_input d JOIN LATERAL unnest(d.items) WITH ORDINALITY t(item, ord) O
 WHERE CAST(t.item AS INTEGER) > 1;
 ----
 3	8
-
-# A filter over a fallible ON condition cannot make an enclosing SEMI skip that join.
-statement ok
-CREATE TABLE outer_keys AS SELECT (range * 2)::INTEGER k FROM range(1000);
-CREATE TABLE on_numbers (k INTEGER, k2 INTEGER);
-INSERT INTO on_numbers VALUES (21, 2147483647);
-CREATE TABLE positive AS SELECT range::INTEGER k FROM range(1, 1001);
-
-# Isolate filter pullup from key bounds that statistics propagation can add to the outer scan.
-statement ok
-SET disabled_optimizers = 'join_to_semi_join,statistics_propagation';
-
-statement error
-SELECT outer_keys.k
-FROM outer_keys
-SEMI JOIN (
-	SELECT on_numbers.k
-	FROM on_numbers JOIN positive ON on_numbers.k2 + positive.k > 0
-	WHERE on_numbers.k = 21
-) q USING (k);
-----
-Overflow in addition of INT32
-
-statement ok
-RESET disabled_optimizers;

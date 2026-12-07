@@ -24,6 +24,4 @@ struct SubtractFunction {
 	static ScalarFunction GetFunction(const LogicalType &left_type, const LogicalType &right_type);
 };
 
-bool IsIntegerDivideFunction(const BoundScalarFunction &function);
-
 } // namespace duckdb

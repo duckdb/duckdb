@@ -12,14 +12,6 @@
 
 namespace duckdb {
 
-bool FilterPullup::HasFallibleInnerAnyCondition(const LogicalOperator &op) {
-	if (op.type != LogicalOperatorType::LOGICAL_ANY_JOIN) {
-		return false;
-	}
-	auto &join = op.Cast<LogicalAnyJoin>();
-	return join.join_type == JoinType::INNER && join.condition->CanThrow();
-}
-
 static bool HasComputedJoinOperands(const Expression &lhs, const Expression &rhs) {
 	return !lhs.IsScalar() && !rhs.IsScalar() &&
 	       (lhs.GetExpressionType() != ExpressionType::BOUND_COLUMN_REF ||
@@ -194,7 +186,7 @@ unique_ptr<LogicalOperator> FilterPullup::PullupInnerJoin(unique_ptr<LogicalOper
 	if (op->type == LogicalOperatorType::LOGICAL_DELIM_JOIN) {
 		return op;
 	}
-	if (HasFallibleInnerAnyCondition(*op)) {
+	if (op->type == LogicalOperatorType::LOGICAL_ANY_JOIN && op->Cast<LogicalAnyJoin>().condition->CanThrow()) {
 		// Keep arbitrary fallible ON conditions owned by the join.
 		return FinishPullup(std::move(op));
 	}
