@@ -162,9 +162,7 @@ public:
 
 public:
 	CardinalityValue GetDistinctCount() const;
-	bool HasReliableDistinctCount() const;
 	ExpressionType GetComparisonType();
-	bool IsInnerEquality();
 	FilterInfo &GetFilter() const;
 	JoinPredicate &GetPredicate() const;
 
@@ -237,16 +235,8 @@ CardinalityValue FilterInfoWithTotalDomains::GetDistinctCount() const {
 	return distinct_count;
 }
 
-bool FilterInfoWithTotalDomains::HasReliableDistinctCount() const {
-	return domain_estimate.get().HasReliableDistinctCount();
-}
-
 ExpressionType FilterInfoWithTotalDomains::GetComparisonType() {
 	return GetPredicate().GetComparisonType();
-}
-
-bool FilterInfoWithTotalDomains::IsInnerEquality() {
-	return GetPredicate().IsEquivalencePredicate();
 }
 
 FilterInfo &FilterInfoWithTotalDomains::GetFilter() const {
@@ -536,9 +526,38 @@ CardinalityValue CardinalityEstimation::GetJoinPairCap(JoinRelationSet &join_pai
 	return cap;
 }
 
-CardinalityValue CardinalityEstimation::GetUniqueJoinPairDomain(JoinRelationSet &join_pair,
-                                                                const vector<EqualitySelectivityTerm> &terms,
-                                                                const EqualitySelectivity &equalities) {
+//! Numerical estimates for the equality factors of one requested set.
+class CardinalityEstimation::EqualityEstimates {
+public:
+	EqualityEstimates(CardinalityEstimation &estimation, const EqualitySelectivity &equalities)
+	    : estimation(estimation), equalities(equalities) {
+	}
+
+public:
+	CardinalityValue GetSelectivity(JoinRelationSet &join_pair, const EqualitySelectivityFactor &factor);
+
+private:
+	struct DomainCap {
+		CardinalityValue largest_domain;
+		optional<CardinalityValue> cap;
+	};
+
+	//! Exact key coverage stays pair-specific; statistical support can be shared across factors.
+	CardinalityValue GetUniqueKeyDomain(JoinRelationSet &join_pair, const vector<EqualitySelectivityTerm> &terms);
+	CardinalityValue GetJointDomain(JoinRelationSet &join_pair, const vector<EqualitySelectivityTerm> &terms);
+	optional<CardinalityValue> GetDomainCap(const vector<EqualitySelectivityTerm> &terms, CardinalityValue largest);
+
+private:
+	CardinalityEstimation &estimation;
+	const EqualitySelectivity &equalities;
+
+	//! Coordinate identities and supporting leaves are fixed only for this request.
+	map<vector<idx_t>, vector<DomainCap>> domain_caps;
+};
+
+CardinalityValue
+CardinalityEstimation::EqualityEstimates::GetUniqueKeyDomain(JoinRelationSet &join_pair,
+                                                             const vector<EqualitySelectivityTerm> &terms) {
 	D_ASSERT(join_pair.count == 2);
 	column_binding_set_t bindings;
 	for (auto &term : terms) {
@@ -552,13 +571,13 @@ CardinalityValue CardinalityEstimation::GetUniqueJoinPairDomain(JoinRelationSet 
 	CardinalityValue domain(0);
 	for (idx_t relation_index = 0; relation_index < join_pair.count; relation_index++) {
 		auto relation = join_pair.relations[relation_index];
-		for (auto &unique_key : leaves.at(relation.index).unique_keys) {
+		for (auto &unique_key : estimation.leaves.at(relation.index).unique_keys) {
 			bool covered = !unique_key.empty();
 			for (auto column : unique_key) {
 				covered &= bindings.count(ColumnBinding(TableIndex(relation.index), ProjectionIndex(column))) != 0;
 			}
 			if (covered) {
-				domain = MaxValue(domain, GetNumerator(set_manager.GetJoinRelation(relation)));
+				domain = MaxValue(domain, estimation.GetNumerator(estimation.set_manager.GetJoinRelation(relation)));
 				break;
 			}
 		}
@@ -566,9 +585,38 @@ CardinalityValue CardinalityEstimation::GetUniqueJoinPairDomain(JoinRelationSet 
 	return domain;
 }
 
-CardinalityValue CardinalityEstimation::GetJointDomain(JoinRelationSet &join_pair,
-                                                       const vector<EqualitySelectivityTerm> &terms,
-                                                       const EqualitySelectivity &equalities) {
+optional<CardinalityValue>
+CardinalityEstimation::EqualityEstimates::GetDomainCap(const vector<EqualitySelectivityTerm> &terms,
+                                                       CardinalityValue largest) {
+	vector<idx_t> coordinates;
+	coordinates.reserve(terms.size());
+	for (auto &term : terms) {
+		coordinates.push_back(term.equality_class);
+	}
+	std::sort(coordinates.begin(), coordinates.end());
+	auto &entries = domain_caps[coordinates];
+	for (auto &entry : entries) {
+		// Rounded-equal domains can differ in subsequent admission comparisons.
+		if (entry.largest_domain.HasSameRepresentation(largest)) {
+			return entry.cap;
+		}
+	}
+	CompositeJoinPairStats stats;
+	stats.RegisterDistinctCount(largest);
+	optional<CardinalityValue> cap;
+	for (auto relation : equalities.GetCommonRelations(terms)) {
+		auto rows = estimation.GetNumerator(estimation.set_manager.GetJoinRelation(relation));
+		if (stats.CanApplyCap(rows) && rows >= largest) {
+			cap = cap ? MinValue(*cap, rows) : rows;
+		}
+	}
+	entries.push_back({largest, cap});
+	return cap;
+}
+
+CardinalityValue
+CardinalityEstimation::EqualityEstimates::GetJointDomain(JoinRelationSet &join_pair,
+                                                         const vector<EqualitySelectivityTerm> &terms) {
 	CardinalityValue product(1);
 	CardinalityValue largest(1);
 	for (auto &term : terms) {
@@ -578,19 +626,11 @@ CardinalityValue CardinalityEstimation::GetJointDomain(JoinRelationSet &join_pai
 	if (terms.size() < 2) {
 		return product;
 	}
-	auto key_domain = GetUniqueJoinPairDomain(join_pair, terms, equalities);
+	auto key_domain = GetUniqueKeyDomain(join_pair, terms);
 	if (key_domain > 0) {
 		return MaxValue(largest, key_domain);
 	}
-	CompositeJoinPairStats stats;
-	stats.RegisterDistinctCount(largest);
-	optional<CardinalityValue> cap;
-	for (auto relation : equalities.GetCommonRelations(terms)) {
-		auto rows = GetNumerator(set_manager.GetJoinRelation(relation));
-		if (stats.CanApplyCap(rows) && rows >= largest) {
-			cap = cap ? MinValue(*cap, rows) : rows;
-		}
-	}
+	auto cap = GetDomainCap(terms, largest);
 	if (cap) {
 		return MinValue(product, *cap);
 	}
@@ -607,9 +647,8 @@ CardinalityValue CardinalityEstimation::GetJointDomain(JoinRelationSet &join_pai
 	return MinValue(product, largest * CardinalityValue(1 + additional_domains.size()));
 }
 
-CardinalityValue CardinalityEstimation::GetEqualitySelectivity(JoinRelationSet &join_pair,
-                                                               const EqualitySelectivityFactor &factor,
-                                                               const EqualitySelectivity &equalities) {
+CardinalityValue CardinalityEstimation::EqualityEstimates::GetSelectivity(JoinRelationSet &join_pair,
+                                                                          const EqualitySelectivityFactor &factor) {
 	CardinalityValue domain(1);
 	CardinalityValue implied_domain(1);
 	unordered_set<idx_t> coordinates;
@@ -622,8 +661,8 @@ CardinalityValue CardinalityEstimation::GetEqualitySelectivity(JoinRelationSet &
 	}
 	// Multiple bindings in one coordinate retain scalar rank on both sides of the quotient.
 	if (coordinates.size() == factor.terms.size()) {
-		domain = GetJointDomain(join_pair, factor.terms, equalities);
-		implied_domain = GetJointDomain(join_pair, factor.implied, equalities);
+		domain = GetJointDomain(join_pair, factor.terms);
+		implied_domain = GetJointDomain(join_pair, factor.implied);
 	}
 	return MinValue(CardinalityValue(1), implied_domain / domain);
 }
@@ -660,13 +699,14 @@ CardinalityValue CardinalityEstimation::GetSelectivity(JoinRelationSet &set) {
 		}
 	}
 	EqualitySelectivity equalities(equality_terms);
+	EqualityEstimates estimates(*this, equalities);
 	for (auto pair_ref : pairs) {
 		auto &pair = pair_ref.get();
 		auto factor = equalities.Connect(pair);
 		if (factor.terms.size() == factor.implied.size()) {
 			continue;
 		}
-		selectivity *= GetEqualitySelectivity(pair, factor, equalities);
+		selectivity *= estimates.GetSelectivity(pair, factor);
 	}
 	return selectivity;
 }

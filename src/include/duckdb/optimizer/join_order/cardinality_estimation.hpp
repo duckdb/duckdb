@@ -13,13 +13,10 @@
 namespace duckdb {
 
 class JoinEqualityClosure;
-class EqualitySelectivity;
 struct RelationsSetToStats;
 struct FilterInfoWithTotalDomains;
 struct LogicalJoinStats;
 struct ResidualFilterStats;
-struct EqualitySelectivityTerm;
-struct EqualitySelectivityFactor;
 
 struct RegionEstimate {
 public:
@@ -54,6 +51,7 @@ public:
 
 private:
 	class ColumnProjection;
+	class EqualityEstimates;
 
 	//! Prepare numerical evidence for the fixed predicate stage.
 	void PrepareStageEqualities(const vector<unique_ptr<JoinOrderOperator>> &operators);
@@ -89,13 +87,6 @@ private:
 	                                               FilterInfoWithTotalDomains &filter);
 	CardinalityValue GetLeftJoinSelectivity(const JoinOrderOperator &join_operator);
 	CardinalityValue GetJoinPairCap(JoinRelationSet &join_pair);
-	//! Key combinations when equalities cover an input unique key, or zero without such coverage.
-	CardinalityValue GetUniqueJoinPairDomain(JoinRelationSet &join_pair, const vector<EqualitySelectivityTerm> &terms,
-	                                         const EqualitySelectivity &equalities);
-	CardinalityValue GetJointDomain(JoinRelationSet &join_pair, const vector<EqualitySelectivityTerm> &terms,
-	                                const EqualitySelectivity &equalities);
-	CardinalityValue GetEqualitySelectivity(JoinRelationSet &join_pair, const EqualitySelectivityFactor &factor,
-	                                        const EqualitySelectivity &equalities);
 
 private:
 	//! Region-owned predicate identities and fixed placement for this evaluation.
