@@ -272,6 +272,8 @@ struct BaseRequest {
 	optional_ptr<HTTPRetryBudget> retry_budget;
 	//! Called synchronously after each response and before retry admission. Exceptions are terminal.
 	//! Consumers must ensure request inputs and response handlers can be replayed.
+	//! Retry decisions do not change HTTP success. With try_request, consumers must still validate the final
+	//! response when retries are exhausted.
 	std::function<HTTPRetryAction(const BaseRequest &, const HTTPResponse &)> retry_callback;
 
 	//! Requests will optionally contain their timings

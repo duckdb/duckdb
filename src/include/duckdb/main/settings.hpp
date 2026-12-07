@@ -2713,7 +2713,8 @@ struct RedactHttpLogsSetting {
 	using RETURN_TYPE = bool;
 	static constexpr const char *Name = "redact_http_logs";
 	static constexpr const char *Description =
-	    "Redact HTTP header values in logs unless their names are explicitly allowed.";
+	    "Redact HTTP header values in logs unless their names are explicitly allowed, and redact URL user information, "
+	    "query strings and fragments in HTTP logs and request diagnostics.";
 	static constexpr const char *InputType = "BOOLEAN";
 	static constexpr bool IsDebug = false;
 	static constexpr bool IsDeprecated = false;
