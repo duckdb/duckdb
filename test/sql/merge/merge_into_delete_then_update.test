@@ -71,7 +71,8 @@ Conflict on update
 statement ok
 ROLLBACK
 
-# mix of committed and transaction-local target rows in the same update chunk (committed row deleted first)
+# mix of committed and transaction-local target rows in the same update chunk (committed row deleted first);
+# the extra non-matching source rows keep pk on the hash join build side so both rows land in one chunk
 statement ok
 BEGIN
 
@@ -171,3 +172,22 @@ query II
 SELECT count(*), sum(a) FROM t
 ----
 10	0
+
+# a DELETE and a delete+insert UPDATE (PK column) of the same row conflict when the delete runs first
+statement ok
+BEGIN
+
+statement maybe
+MERGE INTO pk USING src ON pk.id = src.id
+WHEN MATCHED AND src.k = 1 THEN DELETE
+WHEN MATCHED THEN UPDATE SET id = 100;
+----
+Conflict on update
+
+statement ok
+ROLLBACK
+
+query III
+SELECT count(*), max(id), sum(a) FROM pk
+----
+10	9	0

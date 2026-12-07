@@ -666,8 +666,8 @@ void DataTable::Fetch(DuckTransaction &transaction, DataChunk &result, const vec
 	const idx_t fetched_total = fetched_committed + fetched_local;
 	result.SetChildCardinality(fetched_total);
 
+	// Restore input order when all rows survived; partial fetches have no 1:1 positional mapping anyway.
 	if (fetched_total == fetch_count) {
-		// All rows were visible: restore original row order via inverse permutation.
 		// Current layout: [committed rows in relative order | local rows in relative order].
 		SelectionVector inv_perm(fetch_count);
 		for (idx_t i = 0; i < committed_count; i++) {
