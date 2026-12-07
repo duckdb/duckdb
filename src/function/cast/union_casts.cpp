@@ -1,3 +1,7 @@
+#include "duckdb/common/vector_operations/vector_operations.hpp"
+#include "duckdb/common/operator/cast_operators.hpp"
+#include "duckdb/common/vector_operations/vector_operations.hpp"
+#include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/vector/constant_vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/union_vector.hpp"
@@ -112,7 +116,9 @@ static unique_ptr<BoundCastData> BindToUnionMemberCast(BindCastInput &input, con
 		throw ConversionException(message);
 	}
 
-	// otherwise, return the selected cast
+	// otherwise, return the selected cast, which is the only member cast that is applied
+	input.stability = candidates[0].member_casts[0].GetStability();
+	input.fallible = candidates[0].member_casts[0].IsFallible();
 	return make_uniq<UnionMemberBoundCastData>(std::move(candidates[0]));
 }
 
@@ -234,6 +240,15 @@ static bool ToUnionMemberCast(Vector &source, Vector &result, idx_t count, CastP
 	return all_converted;
 }
 
+//! Map the tag of a source union value to the tag of the target union
+static union_tag_t MapUnionTag(const UnionMemberBoundCastData &cast_data, union_tag_t source_tag) {
+	if (source_tag >= cast_data.tag_map.size()) {
+		throw DataCorruptionException("UNION tag %d is out of range for a UNION with %d members", source_tag,
+		                              cast_data.tag_map.size());
+	}
+	return cast_data.tag_map[source_tag];
+}
+
 static bool UnionMemberToMemberCast(Vector &source, Vector &result, idx_t count, CastParameters &parameters) {
 	auto &cast_data = parameters.cast_data->Cast<UnionMemberBoundCastData>();
 	auto &lstate = parameters.local_state->Cast<StructCastLocalState>();
@@ -284,7 +299,7 @@ static bool UnionMemberToMemberCast(Vector &source, Vector &result, idx_t count,
 		} else {
 			// map the tag
 			auto source_tag = ConstantVector::GetData<union_tag_t>(source_tag_vector)[0];
-			auto mapped_tag = cast_data.tag_map[source_tag];
+			auto mapped_tag = MapUnionTag(cast_data, source_tag);
 			ConstantVector::GetData<union_tag_t>(result_tag_vector)[0] = UnsafeNumericCast<union_tag_t>(mapped_tag);
 			// the selected member failed to cast (under TRY_CAST) - the union becomes NULL
 			if (!all_converted && UnionVector::GetMember(source, source_tag).Validity().IsValid(0) &&
@@ -316,7 +331,7 @@ static bool UnionMemberToMemberCast(Vector &source, Vector &result, idx_t count,
 			auto entry = source_tag_entries[row_idx];
 			if (entry.IsValid()) {
 				// map the tag
-				auto target_tag = cast_data.tag_map[entry.GetValue()];
+				auto target_tag = MapUnionTag(cast_data, entry.GetValue());
 				FlatVector::GetDataMutable<union_tag_t>(result_tag_vector)[row_idx] =
 				    UnsafeNumericCast<union_tag_t>(target_tag);
 				// the selected member failed to cast (under TRY_CAST) - the union becomes NULL
@@ -338,6 +353,30 @@ static bool UnionMemberToMemberCast(Vector &source, Vector &result, idx_t count,
 	return all_converted;
 }
 
+//--------------------------------------------------------------------------------------------------
+// Impossible casts: raise the bind error when executed, TRY_CAST turns it into NULL
+//--------------------------------------------------------------------------------------------------
+struct UnionImpossibleCastData : public BoundCastData {
+	explicit UnionImpossibleCastData(string message_p) : message(std::move(message_p)) {
+	}
+
+	string message;
+
+	unique_ptr<BoundCastData> Copy() const override {
+		return make_uniq<UnionImpossibleCastData>(message);
+	}
+};
+
+static bool UnionImpossibleCast(Vector &source, Vector &result, idx_t count, CastParameters &parameters) {
+	bool success = true;
+	if (VectorOperations::HasNotNull(source)) {
+		HandleCastError::AssignError(parameters.cast_data->Cast<UnionImpossibleCastData>().message, parameters);
+		success = false;
+	}
+	ConstantVector::SetNull(result, count_t(count));
+	return success;
+}
+
 static bool ToUnionCast(Vector &source, Vector &result, idx_t count, CastParameters &parameters) {
 	D_ASSERT(result.GetType().id() == LogicalTypeId::UNION);
 	auto &cast_data = parameters.cast_data->Cast<UnionMemberBoundCastData>();
@@ -354,8 +393,12 @@ BoundCastInfo DefaultCasts::ImplicitToUnionCast(BindCastInput &input, const Logi
 	if (StructToUnionCast::AllowImplicitCastFromStruct(source, target)) {
 		return StructToUnionCast::Bind(input, source, target);
 	}
-	auto cast_data = BindToUnionMemberCast(input, source, target);
-	return BoundCastInfo(&ToUnionCast, std::move(cast_data), InitToUnionLocalState);
+	try {
+		auto cast_data = BindToUnionMemberCast(input, source, target);
+		return BoundCastInfo(&ToUnionCast, std::move(cast_data), InitToUnionLocalState);
+	} catch (ConversionException &ex) {
+		return BoundCastInfo(UnionImpossibleCast, make_uniq<UnionImpossibleCastData>(ErrorData(ex).RawMessage()));
+	}
 }
 
 static bool UnionToVarcharCast(Vector &source, Vector &result, idx_t count, CastParameters &parameters) {
@@ -412,7 +455,11 @@ BoundCastInfo DefaultCasts::UnionCastSwitch(BindCastInput &input, const LogicalT
 		                     InitToUnionLocalState);
 	}
 	case LogicalTypeId::UNION:
-		return BoundCastInfo(ToUnionCast, BindUnionToUnionCast(input, source, target), InitToUnionLocalState);
+		try {
+			return BoundCastInfo(ToUnionCast, BindUnionToUnionCast(input, source, target), InitToUnionLocalState);
+		} catch (ConversionException &ex) {
+			return BoundCastInfo(UnionImpossibleCast, make_uniq<UnionImpossibleCastData>(ErrorData(ex).RawMessage()));
+		}
 	default:
 		return TryVectorNullCast;
 	}

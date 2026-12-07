@@ -1,0 +1,57 @@
+diff --git a/src/storage/ducklake_inlined_data_reader.cpp b/src/storage/ducklake_inlined_data_reader.cpp
+index 857b722..cdb90d5 100644
+--- a/src/storage/ducklake_inlined_data_reader.cpp
++++ b/src/storage/ducklake_inlined_data_reader.cpp
+@@ -341,7 +341,7 @@ AsyncResult DuckLakeInlinedDataReader::Scan(ClientContext &context, GlobalTableF
+ 			approved_tuple_count = deletion_filter->Filter(file_row_number, approved_tuple_count, sel);
+ 		}
+ 		if (filters) {
+-			for (auto &entry : *filters) {
++			for (auto &entry : filters->ColumnFilters()) {
+ 				auto &filter = entry.Filter();
+ 				if (ExpressionFilter::IsRootOptionalFilter(filter)) {
+ 					continue;
+diff --git a/src/storage/ducklake_multi_file_list.cpp b/src/storage/ducklake_multi_file_list.cpp
+index 04d32e0..02b5b51 100644
+--- a/src/storage/ducklake_multi_file_list.cpp
++++ b/src/storage/ducklake_multi_file_list.cpp
+@@ -224,7 +224,7 @@ DuckLakeMultiFileList::DynamicFilterPushdown(MultiFileDynamicPushdownInfo &dynam
+ 		}
+ 	}
+ 
+-	for (auto &entry : filters) {
++	for (auto &entry : filters.ColumnFilters()) {
+ 		auto column_id = column_ids[entry.GetIndex().GetIndex()];
+ 		AddFilterToPushdownInfo(
+ 		    *pushdown_info, column_id,
+@@ -293,7 +293,7 @@ unique_ptr<DuckLakeFilterNode> DuckLakeMultiFileList::CombineFilterNode(ClientCo
+ 		return nullptr;
+ 	}
+ 	auto result = make_uniq<DuckLakeFilterNode>(DuckLakeFilterNodeType::CONJUNCTION_AND);
+-	for (auto &entry : table_filter_set) {
++	for (auto &entry : table_filter_set.ColumnFilters()) {
+ 		auto node = GetFilterNode(info.column_ids[entry.GetIndex().GetIndex()], entry.TakeFilter());
+ 		if (node) {
+ 			result->children.push_back(std::move(node));
+@@ -395,7 +395,7 @@ unique_ptr<MultiFileList> DuckLakeMultiFileList::ComplexFilterPushdown(ClientCon
+ 
+ 	auto pushdown_info = filter_info ? filter_info->Copy() : make_uniq<FilterPushdownInfo>();
+ 
+-	for (auto &entry : table_filter_set) {
++	for (auto &entry : table_filter_set.ColumnFilters()) {
+ 		auto column_id = info.column_ids[entry.GetIndex().GetIndex()];
+ 		AddFilterToPushdownInfo(*pushdown_info, column_id, entry.TakeFilter());
+ 	}
+diff --git a/src/storage/ducklake_multi_file_reader.cpp b/src/storage/ducklake_multi_file_reader.cpp
+index 4231198..2b71d4f 100644
+--- a/src/storage/ducklake_multi_file_reader.cpp
++++ b/src/storage/ducklake_multi_file_reader.cpp
+@@ -64,7 +64,7 @@ static void AddSnapshotFilter(BaseFileReader &reader, const ColumnIndex &col_idx
+ 	if (!reader.filters->HasFilter(filter_idx)) {
+ 		// the adaptive filter cache expects one global index per filter, in column order
+ 		idx_t filter_pos = 0;
+-		for (auto &entry : *reader.filters) {
++		for (auto &entry : reader.filters->ColumnFilters()) {
+ 			if (entry.GetIndex() < filter_idx) {
+ 				filter_pos++;
+ 			}

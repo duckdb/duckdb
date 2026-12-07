@@ -16,10 +16,10 @@ COPY (
 ) TO '{TEST_DIR}/points.parquet' (FORMAT 'parquet', GEOPARQUET_VERSION 'V2', ROW_GROUP_SIZE 1000);
 
 statement ok
-PRAGMA enable_profiling = 'json';
+SET enable_profiling = 'json';
 
 statement ok
-PRAGMA profiling_output = '{TEST_DIR}/output.json';
+SET profiling_output = '{TEST_DIR}/output.json';
 
 statement ok
 SET tracked_metrics = ['operator.type', 'operator.row_groups_scanned', 'operator.total_row_groups_to_scan'];
@@ -42,3 +42,58 @@ FROM '{TEST_DIR}/output.json' prof,
 WHERE t.type = 'TABLE_SCAN';
 ----
 2
+
+# Combining && on a GEOMETRY('<crs>') column with a fallible predicate should still push down && and prune row groups.
+statement ok
+SET enable_profiling = 'json';
+
+statement ok
+SET profiling_output = '{TEST_DIR}/output_multi.json';
+
+statement ok
+SET tracked_metrics = ['operator.type', 'operator.row_groups_scanned', 'operator.total_row_groups_to_scan'];
+
+statement ok
+select * from '{TEST_DIR}/points.parquet' where g && 'POLYGON((10 10, 20 10, 20 20, 10 20, 10 10))'::GEOMETRY and id::VARCHAR::INT >= 0;
+
+statement ok
+PRAGMA disable_profiling;
+
+query I
+SELECT t.row_groups_scanned
+FROM '{TEST_DIR}/output_multi.json' prof,
+     LATERAL unnest(prof.operator) t0(op0),
+     LATERAL unnest(op0.children) t1(op1),
+     LATERAL unnest(op1.children) t2(t)
+WHERE t.type = 'TABLE_SCAN';
+----
+2
+
+# PyArrow wrote a geometry bounding box for each group and omitted the ordinary column statistics.
+# The groups contain POINT(0 0), POINT(1 1), NULL and POINT(10 10), POINT(11 11), NULL.
+statement ok
+SET threads = 1;
+
+query II
+EXPLAIN (ANALYZE, FORMAT TEXT) SELECT count(*) FROM 'data/geoparquet/geometry_bbox_only.parquet'
+WHERE g && 'POINT(1 1)'::GEOMETRY;
+----
+analyzed_plan	<REGEX>:.*Row Groups Scanned: 1 / 2.*
+
+# Unknown null counts must preserve the null row in both groups.
+query I
+SELECT file_row_number FROM read_parquet('data/geoparquet/geometry_bbox_only.parquet', file_row_number = true)
+WHERE g && 'POINT(1 1)'::GEOMETRY OR g IS NULL ORDER BY file_row_number;
+----
+1
+2
+5
+
+# File-wide statistics merge both groups' extents. stats() requires statistics propagation.
+require no_alternative_verify
+
+query IIII
+SELECT s.extent.x_min, s.extent.x_max, s.extent.y_min, s.extent.y_max
+FROM (SELECT stats(g) s FROM 'data/geoparquet/geometry_bbox_only.parquet' LIMIT 1);
+----
+0.0	11.0	0.0	11.0

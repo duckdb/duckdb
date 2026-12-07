@@ -1,4 +1,8 @@
 #include "core_functions/aggregate/holistic_functions.hpp"
+#include "duckdb/common/bignum.hpp"
+#include "duckdb/common/types/bignum_decimal.hpp"
+#include "duckdb/common/types/decimal.hpp"
+#include "duckdb/common/types/string_heap.hpp"
 #include "core_functions/aggregate/quantile_state.hpp"
 #include "duckdb/common/enums/quantile_enum.hpp"
 #include "duckdb/common/operator/abs.hpp"
@@ -47,6 +51,10 @@ inline Value QuantileAbs(const Value &v) {
 	const auto &type = v.type();
 	switch (type.id()) {
 	case LogicalTypeId::DECIMAL: {
+		if (type.InternalType() == PhysicalType::VARCHAR) {
+			// a wide decimal quantile has no HUGEINT representation, it is handled as DOUBLE
+			return Value::DOUBLE(QuantileAbs<double>(v.GetValue<double>()));
+		}
 		const auto integral = IntegralValue::Get(v);
 		const auto width = DecimalType::GetWidth(type);
 		const auto scale = DecimalType::GetScale(type);
@@ -118,7 +126,7 @@ bool QuantileBindData::Equals(const FunctionData &other_p) const {
 	return desc == other.desc && quantiles == other.quantiles && order == other.order;
 }
 
-void QuantileBindData::Serialize(Serializer &serializer, const optional_ptr<FunctionData> bind_data_p,
+void QuantileBindData::Serialize(Serializer &serializer, const optional_ptr<const FunctionData> bind_data_p,
                                  const BoundAggregateFunction &function) {
 	auto &bind_data = bind_data_p->Cast<QuantileBindData>();
 	vector<Value> raw;
@@ -163,6 +171,68 @@ string_t QuantileCast::Operation(const string_t &src, Vector &result) {
 	return StringVector::AddStringOrBlob(result, src);
 }
 
+template <>
+bignum_t QuantileCast::Operation(const bignum_t &src, Vector &result) {
+	return bignum_t(StringVector::AddStringOrBlob(result, src.data));
+}
+
+//===--------------------------------------------------------------------===//
+// Quantile Interpolation
+//===--------------------------------------------------------------------===//
+//! The delta between two wide decimals scaled by the interpolation fraction and truncated towards zero.
+//! A delta that a DOUBLE holds exactly is scaled in DOUBLE, as the hugeint tier computes it, so that the same values in
+//! a fixed-size and in a wide decimal interpolate to the same result. Any other delta (one that needs more than 53
+//! bits, where the DOUBLE of the hugeint tier is already inexact, or one beyond the DOUBLE range) applies the fraction
+//! exactly as mantissa / 2^shift: the median of -0.5 and 0.5 at scale 38 is exactly 0
+static string ScaleWideDecimalDelta(const bignum_t &delta, const double d, StringHeap &heap,
+                                    BignumArithmeticState &state) {
+	const auto delta_double = DecimalHelper<bignum_t>::ToDouble(delta, 0);
+	if (std::isfinite(delta_double) && string_t(DecimalHelper<bignum_t>::FromDouble(delta_double)) == delta.data) {
+		return DecimalHelper<bignum_t>::FromDouble(std::trunc(delta_double * d));
+	}
+	int exponent;
+	const double fraction = std::frexp(d, &exponent);
+	const auto mantissa = static_cast<int64_t>(std::ldexp(fraction, 53));
+	// 0 < d < 1, so the fraction is divided by a power of two
+	const int shift = 53 - exponent;
+	D_ASSERT(shift > 0);
+	const string mantissa_blob = DecimalHelper<bignum_t>::FromInteger(hugeint_t(mantissa));
+	const bignum_t mantissa_value {string_t(mantissa_blob)};
+	const BignumIntermediate mantissa_intermediate(mantissa_value);
+	const BignumIntermediate delta_intermediate(delta);
+	const bignum_t product {BignumIntermediate::Multiply(heap, state, delta_intermediate, mantissa_intermediate)};
+	const BignumIntermediate product_intermediate(product);
+	const string power_blob = DecimalHelper<bignum_t>::PowerOfTwo(NumericCast<idx_t>(shift));
+	const bignum_t power_value {string_t(power_blob)};
+	const BignumIntermediate power(power_value);
+	string_t quotient;
+	string_t remainder;
+	if (!BignumIntermediate::TryDivMod(heap, state, product_intermediate, power, quotient, remainder)) {
+		throw InternalException("QUANTILE: division by a power of two failed");
+	}
+	return quotient.GetString();
+}
+
+//! The bignum_t tier of decimals interpolates like the hugeint tier: the exact delta between the two values is scaled
+//! by the fraction and truncated towards zero - see ScaleWideDecimalDelta for the deltas a DOUBLE does not hold
+template <>
+bignum_t QuantileInterpolate::Operation(const bignum_t &lo, const double d, const bignum_t &hi, Vector &result) {
+	D_ASSERT(result.GetType().id() == LogicalTypeId::DECIMAL);
+	if (d == 0) {
+		return lo;
+	}
+	// an intermediate refers to the bytes of the bignum_t it is built from, which therefore outlives it
+	StringHeap heap;
+	BignumArithmeticState state;
+	const BignumIntermediate start(lo);
+	const BignumIntermediate end(hi);
+	const bignum_t delta {BignumIntermediate::Add(heap, end, start, true)};
+	const string offset_blob = ScaleWideDecimalDelta(delta, d, heap, state);
+	const bignum_t offset_value {string_t(offset_blob)};
+	const BignumIntermediate offset(offset_value);
+	return bignum_t(StringVector::AddStringOrBlob(result, BignumIntermediate::Add(heap, start, offset)));
+}
+
 //===--------------------------------------------------------------------===//
 // Scalar Quantile
 //===--------------------------------------------------------------------===//
@@ -186,8 +256,8 @@ struct QuantileScalarOperation : public QuantileOperation {
 	static void Window(AggregateInputData &aggr_input_data, const WindowPartitionInput &partition,
 	                   const_data_ptr_t g_state, data_ptr_t l_state, const SubFrames *subframes_per_row, idx_t count,
 	                   Vector &result, idx_t row_idx) {
-		auto &state = *reinterpret_cast<STATE *>(l_state);
-		auto gstate = reinterpret_cast<const STATE *>(g_state);
+		auto &state = STATE::Get(l_state);
+		auto gstate = STATE::Get(g_state);
 
 		auto &data = state.GetOrCreateWindowCursor(partition);
 		const auto &fmask = partition.filter_mask;
@@ -210,8 +280,8 @@ struct QuantileScalarOperation : public QuantileOperation {
 					continue;
 				}
 
-				rdata[ridx] = gstate->GetWindowState().template WindowScalar<RESULT_TYPE, DISCRETE>(data, frames, n,
-				                                                                                    result, quantile);
+				rdata[ridx] = gstate->GetWindowState().template WindowScalar<RESULT_TYPE, DISCRETE>(
+				    partition.context.client, data, frames, n, result, quantile);
 			}
 		} else {
 			auto &window_state = state.GetOrCreateWindowState();
@@ -228,8 +298,8 @@ struct QuantileScalarOperation : public QuantileOperation {
 				window_state.UpdateSkip(data, frames, included);
 
 				// Find the position(s) needed
-				rdata[ridx] =
-				    window_state.template WindowScalar<RESULT_TYPE, DISCRETE>(data, frames, n, result, quantile);
+				rdata[ridx] = window_state.template WindowScalar<RESULT_TYPE, DISCRETE>(partition.context.client, data,
+				                                                                        frames, n, result, quantile);
 
 				//	Save the previous state for next time
 				window_state.prevs = frames;
@@ -316,8 +386,8 @@ struct QuantileListOperation : QuantileOperation {
 	static void Window(AggregateInputData &aggr_input_data, const WindowPartitionInput &partition,
 	                   const_data_ptr_t g_state, data_ptr_t l_state, const SubFrames *subframes_per_row, idx_t count,
 	                   Vector &list, idx_t row_idx) {
-		auto &state = *reinterpret_cast<STATE *>(l_state);
-		auto gstate = reinterpret_cast<const STATE *>(g_state);
+		auto &state = STATE::Get(l_state);
+		auto gstate = STATE::Get(g_state);
 
 		auto &data = state.GetOrCreateWindowCursor(partition);
 		const auto &fmask = partition.filter_mask;
@@ -339,8 +409,8 @@ struct QuantileListOperation : QuantileOperation {
 					continue;
 				}
 
-				gstate->GetWindowState().template WindowList<CHILD_TYPE, DISCRETE>(data, frames, n, list, lidx,
-				                                                                   bind_data);
+				gstate->GetWindowState().template WindowList<CHILD_TYPE, DISCRETE>(partition.context.client, data,
+				                                                                   frames, n, list, lidx, bind_data);
 			}
 		} else {
 			auto &window_state = state.GetOrCreateWindowState();
@@ -353,7 +423,8 @@ struct QuantileListOperation : QuantileOperation {
 				}
 
 				window_state.UpdateSkip(data, frames, included);
-				window_state.template WindowList<CHILD_TYPE, DISCRETE>(data, frames, n, list, lidx, bind_data);
+				window_state.template WindowList<CHILD_TYPE, DISCRETE>(partition.context.client, data, frames, n, list,
+				                                                       lidx, bind_data);
 				window_state.prevs = frames;
 			}
 		}
@@ -443,8 +514,9 @@ struct ScalarDiscreteQuantile {
 		auto fun = QuantileBufferingAggregate<STATE, INPUT_TYPE, OP>(type, type);
 		fun.SetStructStateExport(QuantileStateLayout<STATE>);
 #if !DUCKDB_SMALLER_BINARY(quantile_window)
-		fun.SetWindowBatchCallback(OP::Window<STATE, INPUT_TYPE, INPUT_TYPE>);
-		fun.SetWindowInitCallback(OP::WindowInit<STATE, INPUT_TYPE>);
+		fun.SetInitWindowStateCallback(QuantileWindowState<INPUT_TYPE>::Init);
+		fun.SetWindowBatchCallback(OP::Window<QuantileWindowState<INPUT_TYPE>, INPUT_TYPE, INPUT_TYPE>);
+		fun.SetWindowInitCallback(OP::WindowInit<QuantileWindowState<INPUT_TYPE>, INPUT_TYPE>);
 #endif
 		return fun;
 	}
@@ -454,10 +526,9 @@ struct ScalarDiscreteQuantile {
 		using OP = QuantileScalarFallback;
 
 		AggregateFunction fun({type}, type, AggregateFunction::StateSize<STATE>,
-		                      AggregateFunction::StateInitialize<STATE, OP, AggregateDestructorType::LEGACY>,
-		                      QuantileSortKeyUpdate, ListCombineFunction<OP>,
-		                      AggregateFunction::StateVoidFinalize<STATE, OP>, nullptr, nullptr,
-		                      AggregateFunction::StateDestroy<STATE, OP>);
+		                      AggregateFunction::StateInitialize<STATE, OP>, QuantileSortKeyUpdate,
+		                      ListCombineFunction<OP>, AggregateFunction::StateVoidFinalize<STATE, OP>, nullptr,
+		                      nullptr);
 		fun.SetInitLocalStateFinalizeCallback(FlattenedQuantileValues<string_t>::Init);
 		fun.SetStructStateExport(QuantileStateLayout<STATE, StateListType<StateSortKey<StateInputType<0>>>>);
 		return fun;
@@ -474,8 +545,9 @@ struct ListDiscreteQuantile {
 		fun.SetOrderDependent(AggregateOrderDependent::NOT_ORDER_DEPENDENT);
 		fun.SetIsHolistic(true);
 #if !DUCKDB_SMALLER_BINARY(quantile_window)
-		fun.SetWindowBatchCallback(OP::template Window<STATE, INPUT_TYPE, list_entry_t>);
-		fun.SetWindowInitCallback(OP::template WindowInit<STATE, INPUT_TYPE>);
+		fun.SetInitWindowStateCallback(QuantileWindowState<INPUT_TYPE>::Init);
+		fun.SetWindowBatchCallback(OP::template Window<QuantileWindowState<INPUT_TYPE>, INPUT_TYPE, list_entry_t>);
+		fun.SetWindowInitCallback(OP::template WindowInit<QuantileWindowState<INPUT_TYPE>, INPUT_TYPE>);
 #endif
 		return fun;
 	}
@@ -485,10 +557,9 @@ struct ListDiscreteQuantile {
 		using OP = QuantileListFallback;
 
 		AggregateFunction fun({type}, LogicalType::LIST(type), AggregateFunction::StateSize<STATE>,
-		                      AggregateFunction::StateInitialize<STATE, OP, AggregateDestructorType::LEGACY>,
-		                      QuantileSortKeyUpdate, ListCombineFunction<OP>,
-		                      AggregateFunction::StateFinalize<STATE, list_entry_t, OP>, nullptr, nullptr,
-		                      AggregateFunction::StateDestroy<STATE, OP>);
+		                      AggregateFunction::StateInitialize<STATE, OP>, QuantileSortKeyUpdate,
+		                      ListCombineFunction<OP>, AggregateFunction::StateFinalize<STATE, list_entry_t, OP>,
+		                      nullptr, nullptr);
 		fun.SetInitLocalStateFinalizeCallback(FlattenedQuantileValues<string_t>::Init);
 		fun.SetStructStateExport(QuantileStateLayout<STATE, StateListType<StateSortKey<StateInputType<0>>>>);
 		return fun;
@@ -541,25 +612,37 @@ AggregateFunction GetContinuousQuantileTemplated(const LogicalType &type) {
 			return OP::template GetFunction<int64_t, int64_t>(type, type);
 		case PhysicalType::INT128:
 			return OP::template GetFunction<hugeint_t, hugeint_t>(type, type);
+		case PhysicalType::VARCHAR:
+			// the bignum_t tier (above 38 digits) buffers and interpolates the BIGNUM blobs of the unscaled values
+			return OP::template GetFunction<bignum_t, bignum_t>(type, type);
 		default:
 			throw NotImplementedException("Unimplemented continuous quantile DECIMAL aggregate");
 		}
-	case LogicalTypeId::DATE:
-		return OP::template GetFunction<date_t, timestamp_t>(type, LogicalType::TIMESTAMP);
+	case LogicalTypeId::DATE: {
+		auto fun = OP::template GetFunction<date_t, timestamp_t>(type, LogicalType::TIMESTAMP);
+		fun.SetFallible(); // the TIMESTAMP cast throws for out-of-range dates, interpolation for the infinities
+		return fun;
+	}
 	case LogicalTypeId::TIMESTAMP:
 	case LogicalTypeId::TIMESTAMP_TZ:
 	case LogicalTypeId::TIMESTAMP_TZ_NS:
 	case LogicalTypeId::TIMESTAMP_SEC:
 	case LogicalTypeId::TIMESTAMP_MS:
-	case LogicalTypeId::TIMESTAMP_NS:
-		return OP::template GetFunction<timestamp_t, timestamp_t>(type, type);
+	case LogicalTypeId::TIMESTAMP_NS: {
+		auto fun = OP::template GetFunction<timestamp_t, timestamp_t>(type, type);
+		fun.SetFallible(); // interpolation throws for the infinities
+		return fun;
+	}
 	case LogicalTypeId::TIME:
 		return OP::template GetFunction<dtime_t, dtime_t>(type, type);
 	case LogicalTypeId::TIME_TZ:
 		// TIMETZ is ordered and interpolated by its normalized time, not by its raw bits
 		return OP::template GetFunction<dtime_tz_t, dtime_tz_t>(type, type);
-	case LogicalTypeId::INTERVAL:
-		return OP::template GetFunction<interval_t, interval_t>(type, type);
+	case LogicalTypeId::INTERVAL: {
+		auto fun = OP::template GetFunction<interval_t, interval_t>(type, type);
+		fun.SetFallible(); // interpolation converts to microseconds, which throws for extreme intervals
+		return fun;
+	}
 	default:
 		throw NotImplementedException("Unimplemented continuous quantile aggregate");
 	}
@@ -575,8 +658,9 @@ struct ScalarContinuousQuantile {
 		fun.SetOrderDependent(AggregateOrderDependent::NOT_ORDER_DEPENDENT);
 		fun.SetIsHolistic(true);
 #if !DUCKDB_SMALLER_BINARY(quantile_window)
-		fun.SetWindowBatchCallback(OP::template Window<STATE, INPUT_TYPE, TARGET_TYPE>);
-		fun.SetWindowInitCallback(OP::template WindowInit<STATE, INPUT_TYPE>);
+		fun.SetInitWindowStateCallback(QuantileWindowState<INPUT_TYPE>::Init);
+		fun.SetWindowBatchCallback(OP::template Window<QuantileWindowState<INPUT_TYPE>, INPUT_TYPE, TARGET_TYPE>);
+		fun.SetWindowInitCallback(OP::template WindowInit<QuantileWindowState<INPUT_TYPE>, INPUT_TYPE>);
 #endif
 		return fun;
 	}
@@ -592,8 +676,9 @@ struct ListContinuousQuantile {
 		fun.SetOrderDependent(AggregateOrderDependent::NOT_ORDER_DEPENDENT);
 		fun.SetIsHolistic(true);
 #if !DUCKDB_SMALLER_BINARY(quantile_window)
-		fun.SetWindowBatchCallback(OP::template Window<STATE, INPUT_TYPE, list_entry_t>);
-		fun.SetWindowInitCallback(OP::template WindowInit<STATE, INPUT_TYPE>);
+		fun.SetInitWindowStateCallback(QuantileWindowState<INPUT_TYPE>::Init);
+		fun.SetWindowBatchCallback(OP::template Window<QuantileWindowState<INPUT_TYPE>, INPUT_TYPE, list_entry_t>);
+		fun.SetWindowInitCallback(OP::template WindowInit<QuantileWindowState<INPUT_TYPE>, INPUT_TYPE>);
 #endif
 		return fun;
 	}
@@ -625,6 +710,19 @@ static Value CheckQuantile(const Value &quantile_val) {
 	}
 
 	return quantile_val;
+}
+
+//! The exact DECIMAL rank arithmetic of discrete quantiles multiplies the row count by 10^scale with overflow
+//! checks - overflowing needs at least 10^(38 - scale) rows, which is reachable for scales above 18. Continuous
+//! quantiles compute their rank in DOUBLE and are unaffected.
+static bool HasExtremeDecimalQuantile(const QuantileBindData &bind_data) {
+	for (auto &quantile : bind_data.quantiles) {
+		const auto &quantile_type = quantile.val.type();
+		if (quantile_type.id() == LogicalTypeId::DECIMAL && DecimalType::GetScale(quantile_type) > 18) {
+			return true;
+		}
+	}
+	return false;
 }
 
 //! Binds the quantile parameter into the bind data. It stays part of the expression tree, and the aggregate is
@@ -695,8 +793,13 @@ static bool CanInterpolate(const LogicalType &type) {
 
 struct MedianFunction {
 	static AggregateFunction GetAggregate(const LogicalType &type) {
-		auto fun = CanInterpolate(type) ? GetContinuousQuantile(type) : GetDiscreteQuantile(type);
+		const auto can_interpolate = CanInterpolate(type);
+		auto fun = can_interpolate ? GetContinuousQuantile(type) : GetDiscreteQuantile(type);
 		fun.SetName("median");
+		fun.SetIsHolistic(true);
+		// Only medians without window callbacks reach the trees. Discrete ones such as the sort-key fallback keep them
+		// because naive is quadratic on running frames, and continuous ones stay naive like quantile_cont
+		fun.SetAllowsWindowTrees(!can_interpolate);
 		fun.SetSerializeCallback(QuantileBindData::Serialize);
 		fun.SetDeserializeCallback(Deserialize);
 		return fun;
@@ -737,6 +840,9 @@ struct DiscreteQuantileListFunction {
 
 		auto &input_type = function.GetArguments()[0];
 		function.ReplaceImplementation(GetAggregate(input_type));
+		if (HasExtremeDecimalQuantile(bind_data->Cast<QuantileBindData>())) {
+			function.SetFallible();
+		}
 		return bind_data;
 	}
 
@@ -744,7 +850,11 @@ struct DiscreteQuantileListFunction {
 		auto &function = input.GetBoundFunction();
 		auto &arguments = input.GetArguments();
 		function.ReplaceImplementation(GetAggregate(arguments[0]->GetReturnType()));
-		return BindQuantile(input);
+		auto bind_data = BindQuantile(input);
+		if (HasExtremeDecimalQuantile(bind_data->Cast<QuantileBindData>())) {
+			function.SetFallible();
+		}
+		return bind_data;
 	}
 };
 
@@ -772,6 +882,9 @@ struct DiscreteQuantileFunction {
 		} else {
 			function.ReplaceImplementation(DiscreteQuantileListFunction::GetAggregate(input_type));
 		}
+		if (HasExtremeDecimalQuantile(quantile_data)) {
+			function.SetFallible();
+		}
 		return bind_data;
 	}
 
@@ -779,7 +892,11 @@ struct DiscreteQuantileFunction {
 		auto &function = input.GetBoundFunction();
 		auto &arguments = input.GetArguments();
 		function.ReplaceImplementation(GetAggregate(arguments[0]->GetReturnType()));
-		return BindQuantile(input);
+		auto bind_data = BindQuantile(input);
+		if (HasExtremeDecimalQuantile(bind_data->Cast<QuantileBindData>())) {
+			function.SetFallible();
+		}
+		return bind_data;
 	}
 };
 

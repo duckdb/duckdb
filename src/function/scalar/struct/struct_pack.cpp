@@ -50,10 +50,9 @@ static unique_ptr<FunctionData> StructPackBind(BindScalarFunctionInput &input) {
 	auto &args = input.GetArguments();
 
 	if (IS_STRUCT_PACK) {
-		auto &names = *input.GetArgumentNames();
 		child_list_t<LogicalType> fields;
 		for (idx_t i = 0; i < args.size(); i++) {
-			fields.emplace_back(names[i], args[i]->GetReturnType());
+			fields.emplace_back(input.GetArgumentName(i), args[i]->GetReturnType());
 		}
 		bound_function.SetReturnType(LogicalType::STRUCT(std::move(fields)));
 	} else {
@@ -82,7 +81,8 @@ static unique_ptr<ParsedExpression> StructPackUnbind(FunctionUnbindInput &input)
 	auto &expression = input.expression;
 	vector<FunctionArgument> arguments;
 	for (idx_t i = 0; i < input.children.size(); i++) {
-		auto name = IS_STRUCT_PACK ? StructType::GetChildName(expression.GetReturnType(), i) : Identifier();
+		// a member is always passed as a named argument, also when its name is empty
+		auto name = IS_STRUCT_PACK ? StructType::GetChildName(expression.GetReturnType(), i).AsSet() : Identifier();
 		arguments.emplace_back(std::move(name), std::move(input.children[i]));
 	}
 	return make_uniq<FunctionExpression>(expression.Function().GetDefinition()->GetQualifiedName(),

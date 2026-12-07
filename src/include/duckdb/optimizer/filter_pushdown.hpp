@@ -9,32 +9,44 @@
 #pragma once
 
 #include "duckdb/common/unordered_set.hpp"
+#include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/optimizer/filter_combiner.hpp"
 #include "duckdb/optimizer/rule.hpp"
 
 namespace duckdb {
 
+class LogicalComparisonJoin;
 class LogicalGet;
+class LogicalWindow;
 class Optimizer;
 
 class FilterPushdown {
 public:
 	enum class ProjectionMode : uint8_t { ALLOW_COMPUTED_EXPRESSIONS, PRESERVE_COMPUTED_EXPRESSIONS };
 
-	explicit FilterPushdown(Optimizer &optimizer, bool convert_mark_joins = true,
+	explicit FilterPushdown(Optimizer &optimizer,
 	                        ProjectionMode projection_mode = ProjectionMode::ALLOW_COMPUTED_EXPRESSIONS);
 
-	//! Perform filter pushdown
+	//! The single later pushdown opportunity, after consumer filters and bindings have settled.
+	static unique_ptr<LogicalOperator> RewriteAndRestrictCTEs(Optimizer &optimizer, unique_ptr<LogicalOperator> op);
+
+	//! Perform ordinary filter pushdown
 	unique_ptr<LogicalOperator> Rewrite(unique_ptr<LogicalOperator> op);
 	//! Return a reference to the client context (from the optimizer)
 	ClientContext &GetContext();
-
-	void CheckMarkToSemi(LogicalOperator &op, const unordered_set<TableIndex> &table_bindings);
 
 	//! Whether a filter carrying a barrier may be pushed through this operator - i.e. whether the operator is
 	//! guaranteed not to remove any rows. A barred expression must never be evaluated on rows that an operator below
 	//! it filters out.
 	static bool BarrierCanPassThrough(LogicalOperatorType type);
+	//! Whether the filter compares something that every window expression partitions by with constants, so that it
+	//! keeps or removes whole partitions
+	static bool ComparesWindowPartitions(const LogicalWindow &window, const Expression &filter);
+	//! Whether every window expression is a ranking function without arguments, e.g. row_number(), which neither fails
+	//! nor has side effects, so a filter may change the partitions it runs for
+	static bool OnlyRanksWithoutArguments(const LogicalWindow &window);
+	//! Whether this conjunct requires the MARK join's bare marker to be TRUE
+	static bool IsMarkFilter(const LogicalComparisonJoin &join, const Expression &filter);
 
 	struct Filter {
 		unordered_set<TableIndex> bindings;
@@ -53,18 +65,29 @@ public:
 	};
 
 private:
+	struct CTEFilterState;
+	class CTEFilterRewriter;
+	FilterPushdown(const FilterPushdown &parent, ProjectionMode projection_mode);
+	FilterPushdown CreateChildPushdown() const;
+	FilterPushdown CreateChildPushdown(ProjectionMode projection_mode) const;
+
 	Optimizer &optimizer;
 	FilterCombiner combiner;
-	bool convert_mark_joins;
 	ProjectionMode projection_mode;
+	//! Owned by the named later entrypoint; child workers inherit it automatically.
+	optional_ptr<CTEFilterState> cte_state;
 
 	vector<unique_ptr<Filter>> filters;
+	//! A child worker may retain proof that its complete input is nonvolatile. Other workers start uncertified.
+	bool input_is_nonvolatile = false;
+	//! Infer left key constraints for a required match, reusing only this worker's nonvolatile-input proof.
+	vector<unique_ptr<Expression>> GenerateJoinFilters(LogicalComparisonJoin &join);
 	//! Push down a LogicalAggregate op
 	unique_ptr<LogicalOperator> PushdownAggregate(unique_ptr<LogicalOperator> op);
-	//! Push down a distinct operator
-	unique_ptr<LogicalOperator> PushdownDistinct(unique_ptr<LogicalOperator> op);
 	//! Push down a LogicalFilter op
 	unique_ptr<LogicalOperator> PushdownFilter(unique_ptr<LogicalOperator> op);
+	//! Rewrite materialized CTE consumers before propagating their restrictions into the producer.
+	unique_ptr<LogicalOperator> PushdownMaterializedCTE(unique_ptr<LogicalOperator> op);
 	//! Push down a LogicalCrossProduct op
 	unique_ptr<LogicalOperator> PushdownCrossProduct(unique_ptr<LogicalOperator> op);
 	//! Push down a join operator
@@ -103,7 +126,8 @@ private:
 	unique_ptr<LogicalOperator> PushdownOuterJoin(unique_ptr<LogicalOperator> op,
 	                                              unordered_set<TableIndex> &left_bindings,
 	                                              unordered_set<TableIndex> &right_bindings);
-	unique_ptr<LogicalOperator> PushdownSemiAntiJoin(unique_ptr<LogicalOperator> op);
+	//! Push left filters through SEMI/ANTI joins, or a MARK join whose marker must be TRUE
+	unique_ptr<LogicalOperator> PushdownFilterJoin(unique_ptr<LogicalOperator> op);
 	// Pushdown a mark join
 	unique_ptr<LogicalOperator> PushdownMarkJoin(unique_ptr<LogicalOperator> op,
 	                                             unordered_set<TableIndex> &left_bindings,
@@ -122,6 +146,8 @@ private:
 	// Finish pushing down at this operator, creating a LogicalFilter to store any of the stored filters and recursively
 	// pushing down into its children (if any)
 	unique_ptr<LogicalOperator> FinishPushdown(unique_ptr<LogicalOperator> op);
+	//! Rewrite a child of op with this pushdown, keeping op's projection map of that child on its new layout
+	void RewriteChild(LogicalOperator &op, idx_t child_idx);
 	//! Adds a filter to the set of filters. Returns FilterResult::UNSATISFIABLE if the subtree should be stripped, or
 	//! FilterResult::SUCCESS otherwise
 

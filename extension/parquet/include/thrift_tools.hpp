@@ -16,46 +16,114 @@
 #include "duckdb/storage/external_file_cache/file_buffer_handle_group.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/allocator.hpp"
+#include "duckdb/common/mutex.hpp"
+#include "duckdb/storage/block_allocator.hpp"
 
 namespace duckdb {
 
 // A ReadHead for prefetching data in a specific range
 struct ReadHead {
 	ReadHead(idx_t location, uint64_t size) : location(location), size(size) {};
+	// The caller keeps borrowed bytes alive while the head exists.
+	ReadHead(idx_t location, uint64_t size, const_data_ptr_t data) : location(location), size(size), buffer_ptr(data) {
+		D_ASSERT(data);
+	}
 	// Hint info
 	idx_t location;
 	uint64_t size;
 
-	// Current info
-	FileBufferHandleGroup handle_group;
-	AllocatedData local_buffer;
-	const_data_ptr_t buffer_ptr = nullptr;
-	bool data_isset = false;
+	// Sub-ranges whose smaller cached blocks are re-fetched with the gaps around them (see CachingFileHandle::Read)
+	vector<FileRange> absorb_ranges;
 
 	idx_t GetEnd() const {
 		return size + location;
 	}
 
-	// Materialize [buffer_ptr], should call before access.
-	// TODO(hjiang): Currently it's only used for `Prefetch` operation, should be able to save one copy.
+	// Inspect readiness during preparation or after the head's I/O has settled.
+	bool HasBacking() const {
+		return IsMaterialized() || !handle_group.GetHandles().empty();
+	}
+
+	bool IsMaterialized() const {
+		return buffer_ptr != nullptr;
+	}
+
+	const_data_ptr_t GetData() const {
+		D_ASSERT(IsMaterialized());
+		return buffer_ptr;
+	}
+
+	void Fetch(CachingFileHandle &file_handle) {
+		lock_guard<mutex> guard(fetch_lock);
+		if (IsMaterialized()) {
+			return;
+		}
+		if (!HasBacking()) {
+			if (GetEnd() > file_handle.GetFileSize()) {
+				throw std::runtime_error("Prefetch registered requested for bytes outside file");
+			}
+			handle_group = file_handle.Read(size, location, absorb_ranges);
+		}
+		Materialize(file_handle.GetBufferAllocator());
+	}
+
+	// Pin resident bytes without fetching or allocating a coalescing buffer. Fetch materializes them on demand.
+	bool TryPinResident(CachingFileHandle &file_handle) {
+		unique_lock<mutex> guard(fetch_lock, std::defer_lock);
+		if (!guard.try_lock()) {
+			return false;
+		}
+		if (HasBacking()) {
+			return true;
+		}
+		auto resident = file_handle.TryReadResident(size, location);
+		if (!resident) {
+			return false;
+		}
+		handle_group = std::move(*resident);
+		if (handle_group.GetHandles().size() == 1) {
+			buffer_ptr = handle_group.Ptr();
+		}
+		return true;
+	}
+
+	// After preparation settles, count retained bytes by allocation shard without materializing pinned heads.
+	void AccumulateScanAffinity(BlockAllocator &allocator, vector<idx_t> &weights) const {
+		auto add = [&](const_data_ptr_t allocation, idx_t allocation_size, idx_t bytes) {
+			auto shard = allocator.GetAllocationShard(allocation, allocation_size);
+			if (shard.IsValid() && shard.GetIndex() < weights.size()) {
+				weights[shard.GetIndex()] += bytes;
+			}
+		};
+		if (local_buffer.get()) {
+			add(local_buffer.get(), local_buffer.GetSize(), size);
+		} else {
+			for (auto &entry : handle_group.GetHandles()) {
+				auto &buffer = entry.handle.GetFileBuffer();
+				if (buffer.OwnsInternalBuffer()) {
+					add(buffer.InternalBuffer(), buffer.AllocSize(), entry.length);
+				}
+			}
+		}
+		// Unfetched heads and borrowed bytes have no owned allocation to inspect.
+	}
+
+private:
 	void Materialize(Allocator &allocator) {
 		if (handle_group.GetHandles().size() == 1) {
 			buffer_ptr = handle_group.Ptr();
 		} else {
 			local_buffer = allocator.Allocate(size);
 			handle_group.CopyTo(local_buffer.get(), size);
+			handle_group = FileBufferHandleGroup();
 			buffer_ptr = local_buffer.get();
 		}
 	}
 
-	void Fetch(CachingFileHandle &file_handle) {
-		if (GetEnd() > file_handle.GetFileSize()) {
-			throw std::runtime_error("Prefetch registered requested for bytes outside file");
-		}
-		handle_group = file_handle.Read(size, location);
-		Materialize(file_handle.GetBufferAllocator());
-		data_isset = true;
-	}
+	FileBufferHandleGroup handle_group;
+	AllocatedData local_buffer;
+	const_data_ptr_t buffer_ptr = nullptr;
+	mutex fetch_lock;
 };
 
 struct ReadHeadComparator {
@@ -86,7 +154,8 @@ struct ReadHeadComparator {
 struct ReadAheadBuffer {
 	explicit ReadAheadBuffer(CachingFileHandle &file_handle_p,
 	                         uint64_t accepted_column_gap = ReadHeadComparator::DEFAULT_ACCEPTED_COLUMN_GAP)
-	    : merge_set(ReadHeadComparator(accepted_column_gap)), file_handle(file_handle_p) {
+	    : merge_set(ReadHeadComparator(accepted_column_gap)), file_handle(file_handle_p),
+	      file_size(file_handle.GetFileSize()) {
 	}
 
 	// The list of read heads.
@@ -95,6 +164,7 @@ struct ReadAheadBuffer {
 	std::set<ReadHead *, ReadHeadComparator> merge_set;
 
 	CachingFileHandle &file_handle;
+	const idx_t file_size;
 
 	idx_t total_size = 0;
 
@@ -104,7 +174,7 @@ struct ReadAheadBuffer {
 	}
 
 	// Add a read head to the prefetching list
-	void AddReadHead(idx_t pos, uint64_t len, bool merge_buffers = true) {
+	void AddReadHead(idx_t pos, uint64_t len, bool merge_buffers = true, bool absorb_cached_blocks = false) {
 		// Attempt to merge with existing
 		if (merge_buffers) {
 			ReadHead new_read_head {pos, len};
@@ -115,6 +185,9 @@ struct ReadAheadBuffer {
 				auto new_length = MaxValue<idx_t>(existing_head->GetEnd(), new_read_head.GetEnd()) - new_start;
 				existing_head->location = new_start;
 				existing_head->size = new_length;
+				if (absorb_cached_blocks) {
+					existing_head->absorb_ranges.emplace_back(pos, len);
+				}
 				return;
 			}
 		}
@@ -122,17 +195,24 @@ struct ReadAheadBuffer {
 		read_heads.insert(read_heads.begin(), make_shared_ptr<ReadHead>(pos, len));
 		total_size += len;
 		auto &read_head = *read_heads.front();
+		if (absorb_cached_blocks) {
+			read_head.absorb_ranges.emplace_back(pos, len);
+		}
 
 		if (merge_buffers) {
 			merge_set.insert(&read_head);
 		}
 
-		if (read_head.GetEnd() > file_handle.GetFileSize()) {
+		if (read_head.GetEnd() > file_size) {
 			throw std::runtime_error("Prefetch registered for bytes outside file: " + file_handle.GetPath() +
 			                         ", attempted range: [" + std::to_string(pos) + ", " +
-			                         std::to_string(read_head.GetEnd()) +
-			                         "), file size: " + std::to_string(file_handle.GetFileSize()));
+			                         std::to_string(read_head.GetEnd()) + "), file size: " + std::to_string(file_size));
 		}
+	}
+
+	// Add a read head whose bytes are already in memory; the caller keeps them alive while the head exists
+	void AddFilledReadHead(idx_t pos, uint64_t len, const_data_ptr_t data) {
+		read_heads.insert(read_heads.begin(), make_shared_ptr<ReadHead>(pos, len, data));
 	}
 
 	// Returns the relevant read head
@@ -141,7 +221,7 @@ struct ReadAheadBuffer {
 		for (auto &read_head : read_heads) {
 			if (pos >= read_head->location && pos < read_head->GetEnd() && len <= read_head->GetEnd() - pos) {
 				// Filter and payload ranges can overlap: reuse fetched bytes before fetching another range.
-				if (read_head->data_isset) {
+				if (read_head->HasBacking()) {
 					return read_head.get();
 				}
 				if (!unfetched_head) {
@@ -155,7 +235,7 @@ struct ReadAheadBuffer {
 	// Prefetch all read heads
 	void Prefetch() {
 		for (auto &read_head : read_heads) {
-			if (!read_head->data_isset) {
+			if (!read_head->IsMaterialized()) {
 				read_head->Fetch(file_handle);
 			}
 		}
@@ -166,9 +246,9 @@ class ThriftFileTransport : public duckdb_apache::thrift::transport::TVirtualTra
 public:
 	static constexpr uint64_t PREFETCH_FALLBACK_BUFFERSIZE = 1000000;
 
-	ThriftFileTransport(QueryContext context_p, CachingFileHandle &file_handle_p, bool prefetch_mode_p,
+	ThriftFileTransport(Context &context_p, CachingFileHandle &file_handle_p, bool prefetch_mode_p,
 	                    uint64_t accepted_column_gap = ReadHeadComparator::DEFAULT_ACCEPTED_COLUMN_GAP)
-	    : context(context_p), file_handle(file_handle_p), location(0), size(file_handle.GetFileSize()),
+	    : context(context_p), file_handle(file_handle_p), location(0),
 	      ra_buffer(ReadAheadBuffer(file_handle, accepted_column_gap)), prefetch_mode(prefetch_mode_p) {
 	}
 
@@ -186,12 +266,13 @@ public:
 		if (prefetch_buffer != nullptr && location - prefetch_buffer->location + len <= prefetch_buffer->size) {
 			D_ASSERT(location - prefetch_buffer->location + len <= prefetch_buffer->size);
 
-			if (!prefetch_buffer->data_isset) {
+			if (!prefetch_buffer->IsMaterialized()) {
 				prefetch_buffer->Fetch(file_handle);
 			}
-			memcpy(buf, prefetch_buffer->buffer_ptr + location - prefetch_buffer->location, len);
+			memcpy(buf, prefetch_buffer->GetData() + location - prefetch_buffer->location, len);
 		} else if (prefetch_mode && len < PREFETCH_FALLBACK_BUFFERSIZE && len > 0) {
-			auto file_size = file_handle.GetFileSize();
+			// Speculative prefetch must fit both the transport snapshot and the current file.
+			const auto file_size = MinValue(GetSize(), file_handle.GetFileSize());
 			if (location >= file_size) {
 				file_handle.GetFileHandle()->Read(context, buf, len, location);
 				location += len;
@@ -205,7 +286,7 @@ public:
 				location += len;
 				return len;
 			}
-			memcpy(buf, prefetch_buffer_fallback->buffer_ptr + location - prefetch_buffer_fallback->location, len);
+			memcpy(buf, prefetch_buffer_fallback->GetData() + location - prefetch_buffer_fallback->location, len);
 		} else {
 			// No prefetch, do a regular (non-caching) read
 			file_handle.GetFileHandle()->Read(context, buf, len, location);
@@ -215,6 +296,17 @@ public:
 		return len;
 	}
 
+	// Serve reads of [pos, pos + len) from bytes that are already in memory
+	void AddFilledReadHead(idx_t pos, uint64_t len, const_data_ptr_t data) {
+		ra_buffer.AddFilledReadHead(pos, len, data);
+	}
+
+	// Attach an immutable, fetched head without registering it for merging.
+	void AddFetchedReadHead(shared_ptr<ReadHead> read_head) {
+		D_ASSERT(read_head->IsMaterialized());
+		ra_buffer.read_heads.insert(ra_buffer.read_heads.begin(), std::move(read_head));
+	}
+
 	// Prefetch a single buffer
 	void Prefetch(idx_t pos, uint64_t len) {
 		RegisterPrefetch(pos, len, false);
@@ -222,9 +314,10 @@ public:
 		PrefetchRegistered();
 	}
 
-	// Register a buffer for prefixing
-	void RegisterPrefetch(idx_t pos, uint64_t len, bool can_merge = true) {
-		ra_buffer.AddReadHead(pos, len, can_merge);
+	// Register a buffer for prefixing; absorb_cached_blocks re-fetches the smaller cached blocks within [pos, pos +
+	// len) with the gaps around them, also when the range ends up merged into a larger read
+	void RegisterPrefetch(idx_t pos, uint64_t len, bool can_merge = true, bool absorb_cached_blocks = false) {
+		ra_buffer.AddReadHead(pos, len, can_merge, absorb_cached_blocks);
 	}
 
 	// Prevents any further merges, should be called before PrefetchRegistered
@@ -258,8 +351,8 @@ public:
 		return location;
 	}
 
-	optional_ptr<ReadHead> GetReadHead(idx_t pos) {
-		return ra_buffer.GetReadHead(pos);
+	optional_ptr<ReadHead> GetReadHead(idx_t pos, idx_t len = 1) {
+		return ra_buffer.GetReadHead(pos, len);
 	}
 
 	vector<shared_ptr<ReadHead>> &GetReadHeads() {
@@ -271,15 +364,14 @@ public:
 	}
 
 	idx_t GetSize() const {
-		return size;
+		return ra_buffer.file_size;
 	}
 
 private:
-	QueryContext context;
+	Context &context;
 
 	CachingFileHandle &file_handle;
 	idx_t location;
-	idx_t size;
 
 	// Multi-buffer prefetch
 	ReadAheadBuffer ra_buffer;
