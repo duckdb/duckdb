@@ -142,6 +142,12 @@ public:
 	//! or fold - only the overload is chosen
 	DUCKDB_API optional_idx BindTableInOutFunction(const Identifier &name, const TableFunctionSet &functions,
 	                                               const vector<LogicalType> &input_types, ErrorData &error);
+	//! Bind a table in-out function with named scalar options. The input columns select the overload together with
+	//! the named arguments; only the named options are checked, folded and cast into "named_parameters"
+	DUCKDB_API optional_idx BindTableInOutFunction(const Identifier &name, const TableFunctionSet &functions,
+	                                               const vector<LogicalType> &input_types,
+	                                               vector<pair<Identifier, unique_ptr<Expression>>> &named_arguments,
+	                                               named_argument_map_t &named_parameters, ErrorData &error);
 
 	//! Bind a pragma function from the set of functions and input arguments
 	DUCKDB_API optional_idx BindFunction(const Identifier &name, const PragmaFunctionSet &functions,
