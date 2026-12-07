@@ -1,0 +1,161 @@
+# name: test/sql/merge/merge_into_same_row_twice_more_paths.test
+# description: a MERGE that would modify one target row twice errors on every storage and action-order path
+# group: [merge]
+
+# pin the scheduling so the action order follows the source order
+statement ok
+SET threads=1;
+
+# ── rows inserted in the same transaction (local storage) ───────────────────────
+
+statement ok
+CREATE TABLE tl(id INTEGER PRIMARY KEY, value INTEGER);
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+INSERT INTO tl VALUES (1, 0);
+
+# the PRIMARY KEY forces the delete+insert update path; the row lives in local storage
+statement error
+MERGE INTO tl
+USING (VALUES (1, 'd'), (1, 'u')) AS s(id, action)
+ON tl.id = s.id
+WHEN MATCHED AND s.action = 'd' THEN DELETE
+WHEN MATCHED THEN UPDATE SET id = 2, value = 1;
+----
+<REGEX>:.*(Conflict on update|cannot affect the same target row).*
+
+# a failed statement aborts the explicit transaction
+statement error
+SELECT * FROM tl;
+----
+<REGEX>:.*transaction is aborted.*
+
+statement ok
+ROLLBACK;
+
+# in-place update path on a local-storage row
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+INSERT INTO tl VALUES (1, 0);
+
+statement error
+MERGE INTO tl
+USING (VALUES (1, 'd'), (1, 'u')) AS s(id, action)
+ON tl.id = s.id
+WHEN MATCHED AND s.action = 'd' THEN DELETE
+WHEN MATCHED THEN UPDATE SET value = 1;
+----
+<REGEX>:.*(Conflict on update|cannot affect the same target row).*
+
+statement ok
+ROLLBACK;
+
+# outside an explicit transaction only the failed statement is rolled back
+statement ok
+INSERT INTO tl VALUES (1, 0);
+
+statement error
+MERGE INTO tl
+USING (VALUES (1, 'd'), (1, 'u')) AS s(id, action)
+ON tl.id = s.id
+WHEN MATCHED AND s.action = 'd' THEN DELETE
+WHEN MATCHED THEN UPDATE SET id = 2, value = 1;
+----
+<REGEX>:.*(Conflict on update|cannot affect the same target row).*
+
+query II
+SELECT * FROM tl;
+----
+1	0
+
+# ── UPDATE first, then DELETE on the same row (the other arm order) ──────────────
+
+statement ok
+CREATE TABLE tu(id INTEGER PRIMARY KEY, value INTEGER);
+
+statement ok
+INSERT INTO tu VALUES (1, 0);
+
+# in-place update followed by a delete of the same row
+statement error
+MERGE INTO tu
+USING (VALUES (1, 'u'), (1, 'd')) AS s(id, action)
+ON tu.id = s.id
+WHEN MATCHED AND s.action = 'u' THEN UPDATE SET value = 1
+WHEN MATCHED THEN DELETE;
+----
+<REGEX>:.*(Conflict on|cannot affect the same target row).*
+
+# delete+insert update (PRIMARY KEY column) followed by a delete of the same row
+statement error
+MERGE INTO tu
+USING (VALUES (1, 'u'), (1, 'd')) AS s(id, action)
+ON tu.id = s.id
+WHEN MATCHED AND s.action = 'u' THEN UPDATE SET id = 2, value = 1
+WHEN MATCHED THEN DELETE;
+----
+<REGEX>:.*(Conflict on|cannot affect the same target row).*
+
+# with RETURNING: the error is raised, no phantom rows are returned
+statement error
+MERGE INTO tu
+USING (VALUES (1, 'u'), (1, 'd')) AS s(id, action)
+ON tu.id = s.id
+WHEN MATCHED AND s.action = 'u' THEN UPDATE SET value = 1
+WHEN MATCHED THEN DELETE
+RETURNING merge_action, *;
+----
+<REGEX>:.*(Conflict on|cannot affect the same target row).*
+
+# the table is untouched by the failed statements
+query II
+SELECT * FROM tu;
+----
+1	0
+
+# the same two arms on two different rows work in either order
+statement ok
+INSERT INTO tu VALUES (2, 0);
+
+statement ok
+MERGE INTO tu
+USING (VALUES (1, 'u'), (2, 'd')) AS s(id, action)
+ON tu.id = s.id
+WHEN MATCHED AND s.action = 'u' THEN UPDATE SET value = 1
+WHEN MATCHED THEN DELETE;
+
+query II
+SELECT * FROM tu;
+----
+1	1
+
+# ── the same cases with the default thread count ────────────────────────────────
+
+statement ok
+RESET threads;
+
+statement ok
+CREATE TABLE tm(id INTEGER PRIMARY KEY, value INTEGER);
+
+statement ok
+INSERT INTO tm SELECT i, 0 FROM range(1, 5000) t(i);
+
+# every target row is hit by a DELETE and an UPDATE arm
+statement error
+MERGE INTO tm
+USING (SELECT i AS id, a FROM range(1, 5000) t(i), (VALUES ('d'), ('u')) v(a)) AS s
+ON tm.id = s.id
+WHEN MATCHED AND s.a = 'd' THEN DELETE
+WHEN MATCHED THEN UPDATE SET id = tm.id + 10000, value = 1;
+----
+<REGEX>:.*(Conflict on update|cannot affect the same target row).*
+
+query II
+SELECT count(*), sum(value) FROM tm;
+----
+4999	0
