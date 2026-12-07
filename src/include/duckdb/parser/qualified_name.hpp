@@ -38,9 +38,11 @@ struct QualifiedName {
 		// store the catalog/schema/name as a single path - deeper (nested schema) paths are built with the
 		// vector<Identifier> constructor below
 		if (!catalog_p.empty()) {
+			path.reserve(3);
 			path.push_back(std::move(catalog_p));
 			path.push_back(std::move(schema_p));
 		} else if (!schema_p.empty()) {
+			path.reserve(2);
 			path.push_back(std::move(schema_p));
 		}
 		path.push_back(std::move(name_p));
