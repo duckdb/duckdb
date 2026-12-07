@@ -19,138 +19,13 @@
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
-#include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/expression_nullability.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 
 namespace duckdb {
 
-struct DistinctListUses {
-	vector<reference<unique_ptr<Expression>>> lengths;
-	bool observes_elements = false;
-};
-
-//! Index only eligible LIST bindings. A raw reference anywhere in the projection vetoes that binding.
-static void CollectDistinctListUses(unique_ptr<Expression> &expr, column_binding_map_t<DistinctListUses> &uses) {
-	if (expr->GetExpressionClass() == ExpressionClass::BOUND_FUNCTION) {
-		auto &func = expr->Cast<BoundFunctionExpression>();
-		auto &fn = func.Function();
-		auto &args = func.GetChildren();
-		if (fn.GetCatalogName() == SYSTEM_CATALOG && fn.GetSchemaName() == DEFAULT_SCHEMA &&
-		    (fn.GetName() == "len" || fn.GetName() == "length") && expr->GetReturnType() == LogicalType::BIGINT &&
-		    args.size() == 1 && args[0]->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
-			auto it = uses.find(args[0]->Cast<BoundColumnRefExpression>().Binding());
-			if (it != uses.end()) {
-				it->second.lengths.emplace_back(expr);
-				return;
-			}
-		}
-	}
-	if (expr->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
-		auto it = uses.find(expr->Cast<BoundColumnRefExpression>().Binding());
-		if (it != uses.end()) {
-			it->second.observes_elements = true;
-		}
-		return;
-	}
-	ExpressionIterator::EnumerateChildren(*expr,
-	                                      [&](unique_ptr<Expression> &child) { CollectDistinctListUses(child, uses); });
-}
-
-static bool IsRewritableDistinctList(const BoundAggregateExpression &aggr) {
-	auto &fn = aggr.Function();
-	auto &args = aggr.GetChildren();
-	if (!aggr.IsDistinct() || aggr.GetOrderBys() || aggr.StateExportMode() == AggregateStateExportMode::STATE_EXPORT ||
-	    fn.GetCatalogName() != SYSTEM_CATALOG || fn.GetSchemaName() != DEFAULT_SCHEMA || fn.GetName() != "list" ||
-	    args.size() != 1 || args[0]->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
-	    args[0]->GetReturnType().id() != LogicalTypeId::VARCHAR) {
-		return false;
-	}
-	// Both aggregate states consume this filter. Only copy an expression that is safe to evaluate twice.
-	auto &filter = aggr.GetFilter();
-	return !filter ||
-	       (!filter->IsVolatile() && filter->IsConsistent() && !filter->CanThrow() && !filter->HasSubquery());
-}
-
-static void RewriteDistinctListLengths(Optimizer &optimizer, LogicalProjection &projection) {
-	if (projection.children[0]->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
-		return;
-	}
-	auto &aggr = projection.children[0]->Cast<LogicalAggregate>();
-	if (!aggr.groups.empty() || !aggr.grouping_sets.empty() || !aggr.grouping_functions.empty()) {
-		return;
-	}
-	bool has_order_sensitive_regular = false;
-	column_binding_map_t<DistinctListUses> uses;
-	for (idx_t i = 0; i < aggr.expressions.size(); i++) {
-		auto &aggregate = aggr.expressions[i]->Cast<BoundAggregateExpression>();
-		if (IsRewritableDistinctList(aggregate)) {
-			uses.emplace(ColumnBinding(aggr.aggregate_index, ProjectionIndex(i)), DistinctListUses {});
-		} else if (!aggregate.IsDistinct() && !aggregate.GetOrderBys() &&
-		           aggregate.StateExportMode() != AggregateStateExportMode::STATE_EXPORT &&
-		           aggregate.Function().GetOrderDependent() == AggregateOrderDependent::ORDER_DEPENDENT) {
-			has_order_sensitive_regular = true;
-		}
-	}
-	// The regular sink would materialize the shared input. A standalone DISTINCT LIST has no such consumer.
-	if (uses.empty() || !has_order_sensitive_regular) {
-		return;
-	}
-	for (auto &expr : projection.expressions) {
-		if (expr->HasSubquery()) {
-			return;
-		}
-		CollectDistinctListUses(expr, uses);
-	}
-
-	FunctionBinder binder(optimizer.context);
-	const auto original_count = aggr.expressions.size();
-	for (idx_t i = 0; i < original_count; i++) {
-		ColumnBinding binding(aggr.aggregate_index, ProjectionIndex(i));
-		auto it = uses.find(binding);
-		if (it == uses.end() || it->second.observes_elements || it->second.lengths.empty()) {
-			continue;
-		}
-		auto &list = aggr.expressions[i]->Cast<BoundAggregateExpression>();
-		auto &key = *list.GetChildren()[0];
-		auto &filter = list.GetFilter();
-
-		// DISTINCT COUNT binds the comparison collation. Test the original value for NULL independently.
-		vector<unique_ptr<Expression>> count_args;
-		count_args.push_back(key.Copy());
-		auto count = binder.BindAggregateFunction(
-		    GetBuiltinAggregateFunction(optimizer.context, "count", {key.GetReturnType()}), std::move(count_args),
-		    filter ? filter->Copy() : nullptr, AggregateType::DISTINCT);
-		vector<unique_ptr<Expression>> null_args;
-		null_args.push_back(
-		    make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_IS_NULL, LogicalType::BOOLEAN, key.Copy()));
-		auto has_null = binder.BindAggregateFunction(
-		    GetBuiltinAggregateFunction(optimizer.context, "bool_or", {LogicalType::BOOLEAN}), std::move(null_args),
-		    filter ? filter->Copy() : nullptr);
-		aggr.expressions[i] = std::move(count);
-		auto null_idx = ColumnBinding::PushExpression(aggr.expressions, std::move(has_null));
-		// BOOL_OR is NULL for no qualifying rows; otherwise its 0/1 cast accounts for the single distinct NULL.
-		for (auto &use : it->second.lengths) {
-			auto &length = use.get();
-			auto has_null_ref = make_uniq<BoundColumnRefExpression>(LogicalType::BOOLEAN,
-			                                                        ColumnBinding(aggr.aggregate_index, null_idx));
-			auto extra =
-			    BoundCastExpression::AddCastToType(optimizer.context, std::move(has_null_ref), LogicalType::BIGINT);
-			vector<unique_ptr<Expression>> terms;
-			terms.push_back(make_uniq<BoundColumnRefExpression>(LogicalType::BIGINT, binding));
-			terms.push_back(std::move(extra));
-			auto result = BindBuiltinScalarExpression(optimizer.context, "+", std::move(terms));
-			result->SetAlias(length->GetAlias());
-			length = std::move(result);
-		}
-	}
-}
-
-static void RewriteAggregateExpressions(Optimizer &optimizer, unique_ptr<LogicalOperator> &op) {
-	if (op->type == LogicalOperatorType::LOGICAL_PROJECTION) {
-		RewriteDistinctListLengths(optimizer, op->Cast<LogicalProjection>());
-	}
+static void RewriteAggregateCallbacks(Optimizer &optimizer, unique_ptr<LogicalOperator> &op) {
 	if (op->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
 		auto &aggregate_op = op->Cast<LogicalAggregate>();
 		for (auto &expr : aggregate_op.expressions) {
@@ -164,7 +39,7 @@ static void RewriteAggregateExpressions(Optimizer &optimizer, unique_ptr<Logical
 		}
 	}
 	for (auto &child : op->children) {
-		RewriteAggregateExpressions(optimizer, child);
+		RewriteAggregateCallbacks(optimizer, child);
 	}
 }
 
@@ -1182,7 +1057,7 @@ AggregateFunctionRewriter::~AggregateFunctionRewriter() {
 }
 
 void AggregateFunctionRewriter::Optimize(unique_ptr<LogicalOperator> &op) {
-	RewriteAggregateExpressions(optimizer, op);
+	RewriteAggregateCallbacks(optimizer, op);
 	vector<unique_ptr<AggregateRewriteRule>> rules;
 	rules.push_back(make_uniq<AvgRewriteRule>(optimizer, *op));
 	rules.push_back(make_uniq<SumRewriteRule>(optimizer));

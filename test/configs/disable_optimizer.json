@@ -151,12 +151,6 @@
       ]
     },
     {
-      "reason": "Checks optimized mixed DISTINCT LIST plans and collation-aware list lengths produced by the aggregate rewrites.",
-      "paths": [
-        "test/sql/aggregate/distinct/rewrite/distinct_list_length_optimized.test"
-      ]
-    },
-    {
       "reason": "Value-returning DISTINCT collation handling requires the multi-stage aggregate rewrite.",
       "paths": [
         "test/sql/collate/collate_distinct_aggregate.test",
