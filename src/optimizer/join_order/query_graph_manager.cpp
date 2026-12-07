@@ -23,8 +23,6 @@ namespace duckdb {
 QueryGraphManager::QueryGraphManager(ClientContext &context) : context(context), relation_manager(context) {
 }
 
-QueryGraphManager::~QueryGraphManager() = default;
-
 void QueryGraphManager::BuildPredicateModel() {
 	predicate_model.Clear();
 

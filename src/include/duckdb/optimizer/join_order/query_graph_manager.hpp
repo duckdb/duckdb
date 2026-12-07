@@ -18,6 +18,7 @@
 #include "duckdb/optimizer/join_order/query_graph.hpp"
 #include "duckdb/optimizer/join_order/relation_manager.hpp"
 #include "duckdb/optimizer/join_order/join_order_operator.hpp"
+#include "duckdb/planner/expression.hpp"
 
 namespace duckdb {
 
@@ -43,7 +44,6 @@ enum class PlanEstimateUpdate { KEEP, UPDATE };
 class QueryGraphManager {
 public:
 	explicit QueryGraphManager(ClientContext &context);
-	~QueryGraphManager();
 
 public:
 	//! Region extraction and canonical statistics projection.
