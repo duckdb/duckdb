@@ -46,6 +46,7 @@ VariantDecimalData DecodeDecimalData(const string_t &blob, uint32_t byte_offset)
 	auto ptr = data + byte_offset;
 	auto width = VarintDecode<uint32_t>(ptr);
 	auto scale = VarintDecode<uint32_t>(ptr);
+	VariantUtils::VerifyDecimalType(width, scale);
 	VariantUtils::Available(blob_size, NumericCast<idx_t>(ptr - data), 0);
 	return VariantDecimalData(width, scale, ptr);
 }

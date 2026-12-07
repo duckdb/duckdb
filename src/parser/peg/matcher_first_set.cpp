@@ -225,14 +225,23 @@ struct FirstSetTraversalEntry {
 	bool expanded = false;
 };
 
-void ComputeFirstSets(Matcher &root, const GrammarLiteralTable &table) {
+//! Computes the FIRST sets of the matchers reachable from `roots`. With `keep_computed`, matchers that have a FIRST
+//! set already are final: they are neither visited nor changed.
+static void ComputeFirstSetsInternal(const vector<reference<Matcher>> &roots, const GrammarLiteralTable &table,
+                                     bool keep_computed) {
 	// collect the reachable matchers, children before their parents (except for recursive references)
 	vector<reference<Matcher>> matchers;
 	vector<reference<Matcher>> composites;
 	reference_set_t<Matcher> seen;
 	vector<FirstSetTraversalEntry> pending;
-	pending.emplace_back(root);
-	seen.insert(root);
+	for (auto &root : roots) {
+		if (keep_computed && root.get().first_set.computed) {
+			continue;
+		}
+		if (seen.insert(root).second) {
+			pending.emplace_back(root);
+		}
+	}
 	while (!pending.empty()) {
 		auto &entry = pending.back();
 		auto &matcher = entry.matcher.get();
@@ -244,6 +253,9 @@ void ComputeFirstSets(Matcher &root, const GrammarLiteralTable &table) {
 		entry.expanded = true;
 		// entry is invalidated by the pushes below
 		ForEachChild(matcher, [&](Matcher &child) {
+			if (keep_computed && child.first_set.computed) {
+				return;
+			}
 			if (seen.insert(child).second) {
 				pending.emplace_back(child);
 			}
@@ -278,6 +290,16 @@ void ComputeFirstSets(Matcher &root, const GrammarLiteralTable &table) {
 	for (auto &entry : matchers) {
 		entry.get().first_set.Finalize();
 	}
+}
+
+void ComputeFirstSets(Matcher &root, const GrammarLiteralTable &table) {
+	vector<reference<Matcher>> roots;
+	roots.push_back(root);
+	ComputeFirstSetsInternal(roots, table, false);
+}
+
+void ExtendFirstSets(const vector<reference<Matcher>> &roots, const GrammarLiteralTable &table) {
+	ComputeFirstSetsInternal(roots, table, true);
 }
 
 } // namespace duckdb
