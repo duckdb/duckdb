@@ -80,12 +80,12 @@ public:
 	}
 
 	//! Obtains a shared lock to the checkpoint lock
-	unique_ptr<StorageLockKey> SharedCheckpointLock();
+	StorageLockKey SharedCheckpointLock();
 	//! Try to obtain an exclusive checkpoint lock
-	unique_ptr<StorageLockKey> TryGetCheckpointLock();
-	unique_ptr<StorageLockKey> TryUpgradeCheckpointLock(StorageLockKey &lock);
-	unique_ptr<StorageLockKey> SharedVacuumLock();
-	unique_ptr<StorageLockKey> TryGetVacuumLock();
+	StorageLockKey TryGetCheckpointLock();
+	StorageLockKey TryUpgradeCheckpointLock(StorageLockKey &lock);
+	StorageLockKey SharedVacuumLock();
+	StorageLockKey TryGetVacuumLock();
 
 	//! Returns the current version of the catalog (incremented whenever anything changes, not stored between restarts)
 	DUCKDB_API idx_t GetCatalogVersion(Transaction &transaction);
@@ -129,7 +129,7 @@ private:
 	void QueueCleanup(unique_ptr<DuckCleanupInfo> cleanup_info);
 
 	//! Whether or not we can checkpoint
-	CheckpointDecision CanCheckpoint(DuckTransaction &transaction, unique_ptr<StorageLockKey> &checkpoint_lock,
+	CheckpointDecision CanCheckpoint(DuckTransaction &transaction, StorageLockKey &checkpoint_lock,
 	                                 const UndoBufferProperties &properties);
 	//! Get the checkpoint type of an automatic checkpoint
 	CheckpointDecision GetCheckpointType(DuckTransaction &transaction, const UndoBufferProperties &undo_properties);
@@ -172,16 +172,17 @@ private:
 	atomic<idx_t> active_checkpoint;
 	//! Source of checkpoint identities
 	atomic<idx_t> next_checkpoint_id = {0};
+	//! Declared before transaction containers so locks outlive any DuckTransaction holding a StorageLockKey
+	//! The checkpoint lock
+	StorageLock checkpoint_lock;
+	//! The vacuum lock - necessary to start vacuum operations
+	StorageLock vacuum_lock;
 	//! Set of currently running transactions
 	vector<unique_ptr<DuckTransaction>> active_transactions;
 	//! Set of recently committed transactions
 	vector<unique_ptr<DuckTransaction>> recently_committed_transactions;
 	//! The lock used for transaction operations
 	mutex transaction_lock;
-	//! The checkpoint lock
-	StorageLock checkpoint_lock;
-	//! The vacuum lock - necessary to start vacuum operations
-	StorageLock vacuum_lock;
 	//! Lock necessary to start transactions only - used by FORCE CHECKPOINT to prevent new transactions from starting
 	mutex start_transaction_lock;
 

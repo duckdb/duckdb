@@ -204,7 +204,7 @@ bool DuckTransactionManager::HasOtherTransactions(DuckTransaction &transaction) 
 }
 
 DuckTransactionManager::CheckpointDecision
-DuckTransactionManager::CanCheckpoint(DuckTransaction &transaction, unique_ptr<StorageLockKey> &lock,
+DuckTransactionManager::CanCheckpoint(DuckTransaction &transaction, StorageLockKey &lock,
                                       const UndoBufferProperties &undo_properties) {
 	if (db.IsSystem()) {
 		return CheckpointDecision("system transaction");
@@ -296,7 +296,7 @@ void DuckTransactionManager::Checkpoint(ClientContext &context, bool force) {
 		}
 	}
 
-	unique_ptr<StorageLockKey> lock;
+	StorageLockKey lock;
 	if (!force) {
 		// not a force checkpoint
 		// try to get the checkpoint lock
@@ -326,23 +326,23 @@ void DuckTransactionManager::Checkpoint(ClientContext &context, bool force) {
 	storage_manager.CreateCheckpoint(context, options, &context);
 }
 
-unique_ptr<StorageLockKey> DuckTransactionManager::SharedCheckpointLock() {
+StorageLockKey DuckTransactionManager::SharedCheckpointLock() {
 	return checkpoint_lock.GetSharedLock();
 }
 
-unique_ptr<StorageLockKey> DuckTransactionManager::TryUpgradeCheckpointLock(StorageLockKey &lock) {
+StorageLockKey DuckTransactionManager::TryUpgradeCheckpointLock(StorageLockKey &lock) {
 	return checkpoint_lock.TryUpgradeCheckpointLock(lock);
 }
 
-unique_ptr<StorageLockKey> DuckTransactionManager::TryGetCheckpointLock() {
+StorageLockKey DuckTransactionManager::TryGetCheckpointLock() {
 	return checkpoint_lock.TryGetExclusiveLock();
 }
 
-unique_ptr<StorageLockKey> DuckTransactionManager::SharedVacuumLock() {
+StorageLockKey DuckTransactionManager::SharedVacuumLock() {
 	return vacuum_lock.GetSharedLock();
 }
 
-unique_ptr<StorageLockKey> DuckTransactionManager::TryGetVacuumLock() {
+StorageLockKey DuckTransactionManager::TryGetVacuumLock() {
 	return vacuum_lock.TryGetExclusiveLock();
 }
 
@@ -431,7 +431,7 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 	}
 
 	// check if we can checkpoint
-	unique_ptr<StorageLockKey> lock;
+	StorageLockKey lock;
 	auto undo_properties = transaction.GetUndoProperties();
 	auto checkpoint_decision = CanCheckpoint(transaction, lock, undo_properties);
 	// orders this commit's append and commit or revert against checkpoints; read-only transactions commit without it
@@ -557,7 +557,7 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 	if (!checkpoint_decision.can_checkpoint && lock) {
 		// we won't checkpoint after all due to an error during commit: unlock the checkpoint lock again
 		skip_wal_write_due_to_checkpoint = false;
-		lock.reset();
+		lock.Reset();
 	}
 
 	// commit successful: remove the transaction id from the list of active transactions
@@ -594,7 +594,7 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 			db.Invalidate("syncing the WAL after a commit failed", error.RawMessage());
 			// no checkpoint after a failed commit, as on the rollback path above
 			checkpoint_decision = CheckpointDecision(error.Message());
-			lock.reset();
+			lock.Reset();
 		}
 		// durable, or durability has failed: now leave the list of active transactions
 		t_lock.lock();
@@ -625,7 +625,7 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 		// the sync are bounded below this commit and need that state too, so check again here
 		D_ASSERT(!skip_wal_write_due_to_checkpoint);
 		checkpoint_decision = CheckpointDecision("snapshots bounded below this commit need its pre-commit state");
-		lock.reset();
+		lock.Reset();
 	}
 
 	// A failed commit rolls back inline, queueing teardowns as RollbackTransaction does. Drain here too,
@@ -635,7 +635,7 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 	// now perform a checkpoint if (1) we are able to checkpoint, and (2) the WAL has reached sufficient size to
 	// checkpoint
 	if (checkpoint_decision.can_checkpoint) {
-		if (!lock || lock->GetType() != StorageLockType::EXCLUSIVE) {
+		if (!lock || lock.GetType() != StorageLockType::EXCLUSIVE) {
 			throw InternalException("Checkpointing requires an exclusive lock to be held");
 		}
 		// we can unlock the transaction lock while checkpointing

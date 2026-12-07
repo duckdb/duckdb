@@ -49,7 +49,7 @@ struct ColumnAppendState {
 	//! Child append states
 	vector<ColumnAppendState> child_appends;
 	//! The write lock that is held by the append
-	unique_ptr<StorageLockKey> lock;
+	StorageLockKey lock;
 	//! The compression append state
 	unique_ptr<CompressionAppendState> append_state;
 	//! Stats for the append to the current segment
@@ -133,7 +133,7 @@ struct LocalAppendState {
 	optional_ptr<Context> context;
 	unique_ptr<ConstraintState> constraint_state;
 	//! Held from InitializeAppend until FinalizeAppend (or until the state is destroyed)
-	unique_ptr<StorageLockKey> append_lock;
+	StorageLockKey append_lock;
 };
 
 } // namespace duckdb

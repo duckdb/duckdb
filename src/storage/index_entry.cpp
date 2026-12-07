@@ -56,7 +56,7 @@ ErrorData IndexEntry::Append(DataChunk &chunk, Vector &row_ids, const shared_ptr
 	}
 	auto &bound_index = owned_index->Cast<BoundIndex>();
 
-	unique_ptr<StorageLockKey> delete_lock;
+	StorageLockKey delete_lock;
 	optional_ptr<const BoundIndex> delete_index;
 	if (bound_index.IsUnique() && delete_entry) {
 		delete_lock = delete_entry->lock.GetSharedLock();
@@ -439,7 +439,7 @@ void IndexEntry::VerifyAppend(const shared_ptr<IndexEntry> &delete_entry, DataCh
 	auto &bound_index = owned_index->Cast<BoundIndex>();
 
 	IndexAppendInfo index_append_info;
-	unique_ptr<StorageLockKey> delete_lock;
+	StorageLockKey delete_lock;
 	if (delete_entry) {
 		delete_lock = delete_entry->lock.GetSharedLock();
 		D_ASSERT(delete_entry->owned_index->IsBound());
@@ -464,7 +464,7 @@ void IndexEntry::VerifyForeignKey(const shared_ptr<IndexEntry> &delete_entry, Da
 	auto &bound_index = owned_index->Cast<BoundIndex>();
 
 	IndexAppendInfo index_append_info;
-	unique_ptr<StorageLockKey> delete_lock;
+	StorageLockKey delete_lock;
 	if (delete_entry) {
 		delete_lock = delete_entry->lock.GetSharedLock();
 		D_ASSERT(delete_entry->owned_index->IsBound());
