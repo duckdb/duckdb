@@ -1,0 +1,272 @@
+# name: test/sql/variables/set_variable_constant_plan.test
+# description: SET VARIABLE to a constant assigns it without a projection that only produces it, and is profiled
+# group: [variables]
+
+# a literal, and a nested constant the optimizer folded: the assignment is the whole plan, and shows the value
+query II
+EXPLAIN SET VARIABLE v = 42
+----
+physical_plan	<REGEX>:[^a-zA-Z]*Set Variable[^a-zA-Z]*Value: 42[^a-zA-Z]*
+
+# a string without a collation, as SQL writes it
+query II
+EXPLAIN (FORMAT JSON) SET VARIABLE v = 'abc'
+----
+physical_plan	<REGEX>:(?s).*"name": "SET_VARIABLE",\s*"children": \[\],\s*"extra_info": \{\s*"Value": "'abc'"\s*\}.*
+
+query II
+EXPLAIN (FORMAT JSON) SET VARIABLE v = NULL::VARCHAR
+----
+physical_plan	<REGEX>:(?s).*"name": "SET_VARIABLE",\s*"children": \[\],\s*"extra_info": \{\s*"Value": "NULL::VARCHAR"\s*\}.*
+
+query II
+EXPLAIN (FORMAT JSON) SET VARIABLE v = MAP {'a': MAP {'x': 1}, 'b': MAP {'y': 2}}
+----
+physical_plan	<REGEX>:(?s).*"name": "SET_VARIABLE",\s*"children": \[\],\s*"extra_info": \{\s*"Value": "MAP \{'a'.*
+
+query II
+EXPLAIN (FORMAT JSON) SET VARIABLE v = CAST('{a={x=1, y=2}, b={x=3}}' AS MAP(VARCHAR, MAP(VARCHAR, VARCHAR)))
+----
+physical_plan	<REGEX>:(?s).*"name": "SET_VARIABLE",\s*"children": \[\],\s*"extra_info": \{\s*"Value": "MAP \{'a'.*
+
+query II
+EXPLAIN (FORMAT JSON) SET VARIABLE v = [1, 2, 3] || [4]
+----
+physical_plan	<REGEX>:(?s).*"name": "SET_VARIABLE",\s*"children": \[\],\s*"extra_info": \{\s*"Value": "\[1, 2, 3, 4\].*
+
+statement ok
+SET VARIABLE other = MAP {'a': [1, 2]}
+
+query II
+EXPLAIN (FORMAT JSON) SET VARIABLE v = getvariable('other')
+----
+physical_plan	<REGEX>:(?s).*"name": "SET_VARIABLE",\s*"children": \[\],\s*"extra_info": \{\s*"Value": "MAP \{'a'.*
+
+# a variable that a parameter names
+query II
+EXPLAIN (FORMAT JSON) SET VARIABLE v = $other
+----
+physical_plan	<REGEX>:(?s).*"name": "SET_VARIABLE",\s*"children": \[\],\s*"extra_info": \{\s*"Value": "MAP \{'a'.*
+
+# a collation below the top of the type is part of the constant
+query II
+EXPLAIN (FORMAT JSON) SET VARIABLE v = {'a': 'abc' COLLATE NOCASE}
+----
+physical_plan	<REGEX>:(?s).*"name": "SET_VARIABLE",\s*"children": \[\],\s*"extra_info": \{\s*"Value": "\{'a': 'abc'\}.*
+
+# a constant that has an alias shows the alias, as the projection showed it, and not the value
+query II
+EXPLAIN (FORMAT JSON) SET VARIABLE v = unnest({'label': 'payload'})
+----
+physical_plan	<REGEX>:(?s).*"name": "SET_VARIABLE",\s*"children": \[\],\s*"extra_info": \{\s*"Value": "label"\s*\}.*
+
+query II
+EXPLAIN SET VARIABLE v = unnest({'label': repeat('x', 100)})
+----
+physical_plan	<REGEX>:[^a-zA-Z]*Set Variable[^a-zA-Z]*Value: label[^a-zA-Z]*
+
+# EXPLAIN assigns nothing
+query I
+SELECT getvariable('v')
+----
+NULL
+
+# a value that is not a constant is still computed by the plan below the assignment
+query II
+EXPLAIN SET VARIABLE v = random()
+----
+physical_plan	<REGEX>:(?s).*Set Variable.*Projection.*Dummy Scan.*
+
+# and the assignment shows no value of its own
+query II
+EXPLAIN (FORMAT JSON) SET VARIABLE v = random()
+----
+physical_plan	<REGEX>:(?s).*"name": "SET_VARIABLE",\s*"children": \[\s*\{\s*"name": "PROJECTION",.*\}\s*\],\s*"extra_info": \{\}\s*\}\s*\]\s*
+
+query II
+EXPLAIN SET VARIABLE v = (SELECT max(i) FROM range(10) t(i))
+----
+physical_plan	<REGEX>:(?s).*Set Variable.*Projection.*
+
+query II
+EXPLAIN SET VARIABLE v = UNNEST([1, 2, 3])
+----
+physical_plan	<REGEX>:(?s).*Set Variable.*Projection.*
+
+# as is a constant above a plan that may produce no row
+query II
+EXPLAIN SET VARIABLE v = UNNEST([]::INT[]) IS NULL OR true
+----
+physical_plan	<REGEX>:(?s).*Set Variable.*Projection.*Unnest.*Dummy Scan.*
+
+# and a VARCHAR constant with a collation, which the variable keeps only for a NULL
+query II
+EXPLAIN SET VARIABLE v = 'abc' COLLATE NOCASE
+----
+physical_plan	<REGEX>:(?s).*Set Variable.*Projection.*Dummy Scan.*
+
+query II
+EXPLAIN SET VARIABLE v = NULL::VARCHAR COLLATE NOCASE
+----
+physical_plan	<REGEX>:(?s).*Set Variable.*Projection.*Dummy Scan.*
+
+# EXPLAIN ANALYZE runs the assignment and shows its operator: the executed plan has no other below it
+query II
+EXPLAIN ANALYZE SET VARIABLE v = MAP {'analyzed': 1}
+----
+analyzed_plan	<REGEX>:(?s).*Set Variable[^a-zA-Z]*Value:[^a-zA-Z]*MAP \{'analyzed': 1\}.*
+
+query I
+SELECT getvariable('v')
+----
+{analyzed=1}
+
+query II
+EXPLAIN (ANALYZE, FORMAT JSON) SET VARIABLE v = 42
+----
+analyzed_plan	<REGEX>:(?s).*"extra_info": \{\s*"Value": "42"\s*\}.*"type": "SET_VARIABLE"\s*\}.*
+
+query I
+SELECT getvariable('v')
+----
+42
+
+# as does one whose value the plan computes
+query II
+EXPLAIN ANALYZE SET VARIABLE v = (SELECT max(i) FROM range(10) t(i))
+----
+analyzed_plan	<REGEX>:(?s).*Set Variable.*Projection.*
+
+# the statement that follows an analyzed assignment writes its profile
+statement ok
+SET profiling_coverage = 'SELECT'
+
+statement ok
+SET enable_profiling = 'json'
+
+statement ok
+SET profiling_output = '{TEST_DIR}/set_variable_constant_profile.json'
+
+statement ok
+SELECT 'profiled_before'
+
+statement ok
+EXPLAIN (ANALYZE, FORMAT JSON) SET VARIABLE v = 43
+
+statement ok
+SELECT 'profiled_after'
+
+statement ok
+PRAGMA disable_profiling
+
+query I
+SELECT count(*) FROM read_text('{TEST_DIR}/set_variable_constant_profile.json') WHERE content LIKE '%profiled_after%'
+----
+1
+
+# and the assignment writes its own, with the value and no operator below it
+statement ok
+SET enable_profiling = 'json'
+
+statement ok
+SET VARIABLE v = 44
+
+statement ok
+PRAGMA disable_profiling
+
+query I
+SELECT count(*) FROM read_text('{TEST_DIR}/set_variable_constant_profile.json')
+WHERE content LIKE '%SET VARIABLE v = 44%' AND content LIKE '%"SET_VARIABLE"%' AND content LIKE '%"Value": "44"%'
+  AND content NOT LIKE '%PROJECTION%'
+----
+1
+
+# an assignment whose plan holds no operator that SELECT coverage lists is profiled too: the count of a table is
+# read from its statistics, and the plan below the assignment is a scan of that one row
+statement ok
+CREATE TABLE profiled_rows AS SELECT i FROM range(10) r(i)
+
+statement ok
+SET enable_profiling = 'json'
+
+statement ok
+SET profiling_output = '{TEST_DIR}/set_variable_count_profile.json'
+
+statement ok
+SET VARIABLE v = (SELECT count(*) FROM profiled_rows)
+
+statement ok
+PRAGMA disable_profiling
+
+query I
+SELECT count(*) FROM read_text('{TEST_DIR}/set_variable_count_profile.json')
+WHERE content LIKE '%FROM profiled_rows%' AND content LIKE '%"SET_VARIABLE"%'
+----
+1
+
+query I
+SELECT getvariable('v')
+----
+10
+
+# EXPLAIN ANALYZE of that assignment shows its plan, and the statement after it writes its profile
+statement ok
+RESET VARIABLE v
+
+statement ok
+SET enable_profiling = 'json'
+
+query II
+EXPLAIN (ANALYZE, FORMAT JSON) SET VARIABLE v = (SELECT count(*) FROM profiled_rows)
+----
+analyzed_plan	<REGEX>:(?s).*"type": "SET_VARIABLE".*
+
+statement ok
+SELECT 'profiled_after_count'
+
+statement ok
+PRAGMA disable_profiling
+
+query I
+SELECT count(*) FROM read_text('{TEST_DIR}/set_variable_count_profile.json') WHERE content LIKE '%profiled_after_count%'
+----
+1
+
+query I
+SELECT getvariable('v')
+----
+10
+
+# a constant with an alias is assigned
+statement ok
+SET VARIABLE v = unnest({'label': 'payload'})
+
+query I
+SELECT getvariable('v')
+----
+payload
+
+# a profile that cannot be written is reported by the assignment, which has assigned by then
+statement ok
+SET enable_profiling = 'json'
+
+statement ok
+SET profiling_output = '{TEST_DIR}/set_variable_no_such_directory/profile.json'
+
+statement error
+SET VARIABLE v = (SELECT count(*) FROM profiled_rows)
+----
+IO Error
+
+statement error
+SET VARIABLE w = 45
+----
+IO Error
+
+statement ok
+PRAGMA disable_profiling
+
+query II
+SELECT getvariable('v'), getvariable('w')
+----
+10	45

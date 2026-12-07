@@ -221,6 +221,8 @@ bool QueryProfiler::OperatorRequiresProfiling(const PhysicalOperatorType op_type
 	case PhysicalOperatorType::RECURSIVE_KEY_JOIN:
 	case PhysicalOperatorType::EMPTY_RESULT:
 	case PhysicalOperatorType::EXTENSION:
+	// the plan of an assignment may hold no other operator: a constant is assigned without one
+	case PhysicalOperatorType::SET_VARIABLE:
 		return true;
 	default:
 		return false;
