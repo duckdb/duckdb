@@ -2,14 +2,20 @@
 # description: Test that trigger bodies bind to their table's catalog, also after re-attaching under a different alias
 # group: [trigger]
 
-# The current database is "memory" throughout, and it has a "log" table of its own.
+# The current database is "current" throughout, and it has a "log" table of its own.
 # Every trigger is on its own table t_<name> and writes <name> to the log of its database.
+
+statement ok
+ATTACH ':memory:' AS current;
+
+statement ok
+USE current;
 
 statement ok
 ATTACH '{TEST_DIR}/trigger_catalog_alias.db' AS db1 (STORAGE_VERSION 'v2.0.0');
 
 statement ok
-CREATE TABLE memory.log(name VARCHAR);
+CREATE TABLE current.log(name VARCHAR);
 
 statement ok
 CREATE TABLE db1.log(name VARCHAR);
@@ -70,7 +76,7 @@ CREATE TRIGGER trg_schema AFTER INSERT ON db1.s1.t_schema INSERT INTO log VALUES
 
 # an unqualified name that only exists in the current database is still rejected
 statement ok
-CREATE TABLE memory.only_here(name VARCHAR);
+CREATE TABLE current.only_here(name VARCHAR);
 
 statement error
 CREATE TRIGGER trg_other AFTER INSERT ON db1.t_unqualified INSERT INTO only_here VALUES ('other');
@@ -128,7 +134,7 @@ endloop
 
 # none of them wrote to the "log" table of the current database or of the new "db1"
 query I
-SELECT count(*) FROM memory.log;
+SELECT count(*) FROM current.log;
 ----
 0
 
