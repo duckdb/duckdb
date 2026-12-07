@@ -35,7 +35,8 @@ public:
 	//! Extract reads caller-owned facts and leaves missing entries unknown.
 	RelationStatsExtractor(ClientContext &context, relation_stats_lookup_t lookup,
 	                       CTEDefinitionScope::lookup_t cte_lookup,
-	                       optional_ptr<RelationProperties> properties = nullptr);
+	                       optional_ptr<RelationProperties> properties = nullptr,
+	                       CTEDefinitionScope::reference_lookup_t reference_lookup = {});
 
 public:
 	ClientContext &GetContext() const {

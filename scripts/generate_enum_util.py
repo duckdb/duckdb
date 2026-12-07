@@ -12,6 +12,7 @@ blacklist = [
     "RegexOptions",
     "Flags",
     "FlushState",
+    "GroupingTraversal",
     "ReclaimMode",
     "PoolState",
     "ContainerType",

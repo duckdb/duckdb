@@ -516,9 +516,11 @@ bool ScanReadAhead::TryProduceJob(const ProduceJobCallback &claim_and_schedule) 
 		reservation.Commit();
 	} catch (std::exception &ex) {
 		PushError(ErrorData(ex));
+		WakeAfterError();
 		throw;
 	} catch (...) { // LCOV_EXCL_START
 		PushError(ErrorData("Unknown exception while producing a read-ahead job"));
+		WakeAfterError();
 		throw;
 	} // LCOV_EXCL_STOP
 	return true;
@@ -700,6 +702,9 @@ void ScanReadAhead::PushJob(unique_ptr<ScanReadAheadJob> job, AsyncResult io) {
 
 void ScanReadAhead::PushError(ErrorData error) {
 	executor->PushError(std::move(error));
+}
+
+void ScanReadAhead::WakeAfterError() {
 	SignalProgress(true);
 }
 
