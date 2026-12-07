@@ -5,13 +5,13 @@
 foreach geo GEOMETRY GEOGRAPHY
 
 statement ok
-CREATE TABLE source_{geo}(v STRUCT(g {geo}));
+CREATE TEMP TABLE source_{geo}(v STRUCT(g {geo}));
 
 statement ok
 INSERT INTO source_{geo} VALUES ({'g': 'POINT(1 2)'::{geo}}), ({'g': NULL});
 
 statement ok
-CREATE TABLE dest_{geo}(v STRUCT(g {geo}('OGC:CRS84')));
+CREATE TEMP TABLE dest_{geo}(v STRUCT(g {geo}('OGC:CRS84')));
 
 statement ok
 INSERT INTO dest_{geo} SELECT v FROM source_{geo};
