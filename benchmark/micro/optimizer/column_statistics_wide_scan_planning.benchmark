@@ -1,0 +1,38 @@
+# name: benchmark/micro/optimizer/column_statistics_wide_scan_planning.benchmark
+# description: Plan a self join of a 2048 column Parquet scan that is given column_statistics for every column
+# group: [optimizer]
+
+name Column Statistics Wide Scan Planning
+group micro
+subgroup optimizer
+
+require parquet
+
+load
+SET VARIABLE wide_scan_sql = (
+	SELECT 'SELECT (i % 10 * 1000)::BIGINT AS k, ' || string_agg(format('(i + {0})::BIGINT AS c{0}', c), ', ' ORDER BY c) || ' FROM range(100) r(i)'
+	FROM range(2048) t(c)
+);
+COPY (FROM query(getvariable('wide_scan_sql'))) TO '${BENCHMARK_DIR}/column_statistics_wide_scan.parquet';
+SET VARIABLE wide_scan_statistics = (
+	SELECT map_concat(MAP {'"k"': MAP {'min': '0', 'max': '9000', 'count': '100', 'null_count': '0', 'distinct_count': '10'}},
+	                  map_from_entries(list({'key': format('"c{}"', c),
+	                                         'value': MAP {'min': c::VARCHAR, 'max': (c + 99)::VARCHAR, 'count': '100',
+	                                                       'null_count': '0', 'distinct_count': '100'}} ORDER BY c)))
+	FROM range(2048) t(c)
+);
+
+run
+EXPLAIN
+SELECT *
+FROM read_parquet('${BENCHMARK_DIR}/column_statistics_wide_scan.parquet',
+         column_statistics := getvariable('wide_scan_statistics')) a
+JOIN read_parquet('${BENCHMARK_DIR}/column_statistics_wide_scan.parquet',
+         column_statistics := getvariable('wide_scan_statistics')) b USING (k);
+
+# k holds 10 distinct values in 100 rows. Only the option says so, and the estimate of the join follows it: the bounds
+# in the file give 100 rows
+result_query I
+SELECT count(*) FROM __answer WHERE explain_value LIKE '%~1,000 rows%'
+----
+1
