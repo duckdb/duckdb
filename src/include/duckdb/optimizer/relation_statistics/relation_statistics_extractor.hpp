@@ -56,6 +56,8 @@ public:
 	}
 	//! Refine a grouping estimate using the domains of individual UNION arms.
 	optional<CardinalityValue> EstimateUnionGroups(LogicalOperator &input, vector<idx_t> groups);
+	//! Rows available before joins duplicate a grouping tuple from one non-null-extended input.
+	optional<CardinalityValue> EstimateGroupingSourceRows(LogicalOperator &input, vector<idx_t> groups);
 	//! Discard a changed node and call for its affected ancestors before reusing this view.
 	void Invalidate(LogicalOperator &op);
 
@@ -81,6 +83,7 @@ private:
 private:
 	bool CanRefineUnionGroups(LogicalOperator &op);
 	bool MapProjectionGroups(LogicalOperator &op, vector<idx_t> &groups);
+	optional_idx MapJoinGroups(LogicalOperator &op, vector<idx_t> &groups);
 	vector<group_input_t> PrepareGroupEstimate(LogicalOperator &op, vector<idx_t> groups, GroupEstimate &estimate);
 	optional<RelationStats> ExtractInternal(LogicalOperator &op);
 	optional<RelationStats> ExtractCTERef(LogicalCTERef &cte_ref);

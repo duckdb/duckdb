@@ -164,8 +164,12 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
 			groups.push_back(positions.at(group->Cast<BoundColumnRefExpression>().Binding()));
 		}
 		DeduplicateGroupingAliases(*aggregate.children[0], child_stats, groups, properties);
+		auto source_rows = extractor.EstimateGroupingSourceRows(*aggregate.children[0], groups);
 		result.cardinality = RelationStatisticsHelper::EstimateGroupCardinality(*aggregate.children[0], child_stats,
 		                                                                        std::move(groups), extractor);
+		if (source_rows) {
+			result.cardinality = MinValue(result.cardinality, *source_rows);
+		}
 	} else {
 		result.cardinality =
 		    aggregate.groups.empty()
