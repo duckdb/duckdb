@@ -226,12 +226,12 @@ struct HTTPResponse {
 	HTTPRequestError request_error;
 	string reason;
 	HTTPHeaders headers;
-	bool success = true;
 
 public:
 	bool HasHeader(const string &key) const;
 	string GetHeaderValue(const string &key) const;
 
+	//! True for 2xx or 304 responses without a request error.
 	bool Success() const;
 
 	bool HasRequestError() const;

@@ -119,7 +119,8 @@ string HTTPResponse::GetHeaderValue(const string &key) const {
 }
 
 bool HTTPResponse::Success() const {
-	return success;
+	const auto code = static_cast<uint16_t>(status);
+	return !HasRequestError() && ((code >= 200 && code < 300) || status == HTTPStatusCode::NotModified_304);
 }
 
 bool HTTPResponse::HasRequestError() const {
@@ -501,13 +502,7 @@ HTTPUtil::RunRequestWithRetry(const std::function<unique_ptr<HTTPResponse>(void)
 		    }
 		    response->url = request.url;
 		    should_retry = params.http_util.ShouldRetry(request, *response);
-		    if (!should_retry) {
-			    auto response_code = static_cast<uint16_t>(response->status);
-			    response->success = (response_code >= 200 && response_code < 300) ||
-			                        response->status == HTTPStatusCode::NotModified_304;
-			    return HTTPRetryDecision::Finish();
-		    }
-		    if (!HTTPUtil::IsIdempotent(request.type)) {
+		    if (!should_retry || !HTTPUtil::IsIdempotent(request.type)) {
 			    return HTTPRetryDecision::Finish();
 		    }
 		    if (response->HasRequestError()) {
@@ -526,7 +521,7 @@ HTTPUtil::RunRequestWithRetry(const std::function<unique_ptr<HTTPResponse>(void)
 	// With a coordinator-owned budget the outcome is settled by the coordinator once it has validated the response:
 	// an error document behind HTTP 200 is a failure or a retry there and must not refund the retry it consumed.
 	if (!should_retry) {
-		retry_budget->RecordStatusOutcome(response->success);
+		retry_budget->RecordStatusOutcome(response->Success());
 		return response;
 	}
 	// The request failed: it could not be retried any further or is not replay-safe.
@@ -546,7 +541,6 @@ HTTPUtil::RunRequestWithRetry(const std::function<unique_ptr<HTTPResponse>(void)
 				response->reason += quota_note;
 			}
 		}
-		response->success = false;
 		return response;
 	}
 	auto method = EnumUtil::ToString(request.type);

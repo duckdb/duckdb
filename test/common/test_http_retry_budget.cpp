@@ -7,8 +7,33 @@
 #include "test_helpers.hpp"
 
 #include <chrono>
+#include <tuple>
 
 using namespace duckdb;
+
+TEST_CASE("HTTP response success is derived from status and request errors", "[http]") {
+	HTTPStatusCode status;
+	bool success;
+	std::tie(status, success) = GENERATE(table<HTTPStatusCode, bool>({
+	    {HTTPStatusCode::INVALID, false},
+	    {HTTPStatusCode::OK_200, true},
+	    {HTTPStatusCode::NoContent_204, true},
+	    {static_cast<HTTPStatusCode>(299), true},
+	    {HTTPStatusCode::MultipleChoices_300, false},
+	    {HTTPStatusCode::NotModified_304, true},
+	    {HTTPStatusCode::NotFound_404, false},
+	    {HTTPStatusCode::ServiceUnavailable_503, false},
+	}));
+	HTTPResponse response(status);
+	CHECK(response.Success() == success);
+	const auto error_type =
+	    GENERATE(HTTPRequestErrorType::UNKNOWN, HTTPRequestErrorType::TIMEOUT, HTTPRequestErrorType::CONNECT,
+	             HTTPRequestErrorType::TLS, HTTPRequestErrorType::TRANSPORT);
+	response.request_error = {error_type, string()};
+	CHECK_FALSE(response.Success());
+	response.request_error = {};
+	CHECK(response.Success() == success);
+}
 
 TEST_CASE("HTTP retry back-off uses full jitter with a cap", "[http]") {
 	// Retry 1 sleeps anywhere in [0, wait]
@@ -426,6 +451,25 @@ unique_ptr<HTTPResponse> MakeResponse(HTTPStatusCode status, const string &body 
 	return response;
 }
 
+class HTTPFailureTestUtil : public HTTPUtil {
+public:
+	explicit HTTPFailureTestUtil(bool use_retry_loop_p) : use_retry_loop(use_retry_loop_p) {
+	}
+
+	unique_ptr<HTTPResponse> SendRequest(BaseRequest &request, unique_ptr<HTTPClient> &) override {
+		return use_retry_loop ? RunRequestWithRetry(on_request, request, {}) : on_request();
+	}
+
+	bool ShouldRetry(const BaseRequest &request, const HTTPResponse &response) override {
+		return retry_allowed && (retry_all || HTTPUtil::ShouldRetry(request, response));
+	}
+
+	bool use_retry_loop;
+	bool retry_allowed = true;
+	bool retry_all = false;
+	std::function<unique_ptr<HTTPResponse>()> on_request;
+};
+
 const char *S3_REQUEST_TIMEOUT_BODY = "<Error><Code>RequestTimeout</Code><Message>Your socket connection to the "
                                       "server was not read from or written to within the timeout period.</Message>"
                                       "</Error>";
@@ -438,6 +482,30 @@ const char *S3_INTERNAL_ERROR_BODY = "<Error><Code>InternalError</Code><Message>
                                      "Please try again.</Message></Error>";
 
 } // namespace
+
+TEST_CASE("Retry exhaustion does not change HTTP response success", "[http]") {
+	HTTPFailureTestUtil http_util(true);
+	http_util.retry_all = true;
+	HTTPParams params(http_util);
+	params.retries = 1;
+	params.retry_wait_ms = 0;
+	GetRequestInfo request("http://retry.example.com/file", HTTPHeaders(), params, nullptr, nullptr);
+	request.try_request = true;
+	idx_t attempts = 0;
+	http_util.on_request = [&]() {
+		attempts++;
+		return MakeResponse(HTTPStatusCode::OK_200, S3_INTERNAL_ERROR_BODY);
+	};
+	auto quota = http_util.GetRetryQuota(request.proto_host_port);
+	REQUIRE(quota->TryAcquire(100));
+	const auto available = quota->Available();
+	auto response = http_util.Request(request);
+	CHECK(response->Success());
+	CHECK(response->status == HTTPStatusCode::OK_200);
+	CHECK_FALSE(response->HasRequestError());
+	CHECK(attempts == 2);
+	CHECK(quota->Available() == available - HTTPRetryQuota::RETRY_COST);
+}
 
 TEST_CASE("Core retries a final-looking status only when the provider says so", "[http]") {
 	HTTPUtil core_util;
