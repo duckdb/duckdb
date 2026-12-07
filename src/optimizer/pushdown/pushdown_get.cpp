@@ -65,9 +65,9 @@ static FilterPushdownResult TryPushdownGenericFilter(FilterCombiner &combiner, L
 
 bool FilterPushdown::TryPushdownScanFilter(ClientContext &context, LogicalGet &get,
                                            unique_ptr<Expression> &expression) {
-	// Complex callbacks and table in-out functions use the ordinary scan pushdown entrypoint.
+	// A late filter must not get ahead of predicates already in the scan.
 	if (Optimizer::OptimizerDisabled(context, OptimizerType::FILTER_PUSHDOWN) || !get.function.filter_pushdown ||
-	    get.function.pushdown_complex_filter || !get.children.empty() || get.ordinality_idx.IsValid()) {
+	    !get.children.empty() || get.ordinality_idx.IsValid() || get.table_filters.HasFilters()) {
 		return false;
 	}
 	NormalizeColumnRefAliases(expression, get);
@@ -75,8 +75,7 @@ bool FilterPushdown::TryPushdownScanFilter(ClientContext &context, LogicalGet &g
 		BoundParameterExpression::InvalidateRecursive(*expression);
 	}
 	FilterCombiner combiner(context);
-	return TryPushdownGenericFilter(combiner, get, *expression, 1, get.table_filters.HasFilters()) ==
-	       FilterPushdownResult::PUSHED_DOWN_FULLY;
+	return TryPushdownGenericFilter(combiner, get, *expression, 1, false) == FilterPushdownResult::PUSHED_DOWN_FULLY;
 }
 
 void FilterPushdown::PushdownBarrierFilters(LogicalGet &get, vector<unique_ptr<Filter>> &barrier_filters) {
