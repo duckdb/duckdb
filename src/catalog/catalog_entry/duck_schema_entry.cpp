@@ -170,7 +170,10 @@ bool DuckSchemaEntry::DropEntryInternal(CatalogTransaction transaction, CatalogE
 		return false;
 	}
 
-	DropForeignKeyReferences(transaction, fk_arrays);
+	// remove the foreign key constraint in main key table if main key table's name is valid
+	for (auto &fk_info : fk_arrays) {
+		Alter(transaction, *fk_info);
+	}
 	return true;
 }
 
