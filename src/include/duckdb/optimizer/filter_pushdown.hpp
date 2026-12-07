@@ -47,6 +47,8 @@ public:
 	static bool OnlyRanksWithoutArguments(const LogicalWindow &window);
 	//! Whether this conjunct requires the MARK join's bare marker to be TRUE
 	static bool IsMarkFilter(const LogicalComparisonJoin &join, const Expression &filter);
+	//! Fuse a sole filter already placed directly above a scan, without moving it through another operator.
+	static bool TryPushdownScanFilter(ClientContext &context, LogicalGet &get, unique_ptr<Expression> &expression);
 
 	struct Filter {
 		unordered_set<TableIndex> bindings;

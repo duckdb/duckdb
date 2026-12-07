@@ -29,6 +29,21 @@ EXPLAIN (FORMAT JSON) FROM selective_join;
 ----
 physical_plan	<REGEX>:.*"Table": "[^"]*\.a"[^}]*"Filters": "\(v = 42\)".*
 
+statement ok
+CREATE TABLE scan_cast AS SELECT k, k::VARCHAR value FROM b;
+
+# A filter placed at a scan by join ordering can run before reading its payload columns.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT scan_cast.k FROM scan_cast JOIN b USING (k) WHERE scan_cast.value::INTEGER = 42;
+----
+physical_plan	<REGEX>:(?s).*"Table": "[^"]*\.scan_cast"[^}]*"Filters": "\(CAST\(value AS INTEGER\) = 42\)".*
+
+query I
+SELECT scan_cast.k FROM scan_cast JOIN b USING (k) WHERE scan_cast.value::INTEGER = 42;
+----
+42
+
 # Preserve projected values, duplicate columns, NULLs, and row multiplicity.
 statement ok
 INSERT INTO a VALUES (42, 42), (42, NULL);

@@ -267,6 +267,31 @@ physical_plan	<REGEX>:(?s).*HASH_JOIN.*Join Type: SEMI.*~200 rows.*
 statement ok
 RESET disabled_optimizers;
 
+# Pullup-derived constants can instead constrain the preserved side before SEMI estimation.
+query II
+EXPLAIN (FORMAT JSON) SELECT *
+FROM domain_sa_left
+SEMI JOIN (
+	SELECT source.k
+	FROM domain_sa_rhs source
+	JOIN domain_sa_left joined ON source.k2 + joined.k > 0
+	WHERE source.k = 20
+) generic_join_rhs USING (k);
+----
+physical_plan	<REGEX>:(?s).*"Join Type":\s*"(RIGHT_)?SEMI"[^}]*"Estimated Cardinality":\s*"1".*
+
+query II
+SELECT *
+FROM domain_sa_left
+SEMI JOIN (
+	SELECT source.k
+	FROM domain_sa_rhs source
+	JOIN domain_sa_left joined ON source.k2 + joined.k > 0
+	WHERE source.k = 20
+) generic_join_rhs USING (k);
+----
+20	20
+
 # Composite base-domain counts also remain on the fallback.
 query II
 EXPLAIN SELECT *
