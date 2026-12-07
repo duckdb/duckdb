@@ -6,6 +6,7 @@
 #include "duckdb/common/serializer/binary_deserializer.hpp"
 #include "duckdb/common/serializer/binary_serializer.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
+#include "duckdb/common/vector_operations/binary_executor.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/optimizer/filter_combiner.hpp"
 #include "duckdb/optimizer/filter_pushdown.hpp"
@@ -685,6 +686,98 @@ TEST_CASE("Unary execution copies preserve verification by expression occurrence
 	auto ordinary = filter.Copy();
 	ExpressionIterator::VisitExpression<BoundReferenceExpression>(
 	    *ordinary->expr, [](const BoundReferenceExpression &ref) { REQUIRE_FALSE(ref.GetVerificationStats()); });
+}
+
+TEST_CASE("Whole-table pruning callbacks discharge only their own predicate", "[optimizer][statistics]") {
+	const string mode =
+	    GENERATE("disjoint", "nullable", "overlap", "always_true", "unknown", "child", "sibling", "narrowed");
+	const bool reverse = GENERATE(false, true);
+	DuckDB db;
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE prune_proof(a INTEGER, b INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query(mode == "always_true" ? "INSERT INTO prune_proof VALUES (1, 1)"
+	                                                : "INSERT INTO prune_proof VALUES (1, 1), (3, 3)"));
+	if (mode == "nullable") {
+		REQUIRE_NO_FAIL(con.Query("INSERT INTO prune_proof VALUES (NULL, NULL)"));
+	}
+	if (mode == "child" || mode == "narrowed") {
+		REQUIRE_NO_FAIL(con.Query("INSERT INTO prune_proof VALUES (300, 300)"));
+	}
+	con.BeginTransaction();
+	ScalarFunction function("scan_prune_proof", {LogicalType::INTEGER, LogicalType::INTEGER}, LogicalType::BOOLEAN,
+	                        [](DataChunk &args, ExpressionState &, Vector &result) {
+		                        BinaryExecutor::Execute<int32_t, int32_t, bool>(
+		                            args.data[0], args.data[1], result, args.size(),
+		                            [](int32_t left, int32_t right) { return left == right; });
+	                        });
+	// Like spatial predicates, this function offers a pruning proof without a value-statistics callback.
+	function.SetFallible();
+	function.SetFilterPruneCallback([](const FunctionStatisticsPruneInput &input) {
+		auto left = input.ChildStats(0);
+		auto right = input.ChildStats(1);
+		if (!left || !right || !NumericStats::HasMinMax(*left) || !NumericStats::HasMinMax(*right)) {
+			return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+		}
+		const auto left_min = NumericStats::GetMin<int32_t>(*left);
+		const auto left_max = NumericStats::GetMax<int32_t>(*left);
+		const auto right_min = NumericStats::GetMin<int32_t>(*right);
+		const auto right_max = NumericStats::GetMax<int32_t>(*right);
+		const bool nullable = left->CanHaveNull() || right->CanHaveNull();
+		if (left_max < right_min || right_max < left_min) {
+			return nullable ? FilterPropagateResult::FILTER_FALSE_OR_NULL : FilterPropagateResult::FILTER_ALWAYS_FALSE;
+		}
+		if (left_min == left_max && right_min == right_max && left_min == right_min) {
+			return nullable ? FilterPropagateResult::FILTER_TRUE_OR_NULL : FilterPropagateResult::FILTER_ALWAYS_TRUE;
+		}
+		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+	});
+	if (mode == "unknown") {
+		function.SetFilterPruneCallback(
+		    [](const FunctionStatisticsPruneInput &) { return FilterPropagateResult::NO_PRUNING_POSSIBLE; });
+	}
+	CreateScalarFunctionInfo function_info(function);
+	Catalog::GetSystemCatalog(*con.context).CreateFunction(*con.context, function_info);
+	const string argument = mode == "child" ? "CAST(CAST(a AS TINYINT) AS INTEGER)" : "a";
+	const string constant = mode == "always_true" ? "1" : mode == "overlap" ? "3" : mode == "narrowed" ? "300" : "1000";
+	const string predicate =
+	    "scan_prune_proof(" + (reverse ? constant + "," + argument : argument + "," + constant) + ")";
+	const string sibling = mode == "sibling" ? "b+2147483647>0" : mode == "narrowed" ? "a<10" : "b";
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT " + predicate + "," + sibling + " FROM prune_proof");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	auto &projection = planner.plan->Cast<LogicalProjection>();
+	auto root = std::move(projection.children[0]);
+	auto &get = root->Cast<LogicalGet>();
+	ProjectionIndex column(0);
+	get.table_filters.PushFilter(ProjectionIndex(0), make_uniq<ExpressionFilter>(ExpressionFilter::ToScanExpression(
+	                                                     std::move(projection.expressions[0]), get,
+	                                                     array_ptr<const ProjectionIndex>(&column, 1))));
+	if (mode == "sibling" || mode == "narrowed") {
+		column = ProjectionIndex(mode == "sibling" ? 1 : 0);
+		get.table_filters.PushFilter(
+		    column, make_uniq<ExpressionFilter>(ExpressionFilter::ToScanExpression(
+		                std::move(projection.expressions[1]), get, array_ptr<const ProjectionIndex>(&column, 1))));
+	}
+	Optimizer optimizer(*planner.binder, *con.context);
+	StatisticsPropagator stats(optimizer, root);
+	stats.PropagateStatistics(root);
+	if (mode == "disjoint" || mode == "nullable") {
+		REQUIRE(root->type == LogicalOperatorType::LOGICAL_EMPTY_RESULT);
+	} else {
+		REQUIRE(root->type == LogicalOperatorType::LOGICAL_GET);
+		if (mode == "always_true") {
+			REQUIRE_FALSE(get.table_filters.HasFilters());
+		} else {
+			REQUIRE(get.table_filters.HasFilters());
+			bool has_fallible = false;
+			get.table_filters.VisitFilters([&](const TableFilter &filter, array_ptr<const ProjectionIndex>) {
+				has_fallible |= filter.Cast<ExpressionFilter>().expr->CanThrow();
+			});
+			REQUIRE(has_fallible);
+		}
+	}
+	con.Rollback();
 }
 
 TEST_CASE("Unary scan predicates specialize arithmetic on the original input bounds", "[optimizer][statistics]") {
