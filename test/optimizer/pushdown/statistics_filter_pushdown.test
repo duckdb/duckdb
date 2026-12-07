@@ -1,4 +1,4 @@
-# name: test/optimizer/pushdown/late_scan_filter.test
+# name: test/optimizer/pushdown/statistics_filter_pushdown.test
 # description: Push scan-local predicates exposed by statistics propagation
 # group: [pushdown]
 
@@ -43,6 +43,50 @@ query II
 SELECT count(*), sum(id) FROM t WHERE id > 500 AND (top_val > 999 OR score = 1.0);
 ----
 50	37300
+
+# Simplifying one disjunct can expose multiple scan predicates.
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*) FROM t
+WHERE top_val > 999 OR (score = 1.0 AND id > 500);
+----
+physical_plan	<REGEX>:.*"name": "SEQ_SCAN"[^}]*"Filters": \[[^}]*(?:\(id > 500\)[^}]*\(score = 1\.0\)|\(score = 1\.0\)[^}]*\(id > 500\)).*
+
+query II
+SELECT count(*), sum(id) FROM t WHERE top_val > 999 OR (score = 1.0 AND id > 500);
+----
+50	37300
+
+# Retry pushdown for each rewritten residual predicate.
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*) FROM t
+WHERE (top_val > 999 OR score = 1.0) AND (top_val < -1 OR id > 500);
+----
+physical_plan	<REGEX>:.*"name": "SEQ_SCAN"[^}]*"Filters": \[[^}]*(?:\(id > 500\)[^}]*\(score = 1\.0\)|\(score = 1\.0\)[^}]*\(id > 500\)).*
+
+query II
+SELECT count(*), sum(id) FROM t
+WHERE (top_val > 999 OR score = 1.0) AND (top_val < -1 OR id > 500);
+----
+50	37300
+
+# A new parameter value can make the previously impossible branch live.
+statement ok
+PREPARE probe AS SELECT count(*) FROM t WHERE top_val > $1 OR score = $2;
+
+query I
+EXECUTE probe(999, 1.0);
+----
+100
+
+query I
+EXECUTE probe(89, 2.0);
+----
+190
+
+query I
+EXECUTE probe(999, 1.0);
+----
+100
 
 # Keep the live branch and the nullable truth table.
 query I

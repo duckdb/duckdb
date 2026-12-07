@@ -283,7 +283,7 @@ void Optimizer::RunBuiltInOptimizers() {
 		mark_simplifier.Optimize(plan);
 	});
 
-	bool filter_bindings_changed = false;
+	bool rewritten_filters = false;
 	if (!plan->CTEContainsDML()) {
 		RunOptimizer(OptimizerType::DUPLICATE_ELIMINATED_DOMAIN, [&]() {
 			DuplicateEliminatedDomainOptimizer domain_optimizer(*this);
@@ -291,10 +291,9 @@ void Optimizer::RunBuiltInOptimizers() {
 		});
 
 		FilterStatisticsOptimizer filter_statistics(*this);
-		filter_bindings_changed = filter_statistics.Optimize(plan);
+		rewritten_filters = filter_statistics.Optimize(plan);
 	}
-	if (filter_bindings_changed ||
-	    (!OptimizerDisabled(OptimizerType::CTE_FILTER_PUSHER) && HasMaterializedCTE(*plan))) {
+	if (rewritten_filters || (!OptimizerDisabled(OptimizerType::CTE_FILTER_PUSHER) && HasMaterializedCTE(*plan))) {
 		RunOptimizer(OptimizerType::FILTER_PUSHDOWN,
 		             [&]() { plan = FilterPushdown::RewriteAndRestrictCTEs(*this, std::move(plan)); });
 	}

@@ -18,26 +18,12 @@ namespace duckdb {
 FilterStatisticsOptimizer::FilterStatisticsOptimizer(Optimizer &optimizer) : optimizer(optimizer) {
 }
 
-static bool HasMultipleBindings(const Expression &expr) {
-	unordered_set<TableIndex> bindings;
-	ExpressionIterator::VisitExpression<BoundColumnRefExpression>(expr, [&](const BoundColumnRefExpression &ref) {
-		if (ref.Depth() == 0) {
-			bindings.insert(ref.Binding().table_index);
-		}
-	});
-	return bindings.size() > 1;
-}
-
-bool FilterStatisticsOptimizer::HasMultiBindingFilter(const LogicalOperator &op) const {
-	if (op.type == LogicalOperatorType::LOGICAL_FILTER) {
-		for (auto &expr : op.Cast<LogicalFilter>().expressions) {
-			if (HasMultipleBindings(*expr)) {
-				return true;
-			}
-		}
+bool FilterStatisticsOptimizer::HasResidualFilter(const LogicalOperator &op) const {
+	if (op.type == LogicalOperatorType::LOGICAL_FILTER && !op.Cast<LogicalFilter>().expressions.empty()) {
+		return true;
 	}
 	for (auto &child : op.children) {
-		if (HasMultiBindingFilter(*child)) {
+		if (HasResidualFilter(*child)) {
 			return true;
 		}
 	}
@@ -202,17 +188,17 @@ bool FilterStatisticsOptimizer::Optimize(unique_ptr<LogicalOperator> &plan) {
 	}
 	// a comparison with a column that holds only NULLs never passes: propagating the statistics here removes
 	// the filters and joins on it before the join order is chosen
-	if (!HasMultiBindingFilter(*plan) && !ComparesAllNullColumn(*plan)) {
+	if (!HasResidualFilter(*plan) && !ComparesAllNullColumn(*plan)) {
 		return false;
 	}
 
-	bool filter_bindings_changed = false;
+	bool rewritten_filters = false;
 	optimizer.RunOptimizer(OptimizerType::STATISTICS_PROPAGATION, [&]() {
 		StatisticsPropagator propagator(optimizer, plan, StatisticsPropagationMode::FILTER_SIMPLIFICATION);
 		propagator.PropagateStatistics(plan);
-		filter_bindings_changed = propagator.FilterBindingsChanged();
+		rewritten_filters = propagator.RewroteFilters();
 	});
-	return filter_bindings_changed;
+	return rewritten_filters;
 }
 
 } // namespace duckdb

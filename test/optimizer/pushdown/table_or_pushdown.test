@@ -343,7 +343,7 @@ select * from t0 where (NULL OR cast(t0.c1 as bool)) order by all;
 query II
 EXPLAIN SELECT * FROM integers WHERE a!=10 OR a>3
 ----
-physical_plan	<REGEX>:.*FILTER.*constant_or_null.*SEQ_SCAN.*Filters.*a != 10.*OR.*a > 3.*
+physical_plan	<REGEX>:.*SEQ_SCAN.*Filters.*optional:.*a != 10.*OR.*a > 3.*AND.*constant_or_null.*
 
 query II
 SELECT * FROM integers WHERE a!=10 OR a>3 ORDER BY a
@@ -367,11 +367,11 @@ SELECT a FROM integers WHERE a<2 OR a>4 ORDER BY a
 1
 5
 
-# Statistics replace a > 5 with false for non-NULL values; the NULL row still needs filtering.
+# Statistics remove the impossible branch, and the scan enforces the remaining comparison.
 query II
 EXPLAIN ANALYZE SELECT a FROM integers WHERE a<2 OR a>5
 ----
-analyzed_plan	<REGEX>:.*FILTER.*a < 2.*constant_or_null.*1 row.*TABLE_SCAN.*Filters.*optional:.*a < 2.*OR.*a > 5.*
+analyzed_plan	<REGEX>:.*TABLE_SCAN.*Filters.*optional:.*a < 2.*OR.*a > 5.*AND.*a < 2.*1 row.*
 
 query I
 SELECT a FROM integers WHERE a<2 OR a>5 ORDER BY a

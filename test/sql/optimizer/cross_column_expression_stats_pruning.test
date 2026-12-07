@@ -64,15 +64,22 @@ FROM range(8192);
 statement ok
 CHECKPOINT;
 
+query I
+SELECT count(*) FROM nullable_t WHERE a < 0 OR b < 0;
+----
+0
+
+# With whole-table statistics propagation disabled, the scan still prunes every row group.
+statement ok
+SET disabled_optimizers='statistics_propagation';
+
 query II
 EXPLAIN ANALYZE SELECT count(*) FROM nullable_t WHERE a < 0 OR b < 0;
 ----
 analyzed_plan	<REGEX>:.*Row Groups Scanned: 0 / 4.*
 
-query I
-SELECT count(*) FROM nullable_t WHERE a < 0 OR b < 0;
-----
-0
+statement ok
+RESET disabled_optimizers;
 
 # Dynamic filters retain the cross-column filter when filter sets are merged
 query II

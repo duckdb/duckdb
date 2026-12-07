@@ -63,8 +63,8 @@ public:
 	column_binding_map_t<unique_ptr<BaseStatistics>> GetStatisticsMap() {
 		return std::move(statistics_map);
 	}
-	bool FilterBindingsChanged() const {
-		return filter_bindings_changed;
+	bool RewroteFilters() const {
+		return rewritten_filters;
 	}
 	bool HasRemovedExpressions() const {
 		return removed_expressions;
@@ -153,8 +153,6 @@ private:
 	void SimplifyConstantOrNull(vector<unique_ptr<Expression>> &expressions);
 	//! Propagate a filter condition
 	FilterPropagateResult HandleFilter(unique_ptr<Expression> &condition);
-	//! Offer a comparison exposed by OR simplification to its adjacent scan.
-	void PushdownSimplifiedScanFilter(LogicalFilter &filter, unique_ptr<LogicalOperator> &node_ptr);
 	//! Rewrite a join whose condition can never match; returns true if the operator was replaced
 	bool HandleJoinNeverMatches(LogicalJoin &join, unique_ptr<LogicalOperator> &node_ptr);
 	//! Rewrite a join whose condition always matches; returns true if the operator was replaced
@@ -223,8 +221,8 @@ private:
 	bool removed_expressions = false;
 	//! Node stats for the current node
 	unique_ptr<NodeStatistics> node_stats;
-	//! Whether statistics changed which relations a filter depends on
-	bool filter_bindings_changed = false;
+	//! Whether early statistics rewrote a filter predicate
+	bool rewritten_filters = false;
 	//! Whether propagated statistics are attached to the expressions as verification statistics
 	bool attach_verification_stats = true;
 	//! The chain of operators from the root down to the operator currently being propagated

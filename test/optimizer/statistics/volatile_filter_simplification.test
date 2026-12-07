@@ -28,3 +28,17 @@ query I
 SELECT currval('effect_seq') > 0;
 ----
 true
+
+statement ok
+CREATE SEQUENCE same_table_seq;
+
+query I
+SELECT count(*) FROM effect_probe
+WHERE (nextval('same_table_seq') > 0 AND x = 2147483648) OR x = 1;
+----
+1
+
+query I
+SELECT currval('same_table_seq') > 0;
+----
+true

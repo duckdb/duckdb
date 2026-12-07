@@ -250,6 +250,10 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(BoundFuncti
 	if (BoundComparisonExpression::IsComparison(func)) {
 		return PropagateComparison(func, expr_ptr);
 	}
+	if (mode == StatisticsPropagationMode::FILTER_SIMPLIFICATION && func.CanThrow()) {
+		// Keep fallible functions checked while later optimizers can still move expressions.
+		return nullptr;
+	}
 	vector<BaseStatistics> stats;
 	stats.reserve(func.GetChildren().size());
 	bool has_invalidated_parameter = false;

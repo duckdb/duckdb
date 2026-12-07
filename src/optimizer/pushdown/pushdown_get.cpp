@@ -89,7 +89,7 @@ void FilterPushdown::PushdownBarrierFilters(LogicalGet &get, vector<unique_ptr<F
 	}
 }
 
-unique_ptr<LogicalOperator> FilterPushdown::PushdownGet(unique_ptr<LogicalOperator> op, bool allow_complex_filters) {
+unique_ptr<LogicalOperator> FilterPushdown::PushdownGet(unique_ptr<LogicalOperator> op) {
 	D_ASSERT(op->type == LogicalOperatorType::LOGICAL_GET);
 	auto &get = op->Cast<LogicalGet>();
 
@@ -115,8 +115,7 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownGet(unique_ptr<LogicalOperat
 		barrier_filters.clear();
 	};
 
-	const bool has_complex_pushdown = allow_complex_filters && get.function.pushdown_complex_filter;
-	if (has_complex_pushdown || get.function.filter_pushdown) {
+	if (get.function.pushdown_complex_filter || get.function.filter_pushdown) {
 		// this scan supports some form of filter push-down
 		// check if there are any parameters
 		// if there are, invalidate them to force a re-bind on execution
@@ -128,7 +127,7 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownGet(unique_ptr<LogicalOperat
 		}
 	}
 	const bool assigns_ordinality = get.ordinality_idx.IsValid();
-	if (has_complex_pushdown && !assigns_ordinality) {
+	if (get.function.pushdown_complex_filter && !assigns_ordinality) {
 		// for the remaining filters, check if we can push any of them into the scan as well
 		vector<unique_ptr<Expression>> expressions;
 		expressions.reserve(filters.size());
