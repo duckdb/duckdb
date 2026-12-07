@@ -999,8 +999,7 @@ unique_ptr<CompressExpression> CompressedMaterialization::GetNumericCompress(uni
 		LogicalType offset_type;
 		Value range_value;
 		Value min;
-		if (CMHelper::GetIntegralOffsetCompressInfo(context, representation, *typed_stats, offset_type, min,
-		                                            range_value) &&
+		if (CMHelper::GetIntegralOffsetCompressInfo(representation, *typed_stats, offset_type, min, range_value) &&
 		    GetTypeIdSize(offset_type.InternalType()) < GetTypeIdSize(representation.InternalType())) {
 			// the offset function (not a value-preserving cast) so that decompression restores the representation
 			// from the statistics alone
