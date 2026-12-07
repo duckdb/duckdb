@@ -3324,6 +3324,26 @@ HTTPRequestErrorType EnumUtil::FromString<HTTPRequestErrorType>(const char *valu
 	return static_cast<HTTPRequestErrorType>(StringUtil::StringToEnum(GetHTTPRequestErrorTypeValues(), 6, "HTTPRequestErrorType", value));
 }
 
+const StringUtil::EnumStringLiteral *GetHTTPRetryActionValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(HTTPRetryAction::DEFAULT), "DEFAULT" },
+		{ static_cast<uint32_t>(HTTPRetryAction::NO_RETRY), "NO_RETRY" },
+		{ static_cast<uint32_t>(HTTPRetryAction::RETRY), "RETRY" },
+		{ static_cast<uint32_t>(HTTPRetryAction::RETRY_THROTTLED), "RETRY_THROTTLED" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<HTTPRetryAction>(HTTPRetryAction value) {
+	return StringUtil::EnumToString(GetHTTPRetryActionValues(), 4, "HTTPRetryAction", static_cast<uint32_t>(value));
+}
+
+template<>
+HTTPRetryAction EnumUtil::FromString<HTTPRetryAction>(const char *value) {
+	return static_cast<HTTPRetryAction>(StringUtil::StringToEnum(GetHTTPRetryActionValues(), 4, "HTTPRetryAction", value));
+}
+
 const StringUtil::EnumStringLiteral *GetHTTPRetryOutcomeOwnerValues() {
 	static constexpr StringUtil::EnumStringLiteral values[] {
 		{ static_cast<uint32_t>(HTTPRetryOutcomeOwner::STATUS), "STATUS" },

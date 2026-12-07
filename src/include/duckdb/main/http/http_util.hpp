@@ -241,6 +241,17 @@ public:
 	bool ShouldRetry() const;
 };
 
+enum class HTTPRetryAction : uint8_t {
+	//! Use the default response and method policy.
+	DEFAULT,
+	//! Stop replay without changing HTTP success or failure reporting.
+	NO_RETRY,
+	//! Permit replay, core classifies the response for retry admission.
+	RETRY,
+	//! Retry as throttling, request errors remain transient.
+	RETRY_THROTTLED
+};
+
 struct BaseRequest {
 	BaseRequest(RequestType type, const string &url, const HTTPHeaders &headers, HTTPParams &params);
 	// Out-of-line so the symbol is emitted/exported for loadable (WASM side-module) extensions.
@@ -259,6 +270,9 @@ struct BaseRequest {
 	bool try_request = false;
 	//! Borrowed operation-local budget; it must outlive all participating requests.
 	optional_ptr<HTTPRetryBudget> retry_budget;
+	//! Called synchronously after each response and before retry admission. Exceptions are terminal.
+	//! Consumers must ensure request inputs and response handlers can be replayed.
+	std::function<HTTPRetryAction(const BaseRequest &, const HTTPResponse &)> retry_callback;
 
 	//! Requests will optionally contain their timings
 	bool have_request_timing = false;
@@ -442,18 +456,14 @@ public:
 	//! Close a client — implementations may cache it for reuse
 	virtual void CloseClient(unique_ptr<HTTPClient> &&client);
 
-	//! Perform a checked request that throws when the provider returns no response.
+	//! Perform a checked request with the consumer's retry policy and core retry admission.
+	//! Exceptions and null provider responses are terminal.
 	unique_ptr<HTTPResponse> Request(BaseRequest &request);
 	unique_ptr<HTTPResponse> Request(BaseRequest &request, unique_ptr<HTTPClient> &client);
 
-	//! Advanced provider hook used by the checked Request wrappers.
+	//! Perform one attempt, retries belong to the checked Request wrappers.
 	virtual unique_ptr<HTTPResponse> SendRequest(BaseRequest &request, unique_ptr<HTTPClient> &client);
 	virtual void LogRequest(BaseRequest &request, optional_ptr<HTTPResponse> response);
-
-	//! Whether a returned response or request error should be retried. Exceptions from attempts are terminal.
-	//! Core knows only request errors and generic statuses (IsRetryableStatus), a provider adds what its service
-	//! says in the body (e.g. an S3 error document whose code is retryable behind a final-looking status).
-	DUCKDB_API virtual bool ShouldRetry(const BaseRequest &request, const HTTPResponse &response);
 	//! Runs before every attempt with the 1-based attempt number and the configured maximum, e.g. to tag headers.
 	DUCKDB_API virtual void PrepareAttempt(BaseRequest &request, idx_t attempt, idx_t max_attempts);
 	//! Retry quota shared by all requests of this provider against one host.
@@ -480,9 +490,7 @@ public:
 
 private:
 	unique_ptr<HTTPClient> InitializeClientWithPolicy(BaseRequest &request, HTTPClientCachePolicy cache_policy);
-	unique_ptr<HTTPResponse> SendRequestOnce(BaseRequest &request, HTTPClient &client,
-	                                         HTTPClientCachePolicy initial_cache_policy,
-	                                         HTTPClientCachePolicy &retry_cache_policy);
+	unique_ptr<HTTPResponse> SendRequestOnce(BaseRequest &request, HTTPClient &client);
 
 private:
 	//! Protects retry_quotas.

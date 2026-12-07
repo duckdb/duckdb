@@ -155,7 +155,7 @@ bool HTTPResponse::ShouldRetry() const {
 		// request errors are eligible for retry
 		return true;
 	}
-	// Core judges by status only; what a service says in the body is the provider's call (HTTPUtil::ShouldRetry).
+	// Service-specific response bodies belong to the consumer's retry policy.
 	return HTTPUtil::IsRetryableStatus(status);
 }
 
@@ -180,10 +180,6 @@ bool HTTPUtil::IsRetryableStatus(HTTPStatusCode status) {
 
 bool HTTPUtil::IsIdempotent(RequestType type) {
 	return type != RequestType::POST_REQUEST;
-}
-
-bool HTTPUtil::ShouldRetry(const BaseRequest &request, const HTTPResponse &response) {
-	return response.ShouldRetry();
 }
 
 void HTTPUtil::PrepareAttempt(BaseRequest &request, idx_t attempt, idx_t max_attempts) {
@@ -240,16 +236,27 @@ unique_ptr<HTTPResponse> HTTPUtil::Request(BaseRequest &request, unique_ptr<HTTP
 			                          access_path);
 		}
 	}
-	auto response = SendRequest(request, client);
-	if (!response) {
-		auto method = EnumUtil::ToString(request.type);
-		throw IOException("HTTP provider returned no response for HTTP %s to '%s'", method,
-		                  HTTPUtil::RedactURL(request.params, request.proto_host_port, request.path));
-	}
-	if (!response->Success() && !request.try_request) {
-		ThrowRequestError(request, *response);
-	}
-	return response;
+	const auto initial_cache_policy =
+	    request.params.transport_manager ? HTTPClientCachePolicy::BYPASS_CACHE : HTTPClientCachePolicy::DEFAULT;
+	auto retry_cache_policy = initial_cache_policy;
+	auto send_attempt = [&]() {
+		auto response = SendRequest(request, client);
+		retry_cache_policy =
+		    response && !response->HasRequestError() ? initial_cache_policy : HTTPClientCachePolicy::BYPASS_CACHE;
+		return response;
+	};
+	auto prepare_retry = [&]() {
+		if (!client) {
+			// Client-free providers manage their own attempt state.
+			return;
+		}
+		client.reset();
+		client = InitializeClientWithPolicy(request, retry_cache_policy);
+		if (!client) {
+			throw InvalidConfigurationException("HTTP provider returned a null client during retry");
+		}
+	};
+	return RunRequestWithRetry(send_attempt, request, prepare_retry);
 }
 
 BaseRequest::BaseRequest(RequestType type, const string &url, const HTTPHeaders &headers, HTTPParams &params)
@@ -285,11 +292,7 @@ unique_ptr<HTTPClient> HTTPUtil::InitializeClientWithPolicy(BaseRequest &request
 	return InitializeClientExtended(request.params, request.proto_host_port, options);
 }
 
-unique_ptr<HTTPResponse> HTTPUtil::SendRequestOnce(BaseRequest &request, HTTPClient &client,
-                                                   HTTPClientCachePolicy initial_cache_policy,
-                                                   HTTPClientCachePolicy &retry_cache_policy) {
-	retry_cache_policy = initial_cache_policy;
-
+unique_ptr<HTTPResponse> HTTPUtil::SendRequestOnce(BaseRequest &request, HTTPClient &client) {
 	// When logging is enabled, we collect request timings
 	if (request.params.logger) {
 		request.have_request_timing = request.params.logger->ShouldLog(HTTPLogType::NAME, HTTPLogType::LEVEL);
@@ -301,13 +304,9 @@ unique_ptr<HTTPResponse> HTTPUtil::SendRequestOnce(BaseRequest &request, HTTPCli
 		request.request_monotonic_start = TimePoint::Tick();
 		response = client.Request(request);
 	} catch (...) {
-		retry_cache_policy = HTTPClientCachePolicy::BYPASS_CACHE;
 		request.request_monotonic_end = TimePoint::Tick();
 		LogRequest(request, nullptr);
 		throw;
-	}
-	if (!response || response->HasRequestError()) {
-		retry_cache_policy = HTTPClientCachePolicy::BYPASS_CACHE;
 	}
 	request.request_monotonic_end = TimePoint::Tick();
 	LogRequest(request, response ? response.get() : nullptr);
@@ -331,16 +330,7 @@ unique_ptr<HTTPResponse> HTTPUtil::SendRequest(BaseRequest &request, unique_ptr<
 		}
 	}
 
-	auto retry_cache_policy = initial_cache_policy;
-	return RunRequestWithRetry(
-	    [&]() { return SendRequestOnce(request, *client, initial_cache_policy, retry_cache_policy); }, request,
-	    [&]() {
-		    client.reset();
-		    client = InitializeClientWithPolicy(request, retry_cache_policy);
-		    if (!client) {
-			    throw InvalidConfigurationException("HTTP provider returned a null client during retry");
-		    }
-	    });
+	return SendRequestOnce(request, *client);
 }
 
 void HTTPUtil::LogRequest(BaseRequest &request, optional_ptr<HTTPResponse> response) {
@@ -488,11 +478,44 @@ string HTTPUtil::RedactURL(const string &proto_host_port, const string &path) {
 	return url;
 }
 
-// Retry eligible requests using an operation-local budget, the host's retry quota and the transport retry hook.
-// This loop is not the operation's coordinator: it judges statuses (with the provider's ShouldRetry), returns Finish()
-// once it stops and records what the status says. A coordinator-owned budget shared by a provider loop
-// (request.retry_budget) ignores that record and settles the quota from the provider's validated outcome; the local
-// status-owned budget settles it from the status.
+static void ResetAttemptState(BaseRequest &request) {
+	if (request.type == RequestType::POST_REQUEST) {
+		request.Cast<PostRequestInfo>().buffer_out.clear();
+	}
+	request.have_time_to_fst_byte = false;
+	request.time_to_fst_byte_sec = 0;
+	request.bytes_received = 0;
+}
+
+static HTTPRetryDecision GetRetryDecision(const BaseRequest &request, const HTTPResponse &response) {
+	const auto action = request.retry_callback ? request.retry_callback(request, response) : HTTPRetryAction::DEFAULT;
+	switch (action) {
+	case HTTPRetryAction::NO_RETRY:
+		return HTTPRetryDecision::Finish();
+	case HTTPRetryAction::DEFAULT:
+		if (!HTTPUtil::IsIdempotent(request.type) || !response.ShouldRetry()) {
+			return HTTPRetryDecision::Finish();
+		}
+		break;
+	case HTTPRetryAction::RETRY:
+	case HTTPRetryAction::RETRY_THROTTLED:
+		break;
+	default:
+		throw InternalException("Invalid HTTP retry action");
+	}
+	if (response.HasRequestError()) {
+		return HTTPRetryDecision::Transient();
+	}
+	if (action == HTTPRetryAction::RETRY_THROTTLED || response.status == HTTPStatusCode::TooManyRequests_429 ||
+	    response.status == HTTPStatusCode::ServiceUnavailable_503) {
+		return HTTPRetryDecision::Throttled(response.HasHeader("Retry-After") ? response.GetHeaderValue("Retry-After")
+		                                                                      : string());
+	}
+	return HTTPRetryDecision::Retry();
+}
+
+// The consumer decides replay eligibility, core applies the shared budget and backoff.
+// A coordinator-owned budget waits for the consumer's final outcome report.
 duckdb::unique_ptr<HTTPResponse>
 HTTPUtil::RunRequestWithRetry(const std::function<unique_ptr<HTTPResponse>(void)> &on_request, BaseRequest &request,
                               const std::function<void(void)> &retry_cb) {
@@ -506,11 +529,12 @@ HTTPUtil::RunRequestWithRetry(const std::function<unique_ptr<HTTPResponse>(void)
 	retry_budget->BindQuota(params.http_util.GetRetryQuota(request.proto_host_port));
 
 	unique_ptr<HTTPResponse> response;
-	bool should_retry = false;
+	auto retry_decision = HTTPRetryDecision::Finish();
 	retry_budget->Run(
 	    [&]() {
 		    response.reset();
-		    // Attempts are numbered per operation, so a re-send after a correction counts as the attempt it is; the
+		    ResetAttemptState(request);
+		    // Attempts are numbered per operation, so a re-send after a correction counts as the attempt it is, the
 		    // bound grows with such re-sends, which do not consume retries.
 		    const auto attempt = retry_budget->BeginAttempt();
 		    params.http_util.PrepareAttempt(request, attempt, retry_budget->MaxAttempts());
@@ -521,26 +545,14 @@ HTTPUtil::RunRequestWithRetry(const std::function<unique_ptr<HTTPResponse>(void)
 			                      HTTPUtil::RedactURL(params, request.proto_host_port, request.path));
 		    }
 		    response->url = request.url;
-		    should_retry = params.http_util.ShouldRetry(request, *response);
-		    if (!should_retry || !HTTPUtil::IsIdempotent(request.type)) {
-			    return HTTPRetryDecision::Finish();
-		    }
-		    if (response->HasRequestError()) {
-			    return HTTPRetryDecision::Transient();
-		    }
-		    if (response->status == HTTPStatusCode::TooManyRequests_429 ||
-		        response->status == HTTPStatusCode::ServiceUnavailable_503) {
-			    return HTTPRetryDecision::Throttled(response->headers.HasHeader("Retry-After")
-			                                            ? response->headers.GetHeaderValue("Retry-After")
-			                                            : string());
-		    }
-		    return HTTPRetryDecision::Retry();
+		    retry_decision = GetRetryDecision(request, *response);
+		    return retry_decision;
 	    },
 	    retry_cb);
 
 	// With a coordinator-owned budget the outcome is settled by the coordinator once it has validated the response:
 	// an error document behind HTTP 200 is a failure or a retry there and must not refund the retry it consumed.
-	if (!should_retry && response->Success()) {
+	if (retry_decision.type == HTTPRetryDecision::Type::FINISH && response->Success()) {
 		retry_budget->RecordStatusOutcome(true);
 		return response;
 	}
