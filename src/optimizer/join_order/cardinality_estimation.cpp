@@ -606,7 +606,7 @@ CardinalityValue CardinalityEstimation::GetEqualitySelectivity(JoinRelationSet &
 }
 
 CardinalityValue CardinalityEstimation::GetSelectivity(JoinRelationSet &set) {
-	vector<EqualitySelectivityTerm> equality_terms;
+	vector<EqualitySelectivityInput> equality_terms;
 	vector<reference<JoinRelationSet>> pairs;
 	reference_set_t<JoinRelationSet> seen_pairs;
 	CardinalityValue selectivity(1);
@@ -622,8 +622,8 @@ CardinalityValue CardinalityEstimation::GetSelectivity(JoinRelationSet &set) {
 			return;
 		}
 		auto &predicate = edge.GetPredicate();
-		equality_terms.push_back({predicate.GetEqualityBinding(true), predicate.GetEqualityBinding(false),
-		                          GetEffectiveDistinctCount(edge.GetDistinctCount())});
+		equality_terms.push_back({*pair, {predicate.GetEqualityBinding(true), predicate.GetEqualityBinding(false),
+		                                GetEffectiveDistinctCount(edge.GetDistinctCount())}});
 		if (seen_pairs.insert(*pair).second) {
 			pairs.push_back(*pair);
 		}
@@ -641,7 +641,7 @@ CardinalityValue CardinalityEstimation::GetSelectivity(JoinRelationSet &set) {
 	EqualitySelectivity equalities(equality_terms);
 	for (auto pair_ref : pairs) {
 		auto &pair = pair_ref.get();
-		auto factor = equalities.Connect(pair.relations[0], pair.relations[1]);
+		auto factor = equalities.Connect(pair);
 		if (factor.terms.size() == factor.implied.size()) {
 			continue;
 		}

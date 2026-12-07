@@ -4961,3 +4961,74 @@ TEST_CASE("Moved domain expressions require named local references", "[optimizer
 	REQUIRE_FALSE(DomainExpression::IsSafe(lambda));
 	connection.Rollback();
 }
+
+TEST_CASE("Composite conditioning preserves repeated binding rank", "[optimizer][relation_statistics]") {
+	JoinRelationSetManager sets;
+	JoinPredicateModel model;
+	vector<unique_ptr<FilterInfo>> filters;
+	auto ax = ColumnBinding(TableIndex(0), ProjectionIndex(0));
+	auto ax2 = ColumnBinding(TableIndex(0), ProjectionIndex(1));
+	auto ay = ColumnBinding(TableIndex(0), ProjectionIndex(2));
+	auto bx = ColumnBinding(TableIndex(1), ProjectionIndex(0));
+	auto by = ColumnBinding(TableIndex(1), ProjectionIndex(1));
+	auto cx = ColumnBinding(TableIndex(2), ProjectionIndex(0));
+	auto dy = ColumnBinding(TableIndex(3), ProjectionIndex(0));
+	for (auto equality : {make_pair(ay, dy), make_pair(by, dy), make_pair(ax, cx), make_pair(ax2, cx),
+	                      make_pair(ax, bx)}) {
+		auto &left = sets.GetJoinRelation(RelationIndex(equality.first.table_index.index));
+		auto &right = sets.GetJoinRelation(RelationIndex(equality.second.table_index.index));
+		auto filter = make_uniq<FilterInfo>(CreateJoinComparison(equality.first, equality.second,
+		                                                      ExpressionType::COMPARE_EQUAL),
+		                                   sets.Union(left, right), filters.size());
+		filter->SetLeftSet(left);
+		filter->SetRightSet(right);
+		filter->left_binding = equality.first;
+		filter->right_binding = equality.second;
+		model.RegisterPredicate(*filter, JoinPredicateClass::INNER_EQUALITY, equality.first, equality.second);
+		filters.push_back(std::move(filter));
+	}
+	model.BuildEqualityClosure();
+	CardinalityEstimator estimator(sets, model);
+	estimator.Initialize({CreateStats({ax, ax2, ay}, {10, 10, 20}, 1000), CreateStats({bx, by}, {10, 20}, 1000),
+	                      CreateStats({cx}, {10}, 1000), CreateStats({dy}, {20}, 1000)});
+	auto &root = sets.GetJoinRelation(
+	    unordered_set<RelationIndex> {RelationIndex(0), RelationIndex(1), RelationIndex(2), RelationIndex(3)});
+	// X has four bindings and three connections; Y has three bindings and two connections.
+	// The extra X binding must not make the implied X/Y subset acquire a separate composite discount.
+	REQUIRE(estimator.EstimateCardinality(root).GetDouble() == Approx(2500000));
+}
+
+TEST_CASE("Equality factors retain binding-local fallback domains", "[optimizer][relation_statistics]") {
+	JoinRelationSetManager sets;
+	auto &left = sets.GetJoinRelation(RelationIndex(0));
+	auto &right = sets.GetJoinRelation(RelationIndex(1));
+	auto &root = sets.Union(left, right);
+	auto ax = ColumnBinding(TableIndex(0), ProjectionIndex(0));
+	auto ay = ColumnBinding(TableIndex(0), ProjectionIndex(1));
+	auto bx = ColumnBinding(TableIndex(1), ProjectionIndex(0));
+	auto left_stats = CreateStats({ax, ay}, {10, 1000}, 1000);
+	auto right_stats = CreateStats({bx}, {1000}, 1000);
+	for (auto stats : {&left_stats, &right_stats}) {
+		for (auto &column : stats->columns) {
+			column.current_domain.source = DistinctCountSource::CARDINALITY;
+			column.total_domain.source = DistinctCountSource::CARDINALITY;
+		}
+	}
+	JoinPredicateModel model;
+	vector<unique_ptr<FilterInfo>> filters;
+	for (auto binding : {ax, ay}) {
+		auto filter = make_uniq<FilterInfo>(CreateJoinComparison(binding, bx, ExpressionType::COMPARE_EQUAL), root,
+		                                   filters.size());
+		filter->SetLeftSet(left);
+		filter->SetRightSet(right);
+		filter->left_binding = binding;
+		filter->right_binding = bx;
+		model.RegisterPredicate(*filter, JoinPredicateClass::INNER_EQUALITY, binding, bx);
+		filters.push_back(std::move(filter));
+	}
+	model.BuildEqualityClosure();
+	CardinalityEstimator estimator(sets, model);
+	estimator.Initialize({left_stats, right_stats});
+	// Both connections are required, but sharing a logical class does not make their local fallbacks equal.
+	REQUIRE(estimator.EstimateCardinality(root).GetDouble() == Approx(100));
+}
