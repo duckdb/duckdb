@@ -99,6 +99,7 @@
 #include "duckdb/common/file_buffer.hpp"
 #include "duckdb/common/file_open_flags.hpp"
 #include "duckdb/common/filename_pattern.hpp"
+#include "duckdb/common/gzip/deflate.hpp"
 #include "duckdb/common/multi_file/multi_file_data.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
 #include "duckdb/common/multi_file/multi_file_options.hpp"
@@ -3574,6 +3575,26 @@ const char* EnumUtil::ToChars<IndexDeltaType>(IndexDeltaType value) {
 template<>
 IndexDeltaType EnumUtil::FromString<IndexDeltaType>(const char *value) {
 	return static_cast<IndexDeltaType>(StringUtil::StringToEnum(GetIndexDeltaTypeValues(), 3, "IndexDeltaType", value));
+}
+
+const StringUtil::EnumStringLiteral *GetInflateStatusValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(InflateStatus::NEED_INPUT), "NEED_INPUT" },
+		{ static_cast<uint32_t>(InflateStatus::NEED_OUTPUT), "NEED_OUTPUT" },
+		{ static_cast<uint32_t>(InflateStatus::STREAM_END), "STREAM_END" },
+		{ static_cast<uint32_t>(InflateStatus::DATA_ERROR), "DATA_ERROR" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<InflateStatus>(InflateStatus value) {
+	return StringUtil::EnumToString(GetInflateStatusValues(), 4, "InflateStatus", static_cast<uint32_t>(value));
+}
+
+template<>
+InflateStatus EnumUtil::FromString<InflateStatus>(const char *value) {
+	return static_cast<InflateStatus>(StringUtil::StringToEnum(GetInflateStatusValues(), 4, "InflateStatus", value));
 }
 
 const StringUtil::EnumStringLiteral *GetInsertColumnOrderValues() {
