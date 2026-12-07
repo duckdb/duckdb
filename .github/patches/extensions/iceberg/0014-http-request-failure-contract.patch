@@ -1,5 +1,5 @@
 diff --git a/src/catalog/rest/api/api_utils.cpp b/src/catalog/rest/api/api_utils.cpp
-index ab58496..345abda 100644
+index ab58496..be84d6d 100644
 --- a/src/catalog/rest/api/api_utils.cpp
 +++ b/src/catalog/rest/api/api_utils.cpp
 @@ -29,26 +29,36 @@ unique_ptr<HTTPResponse> APIUtils::Request(RequestType request_type, ClientConte
@@ -12,7 +12,7 @@ index ab58496..345abda 100644
 +		auto response = session.Request(request);
 +		if (response->HasRequestError()) {
 +			throw IOException("%s error for HTTP %s to '%s'", response->GetError(), EnumUtil::ToString(request.type),
-+			                  HTTPUtil::RedactURL(request.params, request.proto_host_port, request.path));
++			                  request.url);
 +		}
 +		return response;
 +	};
@@ -44,7 +44,7 @@ index ab58496..345abda 100644
  	default:
  		throw NotImplementedException("Cannot make request of type %s", EnumUtil::ToString(request_type));
 diff --git a/src/catalog/rest/storage/aws.cpp b/src/catalog/rest/storage/aws.cpp
-index d057d5d..b78b87b 100644
+index d057d5d..14db1a0 100644
 --- a/src/catalog/rest/storage/aws.cpp
 +++ b/src/catalog/rest/storage/aws.cpp
 @@ -259,24 +259,34 @@ unique_ptr<HTTPResponse> AWSInput::Request(RequestType request_type, ClientConte
@@ -57,7 +57,7 @@ index d057d5d..b78b87b 100644
 +		auto response = session.Request(request);
 +		if (response->HasRequestError()) {
 +			throw IOException("%s error for HTTP %s to '%s'", response->GetError(), EnumUtil::ToString(request.type),
-+			                  HTTPUtil::RedactURL(request.params, request.proto_host_port, request.path));
++			                  request.url);
 +		}
 +		return response;
 +	};

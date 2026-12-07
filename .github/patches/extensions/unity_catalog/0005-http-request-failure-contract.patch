@@ -1,8 +1,8 @@
 diff --git a/src/uc_api.cpp b/src/uc_api.cpp
-index 5332a32..4db55d4 100644
+index 5332a32..b2277e3 100644
 --- a/src/uc_api.cpp
 +++ b/src/uc_api.cpp
-@@ -96,17 +96,22 @@ static unique_ptr<HTTPResponse> MakeRequestResp(ClientContext &ctx, const string
+@@ -96,14 +96,17 @@ static unique_ptr<HTTPResponse> MakeRequestResp(ClientContext &ctx, const string
  	unique_ptr<HTTPResponse> resp;
  	if (body.empty()) {
  		GetRequestInfo req(url, hdrs, *params, nullptr, nullptr);
@@ -16,19 +16,11 @@ index 5332a32..4db55d4 100644
  	}
  
 -	if (!resp->Success() && resp->status != tolerated) {
--		throw IOException("Request to '%s' failed (HTTP %d): %s\nResponse body: %s", url,
--		                  static_cast<int>(resp->status), resp->GetError(),
--		                  resp->body.empty() ? "(empty)" : resp->body);
 +	// A tolerated status does not make an incomplete response usable.
 +	if (resp->HasRequestError() || (!resp->Success() && resp->status != tolerated)) {
-+		string path, proto_host_port;
-+		HTTPUtil::DecomposeURL(url, path, proto_host_port);
-+		throw IOException("Request to '%s' failed (HTTP %d): %s\nResponse body: %s",
-+		                  HTTPUtil::RedactURL(*params, proto_host_port, path), static_cast<int>(resp->status),
-+		                  resp->GetError(), resp->body.empty() ? "(empty)" : resp->body);
- 	}
- 	return resp;
- }
+ 		throw IOException("Request to '%s' failed (HTTP %d): %s\nResponse body: %s", url,
+ 		                  static_cast<int>(resp->status), resp->GetError(),
+ 		                  resp->body.empty() ? "(empty)" : resp->body);
 diff --git a/test/functions/test_create_recovery.py b/test/functions/test_create_recovery.py
 index a8ac074..9a57bc7 100644
 --- a/test/functions/test_create_recovery.py

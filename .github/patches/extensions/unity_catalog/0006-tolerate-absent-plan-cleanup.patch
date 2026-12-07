@@ -1,8 +1,8 @@
 diff --git a/src/uc_api.cpp b/src/uc_api.cpp
-index 4db55d4..d52fee9 100644
+index b2277e3..12ff329 100644
 --- a/src/uc_api.cpp
 +++ b/src/uc_api.cpp
-@@ -155,7 +155,13 @@ static void CancelPlan(ClientContext &ctx, const string &scan_plan_endpoint, con
+@@ -153,7 +153,13 @@ static void CancelPlan(ClientContext &ctx, const string &scan_plan_endpoint, con
  		HTTPHeaders hdrs(*ctx.db);
  		AuthenticateViaBearerToken(hdrs, token);
  		DeleteRequestInfo req(url, hdrs, *params);
