@@ -1,0 +1,445 @@
+# name: test/sql/variables/set_variable_constant.test
+# description: SET VARIABLE to a constant holds the value and the type the constant has
+# group: [variables]
+
+statement ok
+CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy');
+
+# numbers, strings, NULLs
+statement ok
+SET VARIABLE v = 42
+
+query II
+SELECT getvariable('v'), typeof(getvariable('v'))
+----
+42	INTEGER
+
+statement ok
+SET VARIABLE v = 42::TINYINT
+
+query II
+SELECT getvariable('v'), typeof(getvariable('v'))
+----
+42	TINYINT
+
+statement ok
+SET VARIABLE v = 1 + 1
+
+query II
+SELECT getvariable('v'), typeof(getvariable('v'))
+----
+2	INTEGER
+
+statement ok
+SET VARIABLE v = 170141183460469231731687303715884105727
+
+query II
+SELECT getvariable('v'), typeof(getvariable('v'))
+----
+170141183460469231731687303715884105727	HUGEINT
+
+statement ok
+SET VARIABLE v = 1.5
+
+query II
+SELECT getvariable('v'), typeof(getvariable('v'))
+----
+1.5	DECIMAL(2,1)
+
+statement ok
+SET VARIABLE v = 1.5::DECIMAL(38, 10)
+
+query II
+SELECT getvariable('v'), typeof(getvariable('v'))
+----
+1.5000000000	DECIMAL(38,10)
+
+statement ok
+SET VARIABLE v = 'duck' || 'db'
+
+query II
+SELECT getvariable('v'), typeof(getvariable('v'))
+----
+duckdb	VARCHAR
+
+statement ok
+SET VARIABLE v = NULL
+
+query II
+SELECT getvariable('v'), typeof(getvariable('v'))
+----
+NULL	"NULL"
+
+statement ok
+SET VARIABLE v = NULL::MAP(VARCHAR, INTEGER)
+
+query II
+SELECT getvariable('v'), typeof(getvariable('v'))
+----
+NULL	MAP(VARCHAR, INTEGER)
+
+# types with a name or with members of their own
+statement ok
+SET VARIABLE v = 'happy'::mood
+
+query II
+SELECT getvariable('v'), typeof(getvariable('v'))
+----
+happy	ENUM('sad', 'ok', 'happy')
+
+statement ok
+SET VARIABLE v = union_value(num := 2)
+
+query II
+SELECT getvariable('v'), typeof(getvariable('v'))
+----
+2	UNION(num INTEGER)
+
+statement ok
+SET VARIABLE v = INTERVAL 3 MONTH
+
+query II
+SELECT getvariable('v'), typeof(getvariable('v'))
+----
+3 months	INTERVAL
+
+# nested constants
+statement ok
+SET VARIABLE v = [1, 2, 3]
+
+query II
+SELECT getvariable('v'), typeof(getvariable('v'))
+----
+[1, 2, 3]	INTEGER[]
+
+statement ok
+SET VARIABLE v = []
+
+query II
+SELECT getvariable('v'), typeof(getvariable('v'))
+----
+[]	"NULL"[]
+
+statement ok
+SET VARIABLE v = [1, 2, 3]::INTEGER[3]
+
+query II
+SELECT getvariable('v'), typeof(getvariable('v'))
+----
+[1, 2, 3]	INTEGER[3]
+
+statement ok
+SET VARIABLE v = {'a': 1, 'b': 'x'}
+
+query II
+SELECT getvariable('v'), typeof(getvariable('v'))
+----
+{'a': 1, 'b': x}	STRUCT(a INTEGER, b VARCHAR)
+
+statement ok
+SET VARIABLE v = MAP {'a': 1, 'b': 2}
+
+query II
+SELECT getvariable('v'), typeof(getvariable('v'))
+----
+{a=1, b=2}	MAP(VARCHAR, INTEGER)
+
+statement ok
+SET VARIABLE v = MAP {}
+
+query II
+SELECT getvariable('v'), typeof(getvariable('v'))
+----
+{}	MAP("NULL", "NULL")
+
+statement ok
+SET VARIABLE v = MAP {'k': MAP {'a': [1, 2], 'b': []}}
+
+query II
+SELECT getvariable('v'), typeof(getvariable('v'))
+----
+{k={a=[1, 2], b=[]}}	MAP(VARCHAR, MAP(VARCHAR, INTEGER[]))
+
+statement ok
+SET VARIABLE v = CAST('{a={x=1, y=2}, b={x=3}}' AS MAP(VARCHAR, MAP(VARCHAR, VARCHAR)))
+
+query II
+SELECT getvariable('v'), typeof(getvariable('v'))
+----
+{a={x=1, y=2}, b={x=3}}	MAP(VARCHAR, MAP(VARCHAR, VARCHAR))
+
+query III
+SELECT getvariable('v')['a']['y'], getvariable('v')['b'], map_keys(getvariable('v'))
+----
+2	{x=3}	[a, b]
+
+statement ok
+SET VARIABLE v = map_from_entries([{'key': 1, 'value': 'a'}, {'key': 2, 'value': 'b'}])
+
+query II
+SELECT getvariable('v'), typeof(getvariable('v'))
+----
+{1=a, 2=b}	MAP(INTEGER, VARCHAR)
+
+# a large nested constant is the value a query gives for the same expression
+statement ok
+SET VARIABLE big = CAST(
+    (SELECT '{' || string_agg(format('k{:05d}={{a={}, b={}}}', i, i, i % 7), ', ' ORDER BY i) || '}' FROM range(3000) t(i))
+    AS MAP(VARCHAR, MAP(VARCHAR, INTEGER)))
+
+statement ok
+SET VARIABLE big_text = (SELECT getvariable('big')::VARCHAR)
+
+statement ok
+CREATE MACRO big_constant() AS CAST(getvariable('big_text') AS MAP(VARCHAR, MAP(VARCHAR, INTEGER)))
+
+statement ok
+SET VARIABLE big_again = big_constant()
+
+query IIII
+SELECT cardinality(getvariable('big_again')), getvariable('big_again') = getvariable('big'),
+       getvariable('big_again')['k02999'], typeof(getvariable('big_again'))
+----
+3000	true	{a=2999, b=3}	MAP(VARCHAR, MAP(VARCHAR, INTEGER))
+
+# one variable copied into another
+statement ok
+SET VARIABLE w = getvariable('big_again')
+
+query II
+SELECT getvariable('w') = getvariable('big'), typeof(getvariable('w'))
+----
+true	MAP(VARCHAR, MAP(VARCHAR, INTEGER))
+
+statement ok
+SET VARIABLE w = getvariable('never_set')
+
+query II
+SELECT getvariable('w'), typeof(getvariable('w'))
+----
+NULL	"NULL"
+
+# a collation is part of a nested constant's type. A VARCHAR that is not NULL comes out of a vector without its
+# collation (Vector::GetValue), so a variable set to one has none: what the assignments below hold is that existing
+# behaviour, which a constant must not change
+statement ok
+SET VARIABLE v = 'abc' COLLATE NOCASE
+
+query III
+SELECT getvariable('v'), typeof(getvariable('v')), getvariable('v') = 'ABC'
+----
+abc	VARCHAR	false
+
+statement ok
+SET VARIABLE v = ('ab' || 'c') COLLATE NOCASE
+
+query III
+SELECT getvariable('v'), typeof(getvariable('v')), getvariable('v') = 'ABC'
+----
+abc	VARCHAR	false
+
+statement ok
+SET VARIABLE v = (SELECT 'abc' COLLATE NOCASE)
+
+query III
+SELECT getvariable('v'), typeof(getvariable('v')), getvariable('v') = 'ABC'
+----
+abc	VARCHAR	false
+
+statement ok
+SET VARIABLE v = ['abc' COLLATE NOCASE]
+
+query III
+SELECT getvariable('v'), typeof(getvariable('v')), getvariable('v')[1] = 'ABC'
+----
+[abc]	VARCHAR('NOCASE')[]	true
+
+# a NULL keeps its type, collation included
+statement ok
+SET VARIABLE v = NULL::VARCHAR COLLATE NOCASE
+
+query II
+SELECT getvariable('v'), typeof(getvariable('v'))
+----
+NULL	VARCHAR('NOCASE')
+
+# the collation of a field, of a key, of a value, of an element and of a member
+statement ok
+SET VARIABLE v = {'a': 'abc' COLLATE NOCASE}
+
+query III
+SELECT getvariable('v'), typeof(getvariable('v')), getvariable('v').a = 'ABC'
+----
+{'a': abc}	STRUCT(a VARCHAR('NOCASE'))	true
+
+statement ok
+SET VARIABLE v = {'a': NULL::VARCHAR COLLATE NOCASE}
+
+query II
+SELECT getvariable('v'), typeof(getvariable('v'))
+----
+{'a': NULL}	STRUCT(a VARCHAR('NOCASE'))
+
+statement ok
+SET VARIABLE v = MAP {'k' COLLATE NOCASE: 1}
+
+query II
+SELECT getvariable('v'), typeof(getvariable('v'))
+----
+{k=1}	MAP(VARCHAR('NOCASE'), INTEGER)
+
+statement ok
+SET VARIABLE v = MAP {'k': 'abc' COLLATE NOCASE}
+
+query III
+SELECT getvariable('v'), typeof(getvariable('v')), getvariable('v')['k'] = 'ABC'
+----
+{k=abc}	MAP(VARCHAR, VARCHAR('NOCASE'))	true
+
+statement ok
+SET VARIABLE v = array_value('abc' COLLATE NOCASE, 'def' COLLATE NOCASE)
+
+query III
+SELECT getvariable('v'), typeof(getvariable('v')), getvariable('v')[1] = 'ABC'
+----
+[abc, def]	VARCHAR('NOCASE')[2]	true
+
+statement ok
+SET VARIABLE v = union_value(s := 'abc' COLLATE NOCASE)
+
+query III
+SELECT getvariable('v'), typeof(getvariable('v')), getvariable('v').s = 'ABC'
+----
+abc	UNION(s VARCHAR('NOCASE'))	true
+
+# values that are not constants of the plan
+statement ok
+SET VARIABLE v = (SELECT MAP {'a': 1})
+
+query II
+SELECT getvariable('v'), typeof(getvariable('v'))
+----
+{a=1}	MAP(VARCHAR, INTEGER)
+
+statement ok
+SET VARIABLE v = (SELECT list(i ORDER BY i) FROM range(4) t(i))
+
+query II
+SELECT getvariable('v'), typeof(getvariable('v'))
+----
+[0, 1, 2, 3]	BIGINT[]
+
+statement ok
+SET VARIABLE v = random() < 2
+
+query II
+SELECT getvariable('v'), typeof(getvariable('v'))
+----
+true	BOOLEAN
+
+# a constant that fails to evaluate leaves the variable as it was
+statement ok
+SET VARIABLE v = MAP {'kept': 1}
+
+statement error
+SET VARIABLE v = 'abc'::INTEGER
+----
+Could not convert string 'abc' to INT32
+
+statement error
+SET VARIABLE v = MAP {'a': 1, 'a': 2}
+----
+Map keys must be unique
+
+statement error
+SET VARIABLE v = CAST('{a=1, a=2}' AS MAP(VARCHAR, INTEGER))
+----
+Map keys must be unique
+
+statement error
+SET VARIABLE v = UNNEST([1, 2, 3])
+----
+can only handle a single value
+
+query II
+SELECT getvariable('v'), typeof(getvariable('v'))
+----
+{kept=1}	MAP(VARCHAR, INTEGER)
+
+# a constant above a plan that produces no row is not assigned: no row reaches the variable
+statement ok
+SET VARIABLE v = 'unset'
+
+statement ok
+SET VARIABLE v = UNNEST([]::INT[]) IS NULL OR true
+
+query I
+SELECT getvariable('v')
+----
+unset
+
+# an assignment that fails inside a transaction aborts it and assigns nothing, and neither does one that follows
+statement ok
+SET VARIABLE v = 'before'
+
+statement ok
+BEGIN
+
+statement error
+SET VARIABLE v = 'abc'::INTEGER
+----
+Could not convert string 'abc' to INT32
+
+statement error
+SET VARIABLE v = 'after'
+----
+Current transaction is aborted
+
+statement ok
+ROLLBACK
+
+query I
+SELECT getvariable('v')
+----
+before
+
+# the assignment is not undone by a rollback, constant or not
+statement ok
+BEGIN
+
+statement ok
+SET VARIABLE v = MAP {'in_transaction': 1}
+
+statement ok
+SET VARIABLE u = (SELECT MAP {'in_transaction': 2})
+
+statement ok
+ROLLBACK
+
+query II
+SELECT getvariable('v'), getvariable('u')
+----
+{in_transaction=1}	{in_transaction=2}
+
+# overwriting and resetting
+statement ok
+SET VARIABLE v = 'text'
+
+query II
+SELECT getvariable('v'), typeof(getvariable('v'))
+----
+text	VARCHAR
+
+statement ok
+RESET VARIABLE v
+
+query I
+SELECT getvariable('v')
+----
+NULL
+
+query III
+SELECT name, value, type FROM duckdb_variables() WHERE name IN ('u', 'w') ORDER BY name
+----
+u	{in_transaction=2}	MAP(VARCHAR, INTEGER)
+w	NULL	"NULL"
