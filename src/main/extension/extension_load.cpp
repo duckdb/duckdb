@@ -624,9 +624,10 @@ bool ExtensionHelper::TryInitialLoad(DatabaseInstance &db, FileSystem &fs, const
 		    "files is not possible, error while loading from '%s', consider 'INSTALL <path>; LOAD <name>;'",
 		    filename);
 	}
-	if (direct_load) {
-		filename = LocalFileSystem().MakePathAbsolute(filename, fs.GetHomeDirectory());
-	}
+#ifndef WASM_LOADABLE_EXTENSIONS
+	// hardened programs (e.g. on macOS) reject relative paths in dlopen
+	filename = LocalFileSystem().MakePathAbsolute(filename, fs.GetHomeDirectory());
+#endif
 	if (!fs.FileExists(filename)) {
 		string message;
 		if (!installed_in_repositories.empty()) {

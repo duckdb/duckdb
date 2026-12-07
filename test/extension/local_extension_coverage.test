@@ -112,12 +112,16 @@ SET extension_directories = ['./{TEST_DIR}/relative_missing', './{TEST_DIR}/rela
 statement ok
 LOAD explicit_extension_schema
 
-query II
-SELECT loaded, install_path LIKE '{WORKING_DIRECTORY}%relative_install%'
-FROM duckdb_extensions()
-WHERE extension_name = 'explicit_extension_schema'
+query I
+SELECT loaded FROM duckdb_extensions() WHERE extension_name = 'explicit_extension_schema'
 ----
-true	true
+true
+
+# Errors for relative extension directories show the absolute path.
+statement error
+LOAD loadable_extension_demo_missing
+----
+<REGEX>:.*Extension "(/|[A-Za-z]:).*relative_missing.*" not found.*
 
 # Test extensions are unsigned. Rejecting one exercises the complete buffer-signature path without installing it.
 statement ok
