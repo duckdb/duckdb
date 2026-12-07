@@ -30,8 +30,12 @@ bool DirectFileReader::TryInitializeScan(ClientContext &context, GlobalTableFunc
 	if (file_list_idx.GetIndex() >= state.file_list->GetTotalFileCount()) {
 		return false;
 	}
-	// a file is read by a single thread, which claims it here
-	return !claimed.exchange(true, std::memory_order_relaxed);
+	// a file is read by a single thread, which claims it here (under the multi-file framework's global lock)
+	if (claimed) {
+		return false;
+	}
+	claimed = true;
+	return true;
 }
 
 static void AssertMaxFileSize(const string &file_name, idx_t file_size) {
