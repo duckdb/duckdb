@@ -552,7 +552,7 @@ CardinalityValue CardinalityEstimation::GetUniqueJoinPairDomain(JoinRelationSet 
 }
 
 CardinalityValue CardinalityEstimation::GetJointDomain(JoinRelationSet &join_pair,
-                                                        const vector<EqualitySelectivityTerm> &terms) {
+                                                       const vector<EqualitySelectivityTerm> &terms) {
 	CardinalityValue product(1);
 	CardinalityValue largest(1);
 	for (auto &term : terms) {
@@ -586,7 +586,7 @@ CardinalityValue CardinalityEstimation::GetJointDomain(JoinRelationSet &join_pai
 }
 
 CardinalityValue CardinalityEstimation::GetEqualitySelectivity(JoinRelationSet &join_pair,
-                                                                const EqualitySelectivityFactor &factor) {
+                                                               const EqualitySelectivityFactor &factor) {
 	CardinalityValue domain(1);
 	CardinalityValue implied_domain(1);
 	unordered_set<idx_t> coordinates;
@@ -622,8 +622,9 @@ CardinalityValue CardinalityEstimation::GetSelectivity(JoinRelationSet &set) {
 			return;
 		}
 		auto &predicate = edge.GetPredicate();
-		equality_terms.push_back({*pair, {predicate.GetEqualityBinding(true), predicate.GetEqualityBinding(false),
-		                                GetEffectiveDistinctCount(edge.GetDistinctCount())}});
+		equality_terms.push_back({*pair,
+		                          {predicate.GetEqualityBinding(true), predicate.GetEqualityBinding(false),
+		                           GetEffectiveDistinctCount(edge.GetDistinctCount())}});
 		if (seen_pairs.insert(*pair).second) {
 			pairs.push_back(*pair);
 		}

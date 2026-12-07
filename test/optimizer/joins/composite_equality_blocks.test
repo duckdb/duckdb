@@ -85,7 +85,7 @@ JOIN wide_keys d ON a.u=d.u AND a.w=d.w;
 ----
 262144
 
-# Unsupported residuals retain their existing estimate and execution owner.
+# The residual keeps its existing factor without suppressing independent equality connections.
 query II
 EXPLAIN (FORMAT JSON)
 SELECT a.v FROM axes a JOIN axes b ON a.x=b.x
@@ -93,7 +93,7 @@ JOIN axes c ON b.y=c.y AND c.z=a.z
 JOIN tuple_keys d ON a.u=d.u AND a.w=d.w
 WHERE a.x=b.y OR a.y=c.z;
 ----
-logical_opt	<REGEX>:(?s).*"Estimated Cardinality":\s*"209715"\s*}\s*}\s*\]\s*$
+logical_opt	<REGEX>:(?s).*"Estimated Cardinality":\s*"52428"\s*}\s*}\s*\]\s*$
 
 query I
 SELECT count(*) FROM axes a JOIN axes b ON a.x=b.x

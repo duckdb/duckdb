@@ -89,8 +89,7 @@ private:
 	CardinalityValue GetLeftJoinSelectivity(const JoinOrderOperator &join_operator);
 	CardinalityValue GetJoinPairCap(JoinRelationSet &join_pair);
 	//! Key combinations when equalities cover an input unique key, or zero without such coverage.
-	CardinalityValue GetUniqueJoinPairDomain(JoinRelationSet &join_pair,
-	                                       const vector<EqualitySelectivityTerm> &terms);
+	CardinalityValue GetUniqueJoinPairDomain(JoinRelationSet &join_pair, const vector<EqualitySelectivityTerm> &terms);
 	CardinalityValue GetJointDomain(JoinRelationSet &join_pair, const vector<EqualitySelectivityTerm> &terms);
 	CardinalityValue GetEqualitySelectivity(JoinRelationSet &join_pair, const EqualitySelectivityFactor &factor);
 

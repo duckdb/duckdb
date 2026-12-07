@@ -136,8 +136,7 @@ class JoinEqualityClosure {
 public:
 	//! Build fixed equality evidence before exposing it to an evaluation.
 	void Clear();
-	void Build(const vector<reference<JoinPredicate>> &predicates,
-	           const unordered_set<idx_t> &deferred_filters = {});
+	void Build(const vector<reference<JoinPredicate>> &predicates, const unordered_set<idx_t> &deferred_filters = {});
 	void AddEqualityClass(JoinEqualityClass equality_class);
 
 	//! Equality components used to collect and project column domains.

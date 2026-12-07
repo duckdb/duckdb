@@ -32,9 +32,8 @@ EqualitySelectivity::EqualitySelectivity(const vector<EqualitySelectivityInput> 
 	for (auto &entry : classes) {
 		for (auto &relation : entry.second.columns) {
 			auto &columns = relation.second;
-			std::sort(columns.begin(), columns.end(), [](const ColumnBinding &a, const ColumnBinding &b) {
-				return a.column_index < b.column_index;
-			});
+			std::sort(columns.begin(), columns.end(),
+			          [](const ColumnBinding &a, const ColumnBinding &b) { return a.column_index < b.column_index; });
 			columns.erase(std::unique(columns.begin(), columns.end()), columns.end());
 		}
 	}
@@ -54,7 +53,7 @@ bool EqualitySelectivity::ConnectBindings(JoinEqualityGroups &groups, const Equa
 }
 
 void EqualitySelectivity::ConnectTerm(EqualitySelectivityFactor &factor, JoinEqualityGroups &connections,
-                                       const EqualitySelectivityTerm &term) {
+                                      const EqualitySelectivityTerm &term) {
 	if (!ConnectBindings(connections, term)) {
 		return;
 	}

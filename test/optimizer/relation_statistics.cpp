@@ -1175,8 +1175,8 @@ TEST_CASE("Predicate-local fallback domains order competing equality edges", "[o
 			auto &base = sets.Union(sets.GetJoinRelation(RelationIndex(0)), sets.GetJoinRelation(RelationIndex(1)));
 			auto &all = sets.Union(base, sets.GetJoinRelation(RelationIndex(2)));
 			REQUIRE(estimator.EstimateCardinality(base).GetIndex() == 5000);
-			// Use domains 200 and 100 before the redundant local domain of 10.
-			REQUIRE(estimator.EstimateCardinality(all).GetIndex() == 500);
+			// AB retains domain 200. AC's direct domains 100 and 10 give joint domain 200.
+			REQUIRE(estimator.EstimateCardinality(all).GetIndex() == 250);
 		}
 	}
 }
@@ -4973,13 +4973,13 @@ TEST_CASE("Composite conditioning preserves repeated binding rank", "[optimizer]
 	auto by = ColumnBinding(TableIndex(1), ProjectionIndex(1));
 	auto cx = ColumnBinding(TableIndex(2), ProjectionIndex(0));
 	auto dy = ColumnBinding(TableIndex(3), ProjectionIndex(0));
-	for (auto equality : {make_pair(ay, dy), make_pair(by, dy), make_pair(ax, cx), make_pair(ax2, cx),
-	                      make_pair(ax, bx)}) {
+	for (auto equality :
+	     {make_pair(ay, dy), make_pair(by, dy), make_pair(ax, cx), make_pair(ax2, cx), make_pair(ax, bx)}) {
 		auto &left = sets.GetJoinRelation(RelationIndex(equality.first.table_index.index));
 		auto &right = sets.GetJoinRelation(RelationIndex(equality.second.table_index.index));
-		auto filter = make_uniq<FilterInfo>(CreateJoinComparison(equality.first, equality.second,
-		                                                      ExpressionType::COMPARE_EQUAL),
-		                                   sets.Union(left, right), filters.size());
+		auto filter =
+		    make_uniq<FilterInfo>(CreateJoinComparison(equality.first, equality.second, ExpressionType::COMPARE_EQUAL),
+		                          sets.Union(left, right), filters.size());
 		filter->SetLeftSet(left);
 		filter->SetRightSet(right);
 		filter->left_binding = equality.first;
@@ -5018,7 +5018,7 @@ TEST_CASE("Equality factors retain binding-local fallback domains", "[optimizer]
 	vector<unique_ptr<FilterInfo>> filters;
 	for (auto binding : {ax, ay}) {
 		auto filter = make_uniq<FilterInfo>(CreateJoinComparison(binding, bx, ExpressionType::COMPARE_EQUAL), root,
-		                                   filters.size());
+		                                    filters.size());
 		filter->SetLeftSet(left);
 		filter->SetRightSet(right);
 		filter->left_binding = binding;

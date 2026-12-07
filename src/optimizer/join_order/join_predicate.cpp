@@ -311,7 +311,6 @@ void JoinEqualityClosure::Build(const vector<reference<JoinPredicate>> &predicat
 		}
 		AddEqualityClass(std::move(equality_class));
 	}
-
 }
 
 void JoinPredicateModel::BuildEqualityClosure() {
