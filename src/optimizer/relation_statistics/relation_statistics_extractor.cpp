@@ -112,35 +112,47 @@ bool RelationStatsExtractor::MapProjectionGroups(LogicalOperator &op, vector<idx
 }
 
 optional_idx RelationStatsExtractor::MapJoinGroups(LogicalOperator &op, vector<idx_t> &groups) {
-	auto output = group_input_layouts.Get(op);
-	for (idx_t child_index = 0; child_index < op.children.size(); child_index++) {
-		if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
-			auto type = op.Cast<LogicalComparisonJoin>().join_type;
-			// Null extension can add a tuple that was absent from the input.
-			if (type != JoinType::INNER && !(type == JoinType::LEFT && child_index == 0) &&
-			    !(type == JoinType::RIGHT && child_index == 1)) {
-				continue;
-			}
-		}
-		auto layout = group_input_layouts.Get(*op.children[child_index]);
-		vector<idx_t> mapped;
-		mapped.reserve(groups.size());
-		for (auto index : groups) {
-			if (index >= output->bindings.size()) {
-				return {};
-			}
-			auto position = layout->TryGetPosition(output->bindings[index]);
-			if (!position.IsValid()) {
-				break;
-			}
-			mapped.push_back(position.GetIndex());
-		}
-		if (mapped.size() == groups.size()) {
-			groups = std::move(mapped);
-			return optional_idx(child_index);
+	D_ASSERT(!groups.empty());
+	optional_ptr<LogicalComparisonJoin> join;
+	if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+		join = op.Cast<LogicalComparisonJoin>();
+		if (join->join_type != JoinType::INNER && join->join_type != JoinType::LEFT &&
+		    join->join_type != JoinType::RIGHT) {
+			return {};
 		}
 	}
-	return {};
+	auto output_count = group_input_layouts.GetColumnCount(op);
+	for (auto index : groups) {
+		if (index >= output_count) {
+			return {};
+		}
+	}
+	auto left_count = join && !join->left_projection_map.empty() ? join->left_projection_map.size()
+	                                                             : group_input_layouts.GetColumnCount(*op.children[0]);
+	idx_t child_index = groups[0] < left_count ? 0 : 1;
+	// Null extension can add a tuple that was absent from the input.
+	if (join && ((join->join_type == JoinType::LEFT && child_index != 0) ||
+	             (join->join_type == JoinType::RIGHT && child_index != 1))) {
+		return {};
+	}
+	for (auto index : groups) {
+		if ((index < left_count ? 0 : 1) != child_index) {
+			return {};
+		}
+	}
+	for (auto &index : groups) {
+		index -= child_index == 0 ? 0 : left_count;
+		if (join) {
+			auto &projection = child_index == 0 ? join->left_projection_map : join->right_projection_map;
+			if (!projection.empty()) {
+				if (index >= projection.size()) {
+					return {};
+				}
+				index = projection[index].GetIndex();
+			}
+		}
+	}
+	return optional_idx(child_index);
 }
 
 optional<CardinalityValue> RelationStatsExtractor::EstimateGroupingSourceRows(LogicalOperator &input,

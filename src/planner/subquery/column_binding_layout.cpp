@@ -2,6 +2,7 @@
 
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/logical_operator.hpp"
+#include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_order.hpp"
 
@@ -71,8 +72,65 @@ shared_ptr<const ColumnBindingLayout> ColumnBindingLayoutCache::Get(LogicalOpera
 	return layout;
 }
 
+idx_t ColumnBindingLayoutCache::GetColumnCount(LogicalOperator &op) {
+	vector<reference<LogicalOperator>> pending {op};
+	while (!pending.empty()) {
+		auto &node = pending.back().get();
+		if (column_counts.find(node) != column_counts.end()) {
+			pending.pop_back();
+			continue;
+		}
+		auto input = GetLayoutInput(node);
+		auto is_join = node.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
+		               node.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT;
+		if (!input && !is_join) {
+			column_counts.emplace(node, Get(node)->bindings.size());
+			continue;
+		}
+		bool missing_input = false;
+		for (auto &child : node.children) {
+			if ((!input || input == child.get()) && column_counts.find(*child) == column_counts.end()) {
+				pending.push_back(*child);
+				missing_input = true;
+			}
+		}
+		if (missing_input) {
+			continue;
+		}
+		if (input) {
+			column_counts.emplace(node, column_counts.at(*input));
+			continue;
+		}
+		auto left = column_counts.at(*node.children[0]);
+		auto right = column_counts.at(*node.children[1]);
+		if (node.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+			auto &join = node.Cast<LogicalComparisonJoin>();
+			left = join.left_projection_map.empty() ? left : join.left_projection_map.size();
+			right = join.right_projection_map.empty() ? right : join.right_projection_map.size();
+			switch (join.join_type) {
+			case JoinType::RIGHT_SEMI:
+			case JoinType::RIGHT_ANTI:
+				left = 0;
+				break;
+			case JoinType::SEMI:
+			case JoinType::ANTI:
+				right = 0;
+				break;
+			case JoinType::MARK:
+				right = 1;
+				break;
+			default:
+				break;
+			}
+		}
+		column_counts.emplace(node, left + right);
+	}
+	return column_counts.at(op);
+}
+
 void ColumnBindingLayoutCache::Invalidate(LogicalOperator &op) {
 	layouts.erase(op);
+	column_counts.erase(op);
 }
 
 } // namespace duckdb
