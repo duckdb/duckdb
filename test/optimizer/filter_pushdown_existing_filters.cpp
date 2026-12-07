@@ -317,6 +317,7 @@ TEST_CASE("Mapped optional predicates prune but do not filter rows", "[optimizer
 
 struct ScanFilterReadmissionInfo : TableFunctionInfo {
 	vector<vector<ProjectionIndex>> calls;
+	bool mutate_rejected = false;
 };
 
 static bool RecordScanFilterReadmission(ClientContext &, const LogicalGet &get, Expression &expression) {
@@ -325,7 +326,58 @@ static bool RecordScanFilterReadmission(ClientContext &, const LogicalGet &get, 
 	ExpressionIterator::VisitExpression<BoundColumnRefExpression>(expression, [&](const BoundColumnRefExpression &ref) {
 		info.calls.back().push_back(ref.Binding().column_index);
 	});
+	if (info.mutate_rejected) {
+		auto &comparison = expression.Cast<BoundFunctionExpression>();
+		BoundComparisonExpression::RightMutable(comparison) = make_uniq<BoundConstantExpression>(Value::BIGINT(99));
+	}
 	return false;
+}
+
+TEST_CASE("Extracted unary conjunctions retain declined expressions", "[optimizer][filter_pushdown]") {
+	DuckDB db;
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE declined_extract AS "
+	                          "SELECT 99 AS dead, {'x': i, 'y': 1::BIGINT} AS s FROM range(3) r(i)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT dead, s.x, s.y FROM declined_extract");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	auto &get = planner.plan->children[0]->Cast<LogicalGet>();
+	auto predicate = make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_AND);
+	for (idx_t i = 1; i < 3; i++) {
+		predicate->GetChildrenMutable().push_back(
+		    BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL, planner.plan->expressions[i]->Copy(),
+		                                      make_uniq<BoundConstantExpression>(Value::BIGINT(1))));
+	}
+	ProjectionIndex input(1);
+	get.table_filters.PushFilter(input, make_uniq<ExpressionFilter>(ExpressionFilter::ToScanExpression(
+	                                        std::move(predicate), get, array_ptr<const ProjectionIndex>(&input, 1))));
+	planner.plan->expressions.erase_at(0);
+	auto info = make_shared_ptr<ScanFilterReadmissionInfo>();
+	info->mutate_rejected = true;
+	auto previous_callback = get.function.pushdown_expression;
+	get.function.function_info = info;
+	get.function.pushdown_expression = RecordScanFilterReadmission;
+	Optimizer optimizer(*planner.binder, *con.context);
+	RemoveUnusedColumns remove(optimizer);
+	remove.VisitOperator(planner.plan);
+	REQUIRE(info->calls == vector<vector<ProjectionIndex>> {{ProjectionIndex(0)}, {ProjectionIndex(1)}});
+	REQUIRE_FALSE(get.table_filters.HasFilters());
+	REQUIRE(get.GetColumnIds().size() == 2);
+	REQUIRE(get.GetColumnIndex(ProjectionIndex(0)).IsPushdownExtract());
+	REQUIRE(get.GetColumnIndex(ProjectionIndex(1)).IsPushdownExtract());
+	REQUIRE(planner.plan->children[0]->type == LogicalOperatorType::LOGICAL_FILTER);
+	REQUIRE(planner.plan->children[0]->expressions.size() == 2);
+	get.function.pushdown_expression = previous_callback;
+	get.function.function_info.reset();
+	planner.plan->ResolveOperatorTypes();
+	auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(planner.plan)));
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->RowCount() == 1);
+	REQUIRE(result->Collection().GetValue(0, 0) == Value::BIGINT(1));
+	REQUIRE(result->Collection().GetValue(1, 0) == Value::BIGINT(1));
+	con.Rollback();
 }
 
 TEST_CASE("Extracted unary STRUCT predicates retain exact residuals and pruning hints",

@@ -1643,10 +1643,15 @@ void RemoveUnusedColumns::RemoveColumnsFromLogicalGet(LogicalGet &get, unique_pt
 	}
 
 	if (!changed_filters.empty()) {
+		// Extraction can turn one STRUCT input into several scalar inputs. Readmit its safe AND terms
+		// independently so each unary predicate retains the reader support it had before extraction.
+		LogicalFilter::SplitPredicates(changed_filters);
 		FilterCombiner combiner(context);
 		vector<unique_ptr<Expression>> residual;
 		for (auto &expression : changed_filters) {
-			if (combiner.TryPushdownGenericExpression(get, *expression) != FilterPushdownResult::PUSHED_DOWN_FULLY) {
+			// Reader admission may mutate its candidate even when it declines the predicate.
+			auto candidate = expression->Copy();
+			if (combiner.TryPushdownGenericExpression(get, *candidate) != FilterPushdownResult::PUSHED_DOWN_FULLY) {
 				residual.push_back(std::move(expression));
 			}
 		}
