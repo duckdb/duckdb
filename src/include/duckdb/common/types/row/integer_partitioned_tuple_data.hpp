@@ -20,8 +20,7 @@ class ClientContext;
 class IntegerPartitionedTupleData : public PartitionedTupleData {
 public:
 	IntegerPartitionedTupleData(BufferManager &buffer_manager, shared_ptr<TupleDataLayout> layout_ptr, MemoryTag tag,
-	                            idx_t key_col_idx, const Value &min_value, idx_t value_count,
-	                            QueryContext context = QueryContext());
+	                            idx_t key_col_idx, const Value &min_value, idx_t value_count, Context &context);
 	IntegerPartitionedTupleData(IntegerPartitionedTupleData &other);
 	~IntegerPartitionedTupleData() override;
 
@@ -60,7 +59,7 @@ protected:
 	void ComputePartitionIndices(PartitionedTupleDataAppendState &state, DataChunk &input,
 	                             const SelectionVector &append_sel, const idx_t append_count) override;
 	void ComputePartitionIndices(Vector &row_locations, idx_t count, Vector &partition_indices,
-	                             unique_ptr<Vector> &utility_vector) const override;
+	                             unique_ptr<Vector> &utility_vector, const SelectionVector &append_sel) const override;
 	idx_t MaxPartitionIndex() const override {
 		return OverflowPartition();
 	}

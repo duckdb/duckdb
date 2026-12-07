@@ -28,7 +28,7 @@ struct FlattenedQuantileValues : FunctionLocalState {
 	FlattenedQuantileValues() : capacity(0) {
 	}
 
-	static unique_ptr<FunctionLocalState> Init(const BoundAggregateFunction &, optional_ptr<FunctionData>) {
+	static unique_ptr<FunctionLocalState> Init(const BoundAggregateFunction &, optional_ptr<const FunctionData>) {
 		return make_uniq<FlattenedQuantileValues>();
 	}
 
@@ -75,11 +75,6 @@ struct QuantileOperation {
 		return aggr_input_data.function.GetArguments()[0];
 	}
 
-	template <class STATE>
-	static void Destroy(STATE &state, AggregateInputData &) {
-		state.~STATE();
-	}
-
 	template <class STATE, class INPUT_TYPE>
 	static void WindowInit(AggregateInputData &aggr_input_data, const WindowPartitionInput &partition,
 	                       data_ptr_t g_state) {
@@ -99,7 +94,7 @@ struct QuantileOperation {
 		}
 
 		//	Build the tree
-		auto &state = *reinterpret_cast<STATE *>(g_state);
+		auto &state = STATE::Get(g_state);
 		auto &window_state = state.GetOrCreateWindowState();
 		window_state.qst = make_uniq<QuantileSortTree>(aggr_input_data, partition);
 	}
@@ -132,12 +127,10 @@ struct QuantileOperation {
 //! update callback is handed it along with the input and simply does not read it
 template <class STATE, class RESULT_TYPE, class OP>
 AggregateFunction QuantileBufferingAggregate(const LogicalType &input_type, const LogicalType &result_type) {
-	AggregateFunction fun({}, result_type, AggregateFunction::StateSize<STATE>,
-	                      AggregateFunction::StateInitialize<STATE, OP, AggregateDestructorType::LEGACY>,
-	                      ListUpdateFunction<true>, ListCombineFunction<OP>,
-	                      AggregateFunction::StateFinalize<STATE, RESULT_TYPE, OP>,
-	                      FunctionNullHandling::DEFAULT_NULL_HANDLING, AggregateFunction::NoClusterUpdate(),
-	                      AggregateFunction::NoBind(), AggregateFunction::StateDestroy<STATE, OP>);
+	AggregateFunction fun(
+	    {}, result_type, AggregateFunction::StateSize<STATE>, AggregateFunction::StateInitialize<STATE, OP>,
+	    ListUpdateFunction<true>, ListCombineFunction<OP>, AggregateFunction::StateFinalize<STATE, RESULT_TYPE, OP>,
+	    FunctionNullHandling::DEFAULT_NULL_HANDLING, AggregateFunction::NoClusterUpdate(), AggregateFunction::NoBind());
 	fun.GetSignature().AddParameter("x", input_type);
 	fun.SetInitLocalStateFinalizeCallback(FlattenedQuantileValues<typename STATE::InputType>::Init);
 	return fun;
@@ -150,13 +143,53 @@ struct SkipLess {
 	}
 };
 
+//! Storage for a value retained in the window skip list across cursor page loads
+template <typename INPUT_TYPE>
+struct QuantileSkipValue {
+	using type = INPUT_TYPE;
+
+	static inline const INPUT_TYPE &Store(const INPUT_TYPE &value) {
+		return value;
+	}
+	static inline const INPUT_TYPE &Load(const type &stored) {
+		return stored;
+	}
+};
+
+//! string_t values point into the cursor page, so the skip list has to own the bytes
+template <>
+struct QuantileSkipValue<string_t> {
+	using type = string;
+
+	static inline type Store(const string_t &value) {
+		return value.GetString();
+	}
+	static inline string_t Load(const type &stored) {
+		return string_t(stored);
+	}
+};
+
+//! The BIGNUM blobs of the wide decimals point into the cursor page as well
+template <>
+struct QuantileSkipValue<bignum_t> {
+	using type = string;
+
+	static inline type Store(const bignum_t &value) {
+		return value.data.GetString();
+	}
+	static inline bignum_t Load(const type &stored) {
+		return bignum_t(string_t(stored));
+	}
+};
+
 template <typename INPUT_TYPE>
 struct WindowQuantileState {
 	// Windowed Quantile merge sort trees
 	unique_ptr<QuantileSortTree> qst;
 
 	// Windowed Quantile skip lists
-	using SkipType = pair<idx_t, INPUT_TYPE>;
+	using SkipValue = QuantileSkipValue<INPUT_TYPE>;
+	using SkipType = pair<idx_t, typename SkipValue::type>;
 	using SkipListType = duckdb_skiplistlib::skip_list::HeadNode<SkipType, SkipLess<SkipType>>;
 	SubFrames prevs;
 	unique_ptr<SkipListType> s;
@@ -188,7 +221,7 @@ struct WindowQuantileState {
 		inline void Left(idx_t begin, idx_t end) {
 			for (; begin < end; ++begin) {
 				if (included(begin)) {
-					skip.remove(SkipType(begin, data[begin]));
+					skip.remove(SkipType(begin, SkipValue::Store(data[begin])));
 				}
 			}
 		}
@@ -196,7 +229,7 @@ struct WindowQuantileState {
 		inline void Right(idx_t begin, idx_t end) {
 			for (; begin < end; ++begin) {
 				if (included(begin)) {
-					skip.insert(SkipType(begin, data[begin]));
+					skip.insert(SkipType(begin, SkipValue::Store(data[begin])));
 				}
 			}
 		}
@@ -212,7 +245,7 @@ struct WindowQuantileState {
 			for (const auto &frame : frames) {
 				for (auto i = frame.start; i < frame.end; ++i) {
 					if (included(i)) {
-						skip.insert(SkipType(i, data[i]));
+						skip.insert(SkipType(i, SkipValue::Store(data[i])));
 					}
 				}
 			}
@@ -230,7 +263,7 @@ struct WindowQuantileState {
 	INPUT_TYPE SkipNth(idx_t n) const {
 		D_ASSERT(s);
 		try {
-			return s->at(n).second;
+			return SkipValue::Load(s->at(n).second);
 		} catch (const duckdb_skiplistlib::skip_list::IndexError &idx_err) {
 			throw InternalException(idx_err.message());
 		}
@@ -247,20 +280,21 @@ struct WindowQuantileState {
 			try {
 				QuantileInterpolator<DISCRETE> interp(q, s->size(), false);
 				s->at(interp.FRN, interp.CRN - interp.FRN + 1, skips);
+				// string values are views into the skips member, which outlives the extraction
 				array<INPUT_TYPE, 2> dest;
-				dest[0] = skips[0].second;
+				dest[0] = SkipValue::Load(skips[0].second);
 				if (skips.size() > 1) {
-					dest[1] = skips[1].second;
+					dest[1] = SkipValue::Load(skips[1].second);
 				} else {
 					// Avoid UMA
-					dest[1] = skips[0].second;
+					dest[1] = SkipValue::Load(skips[0].second);
 				}
 				return interp.template Extract<INPUT_TYPE, RESULT_TYPE>(dest.data(), result);
 			} catch (const duckdb_skiplistlib::skip_list::IndexError &idx_err) {
 				throw InternalException(idx_err.message());
 			}
 		} else {
-			throw InternalException("No accelerator for scalar QUANTILE");
+			InternalException::Throw("No accelerator for scalar QUANTILE");
 		}
 	}
 
@@ -291,11 +325,28 @@ struct WindowQuantileState {
 template <typename INPUT_TYPE>
 struct QuantileState : ListAggState {
 	using InputType = INPUT_TYPE;
+};
+
+//! The state of the custom window callbacks
+template <typename INPUT_TYPE>
+struct QuantileWindowState : FunctionLocalState {
 	using CursorType = QuantileCursor<INPUT_TYPE>;
 
-	// Window Quantile State (only used for window execution)
 	unique_ptr<WindowQuantileState<INPUT_TYPE>> window_state;
 	unique_ptr<CursorType> window_cursor;
+
+	static unique_ptr<FunctionLocalState> Init(AggregateStateInput &) {
+		return make_uniq<QuantileWindowState>();
+	}
+	static QuantileWindowState &Get(data_ptr_t state) {
+		return reinterpret_cast<FunctionLocalState *>(state)->Cast<QuantileWindowState>();
+	}
+	static const QuantileWindowState *Get(const_data_ptr_t state) {
+		if (!state) {
+			return nullptr;
+		}
+		return &reinterpret_cast<const FunctionLocalState *>(state)->Cast<QuantileWindowState>();
+	}
 
 	bool HasTree() const {
 		return window_state && window_state->HasTree();
@@ -341,6 +392,10 @@ inline Value QuantileNeg(const Value &v) {
 	const auto &type = v.type();
 	switch (type.id()) {
 	case LogicalTypeId::DECIMAL: {
+		if (type.InternalType() == PhysicalType::VARCHAR) {
+			// a wide decimal quantile has no HUGEINT representation, it is handled as DOUBLE
+			return Value::DOUBLE(QuantileNeg<double>(v.GetValue<double>()));
+		}
 		const auto integral = IntegralValue::Get(v);
 		const auto width = DecimalType::GetWidth(type);
 		const auto scale = DecimalType::GetScale(type);
@@ -354,7 +409,7 @@ inline Value QuantileNeg(const Value &v) {
 		case PhysicalType::INT128:
 			return Value::DECIMAL(QuantileNeg<hugeint_t>(integral), width, scale);
 		default:
-			throw InternalException("Unknown DECIMAL type");
+			InternalException::Throw("Unknown DECIMAL type");
 		}
 	}
 	default:
@@ -385,13 +440,7 @@ template <class STATE, class STATE_FIELD = StateListType<StateInputType<0>>>
 AggregateStateLayout QuantileStateLayout(AggregateLayoutInput &input) {
 	auto &function = input.function;
 	AggregateStateLayout layout;
-	if (function.GetReturnType().IsAggregateState()) {
-		// the function has been modified for state export (see ExportAggregateFunction::SetStateExport) -
-		// its return type IS the state type already
-		layout.type = function.GetReturnType();
-	} else {
-		layout.type = LogicalType::LIST(function.GetArguments()[0]);
-	}
+	layout.type = LogicalType::LIST(function.GetArguments()[0]);
 	layout.total_state_size = AlignValue<idx_t>(sizeof(STATE));
 	layout.field = BuildStateField<STATE_FIELD>();
 	// NULL inputs are never buffered, so the finalize assumes all values are valid

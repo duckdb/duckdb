@@ -98,6 +98,8 @@ public:
 	idx_t GetTotalRows() const;
 	idx_t GetNextRowId() const;
 	idx_t GetRowGroupCount() const;
+	//! The number of row groups, including the ones that are not loaded yet, without loading them
+	idx_t GetRowGroupCountWithoutLoading() const;
 	Allocator &GetAllocator() const;
 
 	void Initialize(PersistentCollectionData &data);
@@ -115,11 +117,11 @@ public:
 	void Verify();
 	void Destroy();
 
-	void InitializeScan(const QueryContext &context, CollectionScanState &state, const vector<StorageIndex> &column_ids,
+	void InitializeScan(Context &context, CollectionScanState &state, const vector<StorageIndex> &column_ids,
 	                    optional_ptr<TableFilterSet> table_filters);
 	void InitializeCreateIndexScan(CreateIndexScanState &state);
-	void InitializeScanWithOffset(const QueryContext &context, CollectionScanState &state,
-	                              const vector<StorageIndex> &column_ids, idx_t start_row, idx_t end_row);
+	void InitializeScanWithOffset(Context &context, CollectionScanState &state, const vector<StorageIndex> &column_ids,
+	                              idx_t start_row, idx_t end_row);
 	static bool InitializeScanInRowGroup(ClientContext &context, CollectionScanState &state,
 	                                     RowGroupCollection &collection, SegmentNode<RowGroup> &row_group,
 	                                     idx_t vector_index, idx_t max_row, bool initialize_columns = true);
@@ -149,14 +151,18 @@ public:
 	void FinalizeAppend(TransactionData transaction, TableAppendState &state);
 	void CommitAppend(transaction_t commit_id, idx_t row_start, idx_t count);
 	void RevertAppendInternal(idx_t start_row);
+	//! Reverts an append that failed before it was finalized
+	void RevertFailedAppend(TableAppendState &state);
 	void CleanupAppend(VisibilityBound lowest_visibility_bound, idx_t start, idx_t count);
 
 	void MergeStorage(RowGroupCollection &data, optional_ptr<DataTable> table,
 	                  optional_ptr<StorageCommitState> commit_state);
 	bool IsPersistent() const;
 
-	void RemoveFromIndexes(const QueryContext &context, TableIndexList &indexes, Vector &row_identifiers, idx_t count,
-	                       IndexRemovalType removal_type, optional_idx active_checkpoint = optional_idx());
+	//! Removes the rows from the indexes added before the bound.
+	void RemoveFromIndexes(Context &context, TableIndexList &indexes, Vector &row_identifiers, idx_t count,
+	                       IndexRemovalType removal_type, optional_idx active_checkpoint = optional_idx(),
+	                       VisibilityBound bound = VisibilityBound::IncludingUncommitted());
 
 	//! Delete the given rows - optionally collects the ids of the rows that were deleted (excluding duplicates)
 	idx_t Delete(TransactionData transaction, DuckTableEntry &table_entry, row_t *ids, idx_t count,
@@ -194,12 +200,12 @@ public:
 
 	vector<PartitionStatistics> GetPartitionStats(TransactionData transaction) const;
 	vector<ColumnSegmentInfo>
-	GetColumnSegmentInfo(const QueryContext &context,
+	GetColumnSegmentInfo(Context &context,
 	                     const ColumnSegmentInfoScanOptions &options = ColumnSegmentInfoScanOptions {}) const;
 	//! Initialize an incremental scan over column segment info, pinning the current row groups for consistency.
 	void InitializeColumnSegmentInfoScan(ColumnSegmentInfoScanState &state) const;
 	//! Append the next row group's column segment info to result. Returns false when no row groups remain.
-	bool ScanColumnSegmentInfo(const QueryContext &context, ColumnSegmentInfoScanState &state,
+	bool ScanColumnSegmentInfo(Context &context, ColumnSegmentInfoScanState &state,
 	                           vector<ColumnSegmentInfo> &result) const;
 	bool SupportsPerColumnWrites() const;
 	bool SupportsPerColumnWrites();
@@ -209,9 +215,9 @@ public:
 	                                         ExpressionExecutor &default_executor);
 	shared_ptr<RowGroupCollection> RemoveColumn(idx_t col_idx);
 	shared_ptr<RowGroupCollection> AlterType(ClientContext &context, idx_t changed_idx, const LogicalType &target_type,
-	                                         vector<StorageIndex> bound_columns, Expression &cast_expr,
+	                                         vector<StorageIndex> bound_columns, ExpressionExecutor &cast_executor,
 	                                         TransactionData transaction);
-	void VerifyNewConstraint(const QueryContext &context, DuckTransaction &transaction, DataTable &parent,
+	void VerifyNewConstraint(Context &context, DuckTransaction &transaction, DataTable &parent,
 	                         const BoundConstraint &constraint);
 
 	void CopyStats(TableStatistics &stats);
@@ -246,7 +252,17 @@ public:
 	//! Get a ptr to the raw segment tree. This can be useful for some extensions to have directly exposed.
 	shared_ptr<RowGroupSegmentTree> GetRowGroups() const;
 
+	//! The metadata blocks of the table data of this collection, as read from disk or written by the last checkpoint
+	const vector<MetaBlockPointer> &GetMetadataPointers() const {
+		return metadata_pointers;
+	}
+
 private:
+	optional_idx NextParallelScanAtomic(ClientContext &context, ParallelCollectionScanState &state,
+	                                    CollectionScanState &scan_state, bool initialize_columns);
+	optional_idx NextParallelScanLocked(ClientContext &context, ParallelCollectionScanState &state,
+	                                    CollectionScanState &scan_state, bool initialize_columns);
+
 	optional_ptr<SegmentNode<RowGroup>> NextUpdateRowGroup(RowGroupSegmentTree &row_groups, row_t *ids, idx_t &pos,
 	                                                       idx_t count) const;
 

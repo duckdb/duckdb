@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/enums/memory_tag.hpp"
 #include "duckdb/common/types/row/tuple_data_layout.hpp"
 #include "duckdb/common/types/row/tuple_data_segment.hpp"
 #include "duckdb/common/types/row/tuple_data_states.hpp"
@@ -67,7 +68,7 @@ class TupleDataCollection {
 public:
 	//! Constructs a TupleDataCollection with the specified layout
 	TupleDataCollection(BufferManager &buffer_manager, shared_ptr<TupleDataLayout> layout_ptr, MemoryTag tag,
-	                    shared_ptr<ArenaAllocator> stl_allocator = nullptr, QueryContext context = QueryContext());
+	                    shared_ptr<ArenaAllocator> stl_allocator, Context &context);
 	TupleDataCollection(ClientContext &context, shared_ptr<TupleDataLayout> layout_ptr, MemoryTag tag,
 	                    shared_ptr<ArenaAllocator> stl_allocator = nullptr);
 
@@ -89,6 +90,10 @@ public:
 	idx_t ChunkCount() const;
 	//! The size (in bytes) of the blocks held by this tuple data collection
 	idx_t SizeInBytes() const;
+	//! Logical row and heap bytes in a chunk, without pinning its blocks
+	idx_t GetChunkDataSize(idx_t chunk_idx) const;
+	//! Maximum average row bytes estimated from chunk parts, without pinning blocks
+	idx_t GetMaxChunkPartRowSize() const;
 	//! Buffer-manager memory charged for row and heap blocks
 	idx_t GetBlockAllocationSize() const;
 	//! Unpins all held pins
@@ -99,9 +104,10 @@ public:
 	vector<pair<idx_t, idx_t>> GetChunkRangesForPartition(idx_t partition_idx) const;
 	//! Gets the pointers to the start of every block
 	vector<data_ptr_t> GetRowBlockPointers();
-	//! Destroy blocks for an incremental chunk range; earlier chunks must no longer be read.
-	//! Blocks needed by chunks at or after chunk_idx_end are retained.
-	void DestroyChunks(idx_t chunk_idx_begin, idx_t chunk_idx_end);
+	//! Destroy blocks for an incremental chunk range, optionally bounded by row offsets within its boundary chunks.
+	//! Earlier rows must no longer be read; blocks needed at or after the end boundary are retained.
+	//! Nonzero offsets require subsequent fetches to skip the preceding parts in the boundary chunk.
+	void DestroyChunks(idx_t chunk_idx_begin, idx_t chunk_idx_end, idx_t begin_offset = 0, idx_t end_offset = 0);
 
 	//! Gets the scatter function for the given type
 	static TupleDataScatterFunction GetScatterFunction(const LogicalType &type, bool within_collection = false);

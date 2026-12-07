@@ -1,6 +1,8 @@
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
+#include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
+#include "duckdb/parser/expression/lambda_expression.hpp"
 #include "duckdb/planner/bound_expression_sql_exporter.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
@@ -8,12 +10,15 @@
 #include "core_functions/scalar/list_functions.hpp"
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/numeric_utils.hpp"
+#include "duckdb/storage/statistics/list_stats.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/common/sorting/sort.hpp"
@@ -26,6 +31,7 @@ struct ListSortBindData : public FunctionData {
 	ListSortBindData(OrderType order_type_p, OrderByNullType null_order_p, bool is_grade_up,
 	                 const LogicalType &return_type_p, const LogicalType &child_type_p, ClientContext &context_p,
 	                 unique_ptr<Expression> sort_key_p = nullptr, optional<string> default_collation_p = {});
+	ListSortBindData(const ListSortBindData &other);
 	~ListSortBindData() override;
 
 	OrderType order_type;
@@ -39,12 +45,13 @@ struct ListSortBindData : public FunctionData {
 	ClientContext &context;
 	unique_ptr<Expression> sort_key;
 	optional<string> default_collation;
-	unique_ptr<Sort> sort;
+	//! Shared by the copies, building it again needs a catalog lookup in a transaction of the context
+	shared_ptr<Sort> sort;
 
 public:
 	bool Equals(const FunctionData &other_p) const override;
 	unique_ptr<FunctionData> Copy() const override;
-	static void Serialize(Serializer &serializer, const optional_ptr<FunctionData> bind_data,
+	static void Serialize(Serializer &serializer, const optional_ptr<const FunctionData> bind_data,
 	                      const BoundScalarFunction &);
 	static unique_ptr<FunctionData> Deserialize(Deserializer &deserializer, BoundScalarFunction &);
 };
@@ -78,13 +85,23 @@ ListSortBindData::ListSortBindData(OrderType order_type_p, OrderByNullType null_
 	vector<BoundOrderByNode> orders;
 	orders.emplace_back(OrderType::ASCENDING, OrderByNullType::ORDER_DEFAULT, std::move(idx_col_expr));
 	orders.emplace_back(order_type, null_order, std::move(sort_key_p));
+	if (is_grade_up) {
+		// break ties on the original position, so equal elements are graded in a deterministic order
+		auto position_expr = make_uniq_base<Expression, BoundReferenceExpression>(LogicalType::UINTEGER, 2U);
+		orders.emplace_back(OrderType::ASCENDING, OrderByNullType::ORDER_DEFAULT, std::move(position_expr));
+	}
 	sort =
-	    unique_ptr<Sort>(new Sort(context, orders, {LogicalType::USMALLINT, child_type, LogicalType::UINTEGER}, {2}));
+	    shared_ptr<Sort>(new Sort(context, orders, {LogicalType::USMALLINT, child_type, LogicalType::UINTEGER}, {2}));
+}
+
+ListSortBindData::ListSortBindData(const ListSortBindData &other)
+    : FunctionData(other), order_type(other.order_type), null_order(other.null_order), return_type(other.return_type),
+      child_type(other.child_type), is_grade_up(other.is_grade_up), types(other.types), context(other.context),
+      sort_key(other.sort_key->Copy()), default_collation(other.default_collation), sort(other.sort) {
 }
 
 unique_ptr<FunctionData> ListSortBindData::Copy() const {
-	return make_uniq<ListSortBindData>(order_type, null_order, is_grade_up, return_type, child_type, context,
-	                                   sort_key->Copy(), default_collation);
+	return make_uniq<ListSortBindData>(*this);
 }
 
 bool ListSortBindData::Equals(const FunctionData &other_p) const {
@@ -94,7 +111,7 @@ bool ListSortBindData::Equals(const FunctionData &other_p) const {
 	       Expression::Equals(sort_key, other.sort_key) && default_collation == other.default_collation;
 }
 
-void ListSortBindData::Serialize(Serializer &serializer, const optional_ptr<FunctionData> bind_data,
+void ListSortBindData::Serialize(Serializer &serializer, const optional_ptr<const FunctionData> bind_data,
                                  const BoundScalarFunction &) {
 	auto &data = bind_data->Cast<ListSortBindData>();
 	serializer.WriteProperty(100, "order_type", data.order_type);
@@ -125,7 +142,7 @@ ListSortBindData::~ListSortBindData() {
 // create the key_chunk and the payload_chunk and sink them into the local_sort_state
 static void SinkDataChunk(const Sort &sort, ExecutionContext &context, OperatorSinkInput &sink_input,
                           Vector *child_vector, SelectionVector &sel, idx_t offset_lists_indices,
-                          vector<LogicalType> &types, Vector &payload_vector, bool &data_to_sort,
+                          const vector<LogicalType> &types, Vector &payload_vector, bool &data_to_sort,
                           Vector &lists_indices) {
 	// slice the child vector
 	Vector slice(*child_vector, sel, offset_lists_indices);
@@ -274,12 +291,11 @@ static void ListSortFunction(DataChunk &args, ExpressionState &state, Vector &re
 
 			// construct the selection vector with the new order from the result vectors
 			auto row_count = result_chunk.size();
-			Vector result_vector(Vector::Ref(result_chunk.data[0]));
-
-			auto result_data = FlatVector::GetData<uint32_t>(result_vector);
+			auto result_values = result_chunk.data[0].Values<uint32_t>();
 			for (idx_t i = 0; i < row_count; i++) {
-				sel_sorted.set_index(sel_sorted_idx, result_data[i]);
-				D_ASSERT(result_data[i] < lists_size);
+				auto sorted_idx = result_values[i].GetValue();
+				sel_sorted.set_index(sel_sorted_idx, sorted_idx);
+				D_ASSERT(sorted_idx < lists_size);
 				sel_sorted_idx++;
 			}
 		}
@@ -307,20 +323,11 @@ static void ListSortFunction(DataChunk &args, ExpressionState &state, Vector &re
 static unique_ptr<FunctionData> ListSortBind(ClientContext &context, BoundScalarFunction &bound_function,
                                              vector<unique_ptr<Expression>> &arguments, OrderType &order,
                                              OrderByNullType &null_order) {
-	LogicalType child_type;
-	if (arguments[0]->GetReturnType() == LogicalTypeId::UNKNOWN) {
-		bound_function.GetArguments()[0] = LogicalTypeId::UNKNOWN;
-		bound_function.SetReturnType(LogicalType::SQLNULL);
-		child_type = bound_function.GetReturnType();
-		return make_uniq<ListSortBindData>(order, null_order, false, bound_function.GetReturnType(), child_type,
-		                                   context);
-	}
-
 	arguments[0] = BoundCastExpression::AddArrayCastToList(context, std::move(arguments[0]));
 	if (arguments[0]->GetReturnType().id() != LogicalTypeId::LIST) {
 		throw BinderException("list_sort can only operate on LISTs");
 	}
-	child_type = ListType::GetChildType(arguments[0]->GetReturnType());
+	auto child_type = ListType::GetChildType(arguments[0]->GetReturnType());
 
 	bound_function.GetArguments()[0] = arguments[0]->GetReturnType();
 	bound_function.SetReturnType(arguments[0]->GetReturnType());
@@ -353,13 +360,6 @@ static unique_ptr<FunctionData> ListGradeUpBind(BindScalarFunctionInput &input) 
 	auto &config = DBConfig::GetConfig(context);
 	order = config.ResolveOrder(context, order);
 	null_order = config.ResolveNullOrder(context, order, null_order);
-
-	if (arguments[0]->GetReturnType().id() == LogicalTypeId::UNKNOWN) {
-		bound_function.GetArguments()[0] = LogicalTypeId::UNKNOWN;
-		bound_function.SetReturnType(LogicalType::SQLNULL);
-		return make_uniq<ListSortBindData>(order, null_order, true, bound_function.GetReturnType(),
-		                                   bound_function.GetReturnType(), context);
-	}
 
 	arguments[0] = BoundCastExpression::AddArrayCastToList(context, std::move(arguments[0]));
 	if (arguments[0]->GetReturnType().id() != LogicalTypeId::LIST) {
@@ -420,13 +420,91 @@ static unique_ptr<FunctionData> ListReverseSortBind(BindScalarFunctionInput &inp
 	return ListSortBind(context, bound_function, arguments, order, null_order);
 }
 
+static unique_ptr<ParsedExpression> SystemFunction(const char *name, vector<unique_ptr<ParsedExpression>> children) {
+	return make_uniq<FunctionExpression>(QualifiedName("system", "main", name), std::move(children));
+}
+
+static void ReplaceElementReference(unique_ptr<Expression> &expr, const Expression &element) {
+	if (expr->GetExpressionClass() == ExpressionClass::BOUND_REF) {
+		expr = element.Copy();
+		return;
+	}
+	if (expr->GetExpressionClass() == ExpressionClass::BOUND_LAMBDA) {
+		// the references of a lambda are its own parameters
+		return;
+	}
+	ExpressionIterator::EnumerateChildren(
+	    *expr, [&](unique_ptr<Expression> &child) { ReplaceElementReference(child, element); });
+}
+
+//! Exports the sort by its retained key: the list is rearranged by the order of create_sort_key over the key of each
+//! element. The key holds the collation functions the sort was bound with, so the generated SQL binds no collation.
+static unique_ptr<ParsedExpression> ListSortKeyUnbind(FunctionUnbindInput &input, const ListSortBindData &data) {
+	auto key = data.sort_key->Copy();
+	ReplaceElementReference(
+	    key, BoundColumnRefExpression(data.child_type, ColumnBinding(TableIndex(0), ProjectionIndex(0))));
+	BoundExpressionSQLExportContext context;
+	context.client_context = &data.context;
+	context.resolve_binding = [&](const ColumnBinding &) {
+		return optional<ResolvedSQLColumnReference>(ResolvedSQLColumnReference {{Identifier("e")}, data.child_type});
+	};
+	auto exported_key = BoundExpressionSQLExporter::Export(*key, context);
+	if (exported_key.HasError()) {
+		return nullptr;
+	}
+	// create_sort_key encodes the order and the position of the NULLs, the keys themselves sort ascending
+	vector<unique_ptr<ParsedExpression>> children;
+	children.push_back(std::move(exported_key.GetValue()));
+	children.push_back(ConstantExpression::String(
+	    StringUtil::Format("%s NULLS %s", data.order_type == OrderType::ASCENDING ? "ASC" : "DESC",
+	                       data.null_order == OrderByNullType::NULLS_FIRST ? "FIRST" : "LAST")));
+	auto element_key =
+	    make_uniq<LambdaExpression>(vector<string> {"e"}, SystemFunction("create_sort_key", std::move(children)));
+	children.clear();
+	if (data.is_grade_up) {
+		children.push_back(std::move(input.children[0]));
+	} else {
+		children.push_back(make_uniq<ColumnRefExpression>(Identifier("l")));
+	}
+	children.push_back(std::move(element_key));
+	auto keys = SystemFunction("list_transform", std::move(children));
+	children.clear();
+	children.push_back(std::move(keys));
+	children.push_back(ConstantExpression::String("ASC"));
+	children.push_back(ConstantExpression::String("NULLS LAST"));
+	auto result = SystemFunction("list_grade_up", std::move(children));
+	if (!data.is_grade_up) {
+		// invoke evaluates the list once
+		children.clear();
+		children.push_back(make_uniq<ColumnRefExpression>(Identifier("l")));
+		children.push_back(std::move(result));
+		auto sorted =
+		    make_uniq<LambdaExpression>(vector<string> {"l"}, SystemFunction("list_select", std::move(children)));
+		children.clear();
+		children.push_back(std::move(sorted));
+		children.push_back(std::move(input.children[0]));
+		result = SystemFunction("invoke", std::move(children));
+	}
+	auto result_type = BoundExpressionSQLExporter::Export(BoundConstantExpression(Value(data.return_type)), {});
+	if (result_type.HasError()) {
+		return nullptr;
+	}
+	children.clear();
+	children.push_back(std::move(result));
+	children.push_back(std::move(result_type.GetValue()));
+	return SystemFunction("cast_to_type", std::move(children));
+}
+
 static unique_ptr<ParsedExpression> ListSortUnbind(FunctionUnbindInput &input) {
 	if (input.children.empty() || !input.expression.BindInfo()) {
 		return nullptr;
 	}
 	auto &data = input.expression.BindInfo()->Cast<ListSortBindData>();
-	if (!data.default_collation ||
-	    TypeVisitor::Contains(data.child_type, [](const LogicalType &type) { return type.HasAlias(); })) {
+	if (TypeVisitor::Contains(data.child_type, [](const LogicalType &type) { return type.HasAlias(); })) {
+		// a cast cannot state a collation on an aliased type such as JSON
+		return ListSortKeyUnbind(input, data);
+	}
+	if (!data.default_collation) {
 		return nullptr;
 	}
 	auto type = TypeVisitor::VisitReplace(data.child_type, [&](const LogicalType &child) {
@@ -469,6 +547,27 @@ static void ListSortResolveTypes(ResolveScalarFunctionTypesInput &input) {
 	}
 }
 
+//! Sorting keeps the elements, so the result has the statistics of the list
+static unique_ptr<BaseStatistics> ListSortStats(ClientContext &context, FunctionStatisticsInput &input) {
+	auto &list_stats = input.child_stats[0];
+	if (list_stats.GetStatsType() != StatisticsType::LIST_STATS || list_stats.GetType() != input.expr.GetReturnType()) {
+		return nullptr;
+	}
+	return list_stats.Copy().ToUnique();
+}
+
+//! The result holds one index per element of the list
+static unique_ptr<BaseStatistics> ListGradeUpStats(ClientContext &context, FunctionStatisticsInput &input) {
+	auto &list_stats = input.child_stats[0];
+	if (list_stats.GetStatsType() != StatisticsType::LIST_STATS) {
+		return nullptr;
+	}
+	auto result = ListStats::CreateUnknown(input.expr.GetReturnType());
+	result.CopyValidity(list_stats);
+	ListStats::SetLengthData(result, ListStats::GetLengthData(list_stats));
+	return result.ToUnique();
+}
+
 static void SetListSortSerialization(ScalarFunction &function) {
 	function.SetUnbindCallback(ListSortUnbind);
 	function.SetSerializeCallback(ListSortBindData::Serialize);
@@ -494,10 +593,13 @@ ScalarFunctionSet ListSortFun::GetFunctions() {
 	    .AddParameter("null_order", LogicalType::VARCHAR);
 	SetListSortSerialization(sort);
 	sort.SetResolveTypesCallback(ListSortResolveTypes);
+	sort.SetStatisticsCallback(ListSortStats);
 	SetListSortSerialization(sort_order);
 	sort_order.SetResolveTypesCallback(ListSortResolveTypes);
+	sort_order.SetStatisticsCallback(ListSortStats);
 	SetListSortSerialization(sort_orders);
 	sort_orders.SetResolveTypesCallback(ListSortResolveTypes);
+	sort_orders.SetStatisticsCallback(ListSortStats);
 
 	ScalarFunctionSet list_sort;
 	list_sort.AddFunction(sort);
@@ -524,8 +626,11 @@ ScalarFunctionSet ListGradeUpFun::GetFunctions() {
 	    .AddParameter("sort_order", LogicalType::VARCHAR)
 	    .AddParameter("null_order", LogicalType::VARCHAR);
 	SetListSortSerialization(sort);
+	sort.SetStatisticsCallback(ListGradeUpStats);
 	SetListSortSerialization(sort_order);
+	sort_order.SetStatisticsCallback(ListGradeUpStats);
 	SetListSortSerialization(sort_orders);
+	sort_orders.SetStatisticsCallback(ListGradeUpStats);
 
 	ScalarFunctionSet list_grade_up;
 	list_grade_up.AddFunction(sort);
@@ -547,8 +652,10 @@ ScalarFunctionSet ListReverseSortFun::GetFunctions() {
 	    .AddParameter("null_order", LogicalType::VARCHAR);
 	SetListSortSerialization(sort_reverse);
 	sort_reverse.SetResolveTypesCallback(ListSortResolveTypes);
+	sort_reverse.SetStatisticsCallback(ListSortStats);
 	SetListSortSerialization(sort_reverse_null_order);
 	sort_reverse_null_order.SetResolveTypesCallback(ListSortResolveTypes);
+	sort_reverse_null_order.SetStatisticsCallback(ListSortStats);
 
 	ScalarFunctionSet list_reverse_sort;
 	list_reverse_sort.AddFunction(sort_reverse);

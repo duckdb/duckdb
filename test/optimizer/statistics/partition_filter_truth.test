@@ -1,0 +1,46 @@
+# name: test/optimizer/statistics/partition_filter_truth.test
+# group: [statistics]
+
+# Metadata aggregation and cardinality share partition predicate truth.
+statement ok
+CREATE TABLE partition_truth(a INTEGER, b INTEGER)
+
+statement ok
+INSERT INTO partition_truth VALUES (1, 10), (2, 20), (NULL, 30)
+
+statement ok
+CHECKPOINT
+
+query III
+SELECT count(*), min(b), max(b) FROM partition_truth WHERE a > 0
+----
+2	10	20
+
+query III
+SELECT count(*), min(b), max(b) FROM partition_truth WHERE a > 2
+----
+0	NULL	NULL
+
+query III
+SELECT count(*), min(b), max(b) FROM partition_truth WHERE a IS NULL
+----
+1	30	30
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO partition_truth VALUES (3, 40)
+
+query III
+SELECT count(*), min(b), max(b) FROM partition_truth WHERE a > 2
+----
+1	40	40
+
+statement ok
+ROLLBACK
+
+query III
+SELECT count(*), min(b), max(b) FROM partition_truth WHERE a > 2
+----
+0	NULL	NULL

@@ -37,8 +37,10 @@ public:
 	void AddChild(const Expression &child_expr);
 	void Finalize();
 	Allocator &GetAllocator();
-	bool HasContext();
-	DUCKDB_API ClientContext &GetContext();
+	DUCKDB_API Context &GetContext();
+	bool HasClientContext();
+	//! The client context - throws if the expression is executed without a client context
+	DUCKDB_API ClientContext &GetClientContext();
 
 	void Verify(ExpressionExecutorState &root);
 
@@ -98,6 +100,8 @@ struct ExpressionExecutorState {
 	ExpressionExecutor *executor = nullptr;
 	//! True while initializing the states below a TRY
 	bool inside_try = false;
+	//! Saved operand while executing the checks of a native simple CASE.
+	optional_ptr<Vector> case_operand;
 
 	void Verify();
 };
