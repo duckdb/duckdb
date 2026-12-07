@@ -238,7 +238,8 @@ KeyValueSecretReader::KeyValueSecretReader(Context &context_p, optional_ptr<File
 			throw InvalidConfigurationException("Secret '%s' named by '%s' not found", secret_name, path);
 		}
 		auto &named_secret = *secret_entry->secret;
-		if (named_secret.MatchScore(path) == NumericLimits<int64_t>::Minimum()) {
+		if (named_secret.MatchScore(SecretManager::CanonicalizePathForScopeMatch(transaction, path)) ==
+		    NumericLimits<int64_t>::Minimum()) {
 			throw InvalidConfigurationException(
 			    "Secret '%s' named by '%s' does not apply to it: the path is outside the secret's scope", secret_name,
 			    path);

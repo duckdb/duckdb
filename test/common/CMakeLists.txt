@@ -51,6 +51,7 @@ add_library_unity(
   test_parse_memory_limit_slurm.cpp
   test_pipeline_broadcast_exchange.cpp
   test_recursive_cte_metrics.cpp
+  test_remote_path_canonicalization.cpp
   test_reservoir_sample.cpp
   test_scan_affinity.cpp
   test_scalar_executor.cpp

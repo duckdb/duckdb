@@ -4,6 +4,8 @@
 #include "duckdb/catalog/catalog_entry.hpp"
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/common/virtual_file_system.hpp"
+#include "duckdb/main/database.hpp"
 #include "duckdb/main/database_file_system.hpp"
 #include "duckdb/common/local_file_system.hpp"
 #include "duckdb/common/mutex.hpp"
@@ -390,9 +392,21 @@ void SecretManager::BindCreateSecretOptions(Context &context, CatalogTransaction
 	info.options = std::move(bound_info.options);
 }
 
-SecretMatch SecretManager::LookupSecret(CatalogTransaction transaction, const string &path, const string &type) {
+string SecretManager::CanonicalizePathForScopeMatch(CatalogTransaction &transaction, const string &path) {
+	if (!FileSystem::IsRemoteFile(path) && Path::FromString(path).IsLocal()) {
+		return path;
+	}
+	auto &config = DBConfig::GetConfig(transaction.db);
+	// canonicalizing does not need the file system extension of the path, so it is not autoloaded
+	auto &fs = config.file_system->FindFileSystem(path);
+	auto &context = transaction.context ? transaction.context->GetContext() : transaction.db.GetContext();
+	return fs.CanonicalizePathForComparison(context, path);
+}
+
+SecretMatch SecretManager::LookupSecret(CatalogTransaction transaction, const string &input_path, const string &type) {
 	InitializeSecrets(transaction);
 
+	auto path = CanonicalizePathForScopeMatch(transaction, input_path);
 	int64_t best_match_score = NumericLimits<int64_t>::Minimum();
 	unique_ptr<SecretEntry> best_match = nullptr;
 	if (auto transaction_storage = GetTransactionSecretStorage(transaction)) {

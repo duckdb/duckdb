@@ -335,6 +335,31 @@ public:
 	//! Canonicalizes a path without consulting the file system: removes "." and ".." segments
 	DUCKDB_API string GenericCanonicalizePath(const string &path);
 
+	//! How CanonicalizeRemotePathForComparison reads the path component of a remote path.
+	struct RemotePathComparisonRules {
+		//! Whether a literal backslash separates path segments. Generic URI form: browsers and some servers
+		//! treat "\" as "/". Object stores send the key verbatim, so there "\" is key data.
+		bool backslash_is_separator = true;
+		//! Whether the path component ends at the first '#'. Generic URI form: '#' starts the fragment.
+		//! Object-store keys may contain a literal '#', so there it is key data.
+		bool fragment_ends_path = true;
+	};
+	//! Canonicalize a path for comparison against allowed_paths/allowed_directories entries and secret
+	//! scopes. The result is only compared, never used to access the file: unlike CanonicalizePath it may
+	//! resolve segments that a backend stores as literal data.
+	//! For local paths this is CanonicalizePath. For remote scheme://authority/path paths the default
+	//! resolves "." and ".." path segments (RFC 3986 remove_dot_segments), also when their dots are
+	//! percent-encoded (%2E, as servers decode before resolving); ".." at the root is dropped, so dot
+	//! segments can never change the authority. Percent-encoded separators (%2F, %5C) and everything from
+	//! the first '?' or '#' stay untouched data: per RFC 3986 2.2 an encoded reserved character is not the
+	//! literal, and the client sends these bytes as-is. File systems that know their backend's path
+	//! semantics may override this (see RemotePathComparisonRules).
+	DUCKDB_API virtual string CanonicalizePathForComparison(Context &context, const string &path);
+	//! The remote canonicalization underlying CanonicalizePathForComparison, parameterized by the
+	//! backend's reading of separators and fragments. Pure string transformation.
+	DUCKDB_API static string CanonicalizeRemotePathForComparison(const string &path,
+	                                                             const RemotePathComparisonRules &rules);
+
 protected:
 	DUCKDB_API virtual unique_ptr<FileHandle> OpenFileExtended(Context &context, const OpenFileInfo &path,
 	                                                           FileOpenFlags flags);

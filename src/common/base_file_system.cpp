@@ -1021,4 +1021,93 @@ string BaseFileSystem::GenericCanonicalizePath(const string &path_p) {
 	return result;
 }
 
+string BaseFileSystem::CanonicalizePathForComparison(Context &context, const string &path_p) {
+	if (FileSystem::IsRemoteFile(path_p) || !Path::FromString(path_p).IsLocal()) {
+		return CanonicalizeRemotePathForComparison(path_p, RemotePathComparisonRules());
+	}
+	return CanonicalizePath(context, path_p);
+}
+
+//! The number of dots if the segment is a dot segment ("." or "..", dots possibly percent-encoded), else 0
+static idx_t DotSegmentDots(const string &segment) {
+	idx_t dots = 0;
+	for (idx_t i = 0; i < segment.size();) {
+		if (segment[i] == '.') {
+			i++;
+		} else if (i + 3 <= segment.size() && segment[i] == '%' && segment[i + 1] == '2' &&
+		           (segment[i + 2] == 'e' || segment[i + 2] == 'E')) {
+			i += 3;
+		} else {
+			return 0;
+		}
+		if (++dots > 2) {
+			return 0;
+		}
+	}
+	return dots;
+}
+
+string BaseFileSystem::CanonicalizeRemotePathForComparison(const string &input,
+                                                           const RemotePathComparisonRules &rules) {
+	// the path component sits between the authority and any query or fragment:
+	// scheme://authority/path[?query][#fragment]
+	auto scheme_end = input.find("://");
+	if (scheme_end == string::npos || scheme_end == 0) {
+		return input;
+	}
+	auto path_start = input.find_first_of(rules.backslash_is_separator ? "/\\?#" : "/?#", scheme_end + 3);
+	if (path_start == string::npos || (input[path_start] != '/' && input[path_start] != '\\')) {
+		// no path component - and dot segments can never change the authority
+		return input;
+	}
+	auto path_end = input.find_first_of(rules.fragment_ends_path ? "?#" : "?", path_start);
+	if (path_end == string::npos) {
+		path_end = input.size();
+	}
+	// resolve dot segments (RFC 3986 remove_dot_segments); other segments keep their exact bytes
+	vector<string> segments;
+	bool trailing_separator = false;
+	idx_t segment_start = path_start + 1;
+	for (idx_t i = segment_start; i <= path_end; i++) {
+		bool is_separator = i < path_end && (input[i] == '/' || (rules.backslash_is_separator && input[i] == '\\'));
+		if (i < path_end && !is_separator) {
+			continue;
+		}
+		auto segment = input.substr(segment_start, i - segment_start);
+		segment_start = i + 1;
+		bool is_last = i == path_end;
+		auto dots = DotSegmentDots(segment);
+		if (dots == 0) {
+			if (segment.empty() && is_last) {
+				trailing_separator = true;
+			} else {
+				// empty segments before the end are kept: "//" can be meaningful data (e.g. object keys)
+				segments.push_back(std::move(segment));
+			}
+		} else {
+			if (dots == 2 && !segments.empty()) {
+				// ".." pops the previous segment; at the root it is dropped
+				segments.pop_back();
+			}
+			if (is_last) {
+				// a trailing dot segment resolves to the directory itself
+				trailing_separator = true;
+			}
+		}
+	}
+	string result = input.substr(0, path_start);
+	result += "/";
+	for (idx_t i = 0; i < segments.size(); i++) {
+		if (i > 0) {
+			result += "/";
+		}
+		result += segments[i];
+	}
+	if (trailing_separator && !segments.empty()) {
+		result += "/";
+	}
+	result += input.substr(path_end);
+	return result;
+}
+
 } // namespace duckdb

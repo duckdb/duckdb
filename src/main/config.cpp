@@ -1034,7 +1034,7 @@ const ExtensionCallbackManager &DBConfig::GetCallbackManager() const {
 string DBConfig::SanitizeAllowedPath(Context &context, const string &path_p) const {
 	// canonicalizing does not need the file system extension of the path, so it is not autoloaded
 	auto &fs = file_system->FindFileSystem(path_p);
-	auto result = fs.CanonicalizePath(context, FileSystem::ExpandPath(context, path_p));
+	auto result = fs.CanonicalizePathForComparison(context, FileSystem::ExpandPath(context, path_p));
 	// allowed_directories/allowed_path always uses forward slashes regardless of the OS
 	auto path_sep = fs.PathSeparator(path_p);
 	if (path_sep != "/") {
@@ -1169,46 +1169,10 @@ vector<string> DBConfig::GetAllowedPaths() const {
 	return vector<string>(options.allowed_paths.begin(), options.allowed_paths.end());
 }
 
-static bool HasRemotePathTraversal(const string &path) {
-	auto scheme_end = path.find("://");
-	if (scheme_end == string::npos || Path::FromString(path).IsLocal()) {
-		return false;
-	}
-
-	auto path_to_check = StringUtil::Lower(path);
-	if (StringUtil::StartsWith(path_to_check, "http://") || StringUtil::StartsWith(path_to_check, "https://")) {
-		// HTTP queries and fragments are not part of the path.
-		path_to_check = path_to_check.substr(0, path_to_check.find_first_of("?#"));
-	}
-	auto path_start = path_to_check.find_first_of("/\\", scheme_end + 3);
-	if (path_start == string::npos) {
-		return false;
-	}
-
-	// Replace all separator variants with a literal /
-	path_to_check = path_to_check.substr(path_start);
-	path_to_check = StringUtil::Replace(path_to_check, "\\", "/");
-	path_to_check = StringUtil::Replace(path_to_check, "%2f", "/");
-	path_to_check = StringUtil::Replace(path_to_check, "%5c", "/");
-	// Ensure encoded dots are also treated as a .
-	path_to_check = StringUtil::Replace(path_to_check, "%2e", ".");
-
-	for (const auto &segment : StringUtil::Split(path_to_check, '/')) {
-		if (segment == "..") {
-			return true;
-		}
-	}
-	return false;
-}
-
 bool DBConfig::CanAccessFile(Context &context, const string &input_path, FileType type) {
 	if (Settings::Get<EnableExternalAccessSetting>(*this)) {
 		// all external access is allowed
 		return true;
-	}
-	// Remote backends can resolve parent segments outside the allowed prefix.
-	if (HasRemotePathTraversal(input_path)) {
-		return false;
 	}
 	string path = SanitizeAllowedPath(context, input_path);
 
