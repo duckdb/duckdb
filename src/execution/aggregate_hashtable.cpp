@@ -294,6 +294,14 @@ idx_t GroupedAggregateHashTable::ResizeThreshold(const idx_t capacity) {
 	return LossyNumericCast<idx_t>(static_cast<double>(capacity) / LOAD_FACTOR);
 }
 
+bool GroupedAggregateHashTable::ResizeRequired(const idx_t count) const {
+	return Count() + count > capacity || Count() + count > ResizeThreshold();
+}
+
+idx_t GroupedAggregateHashTable::GetResizeCapacity() const {
+	return capacity * 2;
+}
+
 idx_t GroupedAggregateHashTable::ApplyBitMask(hash_t hash) const {
 	return hash & bitmask;
 }
@@ -910,9 +918,9 @@ idx_t GroupedAggregateHashTable::FindOrCreateGroupsInternal(DataChunk &groups, V
 
 	// Need to fit the entire vector, and resize at threshold
 	const auto chunk_size = groups.size();
-	if (Count() + chunk_size > capacity || Count() + chunk_size > ResizeThreshold()) {
+	if (ResizeRequired(chunk_size)) {
 		Verify();
-		Resize(capacity * 2);
+		Resize(GetResizeCapacity());
 	}
 	D_ASSERT(capacity - Count() >= chunk_size); // we need to be able to fit at least one vector of data
 
