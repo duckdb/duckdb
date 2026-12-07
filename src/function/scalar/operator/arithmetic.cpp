@@ -28,6 +28,7 @@
 #include "duckdb/function/scalar/string_functions.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/optimizer/statistics_propagator.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
@@ -1575,6 +1576,15 @@ unique_ptr<FunctionData> BindDivisionByZero(BindScalarFunctionInput &input) {
 	auto null_on_zero = !Settings::Get<ErrorOnDivisionByZeroSetting>(context);
 	bound_function.SetFunctionCallback(
 	    GetBinaryFunctionZeroCheck<OP>(bound_function.GetReturnType().InternalType(), null_on_zero));
+	if constexpr (std::is_same<OP, ModuloOperator>::value) {
+		const auto &divisor = *input.GetArguments()[1];
+		if (divisor.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
+			const auto &value = divisor.Cast<BoundConstantExpression>().GetValue();
+			if (!value.IsNull() && value != 0) {
+				bound_function.SetErrorMode(FunctionErrors::CANNOT_ERROR);
+			}
+		}
+	}
 	return nullptr;
 }
 
