@@ -1,0 +1,180 @@
+diff --git a/src/spatial/operators/spatial_join_optimizer.cpp b/src/spatial/operators/spatial_join_optimizer.cpp
+index 90986a9..1ca4751 100644
+--- a/src/spatial/operators/spatial_join_optimizer.cpp
++++ b/src/spatial/operators/spatial_join_optimizer.cpp
+@@ -218,7 +218,8 @@ static bool TrySwapComparisonJoin(OptimizerExtensionInput &input, unique_ptr<Log
+ 	}
+ 
+ 	auto &filter = op.Cast<LogicalFilter>();
+-	if (filter.expressions.size() != 1) {
++	// Preserve the input pairs of a fallible WHERE predicate.
++	if (filter.expressions.size() != 1 || filter.expressions[0]->CanThrow()) {
+ 		return false;
+ 	}
+ 
+diff --git a/test/sql/geometry/st_predicate_filter_pushdown.test b/test/sql/geometry/st_predicate_filter_pushdown.test
+index 03d3074..f4dcd05 100644
+--- a/test/sql/geometry/st_predicate_filter_pushdown.test
++++ b/test/sql/geometry/st_predicate_filter_pushdown.test
+@@ -368,14 +368,34 @@ COPY (
+ statement ok
+ CREATE TABLE ids AS SELECT range AS id FROM range(1, 26);
+ 
+-# The constant geometry filter still folds the whole join to EMPTY_RESULT at plan time
++# The extent comparison can fold the whole join to EMPTY_RESULT at plan time
+ query II
+-EXPLAIN SELECT count(*) FROM '{TEST_DIR}/pts_id.parquet' p JOIN ids i ON p.id = i.id WHERE ST_Intersects(p.geom, ST_Point(100, 100));
++EXPLAIN SELECT count(*) FROM '{TEST_DIR}/pts_id.parquet' p JOIN ids i ON p.id = i.id WHERE ST_Intersects_Extent(p.geom, ST_Point(100, 100));
+ ----
+ physical_plan	<REGEX>:.*EMPTY_RESULT.*
+ 
++query I
++SELECT count(*) FROM '{TEST_DIR}/pts_id.parquet' p JOIN ids i ON p.id = i.id WHERE ST_Intersects(p.geom, ST_Point(100, 100));
++----
++0
++
+ # ... and when it cannot prune, the join (with its dynamic id filter) is unaffected
+ query I
+ SELECT count(*) FROM '{TEST_DIR}/pts_id.parquet' p JOIN ids i ON p.id = i.id WHERE ST_Intersects(p.geom, ST_Point(3, 3));
+ ----
+ 1
++
++# GEOS rejects a single-vertex linestring even when its extent is disjoint.
++statement ok
++COPY (SELECT * FROM (VALUES (1, 'LINESTRING (0 0)'::GEOMETRY), (2, 'POINT (1 1)'::GEOMETRY)) p(id, geom))
++TO '{TEST_DIR}/invalid_line.parquet' (FORMAT parquet, GEOPARQUET_VERSION 'NONE');
++
++statement error
++SELECT count(*) FROM '{TEST_DIR}/invalid_line.parquet' p JOIN ids i ON p.id = i.id WHERE ST_Intersects(p.geom, ST_Point(100, 100));
++----
++point array must contain 0 or >1 elements
++
++query I
++SELECT count(*) FROM '{TEST_DIR}/invalid_line.parquet' p JOIN ids i ON p.id = i.id WHERE i.id = 2 AND ST_Intersects(p.geom, ST_Point(100, 100));
++----
++0
+diff --git a/test/sql/join/spatial_join_extra_pred.test b/test/sql/join/spatial_join_extra_pred.test
+index b9ac2cc..ed832a8 100644
+--- a/test/sql/join/spatial_join_extra_pred.test
++++ b/test/sql/join/spatial_join_extra_pred.test
+@@ -18,4 +18,26 @@ FROM
+ query II
+ EXPLAIN SELECT * FROM t1 p1 JOIN t1 p2 ON ST_Intersects(p1.geom, p2.geom) where ST_Area(ST_Intersection(p1.geom, p2.geom)) > 0;
+ ----
+-physical_plan	<REGEX>:.*SPATIAL_JOIN.*Join Type: INNER.*
+\ No newline at end of file
++physical_plan	<REGEX>:.*SPATIAL_JOIN.*Join Type: INNER.*
++
++# Keep a fallible WHERE after the key join even when it has no projection map.
++statement ok
++SET disabled_optimizers='column_lifetime';
++CREATE TABLE lines(k INTEGER, g GEOMETRY);
++INSERT INTO lines VALUES (1, 'LINESTRING (0 0)'), (2, 'POINT (1 1)');
++CREATE TABLE points(k INTEGER, g GEOMETRY);
++INSERT INTO points VALUES (1, 'POINT (100 100)'), (2, 'POINT (1 1)');
++
++statement error
++SELECT lines.*, points.* FROM lines JOIN points ON lines.k = points.k WHERE ST_Intersects(lines.g, points.g);
++----
++point array must contain 0 or >1 elements
++
++statement ok
++RESET disabled_optimizers;
++
++# A bounding-box shortcut cannot discard an error on a pair in the cross product.
++statement error
++SELECT count(*) FROM lines, points WHERE ST_Intersects(lines.g, points.g);
++----
++point array must contain 0 or >1 elements
+diff --git a/test/sql/join/spatial_join_filter_pushdown.test b/test/sql/join/spatial_join_filter_pushdown.test
+index 8aabb68..65b0f8d 100644
+--- a/test/sql/join/spatial_join_filter_pushdown.test
++++ b/test/sql/join/spatial_join_filter_pushdown.test
+@@ -19,13 +19,13 @@ CREATE TABLE build AS SELECT ST_MakeEnvelope(20, 20, 50, 50) AS geom;
+ 
+ # INNER: points inside [20,50]x[20,50] -> x in {20,30,40,50}, y in {20,30,40,50} = 16
+ query I
+-SELECT count(*) FROM probe, build WHERE ST_Intersects(probe.geom, build.geom);
++SELECT count(*) FROM probe JOIN build ON ST_Intersects(probe.geom, build.geom);
+ ----
+ 16
+ 
+ # INNER: filter is pushed into the probe scan
+ query II
+-EXPLAIN ANALYZE SELECT count(*) FROM probe, build WHERE ST_Intersects(probe.geom, build.geom);
++EXPLAIN ANALYZE SELECT count(*) FROM probe JOIN build ON ST_Intersects(probe.geom, build.geom);
+ ----
+ analyzed_plan	<REGEX>:.*st_intersects_extent.*
+ 
+@@ -33,7 +33,7 @@ analyzed_plan	<REGEX>:.*st_intersects_extent.*
+ # exactly), so it should only prune row groups via zonemaps and feed the deferred R-tree scan its
+ # bounds, not be evaluated per row on top of the join's own check.
+ query II
+-EXPLAIN ANALYZE SELECT count(*) FROM probe, build WHERE ST_Intersects(probe.geom, build.geom);
++EXPLAIN ANALYZE SELECT count(*) FROM probe JOIN build ON ST_Intersects(probe.geom, build.geom);
+ ----
+ analyzed_plan	<REGEX>:.*optional:.*
+ 
+@@ -76,37 +76,37 @@ analyzed_plan	<!REGEX>:.*st_intersects_extent.*
+ # ST_DWithin with constant distance: box is expanded by the distance before pruning
+ # d=10 -> 16 inside + 8 (dx=0,dy=10) + 8 (dx=10,dy=0) = 32
+ query I
+-SELECT count(*) FROM probe, build WHERE ST_DWithin(probe.geom, build.geom, 10.0);
++SELECT count(*) FROM probe JOIN build ON ST_DWithin(probe.geom, build.geom, 10.0);
+ ----
+ 32
+ 
+ # DWithin: filter is pushed into the probe scan (box expanded by the distance)
+ query II
+-EXPLAIN ANALYZE SELECT count(*) FROM probe, build WHERE ST_DWithin(probe.geom, build.geom, 10.0);
++EXPLAIN ANALYZE SELECT count(*) FROM probe JOIN build ON ST_DWithin(probe.geom, build.geom, 10.0);
+ ----
+ analyzed_plan	<REGEX>:.*st_intersects_extent.*
+ 
+ # Probe key that is not a plain column reference (ST_Centroid) -> pushdown skipped, still correct
+ query I
+-SELECT count(*) FROM probe, build WHERE ST_Intersects(ST_Centroid(probe.geom), build.geom);
++SELECT count(*) FROM probe JOIN build ON ST_Intersects(ST_Centroid(probe.geom), build.geom);
+ ----
+ 16
+ 
+ # ST_Centroid: probe key is not a plain column reference -> filter must NOT be pushed
+ query II
+-EXPLAIN ANALYZE SELECT count(*) FROM probe, build WHERE ST_Intersects(ST_Centroid(probe.geom), build.geom);
++EXPLAIN ANALYZE SELECT count(*) FROM probe JOIN build ON ST_Intersects(ST_Centroid(probe.geom), build.geom);
+ ----
+ analyzed_plan	<!REGEX>:.*st_intersects_extent.*
+ 
+ # Inverse predicate (build contains probe) -> predicate flipped, probe still filtered.
+ # ST_Contains is strict, so boundary points (x or y in {20,50}) are excluded: interior is x in {30,40}, y in {30,40} = 4
+ query I
+-SELECT count(*) FROM probe, build WHERE ST_Contains(build.geom, probe.geom);
++SELECT count(*) FROM probe JOIN build ON ST_Contains(build.geom, probe.geom);
+ ----
+ 4
+ 
+ # Inverse predicate: filter is still pushed into the probe scan after flipping
+ query II
+-EXPLAIN ANALYZE SELECT count(*) FROM probe, build WHERE ST_Contains(build.geom, probe.geom);
++EXPLAIN ANALYZE SELECT count(*) FROM probe JOIN build ON ST_Contains(build.geom, probe.geom);
+ ----
+ analyzed_plan	<REGEX>:.*st_intersects_extent.*
+diff --git a/test/sql/join/spatial_join_non_geometry_list.test b/test/sql/join/spatial_join_non_geometry_list.test
+index d23d531..b7d86b2 100644
+--- a/test/sql/join/spatial_join_non_geometry_list.test
++++ b/test/sql/join/spatial_join_non_geometry_list.test
+@@ -51,11 +51,11 @@ statement ok
+ CREATE TABLE rhs AS SELECT ST_MakeEnvelope(20, 20, 50, 50) AS geom;
+ 
+ query I
+-SELECT count(*) FROM lhs, rhs WHERE ST_Intersects(lhs.geom, rhs.geom);
++SELECT count(*) FROM lhs, rhs WHERE lhs.geom && rhs.geom;
+ ----
+ 16
+ 
+ query II
+-EXPLAIN SELECT count(*) FROM lhs, rhs WHERE ST_Intersects(lhs.geom, rhs.geom);
++EXPLAIN SELECT count(*) FROM lhs, rhs WHERE lhs.geom && rhs.geom;
+ ----
+ physical_plan	<REGEX>:.*SPATIAL_JOIN.*Join Type: INNER.*
+\ No newline at end of file

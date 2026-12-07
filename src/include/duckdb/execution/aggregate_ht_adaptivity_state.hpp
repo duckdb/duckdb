@@ -37,6 +37,14 @@ public:
 		D_ASSERT(enable_hll);
 		return LossyNumericCast<idx_t>((1 + HyperLogLogP<8>::GetErrorRate()) * static_cast<double>(hll.Count()));
 	}
+	//! Merge only sketches that observed the entire local input.
+	bool MergeHLLInto(HyperLogLogP<8> &target) const {
+		if (!enable_hll) {
+			return false;
+		}
+		target.Merge(hll);
+		return true;
+	}
 
 private:
 	friend class GroupedAggregateHashTable;

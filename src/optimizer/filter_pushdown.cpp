@@ -115,10 +115,17 @@ unique_ptr<LogicalOperator> FilterPushdown::RewriteJoin(unique_ptr<LogicalOperat
 	    op->Cast<LogicalJoin>().join_type == JoinType::OUTER) {
 		return PushdownJoin(std::move(op));
 	}
+	// A fallible predicate left above a cross product can guard a fallible computed join key.
+	const auto keep_fallible_keys = op->type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT &&
+	                                std::any_of(filters.begin(), filters.end(), [&](const unique_ptr<Filter> &f) {
+		                                return LogicalFilter::IsFallibleFilter(*f->filter, *op);
+	                                });
 	// Evaluate fallible filters only on rows emitted by this join.
 	vector<unique_ptr<Expression>> remaining;
 	for (idx_t i = 0; i < filters.size();) {
-		if (LogicalFilter::IsFallibleFilter(*filters[i]->filter, *op)) {
+		auto &expression = *filters[i]->filter;
+		if (keep_fallible_keys ? expression.CanThrow() && !expression.IsVolatile()
+		                       : LogicalFilter::IsFallibleFilter(expression, *op)) {
 			remaining.push_back(std::move(filters[i]->filter));
 			filters.erase_at(i);
 		} else {

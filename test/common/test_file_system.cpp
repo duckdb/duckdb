@@ -1738,3 +1738,42 @@ TEST_CASE("JoinPath keeps a remote URL's query string at the end of the path", "
 	// A '?' in a plain (non-URL) path is a literal character, not a query delimiter.
 	REQUIRE(fs.JoinPath("/tmp/weird?name", "file.parquet") == "/tmp/weird?name/file.parquet");
 }
+
+#ifndef _WIN32
+TEST_CASE("file_search_path skips inaccessible directories for exact and glob lookups", "[file_system]") {
+	if (geteuid() == 0) {
+		return;
+	}
+	auto &fs = TestLocalFileSystem();
+	auto base_dir = TestCreatePath("file_search_path_eacces");
+	auto blocked_dir = fs.JoinPath(base_dir, "blocked");
+	auto readable_dir = fs.JoinPath(base_dir, "readable");
+	auto csv_path = fs.JoinPath(readable_dir, "present.csv");
+
+	fs.RemoveDirectory(base_dir);
+	fs.CreateDirectory(base_dir);
+	fs.CreateDirectory(blocked_dir);
+	fs.CreateDirectory(readable_dir);
+	{
+		ofstream out(csv_path);
+		out << "x\n42\n";
+	}
+
+	constexpr mode_t NO_PERMISSIONS = 0000;
+	constexpr mode_t OWNER_RWX = 0700;
+	REQUIRE(chmod(blocked_dir.c_str(), NO_PERMISSIONS) == 0);
+
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto set_res = con.Query(StringUtil::Format("SET file_search_path='%s,%s'", blocked_dir, readable_dir));
+	auto exact = con.Query("SELECT * FROM read_csv('present.csv')");
+	auto globbed = con.Query("SELECT * FROM read_csv('present*.csv')");
+
+	chmod(blocked_dir.c_str(), OWNER_RWX);
+	fs.RemoveDirectory(base_dir);
+
+	REQUIRE_NO_FAIL(std::move(set_res));
+	REQUIRE(CHECK_COLUMN(exact, 0, {42}));
+	REQUIRE(CHECK_COLUMN(globbed, 0, {42}));
+}
+#endif
