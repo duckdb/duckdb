@@ -19,11 +19,12 @@ CREATE TABLE logged_db.t AS SELECT range AS i FROM range(1000);
 statement ok
 CHECKPOINT logged_db;
 
+# FileSystem messages contain unescaped path separators on Windows.
 query III
-SELECT count_if(op = 'WRITE' AND file = 'logging_attached_database.duckdb') > 0,
-       count_if(op = 'WRITE' AND file = 'logging_attached_database.duckdb.wal') > 0,
-       count_if(op = 'OPEN' AND file = 'logging_attached_database.duckdb') = 0
-FROM (SELECT op, parse_filename(path) AS file FROM duckdb_logs_parsed('FileSystem'));
+SELECT count_if(contains(message, 'logging_attached_database.duckdb","op":"WRITE"')) > 0,
+       count_if(contains(message, 'logging_attached_database.duckdb.wal","op":"WRITE"')) > 0,
+       count_if(contains(message, 'logging_attached_database.duckdb","op":"OPEN"')) = 0
+FROM duckdb_logs WHERE type = 'FileSystem';
 ----
 1	1	1
 
@@ -40,8 +41,8 @@ statement ok
 CHECKPOINT logged_db;
 
 query I
-SELECT count(*) FROM duckdb_logs_parsed('FileSystem')
-WHERE op = 'WRITE' AND parse_filename(path) = 'logging_attached_database.duckdb';
+SELECT count(*) FROM duckdb_logs
+WHERE type = 'FileSystem' AND contains(message, 'logging_attached_database.duckdb","op":"WRITE"');
 ----
 0
 
@@ -55,8 +56,8 @@ statement ok
 CHECKPOINT logged_db;
 
 query I
-SELECT count(*) > 0 FROM duckdb_logs_parsed('FileSystem')
-WHERE op = 'WRITE' AND parse_filename(path) = 'logging_attached_database.duckdb';
+SELECT count(*) > 0 FROM duckdb_logs
+WHERE type = 'FileSystem' AND contains(message, 'logging_attached_database.duckdb","op":"WRITE"');
 ----
 1
 
