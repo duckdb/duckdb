@@ -45,16 +45,18 @@ void CostModel::InitializeScanCosts(ClientContext &context, RelationManager &rel
 	for (auto &entry : relations.GetColumnSources()) {
 		largest_source = MaxValue(largest_source, double(entry.second.direct.source_cardinality));
 	}
+	if (largest_source < JoinFilterBuildSideHeuristics::MIN_FILTER_TARGET_CARDINALITY) {
+		return;
+	}
 	unordered_set<TableIndex> large_sources;
 	for (auto &entry : relations.GetColumnSources()) {
 		auto &source = entry.second.direct;
-		if (source.source_cardinality >= JoinFilterBuildSideHeuristics::MIN_FILTER_TARGET_CARDINALITY &&
-		    double(source.source_cardinality) >=
-		        largest_source / JoinFilterBuildSideHeuristics::MAX_BUILD_TO_TARGET_RATIO) {
+		if (double(source.source_cardinality) >=
+		    largest_source / JoinFilterBuildSideHeuristics::MAX_BUILD_TO_TARGET_RATIO) {
 			large_sources.insert(source.binding.table_index);
 		}
 	}
-	// Independent dimension filters do not model the correlations between multiple large fact scans.
+	// Independent dimension filters do not model the correlations between comparable sources.
 	if (large_sources.size() != 1) {
 		return;
 	}
