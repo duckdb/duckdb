@@ -30,3 +30,53 @@ CREATE TABLE s.child (fk INTEGER REFERENCES s.parent(id))
 
 statement ok
 DROP SCHEMA s CASCADE
+
+# a table that is itself dropped by the cascade must not be altered mid-drop
+statement ok
+CREATE SEQUENCE q
+
+statement ok
+CREATE TABLE p (id INTEGER PRIMARY KEY DEFAULT nextval('q'))
+
+statement ok
+CREATE TABLE c (id INTEGER PRIMARY KEY REFERENCES p(id))
+
+statement ok
+CREATE TABLE z (id INTEGER PRIMARY KEY REFERENCES p(id))
+
+statement ok
+CREATE TABLE k (a INTEGER REFERENCES c(id), b INTEGER REFERENCES z(id))
+
+statement ok
+DROP SEQUENCE q CASCADE
+
+query I
+SELECT count(*) FROM duckdb_dependencies()
+----
+0
+
+# WAL replay of a cascaded drop removing a foreign key reference
+load {TEST_DIR}/fk_drop_cascade_wal.db
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown
+
+statement ok
+SET wal_autocheckpoint='1TB'
+
+statement ok
+CREATE SEQUENCE wal_seq
+
+statement ok
+CREATE TABLE wal_parent (id INTEGER PRIMARY KEY)
+
+statement ok
+CREATE TABLE wal_child (id INTEGER DEFAULT nextval('wal_seq'), fk INTEGER REFERENCES wal_parent(id))
+
+statement ok
+DROP SEQUENCE wal_seq CASCADE
+
+restart
+
+statement ok
+DROP TABLE wal_parent
