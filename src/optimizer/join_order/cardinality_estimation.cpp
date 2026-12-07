@@ -156,8 +156,8 @@ public:
 struct FilterInfoWithTotalDomains {
 public:
 	FilterInfoWithTotalDomains(JoinPredicate &predicate, RelationsSetToStats &relation_set_to_stats)
-	    : predicate(predicate), domain_estimate(relation_set_to_stats.domain_estimate),
-	      distinct_count(domain_estimate.get().GetDistinctCount(predicate)), residual(predicate.IsResidualFilter()) {
+	    : predicate(predicate), distinct_count(relation_set_to_stats.domain_estimate.GetDistinctCount(predicate)),
+	      residual(predicate.IsResidualFilter()) {
 	}
 
 public:
@@ -168,7 +168,6 @@ public:
 
 public:
 	reference<JoinPredicate> predicate;
-	reference<const DomainEstimate> domain_estimate;
 	CardinalityValue distinct_count;
 	bool residual;
 };

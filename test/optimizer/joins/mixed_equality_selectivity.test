@@ -1,5 +1,5 @@
-# name: test/optimizer/joins/composite_equality_blocks.test
-# description: Independent equality cycles outside composite join blocks
+# name: test/optimizer/joins/mixed_equality_selectivity.test
+# description: Joint-domain factors and independent equality connections in the same join region
 # group: [joins]
 
 statement ok

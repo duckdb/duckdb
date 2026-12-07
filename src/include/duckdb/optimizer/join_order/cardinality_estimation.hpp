@@ -96,7 +96,6 @@ private:
 
 	//! Conditioned input statistics and ordered evidence used by enumeration and projection.
 	unique_ptr<JoinEqualityClosure> active_equalities;
-	//! Edges borrow their domain estimates; keep this storage before edges.
 	vector<RelationsSetToStats> relation_set_stats;
 	vector<FilterInfoWithTotalDomains> edges;
 	//! Each edge is indexed by one of the relations required by its filter.
