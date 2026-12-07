@@ -1739,6 +1739,20 @@ struct ErrorsAsJSONSetting {
 	static constexpr idx_t SettingIndex = NEXT_SETTING_INDEX();
 };
 
+struct ExperimentalColumnMajorMetadataSetting {
+	using RETURN_TYPE = bool;
+	static constexpr const char *Name = "experimental_column_major_metadata";
+	static constexpr const char *Description =
+	    "EXPERIMENTAL: Write the metadata of a column that fills half a metadata block or more in a checkpoint into "
+	    "metadata blocks of its own.";
+	static constexpr const char *InputType = "BOOLEAN";
+	static constexpr bool IsDebug = false;
+	static constexpr bool IsDeprecated = false;
+	static constexpr const char *DefaultValue = "false";
+	static constexpr SettingScopeTarget Scope = SettingScopeTarget::GLOBAL_DEFAULT;
+	static constexpr idx_t SettingIndex = NEXT_SETTING_INDEX();
+};
+
 struct ExperimentalMetadataReuseSetting {
 	using RETURN_TYPE = bool;
 	static constexpr const char *Name = "experimental_metadata_reuse";

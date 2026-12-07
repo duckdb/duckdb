@@ -192,6 +192,7 @@ static const ConfigurationOption internal_options[] = {
     DUCKDB_GLOBAL(EnabledLogTypes),
     DUCKDB_SETTING(ErrorOnDivisionByZeroSetting),
     DUCKDB_SETTING(ErrorsAsJSONSetting),
+    DUCKDB_SETTING(ExperimentalColumnMajorMetadataSetting),
     DUCKDB_SETTING(ExperimentalMetadataReuseSetting),
     DUCKDB_SETTING_CALLBACK(ExplainOutputSetting),
     DUCKDB_SETTING_CALLBACK(ExtensionDirectoriesSetting),

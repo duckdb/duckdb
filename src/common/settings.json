@@ -984,6 +984,13 @@
         "struct": "ErrorsAsJSONSetting"
     },
     {
+        "name": "experimental_column_major_metadata",
+        "description": "EXPERIMENTAL: Write the metadata of a column that fills half a metadata block or more in a checkpoint into metadata blocks of its own.",
+        "type": "BOOLEAN",
+        "default_scope": "global",
+        "default_value": "false"
+    },
+    {
         "name": "experimental_metadata_reuse",
         "description": "EXPERIMENTAL: Re-use row group and table metadata when checkpointing.",
         "type": "BOOLEAN",

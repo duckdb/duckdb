@@ -5,6 +5,9 @@
 statement ok
 SET debug_verify_blocks = true
 
+statement ok
+SET experimental_column_major_metadata = true
+
 foreach version v1.0.0 v2.0.0
 
 statement ok

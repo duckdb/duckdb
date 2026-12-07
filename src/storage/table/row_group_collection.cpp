@@ -1958,21 +1958,24 @@ CollectionCheckpointResult RowGroupCollection::Checkpoint(TableDataWriter &write
 		}
 	}
 
-	// the number of row groups whose metadata of each column is written decides where the writer puts it
-	vector<idx_t> written_row_groups(types.size(), 0);
-	for (idx_t segment_idx = 0; segment_idx < checkpointed_row_group_count; segment_idx++) {
-		auto &write_data = checkpoint_state.write_data[segment_idx];
-		if (checkpoint_state.SegmentIsDropped(segment_idx) || !checkpoint_state.writers[segment_idx] ||
-		    write_data.write_action == RowGroupWriteAction::REUSE_EXISTING_ROW_GROUP_METADATA) {
-			continue;
-		}
-		for (idx_t column_idx = 0; column_idx < write_data.states.size() && column_idx < types.size(); column_idx++) {
-			if (write_data.states[column_idx]) {
-				written_row_groups[column_idx]++;
+	if (Settings::Get<ExperimentalColumnMajorMetadataSetting>(writer.GetDatabase())) {
+		// the number of row groups whose metadata of each column is written decides where the writer puts it
+		vector<idx_t> written_row_groups(types.size(), 0);
+		for (idx_t segment_idx = 0; segment_idx < checkpointed_row_group_count; segment_idx++) {
+			auto &write_data = checkpoint_state.write_data[segment_idx];
+			if (checkpoint_state.SegmentIsDropped(segment_idx) || !checkpoint_state.writers[segment_idx] ||
+			    write_data.write_action == RowGroupWriteAction::REUSE_EXISTING_ROW_GROUP_METADATA) {
+				continue;
+			}
+			for (idx_t column_idx = 0; column_idx < write_data.states.size() && column_idx < types.size();
+			     column_idx++) {
+				if (write_data.states[column_idx]) {
+					written_row_groups[column_idx]++;
+				}
 			}
 		}
+		writer.PrepareColumnMetadata(written_row_groups);
 	}
-	writer.PrepareColumnMetadata(written_row_groups);
 
 	// not all segments have stayed the same - we need to make a new segment tree with the new set of segments
 	// initialize new empty stats - before locking the new segment tree, as this takes the stats lock
