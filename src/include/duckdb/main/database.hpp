@@ -10,6 +10,9 @@
 
 #include "duckdb/common/winapi.hpp"
 #include "duckdb/common/no_destructor.hpp"
+#ifndef DUCKDB_API_ALLOW_UNSTABLE
+#define DUCKDB_API_ALLOW_UNSTABLE 1
+#endif
 #include "duckdb/main/capi/extension_api.hpp"
 #include "duckdb/main/capi_v2/extension_load_v2.hpp"
 #include "duckdb/main/config.hpp"

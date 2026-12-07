@@ -8,7 +8,12 @@
 #include "duckdb/main/capi/capi_internal_table.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/parser/parsed_data/create_table_function_info.hpp"
+#include "duckdb/storage/statistics/base_statistics.hpp"
 #include "duckdb/storage/statistics/node_statistics.hpp"
+#include "duckdb/storage/statistics/numeric_stats.hpp"
+#include "duckdb/storage/statistics/string_stats.hpp"
+
+#include <cmath>
 
 namespace duckdb {
 
@@ -160,6 +165,32 @@ unique_ptr<NodeStatistics> CTableFunctionCardinality(ClientContext &context, con
 	return make_uniq<NodeStatistics>(*bind_data.stats);
 }
 
+unique_ptr<BaseStatistics> CTableFunctionStatistics(ClientContext &context, const FunctionData *bind_data_p,
+                                                    column_t column_index) {
+	if (!bind_data_p || column_index == COLUMN_IDENTIFIER_ROW_ID || IsVirtualColumn(column_index)) {
+		return nullptr;
+	}
+	auto &bind_data = bind_data_p->Cast<CTableBindData>();
+	if (column_index >= bind_data.column_stats.size() || !bind_data.column_stats[column_index]) {
+		return nullptr;
+	}
+	return bind_data.column_stats[column_index]->ToUnique();
+}
+
+optional_ptr<BaseStatistics> GetOrCreateColumnStats(CTableInternalBindInfo &bind_info, idx_t col_idx) {
+	if (col_idx >= bind_info.return_types.size()) {
+		return nullptr;
+	}
+	auto &column_stats = bind_info.bind_data.column_stats;
+	if (column_stats.size() <= col_idx) {
+		column_stats.resize(col_idx + 1);
+	}
+	if (!column_stats[col_idx]) {
+		column_stats[col_idx] = BaseStatistics::CreateUnknown(bind_info.return_types[col_idx]).ToUnique();
+	}
+	return column_stats[col_idx].get();
+}
+
 void CTableFunction(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
 	for (auto &vector : output.data) {
 		PrepareCAPIVector(vector);
@@ -190,6 +221,7 @@ duckdb_table_function duckdb_create_table_function() {
 	                                          duckdb::CTableFunctionInit, duckdb::CTableFunctionLocalInit);
 	function->function_info = duckdb::make_shared_ptr<duckdb::CTableFunctionInfo>();
 	function->cardinality = duckdb::CTableFunctionCardinality;
+	function->statistics = duckdb::CTableFunctionStatistics;
 	// a function registered through the legacy C API makes no stability promise
 	function->stability = duckdb::FunctionStability::VOLATILE;
 	return reinterpret_cast<duckdb_table_function>(function);
@@ -425,6 +457,107 @@ void duckdb_bind_set_cardinality(duckdb_bind_info info, idx_t cardinality, bool 
 	} else {
 		bind_info.bind_data.stats = duckdb::make_uniq<duckdb::NodeStatistics>(cardinality);
 	}
+}
+
+void duckdb_bind_set_column_stats_nulls(duckdb_bind_info info, idx_t col_idx, bool has_null, bool has_no_null) {
+	if (!info) {
+		return;
+	}
+	auto &bind_info = GetCTableFunctionBindInfo(info);
+	auto col_stats = duckdb::GetOrCreateColumnStats(bind_info, col_idx);
+	if (!col_stats) {
+		return;
+	}
+	col_stats->Set(has_null ? duckdb::StatsInfo::CAN_HAVE_NULL_VALUES : duckdb::StatsInfo::CANNOT_HAVE_NULL_VALUES);
+	col_stats->Set(has_no_null ? duckdb::StatsInfo::CAN_HAVE_VALID_VALUES
+	                           : duckdb::StatsInfo::CANNOT_HAVE_VALID_VALUES);
+}
+
+void duckdb_bind_set_column_stats_min_max(duckdb_bind_info info, idx_t col_idx, duckdb_value min_val,
+                                          duckdb_value max_val) {
+	if (!info || (!min_val && !max_val)) {
+		return;
+	}
+	auto &bind_info = GetCTableFunctionBindInfo(info);
+	auto col_stats = duckdb::GetOrCreateColumnStats(bind_info, col_idx);
+	if (!col_stats) {
+		return;
+	}
+	const auto &col_type = col_stats->GetType();
+	auto stats_type = col_stats->GetStatsType();
+	auto *min_v = reinterpret_cast<duckdb::Value *>(min_val);
+	auto *max_v = reinterpret_cast<duckdb::Value *>(max_val);
+
+	if (stats_type == duckdb::StatisticsType::NUMERIC_STATS) {
+		auto try_coerce = [&](const duckdb::Value *v, duckdb::Value &out) -> bool {
+			if (!v || v->IsNull()) {
+				return false;
+			}
+			if (v->type() == col_type) {
+				out = *v;
+			} else {
+				auto cast_val = v->TryCastAs(bind_info.context, col_type);
+				if (!cast_val || cast_val->IsNull() || cast_val->type().InternalType() != col_type.InternalType()) {
+					return false;
+				}
+				out = std::move(*cast_val);
+			}
+			if (col_type.InternalType() == duckdb::PhysicalType::FLOAT && std::isnan(duckdb::FloatValue::Get(out))) {
+				return false;
+			}
+			if (col_type.InternalType() == duckdb::PhysicalType::DOUBLE && std::isnan(duckdb::DoubleValue::Get(out))) {
+				return false;
+			}
+			return true;
+		};
+		try {
+			duckdb::Value coerced;
+			if (try_coerce(min_v, coerced)) {
+				duckdb::NumericStats::SetMin(*col_stats, coerced);
+			}
+			if (try_coerce(max_v, coerced)) {
+				duckdb::NumericStats::SetMax(*col_stats, coerced);
+			}
+		} catch (...) {
+			// Ignore unsupported or mismatched min/max values safely.
+		}
+		return;
+	}
+
+	if (stats_type == duckdb::StatisticsType::STRING_STATS && col_type.id() == duckdb::LogicalTypeId::VARCHAR) {
+		try {
+			if (min_v && !min_v->IsNull() && min_v->type().id() == duckdb::LogicalTypeId::VARCHAR) {
+				auto &s = duckdb::StringValue::Get(*min_v);
+				if (s.size() <= duckdb::NumericLimits<uint32_t>::Maximum()) {
+					duckdb::StringStats::SetMin(*col_stats,
+					                            duckdb::string_t(s.data(), duckdb::NumericCast<uint32_t>(s.size())),
+					                            duckdb::StringStatsType::EXACT_STATS);
+				}
+			}
+			if (max_v && !max_v->IsNull() && max_v->type().id() == duckdb::LogicalTypeId::VARCHAR) {
+				auto &s = duckdb::StringValue::Get(*max_v);
+				if (s.size() <= duckdb::NumericLimits<uint32_t>::Maximum()) {
+					duckdb::StringStats::SetMax(*col_stats,
+					                            duckdb::string_t(s.data(), duckdb::NumericCast<uint32_t>(s.size())),
+					                            duckdb::StringStatsType::EXACT_STATS);
+				}
+			}
+		} catch (...) {
+			// Ignore unsupported string min/max values safely.
+		}
+	}
+}
+
+void duckdb_bind_set_column_stats_distinct_count(duckdb_bind_info info, idx_t col_idx, idx_t distinct_count) {
+	if (!info) {
+		return;
+	}
+	auto &bind_info = GetCTableFunctionBindInfo(info);
+	auto col_stats = duckdb::GetOrCreateColumnStats(bind_info, col_idx);
+	if (!col_stats) {
+		return;
+	}
+	col_stats->SetDistinctCount(distinct_count);
 }
 
 void duckdb_bind_set_error(duckdb_bind_info info, const char *error) {

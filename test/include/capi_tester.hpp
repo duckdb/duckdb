@@ -9,6 +9,9 @@
 
 #pragma once
 
+#ifndef DUCKDB_API_ALLOW_UNSTABLE
+#define DUCKDB_API_ALLOW_UNSTABLE 1
+#endif
 #include "catch.hpp"
 #include "duckdb.h"
 #include "test_helpers.hpp"

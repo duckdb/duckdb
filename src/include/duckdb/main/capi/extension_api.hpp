@@ -635,6 +635,10 @@ typedef struct {
 	                                                       idx_t str_len);
 	duckdb_value (*duckdb_create_timestamp_tz_ns)(duckdb_timestamp_ns input);
 	duckdb_timestamp_ns (*duckdb_get_timestamp_tz_ns)(duckdb_value val);
+	void (*duckdb_bind_set_column_stats_distinct_count)(duckdb_bind_info info, idx_t col_idx, idx_t distinct_count);
+	void (*duckdb_bind_set_column_stats_min_max)(duckdb_bind_info info, idx_t col_idx, duckdb_value min_val,
+	                                             duckdb_value max_val);
+	void (*duckdb_bind_set_column_stats_nulls)(duckdb_bind_info info, idx_t col_idx, bool has_null, bool has_no_null);
 } duckdb_ext_api_v1;
 
 //===--------------------------------------------------------------------===//
@@ -1190,6 +1194,9 @@ inline duckdb_ext_api_v1 CreateAPIv1(void) {
 	result.duckdb_unsafe_vector_assign_string_element_len = duckdb_unsafe_vector_assign_string_element_len;
 	result.duckdb_create_timestamp_tz_ns = duckdb_create_timestamp_tz_ns;
 	result.duckdb_get_timestamp_tz_ns = duckdb_get_timestamp_tz_ns;
+	result.duckdb_bind_set_column_stats_distinct_count = duckdb_bind_set_column_stats_distinct_count;
+	result.duckdb_bind_set_column_stats_min_max = duckdb_bind_set_column_stats_min_max;
+	result.duckdb_bind_set_column_stats_nulls = duckdb_bind_set_column_stats_nulls;
 	return result;
 }
 

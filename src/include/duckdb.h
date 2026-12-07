@@ -8084,6 +8084,57 @@ DUCKDB_C_API void duckdb_bind_set_bind_data(duckdb_bind_info info, void *bind_da
 DUCKDB_C_API void duckdb_bind_set_cardinality(duckdb_bind_info info, idx_t cardinality, bool is_exact);
 #endif
 
+#if DUCKDB_API_ALLOW_UNSTABLE
+/*!
+ * Sets nullability statistics for a result column of the table function, used for optimization.
+ *
+ * history:
+ * - unstable: v1.5.6
+ *
+ * @param info The bind info object.
+ * @param col_idx Zero-based index of the result column added via `duckdb_bind_add_result_column`.
+ * @param has_null Whether the column can contain NULL values.
+ * @param has_no_null Whether the column can contain non-NULL values.
+ * @return void
+ */
+DUCKDB_C_API void duckdb_bind_set_column_stats_nulls(duckdb_bind_info info, idx_t col_idx, bool has_null,
+                                                     bool has_no_null);
+#endif
+
+#if DUCKDB_API_ALLOW_UNSTABLE
+/*!
+ * Sets min/max statistics for a result column of the table function, used for optimization.
+ *
+ * history:
+ * - unstable: v1.5.6
+ *
+ * @param info The bind info object.
+ * @param col_idx Zero-based index of the result column added via `duckdb_bind_add_result_column`.
+ * @param min_val Optional minimum value (may be NULL or SQL NULL to leave min unset).
+ * @param max_val Optional maximum value (may be NULL or SQL NULL to leave max unset).
+ * @return void
+ */
+DUCKDB_C_API void duckdb_bind_set_column_stats_min_max(duckdb_bind_info info, idx_t col_idx, duckdb_value min_val,
+                                                       duckdb_value max_val);
+#endif
+
+#if DUCKDB_API_ALLOW_UNSTABLE
+/*!
+ * Sets the estimated distinct value count for a result column of the table function, used for join-order and
+ * cardinality estimation.
+ *
+ * history:
+ * - unstable: v1.5.6
+ *
+ * @param info The bind info object.
+ * @param col_idx Zero-based index of the result column added via `duckdb_bind_add_result_column`.
+ * @param distinct_count Estimated number of distinct values in the column.
+ * @return void
+ */
+DUCKDB_C_API void duckdb_bind_set_column_stats_distinct_count(duckdb_bind_info info, idx_t col_idx,
+                                                              idx_t distinct_count);
+#endif
+
 #if DUCKDB_API_VERSION_AT_LEAST(0, 3, 3)
 /*!
  * Report that an error has occurred while calling bind on a table function.

@@ -8,9 +8,14 @@
 
 #pragma once
 
+// The engine implements the whole V1 C API, including the unstable surface
+#ifndef DUCKDB_API_ALLOW_UNSTABLE
+#define DUCKDB_API_ALLOW_UNSTABLE 1
+#endif
 #include "duckdb.h"
 #include "duckdb/main/capi/capi_internal.hpp"
 #include "duckdb/function/table_function.hpp"
+#include "duckdb/storage/statistics/base_statistics.hpp"
 
 namespace duckdb {
 
@@ -48,6 +53,7 @@ struct CTableBindData : public TableFunctionData {
 	void *bind_data = nullptr;
 	duckdb_delete_callback_t delete_callback = nullptr;
 	unique_ptr<NodeStatistics> stats;
+	vector<unique_ptr<BaseStatistics>> column_stats;
 
 	bool SupportStatementCache() const override {
 		return false;

@@ -8,6 +8,10 @@
 
 #pragma once
 
+// The engine implements the whole V1 C API, including the unstable surface
+#ifndef DUCKDB_API_ALLOW_UNSTABLE
+#define DUCKDB_API_ALLOW_UNSTABLE 1
+#endif
 #include "duckdb.h"
 #include "duckdb.hpp"
 #include "duckdb/common/types.hpp"

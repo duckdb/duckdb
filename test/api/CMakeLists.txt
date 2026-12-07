@@ -134,6 +134,7 @@ if(DUCKDB_EXTENSION_TPCDS_SHOULD_LINK)
 endif()
 
 add_library(test_api OBJECT ${TEST_API_OBJECTS})
+target_compile_definitions(test_api PRIVATE DUCKDB_API_ALLOW_UNSTABLE=1)
 set_source_files_properties(
   test_read_head_affinity.cpp
   PROPERTIES

@@ -1,3 +1,6 @@
+#ifndef DUCKDB_API_ALLOW_UNSTABLE
+#define DUCKDB_API_ALLOW_UNSTABLE 1
+#endif
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb.h"
 #include "duckdb/common/operator/cast_operators.hpp"

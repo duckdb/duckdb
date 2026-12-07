@@ -45,6 +45,7 @@ function(ensure_variable_is_number INPUT_VERSION OUT_RESULT)
 endfunction()
 
 add_definitions(-DDUCKDB_MAIN_LIBRARY)
+add_definitions(-DDUCKDB_API_ALLOW_UNSTABLE=1)
 
 add_subdirectory(optimizer)
 add_subdirectory(planner)

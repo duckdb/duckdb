@@ -319,6 +319,61 @@ functions:
     return_type: opaque
     description: |
       Sets the cardinality estimate for the table function, used for optimization.
+  bind_set_column_stats_nulls:
+    lifecycle:
+      - ["unstable", "v1.5.6", "2026-12-07"]
+    parameters:
+      info:
+        type: bind_info
+        description: The bind info object.
+      col_idx:
+        type: idx
+        description: Zero-based index of the result column added via `duckdb_bind_add_result_column`.
+      has_null:
+        type: bool
+        description: Whether the column can contain NULL values.
+      has_no_null:
+        type: bool
+        description: Whether the column can contain non-NULL values.
+    return_type: opaque
+    description: |
+      Sets nullability statistics for a result column of the table function, used for optimization.
+  bind_set_column_stats_min_max:
+    lifecycle:
+      - ["unstable", "v1.5.6", "2026-12-07"]
+    parameters:
+      info:
+        type: bind_info
+        description: The bind info object.
+      col_idx:
+        type: idx
+        description: Zero-based index of the result column added via `duckdb_bind_add_result_column`.
+      min_val:
+        type: value
+        description: Optional minimum value (may be NULL or SQL NULL to leave min unset).
+      max_val:
+        type: value
+        description: Optional maximum value (may be NULL or SQL NULL to leave max unset).
+    return_type: opaque
+    description: |
+      Sets min/max statistics for a result column of the table function, used for optimization.
+  bind_set_column_stats_distinct_count:
+    lifecycle:
+      - ["unstable", "v1.5.6", "2026-12-07"]
+    parameters:
+      info:
+        type: bind_info
+        description: The bind info object.
+      col_idx:
+        type: idx
+        description: Zero-based index of the result column added via `duckdb_bind_add_result_column`.
+      distinct_count:
+        type: idx
+        description: Estimated number of distinct values in the column.
+    return_type: opaque
+    description: |
+      Sets the estimated distinct value count for a result column of the table function, used for join-order and
+      cardinality estimation.
   bind_set_error:
     offset: 261
     lifecycle:

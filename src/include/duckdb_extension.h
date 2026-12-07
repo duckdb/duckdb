@@ -728,6 +728,12 @@ typedef struct {
 	duckdb_value (*duckdb_create_timestamp_tz_ns)(duckdb_timestamp_ns input);
 	duckdb_timestamp_ns (*duckdb_get_timestamp_tz_ns)(duckdb_value val);
 #endif
+#if DUCKDB_API_ALLOW_UNSTABLE
+	void (*duckdb_bind_set_column_stats_distinct_count)(duckdb_bind_info info, idx_t col_idx, idx_t distinct_count);
+	void (*duckdb_bind_set_column_stats_min_max)(duckdb_bind_info info, idx_t col_idx, duckdb_value min_val,
+	                                             duckdb_value max_val);
+	void (*duckdb_bind_set_column_stats_nulls)(duckdb_bind_info info, idx_t col_idx, bool has_null, bool has_no_null);
+#endif
 	// capigen:end appended
 } duckdb_ext_api_v1;
 
@@ -2353,6 +2359,15 @@ typedef struct {
 #endif
 #if DUCKDB_API_VERSION_AT_LEAST(1, 5, 6)
 #define duckdb_get_timestamp_tz_ns duckdb_ext_api.duckdb_get_timestamp_tz_ns
+#endif
+#if DUCKDB_API_ALLOW_UNSTABLE
+#define duckdb_bind_set_column_stats_distinct_count duckdb_ext_api.duckdb_bind_set_column_stats_distinct_count
+#endif
+#if DUCKDB_API_ALLOW_UNSTABLE
+#define duckdb_bind_set_column_stats_min_max duckdb_ext_api.duckdb_bind_set_column_stats_min_max
+#endif
+#if DUCKDB_API_ALLOW_UNSTABLE
+#define duckdb_bind_set_column_stats_nulls duckdb_ext_api.duckdb_bind_set_column_stats_nulls
 #endif
 // capigen:end appended
 #endif // DUCKDB_BUILD_STATIC_EXTENSION
