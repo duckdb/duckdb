@@ -44,6 +44,7 @@ BoundCastInfo BoundCastInfo::Copy() const {
 	auto result = BoundCastInfo(function, cast_data ? cast_data->Copy() : nullptr, init_local_state);
 	result.statistics = statistics;
 	result.stability = stability;
+	result.fallible = fallible;
 	return result;
 }
 
@@ -194,6 +195,7 @@ BoundCastInfo DefaultCasts::GetDefaultCastFunction(BindCastInput &input, const L
 	case LogicalTypeId::ARRAY:
 		return ArrayCastSwitch(input, source, target);
 	case LogicalTypeId::GEOMETRY:
+	case LogicalTypeId::GEOGRAPHY:
 		return GeoCastSwitch(input, source, target);
 	case LogicalTypeId::TYPE:
 		return TypeCastSwitch(input, source, target);

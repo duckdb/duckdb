@@ -1,5 +1,10 @@
 #include "duckdb/execution/expression_executor.hpp"
 
+#include "duckdb/common/types/decimal.hpp"
+#include "duckdb/main/client_context.hpp"
+#include "duckdb/main/context.hpp"
+#include "duckdb/main/database.hpp"
+
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector_operations/unary_executor.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
@@ -13,22 +18,20 @@
 
 namespace duckdb {
 
-ExpressionExecutor::ExpressionExecutor(ClientContext &context) : context(&context) {
+ExpressionExecutor::ExpressionExecutor(Context &context_p) : context(context_p) {
 	debug_vector_verification = Settings::Get<DebugVerifyVectorSetting>(context);
 }
 
-ExpressionExecutor::ExpressionExecutor(ClientContext &context, const Expression *expression)
-    : ExpressionExecutor(context) {
+ExpressionExecutor::ExpressionExecutor(Context &context, const Expression *expression) : ExpressionExecutor(context) {
 	D_ASSERT(expression);
 	AddExpression(*expression);
 }
 
-ExpressionExecutor::ExpressionExecutor(ClientContext &context, const Expression &expression)
-    : ExpressionExecutor(context) {
+ExpressionExecutor::ExpressionExecutor(Context &context, const Expression &expression) : ExpressionExecutor(context) {
 	AddExpression(expression);
 }
 
-ExpressionExecutor::ExpressionExecutor(ClientContext &context, const vector<unique_ptr<Expression>> &exprs)
+ExpressionExecutor::ExpressionExecutor(Context &context, const vector<unique_ptr<Expression>> &exprs)
     : ExpressionExecutor(context) {
 	D_ASSERT(exprs.size() > 0);
 	for (auto &expr : exprs) {
@@ -36,33 +39,59 @@ ExpressionExecutor::ExpressionExecutor(ClientContext &context, const vector<uniq
 	}
 }
 
-ExpressionExecutor::ExpressionExecutor(const vector<unique_ptr<Expression>> &exprs) : context(nullptr) {
+ExpressionExecutor::ExpressionExecutor(ClientContext &context) : ExpressionExecutor(context.GetContext()) {
+}
+
+ExpressionExecutor::ExpressionExecutor(ClientContext &context, const Expression *expression)
+    : ExpressionExecutor(context.GetContext(), expression) {
+}
+
+ExpressionExecutor::ExpressionExecutor(ClientContext &context, const Expression &expression)
+    : ExpressionExecutor(context.GetContext(), expression) {
+}
+
+ExpressionExecutor::ExpressionExecutor(ClientContext &context, const vector<unique_ptr<Expression>> &exprs)
+    : ExpressionExecutor(context.GetContext(), exprs) {
+}
+
+ExpressionExecutor::ExpressionExecutor(DatabaseInstance &db) : ExpressionExecutor(db.GetContext()) {
+}
+
+ExpressionExecutor::ExpressionExecutor(DatabaseInstance &db, const Expression &expression) : ExpressionExecutor(db) {
+	AddExpression(expression);
+}
+
+ExpressionExecutor::ExpressionExecutor(DatabaseInstance &db, const vector<unique_ptr<Expression>> &exprs)
+    : ExpressionExecutor(db) {
 	D_ASSERT(exprs.size() > 0);
 	for (auto &expr : exprs) {
 		AddExpression(*expr);
 	}
 }
 
-ExpressionExecutor::ExpressionExecutor() : context(nullptr) {
-}
-
-bool ExpressionExecutor::HasContext() {
+Context &ExpressionExecutor::GetContext() {
 	return context;
 }
 
-ClientContext &ExpressionExecutor::GetContext() {
-	if (!context) {
-		throw InternalException("Calling ExpressionExecutor::GetContext on an expression executor without a context");
+bool ExpressionExecutor::HasClientContext() {
+	return context.IsClient();
+}
+
+ClientContext &ExpressionExecutor::GetClientContext() {
+	auto client_context = context.TryGetClientContext();
+	if (!client_context) {
+		throw InternalException(
+		    "Calling ExpressionExecutor::GetClientContext on an expression executor without a client context");
 	}
-	return *context;
+	return *client_context;
 }
 
-optional_ptr<ClientContext> ExpressionExecutor::GetContextPtr() {
-	return context;
+optional_ptr<ClientContext> ExpressionExecutor::TryGetClientContext() {
+	return context.TryGetClientContext();
 }
 
 Allocator &ExpressionExecutor::GetAllocator() {
-	return context ? Allocator::Get(*context) : Allocator::DefaultAllocator();
+	return Allocator::Get(context.GetDatabase());
 }
 
 void ExpressionExecutor::AddExpression(const Expression &expr) {
@@ -92,7 +121,7 @@ void ExpressionExecutor::Execute(DataChunk *input, DataChunk &result) {
 		ExecuteExpression(i, result.data[i]);
 	}
 	result.SetChildCardinality(input ? input->size() : 1);
-	result.Verify(context);
+	result.Verify(context.GetDatabase());
 }
 
 void ExpressionExecutor::ExecuteExpression(DataChunk &input, Vector &result) {
@@ -114,13 +143,13 @@ idx_t ExpressionExecutor::SelectExpression(DataChunk &input, SelectionVector &se
 }
 
 idx_t ExpressionExecutor::SelectExpression(DataChunk &input, SelectionVector &result_sel,
-                                           optional_ptr<SelectionVector> current_sel, idx_t current_count) {
+                                           optional_ptr<const SelectionVector> current_sel, idx_t current_count) {
 	return SelectExpression(input, result_sel, nullptr, current_sel, current_count);
 }
 
 idx_t ExpressionExecutor::SelectExpression(DataChunk &input, optional_ptr<SelectionVector> true_sel,
                                            optional_ptr<SelectionVector> false_sel,
-                                           optional_ptr<SelectionVector> current_sel, idx_t current_count) {
+                                           optional_ptr<const SelectionVector> current_sel, idx_t current_count) {
 	D_ASSERT(expressions.size() == 1);
 	D_ASSERT(current_count <= input.size());
 	SetChunk(&input);
@@ -146,6 +175,10 @@ void ExpressionExecutor::ExecuteExpression(idx_t expr_idx, Vector &result, const
 }
 
 Value ExpressionExecutor::EvaluateScalar(ClientContext &context, const Expression &expr, bool allow_unfoldable) {
+	return EvaluateScalar(context.GetContext(), expr, allow_unfoldable);
+}
+
+Value ExpressionExecutor::EvaluateScalar(Context &context, const Expression &expr, bool allow_unfoldable) {
 	D_ASSERT(allow_unfoldable || expr.IsFoldable());
 	D_ASSERT(expr.IsScalar());
 	// use an ExpressionExecutor to execute the expression
@@ -161,6 +194,10 @@ Value ExpressionExecutor::EvaluateScalar(ClientContext &context, const Expressio
 }
 
 bool ExpressionExecutor::TryEvaluateScalar(ClientContext &context, const Expression &expr, Value &result) {
+	return TryEvaluateScalar(context.GetContext(), expr, result);
+}
+
+bool ExpressionExecutor::TryEvaluateScalar(Context &context, const Expression &expr, Value &result) {
 	try {
 		result = EvaluateScalar(context, expr);
 		return true;
@@ -181,11 +218,15 @@ void ExpressionExecutor::Verify(const Expression &expr, Vector &vector, idx_t co
 		Vector::DebugTransformToDictionary(vector);
 	}
 	if (debug_vector_verification == DebugVectorVerification::VARIANT_VECTOR) {
-		// LAMBDA is not a value - its slot only holds a placeholder, so there is nothing to round-trip
+		// LAMBDA is not a value - its slot only holds a placeholder, so there is nothing to round-trip;
+		// VARIANT holds decimals of at most 38 digits
 		if (TypeVisitor::Contains(vector.GetType(), [](const LogicalType &type) {
 			    if (type.IsJSONType() || type.id() == LogicalTypeId::VARIANT || type.id() == LogicalTypeId::UNION ||
 			        type.id() == LogicalTypeId::ENUM || type.id() == LogicalTypeId::TYPE ||
 			        type.id() == LogicalTypeId::TUPLE || type.id() == LogicalTypeId::LAMBDA) {
+				    return true;
+			    }
+			    if (type.id() == LogicalTypeId::DECIMAL && DecimalType::GetWidth(type) > Decimal::MAX_WIDTH_INT128) {
 				    return true;
 			    }
 			    return false;
@@ -201,21 +242,13 @@ void ExpressionExecutor::Verify(const Expression &expr, Vector &vector, idx_t co
 		Vector intermediate(LogicalType::VARIANT(), cast_count);
 
 		//! First cast to VARIANT
-		if (HasContext()) {
-			VectorOperations::Cast(GetContext(), vector, intermediate, cast_count, true);
-		} else {
-			VectorOperations::DefaultCast(vector, intermediate, cast_count, true);
-		}
+		VectorOperations::Cast(GetContext(), vector, intermediate, cast_count, true);
 		intermediate.Verify();
 		//! FIXME: this is probably also where we want to test 'variant_normalize'
 
 		Vector result(vector.GetType(), cast_count);
 		//! Then cast back into the original type
-		if (HasContext()) {
-			VectorOperations::Cast(GetContext(), intermediate, result, cast_count, true);
-		} else {
-			VectorOperations::DefaultCast(intermediate, result, cast_count, true);
-		}
+		VectorOperations::Cast(GetContext(), intermediate, result, cast_count, true);
 		if (input_is_constant) {
 			result.SetVectorType(VectorType::CONSTANT_VECTOR);
 			FlatVector::SetSize(result, count_t(count));
@@ -238,6 +271,8 @@ void ExpressionExecutor::Verify(const Expression &expr, Vector &vector, idx_t co
 unique_ptr<ExpressionState> ExpressionExecutor::InitializeState(const Expression &expr,
                                                                 ExpressionExecutorState &state) {
 	switch (expr.GetExpressionClass()) {
+	case ExpressionClass::BOUND_CASE_OPERAND:
+		return make_uniq<ExpressionState>(expr, state);
 	case ExpressionClass::BOUND_REF:
 		return InitializeState(expr.Cast<BoundReferenceExpression>(), state);
 	case ExpressionClass::BOUND_CASE:
@@ -267,6 +302,7 @@ void ExpressionExecutor::Execute(const Expression &expr, ExpressionState *state,
 	if (result.GetVectorType() == VectorType::FLAT_VECTOR) {
 		// We do not initialize vector caches for these expressions.
 		if (expr.GetExpressionClass() != ExpressionClass::BOUND_REF &&
+		    expr.GetExpressionClass() != ExpressionClass::BOUND_CASE_OPERAND &&
 		    expr.GetExpressionClass() != ExpressionClass::BOUND_CONSTANT &&
 		    expr.GetExpressionClass() != ExpressionClass::BOUND_PARAMETER) {
 			D_ASSERT(FlatVector::Validity(result).CheckAllValid(count));
@@ -283,9 +319,21 @@ void ExpressionExecutor::Execute(const Expression &expr, ExpressionState *state,
 		    result.GetType(), expr.GetReturnType());
 	}
 	switch (expr.GetExpressionClass()) {
+	case ExpressionClass::BOUND_CASE_OPERAND:
+		if (!state->root.case_operand) {
+			throw InternalException("CASE operand reference outside its enclosing CASE");
+		}
+		if (sel) {
+			result.Slice(*state->root.case_operand, *sel, count);
+		} else {
+			result.Reference(*state->root.case_operand);
+		}
+		Verify(expr, result, count);
+		return;
 	case ExpressionClass::BOUND_REF:
 		Execute(expr.Cast<BoundReferenceExpression>(), state, sel, count, result);
-		break;
+		Verify(expr, result, count);
+		return;
 	case ExpressionClass::BOUND_CASE:
 		Execute(expr.Cast<BoundCaseExpression>(), state, sel, count, result);
 		break;
@@ -310,9 +358,8 @@ void ExpressionExecutor::Execute(const Expression &expr, ExpressionState *state,
 	default:
 		throw InternalException("Attempting to execute expression of unknown type!");
 	}
-	if (expr.GetExpressionClass() != ExpressionClass::BOUND_REF && result.size() != count_t(count)) {
-		// BoundReferenceExpression shares buffer with its source - we cannot resize it
-		// all other expressions produce a fresh result vector that we own
+	if (result.size() != count_t(count)) {
+		// References above share their source buffer. Other expressions own the result.
 		FlatVector::SetSize(result, count_t(count));
 	}
 	Verify(expr, result, count);

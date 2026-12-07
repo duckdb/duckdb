@@ -11,6 +11,7 @@
 #include "duckdb/execution/operator/aggregate/aggregate_object.hpp"
 #include "duckdb/parallel/thread_context.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
+#include "duckdb/common/vector_operations/vector_operations.hpp"
 
 namespace duckdb {
 
@@ -109,7 +110,15 @@ void WindowScalarFunc(DataChunk &args, ExpressionState &state, Vector &result) {
 		eval_exec.Execute(args, eval_chunk);
 	}
 
-	wexec->Evaluate(context, 0, eval_chunk, result, sink, count);
+	if (TypeIsConstantSize(result.GetType().InternalType())) {
+		wexec->Evaluate(context, 0, eval_chunk, result, sink, count);
+		return;
+	}
+	//	Aggregates can return data that is owned by their states (e.g., string_agg),
+	//	and the states are destroyed with the executor when this function returns: copy the data into the result
+	Vector owned_by_states(result.GetType(), count);
+	wexec->Evaluate(context, 0, eval_chunk, owned_by_states, sink, count);
+	VectorOperations::Copy(owned_by_states, result, count, 0, 0);
 }
 
 } // namespace

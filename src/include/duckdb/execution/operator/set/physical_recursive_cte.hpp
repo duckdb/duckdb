@@ -72,6 +72,9 @@ struct RecursiveCTEKeyedProperties {
 	//! Every aggregate result fits a fixed-width or string slot, so the commit can materialize the finalized values
 	//! per group and reads consume them without invoking aggregate callbacks
 	bool materialize_finalized_values = false;
+	//! Per payload aggregate, the plain read of its finalized value from the state; an invalid read keeps a
+	//! region slot
+	vector<AggregateStateValueRead> state_projections;
 
 	static RecursiveCTEKeyedProperties Derive(const PhysicalRecursiveCTE &op);
 };
@@ -136,6 +139,8 @@ public:
 	vector<idx_t> key_representative_indices;
 	// Contains SQL-level distinct comparisons for the finalized payload columns
 	vector<unique_ptr<Expression>> payload_comparisons;
+	//! DISTINCT FROM comparison of the previous and current value of every payload column
+	vector<unique_ptr<Expression>> payload_distinct_from;
 	//! Physical-only partial-key indexes required by direct recursive state probes.
 	vector<RecursiveCTEPartialKeySpec> partial_key_index_specs;
 	//! Physical recursive inputs inside the recursive member

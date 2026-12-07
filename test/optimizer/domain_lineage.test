@@ -1,0 +1,149 @@
+# name: test/optimizer/domain_lineage.test
+# description: Shared domain containment preserves tuples and filtering producer boundaries
+# group: [optimizer]
+
+statement ok
+CREATE TABLE lineage_facts AS SELECT i%4 k, i%4 other FROM range(40) t(i);
+
+statement ok
+CREATE TABLE lineage_keys AS SELECT i k FROM range(4) t(i);
+
+# Aliases in one tuple meet at different depths in the same producer ancestry.
+query II
+WITH source AS MATERIALIZED (SELECT * FROM lineage_keys),
+p AS MATERIALIZED (SELECT k a, k b FROM source),
+q AS MATERIALIZED (SELECT a, a c FROM p)
+SELECT d.a, r.n
+FROM q d LEFT JOIN (
+    SELECT keys.a, keys.c, coalesce(agg.n, 0) n
+    FROM (SELECT a, c FROM q GROUP BY a, c) keys LEFT JOIN (
+        SELECT f.k, f.other, count(*) n FROM lineage_facts f
+        SEMI JOIN p ON f.k=p.a AND f.other=p.b GROUP BY f.k, f.other
+    ) agg ON keys.a IS NOT DISTINCT FROM agg.k AND keys.c IS NOT DISTINCT FROM agg.other
+) r ON d.a IS NOT DISTINCT FROM r.a AND d.c IS NOT DISTINCT FROM r.c
+ORDER BY ALL;
+----
+0	10
+1	10
+2	10
+3	10
+
+# The original domain cannot cross a filtered producer edge.
+query II
+WITH source AS MATERIALIZED (SELECT * FROM lineage_keys),
+p AS MATERIALIZED (SELECT k a, k b FROM source WHERE k<2),
+q AS MATERIALIZED (SELECT k a, k c FROM source)
+SELECT d.a, r.n
+FROM q d LEFT JOIN (
+    SELECT keys.a, keys.c, coalesce(agg.n, 0) n
+    FROM (SELECT a, c FROM q GROUP BY a, c) keys LEFT JOIN (
+        SELECT f.k, f.other, count(*) n FROM lineage_facts f
+        SEMI JOIN p ON f.k=p.a AND f.other=p.b GROUP BY f.k, f.other
+    ) agg ON keys.a IS NOT DISTINCT FROM agg.k AND keys.c IS NOT DISTINCT FROM agg.other
+) r ON d.a IS NOT DISTINCT FROM r.a AND d.c IS NOT DISTINCT FROM r.c
+ORDER BY ALL;
+----
+0	10
+1	10
+2	0
+3	0
+
+# A filtered producer still contains its own readers.
+query II
+WITH source AS MATERIALIZED (SELECT * FROM lineage_keys),
+p AS MATERIALIZED (SELECT k a, k b FROM source WHERE k<2),
+q AS MATERIALIZED (SELECT a, b FROM p)
+SELECT d.a, (SELECT count(*) FROM lineage_facts f
+    WHERE f.k=d.a AND f.other=d.b) FROM q d ORDER BY ALL;
+----
+0	10
+1	10
+
+# Computed producer keys retain their tuple relationship.
+query II
+WITH source AS MATERIALIZED (SELECT * FROM lineage_keys),
+p AS MATERIALIZED (SELECT k a, (k+1)%4 b FROM source)
+SELECT d.a, (SELECT count(*) FROM lineage_facts f
+    WHERE f.k=d.a AND f.other=d.b) FROM p d ORDER BY ALL;
+----
+0	0
+1	0
+2	0
+3	0
+
+# Keys produced by a join retain their tuple relationship.
+query II
+WITH source AS MATERIALIZED (SELECT * FROM lineage_keys),
+p AS MATERIALIZED (SELECT l.k a, r.k b FROM source l JOIN source r ON l.k<>r.k)
+SELECT d.a, (SELECT count(*) FROM lineage_facts f
+    WHERE f.k=d.a AND f.other=d.b) FROM p d ORDER BY ALL;
+----
+0	0
+0	0
+0	0
+1	0
+1	0
+1	0
+2	0
+2	0
+2	0
+3	0
+3	0
+3	0
+
+# Sibling consumers retain independent containment proofs after a rewrite.
+query TII
+WITH source AS MATERIALIZED (SELECT * FROM lineage_keys),
+p AS MATERIALIZED (SELECT k FROM source WHERE k<2)
+SELECT 'all', d.k, a.n FROM source d LEFT JOIN (
+    SELECT f.k, count(*) n FROM lineage_facts f SEMI JOIN source s ON f.k=s.k GROUP BY f.k
+) a USING(k)
+UNION ALL
+SELECT 'partial', d.k, a.n FROM source d LEFT JOIN (
+    SELECT f.k, count(*) n FROM lineage_facts f SEMI JOIN p ON f.k=p.k GROUP BY f.k
+) a USING(k) ORDER BY ALL;
+----
+all	0	10
+all	1	10
+all	2	10
+all	3	10
+partial	0	10
+partial	1	10
+partial	2	NULL
+partial	3	NULL
+
+# Wide decimals use BIGNUM statistics, including keys propagated through a CTE.
+statement ok
+ATTACH '{TEST_DIR}/domain_lineage_wide.db' AS wide (STORAGE_VERSION 'latest');
+
+statement ok
+USE wide;
+
+statement ok
+CREATE TABLE wide_keys AS SELECT i::DECIMAL(50, 0) k FROM range(4) t(i);
+
+statement ok
+INSERT INTO wide_keys VALUES ('12345678901234567890123456789012345678901234567890'), (NULL);
+
+query TI
+WITH keys AS MATERIALIZED (SELECT k FROM wide_keys)
+SELECT d.k::VARCHAR, (SELECT count(*) FROM wide_keys f WHERE f.k=d.k)
+FROM keys d ORDER BY d.k;
+----
+0	1
+1	1
+2	1
+3	1
+12345678901234567890123456789012345678901234567890	1
+NULL	0
+
+query TI
+SELECT k::VARCHAR, EXISTS (SELECT 1 FROM wide_keys w WHERE w.k=p.k)
+FROM wide_keys p ORDER BY p.k;
+----
+0	true
+1	true
+2	true
+3	true
+12345678901234567890123456789012345678901234567890	true
+NULL	false

@@ -51,6 +51,8 @@ public:
 
 public:
 	vector<ColumnBinding> GetColumnBindings() override;
+	//! Resolve this join's layout from already resolved children.
+	vector<ColumnBinding> GetColumnBindings(const vector<ColumnBinding> &left, const vector<ColumnBinding> &right);
 	vector<TableIndex> GetTableIndex() const override;
 	string GetName() const override;
 

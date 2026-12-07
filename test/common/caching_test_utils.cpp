@@ -1,6 +1,8 @@
+#include "test_helpers.hpp"
 #include "caching_test_utils.hpp"
 
 #include "duckdb/common/algorithm.hpp"
+#include "test_helpers.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/string_util.hpp"
 
@@ -8,15 +10,15 @@ namespace duckdb {
 
 CachingTestFileGuard::CachingTestFileGuard(const string &filename, const string &content)
     : file_path(TestCreatePath(filename)) {
-	auto local_fs = FileSystem::CreateLocal();
-	auto handle = local_fs->OpenFile(file_path, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE);
-	handle->Write(QueryContext(), const_cast<char *>(content.data()), content.size(), 0);
+	auto &local_fs = TestLocalFileSystem();
+	auto handle = local_fs.OpenFile(file_path, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE);
+	handle->Write(TestServicesContext(), const_cast<char *>(content.data()), content.size(), 0);
 	handle->Sync();
 }
 
 CachingTestFileGuard::~CachingTestFileGuard() {
-	auto local_fs = FileSystem::CreateLocal();
-	local_fs->TryRemoveFile(file_path);
+	auto &local_fs = TestLocalFileSystem();
+	local_fs.TryRemoveFile(file_path);
 }
 
 const string &CachingTestFileGuard::GetPath() const {
@@ -47,12 +49,11 @@ FileMetadata SimpleTrackingFileSystem::Stats(FileHandle &handle) {
 	return metadata;
 }
 
-unique_ptr<FileHandle> SimpleTrackingFileSystem::OpenFile(const string &path, FileOpenFlags flags,
-                                                          optional_ptr<FileOpener> opener) {
+unique_ptr<FileHandle> SimpleTrackingFileSystem::OpenFile(Context &context, const string &path, FileOpenFlags flags) {
 	if (!StringUtil::StartsWith(path, CACHING_TEST_REMOTE_PREFIX)) {
-		return LocalFileSystem::OpenFile(path, flags, opener);
+		return LocalFileSystem::OpenFile(context, path, flags);
 	}
-	auto handle = LocalFileSystem::OpenFile(path.substr(CACHING_TEST_REMOTE_PREFIX.size()), flags, opener);
+	auto handle = LocalFileSystem::OpenFile(context, path.substr(CACHING_TEST_REMOTE_PREFIX.size()), flags);
 	handle->path = path;
 	return handle;
 }
@@ -65,11 +66,13 @@ void SimpleTrackingFileSystem::Read(FileHandle &handle, void *buffer, int64_t nr
 	LocalFileSystem::Read(handle, buffer, nr_bytes, location);
 }
 
-vector<pair<idx_t, idx_t>> SimpleTrackingFileSystem::TakeReads() {
+vector<FileRange> SimpleTrackingFileSystem::TakeReads() {
 	annotated_lock_guard<annotated_mutex> guard(reads_lock);
 	auto result = std::move(reads);
 	reads.clear();
-	std::sort(result.begin(), result.end());
+	std::sort(result.begin(), result.end(), [](const FileRange &a, const FileRange &b) {
+		return a.offset < b.offset || (a.offset == b.offset && a.length < b.length);
+	});
 	return result;
 }
 
