@@ -1,4 +1,5 @@
 #include "duckdb/planner/logical_plan_verifier.hpp"
+#include "duckdb/parser/common_table_expression_info.hpp"
 #include "duckdb/parser/expression/comparison_expression.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
@@ -12,14 +13,21 @@
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/remove_unused_columns.hpp"
+#include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/statement/logical_plan_statement.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
+#include "duckdb/planner/collation_binding.hpp"
 #include "duckdb/planner/logical_plan_sql_exporter.hpp"
 #include "duckdb/planner/sql_export_helpers.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_secure_view.hpp"
 #include "duckdb/planner/planner.hpp"
+#include "duckdb/planner/expression/bound_comparison_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/planner/filter/expression_filter.hpp"
+#include "duckdb/planner/filter/table_filter_functions.hpp"
 #include <stdexcept>
 #include <type_traits>
 #include "logical_plan_sql_export_test_helpers.hpp"
@@ -426,7 +434,8 @@ TEST_CASE("Table SQL export distinguishes pruning hints from row filters",
 			auto &donor_get =
 			    FindLogicalPlanExportOperator(*donor, LogicalOperatorType::LOGICAL_GET)->Cast<LogicalGet>();
 			REQUIRE(donor_get.table_filters.HasMultiColumnFilters());
-			REQUIRE_FALSE(donor_get.table_filters.HasFilters());
+			REQUIRE(donor_get.table_filters.HasFilters());
+			REQUIRE(donor_get.table_filters.ColumnFilterCount() == 0);
 			get.table_filters = std::move(donor_get.table_filters);
 			if (binary) {
 				plan = plan->Copy(*connection.context);
@@ -482,6 +491,52 @@ TEST_CASE("Table SQL export distinguishes pruning hints from row filters",
 		REQUIRE_NO_FAIL(*fresh);
 		REQUIRE(generated->GetTypes() == fresh->GetTypes());
 		REQUIRE(SQLExportRows(*generated, false) == SQLExportRows(*fresh, false));
+	}
+	connection.Rollback();
+}
+
+TEST_CASE("Table SQL export preserves required predicates mixed with optional hints",
+          "[sql_export][logical_plan_sql_export]") {
+	DuckDB db;
+	Connection connection(db);
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE mixed_hints AS SELECT i FROM range(100)t(i)"));
+	connection.BeginTransaction();
+	for (bool adaptive : {false, true}) {
+		for (bool binary : {false, true}) {
+			INFO("adaptive=" << adaptive << ", binary=" << binary);
+			auto plan = OptimizeLogicalPlanExportQuery(connection, "SELECT i FROM mixed_hints WHERE i>50");
+			auto &get = FindLogicalPlanExportOperator(*plan, LogicalOperatorType::LOGICAL_GET)->Cast<LogicalGet>();
+			REQUIRE(get.table_filters.HasFilters());
+			// Both kinds of optional hint are redundant with the mandatory predicate in the complete plan.
+			auto predicate = BoundComparisonExpression::Create(
+			    ExpressionType::COMPARE_GREATERTHAN, make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0ULL),
+			    make_uniq<BoundConstantExpression>(Value::BIGINT(25)));
+			auto optional =
+			    adaptive ? CreateSelectivityOptionalFilterExpression(std::move(predicate), LogicalType::BIGINT, 0.9f, 6)
+			             : CreateOptionalFilterExpression(std::move(predicate), LogicalType::BIGINT);
+			get.table_filters.PushFilter(ProjectionIndex(0), make_uniq<ExpressionFilter>(std::move(optional)));
+			if (binary) {
+				plan = plan->Copy(*connection.context);
+				plan->ResolveOperatorTypes();
+			}
+			auto &copied_get =
+			    FindLogicalPlanExportOperator(*plan, LogicalOperatorType::LOGICAL_GET)->Cast<LogicalGet>();
+			const auto &filter =
+			    copied_get.table_filters.GetFilterByColumnIndex(ProjectionIndex(0)).Cast<ExpressionFilter>();
+			// The mandatory conjunct must survive both the optional wrapper and legacy serialization.
+			REQUIRE_FALSE(ExpressionFilter::IsPruningOnlyExpression(*filter.expr));
+			auto exported = LogicalPlanSQLExporter::Export(*connection.context, *plan);
+			REQUIRE(exported.IsSuccess());
+			REQUIRE_NO_FAIL(connection.Query("SET debug_disable_optimizer=true"));
+			auto native = connection.Query(make_uniq<LogicalPlanStatement>(std::move(plan)));
+			REQUIRE_NO_FAIL(*native);
+			REQUIRE(native->RowCount() == 49);
+			REQUIRE_NO_FAIL(connection.Query("SET debug_disable_optimizer=false"));
+			auto generated = connection.Query(exported.GetValue().query->ToString());
+			REQUIRE_NO_FAIL(*generated);
+			REQUIRE(generated->GetTypes() == native->GetTypes());
+			REQUIRE(SQLExportRows(*generated, false) == SQLExportRows(*native, false));
+		}
 	}
 	connection.Rollback();
 }
@@ -720,6 +775,102 @@ static void RequireReplacementResult(Connection &connection, LogicalOperator &pl
 			                               expected->Collection().GetValue(column, row)));
 		}
 	}
+}
+
+// SQL cannot select a replacement boundary or set its C++ materialization policy.
+// Exercise the API here and use the resulting SQL to check evaluation and optimization.
+TEST_CASE("Source replacement materialization is selected per boundary",
+          "[sql_export][logical_plan_sql_export][source_materialization]") {
+	DuckDB db(nullptr);
+	Connection connection(db);
+	REQUIRE_NO_FAIL(connection.Query("CREATE SEQUENCE source_calls"));
+	connection.BeginTransaction();
+	auto plan =
+	    BindResolvedReplacementPlan(connection, "SELECT a.i,a.i,b.i FROM range(3) a(i),range(1) b(i) ORDER BY a.i");
+	auto cross = FindLogicalPlanExportOperator(*plan, LogicalOperatorType::LOGICAL_CROSS_PRODUCT);
+	REQUIRE(cross);
+	vector<LogicalPlanSQLExportReplacement> replacements;
+	replacements.push_back(
+	    {*cross->children[0],
+	     ReplacementRelation(connection, *cross->children[0], "SELECT nextval('source_calls') FROM range(3)"),
+	     CTEMaterialize::CTE_MATERIALIZE_ALWAYS});
+	replacements.push_back(
+	    {*cross->children[1], ReplacementRelation(connection, *cross->children[1], "SELECT 42::BIGINT")});
+	idx_t expected_materialized = 1;
+	SECTION("explicit single evaluation") {
+	}
+	SECTION("normal CTE rules preserve volatile evaluation") {
+		replacements[0].materialized = CTEMaterialize::CTE_MATERIALIZE_DEFAULT;
+		expected_materialized = 0;
+	}
+	auto exported = LogicalPlanSQLExporter::ExportWithSources(*connection.context, *plan, replacements);
+	REQUIRE(exported.IsSuccess());
+	auto &definitions = exported.GetValue().query->cte_map.map;
+	REQUIRE(definitions.size() == 2);
+	idx_t materialized = 0, default_policy = 0;
+	for (auto &entry : definitions) {
+		materialized += entry.second->materialized == CTEMaterialize::CTE_MATERIALIZE_ALWAYS;
+		default_policy += entry.second->materialized == CTEMaterialize::CTE_MATERIALIZE_DEFAULT;
+	}
+	REQUIRE(materialized == expected_materialized);
+	REQUIRE(default_policy == 2 - expected_materialized);
+	RequireReplacementResult(connection, *plan, replacements,
+	                         "VALUES (1::BIGINT,1::BIGINT,42::BIGINT),(2,2,42),(3,3,42)");
+	auto calls = connection.Query("SELECT currval('source_calls')");
+	REQUIRE_NO_FAIL(*calls);
+	REQUIRE(calls->Collection().GetValue(0, 0) == Value::BIGINT(3));
+	connection.Rollback();
+}
+
+TEST_CASE("Source replacement policy preserves optimizer and user CTE choices",
+          "[sql_export][logical_plan_sql_export][source_materialization]") {
+	DuckDB db(nullptr);
+	Connection connection(db);
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE source_values AS SELECT i FROM range(10) t(i)"));
+	connection.BeginTransaction();
+	string query = "SELECT i FROM range(10) t(i) WHERE i=3";
+	bool user_cte = false, empty = false, nested_cte = false;
+	SECTION("filter pushdown") {
+	}
+	SECTION("empty input pruning") {
+		query = "SELECT i FROM range(10) t(i) WHERE false";
+		empty = true;
+	}
+	SECTION("user materialized CTE") {
+		query = "WITH q AS MATERIALIZED (SELECT i FROM range(10) t(i)) SELECT i FROM q WHERE i=3";
+		user_cte = true;
+	}
+	SECTION("materialized CTE inside replacement") {
+		nested_cte = true;
+	}
+	auto plan = BindResolvedReplacementPlan(connection, query);
+	auto boundary = FindLogicalPlanExportOperator(*plan, LogicalOperatorType::LOGICAL_GET);
+	REQUIRE(boundary);
+	for (auto policy : {CTEMaterialize::CTE_MATERIALIZE_ALWAYS, CTEMaterialize::CTE_MATERIALIZE_DEFAULT,
+	                    CTEMaterialize::CTE_MATERIALIZE_NEVER}) {
+		vector<LogicalPlanSQLExportReplacement> replacements;
+		auto source_sql = nested_cte ? "WITH r AS MATERIALIZED (SELECT i FROM source_values) SELECT i FROM r"
+		                             : "SELECT i FROM source_values";
+		replacements.push_back({*boundary, ReplacementRelation(connection, *boundary, source_sql), policy});
+		auto exported = LogicalPlanSQLExporter::ExportWithSources(*connection.context, *plan, replacements);
+		REQUIRE(exported.IsSuccess());
+		auto optimized = OptimizeLogicalPlanExportQuery(connection, exported.GetValue().query->ToString());
+		if (!empty) {
+			bool expect_materialized = policy == CTEMaterialize::CTE_MATERIALIZE_ALWAYS || user_cte || nested_cte;
+			REQUIRE(bool(FindLogicalPlanExportOperator(*optimized, LogicalOperatorType::LOGICAL_MATERIALIZED_CTE)) ==
+			        expect_materialized);
+			if (!expect_materialized) {
+				auto get = FindLogicalPlanExportOperator(*optimized, LogicalOperatorType::LOGICAL_GET);
+				REQUIRE(get);
+				REQUIRE(get->Cast<LogicalGet>().table_filters.HasFilters());
+			}
+		} else if (policy != CTEMaterialize::CTE_MATERIALIZE_ALWAYS) {
+			REQUIRE(FindLogicalPlanExportOperator(*optimized, LogicalOperatorType::LOGICAL_EMPTY_RESULT));
+			REQUIRE_FALSE(FindLogicalPlanExportOperator(*optimized, LogicalOperatorType::LOGICAL_GET));
+		}
+		RequireReplacementResult(connection, *plan, replacements, query);
+	}
+	connection.Rollback();
 }
 
 // Only the API can select an existing operator as a replacement boundary. The
@@ -974,6 +1125,105 @@ TEST_CASE("LIMIT reconstruction respects replacement boundaries",
 		RequireReplacementResult(connection, *plan, replacements, "SELECT 0::BIGINT");
 	}
 	connection.Rollback();
+}
+
+// SQL cannot replace a bound dummy scan. This API check establishes that its replacement
+// supplies the row stream even when the parent only projects scalar expressions.
+TEST_CASE("Scalar projections preserve replacement dummy cardinality",
+          "[sql_export][logical_plan_sql_export][plan_views]") {
+	DuckDB db(nullptr);
+	Connection connection(db);
+	connection.BeginTransaction();
+	auto plan = BindResolvedReplacementPlan(connection, "SELECT 42::INTEGER, NULL::VARCHAR");
+	auto dummy = FindLogicalPlanExportOperator(*plan, LogicalOperatorType::LOGICAL_DUMMY_SCAN);
+	REQUIRE(dummy);
+	RequireReplacementResult(connection, *plan, {}, "SELECT 42::INTEGER, NULL::VARCHAR");
+	for (auto count : {0, 1, 3}) {
+		auto rows = std::to_string(count);
+		vector<LogicalPlanSQLExportReplacement> replacements;
+		replacements.push_back(
+		    {*dummy, ReplacementRelation(connection, *dummy, "SELECT NULL::INTEGER FROM range(" + rows + ")")});
+		RequireReplacementResult(connection, *plan, replacements,
+		                         "SELECT 42::INTEGER, NULL::VARCHAR FROM range(" + rows + ")");
+	}
+	connection.Rollback();
+}
+
+// Replacing the singleton input of a bound VALUES node also requires the source API.
+TEST_CASE("VALUES preserves replacement dummy cardinality", "[sql_export][logical_plan_sql_export][plan_views]") {
+	DuckDB db(nullptr);
+	Connection connection(db);
+	connection.BeginTransaction();
+	auto plan = BindResolvedReplacementPlan(connection, "VALUES (42::INTEGER), (42::INTEGER)");
+	auto dummy = FindLogicalPlanExportOperator(*plan, LogicalOperatorType::LOGICAL_DUMMY_SCAN);
+	REQUIRE(dummy);
+	RequireReplacementResult(connection, *plan, {}, "VALUES (42::INTEGER), (42::INTEGER)");
+	for (auto count : {0, 1, 3}) {
+		auto rows = std::to_string(count);
+		vector<LogicalPlanSQLExportReplacement> replacements;
+		replacements.push_back(
+		    {*dummy, ReplacementRelation(connection, *dummy, "SELECT NULL::INTEGER FROM range(" + rows + ")")});
+		RequireReplacementResult(connection, *plan, replacements, "SELECT 42::INTEGER FROM range(" + rows + " * 2)");
+	}
+	connection.Rollback();
+}
+
+// A default collation given when a database is opened is not resolved until a statement collates under it, so a
+// session can hold one that does not bind. SET default_collation resolves the name: no SQL statement reaches that
+// state, and a restart in the SQL test runner opens the database without the option.
+TEST_CASE("Scan filter SQL export does not bind a default collation that the session cannot bind",
+          "[sql_export][logical_plan_sql_export][table_source_sql]") {
+	auto extension_directory = TestJoinPath(TestDirectoryPath(), "sql_export_default_collation_extensions");
+	TestDeleteDirectory(extension_directory);
+	TestCreateDirectory(extension_directory);
+	// A collation of an extension that is not loaded, one that shares its name with a function of another extension,
+	// two collations that are not combinable, and a combination with a part that does not exist.
+	for (auto default_collation : {"de", "chr", "sql_export_first.sql_export_second", "nocase.sql_export_missing"}) {
+		CAPTURE(default_collation);
+		DBConfig config;
+		config.options.load_extensions = false;
+		config.SetOptionByName("extension_directory", extension_directory);
+		config.SetOptionByName("autoload_known_extensions", true);
+		config.SetOptionByName("autoinstall_known_extensions", false);
+		config.SetOptionByName("default_collation", default_collation);
+		DuckDB db(nullptr, &config);
+		Connection connection(db);
+		ExtensionLoader loader(*db.instance, "sql_export_collation_probe");
+		for (auto name : {"sql_export_first", "sql_export_second"}) {
+			CreateScalarFunctionInfo info(
+			    ScalarFunction(name, {LogicalType::VARCHAR}, LogicalType::VARCHAR, ScalarFunction::NopFunction));
+			info.SetQualifiedName(QualifiedName(info.GetQualifiedName().Catalog(), CollationFunctions::GetSchema(),
+			                                    info.GetFunctionName()));
+			loader.RegisterFunction(std::move(info));
+		}
+		REQUIRE_NO_FAIL(connection.Query("CREATE TABLE strings(k INTEGER, s VARCHAR)"));
+		REQUIRE_NO_FAIL(connection.Query(
+		    "INSERT INTO strings VALUES (1, 'a'), (2, 'A'), (3, 'b'), (4, NULL), (5, 'ab'), (6, 'Ab')"));
+
+		// The constant states the collation the comparison is bound under: the text does not depend on the default.
+		auto text = connection.Query("EXPLAIN (SQL) SELECT k FROM strings WHERE s COLLATE \"C\" = 'A'");
+		REQUIRE_NO_FAIL(*text);
+		REQUIRE_THAT(text->Collection().GetValue(1, 0).ToString(),
+		             Catch::Contains("(r0.column1 = CAST('A' COLLATE C AS VARCHAR))"));
+		// The byte range of a prefix states no collation and would take the default, which is taken to push a key
+		// function: both operands are stated as binary.
+		text = connection.Query("EXPLAIN (SQL) SELECT k FROM strings WHERE s COLLATE \"C\" LIKE 'a%'");
+		REQUIRE_NO_FAIL(*text);
+		REQUIRE_THAT(text->Collection().GetValue(1, 0).ToString(),
+		             Catch::Contains("(r0.column1 COLLATE \"binary\" >= CAST('a' COLLATE \"binary\" AS VARCHAR))"));
+
+		REQUIRE_NO_FAIL(connection.Query("SET debug_verify_statement='explain_sql_strict'"));
+		auto result = connection.Query("SELECT k FROM strings WHERE s COLLATE \"C\" = 'A'");
+		REQUIRE(CHECK_COLUMN(result, 0, {2}));
+		result = connection.Query("SELECT k FROM strings WHERE s COLLATE \"C\" LIKE 'a%' ORDER BY k");
+		REQUIRE(CHECK_COLUMN(result, 0, {1, 5}));
+		result = connection.Query("SELECT k FROM strings WHERE contains(s COLLATE \"C\", 'A') ORDER BY k");
+		REQUIRE(CHECK_COLUMN(result, 0, {2, 6}));
+
+		// the export has loaded no extension
+		REQUIRE_FALSE(db.instance->ExtensionIsLoaded("icu"));
+		REQUIRE_FALSE(db.instance->ExtensionIsLoaded("core_functions"));
+	}
 }
 
 } // namespace logical_plan_sql_export_test

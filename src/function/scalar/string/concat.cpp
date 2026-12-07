@@ -1,6 +1,8 @@
+#include "duckdb/common/types/decimal.hpp"
 #include "duckdb/common/vector/constant_vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
+#include "duckdb/common/vector/shared_child_vector.hpp"
 #include "duckdb/common/vector/string_vector.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/types/vector.hpp"
@@ -37,10 +39,20 @@ unique_ptr<FunctionData> ConcatFunctionData::Copy() const {
 	return make_uniq<ConcatFunctionData>(return_type, is_operator);
 }
 
+struct ConcatLocalState : public FunctionLocalState {
+	vector<idx_t> lengths;
+};
+
+unique_ptr<FunctionLocalState> InitConcatState(ExpressionState &, const BoundFunctionExpression &,
+                                               optional_ptr<const FunctionData>) {
+	return make_uniq<ConcatLocalState>();
+}
+
 void StringConcatFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	// iterate over the vectors to count how large the final string will be
 	idx_t constant_lengths = 0;
-	vector<idx_t> result_lengths(args.size(), 0);
+	auto &result_lengths = ExecuteFunctionState::GetFunctionState(state)->Cast<ConcatLocalState>().lengths;
+	result_lengths.assign(args.size(), 0);
 	for (idx_t col_idx = 0; col_idx < args.ColumnCount(); col_idx++) {
 		const auto &input = args.data[col_idx];
 		D_ASSERT(input.GetType().InternalType() == PhysicalType::VARCHAR);
@@ -139,6 +151,43 @@ struct ListConcatInputData {
 	VectorIterator<list_entry_t> list_data;
 };
 
+//! Extend a single-row concat result in the shared storage its first input views instead of copying the prefix.
+//! Returns false if the inputs do not fit that shape.
+bool TryExtendSharedListChild(Context &context, const vector<ListConcatInputData> &input_data, Vector &result,
+                              idx_t count) {
+	if (count != 1 || input_data.size() < 2) {
+		return false;
+	}
+	auto &prefix = input_data[0];
+	auto prefix_val = prefix.list_data[0];
+	if (!prefix_val.IsValid()) {
+		return false;
+	}
+	vector<SharedChildExtra> extras;
+	for (idx_t input_idx = 1; input_idx < input_data.size(); input_idx++) {
+		auto &input = input_data[input_idx];
+		auto entry_val = input.list_data[0];
+		if (!entry_val.IsValid()) {
+			return false;
+		}
+		extras.push_back(SharedChildExtra {input.child_vec, entry_val.GetValue()});
+	}
+	const auto prefix_entry = prefix_val.GetValue();
+	idx_t result_offset;
+	auto &result_child = ListVector::GetChildMutable(result);
+	if (!SharedChildVector::TryExtend(context.GetBufferManager(), prefix.child_vec, prefix_entry, extras, result_child,
+	                                  result_offset)) {
+		return false;
+	}
+	idx_t result_length = prefix_entry.length;
+	for (auto &extra : extras) {
+		result_length += extra.entry.length;
+	}
+	auto writer = FlatVector::Writer<list_entry_t>(result, count);
+	writer.WriteValue(list_entry_t {result_offset, result_length});
+	return true;
+}
+
 void ListConcatFunction(DataChunk &args, ExpressionState &state, Vector &result, bool is_operator) {
 	auto count = args.size();
 
@@ -150,6 +199,13 @@ void ListConcatFunction(DataChunk &args, ExpressionState &state, Vector &result,
 		}
 		input_data.emplace_back(input, count);
 	}
+
+	if (TryExtendSharedListChild(state.GetContext(), input_data, result, count)) {
+		return;
+	}
+
+	// a previous fast-path result may have left a view in the reused result vector, its values are discarded
+	FlatVector::PrepareForOverwrite(ListVector::GetChildMutable(result), STANDARD_VECTOR_SIZE);
 
 	// the || operator yields NULL whenever any input is NULL, while list_concat skips NULLs
 	vector<bool> row_invalid(count, false);
@@ -186,7 +242,7 @@ void ConcatFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	auto &func_expr = state.expr.Cast<BoundFunctionExpression>();
 	auto &info = func_expr.BindInfo()->Cast<ConcatFunctionData>();
 	if (info.return_type.id() == LogicalTypeId::SQLNULL) {
-		result.SetVectorType(VectorType::CONSTANT_VECTOR);
+		ConstantVector::SetNull(result, count_t(args.size()));
 		return;
 	}
 	if (info.return_type.id() == LogicalTypeId::LIST) {
@@ -251,7 +307,8 @@ void ResolveListConcatTypes(ResolveScalarFunctionTypesInput &input, bool is_oper
 			throw BinderException(arg, "Cannot concatenate types %s - an explicit cast is required", type_list);
 		}
 		}
-		if (!LogicalType::TryGetMaxLogicalType(context, child_type, next_type, child_type)) {
+		if (!LogicalType::TryGetMaxLogicalType(context, child_type, next_type, child_type,
+		                                       input.GetDecimalWidthLimit())) {
 			throw BinderException(arg, "Cannot concatenate lists of types %s[] and %s[] - an explicit cast is required",
 			                      child_type.ToString(), next_type.ToString());
 		}
@@ -332,7 +389,37 @@ unique_ptr<BaseStatistics> ListConcatStats(ClientContext &context, FunctionStati
 	for (idx_t i = 1; i < child_stats.size(); i++) {
 		stats->Merge(child_stats[i]);
 	}
+	// NULL lists are skipped, so the result length is the sum of the input lengths
+	idx_t min_length = 0;
+	optional_idx max_length = 0;
+	for (auto &child : child_stats) {
+		auto child_min = ListStats::MinListLength(child);
+		auto child_max = ListStats::MaxListLength(child);
+		if (!child.CanHaveNull() && child_min.IsValid()) {
+			min_length += child_min.GetIndex();
+		}
+		if (!max_length.IsValid() || !child_max.IsValid() ||
+		    child_max.GetIndex() > NumericLimits<idx_t>::Maximum() - max_length.GetIndex()) {
+			max_length = optional_idx();
+		} else {
+			max_length = max_length.GetIndex() + child_max.GetIndex();
+		}
+	}
+	ListStats::SetLengthBounds(*stats, min_length, max_length);
 	return stats;
+}
+
+//! The concat function and operator concatenate lists if their arguments are lists
+unique_ptr<BaseStatistics> ConcatStats(ClientContext &context, FunctionStatisticsInput &input) {
+	if (input.expr.GetReturnType().id() != LogicalTypeId::LIST) {
+		return nullptr;
+	}
+	for (auto &child : input.child_stats) {
+		if (child.GetStatsType() != StatisticsType::LIST_STATS) {
+			return nullptr;
+		}
+	}
+	return ListConcatStats(context, input);
 }
 
 } // namespace
@@ -344,6 +431,7 @@ ScalarFunction ListConcatFun::GetFunction() {
 	fun.GetSignature().AddArgs("args", LogicalType::LIST(LogicalType::ANY));
 	fun.SetResolveTypesCallback(ConcatFunctionResolveTypes);
 	fun.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
+	fun.SetInitStateCallback(InitConcatState);
 	return fun;
 }
 
@@ -361,6 +449,8 @@ ScalarFunction ConcatFun::GetFunction() {
 	concat.GetSignature().AddArgs("args", LogicalType::ANY);
 	concat.SetResolveTypesCallback(ConcatFunctionResolveTypes);
 	concat.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
+	concat.SetInitStateCallback(InitConcatState);
+	concat.SetStatisticsCallback(ConcatStats);
 	return concat;
 }
 
@@ -368,6 +458,7 @@ ScalarFunction ConcatOperatorFun::GetFunction() {
 	ScalarFunction concat_op = ScalarFunction("||", {}, LogicalType::ANY, ConcatFunction, BindConcatOperator);
 	concat_op.GetSignature().AddParameter("arg1", LogicalType::ANY).AddParameter("arg2", LogicalType::ANY);
 	concat_op.SetResolveTypesCallback(ConcatOperatorResolveTypes);
+	concat_op.SetStatisticsCallback(ConcatStats);
 	return concat_op;
 }
 

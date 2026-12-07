@@ -1,0 +1,25 @@
+# name: test/sql/function/timestamp/test_icu_strptime_engine.test
+# description: With ICU loaded, strptime and try_strptime pass the tests of the built-in strptime
+# group: [timestamp]
+
+require icu
+
+statement ok
+SET Calendar = 'gregorian';
+
+statement ok
+SET TimeZone = 'UTC';
+
+include test/sql/function/timestamp/test_strptime.test
+
+include test/sql/function/timestamp/test_try_strptime.test
+
+include test/sql/function/timestamp/test_strptime_edge_paths.test
+
+include test/sql/function/timestamp/test_strptime_nonascii.test
+
+include test/sql/function/timestamp/strptime_year_day_366.test
+
+include test/sql/function/timestamp/strptime_timestamp_ns_range.test
+
+include test/sql/function/timestamp/test_try_strptime_special.test

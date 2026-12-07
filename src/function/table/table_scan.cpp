@@ -1,4 +1,8 @@
 #include "duckdb/function/table/table_scan.hpp"
+#include "duckdb/storage/table/index_entry.hpp"
+#include "duckdb/function/table/native_scan_job.hpp"
+#include "duckdb/parallel/task_scheduler.hpp"
+#include "duckdb/storage/block_allocator.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 
@@ -12,6 +16,7 @@
 #include "duckdb/common/typedefs.hpp"
 #include "duckdb/common/types/value_map.hpp"
 #include "duckdb/common/unique_ptr.hpp"
+#include "duckdb/execution/adaptive_filter.hpp"
 #include "duckdb/execution/index/art/art.hpp"
 #include "duckdb/execution/index/art/iterator.hpp"
 #include "duckdb/function/function_set.hpp"
@@ -39,6 +44,7 @@
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/storage/storage_index.hpp"
 #include "duckdb/storage/table_io_manager.hpp"
+#include "duckdb/storage/table/column_segment.hpp"
 #include "duckdb/storage/table/data_table_info.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
@@ -56,14 +62,6 @@ struct TableScanJobState {
 	unique_ptr<TableScanState> scan_state;
 };
 using TableScanJob = ScanReadAheadJobWrapper<TableScanJobState>;
-
-//! Create the read-ahead driver, returns null when read-ahead is disabled or prefetching is not beneficial
-static unique_ptr<ScanReadAhead> CreateTableScanReadAhead(ClientContext &context, DataTable &storage) {
-	if (!storage.GetTableIOManager().GetBlockManagerForRowData().Prefetch()) {
-		return nullptr;
-	}
-	return ScanReadAhead::Create(context);
-}
 
 //! Tracks how many rows of a scan assignment have been consumed, for reporting progress
 struct ScanAssignmentProgress {
@@ -103,7 +101,11 @@ private:
 	}
 };
 
+enum class TableScanScheduling { UNINITIALIZED, DIRECT, ORDERED, AFFINITY };
+
 struct TableScanLocalState : public LocalTableFunctionState {
+	explicit TableScanLocalState(idx_t progress_index_p) : progress_index(progress_index_p) {
+	}
 	//! The current position in the scan.
 	TableScanState scan_state;
 	//! The DataChunk containing all read columns.
@@ -117,9 +119,18 @@ struct TableScanLocalState : public LocalTableFunctionState {
 	ScanAssignmentProgress assignment_progress;
 
 	idx_t row_groups_scanned = 0;
+	//! Producer scratch, separate from the assignment currently being decoded.
+	unique_ptr<TableScanState> prepare_state;
+	vector<unique_ptr<NativeScanJob>> reusable_jobs;
+
+	//! Slot in the global scan state's progress counters
+	const idx_t progress_index;
 };
 
 struct IndexScanLocalState : public LocalTableFunctionState {
+	explicit IndexScanLocalState(ClientContext &context) : fetch_state(context) {
+	}
+
 	//! The batch index, which determines the offset in the row ID vector.
 	idx_t batch_index;
 	//! The DataChunk containing all read columns.
@@ -206,7 +217,7 @@ public:
 public:
 	unique_ptr<LocalTableFunctionState> InitLocalState(ExecutionContext &context,
 	                                                   TableFunctionInitInput &input) override {
-		auto l_state = make_uniq<IndexScanLocalState>();
+		auto l_state = make_uniq<IndexScanLocalState>(context.client);
 		if (input.CanRemoveFilterColumns()) {
 			l_state->all_columns.Initialize(context.client, scanned_types);
 		}
@@ -222,8 +233,33 @@ public:
 			l_state->column_ids.push_back(bind_data.table.GetStorageIndex(col_idx));
 		}
 		l_state->scan_state.Initialize(l_state->column_ids, context.client, input.filters.get());
-		local_storage.InitializeScan(storage, l_state->scan_state.local_state, input.filters);
+		local_storage.InitializeScan(context.client, storage, l_state->scan_state.local_state, input.filters);
 		return std::move(l_state);
+	}
+
+	//! The index scan can return a superset of the matching rows, so apply all table filters to the fetched rows.
+	static void FilterFetchedRows(ScanFilterInfo &filter_info, DataChunk &chunk) {
+		auto adaptive_filter = filter_info.GetAdaptiveFilter();
+		if (!adaptive_filter || chunk.size() == 0) {
+			return;
+		}
+		const auto count = chunk.size();
+		SelectionVector sel;
+		sel.Initialize(nullptr);
+		idx_t approved_tuple_count = count;
+		auto &filter_list = filter_info.GetFilterList();
+		const auto &permutation = adaptive_filter->GetPermutation();
+		for (idx_t i = 0; i < filter_list.size(); i++) {
+			auto &filter = filter_list[permutation[i]];
+			ColumnSegment::FilterSelection(sel, chunk.data[filter.scan_column_index], *filter.filter_state, count,
+			                               approved_tuple_count);
+			if (approved_tuple_count == 0) {
+				break;
+			}
+		}
+		if (approved_tuple_count != count) {
+			chunk.Slice(sel, approved_tuple_count);
+		}
 	}
 
 	void TableScanFunc(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) override {
@@ -280,9 +316,11 @@ public:
 				if (CanRemoveFilterColumns()) {
 					l_state.all_columns.Reset();
 					storage.Fetch(tx, l_state.all_columns, column_ids, local_vector, scan_count, l_state.fetch_state);
+					FilterFetchedRows(l_state.scan_state.GetFilterInfo(), l_state.all_columns);
 					output.ReferenceColumns(l_state.all_columns, projection_ids);
 				} else {
 					storage.Fetch(tx, output, column_ids, local_vector, scan_count, l_state.fetch_state);
+					FilterFetchedRows(l_state.scan_state.GetFilterInfo(), output);
 				}
 
 				l_state.rows_scanned += scan_count;
@@ -295,6 +333,7 @@ public:
 					}
 
 					// output is empty, loop back, since there might be results to be picked up from LOCAL_STORAGE phase
+					output.Reset();
 					continue;
 				}
 				return;
@@ -348,7 +387,24 @@ public:
 	DuckTableScanState(ClientContext &context, const FunctionData *bind_data_p)
 	    : TableScanGlobalState(context, bind_data_p), bind_data(bind_data_p->Cast<TableScanBindData>()),
 	      duck_table(bind_data.table.Cast<DuckTableEntry>()), tx(DuckTransaction::Get(context, duck_table.catalog)),
-	      storage(duck_table.GetStorage()), total_rows(storage.GetTotalRows()) {
+	      storage(duck_table.GetStorage()), total_rows(storage.GetTotalRows()),
+	      progress(MaxValue<idx_t>(1, context.db->NumberOfThreads())) {
+		// Persisted row groups can be smaller than the configured target size.
+		max_threads = MaxValue(max_threads, total_row_groups_to_scan);
+		for (auto &counter : progress) {
+			counter.store(0, std::memory_order_relaxed);
+		}
+		// add the entry first: commits up to its commit are scanned, later ones reach its deltas,
+		// and the scan range fixed after this covers every row of those commits
+		if (bind_data.index_template) {
+			index_build = storage.AddBuildingIndex(tx, *bind_data.index_template);
+		}
+	}
+
+	~DuckTableScanState() override {
+		if (index_build) {
+			storage.GetDataTableInfo()->GetIndexes().RemoveBuildingIndex(*index_build);
+		}
 	}
 
 public:
@@ -361,25 +417,59 @@ private:
 	DuckTransaction &tx;
 	DataTable &storage;
 	const idx_t total_rows;
-	//! Scan initialization info retained for creating scan states
-	vector<StorageIndex> storage_ids;
-	optional_ptr<TableFilterSet> filters;
+	//! Prepared after dynamic-filter merging and shared with worker and read-ahead scan states
+	TableScanInput scan_input;
 	optional_ptr<SampleOptions> sample_options;
-	//! Guards assignment claims, keeping job batch indexes dense in claim order
+	//! Guards scheduling setup and ordered batch index assignment
 	mutex read_ahead_lock;
 	//! Batch index assigned to the next produced job
 	idx_t next_job_index = 0;
 	ScanStatePool<TableScanState> state_pool;
-	//! Rows of claimed assignments that have been consumed by a scan
-	atomic<idx_t> scanned_rows {0};
+	//! Preallocated counters spread progress updates without registering local states
+	vector<PaddedAtomic<idx_t>> progress;
+	TableScanScheduling scheduling = TableScanScheduling::UNINITIALIZED;
+	//! The entry of the index that this CREATE INDEX scan builds in place
+	shared_ptr<IndexEntry> index_build;
+
+private:
+	void InitializeScheduling(ExecutionContext &context, TableFunctionInitInput &input) {
+		lock_guard<mutex> guard(read_ahead_lock);
+		if (scheduling != TableScanScheduling::UNINITIALIZED) {
+			return;
+		}
+		auto &blocks = storage.GetTableIOManager().GetBlockManagerForRowData();
+		idx_t affinity_shards = 0;
+		if (input.execution_order == PipelineExecutionOrder::UNORDERED) {
+			const bool supported_scan = input.max_threads > 1 && !blocks.InMemory() && !bind_data.is_create_index &&
+			                            !bind_data.order_options && !sample_options;
+			if (supported_scan &&
+			    CollectionScanState::SupportsAssignmentBlockDiscovery(scan_input.GetColumnIds(), storage.GetTypes())) {
+				const auto shard_count = BlockAllocator::Get(storage.GetAttached()).GetPoolShardCount();
+				if (shard_count > 1 || ClientConfig::GetConfig(context.client).verify_parallelism) {
+					affinity_shards = shard_count;
+				}
+			}
+		}
+		const bool repeatable_percentage_sample =
+		    sample_options && sample_options->repeatable && sample_options->is_percentage;
+		const bool prefetch = !bind_data.is_create_index && !repeatable_percentage_sample && blocks.Prefetch();
+		const auto policy = affinity_shards ? ScanReadAheadPolicy::AFFINITY : ScanReadAheadPolicy::ORDERED;
+		read_ahead = ScanReadAhead::Create(context.client, policy, prefetch, MaxValue<idx_t>(affinity_shards, 1),
+		                                   input.max_threads);
+		scheduling = affinity_shards ? TableScanScheduling::AFFINITY
+		             : read_ahead    ? TableScanScheduling::ORDERED
+		                             : TableScanScheduling::DIRECT;
+	}
 
 public:
 	//! Retains the scan initialization info shared by all scan states of this scan
 	void InitializeScanInfo(TableFunctionInitInput &input) {
+		vector<StorageIndex> storage_ids;
+		storage_ids.reserve(input.column_indexes.size());
 		for (auto &col : input.column_indexes) {
 			storage_ids.push_back(bind_data.table.GetStorageIndex(col));
 		}
-		filters = input.filters;
+		scan_input = TableScanInput(std::move(storage_ids), input.filters);
 		sample_options = input.sample_options;
 	}
 
@@ -391,16 +481,18 @@ public:
 			scan_state.local_state.reorderer =
 			    make_uniq<RowGroupReorderer>(*bind_data.order_options, TransactionData(tx));
 		}
-		scan_state.Initialize(storage_ids, context, filters, sample_options, total_rows);
+		scan_state.Initialize(scan_input, context, sample_options, total_rows);
 		scan_state.options.force_fetch_row = Settings::Get<DebugForceFetchRowSetting>(context);
 	}
 
 	unique_ptr<LocalTableFunctionState> InitLocalState(ExecutionContext &context,
 	                                                   TableFunctionInitInput &input) override {
-		auto l_state = make_uniq<TableScanLocalState>();
+		const auto counter_index = TaskScheduler::GetEstimatedCPUId() % progress.size();
+		auto l_state = make_uniq<TableScanLocalState>(counter_index);
 		InitializeScanState(context.client, l_state->scan_state);
 
-		if (!read_ahead) {
+		InitializeScheduling(context, input);
+		if (scheduling == TableScanScheduling::DIRECT) {
 			ClaimAssignment(context.client, *l_state);
 		}
 		if (input.CanRemoveFilterColumns()) {
@@ -409,9 +501,62 @@ public:
 		return std::move(l_state);
 	}
 
+	unique_ptr<ScanReadAheadJob> ProduceAffinityJob(ClientContext &context, TableScanLocalState &l_state,
+	                                                AsyncResult &io) {
+		context.InterruptCheck();
+		if (!l_state.prepare_state) {
+			l_state.prepare_state = make_uniq<TableScanState>();
+			InitializeScanState(context, *l_state.prepare_state);
+		}
+		unique_ptr<NativeScanJob> job;
+		if (!l_state.reusable_jobs.empty()) {
+			job = std::move(l_state.reusable_jobs.back());
+			l_state.reusable_jobs.pop_back();
+		} else {
+			job = make_uniq<NativeScanJob>(BlockAllocator::Get(storage.GetAttached()));
+		}
+		auto &prepare = *l_state.prepare_state;
+		if (!storage.NextParallelScanAssignment(context, state, prepare, job->assignment)) {
+			return nullptr;
+		}
+		vector<unique_ptr<AsyncTask>> io_tasks;
+		if (job->assignment.source == TableScanSource::PERSISTENT) {
+			prepare.table_state.PrepareAssignmentBlocks(job->blocks, io_tasks, read_ahead->PrefetchEnabled());
+		}
+		io = AsyncResult::FromTasks(std::move(io_tasks), TaskSchedulerType::ASYNC);
+		prepare.ReleasePins();
+		return std::move(job);
+	}
+
+	ScanReadAheadAcquire ClaimAffinityAssignment(ClientContext &context, TableFunctionInput &input,
+	                                             TableScanLocalState &l_state) {
+		AddProgress(l_state, l_state.assignment_progress.Finish());
+		unique_ptr<ScanReadAheadJob> claimed;
+		const auto shard = BlockAllocator::Get(storage.GetAttached()).GetLocalPoolShard();
+		auto produce = [&](AsyncResult &io) {
+			return ProduceAffinityJob(context, l_state, io);
+		};
+		const auto result = read_ahead->AcquireReadyJob(context, input, std::ref(produce), claimed, shard);
+		if (result != ScanReadAheadAcquire::ACQUIRED) {
+			D_ASSERT(!claimed);
+			return result;
+		}
+		auto job = unique_ptr_cast<ScanReadAheadJob, NativeScanJob>(std::move(claimed));
+		l_state.assignment_progress.Start(job->assignment.row_group.RowCount());
+		if (l_state.scan_state.StartAssignment(job->assignment, read_ahead->PrefetchEnabled())) {
+			l_state.row_groups_scanned++;
+		}
+		job->assignment = TableScanAssignment();
+		static constexpr idx_t MAX_REUSABLE_JOBS = 8;
+		if (l_state.reusable_jobs.size() < MAX_REUSABLE_JOBS) {
+			l_state.reusable_jobs.push_back(std::move(job));
+		}
+		return ScanReadAheadAcquire::ACQUIRED;
+	}
+
 	//! Claims the next assignment into the thread's own scan state, returns false when none are left
 	bool ClaimAssignment(ClientContext &context, TableScanLocalState &l_state) {
-		scanned_rows.fetch_add(l_state.assignment_progress.Finish(), std::memory_order_relaxed);
+		AddProgress(l_state, l_state.assignment_progress.Finish());
 		auto rows = storage.NextParallelScan(context, state, l_state.scan_state);
 		if (!rows.IsValid()) {
 			return false;
@@ -421,9 +566,15 @@ public:
 		return true;
 	}
 
+	void AddProgress(const TableScanLocalState &l_state, idx_t rows) {
+		if (rows) {
+			progress[l_state.progress_index].fetch_add(rows, std::memory_order_relaxed);
+		}
+	}
+
 	//! Counts the rows of the current assignment that were consumed by the scan
 	void UpdateScanProgress(TableScanLocalState &l_state, const TableScanState &scan_state) {
-		scanned_rows.fetch_add(l_state.assignment_progress.Update(scan_state), std::memory_order_relaxed);
+		AddProgress(l_state, l_state.assignment_progress.Update(scan_state));
 	}
 
 	//! How TableScanFunc's loop proceeds after a persistent scan iteration
@@ -455,7 +606,7 @@ public:
 		}
 		auto io_result = AsyncResult::FromTasks(std::move(io_tasks), TaskSchedulerType::ASYNC);
 		// on resume the prepared vector is decoded without registering I/O again
-		if (io_result.GetResultType() == AsyncResultType::BLOCKED && data_p.HandleBlocked(io_result)) {
+		if (io_result.GetResultType() == AsyncResultType::BLOCKED && data_p.HandleBlocked(context, io_result)) {
 			return PersistentScanResult::YIELD;
 		}
 		EmitChunk(l_state, output, [&](DataChunk &chunk) { table_state.ProcessPreparedScan(tx, chunk); });
@@ -463,12 +614,12 @@ public:
 			return PersistentScanResult::YIELD;
 		}
 		// the prepared vector was filtered out entirely, go the next vector
-		context.InterruptCheck();
+		context.FastInterruptCheck();
 		return PersistentScanResult::NEXT_VECTOR;
 	}
 
 	//! Claims the next assignment as a job and registers its I/O, returns null when there are no more assignments
-	unique_ptr<TableScanJob> ProduceJob(ClientContext &context, vector<unique_ptr<AsyncTask>> &io_tasks) {
+	unique_ptr<TableScanJob> ProduceJob(ClientContext &context, AsyncResult &io) {
 		auto job = make_uniq<TableScanJob>();
 		// jobs recycle finished scan states, create a fresh one when none was available
 		job->scan_state = state_pool.TryPop();
@@ -488,8 +639,18 @@ public:
 		}
 		job->scan_state->InitializeColumnScans();
 		// preparing the first vector skips the leading vectors the zonemaps or sampling reject before registering I/O
+		vector<unique_ptr<AsyncTask>> io_tasks;
 		job->scan_state->table_state.PrepareScanIO(tx, io_tasks, true);
+		io = AsyncResult::FromTasks(std::move(io_tasks), TaskSchedulerType::ASYNC);
 		return job;
+	}
+
+	//! Drops a settled job's row group when a filter set since it was produced prunes it
+	static void RecheckJob(TableScanLocalState &l_state) {
+		if (!l_state.job->scan_state->table_state.RecheckPreparedRowGroup()) {
+			// the row group is dropped without being scanned
+			l_state.row_groups_scanned--;
+		}
 	}
 
 	// Try to return control to the executor instead of looping back within the scan.
@@ -508,12 +669,12 @@ public:
 			if (l_state.job && l_state.job->io_completion) {
 				// resuming after parking, the job's I/O has completed
 				read_ahead->WaitForJob(*l_state.job);
+				RecheckJob(l_state);
 			}
 			if (!l_state.job) {
 				unique_ptr<ScanReadAheadJob> claimed;
 				auto acquired = read_ahead->AcquireJob(
-				    context, data_p,
-				    [&](vector<unique_ptr<AsyncTask>> &io_tasks) { return ProduceJob(context, io_tasks); }, claimed);
+				    context, data_p, [&](AsyncResult &io) { return ProduceJob(context, io); }, claimed);
 				if (acquired == ScanReadAheadAcquire::EXHAUSTED) {
 					return false;
 				}
@@ -523,6 +684,7 @@ public:
 				if (acquired == ScanReadAheadAcquire::PARKED) {
 					return true;
 				}
+				RecheckJob(l_state);
 			}
 			auto &job_scan = *l_state.job->scan_state;
 			// the job's I/O was registered when it was produced, so no I/O is scheduled here
@@ -544,7 +706,7 @@ public:
 				return true;
 			}
 			// the job is exhausted, fold its scan counters into this thread and recycle its state
-			scanned_rows.fetch_add(l_state.assignment_progress.Finish(), std::memory_order_relaxed);
+			AddProgress(l_state, l_state.assignment_progress.Finish());
 			l_state.job_rows_scanned += job_scan.RowsScanned();
 			job_scan.table_state.rows_scanned = 0;
 			job_scan.local_state.rows_scanned = 0;
@@ -560,12 +722,11 @@ public:
 
 	void TableScanFunc(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) override {
 		auto &l_state = data_p.local_state->Cast<TableScanLocalState>();
-		l_state.scan_state.options.force_fetch_row = Settings::Get<DebugForceFetchRowSetting>(context);
 
 #ifdef DUCKDB_DEBUG_ASYNC_SINK_SOURCE
 		{
 			AsyncResult test_result;
-			if (AsyncResult::TryGenerateTestResult(test_result) && data_p.HandleBlocked(test_result)) {
+			if (AsyncResult::TryGenerateTestResult(test_result) && data_p.HandleBlocked(context, test_result)) {
 				return;
 			}
 		}
@@ -573,9 +734,9 @@ public:
 
 		do {
 			if (bind_data.is_create_index) {
-				storage.CreateIndexScan(l_state.scan_state, output);
+				storage.CreateIndexScan(l_state.scan_state, output, index_build.get());
 				UpdateScanProgress(l_state, l_state.scan_state);
-			} else if (read_ahead) {
+			} else if (scheduling == TableScanScheduling::ORDERED) {
 				if (!ScanWithReadAhead(context, data_p, l_state, output) &&
 				    data_p.results_execution_mode == AsyncResultsExecutionMode::TASK_EXECUTOR) {
 					// every assignment went to a read-ahead job, the thread's own scan state never claims one
@@ -598,7 +759,16 @@ public:
 				return;
 			}
 
-			const bool claimed = ClaimAssignment(context, l_state);
+			bool claimed;
+			if (scheduling == TableScanScheduling::AFFINITY) {
+				const auto acquired = ClaimAffinityAssignment(context, data_p, l_state);
+				if (acquired == ScanReadAheadAcquire::PARKED) {
+					return;
+				}
+				claimed = acquired == ScanReadAheadAcquire::ACQUIRED;
+			} else {
+				claimed = ClaimAssignment(context, l_state);
+			}
 			if (data_p.results_execution_mode == AsyncResultsExecutionMode::TASK_EXECUTOR) {
 				// We can avoid looping, and just return as appropriate
 				data_p.async_result = claimed ? AsyncResultType::HAVE_MORE_OUTPUT : AsyncResultType::FINISHED;
@@ -609,7 +779,7 @@ public:
 			}
 
 			// Before looping back, check if we are interrupted
-			context.InterruptCheck();
+			context.FastInterruptCheck();
 		} while (true);
 	}
 
@@ -620,7 +790,10 @@ public:
 		}
 
 		// rows count once they are consumed by a scan, or when their assignment is skipped entirely
-		idx_t done_rows = scanned_rows.load();
+		idx_t done_rows = 0;
+		for (auto &counter : progress) {
+			done_rows += counter.load(std::memory_order_relaxed);
+		}
 		done_rows += state.scan_state.skipped_rows.load();
 		done_rows += state.local_state.skipped_rows.load();
 		auto percentage = 100 * (static_cast<double>(done_rows) / static_cast<double>(total_rows));
@@ -635,6 +808,7 @@ public:
 	OperatorPartitionData TableScanGetPartitionData(ClientContext &context,
 	                                                TableFunctionGetPartitionInput &input) override {
 		auto &l_state = input.local_state->Cast<TableScanLocalState>();
+		D_ASSERT(scheduling != TableScanScheduling::AFFINITY);
 		// with read-ahead the assignment being decoded lives in the claimed job's scan state
 		auto &scan_state = l_state.job ? *l_state.job->scan_state : l_state.scan_state;
 		if (scan_state.table_state.GetRowGroup()) {
@@ -678,21 +852,24 @@ unique_ptr<GlobalTableFunctionState> DuckTableScanInitGlobal(ClientContext &cont
 	if (bind_data.partitions_to_scan) {
 		g_state->state.scan_state.partitions_to_scan = bind_data.partitions_to_scan.get();
 	}
+	auto claim_mode = ParallelScanClaimMode::ATOMIC;
+	if (bind_data.order_options || bind_data.partitions_to_scan ||
+	    ClientConfig::GetConfig(context).verify_parallelism) {
+		claim_mode = ParallelScanClaimMode::LOCKED;
+	}
 
 	// Check if row_number column is requested and initialize row_number_base
 	for (idx_t i = 0; i < input.column_ids.size(); i++) {
 		if (input.column_ids[i] == COLUMN_IDENTIFIER_ROW_NUMBER) {
 			g_state->state.scan_state.row_number_base = 0;
+			claim_mode = ParallelScanClaimMode::LOCKED;
 			break;
 		}
 	}
+	g_state->state.scan_state.claim_mode = claim_mode;
+	g_state->state.local_state.claim_mode = claim_mode;
 	storage.InitializeParallelScan(context, g_state->state, input.column_indexes);
 	g_state->InitializeScanInfo(input);
-	const bool repeatable_percentage_sample =
-	    input.sample_options && input.sample_options->repeatable && input.sample_options->is_percentage;
-	if (!bind_data.is_create_index && !repeatable_percentage_sample) {
-		g_state->read_ahead = CreateTableScanReadAhead(context, storage);
-	}
 	if (!input.CanRemoveFilterColumns()) {
 		return std::move(g_state);
 	}
@@ -935,12 +1112,10 @@ bool TryScanIndex(const IndexReadHandle<ART> &art, const ColumnList &column_list
 
 	// A bound column reference in an unbound index expression is an ordinal into indexed_columns, which is not the
 	// column's position in this scan. Rebind the references to the ART column's position in the scan input.
-	ExpressionIterator::EnumerateExpression(index_expr, [&](Expression &expr) {
-		if (expr.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
-			return;
-		}
-		expr.Cast<BoundColumnRefExpression>().BindingMutable().column_index = storage_index;
-	});
+	index_expr = ExpressionIterator::PreorderReplace<BoundColumnRefExpression>(
+	    std::move(index_expr), [&](const BoundColumnRefExpression &colref) {
+		    return colref.WithBinding(ColumnBinding(colref.Binding().table_index, storage_index));
+	    });
 
 	// Try to find a matching filter for the column.
 	auto filter = filter_set.TryGetFilterByColumnIndex(storage_index);
@@ -955,7 +1130,7 @@ bool TryScanIndex(const IndexReadHandle<ART> &art, const ColumnList &column_list
 	if (!art->Scan(*scan_state, row_ids)) {
 		return false;
 	}
-	for (const auto delta : {IndexDeltaType::DELETED_ROWS_IN_USE, IndexDeltaType::ADDED_DATA_DURING_CHECKPOINT}) {
+	for (const auto delta : {IndexDeltaType::DELETED_ROWS_IN_USE, IndexDeltaType::ADDED_DATA}) {
 		auto delta_index = art.FindDelta(delta);
 		if (delta_index && !delta_index->Scan(*scan_state, row_ids)) {
 			return false;
@@ -988,13 +1163,13 @@ unique_ptr<GlobalTableFunctionState> TableScanInitGlobal(ClientContext &context,
 
 	auto &filter_set = *input.filters;
 
-	// FIXME: We currently only support scanning one ART with one filter.
-	// If multiple filters exist, i.e., a = 11 AND b = 24, we need to
-	// 1.	1.1. Find + scan one ART for a = 11.
-	//		1.2. Find + scan one ART for b = 24.
-	//		1.3. Return the intersecting row IDs.
+	// Scan one ART with the filter on its column. The index scan applies all filters to the fetched rows.
+	// FIXME: For multiple filters, i.e., a = 11 AND b = 24, we could also
+	// 1. Scan the ARTs for a = 11 and b = 24, and intersect the row IDs.
 	// 2. (Reorder and) scan a single ART with a compound key of (a, b).
-	if (filter_set.FilterCount() != 1) {
+	// FIXME: We use the first ART within the thresholds, not the most selective one. Each failed probe can scan up
+	// to max_count row IDs before falling back to a table scan.
+	if (filter_set.ColumnFilterCount() == 0) {
 		return DuckTableScanInitGlobal(context, input, storage, bind_data);
 	}
 
@@ -1015,7 +1190,8 @@ unique_ptr<GlobalTableFunctionState> TableScanInitGlobal(ClientContext &context,
 	bool index_scan = false;
 	RowIdVectorOutput row_ids(max_count);
 
-	info->BindIndexes(context, ART::TYPE_NAME);
+	// a read does not need an index whose stored keys do not match: it is left unbound and the scan does without it
+	info->BindIndexes(context, ART::TYPE_NAME, true);
 
 	// Exclude rowid-shifting vacuum from the ART probe until the index scan finishes: collected rowids must be
 	// fetched against the matching row-group tree. Falling back to a table scan releases the lock on return.
@@ -1027,8 +1203,12 @@ unique_ptr<GlobalTableFunctionState> TableScanInitGlobal(ClientContext &context,
 		vacuum_lock = DuckTransactionManager::Get(attached).SharedVacuumLock();
 	}
 
-	for (auto entry : indexes.IndexEntries()) {
+	auto &transaction = DuckTransaction::Get(context, storage.GetAttached());
+	for (auto entry : indexes.BuiltIndexEntries()) {
 		if (entry->GetBindState() != IndexBindState::BOUND || entry->GetIndexType() != ART::TYPE_NAME) {
+			continue;
+		}
+		if (!entry->AddedBefore(transaction.view.visibility_bound)) {
 			continue;
 		}
 		{
@@ -1128,7 +1308,7 @@ InsertionOrderPreservingMap<string> TableScanToString(TableFunctionToStringInput
 	return result;
 }
 
-static void TableScanSerialize(Serializer &serializer, const optional_ptr<FunctionData> bind_data_p,
+static void TableScanSerialize(Serializer &serializer, const optional_ptr<const FunctionData> bind_data_p,
                                const BoundTableFunction &function) {
 	auto &bind_data = bind_data_p->Cast<TableScanBindData>();
 	// the catalog/schema/name are only the innermost qualification - "qualified_name" carries the full (possibly
@@ -1185,19 +1365,19 @@ virtual_column_map_t TableScanGetVirtualColumns(ClientContext &context, optional
 	return bind_data.table.GetVirtualColumns();
 }
 
-vector<column_t> TableScanGetRowIdColumns(ClientContext &context, optional_ptr<FunctionData> bind_data) {
+vector<column_t> TableScanGetRowIdColumns(ClientContext &context, optional_ptr<const FunctionData> bind_data) {
 	vector<column_t> result;
 	result.emplace_back(COLUMN_IDENTIFIER_ROW_ID);
 	return result;
 }
 
-void SetScanOrder(unique_ptr<RowGroupOrderOptions> order_options, optional_ptr<FunctionData> bind_data_p) {
-	auto &bind_data = bind_data_p->Cast<TableScanBindData>();
+void SetScanOrder(unique_ptr<RowGroupOrderOptions> order_options, cow_ptr<FunctionData> &bind_data_p) {
+	auto &bind_data = bind_data_p.write().Cast<TableScanBindData>();
 	bind_data.order_options = std::move(order_options);
 }
 
-void SetPartitionsToScan(vector<idx_t> partition_indices, optional_ptr<FunctionData> bind_data_p) {
-	auto &bind_data = bind_data_p->Cast<TableScanBindData>();
+void SetPartitionsToScan(vector<idx_t> partition_indices, cow_ptr<FunctionData> &bind_data_p) {
+	auto &bind_data = bind_data_p.write().Cast<TableScanBindData>();
 	bind_data.partitions_to_scan = make_uniq<unordered_set<idx_t>>(partition_indices.begin(), partition_indices.end());
 }
 
@@ -1218,8 +1398,7 @@ static string TableScanToSQLGuard(const LogicalGet &get, bool has_input) {
 	if (data.partitions_to_scan) {
 		return "bound_scan_partitions";
 	}
-	const bool has_filters =
-	    get.table_filters.HasFilters() || get.table_filters.HasMultiColumnFilters() || get.dynamic_filters;
+	const bool has_filters = get.table_filters.HasFilters() || get.dynamic_filters;
 	for (auto &index : get.GetColumnIds()) {
 		if (index.IsRowNumberColumn() && has_filters) {
 			return "row_number_with_filters";

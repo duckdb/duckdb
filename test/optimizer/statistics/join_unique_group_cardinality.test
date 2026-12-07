@@ -1,0 +1,147 @@
+# name: test/optimizer/statistics/join_unique_group_cardinality.test
+# description: Grouping a key preserved by a join retains the input cardinality and payload domain
+# group: [statistics]
+
+# Exact plan estimates depend on sampled distinct counts.
+require vector_size 2048
+
+statement ok
+CREATE TABLE group_keys(a INTEGER,b INTEGER,v INTEGER,PRIMARY KEY(a,b));
+
+statement ok
+INSERT INTO group_keys SELECT i%4,i//4,i%4 FROM range(16) t(i);
+
+statement ok
+CREATE TABLE dimension(a INTEGER PRIMARY KEY,v INTEGER);
+
+statement ok
+INSERT INTO dimension VALUES (0,0),(1,1),(2,0),(3,1);
+
+statement ok
+CREATE TABLE repeated_dimension AS SELECT * FROM dimension UNION ALL SELECT * FROM dimension;
+
+statement ok
+CREATE TABLE full_dimension(a INTEGER PRIMARY KEY);
+
+statement ok
+INSERT INTO full_dimension SELECT i FROM range(6) r(i);
+
+statement ok
+ANALYZE;
+
+statement ok
+SET explain_output='optimized_only';
+
+# Matching at most one row preserves the left input's composite key.
+query II
+EXPLAIN (FORMAT compact)
+SELECT l.a,l.b,count(*) n,max(r.v) v
+FROM group_keys l JOIN dimension r ON l.a=r.a GROUP BY l.a,l.b;
+----
+logical_opt	<REGEX>:(?s).*AGGREGATE \(est=16\).*
+
+query II
+SELECT count(*),sum(n) FROM (
+    SELECT l.a,l.b,count(*) n,max(r.v) v
+    FROM group_keys l JOIN dimension r ON l.a=r.a GROUP BY l.a,l.b
+);
+----
+16	16
+
+# Unmatched right rows do not invalidate the preserved left key.
+query II
+EXPLAIN (FORMAT compact)
+SELECT l.a,l.b,count(*) n,max(r.v) v
+FROM group_keys l LEFT JOIN (SELECT * FROM dimension WHERE a<3) r ON l.a=r.a
+GROUP BY l.a,l.b;
+----
+logical_opt	<REGEX>:(?s).*AGGREGATE \(est=16\).*
+
+query IIII
+SELECT count(*),sum(n),count(v),sum(v) FROM (
+    SELECT l.a,l.b,count(*) n,max(r.v) v
+    FROM group_keys l LEFT JOIN (SELECT * FROM dimension WHERE a<3) r ON l.a=r.a
+    GROUP BY l.a,l.b
+);
+----
+16	16	12	4
+
+# A MARK join also preserves the key.
+query II
+EXPLAIN (FORMAT compact)
+SELECT a,b,count(*) n,first(a IN (SELECT a FROM dimension WHERE a<2)) found
+FROM group_keys GROUP BY a,b;
+----
+logical_opt	<REGEX>:(?s).*AGGREGATE \(est=16\).*
+
+# A join in a CTE definition uses the same proof.
+query II
+EXPLAIN (FORMAT compact)
+WITH g AS MATERIALIZED (
+    SELECT l.a,l.b,r.v FROM group_keys l JOIN dimension r ON l.a=r.a
+)
+SELECT a,b,count(*) n,max(v) v FROM g GROUP BY a,b;
+----
+logical_opt	<REGEX>:(?s).*AGGREGATE \(est=16\).*
+
+# Singleton groups forward the payload domain as well as the row estimate.
+# The references from range have no stored statistics.
+query II
+EXPLAIN (FORMAT JSON)
+WITH h AS MATERIALIZED (
+    SELECT l.a,l.b,max(l.v) v
+    FROM group_keys l JOIN dimension r ON l.a=r.a GROUP BY l.a,l.b
+)
+SELECT count(*) FROM h JOIN (SELECT (i%4)::INTEGER v FROM range(16) r(i)) refs USING(v);
+----
+logical_opt	<REGEX>:(?s).*"Join Type": "INNER"[^}]*"Estimated Cardinality": "64".*
+
+query I
+WITH h AS MATERIALIZED (
+    SELECT l.a,l.b,max(l.v) v
+    FROM group_keys l JOIN dimension r ON l.a=r.a GROUP BY l.a,l.b
+)
+SELECT count(*) FROM h JOIN (SELECT (i%4)::INTEGER v FROM range(16) r(i)) refs USING(v);
+----
+64
+
+# Multiplying joins cannot use the singleton proof (32 input rows, 16 groups).
+query II
+EXPLAIN (FORMAT compact)
+SELECT l.a,l.b,count(*) n,max(r.v) v
+FROM group_keys l JOIN repeated_dimension r ON l.a=r.a GROUP BY l.a,l.b;
+----
+logical_opt	<REGEX>:(?s).*AGGREGATE \(est=13\).*
+
+query II
+SELECT count(*),sum(n) FROM (
+    SELECT l.a,l.b,count(*) n,max(r.v) v
+    FROM group_keys l JOIN repeated_dimension r ON l.a=r.a GROUP BY l.a,l.b
+);
+----
+16	32
+
+# Matching only part of the other input's key still permits multiplication.
+query II
+EXPLAIN (FORMAT compact)
+SELECT l.a,l.b,count(*) n,max(r.v) v
+FROM group_keys l JOIN group_keys r ON l.a=r.a GROUP BY l.a,l.b;
+----
+logical_opt	<REGEX>:(?s).*AGGREGATE \(est=14\).*
+
+# A NULL-extended key from a FULL join is not a key of the join result.
+# The two unmatched right rows have the same NULL-extended left key.
+query II
+EXPLAIN (FORMAT compact)
+SELECT l.a,l.b,count(*) n
+FROM group_keys l FULL JOIN full_dimension r ON l.a=r.a GROUP BY l.a,l.b;
+----
+logical_opt	<REGEX>:(?s).*AGGREGATE \(est=9\).*
+
+query II
+SELECT count(*),sum(n) FROM (
+    SELECT l.a,l.b,count(*) n
+    FROM group_keys l FULL JOIN full_dimension r ON l.a=r.a GROUP BY l.a,l.b
+);
+----
+17	18

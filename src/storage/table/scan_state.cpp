@@ -3,12 +3,20 @@
 #include "duckdb/execution/adaptive_filter.hpp"
 #include "duckdb/parallel/async_result.hpp"
 #include "duckdb/logging/logger.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/planner/filter/expression_filter.hpp"
+#include "duckdb/planner/filter/table_filter_functions.hpp"
 #include "duckdb/storage/table/column_data.hpp"
 #include "duckdb/storage/table/column_segment.hpp"
 #include "duckdb/storage/table/row_group.hpp"
 #include "duckdb/storage/table/row_group_collection.hpp"
 #include "duckdb/storage/table/row_group_segment_tree.hpp"
 #include "duckdb/common/numeric_utils.hpp"
+#include "duckdb/common/array.hpp"
+#include "duckdb/storage/block_allocator.hpp"
+#include "duckdb/storage/buffer/block_handle.hpp"
+
+#include <algorithm>
 
 namespace duckdb {
 
@@ -21,10 +29,14 @@ TableScanState::~TableScanState() {
 void TableScanState::Initialize(vector<StorageIndex> column_ids_p, optional_ptr<ClientContext> context,
                                 optional_ptr<TableFilterSet> table_filters, optional_ptr<SampleOptions> table_sampling,
                                 idx_t estimated_table_row_count) {
-	this->column_ids = std::move(column_ids_p);
-	if (table_filters) {
-		filters.Initialize(*context, *table_filters, column_ids);
-	}
+	Initialize(TableScanInput(std::move(column_ids_p), table_filters), context, table_sampling,
+	           estimated_table_row_count);
+}
+
+void TableScanState::Initialize(TableScanInput input, optional_ptr<ClientContext> context,
+                                optional_ptr<SampleOptions> table_sampling, idx_t estimated_table_row_count) {
+	filters.Initialize(context, input);
+	column_ids = std::move(input.column_ids);
 	if (table_sampling) {
 		sampling_info.do_system_sample = table_sampling->method == SampleMethod::SYSTEM_SAMPLE;
 		if (table_sampling->is_percentage) {
@@ -58,7 +70,7 @@ void TableScanState::Initialize(vector<StorageIndex> column_ids_p, optional_ptr<
 }
 
 const vector<StorageIndex> &TableScanState::GetColumnIds() {
-	D_ASSERT(!column_ids.empty());
+	// a scan can be initialized without columns - it then only produces the cardinality
 	return column_ids;
 }
 
@@ -83,22 +95,55 @@ ScanFilter::ScanFilter(ClientContext &context, ProjectionIndex index, const vect
 	filter_state = TableFilterState::Initialize(context, filter);
 }
 
-void ScanFilterInfo::Initialize(ClientContext &context, TableFilterSet &filters,
-                                const vector<StorageIndex> &column_ids) {
-	D_ASSERT(filters.HasFilters() || filters.HasMultiColumnFilters());
-	table_filters = &filters;
-	this->column_ids = &column_ids;
-	if (filters.HasFilters()) {
-		adaptive_filter = make_uniq<AdaptiveFilter>(filters);
-		adaptive_filter->SetLogger(context.logger);
+ScanFilterPruningState::ScanFilterPruningState(const ExpressionFilter &filter, const vector<StorageIndex> &scan_columns)
+    : expression(ExpandOptionalFilterExpression(filter.expr->Cast<BoundFunctionExpression>())) {
+	column_ids.reserve(filter.column_indexes.size());
+	for (const auto &index : filter.column_indexes) {
+		if (index.GetIndex() >= scan_columns.size()) {
+			throw InternalException("Multi-column filter column index out of range");
+		}
+		column_ids.push_back(scan_columns[index.GetIndex()]);
 	}
-	filter_list.reserve(filters.FilterCount());
-	for (auto &entry : filters) {
-		filter_list.emplace_back(context, entry.GetIndex(), column_ids, entry.Filter());
+}
+
+TableScanInput::TableScanInput(vector<StorageIndex> column_ids_p, optional_ptr<TableFilterSet> filters_p)
+    : column_ids(std::move(column_ids_p)), filters(filters_p) {
+	if (!filters || !filters->HasMultiColumnFilters()) {
+		return;
+	}
+	auto result = make_shared_ptr<vector<ScanFilterPruningState>>();
+	result->reserve(filters->GetMultiColumnFilters().size());
+	for (const auto &filter : filters->GetMultiColumnFilters()) {
+		result->emplace_back(ExpressionFilter::GetExpressionFilter(*filter, "TableScanInput"), column_ids);
+	}
+	pruning_filters = std::move(result);
+}
+
+void ScanFilterInfo::Initialize(optional_ptr<ClientContext> context, TableScanInput &input) {
+	auto filters = input.filters;
+	const auto &column_ids = input.column_ids;
+	pruning_filters = std::move(input.pruning_filters);
+	adaptive_filter.reset();
+	filter_list.clear();
+	column_has_filter.clear();
+	base_column_has_filter.clear();
+	always_true_filters = 0;
+	if (!filters) {
+		return;
+	}
+	D_ASSERT(filters->HasFilters());
+	D_ASSERT(context);
+	if (filters->ColumnFilterCount() > 0) {
+		adaptive_filter = make_uniq<AdaptiveFilter>(*filters);
+		adaptive_filter->SetLogger(context->GetContext().GetLoggerPtr());
+	}
+	filter_list.reserve(filters->ColumnFilterCount());
+	for (auto &entry : filters->ColumnFilters()) {
+		filter_list.emplace_back(*context, entry.GetIndex(), column_ids, entry.Filter());
 	}
 	column_has_filter.reserve(column_ids.size());
 	for (auto col_idx : ProjectionIndex::GetIndexes(column_ids.size())) {
-		bool has_filter = table_filters->HasFilter(col_idx);
+		bool has_filter = filters->HasFilter(col_idx);
 		column_has_filter.push_back(has_filter);
 	}
 	base_column_has_filter = column_has_filter;
@@ -113,10 +158,6 @@ bool ScanFilterInfo::ColumnHasFilters(idx_t column_idx) {
 }
 
 bool ScanFilterInfo::HasFilters() const {
-	if (!table_filters) {
-		// no filters
-		return false;
-	}
 	// if we have filters - check if we need to check any of them
 	return always_true_filters < filter_list.size();
 }
@@ -371,14 +412,149 @@ vector<unique_ptr<AsyncTask>> CollectionScanState::RegisterAssignmentIO() {
 	D_ASSERT(row_group);
 	D_ASSERT(!assignment_io_registered);
 	assignment_io_registered = true;
-	auto &current_row_group = *pinned_row_group;
-	return current_row_group.CollectScanIOTasks(*this, current_row_group.PrefetchRowCount(*this));
+	return pinned_row_group->CollectAssignmentIOTasks(*this);
 }
 
 void CollectionScanState::InitializeColumnScans() {
 	if (column_scans_pending) {
 		pinned_row_group->InitializeColumnScans(*this);
 	}
+}
+
+bool CollectionScanState::InitializeRowGroupScan(SegmentNode<RowGroup> &node, shared_ptr<RowGroup> payload,
+                                                 idx_t vector_offset, idx_t end_row) {
+	if (!payload->CheckZonemap(Context::TryGetClientContext(context), GetFilterInfo(), node.GetRowStart())) {
+		return false;
+	}
+	D_ASSERT(prepared_vector.prepare_state == VectorPrepareState::NONE);
+	prepared_vector.Reset();
+	assignment_io_registered = false;
+	row_group = node;
+	pinned_row_group = std::move(payload);
+	vector_index = vector_offset;
+	max_row_group_row = end_row;
+	if (max_row_group_row == 0) {
+		return false;
+	}
+	D_ASSERT(column_scans.size() == GetColumnIds().size());
+	return true;
+}
+
+RowGroupScanAssignment CollectionScanState::GetAssignment() const {
+	D_ASSERT(row_group);
+	D_ASSERT(prepared_vector.prepare_state == VectorPrepareState::NONE);
+	D_ASSERT(!assignment_io_registered);
+	RowGroupScanAssignment result;
+	result.context = context;
+	result.row_groups = row_groups;
+	result.row_group = row_group;
+	result.pinned_row_group = pinned_row_group;
+	result.vector_index = vector_index;
+	result.max_row_group_row = max_row_group_row;
+	return result;
+}
+
+idx_t RowGroupScanAssignment::RowCount() const {
+	const auto start_row = vector_index * STANDARD_VECTOR_SIZE;
+	return max_row_group_row > start_row ? max_row_group_row - start_row : 0;
+}
+
+TableScanAssignment::TableScanAssignment(const CollectionScanState &scan_state, TableScanSource source_p)
+    : row_group(scan_state.GetAssignment()), source(source_p) {
+}
+
+bool CollectionScanState::SetAssignment(const RowGroupScanAssignment &assignment) {
+	D_ASSERT(assignment.row_group);
+	D_ASSERT(assignment.pinned_row_group);
+	ReleasePins();
+	if (column_scans.empty()) {
+		Initialize(*assignment.context, assignment.pinned_row_group->GetCollection().GetTypes());
+	}
+	AssignSharedPointer(row_groups, assignment.row_groups);
+	auto node = assignment.row_group;
+	max_row = node->GetRowStart() + assignment.max_row_group_row;
+	if (!InitializeRowGroupScan(*node, assignment.pinned_row_group, assignment.vector_index,
+	                            assignment.max_row_group_row)) {
+		return false;
+	}
+	column_scans_pending = true;
+	InitializeColumnScans();
+	return true;
+}
+
+bool CollectionScanState::SupportsAssignmentBlockDiscovery(const vector<StorageIndex> &column_ids,
+                                                           const vector<LogicalType> &types) {
+	// Assignment discovery currently supports only flat, non-virtual columns.
+	for (const auto &column : column_ids) {
+		if (IsVirtualColumn(column.GetPrimaryIndex())) {
+			return false;
+		}
+		const auto &type = types[column.GetPrimaryIndex()];
+		if (type.IsNested() || type.id() == LogicalTypeId::VARIANT || type.id() == LogicalTypeId::GEOMETRY) {
+			return false;
+		}
+	}
+	return true;
+}
+
+void CollectionScanState::PrepareAssignmentBlocks(PrefetchState &blocks, vector<unique_ptr<AsyncTask>> &tasks,
+                                                  bool prefetch) {
+	D_ASSERT(GetRowGroup());
+	D_ASSERT(SupportsAssignmentBlockDiscovery(GetColumnIds(), pinned_row_group->GetCollection().GetTypes()));
+	InitializeColumnScans();
+	pinned_row_group->CollectAssignmentBlocks(*this, blocks);
+	if (prefetch) {
+		tasks = pinned_row_group->GetBlockManager().buffer_manager.CreatePrefetchTasks(*context, blocks.blocks);
+	}
+}
+
+optional_idx PrefetchState::GetCachedShard(BlockAllocator &allocator) {
+	array<idx_t, 256> weights {};
+	if (allocator.GetPoolShardCount() > weights.size()) {
+		return optional_idx();
+	}
+	// Reuse the retained handles to count each allocation once without temporary hash storage.
+	std::sort(blocks.begin(), blocks.end(),
+	          [](const shared_ptr<BlockHandle> &left, const shared_ptr<BlockHandle> &right) {
+		          return left->BlockId() < right->BlockId();
+	          });
+	block_id_t previous = INVALID_BLOCK;
+	optional_idx best;
+	idx_t best_weight = 0;
+	for (auto &block : blocks) {
+		if (block->BlockId() == previous) {
+			continue;
+		}
+		previous = block->BlockId();
+		auto &memory = block->GetMemory();
+		auto lock = memory.GetLock();
+		if (memory.GetState() != BlockState::BLOCK_LOADED) {
+			continue;
+		}
+		auto shard = allocator.GetAllocationShard(memory.GetBuffer(lock)->InternalBuffer());
+		if (!shard.IsValid()) {
+			continue;
+		}
+		const auto index = shard.GetIndex();
+		D_ASSERT(index < weights.size());
+		if (++weights[index] > best_weight) {
+			best = index;
+			best_weight = weights[index];
+		}
+	}
+	return best;
+}
+
+bool TableScanState::StartAssignment(const TableScanAssignment &assignment, bool prefetch_attempted) {
+	const auto local = assignment.source == TableScanSource::TRANSACTION_LOCAL;
+	auto &inactive = local ? table_state : local_state;
+	inactive.ReleasePins();
+	auto &active = local ? local_state : table_state;
+	if (!active.SetAssignment(assignment.row_group)) {
+		return false;
+	}
+	active.assignment_io_registered = !local && prefetch_attempted;
+	return true;
 }
 
 void TableScanState::InitializeColumnScans() {
@@ -410,6 +586,22 @@ void CollectionScanState::ProcessPreparedScan(DuckTransaction &transaction, Data
 	D_ASSERT(prepared_vector.prepare_state == VectorPrepareState::IO_REGISTERED);
 	ScanOptions options {TransactionData(transaction)};
 	pinned_row_group->ProcessPreparedScan(options, *this, result);
+}
+
+bool CollectionScanState::RecheckPreparedRowGroup() {
+	if (!row_group || prepared_vector.prepare_state == VectorPrepareState::NONE) {
+		return true;
+	}
+	if (pinned_row_group->CheckZonemap(Context::TryGetClientContext(context), GetFilterInfo(),
+	                                   row_group->GetRowStart())) {
+		return true;
+	}
+	// the prepared vector was counted as scanned when it was prepared, it is never decoded
+	D_ASSERT(rows_scanned >= prepared_vector.visible_count);
+	rows_scanned -= prepared_vector.visible_count;
+	prepared_vector.Reset();
+	SetRowGroup(nullptr);
+	return false;
 }
 
 PreparedScanVector::PreparedScanVector() : sample_sel(STANDARD_VECTOR_SIZE) {

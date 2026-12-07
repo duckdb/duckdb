@@ -85,10 +85,11 @@ struct TableFunctionFileInitInput {
 	//! (Optional) The virtual columns among the column indexes, as a map of the index they are projected in to the
 	//! virtual column id wanted there. A virtual column gets an index of its own, past the columns the function bound
 	optional_ptr<const unordered_map<column_t, column_t>> virtual_columns;
-	//! The index of the file this function reads within the scan, and the number of files the scan reads in total.
+	//! The index of the file this function reads within the scan.
 	//! TableFunctionInitInput::op is the operator all those files are read for
 	optional_idx file_index;
-	idx_t file_count = 1;
+	//! (Optional) The scan's file list. Use GetFileCount for a bounded count without expanding every file
+	optional_ptr<const MultiFileList> file_list;
 
 	//! The multi-file input of an initialization - an empty one when the function is not read as part of a
 	//! multi-file scan
@@ -128,6 +129,10 @@ typedef void (*table_function_finish_batch_t)(ClientContext &context, TableFunct
 typedef bool (*table_function_supports_read_ahead_t)(optional_ptr<const FunctionData> bind_data);
 //! Schedules the I/O needed by the batch a local state has claimed, so it can be loaded before it is scanned
 typedef AsyncResult (*table_function_schedule_io_t)(ClientContext &context, TableFunctionInput &input);
+//! Resolve placement in BlockAllocator's fallback shard domain after scheduled reads complete, before decoding.
+//! Runs on a producer or I/O worker without the multi-file lock, possibly concurrently for different local states.
+//! Inspect retained buffers without performing I/O or mutating shared reader state.
+typedef optional_idx (*table_function_get_scan_affinity_t)(TableFunctionInput &input);
 //! Called on the read-ahead pool once the scan of this function has been initialized, before any batch is claimed.
 //! Lets the function pre-open the resources its scan needs, so that claiming a batch does no I/O
 typedef void (*table_function_prepare_read_ahead_t)(ClientContext &context, TableFunctionInput &input);
@@ -160,7 +165,7 @@ public:
 //! Bind data of a multi-file function that wraps a single-file table function
 struct TableFunctionMultiFileData : public TableFunctionData {
 	TableFunctionFileReaderOptions options;
-	//! The per-file cardinality estimate, kept when the readers used to combine the schemas are released
+	//! The cardinality estimate of the first file, kept here because its reader can be released or pruned
 	optional_idx cardinality;
 
 	//! Whether the schema every file is read with is known upfront - because it was combined from several files,
@@ -197,6 +202,7 @@ struct TableFunctionMultiFileSettings {
 	table_function_finish_batch_t finish_batch = nullptr;
 	table_function_supports_read_ahead_t supports_read_ahead = nullptr;
 	table_function_schedule_io_t schedule_io = nullptr;
+	table_function_get_scan_affinity_t get_scan_affinity = nullptr;
 	table_function_prepare_read_ahead_t prepare_read_ahead = nullptr;
 	table_function_combine_schema_t combine_schema = nullptr;
 	table_function_get_file_columns_t get_file_columns = nullptr;
@@ -208,6 +214,10 @@ struct TableFunctionMultiFileSettings {
 	//! TableFunctionFileInitInput::cast_map. The function then reports the schema of its own file, and still
 	//! produces the types of the scan
 	bool supports_cast_map = false;
+	//! Whether the function counts the bytes it scans, reported as operator.bytes_scanned of the scan
+	bool reports_bytes_scanned = false;
+	//! Whether the function only produces the rows that TableFunctionFileInitInput::deletion_filter selects
+	bool supports_deletion_filter = false;
 };
 
 //! The function info of a multi-file wrapper - holds the single-file function that is wrapped
@@ -231,12 +241,13 @@ public:
 	//! kept afterwards so that the bind that reads the file can reuse what this one read from it
 	shared_ptr<FunctionData> bind_data;
 	//! The statistics callback of the wrapped function, which reads the statistics of this file from its bind data
-	table_statistics_t statistics = nullptr;
+	table_statistics_extended_t statistics = nullptr;
 
 	optional_idx TryGetCardinalityEstimate() const override {
 		return cardinality;
 	}
 	unique_ptr<BaseStatistics> GetStatistics(ClientContext &context, const Identifier &name) override;
+	unique_ptr<BaseStatistics> GetVirtualColumnStatistics(ClientContext &context, column_t virtual_column_id) override;
 };
 
 //! Reads a single file by binding and executing the wrapped table function over that file
@@ -249,6 +260,7 @@ public:
 public:
 	string GetReaderType() const override;
 	bool UseCastMap() const override;
+	bool SupportsDeletionFilter() const override;
 	shared_ptr<BaseUnionData> GetUnionData(idx_t file_idx) override;
 	unique_ptr<BaseStatistics> GetStatistics(ClientContext &context, const Identifier &name) override;
 	unique_ptr<BaseStatistics> GetVirtualColumnStatistics(ClientContext &context, column_t virtual_column_id) override;
@@ -262,6 +274,7 @@ public:
 	                 LocalTableFunctionState &lstate) override;
 	AsyncResult ScheduleIO(ClientContext &context, GlobalTableFunctionState &gstate,
 	                       LocalTableFunctionState &lstate) override;
+	optional_idx GetScanAffinity(LocalTableFunctionState &lstate) override;
 	AsyncResult Scan(ClientContext &context, GlobalTableFunctionState &gstate, LocalTableFunctionState &lstate,
 	                 DataChunk &chunk) override;
 	double GetProgressInFile(ClientContext &context) override;
@@ -299,9 +312,9 @@ public:
 	unordered_map<column_t, column_t> virtual_columns;
 	//! The key-value metadata the wrapped function reported for this file
 	InsertionOrderPreservingMap<Value> metadata;
-	//! The operator this file is scanned for, and the number of files that scan reads
+	//! The operator and file list of the scan this file is read for
 	optional_ptr<const PhysicalOperator> scan_op;
-	idx_t scan_file_count = 1;
+	optional_ptr<const MultiFileList> scan_file_list;
 
 public:
 	//! The state of the wrapped function for this file, if it has been initialized
@@ -314,7 +327,7 @@ public:
 	}
 
 private:
-	//! Take the operator and file count of the scan this file is read for from its state
+	//! Take the operator and file list of the scan this file is read for from its state
 	void SetScanState(GlobalTableFunctionState &gstate);
 	//! The input the wrapped function is initialized with - "file_input" receives what the scan adds to it
 	TableFunctionInitInput GetInitInput(TableFunctionFileInitInput &file_input) const;
@@ -393,6 +406,9 @@ public:
 
 public:
 	void InitializeFileOptions(MultiFileOptions &file_options) override;
+	bool ReportsBytesScanned() const override {
+		return settings.reports_bytes_scanned;
+	}
 	unique_ptr<BaseFileReaderOptions> InitializeOptions(ClientContext &context,
 	                                                    optional_ptr<TableFunctionInfo> info) override;
 	bool ParseCopyOption(ClientContext &context, const Identifier &key, const vector<Value> &values,
@@ -410,6 +426,7 @@ public:
 	                MultiFileBindData &bind_data) override;
 	void CombineSchemas(ClientContext &context, const vector<shared_ptr<BaseUnionData>> &union_data, bool union_by_name,
 	                    vector<LogicalType> &return_types, vector<Identifier> &names) override;
+	void ReadFilesForStatistics(ClientContext &context, MultiFileBindData &bind_data) override;
 	void FinalizeBindData(MultiFileBindData &multi_file_data) override;
 	void GetVirtualColumns(ClientContext &context, MultiFileBindData &bind_data, virtual_column_map_t &result) override;
 	unique_ptr<GlobalTableFunctionState> InitializeGlobalState(ClientContext &context, MultiFileBindData &bind_data,
@@ -418,7 +435,7 @@ public:
 	                                                         GlobalTableFunctionState &global_state) override;
 	void FinishReading(ClientContext &context, GlobalTableFunctionState &global_state,
 	                   LocalTableFunctionState &local_state) override;
-	bool SupportsReadAhead(const MultiFileBindData &bind_data) const override;
+	MultiFileReadAhead GetReadAheadType(const MultiFileBindData &bind_data) const override;
 	shared_ptr<BaseFileReader> CreateReader(ClientContext &context, GlobalTableFunctionState &gstate,
 	                                        BaseUnionData &union_data, const MultiFileBindData &bind_data) override;
 	shared_ptr<BaseFileReader> CreateReader(ClientContext &context, GlobalTableFunctionState &gstate,

@@ -8,6 +8,7 @@
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/common/types/vector.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
+#include "duckdb/storage/statistics/stats_struct_fields.hpp"
 
 #include <limits>
 
@@ -272,7 +273,7 @@ FilterPropagateResult CheckZonemapTemplated(const BaseStatistics &stats, Express
 			return FilterPropagateResult::FILTER_ALWAYS_FALSE;
 		}
 	default:
-		throw InternalException("Expression type in zonemap check not implemented");
+		InternalException::Throw("Expression type in zonemap check not implemented");
 	}
 }
 
@@ -372,9 +373,14 @@ bool NumericStats::ConstantsCoverRange(const BaseStatistics &stats, array_ptr<co
 }
 
 template <class T>
-static bool ZeroSignsMatch(const BaseStatistics &stats) {
+static bool FloatBoundsAreConstant(const BaseStatistics &stats) {
 	auto min = NumericStats::GetMinUnsafe<T>(stats);
 	auto max = NumericStats::GetMaxUnsafe<T>(stats);
+	if (Value::IsNan(max)) {
+		// all NaN values compare equal, so the bounds cannot tell NaN values with a different sign or payload apart
+		// (the min of empty statistics is NaN as well, so only the max shows that a NaN value was added)
+		return false;
+	}
 	return min != T(0) || std::signbit(min) == std::signbit(max);
 }
 
@@ -383,11 +389,12 @@ bool NumericStats::IsConstant(const BaseStatistics &stats) {
 		return false;
 	}
 	// -0.0 == 0.0, so a zero range is only constant if both bounds have the same sign
+	// NaN == NaN for every sign and payload, so a NaN range is never constant
 	switch (stats.GetType().InternalType()) {
 	case PhysicalType::FLOAT:
-		return ZeroSignsMatch<float>(stats);
+		return FloatBoundsAreConstant<float>(stats);
 	case PhysicalType::DOUBLE:
-		return ZeroSignsMatch<double>(stats);
+		return FloatBoundsAreConstant<double>(stats);
 	default:
 		return true;
 	}
@@ -692,6 +699,21 @@ child_list_t<Value> NumericStats::ToStruct(const BaseStatistics &stats) {
 	return result;
 }
 
+void NumericStats::SetFromStruct(BaseStatistics &stats, StatsStructFields &fields) {
+	Value bound;
+	if (fields.TryGet("min", stats.GetType(), bound)) {
+		SetMin(stats, bound);
+	}
+	if (fields.TryGet("max", stats.GetType(), bound)) {
+		SetMax(stats, bound);
+	}
+}
+
+[[noreturn]] static void ThrowStatisticsMismatch(const char *message, const BaseStatistics &stats,
+                                                 const Vector &vector) {
+	throw InternalException("%s\nStatistics: %s\nVector: %s", message, stats.ToString(), vector.ToString());
+}
+
 template <class T>
 void NumericStats::TemplatedVerify(const BaseStatistics &stats, const Vector &vector, const SelectionVector &sel,
                                    idx_t count) {
@@ -706,12 +728,10 @@ void NumericStats::TemplatedVerify(const BaseStatistics &stats, const Vector &ve
 		}
 		if (!min_value.IsNull() &&
 		    LessThan::Operation(entry.GetValue(), min_value.GetValueUnsafe<T>())) { // LCOV_EXCL_START
-			throw InternalException("Statistics mismatch: value is smaller than min.\nStatistics: %s\nVector: %s",
-			                        stats.ToString(), vector.ToString());
+			ThrowStatisticsMismatch("Statistics mismatch: value is smaller than min.", stats, vector);
 		} // LCOV_EXCL_STOP
 		if (!max_value.IsNull() && GreaterThan::Operation(entry.GetValue(), max_value.GetValueUnsafe<T>())) {
-			throw InternalException("Statistics mismatch: value is bigger than max.\nStatistics: %s\nVector: %s",
-			                        stats.ToString(), vector.ToString());
+			ThrowStatisticsMismatch("Statistics mismatch: value is bigger than max.", stats, vector);
 		}
 	}
 }

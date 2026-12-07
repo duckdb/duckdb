@@ -320,6 +320,26 @@ TEST_CASE("Test arrow in C API", "[capi][arrow]") {
 			duckdb_destroy_arrow_stream(out_stream);
 		}
 
+		SECTION("name taken by a table") {
+			REQUIRE_NO_FAIL(tester.Query("CREATE TEMPORARY TABLE foo_taken(id BIGINT)"));
+			auto child_release = arrow_schema.children[0]->release;
+
+			ArrowArrayStream *arrow_array_stream;
+			auto out_stream = reinterpret_cast<duckdb_arrow_stream *>(&arrow_array_stream);
+			auto state = duckdb_arrow_array_scan(tester.connection, "foo_taken",
+			                                     reinterpret_cast<duckdb_arrow_schema>(arrow_schema_ptr),
+			                                     reinterpret_cast<duckdb_arrow_array>(arrow_array_ptr), out_stream);
+			REQUIRE(state == DuckDBError);
+
+			duckdb_destroy_arrow_stream(out_stream);
+			REQUIRE(arrow_schema.release != nullptr);
+			REQUIRE(arrow_schema.children[0]->release == child_release);
+
+			auto table_result = tester.Query("SELECT id FROM foo_taken");
+			REQUIRE_NO_FAIL(*table_result);
+			REQUIRE(table_result->row_count() == 0);
+		}
+
 		if (arrow_schema.release) {
 			arrow_schema.release(arrow_schema_ptr);
 		}
@@ -336,6 +356,86 @@ TEST_CASE("Test arrow in C API", "[capi][arrow]") {
 }
 
 namespace {
+
+struct ArrowScanStream {
+	static constexpr idx_t ROWS = 3;
+
+	int32_t values[ROWS] = {1, 2, 3};
+	const void *child_buffers[2] = {nullptr, values};
+	const void *parent_buffers[1] = {nullptr};
+	ArrowSchema child_schema = {};
+	ArrowSchema *schema_children[1] = {&child_schema};
+	ArrowArray child_array = {};
+	ArrowArray *array_children[1] = {&child_array};
+	bool emitted = false;
+	idx_t schema_calls = 0;
+	ArrowArrayStream stream = {};
+
+	ArrowScanStream() {
+		stream.get_schema = GetSchema;
+		stream.get_next = GetNext;
+		stream.get_last_error = GetLastError;
+		stream.release = ReleaseStream;
+		stream.private_data = this;
+	}
+
+	static int GetSchema(ArrowArrayStream *stream, ArrowSchema *out) {
+		auto &self = *static_cast<ArrowScanStream *>(stream->private_data);
+		self.schema_calls++;
+		self.child_schema = {};
+		self.child_schema.format = "i";
+		self.child_schema.name = "value";
+		self.child_schema.flags = ARROW_FLAG_NULLABLE;
+		self.child_schema.release = ReleaseSchema;
+
+		*out = {};
+		out->format = "+s";
+		out->n_children = 1;
+		out->children = self.schema_children;
+		out->release = ReleaseSchema;
+		return 0;
+	}
+
+	static int GetNext(ArrowArrayStream *stream, ArrowArray *out) {
+		auto &self = *static_cast<ArrowScanStream *>(stream->private_data);
+		*out = {};
+		if (self.emitted) {
+			return 0;
+		}
+
+		self.child_array = {};
+		self.child_array.length = ROWS;
+		self.child_array.n_buffers = 2;
+		self.child_array.buffers = self.child_buffers;
+		self.child_array.release = ReleaseArray;
+
+		out->length = ROWS;
+		out->n_buffers = 1;
+		out->buffers = self.parent_buffers;
+		out->n_children = 1;
+		out->children = self.array_children;
+		out->release = ReleaseArray;
+		self.emitted = true;
+		return 0;
+	}
+
+	static const char *GetLastError(ArrowArrayStream *stream) {
+		return nullptr;
+	}
+
+	static void ReleaseSchema(ArrowSchema *schema) {
+		schema->release = nullptr;
+	}
+
+	static void ReleaseArray(ArrowArray *array) {
+		array->release = nullptr;
+	}
+
+	static void ReleaseStream(ArrowArrayStream *stream) {
+		stream->release = nullptr;
+		stream->private_data = nullptr;
+	}
+};
 
 // A two-column Arrow struct array (a = 1..4, b = 10..40) whose release callback poisons the buffers, so a read after
 // release shows up as wrong values instead of silently reading freed memory. With nested_b, column b is wrapped in a
@@ -394,6 +494,148 @@ struct PoisoningArrowArray {
 
 } // namespace
 
+TEST_CASE("duckdb_arrow_scan creates a temporary view in a file-backed database", "[capi][arrow]") {
+	auto path = TestCreatePath("capi_arrow_scan_temporary.db");
+	DeleteDatabase(path);
+
+	CAPITester tester;
+	REQUIRE(tester.OpenDatabase(path.c_str()));
+	REQUIRE_NO_FAIL(tester.Query("CREATE TABLE destination(value INTEGER)"));
+	REQUIRE_NO_FAIL(tester.Query("BEGIN TRANSACTION"));
+
+	ArrowScanStream arrow_stream;
+	REQUIRE(duckdb_arrow_scan(tester.connection, "arrow_input",
+	                          reinterpret_cast<duckdb_arrow_stream>(&arrow_stream.stream)) == DuckDBSuccess);
+
+	{
+		auto result = tester.Query("SELECT temporary FROM duckdb_views() WHERE view_name = 'arrow_input'");
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->row_count() == 1);
+		REQUIRE(result->Fetch<bool>(0, 0));
+	}
+
+	duckdb_connection second_connection = nullptr;
+	REQUIRE(duckdb_connect(tester.database, &second_connection) == DuckDBSuccess);
+	duckdb_result second_result;
+	REQUIRE(duckdb_query(second_connection, "SELECT count(*) FROM duckdb_views() WHERE view_name = 'arrow_input'",
+	                     &second_result) == DuckDBSuccess);
+	REQUIRE(duckdb_value_int64(&second_result, 0, 0) == 0);
+	duckdb_destroy_result(&second_result);
+	duckdb_disconnect(&second_connection);
+
+	REQUIRE_NO_FAIL(tester.Query("INSERT INTO destination SELECT value FROM arrow_input"));
+	REQUIRE_NO_FAIL(tester.Query("DROP VIEW arrow_input"));
+	arrow_stream.stream.release(&arrow_stream.stream);
+	REQUIRE(arrow_stream.stream.release == nullptr);
+	REQUIRE_NO_FAIL(tester.Query("COMMIT"));
+
+	tester.Cleanup();
+	REQUIRE(tester.OpenDatabase(path.c_str()));
+	{
+		auto result = tester.Query("SELECT value FROM destination ORDER BY value");
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->row_count() == ArrowScanStream::ROWS);
+		for (idx_t row = 0; row < ArrowScanStream::ROWS; row++) {
+			REQUIRE(result->Fetch<int32_t>(0, row) == NumericCast<int32_t>(row + 1));
+		}
+	}
+
+	tester.Cleanup();
+	DeleteDatabase(path);
+}
+
+TEST_CASE("duckdb_arrow_scan replaces a view of the same name", "[capi][arrow]") {
+	CAPITester tester;
+	REQUIRE(tester.OpenDatabase(nullptr));
+
+	ArrowScanStream first_stream;
+	ArrowScanStream second_stream;
+	second_stream.values[0] = 10;
+	second_stream.values[1] = 20;
+	second_stream.values[2] = 30;
+
+	REQUIRE(duckdb_arrow_scan(tester.connection, "arrow_input",
+	                          reinterpret_cast<duckdb_arrow_stream>(&first_stream.stream)) == DuckDBSuccess);
+	REQUIRE(duckdb_arrow_scan(tester.connection, "arrow_input",
+	                          reinterpret_cast<duckdb_arrow_stream>(&second_stream.stream)) == DuckDBSuccess);
+
+	{
+		auto result = tester.Query("SELECT count(*) FROM duckdb_views() WHERE view_name = 'arrow_input'");
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Fetch<int64_t>(0, 0) == 1);
+	}
+	{
+		auto result = tester.Query("SELECT value FROM arrow_input ORDER BY value");
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->row_count() == ArrowScanStream::ROWS);
+		for (idx_t row = 0; row < ArrowScanStream::ROWS; row++) {
+			REQUIRE(result->Fetch<int32_t>(0, row) == NumericCast<int32_t>((row + 1) * 10));
+		}
+	}
+	REQUIRE(!first_stream.emitted);
+	REQUIRE(second_stream.emitted);
+}
+
+static int ColumnlessArrowSchema(ArrowArrayStream *stream, ArrowSchema *out) {
+	*out = {};
+	out->format = "+s";
+	out->release = ArrowScanStream::ReleaseSchema;
+	return 0;
+}
+
+TEST_CASE("duckdb_arrow_scan fails for a stream without columns", "[capi][arrow]") {
+	CAPITester tester;
+	REQUIRE(tester.OpenDatabase(nullptr));
+
+	ArrowScanStream arrow_stream;
+	arrow_stream.stream.get_schema = ColumnlessArrowSchema;
+	auto stream = reinterpret_cast<duckdb_arrow_stream>(&arrow_stream.stream);
+
+	SECTION("outside a transaction") {
+		REQUIRE(duckdb_arrow_scan(tester.connection, "arrow_input", stream) == DuckDBError);
+	}
+	SECTION("inside an explicit transaction") {
+		REQUIRE_NO_FAIL(tester.Query("BEGIN TRANSACTION"));
+		REQUIRE(duckdb_arrow_scan(tester.connection, "arrow_input", stream) == DuckDBError);
+		REQUIRE_FAIL(tester.Query("SELECT 42"));
+		REQUIRE_NO_FAIL(tester.Query("ROLLBACK"));
+	}
+
+	auto result = tester.Query("SELECT count(*) FROM duckdb_views() WHERE view_name = 'arrow_input'");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->Fetch<int64_t>(0, 0) == 0);
+	REQUIRE(!arrow_stream.emitted);
+}
+
+TEST_CASE("duckdb_arrow_scan fails while a streaming result is open", "[capi][arrow]") {
+	CAPITester tester;
+	CAPIPrepared prepared;
+	CAPIPending pending;
+	REQUIRE(tester.OpenDatabase(nullptr));
+	REQUIRE(prepared.Prepare(tester, "SELECT i FROM range(1000000) tbl(i)"));
+	REQUIRE(pending.PendingStreaming(prepared));
+	auto open_result = pending.Execute();
+	REQUIRE(open_result);
+	REQUIRE(!open_result->HasError());
+	REQUIRE(open_result->StreamChunk());
+
+	ArrowScanStream arrow_stream;
+	REQUIRE(duckdb_arrow_scan(tester.connection, "arrow_input",
+	                          reinterpret_cast<duckdb_arrow_stream>(&arrow_stream.stream)) == DuckDBError);
+	REQUIRE(arrow_stream.schema_calls == 1);
+	REQUIRE(!arrow_stream.emitted);
+
+	auto chunk = open_result->StreamChunk();
+	REQUIRE(chunk);
+	REQUIRE(chunk->size() > 0);
+	chunk.reset();
+	open_result.reset();
+
+	auto result = tester.Query("SELECT count(*) FROM duckdb_views() WHERE view_name = 'arrow_input'");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->Fetch<int64_t>(0, 0) == 0);
+}
+
 TEST_CASE("Test C-API Arrow conversion functions", "[capi][arrow]") {
 	CAPITester tester;
 	REQUIRE(tester.OpenDatabase(nullptr));
@@ -439,7 +681,7 @@ TEST_CASE("Test C-API Arrow conversion functions", "[capi][arrow]") {
 		// 4. Prepare Arrow schema for roundtrip
 		duckdb_logical_type type = duckdb_create_logical_type(DUCKDB_TYPE_INTEGER);
 		duckdb_logical_type types[1] = {type};
-		const char *names[1] = {strdup("i")};
+		const char *names[1] = {"i"};
 		ArrowSchemaWrapper arrow_schema_wrapper;
 		duckdb_arrow_options arrow_options;
 		duckdb_connection_get_arrow_options(tester.connection, &arrow_options);
@@ -473,7 +715,6 @@ TEST_CASE("Test C-API Arrow conversion functions", "[capi][arrow]") {
 		REQUIRE(all_arrow_values == all_duckdb_values);
 
 		// 6. Cleanup
-		free((void *)names[0]);
 		duckdb_destroy_arrow_converted_schema(&converted_schema);
 		for (auto arrow_array : arrow_arrays) {
 			if (arrow_array.release) {
@@ -490,7 +731,7 @@ TEST_CASE("Test C-API Arrow conversion functions", "[capi][arrow]") {
 	SECTION("C-API Arrow Tess Null pointer inputs") {
 		duckdb_error_data err;
 		duckdb_logical_type type = duckdb_create_logical_type(DUCKDB_TYPE_INTEGER);
-		const char *names[1] = {strdup("i")};
+		const char *names[1] = {"i"};
 		// Test duckdb_to_arrow_schema
 		ArrowSchema duckdb_arrow_schema;
 		err = duckdb_to_arrow_schema(nullptr, &type, names, 1, &duckdb_arrow_schema);
@@ -546,7 +787,6 @@ TEST_CASE("Test C-API Arrow conversion functions", "[capi][arrow]") {
 		REQUIRE(err != nullptr);
 		duckdb_destroy_error_data(&err);
 		duckdb_destroy_arrow_options(&arrow_options);
-		free((void *)names[0]);
 	}
 
 	SECTION("data_chunk_from_arrow keeps the array alive while any of its columns is referenced") {
@@ -751,6 +991,83 @@ TEST_CASE("Test C-API Arrow conversion of unaligned buffers", "[capi][arrow]") {
 	duckdb_destroy_arrow_converted_schema(&converted_schema);
 }
 
+TEST_CASE("Test C-API appending an Arrow chunk larger than the vector size with casts", "[capi][arrow]") {
+	CAPITester tester;
+	REQUIRE(tester.OpenDatabase(nullptr));
+
+	constexpr idx_t ROWS = 10000;
+	vector<int64_t> values(ROWS);
+	for (idx_t i = 0; i < ROWS; i++) {
+		values[i] = static_cast<int64_t>(i);
+	}
+
+	constexpr idx_t COLUMNS = 3;
+	const void *buffers[2] = {nullptr, values.data()};
+	const char *names[COLUMNS] = {"same", "narrow", "text"};
+	ArrowSchema child_schemas[COLUMNS];
+	ArrowSchema *child_schema_ptrs[COLUMNS];
+	ArrowArray child_arrays[COLUMNS];
+	ArrowArray *child_array_ptrs[COLUMNS];
+	for (idx_t i = 0; i < COLUMNS; i++) {
+		child_schemas[i] = ArrowSchema();
+		child_schemas[i].format = "l";
+		child_schemas[i].name = names[i];
+		child_schemas[i].flags = ARROW_FLAG_NULLABLE;
+		child_schemas[i].release = ReleaseUnalignedSchema;
+		child_schema_ptrs[i] = &child_schemas[i];
+
+		child_arrays[i] = ArrowArray();
+		child_arrays[i].length = ROWS;
+		child_arrays[i].n_buffers = 2;
+		child_arrays[i].buffers = buffers;
+		child_arrays[i].release = ReleaseUnalignedArray;
+		child_array_ptrs[i] = &child_arrays[i];
+	}
+
+	ArrowSchema schema = ArrowSchema();
+	schema.format = "+s";
+	schema.name = "";
+	schema.n_children = COLUMNS;
+	schema.children = child_schema_ptrs;
+	schema.release = ReleaseUnalignedSchema;
+
+	const void *struct_buffers[1] = {nullptr};
+	ArrowArray array = ArrowArray();
+	array.length = ROWS;
+	array.n_buffers = 1;
+	array.buffers = struct_buffers;
+	array.n_children = COLUMNS;
+	array.children = child_array_ptrs;
+	array.release = ReleaseUnalignedArray;
+
+	duckdb_arrow_converted_schema converted_schema = nullptr;
+	auto err = duckdb_schema_from_arrow(tester.connection, &schema, &converted_schema);
+	REQUIRE(err == nullptr);
+	duckdb_data_chunk chunk = nullptr;
+	err = duckdb_data_chunk_from_arrow(tester.connection, &array, converted_schema, &chunk);
+	REQUIRE(err == nullptr);
+	REQUIRE(duckdb_data_chunk_get_size(chunk) == ROWS);
+
+	// "same" needs no cast, "narrow" and "text" are cast by the appender
+	REQUIRE_NO_FAIL(tester.Query("CREATE TABLE large_cast(same BIGINT, narrow INTEGER, text VARCHAR)"));
+	duckdb_appender appender;
+	REQUIRE(duckdb_appender_create(tester.connection, nullptr, "large_cast", &appender) == DuckDBSuccess);
+	REQUIRE(duckdb_append_data_chunk(appender, chunk) == DuckDBSuccess);
+	REQUIRE(duckdb_appender_destroy(&appender) == DuckDBSuccess);
+
+	auto result = tester.Query("SELECT COUNT(*), SUM(same), SUM(narrow), SUM(text::BIGINT), "
+	                           "COUNT(*) FILTER (WHERE same <> narrow OR same::VARCHAR <> text) FROM large_cast");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->Fetch<int64_t>(0, 0) == ROWS);
+	REQUIRE(result->Fetch<int64_t>(1, 0) == 49995000);
+	REQUIRE(result->Fetch<int64_t>(2, 0) == 49995000);
+	REQUIRE(result->Fetch<int64_t>(3, 0) == 49995000);
+	REQUIRE(result->Fetch<int64_t>(4, 0) == 0);
+
+	duckdb_destroy_data_chunk(&chunk);
+	duckdb_destroy_arrow_converted_schema(&converted_schema);
+}
+
 TEST_CASE("Test C-API Arrow string views retain data after aligned scratch is released", "[capi][arrow]") {
 	CAPITester tester;
 	REQUIRE(tester.OpenDatabase(nullptr));
@@ -820,4 +1137,336 @@ TEST_CASE("Test C-API Arrow string views retain data after aligned scratch is re
 			}
 		}
 	}
+}
+
+// A hand-built ArrowArray whose shape disagrees with its resolved schema must be rejected cleanly,
+// instead of indexing into a children array that doesn't match the schema's column count.
+TEST_CASE("Test C-API Arrow array shape validation", "[capi][arrow]") {
+	CAPITester tester;
+	REQUIRE(tester.OpenDatabase(nullptr));
+
+	ArrowSchema child_schema = {};
+	child_schema.format = "i";
+	child_schema.name = "a";
+	child_schema.release = ReleaseUnalignedSchema;
+	ArrowSchema *children[] = {&child_schema};
+	ArrowSchema schema = {};
+	schema.format = "+s";
+	schema.n_children = 1;
+	schema.children = children;
+	schema.release = ReleaseUnalignedSchema;
+
+	duckdb_arrow_converted_schema converted = nullptr;
+	REQUIRE(duckdb_schema_from_arrow(tester.connection, &schema, &converted) == nullptr);
+
+	int32_t data[1] = {42};
+	const void *child_buffers[] = {nullptr, data};
+	ArrowArray child_array = {};
+	child_array.length = 1;
+	child_array.n_buffers = 2;
+	child_array.buffers = child_buffers;
+	child_array.release = ReleaseUnalignedArray;
+
+	SECTION("fewer children than the schema expects") {
+		ArrowArray array = {};
+		array.length = 1;
+		array.n_children = 0;
+		array.children = nullptr;
+		array.release = ReleaseUnalignedArray;
+
+		duckdb_data_chunk chunk = nullptr;
+		auto err = duckdb_data_chunk_from_arrow(tester.connection, &array, converted, &chunk);
+		REQUIRE(err != nullptr);
+		duckdb_destroy_error_data(&err);
+	}
+
+	SECTION("child length does not match the array length") {
+		child_array.length = 5;
+		ArrowArray *arrays[] = {&child_array};
+		ArrowArray array = {};
+		array.length = 1;
+		array.n_children = 1;
+		array.children = arrays;
+		array.release = ReleaseUnalignedArray;
+
+		duckdb_data_chunk chunk = nullptr;
+		auto err = duckdb_data_chunk_from_arrow(tester.connection, &array, converted, &chunk);
+		REQUIRE(err != nullptr);
+		duckdb_destroy_error_data(&err);
+	}
+
+	SECTION("matching shape is accepted") {
+		ArrowArray *arrays[] = {&child_array};
+		ArrowArray array = {};
+		array.length = 1;
+		array.n_children = 1;
+		array.children = arrays;
+		array.release = ReleaseUnalignedArray;
+
+		duckdb_data_chunk chunk = nullptr;
+		REQUIRE(duckdb_data_chunk_from_arrow(tester.connection, &array, converted, &chunk) == nullptr);
+		auto vector = duckdb_data_chunk_get_vector(chunk, 0);
+		REQUIRE(static_cast<int32_t *>(duckdb_vector_get_data(vector))[0] == 42);
+		duckdb_destroy_data_chunk(&chunk);
+	}
+
+	duckdb_destroy_arrow_converted_schema(&converted);
+}
+
+// Non-monotonic (decreasing) Arrow string offsets must be rejected, instead of wrapping around to
+// produce a string_t whose length claims nearly 4GB over a tiny underlying data buffer.
+TEST_CASE("Test C-API Arrow rejects non-monotonic string offsets", "[capi][arrow]") {
+	CAPITester tester;
+	REQUIRE(tester.OpenDatabase(nullptr));
+
+	constexpr idx_t ROWS = 2;
+	// offsets[2] (5) is less than offsets[1] (10): a classic 32-bit offset underflow when subtracted.
+	const int32_t bad_offsets[ROWS + 1] = {0, 10, 5};
+	const char data[16] = {0};
+	const void *buffers[] = {nullptr, bad_offsets, data};
+
+	ArrowSchema child_schema = {};
+	child_schema.format = "u";
+	child_schema.name = "a";
+	child_schema.release = ReleaseUnalignedSchema;
+	ArrowSchema *children[] = {&child_schema};
+	ArrowSchema schema = {};
+	schema.format = "+s";
+	schema.n_children = 1;
+	schema.children = children;
+	schema.release = ReleaseUnalignedSchema;
+
+	ArrowArray child_array = {};
+	child_array.length = ROWS;
+	child_array.n_buffers = 3;
+	child_array.buffers = buffers;
+	child_array.release = ReleaseUnalignedArray;
+	ArrowArray *arrays[] = {&child_array};
+	const void *struct_buffers[] = {nullptr};
+	ArrowArray array = {};
+	array.length = ROWS;
+	array.n_buffers = 1;
+	array.buffers = struct_buffers;
+	array.n_children = 1;
+	array.children = arrays;
+	array.release = ReleaseUnalignedArray;
+
+	duckdb_arrow_converted_schema converted = nullptr;
+	REQUIRE(duckdb_schema_from_arrow(tester.connection, &schema, &converted) == nullptr);
+	duckdb_data_chunk chunk = nullptr;
+	auto err = duckdb_data_chunk_from_arrow(tester.connection, &array, converted, &chunk);
+	REQUIRE(err != nullptr);
+	duckdb_destroy_error_data(&err);
+	duckdb_destroy_arrow_converted_schema(&converted);
+}
+
+TEST_CASE("Test C-API Arrow round trip of timestamps below the first midnight of the range", "[capi][arrow]") {
+	if (STANDARD_VECTOR_SIZE < 3) {
+		return;
+	}
+	CAPITester tester;
+	REQUIRE(tester.OpenDatabase(nullptr));
+	REQUIRE_NO_FAIL(
+	    tester.Query("CREATE TABLE source AS SELECT * FROM (VALUES (make_timestamp(-9223372036854775807 - 1)), "
+	                 "(make_timestamp(-9223372022400000001)), (make_timestamp(9223372036854775806))) t(ts)"));
+	REQUIRE_NO_FAIL(tester.Query("CREATE TABLE target (ts TIMESTAMP)"));
+
+	duckdb_result result;
+	REQUIRE(duckdb_query(tester.connection, "SELECT ts FROM source", &result) == DuckDBSuccess);
+	auto chunk = duckdb_fetch_chunk(result);
+	REQUIRE(chunk);
+
+	duckdb_arrow_options arrow_options;
+	duckdb_connection_get_arrow_options(tester.connection, &arrow_options);
+	ArrowArray arrow_array;
+	REQUIRE(duckdb_data_chunk_to_arrow(arrow_options, chunk, &arrow_array) == nullptr);
+	auto type = duckdb_create_logical_type(DUCKDB_TYPE_TIMESTAMP);
+	const char *names[] = {"ts"};
+	ArrowSchemaWrapper arrow_schema;
+	REQUIRE(duckdb_to_arrow_schema(arrow_options, &type, names, 1, &arrow_schema.arrow_schema) == nullptr);
+	duckdb_arrow_converted_schema converted = nullptr;
+	REQUIRE(duckdb_schema_from_arrow(tester.connection, &arrow_schema.arrow_schema, &converted) == nullptr);
+	duckdb_data_chunk imported = nullptr;
+	REQUIRE(duckdb_data_chunk_from_arrow(tester.connection, &arrow_array, converted, &imported) == nullptr);
+
+	duckdb_appender appender;
+	REQUIRE(duckdb_appender_create(tester.connection, nullptr, "target", &appender) == DuckDBSuccess);
+	REQUIRE(duckdb_append_data_chunk(appender, imported) == DuckDBSuccess);
+	REQUIRE(duckdb_appender_destroy(&appender) == DuckDBSuccess);
+
+	auto rendered = tester.Query("SELECT ts::VARCHAR FROM target ORDER BY ts");
+	REQUIRE_NO_FAIL(*rendered);
+	REQUIRE(rendered->Fetch<string>(0, 0) == "290309-12-21 (BC) 19:59:05.224192");
+	REQUIRE(rendered->Fetch<string>(0, 1) == "290309-12-21 (BC) 23:59:59.999999");
+	REQUIRE(rendered->Fetch<string>(0, 2) == "294247-01-10 04:00:54.775806");
+
+	duckdb_destroy_data_chunk(&imported);
+	if (arrow_array.release) {
+		arrow_array.release(&arrow_array);
+	}
+	duckdb_destroy_arrow_converted_schema(&converted);
+	duckdb_destroy_logical_type(&type);
+	duckdb_destroy_arrow_options(&arrow_options);
+	duckdb_destroy_data_chunk(&chunk);
+	duckdb_destroy_result(&result);
+}
+
+// A UHUGEINT of 2^127 or more does not fit in the decimal128 of Arrow format version 1.0, which is an error. It must
+// reach a C caller as an error or a released array, never as an exception
+TEST_CASE("Test C-API Arrow conversion of UHUGEINT values that do not fit format version 1.0", "[capi][arrow]") {
+	CAPITester tester;
+	REQUIRE(tester.OpenDatabase(nullptr));
+	REQUIRE_NO_FAIL(tester.Query("SET arrow_output_version = '1.0'"));
+
+	SECTION("duckdb_result_arrow_array leaves the array released") {
+		duckdb_result result;
+		REQUIRE(duckdb_query(tester.connection, "SELECT 170141183460469231731687303715884105728::UHUGEINT AS u",
+		                     &result) == DuckDBSuccess);
+		auto chunk = duckdb_fetch_chunk(result);
+		REQUIRE(chunk);
+		ArrowArray arrow_array;
+		arrow_array.Init();
+		auto out_array = reinterpret_cast<duckdb_arrow_array>(&arrow_array);
+		duckdb_result_arrow_array(result, chunk, &out_array);
+		REQUIRE(arrow_array.release == nullptr);
+		duckdb_destroy_data_chunk(&chunk);
+		duckdb_destroy_result(&result);
+	}
+
+	SECTION("duckdb_result_arrow_array converts the largest value that fits") {
+		duckdb_result result;
+		REQUIRE(duckdb_query(tester.connection, "SELECT 170141183460469231731687303715884105727::UHUGEINT AS u",
+		                     &result) == DuckDBSuccess);
+		auto chunk = duckdb_fetch_chunk(result);
+		REQUIRE(chunk);
+		ArrowArray arrow_array;
+		arrow_array.Init();
+		auto out_array = reinterpret_cast<duckdb_arrow_array>(&arrow_array);
+		duckdb_result_arrow_array(result, chunk, &out_array);
+		REQUIRE(arrow_array.release != nullptr);
+		REQUIRE(arrow_array.length == 1);
+		arrow_array.release(&arrow_array);
+		duckdb_destroy_data_chunk(&chunk);
+		duckdb_destroy_result(&result);
+	}
+
+	SECTION("duckdb_data_chunk_to_arrow returns an error") {
+		duckdb_result result;
+		REQUIRE(duckdb_query(tester.connection, "SELECT 170141183460469231731687303715884105728::UHUGEINT AS u",
+		                     &result) == DuckDBSuccess);
+		auto chunk = duckdb_fetch_chunk(result);
+		REQUIRE(chunk);
+		duckdb_arrow_options arrow_options;
+		duckdb_connection_get_arrow_options(tester.connection, &arrow_options);
+		ArrowArray arrow_array;
+		arrow_array.Init();
+		auto err = duckdb_data_chunk_to_arrow(arrow_options, chunk, &arrow_array);
+		REQUIRE(err != nullptr);
+		REQUIRE(
+		    duckdb::StringUtil::Contains(duckdb_error_data_message(err), "SET arrow_output_version to 1.1 or later"));
+		duckdb_destroy_error_data(&err);
+		duckdb_destroy_arrow_options(&arrow_options);
+		duckdb_destroy_data_chunk(&chunk);
+		duckdb_destroy_result(&result);
+	}
+}
+
+// A NULL ARRAY or STRUCT row does not invalidate its child values, which can hold anything. A child value nobody can
+// see must not fail the conversion
+TEST_CASE("Test C-API Arrow conversion of UHUGEINT values hidden under a NULL parent", "[capi][arrow]") {
+	CAPITester tester;
+	REQUIRE(tester.OpenDatabase(nullptr));
+	REQUIRE_NO_FAIL(tester.Query("SET arrow_output_version = '1.0'"));
+	duckdb_arrow_options arrow_options;
+	duckdb_connection_get_arrow_options(tester.connection, &arrow_options);
+	// 2^127, the smallest value a decimal128 cannot hold
+	duckdb_uhugeint too_large;
+	too_large.lower = 0;
+	too_large.upper = static_cast<uint64_t>(1) << 63;
+
+	auto child_type = duckdb_create_logical_type(DUCKDB_TYPE_UHUGEINT);
+
+	SECTION("ARRAY") {
+		auto array_type = duckdb_create_array_type(child_type, 2);
+		auto chunk = duckdb_create_data_chunk(&array_type, 1);
+		auto vec = duckdb_data_chunk_get_vector(chunk, 0);
+		auto child = static_cast<duckdb_uhugeint *>(duckdb_vector_get_data(duckdb_array_vector_get_child(vec)));
+		// row 0 is NULL and hides 2^127, row 1 is [1, 2]
+		child[0] = too_large;
+		child[1] = too_large;
+		child[2].lower = 1;
+		child[2].upper = 0;
+		child[3].lower = 2;
+		child[3].upper = 0;
+		duckdb_vector_ensure_validity_writable(vec);
+		duckdb_validity_set_row_invalid(duckdb_vector_get_validity(vec), 0);
+		duckdb_data_chunk_set_size(chunk, 2);
+
+		ArrowArray arrow_array;
+		arrow_array.Init();
+		auto err = duckdb_data_chunk_to_arrow(arrow_options, chunk, &arrow_array);
+		REQUIRE(err == nullptr);
+		REQUIRE(arrow_array.length == 2);
+		auto &array_column = *arrow_array.children[0];
+		REQUIRE(array_column.null_count == 1);
+		// the hidden values are exported as NULL, the visible ones as they are
+		auto &values = *array_column.children[0];
+		REQUIRE(values.length == 4);
+		REQUIRE(values.null_count == 2);
+		auto value_data = static_cast<const duckdb_uhugeint *>(values.buffers[1]);
+		REQUIRE(value_data[2].lower == 1);
+		REQUIRE(value_data[3].lower == 2);
+		arrow_array.release(&arrow_array);
+
+		// the input is not modified, and the same value in a row that is not NULL is still an error
+		REQUIRE(child[0].upper == too_large.upper);
+		duckdb_validity_set_row_valid(duckdb_vector_get_validity(vec), 0);
+		arrow_array.Init();
+		err = duckdb_data_chunk_to_arrow(arrow_options, chunk, &arrow_array);
+		REQUIRE(err != nullptr);
+		duckdb_destroy_error_data(&err);
+
+		duckdb_destroy_data_chunk(&chunk);
+		duckdb_destroy_logical_type(&array_type);
+	}
+
+	SECTION("STRUCT") {
+		const char *member_names[1] = {"u"};
+		auto struct_type = duckdb_create_struct_type(&child_type, member_names, 1);
+		auto chunk = duckdb_create_data_chunk(&struct_type, 1);
+		auto vec = duckdb_data_chunk_get_vector(chunk, 0);
+		auto child = static_cast<duckdb_uhugeint *>(duckdb_vector_get_data(duckdb_struct_vector_get_child(vec, 0)));
+		// row 0 is NULL and hides 2^127, row 1 is a struct with u = 7
+		child[0] = too_large;
+		child[1].lower = 7;
+		child[1].upper = 0;
+		duckdb_vector_ensure_validity_writable(vec);
+		duckdb_validity_set_row_invalid(duckdb_vector_get_validity(vec), 0);
+		duckdb_data_chunk_set_size(chunk, 2);
+
+		ArrowArray arrow_array;
+		arrow_array.Init();
+		auto err = duckdb_data_chunk_to_arrow(arrow_options, chunk, &arrow_array);
+		REQUIRE(err == nullptr);
+		REQUIRE(arrow_array.length == 2);
+		auto &struct_column = *arrow_array.children[0];
+		REQUIRE(struct_column.null_count == 1);
+		auto &values = *struct_column.children[0];
+		REQUIRE(values.null_count == 1);
+		REQUIRE(static_cast<const duckdb_uhugeint *>(values.buffers[1])[1].lower == 7);
+		arrow_array.release(&arrow_array);
+
+		REQUIRE(child[0].upper == too_large.upper);
+		duckdb_validity_set_row_valid(duckdb_vector_get_validity(vec), 0);
+		arrow_array.Init();
+		err = duckdb_data_chunk_to_arrow(arrow_options, chunk, &arrow_array);
+		REQUIRE(err != nullptr);
+		duckdb_destroy_error_data(&err);
+
+		duckdb_destroy_data_chunk(&chunk);
+		duckdb_destroy_logical_type(&struct_type);
+	}
+
+	duckdb_destroy_logical_type(&child_type);
+	duckdb_destroy_arrow_options(&arrow_options);
 }

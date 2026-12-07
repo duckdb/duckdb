@@ -1,0 +1,197 @@
+# name: test/optimizer/pushdown/scan_filter_dependencies.test
+# description: Preserve scan filter dependencies across projection and subplan remapping
+# group: [pushdown]
+
+statement ok
+CREATE TABLE filter_dependencies(unused INTEGER, a INTEGER, b INTEGER, payload INTEGER);
+
+statement ok
+INSERT INTO filter_dependencies VALUES
+    (0, 3, 1, 10), (1, 1, 2, 20), (2, 4, 4, 30), (3, NULL, 8, 40), (4, 2, 5, 50);
+
+# Neither filter column is returned, and the scan also has a single-column filter.
+query II
+SELECT count(*), sum(payload) FROM filter_dependencies WHERE a > 0 AND a < b;
+----
+2	70
+
+# Equivalent scan inputs use different projection orders.
+query II
+WITH p AS (SELECT b AS rhs, payload, a AS lhs FROM filter_dependencies),
+     q AS (SELECT a AS lhs, b AS rhs, payload FROM filter_dependencies)
+SELECT (SELECT sum(payload) FROM p WHERE lhs > 0 AND lhs < rhs),
+       (SELECT sum(payload) FROM q WHERE lhs > 1 AND lhs < rhs);
+----
+70	50
+
+query II
+WITH p AS (SELECT b AS rhs, payload, a AS lhs FROM filter_dependencies),
+     q AS (SELECT a AS lhs, b AS rhs, payload FROM filter_dependencies)
+SELECT (SELECT sum(payload) FROM p WHERE lhs > 0 AND lhs < rhs),
+       (SELECT sum(payload) FROM q WHERE lhs > 0 AND lhs < rhs);
+----
+70	70
+
+statement ok
+PREPARE filter_dependencies_p AS
+SELECT sum(payload) FROM filter_dependencies WHERE a > $1 AND a < b;
+
+query I
+EXECUTE filter_dependencies_p(0);
+----
+70
+
+query I
+EXECUTE filter_dependencies_p(1);
+----
+50
+
+statement ok
+CREATE TABLE nested_filter_dependencies(s STRUCT(x INTEGER, y INTEGER), z INTEGER);
+
+statement ok
+INSERT INTO nested_filter_dependencies VALUES
+    ({'x': 1, 'y': 9}, 3), ({'x': 4, 'y': 8}, 2), ({'x': 2, 'y': 7}, 5);
+
+# A mapped predicate must retain the struct used by a single-column filter.
+query I
+SELECT sum(s.y) FROM nested_filter_dependencies WHERE s.x > 0 AND s.x < z;
+----
+16
+
+query I
+SELECT sum(s.y) FROM nested_filter_dependencies WHERE s.x > 1;
+----
+15
+
+statement ok
+CREATE TABLE separate_filter_dependencies(s STRUCT(x INTEGER, y INTEGER), a INTEGER, b INTEGER);
+
+statement ok
+INSERT INTO separate_filter_dependencies VALUES
+    ({'x': 1, 'y': 10}, 0, 1), ({'x': 2, 'y': 20}, 1, 3),
+    ({'x': -1, 'y': 30}, -2, 0), ({'x': 3, 'y': 40}, NULL, 5),
+    ({'x': 4, 'y': 50}, 7, 6);
+
+# Extracting a projected struct field must not turn statistics dependencies into row predicates.
+query I
+SELECT sum(s.y) FROM separate_filter_dependencies WHERE a < b;
+----
+60
+
+query I
+SELECT sum(s.y) FROM separate_filter_dependencies WHERE s.x > 0 AND a < b;
+----
+30
+
+# Result checks alone cannot detect the loss of a statistics-only predicate.
+# The dynamic filter covers every e value, so only a < b can prune row groups.
+statement ok
+ATTACH '{TEST_DIR}/filter_dependencies_pruned.duckdb' AS filter_dependencies_pruned (ROW_GROUP_SIZE 2048);
+
+statement ok
+CREATE TABLE filter_dependencies_pruned.t AS
+SELECT i AS a, i % 100 + 1 AS b, i % 5 AS e FROM range(8192) r(i);
+
+statement ok
+CHECKPOINT filter_dependencies_pruned;
+
+query II
+EXPLAIN ANALYZE
+SELECT count(*) FROM filter_dependencies_pruned.t
+JOIN (VALUES (0), (1), (2), (3), (4)) keys(e) USING (e) WHERE a < b;
+----
+analyzed_plan	<REGEX>:.*Dynamic Filters:.*Row Groups Scanned: 1 / 4.*
+
+query I
+SELECT count(*) FROM filter_dependencies_pruned.t
+JOIN (VALUES (0), (1), (2), (3), (4)) keys(e) USING (e) WHERE a < b;
+----
+100
+
+# Rebuilding a filter on an extracted field must preserve an unrelated pruning hint.
+statement ok
+CREATE TABLE filter_dependencies_pruned.nested AS
+SELECT {'x': i % 2, 'unused': repeat('wide', 100)} AS s,
+       i AS a, i % 100 + 1 AS b, i % 5 AS e
+FROM range(8192) r(i);
+
+statement ok
+CHECKPOINT filter_dependencies_pruned;
+
+query II
+EXPLAIN ANALYZE
+SELECT count(*) FROM filter_dependencies_pruned.nested
+JOIN (VALUES (0), (1), (2), (3), (4)) keys(e) USING (e) WHERE s.x > 0 AND a < b;
+----
+analyzed_plan	<REGEX>:.*Row Groups Scanned: 1 / 4.*
+
+query I
+SELECT count(*) FROM filter_dependencies_pruned.nested
+JOIN (VALUES (0), (1), (2), (3), (4)) keys(e) USING (e) WHERE s.x > 0 AND a < b;
+----
+50
+
+# A pruning expression over a nested field retains its whole-column dependency.
+statement ok
+CREATE TABLE filter_dependencies_pruned.nested_hint AS
+SELECT {'x': i, 'unused': repeat('wide', 100)} AS s, i % 100 + 1 AS b, i % 5 AS e
+FROM range(8192) r(i);
+
+statement ok
+CHECKPOINT filter_dependencies_pruned;
+
+query II
+EXPLAIN ANALYZE
+SELECT count(*) FROM filter_dependencies_pruned.nested_hint
+JOIN (VALUES (0), (1), (2), (3), (4)) keys(e) USING (e) WHERE s.x < b;
+----
+analyzed_plan	<REGEX>:.*Row Groups Scanned: 1 / 4.*
+
+query I
+SELECT count(*) FROM filter_dependencies_pruned.nested_hint
+JOIN (VALUES (0), (1), (2), (3), (4)) keys(e) USING (e) WHERE s.x < b;
+----
+100
+
+# A row predicate that expands from one STRUCT input into two fields keeps its NULL semantics.
+statement ok
+CREATE TABLE extracted_field_comparison(s STRUCT(x INTEGER, y INTEGER), payload INTEGER);
+
+statement ok
+INSERT INTO extracted_field_comparison VALUES
+    ({'x': 1, 'y': 2}, 10), ({'x': 3, 'y': 2}, 20),
+    ({'x': NULL, 'y': 2}, 30), ({'x': 1, 'y': NULL}, 40), (NULL, 50);
+
+query I
+SELECT payload FROM extracted_field_comparison WHERE s.x < s.y;
+----
+10
+
+# Optional predicates still need context-dependent function statistics.
+statement ok
+CREATE TABLE filter_dependencies_pruned.functions AS
+SELECT i::DOUBLE + 0.25 AS a, (i % 100 + 1)::DOUBLE AS b, i % 5 AS e
+FROM range(8192) r(i);
+
+statement ok
+CHECKPOINT filter_dependencies_pruned;
+
+query II
+EXPLAIN ANALYZE
+SELECT count(*) FROM filter_dependencies_pruned.functions
+JOIN (VALUES (0), (1), (2), (3), (4)) keys(e) USING (e) WHERE floor(a) < b;
+----
+analyzed_plan	<REGEX>:.*Row Groups Scanned: 1 / 4.*
+
+query I
+SELECT count(*) FROM filter_dependencies_pruned.functions
+JOIN (VALUES (0), (1), (2), (3), (4)) keys(e) USING (e) WHERE floor(a) < b;
+----
+100
+
+# Repeated and reordered inputs retain the predicate's own argument binding.
+query I
+SELECT count(*) FROM filter_dependencies_pruned.functions WHERE b > floor(a) AND floor(a) < b;
+----
+100

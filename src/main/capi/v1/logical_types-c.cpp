@@ -44,6 +44,10 @@ duckdb_logical_type duckdb_create_logical_type(duckdb_type type) {
 		type = DUCKDB_TYPE_INVALID;
 	}
 
+	if (type == DUCKDB_TYPE_VARIANT) {
+		// a VARIANT carries the types of its children
+		return reinterpret_cast<duckdb_logical_type>(new duckdb::LogicalType(duckdb::LogicalType::VARIANT()));
+	}
 	auto type_id = duckdb::LogicalTypeIdFromC(type);
 	return reinterpret_cast<duckdb_logical_type>(new duckdb::LogicalType(type_id));
 }
@@ -114,12 +118,7 @@ duckdb_logical_type duckdb_create_struct_type(duckdb_logical_type *member_types_
 		for (idx_t i = 0; i < member_count; i++) {
 			members.emplace_back(make_pair(member_names[i], *member_types[i]));
 		}
-		// an unnamed (empty member names) struct is a TUPLE - construct it as such so it is treated canonically
-		auto struct_type = duckdb::LogicalType::STRUCT(members);
-		if (duckdb::StructType::IsUnnamed(struct_type)) {
-			struct_type = duckdb::LogicalType::TUPLE(std::move(members));
-		}
-		duckdb::LogicalType *mtype = new duckdb::LogicalType(std::move(struct_type));
+		duckdb::LogicalType *mtype = new duckdb::LogicalType(duckdb::LogicalType::STRUCT(std::move(members)));
 		return reinterpret_cast<duckdb_logical_type>(mtype);
 	} catch (...) {
 		return nullptr;
@@ -189,12 +188,17 @@ void duckdb_destroy_logical_type(duckdb_logical_type *type) {
 	}
 }
 
+//! The uint8_t of the C API holds widths up to 255, wider decimals report 0
+static uint8_t DecimalPropertyToC(uint32_t value) {
+	return value > duckdb::NumericLimits<uint8_t>::Maximum() ? 0 : static_cast<uint8_t>(value);
+}
+
 uint8_t duckdb_decimal_width(duckdb_logical_type type) {
 	if (!AssertLogicalTypeId(type, duckdb::LogicalTypeId::DECIMAL)) {
 		return 0;
 	}
 	auto &logical_type = *(reinterpret_cast<duckdb::LogicalType *>(type));
-	return duckdb::DecimalType::GetWidth(logical_type);
+	return DecimalPropertyToC(duckdb::DecimalType::GetWidth(logical_type));
 }
 
 uint8_t duckdb_decimal_scale(duckdb_logical_type type) {
@@ -202,7 +206,10 @@ uint8_t duckdb_decimal_scale(duckdb_logical_type type) {
 		return 0;
 	}
 	auto &logical_type = *(reinterpret_cast<duckdb::LogicalType *>(type));
-	return duckdb::DecimalType::GetScale(logical_type);
+	if (duckdb::DecimalType::GetWidth(logical_type) > duckdb::NumericLimits<uint8_t>::Maximum()) {
+		return 0;
+	}
+	return DecimalPropertyToC(duckdb::DecimalType::GetScale(logical_type));
 }
 
 duckdb_type duckdb_decimal_internal_type(duckdb_logical_type type) {
@@ -219,6 +226,9 @@ duckdb_type duckdb_decimal_internal_type(duckdb_logical_type type) {
 		return DUCKDB_TYPE_BIGINT;
 	case duckdb::PhysicalType::INT128:
 		return DUCKDB_TYPE_HUGEINT;
+	case duckdb::PhysicalType::VARCHAR:
+		// decimals wider than 38 digits store their unscaled value as BIGNUM storage
+		return DUCKDB_TYPE_BIGNUM;
 	default:
 		return DUCKDB_TYPE_INVALID;
 	}
@@ -423,7 +433,8 @@ duckdb_state duckdb_register_logical_type(duckdb_connection connection, duckdb_l
 }
 
 char *duckdb_geometry_type_get_crs(duckdb_logical_type type) {
-	if (!AssertLogicalTypeId(type, duckdb::LogicalTypeId::GEOMETRY)) {
+	if (!AssertLogicalTypeId(type, duckdb::LogicalTypeId::GEOMETRY) &&
+	    !AssertLogicalTypeId(type, duckdb::LogicalTypeId::GEOGRAPHY)) {
 		return nullptr;
 	}
 	auto &logical_type = *(reinterpret_cast<duckdb::LogicalType *>(type));
