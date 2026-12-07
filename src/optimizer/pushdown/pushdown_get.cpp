@@ -181,7 +181,7 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownGet(unique_ptr<LogicalOperat
 			continue;
 		}
 		// An existing scan filter may guard a throwing expression that arrived in this later pass.
-		if (expr.CanThrow() && (filters.size() > 1 || get.table_filters.HasFilters())) {
+		if (expr.CanThrow() && (filters.size() > 1 || has_existing_filters)) {
 			continue;
 		}
 		pushdown_result = combiner.TryPushdownGenericExpression(get, expr);

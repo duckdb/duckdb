@@ -1294,6 +1294,33 @@ TEST_CASE("Repeated scan pushdown retains a minimal untouched entry", "[optimize
 	REQUIRE(untouched->Equals(*copy));
 }
 
+TEST_CASE("Same-pass scan predicates retain fallible unary admission", "[optimizer][filter_pushdown]") {
+	const bool reverse = GENERATE(false, true);
+	DuckDB db;
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	auto get = MakeRepeatedPushdownScan();
+	get->AddColumnId(0);
+	auto key = BoundComparisonExpression::Create(ExpressionType::COMPARE_LESSTHAN, RepeatedPushdownColumn(),
+	                                             make_uniq<BoundConstantExpression>(Value::INTEGER(900)));
+	auto value =
+	    make_uniq<BoundColumnRefExpression>(LogicalType::VARCHAR, ColumnBinding(TableIndex(42), ProjectionIndex(1)));
+	auto cast = BoundComparisonExpression::Create(
+	    ExpressionType::COMPARE_EQUAL,
+	    BoundCastExpression::AddCastToType(*con.context, std::move(value), LogicalType::INTEGER),
+	    make_uniq<BoundConstantExpression>(Value::INTEGER(42)));
+	REQUIRE(cast->CanThrow());
+	auto predicates = make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_AND);
+	predicates->GetChildrenMutable().push_back(reverse ? std::move(key) : std::move(cast));
+	predicates->GetChildrenMutable().push_back(reverse ? std::move(cast) : std::move(key));
+	auto plan = PushRepeatedScanFilter(optimizer, std::move(get), std::move(predicates));
+	REQUIRE(plan->type == LogicalOperatorType::LOGICAL_GET);
+	auto &filters = plan->Cast<LogicalGet>().table_filters;
+	REQUIRE(filters.ColumnFilterCount() == 2);
+	REQUIRE(filters.GetFilterByColumnIndex(ProjectionIndex(1)).Cast<ExpressionFilter>().expr->CanThrow());
+}
+
 TEST_CASE("Repeated scan pushdown preserves evaluation boundaries", "[optimizer][filter_pushdown]") {
 	DuckDB db;
 	Connection con(db);
