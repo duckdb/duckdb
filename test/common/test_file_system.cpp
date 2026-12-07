@@ -21,6 +21,7 @@
 #include <unistd.h>
 #else
 #include "duckdb/common/windows.hpp"
+#include "duckdb/common/windows_util.hpp"
 #endif
 
 #include <thread>
@@ -1553,6 +1554,29 @@ TEST_CASE("Check path canonicalization on Windows", "[file_system]") {
 	auto canonical_work_dir = fs.CanonicalizePath(FileSystem::GetWorkingDirectory());
 	// check that long path prefix "\\?\" or "\\?\UNC\" is not present
 	REQUIRE(!StringUtil::StartsWith(canonical_work_dir, "\\\\"));
+}
+
+TEST_CASE("Test drive-relative paths use the current directory of their drive", "[file_system]") {
+	LocalFileSystem fs;
+	auto current_drive = FileSystem::GetWorkingDirectory()[0];
+	const wchar_t drive = current_drive == 'Q' || current_drive == 'q' ? L'R' : L'Q';
+	// Windows remembers the current directory of another drive in the "=Q:" environment variable
+	const std::wstring variable = std::wstring(L"=") + drive + L":";
+	const std::wstring drive_directory = std::wstring(1, drive) + L":\\cache\\sub";
+	wchar_t previous[MAX_PATH];
+	auto previous_length = GetEnvironmentVariableW(variable.c_str(), previous, MAX_PATH);
+	REQUIRE(SetEnvironmentVariableW(variable.c_str(), drive_directory.c_str()));
+
+	const std::wstring input = std::wstring(1, drive) + L":extensions\\x.duckdb_extension";
+	wchar_t native[MAX_PATH];
+	auto native_length = GetFullPathNameW(input.c_str(), MAX_PATH, native, nullptr);
+	auto result = fs.MakePathAbsolute(WindowsUtil::UnicodeToUTF8(input.c_str()), "");
+
+	SetEnvironmentVariableW(variable.c_str(), previous_length > 0 ? previous : nullptr);
+	REQUIRE(native_length > 0);
+	auto expected = WindowsUtil::UnicodeToUTF8(native);
+	REQUIRE(expected == WindowsUtil::UnicodeToUTF8(drive_directory.c_str()) + "\\extensions\\x.duckdb_extension");
+	REQUIRE(result == expected);
 }
 
 char GenChar(idx_t i) {

@@ -1840,21 +1840,15 @@ bool LocalFileSystem::IsPathAbsolute(const string &path) {
 
 string LocalFileSystem::MakePathAbsolute(const string &path_p, const string &home_directory) {
 	auto path = FileSystem::ExpandPathWithHome(path_p, home_directory);
-	auto parsed = Path::FromString(path);
-	if (parsed.IsAbsolute()) {
-		// already absolute - nothing to do
-		return parsed.ToString();
+	if (path.empty()) {
+		return FileSystem::GetWorkingDirectory();
 	}
-
-	auto parsed_wd = Path::FromString(FileSystem::GetWorkingDirectory());
-	if (parsed.HasDrive() && parsed_wd.GetDriveChar() != parsed.GetDriveChar()) {
-		// this is relative path "C:", and this is not the drive we are on right now
-		// (referencing D: while in $PWD in C:); In this case, default as if PWD is
-		// root of drive, e.g. "C:\"
-		// NOTE: should this error? pushdir("c:") && getcwd() && popdir()?
-		parsed_wd = Path::FromString(parsed.GetBase() + parsed.GetSeparator());
+	if (Path::FromString(path).IsRemote()) {
+		return path;
 	}
-	return parsed_wd.Join(parsed.GetPath()).ToString();
+	// resolve as the OS does when opening the file, e.g. "D:dir" against the current directory of drive D
+	auto absolute_path = ConvertPathToNormalizedAbsolute(ConvertPathToUnicode(path));
+	return WindowsUtil::UnicodeToUTF8(absolute_path.c_str());
 }
 
 //===----------------------------------------------------------------------===//

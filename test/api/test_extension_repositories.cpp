@@ -9,6 +9,11 @@
 #include "duckdb/main/extension_repository_manager.hpp"
 #include "test_helpers.hpp"
 
+#ifndef _WIN32
+#include <stdlib.h>
+#include <unistd.h>
+#endif
+
 using namespace duckdb;
 
 static constexpr const char *TEST_PUBLIC_KEY =
@@ -744,6 +749,51 @@ static void CopyExtensionFile(FileSystem &fs, const string &source, const string
 	handle->Read(buffer.get(), size, 0);
 	WriteExtensionFile(fs, target, buffer.get(), size);
 }
+
+#ifndef _WIN32
+TEST_CASE("Test that a direct load resolves '..' after a symlink", "[api]") {
+	auto &fs = TestLocalFileSystem();
+	auto demo = fs.JoinPath(TestBuildDirectory(), "test/extension/loadable_extension_demo.duckdb_extension");
+	auto other = fs.JoinPath(TestBuildDirectory(), "test/extension/loadable_extension_demo_double.duckdb_extension");
+	if (!fs.FileExists(demo) || !fs.FileExists(other)) {
+		return;
+	}
+	// the load path is relative to the working directory
+	auto working_directory = FileSystem::GetWorkingDirectory();
+	auto base = TestJoinPath(LocalTestDirectoryPath(), "dotdot_link");
+	if (fs.IsPathAbsolute(base)) {
+		if (!StringUtil::StartsWith(base, working_directory + "/")) {
+			return;
+		}
+		base = base.substr(working_directory.size() + 1);
+	}
+	fs.CreateDirectoriesRecursive(base);
+	// the symlink target is outside the working directory
+	auto temp_root = string(std::getenv("TMPDIR") ? std::getenv("TMPDIR") : "/tmp");
+	string target_template = fs.JoinPath(temp_root, "duckdb_dotdot_XXXXXX");
+	REQUIRE(mkdtemp(&target_template[0]));
+	auto target = target_template;
+	const string file_name = "loadable_extension_demo.duckdb_extension";
+
+	// base/link points at target/sub, so base/link/.. is target, not base
+	fs.CreateDirectory(fs.JoinPath(target, "sub"));
+	CopyExtensionFile(fs, demo, fs.JoinPath(target, file_name));
+	REQUIRE(symlink(fs.JoinPath(target, "sub").c_str(), fs.JoinPath(base, "link").c_str()) == 0);
+	// the lexically collapsed path holds a file that does not load as this extension
+	CopyExtensionFile(fs, other, fs.JoinPath(base, file_name));
+
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+	auto result = con.Query("LOAD './" + base + "/link/../" + file_name + "'");
+	fs.RemoveDirectory(target);
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(CHECK_COLUMN(
+	    *con.Query("SELECT loaded FROM duckdb_extensions() WHERE extension_name = 'loadable_extension_demo'"), 0,
+	    {true}));
+}
+#endif
 
 // One "extension|repository|result|previous version|current version|error" string per row
 static vector<string> UpdateRows(Connection &con, const string &statement) {
