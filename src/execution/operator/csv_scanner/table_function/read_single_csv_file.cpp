@@ -412,7 +412,7 @@ static ScanClaimResult ClaimNextPart(ReadSingleCSVFileGlobalState &gstate, ReadS
 			pending->input_idx = pending_buffer.GetIndex();
 			pending->generation = buffer_manager.ScanGeneration();
 			// the buffers the file keeps at most, see CSVBufferManager::InScanWindow
-			pending->charge = CSVBufferManager::RETAINED_BUFFER_LIMIT * buffer_manager.GetBufferSize();
+			pending->charge = buffer_manager.ReadAheadCharge();
 			return ScanClaimResult::PENDING;
 		}
 	}

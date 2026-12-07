@@ -219,6 +219,9 @@ COPY (SELECT i, md5(i::VARCHAR) AS h FROM range(300000, 900000) t(i)) TO '{TEST_
 statement ok
 COPY (SELECT i, repeat('x', 200) AS h FROM range(900000, 1000000) t(i)) TO '{TEST_DIR}/few_flat.csv.gz' (COMPRESSION gzip)
 
+statement ok
+COPY (SELECT i, md5(i::VARCHAR) AS h FROM range(10) t(i)) TO '{TEST_DIR}/few_tiny.csv.gz' (COMPRESSION gzip)
+
 foreach threads 2 8
 
 statement ok
@@ -268,6 +271,32 @@ GROUP BY ALL ORDER BY ALL
 few_0.csv.gz	100000	4999950000
 few_1.csv	100000	14999950000
 few_big.csv.gz	1800000	1079999100000
+
+# Rows are skipped over many buffers of every file. The scan of a file stays within a window of its buffers, which
+# starts behind the rows that are skipped
+query II
+SELECT count(*), sum(i)
+FROM read_csv(['{TEST_DIR}/few_0.csv.gz', '{TEST_DIR}/few_1.csv.gz', '{TEST_DIR}/few_2.csv.gz'],
+              columns={'i': 'BIGINT', 'h': 'VARCHAR'}, header=false, skip=50001, buffer_size=100000)
+----
+150000	26249925000
+
+# a file of one buffer between files of many
+query II
+SELECT count(*), sum(i)
+FROM read_csv(['{TEST_DIR}/few_big.csv.gz', '{TEST_DIR}/few_tiny.csv.gz', '{TEST_DIR}/few_0.csv.gz'],
+              buffer_size=100000)
+----
+700010	364999650045
+
+# the threads whose pipeline is finished leave the scan while files wait for the buffers they hold
+query I
+SELECT count(*) FROM (
+	SELECT DISTINCT i % 3 FROM read_csv(['{TEST_DIR}/few_big.csv.gz', '{TEST_DIR}/few_0.csv.gz',
+	                                     '{TEST_DIR}/few_big.csv.gz'], buffer_size=100000) LIMIT 2
+)
+----
+2
 
 # an error in a file that is read while the files before it are
 statement error
@@ -333,7 +362,7 @@ endloop
 
 # Little memory: fewer files are read at once. The large file has three buffers of 10 MB, which leaves room for two
 # files at once, and two of 20 MB, which leaves room for one: an eighth of the limit is 37.5 MB, and every file on
-# top of the first is charged two buffers
+# top of the first is charged the three buffers it keeps at most
 statement ok
 SET memory_limit='300MB'
 

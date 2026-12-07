@@ -86,16 +86,24 @@ public:
 	}
 	//! Whether a part that starts in this buffer may be handed out. A file that is read front to back keeps a buffer
 	//! until the parts of every buffer before it are done. With a listener, parts start in the first
-	//! SCAN_WINDOW_BUFFERS buffers it keeps, and ReadAhead reads one buffer further, for the rows that end there. A
+	//! ScanWindowBuffers buffers it keeps, and ReadAhead reads one buffer further, for the rows that end there. A
 	//! row is no longer than a buffer, so the scan of a part reads no further either, and the file keeps
-	//! RETAINED_BUFFER_LIMIT buffers at most. The listener is told when the window moves on
+	//! RetainedBufferLimit buffers at most. The listener is told when the window moves on
 	virtual bool InScanWindow(const idx_t buffer_idx) {
 		return true;
 	}
-	//! The number of buffers of a file that is read front to back that parts can start in at one time
-	static constexpr idx_t SCAN_WINDOW_BUFFERS = 2;
+	//! The number of buffers of a file that is read front to back that parts can start in at one time: a part for
+	//! every thread, in SCAN_WINDOW_BYTES at most, and no less than MIN_SCAN_WINDOW_BUFFERS. The first buffer of the
+	//! window is returned once its parts are done and the next part was handed out, which starts in the second
+	idx_t ScanWindowBuffers() const;
 	//! The most buffers such a file keeps: the ones of the window, and the one the rows of its last buffer end in
-	static constexpr idx_t RETAINED_BUFFER_LIMIT = SCAN_WINDOW_BUFFERS + 1;
+	idx_t RetainedBufferLimit() const {
+		return ScanWindowBuffers() + 1;
+	}
+	//! What those buffers take in memory, which is what the admission of the file is charged
+	idx_t ReadAheadCharge() const;
+	static constexpr idx_t MIN_SCAN_WINDOW_BUFFERS = 2;
+	static constexpr idx_t SCAN_WINDOW_BYTES = 64ULL * 1024 * 1024;
 	//! If this buffer manager is done. In the context of a buffer manager it means that it read all buffers at least
 	//! once.
 	virtual bool Done() const = 0;
@@ -121,6 +129,9 @@ public:
 
 	//! Returns the buffer size set for this CSV buffer manager
 	idx_t GetBufferSize() const;
+	//! The memory one buffer takes: a buffer is allocated as a block, which is no smaller than the blocks of the
+	//! database and has a header
+	idx_t GetBufferAllocationSize() const;
 	//! Returns the number of buffers in the cached_buffers cache
 	idx_t BufferCount() const;
 
@@ -148,6 +159,8 @@ protected:
 	vector<shared_ptr<CSVBuffer>> cached_buffers;
 	//! The size of the buffer, if the csv file has a smaller size than this, we will use that instead to malloc less
 	idx_t buffer_size;
+	//! The size of a part of the file that is handed to one thread
+	idx_t bytes_per_thread;
 	//! Because the buffer manager can be accessed in Parallel we need a mutex.
 	mutable mutex main_mutex;
 };

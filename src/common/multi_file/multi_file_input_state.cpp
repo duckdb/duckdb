@@ -27,7 +27,8 @@ MultiFileReleasedInput::~MultiFileReleasedInput() {
 	try {
 		state->FlushReleased();
 	} catch (...) { // NOLINT
-		            // as for a permit: a parked scan that cannot be rescheduled has its query fail
+		// as for a permit: rescheduling a parked scan can fail when memory runs out, and a destructor has nobody to
+		// report to
 	}
 }
 
