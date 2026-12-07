@@ -95,9 +95,22 @@ unique_ptr<LogicalOperator> FilterPullup::PullupProjection(unique_ptr<LogicalOpe
 	}
 	if (can_move) {
 		// Preserve the original predicate shape and its visibility at enclosing projections.
+		vector<unique_ptr<Expression>> retained;
+		vector<unique_ptr<Expression>> moved;
 		for (auto &expr : filters_expr_pullup) {
-			expr = RewritePredicate(std::move(expr), proj, projections, false);
+			bool restates_join_key = false;
+			if (computed_keys && !has_fallible_filter && !CanRewrite(*expr, projections, false)) {
+				ExpressionIterator::VisitExpression<BoundColumnRefExpression>(
+				    *expr, [&](const auto &ref) { restates_join_key |= computed_keys->count(ref.Binding()) != 0; });
+			}
+			if (restates_join_key) {
+				retained.push_back(std::move(expr));
+			} else {
+				moved.push_back(RewritePredicate(std::move(expr), proj, projections, false));
+			}
 		}
+		proj.children[0] = GeneratePullupFilter(std::move(proj.children[0]), retained);
+		filters_expr_pullup = std::move(moved);
 		return op;
 	}
 

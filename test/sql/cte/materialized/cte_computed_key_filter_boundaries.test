@@ -1,0 +1,33 @@
+# name: test/sql/cte/materialized/cte_computed_key_filter_boundaries.test
+# description: Computed consumer join keys retain independent calendar builds for shared CTE filtering
+# group: [materialized]
+
+statement ok
+CREATE TABLE facts AS SELECT i%10000 k,1 v FROM range(200000) t(i);
+
+statement ok
+CREATE TABLE calendar AS SELECT i k,i g,1998+i//2000 y FROM range(10000) t(i);
+
+query II
+WITH p AS MATERIALIZED (
+  SELECT d.g,sum(f.v) v FROM facts f,calendar d WHERE f.k=d.k GROUP BY d.g
+)
+SELECT sum(x.v),sum(y.v)
+FROM (SELECT p.* FROM p,calendar d WHERE p.g=d.g AND d.y=2001) x,
+     (SELECT p.* FROM p,calendar d WHERE p.g=d.g AND d.y=2002) y
+WHERE x.g=y.g-2000;
+----
+40000	40000
+
+# The independent year builds publish both alternatives before the producer runs.
+query II
+EXPLAIN (ANALYZE, FORMAT JSON)
+WITH p AS MATERIALIZED (
+  SELECT d.g,sum(f.v) v FROM facts f,calendar d WHERE f.k=d.k GROUP BY d.g
+)
+SELECT sum(x.v),sum(y.v)
+FROM (SELECT p.* FROM p,calendar d WHERE p.g=d.g AND d.y=2001) x,
+     (SELECT p.* FROM p,calendar d WHERE p.g=d.g AND d.y=2002) y
+WHERE x.g=y.g-2000;
+----
+analyzed_plan	<REGEX>:(?s).*"Table": "[^"]*[.]calendar"[^}]*"Dynamic Filters": (?:"[^"]* OR [^"]*"|\[[^]]*"[^"]* OR [^"]*"[^]]*\])[^}]*},\s*"intermediate_rows": [4-9][0-9]{3},.*

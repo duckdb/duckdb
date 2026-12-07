@@ -1,6 +1,12 @@
 {
   "skip_tests": [
     {
+      "reason": "Checks runtime filtering of a materialized CTE producer.",
+      "paths": [
+        "test/sql/cte/materialized/cte_computed_key_filter_boundaries.test"
+      ]
+    },
+    {
       "reason": "Statistics are not set without optimizers.",
       "paths": [
         "test/optimizer/statistics/statistics_numeric.test",
