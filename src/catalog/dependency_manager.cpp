@@ -687,15 +687,14 @@ void DependencyManager::DropObject(CatalogTransaction transaction, CatalogEntry 
 		auto &entry = entry_ref.get();
 		auto set = entry.set;
 		D_ASSERT(set);
-		vector<unique_ptr<AlterForeignKeyInfo>> fk_alters;
-		if (entry.type == CatalogType::TABLE_ENTRY) {
-			fk_alters = entry.Cast<TableCatalogEntry>().GetForeignKeyAlters(AlterForeignKeyType::AFT_DELETE);
-		}
 		if (!set->DropEntry(transaction, entry.name, cascade, false, pending_fk_drops)) {
 			continue;
 		}
-		if (!fk_alters.empty()) {
-			pending_fk_drops.push_back({entry.ParentSchema(), std::move(fk_alters)});
+		if (entry.type == CatalogType::TABLE_ENTRY) {
+			auto fk_alters = entry.Cast<TableCatalogEntry>().GetForeignKeyAlters(AlterForeignKeyType::AFT_DELETE);
+			if (!fk_alters.empty()) {
+				pending_fk_drops.push_back({entry.ParentSchema(), std::move(fk_alters)});
+			}
 		}
 	}
 }
