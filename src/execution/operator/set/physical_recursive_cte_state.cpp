@@ -9,7 +9,7 @@
 
 namespace duckdb {
 
-RecursiveCTEPartialKeyIndex::RecursiveCTEPartialKeyIndex(Allocator &allocator,
+RecursiveCTEPartialKeyIndex::RecursiveCTEPartialKeyIndex(ClientContext &context,
                                                          const vector<LogicalType> &full_key_types,
                                                          vector<idx_t> key_indices_p)
     : key_indices(std::move(key_indices_p)), hashes(LogicalType::HASH) {
@@ -18,8 +18,10 @@ RecursiveCTEPartialKeyIndex::RecursiveCTEPartialKeyIndex(Allocator &allocator,
 		D_ASSERT(key_idx < full_key_types.size());
 		partial_key_types.push_back(full_key_types[key_idx]);
 	}
+	auto &allocator = Allocator::Get(context);
 	partial_keys.Initialize(allocator, partial_key_types);
 	selected_keys.Initialize(allocator, partial_key_types);
+	hasher = make_uniq<ChunkHasher>(context, partial_key_types);
 	Resize(1024);
 }
 
@@ -50,7 +52,7 @@ void RecursiveCTEPartialKeyIndex::AddGroups(DataChunk &full_keys, const Selectio
 	partial_keys.CheckCardinality(full_keys.size());
 	selected_keys.Reset();
 	selected_keys.Slice(partial_keys, key_selection, group_count);
-	selected_keys.Hash(hashes);
+	hasher->Hash(selected_keys, hashes);
 
 	const auto hash_values = hashes.Values<hash_t>();
 	const auto addresses = FlatVector::GetData<data_ptr_t>(group_addresses);
@@ -225,6 +227,9 @@ RecursiveCTEMetrics::RecursiveCTEMetrics(ClientContext &context, const PhysicalR
 		for (const auto &entry : op_p.ParamsToString()) {
 			identity->operator_parameters.emplace_back(entry.first, entry.second);
 		}
+		for (auto &projection : op_p.keyed.state_projections) {
+			state_projected_payloads += projection.IsValid() ? 1 : 0;
+		}
 	}
 }
 
@@ -342,7 +347,8 @@ void RecursiveCTEMetrics::Log(const vector<unique_ptr<RecursiveCTEPartialKeyInde
 	            {"final_state_rows", to_string(final_state_rows)},
 	            {"retained_build_executions", to_string(retained_build_executions)},
 	            {"retained_cte_materializations", to_string(retained_cte_materializations)},
-	            {"retained_cte_reuses", to_string(retained_cte_reuses)}});
+	            {"retained_cte_reuses", to_string(retained_cte_reuses)},
+	            {"state_projected_payloads", to_string(state_projected_payloads)}});
 }
 
 void RecursiveCTEMetrics::LogEpochSummary(const RecursiveCTEEpochMetrics &epoch_metrics) const {

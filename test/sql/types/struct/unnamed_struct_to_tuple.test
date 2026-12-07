@@ -6,19 +6,17 @@ require parquet
 
 require json
 
-load {TEST_DIR}/unnamed_struct_to_tuple.db
-
-# a parquet group whose only field has an empty name is read as a TUPLE
+# a parquet group whose only field has an empty name is read as a STRUCT
 query IIII
 SELECT s, m, typeof(s), typeof(m) FROM 'data/parquet-testing/empty_field_names.parquet' ORDER BY ALL
 ----
-(1,)	{'': 1, 'x': a}	TUPLE(INTEGER)	STRUCT("" INTEGER, x VARCHAR)
-(2,)	{'': 2, 'x': b}	TUPLE(INTEGER)	STRUCT("" INTEGER, x VARCHAR)
-(3,)	{'': 3, 'x': c}	TUPLE(INTEGER)	STRUCT("" INTEGER, x VARCHAR)
+{'': 1}	{'': 1, 'x': a}	STRUCT("" INTEGER)	STRUCT("" INTEGER, x VARCHAR)
+{'': 2}	{'': 2, 'x': b}	STRUCT("" INTEGER)	STRUCT("" INTEGER, x VARCHAR)
+{'': 3}	{'': 3, 'x': c}	STRUCT("" INTEGER)	STRUCT("" INTEGER, x VARCHAR)
 
 # filters, extracts and casts on both
 query II
-SELECT s[1], m."x" FROM 'data/parquet-testing/empty_field_names.parquet' WHERE s[1] >= 2 ORDER BY ALL
+SELECT struct_extract(s, ''), m."x" FROM 'data/parquet-testing/empty_field_names.parquet' WHERE struct_extract(s, '') >= 2 ORDER BY ALL
 ----
 2	b
 3	c
@@ -26,9 +24,9 @@ SELECT s[1], m."x" FROM 'data/parquet-testing/empty_field_names.parquet' WHERE s
 query II
 SELECT s::JSON, m::JSON FROM 'data/parquet-testing/empty_field_names.parquet' ORDER BY ALL
 ----
-[1]	{"":1,"x":"a"}
-[2]	{"":2,"x":"b"}
-[3]	{"":3,"x":"c"}
+{"":1}	{"":1,"x":"a"}
+{"":2}	{"":2,"x":"b"}
+{"":3}	{"":3,"x":"c"}
 
 # a STRUCT with a leading empty member name is still a named STRUCT (cast by name, not positionally)
 query I
@@ -50,19 +48,64 @@ SELECT * FROM 'data/parquet-testing/empty_root_column_name.parquet'
 
 # the types survive storage
 statement ok
-CREATE TABLE tbl AS FROM 'data/parquet-testing/empty_field_names.parquet'
+ATTACH '{TEST_DIR}/unnamed_struct_to_tuple_v21.db' AS v21 (STORAGE_VERSION 'v2.1.0');
 
-restart
+statement ok
+CREATE OR REPLACE TABLE v21.tbl AS FROM 'data/parquet-testing/empty_field_names.parquet'
+
+statement ok
+DETACH v21;
+
+statement ok
+ATTACH '{TEST_DIR}/unnamed_struct_to_tuple_v21.db' AS v21 (READ_ONLY);
 
 query II
-SELECT typeof(s), typeof(m) FROM tbl LIMIT 1
+SELECT typeof(s), typeof(m) FROM v21.tbl LIMIT 1
 ----
-TUPLE(INTEGER)	STRUCT("" INTEGER, x VARCHAR)
+STRUCT("" INTEGER)	STRUCT("" INTEGER, x VARCHAR)
 
 query II
-SELECT s::JSON, m::JSON FROM tbl ORDER BY ALL LIMIT 1
+SELECT s::JSON, m::JSON FROM v21.tbl ORDER BY ALL LIMIT 1
 ----
-[1]	{"":1,"x":"a"}
+{"":1}	{"":1,"x":"a"}
+
+statement ok
+DETACH v21;
+
+# older storage versions reject them as columns, and store views over them without their types
+statement ok
+ATTACH '{TEST_DIR}/unnamed_struct_to_tuple_v20.db' AS v20 (STORAGE_VERSION 'v2.0.0');
+
+statement error
+CREATE OR REPLACE TABLE v20.tbl AS FROM 'data/parquet-testing/empty_field_names.parquet'
+----
+STRUCT columns with only empty member names are not supported in storage versions prior to v2.1.0
+
+statement ok
+CREATE OR REPLACE VIEW v20.v AS FROM 'data/parquet-testing/empty_field_names.parquet'
+
+statement ok
+DETACH v20;
+
+statement ok
+ATTACH '{TEST_DIR}/unnamed_struct_to_tuple_v20.db' AS v20 (READ_ONLY);
+
+query II
+SELECT typeof(s), typeof(m) FROM v20.v LIMIT 1
+----
+STRUCT("" INTEGER)	STRUCT("" INTEGER, x VARCHAR)
+
+statement ok
+DETACH v20;
+
+# Parquet keeps empty member names, and names only the members of a TUPLE
+statement ok
+COPY (SELECT {'': 42} AS s, {'a': 1, '': 2} AS r, (3, 4) AS t) TO '{TEST_DIR}/empty_member_names.parquet';
+
+query IIIIII
+SELECT s, r, t, typeof(s), typeof(r), typeof(t) FROM '{TEST_DIR}/empty_member_names.parquet'
+----
+{'': 42}	{'a': 1, '': 2}	{'element1': 3, 'element2': 4}	STRUCT("" INTEGER)	STRUCT(a INTEGER, "" INTEGER)	STRUCT(element1 INTEGER, element2 INTEGER)
 
 # json_transform rejects empty keys in the structure
 statement error

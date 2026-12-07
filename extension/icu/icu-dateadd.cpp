@@ -18,7 +18,7 @@ static duckdb::unique_ptr<FunctionData> ICUBindIntervalMonths(BindScalarFunction
 	if (!calendar.SupportsIntervals()) {
 		throw NotImplementedException("INTERVALs do not work with 13 month calendars. Try using DATE_DIFF instead.");
 	}
-	return std::move(result);
+	return result;
 }
 
 struct ICUCalendarAdd {
@@ -70,18 +70,12 @@ timestamp_tz_t ICUCalendarAdd::Operation(timestamp_tz_t timestamp, interval_t in
 	int64_t millis = timestamp.value / Interval::MICROS_PER_MSEC;
 	int64_t micros = timestamp.value % Interval::MICROS_PER_MSEC;
 
-	// Manually move the µs
-	micros += interval.micros % Interval::MICROS_PER_MSEC;
-	if (micros >= Interval::MICROS_PER_MSEC) {
-		micros -= Interval::MICROS_PER_MSEC;
-		++millis;
-	} else if (micros < 0) {
-		micros += Interval::MICROS_PER_MSEC;
-		--millis;
-	}
-
-	// Now use the calendar to add the other parts
 	calendar->SetTime(millis);
+
+	// PG applies the interval fields from ragged to non-ragged, with months before days,
+	// regardless of the sign of each field
+	calendar->Add(CAL_MONTH, interval.months);
+	calendar->Add(CAL_DATE, interval.days);
 
 	// Break units apart to avoid overflow
 	auto interval_h = interval.micros / Interval::MICROS_PER_MSEC;
@@ -95,26 +89,19 @@ timestamp_tz_t ICUCalendarAdd::Operation(timestamp_tz_t timestamp, interval_t in
 	const auto interval_m = static_cast<int32_t>(interval_h % Interval::MINS_PER_HOUR);
 	interval_h /= Interval::MINS_PER_HOUR;
 
-	if (interval.months < 0 || interval.days < 0 || interval.micros < 0) {
-		// Add interval fields from lowest to highest (non-ragged to ragged)
-		calendar->Add(CAL_MILLISECOND, interval_ms);
-		calendar->Add(CAL_SECOND, interval_s);
-		calendar->Add(CAL_MINUTE, interval_m);
-		CalendarAddHour(calendar, interval_h);
+	CalendarAddHour(calendar, interval_h);
+	calendar->Add(CAL_MINUTE, interval_m);
+	calendar->Add(CAL_SECOND, interval_s);
+	calendar->Add(CAL_MILLISECOND, interval_ms);
 
-		// PG Adds months before days
-		calendar->Add(CAL_MONTH, interval.months);
-		calendar->Add(CAL_DATE, interval.days);
-	} else {
-		// PG Adds months before days
-		calendar->Add(CAL_MONTH, interval.months);
-		calendar->Add(CAL_DATE, interval.days);
-
-		// Add interval fields from highest to lowest (ragged to non-ragged)
-		CalendarAddHour(calendar, interval_h);
-		calendar->Add(CAL_MINUTE, interval_m);
-		calendar->Add(CAL_SECOND, interval_s);
-		calendar->Add(CAL_MILLISECOND, interval_ms);
+	// Manually move the µs, carrying any borrowed ms into the calendar
+	micros += interval.micros % Interval::MICROS_PER_MSEC;
+	if (micros >= Interval::MICROS_PER_MSEC) {
+		micros -= Interval::MICROS_PER_MSEC;
+		calendar->Add(CAL_MILLISECOND, 1);
+	} else if (micros < 0) {
+		micros += Interval::MICROS_PER_MSEC;
+		calendar->Add(CAL_MILLISECOND, -1);
 	}
 
 	return ICUDateFunc::GetTime(calendar, micros);

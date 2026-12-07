@@ -236,6 +236,9 @@ Matcher &MatcherFactory::CreateRootMatcher(const string &root_rule) {
 	AddPackratMemoizedRule("CatalogQualification");
 	AddPackratMemoizedRule("SchemaQualification");
 	AddPackratMemoizedRule("ReservedSchemaQualification");
+	AddPackratMemoizedRule("SelectParens");
+	AddPackratMemoizedRule("WithClause");
+	AddPackratMemoizedRule("JoinedTableRef");
 	//===--------------------------------------------------------------------===//
 	// END GENERATED PACKRAT MEMOIZED RULES
 	//===--------------------------------------------------------------------===//
@@ -264,6 +267,7 @@ Matcher &MatcherFactory::CreateRootMatcher(const string &root_rule) {
 	LabelRule("CollateExpression", "an expression");
 	LabelRule("AtTimeZoneExpression", "an expression");
 	LabelRule("PrefixExpression", "an expression");
+	LabelRule("PrefixedCustomExpression", "an expression");
 	LabelRule("BaseExpression", "an expression");
 	LabelRule("SingleExpression", "an expression");
 	LabelRule("Type", "a type");
@@ -308,14 +312,14 @@ unique_ptr<KeywordMatcher> MatcherFactory::CreateKeyword(const string &keyword, 
 }
 
 template <class T, class... ARGS>
-static unique_ptr<T> MakeStructural(ARGS &&... args) {
+static unique_ptr<T> MakeStructural(ARGS &&...args) {
 	auto result = make_uniq<T>(std::forward<ARGS>(args)...);
 	result->SetStructural();
 	return result;
 }
 
 template <class T, class... ARGS>
-static unique_ptr<T> MakeChoice(ARGS &&... args) {
+static unique_ptr<T> MakeChoice(ARGS &&...args) {
 	auto result = MakeStructural<T>(std::forward<ARGS>(args)...);
 	// This helper creates only the built-in selectors below, not factory overrides.
 	result->SetSelectionStatePreserving();

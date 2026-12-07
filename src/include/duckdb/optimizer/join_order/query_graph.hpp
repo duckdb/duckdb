@@ -43,8 +43,9 @@ class QueryGraphEdges {
 public:
 	//! Contains a node with info about neighboring relations and child edge infos
 	struct QueryEdge {
+		optional_ptr<JoinRelationSet> relations;
 		vector<unique_ptr<NeighborInfo>> neighbors;
-		unordered_map<RelationIndex, unique_ptr<QueryEdge>> children;
+		unordered_map<RelationIndex, optional_ptr<QueryEdge>> children;
 	};
 
 public:
@@ -59,6 +60,8 @@ public:
 
 	//! Enumerate all neighbors of a given JoinRelationSet node
 	void EnumerateNeighbors(JoinRelationSet &node, const std::function<bool(NeighborInfo &)> &callback) const;
+	//! Visit active edges with their complete endpoints. Return true from the callback to stop.
+	void EnumerateEdges(const std::function<bool(JoinRelationSet &, NeighborInfo &)> &callback) const;
 	//! Create an edge in the edge_set
 	void CreateEdge(JoinRelationSet &left, JoinRelationSet &right, optional_ptr<JoinPredicate> predicate,
 	                optional_ptr<JoinOrderOperator> join_operator = nullptr, bool generated_cross_product = false);
@@ -67,11 +70,10 @@ private:
 	//! Get the QueryEdge of a specific node
 	optional_ptr<QueryEdge> GetQueryEdge(JoinRelationSet &left);
 
-	void EnumerateNeighborsDFS(JoinRelationSet &node, reference<QueryEdge> info, idx_t index,
-	                           const std::function<bool(NeighborInfo &)> &callback) const;
-
 private:
 	QueryEdge root;
+	//! Flat ownership avoids recursive destruction of deep edge prefixes; child links keep stable node addresses.
+	vector<unique_ptr<QueryEdge>> owned_edges;
 };
 
 } // namespace duckdb

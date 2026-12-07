@@ -1,10 +1,13 @@
 #include "duckdb/main/context.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/planner/bind_context.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/planner/legacy_case.hpp"
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/parser/parsed_data/create_pragma_function_info.hpp"
 #include "duckdb/parser/parser.hpp"
+#include "duckdb/parser/tableref/table_function_ref.hpp"
 #include "json_deserializer.hpp"
 #include "json_functions.hpp"
 #include "json_serializer.hpp"
@@ -107,7 +110,15 @@ static void JsonSerializeFunction(DataChunk &args, ExpressionState &state, Vecto
 				auto &select = statement->Cast<SelectStatement>();
 
 				auto options = make_uniq<SerializationOptions>();
-				options->storage_compatibility = state.GetContext().GetDatabase().config.options.storage_compatibility;
+				auto &compatibility = state.GetContext().GetDatabase().config.options.storage_compatibility;
+				options->storage_compatibility =
+				    compatibility.manually_set ? compatibility : StorageCompatibility::Latest();
+				if (options->storage_compatibility.Compare(StorageVersion::V2_0_0) &&
+				    !options->storage_compatibility.Compare(StorageVersion::V2_1_0)) {
+					// v2.0 readers ignore the additive LATERAL field but need the searched CASE representation.
+					LegacyCase::Normalize(*select.node);
+					options->storage_compatibility.storage_version = StorageVersion::V2_1_0;
+				}
 				auto json = JsonSerializer::Serialize(select, doc, info.skip_if_null, info.skip_if_empty,
 				                                      info.skip_if_default, *options);
 
@@ -129,6 +140,9 @@ static void JsonSerializeFunction(DataChunk &args, ExpressionState &state, Vecto
 
 		} catch (std::exception &ex) {
 			ErrorData error(ex);
+			if (error.Type() == ExceptionType::OUT_OF_MEMORY) {
+				throw;
+			}
 			yyjson_mut_obj_add_true(doc, result_obj, "error");
 			yyjson_mut_obj_add_strcpy(doc, result_obj, "error_type",
 			                          StringUtil::Lower(Exception::ExceptionTypeToString(error.Type())).c_str());
@@ -154,6 +168,8 @@ ScalarFunctionSet JSONFunctions::GetSerializeSqlFunction() {
 	ScalarFunction func({}, LogicalType::JSON(), JsonSerializeFunction, JsonSerializeBind, nullptr,
 	                    JSONFunctionLocalState::Init);
 	func.GetProperties().SetRequiresExpressionNames(true);
+	// the statement is parsed with the parser options of the session
+	func.SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY);
 
 	func.GetSignature()
 	    .AddParameter("sql", LogicalType::VARCHAR)
@@ -287,7 +303,10 @@ PragmaFunctionSet JSONFunctions::GetExecuteJsonSerializedSqlPragmaFunction() {
 //----------------------------------------------------------------------
 struct ExecuteSqlTableFunction {
 	struct BindData : public TableFunctionData {
-		shared_ptr<Relation> plan;
+		unique_ptr<QueryNode> node;
+		string query;
+		vector<Identifier> names;
+		vector<LogicalType> types;
 		unique_ptr<Connection> con;
 
 		bool SupportStatementCache() const override {
@@ -321,11 +340,28 @@ struct ExecuteSqlTableFunction {
 		if (stmts.size() != 1) {
 			throw BinderException("json_execute_serialized_sql expects exactly one statement");
 		}
-		result->plan = result->con->RelationFromQuery(std::move(stmts[0]));
+		result->query = stmts[0]->ToString();
+		result->node = std::move(stmts[0]->node);
 
-		for (auto &col : result->plan->Columns()) {
-			return_types.emplace_back(col.Type());
-			names.emplace_back(col.Name());
+		// without query text, a prepare error keeps its position for the outer query to report
+		auto statement = make_uniq<SelectStatement>();
+		statement->node = result->node->Copy();
+		auto prepared = result->con->Prepare(std::move(statement));
+		if (prepared->HasError()) {
+			prepared->GetErrorObject().Throw();
+		}
+		// a parameter whose type stays open leaves the result unknown, one with a type shows as an expected type
+		if (!prepared->MetadataAvailable() || !prepared->GetExpectedParameterTypes().empty()) {
+			throw BinderException("json_execute_serialized_sql cannot execute a statement with parameters");
+		}
+		result->names = prepared->GetNames();
+		result->types = prepared->GetTypes();
+		return_types = result->types;
+		if (input.ref.column_name_alias.empty()) {
+			names = BindContext::AliasColumnNames(input.table_function.GetName(), result->names, {});
+		} else {
+			// The shared binder applies explicit aliases to the original names.
+			names = result->names;
 		}
 		return std::move(result);
 	}
@@ -334,7 +370,31 @@ struct ExecuteSqlTableFunction {
 		auto &data = data_p.bind_data->Cast<BindData>();
 		auto &state = data_p.global_state->Cast<State>();
 		if (!state.result) {
-			state.result = data.plan->ExecuteOrThrow();
+			auto statement = make_uniq<SelectStatement>();
+			statement->node = data.node->Copy();
+			statement->query = data.query;
+			auto result = data.con->context->RunInternalStatement(std::move(statement), QueryParameters());
+			result->ThrowIfError();
+			if (result->GetTypes() != data.types || result->GetNames() != data.names) {
+				string error = "Result mismatch in query!\nExpected the following columns: [";
+				for (idx_t i = 0; i < data.types.size(); i++) {
+					error += i == 0 ? "" : ", ";
+					error += data.names[i] + " " + data.types[i].ToString();
+				}
+				error += "]\nBut result contained the following: ";
+				for (idx_t i = 0; i < result->GetTypes().size(); i++) {
+					error += i == 0 ? "[" : ", ";
+					error += result->ColumnName(i) + " " + result->GetTypes()[i].ToString();
+				}
+				error += "]";
+				if (result->GetNames() != data.names) {
+					error +=
+					    "\nIf no table or view the statement reads changed since it was bound, an unaliased expression "
+					    "may have been named differently at bind and at run; an alias keeps its name stable.";
+				}
+				ErrorData(error).Throw();
+			}
+			state.result = std::move(result);
 		}
 		auto result_chunk = state.result->Fetch();
 		if (!result_chunk) {

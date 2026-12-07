@@ -107,7 +107,7 @@ static unique_ptr<ParsedExpression> StructExpression(const Value &value) {
 		auto &name = StructType::GetChildName(type, i);
 		auto child = ConstantExpression::FromValue(children[i]);
 		child->SetAlias(name);
-		arguments.emplace_back(name, std::move(child));
+		arguments.emplace_back(name.AsSet(), std::move(child));
 	}
 	return make_uniq<FunctionExpression>(QualifiedName("system", "main", "struct_pack"), std::move(arguments));
 }
@@ -153,14 +153,16 @@ static unique_ptr<ParsedExpression> IntervalExpression(const interval_t &value) 
 
 static unique_ptr<ParsedExpression> GeometryExpression(const Value &value) {
 	auto &type = value.type();
+	const bool geography = type.id() == LogicalTypeId::GEOGRAPHY;
 	unique_ptr<ParsedExpression> result;
 	if (value.IsNull()) {
 		auto geometry = GeoType::HasCRS(type) ? Value("GEOMETRYCOLLECTION EMPTY") : Value();
-		result = CastTo(LogicalType::GEOMETRY(), ConstantExpression::FromValue(geometry));
+		result = CastTo(geography ? LogicalType::GEOGRAPHY() : LogicalType::GEOMETRY(),
+		                ConstantExpression::FromValue(geometry));
 	} else {
 		vector<unique_ptr<ParsedExpression>> arguments;
 		arguments.push_back(ConstantExpression::FromValue(Value::BLOB_RAW(StringValue::Get(value))));
-		result = ValueFunction("st_geomfromwkb", std::move(arguments));
+		result = ValueFunction(geography ? "st_geogfromwkb" : "st_geomfromwkb", std::move(arguments));
 	}
 	if (!GeoType::HasCRS(type)) {
 		return result;
@@ -180,7 +182,7 @@ static unique_ptr<ParsedExpression> GeometryExpression(const Value &value) {
 
 static bool HasUnsupportedVariantKeys(const VariantNode &node) {
 	// Struct literals require nonempty, case-insensitively unique keys; inspect before the lossy STRUCT conversion.
-	if (node.GetTypeId() == VariantLogicalType::OBJECT) {
+	if (node.GetTypeId() == LogicalTypeId::STRUCT) {
 		identifier_set_t names;
 		for (auto &child : node.GetObjectChildren()) {
 			if (child.key.GetSize() == 0 || !names.insert(Identifier(child.key.GetString())).second ||
@@ -188,7 +190,7 @@ static bool HasUnsupportedVariantKeys(const VariantNode &node) {
 				return true;
 			}
 		}
-	} else if (node.GetTypeId() == VariantLogicalType::ARRAY) {
+	} else if (node.GetTypeId() == LogicalTypeId::LIST) {
 		for (auto child : node.GetArrayChildren()) {
 			if (HasUnsupportedVariantKeys(child)) {
 				return true;
@@ -200,15 +202,19 @@ static bool HasUnsupportedVariantKeys(const VariantNode &node) {
 
 bool ConstantExpression::RequiresTypeWitness(const LogicalType &type) {
 	return TypeVisitor::Contains(type, [&](const LogicalType &child) {
+		// an empty TUPLE has no type name, only its constructor row()
 		return child.IsAggregateState() || child.id() == LogicalTypeId::TYPE ||
-		       (child.id() == LogicalTypeId::GEOMETRY && GeoType::HasCRS(child)) ||
+		       (child.id() == LogicalTypeId::TUPLE && StructType::GetChildCount(child) == 0) ||
+		       ((child.id() == LogicalTypeId::GEOMETRY || child.id() == LogicalTypeId::GEOGRAPHY) &&
+		        GeoType::HasCRS(child)) ||
 		       (type.id() != LogicalTypeId::VARCHAR && child.id() == LogicalTypeId::VARCHAR &&
 		        !StringType::GetCollation(child).empty());
 	});
 }
 
 static unique_ptr<ParsedExpression> NestedValueExpression(const LogicalType &type, optional_ptr<const Value> value) {
-	if (type.IsAggregateState() || type.id() == LogicalTypeId::GEOMETRY || type.id() == LogicalTypeId::TYPE ||
+	if (type.IsAggregateState() || type.id() == LogicalTypeId::GEOMETRY || type.id() == LogicalTypeId::GEOGRAPHY ||
+	    type.id() == LogicalTypeId::TYPE ||
 	    (type.id() != LogicalTypeId::TUPLE && TypeExpression::CanRepresent(type) &&
 	     !ConstantExpression::RequiresTypeWitness(type))) {
 		return ConstantExpression::FromValue(value ? value->WithType(type) : Value(type));
@@ -280,7 +286,7 @@ static unique_ptr<ParsedExpression> NestedValueExpression(const LogicalType &typ
 		auto child = NestedValueExpression(child_types[i].second, children ? &(*children)[i] : nullptr);
 		auto name = function == "struct_pack" ? child_types[i].first : Identifier();
 		child->SetAlias(name);
-		arguments.emplace_back(name, std::move(child));
+		arguments.emplace_back(function == "struct_pack" ? name.AsSet() : name, std::move(child));
 	}
 	unique_ptr<ParsedExpression> result =
 	    make_uniq<FunctionExpression>(QualifiedName("system", "main", Identifier(function)), std::move(arguments));
@@ -315,7 +321,7 @@ unique_ptr<ParsedExpression> ConstantExpression::FromValue(const Value &value) {
 		arguments.push_back(FromValue(Value(TypeValue::GetType(value))));
 		return ValueFunction("get_type", std::move(arguments));
 	}
-	if (type.id() == LogicalTypeId::GEOMETRY) {
+	if (type.id() == LogicalTypeId::GEOMETRY || type.id() == LogicalTypeId::GEOGRAPHY) {
 		auto result = GeometryExpression(value);
 		return type.HasAlias() ? CastTo(type, std::move(result)) : std::move(result);
 	}
@@ -324,7 +330,8 @@ unique_ptr<ParsedExpression> ConstantExpression::FromValue(const Value &value) {
 	    })) {
 		throw NotImplementedException("The nested value type has no SQL constructor");
 	}
-	if (RequiresTypeWitness(type) || type.id() == LogicalTypeId::TUPLE) {
+	if (RequiresTypeWitness(type) || type.id() == LogicalTypeId::TUPLE ||
+	    TypeExpression::HasEmptyStructMemberName(type)) {
 		return NestedValueExpression(type, value);
 	}
 	if (!value.IsNull() && type.id() == LogicalTypeId::INTERVAL) {
@@ -368,7 +375,12 @@ unique_ptr<ParsedExpression> ConstantExpression::FromValue(const Value &value) {
 	case LogicalTypeId::UBIGINT:
 	case LogicalTypeId::UHUGEINT:
 	case LogicalTypeId::BIGNUM:
+		return LiteralOrCast(Literal::Number(value.ToString()), value);
 	case LogicalTypeId::DECIMAL:
+		// a literal with a fractional part re-binds to DOUBLE and loses precision, so cast the exact decimal string
+		if (value.type().InternalType() == PhysicalType::VARCHAR) {
+			return StringCast(value);
+		}
 		return LiteralOrCast(Literal::Number(value.ToString()), value);
 	case LogicalTypeId::BLOB: {
 		auto &bytes = StringValue::Get(value);

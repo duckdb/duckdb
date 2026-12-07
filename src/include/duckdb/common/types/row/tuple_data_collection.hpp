@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/enums/memory_tag.hpp"
 #include "duckdb/common/types/row/tuple_data_layout.hpp"
 #include "duckdb/common/types/row/tuple_data_segment.hpp"
 #include "duckdb/common/types/row/tuple_data_states.hpp"
@@ -67,7 +68,7 @@ class TupleDataCollection {
 public:
 	//! Constructs a TupleDataCollection with the specified layout
 	TupleDataCollection(BufferManager &buffer_manager, shared_ptr<TupleDataLayout> layout_ptr, MemoryTag tag,
-	                    shared_ptr<ArenaAllocator> stl_allocator = nullptr, QueryContext context = QueryContext());
+	                    shared_ptr<ArenaAllocator> stl_allocator, Context &context);
 	TupleDataCollection(ClientContext &context, shared_ptr<TupleDataLayout> layout_ptr, MemoryTag tag,
 	                    shared_ptr<ArenaAllocator> stl_allocator = nullptr);
 

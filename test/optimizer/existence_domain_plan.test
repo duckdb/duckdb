@@ -1,0 +1,113 @@
+# name: test/optimizer/existence_domain_plan.test
+# description: Cost existence recovery against the work of the retained domain restriction
+# group: [optimizer]
+
+statement ok
+CREATE TABLE probes AS SELECT (i%4)::DOUBLE f FROM range(256) t(i);
+
+statement ok
+CREATE TABLE witnesses AS SELECT v::INTEGER v FROM (VALUES (1), (2), (NULL)) t(v);
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT EXISTS(SELECT 1 FROM witnesses w WHERE CAST(p.f AS INTEGER)=w.v) FROM probes p;
+----
+physical_plan	<!REGEX>:.*HASH_GROUP_BY.*
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT * FROM probes p WHERE NOT EXISTS(SELECT 1 FROM witnesses w WHERE CAST(p.f AS INTEGER)=w.v);
+----
+physical_plan	<!REGEX>:.*HASH_GROUP_BY.*
+
+# An additional IN comparison needs the original per-domain NULL evidence.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT p.f IN (SELECT w.v FROM witnesses w WHERE CAST(p.f AS INTEGER)=w.v) FROM probes p;
+----
+physical_plan	<REGEX>:.*HASH_GROUP_BY.*
+
+# Removing the inline key reader can pay for expansion even without distinct-count statistics.
+statement ok
+COPY probes TO '{TEST_DIR}/existence_probes.csv' (HEADER true);
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT EXISTS(SELECT 1 FROM witnesses w WHERE CAST(p.f AS INTEGER)=w.v)
+FROM read_csv('{TEST_DIR}/existence_probes.csv', columns={'f':'DOUBLE'}, header=true) p;
+----
+physical_plan	<!REGEX>:.*HASH_GROUP_BY.*
+
+statement ok
+CREATE TABLE many_witnesses AS SELECT i::INTEGER v FROM range(10000) t(i);
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT EXISTS(SELECT 1 FROM many_witnesses w WHERE CAST(p.f AS INTEGER)=w.v)
+FROM read_csv('{TEST_DIR}/existence_probes.csv', columns={'f':'DOUBLE'}, header=true) p;
+----
+physical_plan	<REGEX>:.*HASH_GROUP_BY.*
+
+# Both alternatives scan an ordinary base when membership estimates are unavailable.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT * FROM read_csv('{TEST_DIR}/existence_probes.csv', columns={'f':'DOUBLE'}, header=true) p
+WHERE NOT EXISTS(SELECT 1 FROM many_witnesses w WHERE CAST(p.f AS INTEGER)=w.v);
+----
+physical_plan	<!REGEX>:.*HASH_GROUP_BY.*
+
+# Observed key coverage can favor retaining the restriction even without an index.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT * FROM probes p
+WHERE NOT EXISTS(SELECT 1 FROM many_witnesses w WHERE CAST(p.f AS INTEGER)=w.v);
+----
+physical_plan	<REGEX>:.*HASH_GROUP_BY.*
+
+# Two correlation keys can restrict a much larger indexed input.
+statement ok
+CREATE TABLE sparse_probes AS SELECT (1+(i%2)*999999)::DOUBLE f FROM range(10000) t(i);
+
+statement ok
+CREATE TABLE large_witnesses AS SELECT i::INTEGER v FROM range(1000000) t(i);
+
+statement ok
+CREATE INDEX witness_key ON large_witnesses(v);
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT EXISTS(SELECT 1 FROM large_witnesses w WHERE CAST(p.f AS INTEGER)=w.v) FROM sparse_probes p;
+----
+physical_plan	<REGEX>:.*HASH_GROUP_BY.*
+
+# Unknown membership must not discount the loss of indexed access.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT * FROM read_csv('{TEST_DIR}/existence_probes.csv', columns={'f':'DOUBLE'}, header=true) p
+WHERE NOT EXISTS(SELECT 1 FROM large_witnesses w WHERE CAST(p.f AS INTEGER)=w.v);
+----
+physical_plan	<REGEX>:.*HASH_GROUP_BY.*
+
+statement ok
+COPY (SELECT (i%2)::DOUBLE f FROM range(5000) t(i))
+TO '{TEST_DIR}/existence_many_probes.csv' (HEADER true);
+
+# Indexed-access rejection also applies to a larger outer build.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT * FROM read_csv('{TEST_DIR}/existence_many_probes.csv', columns={'f':'DOUBLE'}, header=true) p
+WHERE NOT EXISTS(SELECT 1 FROM large_witnesses w WHERE CAST(p.f AS INTEGER)=w.v);
+----
+physical_plan	<REGEX>:.*HASH_GROUP_BY.*
+
+statement ok
+SET disabled_optimizers='duplicate_eliminated_domain';
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT EXISTS(SELECT 1 FROM witnesses w WHERE CAST(p.f AS INTEGER)=w.v) FROM probes p;
+----
+physical_plan	<REGEX>:.*HASH_GROUP_BY.*
+
+statement ok
+RESET disabled_optimizers;

@@ -603,6 +603,69 @@ TEST_CASE("Test prepared statements that require rebind", "[api]") {
 	REQUIRE_NO_FAIL(prepared->Execute());
 }
 
+TEST_CASE("EXECUTE sees inserts after an API-prepared PREPARE", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t AS SELECT 0 AS i"));
+	REQUIRE_NO_FAIL(TestExecutePrepared(con, "PREPARE p AS SELECT count(*) FROM t WHERE i = 1"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO t VALUES (1)"));
+	auto result = con.Query("EXECUTE p");
+	REQUIRE(CHECK_COLUMN(result, 0, {1}));
+}
+
+TEST_CASE("API-prepared PREPARE fails after its table is dropped", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t(i INTEGER)"));
+	auto prepared = con.Prepare("PREPARE p AS SELECT i FROM t");
+	REQUIRE(!prepared->HasError());
+	REQUIRE_NO_FAIL(prepared->Execute());
+	REQUIRE_NO_FAIL(con.Query("DROP TABLE t"));
+	auto result = prepared->Execute();
+	REQUIRE(result->HasError());
+	REQUIRE(result->GetError().find("does not exist") != string::npos);
+}
+
+TEST_CASE("API-prepared COPY FROM DATABASE copies tables created after the prepare", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+
+	REQUIRE_NO_FAIL(con.Query("ATTACH ':memory:' AS src"));
+	REQUIRE_NO_FAIL(con.Query("ATTACH ':memory:' AS dst"));
+	auto prepared = con.Prepare("COPY FROM DATABASE src TO dst (SCHEMA)");
+	REQUIRE(!prepared->HasError());
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE src.t(i INTEGER)"));
+	REQUIRE_NO_FAIL(prepared->Execute());
+	auto result = con.Query("SELECT table_name FROM duckdb_tables() WHERE database_name = 'dst'");
+	REQUIRE(CHECK_COLUMN(result, 0, {"t"}));
+}
+
+TEST_CASE("Prepared PRAGMA show_tables follows schema changes", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA a"));
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA a.b"));
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA b"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE a.b.nested_table(i INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE b.top_table(i INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("USE a.b"));
+
+	auto prepared = con.Prepare("PRAGMA show_tables");
+	REQUIRE(!prepared->HasError());
+	auto result = prepared->Execute();
+	REQUIRE(CHECK_COLUMN(result, 0, {"nested_table"}));
+
+	REQUIRE_NO_FAIL(con.Query("USE b"));
+	result = prepared->Execute();
+	REQUIRE(CHECK_COLUMN(result, 0, {"top_table"}));
+
+	REQUIRE_NO_FAIL(con.Query("USE a.b"));
+	result = prepared->Execute();
+	REQUIRE(CHECK_COLUMN(result, 0, {"nested_table"}));
+}
+
 class TestExtensionState : public ClientContextState {
 public:
 	bool CanRequestRebind() override {

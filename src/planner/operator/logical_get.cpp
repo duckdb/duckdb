@@ -15,7 +15,7 @@ namespace duckdb {
 
 static void ConvertLegacyTableFilters(LogicalGet &get) {
 	vector<pair<ProjectionIndex, unique_ptr<TableFilter>>> converted_filters;
-	for (auto &entry : get.table_filters) {
+	for (auto &entry : get.table_filters.ColumnFilters()) {
 		auto filter_idx = entry.GetIndex();
 		auto &filter = entry.Filter();
 		if (filter.filter_type == TableFilterType::EXPRESSION_FILTER) {
@@ -42,7 +42,7 @@ static void MapLegacyTableFilterKeys(LogicalGet &get) {
 	}
 	auto &column_ids = get.GetColumnIds();
 	vector<pair<ProjectionIndex, unique_ptr<TableFilter>>> filters;
-	for (auto &entry : get.table_filters) {
+	for (auto &entry : get.table_filters.ColumnFilters()) {
 		auto table_column = entry.GetIndex().GetIndexUnsafe();
 		optional_idx projection_index;
 		for (idx_t i = 0; i < column_ids.size(); i++) {
@@ -67,7 +67,7 @@ static void MapLegacyTableFilterKeys(LogicalGet &get) {
 LogicalGet::LogicalGet() : LogicalOperator(LogicalOperatorType::LOGICAL_GET) {
 }
 
-LogicalGet::LogicalGet(TableIndex table_index, BoundTableFunction function, unique_ptr<FunctionData> bind_data,
+LogicalGet::LogicalGet(TableIndex table_index, BoundTableFunction function, cow_ptr<FunctionData> bind_data,
                        vector<LogicalType> returned_types, vector<Identifier> returned_names,
                        virtual_column_map_t virtual_columns_p)
     : LogicalOperator(LogicalOperatorType::LOGICAL_GET), table_index(table_index), function(std::move(function)),
@@ -87,7 +87,7 @@ InsertionOrderPreservingMap<string> LogicalGet::ParamsToString() const {
 
 	string filters_info;
 	bool first_item = true;
-	for (auto &kv : table_filters) {
+	for (auto &kv : table_filters.ColumnFilters()) {
 		auto filter_idx = kv.GetIndex();
 		auto &filter = kv.Filter().Cast<ExpressionFilter>();
 		auto &col_id_entry = column_ids[filter_idx];
@@ -233,6 +233,13 @@ const Identifier &LogicalGet::GetColumnName(const ColumnIndex &index) const {
 	return names[index.GetPrimaryIndex()];
 }
 
+Identifier LogicalGet::GetColumnAlias(const ColumnIndex &index) const {
+	if (!index.HasPrimaryIndex()) {
+		return Identifier(index.GetFieldName());
+	}
+	return Identifier(index.GetName(GetColumnName(index).GetIdentifierName()));
+}
+
 column_t LogicalGet::GetAnyColumn() const {
 	auto entry = virtual_columns.find(COLUMN_IDENTIFIER_EMPTY);
 	if (entry != virtual_columns.end()) {
@@ -309,18 +316,24 @@ idx_t LogicalGet::EstimateCardinality(ClientContext &context) {
 }
 
 idx_t LogicalGet::EstimateSourceCardinality(ClientContext &context) {
+	return EstimateSourceStatistics(context).estimated_cardinality;
+}
+
+NodeStatistics LogicalGet::EstimateSourceStatistics(ClientContext &context) {
+	NodeStatistics result;
 	// planning a LogicalGet consumes its bind data - the callbacks that require it must not be called,
 	// while callbacks that accept a null bind data (e.g. the range functions) return no estimate anyway
 	if (function.cardinality && bind_data) {
 		auto node_stats = function.cardinality(context, bind_data.get());
-		if (node_stats && node_stats->has_estimated_cardinality) {
-			return node_stats->estimated_cardinality;
+		if (node_stats) {
+			result = *node_stats;
 		}
 	}
-	if (!children.empty()) {
-		return children[0]->EstimateCardinality(context);
+	if (!result.has_estimated_cardinality) {
+		result.has_estimated_cardinality = true;
+		result.estimated_cardinality = children.empty() ? 1 : children[0]->EstimateCardinality(context);
 	}
-	return 1;
+	return result;
 }
 
 void LogicalGet::SetScanOrder(unique_ptr<RowGroupOrderOptions> options) {
@@ -328,7 +341,7 @@ void LogicalGet::SetScanOrder(unique_ptr<RowGroupOrderOptions> options) {
 		throw InternalException("LogicalGet::SetScanOrder called but function does not have scan order defined");
 	}
 	row_group_order_options = make_uniq<RowGroupOrderOptions>(*options);
-	function.set_scan_order(std::move(options), bind_data.get());
+	function.set_scan_order(std::move(options), bind_data);
 }
 
 void LogicalGet::SetPartitionsToScan(vector<idx_t> partition_indices) {
@@ -336,7 +349,7 @@ void LogicalGet::SetPartitionsToScan(vector<idx_t> partition_indices) {
 		throw InternalException("LogicalGet::SetPartitionsToScan called but function is not defined");
 	}
 	scan_partition_indices = partition_indices;
-	function.set_partitions_to_scan(std::move(partition_indices), bind_data.get());
+	function.set_partitions_to_scan(std::move(partition_indices), bind_data);
 }
 
 void LogicalGet::Serialize(Serializer &serializer) const {
