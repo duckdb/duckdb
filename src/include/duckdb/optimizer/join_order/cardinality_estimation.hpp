@@ -18,6 +18,7 @@ struct FilterInfoWithTotalDomains;
 struct LogicalJoinStats;
 struct ResidualFilterStats;
 struct EqualitySelectivityTerm;
+struct EqualitySelectivityFactor;
 
 struct RegionEstimate {
 public:
@@ -91,6 +92,7 @@ private:
 	CardinalityValue GetUniqueJoinPairDomain(JoinRelationSet &join_pair,
 	                                       const vector<EqualitySelectivityTerm> &terms);
 	CardinalityValue GetJointDomain(JoinRelationSet &join_pair, const vector<EqualitySelectivityTerm> &terms);
+	CardinalityValue GetEqualitySelectivity(JoinRelationSet &join_pair, const EqualitySelectivityFactor &factor);
 
 private:
 	//! Region-owned predicate identities and fixed placement for this evaluation.

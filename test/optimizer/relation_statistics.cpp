@@ -1629,7 +1629,6 @@ TEST_CASE("Large LEFT and composite joins retain their cardinality bounds",
 		model.AddEqualityClass(std::move(chain));
 		auto &last_left = sets.GetJoinRelation(RelationIndex(count - 2));
 		auto &right = sets.GetJoinRelation(RelationIndex(count - 1));
-		auto &pair = sets.Union(last_left, right);
 		auto &left = last_left;
 		for (idx_t key = 1; key <= (join_type == JoinType::LEFT ? 1 : 2); key++) {
 			auto a = ColumnBinding(TableIndex(count - 2), ProjectionIndex(key));
@@ -1651,7 +1650,6 @@ TEST_CASE("Large LEFT and composite joins retain their cardinality bounds",
 				group.relations = {RelationIndex(count - 2), RelationIndex(count - 1)};
 				group.edges.emplace_back(predicate, RelationIndex(count - 2), RelationIndex(count - 1), a, b);
 				model.AddEqualityClass(std::move(group));
-				model.AddDirectEqualityPairClass(pair, key, a, b);
 			}
 			filters.push_back(std::move(filter));
 		}
@@ -2012,7 +2010,7 @@ TEST_CASE("Deferred equalities cannot retain complete composite key coverage", "
 		model.RegisterPredicate(*filter, JoinPredicateClass::INNER_EQUALITY, a, b);
 		filters.push_back(std::move(filter));
 	}
-	model.BuildEqualityClosure(sets);
+	model.BuildEqualityClosure();
 	vector<RelationStats> original {CreateStats(left_bindings, {10, 10}, 1000),
 	                                CreateStats(right_bindings, {10, 10}, 1000)};
 	original[1].unique_keys.push_back({0, 1});
@@ -2055,7 +2053,7 @@ TEST_CASE("Stage projection uses the remaining equality components", "[optimizer
 		model.RegisterPredicate(*filter, JoinPredicateClass::INNER_EQUALITY, bindings[index - 1], bindings[index]);
 		filters.push_back(std::move(filter));
 	}
-	model.BuildEqualityClosure(sets);
+	model.BuildEqualityClosure();
 	for (bool stage_first : {false, true}) {
 		CardinalityEstimator estimator(sets, model);
 		estimator.Initialize(original);

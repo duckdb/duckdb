@@ -20,7 +20,6 @@ public:
 public:
 	CardinalityValue GetDistinctCount(const JoinPredicate &predicate) const;
 	bool HasReliableDistinctCount() const;
-	CardinalityValue GetReliableDistinctCount() const;
 	void Update(ColumnBinding binding, const DistinctCount &distinct_count,
 	            optional_ptr<const JoinColumnSources> sources);
 	void AddSource(const JoinColumnSource &source);
@@ -88,13 +87,6 @@ CardinalityValue DomainEstimate::GetSourceDistinctCount(const JoinPredicate &pre
 
 bool DomainEstimate::HasReliableDistinctCount() const {
 	return estimate && estimate->IsObserved();
-}
-
-CardinalityValue DomainEstimate::GetReliableDistinctCount() const {
-	if (!estimate || !HasReliableDistinctCount()) {
-		throw InternalException("Attempted to access an unreliable distinct count");
-	}
-	return estimate->distinct_count;
 }
 
 void DomainEstimate::Restrict(idx_t bound) {
@@ -170,7 +162,6 @@ public:
 public:
 	CardinalityValue GetDistinctCount() const;
 	bool HasReliableDistinctCount() const;
-	CardinalityValue GetReliableDistinctCount() const;
 	ExpressionType GetComparisonType();
 	bool IsInnerEquality();
 	FilterInfo &GetFilter() const;
@@ -247,10 +238,6 @@ CardinalityValue FilterInfoWithTotalDomains::GetDistinctCount() const {
 
 bool FilterInfoWithTotalDomains::HasReliableDistinctCount() const {
 	return domain_estimate.get().HasReliableDistinctCount();
-}
-
-CardinalityValue FilterInfoWithTotalDomains::GetReliableDistinctCount() const {
-	return domain_estimate.get().GetReliableDistinctCount();
 }
 
 ExpressionType FilterInfoWithTotalDomains::GetComparisonType() {
@@ -568,14 +555,11 @@ CardinalityValue CardinalityEstimation::GetJointDomain(JoinRelationSet &join_pai
                                                         const vector<EqualitySelectivityTerm> &terms) {
 	CardinalityValue product(1);
 	CardinalityValue largest(1);
-	unordered_set<idx_t> coordinates;
 	for (auto &term : terms) {
 		product *= term.domain;
 		largest = MaxValue(largest, term.domain);
-		coordinates.insert(term.equality_class);
 	}
-	// Repeated bindings in one equality class are separate scalar connections, not composite dimensions.
-	if (terms.size() < 2 || coordinates.size() != terms.size()) {
+	if (terms.size() < 2) {
 		return product;
 	}
 	auto key_domain = GetUniqueJoinPairDomain(join_pair, terms);
@@ -599,6 +583,26 @@ CardinalityValue CardinalityEstimation::GetJointDomain(JoinRelationSet &join_pai
 		}
 	}
 	return MinValue(product, largest * CardinalityValue(1 + additional_domains.size()));
+}
+
+CardinalityValue CardinalityEstimation::GetEqualitySelectivity(JoinRelationSet &join_pair,
+                                                                const EqualitySelectivityFactor &factor) {
+	CardinalityValue domain(1);
+	CardinalityValue implied_domain(1);
+	unordered_set<idx_t> coordinates;
+	for (auto &term : factor.terms) {
+		domain *= term.domain;
+		coordinates.insert(term.equality_class);
+	}
+	for (auto &term : factor.implied) {
+		implied_domain *= term.domain;
+	}
+	// Multiple bindings in one coordinate retain scalar rank on both sides of the quotient.
+	if (coordinates.size() == factor.terms.size()) {
+		domain = GetJointDomain(join_pair, factor.terms);
+		implied_domain = GetJointDomain(join_pair, factor.implied);
+	}
+	return MinValue(CardinalityValue(1), implied_domain / domain);
 }
 
 CardinalityValue CardinalityEstimation::GetSelectivity(JoinRelationSet &set) {
@@ -641,9 +645,7 @@ CardinalityValue CardinalityEstimation::GetSelectivity(JoinRelationSet &set) {
 		if (factor.terms.size() == factor.implied.size()) {
 			continue;
 		}
-		auto domain = GetJointDomain(pair, factor.terms);
-		auto implied_domain = GetJointDomain(pair, factor.implied);
-		selectivity *= MinValue(CardinalityValue(1), implied_domain / domain);
+		selectivity *= GetEqualitySelectivity(pair, factor);
 	}
 	return selectivity;
 }
@@ -1193,7 +1195,7 @@ void CardinalityEstimation::PrepareStageEqualities(const vector<unique_ptr<JoinO
 	}
 	if (rebuild_equalities) {
 		active_equalities = make_uniq<JoinEqualityClosure>();
-		active_equalities->Build(predicate_model.GetPredicates(), set_manager, stage.deferred_filters);
+		active_equalities->Build(predicate_model.GetPredicates(), stage.deferred_filters);
 	}
 }
 

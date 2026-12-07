@@ -35,9 +35,14 @@ public:
 	EqualitySelectivityFactor Connect(RelationIndex left, RelationIndex right);
 
 private:
+	struct RelationColumns {
+		vector<ColumnBinding> bindings;
+		unordered_map<RelationIndex, CardinalityValue> direct_domains;
+	};
+
 	struct EqualityClass {
 		CardinalityValue domain = 1;
-		unordered_map<RelationIndex, vector<ColumnBinding>> columns;
+		unordered_map<RelationIndex, RelationColumns> columns;
 	};
 
 	void AddBinding(idx_t group, ColumnBinding binding);

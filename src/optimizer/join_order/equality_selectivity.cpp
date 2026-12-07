@@ -6,7 +6,7 @@ namespace duckdb {
 
 void EqualitySelectivity::AddBinding(idx_t group, ColumnBinding binding) {
 	auto relation = RelationIndex(binding.table_index.index);
-	auto &columns = classes[group].columns[relation];
+	auto &columns = classes[group].columns[relation].bindings;
 	if (columns.empty()) {
 		relation_classes[relation].push_back(group);
 	}
@@ -23,10 +23,18 @@ EqualitySelectivity::EqualitySelectivity(const vector<EqualitySelectivityTerm> &
 		entry.domain = MaxValue(entry.domain, equality.domain);
 		AddBinding(group, equality.left);
 		AddBinding(group, equality.right);
+		auto left = RelationIndex(equality.left.table_index.index);
+		auto right = RelationIndex(equality.right.table_index.index);
+		if (right < left) {
+			std::swap(left, right);
+		}
+		auto &domains = entry.columns.at(left).direct_domains;
+		auto domain = domains.emplace(right, equality.domain).first;
+		domain->second = MaxValue(domain->second, equality.domain);
 	}
 	for (auto &entry : classes) {
 		for (auto &relation : entry.second.columns) {
-			auto &columns = relation.second;
+			auto &columns = relation.second.bindings;
 			std::sort(columns.begin(), columns.end(), [](const ColumnBinding &a, const ColumnBinding &b) {
 				return a.column_index < b.column_index;
 			});
@@ -53,31 +61,27 @@ EqualitySelectivityFactor EqualitySelectivity::Connect(RelationIndex left, Relat
 	EqualitySelectivityFactor result;
 	auto &left_classes = relation_classes.at(left);
 	auto &right_classes = relation_classes.at(right);
-	idx_t l = 0;
-	idx_t r = 0;
-	while (l < left_classes.size() && r < right_classes.size()) {
-		auto left_group = left_classes[l];
-		auto right_group = right_classes[r];
-		if (left_group < right_group) {
-			l++;
+	auto &smaller = left_classes.size() <= right_classes.size() ? left_classes : right_classes;
+	for (auto group_index : smaller) {
+		auto &group = classes.at(group_index);
+		auto left_entry = group.columns.find(left);
+		auto right_entry = group.columns.find(right);
+		if (left_entry == group.columns.end() || right_entry == group.columns.end()) {
 			continue;
 		}
-		if (right_group < left_group) {
-			r++;
-			continue;
-		}
-		auto &group = classes.at(left_group);
-		auto &left_columns = group.columns.at(left);
-		auto &right_columns = group.columns.at(right);
+		auto &left_columns = left_entry->second.bindings;
+		auto &right_columns = right_entry->second.bindings;
+		auto &domains = group.columns.at(MinValue(left, right)).direct_domains;
+		auto direct = domains.find(MaxValue(left, right));
+		// Preserve endpoint-local fallbacks on direct predicates. Only inferred coordinates use the class estimate.
+		auto domain = direct == domains.end() ? group.domain : direct->second;
 		// A star preserves every binding connection without constructing a clique.
 		for (auto &column : left_columns) {
-			ConnectTerm(result, {column, right_columns[0], group.domain, left_group});
+			ConnectTerm(result, {column, right_columns[0], domain, group_index});
 		}
 		for (idx_t i = 1; i < right_columns.size(); i++) {
-			ConnectTerm(result, {left_columns[0], right_columns[i], group.domain, left_group});
+			ConnectTerm(result, {left_columns[0], right_columns[i], domain, group_index});
 		}
-		l++;
-		r++;
 	}
 	return result;
 }
