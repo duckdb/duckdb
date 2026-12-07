@@ -102,6 +102,8 @@ enum class AsyncResultType : uint8_t;
 
 enum class AsyncResultsExecutionMode : uint8_t;
 
+enum class AuxiliaryDataType : uint8_t;
+
 enum class BaseColumnPrunerMode : uint8_t;
 
 enum class BinderType : uint8_t;
@@ -252,6 +254,8 @@ enum class ExtensionLoadResult : uint8_t;
 
 enum class ExtensionRepositoryAccess : uint8_t;
 
+enum class ExtensionRepositoryHostCaller : uint8_t;
+
 enum class ExtensionRepositoryType : uint8_t;
 
 enum class ExtensionUpdateResultTag : uint8_t;
@@ -312,6 +316,8 @@ enum class HLLStorageType : uint8_t;
 
 enum class HTTPClientCachePolicy : uint8_t;
 
+enum class HTTPRequestErrorType : uint8_t;
+
 enum class HTTPRetryOutcomeOwner : uint8_t;
 
 enum class HTTPStatusCode : uint16_t;
@@ -319,6 +325,8 @@ enum class HTTPStatusCode : uint16_t;
 enum class HTTPTransportReusePolicy : uint8_t;
 
 enum class IdentifierCaseMode : uint8_t;
+
+enum class ImplicitLateralSubqueries : uint8_t;
 
 enum class IndexAppendMode : uint8_t;
 
@@ -330,7 +338,11 @@ enum class IndexConstraintType : uint8_t;
 
 enum class IndexDeltaType : uint8_t;
 
+enum class InflateStatus : uint8_t;
+
 enum class InsertColumnOrder : uint8_t;
+
+enum class IntegerRounding : uint8_t;
 
 enum class InterruptMode : uint8_t;
 
@@ -536,8 +548,6 @@ enum class RecursiveProbeSidePreference : uint8_t;
 
 enum class RegexMatchOperatorSemantics : uint8_t;
 
-enum class RelationType : uint8_t;
-
 enum class RemoteCapability : uint8_t;
 
 enum class RemoveUnusedColumnsMode : uint8_t;
@@ -634,9 +644,13 @@ enum class StorageVersion : uint64_t;
 
 enum class StrTimeSpecifier : uint8_t;
 
+enum class SubqueryLateralType : uint8_t;
+
 enum class SubqueryType : uint8_t;
 
 enum class SuggestionState : uint8_t;
+
+enum class SystemFile : uint8_t;
 
 enum class TableColumnType : uint8_t;
 
@@ -663,6 +677,10 @@ enum class TemporaryCompressionLevel : int;
 enum class ThreadPinMode : uint8_t;
 
 enum class TimestampCastResult : uint8_t;
+
+enum class TopNBoundaryRowOrder : uint8_t;
+
+enum class TopNBoundaryTies : uint8_t;
 
 enum class TransactionInvalidationPolicy : uint8_t;
 
@@ -827,6 +845,9 @@ const char* EnumUtil::ToChars<AsyncResultType>(AsyncResultType value);
 
 template<>
 const char* EnumUtil::ToChars<AsyncResultsExecutionMode>(AsyncResultsExecutionMode value);
+
+template<>
+const char* EnumUtil::ToChars<AuxiliaryDataType>(AuxiliaryDataType value);
 
 template<>
 const char* EnumUtil::ToChars<BaseColumnPrunerMode>(BaseColumnPrunerMode value);
@@ -1054,6 +1075,9 @@ template<>
 const char* EnumUtil::ToChars<ExtensionRepositoryAccess>(ExtensionRepositoryAccess value);
 
 template<>
+const char* EnumUtil::ToChars<ExtensionRepositoryHostCaller>(ExtensionRepositoryHostCaller value);
+
+template<>
 const char* EnumUtil::ToChars<ExtensionRepositoryType>(ExtensionRepositoryType value);
 
 template<>
@@ -1144,6 +1168,9 @@ template<>
 const char* EnumUtil::ToChars<HTTPClientCachePolicy>(HTTPClientCachePolicy value);
 
 template<>
+const char* EnumUtil::ToChars<HTTPRequestErrorType>(HTTPRequestErrorType value);
+
+template<>
 const char* EnumUtil::ToChars<HTTPRetryOutcomeOwner>(HTTPRetryOutcomeOwner value);
 
 template<>
@@ -1154,6 +1181,9 @@ const char* EnumUtil::ToChars<HTTPTransportReusePolicy>(HTTPTransportReusePolicy
 
 template<>
 const char* EnumUtil::ToChars<IdentifierCaseMode>(IdentifierCaseMode value);
+
+template<>
+const char* EnumUtil::ToChars<ImplicitLateralSubqueries>(ImplicitLateralSubqueries value);
 
 template<>
 const char* EnumUtil::ToChars<IndexAppendMode>(IndexAppendMode value);
@@ -1171,7 +1201,13 @@ template<>
 const char* EnumUtil::ToChars<IndexDeltaType>(IndexDeltaType value);
 
 template<>
+const char* EnumUtil::ToChars<InflateStatus>(InflateStatus value);
+
+template<>
 const char* EnumUtil::ToChars<InsertColumnOrder>(InsertColumnOrder value);
+
+template<>
+const char* EnumUtil::ToChars<IntegerRounding>(IntegerRounding value);
 
 template<>
 const char* EnumUtil::ToChars<InterruptMode>(InterruptMode value);
@@ -1480,9 +1516,6 @@ template<>
 const char* EnumUtil::ToChars<RegexMatchOperatorSemantics>(RegexMatchOperatorSemantics value);
 
 template<>
-const char* EnumUtil::ToChars<RelationType>(RelationType value);
-
-template<>
 const char* EnumUtil::ToChars<RemoteCapability>(RemoteCapability value);
 
 template<>
@@ -1627,10 +1660,16 @@ template<>
 const char* EnumUtil::ToChars<StrTimeSpecifier>(StrTimeSpecifier value);
 
 template<>
+const char* EnumUtil::ToChars<SubqueryLateralType>(SubqueryLateralType value);
+
+template<>
 const char* EnumUtil::ToChars<SubqueryType>(SubqueryType value);
 
 template<>
 const char* EnumUtil::ToChars<SuggestionState>(SuggestionState value);
+
+template<>
+const char* EnumUtil::ToChars<SystemFile>(SystemFile value);
 
 template<>
 const char* EnumUtil::ToChars<TableColumnType>(TableColumnType value);
@@ -1670,6 +1709,12 @@ const char* EnumUtil::ToChars<ThreadPinMode>(ThreadPinMode value);
 
 template<>
 const char* EnumUtil::ToChars<TimestampCastResult>(TimestampCastResult value);
+
+template<>
+const char* EnumUtil::ToChars<TopNBoundaryRowOrder>(TopNBoundaryRowOrder value);
+
+template<>
+const char* EnumUtil::ToChars<TopNBoundaryTies>(TopNBoundaryTies value);
 
 template<>
 const char* EnumUtil::ToChars<TransactionInvalidationPolicy>(TransactionInvalidationPolicy value);
@@ -1863,6 +1908,9 @@ AsyncResultType EnumUtil::FromString<AsyncResultType>(const char *value);
 
 template<>
 AsyncResultsExecutionMode EnumUtil::FromString<AsyncResultsExecutionMode>(const char *value);
+
+template<>
+AuxiliaryDataType EnumUtil::FromString<AuxiliaryDataType>(const char *value);
 
 template<>
 BaseColumnPrunerMode EnumUtil::FromString<BaseColumnPrunerMode>(const char *value);
@@ -2090,6 +2138,9 @@ template<>
 ExtensionRepositoryAccess EnumUtil::FromString<ExtensionRepositoryAccess>(const char *value);
 
 template<>
+ExtensionRepositoryHostCaller EnumUtil::FromString<ExtensionRepositoryHostCaller>(const char *value);
+
+template<>
 ExtensionRepositoryType EnumUtil::FromString<ExtensionRepositoryType>(const char *value);
 
 template<>
@@ -2180,6 +2231,9 @@ template<>
 HTTPClientCachePolicy EnumUtil::FromString<HTTPClientCachePolicy>(const char *value);
 
 template<>
+HTTPRequestErrorType EnumUtil::FromString<HTTPRequestErrorType>(const char *value);
+
+template<>
 HTTPRetryOutcomeOwner EnumUtil::FromString<HTTPRetryOutcomeOwner>(const char *value);
 
 template<>
@@ -2190,6 +2244,9 @@ HTTPTransportReusePolicy EnumUtil::FromString<HTTPTransportReusePolicy>(const ch
 
 template<>
 IdentifierCaseMode EnumUtil::FromString<IdentifierCaseMode>(const char *value);
+
+template<>
+ImplicitLateralSubqueries EnumUtil::FromString<ImplicitLateralSubqueries>(const char *value);
 
 template<>
 IndexAppendMode EnumUtil::FromString<IndexAppendMode>(const char *value);
@@ -2207,7 +2264,13 @@ template<>
 IndexDeltaType EnumUtil::FromString<IndexDeltaType>(const char *value);
 
 template<>
+InflateStatus EnumUtil::FromString<InflateStatus>(const char *value);
+
+template<>
 InsertColumnOrder EnumUtil::FromString<InsertColumnOrder>(const char *value);
+
+template<>
+IntegerRounding EnumUtil::FromString<IntegerRounding>(const char *value);
 
 template<>
 InterruptMode EnumUtil::FromString<InterruptMode>(const char *value);
@@ -2516,9 +2579,6 @@ template<>
 RegexMatchOperatorSemantics EnumUtil::FromString<RegexMatchOperatorSemantics>(const char *value);
 
 template<>
-RelationType EnumUtil::FromString<RelationType>(const char *value);
-
-template<>
 RemoteCapability EnumUtil::FromString<RemoteCapability>(const char *value);
 
 template<>
@@ -2663,10 +2723,16 @@ template<>
 StrTimeSpecifier EnumUtil::FromString<StrTimeSpecifier>(const char *value);
 
 template<>
+SubqueryLateralType EnumUtil::FromString<SubqueryLateralType>(const char *value);
+
+template<>
 SubqueryType EnumUtil::FromString<SubqueryType>(const char *value);
 
 template<>
 SuggestionState EnumUtil::FromString<SuggestionState>(const char *value);
+
+template<>
+SystemFile EnumUtil::FromString<SystemFile>(const char *value);
 
 template<>
 TableColumnType EnumUtil::FromString<TableColumnType>(const char *value);
@@ -2706,6 +2772,12 @@ ThreadPinMode EnumUtil::FromString<ThreadPinMode>(const char *value);
 
 template<>
 TimestampCastResult EnumUtil::FromString<TimestampCastResult>(const char *value);
+
+template<>
+TopNBoundaryRowOrder EnumUtil::FromString<TopNBoundaryRowOrder>(const char *value);
+
+template<>
+TopNBoundaryTies EnumUtil::FromString<TopNBoundaryTies>(const char *value);
 
 template<>
 TransactionInvalidationPolicy EnumUtil::FromString<TransactionInvalidationPolicy>(const char *value);

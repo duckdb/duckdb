@@ -7,6 +7,7 @@ add_subdirectory(arrow)
 add_subdirectory(crypto)
 add_subdirectory(enums)
 add_subdirectory(exception)
+add_subdirectory(gzip)
 add_subdirectory(multi_file)
 add_subdirectory(operator)
 add_subdirectory(progress_bar)
@@ -47,7 +48,7 @@ add_library_unity(
   exception_format_value.cpp
   logical_type_info.cpp
   file_buffer.cpp
-  file_system.cpp
+  base_file_system.cpp
   filename_pattern.cpp
   path.cpp
   fsst.cpp
@@ -58,14 +59,14 @@ add_library_unity(
   hive_partitioning.cpp
   json_document.cpp
   pipe_file_system.cpp
-  query_context.cpp
   process_util.cpp
   local_file_system.cpp
   memory_mapped_file.cpp
   error_data.cpp
-  opener_file_system.cpp
+  file_system.cpp
   open_file_info.cpp
   optional_idx.cpp
+  partition_selection.cpp
   printer.cpp
   radix_partitioning.cpp
   re2_regex.cpp

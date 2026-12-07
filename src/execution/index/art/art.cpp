@@ -1,5 +1,6 @@
 #include "duckdb/execution/index/art/art.hpp"
 #include "duckdb/common/helper.hpp"
+#include "duckdb/common/types/decimal.hpp"
 #include "duckdb/main/attached_database.hpp"
 
 #include "duckdb/common/types/conflict_manager.hpp"
@@ -16,7 +17,7 @@
 #include "duckdb/execution/index/art/node256.hpp"
 #include "duckdb/execution/index/art/node256_leaf.hpp"
 #include "duckdb/execution/index/art/node48.hpp"
-#include "duckdb/execution/index/art/prefix.hpp"
+#include "duckdb/execution/index/art/prefix_handle.hpp"
 #include "duckdb/optimizer/matcher/expression_matcher.hpp"
 #include "duckdb/planner/expression/bound_between_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
@@ -123,7 +124,7 @@ ART::ART(const Identifier &name, const IndexConstraintType index_constraint_type
 	SetPrefixCount(info);
 	if (!allocators) {
 		owns_data = true;
-		auto prefix_size = NumericCast<idx_t>(prefix_count) + NumericCast<idx_t>(Prefix::METADATA_SIZE);
+		auto prefix_size = NumericCast<idx_t>(prefix_count) + NumericCast<idx_t>(PrefixHandle::METADATA_SIZE);
 		auto &block_manager = table_io_manager.GetIndexBlockManager();
 		const auto leaf256_size = GetNode256LeafSegmentSize(info, db.GetStorageManager().GetStorageVersion());
 
@@ -249,6 +250,16 @@ static bool TryMatchComparison(const Expression &expr, const Expression &filter_
 	return !constant_value.IsNull();
 }
 
+static void CollectConjunctionChildren(const Expression &expr, vector<reference<const Expression>> &result) {
+	if (expr.GetExpressionType() != ExpressionType::CONJUNCTION_AND) {
+		result.push_back(expr);
+		return;
+	}
+	for (auto &child : expr.Cast<BoundConjunctionExpression>().GetChildren()) {
+		CollectConjunctionChildren(*child, result);
+	}
+}
+
 static bool IsLowerBound(const ExpressionType comparison_type) {
 	return comparison_type == ExpressionType::COMPARE_GREATERTHAN ||
 	       comparison_type == ExpressionType::COMPARE_GREATERTHANOREQUALTO;
@@ -259,67 +270,51 @@ unique_ptr<IndexScanState> ART::TryInitializeScan(const Expression &expr, const 
 	ExpressionType low_comparison_type = ExpressionType::INVALID;
 	ExpressionType high_comparison_type = ExpressionType::INVALID;
 
-	if (filter_expr.GetExpressionType() == ExpressionType::COMPARE_BETWEEN) {
-		auto &between = filter_expr.Cast<BoundFunctionExpression>();
-		auto &input = BoundBetweenExpression::Input(between);
-		if (!input.Equals(expr)) {
-			// The expression does not match the index expression.
-			return nullptr;
+	// Keeps the first bound on each side.
+	auto add_bound = [&](const Value &value, const ExpressionType comparison_type) {
+		auto is_lower = IsLowerBound(comparison_type);
+		auto &bound_value = is_lower ? low_value : high_value;
+		if (bound_value.IsNull()) {
+			bound_value = value;
+			(is_lower ? low_comparison_type : high_comparison_type) = comparison_type;
 		}
-		auto &lower_bound = BoundBetweenExpression::LowerBound(between);
-		auto &upper_bound = BoundBetweenExpression::UpperBound(between);
+	};
 
-		if (lower_bound.GetExpressionType() != ExpressionType::VALUE_CONSTANT ||
-		    upper_bound.GetExpressionType() != ExpressionType::VALUE_CONSTANT) {
-			// Not a constant expression.
-			return nullptr;
-		}
-
-		auto lower_inclusive = BoundBetweenExpression::LowerInclusive(between);
-		auto upper_inclusive = BoundBetweenExpression::UpperInclusive(between);
-		low_value = lower_bound.Cast<BoundConstantExpression>().GetValue();
-		low_comparison_type =
-		    lower_inclusive ? ExpressionType::COMPARE_GREATERTHANOREQUALTO : ExpressionType::COMPARE_GREATERTHAN;
-		high_value = (upper_bound.Cast<BoundConstantExpression>()).GetValue();
-		high_comparison_type =
-		    upper_inclusive ? ExpressionType::COMPARE_LESSTHANOREQUALTO : ExpressionType::COMPARE_LESSTHAN;
-	} else {
-		// A rewritten BETWEEN arrives as (lower bound) AND (upper bound).
-		// The index scan result is not filtered again, so the comparisons must cover the filter exactly.
-		vector<reference<const Expression>> comparisons;
-		if (filter_expr.GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
-			for (auto &child : filter_expr.Cast<BoundConjunctionExpression>().GetChildren()) {
-				comparisons.push_back(*child);
+	// Use the conjuncts that form a key range, the caller applies the remaining ones to the fetched rows.
+	vector<reference<const Expression>> comparisons;
+	CollectConjunctionChildren(filter_expr, comparisons);
+	for (auto &comparison_ref : comparisons) {
+		auto &comparison = comparison_ref.get();
+		if (comparison.GetExpressionType() == ExpressionType::COMPARE_BETWEEN) {
+			auto &between = comparison.Cast<BoundFunctionExpression>();
+			auto &lower_bound = BoundBetweenExpression::LowerBound(between);
+			auto &upper_bound = BoundBetweenExpression::UpperBound(between);
+			if (!BoundBetweenExpression::Input(between).Equals(expr) ||
+			    lower_bound.GetExpressionType() != ExpressionType::VALUE_CONSTANT ||
+			    upper_bound.GetExpressionType() != ExpressionType::VALUE_CONSTANT) {
+				continue;
 			}
-		} else {
-			comparisons.push_back(filter_expr);
-		}
-		if (comparisons.size() > 2) {
-			return nullptr;
-		}
-		for (auto &comparison : comparisons) {
-			ExpressionType comparison_type;
-			Value constant_value;
-			if (!TryMatchComparison(expr, comparison.get(), comparison_type, constant_value)) {
+			auto &lower_value = lower_bound.Cast<BoundConstantExpression>().GetValue();
+			auto &upper_value = upper_bound.Cast<BoundConstantExpression>().GetValue();
+			// A NULL bound matches no rows.
+			if (lower_value.IsNull() || upper_value.IsNull()) {
 				return nullptr;
 			}
-			if (comparison_type == ExpressionType::COMPARE_EQUAL) {
-				if (comparisons.size() != 1) {
-					return nullptr;
-				}
-				return InitializeScanSinglePredicate(constant_value, ExpressionType::COMPARE_EQUAL);
-			}
-			auto is_lower = IsLowerBound(comparison_type);
-			auto &bound_value = is_lower ? low_value : high_value;
-			auto &bound_comparison_type = is_lower ? low_comparison_type : high_comparison_type;
-			if (!bound_value.IsNull()) {
-				// Two bounds on the same side.
-				return nullptr;
-			}
-			bound_value = constant_value;
-			bound_comparison_type = comparison_type;
+			add_bound(lower_value, BoundBetweenExpression::LowerComparisonType(between));
+			add_bound(upper_value, BoundBetweenExpression::UpperComparisonType(between));
+			continue;
 		}
+		ExpressionType comparison_type;
+		Value constant_value;
+		if (!TryMatchComparison(expr, comparison, comparison_type, constant_value)) {
+			continue;
+		}
+		if (comparison_type == ExpressionType::COMPARE_EQUAL) {
+			return InitializeScanSinglePredicate(constant_value, ExpressionType::COMPARE_EQUAL);
+		}
+		add_bound(constant_value, comparison_type);
 	}
+
 	// We cannot use an index scan.
 	if (low_value.IsNull() && high_value.IsNull()) {
 		return nullptr;
@@ -661,7 +656,7 @@ ErrorData ART::InsertKeys(ArenaAllocator &arena, unsafe_vector<ARTKey> &keys, un
 	}
 
 	if (conflict_type == ARTConflictType::CONSTRAINT) {
-		// chunk is only null when called from MergeCheckpointDeltas.
+		// chunk is only null when merging a delta.
 		auto msg = chunk ? AppendRowError(*chunk, conflict_idx.GetIndex()) : string("???");
 		return ErrorData(ConstraintException("PRIMARY KEY or UNIQUE constraint violation: duplicate key \"%s\"", msg));
 	}
@@ -1136,8 +1131,9 @@ void ART::TransformToDeprecated() {
 	auto idx = NodePtr::GetAllocatorIdx(NType::PREFIX);
 	auto &block_manager = (*allocators)[idx]->block_manager;
 	unsafe_unique_ptr<FixedSizeAllocator> deprecated_allocator = nullptr;
-	if (prefix_count != Prefix::DEPRECATED_COUNT) {
-		auto prefix_size = NumericCast<idx_t>(Prefix::DEPRECATED_COUNT) + NumericCast<idx_t>(Prefix::METADATA_SIZE);
+	if (prefix_count != PrefixHandle::DEPRECATED_COUNT) {
+		auto prefix_size =
+		    NumericCast<idx_t>(PrefixHandle::DEPRECATED_COUNT) + NumericCast<idx_t>(PrefixHandle::METADATA_SIZE);
 		deprecated_allocator = make_unsafe_uniq<FixedSizeAllocator>(prefix_size, block_manager);
 	}
 
@@ -1152,7 +1148,7 @@ void ART::TransformToDeprecated() {
 	// Replace the prefix allocator with the deprecated allocator.
 	if (state->HasAllocator()) {
 		deprecated_allocator = state->TakeAllocator();
-		prefix_count = Prefix::DEPRECATED_COUNT;
+		prefix_count = PrefixHandle::DEPRECATED_COUNT;
 
 		D_ASSERT((*allocators)[idx]->Empty());
 		(*allocators)[idx]->Reset();
@@ -1172,6 +1168,17 @@ IndexStorageInfo ART::PrepareSerialize(const ARTSerializationFormat target_forma
 	if (storage_version != StorageVersion::INVALID) {
 		info.options["storage_version"] = Value::UBIGINT(static_cast<uint64_t>(storage_version));
 	}
+	// From the storage version of wide decimals on, the types of the keys are recorded: the stored keys are encoded
+	// from them, so an index whose expressions bind to other types when it is loaded (the result type of a key
+	// expression is decided by the engine that binds it) is not used with keys it cannot match
+	if (storage_version != StorageVersion::INVALID &&
+	    !StorageManager::IsPriorToVersion(Decimal::WIDE_VERSION_ADDED, storage_version)) {
+		vector<Value> key_types;
+		for (auto &type : logical_types) {
+			key_types.push_back(Value::TYPE(type));
+		}
+		info.options["key_types"] = Value::LIST(LogicalType::TYPE(), std::move(key_types));
+	}
 
 #ifdef DEBUG
 	if (target_format == ARTSerializationFormat::V1_0_0) {
@@ -1179,7 +1186,7 @@ IndexStorageInfo ART::PrepareSerialize(const ARTSerializationFormat target_forma
 		D_ASSERT((*allocators)[NodePtr::GetAllocatorIdx(NType::NODE_15_LEAF)]->Empty());
 		D_ASSERT((*allocators)[NodePtr::GetAllocatorIdx(NType::NODE_256_LEAF)]->Empty());
 		D_ASSERT((*allocators)[NodePtr::GetAllocatorIdx(NType::PREFIX)]->GetSegmentSize() ==
-		         Prefix::DEPRECATED_COUNT + Prefix::METADATA_SIZE);
+		         PrefixHandle::DEPRECATED_COUNT + PrefixHandle::METADATA_SIZE);
 	}
 #endif
 
@@ -1257,12 +1264,12 @@ void ART::Deserialize(const BlockPointer &pointer) {
 
 void ART::SetPrefixCount(const IndexStorageInfo &info) {
 	if (info.IsValid() && info.root_block_ptr.IsValid()) {
-		prefix_count = Prefix::DEPRECATED_COUNT;
+		prefix_count = PrefixHandle::DEPRECATED_COUNT;
 		return;
 	}
 
 	if (info.IsValid()) {
-		auto serialized_count = info.allocator_infos[0].segment_size - Prefix::METADATA_SIZE;
+		auto serialized_count = info.allocator_infos[0].segment_size - PrefixHandle::METADATA_SIZE;
 		prefix_count = NumericCast<uint8_t>(serialized_count);
 		return;
 	}
@@ -1275,7 +1282,7 @@ void ART::SetPrefixCount(const IndexStorageInfo &info) {
 	// Get the maximum possible prefix size.
 	// Minus one to index the prefix count (last byte).
 	auto numeric_max = NumericLimits<uint8_t>().Maximum();
-	uint8_t max_aligned = AlignValueFloor<uint8_t>(numeric_max - Prefix::METADATA_SIZE) - 1;
+	uint8_t max_aligned = AlignValueFloor<uint8_t>(numeric_max - PrefixHandle::METADATA_SIZE) - 1;
 
 	// Ceiling of compound size,
 	// minus one to index the prefix count (last byte).
@@ -1483,7 +1490,9 @@ bool ART::MergeIndexes(IndexLock &state, BoundIndex &source_index) {
 		ArenaAllocator arena(Allocator::Get(db));
 		ARTMerger merger(arena, *this);
 		merger.Init(root_ptr, other_art.root_ptr);
-		return merger.Merge() == ARTConflictType::NO_CONFLICT;
+		const auto conflict_type = merger.Merge();
+		other_art.root_ptr.Clear();
+		return conflict_type == ARTConflictType::NO_CONFLICT;
 	}
 
 	root_ptr = other_art.root_ptr;
@@ -1492,7 +1501,7 @@ bool ART::MergeIndexes(IndexLock &state, BoundIndex &source_index) {
 }
 
 // FIXME : Make this a more efficient structural tree removal merge
-//		   Right now this is only used in MergeCheckpointDeltas to avoid having to do a table scan.
+//		   Right now this is only used to merge deltas, to avoid having to do a table scan.
 void ART::RemovalMerge(IndexLock &state, BoundIndex &source_index) {
 	state.AssertHeld(*this);
 	auto &source = source_index.Cast<ART>();
@@ -1573,16 +1582,15 @@ ErrorData ART::InsertMerge(BoundIndex &source_index, IndexAppendMode append_mode
 	return InsertMerge(state, source_index, append_mode);
 }
 
-ErrorData ART::MergeCheckpointDelta(const IndexDeltaType type, BoundIndex &delta_index) {
+ErrorData ART::MergeDelta(const IndexDeltaType type, BoundIndex &delta_index, const IndexAppendMode append_mode) {
 	switch (type) {
-	case IndexDeltaType::REMOVED_DATA_DURING_CHECKPOINT:
+	case IndexDeltaType::REMOVED_DATA:
 		RemovalMerge(delta_index);
 		return ErrorData();
-	case IndexDeltaType::ADDED_DATA_DURING_CHECKPOINT:
-		// Inserts happen before deletes during commit, so duplicates must be accepted while merging the added rows.
-		return InsertMerge(delta_index, IndexAppendMode::INSERT_DUPLICATES);
+	case IndexDeltaType::ADDED_DATA:
+		return InsertMerge(delta_index, append_mode);
 	default:
-		throw InternalException("Unsupported ART checkpoint delta type");
+		throw InternalException("Unsupported ART delta type");
 	}
 }
 
@@ -1609,9 +1617,11 @@ void ART::Verify(IndexLock &l) {
 }
 
 void ART::VerifyInternal() {
+#ifdef D_ASSERT_IS_ENABLED
 	if (root_ptr.HasMetadata()) {
 		root_ptr.Verify(*this);
 	}
+#endif
 }
 
 void ART::VerifyAllocations(IndexLock &l) {

@@ -315,7 +315,8 @@ static unique_ptr<Expression> FinalizeBindOrderExpression(unique_ptr<Expression>
 		}
 		auto result = CreateOrderExpression(std::move(expr), names, sql_types, table_index, ProjectionIndex(index));
 		if (!collation.empty()) {
-			if (sql_types[index].id() != LogicalTypeId::VARCHAR) {
+			if (sql_types[index].id() != LogicalTypeId::VARCHAR || sql_types[index].IsJSONType()) {
+				// a COLLATE expression (bind_collate_expression) rejects the JSON alias of VARCHAR the same way
 				throw BinderException(*result, "COLLATE can only be applied to varchar columns");
 			}
 			result->SetReturnType(LogicalType::VARCHAR_COLLATION(std::move(collation)));
@@ -653,6 +654,8 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 			}
 			D_ASSERT(bound_expr->GetReturnType().id() != LogicalTypeId::INVALID);
 
+			bind_state.RegisterCaseGroup(*parsed_copy, *bound_expr, ProjectionIndex(i));
+
 			// the group and the first(x) aggregate below are separate expression trees, so we need our own
 			// copy - it must be made before pushing the collation, which can replace the expression
 			bool contains_subquery = bound_expr->HasSubquery();
@@ -816,6 +819,10 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 	for (auto &entry : group_by_all_groups) {
 		auto group_copy = bind_state.original_expressions[entry.first]->Copy();
 		bind_state.group_map[*group_copy] = entry.second;
+		if (group_copy->GetExpressionClass() != ExpressionClass::COLUMN_REF) {
+			bind_state.has_compound_groups = true;
+		}
+		bind_state.RegisterCaseGroup(*group_copy, *result.groups.group_expressions[entry.second], entry.second);
 		bind_state.unbound_groups.push_back(std::move(group_copy));
 	}
 

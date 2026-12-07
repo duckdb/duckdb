@@ -127,12 +127,31 @@ void Pipeline::GetDetailedProgress(PipelineProgress &progress) {
 	auto state = GetSourceState();
 	if (state) {
 		progress.source = source->GetProgress(client, *state);
+	} else if (IsExternalInput()) {
+		// this pipeline has no source state: its producers push their chunks into it, so it advances with them
+		progress.source.done = 0;
+		progress.source.total = 0;
+		for (auto &producer_ref : external_input_producers) {
+			auto producer = producer_ref.lock();
+			D_ASSERT(producer);
+			PipelineProgress producer_progress;
+			producer->GetDetailedProgress(producer_progress);
+			producer_progress.source.Normalize(1.0);
+			progress.source.Add(producer_progress.source);
+		}
 	} else {
 		progress.source.done = 0;
 		progress.source.total = double(source_cardinality);
 	}
 	progress.pipeline = progress.source;
 	progress.pipeline.Normalize(double(source_cardinality));
+	for (auto &op_ref : operators) {
+		auto &op = op_ref.get();
+		lock_guard<mutex> guard(op.lock);
+		if (op.op_state) {
+			progress.pipeline = op.GetOperatorProgress(client, *op.op_state, progress.pipeline);
+		}
+	}
 	if (sink) {
 		lock_guard<mutex> guard(sink->lock);
 		if (sink->sink_state) {
@@ -455,6 +474,7 @@ void Pipeline::InvalidateOperatorStateForReschedule(ClientContext &client, Physi
 
 void Pipeline::ResetSourceForReschedule() {
 	NotifyProgressReset();
+	finished_operator = nullptr;
 	if (source && !source->IsSource()) {
 		throw InternalException("Source of pipeline does not have IsSource set");
 	}

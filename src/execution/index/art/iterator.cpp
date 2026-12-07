@@ -1,13 +1,15 @@
 #include "duckdb/execution/index/art/iterator.hpp"
 
 #include "duckdb/common/algorithm.hpp"
+#include "duckdb/common/array.hpp"
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/vector_size.hpp"
 #include "duckdb/execution/index/art/art.hpp"
 #include "duckdb/execution/index/art/const_prefix_handle.hpp"
 #include "duckdb/execution/index/art/node.hpp"
+#include "duckdb/execution/index/art/node256_leaf.hpp"
 #include "duckdb/execution/index/art/node_handle.hpp"
-#include "duckdb/execution/index/art/prefix.hpp"
+#include "duckdb/execution/index/art/prefix_handle.hpp"
 
 namespace duckdb {
 
@@ -131,18 +133,19 @@ ARTScanProgress Iterator::Scan(const ARTKey &upper_bound, Output &output, bool e
 				resume_state.nested_started = true;
 			}
 			// Try to output the next inlined leaf.
-			while (last_leaf_ptr.GetNextByte(art, resume_state.nested_byte)) {
+			array<uint8_t, Node256Leaf::CAPACITY> bytes;
+			auto byte_count = last_leaf_ptr.GetBytes(art, array_ptr<uint8_t>(bytes.data(), bytes.size()));
+			for (idx_t i = 0; i < byte_count; i++) {
+				if (bytes[i] < resume_state.nested_byte) {
+					continue;
+				}
+				resume_state.nested_byte = bytes[i];
 				row_id[ROW_ID_SIZE - 1] = resume_state.nested_byte;
 				ARTKey rid_key(&row_id[0], ROW_ID_SIZE);
 				if (!output.TryAdd(rid_key.GetRowId())) {
 					// If we pause here, then scanning will resume at nested_byte in the current leaf.
 					return ARTScanProgress::PAUSED;
 				}
-
-				if (resume_state.nested_byte == NumericLimits<uint8_t>::Maximum()) {
-					break;
-				}
-				resume_state.nested_byte++;
 			}
 			resume_state.nested_started = false;
 			break;
@@ -191,7 +194,7 @@ void Iterator::FindMinimum(NodePtr current_ptr) {
 					if (status == GateStatus::GATE_SET) {
 						row_id[nested_depth] = data[i];
 						nested_depth++;
-						D_ASSERT(nested_depth < Prefix::ROW_ID_SIZE);
+						D_ASSERT(nested_depth < PrefixHandle::ROW_ID_SIZE);
 					}
 				}
 				// Copy the child locator before releasing the prefix handle.
@@ -212,7 +215,7 @@ void Iterator::FindMinimum(NodePtr current_ptr) {
 		if (status == GateStatus::GATE_SET) {
 			row_id[nested_depth] = byte;
 			nested_depth++;
-			D_ASSERT(nested_depth < Prefix::ROW_ID_SIZE);
+			D_ASSERT(nested_depth < PrefixHandle::ROW_ID_SIZE);
 		}
 		nodes.emplace(current_ptr, byte);
 		current_ptr = child_ptr.Get();
@@ -355,7 +358,7 @@ void Iterator::PopNode() {
 		current_key.Pop(1);
 		if (status == GateStatus::GATE_SET) {
 			nested_depth--;
-			D_ASSERT(nested_depth < Prefix::ROW_ID_SIZE);
+			D_ASSERT(nested_depth < PrefixHandle::ROW_ID_SIZE);
 		}
 
 	} else {
@@ -367,7 +370,7 @@ void Iterator::PopNode() {
 
 		if (status == GateStatus::GATE_SET) {
 			nested_depth -= prefix_byte_count;
-			D_ASSERT(nested_depth < Prefix::ROW_ID_SIZE);
+			D_ASSERT(nested_depth < PrefixHandle::ROW_ID_SIZE);
 		}
 	}
 	nodes.pop();

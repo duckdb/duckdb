@@ -1,10 +1,11 @@
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/execution/operator/persistent/physical_copy_to_file.hpp"
 
-#include "duckdb/common/file_opener.hpp"
+#include "duckdb/execution/chunk_hasher.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/path.hpp"
 #include "duckdb/common/optional.hpp"
+#include "duckdb/common/set.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/sorting/sort_strategy.hpp"
 #include "duckdb/common/types/row/integer_partitioned_tuple_data.hpp"
@@ -1055,6 +1056,11 @@ struct DelayedPartitionState {
 		return in_flight > 0;
 	}
 
+	//! Holds data that no flush has taken yet
+	bool Drainable() const {
+		return HasBufferedData() && !InFlight();
+	}
+
 	void Buffer(PartitionedCopyCollection data) {
 		if (!HasBufferedData()) {
 			buffer = std::move(data);
@@ -1065,7 +1071,7 @@ struct DelayedPartitionState {
 	}
 
 	bool Ready(idx_t flush_threshold, bool force) const {
-		return HasBufferedData() && !InFlight() && (force || buffer.Count() >= flush_threshold);
+		return Drainable() && (force || buffer.Count() >= flush_threshold);
 	}
 
 	DelayedPartitionFlush Take(const vector<Value> &values) {
@@ -1115,11 +1121,13 @@ public:
 		{
 			annotated_lock_guard<annotated_mutex> guard(lock);
 			auto &state = partitions[values];
+			const bool was_drainable = state.Drainable();
 			state.Buffer(std::move(data));
 			if (state.Ready(flush_threshold, force)) {
 				result = state.Take(values);
 				has_result = true;
 			}
+			UpdateDrainable(values, state, was_drainable);
 			EraseIfInactive(values, state);
 		}
 
@@ -1130,25 +1138,15 @@ public:
 	}
 
 	optional<DelayedPartitionFlush> TakeNext() DUCKDB_EXCLUDES(lock) {
-		DelayedPartitionFlush result;
-		{
-			annotated_lock_guard<annotated_mutex> guard(lock);
-			auto next = partitions.end();
-			for (auto entry = partitions.begin(); entry != partitions.end(); entry++) {
-				auto &state = entry->second;
-				if (!state.HasBufferedData() || state.InFlight()) {
-					continue;
-				}
-				if (next == partitions.end() || VectorOfValuesLess()(entry->first, next->first)) {
-					next = entry;
-				}
-			}
-			if (next != partitions.end()) {
-				result = next->second.Take(next->first);
-				return std::move(result);
-			}
+		annotated_lock_guard<annotated_mutex> guard(lock);
+		if (drainable.empty()) {
+			return nullopt;
 		}
-		return nullopt;
+		// The smallest key, so partitions are drained in a fixed order
+		auto next = partitions.find(*drainable.begin());
+		D_ASSERT(next != partitions.end());
+		drainable.erase(drainable.begin());
+		return next->second.Take(next->first);
 	}
 
 	optional<DelayedPartitionFlush> Complete(const vector<Value> &values, const idx_t flush_threshold,
@@ -1161,13 +1159,16 @@ public:
 		if (entry == partitions.end()) {
 			return nullopt;
 		}
+		const bool was_drainable = entry->second.Drainable();
 		entry->second.Complete();
 		if (take_ready && entry->second.Ready(flush_threshold, false)) {
 			// Data for the same partition reached the threshold while an earlier flush was in-flight.
 			// Hand it back to the caller immediately so the partition does not wait for a global drain.
 			result = entry->second.Take(values);
 			has_result = true;
-		} else if (!entry->second.Active()) {
+		}
+		UpdateDrainable(values, entry->second, was_drainable);
+		if (!entry->second.Active()) {
 			partitions.erase(entry);
 		}
 		if (!has_result) {
@@ -1177,6 +1178,21 @@ public:
 	}
 
 private:
+	//! Keeps 'drainable' in step with the state of a partition. Comparing keys costs, so a partition whose
+	//! drainability did not change is left alone.
+	void UpdateDrainable(const vector<Value> &values, const DelayedPartitionState &state, bool was_drainable)
+	    DUCKDB_REQUIRES(lock) {
+		const bool is_drainable = state.Drainable();
+		if (is_drainable == was_drainable) {
+			return;
+		}
+		if (is_drainable) {
+			drainable.insert(values);
+		} else {
+			drainable.erase(values);
+		}
+	}
+
 	void EraseIfInactive(const vector<Value> &values, const DelayedPartitionState &state) DUCKDB_REQUIRES(lock) {
 		if (!state.Active()) {
 			partitions.erase(values);
@@ -1185,6 +1201,8 @@ private:
 
 	mutable annotated_mutex lock;
 	vector_of_value_map_t<DelayedPartitionState> partitions DUCKDB_GUARDED_BY(lock);
+	//! The partitions with buffered data that is not in flight, so TakeNext does not scan all partitions
+	set<vector<Value>, VectorOfValuesLess> drainable DUCKDB_GUARDED_BY(lock);
 };
 
 //===--------------------------------------------------------------------===//
@@ -1793,7 +1811,7 @@ static void FinalizeLifecycleFileState(ClientContext &context, copy_to_finalize_
 void CopyFileLifecycleExecutor::WaitForJob(CopyFileLifecycleJob &job, CopyFileLifecycleWaitMode mode) {
 	while (!job.IsFinished()) {
 		if (mode == CopyFileLifecycleWaitMode::INTERRUPTIBLE) {
-			context.InterruptCheck();
+			context.FastInterruptCheck();
 		}
 		WorkOnTaskOrYield();
 	}
@@ -1807,7 +1825,7 @@ void CopyFileLifecycleExecutor::WaitAll(CopyFileLifecycleWaitMode mode) {
 		return;
 	}
 	while (pending_tasks.load(std::memory_order_acquire) > 0) {
-		context.InterruptCheck();
+		context.FastInterruptCheck();
 		WorkOnTaskOrYield();
 	}
 	ThrowError();
@@ -1856,7 +1874,7 @@ void CopyFileLifecycleExecutor::WorkOnTaskOrYield() {
 void CopyFileLifecycleExecutor::WaitForTaskSlot(CopyFileLifecycleWaitMode mode) {
 	while (pending_tasks >= max_pending_tasks) {
 		if (mode == CopyFileLifecycleWaitMode::INTERRUPTIBLE) {
-			context.InterruptCheck();
+			context.FastInterruptCheck();
 		}
 		if (async_threads == 0 || mode == CopyFileLifecycleWaitMode::DRAIN) {
 			WorkOnTaskOrYield();
@@ -2586,6 +2604,7 @@ public:
 	unique_ptr<IntegerPartitionedTupleData> partitions;
 	PartitionedTupleDataAppendState append_state;
 	//! The key hashes feeding the partition count estimate
+	unique_ptr<ChunkHasher> key_hasher;
 	DataChunk hashes;
 	optional_ptr<ParallelHyperLogLogLocalState> hll;
 };
@@ -2827,6 +2846,8 @@ IntegerPartitionInput::GetLocalState(ExecutionContext &context, PartitionedCopyI
 	auto result = make_uniq<IntegerPartitionInputLocalState>();
 	result->partitions = CreatePartitions(context.client);
 	result->partitions->InitializeAppendState(result->append_state);
+	result->key_hasher =
+	    make_uniq<ChunkHasher>(context.client, partitioned_copy.op.expected_types, vector<idx_t> {key_col});
 	result->hashes.Initialize(Allocator::Get(context.client), {LogicalType::HASH});
 	result->hll = hll;
 	return std::move(result);
@@ -2840,7 +2861,7 @@ void IntegerPartitionInput::Sink(ExecutionContext &context, DataChunk &chunk, Pa
 	// the flush heuristic estimates the number of partitions from key hashes
 	auto &hashes = lstate.hashes;
 	hashes.Reset();
-	VectorOperations::Hash(chunk.data[key_col], hashes.data[0], chunk.size());
+	lstate.key_hasher->Hash(chunk, hashes.data[0]);
 	hashes.CheckCardinality(chunk.size());
 	lstate.hll->Update(hashes.data[0]);
 }
@@ -3807,7 +3828,7 @@ void PartitionedCopy::NotifyFlushProgress() {
 template <class FUNC>
 bool PartitionedCopy::TryBlockOnFlush(ExecutionContext &execution_context, InterruptState &interrupt_state,
                                       idx_t observed_progress, FUNC &&can_continue) {
-	context.InterruptCheck();
+	context.FastInterruptCheck();
 	Flush(execution_context, interrupt_state);
 	if (!interrupt_state.CanCallback()) {
 		copy_gstate.lifecycle_executor.WorkOnTaskOrYield();
@@ -3947,7 +3968,7 @@ public:
 		                                   event->Cast<BasePipelineEvent>().pipeline);
 		InterruptState interrupt_state(shared_from_this());
 		while (partitioned_copy.flushing.load(std::memory_order_relaxed) || partitioned_copy.HasDelayedPartitions()) {
-			event->GetClientContext().InterruptCheck();
+			event->GetClientContext().FastInterruptCheck();
 			if (partitioned_copy.flushing.load(std::memory_order_relaxed)) {
 				partitioned_copy.Flush(execution_context, interrupt_state);
 			} else {
@@ -4528,7 +4549,7 @@ void PhysicalCopyToFile::PrepareOutputDirectory(ClientContext &context, const st
                                                 CopyOverwriteMode overwrite_mode,
                                                 CopyOutputLifecycle &output_lifecycle) {
 	auto &fs = FileSystem::GetFileSystem(context);
-	if (!fs.IsRemoteFile(directory)) {
+	if (!FileSystem::IsRemoteFile(directory)) {
 		if (fs.FileExists(directory)) {
 			if (overwrite_mode == CopyOverwriteMode::COPY_OVERWRITE) {
 				fs.RemoveFile(directory);
@@ -4688,11 +4709,17 @@ void PartitionFileOpenRequest::Run(CopyToFileGlobalState &copy_gstate) {
 	auto output_path = std::move(pending_file_state.output_path);
 	if (copy_gstate.op.overwrite_mode == CopyOverwriteMode::COPY_APPEND) {
 		while (fs.FileExists(output_path)) {
-			if (!copy_gstate.op.filename_pattern.HasUUID()) {
-				throw InternalException("CopyOverwriteMode::COPY_APPEND without {uuid} - and file exists");
+			// how often a name is drawn rests on what the file system answers
+			copy_gstate.context.InterruptCheck();
+			auto redrawn_path = copy_gstate.op.filename_pattern.CreateFilename(fs, directory.path,
+			                                                                   copy_gstate.op.file_extension, offset);
+			if (redrawn_path == output_path) {
+				// the drawn UUID does not reach the path, so that every draw creates this one
+				throw IOException("Cannot APPEND to \"%s\": the file exists and drawing another {uuid} for "
+				                  "FILENAME_PATTERN creates the same path",
+				                  output_path);
 			}
-			output_path = copy_gstate.op.filename_pattern.CreateFilename(fs, directory.path,
-			                                                             copy_gstate.op.file_extension, offset);
+			output_path = std::move(redrawn_path);
 		}
 	}
 	{
@@ -5032,7 +5059,15 @@ SinkResultType PhysicalCopyToFile::Sink(ExecutionContext &context, DataChunk &ch
 	idx_t offset = 0;
 	while (offset < chunk.size()) {
 		if (!lstate.batch) {
-			lstate.batch = make_uniq<ColumnDataCollection>(context.client, expected_types);
+			if (!parallel && !per_thread_output) {
+				// a sequential copy sinks its pipelines (e.g. the children of a UNION ALL) one after another:
+				// continue the leftover of the previous pipeline, so that its rows are written before this one's
+				annotated_lock_guard<annotated_mutex> guard(gstate.last_batch_lock);
+				lstate.batch = std::move(gstate.last_batch);
+			}
+			if (!lstate.batch) {
+				lstate.batch = make_uniq<ColumnDataCollection>(context.client, expected_types);
+			}
 			lstate.batch->InitializeAppend(lstate.batch_append_state);
 		}
 		auto &slice = lstate.batch_slicer->Slice(chunk, offset, *lstate.batch);

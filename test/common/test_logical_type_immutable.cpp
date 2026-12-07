@@ -216,17 +216,17 @@ TEST_CASE("Decimal cache preserves validation and unparameterized types", "[logi
 	REQUIRE_FALSE(Decimal::IsValidWidthScale(0, 0));
 }
 
-TEST_CASE("Wide decimal types are built per use and roundtrip", "[logical_type_immutable]") {
-	// widths above the fixed-size tiers are not cached: every construction builds its own metadata
+TEST_CASE("Uncached wide decimal types are built per use and roundtrip", "[logical_type_immutable]") {
+	// widths above the cache limit still build their own metadata
 	REQUIRE(Decimal::IsValidWidthScale(39, 0));
 	REQUIRE(Decimal::IsWide(39));
 	REQUIRE_FALSE(Decimal::IsWide(Decimal::MAX_WIDTH_INT128));
-	auto wide = LogicalType::DECIMAL(50, 2);
-	auto same = LogicalType::DECIMAL(50, 2);
+	auto wide = LogicalType::DECIMAL(80, 2);
+	auto same = LogicalType::DECIMAL(80, 2);
 	REQUIRE(wide == same);
 	REQUIRE(&wide.GetTypeInfo() != &same.GetTypeInfo());
 	REQUIRE(wide.InternalType() == PhysicalType::VARCHAR);
-	REQUIRE(DecimalType::GetWidth(wide) == 50);
+	REQUIRE(DecimalType::GetWidth(wide) == 80);
 	REQUIRE(DecimalType::GetScale(wide) == 2);
 	auto deserialized = RoundtripCachedDecimalType(wide);
 	REQUIRE(deserialized == wide);

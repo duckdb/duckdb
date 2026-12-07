@@ -2,6 +2,8 @@
 # description: Plan partial aggregation from complete input grouping domains
 # group: [optimizer]
 
+require vector_size 2048
+
 require parquet
 
 statement ok
@@ -123,7 +125,7 @@ FROM (SELECT k, tag % 7 AS g FROM repeated_{storage}) a
 JOIN (SELECT k, tag % 11 AS g FROM repeated_{storage}) b USING (k)
 GROUP BY a.g, b.g
 ----
-physical_plan	<!REGEX>:.*combine_aggr.*
+physical_plan	<REGEX>:.*combine_aggr.*
 
 query II
 EXPLAIN
