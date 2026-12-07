@@ -96,6 +96,8 @@ static void SelectivityOptionalFilterSerialize(Serializer &serializer, const opt
 static unique_ptr<FunctionData> SelectivityOptionalFilterDeserialize(Deserializer &deserializer,
                                                                      BoundScalarFunction &function) {
 	auto child_filter_expr = deserializer.ReadPropertyWithDefault<unique_ptr<Expression>>(200, "child_filter_expr");
+	function.SetErrorMode(child_filter_expr && child_filter_expr->CanThrow() ? FunctionErrors::CAN_THROW_RUNTIME_ERROR
+	                                                                         : FunctionErrors::CANNOT_ERROR);
 	auto selectivity_threshold =
 	    deserializer.ReadPropertyWithExplicitDefault<float>(201, "selectivity_threshold", 0.5f);
 	auto n_vectors_to_check = deserializer.ReadPropertyWithExplicitDefault<idx_t>(202, "n_vectors_to_check", idx_t(6));
@@ -156,6 +158,8 @@ static idx_t SelectivityOptionalFilterSelect(DataChunk &args, ExpressionState &s
 
 ScalarFunction SelectivityOptionalFilterScalarFun::GetFunction(const LogicalType &input_type) {
 	ScalarFunction func(NAME, {input_type}, LogicalType::BOOLEAN, nullptr, TableFilterFunctions::Bind);
+	// Construction and deserialization refine this from the private row predicate.
+	func.SetErrorMode(FunctionErrors::CAN_THROW_RUNTIME_ERROR);
 	func.GetSignature().GetParameter(0).SetName("col");
 	func.SetInitStateCallback(SelectivityOptionalFilterInitLocalState);
 	func.SetSelectCallback(SelectivityOptionalFilterSelect);

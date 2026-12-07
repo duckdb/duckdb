@@ -24,6 +24,7 @@
         "test/optimizer/group_by_top_key_limit_guards.test",
         "test/optimizer/group_by_top_key_partitioned.test",
         "test/optimizer/generated_domain_plan.test",
+        "test/optimizer/domain_lineage_plan.test",
         "test/optimizer/join_to_semi_join.test",
         "test/optimizer/join_to_semi_join_adversarial.test",
         "test/optimizer/deliminator.test",
@@ -50,6 +51,8 @@
         "test/optimizer/runtime_key_domain_plan.test",
         "test/optimizer/shared_key_domain_plan.test",
         "test/optimizer/sum_rewrite_subtract_grouped.test",
+        "test/optimizer/statistics/cte_unique_group_cardinality.test",
+        "test/optimizer/statistics/join_unique_group_cardinality.test",
         "test/optimizer/statistics/statistics_count_not_null_join_pruning.test",
         "test/optimizer/statistics/statistics_count_not_null_pruning.test",
         "test/optimizer/statistics/statistics_join_aggregate_bounds.test",
@@ -85,7 +88,8 @@
         "test/sql/sql_export/function_result_types.test",
         "test/sql/sql_export/aggregate_results.test",
         "test/sql/sql_export/aggregate_topn_rewrites.test",
-        "test/sql/sql_export/rewrite_qualification.test"
+        "test/sql/sql_export/rewrite_qualification.test",
+        "test/sql/join/hash_join/hash_join_dict_surviving_right_delim_join.test"
       ]
     },
     {
@@ -142,6 +146,7 @@
         "test/sql/types/variant/variant_cast_type_null.test",
         "test/sql/window/test_window_agg_stats_propagation.test",
         "test/sql/sql_export/call_values.test",
+        "test/sql/sql_export/list_sort_aliased_elements.test",
         "test/sql/sql_export/quantile_constant_arguments.test",
         "test/sql/aggregate/aggregates/approx_top_k_state_spilling.test_slow",
         "test/sql/aggregate/aggregates/arena_states_memory_limit.test",

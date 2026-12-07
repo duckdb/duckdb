@@ -22,6 +22,7 @@ add_library_unity(
   logical_plan_verification.cpp
   multi_file_metadata.cpp
   multi_file_repeatability.cpp
+  partition_filter_statistics.cpp
   physical_plan_properties.cpp
   relation_statistics.cpp
   remove_unused_columns.cpp

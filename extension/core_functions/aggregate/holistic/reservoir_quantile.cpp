@@ -45,6 +45,10 @@ struct ReservoirQuantileSampler : public ReservoirSampler<ReservoirQuantileSampl
 	//! Max-heap of [-random key, index] with room for the whole sample
 	Weight *weights;
 	idx_t weight_count = 0;
+	//! The number of rows this sample stands for, so that merges can weight it
+	idx_t row_count = 0;
+	//! Set when the sample comes from a merge or a copy: it has no keys, so later rows use Algorithm R
+	bool merged = false;
 
 	const Weight &TopWeight() const {
 		D_ASSERT(weight_count > 0);
@@ -104,6 +108,61 @@ struct ReservoirQuantileState {
 		r_samp->ReplaceElement();
 	}
 
+	//! Makes this state a copy of the sampled source in this state's arena, so that Combine leaves the source intact
+	void CopySampled(const ReservoirQuantileState &source, ArenaAllocator &allocator) {
+		D_ASSERT(source.r_samp && source.pos == len);
+		v = reinterpret_cast<T *>(allocator.AllocateAligned(len * sizeof(T)));
+		for (idx_t i = 0; i < len; i++) {
+			v[i] = ReservoirQuantileValue<T>::Own(source.v[i], allocator);
+		}
+		pos = capacity = len;
+		r_samp = allocator.Make<ReservoirQuantileSampler>(*source.r_samp);
+		// the copy continues with Algorithm R, so it needs no keys
+		r_samp->weights = nullptr;
+		r_samp->merged = true;
+	}
+
+	//! Merges two full samples into a uniform sample of all the rows both were drawn from
+	void MergeSampled(const ReservoirQuantileState &source, ArenaAllocator &allocator) {
+		D_ASSERT(r_samp && source.r_samp && pos == len && source.pos == len);
+		auto &sampler = *r_samp;
+		auto &rng = sampler.random;
+		// draw how many of the len slots come from this state's rows, without replacement from both row sets
+		idx_t own_left = sampler.row_count;
+		idx_t other_left = source.r_samp->row_count;
+		idx_t keep = 0;
+		for (idx_t i = 0; i < len; i++) {
+			if (RandomEngine::NextRandomInteger64Below(rng, own_left + other_left) < own_left) {
+				keep++;
+				own_left--;
+			} else {
+				other_left--;
+			}
+		}
+		// a uniform subset of this sample in front, then a uniform subset of the source sample
+		// slot bounds fit in 32 bits, since the sample size is an INTEGER
+		for (idx_t i = 0; i < keep; i++) {
+			std::swap(v[i], v[i + rng(NumericCast<uint32_t>(len - i))]);
+		}
+		idx_t needed = len - keep;
+		for (idx_t i = 0; i < len && needed > 0; i++) {
+			if (rng(NumericCast<uint32_t>(len - i)) < needed) {
+				v[len - needed] = ReservoirQuantileValue<T>::Own(source.v[i], allocator);
+				needed--;
+			}
+		}
+		sampler.merged = true;
+		sampler.row_count += source.r_samp->row_count;
+	}
+
+	//! the row replaces a uniform slot with probability len / row_count
+	void ReplaceUniform(const T &element, ArenaAllocator &allocator) {
+		const auto slot = RandomEngine::NextRandomInteger64Below(r_samp->random, r_samp->row_count);
+		if (slot < len) {
+			v[slot] = ReservoirQuantileValue<T>::Own(element, allocator);
+		}
+	}
+
 	void FillReservoir(idx_t sample_size, const T &element, ArenaAllocator &allocator) {
 		if (pos < sample_size) {
 			if (pos == capacity) {
@@ -123,7 +182,13 @@ struct ReservoirQuantileState {
 				auto sampler = allocator.Make<ReservoirQuantileSampler>(
 				    reinterpret_cast<ReservoirQuantileSampler::Weight *>(weights));
 				sampler->InitializeReservoirWeights(pos, len);
+				sampler->row_count = pos;
 				r_samp = sampler;
+			}
+			r_samp->row_count++;
+			if (r_samp->merged) {
+				ReplaceUniform(element, allocator);
+				return;
 			}
 			D_ASSERT(r_samp->next_index_to_sample >= r_samp->num_entries_to_skip_b4_next_sample);
 			if (r_samp->next_index_to_sample == r_samp->num_entries_to_skip_b4_next_sample) {
@@ -227,9 +292,25 @@ struct ReservoirQuantileOperation {
 		if (target.pos == 0) {
 			target.len = MaxValue<idx_t>(target.len, source.len);
 		}
-		for (idx_t src_idx = 0; src_idx < source.pos; src_idx++) {
-			target.FillReservoir(target.len, source.v[src_idx], aggr_input_data.allocator);
+		auto &allocator = aggr_input_data.allocator;
+		if (!source.r_samp) {
+			// the source holds all of its rows
+			for (idx_t src_idx = 0; src_idx < source.pos; src_idx++) {
+				target.FillReservoir(target.len, source.v[src_idx], allocator);
+			}
+			return;
 		}
+		if (!target.r_samp) {
+			// the target holds all of its rows: continue from a copy of the source with them
+			const auto rows = target.v;
+			const auto row_count = target.pos;
+			target.CopySampled(source, allocator);
+			for (idx_t row_idx = 0; row_idx < row_count; row_idx++) {
+				target.FillReservoir(target.len, rows[row_idx], allocator);
+			}
+			return;
+		}
+		target.MergeSampled(source, allocator);
 	}
 
 	static bool IgnoreNull() {
