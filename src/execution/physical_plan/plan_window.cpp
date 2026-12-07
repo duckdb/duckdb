@@ -440,8 +440,17 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalWindow &op) {
 			window.children.push_back(plan);
 			plan = window;
 		} else if (has_streaming) {
-			auto &window = Make<PhysicalStreamingWindow>(types, std::move(select_list), op.estimated_cardinality,
-			                                             op.partition_limit);
+			//	Limit corner case: With no PARTITION BY, an empty ORDER BY will be a prefix for the limiting expression.
+			//	So don't apply the limit to the streaming if we have more than one window operator.
+			//	Note that we can't have more than two because all functions have to have prefixes of the
+			//	limiting function.
+			auto partition_limit = op.partition_limit;
+			if (partition_limit.IsValid() && window_expressions.size() > 1) {
+				D_ASSERT(window_expressions.size() == 2);
+				partition_limit.SetInvalid();
+			}
+			auto &window =
+			    Make<PhysicalStreamingWindow>(types, std::move(select_list), op.estimated_cardinality, partition_limit);
 			window.children.push_back(plan);
 			plan = window;
 		} else {

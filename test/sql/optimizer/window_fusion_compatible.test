@@ -136,7 +136,7 @@ physical_plan	<!REGEX>:.*Limit.*
 # Different partitionings
 query II
 EXPLAIN
-SELECT Store, Dept, Date, SUM(Weekly_Sales::DECIMAL(18,2) ORDER BY Date) OVER ws AS Top_Sales
+SELECT Store, Dept, Date, SUM(Weekly_Sales::DECIMAL(18,2)) OVER ws AS Top_Sales
 FROM data
 WINDOW 
 	ws AS (PARTITION BY Dept ORDER BY Weekly_Sales DESC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW),
@@ -149,7 +149,7 @@ physical_plan	<!REGEX>:.*Limit.*
 # Different sorts
 query II
 EXPLAIN
-SELECT Store, Dept, Date, SUM(Weekly_Sales::DECIMAL(18,2) ORDER BY Date) OVER ws AS Top_Sales
+SELECT Store, Dept, Date, SUM(Weekly_Sales::DECIMAL(18,2)) OVER ws AS Top_Sales
 FROM data
 WINDOW 
 	ws AS (PARTITION BY Store ORDER BY Date DESC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW),
@@ -178,5 +178,67 @@ FROM data
 WINDOW w AS (PARTITION BY Store ORDER BY Weekly_Sales DESC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
 QUALIFY row_number() OVER w <= 3
 ORDER BY ALL;
+----
+physical_plan	<!REGEX>:.*Limit.*
+
+# Don't limit the streaming operator
+query II
+SELECT i, row_number() OVER () AS n
+FROM range(10) t(i)
+QUALIFY row_number() OVER (ORDER BY i DESC) <= 2
+ORDER BY i DESC;
+----
+9	10
+8	9
+
+query II
+EXPLAIN
+SELECT i, row_number() OVER () AS n
+FROM range(10) t(i)
+QUALIFY row_number() OVER (ORDER BY i DESC) <= 2
+ORDER BY i DESC;
+----
+physical_plan	<!REGEX>:.*Limit.*Limit.*
+
+# Don't allow partition endings
+query II
+SELECT i, percent_rank() OVER (ORDER BY i) AS p
+FROM range(4) t(i)
+QUALIFY row_number() OVER (ORDER BY i) <= 2
+ORDER BY i;
+----
+0	0.0
+1	0.3333333333333333
+
+query II
+EXPLAIN
+SELECT i, percent_rank() OVER (ORDER BY i) AS p
+FROM range(4) t(i)
+QUALIFY row_number() OVER (ORDER BY i) <= 2
+ORDER BY i;
+----
+physical_plan	<!REGEX>:.*Limit.*
+
+# Don't allow frames past current row
+query II
+SELECT i, first_value(i) OVER (
+    ORDER BY i
+    ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
+    EXCLUDE CURRENT ROW
+) AS f
+FROM range(3) t(i)
+QUALIFY row_number() OVER (ORDER BY i) <= 1;
+----
+0	1
+
+query II
+EXPLAIN
+SELECT i, first_value(i) OVER (
+    ORDER BY i
+    ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
+    EXCLUDE CURRENT ROW
+) AS f
+FROM range(3) t(i)
+QUALIFY row_number() OVER (ORDER BY i) <= 1;
 ----
 physical_plan	<!REGEX>:.*Limit.*

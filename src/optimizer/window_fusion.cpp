@@ -1,5 +1,6 @@
 #include "duckdb/optimizer/window_fusion.hpp"
 
+#include "duckdb/function/window_function.hpp"
 #include "duckdb/optimizer/topn_window_elimination.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/database.hpp"
@@ -107,15 +108,65 @@ bool WindowFusion::IsCompatible(const BoundWindowExpression &wexpr0, const Expre
 		       wexpr.WindowEnd() == WindowBoundary::CURRENT_ROW_ROWS;
 	}
 
-	//	Other window functions need to be streamable and not use lookahead (negative values!)
-	//	TODO: Extend the limit forward for forward LEAD/LAG
+	//	Other window functions need to either implement a limiting callback or report constraints that we can validate
 	const auto &wfunc = wexpr.WindowFunction();
-	if (wfunc->HasCanStreamCallback()) {
+
+	//	We can use ranges if the limited function is ranking (UCC)
+	const auto type0 = wexpr0.GetExpressionType();
+	const auto ranking = type0 == ExpressionType::WINDOW_RANK || type0 == ExpressionType::WINDOW_RANK_DENSE;
+
+	//	If the function is explicitly limitable, check for lookahead (negative values!)
+	//	TODO: Extend the limit forward for e.g., forward LEAD/LAG
+	if (wfunc->HasCanLimitCallback()) {
 		int64_t delta = 0;
-		return wexpr.WindowFunction()->CanStream(client, wexpr, delta) && delta >= 0;
+		return wexpr.WindowFunction()->CanLimit(client, wexpr, ranking, delta) && delta >= 0;
 	}
 
-	return false;
+	//	Check the bounds requirements
+	WindowBoundsSet bounds;
+	if (wfunc->HasBoundsCallback()) {
+		wfunc->GetBounds(bounds, wexpr);
+	}
+
+	//	If the function requires the end of the partition, then we can't use it
+	if (bounds.count(WindowBounds::PARTITION_END)) {
+		return false;
+	}
+
+	//	If the function requires frame boundaries, then they can't go past CURRENT_ROW
+	if (bounds.count(WindowBounds::FRAME_BEGIN) || bounds.count(WindowBounds::FRAME_END)) {
+		//	The frame must start before the current row
+		switch (wexpr.WindowStart()) {
+		case WindowBoundary::UNBOUNDED_PRECEDING:
+		case WindowBoundary::EXPR_PRECEDING_ROWS:
+		case WindowBoundary::EXPR_PRECEDING_RANGE:
+		case WindowBoundary::EXPR_PRECEDING_GROUPS:
+		case WindowBoundary::CURRENT_ROW_ROWS:
+		case WindowBoundary::CURRENT_ROW_RANGE:
+		case WindowBoundary::CURRENT_ROW_GROUPS:
+			break;
+		default:
+			return false;
+		}
+		//	Frame ends must be before the current row
+		switch (wexpr.WindowEnd()) {
+		case WindowBoundary::CURRENT_ROW_ROWS:
+		case WindowBoundary::EXPR_PRECEDING_ROWS:
+			return true;
+		case WindowBoundary::EXPR_PRECEDING_RANGE:
+		case WindowBoundary::EXPR_PRECEDING_GROUPS:
+		case WindowBoundary::CURRENT_ROW_RANGE:
+		case WindowBoundary::CURRENT_ROW_GROUPS:
+			if (!ranking) {
+				return false;
+			}
+			break;
+		default:
+			return false;
+		}
+	}
+
+	return true;
 }
 
 optional_idx WindowFusion::CanOptimize(LogicalOperator &op) const {
