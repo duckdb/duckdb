@@ -19,6 +19,8 @@
 
 namespace duckdb {
 
+enum class ForeignKeyType : uint8_t;
+
 class ConflictManager;
 class ConflictInfo;
 class IndexEntry;

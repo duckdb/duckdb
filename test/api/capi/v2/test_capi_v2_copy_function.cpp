@@ -92,6 +92,22 @@ int64_t CopyQueryI64(duckdb_v2_connection_handle conn, const std::string &sql) {
 	return out;
 }
 
+// The physical plan of sql, as JSON.
+std::string ExplainPlan(duckdb_v2_connection_handle conn, const std::string &sql) {
+	duckdb_v2_result_handle result = nullptr;
+	REQUIRE(Query(conn, ("EXPLAIN (FORMAT json) " + sql).c_str(), &result) == DUCKDB_V2_ERROR_NONE);
+	auto chunk = StepChunk(result);
+	REQUIRE(chunk != nullptr);
+	duckdb_v2_vector_handle vec = nullptr;
+	duckdb_v2_data_chunk_get_vector(chunk, 1, &vec, nullptr);
+	duckdb_v2_vector_view view {};
+	duckdb_v2_vector_get_view(vec, &view, nullptr);
+	auto out = std::string(Convert(static_cast<const duckdb_v2_bytes *>(view.data)[SelAt(view.sel, 0)]));
+	duckdb_v2_data_chunk_destroy(&chunk);
+	duckdb_v2_result_destroy(&result);
+	return out;
+}
+
 std::string Lower(std::string s) {
 	for (auto &c : s) {
 		c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -782,6 +798,35 @@ TEST_CASE("V2 copy: COPY TO on a connection", "[capi_v2][copy_function]") {
 	REQUIRE(copy_to_probe.bind_data_destroys.load() == 1);
 	// The user data lives with the registered function.
 	REQUIRE(copy_to_probe.user_data_destroys.load() == 0);
+}
+
+// ===========================================================================
+// COPY TO runs on several threads: batch copy when the insertion order is kept, parallel copy otherwise.
+// ===========================================================================
+
+TEST_CASE("V2 copy: COPY TO execution mode", "[capi_v2][copy_function]") {
+	EnvFixture fx;
+	ExecSQL(fx.conn, "SET threads = 4");
+	ExecSQL(fx.conn, "CREATE TABLE mode_source AS SELECT r AS a, r::VARCHAR AS b FROM range(100000) t(r)");
+	RegisterProbeCopyTo(fx.conn);
+	const auto path = duckdb::TestCreatePath("v2_copy_mode.out");
+	const auto statement = CopyToStatement("SELECT * FROM mode_source", path, "probe_copy");
+
+	REQUIRE(ExplainPlan(fx.conn, statement).find("\"BATCH_COPY_TO_FILE\"") != std::string::npos);
+	copy_to_probe.Reset();
+	REQUIRE(RunCopy(fx.conn, statement) == 100000);
+	REQUIRE(copy_to_probe.rows.load() == 100000);
+	REQUIRE(copy_to_probe.calls[TO_FLUSH].load() == copy_to_probe.calls[TO_BATCH].load());
+
+	ExecSQL(fx.conn, "SET preserve_insertion_order = false");
+	auto plan = ExplainPlan(fx.conn, statement);
+	REQUIRE(plan.find("\"COPY_TO_FILE\"") != std::string::npos);
+	copy_to_probe.Reset();
+	REQUIRE(RunCopy(fx.conn, statement) == 100000);
+	REQUIRE(copy_to_probe.rows.load() == 100000);
+	REQUIRE(copy_to_probe.calls[TO_FLUSH].load() == copy_to_probe.calls[TO_BATCH].load());
+	REQUIRE(copy_to_probe.calls[TO_INIT].load() == 1);
+	REQUIRE(copy_to_probe.calls[TO_FINALIZE].load() == 1);
 }
 
 // ===========================================================================
