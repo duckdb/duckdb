@@ -12,6 +12,7 @@
 #include "duckdb/common/serializer/binary_serializer.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
 #include "duckdb/optimizer/join_order/join_order_optimizer.hpp"
+#include "duckdb/optimizer/join_order/join_order_candidate.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/planner/planner.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
@@ -189,6 +190,30 @@ TEST_CASE("INNER join costs distinguish estimates below one", "[optimizer][relat
 		REQUIRE(costs.ComputeCost(lhs, rhs, nullptr, output) == Approx(5 + rows));
 		REQUIRE(costs.ComputeCostLowerBound(lhs, rhs, rows) == Approx(5 + rows));
 	}
+}
+
+TEST_CASE("Join cost bounds allow an enclosing build to reduce scan work", "[optimizer][relation_statistics]") {
+	DuckDB db;
+	Connection connection(db);
+	JoinRelationSetManager sets;
+	JoinPredicateModel predicates;
+	CardinalityEstimator estimator(sets, predicates);
+	CostModel costs(estimator);
+	DPJoinNode left(sets.GetJoinRelation(RelationIndex(0)));
+	DPJoinNode right(sets.GetJoinRelation(RelationIndex(1)));
+	left.cost = 120;
+	left.scan_cost = 100;
+	right.cost = 55;
+	right.scan_cost = 40;
+	const auto lower_bound = costs.ComputeCostLowerBound(left, right, 0.25);
+	// A new filter can eliminate all inherited scan work, but not the work already done by the joins.
+	REQUIRE(lower_bound == Approx(35.25));
+	QueryGraphManager graph(*connection.context);
+	JoinOrderCandidateEvaluator candidates(graph, costs, graph.GetQueryGraphEdges());
+	JoinOrderPlanMap plans;
+	DPJoinNode incumbent(sets.Union(left.set, right.set), nullptr, {}, false, left.set, right.set, 80);
+	incumbent.cardinality = 0.25;
+	REQUIRE(candidates.CanImprovePair(plans, left, right, incumbent));
 }
 
 TEST_CASE("MARK boundaries preserve the left population and publish their marker", "[optimizer][relation_statistics]") {

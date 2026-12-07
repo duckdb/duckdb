@@ -5,6 +5,10 @@
 #include "duckdb/optimizer/join_order/join_predicate.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
+#include "duckdb/optimizer/join_filter_pushdown_optimizer.hpp"
+#include "duckdb/optimizer/optimizer.hpp"
+#include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/operator/logical_get.hpp"
 
 namespace duckdb {
 
@@ -28,7 +32,218 @@ double CostModel::ComputeCost(const DPJoinNode &left, const DPJoinNode &right,
 }
 
 double CostModel::ComputeCostLowerBound(const DPJoinNode &left, const DPJoinNode &right, double output_rows) {
-	return left.cost + right.cost + output_rows;
+	return MaxValue(0.0, left.cost - left.scan_cost) + MaxValue(0.0, right.cost - right.scan_cost) + output_rows;
+}
+
+void CostModel::InitializeScanCosts(ClientContext &context, RelationManager &relations) {
+	if (relations.HasRecursiveRelations() ||
+	    Optimizer::OptimizerDisabled(context, OptimizerType::JOIN_FILTER_PUSHDOWN) ||
+	    Settings::Get<PreferRangeJoinsSetting>(context)) {
+		return;
+	}
+	double largest_source = 0;
+	for (auto &entry : relations.GetColumnSources()) {
+		largest_source = MaxValue(largest_source, double(entry.second.direct.source_cardinality));
+	}
+	unordered_set<TableIndex> large_sources;
+	for (auto &entry : relations.GetColumnSources()) {
+		auto &source = entry.second.direct;
+		if (source.source_cardinality >= JoinFilterBuildSideHeuristics::MIN_FILTER_TARGET_CARDINALITY &&
+		    double(source.source_cardinality) >=
+		        largest_source / JoinFilterBuildSideHeuristics::MAX_BUILD_TO_TARGET_RATIO) {
+			large_sources.insert(source.binding.table_index);
+		}
+	}
+	// Independent dimension filters do not model the correlations between multiple large fact scans.
+	if (large_sources.size() != 1) {
+		return;
+	}
+	scan_relations = relations;
+	relation_source_rows.resize(relations.NumRelations(), 0);
+	vector<bool> has_source(relations.NumRelations(), false);
+	for (auto &entry : relations.GetColumnSources()) {
+		auto index = JoinOrderUtil::GetBindingRelation(entry.first).index;
+		relation_source_rows[index] =
+		    MaxValue(relation_source_rows[index], double(entry.second.direct.source_cardinality));
+		has_source[index] = true;
+	}
+	for (idx_t i = 0; i < relations.NumRelations(); i++) {
+		auto &relation = relations.GetRelation(RelationIndex(i));
+		relation.op.ResolveOperatorTypes();
+		if (!has_source[i]) {
+			relation_source_rows[i] = relation.stats.max_cardinality.IsValid()
+			                              ? double(relation.stats.max_cardinality.GetIndex())
+			                              : double(NumericLimits<idx_t>::Maximum());
+		}
+	}
+	for (auto &entry : relations.GetColumnSources()) {
+		auto &source = entry.second.direct;
+		if (source.scan_cardinality.GetDouble() < JoinFilterBuildSideHeuristics::MIN_FILTER_TARGET_CARDINALITY ||
+		    !source.domain.CanEstimateCoverage() || source.domain.distinct_count.GetDouble() <= 0) {
+			continue;
+		}
+		auto &relation = relations.GetRelation(JoinOrderUtil::GetBindingRelation(entry.first));
+		auto index = entry.first.column_index.GetIndex();
+		BoundColumnRefExpression expression(relation.op.types[index], relation.stats.columns[index].binding);
+		JoinFilterPushdownColumn column;
+		if (!JoinFilterPushdownUtil::PushdownJoinFilterExpression(expression, column)) {
+			continue;
+		}
+		vector<JoinFilterPushdownColumn> columns;
+		columns.push_back(std::move(column));
+		vector<PushdownFilterTarget> targets;
+		JoinFilterPushdownOptimizer::GetPushdownFilterTargets(relation.op, columns, targets);
+		for (auto &target : targets) {
+			if (target.get.table_index == source.binding.table_index) {
+				scan_sources.emplace(entry.first, source);
+				scan_rows.emplace(source.binding.table_index, source.scan_cardinality.GetDouble());
+				break;
+			}
+		}
+	}
+	if (scan_sources.empty()) {
+		scan_relations = nullptr;
+	}
+}
+
+void CostModel::InitializeLeafScanCost(DPJoinNode &node) {
+	unordered_set<TableIndex> scans;
+	for (auto &entry : scan_sources) {
+		if (node.set.Contains(JoinOrderUtil::GetBindingRelation(entry.first)) &&
+		    scans.insert(entry.second.binding.table_index).second) {
+			node.scan_cost += scan_rows.at(entry.second.binding.table_index);
+		}
+	}
+	node.cost += node.scan_cost;
+}
+
+double CostModel::FilterTargetRows(const DPJoinNode &node, const vector<reference<JoinPredicate>> &predicates) const {
+	double rows = 0;
+	for (auto &predicate : predicates) {
+		if (predicate.get().GetComparisonType() != ExpressionType::COMPARE_EQUAL ||
+		    !predicate.get().HasValidEqualityBindings() || predicate.get().IsVolatile() ||
+		    predicate.get().GetFilter().filter->CanThrow()) {
+			continue;
+		}
+		for (bool left : {true, false}) {
+			auto binding = predicate.get().GetEqualityBinding(left);
+			auto entry = scan_sources.find(binding);
+			if (entry != scan_sources.end() && node.set.Contains(JoinOrderUtil::GetBindingRelation(binding))) {
+				rows = MaxValue(rows, scan_rows.at(entry->second.binding.table_index));
+			}
+		}
+	}
+	return rows;
+}
+
+double CostModel::ScanBuildSize(const DPJoinNode &node) {
+	auto entry = scan_row_widths.find(node.set);
+	if (entry == scan_row_widths.end()) {
+		vector<LogicalType> types;
+		for (idx_t i = 0; i < node.set.count; i++) {
+			auto &op = scan_relations->GetRelation(node.set.relations[i]).op;
+			types.insert(types.end(), op.types.begin(), op.types.end());
+		}
+		entry = scan_row_widths.emplace(node.set, BuildProbeSideOptimizer::GetBuildSize(std::move(types), 1)).first;
+	}
+	return entry->second * node.cardinality.GetDouble();
+}
+
+double CostModel::MaxBuildSourceRows(const DPJoinNode &node) const {
+	double rows = 0;
+	for (idx_t i = 0; i < node.set.count; i++) {
+		rows = MaxValue(rows, relation_source_rows[node.set.relations[i].index]);
+	}
+	return rows;
+}
+
+void CostModel::UpdateScanCost(DPJoinNode &result, const DPJoinNode &left, const DPJoinNode &right) {
+	if (!scan_relations) {
+		return;
+	}
+	result.runtime_filter_selectivity = left.runtime_filter_selectivity;
+	for (auto &entry : right.runtime_filter_selectivity) {
+		auto inserted = result.runtime_filter_selectivity.emplace(entry);
+		if (!inserted.second) {
+			inserted.first->second = MinValue(inserted.first->second, entry.second);
+		}
+	}
+	optional_ptr<const DPJoinNode> probe;
+	optional_ptr<const DPJoinNode> build;
+	if (result.join_operator && result.join_operator->type == JoinOrderOperatorType::SEMI) {
+		probe = left;
+		build = right;
+	} else if (!result.join_operator || result.join_operator->type == JoinOrderOperatorType::INNER) {
+		auto left_size = ScanBuildSize(left);
+		auto right_size = ScanBuildSize(right);
+		auto adjust = [](double size, double rows, double source_rows, double target) {
+			if (target >= JoinFilterBuildSideHeuristics::MIN_FILTER_TARGET_CARDINALITY &&
+			    MaxValue(rows, source_rows) <= target / JoinFilterBuildSideHeuristics::MAX_BUILD_TO_TARGET_RATIO) {
+				return size * MaxValue(rows, 1.0) / target;
+			}
+			return size;
+		};
+		left_size = adjust(left_size, left.cardinality.GetDouble(), MaxBuildSourceRows(left),
+		                   FilterTargetRows(right, result.predicates));
+		right_size = adjust(right_size, right.cardinality.GetDouble(), MaxBuildSourceRows(right),
+		                    FilterTargetRows(left, result.predicates));
+		probe = left_size < right_size ? right : left;
+		build = left_size < right_size ? left : right;
+	}
+	if (probe) {
+		for (auto &predicate_ref : result.predicates) {
+			auto &predicate = predicate_ref.get();
+			if (predicate.GetComparisonType() != ExpressionType::COMPARE_EQUAL ||
+			    !predicate.HasValidEqualityBindings() || predicate.IsVolatile() ||
+			    predicate.GetFilter().filter->CanThrow()) {
+				continue;
+			}
+			auto lhs = predicate.GetEqualityBinding(true);
+			auto rhs = predicate.GetEqualityBinding(false);
+			if (!probe->set.Contains(JoinOrderUtil::GetBindingRelation(lhs))) {
+				std::swap(lhs, rhs);
+			}
+			auto source = scan_sources.find(lhs);
+			if (source == scan_sources.end() || !build->set.Contains(JoinOrderUtil::GetBindingRelation(rhs))) {
+				continue;
+			}
+			const auto target_rows = scan_rows.at(source->second.binding.table_index);
+			// A small intermediate estimate alone does not make a large source a cheap filter build.
+			if (target_rows < JoinFilterBuildSideHeuristics::MIN_FILTER_TARGET_CARDINALITY ||
+			    MaxValue(build->cardinality.GetDouble(), MaxBuildSourceRows(*build)) >
+			        target_rows / JoinFilterBuildSideHeuristics::MAX_BUILD_TO_TARGET_RATIO) {
+				continue;
+			}
+			auto &stats = scan_relations->GetRelation(JoinOrderUtil::GetBindingRelation(rhs)).stats;
+			auto &domain = stats.columns[rhs.column_index.GetIndex()].total_domain;
+			if (!domain.CanEstimateCoverage()) {
+				continue;
+			}
+			const auto build_domain = MinValue(domain.distinct_count.GetDouble(), build->cardinality.GetDouble());
+			auto selectivity =
+			    MinValue(1.0, MaxValue(0.0, build_domain / source->second.domain.distinct_count.GetDouble()));
+			auto inserted = result.runtime_filter_selectivity.emplace(source->second.binding, selectivity);
+			if (!inserted.second) {
+				inserted.first->second = MinValue(inserted.first->second, selectivity);
+			}
+		}
+	}
+	unordered_set<TableIndex> scans;
+	result.scan_cost = 0;
+	for (auto &entry : scan_sources) {
+		auto scan = entry.second.binding.table_index;
+		if (!result.set.Contains(JoinOrderUtil::GetBindingRelation(entry.first)) || !scans.insert(scan).second) {
+			continue;
+		}
+		auto rows = scan_rows.at(scan);
+		for (auto &filter : result.runtime_filter_selectivity) {
+			if (filter.first.table_index == scan) {
+				rows *= filter.second;
+			}
+		}
+		result.scan_cost += rows;
+	}
+	result.cost = MaxValue(0.0, result.cost - left.scan_cost - right.scan_cost) + result.scan_cost;
 }
 
 void CostModel::InitializeRecursiveMemory(ClientContext &context, RelationManager &relations) {

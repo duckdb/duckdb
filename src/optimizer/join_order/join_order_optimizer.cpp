@@ -59,9 +59,16 @@ unique_ptr<LogicalOperator> JoinOrderOptimizer::Optimize(unique_ptr<LogicalOpera
 		if (reorderable) {
 			auto cost_model = CostModel(cardinality_estimator);
 			bool inner_region = true;
+			bool filtering_region = true;
 			for (auto &join : query_graph_manager.GetJoinOperators()) {
 				inner_region &=
 				    join->type == JoinOrderOperatorType::INNER || join->type == JoinOrderOperatorType::CROSS_PRODUCT;
+				filtering_region &= join->type == JoinOrderOperatorType::INNER ||
+				                    join->type == JoinOrderOperatorType::CROSS_PRODUCT ||
+				                    join->type == JoinOrderOperatorType::SEMI;
+			}
+			if (filtering_region) {
+				cost_model.InitializeScanCosts(context, relation_manager);
 			}
 			if (inner_region) {
 				cost_model.InitializeRecursiveMemory(context, relation_manager);
