@@ -37,6 +37,7 @@ unique_ptr<CapturedJoinOrderPlan> CapturedJoinOrderPlan::Capture(const JoinOrder
 			auto &left = *result.at(node->left_set);
 			auto &right = *result.at(node->right_set);
 			node->cost = cost_model.ComputeCost(left, right, node->join_operator, node->set);
+			cost_model.UpdateScanCost(*node, left, right);
 			cost_model.UpdateBuildMemory(*node, left, right);
 		}
 		result.emplace(node->set, std::move(node));

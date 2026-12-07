@@ -116,6 +116,7 @@ JoinOrderCandidateEvaluator::CreateJoinTree(JoinRelationSet &set,
 	auto result = make_uniq<DPJoinNode>(set, best_candidate->join_operator, std::move(best_candidate->predicates),
 	                                    best_candidate->generated_cross_product, left.set, right.set, cost);
 	result->cardinality = cardinality;
+	cost_model.UpdateScanCost(*result, left, right);
 	cost_model.UpdateBuildMemory(*result, left, right);
 	return result;
 }
@@ -211,6 +212,7 @@ void JoinOrderCandidateEvaluator::InitLeafPlans(JoinOrderPlanMap &plans, vector<
 		auto join_node = make_uniq<DPJoinNode>(relation_set);
 		join_node->cost = 0;
 		join_node->cardinality = estimator.EstimateCardinality(relation_set);
+		cost_model.InitializeLeafScanCost(*join_node);
 		if (query_graph_manager.relation_manager.HasRecursiveRelations()) {
 			auto &relation = query_graph_manager.relation_manager.GetRelation(RelationIndex(i));
 			relation.op.ResolveOperatorTypes();
