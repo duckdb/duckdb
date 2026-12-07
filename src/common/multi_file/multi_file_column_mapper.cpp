@@ -1295,6 +1295,38 @@ static unique_ptr<Expression> TryRewriteEqualityComparison(Context &context, Exp
 	}
 }
 
+static unique_ptr<Expression> TryRewriteEqualityIn(Context &context, const BoundOperatorExpression &op,
+                                                   unique_ptr<Expression> &lhs_expr, const LogicalType &lhs_type) {
+	auto &global_type = op.GetChildren()[0]->GetReturnType();
+	if (!BoundCastExpression::CastIsInvertibleForEquality(CastFunctionSet::Get(context), lhs_type, global_type)) {
+		return nullptr;
+	}
+	vector<unique_ptr<Expression>> new_children;
+	new_children.push_back(nullptr);
+	for (idx_t i = 1; i < op.GetChildren().size(); i++) {
+		if (op.GetChildren()[i]->GetExpressionType() != ExpressionType::VALUE_CONSTANT) {
+			return nullptr;
+		}
+		auto &constant = op.GetChildren()[i]->Cast<BoundConstantExpression>().GetValue();
+		if (constant.IsNull()) {
+			new_children.push_back(make_uniq<BoundConstantExpression>(Value(lhs_type)));
+			continue;
+		}
+		if (constant.type() != global_type) {
+			return nullptr;
+		}
+		auto source_constant = BoundCastExpression::TryInvertConstant(lhs_type, global_type, constant);
+		if (source_constant) {
+			new_children.push_back(make_uniq<BoundConstantExpression>(std::move(*source_constant)));
+		}
+	}
+	if (new_children.size() == 1) {
+		return make_uniq<BoundConstantExpression>(Value::BOOLEAN(false));
+	}
+	new_children[0] = std::move(lhs_expr);
+	return make_uniq<BoundOperatorExpression>(op.GetExpressionType(), op.GetReturnType(), std::move(new_children));
+}
+
 static unique_ptr<Expression> RewriteDynamicFilterExpression(Context &context,
                                                              const shared_ptr<DynamicFilterData> &filter_data,
                                                              const MultiFileIndexMapping &mapping,
@@ -1414,33 +1446,8 @@ static unique_ptr<Expression> TryCastFilterExpression(Context &context, const Ex
 			if (!lhs.expr || !lhs.type) {
 				return nullptr;
 			}
-			auto &global_type = op.GetChildren()[0]->GetReturnType();
-			if (BoundCastExpression::CastIsInvertibleForEquality(CastFunctionSet::Get(context), *lhs.type,
-			                                                     global_type)) {
-				auto result =
-				    make_uniq<BoundOperatorExpression>(op.GetExpressionType(), op.GetReturnType(), std::move(lhs.expr));
-				for (idx_t i = 1; i < op.GetChildren().size(); i++) {
-					if (op.GetChildren()[i]->GetExpressionType() != ExpressionType::VALUE_CONSTANT) {
-						return nullptr;
-					}
-					auto &constant = op.GetChildren()[i]->Cast<BoundConstantExpression>().GetValue();
-					if (constant.IsNull()) {
-						result->GetChildrenMutable().push_back(make_uniq<BoundConstantExpression>(Value(*lhs.type)));
-						continue;
-					}
-					if (constant.type() != global_type) {
-						return nullptr;
-					}
-					auto source_constant = BoundCastExpression::TryInvertConstant(*lhs.type, global_type, constant);
-					if (source_constant) {
-						result->GetChildrenMutable().push_back(
-						    make_uniq<BoundConstantExpression>(std::move(*source_constant)));
-					}
-				}
-				if (result->GetChildren().size() == 1) {
-					return make_uniq<BoundConstantExpression>(Value::BOOLEAN(false));
-				}
-				return std::move(result);
+			if (auto rewritten = TryRewriteEqualityIn(context, op, lhs.expr, *lhs.type)) {
+				return rewritten;
 			}
 			auto result =
 			    make_uniq<BoundOperatorExpression>(op.GetExpressionType(), op.GetReturnType(), std::move(lhs.expr));

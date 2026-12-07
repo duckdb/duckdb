@@ -167,7 +167,8 @@ static unique_ptr<Expression> SimplifyEqualityCastComparison(ClientContext &cont
                                                              const Value &constant_value, bool column_ref_left,
                                                              bool &changes_made) {
 	D_ASSERT(!constant_value.IsNull());
-	auto source_constant = BoundCastExpression::TryInvertConstant(cast_expression, constant_value);
+	auto source_constant = BoundCastExpression::TryInvertConstant(BoundCastExpression::SourceType(cast_expression),
+	                                                              cast_expression.GetReturnType(), constant_value);
 	if (!source_constant) {
 		auto &child = BoundCastExpression::ChildMutable(cast_expression);
 		auto comparison_type = expr.GetExpressionType();
@@ -324,7 +325,7 @@ unique_ptr<Expression> ComparisonSimplificationRule::Apply(LogicalOperator &op, 
 		auto target_type = BoundCastExpression::SourceType(cast_expression);
 		auto &casts = CastFunctionSet::Get(GetContext());
 		if (!constant_value.IsNull() && IsEqualityComparisonType(expr.GetExpressionType()) &&
-		    BoundCastExpression::CastIsInvertibleForEquality(casts, cast_expression)) {
+		    BoundCastExpression::CastIsInvertibleForEquality(casts, target_type, cast_expression.GetReturnType())) {
 			return SimplifyEqualityCastComparison(GetContext(), expr, cast_expression, constant_value, column_ref_left,
 			                                      changes_made);
 		}

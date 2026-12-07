@@ -326,11 +326,6 @@ static bool HasCanonicalVarcharRepresentation(const LogicalType &type) {
 	}
 }
 
-bool BoundCastExpression::CastIsInvertibleForEquality(const CastFunctionSet &casts,
-                                                      const BoundFunctionExpression &cast_expr) {
-	return CastIsInvertibleForEquality(casts, SourceType(cast_expr), TargetType(cast_expr));
-}
-
 bool BoundCastExpression::CastIsInvertibleForEquality(const CastFunctionSet &casts, const LogicalType &source_type,
                                                       const LogicalType &target_type) {
 	if (!CastIsInvertibleForEquality(source_type, target_type)) {
@@ -348,11 +343,6 @@ bool BoundCastExpression::CastIsInvertibleForEquality(const LogicalType &source_
 		return true;
 	}
 	return source_type.id() == LogicalTypeId::BOOLEAN && target_type.IsIntegral();
-}
-
-optional<Value> BoundCastExpression::TryInvertConstant(const BoundFunctionExpression &cast_expr,
-                                                       const Value &constant) {
-	return TryInvertConstant(SourceType(cast_expr), TargetType(cast_expr), constant);
 }
 
 optional<Value> BoundCastExpression::TryInvertConstant(const LogicalType &source_type, const LogicalType &target_type,

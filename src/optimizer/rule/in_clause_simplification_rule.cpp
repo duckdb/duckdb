@@ -35,7 +35,8 @@ static unique_ptr<Expression> SimplifyEqualityCast(ClientContext &context, Bound
 			new_children.push_back(make_uniq<BoundConstantExpression>(Value(source_type)));
 			continue;
 		}
-		auto source_constant = BoundCastExpression::TryInvertConstant(cast_expression, constant_value);
+		auto source_constant =
+		    BoundCastExpression::TryInvertConstant(source_type, cast_expression.GetReturnType(), constant_value);
 		if (source_constant) {
 			new_children.push_back(make_uniq<BoundConstantExpression>(std::move(*source_constant)));
 		}
@@ -64,7 +65,7 @@ unique_ptr<Expression> InClauseSimplificationRule::Apply(LogicalOperator &op, ve
 	}
 	auto target_type = BoundCastExpression::SourceType(cast_expression);
 	auto &casts = CastFunctionSet::Get(GetContext());
-	if (BoundCastExpression::CastIsInvertibleForEquality(casts, cast_expression)) {
+	if (BoundCastExpression::CastIsInvertibleForEquality(casts, target_type, cast_expression.GetReturnType())) {
 		return SimplifyEqualityCast(GetContext(), expr, cast_expression, changes_made);
 	}
 	if (BoundCastExpression::Child(cast_expression).GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
