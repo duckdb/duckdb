@@ -94,3 +94,10 @@ SELECT (SELECT max(invoke(i -> i + 1, 4))) FROM test;
 5
 5
 5
+
+# WHERE reaches ownership resolution before the named dot receiver is inserted.
+statement error
+SELECT (SELECT 1 WHERE max(xs.list_transform(i -> i + 1)[1]) = 5)
+FROM test, (VALUES ([4])) t(xs);
+----
+Binder Error: WHERE clause cannot contain aggregates!
