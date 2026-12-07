@@ -1,0 +1,45 @@
+# name: test/issues/general/test_28983.test
+# description: Issue 28983 - COMMENT ON COLUMN on an FK-referenced table whose CHECK calls a macro must keep the file loadable
+# group: [general]
+
+load {TEST_DIR}/test_28983.db
+
+statement ok
+CREATE MACRO m(x) AS x;
+
+statement ok
+CREATE TABLE p (id INTEGER PRIMARY KEY, v INTEGER CHECK (m(v) > 0), w INTEGER DEFAULT m(1));
+
+statement ok
+CREATE TABLE c (p_id INTEGER REFERENCES p (id));
+
+restart
+
+# the dependency of p on m must survive the reload
+statement error
+DROP MACRO m;
+----
+<REGEX>:Dependency Error:.*
+
+statement ok
+COMMENT ON COLUMN p.v IS 'any comment';
+
+restart
+
+query II
+SELECT column_name, comment FROM duckdb_columns() WHERE table_name = 'p' AND column_name = 'v';
+----
+v	any comment
+
+statement ok
+INSERT INTO p VALUES (1, 1, DEFAULT);
+
+statement error
+INSERT INTO p VALUES (2, 0, DEFAULT);
+----
+<REGEX>:Constraint Error:.*CHECK constraint.*
+
+query III
+SELECT * FROM p;
+----
+1	1	1
