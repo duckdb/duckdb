@@ -1,10 +1,6 @@
 #include "duckdb/storage/database_handle.hpp"
-
-#include "duckdb/logging/log_manager.hpp"
-#include "duckdb/main/attached_database.hpp"
-#include "duckdb/main/context.hpp"
-#include "duckdb/main/database.hpp"
 #include "duckdb/storage/single_file_block_manager.hpp"
+#include "duckdb/main/context.hpp"
 
 #include <cstring>
 
@@ -58,12 +54,6 @@ unique_ptr<DatabaseHandle> DatabaseHandle::OpenFile(Context &context, AttachedDa
 		// this can only happen in read-only mode - as that is when we set FILE_FLAGS_NULL_IF_NOT_EXISTS
 		throw IOException("Cannot open database \"%s\" in read-only mode: database does not exist", path);
 	}
-	// Retain the mutable logger so this file can log when tracing is enabled after it opens.
-	if (!file_handle->logger && !file_handle->GetFlags().DisableLogging() &&
-	    file_handle->file_system.IsLocalFileSystem()) {
-		file_handle->logger = db.GetDatabase().GetLogManager().GlobalLoggerReference();
-	}
-
 	auto result = make_uniq<DatabaseHandle>(std::move(file_handle));
 	// Adopt the prefetched header bytes (if any) to serve the initial header reads from memory.
 	if (options.prefetched.HasHeader()) {
