@@ -672,34 +672,8 @@ catalog_entry_set_t DependencyManager::CheckDropDependencies(CatalogTransaction 
 	return to_drop;
 }
 
-vector<unique_ptr<AlterForeignKeyInfo>> DependencyManager::GetForeignKeyReferences(CatalogTransaction transaction,
-                                                                                   CatalogEntry &entry) {
-	vector<unique_ptr<AlterForeignKeyInfo>> result;
-	if (entry.type != CatalogType::TABLE_ENTRY) {
-		return result;
-	}
-	// a referenced table that is being dropped has already removed its dependency on this table
-	auto info = GetLookupProperties(entry);
-	vector<Identifier> referenced_tables;
-	ScanSubjects(transaction, info, [&](DependencyEntry &dep) {
-		auto &subject = dep.EntryInfo();
-		if (subject.type == CatalogType::TABLE_ENTRY && subject.schema_path == info.schema_path) {
-			referenced_tables.push_back(subject.name);
-		}
-	});
-
-	auto &table = entry.Cast<TableCatalogEntry>();
-	for (auto &fk_info : table.GetForeignKeyAlters(AlterForeignKeyType::AFT_DELETE)) {
-		auto &referenced_table = fk_info->GetQualifiedName().Name();
-		if (std::find(referenced_tables.begin(), referenced_tables.end(), referenced_table) !=
-		    referenced_tables.end()) {
-			result.push_back(std::move(fk_info));
-		}
-	}
-	return result;
-}
-
-void DependencyManager::DropObject(CatalogTransaction transaction, CatalogEntry &object, bool cascade) {
+void DependencyManager::DropObject(CatalogTransaction transaction, CatalogEntry &object, bool cascade,
+                                   vector<PendingForeignKeyDrop> &pending_fk_drops) {
 	if (IsSystemEntry(object)) {
 		// Don't do anything for this
 		return;
@@ -713,12 +687,15 @@ void DependencyManager::DropObject(CatalogTransaction transaction, CatalogEntry 
 		auto &entry = entry_ref.get();
 		auto set = entry.set;
 		D_ASSERT(set);
-		auto fk_references = GetForeignKeyReferences(transaction, entry);
-		if (!set->DropEntry(transaction, entry.name, cascade)) {
+		vector<unique_ptr<AlterForeignKeyInfo>> fk_alters;
+		if (entry.type == CatalogType::TABLE_ENTRY) {
+			fk_alters = entry.Cast<TableCatalogEntry>().GetForeignKeyAlters(AlterForeignKeyType::AFT_DELETE);
+		}
+		if (!set->DropEntry(transaction, entry.name, cascade, false, pending_fk_drops)) {
 			continue;
 		}
-		if (!fk_references.empty()) {
-			entry.ParentSchema().DropForeignKeyReferences(transaction, fk_references);
+		if (!fk_alters.empty()) {
+			pending_fk_drops.push_back({entry.ParentSchema(), std::move(fk_alters)});
 		}
 	}
 }

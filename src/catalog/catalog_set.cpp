@@ -414,7 +414,7 @@ bool CatalogSet::AlterEntry(CatalogTransaction transaction, const Identifier &na
 }
 
 bool CatalogSet::DropDependencies(CatalogTransaction transaction, const Identifier &name, bool cascade,
-                                  bool allow_drop_internal) {
+                                  bool allow_drop_internal, vector<PendingForeignKeyDrop> &pending_fk_drops) {
 	auto entry = GetEntry(transaction, name);
 	if (!entry) {
 		return false;
@@ -425,7 +425,7 @@ bool CatalogSet::DropDependencies(CatalogTransaction transaction, const Identifi
 	// check any dependencies of this object
 	D_ASSERT(entry->ParentCatalog().IsDuckCatalog());
 	auto &duck_catalog = entry->ParentCatalog().Cast<DuckCatalog>();
-	duck_catalog.GetDependencyManager()->DropObject(transaction, *entry, cascade);
+	duck_catalog.GetDependencyManager()->DropObject(transaction, *entry, cascade, pending_fk_drops);
 	return true;
 }
 
@@ -459,13 +459,25 @@ bool CatalogSet::DropEntryInternal(CatalogTransaction transaction, const Identif
 }
 
 bool CatalogSet::DropEntry(CatalogTransaction transaction, const Identifier &name, bool cascade,
-                           bool allow_drop_internal) {
-	if (!DropDependencies(transaction, name, cascade, allow_drop_internal)) {
+                           bool allow_drop_internal, vector<PendingForeignKeyDrop> &pending_fk_drops) {
+	if (!DropDependencies(transaction, name, cascade, allow_drop_internal, pending_fk_drops)) {
 		return false;
 	}
 	lock_guard<mutex> write_lock(catalog.GetWriteLock());
 	lock_guard<mutex> read_lock(catalog_lock);
 	return DropEntryInternal(transaction, name, allow_drop_internal);
+}
+
+bool CatalogSet::DropEntry(CatalogTransaction transaction, const Identifier &name, bool cascade,
+                           bool allow_drop_internal) {
+	vector<PendingForeignKeyDrop> pending_fk_drops;
+	if (!DropEntry(transaction, name, cascade, allow_drop_internal, pending_fk_drops)) {
+		return false;
+	}
+	for (auto &fk_drop : pending_fk_drops) {
+		fk_drop.schema.get().DropForeignKeyReferences(transaction, fk_drop.fk_alters);
+	}
+	return true;
 }
 
 bool CatalogSet::DropEntry(ClientContext &context, const Identifier &name, bool cascade, bool allow_drop_internal) {
