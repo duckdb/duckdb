@@ -1,0 +1,43 @@
+# name: test/sql/index/art/create_drop/test_art_add_unique_with_pending_insert.test
+# description: Publish a UNIQUE constraint while another transaction has a pending insert
+# group: [create_drop]
+
+statement ok
+CREATE TABLE t (k INTEGER);
+
+statement ok
+INSERT INTO t VALUES (1);
+
+statement ok writer
+BEGIN;
+
+statement ok writer
+INSERT INTO t VALUES (2);
+
+statement ok
+ALTER TABLE t ADD UNIQUE (k);
+
+# The constraint must be visible before the writer tries to commit.
+query I
+SELECT count(*) FROM duckdb_constraints() WHERE table_name = 't' AND constraint_type = 'UNIQUE';
+----
+1
+
+statement error writer
+COMMIT;
+----
+attempting to insert into table "t" but it has been altered
+
+statement ok writer
+INSERT INTO t VALUES (2);
+
+statement error writer
+INSERT INTO t VALUES (1);
+----
+Duplicate key "k: 1" violates unique constraint
+
+query I
+SELECT k FROM t ORDER BY k;
+----
+1
+2

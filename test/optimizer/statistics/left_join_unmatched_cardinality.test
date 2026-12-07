@@ -1,0 +1,96 @@
+# name: test/optimizer/statistics/left_join_unmatched_cardinality.test
+# description: LEFT join estimates include unmatched rows alongside matching pairs
+# group: [statistics]
+
+statement ok
+SET profiling_renderer_settings = MAP {'operator_casing': 'upper'};
+
+statement ok
+CREATE TABLE left_unmatched_probe AS
+SELECT i AS id, (i % 4)::INTEGER AS k FROM range(100) t(i);
+
+statement ok
+CREATE TABLE left_unmatched_build AS
+SELECT i AS payload, (i % 4)::INTEGER AS k FROM range(8) t(i);
+
+statement ok
+ANALYZE left_unmatched_probe;
+
+statement ok
+ANALYZE left_unmatched_build;
+
+# Twenty-five rows match twice; seventy-five each produce a NULL-extended row.
+# Asymmetric coverage distinguishes unmatched rows from matching preserved rows.
+query II
+SELECT count(*), count(r.payload)
+FROM left_unmatched_probe p
+LEFT JOIN (SELECT * FROM left_unmatched_build WHERE k = 1) r USING (k);
+----
+125	50
+
+query II
+EXPLAIN SELECT p.id, r.payload
+FROM left_unmatched_probe p
+LEFT JOIN (SELECT * FROM left_unmatched_build WHERE k = 1) r USING (k);
+----
+physical_plan	<REGEX>:(?s).*Join Type: (LEFT|RIGHT)[^~]*~125 rows.*
+
+# Projection remapping and RIGHT-to-LEFT normalization retain the estimate.
+query II
+EXPLAIN SELECT p.id, r.payload
+FROM (SELECT payload, k AS join_key FROM left_unmatched_build WHERE k = 1) r
+RIGHT JOIN left_unmatched_probe p ON p.k = r.join_key;
+----
+physical_plan	<REGEX>:(?s).*Join Type: (LEFT|RIGHT)[^~]*~125 rows.*
+
+query II
+EXPLAIN WITH r AS MATERIALIZED (SELECT * FROM left_unmatched_build WHERE k = 1)
+SELECT p.id, r.payload FROM left_unmatched_probe p LEFT JOIN r USING (k);
+----
+physical_plan	<REGEX>:(?s).*CTE Name: r[^~]*~125 rows.*Join Type: (LEFT|RIGHT).*
+
+# One build row cannot fan out a preserved row; a larger limit retains the two matches.
+query II
+EXPLAIN SELECT p.id, r.payload
+FROM left_unmatched_probe p
+LEFT JOIN (SELECT * FROM left_unmatched_build WHERE k = 1 LIMIT 1) r USING (k);
+----
+physical_plan	<REGEX>:(?s).*Join Type: (LEFT|RIGHT)[^~]*~100 rows.*
+
+query II
+EXPLAIN SELECT p.id, r.payload
+FROM left_unmatched_probe p
+LEFT JOIN (SELECT * FROM left_unmatched_build WHERE k = 1 LIMIT 2) r USING (k);
+----
+physical_plan	<REGEX>:(?s).*Join Type: (LEFT|RIGHT)[^~]*~125 rows.*
+
+# The SEMI/ANTI fallback is not an estimate of unmatched LEFT rows.
+query II
+EXPLAIN SELECT p.id, r.payload
+FROM left_unmatched_probe p LEFT JOIN left_unmatched_build r USING (k);
+----
+physical_plan	<REGEX>:(?s).*Join Type: (LEFT|RIGHT)[^~]*~200 rows.*
+
+# The larger fanout makes accidental residual admission exceed the preserved-row floor.
+statement ok
+CREATE TABLE left_unmatched_residual_build AS
+SELECT i AS payload, (i % 4)::INTEGER AS k FROM range(40) t(i);
+
+statement ok
+ANALYZE left_unmatched_residual_build;
+
+query II
+EXPLAIN SELECT p.id, r.payload
+FROM left_unmatched_probe p
+LEFT JOIN (SELECT * FROM left_unmatched_residual_build WHERE k = 1) r
+ON p.k = r.k AND p.id < r.payload;
+----
+physical_plan	<REGEX>:(?s).*Join Type: (LEFT|RIGHT)[^~]*~125 rows.*
+
+# A unique build key also retains the preserved row count.
+query II
+EXPLAIN SELECT p.id, r.k
+FROM left_unmatched_probe p
+LEFT JOIN (SELECT k FROM left_unmatched_build WHERE k = 1 GROUP BY k) r USING (k);
+----
+physical_plan	<REGEX>:(?s).*Join Type: (LEFT|RIGHT)[^~]*~100 rows.*

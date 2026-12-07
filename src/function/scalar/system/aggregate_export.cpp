@@ -1,4 +1,5 @@
 #include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/common/types/decimal.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
@@ -511,6 +512,9 @@ unique_ptr<FunctionData> CombineAggrBind(BindAggregateFunctionInput &input) {
 	if (bind_data->aggr.HasStateDestructorCallback()) {
 		function.SetStateDestructorCallback(CombineAggrStateDestroy);
 	}
+	// a holistic state stays holistic, but combine_aggr has no custom window and keeps the window trees
+	function.SetIsHolistic(bind_data->aggr.IsHolistic());
+	function.SetAllowsWindowTrees(true);
 
 	function.SetReturnType(arguments[0]->GetReturnType());
 

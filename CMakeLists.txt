@@ -666,8 +666,9 @@ option(
   CLANG_TIDY
   "Enable build for clang-tidy, this disables all source files excluding the core database. This does not produce a working build."
   FALSE)
-option(BUILD_UNITTESTS "Build the unittest runner." TRUE)
-option(ENABLE_UNITTEST_CPP_TESTS "Build the C++ Unit Tests." TRUE)
+option(BUILD_UNITTESTS "Build the test extension, C++ test bundle, and runner."
+       TRUE)
+option(ENABLE_UNITTEST_CPP_TESTS "Build the C++ test bundle." TRUE)
 option(NATIVE_LTO_STATIC_LIBRARIES
        "Run LTO before writing static libraries so non-LTO linkers can use them"
        OFF)
@@ -700,6 +701,10 @@ option(FORCE_ASSERT "Enable checking of assertions, even in release mode" FALSE)
 option(FORCE_DEBUG "Force adding a debug define, even in release mode" FALSE)
 
 option(TREAT_WARNINGS_AS_ERRORS "Treat warnings as errors" FALSE)
+option(
+  STATIC_LIFETIME_WARNINGS
+  "Error on statics with an exit-time destructor or a global constructor (needs clang)"
+  FALSE)
 option(EXPORT_DLL_SYMBOLS "Export dll symbols on Windows, else import" TRUE)
 option(WINDOWS_STATIC_LIBRARY_EXPORTS
        "Keep core DLL exports in self-contained Windows extensions" OFF)
@@ -882,6 +887,14 @@ if(CLANG_TIDY)
   set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -DDUCKDB_CLANG_TIDY")
 endif()
 
+# Queries can still run on other threads while static destructors run at exit.
+# Third-party targets compile with -w, tests and benchmarks are exempt.
+if(STATIC_LIFETIME_WARNINGS)
+  set(CMAKE_CXX_FLAGS
+      "${CMAKE_CXX_FLAGS} -Werror=exit-time-destructors -Werror=global-constructors"
+  )
+endif()
+
 # Parse the feature registry in smaller_binary.hpp, which is the single source
 # of truth for both the feature names and their group membership.
 set(SB_REGISTRY_HEADER
@@ -1039,6 +1052,15 @@ if(NOT MSVC)
     set(CXX_EXTRA "${CXX_EXTRA} -Wall ${CXX_EXTRA_DEBUG}")
   endif()
 
+  if("${CMAKE_CXX_COMPILER_ID}" MATCHES "Clang$")
+    include(CheckCXXCompilerFlag)
+    check_cxx_compiler_flag("-Wc2y-extensions"
+                            COMPILER_SUPPORTS_C2Y_EXTENSIONS_WARNING)
+    if(COMPILER_SUPPORTS_C2Y_EXTENSIONS_WARNING)
+      set(CXX_EXTRA "${CXX_EXTRA} -Wno-c2y-extensions")
+    endif()
+  endif()
+
   if("${CMAKE_CXX_COMPILER_ID}" STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION
                                                    VERSION_GREATER 8.0)
     if(REDUCE_SYMBOLS)
@@ -1139,7 +1161,6 @@ if(NOT EXTENSION_CONFIG_BUILD)
   include_directories(third_party/ska_sort)
   include_directories(third_party/fast_float)
   include_directories(third_party/re2)
-  include_directories(third_party/miniz)
   include_directories(third_party/utf8proc/include)
   include_directories(third_party/concurrentqueue)
   include_directories(third_party/pcg)
@@ -1369,23 +1390,20 @@ if(PREBUILT_BINARY)
                    src/main/extension/local_extension_repository)
 
   foreach(
-    DUCKDB_PREBUILT_LINK_LIBRARY
-    duckdb_fastpforlib
-    duckdb_fmt
-    duckdb_fsst
-    duckdb_hyperloglog
-    duckdb_mbedtls
-    duckdb_miniz
-    duckdb_re2
-    duckdb_skiplistlib
-    duckdb_utf8proc
-    duckdb_yyjson
-    duckdb_zstd)
-    if(NOT TARGET ${DUCKDB_PREBUILT_LINK_LIBRARY})
-      add_library(${DUCKDB_PREBUILT_LINK_LIBRARY} INTERFACE IMPORTED GLOBAL)
-      target_link_libraries(${DUCKDB_PREBUILT_LINK_LIBRARY}
-                            INTERFACE duckdb_static)
-    endif()
+    DUCKDB_PREBUILT_THIRD_PARTY
+    fastpforlib
+    fmt
+    fsst
+    hyperloglog
+    mbedtls
+    re2
+    skiplist
+    utf8proc
+    yyjson
+    zstd)
+    add_subdirectory(
+      third_party/${DUCKDB_PREBUILT_THIRD_PARTY}
+      third_party/${DUCKDB_PREBUILT_THIRD_PARTY} EXCLUDE_FROM_ALL)
   endforeach()
 
   add_subdirectory(tools)
@@ -1400,14 +1418,13 @@ duckdb_link_deferred_extension_libraries()
 
 if(NOT EXTENSION_CONFIG_BUILD)
   if(PREBUILT_BINARY)
-    message(STATUS "Skipping third_party/ because PREBUILT_BINARY is set")
+    message(STATUS "Prebuilt DuckDB helper libraries are built on demand")
   else()
     add_third_party(fastpforlib)
     add_third_party(fmt)
     add_third_party(fsst)
     add_third_party(hyperloglog)
     add_third_party(mbedtls)
-    add_third_party(miniz)
     add_third_party(re2)
     add_third_party(skiplist)
     add_third_party(utf8proc)
@@ -1456,6 +1473,10 @@ if(NOT CLANG_TIDY)
       add_subdirectory(benchmark)
     endif()
   endif()
+endif()
+
+if(TARGET test_loadable_extension AND TARGET shell)
+  set_target_properties(shell PROPERTIES ENABLE_EXPORTS ON)
 endif()
 
 duckdb_apply_architecture_flags()
