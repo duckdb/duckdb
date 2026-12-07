@@ -7,6 +7,10 @@ require notdebug
 
 include test/optimizer/cte_consumer_hidden_join_keys.test
 
+# With one thread every source saturates it, so the join chains its pipelines like a debug build.
+statement ok
+SET threads=2
+
 # The disjoint year domains exclude the intervening year as well.
 query II
 EXPLAIN (ANALYZE, FORMAT JSON)
