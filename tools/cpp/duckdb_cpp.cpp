@@ -5055,6 +5055,13 @@ auto TableFunction::InitGlobalInput::GetColumnCount() const -> idx_t {
 	return count;
 }
 
+auto TableFunction::InitGlobalInput::IsRowCountOnly() const -> bool {
+	bool row_count_only = false;
+	CheckedAPICall(duckdb_v2_data_source_init_global_get_row_count_only,
+	               static_cast<duckdb_v2_data_source_init_global_info_handle>(args), &row_count_only);
+	return row_count_only;
+}
+
 auto TableFunction::InitGlobalInput::GetColumnIndex(idx_t index) const -> idx_t {
 	idx_t column_index = 0;
 	CheckedAPICall(duckdb_v2_data_source_init_global_get_column_index,

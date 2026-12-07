@@ -5038,6 +5038,11 @@ public:
 		/// How many columns the scan produces: with projection pushdown the columns the query uses, which is the number
 		/// of vectors in the exec callback's output chunk; without it, the columns declared in bind.
 		auto GetColumnCount() const -> idx_t;
+
+		/// Whether the query needs the rows only, none of their values (e.g. `count(*)`). The scan still produces its
+		/// first column, but nothing reads it, so it may be filled with anything of its type. Unstable API.
+		auto IsRowCountOnly() const -> bool;
+
 		/// Which declared column (in `BindInput::AddResultColumn` order) the scan's column at `index` stands for. The
 		/// identity without projection pushdown.
 		/// @throws InvalidInputException When the index is out of bounds.

@@ -18599,6 +18599,28 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_data_source_init_global_get_column_count(
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 /*!
+ * Returns whether the query only needs the rows the scan produces, and none of their values (e.g. `count(*)`).
+ *
+ * With projection pushdown (see `duckdb_v2_table_function_set_projection_pushdown()`), the scan then still produces its
+ * first declared column, as the engine needs a vector to carry the row count, but nothing reads its values, so a scan
+ * may fill it with anything of the right type and skip reading the data behind it. Always false without projection
+ * pushdown.
+ *
+ * history:
+ * - unstable: v2.0.0
+ *
+ * @param info The global init info handle.
+ * @param row_count_only Receives whether only the rows are needed.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_data_source_init_global_get_row_count_only(
+    duckdb_v2_data_source_init_global_info_handle info, bool *row_count_only, duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
  * Returns which declared column the scan's column at the given index stands for.
  *
  * The result indexes the columns declared with `duckdb_v2_table_function_bind_add_result_column()`, in declaration
