@@ -4801,6 +4801,10 @@ public:
 		/// `file_row_number`, a BIGINT holding the position of the row within the file it was read from, counting
 		/// from 0. Produced by a function that reads a single file when it is wrapped in a `MultiFileFunction`.
 		FILE_ROW_NUMBER = 0,
+		/// Stands in for the columns of the table when a query reads none of them (e.g. `count(*)`). Its vector of the
+		/// output chunk carries only the number of rows: set the size of the chunk and write no values, so none of
+		/// the data behind the columns needs to be read. Without it, the scan produces its first column instead.
+		EMPTY = 1,
 	};
 
 	/// The first column index that stands for a virtual column rather than a declared one. The index the inputs'
@@ -5038,11 +5042,6 @@ public:
 		/// How many columns the scan produces: with projection pushdown the columns the query uses, which is the number
 		/// of vectors in the exec callback's output chunk; without it, the columns declared in bind.
 		auto GetColumnCount() const -> idx_t;
-
-		/// Whether the query needs the rows only, none of their values (e.g. `count(*)`). The scan still produces its
-		/// first column, but nothing reads it, so it may be filled with anything of its type. Unstable API.
-		auto IsRowCountOnly() const -> bool;
-
 		/// Which declared column (in `BindInput::AddResultColumn` order) the scan's column at `index` stands for. The
 		/// identity without projection pushdown.
 		/// @throws InvalidInputException When the index is out of bounds.

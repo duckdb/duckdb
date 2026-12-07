@@ -574,31 +574,6 @@ functions:
         description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
     return_type: ERROR
 
-  data_source_init_global_get_row_count_only:
-    lifecycle:
-      - [ "unstable", "v2.0.0", "2026-12-07" ]
-    description: |
-      Returns whether the query only needs the rows the scan produces, and none of their values (e.g. `count(*)`).
-
-      With projection pushdown (see `[[table_function_set_projection_pushdown]]`), the scan then still produces its
-      first declared column, as the engine needs a vector to carry the row count, but nothing reads its values, so
-      a scan may fill it with anything of the right type and skip reading the data behind it. Always false without
-      projection pushdown.
-    parameters:
-      info:
-        type: data_source_init_global_info
-        description: The global init info handle.
-      row_count_only:
-        type: bool
-        indirection: 1
-        kind: OUT
-        description: Receives whether only the rows are needed.
-      err:
-        type: error_info
-        indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
-    return_type: ERROR
-
   data_source_init_global_get_column_index:
     lifecycle:
       - [ "unstable", "v2.0.0", "2026-09-03" ]

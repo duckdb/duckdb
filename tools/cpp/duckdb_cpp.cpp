@@ -4862,6 +4862,8 @@ auto TableFunction::SetProjectionPushdown(bool enable) & -> TableFunction & {
 static_assert(static_cast<uint8_t>(TableFunction::VirtualColumn::FILE_ROW_NUMBER) ==
                   DUCKDB_V2_TABLE_VIRTUAL_COLUMN_FILE_ROW_NUMBER,
               "TableFunction::VirtualColumn::FILE_ROW_NUMBER mismatch");
+static_assert(static_cast<uint8_t>(TableFunction::VirtualColumn::EMPTY) == DUCKDB_V2_TABLE_VIRTUAL_COLUMN_EMPTY,
+              "TableFunction::VirtualColumn::EMPTY mismatch");
 
 auto TableFunction::GetVirtualColumn(idx_t column_index) -> VirtualColumn {
 	if (!IsVirtualColumn(column_index)) {
@@ -4871,6 +4873,8 @@ auto TableFunction::GetVirtualColumn(idx_t column_index) -> VirtualColumn {
 	switch (column_index - VIRTUAL_COLUMN_START) {
 	case DUCKDB_V2_TABLE_VIRTUAL_COLUMN_FILE_ROW_NUMBER:
 		return VirtualColumn::FILE_ROW_NUMBER;
+	case DUCKDB_V2_TABLE_VIRTUAL_COLUMN_EMPTY:
+		return VirtualColumn::EMPTY;
 	default:
 		throw InvalidInputException("The column index " + std::to_string(column_index) +
 		                            " stands for an unknown virtual column");
@@ -5053,13 +5057,6 @@ auto TableFunction::InitGlobalInput::GetColumnCount() const -> idx_t {
 	CheckedAPICall(duckdb_v2_data_source_init_global_get_column_count,
 	               static_cast<duckdb_v2_data_source_init_global_info_handle>(args), &count);
 	return count;
-}
-
-auto TableFunction::InitGlobalInput::IsRowCountOnly() const -> bool {
-	bool row_count_only = false;
-	CheckedAPICall(duckdb_v2_data_source_init_global_get_row_count_only,
-	               static_cast<duckdb_v2_data_source_init_global_info_handle>(args), &row_count_only);
-	return row_count_only;
 }
 
 auto TableFunction::InitGlobalInput::GetColumnIndex(idx_t index) const -> idx_t {

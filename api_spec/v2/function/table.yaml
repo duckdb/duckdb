@@ -34,6 +34,13 @@ enums:
           `file_row_number`, a BIGINT holding the position of the row within the file it was read from, counting
           from 0. A function that reads a single file produces it when it is wrapped in a multi-file function (see
           `[[multi_file_function_create]]`), which is where the name of the file comes from.
+      TABLE_VIRTUAL_COLUMN_EMPTY:
+        value: 1
+        description: |
+          A column that stands in for the columns of the table when a query reads none of them (e.g. `count(*)`),
+          as the scan still has to produce rows. Without it, the scan produces its first declared column instead.
+          Its vector in the output chunk carries only the number of rows: the scan sets the size of the chunk and
+          writes no values, so it need not read any of the data behind its columns.
 
   TABLE_OPERATOR_INPUT:
     description: |

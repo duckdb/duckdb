@@ -16087,6 +16087,14 @@ typedef enum DUCKDB_V2_TABLE_VIRTUAL_COLUMN {
 	 * `duckdb_v2_multi_file_function_create()`), which is where the name of the file comes from.
 	 */
 	DUCKDB_V2_TABLE_VIRTUAL_COLUMN_FILE_ROW_NUMBER = 0,
+
+	/*!
+	 * A column that stands in for the columns of the table when a query reads none of them (e.g. `count(*)`), as the
+	 * scan still has to produce rows. Without it, the scan produces its first declared column instead. Its vector in
+	 * the output chunk carries only the number of rows: the scan sets the size of the chunk and writes no values, so it
+	 * need not read any of the data behind its columns.
+	 */
+	DUCKDB_V2_TABLE_VIRTUAL_COLUMN_EMPTY = 1,
 	DUCKDB_V2_TABLE_VIRTUAL_COLUMN_MAX_ENUM = 0x7FFFFFFF,
 } DUCKDB_V2_TABLE_VIRTUAL_COLUMN;
 
@@ -18595,28 +18603,6 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_data_source_init_global_set_max_threads(
  */
 DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_data_source_init_global_get_column_count(
     duckdb_v2_data_source_init_global_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Returns whether the query only needs the rows the scan produces, and none of their values (e.g. `count(*)`).
- *
- * With projection pushdown (see `duckdb_v2_table_function_set_projection_pushdown()`), the scan then still produces its
- * first declared column, as the engine needs a vector to carry the row count, but nothing reads its values, so a scan
- * may fill it with anything of the right type and skip reading the data behind it. Always false without projection
- * pushdown.
- *
- * history:
- * - unstable: v2.0.0
- *
- * @param info The global init info handle.
- * @param row_count_only Receives whether only the rows are needed.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_data_source_init_global_get_row_count_only(
-    duckdb_v2_data_source_init_global_info_handle info, bool *row_count_only, duckdb_v2_error_info_handle *err);
 #endif
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE

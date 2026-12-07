@@ -33,8 +33,6 @@ public:
 
 	// The declared column each vector of the output chunk stands for, kept here so the exec callback can ask.
 	vector<column_t> scan_columns;
-	//! Whether the query uses none of the columns, only the rows
-	bool row_count_only = false;
 };
 
 class CV2DataSourceLocalState final : public LocalTableFunctionState {
@@ -126,7 +124,6 @@ public:
 	void *in_user_data = nullptr;
 	void *in_bind_data = nullptr;
 	const vector<column_t> *in_scan_columns = nullptr;
-	bool in_row_count_only = false;
 
 	duckdb_v2_opaque out_global_state = {};
 	idx_t out_max_threads = 1;
@@ -315,6 +312,9 @@ static auto CV2VirtualColumnIndex(column_t engine_id) -> column_t {
 	if (engine_id == MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER) {
 		return CV2_VIRTUAL_COLUMN_START + DUCKDB_V2_TABLE_VIRTUAL_COLUMN_FILE_ROW_NUMBER;
 	}
+	if (engine_id == COLUMN_IDENTIFIER_EMPTY) {
+		return CV2_VIRTUAL_COLUMN_START + DUCKDB_V2_TABLE_VIRTUAL_COLUMN_EMPTY;
+	}
 	throw InternalException("Unsupported virtual column %llu in a table function scan", engine_id);
 }
 
@@ -337,7 +337,11 @@ static auto CV2TableScanColumns(const CV2DataSourceBindData &bind_data, const Ta
     -> vector<column_t> {
 	if (bind_data.scan->projection_pushdown) {
 		if (input.column_ids.empty()) {
-			// the scan only produces rows (e.g. for count(*)) - the function produces them through its first column
+			// the scan only produces rows (e.g. for count(*)), which the function produces through the empty column if
+			// it has one, and through its first column otherwise
+			if (bind_data.scan->empty_column) {
+				return {CV2VirtualColumnIndex(COLUMN_IDENTIFIER_EMPTY)};
+			}
 			return {0};
 		}
 		const auto &virtual_columns = TableFunctionFileInitInput::Get(input).virtual_columns;
@@ -451,7 +455,6 @@ auto CV2DataSourceInitGlobal(ClientContext &context, TableFunctionInitInput &inp
 	// Always produced, even without a callback: it carries the thread count and column list the scan runs with.
 	auto result = make_uniq<CV2DataSourceGlobalState>();
 	result->scan_columns = CV2TableScanColumns(bind_data, input);
-	result->row_count_only = bind_data.scan->projection_pushdown && input.column_ids.empty();
 	if (bind_data.scan->ReadsFilters()) {
 		CV2TableOfferFilters(context, bind_data, input);
 	}
@@ -463,7 +466,6 @@ auto CV2DataSourceInitGlobal(ClientContext &context, TableFunctionInitInput &inp
 	args.in_user_data = info.user_data ? info.user_data->GetData() : nullptr;
 	args.in_bind_data = bind_data.handle ? bind_data.handle->GetData() : nullptr;
 	args.in_scan_columns = &result->scan_columns;
-	args.in_row_count_only = result->row_count_only;
 
 	CV2ErrorInfo err = {};
 	auto err_ptr = Convert(&err);
@@ -495,7 +497,12 @@ static auto CV2TableInitConvertedColumns(ClientContext &context, const CV2DataSo
 	}
 	vector<LogicalType> file_types;
 	for (auto column : scan_columns) {
-		file_types.push_back(IsVirtualColumn(column) ? LogicalType::BIGINT : bind_data.column_types[column]);
+		if (!IsVirtualColumn(column)) {
+			file_types.push_back(bind_data.column_types[column]);
+		} else {
+			file_types.push_back(column == CV2VirtualColumnIndex(COLUMN_IDENTIFIER_EMPTY) ? LogicalType::BOOLEAN
+			                                                                              : LogicalType::BIGINT);
+		}
 	}
 	for (auto &entry : *expression_map) {
 		const auto position = entry.first.GetIndex();
@@ -1011,14 +1018,6 @@ duckdb_v2_data_source_init_global_get_column_index(duckdb_v2_data_source_init_gl
 		}
 		*column_index = columns[index];
 	});
-}
-
-DUCKDB_V2_ERROR duckdb_v2_data_source_init_global_get_row_count_only(duckdb_v2_data_source_init_global_info_handle info,
-                                                                     bool *row_count_only,
-                                                                     duckdb_v2_error_info_handle *err) {
-	DUCKDB_CHECK_ARG(info);
-	DUCKDB_CHECK_ARG(row_count_only);
-	return WithErrorHandler(err, [&]() { *row_count_only = Convert(info)->in_row_count_only; });
 }
 
 DUCKDB_V2_ERROR duckdb_v2_data_source_init_local_get_user_data(duckdb_v2_data_source_init_local_info_handle info,
