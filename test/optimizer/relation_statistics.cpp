@@ -78,6 +78,75 @@ static RelationStats CreateStats(const vector<ColumnBinding> &bindings, const ve
 	return result;
 }
 
+TEST_CASE("Child join optimizers preserve materialized CTE snapshots", "[optimizer][relation_statistics]") {
+	DuckDB db;
+	Connection connection(db);
+	LogicalDummyScan definition(TableIndex(100));
+	auto add_stats = [&](JoinOrderOptimizer &optimizer, idx_t index, idx_t rows) {
+		auto cte = TableIndex(index);
+		optimizer.AddMaterializedCTEStats(cte, CreateStats({ColumnBinding(cte, ProjectionIndex(0))}, {rows}, rows),
+		                                  definition);
+	};
+	auto require_missing = [&](JoinOrderOptimizer &optimizer, idx_t index) {
+		REQUIRE_FALSE(optimizer.GetMaterializedCTEDefinition(TableIndex(index)));
+		REQUIRE_THROWS_AS(optimizer.GetMaterializedCTEStats(TableIndex(index)), InternalException);
+	};
+
+	JoinOrderOptimizer parent(*connection.context);
+	auto empty_child = parent.CreateChildOptimizer();
+	add_stats(parent, 10, 10);
+	require_missing(empty_child, 10);
+
+	auto child = parent.CreateChildOptimizer();
+	auto sibling = parent.CreateChildOptimizer();
+	add_stats(parent, 20, 20);
+	require_missing(child, 20);
+	require_missing(sibling, 20);
+	add_stats(child, 30, 30);
+	require_missing(parent, 30);
+	require_missing(sibling, 30);
+	auto descendant = child.CreateChildOptimizer();
+	add_stats(child, 40, 40);
+	require_missing(descendant, 40);
+	REQUIRE(descendant.GetMaterializedCTEStats(TableIndex(30)).cardinality == 30);
+	REQUIRE(descendant.GetMaterializedCTEDefinition(TableIndex(10)).get() == &definition);
+
+	add_stats(child, 10, 999);
+	REQUIRE(child.GetMaterializedCTEStats(TableIndex(10)).cardinality == 10);
+	auto returned = child.GetMaterializedCTEStats(TableIndex(10));
+	returned.cardinality = 1;
+	returned.columns[0].current_domain.distinct_count = 1;
+	REQUIRE(child.GetMaterializedCTEStats(TableIndex(10)).columns[0].current_domain.distinct_count == 10);
+	REQUIRE(sibling.GetMaterializedCTEStats(TableIndex(10)).cardinality == 10);
+
+	auto surviving_child = [&]() {
+		JoinOrderOptimizer temporary(*connection.context);
+		add_stats(temporary, 50, 50);
+		return temporary.CreateChildOptimizer();
+	}();
+	REQUIRE(surviving_child.GetMaterializedCTEStats(TableIndex(50)).cardinality == 50);
+	REQUIRE(surviving_child.GetMaterializedCTEDefinition(TableIndex(50)).get() == &definition);
+}
+
+TEST_CASE("Child join optimizers share inherited materialized statistics", "[optimizer][relation_statistics]") {
+	DuckDB db;
+	Connection connection(db);
+	JoinOrderOptimizer parent(*connection.context);
+	auto cte = TableIndex(10);
+	auto stats = CreateStats({ColumnBinding(cte, ProjectionIndex(0))}, {10}, 10);
+	auto base_stats = make_shared_ptr<BaseStatistics>(NumericStats::CreateUnknown(LogicalType::INTEGER));
+	stats.columns[0].base_stats = base_stats;
+	parent.AddMaterializedCTEStats(cte, std::move(stats));
+	auto owners = base_stats.use_count();
+
+	auto child = parent.CreateChildOptimizer();
+	auto sibling = parent.CreateChildOptimizer();
+	auto descendant = child.CreateChildOptimizer();
+	REQUIRE(base_stats.use_count() == owners);
+	REQUIRE(descendant.GetMaterializedCTEStats(cte).cardinality == 10);
+	REQUIRE(sibling.GetMaterializedCTEStats(cte).cardinality == 10);
+}
+
 static JoinOrderOperator &AddOperator(vector<unique_ptr<JoinOrderOperator>> &operators, JoinRelationSetManager &sets,
                                       JoinRelationSet &left, JoinRelationSet &right, JoinOrderOperatorType type) {
 	auto op = make_uniq<JoinOrderOperator>(operators.size(), type, left, right, sets.Union(left, right),
