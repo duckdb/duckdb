@@ -109,6 +109,7 @@ void AggregateStateSpilling::ExportStates(ClientContext &context, const TupleDat
 	TupleDataScanState scan_state;
 	source.InitializeScan(scan_state, TupleDataPinProperties::DESTROY_AFTER_DONE);
 	while (source.Scan(scan_state, group_chunk)) {
+		context.FastInterruptCheck();
 		const auto count = group_chunk.size();
 		exported_chunk.Reset();
 		for (idx_t col_idx = 0; col_idx < column_count; col_idx++) {

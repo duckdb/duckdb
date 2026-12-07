@@ -74,9 +74,15 @@ public:
 		++total_reads;
 		if (IsDataRead(handle, nr_bytes, location)) {
 			++data_reads;
-			throw IOException("injected read-ahead I/O failure");
+			if (fail_data_reads.load()) {
+				throw IOException("injected read-ahead I/O failure");
+			}
 		}
 		LocalFileSystem::Read(handle, buffer, nr_bytes, location);
+	}
+
+	void DisableFailure() {
+		fail_data_reads = false;
 	}
 
 private:
@@ -90,6 +96,7 @@ private:
 	}
 
 	const string local_prefix;
+	std::atomic<bool> fail_data_reads {true};
 };
 
 class AsyncPoolBlockerState {
@@ -170,14 +177,18 @@ private:
 TEST_CASE("Read-ahead reports an async I/O failure instead of hanging or ending the scan early", "[api]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
-	REQUIRE_NO_FAIL(con.Query("SET async_threads=1"));
-	// a fixed depth has no memory governor, so the scan produces every job before it claims one and never parks
-	// on I/O that only the parked worker could run
-	REQUIRE_NO_FAIL(con.Query("SET read_ahead_depth=64"));
+	const auto threads = GENERATE(1, 4);
+	const auto read_ahead_depth = GENERATE(64, -1);
+	REQUIRE_NO_FAIL(con.Query(StringUtil::Format("SET threads=%d", threads)));
+	REQUIRE_NO_FAIL(con.Query(read_ahead_depth == -1 ? "SET async_threads=2" : "SET async_threads=1"));
+	REQUIRE_NO_FAIL(con.Query("PRAGMA verify_parallelism"));
+	REQUIRE_NO_FAIL(con.Query("SET memory_limit='128MiB'"));
+	REQUIRE_NO_FAIL(con.Query(StringUtil::Format("SET read_ahead_depth=%d", read_ahead_depth)));
+	REQUIRE_NO_FAIL(con.Query("CALL enable_logging('ReadAheadBudget')"));
 
 	// a few MB per file, so row-group reads sit well away from the footer and cannot ride along with it
 	auto fault_fs = make_uniq<ReadAheadFaultFileSystem>();
+	auto &fault_control = *fault_fs;
 	const vector<string> names {"a.parquet", "b.parquet", "c.parquet"};
 	string file_list;
 	for (auto &name : names) {
@@ -192,8 +203,13 @@ TEST_CASE("Read-ahead reports an async I/O failure instead of hanging or ending 
 	// with the worker parked the scan thread drains the queue itself, in order: the first file's I/O fails and
 	// records the error, and the file open queued behind it is retired instead of run, leaving that reader in
 	// OPENING - exactly the state the scan then waits on
-	AsyncPoolBlocker blocker(*con.context);
-	REQUIRE(blocker.WaitForStarted());
+	// The fixed-depth case deterministically exercises the retired-open ordering. The automatic-depth case
+	// leaves workers available and exercises an actual async read failure with charged reservations.
+	unique_ptr<AsyncPoolBlocker> blocker;
+	if (read_ahead_depth != -1) {
+		blocker = make_uniq<AsyncPoolBlocker>(*con.context);
+		REQUIRE(blocker->WaitForStarted());
+	}
 
 	auto pending = std::async(std::launch::async, [&]() {
 		// read a real column: count(*) is answered from the footer and never touches row-group data
@@ -211,5 +227,19 @@ TEST_CASE("Read-ahead reports an async I/O failure instead of hanging or ending 
 	REQUIRE(finished);
 	REQUIRE(result->HasError());
 	REQUIRE(StringUtil::Contains(result->GetError(), "injected read-ahead I/O failure"));
-	blocker.Release();
+	if (blocker) {
+		blocker->Release();
+	}
+	fault_control.DisableFailure();
+	auto recovered = con.Query("SELECT sum(i) FROM read_parquet([" + file_list + "])");
+	REQUIRE_NO_FAIL(*recovered);
+	REQUIRE(CHECK_COLUMN(recovered, 0, {Value::BIGINT(239999400000)}));
+	if (threads > 1) {
+		auto budget = con.Query(read_ahead_depth == -1
+		                            ? "SELECT max(pending_bytes) > 0 FROM duckdb_logs_parsed('ReadAheadBudget')"
+		                            : "SELECT count(*) > 0 AND bool_and(pending_bytes = 0) "
+		                              "FROM duckdb_logs_parsed('ReadAheadBudget')");
+		REQUIRE_NO_FAIL(*budget);
+		REQUIRE(CHECK_COLUMN(budget, 0, {Value::BOOLEAN(true)}));
+	}
 }

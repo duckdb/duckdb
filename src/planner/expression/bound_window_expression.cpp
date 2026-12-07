@@ -10,6 +10,8 @@
 
 namespace duckdb {
 
+BoundWindowExpression::~BoundWindowExpression() = default;
+
 BoundWindowExpression::BoundWindowExpression(LogicalType return_type, unique_ptr<BoundAggregateFunction> aggregate,
                                              unique_ptr<BoundWindowFunction> window, cow_ptr<FunctionData> bind_info)
     : Expression(window.get() ? window->window_enum : ExpressionType::WINDOW_AGGREGATE, ExpressionClass::BOUND_WINDOW,
