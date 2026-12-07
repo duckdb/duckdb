@@ -101,14 +101,7 @@ void CTEJoinFilterPusher::Optimize(LogicalOperator &op) {
 		}
 	}
 	unordered_map<TableIndex, RelationStats> restricted_stats;
-	bool refresh_candidates = false;
 	for (auto target : targets) {
-		if (refresh_candidates) {
-			// Producer rewrites invalidate operator references and consumer dependencies.
-			cte_info_map.clear();
-			FindCandidates(op);
-			refresh_candidates = false;
-		}
 		auto target_entry = cte_info_map.find(target);
 		if (target_entry == cte_info_map.end() || !HasValidDependency(*target_entry->second)) {
 			continue;
@@ -227,8 +220,11 @@ void CTEJoinFilterPusher::Optimize(LogicalOperator &op) {
 		restricted_stats.emplace(target, std::move(stats));
 		join->children.push_back(std::move(cte.children[0]));
 		join->children.push_back(std::move(source_plan));
+		// SEMI insertion preserves the CTE definitions; only its new reader changes the inventory.
+		if (!best->source_parent) {
+			cte_info_map[best->source]->references.push_back(join->children[1]->Cast<LogicalCTERef>());
+		}
 		cte.children[0] = std::move(join);
-		refresh_candidates = true;
 	}
 	return;
 }

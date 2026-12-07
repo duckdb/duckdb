@@ -671,7 +671,9 @@ unique_ptr<TableRef> PEGTransformerFactory::TransformNearestJoinBare(
 
 unique_ptr<TableRef> PEGTransformerFactory::TransformNearestValuesRef(PEGTransformer &transformer,
                                                                       unique_ptr<SelectStatement> values_clause) {
-	return make_uniq<SubqueryRef>(std::move(values_clause));
+	auto subquery_ref = make_uniq<SubqueryRef>(std::move(values_clause));
+	subquery_ref->lateral = SubqueryLateralType::IMPLICIT;
+	return std::move(subquery_ref);
 }
 
 unique_ptr<TableRef> PEGTransformerFactory::TransformNearestTableFunction(
@@ -687,6 +689,8 @@ unique_ptr<TableRef> PEGTransformerFactory::TransformNearestTableFunction(
 unique_ptr<TableRef> PEGTransformerFactory::TransformNearestTableSubquery(PEGTransformer &transformer,
                                                                           const optional<bool> &lateral,
                                                                           unique_ptr<TableRef> subquery_reference) {
+	subquery_reference->Cast<SubqueryRef>().lateral =
+	    lateral.value_or(false) ? SubqueryLateralType::EXPLICIT : SubqueryLateralType::IMPLICIT;
 	return subquery_reference;
 }
 
@@ -714,6 +718,7 @@ PEGTransformerFactory::TransformNearestParensTableRef(PEGTransformer &transforme
 	select_node->from_table = std::move(table_ref);
 	select_statement->node = std::move(select_node);
 	auto subquery = make_uniq<SubqueryRef>(std::move(select_statement));
+	subquery->lateral = SubqueryLateralType::FROM_CLAUSE_WRAPPER;
 	subquery->sample = std::move(*sample_clause);
 	return std::move(subquery);
 }
@@ -1397,6 +1402,8 @@ unique_ptr<TableRef> PEGTransformerFactory::TransformTableSubquery(PEGTransforme
 	if (lateral.value_or(false) && sample_clause) {
 		throw ParserException("TABLESAMPLE cannot be applied to a LATERAL subquery");
 	}
+	subquery_reference->Cast<SubqueryRef>().lateral =
+	    lateral.value_or(false) ? SubqueryLateralType::EXPLICIT : SubqueryLateralType::IMPLICIT;
 	if (table_alias_colon) {
 		subquery_reference->alias = *table_alias_colon;
 	}
@@ -1450,6 +1457,7 @@ unique_ptr<TableRef> PEGTransformerFactory::TransformValuesRef(PEGTransformer &t
 		throw ParserException("Table reference cannot have two aliases");
 	}
 	auto subquery_ref = make_uniq<SubqueryRef>(std::move(values_clause));
+	subquery_ref->lateral = SubqueryLateralType::IMPLICIT;
 	if (table_alias_colon) {
 		subquery_ref->alias = *table_alias_colon;
 	}
@@ -1480,6 +1488,7 @@ unique_ptr<TableRef> PEGTransformerFactory::TransformParensTableRef(PEGTransform
 	select_node->from_table = std::move(table_ref);
 	select_statement->node = std::move(select_node);
 	auto subquery = make_uniq<SubqueryRef>(std::move(select_statement));
+	subquery->lateral = SubqueryLateralType::FROM_CLAUSE_WRAPPER;
 	if (table_alias_colon) {
 		subquery->alias = *table_alias_colon;
 	}

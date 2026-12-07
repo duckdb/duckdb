@@ -1,0 +1,198 @@
+# name: test/sql/parser/recovery_rules/copy.test
+# description: Syntax errors that match the recovery rules of grammar/recovery/copy.gram
+# group: [recovery_rules]
+
+# CopyWithoutDirection
+
+statement error
+COPY t 'x.csv'
+----
+COPY needs a direction: COPY table TO 'file' writes the table to the file, COPY table FROM 'file' loads the file into the table
+
+statement error
+COPY s.t 'x.parquet' (FORMAT parquet)
+----
+COPY needs a direction: COPY table TO 'file' writes the table to the file, COPY table FROM 'file' loads the file into the table
+
+statement error
+COPY nothere TO 'x.csv'
+----
+Table with name nothere does not exist
+
+# CopyTableInto
+
+statement error
+COPY t INTO 'x.csv'
+----
+COPY takes TO or FROM, not INTO: COPY table TO 'file' writes the table to the file, COPY table FROM 'file' loads the file into the table
+
+statement error
+COPY s.t INTO 'x.parquet' (FORMAT parquet)
+----
+COPY takes TO or FROM, not INTO: COPY table TO 'file' writes the table to the file, COPY table FROM 'file' loads the file into the table
+
+statement error
+COPY nothere FROM 'x.csv'
+----
+Table with name nothere does not exist
+
+# CopyOptionsWithoutParentheses
+
+statement error
+COPY t TO 'x.csv' FORMAT csv
+----
+FORMAT is an option that goes in parentheses: (FORMAT csv, HEADER)
+
+statement error
+EXPORT DATABASE 'd' FORMAT parquet
+----
+FORMAT is an option that goes in parentheses: (FORMAT csv, HEADER)
+
+statement error
+COPY t TO 'x.csv' WITH FORMAT csv, HEADER
+----
+FORMAT is an option that goes in parentheses: (FORMAT csv, HEADER)
+
+statement error
+COPY (SELECT a FROM t) TO 'x.parquet' COMPRESSION zstd
+----
+COMPRESSION is an option that goes in parentheses: (FORMAT csv, HEADER)
+
+statement error
+COPY s.t (a, b) FROM 'x.csv' DELIM '|'
+----
+DELIM is an option that goes in parentheses: (FORMAT csv, HEADER)
+
+# behind options that are valid without parentheses
+
+statement error
+COPY t TO 'x.csv' WITH HEADER FORMAT csv
+----
+FORMAT is an option that goes in parentheses: (FORMAT csv, HEADER)
+
+statement error
+COPY t FROM 'x.csv' CSV, HEADER DELIM '|'
+----
+DELIM is an option that goes in parentheses: (FORMAT csv, HEADER)
+
+# the options are in parentheses; the older form of a few options is valid without them
+
+statement error
+COPY nothere TO 'x.csv' (FORMAT csv, HEADER)
+----
+Table with name nothere does not exist
+
+statement error
+COPY nothere FROM 'x.csv' WITH (DELIM '|')
+----
+Table with name nothere does not exist
+
+# CopyOptionWithEquals
+
+statement error
+COPY t TO 'x.csv' (FORMAT = csv)
+----
+COPY options are written without =: (FORMAT csv, HEADER true)
+
+statement error
+COPY (SELECT 1) TO 'x.csv' WITH (HEADER = true)
+----
+COPY options are written without =: (FORMAT csv, HEADER true)
+
+statement error
+COPY nothere TO 'x.csv' (FORMAT csv, HEADER true)
+----
+Table with name nothere does not exist
+
+# ExportDatabaseTo
+
+statement error
+EXPORT DATABASE TO 'd'
+----
+the directory follows DATABASE directly: EXPORT DATABASE 'directory'; EXPORT DATABASE name TO 'directory' exports the database of that name
+
+statement error
+IMPORT DATABASE FROM 'd'
+----
+the directory follows DATABASE directly: IMPORT DATABASE 'directory'; EXPORT DATABASE name TO 'directory' exports the database of that name
+
+statement error
+EXPORT DATABASE TO 'd' (FORMAT parquet)
+----
+the directory follows DATABASE directly: EXPORT DATABASE 'directory'; EXPORT DATABASE name TO 'directory' exports the database of that name
+
+# the name of a database in front of TO
+
+statement error
+EXPORT DATABASE "nodb" TO 'd'
+----
+Catalog "nodb" does not exist
+
+# AttachOptionWithoutParentheses
+
+statement error
+ATTACH 'x.db' AS y READ_ONLY
+----
+the options of ATTACH go in parentheses, write (READ_ONLY)
+
+statement error
+ATTACH IF NOT EXISTS 'x.db' AS y READ_WRITE
+----
+the options of ATTACH go in parentheses, write (READ_WRITE)
+
+statement ok
+ATTACH ':memory:' AS read_only
+
+statement ok
+DETACH read_only
+
+# PivotForWithoutIn
+
+statement error
+SELECT * FROM t PIVOT (sum(c) FOR a (1, 2))
+----
+the values of a pivot column follow IN: FOR column IN (value, ...)
+
+statement error
+SELECT x FROM (SELECT * FROM t PIVOT (sum(c), count(*) FOR a ('x', 'y'))) AS q
+----
+the values of a pivot column follow IN: FOR column IN (value, ...)
+
+statement error
+SELECT * FROM t PIVOT (sum(c) FOR a IN (1, 2))
+----
+Table with name t does not exist
+
+# PivotGroupByBeforeUsing
+
+statement error
+PIVOT t ON a GROUP BY b USING sum(c)
+----
+in PIVOT, USING comes before GROUP BY: PIVOT ... ON ... USING ... GROUP BY ...
+
+statement error
+PIVOT_WIDER s.t ON a, d GROUP BY b, e USING sum(c), max(c)
+----
+in PIVOT, USING comes before GROUP BY: PIVOT ... ON ... USING ... GROUP BY ...
+
+statement error
+PIVOT t ON a USING sum(c) GROUP BY b
+----
+Table with name t does not exist
+
+# UnpivotWithoutInto
+
+statement error
+UNPIVOT t ON a, c NAME n VALUE v
+----
+the output columns of UNPIVOT follow INTO: INTO NAME name_column VALUE value_column
+
+statement error
+SELECT * FROM (UNPIVOT t ON COLUMNS(*) NAME n VALUES v) AS q
+----
+the output columns of UNPIVOT follow INTO: INTO NAME name_column VALUE value_column
+
+statement error
+UNPIVOT t ON a, c INTO NAME n VALUE v
+----
+Table with name t does not exist

@@ -193,12 +193,8 @@ private:
 			auto &ref = op.Cast<LogicalCTERef>();
 			auto owner = active_ctes.find(ref.cte_index);
 			if (owner != active_ctes.end()) {
-				optional_ptr<LogicalFilter> filter;
-				if (parent && parent->type == LogicalOperatorType::LOGICAL_FILTER) {
-					filter = parent->Cast<LogicalFilter>();
-				}
 				auto &context = owner->second.get();
-				context.info.consumers.push_back({ref, filter});
+				context.info.consumers.emplace_back(ref, parent);
 				if (recursive_depth > context.recursive_depth) {
 					// An empty recursive frontier can skip this reader even though its producer runs.
 					context.conditional_consumers.insert(ref);

@@ -13,3 +13,17 @@ query I
 SELECT json_deserialize_sql(json_serialize_sql('SELECT 1 AS "", 2, struct_pack("" := 4, b := 5)', skip_default := true));
 ----
 SELECT 1 AS "", 2, struct_pack("" := 4, b := 5)
+
+statement ok
+CREATE TABLE t AS SELECT 1 AS "", 'x' AS b, 2 AS c
+
+# a reference to an empty column name passes the deserialization checks
+query II
+SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT "", t."" FROM t'));
+----
+1	1
+
+query II
+SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT * FROM (SELECT "", b FROM t) PIVOT (count(*) FOR b IN (''x'') GROUP BY "")'));
+----
+1	1

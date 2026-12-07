@@ -202,7 +202,9 @@ static bool HasUnsupportedVariantKeys(const VariantNode &node) {
 
 bool ConstantExpression::RequiresTypeWitness(const LogicalType &type) {
 	return TypeVisitor::Contains(type, [&](const LogicalType &child) {
+		// an empty TUPLE has no type name, only its constructor row()
 		return child.IsAggregateState() || child.id() == LogicalTypeId::TYPE ||
+		       (child.id() == LogicalTypeId::TUPLE && StructType::GetChildCount(child) == 0) ||
 		       ((child.id() == LogicalTypeId::GEOMETRY || child.id() == LogicalTypeId::GEOGRAPHY) &&
 		        GeoType::HasCRS(child)) ||
 		       (type.id() != LogicalTypeId::VARCHAR && child.id() == LogicalTypeId::VARCHAR &&
