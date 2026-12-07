@@ -601,6 +601,9 @@ RelationStats RelationStatisticsHelper::ExtractGetStats(LogicalGet &get, ClientC
 RelationStats RelationStatisticsHelper::ExtractGetStats(LogicalGet &get, ClientContext &context,
                                                         const NodeStatistics &source_stats) {
 	D_ASSERT(source_stats.has_estimated_cardinality);
+	if (get.table_filters.HasFilters()) {
+		get.table_filters.Verify(get);
+	}
 	auto base_table_cardinality = source_stats.estimated_cardinality;
 	RelationStats result;
 	result.cardinality = base_table_cardinality;
@@ -634,6 +637,13 @@ RelationStats RelationStatisticsHelper::ExtractGetStats(LogicalGet &get, ClientC
 	}
 	RelationColumnStatsLookup columns(result);
 	FilterEstimate estimate {base_table_cardinality, true};
+	bool can_skip_evaluation = true;
+	get.table_filters.VisitFilters([&](const TableFilter &entry, array_ptr<const ProjectionIndex>) {
+		const auto &filter = ExpressionFilter::GetExpressionFilter(entry, "ExtractGetStats");
+		if (!ExpressionFilter::IsPruningOnlyExpression(*filter.expr)) {
+			can_skip_evaluation &= !filter.expr->CanThrow();
+		}
+	});
 	for (auto &entry : get.table_filters.ColumnFilters()) {
 		auto &filter = ExpressionFilter::GetExpressionFilter(entry.Filter(), "ExtractGetStats");
 		vector<ColumnBinding> bindings {ColumnBinding(get.table_index, entry.GetIndex())};
@@ -658,13 +668,14 @@ RelationStats RelationStatisticsHelper::ExtractGetStats(LogicalGet &get, ClientC
 			current_estimate = MinValue(current_estimate, FilterFraction(base_table_cardinality, DEFAULT_SELECTIVITY));
 		}
 		// an estimate of at most one row cannot be improved
-		if (current_estimate > 1) {
+		if (can_skip_evaluation && current_estimate > 1) {
 			auto zonemap_bound = ZonemapFilterBound(get, context, current_estimate);
 			if (zonemap_bound.IsValid()) {
 				estimate.Combine({zonemap_bound.GetIndex(), true, zonemap_bound.GetIndex() == 0});
 			}
 		}
 	}
+	estimate.proven_empty &= can_skip_evaluation;
 	ApplyFilterEstimate(result, estimate);
 	for (auto &entry : get.table_filters.ColumnFilters()) {
 		if (ExpressionFilter::IsOptionalFilter(entry.Filter())) {

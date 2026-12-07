@@ -60,6 +60,7 @@ public:
 	static unique_ptr<ExpressionFilter> CreateSelectivityOptionalFilter(unique_ptr<Expression> child_expr,
 	                                                                    const LogicalType &column_type,
 	                                                                    SelectivityOptionalFilterType type);
+	static void CopyVerificationStats(const Expression &source, Expression &target);
 	bool IsColumnNotNullFilter() const;
 	static bool IsSimpleFilterColumnRef(const Expression &expr);
 	//! Whether a literal IN can use the native single-column scan executor.
@@ -128,7 +129,11 @@ public:
 	string DebugToString() const;
 	bool Equals(const ExpressionFilter &other) const;
 	unique_ptr<ExpressionFilter> Copy() const;
+	unique_ptr<ExpressionFilter> CopyWithVerificationStats() const;
 	unique_ptr<Expression> ToExpression(const Expression &column) const override;
+	//! Bind a logical predicate to the declared scan inputs.
+	static unique_ptr<Expression> ToScanExpression(unique_ptr<Expression> expression, const LogicalGet &get,
+	                                               array_ptr<const ProjectionIndex> columns);
 	//! Convert visible input references to logical bindings using the declared scan projections.
 	unique_ptr<Expression> ToExpression(const LogicalGet &get, array_ptr<const ProjectionIndex> columns) const;
 	void Serialize(Serializer &serializer) const override;

@@ -27,6 +27,7 @@ add_library_unity(
   relation_statistics.cpp
   remove_unused_columns.cpp
   runtime_filter_schedule.cpp
+  scan_filter_binding.cpp
   source_cardinality_bounds.cpp
   unchecked_cast.cpp
   union_alls.cpp)

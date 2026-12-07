@@ -95,6 +95,12 @@ public:
 	const Identifier &GetColumnName(const ColumnIndex &column_index) const;
 	Identifier GetColumnAlias(const ColumnIndex &column_index) const;
 
+	//! Whether this scan mode permits TableFilter pushdown.
+	bool SupportsFilterPushdown() const;
+	//! Ask the provider to execute a logical predicate with its declared scan projection inputs.
+	bool CanPushdownExpression(ClientContext &context, Expression &expression,
+	                           array_ptr<const ProjectionIndex> scan_inputs) const;
+
 public:
 	void SetColumnIds(vector<ColumnIndex> &&column_ids);
 	ProjectionIndex AddColumnId(column_t column_id);
