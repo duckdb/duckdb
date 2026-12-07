@@ -85,6 +85,10 @@ public:
 	//! Whether the call that bound this data, the function and its arguments, identifies what its scan reads, i.e.
 	//! the bind data adds no identity of its own
 	DUCKDB_API virtual bool IsIdentifiedByCall() const;
+	//! Whether re-binding the call that bound this data reproduces it, as long as no optimizer pass has touched it.
+	//! Lets a plan be verified through a serialization round trip right after planning even when the bind data
+	//! cannot be serialized and the bound statement cannot be cached
+	DUCKDB_API virtual bool SupportSerializationByRebind() const;
 
 	template <class TARGET>
 	TARGET &Cast() {
