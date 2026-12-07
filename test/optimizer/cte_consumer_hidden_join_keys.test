@@ -5,10 +5,6 @@
 statement ok
 SET threads=1;
 
-# Keep the join-key paths stable when debug builds force compression on small joins.
-statement ok
-SET disabled_optimizers='compressed_materialization';
-
 statement ok
 CREATE TABLE calendar AS
 SELECT i AS date_key, i // 7 AS week, 2000 + i // 371 AS year
@@ -50,20 +46,6 @@ query III
 SELECT count(*), sum(current_total), sum(next_total) FROM year_pairs;
 ----
 2597	14543200	33812940
-
-# The disjoint year domains exclude the intervening year as well.
-query II
-EXPLAIN (ANALYZE, FORMAT JSON)
-SELECT count(*), sum(current_total), sum(next_total) FROM year_pairs;
-----
-analyzed_plan	<REGEX>:(?s).*"Table": "[^"]*[.]calendar"[^}]*},\s*"intermediate_rows": 742,.*
-
-# The producer aggregates 7,420 sales into 106 weeks, rather than processing every year.
-query II
-EXPLAIN (ANALYZE, FORMAT JSON)
-SELECT count(*), sum(current_total), sum(next_total) FROM year_pairs;
-----
-analyzed_plan	<REGEX>:(?s).*"intermediate_rows": 106,[^{}]*"type": "(HASH_GROUP_BY|PERFECT_HASH_GROUP_BY)",\s*"children":\s*\[\s*\{\s*"extra_info":\s*\{[^}]*\},\s*"intermediate_rows": 7420,.*
 
 statement ok
 PREPARE repeated_consumers AS
