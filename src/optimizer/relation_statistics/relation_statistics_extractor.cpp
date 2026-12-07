@@ -111,6 +111,14 @@ bool RelationStatsExtractor::MapProjectionGroups(LogicalOperator &op, vector<idx
 	return true;
 }
 
+optional_ptr<LogicalOperator> RelationStatsExtractor::GetGroupingCTEDefinition(const LogicalCTERef &ref) {
+	auto definition = GetCTEDefinition(ref);
+	if (!definition || group_input_layouts.GetColumnCount(*definition) != ref.chunk_types.size()) {
+		return nullptr;
+	}
+	return definition;
+}
+
 optional_idx RelationStatsExtractor::MapJoinGroups(LogicalOperator &op, vector<idx_t> &groups) {
 	D_ASSERT(!groups.empty());
 	optional_ptr<LogicalComparisonJoin> join;
@@ -168,12 +176,7 @@ optional<CardinalityValue> RelationStatsExtractor::EstimateGroupingSourceRows(Lo
 			scope.Push(*current);
 			current = *current->children[1];
 		} else if (current->type == LogicalOperatorType::LOGICAL_CTE_REF) {
-			auto &ref = current->Cast<LogicalCTERef>();
-			auto definition = GetCTEDefinition(ref);
-			if (!definition || group_input_layouts.GetColumnCount(*definition) != ref.chunk_types.size()) {
-				return {};
-			}
-			current = definition;
+			current = GetGroupingCTEDefinition(current->Cast<LogicalCTERef>());
 		} else if (current->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
 		           current->type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT) {
 			auto child = MapJoinGroups(*current, groups);
@@ -227,9 +230,8 @@ RelationStatsExtractor::PrepareGroupEstimate(LogicalOperator &op, vector<idx_t> 
 	    MapProjectionGroups(op, groups)) {
 		inputs.emplace_back(*op.children[0], std::move(groups));
 	} else if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
-		auto &ref = op.Cast<LogicalCTERef>();
-		auto definition = GetCTEDefinition(ref);
-		if (!definition || group_input_layouts.Get(*definition)->bindings.size() != ref.chunk_types.size()) {
+		auto definition = GetGroupingCTEDefinition(op.Cast<LogicalCTERef>());
+		if (!definition) {
 			estimate.cardinality = {};
 		} else {
 			inputs.emplace_back(*definition, std::move(groups));

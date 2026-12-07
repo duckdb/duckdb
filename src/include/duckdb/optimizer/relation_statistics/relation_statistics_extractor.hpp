@@ -84,6 +84,7 @@ private:
 	bool CanRefineUnionGroups(LogicalOperator &op);
 	bool MapProjectionGroups(LogicalOperator &op, vector<idx_t> &groups);
 	optional_idx MapJoinGroups(LogicalOperator &op, vector<idx_t> &groups);
+	optional_ptr<LogicalOperator> GetGroupingCTEDefinition(const LogicalCTERef &ref);
 	vector<group_input_t> PrepareGroupEstimate(LogicalOperator &op, vector<idx_t> groups, GroupEstimate &estimate);
 	optional<RelationStats> ExtractInternal(LogicalOperator &op);
 	optional<RelationStats> ExtractCTERef(LogicalCTERef &cte_ref);

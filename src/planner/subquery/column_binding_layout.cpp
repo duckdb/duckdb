@@ -101,16 +101,19 @@ idx_t ColumnBindingLayoutCache::GetColumnCount(LogicalOperator &op) {
 			continue;
 		}
 		auto input = GetLayoutInput(node);
-		auto is_join = node.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
-		               node.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT;
-		if (!input && !is_join) {
+		auto join = node.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN
+		                ? optional_ptr<LogicalJoin>(node.Cast<LogicalComparisonJoin>())
+		                : nullptr;
+		if (!input && !join && node.type != LogicalOperatorType::LOGICAL_CROSS_PRODUCT) {
 			auto layout = Get(node);
 			entries.emplace(node, CacheEntry(layout->bindings.size()));
 			continue;
 		}
 		bool missing_input = false;
-		for (auto &child : node.children) {
-			if ((!input || input == child.get()) && entries.find(*child) == entries.end()) {
+		for (idx_t child_index = 0; child_index < node.children.size(); child_index++) {
+			auto &child = node.children[child_index];
+			if ((!input || input == child.get()) && (!join || join->ProjectsInput(child_index)) &&
+			    entries.find(*child) == entries.end()) {
 				pending.push_back(*child);
 				missing_input = true;
 			}
@@ -122,29 +125,9 @@ idx_t ColumnBindingLayoutCache::GetColumnCount(LogicalOperator &op) {
 			entries.emplace(node, entries.at(*input));
 			continue;
 		}
-		auto left = entries.at(*node.children[0]).GetColumnCount();
-		auto right = entries.at(*node.children[1]).GetColumnCount();
-		if (node.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
-			auto &join = node.Cast<LogicalComparisonJoin>();
-			left = join.left_projection_map.empty() ? left : join.left_projection_map.size();
-			right = join.right_projection_map.empty() ? right : join.right_projection_map.size();
-			switch (join.join_type) {
-			case JoinType::RIGHT_SEMI:
-			case JoinType::RIGHT_ANTI:
-				left = 0;
-				break;
-			case JoinType::SEMI:
-			case JoinType::ANTI:
-				right = 0;
-				break;
-			case JoinType::MARK:
-				right = 1;
-				break;
-			default:
-				break;
-			}
-		}
-		entries.emplace(node, CacheEntry(left + right));
+		auto left = join && !join->ProjectsInput(0) ? 0 : entries.at(*node.children[0]).GetColumnCount();
+		auto right = join && !join->ProjectsInput(1) ? 0 : entries.at(*node.children[1]).GetColumnCount();
+		entries.emplace(node, CacheEntry(join ? join->GetOutputColumnCount(left, right) : left + right));
 	}
 	return entries.at(op).GetColumnCount();
 }
