@@ -24,7 +24,7 @@ static size_t GetMultibyteCharLength(const char c) {
 
 Regex::Regex(const std::string &pattern, RegexOptions options) {
 	RE2::Options o;
-	o.set_case_sensitive(options == RegexOptions::CASE_INSENSITIVE);
+	o.set_case_sensitive(options != RegexOptions::CASE_INSENSITIVE);
 	regex = duckdb::make_shared_ptr<duckdb_re2::RE2>(StringPiece(pattern), o);
 }
 

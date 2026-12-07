@@ -85,6 +85,7 @@ add_library_unity(
   test_vector_buffer_validity.cpp
   test_wide_decimal_cast.cpp
   test_lazy_vector.cpp
+  test_re2_regex.cpp
   test_musl_stack_size.cpp)
 
 # Keep platform semaphore headers separate from DuckDB using-directives.
