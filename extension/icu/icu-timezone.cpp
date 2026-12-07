@@ -600,7 +600,7 @@ struct ICUTimeZoneFunc : public ICUDateFunc {
 		    max->GetLogicalType().GetTypeId() != cxx::LogicalTypeId::VARCHAR) {
 			return nullptr;
 		}
-		// equal bounds can be prefixes of longer names, unless no name is longer than them
+		// equal bounds can be truncated prefixes of longer names
 		string tz_name(min->Get<cxx::varchar_t>().view());
 		if (tz_name != max->Get<cxx::varchar_t>().view() || max_length->Get<uint64_t>() != tz_name.size()) {
 			return nullptr;
