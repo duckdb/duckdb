@@ -415,8 +415,9 @@ WHERE b > 107 ORDER BY b;
 108
 109
 
+# The view is temporary: versions before v2.0.0 do not have the option and cannot bind a view left in the database
 statement ok
-CREATE VIEW column_stats_entries_twice_view AS
+CREATE TEMPORARY VIEW column_stats_entries_twice_view AS
 SELECT a FROM read_parquet('{TEST_DIR}/column_stats_entries_twice.parquet',
     schema := MAP {'p': {name: 'x', type: 'VARCHAR', default_value: NULL::VARCHAR},
                    'q': {name: 'x', type: 'BIGINT', default_value: NULL::VARCHAR}},
