@@ -22,6 +22,7 @@ public:
 	duckdb_v2_copy_to_flush_callback_fn to_flush_cb = nullptr;
 	duckdb_v2_copy_to_finalize_callback_fn to_finalize_cb = nullptr;
 	duckdb_v2_copy_to_statistics_callback_fn to_statistics_cb = nullptr;
+	duckdb_v2_copy_to_file_size_callback_fn to_file_size_cb = nullptr;
 	// COPY ... FROM
 	duckdb_v2_copy_from_bind_callback_fn from_bind_cb = nullptr;
 	//! The data source the COPY FROM side scans with. The bind data of a statement refers to it, which the function
@@ -35,7 +36,7 @@ public:
 
 	bool HasCopyTo() const {
 		return to_bind_cb || to_batch_size_cb || to_init_cb || to_batch_cb || to_flush_cb || to_finalize_cb ||
-		       to_statistics_cb;
+		       to_statistics_cb || to_file_size_cb;
 	}
 	bool HasCopyFrom() const {
 		return from_bind_cb || from_source_set;
@@ -99,6 +100,10 @@ public:
 	CV2UserData handle;
 	//! Where the statistics of the file are reported, when the statement asks for them
 	optional_ptr<CopyFunctionFileStatistics> written_statistics;
+	//! What the file size hook needs, as the engine calls it with the global state alone
+	duckdb_v2_copy_to_file_size_callback_fn file_size_cb = nullptr;
+	void *user_data = nullptr;
+	void *bind_data = nullptr;
 	//! Serializes the flushes of callers that sink into the file directly (see CV2CopyToSink)
 	mutex flush_lock;
 };
@@ -236,6 +241,9 @@ public:
 
 	idx_t out_row_count = 0;
 	idx_t out_file_size_bytes = 0;
+	bool out_has_footer_size = false;
+	idx_t out_footer_size_bytes = 0;
+	InsertionOrderPreservingMap<Value> out_extra_info;
 };
 
 static auto Convert(duckdb_v2_copy_to_statistics_info_handle info) -> CV2CopyToStatisticsInfo * {
@@ -369,6 +377,9 @@ static auto CV2CopyToInitGlobal(ClientContext &context, const FunctionData &bind
 	}
 
 	auto result = make_uniq<CV2CopyToGlobalState>();
+	result->file_size_cb = info.to_file_size_cb;
+	result->user_data = args.in_user_data;
+	result->bind_data = args.in_bind_data;
 	if (args.out_init_data.ptr) {
 		result->handle = CV2UserData(args.out_init_data.ptr, args.out_init_data.destroy, args.out_init_data.equals);
 	}
@@ -446,6 +457,12 @@ static auto CV2CopyToReportStatistics(ClientContext &context, const FunctionData
 	}
 	gstate.written_statistics->row_count = args.out_row_count;
 	gstate.written_statistics->file_size_bytes = args.out_file_size_bytes;
+	if (args.out_has_footer_size) {
+		gstate.written_statistics->footer_size_bytes = Value::UBIGINT(args.out_footer_size_bytes);
+	}
+	for (auto &entry : args.out_extra_info) {
+		gstate.written_statistics->extra_info.insert(entry.first, entry.second);
+	}
 }
 
 static auto CV2CopyToFinalize(ClientContext &context, const FunctionData &bind_data, GlobalFunctionData &gstate_p)
@@ -473,6 +490,24 @@ static auto CV2CopyToFinalize(ClientContext &context, const FunctionData &bind_d
 	if (gstate.written_statistics) {
 		CV2CopyToReportStatistics(context, bind_data, gstate);
 	}
+}
+
+//! The engine asks for the size of the file being written to decide whether to rotate to the next one
+static auto CV2CopyToFileSize(GlobalFunctionData &gstate_p) -> idx_t {
+	auto &gstate = gstate_p.Cast<CV2CopyToGlobalState>();
+
+	CV2CopyToStatisticsInfo args = {};
+	args.in_user_data = gstate.user_data;
+	args.in_bind_data = gstate.bind_data;
+	args.in_init_data = gstate.handle.GetData();
+
+	CV2ErrorInfo err = {};
+	auto err_ptr = Convert(&err);
+	gstate.file_size_cb(Convert(&args), &err_ptr);
+	if (err.HasError()) {
+		err.ThrowAsException();
+	}
+	return args.out_file_size_bytes;
 }
 
 //! The engine asks where to report the statistics of a file right after creating it, before anything is written to it
@@ -632,6 +667,9 @@ public:
 			function.execution_mode = CV2CopyToExecutionMode;
 			if (function_info->to_batch_size_cb) {
 				function.desired_batch_size = CV2CopyToBatchSize;
+			}
+			if (function_info->to_file_size_cb) {
+				function.file_size_bytes = CV2CopyToFileSize;
 			}
 			if (function_info->to_statistics_cb) {
 				function.copy_to_get_written_statistics = CV2CopyToGetWrittenStatistics;
@@ -1264,4 +1302,37 @@ DUCKDB_V2_ERROR duckdb_v2_copy_to_statistics_set_file_size(duckdb_v2_copy_to_sta
                                                            idx_t file_size_bytes, duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(info);
 	return WithErrorHandler(err, [&]() { Convert(info)->out_file_size_bytes = file_size_bytes; });
+}
+
+DUCKDB_V2_ERROR duckdb_v2_copy_to_set_file_size_callback(duckdb_v2_copy_function_handle function,
+                                                         duckdb_v2_copy_to_file_size_callback_fn callback,
+                                                         duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(function);
+	return WithErrorHandler(err, [&]() { Convert(function)->info.to_file_size_cb = callback; });
+}
+
+DUCKDB_V2_ERROR duckdb_v2_copy_to_statistics_set_footer_size(duckdb_v2_copy_to_statistics_info_handle info,
+                                                             idx_t footer_size_bytes,
+                                                             duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(info);
+	return WithErrorHandler(err, [&]() {
+		Convert(info)->out_has_footer_size = true;
+		Convert(info)->out_footer_size_bytes = footer_size_bytes;
+	});
+}
+
+DUCKDB_V2_ERROR duckdb_v2_copy_to_statistics_set_extra_info(duckdb_v2_copy_to_statistics_info_handle info,
+                                                            const char *name, idx_t name_length, idx_t value,
+                                                            duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(info);
+	DUCKDB_CHECK_ARG(name);
+	return WithErrorHandler(err, [&]() {
+		auto &extra_info = Convert(info)->out_extra_info;
+		duckdb::string key(name, name_length);
+		auto existing = extra_info.find(key);
+		if (existing != extra_info.end()) {
+			extra_info.erase(existing);
+		}
+		extra_info.insert(key, duckdb::Value::UBIGINT(value));
+	});
 }

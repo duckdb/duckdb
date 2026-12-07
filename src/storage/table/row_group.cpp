@@ -1443,16 +1443,16 @@ void RowGroup::Append(RowGroupAppendState &state, DataChunk &chunk, idx_t append
 
 void RowGroup::FinalizeAppend(RowGroupAppendState &state) {
 	auto &parent_stats = state.parent.stats;
-	if (parent_stats.Empty()) {
+	if (parent_stats.empty()) {
 		for (idx_t c = 0; c < GetColumnCount(); c++) {
 			auto &col_data = GetColumn(c);
 			col_data.FinalizeAppend(nullptr, state.states[c]);
 		}
 	} else {
-		auto stats_lock = parent_stats.GetLock();
+		D_ASSERT(parent_stats.size() == GetColumnCount());
 		for (idx_t c = 0; c < GetColumnCount(); c++) {
 			auto &col_data = GetColumn(c);
-			col_data.FinalizeAppend(parent_stats.GetStats(*stats_lock, c).Statistics(), state.states[c]);
+			col_data.FinalizeAppend(parent_stats[c].Statistics(), state.states[c]);
 		}
 	}
 }
