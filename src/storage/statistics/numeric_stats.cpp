@@ -508,7 +508,7 @@ Value NumericValueUnionToValue(const LogicalType &type, const NumericValueUnion 
 
 template <class T>
 static bool MinIsAtMostMax(const BaseStatistics &stats) {
-	return !GreaterThan::Operation(NumericStats::GetMinUnsafe<T>(stats), NumericStats::GetMaxUnsafe<T>(stats));
+	return LessThanEquals::Operation(NumericStats::GetMinUnsafe<T>(stats), NumericStats::GetMaxUnsafe<T>(stats));
 }
 
 bool NumericStats::HasMinMax(const BaseStatistics &stats) {
