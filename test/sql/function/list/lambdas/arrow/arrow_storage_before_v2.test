@@ -18,6 +18,22 @@ statement ok
 CREATE MACRO v15.m(l) AS list_transform(l, (x, i) -> x + i)
 
 statement ok
+CREATE TABLE v15.t(j INTEGER)
+
+statement ok
+INSERT INTO v15.t VALUES (1), (1), (2)
+
+statement ok
+CREATE VIEW v15.shadowed AS SELECT (SELECT max(list_transform([4], j -> j + 1)[1])) AS r FROM v15.t
+
+query I
+SELECT r FROM v15.shadowed
+----
+5
+5
+5
+
+statement ok
 DETACH v15
 
 statement ok
@@ -94,6 +110,13 @@ SET lambda_syntax = 'DISABLE_SINGLE_ARROW'
 
 statement ok
 CALL truncate_duckdb_logs()
+
+query I
+SELECT r FROM v15.shadowed
+----
+5
+5
+5
 
 query I
 SELECT r FROM v15.v

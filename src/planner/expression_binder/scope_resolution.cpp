@@ -204,7 +204,7 @@ static void CollectResolvableColumns(ColumnQualifier &qualifier, ParsedExpressio
 		string error_message;
 		auto parameters = lambda.ExtractColumnRefExpressions(error_message);
 		if (!error_message.empty() ||
-		    (lambda.GetLambdaSyntaxType() == LambdaSyntaxType::SINGLE_ARROW && resolve_arrows && !lambda_argument)) {
+		    (lambda.GetLambdaSyntaxType() != LambdaSyntaxType::LAMBDA_KEYWORD && resolve_arrows && !lambda_argument)) {
 			// JSON arrows have two ordinary expression operands.
 			CollectResolvableColumns(qualifier, *lambda.LeftMutable(), lambda_params, result, false, resolve_arrows);
 			CollectResolvableColumns(qualifier, *lambda.RightMutable(), lambda_params, result, false, resolve_arrows);
@@ -237,7 +237,7 @@ static void CollectResolvableColumns(ColumnQualifier &qualifier, ParsedExpressio
 				}
 			}
 		}
-		// Preserve ownership resolution inside macro arguments until ordinary expansion.
+		// Macro arguments retain existing ownership handling; selected bodies are not inspected here.
 		const bool unresolved_macro = !entry || entry->type == CatalogType::MACRO_ENTRY;
 		optional_ptr<ParsedExpression> lambda_expr;
 		if (lambda_index.IsValid() && lambda_index.GetIndex() < function.GetArguments().size()) {

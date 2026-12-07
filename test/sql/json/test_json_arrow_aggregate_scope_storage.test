@@ -1,0 +1,67 @@
+# name: test/sql/json/test_json_arrow_aggregate_scope_storage.test
+# description: Correlated JSON arrow aggregate ownership survives storage round trips
+# group: [json]
+
+require json
+
+statement ok
+ATTACH '{TEST_DIR}/json_arrow_scope_v15.db' AS v15 (STORAGE_VERSION 'v1.5.0');
+
+statement ok
+CREATE TABLE v15.t(j JSON);
+
+statement ok
+INSERT INTO v15.t VALUES ('{"a":1}'), ('{"a":1}'), ('{"a":2}');
+
+statement ok
+CREATE VIEW v15.v AS SELECT (SELECT max(j -> 'a')) AS value FROM v15.t;
+
+query T
+SELECT * FROM v15.v;
+----
+2
+
+statement ok
+DETACH v15;
+
+statement ok
+ATTACH '{TEST_DIR}/json_arrow_scope_v15.db' AS v15;
+
+query T
+SELECT * FROM v15.v;
+----
+2
+
+statement ok
+DETACH v15;
+
+statement ok
+ATTACH '{TEST_DIR}/json_arrow_scope_v20.db' AS v20 (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+CREATE TABLE v20.t(j JSON);
+
+statement ok
+INSERT INTO v20.t VALUES ('{"a":1}'), ('{"a":1}'), ('{"a":2}');
+
+statement ok
+CREATE VIEW v20.v AS SELECT (SELECT max(j -> 'a')) AS value FROM v20.t;
+
+query T
+SELECT * FROM v20.v;
+----
+2
+
+statement ok
+DETACH v20;
+
+statement ok
+ATTACH '{TEST_DIR}/json_arrow_scope_v20.db' AS v20;
+
+query T
+SELECT * FROM v20.v;
+----
+2
+
+statement ok
+DETACH v20;
