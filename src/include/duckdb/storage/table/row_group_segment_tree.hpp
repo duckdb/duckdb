@@ -28,6 +28,8 @@ public:
 	}
 	//! The number of row groups, including the ones that are not loaded yet, without loading them
 	idx_t GetRowGroupCountWithoutLoading() const;
+	//! Whether every row group is loaded, so that nothing reads the row group pointers on disk any more
+	bool AllRowGroupsLoaded() const;
 
 protected:
 	optional<LoadedSegment<RowGroup>> LoadSegment() const override;

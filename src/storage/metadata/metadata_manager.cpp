@@ -276,6 +276,17 @@ void MetadataManager::ClassifyAttachBlocks() {
 	}
 }
 
+bool MetadataManager::SeparatesPools() {
+	lock_guard<mutex> guard(block_lock);
+	return blocks.size() >= METADATA_LOCALITY_MIN_BLOCKS;
+}
+
+bool MetadataManager::InAttachPool(MetaBlockPointer pointer) {
+	lock_guard<mutex> guard(block_lock);
+	auto entry = blocks.find(pointer.GetBlockId());
+	return entry != blocks.end() && entry->second.pool == MetadataPool::ATTACH;
+}
+
 void MetadataManager::AddBlock(unique_lock<mutex> &block_lock, MetadataBlock new_block, bool if_exists) {
 	D_ASSERT(block_lock.owns_lock());
 	if (blocks.find(new_block.block_id) != blocks.end()) {

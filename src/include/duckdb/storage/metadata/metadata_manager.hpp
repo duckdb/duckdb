@@ -91,6 +91,10 @@ public:
 	void AddAttachPointers(const vector<MetaBlockPointer> &pointers);
 	//! Puts the blocks whose contents loading the database mostly read into the attach pool
 	void ClassifyAttachBlocks();
+	//! Whether the pools use blocks of their own, which they do once there are a few metadata blocks
+	bool SeparatesPools();
+	//! Whether the block of a pointer belongs to the attach pool
+	bool InAttachPool(MetaBlockPointer pointer);
 	MetadataHandle Pin(const MetadataPointer &pointer);
 
 	MetadataHandle Pin(Context &context, const MetadataPointer &pointer);

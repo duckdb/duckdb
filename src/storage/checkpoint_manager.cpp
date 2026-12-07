@@ -45,6 +45,9 @@
 
 namespace duckdb {
 
+//! The sub-blocks of unchanged tables' headers a checkpoint writes again at most, to bound the burst after an upgrade
+static constexpr idx_t HEADER_RELOCATION_SUB_BLOCKS = 4096;
+
 ActiveCheckpointWrapper::ActiveCheckpointWrapper(optional_ptr<ClientContext> checkpoint_context_p,
                                                  AttachedDatabase &db_p, DuckTransactionManager &transaction_manager_p)
     : db(db_p), transaction_manager(transaction_manager_p), checkpoint_context(checkpoint_context_p) {
@@ -137,6 +140,14 @@ MetadataWriter &SingleFileCheckpointWriter::GetMetadataWriter() {
 
 MetadataManager &SingleFileCheckpointWriter::GetMetadataManager() {
 	return GetBlockManager().GetMetadataManager();
+}
+
+bool SingleFileCheckpointWriter::ReserveHeaderRelocation(idx_t sub_blocks) {
+	if (sub_blocks > header_relocation_budget) {
+		return false;
+	}
+	header_relocation_budget -= sub_blocks;
+	return true;
 }
 
 unique_ptr<TableDataWriter> SingleFileCheckpointWriter::GetTableDataWriter(TableCatalogEntry &table) {
@@ -244,6 +255,7 @@ void SingleFileCheckpointWriter::CreateCheckpoint() {
 	metadata_writer = make_uniq<MetadataWriter>(metadata_manager, nullptr, MetadataPool::ATTACH);
 	table_metadata_writer = make_uniq<MetadataWriter>(metadata_manager);
 	table_stats_writer = make_uniq<MetadataWriter>(metadata_manager, nullptr, MetadataPool::ATTACH);
+	header_relocation_budget = HEADER_RELOCATION_SUB_BLOCKS;
 
 	// get the id of the first meta block
 	auto meta_block = metadata_writer->GetMetaBlockPointer();

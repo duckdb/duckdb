@@ -999,6 +999,13 @@
         "is_deprecated": true
     },
     {
+        "name": "experimental_relocate_table_headers",
+        "description": "EXPERIMENTAL: Write the statistics and row group pointers of an unchanged table again when they sit outside the metadata blocks that loading reads, a bounded amount per checkpoint.",
+        "type": "BOOLEAN",
+        "default_scope": "global",
+        "default_value": "false"
+    },
+    {
         "name": "explain_output",
         "description": "Configure the output of EXPLAIN statements (ALL, OPTIMIZED_ONLY, PHYSICAL_ONLY).",
         "type": "ENUM<ExplainOutputType>",

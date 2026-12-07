@@ -1,0 +1,212 @@
+# name: test/sql/storage/metadata/metadata_relocate_headers.test_slow
+# description: Checkpoints write unchanged tables' headers again when they sit outside the blocks loading reads
+# group: [metadata]
+
+statement ok
+SET debug_verify_blocks = true
+
+statement ok
+SET experimental_relocate_table_headers = true
+
+# the databases were written before metadata pools, so table headers sit between column metadata
+unzip data/storage/metadata_headers_v1_0_0.db.gz {TEST_DIR}/metadata_headers_v1_0_0.db
+
+unzip data/storage/metadata_headers_v2_0_0.db.gz {TEST_DIR}/metadata_headers_v2_0_0.db
+
+foreach version v1_0_0 v2_0_0
+
+statement ok
+ATTACH '{TEST_DIR}/metadata_headers_{version}.db' AS db (ROW_GROUP_SIZE 2048)
+
+statement ok
+ATTACH ':memory:' AS mem
+
+statement ok
+CREATE TABLE mem.stats_before(tbl VARCHAR, si VARCHAR, sa VARCHAR, ss VARCHAR)
+
+statement ok
+CREATE TABLE mem.stats_after(tbl VARCHAR, si VARCHAR, sa VARCHAR, ss VARCHAR)
+
+loop t 0 40
+
+statement ok
+CREATE TABLE mem.t{t} AS FROM db.t{t}
+
+endloop
+
+foreach m m0 m1 m2
+
+statement ok
+CREATE TABLE mem.{m} AS FROM db.{m}
+
+endloop
+
+loop k 0 30
+
+statement ok
+CREATE TABLE mem.k{k} AS FROM db.k{k}
+
+endloop
+
+loop t 0 40
+
+statement ok
+INSERT INTO mem.stats_before SELECT 't{t}', stats(i), stats(a), stats(s) FROM db.t{t} LIMIT 1
+
+endloop
+
+foreach m m0 m1 m2
+
+statement ok
+INSERT INTO mem.stats_before SELECT '{m}', stats(i), stats(a), stats(s) FROM db.{m} LIMIT 1
+
+endloop
+
+loop k 0 30
+
+statement ok
+INSERT INTO mem.stats_before SELECT 'k{k}', stats(i), stats(a), stats(s) FROM db.k{k} LIMIT 1
+
+endloop
+
+# checkpoints that change only the scratch table write the other tables' headers again
+loop r 0 3
+
+statement ok
+UPDATE db.scratch SET i = i + 1
+
+statement ok
+CHECKPOINT db
+
+endloop
+
+statement ok
+DETACH db
+
+statement ok
+ATTACH '{TEST_DIR}/metadata_headers_{version}.db' AS db (ROW_GROUP_SIZE 2048)
+
+loop t 0 40
+
+statement ok
+INSERT INTO mem.stats_after SELECT 't{t}', stats(i), stats(a), stats(s) FROM db.t{t} LIMIT 1
+
+endloop
+
+foreach m m0 m1 m2
+
+statement ok
+INSERT INTO mem.stats_after SELECT '{m}', stats(i), stats(a), stats(s) FROM db.{m} LIMIT 1
+
+endloop
+
+loop k 0 30
+
+statement ok
+INSERT INTO mem.stats_after SELECT 'k{k}', stats(i), stats(a), stats(s) FROM db.k{k} LIMIT 1
+
+endloop
+
+# writing a header again keeps the statistics as they were, distinct counts included
+query II
+SELECT (SELECT count(*) FROM (FROM mem.stats_before EXCEPT FROM mem.stats_after)),
+       (SELECT count(*) FROM (FROM mem.stats_after EXCEPT FROM mem.stats_before))
+----
+0	0
+
+# churn in the same process reuses the sub-blocks the old headers left
+loop r 0 4
+
+foreach target db mem
+
+statement ok
+UPDATE {target}.t{r} SET a = a + 1 WHERE i % 3 = 0
+
+statement ok
+INSERT INTO {target}.m0 SELECT range AS i, range % 97 AS a, 'x' || (range % 1000) AS s
+FROM range(100000 + {r} * 3000, 100000 + {r} * 3000 + 3000)
+
+statement ok
+DELETE FROM {target}.m1 WHERE i % 37 = {r}
+
+endloop
+
+statement ok
+CHECKPOINT db
+
+endloop
+
+statement ok
+DETACH db
+
+statement ok
+ATTACH '{TEST_DIR}/metadata_headers_{version}.db' AS db (ROW_GROUP_SIZE 2048)
+
+loop t 0 40
+
+query II
+SELECT (SELECT count(*) FROM (FROM db.t{t} EXCEPT ALL FROM mem.t{t})),
+       (SELECT count(*) FROM (FROM mem.t{t} EXCEPT ALL FROM db.t{t}))
+----
+0	0
+
+endloop
+
+foreach m m0 m1 m2
+
+query II
+SELECT (SELECT count(*) FROM (FROM db.{m} EXCEPT ALL FROM mem.{m})),
+       (SELECT count(*) FROM (FROM mem.{m} EXCEPT ALL FROM db.{m}))
+----
+0	0
+
+endloop
+
+loop k 0 30
+
+query II
+SELECT (SELECT count(*) FROM (FROM db.k{k} EXCEPT ALL FROM mem.k{k})),
+       (SELECT count(*) FROM (FROM mem.k{k} EXCEPT ALL FROM db.k{k}))
+----
+0	0
+
+endloop
+
+statement ok
+DETACH db
+
+statement ok
+DETACH mem
+
+endloop
+
+# a database that crosses the size at which the pools get blocks of their own
+statement ok
+ATTACH '{TEST_DIR}/metadata_headers_small.db' AS small (BLOCK_SIZE 16384)
+
+statement ok
+CREATE TABLE small.a AS SELECT range AS i FROM range(10)
+
+statement ok
+CHECKPOINT small
+
+loop k 0 12
+
+statement ok
+CREATE TABLE small.b{k} AS SELECT range AS i, 'x' || range AS s FROM range({k} * 100)
+
+statement ok
+CHECKPOINT small
+
+statement ok
+DETACH small
+
+statement ok
+ATTACH '{TEST_DIR}/metadata_headers_small.db' AS small
+
+query II
+SELECT sum(i), (SELECT count(*) FROM small.b{k}) = {k} * 100 FROM small.a
+----
+45	true
+
+endloop

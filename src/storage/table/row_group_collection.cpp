@@ -123,6 +123,11 @@ idx_t RowGroupSegmentTree::GetRowGroupCountWithoutLoading() const {
 	return loaded + (max_row_group - current_row_group);
 }
 
+bool RowGroupSegmentTree::AllRowGroupsLoaded() const {
+	auto l = Lock();
+	return finished_loading || current_row_group >= max_row_group;
+}
+
 optional<LoadedSegment<RowGroup>> RowGroupSegmentTree::LoadSegment() const {
 	if (current_row_group >= max_row_group) {
 		reader.reset();

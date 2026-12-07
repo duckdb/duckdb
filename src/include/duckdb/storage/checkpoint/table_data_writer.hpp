@@ -148,6 +148,11 @@ private:
 
 	MetadataWriter &GetColumnMetadataWriter(ColumnMetadataState &column);
 	void FlushColumnMetadata();
+	//! Writes the statistics and row group pointers of the table, and returns where they start
+	MetaBlockPointer WriteTableHeader(const TableStatistics &stats, vector<RowGroupPointer> &pointers,
+	                                  RowGroupCollection &collection, Serializer &serializer);
+	//! Checks that the row group pointers read from disk describe the row groups in memory
+	static void VerifyRelocatedHeader(RowGroupCollection &collection, const vector<RowGroupPointer> &pointers);
 
 private:
 	SingleFileCheckpointWriter &checkpoint_manager;
@@ -161,6 +166,8 @@ private:
 	optional_idx existing_rows;
 	optional_idx existing_next_row_id;
 	vector<MetaBlockPointer> existing_pointers;
+	//! Whether the header of the unchanged table is written again, as it sits outside the blocks that loading reads
+	bool relocate_header = false;
 };
 
 } // namespace duckdb

@@ -194,6 +194,7 @@ static const ConfigurationOption internal_options[] = {
     DUCKDB_SETTING(ErrorsAsJSONSetting),
     DUCKDB_SETTING(ExperimentalColumnMajorMetadataSetting),
     DUCKDB_SETTING(ExperimentalMetadataReuseSetting),
+    DUCKDB_SETTING(ExperimentalRelocateTableHeadersSetting),
     DUCKDB_SETTING_CALLBACK(ExplainOutputSetting),
     DUCKDB_SETTING_CALLBACK(ExtensionDirectoriesSetting),
     DUCKDB_SETTING(ExtensionDirectorySetting),

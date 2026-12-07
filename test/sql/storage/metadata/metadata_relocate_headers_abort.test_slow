@@ -1,0 +1,105 @@
+# name: test/sql/storage/metadata/metadata_relocate_headers_abort.test_slow
+# description: A checkpoint that wrote unchanged tables' headers again and aborted before its header loses nothing
+# group: [metadata]
+
+load {TEST_DIR}/metadata_headers_abort_main.db
+
+unzip data/storage/metadata_headers_v1_0_0.db.gz {TEST_DIR}/metadata_headers_abort.db
+
+statement ok
+ATTACH '{TEST_DIR}/metadata_headers_abort.db' AS db
+
+statement ok
+SET experimental_relocate_table_headers = true
+
+statement ok
+SET debug_verify_blocks = true
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown
+
+statement ok
+SET wal_autocheckpoint = '1TB'
+
+statement ok
+SET debug_checkpoint_abort = 'before_header'
+
+statement ok
+UPDATE db.scratch SET i = i + 1
+
+statement error
+CHECKPOINT db
+----
+Checkpoint aborted before header write
+
+restart
+
+statement ok
+ATTACH '{TEST_DIR}/metadata_headers_abort.db' AS db
+
+statement ok
+USE db
+
+query III
+SELECT count(*), sum(i), sum(length(s)) FROM query_table([
+    't0', 't1', 't2', 't3', 't4', 't5', 't6', 't7', 't8', 't9', 't10', 't11', 't12', 't13', 't14',
+    't15', 't16', 't17', 't18', 't19', 't20', 't21', 't22', 't23', 't24', 't25', 't26', 't27', 't28',
+    't29', 't30', 't31', 't32', 't33', 't34', 't35', 't36', 't37', 't38', 't39', 'm0', 'm1', 'm2',
+    'k0', 'k1', 'k2', 'k3', 'k4', 'k5', 'k6', 'k7', 'k8', 'k9', 'k10', 'k11', 'k12', 'k13', 'k14',
+    'k15', 'k16', 'k17', 'k18', 'k19', 'k20', 'k21', 'k22', 'k23', 'k24', 'k25', 'k26', 'k27', 'k28',
+    'k29'
+])
+----
+179590	437686605	544657
+
+statement ok
+USE metadata_headers_abort_main
+
+statement ok
+SET experimental_relocate_table_headers = true
+
+statement ok
+SET debug_verify_blocks = true
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown
+
+statement ok
+SET wal_autocheckpoint = '1TB'
+
+statement ok
+RESET debug_checkpoint_abort
+
+statement ok
+UPDATE db.scratch SET i = i + 1
+
+statement ok
+CHECKPOINT db
+
+restart
+
+statement ok
+ATTACH '{TEST_DIR}/metadata_headers_abort.db' AS db
+
+statement ok
+USE db
+
+query III
+SELECT count(*), sum(i), sum(length(s)) FROM query_table([
+    't0', 't1', 't2', 't3', 't4', 't5', 't6', 't7', 't8', 't9', 't10', 't11', 't12', 't13', 't14',
+    't15', 't16', 't17', 't18', 't19', 't20', 't21', 't22', 't23', 't24', 't25', 't26', 't27', 't28',
+    't29', 't30', 't31', 't32', 't33', 't34', 't35', 't36', 't37', 't38', 't39', 'm0', 'm1', 'm2',
+    'k0', 'k1', 'k2', 'k3', 'k4', 'k5', 'k6', 'k7', 'k8', 'k9', 'k10', 'k11', 'k12', 'k13', 'k14',
+    'k15', 'k16', 'k17', 'k18', 'k19', 'k20', 'k21', 'k22', 'k23', 'k24', 'k25', 'k26', 'k27', 'k28',
+    'k29'
+])
+----
+179590	437686605	544657
+
+statement ok
+USE metadata_headers_abort_main
+
+query I
+SELECT sum(i) FROM db.scratch
+----
+65

@@ -1765,6 +1765,20 @@ struct ExperimentalMetadataReuseSetting {
 	static constexpr idx_t SettingIndex = NEXT_SETTING_INDEX();
 };
 
+struct ExperimentalRelocateTableHeadersSetting {
+	using RETURN_TYPE = bool;
+	static constexpr const char *Name = "experimental_relocate_table_headers";
+	static constexpr const char *Description =
+	    "EXPERIMENTAL: Write the statistics and row group pointers of an unchanged table again when they sit outside "
+	    "the metadata blocks that loading reads, a bounded amount per checkpoint.";
+	static constexpr const char *InputType = "BOOLEAN";
+	static constexpr bool IsDebug = false;
+	static constexpr bool IsDeprecated = false;
+	static constexpr const char *DefaultValue = "false";
+	static constexpr SettingScopeTarget Scope = SettingScopeTarget::GLOBAL_DEFAULT;
+	static constexpr idx_t SettingIndex = NEXT_SETTING_INDEX();
+};
+
 struct ExplainOutputSetting {
 	using RETURN_TYPE = ExplainOutputType;
 	static constexpr const char *Name = "explain_output";

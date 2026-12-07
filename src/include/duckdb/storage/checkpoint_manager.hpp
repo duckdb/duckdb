@@ -173,6 +173,8 @@ public:
 private:
 	//! Retain prepared state until the shared blocks are flushed and publication can run.
 	void AddPendingPublication(unique_ptr<PendingPublication> publication);
+	//! Takes sub-blocks from the budget for writing the headers of unchanged tables again, if enough are left
+	bool ReserveHeaderRelocation(idx_t sub_blocks);
 
 private:
 	//! The metadata writer is responsible for writing schema information
@@ -190,6 +192,8 @@ private:
 	unordered_map<block_id_t, idx_t> verify_block_usage_count;
 	//! Owns prepared state in publication order.
 	vector<unique_ptr<PendingPublication>> pending_publications;
+	//! The sub-blocks of headers of unchanged tables this checkpoint may still write again
+	idx_t header_relocation_budget = 0;
 };
 
 } // namespace duckdb
