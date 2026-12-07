@@ -18,6 +18,8 @@ static constexpr idx_t REMOTE_CHUNK_SIZE = 1ULL << 23;
 static constexpr idx_t MAX_READS_IN_FLIGHT = 4;
 //! Compressed bytes the I/O tasks read ahead of the first block that was not decoded yet
 static constexpr idx_t MIN_READ_AHEAD = 1ULL << 26;
+//! The state of a decoder, whose window can be several MiB
+static constexpr idx_t DECODER_MEMORY = 1ULL << 22;
 //! Decompressed bytes of the frames of a block that one thread decodes at a time
 static constexpr idx_t PIECE_SIZE = 1ULL << 20;
 
@@ -67,6 +69,10 @@ CompressedFileReader::CompressedFileReader(ClientContext &context_p, unique_ptr<
 }
 
 CompressedFileReader::~CompressedFileReader() {
+}
+
+idx_t CompressedFileReader::OpenFileMemory(idx_t block_size) {
+	return block_size + DECODER_MEMORY;
 }
 
 idx_t CompressedFileReader::BlockSize() const {
@@ -498,7 +504,23 @@ void CompressedFileReader::FinishBlock(idx_t block_idx, idx_t compressed_end, id
 		progress.store(compressed_end, std::memory_order_relaxed);
 	}
 	ReleaseChunks();
+	ReleaseIfDone();
 	WakeWaiters();
+}
+
+void CompressedFileReader::ReleaseIfDone() {
+	auto decompressed_size = index_decompressed_size.IsValid() ? index_decompressed_size : in_order_decompressed_size;
+	if (!decompressed_size.IsValid() || in_order_busy || !active_decodes.empty()) {
+		return;
+	}
+	const auto block_count = (decompressed_size.GetIndex() + block_size - 1) / block_size;
+	if (first_undecoded_block < block_count) {
+		return;
+	}
+	// every block was decoded: the decoders and the read-ahead reservation are not needed anymore
+	in_order_decoder.reset();
+	piece_decoders.clear();
+	memory_governor.Release();
 }
 
 bool CompressedFileReader::TryDecode(idx_t block_idx, data_ptr_t buffer,
@@ -759,32 +781,31 @@ CompressedFileReader::DecodeStep CompressedFileReader::DecodeInOrder(ReaderGuard
 		return DecodeStep::WAIT;
 	}
 	in_order_busy = true;
-	if (!in_order_block_started) {
-		in_order_block_skip = 0;
-		in_order_block_produced = 0;
+	if (!in_order_block.started) {
+		in_order_block = InOrderBlockProgress();
 		if (!in_order_decoder) {
 			// the first block decoded in order: start at the frame that holds its start
 			if (block_start < in_order_decompressed_start.GetIndex()) {
 				idx_t compressed_start, compressed_end, decompressed_start;
 				IndependentInput(block_idx, compressed_start, compressed_end, decompressed_start);
 				in_order_compressed_position = compressed_start;
-				in_order_block_skip = block_start - decompressed_start;
+				in_order_block.skip = block_start - decompressed_start;
 			} else {
 				in_order_compressed_position = in_order_compressed_start.GetIndex();
-				in_order_block_skip = block_start - in_order_decompressed_start.GetIndex();
+				in_order_block.skip = block_start - in_order_decompressed_start.GetIndex();
 			}
 			in_order_decoder = make_uniq<FileDecompressionExecutor>(context, *decompress_function, GetPath());
 			in_order_decoder->StartStream();
 		}
-		in_order_block_started = true;
+		in_order_block.started = true;
 	}
 	auto position = in_order_compressed_position;
 	bool reached_end = false;
 	bool needs_reads = false;
 	ErrorData decode_error;
 	bool failed = false;
-	BlockDecodeState state(*in_order_decoder, buffer, in_order_block_skip, block_size);
-	state.produced = in_order_block_produced;
+	BlockDecodeState state(*in_order_decoder, buffer, in_order_block.skip, block_size);
+	state.produced = in_order_block.produced;
 	try {
 		while (!state.Full()) {
 			if (in_order_decoder->Finished()) {
@@ -812,7 +833,7 @@ CompressedFileReader::DecodeStep CompressedFileReader::DecodeInOrder(ReaderGuard
 			}
 			auto input = GetChunks(position, position + 1);
 			D_ASSERT(input.size() == 1);
-			auto chunk = input[0];
+			const auto &chunk = input[0];
 			guard.unlock();
 			const_data_ptr_t in = chunk->data.get() + (position - chunk->offset);
 			const_data_ptr_t in_end = chunk->data.get() + chunk->size;
@@ -838,14 +859,14 @@ CompressedFileReader::DecodeStep CompressedFileReader::DecodeInOrder(ReaderGuard
 		return DecodeStep::RETRY;
 	}
 	in_order_compressed_position = position;
-	in_order_block_skip = state.skip;
-	in_order_block_produced = state.produced;
+	in_order_block.skip = state.skip;
+	in_order_block.produced = state.produced;
 	if (needs_reads) {
 		// another thread may continue the block before this one is woken
 		WakeWaiters();
 		return DecodeStep::WAIT;
 	}
-	in_order_block_started = false;
+	in_order_block = InOrderBlockProgress();
 	in_order_next_block = block_idx + 1;
 	if (reached_end) {
 		in_order_decompressed_size = block_start + state.produced;
@@ -862,7 +883,7 @@ void CompressedFileReader::Reset() {
 	chunks.clear();
 	next_read_offset = 0;
 	decoded_sizes.clear();
-	in_order_block_started = false;
+	in_order_block = InOrderBlockProgress();
 	first_undecoded_block = 0;
 	progress.store(0, std::memory_order_relaxed);
 	if (in_order_compressed_start.IsValid()) {

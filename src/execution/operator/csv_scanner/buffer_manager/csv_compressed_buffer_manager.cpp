@@ -31,8 +31,7 @@ bool CSVCompressedBufferManager::TryLoadBuffer(const idx_t buffer_idx, const Int
 
 bool CSVCompressedBufferManager::TryPinDecoded(const idx_t buffer_idx, shared_ptr<CSVBufferHandle> &result) {
 	if (buffer_idx < cached_buffers.size() && cached_buffers[buffer_idx]) {
-		UnpinPrevious(buffer_idx);
-		result = cached_buffers[buffer_idx]->Pin(*file_handle);
+		result = PinCached(buffer_idx);
 		return true;
 	}
 	if (buffer_idx < decoded.size() && decoded[buffer_idx]) {
@@ -54,6 +53,8 @@ bool CSVCompressedBufferManager::TryGetBuffer(const idx_t buffer_idx,
                                               optional_ptr<const InterruptState> interrupt_state,
                                               shared_ptr<CSVBufferHandle> &result) {
 	shared_ptr<CSVBuffer> buffer;
+	// every thread that decodes into the buffer pins it: once it is decoded, only the handles of its users pin it
+	shared_ptr<CSVBufferHandle> decode_pin;
 	{
 		lock_guard<mutex> guard(main_mutex);
 		if (TryPinDecoded(buffer_idx, result)) {
@@ -62,6 +63,7 @@ bool CSVCompressedBufferManager::TryGetBuffer(const idx_t buffer_idx,
 		auto entry = pending.find(buffer_idx);
 		if (entry != pending.end()) {
 			buffer = entry->second;
+			decode_pin = buffer->Pin(*file_handle);
 		}
 	}
 	if (!buffer) {
@@ -72,9 +74,10 @@ bool CSVCompressedBufferManager::TryGetBuffer(const idx_t buffer_idx,
 			return true;
 		}
 		buffer = pending.emplace(buffer_idx, std::move(allocated)).first->second;
+		decode_pin = buffer->Pin(*file_handle);
 	}
 	idx_t size;
-	if (!reader.TryDecode(buffer_idx, buffer->GetDataMutable(), interrupt_state, size)) {
+	if (!reader.TryDecode(buffer_idx, decode_pin->handle.GetDataMutable(), interrupt_state, size)) {
 		return false;
 	}
 	lock_guard<mutex> guard(main_mutex);
@@ -118,20 +121,19 @@ void CSVCompressedBufferManager::FinishBuffer(const idx_t buffer_idx, shared_ptr
 	}
 }
 
-void CSVCompressedBufferManager::UnpinPrevious(const idx_t buffer_idx) {
-	if (buffer_idx != 0 && (sniffing || per_file_single_threaded) && buffer_idx - 1 < cached_buffers.size() &&
-	    cached_buffers[buffer_idx - 1]) {
-		// when parsing in parallel the scans unpin the buffers themselves
-		cached_buffers[buffer_idx - 1]->Unpin();
-	}
+shared_ptr<CSVBufferHandle> CSVCompressedBufferManager::PinCached(const idx_t buffer_idx) {
+	auto &buffer = *cached_buffers[buffer_idx];
+	auto handle = buffer.Pin(*file_handle);
+	// the handle keeps the buffer pinned while it is used: a buffer that is only cached can be spilled
+	buffer.Unpin();
+	return handle;
 }
 
 CSVBufferResidency CSVCompressedBufferManager::GetBufferResidency(const idx_t buffer_idx,
                                                                   shared_ptr<CSVBufferHandle> &handle) {
 	lock_guard<mutex> guard(main_mutex);
 	if (buffer_idx < cached_buffers.size() && cached_buffers[buffer_idx]) {
-		UnpinPrevious(buffer_idx);
-		handle = cached_buffers[buffer_idx]->Pin(*file_handle);
+		handle = PinCached(buffer_idx);
 		return CSVBufferResidency::IN_MEMORY;
 	}
 	if (PastLastBuffer(buffer_idx) || (buffer_idx > 0 && !reader.GetBlockExtent(buffer_idx).exists)) {
@@ -181,10 +183,7 @@ void CSVCompressedBufferManager::ResetBuffer(const idx_t buffer_idx) {
 	}
 	// a buffer is released once the one before it was: the parts that start there can still read into it. Buffers
 	// are decoded out of order, so the one before may not have been decoded yet
-	const bool previous_released =
-	    buffer_idx == 0
-	        ? cached_buffers.size() > 1
-	        : decoded[buffer_idx - 1] && (buffer_idx - 1 >= cached_buffers.size() || !cached_buffers[buffer_idx - 1]);
+	const bool previous_released = buffer_idx == 0 || (decoded[buffer_idx - 1] && !cached_buffers[buffer_idx - 1]);
 	if (!previous_released) {
 		reset_when_possible.insert(buffer_idx);
 		return;

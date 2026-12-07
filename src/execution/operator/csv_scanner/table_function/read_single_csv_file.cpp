@@ -1,3 +1,4 @@
+#include "duckdb/common/compression/compressed_file_reader.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
 #include "duckdb/common/multi_file/table_function_multi_file.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_error.hpp"
@@ -5,6 +6,7 @@
 #include "duckdb/execution/operator/csv_scanner/global_csv_state.hpp"
 #include "duckdb/execution/operator/csv_scanner/sniffer/csv_sniffer.hpp"
 #include "duckdb/execution/operator/persistent/csv_rejects_table.hpp"
+#include "duckdb/function/file_compression_function.hpp"
 #include "duckdb/function/table/read_csv.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/parallel/interrupt.hpp"
@@ -417,6 +419,18 @@ static bool ReadSingleCSVFileSupportsReadAhead(optional_ptr<const FunctionData> 
 	        csv_data.buffer_manager->HasPredictableBufferRanges());
 }
 
+//! A compressed file holds its decompressed buffers and its decoder while it is open: a plain one is read again instead
+static idx_t ReadSingleCSVFileOpenFileMemory(ClientContext &context, const FunctionData &bind_data,
+                                             const OpenFileInfo &file) {
+	auto &options = bind_data.Cast<ReadSingleCSVFileData>().options;
+	// as in CSVFileHandle::OpenFile, which reads such a file through a CompressedFileReader
+	if (StringUtil::Lower(options.encoding) != "utf-8" ||
+	    FileCompressionFunction::FindCodec(context, options.compression, file.path).empty()) {
+		return 0;
+	}
+	return CompressedFileReader::OpenFileMemory(options.buffer_size_option.GetValue());
+}
+
 //! Load the buffers of the claimed part of the file that are not in memory yet
 static AsyncResult ReadSingleCSVFileScheduleIO(ClientContext &context, TableFunctionInput &input) {
 	auto &lstate = input.local_state->Cast<ReadSingleCSVFileLocalState>();
@@ -563,6 +577,7 @@ TableFunction ReadCSVTableFunction::GetMultiFileFunction(Identifier name) {
 	settings.claim_batch = ReadSingleCSVFileClaimBatch;
 	settings.finish_batch = ReadSingleCSVFileFinishBatch;
 	settings.supports_read_ahead = ReadSingleCSVFileSupportsReadAhead;
+	settings.open_file_memory = ReadSingleCSVFileOpenFileMemory;
 	settings.schedule_io = ReadSingleCSVFileScheduleIO;
 	// the scanner converts to the types the scan asks for while parsing, rather than casting its output
 	settings.supports_cast_map = true;

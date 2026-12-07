@@ -57,6 +57,9 @@ public:
 
 public:
 	DUCKDB_API idx_t BlockSize() const;
+	//! The memory a reader with the block size holds while open, besides the compressed data it reads ahead: a
+	//! decoded block and the state of its decoders
+	DUCKDB_API static idx_t OpenFileMemory(idx_t block_size);
 	DUCKDB_API const string &GetPath() const;
 	DUCKDB_API const FileCompressionType &GetCompressionType() const;
 	//! The size of the compressed file
@@ -101,6 +104,14 @@ private:
 	struct IndependentDecode;
 	//! How a block is decoded
 	enum class BlockKind : uint8_t { UNKNOWN, PAST_END, INDEPENDENT, IN_ORDER };
+	//! How far the decode of the block that is decoded in order got, when it waits for reads in the middle of it
+	struct InOrderBlockProgress {
+		bool started = false;
+		//! The decompressed bytes before the block that are still to be skipped
+		idx_t skip = 0;
+		//! The bytes of the block that were produced
+		idx_t produced = 0;
+	};
 	//! What a step of decoding a block needs next
 	enum class DecodeStep : uint8_t { RETRY, WAIT };
 	//! Holds the lock of the reader. The callers woken while it is held are called back once it is released: a woken
@@ -123,8 +134,10 @@ private:
 	//! Wait until other threads made progress, with the lock held: parks the caller and returns true if it has an
 	//! interrupt state, blocks otherwise
 	bool Wait(ReaderGuard &guard, optional_ptr<const InterruptState> interrupt_state);
-	//! Wake the callers that wait for progress, with the lock held - they are called back once it is released
+	//! Wake the callers that wait for progress, with the lock held - they are called back once it is released. Every
+	//! wake-up goes through here: a waiter that registers under the lock then cannot miss one
 	void WakeWaiters();
+	//! Store the first error and wake every waiter, with the lock held
 	void SetError(ErrorData new_error);
 	optional_idx DecodedSize(idx_t block_idx) const;
 	//! Read the next chunk with the lock held - it is released during the read. Returns false if no read was
@@ -146,6 +159,8 @@ private:
 	//! The compressed offset from which the compressed data is still needed
 	idx_t NeededOffset() const;
 	void ReleaseChunks();
+	//! Release the decoders once every block of the file was decoded, with the lock held
+	void ReleaseIfDone();
 	vector<shared_ptr<CompressedChunk>> GetChunks(idx_t start, idx_t end) const;
 	void ThrowIfError() const;
 
@@ -176,7 +191,7 @@ private:
 	mutable mutex lock;
 	//! The callers waiting for other threads, woken when a read, a scan, a piece or a block finished, or on an error
 	StateWithBlockableTasks waiters;
-	//! The woken callers, called back when the lock is released
+	//! The woken callers, called back when the lock is released. Guarded by lock
 	vector<InterruptState> woken;
 	bool has_error = false;
 	ErrorData error;
@@ -209,11 +224,9 @@ private:
 	idx_t in_order_compressed_position = 0;
 	//! Whether a thread is decoding the next block in order
 	bool in_order_busy = false;
-	//! Whether decoding the next block in order started, and where it got: a decode that waits for reads in the middle
-	//! of a block is continued by the next call
-	bool in_order_block_started = false;
-	idx_t in_order_block_skip = 0;
-	idx_t in_order_block_produced = 0;
+	//! Where decoding the next block in order got: a decode that waits for reads in the middle of a block is continued
+	//! by the next call
+	InOrderBlockProgress in_order_block;
 	//! The decompressed size of the file, once decoding in order reached its end
 	optional_idx in_order_decompressed_size;
 

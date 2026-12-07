@@ -43,8 +43,8 @@ StringValueResult::StringValueResult(CSVStates &states, CSVStateMachine &state_m
 	// Vector information
 	D_ASSERT(number_of_columns > 0);
 	if (!buffer_handle) {
-		// It Was Over Before It Even Began
-		D_ASSERT(iterator.done);
+		// It Was Over Before It Even Began: the iterator is done, or the part lies past the end of the file, which
+		// Initialize detects (parts can be handed out before the file was read)
 		return;
 	}
 	buffer_handles[buffer_handle->buffer_idx] = buffer_handle;

@@ -44,8 +44,8 @@ private:
 	void FinishBuffer(const idx_t buffer_idx, shared_ptr<CSVBuffer> buffer, idx_t size);
 	//! Whether the file ends before the buffer, as the last buffer was decoded, with the lock held
 	bool PastLastBuffer(const idx_t buffer_idx) const;
-	//! Releases the pin of the predecessor of an accessed buffer
-	void UnpinPrevious(const idx_t buffer_idx);
+	//! Pins a cached buffer, with the lock held. Only the returned handle keeps it pinned
+	shared_ptr<CSVBufferHandle> PinCached(const idx_t buffer_idx);
 
 	CompressedFileReader &reader;
 	//! The buffers that are being decoded, by every thread that needs them
