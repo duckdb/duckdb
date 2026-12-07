@@ -1,7 +1,6 @@
 #include "duckdb/optimizer/join_order/query_graph_manager.hpp"
 #include "duckdb/optimizer/join_order/cardinality_estimator.hpp"
 #include "duckdb/optimizer/column_binding_replacer.hpp"
-#include "duckdb/optimizer/filter_pushdown.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
@@ -44,7 +43,7 @@ public:
 	}
 
 public:
-	unique_ptr<LogicalOperator> ApplyFilters(ClientContext &context, unique_ptr<LogicalOperator> result_operator);
+	unique_ptr<LogicalOperator> ApplyFilters(unique_ptr<LogicalOperator> result_operator);
 
 public:
 	//! Selected node and its ordered, already-decided predicate placements.
@@ -835,8 +834,7 @@ unique_ptr<LogicalOperator> QueryGraphManager::ReconstructPredicateJoin(DPJoinNo
 }
 
 unique_ptr<LogicalOperator>
-QueryGraphManager::JoinReconstructionStep::ApplyFilters(ClientContext &context,
-                                                        unique_ptr<LogicalOperator> result_operator) {
+QueryGraphManager::JoinReconstructionStep::ApplyFilters(unique_ptr<LogicalOperator> result_operator) {
 	if (before_filters.IsValid()) {
 		result_operator->SetEstimatedCardinality(before_filters.GetIndex());
 	}
@@ -872,10 +870,6 @@ QueryGraphManager::JoinReconstructionStep::ApplyFilters(ClientContext &context,
 		auto expression = std::move(placement.filter.get().filter);
 		D_ASSERT(expression);
 		if (placement.target == JoinFilterTarget::FILTER) {
-			if (filters.size() == 1 && result_operator->type == LogicalOperatorType::LOGICAL_GET &&
-			    FilterPushdown::TryPushdownScanFilter(context, result_operator->Cast<LogicalGet>(), expression)) {
-				continue;
-			}
 			result_operator = PushFilter(std::move(result_operator), std::move(expression));
 			continue;
 		}
@@ -941,7 +935,7 @@ GenerateJoinRelation QueryGraphManager::ReconstructJoinNode(JoinReconstructionSt
 		result_operator = std::move(extracted_relations[result_relation->relations[0].index]);
 	}
 
-	result_operator = step.ApplyFilters(context, std::move(result_operator));
+	result_operator = step.ApplyFilters(std::move(result_operator));
 	if (!node.is_leaf) {
 		AddImpliedJoinKeys(*result_operator);
 	}

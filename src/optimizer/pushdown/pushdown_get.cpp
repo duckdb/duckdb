@@ -47,37 +47,6 @@ static void NormalizeColumnRefAliases(unique_ptr<Expression> &expr, const Logica
 	});
 }
 
-static FilterPushdownResult TryPushdownGenericFilter(FilterCombiner &combiner, LogicalGet &get, Expression &expr,
-                                                     idx_t filter_count, bool has_existing_filters) {
-	if (expr.IsVolatile() || ExpressionBarrier::Contains(expr)) {
-		return FilterPushdownResult::NO_PUSHDOWN;
-	}
-	// Keep IN rewrites in the logical plan and preserve short-circuit evaluation of throwing IN expressions.
-	if (expr.GetExpressionType() == ExpressionType::COMPARE_IN &&
-	    (expr.CanThrow() || InClauseRewriter::HasRewritableInClause(expr))) {
-		return FilterPushdownResult::NO_PUSHDOWN;
-	}
-	if (expr.CanThrow() && (filter_count > 1 || has_existing_filters)) {
-		return FilterPushdownResult::NO_PUSHDOWN;
-	}
-	return combiner.TryPushdownGenericExpression(get, expr);
-}
-
-bool FilterPushdown::TryPushdownScanFilter(ClientContext &context, LogicalGet &get,
-                                           unique_ptr<Expression> &expression) {
-	// A late filter must not get ahead of predicates already in the scan.
-	if (Optimizer::OptimizerDisabled(context, OptimizerType::FILTER_PUSHDOWN) || !get.function.filter_pushdown ||
-	    !get.children.empty() || get.ordinality_idx.IsValid() || get.table_filters.HasFilters()) {
-		return false;
-	}
-	NormalizeColumnRefAliases(expression, get);
-	if (expression->HasParameter()) {
-		BoundParameterExpression::InvalidateRecursive(*expression);
-	}
-	FilterCombiner combiner(context);
-	return TryPushdownGenericFilter(combiner, get, *expression, 1, false) == FilterPushdownResult::PUSHED_DOWN_FULLY;
-}
-
 void FilterPushdown::PushdownBarrierFilters(LogicalGet &get, vector<unique_ptr<Filter>> &barrier_filters) {
 	if (barrier_filters.empty() || !filters.empty()) {
 		// nothing to push, or one of the other filters remains on top of the scan - in that case the barrier filters
@@ -216,8 +185,21 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownGet(unique_ptr<LogicalOperat
 			// this has already been (partially) pushed down - skip
 			continue;
 		}
-		pushdown_result =
-		    TryPushdownGenericFilter(combiner, get, *filters[i]->filter, filters.size(), has_existing_filters);
+		auto &expr = *filters[i]->filter;
+		if (expr.IsVolatile()) {
+			continue;
+		}
+		// Keep expressions owned by InClauseRewriter in the logical plan so they can become hash joins.
+		// Also skip throwing IN expressions: scan pushdown loses short-circuit evaluation semantics.
+		if (expr.GetExpressionType() == ExpressionType::COMPARE_IN &&
+		    (expr.CanThrow() || InClauseRewriter::HasRewritableInClause(expr))) {
+			continue;
+		}
+		// An existing scan filter may guard a throwing expression that arrived in this later pass.
+		if (expr.CanThrow() && (filters.size() > 1 || has_existing_filters)) {
+			continue;
+		}
+		pushdown_result = combiner.TryPushdownGenericExpression(get, expr);
 		if (pushdown_result == FilterPushdownResult::PUSHED_DOWN_FULLY) {
 			filters.erase_at(i);
 			pushdown_results.erase_at(i);
