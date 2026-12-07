@@ -231,7 +231,7 @@ static void CollectResolvableColumns(ColumnQualifier &qualifier, ParsedExpressio
 		if (entry && entry->type == CatalogType::SCALAR_FUNCTION_ENTRY) {
 			auto &scalar = entry->Cast<ScalarFunctionCatalogEntry>();
 			if (scalar.functions.functions.front()->GetBindLambdaCallback()) {
-				const idx_t slot = scalar.name == "invoke" ? 0 : 1;
+				const idx_t slot = ExpressionBinder::GetLambdaArgumentIndex(scalar.name);
 				if (slot >= lookup.GetArguments().size()) {
 					lambda_index = slot - lookup.GetArguments().size();
 				}

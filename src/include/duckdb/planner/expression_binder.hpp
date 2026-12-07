@@ -263,6 +263,8 @@ public:
 	//! Returns true if the function name is an alias for the UNNEST function
 	static bool IsUnnestFunction(const Identifier &function_name);
 
+	static idx_t GetLambdaArgumentIndex(const Identifier &function_name);
+
 	//! Continues the expression depth of the binder this one binds a nested expression for
 	void ContinueStackDepth(const ExpressionBinder &parent);
 

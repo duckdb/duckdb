@@ -80,3 +80,17 @@ SELECT (SELECT max(apply_one([4], i -> i + 1))) FROM test;
 5
 5
 
+# Legacy lambda parameters shadow outer columns in dot calls and invoke.
+query I
+SELECT (SELECT max(([4]).list_transform(i -> i + 1)[1])) FROM test;
+----
+5
+5
+5
+
+query I
+SELECT (SELECT max(invoke(i -> i + 1, 4))) FROM test;
+----
+5
+5
+5
