@@ -2849,6 +2849,49 @@ static unique_ptr<LogicalGet> CreateDomainProvider(TableIndex index, idx_t rows,
 	return get;
 }
 
+TEST_CASE("Scan costs require one dominant source across the size threshold",
+          "[optimizer][relation_statistics][scan_cost]") {
+	struct SourceSizes {
+		idx_t fact_rows;
+		idx_t dimension_rows;
+		bool eligible;
+	};
+	const SourceSizes cases[] = {
+	    {999999, 1, false},       {1000000, 15624, true},     {1000000, 15625, false},  {2000000, 31249, true},
+	    {2000000, 31250, false},  {2000000, 31251, false},    {2000000, 999999, false}, {2000000, 1000000, false},
+	    {64000000, 999999, true}, {64000000, 1000000, false},
+	};
+	DuckDB db;
+	Connection connection(db);
+	for (auto &sizes : cases) {
+		CAPTURE(sizes.fact_rows, sizes.dimension_rows);
+		auto fact =
+		    CreateDomainProvider(TableIndex(10), sizes.fact_rows, DistinctCount(1000, DistinctCountSource::HLL));
+		fact->function.filter_pushdown = true;
+		auto dimension =
+		    CreateDomainProvider(TableIndex(20), sizes.dimension_rows, DistinctCount(1, DistinctCountSource::HLL));
+		auto join = make_uniq<LogicalComparisonJoin>(JoinType::INNER);
+		join->conditions.emplace_back(
+		    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, fact->GetColumnBindings()[0]),
+		    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, dimension->GetColumnBindings()[0]),
+		    ExpressionType::COMPARE_EQUAL);
+		join->children.push_back(std::move(fact));
+		join->children.push_back(std::move(dimension));
+		join->ResolveOperatorTypes();
+		RelationStatsExtractor extractor(*connection.context);
+		QueryGraphManager graph(*connection.context);
+		REQUIRE(graph.BuildForEstimation(extractor, *join));
+		CardinalityEstimator estimator(graph.set_manager, graph.GetPredicateModel());
+		CostModel costs(estimator);
+		costs.InitializeScanCosts(*connection.context, graph.relation_manager);
+		auto fact_relation = graph.relation_manager.relation_mapping.at(TableIndex(10));
+		DPJoinNode leaf(graph.set_manager.GetJoinRelation(fact_relation));
+		costs.InitializeLeafScanCost(leaf);
+		CHECK(leaf.scan_cost == (sizes.eligible ? double(sizes.fact_rows) : 0));
+		CHECK(leaf.cost == leaf.scan_cost);
+	}
+}
+
 TEST_CASE("Equality filter estimates retain their ceiling at scan and filter boundaries",
           "[optimizer][relation_statistics]") {
 	DuckDB db;

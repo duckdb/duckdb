@@ -17,7 +17,7 @@ SELECT i::INTEGER id,(i%50)::INTEGER s FROM range(10000) t(i);
 
 statement ok
 CREATE TABLE dates AS
-SELECT i::INTEGER id,(1998+i//365)::INTEGER y FROM range(73049) t(i);
+SELECT i::INTEGER id,(1998+i//365)::INTEGER y FROM range(2000) t(i);
 
 statement ok
 CREATE TABLE demographics AS
