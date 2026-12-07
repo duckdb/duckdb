@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/exception/binder_exception.hpp"
 #include <stdint.h>
 #include <string>
 
