@@ -583,6 +583,15 @@ void FlatVector::SetNull(Vector &vector, idx_t idx, bool is_null) {
 	}
 }
 
+void FlatVector::PrepareForOverwrite(Vector &vector, idx_t capacity) {
+	auto &buffer = vector.GetBufferRef();
+	if (!buffer || buffer->GetBufferType() != VectorBufferType::SHARED_DATA_BUFFER) {
+		return;
+	}
+	// writing the view would copy its entries first, a new buffer discards them instead
+	vector.Initialize(VectorDataInitialization::UNINITIALIZED, capacity);
+}
+
 void FlatVector::CopyValidity(Vector &target, const Vector &source, idx_t count) {
 	if (source.GetVectorType() == VectorType::FLAT_VECTOR) {
 		SetValidity(target, Validity(source));

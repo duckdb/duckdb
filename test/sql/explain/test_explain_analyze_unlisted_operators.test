@@ -1,0 +1,176 @@
+# name: test/sql/explain/test_explain_analyze_unlisted_operators.test
+# description: EXPLAIN ANALYZE of a statement whose plan holds no operator that profiling_coverage = 'SELECT' lists
+# group: [explain]
+
+statement ok
+SET VARIABLE v = 1
+
+# the plan is shown
+query II
+EXPLAIN (ANALYZE, FORMAT JSON) RESET VARIABLE v
+----
+analyzed_plan	<REGEX>:(?s).*"type": "RESET".*
+
+query II
+EXPLAIN (ANALYZE, FORMAT JSON) SET default_null_order = 'nulls_last'
+----
+analyzed_plan	<REGEX>:(?s).*"type": "SET".*
+
+statement ok
+RESET default_null_order
+
+query II
+EXPLAIN (ANALYZE, FORMAT JSON) CREATE TABLE analyzed (i INTEGER)
+----
+analyzed_plan	<REGEX>:(?s).*"type": "CREATE_TABLE".*
+
+query II
+EXPLAIN ANALYZE RESET VARIABLE v
+----
+analyzed_plan	<REGEX>:(?s).*Total Time.*Reset.*
+
+# in the other formats as well
+query II
+EXPLAIN (ANALYZE, FORMAT YAML) RESET VARIABLE v
+----
+analyzed_plan	<REGEX>:(?s).*name: "RESET".*
+
+query II
+EXPLAIN (ANALYZE, FORMAT GRAPHVIZ) RESET VARIABLE v
+----
+analyzed_plan	<REGEX>:(?s).*digraph.*label="RESET.*
+
+query II
+EXPLAIN (ANALYZE, FORMAT MERMAID) RESET VARIABLE v
+----
+analyzed_plan	<REGEX>:(?s).*flowchart.*RESET.*
+
+query II
+EXPLAIN (ANALYZE, FORMAT HTML) RESET VARIABLE v
+----
+analyzed_plan	<REGEX>:(?s).*RESET.*
+
+# and the statement was executed
+query I
+SELECT count(*) FROM analyzed
+----
+0
+
+# the operators of such a plan are measured
+query II
+EXPLAIN (ANALYZE, FORMAT JSON) VALUES (1), (2), (3)
+----
+analyzed_plan	<REGEX>:(?s).*"intermediate_rows": 3,[^{}]*"type": "COLUMN_DATA_SCAN".*
+
+# the profile holds the metrics that are tracked: without one of an operator it holds no operator
+statement ok
+SET tracked_metrics = ['query.sql']
+
+query II
+EXPLAIN (ANALYZE, FORMAT JSON) RESET VARIABLE v
+----
+analyzed_plan	<REGEX>:(?s).*"sql": "EXPLAIN \(ANALYZE, FORMAT JSON\) RESET VARIABLE v.*
+
+query II
+EXPLAIN (ANALYZE, FORMAT JSON) RESET VARIABLE v
+----
+analyzed_plan	<!REGEX>:(?s).*"type".*
+
+statement ok
+SET tracked_metrics = []
+
+query II
+EXPLAIN (ANALYZE, FORMAT JSON) RESET VARIABLE v
+----
+analyzed_plan	{}
+
+statement ok
+RESET tracked_metrics
+
+# the statement that follows writes its profile
+statement ok
+SET enable_profiling = 'json'
+
+statement ok
+SET profiling_output = '{TEST_DIR}/explain_analyze_unlisted_operators.json'
+
+statement ok
+SELECT 'profiled_before'
+
+# the plan is shown while profiling is enabled as well
+query II
+EXPLAIN (ANALYZE, FORMAT JSON) RESET VARIABLE v
+----
+analyzed_plan	<REGEX>:(?s).*"type": "RESET".*
+
+statement ok
+SELECT 'profiled_after'
+
+statement ok
+PRAGMA disable_profiling
+
+query I
+SELECT count(*) FROM read_text('{TEST_DIR}/explain_analyze_unlisted_operators.json') WHERE content LIKE '%profiled_after%'
+----
+1
+
+# as does the statement that follows one that failed
+statement ok
+SET enable_profiling = 'json'
+
+statement error
+EXPLAIN ANALYZE SET threads = 'not-a-number'
+----
+Could not convert string 'not-a-number' to INT64
+
+statement ok
+SELECT 'profiled_after_error'
+
+statement ok
+PRAGMA disable_profiling
+
+query I
+SELECT count(*) FROM read_text('{TEST_DIR}/explain_analyze_unlisted_operators.json') WHERE content LIKE '%profiled_after_error%'
+----
+1
+
+# the EXPLAIN ANALYZE itself still writes no profile, now that it ends as a profiled query: that of the query before
+# it stays
+statement ok
+SET enable_profiling = 'json'
+
+statement ok
+SELECT 'profiled_alone'
+
+statement ok
+EXPLAIN ANALYZE RESET VARIABLE v
+
+statement ok
+PRAGMA disable_profiling
+
+query I
+SELECT count(*) FROM read_text('{TEST_DIR}/explain_analyze_unlisted_operators.json')
+WHERE content LIKE '%profiled_alone%' AND content NOT LIKE '%RESET VARIABLE%'
+----
+1
+
+# without EXPLAIN ANALYZE such a statement is still not profiled: the profile of the query before it stays
+statement ok
+SET enable_profiling = 'json'
+
+statement ok
+SELECT 'profiled_last'
+
+statement ok
+RESET VARIABLE v
+
+statement ok
+VALUES (1), (2), (3)
+
+statement ok
+PRAGMA disable_profiling
+
+query I
+SELECT count(*) FROM read_text('{TEST_DIR}/explain_analyze_unlisted_operators.json') WHERE content LIKE '%profiled_last%'
+----
+1

@@ -1,0 +1,97 @@
+# name: test/sql/types/variant/variant_cast_to_variant_elements.test
+# description: Casting a VARIANT to VARIANT[] or VARIANT[N] keeps each element's value
+# group: [variant]
+
+require json
+
+query I
+SELECT list_transform('[1, null, "s", {"b": 1, "a": [1, {"z": null}]}, [], {}]'::JSON::VARIANT::VARIANT[],
+	lambda x: {'json': x::JSON, 'type': variant_typeof(x), 'is_null': x IS NULL});
+----
+[{'json': 1, 'type': UINT64, 'is_null': false}, {'json': NULL, 'type': VARIANT_NULL, 'is_null': true}, {'json': '"s"', 'type': VARCHAR, 'is_null': false}, {'json': '{"a":[1,{"z":null}],"b":1}', 'type': 'OBJECT(a, b)', 'is_null': false}, {'json': '[]', 'type': 'ARRAY(0)', 'is_null': false}, {'json': '{}', 'type': 'OBJECT()', 'is_null': false}]
+
+query I
+SELECT v::VARIANT[] FROM (VALUES ('[1, 2]'::JSON::VARIANT), (NULL), ('null'::JSON::VARIANT), ('[]'::JSON::VARIANT)) t(v);
+----
+[1, 2]
+NULL
+NULL
+[]
+
+statement error
+SELECT '{"a": 1}'::JSON::VARIANT::VARIANT[];
+----
+Expected to find VARIANT(ARRAY), found VARIANT(OBJECT) instead
+
+# a row that is not an array sends the whole vector down the existing path
+query I
+SELECT TRY_CAST(v AS VARIANT[]) FROM (VALUES ('[1]'::JSON::VARIANT), ('"[2]"'::JSON::VARIANT), ('{"a": 1}'::JSON::VARIANT), ('[3, 4]'::JSON::VARIANT)) t(v);
+----
+[1]
+[2]
+NULL
+[3, 4]
+
+query I
+SELECT v::VARIANT[2] FROM (VALUES ('[1, 2]'::JSON::VARIANT), (NULL), ('null'::JSON::VARIANT), ('[null, {"a": [1]}]'::JSON::VARIANT)) t(v);
+----
+[1, 2]
+NULL
+NULL
+[NULL, {'a': [1]}]
+
+statement error
+SELECT '[1, 2, 3]'::JSON::VARIANT::VARIANT[2];
+----
+Array size '2' was expected, found '3'
+
+query I
+SELECT TRY_CAST(v AS VARIANT[2]) FROM (VALUES ('[1, 2]'::JSON::VARIANT), ('[1]'::JSON::VARIANT), ('"[3, 4]"'::JSON::VARIANT), ('[5, 6]'::JSON::VARIANT)) t(v);
+----
+[1, 2]
+NULL
+[3, 4]
+[5, 6]
+
+# several vectors, rows repeated by a join, and the elements' fields read afterwards
+query III
+SELECT count(*), sum(c.n::BIGINT), count(DISTINCT c.name::VARCHAR)
+FROM (
+	SELECT ('[' || string_agg('{"n": ' || j || ', "name": "f' || j || '"}', ',') || ']')::JSON::VARIANT AS v
+	FROM range(5000) r(i), range(i % 4) s(j)
+	GROUP BY i
+), range(3) u(k), unnest(v::VARIANT[]) w(c);
+----
+22500	15000	3
+
+# shredded storage
+load {TEST_DIR}/variant_cast_to_variant_elements.db
+
+statement ok
+SET variant_minimum_shredding_size = 0;
+
+statement ok
+SET force_variant_shredding = 'BIGINT[]';
+
+statement ok
+CREATE TABLE shredded AS
+SELECT i, ('[' || i || ', ' || CASE WHEN i % 4 = 0 THEN '"x' || i || '"' ELSE (i * 2)::VARCHAR END || ']')::JSON::VARIANT AS v
+FROM range(4000) t(i);
+
+statement ok
+CHECKPOINT;
+
+restart
+
+query I
+SELECT DISTINCT vector_type(v) FROM shredded;
+----
+SHREDDED_VECTOR
+
+# every fourth row has a string element, which is not shredded
+query IIII
+SELECT sum((v::VARIANT[])[1]::BIGINT), sum(TRY_CAST((v::VARIANT[2])[2] AS BIGINT)),
+	count(*) FILTER (WHERE (v::VARIANT[])[2]::VARCHAR = 'x' || i), count(*) FILTER (WHERE (v::VARIANT[2])[2]::VARCHAR = 'x' || i)
+FROM shredded;
+----
+7998000	12000000	1000	1000

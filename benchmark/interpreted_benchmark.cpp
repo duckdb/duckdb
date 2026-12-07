@@ -15,6 +15,8 @@
 #include "duckdb/main/query_result_stream.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/parser/keyword_helper.hpp"
+#include "duckdb/parser/sql_statement.hpp"
+#include "duckdb/parallel/task_executor.hpp"
 #include "debug_fs_extension.hpp"
 
 #include <chrono>
@@ -197,6 +199,9 @@ void InterpretedBenchmark::ProcessFile(const string &path) {
 		    splits[0] == "reload") {
 			if (queries.find(splits[0]) != queries.end()) {
 				throw std::runtime_error("Multiple calls to " + splits[0] + " in the same benchmark file");
+			}
+			if (splits[0] == "load" && splits.size() == 3 && splits[2] == "parallel") {
+				parallel_load = true;
 			}
 
 			// load command: keep reading until we find a blank line or EOF
@@ -583,13 +588,60 @@ unique_ptr<InterpretedBenchmarkState> InterpretedBenchmark::OpenState(const stri
 	return state;
 }
 
+class ParallelLoadTask : public BaseExecutorTask {
+public:
+	ParallelLoadTask(TaskExecutor &executor, DuckDB &db, unique_ptr<SQLStatement> statement,
+	                 unique_ptr<QueryResult> &result)
+	    : BaseExecutorTask(executor), db(db), statement(std::move(statement)), result(result) {
+	}
+
+	void ExecuteTask() override {
+		Connection connection(db);
+		result = connection.Query(std::move(statement));
+		result->ThrowIfError();
+	}
+
+	string TaskType() const override {
+		return "ParallelLoadTask";
+	}
+
+private:
+	DuckDB &db;
+	unique_ptr<SQLStatement> statement;
+	unique_ptr<QueryResult> &result;
+};
+
+unique_ptr<QueryResult> InterpretedBenchmark::ExecuteLoad(InterpretedBenchmarkState &state, const string &load_query) {
+	if (!parallel_load) {
+		return state.con.Query(load_query);
+	}
+	try {
+		auto statements = state.con.ExtractStatements(load_query);
+		if (statements.empty()) {
+			return state.con.Query(load_query);
+		}
+		vector<unique_ptr<QueryResult>> results(statements.size());
+		TaskExecutor executor(*state.con.context);
+		vector<unique_ptr<BaseExecutorTask>> tasks;
+		for (idx_t i = 0; i < statements.size(); i++) {
+			tasks.push_back(make_uniq<ParallelLoadTask>(executor, state.db, std::move(statements[i]), results[i]));
+		}
+		executor.ScheduleTasks(std::move(tasks));
+		executor.WorkOnTasks();
+		return std::move(results[0]);
+	} catch (std::exception &ex) {
+		// TaskExecutor drains its tasks before LoadData can discard the database.
+		return make_uniq<QueryResult>(ErrorData(ex));
+	}
+}
+
 void InterpretedBenchmark::LoadData(unique_ptr<InterpretedBenchmarkState> &state, const string &full_db_path,
                                     const string &load_query) {
 	static constexpr idx_t DEFAULT_HTTP_LOAD_RETRIES = 3;
 	auto &fs = TestLocalFileSystem();
 	for (idx_t attempt = 0;; attempt++) {
 		LoadExtensions(*state, true);
-		auto result = state->con.Query(load_query);
+		auto result = ExecuteLoad(*state, load_query);
 		auto error_result = FirstError(*result);
 		if (!error_result) {
 			return;

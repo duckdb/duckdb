@@ -942,7 +942,7 @@ jobs:
     - name: Test runner regressions
       env:
         DUCKDB_TEST_BINARY: build/release/duckdb
-      run: python -m unittest scripts.ci.test_test_extension
+      run: python -m unittest scripts.ci.test_test_extension scripts.regression.test_parallel_load
 
     - name: Tools Tests
       run: python -m pytest tools/shell/tests --shell-binary build/release/duckdb
@@ -1261,7 +1261,7 @@ jobs:
     env:
       DUCKDB_VERSION: ${{ needs.prepare.outputs.duckdb_version }}
       DUCKDB_COMMIT: ${{ needs.prepare.outputs.duckdb_commit }}
-      # Explicitly use GCC (11!) here to check compiler support in a PR CI run.
+      # Explicitly use GCC (11!) here to check compiler support in a release CI run.
       # Other CI job use Clang but GCC (11+) should continue to work well.
       CC: gcc
       CXX: g++

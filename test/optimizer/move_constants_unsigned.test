@@ -1,0 +1,77 @@
+# name: test/optimizer/move_constants_unsigned.test
+# description: Move constants across comparisons with unsigned constants above the signed maximum
+# group: [optimizer]
+
+statement ok
+CREATE TABLE ubigints (u UBIGINT);
+
+statement ok
+INSERT INTO ubigints VALUES (5), (12000000000000100000);
+
+query I
+SELECT u FROM ubigints WHERE u + 1 > 12000000000000099999;
+----
+12000000000000100000
+
+query I
+SELECT u FROM ubigints WHERE u + 1 >= 12000000000000100001;
+----
+12000000000000100000
+
+query I
+SELECT u FROM ubigints WHERE u - 1 < 12000000000000099999;
+----
+5
+
+query I
+SELECT u FROM ubigints WHERE 12000000000000099999 < u + 1;
+----
+12000000000000100000
+
+query I
+SELECT u FROM ubigints WHERE u + 1 = 12000000000000100001;
+----
+12000000000000100000
+
+query I
+SELECT u FROM ubigints WHERE u + 1 > 9223372036854775808;
+----
+12000000000000100000
+
+query I
+SELECT u FROM ubigints WHERE u + 1 > 12000000000000099999::UBIGINT;
+----
+12000000000000100000
+
+statement error
+SELECT u FROM ubigints WHERE u * 2 > 18446744073709551615;
+----
+Overflow in multiplication of UINT64
+
+# constants that fit in a BIGINT
+query I
+SELECT u FROM ubigints WHERE u + 1 > 9223372036854775807;
+----
+12000000000000100000
+
+# UHUGEINT constants above the HUGEINT maximum
+statement ok
+CREATE TABLE uhugeints (u UHUGEINT);
+
+statement ok
+INSERT INTO uhugeints VALUES (5), (200000000000000000000000000000000000001);
+
+query I
+SELECT u FROM uhugeints WHERE u + 1 = 200000000000000000000000000000000000002;
+----
+200000000000000000000000000000000000001
+
+query I
+SELECT u FROM uhugeints WHERE u + 1 > 200000000000000000000000000000000000000;
+----
+200000000000000000000000000000000000001
+
+query I
+SELECT u FROM uhugeints WHERE u - 1 < 200000000000000000000000000000000000000;
+----
+5

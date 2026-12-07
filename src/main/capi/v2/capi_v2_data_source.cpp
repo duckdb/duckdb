@@ -312,6 +312,9 @@ static auto CV2VirtualColumnIndex(column_t engine_id) -> column_t {
 	if (engine_id == MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER) {
 		return CV2_VIRTUAL_COLUMN_START + DUCKDB_V2_TABLE_VIRTUAL_COLUMN_FILE_ROW_NUMBER;
 	}
+	if (engine_id == COLUMN_IDENTIFIER_EMPTY) {
+		return CV2_VIRTUAL_COLUMN_START + DUCKDB_V2_TABLE_VIRTUAL_COLUMN_EMPTY;
+	}
 	throw InternalException("Unsupported virtual column %llu in a table function scan", engine_id);
 }
 
@@ -334,7 +337,11 @@ static auto CV2TableScanColumns(const CV2DataSourceBindData &bind_data, const Ta
     -> vector<column_t> {
 	if (bind_data.scan->projection_pushdown) {
 		if (input.column_ids.empty()) {
-			// the scan only produces rows (e.g. for count(*)) - the function produces them through its first column
+			// the scan only produces rows (e.g. for count(*)), which the function produces through the empty column if
+			// it has one, and through its first column otherwise
+			if (bind_data.scan->empty_column) {
+				return {CV2VirtualColumnIndex(COLUMN_IDENTIFIER_EMPTY)};
+			}
 			return {0};
 		}
 		const auto &virtual_columns = TableFunctionFileInitInput::Get(input).virtual_columns;
@@ -379,7 +386,7 @@ static auto CV2TableFilters(const TableFunctionInitInput &input) -> vector<pair<
 	if (!input.filters) {
 		return result;
 	}
-	for (auto &entry : *input.filters) {
+	for (auto &entry : input.filters->ColumnFilters()) {
 		auto &filter = ExpressionFilter::GetExpressionFilter(entry.Filter(), "CV2TableFilters");
 		result.emplace_back(entry.GetIndex().GetIndex(), &unwrap(*filter.expr));
 	}
@@ -490,7 +497,12 @@ static auto CV2TableInitConvertedColumns(ClientContext &context, const CV2DataSo
 	}
 	vector<LogicalType> file_types;
 	for (auto column : scan_columns) {
-		file_types.push_back(IsVirtualColumn(column) ? LogicalType::BIGINT : bind_data.column_types[column]);
+		if (!IsVirtualColumn(column)) {
+			file_types.push_back(bind_data.column_types[column]);
+		} else {
+			file_types.push_back(column == CV2VirtualColumnIndex(COLUMN_IDENTIFIER_EMPTY) ? LogicalType::BOOLEAN
+			                                                                              : LogicalType::BIGINT);
+		}
 	}
 	for (auto &entry : *expression_map) {
 		const auto position = entry.first.GetIndex();
@@ -545,7 +557,7 @@ auto CV2DataSourceInitLocal(ExecutionContext &context, TableFunctionInitInput &i
 	auto result = make_uniq<CV2DataSourceLocalState>();
 	if (bind_data.scan->ReadsFilters() && input.filters) {
 		// The function only reads the filters, so it is left to the engine to apply them to what it produces
-		for (auto &entry : *input.filters) {
+		for (auto &entry : input.filters->ColumnFilters()) {
 			result->filters.emplace_back(entry.GetIndex().GetIndex(),
 			                             TableFilterState::Initialize(context.client, entry.Filter()));
 		}

@@ -888,6 +888,11 @@ TEST_CASE("Test path canonicalization with symlinks", "[file_system]") {
 	test_cases.emplace_back("fake_dir/dangling_link", "real_dir/missing_file",
 	                        "follow dangling symlink in symlink dir");
 	test_cases.emplace_back("real_dir/dangling_chain", "real_dir/missing_file", "follow chain of dangling symlinks");
+
+	// nested/to_real -> real_dir, so nested/to_real/.. is the test dir, not nested
+	TestCreateDirectory(TestCreatePath("nested"));
+	TestCreateSymlink(fs.JoinPath(TestCreatePath("nested"), "to_real"),
+	                  fs.JoinPath(FileSystem::GetWorkingDirectory(), real_dir), true);
 #endif
 
 	// prepend everything with the test dir
@@ -896,7 +901,34 @@ TEST_CASE("Test path canonicalization with symlinks", "[file_system]") {
 		test_case.b = fs.JoinPath(test_dir, test_case.b);
 	}
 
+#ifndef _WIN32
+	// joining the paths would remove the '..' before the symlink is followed, so these are written out
+	auto absolute_test_dir = fs.JoinPath(FileSystem::GetWorkingDirectory(), test_dir);
+	test_cases.emplace_back(absolute_test_dir + "/nested/to_real/../real_dir/real_file",
+	                        absolute_test_dir + "/real_dir/real_file", "follow a symlink before the parent directory");
+	test_cases.emplace_back(absolute_test_dir + "/nested/to_real/../missing_file", absolute_test_dir + "/missing_file",
+	                        "follow a symlink before the parent directory of a missing file");
+#endif
+
 	CanonicalizationTest::Test(test_cases);
+
+#ifndef _WIN32
+	// a relative path is made absolute with its '..', which follow the symlink as well
+	auto relative_path = test_dir + "/nested/to_real/../real_dir/real_file";
+	if (!fs.IsPathAbsolute(relative_path)) {
+		REQUIRE(fs.CanonicalizePath(relative_path) == fs.CanonicalizePath(absolute_test_dir + "/real_dir/real_file"));
+	}
+#endif
+}
+
+TEST_CASE("Test path canonicalization keeps a URI as an absolute path", "[file_system]") {
+	auto &fs = TestLocalFileSystem();
+	// the local file system canonicalizes the paths of a file system that is not loaded yet
+	for (auto &path : {string("s3://bucket/dir/"), string("https://blobs.duckdb.org/databases/stations.duckdb")}) {
+		auto canonical = fs.CanonicalizePath(path);
+		REQUIRE(StringUtil::StartsWith(canonical, StringUtil::Split(path, "://")[0] + "://"));
+		REQUIRE(!StringUtil::Contains(canonical, FileSystem::GetWorkingDirectory()));
+	}
 }
 
 TEST_CASE("filesystem concurrent access and deletion", "[file_system]") {
@@ -1706,3 +1738,42 @@ TEST_CASE("JoinPath keeps a remote URL's query string at the end of the path", "
 	// A '?' in a plain (non-URL) path is a literal character, not a query delimiter.
 	REQUIRE(fs.JoinPath("/tmp/weird?name", "file.parquet") == "/tmp/weird?name/file.parquet");
 }
+
+#ifndef _WIN32
+TEST_CASE("file_search_path skips inaccessible directories for exact and glob lookups", "[file_system]") {
+	if (geteuid() == 0) {
+		return;
+	}
+	auto &fs = TestLocalFileSystem();
+	auto base_dir = TestCreatePath("file_search_path_eacces");
+	auto blocked_dir = fs.JoinPath(base_dir, "blocked");
+	auto readable_dir = fs.JoinPath(base_dir, "readable");
+	auto csv_path = fs.JoinPath(readable_dir, "present.csv");
+
+	fs.RemoveDirectory(base_dir);
+	fs.CreateDirectory(base_dir);
+	fs.CreateDirectory(blocked_dir);
+	fs.CreateDirectory(readable_dir);
+	{
+		ofstream out(csv_path);
+		out << "x\n42\n";
+	}
+
+	constexpr mode_t NO_PERMISSIONS = 0000;
+	constexpr mode_t OWNER_RWX = 0700;
+	REQUIRE(chmod(blocked_dir.c_str(), NO_PERMISSIONS) == 0);
+
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto set_res = con.Query(StringUtil::Format("SET file_search_path='%s,%s'", blocked_dir, readable_dir));
+	auto exact = con.Query("SELECT * FROM read_csv('present.csv')");
+	auto globbed = con.Query("SELECT * FROM read_csv('present*.csv')");
+
+	chmod(blocked_dir.c_str(), OWNER_RWX);
+	fs.RemoveDirectory(base_dir);
+
+	REQUIRE_NO_FAIL(std::move(set_res));
+	REQUIRE(CHECK_COLUMN(exact, 0, {42}));
+	REQUIRE(CHECK_COLUMN(globbed, 0, {42}));
+}
+#endif

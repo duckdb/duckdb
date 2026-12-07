@@ -4862,6 +4862,8 @@ auto TableFunction::SetProjectionPushdown(bool enable) & -> TableFunction & {
 static_assert(static_cast<uint8_t>(TableFunction::VirtualColumn::FILE_ROW_NUMBER) ==
                   DUCKDB_V2_TABLE_VIRTUAL_COLUMN_FILE_ROW_NUMBER,
               "TableFunction::VirtualColumn::FILE_ROW_NUMBER mismatch");
+static_assert(static_cast<uint8_t>(TableFunction::VirtualColumn::EMPTY) == DUCKDB_V2_TABLE_VIRTUAL_COLUMN_EMPTY,
+              "TableFunction::VirtualColumn::EMPTY mismatch");
 
 auto TableFunction::GetVirtualColumn(idx_t column_index) -> VirtualColumn {
 	if (!IsVirtualColumn(column_index)) {
@@ -4871,6 +4873,8 @@ auto TableFunction::GetVirtualColumn(idx_t column_index) -> VirtualColumn {
 	switch (column_index - VIRTUAL_COLUMN_START) {
 	case DUCKDB_V2_TABLE_VIRTUAL_COLUMN_FILE_ROW_NUMBER:
 		return VirtualColumn::FILE_ROW_NUMBER;
+	case DUCKDB_V2_TABLE_VIRTUAL_COLUMN_EMPTY:
+		return VirtualColumn::EMPTY;
 	default:
 		throw InvalidInputException("The column index " + std::to_string(column_index) +
 		                            " stands for an unknown virtual column");
@@ -5550,27 +5554,27 @@ auto TableFunction::ToStringInput::Set(std::string_view key, std::string_view va
 
 namespace {
 
-// The callback table and user data of one operator, shared with every function the operator is handed to. It rides the
-// C user_data slot of the operator, as a heap-allocated shared_ptr, so the trampolines can find it.
+// The callback table and user data of an operator. Every handover gets a copy of its own, which rides the C user_data
+// slot of the operator so the trampolines can find it; the copies share the user data object.
 struct OperatorInfo {
 	Operator::InitGlobalCallback init_global_callback = nullptr;
 	Operator::InitLocalCallback init_local_callback = nullptr;
 	Operator::ExecCallback exec_callback = nullptr;
 	Operator::FinalizeCallback finalize_callback = nullptr;
-	detail::UserData user_data;
+	std::shared_ptr<detail::UserData> user_data;
 };
 
 auto GetOperatorInfo(void *ptr) -> OperatorInfo & {
-	return **static_cast<std::shared_ptr<OperatorInfo> *>(ptr);
+	return *static_cast<OperatorInfo *>(ptr);
 }
 
 void *RequireOperatorUserData(void *ptr) {
 	auto &info = GetOperatorInfo(ptr);
-	if (!info.user_data.get()) {
+	if (!info.user_data || !info.user_data->get()) {
 		throw InvalidInputException(
 		    "no user data was set; call Operator::SetUserData before handing the operator over");
 	}
-	return info.user_data.get();
+	return info.user_data->get();
 }
 
 void *RequireOperatorBindData(void *ptr) {
@@ -5619,14 +5623,17 @@ auto Operator::Create(Factory &factory) -> Operator {
 }
 
 auto Operator::SetUserDataInternal(void *data, void (*destructor)(void *)) -> void {
-	AsOperatorInfo(info).user_data = detail::UserData(data, destructor);
+	detail::UserData owned(data, destructor);
+	AsOperatorInfo(info).user_data = std::make_shared<detail::UserData>(std::move(owned));
 }
 
 auto Operator::PrepareHandover() const -> void {
-	// Every handover gets its own owner of the shared table, so the C operator's copy can be freed on its own.
-	auto *owner = new std::shared_ptr<OperatorInfo>(std::static_pointer_cast<OperatorInfo>(info));
-	duckdb_v2_opaque opaque {owner, detail::TypedDelete<std::shared_ptr<OperatorInfo>>, nullptr};
+	// A snapshot of the callbacks, so that changing the operator later leaves what was handed over alone.
+	auto snapshot = std::unique_ptr<OperatorInfo>(new OperatorInfo(AsOperatorInfo(info)));
+	duckdb_v2_opaque opaque {snapshot.get(), detail::TypedDelete<OperatorInfo>, nullptr};
 	CheckedAPICall(duckdb_v2_operator_set_user_data, handle(), &opaque);
+	// The C operator owns the snapshot now.
+	snapshot.release(); // NOLINT(bugprone-unused-return-value)
 }
 
 auto Operator::SetInitGlobalCallback(InitGlobalCallback callback) & -> Operator & {
@@ -6084,6 +6091,7 @@ struct CopyFunctionInfo {
 	CopyFunction::CopyToFlushCallback copy_to_flush_callback = nullptr;
 	CopyFunction::CopyToFinalizeCallback copy_to_finalize_callback = nullptr;
 	CopyFunction::CopyToStatisticsCallback copy_to_statistics_callback = nullptr;
+	CopyFunction::CopyToFileSizeCallback copy_to_file_size_callback = nullptr;
 	CopyFunction::CopyFromBindCallback copy_from_bind_callback = nullptr;
 	CopyFunction::CopyFromInitGlobalCallback copy_from_init_global_callback = nullptr;
 	CopyFunction::CopyFromInitLocalCallback copy_from_init_local_callback = nullptr;
@@ -6121,6 +6129,7 @@ struct CopyFunctionInfo {
 		       copy_to_flush_callback == other.copy_to_flush_callback &&
 		       copy_to_finalize_callback == other.copy_to_finalize_callback &&
 		       copy_to_statistics_callback == other.copy_to_statistics_callback &&
+		       copy_to_file_size_callback == other.copy_to_file_size_callback &&
 		       copy_from_bind_callback == other.copy_from_bind_callback &&
 		       copy_from_init_global_callback == other.copy_from_init_global_callback &&
 		       copy_from_init_local_callback == other.copy_from_init_local_callback &&
@@ -6376,6 +6385,29 @@ auto CopyFunction::SetCopyToFinalizeCallback(CopyToFinalizeCallback callback) & 
 	return *this;
 }
 
+auto CopyFunction::SetCopyToFileSizeCallback(CopyToFileSizeCallback callback) & -> CopyFunction & {
+	if (!callback) {
+		CheckedAPICall(duckdb_v2_copy_to_set_file_size_callback, handle(), nullptr);
+		copy_to_file_size_callback = nullptr;
+		return *this;
+	}
+
+	static auto trampoline = [](duckdb_v2_copy_to_statistics_info_handle info, duckdb_v2_error_info_handle *err) {
+		WithExceptionGuard(err, [&]() {
+			void *user_data = nullptr;
+			CheckedAPICall(duckdb_v2_copy_to_statistics_get_user_data, info, &user_data);
+			const auto &function = *static_cast<CopyFunctionInfo *>(user_data);
+
+			auto input = detail::HandleFactory::Make<CopyToFileSizeInput>(static_cast<void *>(info));
+			function.copy_to_file_size_callback(input);
+		});
+	};
+
+	CheckedAPICall(duckdb_v2_copy_to_set_file_size_callback, handle(), trampoline);
+	copy_to_file_size_callback = callback;
+	return *this;
+}
+
 auto CopyFunction::SetCopyToStatisticsCallback(CopyToStatisticsCallback callback) & -> CopyFunction & {
 	if (!callback) {
 		CheckedAPICall(duckdb_v2_copy_to_set_statistics_callback, handle(), nullptr);
@@ -6542,6 +6574,7 @@ auto CopyFunction::PrepareRegistration() -> void {
 	    copy_to_flush_callback, copy_to_finalize_callback, copy_to_statistics_callback, copy_from_bind_callback,
 	    copy_from_init_global_callback, copy_from_init_local_callback, copy_from_exec_callback,
 	    copy_from_progress_callback, std::move(user_data)));
+	info->copy_to_file_size_callback = copy_to_file_size_callback;
 	duckdb_v2_opaque opaque {info.get(), detail::TypedDelete<CopyFunctionInfo>, detail::TypedEquals<CopyFunctionInfo>};
 	CheckedAPICall(duckdb_v2_copy_function_set_user_data, handle(), &opaque);
 	// The function owns the table now.
@@ -6810,6 +6843,43 @@ auto CopyFunction::CopyToStatisticsInput::SetRowCount(idx_t row_count) -> void {
 auto CopyFunction::CopyToStatisticsInput::SetFileSize(idx_t file_size_bytes) -> void {
 	CheckedAPICall(duckdb_v2_copy_to_statistics_set_file_size,
 	               static_cast<duckdb_v2_copy_to_statistics_info_handle>(args), file_size_bytes);
+}
+
+void *CopyFunction::CopyToFileSizeInput::GetBindDataInternal() const {
+	void *data = nullptr;
+	CheckedAPICall(duckdb_v2_copy_to_statistics_get_bind_data,
+	               static_cast<duckdb_v2_copy_to_statistics_info_handle>(args), &data);
+	return RequireCopyBindData(data);
+}
+
+void *CopyFunction::CopyToFileSizeInput::GetInitDataInternal() const {
+	void *data = nullptr;
+	CheckedAPICall(duckdb_v2_copy_to_statistics_get_init_data,
+	               static_cast<duckdb_v2_copy_to_statistics_info_handle>(args), &data);
+	return RequireCopyInitData(data);
+}
+
+void *CopyFunction::CopyToFileSizeInput::GetUserDataInternal() const {
+	void *user_data = nullptr;
+	CheckedAPICall(duckdb_v2_copy_to_statistics_get_user_data,
+	               static_cast<duckdb_v2_copy_to_statistics_info_handle>(args), &user_data);
+	const auto &function = *static_cast<const CopyFunctionInfo *>(user_data);
+	return RequireCopyUserData(function.user_data);
+}
+
+auto CopyFunction::CopyToFileSizeInput::SetFileSize(idx_t file_size_bytes) -> void {
+	CheckedAPICall(duckdb_v2_copy_to_statistics_set_file_size,
+	               static_cast<duckdb_v2_copy_to_statistics_info_handle>(args), file_size_bytes);
+}
+
+auto CopyFunction::CopyToStatisticsInput::SetFooterSize(idx_t footer_size_bytes) -> void {
+	CheckedAPICall(duckdb_v2_copy_to_statistics_set_footer_size,
+	               static_cast<duckdb_v2_copy_to_statistics_info_handle>(args), footer_size_bytes);
+}
+
+auto CopyFunction::CopyToStatisticsInput::SetExtraInfo(const std::string &name, idx_t value) -> void {
+	CheckedAPICall(duckdb_v2_copy_to_statistics_set_extra_info,
+	               static_cast<duckdb_v2_copy_to_statistics_info_handle>(args), name.data(), name.size(), value);
 }
 
 auto CopyFunction::CopyToStatisticsInput::GetContext() -> Context & {

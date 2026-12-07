@@ -336,6 +336,18 @@ CommonTableExpressionMap CommonTableExpressionMap::Deserialize(Deserializer &des
 	return result;
 }
 
+void ComparisonExpressionTail::Serialize(Serializer &serializer) const {
+	serializer.WriteProperty<ExpressionType>(100, "comparison_type", comparison_type);
+	serializer.WritePropertyWithDefault<unique_ptr<ParsedExpression>>(101, "expression", expression);
+}
+
+ComparisonExpressionTail ComparisonExpressionTail::Deserialize(Deserializer &deserializer) {
+	ComparisonExpressionTail result;
+	deserializer.ReadProperty<ExpressionType>(100, "comparison_type", result.comparison_type);
+	deserializer.ReadPropertyWithDefault<unique_ptr<ParsedExpression>>(101, "expression", result.expression);
+	return result;
+}
+
 void ExportedTableData::Serialize(Serializer &serializer) const {
 	serializer.WritePropertyWithDefault<Identifier>(1, "table_name", qualified_name.Name());
 	serializer.WritePropertyWithDefault<Identifier>(2, "schema_name", qualified_name.Schema());
@@ -389,12 +401,12 @@ ExtraOperatorInfo ExtraOperatorInfo::Deserialize(Deserializer &deserializer) {
 }
 
 void FunctionArgument::Serialize(Serializer &serializer) const {
-	serializer.WritePropertyWithDefault<Identifier>(100, "name", name);
+	serializer.WritePropertyWithDefault<string>(100, "name", GetSerializedName());
 	serializer.WritePropertyWithDefault<unique_ptr<ParsedExpression>>(101, "expression", expression);
 }
 
 FunctionArgument FunctionArgument::Deserialize(Deserializer &deserializer) {
-	auto name = deserializer.ReadPropertyWithDefault<Identifier>(100, "name");
+	auto name = deserializer.ReadPropertyWithDefault<string>(100, "name");
 	auto expression = deserializer.ReadPropertyWithDefault<unique_ptr<ParsedExpression>>(101, "expression");
 	FunctionArgument result(std::move(name), std::move(expression));
 	return result;
@@ -845,6 +857,18 @@ SerializedReadCSVData SerializedReadCSVData::Deserialize(Deserializer &deseriali
 	return result;
 }
 
+void SimpleCaseCheck::Serialize(Serializer &serializer) const {
+	serializer.WritePropertyWithDefault<vector<ComparisonExpressionTail>>(100, "when", when);
+	serializer.WritePropertyWithDefault<unique_ptr<ParsedExpression>>(101, "then_expr", then_expr);
+}
+
+SimpleCaseCheck SimpleCaseCheck::Deserialize(Deserializer &deserializer) {
+	SimpleCaseCheck result;
+	deserializer.ReadPropertyWithDefault<vector<ComparisonExpressionTail>>(100, "when", result.when);
+	deserializer.ReadPropertyWithDefault<unique_ptr<ParsedExpression>>(101, "then_expr", result.then_expr);
+	return result;
+}
+
 void StorageIndex::Serialize(Serializer &serializer) const {
 	serializer.WritePropertyWithDefault<bool>(100, "has_index", has_index);
 	serializer.WritePropertyWithDefault<idx_t>(101, "index", index);
@@ -895,7 +919,8 @@ void TableFilterSet::Serialize(Serializer &serializer) const {
 TableFilterSet TableFilterSet::Deserialize(Deserializer &deserializer) {
 	TableFilterSet result;
 	deserializer.ReadPropertyWithDefault<map<ProjectionIndex, unique_ptr<TableFilter>>>(100, "filters", result.GetTableFiltersForDeserialization(deserializer));
-	deserializer.ReadPropertyWithExplicitDefault<vector<unique_ptr<TableFilter>>>(101, "multi_column_filters", result.multi_column_filters, vector<unique_ptr<TableFilter>>());
+	auto multi_column_filters = deserializer.ReadPropertyWithExplicitDefault<vector<unique_ptr<TableFilter>>>(101, "multi_column_filters", vector<unique_ptr<TableFilter>>());
+	result.LoadSerializedPruningFilters(std::move(multi_column_filters));
 	return result;
 }
 
