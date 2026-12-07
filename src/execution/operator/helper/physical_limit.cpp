@@ -86,8 +86,9 @@ idx_t PhysicalLimit::GetLimitValue(const Value &val, idx_t null_value) {
 		return null_value;
 	}
 	auto value = val.GetValue<idx_t>();
-	if (value > MAX_LIMIT_VALUE) {
-		throw BinderException("Max value %llu for LIMIT/OFFSET is %llu", value, MAX_LIMIT_VALUE);
+	auto max_value = NumericCast<idx_t>(NumericLimits<int64_t>::Maximum());
+	if (value > max_value) {
+		throw BinderException("Max value %llu for LIMIT/OFFSET is %llu", value, max_value);
 	}
 	return value;
 }
