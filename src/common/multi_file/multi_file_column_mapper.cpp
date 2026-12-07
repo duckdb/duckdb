@@ -1264,8 +1264,8 @@ static bool IsEqualityComparisonType(ExpressionType type) {
 
 static unique_ptr<Expression> TryRewriteEqualityComparison(Context &context, ExpressionType comparison_type,
                                                            unique_ptr<Expression> &lhs_expr,
-                                                           const LogicalType &lhs_type,
-                                                           const LogicalType &global_type, const Value &constant) {
+                                                           const LogicalType &lhs_type, const LogicalType &global_type,
+                                                           const Value &constant) {
 	if (!BoundCastExpression::CastIsInvertibleForEquality(CastFunctionSet::Get(context), lhs_type, global_type)) {
 		return nullptr;
 	}
