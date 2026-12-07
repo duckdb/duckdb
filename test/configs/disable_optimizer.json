@@ -5,6 +5,12 @@
   "inherit_skip_tests": "test/configs/stats_dependent_tests.json",
   "skip_tests": [
     {
+      "reason": "Checks scan filters and join plans produced by constant propagation.",
+      "paths": [
+        "test/optimizer/pushdown/pushdown_constant_row_plan.test"
+      ]
+    },
+    {
       "reason": "Checks the plan of an executed query through the profiler output.",
       "paths": [
         "test/optimizer/partial_aggregate_pushdown_serialized_plan.test"
