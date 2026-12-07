@@ -5,6 +5,7 @@
 #include "duckdb/common/multi_file/table_function_multi_file.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_buffer_manager.hpp"
 #include "duckdb/execution/operator/csv_scanner/scanner_boundary.hpp"
+#include "duckdb/execution/operator/csv_scanner/string_value_scanner.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/parallel/interrupt.hpp"
 #include "test_helpers.hpp"
@@ -90,6 +91,9 @@ struct ControlledFile {
 	bool fail_scan = false;
 	//! A scan reads the input behind its own part itself, like a parser that runs into the end of its buffer
 	bool scans_read_on = false;
+	//! The most scans that hold input of the file at one time. A scan holds it until its thread asks for the next
+	//! scan or is done, like a parser that keeps its buffer. The file reports WAITING rather than hand out more
+	optional_idx window;
 
 	mutex lock;
 	idx_t generation = 0;
@@ -97,6 +101,8 @@ struct ControlledFile {
 	idx_t available = 0;
 	bool end_found = false;
 	idx_t claimed = 0;
+	//! The scans that hold input
+	idx_t holding = 0;
 	bool reading = false;
 	weak_ptr<InputListener> listener;
 
@@ -213,7 +219,26 @@ struct ControlledGlobalState : public GlobalTableFunctionState {
 };
 
 struct ControlledLocalState : public LocalTableFunctionState {
+	~ControlledLocalState() override {
+		ReturnInput();
+	}
+	//! The scan is done with the input it held. The listener is told with the lock of the file held, as a CSV file
+	//! tells it with the locks of its scan held
+	void ReturnInput() {
+		if (!held_file) {
+			return;
+		}
+		lock_guard<mutex> guard(held_file->lock);
+		held_file->holding--;
+		const auto told = held_file->listener.lock();
+		if (told) {
+			told->InputReleased();
+		}
+		held_file = nullptr;
+	}
+
 	optional_idx part;
+	shared_ptr<ControlledFile> held_file;
 };
 
 unique_ptr<FunctionData> ControlledBind(ClientContext &, TableFunctionBindInput &input,
@@ -235,6 +260,7 @@ unique_ptr<GlobalTableFunctionState> ControlledInitGlobal(ClientContext &, Table
 	file.available = 0;
 	file.end_found = false;
 	file.claimed = 0;
+	file.holding = 0;
 	file.exhausted = false;
 	file.listener.reset();
 	return std::move(result);
@@ -249,10 +275,16 @@ ScanClaimResult ControlledTryClaimBatch(ClientContext &, TableFunctionInput &inp
 	auto &file = *input.bind_data->Cast<ControlledBindData>().file;
 	auto &lstate = input.local_state->Cast<ControlledLocalState>();
 	file.claim_attempts++;
+	lstate.ReturnInput();
 	lock_guard<mutex> guard(file.lock);
 	lstate.part = optional_idx();
 	if (file.claimed < file.available) {
+		if (file.window.IsValid() && file.holding >= file.window.GetIndex()) {
+			return ScanClaimResult::WAITING;
+		}
 		lstate.part = file.claimed++;
+		lstate.held_file = input.bind_data->Cast<ControlledBindData>().file;
+		file.holding++;
 		return ScanClaimResult::CLAIMED;
 	}
 	if (file.end_found) {
@@ -278,8 +310,17 @@ bool ControlledClaimBatch(ClientContext &context, TableFunctionInput &input) {
 		case ScanClaimResult::PENDING:
 			file.Advance(pending.input_idx, pending.generation);
 			break;
+		case ScanClaimResult::WAITING:
+			// the scans of another thread return their input
+			std::this_thread::yield();
+			break;
 		}
 	}
+}
+
+//! The thread is done with the scan it was handed last
+void ControlledFinishBatch(ClientContext &, TableFunctionInput &input) {
+	input.local_state->Cast<ControlledLocalState>().ReturnInput();
 }
 
 bool ControlledReadInput(ClientContext &, TableFunctionInput &input, const PendingInput &pending) {
@@ -341,6 +382,7 @@ TableFunctionMultiFileSettings ControlledSettings() {
 	settings.try_claim_batch = ControlledTryClaimBatch;
 	settings.read_input = ControlledReadInput;
 	settings.set_input_listener = ControlledSetInputListener;
+	settings.finish_batch = ControlledFinishBatch;
 	return settings;
 }
 
@@ -788,6 +830,74 @@ TEST_CASE("A thread that leaves its scan returns the admission of the file", "[a
 	REQUIRE(CHECK_COLUMN(result, 0, {1}));
 }
 
+TEST_CASE("A file that holds as much input as it may waits for its scans to return it", "[api][multi_file]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	RegisterControlledScan(db);
+	SetThreads(con, 4);
+	SECTION("Scans are parked") {
+	}
+	SECTION("Scans cannot be parked") {
+		DisableParking(con);
+	}
+	ControlledFiles scan_files({3, 1});
+	SetFixedBudget(con, scan_files);
+	auto &a = scan_files[0];
+	auto &b = scan_files[1];
+	// one scan of A holds input at a time, and the first one is held
+	a.window = 1;
+	a.held_part = 0;
+	a.scan_gate.Close();
+
+	RunningQuery query(con, scan_files);
+	// B is scanned, and the input of the second part of A is read. That part is not handed out, and the input
+	// behind it is not read
+	REQUIRE(WaitFor([&]() { return a.scan_gate.Waiting() == 1 && a.reads == 2 && b.exhausted; }));
+	REQUIRE(ClaimsAreQuiet());
+	REQUIRE(a.Claimed() == 1);
+	REQUIRE(a.reads == 2);
+	// the scan returns its input when its thread asks for the next one
+	a.scan_gate.Open();
+	auto &result = query.Finish();
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(CHECK_COLUMN(result, 0, {4}));
+}
+
+TEST_CASE("A thread that leaves its scan returns the input of the file", "[api][multi_file]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	RegisterControlledScan(db);
+	SetThreads(con, 4);
+	SECTION("Scans are parked") {
+	}
+	SECTION("Scans cannot be parked") {
+		DisableParking(con);
+	}
+	ControlledFiles scan_files({2, 1});
+	SetFixedBudget(con, scan_files);
+	auto &a = scan_files[0];
+	auto &b = scan_files[1];
+	a.window = 1;
+	a.held_part = 0;
+	a.scan_gate.Close();
+	// B has nothing to hand out: the scans that wait can only go on with A
+	b.read_gate.Close();
+
+	// One distinct value is enough for the query: the thread that scans the first part of A does not ask for
+	// another scan. The input it holds is returned when its task is destroyed, and nobody else wakes the scans that
+	// wait for it
+	RunningQuery query(con, scan_files, "SELECT DISTINCT i FROM controlled_scan([" + scan_files.paths + "]) LIMIT 1");
+	REQUIRE(WaitFor([&]() { return a.scan_gate.Waiting() == 1 && a.reads == 2 && b.read_gate.Waiting() == 1; }));
+	REQUIRE(ClaimsAreQuiet());
+	REQUIRE(a.Claimed() == 1);
+	a.scan_gate.Open();
+	REQUIRE(WaitFor([&]() { return a.Claimed() == 2; }));
+	b.read_gate.Open();
+	auto &result = query.Finish();
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(CHECK_COLUMN(result, 0, {1}));
+}
+
 TEST_CASE("A scan that fails ends the scans that wait for an admission", "[api][multi_file]") {
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -961,6 +1071,8 @@ TEST_CASE("A sequential CSV file tells its listener about every read of the curr
 		void InputAdvanced() override {
 			count++;
 		}
+		void InputReleased() override {
+		}
 		atomic<idx_t> count {0};
 	};
 	auto listener = make_shared_ptr<CountingListener>();
@@ -1020,6 +1132,9 @@ TEST_CASE("A sequential CSV file tells its listener about every read of the curr
 		REQUIRE(buffer_manager->ReadAhead(3, generation));
 		REQUIRE_FALSE(buffer_manager->TryGetBufferInfo(3, actual_size, is_last));
 		buffer_manager->SetReadListener(next_listener);
+		// The scan stays within a window of the buffers the file keeps, see CSVBufferManager::InScanWindow. The
+		// parts of its first buffer are done: the window moves on, and the fourth buffer can be read
+		{ CSVBufferUsage first_usage(*buffer_manager, 0); }
 		REQUIRE(buffer_manager->ReadAhead(3, generation));
 		REQUIRE_FALSE(buffer_manager->TryGetBufferInfo(3, actual_size, is_last));
 		REQUIRE(next_listener->count == 0);

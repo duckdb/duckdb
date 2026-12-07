@@ -59,6 +59,8 @@ public:
 	bool Next(shared_ptr<CSVFileScan> &file, CSVLocalState &lstate);
 	//! The buffer Next has to read the file for before it can hand out its next part, if any
 	optional_idx NextPendingBuffer(CSVFileScan &file) const;
+	//! The buffer the part Next hands out starts in, for a file that is read front to back and has one
+	optional_idx NextScanBuffer(CSVFileScan &file) const;
 	void FinishLaunchingTasks(CSVFileScan &scan);
 
 	void FillRejectsTable(CSVFileScan &scan);

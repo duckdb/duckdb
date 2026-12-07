@@ -80,9 +80,22 @@ public:
 		return true;
 	}
 	//! Tells the listener whenever a buffer of a file that is read front to back was read, whoever asked for it,
-	//! until the next scan of the file starts
-	virtual void SetReadListener(const weak_ptr<InputListener> &listener) {
+	//! until the next scan of the file starts. The scan then stays within a window of the file, see InScanWindow:
+	//! first_scan_buffer is the buffer its first part starts in
+	virtual void SetReadListener(const weak_ptr<InputListener> &listener, idx_t first_scan_buffer = 0) {
 	}
+	//! Whether a part that starts in this buffer may be handed out. A file that is read front to back keeps a buffer
+	//! until the parts of every buffer before it are done. With a listener, parts start in the first
+	//! SCAN_WINDOW_BUFFERS buffers it keeps, and ReadAhead reads one buffer further, for the rows that end there. A
+	//! row is no longer than a buffer, so the scan of a part reads no further either, and the file keeps
+	//! RETAINED_BUFFER_LIMIT buffers at most. The listener is told when the window moves on
+	virtual bool InScanWindow(const idx_t buffer_idx) {
+		return true;
+	}
+	//! The number of buffers of a file that is read front to back that parts can start in at one time
+	static constexpr idx_t SCAN_WINDOW_BUFFERS = 2;
+	//! The most buffers such a file keeps: the ones of the window, and the one the rows of its last buffer end in
+	static constexpr idx_t RETAINED_BUFFER_LIMIT = SCAN_WINDOW_BUFFERS + 1;
 	//! If this buffer manager is done. In the context of a buffer manager it means that it read all buffers at least
 	//! once.
 	virtual bool Done() const = 0;

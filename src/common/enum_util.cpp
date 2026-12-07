@@ -6249,6 +6249,7 @@ const StringUtil::EnumStringLiteral *GetScanClaimResultValues() {
 	static constexpr StringUtil::EnumStringLiteral values[] {
 		{ static_cast<uint32_t>(ScanClaimResult::CLAIMED), "CLAIMED" },
 		{ static_cast<uint32_t>(ScanClaimResult::PENDING), "PENDING" },
+		{ static_cast<uint32_t>(ScanClaimResult::WAITING), "WAITING" },
 		{ static_cast<uint32_t>(ScanClaimResult::EXHAUSTED), "EXHAUSTED" }
 	};
 	return values;
@@ -6256,12 +6257,12 @@ const StringUtil::EnumStringLiteral *GetScanClaimResultValues() {
 
 template<>
 const char* EnumUtil::ToChars<ScanClaimResult>(ScanClaimResult value) {
-	return StringUtil::EnumToString(GetScanClaimResultValues(), 3, "ScanClaimResult", static_cast<uint32_t>(value));
+	return StringUtil::EnumToString(GetScanClaimResultValues(), 4, "ScanClaimResult", static_cast<uint32_t>(value));
 }
 
 template<>
 ScanClaimResult EnumUtil::FromString<ScanClaimResult>(const char *value) {
-	return static_cast<ScanClaimResult>(StringUtil::StringToEnum(GetScanClaimResultValues(), 3, "ScanClaimResult", value));
+	return static_cast<ScanClaimResult>(StringUtil::StringToEnum(GetScanClaimResultValues(), 4, "ScanClaimResult", value));
 }
 
 const StringUtil::EnumStringLiteral *GetScanReadAheadAcquireValues() {

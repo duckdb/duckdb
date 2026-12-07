@@ -149,6 +149,26 @@ optional_idx CSVIterator::PendingBuffer(CSVBufferManager &buffer_manager,
 	return UnreadBufferBehind(buffer_manager, boundary.buffer_idx, boundary.buffer_pos, BytesPerThread(reader_options));
 }
 
+optional_idx CSVIterator::NextBuffer(CSVBufferManager &buffer_manager, const CSVReaderOptions &reader_options) const {
+	if (!is_set || buffer_manager.HasKnownBufferRanges()) {
+		return optional_idx();
+	}
+	idx_t buffer_actual_size;
+	bool is_last_buffer;
+	if (!buffer_manager.TryGetBufferInfo(boundary.buffer_idx, buffer_actual_size, is_last_buffer)) {
+		return optional_idx();
+	}
+	switch (PlanNext(buffer_actual_size, is_last_buffer, BytesPerThread(reader_options))) {
+	case CSVNextBoundary::NONE:
+		return optional_idx();
+	case CSVNextBoundary::NEXT_BUFFER:
+		return boundary.buffer_idx + 1;
+	case CSVNextBoundary::SAME_BUFFER:
+		return boundary.buffer_idx;
+	}
+	throw InternalException("Unknown CSVNextBoundary");
+}
+
 optional_idx CSVIterator::NextPendingBuffer(CSVBufferManager &buffer_manager,
                                             const CSVReaderOptions &reader_options) const {
 	if (!is_set || buffer_manager.HasKnownBufferRanges()) {

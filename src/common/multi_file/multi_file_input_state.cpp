@@ -20,6 +20,17 @@ MultiFileInputPermit::~MultiFileInputPermit() {
 	}
 }
 
+MultiFileReleasedInput::~MultiFileReleasedInput() {
+	if (!state) {
+		return;
+	}
+	try {
+		state->FlushReleased();
+	} catch (...) { // NOLINT
+		            // as for a permit: a parked scan that cannot be rescheduled has its query fail
+	}
+}
+
 MultiFileInputState::MultiFileInputState(unique_ptr<ManagedAsyncMemoryGovernor> governor_p, idx_t fixed_budget_p)
     : governor(std::move(governor_p)), fixed_budget(fixed_budget_p) {
 }
@@ -125,6 +136,18 @@ void MultiFileInputState::InputAdvanced() {
 	if (error.HasError()) {
 		error.Throw();
 	}
+}
+
+void MultiFileInputState::InputReleased() {
+	input_released = true;
+}
+
+bool MultiFileInputState::FlushReleased() {
+	if (!input_released.exchange(false)) {
+		return false;
+	}
+	InputAdvanced();
+	return true;
 }
 
 idx_t MultiFileInputState::Epoch() const {

@@ -84,6 +84,7 @@ set(TEST_API_OBJECTS
     test_extension_metrics.cpp
     test_read_ahead_abandon.cpp
     test_multi_file_pending_input.cpp
+    test_csv_scan_window.cpp
     test_read_ahead_progress.cpp
     test_read_head_affinity.cpp
     test_native_scan.cpp

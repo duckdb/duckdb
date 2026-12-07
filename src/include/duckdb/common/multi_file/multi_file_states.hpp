@@ -280,6 +280,8 @@ struct MultiFileScanJob : public ScanReadAheadJob {
 	//! Keeps the admission of the file until this scan is done, or its thread is: a thread whose pipeline is finished
 	//! does not ask for another scan
 	shared_ptr<MultiFileInputHold> input_hold;
+	//! Wakes the scans that wait for input the scan state returns when it is destroyed
+	MultiFileReleasedInput released_input;
 	//! The scan state the job's I/O and decoding operate on, declared last so it is destroyed before the reader
 	unique_ptr<LocalTableFunctionState> scan_state;
 };

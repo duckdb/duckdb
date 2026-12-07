@@ -79,14 +79,48 @@ void CSVSequentialBufferManager::FinishRead(unique_lock<mutex> &parallel_lock) {
 	parallel_lock.lock();
 }
 
-void CSVSequentialBufferManager::SetReadListener(const weak_ptr<InputListener> &listener) {
+void CSVSequentialBufferManager::SetReadListener(const weak_ptr<InputListener> &listener,
+                                                 const idx_t first_scan_buffer_p) {
 	lock_guard<mutex> parallel_lock(main_mutex);
 	read_listener = listener;
+	windowed_scan = true;
+	first_scan_buffer = first_scan_buffer_p;
+}
+
+idx_t CSVSequentialBufferManager::ScanWindowStart() {
+	// The buffers before the first part of the scan have no scan that returns them. They are kept until the file is
+	// done, and the window is not counted from them
+	window_start = MaxValue(window_start, first_scan_buffer);
+	while (window_start < cached_buffers.size() && !cached_buffers[window_start]) {
+		window_start++;
+	}
+	return window_start;
+}
+
+bool CSVSequentialBufferManager::InScanWindow(const idx_t buffer_idx) {
+	lock_guard<mutex> parallel_lock(main_mutex);
+	if (!windowed_scan || cached_buffers.empty()) {
+		// an empty cache is read from the start of the file by the scan that asks, see GetBuffer
+		return true;
+	}
+	return buffer_idx < ScanWindowStart() + SCAN_WINDOW_BUFFERS;
+}
+
+void CSVSequentialBufferManager::BuffersReleased() {
+	if (!windowed_scan) {
+		return;
+	}
+	// ResetBuffer is called with the lock of the scan of the file held, and so are we: the listener only takes note
+	const auto listener = read_listener.lock();
+	if (listener) {
+		listener->InputReleased();
+	}
 }
 
 void CSVSequentialBufferManager::Restart() {
 	cached_buffers.clear();
 	reset_when_possible.clear();
+	window_start = 0;
 	file_handle->Reset();
 	last_buffer = nullptr;
 	done = false;
@@ -168,6 +202,11 @@ bool CSVSequentialBufferManager::ReadAhead(const idx_t pos, const idx_t scan_gen
 		// not read another one, which nothing has asked for
 		return true;
 	}
+	if (windowed_scan && pos > ScanWindowStart() + SCAN_WINDOW_BUFFERS) {
+		// Behind the buffer the rows of the window end in. No part that is handed out waits for it, see
+		// InScanWindow: reading it would have the file keep more than RETAINED_BUFFER_LIMIT buffers
+		return true;
+	}
 	ReadNextAndCacheIt(parallel_lock);
 	return true;
 }
@@ -238,11 +277,14 @@ void CSVSequentialBufferManager::ResetBuffer(const idx_t buffer_idx, const idx_t
 		// next scan of the file starts from an empty cache, see GetBuffer
 		cached_buffers.clear();
 		reset_when_possible.clear();
+		window_start = 0;
 		last_buffer = nullptr;
 		return;
 	}
 	D_ASSERT(cached_buffers[buffer_idx]);
-	if (buffer_idx == 0 && cached_buffers.size() > 1) {
+	// the first buffer of the scan has no buffer before it whose parts could still read on into it
+	const bool first_of_scan = buffer_idx == 0 || (windowed_scan && buffer_idx == first_scan_buffer);
+	if (first_of_scan && cached_buffers.size() > buffer_idx + 1) {
 		cached_buffers[buffer_idx].reset();
 		idx_t cur_buffer = buffer_idx + 1;
 		while (reset_when_possible.find(cur_buffer) != reset_when_possible.end()) {
@@ -250,10 +292,11 @@ void CSVSequentialBufferManager::ResetBuffer(const idx_t buffer_idx, const idx_t
 			reset_when_possible.erase(cur_buffer);
 			cur_buffer++;
 		}
+		BuffersReleased();
 		return;
 	}
 	// We only reset if previous one was also already reset
-	if (buffer_idx == 0 || cached_buffers[buffer_idx - 1]) {
+	if (first_of_scan || cached_buffers[buffer_idx - 1]) {
 		reset_when_possible.insert(buffer_idx);
 		return;
 	}
@@ -261,6 +304,8 @@ void CSVSequentialBufferManager::ResetBuffer(const idx_t buffer_idx, const idx_t
 		// We clear the whole shebang
 		cached_buffers.clear();
 		reset_when_possible.clear();
+		window_start = 0;
+		BuffersReleased();
 		return;
 	}
 	cached_buffers[buffer_idx].reset();
@@ -270,6 +315,7 @@ void CSVSequentialBufferManager::ResetBuffer(const idx_t buffer_idx, const idx_t
 		reset_when_possible.erase(cur_buffer);
 		cur_buffer++;
 	}
+	BuffersReleased();
 }
 
 void CSVSequentialBufferManager::StartScan(bool per_file_single_threaded_p) {
@@ -280,6 +326,8 @@ void CSVSequentialBufferManager::StartScan(bool per_file_single_threaded_p) {
 	reset_when_possible.clear();
 	// and the earlier scan is not told about what this one reads
 	read_listener.reset();
+	windowed_scan = false;
+	first_scan_buffer = 0;
 }
 
 bool CSVSequentialBufferManager::Done() const {
