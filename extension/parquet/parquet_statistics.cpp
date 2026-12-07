@@ -26,7 +26,6 @@
 #include "duckdb/storage/statistics/list_stats.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
-#include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
@@ -837,23 +836,9 @@ static bool UsesNormalizedIntervalHash(ParquetBloomFilterHashStrategy hash_strat
 	return hash_strategy == ParquetBloomFilterHashStrategy::NORMALIZED_INTERVAL_V1;
 }
 
-bool ParquetStatisticsUtils::IsBloomFilterCast(const Expression &expr) {
-	if (!BoundCastExpression::IsCast(expr)) {
-		return false;
-	}
-	auto &cast = expr.Cast<BoundFunctionExpression>();
-	auto &child = BoundCastExpression::Child(cast);
-	return !BoundCastExpression::IsTryCast(cast) && child.GetExpressionClass() == ExpressionClass::BOUND_REF &&
-	       child.Cast<BoundReferenceExpression>().Index() == 0 &&
-	       BoundCastExpression::CastIsInvertibleForEquality(child.GetReturnType(), cast.GetReturnType());
-}
-
 static bool IsBloomFilterColumn(const Expression &expr, ParquetBloomFilterHashStrategy hash_strategy) {
 	if (expr.GetExpressionClass() == ExpressionClass::BOUND_REF) {
 		return expr.Cast<BoundReferenceExpression>().Index() == 0;
-	}
-	if (BoundCastExpression::IsCast(expr)) {
-		return ParquetStatisticsUtils::IsBloomFilterCast(expr);
 	}
 	if (!UsesNormalizedIntervalHash(hash_strategy) || expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
 		return false;
@@ -892,9 +877,8 @@ GetBloomFilterInExpression(const Expression &expr, ParquetBloomFilterHashStrateg
 	return in_expr;
 }
 
-static optional_ptr<const BoundConstantExpression> GetBloomFilterConstant(const Expression &expr,
-                                                                          ParquetBloomFilterHashStrategy hash_strategy,
-                                                                          optional_ptr<const Expression> &column) {
+static optional_ptr<const BoundConstantExpression>
+GetBloomFilterConstant(const Expression &expr, ParquetBloomFilterHashStrategy hash_strategy) {
 	if (!BoundComparisonExpression::IsComparison(expr)) {
 		return nullptr;
 	}
@@ -905,6 +889,7 @@ static optional_ptr<const BoundConstantExpression> GetBloomFilterConstant(const 
 	}
 	auto &left = BoundComparisonExpression::Left(comp);
 	auto &right = BoundComparisonExpression::Right(comp);
+	optional_ptr<const Expression> column;
 	optional_ptr<const BoundConstantExpression> constant;
 	if (IsBloomFilterColumn(left, hash_strategy) && right.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
 		column = left;
@@ -924,8 +909,7 @@ static optional_ptr<const BoundConstantExpression> GetBloomFilterConstant(const 
 
 static bool HasFilterConstants(const Expression &expr, ParquetBloomFilterHashStrategy hash_strategy) {
 	if (BoundComparisonExpression::IsComparison(expr)) {
-		optional_ptr<const Expression> column;
-		return GetBloomFilterConstant(expr, hash_strategy, column) != nullptr;
+		return GetBloomFilterConstant(expr, hash_strategy) != nullptr;
 	}
 	if (GetBloomFilterInExpression(expr, hash_strategy)) {
 		return true;
@@ -1166,33 +1150,14 @@ static bool BloomFilterExcludes(const Value &constant, ParquetBloomFilter &bloom
 	return hash && !bloom_filter.FilterCheck(*hash);
 }
 
-static bool BloomFilterExcludes(const Expression &column, const Value &constant, ParquetBloomFilter &bloom_filter,
-                                const ParquetColumnSchema &schema, ParquetBloomFilterHashStrategy hash_strategy) {
-	if (!BoundCastExpression::IsCast(column)) {
-		return BloomFilterExcludes(constant, bloom_filter, schema, hash_strategy);
-	}
-	auto &cast = column.Cast<BoundFunctionExpression>();
-	// the cast is left-invertible: if a stored value casts to the constant, it is the constant cast back
-	auto stored = constant.DefaultTryCastAs(BoundCastExpression::Child(cast).GetReturnType(), nullptr, true);
-	if (!stored) {
-		return true;
-	}
-	auto roundtrip = stored->DefaultTryCastAs(cast.GetReturnType(), nullptr, true);
-	if (!roundtrip || !Value::NotDistinctFrom(*roundtrip, constant)) {
-		return true;
-	}
-	return BloomFilterExcludes(*stored, bloom_filter, schema, hash_strategy);
-}
-
 static bool ApplyBloomFilter(const Expression &expr, ParquetBloomFilter &bloom_filter,
                              const ParquetColumnSchema &schema, ParquetBloomFilterHashStrategy hash_strategy) {
 	if (BoundComparisonExpression::IsComparison(expr)) {
-		optional_ptr<const Expression> column;
-		auto constant = GetBloomFilterConstant(expr, hash_strategy, column);
+		auto constant = GetBloomFilterConstant(expr, hash_strategy);
 		if (!constant) {
 			return false;
 		}
-		return BloomFilterExcludes(*column, constant->GetValue(), bloom_filter, schema, hash_strategy);
+		return BloomFilterExcludes(constant->GetValue(), bloom_filter, schema, hash_strategy);
 	}
 	auto in_expr = GetBloomFilterInExpression(expr, hash_strategy);
 	if (in_expr) {
@@ -1203,7 +1168,7 @@ static bool ApplyBloomFilter(const Expression &expr, ParquetBloomFilter &bloom_f
 			if (constant.IsNull()) {
 				continue;
 			}
-			if (!BloomFilterExcludes(*children[0], constant, bloom_filter, schema, hash_strategy)) {
+			if (!BloomFilterExcludes(constant, bloom_filter, schema, hash_strategy)) {
 				return false;
 			}
 		}

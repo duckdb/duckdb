@@ -41,7 +41,6 @@ class Statistics;
 
 namespace duckdb {
 class Allocator;
-class Expression;
 class ParquetReader;
 class TableFilter;
 enum class LogicalTypeId : uint8_t;
@@ -84,8 +83,6 @@ struct ParquetStatisticsUtils {
 	GetBloomFilterHashStrategy(const ParquetColumnSchema &schema,
 	                           ParquetIntervalBloomFilterVersion interval_bloom_filter_version);
 
-	//! Whether a constant compared with this cast of the column can be mapped to a stored value to probe
-	static bool IsBloomFilterCast(const Expression &expr);
 	static bool HasBloomFilterConstants(const TableFilter &filter, ParquetBloomFilterHashStrategy hash_strategy);
 	//! The reader plus the row group and column ordinals are needed to decrypt the bloom filter of an encrypted file
 	static bool BloomFilterExcludes(const TableFilter &filter, const duckdb_parquet::ColumnMetaData &column_meta_data,

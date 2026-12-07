@@ -11,8 +11,6 @@
 #include "duckdb/storage/block_allocator.hpp"
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/function/partition_stats.hpp"
-#include "duckdb/function/cast/cast_function_set.hpp"
-#include "duckdb/planner/expression_iterator.hpp"
 #include "parquet_types.h"
 #include "column_reader.hpp"
 #include "reader/byte_array_length_column_reader.hpp"
@@ -1877,43 +1875,6 @@ static optional_ptr<ColumnReader> TryGetBloomFilterSource(ColumnReader &column_r
 	return TryGetBloomFilterSource(*expr_reader.child_readers[0]);
 }
 
-//! For a column read as a cast of the file column whose Bloom filter can be probed, the cast
-static optional_ptr<const Expression> TryGetBloomFilterCast(ColumnReader &column_reader,
-                                                            optional_ptr<ColumnReader> &bloom_source) {
-	if (column_reader.Schema().schema_type != ParquetColumnSchemaType::EXPRESSION) {
-		return nullptr;
-	}
-	auto &expr_reader = column_reader.Cast<ExpressionColumnReader>();
-	if (expr_reader.child_readers.size() != 1 || !expr_reader.expr ||
-	    !ParquetStatisticsUtils::IsBloomFilterCast(*expr_reader.expr)) {
-		return nullptr;
-	}
-	auto &child_reader = *expr_reader.child_readers[0];
-	if (child_reader.Schema().schema_type != ParquetColumnSchemaType::COLUMN || child_reader.Type().IsNested()) {
-		return nullptr;
-	}
-	bloom_source = child_reader;
-	return expr_reader.expr.get();
-}
-
-//! The filter applied to the cast of the file column instead of the column read
-static unique_ptr<TableFilter> CreateCastBloomFilter(const TableFilter &filter, const Expression &cast) {
-	auto &expr_filter = ExpressionFilter::GetExpressionFilter(filter, "ParquetReader::CreateCastBloomFilter");
-	return make_uniq<ExpressionFilter>(expr_filter.ToExpression(cast));
-}
-
-//! Bloom filter probes map constants through casts with built-in semantics, which a registered cast need not have
-static bool HasRegisteredCast(const CastFunctionSet &casts, const Expression &expr) {
-	if (BoundCastExpression::IsCast(expr) &&
-	    BoundCastExpression::IsRegisteredCast(casts, expr.Cast<BoundFunctionExpression>())) {
-		return true;
-	}
-	bool result = false;
-	ExpressionIterator::EnumerateChildren(
-	    expr, [&](const Expression &child) { result = result || HasRegisteredCast(casts, child); });
-	return result;
-}
-
 static bool TryGetComparisonBloomFilterLeaf(ColumnReader &column_reader, const Expression &expr,
                                             optional_ptr<ColumnReader> &leaf_reader,
                                             unique_ptr<TableFilter> &leaf_filter) {
@@ -2090,14 +2051,9 @@ void ParquetReader::PrepareRowGroupBuffer(ClientContext &context, ParquetReaderS
 
 			auto prune_result = CheckRowGroupFilterStatistics(context, state, column_reader, filter);
 			// check the bloom filter if present and the statistics do not already decide the row group
-			optional_ptr<ColumnReader> bloom_source;
-			optional_ptr<const Expression> bloom_cast;
-			if (prune_result == FilterPropagateResult::NO_PRUNING_POSSIBLE) {
-				bloom_source = TryGetBloomFilterSource(column_reader);
-				if (!bloom_source) {
-					bloom_cast = TryGetBloomFilterCast(column_reader, bloom_source);
-				}
-			}
+			auto bloom_source = prune_result == FilterPropagateResult::NO_PRUNING_POSSIBLE
+			                        ? TryGetBloomFilterSource(column_reader)
+			                        : nullptr;
 			if (bloom_source) {
 				optional_ptr<ColumnReader> bloom_reader = bloom_source;
 				optional_ptr<const TableFilter> bloom_filter = &filter;
@@ -2122,27 +2078,16 @@ void ParquetReader::PrepareRowGroupBuffer(ClientContext &context, ParquetReaderS
 				    bloom_reader->Schema().schema_type == ParquetColumnSchemaType::COLUMN &&
 				    bloom_reader->ColumnIndex() < group.columns.size() && hash_strategy) {
 					auto &bloom_meta_data = group.columns[bloom_reader->ColumnIndex()].meta_data;
-					if (bloom_meta_data.__isset.bloom_filter_offset && bloom_meta_data.bloom_filter_offset > 0) {
-						unique_ptr<TableFilter> cast_filter;
-						if (bloom_cast) {
-							cast_filter = CreateCastBloomFilter(filter, *bloom_cast);
-							bloom_filter = cast_filter.get();
-						}
-						auto &bloom_expr = *ExpressionFilter::GetExpressionFilter(
-						                        *bloom_filter, "ParquetReader::PrepareRowGroupBuffer")
-						                        .expr;
-						auto use_bloom_filter = !HasRegisteredCast(CastFunctionSet::Get(context), bloom_expr);
-						if (use_bloom_filter &&
-						    ParquetStatisticsUtils::HasBloomFilterConstants(*bloom_filter, *hash_strategy)) {
-							TryAttachBloomFilterReadHead(context, state, column_reader, filter,
-							                             bloom_reader->ColumnIndex());
-						}
-						if (use_bloom_filter && ParquetStatisticsUtils::BloomFilterExcludes(
-						                            *bloom_filter, bloom_meta_data, *state.thrift_file_proto, allocator,
-						                            bloom_reader->Schema(), *hash_strategy, *this, group.ordinal,
-						                            bloom_reader->ColumnIndex())) {
-							prune_result = FilterPropagateResult::FILTER_ALWAYS_FALSE;
-						}
+					if (bloom_meta_data.__isset.bloom_filter_offset && bloom_meta_data.bloom_filter_offset > 0 &&
+					    ParquetStatisticsUtils::HasBloomFilterConstants(*bloom_filter, *hash_strategy)) {
+						TryAttachBloomFilterReadHead(context, state, column_reader, filter,
+						                             bloom_reader->ColumnIndex());
+					}
+					if (ParquetStatisticsUtils::BloomFilterExcludes(
+					        *bloom_filter, group.columns[bloom_reader->ColumnIndex()].meta_data,
+					        *state.thrift_file_proto, allocator, bloom_reader->Schema(), *hash_strategy, *this,
+					        group.ordinal, bloom_reader->ColumnIndex())) {
+						prune_result = FilterPropagateResult::FILTER_ALWAYS_FALSE;
 					}
 				}
 			}

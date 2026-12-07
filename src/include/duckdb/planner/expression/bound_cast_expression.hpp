@@ -35,10 +35,6 @@ struct BoundCastExpression {
 	static bool IsTryCast(const BoundFunctionExpression &cast_expr);
 	//! Whether the expression contains the bind data owned by the built-in cast implementation
 	static bool HasValidBindData(const BoundFunctionExpression &cast_expr);
-	//! Whether or not this cast is bound using only the built-in SQL casts
-	static bool IsDefaultCast(const BoundFunctionExpression &cast_expr);
-	//! Whether this cast may run a registered cast function instead of the built-in cast
-	static bool IsRegisteredCast(const CastFunctionSet &casts, const BoundFunctionExpression &cast_expr);
 	static const BoundCastInfo &GetBoundCast(const BoundFunctionExpression &cast_expr);
 	static BoundCastInfo &GetBoundCastMutable(BoundFunctionExpression &cast_expr);
 	static unique_ptr<BaseStatistics> PropagateStatistics(BoundFunctionExpression &cast_expr,
@@ -65,11 +61,15 @@ struct BoundCastExpression {
 	//! -> VARCHAR). An (in)equality comparison of the cast with a constant can then be applied to the source values.
 	//! Only built-in casts qualify: a registered cast need not preserve equality.
 	static bool CastIsInvertibleForEquality(const CastFunctionSet &casts, const BoundFunctionExpression &cast_expr);
+	static bool CastIsInvertibleForEquality(const CastFunctionSet &casts, const LogicalType &source_type,
+	                                        const LogicalType &target_type);
 	//! The type-based part of the above, for the built-in cast from source_type to target_type
 	static bool CastIsInvertibleForEquality(const LogicalType &source_type, const LogicalType &target_type);
 	//! Returns the source value s with CAST(s) = constant, or nullopt if the constant does not round-trip exactly.
 	//! Uses the built-in casts, so the cast must satisfy CastIsInvertibleForEquality.
 	static optional<Value> TryInvertConstant(const BoundFunctionExpression &cast_expr, const Value &constant);
+	static optional<Value> TryInvertConstant(const LogicalType &source_type, const LogicalType &target_type,
+	                                         const Value &constant);
 
 	//! Returns true if a cast from source_type to target_type can throw a runtime error
 	static bool CastCanThrow(const LogicalType &source_type, const LogicalType &target_type, bool try_cast);
