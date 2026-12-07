@@ -331,7 +331,7 @@ TEST_CASE("Scalar row filters survive unrelated extract pushdown", "[optimizer][
 	if (choice == 1) {
 		REQUIRE(child.type == LogicalOperatorType::LOGICAL_GET);
 		auto &rewritten = child.Cast<LogicalGet>();
-		REQUIRE_FALSE(rewritten.table_filters.HasAnyFilters());
+		REQUIRE_FALSE(rewritten.table_filters.HasFilters());
 		REQUIRE_FALSE(rewritten.GetColumnIndex(ProjectionIndex(0)).IsPushdownExtract());
 		REQUIRE(rewritten.GetColumnIndex(ProjectionIndex(1)).IsPushdownExtract());
 	} else {
@@ -390,7 +390,7 @@ TEST_CASE("Optional STRUCT filters retain the unary column contract", "[optimize
 	REQUIRE_FALSE(get.GetColumnIndex(ProjectionIndex(0)).IsPushdownExtract());
 	REQUIRE(get.GetColumnIndex(ProjectionIndex(1)).IsPushdownExtract());
 	REQUIRE(get.table_filters.GetMultiColumnFilters().empty());
-	REQUIRE(get.table_filters.FilterCount() == 1);
+	REQUIRE(get.table_filters.ColumnFilterCount() == 1);
 	auto &filter = get.table_filters.GetFilterByColumnIndex(ProjectionIndex(0)).Cast<ExpressionFilter>();
 	check_predicates(filter);
 	MemoryStream stream(Allocator::Get(*con.context));
@@ -759,7 +759,7 @@ TEST_CASE("Repeated partial IN pushdown retains one scan predicate and its resid
 		plan = pushdown.Rewrite(std::move(plan));
 		REQUIRE(plan->type == LogicalOperatorType::LOGICAL_FILTER);
 		REQUIRE(plan->expressions.size() == 1);
-		REQUIRE(scan.table_filters.FilterCount() == 1);
+		REQUIRE(scan.table_filters.ColumnFilterCount() == 1);
 		auto &hint = scan.table_filters.GetFilterByColumnIndex(ProjectionIndex(0));
 		REQUIRE(ExpressionFilter::IsRootOptionalFilter(hint) == !required_bound);
 		if (first_filters) {

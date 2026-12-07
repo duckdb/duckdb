@@ -21,7 +21,7 @@
 #include "duckdb/common/serializer/memory_stream.hpp"
 #include "brotli/encode.h"
 #include "lz4.hpp"
-#include "miniz_wrapper.hpp"
+#include "duckdb/common/gzip/gzip_stream.hpp"
 #include "snappy.h"
 #include "zstd.h"
 #include "duckdb/common/allocator.hpp"
@@ -35,7 +35,6 @@
 #include "duckdb/common/types/string_type.hpp"
 #include "duckdb/common/types/validity_mask.hpp"
 #include "duckdb/common/uhugeint.hpp"
-#include "miniz.hpp"
 #include "parquet_field_id.hpp"
 #include "parquet_shredding.hpp"
 #include "parquet_timestamp.hpp"
@@ -48,7 +47,6 @@ class ClientContext;
 struct GeometryStatsData;
 
 using namespace duckdb_parquet; // NOLINT
-using namespace duckdb_miniz;   // NOLINT
 
 using duckdb_parquet::CompressionCodec;
 using duckdb_parquet::ConvertedType;
@@ -211,11 +209,13 @@ void ColumnWriter::CompressPage(MemoryStream &temp_writer, size_t &compressed_si
 		break;
 	}
 	case CompressionCodec::GZIP: {
-		MiniZStream s;
+		GZipStream s;
 		compressed_size = s.MaxCompressedLength(temp_writer.GetPosition());
 		compressed_buf = BufferAllocator::Get(writer.GetContext()).Allocate(compressed_size);
+		idx_t gzip_size = compressed_size;
 		s.Compress(const_char_ptr_cast(temp_writer.GetData()), temp_writer.GetPosition(),
-		           char_ptr_cast(compressed_buf.get()), &compressed_size);
+		           char_ptr_cast(compressed_buf.get()), &gzip_size);
+		compressed_size = gzip_size;
 		compressed_data = compressed_buf.get();
 		break;
 	}

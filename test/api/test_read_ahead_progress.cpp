@@ -37,7 +37,7 @@ TEST_CASE("Parquet read-ahead supports a schema supplied without binding a file"
 		REQUIRE_FALSE(data.options.schema_bind_data);
 		REQUIRE(bind_data.union_readers.empty());
 	}
-	REQUIRE(bind_data.interface->SupportsReadAhead(bind_data));
+	REQUIRE(bind_data.interface->GetReadAheadType(bind_data) != MultiFileReadAhead::NONE);
 	auto result = con.Query(query);
 	REQUIRE_NO_FAIL(*result);
 	REQUIRE(result->RowCount() == 10000);

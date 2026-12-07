@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/enums/on_create_conflict.hpp"
 #include "duckdb/common/identifier.hpp"
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/named_parameter_map.hpp"

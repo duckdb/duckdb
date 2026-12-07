@@ -266,12 +266,9 @@ unique_ptr<TableFilter> TableFilterSet::TableFilterIteratorEntry::TakeFilter() {
 }
 
 bool TableFilterSet::HasFilters() const {
-	return !filters.empty();
+	return !filters.empty() || !multi_column_filters.empty();
 }
-bool TableFilterSet::HasAnyFilters() const {
-	return HasFilters() || HasMultiColumnFilters();
-}
-idx_t TableFilterSet::FilterCount() const {
+idx_t TableFilterSet::ColumnFilterCount() const {
 	return filters.size();
 }
 bool TableFilterSet::HasMultiColumnFilters() const {
@@ -570,7 +567,7 @@ DynamicTableFilterSet::GetFinalTableFilters(const PhysicalTableScan &scan,
 	lock_guard<mutex> l(lock);
 	auto result = existing_filters ? existing_filters->Copy() : make_uniq<TableFilterSet>();
 	for (auto &entry : filters) {
-		for (auto &filter_entry : *entry.second) {
+		for (auto &filter_entry : entry.second->ColumnFilters()) {
 			result->PushFilter(filter_entry.GetIndex(), filter_entry.Filter().Cast<ExpressionFilter>().Copy());
 		}
 	}
@@ -589,7 +586,7 @@ DynamicTableFilterSet::GetFinalTableFilters(const PhysicalTableScan &scan,
 			result->PushFilter(group.column, make_uniq<ExpressionFilter>(std::move(disjunction)));
 		}
 	}
-	if (!result->HasAnyFilters()) {
+	if (!result->HasFilters()) {
 		return nullptr;
 	}
 	// Work only on this execution's copy. Contradictions can safely retain their original scan predicates.

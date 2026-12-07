@@ -99,6 +99,7 @@
 #include "duckdb/common/file_buffer.hpp"
 #include "duckdb/common/file_open_flags.hpp"
 #include "duckdb/common/filename_pattern.hpp"
+#include "duckdb/common/gzip/deflate.hpp"
 #include "duckdb/common/multi_file/multi_file_data.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
 #include "duckdb/common/multi_file/multi_file_options.hpp"
@@ -2432,6 +2433,7 @@ const StringUtil::EnumStringLiteral *GetExpressionClassValues() {
 		{ static_cast<uint32_t>(ExpressionClass::BOUND_UNNEST), "BOUND_UNNEST" },
 		{ static_cast<uint32_t>(ExpressionClass::BOUND_LAMBDA), "BOUND_LAMBDA" },
 		{ static_cast<uint32_t>(ExpressionClass::BOUND_LAMBDA_REF), "BOUND_LAMBDA_REF" },
+		{ static_cast<uint32_t>(ExpressionClass::BOUND_CASE_OPERAND), "BOUND_CASE_OPERAND" },
 		{ static_cast<uint32_t>(ExpressionClass::BOUND_EXPANDED), "BOUND_EXPANDED" }
 	};
 	return values;
@@ -2439,12 +2441,12 @@ const StringUtil::EnumStringLiteral *GetExpressionClassValues() {
 
 template<>
 const char* EnumUtil::ToChars<ExpressionClass>(ExpressionClass value) {
-	return StringUtil::EnumToString(GetExpressionClassValues(), 41, "ExpressionClass", static_cast<uint32_t>(value));
+	return StringUtil::EnumToString(GetExpressionClassValues(), 42, "ExpressionClass", static_cast<uint32_t>(value));
 }
 
 template<>
 ExpressionClass EnumUtil::FromString<ExpressionClass>(const char *value) {
-	return static_cast<ExpressionClass>(StringUtil::StringToEnum(GetExpressionClassValues(), 41, "ExpressionClass", value));
+	return static_cast<ExpressionClass>(StringUtil::StringToEnum(GetExpressionClassValues(), 42, "ExpressionClass", value));
 }
 
 const StringUtil::EnumStringLiteral *GetExpressionDepthKindValues() {
@@ -2567,19 +2569,20 @@ const StringUtil::EnumStringLiteral *GetExpressionTypeValues() {
 		{ static_cast<uint32_t>(ExpressionType::LAMBDA), "LAMBDA" },
 		{ static_cast<uint32_t>(ExpressionType::POSITIONAL_REFERENCE), "POSITIONAL_REFERENCE" },
 		{ static_cast<uint32_t>(ExpressionType::BOUND_LAMBDA_REF), "BOUND_LAMBDA_REF" },
-		{ static_cast<uint32_t>(ExpressionType::BOUND_EXPANDED), "BOUND_EXPANDED" }
+		{ static_cast<uint32_t>(ExpressionType::BOUND_EXPANDED), "BOUND_EXPANDED" },
+		{ static_cast<uint32_t>(ExpressionType::CASE_OPERAND), "CASE_OPERAND" }
 	};
 	return values;
 }
 
 template<>
 const char* EnumUtil::ToChars<ExpressionType>(ExpressionType value) {
-	return StringUtil::EnumToString(GetExpressionTypeValues(), 79, "ExpressionType", static_cast<uint32_t>(value));
+	return StringUtil::EnumToString(GetExpressionTypeValues(), 80, "ExpressionType", static_cast<uint32_t>(value));
 }
 
 template<>
 ExpressionType EnumUtil::FromString<ExpressionType>(const char *value) {
-	return static_cast<ExpressionType>(StringUtil::StringToEnum(GetExpressionTypeValues(), 79, "ExpressionType", value));
+	return static_cast<ExpressionType>(StringUtil::StringToEnum(GetExpressionTypeValues(), 80, "ExpressionType", value));
 }
 
 const StringUtil::EnumStringLiteral *GetExtensionABITypeValues() {
@@ -3299,6 +3302,28 @@ HTTPClientCachePolicy EnumUtil::FromString<HTTPClientCachePolicy>(const char *va
 	return static_cast<HTTPClientCachePolicy>(StringUtil::StringToEnum(GetHTTPClientCachePolicyValues(), 2, "HTTPClientCachePolicy", value));
 }
 
+const StringUtil::EnumStringLiteral *GetHTTPRequestErrorTypeValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(HTTPRequestErrorType::NONE), "NONE" },
+		{ static_cast<uint32_t>(HTTPRequestErrorType::UNKNOWN), "UNKNOWN" },
+		{ static_cast<uint32_t>(HTTPRequestErrorType::TIMEOUT), "TIMEOUT" },
+		{ static_cast<uint32_t>(HTTPRequestErrorType::CONNECT), "CONNECT" },
+		{ static_cast<uint32_t>(HTTPRequestErrorType::TLS), "TLS" },
+		{ static_cast<uint32_t>(HTTPRequestErrorType::TRANSPORT), "TRANSPORT" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<HTTPRequestErrorType>(HTTPRequestErrorType value) {
+	return StringUtil::EnumToString(GetHTTPRequestErrorTypeValues(), 6, "HTTPRequestErrorType", static_cast<uint32_t>(value));
+}
+
+template<>
+HTTPRequestErrorType EnumUtil::FromString<HTTPRequestErrorType>(const char *value) {
+	return static_cast<HTTPRequestErrorType>(StringUtil::StringToEnum(GetHTTPRequestErrorTypeValues(), 6, "HTTPRequestErrorType", value));
+}
+
 const StringUtil::EnumStringLiteral *GetHTTPRetryOutcomeOwnerValues() {
 	static constexpr StringUtil::EnumStringLiteral values[] {
 		{ static_cast<uint32_t>(HTTPRetryOutcomeOwner::STATUS), "STATUS" },
@@ -3550,6 +3575,26 @@ const char* EnumUtil::ToChars<IndexDeltaType>(IndexDeltaType value) {
 template<>
 IndexDeltaType EnumUtil::FromString<IndexDeltaType>(const char *value) {
 	return static_cast<IndexDeltaType>(StringUtil::StringToEnum(GetIndexDeltaTypeValues(), 3, "IndexDeltaType", value));
+}
+
+const StringUtil::EnumStringLiteral *GetInflateStatusValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(InflateStatus::NEED_INPUT), "NEED_INPUT" },
+		{ static_cast<uint32_t>(InflateStatus::NEED_OUTPUT), "NEED_OUTPUT" },
+		{ static_cast<uint32_t>(InflateStatus::STREAM_END), "STREAM_END" },
+		{ static_cast<uint32_t>(InflateStatus::DATA_ERROR), "DATA_ERROR" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<InflateStatus>(InflateStatus value) {
+	return StringUtil::EnumToString(GetInflateStatusValues(), 4, "InflateStatus", static_cast<uint32_t>(value));
+}
+
+template<>
+InflateStatus EnumUtil::FromString<InflateStatus>(const char *value) {
+	return static_cast<InflateStatus>(StringUtil::StringToEnum(GetInflateStatusValues(), 4, "InflateStatus", value));
 }
 
 const StringUtil::EnumStringLiteral *GetInsertColumnOrderValues() {
