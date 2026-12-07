@@ -131,7 +131,7 @@ typedef void (*window_evaluate_function_t)(ExecutionContext &context, DataChunk 
 //! Does the function support streaming? And if so, how much buffering does it require?
 typedef bool (*window_canstream_function_t)(ClientContext &client, const BoundWindowExpression &wexpr, int64_t &delta);
 
-//! Does the function support limiting? And if so, how much buffering does it require?
+//! Does the function support limiting? And if so, what is its row offset (negative values look ahead)?
 typedef bool (*window_canlimit_function_t)(ClientContext &client, const BoundWindowExpression &wexpr, bool ucc,
                                            int64_t &delta);
 

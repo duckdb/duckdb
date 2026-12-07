@@ -197,10 +197,10 @@ struct WindowValueExecutor {
 		return !wexpr.IsVolatile();
 	}
 	static bool CanLimit(ClientContext &client, const BoundWindowExpression &wexpr, bool ucc, int64_t &delta) {
-		// We can stream most value functions if they are "running totals"
+		// We can limit value functions whose frames don't extend past the current row
 		delta = 0;
 
-		//	The frame must start before the current row
+		//	The frame must start at or before the current row
 		switch (wexpr.WindowStart()) {
 		case WindowBoundary::UNBOUNDED_PRECEDING:
 		case WindowBoundary::EXPR_PRECEDING_ROWS:
@@ -214,7 +214,7 @@ struct WindowValueExecutor {
 			return false;
 		}
 
-		//	The frame must end before the current row.
+		//	The frame must end at or before the current row.
 		//	If the framing uses peers, then we must be ucc
 		switch (wexpr.WindowEnd()) {
 		case WindowBoundary::CURRENT_ROW_ROWS:
@@ -571,12 +571,8 @@ public:
 	                    idx_t row_idx, OperatorSinkInput &sink);
 
 	static bool CanLimit(ClientContext &client, const BoundWindowExpression &wexpr, bool ucc, int64_t &offset) {
-		if (!WindowValueExecutor::CanLimit(client, wexpr, ucc, offset)) {
-			return false;
-		}
-
 		// We can limit LEAD/LAG if the offset is constant
-		return WindowLeadLagStreamingState::ComputeOffset(client, wexpr, offset);
+		return !wexpr.IgnoreNulls() && WindowLeadLagStreamingState::ComputeOffset(client, wexpr, offset);
 	}
 
 	//! Streaming APIs

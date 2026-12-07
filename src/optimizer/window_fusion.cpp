@@ -77,7 +77,8 @@ WindowFusion::WindowFusion(ClientContext &client, optional_ptr<column_binding_ma
 	D_ASSERT(stats);
 }
 
-bool WindowFusion::IsCompatible(const BoundWindowExpression &wexpr0, const Expression &expr) const {
+bool WindowFusion::IsCompatible(const BoundWindowExpression &wexpr0, const Expression &expr,
+                                reference<const BoundWindowExpression> &longest) const {
 	const auto &wexpr = expr.Cast<BoundWindowExpression>();
 	if (wexpr0.Equals(wexpr)) {
 		return true;
@@ -95,9 +96,18 @@ bool WindowFusion::IsCompatible(const BoundWindowExpression &wexpr0, const Expre
 		return false;
 	}
 
-	// Is there a common sort prefix?
-	const auto prefix = wexpr0.GetSharedOrders(wexpr);
-	if (prefix != MinValue<idx_t>(wexpr0.OrderBy().size(), wexpr.OrderBy().size())) {
+	//	The functions must be mutually compatible: every ordering has to be a prefix of the longest one
+	const auto order_count = wexpr.OrderBy().size();
+	const auto prefix = longest.get().GetSharedOrders(wexpr);
+	if (prefix != MinValue<idx_t>(longest.get().OrderBy().size(), order_count)) {
+		return false;
+	}
+	if (prefix < order_count) {
+		longest = wexpr;
+	}
+
+	//	An unordered, unpartitioned limit function can be streamed below the sort, so nothing else can be ordered
+	if (wexpr0.Partitions().empty() && wexpr0.OrderBy().empty() && !wexpr.OrderBy().empty()) {
 		return false;
 	}
 
@@ -111,9 +121,10 @@ bool WindowFusion::IsCompatible(const BoundWindowExpression &wexpr0, const Expre
 	//	Other window functions need to either implement a limiting callback or report constraints that we can validate
 	const auto &wfunc = wexpr.WindowFunction();
 
-	//	We can use ranges if the limited function is ranking (UCC)
+	//	We can use ranges if the limited function is ranking (UCC) and this ordering covers the unique ordering
 	const auto type0 = wexpr0.GetExpressionType();
-	const auto ranking = type0 == ExpressionType::WINDOW_RANK || type0 == ExpressionType::WINDOW_RANK_DENSE;
+	const auto ranking = (type0 == ExpressionType::WINDOW_RANK || type0 == ExpressionType::WINDOW_RANK_DENSE) &&
+	                     order_count >= wexpr0.OrderBy().size();
 
 	//	If the function is explicitly limitable, check for lookahead (negative values!)
 	//	TODO: Extend the limit forward for e.g., forward LEAD/LAG
@@ -122,11 +133,12 @@ bool WindowFusion::IsCompatible(const BoundWindowExpression &wexpr0, const Expre
 		return wexpr.WindowFunction()->CanLimit(client, wexpr, ranking, delta) && delta >= 0;
 	}
 
-	//	Check the bounds requirements
-	WindowBoundsSet bounds;
-	if (wfunc->HasBoundsCallback()) {
-		wfunc->GetBounds(bounds, wexpr);
+	//	Without bounds requirements, we don't know what the function reads
+	if (!wfunc->HasBoundsCallback()) {
+		return false;
 	}
+	WindowBoundsSet bounds;
+	wfunc->GetBounds(bounds, wexpr);
 
 	//	If the function requires the end of the partition, then we can't use it
 	if (bounds.count(WindowBounds::PARTITION_END)) {
@@ -135,7 +147,7 @@ bool WindowFusion::IsCompatible(const BoundWindowExpression &wexpr0, const Expre
 
 	//	If the function requires frame boundaries, then they can't go past CURRENT_ROW
 	if (bounds.count(WindowBounds::FRAME_BEGIN) || bounds.count(WindowBounds::FRAME_END)) {
-		//	The frame must start before the current row
+		//	The frame must start at or before the current row
 		switch (wexpr.WindowStart()) {
 		case WindowBoundary::UNBOUNDED_PRECEDING:
 		case WindowBoundary::EXPR_PRECEDING_ROWS:
@@ -148,7 +160,7 @@ bool WindowFusion::IsCompatible(const BoundWindowExpression &wexpr0, const Expre
 		default:
 			return false;
 		}
-		//	Frame ends must be before the current row
+		//	The frame must end at or before the current row
 		switch (wexpr.WindowEnd()) {
 		case WindowBoundary::CURRENT_ROW_ROWS:
 		case WindowBoundary::EXPR_PRECEDING_ROWS:
@@ -286,8 +298,10 @@ optional_idx WindowFusion::CanOptimize(LogicalOperator &op) const {
 		return cant_optimize;
 	}
 
+	//	Track the longest ordering so that all the functions can share a single sort
+	reference<const BoundWindowExpression> longest = window_expr;
 	for (const auto &wexpr : window.expressions) {
-		if (!IsCompatible(window_expr, *wexpr)) {
+		if (!IsCompatible(window_expr, *wexpr, longest)) {
 			return cant_optimize;
 		}
 	}
