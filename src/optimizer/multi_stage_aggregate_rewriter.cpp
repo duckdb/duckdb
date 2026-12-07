@@ -721,6 +721,11 @@ bool MultiStageAggregateRewriter::TryRewrite(unique_ptr<LogicalOperator> &op) {
 			can_keep_native_mixed = false;
 		}
 		if (rewrite_distinct && aggregate.IsDistinct()) {
+			// The native path needs comparison keys already bound to every DISTINCT aggregate.
+			// Other aggregates may need the rewrite to deduplicate keys and retain representative values.
+			if (aggregate.Function().GetCollationHandling() != FunctionCollationHandling::PUSH_DISTINCT_COLLATIONS) {
+				can_keep_native_mixed = false;
+			}
 			has_rewrite = true;
 			continue;
 		}
