@@ -184,11 +184,11 @@ EXPLAIN SELECT g, sum(CASE WHEN c THEN CASE WHEN b THEN i * v ELSE 0 END END), m
 ----
 physical_plan	<!REGEX>:(?s).*FILTER.*
 
-# The nonzero modulo divisor allows a FILTER. The division retains its CASE.
+# Nonzero divisors allow both integer operations to use FILTER.
 query II
 EXPLAIN SELECT g, sum(CASE WHEN c THEN v // 2 END), sum(CASE WHEN c THEN v % 3 END) FROM t GROUP BY g
 ----
-physical_plan	<REGEX>:(?s).*FILTER \(WHERE.*WHEN \(c\) THEN \(\(v // 2\)\).*
+physical_plan	<REGEX>:(?s).*FILTER \(WHERE.*FILTER \(WHERE.*
 
 # ... and a volatile THEN, which the FILTER form would evaluate for every row
 query II

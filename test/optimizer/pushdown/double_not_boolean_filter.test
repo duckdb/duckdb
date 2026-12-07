@@ -28,6 +28,12 @@ SELECT id FROM bools WHERE NOT (NOT flag OR id % 8 = 0) ORDER BY id;
 1
 500
 
+query I
+SELECT id FROM bools WHERE NOT (NOT flag OR id // (2 + 6) = 0) ORDER BY id;
+----
+8
+500
+
 # A false flag must not suppress an error or skip a volatile sibling.
 statement ok
 CREATE TABLE unsafe_inputs(flag BOOLEAN, id INTEGER, divisor INTEGER, txt VARCHAR);
@@ -95,3 +101,9 @@ query II
 EXPLAIN (FORMAT JSON) SELECT count(*) FROM bools WHERE NOT (NOT flag OR id % 8 = 0);
 ----
 physical_plan	<REGEX>:.*"name": "UNGROUPED_AGGREGATE",\s*"children": \[\s*\{\s*"name": "SEQ_SCAN".*"Filters": \[\s*("\(flag = true\)",\s*"\(\(id % 8\) != 0\)"|"\(\(id % 8\) != 0\)",\s*"\(flag = true\)")\s*\].*
+
+# A foldable divisor also allows integer division to be pushed into the scan.
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*) FROM bools WHERE NOT (NOT flag OR id // (2 + 6) = 0);
+----
+physical_plan	<REGEX>:.*"name": "UNGROUPED_AGGREGATE",\s*"children": \[\s*\{\s*"name": "SEQ_SCAN".*"Filters": \[\s*("\(flag = true\)",\s*"\(\(id // 8\) != 0\)"|"\(\(id // 8\) != 0\)",\s*"\(flag = true\)")\s*\].*

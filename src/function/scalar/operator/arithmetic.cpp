@@ -28,7 +28,6 @@
 #include "duckdb/function/scalar/string_functions.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/optimizer/statistics_propagator.hpp"
-#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
@@ -1570,20 +1569,61 @@ scalar_function_t GetBinaryFunctionZeroCheck(PhysicalType type, bool null_on_zer
 }
 
 template <class OP>
+struct IntegralDivisionSafety;
+
+template <>
+struct IntegralDivisionSafety<DivideOperator> {
+	static constexpr bool MIN_DIVIDED_BY_NEGATIVE_ONE_OVERFLOWS = true;
+};
+
+template <>
+struct IntegralDivisionSafety<ModuloOperator> {
+	// The signed wrappers return zero for MIN % -1.
+	static constexpr bool MIN_DIVIDED_BY_NEGATIVE_ONE_OVERFLOWS = false;
+};
+
+template <class OP>
+static bool IntegralDivisionCannotThrow(BindScalarFunctionInput &input) {
+	const auto &type = input.GetBoundFunction().GetReturnType();
+	bool is_signed;
+	switch (type.id()) {
+	case LogicalTypeId::TINYINT:
+	case LogicalTypeId::SMALLINT:
+	case LogicalTypeId::INTEGER:
+	case LogicalTypeId::BIGINT:
+	case LogicalTypeId::HUGEINT:
+		is_signed = true;
+		break;
+	case LogicalTypeId::UTINYINT:
+	case LogicalTypeId::USMALLINT:
+	case LogicalTypeId::UINTEGER:
+	case LogicalTypeId::UBIGINT:
+	case LogicalTypeId::UHUGEINT:
+		is_signed = false;
+		break;
+	default:
+		return false;
+	}
+	auto constant = input.TryGetConstant(1);
+	if (!constant || constant->IsNull()) {
+		return false;
+	}
+	auto divisor = constant->TryCastAs(input.GetClientContext(), type);
+	if (!divisor || divisor->IsNull() || *divisor == 0) {
+		return false;
+	}
+	return !is_signed || !IntegralDivisionSafety<OP>::MIN_DIVIDED_BY_NEGATIVE_ONE_OVERFLOWS || *divisor != -1;
+}
+
+template <class OP>
 unique_ptr<FunctionData> BindDivisionByZero(BindScalarFunctionInput &input) {
 	auto &context = input.GetClientContext();
 	auto &bound_function = input.GetBoundFunction();
 	auto null_on_zero = !Settings::Get<ErrorOnDivisionByZeroSetting>(context);
 	bound_function.SetFunctionCallback(
 	    GetBinaryFunctionZeroCheck<OP>(bound_function.GetReturnType().InternalType(), null_on_zero));
-	if constexpr (std::is_same<OP, ModuloOperator>::value) {
-		const auto &divisor = *input.GetArguments()[1];
-		if (divisor.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
-			const auto &value = divisor.Cast<BoundConstantExpression>().GetValue();
-			if (!value.IsNull() && value != 0) {
-				bound_function.SetErrorMode(FunctionErrors::CANNOT_ERROR);
-			}
-		}
+	if (IntegralDivisionCannotThrow<OP>(input)) {
+		bound_function.SetErrorMode(FunctionErrors::CANNOT_ERROR);
 	}
 	return nullptr;
 }
