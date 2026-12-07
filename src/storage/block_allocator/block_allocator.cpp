@@ -60,8 +60,9 @@ struct BlockAllocatorConfig {
 	static constexpr idx_t MAX_FLUSH_BLOCKS = 64;
 };
 
-static idx_t RetentionTimeMillis() {
-	return NumericCast<idx_t>(duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
+static idx_t RetentionTimeMillis() noexcept {
+	const auto now = duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+	return now < 0 ? 0 : static_cast<idx_t>(now);
 }
 
 BlockAllocatorQueryActivity::BlockAllocatorQueryActivity(BlockAllocator &allocator_p) : allocator(allocator_p) {
@@ -1633,12 +1634,13 @@ bool BlockAllocator::HasReclaimableMemory() const {
 	       estimated_unflushed_memory.load(std::memory_order_relaxed) > 0;
 }
 
-bool BlockAllocator::CanPurgeIdleMemory() const {
+bool BlockAllocator::CanPurgeIdleMemory() const noexcept {
 	if (active_queries.load(std::memory_order_acquire) != 0) {
 		return false;
 	}
 	const auto last_end = last_query_end_ms.load(std::memory_order_relaxed);
-	return last_end == 0 || RetentionTimeMillis() - last_end >= AllocatorCacheRetention::DECAY_MS;
+	const auto now = RetentionTimeMillis();
+	return last_end == 0 || (now >= last_end && now - last_end >= AllocatorCacheRetention::DECAY_MS);
 }
 
 idx_t BlockAllocator::FlushAllocationCache(idx_t byte_limit, ReclaimMode mode) const noexcept {

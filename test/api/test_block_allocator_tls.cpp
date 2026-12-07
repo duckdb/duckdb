@@ -112,9 +112,9 @@ public:
 		annotated_lock_guard<annotated_mutex> guard(allocator.query_activity_lock);
 		return allocator.active_queries;
 	}
-	static void ExpireQueryActivity(BlockAllocator &allocator) {
+	static void SetQueryEndTime(BlockAllocator &allocator, idx_t last_end_ms = 0) {
 		annotated_lock_guard<annotated_mutex> guard(allocator.query_activity_lock);
-		allocator.last_query_end_ms = 0;
+		allocator.last_query_end_ms = last_end_ms;
 	}
 	static bool IsInPool(const BlockAllocator &allocator, data_ptr_t pointer) {
 		return allocator.pool->IsInPool(pointer);
@@ -1136,7 +1136,10 @@ TEST_CASE("BlockAllocator idle purges wait for query activity to decay", "[api][
 	}
 	allocator.ThreadIdle();
 	CHECK(BlockAllocatorTestHelper::Deallocated(allocator) == SIZE);
-	BlockAllocatorTestHelper::ExpireQueryActivity(allocator);
+	BlockAllocatorTestHelper::SetQueryEndTime(allocator, NumericLimits<idx_t>::Maximum());
+	allocator.ThreadIdle();
+	CHECK(BlockAllocatorTestHelper::Deallocated(allocator) == SIZE);
+	BlockAllocatorTestHelper::SetQueryEndTime(allocator);
 	allocator.ThreadIdle();
 	CHECK(BlockAllocatorTestHelper::Deallocated(allocator) == 0);
 }
@@ -1186,7 +1189,7 @@ TEST_CASE("Active query caches remain available until pressure or idle decay", "
 	}
 	allocator.ThreadIdle();
 	CHECK(allocator.GetCachedMemory() == SIZE);
-	BlockAllocatorTestHelper::ExpireQueryActivity(allocator);
+	BlockAllocatorTestHelper::SetQueryEndTime(allocator);
 	allocator.ThreadIdle();
 	CHECK(allocator.GetCachedMemory() == 0);
 }
@@ -2891,7 +2894,7 @@ TEST_CASE("BlockAllocator idle workers wait for fresh backing to expire", "[api]
 	std::this_thread::sleep_for(std::chrono::milliseconds(1500));
 	CHECK_FALSE(BlockAllocatorTestHelper::Drained(allocator));
 	activity.reset();
-	BlockAllocatorTestHelper::ExpireQueryActivity(allocator);
+	BlockAllocatorTestHelper::SetQueryEndTime(allocator);
 	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
 	while (!BlockAllocatorTestHelper::Drained(allocator) && std::chrono::steady_clock::now() < deadline) {
 		std::this_thread::sleep_for(std::chrono::milliseconds(10));
