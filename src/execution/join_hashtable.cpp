@@ -1346,7 +1346,7 @@ void JoinHashTable::InitializePrefixRangeFilter(idx_t key_idx, const Value &min,
 	should_build_prefix_range_filter = true;
 	if (key_idx == 0) {
 		uhugeint_t span;
-		// Numeric ranges that fit the bit budget retain one bit per key; string prefixes remain lossy.
+		// Numeric ranges that fit the bit budget retain one bit per key. String prefixes remain lossy.
 		const auto exact = TypeIsIntegral(key_type.InternalType()) &&
 		                   PrefixRangeFilter::TryComputeSpan(min, max, span) && span < max_bits;
 		membership_lookup = exact ? MembershipLookup::CANDIDATE : MembershipLookup::DISABLED;
@@ -1758,6 +1758,7 @@ void JoinHashTable::TryEnableExactMembershipLookup() {
 	if (filter && filter->IsInitialized()) {
 		// Unique build keys contribute at most one result, so exact membership suffices without reading a row.
 		membership_lookup = MembershipLookup::ENABLED;
+		DUCKDB_LOG(context, PhysicalOperatorLogType, op, "PhysicalHashJoin", "Lookup", {{"backend", "membership"}});
 	}
 }
 
@@ -3549,6 +3550,9 @@ bool JoinHashTable::UsesDictionaryLookup() const {
 
 idx_t JoinHashTable::GetDictionaryReservationSize(const PhysicalHashJoin &op, bool external,
                                                   idx_t probe_cardinality) const {
+	if (membership_lookup == MembershipLookup::ENABLED) {
+		return 0;
+	}
 	// External rounds invalidate pointers; surviving dictionaries already own the payload representation.
 	if (external || HasDictSurvivingColumns() || op.rhs_output_columns.col_types.empty()) {
 		return 0;
