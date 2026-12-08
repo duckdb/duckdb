@@ -55,14 +55,15 @@ IndexStorageInfo GetIndexInfo(const IndexConstraintType type, const bool v1_0_0_
 	return index_info;
 }
 
-//! Throws when an expression an ALTER stores (in the catalog and the WAL) holds an empty member name that the storage
-//! version of the database cannot store; a replayed ALTER was checked when it was issued
+//! Throws when an expression an ALTER stores (in the catalog and the WAL) holds an empty member name or a wide DECIMAL
+//! that the storage version of the database cannot store; a replayed ALTER was checked when it was issued
 static void CheckAlterExpressionIsSupported(const AlterInfo &info, const ParsedExpression &expression,
                                             AttachedDatabase &db) {
 	if (info.bind_mode == AlterBindMode::SKIP_BINDING) {
 		return;
 	}
 	db.GetStorageManager().CheckExpressionEmptyMemberNamesAreSupported(expression);
+	db.GetStorageManager().CheckExpressionDecimalsAreSupported(expression);
 }
 
 //! Throws when a field ALTER changes a STRUCT with an empty member name below the storage version that can replay it
