@@ -575,6 +575,11 @@ void DependencyManager::VerifyExistence(CatalogTransaction transaction, CatalogT
 		throw DependencyException("Could not commit creation of dependency, subject %s has been deleted",
 		                          object.SourceInfo().name);
 	}
+	// The subject can also be gone without a deleted entry in its place, when its schema was dropped (and possibly
+	// created again): it is not found now, but it was there for the transaction that created the dependency
+	if (!lookup_result.result && !LookupEntry(transaction, info) && LookupEntry(snapshot_transaction, info)) {
+		throw DependencyException("Could not commit creation of dependency, subject %s has been deleted", name);
+	}
 	// The subject still exists by name - check if it is the same object the dependency was created against
 	if (!subject.flags.IsOwnership() && subject.oid.IsValid() && lookup_result.result &&
 	    lookup_result.result->oid != subject.oid.GetIndex()) {
