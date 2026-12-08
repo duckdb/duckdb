@@ -474,11 +474,15 @@ const char *S3_INTERNAL_ERROR_BODY = "<Error><Code>InternalError</Code><Message>
 
 TEST_CASE("HTTP request failures respect the error policy", "[http]") {
 	const bool use_retry_loop = GENERATE(false, true);
+	const bool use_patch = GENERATE(false, true);
+	CAPTURE(use_retry_loop, use_patch);
 	HTTPFailureTestUtil http_util;
 	HTTPParams params(http_util);
 	params.retries = 1;
 	params.retry_wait_ms = 0;
-	GetRequestInfo request("http://retry.example.com/file", HTTPHeaders(), params, nullptr, nullptr);
+	GetRequestInfo get_request("http://retry.example.com/file", HTTPHeaders(), params, nullptr, nullptr);
+	PatchRequestInfo patch_request("http://retry.example.com/file", HTTPHeaders(), params, nullptr, 0, "text/plain");
+	BaseRequest &request = use_patch ? static_cast<BaseRequest &>(patch_request) : get_request;
 	request.error_policy = GENERATE(HTTPErrorPolicy::THROW_ALL_ERRORS, HTTPErrorPolicy::THROW_REQUEST_ERRORS,
 	                                HTTPErrorPolicy::RETURN_ERRORS);
 	HTTPStatusCode status;
@@ -522,8 +526,9 @@ TEST_CASE("HTTP request failures respect the error policy", "[http]") {
 		        request_error ? ExceptionType::IO : ExceptionType::HTTP,
 		        Catch::Contains(request_error ? "incomplete response" : to_string(static_cast<int32_t>(status)))));
 	}
-	auto expected_attempts = action == HTTPRetryAction::DEFAULT && retryable ? 1 + params.retries : 1;
-	if (action == HTTPRetryAction::DEFAULT && !request_error && status == HTTPStatusCode::ServiceUnavailable_503) {
+	const bool should_retry = !use_patch && action == HTTPRetryAction::DEFAULT && retryable;
+	auto expected_attempts = should_retry ? 1 + params.retries : 1;
+	if (should_retry && !request_error && status == HTTPStatusCode::ServiceUnavailable_503) {
 		expected_attempts = HTTPRetryBudget(params).MaxAttempts();
 	}
 	CHECK(attempts == expected_attempts);
@@ -609,6 +614,42 @@ TEST_CASE("Consumer-authorized POST retries reset attempt output and preserve in
 	CHECK(attempts == (action == HTTPRetryAction::DEFAULT ? 1 : 2));
 	CHECK(callbacks == attempts);
 	CHECK(request.buffer_out == (attempts == 1 ? "retry" : "complete"));
+}
+
+TEST_CASE("Consumer-authorized PATCH retries preserve the request body", "[http]") {
+	HTTPFailureTestUtil http_util;
+	HTTPParams params(http_util);
+	params.retries = 1;
+	params.retry_wait_ms = 0;
+	const uint8_t input[] = {42, 0, 43};
+	const string content_type = "application/octet-stream";
+	PatchRequestInfo request("http://retry.example.com/file", HTTPHeaders(), params, input, sizeof(input),
+	                         content_type);
+	request.error_policy = GENERATE(HTTPErrorPolicy::THROW_ALL_ERRORS, HTTPErrorPolicy::THROW_REQUEST_ERRORS,
+	                                HTTPErrorPolicy::RETURN_ERRORS);
+	const auto action = GENERATE(HTTPRetryAction::RETRY, HTTPRetryAction::RETRY_THROTTLED);
+	idx_t attempts = 0;
+	idx_t callbacks = 0;
+	http_util.on_request = [&]() {
+		CHECK(request.buffer_in == input);
+		CHECK(request.buffer_in_len == sizeof(input));
+		CHECK(request.request_body_length == sizeof(input));
+		CHECK(request.content_type == content_type);
+		attempts++;
+		return MakeResponse(attempts == 1 ? HTTPStatusCode::InternalServerError_500 : HTTPStatusCode::OK_200,
+		                    attempts == 1 ? "retry" : "complete");
+	};
+	request.retry_callback = [&](const BaseRequest &base, const HTTPResponse &response) {
+		CHECK(&base == &request);
+		CHECK(response.url == request.url);
+		callbacks++;
+		return response.Success() ? HTTPRetryAction::DEFAULT : action;
+	};
+	auto response = http_util.Request(request);
+	CHECK(response->Success());
+	CHECK(response->body == "complete");
+	CHECK(attempts == 2);
+	CHECK(callbacks == attempts);
 }
 
 TEST_CASE("Consumer retry actions retain core classification and quota admission", "[http]") {
