@@ -501,8 +501,11 @@ void TableIndexList::Bind(ClientContext &context, DataTableInfo &table_info, con
 		// Apply any outstanding buffered replays and replace the unbound index with a bound index.
 		unique_ptr<BoundIndex> bound_idx;
 		try {
-			// Create a binder to bind this index.
+			// Create a binder to bind this index. The key expressions belong to the table, so their names (e.g. macros)
+			// are resolved from the schema of the table, not from the search path of the connection that happens to
+			// use the index first.
 			auto binder = Binder::CreateBinder(context);
+			binder->SetSearchPath(catalog, table_info.GetSchemaPath());
 
 			// Add the table to the binder.
 			vector<ColumnIndex> dummy_column_ids;

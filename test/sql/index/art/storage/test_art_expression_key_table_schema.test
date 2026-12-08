@@ -1,0 +1,127 @@
+# name: test/sql/index/art/storage/test_art_expression_key_table_schema.test
+# description: The key expressions of an index loaded from storage are bound from the schema of the table, not from the search path of the connection that uses the index first
+# group: [storage]
+
+require noforcestorage
+
+require skip_reload
+
+load {TEST_DIR}/art_expression_key_table_schema.db
+
+statement ok
+CREATE MACRO f(x) AS x + 1;
+
+statement ok
+CREATE SCHEMA s2;
+
+statement ok
+CREATE MACRO s2.f(x) AS x + 100;
+
+statement ok
+CREATE TABLE t(i INTEGER);
+
+statement ok
+CREATE UNIQUE INDEX ix ON t(f(i));
+
+statement ok
+INSERT INTO t VALUES (1);
+
+statement error
+INSERT INTO t VALUES (1);
+----
+Duplicate key
+
+restart
+
+# the first connection to use the index has another schema with a macro of the same name on its search path
+statement ok con1
+SET schema = 's2';
+
+statement error con1
+INSERT INTO main.t VALUES (1);
+----
+Duplicate key
+
+statement error
+INSERT INTO t VALUES (1);
+----
+Duplicate key
+
+query I
+SELECT i FROM t ORDER BY ALL;
+----
+1
+
+# the table and its macro live in a schema that is not on the search path of the first connection to use the index
+statement ok
+CREATE SCHEMA s1;
+
+statement ok
+CREATE MACRO s1.g(x) AS x + 1;
+
+statement ok
+CREATE MACRO g(x) AS x + 100;
+
+statement ok
+SET schema = 's1';
+
+statement ok
+CREATE TABLE u(i INTEGER);
+
+statement ok
+CREATE UNIQUE INDEX iu ON u(g(i));
+
+statement ok
+INSERT INTO u VALUES (1);
+
+statement ok
+RESET schema;
+
+restart
+
+statement error
+INSERT INTO s1.u VALUES (1);
+----
+Duplicate key
+
+query I
+SELECT i FROM s1.u ORDER BY ALL;
+----
+1
+
+# the index is created by a connection that has another schema with a macro of the same name on its search path
+statement ok
+CREATE TABLE v(i INTEGER);
+
+statement ok
+SET schema = 's2';
+
+statement ok
+CREATE UNIQUE INDEX iv ON main.v(f(i));
+
+statement ok
+INSERT INTO main.v VALUES (1);
+
+statement ok
+RESET schema;
+
+statement error
+INSERT INTO v VALUES (1);
+----
+Duplicate key
+
+restart
+
+statement error
+INSERT INTO v VALUES (1);
+----
+Duplicate key
+
+statement ok
+INSERT INTO v VALUES (101);
+
+query I
+SELECT i FROM v ORDER BY ALL;
+----
+1
+101
