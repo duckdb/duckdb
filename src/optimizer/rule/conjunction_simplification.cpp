@@ -31,6 +31,19 @@ unique_ptr<Expression> ConjunctionSimplificationRule::RemoveExpression(BoundConj
 	return nullptr;
 }
 
+//! Whether a volatile child stands in front of the constant: replacing the conjunction would drop its evaluation
+static bool HasVolatileChildBefore(const BoundConjunctionExpression &conj, const Expression &constant_expr) {
+	for (auto &child : conj.GetChildren()) {
+		if (child.get() == &constant_expr) {
+			break;
+		}
+		if (child->IsVolatile()) {
+			return true;
+		}
+	}
+	return false;
+}
+
 unique_ptr<Expression> ConjunctionSimplificationRule::Apply(LogicalOperator &op,
                                                             vector<reference<Expression>> &bindings, bool &changes_made,
                                                             bool is_root) {
@@ -56,6 +69,9 @@ unique_ptr<Expression> ConjunctionSimplificationRule::Apply(LogicalOperator &op,
 	}
 	if (conjunction.GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
 		if (!BooleanValue::Get(constant_value)) {
+			if (HasVolatileChildBefore(conjunction, constant_expr)) {
+				return nullptr;
+			}
 			// FALSE in AND, result of expression is false
 			return make_uniq<BoundConstantExpression>(Value::BOOLEAN(false));
 		} else {
@@ -68,6 +84,9 @@ unique_ptr<Expression> ConjunctionSimplificationRule::Apply(LogicalOperator &op,
 			// FALSE in OR, remove the expression from the set
 			return RemoveExpression(conjunction, constant_expr);
 		} else {
+			if (HasVolatileChildBefore(conjunction, constant_expr)) {
+				return nullptr;
+			}
 			// TRUE in OR, result of expression is true
 			return make_uniq<BoundConstantExpression>(Value::BOOLEAN(true));
 		}
