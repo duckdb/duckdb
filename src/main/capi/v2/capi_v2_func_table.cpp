@@ -242,8 +242,10 @@ static auto CV2TableBind(ClientContext &context, TableFunctionBindInput &input, 
 	result->cardinality = args.out_cardinality;
 	result->cardinality_is_exact = args.out_cardinality_is_exact;
 	result->cardinality_set = args.out_cardinality_set;
-	// Without a child plan, the scan hands the operator the constant arguments as its only input
-	result->streaming_input = input.input_plan && *input.input_plan;
+	// Without a child plan, the scan hands the operator the constant arguments as its only input. A child plan's
+	// columns arrive as input columns without parameters, also when a deserialized plan binds without the child plan.
+	result->streaming_input =
+	    input.input_plan ? bool(*input.input_plan) : input.inputs.empty() && !input.input_table_types.empty();
 
 	if (err.HasError()) {
 		err.ThrowAsException();
@@ -291,6 +293,12 @@ public:
 static auto CV2OperatorOf(const CV2TableFunctionData &bind_data) -> const CV2OperatorInfo & {
 	D_ASSERT(bind_data.info && bind_data.info->op);
 	return *bind_data.info->op;
+}
+
+static auto CV2OperatorProgress(ClientContext &context, const FunctionData *bind_data,
+                                const GlobalTableFunctionState *global_state) -> double {
+	void *state = global_state ? global_state->Cast<CV2OperatorGlobalState>().handle.GetData() : nullptr;
+	return CV2DataSourceReportProgress(context, bind_data->Cast<CV2DataSourceBindData>(), state);
 }
 
 static auto CV2OperatorInitGlobal(ClientContext &context, TableFunctionInitInput &input)
@@ -636,11 +644,17 @@ static auto CV2TableGetPartitionInfo(ClientContext &context, TableFunctionPartit
 	return args.out_partition_info;
 }
 
-//! Registered only for functions that declared the file_row_number virtual column, which is all there is to know
-static auto CV2TableGetFileRowNumberColumn(ClientContext &, optional_ptr<FunctionData>) -> virtual_column_map_t {
+//! Registered only for functions that declared virtual columns, which is all there is to know
+template <bool FILE_ROW_NUMBER, bool EMPTY>
+static auto CV2TableGetVirtualColumns(ClientContext &, optional_ptr<FunctionData>) -> virtual_column_map_t {
 	virtual_column_map_t result;
-	result.insert(make_pair(MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER,
-	                        TableColumn("file_row_number", LogicalType::BIGINT)));
+	if (FILE_ROW_NUMBER) {
+		result.insert(make_pair(MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER,
+		                        TableColumn("file_row_number", LogicalType::BIGINT)));
+	}
+	if (EMPTY) {
+		result.insert(make_pair(COLUMN_IDENTIFIER_EMPTY, TableColumn("", LogicalType::BOOLEAN)));
+	}
 	return result;
 }
 
@@ -675,7 +689,7 @@ public:
 		}
 		// Virtual columns are told apart from the declared columns by their place among the columns the scan was asked
 		// for
-		if (info.file_row_number && !info.scan.projection_pushdown) {
+		if ((info.file_row_number || info.scan.empty_column) && !info.scan.projection_pushdown) {
 			throw InvalidInputException(
 			    "A table function that produces a virtual column requires projection pushdown.");
 		}
@@ -691,6 +705,9 @@ public:
 			function.in_out_function = CV2OperatorExecute;
 			if (info.op->finalize_cb) {
 				function.in_out_function_final = CV2OperatorFinalize;
+			}
+			if (info.source.progress_cb) {
+				function.table_scan_progress = CV2OperatorProgress;
 			}
 		}
 		function.GetSignature() = std::move(function_signature);
@@ -722,12 +739,17 @@ public:
 			// The engine applies the filters to what the function produces, so they only need to reach the scan
 			function.filter_pushdown = true;
 		}
-		if (info.file_row_number) {
-			function.get_virtual_columns = CV2TableGetFileRowNumberColumn;
+		if (info.file_row_number && info.scan.empty_column) {
+			function.get_virtual_columns = CV2TableGetVirtualColumns<true, true>;
+		} else if (info.file_row_number) {
+			function.get_virtual_columns = CV2TableGetVirtualColumns<true, false>;
+		} else if (info.scan.empty_column) {
+			function.get_virtual_columns = CV2TableGetVirtualColumns<false, true>;
 		}
 
 		// a function registered through the C API makes no stability promise unless one was declared
 		function.stability = stability;
+		function.return_type = return_type;
 
 		// Only once nothing can refuse the registration: a refused one leaves the configuration as it was.
 		// The data source gets the name for its error messages, and the user data of the function unless it has some.
@@ -763,14 +785,13 @@ private:
 		reject(info.source.exec_cb, "an exec callback");
 		reject(info.source.init_global_cb, "an init global callback");
 		reject(info.source.init_local_cb, "an init local callback");
-		reject(info.source.progress_cb, "a progress callback");
 		reject(info.source.metrics_cb, "a metrics callback");
 		reject(info.scan.filter_pushdown_cb, "a filter pushdown callback");
 		reject(info.source.partition_data_cb, "a partition data callback");
 		reject(info.partitioning_cb, "a partitioning callback");
 		reject(info.source.claim_batch_cb, "a claim batch callback");
 		reject(info.scan.projection_pushdown, "projection pushdown");
-		reject(info.file_row_number, "virtual columns");
+		reject(info.file_row_number || info.scan.empty_column, "virtual columns");
 		if (!info.op->execute_cb) {
 			throw InvalidInputException("Execute callback must be set for the operator of the function.");
 		}
@@ -797,6 +818,7 @@ public:
 	CV2TableFunctionInfo info;
 	Identifier name;
 	FunctionStability stability = FunctionStability::VOLATILE;
+	TableFunctionReturnType return_type = TableFunctionReturnType::TABLE_RETURNING_FUNCTION;
 };
 
 static auto Convert(duckdb_v2_table_function_handle func) -> CV2TableFunction * {
@@ -924,7 +946,9 @@ DUCKDB_V2_ERROR duckdb_v2_table_function_set_property(duckdb_v2_table_function_h
                                                       DUCKDB_V2_FUNCTION_PROPERTY_VALUE value,
                                                       duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(function);
-	return WithErrorHandler(err, [&]() { SetTableFunctionProperty(Convert(function)->stability, key, value); });
+	return WithErrorHandler(err, [&]() {
+		SetTableFunctionProperty(Convert(function)->stability, Convert(function)->return_type, key, value);
+	});
 }
 
 DUCKDB_V2_ERROR duckdb_v2_table_function_get_docs(duckdb_v2_table_function_handle function,
@@ -988,6 +1012,9 @@ DUCKDB_V2_ERROR duckdb_v2_table_function_add_virtual_column(duckdb_v2_table_func
 		switch (column) {
 		case DUCKDB_V2_TABLE_VIRTUAL_COLUMN_FILE_ROW_NUMBER:
 			Convert(function)->info.file_row_number = true;
+			break;
+		case DUCKDB_V2_TABLE_VIRTUAL_COLUMN_EMPTY:
+			Convert(function)->info.scan.empty_column = true;
 			break;
 		default:
 			throw duckdb::InvalidInputException("Invalid value in duckdb_v2_table_function_add_virtual_column");

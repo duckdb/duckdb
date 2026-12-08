@@ -16,6 +16,7 @@ add_library_unity(
   duckdb_external_file_cache.cpp
   external_resource_types.cpp
   external_resources.cpp
+  duckdb_file_systems.cpp
   duckdb_functions.cpp
   duckdb_keywords.cpp
   duckdb_log.cpp

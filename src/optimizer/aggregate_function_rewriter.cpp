@@ -619,6 +619,10 @@ private:
 		    when_expr.IsWindow()) {
 			return false;
 		}
+		// the CASE evaluates c for every row, the rewritten filter `p AND c` skips c for the rows where p is false
+		if (aggr.GetFilter() && when_expr.CanThrow()) {
+			return false;
+		}
 		// the CASE evaluates the THEN branch for the matching rows only, the FILTER form for every row
 		if (then_expr.CanThrow() || then_expr.IsVolatile() || then_expr.HasSubquery()) {
 			return false;

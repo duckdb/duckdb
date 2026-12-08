@@ -614,6 +614,26 @@ TEST_CASE("EXECUTE sees inserts after an API-prepared PREPARE", "[api]") {
 	REQUIRE(CHECK_COLUMN(result, 0, {1}));
 }
 
+TEST_CASE("API-prepared EXECUTE follows a re-PREPARE of its statement", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+
+	REQUIRE_NO_FAIL(con.Query("PREPARE p AS SELECT 1"));
+	auto prepared = con.Prepare("EXECUTE p");
+	auto result = prepared->Execute();
+	REQUIRE(CHECK_COLUMN(result, 0, {1}));
+	REQUIRE_NO_FAIL(con.Query("PREPARE p AS SELECT 2"));
+	result = prepared->Execute();
+	REQUIRE(CHECK_COLUMN(result, 0, {2}));
+	result = prepared->Execute();
+	REQUIRE(CHECK_COLUMN(result, 0, {2}));
+	REQUIRE_NO_FAIL(con.Query("PREPARE p AS SELECT 'three'"));
+	result = prepared->Execute();
+	REQUIRE(CHECK_COLUMN(result, 0, {"three"}));
+	REQUIRE_NO_FAIL(con.Query("DEALLOCATE p"));
+	REQUIRE_FAIL(prepared->Execute());
+}
+
 TEST_CASE("API-prepared PREPARE fails after its table is dropped", "[api]") {
 	DuckDB db(nullptr);
 	Connection con(db);
