@@ -717,16 +717,23 @@ private:
 
 	bool ExpandStarExpressions(vector<unique_ptr<ParsedExpression>> &select_list,
 	                           vector<unique_ptr<ParsedExpression>> &new_select_list);
-	bool ExpandStarExpression(unique_ptr<ParsedExpression> expr, vector<unique_ptr<ParsedExpression>> &new_select_list);
+	using star_dependency_callback_t = std::function<void(unique_ptr<ParsedExpression>)>;
+	bool ExpandStarExpression(unique_ptr<ParsedExpression> expr, vector<unique_ptr<ParsedExpression>> &new_select_list,
+	                          optional_ptr<const star_dependency_callback_t> collect_dependency = nullptr);
 	StarExpressionType FindStarExpression(unique_ptr<ParsedExpression> &expr, StarExpression **star, bool is_root,
 	                                      bool in_columns);
 	void ReplaceUnpackedStarExpression(unique_ptr<ParsedExpression> &expr,
 	                                   vector<unique_ptr<ParsedExpression>> &replacements, StarExpression &star,
 	                                   optional_ptr<duckdb_re2::RE2> regex);
-	void BindUnpackedStarDependency(const ParsedExpression &expr, vector<unique_ptr<ParsedExpression>> &columns,
-	                                StarExpression &star, idx_t position, unique_ptr<ParsedExpression> &replacement);
-	void BindWhereStarExpression(unique_ptr<ParsedExpression> &expr);
+	unique_ptr<ParsedExpression> CreateUnpackedStarDependency(const ParsedExpression &expr,
+	                                                          vector<unique_ptr<ParsedExpression>> &columns,
+	                                                          StarExpression &star, idx_t position,
+	                                                          unique_ptr<ParsedExpression> &replacement);
+	void BindWhereStarExpression(unique_ptr<ParsedExpression> &expr,
+	                             optional_ptr<const std::function<void()>> collect_dependency = nullptr);
 	void NormalizeFilterStarExpression(ParsedExpression &expr);
+	void NormalizeFilterStarExpression(ParsedExpression &expr,
+	                                   optional_ptr<const std::function<void()>> collect_dependency);
 	void NormalizeFilterStarExpressions(SelectNode &statement);
 
 	//! If only a schema name is provided (e.g. "a.b") then figure out if "a" is a schema or a catalog name

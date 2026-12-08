@@ -188,14 +188,14 @@ void Binder::ReplaceUnpackedStarExpression(unique_ptr<ParsedExpression> &expr, e
 	ExpandUnpackedStar(*this, expr, {star_list, star, regex, nullptr});
 }
 
-void Binder::BindUnpackedStarDependency(const ParsedExpression &expr, expression_list_t &columns, StarExpression &star,
-                                        idx_t position, unique_ptr<ParsedExpression> &replacement) {
+unique_ptr<ParsedExpression> Binder::CreateUnpackedStarDependency(const ParsedExpression &expr,
+                                                                  expression_list_t &columns, StarExpression &star,
+                                                                  idx_t position,
+                                                                  unique_ptr<ParsedExpression> &replacement) {
 	auto copy = expr.Copy();
 	UnpackedStarDependency dependency {position, replacement};
 	ExpandUnpackedStar(*this, copy, {columns, star, nullptr, &dependency});
-	if (dependency.used) {
-		ExpressionBinder::BindForTableNames(*this, std::move(copy));
-	}
+	return dependency.used ? std::move(copy) : nullptr;
 }
 
 } // namespace duckdb

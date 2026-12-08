@@ -454,12 +454,13 @@ BoundStatement Binder::BindNode(SelectNode &statement) {
 	return BindSelectNode(statement, std::move(from_table));
 }
 
-void Binder::BindWhereStarExpression(unique_ptr<ParsedExpression> &expr) {
+void Binder::BindWhereStarExpression(unique_ptr<ParsedExpression> &expr,
+                                     optional_ptr<const std::function<void()>> collect_dependency) {
 	// expand any expressions in the upper AND recursively
 	if (expr->GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
 		auto &conj = expr->Cast<ConjunctionExpression>();
 		for (auto &child : conj.GetChildrenMutable()) {
-			BindWhereStarExpression(child);
+			BindWhereStarExpression(child, collect_dependency);
 		}
 		return;
 	}
@@ -471,7 +472,13 @@ void Binder::BindWhereStarExpression(unique_ptr<ParsedExpression> &expr) {
 	}
 	// expand the stars for this expression
 	vector<unique_ptr<ParsedExpression>> new_conditions;
-	ExpandStarExpression(std::move(expr), new_conditions);
+	const star_dependency_callback_t capture_dependency = [&](unique_ptr<ParsedExpression> dependency) {
+		D_ASSERT(!expr);
+		expr = std::move(dependency);
+		(*collect_dependency)();
+		expr.reset();
+	};
+	ExpandStarExpression(std::move(expr), new_conditions, collect_dependency ? &capture_dependency : nullptr);
 	if (new_conditions.empty()) {
 		throw ParserException("COLUMNS expansion resulted in empty set of columns");
 	}
@@ -486,20 +493,49 @@ void Binder::BindWhereStarExpression(unique_ptr<ParsedExpression> &expr) {
 }
 
 void Binder::NormalizeFilterStarExpression(ParsedExpression &expr) {
+	const auto mode = GetBindingMode();
+	if (mode != BindingMode::EXTRACT_NAMES && mode != BindingMode::EXTRACT_QUALIFIED_NAMES) {
+		NormalizeFilterStarExpression(expr, nullptr);
+		return;
+	}
+
+	vector<unique_ptr<ParsedExpression>> dependencies;
+	// Capture the surrounding expression so a macro can discard the filter during substitution.
+	const std::function<void()> capture_dependency = [&] {
+		dependencies.push_back(expr.Copy());
+	};
+	NormalizeFilterStarExpression(expr, &capture_dependency);
+	const std::function<void()> ignore_filter_dependency = [] {
+	};
+	const star_dependency_callback_t ignore_star_dependency = [](unique_ptr<ParsedExpression>) {
+	};
+	for (auto &dependency : dependencies) {
+		// Finish normalization in the copy without collecting replacements from its other stars.
+		NormalizeFilterStarExpression(*dependency, &ignore_filter_dependency);
+		vector<unique_ptr<ParsedExpression>> expanded;
+		ExpandStarExpression(std::move(dependency), expanded, &ignore_star_dependency);
+		for (auto &entry : expanded) {
+			ExpressionBinder::BindForTableNames(*this, std::move(entry));
+		}
+	}
+}
+
+void Binder::NormalizeFilterStarExpression(ParsedExpression &expr,
+                                           optional_ptr<const std::function<void()>> collect_dependency) {
 	if (expr.GetExpressionClass() == ExpressionClass::FUNCTION) {
 		auto &function = expr.Cast<FunctionExpression>();
 		if (function.Filter()) {
-			BindWhereStarExpression(function.FilterMutable());
+			BindWhereStarExpression(function.FilterMutable(), collect_dependency);
 		}
 	} else if (expr.GetExpressionClass() == ExpressionClass::WINDOW) {
 		auto &window = expr.Cast<WindowExpression>();
 		if (window.Filter()) {
-			BindWhereStarExpression(window.FilterMutable());
+			BindWhereStarExpression(window.FilterMutable(), collect_dependency);
 		}
 	}
 
-	ParsedExpressionIterator::EnumerateChildren(expr,
-	                                            [&](ParsedExpression &child) { NormalizeFilterStarExpression(child); });
+	ParsedExpressionIterator::EnumerateChildren(
+	    expr, [&](ParsedExpression &child) { NormalizeFilterStarExpression(child, collect_dependency); });
 }
 
 void Binder::NormalizeFilterStarExpressions(SelectNode &statement) {

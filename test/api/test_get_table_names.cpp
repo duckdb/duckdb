@@ -867,3 +867,33 @@ TEST_CASE("GetTableNames aliases unknown-width CTE references", "[api]") {
 	REQUIRE(con.Query(string(known_update) + "SELECT * FROM changed AS c(a, b)")->HasError());
 	REQUIRE_NO_FAIL(con.Query(string(known_wide_update) + "SELECT * FROM changed AS c(a, b)"));
 }
+
+TEST_CASE("GetTableNames keeps FILTER replacements inside their macro argument", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE filter_dependency(v INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO discard_filter_argument(x) AS 7"));
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO keep_filter_argument(x) AS x"));
+
+	const unordered_set<string> missing_only {"missing_filter_input"};
+	const unordered_set<string> with_dependency {"missing_filter_input", "filter_dependency"};
+	const string aggregate =
+	    "count(1) FILTER (WHERE COLUMNS(* REPLACE ((SELECT max(v) FROM filter_dependency) AS a)) > 0)";
+	const string source = " FROM missing_filter_input";
+	for (bool qualified : {false, true}) {
+		CHECK(con.GetTableNames("SELECT discard_filter_argument(" + aggregate + ")" + source, qualified) ==
+		      missing_only);
+		CHECK(con.GetTableNames("SELECT keep_filter_argument(" + aggregate + ")" + source, qualified) ==
+		      with_dependency);
+		CHECK(con.GetTableNames("SELECT " + aggregate + " OVER ()" + source, qualified) == with_dependency);
+		CHECK(con.GetTableNames("SELECT discard_filter_argument(" + aggregate + " OVER ())" + source, qualified) ==
+		      missing_only);
+		CHECK(con.GetTableNames("SELECT discard_filter_argument(count(1) FILTER (WHERE "
+		                        "COLUMNS(* REPLACE (no_such_filter_function(1) AS a)) > 0))" +
+		                            source,
+		                        qualified) == missing_only);
+	}
+
+	auto result = con.Query("SELECT count(1) FILTER (WHERE COLUMNS(*) > 0) FROM (VALUES (1, 1), (1, 0)) t(a, b)");
+	REQUIRE(CHECK_COLUMN(result, 0, {1}));
+}

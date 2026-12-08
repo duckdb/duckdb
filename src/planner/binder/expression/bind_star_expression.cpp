@@ -490,7 +490,8 @@ unique_ptr<ParsedExpression> BaseSelectBinder::TryRewriteQualifiedCountStar(cons
 }
 
 bool Binder::ExpandStarExpression(unique_ptr<ParsedExpression> expr,
-                                  vector<unique_ptr<ParsedExpression>> &new_select_list) {
+                                  vector<unique_ptr<ParsedExpression>> &new_select_list,
+                                  optional_ptr<const star_dependency_callback_t> collect_dependency) {
 	TryTransformStarLike(expr);
 
 	StarExpression *star = nullptr;
@@ -509,17 +510,27 @@ bool Binder::ExpandStarExpression(unique_ptr<ParsedExpression> expr,
 	StarExpansionInfo expansion_info;
 	auto has_unknown_column_count = bind_context.GenerateAllColumnExpressions(
 	    *star, star_list, star->ReplaceList().empty() ? nullptr : &expansion_info);
+	auto bind_dependency = [&](unique_ptr<ParsedExpression> dependency) {
+		if (collect_dependency) {
+			(*collect_dependency)(std::move(dependency));
+		} else {
+			ExpressionBinder::BindForTableNames(*this, std::move(dependency));
+		}
+	};
 	for (auto &replacement : expansion_info.unmatched_replacements) {
 		// Bind copies in the original scope so macro substitution decides which arguments get bound.
 		if (star_type != StarExpressionType::UNPACKED) {
 			auto dependency = expr->Copy();
 			ReplaceStarExpression(dependency, replacement);
-			ExpressionBinder::BindForTableNames(*this, std::move(dependency));
+			bind_dependency(std::move(dependency));
 			continue;
 		}
 		// Try the replacement in each uncertain slot without shifting the other arguments.
 		for (auto position : expansion_info.unknown_column_positions) {
-			BindUnpackedStarDependency(*expr, star_list, *star, position, replacement);
+			auto dependency = CreateUnpackedStarDependency(*expr, star_list, *star, position, replacement);
+			if (dependency) {
+				bind_dependency(std::move(dependency));
+			}
 		}
 	}
 
