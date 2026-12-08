@@ -312,7 +312,7 @@ BoundStatement Binder::BindTableFunctionInternal(BoundTableFunction &table_funct
 				BoundStatement result;
 				bind_context.AddGenericBinding(bind_index, Identifier(function_name), return_names, new_plan->types);
 				AddPostgresSetofColumnAlias(bind_context, bind_index, setof_column_name);
-				result.names = return_names;
+				result.names = std::move(return_names);
 				result.types = new_plan->types;
 				result.plan = std::move(new_plan);
 				return result;
