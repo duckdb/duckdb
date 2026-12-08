@@ -31,6 +31,7 @@
 #include "duckdb/planner/parsed_data/bound_create_table_info.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/catalog/catalog_entry/trigger_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry/type_catalog_entry.hpp"
 #include "duckdb/storage/storage_manager.hpp"
 #include "duckdb/storage/table_storage_info.hpp"
 #include "duckdb/storage/table/data_table_info.hpp"
@@ -94,9 +95,28 @@ static void SetAlterDependencies(ClientContext &context, BoundCreateTableInfo &i
                                  optional_ptr<const LogicalDependencyList> previous_dependencies = nullptr) {
 	if (previous_dependencies) {
 		// The types of the columns of an existing table are bound already, so binding the altered table does not look
-		// up the user types of its columns - keep the dependencies on types that the table has
+		// up the user types of its columns - keep the dependencies on the types that a column still has. A type that
+		// only an expression used (a DEFAULT that was replaced) is looked up again when that expression is bound.
 		for (auto &dependency : previous_dependencies->Set()) {
-			if (dependency.entry.type == CatalogType::TYPE_ENTRY) {
+			if (dependency.entry.type != CatalogType::TYPE_ENTRY) {
+				continue;
+			}
+			auto type_name = QualifiedName::FromCatalogSchema(dependency.catalog, dependency.entry.schema_path,
+			                                                  dependency.entry.name);
+			auto type_entry = Catalog::GetEntry<TypeCatalogEntry>(context, type_name, OnEntryNotFound::RETURN_NULL);
+			bool used_by_column = !type_entry;
+			if (type_entry) {
+				// a bound column type does not name its user type: compare the type itself
+				auto &user_type = type_entry->user_type;
+				for (auto &column : info.Base().columns.Logical()) {
+					if (TypeVisitor::Contains(column.Type(),
+					                          [&](const LogicalType &type) { return type == user_type; })) {
+						used_by_column = true;
+						break;
+					}
+				}
+			}
+			if (used_by_column) {
 				info.Base().dependencies.AddDependency(dependency);
 			}
 		}
@@ -934,7 +954,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::RemoveColumn(ClientContext &context, Re
 	                              dropped_column_is_generated);
 
 	auto bound_create_info = binder->BindCreateTableInfo(std::move(create_info), schema, info.bind_mode);
-	SetAlterDependencies(context, *bound_create_info, info);
+	SetAlterDependencies(context, *bound_create_info, info, dependencies);
 	if (columns.GetColumn(LogicalIndex(removed_index)).Generated()) {
 		return make_uniq<DuckTableEntry>(catalog, schema, *bound_create_info, storage, triggers);
 	}
@@ -1344,7 +1364,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::ChangeColumnType(ClientContext &context
 	}
 
 	auto bound_create_info = binder->BindCreateTableInfo(std::move(create_info), schema, info.bind_mode);
-	SetAlterDependencies(context, *bound_create_info, info);
+	SetAlterDependencies(context, *bound_create_info, info, dependencies);
 
 	vector<StorageIndex> storage_oids;
 	for (idx_t i = 0; i < bound_columns.size(); i++) {

@@ -82,3 +82,59 @@ query ITT
 SELECT full_name, age, city FROM person;
 ----
 a	1	NULL
+
+# DROP COLUMN and ALTER TYPE of another column keep the dependency as well
+statement ok
+CREATE TYPE mood2 AS ENUM ('sad', 'ok');
+
+statement ok
+CREATE TABLE t1(a mood2, b INTEGER, c INTEGER);
+
+statement ok
+ALTER TABLE t1 DROP COLUMN b;
+
+statement error
+DROP TYPE mood2;
+----
+table "t1" depends on type "mood2"
+
+statement ok
+ALTER TABLE t1 ALTER c TYPE BIGINT;
+
+statement error
+DROP TYPE mood2;
+----
+table "t1" depends on type "mood2"
+
+statement ok
+ALTER TABLE t1 ALTER a TYPE VARCHAR;
+
+statement ok
+DROP TYPE mood2;
+
+# a type that only a DEFAULT uses: the dependency goes with the DEFAULT
+statement ok
+CREATE TYPE e2 AS ENUM ('x');
+
+statement ok
+CREATE TABLE t2(a VARCHAR DEFAULT 'x'::e2, b VARCHAR DEFAULT 'x'::e2);
+
+statement ok
+ALTER TABLE t2 ADD COLUMN c INTEGER;
+
+statement ok
+ALTER TABLE t2 ALTER a SET DEFAULT 'y';
+
+statement ok
+ALTER TABLE t2 ALTER b DROP DEFAULT;
+
+statement ok
+DROP TYPE e2;
+
+statement ok
+INSERT INTO t2(c) VALUES (1);
+
+query TTI
+SELECT * FROM t2;
+----
+y	NULL	1
