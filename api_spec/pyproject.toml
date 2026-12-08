@@ -12,6 +12,7 @@ format = [
     "cmake-format",
     "ruamel.yaml==0.18.16",
     "mdformat==0.7.22",
+    "typos==1.45.1",
 ]
 generate = [
     "capigen==0.7.0",
