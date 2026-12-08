@@ -701,6 +701,9 @@ SinkCombineResultType PhysicalInsert::Combine(ExecutionContext &context, Operato
 	} else {
 		// we have written rows to disk optimistically - merge directly into the transaction-local storage
 		gstate.table.GetStorage().LocalMerge(context.client, gstate.table, optimistic_collection);
+		// the rows are part of the transaction-local storage now: release the collection, so that the table does
+		// not count as being written to after this statement has finished
+		data_table.ResetOptimisticCollection(context.client, lstate.collection_index);
 		auto &optimistic_writer = gstate.table.GetStorage().GetOptimisticWriter(context.client);
 		optimistic_writer.Merge(context.client.GetContext(), *lstate.optimistic_writer);
 	}
