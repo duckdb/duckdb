@@ -20839,7 +20839,8 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vcatalog_table_builder_set_state(duckdb_v
  * - unstable: v2.0.0
  *
  * @param builder The builder to set the scan of.
- * @param scan The scan of the table. Borrowed. The table keeps it alive for as long as it needs.
+ * @param scan The scan of the table. Borrowed. The table takes a snapshot of it, so it can be destroyed or changed
+ * afterwards.
  * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
  * `duckdb_v2_error_info_destroy()`.
  * @return DUCKDB_V2_ERROR
@@ -21428,8 +21429,8 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vcatalog_view_builder_build(duckdb_v2_vca
  * through a factory of the instance the database is attached to. Its name is optional, and shown by `EXPLAIN`. The scan
  * copies the function: changing or destroying the handle afterwards does not affect it. The scan is built once and
  * shared by every table it is set on, so a catalog whose tables are all read the same way creates one and sets it on
- * each. The caller owns the returned handle and must destroy it with `duckdb_v2_vcatalog_scan_destroy()`; tables it was
- * set on keep it alive as long as they need.
+ * each. The caller owns the returned handle and must destroy it with `duckdb_v2_vcatalog_scan_destroy()`; setting it on
+ * a table takes a snapshot, so destroying or changing it afterwards does not affect that table.
  *
  * history:
  * - unstable: v2.0.0

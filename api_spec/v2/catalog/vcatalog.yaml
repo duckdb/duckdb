@@ -22,7 +22,9 @@ module: vcatalog
 #
 # The find, list, create, drop and scan bind callbacks always run for a connection, in the transaction of that
 # connection on the database: their context is never null, and the transaction has begun before they are invoked.
-# DuckDB makes no lookup in an attached database on its own behalf.
+# DuckDB makes no lookup in an attached database on its own behalf. Every callback that runs in a transaction receives
+# its `[[vcatalog_transaction]]` next to the database, which gives access to the transaction state; the callbacks that
+# act on a schema or an entry receive that as well, so none of them has to ask an info handle for it.
 #
 # The catalog of an attached database is resolved through find and list callbacks, which hand DuckDB entries the
 # implementation builds and owns, such as `[[vcatalog_schema]]`. An entry is put together in a builder, such as
@@ -40,14 +42,15 @@ module: vcatalog
 # Tables and views share a namespace: one pair of callbacks finds and lists both. A view is a query in DuckDB's SQL
 # dialect, which DuckDB binds in place of the view wherever a statement refers to it, see `[[vcatalog_entry]]`.
 #
-# The rows of a table are read by a scan, built from a table function, see
-# `[[vcatalog_scan_create]]`. It runs as it would for a call of the function, with projection and
-# filter pushdown, parallelism, statistics and progress, except that the table takes the place of its bind callback.
+# The rows of a table are read by a scan, built from a table function, see `[[vcatalog_scan_create]]`. It runs as it
+# would for a call of the function, with projection and filter pushdown, parallelism, statistics and progress, except
+# that the scan bind callback takes the place of its bind callback. The callbacks of the table function do not receive
+# the transaction: to reach it, the scan bind callback puts the transaction state in the bind data. A scan is bound
+# for every execution of a statement, a prepared one included, so the bind data never outlives its transaction.
 #
 # `CREATE` and `DROP` of schemas, tables and views are passed on to create and drop callbacks, one pair per kind. Every
 # create callback receives a `[[vcatalog_entry_create_info]]` with what creating any kind of entry has in common, and
-# an info of its own kind; the drop callbacks likewise receive a `[[vcatalog_entry_drop_info]]` and an info of their
-# kind. DuckDB resolves `IF NOT EXISTS`, `OR REPLACE` and `IF EXISTS` itself, through the find callbacks, before it
+# an info of its own kind; the drop callbacks receive a `[[vcatalog_entry_drop_info]]` and the entry to drop. DuckDB resolves `IF NOT EXISTS`, `OR REPLACE` and `IF EXISTS` itself, through the find callbacks, before it
 # invokes a create or drop callback: a create callback is invoked only for a name that is free, and a drop callback
 # only for an entry that exists. A statement without a callback for it fails as not supported.
 #
@@ -1732,7 +1735,7 @@ functions:
         description: The builder to set the scan of.
       scan:
         type: vcatalog_scan
-        description: The scan of the table. Borrowed. The table keeps it alive for as long as it needs.
+        description: The scan of the table. Borrowed. The table takes a snapshot of it, so it can be destroyed or changed afterwards.
       err:
         type: error_info
         indirection: 1
@@ -2437,8 +2440,8 @@ functions:
       created through a factory of the instance the database is attached to. Its name is optional, and shown by `EXPLAIN`.
       The scan copies the function: changing or destroying the handle afterwards does not affect it. The scan is built
       once and shared by every table it is set on, so a catalog whose tables are all read the same way creates one and
-      sets it on each. The caller owns the returned handle and must destroy it with `[[vcatalog_scan_destroy]]`; tables
-      it was set on keep it alive as long as they need.
+      sets it on each. The caller owns the returned handle and must destroy it with `[[vcatalog_scan_destroy]]`; setting it on a table takes a
+      snapshot, so destroying or changing it afterwards does not affect that table.
     role: constructor
     belongs_to: vcatalog_scan
     parameters:

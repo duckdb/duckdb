@@ -863,8 +863,8 @@ void CV2VirtualCatalog::ListTables(ClientContext &context, CV2VCatalogSchema &sc
 		list_cb(Convert(&info), Convert(this), Convert(&info.transaction), Convert(&schema), callback_context, err);
 	});
 	for (auto &entry : info.entries) {
-		// An entry of the other kind is not what is listed
-		if (entry.get().type == kind) {
+		// Listing tables includes views, as in other catalogs; listing views excludes tables
+		if (kind == CatalogType::TABLE_ENTRY || entry.get().type == kind) {
 			callback(entry.get());
 		}
 	}

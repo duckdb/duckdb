@@ -29,6 +29,7 @@ struct VCatRecorder {
 	std::string secret;
 	idx_t begins = 0;
 	bool begin_read_only = false;
+	bool begin_auto_commit = false;
 	idx_t commits = 0;
 	idx_t rollbacks = 0;
 	//! Whether every callback saw the user data and the states set for its database and transaction
@@ -56,6 +57,8 @@ struct VCatRecorder {
 	idx_t table_finds = 0;
 	std::string last_table_find;
 	idx_t table_lists = 0;
+	idx_t table_lists_of_tables = 0;
+	idx_t table_lists_of_views = 0;
 	idx_t tables_destroyed = 0;
 	//! Whether adding a second column of the same name failed
 	bool duplicate_column_rejected = false;
@@ -67,9 +70,9 @@ struct VCatRecorder {
 	std::string default_schema;
 	//! Whether an empty name was refused as the default schema
 	bool empty_default_schema_rejected = false;
-	//! Whether every builder built a second entry of its own, sharing its state
-	bool builders_reusable = true;
-	//! States of schemas and tables destroyed with the last entry sharing them
+	//! Whether every build consumed its builder
+	bool builders_consumed = true;
+	//! States of schemas and tables destroyed with the entry
 	idx_t entry_states_destroyed = 0;
 	//! States destroyed with a builder that built nothing
 	idx_t unbuilt_states_destroyed = 0;
@@ -125,46 +128,49 @@ struct CreatedEntry {
 
 struct CatalogState {
 	VCatRecorder *recorder;
+	//! How the tables of "main" are scanned, built once with the tables
+	duckdb_v2_vcatalog_scan_handle scan = nullptr;
 	//! The schemas of the database, in the order of the recorder's names. Created on first use, destroyed on DETACH.
 	std::vector<duckdb_v2_vcatalog_schema_handle> schemas;
 	//! The tables of "main", in the order of MainTables(). Created on first use, destroyed on DETACH.
-	std::vector<duckdb_v2_vcatalog_table_handle> tables;
+	std::vector<duckdb_v2_vcatalog_entry_handle> tables;
 	//! The views of "main", in the order of MainViews(). Created with the tables, destroyed on DETACH.
-	std::vector<duckdb_v2_vcatalog_view_handle> views;
+	std::vector<duckdb_v2_vcatalog_entry_handle> views;
 	//! What CREATE statements added to the database. Destroyed on DETACH.
 	std::vector<CreatedSchema> created_schemas;
-	std::vector<CreatedEntry<duckdb_v2_vcatalog_table_handle>> created_tables;
-	std::vector<CreatedEntry<duckdb_v2_vcatalog_view_handle>> created_views;
+	std::vector<CreatedEntry<duckdb_v2_vcatalog_entry_handle>> created_tables;
+	std::vector<CreatedEntry<duckdb_v2_vcatalog_entry_handle>> created_views;
 	//! What DROP statements removed, kept until DETACH: the transaction dropping an entry may still be using it
 	std::vector<duckdb_v2_vcatalog_schema_handle> dropped_schemas;
-	std::vector<duckdb_v2_vcatalog_table_handle> dropped_tables;
-	std::vector<duckdb_v2_vcatalog_view_handle> dropped_views;
+	std::vector<duckdb_v2_vcatalog_entry_handle> dropped_tables;
+	std::vector<duckdb_v2_vcatalog_entry_handle> dropped_views;
 };
 
 void DestroyCatalogState(void *ptr) {
 	auto state = static_cast<CatalogState *>(ptr);
 	auto &recorder = *state->recorder;
 	recorder.catalog_states_destroyed++;
+	duckdb_v2_vcatalog_scan_destroy(&state->scan);
 	// Tables and views before the schemas they were created in
 	for (auto &table : state->tables) {
-		duckdb_v2_vcatalog_table_destroy(&table);
+		duckdb_v2_vcatalog_entry_destroy(&table);
 		recorder.tables_destroyed++;
 	}
 	for (auto &view : state->views) {
-		duckdb_v2_vcatalog_view_destroy(&view);
+		duckdb_v2_vcatalog_entry_destroy(&view);
 		recorder.views_destroyed++;
 	}
 	for (auto &created : state->created_tables) {
-		duckdb_v2_vcatalog_table_destroy(&created.entry);
+		duckdb_v2_vcatalog_entry_destroy(&created.entry);
 	}
 	for (auto &created : state->created_views) {
-		duckdb_v2_vcatalog_view_destroy(&created.entry);
+		duckdb_v2_vcatalog_entry_destroy(&created.entry);
 	}
 	for (auto &table : state->dropped_tables) {
-		duckdb_v2_vcatalog_table_destroy(&table);
+		duckdb_v2_vcatalog_entry_destroy(&table);
 	}
 	for (auto &view : state->dropped_views) {
-		duckdb_v2_vcatalog_view_destroy(&view);
+		duckdb_v2_vcatalog_entry_destroy(&view);
 	}
 	for (auto &created : state->created_schemas) {
 		duckdb_v2_vcatalog_schema_destroy(&created.schema);
@@ -297,7 +303,9 @@ void Begin(duckdb_v2_vcatalog_transaction_begin_info_handle info, duckdb_v2_vcat
 		recorder.states_seen = false;
 	}
 	if (duckdb_v2_vcatalog_transaction_begin_is_read_only(info, &recorder.begin_read_only, err) !=
-	    DUCKDB_V2_ERROR_NONE) {
+	        DUCKDB_V2_ERROR_NONE ||
+	    duckdb_v2_vcatalog_transaction_begin_is_auto_commit(info, &recorder.begin_auto_commit, err) !=
+	        DUCKDB_V2_ERROR_NONE) {
 		return;
 	}
 	// Set before failing, so a failed begin still has a state to destroy
@@ -319,15 +327,14 @@ void CheckStates(VCatRecorder &recorder, void *catalog_state, void *transaction_
 	}
 }
 
-void Commit(duckdb_v2_vcatalog_transaction_commit_info_handle info, duckdb_v2_vcatalog_database_handle database,
+void Commit(duckdb_v2_vcatalog_transaction_handle transaction, duckdb_v2_vcatalog_database_handle database,
             duckdb_v2_error_info_handle *err) {
 	void *user_data = nullptr;
 	void *catalog_state = nullptr;
 	void *transaction_state = nullptr;
 	if (duckdb_v2_vcatalog_database_get_user_data(database, &user_data, err) != DUCKDB_V2_ERROR_NONE ||
 	    duckdb_v2_vcatalog_database_get_catalog_state(database, &catalog_state, err) != DUCKDB_V2_ERROR_NONE ||
-	    duckdb_v2_vcatalog_transaction_commit_get_transaction_state(info, &transaction_state, err) !=
-	        DUCKDB_V2_ERROR_NONE) {
+	    duckdb_v2_vcatalog_transaction_get_state(transaction, &transaction_state, err) != DUCKDB_V2_ERROR_NONE) {
 		return;
 	}
 	auto &recorder = *static_cast<VCatRecorder *>(user_data);
@@ -338,15 +345,14 @@ void Commit(duckdb_v2_vcatalog_transaction_commit_info_handle info, duckdb_v2_vc
 	}
 }
 
-void Rollback(duckdb_v2_vcatalog_transaction_rollback_info_handle info, duckdb_v2_vcatalog_database_handle database,
+void Rollback(duckdb_v2_vcatalog_transaction_handle transaction, duckdb_v2_vcatalog_database_handle database,
               duckdb_v2_error_info_handle *err) {
 	void *user_data = nullptr;
 	void *catalog_state = nullptr;
 	void *transaction_state = nullptr;
 	if (duckdb_v2_vcatalog_database_get_user_data(database, &user_data, err) != DUCKDB_V2_ERROR_NONE ||
 	    duckdb_v2_vcatalog_database_get_catalog_state(database, &catalog_state, err) != DUCKDB_V2_ERROR_NONE ||
-	    duckdb_v2_vcatalog_transaction_rollback_get_transaction_state(info, &transaction_state, err) !=
-	        DUCKDB_V2_ERROR_NONE) {
+	    duckdb_v2_vcatalog_transaction_get_state(transaction, &transaction_state, err) != DUCKDB_V2_ERROR_NONE) {
 		return;
 	}
 	auto &recorder = *static_cast<VCatRecorder *>(user_data);
@@ -406,17 +412,13 @@ duckdb_v2_vcatalog_schema_handle BuildSchema(duckdb_v2_vcatalog_database_handle 
 	duckdb_v2_opaque schema_state = {&state, DestroyEntryState, nullptr};
 	duckdb_v2_vcatalog_schema_handle schema = nullptr;
 	if (duckdb_v2_vcatalog_schema_builder_set_state(builder, &schema_state, err) == DUCKDB_V2_ERROR_NONE &&
-	    duckdb_v2_vcatalog_schema_builder_build(builder, &schema, err) == DUCKDB_V2_ERROR_NONE) {
-		// The builder builds another schema, sharing the state
-		duckdb_v2_vcatalog_schema_handle second = nullptr;
-		void *second_state = nullptr;
-		if (duckdb_v2_vcatalog_schema_builder_build(builder, &second, nullptr) != DUCKDB_V2_ERROR_NONE ||
-		    second == schema ||
-		    duckdb_v2_vcatalog_schema_get_state(second, &second_state, nullptr) != DUCKDB_V2_ERROR_NONE ||
-		    second_state != &state) {
-			state.recorder->builders_reusable = false;
+	    duckdb_v2_vcatalog_schema_builder_build(&builder, &schema, err) == DUCKDB_V2_ERROR_NONE) {
+		// Building consumed the builder, and handed its state to the schema
+		void *built_state = nullptr;
+		if (builder || duckdb_v2_vcatalog_schema_get_state(schema, &built_state, nullptr) != DUCKDB_V2_ERROR_NONE ||
+		    built_state != &state) {
+			state.recorder->builders_consumed = false;
 		}
-		duckdb_v2_vcatalog_schema_destroy(&second);
 	}
 	duckdb_v2_vcatalog_schema_builder_destroy(&builder);
 	return schema;
@@ -468,14 +470,15 @@ void CheckSchema(duckdb_v2_vcatalog_schema_handle schema, duckdb_v2_vcatalog_dat
 }
 
 void SchemaFind(duckdb_v2_vcatalog_schema_find_info_handle info, duckdb_v2_vcatalog_database_handle database,
-                duckdb_v2_context_handle context, duckdb_v2_error_info_handle *err) {
+                duckdb_v2_vcatalog_transaction_handle transaction, duckdb_v2_context_handle context,
+                duckdb_v2_error_info_handle *err) {
 	VCatRecorder *recorder = nullptr;
 	CatalogState *state = nullptr;
 	void *transaction_state = nullptr;
 	const char *name = nullptr;
 	idx_t name_length = 0;
 	if (!GetStates(database, recorder, state, err) ||
-	    duckdb_v2_vcatalog_schema_find_get_transaction_state(info, &transaction_state, err) != DUCKDB_V2_ERROR_NONE ||
+	    duckdb_v2_vcatalog_transaction_get_state(transaction, &transaction_state, err) != DUCKDB_V2_ERROR_NONE ||
 	    duckdb_v2_vcatalog_schema_find_get_name(info, &name, &name_length, err) != DUCKDB_V2_ERROR_NONE) {
 		return;
 	}
@@ -515,12 +518,13 @@ void SchemaFind(duckdb_v2_vcatalog_schema_find_info_handle info, duckdb_v2_vcata
 }
 
 void SchemaList(duckdb_v2_vcatalog_schema_list_info_handle info, duckdb_v2_vcatalog_database_handle database,
-                duckdb_v2_context_handle context, duckdb_v2_error_info_handle *err) {
+                duckdb_v2_vcatalog_transaction_handle transaction, duckdb_v2_context_handle context,
+                duckdb_v2_error_info_handle *err) {
 	VCatRecorder *recorder = nullptr;
 	CatalogState *state = nullptr;
 	void *transaction_state = nullptr;
 	if (!GetStates(database, recorder, state, err) ||
-	    duckdb_v2_vcatalog_schema_list_get_transaction_state(info, &transaction_state, err) != DUCKDB_V2_ERROR_NONE) {
+	    duckdb_v2_vcatalog_transaction_get_state(transaction, &transaction_state, err) != DUCKDB_V2_ERROR_NONE) {
 		return;
 	}
 	recorder->schema_lists++;
@@ -584,15 +588,13 @@ void DestroyScanBindData(void *ptr) {
 }
 
 void ScanBind(duckdb_v2_vcatalog_table_scan_bind_info_handle info, duckdb_v2_vcatalog_database_handle database,
+              duckdb_v2_vcatalog_transaction_handle transaction, duckdb_v2_vcatalog_entry_handle table,
               duckdb_v2_context_handle context, duckdb_v2_error_info_handle *err) {
 	VCatRecorder *recorder = nullptr;
 	CatalogState *state = nullptr;
 	void *transaction_state = nullptr;
-	duckdb_v2_vcatalog_table_handle table = nullptr;
 	if (!GetStates(database, recorder, state, err) ||
-	    duckdb_v2_vcatalog_table_scan_bind_get_transaction_state(info, &transaction_state, err) !=
-	        DUCKDB_V2_ERROR_NONE ||
-	    duckdb_v2_vcatalog_table_scan_bind_get_table(info, &table, err) != DUCKDB_V2_ERROR_NONE) {
+	    duckdb_v2_vcatalog_transaction_get_state(transaction, &transaction_state, err) != DUCKDB_V2_ERROR_NONE) {
 		return;
 	}
 	recorder->scan_binds++;
@@ -748,10 +750,9 @@ DUCKDB_V2_ERROR AddColumn(duckdb_v2_vcatalog_table_builder_handle builder, duckd
 	return rc;
 }
 
-// Builds a table of "main", carrying the catalog state as its own state, and scanned with `scan_function` if given.
-duckdb_v2_vcatalog_table_handle BuildTable(duckdb_v2_factory_handle factory, CatalogState &state, const TableSpec &spec,
-                                           duckdb_v2_table_function_handle scan_function,
-                                           duckdb_v2_error_info_handle *err) {
+// Builds a table of "main", carrying the catalog state as its own state, and scanned with `scan` if given.
+duckdb_v2_vcatalog_entry_handle BuildTable(duckdb_v2_factory_handle factory, CatalogState &state, const TableSpec &spec,
+                                           duckdb_v2_vcatalog_scan_handle scan, duckdb_v2_error_info_handle *err) {
 	duckdb_v2_vcatalog_table_builder_handle builder = nullptr;
 	if (duckdb_v2_vcatalog_table_builder_create(state.schemas[0], spec.name.data(), spec.name.size(), &builder, err) !=
 	    DUCKDB_V2_ERROR_NONE) {
@@ -763,44 +764,48 @@ duckdb_v2_vcatalog_table_handle BuildTable(duckdb_v2_factory_handle factory, Cat
 			rc = AddColumn(builder, factory, column, err);
 		}
 	}
-	if (rc == DUCKDB_V2_ERROR_NONE && scan_function) {
-		rc = duckdb_v2_vcatalog_table_builder_set_scan_function(builder, scan_function, err);
-	}
 	if (rc == DUCKDB_V2_ERROR_NONE) {
-		rc = duckdb_v2_vcatalog_table_builder_set_scan_bind_callback(builder, ScanBind, err);
+		std::string_view comment = "a table";
+		std::string_view column_comment = "the first column";
+		rc = duckdb_v2_vcatalog_table_builder_set_comment(builder, comment.data(), comment.size(), err);
+		if (rc == DUCKDB_V2_ERROR_NONE) {
+			rc = duckdb_v2_vcatalog_table_builder_set_column_comment(builder, 0, column_comment.data(),
+			                                                         column_comment.size(), err);
+		}
+	}
+	if (rc == DUCKDB_V2_ERROR_NONE && scan) {
+		rc = duckdb_v2_vcatalog_table_builder_set_scan(builder, scan, err);
 	}
 	duckdb_v2_opaque table_state = {&state, DestroyEntryState, nullptr};
-	duckdb_v2_vcatalog_table_handle table = nullptr;
+	duckdb_v2_vcatalog_entry_handle table = nullptr;
 	if (rc == DUCKDB_V2_ERROR_NONE &&
 	    duckdb_v2_vcatalog_table_builder_set_state(builder, &table_state, err) == DUCKDB_V2_ERROR_NONE &&
-	    duckdb_v2_vcatalog_table_builder_build(builder, &table, err) == DUCKDB_V2_ERROR_NONE) {
-		// The builder builds another table, sharing the state; a column added in between leaves the first as it was
-		duckdb_v2_vcatalog_table_handle second = nullptr;
-		void *second_state = nullptr;
-		if (AddColumn(builder, factory, {"late", DUCKDB_V2_LOGICAL_TYPE_ID_INTEGER}, nullptr) != DUCKDB_V2_ERROR_NONE ||
-		    duckdb_v2_vcatalog_table_builder_build(builder, &second, nullptr) != DUCKDB_V2_ERROR_NONE ||
-		    second == table ||
-		    duckdb_v2_vcatalog_table_get_state(second, &second_state, nullptr) != DUCKDB_V2_ERROR_NONE ||
-		    second_state != &state) {
-			state.recorder->builders_reusable = false;
+	    duckdb_v2_vcatalog_table_builder_build(&builder, &table, err) == DUCKDB_V2_ERROR_NONE) {
+		// Building consumed the builder, and handed its state to the table
+		void *built_state = nullptr;
+		DUCKDB_V2_VCATALOG_ENTRY_KIND kind = DUCKDB_V2_VCATALOG_ENTRY_KIND_VIEW;
+		if (builder || duckdb_v2_vcatalog_entry_get_state(table, &built_state, nullptr) != DUCKDB_V2_ERROR_NONE ||
+		    built_state != &state || duckdb_v2_vcatalog_entry_get_kind(table, &kind, nullptr) != DUCKDB_V2_ERROR_NONE ||
+		    kind != DUCKDB_V2_VCATALOG_ENTRY_KIND_TABLE) {
+			state.recorder->builders_consumed = false;
 		}
-		duckdb_v2_vcatalog_table_destroy(&second);
 	}
 	duckdb_v2_vcatalog_table_builder_destroy(&builder);
 	return table;
 }
 
-// Whether `builder` refuses a table function without an exec callback, and one with a parameter, as its scan function.
-bool RejectsInvalidScanFunctions(duckdb_v2_vcatalog_table_builder_handle builder, duckdb_v2_factory_handle factory) {
+// Whether a scan refuses a table function without an exec callback, and one with a parameter.
+bool RejectsInvalidScanFunctions(duckdb_v2_vcatalog_database_handle database, duckdb_v2_factory_handle factory) {
 	duckdb_v2_table_function_handle function = nullptr;
 	duckdb_v2_function_signature_handle signature = nullptr;
 	duckdb_v2_logical_type_handle type = nullptr;
+	duckdb_v2_vcatalog_scan_handle scan = nullptr;
 	std::string_view parameter_name = "n";
 	auto without_exec_rejected = false;
 	auto with_parameter_rejected = false;
 	if (duckdb_v2_table_function_create(factory, &function, nullptr) == DUCKDB_V2_ERROR_NONE) {
 		without_exec_rejected =
-		    duckdb_v2_vcatalog_table_builder_set_scan_function(builder, function, nullptr) != DUCKDB_V2_ERROR_NONE;
+		    duckdb_v2_vcatalog_scan_create(database, function, &scan, nullptr) != DUCKDB_V2_ERROR_NONE && !scan;
 	}
 	if (without_exec_rejected && SetScanExec(factory, function, false, nullptr) == DUCKDB_V2_ERROR_NONE &&
 	    duckdb_v2_table_function_get_signature(function, &signature, nullptr) == DUCKDB_V2_ERROR_NONE &&
@@ -810,10 +815,11 @@ bool RejectsInvalidScanFunctions(duckdb_v2_vcatalog_table_builder_handle builder
 	                                               nullptr, DUCKDB_V2_FUNCTION_PARAMETER_KIND_STANDARD,
 	                                               nullptr) == DUCKDB_V2_ERROR_NONE) {
 		with_parameter_rejected =
-		    duckdb_v2_vcatalog_table_builder_set_scan_function(builder, function, nullptr) != DUCKDB_V2_ERROR_NONE;
+		    duckdb_v2_vcatalog_scan_create(database, function, &scan, nullptr) != DUCKDB_V2_ERROR_NONE && !scan;
 	}
 	duckdb_v2_logical_type_destroy(&type);
 	duckdb_v2_table_function_destroy(&function);
+	duckdb_v2_vcatalog_scan_destroy(&scan);
 	return without_exec_rejected && with_parameter_rejected;
 }
 
@@ -832,7 +838,7 @@ const std::vector<ViewSpec> &MainViews() {
 }
 
 // Builds a view of "main", carrying the catalog state as its own state.
-duckdb_v2_vcatalog_view_handle BuildView(CatalogState &state, const ViewSpec &spec, duckdb_v2_error_info_handle *err) {
+duckdb_v2_vcatalog_entry_handle BuildView(CatalogState &state, const ViewSpec &spec, duckdb_v2_error_info_handle *err) {
 	duckdb_v2_vcatalog_view_builder_handle builder = nullptr;
 	auto rc = DUCKDB_V2_ERROR_NONE;
 	if (spec.from_create_view) {
@@ -846,10 +852,15 @@ duckdb_v2_vcatalog_view_handle BuildView(CatalogState &state, const ViewSpec &sp
 		}
 	}
 	duckdb_v2_opaque view_state = {&state, DestroyEntryState, nullptr};
-	duckdb_v2_vcatalog_view_handle view = nullptr;
+	duckdb_v2_vcatalog_entry_handle view = nullptr;
+	std::string_view comment = "a view";
+	if (rc == DUCKDB_V2_ERROR_NONE) {
+		rc = duckdb_v2_vcatalog_view_builder_set_comment(builder, comment.data(), comment.size(), err);
+	}
 	if (rc == DUCKDB_V2_ERROR_NONE &&
-	    duckdb_v2_vcatalog_view_builder_set_state(builder, &view_state, err) == DUCKDB_V2_ERROR_NONE) {
-		duckdb_v2_vcatalog_view_builder_build(builder, &view, err);
+	    duckdb_v2_vcatalog_view_builder_set_state(builder, &view_state, err) == DUCKDB_V2_ERROR_NONE &&
+	    duckdb_v2_vcatalog_view_builder_build(&builder, &view, err) == DUCKDB_V2_ERROR_NONE && builder) {
+		state.recorder->builders_consumed = false;
 	}
 	duckdb_v2_vcatalog_view_builder_destroy(&builder);
 	return view;
@@ -864,7 +875,7 @@ bool RejectsInvalidViews(CatalogState &state) {
 	std::string_view alias = "a";
 	std::string_view query = "SELECT 42";
 	duckdb_v2_vcatalog_view_builder_handle builder = nullptr;
-	duckdb_v2_vcatalog_view_handle view = nullptr;
+	duckdb_v2_vcatalog_entry_handle view = nullptr;
 	auto rejected =
 	    duckdb_v2_vcatalog_view_builder_create_from_sql(state.schemas[0], not_a_view.data(), not_a_view.size(),
 	                                                    &builder, nullptr) != DUCKDB_V2_ERROR_NONE &&
@@ -873,28 +884,31 @@ bool RejectsInvalidViews(CatalogState &state) {
 	    DUCKDB_V2_ERROR_NONE) {
 		return false;
 	}
-	rejected =
-	    rejected && duckdb_v2_vcatalog_view_builder_build(builder, &view, nullptr) != DUCKDB_V2_ERROR_NONE && !view;
 	rejected = rejected && duckdb_v2_vcatalog_view_builder_set_query(builder, not_a_query.data(), not_a_query.size(),
 	                                                                 nullptr) != DUCKDB_V2_ERROR_NONE;
 	rejected = rejected && duckdb_v2_vcatalog_view_builder_set_query(builder, not_sql.data(), not_sql.size(),
 	                                                                 nullptr) != DUCKDB_V2_ERROR_NONE;
-	// The builder is still usable after the rejected queries
+	// A view without a query is not built, and the build consumes the builder all the same
+	rejected = rejected && duckdb_v2_vcatalog_view_builder_build(&builder, &view, nullptr) != DUCKDB_V2_ERROR_NONE &&
+	           !view && !builder;
+	rejected = rejected && duckdb_v2_vcatalog_view_builder_create(state.schemas[0], name.data(), name.size(), &builder,
+	                                                              nullptr) == DUCKDB_V2_ERROR_NONE;
+	// A builder is still usable after the rejected queries
 	rejected = rejected &&
 	           duckdb_v2_vcatalog_view_builder_add_column_alias(builder, alias.data(), alias.size(), nullptr) ==
 	               DUCKDB_V2_ERROR_NONE &&
 	           duckdb_v2_vcatalog_view_builder_set_query(builder, query.data(), query.size(), nullptr) ==
 	               DUCKDB_V2_ERROR_NONE &&
-	           duckdb_v2_vcatalog_view_builder_build(builder, &view, nullptr) == DUCKDB_V2_ERROR_NONE;
+	           duckdb_v2_vcatalog_view_builder_build(&builder, &view, nullptr) == DUCKDB_V2_ERROR_NONE && !builder;
 	duckdb_v2_vcatalog_view_builder_destroy(&builder);
-	duckdb_v2_vcatalog_view_destroy(&view);
+	duckdb_v2_vcatalog_entry_destroy(&view);
 	return rejected;
 }
 
-bool BuildTables(duckdb_v2_factory_handle factory, duckdb_v2_table_function_handle scan_function, CatalogState &state,
-                 duckdb_v2_error_info_handle *err) {
+bool BuildTables(duckdb_v2_vcatalog_database_handle database, duckdb_v2_factory_handle factory,
+                 duckdb_v2_vcatalog_scan_handle scan, CatalogState &state, duckdb_v2_error_info_handle *err) {
 	for (auto &spec : MainTables()) {
-		auto table = BuildTable(factory, state, spec, scan_function, err);
+		auto table = BuildTable(factory, state, spec, scan, err);
 		if (!table) {
 			return false;
 		}
@@ -916,9 +930,7 @@ bool BuildTables(duckdb_v2_factory_handle factory, duckdb_v2_table_function_hand
 		return false;
 	}
 	auto &column = MainTables()[0].columns[0];
-	duckdb_v2_vcatalog_table_handle empty_table = nullptr;
-	state.recorder->empty_table_rejected =
-	    duckdb_v2_vcatalog_table_builder_build(builder, &empty_table, nullptr) != DUCKDB_V2_ERROR_NONE && !empty_table;
+	duckdb_v2_vcatalog_entry_handle empty_table = nullptr;
 	auto rc = AddColumn(builder, factory, column, err);
 	state.recorder->duplicate_column_rejected = AddColumn(builder, factory, column, nullptr) != DUCKDB_V2_ERROR_NONE;
 	// A column is declared NOT NULL by its index: once is enough, and only a column the builder has
@@ -926,14 +938,23 @@ bool BuildTables(duckdb_v2_factory_handle factory, duckdb_v2_table_function_hand
 	    duckdb_v2_vcatalog_table_builder_set_column_not_null(builder, 1, nullptr) != DUCKDB_V2_ERROR_NONE &&
 	    duckdb_v2_vcatalog_table_builder_set_column_not_null(builder, 0, nullptr) == DUCKDB_V2_ERROR_NONE &&
 	    duckdb_v2_vcatalog_table_builder_set_column_not_null(builder, 0, nullptr) == DUCKDB_V2_ERROR_NONE;
-	state.recorder->invalid_scan_functions_rejected = RejectsInvalidScanFunctions(builder, factory);
+	state.recorder->invalid_scan_functions_rejected = RejectsInvalidScanFunctions(database, factory);
 	duckdb_v2_vcatalog_table_builder_destroy(&builder);
-	duckdb_v2_vcatalog_table_destroy(&empty_table);
+	// A table needs a column: building one without fails, and consumes the builder all the same
+	if (duckdb_v2_vcatalog_table_builder_create(state.schemas[0], empty_name.data(), empty_name.size(), &builder,
+	                                            err) != DUCKDB_V2_ERROR_NONE) {
+		return false;
+	}
+	state.recorder->empty_table_rejected =
+	    duckdb_v2_vcatalog_table_builder_build(&builder, &empty_table, nullptr) != DUCKDB_V2_ERROR_NONE &&
+	    !empty_table && !builder;
+	duckdb_v2_vcatalog_entry_destroy(&empty_table);
 	return rc == DUCKDB_V2_ERROR_NONE;
 }
 
 // Builds the tables and views of "main" on first use.
-bool EnsureTables(duckdb_v2_context_handle context, CatalogState &state, duckdb_v2_error_info_handle *err) {
+bool EnsureTables(duckdb_v2_vcatalog_database_handle database, duckdb_v2_context_handle context, CatalogState &state,
+                  duckdb_v2_error_info_handle *err) {
 	if (!state.tables.empty()) {
 		return true;
 	}
@@ -945,21 +966,25 @@ bool EnsureTables(duckdb_v2_context_handle context, CatalogState &state, duckdb_
 	if (!scan_function) {
 		return false;
 	}
-	// The builders copy the function, so it need not outlive them
-	auto built = BuildTables(factory, state.recorder->no_scan_functions ? nullptr : scan_function, state, err);
+	// The scan copies the function, so it need not outlive it
+	auto rc = duckdb_v2_vcatalog_scan_create(database, scan_function, &state.scan, err);
 	duckdb_v2_table_function_destroy(&scan_function);
-	return built;
+	if (rc != DUCKDB_V2_ERROR_NONE ||
+	    duckdb_v2_vcatalog_scan_set_bind_callback(state.scan, ScanBind, err) != DUCKDB_V2_ERROR_NONE) {
+		return false;
+	}
+	return BuildTables(database, factory, state.recorder->no_scan_functions ? nullptr : state.scan, state, err);
 }
 
 // Checks that a table reports the schema, state and name it was built with.
-void CheckTable(duckdb_v2_vcatalog_table_handle table, CatalogState &state, std::string_view name) {
+void CheckTable(duckdb_v2_vcatalog_entry_handle table, CatalogState &state, std::string_view name) {
 	duckdb_v2_vcatalog_schema_handle table_schema = nullptr;
 	void *table_state = nullptr;
 	const char *table_name = nullptr;
 	idx_t table_name_length = 0;
-	if (duckdb_v2_vcatalog_table_get_schema(table, &table_schema, nullptr) != DUCKDB_V2_ERROR_NONE ||
-	    duckdb_v2_vcatalog_table_get_state(table, &table_state, nullptr) != DUCKDB_V2_ERROR_NONE ||
-	    duckdb_v2_vcatalog_table_get_name(table, &table_name, &table_name_length, nullptr) != DUCKDB_V2_ERROR_NONE ||
+	if (duckdb_v2_vcatalog_entry_get_schema(table, &table_schema, nullptr) != DUCKDB_V2_ERROR_NONE ||
+	    duckdb_v2_vcatalog_entry_get_state(table, &table_state, nullptr) != DUCKDB_V2_ERROR_NONE ||
+	    duckdb_v2_vcatalog_entry_get_name(table, &table_name, &table_name_length, nullptr) != DUCKDB_V2_ERROR_NONE ||
 	    table_schema != state.schemas[0] || table_state != &state ||
 	    std::string_view(table_name, table_name_length) != name) {
 		state.recorder->states_seen = false;
@@ -967,14 +992,14 @@ void CheckTable(duckdb_v2_vcatalog_table_handle table, CatalogState &state, std:
 }
 
 // Checks that a view reports the schema, state and name it was built with.
-void CheckView(duckdb_v2_vcatalog_view_handle view, CatalogState &state, std::string_view name) {
+void CheckView(duckdb_v2_vcatalog_entry_handle view, CatalogState &state, std::string_view name) {
 	duckdb_v2_vcatalog_schema_handle view_schema = nullptr;
 	void *view_state = nullptr;
 	const char *view_name = nullptr;
 	idx_t view_name_length = 0;
-	if (duckdb_v2_vcatalog_view_get_schema(view, &view_schema, nullptr) != DUCKDB_V2_ERROR_NONE ||
-	    duckdb_v2_vcatalog_view_get_state(view, &view_state, nullptr) != DUCKDB_V2_ERROR_NONE ||
-	    duckdb_v2_vcatalog_view_get_name(view, &view_name, &view_name_length, nullptr) != DUCKDB_V2_ERROR_NONE ||
+	if (duckdb_v2_vcatalog_entry_get_schema(view, &view_schema, nullptr) != DUCKDB_V2_ERROR_NONE ||
+	    duckdb_v2_vcatalog_entry_get_state(view, &view_state, nullptr) != DUCKDB_V2_ERROR_NONE ||
+	    duckdb_v2_vcatalog_entry_get_name(view, &view_name, &view_name_length, nullptr) != DUCKDB_V2_ERROR_NONE ||
 	    view_schema != state.schemas[0] || view_state != &state ||
 	    std::string_view(view_name, view_name_length) != name) {
 		state.recorder->states_seen = false;
@@ -986,13 +1011,13 @@ bool FindCreated(CatalogState &state, duckdb_v2_vcatalog_schema_handle schema, s
                  duckdb_v2_vcatalog_table_find_info_handle info, duckdb_v2_error_info_handle *err) {
 	for (auto &created : state.created_tables) {
 		if (created.schema == schema && EqualsIgnoreCase(created.name, name)) {
-			duckdb_v2_vcatalog_table_find_set_table(info, created.entry, err);
+			duckdb_v2_vcatalog_table_find_set_entry(info, created.entry, err);
 			return true;
 		}
 	}
 	for (auto &created : state.created_views) {
 		if (created.schema == schema && EqualsIgnoreCase(created.name, name)) {
-			duckdb_v2_vcatalog_table_find_set_view(info, created.entry, err);
+			duckdb_v2_vcatalog_table_find_set_entry(info, created.entry, err);
 			return true;
 		}
 	}
@@ -1000,16 +1025,15 @@ bool FindCreated(CatalogState &state, duckdb_v2_vcatalog_schema_handle schema, s
 }
 
 void TableFind(duckdb_v2_vcatalog_table_find_info_handle info, duckdb_v2_vcatalog_database_handle database,
+               duckdb_v2_vcatalog_transaction_handle transaction, duckdb_v2_vcatalog_schema_handle schema,
                duckdb_v2_context_handle context, duckdb_v2_error_info_handle *err) {
 	VCatRecorder *recorder = nullptr;
 	CatalogState *state = nullptr;
 	void *transaction_state = nullptr;
-	duckdb_v2_vcatalog_schema_handle schema = nullptr;
 	const char *name = nullptr;
 	idx_t name_length = 0;
 	if (!GetStates(database, recorder, state, err) ||
-	    duckdb_v2_vcatalog_table_find_get_transaction_state(info, &transaction_state, err) != DUCKDB_V2_ERROR_NONE ||
-	    duckdb_v2_vcatalog_table_find_get_schema(info, &schema, err) != DUCKDB_V2_ERROR_NONE ||
+	    duckdb_v2_vcatalog_transaction_get_state(transaction, &transaction_state, err) != DUCKDB_V2_ERROR_NONE ||
 	    duckdb_v2_vcatalog_table_find_get_name(info, &name, &name_length, err) != DUCKDB_V2_ERROR_NONE) {
 		return;
 	}
@@ -1026,7 +1050,7 @@ void TableFind(duckdb_v2_vcatalog_table_find_info_handle info, duckdb_v2_vcatalo
 	}
 	// The schema was handed out by the schema find callback, which built them
 	if (state->schemas.empty() || (schema != state->schemas[0] && !recorder->resolve_in_any_schema) ||
-	    !EnsureTables(context, *state, err)) {
+	    !EnsureTables(database, context, *state, err)) {
 		return;
 	}
 	auto &specs = MainTables();
@@ -1035,7 +1059,7 @@ void TableFind(duckdb_v2_vcatalog_table_find_info_handle info, duckdb_v2_vcatalo
 			continue;
 		}
 		CheckTable(state->tables[i], *state, specs[i].name);
-		duckdb_v2_vcatalog_table_find_set_table(info, state->tables[i], err);
+		duckdb_v2_vcatalog_table_find_set_entry(info, state->tables[i], err);
 		return;
 	}
 	// Views share the namespace of the tables
@@ -1045,23 +1069,25 @@ void TableFind(duckdb_v2_vcatalog_table_find_info_handle info, duckdb_v2_vcatalo
 			continue;
 		}
 		CheckView(state->views[i], *state, view_specs[i].name);
-		duckdb_v2_vcatalog_table_find_set_view(info, state->views[i], err);
+		duckdb_v2_vcatalog_table_find_set_entry(info, state->views[i], err);
 		return;
 	}
 }
 
 void TableList(duckdb_v2_vcatalog_table_list_info_handle info, duckdb_v2_vcatalog_database_handle database,
+               duckdb_v2_vcatalog_transaction_handle transaction, duckdb_v2_vcatalog_schema_handle schema,
                duckdb_v2_context_handle context, duckdb_v2_error_info_handle *err) {
 	VCatRecorder *recorder = nullptr;
 	CatalogState *state = nullptr;
 	void *transaction_state = nullptr;
-	duckdb_v2_vcatalog_schema_handle schema = nullptr;
+	DUCKDB_V2_VCATALOG_ENTRY_KIND kind = DUCKDB_V2_VCATALOG_ENTRY_KIND_TABLE;
 	if (!GetStates(database, recorder, state, err) ||
-	    duckdb_v2_vcatalog_table_list_get_transaction_state(info, &transaction_state, err) != DUCKDB_V2_ERROR_NONE ||
-	    duckdb_v2_vcatalog_table_list_get_schema(info, &schema, err) != DUCKDB_V2_ERROR_NONE) {
+	    duckdb_v2_vcatalog_transaction_get_state(transaction, &transaction_state, err) != DUCKDB_V2_ERROR_NONE ||
+	    duckdb_v2_vcatalog_table_list_get_kind(info, &kind, err) != DUCKDB_V2_ERROR_NONE) {
 		return;
 	}
 	recorder->table_lists++;
+	(kind == DUCKDB_V2_VCATALOG_ENTRY_KIND_TABLE ? recorder->table_lists_of_tables : recorder->table_lists_of_views)++;
 	if (!context) {
 		recorder->contexts_seen = false;
 	}
@@ -1070,48 +1096,48 @@ void TableList(duckdb_v2_vcatalog_table_list_info_handle info, duckdb_v2_vcatalo
 	}
 	for (auto &created : state->created_tables) {
 		if (created.schema == schema &&
-		    duckdb_v2_vcatalog_table_list_add_table(info, created.entry, err) != DUCKDB_V2_ERROR_NONE) {
+		    duckdb_v2_vcatalog_table_list_add_entry(info, created.entry, err) != DUCKDB_V2_ERROR_NONE) {
 			return;
 		}
 	}
 	for (auto &created : state->created_views) {
 		if (created.schema == schema &&
-		    duckdb_v2_vcatalog_table_list_add_view(info, created.entry, err) != DUCKDB_V2_ERROR_NONE) {
+		    duckdb_v2_vcatalog_table_list_add_entry(info, created.entry, err) != DUCKDB_V2_ERROR_NONE) {
 			return;
 		}
 	}
-	if (state->schemas.empty() || schema != state->schemas[0] || !EnsureTables(context, *state, err)) {
+	if (state->schemas.empty() || schema != state->schemas[0] || !EnsureTables(database, context, *state, err)) {
 		return;
 	}
 	auto &specs = MainTables();
 	for (idx_t i = 0; i < specs.size(); i++) {
 		CheckTable(state->tables[i], *state, specs[i].name);
-		if (duckdb_v2_vcatalog_table_list_add_table(info, state->tables[i], err) != DUCKDB_V2_ERROR_NONE) {
+		if (duckdb_v2_vcatalog_table_list_add_entry(info, state->tables[i], err) != DUCKDB_V2_ERROR_NONE) {
 			return;
 		}
 	}
 	for (auto &view : state->views) {
-		if (duckdb_v2_vcatalog_table_list_add_view(info, view, err) != DUCKDB_V2_ERROR_NONE) {
+		if (duckdb_v2_vcatalog_table_list_add_entry(info, view, err) != DUCKDB_V2_ERROR_NONE) {
 			return;
 		}
 	}
 	// A table or view added twice is listed once
-	if (duckdb_v2_vcatalog_table_list_add_table(info, state->tables[0], err) != DUCKDB_V2_ERROR_NONE) {
+	if (duckdb_v2_vcatalog_table_list_add_entry(info, state->tables[0], err) != DUCKDB_V2_ERROR_NONE) {
 		return;
 	}
-	duckdb_v2_vcatalog_table_list_add_view(info, state->views[0], err);
+	duckdb_v2_vcatalog_table_list_add_entry(info, state->views[0], err);
 }
 
 // What every create callback starts with: the name to create, checked states, and the misbehaviour asked for. Returns
 // whether to go on creating.
 bool BeginCreate(duckdb_v2_vcatalog_entry_create_info_handle info, duckdb_v2_vcatalog_database_handle database,
-                 duckdb_v2_context_handle context, VCatRecorder *&recorder, CatalogState *&state, std::string &name,
-                 duckdb_v2_error_info_handle *err) {
+                 duckdb_v2_vcatalog_transaction_handle transaction, duckdb_v2_context_handle context,
+                 VCatRecorder *&recorder, CatalogState *&state, std::string &name, duckdb_v2_error_info_handle *err) {
 	void *transaction_state = nullptr;
 	const char *text = nullptr;
 	idx_t text_length = 0;
 	if (!GetStates(database, recorder, state, err) ||
-	    duckdb_v2_vcatalog_entry_create_get_transaction_state(info, &transaction_state, err) != DUCKDB_V2_ERROR_NONE ||
+	    duckdb_v2_vcatalog_transaction_get_state(transaction, &transaction_state, err) != DUCKDB_V2_ERROR_NONE ||
 	    duckdb_v2_vcatalog_entry_create_get_name(info, &text, &text_length, err) != DUCKDB_V2_ERROR_NONE) {
 		return false;
 	}
@@ -1132,11 +1158,11 @@ bool BeginCreate(duckdb_v2_vcatalog_entry_create_info_handle info, duckdb_v2_vca
 
 // What every drop callback starts with. Returns whether to go on dropping.
 bool BeginDrop(duckdb_v2_vcatalog_entry_drop_info_handle info, duckdb_v2_vcatalog_database_handle database,
-               duckdb_v2_context_handle context, VCatRecorder *&recorder, CatalogState *&state,
-               duckdb_v2_error_info_handle *err) {
+               duckdb_v2_vcatalog_transaction_handle transaction, duckdb_v2_context_handle context,
+               VCatRecorder *&recorder, CatalogState *&state, duckdb_v2_error_info_handle *err) {
 	void *transaction_state = nullptr;
 	if (!GetStates(database, recorder, state, err) ||
-	    duckdb_v2_vcatalog_entry_drop_get_transaction_state(info, &transaction_state, err) != DUCKDB_V2_ERROR_NONE ||
+	    duckdb_v2_vcatalog_transaction_get_state(transaction, &transaction_state, err) != DUCKDB_V2_ERROR_NONE ||
 	    duckdb_v2_vcatalog_entry_drop_is_cascade(info, &recorder->last_drop_cascade, err) != DUCKDB_V2_ERROR_NONE) {
 		return false;
 	}
@@ -1155,11 +1181,12 @@ bool BeginDrop(duckdb_v2_vcatalog_entry_drop_info_handle info, duckdb_v2_vcatalo
 
 void SchemaCreate(duckdb_v2_vcatalog_entry_create_info_handle info,
                   duckdb_v2_vcatalog_schema_create_info_handle schema_info, duckdb_v2_vcatalog_database_handle database,
-                  duckdb_v2_context_handle context, duckdb_v2_error_info_handle *err) {
+                  duckdb_v2_vcatalog_transaction_handle transaction, duckdb_v2_context_handle context,
+                  duckdb_v2_error_info_handle *err) {
 	VCatRecorder *recorder = nullptr;
 	CatalogState *state = nullptr;
 	std::string name;
-	if (!BeginCreate(info, database, context, recorder, state, name, err)) {
+	if (!BeginCreate(info, database, transaction, context, recorder, state, name, err)) {
 		return;
 	}
 	auto schema = BuildSchema(database, *state, name, err);
@@ -1171,14 +1198,12 @@ void SchemaCreate(duckdb_v2_vcatalog_entry_create_info_handle info,
 	duckdb_v2_vcatalog_schema_create_set_schema(schema_info, schema, err);
 }
 
-void SchemaDrop(duckdb_v2_vcatalog_entry_drop_info_handle info, duckdb_v2_vcatalog_schema_drop_info_handle schema_info,
-                duckdb_v2_vcatalog_database_handle database, duckdb_v2_context_handle context,
-                duckdb_v2_error_info_handle *err) {
+void SchemaDrop(duckdb_v2_vcatalog_entry_drop_info_handle info, duckdb_v2_vcatalog_database_handle database,
+                duckdb_v2_vcatalog_transaction_handle transaction, duckdb_v2_vcatalog_schema_handle schema,
+                duckdb_v2_context_handle context, duckdb_v2_error_info_handle *err) {
 	VCatRecorder *recorder = nullptr;
 	CatalogState *state = nullptr;
-	duckdb_v2_vcatalog_schema_handle schema = nullptr;
-	if (!BeginDrop(info, database, context, recorder, state, err) ||
-	    duckdb_v2_vcatalog_schema_drop_get_schema(schema_info, &schema, err) != DUCKDB_V2_ERROR_NONE) {
+	if (!BeginDrop(info, database, transaction, context, recorder, state, err)) {
 		return;
 	}
 	for (auto entry = state->created_schemas.begin(); entry != state->created_schemas.end(); entry++) {
@@ -1234,6 +1259,9 @@ DUCKDB_V2_ERROR AddCreatedColumn(duckdb_v2_vcatalog_table_create_info_handle tab
 	if (rc == DUCKDB_V2_ERROR_NONE && not_null) {
 		rc = duckdb_v2_vcatalog_table_builder_set_column_not_null(builder, index, err);
 	}
+	if (rc == DUCKDB_V2_ERROR_NONE && has_default) {
+		rc = duckdb_v2_vcatalog_table_builder_set_column_default(builder, index, default_sql, default_sql_length, err);
+	}
 	if (rc == DUCKDB_V2_ERROR_NONE) {
 		description += (index > 0 ? ", " : "") + std::string(name, name_length) + " " + TypeText(type);
 		if (not_null) {
@@ -1248,9 +1276,9 @@ DUCKDB_V2_ERROR AddCreatedColumn(duckdb_v2_vcatalog_table_create_info_handle tab
 }
 
 // The columns a table reports about itself, in the form AddCreatedColumn describes them, without the defaults.
-std::string DescribeColumns(duckdb_v2_vcatalog_table_handle table) {
+std::string DescribeColumns(duckdb_v2_vcatalog_entry_handle table) {
 	idx_t count = 0;
-	if (duckdb_v2_vcatalog_table_get_column_count(table, &count, nullptr) != DUCKDB_V2_ERROR_NONE) {
+	if (duckdb_v2_vcatalog_entry_get_column_count(table, &count, nullptr) != DUCKDB_V2_ERROR_NONE) {
 		return std::string();
 	}
 	std::string description;
@@ -1259,9 +1287,9 @@ std::string DescribeColumns(duckdb_v2_vcatalog_table_handle table) {
 		idx_t name_length = 0;
 		duckdb_v2_logical_type_handle type = nullptr;
 		bool not_null = false;
-		if (duckdb_v2_vcatalog_table_get_column_name(table, i, &name, &name_length, nullptr) != DUCKDB_V2_ERROR_NONE ||
-		    duckdb_v2_vcatalog_table_get_column_type(table, i, &type, nullptr) != DUCKDB_V2_ERROR_NONE ||
-		    duckdb_v2_vcatalog_table_is_column_not_null(table, i, &not_null, nullptr) != DUCKDB_V2_ERROR_NONE) {
+		if (duckdb_v2_vcatalog_entry_get_column_name(table, i, &name, &name_length, nullptr) != DUCKDB_V2_ERROR_NONE ||
+		    duckdb_v2_vcatalog_entry_get_column_type(table, i, &type, nullptr) != DUCKDB_V2_ERROR_NONE ||
+		    duckdb_v2_vcatalog_entry_is_column_not_null(table, i, &not_null, nullptr) != DUCKDB_V2_ERROR_NONE) {
 			return std::string();
 		}
 		description += (i > 0 ? ", " : "") + std::string(name, name_length) + " " + TypeText(type);
@@ -1274,31 +1302,30 @@ std::string DescribeColumns(duckdb_v2_vcatalog_table_handle table) {
 }
 
 // Whether a table refuses to report a column past its last.
-bool ChecksColumnBounds(duckdb_v2_vcatalog_table_handle table) {
+bool ChecksColumnBounds(duckdb_v2_vcatalog_entry_handle table) {
 	idx_t count = 0;
 	const char *name = nullptr;
 	idx_t name_length = 0;
 	duckdb_v2_logical_type_handle type = nullptr;
 	bool not_null = false;
-	return duckdb_v2_vcatalog_table_get_column_count(table, &count, nullptr) == DUCKDB_V2_ERROR_NONE &&
-	       duckdb_v2_vcatalog_table_get_column_name(table, count, &name, &name_length, nullptr) !=
+	return duckdb_v2_vcatalog_entry_get_column_count(table, &count, nullptr) == DUCKDB_V2_ERROR_NONE &&
+	       duckdb_v2_vcatalog_entry_get_column_name(table, count, &name, &name_length, nullptr) !=
 	           DUCKDB_V2_ERROR_NONE &&
-	       duckdb_v2_vcatalog_table_get_column_type(table, count, &type, nullptr) != DUCKDB_V2_ERROR_NONE && !type &&
-	       duckdb_v2_vcatalog_table_is_column_not_null(table, count, &not_null, nullptr) != DUCKDB_V2_ERROR_NONE;
+	       duckdb_v2_vcatalog_entry_get_column_type(table, count, &type, nullptr) != DUCKDB_V2_ERROR_NONE && !type &&
+	       duckdb_v2_vcatalog_entry_is_column_not_null(table, count, &not_null, nullptr) != DUCKDB_V2_ERROR_NONE;
 }
 
 void TableCreate(duckdb_v2_vcatalog_entry_create_info_handle info,
                  duckdb_v2_vcatalog_table_create_info_handle table_info, duckdb_v2_vcatalog_database_handle database,
+                 duckdb_v2_vcatalog_transaction_handle transaction, duckdb_v2_vcatalog_schema_handle schema,
                  duckdb_v2_context_handle context, duckdb_v2_error_info_handle *err) {
 	VCatRecorder *recorder = nullptr;
 	CatalogState *state = nullptr;
 	std::string name;
-	duckdb_v2_vcatalog_schema_handle schema = nullptr;
 	idx_t column_count = 0;
 	idx_t constraint_count = 0;
 	duckdb_v2_vcatalog_table_builder_handle builder = nullptr;
-	if (!BeginCreate(info, database, context, recorder, state, name, err) ||
-	    duckdb_v2_vcatalog_table_create_get_schema(table_info, &schema, err) != DUCKDB_V2_ERROR_NONE ||
+	if (!BeginCreate(info, database, transaction, context, recorder, state, name, err) ||
 	    duckdb_v2_vcatalog_table_create_get_column_count(table_info, &column_count, err) != DUCKDB_V2_ERROR_NONE ||
 	    duckdb_v2_vcatalog_table_create_get_constraint_count(table_info, &constraint_count, err) !=
 	        DUCKDB_V2_ERROR_NONE ||
@@ -1317,11 +1344,12 @@ void TableCreate(duckdb_v2_vcatalog_entry_create_info_handle info,
 		rc = duckdb_v2_vcatalog_table_create_get_constraint(table_info, i, &sql, &sql_length, err);
 		if (rc == DUCKDB_V2_ERROR_NONE) {
 			description += " | " + std::string(sql, sql_length);
+			rc = duckdb_v2_vcatalog_table_builder_add_constraint(builder, sql, sql_length, err);
 		}
 	}
-	duckdb_v2_vcatalog_table_handle table = nullptr;
+	duckdb_v2_vcatalog_entry_handle table = nullptr;
 	if (rc == DUCKDB_V2_ERROR_NONE) {
-		rc = duckdb_v2_vcatalog_table_builder_build(builder, &table, err);
+		rc = duckdb_v2_vcatalog_table_builder_build(&builder, &table, err);
 	}
 	duckdb_v2_vcatalog_table_builder_destroy(&builder);
 	if (rc != DUCKDB_V2_ERROR_NONE) {
@@ -1332,17 +1360,15 @@ void TableCreate(duckdb_v2_vcatalog_entry_create_info_handle info,
 	recorder->last_table_columns = DescribeColumns(table);
 	recorder->table_column_bounds_checked = ChecksColumnBounds(table);
 	state->created_tables.push_back({name, schema, table});
-	duckdb_v2_vcatalog_table_create_set_table(table_info, table, err);
+	duckdb_v2_vcatalog_table_create_set_entry(table_info, table, err);
 }
 
-void TableDrop(duckdb_v2_vcatalog_entry_drop_info_handle info, duckdb_v2_vcatalog_table_drop_info_handle table_info,
-               duckdb_v2_vcatalog_database_handle database, duckdb_v2_context_handle context,
-               duckdb_v2_error_info_handle *err) {
+void TableDrop(duckdb_v2_vcatalog_entry_drop_info_handle info, duckdb_v2_vcatalog_database_handle database,
+               duckdb_v2_vcatalog_transaction_handle transaction, duckdb_v2_vcatalog_entry_handle table,
+               duckdb_v2_context_handle context, duckdb_v2_error_info_handle *err) {
 	VCatRecorder *recorder = nullptr;
 	CatalogState *state = nullptr;
-	duckdb_v2_vcatalog_table_handle table = nullptr;
-	if (!BeginDrop(info, database, context, recorder, state, err) ||
-	    duckdb_v2_vcatalog_table_drop_get_table(table_info, &table, err) != DUCKDB_V2_ERROR_NONE) {
+	if (!BeginDrop(info, database, transaction, context, recorder, state, err)) {
 		return;
 	}
 	for (auto entry = state->created_tables.begin(); entry != state->created_tables.end(); entry++) {
@@ -1357,18 +1383,17 @@ void TableDrop(duckdb_v2_vcatalog_entry_drop_info_handle info, duckdb_v2_vcatalo
 }
 
 void ViewCreate(duckdb_v2_vcatalog_entry_create_info_handle info, duckdb_v2_vcatalog_view_create_info_handle view_info,
-                duckdb_v2_vcatalog_database_handle database, duckdb_v2_context_handle context,
+                duckdb_v2_vcatalog_database_handle database, duckdb_v2_vcatalog_transaction_handle transaction,
+                duckdb_v2_vcatalog_schema_handle schema, duckdb_v2_context_handle context,
                 duckdb_v2_error_info_handle *err) {
 	VCatRecorder *recorder = nullptr;
 	CatalogState *state = nullptr;
 	std::string name;
-	duckdb_v2_vcatalog_schema_handle schema = nullptr;
 	const char *query = nullptr;
 	idx_t query_length = 0;
 	idx_t alias_count = 0;
 	duckdb_v2_vcatalog_view_builder_handle builder = nullptr;
-	if (!BeginCreate(info, database, context, recorder, state, name, err) ||
-	    duckdb_v2_vcatalog_view_create_get_schema(view_info, &schema, err) != DUCKDB_V2_ERROR_NONE ||
+	if (!BeginCreate(info, database, transaction, context, recorder, state, name, err) ||
 	    duckdb_v2_vcatalog_view_create_get_query(view_info, &query, &query_length, err) != DUCKDB_V2_ERROR_NONE ||
 	    duckdb_v2_vcatalog_view_create_get_column_alias_count(view_info, &alias_count, err) != DUCKDB_V2_ERROR_NONE ||
 	    duckdb_v2_vcatalog_view_builder_create(schema, name.data(), name.size(), &builder, err) !=
@@ -1386,9 +1411,9 @@ void ViewCreate(duckdb_v2_vcatalog_entry_create_info_handle info, duckdb_v2_vcat
 			description += (i > 0 ? ", " : "") + std::string(alias, alias_length);
 		}
 	}
-	duckdb_v2_vcatalog_view_handle view = nullptr;
+	duckdb_v2_vcatalog_entry_handle view = nullptr;
 	if (rc == DUCKDB_V2_ERROR_NONE) {
-		rc = duckdb_v2_vcatalog_view_builder_build(builder, &view, err);
+		rc = duckdb_v2_vcatalog_view_builder_build(&builder, &view, err);
 	}
 	duckdb_v2_vcatalog_view_builder_destroy(&builder);
 	if (rc != DUCKDB_V2_ERROR_NONE) {
@@ -1397,17 +1422,15 @@ void ViewCreate(duckdb_v2_vcatalog_entry_create_info_handle info, duckdb_v2_vcat
 	recorder->view_creates++;
 	recorder->last_view_create = description + ") AS " + std::string(query, query_length);
 	state->created_views.push_back({name, schema, view});
-	duckdb_v2_vcatalog_view_create_set_view(view_info, view, err);
+	duckdb_v2_vcatalog_view_create_set_entry(view_info, view, err);
 }
 
-void ViewDrop(duckdb_v2_vcatalog_entry_drop_info_handle info, duckdb_v2_vcatalog_view_drop_info_handle view_info,
-              duckdb_v2_vcatalog_database_handle database, duckdb_v2_context_handle context,
-              duckdb_v2_error_info_handle *err) {
+void ViewDrop(duckdb_v2_vcatalog_entry_drop_info_handle info, duckdb_v2_vcatalog_database_handle database,
+              duckdb_v2_vcatalog_transaction_handle transaction, duckdb_v2_vcatalog_entry_handle view,
+              duckdb_v2_context_handle context, duckdb_v2_error_info_handle *err) {
 	VCatRecorder *recorder = nullptr;
 	CatalogState *state = nullptr;
-	duckdb_v2_vcatalog_view_handle view = nullptr;
-	if (!BeginDrop(info, database, context, recorder, state, err) ||
-	    duckdb_v2_vcatalog_view_drop_get_view(view_info, &view, err) != DUCKDB_V2_ERROR_NONE) {
+	if (!BeginDrop(info, database, transaction, context, recorder, state, err)) {
 		return;
 	}
 	for (auto entry = state->created_views.begin(); entry != state->created_views.end(); entry++) {
@@ -1579,6 +1602,8 @@ TEST_CASE("V2 vcatalog: transactions begin, commit and roll back", "[capi_v2][vc
 		REQUIRE(RunSql(conn, "BEGIN") == DUCKDB_V2_ERROR_NONE);
 		REQUIRE(recorder.begins == 1);
 		REQUIRE_FALSE(recorder.begin_read_only);
+		// An explicit transaction stays open across statements
+		REQUIRE_FALSE(recorder.begin_auto_commit);
 		REQUIRE(RunSql(conn, "COMMIT") == DUCKDB_V2_ERROR_NONE);
 		REQUIRE(recorder.commits == 1);
 		REQUIRE(recorder.rollbacks == 0);
@@ -1600,6 +1625,7 @@ TEST_CASE("V2 vcatalog: transactions begin, commit and roll back", "[capi_v2][vc
 		vfx.ResetCounts();
 		// No schema exists yet, so the statement fails and its transaction rolls back
 		REQUIRE(RunSql(conn, "SELECT * FROM v.main.t") != DUCKDB_V2_ERROR_NONE);
+		REQUIRE(recorder.begin_auto_commit);
 		REQUIRE(recorder.begins == 1);
 		REQUIRE(recorder.rollbacks == 1);
 	}
@@ -1800,7 +1826,7 @@ TEST_CASE("V2 vcatalog: a schema builder builds schemas sharing its state", "[ca
 	auto conn = vfx.fx.conn;
 	REQUIRE(RunSql(conn, "ATTACH 'p' AS v (TYPE vtest)") == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(RunSql(conn, "USE v") == DUCKDB_V2_ERROR_NONE);
-	REQUIRE(recorder.builders_reusable);
+	REQUIRE(recorder.builders_consumed);
 	// The state of a builder that built nothing is destroyed with the builder
 	REQUIRE(recorder.unbuilt_states_destroyed == 1);
 	// A state outlives its builder, and the other schemas sharing it
@@ -1875,6 +1901,29 @@ TEST_CASE("V2 vcatalog: tables are listed through the list callback", "[capi_v2]
 	REQUIRE(recorder.contexts_seen);
 }
 
+TEST_CASE("V2 vcatalog: the table list callback is told whether tables or views are listed", "[capi_v2][vcatalog]") {
+	VCatalogFixture vfx;
+	auto &recorder = vfx.recorder;
+	auto conn = vfx.fx.conn;
+	REQUIRE(RunSql(conn, "ATTACH 'p' AS v (TYPE vtest)") == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(CountRows(conn, "SELECT table_name FROM duckdb_tables() WHERE database_name = 'v'") == 2);
+	REQUIRE(recorder.table_lists_of_tables > 0);
+	REQUIRE(recorder.table_lists_of_views == 0);
+	// The views the callback adds next to the tables are not what is listed
+	REQUIRE(CountRows(conn, "SELECT view_name FROM duckdb_views() WHERE database_name = 'v'") == 2);
+	REQUIRE(recorder.table_lists_of_views > 0);
+}
+
+TEST_CASE("V2 vcatalog: tables and views carry comments", "[capi_v2][vcatalog]") {
+	VCatalogFixture vfx;
+	auto conn = vfx.fx.conn;
+	REQUIRE(RunSql(conn, "ATTACH 'p' AS v (TYPE vtest)") == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(CountRows(conn, "SELECT * FROM duckdb_tables() WHERE database_name = 'v' AND comment = 'a table'") == 2);
+	REQUIRE(CountRows(conn, "SELECT * FROM duckdb_columns() WHERE database_name = 'v' AND column_index = 1 AND "
+	                        "comment = 'the first column'") == 2);
+	REQUIRE(CountRows(conn, "SELECT * FROM duckdb_views() WHERE database_name = 'v' AND comment = 'a view'") == 2);
+}
+
 TEST_CASE("V2 vcatalog: a table builder builds tables with columns", "[capi_v2][vcatalog]") {
 	VCatalogFixture vfx;
 	auto &recorder = vfx.recorder;
@@ -1884,7 +1933,7 @@ TEST_CASE("V2 vcatalog: a table builder builds tables with columns", "[capi_v2][
 	REQUIRE(recorder.empty_table_rejected);
 	REQUIRE(recorder.duplicate_column_rejected);
 	REQUIRE(recorder.not_null_setter_checked);
-	REQUIRE(recorder.builders_reusable);
+	REQUIRE(recorder.builders_consumed);
 	// A column added to the builder after a table was built is not added to that table
 	REQUIRE(CountRows(conn, "SELECT * FROM pragma_table_info('v.main.t2')") == 1);
 }
@@ -1956,7 +2005,7 @@ TEST_CASE("V2 vcatalog: a table without a scan function cannot be read", "[capi_
 	REQUIRE(CountRows(conn, "SELECT * FROM pragma_table_info('v.main.t1')") == 2);
 	auto error = ErrorText(conn, "SELECT * FROM v.main.t1");
 	CAPTURE(error);
-	REQUIRE(Contains(error, "no scan function"));
+	REQUIRE(Contains(error, "has no scan"));
 	REQUIRE(recorder.scan_binds == 0);
 }
 
@@ -2031,13 +2080,13 @@ TEST_CASE("V2 vcatalog: view arguments are checked", "[capi_v2][vcatalog]") {
 	REQUIRE(duckdb_v2_vcatalog_view_builder_add_column_alias(nullptr, "v", 1, nullptr) != DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_vcatalog_view_builder_set_state(nullptr, nullptr, nullptr) != DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_vcatalog_view_builder_build(nullptr, nullptr, nullptr) != DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_vcatalog_view_destroy(nullptr) == DUCKDB_V2_ERROR_NONE);
-	duckdb_v2_vcatalog_view_handle view = nullptr;
-	REQUIRE(duckdb_v2_vcatalog_view_destroy(&view) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_vcatalog_entry_destroy(nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_vcatalog_entry_handle view = nullptr;
+	REQUIRE(duckdb_v2_vcatalog_entry_destroy(&view) == DUCKDB_V2_ERROR_NONE);
 	void *state = nullptr;
-	REQUIRE(duckdb_v2_vcatalog_view_get_state(nullptr, &state, nullptr) != DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_vcatalog_table_find_set_view(nullptr, nullptr, nullptr) != DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_vcatalog_table_list_add_view(nullptr, nullptr, nullptr) != DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_vcatalog_entry_get_state(nullptr, &state, nullptr) != DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_vcatalog_table_find_set_entry(nullptr, nullptr, nullptr) != DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_vcatalog_table_list_add_entry(nullptr, nullptr, nullptr) != DUCKDB_V2_ERROR_NONE);
 }
 
 TEST_CASE("V2 vcatalog: the implementation owns its tables and views", "[capi_v2][vcatalog]") {
@@ -2064,24 +2113,32 @@ TEST_CASE("V2 vcatalog: table arguments are checked", "[capi_v2][vcatalog]") {
 	REQUIRE(duckdb_v2_vcatalog_table_builder_add_column(nullptr, "c", 1, nullptr, nullptr) != DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_vcatalog_table_builder_set_column_not_null(nullptr, 0, nullptr) != DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_vcatalog_table_builder_set_state(nullptr, nullptr, nullptr) != DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_vcatalog_table_builder_set_scan_function(nullptr, nullptr, nullptr) != DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_vcatalog_table_builder_set_scan_bind_callback(nullptr, nullptr, nullptr) != DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_vcatalog_table_builder_set_scan(nullptr, nullptr, nullptr) != DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_vcatalog_table_builder_set_column_default(nullptr, 0, "1", 1, nullptr) != DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_vcatalog_table_builder_add_constraint(nullptr, "UNIQUE (a)", 10, nullptr) !=
+	        DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_vcatalog_table_builder_set_comment(nullptr, "c", 1, nullptr) != DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_vcatalog_table_builder_set_column_comment(nullptr, 0, "c", 1, nullptr) != DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_vcatalog_view_builder_set_comment(nullptr, "c", 1, nullptr) != DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_vcatalog_scan_create(nullptr, nullptr, nullptr, nullptr) != DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_vcatalog_scan_destroy(nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_vcatalog_scan_set_bind_callback(nullptr, nullptr, nullptr) != DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_vcatalog_table_builder_build(nullptr, nullptr, nullptr) != DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_vcatalog_table_destroy(nullptr) == DUCKDB_V2_ERROR_NONE);
-	duckdb_v2_vcatalog_table_handle table = nullptr;
-	REQUIRE(duckdb_v2_vcatalog_table_destroy(&table) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_vcatalog_entry_destroy(nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_vcatalog_entry_handle table = nullptr;
+	REQUIRE(duckdb_v2_vcatalog_entry_destroy(&table) == DUCKDB_V2_ERROR_NONE);
 	idx_t count = 0;
 	const char *name = nullptr;
 	idx_t name_length = 0;
 	duckdb_v2_logical_type_handle type = nullptr;
 	bool not_null = false;
-	REQUIRE(duckdb_v2_vcatalog_table_get_column_count(nullptr, &count, nullptr) != DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_vcatalog_table_get_column_name(nullptr, 0, &name, &name_length, nullptr) != DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_vcatalog_table_get_column_type(nullptr, 0, &type, nullptr) != DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_vcatalog_table_is_column_not_null(nullptr, 0, &not_null, nullptr) != DUCKDB_V2_ERROR_NONE);
-	void *state = nullptr;
-	REQUIRE(duckdb_v2_vcatalog_table_scan_bind_get_transaction_state(nullptr, &state, nullptr) != DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_vcatalog_table_scan_bind_get_table(nullptr, &table, nullptr) != DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_vcatalog_entry_get_column_count(nullptr, &count, nullptr) != DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_vcatalog_entry_get_column_name(nullptr, 0, &name, &name_length, nullptr) != DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_vcatalog_entry_get_column_type(nullptr, 0, &type, nullptr) != DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_vcatalog_entry_is_column_not_null(nullptr, 0, &not_null, nullptr) != DUCKDB_V2_ERROR_NONE);
+	DUCKDB_V2_VCATALOG_ENTRY_KIND kind;
+	REQUIRE(duckdb_v2_vcatalog_entry_get_kind(nullptr, &kind, nullptr) != DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_vcatalog_table_list_get_kind(nullptr, &kind, nullptr) != DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_vcatalog_table_scan_bind_set_bind_data(nullptr, nullptr, nullptr) != DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_vcatalog_table_scan_bind_set_cardinality(nullptr, 1, true, nullptr) != DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_vcatalog_table_scan_bind_set_order_preservation(nullptr, DUCKDB_V2_ORDER_PRESERVATION_NO_ORDER,
@@ -2156,6 +2213,13 @@ TEST_CASE("V2 vcatalog: tables are created and dropped through their callbacks",
 	REQUIRE(Contains(recorder.last_table_create, "| CHECK("));
 	REQUIRE(CountRows(conn, "SELECT * FROM pragma_table_info('v.main.c1')") == 3);
 	REQUIRE(CountRows(conn, "SELECT table_name FROM duckdb_tables() WHERE database_name = 'v'") == 3);
+	// The table is built with the defaults and constraints it was created with
+	REQUIRE(CountRows(conn, "SELECT * FROM duckdb_columns() WHERE database_name = 'v' AND table_name = 'c1' AND "
+	                        "column_default = $$'x'$$") == 1);
+	REQUIRE(CountRows(conn, "SELECT * FROM duckdb_constraints() WHERE database_name = 'v' AND table_name = 'c1' AND "
+	                        "constraint_type = 'PRIMARY KEY'") == 1);
+	REQUIRE(CountRows(conn, "SELECT * FROM duckdb_constraints() WHERE database_name = 'v' AND table_name = 'c1' AND "
+	                        "constraint_type = 'UNIQUE'") == 1);
 	// The table the callback built reports its columns, and the ones it declared NOT NULL are not nullable: the
 	// column DuckDB was told is NOT NULL, and the one of the primary key
 	REQUIRE(recorder.last_table_columns == "id INTEGER NOT NULL, name VARCHAR NOT NULL, score DOUBLE");
@@ -2345,15 +2409,15 @@ TEST_CASE("V2 vcatalog: create and drop arguments are checked", "[capi_v2][vcata
 	void *state = nullptr;
 	bool flag = false;
 	duckdb_v2_vcatalog_schema_handle schema = nullptr;
-	duckdb_v2_vcatalog_table_handle table = nullptr;
-	duckdb_v2_vcatalog_view_handle view = nullptr;
+	duckdb_v2_vcatalog_entry_handle table = nullptr;
+	duckdb_v2_vcatalog_entry_handle view = nullptr;
 	duckdb_v2_logical_type_handle type = nullptr;
 	REQUIRE(duckdb_v2_vcatalog_set_schema_create_callback(nullptr, nullptr, nullptr) != DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_vcatalog_set_view_drop_callback(nullptr, nullptr, nullptr) != DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_vcatalog_entry_create_get_name(nullptr, &text, &length, nullptr) != DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_vcatalog_entry_create_get_transaction_state(nullptr, &state, nullptr) != DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_vcatalog_transaction_get_state(nullptr, &state, nullptr) != DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_vcatalog_transaction_begin_is_auto_commit(nullptr, &flag, nullptr) != DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_vcatalog_schema_create_set_schema(nullptr, nullptr, nullptr) != DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_vcatalog_table_create_get_schema(nullptr, &schema, nullptr) != DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_vcatalog_table_create_get_column_count(nullptr, &count, nullptr) != DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_vcatalog_table_create_get_column_name(nullptr, 0, &text, &length, nullptr) !=
 	        DUCKDB_V2_ERROR_NONE);
@@ -2364,18 +2428,13 @@ TEST_CASE("V2 vcatalog: create and drop arguments are checked", "[capi_v2][vcata
 	REQUIRE(duckdb_v2_vcatalog_table_create_get_constraint_count(nullptr, &count, nullptr) != DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_vcatalog_table_create_get_constraint(nullptr, 0, &text, &length, nullptr) !=
 	        DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_vcatalog_table_create_set_table(nullptr, nullptr, nullptr) != DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_vcatalog_view_create_get_schema(nullptr, &schema, nullptr) != DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_vcatalog_table_create_set_entry(nullptr, nullptr, nullptr) != DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_vcatalog_view_create_get_query(nullptr, &text, &length, nullptr) != DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_vcatalog_view_create_get_column_alias_count(nullptr, &count, nullptr) != DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_vcatalog_view_create_get_column_alias(nullptr, 0, &text, &length, nullptr) !=
 	        DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_vcatalog_view_create_set_view(nullptr, nullptr, nullptr) != DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_vcatalog_view_create_set_entry(nullptr, nullptr, nullptr) != DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_vcatalog_entry_drop_is_cascade(nullptr, &flag, nullptr) != DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_vcatalog_entry_drop_get_transaction_state(nullptr, &state, nullptr) != DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_vcatalog_schema_drop_get_schema(nullptr, &schema, nullptr) != DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_vcatalog_table_drop_get_table(nullptr, &table, nullptr) != DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_vcatalog_view_drop_get_view(nullptr, &view, nullptr) != DUCKDB_V2_ERROR_NONE);
 }
 
 } // namespace test_capi_v2
