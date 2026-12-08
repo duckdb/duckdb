@@ -1,0 +1,49 @@
+# name: test/optimizer/joins/unnest_constant_cardinality.test
+# description: Estimate a table-form UNNEST from its bound constant input
+# group: [joins]
+
+statement ok
+SET explain_output='physical_only'
+
+# Count all list elements, including NULLs and duplicates.
+query II
+EXPLAIN (FORMAT JSON) FROM unnest([1, NULL, 1])
+----
+physical_plan	<REGEX>:.*"Estimated Cardinality":\s*"3".*
+
+# A folded list expression follows the same path (#29934).
+query II
+EXPLAIN (FORMAT JSON) FROM unnest(generate_series(1, 6000))
+----
+physical_plan	<REGEX>:.*"Estimated Cardinality":\s*"6000".*
+
+query II
+EXPLAIN (FORMAT JSON) FROM unnest([1, NULL, 1, 2]::INTEGER[4])
+----
+physical_plan	<REGEX>:.*"Estimated Cardinality":\s*"4".*
+
+query II
+EXPLAIN (FORMAT JSON) FROM unnest([]::INTEGER[])
+----
+physical_plan	<REGEX>:.*"Estimated Cardinality":\s*"0".*
+
+query II
+EXPLAIN (FORMAT JSON) FROM unnest(NULL::INTEGER[])
+----
+physical_plan	<REGEX>:.*"Estimated Cardinality":\s*"0".*
+
+# A NULL fixed-size array produces zero rows regardless of its type's width.
+query II
+EXPLAIN (FORMAT JSON) FROM unnest(NULL::INTEGER[4])
+----
+physical_plan	<REGEX>:.*"Estimated Cardinality":\s*"0".*
+
+# A lateral input can have a different length for every row.
+query II rowsort
+SELECT id, x FROM (VALUES (1, [2, 3]), (2, []), (3, NULL)) t(id, xs)
+LEFT JOIN LATERAL unnest(xs) u(x) ON true
+----
+1	2
+1	3
+2	NULL
+3	NULL
