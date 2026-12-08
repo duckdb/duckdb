@@ -4,6 +4,8 @@
 #include "duckdb/common/base_file_system.hpp"
 #include "duckdb/common/compression/compressed_file_reader.hpp"
 #include "duckdb/common/no_destructor.hpp"
+#include "duckdb/execution/operator/csv_scanner/csv_buffer_manager.hpp"
+#include "duckdb/execution/operator/csv_scanner/csv_reader_options.hpp"
 #include "duckdb/function/file_compression_function.hpp"
 #include "duckdb/parallel/async_result.hpp"
 #include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
@@ -400,5 +402,34 @@ TEST_CASE("CompressedFileReader: a BGZF member that states a wrong size fails th
 				REQUIRE(result->HasError());
 			}
 		}
+	}
+}
+
+TEST_CASE("CSV compressed buffer manager: decoding past the end first leaves the buffers before it", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	CSVReaderOptions options;
+	options.buffer_size_option.Set(65536);
+	auto manager = CSVBufferManager::Open(*con.context, options, OpenFileInfo("data/csv/test/bgzf_members.csv.gz"));
+	// members store their sizes, so a buffer past the end can be decoded first
+	REQUIRE(!manager->GetBuffer(1000));
+	shared_ptr<CSVBufferHandle> handle;
+	REQUIRE(manager->GetBufferResidency(0, handle) != CSVBufferResidency::END_OF_FILE);
+	REQUIRE(manager->GetBufferExtent(0).exists);
+	auto first = manager->GetBuffer(0);
+	REQUIRE(first);
+	REQUIRE(first->actual_size == 65536);
+	// every buffer up to the end is found, as when the buffers are decoded in order
+	auto in_order = CSVBufferManager::Open(*con.context, options, OpenFileInfo("data/csv/test/bgzf_members.csv.gz"));
+	for (idx_t buffer_idx = 0; buffer_idx < 1000; buffer_idx++) {
+		auto expected = in_order->GetBuffer(buffer_idx);
+		auto buffer = manager->GetBuffer(buffer_idx);
+		REQUIRE(bool(buffer) == bool(expected));
+		if (!buffer) {
+			REQUIRE(buffer_idx > 1);
+			break;
+		}
+		REQUIRE(buffer->actual_size == expected->actual_size);
 	}
 }

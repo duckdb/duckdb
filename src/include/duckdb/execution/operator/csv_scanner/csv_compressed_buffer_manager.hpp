@@ -42,8 +42,12 @@ private:
 	//! still has to be decoded
 	bool TryPinDecoded(const idx_t buffer_idx, shared_ptr<CSVBufferHandle> &result);
 	void FinishBuffer(const idx_t buffer_idx, shared_ptr<CSVBuffer> buffer, idx_t size);
-	//! Whether the file ends before the buffer, as the last buffer was decoded, with the lock held
+	//! Whether the file ends before the buffer, as the end of the file was decoded, with the lock held
 	bool PastLastBuffer(const idx_t buffer_idx) const;
+	//! Whether a buffer that was released is needed again, by another scan of the file, with the lock held
+	bool NeededAgain(const idx_t buffer_idx) const;
+	//! Decode the buffers again from the start of the file, with the lock held
+	void ResetDecoded();
 	//! Pins a cached buffer, with the lock held. Only the returned handle keeps it pinned
 	shared_ptr<CSVBufferHandle> PinCached(const idx_t buffer_idx);
 
@@ -55,6 +59,8 @@ private:
 	unordered_set<idx_t> reset_when_possible;
 	//! Whether the last buffer was decoded
 	bool done = false;
+	//! The first buffer past the end of the file, once a buffer that holds the end or lies past it was decoded
+	optional_idx end_buffer;
 	//! The progress of the reader that was counted as bytes read from storage
 	idx_t counted_progress = 0;
 };
