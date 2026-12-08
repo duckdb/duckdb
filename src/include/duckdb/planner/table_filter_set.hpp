@@ -121,7 +121,7 @@ public:
 	void Verify(const LogicalGet &get) const;
 	//! Return true to retain an entry, false to erase it. Retained entries keep their ownership and bindings.
 	//! Visits unary entries in column order, then mapped entries in insertion order.
-	//! The callback must not modify this set; dependency views are valid only during the callback.
+	//! The callback must not modify this set; input indexes are valid only during the callback.
 	void RetainFilters(const std::function<bool(const ExpressionFilter &, array_ptr<const ProjectionIndex>)> &retain);
 
 	//! Install accepted whole-filter bindings after validating the complete batch. Untouched entries retain ownership.

@@ -365,7 +365,7 @@ TEST_CASE("Stored required mapped filters install the accepted unary binding", "
 		get.ResolveOperatorTypes();
 		restored = get.Copy(*con.context);
 	} else {
-		REQUIRE(get.RebindMultiColumnFilters(*con.context));
+		REQUIRE(get.RebindTableFilters(*con.context));
 	}
 	auto &receiving_get = restored ? restored->Cast<LogicalGet>() : get;
 	REQUIRE_FALSE(receiving_get.table_filters.HasMultiColumnFilters());
@@ -463,7 +463,7 @@ TEST_CASE("Mapped filter serialization retains row obligations and ordered hints
 
 TEST_CASE("Restored scans readmit required mapped predicates with the receiving binding",
           "[optimizer][serialization]") {
-	const auto mode = GENERATE(0, 1, 2, 3, 4, 5, 6, 7, 8, 9);
+	const auto mode = GENERATE(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10);
 	const bool optional = GENERATE(false, true);
 	const bool with_child = GENERATE(false, true);
 	DuckDB db;
@@ -528,6 +528,13 @@ TEST_CASE("Restored scans readmit required mapped predicates with the receiving 
 		reader.pushdown_expression = [](ClientContext &, const LogicalGet &, Expression &expression) {
 			expression.Cast<BoundFunctionExpression>().GetChildrenMutable()[0] = make_uniq<BoundColumnRefExpression>(
 			    LogicalType::INTEGER, ColumnBinding(TableIndex(999), ProjectionIndex(0)));
+			return true;
+		};
+	}
+	if (mode == 10) {
+		reader.pushdown_expression = [](ClientContext &, const LogicalGet &, Expression &expression) {
+			expression.Cast<BoundFunctionExpression>().FunctionMutable().SetErrorMode(
+			    FunctionErrors::CAN_THROW_RUNTIME_ERROR);
 			return true;
 		};
 	}
@@ -622,6 +629,36 @@ TEST_CASE("Supplied plans check the provider against used mapped filter inputs",
 		REQUIRE(data.checked_columns == vector<idx_t> {0, 1});
 		REQUIRE(data.calls == 1);
 	}
+}
+
+TEST_CASE("Legacy mapped hint conjunctions retain pruning", "[optimizer][serialization]") {
+	DuckDB db;
+	Connection con(db);
+	con.BeginTransaction();
+	auto first = MakeMappedComparison(true);
+	auto second = MakeMappedComparison(true);
+	auto conjunction = make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_AND);
+	conjunction->GetChildrenMutable().push_back(std::move(first->expr));
+	conjunction->GetChildrenMutable().push_back(std::move(second->expr));
+	TableFilterSet filters;
+	filters.PushMultiColumnFilter(make_uniq<ExpressionFilter>(
+	    std::move(conjunction), vector<ProjectionIndex> {ProjectionIndex(1), ProjectionIndex(0)}));
+	auto restored = RoundTripTableFilters(*con.context, filters, StorageCompatibility::FromString("v2.0.1"));
+	const auto &filter = restored.GetMultiColumnFilters()[0]->Cast<ExpressionFilter>();
+	REQUIRE(filter.GetColumnIndexes() == vector<ProjectionIndex> {ProjectionIndex(1), ProjectionIndex(0)});
+	REQUIRE(ExpressionFilter::IsRootNonSelectivityOptionalFilter(filter));
+	REQUIRE(ExpressionFilter::IsPruningOnlyExpression(*filter.expr));
+	vector<BaseStatistics> stats;
+	stats.push_back(BaseStatistics::FromConstant(Value::INTEGER(3)));
+	stats.push_back(BaseStatistics::FromConstant(Value::INTEGER(1)));
+	REQUIRE(ExpressionFilter::CheckExpressionStatistics(con.context.get(), *filter.expr, stats) ==
+	        FilterPropagateResult::FILTER_ALWAYS_FALSE);
+	stats[0] = BaseStatistics::CreateUnknown(LogicalType::INTEGER);
+	REQUIRE(ExpressionFilter::CheckExpressionStatistics(con.context.get(), *filter.expr, stats) ==
+	        FilterPropagateResult::NO_PRUNING_POSSIBLE);
+	auto current = RoundTripTableFilters(*con.context, filters, StorageCompatibility::Latest());
+	REQUIRE(filters.Equals(current));
+	con.Rollback();
 }
 
 TEST_CASE("Required mapped predicates cannot use optional names to enter the legacy hint encoding",
@@ -1043,6 +1080,10 @@ TEST_CASE("Required mapped filters display their declared input names", "[optimi
 	vector<string> names {"right_input", "left_input"};
 	auto required = MakeMappedComparison(false);
 	REQUIRE(required->ToString(array_ptr<const string>(names.data(), names.size())) == "(right_input < left_input)");
+#ifndef DUCKDB_CRASH_ON_ASSERT
+	REQUIRE_THROWS_MATCHES(required->ToString(array_ptr<const string>(names.data(), 1)), std::exception,
+	                       ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("input name")));
+#endif
 }
 
 TEST_CASE("Mapped predicates retain exception guards across sibling statistics", "[optimizer][statistics]") {
@@ -1220,9 +1261,8 @@ TEST_CASE("Required mapped filters and legacy specializations validate inputs be
 	if (invalid == "none") {
 		REQUIRE_NOTHROW(consume());
 	} else {
-		const auto error_type =
-		    boundary == "restored" && !mapped ? ExceptionType::SERIALIZATION : ExceptionType::INTERNAL;
-		REQUIRE_THROWS_MATCHES(consume(), std::exception, ExceptionMatches(error_type, Catch::Contains("filter")));
+		REQUIRE_THROWS_MATCHES(consume(), std::exception,
+		                       ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("filter")));
 	}
 	con.Rollback();
 }
@@ -1920,7 +1960,7 @@ TEST_CASE("Mapped readmission retains untouched objects and commits only accepte
 	});
 	get.table_filters.Verify(get);
 	const bool accepted = mode != "reject" && mode != "invalid";
-	REQUIRE(get.RebindMultiColumnFilters(*con.context) == accepted);
+	REQUIRE(get.RebindTableFilters(*con.context) == accepted);
 	REQUIRE(get.bind_data->Cast<MultiColumnPushdownData>().calls == (mode == "hints" ? 0 : accepted ? 1 : 2));
 	if (!accepted || mode == "hints") {
 		idx_t index = 0;
@@ -1990,7 +2030,7 @@ TEST_CASE("Mapped replacement into an occupied unary column preserves optional a
 	                                      make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 1ULL),
 	                                      make_uniq<BoundConstantExpression>(Value::INTEGER(0))),
 	    vector<ProjectionIndex> {ProjectionIndex(0), ProjectionIndex(1)}));
-	REQUIRE(get.RebindMultiColumnFilters(*con.context));
+	REQUIRE(get.RebindTableFilters(*con.context));
 	REQUIRE_FALSE(get.table_filters.HasMultiColumnFilters());
 	const auto &installed = get.table_filters.GetFilterByColumnIndex(ProjectionIndex(1)).Cast<ExpressionFilter>();
 	const auto &children = installed.expr->Cast<BoundConjunctionExpression>().GetChildren();
@@ -2061,7 +2101,7 @@ TEST_CASE("Statistics simplification readmits adaptive predicates before changin
 	// a>0 is redundant, but the remaining adaptive predicate is executable, not a pruning-only hint.
 	// Declined admission or a protected change of input frame must retain the original conjunction.
 	REQUIRE(before->Equals(get.table_filters.GetMultiColumnFilters()[0]->Cast<ExpressionFilter>()));
-	REQUIRE(get.RebindMultiColumnFilters(*con.context));
+	REQUIRE(get.RebindTableFilters(*con.context));
 	root = root->Copy(*con.context);
 	root->ResolveOperatorTypes();
 	auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(root)));

@@ -18,7 +18,6 @@
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
-#include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
 #include "duckdb/common/exception.hpp"
@@ -540,18 +539,9 @@ void TableFilterSet::Verify(const LogicalGet &get) const {
 	});
 }
 
-static bool CanDeduplicateFilter(const ExpressionFilter &filter) {
-	const auto &expression = *filter.expr;
-	if (ExpressionFilter::IsPruningOnlyExpression(expression)) {
-		return true;
-	}
-	return expression.IsConsistent() && !expression.CanThrow() && !ExpressionBarrier::Contains(expression) &&
-	       !ExpressionFilter::ContainsInternalTableFilterFunction(expression);
-}
-
 static bool CanDeduplicateFilters(const ExpressionFilter &left, const ExpressionFilter &right) {
 	// Expression equality does not preserve evaluation order or an adaptive filter's independent state.
-	return left.Equals(right) && CanDeduplicateFilter(left) && CanDeduplicateFilter(right);
+	return left.Equals(right) && left.CanReorder() && right.CanReorder();
 }
 
 void TableFilterSet::PushFilter(unique_ptr<TableFilter> filter) {
@@ -883,7 +873,7 @@ vector<optional_ptr<const TableFilter>> TableFilterSet::GetLegacyMappedFiltersFo
 	vector<optional_ptr<const TableFilter>> result;
 	result.reserve(filters.size() - column_filter_count);
 	for (const auto &filter : GetMultiColumnFilters()) {
-		if (!ExpressionFilter::IsRootNonSelectivityOptionalFilter(*filter)) {
+		if (!ExpressionFilter::IsPruningOnlyExpression(*filter->Cast<ExpressionFilter>().expr)) {
 			throw NotImplementedException(
 			    "Multi-column row filters require serialization compatibility v2.1.0 or later");
 		}

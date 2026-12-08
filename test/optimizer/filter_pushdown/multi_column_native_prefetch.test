@@ -46,6 +46,13 @@ SELECT count(*), sum(i), sum(length(payload)) FROM scheduled_rows WHERE a<b;
 ----
 54240	14800984080	1735680
 
+# Reject the first two vectors of the last row group, then return its remaining rows.
+# The second predicate depends on three columns, so a unary filter cannot skip those vectors.
+query III
+SELECT count(*), sum(i), sum(length(payload)) FROM scheduled_rows WHERE a<b AND a+i>b+249854;
+----
+50144	13785964560	1604608
+
 query I
 SELECT count(*)>0 FROM duckdb_logs_parsed('AsyncTaskSchedule');
 ----
@@ -60,3 +67,8 @@ query III
 SELECT count(*), sum(i), sum(length(payload)) FROM scheduled_rows WHERE a<b;
 ----
 54240	14800984080	1735680
+
+query III
+SELECT count(*), sum(i), sum(length(payload)) FROM scheduled_rows WHERE a<b AND a+i>b+249854;
+----
+50144	13785964560	1604608

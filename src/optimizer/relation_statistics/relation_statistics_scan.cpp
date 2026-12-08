@@ -28,7 +28,6 @@
 #include "duckdb/storage/statistics/node_statistics.hpp"
 
 #include <cmath>
-#include "duckdb/planner/expression_iterator.hpp"
 
 namespace duckdb {
 

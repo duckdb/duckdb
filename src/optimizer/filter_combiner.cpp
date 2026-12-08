@@ -701,18 +701,26 @@ FilterPushdownResult FilterCombiner::TryPushdownConstantFilter(TableFilterSet &t
 }
 
 FilterPushdownResult FilterCombiner::TryPushdownGenericExpression(LogicalGet &get, Expression &expr) {
-	const bool multiple_inputs = !get.GetExpressionColumn(expr).IsValid();
+	const bool single_input = get.GetExpressionColumn(expr).IsValid();
 	// Leave fresh IN candidates in the logical plan for InClauseRewriter. Stored programs are already placed.
-	if (multiple_inputs && InClauseRewriter::HasRewritableInClause(expr)) {
+	if (!single_input && InClauseRewriter::HasRewritableInClause(expr)) {
 		return FilterPushdownResult::NO_PUSHDOWN;
 	}
 	auto filter = get.BindPushdownExpression(context, expr);
 	if (!filter || (filter->GetColumnIndexes().size() > 1 && InClauseRewriter::HasRewritableInClause(*filter->expr))) {
 		return FilterPushdownResult::NO_PUSHDOWN;
 	}
-	if (multiple_inputs && filter->GetColumnIndexes().size() == 1 && !get.CanReorderFilters()) {
+	if (!single_input && filter->GetColumnIndexes().size() == 1 && !get.CanReorderFilters()) {
 		// A unary prefix can bypass a protected predecessor, including one in a later unary slot.
 		return FilterPushdownResult::NO_PUSHDOWN;
+	}
+	if (filter->GetColumnIndexes().size() == 1 && !filter->CanReorder()) {
+		for (auto entry : get.table_filters.GetMultiColumnFilters()) {
+			if (!ExpressionFilter::IsPruningOnlyExpression(*entry->Cast<ExpressionFilter>().expr)) {
+				// The unary prefix runs before these predicates, which may guard this one.
+				return FilterPushdownResult::NO_PUSHDOWN;
+			}
+		}
 	}
 	get.table_filters.PushFilter(std::move(filter));
 	return FilterPushdownResult::PUSHED_DOWN_FULLY;

@@ -13,7 +13,6 @@
 #include "duckdb/common/serializer/serialized_table_filters.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
-#include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include <algorithm>
 
@@ -612,7 +611,8 @@ unique_ptr<LogicalOperator> LogicalGet::Deserialize(Deserializer &deserializer) 
 	return std::move(result);
 }
 
-bool LogicalGet::RebindMultiColumnFilters(ClientContext &context) {
+bool LogicalGet::RebindTableFilters(ClientContext &context) {
+	table_filters.Verify(*this);
 	if (!table_filters.HasMultiColumnFilters()) {
 		return true;
 	}
@@ -626,13 +626,14 @@ bool LogicalGet::RebindMultiColumnFilters(ClientContext &context) {
 		auto logical = stored.ToExpression(*this, array_ptr<const ProjectionIndex>(stored.GetColumnIndexes().data(),
 		                                                                           stored.GetColumnIndexes().size()));
 		auto bound = BindPushdownExpression(context, *logical);
-		if (!bound || (bound->GetColumnIndexes().size() == 1 && !can_reorder)) {
-			// A unary callback cannot establish execution of a wider protected frame.
+		if (!bound || (stored.CanReorder() && !bound->CanReorder()) ||
+		    (bound->GetColumnIndexes().size() == 1 && !can_reorder)) {
+			// Rebinding must preserve the order in which filters can safely run.
 			return false;
 		}
 		bindings.emplace(stored, std::move(bound));
 	}
-	// Commit only after every required predicate is accepted. Pure hints keep their original ownership.
+	// Replace the filters only after the reader has accepted all of them.
 	table_filters.ReplaceFilters(bindings);
 	return true;
 }

@@ -1334,6 +1334,9 @@ string ExpressionFilter::ToString(const string &column_name) const {
 string ExpressionFilter::ToString(array_ptr<const string> column_names) const {
 	auto named = ExpressionIterator::PreorderReplace<BoundReferenceExpression>(
 	    expr->Copy(), [&](const BoundReferenceExpression &reference) -> unique_ptr<Expression> {
+		    if (reference.Index() >= column_names.size()) {
+			    throw InternalException("Table filter input name is out of range");
+		    }
 		    return make_uniq<BoundReferenceExpression>(Identifier(column_names[reference.Index()]),
 		                                               reference.GetReturnType(), reference.Index());
 	    });

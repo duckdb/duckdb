@@ -136,3 +136,20 @@ statement error
 SELECT count(*) FROM scan_errors WHERE a // b > 1;
 ----
 Division by zero in expression (a // b)
+
+# A mapped predicate may guard a later throwing unary predicate.
+statement ok
+CREATE TABLE guarded_cast(a BOOLEAN, b BOOLEAN, txt VARCHAR);
+
+statement ok
+INSERT INTO guarded_cast VALUES (false, false, 'bad'), (true, true, '1');
+
+query T
+SELECT txt FROM guarded_cast WHERE CASE WHEN a THEN b ELSE false END AND CAST(txt AS INTEGER)>0;
+----
+1
+
+query II
+EXPLAIN (FORMAT JSON) SELECT txt FROM guarded_cast WHERE CASE WHEN a THEN b ELSE false END AND CAST(txt AS INTEGER)>0;
+----
+physical_plan	<REGEX>:(?s).*"name": "FILTER".*CAST.*"name": "SEQ_SCAN".*CASE.*

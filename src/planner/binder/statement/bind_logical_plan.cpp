@@ -12,8 +12,7 @@ static void VerifyPlan(ClientContext &context, LogicalOperator &op) {
 	}
 	if (op.type == LogicalOperatorType::LOGICAL_GET) {
 		auto &get = op.Cast<LogicalGet>();
-		get.table_filters.Verify(get);
-		if (!get.RebindMultiColumnFilters(context)) {
+		if (!get.RebindTableFilters(context)) {
 			throw BinderException("Table function %s rejected a multi-column row filter in the supplied plan",
 			                      get.function.GetName());
 		}

@@ -338,7 +338,11 @@ string PhysicalTableScan::GetFilterInfo(const TableFilterSet &filter_set) const 
 			if (!id.HasPrimaryIndex()) {
 				input_names.push_back(id.GetFieldName());
 			} else if (id.IsVirtualColumn()) {
-				input_names.push_back(virtual_columns.at(id.GetPrimaryIndex()).name.GetIdentifierName());
+				auto column = virtual_columns.find(id.GetPrimaryIndex());
+				if (column == virtual_columns.end()) {
+					throw InternalException("Virtual column not found");
+				}
+				input_names.push_back(column->second.name.GetIdentifierName());
 			} else {
 				input_names.push_back(id.GetName(names[id.GetPrimaryIndex()]));
 			}

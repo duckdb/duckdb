@@ -54,7 +54,7 @@ public:
 	vector<ProjectionIndex> projection_ids;
 	//! Filters pushed down for table scan
 	TableFilterSet table_filters;
-	//! Optional planner estimate for runtime filters evaluated before the mapped row predicates.
+	//! Join-order estimate before mapped filters, used to size earlier runtime filters.
 	optional_idx estimated_rows_before_mapped_filters;
 	//! The set of input parameters for the table function
 	vector<Value> parameters;
@@ -139,8 +139,8 @@ public:
 
 	void Serialize(Serializer &serializer) const override;
 	static unique_ptr<LogicalOperator> Deserialize(Deserializer &deserializer);
-	//! Rebind required mapped predicates for the receiving provider, atomically retaining accepted executable inputs.
-	bool RebindMultiColumnFilters(ClientContext &context);
+	//! Validate restored filters and bind row predicates with the receiving reader.
+	bool RebindTableFilters(ClientContext &context);
 
 	const ColumnIndex &GetColumnIndex(ColumnBinding binding) const;
 	const ColumnIndex &GetColumnIndex(ProjectionIndex proj_index) const;

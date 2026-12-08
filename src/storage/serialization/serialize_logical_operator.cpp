@@ -212,8 +212,7 @@ unique_ptr<LogicalOperator> LogicalOperator::Deserialize(Deserializer &deseriali
 		LogicalUpdate::RewriteInPlaceUpdates(*result);
 	} else if (type == LogicalOperatorType::LOGICAL_GET) {
 		auto &get = result->Cast<LogicalGet>();
-		get.table_filters.Verify(get);
-		if (!get.RebindMultiColumnFilters(deserializer.Get<ClientContext &>())) {
+		if (!get.RebindTableFilters(deserializer.Get<ClientContext &>())) {
 			throw SerializationException("Table function %s rejected a serialized multi-column row filter", get.function.GetName());
 		}
 	}

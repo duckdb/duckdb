@@ -25,8 +25,7 @@
       "\tLogicalUpdate::RewriteInPlaceUpdates(*result);",
       "} else if (type == LogicalOperatorType::LOGICAL_GET) {",
       "\tauto &get = result->Cast<LogicalGet>();",
-      "\tget.table_filters.Verify(get);",
-      "\tif (!get.RebindMultiColumnFilters(deserializer.Get<ClientContext &>())) {",
+      "\tif (!get.RebindTableFilters(deserializer.Get<ClientContext &>())) {",
       "\t\tthrow SerializationException(\"Table function %s rejected a serialized multi-column row filter\", get.function.GetName());",
       "\t}",
       "}"
