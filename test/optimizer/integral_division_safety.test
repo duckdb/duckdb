@@ -9,6 +9,13 @@ statement ok
 CREATE TABLE division_values AS
 SELECT i::HUGEINT AS s, i::UHUGEINT AS u, i % 2 = 0 AS c FROM range(10000) t(i);
 
+# Aggregate state export changes the plan before CASE-to-FILTER can run.
+statement ok
+SET VARIABLE saved_aggregate_state_export = current_setting('debug_verify_aggregate_state_export');
+
+statement ok
+SET debug_verify_aggregate_state_export = false;
+
 # Foldable expressions and casts use the effective bound type, including wide integers.
 query II
 EXPLAIN SELECT sum(CASE WHEN c THEN s // (2 + 6)::HUGEINT END), sum(CASE WHEN c THEN u // (2 + 6)::UHUGEINT END) FROM division_values
@@ -19,27 +26,6 @@ query II
 EXPLAIN SELECT sum(CASE WHEN c THEN s % (2 + 6)::HUGEINT END), sum(CASE WHEN c THEN u % (2 + 6)::UHUGEINT END) FROM division_values
 ----
 physical_plan	<REGEX>:(?s).*FILTER \(WHERE.*FILTER \(WHERE.*
-
-query III
-SELECT s // (2 + 6)::HUGEINT, u // (2 + 6)::UHUGEINT, s % -1 FROM division_values WHERE s = 16
-----
-2	2	0
-
-query II
-SELECT '340282366920938463463374607431768211455'::UHUGEINT // '170141183460469231731687303715884105728'::UHUGEINT,
-       '340282366920938463463374607431768211455'::UHUGEINT % '170141183460469231731687303715884105728'::UHUGEINT
-----
-1	170141183460469231731687303715884105727
-
-query I
-SELECT '-170141183460469231731687303715884105728'::HUGEINT % -1
-----
-0
-
-statement error
-SELECT '-170141183460469231731687303715884105728'::HUGEINT // -1
-----
-Overflow in division
 
 # Division by -1 remains guarded, whereas the signed modulo wrapper returns zero.
 query II
@@ -63,16 +49,57 @@ EXPLAIN SELECT sum(CASE WHEN c THEN s // ('bad'::HUGEINT) END), sum(CASE WHEN c 
 ----
 physical_plan	<!REGEX>:(?s).*FILTER.*
 
-query I
-SELECT sum(CASE WHEN false THEN s // ('bad'::HUGEINT) END) FROM division_values
-----
-NULL
-
 # A divisor above HUGEINT's maximum must be compared without narrowing.
 query II
 EXPLAIN SELECT sum(CASE WHEN c THEN u // '170141183460469231731687303715884105728'::UHUGEINT END), sum(CASE WHEN c THEN u % '170141183460469231731687303715884105728'::UHUGEINT END) FROM division_values
 ----
 physical_plan	<REGEX>:(?s).*FILTER \(WHERE.*FILTER \(WHERE.*
+
+# These implementations have separate safety rules.
+statement ok
+CREATE TABLE other_types AS SELECT i::DOUBLE AS f, i::DECIMAL(18,2) AS d, i::BIGNUM AS b, i % 2 = 0 AS c FROM range(10000) t(i);
+
+query II
+EXPLAIN SELECT sum(CASE WHEN c THEN f // 8.0 END), sum(CASE WHEN c THEN d % 8::DECIMAL(18,2) END) FROM other_types
+----
+physical_plan	<!REGEX>:(?s).*FILTER.*
+
+query II
+EXPLAIN SELECT count(CASE WHEN c THEN b // 8::BIGNUM END), count(CASE WHEN c THEN b % 8::BIGNUM END) FROM other_types
+----
+physical_plan	<!REGEX>:(?s).*FILTER.*
+
+statement ok
+SET debug_verify_aggregate_state_export = getvariable('saved_aggregate_state_export');
+
+statement ok
+RESET VARIABLE saved_aggregate_state_export;
+
+query III
+SELECT s // (2 + 6)::HUGEINT, u // (2 + 6)::UHUGEINT, s % -1 FROM division_values WHERE s = 16
+----
+2	2	0
+
+query II
+SELECT '340282366920938463463374607431768211455'::UHUGEINT // '170141183460469231731687303715884105728'::UHUGEINT,
+       '340282366920938463463374607431768211455'::UHUGEINT % '170141183460469231731687303715884105728'::UHUGEINT
+----
+1	170141183460469231731687303715884105727
+
+query I
+SELECT '-170141183460469231731687303715884105728'::HUGEINT % -1
+----
+0
+
+statement error
+SELECT '-170141183460469231731687303715884105728'::HUGEINT // -1
+----
+Overflow in division
+
+query I
+SELECT sum(CASE WHEN false THEN s // ('bad'::HUGEINT) END) FROM division_values
+----
+NULL
 
 statement ok
 CREATE TABLE wide_value(u UHUGEINT);
@@ -93,20 +120,6 @@ query II
 SELECT sum(CASE WHEN c THEN s // -1 END), sum(s % -1) FROM division_values WHERE s < 0 OR s = 2
 ----
 -2	0
-
-# These implementations have separate safety rules.
-statement ok
-CREATE TABLE other_types AS SELECT i::DOUBLE AS f, i::DECIMAL(18,2) AS d, i::BIGNUM AS b, i % 2 = 0 AS c FROM range(10000) t(i);
-
-query II
-EXPLAIN SELECT sum(CASE WHEN c THEN f // 8.0 END), sum(CASE WHEN c THEN d % 8::DECIMAL(18,2) END) FROM other_types
-----
-physical_plan	<!REGEX>:(?s).*FILTER.*
-
-query II
-EXPLAIN SELECT count(CASE WHEN c THEN b // 8::BIGNUM END), count(CASE WHEN c THEN b % 8::BIGNUM END) FROM other_types
-----
-physical_plan	<!REGEX>:(?s).*FILTER.*
 
 statement ok
 CREATE TABLE unsafe_division(flag BOOLEAN, id INTEGER, divisor INTEGER, txt VARCHAR);
