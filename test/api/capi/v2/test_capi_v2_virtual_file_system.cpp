@@ -926,6 +926,28 @@ TEST_CASE("V2 virtual file system: partitioned COPY TO uses the directory callba
 	REQUIRE(rows == std::vector<std::string> {"3"});
 }
 
+TEST_CASE("V2 virtual file system: a failed partitioned COPY keeps the directories", "[capi_v2][vfs]") {
+	MemFs mem;
+	EnvFixture fx;
+	MemFsOptions options;
+	options.abort_callback = true;
+	RegisterMemFs(fx.conn, mem, options);
+	// An empty directory that was there before the COPY.
+	mem.dirs.insert("mem://out/p=1");
+
+	ExecSQL(fx.conn, "SET partitioned_write_flush_threshold = 1");
+	ExecSQL(fx.conn, "SET threads = 1");
+	auto text =
+	    VfsQueryError(fx.conn, "COPY (SELECT range % 2 AS p, CASE WHEN range = 5000 THEN error('boom') ELSE "
+	                           "range END AS i FROM range(10000)) TO 'mem://out' (FORMAT CSV, PARTITION_BY (p), "
+	                           "OVERWRITE_OR_IGNORE)");
+	REQUIRE(text.find("boom") != std::string::npos);
+	// The file system cannot say which directories the COPY created, nor remove one only if it is empty, so the
+	// engine removes none of them.
+	REQUIRE(mem.dirs.count("mem://out/p=1") == 1);
+	REQUIRE(mem.dirs.count("mem://out/p=0") == 1);
+}
+
 TEST_CASE("V2 virtual file system: a file system without write callbacks is read-only", "[capi_v2][vfs]") {
 	MemFs mem;
 	EnvFixture fx;

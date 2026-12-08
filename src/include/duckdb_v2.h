@@ -16388,6 +16388,10 @@ typedef void (*duckdb_v2_vfs_remove_file_callback_fn)(duckdb_v2_vfs_info_handle 
  * The engine calls it when it writes partitioned output or exports a database. An existing directory is not an error,
  * and neither is a missing parent, which is created along the way. A backend without directories, such as an object
  * store, can make this a no-op.
+ *
+ * The engine cannot tell whether the call created the directory or found it there, so it treats every directory as one
+ * that existed before: a failed write leaves the directories it created behind rather than risk removing one that was
+ * already there.
  */
 typedef void (*duckdb_v2_vfs_create_directory_callback_fn)(duckdb_v2_vfs_info_handle info,
                                                            duckdb_v2_vfs_create_directory_info_handle op_info,
@@ -16395,7 +16399,9 @@ typedef void (*duckdb_v2_vfs_create_directory_callback_fn)(duckdb_v2_vfs_info_ha
                                                            duckdb_v2_error_info_handle *err);
 
 /*!
- * Removes a directory and everything inside it. The engine calls it when it overwrites partitioned output.
+ * Removes a directory and everything inside it. The engine calls it when it overwrites partitioned output. It never
+ * calls it to remove a directory only if it is empty, which this callback cannot do in one step: the engine declines
+ * such a removal and leaves the directory.
  *
  * Report a directory that does not exist as `ERROR_IO_FILE_NOT_FOUND`, like a missing file in
  * `duckdb_v2_vfs_remove_file_callback_fn`. A backend without directories, such as an object store, cannot tell a

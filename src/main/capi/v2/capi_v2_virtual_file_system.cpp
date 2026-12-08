@@ -528,7 +528,8 @@ public:
 			cb.create_directory(Convert(&path), EmptyOperationInfo<duckdb_v2_vfs_create_directory_info_handle>(),
 			                    directory.data(), directory.size(), &err);
 		});
-		return true;
+		// The callback does not say whether it created the directory or found it there, so nothing may remove it.
+		return false;
 	}
 
 	void RemoveDirectory(Context &context, const string &directory) override {
@@ -537,16 +538,12 @@ public:
 
 	bool RemoveDirectoryExtended(Context &context, const string &directory,
 	                             const RemoveDirectoryOptions &options) override {
+		if (options.mode == RemoveDirectoryMode::SINGLE) {
+			// The callback removes everything inside, which a single removal must never do: decline it.
+			return false;
+		}
 		auto &cb = config.callbacks;
 		RequireCallback(cb.remove_directory, "remove directory");
-		if (options.mode == RemoveDirectoryMode::SINGLE) {
-			// The callback removes everything inside, which a single removal must never do.
-			CV2FileListing listing;
-			RequireCallback(cb.list, "list");
-			if (!TryList(context, directory, listing) || !listing.entries.empty()) {
-				return false;
-			}
-		}
 		auto path = SystemInfo(&context);
 		auto err = VfsTryInvokeCallback([&](duckdb_v2_error_info_handle err) {
 			cb.remove_directory(Convert(&path), EmptyOperationInfo<duckdb_v2_vfs_remove_directory_info_handle>(),
