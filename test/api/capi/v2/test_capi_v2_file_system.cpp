@@ -516,6 +516,28 @@ TEST_CASE("V2 file system: metadata value null arguments and reserved names", "[
 	duckdb_v2_file_metadata_destroy(&metadata);
 }
 
+#ifndef _WIN32
+TEST_CASE("V2 file system: a directory that cannot be read is not reported missing", "[capi_v2][file_system]") {
+	EnvFixture fx;
+	auto fs = FsOf(fx.conn);
+	auto root = duckdb::TestCreatePath("v2_fs_unreadable");
+	auto sub = root + "/sub";
+	std::filesystem::create_directories(sub);
+	std::filesystem::permissions(sub, std::filesystem::perms::none);
+	auto sub_str = std::string_view(sub);
+	duckdb_v2_file_listing_handle listing = nullptr;
+	auto rc = duckdb_v2_file_system_list(fs, sub_str.data(), sub_str.size(), &listing, nullptr);
+	std::filesystem::permissions(sub, std::filesystem::perms::owner_all);
+	std::filesystem::remove_all(root);
+	if (rc == DUCKDB_V2_ERROR_NONE) {
+		// Running with the privilege to read it anyway.
+		duckdb_v2_file_listing_destroy(&listing);
+		return;
+	}
+	REQUIRE(rc == DUCKDB_V2_ERROR_IO_GENERAL);
+}
+#endif
+
 TEST_CASE("V2 file system: PRIVATE creates a file only its owner can access", "[capi_v2][file_system]") {
 	EnvFixture fx;
 	auto fs = FsOf(fx.conn);

@@ -198,6 +198,10 @@ DUCKDB_V2_ERROR duckdb_v2_file_system_list(duckdb_v2_file_system_handle file_sys
 		auto result = duckdb::make_uniq<CV2FileListing>();
 		auto found = slot.fs.ListFiles(p, [&](duckdb::OpenFileInfo &info) { result->Add(info); });
 		if (!found) {
+			// A directory that is there but could not be listed, for want of permission say, is not a missing one.
+			if (slot.fs.DirectoryExists(p)) {
+				throw duckdb::IOException("Could not list directory \"%s\"", p);
+			}
 			throw duckdb::FileNotFoundException("Cannot list \"%s\": no such directory", p);
 		}
 		*listing = Convert(result.release());
